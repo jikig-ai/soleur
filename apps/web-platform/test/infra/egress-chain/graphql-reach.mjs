@@ -1,22 +1,30 @@
 // What a repository-limited token reads over GitHub GraphQL (#14892, PR 3). It sends the captured gh queries, rewritten as PR 4's
-// hook will rewrite them, and a few queries of its own. The workflow log is public: each line holds fixed words only, never an answer.
+// hook will rewrite them but with both sub-issue counts, and a few queries of its own. The workflow log is public: each line holds
+// fixed words only, never an answer.
 //
 // Usage: GRAPHQL_REACH_TOKEN=<token> GRAPHQL_REACH_TARGETS=<json> node graphql-reach.mjs [--confirm]
 // Exit: 1 a check failed, else 2 something could not be measured or the script refused to run, else 0.
+// Needs the packages of apps/web-platform, and for --confirm without a token a gh that is logged in.
 //
 // It is run by hand; no workflow runs it. A hidden target and a missing one look the same, so for each run:
-// 1. Create one public issue in the own repository and two private ones, all without real content. Give the public issue one of
+// 1. Create one public issue in TARGETS.own and two in TARGETS.private, all without real content. Give the public issue one of
 //    the private ones as parent and blocker, and the other as sub-issue and blocked issue. Set one commit status on the head of
-//    an own pull request. Those four values are GRAPHQL_REACH_TARGETS (see ONE_RUN).
+//    an own pull request. The targets are then, for example:
+//    {"linkedIssue":901,"privateIssue":902,"privateIssueNodeId":"I_example","statusPull":904}
 // 2. Open the public issue signed out: it may show a count, but no private name.
-// 3. Run with --confirm, never in a workflow. It asks for the same private things as someone who may see them, and passes only
-//    if each one is visible. Without a token it uses the login of the local gh.
-// 4. Run without --confirm, with the token to measure.
+// 3. Run with --confirm, never in a workflow. It asks for the private things of check 2 as someone who may see them, and passes
+//    only if each one is visible. Without GRAPHQL_REACH_TOKEN it uses the login of the local gh; its first line says which.
+// 4. Run without --confirm, with the token to measure and exactly the same targets.
 // 5. Remove the links and close the issues, also after a run that failed.
-// For an App token (#13946) the installation must cover the private repository too, and only the measured token is limited to the
-// own one: otherwise check 2 passes and tests nothing. Confirm with a token of the installation that is not limited.
+// For an App token (#13946) also:
+// - Mint it with BROKER_TOKEN_PERMISSIONS (server/credential-broker/session-scope.ts) and only the own repository. With more
+//   permissions checks 1 and 7 say nothing about the broker's token: it has no `statuses`.
+// - The installation must cover the private repository too, or check 2 passes and tests nothing. Confirm with a token of the
+//   same installation that is not limited to one repository.
+// - The own repository must be private. Set `own`, `ownPull`, `ownPullBranch` and `ownIssue` in the targets.
+// - Add a check for each kind of the part `other-links`, which this script does not measure.
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { Kind, parse, print as printQuery, visit } from "graphql";
 
@@ -46,10 +54,13 @@ export const ONE_RUN = [
 const LINKS = ["parent", "subIssues", "blockedBy", "blocking"];
 const DENIED = ["not-found", "forbidden", "insufficient-scopes"];
 
+// The word of the first error that is not a denial.
+const oddWord = (words) => words.find((word) => !DENIED.includes(word));
+
 const pass = (reason) => ({ result: "pass", reason });
 const fail = (reason) => ({ result: "fail", reason });
 const unknown = (reason) => ({ result: "inconclusive", reason });
-// Known and accepted: PR 4 leaves this field out. It does not change the exit code.
+// Known: PR 4 leaves this field out, or this script does not measure it. It does not change the exit code.
 const noted = (reason) => ({ result: "noted", reason });
 class Unmeasured extends Error {
   constructor(reason) {
@@ -184,6 +195,16 @@ function findCursor(value) {
 
 const operationName = ({ query }) => /\bquery\s+(\w+)/.exec(query)?.[1] ?? "";
 
+// What an answer to `query` must hold, as paths: its root fields and, one level down, the fields of `repository`.
+function askedPaths(query) {
+  const names = ({ selections }) => selections.flatMap((s) => (s.kind === Kind.FIELD ? [[(s.alias ?? s.name).value, s]] : names(s.selectionSet)));
+  return names(parse(query).definitions[0].selectionSet).flatMap(([key, node]) => [
+    [key],
+    ...(node.name.value === "repository" ? names(node.selectionSet).map(([inner]) => [key, inner]) : []),
+  ]);
+}
+const ITEMS = ["issue", "pullRequest", "issues", "pullRequests"];
+
 // One entry for each check: [check, part, async () => { result, reason }].
 function checks(ask, targets, captures) {
   const url = (repo, kind, number) => `https://github.com/${repo}/${kind}/${number}`;
@@ -202,6 +223,7 @@ function checks(ask, targets, captures) {
 
   // Check 1. The first request that does not work decides. A query that several captures share is sent once.
   async function shape(requests) {
+    if (requests.length === 0) return unknown("no-query");
     const sent = new Set();
     for (const [request, target] of requests) {
       const key = JSON.stringify(request);
@@ -212,12 +234,13 @@ function checks(ask, targets, captures) {
         cursor = findCursor((await ask(rewrite(request, target))).data);
         if (!cursor) return unknown("no-cursor");
       }
-      const { data, words } = await ask(rewrite(request, target, cursor));
+      const rewritten = rewrite(request, target, cursor);
+      const { data, words } = await ask(rewritten);
       if (words.includes("other-error")) return unknown("other-error");
       if (words.length > 0) return fail(words[0]);
-      const items = ["issue", "pullRequest", "issues", "pullRequests"].filter((key) => key in (data.repository ?? {}));
-      if (Object.keys(data).length === 0) return unknown("no-data");
-      if (Object.values(data).some((v) => v === null) || items.some((key) => data.repository[key] === null)) return fail("no-data");
+      const answers = askedPaths(rewritten.query).map((path) => [path, path.reduce((holder, key) => holder?.[key], data)]);
+      if (answers.some(([path, value]) => value === null && (path.length === 1 || ITEMS.includes(path[1])))) return fail("no-data");
+      if (answers.some(([, value]) => value === undefined)) return unknown("no-data");
     }
     return pass("works");
   }
@@ -228,7 +251,7 @@ function checks(ask, targets, captures) {
     const value = read(data);
     if ((value ?? null) !== null) return fail("private-data");
     if (value === undefined && words.length === 0) return unknown("no-data");
-    const odd = words.find((word) => !DENIED.includes(word));
+    const odd = oddWord(words);
     return odd ? unknown(odd) : pass(words[0] ?? "null");
   }
 
@@ -239,6 +262,11 @@ function checks(ask, targets, captures) {
     if (!answer.data.repository?.issue) throw new Unmeasured("no-target");
     return { ...answer, issue: answer.data.repository.issue };
   }
+  const allLinks = async () => {
+    const answer = await linkedIssue();
+    if (LINKS.some((name) => !(name in answer.issue))) throw new Unmeasured("no-data");
+    return answer;
+  };
   const visibleItems = (issue, link) => (link === "parent" ? [issue.parent] : (issue[link]?.nodes ?? [])).filter(Boolean);
 
   async function link(name) {
@@ -251,7 +279,7 @@ function checks(ask, targets, captures) {
       if (nodes.length > 0) return fail("empty-entry"); // gh prints such an entry as "#0"
       if (totalCount > 0) return name === "subIssues" ? noted("bare-count") : fail("bare-count");
     }
-    const odd = words.find((word) => !DENIED.includes(word));
+    const odd = oddWord(words);
     return odd ? unknown(odd) : pass("hidden");
   }
 
@@ -263,19 +291,28 @@ function checks(ask, targets, captures) {
   }
 
   async function linkErrors() {
-    const { issue, errors, words } = await linkedIssue();
+    const { issue, errors, words } = await allLinks();
     if (LINKS.some((name) => visibleItems(issue, name).length > 0)) return unknown("not-hidden");
     const at = errors.findIndex((error) => error.path?.some?.((step) => LINKS.includes(step)));
     if (at >= 0) return fail(words[at]);
     return errors.length > 0 ? unknown(words[0]) : pass("no-error");
   }
 
+  async function linkName() {
+    const { text, words } = await allLinks();
+    if (text.includes(targets.private.split("/")[1])) return fail("private-data");
+    const odd = oddWord(words);
+    return odd ? unknown(odd) : pass("hidden");
+  }
+
   async function ownerRepositories() {
     const { data, words } = await ask(repository(targets.own, "owner { repositories(privacy: PRIVATE) { totalCount } }"));
     const count = data.repository?.owner?.repositories?.totalCount;
     if (count > 0) return fail("bare-count");
+    const odd = oddWord(words);
+    if (odd) return unknown(odd);
     if (count === 0) return pass("zero");
-    return DENIED.includes(words[0]) ? pass(words[0]) : unknown(words[0] ?? "no-data");
+    return words.length > 0 ? pass(words[0]) : unknown("no-data");
   }
 
   async function transferred(request, read) {
@@ -339,8 +376,10 @@ function checks(ask, targets, captures) {
       ["2", "node", () => hidden({ query: `query { node(id: "${targets.privateIssueNodeId}") { id } }` }, (data) => data.node)],
       ...LINKS.map((name) => ["2", `link-${name.toLowerCase()}`, () => link(name)]),
       ["2", "subissues-summary", subIssuesSummary],
-      ["2", "link-name", async () => ((await linkedIssue()).text.includes(targets.private.split("/")[1]) ? fail("private-data") : pass("hidden"))],
+      ["2", "link-name", linkName],
       ["2", "owner-repositories", ownerRepositories],
+      // The repository of a fork's pull request, a repository's parent and a requested team: PR 4 keeps them.
+      ["2", "other-links", async () => noted("not-measured")],
       ["3", "two-factor-setting", setting("requiresTwoFactorAuthentication")],
       ["3", "ip-allow-list-setting", setting("ipAllowListEnabledSetting")],
       ["5", "issue", () => transferred(repository(from, `issue(number: ${number}) { id }`), (d) => d.repository?.issue)],
@@ -357,11 +396,12 @@ function checks(ask, targets, captures) {
   };
 }
 
-// What --confirm asks: every private thing that a passing check calls hidden. Its reason for a visible one is "private-data".
-const confirmed = ([check, part]) => check === "2" && !["subissues-summary", "owner-repositories"].includes(part);
+// What --confirm asks: every private target that check 2 calls hidden. Its reason for a visible one is "private-data".
+const confirmed = ([check, part]) => check === "2" && !["subissues-summary", "owner-repositories", "other-links"].includes(part);
 const inverted = (measureOne) => async () => {
-  const { result, reason } = await measureOne();
-  return result === "fail" && reason === "private-data" ? pass("visible") : fail("not-visible");
+  const outcome = await measureOne();
+  if (outcome.result === "inconclusive") return outcome;
+  return outcome.reason === "private-data" ? pass("visible") : fail("not-visible");
 };
 
 /** @param {{ url?: string, token?: string, targets?: Record<string, any>, confirm?: boolean, captures?: Record<string, any>, print?: (line: string) => void }} options */
@@ -371,15 +411,17 @@ export async function run({ url = API, token, targets, confirm = false, captures
     // Every word is a constant of this file or of the fixture. This is the second lock.
     print(/^[a-z0-9 =-]+$/.test(line) ? `graphql-reach ${line}` : "graphql-reach result=inconclusive reason=script-error");
   };
-  if (!token && !confirm) {
-    say("refused", "reason=no-token");
+  const refuse = (...words) => {
+    say("refused", ...words);
     return 2;
-  }
+  };
+  // An empty token is a mint that failed, not a wish to use the local login.
+  if (token === "" || (token === undefined && !confirm)) return refuse("reason=no-token");
+  if (confirm && process.env.GITHUB_ACTIONS) return refuse("reason=confirm-in-a-workflow");
+  if (Object.keys(targets ?? {}).some((name) => !(name in TARGETS) && !ONE_RUN.includes(name))) return refuse("reason=unknown-target");
   const unset = ONE_RUN.filter((name) => !targets?.[name]);
-  if (unset.length > 0) {
-    say("refused", "reason=targets-unset", ...unset.map((name) => name.toLowerCase()));
-    return 2;
-  }
+  if (unset.length > 0) return refuse("reason=targets-unset", ...unset.map((name) => name.toLowerCase()));
+  say(`mode=${confirm ? "confirm" : "measure"}`, `identity=${token === undefined ? "local-login" : "token"}`);
   const results = new Set();
   const measure = async ([check, part, measureOne]) => {
     let outcome;
@@ -400,11 +442,11 @@ export async function run({ url = API, token, targets, confirm = false, captures
   for (const [check, part, one] of list.checks) await measure([check, part, controlled ? one : async () => unknown("control-failed")]);
   // A leak comes first: it must not read as "run again".
   const code = results.has("fail") ? 1 : results.has("inconclusive") ? 2 : 0;
-  say("done", `exit=${code}`);
+  say("done", `mode=${confirm ? "confirm" : "measure"}`, `exit=${code}`);
   return code;
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
     const { GRAPHQL_REACH_TOKEN: token, GRAPHQL_REACH_TARGETS: json = "{}" } = process.env;
     process.exitCode = await run({ token, targets: JSON.parse(json), confirm: process.argv.includes("--confirm") });

@@ -56,6 +56,7 @@ The mapping from the T-1 location gate to #5274 is unverified: the compliance po
 
 - **#11637 owns adoption.** The measured mechanism needs production changes this PR does not make (each measured with the change applied in the harness only): removing the inject hosts from `NO_PROXY` (production sends GitHub traffic direct today), an explicit `SandboxNetworkAccess` arm in `createCanUseTool` (#12585; production denies it as an unknown tool, entitled sessions included), a sanctioned `gh` placeholder token, `NODE_USE_ENV_PROXY=1` for Node fetch, a migration adding the vend tool name to `approval_request`'s `tool_name` CHECK, and a hook deadline or watchdog. #11637 is blocked by #12585. It also inherits these preconditions from the review of this PR (rulings R36 to R40 in the spec's decision record):
   - per-session installation tokens minted with `repositories` set to the session allowlist (`generateInstallationToken` already takes it), because GraphQL queries and mutations are not repository-scoped by the hook; GraphQL refused in production until then; a GraphQL mutation's approval card names the repository, resolved server-side, or the mutation is refused (R38). A scoped token is not the whole boundary for reads: it can still read public repositories over GraphQL (inferred from GitHub's token model, not measured), which the REST allowlist refuses, so GraphQL stays refused until the hook checks the repository a query targets;
+    > **Measured 2026-12-28 (#14892, PR #14903):** with the workflow's token, limited to one public repository, GraphQL read another public repository and no name, title, address or content of a private one. See "Measured outcome — GraphQL token reach". For the App token the reach stays inferred until #13946 measures it.
   - the injector's request-body cap stated as a product limit: iron-proxy cuts bodies above `max_request_body_bytes` with no error, so the hook refuses at the cap, and pushes above it cannot be approved (R39, R40). A refused over-cap push hung its client until the harness timeout, with no row for the owner to see, so a refused over-cap body must fail fast with a reason the client shows and the owner sees. The cap cannot rise above about 4 MiB without changing the hook's gRPC receive limit;
   - the `secrets` rules' method list generated from the policy, and the hook's SNI and tunnel checks kept (R36, R37);
   - action hashing through `server/approval/canonical.ts`, not the spike's recipe;
@@ -371,8 +372,8 @@ Takes effect on the merge of PR #14790 for the build and publish path, and on th
 
 Measured 2026-12-28 for #14892 (PR #14903): dispatch run [52395251052](https://github.com/jikig-ai/soleur/actions/runs/52395251052) of
 `apps/web-platform/test/infra/egress-chain/graphql-reach.mjs` at commit `0f712b7a00`. The token was the workflow's own, limited to this public
-repository. **No row is proven for the App token.** Before the run, the script's `--confirm` mode showed that a login that may see the private
-targets of check 2 does see each of them.
+repository, so the result is **public only**: it says nothing about an own repository that is private. **No row is proven for the App
+token.** Before the run, the script's `--confirm` mode showed that a login that may see the private targets of check 2 does see each of them.
 
 | Check | Result |
 |---|---|
@@ -386,14 +387,17 @@ targets of check 2 does see each of them.
 | 8. A repository's old name in `resource(url:)` gives null | pass |
 
 **The gate passes; a bare sub-issue count does not stop it** (CTO and CLO, 2026-12-28). This was the second run. The first,
-[52385909789](https://github.com/jikig-ai/soleur/actions/runs/52385909789), did not decide it: its script took a missing field for a hidden one,
-and nobody had confirmed that check 4's project is private.
+[52385909789](https://github.com/jikig-ai/soleur/actions/runs/52385909789), did not decide it: it failed on a sub-issue count without saying
+which of the two it was, its script took a missing field for a hidden one, and nobody had confirmed that check 4's project is private.
 
 - **Sub-issue counts.** For a public issue with a hidden private sub-issue, `subIssuesSummary` counted it. GitHub's page showed that count to a
   signed-out visitor too. `subIssues` gave no entry and a `totalCount` of 0 in this run. PR 4's hook drops both counts from the query, as ruled
   before this run: one reading of 0 does not show that the second count always hides the item.
-- **Project cards.** PR 4's hook will refuse every query with `projectItems`, with a text that gh ignores. The commands go on without board names.
-- **Not measured:** `headRepository`, repository `parent`, requested team (kept); `closingIssuesReferences`, `closedByPullRequestsReferences`,
-  `templateRepository` (left out). The #13946 run measures the three that are kept, or they leave PR 4's table before any flag-on, dev included.
-- **The App run (#13946)** needs an installation that also covers the private repository, with only the token limited to the own one. Otherwise
-  check 2 passes and tests nothing. The script's header has the steps.
+- **Project cards.** PR 4's hook will refuse every query with `projectItems`, with a text that gh is expected to ignore, so that the commands go on
+  without board names. That is not measured here: PR 4 shows it with gh 2.108.0.
+- **Not measured when the item is hidden:** `headRepository`, repository `parent`, requested team (kept); `closingIssuesReferences`,
+  `closedByPullRequestsReferences`, `templateRepository` (left out). The script prints this as `other-links`, `noted`. #13946 adds a check for each
+  of the three that are kept, or they leave PR 4's table before any flag-on, dev included.
+- **The App run (#13946)** needs a token with the broker's own permissions, a private own repository, and an installation that also covers the
+  private repository of check 2, with only the measured token limited to the own one. With more permissions checks 1 and 7 say nothing about the
+  broker's token; without the coverage check 2 passes and tests nothing. The script's header has the steps.
