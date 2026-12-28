@@ -395,3 +395,35 @@ jobs:
             echo "::error::EGRESS_CHAIN_MEASURE_FAIL row=session-rows rc=${rc}: a SESSION_ROW with verdict fail or error names a failed row; a SESSION_ROW_START with no SESSION_ROW after it names the row that did not finish; with neither, the failure was outside a row, so read the lines above; the JSON has the detail of the rows that finished"
           fi
           exit "$rc"
+
+  # Temporary (#14892, PR 3), removed before the merge: what this job's token reads over GraphQL. The output is fixed words only.
+  graphql-reach:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+      checks: read
+      actions: read
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/web-platform/package-lock.json
+
+      - name: Install web-platform dependencies
+        run: npm ci --ignore-scripts
+        working-directory: apps/web-platform
+
+      - name: Token reach over GraphQL (eight checks, two controls)
+        env:
+          GRAPHQL_REACH_TOKEN: ${{ github.token }}
+        run: node apps/web-platform/test/infra/egress-chain/graphql-reach.mjs
