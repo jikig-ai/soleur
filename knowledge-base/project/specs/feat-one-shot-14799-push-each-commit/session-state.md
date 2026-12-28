@@ -65,7 +65,20 @@ The P3 findings are fixed in the same commit or named in the plan. The consult n
 
 ## Ship gates (2026-12-28)
 
-- Completeness consult: COMPLETE, two leftovers, both named as limits in the plan (empty remote; unchecked default-branch name in the fetch).
+- Completeness consult: COMPLETE, two leftovers. The empty remote is a named limit in the plan; the unchecked default-branch name in the fetch is fixed (next section).
 - CMO: schedule. One line in `content-strategy.md`; no issue, because the filing gate refuses one this small.
 - Owner rows (money, scope): #14905.
 - Net-issue-flow: override in the PR body. #14893 was filed at the owner's request, #14905 is the owner question.
+
+## Review of the ship documents (2026-12-28)
+
+Five seats read the seven documents changed since the verification pass. No P1.
+
+| Finding | Seat | Result |
+|---|---|---|
+| A hostile `origin` could write any local ref through the default branch's name, a replace ref included; after that a later push carried its content | security-sentinel | fixed in the script, two red rows first (CTO ruling, R8a) |
+| Two rows gave an inference as a CTO ruling | git-history-analyzer | the CTO ruled on both |
+| The learning said more than the code does (scan refusal, base of the test gate, empty change set) | code-quality-analyst, security-sentinel, user-impact-reviewer | corrected |
+| A new planning bullet separated two bullets that belong together | pattern-recognition-specialist | moved |
+
+The script changed after the verification pass, so the full panel reads the fix.

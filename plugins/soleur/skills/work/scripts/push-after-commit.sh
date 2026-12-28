@@ -126,6 +126,8 @@ ask_remote() {
 
 ask_remote || say "NOT PUSHED: no answer from the remote (offline, no access or timed out); the commit is saved, but only on this machine"
 [ -n "$R_DEFAULT" ] || say "NOT PUSHED: the remote does not name a default branch"
+# The remote chose this name and the fetch below uses it: with a `:` in it, it would write a local ref.
+git check-ref-format "refs/heads/$R_DEFAULT" >/dev/null 2>&1 || say "NOT PUSHED: the remote does not name a usable default branch"
 [ "$BRANCH" != "$R_DEFAULT" ] || say "skipped: $B is the default branch"
 [ "$R_TIP" != "$HEAD_SHA" ] || say "up to date: $B is at $HEAD_SHA"
 

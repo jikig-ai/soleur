@@ -228,6 +228,7 @@ discoverability_test:
 | 11 | Drop `--no-follow-tags` | RED: with `push.followTags=true`, an annotated tag is on the remote |
 | 12 | Drop the `/app/` test | RED: a copy of the script under a stand-in root for `/app/`, token unset, pushes |
 | 13 | Print git's error text | RED: a rejecting server hook's `remote:` text is in the output |
+| 14 | Drop the format check of the default branch's name | RED: an answer that names `main:refs/heads/planted`, or a replace ref for HEAD, changes the local refs |
 
 Must pass: a second push after a first compliant one; the real scan script with no gitleaks on PATH; an amend after a push, which gives the merge advice, and the push after that merge; a remote tip that was never fetched, which gets the "look before pushing" line; a branch name with slashes; `CLAUDECODE` set together with `GROK_HOME`. The stub scan accepts only `--no-fetch` and `--base` and exits 64 on anything else, like the real one. Harness rows: a stub scan that is never called must turn the suite red (count its calls), and the suite must fail when it ran zero rows.
 
@@ -289,7 +290,8 @@ The review found states that the three tables did not cover. The amended rules a
 - A PR whose auto-merge is already on can merge between two commits of a build. Turn auto-merge off before building on it.
 - After a rebase that copies a colleague's commit, the script reports and does not advise. The advised `git fetch --prune` can remove the last local pointer to a colleague's commit that was fetched but never merged. Reusing a branch name from an old `main` gets the merge advice.
 - Guard 3 still selects too few tests when `main` itself follows another remote and was pushed to a fork, when a pushed child branch lies between the base and HEAD, and when an upstream under another name holds HEAD. CI's full run on the ready PR covers these.
-- A brand-new remote without any commit names no default branch, so the script reports that and never makes the first push. The name the remote gives for its default branch goes into the fetch unchecked, so a hostile `origin` could make that fetch write a local branch; pushing there is already a decision to trust it.
+- A brand-new remote without any commit names no default branch, so the script reports that and never makes the first push: push the default branch once to start. Until then the commits are only on this machine.
+- In a clone of a shallow repository, `git fetch --unshallow origin` cannot bring the missing history, so the refusal for a shallow clone repeats.
 
 ## Scope Check
 

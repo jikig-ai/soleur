@@ -16,8 +16,9 @@ The request was one small instruction: `soleur:work` pushes the feature branch a
 Until then the first push came at review, so other code used `origin/<branch>` or `@{upstream}` to mean "what was there before this
 work". After the change that ref holds the work itself:
 
-- `affected-tests.sh` took `@{upstream}` as its base. Once the branch is pushed, the changed set is empty and the gate reports
-  "no tests affected" for code that nobody tested.
+- `affected-tests.sh` took `@{upstream}` as its base. Once the branch is pushed, the changed set holds only what is not committed
+  yet. With one stray document left there, the gate reports "no tests affected" for code that nobody tested. An empty set does not
+  show the defect, because it runs the full suite: a test on a clean tree would have passed.
 - The Phase 4 entry guard counted commits beyond `origin/<branch>`. Zero became the normal answer and would have stopped the build.
 - Phase 0.5 and other texts advised a rebase, which a pushed branch can only follow with a force-push.
 
@@ -31,23 +32,27 @@ A second group of defects came from running in other people's repositories. Each
 
 ## Solution
 
-- `affected-tests.sh` never takes a ref that holds the commits under test as its base: not the same branch on any remote, and a ref
-  that contains HEAD only when nothing else is left.
+- `affected-tests.sh` no longer takes the same branch on any remote as its base, and takes another ref that contains HEAD only when
+  nothing else is left. An `@{upstream}` with another name is still used; the plan names what that misses.
 - The entry guard compares with the default branch and leaves planning files out.
-- `push-after-commit.sh` asks the remote once for its default branch and its real tip, scans from there, and refuses instead of
-  guessing when it cannot scan a range that has a configured scan. File names are listed commit by commit (`git log --name-only`
+- `push-after-commit.sh` asks the remote once for its default branch and its real tip, scans from there, and refuses when
+  a shallow clone hides the commit to compare with. When no scan can run at all, for example without `gitleaks` on the machine, it
+  refuses only new files that usually hold keys and pushes the rest with a note: a configured scan is no promise that it ran. File names are listed commit by commit (`git log --name-only`
   with `--no-relative`), so a `.env` that a later commit removes is still refused.
 - The merge advice appears only when every commit it would drop was made on this machine.
 
 ## Key Insight
 
 - **Moving an event earlier is a change to every reader that used its absence as a signal.** Search for the readers of the ref, file
-  or state before writing the change, and ask of each: what does it conclude now? Two of the three readers here failed silently,
-  one with a green result.
+  or state before writing the change, and ask of each: what does it conclude now? One of the three readers here failed silently,
+  with a green result; another would have stopped every healthy build.
 - **Advice that a script prints is run as code.** Both rounds of data-loss findings were in the sentence that tells the reader to
   merge, not in the push.
 - **"Cannot measure" needs its own answer.** No merge base, no `jq`, no scan setup and no `timeout` are four different states, and
   each had first been folded into a neighbour that let the push go on.
+- **A value the remote names is input, also when git hands it over.** The default branch's name went into a refspec unchecked, and a
+  `:` in it let the remote write local refs. It was first written down as an accepted limit with a reason ("pushing there is already
+  trust") that nobody had tested; a reviewer who ran it found the worse case. Reproduce a limit before accepting it.
 - **A dry run answers what reading does not.** One agent obeyed every printed line in a throwaway repository. All six states
   behaved, and it still found four sentences that a reader can take two ways.
 
@@ -55,8 +60,8 @@ A second group of defects came from running in other people's repositories. Each
 
 The dry run found these; none lets a file out or loses work, so the reviewed text was left alone:
 
-- The `.env` line says to take the file out of the unpushed commits, but names no command (`git reset --soft <last pushed commit>`,
-  unstage the file, commit again). A `git rm` commit does not help: the push stays refused.
+- The `.env` line says to take the file out of the unpushed commits, but names no command (`git reset --soft` to the last pushed
+  commit, or to the fork point when nothing is pushed yet; unstage the file; commit again). A `git rm` commit does not help: the push stays refused.
 - "do what it asks" follows lines that ask nothing (an offline remote).
 - "the first `not run` note" is part of the first line, not a second one.
 - "item 4 governs that push" means item 4 of `standing-delegation.md` section 9.
@@ -77,7 +82,9 @@ The dry run found these; none lets a file out or loses work, so the reviewed tex
    **Prevention:** hook-enforced; the refusal text names the repair.
 7. **The QA check failed because the plan has no test scenarios and did not say so.** Recovery: the marker line in the plan.
    **Prevention:** write the marker when the plan is written, if the change has no browser or API flow.
-8. **The backup work this replaces was first argued with an overstated risk.** Recovery: the owner asked whether it was needed, the
+8. **Two rows of the decision table gave my inference as "Ruled by CTO agent".** Recovery: a reviewer compared them with the ruling,
+   and the CTO then ruled on both. **Prevention:** copy the decision from the ruling's own text; when it is not there, ask.
+9. **The backup work this replaces was first argued with an overstated risk.** Recovery: the owner asked whether it was needed, the
    decision record was corrected and the work postponed. **Prevention:** say what is lost and how often before proposing a cost.
 
 ## Tags

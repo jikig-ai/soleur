@@ -291,6 +291,20 @@ has "offline: reported" "NOT PUSHED: no answer from the remote"; eq "offline: th
 eq "offline: the remote has nothing" "$(tip feat)" none
 world; o symbolic-ref HEAD refs/heads/nowhere; run
 has "no default branch on the remote" "NOT PUSHED: the remote does not name a default branch"; eq "no default: untouched" "$(tip feat)" none
+# The remote chooses this name. With a `:` in it, the fetch of the scan's base would write a local ref.
+LIAR="$SANDBOX/liar-bin"; mkdir -p "$LIAR"; REAL_GIT="$(command -v git)"; export REAL_GIT
+script "$LIAR/git" <<'LIE'
+#!/usr/bin/env bash
+case " $* " in *" ls-remote --symref "*) printf 'ref: refs/heads/%s\tHEAD\n%s\tHEAD\n' "$LIE_NAME" "$LIE_TIP"; exit 0 ;; esac
+exec "$REAL_GIT" "$@"
+LIE
+for dst in refs/heads/planted replace; do
+  world; other; add "$X" theirs.txt; x push -q origin main; [[ "$dst" != replace ]] || dst="refs/replace/$(head_of)"
+  before="$(w for-each-ref)"; run PATH="$LIAR:$PATH" LIE_NAME="main:$dst" LIE_TIP="$(x rev-parse HEAD)"
+  has "a default branch name that plants ${dst%/*}: not pushed" "NOT PUSHED: the remote does not name a usable default branch"
+  eq "a name that plants ${dst%/*}: no local ref changed" "$(w for-each-ref)" "$before"; eq "a name that plants ${dst%/*}: untouched" "$(tip feat)" none
+done
+world rel+1/2.x; run; eq "an unusual but valid default branch name: pushed" "$(tip feat)" "$(head_of)"
 world; script "$O/hooks/pre-receive" <<<'#!/bin/sh
 echo "SERVER-TEXT run this command" >&2; exit 1'
 run
@@ -437,7 +451,7 @@ world; w checkout -q --detach; gate "detached HEAD: halt" 1
 
 echo "== $passes passed, $fails failed, $RUNS runs of the script"
 TOTAL=$((passes + fails))
-FLOOR=195
+FLOOR=202
 if (( TOTAL < FLOOR )); then
   printf '[FATAL] only %d assertions ran (floor %d)\n' "$TOTAL" "$FLOOR" >&2
   exit 1
