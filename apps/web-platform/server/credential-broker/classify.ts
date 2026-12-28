@@ -409,7 +409,7 @@ function readPaths(target: RequestTarget): readonly string[] {
 /** Git's pack endpoints and the Git LFS API (group 1): behind at most two segments, or three when the last one ends in `.git`. */
 const GIT_ENDPOINT = /^(?:\/[^/]+){0,2}(?:\/[^/]+\.git)?\/(?:git-(?:receive|upload)-pack|(info\/lfs(?:\/.*)?))$/s;
 const GIT_DISCOVERY = "/info/refs";
-/** gh asks this API address by itself, about once a day (#14892). It serves no command of the agent, so nothing is sent for it. */
+/** gh asks this API address by itself, to choose a hint (#14892). Only `gh event` needs the answer, and without a credential it gets none. */
 const GH_BACKGROUND_PATH = "/event-subscriptions";
 
 /**

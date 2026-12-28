@@ -3,11 +3,11 @@ title: "Counsel review audit - #14892 PR 1 (gh 2.108.0, no gh usage data from ag
 type: counsel-review
 date: 2026-12-28
 issue: 14892
-pr: @PR@
+pr: 14898
 related: [11637, 13946, 14745]
 head_read: "@HEAD@"
 status: "PENDING - not signed until the CLO agent has read the final head"
-disposition: "Proposed: DISCHARGED for the merge of PR #@PR@ once C1 to C3 are met (void if unmerged). It covers no flag-on. Internal CLO-agent attestation on draft material, not external legal advice."
+disposition: "Proposed: DISCHARGED for the merge of PR #14898 once C1 to C3 are met (void if unmerged). It covers no flag-on. Internal CLO-agent attestation on draft material, not external legal advice."
 brand_survival_threshold: single-user incident
 in_pr_conditions:
   - "C1 - The marker under section 18 item 1 of the DPIA memo and the later_review pointer in the PR-3e audit are in the PR."
@@ -16,7 +16,7 @@ in_pr_conditions:
 re_evaluation_triggers: "1. A commit after the head read that forwards or gives a credential to more, adds a log field, or changes a legal statement. This file and the pointer are excepted. OR 2. FLAG_CREDENTIAL_BROKER set to anything but 0, or any Flagsmith override of credential-broker. OR 3. First arms-length account, EEA-out deployment or regulated-industry scope (external counsel)."
 ---
 
-# Counsel review audit - #14892 PR 1 (PR #@PR@): CLO Counsel Review Attestation
+# Counsel review audit - #14892 PR 1 (PR #14898): CLO Counsel Review Attestation
 
 **Disclaimer.** Internal CLO-agent attestation on draft material. It is not legal advice, and no outside counsel has reviewed it. The operator retains an optional veto.
 
@@ -26,7 +26,7 @@ re_evaluation_triggers: "1. A commit after the head read that forwards or gives 
 
 ## 1. Trigger 2 of the PR-3e attestation
 
-It fires on the merge of PR #@PR@, on "logs more" and on "changes a legal statement".
+It fires on the merge of PR #14898, on "logs more" and on "changes a legal statement".
 
 | Point | Checked against | Result |
 |---|---|---|
