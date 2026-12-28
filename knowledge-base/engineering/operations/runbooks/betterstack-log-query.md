@@ -903,6 +903,7 @@ List existing connections: `GET https://logs.betterstack.com/api/v1/connections`
 - Columns: `dt` (use for WHERE/ORDER), `raw` (the full log line as text/JSON). **What `dt` measures depends on the emitter.** For the Vector-shipped inngest source it is the warehouse's RECEIVE time, not the host's event time — measured 2026-09-24 (#8759): `dt` equals the `ingest_time` column byte-for-byte, sits ~1 s after the row's own journald `timestamp`, and one HTTP batch shares one `dt`. The host's own clock is inside `raw` (`timestamp`, `__REALTIME_TIMESTAMP`). Before treating `dt` as either clock for a new source, measure it: `SELECT dt, ingest_time, raw … LIMIT 5`.
 - **(#9784) The `dt` measurement above is per-emitter.** A host that HTTP-POSTs its own top-level `"dt"` (the Inngest backstop wipe host) may have it kept as the row time; measure with `SELECT dt, ingest_time, raw` before treating `dt` as receive time for that source.
 - Recent logs: `remote(t520508_..._logs)`. Older than the hot window: `s3Cluster(primary, t520508_..._s3)` with `WHERE _row_type = 1`, `UNION ALL`-combined.
+- **(#14844) Compare `dt` only in the WHERE, with one query for each period.** A second comparison in the SELECT (`countIf(dt > …)`) over the hot-plus-archive union silently drops archived rows: it counted 1 marker where a plain query counted 242, with no error. See `knowledge-base/project/learnings/integration-issues/2026-12-28-a-second-comparison-on-dt-silently-drops-the-archived-rows.md`.
 
 ## App container pino lines (cron failures) — now queryable (#4773, 2026-06-02)
 

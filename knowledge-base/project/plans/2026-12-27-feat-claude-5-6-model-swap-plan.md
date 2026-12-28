@@ -450,20 +450,22 @@ No change. Read `model.c4`, `views.c4` and `spec.c4`: the actors (founder, corre
 
 ## Acceptance Criteria
 
-- [ ] `audit-models.sh --detect` exits 0, prints `model-drift: none`, and lists as HELD the #12589 files (five planned, two skills added in review) plus any surface held by the comparison, and nothing else.
-- [ ] Every direct Sonnet caller except the credit probe sends the effort in the 2.4 table (`medium` for the leader if the comparison chose it), and schema callers send `effort` and `format` together. Haiku leader requests carry no `output_config`.
-- [ ] For `schema_enforcement_failed`, `refusal`, `max_tokens` and an unknown stop, no schema caller in 2.5 parses the text, and each reports the reason to Sentry. `scripts/compound-promote.sh` emits an empty list, and still exits 1 on an API error body. The digest uses its deterministic fallback, and the create arm does not run.
-- [ ] On both runners, a refused or cut hosted chat turn shows our copy live, also after a partial answer, sends no "finished" notice, and sends one tagged Sentry event.
-- [ ] A leader run that spans a prompt and tool change sends the same `system`, `tools` and first message on every turn. A run whose turn 1 was memoized before the pin step existed records the pin once and does the same from its next turn. A pinned tool that the live module dropped returns an error result.
-- [ ] `git diff origin/main...HEAD -- apps/web-platform/server/inngest/leader-prompts/` changes no leader `systemPrompt`, `tools` or `userPromptTemplate`.
-- [ ] `MODEL_PRICING` resolves the Sonnet 5.6 row at 2 / 10 / 0.10 / 2.50, and its keys equal the `AnthropicModelId` union (existing test, ids updated).
-- [ ] `comparison-results.md` gives a verdict for chat and for the leader loop, and the committed ledger totals at most $15.30.
-- [ ] Each surface without a `pass` runs on 5.5 with a `HELD` entry, a tracking issue and its expiry test.
-- [ ] The rollback rehearsal passed, and the follow-through tracker is filed with its probe.
-- [ ] Every row of the three mutation matrices was run and gave the expected colour.
-- [ ] ADR-053, ADR-042, `plugins/soleur/AGENTS.md`, the launch skill and the expense notes are updated.
-- [ ] CPO sign-off dated after the comparison is in Domain Review.
-- [ ] The PR body says `Closes #14551` and `Closes #9250`, and names #12589 as related.
+- [x] `audit-models.sh --detect` exits 0, prints `model-drift: none`, and lists as HELD the #12589 files (five planned, two skills added in review) plus any surface held by the comparison, and nothing else.
+- [x] Every direct Sonnet caller except the credit probe sends the effort in the 2.4 table (`medium` for the leader if the comparison chose it), and schema callers send `effort` and `format` together. Haiku leader requests carry no `output_config`.
+- [x] For `schema_enforcement_failed`, `refusal`, `max_tokens` and an unknown stop, no schema caller in 2.5 parses the text, and each reports the reason to Sentry. `scripts/compound-promote.sh` emits an empty list, and still exits 1 on an API error body. The digest uses its deterministic fallback, and the create arm does not run.
+- [x] On both runners, a refused or cut hosted chat turn shows our copy live, also after a partial answer, sends no "finished" notice, and sends one tagged Sentry event.
+- [x] A leader run that spans a prompt and tool change sends the same `system`, `tools` and first message on every turn. A run whose turn 1 was memoized before the pin step existed records the pin once and does the same from its next turn. A pinned tool that the live module dropped returns an error result.
+- [x] `git diff origin/main...HEAD -- apps/web-platform/server/inngest/leader-prompts/` changes no leader `systemPrompt`, `tools` or `userPromptTemplate`.
+- [x] `MODEL_PRICING` resolves the Sonnet 5.6 row at 2 / 10 / 0.10 / 2.50, and its keys equal the `AnthropicModelId` union (existing test, ids updated).
+- [x] `comparison-results.md` gives a verdict for chat and for the leader loop, and the committed ledger totals at most $15.30.
+- [x] Each surface without a `pass` runs on 5.5 with a `HELD` entry, a tracking issue and its expiry test.
+- [x] The rollback rehearsal passed, and the follow-through tracker is filed with its probe.
+- [x] Every row of the three mutation matrices was run and gave the expected colour.
+- [x] ADR-053, ADR-042, `plugins/soleur/AGENTS.md`, the launch skill and the expense notes are updated.
+- [x] CPO sign-off dated after the comparison is in Domain Review.
+- [x] The PR body says `Closes #14551` and `Closes #9250`, and names #12589 as related.
+
+<!-- no-test-scenarios: every criterion is a unit test or a command that the criterion names -->
 
 ## Domain Review
 
