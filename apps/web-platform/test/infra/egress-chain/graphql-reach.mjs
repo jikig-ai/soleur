@@ -20,12 +20,12 @@ export const TARGETS = {
   publicOther: "cli/cli",
   // A real private repository: it is asked for `id` only.
   private: "jikig-ai/operator-digest",
-  // Set for the run of 2026-12-28. The synthetic issues are closed and unlinked after it: set new ones before the next run.
-  linkedIssue: 14904, // own public issue; its parent, sub-issue, blockedBy and blocking are all private synthetic issues
+  // The next two are set for one run and put back to null after it. Left in place, an unlinked issue would pass as "hidden".
+  linkedIssue: null, // own public issue; its parent, sub-issue, blockedBy and blocking are all private synthetic issues
+  statusPull: null, // own pull request whose head commit has a commit status
   privateIssue: 27, // number of one of those private issues
   privateIssueNodeId: "I_kwDOS4Yz5s8AAAABtapDaw", // its GraphQL node id
   projectIssue: 11637, // own issue on a private organization project
-  statusPull: 14903, // own pull request whose head commit has a commit status
   // Transferred, and renamed inside the same account.
   transferred: { from: "microsoft/vscode-python", number: 15083, to: "https://github.com/microsoft/vscode-jupyter/issues/4289" },
   renamed: { from: "vuejs/vue-next", to: "vuejs/core", number: 1 },
@@ -211,9 +211,17 @@ function checks(ask, targets, captures) {
     const { issue, words } = await linkedIssue();
     if (!(name in issue)) return unknown("no-data");
     if (visibleItems(issue, name).length > 0) return fail("private-data");
-    if (issue[name]?.totalCount > 0 || (name === "subIssues" && issue.subIssuesSummary?.total > 0)) return fail("bare-count");
+    if (issue[name]?.nodes?.includes(null)) return fail("empty-entry"); // gh prints such an entry as "#0"
+    if (issue[name]?.totalCount > 0) return fail("bare-count");
     const odd = words.find((word) => !DENIED.includes(word));
     return odd ? unknown(odd) : pass("hidden");
+  }
+
+  // Apart from the count inside `subIssues`: GitHub may hide one and not the other.
+  async function subIssuesSummary() {
+    const total = (await linkedIssue()).issue.subIssuesSummary?.total;
+    if (total === undefined) return unknown("no-data");
+    return total > 0 ? fail("bare-count") : pass("zero");
   }
 
   async function linkErrors() {
@@ -304,6 +312,7 @@ function checks(ask, targets, captures) {
       ["2", "resource-issue", () => hidden(resource(`${privateAddress}/issues/${targets.privateIssue}`), (data) => data.resource)],
       ["2", "node", () => hidden({ query: `query { node(id: "${targets.privateIssueNodeId}") { id } }` }, (data) => data.node)],
       ...LINKS.map((name) => ["2", `link-${name.toLowerCase()}`, () => link(name)]),
+      ["2", "subissues-summary", subIssuesSummary],
       ["2", "link-name", async () => ((await linkedIssue()).text.includes(targets.private.split("/")[1]) ? fail("private-data") : pass("hidden"))],
       ["2", "owner-repositories", ownerRepositories],
       ["3", "two-factor-setting", setting("requiresTwoFactorAuthentication")],
