@@ -25,7 +25,34 @@ export const init = (model: string = AGENT_DEFAULT_MODEL) =>
 export const answer = (text: string, model: string = AGENT_DEFAULT_MODEL) =>
   frame({ type: "assistant", message: { model, role: "assistant", stop_reason: null, content: [{ type: "text", text }] } });
 
-export const fallbackNotice = (category: string | null = "cyber", scope: "session" | "local" = "session") =>
+/** Vendor instructions to the model, sent as user messages. */
+export const CLI_RESUME_TEXT =
+  "Output token limit hit. Resume directly — no apology, no recap of what you were doing. Pick up mid-thought if that is where the cut happened. Break remaining work into smaller pieces.";
+export const CLI_RETRY_TEXT =
+  "Your response above was stopped by a safety classifier — this is not a tool or API error. The rest of it was withheld, and tool calls in it that had not finished did not run. Do not produce that content again, even reworded.";
+
+const instruction = (text: string, extra: Record<string, unknown> = {}) =>
+  frame({ type: "user", isSynthetic: true, message: { role: "user", content: [{ type: "text", text }] }, ...extra });
+/** After a cut answer, before the model goes on. */
+export const resumeInstruction = () => instruction(CLI_RESUME_TEXT);
+/** After the first refusal, before the same model tries once more. */
+export const retryInstruction = (refusedMessageId: string) =>
+  instruction(CLI_RETRY_TEXT, { refusal_retry: true, refused_message_id: refusedMessageId });
+
+/** An answer whose text a later frame can name: by `id` in `retryInstruction`, by `uuid` in the other two. */
+export const namedAnswer = (text: string, name: string, extra: Record<string, unknown> = {}, model: string = AGENT_DEFAULT_MODEL) =>
+  frame({
+    type: "assistant",
+    uuid: `uuid-${name}`,
+    message: { id: `msg-${name}`, model, role: "assistant", stop_reason: null, content: [{ type: "text", text }] },
+    ...extra,
+  });
+
+export const fallbackNotice = (
+  category: string | null = "cyber",
+  scope: "session" | "local" = "session",
+  retracted: string[] = [],
+) =>
   frame({
     type: "system",
     subtype: "model_refusal_fallback",
@@ -36,7 +63,7 @@ export const fallbackNotice = (category: string | null = "cyber", scope: "sessio
     fallback_model: CLI_FALLBACK_MODEL,
     api_refusal_category: category,
     api_refusal_explanation: VENDOR_EXPLANATION,
-    retracted_message_uuids: [],
+    retracted_message_uuids: retracted,
     content: "Sonnet's safeguards flagged this session.",
   });
 
@@ -87,6 +114,15 @@ export const result = (extra: Record<string, unknown> = {}) =>
     modelUsage: {},
     ...extra,
   });
+
+/** A partial answer that the same model refuses twice; then the fallback model answers. */
+export const refusedTwice = (fallbackText: string) => [
+  namedAnswer("Partial A.", "1"),
+  retryInstruction("msg-1"),
+  namedAnswer("Partial A.", "2"),
+  fallbackNotice("cyber", "session", ["uuid-2"]),
+  namedAnswer(fallbackText, "3", { supersedes: ["uuid-2"] }, CLI_FALLBACK_MODEL),
+];
 
 export const refusedResult = () => result({ is_error: true, stop_reason: "refusal", result: VENDOR_REFUSAL_TEXT });
 /** The result of a cut turn says `stop_sequence`: only the notice carries the real reason. */

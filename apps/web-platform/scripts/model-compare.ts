@@ -9,11 +9,11 @@
  *   --rehearse with --init, --arm or --sandbox-check: a local mock and a dummy key, ledger outside the repository
  *   --detail <dir outside the repository>                     what each cell said, for diagnosis; never committed
  *
- * Paid runs, from the repository root (--only-secrets drops DOPPLER_CONFIG unless it is named, and the script then refuses):
- *   NODE_ENV=test doppler run -p soleur -c ci --only-secrets ANTHROPIC_API_KEY,DOPPLER_CONFIG --no-fallback -- \
- *     bun run apps/web-platform/scripts/model-compare.ts --arm chat ...
+ * Paid runs, from the repository root, the leader arm first: it is the cheaper way to find trouble with the key or the account.
+ *   NODE_ENV=test doppler run -p soleur -c ci --only-secrets ANTHROPIC_API_KEY --no-fallback -- \
+ *     bun run apps/web-platform/scripts/model-compare.ts --arm leader ...
  *
- * Exit: 0 nothing left to run, 1 fault in the script, 2 refused to start, 3 budget stop, 4 a cell crashed (run it again).
+ * Exit: 0 nothing left to run (also when the arm can no longer be measured), 1 fault in the script, 2 refused to start, 3 budget stop, 4 a cell crashed (run it again).
  *
  * It must never import the leader handler, which needs the Inngest keys, and must hold no model id.
  */
@@ -480,7 +480,7 @@ function assertCheckerWorks(): void {
 
 // --- chat cells -------------------------------------------------------------------------------------------------------
 
-type CellResult = { outcome: lib.Outcome; served: string | null; stop: string | null; detail: unknown };
+type CellResult = { outcome: lib.Outcome; served: string | null; stop: string | null; tools?: number; detail: unknown };
 
 type SingleTask = {
   seed?: (rig: Rig) => void;
@@ -622,7 +622,7 @@ async function runRouting(ledger: lib.Ledger, cell: string, model: string): Prom
   openCell();
   const { value } = await lib.runReserved(ledger, { arm: "chat", cell, usd: lib.ROUTING_RESERVATION_USD }, async (permit) => {
     const routed = await routeChapter(permit, model);
-    return { value: routed, costUsd: "routingCostUsd" in routed ? routed.routingCostUsd : null };
+    return { value: routed, costUsd: "routingCostUsd" in routed ? routed.routingCostUsd : null, atMostUsd: lib.routingAtMostUsd(routed) };
   });
   // A call that failed before any answer was still a call to the model we asked for.
   const served = ("servedModel" in value ? value.servedModel : undefined) ?? (value.kind === "router-error" ? model : null);
@@ -698,9 +698,9 @@ async function runLeaderLoop(
     const calls = answer.content.filter((b): b is Anthropic.ToolUseBlock => b.type === "tool_use");
     const done = (outcome: lib.Outcome): CellResult => {
       const stop = safeStopReason(answer.stop_reason);
-      return { outcome, served: answer.model, stop: stop === "unknown" ? null : stop, detail: { answers } };
+      return { outcome, served: answer.model, stop: stop === "unknown" ? null : stop, tools, detail: { answers } };
     };
-    if (turn === 1 && needsThinkingFirst) {
+    if (turn === 1 && needsThinkingFirst && answer.stop_reason !== "refusal") {
       const thought = answer.content.some((b) => b.type === "thinking" || b.type === "redacted_thinking");
       if (!thought || calls.length === 0 || answer.stop_reason !== "tool_use") return done("no-thinking");
     }
@@ -767,7 +767,7 @@ async function runArm(arm: lib.Arm, ledger: lib.Ledger, models: { from: string; 
       closeCell();
     }
     const spend = lib.cellSpend(ledger.read(), cell);
-    const end: lib.EndLine = { t: "end", cell, outcome: result.outcome, served: lib.ledgerModel(result.served), stop: result.stop, ...spend };
+    const end: lib.EndLine = { t: "end", cell, outcome: result.outcome, served: lib.ledgerModel(result.served), stop: result.stop, ...spend, tools: result.tools ?? null };
     ledger.append(end);
     logDetail(cell, result.detail);
     const total = lib.committedUsd(ledger.read());
@@ -782,7 +782,9 @@ async function runArm(arm: lib.Arm, ledger: lib.Ledger, models: { from: string; 
       return 4;
     }
   }
-  console.log(`DONE: the ${arm} arm has nothing left to run.`);
+  const { final } = (arm === "chat" ? lib.chatVerdict : lib.leaderVerdict)(ledger.read());
+  if (final.length > 0) console.log(`STOPPED: the ${arm} arm can no longer be measured: ${final.join(", ")}`);
+  else console.log(`DONE: the ${arm} arm has nothing left to run.`);
   return 0;
 }
 
@@ -853,6 +855,7 @@ async function main(): Promise<number> {
   const arm = args.arm;
   if (arm !== "chat" && arm !== "leader") return refuse("--arm must be chat or leader");
   if (arm === "chat") assertCheckerWorks();
+  process.on("exit", lib.lockLedger(ledgerPath));
   return runArm(arm, ledger, { from, to });
 }
 

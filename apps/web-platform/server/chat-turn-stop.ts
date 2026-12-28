@@ -8,6 +8,10 @@
 //  - cut, with `maxBudgetUsd` reached too: NO message, and an `error_max_budget_usd` result with `stop_reason: "max_tokens"`.
 //    Four full answers cost more than the legacy runner's $5, so there this is the usual form.
 // So the vendor message is hidden when it arrives, and the runner sends our copy when the result does.
+//
+// Before it gives up, the CLI recovers inside the turn, up to three times after a cut and twice after a refusal. It puts its own
+// instruction to the model into the conversation as a synthetic user message, which must not be shown either. The next text goes
+// on where a cut one stopped, or replaces a refused one. The last refused text stays, with our copy under it.
 
 import { AGENT_DEFAULT_MODEL } from "./agent-model-defaults";
 import { refusalCategory, safeStopReason } from "./anthropic-stop-report";
@@ -36,8 +40,14 @@ export interface ChatTurnEnd {
 }
 
 export interface ChatTurnTracker {
-  /** Feed every SDK message. True when it is the vendor's text for a refused or cut turn, which must not be shown. */
+  /** Feed every SDK message. True when it is the vendor's text about a refused or cut answer, which must not be shown. */
   observe(message: unknown): boolean;
+  /** Add text of the message that was observed last. Returns what the bubble shows now: this text, after the part it goes on from. */
+  addText(text: string): string;
+  /** What the bubble shows, without text that a retry replaced. */
+  bubble(): string;
+  /** All text of this turn, without text that a retry replaced. */
+  allText(): string;
   /** Read the turn's end from its result message, and start the next turn. */
   settle(result: unknown): ChatTurnEnd;
 }
@@ -46,6 +56,19 @@ type Fields = Record<string, unknown>;
 
 function fields(value: unknown): Fields {
   return typeof value === "object" && value !== null ? (value as Fields) : {};
+}
+
+/** The CLI's instruction after a cut. It carries no field that says so. */
+const RESUME_INSTRUCTION = "Output token limit hit.";
+
+/** The text of a user message that the CLI wrote itself, or null. Tool results are user messages too. */
+function cliInstruction(msg: Fields): string | null {
+  if (msg.type !== "user" || msg.isSynthetic !== true || msg.tool_use_result !== undefined) return null;
+  const { content } = fields(msg.message);
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content) || content.some((b) => fields(b).type === "tool_result")) return null;
+  const text = content.map((b) => fields(b).text).filter((t) => typeof t === "string").join("");
+  return text === "" ? null : text;
 }
 
 const CUT_STOPS: ReadonlySet<string> = new Set(["max_tokens", "model_context_window_exceeded"]);
@@ -57,15 +80,29 @@ interface TurnFacts {
   /** The real stop reason, from the vendor message. */
   noticeStop: string | null;
   billing: boolean;
+  texts: { uuid: unknown; messageId: unknown; text: string; goesOn: boolean }[];
+  /** The next text goes on where the last one was cut. */
+  resumed: boolean;
 }
 
 function newTurn(): TurnFacts {
-  return { answeredBy: null, fallbackFrom: null, category: null, noticeStop: null, billing: false };
+  return { answeredBy: null, fallbackFrom: null, category: null, noticeStop: null, billing: false, texts: [], resumed: false };
 }
 
 export function createChatTurnTracker(): ChatTurnTracker {
   let sessionModel: string | null = null;
   let turn = newTurn();
+  let current: { uuid: unknown; messageId: unknown } = { uuid: undefined, messageId: undefined };
+
+  function withdraw(uuids: unknown, messageId?: unknown): void {
+    const gone = new Set<unknown>(Array.isArray(uuids) ? uuids : []);
+    turn.texts = turn.texts.filter((t) => !gone.has(t.uuid) && (messageId === undefined || t.messageId !== messageId));
+  }
+
+  function bubble(): string {
+    const start = turn.texts.findLastIndex((t) => !t.goesOn);
+    return turn.texts.slice(Math.max(start, 0)).map((t) => t.text).join("");
+  }
 
   function observeAssistant(msg: Fields): boolean {
     const inner = fields(msg.message);
@@ -90,6 +127,16 @@ export function createChatTurnTracker(): ChatTurnTracker {
   return {
     observe(message) {
       const msg = fields(message);
+      const instruction = cliInstruction(msg);
+      if (msg.type === "assistant") {
+        current = { uuid: msg.uuid, messageId: fields(msg.message).id };
+        withdraw(msg.supersedes);
+      }
+      if (instruction !== null && typeof msg.parent_tool_use_id !== "string") {
+        if (msg.refusal_retry === true) withdraw([], msg.refused_message_id);
+        turn.resumed = instruction.startsWith(RESUME_INSTRUCTION);
+      }
+      if (instruction !== null) return true;
       // A subagent's messages say nothing about how the turn itself ends.
       if (typeof msg.parent_tool_use_id === "string") return false;
       if (msg.type === "assistant") return observeAssistant(msg);
@@ -98,9 +145,17 @@ export function createChatTurnTracker(): ChatTurnTracker {
       if (msg.subtype === "model_refusal_fallback" && msg.scope !== "local") {
         turn.fallbackFrom = typeof msg.original_model === "string" ? msg.original_model : sessionModel;
         turn.category = refusalCategory("refusal", { category: msg.api_refusal_category });
+        withdraw(msg.retracted_message_uuids);
       }
       return false;
     },
+    addText(text) {
+      turn.texts.push({ ...current, text, goesOn: turn.resumed });
+      turn.resumed = false;
+      return bubble();
+    },
+    bubble,
+    allText: () => turn.texts.map((t) => t.text).join(""),
     settle(result) {
       const res = fields(result);
       const { answeredBy, fallbackFrom, category, noticeStop, billing } = turn;

@@ -81,6 +81,28 @@ describe("cc runner — a turn that did not end normally (#14551)", () => {
     expect(stopEvents()).toEqual([{ outcome: "cut", stop_reason: "max_tokens", model: AGENT_DEFAULT_MODEL, runner: "cc-soleur-go" }]);
   });
 
+  it("cut four times: the bubble keeps every part, and the CLI's instruction is not in it", async () => {
+    const t = await start();
+    const parts = ["1 ", "2 ", "3 ", "4"].flatMap((p) => [f.answer(p), f.resumeInstruction()]).slice(0, -1);
+    await t.play(f.init(), ...parts, f.cutNotice(), f.cutResult());
+    expect(t.texts).toEqual(["1 ", "1 2 ", "1 2 3 ", "1 2 3 4", `1 2 3 4\n\n${stoppedTurnCopy("cut")}`]);
+  });
+
+  it("cut once, then completed: the last text is the whole answer", async () => {
+    const t = await start();
+    await t.play(f.init(), f.answer("first half,"), f.resumeInstruction(), f.answer(" second half."), f.result());
+    expect(t.texts.at(-1)).toBe("first half, second half.");
+    expect(t.turnEnds).toEqual([{ authFailure: false }]);
+    expect(stopEvents()).toEqual([]);
+  });
+
+  it("refused by both models after partial answers: the last one, then our copy", async () => {
+    const t = await start();
+    await t.play(f.init(), ...f.refusedTwice("Partial B."), f.refusalNotice(), f.refusedResult());
+    expect(t.texts.at(-1)).toBe(`Partial B.\n\n${stoppedTurnCopy("refused")}`);
+    expect(stopEvents()).toHaveLength(1);
+  });
+
   it("the partial answer of one turn does not reach the next one", async () => {
     const t = await start();
     await t.play(f.init(), f.answer("first answer"), f.result());

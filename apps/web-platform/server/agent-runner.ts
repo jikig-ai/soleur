@@ -2491,13 +2491,14 @@ are the requirements to implement.`;
         if (Array.isArray(content)) {
           for (const block of content) {
             if (block.type === "text") {
-              fullText += block.text;
+              const bubble = turnTracker.addText(block.text);
+              fullText = turnTracker.allText();
               // Skip final text emission if partials already streamed this content
               // (client already has the full text via cumulative partial:true messages)
               if (!hasStreamedPartials) {
                 sendToClient(userId, {
                   type: "stream",
-                  content: block.text,
+                  content: bubble,
                   partial: false,
                   leaderId: streamLeaderId,
                 });

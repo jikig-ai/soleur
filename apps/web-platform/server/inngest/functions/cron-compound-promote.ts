@@ -689,6 +689,8 @@ interface ProposedCluster {
 interface ClusterCallResult {
   clusters: ProposedCluster[];
   unusable: ClusterUnusableReason | null;
+  /** Only in outputs from before #14551. */
+  truncated?: boolean;
 }
 
 /** A proposal plus the diff the SERVER derived for it; the only shape the apply step reads. */
@@ -2179,8 +2181,8 @@ export async function cronCompoundPromoteHandler({
       // top-up cut; trigger tracked in #10977).
       return { clusters: (parsed.clusters as ProposedCluster[]).slice(0, editCap), unusable: null };
     }, MAX_RUN_DURATION_MS));
-    // `??`: a step memoized before this field existed has none.
-    const clusterUnusable = clusterResult.unusable ?? null;
+    // A step memoized before `unusable` existed says `truncated` instead.
+    const clusterUnusable = clusterResult.unusable ?? (clusterResult.truncated ? "max_tokens" : null);
     const noClusterStatus = clusterUnusable === null ? "no-qualifying-clusters" : "anthropic-truncated";
 
     // Summaries for phase 2 come from the corpus already collected, keyed by path. A

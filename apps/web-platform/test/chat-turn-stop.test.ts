@@ -98,6 +98,59 @@ describe("createChatTurnTracker", () => {
   });
 });
 
+describe("the text of a turn that the CLI recovered", () => {
+  const play = (...messages: unknown[]) => {
+    const t = createChatTurnTracker();
+    const hidden: boolean[] = [];
+    for (const m of messages) {
+      hidden.push(t.observe(m));
+      const { type, message } = m as { type: string; message?: { content: { text: string }[] } };
+      if (type === "assistant" && !hidden.at(-1)) t.addText(message?.content[0].text ?? "");
+    }
+    return { t, hidden };
+  };
+
+  it("goes on after a cut, and replaces nothing", () => {
+    const { t, hidden } = play(f.answer("intro."), f.answer("one "), f.resumeInstruction(), f.answer("two "), f.resumeInstruction(), f.answer("three"));
+    expect(hidden).toEqual([false, false, true, false, true, false]);
+    expect(t.bubble()).toBe("one two three");
+    expect(t.allText()).toBe("intro.one two three");
+  });
+
+  it("drops a refused text that was tried again, by whichever field names it", () => {
+    expect(play(...f.refusedTwice("Answer B.")).t.allText()).toBe("Answer B.");
+    const [first, retry, second, notice, last] = f.refusedTwice("Answer B.");
+    expect(play(first, retry).t.allText()).toBe("");
+    expect(play(second, notice).t.allText()).toBe("");
+    expect(play(second, last).t.allText()).toBe("Answer B.");
+    expect(play(f.namedAnswer("Before.", "0"), first, retry, second, notice, last).t.allText()).toBe("Before.Answer B.");
+  });
+
+  it("starts empty after a result", () => {
+    const { t } = play(f.answer("one"), f.resumeInstruction());
+    t.settle(f.result());
+    t.observe(f.answer("two"));
+    expect(t.addText("two")).toBe("two");
+    expect(t.allText()).toBe("two");
+  });
+
+  it("hides the CLI's own instructions only: not a tool result, not a message without the mark", () => {
+    const { t } = play();
+    const user = (extra: object, content: unknown = [{ type: "text", text: "hello" }]) => ({ type: "user", message: { role: "user", content }, ...extra });
+    expect(t.observe(user({ isSynthetic: true }))).toBe(true);
+    expect(t.observe(user({ isSynthetic: true }, "hello"))).toBe(true);
+    expect(t.observe(user({ isSynthetic: true, parent_tool_use_id: "toolu_1" }))).toBe(true);
+    expect(t.observe(user({}))).toBe(false);
+    expect(t.observe(user({ isSynthetic: true, tool_use_result: "out" }))).toBe(false);
+    expect(t.observe(user({ isSynthetic: true }, [{ type: "tool_result", tool_use_id: "toolu_1", content: "out" }, { type: "text", text: "x" }]))).toBe(false);
+  });
+
+  it("a cut inside a subagent does not join the main answer", () => {
+    const { t } = play(f.answer("one"), { ...f.resumeInstruction(), parent_tool_use_id: "toolu_1" }, f.answer("two"));
+    expect(t.bubble()).toBe("two");
+  });
+});
+
 describe("stoppedTurnCopy", () => {
   it("is the approved draft, word for word, and exists only for refused and cut", () => {
     expect(stoppedTurnCopy("refused")).toBe(

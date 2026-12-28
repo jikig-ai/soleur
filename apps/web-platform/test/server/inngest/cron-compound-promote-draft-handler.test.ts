@@ -375,6 +375,11 @@ describe("an unusable model answer is reported with its stop reason and never pa
     expect(last).not.toHaveProperty("cluster_unusable");
   });
 
+  it("a cluster step memoized before `unusable` existed, whose answer was cut, reads as cut", async () => {
+    const { last } = await run(new Map<string, unknown>([["anthropic-cluster", { clusters: [], truncated: true }]]));
+    expect(last).toMatchObject({ status: "anthropic-truncated", cluster_unusable: "max_tokens" });
+  });
+
   it("the cluster call sends high effort with its schema", async () => {
     stubModel([], {});
     await run();

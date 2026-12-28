@@ -794,13 +794,13 @@ export async function postAnthropicMessage(args: {
 
   // MEASURED on prd 2026-09-19 with EXECUTION_MODEL (then Sonnet 5 — #5849; now Sonnet 5.5):
   // position 0 held a thinking block and the structured-output text sat behind it, so
-  // the old positional read returned "" while the answer was billed. Take the first
-  // TEXT block — selection is an ALLOWLIST, since a `!== "thinking"` denylist returns
+  // the old positional read returned "" while the answer was billed. Take the last
+  // TEXT block (an earlier one can hold unfinished JSON on 5.6) — selection is an ALLOWLIST, since a `!== "thinking"` denylist returns
   // undefined on tool_use / redacted_thinking and reopens the same class. An empty,
   // thinking-only, or non-array response still yields "" so every caller's
   // empty-guard keeps its meaning (#8392).
   const text = Array.isArray(data.content)
-    ? (data.content.find((b) => b.type === "text")?.text ?? "")
+    ? (data.content.findLast((b) => b.type === "text")?.text ?? "")
     : "";
   const category = refusalCategory(data.stop_reason, data.stop_details);
   return { text, stopReason: data.stop_reason, ...(category ? { refusalCategory: category } : {}) };

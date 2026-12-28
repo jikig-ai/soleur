@@ -1275,7 +1275,7 @@ describe("postAnthropicMessage (shared Anthropic transport)", () => {
   // #8392 — EXECUTION_MODEL has been a Sonnet since #5849 (5.5 today), and Sonnet runs
   // adaptive thinking when `thinking` is omitted, so content[0] is a thinking block
   // (display "omitted" → `thinking: ""`) and the structured-output text follows it.
-  it("#8392 — returns the first TEXT block when a thinking block precedes it", async () => {
+  it("#8392 — returns the TEXT block when a thinking block precedes it", async () => {
     fetchSpy.mockResolvedValue(
       okResponse({
         content: [
@@ -1318,9 +1318,9 @@ describe("postAnthropicMessage (shared Anthropic transport)", () => {
   });
 
   // Set cardinality: with one text block per fixture, `first` / `last` / join-all are
-  // indistinguishable. Measured — a reversed find and a filter().join() both survived
+  // indistinguishable. Measured — a find from the other end and a filter().join() both survived
   // the suite until this case existed.
-  it("#8392 — returns the FIRST text block when several follow the thinking block", async () => {
+  it("#8392 — returns the LAST text block when several follow the thinking block: an earlier one can hold unfinished JSON", async () => {
     fetchSpy.mockResolvedValue(
       okResponse({
         content: [
@@ -1339,7 +1339,7 @@ describe("postAnthropicMessage (shared Anthropic transport)", () => {
       messages: [{ role: "user", content: "cluster these" }],
     });
 
-    expect(result.text).toBe("FIRST");
+    expect(result.text).toBe("SECOND");
   });
 
   // Selection must be an ALLOWLIST of `text`, not a denylist of `thinking`. The API

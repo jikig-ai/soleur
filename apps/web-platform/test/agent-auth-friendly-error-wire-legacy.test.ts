@@ -557,6 +557,18 @@ describe("legacy runner — a turn that did not end normally (#14551)", () => {
     expect(statusWrites.at(-1)?.payload).toMatchObject({ status: "waiting_for_user" });
   });
 
+  test.each([
+    ["cut once, then completed", [f.answer("first half,"), f.resumeInstruction(), f.answer(" second half.")], [f.result()], undefined, "first half, second half."],
+    ["refused twice, then answered by the fallback model", f.refusedTwice("Answer B."), [f.result()], undefined, "Answer B."],
+    ["refused by both models", f.refusedTwice("Partial B."), [f.refusalNotice(), f.refusedResult()], f.VENDOR_REFUSAL_TEXT, `Partial B.\n\n${stoppedTurnCopy("refused")}`],
+  ] as const)("%s: the last live frame and the stored row are the answer, without the CLI's instruction", async (_n, parts, ending, echo, want) => {
+    await run([f.init(), ...parts, ...ending], echo);
+    const streams = sent().filter((x) => x.type === "stream");
+    expect(streams.at(-1)).toMatchObject({ content: want, partial: false });
+    expect(assistantRows()).toEqual([want]);
+    expect(JSON.stringify(streams)).not.toMatch(/Output token limit hit|safety classifier/);
+  });
+
   test("the copy is sent live even when partial frames were streamed", async () => {
     const partial = { type: "user", session_id: "sess-1", message: { content: [{ type: "text", text: "streamed" }] } };
     await run([f.init(), partial, f.answer("streamed"), f.refusalNotice(), f.refusedResult()], f.VENDOR_REFUSAL_TEXT);

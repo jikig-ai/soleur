@@ -9,7 +9,7 @@
  * The ledger is an append-only JSONL file that is committed. It holds enums, numbers, model ids and a commit, never
  * error text, paths or model output; the strict schema below enforces that on every write and read.
  */
-import { appendFileSync, closeSync, existsSync, fsyncSync, openSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, fsyncSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { z } from "zod";
 import { applyCaseBudget } from "./probe-budget";
 
@@ -25,6 +25,8 @@ export const CHAT_BUDGET_USD = 0.4;
 export const CHAT_RESERVATION_USD = 2.1;
 /** `selectChapter` has no budget: four full answers at $5.12 (measured) plus input. */
 export const ROUTING_RESERVATION_USD = 6.8;
+/** Booked when the API rejected the routing call: one full answer, because the CLI can hide a broken stream behind a later 429. */
+export const ROUTING_REJECTED_USD = 1.3;
 export const LEADER_OUTPUT_TOKENS = 4096;
 
 const PER_TOKEN = 1 / 1_000_000;
@@ -130,6 +132,8 @@ const LINE = z.discriminatedUnion("t", [
       stop: z.string().regex(/^[a-z_]{1,40}$/).nullable(),
       usd,
       basis: z.enum(["measured", "reserved"]),
+      /** Tool calls that a leader run executed. Null for chat and for a run that crashed. */
+      tools: z.number().int().nonnegative().nullable(),
     })
     .strict(),
 ]);
@@ -182,6 +186,30 @@ export class Ledger {
     } finally {
       closeSync(fd);
     }
+  }
+}
+
+/** One run at a time: two would pay for the same cell and leave two results for it. Returns the release. */
+export function lockLedger(path: string): () => void {
+  const lock = `${path}.lock`;
+  for (;;) {
+    try {
+      writeFileSync(lock, String(process.pid), { flag: "wx" });
+      return () => rmSync(lock, { force: true });
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+    }
+    const owner = Number(readFileSync(lock, "utf8"));
+    if (!Number.isInteger(owner) || owner <= 0 || isAlive(owner)) throw new LedgerError(`another run holds ${lock}`);
+    rmSync(lock);
+  }
+}
+function isAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code !== "ESRCH";
   }
 }
 
@@ -248,12 +276,13 @@ const PERMIT_TOKEN = Symbol("permit");
 
 /**
  * The only way to spend. Reserve, read the ledger again, and withdraw if the arm's sub-cap or the total would be passed;
- * then call, and book the measured cost, or the whole reservation when the cost is unknown or the call threw.
+ * then call, and book the measured cost, or the whole reservation when the cost is unknown or the call threw. `atMostUsd` is
+ * the call's own upper bound for an unknown cost.
  */
 export async function runReserved<T>(
   ledger: Ledger,
   reservation: Reservation,
-  call: (permit: Permit) => Promise<{ value: T; costUsd: number | null }>,
+  call: (permit: Permit) => Promise<{ value: T; costUsd: number | null; atMostUsd?: number }>,
 ): Promise<{ value: T; costUsd: number; basis: "measured" | "reserved" }> {
   if (!isCost(reservation.usd)) throw new LedgerError("a reservation must be a positive amount");
   const id = 1 + ledger.read().reduce((max, l) => (l.t === "reserve" ? Math.max(max, l.id) : max), 0);
@@ -271,9 +300,9 @@ export async function runReserved<T>(
 
   const permit = new Permit(PERMIT_TOKEN, reservation.calls ?? 1);
   try {
-    const { value, costUsd } = await call(permit);
+    const { value, costUsd, atMostUsd } = await call(permit);
     const known = isCost(costUsd);
-    const booked = known ? costUsd : reservation.usd;
+    const booked = known ? costUsd : isCost(atMostUsd) ? Math.min(atMostUsd, reservation.usd) : reservation.usd;
     const basis = known ? "measured" : "reserved";
     ledger.append({ t: "book", id, usd: booked, basis });
     return { value, costUsd: booked, basis };
@@ -332,8 +361,8 @@ export function askedModel(cell: string, models: { from: string; to: string }): 
 type Settled = { state: "todo" } | { state: "unmeasured" } | { state: "done"; end: EndLine };
 
 /**
- * What is known about one cell. A start without an end is a crashed run. A crash, or a switch run whose first turn did
- * not think and call a tool, is repeated once.
+ * What is known about one cell. A start without an end is a crashed run. A crash, or a run whose first turn did not
+ * think (and call a tool, in a switch run), is repeated once.
  */
 export function settle(lines: readonly LedgerLine[], cell: string, models: { from: string; to: string }): Settled {
   const ends = lines.filter((l): l is EndLine => l.t === "end" && l.cell === cell);
@@ -346,9 +375,12 @@ export function settle(lines: readonly LedgerLine[], cell: string, models: { fro
   const end = decisive[0] ?? (noThinking.length > 1 ? noThinking[1] : undefined);
   if (!end) return crashes > 1 ? { state: "unmeasured" } : { state: "todo" };
   if (end.outcome === "budget-stop") return { state: "unmeasured" };
-  // After a refusal the CLI answers from its fallback model: that is a refusal, not a wrong model. A switch run that did not
-  // think ended at turn 1, which is on the other model by design.
-  if (end.served !== askedModel(cell, models) && end.outcome !== "refused" && end.outcome !== "no-thinking") return { state: "unmeasured" };
+  // Without a thinking block the history check never ran, so nothing was learned. On the old model, task 2 is an ordinary
+  // failure within the ten of twelve.
+  if (end.outcome === "no-thinking" && cell !== chatCell(2, "from")) return { state: "unmeasured" };
+  // After a refusal the CLI answers from its fallback model: that is a refusal, not a wrong model. A switch run that is refused
+  // at turn 1 was refused by the other model.
+  if (end.served !== askedModel(cell, models) && end.outcome !== "refused") return { state: "unmeasured" };
   return { state: "done", end };
 }
 
@@ -365,8 +397,7 @@ const failed = (s: Settled) => s.state === "done" && s.end.outcome !== "passed";
 export function nextChatCell(lines: readonly LedgerLine[]): string | null {
   const models = modelsOf(lines);
   const at = (cell: string) => settle(lines, cell, models);
-  const lost = CHAT_TASKS.filter((t) => ["unmeasured", "done"].includes(at(chatCell(t, "from")).state) && !passed(at(chatCell(t, "from"))));
-  if (lost.length > CHAT_TASKS.length - CHAT_MIN_PASSES || lost.some((t) => CHAT_REQUIRED.includes(t))) return null;
+  if (chatFindings(lines).gaps.length > 0) return null;
   for (const task of CHAT_ORDER) {
     const from = at(chatCell(task, "from"));
     if (from.state === "todo") return chatCell(task, "from");
@@ -393,6 +424,7 @@ export function nextLeaderCell(lines: readonly LedgerLine[]): string | null {
   const models = modelsOf(lines);
   const at = (cell: string) => settle(lines, cell, models);
   const cells = (role: LeaderArmRole) => LEADER_CLASSES.flatMap((c) => LEADER_KINDS.map((k) => leaderCell(c, k, role)));
+  if (leaderFindings(lines).gaps.length > 0) return null;
   const plan = [...cells("from"), ...cells("high"), ...SWITCHES.map(switchCell)];
   const next = plan.find((c) => at(c).state === "todo");
   if (next) return next;
@@ -433,6 +465,17 @@ export function chatOutcome(end: TurnEnd | null, result: { subtype?: string; api
  * `selectChapter` hands back only the served model and the CLI's error text. Its options name no fallback model, so another
  * served model means that the CLI fell back after a refusal; for some categories it falls back to the other arm's model.
  */
+/** The status in the CLI's error text. A 429 has its own wording. */
+const cliStatus = (reason: string) => /API Error: (?:Request rejected \()?(\d{3})\b/.exec(reason)?.[1];
+
+/** An upper bound for a routing call that the API rejected before any answer, else undefined: the whole reservation. */
+export function routingAtMostUsd(result: { kind: string; reason?: string; servedModel?: string; routingCostUsd?: number }): number | undefined {
+  if (result.kind !== "router-error" || result.servedModel !== undefined || result.routingCostUsd !== 0) return undefined;
+  const reason = result.reason ?? "";
+  const rejected = ["400", "401", "402", "403", "429", "529"].includes(cliStatus(reason) ?? "") || /Credit balance is too low/.test(reason);
+  return rejected ? ROUTING_REJECTED_USD : undefined;
+}
+
 export function routingOutcome(
   result: { kind: string; chapterIndex?: number; reason?: string; servedModel?: string },
   want: { model: string; chapter: number },
@@ -444,7 +487,7 @@ export function routingOutcome(
   if (reason === "empty_reply") return "error";
   if (/safeguards flagged/.test(reason)) return "refused";
   if (/output token maximum|context window limit/.test(reason)) return "cut";
-  const status = /API Error: (\d{3})\b/.exec(reason)?.[1];
+  const status = cliStatus(reason);
   return failureOutcome(status === undefined ? undefined : Number(status));
 }
 
@@ -472,6 +515,8 @@ export type Verdict = {
   verdict: "pass" | "hold" | "not-measured";
   reasons: string[];
   effort?: "high" | "medium";
+  /** What no further run can clear, so the arm stops. */
+  final: string[];
   cost: { fromUsd: number; toUsd: number; ratio: number | null; cells: number };
 };
 /** The date of a recorded CPO decision to accept a surface that costs over 25% more. */
@@ -492,31 +537,40 @@ function compareCost(pairs: readonly (readonly [Settled, Settled])[]): Verdict["
   return { fromUsd: from / 1_000_000, toUsd: to / 1_000_000, ratio: from > 0 ? to / from : null, cells };
 }
 
-function conclude(holds: string[], gaps: string[], cost: Verdict["cost"], decision: CostDecision): Verdict {
+/** `gaps` cannot be cleared by any run that is left; `todo` are cells that have not run yet. */
+type Findings = { holds: string[]; gaps: string[]; todo: string[] };
+
+function conclude({ holds: held, gaps: final, todo }: Findings, cost: Verdict["cost"], decision: CostDecision): Verdict {
+  const holds = [...held];
+  const gaps = [...final, ...todo];
   if (cost.ratio === null) gaps.push("cost:no-measured-pair");
   else if (cost.ratio > COST_LINE_RATIO && !/^\d{4}-\d{2}-\d{2}$/.test(decision.cpoAcceptedOn ?? "")) holds.push("cost:over-25-percent");
-  if (holds.length > 0) return { verdict: "hold", reasons: [...holds, ...gaps], cost };
-  if (gaps.length > 0) return { verdict: "not-measured", reasons: gaps, cost };
-  return { verdict: "pass", reasons: [], cost };
+  if (holds.length > 0) return { verdict: "hold", reasons: [...holds, ...gaps], final, cost };
+  if (gaps.length > 0) return { verdict: "not-measured", reasons: gaps, final, cost };
+  return { verdict: "pass", reasons: [], final, cost };
 }
 
 /** Walks the fixed list of expected cells, so a run that never happened is seen. */
-export function chatVerdict(lines: readonly LedgerLine[], decision: CostDecision = {}): Verdict {
+function chatFindings(lines: readonly LedgerLine[]): Findings {
   const models = modelsOf(lines);
   const at = (cell: string) => settle(lines, cell, models);
   const holds: string[] = [];
   const gaps: string[] = [];
+  const todo: string[] = [];
+  const missing = (s: Settled, name: string) => (s.state === "todo" ? todo : gaps).push(name);
   if (models.from === models.to) gaps.push("same-model-twice");
 
   let oldPasses = 0;
+  let oldLeft = 0;
   for (const task of CHAT_TASKS) {
     const from = at(chatCell(task, "from"));
     const to = at(chatCell(task, "to"));
-    if (from.state !== "done") gaps.push(`task-${task}:old-model-not-measured`);
+    if (from.state === "todo") oldLeft += 1;
+    if (from.state !== "done") missing(from, `task-${task}:old-model-not-measured`);
     else if (passed(from)) oldPasses += 1;
     else if (CHAT_REQUIRED.includes(task)) gaps.push(`task-${task}:old-model-failed`);
     if (to.state !== "done") {
-      gaps.push(`task-${task}:new-model-not-measured`);
+      missing(to, `task-${task}:new-model-not-measured`);
       continue;
     }
     const reruns = [1, 2].map((n) => at(chatCell(task, "to", n)));
@@ -525,23 +579,35 @@ export function chatVerdict(lines: readonly LedgerLine[], decision: CostDecision
     } else if (task === 2 && failed(to)) {
       holds.push(`task-2:${to.end.outcome}`);
     } else if (needsReruns(task, from, to)) {
+      const open = reruns.find((r) => r.state !== "done");
       if (reruns.some(failed)) holds.push(`task-${task}:${to.end.outcome}`);
-      else if (!reruns.every(passed)) gaps.push(`task-${task}:rerun-not-measured`);
+      else if (open) missing(open, `task-${task}:rerun-not-measured`);
     }
   }
-  if (oldPasses < CHAT_MIN_PASSES) gaps.push(`old-model-passes:${oldPasses}`);
+  if (oldPasses < CHAT_MIN_PASSES) (oldPasses + oldLeft < CHAT_MIN_PASSES ? gaps : todo).push(`old-model-passes:${oldPasses}`);
+  return { holds, gaps, todo };
+}
+
+export function chatVerdict(lines: readonly LedgerLine[], decision: CostDecision = {}): Verdict {
+  const models = modelsOf(lines);
+  const at = (cell: string) => settle(lines, cell, models);
 
   const pairs = CHAT_TASKS.filter((t) => !CHAT_COST_EXCLUDED.includes(t)).map(
     (t) => [at(chatCell(t, "from")), at(chatCell(t, "to"))] as const,
   );
-  return conclude(holds, gaps, compareCost(pairs), decision);
+  return conclude(chatFindings(lines), compareCost(pairs), decision);
 }
 
-export function leaderVerdict(lines: readonly LedgerLine[], decision: CostDecision = {}): Verdict {
+const calledTool = (s: Settled) => passed(s) && s.state === "done" && (s.end.tools ?? 0) > 0;
+const calledNone = (s: Settled) => passed(s) && s.state === "done" && s.end.tools === 0;
+
+function leaderFindings(lines: readonly LedgerLine[]): Findings & { effort: "high" | "medium" } {
   const models = modelsOf(lines);
   const at = (cell: string) => settle(lines, cell, models);
   const holds: string[] = [];
   const gaps: string[] = [];
+  const todo: string[] = [];
+  const missing = (s: Settled, name: string) => (s.state === "todo" ? todo : gaps).push(`${name}:not-measured`);
   if (models.from === models.to) gaps.push("same-model-twice");
 
   /** A cut answer in the stress case is recorded and decides nothing. */
@@ -550,8 +616,9 @@ export function leaderVerdict(lines: readonly LedgerLine[], decision: CostDecisi
       for (const kind of LEADER_KINDS) {
         const s = at(leaderCell(cls, kind, role));
         const name = `${cls}:${kind}:${role}`;
-        if (s.state !== "done") gaps.push(`${name}:not-measured`);
+        if (s.state !== "done") missing(s, name);
         else if (failed(s) && !(isCut(s) && (kind === "stress" || !cutIsFailure))) onFailure.push(`${name}:${s.end.outcome}`);
+        else if (passed(s) && s.end.tools === null) gaps.push(`${name}:tool-calls-unknown`);
       }
     }
   };
@@ -559,15 +626,36 @@ export function leaderVerdict(lines: readonly LedgerLine[], decision: CostDecisi
   const effort = highWasCut(at) ? "medium" : "high";
   check("high", holds, false);
   if (effort === "medium") check("medium", holds, true);
+  // A model that ends its turn without acting also "passes", and is cheaper.
+  for (const cls of LEADER_CLASSES) {
+    const run = (kind: string, role: LeaderArmRole) => at(leaderCell(cls, kind, role));
+    const prod = ["prod1", "prod2"];
+    if (prod.some((k) => calledTool(run(k, "from"))) && prod.every((k) => calledNone(run(k, effort)))) holds.push(`${cls}:no-action`);
+    if (calledTool(run("stress", "from")) && calledNone(run("stress", effort))) holds.push(`${cls}:stress:no-action`);
+  }
   for (const direction of SWITCHES) {
     const s = at(switchCell(direction));
-    if (s.state !== "done") gaps.push(`switch-${direction}:not-measured`);
+    if (s.state !== "done") missing(s, `switch-${direction}`);
+    // The API accepted the other model's history before this answer was cut.
+    else if (isCut(s)) continue;
+    // Only turn 1 of "up" is on the old model, and it says nothing about the new one.
+    else if (direction === "up" && s.end.outcome === "refused" && s.end.served === models.from) gaps.push(`switch-${direction}:old-model-refused`);
     else if (failed(s)) holds.push(`switch-${direction}:${s.end.outcome}`);
   }
+  return { holds, gaps, todo, effort };
+}
+
+export function leaderVerdict(lines: readonly LedgerLine[], decision: CostDecision = {}): Verdict {
+  const models = modelsOf(lines);
+  const at = (cell: string) => settle(lines, cell, models);
+  const findings = leaderFindings(lines);
+  const { effort } = findings;
 
   const pairs = LEADER_CLASSES.flatMap((c) =>
     ["prod1", "prod2"].map((k) => [at(leaderCell(c, k, "from")), at(leaderCell(c, k, effort))] as const),
   );
-  const result = conclude(holds, gaps, compareCost(pairs), decision);
+  // Cheaper because it did not act is no saving. The other mismatches stay in: they can only make the new model look dearer.
+  const fair = pairs.filter(([a, b]) => !(calledTool(a) && calledNone(b) && a.state === "done" && b.state === "done" && b.end.usd < a.end.usd));
+  const result = conclude(findings, compareCost(fair), decision);
   return result.verdict === "pass" ? { ...result, effort } : result;
 }

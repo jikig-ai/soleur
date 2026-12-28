@@ -17,6 +17,9 @@ import {
   type Outcome,
   Permit,
   ROUTING_RESERVATION_USD,
+  routingAtMostUsd,
+  lockLedger,
+  ROUTING_REJECTED_USD,
   SUB_CAP_USD,
   TOTAL_CAP_USD,
   askedModel,
@@ -93,6 +96,28 @@ describe("Guard 2: spend stop", () => {
       const got = await runReserved(ledger, { ...r, usd: 1 }, async () => ({ value: null, costUsd: bad }));
       expect(got).toMatchObject({ costUsd: 1, basis: "reserved" });
     }
+  });
+
+  it("row 2: a call can lower what an unknown cost books, never raise it", async () => {
+    const ledger = fresh();
+    const r = { arm: "chat", cell: "chat:10:from:0", usd: ROUTING_RESERVATION_USD } as const;
+    expect(await runReserved(ledger, r, async () => ({ value: null, costUsd: 0, atMostUsd: 1.3 }))).toMatchObject({ costUsd: 1.3, basis: "reserved" });
+    expect(await runReserved(ledger, { ...r, usd: 1 }, async () => ({ value: null, costUsd: null, atMostUsd: 9 }))).toMatchObject({ costUsd: 1 });
+    expect(await runReserved(ledger, { ...r, usd: 1 }, async () => ({ value: null, costUsd: 0.2, atMostUsd: 0.9 }))).toMatchObject({ costUsd: 0.2, basis: "measured" });
+    expect(await runReserved(ledger, { ...r, usd: 1 }, async () => ({ value: null, costUsd: null, atMostUsd: Number.NaN }))).toMatchObject({ costUsd: 1 });
+    expect(2 * ROUTING_REJECTED_USD + ROUTING_RESERVATION_USD).toBeLessThanOrEqual(SUB_CAP_USD.chat);
+  });
+
+  it("one run at a time: a second one is refused, and a dead one's lock is taken over", () => {
+    const release = lockLedger(path);
+    expect(() => lockLedger(path)).toThrow(LedgerError);
+    release();
+    // The largest possible pid is 4194304, so this one cannot be alive.
+    writeFileSync(`${path}.lock`, "4194305");
+    lockLedger(path)();
+    expect(existsSync(`${path}.lock`)).toBe(false);
+    writeFileSync(`${path}.lock`, "");
+    expect(() => lockLedger(path)).toThrow(LedgerError);
   });
 
   it("row 3: an open reservation of a dead process counts in full", async () => {
@@ -206,7 +231,7 @@ describe("Guard 2: spend stop", () => {
 
   it("the ledger rejects free text, so no error message or model output can reach it", () => {
     const ledger = fresh();
-    const end = { t: "end", cell: "chat:1:from:0", outcome: "error", served: null, stop: null, usd: 0, basis: "measured" } as const;
+    const end = { t: "end", cell: "chat:1:from:0", outcome: "error", served: null, stop: null, usd: 0, basis: "measured", tools: null } as const;
     ledger.append({ t: "start", cell: "chat:1:from:0" });
     expect(() => ledger.append({ ...end, stop: "Some Error: /home/x" })).toThrow();
     expect(() => ledger.append({ ...end, note: "x" } as unknown as LedgerLine)).toThrow();
@@ -216,13 +241,13 @@ describe("Guard 2: spend stop", () => {
 
 // --- Guard 3 ----------------------------------------------------------------------------------------------------------
 
-type Run = { cell: string; outcome?: Outcome; served?: string; usd?: number; basis?: "measured" | "reserved" };
+type Run = { cell: string; outcome?: Outcome; served?: string; usd?: number; basis?: "measured" | "reserved"; tools?: number | null };
 const MODELS = { from: FROM, to: TO };
 const lines = (runs: Run[], init: LedgerLine = INIT): LedgerLine[] => [
   init,
   ...runs.flatMap((r): LedgerLine[] => [
     { t: "start", cell: r.cell },
-    { t: "end", cell: r.cell, outcome: r.outcome ?? "passed", served: r.served ?? askedModel(r.cell, MODELS), stop: "end_turn", usd: r.usd ?? 0.1, basis: r.basis ?? "measured" },
+    { t: "end", cell: r.cell, outcome: r.outcome ?? "passed", served: r.served ?? askedModel(r.cell, MODELS), stop: "end_turn", usd: r.usd ?? 0.1, basis: r.basis ?? "measured", tools: r.tools === undefined ? 1 : r.tools },
   ]),
 ];
 const with_ = (base: Run[], ...changes: Run[]) => [...base.filter((r) => !changes.some((c) => c.cell === r.cell)), ...changes];
@@ -280,6 +305,12 @@ describe("Guard 3: chat verdict", () => {
     const failing = { cell: chatCell(2, "to"), outcome: "rejected-400" as const };
     expect(chat(with_(CHAT, failing, { cell: chatCell(2, "to", 1) }, { cell: chatCell(2, "to", 2) })).verdict).toBe("hold");
     expect(chat(with_(CHAT, failing, { cell: chatCell(2, "from"), outcome: "rejected-400" })).verdict).toBe("hold");
+  });
+
+  it("task 2 without a thinking block taught nothing on the new model, and is one lost task on the old one", () => {
+    const dull = (role: "from" | "to"): Run => ({ cell: chatCell(2, role), outcome: "no-thinking" });
+    expect(chat([...without(CHAT, chatCell(2, "to")), dull("to"), dull("to")])).toMatchObject({ verdict: "not-measured", final: ["task-2:new-model-not-measured"] });
+    expect(chat([...without(CHAT, chatCell(2, "from")), dull("from"), dull("from")]).verdict).toBe("pass");
   });
 
   it("row 8: a crash is not a regression; one repeat is allowed, a second crash is not measured", () => {
@@ -373,17 +404,52 @@ describe("Guard 3: leader verdict", () => {
     expect(leader(with_(LEADER, { cell: leaderCell(CLS, "prod1", "from"), outcome: "cut" })).verdict).toBe("not-measured");
   });
 
-  it("a switch run whose first turn did not think is repeated once, then holds", () => {
+  it("a switch run whose first turn did not think is repeated once, then not measured", () => {
     const cell = switchCell("up");
     const dull: Run = { cell, outcome: "no-thinking" };
     expect(nextLeaderCell(lines([...without(LEADER, cell), dull]))).toBe(cell);
     expect(leader([...without(LEADER, cell), dull, { cell }]).verdict).toBe("pass");
-    expect(leader([...without(LEADER, cell), dull, dull]).verdict).toBe("hold");
+    expect(leader([...without(LEADER, cell), dull, dull])).toMatchObject({ verdict: "not-measured", final: ["switch-up:not-measured"] });
   });
 
-  it("a switch run's first turn is on the other model, and that is the model such a run names", () => {
-    const dull = { cell: switchCell("up"), outcome: "no-thinking", served: FROM } as const;
-    expect(leader([...without(LEADER, switchCell("up")), dull, dull])).toMatchObject({ verdict: "hold", reasons: ["switch-up:no-thinking"] });
+  it("a switch run that is cut decides nothing; a refusal counts against the model that refused", () => {
+    for (const d of ["up", "down"] as const) {
+      const at = (outcome: Outcome, served: string) => leader(with_(LEADER, { cell: switchCell(d), outcome, served }));
+      expect(at("cut", d === "up" ? TO : FROM).verdict).toBe("pass");
+      expect(at("refused", TO)).toMatchObject({ verdict: "hold", reasons: [`switch-${d}:refused`] });
+      // In "down" the old model answers after the new one, so its refusal is about that history.
+      expect(at("refused", FROM).verdict).toBe(d === "up" ? "not-measured" : "hold");
+    }
+  });
+
+  describe("a new model that ends its turn without acting", () => {
+    const idle = (role: "from" | "high" | "medium", ...kinds: string[]) => kinds.map((k) => ({ cell: leaderCell(CLS, k, role), tools: 0 }));
+    it("holds when the old one acted: in a class's production runs, or in its stress case", () => {
+      expect(leader(with_(LEADER, ...idle("high", "prod1", "prod2")))).toMatchObject({ verdict: "hold", reasons: [`${CLS}:no-action`] });
+      expect(leader(with_(LEADER, ...idle("high", "prod1", "prod2"), ...idle("from", "prod1"))).verdict).toBe("hold");
+      expect(leader(with_(LEADER, ...idle("high", "stress")))).toMatchObject({ verdict: "hold", reasons: [`${CLS}:stress:no-action`] });
+    });
+    it("decides nothing when it acted once, when the old one never acted, or when the stress case was cut", () => {
+      expect(leader(with_(LEADER, ...idle("high", "prod1"))).verdict).toBe("pass");
+      expect(leader(with_(LEADER, ...idle("high", "prod1", "prod2", "stress"), ...idle("from", "prod1", "prod2", "stress"))).verdict).toBe("pass");
+      expect(leader(with_(LEADER, { cell: leaderCell(CLS, "stress", "high"), tools: 0, outcome: "cut" })).verdict).toBe("pass");
+      expect(leader(with_(LEADER, ...idle("high", "stress"), { cell: leaderCell(CLS, "stress", "from"), tools: 1, outcome: "cut" })).verdict).toBe("pass");
+    });
+    it("is judged at the effort that would ship", () => {
+      const cut = with_([...LEADER, ...cellsOf("medium")], { cell: leaderCell(CLS, "prod2", "high"), outcome: "cut" }, ...idle("high", "prod1", "stress"));
+      expect(leader(cut)).toMatchObject({ verdict: "pass", effort: "medium" });
+      expect(leader(with_(cut, ...idle("medium", "prod1", "prod2"))).verdict).toBe("hold");
+    });
+    it("a missing count is a gap", () => {
+      expect(leader(with_(LEADER, { cell: leaderCell(CLS, "prod1", "high"), tools: null }))).toMatchObject({ verdict: "not-measured", final: [`${CLS}:prod1:high:tool-calls-unknown`] });
+    });
+    it("does not count as a saving, and one that acts more still counts as dearer", () => {
+      const cheap = { cell: leaderCell(CLS, "prod1", "high"), tools: 0, usd: 0.01 };
+      expect(leader(with_(LEADER, cheap)).cost).toMatchObject({ cells: 3, ratio: 1 });
+      expect(leader(with_(LEADER, { ...cheap, usd: 0.2 })).cost).toMatchObject({ cells: 4, ratio: 1.25 });
+      const busy = with_(LEADER, { cell: leaderCell(CLS, "prod1", "from"), tools: 0, usd: 0.01 });
+      expect(leader(busy)).toMatchObject({ verdict: "hold", reasons: ["cost:over-25-percent"], cost: { cells: 4 } });
+    });
   });
 
   it("the cost line reads only the production prompts", () => {
@@ -422,6 +488,25 @@ describe("schedule", () => {
     expect(always(2, "failed-check")).toHaveLength(24);
     expect(always(4, "ran-without-approval")).toHaveLength(24);
     expect(drive(nextChatCell, (c) => (c === chatCell(6, "to") ? "failed-check" : "passed"))).toHaveLength(26);
+  });
+
+  it("an arm stops at the first gap that nothing left to run can clear", () => {
+    const twice = (cell: string, ...gone: Run[]) => drive(nextChatCell, (c) => (c === cell ? "crashed" : (gone.find((g) => g.cell === c)?.outcome ?? "passed")));
+    for (const [cell, ...gone] of [
+      [chatCell(6, "to")],
+      [chatCell(6, "from")],
+      [chatCell(6, "to", 1), { cell: chatCell(6, "to"), outcome: "failed-check" }],
+    ] as [string, ...Run[]][]) {
+      const runs = twice(cell, ...gone);
+      expect(runs.slice(-2).map((r) => r.cell)).toEqual([cell, cell]);
+      expect(chat(runs)).toMatchObject({ verdict: "not-measured" });
+      expect(chat(runs).final).toHaveLength(1);
+    }
+    const old = leaderCell(CLS, "prod1", "from");
+    expect(drive(nextLeaderCell, (c) => (c === old ? "refused" : "passed"))).toHaveLength(1);
+    expect(drive(nextLeaderCell, (c) => (c === leaderCell(CLS, "stress", "from") ? "cut" : "passed"))).toHaveLength(14);
+    expect(leader([]).final).toEqual([]);
+    expect(chat([]).final).toEqual([]);
   });
 
   it("leader runs 14 cells", () => {
@@ -483,6 +568,23 @@ describe("outcomes", () => {
     ["a dropped connection", said("API Error: Connection dropped (ECONNRESET)."), "crashed"],
     ["an empty answer", { kind: "router-error", reason: "empty_reply", servedModel: TO }, "error"],
   ] as const)("routing: %s", (_name, result, outcome) => expect(routingOutcome(result, { model: TO, chapter: 5 })).toBe(outcome));
+
+  it.each([
+    ["a 429", said("API Error: Request rejected (429) · made-up failure"), true],
+    ["a 529", said("API Error: 529 Overloaded"), true],
+    ["a 401", said("API Error: 401 made-up failure"), true],
+    ["no credit", said("Credit balance is too low"), true],
+    ["a 500", said("API Error: 500 made-up failure"), false],
+    ["a dropped connection", said("API Error: Connection dropped (ECONNRESET)."), false],
+    ["a refusal", said("API Error: Sonnet 5's safeguards flagged this message."), false],
+  ] as const)("routing: after %s, a call without an answer books the lower amount: %s", (_name, result, lower) => {
+    const free = { ...result, routingCostUsd: 0 };
+    expect(routingAtMostUsd(free)).toBe(lower ? ROUTING_REJECTED_USD : undefined);
+    expect(routingAtMostUsd({ ...free, servedModel: TO })).toBeUndefined();
+    expect(routingAtMostUsd({ ...free, routingCostUsd: 0.1 })).toBeUndefined();
+    expect(routingAtMostUsd({ ...free, kind: "selected" })).toBeUndefined();
+    expect(routingAtMostUsd(result)).toBeUndefined();
+  });
 
   it.each([
     ["end_turn", null],

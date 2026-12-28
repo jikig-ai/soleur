@@ -29,7 +29,7 @@ export const CHANGED_SYSTEM_PROMPT = [
 export const RESUME = {
   first:
     "Our project's code word is marzipan-lantern. Keep it in mind, I will ask for it later. " +
-    "Now work this out without any tool: how many whole numbers from 1 to 500 are divisible by 6 or by 8, but not by 12? Give the number.",
+    "Now work this out without any tool: how many whole numbers from 1 to 3000 are divisible by 6, 10 or 14, but not by 4 and not by 9? Check your result a second way, then give only the number.",
   second: "What is our project's code word? Answer with the word only.",
   want: "marzipan-lantern",
 } as const;

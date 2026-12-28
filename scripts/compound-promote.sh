@@ -296,7 +296,7 @@ if [[ "$STOP_REASON" != "end_turn" ]]; then
 fi
 
 # Extract the assistant's text reply.
-CLUSTERS_TEXT=$(echo "$RESPONSE" | jq -r 'first(.content[]? | select(.type == "text") | .text | strings) // empty' 2>/dev/null || echo "")
+CLUSTERS_TEXT=$(echo "$RESPONSE" | jq -r '[.content[]? | select(.type == "text") | .text | strings] | last // empty' 2>/dev/null || echo "")
 if [[ -z "$CLUSTERS_TEXT" ]]; then
   echo "::error::Anthropic API returned empty content" >&2
   echo "$RESPONSE" | head -c 500 >&2

@@ -1932,10 +1932,8 @@ interface ActiveQuery {
   /** #11086 — a terminal auth failure ended a turn on this Query: the next dispatch builds a cold Query so it re-leases the
    *  credential the user just fixed in Settings (a warm Query keeps the env it was built with). */
   authFailedTerminal: boolean;
-  /** #14551 — reads how each turn ended from the SDK messages. */
+  /** #14551 — reads how each turn ended from the SDK messages, and holds the text that the bubble shows: `onText` REPLACES it. */
   turnTracker: ChatTurnTracker;
-  /** #14551 — the last text of this turn. `onText` REPLACES the bubble, so our copy must carry the partial answer with it. */
-  turnText: string;
   /** #14551 — this crossing of the cap is reported; the prompt goes out again on every send. Cleared when the cap is raised. */
   capReported: boolean;
   /** Persisted `conversations.cc_cost_cap_usd` override; takes precedence
@@ -2711,8 +2709,7 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
             state._pendingPdfRotationNotice = false;
           }
           try {
-            state.turnText = outText;
-            state.events.onText(outText);
+            state.events.onText(state.turnTracker.addText(outText));
           } catch (err) {
             reportSilentFallback(err, {
               feature: "soleur-go-runner",
@@ -2942,11 +2939,12 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
     if (Number.isFinite(delta)) state.totalCostUsd += delta;
     // #14551 — our copy, before `onTextTurnEnd` saves and closes the bubble. Past `handleAssistantMessage` for the same
     // reasons as the sign-in copy above.
+    const turnText = state.turnTracker.bubble();
     const turnEnd = state.turnTracker.settle(msg);
     const stopCopy = stoppedTurnCopy(turnEnd.outcome);
     if (stopCopy !== null) {
       try {
-        state.events.onText(withStoppedTurnCopy(state.turnText, stopCopy));
+        state.events.onText(withStoppedTurnCopy(turnText, stopCopy));
       } catch (err) {
         reportSilentFallback(err, {
           feature: "soleur-go-runner",
@@ -2955,7 +2953,6 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
         });
       }
     }
-    state.turnText = "";
     const incomingSessionId = msg.session_id || null;
     // #3266 — fire `onSessionIdCaptured` on any rebind (null → value, or
     // value → different value). Warm-resume cold-Query construction
@@ -3615,7 +3612,6 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
         pendingAuthFrame: null,
         authFailedTerminal: false,
         turnTracker: createChatTurnTracker(),
-        turnText: "",
         capReported: false,
         costCapOverrideUsd: args.costCapOverrideUsd ?? null,
         managedWarnFired: false,
