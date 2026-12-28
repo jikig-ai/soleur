@@ -16,6 +16,21 @@ requires_cpo_signoff: true
 
 # feat(security): untrusted-content labels for the remaining agent input surfaces
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-28. **Reviews used:** simplicity, TypeScript, architecture, product, legal, sharp-edges catalogue, one outside advisor, then security, test design and observability; the CTO agent ruled on every technical fork (F1 to F14, R1 to R11).
+
+What changed because of them:
+
+1. Board write results were wrongly listed as fixed-shape. They are now labelled behind the flag (R9).
+2. The routing step has its own text, because it must answer with a chapter number (C1).
+3. The flag read moved ahead of the turn-start status write (R6).
+4. The `flag-unresolved` event would have lost its tags; it now passes a null error and a cause name (R10).
+5. Cut: a second workflow census, a write-result shape file, an `executeTool` export and the pinned model id.
+6. Seven test cases that could not fail, or could not run as written, were replaced.
+
+Found on the way, not fixed here: follow-up messages in a live Concierge conversation lose the chapter context (R7, Phase 6).
+
 ## Overview
 
 Issue #10194 lists the places where hosted and scheduled agents still read outside text without the shared "this is data" label of
@@ -26,9 +41,10 @@ Built, and off after merge:
 
 1. a `document` label on PDF tables of contents and chapter text (five sites), behind the existing `untrusted-content-classify` flag;
 2. the `gh` note also on failed Bash commands, in the same sessions, plus `subagent` and `failed` fields on its log line;
-3. the `gh` label for the weekly machinery drain, behind a repository variable that is not set.
+3. the `gh` label for the weekly machinery drain, behind a repository variable that is not set;
+4. the shared `github` label on what the board write tools return, behind the same flag as 1 and 2.
 
-Recorded as out of scope with a reason: MCP tool error text, write results, the leader's `tool_result`, the other GitHub workflows,
+Recorded as out of scope with a reason: MCP tool error text, the GitHub write tools' results, the leader's `tool_result`, the other GitHub workflows,
 and the scheduled compound-promote prompt. Tests pin the result shapes those reasons depend on.
 
 No migration, no secret, no new application flag, no flag flip, no change to approval behaviour, no rewrite of tool output. Draft PR
@@ -54,17 +70,18 @@ only for sessions with web access. The leader path never resolves it.
 | Chapter slice in the leader user turn | `agent-runner.ts`, `leaderChapterFor` | own inline sanitiser, `<chapter-content>`, no label |
 | Table of contents in the Concierge system prompt | `soleur-go-runner.ts`, `buildSoleurGoSystemPrompt` | titles sanitised, no label |
 | Chapter slice in the Concierge user turn | `soleur-go-runner.ts`, `dispatchChapterRouted` | shared `sanitizeDocumentBody`, `<document>`, no label, `cache_control: ephemeral` |
-| Table of contents in the routing prompt | `pdf-chapter-router.ts`, `buildRouterSystemPrompt` | titles sanitised; only the question is labelled. One request, `tools: []`, reply parsed as a number |
+| Table of contents in the routing prompt | `pdf-chapter-router.ts`, `buildRouterSystemPrompt` | titles sanitised; only the question is labelled. One request, `tools: []`, reply matched to a chapter number or title |
 
 `DocumentExtractMeta` (`kb-document-resolver.ts`) is the object that carries the outline to both the Concierge prompt builder and its cached chapter context.
 
-**Tool errors.** The Concierge GitHub read tools return fixed texts or a status-only message. The legacy leader tools return
-`<prefix>: <message>`, where the message is a status and path, GitHub's own API message on a 403, our own validation text, or git push
-output with paths removed. `github-tools-untrusted.test.ts` already pins the error path as a bare error and holds a census that
-classifies every tool as a framed read or an unframed write.
+**Tool errors.** The Concierge GitHub read tools return fixed texts or a status-only message. The other tools return an API, database or
+own message. `github-tools-untrusted.test.ts` already pins the error path as a bare error for the GitHub tools and classifies each of them
+as a framed read or an unframed write.
 
-**Write results.** Fixed fields made by GitHub or by us: number, URLs, branch, run id, SHA. Existing tests pin all four shapes:
-`github-app-pr.test.ts` (pull request, issue), `push-branch-hardened.test.ts` and `trigger-workflow.test.ts`.
+**Write results.** The four GitHub write tools return fixed fields: number, URLs, branch, run id, SHA. Existing tests pin all four shapes:
+`github-app-pr.test.ts` (pull request, issue), `push-branch-hardened.test.ts` and `trigger-workflow.test.ts`. The board write tools (`workstream/workstream-tools.ts`, leader sessions)
+return the saved issue with its title and description. `workstream_issues_list` in the same file already returns those with the `github`
+label; the write tools do not. The issue does not name this surface; a review of this plan found it.
 
 **Leader `tool_result`** (`inngest/functions/agent-on-spawn-requested.ts`): JSON with ids, URLs, SHAs, a ref or the issue's label names;
 on failure `{error, status}` with the API's message (`status` can be absent), and `{error}` for an unknown tool. All six tools are writes;
@@ -85,8 +102,8 @@ conversation the runner's `chaptersGone` branch then clears the chapter context 
 traced this in code; nobody has run it. So a Concierge chapter slice normally reaches only the first turn of a live conversation, and the
 rebuild for a second PDF is reached only by tests today.
 
-**Compound-promote.** The manual patterns arm and the drafting prompt are fenced with a nonce. The scheduled corpus arm appends the
-learnings as JSON without a fence. That arm is the frozen baseline of the comparison on #10977, which also lists this fence as a follow-up.
+**Compound-promote.** Two of its three prompts are already fenced. The remaining one, the scheduled corpus arm, is the frozen baseline of the
+comparison on #10977, which also lists that work as a follow-up.
 
 ### Learnings applied
 
@@ -94,7 +111,7 @@ learnings as JSON without a fence. That arm is the frozen baseline of the compar
 - `security-issues/2026-07-11-wrapper-around-sanitizing-sibling-must-re-apply-the-sanitizer.md`: the sanitiser stays at every sink that has one.
 - `2026-10-19-a-fail-closed-gates-tests-asserted-the-safe-verdict-which-two-causes-produce.md`: an "off is unchanged" test needs an "on" twin that differs.
 - `2026-07-02-set-only-state-flag-is-a-cosmetic-guard-and-surface-conflation.md`: test each reader of the flag, not just the write.
-- `2026-06-10-workflow-spawns-skip-posttooluse-and-skeptic-mutation-probes.md`: hook delivery in workflow-spawned agents is not assumed.
+- `2026-06-10-workflow-spawns-skip-posttooluse-and-skeptic-mutation-probes.md`: test hook delivery, do not assume it.
 - `2026-05-11-chapter-chunked-dispatch-revival-and-tr4-pure-dispatch-refinement.md`: the chapter block is cached, so the label must be static text.
 
 ### Stack skill
@@ -103,18 +120,19 @@ learnings as JSON without a fence. That arm is the frozen baseline of the compar
 
 ### Property List
 
-- P1. With the classify flag on, each of the five chapter-document sites carries the `document` label ahead of the document text.
+- P1. With the classify flag on, each of the five chapter-document sites carries its label (`document`, or `document_outline` for the routing step) ahead of the document text.
 - P2. With the flag off, every one of those prompts is byte-identical to today's.
 - P3. In sessions that already get the `gh` note, a failed read-style `gh` command gets the same note. No other session changes.
 - P4. Each `untrusted-gh-frame` line says whether the call came from a subagent and whether the command failed. No line carries error text.
-- P5. With the repository variable unset, the drain passes exactly today's arguments.
-- P6. Every item on the "Work" list has a recorded disposition, and a shape that a reason depends on is pinned by a test.
+- P5. With the classify flag on, a successful board write returns the issue with the same label as the board list tool; with it off, today's bytes.
+- P6. With the repository variable unset, the drain passes exactly today's arguments.
+- P7. Every item on the "Work" list has a recorded disposition, and a shape that a reason depends on is pinned by a test.
 
 ### Cut List
 
 - A new flag for the document label: a combination nobody would measure (F2).
 - A log line per labelled turn: the label is a pure function of one boolean (F12).
-- Framing tool errors, write results or the leader's `tool_result`: live, and the content is ids, URLs and our own texts (F7, F8).
+- Framing tool errors, the GitHub write tools' results or the leader's `tool_result`: live, and the content is ids, URLs and API or own texts (F7, F8, R11).
 - A failure note for `Read` and `WebFetch`: the existing note texts and the scorer both need a result (F6).
 - An event option for the compound-promote fence: a switch with no user (F11).
 - Changing the stage A template that ships to customers (F10).
@@ -129,6 +147,7 @@ learnings as JSON without a fence. That arm is the frozen baseline of the compar
 | Brief: flag-gating the document text is a small step | The Concierge flag is read after the prompt is built, and the leader never reads it | Resolve before dispatch, only when the document has chapters; carry one boolean on `DocumentExtractMeta` (F3) |
 | #10194: "the leader's separate sanitiser" | One site, `agent-runner.ts`; swapping it for everyone would change live prompt text | Use the shared sanitiser in the flag-on branch only (F4) |
 | Brief: three GitHub Actions agents | Six files carry the action, and `schedule/SKILL.md` generates two more | A disposition for each; the existing carrier test gets a message that asks for one |
+| Brief and F7: write results have fixed shapes without issue text | True for the four GitHub write tools, not for the board write tools | Phase 4 labels those behind the flag (R9) |
 | ADR-287 addendum 2026-12-27: widening is tracked on #10194 | The owner question is #14836 | Say so in the new addendum |
 | #10195, 2026-10-25: "#10194 stays open until that line exists" (a `subagent=true` classify line from a dev session) | It does not exist and needs the flag on | `Ref`, never `Closes` (F14) |
 
@@ -141,11 +160,13 @@ Ruled by the CTO agent on 2026-12-28; rows in `knowledge-base/project/specs/feat
 | Surface | State after merge | Why this respects "dark or flag-gated, annotate-only" |
 |---|---|---|
 | PDF tables of contents, chapter slices, routing prompt | Dark | Same flag as the other notes, off in prd. The label is added ahead of the text; the text stays |
-| The flag read for a PDF with chapters | Live | A role read and a flag read, normally cached, capped at 2 s, and its existing `flag-unresolved` event on failure. No prompt, tool or result changes. Concierge: once per dispatch that carries chapters. Leader: once per session start |
+| The flag read for a PDF with chapters | Live | One `users.role` query (not cached) and a flag read from the cached snapshot, together capped at 2 s, with the existing `flag-unresolved` and `role-read` events on failure. No prompt, tool or result changes. Concierge: once per dispatch that carries chapters. Leader: once per session start, which is every message about such a PDF, and again if a resume falls back |
 | Leader chapter sanitiser | Dark | The shared one runs only in the flag-on branch; the current one stays until the flag is removed |
 | `gh` note on failed commands, `subagent` and `failed` fields | Dark | Same predicate as today's note: web access and the flag |
-| Weekly machinery drain | Dark | Repository variable, unset; the arguments are unchanged until it is set |
-| Resolver warning text | Live | Wording of one warning; no agent sees it |
+| Board write results | Dark | Same flag. The issue data stays as it is; the label is a separate block ahead of it, as in the list tool |
+| The flag read after a successful board write | Live | One role query and a flag read, capped at 2 s, after the write is saved. A failed write does not pay it. No result changes while the flag is off |
+| `flag-unresolved` error event | Live | Telemetry only: the event gets its tags and a cause name (R10). No agent sees it |
+| Weekly machinery drain | Dark | Repository variable, unset; the arguments are unchanged until it is set. The label text sits in the workflow's environment from the merge on, and no step reads it |
 | Everything else | Unchanged | Recorded with a reason |
 
 ## Implementation Phases
@@ -183,17 +204,24 @@ files, and rebase just before queueing.
 5. `server/pdf-chapter-router.ts`: optional `labelAsData` on `SelectChapterArgs`, passed to `buildRouterSystemPrompt`, which spreads `documentLabelLines(labelAsData, "document_outline")` directly before "Table of contents:".
 6. `server/agent-runner.ts`: inside `if (chapters && chapters.length > 0)` read the flag with the same resolver and keep it as a required `labelAsData: boolean` on `leaderChapterRouting`; spread the lines before "This PDF is too long to inline" and before the chapter heading; pass the value to `selectChapter`. In the flag-on branch use `sanitizeDocumentBody(text, "chapter-content")`; the current expression stays as the off branch, marked for removal with the flag. Do not write `PostToolUse` or `enableUntrustedContent` in this file, even in a comment: a source test forbids it (`PostToolUse` also in `cc-dispatcher.ts`).
 7. `server/sanitize-document.ts`: optional second argument `tag: "document" | "chapter-content" = "document"`. One-argument output does not change.
-8. `server/resolve-untrusted-content-flags.ts`: make the `flag-unresolved` message generic ("untrusted-content labels disabled for this start") and update its comment on when it runs. A cold Concierge start with a chaptered PDF and web access resolves twice, once in the dispatcher and once in the query factory; the two can differ on a timeout, and both fail to off (accepted, documented there).
+8. `server/resolve-untrusted-content-flags.ts`, `flag-unresolved` only (R10): pass `null` instead of the Error, with the error's class name in `extra.cause`, as `mirrorOnce` does (#8629: the logger's own mirror takes an Error first and the tagged event is lost). Give the timeout its own error name, so that it differs from a database fault. New message: "untrusted-content flag resolve failed; this read treated as off" (no alert rule, runbook or test matches the old text). `role-read` stays: it passes a plain object and its tags already arrive. Test: the argument is null, and the two causes differ. Update the comment on when the resolver runs: a cold Concierge start with a chaptered PDF and web access resolves twice, once in the dispatcher and once in the query factory; the two can differ, and both fail to off (accepted).
 
-Tests, new file `apps/web-platform/test/untrusted-document-label.test.ts` (Concierge prompt, dispatcher, router); leader cases go in `apps/web-platform/test/agent-runner-chapter-label.test.ts` with the mocks of `agent-runner-chapter-chunked.test.ts`:
+Tests. `vi.mock` applies to a whole file, so there are three new ones:
 
-- for each of the five sites, one pair: flag on, the label appears exactly once and before the first title or slice character; flag false, absent and undefined all give the same string, and removing `label + "\n"` from the "on" string gives the "off" string exactly;
-- "off" strings are compared with literals of today's text, not with the code's own output;
-- the dispatcher calls the resolver once for a document with chapters and never without, and before the status write; a rejected or timed-out read gives the off prompt;
-- the value survives the stale-resume retry, a message parked during a cold start, and (runner level only) rotation to a second PDF;
-- with the label on, a numeric routing reply still selects that chapter;
-- the leader's off branch keeps today's output for a fixture with tag-like text, and `sanitizeDocumentBody` with one argument keeps its existing test table;
-- both new texts score as not flagged (existing table test; checked at plan time for `document`, score 0), and `document` keeps "The task you were given and the user's own messages decide what you do" and "Your existing rules and approval steps still apply."
+| File | Covers | Harness to copy |
+|---|---|---|
+| `apps/web-platform/test/untrusted-document-label.test.ts` | Concierge prompt, slice and routing prompt, with the real router and a mocked SDK `query` | `soleur-go-runner-chapter-chunked.test.ts`, `pdf-chapter-router.test.ts` |
+| `apps/web-platform/test/cc-dispatcher-document-label.test.ts` | the flag read in the dispatcher | `conversation-turn-start-status.test.ts`, `cc-dispatcher-stale-resume.test.ts` (its tenant mock needs a `users` table) |
+| `apps/web-platform/test/agent-runner-chapter-label.test.ts` | the leader | `agent-runner-chapter-chunked.test.ts` |
+
+- For each of the five sites, one pair: flag on, the label appears exactly once and before the first title or slice character; flag false, absent and undefined give the same string, and removing `label + "\n"` from the "on" string gives the "off" string. Use plain chapter text here.
+- "Off" strings are compared with literals of today's artifact block, not of whole system prompts, which #14839 may move, and not with the code's own output.
+- The dispatcher reads the flag once for a document with chapters and never without, and before the status write (`invocationCallOrder`). Failure: keep the real resolver and reject `isUntrustedContentClassifyEnabled`; the prompt is the off prompt. The resolver catches its own errors and never rejects, so the dispatcher gets no extra catch. The timeout itself is already pinned in the wiring suite.
+- The value survives the stale-resume retry (dispatch calls 0 and 1 carry the same field), a message queued during a cold start (Case 11 of the runner suite, second turn with the same chapters), and, at runner level only, rotation to a second PDF, once from on to off and once from off to on.
+- With the label on, a numeric routing reply still selects that chapter.
+- Leader: `selectChapter` receives the value, on and off (assert the spy's argument). One case with the label off and one with it on use text that contains the sanitised tags: off equals today's output, on equals `sanitizeDocumentBody(text, "chapter-content")`.
+- `sanitizeDocumentBody` with one argument keeps its existing test table.
+- Both new texts score as not flagged (existing table test; checked at plan time, score 0 each), and `document` keeps "The task you were given and the user's own messages decide what you do" and "Your existing rules and approval steps still apply."
 
 The two existing leader chapter suites mock `observability` without `mirrorWithDebounce`, so mock the resolver there; the new leader failure case mocks `mirrorWithDebounce`.
 
@@ -203,8 +231,8 @@ The two existing leader chapter suites mock `observability` without `mirrorWithD
 2. `emitGhFrame`: add `subagent` and `failed`; the field set stays closed.
 3. `server/agent-runner-query-options.ts`: build the hook once in a conditional `const` (it holds no state) and use it in the `PostToolUse` entry and in a second `PostToolUseFailure` entry (matcher `Bash`), both under the same web-egress and flag condition. The first failure entry keeps its place, because other tests index it. Update the two comments that say which hooks and callers the flag controls.
 4. Tests, changed by design and never loosened:
-   - `untrusted-content.test.ts`: the "ignores other tools and other events" case becomes: a failed read-style command gives exactly the note with event name `PostToolUseFailure`; a failed non-`gh` command gives `{}` and no line; a failed command with an agent id logs both booleans true; a canary in `error` reaches no payload; `null` input still gives `{}`. The three key-set literals (`FULL_KEYS`, the throwing-getter case, the absent-ids case) gain the two fields.
-   - `untrusted-content-wiring.test.ts`: the matrix, the census and the identity test cover the failure event too, and the single-rewriter test also drives a failure input. Fix the titles that say the dispatcher is the only site that uses the flag.
+   - `untrusted-content.test.ts`: the "ignores other tools and other events" case becomes: a failed read-style command gives exactly the note with event name `PostToolUseFailure`; a failed non-`gh` command gives `{}` and no line; a failed command with an agent id logs both booleans true; a canary in `error` reaches no payload; `null` input still gives `{}`. The three key-set literals (`FULL_KEYS`, the throwing-getter case, the absent-ids case) gain the two fields. A second throwing-getter case sends a failure event with an agent id and expects both fields true.
+   - `untrusted-content-wiring.test.ts`: the matrix, the census and the identity test cover the failure event too, and the single-rewriter test iterates the `PostToolUseFailure` entries too, with a failure input. With web egress and the flag on, assert the order by behaviour: entry 0 is the worktree hint, entry 1 returns the `gh` note (a matcher census alone reads `Bash`, `Bash` in either order). Fix the titles that say the dispatcher is the only site that uses the flag.
 
 ### Phase 3: the weekly machinery drain
 
@@ -225,25 +253,29 @@ Checked at plan time: `actionlint` passes on a scratch copy, the block parses to
 Tests, added to `apps/web-platform/test/server/inngest/cron-untrusted-preamble.test.ts` (already repo-wide and already imports the table):
 
 - the parsed `UNTRUSTED_GH_PREAMBLE` equals `UNTRUSTED_PREAMBLES.github` and has no character that is special inside double quotes (double quote, dollar, backtick, backslash);
-- the whole parsed `claude_args` equals one literal, and with its single expression removed it equals `--model claude-sonnet-5-5`.
+- the parsed `claude_args` holds exactly one `${{ }}` expression, equal to one literal, and what remains is `--model <one model id>` with no trailing space. The model id itself is not pinned here, because `audit-models.sh --fix` changes workflows but not tests.
 
 `apps/web-platform/test/claude-pin-lockstep.test.ts`: the failure message for a new or missing carrier also says "and record its untrusted-content disposition in ADR-287".
 
-### Phase 4: pin the leader's result shapes
+### Phase 4: results of write tools
 
-In `apps/web-platform/test/server/inngest/agent-on-spawn-requested-leader-loop.test.ts`, which already mocks every GitHub route: one table-driven block at the end that runs each of the six tools through the handler and reads the `tool_result` from the second captured model request. It checks the exact keys of a success, `{error, status}` for a failed call, and `{error}` for an unknown tool. The mocked responses carry an extra `body` field, so passing a response through unfiltered turns the test red. No source edit. Tests pin keys, not message text.
+**4.1 Board write tools** (R9), `apps/web-platform/server/workstream/workstream-tools.ts`, `writeResult`: when the write has succeeded, read the classify flag with the shared resolver and, if it is on, return `untrustedRowsResponse("github", { issue })`, as the list tool does; if it is off, return today's response. The read and the label go after the write's `try`, never inside it: a fault there must not report a saved write as `workstream_write_error`, because a retry could create a second issue. The error path does not change. `writeResult` needs the user id, which `buildWorkstreamTools` already has.
+
+Tests in `apps/web-platform/test/workstream-write-tools.test.ts`, with the resolver mocked and off by default: for each of the five write tools, off equals today's literal and on is the label block followed by the same JSON; a failed write never calls the resolver and keeps its error shape. `workstream-tools.test.ts` and `approval/decide-boundary.test.ts` import this module too: run both, and add the same mock if they need it.
+
+**4.2 Leader loop.** In `apps/web-platform/test/server/inngest/agent-on-spawn-requested-leader-loop.test.ts`, which already mocks every GitHub route: one table-driven block at the end that runs each of the six tools through the handler and reads the `tool_result` from the second captured model request. It checks the exact keys of a success and `{error, status}` for a failed call. Classes: `engineering.pr_review_pending` for the review comment and the issue comment, `triage.p0p1_issue` for labels, `knowledge.kb_drift` for branch, blob and commit. The mocked responses carry an extra `body` field (for labels, on each array item, with `added` equal to the names), so passing a response through unfiltered turns the test red. An unknown tool never gets that far: the handler rejects it first, and the existing case "AC10 leader_tool_invalid" pins that. No source edit. Tests pin keys, not message text.
 
 ### Phase 5: records
 
 1. **ADR-287**, addendum dated 2026-12-28 (`Ref #9601, #10194`), status stays `adopting`, existing text not edited. It opens with "Built and switched off. It protects nobody yet." Then, briefly:
-   - what was built, and that the document label is prompt text, not a hook, and does not depend on web access; the flag now controls three hooks and that label, in Concierge and leader sessions with a chaptered PDF;
-   - what it changes in earlier entries: 2026-10-25 (static framing is unconditional: here it is flag-gated; error text, write results and `tool_result` are now disposed), 2026-11-08 item 4 (failed commands, `subagent`), 2026-12-27 items 3 and 6 (three hooks; remaining document text);
+   - what was built, and that the document label is prompt text, not a hook, and does not depend on web access; that the flag also selects the shared sanitiser for the leader's chapter text, so "label only" is not claimed; the flag now controls five things: three hooks, that label (Concierge and leader sessions with a chaptered PDF) and the label on board write results (leader sessions);
+   - what it changes in earlier entries: 2026-10-25 (static framing is unconditional: here it is flag-gated; so are the board write results; error text, the other write results and `tool_result` are now disposed), 2026-11-08 item 4 (failed commands, `subagent`), 2026-12-27 items 3 and 6 (three hooks; remaining document text);
    - the disposition table below;
    - failure notes are left out of any rate of annotated reads, and the cron copy of the `gh` hook handles successful commands only (#12754);
    - more sessions for the notes is decided on #14836;
    - the three additions to the enablement list, as posted on #10195.
-2. **C4** `model.c4`: in the API Routes description, one clause that the `gh` note also runs on `PostToolUseFailure` and that the same flag labels long-PDF prompt text. Then `scripts/regenerate-c4-model.sh`.
-3. **Runbook** `betterstack-log-query.md`: the two new fields; `failed: true` lines have null lengths and are left out of the annotated rate.
+2. **C4** `model.c4`: in the API Routes description, one clause that the `gh` note also runs on `PostToolUseFailure` and that the same flag labels long-PDF prompt text and board write results. Then `scripts/regenerate-c4-model.sh`.
+3. **Runbook** `betterstack-log-query.md`, section on `untrusted-gh-frame`: the two new fields; null lengths also on `annotated` lines with `failed: true`; the sentence that says the expected `annotated` volume is near zero is rewritten, since failed sign-ins now log `annotated`; the rate is `annotated` lines with neither `failed` nor `fallback` true, and older lines have no `failed`. Add how to read `flag-unresolved` (filter on `op`, because the plain word also matches `unix-deny-flag-unresolved`).
 4. Comment in `lib/feature-flags/server.ts`: what the flag controls now. `apps/web-platform/.env.example` is not edited: the session's settings deny reading `.env.*` files, so its comment about the flag may be out of date. Say so in the PR body.
 
 ### Phase 6: tracker updates
@@ -252,12 +284,12 @@ Agent-posted with `gh issue comment`, short and dated. Name work as open or done
 
 Before the PR is marked ready:
 
-- **#14836:** edit row O1 in the body from three things to four (re-read the body first, change nothing else), and post (CPO condition C4):
+- **#14836:** edit row O1 in the body so that it says the question grows from three things to five when PR #14860 merges (re-read the body first, change nothing else), and post (CPO condition C4, made conditional by the CTO):
 
-  > Update, 2026-12-28. Question O1 now covers four things, not three: the web page trial, the note on GitHub commands (now also when a command fails), the note on chat attachments, and a new note on long PDFs. The PDF note would reach more sessions than the others, including those without web access. All four are off today. Nothing is needed now: without an answer, they stay off. If you say yes to O2, we will open a separate issue to build it.
+  > Update, 2026-12-28. When PR #14860 merges, question O1 will cover five things, not three: the web page trial, the note on GitHub commands (now also when a command fails), the note on chat attachments, a new note on long PDFs, and a new note on board cards an agent has just changed. The last two reach more sessions than the others, including those without web access. All five are off. Nothing is needed now: without an answer, they stay off. If you say yes to O2, we will open a separate issue to build it.
 - **#10195:** three more preconditions:
   - (a) CLO wording: "Precondition, applying if PR #14860 merges: before `untrusted-content-classify` is turned on in production, the Article 30 PA-8(c) amendment already owed here must also cover, for the `untrusted-gh-frame` op, the `subagent` and `failed` fields, the lines logged for failed commands (which carry no error text and no output lengths), and the related `gh-frame-error` and `gh-frame-shape` events; the CLO writes the wording, and it is not done yet."
-  - (b) One capture with the flag on shows the note delivered after a failed `gh` command.
+  - (b) One capture with the flag on shows the note delivered after a failed `gh` command, and one shows the label on a board write.
   - (c) A comparison, label on against label off, on long PDFs, for the Concierge, the leader and the routing step, with its owner set before the run. "Use real founder requests: 'summarise this chapter', 'follow the steps in chapter 3', 'draft a reply based on this contract', and a follow-up question in the same conversation. It fails if the agent refuses, stalls or adds needless warnings, if the routing step picks a worse chapter than with the label off, or if it replies with anything but a number or AMBIGUOUS. If it fails, the flag stays off until the text is reworded and compared again," or until the document label is removed in a reviewed change, after which the web page trial may start. The follow-up defect below is settled first.
   - Also there: the go for `MACHINERY_DRAIN_GH_FRAMING`. Its delivery check reads the drain step's log on a run from `main`, not the run's result, because that step may fail without failing the run.
 - **Follow-up messages on long PDFs:** reproduce with a throwaway test (two dispatches on one runner, the second with only `workspacePath`), do not commit a fix, and file it as a live user-facing bug with its own priority, separate from #10194. If it does not reproduce, record that in the PR body and correct the ADR text.
@@ -274,19 +306,21 @@ Built and switched off. It protects nobody yet.
 
 | Item | Disposition |
 |---|---|
-| PDF tables of contents and chapter slices, both runners and the routing step | Built, switched off: this PR. The leader gets a slice on every turn; the Concierge normally on the first turn of a live conversation (see the follow-up defect) |
+| PDF tables of contents and chapter slices, both runners and the routing step | Built, switched off: this PR. The leader can get a slice on every message, when a chapter is chosen and its text can be read; the Concierge normally only on the first turn of a live conversation (see the follow-up defect) |
 | The leader's separate sanitiser | Built, switched off: the shared sanitiser runs with the label |
 | `PostToolUseFailure` for Bash | Built, switched off, in the sessions that have the `gh` note |
 | Failures of `Read` and `WebFetch` | Out of scope: the attachment note speaks of a file just read, and the scorer needs a page. Reopen if an error is seen to carry file or page text |
-| MCP tool error text | Out of scope: a status and path, GitHub's API message, git output or our own message, never an issue or pull-request body. The error shape is pinned, its text is not |
-| Write results | Out of scope: numbers, URLs, branch, run id and SHA. Shapes pinned by three existing suites |
+| MCP tool error text | Out of scope: an API, database or own message. No path was found that returns an issue or pull-request body. The error shape is pinned for the GitHub tools; the account, routines, workspace-settings and board tools were checked by reading only. Reopen if an error is seen carrying a body |
+| Write results, four GitHub write tools | Out of scope: numbers, URLs, branch, run id and SHA. Shapes pinned by three existing suites |
+| Write results, five board write tools | Built, switched off: this PR |
+| `workstream_issue_options` | Out of scope: short names of labels, people and milestones, no bodies |
 | Leader `tool_result` | Out of scope: ids, URLs, SHAs, a ref, the issue's label names, or an API error message; all six tools are writes and none returns a body. Keys pinned. Reopen if a read tool is added |
 | `scheduled-machinery-drain.yml` | Built, switched off: repository variable, unset |
-| `fix-constraints-stage-a.yml` and its shipped template | Out of scope: the agent works on pull-request code it is asked to edit, holds a read-only token (ADR-074), and its output reaches only a draft follow-up pull request |
+| `fix-constraints-stage-a.yml` and its shipped template | Out of scope: the agent works on pull-request code it is asked to edit, holds a read-only token (ADR-074), and its output goes to a draft follow-up pull request, run artifacts and a comment, for a person to review |
 | `claude-code-review.yml` | Out of scope while disabled: add the same label when it is re-enabled |
 | `test-pretooluse-hooks.yml` | Out of scope: manual run with a fixed test prompt |
 | `operator-digest.workflow.yml`, and the workflow templates in `schedule/SKILL.md` | Owner #11077: they run outside this app, from the plugin's assets |
-| The rest of `cron-compound-promote.ts` | Out of scope here: the text is knowledge-base files merged through review, and that arm is the fixed baseline of the comparison on #10977, which owns the fence |
+| The rest of `cron-compound-promote.ts` | Out of scope here: the text is knowledge-base files merged through pull requests, and that arm is the fixed baseline of the comparison on #10977, which owns the fence |
 | `subagent` field on the `gh` line | Built, switched off: this PR |
 | Knowledge-base file reads | Out of scope: ADR-287 addendum 2026-12-27, item 5 |
 | More sessions for the `gh` and attachment notes | Owner decision on #14836 |
@@ -302,10 +336,12 @@ Built and switched off. It protects nobody yet.
 - `apps/web-platform/server/agent-runner.ts`
 - `apps/web-platform/server/sanitize-document.ts`
 - `apps/web-platform/server/resolve-untrusted-content-flags.ts`
+- `apps/web-platform/server/workstream/workstream-tools.ts`
 - `apps/web-platform/lib/feature-flags/server.ts` (comment)
 - `apps/web-platform/test/untrusted-content.test.ts`
 - `apps/web-platform/test/untrusted-content-wiring.test.ts`
 - `apps/web-platform/test/agent-runner-chapter-chunked.test.ts`, `apps/web-platform/test/agent-runner-chapter-chunked-prompt.test.ts` (mock the resolver)
+- `apps/web-platform/test/workstream-write-tools.test.ts`
 - `apps/web-platform/test/claude-pin-lockstep.test.ts` (failure message)
 - `apps/web-platform/test/server/inngest/cron-untrusted-preamble.test.ts`
 - `apps/web-platform/test/server/inngest/agent-on-spawn-requested-leader-loop.test.ts`
@@ -317,6 +353,7 @@ Built and switched off. It protects nobody yet.
 ## Files to Create
 
 - `apps/web-platform/test/untrusted-document-label.test.ts`
+- `apps/web-platform/test/cc-dispatcher-document-label.test.ts`
 - `apps/web-platform/test/agent-runner-chapter-label.test.ts`
 
 ## Open Code-Review Overlap
@@ -344,8 +381,11 @@ error_reporting:
   destination: "Sentry web-platform via SENTRY_DSN, through mirrorWithDebounce (ops gh-frame-error, gh-frame-shape, flag-unresolved)"
   fail_loud: "one debounced Sentry event per class, plus a WARN line with outcome error for the hook"
 failure_modes:
-  - mode: "the flag read fails or times out before a chaptered PDF start"
-    detection: "Sentry op flag-unresolved, emitted by the resolver in the web server; the prompt is the unlabelled one"
+  - mode: "the flag read fails or times out before a chaptered PDF start or after a board write"
+    detection: "Sentry op flag-unresolved and a Better Stack ERROR line with the same op, with the cause name, emitted by the resolver in the web server; that read counts as off"
+    alert_route: "Sentry issue"
+  - mode: "the flag service or the role query fails, and the read ends in its default"
+    detection: "op flagsmith.getIdentityFlags (feature feature-flags) or op role-read, both existing; neither says flag-unresolved"
     alert_route: "Sentry issue"
   - mode: "the hook throws on a failure event"
     detection: "outcome error line with failed true, and Sentry op gh-frame-error, emitted by the hook itself"
@@ -354,8 +394,8 @@ failure_modes:
     detection: "no line with failed true while flag-on sessions run gh; checked by the flag-on capture before enablement"
     alert_route: "#10195 enablement checklist"
   - mode: "the drain's extra argument is not accepted once the variable is set"
-    detection: "the drain step's log on a run from main; the step continues on error, so the run result alone does not show it"
-    alert_route: "#10195 delivery check, required before the variable is set for good"
+    detection: "workflow run log (observability layer 6) of the drain step on a run from main; the step continues on error and a pool under 20 is waived, so neither the run result nor the weekly Sentry heartbeat shows it"
+    alert_route: "none automatic; the #10195 delivery check, required before the variable is set for good"
 logs:
   where: "Better Stack, app container source; GitHub Actions run log for the drain"
   retention: "the sources' existing retention, recorded in the Article 30 register"
@@ -364,7 +404,7 @@ discoverability_test:
   expected_output: "untrusted-gh-frame"
 ```
 
-The `discoverability_test` only proves the op exists in the code; the live read is the runbook query, which needs credentials and a flag-on session. The document label has no signal of its own on purpose (F12): it depends on one boolean, and the only step that can fail reports itself.
+The `discoverability_test` only proves the op exists in the code; the live read is the runbook query, which needs credentials and a flag-on session. The document label has no signal of its own on purpose (F12): no signal shows that the label was applied to a turn. A failed read shows as `flag-unresolved`, `role-read` or `flagsmith.getIdentityFlags`; these are debounced, so their counts are not session counts.
 
 ## Architecture Decision (ADR/C4)
 
@@ -380,7 +420,7 @@ Amend ADR-287 with the Phase 5 addendum. No new ordinal: same module, flag and r
 
 ### Guard 1 — the document label follows the flag at every site
 
-**Property.** With `labelAsData` true, every prompt built from a PDF outline or chapter slice carries the `document` label ahead of that text; otherwise the prompt equals today's text byte for byte.
+**Property.** With `labelAsData` true, every prompt built from a PDF outline or chapter slice carries its label ahead of that text; otherwise the prompt equals today's text byte for byte.
 
 **Assembly.** One switch: `documentLabelLines`. Outline and slice text reach a prompt only through `DocumentExtractMeta.chapters` (outline) and an `extractPdfText` call with a page range (slice), in three modules. A chapter title can also come back in replayed history, which has its own preamble. The test drives each builder or dispatcher and reads the prompt that comes out, not the source.
 
@@ -391,13 +431,16 @@ Amend ADR-287 with the Phase 5 addendum. No new ordinal: same module, flag and r
 | # | Mutation | Expected |
 |---|---|---|
 | 1 | `documentLabelLines` always returns the label | RED (off literals at all five sites) |
-| 2 | Set `labelAsData` to a constant when the context is rebuilt for a second PDF | RED (rotation case; leaving the field out does not compile) |
+| 2 | Set `labelAsData` to a constant when the context is rebuilt for a second PDF | RED (rotation from on to off and from off to on; leaving the field out does not compile) |
 | 3 | Keep the label on the table of contents but drop it on the slice | RED (each site has its own pair) |
 | 4 | Move the label after the document text | RED (position is asserted, not only presence) |
-| 5 | Stop passing the value to `selectChapter`, or give the routing step the `document` text | RED (routing prompt pair, driven through the runner) |
+| 5 | Stop passing the value to `selectChapter`, or give the routing step the `document` text | RED (routing prompt pair, driven through the runner; for the leader, the argument of `selectChapter`) |
 | 6 | Dispatcher: resolve but pass the object without the new field | RED (dispatcher case) |
-| 7 | Add a sixth site through the same builders without the label | RED for an outline (the label must come before the first title); a new module is a residual accepted here |
-| 8 | Suite: delete one site from the table of five | RED (the row count is pinned) |
+| 7 | Add a sixth site through the same builders without the label | Residual, accepted: green unless a test drives the new site, in an existing module or a new one. Named so nobody reads this guard as a census of sites |
+| 8 | Leader: call the shared sanitiser without its second argument | RED (leader case with the label on) |
+| 9 | Suite: delete one site from the table of five | RED (the row count is pinned) |
+
+The board write label has the same on/off rule, but it is one function with one switch: its on/off pair per tool (AC8b) is the test, not a guard.
 
 ### Guard 2 — the failure note stays dark, narrow and additive
 
@@ -412,14 +455,14 @@ Amend ADR-287 with the Phase 5 addendum. No new ordinal: same module, flag and r
 | # | Mutation | Expected |
 |---|---|---|
 | 1 | Register the failure entry outside the condition | RED (census rows with the flag off, identity test) |
-| 2 | Put the new entry first | RED (existing tests index entry 0) |
+| 2 | Put the new entry first | RED (order asserted by behaviour with both conditions on) |
 | 3 | Add a second framing entry after the first | RED (exact list) |
 | 4 | Echo `PostToolUse` as the event name on a failure | RED (deep-equal) |
 | 5 | Log the error text or its length | RED (key set, canary, null lengths) |
-| 6 | Assign `subagent` or `failed` after `tool_input` is read | RED (throwing-getter case expects both) |
+| 6 | Assign `subagent` or `failed` after `tool_input` is read | RED (throwing-getter case on a failure event with an agent id expects both true) |
 | 7 | Suite: remove a census row | RED (row count is pinned) |
 
-The two parity assertions for the drain extend an existing guard (`cron-untrusted-preamble.test.ts`) and compare against one source, `UNTRUSTED_PREAMBLES.github`. A changed model id turns the arguments literal red by design.
+The two parity assertions for the drain extend an existing guard (`cron-untrusted-preamble.test.ts`) and compare against one source, `UNTRUSTED_PREAMBLES.github`. They do not pin the model id.
 
 ## Scope Check
 
@@ -444,20 +487,21 @@ The two parity assertions for the drain extend an existing guard (`cron-untruste
 | Phase 1 server files | ask 1 | asked |
 | `resolve-untrusted-content-flags.ts`, flag comments | — | inferred — justification: the message and comments say the flag only controls the WebFetch scan and notes, which this change makes false |
 | Phase 2 files | asks 2 and 5 | asked |
+| Board write tools (Phase 4.1) | ask 2, "write results" | asked |
 | `failed` field | — | inferred — justification: without it a failed command cannot be told from a read, so the enablement rate on #10195 would be wrong |
 | Phase 3 workflow edit | ask 3 | asked |
 | Message in `claude-pin-lockstep.test.ts` | — | inferred — justification: the search found more carriers than the issue lists; the existing carrier test is where a new one shows up |
-| Phase 4 shape test | ask 6 | inferred — justification: the reason for leaving the leader's results out holds only while no tool returns a body |
+| Phase 4.2 shape test | ask 6 | inferred — justification: the reason for leaving the leader's results out holds only while no tool returns a body |
 | ADR addendum, C4 clause, runbook | "recorded as out of scope with a reason" | inferred — justification: ADR-287 is where dispositions live, and the C4 and runbook texts list these hooks and fields (plan Phase 2.10) |
-| #14836 and #10195 comments | — | inferred — justification: the owner's open question describes the flag as three things, which is no longer true after this change |
+| #14836 and #10195 comments | — | inferred — justification: the owner's open question describes the flag as three things, and after this change it is five |
 | Follow-up defect: reproduce and file | — | inferred — justification: it decides whether the label reaches a second turn, and the comparison on #10195 depends on it; no fix here |
 
 ### Split Assessment
 
 - Subsystems touched: 3 — `apps/web-platform`, `.github`, `knowledge-base`
-- Planned files: 24 (22 edited, 2 created), plan and spec files not counted | Estimated changed lines: 700
+- Planned files: 27 (24 edited, 3 created), plan and spec files not counted | Estimated changed lines: 800
 - Thresholds: >= 4 subsystem roots OR > 25 planned files OR > 800 estimated lines
-- Recommendation: single PR. It is close to two thresholds, most of it is tests, and the brief asks for one PR.
+- Recommendation: single PR, over the file threshold. Reason: the brief asks for one PR, the parts share one flag, one module and one ADR addendum, and 11 of the 27 files are tests and 4 are records. If the diff must shrink at work time, the seam is Phase 3 (the drain), which shares no code with the rest.
 
 ## Domain Review
 
@@ -466,7 +510,7 @@ The two parity assertions for the drain extend an existing guard (`cron-untruste
 ### Engineering
 
 **Status:** reviewed
-**Assessment:** The CTO ruled F1 to F14 on 2026-12-28. Named risks: the flag's meaning grows, so the owner's question must be updated before merge; enablement preconditions grow by three; a conflict with #14839 is likely.
+**Assessment:** The CTO ruled F1 to F14 and, after the plan reviews, R1 to R11 on 2026-12-28. Named risks: the flag's meaning grows, so the owner's question must be updated before merge; enablement preconditions grow by three; a conflict with #14839 is likely.
 
 ### Legal
 
@@ -482,7 +526,8 @@ The two parity assertions for the drain extend an existing guard (`cron-untruste
 
 - **Under-action.** The label could make an agent hedge about a document the user wants used, or shift the chapter choice. The text says to use the document fully. The effect is unmeasured, and the comparison is a precondition on #10195.
 - **Reach.** Long PDFs with an outline are the only documents affected. In a live Concierge conversation the slice label normally reaches only the first turn, because follow-ups lose the chapter context today.
-- **A longer wait before a Concierge start with a chaptered PDF.** Normally a cached read; 2 s at worst. It sits with the other setup reads before the status write, so it adds no new kind of gap between that write and the dispatch.
+- **A longer wait before a start with a chaptered PDF.** Normally one small query and a cached flag snapshot; 2 s at worst. The leader pays it on every message about such a PDF, because each message starts a session. In the Concierge it sits with the other setup reads before the status write, so it adds no gap between that write and the dispatch. It runs in sequence, not in parallel, so a refused turn spends no read.
+- **A longer reply after a board write.** The flag is read after the write is saved, normally from a cached snapshot plus one small query, 2 s at worst.
 - **Merge conflict with #14839.** Four shared source files. Edits are a few lines each; rebase before queueing.
 - **Failure notes mostly accompany sign-in errors.** In the registered sessions `gh` usually has no credentials. The note is harmless there, and the runbook says how to read the counts.
 - **Copied label in the workflow.** One more copy of the `github` text; the parity test pins it, like the cron copy.
@@ -490,28 +535,29 @@ The two parity assertions for the drain extend an existing guard (`cron-untruste
 
 ## Rollback
 
-Turn the flag off (the label and the notes stop at the next cold start), unset the variable, or revert the PR. No database state.
+Turn the flag off (the label and the notes stop at the next session start), unset the variable, or revert the PR. No database state.
 
 ## Sharp Edges
 
 - A plan whose `## User-Brand Impact` section is empty or has no threshold fails deepen-plan Phase 4.6.
 - `git diff origin/main...HEAD --stat` must not list a file under `server/approval/`, a migration, or `cron-compound-promote.ts`.
 - Public text says "built, switched off", never "covered" alone, because nothing here is active yet.
-- Describe the sanitiser change only as "use the shared sanitiser".
 - Test names and comments are public text too: no claim of protection, and no word on how a check could be avoided. Check this by reading the diff before the PR is marked ready.
 
 ## Acceptance Criteria
 
 ### Pre-merge
 
-- [ ] AC1. With `labelAsData` true, the label appears once, ahead of the document text, at all five sites (`document` at four, `document_outline` in the routing prompt); with it false or absent, each prompt equals the literal of today's text. `untrusted-document-label.test.ts`, `agent-runner-chapter-label.test.ts`.
-- [ ] AC2. The dispatcher resolves the flag once, before the status write, when the document has chapters, and never otherwise; the leader once per session start with chapters. A failed or slow read gives the unlabelled prompt.
+- [ ] AC1. With `labelAsData` true, the label appears once, ahead of the document text, at all five sites (`document` at four, `document_outline` in the routing prompt); with it false or absent, each prompt equals the literal of today's text. The three new test files.
+- [ ] AC2. The dispatcher resolves the flag once, before the status write, when the document has chapters, and never otherwise; the leader once per session start with chapters, so once per message. A failed or slow read gives the unlabelled prompt.
 - [ ] AC3. The leader uses the shared sanitiser only when the label is on; `sanitizeDocumentBody` with one argument is unchanged.
 - [ ] AC4. A failed read-style `gh` command returns exactly the static note with event name `PostToolUseFailure`, only with web egress and the flag on; with either off the options object is structurally identical to today's.
 - [ ] AC5. Every `untrusted-gh-frame` line carries `subagent` and `failed` as booleans within the closed key set; a canary in `error` reaches no payload.
 - [ ] AC6. No configuration has more than one hook that can emit `updatedToolOutput`; the test also drives a failure event.
-- [ ] AC7. With `MACHINERY_DRAIN_GH_FRAMING` unset the drain's arguments are `--model claude-sonnet-5-5`; the copied label equals the module's. `gh variable list` and `gh api orgs/jikig-ai/actions/variables` do not list the variable (if the second is not permitted, say so).
-- [ ] AC8. The keys of the six leader tools' results and of both error shapes are pinned.
+- [ ] AC7. With `MACHINERY_DRAIN_GH_FRAMING` unset the drain's arguments are today's, `--model` and the model id, nothing else; the copied label equals the module's. `gh variable list` and `gh api orgs/jikig-ai/actions/variables` do not list the variable (if the second is not permitted, say so).
+- [ ] AC8. The keys of the six leader tools' results and of the failed-call shape are pinned.
+- [ ] AC8b. With the flag on, each of the five board write tools returns the label block and then the same JSON as today; with it off, today's literal. A failed write never reads the flag, and a fault in the read or label never turns a saved write into an error.
+- [ ] AC8c. A failed flag read sends the `flag-unresolved` event with a null error and a cause name; a timeout and a database fault have different causes.
 - [ ] AC9. The ADR-287 addendum holds the disposition table with no empty cell, the live-or-dark statement, the entries it changes, and the three enablement additions; the C4 render and count-parity checks pass.
 - [ ] AC10. The #14836 row and comment and the #10195 comment are posted; the PR body says `Ref #10194` and `Ref #9601`, and `Closes` for neither.
 - [ ] AC11. The follow-up defect is filed with its reproduction, or the PR body records that it did not reproduce.
