@@ -69,6 +69,12 @@ build_pair() {
   assert_fixture_dir "$d"
   git init -q --bare "$d/origin.git"
   git clone -q "file://$d/origin.git" "$d/work"
+  # Before the first commit and push: no background git in a checksummed template. No fsync either.
+  local r
+  for r in "$d/origin.git" "$d/work"; do
+    assert_fixture_dir "$r"
+    git -C "$r" config maintenance.auto false; git -C "$r" config receive.autogc false; git -C "$r" config core.fsync none
+  done
   git -C "$d/work" config user.email t@t
   git -C "$d/work" config user.name t
   echo base > "$d/work/f"
@@ -83,12 +89,6 @@ build_pair() {
   # the temp tree so a run cannot fetch/merge/push the live worktree.
   mkdir -p "$d/work/plugins/soleur/scripts"
   cp "$SUT" "$d/work/plugins/soleur/scripts/sync-pr-behind.sh"
-  # Fixtures live for one row: no background maintenance, no fsync.
-  local r
-  for r in "$d/origin.git" "$d/work"; do
-    assert_fixture_dir "$r"
-    git -C "$r" config maintenance.auto false; git -C "$r" config receive.autogc false; git -C "$r" config core.fsync none
-  done
 }
 
 # Rows copy one of two templates, each built once (#14478): `plain` (build_pair) and `ahead` (plain, then `advance_main <dir> h extra`,

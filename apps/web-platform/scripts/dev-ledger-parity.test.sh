@@ -116,7 +116,8 @@ suite_exit() {
 }
 trap suite_exit EXIT
 # `timeout` sends TERM twice; without a trap of its own the second one ends bash in the middle of suite_exit. Not in the second
-# half: a trap waits for the running command, and the first half would wait with it.
+# half: a trap waits for the running command, and the first half would wait with it. Cut short there, it leaves nothing:
+# its temp dir is inside the first half's.
 [[ -n "$IS_HALF2" ]] || trap 'exit 143' TERM
 assert_fixture_dir "$tmp"
 if [[ -z "$IS_HALF2" ]]; then

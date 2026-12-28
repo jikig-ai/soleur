@@ -141,6 +141,7 @@ JSON
   fi
   local approved="$state/approved-graph.json"
   assert_fixture_dir "$approved"
+  [[ "$(sha256sum < "$SUITE_TMP/approved-graph.json")" == "$_GRAPH_HASH "* ]] || : > "$SUITE_TMP/tpl-changed"
   cp "$SUITE_TMP/approved-graph.json" "$approved"
   graph_hash="$_GRAPH_HASH"
   cat > "$state/journal.json" <<JSON
@@ -2080,7 +2081,7 @@ fi
 
 _tpl_check "$SUITE_TMP/synced-template"
 if [[ -e "$SUITE_TMP/tpl-changed" ]]; then
-  printf 'FATAL: the shared branch template changed during the run: a case wrote outside its own copy\n' >&2
+  printf 'FATAL: a shared fixture (the branch template or the approved graph) changed during the run: a case wrote outside its own copy\n' >&2
   exit 1
 fi
 

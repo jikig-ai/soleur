@@ -126,7 +126,9 @@ code it has just replaced.
   event `workflow_dispatch`, every light and heavy scripts leg `success`, one
   timing artifact per leg. The window is the first runs that qualify. A run is
   never dropped for being slow.
-- **After S** the PR may change only the tables, their ledgers and docs. Any
+- **After S** the PR may change only the tables, their ledgers, docs, and the
+  selection lists that a new price forces (which suites always run on a PR, and
+  the consumer census): they decide where a suite runs, not what it does. Any
   other edit by the PR to a suite, or to a script it tests, voids the window.
 - **Merging main after S is allowed.** A suite that main edited keeps its price
   from S, the same lag every re-price has. A suite that main added is priced at

@@ -303,8 +303,13 @@ the one to `jump-flip-preflight`, would not have required it.)
   `operator-agent-runnable` and `orphan-process-reaper`: the shared fixture template is checksummed (contents,
   names, modes and links), and a change to it fails the suite. A planted change turned each one red in a scratch
   copy: a stray file, a stray directory (`orphan-process-reaper`) or a changed mode (`operator-agent-runnable`); for
-  `pre-push-ratchet-lane` the check ran on its extracted code. Background git maintenance is off in the templates that
-  are repositories, their bare origins included.
+  `pre-push-ratchet-lane` the check ran on its extracted code. `lint-legal-registers.test.sh` now checks names, modes
+  and links too, and the ship gate checks its cached graph before each copy.
+- A commit, or a push into a bare repository, starts a detached `git maintenance run`. It holds a lock file for a
+  moment, and a checksum taken then would turn the suite red for no reason. That was never seen in a suite; the lock
+  was there after the commit in 11 of 150 builds. It is now off before the first commit or push in the six suites that
+  checksum or keep a built repository: `ship-unpushed-commits-gate`, `pre-push-ratchet-lane`, `token-sweep-registry`,
+  `sync-pr-behind`, `lint-legal-registers` and `test_lint_ratchet.py`, and in `changed-path-readers`, whose rows copy one.
 - `dev-ledger-reconcile.sh`: `check` and `scan` now share one decode-and-judge function.
 - `lint-workflow-errexit-capture.py` refuses a workflow nested too deep to walk (rc 2) instead of ending in a
   traceback. Two rows are new there (floor 40) and one in `lint-workflow-local-action-checkout` (floor 126), for
@@ -320,8 +325,10 @@ Accepted as they are:
 
 - A stop signal waits for the running command. A suite stopped inside a nested `timeout` and then killed by
   `timeout -k` loses its last lines and leaves its temp directory. The run is red either way.
-- `changed-path-readers` and `jump-flip-preflight` had unchecked templates before this PR and still do. No row in them
-  was found to write to one.
+- `changed-path-readers`, `jump-flip-preflight`, `trio-baseline-census`, `lint-workflow-local-action-checkout`,
+  `test-git-data-birth-readiness-gate` and `worktree-manager-bare` had unchecked templates before this PR and still do.
+  No row in them was found to write to one.
+- A failed template check names the suite, not the file that changed. Running the suite again shows it.
 - `orphan-process-reaper-mutation` runs one control in the worker layout for all rows instead of one per row. When it is
   red, every row that mutates the suite fails.
 - Four reductions are not named in the plan's Guard 3: that shared control, the smaller tree in

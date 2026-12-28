@@ -136,13 +136,13 @@ assert s != _b, "OUT_OF_SCOPE_ROW rewrite did not land"
 io.open(p, "w", encoding="utf-8").write(s)
 PY
   ( cd "$d" && git init -q --template= -b main . && git config user.email t@t && git config user.name t \
-      && git add -A && git commit -qm fixture ) >/dev/null 2>&1 || return 2
+      && git config maintenance.auto false && git add -A && git commit -qm fixture ) >/dev/null 2>&1 || return 2
 }
 build_corpus || { echo "::error::corpus setup failed" >&2; exit 2; }
 # The corpus is built once; every case gets its own full copy (no links into the template, so no case
 # can see another's edits). TEMPLATE_SUM is compared again at the end: a case that wrote to the template
 # fails the suite.
-template_sum() { ( cd "$SANDBOX_ROOT/template" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum ) | sha256sum; }
+template_sum() { ( cd "$SANDBOX_ROOT/template" && { find . -printf '%P %m %y %l\n'; find . -type f -exec cksum {} +; } | LC_ALL=C sort ) | cksum; }
 TEMPLATE_SUM="$(template_sum)"
 mkcorpus() {
   local d

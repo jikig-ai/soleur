@@ -119,7 +119,8 @@ class Repo:
         cmd = [
             "git", "-C", str(self.root),
             "-c", "user.name=fixture", "-c", "user.email=fixture@example.com",
-            "-c", "commit.gpgsign=false", *args,
+            # adopt() reads .git right after a commit: no background git may write there.
+            "-c", "commit.gpgsign=false", "-c", "maintenance.auto=false", *args,
         ]
         return subprocess.run(cmd, env=self.env, check=check, capture_output=True, text=True)
 

@@ -183,7 +183,7 @@ The check on the refusal was tried on today's timings: it stops on the eight ref
 | The runner pool is busy | One lane, or wait. The window may be closed at five to eight qualifying runs, all used, if that is decided and written down before any price is read |
 | Fewer than five runs qualify | Ship Phase 1 with `Ref #14478`, keep the issue and the registry exemption row, re-price later from merge-queue runs |
 | #14682 or another table edit lands on main first (common: 41 commits touched the light table since 2026-12-14) | Take main's version of the tables (`git checkout origin/main -- <table>`), `git add` them, `git commit --no-edit`, then rerun step 5 on the same runs. Repeat until merged. #14682's one-line change to `argv-bearer-sweep/05` does not void the window |
-| Main adds a suite after S | It is priced at the floor; name it in the commit message. If main gave it an `estimate` row, put that row back after the write, because the floor would hide up to 280 s |
+| Main adds a suite after S | It is priced at the floor; name it in the commit message. That holds for an `estimate` row from main too. If the suite is known to be slow, take a new S that has it, because the legs are packed with the floor |
 
 ### Phase 4: reconcile what reads the tables
 

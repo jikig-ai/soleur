@@ -950,14 +950,13 @@ mutate_r2() {
   fi
 }
 
-# mutate_suite <label> <sed_expr>
-#   HARNESS ROW: mutates THIS SUITE, not the gate, and asserts the mutant reports a failure
-#   (a mutant stops at its first one, see fail()). Every guard below owes one — row (a) of the Guard Contract's
+# mutate_suite <label> <sed_expr> <start of the row that must fail>
+#   HARNESS ROW: mutates THIS SUITE, not the gate, and asserts the mutant fails at that row
+#   (another row's failure does not count; a mutant stops at its first one, see fail()). Every guard below owes one — row (a) of the Guard Contract's
 #   mutation matrix is "neuter the harness", and no helper did that: `mutate_r2`/`mutate_g`
 #   can only edit $GATE. Without it a stub that answers every question identically, or an
 #   assertion helper that always takes the pass branch, is indistinguishable from a healthy
 #   run (the #7275 shape).
-# <label> <sed expression> <start of the row that must fail>: another row's failure does not count.
 mutate_suite() {
   local label="$1" sed_expr="$2" row="$3"
   local mutated out rc got

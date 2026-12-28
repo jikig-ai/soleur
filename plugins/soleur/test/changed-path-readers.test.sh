@@ -163,7 +163,7 @@ put_in() { # <dir> <relpath> [content]
 build_template() {
   assert_fixture_dir "$TPL"
   mkdir -p "$TPL_WORK" || return 1
-  fg "$TPL_WORK" init -q -b main && rm -f -- "$TPL_WORK"/.git/hooks/*.sample || return 1   # every row copies this .git; keep info/, rows write there
+  fg "$TPL_WORK" init -q -b main && fg "$TPL_WORK" config maintenance.auto false && rm -f -- "$TPL_WORK"/.git/hooks/*.sample || return 1   # every row copies this .git; keep info/, rows write there
   local f
   for f in \
     apps/web-platform/infra/keep.tf apps/cla-evidence/infra/keep.tf infra/github/keep.tf apps/web-platform/infra/sentry/keep.tf infra/rundevoo-run/keep.tf \

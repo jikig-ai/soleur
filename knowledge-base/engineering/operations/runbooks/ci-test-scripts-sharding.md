@@ -398,6 +398,9 @@ measured the code before the PR. The rules and their reasons are in ADR-240,
    if [ "$rc" -eq 2 ] && grep -q 'weight drift refusal' "$W/refusal.txt" &&
       ! grep -E 'per-suite drift|total measured weight' "$W/refusal.txt" | grep -qvE "$LISTED"; then
      python3 scripts/regenerate-shard-manifest.py "${DIRS[@]}" --allow-growth --write
+   elif [ "$rc" -ne 0 ]; then
+     git checkout HEAD -- scripts/suite-durations-heavy.tsv scripts/suite-shard-legs-heavy.tsv   # undo the heavy write
+     exit 1
    fi
    ```
 
@@ -406,8 +409,11 @@ measured the code before the PR. The rules and their reasons are in ADR-240,
 6. If main changes a shard table before the PR lands, take main's tables, commit the
    merge and repeat step 5 on the same runs. Never merge the tables by hand. The write
    replaces every row that main priced after S, with the floor when S never ran that
-   suite: name those rows in the commit. That holds for an `estimate` row too, and the legs
-   are packed with the floor price. If the suite is known to be slow, take a new S that has it.
+   suite: name those rows in the commit. The generator prints only the ones that went from
+   `measured` to the floor, so list them with
+   `git diff <S> origin/main -- scripts/suite-durations.tsv scripts/suite-durations-heavy.tsv`.
+   An `estimate` row is replaced too, and the legs are packed with the floor price. If the
+   suite is known to be slow, take a new S that has it.
 7. After landing, do not re-price from `merge_group` runs until five of them contain
    the landing commit, and do not act on a drift-watch finding from older runs: they
    measured the code before the PR. A growth refusal in that time is not a reason to
