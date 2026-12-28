@@ -114,3 +114,51 @@ reached by the four suites the plan names: `scripts/ci-kb-archive-gate`, `script
 - first run: `AFFECTED_FALLBACK reason=extraction-failed status=137 at=tests/hooks/test_incidents.sh`, `selected=all`, no stored selection, no
   stored derive record;
 - next run, same clone: `selected=126 of=904 fallback=none`, one stored selection, 902 derive records.
+
+## Review fixes (class 1 `1c2e6b2a62`, class 2 `ecc955c814`)
+
+Seen failing before the code, passing after it, on bash 5.3.20:
+
+| Suite | Failing before | After | bash 3.2.57 (container) |
+|---|---|---|---|
+| `scripts/test-affected-derive.test.sh` | B17, B28 (new texts), 15 spellings of B20, NB2 | 232 of 232 | 228 of 228, 4 skipped |
+| `scripts/test-affected-derive-cache.test.sh` | T28 (two rows), T29a, T29b | 46 of 46 | 46 of 46 |
+| `scripts/lib/test-selection-cache.test.sh` | 24, 26 | 30 of 30 | 30 of 30 |
+| `scripts/lib/infra-triggers.test.sh` | the long-list row, TA1 | 80, 0 failed | cannot start there (`mapfile`), the same at `main` |
+| `plugins/soleur/test/fanout-suite-scope.test.sh` | 11e, 11h | 56 of 56 | the rows that need a sibling run fail; at `main` they fail there too |
+
+`_infra_trigger_hit` alone was run on 3.2.57 with a list of 5,000 paths and a file size limit of 0: "hit", as it must be. The four skipped rows need bash
+5.2 or a locale the image lacks. The record bytes of the old and the new `_adc_store` are identical (two records compared).
+
+Rows that passed before their change and are controls: A37 of the refusal-wait suite (`status=2` stays waitable), row 30 of the selection-cache
+suite (an `awk` that ends with 0 and prints nothing is a miss), NB1, K19.
+
+**Mutations.** Each alone in a clone whose unchanged suite was green:
+
+| Edit | Red row |
+|---|---|
+| the mark not read in `_adc_store` | T27 |
+| sum taken from the file again | T28 |
+| either key `awk` not checked (2), either `cat` not checked (2) | T29a, T29b |
+| `-a` dropped from the feed of the NUL row | NB1 |
+| "goes on" sentence printed in print mode, or under staged scope, or never (3) | 21 to 24; 29; the sibling row of the fan-out suite |
+| the variable name check, and the text of the mark | K19, B28 |
+| the `awk` stand-in fires more than once; an empty body served as a hit | 25; 30 |
+| the "do this first" line always, or never (2) | 11e; 11h |
+
+`LC_ALL=C` on the `sed` of feed 1: NB2 was red without it.
+
+**Declared list.** Nothing was added to `declared-differences.tsv` for the class 2 fix. That was decided on 2026-12-28 before the comparison ran, because
+no tracked file has such a line.
+
+**Identity comparison, repeated on the final runner code.** Tree read by every side: `ecc955c814` (with `main` at `19a5a7861e` merged), two clones, both
+caches off, the same path list as above. Sides: `base` is the merge-base `19a5a7861e`; `old` is the reviewed code after that merge (`669d7ba4c3`); `n1` is
+`1c2e6b2a62`; `n2` is `ecc955c814`. All four summaries say `selected=638 of=924 fallback=none`.
+
+| Comparison | Whole stream, 924 rows | Per file, 2,578 files |
+|---|---|---|
+| `old` against `n1` (class 1) | byte-identical | byte-identical, 84,364 records |
+| `n1` against `n2` (class 2) | byte-identical | byte-identical, 84,364 records |
+| `base` against `n2` (the whole change) | equal to the declared list | equal to the declared list |
+
+`check-declared: EQUAL subjects=3503 declared=58 found=58 refused=0 undeclared=0 absent=0`. The files with a NUL byte are reached by the same eight suites as before.
