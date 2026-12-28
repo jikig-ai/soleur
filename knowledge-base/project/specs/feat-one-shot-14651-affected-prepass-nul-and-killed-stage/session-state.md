@@ -129,3 +129,9 @@ The trailer on `2382098907` says `degraded 1/12 agents` with `Reviewed-Fix-Panel
 | R4: task 5.4g ticked before the report | settled by the report |
 
 QA: skipped, the plan has no test scenarios section. Learning written; the archive step is left to ship, which still reads this directory.
+
+### Ship, before the archive
+
+- Preflight: no FAIL. Check 4 (two Doppler reads) was not run: the operator allows no Doppler read without a go.
+- Advisor consult: `VERDICT: complete`, one P3: with no free file descriptor, a feed whose outer redirect fails keeps the text of the one before it. Checked on bash 5.3.20: true there too, while ADR-242 names bash 3.2 only. Filed, #14837 item 12.
+- `plugins/soleur/skills/ship/SKILL.md` was 24 bytes under its ceiling and a budgeted file that grows needs 50. Two phrases of this PR were shortened: 273904 bytes, 51 spare. After it: `ship-battery-refusal-wait.test.sh` 246 of 246, and the 12 plugin test files that name the ship skill, 2222 pass.
