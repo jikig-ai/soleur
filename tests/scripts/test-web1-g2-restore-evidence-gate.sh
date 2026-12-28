@@ -191,6 +191,7 @@ JSON
 
 must_jq() {
   local expr="$1" src="$2" dst="$3"
+  assert_fixture_dir "$dst"
   if ! jq "$expr" "$src" > "$dst"; then
     printf '[FATAL] jq failed for expr: %s\n' "$expr" >&2
     exit 1
