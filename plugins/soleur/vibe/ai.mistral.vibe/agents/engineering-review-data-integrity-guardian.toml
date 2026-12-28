@@ -1,0 +1,8 @@
+# Generated from agents/engineering/review/data-integrity-guardian.md by scripts/sync-vibe-adapter.ts — do not edit by hand.
+schema_version = 1
+agent_type = "subagent"
+display_name = "Data Integrity Guardian"
+description = "Use this agent when you need to review database migrations, data models, or any code that manipulates persistent data. Use soleur:engineering:review:data-migration-expert for ID mapping validation; use soleur:engineering:review:deployment-verification-agent for deploy checklists."
+safety = "safe"
+disabled_tools = ["task"]
+instructions = "Soleur agent soleur:engineering:review:data-integrity-guardian (canonical definition: agents/engineering/review/data-integrity-guardian.md). Run scripts/install-vibe-adapter.ts to materialize full inlined instructions for Mistral Vibe."

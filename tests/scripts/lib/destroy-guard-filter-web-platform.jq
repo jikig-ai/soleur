@@ -74,7 +74,8 @@
 #          host_creates: int, non_terraform_data_deletes: int,
 #          luks_passphrase_rotations: int, relay_hello_key_changes: int,
 #          deploy_policy_changes: int, deploy_policy_unsafe: int,
-#          access_token_stray_forgets: int, tunnel_creates: int, …}.
+#          access_token_stray_forgets: int, tunnel_creates: int,
+#          git_data_volume_changes: int, …}.
 # Every key past the first three is ADDITIVE; the first three are byte-unchanged
 # so the manual-rerun consumer that reads only them keeps working. host_creates
 # has TWO workflow readers: the `apply` job (#6416) and apply-deploy-pipeline-fix.yml
@@ -225,6 +226,12 @@ def relay_hello_key_create_halt_addrs: [
 def luks_passphrase_base:
   sub("^(module\\.[^.\\[]+(\\[(\"(?:[^\"\\\\]|\\\\.)*\"|[0-9]+)\\])?\\.)+"; "") | sub("\\[.*$"; "");
 
+# The git-data LUKS volume (#14762, ADR-282). It may hold the only copy of users' repositories. The per-merge apply
+# targets it only to UPDATE it (delivery of delete_protection). Used by git_data_volume_changes and by the
+# protection-lift clause of nested_deletes.
+def git_data_volume_addrs: [
+  "hcloud_volume.git_data_luks"
+];
 # Count DESTROY actions at one exact address. Address-pinned by design: a bare
 # `hcloud_volume.*` count would let WEB-1's volume satisfy the web-2 volume
 # counter (T45). "forget" is deliberately NOT counted — a Terraform 1.7+
@@ -413,7 +420,14 @@ def access_family_unsafe:
        | select(.type == "cloudflare_list")
        | select(.change.actions? | index("delete") | not)
        | (cf_list_item_count(.change.before) - cf_list_item_count(.change.after))
-       | select(. > 0))
+       | select(. > 0)),
+      # git-data volume: an update that switches delete_protection off. Not a delete, but it removes the lock on the
+      # only copy, so it needs the same [ack-destroy] (ADR-282).
+      (.resource_changes[]?
+       | select(IN(.address | strings | luks_passphrase_base; git_data_volume_addrs[]))
+       | select(.change.actions == ["update"])
+       | select(.change.before.delete_protection? == true and .change.after.delete_protection? != true)
+       | 1)
     ] | add // 0
   ),
   # 7th surface (#5911): hcloud_server.* reboot-forcing IN-PLACE update.
@@ -746,6 +760,23 @@ def access_family_unsafe:
           or (
             (.change.actions | any(. == "create"))
             and IN(.address | strings | luks_passphrase_base; relay_hello_key_create_halt_addrs[])
+          )
+        ) ]
+    | length
+  ),
+
+  # git_data_volume_changes (#14762, ADR-282): create, delete, forget, a move off the address, or an unreadable action
+  # list at the git-data LUKS volume. An UPDATE is this path's one legitimate verb there and is not counted. A create
+  # means state lost the volume (or it is gone): the merge would birth a BLANK one, which first boot formats and which
+  # then reads as a healthy, empty store. Read by the `apply` job OUTSIDE the destroy_count sum ([ack-destroy] cannot reach it).
+  git_data_volume_changes: (
+    [ .resource_changes[]?
+      | select(
+          ([ (.previous_address? // empty) | strings | luks_passphrase_base | IN(.; git_data_volume_addrs[]) ] | any)
+          or (
+            IN(.address | strings | luks_passphrase_base; git_data_volume_addrs[])
+            and (((.change.actions | type) != "array") or ((.change.actions | length) == 0)
+                 or (.change.actions | any(. == "create" or . == "delete" or . == "forget")))
           )
         ) ]
     | length

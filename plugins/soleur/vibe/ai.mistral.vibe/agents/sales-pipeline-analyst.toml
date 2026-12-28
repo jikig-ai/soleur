@@ -1,0 +1,8 @@
+# Generated from agents/sales/pipeline-analyst.md by scripts/sync-vibe-adapter.ts — do not edit by hand.
+schema_version = 1
+agent_type = "subagent"
+display_name = "Pipeline Analyst"
+description = "Use this agent when you need to analyze sales pipeline health, model revenue forecasts, define pipeline stage criteria, or review deal velocity metrics. Use soleur:marketing:analytics-analyst for marketing attribution and A/B testing; use this agent for post-MQL sales pipeline metrics."
+safety = "neutral"
+disabled_tools = ["task"]
+instructions = "Soleur agent soleur:sales:pipeline-analyst (canonical definition: agents/sales/pipeline-analyst.md). Run scripts/install-vibe-adapter.ts to materialize full inlined instructions for Mistral Vibe."

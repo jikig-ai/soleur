@@ -1,0 +1,8 @@
+# Generated from agents/engineering/review/code-quality-analyst.md by scripts/sync-vibe-adapter.ts — do not edit by hand.
+schema_version = 1
+agent_type = "subagent"
+display_name = "Code Quality Analyst"
+description = "Use this agent when you need a formal quality report with severity-scored findings and a prioritized refactoring roadmap. Use soleur:engineering:review:pattern-recognition-specialist for quick pattern checks; use this agent when you need a formal report to plan refactoring work."
+safety = "safe"
+disabled_tools = ["task"]
+instructions = "Soleur agent soleur:engineering:review:code-quality-analyst (canonical definition: agents/engineering/review/code-quality-analyst.md). Run scripts/install-vibe-adapter.ts to materialize full inlined instructions for Mistral Vibe."

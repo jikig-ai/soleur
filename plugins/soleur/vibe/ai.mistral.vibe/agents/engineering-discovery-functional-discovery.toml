@@ -1,0 +1,8 @@
+# Generated from agents/engineering/discovery/functional-discovery.md by scripts/sync-vibe-adapter.ts — do not edit by hand.
+schema_version = 1
+agent_type = "subagent"
+display_name = "Functional Discovery"
+description = "Use this agent when running soleur:plan to check whether community registries already have skills or agents with similar functionality to the feature being planned."
+safety = "safe"
+disabled_tools = ["task"]
+instructions = "Soleur agent soleur:engineering:discovery:functional-discovery (canonical definition: agents/engineering/discovery/functional-discovery.md). Run scripts/install-vibe-adapter.ts to materialize full inlined instructions for Mistral Vibe."

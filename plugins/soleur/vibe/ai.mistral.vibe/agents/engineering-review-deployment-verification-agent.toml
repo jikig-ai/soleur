@@ -1,0 +1,8 @@
+# Generated from agents/engineering/review/deployment-verification-agent.md by scripts/sync-vibe-adapter.ts — do not edit by hand.
+schema_version = 1
+agent_type = "subagent"
+display_name = "Deployment Verification Agent"
+description = "Use this agent when a PR touches production data, migrations, or behavior that could silently discard or duplicate records. Produces a pre/post-deploy checklist with SQL verification queries and rollback procedures."
+safety = "safe"
+disabled_tools = ["task"]
+instructions = "Soleur agent soleur:engineering:review:deployment-verification-agent (canonical definition: agents/engineering/review/deployment-verification-agent.md). Run scripts/install-vibe-adapter.ts to materialize full inlined instructions for Mistral Vibe."

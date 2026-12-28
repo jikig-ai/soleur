@@ -1,0 +1,8 @@
+# Generated from agents/engineering/review/dhh-rails-reviewer.md by scripts/sync-vibe-adapter.ts — do not edit by hand.
+schema_version = 1
+agent_type = "subagent"
+display_name = "DHH Rails Reviewer"
+description = "Use this agent when you need a brutally honest Rails code review from the perspective of David Heinemeier Hansson. Use soleur:engineering:review:kieran-rails-reviewer for strict convention and taste checks; use this agent for opinionated architectural critique."
+safety = "safe"
+disabled_tools = ["task"]
+instructions = "Soleur agent soleur:engineering:review:dhh-rails-reviewer (canonical definition: agents/engineering/review/dhh-rails-reviewer.md). Run scripts/install-vibe-adapter.ts to materialize full inlined instructions for Mistral Vibe."
