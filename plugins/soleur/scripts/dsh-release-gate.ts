@@ -9,7 +9,7 @@
  * @module plugins/soleur/scripts/dsh-release-gate
  */
 
-import { closeSync, constants as fsConstants, openSync, writeSync } from "node:fs";
+import { closeSync, constants as fsConstants, fstatSync, openSync, writeSync } from "node:fs";
 import { resolve } from "node:path";
 
 /** Hardcoded upstream packument URL (never env-overridable). */
@@ -29,6 +29,13 @@ const MAX_VERSION_LEN = 128;
 const DEFAULT_TIMEOUT_MS = 15_000;
 const DEFAULT_MAX_ATTEMPTS = 3;
 const DEFAULT_RETRY_DELAY_MS = 1_000;
+
+class NonRetryablePackumentError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "NonRetryablePackumentError";
+  }
+}
 
 /** Minimal structural reader for streaming fetch bodies. */
 export interface FetchBodyReaderLike {
@@ -158,7 +165,9 @@ async function readBoundedText(res: FetchResponseLike, maxBytes: number): Promis
     const parsed = Number(clHeader.trim());
     if (Number.isFinite(parsed) && parsed > maxBytes) {
       await cancelBodySafely(res);
-      throw new Error(`packument Content-Length ${parsed} exceeds ${maxBytes} byte limit`);
+      throw new NonRetryablePackumentError(
+        `packument Content-Length ${parsed} exceeds ${maxBytes} byte limit`,
+      );
     }
   }
 
@@ -176,7 +185,7 @@ async function readBoundedText(res: FetchResponseLike, maxBytes: number): Promis
           totalBytes += chunk.byteLength;
           if (totalBytes > maxBytes) {
             await reader.cancel?.().catch(() => undefined);
-            throw new Error(`packument stream exceeded ${maxBytes} byte limit`);
+            throw new NonRetryablePackumentError(`packument stream exceeded ${maxBytes} byte limit`);
           }
           chunks.push(chunk);
         }
@@ -196,16 +205,34 @@ async function readBoundedText(res: FetchResponseLike, maxBytes: number): Promis
 
   const text = await res.text();
   if (Buffer.byteLength(text, "utf8") > maxBytes) {
-    throw new Error(`packument body exceeded ${maxBytes} byte limit`);
+    throw new NonRetryablePackumentError(`packument body exceeded ${maxBytes} byte limit`);
   }
   return text;
+}
+
+function validateRegistryUrl(url: string): string | undefined {
+  try {
+    const parsed = new URL(url);
+    if (
+      parsed.protocol !== "https:" ||
+      parsed.hostname !== "registry.npmjs.org" ||
+      parsed.port !== "" ||
+      parsed.username !== "" ||
+      parsed.password !== ""
+    ) {
+      return "packument URL must target https://registry.npmjs.org/";
+    }
+    return undefined;
+  } catch {
+    return "packument URL is malformed";
+  }
 }
 
 /**
  * Fetch and parse a JSON packument from `registry.npmjs.org` with bounded retries,
  * strict `redirect: "error"`, timeout enforcement, and a 16 MiB response cap.
  *
- * @param url - Exact HTTPS npm packument URL.
+ * @param url - Exact HTTPS npm packument URL on `registry.npmjs.org`.
  * @param options - Optional retry, timeout, size-cap, and fetch DI overrides.
  * @returns Discriminated `ok`, `not-found`, or `error` result.
  */
@@ -213,6 +240,11 @@ export async function fetchNpmPackument(
   url: string,
   options: FetchPackumentOptions = {},
 ): Promise<PackumentFetchResult> {
+  const urlErr = validateRegistryUrl(url);
+  if (urlErr !== undefined) {
+    return { kind: "error", reason: urlErr };
+  }
+
   const fetchFn: FetchLike = options.fetchImpl ?? ((u, init) => fetch(u, init));
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const maxAttempts = Math.max(1, options.maxAttempts ?? DEFAULT_MAX_ATTEMPTS);
@@ -264,7 +296,13 @@ export async function fetchNpmPackument(
       }
       return { kind: "ok", body: parsed };
     } catch (err) {
+      if (err instanceof NonRetryablePackumentError) {
+        return { kind: "error", reason: sanitizeLogValue(err.message) };
+      }
       const message = err instanceof Error ? err.message : String(err);
+      if (err instanceof TypeError && /redirect/i.test(message)) {
+        return { kind: "error", reason: sanitizeLogValue(`registry redirect rejected: ${message}`) };
+      }
       lastReason = `registry request failed: ${message}`;
       if (attempt < maxAttempts) {
         await sleep(retryDelayMs * attempt);
@@ -339,23 +377,33 @@ export async function fetchUpstreamDshVersion(
 }
 
 /**
- * Append lines to a file opened with `O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW` (refuses symlinks).
+ * Append UTF-8 lines to a regular file opened with `O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_NONBLOCK`.
+ * Refuses symlinks and non-regular files (e.g., FIFOs/directories), and loops over short writes.
  *
  * @param targetPath - Destination path (must be non-empty and NUL-free).
  * @param content - UTF-8 text to append.
- * @throws Error when path is invalid, symlinked, or unwritable.
+ * @throws Error when path is invalid, symlinked, non-regular, or unwritable.
  */
 export function appendNoFollow(targetPath: string, content: string): void {
   if (targetPath.length === 0 || targetPath.includes("\0")) {
     throw new Error("output file path must be non-empty and NUL-free");
   }
-  const fd = openSync(
-    targetPath,
-    fsConstants.O_WRONLY | fsConstants.O_APPEND | fsConstants.O_CREAT | fsConstants.O_NOFOLLOW,
-    0o600,
-  );
+  const flags =
+    fsConstants.O_WRONLY |
+    fsConstants.O_APPEND |
+    fsConstants.O_CREAT |
+    fsConstants.O_NOFOLLOW |
+    (fsConstants.O_NONBLOCK ?? 0);
+  const fd = openSync(targetPath, flags, 0o600);
   try {
-    writeSync(fd, content, undefined, "utf8");
+    if (!fstatSync(fd).isFile()) {
+      throw new Error(`refusing non-regular output file: ${targetPath}`);
+    }
+    const buf = Buffer.from(content, "utf8");
+    let written = 0;
+    while (written < buf.length) {
+      written += writeSync(fd, buf, written, buf.length - written);
+    }
   } finally {
     closeSync(fd);
   }
@@ -369,7 +417,7 @@ export function appendNoFollow(targetPath: string, content: string): void {
  */
 export async function runLiveGate(options: LiveGateOptions = {}): Promise<LiveGateReport> {
   const ghOut = options.githubOutputPath;
-  const ghActions = options.githubActions ?? process.env["GITHUB_ACTIONS"] === "true";
+  const ghActions = options.githubActions ?? false;
   let wroteOutput = false;
 
   const writeOutputSafe = (lines: string): string | undefined => {
@@ -478,15 +526,15 @@ async function main(): Promise<void> {
       const next = argv[i + 1];
       if (next === undefined) {
         process.stdout.write("DSH_NPM_PUBLISH_GATE=error reason=missing value for --check-version\n");
-        process.exit(1);
+        process.exit(2);
       }
       checkVersion = next;
       i += 1;
     } else if (arg === "--github-output") {
       const next = argv[i + 1];
-      if (next === undefined) {
+      if (next === undefined || next.startsWith("-")) {
         process.stdout.write("DSH_NPM_PUBLISH_GATE=error reason=missing value for --github-output\n");
-        process.exit(1);
+        process.exit(2);
       }
       githubOutputPath = next;
       i += 1;
@@ -498,6 +546,11 @@ async function main(): Promise<void> {
 
   if ((checkVersion !== undefined && live) || (checkVersion === undefined && !live)) {
     process.stdout.write("DSH_NPM_PUBLISH_GATE=error reason=specify exactly one of --check-version or --live\n");
+    process.exit(2);
+  }
+
+  if (checkVersion !== undefined && githubOutputPath !== undefined) {
+    process.stdout.write("DSH_NPM_PUBLISH_GATE=error reason=--github-output is only valid with --live\n");
     process.exit(2);
   }
 
@@ -524,8 +577,9 @@ async function main(): Promise<void> {
     }
   }
 
+  const githubActions = process.env["GITHUB_ACTIONS"] === "true";
   const report = await runLiveGate(
-    githubOutputPath !== undefined ? { githubOutputPath } : {},
+    githubOutputPath !== undefined ? { githubOutputPath, githubActions } : { githubActions },
   );
   process.stdout.write(`${report.stdoutLine}\n`);
   if (report.annotation !== undefined) {
@@ -543,7 +597,7 @@ if (isMain) {
     const ghIdx = process.argv.indexOf("--github-output");
     if (ghIdx !== -1) {
       const ghPath = process.argv[ghIdx + 1];
-      if (typeof ghPath === "string" && ghPath.length > 0) {
+      if (typeof ghPath === "string" && ghPath.length > 0 && !ghPath.startsWith("-")) {
         try {
           appendNoFollow(ghPath, "ready=false\n");
         } catch {

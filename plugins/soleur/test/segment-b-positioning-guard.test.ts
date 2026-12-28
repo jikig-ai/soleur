@@ -84,6 +84,7 @@ import {
 } from "fs";
 import { tmpdir } from "os";
 import { attributeTexts, builtSite, ldBodies, REPO_ROOT, tagAttrs } from "./lib/built-site";
+import { DEFAULT_PACKAGE_META, buildMarketIndex } from "../scripts/dsh-market-index.ts";
 import {
   decodeEntities,
   elementEnd,
@@ -1823,7 +1824,7 @@ describe("Guard 1 harness", () => {
     }
   });
 
-  test("off-site scanner mutation harness: rows 1-4 (retired prices incl .00, JSX/query/multi-line /pricing & AI org, exact missing roots/files, second-member component/manifest, entity-decoded template, symlinks, README)", () => {
+  test("off-site scanner mutation harness: rows 1-5 (retired prices incl .00, JSX/query/multi-line /pricing & AI org, exact missing roots/files, second-member component/manifest, entity-decoded template, symlinks, README, DSH package & market index)", () => {
     const seedCleanRoot = (dir: string) => {
       mkdirSync(join(dir, "apps/web-platform/app"), { recursive: true });
       mkdirSync(join(dir, "apps/web-platform/components"), { recursive: true });
@@ -1981,11 +1982,16 @@ describe("Guard 1 harness", () => {
 
       writeFileSync(
         join(siteDir, "dsh/index.json"),
-        JSON.stringify({
-          format: 1,
-          title: "Soleur DSH Plugin Market",
-          plugins: [{ name: "@soleur/dsh", description: "Soleur AI engineering workflows for DSH." }],
-        }),
+        JSON.stringify(
+          buildMarketIndex(DEFAULT_PACKAGE_META, [
+            {
+              version: "3.480.0",
+              publishTimestamp: 1798416000,
+              source: { type: "npm" },
+              engines: { dsh: ">=1.0.0" },
+            },
+          ]),
+        ),
       );
       const cleanScan = scanSite(siteDir);
       expect(cleanScan.scanned).toContain("dsh/index.json");

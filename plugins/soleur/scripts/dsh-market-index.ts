@@ -103,7 +103,8 @@ export interface MarketIndexRunReport {
   readonly reason?: string;
 }
 
-const DEFAULT_PACKAGE_META: DshMarketPackageMeta = {
+/** Canonical package metadata emitted into `https://soleur.ai/dsh/index.json` (pinned to `packages/dsh-plugin/package.json`). */
+export const DEFAULT_PACKAGE_META: DshMarketPackageMeta = {
   name: "@soleur/dsh",
   title: "Soleur for DSH",
   description:
@@ -137,6 +138,21 @@ function isValidLocalizedText(v: unknown): v is LocalizedText {
     if (typeof val !== "string" || val.trim().length === 0) return false;
   }
   return true;
+}
+
+function isValidHttpsUrl(v: unknown): v is string {
+  if (typeof v !== "string") return false;
+  try {
+    const parsed = new URL(v);
+    return (
+      parsed.protocol === "https:" &&
+      parsed.hostname.length > 0 &&
+      parsed.username.length === 0 &&
+      parsed.password.length === 0
+    );
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -230,7 +246,7 @@ export function validateMarketIndex(doc: unknown): MarketIndexValidationResult {
       }
 
       const homepage = p["homepage"];
-      if (typeof homepage !== "string" || !homepage.startsWith("https://")) {
+      if (!isValidHttpsUrl(homepage)) {
         errors.push(`plugins[${i}].homepage must be an https:// URL`);
       }
 
@@ -239,8 +255,7 @@ export function validateMarketIndex(doc: unknown): MarketIndexValidationResult {
       let repoDir = "";
       if (
         !isPlainObject(repo) ||
-        typeof repo["url"] !== "string" ||
-        !repo["url"].startsWith("https://") ||
+        !isValidHttpsUrl(repo["url"]) ||
         typeof repo["directory"] !== "string" ||
         repo["directory"].trim().length === 0
       ) {
@@ -297,6 +312,7 @@ export function validateMarketIndex(doc: unknown): MarketIndexValidationResult {
           if (
             !isPlainObject(engines) ||
             typeof engines["dsh"] !== "string" ||
+            engines["dsh"].trim().length === 0 ||
             !ENGINES_DSH_RE.test(engines["dsh"])
           ) {
             errors.push(`plugins[${i}].versions[${j}].engines.dsh is invalid`);
@@ -324,7 +340,7 @@ export function validateMarketIndex(doc: unknown): MarketIndexValidationResult {
         isValidLocalizedText(title) &&
         typeof description === "string" &&
         typeof author === "string" &&
-        typeof homepage === "string"
+        isValidHttpsUrl(homepage)
       ) {
         validatedPlugins.push({
           name,
@@ -347,7 +363,7 @@ export function validateMarketIndex(doc: unknown): MarketIndexValidationResult {
         title: rootTitle,
         plugins: validatedPlugins,
       };
-      const serializedBytes = Buffer.byteLength(JSON.stringify(candidate), "utf8");
+      const serializedBytes = Buffer.byteLength(`${JSON.stringify(candidate, null, 2)}\n`, "utf8");
       if (serializedBytes > MAX_INDEX_JSON_BYTES) {
         errors.push(`serialized index size ${serializedBytes} exceeds ${MAX_INDEX_JSON_BYTES} bytes`);
       } else {
@@ -375,8 +391,8 @@ function writeIndexAtomically(outPath: string, jsonText: string): void {
 
   try {
     const targetStat = lstatSync(resolvedOut);
-    if (targetStat.isSymbolicLink()) {
-      throw new Error(`refusing symlink target: ${resolvedOut}`);
+    if (targetStat.isSymbolicLink() || !targetStat.isFile()) {
+      throw new Error(`refusing symlink or non-regular target: ${resolvedOut}`);
     }
   } catch (err) {
     const code = isPlainObject(err) ? err["code"] : undefined;
@@ -437,8 +453,8 @@ function appendStepSummaryBestEffort(summaryPath: string | undefined, line: stri
 export async function runMarketIndexFromNpm(
   options: MarketIndexRunOptions,
 ): Promise<MarketIndexRunReport> {
-  const ghActions = options.githubActions ?? process.env["GITHUB_ACTIONS"] === "true";
-  const summaryPath = options.stepSummaryPath ?? process.env["GITHUB_STEP_SUMMARY"];
+  const ghActions = options.githubActions ?? false;
+  const summaryPath = options.stepSummaryPath;
 
   const failReport = (reason: string): MarketIndexRunReport => {
     const cleanReason = sanitizeLogValue(reason);
@@ -487,7 +503,13 @@ export async function runMarketIndexFromNpm(
       for (const [verKey, verMeta] of Object.entries(versionsObj)) {
         if (!STABLE_RELEASE_RE.test(verKey)) continue;
         if (!isPlainObject(verMeta)) continue;
-        if (typeof verMeta["deprecated"] === "string" && verMeta["deprecated"].length > 0) continue;
+        const deprecatedVal = verMeta["deprecated"];
+        if (
+          deprecatedVal === true ||
+          (typeof deprecatedVal === "string" && deprecatedVal.trim().length > 0)
+        ) {
+          continue;
+        }
         if (verMeta["private"] === true) continue;
         const dshMeta = verMeta["dsh"];
         if (!isPlainObject(dshMeta) || !isPlainObject(dshMeta["bundle"])) continue;
@@ -509,9 +531,10 @@ export async function runMarketIndexFromNpm(
         }
 
         const enginesMeta = verMeta["engines"];
+        const rawDshEngine = isPlainObject(enginesMeta) ? enginesMeta["dsh"] : undefined;
         const dshEngine =
-          isPlainObject(enginesMeta) && typeof enginesMeta["dsh"] === "string"
-            ? enginesMeta["dsh"]
+          typeof rawDshEngine === "string" && rawDshEngine.trim().length > 0
+            ? rawDshEngine.trim()
             : ">=1.0.0";
 
         eligible.push({
@@ -601,7 +624,13 @@ async function main(): Promise<void> {
     process.exit(2);
   }
 
-  const report = await runMarketIndexFromNpm({ outPath });
+  const ghActions = process.env["GITHUB_ACTIONS"] === "true";
+  const stepSummaryPath = process.env["GITHUB_STEP_SUMMARY"];
+  const report = await runMarketIndexFromNpm(
+    stepSummaryPath !== undefined
+      ? { outPath, githubActions: ghActions, stepSummaryPath }
+      : { outPath, githubActions: ghActions },
+  );
   process.stdout.write(`${report.stdoutLine}\n`);
   if (report.annotation !== undefined) {
     process.stdout.write(`${report.annotation}\n`);
@@ -616,6 +645,7 @@ if (isMain) {
   void main().catch((err: unknown) => {
     const reason = sanitizeLogValue(err instanceof Error ? err.message : String(err));
     const line = `DSH_MARKET_INDEX=error reason=${reason}`;
+    appendStepSummaryBestEffort(process.env["GITHUB_STEP_SUMMARY"], line);
     process.stdout.write(`${line}\n`);
     if (process.env["GITHUB_ACTIONS"] === "true") {
       process.stdout.write(`::error title=DSH market index::${line}\n`);

@@ -16,6 +16,7 @@
  * @module plugins/soleur/scripts/sync-dsh-package
  */
 
+import { randomBytes } from "node:crypto";
 import {
   closeSync,
   constants as fsConstants,
@@ -26,7 +27,9 @@ import {
   openSync,
   readFileSync,
   readdirSync,
+  renameSync,
   rmSync,
+  unlinkSync,
   writeSync,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -77,18 +80,32 @@ export interface StagedFileEntry {
 const CANONICAL_ROOT = resolve(dirname(import.meta.filename), "..");
 const PACKAGE_RELATIVE = join("packages", "dsh-plugin");
 const DEFAULT_OUT_RELATIVE = join("packages", "dsh-plugin", "dist");
+
+const SKIPPED_SUBDIR_NAMES = new Set(["node_modules", "__pycache__"]);
+
 const FORBIDDEN_LIFECYCLE_HOOKS = new Set([
   "preinstall",
   "install",
   "postinstall",
   "prepare",
   "prepublishOnly",
+  "preversion",
+  "version",
+  "postversion",
+  "prepack",
+  "postpack",
+  "prepublish",
+  "publish",
+  "postpublish",
 ]);
+
 const DEP_FIELDS = [
   "dependencies",
   "devDependencies",
   "peerDependencies",
   "optionalDependencies",
+  "bundledDependencies",
+  "bundleDependencies",
 ] as const;
 
 const STAGED_INDEX_TS = [
@@ -136,15 +153,17 @@ function walkPayloadDirNoFollow(
     a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
   );
   for (const dirent of entries) {
+    if (SKIPPED_SUBDIR_NAMES.has(dirent.name) || dirent.name.endsWith(".pyc")) {
+      continue;
+    }
     const relPath = `${relDir}/${dirent.name}`;
     const fullPath = join(baseRoot, relPath);
-    const st = lstatSync(fullPath);
-    if (st.isSymbolicLink()) {
+    if (dirent.isSymbolicLink()) {
       throw new Error(`refusing symlink inside canonical payload: ${fullPath}`);
     }
-    if (st.isDirectory()) {
+    if (dirent.isDirectory()) {
       walkPayloadDirNoFollow(baseRoot, relPath, out);
-    } else if (st.isFile()) {
+    } else if (dirent.isFile()) {
       out.set(relPath, readRegularFileNoFollow(fullPath));
     } else {
       throw new Error(`refusing non-regular entry inside canonical payload: ${fullPath}`);
@@ -157,7 +176,7 @@ function buildStagedPackageJson(rawBuf: Buffer): Buffer {
   try {
     parsed = JSON.parse(rawBuf.toString("utf8"));
   } catch (err) {
-    throw new Error(`invalid packages/dsh-plugin/package.json`, { cause: err });
+    throw new Error("invalid packages/dsh-plugin/package.json", { cause: err });
   }
   if (!isPlainObject(parsed)) {
     throw new Error("packages/dsh-plugin/package.json must be a JSON object");
@@ -165,6 +184,9 @@ function buildStagedPackageJson(rawBuf: Buffer): Buffer {
 
   if (parsed["name"] !== "@soleur/dsh") {
     throw new Error(`expected package name '@soleur/dsh', got '${String(parsed["name"])}'`);
+  }
+  if (parsed["type"] !== "module") {
+    throw new Error(`expected type 'module', got '${String(parsed["type"])}'`);
   }
   if (parsed["license"] !== "BUSL-1.1") {
     throw new Error(`expected license 'BUSL-1.1', got '${String(parsed["license"])}'`);
@@ -179,16 +201,26 @@ function buildStagedPackageJson(rawBuf: Buffer): Buffer {
   const repoObj = parsed["repository"];
   if (
     !isPlainObject(repoObj) ||
+    repoObj["type"] !== "git" ||
     repoObj["url"] !== "git+https://github.com/jikig-ai/soleur.git" ||
     repoObj["directory"] !== "packages/dsh-plugin"
   ) {
     throw new Error("packages/dsh-plugin/package.json repository must point to jikig-ai/soleur packages/dsh-plugin");
   }
+  const dshMeta = parsed["dsh"];
+  const bundleMeta = isPlainObject(dshMeta) ? dshMeta["bundle"] : undefined;
+  if (!isPlainObject(bundleMeta) || bundleMeta["patch"] !== "./cordis.patch.yml") {
+    throw new Error("packages/dsh-plugin/package.json dsh.bundle.patch must equal './cordis.patch.yml'");
+  }
 
   for (const depField of DEP_FIELDS) {
     const depVal = parsed[depField];
     if (depVal !== undefined) {
-      if (!isPlainObject(depVal) || Object.keys(depVal).length > 0) {
+      if (Array.isArray(depVal)) {
+        if (depVal.length > 0) {
+          throw new Error(`packages/dsh-plugin/package.json must have zero ${depField}`);
+        }
+      } else if (!isPlainObject(depVal) || Object.keys(depVal).length > 0) {
         throw new Error(`packages/dsh-plugin/package.json must have zero ${depField}`);
       }
     }
@@ -206,14 +238,20 @@ function buildStagedPackageJson(rawBuf: Buffer): Buffer {
     }
   }
 
+  const enginesObj = parsed["engines"];
+  const nodeEngine =
+    isPlainObject(enginesObj) && typeof enginesObj["node"] === "string" && enginesObj["node"].trim().length > 0
+      ? enginesObj["node"]
+      : ">=22.18.0";
+
   const staged: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(parsed)) {
-    if (k === "private") continue;
+    if (k === "private" || k === "scripts") continue;
     staged[k] = v;
   }
   staged["files"] = [...DSH_STAGED_FILES];
   staged["engines"] = {
-    node: ">=22.18.0",
+    node: nodeEngine,
     dsh: ">=1.0.0",
   };
 
@@ -282,17 +320,61 @@ function assertNotSymlinkDir(targetDir: string): boolean {
   }
 }
 
+function verifyRealAncestors(rootDir: string, relPath: string): boolean {
+  const parts = relPath.split("/").slice(0, -1);
+  let cur = rootDir;
+  for (const seg of parts) {
+    cur = join(cur, seg);
+    try {
+      const st = lstatSync(cur);
+      if (st.isSymbolicLink() || !st.isDirectory()) return false;
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
+function ensureRealSubdirNoFollow(rootDir: string, relDir: string, verifiedDirs: Set<string>): void {
+  if (relDir.length === 0 || relDir === ".") return;
+  if (verifiedDirs.has(relDir)) return;
+  const parts = relDir.split("/");
+  let cur = rootDir;
+  let relAcc = "";
+  for (const seg of parts) {
+    if (seg.length === 0 || seg === "." || seg === "..") {
+      throw new Error(`invalid relative directory segment '${seg}' in '${relDir}'`);
+    }
+    cur = join(cur, seg);
+    relAcc = relAcc.length === 0 ? seg : `${relAcc}/${seg}`;
+    if (verifiedDirs.has(relAcc)) continue;
+    try {
+      const st = lstatSync(cur);
+      if (st.isSymbolicLink() || !st.isDirectory()) {
+        throw new Error(`refusing non-directory or symlinked intermediate directory: ${cur}`);
+      }
+    } catch (err) {
+      const code = isPlainObject(err) ? err["code"] : undefined;
+      if (code !== "ENOENT") throw err;
+      mkdirSync(cur, { mode: 0o755 });
+    }
+    verifiedDirs.add(relAcc);
+  }
+}
+
 function listAllMaterializedEntries(rootDir: string, prefix = ""): string[] {
   const found: string[] = [];
   const currentDir = prefix.length === 0 ? rootDir : join(rootDir, prefix);
   const entries = readdirSync(currentDir, { withFileTypes: true }).sort((a, b) =>
     a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
   );
+  if (prefix.length > 0 && entries.length === 0) {
+    found.push(`${prefix}/`);
+    return found;
+  }
   for (const dirent of entries) {
     const rel = prefix.length === 0 ? dirent.name : `${prefix}/${dirent.name}`;
-    const full = join(rootDir, rel);
-    const st = lstatSync(full);
-    if (st.isSymbolicLink() || !st.isDirectory()) {
+    if (dirent.isSymbolicLink() || !dirent.isDirectory()) {
       found.push(rel);
     } else {
       found.push(...listAllMaterializedEntries(rootDir, rel));
@@ -301,45 +383,57 @@ function listAllMaterializedEntries(rootDir: string, prefix = ""): string[] {
   return found;
 }
 
-function writeFileNoFollow(filePath: string, content: Buffer, executable: boolean): void {
+function writeFileAtomically(
+  rootDir: string,
+  relPath: string,
+  content: Buffer,
+  executable: boolean,
+  verifiedDirs: Set<string>,
+): void {
   const mode = executable ? 0o755 : 0o644;
-  mkdirSync(dirname(filePath), { recursive: true, mode: 0o755 });
+  const slashIdx = relPath.lastIndexOf("/");
+  const relDir = slashIdx === -1 ? "" : relPath.slice(0, slashIdx);
+  ensureRealSubdirNoFollow(rootDir, relDir, verifiedDirs);
+
+  const filePath = join(rootDir, relPath);
+  const parentDir = dirname(filePath);
+  const tmpPath = join(parentDir, `.dsh-stage.tmp-${randomBytes(12).toString("hex")}`);
+  let fd: number | undefined;
   try {
-    const existing = lstatSync(filePath);
-    if (existing.isSymbolicLink()) {
-      rmSync(filePath, { force: true });
-    }
-  } catch {
-    // Path does not yet exist.
-  }
-  const fd = openSync(
-    filePath,
-    fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_TRUNC | fsConstants.O_NOFOLLOW,
-    mode,
-  );
-  try {
+    fd = openSync(
+      tmpPath,
+      fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_NOFOLLOW,
+      mode,
+    );
     let written = 0;
     while (written < content.length) {
       written += writeSync(fd, content, written, content.length - written);
     }
     fchmodSync(fd, mode);
-  } finally {
     closeSync(fd);
+    fd = undefined;
+    renameSync(tmpPath, filePath);
+  } catch (err) {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {
+        // Best-effort fd close.
+      }
+    }
+    try {
+      unlinkSync(tmpPath);
+    } catch {
+      // Best-effort temp cleanup.
+    }
+    throw err;
   }
 }
 
-/**
- * Compare the staged `@soleur/dsh` output directory against a fresh walk of the canonical tree.
- * Checks byte equality (`Buffer.equals`), bidirectional executable bits, symlink absence,
- * and unexpected extra files across the entire output directory.
- *
- * @param repoRoot - Repository root path.
- * @param outDir - Optional staging output directory (defaults to `packages/dsh-plugin/dist`).
- * @returns Sorted list of drift diagnostics (`[]` when exact match).
- */
-export function packageProblems(repoRoot: string, outDir?: string): string[] {
-  const root = outDir ?? defaultOutDir(repoRoot);
-  const expected = expectedPackage(repoRoot);
+function packageProblemsAgainst(
+  expected: ReadonlyMap<string, StagedFileEntry>,
+  root: string,
+): string[] {
   const exists = assertNotSymlinkDir(root);
   const problems: string[] = [];
 
@@ -352,6 +446,10 @@ export function packageProblems(repoRoot: string, outDir?: string): string[] {
 
   const readFlags = fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | (fsConstants.O_NONBLOCK ?? 0);
   for (const [rel, entry] of expected) {
+    if (!verifyRealAncestors(root, rel)) {
+      problems.push(`DRIFT: ${rel} (invalid or symlinked ancestor directory)`);
+      continue;
+    }
     const full = join(root, rel);
     let currentBuf: Buffer | undefined;
     let currentExec = false;
@@ -387,12 +485,26 @@ export function packageProblems(repoRoot: string, outDir?: string): string[] {
   return problems.sort();
 }
 
+/**
+ * Compare the staged `@soleur/dsh` output directory against a fresh walk of the canonical tree.
+ * Checks byte equality (`Buffer.equals`), bidirectional executable bits, symlink absence
+ * (including intermediate directories), and unexpected extra files across the entire output directory.
+ *
+ * @param repoRoot - Repository root path.
+ * @param outDir - Optional staging output directory (defaults to `packages/dsh-plugin/dist`).
+ * @returns Sorted list of drift diagnostics (`[]` when exact match).
+ */
+export function packageProblems(repoRoot: string, outDir?: string): string[] {
+  const root = outDir ?? defaultOutDir(repoRoot);
+  const expected = expectedPackage(repoRoot);
+  return packageProblemsAgainst(expected, root);
+}
+
 function pruneEmptyDirs(rootDir: string, currentDir: string): void {
   const entries = readdirSync(currentDir, { withFileTypes: true });
   for (const dirent of entries) {
     const full = join(currentDir, dirent.name);
-    const st = lstatSync(full);
-    if (!st.isSymbolicLink() && st.isDirectory()) {
+    if (!dirent.isSymbolicLink() && dirent.isDirectory()) {
       pruneEmptyDirs(rootDir, full);
     }
   }
@@ -416,8 +528,9 @@ export function writePackage(repoRoot: string, outDir?: string): string[] {
   }
 
   const expected = expectedPackage(repoRoot);
+  const verifiedDirs = new Set<string>();
   for (const [rel, entry] of expected) {
-    writeFileNoFollow(join(root, rel), entry.content, entry.executable);
+    writeFileAtomically(root, rel, entry.content, entry.executable, verifiedDirs);
   }
 
   for (const rel of listAllMaterializedEntries(root)) {
@@ -427,7 +540,7 @@ export function writePackage(repoRoot: string, outDir?: string): string[] {
   }
   pruneEmptyDirs(root, root);
 
-  return packageProblems(repoRoot, root);
+  return packageProblemsAgainst(expected, root);
 }
 
 /**
@@ -493,6 +606,11 @@ function main(): void {
       process.stderr.write(`unknown argument: ${String(arg)}\n${USAGE}\n`);
       process.exit(2);
     }
+  }
+
+  if (clean && check) {
+    process.stderr.write(`--clean and --check cannot be combined\n${USAGE}\n`);
+    process.exit(2);
   }
 
   if (clean) {

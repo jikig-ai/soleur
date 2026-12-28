@@ -26,7 +26,8 @@
   ],
   "exports": {
     ".": "./index.ts",
-    "./patch": "./cordis.patch.yml"
+    "./patch": "./cordis.patch.yml",
+    "./package.json": "./package.json"
   },
   "files": [
     "README.md",

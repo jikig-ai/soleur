@@ -47,6 +47,8 @@ function isContainedPackageRelative(target: unknown): boolean {
   return (
     typeof target === "string" &&
     target.startsWith("./") &&
+    !target.includes("\\") &&
+    !target.includes("\0") &&
     !target.split("/").includes("..")
   );
 }
@@ -107,33 +109,44 @@ export function verifyDshAdapter(options: VerifyDshOptions = {}): DshCheckReport
     errors.push(`unreadable dsh/cordis.patch.yml: ${err instanceof Error ? err.message : String(err)}`);
   }
 
-  // Check 4: packages/dsh-plugin/package.json license, ESM type, publish metadata, contained exports/patch, zero @deepseek-ai/* deps.
+  // Check 4: package.json license, ESM type, publish metadata, contained exports/patch, zero @deepseek-ai/* deps.
+  // Supports both monorepo layout (<repoRoot>/packages/dsh-plugin/package.json with private=true)
+  // and standalone installed @soleur/dsh package layout (<pluginRoot>/package.json without private).
   checksRun += 1;
+  const monorepoPkgPath = join(repoRoot, "packages", "dsh-plugin", "package.json");
+  const standalonePkgPath = join(pluginRoot, "package.json");
+  const isStandalonePackage = !checkReadable(monorepoPkgPath) && checkReadable(standalonePkgPath);
+  const pkgPath = isStandalonePackage ? standalonePkgPath : monorepoPkgPath;
+  const pkgLabel = isStandalonePackage ? "package.json" : "packages/dsh-plugin/package.json";
   try {
-    const pkgRaw = readFileSync(join(repoRoot, "packages", "dsh-plugin", "package.json"), "utf8");
+    const pkgRaw = readFileSync(pkgPath, "utf8");
     const pkgParsed: unknown = JSON.parse(pkgRaw);
     if (!isPlainObject(pkgParsed)) {
-      errors.push("packages/dsh-plugin/package.json root must be a JSON object");
+      errors.push(`${pkgLabel} root must be a JSON object`);
     } else {
       const pkg = pkgParsed;
       if (pkg["name"] !== "@soleur/dsh") {
-        errors.push(`packages/dsh-plugin/package.json name must be '@soleur/dsh', got '${String(pkg["name"])}'`);
+        errors.push(`${pkgLabel} name must be '@soleur/dsh', got '${String(pkg["name"])}'`);
       }
       if (typeof pkg["name"] === "string" && /deepseek\s*harness/i.test(pkg["name"])) {
-        errors.push("packages/dsh-plugin/package.json name must not contain 'DeepSeek Harness'");
+        errors.push(`${pkgLabel} name must not contain 'DeepSeek Harness'`);
       }
-      if (pkg["type"] !== "module") errors.push("packages/dsh-plugin/package.json must set type=module");
-      if (pkg["license"] !== "BUSL-1.1") errors.push("packages/dsh-plugin/package.json must set license=BUSL-1.1");
-      if (pkg["private"] !== true) {
-        errors.push("packages/dsh-plugin/package.json must stay private=true (staged dist/ strips private at publish time)");
+      if (pkg["type"] !== "module") errors.push(`${pkgLabel} must set type=module`);
+      if (pkg["license"] !== "BUSL-1.1") errors.push(`${pkgLabel} must set license=BUSL-1.1`);
+      if (isStandalonePackage) {
+        if ("private" in pkg) {
+          errors.push(`${pkgLabel} in published package must omit private`);
+        }
+      } else if (pkg["private"] !== true) {
+        errors.push(`${pkgLabel} must stay private=true (staged dist/ strips private at publish time)`);
       }
       if (pkg["author"] !== "Jikigai") {
-        errors.push("packages/dsh-plugin/package.json must set author='Jikigai'");
+        errors.push(`${pkgLabel} must set author='Jikigai'`);
       }
 
       const pubCfg = pkg["publishConfig"];
       if (!isPlainObject(pubCfg) || pubCfg["access"] !== "public") {
-        errors.push("packages/dsh-plugin/package.json must set publishConfig.access='public'");
+        errors.push(`${pkgLabel} must set publishConfig.access='public'`);
       }
 
       const repoObj = pkg["repository"];
@@ -143,25 +156,25 @@ export function verifyDshAdapter(options: VerifyDshOptions = {}): DshCheckReport
         repoObj["url"] !== "git+https://github.com/jikig-ai/soleur.git" ||
         repoObj["directory"] !== "packages/dsh-plugin"
       ) {
-        errors.push("packages/dsh-plugin/package.json repository must point to git+https://github.com/jikig-ai/soleur.git (packages/dsh-plugin)");
+        errors.push(`${pkgLabel} repository must point to git+https://github.com/jikig-ai/soleur.git (packages/dsh-plugin)`);
       }
 
       const keywords = pkg["keywords"];
       if (Array.isArray(keywords)) {
         for (const kw of keywords) {
           if (typeof kw === "string" && /deepseek\s*harness/i.test(kw)) {
-            errors.push(`packages/dsh-plugin/package.json keywords must not contain 'DeepSeek Harness' (${kw})`);
+            errors.push(`${pkgLabel} keywords must not contain 'DeepSeek Harness' (${kw})`);
           }
         }
       }
 
       const exportsObj = pkg["exports"];
       if (!isPlainObject(exportsObj)) {
-        errors.push("packages/dsh-plugin/package.json must declare an exports object");
+        errors.push(`${pkgLabel} must declare an exports object`);
       } else {
         for (const [key, target] of Object.entries(exportsObj)) {
           if (!isContainedPackageRelative(target)) {
-            errors.push(`packages/dsh-plugin/package.json exports['${key}'] escapes package root: ${String(target)}`);
+            errors.push(`${pkgLabel} exports['${key}'] escapes package root: ${String(target)}`);
           }
         }
       }
@@ -170,7 +183,7 @@ export function verifyDshAdapter(options: VerifyDshOptions = {}): DshCheckReport
       const bundleMeta = isPlainObject(dshMeta) ? dshMeta["bundle"] : undefined;
       const patchTarget = isPlainObject(bundleMeta) ? bundleMeta["patch"] : undefined;
       if (!isContainedPackageRelative(patchTarget)) {
-        errors.push(`packages/dsh-plugin/package.json dsh.bundle.patch must be './'-contained: ${String(patchTarget)}`);
+        errors.push(`${pkgLabel} dsh.bundle.patch must be './'-contained: ${String(patchTarget)}`);
       }
 
       for (const depField of ["dependencies", "optionalDependencies", "peerDependencies", "devDependencies"]) {
@@ -178,37 +191,46 @@ export function verifyDshAdapter(options: VerifyDshOptions = {}): DshCheckReport
         if (isPlainObject(deps)) {
           for (const depName of Object.keys(deps)) {
             if (depName.startsWith("@deepseek-ai/")) {
-              errors.push(`packages/dsh-plugin/package.json forbids @deepseek-ai/* dependency (${depName})`);
+              errors.push(`${pkgLabel} forbids @deepseek-ai/* dependency (${depName})`);
             }
           }
         }
       }
     }
   } catch (err) {
-    errors.push(`invalid packages/dsh-plugin/package.json: ${err instanceof Error ? err.message : String(err)}`);
+    errors.push(`invalid ${pkgLabel}: ${err instanceof Error ? err.message : String(err)}`);
   }
 
-  // Check 5: .claude/hooks/dsh-dispositions.tsv 7-column schema and hooks.json parity.
+  // Check 5: .claude/hooks/dsh-dispositions.tsv 7-column schema and hooks.json parity (monorepo checkout)
+  // or staged LICENSE/NOTICE/index.ts integrity (standalone installed npm package).
   checksRun += 1;
-  try {
-    const ledger = readFileSync(join(repoRoot, ".claude", "hooks", "dsh-dispositions.tsv"), "utf8");
-    const rows = ledger
-      .split("\n")
-      .map((l) => l.trim())
-      .filter((l) => l.length > 0 && !l.startsWith("#"));
-    if (rows.length < 14) {
-      errors.push(`.claude/hooks/dsh-dispositions.tsv has too few rows (${rows.length})`);
-    }
-    for (let i = 0; i < rows.length; i++) {
-      const cols = (rows[i] ?? "").split("\t");
-      if (cols.length !== 7 || cols.some((c) => c.trim().length === 0)) {
-        errors.push(`.claude/hooks/dsh-dispositions.tsv row ${i + 1} is not 7 non-empty TAB columns`);
-      } else if (!VALID_DISPOSITIONS.has(cols[4] ?? "")) {
-        errors.push(`.claude/hooks/dsh-dispositions.tsv row ${i + 1} has invalid disposition '${String(cols[4])}'`);
+  if (isStandalonePackage) {
+    for (const reqFile of ["LICENSE", "NOTICE", "index.ts", "cordis.patch.yml"]) {
+      if (!checkReadable(join(pluginRoot, reqFile))) {
+        errors.push(`standalone @soleur/dsh package missing ${reqFile}`);
       }
     }
-  } catch (err) {
-    errors.push(`unreadable dsh-dispositions.tsv: ${err instanceof Error ? err.message : String(err)}`);
+  } else {
+    try {
+      const ledger = readFileSync(join(repoRoot, ".claude", "hooks", "dsh-dispositions.tsv"), "utf8");
+      const rows = ledger
+        .split("\n")
+        .map((l) => l.trim())
+        .filter((l) => l.length > 0 && !l.startsWith("#"));
+      if (rows.length < 14) {
+        errors.push(`.claude/hooks/dsh-dispositions.tsv has too few rows (${rows.length})`);
+      }
+      for (let i = 0; i < rows.length; i++) {
+        const cols = (rows[i] ?? "").split("\t");
+        if (cols.length !== 7 || cols.some((c) => c.trim().length === 0)) {
+          errors.push(`.claude/hooks/dsh-dispositions.tsv row ${i + 1} is not 7 non-empty TAB columns`);
+        } else if (!VALID_DISPOSITIONS.has(cols[4] ?? "")) {
+          errors.push(`.claude/hooks/dsh-dispositions.tsv row ${i + 1} has invalid disposition '${String(cols[4])}'`);
+        }
+      }
+    } catch (err) {
+      errors.push(`unreadable dsh-dispositions.tsv: ${err instanceof Error ? err.message : String(err)}`);
+    }
   }
 
   // Check 6: dsh/plugin.ts & dsh/cordis-host.ts exist, have zero hardcoded /home/ or /Users/ paths,
@@ -247,6 +269,12 @@ const isMain =
   resolve(process.argv[1]) === resolve(import.meta.filename);
 
 if (isMain) {
+  if (process.argv.includes("--help") || process.argv.includes("-h")) {
+    process.stdout.write(
+      "Usage: bun plugins/soleur/scripts/dsh-check.ts [--help]\n\nOffline read-only verifier for the Soleur DSH adapter (supports monorepo checkout and installed @soleur/dsh package).\n",
+    );
+    process.exit(0);
+  }
   const report = verifyDshAdapter();
   if (report.status === "OK") {
     process.stdout.write("dsh-adapter: ok\n");

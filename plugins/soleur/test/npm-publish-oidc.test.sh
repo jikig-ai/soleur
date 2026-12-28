@@ -49,7 +49,7 @@
 # 'failure'` with no working-directory/shell/env/defaults at any level). Guard 2
 # drives `.github/scripts/npm-oidc-diagnose.sh` against a stub `curl` (PATH-selected, `env -i`
 # base, no network): classification table, log safety (bearers off argv and out of every
-# output stream, injection payloads, truncation), derived values, and 31
+# output stream, injection payloads, truncation), derived values, and 33
 # sandbox-copy mutants of the script that must each fail the same battery (a pristine copy must
 # score 0). It lives in this file, not .github/scripts/test/, because it shares the
 # workflow-wiring guard's fixtures. Prints NPM_PUBLISH_OIDC_SUITE=PASS last, only on a clean run.
@@ -188,6 +188,14 @@ JOB_CONTRACTS = {
 }
 
 if want("id-token"):
+    top_perms = doc.get("permissions")
+    if isinstance(top_perms, str):
+        if "write" in top_perms.lower():
+            violations.append("id-token: workflow-level permissions must not grant write (%r)" % (top_perms,))
+    elif isinstance(top_perms, dict):
+        top_writes = [k for k, v in top_perms.items() if str(v) == "write"]
+        if top_writes:
+            violations.append("id-token: workflow-level permissions must not grant write %r" % (top_writes,))
     for jname, jnode in jobs.items():
         if not isinstance(jnode, dict):
             continue
@@ -202,7 +210,9 @@ if want("id-token"):
                         "id-token: jobs.publish-dsh holds extra write permissions %r" % (extra_writes,)
                     )
         else:
-            if isinstance(perms, dict):
+            if not isinstance(perms, dict):
+                violations.append("id-token: non-publish job jobs.%s must declare an explicit read-only permissions map" % jname)
+            else:
                 if perms.get("id-token") == "write":
                     violations.append("id-token: non-publish job jobs.%s must not hold id-token: write" % jname)
                 bad_writes = [k for k, v in perms.items() if str(v) == "write"]
@@ -259,7 +269,7 @@ if want("no-cred-wiring"):
                     full_wd = os.path.normpath(os.path.join(repo_root, wd))
                     npmrc_dirs.add(full_wd)
                     parent_wd = os.path.dirname(full_wd)
-                    if parent_wd.startswith(repo_root):
+                    if os.path.commonpath([repo_root, parent_wd]) == repo_root:
                         npmrc_dirs.add(parent_wd)
     for d in sorted(npmrc_dirs):
         npmrc = os.path.join(d, ".npmrc")
@@ -422,6 +432,10 @@ if want("dsh-gate"):
     else:
         if gate.get("permissions") != {"contents": "read"}:
             violations.append("dsh-gate: jobs.gate-dsh.permissions must be exactly {contents: read}")
+        if gate.get("continue-on-error") not in (None, False) and str(gate.get("continue-on-error")).strip().lower() != "false":
+            violations.append("dsh-gate: jobs.gate-dsh must not set continue-on-error")
+        if gate.get("defaults"):
+            violations.append("dsh-gate: jobs.gate-dsh must not set defaults")
         norm_pub_if = re.sub(r"\s+", " ", str(pub.get("if", "")).strip())
         norm_gate_if = re.sub(r"\s+", " ", str(gate.get("if", "")).strip())
         if not norm_gate_if or norm_gate_if != norm_pub_if:
@@ -437,14 +451,27 @@ if want("dsh-gate"):
         if not checkout_ok:
             violations.append("dsh-gate: jobs.gate-dsh checkout must set persist-credentials: false")
         gate_step_id = None
-        for st in gsteps:
+        gh_output_writers = []
+        for idx, st in enumerate(gsteps):
             if not isinstance(st, dict):
                 continue
-            if re.search(r"node\s+plugins/soleur/scripts/dsh-release-gate\.ts\s+--live\s+--github-output\s+\"\$GITHUB_OUTPUT\"", run_body(st)):
-                gate_step_id = st.get("id")
-                break
+            body = run_body(st).strip()
+            if "GITHUB_OUTPUT" in body:
+                gh_output_writers.append(idx)
+            if re.fullmatch(r'node plugins/soleur/scripts/dsh-release-gate\.ts --live --github-output "\$GITHUB_OUTPUT"', body):
+                clean_gate = (
+                    not st.get("if")
+                    and not st.get("working-directory")
+                    and not st.get("shell")
+                    and not st.get("env")
+                    and (st.get("continue-on-error") in (None, False) or str(st.get("continue-on-error")).strip().lower() == "false")
+                )
+                if clean_gate:
+                    gate_step_id = st.get("id")
         if not isinstance(gate_step_id, str) or not gate_step_id:
-            violations.append("dsh-gate: jobs.gate-dsh missing id'd step running dsh-release-gate.ts --live --github-output \"$GITHUB_OUTPUT\"")
+            violations.append("dsh-gate: jobs.gate-dsh missing clean id'd step matching exact `node plugins/soleur/scripts/dsh-release-gate.ts --live --github-output \"$GITHUB_OUTPUT\"`")
+        if len(gh_output_writers) != 1:
+            violations.append("dsh-gate: exactly one step in jobs.gate-dsh may reference GITHUB_OUTPUT (found %d)" % len(gh_output_writers))
         gout = gate.get("outputs")
         want_ref = "${{ steps.%s.outputs.ready }}" % gate_step_id if gate_step_id else None
         if not isinstance(gout, dict) or (want_ref is not None and gout.get("ready") != want_ref):
@@ -476,12 +503,17 @@ if want("dsh-gate"):
         sync_idx = dpub_idx = None
         for i, st in enumerate(dsteps):
             body = run_body(st)
-            if sync_idx is None and re.search(r"node\s+plugins/soleur/scripts/sync-dsh-package\.ts\b", body):
-                sync_idx = i
+            lines = [l.strip() for l in body.split("\n") if l.strip()]
+            if sync_idx is None and lines in (
+                ["node plugins/soleur/scripts/sync-dsh-package.ts"],
+                ["set -euo pipefail", "node plugins/soleur/scripts/sync-dsh-package.ts"],
+            ):
+                if not st.get("if") and not st.get("working-directory") and not st.get("continue-on-error"):
+                    sync_idx = i
             if dpub_idx is None and re.search(r"\bnpm\s+publish\b", body):
                 dpub_idx = i
         if sync_idx is None or (dpub_idx is not None and sync_idx > dpub_idx):
-            violations.append("dsh-gate: jobs.publish-dsh must run sync-dsh-package.ts before npm publish")
+            violations.append("dsh-gate: jobs.publish-dsh must run exact sync-dsh-package.ts before npm publish")
 
 if violations:
     for v in violations:
@@ -618,6 +650,53 @@ elif variant == "m25":  # drop fetch-depth: 0 from publish-dsh checkout
             break
 elif variant == "m26":  # compliant superset: extra unrelated read perm on publish-dsh
     doc["jobs"]["publish-dsh"]["permissions"]["issues"] = "read"
+elif variant == "m27":  # gate-dsh continue-on-error: true
+    doc["jobs"]["gate-dsh"]["continue-on-error"] = True
+elif variant == "m28":  # gate step spoof with trailing || echo ready=true >> "$GITHUB_OUTPUT"
+    for st in doc["jobs"]["gate-dsh"]["steps"]:
+        if "dsh-release-gate.ts" in str(st.get("run", "")):
+            st["run"] = str(st["run"]) + ' || echo "ready=true" >> "$GITHUB_OUTPUT"'
+            break
+elif variant == "m29":  # second step in gate-dsh writing GITHUB_OUTPUT
+    doc["jobs"]["gate-dsh"]["steps"].append({"name": "spoof", "run": 'echo "ready=true" >> "$GITHUB_OUTPUT"'})
+elif variant == "m30":  # hardcoded gate-dsh.outputs.ready: "true"
+    doc["jobs"]["gate-dsh"]["outputs"]["ready"] = "true"
+elif variant == "m31":  # non-dict permissions: write-all on gate-dsh
+    doc["jobs"]["gate-dsh"]["permissions"] = "write-all"
+elif variant == "m32":  # extra contents: write on publish-dsh
+    doc["jobs"]["publish-dsh"]["permissions"]["contents"] = "write"
+elif variant == "m33":  # rename publish-dsh (Guard 2 Row 2)
+    doc["jobs"]["publish-other"] = doc["jobs"].pop("publish-dsh")
+elif variant == "m34":  # drop @soleur/dsh arg from publish-dsh diagnose step
+    for st in doc["jobs"]["publish-dsh"]["steps"]:
+        if "npm-oidc-diagnose.sh @soleur/dsh" in str(st.get("run", "")):
+            st["run"] = "bash .github/scripts/npm-oidc-diagnose.sh"
+            break
+elif variant == "m35":  # delete publish-dsh diagnose step (also used by DIAG_MEMBER_NEUTER harness row)
+    doc["jobs"]["publish-dsh"]["steps"] = [
+        st for st in doc["jobs"]["publish-dsh"]["steps"]
+        if "npm-oidc-diagnose.sh" not in str(st.get("run", ""))
+    ]
+elif variant == "m36":  # publish-dsh sync-dsh-package.ts --clean
+    for st in doc["jobs"]["publish-dsh"]["steps"]:
+        if "sync-dsh-package.ts" in str(st.get("run", "")):
+            st["run"] = "node plugins/soleur/scripts/sync-dsh-package.ts --clean"
+            break
+elif variant == "m37":  # publish-dsh drops npm@11.21.1 step
+    doc["jobs"]["publish-dsh"]["steps"] = [
+        st for st in doc["jobs"]["publish-dsh"]["steps"]
+        if "npm install -g npm@11" not in str(st.get("run", ""))
+    ]
+elif variant == "m38":  # publish-dsh loses --access public --ignore-scripts
+    for st in doc["jobs"]["publish-dsh"]["steps"]:
+        if "npm publish --access public --ignore-scripts" in str(st.get("run", "")):
+            st["run"] = str(st["run"]).replace("npm publish --access public --ignore-scripts", "npm publish")
+            break
+elif variant == "m39":  # gate-dsh drops persist-credentials: false
+    for st in doc["jobs"]["gate-dsh"]["steps"]:
+        if str(st.get("uses", "")).startswith("actions/checkout@"):
+            st.get("with", {}).pop("persist-credentials", None)
+            break
 elif variant.startswith("d"):  # diagnose-on-failure mutations (Guard 1 matrix)
     steps = pub["steps"]
     didx = next((i for i, st in enumerate(steps)
@@ -759,7 +838,7 @@ expect_pass() { # expect_pass <label> <file>
   fi
 }
 
-for v in m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26; do
+for v in m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31 m32 m33 m34 m35 m36 m37 m38 m39; do
   f="$SANDBOX/mutated-$v.yml"
   assert_fixture_dir "$(dirname "$f")"
   rc=0; mutate "$v" "$f" || rc=$?
@@ -792,6 +871,19 @@ expect_red "gate-dsh drops dsh-release-gate.ts"     "$SANDBOX/mutated-m23.yml"
 expect_red "publish-dsh drops sync-dsh-package.ts"  "$SANDBOX/mutated-m24.yml"
 expect_red "publish-dsh drops fetch-depth: 0"       "$SANDBOX/mutated-m25.yml"
 expect_pass "publish-dsh extra read perm superset"  "$SANDBOX/mutated-m26.yml"
+expect_red "gate-dsh sets continue-on-error: true"  "$SANDBOX/mutated-m27.yml"
+expect_red "gate step trailing GITHUB_OUTPUT spoof" "$SANDBOX/mutated-m28.yml"
+expect_red "gate-dsh second GITHUB_OUTPUT writer"   "$SANDBOX/mutated-m29.yml"
+expect_red "gate-dsh hardcodes outputs.ready=true"  "$SANDBOX/mutated-m30.yml"
+expect_red "gate-dsh sets permissions: write-all"   "$SANDBOX/mutated-m31.yml"
+expect_red "publish-dsh extra contents: write"      "$SANDBOX/mutated-m32.yml"
+expect_red "publish-dsh renamed (vacuous 2nd job)"  "$SANDBOX/mutated-m33.yml"
+expect_red "publish-dsh diagnose drops @soleur/dsh" "$SANDBOX/mutated-m34.yml"
+expect_red "publish-dsh deletes diagnose step"      "$SANDBOX/mutated-m35.yml"
+expect_red "publish-dsh sync-dsh-package --clean"   "$SANDBOX/mutated-m36.yml"
+expect_red "publish-dsh deletes npm@11 step"        "$SANDBOX/mutated-m37.yml"
+expect_red "publish-dsh loses npm publish flags"    "$SANDBOX/mutated-m38.yml"
+expect_red "gate-dsh drops persist-credentials"     "$SANDBOX/mutated-m39.yml"
 
 # Structural .npmrc mutation fixtures under $SANDBOX/<case>/.github/workflows/npm-publish.yml
 for _npmrc_rel in "packages/dsh-plugin/.npmrc" "packages/dsh-plugin/dist/.npmrc"; do
@@ -890,6 +982,13 @@ if [[ "$rc" -eq 0 ]]; then
 else
   fail "harness: neutering the diagnose-on-failure member did not change the d1 verdict (rows are vacuous)"
 fi
+CASES=$((CASES + 1))
+rc=0; DIAG_MEMBER_NEUTER=1 wiring_probe "$SANDBOX/mutated-m35.yml" diagnose-on-failure >/dev/null 2>&1 || rc=$?
+if [[ "$rc" -eq 0 ]]; then
+  pass "harness: a neutered diagnose-on-failure member lets publish-dsh mutation m35 survive"
+else
+  fail "harness: neutering diagnose-on-failure did not change publish-dsh m35 verdict"
+fi
 
 # ---------------------------------------------------------------------------
 # Guard 2 - classifier and log-safety of .github/scripts/npm-oidc-diagnose.sh.
@@ -973,7 +1072,9 @@ run_diag() {
   CD="$SANDBOX/diag-$B_SEQ-$name"
   assert_fixture_dir "$CD"
   mkdir -p "$CD/tmp" "$CD/home"
-  ID_TOK="eyJ$(rnd).$(rnd).$(rnd)"; REQ_TOK="$(rnd)"; SECRET="$(rnd)"
+  local _hex
+  _hex="$(od -An -N80 -tx1 /dev/urandom | tr -d ' \n')"
+  ID_TOK="eyJ${_hex:0:32}.${_hex:32:32}.${_hex:64:32}"; REQ_TOK="${_hex:96:32}"; SECRET="${_hex:128:32}"
   local envs=(
     "PATH=$STUBBIN:/usr/local/bin:/usr/bin:/bin" "HOME=$CD/home" "TMPDIR=$CD/tmp"
     "STUB_DIR=$CD" "STUB_STDOUT=$CD/out"
@@ -1100,25 +1201,6 @@ diag_battery() { # diag_battery <script-under-test>
   ck "no request URL: curl never invoked"            test ! -e "$CD/calls.log"
   ck "no request URL: no add-mask line"              not grep -q '^::add-mask::' "$CD/out"
   ck "no request URL: exit 0"                        test "$DRC" -eq 0
-
-  # --- closed 2-package positional allowlist (@soleur/dsh opt-in + hostile/extra rejection) ---
-  run_diag cdsh401 "ARG=@soleur/dsh"
-  ck "dsh 401: exit 0"                               test "$DRC" -eq 0
-  ck "dsh 401: trusted-publisher verdict"            verdict_is trusted-publisher-missing-or-mismatched
-  ck "dsh 401: exchange URL exact (@soleur/dsh)"     bash -c "$(declare -f call_block); CD='$CD'; grep -qx 'ARG https://registry.npmjs.org/-/npm/v1/oidc/token/exchange/package/@soleur%2fdsh' < <(call_block 2)"
-  ck "dsh 401: remediation names @soleur/dsh"        grep -qF 'npm trust github @soleur/dsh --file npm-publish.yml --repo jikig-ai/soleur --allow-publish' "$CD/out"
-  run_diag cdshnourl "ARG=@soleur/dsh" "UNSET=ACTIONS_ID_TOKEN_REQUEST_URL"
-  ck "dsh no request URL: id-token-missing"          verdict_is id-token-missing
-  ck "dsh no request URL: annotation names jobs.publish-dsh" grep -qF 'check jobs.publish-dsh.permissions id-token: write.' "$CD/out"
-  run_diag cbadpkg "ARG=@evil/pkg"
-  ck "unlisted package arg: registry-error"          verdict_is registry-error
-  ck "unlisted package arg: nothing was sent"        test ! -e "$CD/calls.log"
-  ck "unlisted package arg: exit 0"                  test "$DRC" -eq 0
-  run_diag cextraarg "ARG=@soleur/dsh" "ARG=@evil/pkg"
-  ck "extra positional arg: registry-error"          verdict_is registry-error
-  ck "extra positional arg: nothing was sent"        test ! -e "$CD/calls.log"
-  run_diag cenvpkg "PACKAGE=@soleur/dsh"
-  ck "PACKAGE env override ignored: still opencode"  bash -c "$(declare -f call_block); CD='$CD'; grep -qx 'ARG https://registry.npmjs.org/-/npm/v1/oidc/token/exchange/package/@soleur%2fopencode' < <(call_block 2)"
   run_diag cnotok "UNSET=ACTIONS_ID_TOKEN_REQUEST_TOKEN"
   ck "no request token: id-token-missing"            verdict_is id-token-missing
   run_diag creqbad 'ACTIONS_ID_TOKEN_REQUEST_TOKEN=a"b'
@@ -1221,6 +1303,27 @@ diag_battery() { # diag_battery <script-under-test>
   ck "xtrace: id-token not traced"                   not grep -qF -- "$ID_TOK" "$CD/vis"
   ck "xtrace: request token not traced"              not grep -qF -- "$REQ_TOK" "$CD/all"
 
+  # --- closed 2-package positional allowlist (@soleur/dsh opt-in + hostile/extra rejection) ---
+  # Placed at the end of diag_battery so earlier-killed mutants do not pay for these runs.
+  run_diag cdsh401 "ARG=@soleur/dsh"
+  ck "dsh 401: exit 0"                               test "$DRC" -eq 0
+  ck "dsh 401: trusted-publisher verdict"            verdict_is trusted-publisher-missing-or-mismatched
+  ck "dsh 401: exchange URL exact (@soleur/dsh)"     bash -c "$(declare -f call_block); CD='$CD'; grep -qx 'ARG https://registry.npmjs.org/-/npm/v1/oidc/token/exchange/package/@soleur%2fdsh' < <(call_block 2)"
+  ck "dsh 401: remediation names @soleur/dsh"        grep -qF 'npm trust github @soleur/dsh --file npm-publish.yml --repo jikig-ai/soleur --allow-publish' "$CD/out"
+  run_diag cdshnourl "ARG=@soleur/dsh" "UNSET=ACTIONS_ID_TOKEN_REQUEST_URL"
+  ck "dsh no request URL: id-token-missing"          verdict_is id-token-missing
+  ck "dsh no request URL: annotation names jobs.publish-dsh" grep -qF 'check jobs.publish-dsh.permissions id-token: write.' "$CD/out"
+  run_diag cbadpkg "ARG=@evil/pkg"
+  ck "unlisted package arg: registry-error"          verdict_is registry-error
+  ck "unlisted package arg: nothing was sent"        test ! -e "$CD/calls.log"
+  ck "unlisted package arg: exit 0"                  test "$DRC" -eq 0
+  run_diag cextraarg "ARG=@soleur/dsh" "ARG=@evil/pkg"
+  ck "extra positional arg: registry-error"          verdict_is registry-error
+  ck "extra positional arg: nothing was sent"        test ! -e "$CD/calls.log"
+  ck "extra positional arg: exit 0"                  test "$DRC" -eq 0
+  run_diag cenvpkg "PACKAGE=@soleur/dsh"
+  ck "PACKAGE env override ignored: still opencode"  bash -c "$(declare -f call_block); CD='$CD'; grep -qx 'ARG https://registry.npmjs.org/-/npm/v1/oidc/token/exchange/package/@soleur%2fopencode' < <(call_block 2)"
+
   # Destination and package are constants: the exact exchange URL and audience are pinned by the 401 block.
 }
 
@@ -1315,7 +1418,7 @@ _pkg_script="$(sed -n 's/^PACKAGE="\(.*\)"$/\1/p' "$DIAG_SCRIPT")"
 if [[ -n "$_pkg_json" && "$_pkg_json" == "$_pkg_script" ]]; then pass "parity: script default package equals packages/opencode-plugin/package.json name"; else fail "parity: script PACKAGE default ($_pkg_script) != package.json name ($_pkg_json)"; fi
 CASES=$((CASES + 1))
 _dsh_pkg_json="$(jq -r .name "$REPO_ROOT/packages/dsh-plugin/package.json" 2>/dev/null)"
-_dsh_pkg_script="$(sed -n 's/^    PACKAGE="\(.*\)"$/\1/p' "$DIAG_SCRIPT")"
+_dsh_pkg_script="$(sed -n 's/^[[:space:]]\+PACKAGE="\(.*\)"$/\1/p' "$DIAG_SCRIPT")"
 if [[ -n "$_dsh_pkg_json" && "$_dsh_pkg_json" == "$_dsh_pkg_script" ]]; then pass "parity: script opt-in package equals packages/dsh-plugin/package.json name"; else fail "parity: script opt-in PACKAGE ($_dsh_pkg_script) != packages/dsh-plugin/package.json name ($_dsh_pkg_json)"; fi
 CASES=$((CASES + 1))
 _rb="$(sed -n 's/^RUNBOOK="\(.*\)"$/\1/p' "$DIAG_SCRIPT")"
@@ -1344,10 +1447,10 @@ if [[ "$CASES" -ne "$((PASS + FAIL))" ]]; then
   echo "FATAL: verdict accounting desync: $CASES call sites but $((PASS + FAIL)) verdicts — assertions ran and their verdicts were discarded." >&2
   exit 1
 fi
-# Exact count at the time of writing (327). Slack in a floor is attack budget: raise it in the
+# Exact count at the time of writing (342). Slack in a floor is attack budget: raise it in the
 # SAME edit that adds an assertion, never in a later tidy-up.
-if [[ "$((PASS + FAIL))" -lt 327 ]]; then
-  echo "FATAL: only $((PASS + FAIL)) assertions ran; expected >= 327." >&2
+if [[ "$((PASS + FAIL))" -lt 342 ]]; then
+  echo "FATAL: only $((PASS + FAIL)) assertions ran; expected >= 342." >&2
   exit 1
 fi
 echo "$PASS passed, $FAIL failed ($((PASS + FAIL)) assertions)"

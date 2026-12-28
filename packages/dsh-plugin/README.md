@@ -28,14 +28,20 @@ dsh plugin --profile web add @soleur/dsh
 
 Or add `https://soleur.ai/dsh/index.json` as a DSH plugin-market source once `@soleur/dsh` is published on npm.
 
-### Offline Verification & Local Tarball Staging
+### Offline Verification (Installed Package or Local Checkout)
+
+In an installed `@soleur/dsh` package (where `DSH_SOLEUR_PLUGIN_ROOT` points at the package root):
 
 ```bash
-bun plugins/soleur/scripts/dsh-check.ts                                    # prints dsh-adapter: ok (offline)
+node "${DSH_SOLEUR_PLUGIN_ROOT}/scripts/dsh-check.ts" # prints dsh-adapter: ok (offline)
+```
+
+From a Soleur monorepo checkout (tarball staging and pre-1.0 release-gate inspection — all commands run offline with zero outbound network requests):
+
+```bash
+bun plugins/soleur/scripts/dsh-check.ts                                    # prints dsh-adapter: ok
 node plugins/soleur/scripts/dsh-release-gate.ts --check-version 0.4.0-rc.1 # prints DSH_NPM_PUBLISH_GATE=hold-pre-1.0
 node plugins/soleur/scripts/sync-dsh-package.ts                            # stages packages/dsh-plugin/dist/
 node plugins/soleur/scripts/sync-dsh-package.ts --check                    # verifies zero drift
 node plugins/soleur/scripts/sync-dsh-package.ts --clean                    # removes staged dist/
 ```
-
-Prints `dsh-adapter: ok` on exit 0 with zero outbound network requests.
