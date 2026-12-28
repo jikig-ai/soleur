@@ -29,6 +29,7 @@ starts on the owner's go. No production act runs without the owner's typed go na
       reads as unflushed: this first number measures scale, not progress. Record the app's latency too, and set
       the 40-minute budget and the 300 seconds per copy from the measured times. Nothing but the time limits can stop a count without
       SSH, so choose a quiet hour; if the app's latency doubles, lower the budget before the next count.
+      Not before the corrected Privacy Policy, DPD and GDPR Policy of PR 1 are live (CLO, 2026-12-28).
 - [ ] 1.9 After the merge: `mint-inngest-bootstrap-tag.yml` cuts the next `vinngest-v*` tag, because `vector.toml` changed; a small PR then
       moves the pin. Until then exactly one row (GuardA, drifted: `vector.toml`) of `cloud-init-inngest-bootstrap.test.sh` is red by design.
 

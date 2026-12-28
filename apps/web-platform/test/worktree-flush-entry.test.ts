@@ -3,6 +3,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import * as Sentry from "@sentry/nextjs";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { makeEd25519Pin } from "./helpers/ssh-host-key-fixture";
 
@@ -147,6 +148,18 @@ describe("worktree-flush count", () => {
     arrange();
     expect(await run()).toMatchObject({ code: 0, result: { totals: { clean: 0, unflushed: 1 } } });
     expect(h.snapshot).not.toHaveBeenCalled();
+  });
+
+  test("an event of this process carries no breadcrumb: the owner read has the workspace id in its URL", async () => {
+    const sent: Sentry.ErrorEvent[] = [];
+    Sentry.init({ dsn: "https://key@sentry.invalid/1", defaultIntegrations: false, beforeSend: (event) => (sent.push(event), null) });
+    Sentry.addBreadcrumb({ category: "http", data: { "http.query": `?workspace_id=eq.${TREE}` } });
+    expect(JSON.stringify(Sentry.getIsolationScope().getScopeData().breadcrumbs)).toContain(TREE);
+    h.mounted.mockReturnValue(false);
+    h.report.mockImplementation(() => void Sentry.captureMessage("during"));
+    await run();
+    expect(sent.map((event) => event.message)).toEqual(["during"]);
+    expect(JSON.stringify(sent[0])).not.toContain(TREE);
   });
 
   test("an unknown verb counts nothing", async () => {

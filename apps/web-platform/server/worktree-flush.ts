@@ -153,6 +153,12 @@ async function main(verb: string | undefined): Promise<number> {
 }
 
 installCrashHandlers();
+// The owner read has the workspace id in its URL, and Sentry keeps the URL of every request as a breadcrumb. No event of this
+// process may carry them.
+Sentry.getGlobalScope().addEventProcessor((event) => {
+  delete event.breadcrumbs;
+  return event;
+});
 main(process.argv[2]).then(
   (code) => process.exit(code),
   async (err: unknown) => {
