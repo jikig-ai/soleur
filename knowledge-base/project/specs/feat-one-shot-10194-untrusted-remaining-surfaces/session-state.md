@@ -75,3 +75,15 @@ soleur:plan, soleur:deepen-plan, CTO, CPO, CLO, simplicity, typescript, architec
 | ST-4 "not instructions to you" unpinned in two labels | P3 | structural | fixed |
 | T6 failed write together with a failed flag read | P3 | test-design | fixed |
 | FX-1 two catches for one fault | P3 | simplicity | kept: D1 requires the catch where the read starts, and T6 now covers it |
+
+- Verification pass over `f2e0c32cf1..514dabb74e`: 1 of 1 seat, P1 0, P2 0, P3 2. Every sampled fix closes its finding.
+
+| Key | Sev | Seat | Disposition |
+|---|---|---|---|
+| V1 in a Flagsmith outage only the read that hits the 2 s cap counts as off; a read in the 5 s after the failed fetch uses the env mirror and sends no `flag-unresolved` | P3 | verify | recorded here, text not changed: a fix after this pass needs the full panel again, and no behaviour is wrong. It narrows the CQ-4 row |
+| V2 two plan lines describe the code before the fixes (`labelAsData` is required; the board flag read starts with the write) | P3 | verify | recorded here, same reason |
+
+- cto_spawns=1. Review evidence is posted on PR #14860.
+
+## QA Phase
+- Skipped by rule: the plan has no `## Test Scenarios` section.
