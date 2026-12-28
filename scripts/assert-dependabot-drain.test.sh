@@ -75,6 +75,7 @@ build_fixture() {
   mkdir -p "$FIX/apps/web-platform" \
            "$FIX/plugins/soleur/skills/pencil-setup/scripts/pen-cli" \
            "$FIX/plugins/soleur/lib/kb-semantic" \
+           "$FIX/packages/dsh-plugin" \
            "$FIX/spike" || return 1
   python3 - "$FIX" "$extra_webplat" <<'PYEOF' || return 1
 import json, os, sys
@@ -145,12 +146,14 @@ pencli = pkgs([("hono", 4), ("@hono/node-server", 2), ("ip-address", 10), ("fast
                ("minimatch", 11), ("sharp", 0), ("cross-spawn", 7), ("qs", 6), ("ws", 8)])
 spike = pkgs([("zod", 4)])
 kbsem = pkgs([("sharp", 0)])
+dsh_plugin = pkgs([])
 
 for rel, p in [("apps/web-platform/package-lock.json", w),
                ("package-lock.json", rt),
                ("plugins/soleur/skills/pencil-setup/scripts/package-lock.json", pen),
                ("plugins/soleur/skills/pencil-setup/scripts/pen-cli/package-lock.json", pencli),
                ("plugins/soleur/lib/kb-semantic/package-lock.json", kbsem),
+               ("packages/dsh-plugin/package-lock.json", dsh_plugin),
                ("spike/package-lock.json", spike)]:
     # Normal registry installs carry resolved+integrity in real lockfiles. Give every
     # versioned fixture entry that shape so the provenance check exercises its MUST-PASS
@@ -235,7 +238,7 @@ fi
 # per the cross-file-drift convention (work/SKILL.md): the first version used `head -1`,
 # and a shadowing `MIN_ROWS = 0` added later inside main() was reported "[ok] MIN_ROWS is
 # 19" while the effective floor was 0.
-for spec in "MIN_ROWS:60" "MIN_RESOLVED:57" "MIN_LOCKS:6"; do
+for spec in "MIN_ROWS:60" "MIN_RESOLVED:57" "MIN_LOCKS:7"; do
   name="${spec%%:*}"; floor="${spec##*:}"
   asserted=$((asserted + 1))
   n="$(grep -cE "^ *${name} = [0-9]+" "$GUARD" || true)"
@@ -324,7 +327,7 @@ j = s.index("\n]\n\n# THE FLOOR UNDER THE FLOOR.", i) + 1
 sys.stdout.write(s[:i] + s[i:j].replace(chr(34) + "1.1.22" + chr(34), chr(34) + "1.1.16" + chr(34)) + s[j:])
 '
 
-mutate "a lockfile deleted from LOCKS REDs" "below the MANIFEST floor of 6" '
+mutate "a lockfile deleted from LOCKS REDs" "below the MANIFEST floor of 7" '
 import re, sys
 s = sys.stdin.read()
 sys.stdout.write(re.sub(r"^ *\"spike\": .*\n", "", s, count=1, flags=re.M))

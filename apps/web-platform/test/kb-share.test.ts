@@ -70,6 +70,19 @@ function makeServiceClient(opts: Parameters<typeof shareSupabaseFromMock>[0]) {
   };
 }
 
+describe("a knowledge base that is a link", () => {
+  it("shares nothing", async () => {
+    fs.writeFileSync(path.join(kbRoot, "a.md"), "# hi");
+    fs.renameSync(kbRoot, `${kbRoot}-moved`);
+    fs.symlinkSync(`${kbRoot}-moved`, kbRoot);
+    const insertSpy = vi.fn().mockResolvedValue({ error: null });
+    const client = makeServiceClient({ kb_share_links: { shareRow: null, shareError: null, insertSpy } });
+    const result = await createShare(client as never, "user-1", "ws-1", kbRoot, "a.md");
+    expect(result).toMatchObject({ ok: false, status: 403 });
+    expect(insertSpy).not.toHaveBeenCalled();
+  });
+});
+
 describe("createShare — happy path", () => {
   it("creates a new share link for an unshared markdown file", async () => {
     const bytes = Buffer.from("# hi");

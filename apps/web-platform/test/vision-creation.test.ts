@@ -3,8 +3,8 @@ import fs from "fs";
 import path from "path";
 
 // Mock fs.promises
-vi.mock("fs", () => {
-  const actual = vi.importActual<typeof import("fs")>("fs");
+vi.mock("fs", async () => {
+  const actual = await vi.importActual<typeof import("fs")>("fs");
   return {
     ...actual,
     default: {

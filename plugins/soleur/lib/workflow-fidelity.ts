@@ -154,8 +154,16 @@ export function formatSkillRef(skill: string, harness: Harness): string {
     case "opencode":
       // The bare id is OpenCode's registration key (measurements §2.3): it has no namespaced form.
       return skill;
-    default:
+    case "dsh":
+      // DSH keys skills by bare kebab-case name in the `skill` tool (measurements.md Anchor 10).
+      return skill;
+    case "claude":
+    case "unknown":
       return `soleur:${skill}`;
+    default: {
+      const _exhaustive: never = harness;
+      return _exhaustive;
+    }
   }
 }
 
@@ -292,7 +300,9 @@ export function workflowFidelityInstructions(harness: Harness): string {
             ? "Skill tool (`soleur:<skill>`)"
             : harness === "opencode"
               ? "**skill** tool with the bare id (`soleur:plan` → `plan`, `soleur:one-shot` → `one-shot`, …)"
-              : "registered skill invocation";
+              : harness === "dsh"
+                ? "**skill** tool with the bare kebab-case id (`plan`, `one-shot`, …; human UI uses `/soleur-plan` to avoid DSH's built-in `/plan` mode)"
+                : "registered skill invocation";
 
   const brainstormNext = formatSkillList(BRAINSTORM_CHILD_SKILLS, harness);
   const workTail = formatSkillList(

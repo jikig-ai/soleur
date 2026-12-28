@@ -1027,7 +1027,7 @@ describe("scheduled-egress-injector-watch monitor (PR-3d3b Part 1, #13946)", () 
     const tf = readFileSync(MONITORS_TF, "utf-8");
     const margin = monitorFieldBySlug(tf, SLUG, "checkin_margin_minutes");
     expect(margin).toBeDefined();
-    expect(margin!).toBeGreaterThanOrEqual(1110 + 15);
+    expect(margin!).toBeGreaterThanOrEqual(1110 + 30 + 5);
     expect(margin!).toBeLessThan(1440);
   });
 

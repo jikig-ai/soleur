@@ -26,6 +26,7 @@ export const REAL_SDK_FILES: Record<string, { class: Class; why?: string }> = {
   "test/model-relay-cli-traffic.test.ts": { class: "unshimmed", why: "watches where the CLI connects; the stub answers with text, so no Bash runs" },
   "test/gvisor-canary-spike/run-canary.ts": { class: "unshimmed", why: "a spike run by hand; its Bash calls, bare and inside runsc, get no bwrap" },
   "test/kata-canary-spike/run-canary.ts": { class: "unshimmed", why: "a spike run by hand; its Bash calls, bare and inside a microVM, get no bwrap" },
+  "test/s3-credential-broker-spike/run-s3-live.ts": { class: "unshimmed", why: "a spike run by hand; its claude CLI turns run inside runsc with --network=none against a local stub, with no bwrap" },
   "test/infra/egress-chain/sdk-sandbox-driver.mts": { class: "unshimmed", why: "measures the egress chain, not the sandbox's masks" },
   "test/agent-auth-cli-contract.test.ts": { class: "unshimmed", why: "reads the CLI's answer to a refused login: no model turn, so no Bash runs" },
   "test/server/inngest/claude-cli-pin-knows-models.test.ts": { class: "unshimmed", why: "reads which model the CLI asks for; the stub answers with text, so no Bash runs" },

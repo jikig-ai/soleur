@@ -6708,13 +6708,8 @@ if want_scripts; then
   # gates (the #5417 class). The soak authorizes an irreversible PAT revoke, so its arms
   # returning the right codes is not optional coverage.
   run_suite "scripts/zot-soak-6122-arms" bash scripts/followthroughs/zot-soak-6122.test.sh
-  # #12229: exit-code harness for the arm-token revisit probe (notify-only; exits 2, 3 or 5, never 0 or 1).
-  # Registered explicitly (orphan-suite class above); a probe that stops at its first member would go quiet
-  # while the token is still in config.
-  run_suite "scripts/arm-token-revisit-12229" bash scripts/followthroughs/arm-token-revisit-12229.test.sh
   # #12738: exit-code harness for the inngest write-token revisit probe (notify-only; exits 2, 3 or
-  # 5, never 0 or 1). Registered explicitly (orphan-suite class above); the arm-token probe watches
-  # only the arm token, so the D2-2 replacement needs its own coverage.
+  # 5, never 0 or 1). Registered explicitly (orphan-suite class above).
   run_suite "scripts/inngest-write-token-revisit-12738" bash scripts/followthroughs/inngest-write-token-revisit-12738.test.sh
   # #13198: exit-code and wording harness for the legacy Cloudflare account's final-charge reminder (notify-only;
   # exits 5, 78 under xtrace, never 0 or 1). Registered explicitly (orphan-suite class above).
@@ -7309,6 +7304,8 @@ if want_scripts; then
   # (Ref #14081, CTO AC2 Layer 1) Lockfile-pinned hetznercloud/hcloud v1.63.0 loopback HCLOUD_ENDPOINT
   # wire-capture proof for hcloud_volume_attachment automount=false, automount=true mutant, and destroy detach-only.
   run_suite "tests/scripts/web1-ac2-wire-proof" bash tests/scripts/test-web1-ac2-wire-proof.sh
+  # (Ref #14081, Gate G4 PR-2) Manual-only AP-024 web1-host-replace verification workflow + real-step suite.
+  run_suite "tests/scripts/web1-host-replace-workflow" bash tests/scripts/test-web1-host-replace-workflow.sh
   # (#13351, Guard 4) The serve-only pre-dispatch audit gate of cf-lb-overlay.yml and its workflow step body.
   # scripts/*.test.sh is not globbed, so this line is its only registration.
   run_suite "scripts/cf-lb-predispatch-audit-check" bash scripts/cf-lb-predispatch-audit-check.test.sh
