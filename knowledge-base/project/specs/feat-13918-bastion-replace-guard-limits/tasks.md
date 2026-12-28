@@ -4,8 +4,8 @@ Plan: `knowledge-base/project/plans/2026-12-28-fix-bastion-replace-guard-limits-
 Rulings: `decision-challenges.md` beside this file. `Ref #13918`, never `Closes`.
 
 ## 1. Rows red
-- [ ] 1.1 `cglive` stands in for `_bhrg_cg_server_state` and logs the call; `cg_at` logs each `date` call
-- [ ] 1.2 Add the F8 rows of "Test Scenarios"; rewrite F8-31; update the bastion call lists
+- [ ] 1.1 Extend the stand-ins ("Stand-ins to extend first"): the state stub logs `state $*`; an opt-in clock log in `cglive` for bastion rows; `cg_at` logs `date`; `cgread` keeps stderr
+- [ ] 1.2 Add the F8 rows of "Test Scenarios"; rewrite F8-31; update the bastion call lists; F8-R1, F8-R3 and F8-T1-M7 to `72h`
 - [ ] 1.3 Confirm each new row fails on today's guard for its own reason
 
 ## 2. Guard (`tests/scripts/lib/bastion-host-replace-gate.sh`)
@@ -16,10 +16,11 @@ Rulings: `decision-challenges.md` beside this file. `Ref #13918`, never `Closes`
 - [ ] 2.5 D8 the `run_at` log line
 - [ ] 2.6 D4 `statsPeriod=72h` and `columns_missing`, with the row in `scripts/sentry-events-dataset-pins.test.sh`
 - [ ] 2.7 D7 guard messages and the F8 header
-- [ ] 2.8 D6 `id_timer_check`; the mutants marked S; `MIN_CASES` and the F8-H1 floor
+- [ ] 2.8 Handle `conns_missing` above the unchanged line that G4-M1 anchors on
+- [ ] 2.9 D6 `id_timer_check`; the mutants marked S; `MIN_CASES` and the F8-H1 floor
 
 ## 3. Wording outside the guard
-- [ ] 3.1 `scripts/lib/bastion-boot-verify.sh`: refused_connector_guard texts and the two "power off" texts, rows first
+- [ ] 3.1 `scripts/lib/bastion-boot-verify.sh`: refused_connector_guard texts and the two "power off" texts, rows first; raise its `MIN_CASES`
 - [ ] 3.2 `scripts/jump-flip-preflight.sh` header and token; S1, S4 and the `columns_missing` row
 
 ## 4. Documents

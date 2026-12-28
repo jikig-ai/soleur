@@ -17,6 +17,20 @@ brand_survival_threshold: aggregate pattern
 
 Spec lacks valid `lane:` (no spec.md), so it defaulted to cross-domain (TR2 fail-closed).
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-28. **Reviewed by:** architecture-strategist, code-simplicity-reviewer, the CTO agent (two rounds) and test-design-reviewer. The skill's
+default (every agent, one per skill and learning) was not run: this is a guard-and-tests change on a loaded host.
+
+**What the reviews changed:**
+1. The evidence for "the live connector is web-2's" before a power-off was unsound: it could have accepted the bastion's own connector. The CTO replaced it.
+2. An entry with a malformed `conns` counted as live, and a persistent one would have blocked every bastion replace. The first is filtered; for the second, `off` passes.
+3. A connector listed twice with one unreadable `run_at` would have been judged on the other entry. Every entry must read.
+4. Two boot-verify texts tell the reader to power the bastion off with no web-2 condition. They gain it; the workflow copies follow in #12868 PR 1.
+5. One state argument instead of two, fewer overlapping rows, and rows for each hand-over from the judge to the guard.
+
+**Checked by running it:** a prototype of D1 on 15 synthetic census bodies and of the `run_at` rule on 7 gave the planned results. No suite was changed or run to completion.
+
 ## Overview
 
 The guard that stops a bastion or web-host replace from removing the only live tunnel connector can today pass in five
@@ -36,7 +50,7 @@ into `user_data` stay as they are. No workflow file changes either, and none of 
 **How it was researched.** The planner read the guard, its suite, every call site and the #13918 comments directly. The research
 agent fan-out was not run: the subject is one library whose files the brief names, and the host was at load 55 to 93. The plan was then
 reviewed by three agents (architecture, simplicity, CTO); this text includes their findings and eleven follow-up rulings
-(`decision-challenges.md`).
+(`decision-challenges.md`). A fourth agent checked the revised rows against the suite.
 
 **Premise validation (2026-12-28).** #13918, #12868, #14823 and #14586 are open. #14800 and #14789 are merged, so the runbook is
 free to edit. PR #14902 is this branch. PR #14706 edits `scripts/jump-flip-preflight.sh`, its test and
@@ -111,11 +125,11 @@ count stands (F8-18 still passes). The plan guard's "two holder deletes" check o
 plain classifier. The shared classifier does not change.
 
 **D2. The pinned server's state (limit 1).** New `_bhrg_cg_server_state <pin>` prints one word: `off`, the `created` epoch, or `-` when either field
-or the read failed, with one `cause=` line on stderr (`hetzner_read` or `server_unreadable`). It selects the server whose id equals the pin from `_bbv_servers_doc`.
+or the read failed, with one `cause=` line on stderr (`hetzner_read`, `server_unreadable`, or the shared helper's `boot_verify_unloaded` and `mktemp_failed`). It selects the server whose id equals the pin from `_bbv_servers_doc`.
 `created` is parsed with jq, not `date`: the suite replaces `date` with a stand-in. The temp-file handling it shares with
 `_bhrg_cg_bastion_sid` moves into one helper that prints the server list. `_bhrg_cg_judge` calls it for a bastion target only, after the holders
 lock and before the Sentry read, when one connector is live or the count is `conns_missing`. On `off`, or on `conns_missing`, it reads no
-Sentry. It logs the state it read.
+Sentry. It logs the state it read, so a refused run's log always shows `off`, the `created` time or `unread`.
 
 **D3. The verdict.** `bastion_connector_guard` gains one optional last argument, `<server-state>`, `-` by default, so an unset caller gets the refusing side:
 
@@ -147,24 +161,24 @@ still leaves an id inside the window (49 h < 72 h). Two in a row do not; the gua
 **D7. Wording.** Ids stay cut to 8 characters. A text that tells someone to power the bastion off names the web-2 condition first and points to the
 runbook paragraph; no text offers `connector-guard bastion <id>` as a hand-run check, because outside a workflow it has no Sentry token.
 - `page_full` cause line: 100 or more connector ids in 72 h, so the bastion's connector is most likely restarting in a loop. First confirm that
-  web-2's connector is live, then power soleur-bastion off and re-dispatch: the replace passes on a server Hetzner reports off. `cause=page_full` stays one bare
+  web-2's connector is live, then power soleur-bastion off: a **bastion** replace then passes (a web replace does not; the reader does not know the target, so the text says so). `cause=page_full` stays one bare
   word, because the preflight extracts it.
 - `IDENTITY UNKNOWN`, bastion target: the live connector may be the bastion's own with its id sends lost; prints `created` and `run_at` (or `unread`).
   Ways out: a second live connector, the bastion's next daily send, or the confirmed power-off. The web-target text changes only to 72 h.
-- `CENSUS UNREADABLE`, `conns_missing`: a listed entry has no `conns` array, so whether it is live is unknown. Ways out: a second live connector, or the confirmed power-off. If it
+- `CENSUS UNREADABLE`, `conns_missing`: a listed entry has no `conns` array, so whether it is live is unknown. Ways out: a second live connector or, for a bastion target only, the confirmed power-off. If it
   repeats, take it to the owner.
 - `BASTION ID UNREAD`: an http_200 cause with a non-zero `client_rc` means the body was cut: re-dispatch (optional item, taken).
 - `scripts/lib/bastion-boot-verify.sh`, `refused_connector_guard` (`poweroff_note`, summary, recovery line): name both causes, as its first error line already does. "restore
   web-2's connector first" and "Do NOT power it off until web-2's connector is confirmed live" stay.
-- Same file, the two texts that say to power the bastion off at once although the connector guard has not judged (the failed server lookup in
+- Same file, the two texts that say to power the bastion off at once although the connector guard may not have judged (the failed server lookup in
   `_bbv_poweroff`, and the `failed` summary): first identify this run's server (an id that is not in the pre-apply set), then confirm web-2's connector, then power off; if that
   cannot be confirmed, leave the server running and restore a second connector. The errors printed after the guard passed stay.
 - `scripts/jump-flip-preflight.sh`: the header's 48 h and the token `bastion_no_identity_48h` become 72 h and `bastion_no_identity_72h`. Its own strict comparison (row
   R3) stays: both outcomes there are `bad`.
 - The guard's F8 header: the 48 h passages are rewritten, not renumbered (one lost send now fits, two in a row do not), and the accepted residuals are listed.
 
-**D8. One log line for `run_at`.** Before the "two or more" PASS the guard prints each live connector's `run_at`: `<id8>=<epoch|unread>`. The existing measurement line does
-not change (F8-25 and mutant G4-M7 pin it).
+**D8. One log line for `run_at`.** Whenever the census read and any entry is live, the guard prints, before any verdict, each live entry's `run_at` as `<id8>=<epoch|unread>`, with `?` for an unreadable
+id. So it also stands above `BASTION ID UNREAD` and `conns_missing` refusals, which send the reader to the runbook's evidence test. The existing measurement line does not change (F8-25 and mutant G4-M7 pin it).
 
 **Accepted residuals** (header and ADR-327): a dead connector still listed under another id, an earlier bastion's included; clock skew between vendors; a one-holder bastion replace with no
 id (row 7). **Known false refusal, accepted:** web-2's connector restarted after the bastion was created and the bastion has no id in 72 h.
@@ -244,12 +258,14 @@ web route). The count enters both through `_bhrg_cg_count`; the server state thr
 | 7 | the latest `run_at` is taken over the readable entries only | F8-40b | S |
 | 8 | the earliest `run_at` is used | F8-43 | S |
 | 9 | `ra >= bt` back to `ra > bt` | F8-47 | S |
-| 10 | `off` ignored on `conns_missing` | F8-49 | S |
+| 10 | `off` ignored on `conns_missing`, in the guard or in the judge's hand-over | F8-49 (its `off` case), F8-L21 (its `off` case) | S |
 | 11 | `off` accepted on an HTTP failure | F8-50 | S |
 | 12 | the judge skips the state, reads it after Sentry, or reads the clock twice (its own dispatch) | F8-L13, L15, L16, L17 (exact call lists) | R |
+| 13 | any status but `running` counts as `off`; or the first listed server is read, not the pin's | F8-R16 | S |
+| 14 | the bastion-only condition on `off` dropped | F8-49w, F8-52 | R |
 
 **Harness rows.** `F8-H1` (existing) fails every RED row against a neutered guard; its floor rises with the new RED rows. Must-PASS rows that are not the
-canonical: F8-18, F8-37, F8-46, F8-49.
+canonical: F8-18, F8-37, F8-46, F8-49 (`off`), F8-53. `cgmrow` accepts exactly one verdict per row function, so every case that a mutant names is its own function.
 
 ### Guard 2 — the sent-id reader
 
@@ -278,13 +294,13 @@ New or changed rows in `test-bastion-host-replace-gate.sh`. `T_RUN` is the live 
 
 | Row | Input | Want |
 |---|---|---|
-| F8-31 (rewritten) | one live, state unread | RED `IDENTITY UNKNOWN` |
+| F8-31 (rewritten) | one live, state unread | RED `IDENTITY UNKNOWN`; the text shows `created` unread, the `run_at`, and the web-2 condition before the power-off |
 | F8-37 | one live, created `T_RUN` + 1 | PASS "started before" |
 | F8-38 | one live, created equal to `T_RUN` | RED `IDENTITY UNKNOWN` |
 | F8-40a | one live, created readable, `run_at` `0001-01-01T00:00:00Z` | RED |
 | F8-40b | the live connector listed twice: one early `run_at`, the other missing, then the zero date | RED (2 rows) |
 | F8-43 | known id, web-2's id listed twice, one start before and one after the bastion's send | RED `IDENTITY STALE` |
-| F8-44 | one live entry, then an entry without `conns` | RED `CENSUS UNREADABLE` |
+| F8-44 | one live entry, then an entry without `conns` | RED `CENSUS UNREADABLE`; the text names the missing `conns` array |
 | F8-45 | no live entry: `conns: []`, then `conns: null` | RED `CENSUS UNREADABLE` |
 | F8-46 | two distinct live entries and a third without `conns` | PASS "not the only live" |
 | F8-46a | one live entry and an entry with `conns: "x"` | RED `CENSUS UNREADABLE` |
@@ -292,23 +308,36 @@ New or changed rows in `test-bastion-host-replace-gate.sh`. `T_RUN` is the live 
 | F8-47 | the connector started in the second of the send | RED `IDENTITY STALE` |
 | F8-48 | a malformed state argument | RED `argument malformed` |
 | F8-49 | `conns_missing`, bastion target: state `off`; created; unread | PASS; RED; RED |
-| F8-49w | `conns_missing`, web target | RED `CENSUS UNREADABLE` |
+| F8-49w | `conns_missing`, web target, state `off` | RED `CENSUS UNREADABLE`, and no power-off advice |
 | F8-50 | HTTP 500, state `off` | RED `CENSUS UNREADABLE` |
 | F8-51 | two live connectors, one `run_at` missing | PASS, and the log line shows one epoch and `unread` |
-| F8-L17 | live form, one live, state `off` | PASS; calls `clock\|census\|expected\|state`; no Sentry read |
+| F8-52 | web-2 target, one live, no id, state `off` | RED `IDENTITY UNKNOWN` |
+| F8-53 | bastion target, one live, its own id known, state `off` | PASS |
+| F8-L17 | live form, one live, state `off` | PASS; calls `clock\|census\|expected\|state`; no Sentry read; the state is logged |
 | F8-L18 | live form, the bastion's id listed twice | RED `SOLE LIVE CONNECTOR`; the identity reads happen |
 | F8-L19 | live form, one live, state = a created time after `T_RUN` | PASS (the state reaches the guard) |
-| F8-L21 | live form, `conns_missing`, bastion target, state unread | RED; the state is read, Sentry is not |
+| F8-L21 | live form, `conns_missing`, bastion target: state `off`; state unread | PASS; RED. The state is read, Sentry is not |
+| F8-L22 | live form, `conns_missing`, bastion target, holders lock unreadable, state `off` | RED `HOLDERS LOCK UNREADABLE`; no state read |
+| F8-L23 | live form, `conns_missing`, web-2 target | RED `CENSUS UNREADABLE`; calls `census` only |
 | F8-L8, L13, L15, L16 | as today | the call lists gain the state read and hold exactly one `clock`; web-target lists stay as they are |
 | F8-R11 | as today (100 rows holding only `stage`) | stderr has `cause=page_full`, the restart loop, web-2 and the power-off |
+| F8-R1, F8-R3, F8-T1-M7 | their pinned `48h` text or anchor | `72h`; otherwise F8-T1-M7 fails with "the mutation did not land" |
+| F8-R12a | one row whose `detail` is an empty string | `none`: empty counts as present |
 | F8-R13 | a complete row, then one with a null column | `unread`, `cause=columns_missing` (one case per column) |
-| F8-R16 | `_bhrg_cg_server_state`: running, off, pin absent, failed read, `status` missing | the epoch, `off`, or `-` with its cause |
+| F8-R16 | `_bhrg_cg_server_state`: running, `stopping`, off, the pin absent beside another server that is `off`, a failed read, `status` missing, `created` missing or malformed | the epoch (running, stopping), `off`, or `-` with its cause |
 | F8-N3 sentry | as today | the text also says the body was cut |
 | F8-T1-M2 | the timer's delay mutated to 24 h (was 25 h) | caught |
 | F8-T1-M21 | the guard's window mutated to 48 h | caught |
 
+**Stand-ins to extend first.**
+- `cglive` has no `date` stand-in: add an opt-in clock log and set it for the bastion rows only, so that the web-target lists stay as they are; `cg_at` logs its own `date` calls.
+- The state stand-in logs `state $*`, as the `sid` and `sent` ones do, so a wrong or missing pin fails.
+- `cgread` drops stderr: keep it in a file, with an optional check, for F8-R11 and F8-R13.
+- `cg_census` gives one `run_at` per call and only array `conns`: F8-40b, 43 to 46b, 49 and 51 need hand-written bodies, as `C_NOID` does.
+- `cgrow` fails a RED row whose output holds `PASS` in capitals: no refusal text or log line may contain it.
+
 `test-bastion-boot-verify.sh`: the pinned alert body and the recovery line name both causes and still say to restore web-2's connector first; the failed-lookup error and the
-`failed` summary name the server check and the web-2 condition before the power-off. `jump-flip-preflight.test.sh`: S1 `['72h']`, S4 `bastion_no_identity_72h`, and a row whose event has no `detail`:
+`failed` summary name the server check and the web-2 condition before the power-off. Its `MIN_CASES` rises with them. `jump-flip-preflight.test.sh`: S1 `['72h']`, S4 `bastion_no_identity_72h`, and a row whose event has no `detail`:
 `unverified`, `cause=columns_missing`.
 
 ## Architecture Decision (ADR/C4)
@@ -355,7 +384,7 @@ error_reporting:
   fail_loud: "the guard refuses, the job fails; on the power-off route an action-required issue is filed"
 failure_modes:
   - mode: "the pinned server's state does not read"
-    detection: "cause=hetzner_read or server_unreadable, and an IDENTITY UNKNOWN verdict that prints created as unread"
+    detection: "cause=hetzner_read, server_unreadable, boot_verify_unloaded or mktemp_failed, and an IDENTITY UNKNOWN verdict that prints created as unread"
     alert_route: "the failed dispatch or apply job"
   - mode: "Sentry answers without its columns, or with a full page"
     detection: "cause=columns_missing or cause=page_full"
@@ -367,8 +396,8 @@ logs:
   where: "GitHub Actions logs; Sentry bastion-identity"
   retention: "GitHub and Sentry defaults, unchanged"
 discoverability_test:
-  command: "grep -o -m1 statsPeriod=72h tests/scripts/lib/bastion-host-replace-gate.sh"
-  expected_output: "statsPeriod=72h"
+  command: "grep -o -m1 bastion_no_identity_72h scripts/jump-flip-preflight.sh"
+  expected_output: "bastion_no_identity_72h"
 ```
 
 ## Open Code-Review Overlap
@@ -412,15 +441,15 @@ No other open code-review issue names an edited file.
 |-----------|-----------------------------------|---------|
 | The guard library and its suite (D1 to D7) | asks 1, 2, 3, 5, 6 | asked |
 | Boot-verify, preflight, runbook and their suites (D7) | asks 4, 5 | asked |
-| The `run_at` log line (D8) | — | inferred — justification: CTO ruling G; it makes the unread live value visible at the `plan_only` run before the next replace |
-| The array filter, the power-off evidence, the two boot-verify "power off" texts, the drain precondition | — | inferred — justification: CTO rulings F, I, J and K; without them the new remedy texts could darken the tunnel |
+| The `run_at` log line (D8) | — | inferred — justification: CTO ruling "run_at not re-read live before the merge"; it makes the unread live value visible at the `plan_only` run before the next replace |
+| The array filter, the power-off evidence, the two boot-verify "power off" texts, the drain precondition | — | inferred — justification: CTO rulings on the power-off evidence, one committed holder, a non-array conns and the boot-verify texts; without them the new remedy texts could darken the tunnel |
 | `sentry-events-dataset-pins.test.sh` | — | inferred — justification: it pins the guard's query string, so the 72 h change turns it red |
 | ADR-327 addendum, ADR-289 note | — | inferred — justification: the plan skill's ADR gate; both ADRs state the rule and the token this PR changes |
 
 ### Split Assessment
 
 - Subsystems touched: 3 — `tests`, `scripts`, `knowledge-base`
-- Planned files: 10 | Estimated changed lines: 500
+- Planned files: 10 | Estimated changed lines: 550
 - Thresholds: >= 4 subsystem roots OR > 25 planned files OR > 800 estimated lines
 - Recommendation: single PR
 
@@ -453,6 +482,7 @@ No other open code-review issue names an edited file.
 
 - A plan whose `## User-Brand Impact` section is empty or a placeholder fails deepen-plan Phase 4.6.
 - `cgmrow` and `cg_tree` need exactly one occurrence of each anchor. The new helper must not repeat `  if [[ "$n" -ge 2 ]]; then` (G4-M6 and a control use it), and G4-M8's anchor moves with `>=`.
+- G4-M1 anchors on `if [[ "$v" == census_unavailable || ! "$n" =~ ^[0-9]+$ ]]; then`, which would also refuse `conns_missing -1` before `off` is looked at: handle `conns_missing` above that line, leave the line unchanged and do not repeat it.
 - `F8-R11` sends 100 rows that hold only `stage`: `page_full` must be checked before the columns.
 - `census_live_client_ids` returns 1 for one unreadable id; the count then stays the entry count and never becomes 0.
 - `_bhrg_cg_judge` tests `n == 1` today. `conns_missing -1` needs its own branch there, for a bastion target only.
