@@ -9,7 +9,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { VEND_REASONS, VEND_RPC_CODES, VEND_SUBREASONS, safeVendFields, type VendReason } from "@/server/credential-broker/vend-audit-keys";
-import { BROKER_LIVE_PROMPT_ADDENDUM, OPEN_PR_COMMAND, VEND_AGENT_TEXT, vendAgentText, vendCreateRefusalReason, type VendAgentTextContext } from "@/server/credential-broker/vend-agent-text";
+import { BROKER_LIVE_PROMPT_ADDENDUM, DEFAULT_BRANCH_COMMAND, NEW_COMMITS_COMMAND, OPEN_PR_COMMAND, OPEN_PRS_COMMAND, VEND_AGENT_TEXT, vendAgentText, vendCreateRefusalReason, type VendAgentTextContext } from "@/server/credential-broker/vend-agent-text";
 import { EGRESS_CHAIN_NOTICES, EGRESS_CHAIN_PROMPT_SECTIONS } from "@/server/egress-chain-notice-hook";
 import { buildKbSyncHeldAgentLine } from "@/server/kb-sync-held-agent-line";
 import { isBashCommandBlocked } from "@/server/permission-callback";
@@ -23,9 +23,9 @@ const OUTCOME_WORDS = /(?<!can't be )\bsent\b|\b(executed|delivered|succeeded)\b
 /** infra/lfs-get.sh at its place in the image (CTO O2). */
 const LFS_GET = "/usr/local/lib/soleur/lfs-get <oid> <size> <ext>";
 const SIGNED = "copywriter signed off 2026-12-26";
-/** The way out for a pull request (#14892; CPO, plan-rulings.md section 3), written out once: every text must carry exactly this. */
+/** The way out for a pull request (#14892; signed in the copy deck, 2026-12-29), written out once: every text must carry exactly this. */
 const OPEN_PR =
-  "To open a pull request, push the branch first. Then write the description to a file and run `gh api -X POST repos/{owner}/{repo}/pulls -f title='<title>' -f head=<branch> -f base=<base> -F body=@<file> --jq .html_url`. The workspace Owner must approve it. If the Owner denies it, the user can open it on GitHub for the pushed branch.";
+  "To open a pull request, push the branch first. Then write the description to a file with the Write tool, not with the shell, and run `gh api -X POST repos/{owner}/{repo}/pulls -f title='<title>' -f head='<branch>' -f base='<base>' -F body=@'<file>' --jq .html_url`. The workspace Owner must approve it. If the Owner denies it, tell the user, ask what they want instead, and wait for the answer.";
 const DECK_PATH = resolve(__dirname, "../../../../knowledge-base/product/design/approvals/credential-vend-copy-deck.md");
 
 describe("VEND_REASONS widening (AC-A20)", () => {
@@ -83,7 +83,8 @@ describe("agent text map (AC-A6 exhaustiveness)", () => {
   it("every wait or repeat reason ends the loop (CTO F58)", () => {
     expect(vendAgentText("pending", {})).toMatch(/Tell the user and stop; do not retry in a loop\./);
     expect(vendAgentText("no-approval", {})).toMatch(/stop; do not retry in a loop\./);
-    expect(vendAgentText("no-approval", { afterUsedApproval: true })).toMatch(/If GitHub rejected the first attempt, do not retry it/);
+    expect(vendAgentText("no-approval", { kind: "git-push", afterUsedApproval: true })).toMatch(/If GitHub rejected the first attempt, do not retry it/);
+    expect(vendAgentText("no-approval", { kind: "rest", afterUsedApproval: true })).toMatch(/If GitHub rejected the first attempt and the cause is not fixed, tell the user .* and stop\. .* and stop\. Otherwise .* and stop\./);
     expect(vendAgentText("consume-failed", {})).toMatch(/If it fails again for the same command, stop and tell the user\.$/);
   });
 
@@ -262,7 +263,7 @@ describe("the copy deck's Agent rows, byte for byte (CPO P1)", () => {
   });
 
   it.each(PR3E_REPLACED)("%s is marked superseded by PR-3e", (label) => {
-    expect(agentRows.get(label)).toMatch(/ Superseded by PR-3e \(2026-12-26\): see the next row\.$/);
+    expect(agentRows.get(label)).toMatch(/ Superseded by PR-3e \(2026-12-26\)(?:, whose text was replaced by #14892 \(2026-12-28\))?: see the next row\.$/);
   });
 
   it("the pre-P-d chain-dead row is marked superseded by the CPO P-d row", () => {
@@ -611,8 +612,8 @@ describe("PR-3e: the agent prompt sections, and rules for every text", () => {
   it("one command opens a pull request, the same in every text, and the card can show what it sends", () => {
     expect(OPEN_PR).toContain(`\`${OPEN_PR_COMMAND}\``);
     const naming = ALL.filter((t) => t.includes("repos/{owner}/{repo}/pulls -f title"));
-    // The prompt, the GraphQL refusal and the two write refusals, one of them for a push and a request.
-    expect(naming.length).toBeGreaterThanOrEqual(4);
+    // The prompt, and three refusals, each for a push and for a request.
+    expect(naming.length).toBe(7);
     for (const t of naming) expect(t).toContain(`\`${OPEN_PR_COMMAND}\``);
     for (const t of ALL) expect(t).not.toContain("tell the user to open it on GitHub");
     const [method, path] = [/ -X (\S+)/.exec(OPEN_PR_COMMAND)?.[1], / (repos\/\S+)/.exec(OPEN_PR_COMMAND)?.[1]];
@@ -621,20 +622,30 @@ describe("PR-3e: the agent prompt sections, and rules for every text", () => {
     const fields = [...OPEN_PR_COMMAND.matchAll(/ -[fF] ([a-z_]+)=/g)].map((m) => m[1]);
     expect(fields).toEqual(["title", "head", "base", "body"]);
     for (const f of [...fields, "draft"]) expect(vendRestMemberNames(endpoint!.path)).toContain(f);
-    // A shell runs text between backticks in `-f body="..."`, so the description only ever comes from a file (CPO C1).
-    expect(OPEN_PR_COMMAND).toContain("-F body=@<file>");
+    // A shell runs text between backticks in `-f body="..."`, so the description only ever comes from a file.
+    expect(OPEN_PR_COMMAND).toContain("-F body=@'<file>'");
   });
 
-  it("the live section has the agent check the branch and the open pull requests before it asks the Owner", () => {
-    const bullet = BROKER_LIVE_PROMPT_ADDENDUM.split("\n").find((l) => l.startsWith("- To open a pull request, ")) ?? "";
-    const at = ["`git ls-remote --heads origin <branch>`", "`gh api -X GET repos/{owner}/{repo}/pulls -F head={owner}:<branch> --jq '.[].html_url'`", `\`${OPEN_PR_COMMAND}\``].map((c) => bullet.indexOf(c));
+  it("the live section has the agent choose the base and make both checks before it asks the Owner", () => {
+    const bullet = /^- To open a pull request, .*(?:\n {2}.*)*/m.exec(BROKER_LIVE_PROMPT_ADDENDUM)?.[0] ?? "";
+    const at = [DEFAULT_BRANCH_COMMAND, NEW_COMMITS_COMMAND, OPEN_PRS_COMMAND, OPEN_PR_COMMAND].map((c) => bullet.indexOf(`\`${c}\``));
     expect(at.every((i) => i > 0), JSON.stringify(at)).toBe(true);
     expect([...at].sort((a, b) => a - b)).toEqual(at);
-    // `ls-remote` also lists `old/<branch>` (CPO).
-    expect(bullet).toContain("must print a line that ends in exactly `refs/heads/<branch>`");
-    expect(bullet).toContain("The pull request is open only if the command prints its address");
-    expect(bullet).toContain("If the run after the approval gives an error or no answer, read the open pull requests before you try again.");
-    expect(bullet).toContain("If the Owner denies it, do not ask again: the user can open it on GitHub for the pushed branch.");
+    // The rules that protect an approval. An edit of the text and the deck together would pass the comparison with the deck.
+    for (const rule of [
+      "must print a number above 0. A 0 means there is nothing to open: tell the user and stop.",
+      "must print nothing. If it prints an address, that pull request is already open: give the address to the user and stop.",
+      "The first run opens no pull request: it shows an approval card.",
+      "run the exact same command once more, and do not change the file before that.",
+      "If GitHub rejects that run, tell the user what GitHub said and stop: do not run it again until the cause is fixed and the user asks.",
+      "If the Owner denies it, tell the user, ask what they want instead, and wait for the answer.",
+    ]) expect(bullet).toContain(rule);
+  });
+
+  it("no command puts a colon before a value: gh reads `:owner`, `:repo` and `:branch` as placeholders", () => {
+    for (const text of ALL) expect(text).not.toMatch(/:<[a-z]+>/);
+    // Every value of the three commands is inside single quotes: `$(...)` is valid in a branch name.
+    for (const c of [NEW_COMMITS_COMMAND, OPEN_PRS_COMMAND, OPEN_PR_COMMAND]) expect(c.replace(/'[^']*'/g, "")).not.toContain("<");
   });
 
   it("the live section replaces what earlier sections say about opening a pull request", () => {
@@ -646,10 +657,11 @@ describe("PR-3e: the agent prompt sections, and rules for every text", () => {
     expect(opening).toContain("any earlier example that uses `gh issue view` or `gh pr create`");
   });
 
-  it("no-approval after a used approval: a branch that was not on GitHub needs a push, then another approval; a push is told nothing of it", () => {
+  it("no-approval after a used approval: a request is told of the new card in every case, because a repeat always files one", () => {
     const text = (kind: "git-push" | "rest") => vendAgentText("no-approval", { kind, afterUsedApproval: true });
-    expect(text("rest")).toBe(text("git-push").replace("Otherwise a new", "The only exception is a pull request rejected because its branch was not on GitHub: push the branch before you retry. If GitHub did not reject the first attempt, or this exception applies, a new"));
-    expect(text("git-push")).toMatch(/Retry the same command unchanged only after the Owner decides\.$/);
+    expect(text("rest")).toContain("It does not cover a second attempt, so a new approval card is now in this conversation. If ");
+    expect(text("rest").match(/the Owner can deny the new card, and stop\./g)).toHaveLength(2);
+    expect(text("git-push")).toContain("Otherwise a new approval card is now in this conversation");
   });
 
   it("every deck row that is not superseded is signed: none says a sign-off is owed", () => {
