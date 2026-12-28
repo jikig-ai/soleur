@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# worktree-flush-status.sh — the latest count of unsaved workspace copies on a web host (#12870, ADR-357). Read-only, no SSH.
+# worktree-flush-status.sh — the latest count of unsaved workspace copies on a web host (#12870, ADR-358). Read-only, no SSH.
 #
 #   bash scripts/worktree-flush-status.sh [--host web-1] [--since 14d]
 #   bash scripts/worktree-flush-status.sh --self-test
@@ -8,7 +8,7 @@
 #   gh workflow run web-worktree-flush.yml --ref main -f host=web-1 -f verb=count      (needs the owner's go)
 #
 # Last line and exit code:
-#   VERDICT=FLUSHED                 0   nothing the count can see was unsaved when it started; ADR-357 lists what it cannot see
+#   VERDICT=FLUSHED                 0   nothing the count can see was unsaved when it started; ADR-358 lists what it cannot see
 #   VERDICT=UNFLUSHED               1   the number is on a line above
 #   VERDICT=FLUSHED_WITH_REMAINDER  2   the total is 0, but work it leaves out remains; named on a line above
 #   VERDICT=UNKNOWN                 3   the last count got no total, runs still, or the logs could not be read; no number is printed
@@ -58,7 +58,8 @@ run_query() {
   if [[ -n "${BETTERSTACK_QUERY_PASSWORD:-}" || "$QUERY" != "$HERE/betterstack-query.sh" ]]; then
     bash "$QUERY" "$@"
   else
-    # A stray host in the environment must not receive the real password, so the other two names are dropped first.
+    # A stray host in the environment must not receive the real password, so all three names are dropped first; what is
+    # left of the environment (PATH, a Doppler token) is kept.
     env -u BETTERSTACK_QUERY_HOST -u BETTERSTACK_QUERY_USERNAME -u BETTERSTACK_QUERY_PASSWORD \
       doppler run --preserve-env -p soleur -c prd_terraform --only-secrets BETTERSTACK_QUERY_HOST,BETTERSTACK_QUERY_USERNAME,BETTERSTACK_QUERY_PASSWORD -- bash "$QUERY" "$@"
   fi
@@ -94,7 +95,7 @@ latest_verdict() {
   if [[ "$at" =~ ^[0-9]{1,11}$ ]]; then
     if (( NOW - at > MAX_RUN_SECS )); then
       echo "host=$HOST: the count that started at $(iso "$at") ended early, without a result"
-      echo "next: the host's own lines: doppler run -p soleur -c prd_terraform -- bash scripts/betterstack-query.sh --since $(iso "$at") --limit 200 --grep 'FAILED: flush-count' --grep 'FATAL: ' --grep 'DEPLOY_ABORT' --grep WORKTREE_FLUSH_"
+      echo "next: the host's own lines: doppler run -p soleur -c prd_terraform -- bash scripts/betterstack-query.sh --since $(iso "$at") --until $(iso "$((at + MAX_RUN_SECS + 60))") --limit 200 --grep 'FAILED: flush-count' --grep 'FATAL: ' --grep 'DEPLOY_ABORT' --grep WORKTREE_FLUSH_"
     else
       echo "host=$HOST: the count that started at $(iso "$at") has no result yet: it still runs, or it ended early"
       echo "next: ask again; at $(iso "$((at + MAX_RUN_SECS))") the host has stopped it at the latest"
@@ -117,9 +118,10 @@ latest_verdict() {
       case "$verdict" in FLUSHED) return 0 ;; FLUSHED_WITH_REMAINDER) return 2 ;; *) return 1 ;; esac ;;
     3) at="$(jq -r '.verified_at | numbers' <<<"$doc")"
       if [[ "$at" =~ ^[0-9]{1,11}$ ]]; then at=" started=$(iso "$at")"; else at=""; fi
-      echo "host=$HOST $line$at"; flush_count_next UNKNOWN "$line"; echo "VERDICT=UNKNOWN"; return 3 ;;
+      echo "host=$HOST $line$at"; flush_count_next UNKNOWN "$line$at"; echo "VERDICT=UNKNOWN"; return 3 ;;
     *) echo "host=$HOST: the last count is malformed for this reader"
-      echo "next: update this checkout to origin/main and ask again; if it stays, ci-deploy.sh on the host is older or newer than the reader"; echo "VERDICT=UNKNOWN"; return 3 ;;
+      if [[ "$doc" == reduce_failed ]]; then echo "next: the host could not add up its results, which is a defect in ci-deploy.sh; its lines around that time have the cause"
+      else echo "next: update this checkout to origin/main and ask again; if it stays, ci-deploy.sh on the host is older or newer than the reader"; fi; echo "VERDICT=UNKNOWN"; return 3 ;;
   esac
 }
 

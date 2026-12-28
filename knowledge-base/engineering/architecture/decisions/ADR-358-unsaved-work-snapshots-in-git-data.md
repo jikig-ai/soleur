@@ -10,7 +10,7 @@ related:
   - ADR-338-per-host-workspace-tree-erasure-ledger.md
 ---
 
-# ADR-357: Unsaved workspace work is counted, then saved to git-data as dated snapshots
+# ADR-358: Unsaved workspace work is counted, then saved to git-data as dated snapshots
 
 > **What is live (2026-12-27).** Only the count (#12870, PR 1): decisions 1 and 2. Nothing writes a snapshot or a receipt yet, so
 > today the count can only find copies that are clean or unsaved. Decisions 3 to 5 are settled and not built. The status becomes
@@ -63,6 +63,11 @@ git-data's `pre-receive` fence accepts a push only under `refs/soleur/worktrees/
 
 ## What the count does not see
 
+A copy is read piece by piece. The count therefore looks at every entry before and after the read (name, inode, change time, size; not the
+objects), and a copy in which anything changed is unflushed with `changed_while_read`, even if it reads clean. That is harmless: count
+again, and if it stays, when that workspace is idle. It says nothing about work done after the read, so only a count taken with new
+sessions paused, and with none still running, can carry a decision to delete something.
+
 Accepted, and outside every number. `FLUSHED` means that nothing the count can see is unsaved; it does not vouch for these:
 
 - **All of `<generation>/claude`**, which is the app's `/home/soleur/.claude`: session transcripts, and whatever else is kept there. Messages and tool calls are in the database and a session resumes from them, but the
@@ -72,7 +77,7 @@ Accepted, and outside every number. `FLUSHED` means that nothing the count can s
 - **`/mnt/data/lost+found`**, what a disk check recovered. Only root can read it. Before web-1's disk is destroyed (act 5 of the plan), it
   has to be proven empty, and each generation proven to hold only `worktrees` and `claude`.
 - **The service entries inside a root**, printed as `system`: the markers, unfinished data exports, the private copies of approved pushes
-  (`.soleur-push`, commits that the workspace itself has) and the cron jobs' own clones.
+  (`.soleur-push`, commits that the workspace had when the push was approved) and the cron jobs' own clones.
 - **The system disk, the app's `/tmp` and the containers' own layers.** #12871 decides about web-1's disk.
 - **Commits that only `refs/remotes/*` names.** That is git's note about a remote, not proof that the store has them.
 - **What the user threw away or git never tracked:** a dropped stash, staged content that was replaced, a commit that no branch, tag, stash or
@@ -86,27 +91,27 @@ Accepted, and outside every number. `FLUSHED` means that nothing the count can s
 ## Consequences
 
 - A count holds the deploy lock for up to about 40 minutes, and 80 at the hard limit, also when its GitHub run is cancelled or gives up.
-  `scripts/worktree-flush-status.sh` says whether it has ended. The lock refuses and does not queue:
+  `scripts/worktree-flush-status.sh` shows its result, or the time by which the host will have stopped it: a count that ended early looks
+  like a running one until then. The lock refuses and does not queue:
   a deploy or restart that reaches the host meanwhile fails at once with `flush_count_running`, the emergency `enable` of web-1's
   Inngest unit included (that unit is quiesced by record, ADR-307). Jobs in the group `web-1-swap` wait in GitHub instead, and the
   workflow refuses to start while another workflow of that group has an unfinished run. That check and the queue are not one step, and
   while a count runs, a second waiting job still cancels the first.
-- `op=rollback` of the Inngest cutover needs that lock after it stopped the dedicated scheduler. It therefore reads the lock first and
-  refuses, with nothing stopped, while any run holds it or its state cannot be read. So a harmful dedicated scheduler cannot be stopped
+- `op=rollback` of the Inngest cutover needs that lock after it stopped the dedicated scheduler. It therefore reads web-1's deploy status first
+  and refuses, with nothing stopped, while that reports a run or cannot be read. So a harmful dedicated scheduler cannot be stopped
   this way during a count. The one status slot can hide a holder: a request refused before the lock (a malformed command, a wrong host)
-  overwrites it, and the rollback then goes on and can be refused at the re-enable. A count that starts while the rollback waits for its confirmation still refuses the re-enable; the run then
-  says that no scheduler runs and asks for a second dispatch.
+  overwrites it, and the rollback then goes on and can be refused at the re-enable. A count that starts while the rollback waits for its
+  confirmation still refuses the re-enable; the run then says that no scheduler runs and asks for a second dispatch.
 - The probe behind the heartbeat `web_bash_synthetic` sits out while the lock is held, so a long count can page.
-- One copy gets 300 seconds from the start of its read. No git call runs past that and the copy is then unflushed with `timed_out`; the
-  walk over its files comes first, uses the same 300 seconds and has no limit of its own. Eight stalled copies use up a whole count. A copy
-  that is only large reads the same: if its `size` is high, `WORKSPACE_TIMEOUT_MS` has to go up, which needs a release.
+- One copy gets 300 seconds from the start of its read. No git call and neither look over its files runs past that, and the copy is then
+  unflushed with `timed_out`. Reading refs and checking the object store have limits of size and number instead. Eight stalled copies use
+  up a whole count. A copy that is only large reads the same: see `timed_out` below.
 - After three failed listings of the store in a row the rest of that root is unflushed without being asked for, with the last failure as its
   reason. The total is then too high, never too low.
 - A killed container leaves its index copies, which hold file names, on the encrypted volume until the next root or the next count.
 - Only web-1 can be counted today: the deploy endpoint reaches no other host.
 - The container shares the host with the live app: 1536 MB of memory, 256 processes and threads, and a low CPU weight. Its disk
-  reads have no limit. Its effect
-  on the app's latency has not been measured; the first run will record it.
+  reads have no limit. Its effect on the app's latency has not been measured; the first run will record it.
 - A fresh zero is not permission to wipe a disk while sessions can still write.
 - The quiesce gate's `unflushed_work` and `dirty_worktrees` have a producer; both carry the total, so "dirty" there means "not proven
   saved".
@@ -117,31 +122,32 @@ Accepted, and outside every number. `FLUSHED` means that nothing the count can s
 No total means that nothing is known to be saved. Never delete or move a generation, a copy or an entry of `/mnt/data` to make the count
 work.
 
+**A deploy or a release has a price here.** It starts a new generation and deletes every older one without a marker, with the unsaved work in
+it (#14806), and the next count then reads less without anything having been saved. The rows below that ask for one mean the next
+routine deploy, never an extra one, until #14806 is fixed.
+
 | Cause | What it asks for |
 |---|---|
-| `executor_absent` | Release an image that has the counter |
-| `timed_out` | Look for a copy that stalls first: rows of `worktree-flush-count-tree` with the reason `timed_out`. Leave it where it is: its owner's work may be in it. A stalled copy needs a fix in the reader, a large one a higher `WORKSPACE_TIMEOUT_MS`. If there is none, raise the three limits together: `FLUSH_COUNT_BUDGET_SECS`, above it the runner's `REDEPLOY_TIMEOUT_S`, above that `timeout-minutes`; all below the 4800 s at which the wrapper kills |
+| `executor_absent` | The image that runs has no counter; the next release brings it |
+| `timed_out`, `timeout` | The budget, or the wrapper's 4800 s, ended the run. Look for a copy that stalls first: rows of `worktree-flush-count-tree` with the reason `timed_out`. Leave it where it is: its owner's work may be in it. A stalled copy needs a fix in the reader, a large one a higher `WORKSPACE_TIMEOUT_MS`. If there is none, raise the three limits together: `FLUSH_COUNT_BUDGET_SECS`, above it the runner's `REDEPLOY_TIMEOUT_S`, above that `timeout-minutes`; all below the 4800 s at which the wrapper kills |
 | `killed` | Usually the memory cap: count again, then raise the cap or find the copy that needs it |
 | `container_refused` | The line `WORKTREE_FLUSH_DOCKER_REFUSED` holds Docker's message |
-| `root_not_mounted`, `root_proof_failed` | The encrypted volume is not where it belongs; stop, this is not the count's fault |
-| `root_unreadable`, `markers_unreadable`, `root_missing` | Look at that root's folder; nothing was counted there |
+| `root_not_mounted`, `root_proof_failed`, `worktrees_luks_not_mounted`, `worktrees_mount_unsafe` | The encrypted volume is not where it belongs; stop, this is not the count's fault |
+| `root_unreadable`, `markers_unreadable`, `root_missing` | Nothing was counted in that root. The host logs which one: `--grep WORKTREE_FLUSH_ROOT_UNKNOWN`. Count again; if it stays, the owner or mode of that folder is wrong, which is a fault of the prep helper to fix in code |
 | `generation_unrecognised` | An entry beside the generations; find out what it is before anything deletes it |
 | `listing_unstable` | Folders kept appearing; pause new sessions and count again |
-| `host_unverified`, `config_missing`, `store_disabled` | The host key, the store's settings or its flag |
-| `executor_failed` | Usually a defect: the Sentry event `worktree-flush` has the cause |
-| `result_invalid` | The image and `ci-deploy.sh` disagree about the format: release both. Else a defect, as above |
+| `host_unverified`, `config_missing`, `store_disabled`, `flush_count_wrong_host` | The host key, the store's settings or its flag; the last: the request named another host |
+| `executor_failed` | Usually a defect: the Sentry event `worktree-flush` has the cause, if the program started. Without an event, the scratch folder could not be emptied |
+| `result_invalid`, `flush_count_malformed`, `reduce_failed` | Two of the image, `ci-deploy.sh` and the reader disagree about the format: update the checkout that reads, then let both others reach the same release. If it stays, a defect; `reduce_failed` always is one, in `ci-deploy.sh` |
 | `flush_count_unknown`, `flush_count_failed` | One or more of the causes above, printed as `causes=`. Without `causes=`, the host's own word is in `reason=`: look that up here |
 | `flush_count_running`, `flush_count_busy` | Another run holds the lock; count again when it is done |
 | `flush_count_timeout` | The runner stopped waiting; `scripts/worktree-flush-status.sh` has the result if the host finished |
-| `flush_count_malformed`, `reduce_failed` | The host's totals cannot be read: `ci-deploy.sh` and the reader come from different releases, or a defect |
-| `flush_count_no_image` | No app container runs on the host; deploy first |
-| `flush_count_scratch_failed` | The scratch folder `/mnt/data/worktree-flush` could not be made: the data volume is full or read-only, or that path is a link. Free space elsewhere, never in the generations |
-| `flush_count_unlistable` | `/mnt/data` or a generation could not be listed: usually a folder with other rights, or one that vanished. Count again; if it stays, look at the rights |
+| `command_malformed` | The request did not have the shape the host expects: a defect in `web-worktree-flush.yml` or `track.sh` |
+| `flush_count_no_image` | No app container runs on the host, which is an outage of its own; repair that, then count |
+| `flush_count_scratch_failed` | The scratch folder `/mnt/data/worktree-flush` could not be made: the data volume is full or read-only, or that path is a link. Make the volume larger; delete nothing on it |
+| `flush_count_unlistable` | `/mnt/data` or `/mnt/data/worktrees` could not be listed. Count again; if it stays, the owner or mode of that folder is wrong |
 | `doppler_unavailable`, `doppler_token_missing`, `doppler_fetch_failed` | The host could not get its settings; the next deploy fails the same way. Repair that first |
-| `timeout` | The wrapper stopped the run at 4800 s; as `timed_out` |
-| `action_unknown` | The host's `ci-deploy.sh` is older than the count: let `apply-deploy-pipeline-fix.yml` deliver the current one |
-| `flush_count_wrong_host` | The request named another host |
-| `worktrees_luks_not_mounted`, `worktrees_mount_unsafe` | As `root_not_mounted` |
+| `action_unknown` | The host's `ci-deploy.sh` is older than the count: let `apply-deploy-pipeline-fix.yml` deliver the current one. That workflow can redeploy the app: see above |
 | `unhandled` | The script ended early: its own lines in Better Stack, `--grep 'FATAL: ' --grep 'FAILED: flush-count' --grep DEPLOY_ABORT` |
 
 ## Alternatives Considered

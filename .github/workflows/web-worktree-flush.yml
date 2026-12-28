@@ -1,4 +1,4 @@
-# web-worktree-flush — how many workspace copies on a web host hold work that git-data cannot be shown to have (#12870, ADR-357).
+# web-worktree-flush — how many workspace copies on a web host hold work that git-data cannot be shown to have (#12870, ADR-358).
 #
 #   gh workflow run web-worktree-flush.yml --ref main -f host=web-1 -f verb=count
 #
@@ -6,7 +6,7 @@
 # answers with totals. Nothing is pushed, marked or deleted. It is dispatched by hand only, and each dispatch needs the owner's go.
 #
 # The answer is the last line of the "Count" step, or of the "clear" job when that refused:
-#   VERDICT=FLUSHED                 green: nothing that the count can see is unsaved; ADR-357 lists what it cannot see
+#   VERDICT=FLUSHED                 green: nothing that the count can see is unsaved; ADR-358 lists what it cannot see
 #   VERDICT=FLUSHED_WITH_REMAINDER  red: the total is 0, but work it leaves out remains (ignored files, for example); named above
 #   VERDICT=UNFLUSHED               red: the number is on a line above
 #   VERDICT=UNKNOWN                 red: there is no total; no number is printed

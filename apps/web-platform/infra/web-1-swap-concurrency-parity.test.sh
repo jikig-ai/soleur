@@ -158,7 +158,7 @@ else
   fail "key-rotate.yml: expected exactly 1 'group: web-1-swap' (the redeploy job), found $key_rotate_count"
 fi
 
-# #12870: the unflushed count does not swap web-1, but it holds the host's deploy lock for up to 40 minutes, so a swap that overlapped it
+# #12870: the unflushed count does not swap web-1, but it holds the host's deploy lock for up to 40 minutes (80 at the hard limit), so a swap that overlapped it
 # would be refused. Its own workflow file, like key-rotate.yml, so it is not part of the count below.
 assert_member "$FLUSH_WF"        "count"                   "worktree-flush-count"
 

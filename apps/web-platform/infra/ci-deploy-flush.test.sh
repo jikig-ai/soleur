@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# `flush-count` in ci-deploy.sh (#12870, ADR-357): the host side of Guard 1. The host prints a number only when every root it must
+# `flush-count` in ci-deploy.sh (#12870, ADR-358): the host side of Guard 1. The host prints a number only when every root it must
 # answer for (each worktree generation, older kept ones included, and the pre-flip trees) returned one valid result. The per-tree
 # side is test/worktree-flush-count.test.ts. Docker is a stub here: it answers each run from a file named after the generation.
 #
@@ -102,6 +102,7 @@ case "$1" in
     cat "$FL_D/live"
     ;;
   ps) [[ -z "${FL_PS_FAIL:-}" ]] || exit 1; echo c0ffee ;;
+  rm) [[ ! -e "$FL_D/lock.holder" ]] && echo gone > "$FL_D/holder.at.rm" || echo named > "$FL_D/holder.at.rm" ;;
   run)
     gen="" src="" env="" prev="" script="" scratch=""
     for a in "$@"; do
@@ -185,6 +186,7 @@ fl_check "nothing outside the known roots" fl_is '.unknown_data_entries == 0 and
 fl_check "a line that the count started comes before its result" \
   bash -c 'grep -o "WORKTREE_FLUSH_COUNT: .*" <<<"$1" | head -1 | grep -cE >/dev/null "^WORKTREE_FLUSH_COUNT: .\"host\":\"web-3\",\"started_at\":[0-9]+.$"' _ "$LOG"
 fl_check "the lock's holder is on record while the count runs" grep -qx flush-count "$D/seen.holder"
+fl_check "and until its container is gone" grep -qx named "$D/holder.at.rm"
 fl_check "and not after it" test ! -e "$D/lock.holder"
 FL_COMMAND="restart inngest _ _" fl_run
 fl_check "another action records its own name" grep -qx restart "$D/lock.holder"
@@ -262,6 +264,14 @@ fl_new linked
 ln -s "$D/mnt/workspaces" "$D/mnt/worktrees/prod-20261202T000000Z-2"
 fl_run
 fl_check "a generation that is a symlink -> unknown" fl_unknown generation_unrecognised
+fl_new trailing-space
+mkdir "$D/mnt/worktrees/$CUR "
+fl_run
+fl_check "a folder named like a generation, with a space at the end, is not that generation" fl_unknown generation_unrecognised
+fl_check "a result without totals adds up to unknown, not to 0" bash -c '
+  source <(awk "/^flush_count_reduce\(\) \{\$/,/^\}\$/" "$1"); HOST_KEY=web-3
+  out="$(printf "%s" "{\"generation\":\"workspaces\"}" | flush_count_reduce "$(printf "workspaces\t/x")" "" 1000 0)"
+  jq -e ".unflushed_work == \"unknown\" and .reasons == [\"result_invalid\"]" >/dev/null <<<"$out"' _ "$SCRIPT_DIR/ci-deploy.sh"
 
 fl_new budget
 fl_run FLUSH_COUNT_BUDGET_SECS=0
@@ -360,7 +370,7 @@ fl_run
 fl_check "baseline of the mutants: one unflushed tree in the older generation, three roots" m_one
 # shellcheck disable=SC2016
 {
-  fl_mutant "the older generation is left out of the list" '    [[ -n "$type" ]] || continue' '    [[ -n "$type" && "$name" != prod-20261201* ]] || continue' m_one
+  fl_mutant "the older generation is left out of the list" '    [[ -n "$name" ]] || continue' '    [[ -n "$name" && "$name" != *prod-20261201* ]] || continue' m_one
   fl_mutant "the pre-flip root is left out of the list" "  printf 'workspaces\\t%s\\t/workspaces\\n' \"\$WORKSPACES_HOST_ROOT\"" '  :' m_one
   fl_mutant "a listed root is never counted" '    if [[ "$_fl_gen" == unrecognised ]]; then' '    [[ "$_fl_gen" != prod-20261201* ]] || continue; if [[ "$_fl_gen" == unrecognised ]]; then' m_one
   fl_check "a listed root that is never counted gives no number" fl_unknown root_missing
@@ -391,7 +401,7 @@ fl_mutant "a failed listing of the data volume is read as nothing unknown" "-pri
 echo
 echo "ci-deploy-flush.test.sh: $PASS passed, $FAIL failed ($CASES cases)"
 
-MIN_CASES=71
+MIN_CASES=74
 if [[ "$CASES" -lt "$MIN_CASES" ]]; then
   printf '[FATAL] assertion floor: ran %s cases, expected at least %s\n' "$CASES" "$MIN_CASES" >&2
   exit 1

@@ -55,7 +55,7 @@ Q1_REQUIRED = {
     "verified_at",
 }
 
-# unflushed_work and dirty_worktrees both carry the total of the unflushed count (#12870, ADR-357), so "dirty" means "not proven saved in
+# unflushed_work and dirty_worktrees both carry the total of the unflushed count (#12870, ADR-358), so "dirty" means "not proven saved in
 # git-data", not only "has uncommitted files". git_index_locks and tmp_packs count only under a root that a running container mounts. All
 # come from `gh workflow run web-worktree-flush.yml` (VERDICT line and totals); its `unknown` is not an integer, so it can never pass.
 # So do the numbers that the total leaves out (FLUSH_COUNT_SIDE_NUMBERS in scripts/lib/flush-count-render.sh): a host with only those left

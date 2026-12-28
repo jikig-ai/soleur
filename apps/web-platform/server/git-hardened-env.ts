@@ -327,7 +327,7 @@ export interface SnapshotGitTarget {
 }
 
 /**
- * The environment of a git child that reads a user's working tree for a snapshot (ADR-357). Same rule as the isolated push
+ * The environment of a git child that reads a user's working tree for a snapshot (ADR-358). Same rule as the isolated push
  * above: git never runs against the user's own `.git`, so their config, hooks, filters and index flags are not read. It has no
  * transport at all, takes no lock in the tree, never fetches a missing object, and treats every path as a literal.
  */

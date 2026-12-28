@@ -56,6 +56,6 @@ delete. So unsaved work can still be lost at a redeploy (#14806).
 `/mnt/data/worktree-flush` is scratch space of the unflushed count (#12870): it is emptied before and after each root, except when a run
 is killed, and holds nothing a replacement would lose.
 
-How much unsaved work a host holds: `bash scripts/worktree-flush-status.sh` reads the last count (ADR-357). web-1's `/mnt/data` volume
+How much unsaved work a host holds: `bash scripts/worktree-flush-status.sh` reads the last count (ADR-358). web-1's `/mnt/data` volume
 is attached to web-1 only, so its retirement must account for that volume too. Both are outside this census, which covers only what a
 birth must recreate.

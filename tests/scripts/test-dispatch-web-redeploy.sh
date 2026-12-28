@@ -364,7 +364,7 @@ fc_is "F1: a finished count of zero -> VERDICT=FLUSHED" 0 FLUSHED -
 if grep -qF '"command":"flush-count web-3 _ _"' "$TLF" && ! grep -q 'peers' "$TLF" && ! grep -q '/health' "$TLF"; then
   pass "F2: the request names one host, and sends no peers although WEB_HOST_PRIVATE_IPS is set"
 else fail "F2: wrong request" "$(grep -E 'CURL|body' "$TLF")"; fi
-if grep -q '^next: nothing that the count can see is unsaved; ADR-357' "$OUT"; then pass "F2b: FLUSHED says what it does not cover"; else fail "F2b" "$(tail -3 "$OUT")"; fi
+if grep -q '^next: nothing that the count can see is unsaved; ADR-358' "$OUT"; then pass "F2b: FLUSHED says what it does not cover"; else fail "F2b" "$(tail -3 "$OUT")"; fi
 fc_run f3-some "$(fc_frame 101 0 flush_counted "$(flush_count_fixture '.unflushed=3 | .listed=8')")" GITHUB_STEP_SUMMARY="$T/f3.md"
 fc_is "F3: unsaved copies -> VERDICT=UNFLUSHED, the run fails" 1 UNFLUSHED flush_count_unflushed
 if grep -q '^\*\*VERDICT=UNFLUSHED\*\* .*unflushed=3 ' "$T/f3.md" && grep -q '^next: .*worktree-flush-count-tree' "$OUT"; then

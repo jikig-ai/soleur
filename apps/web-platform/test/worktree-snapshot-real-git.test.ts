@@ -1,4 +1,4 @@
-// The reproducible snapshot of one workspace copy (ADR-357, #12870), against real git on synthesized fixtures.
+// The reproducible snapshot of one workspace copy (ADR-358, #12870), against real git on synthesized fixtures.
 //
 // The workspace is a `--depth 1` clone and the store is a bare repository that accepts shallow pushes, like production.
 // "Saved" work reaches the store by a real push from the workspace; a snapshot reaches it by a real push from the
@@ -586,17 +586,80 @@ describe("work in a place git itself stays silent about", () => {
     expect(only(await snap(), "main")).toMatchObject({ state: "unreadable", reason: "refs_unreadable" });
   });
 
-  test("a commit made while the copy is being read", async () => {
-    write("a.txt", "edited\n");
-    const s = await snapshotWorkspace({
-      treeDir: ws,
-      scratchDir: scratch,
-      savedTips: savedTips(),
-      publish: async () => {
-        git(ws, ["commit", "-q", "-a", "-m", "x"]);
-      },
+  describe("a change while the copy is being read", () => {
+    /** `main` is dirty, so `publish` runs between the two looks. What `change` does there, `clean` and `linked` cannot show. */
+    const during = async (change: () => void): Promise<boolean> => {
+      write("a.txt", "edited\n");
+      let left = 1;
+      const s = await snapshotWorkspace({
+        treeDir: ws,
+        scratchDir: scratch,
+        savedTips: savedTips(),
+        publish: async () => {
+          if (left-- > 0) change();
+        },
+      });
+      expect([left < 1, s.units.filter((u) => u.state === "unreadable")]).toEqual([true, []]);
+      return s.changedWhileRead;
+    };
+    const wt = () => path.join(ws, "wt");
+    const inWt = (...args: string[]) => git(wt(), args);
+    beforeEach(() => {
+      git(ws, ["worktree", "add", "-q", "--detach", wt()]);
+      fs.utimesSync(path.join(wt(), "a.txt"), 1e9, 1e9); // a time that can be put back exactly
     });
-    expect(only(s, "main")).toMatchObject({ state: "unreadable", reason: "changed_while_read" });
+
+    test.each<[string, () => void]>([
+      ["a commit on the branch that is checked out", () => git(ws, ["commit", "-q", "-a", "-m", "x"])],
+      ["a commit on a detached HEAD", () => inWt("commit", "-q", "--allow-empty", "-m", "x")],
+      ["a new branch, nothing else", () => git(ws, ["update-ref", "refs/heads/late", "HEAD"])],
+      ["a stash that is popped again", () => void [git(ws, ["stash", "push", "-q"]), git(ws, ["stash", "pop", "-q"])]],
+      ["an edit that is staged and then undone on disk", () => {
+        fs.writeFileSync(path.join(wt(), "a.txt"), "staged\n");
+        inWt("add", "a.txt");
+        inWt("restore", "--worktree", "--source=HEAD", "a.txt");
+      }],
+      ["a file that moves to another checkout", () => fs.renameSync(path.join(wt(), "a.txt"), path.join(ws, "moved.txt"))],
+      ["an edit that keeps size and modification time", () => {
+        const st = fs.statSync(path.join(wt(), "a.txt"));
+        fs.writeFileSync(path.join(wt(), "a.txt"), "x".repeat(st.size));
+        fs.utimesSync(path.join(wt(), "a.txt"), st.atime, st.mtime);
+      }],
+    ])("%s", async (_name, change) => {
+      expect(await during(change)).toBe(true);
+    });
+
+    test("none, and an object that no ref names", async () => {
+      expect(await during(() => {})).toBe(false);
+      expect(await during(() => void git(ws, ["commit-tree", "-m", "loose", "HEAD^{tree}"]))).toBe(false);
+    });
+  });
+
+  test("refs of a linked worktree that name others", async () => {
+    git(ws, ["worktree", "add", "-q", "--detach", path.join(ws, "wt")]);
+    const own = git(ws, ["commit-tree", "-p", "HEAD", "-m", "x", "HEAD^{tree}"]);
+    git(ws, ["update-ref", "refs/remotes/origin/x", own]);
+    expect(only(await snap(), "linked").state).toBe("clean");
+    git(path.join(ws, "wt"), ["symbolic-ref", "refs/worktree/a", "refs/remotes/origin/x"]);
+    expect(parents(shaOf(only(await publish(), "linked")))).toContain(own);
+  });
+
+  test.each([
+    ["a circle", { p: "refs/heads/q", q: "refs/heads/p" }],
+    ["a second line", { p: "refs/remotes/origin/main\njunk" }],
+    ["a way up", { p: "refs/heads/../remotes/origin/main" }],
+  ])("symbolic refs that git does not follow: %s", async (_name, refs) => {
+    for (const [name, target] of Object.entries(refs)) write(`.git/refs/heads/${name}`, `ref: ${target}\n`);
+    expect(only(await snap(), "main")).toMatchObject({ state: "unreadable", reason: "refs_unreadable" });
+  });
+
+  test("the time limit holds for the walk over the files too", async () => {
+    await expect(snapshotWorkspace({ treeDir: ws, scratchDir: scratch, savedTips: [], timeoutMs: -1 })).rejects.toMatchObject({ reason: "timed_out" });
+  });
+
+  test("a graft, which would change what a commit's parents are", async () => {
+    write(".git/info/grafts", `${tipOf("HEAD")}\n`);
+    expect(only(await snap(), "main")).toMatchObject({ state: "unreadable", reason: "object_store_redirect" });
   });
 
   test("a linked worktree outside the copy is reported, one that was deleted is not", async () => {

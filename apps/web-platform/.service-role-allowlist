@@ -451,7 +451,7 @@ apps/web-platform/server/kb-sync-held-refresh.ts
 apps/web-platform/server/workspace-tree-erasure-reconciler.ts
 apps/web-platform/server/workspace-tree-orphan-sweep.ts
 
-# 2026-12-27 (#12870, ADR-357) — the unflushed-work executor, a one-shot container with no user in scope that counts every workspace
+# 2026-12-27 (#12870, ADR-358) — the unflushed-work executor, a one-shot container with no user in scope that counts every workspace
 # copy on one host. PERMANENT: per workspace it calls the service-role-only owner_gone RPC of migration 195 and counts
 # workspace_members rows (head-only, no row read). It logs no id: 8-hex hash prefixes only.
 apps/web-platform/server/worktree-flush.ts

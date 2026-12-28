@@ -1,4 +1,4 @@
-// The entry point of ADR-357's one-shot container (#12870), run as ci-deploy.sh runs it: argv and environment in, one result line
+// The entry point of ADR-358's one-shot container (#12870), run as ci-deploy.sh runs it: argv and environment in, one result line
 // and an exit code out. The mount proof, the database, the store, the tree reader and the reporting to Sentry are replaced.
 import fs from "node:fs";
 import os from "node:os";
@@ -40,7 +40,7 @@ beforeEach(() => {
   h.listStore.mockReset().mockResolvedValue({ kind: "listed", refs: [] });
   h.snapshot.mockReset().mockResolvedValue({
     units: [{ kind: "main", state: "clean" }],
-    reflogOnlyCommits: 0, ignoredEntries: 0, outsideWorktrees: 0, indexLocks: 0, tmpPacks: 0, bytes: 1,
+    reflogOnlyCommits: 0, ignoredEntries: 0, outsideWorktrees: 0, indexLocks: 0, tmpPacks: 0, bytes: 1, changedWhileRead: false,
   });
   h.report.mockReset();
   for (const [k, v] of Object.entries({

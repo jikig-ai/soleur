@@ -1251,7 +1251,7 @@ DEFERRED_DIRS='^(apps/web-platform/infra/|apps/web-platform/scripts/|apps/web-pl
 # born floor-bearing in the deferred infra directory. PROMOTED as a FILE (never raising shrink-only MAX_DEFERRED):
 # its floor is `-lt "$MIN_CASES"` over `$CASES` with literal `MIN_CASES=13` directly above, emitted via
 # `printf >&2` + `exit 1` alongside an instrument self-test and `PASS + FAIL == CASES` conservation check (ADR-193).
-# `apps/web-platform/infra/ci-deploy-flush.test.sh` added by #12870 (ADR-357): the host side of the unflushed count, with its mutants.
+# `apps/web-platform/infra/ci-deploy-flush.test.sh` added by #12870 (ADR-358): the host side of the unflushed count, with its mutants.
 # PROMOTED as a FILE (never raising shrink-only MAX_DEFERRED): floor `-lt "$MIN_CASES"` over `$CASES` with literal `MIN_CASES=43`
 # directly above, emitted via `printf >&2` + `exit 1`, an instrument self-test and a `PASS + FAIL == CASES` check (ADR-193).
 # `plugins/soleur/skills/review/test/seat-guard-live-evidence.test.sh` added by #14415: direct-export

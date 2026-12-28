@@ -1,5 +1,5 @@
 /**
- * The reproducible snapshot of one workspace copy (ADR-357, #12870): what it holds that the git-data store may lack, as one
+ * The reproducible snapshot of one workspace copy (ADR-358, #12870): what it holds that the git-data store may lack, as one
  * commit per working tree. Reading the same copy twice gives the same sha, so the unflushed count can recompute a snapshot and
  * look for it in the store.
  *
@@ -17,11 +17,12 @@
  * `.gitignore` files and `.git/info/exclude` do count: what they hide is reported as ignored, never as saved.
  *
  * What cannot be read is `unreadable` with a closed reason, never clean. That holds for what git passes over in silence too: a
- * repository, a submodule folder or a file that was seen has to end up in a unit, or the unit is unreadable. ADR-357 lists what is
+ * repository, a submodule folder or a file that was seen has to end up in a unit, or the unit is unreadable. ADR-358 lists what is
  * left out on purpose. Paths are handled as latin1 strings: git paths are
  * bytes, and latin1 keeps every byte.
  */
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   closeSync,
   constants,
@@ -63,7 +64,6 @@ export type UnreadableReason =
   | "special_file"
   | "too_many_entries"
   | "timed_out"
-  | "changed_while_read"
   | "git_failed"
   | "scratch_failed";
 
@@ -94,6 +94,11 @@ export interface WorkspaceSnapshot {
   readonly tmpPacks: number;
   /** Disk use of the whole copy, ignored files and `.git` included. */
   readonly bytes: number;
+  /**
+   * Something in the copy changed between the first look and the last, so `clean` proves nothing: work can have moved past the read.
+   * Not looked at when a unit is unreadable.
+   */
+  readonly changedWhileRead: boolean;
 }
 
 export interface SnapshotOptions {
@@ -115,7 +120,7 @@ const REFLOG_MAX_BYTES = 64 * 1024 * 1024;
 const SMALL_MAX_BYTES = 64 * 1024;
 const TAGS_MAX_BYTES = 1024 * 1024;
 const OPERATION_MAX_BYTES = 64 * 1024 * 1024;
-/** A copy can stall git, with a pipe where git follows a `.git` file for example. This limits what one copy can cost the count. */
+/** A copy can stall git, with a pipe where git follows a `.git` file for example. Every git call and both walks end at this limit. */
 const WORKSPACE_TIMEOUT_MS = 300_000;
 /** Where the app has the workspaces: before the generations, and since. */
 const APP_ROOTS = ["/workspaces", WORKTREE_ROOT_DEFAULT];
@@ -226,19 +231,25 @@ interface CopyWalk {
   indexLocks: number;
   tmpPacks: number;
   bytes: number;
+  /** One value for name, inode, change time and size of every entry. A user can set none of the times it uses. */
+  mark: string;
 }
 
 /** Submodules keep their git directory in `.git/modules`; those of a linked worktree in `.git/worktrees/<name>/modules`. */
 const MODULE_DIR_RE = /(?:^|\/)(\.git\/(?:worktrees\/[^/]+\/)?modules\/.*)$/;
 
 /** One pass over every entry, ignored folders included, because that is where linked worktrees usually live. */
-function walkCopy(treeDir: string): CopyWalk {
-  const out: CopyWalk = { gitEntries: [], modules: [], indexLocks: 0, tmpPacks: 0, bytes: 0 };
+function walkCopy(treeDir: string, deadline: number): CopyWalk {
+  const out: CopyWalk = { gitEntries: [], modules: [], indexLocks: 0, tmpPacks: 0, bytes: 0, mark: "" };
   const base = latin(treeDir);
+  const mark = createHash("sha256");
+  const see = (rel: string, st: Stats): void => void mark.update(`${rel}\0${st.ino} ${st.ctimeMs} ${st.size}\n`, "latin1");
+  see("", lstatAt(treeDir, "") ?? fail("files_unreadable"));
   let budget = WALK_ENTRY_CAP;
-  const queue: { rel: string; inGit: boolean }[] = [{ rel: "", inGit: false }];
+  const queue: { rel: string; inGit: boolean; objects: boolean }[] = [{ rel: "", inGit: false, objects: false }];
   for (let next = queue.pop(); next !== undefined; next = queue.pop()) {
-    const { rel, inGit } = next;
+    const { rel, inGit, objects } = next;
+    if (Date.now() > deadline) fail("timed_out");
     let dir: ReturnType<typeof opendirSync>;
     try {
       dir = opendirSync(bytesOf(rel === "" ? base : `${base}/${rel}`), { encoding: "latin1" });
@@ -253,6 +264,9 @@ function walkCopy(treeDir: string): CopyWalk {
         const st = lstatAt(treeDir, child);
         if (st === null) continue;
         out.bytes += st.blocks * 512;
+        // Objects are only ever added, and git refreshes their times when it would write one again. What makes one count is a ref.
+        const isObjects = objects || (inGit && e.name === "objects" && lstatAt(treeDir, `${rel}/HEAD`) !== null);
+        if (!isObjects) see(child, st);
         // git opens these by name and would wait for a writer. Not every such case: the time limit ends the others.
         if (st.isFIFO() && (inGit || e.name === ".gitignore" || e.name === ".gitattributes")) fail("special_file");
         if (inGit) {
@@ -263,7 +277,7 @@ function walkCopy(treeDir: string): CopyWalk {
           // An empty `.git` file is a leftover mount point; git treats the folder as an ordinary one, and so does this.
           out.gitEntries.push({ rel, isDir: st.isDirectory() });
         }
-        if (st.isDirectory()) queue.push({ rel: child, inGit: inGit || e.name === ".git" });
+        if (st.isDirectory()) queue.push({ rel: child, inGit: inGit || e.name === ".git", objects: isObjects });
       }
     } catch (err) {
       if (err instanceof WorktreeUnreadableError) throw err;
@@ -274,6 +288,7 @@ function walkCopy(treeDir: string): CopyWalk {
   }
   out.gitEntries.sort((a, b) => (a.rel < b.rel ? -1 : 1));
   out.modules.sort();
+  out.mark = mark.digest("hex");
   return out;
 }
 
@@ -444,11 +459,11 @@ function walkFiles(dir: string, visit: (rel: string, path: string) => void, reas
 
 /**
  * Every ref under `<dir>/refs`, and in `packed-refs`. A symbolic one has the commit of its target, which may be in `shared`, the refs
- * of the main checkout: `refs/remotes/x` alone does not count as the user's work, a branch that points there does. A loose ref beats a
+ * of the main checkout by name: `refs/remotes/x` alone does not count as the user's work, a branch that points there does. A loose ref beats a
  * packed one, and is read first: `git pack-refs` in a live workspace moves refs from loose to packed, so the other order could miss one
  * in both places.
  */
-function readRefs(dir: string, shared: readonly Tip[] = []): Tip[] {
+function readRefs(dir: string, shared: ReadonlyMap<string, string> = new Map()): Tip[] {
   if (lstatAt(dir, "reftable") !== null) fail("refs_unreadable");
   const refs = new Map<string, string>();
   const aliases = new Map<string, string>();
@@ -475,22 +490,22 @@ function readRefs(dir: string, shared: readonly Tip[] = []): Tip[] {
   for (const name of aliases.keys()) {
     let target = name;
     for (let hops = 0, next = aliases.get(name); next !== undefined && hops < 5; hops++, next = aliases.get(next)) target = next;
-    const sha = refs.get(target) ?? shared.find((t) => t.name === target)?.sha;
-    // A target that does not exist holds nothing. One outside `refs/`, or a circle, is a place this function does not read.
+    const sha = refs.get(target) ?? shared.get(target);
+    // A target that does not exist holds nothing. One outside `refs/`, a circle, or what is no ref name, is not read here.
     if (sha !== undefined) refs.set(name, sha);
-    else if (!target.startsWith("refs/") || aliases.has(target)) fail("refs_unreadable");
+    else if (!target.startsWith("refs/") || aliases.has(target) || /\s|\.\.|\/\/|\/$/.test(target)) fail("refs_unreadable");
   }
   return [...refs].map(([name, sha]) => ({ name, sha }));
 }
 
 type Head = { readonly sha: string | null; readonly branch: string | null };
 
-function readHead(adminDir: string, refs: readonly Tip[]): Head {
+function readHead(adminDir: string, refs: ReadonlyMap<string, string>): Head {
   const body = (readFileOf(join(adminDir, "HEAD"), "refs_unreadable") ?? "").trim();
   if (HEX40.test(body)) return { sha: body, branch: null };
   const m = /^ref: (refs\/.+)$/.exec(body);
   if (m === null) return fail("refs_unreadable");
-  return { sha: refs.find((r) => r.name === m[1])?.sha ?? null, branch: m[1] };
+  return { sha: refs.get(m[1]) ?? null, branch: m[1] };
 }
 
 const OPERATION_FILES = [
@@ -896,18 +911,6 @@ async function countIgnored(repo: SnapshotRepo, treeDir: string, workTree: strin
   }).length;
 }
 
-/** What the refs and HEADs of a repository say, less what a fetch moves. A commit or a checkout during the read changes it. */
-function refState(r: { readonly gitDir: string | null; readonly checkouts: readonly { readonly kind: SnapshotUnitKind; readonly adminDir: string | null }[] }): string {
-  if (r.gitDir === null) return "";
-  const refs = readRefs(r.gitDir);
-  const own = (tips: readonly Tip[]): string[] => tips.filter((t) => !t.name.startsWith("refs/remotes/")).map((t) => `${t.sha} ${t.name}`).sort();
-  return JSON.stringify([
-    own(refs),
-    readStashTips(r.gitDir),
-    ...r.checkouts.map((c) => (c.adminDir === null ? null : [readHead(c.adminDir, refs), c.kind === "linked" ? own(readRefs(c.adminDir, refs)) : []])),
-  ]);
-}
-
 /**
  * @throws {WorktreeUnreadableError} when the copy as a whole cannot be read, and any error of the file system outside a repository.
  * A repository that cannot be read is a unit with `state: "unreadable"` instead, so the others are still reported.
@@ -915,7 +918,7 @@ function refState(r: { readonly gitDir: string | null; readonly checkouts: reado
 export async function snapshotWorkspace(opts: SnapshotOptions): Promise<WorkspaceSnapshot> {
   const { treeDir, scratchDir, publish } = opts;
   const deadline = Date.now() + (opts.timeoutMs ?? WORKSPACE_TIMEOUT_MS);
-  const walk = walkCopy(treeDir);
+  const walk = walkCopy(treeDir, deadline);
   const units: SnapshotUnit[] = [];
   let reflogOnlyCommits = 0;
   let ignoredEntries = 0;
@@ -930,8 +933,8 @@ export async function snapshotWorkspace(opts: SnapshotOptions): Promise<Workspac
     const done = units.length;
     try {
       repo = SnapshotRepo.create(scratchDir, r.gitDir, deadline);
-      const before = refState(r);
       const refs = r.gitDir === null ? [] : readRefs(r.gitDir);
+      const byName = new Map(refs.map((t) => [t.name, t.sha]));
       const stash = r.gitDir === null ? [] : readStashTips(r.gitDir);
       // The store holds the workspace's own repository only; nothing in it speaks for a nested one.
       const savedRaw = r.checkouts[0].kind === "main" ? opts.savedTips : [];
@@ -939,8 +942,8 @@ export async function snapshotWorkspace(opts: SnapshotOptions): Promise<Workspac
 
       const perCheckout = r.checkouts.map((c) => {
         if (c.adminDir === null) return { c, head: { sha: null, branch: null }, tips: [] as Tip[] };
-        const own = c.kind === "linked" ? readRefs(c.adminDir, refs) : [...refs.filter((t) => !t.name.startsWith("refs/remotes/") && (t.name !== "refs/stash" || stash[0]?.sha !== t.sha)), ...stash];
-        const head = readHead(c.adminDir, refs);
+        const own = c.kind === "linked" ? readRefs(c.adminDir, byName) : [...refs.filter((t) => !t.name.startsWith("refs/remotes/") && (t.name !== "refs/stash" || stash[0]?.sha !== t.sha)), ...stash];
+        const head = readHead(c.adminDir, byName);
         // HEAD can also name a ref that is not a branch, such as refs/remotes/x, whose commits are no tip of their own.
         const detached = head.sha !== null && !head.branch?.startsWith("refs/heads/") ? [{ name: "HEAD", sha: head.sha }] : [];
         return { c, head, tips: [...own, ...detached, ...readOperationTips(c.adminDir)] };
@@ -969,8 +972,6 @@ export async function snapshotWorkspace(opts: SnapshotOptions): Promise<Workspac
         if (work !== null) ignoredEntries += await countIgnored(repo, treeDir, work, c.work ?? "", answered);
       }
       if (r.gitDir !== null) reflogOnlyCommits += await countReflogOnly(repo, r.gitDir, [...known, ...saved], refs);
-      // An edit that was committed after the refs were read, on a branch that was then left, is in neither the refs nor the files read here.
-      if (refState(r) !== before) fail("changed_while_read");
     } catch (err) {
       // One unreadable checkout makes its whole repository unreadable: its tips cannot be told apart from saved ones.
       const reason = err instanceof WorktreeUnreadableError ? err.reason : "git_failed";
@@ -980,7 +981,11 @@ export async function snapshotWorkspace(opts: SnapshotOptions): Promise<Workspac
       repo?.dispose();
     }
   }
-  return { units, reflogOnlyCommits, ignoredEntries, outsideWorktrees, indexLocks: walk.indexLocks, tmpPacks: walk.tmpPacks, bytes: walk.bytes };
+  const { indexLocks, tmpPacks, bytes, mark } = walk;
+  // Everything was read between the two walks, so an entry that is the same in both was the same for every read: a stash that was
+  // popped again, a staged edit that was undone, or a file that went to a checkout read earlier, is noticed.
+  const changedWhileRead = units.every((u) => u.state !== "unreadable") && walkCopy(treeDir, deadline).mark !== mark;
+  return { units, reflogOnlyCommits, ignoredEntries, outsideWorktrees, indexLocks, tmpPacks, bytes, changedWhileRead };
 }
 
 async function objectExists(repo: SnapshotRepo, sha: string): Promise<boolean> {

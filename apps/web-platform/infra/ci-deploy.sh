@@ -4693,7 +4693,7 @@ reap_worktrees_generations() {
   return 0
 }
 
-# --- Unflushed-work count (#12870, ADR-357) -------------------------------------------------------------------
+# --- Unflushed-work count (#12870, ADR-358) -------------------------------------------------------------------
 # How many workspace copies on THIS host hold work that the git-data store cannot be shown to have. Read-only: each root is mounted
 # read-only into a one-shot container of the image the app runs, and nothing is pushed, marked or deleted.
 #
@@ -4789,8 +4789,9 @@ flush_count_roots() {
   local listing="" name="" type=""
   printf 'workspaces\t%s\t/workspaces\n' "$WORKSPACES_HOST_ROOT"
   listing="$(find "${WORKTREE_HOST_ROOT%/}" -mindepth 1 -maxdepth 1 -printf '%y %f\n' 2>/dev/null)" || return 1
-  while read -r type name; do
-    [[ -n "$type" ]] || continue
+  while IFS= read -r name; do
+    [[ -n "$name" ]] || continue
+    type="${name%% *}" name="${name#* }" # `read` with two names would drop a space at the end of a folder's name
     if [[ "$type" == d && "$name" =~ ^(first-boot|(canary|prod)-[0-9]{8}T[0-9]{6}Z-[0-9]+)$ ]]; then
       printf '%s\t%s\t/var/lib/soleur/worktrees\n' "$name" "${WORKTREE_HOST_ROOT%/}/$name/worktrees"
     else
@@ -4821,7 +4822,8 @@ flush_count_reduce() {
     ($expected | split("\n") | map(select(length > 0) | split("\t") | {generation: .[0], src: .[1]})) as $want
     | ($live | split("\n")) as $mounted
     | . as $got
-    | ([$got[] | .reason // empty] + (if ([$got[].generation] | sort) == ([$want[].generation] | sort) then [] else ["root_missing"] end) | unique) as $bad
+    | ([$got[] | .reason // empty] + (if ([$got[].generation] | sort) == ([$want[].generation] | sort) then [] else ["root_missing"] end)
+        + (if any($got[]; .reason == null and (.totals | type) != "object") then ["result_invalid"] else [] end) | unique) as $bad
     | def total(f): if ($bad | length) > 0 then "unknown" else ([$got[] | .totals | f] | add // 0) end;
       def live_total(f): if $live == "unreadable" or ($bad | length) > 0 then "unknown"
         else ([$got[] | select(.generation as $g | any($want[]; .generation == $g and (.src as $s | any($mounted[]; . == $s)))) | .totals | f] | add // 0) end;
@@ -5792,7 +5794,7 @@ elif [[ "$ACTION" == "enable" ]]; then
   fi
   logger -t "$LOG_TAG" "ACCEPTED: enable $COMPONENT"
 elif [[ "$ACTION" == "flush-count" ]]; then
-  # flush-count <host-key> _ _ — the read-only count of unsaved workspace copies (#12870, ADR-357). It names its host, because the
+  # flush-count <host-key> _ _ — the read-only count of unsaved workspace copies (#12870, ADR-358). It names its host, because the
   # answer describes one host: a request that reaches another one is refused, and it is never fanned out.
   if [[ ! "$COMPONENT" =~ ^[a-z][a-z0-9-]{0,30}$ || "$IMAGE" != "_" || "$TAG" != "_" ]]; then
     logger -t "$LOG_TAG" "REJECTED: flush-count takes a host key and two placeholders"
@@ -6291,7 +6293,7 @@ if [[ "$ACTION" == "enable" ]]; then
   exit 0
 fi
 
-# --- Unflushed-work count handler (#12870, ADR-357) ---
+# --- Unflushed-work count handler (#12870, ADR-358) ---
 # Exits before the disk check, the registry logins and every deploy step, and never calls fan_out_to_peers.
 if [[ "$ACTION" == "flush-count" ]]; then
   _fl_started="$(date +%s)"

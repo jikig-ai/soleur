@@ -1,5 +1,5 @@
 /**
- * The executor of ADR-357 (#12870): a one-shot container that ci-deploy.sh starts beside the app, one per root, because every
+ * The executor of ADR-358 (#12870): a one-shot container that ci-deploy.sh starts beside the app, one per root, because every
  * worktree generation has the same path inside a container. It mounts its root read-only and changes nothing.
  *
  *   node dist/server/worktree-flush.cjs count       how many trees under this root hold work the store lacks

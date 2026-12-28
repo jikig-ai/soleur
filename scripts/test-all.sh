@@ -7219,7 +7219,7 @@ if want_scripts; then
   # B1-B5 boundaries, inventory/sinks, DSAR, Phase 2.2 observability, and manual-only AP-024 Q4 workflow.
   run_suite "tests/scripts/web1-quiesce-gate" bash tests/scripts/test-web1-quiesce-gate.sh
   run_suite "tests/scripts/web1-host-quiesce-workflow" bash tests/scripts/test-web1-host-quiesce-workflow.sh
-  # (#12870, ADR-357) The unflushed count: its manual workflow and the script that reads the last result.
+  # (#12870, ADR-358) The unflushed count: its manual workflow and the script that reads the last result.
   run_suite "tests/scripts/web-worktree-flush-workflow" bash tests/scripts/test-web-worktree-flush-workflow.sh
   # (Ref #14081, CTO AC2 Layer 1) Lockfile-pinned hetznercloud/hcloud v1.63.0 loopback HCLOUD_ENDPOINT
   # wire-capture proof for hcloud_volume_attachment automount=false, automount=true mutant, and destroy detach-only.

@@ -2516,17 +2516,6 @@
 "id": "1ylo1xvrn98z9",
 "title": "PHASE-1 FALLBACK since keyward slice B-2 (#13890, ADR-341 amendment 2026-12-14, B11): a reopen asks keyward first (gitDataStore -> cloudflare) and opens with the Doppler passphrase only when keyward exits non-zero, is killed, is absent or mismatches its pin, or the host is unenrolled (exit 19); slice C removes this path. Doppler is still a precondition of every reopen, not only its fallback: the unit runs the script under doppler run, so a Doppler outage at reboot fails the reopen even when keyward is healthy (slice C restructures this). The read itself is unchanged: GIT_DATA_LUKS_KEY on every boot (git-data-luks-reopen.service runs under doppler run, #8210) as well as at birth (where the enroll also pipes it once into keyward-host) and at the weekly gc, under the baked read-only prd_git_data service token, always with --only-secrets and --no-fallback (the fallback cache would write the passphrase to the root disk — ADR-198 amendment). This makes a Doppler read a STORE-AVAILABILITY dependency of every boot: the mapper is opened once per instance by cloud-init runcmd, so without this unit a reboot left /mnt without its backing device, silently (ADR-115's first normative blocker, cleared 2026-09-18). A failure at any phase is reported once, off-host, at level:fatal on stage luks_reopen. Since #9438 (ADR-283) the host also reads GIT_DATA_HOST_HEARTBEAT_URL from the same config at runtime, for its liveness feeder: cached on tmpfs after the first successful read, retried every tick while the secret is absent, and re-read after a rejected ping (never baked into user_data)"
 },
-"1yww8n97vpbbz": {
-"technology": "HTTPS",
-"source": {
-"model": "platform.infra.hetzner"
-},
-"target": {
-"model": "platform.infra.supabase"
-},
-"id": "1yww8n97vpbbz",
-"title": "Read-only: the count of unsaved workspace copies (#12870, ADR-357) reads the owner and the member count of each workspace with the service role, from its own container on that host. No write."
-},
 "20mxc9i97mhst": {
 "technology": "File I/O",
 "source": {
@@ -3212,6 +3201,17 @@
 "id": "2wrdz1wmqfsvp",
 "title": "Page view events"
 },
+"2wz1kdkgdg2ta": {
+"technology": "HTTPS",
+"source": {
+"model": "platform.infra.hetzner"
+},
+"target": {
+"model": "platform.infra.supabase"
+},
+"id": "2wz1kdkgdg2ta",
+"title": "Read-only: the count of unsaved workspace copies (#12870, ADR-358) reads the owner and the member count of each workspace with the service role, from its own container on that host. No write."
+},
 "2xe2ynrbijwi1": {
 "technology": "HTTPS",
 "source": {
@@ -3474,17 +3474,6 @@
 },
 "id": "36xjvj0kap0mf",
 "title": "notifyInboxItem writes inbox_item + GET /api/inbox reads the merged feed (RLS Owner-scoped)"
-},
-"37iuu4ifat0f4": {
-"technology": "git ls-remote over SSH, private net",
-"source": {
-"model": "platform.infra.hetzner"
-},
-"target": {
-"model": "platform.infra.gitDataStore"
-},
-"id": "37iuu4ifat0f4",
-"title": "Read-only count of unsaved workspace copies (#12870, ADR-357): a hand-dispatched flush-count in ci-deploy.sh starts one container of the running image per worktree root on that host, which compares each copy with a fresh ls-remote of refs/soleur/worktrees/*. It writes no ref and takes no lease; a failed read is unknown, never zero"
 },
 "387i48ce28fsa": {
 "technology": "Sentry issue alert → email notification",
@@ -4242,6 +4231,17 @@
 },
 "id": "giowg6p8w1jd",
 "title": "Reads worktree lease"
+},
+"gj35yfev7k3x": {
+"technology": "git ls-remote over SSH, private net",
+"source": {
+"model": "platform.infra.hetzner"
+},
+"target": {
+"model": "platform.infra.gitDataStore"
+},
+"id": "gj35yfev7k3x",
+"title": "Read-only count of unsaved workspace copies (#12870, ADR-358): a hand-dispatched flush-count in ci-deploy.sh starts one container of the running image per worktree root on that host, which compares each copy with a fresh ls-remote of refs/soleur/worktrees/*. It writes no ref and takes no lease; a failed read is unknown, never zero"
 },
 "i8yhpymrk1v1": {
 "source": {
@@ -24351,7 +24351,7 @@
 "id": "is68i",
 "source": "platform.infra.hetzner",
 "target": "platform.infra.supabase",
-"label": "Read-only: the count of unsaved \nworkspace copies (#12870, ADR-357) reads \nthe owner and the member count of each \nworkspace with the service role, from \nits own container on that host. No ",
+"label": "Read-only: the count of unsaved \nworkspace copies (#12870, ADR-358) reads \nthe owner and the member count of each \nworkspace with the service role, from \nits own container on that host. No ",
 "points": [
 [
 7626,
@@ -24426,7 +24426,7 @@
 },
 "parent": "platform.infra",
 "relations": [
-"1yww8n97vpbbz"
+"2wz1kdkgdg2ta"
 ],
 "color": "gray",
 "line": "dashed",
@@ -25570,7 +25570,7 @@
 "parent": "platform.infra",
 "relations": [
 "2w9ofpp3b9jnk",
-"37iuu4ifat0f4"
+"gj35yfev7k3x"
 ],
 "color": "gray",
 "line": "dashed",

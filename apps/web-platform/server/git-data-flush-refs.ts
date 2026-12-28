@@ -1,5 +1,5 @@
 /**
- * The ref names of unsaved-work snapshots in the git-data store: the only builder and the only parser (ADR-357, #12870).
+ * The ref names of unsaved-work snapshots in the git-data store: the only builder and the only parser (ADR-358, #12870).
  *
  *   Snapshot  refs/soleur/worktrees/<F>/flush/<TS>/<HOST>.<GEN>/<SHA>
  *   Receipt   refs/soleur/worktrees/<F>/ended/<TS>/<HOST>.<GEN>/<KIND>-<SHA>

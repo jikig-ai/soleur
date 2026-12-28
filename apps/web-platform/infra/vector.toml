@@ -264,7 +264,7 @@ batch_size = 16
 # pino JSON `level` field in `app_container_warn_filter` below instead.
 [sources.app_container_journald]
 type = "journald"
-# soleur-worktree-flush: the one-shot unflushed-work count (#12870, ADR-357). Same pino JSON, same level filter below.
+# soleur-worktree-flush: the one-shot unflushed-work count (#12870, ADR-358). Same pino JSON, same level filter below.
 include_matches.CONTAINER_NAME = ["soleur-web-platform", "soleur-worktree-flush"]
 journal_directory = "/var/log/journal"
 batch_size = 16

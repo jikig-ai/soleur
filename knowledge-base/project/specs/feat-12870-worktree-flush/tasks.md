@@ -59,6 +59,9 @@ Needs the owner's go to start and to switch on, and first a CLO ruling on the pu
 - [ ] 2.6 Before the first snapshot is stored: `readPlainFile` must not follow a link in a parent folder either (it would store another
       workspace's bytes), and `publish` needs a time limit.
 - [ ] 2.7 Cost of the first saves: `git am` patches start one git process per file, and `core.compression = 0` also packs uncompressed.
+- [ ] 2.8 Decide what a save does with `changedWhileRead`: a busy copy must still be saved, and must not be called flushed.
+- [ ] 2.9 Other readers of web-1's one status slot: the release poll takes a failed count's frame for its own failure (arm `*)`, no tag
+      check), and the probe before a rerun reads a refused loser as "no deploy in flight". Both end red or late, never falsely green.
 
 ## Phase 3 (PR 3): restore
 

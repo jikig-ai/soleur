@@ -1,5 +1,5 @@
 /**
- * How many workspace copies under one root hold work that the git-data store cannot be shown to have (ADR-357, #12870).
+ * How many workspace copies under one root hold work that the git-data store cannot be shown to have (ADR-358, #12870).
  *
  * The property: `unflushed` is zero only when every tree under the root was read and each one's work was found in the store.
  * So a zero needs a proof of the mount, a class for every directory entry, and a fresh listing. A push that returned 0 is not
@@ -31,6 +31,7 @@ export type UnflushedReason =
   | "owner_unreadable"
   | "read_failed"
   | "tombstoned"
+  | "changed_while_read"
   | "unowned"
   | "unrecognised";
 
@@ -111,7 +112,7 @@ const MAX_PASSES = 5;
 /** `lost+found` is none: a root is a plain directory of the volume, so one in here holds what a disk check recovered. */
 function isServiceEntry(name: string, copy: FlushCopy): boolean {
   if (name === GIT_DATA_MARKER_DIRNAME || EXPORT_TEMP_RE.test(name)) return true;
-  if (name === ".soleur-push") return true; // approvedPushRoot(): private copies of commits that the workspace itself has
+  if (name === ".soleur-push") return true; // approvedPushRoot(): private copies of commits that the workspace had when the push was approved
   return name === ".cron" && copy.generation === "workspaces"; // the cron jobs' own clones
 }
 
@@ -127,8 +128,8 @@ function proofFor(refs: readonly StoreRef[], copy: FlushCopy, sha: string): Proo
     if (ref === null || ref.sha !== sha || !sameFlushCopy(ref.source, copy)) continue;
     if (ref.kind === "snapshot") {
       if (r.sha === sha) snapshots.add(ref.ts);
-    } else if (ref.outcome.kind === "expired") expired.add(ref.ts);
-    else settled = true;
+    } else if (ref.outcome.kind === "restored" || ref.outcome.kind === "discarded") settled = true;
+    else expired.add(ref.ts); // also a kind that this code does not know yet
   }
   if (settled) return "settled";
   if ([...snapshots].some((ts) => !expired.has(ts))) return "flushed";
@@ -161,7 +162,7 @@ function judge(read: WorkspaceSnapshot, listing: StoreListing, copy: FlushCopy):
     if (proof === "expired") return { class: "unflushed", reason: "expired" };
     if (result !== "flushed") result = proof;
   }
-  return { class: result, reason: null };
+  return read.changedWhileRead ? { class: "unflushed", reason: "changed_while_read" } : { class: result, reason: null };
 }
 
 async function readTree(deps: CountDeps, name: string, workspaceId: string): Promise<Verdict> {

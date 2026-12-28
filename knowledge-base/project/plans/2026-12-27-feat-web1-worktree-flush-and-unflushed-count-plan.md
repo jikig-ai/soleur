@@ -147,7 +147,7 @@ the step 7 gate and of `run`); pending markers; linked worktrees recorded elsewh
 `/mnt/data`. With a total of 0 the verdict is `FLUSHED` only when all of them are 0, else
 `FLUSHED_WITH_REMAINDER`, which fails. The quiesce gate asks for a 0 in each of them too; PR 4 relaxes reflog-only commits and
 git-ignored files there, once their owners were told. One copy gets at most 300 s of git time, then it is unflushed (`timed_out`).
-The container's disk reads have no limit; the first run measures their effect. A result is stale 24 hours after its start. ADR-357 lists what the count does
+The container's disk reads have no limit; the first run measures their effect. A result is stale 24 hours after its start. ADR-358 lists what the count does
 not see.
 
 ### R5. Does the server drain write worktrees back?
@@ -238,7 +238,7 @@ throwaway store: accepted with the current generation, refused with a stale one 
 - **PR 1 alone** writes nothing to a workspace or the store, so the first three harms belong to PR 2 to PR 4. Its own:
   - *A false zero that later authorises wiping the disk.* Every failed read is unflushed, a missing root is
     `unknown`, and the six numbers beside the total keep the verdict from reading `FLUSHED` (Guard 1). What the count
-    cannot see at all is listed in ADR-357, and act 5 asks for proof of the parts that can hold work.
+    cannot see at all is listed in ADR-358, and act 5 asks for proof of the parts that can hold work.
   - *A slower app, or a restart refused while the count runs.* Memory, process and CPU limits; a 40-minute budget;
     refused callers are told `flush_count_running`; one hand dispatch at a time. During a count `op=rollback` is refused
     before it stops anything, so a harmful dedicated scheduler keeps running until the count ends. Disk reads have no
@@ -451,7 +451,7 @@ Monday to Friday, Central European daytime, at most 4 hours, with the active-acc
 - `tests/scripts/test-web-worktree-flush-workflow.sh`
 - `scripts/worktree-flush-status.sh`
 - `knowledge-base/engineering/operations/runbooks/web-host-worktree-flush.md`
-- `knowledge-base/engineering/architecture/decisions/ADR-357-unsaved-work-snapshots-in-git-data.md`
+- `knowledge-base/engineering/architecture/decisions/ADR-358-unsaved-work-snapshots-in-git-data.md`
 
 ## Files to Edit
 
@@ -484,7 +484,7 @@ Monday to Friday, Central European daytime, at most 4 hours, with the active-acc
 
 ### ADR
 
-New ADR-357 (provisional number; PR #14803 holds ADR-356): unsaved work is saved to
+New ADR-358 (PR #14803 holds ADR-356, `main` has ADR-357): unsaved work is saved to
 git-data as dated `flush/` snapshots,
 restored as uncommitted files (automatically only in the narrow case R3 names), and expired after 30 days. Amend ADR-068: its text that
 checkpoints never reach the store and that uncommitted loss is accepted only for unplanned crashes.
@@ -500,7 +500,7 @@ Read `model.c4`, `views.c4` and `spec.c4`. External people and vendors: none add
 
 ### Sequencing
 
-ADR-357 lands in PR 1 as `adopting` and becomes `accepted` when the rehearsal passes.
+ADR-358 lands in PR 1 as `adopting` and becomes `accepted` when the rehearsal passes.
 
 ## Observability
 

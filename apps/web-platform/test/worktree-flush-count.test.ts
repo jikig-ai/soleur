@@ -1,4 +1,4 @@
-// Guard 1 of ADR-357 (#12870): the unflushed count prints zero only when every tree under the root was read and each one's
+// Guard 1 of ADR-358 (#12870): the unflushed count prints zero only when every tree under the root was read and each one's
 // work was found in the store. Directories are real; what each holds, its owner and the store listing are injected here (the
 // real reader has its own suite, worktree-snapshot-real-git.test.ts).
 import fs from "node:fs";
@@ -27,7 +27,7 @@ const receipt = (outcome: FlushOutcome, sha: string, source = COPY, ts = TS) => 
   name: buildReceiptRef({ namespace: F, ts, source, sha, outcome }),
 });
 const read = (units: SnapshotUnit[], extra: Partial<WorkspaceSnapshot> = {}): WorkspaceSnapshot => ({
-  units, reflogOnlyCommits: 0, ignoredEntries: 0, outsideWorktrees: 0, indexLocks: 0, tmpPacks: 0, bytes: 4096, ...extra,
+  units, reflogOnlyCommits: 0, ignoredEntries: 0, outsideWorktrees: 0, indexLocks: 0, tmpPacks: 0, bytes: 4096, changedWhileRead: false, ...extra,
 });
 const CLEAN = read([{ kind: "main", state: "clean" }]);
 const dirty = (sha = SHA) => read([{ kind: "main", state: "unsaved", sha }]);
@@ -91,6 +91,19 @@ describe("the total", () => {
     // web-2's receipt, and the receipt of the older copy whose work was restored into this one
     expect(await at(receipt({ kind: "discarded" }, SHA, WEB2))).toMatchObject({ settled: 0, unflushed: 1 });
     expect(await at(receipt({ kind: "restored", dest: COPY }, SHA, OLDER))).toMatchObject({ settled: 0, unflushed: 1 });
+  });
+
+  test("a copy that changed during the read is not clean, flushed or settled; a reason of its own stays", async () => {
+    mk(id(1));
+    for (const [read, reason, ...refs] of [
+      [CLEAN, "changed_while_read"],
+      [dirty(), "changed_while_read", snapshot(SHA)],
+      [dirty(), "changed_while_read", receipt({ kind: "discarded" }, SHA)],
+      [dirty(), "not_in_store"],
+    ] as const) {
+      const t = await totals({ snapshot: async () => ({ ...read, changedWhileRead: true }), listStore: listed(...refs) });
+      expect([t.unflushed, rows.at(-1)?.reason]).toEqual([1, reason]);
+    }
   });
 
   test("expired work is not settled, even while its snapshot is still listed", async () => {

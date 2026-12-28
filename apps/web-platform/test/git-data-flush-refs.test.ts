@@ -1,4 +1,4 @@
-// The R1 grammar of ADR-357: one builder, one parser, and nothing outside the grammar passes either (#12870).
+// The R1 grammar of ADR-358: one builder, one parser, and nothing outside the grammar passes either (#12870).
 import { describe, expect, test } from "vitest";
 import {
   FLUSH_SHARED_NAMESPACE,

@@ -582,7 +582,7 @@ export async function fetchWorkspaceForExport(params: {
 const STORE_LISTING_TIMEOUT_MS = 60_000;
 
 /**
- * Every ref the store holds for one workspace, read fresh, for the unflushed-work count (ADR-357). It acts for the host and not
+ * Every ref the store holds for one workspace, read fresh, for the unflushed-work count (ADR-358). It acts for the host and not
  * for a user, so there is no membership check: names and shas only, nothing is fetched, and the caller logs neither.
  * `absent` is the store's own answer that it has no such repository. Any other failure is `failed`, and never an empty listing;
  * it is retried once, unless the pinned host identity is at fault. It is reported without the `pin_fault` tag, which pages: the

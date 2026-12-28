@@ -43,7 +43,7 @@
 #   REDEPLOY_TIMEOUT_S        give-up bound (default 4800). Call sites inside bounded
 #                           jobs override it per job budget — pin_load=1200, the
 #                           cutover redeploy=2400, the finalizer=900.
-#   TRACK_ACTION              redeploy (default) or flush-count (#12870, ADR-357): the read-only count of unsaved workspace
+#   TRACK_ACTION              redeploy (default) or flush-count (#12870, ADR-358): the read-only count of unsaved workspace
 #                           copies on ONE host. Same credentials, baseline and poll; no /health read, no tag and never a
 #                           `peers` field, because the answer describes the host named in FLUSH_HOST. Prints totals only, then
 #                           VERDICT=FLUSHED (exit 0), or VERDICT=FLUSHED_WITH_REMAINDER, UNFLUSHED or UNKNOWN (all exit 1).
@@ -173,7 +173,7 @@ _flush_report() {
   esac
   flush_count_next "$verdict" "$line"
   echo "VERDICT=${verdict}"
-  _summary "**VERDICT=${verdict}** \`${FLUSH_HOST}\`: \`${line}\`${left:+, outside the total: \`${left}\`}. ADR-357 lists what the count cannot see."
+  _summary "**VERDICT=${verdict}** \`${FLUSH_HOST}\`: \`${line}\`${left:+, outside the total: \`${left}\`}. ADR-358 lists what the count cannot see."
   [[ "$verdict" == FLUSHED ]] || exit 1
   exit 0
 }
@@ -291,7 +291,7 @@ while :; do
           echo "poll: reason=${REASON} (a concurrent deploy holds the lock) — NON-TERMINAL, keep polling for the winner's terminal…"
           ;;
         flush_count_running)
-          echo "::error::dispatch-web-redeploy: a read-only count of unsaved work holds web-1's deploy lock, so nothing was swapped. Run this again when the count has ended ('bash scripts/worktree-flush-status.sh' says whether it has; the host stops it after 80 minutes). verdict=redeploy_terminal_failure"
+          echo "::error::dispatch-web-redeploy: a read-only count of unsaved work holds web-1's deploy lock, so nothing was swapped. Run this again when the count has ended ('bash scripts/worktree-flush-status.sh' shows its result, or the time by which the host will have stopped it). verdict=redeploy_terminal_failure"
           _summary "- Redeploy REFUSED: \`flush_count_running\` — a count of unsaved work holds the lock; nothing was swapped."
           exit 1
           ;;

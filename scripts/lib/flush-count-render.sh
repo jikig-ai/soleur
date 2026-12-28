@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# flush-count-render.sh — the one reader of the `flush_count` object that ci-deploy.sh writes (#12870, ADR-357).
+# flush-count-render.sh — the one reader of the `flush_count` object that ci-deploy.sh writes (#12870, ADR-358).
 # SOURCE it. Callers: .github/actions/dispatch-web-redeploy/track.sh (the object arrives in a deploy-status frame) and
 # scripts/worktree-flush-status.sh (it arrives in a journal line). Both are bytes from another machine, so only integers, times, the
 # word `unknown` and closed-shape reason words leave these functions.
@@ -63,17 +63,18 @@ flush_count_verdict() {
 }
 
 flush_count_next() {
-  local since=1d rows=""
+  local since=1d rows="" causes=""
   if [[ "${2:-}" =~ started=([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z) ]]; then since="${BASH_REMATCH[1]}"; fi
   rows="doppler run -p soleur -c prd_terraform -- bash scripts/betterstack-query.sh --since $since --limit 5000 --grep worktree-flush-count-tree"
   case "$1" in
-    FLUSHED) echo "next: nothing that the count can see is unsaved; ADR-357 lists what it cannot see" ;;
-    UNFLUSHED) echo "next: a failed read counts as unflushed too; the rows of class unflushed name the reason per copy: $rows" ;;
-    FLUSHED_WITH_REMAINDER) echo "next: these are outside the total; ADR-357 decision 1 says what each one is; the rows behind them (ignored files: ignored_entries above 0): $rows --grep worktree-flush-count-root --grep WORKTREE_FLUSH_UNKNOWN_DATA" ;;
+    FLUSHED) echo "next: nothing that the count can see is unsaved; ADR-358 lists what it cannot see" ;;
+    UNFLUSHED) echo "next: a failed read counts as unflushed too; the rows of class unflushed name the reason per copy: $rows. A deploy deletes the copies of older generations (#14806)" ;;
+    FLUSHED_WITH_REMAINDER) echo "next: these are outside the total; ADR-358 decision 1 says what each one is; the rows behind them (ignored files: ignored_entries above 0): $rows --grep worktree-flush-count-root --grep WORKTREE_FLUSH_UNKNOWN_DATA" ;;
     UNKNOWN)
-      case ",${2#*causes=}," in
-        *,executor_absent,*) echo "next: the running image has no counter; release one that has, then count again" ;;
-        *) echo "next: ADR-357 lists what each cause asks for" ;;
+      causes="${2#*causes=}"
+      case ",${causes%% *}," in
+        *,executor_absent,*) echo "next: the running image has no counter; release one that has, then count again. That deploy deletes older worktree generations with what is unsaved in them (#14806)" ;;
+        *) echo "next: ADR-358 lists what each cause asks for; the generation behind each: doppler run -p soleur -c prd_terraform -- bash scripts/betterstack-query.sh --since $since --limit 200 --grep WORKTREE_FLUSH_ROOT_UNKNOWN" ;;
       esac ;;
   esac
 }
