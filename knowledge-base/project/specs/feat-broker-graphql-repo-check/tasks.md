@@ -19,7 +19,7 @@ broker flag stays 0 in dev and prd. Rulings and draft texts: `plan-rulings.md` b
 - [ ] 1.4 Live prompt: `--allow-escape-sequences` on the log, diff and file commands; copy deck
 - [ ] 1.5 `agent-env.ts`: `GH_TELEMETRY=false`; `FLAG0_ENV_BASE` in `cc-dispatcher-real-factory.test.ts`
 - [ ] 1.6 Hook refuses `GET /event-subscriptions` (`classify.ts`); session row; CLO rules on the extra audit lines
-- [ ] 1.7 Bring over the learning (`d2c56e4be4`) and the checklist line (`6a189bf398`)
+- [ ] 1.7 Bring over the two learnings of 2026-12-28 (`d2c56e4be4` and the one on query limits) and the checklist line (`6a189bf398`)
 - [ ] 1.8 CPO approves the prompt text
 - [ ] 1.9 Guard 3 mutation rows, review, ship with `Ref #14892`
 - [ ] 1.10 After the deploy: does the daily image scan recognise this gh package?
