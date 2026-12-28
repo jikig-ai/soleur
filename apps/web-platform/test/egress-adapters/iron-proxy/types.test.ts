@@ -13,8 +13,8 @@ import { parseSource } from "../../approval/source-scan";
 const ADAPTER_DIR = join(__dirname, "..", "..", "..", "server", "egress-adapters", "iron-proxy");
 const PROTO = readFileSync(join(ADAPTER_DIR, "transform.proto"), "utf8");
 const TYPES_SRC = readFileSync(join(ADAPTER_DIR, "types.ts"), "utf8");
-/** Inline sha256 self-integrity pin of vendored `server/egress-adapters/iron-proxy/transform.proto` (iron-proxy v0.56.0). */
-const VENDORED_TRANSFORM_PROTO_SHA256 = "6c1833091b52a676f9cddf765b1900ddadaf48b9f4e232b61fa7e0bc34e6a941";
+/** Inline sha256 self-integrity pin of vendored `server/egress-adapters/iron-proxy/transform.proto` (iron-proxy v0.65.0-soleur.1). */
+const VENDORED_TRANSFORM_PROTO_SHA256 = "c7666f4d074b97de480365dec79c85001449ba820ae93e7589910e1efbae6282";
 
 function stripLineComments(src: string): string {
   return src
@@ -81,7 +81,7 @@ describe("vendored transform.proto", () => {
     ]);
   });
 
-  it("matches the inline sha256 self-integrity pin (vendored iron-proxy v0.56.0 transform.proto)", () => {
+  it("matches the inline sha256 self-integrity pin (vendored iron-proxy v0.65.0-soleur.1 transform.proto)", () => {
     const actualSha256 = createHash("sha256").update(PROTO, "utf8").digest("hex");
     expect(actualSha256).toBe(VENDORED_TRANSFORM_PROTO_SHA256);
   });

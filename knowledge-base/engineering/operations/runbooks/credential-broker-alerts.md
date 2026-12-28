@@ -486,3 +486,6 @@ gh run view <run-id> --log-failed | grep SOLEUR_IRON_PROXY_FETCH_FAILED
 | `pull` | The pinned digest is not at the GHCR mirror | Run `iron-proxy-image-mirror.yml` in `verify` mode and compare its digest with the pin in `apps/web-platform/infra/iron-proxy-image.provenance.md`. If the copy is gone, follow "A lost copy of the pin" in [iron-proxy-rebuild.md](iron-proxy-rebuild.md). Do not run `mirror` mode: since #14436 it publishes the candidate, never the pin. |
 | `verify` | The offline signature check failed: a possible tamper | Do not bypass, and do not re-run the release until `iron-proxy-image-mirror.yml` in `verify` mode has re-checked the pinned GHCR copy against `iron-proxy-cosign.env`. Open a security issue with the run link. |
 | `extract`, `sha256` | The binary is missing from the image or its sha256 differs from the committed constant | Do not bypass. Treat it as a supply-chain event: open a security issue with the run link. |
+
+A `stage=build` line has `mode=test`: it comes from `egress-chain-measure.yml`, where the binary is rebuilt from the pin's recipe
+(#14436), never from a release. Its cause is in the `IRON_PROXY_BUILD_FAIL` line above it.

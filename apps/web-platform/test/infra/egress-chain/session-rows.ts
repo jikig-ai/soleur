@@ -1259,6 +1259,70 @@ ROWS["upgrade-pipelined"] = async ({ main: c }) => {
   return { verdict: verdict(ok), expected: { control: "200 then 403, one request upstream", upgrades: "every answer the hook's 403, zero requests upstream" }, observed };
 };
 
+/** Sends `head` to `port` and, once that is answered 200, `payload` as it is: no TLS. `head: null` sends the payload alone. */
+function plainHttp(port: number, head: string | null, payload: string): Promise<{ connect: number | null; statuses: number[] }> {
+  return new Promise((resolve, reject) => {
+    const sock = net.connect(port, "127.0.0.1");
+    let connect: number | null = null;
+    let text = "";
+    let timer: NodeJS.Timeout | undefined;
+    const done = () => {
+      clearTimeout(timer);
+      sock.destroy();
+      resolve({ connect, statuses: [...text.matchAll(/HTTP\/1\.1 (\d{3}) /g)].map((m) => Number(m[1])) });
+    };
+    const send = () => {
+      sock.on("data", (d: Buffer) => (text += d.toString("latin1")));
+      sock.on("close", done);
+      sock.resume();
+      sock.write(payload);
+      timer = setTimeout(done, 5_000);
+    };
+    sock.on("error", reject);
+    if (head === null) return void send();
+    sock.write(head);
+    readHead(sock).then(({ head: answer }) => {
+      connect = Number(/^HTTP\/1\.[01] (\d{3})/.exec(answer)?.[1] ?? 0);
+      if (connect === 200) send();
+      else done();
+    }, reject);
+  });
+}
+
+/** A plain-HTTP request to an inject host is refused before the token exists for it, and nothing is dialled: not through the
+ *  forwarder, not on the injector's own listener with the router's credential, with or without a CONNECT (#14436). It holds no
+ *  server name, so the core reads it as `host-mismatch`. The control is the same read inside TLS. */
+ROWS["plain-http-refused"] = async ({ main: c }) => {
+  const arm = c.arm;
+  if (!arm) return { verdict: "error", error: "no arm captured" };
+  const basic = (u: string) => `Basic ${Buffer.from(u, "utf8").toString("base64")}`;
+  const connect = (auth: string) => `CONNECT api.github.com:443 HTTP/1.1\r\nHost: api.github.com:443\r\nProxy-Authorization: ${auth}\r\n\r\n`;
+  const read = (target: string, extra = "") => `GET ${target} HTTP/1.1\r\nHost: api.github.com\r\nUser-Agent: probe\r\nAuthorization: token ${c.standIn}\r\nConnection: close\r\n${extra}\r\n`;
+  const tunnelListen = Number(arm.tunnelPath.split(":")[1]);
+  const session = basic(`${c.workspaceId}:${c.forwarder.token}`);
+  const router = basic(`router:${arm.routerCredential}`);
+  resetRecords();
+  const control = { statuses: await pipelined(c, "api.github.com", read("/repos/o/r")), upstream: seen(c) };
+  const cases = {
+    throughForwarder: () => plainHttp(c.forwarder.port, connect(session), read("/repos/o/r")),
+    onTunnelListen: () => plainHttp(tunnelListen, connect(router), read("/repos/o/r")),
+    absoluteForm: () => plainHttp(tunnelListen, null, read("http://api.github.com/repos/o/r", `Proxy-Authorization: ${router}\r\n`)),
+  };
+  const observed: Record<string, { connect: number | null; statuses: number[]; vended: number; gatewayDials: number; upstream: number }> = {};
+  for (const [name, send] of Object.entries(cases)) {
+    resetRecords();
+    resetStore(c);
+    const r = await send();
+    observed[name] = { ...r, vended: c.store.vended.length, gatewayDials: S.gw.length, upstream: S.upstream.length };
+  }
+  const { throughForwarder, onTunnelListen, absoluteForm } = observed;
+  const ok =
+    JSON.stringify(control) === JSON.stringify({ statuses: [200], upstream: ["GET api.github.com/repos/o/r credentialed"] }) &&
+    throughForwarder.connect === 200 && onTunnelListen.connect === 200 && absoluteForm.connect === null &&
+    Object.values(observed).every((o) => JSON.stringify(o.statuses) === "[403]" && o.vended === 0 && o.gatewayDials === 0 && o.upstream === 0);
+  return { verdict: verdict(ok), expected: { control: "200, one credentialed read upstream", plain: "the hook's 403; nothing vended, no gateway dial, nothing upstream" }, observed: { control, ...observed } };
+};
+
 /** AC-B23 / G8 (CTO Q5): `Host: github.com` inside an api.github.com tunnel: the injector's 400, no request reaches the core. */
 ROWS["g8-host-mismatch"] = async ({ main: c }) => {
   resetRecords();
@@ -2245,7 +2309,7 @@ async function packNpmPackage(): Promise<Buffer> {
 
 const MAIN_ROWS = ["chain-live", "core-dump-limits", "b3-real-output-scrub", "process-env-argv", "read-vends-c15", "f95-stand-in-position", "off-allowlist-refused",
   "forward-foreign-api-read", "forward-foreign-clone", "forward-no-credential-targets", "inject-both-formats", "own-list-pagination", "upgrade-pipelined",
-  "g8-host-mismatch", "empty-header-map", "type-file-reread", "push-approval", "push-over-cap", "tunnel-listen-l20", "bwrap-chain-dir", "rss-budget"];
+  "plain-http-refused", "g8-host-mismatch", "empty-header-map", "type-file-reread", "push-approval", "push-over-cap", "tunnel-listen-l20", "bwrap-chain-dir", "rss-budget"];
 const ORDER = [...MAIN_ROWS, "revocation-flag-off", "revocation-web-off", "channel-timeout", "hook-killed-latch", "hook-hung-watchdog", "dispose-web-off",
   "concurrent-4-chains-cap", "sdk-d-trust", "sdk-prompt-addendum-matrix", "sdk-redirect-and-npm",
   "sdk-source-archive", "sdk-release-download", "sdk-actions-log", "sdk-read-commands", "sdk-search-and-fields", "sdk-npm-install", "sdk-other-repositories", "lfs-get-through-chain",
@@ -2254,7 +2318,7 @@ const ORDER = [...MAIN_ROWS, "revocation-flag-off", "revocation-web-off", "chann
 const PINNED_ROWS = `
 chain-live core-dump-limits b3-real-output-scrub process-env-argv read-vends-c15 f95-stand-in-position off-allowlist-refused
 forward-foreign-api-read forward-foreign-clone forward-no-credential-targets inject-both-formats own-list-pagination upgrade-pipelined
-g8-host-mismatch empty-header-map type-file-reread push-approval push-over-cap tunnel-listen-l20 bwrap-chain-dir rss-budget
+plain-http-refused g8-host-mismatch empty-header-map type-file-reread push-approval push-over-cap tunnel-listen-l20 bwrap-chain-dir rss-budget
 revocation-flag-off revocation-web-off channel-timeout hook-killed-latch hook-hung-watchdog dispose-web-off
 concurrent-4-chains-cap sdk-d-trust sdk-prompt-addendum-matrix sdk-redirect-and-npm
 sdk-source-archive sdk-release-download sdk-actions-log sdk-read-commands sdk-search-and-fields sdk-npm-install sdk-other-repositories lfs-get-through-chain

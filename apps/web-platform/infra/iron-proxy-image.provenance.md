@@ -9,11 +9,11 @@ binary (PR-3b2)" below). The guard test fails if any other tracked file outside 
 allowlist names the image, the pin digest or the binary sha256.
 
 The digest is authoritative. The tag is what keeps the image in zot (retention, below), so a
-re-pin changes the digest and the tag together. The v0.56.0 pin is a whole copy of upstream's image
-index, so its digest is the same at Docker Hub, GHCR and zot.
+re-pin changes the digest and the tag together.
 
-From #14436 on, new images are our own builds. None is published by PR #14790, and the pin below is still
-upstream's v0.56.0 image until the re-pin pull request merges. `candidate` names the recipe under
+The pin is our own build of an unmodified upstream commit (#14436). Its recipe is the file of the same tag
+under `apps/web-platform/infra/iron-proxy-build/`. Anyone can rebuild it and reach the same digest, so
+nothing reads this image from Docker Hub. `candidate` names the recipe under
 `apps/web-platform/infra/iron-proxy-build/` that `mode=mirror` publishes, or `none`; publishing never moves
 the pin. `upstream_reviewed` is the newest upstream release that was read and judged; the daily watcher
 fails when an unreviewed one gets too old. How to change either row:
@@ -23,11 +23,10 @@ fails when an unreviewed one gets too old. How to change either row:
 
 | Field | Value |
 |---|---|
-| digest | `sha256:727da0cc35a6d73ed2913a38d56c4b9b4476c075149492e4fbf75552e83361ff` |
-| upstream_repo | `docker.io/ironsh/iron-proxy` |
+| digest | `sha256:cb10f1e952dfcf602a14f051fc3b49506d57eb05ba4395f5956e77851b099eec` |
 | mirror_repo | `jikig-ai/iron-proxy` |
-| mirror_tag | `v0.56.0` |
-| candidate | `v0.65.0-soleur.1` |
+| mirror_tag | `v0.65.0-soleur.1` |
+| candidate | `none` |
 | upstream_reviewed | `v0.65.0` |
 
 The mirror tag carries a `v` because zot retention (`apps/web-platform/infra/cloud-init-registry.yml`,
@@ -35,7 +34,30 @@ The mirror tag carries a `v` because zot retention (`apps/web-platform/infra/clo
 images after two hours. The guard test applies zot's first-match policy to this repository and tag.
 Keeping more than five versions side by side is a PR-3 question.
 
+### Previous pin
+
+Upstream's own image, the pin until the pull request that wrote this section (#14436). The rows have other
+names because every reader wants exactly one row per field. The way back to it is a pull request that reverts the
+pin and the code together, because v0.56.0 refuses the `require_tls` key. That works while the image is still at GHCR.
+
+| Previous field | Value |
+|---|---|
+| previous_digest | `sha256:727da0cc35a6d73ed2913a38d56c4b9b4476c075149492e4fbf75552e83361ff` |
+| previous_tag | `v0.56.0` |
+| previous_binary_sha256 | `ffc438b55c104b896a918dca74fb8b016d0b5e84bf12349586d50e07ea5c9b1f` |
+| previous_upstream_image | Docker Hub `ironsh/iron-proxy`, copied whole, so the digest was the same there, at GHCR and at zot |
+
 ## Source
+
+| Item | Value | Label |
+|---|---|---|
+| Source repository and commit | `github.com/paradigmxyz/iron-proxy` (Go module `github.com/ironsh/iron-proxy`) at `aa1d2c01e931209b533f764acf0dc306b1143f90`, three commits after `v0.65.0`, unmodified | from the recipe; `scripts/iron-proxy-build.sh` checks that the commit is on upstream's main and after the tag |
+| Index | one `linux/amd64` image, `sha256:980ad0991b8204797385e7202e3e698b1155c88aa0056cdafaf0fb267f8639d2`, and no build attestation | measured 2026-12-28 (rebuilt from the recipe) |
+| Licence at that commit | Apache License 2.0; the `LICENSE` file is in the image | measured 2026-12-27 |
+| Base image | `gcr.io/distroless/static-debian13:nonroot` by digest: base-files, ca-certificates, media-types, netbase, tzdata and tzdata-legacy, some under GPL-2.0 or MPL-2.0. No shell, no package manager. Every copy stays private (CLO ruling L3) | measured 2026-12-27 |
+| Linked Go modules | their licences are listed in `knowledge-base/engineering/audits/2026-12-01-iron-proxy-dependency-review.md` | measured 2026-12-28 |
+
+### Source of the previous pin
 
 | Item | Value | Label |
 |---|---|---|
@@ -58,8 +80,8 @@ Keeping more than five versions side by side is a PR-3 question.
 Both are written only by `.github/workflows/iron-proxy-image-mirror.yml` in `mirror` mode, run on main
 with the operator's go-ahead: `approve` waits for the operator's click, `publish-ghcr` builds and pushes,
 `sign-ghcr` signs, `mirror-zot` copies to zot. At least three hours later `verify-candidate` checks a new
-image; `verify` checks the pin. No mode writes the v0.56.0 pin again; a lost copy is restored with the
-runbook above.
+image; `verify` checks the pin. `mirror` publishes only the candidate, so with `candidate` at `none` no mode writes the pin
+again; a lost copy is restored with the runbook above.
 
 ## Signature
 
@@ -117,15 +139,25 @@ All three ran `.github/workflows/iron-proxy-image-mirror.yml` by `workflow_dispa
   `skipped`). So verify 47901194358 is newer than the last zot recut or replace, and no new verify dispatch is
   owed (CLO L4).
 
-## Injector binary (PR-3b2 of #11637; CTO R17, CLO L13)
+## Injector binary (PR-3b2 of #11637; CTO R17, CLO L13; moved by #14436)
 
 | Field | Value |
 |---|---|
-| binary_sha256 | `ffc438b55c104b896a918dca74fb8b016d0b5e84bf12349586d50e07ea5c9b1f` |
-| member | `usr/local/bin/iron-proxy` of the `linux/amd64` child `sha256:893277e7acf4a726bebeeddcdd05a32f6f45c699056b4c0a73593703fd719a61` of the pin digest |
-| file | ELF 64-bit x86-64, statically linked Go binary, 53481632 bytes |
+| binary_sha256 | `bbb2bf42d865da33247276affc28f525f15060d61a1d1f195aa4f27b07257dc1` |
+| member | `usr/local/bin/iron-proxy` of the `linux/amd64` child `sha256:980ad0991b8204797385e7202e3e698b1155c88aa0056cdafaf0fb267f8639d2` of the pin digest |
+| file | ELF 64-bit x86-64, statically linked Go binary, 52732064 bytes |
 
-**How the sha256 was derived (2026-12-10, 22:42Z), from the cosign-verified GHCR copy.** With crane v0.20.2
+**How the sha256 was derived.** It is the `BINARY_SHA256` of the recipe, which was computed on one machine
+and reached again by a GitHub-hosted runner (rehearse run 52202035801). `scripts/iron-proxy-build.sh` builds the recipe and stops when the binary or the index differs.
+The measure workflow's test mode (`fetch-iron-proxy-binary.sh --mode test`) does exactly that on every change to the
+chain, and reads no registry copy. Release mode reads the signed copy at GHCR, takes the member above out of it, and
+refuses any other bytes; the Dockerfile's `egress-injector-verified` stage checks the sha256 again. A re-pin changes the
+digest, this sha256, the fetch script and the Dockerfile together (Guard 5 in the image-pin test).
+
+### How the previous pin's sha256 was derived
+
+On 2026-12-10, 22:42Z, from the cosign-verified GHCR copy, whose `linux/amd64` child was
+`sha256:893277e7acf4a726bebeeddcdd05a32f6f45c699056b4c0a73593703fd719a61`. With crane v0.20.2
 (release tarball sha256-checked against the pin the workflows use) and cosign v3.1.1 (release binary
 checked against the release's `cosign_checksums.txt`), logged in to GHCR with a `read:packages` token into a
 throwaway Docker config:
@@ -140,8 +172,4 @@ throwaway Docker config:
 3. `crane export ghcr.io/jikig-ai/iron-proxy@<amd64 child> fs.tar`, `tar -xf fs.tar usr/local/bin/iron-proxy`,
    `sha256sum` gave the value above.
 4. Cross-check: the same child exported anonymously from `docker.io/ironsh/iron-proxy` gives the same sha256
-   (the measure workflow's test mode reads those bytes).
-
-`fetch-iron-proxy-binary.sh` repeats steps 1-3 on every release (release mode) and refuses any other bytes; the
-Dockerfile's `egress-injector-verified` stage checks the sha256 again. A re-pin changes the digest, this sha256,
-the fetch script and the Dockerfile together (Guard 5 in the image-pin test).
+   (the measure workflow's test mode read those bytes until #14436).

@@ -665,7 +665,7 @@ jobs:
       # `SOLEUR_IRON_PROXY_FETCH_FAILED stage=<stage>` and writing `fetch_failed_stage`, which the failure email and
       # the Slack BLOCKED message name (a `verify` failure is labelled a possible tamper). crane is installed here,
       # pinned and sha256-checked, into this step's own PATH (the zot mirror step installs its own later).
-      # The script's test mode (Docker Hub) belongs to egress-chain-measure.yml only; iron-proxy-image-pin.test.ts
+      # The script's test mode (a rebuild from the recipe) belongs to egress-chain-measure.yml only; iron-proxy-image-pin.test.ts
       # reds if this workflow selects it or names Docker Hub.
       - name: Fetch and verify the egress injector binary
         id: iron_proxy_fetch

@@ -10,8 +10,9 @@
 #            reach real GitHub with EGRESS_MEASURE_GITHUB_TOKEN (the workflow's own token; never printed).
 #
 # Usage: measure.test.sh [--suite premise|session] [--rows <a,b,...>] [--binary <path>] [--out <results.json>] [--summary-out <summary.md>]
-#   --binary  the injector binary (default: $IRON_PROXY_BIN, else fetched here with
-#             apps/web-platform/infra/fetch-iron-proxy-binary.sh --mode test, which needs crane on PATH)
+#   --binary  the injector binary (default: $IRON_PROXY_BIN, else rebuilt here from the
+#             pin's recipe with apps/web-platform/infra/fetch-iron-proxy-binary.sh --mode test, which needs docker
+#             with a buildx docker-container builder, and no credential-named variable set)
 #   --rows    a subset of the suite's rows (default: all)
 #   --out     where to write the JSON results (default: printed)
 # The binary must hash to the fetch script's committed constant: the probe measures the bytes the release bakes.

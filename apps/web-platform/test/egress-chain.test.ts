@@ -625,7 +625,7 @@ describe("the rendered injector config (AC-B26, Guard 6, R13, R18, F71)", () => 
     expect(cfg.dns.enabled).toBe(false);
   });
 
-  type SecretEntry = { source: Record<string, unknown>; replace: Record<string, unknown>; rules: Array<{ host: string; methods: string[]; paths: string[] }> };
+  type SecretEntry = { source: Record<string, unknown>; replace: Record<string, unknown>; rules: Array<{ host: string; methods: string[]; paths: string[]; require_tls: boolean }> };
   const secretsOf = (cfg: Cfg) => (cfg.transforms[2].config as { secrets: SecretEntry[] }).secrets;
 
   it("the allowlist is the four inject hosts; one `replace` secret, keyed on the session's stand-in in Authorization alone (PR-3e, CTO E5 to E7)", async () => {
@@ -641,15 +641,17 @@ describe("the rendered injector config (AC-B26, Guard 6, R13, R18, F71)", () => 
     expect(secrets[0].replace).toEqual({ proxy_value: STAND_IN, match_headers: ["Authorization"] });
   });
 
-  it("the rendered rules name the session's own repository only, on three hosts", async () => {
+  it("the rendered rules name the session's own repository only, on three hosts, and only inside TLS", async () => {
     const cfg = load((await live()).dir);
     const git = ["/acme/widgets", "/acme/widgets.git"].flatMap((r) => [`${r}/info/refs`, `${r}/git-upload-pack`, `${r}/git-receive-pack`, `${r}/info/lfs/objects/batch`]);
     expect(secretsOf(cfg)[0].rules).toEqual([
-      { host: "api.github.com", methods: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"], paths: ["/repos/acme/widgets/*"] },
-      { host: "api.github.com", methods: ["GET", "HEAD"], paths: [`/repositories/${REPOSITORY_ID}/*`] },
-      { host: "codeload.github.com", methods: ["GET", "HEAD"], paths: ["/acme/widgets/*"] },
-      { host: "github.com", methods: ["GET", "POST"], paths: git },
+      { host: "api.github.com", methods: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"], paths: ["/repos/acme/widgets/*"], require_tls: true },
+      { host: "api.github.com", methods: ["GET", "HEAD"], paths: [`/repositories/${REPOSITORY_ID}/*`], require_tls: true },
+      { host: "codeload.github.com", methods: ["GET", "HEAD"], paths: ["/acme/widgets/*"], require_tls: true },
+      { host: "github.com", methods: ["GET", "POST"], paths: git, require_tls: true },
     ]);
+    // The binary refuses the key on a rule that limits rather than injects, so it stands nowhere else.
+    expect(JSON.stringify(cfg).match(/require_tls/g)).toHaveLength(4);
   });
 
   it("the body cap is the vend cap plus one; upstream_proxy is the forwarder with the upstream-only credential; every listener is loopback", async () => {

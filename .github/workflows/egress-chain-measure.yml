@@ -5,11 +5,12 @@
 # the PR body. Phases 1 and 1.5 and the Phase 10 session rows are here.
 #
 # Jobs:
-#   runner-build             fetches the pinned injector binary in the fetch script's TEST mode (Docker Hub by the
-#                            same digest, anonymous, no cosign, the same sha256 check, so the bytes are identical to
-#                            the release's), then builds the Dockerfile's `runner` target with no push and checks
-#                            /app/bin/egress-injector in it. ci.yml builds only `builder` and `cli-tools`, so nothing
-#                            else builds the runner before main (R15). No credential: contents: read, no login.
+#   runner-build             gets the pinned injector binary in the fetch script's TEST mode (a rebuild from the pin's
+#                            recipe with scripts/iron-proxy-build.sh, no cosign, the same sha256 check, so the bytes are
+#                            identical to the release's; #14436), then builds the Dockerfile's `runner` target with no
+#                            push and checks /app/bin/egress-injector in it. ci.yml builds only `builder` and
+#                            `cli-tools`, so nothing else builds the runner before main (R15). No credential: contents:
+#                            read, no login.
 #   release-fetch-preflight  AC-R17-preflight (CTO 2026-12-10): runs the fetch script in RELEASE mode (private GHCR
 #                            mirror, cosign verify --offline, committed sha256) on the PR head, so a release-mode
 #                            failure surfaces before merge instead of blocking every web-platform release. Same-repo
@@ -31,8 +32,8 @@
 #                            minimum the workflow has; masked, passed to the harness through a 0600 file, never printed,
 #                            never revoked (it is the job token), and scrubbed from the results.
 #
-# Every job that needs the binary fetches it itself: this public repository's Actions cache is readable by any
-# workflow run, a fork's included, so no cache may hold the binary (CLO, #14436).
+# Every job that needs the binary rebuilds or fetches it itself: this public repository's Actions cache is readable
+# by any workflow run, a fork's included, so no cache may hold the binary (CLO, #14436).
 #
 # No job names the digest or the sha256: each runs the one fetch script (iron-proxy-image-pin.test.ts Guard 5).
 name: Egress chain measure
@@ -93,8 +94,9 @@ jobs:
   runner-build:
     runs-on: ubuntu-24.04
     # The runner stage installs apt packages, the gh CLI and Playwright's Chromium cold (no cache): the release's
-    # cold build peaked at 21.72 min (reusable-release.yml), so 45 leaves headroom.
-    timeout-minutes: 45
+    # cold build peaked at 21.72 min (reusable-release.yml). The injector's rebuild comes first: about 2 min, and its
+    # own limits stop it after about 30.
+    timeout-minutes: 75
     concurrency:
       group: egress-chain-measure-runner-${{ github.event.pull_request.number || github.run_id }}
       cancel-in-progress: false
@@ -103,17 +105,16 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install crane (pinned, sha256-checked)
-        run: |
-          set -euo pipefail
-          url="https://github.com/google/go-containerregistry/releases/download/${CRANE_VERSION}/go-containerregistry_Linux_x86_64.tar.gz"
-          curl --proto '=https' -fsSL --retry 3 --retry-all-errors -m 120 -o "$RUNNER_TEMP/crane.tgz" "$url"
-          echo "${CRANE_SHA256}  $RUNNER_TEMP/crane.tgz" | sha256sum -c -
-          mkdir -p "$RUNNER_TEMP/bin"
-          tar -xzf "$RUNNER_TEMP/crane.tgz" -C "$RUNNER_TEMP/bin" crane
-          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+        with:
+          # BuildKit from mirror.gcr.io, not anonymous Docker Hub (#14288). The digest decides the
+          # image (the tag is informational); same digest as moby/buildkit:v0.35.2 on Docker Hub,
+          # identical in every setup-buildx step.
+          # To rotate: knowledge-base/engineering/operations/runbooks/build-image-pin-rotation.md
+          driver-opts: image=mirror.gcr.io/moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
 
-      - name: Fetch the injector binary (test mode, Docker Hub by digest)
+      - name: Build the injector binary from the pin's recipe (test mode)
         id: iron_proxy_fetch
         run: |
           set -euo pipefail
@@ -136,15 +137,6 @@ jobs:
               exit 1
             fi
           done < <(find "$DEST" -type l)
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
-        with:
-          # BuildKit from mirror.gcr.io, not anonymous Docker Hub (#14288). The digest decides the
-          # image (the tag is informational); same digest as moby/buildkit:v0.35.2 on Docker Hub,
-          # identical in every setup-buildx step.
-          # To rotate: knowledge-base/engineering/operations/runbooks/build-image-pin-rotation.md
-          driver-opts: image=mirror.gcr.io/moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
 
       # No push, no registry login, no cache export; placeholder NEXT_PUBLIC_ args as ci.yml's builder check.
       - name: Build the runner stage with the fetched injector
@@ -277,7 +269,8 @@ jobs:
 
   premise-probe:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    # The injector's rebuild takes about 2 min and stops itself after about 30.
+    timeout-minutes: 50
     concurrency:
       group: egress-chain-measure-premise-${{ github.event.pull_request.number || github.run_id }}
       cancel-in-progress: false
@@ -286,17 +279,16 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install crane (pinned, sha256-checked)
-        run: |
-          set -euo pipefail
-          url="https://github.com/google/go-containerregistry/releases/download/${CRANE_VERSION}/go-containerregistry_Linux_x86_64.tar.gz"
-          curl --proto '=https' -fsSL --retry 3 --retry-all-errors -m 120 -o "$RUNNER_TEMP/crane.tgz" "$url"
-          echo "${CRANE_SHA256}  $RUNNER_TEMP/crane.tgz" | sha256sum -c -
-          mkdir -p "$RUNNER_TEMP/bin"
-          tar -xzf "$RUNNER_TEMP/crane.tgz" -C "$RUNNER_TEMP/bin" crane
-          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+        with:
+          # BuildKit from mirror.gcr.io, not anonymous Docker Hub (#14288). The digest decides the
+          # image (the tag is informational); same digest as moby/buildkit:v0.35.2 on Docker Hub,
+          # identical in every setup-buildx step.
+          # To rotate: knowledge-base/engineering/operations/runbooks/build-image-pin-rotation.md
+          driver-opts: image=mirror.gcr.io/moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
 
-      - name: Fetch the injector binary (test mode, Docker Hub by digest)
+      - name: Build the injector binary from the pin's recipe (test mode)
         run: |
           set -euo pipefail
           bash apps/web-platform/infra/fetch-iron-proxy-binary.sh --mode test --out "$RUNNER_TEMP/egress-injector"
@@ -326,8 +318,9 @@ jobs:
 
   session-rows:
     runs-on: ubuntu-24.04
-    # npm ci (about 1 min with the npm cache), the bundle build, and the rows (the real-GitHub tarball is the longest).
-    timeout-minutes: 30
+    # npm ci (about 1 min with the npm cache), the injector's rebuild (about 2 min; it stops itself after about 30), the
+    # bundle build, and the rows (the real-GitHub tarball is the longest).
+    timeout-minutes: 60
     permissions:
       # The P-c rows read jikig-ai/soleur (public) with this job's token: contents: read is the whole grant.
       contents: read
@@ -350,17 +343,16 @@ jobs:
         run: npm ci --ignore-scripts
         working-directory: apps/web-platform
 
-      - name: Install crane (pinned, sha256-checked)
-        run: |
-          set -euo pipefail
-          url="https://github.com/google/go-containerregistry/releases/download/${CRANE_VERSION}/go-containerregistry_Linux_x86_64.tar.gz"
-          curl --proto '=https' -fsSL --retry 3 --retry-all-errors -m 120 -o "$RUNNER_TEMP/crane.tgz" "$url"
-          echo "${CRANE_SHA256}  $RUNNER_TEMP/crane.tgz" | sha256sum -c -
-          mkdir -p "$RUNNER_TEMP/bin"
-          tar -xzf "$RUNNER_TEMP/crane.tgz" -C "$RUNNER_TEMP/bin" crane
-          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+        with:
+          # BuildKit from mirror.gcr.io, not anonymous Docker Hub (#14288). The digest decides the
+          # image (the tag is informational); same digest as moby/buildkit:v0.35.2 on Docker Hub,
+          # identical in every setup-buildx step.
+          # To rotate: knowledge-base/engineering/operations/runbooks/build-image-pin-rotation.md
+          driver-opts: image=mirror.gcr.io/moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
 
-      - name: Fetch the injector binary (test mode, Docker Hub by digest)
+      - name: Build the injector binary from the pin's recipe (test mode)
         run: |
           set -euo pipefail
           bash apps/web-platform/infra/fetch-iron-proxy-binary.sh --mode test --out "$RUNNER_TEMP/egress-injector"

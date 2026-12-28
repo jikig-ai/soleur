@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Egress chain premise probe (PR-3b2 of #11637; plan Phase 1.5; CTO F6, R4, R12, R18, R21; R9 for /dev/shm). Test path only.
 //
-// Runs the REAL pinned injector binary (iron-proxy v0.56.0, the bytes the release bakes at /app/bin/egress-injector)
+// Runs the REAL pinned injector binary (iron-proxy v0.65.0-soleur.1, the bytes the release bakes at /app/bin/egress-injector)
 // against stubs, one fresh injector process per row, and measures each behaviour the carrier plan builds on before
 // Phases 3-5 rely on it. Zero npm dependencies (Node >= 18 built-ins only), so the measure workflow runs it with no
 // install step. The gRPC hook is a raw HTTP/2 server with a hand-rolled protobuf codec, so every failure shape
@@ -32,6 +32,7 @@
 import { execFile, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import http from "node:http";
 import http2 from "node:http2";
 import net from "node:net";
 import { dirname, isAbsolute, join } from "node:path";
@@ -63,7 +64,7 @@ function parseArgs(argv) {
   return a.binary && a.work ? a : null;
 }
 
-// ── protobuf wire codec (the subset transform.proto v0.56.0 needs) ───────────────────────────────────────────
+// ── protobuf wire codec (the subset transform.proto needs) ───────────────────────────────────────────────────
 function varint(n) {
   const out = [];
   let v = BigInt(n);
@@ -575,7 +576,8 @@ function startFront() {
 function yamlList(xs) {
   return `[${xs.map((x) => JSON.stringify(x)).join(", ")}]`;
 }
-/** The secrets stage in `replace` mode. A rule is `{ host, methods, paths }`; without `paths` the key is left out. */
+/** The secrets stage in `replace` mode. A rule is `{ host, methods, paths }`; without `paths` the key is left out. Every rule asks
+ *  for TLS, as server/egress-chain.ts renders them, unless it says `requireTls: false`. */
 function replaceSecrets(o) {
   return `        - source:
             type: file
@@ -584,7 +586,7 @@ function replaceSecrets(o) {
             proxy_value: ${JSON.stringify(S.standIn)}
             match_headers: ["Authorization"]
           rules:
-${o.replaceRules.map(({ host, methods, paths }) => `            - host: ${JSON.stringify(host)}\n              methods: ${yamlList(methods)}\n${paths === undefined ? "" : `              paths: ${yamlList(paths)}\n`}`).join("")}`;
+${o.replaceRules.map(({ host, methods, paths, requireTls = true }) => `            - host: ${JSON.stringify(host)}\n              methods: ${yamlList(methods)}\n${paths === undefined ? "" : `              paths: ${yamlList(paths)}\n`}${requireTls ? "              require_tls: true\n" : ""}`).join("")}`;
 }
 function renderConfig(o) {
   const secretsSource = (path) => `            type: file\n            path: ${JSON.stringify(path)}\n${o.secretTtl ? `            ttl: ${JSON.stringify(o.secretTtl)}\n` : ""}`;
@@ -1369,18 +1371,61 @@ ROWS["upgrade-relay"] = async (binary, certs) => {
   }
 };
 
+// `require_tls` (#14436): the second bound for a plain-HTTP request in a tunnel. The core refuses it (session row
+// `plain-http-refused`); were the hook to write the stand-in all the same, the rule must not match and the token stays here. Without
+// the key the same request carries the token in clear. The host is a listener on localhost: a plain-HTTP upstream is dialled
+// directly, past `upstream_proxy`.
+ROWS["require-tls-plain-http"] = async (binary, certs) => {
+  const received = [];
+  const plain = http.createServer((req, res) => {
+    received.push(req.headers.authorization ?? null);
+    res.end("ok");
+  });
+  await new Promise((resolve) => plain.listen(0, "127.0.0.1", resolve));
+  const host = `localhost:${plain.address().port}`;
+  const send = async (requireTls) => {
+    const inj = await startInjector(binary, certs, { replaceRules: [{ host: "localhost", methods: ["GET"], paths: ["/repos/o/r/*"], requireTls }], allowlist: ["localhost"] });
+    S.hookMode = "write-stand-in";
+    received.length = 0;
+    try {
+      const status = await new Promise((resolve, reject) => {
+        const sock = net.connect(S.ports.front, "127.0.0.1", () => sock.write(`CONNECT ${host} HTTP/1.1\r\nHost: ${host}\r\n\r\n`));
+        sock.on("error", reject);
+        readHead(sock).then(() => {
+          let text = "";
+          sock.on("data", (d) => (text += d.toString("latin1")));
+          sock.on("close", () => resolve(Number(/^HTTP\/1\.1 (\d{3})/.exec(text)?.[1] ?? 0)));
+          sock.resume();
+          sock.write(`GET /repos/o/r/issues HTTP/1.1\r\nHost: ${host}\r\nUser-Agent: probe\r\nConnection: close\r\n\r\n`);
+          setTimeout(() => sock.destroy(), 5000);
+        }, reject);
+      });
+      return `${status}, ${received.length === 1 ? (carriesDecoy(received[0]) ? "token" : received[0] === `token ${S.standIn}` ? "stand-in" : "other") : `${received.length} requests`}`;
+    } finally {
+      S.hookMode = "continue";
+      await inj.stop();
+    }
+  };
+  try {
+    return compare({ withRequireTls: "200, stand-in", without: "200, token" }, { withRequireTls: await send(true), without: await send(false) });
+  } finally {
+    plain.closeAllConnections();
+    plain.close();
+  }
+};
+
 const ORDER = ["tunnel-listen-unix-socket", "control-continue-injects", "unspecified-empty", "grpc-internal", "grpc-unavailable", "grpc-deadline-exceeded",
   "mid-call-reset", "mtls-failure", "oversize-reply", "never-answering-hook", "transform-error-status", "reject-status-0", "modified-request-header-drop",
   "body-cap-plus-one", "host-header", "connect-shape", "measured-uris", "large-response", "secrets-file-reread", "forwarder-sees-no-credential", "upstream-proxy-credential", "sni-before-tls",
   "injector-rss", "injector-audit-log", "bwrap-dev-shm",
-  "replace-own-paths", "replace-other-paths", "replace-forward-carries-nothing", "replace-empty-paths", "replace-host-spelling", "upgrade-relay"];
+  "replace-own-paths", "replace-other-paths", "replace-forward-carries-nothing", "replace-empty-paths", "replace-host-spelling", "upgrade-relay", "require-tls-plain-http"];
 /** The ids once more, as one literal: a row dropped from `ROWS` and from the order together still fails the run (PR-3e). */
 const PINNED_ROWS = `
 tunnel-listen-unix-socket control-continue-injects unspecified-empty grpc-internal grpc-unavailable grpc-deadline-exceeded
 mid-call-reset mtls-failure oversize-reply never-answering-hook transform-error-status reject-status-0 modified-request-header-drop
 body-cap-plus-one host-header connect-shape measured-uris large-response secrets-file-reread forwarder-sees-no-credential upstream-proxy-credential sni-before-tls
 injector-rss injector-audit-log bwrap-dev-shm
-replace-own-paths replace-other-paths replace-forward-carries-nothing replace-empty-paths replace-host-spelling upgrade-relay
+replace-own-paths replace-other-paths replace-forward-carries-nothing replace-empty-paths replace-host-spelling upgrade-relay require-tls-plain-http
 `.trim().split(/\s+/);
 
 /** Why the rows cannot be trusted to all run, or null: the order, the defined rows and the pinned ids must be the same set, each once. */

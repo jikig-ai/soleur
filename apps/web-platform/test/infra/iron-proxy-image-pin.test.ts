@@ -40,7 +40,7 @@ const ENGINE = path.join(REPO_ROOT, "scripts/iron-proxy-image-mirror.sh");
 const WORKFLOW = path.join(REPO_ROOT, ".github/workflows/iron-proxy-image-mirror.yml");
 const ZOT_CLOUD_INIT = path.join(REPO_ROOT, "apps/web-platform/infra/cloud-init-registry.yml");
 
-const PIN_FIELDS = ["digest", "upstream_repo", "mirror_repo", "mirror_tag", "candidate"] as const;
+const PIN_FIELDS = ["digest", "mirror_repo", "mirror_tag", "candidate"] as const;
 type Pin = Record<(typeof PIN_FIELDS)[number], string>;
 
 function read(file: string): string {
@@ -140,8 +140,8 @@ describe("Guard 1 — iron-proxy pin shape and retention fit", () => {
     expect(pin.digest).toMatch(/^sha256:[0-9a-f]{64}$/);
   });
 
-  it("repos are well formed", () => {
-    expect(pin.upstream_repo).toMatch(/^docker\.io\/[a-z0-9._-]+\/[a-z0-9._-]+$/);
+  it("the mirror repository is well formed, and no row names an upstream repository to read from (#14436)", () => {
+    expect(read(SIDECAR)).not.toMatch(/^\|\s*upstream_repo\s*\|/m);
     expect(pin.mirror_repo).toMatch(/^jikig-ai\/[a-z0-9._-]+$/);
   });
 
@@ -156,8 +156,7 @@ describe("Guard 1 — iron-proxy pin shape and retention fit", () => {
   });
 
   it("the engine parses the same pin as this test", () => {
-    // The engine reads every row but upstream_repo, which only names where the measured image came from.
-    expect(enginePrintPin()).toEqual(Object.fromEntries(Object.entries(pin).filter(([k]) => k !== "upstream_repo")));
+    expect(enginePrintPin()).toEqual(pin);
   });
 
   it("the engine refuses any argument shape other than --mode <known> with its usage exit", () => {
@@ -2355,16 +2354,18 @@ describe("Guard 3 — A-5 scope: only reviewed files name the image or its diges
     }
   });
 
-  it("among production files, only the fetch script names the digest, and only it and the Dockerfile name the binary sha256 (Guard 5)", () => {
-    const hex = parsePin(read(SIDECAR)).digest.slice("sha256:".length);
+  it("among production files, only the fetch script and the pin's recipe name the digest, and only they and the Dockerfile name the binary sha256 (Guard 5)", () => {
+    const pin = parsePin(read(SIDECAR));
+    const hex = pin.digest.slice("sha256:".length);
+    const recipe = `apps/web-platform/infra/iron-proxy-build/${pin.mirror_tag}.env`;
     const GUARD5_PRODUCTION = new RegExp(`${PRODUCTION.source}|^scripts/`);
     const prod = (needle: string) => {
       const r = spawnSync("git", ["grep", "-lIFi", needle], { encoding: "utf8", cwd: REPO_ROOT, env: childEnv() });
       expect([0, 1]).toContain(r.status);
       return r.stdout.split("\n").filter(Boolean).filter((f) => GUARD5_PRODUCTION.test(f) && !/\.test\.(sh|ts)$/.test(f) && f !== "apps/web-platform/infra/iron-proxy-image.provenance.md");
     };
-    expect(prod(hex).sort()).toEqual(["apps/web-platform/infra/fetch-iron-proxy-binary.sh"]);
-    expect(prod(binarySha()).sort()).toEqual(["apps/web-platform/Dockerfile", "apps/web-platform/infra/fetch-iron-proxy-binary.sh"]);
+    expect(prod(hex).sort()).toEqual(["apps/web-platform/infra/fetch-iron-proxy-binary.sh", recipe]);
+    expect(prod(binarySha()).sort()).toEqual(["apps/web-platform/Dockerfile", "apps/web-platform/infra/fetch-iron-proxy-binary.sh", recipe]);
   }, 60_000);
 
   it("under server/, only the eight iron-proxy adapter source files are admitted, by exact path", () => {
@@ -2456,16 +2457,16 @@ describe("Guard 3 — A-5 scope: only reviewed files name the image or its diges
 // The image every probe and session row last passed on, and the run that shows it (CTO, 2026-12-26: PR-3e of #11637 is proven on
 // the pinned version only). The test compares the literals; it cannot read the run, so whoever re-pins reads its conclusion.
 const MEASURED = {
-  upstreamRepo: "docker.io/ironsh/iron-proxy",
-  digest: "sha256:727da0cc35a6d73ed2913a38d56c4b9b4476c075149492e4fbf75552e83361ff",
-  run: "https://github.com/jikig-ai/soleur/actions/runs/52037938849",
+  tag: "v0.65.0-soleur.1",
+  digest: "sha256:cb10f1e952dfcf602a14f051fc3b49506d57eb05ba4395f5956e77851b099eec",
+  run: "pending: the pin pull request's own run",
 } as const;
 
 describe("Guard 4 — the measured digest equals the production pin", () => {
   it("the production pin is the image the probe and session rows ran on", () => {
     const pin = parsePin(read(SIDECAR));
     const remedy = `re-pin: run every probe and session row on this binary (egress-chain-measure.yml), then update digest and run id (last run: ${MEASURED.run})`;
-    expect(pin.upstream_repo, remedy).toBe(MEASURED.upstreamRepo);
+    expect(pin.mirror_tag, remedy).toBe(MEASURED.tag);
     expect(pin.digest, remedy).toBe(MEASURED.digest);
   });
 
@@ -2490,7 +2491,7 @@ describe("Guard 4 — the measured digest equals the production pin", () => {
 // release` pulls the pinned index BY DIGEST from the private GHCR mirror, verifies its signature offline with the
 // identities in `iron-proxy-cosign.env`, extracts the linux/amd64 binary and checks its sha256 against a committed
 // constant; the Dockerfile checks the sha256 again. The measure workflow runs the same script in test mode
-// (docker.io, same digest, no cosign, same sha256). Under the CTO's 2026-12-10 AC-L8 ruling the injector's restore
+// (a rebuild from the pin's recipe, no cosign, same sha256; #14436). Under the CTO's 2026-12-10 AC-L8 ruling the injector's restore
 // path IS this release fetch, so "restore refuses an unsigned or wrongly signed index" is pinned on the script.
 // ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -2498,9 +2499,10 @@ const FETCH = path.join(REPO_ROOT, "apps/web-platform/infra/fetch-iron-proxy-bin
 const DOCKERFILE = path.join(REPO_ROOT, "apps/web-platform/Dockerfile");
 const RELEASE_WF = path.join(REPO_ROOT, ".github/workflows/reusable-release.yml");
 const MEASURE_WF = path.join(REPO_ROOT, ".github/workflows/egress-chain-measure.yml");
-const FETCH_STAGES = ["setup", "login", "pull", "verify", "extract", "sha256"] as const;
+const FETCH_STAGES = ["setup", "login", "pull", "verify", "extract", "build", "sha256"] as const;
 const BINARY_SHA_LINE = /^IRON_PROXY_BINARY_SHA256="([0-9a-f]{64})"$/;
 const DIGEST_LINE = /^IRON_PROXY_DIGEST="(sha256:[0-9a-f]{64})"$/;
+const RECIPE_LINE = /^IRON_PROXY_RECIPE="([^"]*)"$/;
 
 function fetchConst(re: RegExp): string {
   const hits = read(FETCH).split("\n").map((l) => re.exec(l)).filter((m): m is RegExpExecArray => m !== null);
@@ -2589,6 +2591,17 @@ echo "Error: no matching attestations: failed to verify certificate identity: no
 exit 1
 `;
 
+// Test mode's builder: records how it was called and which of our variables reached it, and leaves the fixture binary where
+// the real script does. "fail" stops as the real one does; "empty" ends well and leaves nothing.
+const STUB_BUILD = `#!/usr/bin/env bash
+printf 'build %s\\n' "$*" >> "$STUB_CALLS"
+[[ "\${STUB_BUILD_MODE:-ok}" != fail ]] || { echo "::error::IRON_PROXY_BUILD_FAIL stage=build stub" >&2; exit 1; }
+[[ $# -eq 4 && "$1" == --recipe && "$3" == --out && ! -e "$4" ]] || exit 64
+mkdir -p "$4"
+[[ "\${STUB_BUILD_MODE:-ok}" == empty ]] || tar -xOf "$STUB_TAR" usr/local/bin/iron-proxy > "$4/iron-proxy"
+echo "IRON_PROXY_BUILD_DONE stub"
+`;
+
 function runFetch(opts: {
   args?: string[];
   env?: Record<string, string>;
@@ -2597,6 +2610,8 @@ function runFetch(opts: {
   envFile?: (text: string) => string;
   script?: (text: string) => string;
   outPreexisting?: boolean;
+  /** Replaces the last argument with the run's own --out directory, so its files are read back. */
+  outIsDir?: boolean;
 } = {}): FetchRun {
   const dir = mkdtempSync(path.join(tmpdir(), "iron-fetch-"));
   try {
@@ -2614,6 +2629,8 @@ function runFetch(opts: {
     const envText = read(COSIGN_ENV);
     writeFileSync(path.join(infra, "iron-proxy-cosign.env"), opts.envFile ? opts.envFile(envText) : envText);
     writeFileSync(path.join(infra, "cosign-trusted-root.json"), "{}\n");
+    mkdirSync(path.join(dir, "repo/scripts"));
+    writeFileSync(path.join(dir, "repo/scripts/iron-proxy-build.sh"), STUB_BUILD);
     // The fixture image filesystem: only the binary path, as a file or a symlink.
     const fs = path.join(dir, "fs/usr/local/bin");
     mkdirSync(fs, { recursive: true });
@@ -2639,7 +2656,7 @@ function runFetch(opts: {
     writeFileSync(`${calls}.stdin`, "");
     const ghOutput = path.join(dir, "gh-output");
     writeFileSync(ghOutput, "");
-    const r = spawnSync("bash", [path.join(infra, "fetch-iron-proxy-binary.sh"), ...(opts.args ?? ["--mode", "release", "--out", out])], {
+    const r = spawnSync("bash", [path.join(infra, "fetch-iron-proxy-binary.sh"), ...(opts.outIsDir ? [...opts.args!.slice(0, -1), out] : (opts.args ?? ["--mode", "release", "--out", out]))], {
       encoding: "utf8",
       cwd: dir,
       timeout: 50_000,
@@ -2684,6 +2701,8 @@ describe("Guard 5 — the fetch script's pins (R17)", () => {
   it("names the provenance digest once and a 64-hex binary sha256 once, both equal to the provenance record", () => {
     const pin = parsePin(read(SIDECAR));
     expect(fetchConst(DIGEST_LINE)).toBe(pin.digest);
+    // Test mode rebuilds this recipe, so it must be the pin's (Guard B1 row 8 ties that recipe to the digest and the sha256).
+    expect(fetchConst(RECIPE_LINE)).toBe(pin.mirror_tag);
     expect(binarySha()).toMatch(/^[0-9a-f]{64}$/);
     // The provenance records the sha256 and how it was derived (CLO L13).
     const rows = read(SIDECAR).split("\n").filter((l) => /^\|\s*binary_sha256\s*\|/.test(l));
@@ -2691,13 +2710,12 @@ describe("Guard 5 — the fetch script's pins (R17)", () => {
     expect(rows[0]).toContain(`\`${binarySha()}\``);
   });
 
-  it("pulls the GHCR mirror in release mode and Docker Hub only in test mode, each repository named once and only by digest", () => {
+  it("reads the GHCR mirror only, named once and only by digest, and never Docker Hub (#14436)", () => {
     const pin = parsePin(read(SIDECAR));
     const lines = read(FETCH).split("\n");
     expect(lines.filter((l) => l === `IRON_PROXY_GHCR_REPO="ghcr.io/${pin.mirror_repo}"`).length).toBe(1);
-    expect(lines.filter((l) => l === `IRON_PROXY_TEST_REPO="${pin.upstream_repo}"`).length).toBe(1);
     const code = lines.filter((l) => !/^\s*#/.test(l)).join("\n");
-    expect(code.match(/docker\.io/g)?.length, "docker.io named once (the test-mode constant)").toBe(1);
+    expect(namesDockerHub(code), "Docker Hub").toBe(false);
     expect(code.match(/ghcr\.io\/jikig-ai/g)?.length, "the GHCR mirror named once").toBe(1);
     // Never a tag: every registry reference the script builds is <repo>@<digest>.
     expect(code).not.toMatch(/iron-proxy:[A-Za-z0-9]|_REPO\}?:/);
@@ -2858,17 +2876,29 @@ describe("AC-B22 / AC-L8 — the fetch script, release mode, against stub crane 
   });
 });
 
-describe("AC-B22 — the fetch script, test mode (the measure workflow's Docker Hub source)", () => {
-  it("pulls Docker Hub by the same digest anonymously, runs no cosign, and applies the same sha256 check", () => {
-    const r = runFetch({ args: ["--mode", "test", "--out", "OUT"], script: (s) => s, env: { GITHUB_TOKEN: "" } });
-    // --out is relative to the run's cwd here.
+describe("AC-B22 — the fetch script, test mode (the measure workflow's rebuild from the recipe, #14436)", () => {
+  const test = (opts: Parameters<typeof runFetch>[0] = {}) => runFetch({ args: ["--mode", "test", "--out", "PLACEHOLDER"], outIsDir: true, ...opts, env: { GITHUB_TOKEN: "", ...opts?.env } });
+  const tag = fetchConst(RECIPE_LINE);
+
+  it("builds the pin's recipe once, reads no registry, runs no cosign and writes only the binary, 0755", () => {
+    const r = test();
     expect(r.rc, r.stderr).toBe(0);
-    expect(r.calls.some((c) => c.startsWith("cosign ") || c.startsWith("crane auth"))).toBe(false);
-    expect(r.calls.find((c) => c.startsWith("crane manifest"))).toMatch(/^crane manifest docker\.io\/ironsh\/iron-proxy@sha256:[0-9a-f]{64}$/);
-    expect(r.stdout).toMatch(/^IRON_PROXY_FETCH_OK mode=test source=docker\.io\/ironsh\/iron-proxy@sha256:/m);
-    const bad = runFetch({ args: ["--mode", "test", "--out", "OUT"], binary: "another synthesized binary\n" });
-    expect(bad.rc).toBe(1);
-    expect(bad.stderr).toMatch(failLine("sha256"));
+    expect(r.calls).toEqual([expect.stringMatching(new RegExp(`^build --recipe ${reEscape(tag)} --out /\\S+$`))]);
+    expect([r.out, r.binary, r.mode, r.output]).toEqual([["iron-proxy"], FIXTURE_BINARY, 0o755, ""]);
+    // The builder's own lines go to stderr: stdout holds the one contract line.
+    expect(r.stdout).toBe(`IRON_PROXY_FETCH_OK mode=test source=recipe:${tag} platform=linux/amd64 sha256=${sha256Of(FIXTURE_BINARY)}\n`);
+  });
+
+  it.each([
+    ["other bytes than the committed constant", { binary: "another synthesized binary\n" }, "sha256"],
+    ["a build that fails", { env: { STUB_BUILD_MODE: "fail" } }, "build"],
+    ["a build that leaves no binary", { env: { STUB_BUILD_MODE: "empty" } }, "build"],
+  ] as [string, Parameters<typeof runFetch>[0], string][])("refuses %s, writes nothing and falls back to no registry", (_label, opts, stage) => {
+    const r = test(opts);
+    expect(r.rc).toBe(1);
+    expect(r.stderr).toMatch(new RegExp(`^::error::SOLEUR_IRON_PROXY_FETCH_FAILED stage=${stage} mode=test `, "m"));
+    expect([r.out, r.output]).toEqual([[], `fetch_failed_stage=${stage}\n`]);
+    expect(r.calls.filter((c) => !c.startsWith("build "))).toEqual([]);
   });
 });
 
@@ -2919,7 +2949,7 @@ describe("Guard 5 / AC-L9 — the Dockerfile bake and the constant spawn path", 
     ["copy the binary to a PATH directory", (t: string) => t.replace("/out/egress-injector /app/bin/egress-injector", "/out/egress-injector /usr/local/bin/egress-injector")],
     ["an ENV override of the spawn path", (t: string) => t.replace(/^FROM cli-tools AS runner$/m, "FROM cli-tools AS runner\nENV EGRESS_INJECTOR_PATH=/tmp/x")],
     ["a writable binary", (t: string) => t.replace("--chown=0:0 --chmod=0755 /out/egress-injector", "--chown=1001:1001 --chmod=0755 /out/egress-injector")],
-    ["the Alpine userland copied", (t: string) => t.replace(/^FROM cli-tools AS runner$/m, "FROM cli-tools AS runner\nCOPY --from=egress-injector / /opt/iron")],
+    ["the rest of the image copied", (t: string) => t.replace(/^FROM cli-tools AS runner$/m, "FROM cli-tools AS runner\nCOPY --from=egress-injector / /opt/iron")],
     ["a registry fallback for the context", (t: string) => t.replace(/^FROM scratch AS egress-injector$/m, "FROM docker.io/ironsh/iron-proxy@sha256:x AS egress-injector")],
     ["the deps base reverts to Docker Hub", (t: string) => t.replace(/^FROM mirror\.gcr\.io\/library\/(node:\S+) AS deps$/m, "FROM $1 AS deps")],
   ])("reds when the Dockerfile mutant does: %s", (_label, mutate) => {
@@ -3038,6 +3068,24 @@ describe("R17 / AC-R17-preflight — the measure workflow's first slice", () => 
     expect(w.push).toBe(false);
     expect(String(w["build-contexts"]).trim()).toBe("egress-injector=${{ steps.iron_proxy_fetch.outputs.dir }}");
     expect(steps.some((s) => /\/app\/bin\/egress-injector/.test(s.run ?? ""))).toBe(true);
+  });
+
+  // The rebuild needs a builder that runs the recipe's BuildKit: with another one the index digest is not checked.
+  it.each(["runner-build", "premise-probe", "session-rows"])("%s sets up the recipe's BuildKit before its one test-mode fetch, with no credential in that step", (name) => {
+    const job = wf().jobs[name];
+    const at = (re: RegExp) => job.steps.flatMap((s, i) => (re.test(`${s.uses ?? ""}\n${s.run ?? ""}`) ? [i] : []));
+    const [fetch, buildx] = [at(/fetch-iron-proxy-binary\.sh/), at(/docker\/setup-buildx-action@/)];
+    expect([fetch.length, buildx.length]).toEqual([1, 1]);
+    expect(buildx[0]).toBeLessThan(fetch[0]);
+    const recipe = parseRecipe({ name: `${fetchConst(RECIPE_LINE)}.env`, text: read(path.join(RECIPE_DIR, `${fetchConst(RECIPE_LINE)}.env`)) });
+    expect(job.steps[buildx[0]].with?.["driver-opts"]).toBe(`image=${recipe.values.BUILDKIT_IMAGE}`);
+    expect(job.steps[fetch[0]].env).toBeUndefined();
+    // The build stops itself after about 30 minutes; the job must outlive it and its own rows.
+    expect((job as { "timeout-minutes"?: number })["timeout-minutes"]).toBeGreaterThanOrEqual(50);
+  });
+
+  it("names no Docker Hub reference in a step (#14436)", () => {
+    for (const [name, job] of Object.entries(wf().jobs)) for (const s of job.steps) expect(namesDockerHub(`${s.name ?? ""}\n${s.run ?? ""}\n${JSON.stringify(s.with ?? {})}`), `${name}: ${s.name}`).toBe(false);
   });
 
   it("runs the release-mode fetch in a same-repo pull_request job with packages: read (AC-R17-preflight)", () => {
@@ -3947,7 +3995,7 @@ describe("Guard B4 — a tag never changes its bytes, and verify means the pin (
       const [T, D] = ["v9.9.9-soleur.1", `sha256:${"d".repeat(64)}`];
       const recipe = path.join(infra, "iron-proxy-build", `${T}.env`);
       const sidecar = path.join(infra, "iron-proxy-image.provenance.md");
-      const row = (c: string) => `| digest | \`${PIN.digest}\` |\n| upstream_repo | \`docker.io/a/b\` |\n| mirror_repo | \`jikig-ai/x\` |\n| mirror_tag | \`v0.56.0\` |\n| candidate | \`${c}\` |\n`;
+      const row = (c: string) => `| digest | \`${PIN.digest}\` |\n| mirror_repo | \`jikig-ai/x\` |\n| mirror_tag | \`v0.56.0\` |\n| candidate | \`${c}\` |\n`;
       const img = (c: string) => `r.example/i:1@sha256:${c.repeat(64)}`;
       const recipeText = `SOURCE_REPO=https://github.com/a/b\nSOURCE_COMMIT=${"a".repeat(40)}\nSOURCE_EPOCH=1797652321\nBASE_TAG=v9.9.9\nBASE_TAG_COMMIT=${"b".repeat(40)}\nGO_IMAGE=${img("1")}\nBASE_IMAGE=${img("2")}\nBUILDKIT_IMAGE=${img("3")}\nBINARY_SHA256=${"c".repeat(64)}\nINDEX_DIGEST=${D}\n`;
       mkdirSync(path.join(dir, "scripts/lib"), { recursive: true });

@@ -620,7 +620,7 @@ const q = (s: string | number): string => JSON.stringify(String(s));
 const qList = (xs: readonly string[]): string => `[${xs.map((x) => q(x)).join(", ")}]`;
 
 /**
- * The injector's YAML (the pinned v0.56.0). Every listener on 127.0.0.1 (http, https and metrics cannot be switched off and
+ * The injector's YAML (the pinned v0.65.0-soleur.1). Every listener on 127.0.0.1 (http, https and metrics cannot be switched off and
  * default to every interface); `tunnel_listen` is the one the forwarder's inject route dials, gated by the hook's CONNECT
  * check (CTO Q3). Transforms in the order grpc -> allowlist -> secrets, so the hook decides before a credential exists and a
  * REJECT ends the pipeline. `max_request_body_bytes` is the vend body cap plus one, so the core sees an over-cap body as over
@@ -630,7 +630,8 @@ const qList = (xs: readonly string[]): string => `[${xs.map((x) => q(x)).join(",
  * One `secrets` entry, in `replace` mode (PR-3e, CTO E5 to E7): the token goes out only where the `Authorization` header holds
  * the session's stand-in, which only the hook's `inject` arm writes, and only on `secretsPathRules`. In `inject` mode the
  * injector would add the token to every request a rule matches, whatever the hook decided. `match_headers` is never empty: an
- * empty list means every header.
+ * empty list means every header. Every rule asks for `require_tls`: the token goes only into a request that reached the injector
+ * inside TLS. The hook already refuses a plain-HTTP one, which has no server name; this holds if the hook ever did not.
  */
 export function renderInjectorConfig(o: InjectorConfigInput): string {
   const f = (name: string) => q(join(o.dir, name));
@@ -678,7 +679,7 @@ export function renderInjectorConfig(o: InjectorConfigInput): string {
     `            proxy_value: ${q(o.credentialStandIn)}`,
     '            match_headers: ["Authorization"]',
     "          rules:",
-    ...secretsPathRules(o.repositories, o.repositoryIds).flatMap((r) => [`            - host: ${q(r.host)}`, `              methods: ${qList(r.methods)}`, `              paths: ${qList(r.paths)}`]),
+    ...secretsPathRules(o.repositories, o.repositoryIds).flatMap((r) => [`            - host: ${q(r.host)}`, `              methods: ${qList(r.methods)}`, `              paths: ${qList(r.paths)}`, "              require_tls: true"]),
     "log:",
     '  level: "info"',
     "",

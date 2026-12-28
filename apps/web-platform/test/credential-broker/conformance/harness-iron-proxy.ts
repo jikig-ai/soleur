@@ -120,7 +120,7 @@ function encodeRequest(spec: RequestSpec, body: Uint8Array): TransformRequestReq
 interface SecretEntry {
   replace?: { proxy_value: string; match_headers?: string[] };
   inject?: { header: string; formatter: string };
-  rules: Array<{ host: string; methods?: string[]; paths?: string[] }>;
+  rules: Array<{ host: string; methods?: string[]; paths?: string[]; require_tls?: boolean }>;
 }
 
 /**

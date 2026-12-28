@@ -1,5 +1,5 @@
 /**
- * TypeScript mirrors of iron-proxy's `transform.v1` messages (the vendored `./transform.proto`, v0.56.0; #11637 PR-3b1, CTO
+ * TypeScript mirrors of iron-proxy's `transform.v1` messages (the vendored `./transform.proto`, v0.65.0-soleur.1; #11637 PR-3b1, CTO
  * F80, F91). Field names are the proto's own snake_case names: the shape `@grpc/proto-loader` decodes with `keepCase: true`,
  * `enums: Number`, `longs: String`, `defaults: true`. `test/egress-adapters/iron-proxy/types.test.ts` parses the proto and
  * holds every interface here to exactly its message's field names.
