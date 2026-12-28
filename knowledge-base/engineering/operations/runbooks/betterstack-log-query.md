@@ -2111,11 +2111,8 @@ Count only rows whose `SYSLOG_IDENTIFIER` is `webhook-tls-health`. `RECOVERED` m
 Both reads share 3 retries, so `attempts=1` on the certificate means the key used them. Widen `--since` to reach the last
 service start. No row at all most likely means `dns` or `network`: the host could not reach Better Stack either.
 
-**First check the newest infra apply:** `gh run list --workflow apply-web-platform-infra.yml --limit 10 --json
-databaseId,event,conclusion,createdAt`. If it is red or its SSH stage was skipped, whatever marker it printed, the only way to
-apply anything is "Re-running" in `apply-web-platform-infra-red-run.md`. That covers every reinstall, bump and PR merge below,
-the partial revert included: each is then the one fix PR of that section and needs its typed go. Use the text below only to
-find the cause and the fix.
+**First apply the red-apply rule** ("No-SSH reinstall", before its constraints). It covers every reinstall, bump and PR merge
+below, the partial revert included.
 
 Then read `tls13_ok` in that host's health rows:
 
@@ -2313,6 +2310,21 @@ facts.
 - A POST reset after the host accepted it still completes the swap, and the failed run's log then holds no poll (the
   verify step is skipped). A re-run posts again and swaps the container a second time.
 
+**Red-apply rule.** Before any bump, revert or fix PR here, check that the last infra apply reached the hosts:
+
+```bash
+for id in $(gh run list --workflow apply-web-platform-infra.yml --limit 12 --json databaseId --jq '.[].databaseId'); do
+  gh run view "$id" --json databaseId,event,conclusion,jobs --jq '[.databaseId, .event, .conclusion,
+    ([.jobs[] | select(.name=="apply") | .conclusion] | first // "none"),
+    ([.jobs[] | select(.name=="apply") | .steps[] | select(.name | startswith("Terraform apply (SSH")) | .conclusion] | first // "none")] | @tsv'
+done
+```
+
+Newest first, pass over the rows whose fourth column is `skipped` (another target, or a skip token). The first row left must
+end in `success success`. If it does not (failed, cancelled, SSH stage skipped), whatever marker it printed, "Re-running" in
+`apply-web-platform-infra-red-run.md` is the only way to apply anything: your PR is then the one fix PR of that section, and
+its merge needs the owner's typed go. If no row is left, raise `--limit`.
+
 Constraints for the post-cutover procedure:
 
 1. Merge a bump only when no `web-platform-release.yml` run and no main `ci.yml` run has a status other than `completed`.
@@ -2325,14 +2337,14 @@ Constraints for the post-cutover procedure:
    accepts that race. If the deploy POST lands on the stunnel restart and goes red, constraint 4 is the recovery.
 6. web-1 only, never for a web-2 reinstall: a red run with no `WEBHOOK_TLS_INSTALL_OK` marker, while web-1's health rows show
    `tls13_ok=0`, is treated like
-   `WEBHOOK_TLS_INSTALL_NOT_READY`: `:9443` is down. Run the partial revert in ADR-346 "Rollback". Never bump again.
+   `WEBHOOK_TLS_INSTALL_NOT_READY`: `:9443` is down. Run the partial revert in ADR-346 "Rollback", under the red-apply rule. Never bump again.
    This does not apply when the link still serves (constraint 7).
 7. `WEBHOOK_TLS_INSTALL_NOT_READY` is also printed when only the fetch failed (`fetch_rc` in that line is not 0) and
    `:9443` serves on the preserved key. If health rows from after the restart show `listener=1 tls13_ok=1` and
    `served_sha256` equal to `cert_sha256` (read the whole message, the pinned queries select fewer fields), do not revert.
    For `fetch_rc` 93 or 94 follow "When `fetch_rc` is 93 or 94". For any other code, fix the cause in the `fetch_rc` decode of
-   `monitor-send-failed-alert.md` first. The run is red, so "Re-running" in `apply-web-platform-infra-red-run.md` is the only way
-   to apply again. The failed install is tainted, so that apply restarts `:9443` once more. The same holds for `WEBHOOK_TLS_INSTALL_WEB2_NOT_READY` on web-2.
+   `monitor-send-failed-alert.md` first. The red-apply rule holds for the next apply. The failed
+   install is tainted, so that apply restarts `:9443` once more. The same holds for `WEBHOOK_TLS_INSTALL_WEB2_NOT_READY` on web-2.
 
 Post-cutover procedure:
 
@@ -2352,8 +2364,9 @@ Post-cutover procedure:
    - `WEBHOOK_TLS_INSTALL_OK`: the reinstall is done (constraint 3). Confirm the next health row shows `tls13_ok=1`
      with the pinned query above.
    - `WEBHOOK_TLS_INSTALL_NOT_READY` while fresh health rows show the link serving: do not revert (constraint 7).
-   - `WEBHOOK_TLS_INSTALL_NOT_READY` otherwise, or a red run with neither marker and `tls13_ok=0` rows: revert (constraint 6).
-   - A red run with neither marker and `tls13_ok=1` rows: read the failed step's error, then follow "Re-running" (constraint 7).
+   - `WEBHOOK_TLS_INSTALL_NOT_READY` otherwise, or a red run with neither marker and `tls13_ok=0` rows: revert (constraint 6, under the
+     red-apply rule).
+   - A red run with neither marker and `tls13_ok=1` rows: read the failed step's error, then follow the red-apply rule.
    - A green run with neither marker: Leg 2 did not run, so nothing was reinstalled (see above).
 5. If the release's deploy went red, read the live state first (constraint 4). Re-run it only if the GET does not
    report the new tag with `exit_code` 0, and only after `WEBHOOK_TLS_INSTALL_OK`.
