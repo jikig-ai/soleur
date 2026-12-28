@@ -75,6 +75,7 @@ done
 printf 'base=%s timeout=%s\n' "$base" "${SOLEUR_PREPUSH_SCAN_TIMEOUT:-}" >> "$STUB_CALLS"
 head="${STUB_HEAD:-$(git rev-parse HEAD)}"
 [ -z "${STUB_DO:-}" ] || bash "$STUB_DO" >/dev/null 2>&1
+if [ -n "${STUB_FIND:-}" ] && git log -p --format= "$base..$head" | grep "^+.*$STUB_FIND" >/dev/null; then STUB_RC=1; fi
 [ -z "${STUB_ERR:-}" ] || printf '%s\n' "$STUB_ERR" >&2
 printf 'PREPUSH_SECRET_SCAN verdict=X base=none head=%s range=1%s\n' "$head" "${STUB_REASON+ reason=$STUB_REASON}"
 exit "${STUB_RC:-0}"
@@ -129,7 +130,7 @@ run() {
   local err="$SANDBOX/stderr" dir="${D:-$W}"
   assert_fixture_dir "$dir"
   OUT="$(cd "$dir" && env -u GIT_INSTALLATION_TOKEN -u GROK_HOME -u GROK_AGENT -u CLAUDECODE -u OPENCODE \
-    -u VIBE_SESSION "$@" bash "$SUT" ${ARGS+"${ARGS[@]}"} 2>"$err" </dev/null)"
+    -u VIBE_SESSION -u GROK_DEFAULT_MODEL -u GROK_SUBAGENTS -u SOLEUR_DISABLE_WORK_PUSH "$@" bash "$SUT" ${ARGS+"${ARGS[@]}"} 2>"$err" </dev/null)"
   RC=$?
   if [[ "$RC" -eq 0 && "$OUT" != *$'\n'* && ! -s "$err" ]] \
     && [[ "$OUT" =~ ^\[work-push\]\ (pushed|skipped|NOT\ PUSHED|up\ to\ date|usage) ]]; then :
@@ -150,9 +151,14 @@ has "not a work tree: skipped" "skipped: not a git work tree"
 run GIT_INSTALLATION_TOKEN=t
 has "hosted token: skipped" "skipped: web platform session"; eq "hosted token: remote untouched" "$(tip feat)" none
 
-# A traced run would print whatever the token test expands, so it refuses before that test.
-OUT="$(cd "$W" && GIT_INSTALLATION_TOKEN=SYNTH-TOKEN bash -x "$SUT" 2>&1 </dev/null)"; RC=$?
-eq "traced run with a token: refuses" "$RC" 78; not "traced run with a token: never printed" "SYNTH-TOKEN"
+run SOLEUR_DISABLE_WORK_PUSH=1
+has "switched off: skipped" "skipped: turned off by SOLEUR_DISABLE_WORK_PUSH"; eq "switched off: remote untouched" "$(tip feat)" none
+
+# A push URL can hold a credential and a trace would print it, so every traced run refuses first.
+w remote set-url origin "https://u:SYNTH-TOKEN@127.0.0.1:1/x.git"
+OUT="$(cd "$W" && env -u GIT_INSTALLATION_TOKEN bash -x "$SUT" 2>&1 </dev/null)"; RC=$?
+eq "traced run: refuses" "$RC" 78; not "traced run: the URL's token is never printed" "SYNTH-TOKEN"
+w remote set-url origin "$O"
 
 HOSTED="$(plugin_tree "$SANDBOX/hosted/app/plugin" "$STUB")"
 sed -i.bak "s|^HOSTED_PREFIX=/app/\$|HOSTED_PREFIX=$SANDBOX/hosted/app/|" "$HOSTED"
@@ -164,18 +170,24 @@ run GROK_HOME=/g
 has "Grok home: skipped" "skipped: on Grok Build"
 run GROK_AGENT=1
 has "Grok agent: skipped" "skipped: on Grok Build"; eq "Grok: remote untouched" "$(tip feat)" none
+for v in GROK_DEFAULT_MODEL GROK_SUBAGENTS; do run "$v=1"; has "$v alone: skipped" "skipped: on Grok Build"; done
+eq "Grok, all four markers: remote untouched" "$(tip feat)" none
 run GROK_HOME=/g CLAUDECODE=1
 has "Claude Code beside a Grok home: pushed" "pushed $(head_of) to feat"; eq "Claude Code beside a Grok home: arrived" "$(tip feat)" "$(head_of)"
 
 w checkout -q --detach; run; has "detached HEAD: skipped" "skipped: detached HEAD"
 world; w remote remove origin; run; has "no origin: skipped" "skipped: no remote named origin"
 world; w remote set-url --add --push origin "$O"; w remote set-url --add --push origin "$SANDBOX/second.git"; run
-has "two push URLs: skipped" "skipped: origin has several push URLs"; eq "two push URLs: untouched" "$(tip feat)" none
+has "two push URLs: not pushed, and said" "NOT PUSHED: origin has several push URLs"; eq "two push URLs: untouched" "$(tip feat)" none
 world; w checkout -q --orphan empty; run; has "unborn branch: skipped" "skipped: no commit yet"
 
 for b in main master; do
   world develop "$b"; run
   has "branch $b, default develop: skipped" "skipped: $b is a default branch name"; eq "branch $b: not created on the remote" "$(tip "$b")" none
+done
+for b in staging production prod gh-pages; do
+  world main "$b"; run
+  has "branch $b: skipped" "skipped: $b is usually deployed on every push"; eq "branch $b: not created on the remote" "$(tip "$b")" none
 done
 world develop; w checkout -q develop; before="$(tip develop)"; add "$W" more.txt; run
 has "default branch develop: skipped" "skipped: develop is the default branch"; eq "develop did not move" "$(tip develop)" "$before"
@@ -190,7 +202,7 @@ has "an argument prints usage" "[work-push] usage"
 echo "== Guard 1: pushes"
 world; run; first="$(head_of)"
 eq "first push: line" "$OUT" "[work-push] pushed $first to feat"; eq "first push: arrived" "$(tip feat)" "$first"
-eq "first push: one scan, against the live default branch" "$(cat "$STUB_CALLS")" "base=refs/remotes/origin/main timeout=60"
+eq "first push: one scan, against the live default branch" "$(cat "$STUB_CALLS")" "base=$(tip main) timeout=60"
 run; eq "nothing new: up to date" "$OUT" "[work-push] up to date: feat is at $first"; eq "nothing new: no scan" "$(calls)" 1
 add "$W" src/two.txt; add "$W" src/three.txt; run
 eq "two more commits, one push" "$(tip feat)" "$(head_of)"; eq "second push scanned again" "$(calls)" 2
@@ -207,6 +219,8 @@ mkdir -p "$SANDBOX/shim"
 script "$SANDBOX/shim/git" <<'SHIM'
 #!/usr/bin/env bash
 [ "${1:-}" != push ] || printf '%s\n' "$*" >> "$SHIM_LOG"
+[ "${1:-}" != fetch ] || [ -z "${SHIM_NOFETCH:-}" ] || exit 1
+[ "${1:-}" != remote ] || [ -z "${SHIM_SWITCH:-}" ] || "$REAL_GIT" checkout -q "$SHIM_SWITCH"
 "$REAL_GIT" "$@"; rc=$?
 if [ "${1:-}" = push ] && [ -n "${SHIM_FAIL:-}" ]; then exit 1; fi
 exit "$rc"
@@ -216,7 +230,56 @@ eq "the one push, word for word" "$(cat "$SANDBOX/shim.log")" "push --no-follow-
 world; run PATH="$SANDBOX/shim:$PATH" SHIM_LOG="$SANDBOX/shim.log" SHIM_FAIL=1
 has "push arrived but reported failure: pushed" "pushed $(head_of) to feat"
 
+world; w checkout -q -b feat2; add "$W" private.txt; w checkout -q feat; run PATH="$SANDBOX/shim:$PATH" SHIM_LOG="$SANDBOX/shim.log" SHIM_SWITCH=feat2
+has "the branch is switched meanwhile: not pushed" "NOT PUSHED: the secret scan read another commit"; eq "switched: the other branch's commit stayed here" "$(tip feat)" none
+
+echo "== Guard 1: which repository, which base"
+mirror() { git clone -q --bare "$O" "$SANDBOX/w$N/$1.git"; printf '%s' "$SANDBOX/w$N/$1.git"; }
+world; P="$(mirror public)"; assert_fixture_dir "$P"; w remote set-url --push origin "$P"; run; add "$W" src/two.txt; run
+eq "another push URL: both commits arrived there" "$(git -C "$P" rev-parse refs/heads/feat)" "$(head_of)"; eq "another push URL: the fetch side is untouched" "$(tip feat)" none
+w checkout -q main; script "$W/secret.txt" <<<SECRETMARK; w add secret.txt; w commit -q -m private; w push -q "$O" main; w fetch -q origin
+w checkout -q -b feat3; add "$W" src/three.txt; run STUB_FIND=SECRETMARK
+has "private main, public push URL: the scan sees it" "NOT PUSHED: the secret scan found something"
+if git -C "$P" rev-parse --verify --quiet refs/heads/feat3 >/dev/null; then fail "private main: it was published"; else pass "private main: nothing published"; fi
+
+world; w checkout -q main; script "$W/secret.txt" <<<SECRETMARK; w add secret.txt; w commit -q -m oops; w push -q origin main; w fetch -q origin
+w checkout -q -b late; add "$W" src/late.txt; other; x reset -q --hard HEAD~1; x push -q -f origin main
+run STUB_FIND=SECRETMARK
+has "main was purged on the remote: a stale clone does not bring it back" "NOT PUSHED: the secret scan found something"; eq "purged main: untouched" "$(tip late)" none
+
+world; other; add "$X" theirs.txt; x push -q origin main; run PATH="$SANDBOX/shim:$PATH" SHIM_LOG="$SANDBOX/shim.log" SHIM_NOFETCH=1
+has "the base cannot be fetched: not pushed" "NOT PUSHED: could not fetch the remote's default branch"; eq "no base: untouched" "$(tip feat)" none; eq "no base: no scan" "$(calls)" 0
+before="$(w for-each-ref | sort)"; run; eq "a base that is only on the remote: fetched, then pushed" "$(tip feat)" "$(head_of)"
+eq "a base that is only on the remote: the scan got it" "$(cat "$STUB_CALLS")" "base=$(tip main) timeout=60"
+eq "the fetch wrote no ref" "$(w for-each-ref | grep -v refs/remotes/origin/feat | sort)" "$before"
+world; D="$SANDBOX/w$N/tree"; git clone -q --bare "$O" "$SANDBOX/w$N/bare.git"; git -C "$SANDBOX/w$N/bare.git" worktree add -q -b feat "$D"; add "$D" src/w.txt; run
+eq "a bare clone with a worktree: pushed" "$(tip feat)" "$(git -C "$D" rev-parse HEAD)"; D=""
+
+world; P="$(mirror read-mirror)"; w config "url.$P.insteadOf" "$O"; w config "url.$O.pushInsteadOf" "$O"; run
+has "a read mirror: not pushed, and said" "NOT PUSHED: git reads and pushes origin at two different addresses"; eq "a read mirror: untouched" "$(tip feat)" none
+not "a read mirror: no address is printed" "$SANDBOX"
+
 echo "== Guard 1: a push that fails"
+# Hung remotes and hooks. The copies run with 1 second in place of 15 and 60; the stub sleeps 20.
+QUICK="$(plugin_tree "$SANDBOX/quick" "$STUB")"; sed -i.bak 's/bounded 15 /bounded 1 /; s/bounded 60 /bounded 1 /' "$QUICK"
+eq "the short limits landed" "$(grep -c 'bounded 1 git' "$QUICK")" 2
+script "$SANDBOX/slow-ssh.sh" <<<'#!/bin/sh
+printf "%s\n" "$*" >> "$SSH_LOG"; exec sleep 20'
+PERL_BIN="$SANDBOX/perl-bin"; mkdir -p "$PERL_BIN"
+for t in bash sh git perl sleep tr cut grep sed head tail dirname cat sort; do p="$(command -v "$t")" && ln -s "$p" "$PERL_BIN/$t"; done
+hung() { # <label> [VAR=value ...] — the run ends well before the stub's 20 seconds
+  local label="$1" t0=$SECONDS; shift
+  KEEP="$SUT"; SUT="$QUICK"; run "$@"; SUT="$KEEP"
+  if (( SECONDS - t0 < 15 )); then pass "$label: cut off"; else fail "$label: took $((SECONDS - t0)) seconds"; fi
+}
+world; w remote set-url origin ssh://nobody@host.invalid/x.git; export SSH_LOG="$SANDBOX/ssh.log"; empty "$SSH_LOG"
+hung "hung ssh" GIT_SSH_COMMAND="$SANDBOX/slow-ssh.sh"; has "hung ssh: reported" "NOT PUSHED: no answer from the remote"
+eq "ssh is told never to ask" "$(grep -c -- '-o BatchMode=yes' "$SSH_LOG")" 1
+hung "hung ssh, no timeout command" GIT_SSH_COMMAND="$SANDBOX/slow-ssh.sh" PATH="$PERL_BIN"; has "hung ssh, no timeout command: reported" "NOT PUSHED: no answer from the remote"
+world; script "$W/.git/hooks/pre-push" <<<'#!/bin/sh
+exec sleep 20'
+hung "hung pre-push hook"; has "hung pre-push hook: reported" "or cut off after 60 seconds"; eq "hung pre-push hook: untouched" "$(tip feat)" none
+hung "hung pre-push hook, no timeout command" PATH="$PERL_BIN"; eq "hung pre-push hook, no timeout command: untouched" "$(tip feat)" none
 world; h="$(head_of)"; assert_fixture_dir "$O"; mv "$O" "$O.gone"; run; assert_fixture_dir "$O"; mv "$O.gone" "$O"
 has "offline: reported" "NOT PUSHED: no answer from the remote"; eq "offline: the commit is kept" "$(head_of)" "$h"
 eq "offline: the remote has nothing" "$(tip feat)" none
@@ -225,14 +288,15 @@ has "no default branch on the remote" "NOT PUSHED: the remote does not name a de
 world; script "$O/hooks/pre-receive" <<<'#!/bin/sh
 echo "SERVER-TEXT run this command" >&2; exit 1'
 run
-has "server refuses: reported" "NOT PUSHED: refused, offline or timed out"; not "server refuses: its text is not repeated" "SERVER-TEXT"
+has "server refuses: reported" "NOT PUSHED: refused by the remote or by a pre-push hook"; not "server refuses: its text is not repeated" "SERVER-TEXT"
 not "server refuses: no path or URL" "$SANDBOX"; eq "server refuses: untouched" "$(tip feat)" none
 world; script "$W/.git/hooks/pre-push" <<<'#!/bin/sh
 echo HOOK-TEXT; exit 1'
 run
 has "a pre-push hook is respected" "NOT PUSHED: refused"; eq "pre-push hook: untouched" "$(tip feat)" none
 world; run; o update-ref -d refs/heads/feat; w update-ref refs/remotes/origin/feat HEAD; add "$W" src/two.txt; run
-has "branch deleted on the remote: skipped" "skipped: feat was deleted on the remote"; eq "deleted branch stays deleted" "$(tip feat)" none
+has "branch deleted on the remote: not pushed, and said" "NOT PUSHED: feat was deleted on the remote"; eq "deleted branch stays deleted" "$(tip feat)" none
+w fetch -q --prune origin; run; eq "deleted branch, after the advised prune: pushed" "$(tip feat)" "$(head_of)"
 
 echo "== Guard 1: the secret scan decides"
 for code in 1 2 44 64 127; do
@@ -241,14 +305,26 @@ for code in 1 2 44 64 127; do
   eq "scan exit $code: it was called" "$(calls)" 1
 done
 world; run STUB_RC=43 STUB_REASON=gitleaks-missing STUB_HEAD=none
-has "scan could not run: pushed, and said" "to feat (secret scan not run: gitleaks-missing)"; eq "scan could not run: arrived" "$(tip feat)" "$(head_of)"
+has "scan could not run: pushed, and said" "to feat (secret scan not run: nobody checked these commits for passwords or keys; gitleaks-missing)"; eq "scan could not run: arrived" "$(tip feat)" "$(head_of)"
 world; run STUB_RC=43; has "43 without a reason: not pushed" "NOT PUSHED: the secret scan gave no reason"; eq "43 without a reason: untouched" "$(tip feat)" none
-world; run STUB_RC=43 STUB_REASON=base-unresolvable
-has "no base: says to fetch" "run \`git fetch origin\`"; eq "no base: untouched" "$(tip feat)" none
+for f in .env app/.env.local certs/server.pem deploy.key .ssh/id_ed25519; do
+  world; add "$W" "$f"; run STUB_RC=43 STUB_REASON=t
+  has "no scan, new $f: not pushed" "adds a file that usually holds passwords or keys"; eq "no scan, new $f: untouched" "$(tip feat)" none
+done
+world; add "$W" .env; w rm -q .env; w commit -q -m gone; run STUB_RC=43 STUB_REASON=t
+has "no scan, .env added and removed again: not pushed" "adds a file that usually holds passwords or keys"
+eq "no scan, .env added and removed again: it is gone from the branch" "$(w ls-files .env)" ""
+world; add "$W" .env.example; add "$W" id_rsa.pub; add "$W" .envrc; run STUB_RC=43 STUB_REASON=t
+eq "no scan, harmless look-alikes: pushed" "$(tip feat)" "$(head_of)"
+world; add "$W" .env; run; add "$W" .env "edit .env"; run STUB_RC=43 STUB_REASON=t
+eq "no scan, a .env the remote already has: pushed" "$(tip feat)" "$(head_of)"
 world; run STUB_HEAD="$(w rev-parse HEAD~1)"
 has "the scan read another commit" "NOT PUSHED: the secret scan read another commit"; eq "another commit: untouched" "$(tip feat)" none
 
 UNPUB="No finding commit is on origin (as far as the local remote-tracking refs know)"
+eq "the real scan still prints that sentence" "$(grep -c 'No finding commit is on origin' "$SCAN_SRC")" 1
+world; run STUB_RC=1 STUB_ERR="$UNPUB" STUB_REASON="t published=?"
+has "finding, the scan could not tell whether it is published" "treat it as published"
 world; run STUB_RC=1 STUB_ERR="$UNPUB"
 has "finding, nothing published" "not published yet"; not "finding, nothing published: no tip to keep" "rewrite only"
 world; run; w fetch -q origin; t="$(tip feat)"; add "$W" src/two.txt; run STUB_RC=1 STUB_ERR="$UNPUB"
@@ -292,14 +368,32 @@ if w merge-base --is-ancestor "$old" "$(tip feat)"; then pass "after the advised
 
 world; run; other; x checkout -q feat; add "$X" theirs.txt; x push -q origin feat; theirs="$(tip feat)"
 add "$W" src/two.txt; run
-has "a tip never fetched: look first" "NOT PUSHED: feat on the remote has commits this branch did not make"; eq "a tip never fetched: untouched" "$(tip feat)" "$theirs"
+has "a tip never fetched: look first" "NOT PUSHED: feat on the remote has commits that are not in this branch now"; eq "a tip never fetched: untouched" "$(tip feat)" "$theirs"
 w reset -q --hard HEAD~1; w pull -q --ff-only origin feat; w reset -q --hard HEAD~1; add "$W" src/three.txt; run
-has "a tip that came in by a pull: look first" "commits this branch did not make"; not "a pulled tip: no merge advice" "git merge"
+has "a tip that came in by a pull: look first" "commits that are not in this branch now"; not "a pulled tip: no merge advice" "git merge"
 eq "a pulled tip: untouched" "$(tip feat)" "$theirs"
 world; add "$W" src/two.txt; run; w reset -q --hard HEAD~1; run
 not "HEAD behind its own push: no merge advice" "git merge"; has "HEAD behind its own push: reported" "NOT PUSHED"
 
+# The tip is ours but a commit under it is not: the advised merge would drop a colleague's file.
+theirs_below() { world; run; other; x checkout -q feat; add "$X" theirs.txt; x push -q origin feat; w pull -q --ff-only origin feat; add "$W" src/two.txt; run; }
+theirs_below; w commit -q --amend -m amended; run; has "amend above a colleague's commit: the merge is advised" "git merge -s ours"
+theirs_below; add "$X" theirs2.txt; x checkout -q main; add "$X" main2.txt; x push -q origin main; w fetch -q origin; w rebase -q origin/main; run
+has "a rebase that keeps a colleague's commit: the merge is advised" "git merge -s ours"
+theirs_below; t="$(tip feat)"; w reset -q --hard HEAD~2; add "$W" src/redo.txt; run
+has "a colleague's commit under our tip: reported" "commits that are not in this branch now"; not "a colleague's commit under our tip: no merge advice" "git merge"
+eq "a colleague's commit under our tip: untouched" "$(tip feat)" "$t"
+world; run; other; add "$X" main2.txt; x push -q origin main; x checkout -q feat; x merge -q --no-ff --no-commit main; script "$X/in-merge.txt" <<<theirs; x add in-merge.txt; x commit -q -m merge; x push -q origin feat
+w pull -q --ff-only origin feat; w fetch -q origin; add "$W" src/two.txt; run; w reset -q --hard origin/main; add "$W" src/redo.txt; run
+has "a colleague's file inside a merge commit: reported" "commits that are not in this branch now"; not "a colleague's file inside a merge commit: no merge advice" "git merge"
+world; run; other; x checkout -q feat; add "$X" theirs.txt; x push -q origin feat; theirs="$(tip feat)"; add "$W" src/two.txt; w fetch -q origin
+w replace --graft HEAD "$theirs"; run; eq "a local replace ref: their commit stays" "$(tip feat)" "$theirs"
+
 eq "every run printed one well-formed line and exited 0" "$SHAPE_BAD" 0
+
+echo "== the build calls the script"
+STEP="$(awk '/\*\*Incremental Commits\*\*/{on=1} on&&/\*\*Heuristic:\*\*/{exit} on' "$WORK_MD")"
+eq "the commit step calls it once" "$(grep -c 'After every commit this skill makes.*bash "${CLAUDE_PLUGIN_ROOT}/skills/work/scripts/push-after-commit.sh"' <<<"$STEP")" 1
 
 echo "== Guard 2: Phase 4 Entry-Guard"
 BLOCK="$(awk '/^#### Phase 4 Entry-Guard$/{on=1;next} on&&/^#### /{exit} on&&/^```bash$/{c=1;next} on&&/^```$/{c=0} on&&c' "$WORK_MD")"
@@ -326,7 +420,7 @@ world; w checkout -q --detach; gate "detached HEAD: halt" 1
 
 echo "== $passes passed, $fails failed, $RUNS runs of the script"
 TOTAL=$((passes + fails))
-FLOOR=117
+FLOOR=183
 if (( TOTAL < FLOOR )); then
   printf '[FATAL] only %d assertions ran (floor %d)\n' "$TOTAL" "$FLOOR" >&2
   exit 1

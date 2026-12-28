@@ -4,28 +4,31 @@
 # WHAT. Takes no arguments. Always exits 0 and prints exactly one line on stdout, starting with
 # `[work-push]` and then `pushed`, `skipped`, `NOT PUSHED`, `up to date` or `usage`. A push that
 # fails never blocks the build: the commit is still local and the next commit's push carries it.
-# The one exception is a debugging run (`bash -x`) with a hosted token set: it refuses with exit 78.
+# The one exception is a debugging run (`bash -x`): it refuses with exit 78.
+# `SOLEUR_DISABLE_WORK_PUSH=1` turns it off.
 #
 # NEVER: a push to the default branch, a force push, a merge, a push of a commit the secret scan
-# (ship's prepush-secret-scan.sh) rejected or did not see, or git's own error text and URLs in the
-# line (both can carry a credential, and a server's `remote:` text would read as an instruction).
+# (ship's prepush-secret-scan.sh) rejected, or git's own error text and URLs in the line (both can
+# carry a credential, and a server's `remote:` text would read as an instruction). When no scan can
+# run, files that usually hold keys are refused and the rest is pushed with a note. The scan itself
+# does not read merge commits or commit messages.
 #
-# ONE QUESTION TO THE REMOTE. `git ls-remote --symref` on the push URL gives the live default branch
-# and the real branch tip. Local copies are not trusted for either: git never refreshes a local
-# `origin/HEAD`, and the fetch URL can name another repository.
+# ONE QUESTION TO THE REMOTE. `git ls-remote --symref` on the push URL gives the live default branch,
+# its commit (the base of the scan) and the real branch tip. Local copies are not trusted for any of
+# them: they can be stale, and the fetch URL can name another repository. When the default branch's
+# commit is not here, one bounded fetch gets it.
 #
 # The decisions behind each arm (R1 to R10) are recorded in
 # knowledge-base/project/specs/feat-one-shot-14799-push-each-commit/decision-challenges.md.
-# Works on bash 3.2 and creates no temporary files.
+# Works on bash 3.2.
 
 set -uo pipefail
 
 case "$-" in
   *x*)
-    if [ -n "${GIT_INSTALLATION_TOKEN:+x}" ]; then
-      printf '[FATAL] refusing to trace with a live credential set (see #7797)\n' >&2
-      exit 78
-    fi
+    # A push URL can hold a credential and a trace would print it (see #7797).
+    printf '[FATAL] refusing to run traced: the push URL can hold a live credential\n' >&2
+    exit 78
     ;;
 esac
 
@@ -36,10 +39,14 @@ say() { printf '[work-push] %s\n' "$1"; exit 0; }
 
 [ "$#" -eq 0 ] || say "usage: push-after-commit.sh (no arguments; run it after a commit)"
 
-HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd -P)" || HERE=""
+HERE="$(CDPATH='' cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd -P)" || HERE=""
 [ -n "$HERE" ] || say "NOT PUSHED: cannot find this script's own directory"
 
+# A local `git replace` must not decide what counts as an ancestor of what is sent.
+export GIT_NO_REPLACE_OBJECTS=1
+
 # --- skips that need no network ---------------------------------------------------------------
+[ "${SOLEUR_DISABLE_WORK_PUSH:-}" != 1 ] || say "skipped: turned off by SOLEUR_DISABLE_WORK_PUSH"
 [ "$(git rev-parse --is-inside-work-tree 2>/dev/null)" = true ] || say "skipped: not a git work tree"
 
 # Hosted web session: every push there asks the Owner for an approval. The path test is the one that
@@ -48,7 +55,7 @@ HOSTED_PREFIX=/app/
 if [ -n "${GIT_INSTALLATION_TOKEN:+x}" ]; then say "skipped: web platform session"; fi
 case "$HERE/" in "$HOSTED_PREFIX"*) say "skipped: web platform session" ;; esac
 
-if [ -n "${GROK_HOME:-}${GROK_AGENT:-}" ] \
+if [ -n "${GROK_HOME:-}${GROK_AGENT:-}${GROK_DEFAULT_MODEL:-}${GROK_SUBAGENTS:-}" ] \
   && [ -z "${CLAUDECODE:-}${OPENCODE:-}${VIBE_SESSION:-}" ]; then
   say "skipped: on Grok Build the pre-push gate has to run first"
 fi
@@ -59,10 +66,16 @@ B="$(san "$BRANCH")"
 
 URLS="$(git remote get-url --push --all origin 2>/dev/null)" || say "skipped: no remote named origin"
 [ -n "$URLS" ] || say "skipped: no remote named origin"
-case "$URLS" in *$'\n'*) say "skipped: origin has several push URLs" ;; esac
-case "$BRANCH" in main | master) say "skipped: $B is a default branch name" ;; esac
+case "$URLS" in *$'\n'*) say "NOT PUSHED: origin has several push URLs, so one answer does not cover them all" ;; esac
+# With an insteadOf read mirror, ls-remote would ask another repository than the one git push updates.
+[ "$(git ls-remote --get-url -- "$URLS" 2>/dev/null)" = "$URLS" ] \
+  || say "NOT PUSHED: git reads and pushes origin at two different addresses (insteadOf), so the remote cannot be checked"
+case "$BRANCH" in
+  main | master) say "skipped: $B is a default branch name" ;;
+  staging | production | prod | gh-pages) say "skipped: $B is usually deployed on every push" ;;
+esac
 
-HEAD_SHA="$(git rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null)" || say "skipped: no commit yet"
+HEAD_SHA="$(git rev-parse --verify --quiet "$REF^{commit}" 2>/dev/null)" || say "skipped: no commit yet"
 
 # --- remote calls: no prompt, no stdin, bounded -------------------------------------------------
 export GIT_TERMINAL_PROMPT=0
@@ -83,6 +96,8 @@ bounded() {
   shift
   if [ -n "$TO_CMD" ]; then
     "$TO_CMD" -k 5 "$secs" "$@"
+  elif command -v perl >/dev/null 2>&1; then
+    { perl -e 'alarm shift; exec @ARGV or exit 127' "$secs" "$@"; } 2>/dev/null
   else
     "$@"
   fi
@@ -93,13 +108,17 @@ ask_remote() {
   local out sha name
   R_DEFAULT=""
   R_TIP=""
+  R_BASE=""
   out="$(bounded 15 git ls-remote --symref -- "$URLS" HEAD "$REF" </dev/null 2>/dev/null)" || return 1
   while IFS=$'\t' read -r sha name; do
     case "$sha" in
       "ref: refs/heads/"*) [ "$name" = HEAD ] && R_DEFAULT="${sha#ref: refs/heads/}" ;;
-      *) if [ "$name" = "$REF" ] && [[ "$sha" =~ $SHA_RE ]]; then R_TIP="$sha"; fi ;;
+      *)
+        [[ "$sha" =~ $SHA_RE ]] || continue
+        case "$name" in HEAD) R_BASE="$sha" ;; "$REF") R_TIP="$sha" ;; esac
+        ;;
     esac
-  done <<<"$out"
+  done < <(printf '%s\n' "$out")
   return 0
 }
 
@@ -110,28 +129,34 @@ ask_remote || say "NOT PUSHED: no answer from the remote (offline, no access or 
 
 TRACKED="$(git rev-parse --verify --quiet "refs/remotes/origin/$BRANCH^{commit}" 2>/dev/null)" || TRACKED=""
 if [ -z "$R_TIP" ] && [ -n "$TRACKED" ]; then
-  say "skipped: $B was deleted on the remote; a push would bring it back"
+  say "NOT PUSHED: $B was deleted on the remote and a push would bring it back; if that is wanted, run \`git fetch --prune origin\`, then this script again"
 fi
 
 # --- the remote has commits HEAD does not contain: advise, never merge ---------------------------
 if [ -n "$R_TIP" ] && ! git merge-base --is-ancestor "$R_TIP" "$HEAD_SHA" 2>/dev/null; then
-  # Only a reflog entry that starts with `commit` proves the tip was made here: a pull, a reset and
-  # a fast-forward rebase write the reflog too, and the merge below drops the remote side's content.
-  own=0
-  while IFS=' ' read -r sha text; do
-    [ "$sha" = "$R_TIP" ] || continue
-    case "$text" in commit*) own=1 ;; esac
-  done < <(git reflog show --no-abbrev-commit --format='%H %gs' "$REF" -- 2>/dev/null)
+  # The merge below drops the remote side's content, so every commit it would drop must be ours: made
+  # here (a reflog entry that starts with `commit`; a pull or a reset writes others) or still in HEAD.
+  MINE=" $(git reflog show --no-abbrev-commit --format='%H %gs' "$REF" -- 2>/dev/null | sed -n 's/^\([0-9a-f]*\) commit.*/\1/p' | tr '\n' ' ')"
+  DROPS="$(git rev-list --cherry-pick --right-only "$HEAD_SHA...$R_TIP" 2>/dev/null)" || DROPS=unknown
+  own=1
+  for sha in $R_TIP $DROPS; do
+    case "$MINE" in *" $sha "*) ;; *) own=0 ;; esac
+  done
   if [ "$own" -eq 1 ] && ! git merge-base --is-ancestor "$HEAD_SHA" "$R_TIP" 2>/dev/null; then
     say "NOT PUSHED: $B was amended or rebased after a push. Run \`git merge -s ours --no-edit $R_TIP\` once, then this script again. If the rewrite removed a secret or private data, do not merge: stop and report"
   fi
-  say "NOT PUSHED: $B on the remote has commits this branch did not make; look at them before pushing"
+  say "NOT PUSHED: $B on the remote has commits that are not in this branch now; look at them before pushing"
 fi
 
 # --- secret scan of everything the push would publish -------------------------------------------
+# The base is what the remote's default branch holds now: a local copy can be stale after a history
+# rewrite, can come from another fetch URL, and does not exist in a bare or single-branch clone.
+have_base() { [ -n "$R_BASE" ] && git cat-file -e "$R_BASE^{commit}" 2>/dev/null; }
+have_base || bounded 40 git fetch --no-tags -q --recurse-submodules=no -- "$URLS" "refs/heads/$R_DEFAULT" </dev/null >/dev/null 2>&1
+have_base || say "NOT PUSHED: could not fetch the remote's default branch to compare with; the commit is safe locally"
 SCAN="$HERE/../../ship/scripts/prepush-secret-scan.sh"
 # stderr is captured with stdout for one fixed sentence; nothing from it is ever printed.
-S_OUT="$(SOLEUR_PREPUSH_SCAN_TIMEOUT=60 bash "$SCAN" --no-fetch --base "refs/remotes/origin/$R_DEFAULT" 2>&1 </dev/null)"
+S_OUT="$(SOLEUR_PREPUSH_SCAN_TIMEOUT=60 bash "$SCAN" --no-fetch --base "$R_BASE" 2>&1 </dev/null)"
 S_RC=$?
 RECEIPT="$(printf '%s\n' "$S_OUT" | grep '^PREPUSH_SECRET_SCAN verdict=' | tail -n 1)"
 field() { printf '%s\n' "$RECEIPT" | tr ' ' '\n' | sed -n "s/^$1=//p" | head -n 1; }
@@ -144,18 +169,23 @@ case "$S_RC" in
     ;;
   43)
     [ -n "$REASON" ] || say "NOT PUSHED: the secret scan gave no reason for not running"
-    [ "$REASON" != base-unresolvable ] \
-      || say "NOT PUSHED: the secret scan has nothing to compare with; run \`git fetch origin\`, then this script again"
-    NOTE=" (secret scan not run: $REASON)"
+    # A floor for a repository without a scan, by file name only: a second content scanner would drift.
+    NAMES="$(git log --no-merges --no-renames --diff-filter=A --name-only --format= -z "$HEAD_SHA" --not "$R_BASE" ${R_TIP:+"$R_TIP"} 2>/dev/null | tr '\0' '\n')" \
+      || say "NOT PUSHED: could not list the files in the unpushed commits"
+    if printf '%s\n' "$NAMES" | LC_ALL=C grep -E '(^|/)(\.env(\.[^/]+)?|[^/]+\.(pem|key)|id_(rsa|dsa|ecdsa|ed25519))$' \
+      | LC_ALL=C grep -Ev '\.(example|sample|template|dist)$' >/dev/null; then
+      say "NOT PUSHED: no secret scan ran ($REASON) and an unpushed commit adds a file that usually holds passwords or keys (.env, .pem, .key, an SSH key); take it out of the unpushed commits"
+    fi
+    NOTE=" (secret scan not run: nobody checked these commits for passwords or keys; $REASON)"
     ;;
   1)
     KEEP=""
     [ -z "$R_TIP" ] || KEEP="; rewrite only commits after $R_TIP"
     # The scan judges "published" from the local copy of the remote branch, so its word counts only
-    # when that copy is what the remote holds now.
+    # when that copy is what the remote holds now, and not when the scan could not tell (`?`).
     case "$S_OUT" in
       *"No finding commit is on origin"*)
-        if [ -z "$R_TIP" ] || [ "$R_TIP" = "$TRACKED" ]; then
+        if [ "$(field published)" != '?' ] && { [ -z "$R_TIP" ] || [ "$R_TIP" = "$TRACKED" ]; }; then
           say "NOT PUSHED: the secret scan found something; it is not published yet, so remove it from the commit$KEEP"
         fi
         ;;
@@ -172,8 +202,8 @@ bounded 60 git push --no-follow-tags --recurse-submodules=no origin "$HEAD_SHA:$
 P_RC=$?
 if [ "$P_RC" -ne 0 ]; then
   # A push can arrive and still report failure (a dropped connection, a timeout).
-  if ! ask_remote || [ "$R_TIP" != "$HEAD_SHA" ]; then
-    say "NOT PUSHED: refused, offline or timed out (a pre-push hook can also cause this)$NOTE; the commit is safe locally"
-  fi
+  ask_remote || say "NOT PUSHED: the remote stopped answering during the push; the commit is safe locally"
+  [ "$R_TIP" = "$HEAD_SHA" ] \
+    || say "NOT PUSHED: refused by the remote or by a pre-push hook, or cut off after 60 seconds; the commit is safe locally. If it happens again, find the cause (a secret in a commit is one): every later push will fail too"
 fi
 say "pushed $HEAD_SHA to $B$NOTE"
