@@ -1570,12 +1570,15 @@ word.
   `audit-suite-reads.sh --cover-from-selection` accepts a summary of a run that fell back (both in #14837, with the smaller cases found in
   review). The check for registration-only changes still reads a failed tool as an answer in two places, the `tr` of `_aff_label_map` and a
   `grep -q`. That is accepted: the check runs only without `--paths` and the whole-selection cache stores only with it, so neither
-  can put a narrower selection there. An invalid UTF-8 byte is read like any other: every `sed` of the derive and the feed for
-  invocations run in the C locale, and the other feeds keep their edges in both. BSD tools were not tested; one that refuses such a byte
-  would select everything.
+  can put a narrower selection there. The feeds and the path `sed` read an invalid UTF-8 byte like any other: every `sed` of the
+  derive and the feed for invocations run in the C locale, and the other feeds keep their lines in both. The price: a Unicode blank
+  (U+3000) behind a load word, or right before or behind an invocation word, can cost the line its edges. One place still loses such a
+  byte: in a UTF-8 locale bash's own regex refuses it in an assigned value, so an edge through that variable can be missing without a mark.
+  No tracked file has either. BSD tools were not tested; one that refuses such a byte would select everything.
 - **Limit: if no file descriptor is free when a command substitution starts, bash returns status 0 and empty text.** No mark is set, and a
-  narrower record or selection can be stored. The same holds for the git reads that build the diff. Where an empty answer is never right
-  it is refused: the probe list of a record, the shell options in the key, the checksum, and the body of a stored selection.
+  narrower record or selection can be stored. The same holds for the git reads that build the diff. Four places refuse an empty
+  answer: the probe list of a record, the shell options in the key, the checksum, and the body of a stored selection. Everywhere else the
+  limit stands.
 - **Decision 21, how a record is written.** `_adc_store` builds the body in a variable, takes the checksum from that variable and writes
   everything with one checked `printf`; before, the checksum came from the file, so a line lost in the write was certified as well. It
   stores nothing once a feed has failed in that run. A key whose code hash or shell options cannot be read turns the derive cache off.

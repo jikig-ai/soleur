@@ -85,3 +85,16 @@ run_health_dir: .soleur/runs/feat-one-shot-14651-affected-prepass-nul-and-killed
 | CQ3-r, CQ6, FS-2 (P3) | `-a` comment; staged line without a commit; form of the "goes on" sentence | code-quality, simplicity | text and one `elif` |
 | TF3, TF4, TF5, FS-3, FS-5, FS-6, FA1, FA3, FR-4 (P3) | test fixtures, names, records, ruling names | test-design, simplicity, architecture, pattern | corrected |
 | FS-1, FS-4 (P3) | three comments; the checked `cat` of the libs | simplicity | ledger cell corrected; both stay as they are (FS-4 is ruled, and harmless) |
+
+### Verification pass (head `50f51ade88`, 1 of 1 seat, P1 0, P2 0, P3 4)
+
+`fix-round-cap: escalate escalations=0 cap=2 source=tally shas= post_cap=0`
+
+| finding | fix (text or comment only) |
+|---|---|
+| V1 (older): an invalid byte in an assigned value still loses the edge in a UTF-8 locale | ADR-242 names the exception |
+| V2: the C locale costs a line with U+3000 right before or behind an invocation word its edges | runner comment and ADR-242 |
+| V3: "where an empty answer is never right it is refused" is not true of the label `tr` | ADR-242 names the four places and says the limit stands elsewhere |
+| V4: the contract's list, `SOLEUR_SUBAGENT=1` together with a sibling run, and `--print-selection` | two bullets reworded |
+
+A fix after this pass gets the full class panel over the whole fix diff.

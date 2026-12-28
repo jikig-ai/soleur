@@ -4144,7 +4144,8 @@ _affected_file_edges_uncached() {
   # and the split needs no temp file. The outer redirect hides grep's own messages. `-a`: without it GNU grep stops printing
   # lines when it finds a NUL byte (it looks ahead of the first line) and, in a UTF-8 locale, skips a matching line with an invalid byte.
   # `LC_ALL=C` for the same reason: in a UTF-8 locale neither `.` in sed nor `[^[:space:]]` in grep matches such a byte. In the C
-  # locale a Unicode blank (U+3000) is no blank, so a load word followed by one gives no edge.
+  # locale a Unicode blank (U+3000) is no blank: one behind a load word, or right before or behind an invocation word, can cost
+  # the line its edges.
   local _feed
   { _feed="$(grep -ahE '(^|[[:space:]])(source|\.)[[:space:]]+|from[[:space:]]+["'"'"']|require\(|import[[:space:]]+["'"'"']|import\(|load[[:space:]]+|^[[:space:]]*(import|from)[[:space:]]+[a-zA-Z0-9_.]' "$_f" | LC_ALL=C sed -E \
       -e "s/^.*(source|\.)[[:space:]]+['\"]?(\\\$\\(dirname[^)]*\\)[^'\"[:space:]]*).*/\2/" \

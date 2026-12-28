@@ -50,9 +50,9 @@ on. Take the one step that fits, before `SOLEUR_ALLOW_FULL_GATE=1`:
 
 - The full battery runs: let it finish, and no second run is needed; or stop it and run the same command once more.
 - A commit hook started the run: stop it and commit again, once.
-- Refused (rc 4), and the log shows a sibling full-gate run: use the bounded wait. Its relaunch is the second run, so
-  start no other one.
-- Refused (rc 4) without a sibling run (`SOLEUR_SUBAGENT=1`): run the same command once more.
+- Refused (rc 4) with `sibling full-gate run(s) already in flight` in the refusal: use the bounded wait. Its relaunch is
+  the second run, so start no other one.
+- Any other refusal (rc 4, such as `SOLEUR_SUBAGENT=1`), or a `--print-selection` run: run the same command once more.
 
 If the same status and file come back: 129 to 192 is a signal, probably memory, so wait for the other runs; for any
 other status fix that file or tool.
