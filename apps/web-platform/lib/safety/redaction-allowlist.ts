@@ -243,31 +243,46 @@ export function redactCommandForDisplay(command: string): string {
   return redactGithubSourcedText(command);
 }
 
-/** What follows ESC in a terminal code: a control sequence (colour, cursor), a character set, or a single letter. */
-const AFTER_ESC_RE = /^(\[[0-?]*[ -/]*|[ -/]*)[0-~]/;
+/** The terminal codes that ordinary tools print, behind their ESC: colour, cursor and erase, modes, character set, save and restore. */
+const KNOWN_CODE_RE = /^(?:\[[0-9;:]*[A-DGHJKm]|\[\?[0-9;]+[hl]|\(B|[78])/;
 
-/** The text behind a code. A cut code would take the first letter of a secret as its own last one: that letter stays. */
-function textAfterCode(part: string): string {
-  const code = AFTER_ESC_RE.exec(part);
-  if (!code) return part;
-  const fromLastLetter = part.slice(code[1].length);
-  return redactCommandForDisplay(fromLastLetter).startsWith("[redacted-") ? fromLastLetter : fromLastLetter.slice(1);
-}
+const redactionMarks = (text: string): number => text.split("[redacted-").length;
 
 /**
  * `redactCommandForDisplay` for what a command PRINTED, without its terminal codes (#14892). A code hides a secret from the
- * patterns in two ways: its last letter takes the word boundary before a token, or it splits the token. No single reading finds
- * both, so the text is redacted twice, with the codes gone and with each code as a boundary, and a line on which the two differ
- * is not shown (its mark is not a `[redacted-*]` one: those name a kind of secret). Left open: a token that a code splits AND that a letter or digit touches (neither reading finds it).
+ * patterns: its last letter takes the word boundary before a token, or it splits the token; and a code that was cut off takes the
+ * first letter of a name such as `AWS_SECRET=` as its own last one. No single reading finds all three, so the text is redacted
+ * with the codes gone, with each code as a boundary, and with each code's last letter read as text. A line is shown only if it has
+ * no unknown code, the first two agree, and the third finds nothing more behind any code. (`[line hidden]` is not a
+ * `[redacted-*]` mark: those name a kind of secret.)
+ * Left open: a token that a code splits and that a letter, digit or `_` touches or whose first letter a cut code took.
  * Not for a command an approver reads: there a dropped code could hide a part of what runs.
  */
 export function redactOutputForDisplay(output: string): string {
   if (typeof output !== "string") return "";
-  const [start, ...coded] = output.replaceAll("\u009b", "\u001b[").split("\u001b");
-  if (coded.length === 0) return redactCommandForDisplay(output);
-  const texts = [start, ...coded.map(textAfterCode)];
-  const joined = redactCommandForDisplay(texts.join("")).split("\n");
-  const bounded = redactCommandForDisplay(texts.join("\u001b")).replaceAll("\u001b", "").split("\n");
-  if (joined.length !== bounded.length) return "[output hidden]";
-  return joined.map((line, i) => (line === bounded[i] ? line : "[line hidden]")).join("\n");
+  const raw = output.replaceAll("\u009b", "\u001b[");
+  if (!raw.includes("\u001b")) return redactCommandForDisplay(output);
+  const parts = raw.split("\u001b");
+  const codeLengths = parts.map((part, i) => (i === 0 ? 0 : (KNOWN_CODE_RE.exec(part)?.[0].length ?? -1)));
+  const gone = parts.map((part, i) => part.slice(Math.max(codeLengths[i]!, 0)));
+  const letterKept = parts.map((part, i) => part.slice(Math.max(codeLengths[i]! - 1, 0)));
+
+  const lines = (texts: string[], code: string): string[] => redactCommandForDisplay(texts.join(code)).split("\n");
+  const joined = lines(gone, "");
+  const bounded = lines(gone, "\u001b");
+  const asText = lines(letterKept, "\u001b");
+  const known = parts.map((part, i) => (codeLengths[i] === -1 ? `\u001b${part}` : part)).join("").split("\n");
+  if ([bounded, asText, known].some((other) => other.length !== joined.length)) return "[output hidden]";
+  return joined
+    .map((line, i) => {
+      const read = bounded[i]!.split("\u001b");
+      const found = asText[i]!.split("\u001b");
+      const safe =
+        !known[i]!.includes("\u001b") &&
+        line === read.join("") &&
+        read.length === found.length &&
+        found.every((part, k) => redactionMarks(part) <= redactionMarks(read[k]!));
+      return safe ? line : "[line hidden]";
+    })
+    .join("\n");
 }

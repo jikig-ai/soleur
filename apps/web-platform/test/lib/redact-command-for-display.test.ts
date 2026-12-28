@@ -181,13 +181,11 @@ describe("redactOutputForDisplay", () => {
   test.each([
     ["behind a colour code", `${ESC}[31m${GHS}${ESC}[0m`, "[redacted-key]"],
     ["behind a character-set code", `${ESC}(B${GHS}`, "[redacted-key]"],
-    ["behind a rarer code of the same kind", `${ESC}%G${GHS}`, "[redacted-key]"],
     ["behind a cursor code", `${ESC}[?25h${GHS}`, "[redacted-key]"],
     ["behind a two-byte code", `${ESC}7${GHS}`, "[redacted-key]"],
     ["behind an 8-bit code", `\u009b31m${GHS}`, "[redacted-key]"],
     ["behind a code that reads like an address", `${ESC}[38:2::255:100:0m${GHS}`, "[redacted-key]"],
-    ["behind a cut code", `${ESC}[${GHS}`, "[redacted-key]"],
-    ["behind a bare ESC", `${ESC}${GHS}`, "[redacted-key]"],
+    ["with its name and a code between them", `GH_TOKEN=${ESC}[32m${GHS}${ESC}[0m`, "GH_TOKEN=[redacted-key]"],
   ])("a token %s is redacted", (_name, output, shown) => {
     expect(redactOutputForDisplay(output)).toBe(shown);
   });
@@ -203,8 +201,22 @@ describe("redactOutputForDisplay", () => {
     ["a JWT split behind the - of its signature", `${jwt.slice(0, jwt.indexOf("-") + 1)}${ESC}[0m${jwt.slice(jwt.indexOf("-") + 1)}`],
     ["a header with a code before its value", `Authorization: ${ESC}[31mBearer ${GHS}`],
     ["an address with a word right behind its code", `198.51.100.42${ESC}[0mactive`],
-  ])("%s: the two readings disagree, so only that line is hidden", (_name, line) => {
+    ["a token behind a bare ESC", `${ESC}${GHS}`],
+    ["a token behind a cut code", `${ESC}[${GHS}`],
+    ["a token behind a code that ordinary tools do not print", `${ESC}%G${GHS}`],
+    ["a name behind a bare ESC", `${ESC}PGPASSWORD=hunter2hunter2`],
+    ["a name behind a cut code that ends like a cursor code", `${ESC}[Authorization: Bearer hunter2hunter2`],
+    ["a name behind a cut colour code", `${ESC}[0;aws_secret_access_key=${"aB3".repeat(13)}x`],
+    ["a flag behind a bare ESC", `${ESC}--token hunter2hunter2`],
+    ["a name behind a cut code, with a coloured token before it", `${ESC}[31m${GHS} ${ESC}[Authorization: Bearer hunter2hunter2`],
+    ["a token split by a code that ends in a digit", `${slack.slice(0, 4)}${ESC}8${slack.slice(4)}`],
+    ["a link code", `see ${ESC}]8;;https://a.example${ESC}\\\\here${ESC}]8;;${ESC}\\\\`],
+  ])("%s: not safe to judge, so only that line is hidden", (_name, line) => {
     expect(redactOutputForDisplay(`before\n${line}\nafter`)).toBe("before\n[line hidden]\nafter");
+  });
+
+  test("a mark that runs over a line end hides the whole output", () => {
+    expect(redactOutputForDisplay(`Authorization:${ESC}[0m\n Bearer ${GHS}`)).toBe("[output hidden]");
   });
 
   test("a password with an address behind it does not survive", () => {
@@ -217,6 +229,7 @@ describe("redactOutputForDisplay", () => {
     expect(redactOutputForDisplay(`${ESC}[1mdiff --git a/x b/x${ESC}[m\n${ESC}[32m+${ESC}[m${ESC}[32mconst a = 1;${ESC}[m`)).toBe(
       "diff --git a/x b/x\n+const a = 1;",
     );
+    expect(redactOutputForDisplay(`${ESC}[2K${ESC}[1A${ESC}[2Kdone${ESC}[?25h\n${ESC}[38:2::255:100:0mok${ESC}(B${ESC}[m`)).toBe("done\nok");
   });
 
   test("text without codes is unchanged, bracketed words included", () => {
