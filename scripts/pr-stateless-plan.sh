@@ -17,7 +17,9 @@
 #
 # Guards: apps/web-platform/infra/pr-stateless-plan.test.sh (Guards 1 and 2).
 set -uo pipefail
-case "$-" in *x*) set +x; echo "pr-stateless-plan: refusing to run under xtrace (the environment holds a token)" >&2; exit 1 ;; esac
+case "$-" in
+  *x*) printf '[FATAL] refusing to run under xtrace: this script handles a live credential and -x would print it (see #7797)\n' >&2; exit 78 ;;
+esac
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit 1
 JQ_PROGRAM="$SCRIPT_DIR/lib/pr-stateless-plan.jq"
