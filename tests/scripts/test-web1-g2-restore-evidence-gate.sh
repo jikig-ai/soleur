@@ -366,11 +366,18 @@ expect_grade "refuses lone UTF-16 surrogate in JSON key cleanly (no crash)" 1 "l
 
 python3 -I - "$T/deep-nested.json" <<'PY'
 import sys
-# 1200 nested objects exceeds Python recursion limit via object_pairs_hook -> clean VERDICT=HOLD
+# 5000 nested objects: triggers RecursionError on Python <=3.12 or MAX_JSON_DEPTH=32 on Python 3.13+
 with open(sys.argv[1], "w", encoding="utf-8") as fh:
-    fh.write('{"a":' * 1200 + '1' + '}' * 1200)
+    fh.write('{"a":' * 5000 + '1' + '}' * 5000)
 PY
-expect_grade "refuses deeply nested JSON without RecursionError traceback" 1 "malformed_or_nonstandard_json" "$T/deep-nested.json"
+rc_deep=0
+out_deep="$(web1_g2_grade_restore_evidence "$T/deep-nested.json" --now "$NOW_FIXED" 2>&1)" || rc_deep=$?
+cases=$((cases + 1))
+if [[ "$rc_deep" -eq 1 && "$out_deep" == *"VERDICT=HOLD"* && "$out_deep" != *"Traceback"* && ( "$out_deep" == *"malformed_or_nonstandard_json"* || "$out_deep" == *"lc02_max_nesting_depth_exceeded"* ) ]]; then
+  pass "refuses deeply nested JSON cleanly without RecursionError traceback"
+else
+  fail "deeply nested JSON failed unexpectedly (rc=$rc_deep out='$out_deep')"
+fi
 
 python3 -I - "$T/deep-obj.json" <<'PY'
 import sys

@@ -28,13 +28,13 @@ _wg2_refuse_xtrace() {
   return 0
 }
 
-if ! _wg2_refuse_xtrace; then
+_wg2_refuse_xtrace || {
   _wg2_rc=$?
   if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then
     return "$_wg2_rc"
   fi
   exit "$_wg2_rc"
-fi
+}
 
 # Grade a Gate G2 restore-drill evidence bundle (schema: soleur.web1_g2_restore_evidence.v1).
 #
