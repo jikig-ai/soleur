@@ -355,8 +355,15 @@ if [[ -z "$_r3d_loc" ]]; then
   skip_or_fail "N13" "a UTF-8 locale (C.UTF-8, en_US.UTF-8)"
   skip_or_fail "N14" "a UTF-8 locale (C.UTF-8, en_US.UTF-8)"
 else
-  # sed's `[^/]` does not match an invalid byte in a UTF-8 locale, so the committed answer leaves the path alone.
-  cases=$((cases + 1)); np_row N13 $'a/\xff/../b' $'a/\xff/../b' "$_r3d_loc"
+  # sed's `[^/]` does not match an invalid byte in a UTF-8 locale, so the old chain left the path alone and its edge was lost. The
+  # function runs sed in the C locale (#14651). The old answer is the control: it shows that this locale has the fault.
+  cases=$((cases + 1))
+  _n13="$(NPI=$'a/\xff/../b' LC_ALL="$_r3d_loc" derive_run "$FXW" "$NP_ORACLE"'; _affected_normpath "$NPI"; old_np "$NPI"; printf "%s\n%s" "$_NP" "$_OLD"' 2>&1)"
+  if [[ "$_n13" == $'a/b\na/\xff/../b' ]]; then
+    pass "N13: a segment with an invalid byte in front of a .. is removed in a UTF-8 locale too"
+  else
+    fail "N13: new/old $(printf '%q' "${_n13:0:120}") (want a/b, then the path as it came)"
+  fi
   cases=$((cases + 1))
   _n14="$(LC_ALL="$_r3d_loc" derive_run "$FXW" 'sed() { echo x >> sed.calls; command sed "$@"; }; : > sed.calls
     _affected_normpath "a/b/../c"; a="$_NP $(wc -l < sed.calls | tr -d " ")"; _affected_normpath $'"'"'a/\xc3\xa9/../c'"'"'; printf "%s|%s %s" "$a" "$_NP" "$(( $(wc -l < sed.calls) > 0 ))"' 2>&1)"
@@ -1820,9 +1827,10 @@ _b18r=0; _b18="$(RCPT_PRE='unset -f _affected_split' DERIVE_BLOCK="$RCPT_SRC" de
 if [[ "$_b18r" == 2 && "$_b18" == "ERROR: affected derive failed: _affected_split is not defined" ]]; then pass "B18: receipt mode without the split helper exits 2 and prints no class"; else fail "B18: rc=$_b18r '${_b18:0:200}'"; fi
 
 # B19 census: every external command the block starts must report through the mark. The scan reads the block as shell text (quotes,
-# escapes and comments skipped). It reports every substitution, pipe, here-string and input redirect, and the commands it names. It
-# does not see a command held in a variable, a tool outside its list, a helper defined outside the block, or a second command inside
-# a reviewed substitution.
+# escapes and comments skipped) and reports the substitutions, pipes, here-strings and input redirects it finds, and the commands it names.
+# It finds a forgotten check; it proves nothing. Not seen, for example: a command held in a variable, in quotes or right behind a `)`, a
+# tool outside its list, a helper defined outside the block, a second command inside a reviewed substitution, and a pipe that reads like
+# a `case` pattern (`a|b ... )`).
 CENSUS="$TESTROOT/census.py"
 cat > "$CENSUS" <<'PY'
 import re, sys
@@ -1858,8 +1866,9 @@ while i < n:
     if c == '"': dq = not dq; i += 1; continue
     if s.startswith("$((", i) or (not dq and not test and s.startswith("((", i)):
         e = arith_end(s.index("((", i) + 2)
-        if re.search(r"\$\((?!\()|`", s[i:e]): out.append("command-in-arithmetic")
-        i = e; continue
+        if s[e-2:e] == "))":       # else a subshell that starts with a subshell: `((cmd); cmd)`
+            if re.search(r"\$\((?!\()|`", s[i:e]): out.append("command-in-arithmetic")
+            i = e; continue
     if s.startswith("$(", i):
         out.append("$(" + word(i + 2)); stack.append([dq, word(i + 2)]); dq = False; i += 2; continue
     if c == "`": out.append("backtick"); i += 1; continue
@@ -1903,7 +1912,7 @@ PY
 _cen_want='bare:eval $(printf |sed $(compgen $(compgen bare:eval bare:eval $(grep |sed $(grep $(grep $(grep |sort $(printf |tr'
 cases=$((cases + 1))
 _cen="$(python3 -I "$CENSUS" "$DERIVE_SRC" need-a 2>&1)"
-if [[ "$_cen" == "$_cen_want" ]]; then pass "B19: every command in the derive block is on the reviewed list and reports a failure, and each grep that reads a file has -a"; else fail "B19: $(printf '%s' "${_cen:0:900}" | head -20)"; fi
+if [[ "$_cen" == "$_cen_want" ]]; then pass "B19: every command that the scan finds in the derive block is on the reviewed list and reports a failure, and each grep that reads a file has -a"; else fail "B19: $(printf '%s' "${_cen:0:900}" | head -20)"; fi
 # B20: the scan sees what it is there for. Each line below, added to the block, must change its answer.
 cases=$((cases + 1))
 _b20=""; _b20n=0
@@ -1936,8 +1945,10 @@ done <<'MUT'
   while read -r l; do :; done < "$_f"
   read -r x <"$_f"
   read -r x <<EOT
+  ((grep -q x "$_f"); true)
+  ((grep x "$_f" | cat) && :)
 MUT
-if [[ -z "$_b20" && "$_b20n" == 24 ]]; then pass "B20: the scan reports a new command in each of $_b20n spellings"; else fail "B20: unseen: '$_b20' (rows $_b20n)"; fi
+if [[ -z "$_b20" && "$_b20n" == 26 ]]; then pass "B20: the scan reports a new command in each of $_b20n spellings"; else fail "B20: unseen: '$_b20' (rows $_b20n)"; fi
 
 # B21: only an identifier enters the variable map on the fast path. The real grep lets no other line through, so a stand-in hands
 # them over and the regexes (which stay the definition) must refuse them.
@@ -2004,22 +2015,32 @@ cases=$((cases + 1)); nul_row N2 imp.ts $'import { z } from \'./lib/z.ts\';\n' '
 cases=$((cases + 1)); nul_row N4 run.sh $'bash lib/x.sh\n' '^lib/x.sh '
 cases=$((cases + 1)); nul_row N5 cat.sh $'cat "$HERE/lib/x.sh"\n' '^lib/x.sh '
 # NB1: here the byte sits on the matched line itself. bash drops it and warns; the warning must not reach the user. (The feed for
-# invocations: in the feed for loads, sed has already cut the line behind the name.)
+# invocations and the one for assignments: in the feed for loads, sed has already cut the line behind the name.)
 cases=$((cases + 1))
-printf 'bash lib/x.sh # \0\n' > "$FXN/same-line.sh"
+printf 'VN="lib/none.sh" # \0\nbash lib/x.sh # \0\n' > "$FXN/same-line.sh"
 _n6="$(derive_run "$FXN" '_affected_reset_edges; _affected_file_edges same-line.sh; printf "%s|%s|END" "${_AC_EDGES[*]-}" "$_AFF_FEED_BROKEN"' 2>&1)"
 if [[ "$_n6" == '^lib/x.sh||END' ]]; then pass "NB1: a NUL byte on the matched line keeps the edge and prints nothing"; else fail "NB1: '${_n6:0:200}'"; fi
 # NB2: a byte that is no valid UTF-8 on the matched line. In a UTF-8 locale `.` in sed does not match it, so sed left the tail on the
 # name. The instrument is the locale: without one that reads UTF-8 the row proves nothing.
 _utf8="$(locale -a 2>/dev/null | grep -iE '^(C|en_US)\.utf-?8$' | head -n 1)" || true
-if [[ -z "$_utf8" ]]; then
-  if [[ -n "${CI:-}" ]]; then cases=$((cases + 1)); fail "NB2: no UTF-8 locale on a CI host"; else SKIPPED=$((SKIPPED + 1)); echo "  [skip] NB2: no UTF-8 locale here"; fi
+_n7c=""; [[ -z "$_utf8" ]] || _n7c="$(printf 'a\377\n' | LC_ALL="$_utf8" sed -E 's/a.*/x/' 2>/dev/null | od -An -tx1 | tr -d ' \n')" || _n7c=""
+_n8c=""; [[ -z "$_utf8" ]] || _n8c="$(printf 'a \377\n' | LC_ALL="$_utf8" grep -acE '[[:space:]][^[:space:]]' 2>/dev/null)" || true
+if [[ "$_n7c" != 78ff0a ]]; then
+  skip_or_fail "NB2" "a UTF-8 locale in which sed does not match an invalid byte"
 else
   cases=$((cases + 1))
   printf 'load "lib/y.bash" # \377\n' > "$FXN/latin.bats"
-  _n7c="$(printf 'a\377\n' | LC_ALL="$_utf8" sed -E 's/a.*/x/' | od -An -tx1 | tr -d ' \n')"
   _n7="$(LC_ALL="$_utf8" derive_run "$FXN" '_affected_reset_edges; _affected_file_edges latin.bats; printf "%s|%s|END" "${_AC_EDGES[*]-}" "$_AFF_FEED_BROKEN"' 2>&1)"
-  if [[ "$_n7c" == 78ff0a && "$_n7" == '^lib/y.bash||END' ]]; then pass "NB2: an invalid byte on the matched line keeps the edge under $_utf8"; else fail "NB2: locale control $_n7c (want 78ff0a), '${_n7:0:200}'"; fi
+  if [[ "$_n7" == '^lib/y.bash||END' ]]; then pass "NB2: an invalid byte on the matched line keeps the edge under $_utf8"; else fail "NB2: '${_n7:0:200}'"; fi
+fi
+# NB3: the byte is the first one behind the invocation word. `[^[:space:]]` in grep does not match it there, so grep skipped the line.
+if [[ "$_n8c" != 0 ]]; then
+  skip_or_fail "NB3" "a UTF-8 locale in which grep does not match an invalid byte"
+else
+  cases=$((cases + 1))
+  printf 'bash \377t.sh lib/x.sh\n' > "$FXN/first-byte.sh"
+  _n8="$(LC_ALL="$_utf8" derive_run "$FXN" '_affected_reset_edges; _affected_file_edges first-byte.sh; printf "%s|%s|END" "${_AC_EDGES[*]-}" "$_AFF_FEED_BROKEN"' 2>&1)"
+  if [[ "$_n8" == '^lib/x.sh||END' ]]; then pass "NB3: an invalid byte behind the invocation word keeps the edges of the line under $_utf8"; else fail "NB3: '${_n8:0:200}'"; fi
 fi
 # N3: the assignment feed only fills the variable map, and the feeds that use the map read the same file; so the row reads the map.
 cases=$((cases + 1))
@@ -2046,7 +2067,7 @@ if (( PASS + FAIL != cases )); then
   echo "[FATAL] verdict mismatch: PASS($PASS)+FAIL($FAIL) != cases($cases) — a row was skipped" >&2
   exit 2
 fi
-MIN_CASES=232
+MIN_CASES=233
 if (( cases + SKIPPED < MIN_CASES )); then
   echo "[FATAL] only $cases cases ran (+$SKIPPED skipped) — below the $MIN_CASES floor" >&2
   exit 2

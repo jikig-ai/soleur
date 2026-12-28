@@ -3859,8 +3859,8 @@ _affected_normpath() {
     case "$_NP" in *../*|*/..) ;; *) break ;; esac
     case "$_NP" in
       *[![:ascii:]]*|*$'\n'*)
-        # sed decides here: what `[^/]` matches in a non-ASCII byte depends on the locale.
-        _NP="$(printf '%s' "$_NP" | sed -e 's|^\./||' -e 's|/\./|/|g' -e 's|[^/][^/]*/\.\./||g' -e 's|[^/][^/]*/\.\.$||')" \
+        # sed decides here, in the C locale: in a UTF-8 one its `[^/]` does not match an invalid byte, and the segment would stay.
+        _NP="$(printf '%s' "$_NP" | LC_ALL=C sed -e 's|^\./||' -e 's|/\./|/|g' -e 's|[^/][^/]*/\.\./||g' -e 's|[^/][^/]*/\.\.$||')" \
           || { _affected_feed_broken "${_f:-unknown}" "$?"; break; }
         continue
         ;;
@@ -4143,7 +4143,8 @@ _affected_file_edges_uncached() {
   # The same shape for all four passes: the output is captured, so the status of every stage is read before a line of it is used,
   # and the split needs no temp file. The outer redirect hides grep's own messages. `-a`: without it GNU grep stops printing
   # lines when it finds a NUL byte (it looks ahead of the first line) and, in a UTF-8 locale, skips a matching line with an invalid byte.
-  # `LC_ALL=C` for the same reason: in a UTF-8 locale `.` in sed does not match such a byte, and the tail would stay on the name.
+  # `LC_ALL=C` for the same reason: in a UTF-8 locale neither `.` in sed nor `[^[:space:]]` in grep matches such a byte. In the C
+  # locale a Unicode blank (U+3000) is no blank, so a load word followed by one gives no edge.
   local _feed
   { _feed="$(grep -ahE '(^|[[:space:]])(source|\.)[[:space:]]+|from[[:space:]]+["'"'"']|require\(|import[[:space:]]+["'"'"']|import\(|load[[:space:]]+|^[[:space:]]*(import|from)[[:space:]]+[a-zA-Z0-9_.]' "$_f" | LC_ALL=C sed -E \
       -e "s/^.*(source|\.)[[:space:]]+['\"]?(\\\$\\(dirname[^)]*\\)[^'\"[:space:]]*).*/\2/" \
@@ -4223,7 +4224,7 @@ _affected_file_edges_uncached() {
   local _l _tok _inv_words='source|\.|bash|sh|python3?|node|bun'
   # A leaf follows only the words that load code (`source`, `.`), including through a variable.
   (( _is_leaf )) && _inv_words='source|\.'
-  { _feed="$(grep -ahE "(^|[[:space:](&|;])(${_inv_words})[[:space:]]+[\"']?[^[:space:]]" "$_f"; _affected_feed_rc "$?")" || _affected_feed_broken "$_f" "$?"; } 2>/dev/null
+  { _feed="$(LC_ALL=C grep -ahE "(^|[[:space:](&|;])(${_inv_words})[[:space:]]+[\"']?[^[:space:]]" "$_f"; _affected_feed_rc "$?")" || _affected_feed_broken "$_f" "$?"; } 2>/dev/null
   _affected_split "$_feed" $'\n'
   for _l in ${_ASL[@]+"${_ASL[@]}"}; do
     _affected_resolve_vars "$_l"; _l="$_RV"
