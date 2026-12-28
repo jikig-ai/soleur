@@ -14,12 +14,15 @@
 set -uo pipefail
 umask 077
 
+unset SSLKEYLOGFILE CURL_CA_BUNDLE SSL_CERT_FILE SSL_CERT_DIR CURL_HOME HOSTALIASES LOCALDOMAIN RES_OPTIONS
+
 DEV="/dev/disk/by-id/scsi-0HC_Volume_${volume_id}"
 MNT="/mnt/data"
 MAPPER_NAME="workspaces"
 MAPPER_DEV="/dev/mapper/$${MAPPER_NAME}"
 LUKS_MONITOR_PROFILE="primary"
 BS_URL='${betterstack_ingest_url}'
+BS_TOKEN='${betterstack_logs_token}'
 HOST_LABEL='${host_name}'
 RUN_ID='${run_id}'
 EXPECTED_LUKS_UUID='${expected_luks_uuid}'
@@ -31,30 +34,51 @@ if [ "$${BS_URL}" != "$${BS_URL_PINNED}" ] || [[ ! "$${HOST_LABEL}" =~ ^soleur-w
   echo "web1-luks-rehearsal adopt: refusing — ingest URL or host label does not match pinned contract" >&2
   exit 1
 fi
+if [ -z "$${BS_TOKEN}" ] || [[ ! "$${BS_TOKEN}" =~ ^[A-Za-z0-9._~+/=-]+$ ]]; then
+  echo "web1-luks-rehearsal adopt: refusing — invalid or empty Better Stack ingest token" >&2
+  exit 1
+fi
+if [[ ! "$${EXPECTED_LUKS_UUID}" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] \
+  || [[ ! "$${EXPECTED_HEADER_SHA256}" =~ ^[0-9a-f]{64}$ ]] \
+  || [[ ! "$${EXPECTED_SENTINEL_SHA256}" =~ ^[0-9a-f]{64}$ ]]; then
+  echo "web1-luks-rehearsal adopt: refusing — missing or malformed Phase A expected digests" >&2
+  exit 1
+fi
 
-KEY_FILE="$(mktemp /dev/shm/rehearsal-luks-key.XXXXXX)"
-HDR_FILE="$(mktemp /dev/shm/rehearsal-luks-hdr.XXXXXX)"
+KEY_FILE="$(mktemp /dev/shm/rehearsal-luks-key.XXXXXX)" || { echo "adopt: mktemp KEY_FILE failed" >&2; exit 1; }
+HDR_FILE="$(mktemp /dev/shm/rehearsal-luks-hdr.XXXXXX)" || { rm -f "$${KEY_FILE}"; echo "adopt: mktemp HDR_FILE failed" >&2; exit 1; }
 cleanup() {
   shred -u "$${KEY_FILE}" 2>/dev/null || rm -f "$${KEY_FILE}"
   shred -u "$${HDR_FILE}" 2>/dev/null || rm -f "$${HDR_FILE}"
+  for _f in /var/lib/cloud/instances/*/user-data* /var/lib/cloud/instances/*/scripts/*; do
+    if [ -f "$${_f}" ]; then
+      shred -u "$${_f}" 2>/dev/null || rm -f "$${_f}"
+    fi
+  done
 }
 trap cleanup EXIT
 
 emit() {
-  local stage="$1" level="$2" detail="$3"
-  printf 'header = "Authorization: Bearer %s"\n' '${betterstack_logs_token}' \
-    | curl --disable --noproxy '*' --connect-timeout 5 -m 10 -sf -X POST "$${BS_URL}" \
-        -K - \
-        -H 'Content-Type: application/json' \
-        --data-raw "{\"message\":\"SOLEUR_WEB1_LUKS_REHEARSAL phase=adopt run_id=$${RUN_ID} stage=$${stage} $${detail}\",\"level\":\"$${level}\",\"host_name\":\"$${HOST_LABEL}\"}" \
-        >/dev/null 2>&1 || true
+  local stage="$1" level="$2" detail="$3" payload="" http_code=""
+  payload="$(python3 -c 'import json,sys; print(json.dumps({"message": f"SOLEUR_WEB1_LUKS_REHEARSAL phase=adopt run_id={sys.argv[1]} stage={sys.argv[2]} {sys.argv[3]}", "level": sys.argv[4], "host_name": sys.argv[5]}))' "$${RUN_ID}" "$${stage}" "$${detail}" "$${level}" "$${HOST_LABEL}")" || return 1
+  http_code="$(curl --disable --noproxy '*' --proto =https --proto-redir =https --connect-timeout 5 -m 10 --retry 3 --retry-delay 2 --retry-all-errors -sS -o /dev/null -w '%%{http_code}' -X POST "$${BS_URL}" \
+    -K - \
+    -H 'Content-Type: application/json' \
+    --data-raw "$${payload}" < <(printf 'header = "Authorization: Bearer %s"\n' "$${BS_TOKEN}"))" || {
+      echo "adopt: emit stage=$${stage} failed (http=$${http_code:-err})" >&2
+      return 1
+    }
+  case "$${http_code}" in
+    2??) return 0 ;;
+    *) echo "adopt: emit stage=$${stage} unexpected http=$${http_code}" >&2; return 1 ;;
+  esac
 }
 
-emit start info "status=started profile=$${LUKS_MONITOR_PROFILE}"
+emit start info "status=started profile=$${LUKS_MONITOR_PROFILE}" || true
 
 export DEBIAN_FRONTEND=noninteractive
-if ! apt-get update -qq || ! apt-get install -y -qq cryptsetup e2fsprogs util-linux >/dev/null 2>&1; then
-  emit deps fatal "status=failed reason=apt_install_failed"
+if ! apt-get -o DPkg::Lock::Timeout=120 update -qq || ! apt-get -o DPkg::Lock::Timeout=120 install -y -qq cryptsetup e2fsprogs util-linux; then
+  emit deps fatal "status=failed reason=apt_install_failed" || true
   exit 1
 fi
 
@@ -69,74 +93,83 @@ for _i in $(seq 1 60); do
 done
 ATTACH_END="$(date +%s)"
 ATTACH_SECONDS=$((ATTACH_END - ATTACH_START))
-if [ "$${ATTACHED}" -ne 1 ] || [ "$${ATTACH_SECONDS}" -ge 300 ]; then
-  emit attach fatal "status=failed attach_seconds=$${ATTACH_SECONDS}"
+if [ "$${ATTACHED}" -ne 1 ] || [ "$${ATTACH_SECONDS}" -lt 0 ] || [ "$${ATTACH_SECONDS}" -ge 300 ]; then
+  emit attach fatal "status=failed attach_seconds=$${ATTACH_SECONDS}" || true
   exit 1
 fi
 
 # Invariant 1: zero server-side automount before cryptsetup open.
 if [ -n "$(findmnt -rn -S "$${DEV}" 2>/dev/null || true)" ]; then
-  emit automount_check fatal "status=failed reason=unexpected_automount"
+  emit automount_check fatal "status=failed reason=unexpected_automount" || true
   exit 1
 fi
 
 # Invariant 2: no format/overwrite — raw device must still report crypto_LUKS.
 RAW_FS="$(blkid -o value -s TYPE "$${DEV}" 2>/dev/null || true)"
 if [ "$${RAW_FS}" != "crypto_LUKS" ]; then
-  emit blkid_check fatal "status=failed reason=not_crypto_luks fs_type=$${RAW_FS:-none}"
+  emit blkid_check fatal "status=failed reason=not_crypto_luks fs_type=$${RAW_FS:-none}" || true
   exit 1
 fi
 
 # Invariant 3: byte-identical LUKS2 UUID and LUKS2 header SHA-256 preservation.
 ACTUAL_LUKS_UUID="$(cryptsetup luksUUID "$${DEV}" 2>/dev/null | tr -d '[:space:]')"
 if [ "$${ACTUAL_LUKS_UUID}" != "$${EXPECTED_LUKS_UUID}" ]; then
-  emit uuid_check fatal "status=failed reason=luks_uuid_mismatch actual=$${ACTUAL_LUKS_UUID:-none}"
+  emit uuid_check fatal "status=failed reason=luks_uuid_mismatch actual=$${ACTUAL_LUKS_UUID:-none}" || true
   exit 1
 fi
 
 rm -f "$${HDR_FILE}"
 if ! cryptsetup luksHeaderBackup "$${DEV}" --header-backup-file "$${HDR_FILE}"; then
-  emit header_check fatal "status=failed reason=header_backup_failed"
+  emit header_check fatal "status=failed reason=header_backup_failed" || true
   exit 1
 fi
 ACTUAL_HEADER_SHA256="$(sha256sum "$${HDR_FILE}" | awk '{print $1}')"
 shred -u "$${HDR_FILE}" 2>/dev/null || rm -f "$${HDR_FILE}"
 if [ "$${ACTUAL_HEADER_SHA256}" != "$${EXPECTED_HEADER_SHA256}" ]; then
-  emit header_check fatal "status=failed reason=header_sha256_mismatch actual=$${ACTUAL_HEADER_SHA256:-none}"
+  emit header_check fatal "status=failed reason=header_sha256_mismatch actual=$${ACTUAL_HEADER_SHA256:-none}" || true
   exit 1
 fi
 
 # Invariant 4 & 5: primary-mapper unlock (/dev/mapper/workspaces) without formatting + sentinel readback.
-printf '%s' '${luks_passphrase}' > "$${KEY_FILE}"
-chmod 0400 "$${KEY_FILE}"
-
-if ! cryptsetup open --type luks2 --key-file "$${KEY_FILE}" "$${DEV}" "$${MAPPER_NAME}"; then
-  emit open fatal "status=failed reason=luks_open_failed"
+if ! printf '%s' '${luks_passphrase}' > "$${KEY_FILE}" || ! chmod 0400 "$${KEY_FILE}"; then
+  emit keyfile fatal "status=failed reason=keyfile_write_failed" || true
   exit 1
 fi
 
-mkdir -p "$${MNT}"
-if ! mount -o ro "$${MAPPER_DEV}" "$${MNT}"; then
-  emit mount fatal "status=failed reason=mount_ro_failed"
+if ! cryptsetup open --type luks2 --key-file "$${KEY_FILE}" "$${DEV}" "$${MAPPER_NAME}"; then
+  emit open fatal "status=failed reason=luks_open_failed" || true
+  exit 1
+fi
+
+if ! mkdir -p "$${MNT}" || ! mount -o ro "$${MAPPER_DEV}" "$${MNT}"; then
+  emit mount fatal "status=failed reason=mount_ro_failed" || true
   exit 1
 fi
 
 SENTINEL_PATH="$${MNT}/.web1-luks-rehearsal-sentinel"
 if [ ! -f "$${SENTINEL_PATH}" ]; then
-  emit sentinel fatal "status=failed reason=sentinel_missing"
+  emit sentinel fatal "status=failed reason=sentinel_missing" || true
   exit 1
 fi
 ACTUAL_SENTINEL_SHA256="$(sha256sum "$${SENTINEL_PATH}" | awk '{print $1}')"
 if [ "$${ACTUAL_SENTINEL_SHA256}" != "$${EXPECTED_SENTINEL_SHA256}" ]; then
-  emit sentinel fatal "status=failed reason=sentinel_sha256_mismatch actual=$${ACTUAL_SENTINEL_SHA256:-none}"
+  emit sentinel fatal "status=failed reason=sentinel_sha256_mismatch actual=$${ACTUAL_SENTINEL_SHA256:-none}" || true
   exit 1
 fi
 
-umount "$${MNT}" || true
-cryptsetup close "$${MAPPER_NAME}" || true
+if ! umount "$${MNT}"; then
+  emit umount fatal "status=failed reason=umount_failed" || true
+  exit 1
+fi
+if ! cryptsetup close "$${MAPPER_NAME}"; then
+  emit close fatal "status=failed reason=cryptsetup_close_failed" || true
+  exit 1
+fi
 
-emit complete info "status=ok profile=$${LUKS_MONITOR_PROFILE} mapper=$${MAPPER_DEV} attach_seconds=$${ATTACH_SECONDS} automount_observed=false blkid_type=$${RAW_FS} luks_uuid_match=true header_sha256_match=true sentinel_sha256_match=true"
+if ! emit complete info "status=ok profile=$${LUKS_MONITOR_PROFILE} mapper=$${MAPPER_DEV} attach_seconds=$${ATTACH_SECONDS} automount_observed=false blkid_type=$${RAW_FS} luks_uuid_match=true header_sha256_match=true sentinel_sha256_match=true"; then
+  echo "adopt: fatal — failed to emit complete marker to Better Stack" >&2
+  exit 1
+fi
 cleanup
-echo o > /proc/sysrq-trigger
-sleep 60
-exit 1
+systemctl poweroff --no-block 2>/dev/null || echo o > /proc/sysrq-trigger
+exit 0

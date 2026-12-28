@@ -14,15 +14,16 @@
 #        - asymmetric protection.delete: rehearsal == false, prod == true
 #        - rehearsal name starts with soleur-web1-luks-rehearsal-, prod name == soleur-web-platform-data-luks
 #   2. web1_luks_rehearsal_grade_evidence <evidence_json>
-#      Verifies the redacted Layer 2 rehearsal evidence JSON artifact (seed + detach + adopt + teardown):
-#        - server_type in {cpx22, cpx32}, max_hours in 1..72, worst_case_vat_incl_eur <= 10.00
-#        - seed_complete == true, detach_unassigned_verified == true, adopt_complete == true
-#        - attach_seconds < 300 (both seed and adopt)
-#        - automount_observed == false (both seed and adopt)
-#        - adopt blkid_type == "crypto_LUKS", luks_uuid_match == true, header_sha256_match == true,
-#          sentinel_sha256_match == true, mapper == "/dev/mapper/workspaces", profile == "primary"
-#        - teardown_zero_orphans == true (servers/volumes/primary_ips/firewalls/ssh_keys/snapshots == 0)
+#      Verifies the redacted Layer 2 rehearsal evidence JSON artifact (nested schema
+#      `soleur.web1_luks_rehearsal_evidence.v1`):
 #        - nonreusable_for_ac2_exact_tuple == true (supplemental provider research boundary preserved)
+#        - server_type in {cpx22, cpx32}, max_hours in 1..72, finite worst_case_vat_incl_eur in (0, 10.00]
+#        - seed: { status == "ok", 0 <= attach_seconds < 300, automount_observed == false }
+#        - detach: { volume_unassigned_verified == true }
+#        - adopt: { status == "ok", profile == "primary", mapper == "/dev/mapper/workspaces",
+#            0 <= attach_seconds < 300, automount_observed == false, blkid_type == "crypto_LUKS",
+#            luks_uuid_match == true, header_sha256_match == true, sentinel_sha256_match == true }
+#        - teardown: { destroy_ok == true, surviving_rehearsal_resources == 0 (strict int, not bool) }
 #
 # Never exits the caller shell when sourced; returns 0 (PASS) or 1 (HOLD).
 
@@ -37,9 +38,12 @@ import json
 import re
 import sys
 
+def reject_const(val):
+    raise ValueError(f"non-standard JSON constant {val!r}")
+
 try:
     with open(sys.argv[1], encoding="utf-8") as fh:
-        doc = json.load(fh)
+        doc = json.load(fh, parse_constant=reject_const)
 except Exception as exc:
     print(f"HOLD reason=invalid_json detail={exc}")
     sys.exit(1)
@@ -123,11 +127,15 @@ web1_luks_rehearsal_grade_evidence() {
   fi
   python3 - "$json_path" <<'PY'
 import json
+import math
 import sys
+
+def reject_const(val):
+    raise ValueError(f"non-standard JSON constant {val!r}")
 
 try:
     with open(sys.argv[1], encoding="utf-8") as fh:
-        doc = json.load(fh)
+        doc = json.load(fh, parse_constant=reject_const)
 except Exception as exc:
     print(f"HOLD reason=invalid_json detail={exc}")
     sys.exit(1)
@@ -147,7 +155,7 @@ if not isinstance(mh, int) or isinstance(mh, bool) or mh < 1 or mh > 72:
     errors.append("invalid_max_hours")
 
 cost = doc.get("worst_case_vat_incl_eur")
-if not isinstance(cost, (int, float)) or isinstance(cost, bool) or cost <= 0 or cost > 10.0:
+if not isinstance(cost, (int, float)) or isinstance(cost, bool) or not math.isfinite(cost) or cost <= 0 or cost > 10.0:
     errors.append("spend_cap_exceeded")
 
 seed = doc.get("seed") if isinstance(doc.get("seed"), dict) else {}
@@ -188,7 +196,8 @@ if adopt.get("profile") != "primary":
 
 if teardown.get("destroy_ok") is not True:
     errors.append("teardown_destroy_not_ok")
-if teardown.get("surviving_rehearsal_resources") != 0:
+surv = teardown.get("surviving_rehearsal_resources")
+if not isinstance(surv, int) or isinstance(surv, bool) or surv != 0:
     errors.append("teardown_orphans_remaining")
 
 if errors:

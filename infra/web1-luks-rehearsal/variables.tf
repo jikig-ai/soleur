@@ -12,6 +12,11 @@ variable "betterstack_logs_token" {
   type        = string
   sensitive   = true
   default     = ""
+
+  validation {
+    condition     = var.betterstack_logs_token == "" || can(regex("^[A-Za-z0-9._~+/=-]+$", var.betterstack_logs_token))
+    error_message = "betterstack_logs_token must be empty or contain only safe token characters."
+  }
 }
 
 variable "betterstack_ingest_url" {

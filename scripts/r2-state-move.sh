@@ -106,7 +106,7 @@ readonly -a SHARED_EXCLUDED_KEYS=(
   "telegram-bridge/terraform.tfstate"
 )
 # Ruled by CTO agent, 2026-12-14 (P4-27): keys born on the Soleur host, already in SHARED_BUCKET there.
-# Never read, written or deleted; the Soleur-side checks treat them as absent. Index 11.
+# Never read, written or deleted; the Soleur-side checks treat them as absent. Index 11+.
 readonly -a SHARED_NATIVE_KEYS=(
   "factory-orchestrator/terraform.tfstate"
   "web-platform/cf-sandbox-trial/terraform.tfstate"

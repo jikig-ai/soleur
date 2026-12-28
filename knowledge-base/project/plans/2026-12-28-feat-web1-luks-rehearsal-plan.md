@@ -69,7 +69,7 @@ Per binding CTO Technical Rulings Items 1–2 (`2026-12-28`), this strictly non-
 ## Scope Boundaries
 
 - **In scope:**
-  - `infra/web1-luks-rehearsal/{main.tf,variables.tf,rehearsal.tf,outputs.tf,cloud-init-seed.sh.tftpl,cloud-init-adopt.sh.tftpl,.terraform.lock.hcl,.pr-plan-skip,.gitignore,main.test.sh,tests/rehearsal-guardrails.tftest.hcl}`
+  - `infra/web1-luks-rehearsal/{main.tf,variables.tf,rehearsal.tf,outputs.tf,cloud-init-seed.sh,cloud-init-adopt.sh,.terraform.lock.hcl,.pr-plan-skip,.gitignore,main.test.sh,tests/rehearsal-guardrails.tftest.hcl}`
   - `scripts/web1-luks-rehearsal-plan-shape.sh`
   - `tests/scripts/lib/web1-luks-rehearsal-gate.sh`
   - `.github/workflows/web1-luks-rehearsal.yml`

@@ -35,6 +35,21 @@ run "default_seed_within_cfo_nte_and_pinned" {
     condition     = output.worst_case_vat_incl_eur > 0 && output.worst_case_vat_incl_eur <= 10.00
     error_message = "Default cpx22 4h rehearsal must stay strictly within EUR 10.00 VAT-inclusive cap."
   }
+
+  assert {
+    condition     = hcloud_volume.rehearsal_luks.format == null && hcloud_volume.rehearsal_luks.delete_protection == false
+    error_message = "Rehearsal volume must pin format=null and delete_protection=false."
+  }
+
+  assert {
+    condition     = hcloud_volume_attachment.rehearsal_luks[0].automount == false
+    error_message = "Rehearsal volume attachment must pin automount=false."
+  }
+
+  assert {
+    condition     = alltrue([for r in hcloud_firewall.rehearsal.rule : r.direction == "out"])
+    error_message = "Rehearsal firewall must carry outbound rules only (deny-all inbound)."
+  }
 }
 
 run "cpx32_72h_worst_case_within_cfo_nte" {
@@ -190,5 +205,29 @@ run "reject_excess_volume_size" {
 
   expect_failures = [
     var.volume_size_gb,
+  ]
+}
+
+run "reject_unsafe_betterstack_token_chars" {
+  command = plan
+
+  variables {
+    betterstack_logs_token = "tok'$(id)"
+  }
+
+  expect_failures = [
+    var.betterstack_logs_token,
+  ]
+}
+
+run "reject_malformed_expected_header_sha256" {
+  command = plan
+
+  variables {
+    expected_header_sha256 = "not-a-sha256"
+  }
+
+  expect_failures = [
+    var.expected_header_sha256,
   ]
 }

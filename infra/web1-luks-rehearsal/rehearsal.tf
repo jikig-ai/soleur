@@ -103,19 +103,6 @@ resource "hcloud_volume" "rehearsal_luks" {
   }
 }
 
-resource "hcloud_primary_ip" "rehearsal" {
-  name              = "${local.rehearsal_base_name}-ipv4"
-  type              = "ipv4"
-  auto_delete       = true
-  location          = var.location
-  delete_protection = false
-
-  labels = {
-    app        = "soleur-web1-luks-rehearsal"
-    managed_by = "terraform"
-  }
-}
-
 locals {
   rehearsal_user_data = var.rehearsal_phase == "seed" ? templatefile("${path.module}/cloud-init-seed.sh", {
     volume_id              = tostring(hcloud_volume.rehearsal_luks.id)
@@ -150,7 +137,6 @@ resource "hcloud_server" "rehearsal" {
 
   public_net {
     ipv4_enabled = true
-    ipv4         = hcloud_primary_ip.rehearsal.id
     ipv6_enabled = false
   }
 
