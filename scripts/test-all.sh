@@ -4143,8 +4143,9 @@ _affected_file_edges_uncached() {
   # The same shape for all four passes: the output is captured, so the status of every stage is read before a line of it is used,
   # and the split needs no temp file. The outer redirect hides grep's own messages. `-a`: without it GNU grep stops printing
   # lines when it finds a NUL byte (it looks ahead of the first line) or, in a UTF-8 locale, a matching line with an invalid byte.
+  # `LC_ALL=C` for the same reason: in a UTF-8 locale `.` in sed does not match such a byte, and the tail would stay on the name.
   local _feed
-  { _feed="$(grep -ahE '(^|[[:space:]])(source|\.)[[:space:]]+|from[[:space:]]+["'"'"']|require\(|import[[:space:]]+["'"'"']|import\(|load[[:space:]]+|^[[:space:]]*(import|from)[[:space:]]+[a-zA-Z0-9_.]' "$_f" | sed -E \
+  { _feed="$(grep -ahE '(^|[[:space:]])(source|\.)[[:space:]]+|from[[:space:]]+["'"'"']|require\(|import[[:space:]]+["'"'"']|import\(|load[[:space:]]+|^[[:space:]]*(import|from)[[:space:]]+[a-zA-Z0-9_.]' "$_f" | LC_ALL=C sed -E \
       -e "s/^.*(source|\.)[[:space:]]+['\"]?(\\\$\\(dirname[^)]*\\)[^'\"[:space:]]*).*/\2/" \
       -e "s/^.*(source|\.)[[:space:]]+['\"]?([^'\"[:space:]]+).*/\2/" \
       -e "s/^.*from[[:space:]]+['\"]([^'\"]+).*/\1/" \

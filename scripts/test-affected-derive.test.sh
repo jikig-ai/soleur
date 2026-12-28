@@ -2003,11 +2003,24 @@ cases=$((cases + 1)); nul_row N1 load.bats $'load \'lib/y.bash\'\n' '^lib/y.bash
 cases=$((cases + 1)); nul_row N2 imp.ts $'import { z } from \'./lib/z.ts\';\n' '^lib/z.ts '
 cases=$((cases + 1)); nul_row N4 run.sh $'bash lib/x.sh\n' '^lib/x.sh '
 cases=$((cases + 1)); nul_row N5 cat.sh $'cat "$HERE/lib/x.sh"\n' '^lib/x.sh '
-# N6: here the byte sits on the matched line itself. bash drops it and warns; the warning must not reach the user.
+# NB1: here the byte sits on the matched line itself. bash drops it and warns; the warning must not reach the user. (The feed for
+# invocations: in the feed for loads, sed has already cut the line behind the name.)
 cases=$((cases + 1))
-printf 'load "lib/y.bash" # \0\n' > "$FXN/same-line.bats"
-_n6="$(derive_run "$FXN" '_affected_reset_edges; _affected_file_edges same-line.bats; printf "%s|%s|END" "${_AC_EDGES[*]-}" "$_AFF_FEED_BROKEN"' 2>&1)"
-if [[ "$_n6" == '^lib/y.bash||END' ]]; then pass "N6: a NUL byte on the matched line keeps the edge and prints nothing"; else fail "N6: '${_n6:0:200}'"; fi
+printf 'bash lib/x.sh # \0\n' > "$FXN/same-line.sh"
+_n6="$(derive_run "$FXN" '_affected_reset_edges; _affected_file_edges same-line.sh; printf "%s|%s|END" "${_AC_EDGES[*]-}" "$_AFF_FEED_BROKEN"' 2>&1)"
+if [[ "$_n6" == '^lib/x.sh||END' ]]; then pass "NB1: a NUL byte on the matched line keeps the edge and prints nothing"; else fail "NB1: '${_n6:0:200}'"; fi
+# NB2: a byte that is no valid UTF-8 on the matched line. In a UTF-8 locale `.` in sed does not match it, so sed left the tail on the
+# name. The instrument is the locale: without one that reads UTF-8 the row proves nothing.
+_utf8="$(locale -a 2>/dev/null | grep -iE '^(C|en_US)\.utf-?8$' | head -n 1)" || true
+if [[ -z "$_utf8" ]]; then
+  if [[ -n "${CI:-}" ]]; then cases=$((cases + 1)); fail "NB2: no UTF-8 locale on a CI host"; else SKIPPED=$((SKIPPED + 1)); echo "  [skip] NB2: no UTF-8 locale here"; fi
+else
+  cases=$((cases + 1))
+  printf 'load "lib/y.bash" # \377\n' > "$FXN/latin.bats"
+  _n7c="$(printf 'a\377\n' | LC_ALL="$_utf8" sed -E 's/a.*/x/' | od -An -tx1 | tr -d ' \n')"
+  _n7="$(LC_ALL="$_utf8" derive_run "$FXN" '_affected_reset_edges; _affected_file_edges latin.bats; printf "%s|%s|END" "${_AC_EDGES[*]-}" "$_AFF_FEED_BROKEN"' 2>&1)"
+  if [[ "$_n7c" == 78ff0a && "$_n7" == '^lib/y.bash||END' ]]; then pass "NB2: an invalid byte on the matched line keeps the edge under $_utf8"; else fail "NB2: locale control $_n7c (want 78ff0a), '${_n7:0:200}'"; fi
+fi
 # N3: the assignment feed only fills the variable map, and the feeds that use the map read the same file; so the row reads the map.
 cases=$((cases + 1))
 printf 'NV="lib/x.sh"\n# \0\n' > "$FXN/var.sh"
@@ -2033,7 +2046,7 @@ if (( PASS + FAIL != cases )); then
   echo "[FATAL] verdict mismatch: PASS($PASS)+FAIL($FAIL) != cases($cases) — a row was skipped" >&2
   exit 2
 fi
-MIN_CASES=231
+MIN_CASES=232
 if (( cases + SKIPPED < MIN_CASES )); then
   echo "[FATAL] only $cases cases ran (+$SKIPPED skipped) — below the $MIN_CASES floor" >&2
   exit 2
