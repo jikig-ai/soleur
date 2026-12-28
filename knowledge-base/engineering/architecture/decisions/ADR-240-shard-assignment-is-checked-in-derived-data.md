@@ -127,9 +127,11 @@ code it has just replaced.
   timing artifact per leg. The window is the first runs that qualify. A run is
   never dropped for being slow.
 - **After S** the PR may change only the tables, their ledgers, docs, and the
-  selection lists that a new price forces (which suites always run on a PR, and
-  the consumer census): they decide where a suite runs, not what it does. Any
-  other edit by the PR to a suite, or to a script it tests, voids the window.
+  selection lists that a new price forces: which suites always run in a local
+  `--affected` run, with their count pins and declared edges, and the consumer
+  census. They decide where a suite runs, not what it does. Only the suite that
+  tests a list may gain cases for it, and it keeps its price from S. Any other
+  edit by the PR to a suite, or to a script it tests, voids the window.
 - **Merging main after S is allowed.** A suite that main edited keeps its price
   from S, the same lag every re-price has. A suite that main added is priced at
   the floor. The commit that carries the tables names both. If main changed a

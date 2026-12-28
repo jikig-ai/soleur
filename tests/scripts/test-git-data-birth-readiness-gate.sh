@@ -505,6 +505,7 @@ _r2_commit_alone() {  # $1 = file inside a fixture repository
 # the only provenance shape the rehearsal gate's ARM 1 releases. The template, module and
 # payloads are in c1; no evidence is.
 git -C "$R2" init -q -b main || _a_setup_fail "git init failed in $R2"
+git -C "$R2" config maintenance.auto false   # rows copy this repository: no background git in it
 _g_commit "$R2" "c1: template, module, payloads"
 
 # Compute the expected hash exactly the way the gate does, so the fixture tracks the gate's

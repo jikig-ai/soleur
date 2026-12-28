@@ -644,6 +644,7 @@ advance_main() {
   assert_fixture_dir "$d"
   [[ -d "$d/mainwt" ]] || {
     git clone -q "file://$d/origin.git" "$d/mainwt"
+    git -C "$d/mainwt" config maintenance.auto false   # the `ahead` template deletes this clone right after its push
     git -C "$d/mainwt" config user.email t@t
     git -C "$d/mainwt" config user.name t
     git -C "$d/mainwt" checkout -q main

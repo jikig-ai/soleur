@@ -391,18 +391,22 @@ measured the code before the PR. The rules and their reasons are in ADR-240,
 
    ```bash
    DIRS=(); for r in <run ids>; do DIRS+=(--timings-dir "$W/r$r"); done
-   LISTED="'(<label regex>|<label regex>)':"   # the list from step 1, as full labels: plugins/soleur/test/r2-state-move\.test\.sh
-   python3 scripts/regenerate-shard-manifest.py --group heavy "${DIRS[@]}" --write || exit 1
+   LISTED="'(<label regex>|<label regex>)':"   # the list from step 1, as labels from column 1 of the durations table
+   undo() { git checkout HEAD -- scripts/suite-durations.tsv scripts/suite-shard-legs.tsv scripts/suite-durations-heavy.tsv scripts/suite-shard-legs-heavy.tsv; exit 1; }
+   python3 scripts/regenerate-shard-manifest.py --group heavy "${DIRS[@]}" --write || undo
    python3 scripts/regenerate-shard-manifest.py "${DIRS[@]}" --write 2>"$W/refusal.txt"; rc=$?
    cat "$W/refusal.txt"
    if [ "$rc" -eq 2 ] && grep -q 'weight drift refusal' "$W/refusal.txt" &&
       ! grep -E 'per-suite drift|total measured weight' "$W/refusal.txt" | grep -qvE "$LISTED"; then
-     python3 scripts/regenerate-shard-manifest.py "${DIRS[@]}" --allow-growth --write
-   elif [ "$rc" -ne 0 ]; then
-     git checkout HEAD -- scripts/suite-durations-heavy.tsv scripts/suite-shard-legs-heavy.tsv   # undo the heavy write
-     exit 1
+     python3 scripts/regenerate-shard-manifest.py "${DIRS[@]}" --allow-growth --write || undo
+   elif [ "$rc" -ne 0 ]; then undo
    fi
    ```
+
+   Copy each label exactly. Most end in `.test.sh`, but some do not: `scripts/lint-encryption-posture`.
+   `cut -f1 scripts/suite-durations.tsv | grep -xE '<label regex>'` must print it. Correcting a
+   spelling in `LISTED` is not extending the list. If the heavy write is refused for a listed suite,
+   run it with the same check on its refusal.
 
    A refusal that names any other suite, or the total weight: make that suite faster, then take a new S
    and a new window. Do not add runs, drop runs or extend the list.
@@ -411,7 +415,8 @@ measured the code before the PR. The rules and their reasons are in ADR-240,
    replaces every row that main priced after S, with the floor when S never ran that
    suite: name those rows in the commit. The generator prints only the ones that went from
    `measured` to the floor, so list them with
-   `git diff <S> origin/main -- scripts/suite-durations.tsv scripts/suite-durations-heavy.tsv`.
+   `git fetch origin main && git diff <S>...origin/main -- scripts/suite-durations.tsv scripts/suite-durations-heavy.tsv`.
+   Use three dots: two would also list every row this PR priced.
    An `estimate` row is replaced too, and the legs are packed with the floor price. If the
    suite is known to be slow, take a new S that has it.
 7. After landing, do not re-price from `merge_group` runs until five of them contain

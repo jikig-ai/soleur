@@ -1687,8 +1687,8 @@ GITQ() {
     ${GITQ_ISO:+GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_CONFIG_NOSYSTEM=1} \
     git -c color.ui=never -c core.pager=cat -c log.showSignature=false -c diff.mnemonicPrefix=false -c diff.noprefix=false "$@"
 }
-# gc: git for fixture repos (identity and hooks pinned; fixtures never inherit the operator's config)
-gc() { GITQ_ISO=1 GITQ -c user.name=fx -c user.email=fx@example.invalid -c commit.gpgsign=false -c core.hooksPath=/dev/null "$@"; }
+# gc: git for fixture repos (identity and hooks pinned; fixtures never inherit the operator's config; no background git, rows copy $FX)
+gc() { GITQ_ISO=1 GITQ -c maintenance.auto=false -c user.name=fx -c user.email=fx@example.invalid -c commit.gpgsign=false -c core.hooksPath=/dev/null "$@"; }
 REAL_GIT="$(command -v git)"
 
 # _rbg <label> <outfile> <git args...>  — run git in $repo, keep stdout in <outfile>. ANY non-zero rc is a failure to

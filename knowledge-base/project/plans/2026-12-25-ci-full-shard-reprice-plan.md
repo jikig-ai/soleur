@@ -163,12 +163,14 @@ find "$W/r$RUN" -name suite-timings.tsv | wc -l     # 15
 W=<download dir>; DIRS=()
 for r in <the qualifying run ids>; do DIRS+=(--timings-dir "$W/r$r"); done
 LISTED="'(plugins/soleur/test/r2-state-move\.test\.sh|scripts/pre-push-ratchet-lane|scripts/lint-encryption-posture)':"
-python3 scripts/regenerate-shard-manifest.py --group heavy "${DIRS[@]}" --write || exit 1
+undo() { git checkout HEAD -- scripts/suite-durations.tsv scripts/suite-shard-legs.tsv scripts/suite-durations-heavy.tsv scripts/suite-shard-legs-heavy.tsv; exit 1; }
+python3 scripts/regenerate-shard-manifest.py --group heavy "${DIRS[@]}" --write || undo
 python3 scripts/regenerate-shard-manifest.py "${DIRS[@]}" --write 2>"$W/light-refusal.txt"; rc=$?
 cat "$W/light-refusal.txt"
 if [ "$rc" -eq 2 ] && grep -q 'weight drift refusal' "$W/light-refusal.txt" &&
    ! grep -E 'per-suite drift|total measured weight' "$W/light-refusal.txt" | grep -qvE "$LISTED"; then
-  python3 scripts/regenerate-shard-manifest.py "${DIRS[@]}" --allow-growth --write
+  python3 scripts/regenerate-shard-manifest.py "${DIRS[@]}" --allow-growth --write || undo
+elif [ "$rc" -ne 0 ]; then undo
 fi
 ```
 

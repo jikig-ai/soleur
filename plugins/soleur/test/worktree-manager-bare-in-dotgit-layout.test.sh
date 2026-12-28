@@ -117,6 +117,7 @@ echo ""
 # --- shared seed: a normal repo with one commit, the source for every clone --------
 SEED="$TMP/seed"
 git init -q -b main "$SEED" >/dev/null 2>&1
+git -C "$SEED" config maintenance.auto false
 git -C "$SEED" config user.email "test@test.local"
 git -C "$SEED" config user.name "Test"
 git -C "$SEED" commit -q --allow-empty -m "init"
