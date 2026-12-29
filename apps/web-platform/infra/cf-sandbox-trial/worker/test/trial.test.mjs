@@ -32,7 +32,7 @@ const wranglerPath = resolve(here, "../wrangler.jsonc");
 const mainTfPath = resolve(here, "../../main.tf");
 const variablesTfPath = resolve(here, "../../variables.tf");
 
-// Test-only inject host list (production egress-adapter.mjs holds zero host literals per AC-B12a).
+// Test-only inject host list (production egress-adapter.mjs takes its hosts from the caller per AC-B12a).
 const TEST_INJECT_HOSTS = ["api.github.com", "github.com", "uploads.github.com", "codeload.github.com"];
 
 function parseJsonc(raw) {
@@ -677,7 +677,7 @@ test("egress adapter enforces C1/C3/C5, HTTPS/port/userinfo guards, passthrough 
   assert.equal(resGraphql.status, 403);
   assert.equal(seen.length, 1);
   // The deciding service need not name a class, so the address refuses too, in any spelling.
-  for (const target of ["/graphql", "/graphql?x=1", "/%67raphQL/", "//graphql", "/%zz"]) {
+  for (const target of ["/graphql", "/graphql?x=1", "/%67raphQL/", "//graphql", "/%2Fgraphql", "/graphql%2F", "/graphql%20", "/graphql%3Fx", "/%zz"]) {
     const res = await handleInterceptedFetch({
       request: new Request(`https://api.github.com${target}`, { method: "POST", body: payload }),
       session: { sessionId: "sess-a", tenantId: "tenant-a" },

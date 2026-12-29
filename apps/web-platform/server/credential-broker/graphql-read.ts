@@ -29,7 +29,7 @@ export const GRAPHQL_MAX_TOKENS = 1000;
 export const GRAPHQL_MAX_DEPTH = 24;
 /** Fields and fragments, each counted every time a fragment writes it. Today the output limit is reached first. */
 export const GRAPHQL_MAX_SELECTIONS = 2000;
-/** The new body. Its selections are counted before they are written, the rest of it afterwards. */
+/** The new body. Its selections are counted before they are written, and the whole of it is measured at the end. */
 export const GRAPHQL_MAX_OUTPUT_BYTES = 64 * 1024;
 export const GRAPHQL_MAX_PAGE = 100;
 

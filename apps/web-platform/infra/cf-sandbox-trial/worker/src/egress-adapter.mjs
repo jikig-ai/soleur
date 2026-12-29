@@ -10,8 +10,8 @@
 // verifying whether inflateRawSync/inflateSync ({ info: true, maxOutputLength }), engine.bytesWritten,
 // ERR_BUFFER_TOO_LARGE, and zlib.crc32 work on workerd or fail closed.
 //
-// NOTE (AC-B12a inject-host census): this file holds zero literal inject hostnames; callers must
-// supply configured `injectHosts` explicitly (empty default fails closed).
+// NOTE (AC-B12a inject-host census): this file holds one literal inject hostname, to refuse GraphQL's
+// address; callers must supply configured `injectHosts` explicitly (empty default fails closed).
 
 import zlib from "node:zlib";
 
@@ -160,10 +160,10 @@ function normalizeHeaderName(name) {
   return String(name).trim().toLowerCase().replaceAll("_", "-");
 }
 
-/** Whether a path starts at GraphQL, in any spelling. One that cannot be decoded counts as one. */
+/** Whether a path starts at GraphQL, escaped or not. One that cannot be decoded counts as one. */
 function isGraphqlPath(pathname) {
   try {
-    return decodeURIComponent(pathname.split("/").find((segment) => segment !== "") ?? "").toLowerCase() === "graphql";
+    return /^\/*graphql/i.test(decodeURIComponent(pathname));
   } catch {
     return true;
   }

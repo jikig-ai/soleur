@@ -261,6 +261,16 @@ describe("decide() never rejects", () => {
     expect(d.refused.mock.calls[0][0]).toMatchObject({ source: "intercept", reason: "internal", subreason: "exception" });
   });
 
+  // #14892: a list no session can have makes the rewriter throw. That is not a bad query, and it alerts.
+  it("a fault inside the GraphQL rewriter is internal/exception, audited once", async () => {
+    const d = deps();
+    const query = { ...request(async () => ({ bytes: new TextEncoder().encode('{"query":"{ repository(owner: \\"acme\\", name: \\"widgets\\") { id } }"}'), complete: true })), method: "POST", requestTarget: GRAPHQL_TARGET };
+    const v = await createInterceptor(d, { ...session, repositories: [undefined as unknown as string] }, { connect: false, sni: false, duplicateHeaders: false }).decide({ ...query, headers: [...query.headers, ["Content-Type", "application/json"]] });
+    expect(v).toMatchObject({ outcome: "deny", reason: "internal", subreason: "exception" });
+    expect(d.refused).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(d.refused.mock.calls)).not.toContain("widgets");
+  });
+
   it("a failing audit sink changes nothing", async () => {
     const d = deps();
     d.refused.mockImplementation(() => {

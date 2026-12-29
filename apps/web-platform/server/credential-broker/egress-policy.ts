@@ -328,14 +328,17 @@ export function repositoryCaseTarget(host: GithubInjectHost, requestTarget: stri
   return repositoryCasePath(host, target.segments) + requestTarget.slice(target.path.length);
 }
 
-const isGraphqlPath = (target: RequestTarget): boolean => decodePercent(target.segments[0] ?? "").toLowerCase() === "graphql";
+/** No other address of the API starts so. What follows the word is no way out: a blank, `;` or a control character, escaped. */
+const isGraphqlPath = (target: RequestTarget): boolean => decodePercent(target.segments[0] ?? "").toLowerCase().startsWith("graphql");
 
 /**
  * Whether a request can reach GraphQL, whatever the core said of it: the adapters ask before they send a client's own body with the
- * credential (#14892). On the API host an address that cannot be read counts as one.
+ * credential (#14892). Another spelling of a GitHub host counts as one, and on the API host an address that cannot be read.
  */
-export function mayBeGraphql(host: string, requestTarget: string): boolean {
-  if (host !== API_HOST) return false;
+export function mayBeGraphql(rawHost: string, requestTarget: string): boolean {
+  const host = normalizeHost(rawHost);
+  if (host.kind !== "inject") return host.kind === "host-spelling";
+  if (host.host !== API_HOST) return false;
   const target = parseRequestTarget(requestTarget);
   return target === null || isGraphqlPath(target);
 }

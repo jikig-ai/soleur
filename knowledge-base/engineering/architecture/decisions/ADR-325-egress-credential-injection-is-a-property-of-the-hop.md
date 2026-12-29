@@ -441,8 +441,8 @@ requests, which the hook refuses) must close before any flag-on.
    issues or pull requests. The one exception is `__type(name:)` for three GitHub schema types, which gives field names only and no personal data.
    Items and repositories that an own item points to give references only: id, number, title, address, state, the repository's name, and a count of
    blocked and blocking issues; the owner of the repository a pull request comes from gives id, login and name. The `parent` of a fork also gives
-   the settings that `gh repo clone` asks for. People give id, account number, login and name, and a comment or review also its author's
-   association with the repository; a requested team gives name, slug and its organization's login. No `email` field is in the table. Free text,
+   the settings that `gh repo clone` asks for. The owner of an own repository gives id and login. People on own items can give id, account number,
+   login and name, and a comment or review also its author's association with the repository; a requested team gives name, slug and its organization's login. No `email` field is in the table. Free text,
    such as a body or an auto-merge commit message (`commitHeadline`, `commitBody`), comes back as it is and can hold names and email addresses.
 4. **The closed list of rewrites** (CLO, confirmed 2026-12-29; anything more goes back to the CLO first):
    - `repository` gets `followRenames: false`, and its checked owner and name as literals;

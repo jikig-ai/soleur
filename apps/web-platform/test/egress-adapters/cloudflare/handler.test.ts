@@ -177,11 +177,14 @@ describe("Cloudflare outbound HTTPS adapter", () => {
     });
   });
 
-  it.each(["/graphql", "/graphql?x=1", "/%67raphQL/", "//graphql"])("the client's own body never goes to %s (#14892)", async (target) => {
+  it.each([
+    ...["/graphql", "/graphql?x=1", "/%67raphQL/", "//graphql", "/%2Fgraphql", "/graphql%2F", "/graphql%20", "/graphql%3Fx"].map((path) => `api.github.com${path}`),
+    "api.github.com./graphql",
+  ])("the client's own body never goes to %s (#14892)", async (address) => {
     const faults: string[] = [];
     const decision = await handleCloudflareOutboundRequest(
       { decide: async (): Promise<BrokerVerdict> => ({ outcome: "inject", class: "rest", approvalId: null, stripHeaders: [] }) },
-      { request: new Request(`https://api.github.com${target}`, { method: "POST", body: '{"query":"{ viewer { login } }"}' }), sni: "api.github.com" },
+      { request: new Request(`https://${address}`, { method: "POST", body: '{"query":"{ viewer { login } }"}' }), sni: "api.github.com" },
       (op) => faults.push(op),
     );
     expect(decision.action).toBe("reject");

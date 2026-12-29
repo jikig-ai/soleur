@@ -364,7 +364,7 @@ describe("the form of a request", () => {
 });
 
 describe("a fault of ours", () => {
-  it("is not the client's: it leaves as it is, and the interceptor refuses it as `internal`", () => {
+  it("is not the client's: it leaves as it is", () => {
     const query = own("pullRequest(number: 1) { number }");
     expect(() => rewriteGraphqlRead(bytes({ query }), [undefined as unknown as string])).toThrow(TypeError);
   });
@@ -395,11 +395,14 @@ describe("limits", () => {
     expect(send({ query: deep(22) })).toBe("graphql-form");
   });
 
-  it("more than 24 lists inside each other in a used variable are refused; one that is not used is not read", () => {
+  it("more than 24 lists or objects inside each other in a used variable are refused; one that is not used is not read", () => {
     const nested = (query: string, levels: number) => `{"query":${JSON.stringify(query)},"variables":{"n":${"[".repeat(levels)}${"]".repeat(levels)}}}`;
     const used = `query($n: Int!) ${own("pullRequest(number: $n) { number }")}`;
-    expect(send(nested(used, 24))).toBeTypeOf("object");
-    for (const levels of [25, 7000]) expect(send(nested(used, levels)), String(levels)).toBe("graphql-form");
+    const objects = (levels: number) => nested(used, 0).replace(/"n":(?=})/, () => `"n":${'{"a":'.repeat(levels)}1${"}".repeat(levels)}`);
+    for (const at of [(levels: number) => nested(used, levels), objects]) {
+      expect(send(at(24))).toBeTypeOf("object");
+      for (const levels of [25, 1500]) expect(send(at(levels)), String(levels)).toBe("graphql-form");
+    }
     expect(send(nested(good, 7000))).toBeTypeOf("object");
   });
 
@@ -426,9 +429,14 @@ describe("limits", () => {
     const alias = "a".repeat(900);
     expect(send({ query: bomb(4, `${alias}: number`) })).toBeTypeOf("object");
     expect(send({ query: bomb(7, `${alias}: number`) })).toBe("graphql-form");
+    // A walk that ends says `graphql-projects`, so this one is stopped on the way.
+    const cards = `${alias}: number projectItems(first: 1) { totalCount }`;
+    expect(send({ query: bomb(4, cards) })).toBe("graphql-projects");
+    expect(send({ query: bomb(7, cards) })).toBe("graphql-form");
   });
 
-  // A short fragment is used 1 to 400 times. What is counted too low would let a body over the limit through.
+  // A short fragment is used 1 to 400 times. The whole body is measured at the end, so the limit alone would hide a count that is
+  // too low: the count has to refuse first, while one more use would still fit.
   const OTHER = `${"o".repeat(39)}/${"r".repeat(100)}`;
   const [owner, name] = OTHER.split("/");
   it.each([
@@ -438,9 +446,10 @@ describe("limits", () => {
   ])("the size that is counted is never less than the size that is written: %s", (_what, costly) => {
     const sizes = Array.from({ length: 400 }, (_, i) => rewriteGraphqlRead(bytes({ query: `{ ${"...f ".repeat(i + 1)} } fragment f on Query { ${costly} }` }), [...OWN, OTHER])).map((read) => (read.ok ? read.body.length : read.subreason));
     const written = sizes.filter((size) => typeof size === "number");
-    expect(Math.max(...written)).toBeGreaterThan(20_000);
-    expect(Math.max(...written)).toBeLessThanOrEqual(GRAPHQL_MAX_OUTPUT_BYTES);
-    expect(sizes.at(-1)).toBe("graphql-form");
+    const [last, previous] = [written.at(-1) ?? 0, written.at(-2) ?? 0];
+    expect(last).toBeGreaterThan(20_000);
+    expect(last + (last - previous)).toBeLessThanOrEqual(GRAPHQL_MAX_OUTPUT_BYTES);
+    expect(new Set(sizes.slice(written.length))).toEqual(new Set(["graphql-form"]));
   });
 
   // JSON writes 1e20 with 21 digits, so the variables alone can outgrow the limit.
