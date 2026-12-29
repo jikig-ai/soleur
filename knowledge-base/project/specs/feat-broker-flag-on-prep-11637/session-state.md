@@ -37,7 +37,7 @@ Not counted above: one CTO spawn for the audit rulings and two CTO rounds inside
 ## Work Phase
 - Status: complete (plan phases 1 to 7), head after this commit
 - Local affected gate: rc 6, budget of 2,400 s expired after 146 suites with no recorded red; NOT a pass. CI on 855e10d42f: 66 checks pass; `test` is red by design on a draft (`draft: full battery owed at ready`).
-- CLO read of the legal diff: approved at 855e10d42f
+- CLO read of the legal diff: approved at 855e10d42f, withdrawn the same day; the corrected files are approved at 0a7647fbbe with one replacement, which is in
 
 ## Review Phase
 - Panel: 18 seats at 7d5a38a514 (rebased as 9a781c4bed), all returned; the host restarted once and 17 seats were resumed from their transcripts
@@ -84,13 +84,14 @@ class=sibling shapes round=1 class-fix=landed run-time-binding=no — the workfl
 
 ### Verification pass
 
-One fresh seat over a58e4d9906..63739d32b9: 0 P1, 0 P2, 5 P3, all wording. The seat stopped early (a guard refused one bundled search), so the same seat finishes over the text with those five corrections.
+One fresh seat over a58e4d9906..63739d32b9: 0 P1, 0 P2, 5 P3, all wording. The seat stopped early (a guard refused one bundled search), so the same seat finished over the text with those five corrections (a58e4d9906..76a4fb2bfe): pass complete, 0 P1, 0 P2, 3 P3. VER-4 is corrected in this file. VER-6 and VER-7 are on the list below: they are two sentences of the procedure that the third pull request writes out, and a fix after this pass would owe another full panel.
 
 ### For the third pull request (added by the review)
 - Migration with the early return in `check_credential_broker_b1_admission` (CTO ruling), live before the flip script runs. Keep the list check in the deciding statement and what verify/203 requires; compare scan counters with a listed workspace as control; add a verify file; never run its down while the mirror is 1
 - Corrected public sentence on the internal-test tables (CLO ruling, UI-1), after that migration
-- Switch-on order as steps with commands in `iron-proxy-rebuild.md`: `upsert_credential_broker_b1_workspace` and a read-back of the row, the flip, `web-platform-release.yml` by `workflow_dispatch` with `skip_deploy` false, then the log line of both hosts from Better Stack (`host_name` `soleur-web-platform` and `soleur-web-2`, later than the start of the `deploy` job). A pointer to it in the `flag-set-role` skill
+- Switch-on order as steps with commands in `iron-proxy-rebuild.md`: `upsert_credential_broker_b1_workspace` and a read-back of the row, the flip, `web-platform-release.yml` by `workflow_dispatch` with `skip_deploy` false, then the log line of both hosts from Better Stack (`host_name` `soleur-web-platform` and `soleur-web-2`, later than the start of the `deploy` job). A pointer to it in the `flag-set-role` skill. Name the action when the release is green but a host logs `status=misconfigured` or a mirror other than 1: the broker does not count as on, switch off (VER-7)
 - Agent texts: used approval on the pending, denied and cap answers (denied and cap raise before the database computes it, so a migration; pending needs a read); `flag-unreadable` says that a new conversation may work; `inbox_list` says that approval rows are shown without their action
+- `iron-proxy-rebuild.md`, "New pin": with the flag off and the previous digest at `fix_state_unknown`, one sentence says undo and the next says that only a CTO ruling lifts it (VER-6)
 - A user's own stored `GITHUB_TOKEN` in a flag-on or refused session (ST-6): keep or strip, a question for the CTO agent
 - Connected fixture for the legacy runner's "no token" test
 - The header of `canonical.ts` repeats the pepper sentence that ADR-309 marks as too narrow
