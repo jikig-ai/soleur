@@ -8,7 +8,7 @@
  * and validates redacted `schemaVersion: "s5.egress.v1"` JSON).
  */
 import { execFileSync, spawnSync } from "node:child_process";
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import https from "node:https";
@@ -132,8 +132,15 @@ function generateTenantCaAndLeaf(scratchDir: string, tenantId: string): Ephemera
   };
 }
 
-function hmacTag(key: Buffer, raw: string): Buffer {
-  return createHmac("sha256", key).update(raw, "utf8").digest();
+function constantTimeTokenEquals(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, "utf8");
+  const bufB = Buffer.from(b, "utf8");
+  const maxLen = Math.max(bufA.length, bufB.length, 1);
+  const padA = Buffer.alloc(maxLen);
+  const padB = Buffer.alloc(maxLen);
+  bufA.copy(padA);
+  bufB.copy(padB);
+  return timingSafeEqual(padA, padB) && bufA.length === bufB.length;
 }
 
 const TLS_CERT_VERIFY_ERROR_CODES = new Set<string>([
@@ -221,14 +228,12 @@ export async function runTwoTenantBrokerIsolationProbe(
       readonly realSecret: string;
       readonly ca: EphemeralTenantCa;
     }): https.Server {
-      const hmacKey = randomBytes(32);
-      const expectedTag = hmacTag(hmacKey, opts.expectedPlaceholder);
       return https.createServer(
         { key: opts.ca.leafKeyPem, cert: opts.ca.leafCertPem, minVersion: "TLSv1.3" },
         (req, res) => {
           const presented = String(req.headers["x-api-key"] ?? "");
-          const presentedTag = hmacTag(hmacKey, presented);
-          const matched = presented.length > 0 && timingSafeEqual(presentedTag, expectedTag);
+          const matched =
+            presented.length > 0 && constantTimeTokenEquals(presented, opts.expectedPlaceholder);
           // Never log credentials or request/response bodies.
           structuredLogs.push(
             JSON.stringify({
