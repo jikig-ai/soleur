@@ -97,7 +97,8 @@ while IFS=$'\t' read -r f1 f2 f3 f4 f5 f6 f7; do
 done <<<"$rows"
 [[ "$state" == OPEN ]] || whole not-open
 [[ "$own" == - || "$queue" == yes ]] || whole parse
-remote() { ${limit[@]+"${limit[@]}"} git "$@" 2>/dev/null </dev/null; }
+# No network call to origin starts after 55 s, so that the last line is printed within a caller's usual two minutes.
+remote() { (( SECONDS < 55 )) || return 1; ${limit[@]+"${limit[@]}"} git "$@" 2>/dev/null </dev/null; }
 # gh and git must mean the same repository: the origin that is fetched from has to hold exactly the head the API named.
 pulled="$(remote ls-remote origin "refs/pull/$PR/head")" || whole origin
 [[ "$pulled" == "$head"$'\t'* ]] || whole head
@@ -110,11 +111,10 @@ listed=${#nums[@]}
 if [[ -z "$CAND" ]] && (( listed == 0 )); then printf 'queue-ahead: state=clean pr=%s listed=0 checked=0\n' "$PR"; exit 0; fi
 
 # ── objects ──
-# No new fetch starts after 55 s, so that the last line is printed within a caller's usual two minutes.
-fetch() { (( SECONDS < 55 )) || return 1; remote fetch -q --no-tags --no-write-fetch-head --no-recurse-submodules origin "$1" >/dev/null; }
+fetch() { remote fetch -q --no-tags --no-write-fetch-head --no-recurse-submodules origin "$1" >/dev/null; }
 # A partial clone loads a missing object from origin on demand; the isolated repository cannot, so load what a merge needs beforehand.
 partial="$(git config --type=bool remote.origin.promisor)"
-load() { if [[ "$partial" == true ]] && (( SECONDS < 55 )); then GIT_NO_LAZY_FETCH=0 remote "$@" >/dev/null; fi; }
+load() { if [[ "$partial" == true ]]; then GIT_NO_LAZY_FETCH=0 remote "$@" >/dev/null; fi; }
 have() { git cat-file -e "$1^{commit}" 2>/dev/null; }
 # The explicit destination matters: in a single-branch clone a fetch without it returns 0 and leaves an old base behind.
 fetch "+refs/heads/$base:refs/remotes/origin/$base" || whole base-fetch
@@ -131,7 +131,8 @@ iso() { env -i PATH="$PATH" LC_ALL=C GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/de
 { iso init -q --bare --template= --object-format="$(git rev-parse --show-object-format)" && mkdir -p "$ISO/info" "$ISO/objects/info" \
   && git rev-parse --path-format=absolute --git-path objects > "$ISO/objects/info/alternates"; } || whole temp
 load cat-file -e "$base_oid:.gitattributes"
-if [[ -n "$(iso ls-tree "$base_oid" -- .gitattributes)" ]]; then
+listing="$(iso ls-tree "$base_oid" -- .gitattributes)" || whole unreadable
+if [[ -n "$listing" ]]; then
   attrs="$(iso show "$base_oid:.gitattributes")" || whole unreadable
   sed -E 's/([[:space:]])merge=binary([[:space:]]|$)/\1-merge\2/g; s/([[:space:]])merge=[^[:space:]]*/\1merge/g' <<<"$attrs" > "$ISO/info/attributes" || whole temp
 fi
@@ -139,9 +140,7 @@ fi
 shallow="$(git rev-parse --path-format=absolute --git-path shallow)"
 if [[ -s "$shallow" ]]; then
   while IFS= read -r c; do
-    for p in $(iso cat-file commit "$c" | sed -n '/^$/q; s/^parent //p'); do
-      iso cat-file -e "$p" || { printf '%s\n' "$c"; break; }
-    done
+    iso rev-list --quiet --no-walk "$c^@" || printf '%s\n' "$c"
   done < "$shallow" > "$ISO/cut"
   mv "$ISO/cut" "$ISO/shallow"
 fi
@@ -157,7 +156,7 @@ fi
 # ── one classify function for every member; its counters are the only inputs of the last line ──
 checked=0; conflicts=0
 classify() {  # classify <label> <oid> [<eta field>]: prints the member's line, if any
-  local label="$1" oid="$2" eta="${3:-}" out rc=0 tree line files="" bases b
+  local label="$1" oid="$2" eta="${3:-}" out rc=0 tree line files="" bases b span
   load diff --no-ext-diff --no-textconv --numstat "$oid...$ours"; load diff --no-ext-diff --no-textconv --numstat "$ours...$oid"
   out="$(iso merge-tree --write-tree --name-only --no-messages "$oid" "$ours")" || rc=$?
   tree="${out%%$'\n'*}"
@@ -179,6 +178,11 @@ classify() {  # classify <label> <oid> [<eta field>]: prints the member's line, 
       *) printf 'unknown %s reason=unreadable\n' "$label"; return ;;
     esac
   done <<<"$bases"
+  # A cut on the way down to the merge base can hide a nearer one, and with it a conflict.
+  if [[ -s "$ISO/shallow" ]]; then
+    span="$({ printf '%s\n' "$oid" "$ours"; sed 's/^/^/' <<<"$bases"; } | iso rev-list --stdin)" || span="$(<"$ISO/shallow")"
+    if grep -qxFf "$ISO/shallow" <<<"$span"; then printf 'unknown %s reason=unreadable\n' "$label"; return; fi
+  fi
   checked=$((checked + 1))
 }
 

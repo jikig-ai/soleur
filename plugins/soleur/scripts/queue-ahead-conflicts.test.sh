@@ -138,9 +138,18 @@ at "$M2"; put a.txt entry on tip; E49="$(commit tip-entry)"; pull 49 "$E49"
 # the base branch alone says that dir2/bin is binary: both heads fork before that line exists
 at "$M0"; put dir2/bin 1 2 3 4 5 6 7 8 9; S0="$(commit before-the-attribute)"; put .gitattributes 'bin binary'; NB="$(commit marks-binary)"
 put .gitattributes 'bin merge=binary'; ND="$(commit names-the-binary-driver)"
-g push -q "$ORIGIN" "$NB:refs/heads/rel/nb" "$ND:refs/heads/rel/nd"
+at "$S0"; put .gitattributes 'bin -merge' 'bin merge'; NT="$(commit takes-it-back)"
+g push -q "$ORIGIN" "$NB:refs/heads/rel/nb" "$ND:refs/heads/rel/nd" "$NT:refs/heads/rel/nt"
 at "$S0"; put dir2/bin own 2 3 4 5 6 7 8 9; P50="$(commit bin-own)"; pull 50 "$P50"
 at "$S0"; put dir2/bin 1 2 3 4 5 6 7 8 entry; E51="$(commit bin-entry)"; pull 51 "$E51"
+# main moved past F0, the entry builds on that, and PR 52 puts the line back and merges a side branch from F0:
+# in a depth 2 clone the real merge base F1 is cut off on the PR's side and F0 looks like the merge base
+at "$M0"; put dir3/f 1 2 3 4 5; F0="$(commit before-the-change)"; put dir3/f 1 2 main 4 5; F1="$(commit main-changes-the-line)"
+at "$F0"; put side.txt s; SIDE="$(commit side-branch)"
+at "$F1"; put dir3/f 1 2 entry 4 5; E53="$(commit entry-changes-it-again)"; pull 53 "$E53"
+at "$F1"; put p52.txt x; put dir3/f 1 2 3 4 5; commit puts-it-back >/dev/null
+put p52.txt y; commit above-it >/dev/null; g merge -q --no-ff -m merges-the-side "$SIDE"; P52="$(g rev-parse HEAD)"; pull 52 "$P52"
+g push -q "$ORIGIN" "$F1:refs/heads/rel/f" "$P52:refs/heads/own-52"
 git -C "$ORIGIN" config uploadpack.allowFilter true
 GONE=0123456789abcdef0123456789abcdef01234567   # no such object anywhere
 # candidates for --head: they exist in the clone only, never on origin
@@ -253,6 +262,7 @@ BINHIT="conflict ahead=#51 eta_min=1 files=dir2/bin
 $Q state=conflict pr=50 listed=2 checked=2"
 clone; BASE=rel/nb; api "$P50" null "51:1:$E51:60"; row "a file that only the base branch marks binary" 50 1 "$BINHIT"
 clone; BASE=rel/nd; api "$P50" null "51:1:$E51:60"; row "a file that the base branch gives the binary driver" 50 1 "$BINHIT"
+clone; BASE=rel/nt; api "$P50" null "51:1:$E51:60"; row "a later bare merge line of the base branch takes -merge back" 50 0 "$Q state=clean pr=50 listed=1 checked=1"
 clone; git -C "$C" fetch -q --no-write-fetch-head origin refs/pull/20/head refs/pull/21/head; git -C "$C" replace --graft "$P20" "$M0"
 api "$P20" null "21:1:$E21:60"; row "a graft does not hide that two PRs are stacked" 20 2 "unknown ahead=#21 reason=stacked
 $Q state=unknown pr=20 listed=1 checked=0"
@@ -302,10 +312,22 @@ clone; api "$P22" null "23:1:$E23:60"
 row "G6 two merge bases, one of them not on the base branch" 22 2 "unknown ahead=#23 reason=stacked
 $Q state=unknown pr=22 listed=1 checked=0"
 
+# ── a cut that hides the nearest merge base ──
+clone; BASE=rel/f; api "$P52" null "53:1:$E53:60"; row "the line put back conflicts in a full clone" 52 1 "conflict ahead=#53 eta_min=1 files=dir3/f
+$Q state=conflict pr=52 listed=2 checked=2"
+ROWN=$((ROWN + 1)); C="$ROOT/clone$ROWN"; git clone -q --depth 2 --branch own-52 "file://$ORIGIN" "$C"
+BASE=rel/f; api "$P52" null "53:1:$E53:60"; row "depth 2, the nearest merge base is cut off" 52 2 "unknown ahead=#53 reason=unreadable
+$Q state=unknown pr=52 listed=1 checked=0"
+
 # ── whole-run unknowns ──
 wu() { printf '%s state=unknown pr=%s reason=%s listed=0 checked=0' "$Q" "$1" "$2"; }
 clone; api "$P10" null; printf 1 > "$ROOT/ghrc"
 row "G2 a failed read that printed an empty queue" 10 2 "$(wu 10 gh)"
+mkdir -p "$ROOT/drop"; printf '#!/usr/bin/env bash\nshift 3; [[ "$2" != cat-file ]] || exit 128; exec "$@"\n' > "$ROOT/drop/timeout"; chmod +x "$ROOT/drop/timeout"
+treeless() { ROWN=$((ROWN + 1)); C="$ROOT/clone$ROWN"; git clone -q --filter=tree:0 --no-checkout "file://$ORIGIN" "$C"; }
+treeless; BASE=rel/nb; api "$P50" null "51:1:$E51:60"; row "a treeless clone, attributes of the base branch" 50 1 "$BINHIT"
+partial; BASE=rel/nb; api "$P50" null "51:1:$E51:60"; ENVV=(PATH="$ROOT/drop:$ROOT/bin:$PATH"); row "a partial clone, the attributes could not be loaded" 50 2 "$(wu 50 unreadable)"
+treeless; BASE=rel/nb; api "$P50" null "51:1:$E51:60"; ENVV=(PATH="$ROOT/drop:$ROOT/bin:$PATH"); row "a treeless clone, the attributes could not be loaded" 50 2 "$(wu 50 unreadable)"
 clone; TOTAL=2; api "$P10" null "12:1:$E12:60"
 row "G4 fewer rows than totalCount" 10 2 "$(wu 10 partial)"
 clone; NEXT=true; api "$P10" null "12:1:$E12:60"
@@ -353,8 +375,10 @@ row "a stalled connection is ended by the limit" 10 2 "$(wu 10 origin)"
 mkdir -p "$ROOT/seen"; printf '#!/usr/bin/env bash\nshift 3; printf "%%s " "$1 $2" >> "%s/calls"; exec "$@"\n' "$ROOT" > "$ROOT/seen/timeout"; chmod +x "$ROOT/seen/timeout"
 clone; api "$P10" null "12:1:$E12:60"; ENVV=(PATH="$ROOT/seen:$ROOT/bin:$PATH"); row "every network call runs under the limit" 10 0 "$Q state=clean pr=10 listed=1 checked=1"
 _c="$(cat "$ROOT/calls")"; [[ "$_c" == "gh api git ls-remote git fetch git fetch git fetch " ]]; chk $? "the calls under the limit are gh, ls-remote and three fetches" "[$_c]"
+rm -f "$ROOT/calls"; partial; api "$P44" null "12:1:$E12:60"; ENVV=(PATH="$ROOT/seen:$ROOT/bin:$PATH"); row "every load in a partial clone runs under the limit" 44 0 "$Q state=clean pr=44 listed=1 checked=1"
+_c="$(cat "$ROOT/calls")"; [[ "$_c" == "gh api git ls-remote git fetch git fetch git fetch git cat-file git diff git diff " ]]; chk $? "a partial clone adds one attribute load and two diffs" "[$_c]"
 clone; api "$P10" null "12:1:$E12:60"; ENVV=(SECONDS=55)   # bash starts its clock at an inherited value
-row "no new fetch starts after the deadline" 10 2 "$(wu 10 base-fetch)"
+row "no call to origin starts after the deadline" 10 2 "$(wu 10 origin)"
 clone; api "$P10" null "12:1:$E12:60"; ENVV=(TMPDIR=/nonexistent)
 row "no place for the isolated repository" 10 2 "$(wu 10 temp)"
 clone; api "$GONE" null "12:1:$E12:60"
@@ -412,7 +436,7 @@ _o="$(bash "$SUT" --help)"; _rc=$?
 # ── totals and the assertion floor ──
 echo ""
 echo "cases_run=$CASES_RUN passes=$passes fails=$fails"
-_min_cases=261
+_min_cases=283
 if [[ "$CASES_RUN" -lt "$_min_cases" ]]; then
   printf '[FATAL] assertion floor: only %s case(s) ran, floor is %s\n' "$CASES_RUN" "$_min_cases" >&2; exit 1
 fi
