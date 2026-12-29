@@ -27,22 +27,24 @@ That query has more than 1,000 tokens, so the token limit refused it, and two mu
 
 ## Solution
 
-- For each kind of text that is counted, find the largest query that passes and check that one more use would still have fitted. Then the
+- For strings, repository names, item addresses and variable names, find the largest query that passes and check that one more use would still have fitted. Then the
   count refused it, not the final check. A count that is too low lets queries through until the final check stops them, and the test turns red.
 - For the count itself, use an input where only the count can give the answer: the project-cards bomb is refused with `graphql-form` if the
   walk stops, and with `graphql-projects` if it goes on.
-- Keep the input of a limit test far below every other limit (100 uses, not 200).
-- Run one mutant for each amount that is charged, and read which test turns red.
+- Keep the input of a limit test below every other limit, and measure it: 100 uses are 842 of 1,000 tokens, 200 are 1,042.
+- Run one mutant for each amount that is charged, and read which test turns red. Six small ones have no test of their own: the type of an
+  inline fragment, the name in `__type`, `isRequired`, the 8 bytes for each value, a number or enum, and the key of an object. If one of them is
+  wrong, only the early stop suffers: the final check still limits what is sent.
 
 ## Key Insight
 
-When two checks give the same answer, a test that reads only the answer tests the last one. Adding a safety net behind a check is a
-change to that check's tests: run its mutants again in the same commit.
+When two checks give the same answer, a test that reads only the answer shows that one of them refused, not which one. Adding or tightening
+a check, before or after another, is a change to the tests of both: run the mutants of both again in the same commit.
 
 ## Session Errors
 
 - **A test hit another limit than the one it was named for.** Recovery: 100 uses in place of 200. **Prevention:** run the mutant of the line the test is
-  for, and stay far below the other limits.
+  for, and measure how far the input is from the other limits.
 - **The new final check hid a wrong count.** Recovery: the tests above. **Prevention:** the bullet in `work-test-harness-sharp-edges.md`.
 - **A text the CPO had worded broke a test that bans "does not exist".** Recovery: reworded, and approved again. **Prevention:** send the test's banned
   words along with the request for the text.

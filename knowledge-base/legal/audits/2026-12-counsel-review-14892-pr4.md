@@ -88,3 +88,5 @@ The draft read on 2026-12-29 lists everything that memo section 19 item 9 owes. 
 - The estimate of GitHub's rate-limit points in the draft comment.
 
 **Overall: signed on head f712f3840693ba75e3d2af726adca7f6272f505b. The merge stays blocked until C1, C2, C4 and C5 are met and the text of C3 is ready. It covers no flag-on.**
+
+**Note, 2026-12-29.** The signature stands for head e6af9d09bf523f85d8c9d0dce5b5689b9e9108ff. The commits after the head read are this attestation with its pointers and the words of N1, escaped pipes in one row of the copy deck and the test that reads it, one reference in ADR-325, two ticked criteria in the spec, and the move of the brainstorm, plan and spec directory to `archive/`. None fires trigger 1. C5 is met; C1 to C4 stay open.

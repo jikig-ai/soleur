@@ -140,9 +140,10 @@ describe("the copy deck's Agent rows, byte for byte (CPO P1)", () => {
       .split("\n")
       .filter((l) => l.startsWith("| Agent | "))
       .map((l) => {
-        // A `|` inside a table cell is written `\|` in Markdown, also inside code.
         const m = /^\| Agent \| (.+?) \| (.+) \|$/.exec(l);
         if (!m) throw new Error(`unparsed deck row: ${l}`);
+        // A `|` inside a table cell is written `\|` in Markdown, also inside code: a bare one ends the cell.
+        if (/(?<!\\)\|/.test(m[2])) throw new Error(`unescaped pipe in deck row: ${m[1]}`);
         return [m[1], m[2].replaceAll("\\|", "|")] as const;
       }),
   );

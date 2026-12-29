@@ -439,12 +439,14 @@ describe("limits", () => {
   // too low: the count has to refuse first, while one more use would still fit.
   const OTHER = `${"o".repeat(39)}/${"r".repeat(100)}`;
   const [owner, name] = OTHER.split("/");
-  it.each([
+  const LONG = "v".repeat(900);
+  it.each<[what: string, costly: string, head?: string]>([
     ["text that grows twice, in the query and in the JSON around it", `repository(owner: "example-owner", name: "example-repo") { pullRequests(headRefName: ${JSON.stringify("\u0001".repeat(300))}, first: 1) { totalCount } }`],
     ["a repository's names", `repository(owner: "${owner}", name: "${name}") { id }`],
     ["the address of an item", `node(id: "https://github.com/${OTHER}/pull/1") { ... on PullRequest { number } }`],
-  ])("the size that is counted is never less than the size that is written: %s", (_what, costly) => {
-    const sizes = Array.from({ length: 400 }, (_, i) => rewriteGraphqlRead(bytes({ query: `{ ${"...f ".repeat(i + 1)} } fragment f on Query { ${costly} }` }), [...OWN, OTHER])).map((read) => (read.ok ? read.body.length : read.subreason));
+    ["the name of a variable", `repository(owner: "example-owner", name: "example-repo") { pullRequests(headRefName: $${LONG}, first: 1) { totalCount } }`, `query($${LONG}: String = "main") `],
+  ])("the size that is counted is never less than the size that is written: %s", (_what, costly, head = "") => {
+    const sizes = Array.from({ length: 400 }, (_, i) => rewriteGraphqlRead(bytes({ query: `${head}{ ${"...f ".repeat(i + 1)} } fragment f on Query { ${costly} }` }), [...OWN, OTHER])).map((read) => (read.ok ? read.body.length : read.subreason));
     const written = sizes.filter((size) => typeof size === "number");
     const [last, previous] = [written.at(-1) ?? 0, written.at(-2) ?? 0];
     expect(last).toBeGreaterThan(20_000);
