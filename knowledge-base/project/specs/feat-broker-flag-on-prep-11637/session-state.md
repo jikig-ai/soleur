@@ -37,3 +37,38 @@ Not counted above: one CTO spawn for the audit rulings and two CTO rounds inside
 - Status: complete (plan phases 1 to 7), head after this commit
 - Local affected gate: rc 6, budget of 2,400 s expired after 146 suites with no recorded red; NOT a pass. CI on 855e10d42f: 66 checks pass; `test` is red by design on a draft (`draft: full battery owed at ready`).
 - CLO read of the legal diff: approved at 855e10d42f
+
+## Review Phase
+- Panel: 18 seats at 7d5a38a514 (rebased as 9a781c4bed), all returned; the host restarted once and 17 seats were resumed from their transcripts
+- Verdicts: 1 P1 (needs the flag on), 15 P2 and about 45 P3 raw; dedup: 61 raw → 34 unique
+- cto_spawns=1 (review rulings); CLO agent resumed once
+- The CTO agent could not write its rulings file: a hook refused text that names the flag script. The rulings are rows of `decision-challenges.md`.
+
+### Dedup ledger
+
+| raw finding | canonical defect key | reporting seat(s) | planned fix commit |
+|---|---|---|---|
+| ARCH-1, ARCH-2, UI-2, UI-4, ST-1, SEC-1 | switch-on order leaves out mirror, open sessions and delisting | architecture-strategist, user-impact-reviewer, structural-enumeration, security-sentinel | c21b8faa22 |
+| DI-1, TD-1 | verify/214 pins only the end of the statement | data-integrity-guardian, test-design-reviewer | 7c5780b209 |
+| DI-2, DI-3, SIMP-7 | rollback texts do not carry 214 | data-integrity-guardian, code-simplicity-reviewer | 7c5780b209 |
+| CQ-1, CQ-2, CQ-4, PAT-1 | scan rule contradicts itself and misses the undo step | code-quality-analyst, pattern-recognition-specialist | c21b8faa22 |
+| LEGAL-1 to LEGAL-7, UI-1 | legal texts miss what the lookup reads; met duties read as open | legal-compliance-auditor, user-impact-reviewer | f41757ce8e; UI-1 text in the third pull request |
+| ST-3 | a workflow line can narrow the battery's arms | structural-enumeration | fb9a093d87 |
+| ST-2 | the legacy runner's "no token" pin has no installation | structural-enumeration | third pull request (CTO ruling) |
+| DV-1 to DV-6, UI-8 | acceptance criteria and rollback line cannot be used as written | deployment-verification-agent, user-impact-reviewer | plan and pull request text |
+| PERF-1, PERF-2 | per-load bound and unsupported timing claim | performance-oracle | c21b8faa22 and pull request text |
+| ARCH-3, ARCH-4, ARCH-5, CQ-5, PAT-5, SIMP-8 | ADR and diagram text overstated, unmarked or cut | architecture-strategist, code-quality-analyst, pattern-recognition-specialist, code-simplicity-reviewer | c21b8faa22 |
+| CQ-6, NX-1, UI-6, SIMP-1, SIMP-4, SIMP-5, PAT-4 | comments and tests around the inbox and the posture | code-quality-analyst, general-purpose, code-simplicity-reviewer, pattern-recognition-specialist | c21b8faa22 |
+| DM-1, DM-2, SIMP-2, SIMP-3, SIMP-6 | test cases for used_before, repeated assertions | data-migration-expert, code-simplicity-reviewer | 7c5780b209 |
+| AN-1, AN-3, AN-4, UI-3, UI-5, DI-4 | what the agent is told after a use, a denial or a refusal | agent-native-reviewer, user-impact-reviewer, data-integrity-guardian | third pull request (its text files); limit stated in ADR-309 |
+| CQ-3, PAT-2, PAT-3, PAT-6, UI-7 | stale comments in files left to the third pull request | code-quality-analyst, pattern-recognition-specialist, user-impact-reviewer | third pull request |
+| GH-1, GH-2, GH-4 | register facts without a source in git | git-history-analyzer | none: true at the image registry (v0.121.1 of 2026-06-11, our proxy image of 2026-12-29, v6 the newest) |
+| PERF-3, PERF-4, GH-3, TD-2, TD-3 | accepted costs, a dated plan line, recorded dissents | performance-oracle, git-history-analyzer, test-design-reviewer | none |
+
+### For the third pull request (added by the review)
+- Migration with the early return in `check_credential_broker_b1_admission` (CTO ruling), live before the flip script runs
+- Corrected public sentence on the internal-test tables (CLO ruling, UI-1), after that migration
+- Switch-on order as steps with commands in `iron-proxy-rebuild.md`
+- Agent texts: a first attempt that worked or is unknown; used approval on the pending, denied and cap answers; `flag-unreadable` says that a new conversation may work; `inbox_list` says that approval rows are shown without their action
+- Connected fixture for the legacy runner's "no token" test
+- The dated note at the top of `issue-alerts.tf`, `flag.ts` and `lib/feature-flags/server.ts` on the unreadable-flag rule

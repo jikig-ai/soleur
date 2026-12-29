@@ -281,7 +281,7 @@ The numbers above are computed; the battery's own output is the authority. If th
   of `flagsmith-nodejs` with its key set, and `__resetFeatureFlagsForTests`. The user id and its hash occur in the flag-off literals, so the comparison is with a
   flag-off control session on the same ids, whose own values are checked against the literals for everything but the id. Each test asserts that Flagsmith and
   the `rpc` were each called. This path gives `fell-back`; `read-failed` is covered in 3.1.
-- **3.5** Enrolment order, in the ADR (phase 6) and in the comment of the helper: **list the workspace first, then turn its flag on; turn the flag off
+- **3.5** *(Replaced on 2026-12-29 by the CTO ruling on the review: the switch-on order now includes the mirror and a release; ADR-325 has it.)* Enrolment order, in the ADR (phase 6) and in the comment of the helper: **list the workspace first, then turn its flag on; turn the flag off
   first, then take it off the list.** Between the wrong order's two steps a failed read would give a session with the flag on today's unscoped token.
   The order protects new sessions only. A web process keeps a flag answer for up to 30 s, and a session that started as off keeps its token. So after flag-on: wait
   30 s, then end the sessions of that workspace that are already open. This is not new, but the order would otherwise read as complete protection.
@@ -440,6 +440,10 @@ merge); after the broker is on, a customer's agent that suddenly cannot reach Gi
 read was taken for "not enrolled". The agent could then write to every repository the installation covers without an approval. In the inbox, an Owner could
 read a title that was not checked against the bound hash, if the split of phase 4.3 lost a check.
 
+**Also named by the review (2026-12-29):** a session that was open before the flag went on keeps its unscoped token until it ends (closed by the release in the
+switch-on order, ADR-325); once the mirror is 1, a failed flag read looks up a customer's workspace in the internal-test list, and as built that reads the ids of its
+members (both fixed before the mirror is 1: a new migration and corrected public texts, third pull request).
+
 **Brand-survival threshold:** single-user incident
 
 | Live at merge | Dark until a mirror or the flag is on |
@@ -502,7 +506,7 @@ liveness_signal:
   alert_target: "sentry_alert.egress_chain_flag_unreadable for item 2; none for the inbox read, whose warnings do not page"
   configured_in: "apps/web-platform/infra/sentry/issue-alerts.tf"
 error_reporting:
-  destination: "Sentry (server/observability.ts): egress-chain/flag-unreadable, approval inboxEnrichFailed"
+  destination: "Sentry (server/observability.ts): egress-chain/flag-unreadable, approval-queue/approval-inbox-enrich-failed"
   fail_loud: "yes: a refused session at mirror 1 sends one error event per process, subreason and 5 minutes"
 failure_modes:
   - mode: "flag unreadable at mirror 1, workspace enrolled, or the store cannot say"
@@ -518,7 +522,7 @@ failure_modes:
     detection: "verify/214 reads bad=1 and stops the release"
     alert_route: "web-platform-release.yml, job verify-migrations"
   - mode: "an inbox title cannot be built"
-    detection: "op inboxEnrichFailed; the row keeps its static title"
+    detection: "feature:approval-queue op:approval-inbox-enrich-failed (extra cause=title and the number of rows); the row keeps its static title"
     alert_route: "none: a warning in Sentry, which emails nobody; read after the deploy (AC19)"
 logs:
   where: "pino to Better Stack, as for every web container line"
@@ -761,10 +765,14 @@ it: `decideVend` and `vendGate`; the difference is that here the clearing answer
 
 ### After merge
 
-- [ ] **AC17** The release's `migrate`, `verify-migrations`, `deploy` and `verify-peer-deploy` jobs pass, so every web host runs this version, and `verify/214` reads bad=0 on prd (read from the run log).
+- [ ] **AC17** The release's `migrate`, `verify-migrations`, `deploy` and `verify-peer-deploy` jobs pass, so every web host runs this version. Read them on the `workflow_run`
+      run for the merge commit (the push run skips them); if a newer release superseded its deploy, read the same four jobs there and check that its commit
+      contains the merge. The run log shows bad=0 for the row of `verify/214` and for the `create_vend_approval_request` rows of `verify/198` (grants). The
+      `deploy-docs.yml` run for the merge commit is green, so the public legal texts are live.
 - [ ] **AC18** One comment on #13946 lists what moved to the third pull request and ticks the T16 and T22 parts that are done; one on #13618 says note 2 is
       fixed; text 1d, with `#14930`, is on #13322, which this merge closed. No other issue is closed.
       One on #11637 says that P-2's first two parts are met and the third (web access on at the flip) is open, and corrects its list: the
       `credential-broker` switch has existed since 2026-12-08, off.
-- [ ] **AC19** The Sentry events for op `inboxEnrichFailed` and for the inbox list read are counted after the deploy and again at the start of the second pull
-      request, at least 24 hours later, against the day before. Both counts go on #13946.
+- [ ] **AC19** Two Sentry counts, `feature:approval-queue op:approval-inbox-enrich-failed` and `feature:inbox op:list`, for the 24 hours before the deploy and
+      for the first full 24 hours after it, go on #13946. Read them together: a title that throws moves from the second to the first with this change. A sum
+      or a list count above the first window fails. Zero is weak evidence, because nobody may have opened an inbox with approval rows.
