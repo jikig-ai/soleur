@@ -329,13 +329,13 @@ a18b_rewriter_contract() {
 # block-commit-on-main gate resolves an empty branch and no-ops. Without this
 # these fixtures pass on a feature worktree and fail on main-CI (#5192).
 # Echoes "<permissionDecision>" or "<none>" when the hook allows.
+# Its sandbox, like those of the two helpers below, is left for the $HIC_TMPROOT trap: ~100 `rm`s a run saved.
 decision_for() { # <hook> <payload> [extra-env...]
   local hook="$1" payload="$2"; shift 2
   local tmp out
   tmp="$(mktemp -d -p "$HIC_TMPROOT")"
   out="$(cd "$tmp" && printf '%s' "$payload" \
         | env INCIDENTS_REPO_ROOT="$tmp" "$@" bash "$SCRIPT_DIR/$hook.sh" 2>/dev/null)"
-  rm -rf "$tmp"
   [[ -z "${out//[[:space:]]/}" ]] && { echo "<none>"; return; }
   echo "$out" | jq -r '.hookSpecificOutput.permissionDecision // "<none>"' 2>/dev/null || echo "<jq-fail>"
 }
@@ -366,8 +366,19 @@ rc_for() { # <hook-basename | /abs/path.sh> <payload> [extra-env...]
   ( cd "$tmp" && env INCIDENTS_REPO_ROOT="$tmp" "$@" bash "$target" >/dev/null 2>&1 \
       < <(printf '%s' "$payload" 2>/dev/null) )
   rc=$?
-  rm -rf "$tmp"
   echo "$rc"
+}
+
+# decision_and_rc_for — decision_for and rc_for over ONE run: "<decision> <rc>". Only the exit code of the
+# run that emitted a decision says whether that decision was read.
+decision_and_rc_for() { # <hook> <payload>
+  local hook="$1" payload="$2" tmp out rc=0 decision
+  tmp="$(mktemp -d -p "$HIC_TMPROOT")"
+  out="$(cd "$tmp" && INCIDENTS_REPO_ROOT="$tmp" bash "$SCRIPT_DIR/$hook.sh" 2>/dev/null \
+        < <(printf '%s' "$payload" 2>/dev/null))" || rc=$?
+  if [[ -z "${out//[[:space:]]/}" ]]; then decision="<none>"
+  else decision="$(jq -r '.hookSpecificOutput.permissionDecision // "<none>"' <<<"$out" 2>/dev/null)" || decision="<jq-fail>"; fi
+  echo "$decision $rc"
 }
 
 # Build a PATH that genuinely lacks jq but keeps everything else a hook needs.
@@ -444,9 +455,17 @@ a1_idiom_ban() {
     "$REPO_ROOT/.claude/hooks"
     "$REPO_ROOT/plugins/soleur/scripts/lib"
   )
-  while IFS= read -r f; do
-    scanned+=("$f")
+  mapfile -t scanned < <(find "${_a1_roots[@]}" -name '*.sh' -type f 2>/dev/null | sort)
+  # One grep over the whole set picks the files worth stripping: a stripped line is a raw line or empty, so
+  # a file with no raw match cannot have a stripped one. A grep error (rc > 1) keeps every file.
+  local eval_re='(^|[^[:alnum:]_])eval([[:space:]]|$)' candidates="" rc=1
+  if (( ${#scanned[@]} > 0 )); then
+    rc=0; candidates="$(grep -lE "$eval_re" -- "${scanned[@]}")" || rc=$?
+  fi
+  (( rc > 1 )) && candidates="$(printf '%s\n' "${scanned[@]}")"
+  for f in "${scanned[@]}"; do
     [[ "$f" == *.test.sh ]] && continue
+    [[ $'\n'"$candidates"$'\n' == *$'\n'"$f"$'\n'* ]] || continue
     stripped="$(sed 's/^[[:space:]]*#.*$//' "$f")"
     while IFS= read -r line; do
       [[ -z "$line" ]] && continue
@@ -454,8 +473,8 @@ a1_idiom_ban() {
       trimmed="${line#"${line%%[![:space:]]*}"}"
       [[ "$trimmed" == "$EVAL_ALLOW" && "$f" == */lib/session-state.sh ]] && continue
       offenders+=("${f#"$REPO_ROOT/"}:$n: $trimmed")
-    done < <(printf '%s\n' "$stripped" | grep -nE '(^|[^[:alnum:]_])eval([[:space:]]|$)' || true)
-  done < <(find "${_a1_roots[@]}" -name '*.sh' -type f 2>/dev/null | sort)
+    done < <(printf '%s\n' "$stripped" | grep -nE "$eval_re" || true)
+  done
 
   # MEMBERSHIP ASSERTION (#7409). Extending the roots above is a one-time patch;
   # this is the tripwire. `find` is invoked with `2>/dev/null`, so deleting a
@@ -608,15 +627,15 @@ STUB
     # to read, and this assertion must not become the thing that starts logging
     # one (A7 asserts the same boundary from the other side).
     #
-    # `grep -qE <<<"$rids"` and NOT `jq … | grep -q`: under `set -o pipefail` a
+    # A pattern match and NOT `jq … | grep -q`: under `set -o pipefail` a
     # `producer | grep -q` returns NON-ZERO when the match is early, because
     # grep closes the pipe and the producer takes SIGPIPE (141). That reads as
     # "no match" and would silently convert this presence check into a
     # permanent false negative — a vacuity bug inside the assertion added to
-    # remove vacuity. A herestring has no pipe.
+    # remove vacuity. A `[[ ]]` match has no pipe.
     local jsonl="$sandbox/.claude/.rule-incidents.jsonl" rids=""
     [[ -f "$jsonl" ]] && rids="$(jq -r 'select(.kind=="hook_self_fault") | .rule_id' < "$jsonl" 2>/dev/null || true)"
-    if [[ -n "$rids" ]] && grep -qE '^hook-input-' <<<"$rids"; then :
+    if [[ $'\n'"$rids" == *$'\n'hook-input-* ]]; then :
     else unrecorded+=("$hook"); fi
 
     # (iii) rc 0 on the fault path. A16 covers the baddoc, happy and
@@ -1165,24 +1184,24 @@ a16_exit_codes() {
   # from pre-merge-rebase.test.sh:84-101.
   local deny_payload
   deny_payload="$(jq -nc '{tool_name:"Bash", tool_input:{command:"git stash"}}')"
-  want "A16 the responder still DENIES on the deny path" "deny" \
-    "$(decision_for "$HOOK_INPUT_RESPONDER_NAME" "$deny_payload")"
-  want "A16 …and exits 0 while doing so (rc 2 would discard that very decision)" "0" \
-    "$(rc_for "$HOOK_INPUT_RESPONDER_NAME" "$deny_payload")"
-  want "A16 the responder ASKS on the fault path" "ask" \
-    "$(decision_for "$HOOK_INPUT_RESPONDER_NAME" "$ARRAY_STASH")"
-  want "A16 …and exits 0 while doing so" "0" \
-    "$(rc_for "$HOOK_INPUT_RESPONDER_NAME" "$ARRAY_STASH")"
+  local both
+  both="$(decision_and_rc_for "$HOOK_INPUT_RESPONDER_NAME" "$deny_payload")"
+  want "A16 the responder still DENIES on the deny path" "deny" "${both% *}"
+  want "A16 …and exits 0 while doing so (rc 2 would discard that very decision)" "0" "${both##* }"
+  both="$(decision_and_rc_for "$HOOK_INPUT_RESPONDER_NAME" "$ARRAY_STASH")"
+  want "A16 the responder ASKS on the fault path" "ask" "${both% *}"
+  want "A16 …and exits 0 while doing so" "0" "${both##* }"
 }
 
 # ===========================================================================
 # A13 — per-file source hygiene across all 21 in-scope hooks.
 # ===========================================================================
 a13_source_hygiene() {
-  local hook f n src_lines bad_src=() missing=() missing_call=()
+  local hook f n src_lines=() bad_src=() missing=() missing_call=()
   for hook in "${INSCOPE21[@]}"; do
     f="$SCRIPT_DIR/$hook.sh"
-    n="$(grep -cE 'source .*lib/hook-input\.sh' "$f" || true)"
+    mapfile -t src_lines < <(grep -E 'source .*lib/hook-input\.sh' "$f" || true)
+    n="${#src_lines[@]}"
     [[ "$n" == "1" ]] || missing+=("$hook (found $n)")
     # Fail-soft source is defect 2 one line above where every test points.
     #
@@ -1196,9 +1215,8 @@ a13_source_hygiene() {
     # pipe buffer, so it does not trip today — but the shape is banned for
     # policy-gate hooks by grep-q-pipe-guard.test.sh, and a latent fail-open in
     # the assertion that guards fail-hard sourcing is not worth keeping.
-    src_lines="$(grep -E 'source .*lib/hook-input\.sh' "$f" || true)"
-    if [[ -n "$src_lines" ]] \
-       && grep -qE '\|\|[[:space:]]*(true|:)|2>/dev/null' <<<"$src_lines"; then
+    if (( n > 0 )) \
+       && grep -qE '\|\|[[:space:]]*(true|:)|2>/dev/null' <<<"$(printf '%s\n' "${src_lines[@]}")"; then
       bad_src+=("$hook")
     fi
     # The `source` line alone is NOT the contract. A mutation battery showed
@@ -1220,8 +1238,8 @@ a13_source_hygiene() {
     local v stripped_f
     stripped_f="$(sed 's/^[[:space:]]*#.*$//' "$f")"
     for v in hook_parse_input hook_input_report hook_input_should_ask; do
-      [[ "$(printf '%s\n' "$stripped_f" | grep -cE "(^|[^A-Za-z_])${v}\b" || true)" -ge 1 ]] \
-        || missing_call+=("$hook:$v")
+      # A newline is not in [A-Za-z_], so one match over the whole text is the per-line test.
+      [[ "$stripped_f" =~ (^|[^A-Za-z_])${v}([^A-Za-z0-9_]|$) ]] || missing_call+=("$hook:$v")
     done
   done
   if (( ${#missing[@]} == 0 )); then

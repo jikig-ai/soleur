@@ -828,7 +828,7 @@
 },
 "technology": "iron-proxy v0.56.0 binary baked into the app image at /app/bin/egress-injector (pinned digest, cosign-verified and sha256-checked at release build, re-checked in the Dockerfile); spawned by the hook into its process group",
 "description": {
-"txt": "Terminates TLS only for the four GitHub inject hosts, with the session's name-constrained CA, on a tunnel listener bound to 127.0.0.1. Transforms run grpc -> allowlist -> secrets: the hook decides each request (and the synthetic CONNECT) before a credential exists; the secrets stage swaps the session's stand-in, which only the hook's inject verdict writes into Authorization, for the session's scoped installation token (mode-0600 file in the tmpfs chain dir, read once, never refreshed), and only on the path rules of the session's repositories; a forward verdict sends a read on without a credential (#11637 PR-3e, ADR-325 amendment 2026-12-26); max_request_body_bytes is the vend body cap plus one. Its upstream is the session's forwarder only, carrying the per-chain upstream-only credential. Its output is scrubbed of paths, queries and bodies before journald (verified end-to-end against real iron-proxy output in PR-3c Gate B-3 item 13(a), with RLIMIT_CORE=0 and zero heap/diagnostic flags per item 13(b)). Holds the session CA key, the token, the upstream-only credential and the hook client key; never the router-only credential or its verifier"
+"txt": "Terminates TLS only for the four GitHub inject hosts, with the session's name-constrained CA, on a tunnel listener bound to 127.0.0.1. Transforms run grpc -> allowlist -> secrets: the hook decides each request (and the synthetic CONNECT) before a credential exists; the secrets stage swaps the session's stand-in, which only the hook's inject verdict writes into Authorization, for the session's scoped installation token (mode-0600 file in the tmpfs chain dir, read once, never refreshed), and only on the path rules of the session's repositories and on POST /graphql, which names none (#14892); for a GraphQL read it sends the body that the hook wrote; a forward verdict sends a read on without a credential (#11637 PR-3e, ADR-325 amendment 2026-12-26); max_request_body_bytes is the vend body cap plus one. Its upstream is the session's forwarder only, carrying the per-chain upstream-only credential. Its output is scrubbed of paths, queries and bodies before journald (verified end-to-end against real iron-proxy output in PR-3c Gate B-3 item 13(a), with RLIMIT_CORE=0 and zero heap/diagnostic flags per item 13(b)). Holds the session CA key, the token, the upstream-only credential and the hook client key; never the router-only credential or its verifier"
 },
 "title": "Per-Session iron-proxy Injector",
 "kind": "component",
@@ -841,7 +841,7 @@
 },
 "technology": "Node bundle infra/egress-hook.mjs (--max-old-space-size=128), process-group leader, allowlisted env (PATH only); gRPC transform.v1 server over mTLS on a per-session unix socket",
 "description": {
-"txt": "The only interception point running the broker core (createInterceptor through the iron-proxy adapter, ADR-325 amendment 2026-12-09). Admits a tunnel only when the synthetic CONNECT carries exactly one Proxy-Authorization whose SHA-256 equals the chain's router-credential verifier (constant-time), else an explicit REJECT. Every core dependency is a request over its fd-3 socketpair to the dispatcher's production channelDepsFactory (server/credential-broker/channel-deps.ts, #11637 PR-3c; closed set, anything else ends the chain; concurrent in-flight requests capped at MAX_CHANNEL_IN_FLIGHT_REQUESTS=64 with immediate too_many_requests rejection without killing the chain; createVend carries the exact body text of a REST write, at most 64 KiB, and nothing returns it (#13872); it emits the Owner approval card via server/approval/vend-card-emit.ts from the exact hashed canonical object). Holds only the derived action-hash subkey and its mTLS server key, beside the verifier (memo section 15 item 2); no service-role key, pepper, Flagsmith key or token. Watched by the dispatcher's socketpair probe; its death or a missed probe ends the chain (token revoked, group killed, dir removed; Sentry egress-chain-dead)"
+"txt": "The only interception point running the broker core (createInterceptor through the iron-proxy adapter, ADR-325 amendment 2026-12-09). Admits a tunnel only when the synthetic CONNECT carries exactly one Proxy-Authorization whose SHA-256 equals the chain's router-credential verifier (constant-time), else an explicit REJECT. Checks a GraphQL query against a closed field table and the session's repositories, and answers with a query of its own, the only one sent on; GraphQL writes are refused (#14892, ADR-325 amendment 2026-12-29). Every core dependency is a request over its fd-3 socketpair to the dispatcher's production channelDepsFactory (server/credential-broker/channel-deps.ts, #11637 PR-3c; closed set, anything else ends the chain; concurrent in-flight requests capped at MAX_CHANNEL_IN_FLIGHT_REQUESTS=64 with immediate too_many_requests rejection without killing the chain; createVend carries the exact body text of a REST write, at most 64 KiB, and nothing returns it (#13872); it emits the Owner approval card via server/approval/vend-card-emit.ts from the exact hashed canonical object). Holds only the derived action-hash subkey and its mTLS server key, beside the verifier (memo section 15 item 2); no service-role key, pepper, Flagsmith key or token. Watched by the dispatcher's socketpair probe; its death or a missed probe ends the chain (token revoked, group killed, dir removed; Sentry egress-chain-dead)"
 },
 "title": "Per-Session Transform Hook",
 "kind": "component",
@@ -1465,7 +1465,7 @@
 },
 "technology": "Hetzner Cloud cpx12 (soleur-bastion, private 10.0.1.70), no public inbound",
 "description": {
-"txt": "The dedicated management-plane jump host of ADR-327 (#12866, step 2a). BORN 2026-11-28 (bastion-host-create run 46196464336, fresh_boot_ready). Holds the CI SSH jump role whenever tunnel.tf local.jump_holder = bastion (flipped by #12867 J-b2; reversible to web-1 via stacked drain PR J-c); while local.jump_holder = web-1 the one dial is the owner-dispatched jump-dial-probe via-web-2 rehearsal (#12867 J-b1, from web-2, as soleur-jump). sshd listens behind a gate (the armed marker, the closed input chain holding the one connector-holder row, and the Terraform host-key proof) for the soleur-jump account only, which may only port-forward to tcp/22 on the web hosts and git-data (PermitOpen and a uid-bound nft output row); its nftables input and output chains drop by default, and its egress is DNS to the Hetzner resolvers, NTP for systemd-timesync, metadata for root, and tcp/443 to the apt mirrors and Sentry ingest for root and _apt, and to Better Stack (heartbeat and, since #13157, the Logs ingest host in its own optional set) for root only. Born only by the reviewer-gated bastion-host-create dispatch (plan_only first); a birth that does not report fresh_boot_ready is powered off. Replaced only by the reviewer-gated bastion-host-replace dispatch (#12879, step 2b: confirm=REPLACE-bastion, the live server id pinned three ways, plan_only first; expected_bastion_server_id=none recovers a lost server). Its heartbeat (#13113, ADR-327 addendum 2026-11-29) beats only while the egress allowlist is fresh; the monitor was born paused and was armed on 2026-12-02, after the replace that delivered the beat. Its kernel marker (#13157, ADR-327 addendum 2026-12-02) is its own emitter, held to the shared collector by a parity test, posting to its own single-purpose Logs source soleur-bastion-logs-prd; source minted 2026-12-03 (2868384); J-log (#13671) booted on bastion 179612616. Host key Terraform-minted and NOT rotated on replace (ADR-327 addendum 2026-11-18). Authorized CI jump key is sourced from ci-ssh-key.tf local.ci_ssh_pubkey (rotated out-of-band in #10582 O-SSH-2, flipped to new_pub in PR-D, rebaked in O-SSH-3; Track B retired in PR B #14268). Committed second tunnel connector holder (#12867 C-b, var.tunnel_connector_holders = [\"web-2\", \"bastion\"], soleur-cloudflared.service with TUNNEL_POST_QUANTUM=true, shutdown_before_deletion=true; live since C-b's activation replace on 2026-12-17 (ADR-327 connector addendum, Activation record); the jump holder is web-1 until J-d)"
+"txt": "The dedicated management-plane jump host of ADR-327 (#12866, step 2a). BORN 2026-11-28 (bastion-host-create run 46196464336, fresh_boot_ready). Holds the CI SSH jump role whenever tunnel.tf local.jump_holder = bastion (flipped by #12867 J-b2; reversible to web-1 via stacked drain PR J-c); while local.jump_holder = web-1 the one dial is the owner-dispatched jump-dial-probe via-web-2 rehearsal (#12867 J-b1, from web-2, as soleur-jump). sshd listens behind a gate (the armed marker, the closed input chain holding the one connector-holder row, and the Terraform host-key proof) for the soleur-jump account only, which may only port-forward to tcp/22 on the web hosts and git-data (PermitOpen and a uid-bound nft output row); its nftables input and output chains drop by default, and its egress is DNS to the Hetzner resolvers, NTP for systemd-timesync, metadata for root, and tcp/443 to the apt mirrors and Sentry ingest for root and _apt, to Better Stack (heartbeat and, since #13157, the Logs ingest host in its own optional set) for root only, and (when connector-enabled, #14823) to api.cftunnel.com tcp/443 via @soleur_egress_cf_bootstrap plus Cloudflare edge udp+tcp/7844 for skuid cloudflared. Born only by the reviewer-gated bastion-host-create dispatch (plan_only first); a birth that does not report fresh_boot_ready is powered off. Replaced only by the reviewer-gated bastion-host-replace dispatch (#12879, step 2b: confirm=REPLACE-bastion, the live server id pinned three ways, plan_only first; expected_bastion_server_id=none recovers a lost server). Its heartbeat (#13113, ADR-327 addendum 2026-11-29) beats only while the egress allowlist is fresh; the monitor was born paused and was armed on 2026-12-02, after the replace that delivered the beat. Its kernel marker (#13157, ADR-327 addendum 2026-12-02) is its own emitter, held to the shared collector by a parity test, posting to its own single-purpose Logs source soleur-bastion-logs-prd; source minted 2026-12-03 (2868384); J-log (#13671) booted on bastion 179612616. Host key Terraform-minted and NOT rotated on replace (ADR-327 addendum 2026-11-18). Authorized CI jump key is sourced from ci-ssh-key.tf local.ci_ssh_pubkey (rotated out-of-band in #10582 O-SSH-2, flipped to new_pub in PR-D, rebaked in O-SSH-3; Track B retired in PR B #14268). Committed second tunnel connector holder (#12867 C-b, var.tunnel_connector_holders = [\"web-2\", \"bastion\"], soleur-cloudflared.service with TUNNEL_POST_QUANTUM=true, shutdown_before_deletion=true; live since C-b's activation replace on 2026-12-17 (ADR-327 connector addendum, Activation record); the jump holder is web-1 until J-d)"
 },
 "title": "Bastion",
 "kind": "container",
@@ -1785,17 +1785,6 @@
 },
 "id": "12q4x3ff6xxxs",
 "title": "Durable queue + run-state"
-},
-"12s8qxnveec80": {
-"technology": "cloudflared (outbound QUIC/HTTP2 udp+tcp/7844, TUNNEL_POST_QUANTUM=true)",
-"source": {
-"model": "platform.infra.bastion"
-},
-"target": {
-"model": "platform.infra.tunnel"
-},
-"id": "12s8qxnveec80",
-"title": "Second cloudflared connector for the management-plane tunnel (#12867 C-b, ADR-327 addendum 2026-12-07; var.tunnel_connector_holders = [\"web-2\", \"bastion\"], live since C-b's activation replace on 2026-12-17 (ADR-327 connector addendum, Activation record)): pinned cloudflared .deb (sha256-verified before egress lock), soleur-cloudflared.service runs as user cloudflared with Environment=TUNNEL_POST_QUANTUM=true (PostQuantumStrict) and token via EnvironmentFile=/etc/soleur/bastion-tunnel.env (0640 root:cloudflared, defer: true); probes the three holder-free nft origins (deploy. 10.0.1.10:9443 TLS 1.3 against pinned /etc/soleur/webhook-tls-ca.pem, registry. 10.0.1.30:5000, ssh. drain 10.0.1.10:22) before starting (while runtime ssh. to 10.0.1.70:22 traverses loopback lo + authorized_keys.d/soleur-jump from=\"10.0.1.70\") and emits its /diag/tunnel connector_id to Sentry bastion-identity on start and daily for F8 replace-guard attribution"
 },
 "12uked7poqden": {
 "technology": "HTTPS (npm) + CLI",
@@ -3351,6 +3340,17 @@
 },
 "id": "2ztn95vs24l6j",
 "title": "Auth and data; per-call audit_github_token_use write for every GitHub App-token use through the audited createGitHubAppClient factory (reads AND Workstream issue writes, Art. 30 PA-16, ADR-109); platform-owned synthetic traffic on the operator repo writes no audit row by design (the probe/drift-guard clients, cron mintInstallationToken callers, and the #8495 watchdog dispatch clock). Includes (#11637 PR-3c, migration 202, ADR-325 amendment 2026-12-15; dark at merge with FLAG_CREDENTIAL_BROKER=0 and empty tables) cold-dispatch B-1/B-11 admission via check_credential_broker_b1_admission (server/credential-broker/b1-store.ts, service-role SECURITY DEFINER RPC, zero reads when the flag reads off or reads on with web access off; also read when the flag is unreadable at mirror 1, where it can only refuse or keep today's path), Art. 15 self-serve DSAR SELECT on credential_broker_b1_personnel and credential_broker_b11_notices (dsar-export.ts), and Art. 17 erasure via erase_credential_broker_b1_b11_user (account-delete.ts step 5.17)"
+},
+"302q126dt0h5z": {
+"technology": "cloudflared (api.cftunnel.com tcp/443 bootstrap + outbound QUIC/HTTP2 udp+tcp/7844, TUNNEL_POST_QUANTUM=true)",
+"source": {
+"model": "platform.infra.bastion"
+},
+"target": {
+"model": "platform.infra.tunnel"
+},
+"id": "302q126dt0h5z",
+"title": "Second cloudflared connector for the management-plane tunnel (#12867 C-b, ADR-327 addendum 2026-12-07; var.tunnel_connector_holders = [\"web-2\", \"bastion\"], live since C-b's activation replace on 2026-12-17 (ADR-327 connector addendum, Activation record)): pinned cloudflared .deb (sha256-verified before egress lock; 2026.12.2 committed in #14823, live host replace from 2026.10.4 tracked in #14932), soleur-cloudflared.service runs as user cloudflared with Environment=TUNNEL_POST_QUANTUM=true (PostQuantumStrict) and token via EnvironmentFile=/etc/soleur/bastion-tunnel.env (0640 root:cloudflared, defer: true); on the 2026.12.2 template reaches api.cftunnel.com tcp/443 via @soleur_egress_cf_bootstrap (TUN-11732, dynamically refreshed by bastion-egress.sh) before opening udp+tcp/7844; probes the three holder-free nft origins (deploy. 10.0.1.10:9443 TLS 1.3 against pinned /etc/soleur/webhook-tls-ca.pem, registry. 10.0.1.30:5000, ssh. drain 10.0.1.10:22) before starting (while runtime ssh. to 10.0.1.70:22 traverses loopback lo + authorized_keys.d/soleur-jump from=\"10.0.1.70\") and emits its /diag/tunnel connector_id to Sentry bastion-identity on start and daily for F8 replace-guard attribution"
 },
 "30pbbiwriec5y": {
 "technology": "HTTPS",
@@ -21981,7 +21981,7 @@
 "size": "md"
 },
 "description": {
-"txt": "The dedicated management-plane jump host of ADR-327 (#12866, step 2a). BORN 2026-11-28 (bastion-host-create run 46196464336, fresh_boot_ready). Holds the CI SSH jump role whenever tunnel.tf local.jump_holder = bastion (flipped by #12867 J-b2; reversible to web-1 via stacked drain PR J-c); while local.jump_holder = web-1 the one dial is the owner-dispatched jump-dial-probe via-web-2 rehearsal (#12867 J-b1, from web-2, as soleur-jump). sshd listens behind a gate (the armed marker, the closed input chain holding the one connector-holder row, and the Terraform host-key proof) for the soleur-jump account only, which may only port-forward to tcp/22 on the web hosts and git-data (PermitOpen and a uid-bound nft output row); its nftables input and output chains drop by default, and its egress is DNS to the Hetzner resolvers, NTP for systemd-timesync, metadata for root, and tcp/443 to the apt mirrors and Sentry ingest for root and _apt, and to Better Stack (heartbeat and, since #13157, the Logs ingest host in its own optional set) for root only. Born only by the reviewer-gated bastion-host-create dispatch (plan_only first); a birth that does not report fresh_boot_ready is powered off. Replaced only by the reviewer-gated bastion-host-replace dispatch (#12879, step 2b: confirm=REPLACE-bastion, the live server id pinned three ways, plan_only first; expected_bastion_server_id=none recovers a lost server). Its heartbeat (#13113, ADR-327 addendum 2026-11-29) beats only while the egress allowlist is fresh; the monitor was born paused and was armed on 2026-12-02, after the replace that delivered the beat. Its kernel marker (#13157, ADR-327 addendum 2026-12-02) is its own emitter, held to the shared collector by a parity test, posting to its own single-purpose Logs source soleur-bastion-logs-prd; source minted 2026-12-03 (2868384); J-log (#13671) booted on bastion 179612616. Host key Terraform-minted and NOT rotated on replace (ADR-327 addendum 2026-11-18). Authorized CI jump key is sourced from ci-ssh-key.tf local.ci_ssh_pubkey (rotated out-of-band in #10582 O-SSH-2, flipped to new_pub in PR-D, rebaked in O-SSH-3; Track B retired in PR B #14268). Committed second tunnel connector holder (#12867 C-b, var.tunnel_connector_holders = [\"web-2\", \"bastion\"], soleur-cloudflared.service with TUNNEL_POST_QUANTUM=true, shutdown_before_deletion=true; live since C-b's activation replace on 2026-12-17 (ADR-327 connector addendum, Activation record); the jump holder is web-1 until J-d)"
+"txt": "The dedicated management-plane jump host of ADR-327 (#12866, step 2a). BORN 2026-11-28 (bastion-host-create run 46196464336, fresh_boot_ready). Holds the CI SSH jump role whenever tunnel.tf local.jump_holder = bastion (flipped by #12867 J-b2; reversible to web-1 via stacked drain PR J-c); while local.jump_holder = web-1 the one dial is the owner-dispatched jump-dial-probe via-web-2 rehearsal (#12867 J-b1, from web-2, as soleur-jump). sshd listens behind a gate (the armed marker, the closed input chain holding the one connector-holder row, and the Terraform host-key proof) for the soleur-jump account only, which may only port-forward to tcp/22 on the web hosts and git-data (PermitOpen and a uid-bound nft output row); its nftables input and output chains drop by default, and its egress is DNS to the Hetzner resolvers, NTP for systemd-timesync, metadata for root, and tcp/443 to the apt mirrors and Sentry ingest for root and _apt, to Better Stack (heartbeat and, since #13157, the Logs ingest host in its own optional set) for root only, and (when connector-enabled, #14823) to api.cftunnel.com tcp/443 via @soleur_egress_cf_bootstrap plus Cloudflare edge udp+tcp/7844 for skuid cloudflared. Born only by the reviewer-gated bastion-host-create dispatch (plan_only first); a birth that does not report fresh_boot_ready is powered off. Replaced only by the reviewer-gated bastion-host-replace dispatch (#12879, step 2b: confirm=REPLACE-bastion, the live server id pinned three ways, plan_only first; expected_bastion_server_id=none recovers a lost server). Its heartbeat (#13113, ADR-327 addendum 2026-11-29) beats only while the egress allowlist is fresh; the monitor was born paused and was armed on 2026-12-02, after the replace that delivered the beat. Its kernel marker (#13157, ADR-327 addendum 2026-12-02) is its own emitter, held to the shared collector by a parity test, posting to its own single-purpose Logs source soleur-bastion-logs-prd; source minted 2026-12-03 (2868384); J-log (#13671) booted on bastion 179612616. Host key Terraform-minted and NOT rotated on replace (ADR-327 addendum 2026-11-18). Authorized CI jump key is sourced from ci-ssh-key.tf local.ci_ssh_pubkey (rotated out-of-band in #10582 O-SSH-2, flipped to new_pub in PR-D, rebaked in O-SSH-3; Track B retired in PR B #14268). Committed second tunnel connector holder (#12867 C-b, var.tunnel_connector_holders = [\"web-2\", \"bastion\"], soleur-cloudflared.service with TUNNEL_POST_QUANTUM=true, shutdown_before_deletion=true; live since C-b's activation replace on 2026-12-17 (ADR-327 connector addendum, Activation record); the jump holder is web-1 until J-d)"
 },
 "tags": [],
 "notation": "Container",
@@ -26251,12 +26251,12 @@
 },
 "parent": "platform.infra",
 "relations": [
-"12s8qxnveec80"
+"302q126dt0h5z"
 ],
 "color": "gray",
 "line": "dashed",
 "head": "normal",
-"technology": "cloudflared (outbound QUIC/HTTP2 udp+tcp/7844, TUNNEL_POST_QUANTUM=true)"
+"technology": "cloudflared (api.cftunnel.com tcp/443 bootstrap + outbound QUIC/HTTP2 udp+tcp/7844, TUNNEL_POST_QUANTUM=true)"
 },
 {
 "id": "9mslq4",
@@ -40089,8 +40089,8 @@
 "sourceHandle": "step-11_source",
 "targetHandle": "step-11_target",
 "labelBBox": {
-"width": 279,
-"height": 76
+"width": 288,
+"height": 94
 }
 },
 {
@@ -40098,7 +40098,7 @@
 "sourceHandle": "step-12_source",
 "targetHandle": "step-12_target",
 "labelBBox": {
-"width": 326,
+"width": 304,
 "height": 94
 }
 },
@@ -40107,7 +40107,7 @@
 "sourceHandle": "step-13_source",
 "targetHandle": "step-13_target",
 "labelBBox": {
-"width": 296,
+"width": 297,
 "height": 60
 }
 },
@@ -40116,7 +40116,7 @@
 "sourceHandle": "step-14_source",
 "targetHandle": "step-14_target",
 "labelBBox": {
-"width": 289,
+"width": 290,
 "height": 28
 }
 }
@@ -40133,7 +40133,7 @@
 "bounds": {
 "x": 0,
 "y": 0,
-"width": 3957,
+"width": 3965,
 "height": 1355
 },
 "nodes": [
@@ -40239,7 +40239,7 @@
 "notation": "Container",
 "technology": "Claude Code",
 "kind": "container",
-"x": 2523,
+"x": 2531,
 "y": 0,
 "width": 320,
 "height": 180,
@@ -40278,7 +40278,7 @@
 "notation": "Component",
 "technology": "egress-forwarder.mjs — spawned per entitled dispatch inside the webapp dispatcher process, binds 127.0.0.1:0, ppid watchdog",
 "kind": "component",
-"x": 2384,
+"x": 2392,
 "y": 362,
 "width": 597,
 "height": 180,
@@ -40312,13 +40312,13 @@
 "size": "md"
 },
 "description": {
-"txt": "Terminates TLS only for the four GitHub inject hosts, with the session's name-constrained CA, on a tunnel listener bound to 127.0.0.1. Transforms run grpc -> allowlist -> secrets: the hook decides each request (and the synthetic CONNECT) before a credential exists; the secrets stage swaps the session's stand-in, which only the hook's inject verdict writes into Authorization, for the session's scoped installation token (mode-0600 file in the tmpfs chain dir, read once, never refreshed), and only on the path rules of the session's repositories; a forward verdict sends a read on without a credential (#11637 PR-3e, ADR-325 amendment 2026-12-26); max_request_body_bytes is the vend body cap plus one. Its upstream is the session's forwarder only, carrying the per-chain upstream-only credential. Its output is scrubbed of paths, queries and bodies before journald (verified end-to-end against real iron-proxy output in PR-3c Gate B-3 item 13(a), with RLIMIT_CORE=0 and zero heap/diagnostic flags per item 13(b)). Holds the session CA key, the token, the upstream-only credential and the hook client key; never the router-only credential or its verifier"
+"txt": "Terminates TLS only for the four GitHub inject hosts, with the session's name-constrained CA, on a tunnel listener bound to 127.0.0.1. Transforms run grpc -> allowlist -> secrets: the hook decides each request (and the synthetic CONNECT) before a credential exists; the secrets stage swaps the session's stand-in, which only the hook's inject verdict writes into Authorization, for the session's scoped installation token (mode-0600 file in the tmpfs chain dir, read once, never refreshed), and only on the path rules of the session's repositories and on POST /graphql, which names none (#14892); for a GraphQL read it sends the body that the hook wrote; a forward verdict sends a read on without a credential (#11637 PR-3e, ADR-325 amendment 2026-12-26); max_request_body_bytes is the vend body cap plus one. Its upstream is the session's forwarder only, carrying the per-chain upstream-only credential. Its output is scrubbed of paths, queries and bodies before journald (verified end-to-end against real iron-proxy output in PR-3c Gate B-3 item 13(a), with RLIMIT_CORE=0 and zero heap/diagnostic flags per item 13(b)). Holds the session CA key, the token, the upstream-only credential and the hook client key; never the router-only credential or its verifier"
 },
 "tags": [],
 "notation": "Component",
 "technology": "iron-proxy v0.56.0 binary baked into the app image at /app/bin/egress-injector (pinned digest, cosign-verified and sha256-checked at release build, re-checked in the Dockerfile); spawned by the hook into its process group",
 "kind": "component",
-"x": 2113,
+"x": 2121,
 "y": 758,
 "width": 366,
 "height": 180,
@@ -40352,7 +40352,7 @@
 "size": "md"
 },
 "description": {
-"txt": "The only interception point running the broker core (createInterceptor through the iron-proxy adapter, ADR-325 amendment 2026-12-09). Admits a tunnel only when the synthetic CONNECT carries exactly one Proxy-Authorization whose SHA-256 equals the chain's router-credential verifier (constant-time), else an explicit REJECT. Every core dependency is a request over its fd-3 socketpair to the dispatcher's production channelDepsFactory (server/credential-broker/channel-deps.ts, #11637 PR-3c; closed set, anything else ends the chain; concurrent in-flight requests capped at MAX_CHANNEL_IN_FLIGHT_REQUESTS=64 with immediate too_many_requests rejection without killing the chain; createVend carries the exact body text of a REST write, at most 64 KiB, and nothing returns it (#13872); it emits the Owner approval card via server/approval/vend-card-emit.ts from the exact hashed canonical object). Holds only the derived action-hash subkey and its mTLS server key, beside the verifier (memo section 15 item 2); no service-role key, pepper, Flagsmith key or token. Watched by the dispatcher's socketpair probe; its death or a missed probe ends the chain (token revoked, group killed, dir removed; Sentry egress-chain-dead)"
+"txt": "The only interception point running the broker core (createInterceptor through the iron-proxy adapter, ADR-325 amendment 2026-12-09). Admits a tunnel only when the synthetic CONNECT carries exactly one Proxy-Authorization whose SHA-256 equals the chain's router-credential verifier (constant-time), else an explicit REJECT. Checks a GraphQL query against a closed field table and the session's repositories, and answers with a query of its own, the only one sent on; GraphQL writes are refused (#14892, ADR-325 amendment 2026-12-29). Every core dependency is a request over its fd-3 socketpair to the dispatcher's production channelDepsFactory (server/credential-broker/channel-deps.ts, #11637 PR-3c; closed set, anything else ends the chain; concurrent in-flight requests capped at MAX_CHANNEL_IN_FLIGHT_REQUESTS=64 with immediate too_many_requests rejection without killing the chain; createVend carries the exact body text of a REST write, at most 64 KiB, and nothing returns it (#13872); it emits the Owner approval card via server/approval/vend-card-emit.ts from the exact hashed canonical object). Holds only the derived action-hash subkey and its mTLS server key, beside the verifier (memo section 15 item 2); no service-role key, pepper, Flagsmith key or token. Watched by the dispatcher's socketpair probe; its death or a missed probe ends the chain (token revoked, group killed, dir removed; Sentry egress-chain-dead)"
 },
 "tags": [],
 "notation": "Component",
@@ -40465,7 +40465,7 @@
 "notation": "Container",
 "technology": "Squid CONNECT-only on dedicated docker bridge soleur-egress0 (172.31.100.2:8443)",
 "kind": "container",
-"x": 3436,
+"x": 3442,
 "y": 758,
 "width": 350,
 "height": 180,
@@ -40501,7 +40501,7 @@
 ],
 "notation": "System",
 "kind": "system",
-"x": 3533,
+"x": 3543,
 "y": 1165,
 "width": 353,
 "height": 180,
@@ -40518,7 +40518,7 @@
 "id": "step-01",
 "source": "platform.webapp.api",
 "target": "platform.infra.supabase",
-"label": "Cold dispatch (flag & web ON, or flag \nunreadable at mirror 1): \ncheck_credential_broker_b1_admission RPC \n(B-1 workspace/personnel/repo allowlists \n+ B-11 notice b11-v3)",
+"label": "Cold dispatch (flag & web ON, or flag \nunreadable at mirror 1): \ncheck_credential_broker_b1_admission RPC \n(B-1 workspace/personnel/repo allowlists \n+ B-11 notice b11-v4)",
 "points": [
 [
 893,
@@ -40624,24 +40624,24 @@
 "label": "CONNECT github.com:443 with the session \ncredential",
 "points": [
 [
-2683,
+2691,
 180
 ],
 [
-2683,
+2691,
 232
 ],
 [
-2683,
+2691,
 298
 ],
 [
-2683,
+2691,
 352
 ]
 ],
 "labelBBox": {
-"x": 2692,
+"x": 2700,
 "y": 244,
 "width": 298,
 "height": 52
@@ -40664,36 +40664,36 @@
 "label": "Armed inject route: CONNECT to the \ntunnel listener with the router-only \ncredential",
 "points": [
 [
-2384,
+2392,
 513
 ],
 [
-2341,
+2349,
 534
 ],
 [
-2302,
+2310,
 563
 ],
 [
-2275,
+2283,
 602
 ],
 [
-2245,
+2253,
 644
 ],
 [
-2248,
+2256,
 700
 ],
 [
-2259,
+2267,
 748
 ]
 ],
 "labelBBox": {
-"x": 2284,
+"x": 2292,
 "y": 606,
 "width": 259,
 "height": 86
@@ -40716,16 +40716,16 @@
 "label": "Synthetic CONNECT: the hook checks the \nrouter-credential verifier",
 "points": [
 [
-2113,
+2121,
 858
 ],
 [
-1878,
-877
+1883,
+875
 ],
 [
-1516,
-931
+1514,
+929
 ],
 [
 1652,
@@ -40768,11 +40768,11 @@
 "label": "The decrypted request",
 "points": [
 [
-2127,
+2128,
 938
 ],
 [
-2107,
+2108,
 956
 ],
 [
@@ -40987,24 +40987,24 @@
 865
 ],
 [
-1437,
-884
+1439,
+883
 ],
 [
-1771,
+1776,
 914
 ],
 [
-2058,
+2066,
 938
 ],
 [
-2140,
+2147,
 945
 ],
 [
-2740,
-938
+2741,
+939
 ],
 [
 2796,
@@ -41041,19 +41041,19 @@
 "id": "step-11",
 "source": "platform.webapp.egressHook",
 "target": "platform.webapp.egressInjector",
-"label": "Verdict: CONTINUE with a rewritten \nrequest (inject: the stand-in in \nAuthorization; forward: no credential) \nor REJECT (refusal text)",
+"label": "Verdict: CONTINUE with a rewritten \nrequest (inject: the stand-in in \nAuthorization, and for a GraphQL read \nthe hook's own query; forward: no \ncredential) or REJECT (refusal text)",
 "points": [
 [
-2490,
+2498,
 853
 ],
 [
-2729,
+2735,
 862
 ],
 [
-3116,
-892
+3117,
+893
 ],
 [
 3206,
@@ -41074,9 +41074,9 @@
 ],
 "labelBBox": {
 "x": 3247,
-"y": 1011,
-"width": 263,
-"height": 68
+"y": 1002,
+"width": 272,
+"height": 86
 },
 "dir": "back",
 "parent": null,
@@ -41091,41 +41091,41 @@
 "id": "step-12",
 "source": "platform.webapp.egressInjector",
 "target": "platform.webapp.egressForwarder",
-"label": "Stand-in swapped for the token on the \nsession's own paths, inject only; \nupstream CONNECT with the upstream-only \ncredential",
+"label": "Stand-in swapped for the token on the \nsession's own paths and POST /graphql, \ninject only; upstream CONNECT with the \nupstream-only credential",
 "points": [
 [
-2654,
+2662,
 552
 ],
 [
-2636,
+2644,
 600
 ],
 [
-2608,
+2616,
 657
 ],
 [
-2569,
+2577,
 698
 ],
 [
-2544,
+2552,
 726
 ],
 [
-2512,
+2520,
 749
 ],
 [
-2479,
+2487,
 769
 ]
 ],
 "labelBBox": {
-"x": 2639,
+"x": 2647,
 "y": 606,
-"width": 310,
+"width": 288,
 "height": 86
 },
 "dir": "back",
@@ -41147,26 +41147,26 @@
 "label": "CONNECT tunnel",
 "points": [
 [
-2893,
+2900,
 542
 ],
 [
-3053,
-611
+3060,
+610
 ],
 [
-3273,
+3279,
 704
 ],
 [
-3427,
+3433,
 769
 ]
 ],
 "labelBBox": {
-"x": 3267,
+"x": 3273,
 "y": 623,
-"width": 280,
+"width": 281,
 "height": 52
 },
 "parent": null,
@@ -41187,26 +41187,26 @@
 "label": "Re-encrypted request to the inject host",
 "points": [
 [
-3633,
+3640,
 938
 ],
 [
-3649,
+3656,
 1002
 ],
 [
-3670,
+3678,
 1089
 ],
 [
-3686,
+3695,
 1155
 ]
 ],
 "labelBBox": {
-"x": 3679,
+"x": 3687,
 "y": 1034,
-"width": 273,
+"width": 274,
 "height": 20
 },
 "parent": null,

@@ -132,7 +132,7 @@ const scan1 = (read: Reader): string[] => {
 
 const ENTRY = "server/credential-broker/intercept.ts";
 /** The closed package list (AC-L13a). Everything else that is not an in-repo module fails, `node:https` and `fs` included. */
-const ALLOWED_PACKAGES: readonly string[] = ["node:crypto", "node:zlib", "zod/v4"];
+const ALLOWED_PACKAGES: readonly string[] = ["graphql/language", "node:crypto", "node:zlib", "zod/v4"];
 /** Denied by exact path (F81, AC-L13a): Supabase clients, Flagsmith, the broker's flag and audit (Sentry, logger), the logger, the env-reading hash key. */
 const DENIED_PATHS: readonly RegExp[] = [
   /^lib\/supabase\/(service|server|client|tenant)\.tsx?$/,
@@ -352,7 +352,7 @@ describe("Guard 8: transport boundary", () => {
     expect(scan1(diskReader)).toEqual([]);
   });
 
-  it("scan 2: intercept.ts's runtime closure is in-repo plus node:crypto, node:zlib, zod/v4; no denied path, no env read, no hkdfSync", () => {
+  it("scan 2: intercept.ts's runtime closure is in-repo plus graphql/language, node:crypto, node:zlib, zod/v4; no denied path, no env read, no hkdfSync", () => {
     const c = runtimeClosure(ENTRY, diskReader);
     expect(c.problems).toEqual([]);
     expect(floorMissing(c)).toEqual([]);

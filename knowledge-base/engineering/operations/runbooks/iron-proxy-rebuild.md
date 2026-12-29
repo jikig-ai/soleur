@@ -136,7 +136,7 @@ and the dry run lists the others but not this one; the mirror stays `1`. Delisti
 202), a production write that the owner authorizes. Note the repository list first, because delisting deletes it. It also marks the
 workspace's notice records as ended; listing the workspace again clears that for its current members. While a workspace stays on the
 list, a failed flag read can refuse GitHub access to its sessions although the flag is off. No release is needed. To switch on again,
-follow the whole switch-on order in ADR-325 (amendment of 2026-12-29), starting with the list.
+follow the whole switch-on order in ADR-325 (amendment of 2026-12-29, #13946), starting with the list.
 
 ### Before the flag is ever turned on
 
@@ -150,9 +150,9 @@ All of these, tracked on #13946:
 - the legal re-check is done on the live pin;
 - the B-2 measurement ran on the live digest;
 - the owner has decided about the old v0.56.0 copies (#14829);
-- the switch-on order of ADR-325 (amendment of 2026-12-29) is written here as steps with commands;
+- the switch-on order of ADR-325 (amendment of 2026-12-29, #13946) is written here as steps with commands;
 - the check of the internal-test list answers for a workspace that is not on it without reading that workspace's members, and the corrected
-  public texts on the internal-test tables are live (CLO rulings of 2026-12-29 on PR #14924; LIA of PA-43, section 10). Both bind before the
+  public texts on the internal-test tables are live (CLO rulings of 2026-12-29 on PR #14924; LIA of PA-43, section 11). Both bind before the
   mirror reads `1` in production, so before the flip script runs.
 
 ## 1. Write a recipe

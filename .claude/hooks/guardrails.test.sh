@@ -27,6 +27,13 @@ TOTAL=0
 command -v jq >/dev/null 2>&1 || { echo "UNRESOLVED: jq missing — this suite asserted nothing; install jq"; exit 3; }
 
 mk_payload() {
+  # Short printable commands are encoded here, byte for byte what the jq call
+  # below prints; anything else (long, or any other character) goes to jq.
+  if [[ ${#1} -le 2000 && "$1" != *[!\ -~$'\n\t']* ]]; then
+    local s="${1//\\/\\\\}"; s="${s//\"/\\\"}"; s="${s//$'\n'/\\n}"; s="${s//$'\t'/\\t}"
+    printf '{"tool_name":"Bash","tool_input":{"command":"%s"}}\n' "$s"
+    return
+  fi
   # Through stdin, not --arg: one argv string is capped at 128 KiB
   # (MAX_ARG_STRLEN), and the AC6 row feeds the hook 300 KiB.
   printf '%s' "$1" | jq -Rsc '{tool_name:"Bash", tool_input:{command:.}}'
@@ -43,57 +50,62 @@ mk_payload() {
 # environment-independent (passes identically on a feature branch and on main).
 # See #5192 — these fixtures passed on a feature-branch worktree but failed on
 # main-CI until this isolation landed.
-decision_of() {
-  local cmd="$1" tmp; tmp="$(mktemp -d)"
-  local out rc=0
+#
+# One hook run answers both questions a row can ask (decision and reason), so
+# hook_run leaves both in HR_DECISION / HR_REASON. Each run gets its own new
+# directory under $HR_BASE, removed together at exit.
+HR_BASE="$(mktemp -d)" || exit 1
+trap 'rm -rf "$HR_BASE"; _soleur_inc_sb_cleanup' EXIT
+HR_N=0
+hook_run() {
+  local cmd="$1" tmp="$HR_BASE/$BASHPID-$((++HR_N))" out rc=0 inc=""
+  mkdir "$tmp" || { HR_DECISION="<no-tmp>"; HR_REASON="<no-tmp>"; return; }
   out="$(cd "$tmp" && mk_payload "$cmd" | INCIDENTS_REPO_ROOT="$tmp" bash "$HOOK" 2>/dev/null)" || rc=$?
   # A row that passes only because the filing LEXER failed (and the floor or
   # the ask path caught it) is not a witness for the lexer. Every row reds on a
   # guardrails-filing-lexer-failure incident unless it opts in with
   # FS_ALLOW_LEXER_INCIDENT=1 -- the failure-path (F) rows, which exist to
   # make the lexer fail. This turns every existing deny row into a lexer row.
-  if [[ -z "${FS_ALLOW_LEXER_INCIDENT:-}" ]] \
-     && grep -qF '"guardrails-filing-lexer-failure"' "$tmp/.claude/.rule-incidents.jsonl" 2>/dev/null; then
-    rm -rf "$tmp"; echo "<lexer-failure-incident>"; return
+  if [[ -z "${FS_ALLOW_LEXER_INCIDENT:-}" && -f "$tmp/.claude/.rule-incidents.jsonl" ]]; then
+    IFS= read -r -d '' inc <"$tmp/.claude/.rule-incidents.jsonl"
+    if [[ "$inc" == *'"guardrails-filing-lexer-failure"'* ]]; then
+      HR_DECISION="<lexer-failure-incident>"; HR_REASON="$HR_DECISION"; return
+    fi
   fi
-  rm -rf "$tmp"
   # A non-zero hook exit BLOCKS the tool call in Claude Code (exit 2) or is a
   # crash -- either way it is not the empty-output allow, so never read it as one.
-  if [[ "$rc" != 0 ]]; then echo "<rc=$rc>"; return; fi
+  if [[ "$rc" != 0 ]]; then HR_DECISION="<rc=$rc>"; HR_REASON="$HR_DECISION"; return; fi
   # An allow is empty hook output (no JSON emitted); normalize to "<none>".
-  if [[ -z "${out//[[:space:]]/}" ]]; then echo "<none>"; return; fi
-  echo "$out" | jq -r '.hookSpecificOutput.permissionDecision // "<none>"' 2>/dev/null || echo "<jq-fail>"
+  if [[ -z "${out//[[:space:]]/}" ]]; then HR_DECISION="<none>"; HR_REASON="<none>"; return; fi
+  # First line the decision, the rest the reason. More than one JSON document
+  # is not a verdict Claude Code can read, so it is never reported as one.
+  out="$(jq -rs 'if length != 1 then "<docs=\(length)>" else .[0].hookSpecificOutput
+    | (.permissionDecision // "<none>"), (.permissionDecisionReason // "<none>") end' <<<"$out" 2>/dev/null)" || out="<jq-fail>"
+  HR_DECISION="${out%%$'\n'*}"; HR_REASON="${out#*$'\n'}"
 }
+
+# A verdict row and its reason twin ask about the SAME command: the second one
+# reads the first one's run. The key carries everything a row can vary (which
+# hook copy, the lexer waiver, the command). Only assert/assert_reason use it;
+# decision_of, which rows call with a changed PATH or shim, always runs the hook.
+declare -A HR_MEMO=()
+hook_run_once() {
+  local key="$HOOK|${FS_ALLOW_LEXER_INCIDENT:-}|$1"
+  if [[ -z "${HR_MEMO[$key]+x}" ]]; then hook_run "$1"; HR_MEMO[$key]="$HR_DECISION"$'\n'"$HR_REASON"; fi
+  HR_DECISION="${HR_MEMO[$key]%%$'\n'*}"; HR_REASON="${HR_MEMO[$key]#*$'\n'}"
+}
+
+decision_of() { hook_run "$1"; printf '%s\n' "$HR_DECISION"; }
 
 assert() {
   local label="$1" want="$2" cmd="$3"
   TOTAL=$((TOTAL + 1))
-  local got; got="$(decision_of "$cmd")"
+  local got; hook_run_once "$cmd"; got="$HR_DECISION"
   if [[ "$got" == "$want" ]]; then
     PASS=$((PASS + 1)); echo "PASS: $label → $got"
   else
     FAIL=$((FAIL + 1)); echo "FAIL: $label"; echo "  want: $want"; echo "  got:  $got"
   fi
-}
-
-# Returns the permissionDecisionReason, or "<none>" on an allow. Same
-# isolation as decision_of (non-git tmp CWD, sandboxed incidents).
-reason_of() {
-  local cmd="$1" tmp; tmp="$(mktemp -d)"
-  local out rc=0
-  out="$(cd "$tmp" && mk_payload "$cmd" | INCIDENTS_REPO_ROOT="$tmp" bash "$HOOK" 2>/dev/null)" || rc=$?
-  # Same lexer-incident check as decision_of: a reason twin must not pass on
-  # a text the failure path produced when the row claims the lexer's verdict.
-  if [[ -z "${FS_ALLOW_LEXER_INCIDENT:-}" ]] \
-     && grep -qF '"guardrails-filing-lexer-failure"' "$tmp/.claude/.rule-incidents.jsonl" 2>/dev/null; then
-    rm -rf "$tmp"; echo "<lexer-failure-incident>"; return
-  fi
-  rm -rf "$tmp"
-  # A non-zero hook exit BLOCKS the tool call in Claude Code (exit 2) or is a
-  # crash -- either way it is not the empty-output allow, so never read it as one.
-  if [[ "$rc" != 0 ]]; then echo "<rc=$rc>"; return; fi
-  if [[ -z "${out//[[:space:]]/}" ]]; then echo "<none>"; return; fi
-  echo "$out" | jq -r '.hookSpecificOutput.permissionDecisionReason // "<none>"' 2>/dev/null || echo "<jq-fail>"
 }
 
 # Asserts a deny whose reason CONTAINS $want. A verdict-only row cannot tell
@@ -102,7 +114,7 @@ reason_of() {
 assert_reason() {
   local label="$1" want="$2" cmd="$3"
   TOTAL=$((TOTAL + 1))
-  local got; got="$(reason_of "$cmd")"
+  local got; hook_run_once "$cmd"; got="$HR_REASON"
   if [[ "$got" == *"$want"* ]]; then
     PASS=$((PASS + 1)); echo "PASS: $label → contains '$want'"
   else
@@ -124,6 +136,20 @@ if (( FAIL != _ctl_f + 2 || PASS != _ctl_p + 1 )); then
   exit 1
 fi
 PASS=$_ctl_p; FAIL=$_ctl_f; TOTAL=$_ctl_t
+
+# The hook starts about ten `dirname` processes per run, only to find its own
+# lib files. From here on it inherits this function instead: the same answer
+# for a plain absolute path, the real program for anything else. The rows above
+# ran with the real one, and the check below compares the two.
+dirname() {
+  if [[ $# -eq 1 && "$1" == /*[!/]/*[!/] && "$1" != *//* && "$1" != *$'\n'* ]]; then printf '%s\n' "${1%/*}"; else command dirname "$@"; fi
+}
+export -f dirname
+for _d in "$HOOK" "$SCRIPT_DIR/lib/../../../x.sh" /a/b/c /a / /a/ /a/b/ //a//b a/b a "" "/a b/c"; do
+  if [[ "$(dirname "$_d")" != "$(command dirname "$_d")" ]]; then
+    printf 'INSTRUMENT: the dirname function answers differently from the program for <%s>\n' "$_d" >&2; exit 1
+  fi
+done
 
 # Our repo (implicit) without --milestone → deny.
 assert "implicit repo, no milestone denies" "deny" \
@@ -480,7 +506,7 @@ CM="$(mktemp -d)"
 # (scripts/lint-trap-tempfile-ownership.highwater), and paying that off here
 # would be the "touch a file, inherit its debt" failure the lint's own header
 # says switched earlier gates off.
-trap 'rm -rf "$CM"' EXIT
+trap 'rm -rf "$CM" "$HR_BASE"; _soleur_inc_sb_cleanup' EXIT
 git init -q "$CM/repo"
 git -C "$CM/repo" config user.email t@t.local
 git -C "$CM/repo" config user.name t

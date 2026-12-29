@@ -122,7 +122,9 @@ run_suite() { # $1 = gate|engine ; echoes nothing, returns the suite's rc
   # and an unbounded battery would hang on exactly the mutation whose whole point is that a hang
   # is the failure mode. `timeout` returns 124, which is non-zero, so a hang reads as CAUGHT.
   # That is the correct verdict: the suite did detect the mutation, by not completing.
-  timeout 300 bash "$suite" > "${SB}/suite.log" 2>&1 </dev/null
+  # A mutant's suite stops at its first FAIL (same verdict: any FAIL exits non-zero). A survivor or an
+  # expect_survive row has no FAIL, so it still runs every assertion.
+  REGISTRY_SUITE_STOP_ON_FIRST_FAIL=1 timeout 300 bash "$suite" > "${SB}/suite.log" 2>&1 </dev/null
 }
 
 # ── PRE-FLIGHT: every anchor must resolve to exactly one match, checked BEFORE any dispatch. ──

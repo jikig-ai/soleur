@@ -18,7 +18,8 @@
  *   4. The gate: the latch first (a latched session makes no flag or web read), then the flag, web access, the binding.
  *   5. Classification (`classify.ts`), which decodes a gzip upload-pack or push body once. Then, before any approval read and
  *      before any inject (review of #13848, CTO R6; F104 as amended): the stand-in in those decoded bytes is
- *      `placeholder-position`. Any `Content-Encoding` classify did not decode never gets here: classify's one encoding reader
+ *      `placeholder-position`. The same scan reads a GraphQL read's new body (#14892), where the escapes of the client's are
+ *      gone. Any `Content-Encoding` classify did not decode never gets here: classify's one encoding reader
  *      (`contentEncoding`) refuses it first (`invalid-action` / `encoding`; simplicity S4). `classifyRequest`
  *      says whether a read injects, goes on without a credential (`forward`, PR-3e) or is refused. Neither of the first two needs
  *      an approval, and a forward writes no audit line; a write goes to `decideVend` unchanged ("the only allow is a consumed approval"); `no-approval`
@@ -44,7 +45,8 @@
  * so every audit line of one request carries the same id. A refusal's subreason is filtered once (`vendSubreason`) and the
  * same value goes in the verdict and on the audit line.
  *
- * No verdict carries a token, a header value to inject or a modified body. Every refusal the core makes is audited exactly
+ * No verdict carries a token or a header value to inject, and only a GraphQL read carries a body: the query the core wrote
+ * (`graphql-read.ts`, #14892). Every refusal the core makes is audited exactly
  * once through `deps.audit` with `source: "intercept"`; a refusal `decideVend` made is passed on unchanged (it audited it).
  * The core logs nothing else. Pure apart from its deps: no environment, no I/O, no transport type (Guard 8). It does not
  * import `hash-key.ts`: the action-hash key is the `actionHashKey()` dep.
@@ -64,7 +66,7 @@ import {
   structuralRefusal,
   type Classification,
 } from "./classify";
-import { API_HOST, GITHUB_HOST, hexValue, matchPolicy, normalizeHost, parseRequestTarget, repositoryCaseTarget, UPLOADS_HOST } from "./egress-policy";
+import { API_HOST, GITHUB_HOST, GRAPHQL_TARGET, hexValue, matchPolicy, mayBeGraphql, normalizeHost, parseRequestTarget, repositoryCaseTarget, UPLOADS_HOST } from "./egress-policy";
 import { cacheWholePush, indexPackCommits, packFastForward, walkBudget, type PackCommitIndex, type ServerFastForward } from "./fast-forward";
 import { receivePackReply, uploadPackReply, type PushReplyShape } from "./git-reply";
 import type { GithubInjectHost } from "./inject-hosts";
@@ -108,7 +110,8 @@ export type {
 } from "./intercept-contract";
 export { normalizeHeaderName } from "./classify";
 export { normalizeHost } from "./egress-policy";
-export { GITHUB_HOST, repositoryCaseTarget };
+// #14892: what an adapter needs to tell a GraphQL read, the one request whose body the core writes.
+export { API_HOST, GITHUB_HOST, GRAPHQL_TARGET, mayBeGraphql, repositoryCaseTarget };
 export { isGithubInjectHost } from "./inject-hosts";
 export { VEND_BODY_CAP_BYTES } from "./vend-limits";
 // PR-3b2 (#11637, CTO G13): the hook's channel deps rethrow a dispatcher-side list failure as this error, with its code, so the
@@ -394,7 +397,7 @@ export const createInterceptor: CreateInterceptor = (deps: InterceptDeps, sessio
     approvalId,
     reply: renderReply(st, reason, textCtx(st, extra), approvalId),
   });
-  const inject = (cls: InjectClass, approvalId: string | null): BrokerVerdict => ({ outcome: "inject", class: cls, approvalId, stripHeaders: STRIPPED_HEADERS });
+  const inject = (cls: Exclude<InjectClass, "graphql">, approvalId: string | null): BrokerVerdict => ({ outcome: "inject", class: cls, approvalId, stripHeaders: STRIPPED_HEADERS });
 
   /** Step 4. Null when the request may go on to classification. */
   async function gate(st: RequestState): Promise<BrokerVerdict | null> {
@@ -565,9 +568,11 @@ export const createInterceptor: CreateInterceptor = (deps: InterceptDeps, sessio
     if (c.outcome === "write" && c.class === "git-push") st.push = pushReplyShape(c.push);
     // CTO R6, F104 as amended: before any approval read and any inject. The decoded gzip body is the bytes classify decoded
     // (inflated once); a body in any other encoding classify refused already (its `contentEncoding`, the one reader: S4).
-    const decoded = c.outcome === "write" && c.class === "rest" ? undefined : c.decoded;
+    // A GraphQL read's new body is read here for the same reason: only in it are the escapes of the client's text gone.
+    const decoded = c.class === "graphql" ? c.body : c.class === "rest" ? undefined : c.decoded;
     if (decoded !== undefined && standInScan !== null && standInScan(decoded)) return refuse(st, "invalid-action", "placeholder-position");
     // No await since the gate's last latch check: a read or push discovery injects on the gate's answer.
+    if (c.class === "graphql") return { outcome: "inject", class: "graphql", approvalId: null, stripHeaders: STRIPPED_HEADERS, body: c.body };
     if (c.outcome === "inject") return inject(c.class, null);
     // No audit line: nothing was vended and nothing refused (PR-3e, CTO E1).
     if (c.outcome === "forward") return { outcome: "forward", stripHeaders: FORWARD_STRIPPED_HEADERS };

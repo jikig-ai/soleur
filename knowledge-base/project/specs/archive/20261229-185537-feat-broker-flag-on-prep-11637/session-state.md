@@ -1,6 +1,7 @@
 # Session State
 
 ## Plan Phase
+
 - Plan file: knowledge-base/project/plans/2026-12-29-feat-broker-flag-on-prep-11637-plan.md
 - Status: complete
 - run_health_dir: .soleur/runs/feat-broker-flag-on-prep-11637-20261229T102642Z
@@ -11,17 +12,20 @@ cto_spawns=0
 Not counted above: one CTO spawn for the audit rulings and two CTO rounds inside planning. The ruling gate itself needed none.
 
 ### Errors
+
 - One command was blocked by an unpushed commit; scanned and pushed.
 - No product test ran during planning (`node_modules` missing). The battery totals are computed, not run.
 - deepen-plan ran with six reviewers instead of its full set.
 
 ### Decisions
+
 - Migration 214 adds `used_before`; either deploy order works. Its database cases run on a throwaway database before the first push that contains it.
 - Only the store's own `workspace-not-listed` for a well-formed id keeps today's session.
 - 11 new battery rows, 554 in total, in one commit.
 - One pull request (50 files) under the CTO's grouping; CLO texts M1 to M7 included.
 
 ### Components Invoked
+
 - soleur:plan, soleur:deepen-plan; learnings-researcher, CLO, CPO, CTO, code-simplicity, data-integrity, security-sentinel
 
 ## Operator Constraints
@@ -35,11 +39,13 @@ Not counted above: one CTO spawn for the audit rulings and two CTO rounds inside
 - ci-is-the-gate: shall we rely on CI as the machine is contended?
 
 ## Work Phase
+
 - Status: complete (plan phases 1 to 7), head after this commit
 - Local affected gate: rc 6, budget of 2,400 s expired after 146 suites with no recorded red; NOT a pass. CI on 855e10d42f: 66 checks pass; `test` is red by design on a draft (`draft: full battery owed at ready`).
 - CLO read of the legal diff: approved at 855e10d42f, withdrawn the same day; the corrected files are approved at 0a7647fbbe with one replacement, which is in
 
 ## Review Phase
+
 - Panel: 18 seats at 7d5a38a514 (rebased as 9a781c4bed), all returned; the host restarted once and 17 seats were resumed from their transcripts
 - Verdicts: 1 P1 (needs the flag on), 16 P2 and 58 P3, counted from the reports; dedup: 75 raw → 18 unique
 - cto_spawns=1 (review rulings); CLO agent resumed once
@@ -87,6 +93,7 @@ class=sibling shapes round=1 class-fix=landed run-time-binding=no — the workfl
 One fresh seat over a58e4d9906..63739d32b9: 0 P1, 0 P2, 5 P3, all wording. The seat stopped early (a guard refused one bundled search), so the same seat finished over the text with those five corrections (a58e4d9906..76a4fb2bfe): pass complete, 0 P1, 0 P2, 3 P3. VER-4 is corrected in this file. VER-6 and VER-7 are on the list below: they are two sentences of the procedure that the third pull request writes out, and a fix after this pass would owe another full panel.
 
 ### For the third pull request (added by the review)
+
 - Migration with the early return in `check_credential_broker_b1_admission` (CTO ruling), live before the flip script runs. Keep the list check in the deciding statement and what verify/203 requires; compare scan counters with a listed workspace as control; add a verify file; never run its down while the mirror is 1
 - Corrected public sentence on the internal-test tables (CLO ruling, UI-1), after that migration
 - Switch-on order as steps with commands in `iron-proxy-rebuild.md`: `upsert_credential_broker_b1_workspace` and a read-back of the row, the flip, `web-platform-release.yml` by `workflow_dispatch` with `skip_deploy` false, then the log line of both hosts from Better Stack (`host_name` `soleur-web-platform` and `soleur-web-2`, later than the start of the `deploy` job). A pointer to it in the `flag-set-role` skill. Name the action when the release is green but a host logs `status=misconfigured` or a mirror other than 1: the broker does not count as on, switch off (VER-7)
@@ -98,6 +105,7 @@ One fresh seat over a58e4d9906..63739d32b9: 0 P1, 0 P2, 5 P3, all wording. The s
 - Comments in `issue-alerts.tf`, `flag.ts`, `lib/feature-flags/server.ts` and `egress-chain.ts` that still say every unreadable read at mirror 1 refuses
 
 ## QA
+
 - The plan's scenarios are prose without browser or API steps, so no automated QA ran. The seven test files behind them pass on 027dfea09d (492 tests); the real-database cases pass in CI (`rls-fuzz` on 168b2be9d3, no test or SQL change since).
 - AC1 to AC7 and AC9 to AC16 checked on that head. AC8 waits for the three battery arms, which CI runs once the pull request is ready.
 - Live read: `credential-broker` off, no segment override, 0 in both Doppler configs.

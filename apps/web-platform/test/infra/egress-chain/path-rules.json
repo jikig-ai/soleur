@@ -1,6 +1,7 @@
 [
   { "host": "api.github.com", "methods": ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"], "paths": ["/repos/o/r/*"] },
   { "host": "api.github.com", "methods": ["GET", "HEAD"], "paths": ["/repositories/1/*"] },
+  { "host": "api.github.com", "methods": ["POST"], "paths": ["/graphql"] },
   { "host": "codeload.github.com", "methods": ["GET", "HEAD"], "paths": ["/o/r/*"] },
   {
     "host": "github.com",

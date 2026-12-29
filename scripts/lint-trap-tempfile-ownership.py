@@ -340,26 +340,16 @@ def strip_literals(line: str) -> str:
     return "".join(out)
 
 
+CODE_BEFORE_COMMENT = re.compile(r'''(?:[^'"#]+|'[^']*'?|"[^"]*"?)*''')
+
+
 def strip_comment(line: str) -> str:
     """Drop a trailing `#` comment. Crude but sufficient: we only need to keep a
     marker in a comment from being read as code, and we never parse strings that
     legitimately contain `#` for these two rules."""
-    out = []
-    quote = None
-    for ch in line:
-        if quote:
-            out.append(ch)
-            if ch == quote:
-                quote = None
-            continue
-        if ch in "'\"":
-            quote = ch
-            out.append(ch)
-            continue
-        if ch == "#":
-            break
-        out.append(ch)
-    return "".join(out)
+    # The full scan calls this about three million times, so it is one regex and not a
+    # character loop. An unterminated quote runs to the end of the line.
+    return line if "#" not in line else CODE_BEFORE_COMMENT.match(line).group()
 
 
 def find_functions(lines: list[str]) -> dict[str, tuple[int, int]]:
@@ -426,7 +416,7 @@ def trap_owned_arrays(lines: list[str]) -> set[str]:
         owned.update(re.findall(r'\$\{?(\w+)\}?', code))
 
     for ln in lines:
-        code = strip_comment(ln)
+        code = strip_comment(ln) if "trap" in ln else ""
         if not TRAP_EXIT.search(code):
             continue
         harvest(code)
@@ -487,8 +477,13 @@ def declared_local(lines: list[str], start: int, end: int, name: str) -> bool:
 def check_rule_a(path: Path, lines: list[str]) -> list[str]:
     """Helper appends to a TRAP-OWNED array AND is invoked via command substitution."""
     problems: list[str] = []
+    # A sound prefilter: ARRAY_APPEND cannot match without `+=(`, and no append means no finding.
+    if not any("+=(" in ln for ln in lines):
+        return problems
     funcs = find_functions(lines)
     owned = trap_owned_arrays(lines)
+    if not owned:
+        return problems
     for name, (start, end) in funcs.items():
         appends: list[tuple[int, str]] = []
         for k in range(start, min(end + 1, len(lines))):
@@ -604,7 +599,7 @@ def check_rule_c(path: Path, lines: list[str], line_scoped: bool = True) -> list
     base is empty and every rule (c) positive-arm assertion silently stops firing. A
     gate whose own tests expire on merge is worse than no gate.
     """
-    mk_lines = [k for k, ln in enumerate(lines) if MKTEMP.search(strip_literals(strip_comment(ln)))]
+    mk_lines = [k for k, ln in enumerate(lines) if "mktemp" in ln and MKTEMP.search(strip_literals(strip_comment(ln)))]
     if not mk_lines:
         return []
     if has_owning_trap(lines):

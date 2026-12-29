@@ -161,7 +161,7 @@ describe("the production seam delegates to b1-store with closed refusal conditio
       workspaceId: WS,
       requesterUserId: USER,
       repositories: ["acme/widgets"],
-      expectedNoticeVersion: "b11-v3",
+      expectedNoticeVersion: "b11-v4",
     });
   });
 
@@ -245,7 +245,7 @@ describe("the cold-dispatch posture", () => {
       h.b1Decision = { admit: false, condition: "workspace-not-listed" };
       await expect(unreadable({}, web)).resolves.toEqual({ kind: "off" });
       expect(h.b1Reads).toEqual([
-        { workspaceId: WS, requesterUserId: USER, repositories: ["acme/widgets"], expectedNoticeVersion: "b11-v3" },
+        { workspaceId: WS, requesterUserId: USER, repositories: ["acme/widgets"], expectedNoticeVersion: "b11-v4" },
       ]);
       expect(h.refusals).toEqual([]);
       expect(h.errorReports).toEqual([]);

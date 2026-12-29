@@ -442,6 +442,13 @@ def set_errexit_verdict(args: str) -> bool | None:
     return set_verdicts(args).get("errexit")
 
 
+# Runs of characters that cannot change the quote context, by innermost frame. `_quote_scan` copies such a run in one
+# step; every character that one of its branches tests by name must be excluded here (#14478).
+_PLAIN_RUN_SQ = re.compile(r"[^']+")
+_PLAIN_RUN_DQ = re.compile(r'[^"\\$]+')
+_PLAIN_RUN_CODE = re.compile(r"""[^'"\\#$()]+""")
+
+
 def _quote_scan(
     text: str, qstack: list[str]
 ) -> tuple[str, list[bool], list[bool], list[str]]:
@@ -494,6 +501,16 @@ def _quote_scan(
         top = qstack[-1] if qstack else "code"
         quoted = "sq" in qstack or "dq" in qstack
         in_sub = "sub" in qstack or "paren" in qstack
+        run_re = (_PLAIN_RUN_SQ if top == "sq"
+                  else _PLAIN_RUN_DQ if top == "dq" else _PLAIN_RUN_CODE)
+        run = run_re.match(text, i)
+        if run:
+            width = run.end() - i
+            vis.append(" " * width if quoted else run.group())
+            sq.extend([top == "sq"] * width)
+            sub.extend([in_sub] * width)
+            i += width
+            continue
         if top == "sq":
             sq.append(True)
             sub.append(in_sub)
@@ -1322,7 +1339,8 @@ def scan(path: str) -> list[tuple[int, str, str]]:
             and not CONTROL_PREFIX_RE.match(vstrip)
             and not vstrip.startswith("!")
         ):
-            m = ASSIGN_SUBST_RE.search(stripped)
+            # The pattern needs a literal `$(`; most lines have none.
+            m = ASSIGN_SUBST_RE.search(stripped) if "$(" in stripped else None
             if (
                 m
                 and not sqline[lead + m.start("name")]
@@ -1359,7 +1377,10 @@ def scan(path: str) -> list[tuple[int, str, str]]:
         # EVERY read on the line is evaluated -- `echo rc=$?; rc2=$?` skips the
         # first (arg-position) and still judges the second. Reads inside a
         # single-quoted span (`sq`) are data for another interpreter.
-        for anchor in READ_RE.finditer(stripped):
+        # READ_RE needs one of these literals; most lines have none, and the
+        # pattern is slow to say so.
+        has_read = "$?" in stripped or "${?}" in stripped or "PIPESTATUS" in stripped
+        for anchor in READ_RE.finditer(stripped) if has_read else ():
             if (
                 sqline[lead + anchor.start()]
                 or sub_masks[pos][lead + anchor.start()]
