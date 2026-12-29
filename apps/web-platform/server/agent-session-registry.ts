@@ -530,9 +530,9 @@ export const SESSION_DRAIN_MAX_CEILING_MS = 30_000;
  * bound elapsed with sessions still registered, and the caller proceeds anyway
  * after logging a hashed breadcrumb.
  *
- * Scope: the legacy `activeSessions` lineage only (the cc-soleur-go lineage is
- * not enumerable by user or workspace; see the `abortSession` note on the
- * dual-lineage trap).
+ * Scope: leader sessions only. The workspace wait also covers those that `activeSessions`
+ * no longer holds (`leaderTreeSessions`). Concierge sessions are in neither (#14951; see the
+ * `abortSession` note on the dual-lineage trap).
  */
 export async function waitForSessionsToDeregister(
   isLive: () => boolean,

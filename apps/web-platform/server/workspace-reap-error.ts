@@ -20,7 +20,7 @@ export type ReapFailureRoot = ReapRootLabel | "resolver" | "transcripts" | "dsar
 
 /**
  * Why. `moved-aside`: the tree was only RENAMED to `<id>.orphaned-<ts>` (still on
- * disk, nothing under WORKTREE_ROOT ever sweeps it). `survived`: the path is still
+ * disk; nothing sweeps a WORKTREE_ROOT orphan before the next deploy). `survived`: the path is still
  * there after the removal. `recreated`: it was gone, then reappeared (a straggling
  * writer). `timeout`: a removal child process was killed at its time limit. `error`:
  * a removal/stat call threw.
