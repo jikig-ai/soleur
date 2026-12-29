@@ -28,7 +28,7 @@ The step's full list is `knowledge-base/project/specs/archive/20261227-125544-fe
 ## 5. Before ready
 
 - [ ] 5.1 Touched suites, the full rehearsal and the ratchet lane pass
-- [ ] 5.2 Review findings resolved
+- [x] 5.2 Review findings resolved (what the last seat found after the cap is #14960)
 
 ## 6. After the merge (each needs the owner's typed go)
 

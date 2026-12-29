@@ -10,12 +10,11 @@
   Escalated panel 1 (11 of 11, over `2e7a73b15a..c0db2d322a`) found no P1. Its main P2: with curl's retry limit a throttled send
   ended rc 0, so a lost id read as sent; the sender now requires HTTP 200. Its findings are fixed in the commit after that
   round's attestation. Escalated panel 2 (11 of 11, up to `a0db3a63ed`) found no P1; its three
-  P2s were runbook remedies and are fixed in the commit after its attestation. The cap of 2 panels is reached: that commit gets one
-  seat. Next: that seat, the ratchet lane, compound, ship up to a ready PR.
+  P2s were runbook remedies and are fixed in the commit after its attestation. The cap of 2 panels is reached: that
+  commit (`ce92bd9d54`) got one seat, which found no P1. Its P2 and P3s are filed as #14960, as the cap rule requires.
 - The live bastion is server `183056769` (replaced 2026-12-26, read from its daily ids on 2026-12-29). Read it again before a dispatch.
-- #14925 was open and out of draft, not on `main`. If it is still not there when this PR is ready, this PR and its replace go first and
-  #14925 waits until after that replace. If it lands first, merge `origin/main` here and re-base the assertion floors in
-  `bastion.test.sh`, `bastion-connector.test.sh` and `bastion-runcmd-rehearsal.test.sh`.
+- #14925 is on `main` (2026-12-29) and merged into this branch, so this PR builds on top of it. The floors are re-based. The bastion replace
+  after this PR is also step 1 of #14932 (cloudflared 2026.12.2).
 
 ## Holds
 
