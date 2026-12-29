@@ -39,7 +39,9 @@ change in view.
 ## Functional Requirements
 
 Wireframes: `knowledge-base/product/design/approvals/merge-and-publish-approval.pen`. Frames by requirement: FR1 and FR5 frame 05, FR2
-frames 03 and 04, FR4 frames 01 and 02, FR6 frame 07, FR7 frames 02 and 06.
+frames 03 and 04, FR4 frames 01 and 02, FR6 frame 07, FR7 frames 02 and 06. Images 51 to 56 show the push card with a reason, more
+refusals, the two versions of the setting for the test and after it, the test version of the "Allow pushes" card, and the merge card after a
+decision. The wording is in `texts.md`.
 
 ### FR1: Uncarded push
 
