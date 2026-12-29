@@ -2459,7 +2459,7 @@ describe("Guard 3 — A-5 scope: only reviewed files name the image or its diges
 const MEASURED = {
   tag: "v0.65.0-soleur.1",
   digest: "sha256:cb10f1e952dfcf602a14f051fc3b49506d57eb05ba4395f5956e77851b099eec",
-  run: "pending: the pin pull request's own run",
+  run: "https://github.com/jikig-ai/soleur/actions/runs/52333995353",
 } as const;
 
 describe("Guard 4 — the measured digest equals the production pin", () => {
