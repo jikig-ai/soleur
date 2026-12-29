@@ -77,6 +77,7 @@ export const engineeringPrReviewPending: LeaderPromptModule = {
   },
   tools: TOOLS,
   model: SONNET_MODEL,
+  effort: "high",
   maxTurns: LEADER_MAX_TURNS,
   maxTokens: LEADER_MAX_TOKENS,
   promptVersion: "v1.1.0",

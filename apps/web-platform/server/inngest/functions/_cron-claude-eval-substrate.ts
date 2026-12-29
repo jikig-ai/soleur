@@ -36,6 +36,7 @@ import {
   emitClaudeCostMarker,
   type CaptureStatus,
 } from "@/server/claude-cost-marker";
+import { UNUSABLE_STOPS } from "@/server/anthropic-stop-report";
 import { budgetFlags } from "@/server/inngest/cron-budgets";
 import { SUBAGENT_LIMIT_ENV } from "@/server/agent-env";
 import { assertTrustedPluginPath, getPluginPath } from "@/server/plugin-path";
@@ -83,6 +84,8 @@ export interface SpawnResult {
   isError?: boolean;
   subtype?: string;
   numTurns?: number;
+  // Set when the last answer was refused or cut: the agent's edits may be half made.
+  unfinishedStop?: string;
   // #7122 — the run's final assistant message (the `result` event's text), for a
   // cron whose handler validates and publishes it (community-monitor's JSON draft).
   // Redacted with the child redactor, capped at FINAL_MESSAGE_CAP_BYTES CUT FROM THE
@@ -140,6 +143,7 @@ export interface ParsedEvalResult {
     isError: boolean | null;
     subtype: string | null;
     numTurns: number | null;
+    unfinishedStop: string | null;
   };
   // The human-readable `result` text (the CLI's final assistant output OR, on
   // an API error, the error message). Folded into stdoutTail so the I8
@@ -159,6 +163,12 @@ export interface ParsedEvalResult {
   // above stands in `""` (two characters) for an absent one, which a strict consumer
   // must not mistake for a message.
   finalMessage: string | undefined;
+}
+
+/** The CLI ends a cut run on `stop_sequence` and names the cut in `api_error`. Max turns is not in the list. */
+function unfinishedStopOf(r: { stop_reason?: unknown; api_error?: unknown }): string | null {
+  if (r.api_error === "max_output_tokens") return "max_tokens";
+  return typeof r.stop_reason === "string" && UNUSABLE_STOPS.has(r.stop_reason) ? r.stop_reason : null;
 }
 
 /**
@@ -199,6 +209,8 @@ export function parseClaudeResultLine(
     is_error?: unknown;
     subtype?: unknown;
     num_turns?: unknown;
+    stop_reason?: unknown;
+    api_error?: unknown;
   };
   return {
     // `fieldPresent` splits "no denials" from "the CLI stopped emitting the
@@ -233,6 +245,7 @@ export function parseClaudeResultLine(
         Number.isInteger(r.num_turns) && (r.num_turns as number) >= 0
           ? (r.num_turns as number)
           : null,
+      unfinishedStop: unfinishedStopOf(r),
     },
     resultText:
       typeof r.result === "string"
@@ -2216,6 +2229,7 @@ async function spawnClaudeEvalUnguarded(args: {
             isError: evalCost?.isError ?? undefined,
             subtype: evalCost?.subtype ?? undefined,
             numTurns: evalCost?.numTurns ?? undefined,
+            unfinishedStop: evalCost?.unfinishedStop ?? undefined,
             // #7122 P2-3 — present ONLY for a caller that opted in.
             ...(captureFinalMessage
               ? { finalMessage: evalFinalMessage, finalMessageTruncated: evalFinalMessageTruncated }

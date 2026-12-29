@@ -9,7 +9,8 @@
 #               pin / pricing / tier-map / dormant are FLAG-ONLY and never mutated here.
 #
 # Options:
-#   --root DIR  scan DIR instead of the git repo root (test harness uses this).
+#   --root DIR  scan DIR instead of the git repo root (test harness uses this). DIR may be a
+#               part of the repository, so a HELD file that is absent there is noted, not drift.
 #
 # Auto-fix surface = stale model IDs in config. Excluded from auto-fix (never mutated):
 #   test fixtures (*/test/*, *.test.*), archives (**/archive/**), spikes (*/spike/*),
@@ -20,9 +21,10 @@ set -euo pipefail
 
 ROOT=""
 MODE="audit"
+PARTIAL_TREE=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --root) ROOT="$2"; shift 2 ;;
+    --root) ROOT="$2"; PARTIAL_TREE=1; shift 2 ;;
     --detect) MODE="detect"; shift ;;
     --fix) MODE="fix"; shift ;;
     *) echo "unknown arg: $1" >&2; exit 64 ;;
@@ -52,13 +54,15 @@ esac
 # skill table + https://platform.claude.com/docs/en/about-claude/models/overview.md
 # (pricing: https://platform.claude.com/docs/en/about-claude/pricing.md).
 AUTOFIX_PAIRS=(
-  "claude-opus-5=claude-opus-5-5"
-  "claude-opus-4-8=claude-opus-5-5"
-  "claude-opus-4-7=claude-opus-5-5"
-  "claude-opus-4-6=claude-opus-5-5"
-  "claude-sonnet-5=claude-sonnet-5-5"
-  "claude-sonnet-4-6=claude-sonnet-5-5"
-  "claude-sonnet-4-5=claude-sonnet-5-5"
+  "claude-opus-5-5=claude-opus-5-6"
+  "claude-opus-5=claude-opus-5-6"
+  "claude-opus-4-8=claude-opus-5-6"
+  "claude-opus-4-7=claude-opus-5-6"
+  "claude-opus-4-6=claude-opus-5-6"
+  "claude-sonnet-5-5=claude-sonnet-5-6"
+  "claude-sonnet-5=claude-sonnet-5-6"
+  "claude-sonnet-4-6=claude-sonnet-5-6"
+  "claude-sonnet-4-5=claude-sonnet-5-6"
   "claude-fable-5=claude-fable-5-2"
   "claude-fable-5-1=claude-fable-5-2"
   # Haiku 5.5 launch, 2026-10-08. BOTH Haiku 4.5 spellings: the id boundary defined
@@ -69,6 +73,28 @@ AUTOFIX_PAIRS=(
   "claude-haiku-4-5-20251001=claude-haiku-5-5"
   "claude-haiku-4-5=claude-haiku-5-5"
 )
+
+# Ids left behind on purpose, as "<path>=<superseded id>=#<issue>". Every mode prints them as HELD.
+# An entry covers that exact path and id: another superseded id in the file is drift that --fix leaves
+# to a person, and a file that is gone or no longer has the id makes the entry itself drift.
+HELD=(
+  # These run on the CLI that claude-code-action bundles, which does not know the 5.6 ids yet.
+  # claude-pin-lockstep.test.ts fails once the pinned action's CLI does.
+  ".github/workflows/claude-code-review.yml=claude-sonnet-5-5=#12589"
+  ".github/workflows/fix-constraints-stage-a.yml=claude-sonnet-5-5=#12589"
+  ".github/workflows/scheduled-machinery-drain.yml=claude-sonnet-5-5=#12589"
+  ".github/workflows/test-pretooluse-hooks.yml=claude-sonnet-5-5=#12589"
+  "plugins/soleur/skills/constraint-scaffold/references/fix-constraints-stage-a.template=claude-sonnet-5-5=#12589"
+  # Skill texts that put a model id into a generated workflow, which runs on the same CLI.
+  "plugins/soleur/skills/drain-labeled-backlog/SKILL.md=claude-sonnet-5-5=#12589"
+  "plugins/soleur/skills/schedule/SKILL.md=claude-sonnet-5-5=#12589"
+)
+for entry in "${HELD[@]}"; do
+  if [[ ! "$entry" =~ ^[^=[:space:]]+=claude-[0-9a-z-]+=#[0-9]+$ ]]; then
+    echo "audit-models: MALFORMED HELD ENTRY '${entry}', expected <path>=<id>=#<issue>." >&2
+    exit 78
+  fi
+done
 
 # SINGLE-HOP INVARIANT (fail-fast). A convergent map rewrites every stale id
 # in ONE pass; if any RHS is also an LHS, `--fix` leaves files on an
@@ -164,7 +190,7 @@ collect_config_hits() {
   # and re-open the #5100 conflation this function exists to prevent. This form
   # satisfies the lint AND keeps the discrimination.
   if out="$(grep -rIEl "$re" "$ROOT" \
-    --exclude-dir=node_modules --exclude-dir=.git --exclude-dir=.next \
+    --exclude-dir=node_modules --exclude-dir=.git --exclude-dir=.next --exclude-dir=.soleur \
     --exclude-dir=test --exclude-dir=__tests__ --exclude-dir=spike --exclude-dir=archive \
     --exclude-dir=community \
     --exclude='*.test.*' --exclude='*.spec.*' 2>/dev/null)"; then
@@ -197,7 +223,7 @@ collect_content_position_readers() {
   local out rc
   if out="$(grep -rIEn 'content\[0\]|content\?\.\[0\]' "$ROOT" \
     --include='*.ts' --include='*.sh' --include='*.mjs' --include='*.js' \
-    --exclude-dir=node_modules --exclude-dir=.git --exclude-dir=.next \
+    --exclude-dir=node_modules --exclude-dir=.git --exclude-dir=.next --exclude-dir=.soleur \
     --exclude-dir=test --exclude-dir=__tests__ --exclude-dir=spike --exclude-dir=archive \
     --exclude-dir=community \
     --exclude='*.test.*' --exclude='*.spec.*' 2>/dev/null)"; then
@@ -232,6 +258,44 @@ collect_content_position_readers() {
 _HITS_TMP="$(mktemp)"
 trap 'rm -f "$_HITS_TMP"' EXIT
 
+# The distinct stale ids in file $1, one per line, without the boundary char the pattern had to capture.
+stale_ids() { grep -oE "$(autofix_match_re)" "$1" 2>/dev/null | sed -E 's/[^0-9A-Za-z-]+$//' | sort -u; }
+
+# Takes the held files out of `hits`, so no mode counts or rewrites them, and prints each hold.
+# Sets `hold_drift`: entries that no longer match, plus held files with a stale id that is not held.
+apply_holds() {
+  local entry path rest id f other absent=0
+  local -a scanned=("${hits[@]}")
+  local -A held=()
+  hits=()
+  hold_drift=0
+  for entry in "${HELD[@]}"; do
+    path="${entry%%=*}"; rest="${entry#*=}"; id="${rest%%=*}"
+    held[$path]+=" $id "
+    if [[ -n "$PARTIAL_TREE" && ! -e "$ROOT/$path" ]]; then
+      absent=$((absent + 1))
+    elif grep -qE "${id}${ID_BOUNDARY}" "$ROOT/$path" 2>/dev/null; then
+      echo "HELD $path $id ${rest#*=}"
+    else
+      echo "HOLD BROKEN $path $id ${rest#*=} (no such file, or it no longer has the id): correct HELD in audit-models.sh"
+      hold_drift=$((hold_drift + 1))
+    fi
+  done
+  if (( absent > 0 )); then echo "holds: $absent held file(s) are not in this --root tree, not checked"; fi
+  for f in "${scanned[@]}"; do
+    path="$(rel "$f")"
+    if [[ -z "${held[$path]:-}" ]]; then hits+=("$f"); continue; fi
+    other=""
+    while IFS= read -r id; do
+      [[ "${held[$path]}" == *" $id "* ]] || other+="${other:+ }$id"
+    done < <(stale_ids "$f")
+    if [[ -n "$other" ]]; then
+      echo "fix by hand: $path [$other]"
+      hold_drift=$((hold_drift + 1))
+    fi
+  done
+}
+
 # Populates the global `hits` array, or aborts naming the mode that failed.
 load_hits() { # $1 = label for the failure line
   if ! collect_config_hits > "$_HITS_TMP"; then
@@ -239,6 +303,7 @@ load_hits() { # $1 = label for the failure line
     exit 1
   fi
   mapfile -t hits < "$_HITS_TMP"
+  apply_holds
 }
 
 # ---------------- detect mode (cron) ----------------
@@ -247,8 +312,11 @@ if [[ "$MODE" == "detect" ]]; then
   if [[ ${#hits[@]} -gt 0 ]]; then
     echo "model-drift: ${#hits[@]} config file(s) carry a stale model ID (auto-fixable via /soleur:model-launch-review)."
     for f in "${hits[@]}"; do echo "  - $(rel "$f")"; done
-    exit 10
   fi
+  if (( hold_drift > 0 )); then
+    echo "model-drift: $hold_drift hold problem(s) that --fix leaves to a person (listed above)."
+  fi
+  if (( ${#hits[@]} + hold_drift > 0 )); then exit 10; fi
   echo "model-drift: none (config model IDs current)."
   exit 0
 fi
@@ -292,9 +360,7 @@ load_hits "  model-ID inventory"
 if [[ ${#hits[@]} -gt 0 ]]; then
   echo "  stale config model IDs found (mechanical same-tier swap):"
   for f in "${hits[@]}"; do
-    # Same anchored matcher as selection, then drop the boundary char the
-    # pattern had to capture (an end-of-line match captures nothing to drop),
-    # so the report names the id and not `claude-fable-5"`.
+    # stale_ids uses the same anchored matcher as selection.
     # `set -o pipefail` is in force, so a no-match here kills the script with no
     # message. That silence is the wrong failure: the file is in `hits` BECAUSE
     # the selector matched it, so an empty re-scan means selection and display
@@ -306,7 +372,7 @@ if [[ ${#hits[@]} -gt 0 ]]; then
     # divergence and the report printed a bare `[]` while the audit exited 0
     # (measured). Selection now skips binaries (-I), so this is a true internal
     # invariant; keep both conditions so neither half can go quiet alone.
-    ids="$(grep -oE "$(autofix_match_re)" "$f" 2>/dev/null | sed -E 's/[^0-9A-Za-z-]+$//' | sort -u | tr '\n' ' ')" || true
+    ids="$(stale_ids "$f" | tr '\n' ' ')" || true
     if [[ -z "${ids// /}" ]]; then
       echo "audit-models: INTERNAL — selector matched $(rel "$f") but the display re-scan found no id." >&2
       echo "  selection and display disagree; they must share autofix_match_re." >&2
@@ -315,12 +381,12 @@ if [[ ${#hits[@]} -gt 0 ]]; then
     echo "    - $(rel "$f")  [${ids}]"
   done
   echo "  → run with --fix (each stale id → its current same-tier id), then open a CI-gated PR."
-else
+elif (( hold_drift == 0 )); then
   echo "  none — config model IDs are current."
 fi
 # flag-only: very old families
 mapfile -t old < <(grep -rEl "$FLAG_ONLY_STALE_RE" "$ROOT" \
-  --exclude-dir=node_modules --exclude-dir=.git --exclude-dir=.next 2>/dev/null \
+  --exclude-dir=node_modules --exclude-dir=.git --exclude-dir=.next --exclude-dir=.soleur 2>/dev/null \
   | grep -vE "$EXCLUDE_RE" || true)
 if [[ ${#old[@]} -gt 0 ]]; then
   echo "  FLAG (manual, too old for blind swap):"

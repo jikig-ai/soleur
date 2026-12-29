@@ -68,6 +68,7 @@ import {
 // sanitizeReleases moved to the shared release-notes module (#5958) — the cron
 // and the in-app Releases page share the exact same hygiene.
 import { sanitizeReleases } from "@/server/release-notes";
+import { EXECUTION_MODEL } from "@/server/inngest/model-tiers";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { runLikeInngest } from "../../helpers/inngest-step-harness";
@@ -498,16 +499,45 @@ describe("curate step (via handler)", () => {
     expect(sentryCheckins.some((u) => u.includes("cron-weekly-release-digest") && u.includes("status=ok"))).toBe(true);
   });
 
-  it("max_tokens stop_reason -> fallback", async () => {
+  it.each([
+    ["max_tokens", { stop_reason: "max_tokens" }, { stop_reason: "max_tokens" }],
+    ["schema_enforcement_failed", { stop_reason: "schema_enforcement_failed" }, { stop_reason: "schema_enforcement_failed" }],
+    [
+      "refusal",
+      { stop_reason: "refusal", stop_details: { category: "bio", explanation: "SENTINEL-explanation" } },
+      { stop_reason: "refusal", category: "bio" },
+    ],
+    ["an unknown stop", { stop_reason: "SENTINEL-stop" }, { stop_reason: "unknown" }],
+    ["a missing stop", {}, { stop_reason: "unknown" }],
+  ])("%s with VALID highlights -> never parsed, fallback posts, ONE tagged message-path report", async (_n, stop, tags) => {
     fetchBehavior.releases = [mkRelease({ published_at: IN_WINDOW })];
+    const highlights = [{ tag: "v3.154.0", title: "t", why: "SENTINEL-unfinished answer." }];
     fetchBehavior.anthropic = async () =>
       new Response(
-        JSON.stringify({ content: [{ type: "text", text: "{}" }], stop_reason: "max_tokens" }),
+        JSON.stringify({ content: [{ type: "text", text: JSON.stringify({ highlights }) }], ...stop }),
         { status: 200 },
       );
     const { result } = await runHandler();
     expect(result.ok).toBe(true);
-    expect(discordPosts.length).toBe(1);
+    expect(result.fallback).toBe(true);
+    expect(String(discordPosts[0].body.content)).toContain("model-tier optimization");
+    expect(String(discordPosts[0].body.content)).not.toContain("SENTINEL");
+    expect(reportSilentFallbackSpy).toHaveBeenCalledTimes(1);
+    const [err, ctx] = reportSilentFallbackSpy.mock.calls[0];
+    expect(err).toBeNull();
+    expect(ctx).toMatchObject({ feature: "cron-weekly-release-digest", op: "anthropic-curate" });
+    expect(ctx.tags).toEqual({ ...tags, model: EXECUTION_MODEL });
+    expect(JSON.stringify(ctx)).not.toContain("SENTINEL");
+  });
+
+  it("the curate request sends medium effort and the schema together", async () => {
+    fetchBehavior.releases = [mkRelease({ published_at: IN_WINDOW })];
+    await runHandler();
+    const call = vi
+      .mocked(fetch)
+      .mock.calls.find(([url]) => new URL(String(url)).hostname === "api.anthropic.com");
+    const sent = JSON.parse(String(call?.[1]?.body));
+    expect(sent.output_config).toMatchObject({ effort: "medium", format: { type: "json_schema" } });
   });
 
   it("shape-invalid JSON -> fallback + Sentry event", async () => {

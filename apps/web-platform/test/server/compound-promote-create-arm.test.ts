@@ -298,8 +298,33 @@ describe("Step A runCreateProposeStep -- never throws, every refusal is a return
     expect(post).toHaveBeenCalledTimes(1);
     expect(post.mock.calls[0][0]).toMatchObject({
       apiKey: "k", maxTokens: CREATE_MAX_TOKENS, markerSource: "cron-compound-promote", markerRunId: "RUN", timeoutMs: CREATE_MODEL_TIMEOUT_MS,
-      outputConfig: { format: { type: "json_schema" } },
+      outputConfig: { effort: "medium", format: { type: "json_schema" } },
     });
+  });
+
+  it.each([
+    ["max_tokens", undefined, "max-tokens", "max_tokens"],
+    ["schema_enforcement_failed", undefined, "unfinished", "schema_enforcement_failed"],
+    ["refusal", "bio", "unfinished", "refusal"],
+    ["SENTINEL-stop", undefined, "unfinished", "unknown"],
+    [undefined, undefined, "unfinished", "unknown"],
+  ])("a VALID answer that stopped at %s is never parsed; ONE mirror carries the stop tags", async (stopReason, refusalCategory, detail, stop) => {
+    vi.mocked(reportSilentFallback).mockClear();
+    const text = JSON.stringify({ decision: "no_action", reason_class: "other" });
+    const post = vi.fn(async () => ({ text, stopReason, ...(refusalCategory ? { refusalCategory } : {}) }));
+    const v = await runCreateProposeStep(args({ post: post as never }));
+    expect(v).toMatchObject({ kind: "refused", class: "model-invalid", detail });
+    expect(reportSilentFallback).toHaveBeenCalledTimes(1);
+    const [err, ctx] = vi.mocked(reportSilentFallback).mock.calls[0];
+    expect(err).toBeNull();
+    expect(ctx.op).toBe(CREATE_REFUSED_OP);
+    expect(ctx.tags).toEqual({
+      class: "model-invalid",
+      stop_reason: stop,
+      ...(refusalCategory ? { category: refusalCategory } : {}),
+      model: EXECUTION_MODEL,
+    });
+    expect(JSON.stringify(ctx)).not.toContain("SENTINEL");
   });
 
   it("a thrown defect inside the step becomes a returned, Error-mirrored refusal (the step cannot throw)", async () => {
@@ -605,7 +630,7 @@ describe("Step A with a valid create proposal", () => {
         maxTokens: prepared.maxTokens,
         timeoutMs: CREATE_MODEL_TIMEOUT_MS,
         messages: [{ role: "user", content: prepared.prompt }],
-        outputConfig: { format: { type: "json_schema", schema: CREATE_OUTPUT_SCHEMA } },
+        outputConfig: { effort: "medium", format: { type: "json_schema", schema: CREATE_OUTPUT_SCHEMA } },
         markerSource: CREATE_ARM_FEATURE,
         markerRunId: "RUN",
       });

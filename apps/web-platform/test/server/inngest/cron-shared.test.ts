@@ -657,6 +657,29 @@ describe("resolveOutputAwareOk", () => {
     expect(ok).toBe(false);
   });
 
+  it.each([false, true])("a refused or cut run is not-ok even with the issue present, and is reported (spawnOk %s)", async (spawnOk) => {
+    const ok = await resolveOutputAwareOk({
+      spawnOk,
+      unfinishedStop: "refusal",
+      label: "scheduled-growth-audit",
+      runStartedAt: RUN_START,
+      cronName: "cron-growth-audit",
+      octokit: octokitReturning([{ updated_at: "2026-05-31T09:30:00.000Z" }]),
+    });
+    expect(ok).toBe(false);
+    expect(warnSilentFallbackSpy).not.toHaveBeenCalled();
+    expect(reportSilentFallbackSpy.mock.calls).toEqual([
+      [
+        null,
+        expect.objectContaining({
+          feature: "cron-growth-audit",
+          op: "scheduled-run-unfinished",
+          tags: { stop_reason: "refusal" },
+        }),
+      ],
+    ]);
+  });
+
   it("issue present + spawn ok → ok:true, no event", async () => {
     const octokit = octokitReturning([
       { updated_at: "2026-05-31T09:30:00.000Z" },
@@ -1172,7 +1195,7 @@ describe("mintInstallationToken (least-privilege cron token)", () => {
 // tests pin the transport contract: request headers + body, return shape,
 // non-ok throw, optional timeout wiring, optional output_config passthrough.
 describe("postAnthropicMessage (shared Anthropic transport)", () => {
-  const ANY_MODEL = "claude-sonnet-5-5";
+  const ANY_MODEL = "claude-sonnet-5-6";
   let fetchSpy: ReturnType<typeof vi.fn>;
 
   function okResponse(body: unknown) {
@@ -1196,7 +1219,7 @@ describe("postAnthropicMessage (shared Anthropic transport)", () => {
       okResponse({
         content: [{ type: "text", text: "ok" }],
         stop_reason: "end_turn",
-        model: "claude-sonnet-5-5",
+        model: "claude-sonnet-5-6",
         usage: {
           input_tokens: 12,
           output_tokens: 3,
@@ -1217,7 +1240,7 @@ describe("postAnthropicMessage (shared Anthropic transport)", () => {
     expect(emitClaudeCostMarkerSpy).toHaveBeenCalledTimes(1);
     expect(emitClaudeCostMarkerSpy.mock.calls[0][0]).toMatchObject({
       source: "cron:cron-compound-promote",
-      model: "claude-sonnet-5-5",
+      model: "claude-sonnet-5-6",
       input_tokens: 12,
       output_tokens: 3,
       cache_read_input_tokens: 4,
@@ -1226,6 +1249,25 @@ describe("postAnthropicMessage (shared Anthropic transport)", () => {
       cost_usd: null,
       capture_status: "ok",
     });
+  });
+
+  it.each([
+    ["end_turn", 2048, false],
+    ["refusal", 2048, true],
+    ["max_tokens", 2048, true],
+    [undefined, 2048, true],
+    // The credit probe asks for one token, so its healthy answer is always cut.
+    ["max_tokens", 1, null],
+  ])("the marker of an answer that ended on %s (max_tokens %i) has is_error %s", async (stop_reason, maxTokens, isError) => {
+    fetchSpy.mockResolvedValue(okResponse({ content: [{ type: "text", text: "ok" }], stop_reason }));
+    await postAnthropicMessage({
+      apiKey: "sk-ant-" + "synthetic-key",
+      model: ANY_MODEL,
+      maxTokens,
+      messages: [{ role: "user", content: "ping" }],
+      markerSource: "cron-compound-promote",
+    });
+    expect(emitClaudeCostMarkerSpy.mock.calls[0][0]).toMatchObject({ is_error: isError, capture_status: "ok" });
   });
 
   it("emits NO marker when markerSource is omitted (the two legacy callers)", async () => {
@@ -1273,10 +1315,10 @@ describe("postAnthropicMessage (shared Anthropic transport)", () => {
     expect(sent).not.toHaveProperty("output_config");
   });
 
-  // #8392 — EXECUTION_MODEL has been a Sonnet since #5849 (5.5 today), and Sonnet runs
+  // #8392 — EXECUTION_MODEL has been a Sonnet since #5849 (5.6 today), and Sonnet runs
   // adaptive thinking when `thinking` is omitted, so content[0] is a thinking block
   // (display "omitted" → `thinking: ""`) and the structured-output text follows it.
-  it("#8392 — returns the first TEXT block when a thinking block precedes it", async () => {
+  it("#8392 — returns the TEXT block when a thinking block precedes it", async () => {
     fetchSpy.mockResolvedValue(
       okResponse({
         content: [
@@ -1319,9 +1361,9 @@ describe("postAnthropicMessage (shared Anthropic transport)", () => {
   });
 
   // Set cardinality: with one text block per fixture, `first` / `last` / join-all are
-  // indistinguishable. Measured — a reversed find and a filter().join() both survived
+  // indistinguishable. Measured — a find from the other end and a filter().join() both survived
   // the suite until this case existed.
-  it("#8392 — returns the FIRST text block when several follow the thinking block", async () => {
+  it("#8392 — returns the LAST text block when several follow the thinking block: an earlier one can hold unfinished JSON", async () => {
     fetchSpy.mockResolvedValue(
       okResponse({
         content: [
@@ -1340,7 +1382,7 @@ describe("postAnthropicMessage (shared Anthropic transport)", () => {
       messages: [{ role: "user", content: "cluster these" }],
     });
 
-    expect(result.text).toBe("FIRST");
+    expect(result.text).toBe("SECOND");
   });
 
   // Selection must be an ALLOWLIST of `text`, not a denylist of `thinking`. The API
@@ -1516,6 +1558,42 @@ describe("postAnthropicMessage (shared Anthropic transport)", () => {
     expect(init.signal).toBeInstanceOf(AbortSignal);
   });
 
+  it("sends an effort without a format", async () => {
+    fetchSpy.mockResolvedValue(okResponse({ content: [{ type: "text", text: "{}" }], stop_reason: "end_turn" }));
+    await postAnthropicMessage({
+      apiKey: "sk-ant-" + "synthetic-key",
+      model: ANY_MODEL,
+      maxTokens: 2048,
+      messages: [{ role: "user", content: "x" }],
+      outputConfig: { effort: "medium" },
+    });
+    const sent = JSON.parse((fetchSpy.mock.calls[0] as [string, RequestInit])[1].body as string);
+    expect(sent.output_config).toEqual({ effort: "medium" });
+  });
+
+  it("returns the refusal category from the closed list, never the explanation, and omits it otherwise", async () => {
+    const call = async (body: Record<string, unknown>) => {
+      fetchSpy.mockResolvedValue(okResponse({ content: [], ...body }));
+      return postAnthropicMessage({
+        apiKey: "sk-ant-" + "synthetic-key",
+        model: ANY_MODEL,
+        maxTokens: 2048,
+        messages: [{ role: "user", content: "x" }],
+      });
+    };
+    expect(
+      await call({ stop_reason: "refusal", stop_details: { category: "cryptanalysis", explanation: "SENTINEL" } }),
+    ).toEqual({ text: "", stopReason: "refusal", refusalCategory: "cryptanalysis" });
+    expect(await call({ stop_reason: "refusal", stop_details: { category: "SENTINEL" } })).toEqual({
+      text: "",
+      stopReason: "refusal",
+      refusalCategory: "unrecognized",
+    });
+    for (const body of [{ stop_reason: "refusal" }, { stop_reason: "end_turn", stop_details: null }]) {
+      expect(await call(body)).not.toHaveProperty("refusalCategory");
+    }
+  });
+
   it("passes output_config through to the request body when provided", async () => {
     fetchSpy.mockResolvedValue(okResponse({ content: [{ type: "text", text: "{}" }], stop_reason: "end_turn" }));
     const schema = { type: "object", additionalProperties: false, properties: {} };
@@ -1525,12 +1603,12 @@ describe("postAnthropicMessage (shared Anthropic transport)", () => {
       model: ANY_MODEL,
       maxTokens: 2048,
       messages: [{ role: "user", content: "x" }],
-      outputConfig: { format: { type: "json_schema", schema } },
+      outputConfig: { effort: "high", format: { type: "json_schema", schema } },
     });
 
     const [, init] = fetchSpy.mock.calls[0] as [string, RequestInit];
     const sent = JSON.parse(init.body as string);
-    expect(sent.output_config).toEqual({ format: { type: "json_schema", schema } });
+    expect(sent.output_config).toEqual({ effort: "high", format: { type: "json_schema", schema } });
   });
 
   it("returns {text: ''} when content is empty — the caller decides that is an error", async () => {
@@ -1722,7 +1800,7 @@ describe("AnthropicApiError (widened transport, #5674)", () => {
     );
     const err = await postAnthropicMessage({
       apiKey: "sk-ant-" + "synthetic",
-      model: "claude-sonnet-5-5",
+      model: "claude-sonnet-5-6",
       maxTokens: 1,
       messages: [{ role: "user", content: "ping" }],
     }).catch((e: unknown) => e);
@@ -1738,7 +1816,7 @@ describe("AnthropicApiError (widened transport, #5674)", () => {
     await expect(
       postAnthropicMessage({
         apiKey: "sk-ant-" + "synthetic",
-        model: "claude-sonnet-5-5",
+        model: "claude-sonnet-5-6",
         maxTokens: 1,
         messages: [{ role: "user", content: "x" }],
       }),

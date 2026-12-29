@@ -92,6 +92,18 @@ describe("leader-prompt registry — AC2 sentinels", () => {
     expect(LEADER_PROMPTS["knowledge.kb_drift"].model).toBe(HAIKU_MODEL);
   });
 
+  it("effort: high on the Sonnet classes, null (not sent) on the Haiku classes", () => {
+    const efforts = Object.fromEntries(
+      Object.entries(LEADER_PROMPTS).map(([cls, m]) => [cls, m.effort]),
+    );
+    expect(efforts).toEqual({
+      "engineering.pr_review_pending": "high",
+      "engineering.ci_failed": "high",
+      "triage.p0p1_issue": null,
+      "knowledge.kb_drift": null,
+    });
+  });
+
   it("PER_SPAWN_COST_CEILING_CENTS SSOT constant equals 260 ($2.60 USD)", () => {
     // Layer 2 cap (ADR-041), raised from the brainstorm-locked $2.00 by ~30%
     // for the Sonnet 5 tokenizer (see constants.ts rationale).

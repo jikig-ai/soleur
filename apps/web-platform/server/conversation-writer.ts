@@ -4,6 +4,7 @@ import {
 } from "@/lib/supabase/tenant";
 import { reportSilentFallback } from "@/server/observability";
 import type { Conversation } from "@/lib/types";
+import { withRpcDeadline } from "@/lib/supabase/rpc-deadline";
 
 /**
  * Single-conversation targeted-write wrapper enforcing the R8 composite-key
@@ -140,6 +141,8 @@ export interface UpdateConversationOptions {
    * cannot overwrite a newer turn's persisted `session_id` back to `NULL`.
    */
   onlyIfSessionId?: string;
+  /** Give up on the UPDATE after `withRpcDeadline`'s bound, for a caller that something else waits for. */
+  deadline?: boolean;
 }
 
 export interface UpdateConversationResult {
@@ -203,6 +206,7 @@ export async function updateConversationFor(
   if (options.onlyIfSessionId !== undefined) {
     guardedQuery = guardedQuery.eq("session_id", options.onlyIfSessionId);
   }
+  if (options.deadline) guardedQuery = withRpcDeadline(guardedQuery);
 
   const result = options.expectMatch
     ? await guardedQuery.select("id")
