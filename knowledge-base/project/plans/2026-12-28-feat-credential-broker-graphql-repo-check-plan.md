@@ -320,7 +320,7 @@ Where this list and the text above differ, this list holds. Source: ADR-325 "Mea
    shown, never that there are none. Show this with gh 2.108.0.
 3. **Out of the table:** `closingIssuesReferences`, `closedByPullRequestsReferences` and `templateRepository`. The CPO confirms the loss of these
    three `--json` fields before PR 4 merges.
-4. **Kept but not measured:** `headRepository` (only id, name, nameWithOwner and owner), `headRepositoryOwner` (id, login, name), `parent` of a repository, and the requested team. The App run in #13946
+4. **Kept but not measured:** `headRepository` (only id, name and nameWithOwner), `headRepositoryOwner` (id, login, name), `parent` of a repository, and the requested team. The App run in #13946
    measures them with an installation that covers the private repository and only the token narrowed, or they leave the table before the flag is on
    anywhere, dev included.
 5. **Property 8 has a third change:** with the broker off, PR 1 also redacts command output, job output and run-log errors with their terminal codes
@@ -634,7 +634,7 @@ changes, so no wireframe is due. Final texts go to the CPO, then to the copywrit
 6. `sdk-graphql-refusals` passes: one command per subreason, its exact text, nothing upstream, and the command it names then works.
 7. Each row of the three mutation matrices was run and gave its expected result. The list is in the pull request.
 8. The hook and injector peak stays at or below 262,144 kB after 400 queries at the limits.
-9. With the flag off, only the two changes of property 8 reach a session, no broker module is loaded (`dark-boundary.test.ts`), and the flag reads 0 in dev and prd at each merge.
+9. With the flag off, only three changes reach a session (the two of property 8, and the third in "Changes to PR 4"), no broker module is loaded (`dark-boundary.test.ts`), and the flag reads 0 in dev and prd at each merge.
 10. The CPO approved the agent texts of PRs 1, 2 and 4. The CLO attested PR 4's final head against the eight points in `plan-rulings.md`, and
     that no email address is requested.
 11. No log line, fixture or workflow output holds a private repository's content, a private name that is not already public, a credential, or query
@@ -672,7 +672,7 @@ changes, so no wireframe is due. Final texts go to the CPO, then to the copywrit
 
 - GraphQL writes and `search` lists: tracked by #11625.
 - GitHub reads with web access off: #14778.
-- Turning the broker on: #13946.
+- Turning the broker on: #13946, after #14942.
 
 ## Sharp Edges
 

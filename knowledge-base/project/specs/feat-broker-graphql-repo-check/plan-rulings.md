@@ -601,3 +601,21 @@ The label command therefore prints an item's address and title and has no double
 
 The copywriter's edits, the comment sentence in the two write texts (`unclassified` and `method-override`) and `-f type='<type>'` were approved after
 that commit, on the same condition. GitHub's REST list has the `type` filter, and refuses an unknown type with HTTP 422.
+
+## Rulings on the review findings, 2026-12-29
+
+**CPO.** The review found that `gh search issues` and `gh search prs` use GraphQL first, and that some GraphQL data has no REST address.
+`graphql-field` now says "If that address fails or does not give what you need, tell the user it can't be read from here, not that there is none."
+`graphql-search` and the prompt name both `gh search` commands, a command for public search and one for a milestone's number. No change for
+`autoMergeRequest`. Approved as a set, with the copywriter's three edits, on condition that both new commands pass in `sdk-graphql-refusals`.
+
+**CLO.** The closed list of rewrites does not change. On the records:
+
+1. `commitBody`, `commitHeadline` and `authorAssociation` are allowed and recorded (memo section 19 item 3, notice 1.1, ADR-325).
+2. Notice 1.1 says what an answer can hold about other repositories.
+3. `__type(name:)` for three types is recorded as the one query that names no repository.
+4. The #13946 comment is posted when PR #14894 lands. Without it the record is void. The CLO sees its draft with the final head.
+5. Project cards were not measured. Any of the four unmeasured fields that the App run does not cover leaves the table.
+6. A repository's `databaseId` is called its "repository number".
+7. No archive of earlier notices is needed. The notice says where the full text of each version is.
+8. Section 19 also names the host journal, the request id in a refusal line, and "no new field" in place of "nothing" stored.

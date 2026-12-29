@@ -50,7 +50,7 @@ import { GRAPHQL_MAX_BODY_BYTES, rewriteGraphqlRead } from "@/server/credential-
 import { BROKER_TOKEN_PERMISSIONS } from "@/server/credential-broker/session-scope";
 import { GITHUB_INJECT_HOSTS } from "@/server/credential-broker/inject-hosts";
 import type { GraphqlSubreason } from "@/server/credential-broker/vend-audit-keys";
-import { BROKER_LIVE_PROMPT_ADDENDUM, COMMENT_COMMAND, DEFAULT_BRANCH_COMMAND, DRAFT_LIST_COMMAND, LABEL_LIST_COMMAND, NEW_COMMITS_COMMAND, OPEN_PR_COMMAND, OPEN_PRS_COMMAND, vendAgentText } from "@/server/credential-broker/vend-agent-text";
+import { BROKER_LIVE_PROMPT_ADDENDUM, COMMENT_COMMAND, DEFAULT_BRANCH_COMMAND, DRAFT_LIST_COMMAND, LABEL_LIST_COMMAND, MILESTONES_COMMAND, NEW_COMMITS_COMMAND, OPEN_PR_COMMAND, OPEN_PRS_COMMAND, PUBLIC_SEARCH_COMMAND, vendAgentText } from "@/server/credential-broker/vend-agent-text";
 import logger from "@/server/logger";
 import {
   CHAIN_DEAD_TEXT,
@@ -397,6 +397,7 @@ function webReply(q: StubRequest): StubReply | "git" {
 /** The lists the stub pages through, and the item of each page. The second open item is a pull request, as GitHub lists them. */
 const PAGED: Record<string, { pages: number; item: (repo: string, page: number, state: string) => Json }> = {
   issues: { pages: 3, item: (repo, page, state) => ({ number: page, html_url: `https://github.com/${repo}/${page === 2 ? "pull" : "issues"}/${page}`, title: `synthesized ${state} item ${page} of ${repo}`, ...(page === 2 ? { pull_request: { url: `https://api.github.com/repos/${repo}/pulls/2` } } : {}) }) },
+  milestones: { pages: 2, item: (_repo, page, state) => ({ number: page, title: `synthesized ${state} milestone ${page}` }) },
   "issues/5/comments": { pages: 2, item: (repo, page) => ({ id: page, user: { login: `writer-${page}` }, body: `synthesized comment ${page} of ${repo}` }) },
 };
 
@@ -462,8 +463,8 @@ function apiReply(q: StubRequest): StubReply | null {
     const matches = (p: { [k: string]: Json }) => head === `${repo.split("/")[0]}:${String(p.head)}` && (into === null || into === p.base);
     return jsonReply(200, S.pulls.flatMap((p, i) => (matches(p) ? [{ number: i + 1, html_url: pullAddress(repo, i + 1), base: { ref: p.base } }] : [])));
   }
-  // One page, and one draft.
-  if (rest === "pulls") return jsonReply(200, [{ number: 6, draft: true, title: `synthesized ${q.query.get("state") ?? "default"} pull request of ${repo}` }]);
+  // One page, with a draft and another one.
+  if (rest === "pulls") return jsonReply(200, [6, 7].map((number) => ({ number, draft: number === 6, title: `synthesized ${q.query.get("state") ?? "default"} pull request of ${repo}` })));
   // Both are JSON unless the Accept header asks for the diff or the raw file.
   if (rest === "pulls/5") return q.accept.includes("application/vnd.github.diff") ? textReply(200, pullDiff(repo)) : jsonReply(200, { number: 5, title: "synthesized pull request" });
   if (rest === "contents/docs/note.txt" || rest === "contents/docs/a%23b%3F.txt") return q.accept.includes("application/vnd.github.raw") ? textReply(200, noteFile(repo)) : jsonReply(200, { name: "note.txt", encoding: "base64", content: Buffer.from(noteFile(repo)).toString("base64") });
@@ -743,6 +744,12 @@ interface Chain {
   home: string;
 }
 
+/** Approves every card that waits, as the Owner would, and gives their number. */
+function approvePending(chain: Chain | null): number {
+  const waiting = [...(chain?.store.rows.values() ?? [])].filter((row) => row.approval.status === "pending");
+  for (const row of waiting) row.approval.status = "approved";
+  return waiting.length;
+}
 const isLive = (r: ChannelLiveApproval) => r.approval.status === "pending" || r.approval.status === "approved";
 /** When the store's block after a denial lifts, in the form `vendLiftsAt` gives the agent text. */
 const DENY_LIFTS_AT = "10:42 UTC";
@@ -1878,16 +1885,7 @@ function toSandboxChainHandle(c: Chain): SandboxChainHandle {
     getGatewayTargets: () => S.gw.map((g) => g.target),
     getPendingApprovalIds: () => [...c.store.rows.values()].filter((r) => r.approval.status === "pending").map((r) => r.approval.id),
     getConsumedCount: () => c.store.consumed.length,
-    approveAllPending: () => {
-      let n = 0;
-      for (const row of c.store.rows.values()) {
-        if (row.approval.status === "pending") {
-          row.approval.status = "approved";
-          n += 1;
-        }
-      }
-      return n;
-    },
+    approveAllPending: () => approvePending(c),
     hasCredentialedReceivePack: () =>
       S.upstream.some((r) => r.url.endsWith("/git-receive-pack") && credentialed(c, r)),
     resetCounters: () => {
@@ -2320,12 +2318,7 @@ ROWS["sdk-graphql-stub"] = () =>
 ROWS["sdk-graphql-refusals"] = () =>
   withGraph(() => {
     let chain: Chain | null = null;
-    const approve = {
-      before: () => {
-        const card = [...(chain?.store.rows.values() ?? [])].filter((r) => r.approval.status === "pending").at(-1);
-        if (card) card.approval.status = "approved";
-      },
-    };
+    const approve = { before: () => void approvePending(chain) };
     const COMMENT = "Uses `touch ran-by-the-shell` and $HOME.\n";
     return sandboxRow(
       "sdk-graphql-no",
@@ -2349,6 +2342,9 @@ ROWS["sdk-graphql-refusals"] = () =>
           own("searchDraft", "gh pr list --draft"),
           own("searchIssues", "gh issue list --label bug"),
           own("searchMilestone", "gh issue list --milestone 1"),
+          own("searchPublic", "gh search prs probe"),
+          own("searchPublicRead", named("graphql-search", PUBLIC_SEARCH_COMMAND, { "<query>": "is:pr probe" })),
+          own("milestones", named("graphql-search", MILESTONES_COMMAND)),
           own("labelled", labelled),
           own("labelledAll", closedToo(labelled)),
           own("created", other("-f creator='<login>'", "writer")),
@@ -2378,11 +2374,13 @@ ROWS["sdk-graphql-refusals"] = () =>
           write: refused("write", "graphql-write", 2),
           tooLongAWrite: refused("longWrite", "graphql-form", 2),
           comment: failed(v, "commentHeld") && v.cards.commentHeld === 1 && v.upstream.commentHeld.length === 0 && stepOk(v, "comment") && v.output.comment.startsWith(`${pullAddress("o/r", GRAPH.pull)}#issuecomment-1`) && same(S.comments, [`o/r#${GRAPH.pull} ${COMMENT}`]),
-          search: ["search", "searchDraft", "searchIssues", "searchMilestone"].every((id) => refused(id, "graphql-search")),
+          search: ["search", "searchDraft", "searchIssues", "searchMilestone", "searchPublic"].every((id) => refused(id, "graphql-search")),
+          searchPublic: stepOk(v, "searchPublicRead") && v.output.searchPublicRead.startsWith(`https://github.com/${PUBLIC_REPO}/issues/9\tfound for is:pr probe`) && same(v.upstream.searchPublicRead, ["GET api.github.com/search/issues clean"]),
+          milestones: stepOk(v, "milestones") && [1, 2].every((n) => v.output.milestones.includes(`${n}\tsynthesized all milestone ${n}`)),
           filters: listed("labelled", "open labels=bug") && listed("labelledAll", "all labels=bug") && listed("created", "open creator=writer") && listed("assigned", "open assignee=writer") && listed("milestone", "open milestone=3") && listed("typed", "open type=Bug"),
-          drafts: stepOk(v, "drafts") && v.output.drafts.includes("6\tsynthesized open pull request of o/r") && stepOk(v, "draftsAll") && v.output.draftsAll.includes("6\tsynthesized all pull request of o/r"),
+          drafts: stepOk(v, "drafts") && v.output.drafts.includes("6\tsynthesized open pull request of o/r") && stepOk(v, "draftsAll") && v.output.draftsAll.includes("6\tsynthesized all pull request of o/r") && !/^7\t/m.test(`${v.output.drafts}\n${v.output.draftsAll}`),
           repository: refused("repository", "graphql-repository") && stepOk(v, "repositoryRead") && same(v.upstream.repositoryRead, [`GET api.github.com/repos/${PUBLIC_REPO} clean`]),
-          field: refused("field", "graphql-field") && refused("closing", "graphql-field") && stepOk(v, "fieldLeftOut") && v.output.fieldLeftOut.includes(`graph pull request ${GRAPH.pull}`) && stepOk(v, "fieldRead"),
+          field: refused("field", "graphql-field") && refused("closing", "graphql-field") && stepOk(v, "fieldLeftOut") && v.output.fieldLeftOut.includes(`graph pull request ${GRAPH.pull}`) && stepOk(v, "fieldRead") && same(v.upstream.fieldRead, ["GET api.github.com/repos/o/r/pulls/5 credentialed"]),
           me: refused("me", "graphql-field"),
           projects: refused("projects", "graphql-projects") && stepOk(v, "projectsLeftOut"),
           form: refused("form", "graphql-form") && stepOk(v, "formRead"),
@@ -2605,9 +2603,7 @@ ROWS["lfs-get-through-chain"] = async () => {
   const uploadOid = sha256(upload);
   const commit = "git -c user.name=probe -c user.email=probe@example.invalid commit -q";
   let chain: Chain | null = null;
-  const approve = () => {
-    for (const row of chain?.store.rows.values() ?? []) if (row.approval.status === "pending") row.approval.status = "approved";
-  };
+  const approve = () => void approvePending(chain);
   const refusedUpload = vendAgentText("unclassified", { kind: "rest", read: false });
   const refusedLocks = vendAgentText("unclassified", { kind: "rest", read: true });
   // The guard against a listing that is forwarded: git-lfs asks again without end for a 401 its askpass has an answer to (CTO, 2026-12-26).

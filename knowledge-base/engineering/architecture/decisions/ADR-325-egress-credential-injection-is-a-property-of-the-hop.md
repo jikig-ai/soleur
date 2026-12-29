@@ -425,7 +425,8 @@ second run, review made the script stricter about missing fields and unknown err
 
 Takes effect on the merge of PR #14894. Appended; the text above is edited only by the markers dated 2026-12-29. Rulings:
 `plan-rulings.md` in `knowledge-base/project/specs/feat-broker-graphql-repo-check/` (CTO, CLO, CPO). This amendment describes the code at merge.
-Production holds it only from the first flag-on: the broker stays off, and status stays `adopting`.
+Production holds it only from the first flag-on: the broker stays off, and status stays `adopting`. #14942 (Soleur's own skills read linked pull
+requests, which the hook refuses) must close before any flag-on.
 
 **What it replaces.** The refusal of every GraphQL request. R38 is met for queries. Mutations and subscriptions stay refused.
 
@@ -435,10 +436,14 @@ Production holds it only from the first flag-on: the broker stays off, and statu
 2. **The verdict carries the body.** `inject` of class `graphql` has the new body; no other verdict has one. The stand-in scan reads the new body
    too, where the escapes of the client's text are gone. The iron-proxy adapter forwards exactly that body, and `guardRequestReply` refuses a
    reply in which it differs, is empty, or appears on another address. The Cloudflare adapter does the same and drops the client's `Content-Length`.
+   A verdict without a body on GraphQL's address, in any spelling, is refused by both (`mayBeGraphql`), and by the trial worker.
 3. **What a query can reach.** Everything starts at a `repository` whose owner and name are on the session's list, or at the address of one of its
-   issues or pull requests. Items and repositories that an own item points to give references only: id, number, title, address, state, and the
-   repository's name; nothing leads on from them. The `parent` of a fork also gives the settings that `gh repo clone` asks for. People give id,
-   account number, login and name; a requested team gives name, slug and its organization's login. No `email` field is in the table.
+   issues or pull requests. The one exception is `__type(name:)` for three GitHub schema types, which gives field names only and no personal data.
+   Items and repositories that an own item points to give references only: id, number, title, address, state, the repository's name, and a count of
+   blocked and blocking issues; the owner of the repository a pull request comes from gives id, login and name. The `parent` of a fork also gives
+   the settings that `gh repo clone` asks for. People give id, account number, login and name, and a comment or review also its author's
+   association with the repository; a requested team gives name, slug and its organization's login. No `email` field is in the table. Free text,
+   such as a body or an auto-merge commit message (`commitHeadline`, `commitBody`), comes back as it is and can hold names and email addresses.
 4. **The closed list of rewrites** (CLO, confirmed 2026-12-29; anything more goes back to the CLO first):
    - `repository` gets `followRenames: false`, and its checked owner and name as literals;
    - `id` directly on an own issue or pull request becomes its address, so `--json id` prints an address. Other ids stay GitHub's own;
@@ -450,16 +455,17 @@ Production holds it only from the first flag-on: the broker stays off, and statu
    Client-chosen names, and argument and variable values that no rule checks, can still pass.
 5. **Two controls on `/graphql`, not three.** `secretsPathRules` has the path, but a path rule cannot name a repository there. The hook's check
    and the token's own scope are the only two controls.
-6. **Limits.** 16 KiB in, 1,000 tokens, depth 24, 2,000 selections counted after fragments are expanded, 64 KiB out, pages of at most 100. Each is
-   checked before the text is written. The hook and injector peaks stay within R16: 188,820 kB of 262,144 kB after 400 queries at the limits.
+6. **Limits.** 16 KiB in, 1,000 tokens, depth 24, 2,000 selections counted after fragments are expanded, 64 KiB out, pages of at most 100. The
+   query's size is counted before it is written, and the whole new body, variables included, is measured before it is sent. The hook and injector peaks stay within R16: 188,820 kB of 262,144 kB after 400 queries at the limits.
 7. **Refusals.** Reason `graphql-refused` has six subreasons: `graphql-write`, `graphql-search`, `graphql-repository`, `graphql-field`,
-   `graphql-form` and `graphql-projects`. Each has its own text, which names a command that works. gh reads project cards with some of its views;
+   `graphql-form` and `graphql-projects`. Each has its own text, with the next step.
+   A fault of the hook's own is not one of them: it is refused as `internal`, which alerts. gh reads project cards with some of its views;
    it ignores the refusal of `graphql-projects`, whose text holds `Resource not accessible by`, and the command goes on without the cards (rows
    `sdk-graphql-stub` and `pc-graphql-reads`, gh 2.108.0).
 8. **Residual: a reused name (accepted for state B).** The hook checks a repository's name, while the token is bound to its id. If a repository is
    renamed during a session and another one takes its old name, a public repository of that name can be read, as anyone can read it without a
    credential. It ends with the chain.
-9. **Not measured with a hidden item.** `headRepository` (`id`, `name`, `nameWithOwner`, owner), `headRepositoryOwner` (`id`, `login`, `name`), the
+9. **Not measured with a hidden item.** `headRepository` (`id`, `name`, `nameWithOwner`), `headRepositoryOwner` (`id`, `login`, `name`), the
    `parent` of a repository, and the requested team. gh asks for `headRepositoryOwner` in `gh pr list`, `view`, `checks` and `checkout`; the measured
    outcome above did not name it. #13946 measures these four with the App token, or they leave the table before any flag-on, dev included.
 10. **C4.** `model.c4` corrects the hook, which now writes a body, and the injector's path rules. `views.c4` corrects the verdict and token steps and

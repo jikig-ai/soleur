@@ -9,7 +9,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { VEND_GRAPHQL_SUBREASONS, VEND_REASONS, VEND_RPC_CODES, VEND_SUBREASONS, safeVendFields, type VendReason } from "@/server/credential-broker/vend-audit-keys";
-import { BROKER_LIVE_PROMPT_ADDENDUM, COMMENT_COMMAND, DEFAULT_BRANCH_COMMAND, DRAFT_LIST_COMMAND, LABEL_LIST_COMMAND, NEW_COMMITS_COMMAND, OPEN_PR_COMMAND, OPEN_PRS_COMMAND, VEND_AGENT_TEXT, vendAgentText, vendCreateRefusalReason, type VendAgentTextContext } from "@/server/credential-broker/vend-agent-text";
+import { BROKER_LIVE_PROMPT_ADDENDUM, COMMENT_COMMAND, DEFAULT_BRANCH_COMMAND, DRAFT_LIST_COMMAND, LABEL_LIST_COMMAND, MILESTONES_COMMAND, NEW_COMMITS_COMMAND, OPEN_PR_COMMAND, OPEN_PRS_COMMAND, PUBLIC_SEARCH_COMMAND, VEND_AGENT_TEXT, vendAgentText, vendCreateRefusalReason, type VendAgentTextContext } from "@/server/credential-broker/vend-agent-text";
 import { EGRESS_CHAIN_NOTICES, EGRESS_CHAIN_PROMPT_SECTIONS } from "@/server/egress-chain-notice-hook";
 import { buildKbSyncHeldAgentLine } from "@/server/kb-sync-held-agent-line";
 import { isBashCommandBlocked } from "@/server/permission-callback";
@@ -358,7 +358,10 @@ describe("fix round 2 texts (CPO P4, P5, P6)", () => {
       expect(text(subreason)).toContain(OPEN_PR);
       expect(text(subreason)).toContain(`\`${COMMENT_COMMAND}\``);
     }
-    for (const c of [LABEL_LIST_COMMAND, DRAFT_LIST_COMMAND]) expect(text("graphql-search")).toContain(`\`${c}\``);
+    for (const c of [LABEL_LIST_COMMAND, DRAFT_LIST_COMMAND, MILESTONES_COMMAND, PUBLIC_SEARCH_COMMAND]) expect(text("graphql-search")).toContain(`\`${c}\``);
+    expect(BROKER_LIVE_PROMPT_ADDENDUM).toContain(`\`${MILESTONES_COMMAND}\``);
+    // No REST address for some of what GraphQL has: a 404 there must not become "there is none".
+    expect(text("graphql-field")).toContain("tell the user it can't be read from here, not that there is none.");
     // gh prints some of these texts as a quoted string: a command with `"` or a backslash would reach the agent changed.
     for (const subreason of VEND_GRAPHQL_SUBREASONS) expect(text(subreason), subreason).not.toMatch(/["\\]/);
     for (const s of VEND_GRAPHQL_SUBREASONS) expect(text(s)).not.toContain("create_pull_request");
@@ -726,7 +729,7 @@ describe("PR-3e: the agent prompt sections, and rules for every text", () => {
   it("no command puts a colon before a value: gh reads `:owner`, `:repo` and `:branch` as placeholders", () => {
     for (const text of ALL) expect(text).not.toMatch(/:<[a-z]+>/);
     // Every value of these commands is inside single quotes: `$(...)` is valid in a branch name.
-    for (const c of [NEW_COMMITS_COMMAND, OPEN_PRS_COMMAND, OPEN_PR_COMMAND, LABEL_LIST_COMMAND, DRAFT_LIST_COMMAND, LFS_GET, COMMENT_COMMAND.replace("<number>", "")]) expect(c.replace(/'[^']*'/g, "")).not.toContain("<");
+    for (const c of [NEW_COMMITS_COMMAND, OPEN_PRS_COMMAND, OPEN_PR_COMMAND, LABEL_LIST_COMMAND, DRAFT_LIST_COMMAND, PUBLIC_SEARCH_COMMAND, LFS_GET, COMMENT_COMMAND.replace("<number>", "")]) expect(c.replace(/'[^']*'/g, "")).not.toContain("<");
   });
 
   it("the live section replaces what earlier sections say about opening a pull request", () => {

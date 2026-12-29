@@ -104,21 +104,28 @@ export const LABEL_LIST_COMMAND =
 export const DRAFT_LIST_COMMAND =
   "gh api --paginate -X GET repos/{owner}/{repo}/pulls -f state=open -f per_page=100 --jq '.[] | select(.draft) | [.number, .title] | @tsv'";
 
+/** For `gh search issues` and `gh search prs`, which ask GraphQL first. */
+export const PUBLIC_SEARCH_COMMAND = "gh api -X GET search/issues -f q='<query>' --jq '.items[] | [.html_url, .title] | @tsv'";
+/** All of them: GitHub's own default is the open ones, 30 at a time. */
+export const MILESTONES_COMMAND = "gh api --paginate -X GET repos/{owner}/{repo}/milestones -f state=all --jq '.[] | [.number, .title] | @tsv'";
+const MILESTONES = `To find a milestone's number, run \`${MILESTONES_COMMAND}\`.`;
+
 /** One text per subreason of a refused GraphQL request (#14892; CPO). A subreason without a text does not compile. */
 const GRAPHQL_TEXT: Readonly<Record<GraphqlSubreason, (what: string) => string>> = Object.freeze({
   "graphql-write": (what) =>
     `Soleur refuses changes through GitHub's GraphQL API, which commands such as \`gh pr create\`, \`gh pr comment\` and \`gh issue create\` use. ${NOT_USED(what)} Do not retry it. ${OPEN_PR} ${COMMENT} ${OTHER_CHANGE}`,
   "graphql-search": (what) =>
-    "This list uses GitHub's search through GraphQL, which Soleur refuses. `gh pr list` does so with `--search`, `--label`, `--draft`, `--author` or `--assignee`. `gh issue list` does so with `--search`, `--label`, `--milestone` or `--type`. " +
-    `${NOT_USED(what)} Do not retry it with these options. To filter by label, run \`${LABEL_LIST_COMMAND}\`: it lists issues and pull requests together, and the address shows which each one is. For another filter, replace \`-f labels='<label>'\` with \`-f creator='<login>'\`, \`-f assignee='<login>'\`, \`-f milestone=<number>\` or \`-f type='<type>'\`. These commands list open items only; for closed ones too, write \`-f state=all\` in place of \`-f state=open\`. ` +
+    "This list uses GitHub's search through GraphQL, which Soleur refuses. `gh pr list` does so with `--search`, `--label`, `--draft`, `--author` or `--assignee`. `gh issue list` does so with `--search`, `--label`, `--milestone` or `--type`. `gh search issues` and `gh search prs` always do so. " +
+    `${NOT_USED(what)} Do not retry it this way. To filter by label, run \`${LABEL_LIST_COMMAND}\`: it lists issues and pull requests together, and the address shows which each one is. For another filter, replace \`-f labels='<label>'\` with \`-f creator='<login>'\`, \`-f assignee='<login>'\`, \`-f milestone=<number>\` or \`-f type='<type>'\`. These commands list open items only; for closed ones too, write \`-f state=all\` in place of \`-f state=open\`. ${MILESTONES} ` +
     `For draft pull requests, run \`${DRAFT_LIST_COMMAND}\`. For words, list the open items without a filter and read the titles; words in descriptions and comments are not found that way. ` +
+    `To search public issues and pull requests, run \`${PUBLIC_SEARCH_COMMAND}\`, with \`is:issue\` or \`is:pr\` in the query. This search leaves out private items. ` +
     "A filtered list can leave items out. Tell the user which filter you used, and do not say the list shows everything.",
   "graphql-repository": (what) =>
     "This query names a GitHub repository that is not one of this conversation's own, or asks for too much about a linked item. For a linked item, only its number, title, address, state and repository can be read this way. " +
     `${NOT_USED(what)} Do not retry it through GraphQL. To read another repository, use \`gh api repos/<owner>/<repo>/...\` or \`git clone\`. They read public repositories without a credential. If the answer is 401 or 404, tell the user the repository can't be reached from this conversation; do not say it does not exist.`,
   "graphql-field": (what) =>
     `This query asks for something Soleur does not allow through GraphQL. ${NOT_USED(what)} Do not retry it unchanged. If you chose fields with \`--json\`, leave out \`commits\`, \`closingIssuesReferences\`, \`closedByPullRequestsReferences\` and every field you do not need, and retry once. Do not say that a field you left out is empty. If you wrote \`@me\`, write the person's GitHub login instead and retry once; if you do not know it, ask the user. ` +
-    "In any other case, read the item with `gh api repos/{owner}/{repo}/pulls/<number>` or `gh api repos/{owner}/{repo}/issues/<number>`, or other information at its own `gh api repos/{owner}/{repo}/...` address. " +
+    "In any other case, read the item with `gh api repos/{owner}/{repo}/pulls/<number>` or `gh api repos/{owner}/{repo}/issues/<number>`, or other information at its own `gh api repos/{owner}/{repo}/...` address. If that address fails or does not give what you need, tell the user it can't be read from here, not that there is none. " +
     CHANGE_WAY_OUT,
   // gh prints an empty list for cards when the error has these first words, and goes on with the rest of the item (CTO ruling).
   "graphql-projects": (what) =>
@@ -351,7 +358,7 @@ export const BROKER_LIVE_PROMPT_ADDENDUM =
   "raise the limit, or tell the user the list can be incomplete. `gh pr view --json files` gives at most 100 files.\n" +
   "- Some list filters are refused: `--search`, `--label`, `--draft`, `--author` and `--assignee` on `gh pr list`, and " +
   "`--search`, `--label`, `--milestone` and `--type` on `gh issue list`. Use the `gh api` list of open issues and pull requests " +
-  "above, and add one of these filters: `-f labels='<label>'`, `-f creator='<login>'`, `-f assignee='<login>'`, `-f milestone=<number>` or `-f type='<type>'`. For `<login>`, write the person's GitHub login, not `@me`; if you do not know it, ask the user. A filtered list can leave items out. Tell the user which filter " +
+  "above, and add one of these filters: `-f labels='<label>'`, `-f creator='<login>'`, `-f assignee='<login>'`, `-f milestone=<number>` or `-f type='<type>'`. " + MILESTONES + " For `<login>`, write the person's GitHub login, not `@me`; if you do not know it, ask the user. A filtered list can leave items out. Tell the user which filter " +
   "you used, and do not say the list shows everything.\n" +
   "- An issue or a pull request can link to items in other repositories, such as a parent issue or a sub-issue. You see " +
   "only the number, title, address, state and repository of such an item. Some links can be missing, and the output does not " +
@@ -366,8 +373,8 @@ export const BROKER_LIVE_PROMPT_ADDENDUM =
   "- Searches and account-wide or organization lists run without a credential, so they leave out private items " +
   "or fail. Never tell the user that such an answer is complete, or that an empty one means there are none. To " +
   "search this conversation's repositories, filter the open issue list above, or use Grep in the checkout for " +
-  "code. To search public issues: `gh api -X GET search/issues -f q=\"<query>\" --jq '.items[] | [.html_url, " +
-  ".title] | @tsv'`.\n" +
+  "code. To search public issues and pull requests: `gh api -X GET search/issues -f q=\"<query>\" --jq '.items[] | [.html_url, " +
+  ".title] | @tsv'`. `gh search issues` and `gh search prs` are refused: use this command instead.\n" +
   "- For another repository, an account-wide address such as `gh api user`, or a github.com page, an answer of " +
   "401, 404, `Repository not found` or `Authentication failed` means it is private, missing or needs a sign-in. Do " +
   "not retry, and do not run `gh auth login`, even when `gh` suggests it. Tell the user it can't be reached from " +
