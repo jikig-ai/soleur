@@ -16,6 +16,21 @@ lane: cross-domain
 
 Spec lacks valid lane: — defaulted to cross-domain (TR2 fail-closed).
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-29. **Reviewers:** architecture-strategist, code-simplicity-reviewer, test-design-reviewer,
+pattern-recognition-specialist, one advisor consult, CTO for every technical fork.
+
+1. The grep-q pipe guard does need one small edit. It would have gone red: the kept driver sources one of the three
+   `docker` stubs that its row pins. Reproduced with the guard's own functions.
+2. A part that never reaches the shared footer would have ended green with failing rows. The EXIT trap of fragment 01
+   now rejects that.
+3. The "before" side of the proof expires when main edits a fragment. It is refreshed after every merge of main.
+4. The generator reads suites from `HEAD`: commit the entrypoints before the table step, or the new rows vanish
+   without an error.
+5. The deliberate red CI run comes first, so a further cut cannot void green runs. The table step is one generator
+   run, not two.
+
 ## Overview
 
 `apps/web-platform/infra/ci-deploy.test.sh` runs seven sourced fragments one after another in one shell: 892
@@ -93,8 +108,9 @@ next. The curl-profile sentinel row lives in 02 and covers 02 only, as it does t
 - Full repack of the infra shard table → property 1 → cut: same longest leg in the simulation, and it re-prices
   unrelated suites.
 - Sum check (893) and "sourced exactly once" check → property 3 → already covered by the exact per-suite counts.
-- Edits to `.claude/hooks/grep-q-pipe-guard.test.sh` → property 5 → not needed: it maps every
-  `ci-deploy-test-[0-9]*.sh` fragment to `ci-deploy.test.sh`, which stays, so its rows and `PJ_TRIPLES=514` hold.
+- New rows in `.claude/hooks/grep-q-pipe-guard.test.sh` → property 5 → not needed: the kept name still owns every
+  fragment there, so `PJ_TRIPLES=514` and all nine rows stay. One resolver function does need an edit, see Files to
+  Edit.
 
 **Relevant learnings.**
 - `workflow-patterns/2026-11-29-a-moved-test-file-leaves-every-guard-that-selects-by-name.md`: a split must run
@@ -161,7 +177,7 @@ Existing names stay, because four guards and one baseline name them. New files k
 
 | Fragment | Content | Origin (anchor) |
 |---|---|---|
-| 01 | as today, plus the three helpers, `GCFG_AUTH_CANARY` and `CI_DEPLOY_ROOT_SKIPS=0` | helpers from 02 and 03, variable from 05 |
+| 01 | as today, plus the three helpers, `GCFG_AUTH_CANARY`, `CI_DEPLOY_ROOT_SKIPS=0`, `CI_DEPLOY_FOOTER_TOTAL=` and the check in the EXIT trap | helpers from 02 and 03, variable from 05 |
 | 02 | as today, less two helpers | |
 | 03 | up to, not including, the line `echo "--- Deploy state file (#2185 observability) ---"` | |
 | 04 | unchanged | |
@@ -205,7 +221,20 @@ if [[ "$TOTAL" -ne "$_cid_want" || $((PASS + FAIL)) -ne "$TOTAL" ]]; then
   exit 1
 fi
 [[ "$FAIL" -eq 0 ]] || exit 1
+CI_DEPLOY_FOOTER_TOTAL=$TOTAL   # read by the EXIT trap of fragment 01
 ```
+
+Only the footer turns a FAIL row into a red exit, so a part that never reaches it must not end green. Fragment 01
+resets `CI_DEPLOY_FOOTER_TOTAL` to empty next to `TOTAL=0`, and its existing EXIT trap (kept on one line, because
+`lint-trap-tempfile-ownership.py` reads it by line) gains the check:
+
+```bash
+trap '_cid_rc=$?; rm -f "$MOCK_SLEEP_CAP_MARKER"; rm -rf "$INNGEST_LINK_TEST_DIR" "${CANARY_PROBE_TMPDIR:?}"; if [[ "$_cid_rc" -eq 0 && "$CI_DEPLOY_FOOTER_TOTAL" != "$TOTAL" ]]; then echo "FAIL: the suite ended without the shared footer, or rows ran after it"; _cid_rc=1; fi; exit "$_cid_rc"' EXIT
+```
+
+No later fragment sets an EXIT trap at top level; the inner ones are in subshells. The two other users of fragment
+01, `ci-deploy-flush.test.sh` and `worktrees-luks-deploy.test.sh`, set their own trap after sourcing it, so nothing
+changes for them.
 
 The long history comment above today's floor moves with it, plus one entry for this split (892 rows, 893 with
 the second 7.13). `CI_DEPLOY_ROOT_SKIPS` is set to 0 in 01 and raised only in 06, so an inherited value cannot
@@ -259,7 +288,7 @@ heaviest part (130 of 360 s).
 
 ### Phase 1: move the bytes
 
-1. Record the "before" side: `git show origin/main:<fragment>` for all seven into a scratch directory, and
+1. Record the "before" side and the main commit it comes from: `git show origin/main:<fragment>` for all seven into a scratch directory, and
    `row-names-before.txt` (already committed in the spec directory: 892 unique normalised row names from run
    52554348040, identical to run 52418843450).
 2. Cut the fragments at the anchors in the Design table. Move bytes with a script, not by retyping. Each new
@@ -269,14 +298,15 @@ heaviest part (130 of 360 s).
    and the "Re-run as non-root" message in 05 names `ci-deploy-login-hygiene.test.sh`.
 3. Write the footer and the eight entrypoints (mode 100755). The header of `ci-deploy.test.sh` lists which
    sibling runs which fragment and says that a comment elsewhere naming `ci-deploy.test.sh` means the family.
-4. Conservation check, offline, about a second: compare the sorted multiset of lines of the old seven fragments
-   and driver with that of the new thirteen and the kept driver. Write the expected difference down first and
-   require an exact match. Lines that go: the driver's old header comment and its `source` lines for 03 to
-   07, and in 07 the `CI_DEPLOY_ASSERT_FLOOR=` line, the `-lt` test with its message, the two
-   `${CI_DEPLOY_ROOT_SKIPS:-0}` uses and the last `if [[ "$FAIL" -gt 0 ]]` block; in 05 the one skip message that
-   names `ci-deploy.test.sh`. Lines that come: file headers, the footer lines shown above,
-   `CI_DEPLOY_ROOT_SKIPS=0` in 01, the two `assert_fixture_dir "$GAK_FIX"` lines and the corrected skip message.
-   Any other `<` line is a lost line.
+4. Conservation check, offline, about a second. Every cut section is contiguous, so rebuild each old fragment by
+   joining its pieces in the old order and run a plain ordered `diff` against the old file. An ordered diff also
+   sees a line that moved, for example a reset of a capture file that would make a "no event was sent" row pass
+   on an empty file. Write the expected hunks down first and require exactly those. Lines that go: in 07 the
+   `CI_DEPLOY_ASSERT_FLOOR=` line, the `-lt` test with its message, the two `${CI_DEPLOY_ROOT_SKIPS:-0}` uses and
+   the last `if [[ "$FAIL" -gt 0 ]]` block; in 05 the one skip message that names `ci-deploy.test.sh`. Lines that
+   come: file headers, the new footer lines, `CI_DEPLOY_ROOT_SKIPS=0`, `CI_DEPLOY_FOOTER_TOTAL=` and the longer trap line in 01, the two
+   `assert_fixture_dir "$GAK_FIX"` lines and the corrected skip message. Blocks that move to 01 or to the footer
+   (three helpers, `GCFG_AUTH_CANARY`, the sleep-cap block) are each compared byte for byte with their old text.
 5. `bash -n` on every changed file, and ShellCheck on each of the thirteen fragments with a 30 s bound (ADR-324).
 
 ### Phase 2: update every reader
@@ -316,15 +346,17 @@ green run made before it.
    `infra-suite-logs-1` (leg 2, the index starts at 0) exists before pushing again, because a new push cancels the
    run. Download the logs and check, in this order: eight
    `=== Results:` lines in the family, their totals sum to 893, 0 failed; then the name diff below; then the two
-   raw "each of the N both-site rows" numbers of 7.13, which must add up to the 43 of the old suite's log.
+   raw numbers in the 7.13 rows, which must be 12 in the decision part and 31 in the refusal part (43 today).
 2. **Settle the cut.** Read each part's time from `suite-timings-infra-*`. A part over 180 s is cut again at a
    section heading now, never given a bound entry, and step 1 is repeated. Next cuts, in order: suite 7 at
    `# Atomic merge, abort on failure`; suite 1 at the line `echo "--- Inngest link on docker run`; suite 2 at its
    row group SBS-8.
 3. **Remove the `exit 1` line.** That commit changes this one line and nothing else. Its run is green run 1.
-4. **Durations.** At least three green Infra Validation runs of that final split: the pull-request run, then
+4. **Durations.** At least three Infra Validation runs of that final split, all with the family green: the pull-request run, then
    `gh workflow run infra-validation.yml --ref <branch>` one at a time (dispatches group by commit, and a third
-   queued run cancels the pending one). A worst time over 180 s goes back to step 2.
+   queued run cancels the pending one). Count every run
+   that has a `suite-timings-infra-*` artifact, also one that is red for another reason. A family time over 180 s or
+   an `rc=124` in any of them goes back to step 2.
 5. **Monitor.** One `gh workflow run main-health-monitor.yml --ref <branch> -f dry_run=true`. Every part must
    finish inside 360 s there. Judge the family's rows only: the monitor's infra job has been red for other
    reasons.
@@ -348,13 +380,25 @@ diff row-names-before.txt after.txt   # exactly one line: "> PASS: 7.13 dispatch
 
 | PR | State on 2026-12-29 | Touches | Rule |
 |---|---|---|---|
-| 14866 | open, auto-merge armed | infra tables, `scripts/` tables, grep-q guard, `infra-validation.yml`, `ghcr-blocked-alert.test.sh` | Whoever is second takes main's two infra tables whole and re-runs the command. Auto-merge is armed on 14866, so plan for this PR to be second and to wait for it. |
+| 14866 | open, auto-merge armed | infra tables, `scripts/` tables, grep-q guard, `infra-validation.yml`, `ghcr-blocked-alert.test.sh` | Whoever is second takes main's two infra tables whole, and main's version of the guard before adding the resolver edit, and re-runs the command. Auto-merge is armed on 14866, so plan for this PR to be second and to wait for it. |
 | 14883 | draft | `scripts/` tables only | no shared file |
 | 14954 | open, auto-merge armed | `scripts/` tables only | no shared file |
 | 14899 | open, conflicts with main | `scripts/` tables only | no shared file |
 | 14943 (draft), 7390 | open | `fixture-relative-assert.baseline.txt` | whoever is second re-runs `--write-baseline` |
 
-3. Re-check this list just before auto-merge is armed.
+3. **Refresh the "before" side.** Fragments 02 to 07 had 9 commits on main in the last 30 days. After every merge
+   of main, and once more just before auto-merge is armed, run:
+
+   ```bash
+   git fetch -q origin main
+   git diff --stat <commit of the "before" side> origin/main -- 'apps/web-platform/infra/ci-deploy-test-0[1-7]-*.sh' apps/web-platform/infra/ci-deploy.test.sh
+   ```
+
+   Empty output means that the proof still holds. If it is not empty, port the change into the new fragment, take
+   the "before" side again from the new main, and repeat the ordered diff, the counts and the name run. Resolving
+   such a conflict by keeping the deletion would lose a row while every check here stays green.
+4. Re-check the PR list at the same moment. On 2026-12-29 no open PR edits a ci-deploy fragment (all 41
+   open PRs read, the two with more than 100 files in full).
 
 ### Phase 6: after the merge
 
@@ -396,6 +440,8 @@ diff row-names-before.txt after.txt   # exactly one line: "> PASS: 7.13 dispatch
 | `scripts/suite-weight-exemptions.tsv` | remove the `ci-deploy.test.sh` row: a row for a suite under the 600 s cap is itself red |
 | `apps/web-platform/infra/sandbox-canary-soak.test.sh` | the retired-canary tokens move from 03 to 08: replace the 03 exclude with 08 and correct the comment |
 | `plugins/soleur/test/fixture-relative-assert.baseline.txt` | regenerate with `--write-baseline`; add a dated note like the ADR-324 one |
+| `.claude/hooks/grep-q-pipe-guard.test.sh` | `pj_sourced`: for the kept name, return every tracked `ci-deploy-test-[0-9]*.sh` fragment, the alias the pair derivation already uses, plus two probe rows: a fragment the driver does not source is returned, one with another owner is not. Each fragment is printed once. Without it the row `ci-deploy.test.sh \| docker \| drains \| 3` finds 1 definition and the guard is red. Checked with the guard's own functions: 3 today, 1 after the split, 3 with the alias. The pin and all rows stay |
+| `plugins/soleur/skills/work/references/work-scratch-sandboxes.md`, `scripts/followthroughs/ghcr-read-retired-8036.test.sh` | one comment each: `CI_DEPLOY_ASSERT_FLOOR` becomes `CI_DEPLOY_EXPECTED_ROWS` |
 | `scripts/lint-trap-tempfile-ownership.py` | comment only: the driver is one of eight, and each sources fragment 01, which holds the EXIT trap |
 | `.github/workflows/restart-inngest-server.yml` | two comments: the poll-budget guard is now `ci-deploy-replica-restart.test.sh` |
 | `.github/workflows/infra-validation.yml` | one comment, same pointer |
@@ -403,7 +449,6 @@ diff row-names-before.txt after.txt   # exactly one line: "> PASS: 7.13 dispatch
 
 **Checked, no edit needed.**
 
-- `.claude/hooks/grep-q-pipe-guard.test.sh`: owner and rows keyed on the kept name; entrypoints define no stub.
 - `.github/scripts/test/test-infra-suite-registration-mutations.sh` (M20, M29, M30): the label stays registered.
 - `scripts/lint-shell-trace-credential-refusal.py` and its test, `scripts/lint-trap-tempfile-ownership.test.sh`:
   match `ci-deploy-test-*.sh` by shape, or name fragment 07, which stays.
@@ -414,8 +459,13 @@ diff row-names-before.txt after.txt   # exactly one line: "> PASS: 7.13 dispatch
 - `.gitleaksignore`: fingerprints name a past commit and stay valid.
 - About 16 comments in `apps/web-platform/infra/ci-deploy.sh` and one in `soleur-host-bootstrap.sh`: they name the
   family index, which stays. Editing those files would redeliver them to the hosts.
-- Other comment pointers (`cutover-inngest.sh`, `test-all.sh`, `disk-monitor.test.sh`,
-  `inngest-link-resolver.test.sh`, `workspaces-luks-harness.sh`, vitest files, `work/SKILL.md`): the name is still
+- `scripts/cutover-inngest.sh`: do not touch its "drift-guarded by ci-deploy.test.sh" comment. A row in
+  `cutover-inngest-workflow.test.sh` greps for that exact text.
+- `knowledge-base/legal/article-30-register.md` names the suite as the place of two redaction rows. Those rows move
+  to `ci-deploy-login-hygiene.test.sh`; the family index leads there, so the register stays as it is.
+- Other comment pointers (`test-all.sh`, `disk-monitor.test.sh`,
+  `inngest-link-resolver.test.sh`, `workspaces-luks-harness.sh`, `canary-bundle-claim-check.test.sh`,
+  `curl-w-profiles.sh`, `ghcr-blocked-alert.test.sh`, vitest files, ADR-079, ADR-087, `work/SKILL.md`): the name is still
   a real suite and its header routes the reader.
 
 ## Open Code-Review Overlap
@@ -424,7 +474,8 @@ diff row-names-before.txt after.txt   # exactly one line: "> PASS: 7.13 dispatch
 
 - #14354 (an early `exit 0` in an infra suite skips its rows and its floor and still passes) names
   `run-registered-suites.sh`. **Acknowledge:** the gap is in the runner and exists for every suite. This plan
-  neither widens nor closes it, and the runner's orphan and exit reporting is a separate PR by instruction.
+  closes it for the ci-deploy family only, through the trap in fragment 01; the runner-wide gap stays open and its
+  reporting is a separate PR by instruction. PR body: `Ref #14354`.
 
 ## Architecture Decision (ADR/C4)
 
@@ -443,7 +494,7 @@ it reads no secret and no user data.
 **Brand-survival threshold:** none
 
 - threshold: none, reason: only test files, test tables and comments change; no production script, image or
-  Terraform input is edited, and the row-name comparison shows that no assertion is lost.
+  Terraform input is edited, and the ordered diff and the row-name comparison show that no assertion is lost.
 
 ## Observability
 
@@ -476,21 +527,21 @@ discoverability_test:
 
 ## Guard Contract
 
-Both guards live in `ci-deploy-test-13-footer.sh`. While planning, the footer above was run on stand-in fragments
-against Guard 1 rows 1 to 9 and Guard 2 rows 1, 2, 3 and 5, plus the control and the root-skip case: every
-verdict was as listed. Phase 3 repeats it on the committed footer.
+Both guards live in `ci-deploy-test-13-footer.sh` and in the EXIT trap of fragment 01. While planning, that code was
+run on stand-in fragments against Guard 1 rows 1 to 13 and Guard 2 rows 1, 2, 3 and 5, plus the must-pass cases:
+all 24 verdicts were as listed. Phase 3 repeats it on the committed footer.
 
 ### Guard 1 — exact row count per part
 
 **Property.** A part passes only if it counted exactly the number of rows its entrypoint states, less the rows it
 reported as skipped for root, and none failed.
 
-**Assembly.** Every path to a green exit of the eight entrypoints runs through fragment 13, which each sources
-last. The counters `PASS`, `FAIL`, `TOTAL` and `CI_DEPLOY_ROOT_SKIPS` are set to 0 only in fragment 01. The one
-bypass, an early `exit 0` inside a fragment, exists today and is tracked on #14354.
+**Assembly.** Every part sources fragment 01 first, and every exit of the shell runs 01's EXIT trap. The trap accepts
+a zero exit only if fragment 13 ran its count check and no row ran after it. `PASS`, `FAIL`, `TOTAL`,
+`CI_DEPLOY_ROOT_SKIPS` and `CI_DEPLOY_FOOTER_TOTAL` are reset only in fragment 01.
 
-**Threat model.** accidental drift: a row lost, added or miscounted while editing. Accepted residual: the early
-`exit 0` above.
+**Threat model.** accidental drift: a row lost, added or miscounted while editing, a footer line forgotten, or an
+early `exit 0`. Accepted residual: a later fragment that replaces the EXIT trap at top level.
 
 **Mutation matrix.**
 
@@ -505,10 +556,15 @@ bypass, an early `exit 0` inside a fragment, exists today and is tracked on #143
 | 7 | `CI_DEPLOY_ROOT_SKIPS=1` exported by the caller, one row removed | RED, because 01 resets it |
 | 8 | the sleep-cap marker is non-empty | RED, and the cap message comes before the count message |
 | 9 | right count, one row FAIL | RED |
+| 10 | the footer's `source` line removed or commented out in one entrypoint, or in all eight | RED, from the trap |
+| 11 | a counted row placed after the footer line | RED, from the trap |
+| 12 | an early top-level `exit 0` in a fragment, before or after its first row | RED, from the trap |
+| 13 | `CI_DEPLOY_FOOTER_TOTAL` exported by the caller, footer line removed | RED, because 01 resets it |
 
-**Harness rows.** Must pass: a part with a different, correct count; a root run of suite 8 with one reported skip.
-Must fail: the footer replaced by `exit 0` in the stand-in directory, which the harness must report as a wrong
-verdict on rows 1 to 9.
+**Harness rows.** Must pass: a part with a different, correct count; a root run of suite 8 with one reported skip;
+a comment after the footer line. An `exit 3` in a fragment stays 3.
+Must fail, to show that the harness can see a dead guard: the footer reduced to its last line gives wrong verdicts on
+rows 1 to 9 and on Guard 2; the trap check removed gives wrong verdicts on rows 10 to 13.
 
 **Anchor.** The eight counts can be edited in the same diff as the rows. What stands outside that diff is
 `row-names-before.txt`, taken from two runs of main before this change, compared by name and not by number.
@@ -601,14 +657,16 @@ CTO ruled on every technical fork: `knowledge-base/project/specs/feat-one-shot-1
 |-----------|-----------------------------------|---------|
 | Eight entrypoints and six new fragments | "independently runnable registered suites" | asked |
 | Exact count | "without losing an assertion" | asked |
+| Footer check in the EXIT trap | — | inferred — justification: only the footer makes a FAIL row red, and the split turns one such line into eight; without the check a part can lose it and stay green; the CTO ruled it in |
+| Resolver edit in the grep-q guard | "Every consumer that names ci-deploy.test.sh must be swept" | asked |
 | Orphan-fragment check | — | inferred — justification: a split creates a new way to lose rows, a fragment that no suite sources; the CTO ruled it in |
 | Bound, baseline and exemption rows removed | "bounds may only shrink" | asked |
 | Fixture baseline and runbook pointers | "Every consumer that names ci-deploy.test.sh must be swept" | asked |
 
 ### Split Assessment
 
-- Subsystems touched: 4 — `apps/web-platform/infra`, `scripts`, `.github/workflows`, `plugins/soleur/test`
-- Planned files: 31 | Estimated changed lines: about 9,500 by diff, of which about 250 are new; the rest is moved
+- Subsystems touched: 5 — `apps/web-platform/infra`, `scripts`, `.github/workflows`, `plugins/soleur`, `.claude/hooks`
+- Planned files: 34 | Estimated changed lines: about 9,500 by diff, of which about 250 are new; the rest is moved
 - Thresholds: >= 4 subsystem roots OR > 25 planned files OR > 800 estimated lines
 - Recommendation: single PR. The moved bytes, the bound rows, the tables and the readers must change together,
   because each half alone is red. Review effort goes to the conservation check and about 250 new lines.
@@ -619,19 +677,22 @@ CTO ruled on every technical fork: `knowledge-base/project/specs/feat-one-shot-1
 
 - [ ] AC1. `bash apps/web-platform/infra/run-registered-suites.sh --enumerate` shows the eight family suites, and `git ls-files -s` gives mode
       100755 for each.
-- [ ] AC2. The line-multiset comparison of old and new fragments equals the expected difference written in Phase 1, line for line.
+- [ ] AC2. The ordered diff of each rebuilt old fragment equals the expected hunks written in Phase 1, against the main
+      commit that is the merge base of the final head.
 - [ ] AC3. Row names: `diff row-names-before.txt after.txt` prints exactly one added line, the second 7.13.
 - [ ] AC4. Row counts: the eight parts report 140, 97, 127, 131, 105, 50, 81 and 162, sum 893, 0 failed, in CI.
-- [ ] AC5. Over at least three green Infra Validation runs of the final split, no part's worst time is over 180 s.
+- [ ] AC5. Over every Infra Validation run of the final split that uploaded times, at least three, no family part is over
+      180 s and none ended with `rc=124`.
 - [ ] AC6. In one monitor dry run on the branch, every part finishes inside 360 s.
 - [ ] AC7. `ci-deploy.test.sh` has no entry in `_SUITE_BOUNDS`, in `suite-bounds-baseline.tsv` or in
       `suite-weight-exemptions.tsv`, and no other bound changed; `suite-bounds-ratchet.test.sh` and
       `test-all-corpus-weight-budget.test.sh` are green in CI.
 - [ ] AC8. Against main, the infra tables differ only in the eight family rows, and each table has all eight; `scripts/suite-durations.tsv` and
       `scripts/suite-shard-legs.tsv` do not differ.
-- [ ] AC9. `.claude/hooks/grep-q-pipe-guard.test.sh` is green in CI with no edit to it.
+- [ ] AC9. `.claude/hooks/grep-q-pipe-guard.test.sh` is green in CI. Its diff is the resolver function and its probe
+      rows; the `drains | 3` pin is unchanged, and `PJ_TRIPLES` equals the value derived on the final merge base.
 - [ ] AC10. Every row of both mutation matrices gives the expected verdict on the stand-in directory.
-- [ ] AC11. The two raw 7.13 numbers add up to 43, the number in the old suite's log.
+- [ ] AC11. Row 7.13 prints 12 both-site rows in suite 6 and 31 in suite 7.
 - [ ] AC12. `apps/web-platform/infra/ci-deploy.sh` and `soleur-host-bootstrap.sh` are not in the diff.
 - [ ] AC13. The order with PR 14866 is applied and the open-PR list is re-checked just before auto-merge is armed.
 
