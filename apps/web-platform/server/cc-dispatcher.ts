@@ -2000,8 +2000,9 @@ export function registerCcTreePlace(userId: string, conversationId: string, plac
 }
 
 /** Exported for tests, like `registerCcTreePlace`. */
-export function ccWarmTurn(userId: string, conversationId: string): CcWarmTurn {
-  return { conversationId, sessionWorkspaceId: _ccTreePlaces.get(ccTreeSessionKey(userId, conversationId))?.workspaceId };
+export function ccWarmTurn(userId: string, conversationId: string, conversationWorkspaceId: string): CcWarmTurn {
+  const sessionWorkspaceId = _ccTreePlaces.get(ccTreeSessionKey(userId, conversationId))?.workspaceId;
+  return { conversationId, sessionWorkspaceId, conversationWorkspaceId };
 }
 
 /** Takes the conversation's place out of the map and marks it as closing. The caller leaves after the last write. */
@@ -5161,10 +5162,11 @@ function refuseStaleCopyTurn(userId: string, sendToClient: (userId: string, mess
 
 /**
  * #14806 — a warm turn that replaced a leftover copy has closed its Query and kept the lease for its own cold start. Call it
- * when that start does not follow. No-op while the Query is still open.
+ * when that start does not follow. No-op while the Query is still open, and while the conversation's next message is already
+ * starting one: that start has taken the lease over.
  */
 async function dropKeptCcLease(userId: string, conversationId: string): Promise<void> {
-  if (!hasWarmCcQuery(conversationId)) await releaseCcWorktreeLease(userId, conversationId);
+  if (!hasActiveCcQuery(conversationId)) await releaseCcWorktreeLease(userId, conversationId);
 }
 
 /**
@@ -5266,8 +5268,10 @@ async function reportDispatchSoleurGoError(
     // ADR-044 PR-1 — transient db-error or member-reset-to-empty-solo. Benign
     // dispatch block, NOT an incident: skip the Sentry mirror (the divergence
     // breadcrumb already fired, deduped). Info breadcrumb keeps the rate
-    // observable without paging.
-    log.info(
+    // observable without paging. The two refusals of the leftover-copy step
+    // (#14806) are WARN, so that an unanswered message leaves the host.
+    const level = err.state.kind === "old-copy" || err.state.kind === "changed-elsewhere" ? "warn" : "info";
+    log[level](
       {
         feature: "cc-dispatcher",
         op: "workspace-not-ready-gate",
@@ -5740,7 +5744,7 @@ async function dispatchSoleurGoInner(
           userId,
           tenant,
           feature: "cc-dispatcher",
-          warm: wasWarm ? ccWarmTurn(userId, conversationId) : undefined,
+          warm: wasWarm ? ccWarmTurn(userId, conversationId, conversationWorkspaceId) : undefined,
         });
         if (outcome === "refused") return refuseStaleCopyTurn(userId, sendToClient);
       } catch (err) {
@@ -5945,7 +5949,7 @@ async function dispatchSoleurGoInner(
     const reprovisionObserved: ReprovisionObserver = {};
     try {
       reprovisionOutcome = await reprovisionWorkspaceOnDispatch(userId, reprovisionObserved, {
-        warmTurn: ccWarmTurn(userId, conversationId),
+        warmTurn: ccWarmTurn(userId, conversationId, conversationWorkspaceId),
       });
       if (reprovisionObserved.staleCopy === "refused") {
         refuseStaleCopyTurn(userId, sendToClient);

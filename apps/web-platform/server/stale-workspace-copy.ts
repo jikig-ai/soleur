@@ -52,25 +52,26 @@ export function __resetStaleCopyMemoryForTests(): void {
 }
 
 export interface StaleCopyStep {
-  /** Membership-verified. */
+  /** Its membership was verified: for the session that starts, or on a warm turn when that session started. */
   workspaceId: string;
   workspacePath: string;
   /** Which dispatcher runs the step, for the reports. */
   feature: "agent-runner" | "cc-dispatcher";
   /** The session that starts. Absent on a turn of a session that is already registered, and before a download. */
   enter?: WorkspaceTreeSession;
+  /** Tells which registered sessions belong to the conversation this runs for: they are stopped with `own: true`. */
+  isOwn?: (key: string) => boolean;
   /** Set on a turn of a session that is already running. */
   warm?: {
-    /** Its registered key: that session is stopped with `own: true`. */
-    ownKey: string;
     /** Read only when there is a leftover, before anything stops. `true` leaves everything as it is. */
     refuse: () => Promise<boolean>;
   };
 }
 
 /**
- * `kept`: the copy stays. `replaced`: the leftover is gone, and every session that worked in it was stopped. `refused`:
- * there is a leftover, and `refuse` said no. `leave` ends the registration of `enter`.
+ * `kept`: the copy stays. `replaced`: the leftover is gone, and every session that worked in it was stopped. A warm turn also
+ * gets it when the copy was kept after all once its own session had been stopped: either way it cannot go on in that session.
+ * `refused`: there is a leftover, and `refuse` said no. `leave` ends the registration of `enter`.
  */
 export interface StaleCopyResult {
   outcome: "kept" | "replaced" | "refused";
@@ -109,10 +110,10 @@ export async function replaceStaleWorkspaceCopy(step: StaleCopyStep): Promise<St
     assertNoSetup(workspaceId);
     const sessions = workspaceTreeSessions(workspaceId);
     stopped = sessions.length;
-    for (const s of sessions) s.stop(s.key === step.warm?.ownKey);
+    for (const s of sessions) s.stop(step.isOwn?.(s.key) ?? false);
     endApprovedPushRuns({ workspaceId }, { endedBy: "repo_disconnected" });
     if (!(await waitForWorkspaceTreeSessions(workspaceId, STALE_COPY_STOP_WAIT_MS))) {
-      warn(step, "session-did-not-stop", "a session still works in the leftover copy; nothing was deleted");
+      warn(step, "session-did-not-stop", "a session still works in the leftover copy; nothing was deleted", { sessionsStopped: stopped });
       throw new WorkspaceNotReadyError({ kind: "old-copy" });
     }
   }
@@ -122,7 +123,7 @@ export async function replaceStaleWorkspaceCopy(step: StaleCopyStep): Promise<St
     if (found === "stale" && now === "stale") {
       assertNoSetup(workspaceId);
       if (workspaceTreeSessions(workspaceId).length > 0) {
-        warn(step, "session-entered-leftover", "a session opened the leftover copy meanwhile; nothing was deleted");
+        warn(step, "session-entered-leftover", "a session opened the leftover copy meanwhile; nothing was deleted", { sessionsStopped: stopped });
         throw new WorkspaceNotReadyError({ kind: "old-copy" });
       }
       await deleteLeftover(step, age, stopped, disconnectedAtMs);
@@ -131,7 +132,7 @@ export async function replaceStaleWorkspaceCopy(step: StaleCopyStep): Promise<St
     if (now === "unsure" || now === "unreadable") warnKept(step, now, disconnectedAtMs);
     if (now === "current" && disconnectedAtMs !== null) remember(workspaceId, { checkedAgainst: disconnectedAtMs });
     return {
-      outcome: found === "stale" && now === "current" ? "replaced" : "kept",
+      outcome: found === "stale" && (now === "current" || step.warm) ? "replaced" : "kept",
       disconnectedAtMs,
       leave: step.enter ? enterWorkspaceTree(workspaceId, step.enter) : () => {},
     };
@@ -141,14 +142,16 @@ export async function replaceStaleWorkspaceCopy(step: StaleCopyStep): Promise<St
 /** A turn of a Concierge conversation whose Query is still open. */
 export interface CcWarmTurn {
   conversationId: string;
-  /** The workspace its session was started for. Absent when that is not known: then the active one is checked. */
+  /** The workspace its session was started for (its membership was verified then). Not known: the active one is checked. */
   sessionWorkspaceId?: string;
+  /** The workspace the conversation belongs to. Usually the session's, but see #14952. */
+  conversationWorkspaceId: string;
 }
 
 /**
  * The step for a warm Concierge turn. It checks the workspace that the session works in, which is not the active one when the
  * user has switched meanwhile (cto-ruling-pr-1b-1-review.md D12). After `replaced` the turn starts cold, and a cold start uses
- * the active workspace: when that is another one, this throws `WorkspaceNotReadyError` (`changed-elsewhere`) instead.
+ * the active workspace: when that is not the conversation's, this throws `WorkspaceNotReadyError` (`changed-elsewhere`) instead.
  */
 export async function replaceStaleCopyOnWarmTurn(
   userId: string,
@@ -160,14 +163,14 @@ export async function replaceStaleCopyOnWarmTurn(
     workspaceId,
     workspacePath: workspacePathForWorkspaceId(workspaceId),
     feature: "cc-dispatcher",
+    isOwn: (key) => key === ccTreeSessionKey(userId, turn.conversationId),
     warm: {
-      ownKey: ccTreeSessionKey(userId, turn.conversationId),
       // A deleted copy makes this turn a new session, so a pause on new sessions applies to it.
       refuse: () => newAgentSessionsRefused({ userId }),
     },
   });
-  if (outcome === "replaced" && workspaceId.toLowerCase() !== activeWorkspaceId.toLowerCase()) {
-    throw new WorkspaceNotReadyError({ kind: "changed-elsewhere", workspaceId });
+  if (outcome === "replaced" && turn.conversationWorkspaceId.toLowerCase() !== activeWorkspaceId.toLowerCase()) {
+    throw new WorkspaceNotReadyError({ kind: "changed-elsewhere", workspaceId: turn.conversationWorkspaceId });
   }
   return outcome;
 }
@@ -181,15 +184,16 @@ export async function replaceStaleCopyBeforeAttachments(args: {
   userId: string;
   tenant: SupabaseLike;
   feature: StaleCopyStep["feature"];
+  isOwn?: StaleCopyStep["isOwn"];
   warm?: CcWarmTurn;
 }): Promise<StaleCopyResult["outcome"]> {
-  const { userId, tenant, feature, warm } = args;
+  const { userId, tenant, feature, isOwn, warm } = args;
   const active = await resolveActiveWorkspace(userId, tenant);
   if (!active.ok) return "kept";
   const { workspaceId } = active;
   if (warm) return replaceStaleCopyOnWarmTurn(userId, workspaceId, warm);
   const workspacePath = workspacePathForWorkspaceId(workspaceId);
-  return (await replaceStaleWorkspaceCopy({ workspaceId, workspacePath, feature })).outcome;
+  return (await replaceStaleWorkspaceCopy({ workspaceId, workspacePath, feature, isOwn })).outcome;
 }
 
 /** The folder's age, corrected by what this process remembers. Synchronous: callers act on it in the same tick. */
@@ -205,11 +209,22 @@ function copyAge({ workspaceId, workspacePath }: StaleCopyStep, read: RepoDiscon
 
 function warnKept(step: StaleCopyStep, age: "unsure" | "unreadable", disconnectedAtMs: number | null): void {
   if (age === "unreadable") {
-    warn(step, "copy-unreadable", "a working copy has no usable creation time or is no folder; it is kept");
+    warn(step, "copy-unreadable", "a working copy has no usable creation time or is no folder; it is kept", {
+      reason: unreadableReason(step.workspacePath),
+    });
   } else if (probeCopyAge(step.workspacePath, disconnectedAtMs) === "stale") {
     warn(step, "copy-opened-unverified", "a leftover copy was opened while the disconnect time could not be read; it is kept");
   } else {
     warn(step, "copy-unsure", "a working copy was made within minutes of the disconnect; it is kept");
+  }
+}
+
+/** Which of the three: the first means that the rule does nothing on that host. */
+function unreadableReason(path: string): string {
+  try {
+    return lstatSync(path).isDirectory() ? "no-creation-time" : "not-a-folder";
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code ?? "unknown";
   }
 }
 
@@ -252,6 +267,7 @@ async function deleteLeftover(
     message: "a leftover working copy could not be deleted",
     extra: {
       ...facts,
+      sessionsStopped,
       errName: failure instanceof Error ? failure.name : "unknown",
       failures: failure instanceof WorkspaceReapError ? failure.failures : [],
     },
@@ -278,10 +294,10 @@ function isAbsent(path: string): boolean {
   }
 }
 
-function warn(step: StaleCopyStep, op: string, message: string): void {
+function warn(step: StaleCopyStep, op: string, message: string, facts: Record<string, string | number> = {}): void {
   mirrorWarnWithDebounce(
     null,
-    { feature: FEATURE, op, message, extra: { surface: step.feature, workspaceIdHash: idHashPrefix(step.workspaceId) } },
+    { feature: FEATURE, op, message, extra: { surface: step.feature, workspaceIdHash: idHashPrefix(step.workspaceId), ...facts } },
     step.workspaceId,
     `stale-copy:${op}`,
   );

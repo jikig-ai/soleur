@@ -428,6 +428,7 @@ export async function POST(request: Request) {
         // ordering the setup-route tests assert).
         // #14806: the clone is finished, so the hold ends here. The first sync is a session of its own: when this host still
         // has a session copy of the earlier repository, that session has to replace it, which the hold would refuse.
+        // That deletes this clone with it: the deletion clears both folders of a workspace (#14949). No session uses this one.
         releaseProvision();
         await triggerHeadlessSync(user.id, repoUrl, {
           startAgentSession: async (...args) => {

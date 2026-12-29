@@ -201,6 +201,13 @@ export function forEachSessionForConversation(
   }
 }
 
+/** True while a session of the conversation runs that nothing has aborted yet. An aborted one is on its way out. */
+export function hasRunningSessionForConversation(userId: string, conversationId: string): boolean {
+  let running = false;
+  forEachSessionForConversation(userId, conversationId, (_key, session) => (running ||= !session.abort.signal.aborted));
+  return running;
+}
+
 // ---------------------------------------------------------------------------
 // Cross-lineage live-loop predicate (#9270 review P1)
 // ---------------------------------------------------------------------------
@@ -479,6 +486,7 @@ export function abortAllSessionsForWorkspace(
   for (const [key, session] of activeSessions) {
     const sessionUserId = key.split(":")[0];
     if (userWorkspaces.get(sessionUserId) === workspaceId) {
+      session.copyIsGoing = true;
       session.abort.abort(new SessionAbortError("workspace_membership_revoked"));
     }
   }

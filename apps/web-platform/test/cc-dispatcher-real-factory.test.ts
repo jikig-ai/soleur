@@ -596,7 +596,7 @@ import {
 } from "@/server/cc-dispatcher";
 import { ensureWorkspaceDirExists } from "@/server/ensure-workspace-repo";
 import { beginWorkspaceProvision } from "@/server/workspace-reap-guard";
-import { __resetWorkspaceTreeSessionsForTests, workspaceTreeSessions } from "@/server/workspace-tree-sessions";
+import { __resetWorkspaceTreeSessionsForTests, enterWorkspaceTree, workspaceTreeSessions } from "@/server/workspace-tree-sessions";
 import { __resetStaleCopyMemoryForTests } from "@/server/stale-workspace-copy";
 import { WORKSPACE_FILES_NOTICE } from "@/server/workspace-files-notice";
 import { ccPushPromptAddendum } from "@/server/cc-github-push";
@@ -833,7 +833,11 @@ describe("realSdkQueryFactory — cc-soleur-go SDK binding", () => {
         expect(mockQuery).toHaveBeenCalledTimes(1);
         expect(ids()).toEqual(["cc:user-1:conv-1"]);
         // A later warm turn checks this workspace, also after the user has switched.
-        expect(ccWarmTurn("user-1", "conv-1")).toEqual({ conversationId: "conv-1", sessionWorkspaceId: WS });
+        expect(ccWarmTurn("user-1", "conv-1", "ws-conv")).toEqual({
+          conversationId: "conv-1",
+          sessionWorkspaceId: WS,
+          conversationWorkspaceId: "ws-conv",
+        });
       },
     );
 
@@ -881,8 +885,10 @@ describe("realSdkQueryFactory — cc-soleur-go SDK binding", () => {
         detach: vi.fn(),
       });
       handleCcCloseQuery({ conversationId: "conv-x", userId: "user-1", reason: "workspace-stale" });
-      await new Promise((r) => setTimeout(r, 20));
       expect(ids()).toEqual(["cc:user-1:conv-x"]);
+      // Tells when a start has read the time and asks the sessions in the copy to stop, so no sleep decides what is tested.
+      const asked = vi.fn();
+      const leaveProbe = enterWorkspaceTree(WS, { key: "probe", stop: asked });
 
       // The copy is a leftover now. The conversation starts again, and so does another one, while the save still runs.
       mockReadDisconnectedAt.mockResolvedValue({ ok: true, atMs: lstatSync(copy).birthtimeMs + 11 * 60_000 });
@@ -890,8 +896,9 @@ describe("realSdkQueryFactory — cc-soleur-go SDK binding", () => {
         realSdkQueryFactory(makeArgs({ conversationId: "conv-x" })),
         realSdkQueryFactory(makeArgs({ conversationId: "conv-y" })),
       ]);
-      await new Promise((r) => setTimeout(r, 20));
+      await vi.waitFor(() => expect(asked).toHaveBeenCalled());
       expect(existsSync(copy)).toBe(true);
+      leaveProbe();
       saved();
       await starts;
       expect(closeConversation).not.toHaveBeenCalled();

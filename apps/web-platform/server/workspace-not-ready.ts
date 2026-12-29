@@ -26,13 +26,15 @@ export const WORKSPACE_OLD_COPY_MSG =
 
 /** #14806: the conversation's own workspace lost its leftover copy, and the user has switched to another workspace. */
 export const WORKSPACE_CHANGED_ELSEWHERE_MSG =
-  "This conversation belongs to another workspace, and that workspace's repository was disconnected or changed. " +
-  "Switch to that workspace, then send your message again.";
+  "This conversation belongs to another workspace. The files it was working with were removed because a repository was " +
+  "disconnected or changed. Switch to that workspace, then send your message again.";
 
 /** #14806: added to an answer that ended because another session's start replaced the working copy. */
-export const WORKSPACE_CHANGED_STOP_COPY =
+/** For an answer that the conversation's own next message stopped: that message is already being answered. */
+export const WORKSPACE_CHANGED_STOP_REASON =
   "This answer was stopped because this workspace's repository was disconnected or changed. Changes that were not saved " +
-  "to the earlier repository are not carried over. Send your message again to continue.";
+  "to the earlier repository are not carried over.";
+export const WORKSPACE_CHANGED_STOP_COPY = `${WORKSPACE_CHANGED_STOP_REASON} Send your message again to continue.`;
 
 /**
  * Copy for a member whose dispatch resolved to a solo workspace with no project

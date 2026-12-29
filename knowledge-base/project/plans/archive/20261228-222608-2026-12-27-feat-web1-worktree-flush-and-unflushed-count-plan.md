@@ -248,8 +248,8 @@ throwaway store: accepted with the current generation, refused with a stale one 
 - **PR 1b-1** deletes copies at session start. Its own (table in `cpo-signoff-phase-1b.md`, section 1):
   - *A current copy is taken for a leftover, and work is lost.* Only a copy more than ten minutes older than the recorded disconnect
     is deleted, and it is checked again under the lock. Doubt, or a failed read, keeps it and warns.
-  - *A session is stopped, or a message refused, without a reason.* A stopped answer is saved with the reason, a refused one says what
-    to do, and attachments are downloaded only after the leftover is gone.
+  - *A session is stopped, or a message refused, without a reason.* A stopped answer is saved with the reason (except the
+    conversation's own Concierge answer, when its next message replaces the copy), a refused message says what to do, and attachments are downloaded only after the leftover is gone.
 - **Brand-survival threshold:** `single-user incident`
 - **Threshold decision (challengeable):** one user losing the only copy of their work is enough, so the
   aggregate tier would be too low.

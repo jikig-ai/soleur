@@ -64,7 +64,7 @@ describe("WorkspaceNotReadyError — dispatch-boundary not-ready states (ADR-044
     );
     expect(new WorkspaceNotReadyError({ kind: "changed-elsewhere", workspaceId: "w" }).message).toBe(WORKSPACE_CHANGED_ELSEWHERE_MSG);
     expect(WORKSPACE_CHANGED_ELSEWHERE_MSG).toBe(
-      "This conversation belongs to another workspace, and that workspace's repository was disconnected or changed. Switch to that workspace, then send your message again.",
+      "This conversation belongs to another workspace. The files it was working with were removed because a repository was disconnected or changed. Switch to that workspace, then send your message again.",
     );
     for (const text of [WORKSPACE_OLD_COPY_MSG, WORKSPACE_CHANGED_STOP_COPY, WORKSPACE_CHANGED_ELSEWHERE_MSG]) {
       expect(text).not.toMatch(/you disconnected|still removing/i);

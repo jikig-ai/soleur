@@ -1,12 +1,18 @@
+import { withRpcDeadline } from "@/lib/supabase/rpc-deadline";
 import type { SupabaseLike } from "./current-workspace-id";
 import { mirrorWarnWithDebounce } from "./observability";
 
 /** `SupabaseLike` leaves the query untyped. */
 type ConversationRead = {
   select: (columns: string) => {
-    eq: (column: string, value: string) => { maybeSingle: () => PromiseLike<{ data: { created_at: string } | null }> };
+    eq: (column: string, value: string) => {
+      maybeSingle: () => PromiseLike<{ data: { created_at: string } | null; error: { code?: string } | null }>;
+    };
   };
 };
+
+/** The session is registered in the copy by now, so a read that hangs would hold up the next deletion too. */
+const READ_DEADLINE_MS = 2_000;
 
 /** Fixed text: no id, time or name. "May" also covers a copy that was kept in doubt. */
 export const WORKSPACE_FILES_NOTICE =
@@ -31,12 +37,18 @@ export async function workspaceFilesNotice(args: {
   const { tenant, conversationId, disconnectedAtMs, feature } = args;
   if (disconnectedAtMs === null) return null;
   let createdAtMs = Number.NaN;
+  let code = "no-row";
   try {
     const conversations = tenant.from("conversations") as ConversationRead;
-    const { data } = await conversations.select("created_at").eq("id", conversationId).maybeSingle();
+    const { data, error } = await withRpcDeadline(
+      conversations.select("created_at").eq("id", conversationId).maybeSingle(),
+      READ_DEADLINE_MS,
+    );
+    if (error) code = error.code || "no-code";
     createdAtMs = Date.parse(data?.created_at ?? "");
-  } catch {
-    // Reported below, like an error result or a missing row.
+  } catch (err) {
+    // Reported below by name only: the text of a database error can hold the id.
+    code = err instanceof Error ? err.name : "unknown";
   }
   if (Number.isNaN(createdAtMs)) {
     mirrorWarnWithDebounce(
@@ -45,7 +57,7 @@ export async function workspaceFilesNotice(args: {
         feature: "stale-copy-after-disconnect",
         op: "conversation-age-unread",
         message: "a conversation's creation time could not be read; the agent was not told that its files may be a fresh copy",
-        extra: { surface: feature },
+        extra: { surface: feature, code },
       },
       conversationId,
       "stale-copy:conversation-age-unread",

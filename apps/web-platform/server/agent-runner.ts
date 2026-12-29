@@ -91,7 +91,7 @@ import { getCurrentRepoUrl, getCurrentRepoStatus } from "./current-repo-url";
 import { evaluateRepoReadiness, RepoNotReadyError, type RepoReadiness } from "./repo-readiness";
 import { replaceStaleCopyBeforeAttachments, replaceStaleWorkspaceCopy } from "./stale-workspace-copy";
 import { workspaceFilesNotice } from "./workspace-files-notice";
-import { WORKSPACE_CHANGED_STOP_COPY, WorkspaceNotReadyError } from "./workspace-not-ready";
+import { WORKSPACE_CHANGED_STOP_COPY, WORKSPACE_CHANGED_STOP_REASON, WorkspaceNotReadyError } from "./workspace-not-ready";
 import { isConversationViewed } from "./session-registry";
 import {
   assertActiveWorkspaceBound,
@@ -311,6 +311,7 @@ import {
   forEachSessionForConversation,
   hasLiveAgentLoop,
   sessionKey,
+  hasRunningSessionForConversation,
 } from "./agent-session-registry";
 import { classifyAbortReason, SessionAbortError } from "./abort-classifier";
 import { newAgentSessionsRefused, QUIET_WINDOW_MESSAGE, trackSessionStart } from "./quiet-window";
@@ -956,6 +957,15 @@ export function startStuckActiveReaper(): NodeJS.Timeout {
   return timer;
 }
 
+/** #14806 — how a leader's session is registered in its workspace's working copy. */
+const leaderTreeKey = (userId: string, conversationId: string, leaderId?: string) =>
+  `leader:${sessionKey(userId, conversationId, leaderId)}`;
+/** Matches every leader's session of the conversation. */
+function isLeaderOf(userId: string, conversationId: string): (key: string) => boolean {
+  const prefix = leaderTreeKey(userId, conversationId);
+  return (key) => key === prefix || key.startsWith(`${prefix}:`);
+}
+
 /** The founder's message that a session answers. All leaders that answer it share it. `order` rises with each message. */
 type FounderTurn = Readonly<{ id: string; order: number }>;
 
@@ -1158,6 +1168,10 @@ async function startAgentSessionInner(
   // material — the catch branch reads these AFTER the lease has
   // returned, so anything that lands here outlives the zeroize.
   let fullText = "";
+  // #14806 — what the chat shows of this answer, for the catch: a live frame replaces the bubble, the row holds the whole turn.
+  let lastBubble = "";
+  // #14806 — this conversation's own next message replaced the copy, so the stop text does not ask for the message again.
+  let stoppedByOwnMessage = false;
   // #11086 — frame to send after this turn's `stream_end` when the CLI's sign-in failure reply was rewritten (terminal kinds).
   let pendingAuthFrame: AuthFailureFrame | null = null;
   // #14551 — how the turn ended, for the catch: the SDK throws the vendor's text again after an error result.
@@ -1287,9 +1301,14 @@ async function startAgentSessionInner(
       workspacePath,
       feature: "agent-runner",
       enter: {
-        key: `leader:${sessionKey(userId, conversationId, leaderId)}`,
-        stop: () => controller.abort(new SessionAbortError("workspace_stale")),
+        key: leaderTreeKey(userId, conversationId, leaderId),
+        stop: (own) => {
+          session.copyIsGoing = true;
+          if (!controller.signal.aborted) stoppedByOwnMessage = own;
+          controller.abort(new SessionAbortError("workspace_stale"));
+        },
       },
+      isOwn: isLeaderOf(userId, conversationId),
     });
     leaveWorkspaceTree = staleCopy.leave;
 
@@ -2496,6 +2515,7 @@ are the requirements to implement.`;
         // A retry withdrew text: it leaves the chat, and what a Stop would save. No row is written twice, so after the first
         // result `fullText` no longer matters.
         if (!messagePersisted) fullText = turnTracker.allText();
+        lastBubble = bubbleNow;
         sendToClient(userId, { type: "stream", content: bubbleNow, partial: false, leaderId: streamLeaderId });
       }
 
@@ -2589,6 +2609,7 @@ are the requirements to implement.`;
             if (block.type === "text") {
               const bubble = turnTracker.addText(block.text);
               fullText = turnTracker.allText();
+              lastBubble = bubble;
               // Skip final text emission if partials already streamed this content
               // (client already has the full text via cumulative partial:true messages)
               if (!hasStreamedPartials) {
@@ -2792,11 +2813,7 @@ are the requirements to implement.`;
           // invited member's leader edits to a connected shared workspace).
           // #14806 — not from a copy that is being deleted: neither this push nor the store save. Read before each, because the
           // stop can arrive during the first. After any other abort the copy stays, and both protect the user's work.
-          const copyIsGoing = () => {
-            const { kind } = classifyAbortReason(controller.signal.reason);
-            return kind === "workspace_stale" || kind === "workspace_membership_revoked";
-          };
-          if (!copyIsGoing()) await syncPush(userId, workspacePath, supabase(), activeWorkspaceId);
+          if (!session.copyIsGoing) await syncPush(userId, workspacePath, supabase(), activeWorkspaceId);
 
           // #5274 PR B part 2 (ADR-068) — replicate the workspace's refs to the
           // shared git-data bare store, FENCED by the held lease generation. A
@@ -2806,7 +2823,7 @@ are the requirements to implement.`;
           // git-data push ONLY, never the GitHub `syncPush` above. NO-OP at
           // flag-off. Its failure (incl. a fence reject) is mirrored to Sentry
           // inside replicateToGitData and MUST NOT break the turn.
-          if (isGitDataStoreEnabled() && worktreeLeaseHandle && !copyIsGoing()) {
+          if (isGitDataStoreEnabled() && worktreeLeaseHandle && !session.copyIsGoing) {
             try {
               // #13891 (CTO V7) — a failed save sends `backup_failed` live; a save that cleared the last marker
               // sends `null`. Unchanged state sends nothing.
@@ -3022,12 +3039,14 @@ are the requirements to implement.`;
       // for the abort branch to read the kind.
       const { kind: abortKind, isUserRequested, isSuperseded, isDisconnected } =
         classifyAbortReason(controller.signal.reason);
-      if (abortKind === "workspace_stale" && !messagePersisted) {
+      if (abortKind === "workspace_stale" && !messagePersisted && turnEnd === null) {
         // #14806 — the reason is part of the saved answer, so it is also there after a reload. The frame names no conversation,
         // and another session's start can cause this while the user reads a different one.
-        fullText = withStoppedTurnCopy(fullText, WORKSPACE_CHANGED_STOP_COPY);
+        const stopCopy = stoppedByOwnMessage ? WORKSPACE_CHANGED_STOP_REASON : WORKSPACE_CHANGED_STOP_COPY;
+        fullText = withStoppedTurnCopy(fullText, stopCopy);
         if (streamStartSent && isConversationViewed(userId, conversationId)) {
-          sendToClient(userId, { type: "stream", content: fullText, partial: false, leaderId: outerStreamLeaderId });
+          const content = withStoppedTurnCopy(lastBubble, stopCopy);
+          sendToClient(userId, { type: "stream", content, partial: false, leaderId: outerStreamLeaderId });
         }
       }
 
@@ -3575,7 +3594,12 @@ async function sendUserMessageInner(
     // #14806 — a leftover copy goes before the files arrive in it, not after. Once per message; each leader's own start then
     // finds the new folder.
     try {
-      await replaceStaleCopyBeforeAttachments({ userId, tenant: sendTenant, feature: "agent-runner" });
+      await replaceStaleCopyBeforeAttachments({
+        userId,
+        tenant: sendTenant,
+        feature: "agent-runner",
+        isOwn: isLeaderOf(userId, conversationId),
+      });
     } catch (err) {
       if (!(err instanceof RepoNotReadyError || err instanceof WorkspaceNotReadyError)) throw err;
       // An expected state with its own text. The caller's catch would capture it and send a generic one.
@@ -3590,6 +3614,13 @@ async function sendUserMessageInner(
         "workspace not ready: refused a message with attachments",
       );
       sendToClient(userId, { type: "error", message: err.message });
+      // A first message finds its conversation already active and with a slot, and no session of its own would end either.
+      if (!hasRunningSessionForConversation(userId, conversationId)) {
+        await updateConversationStatusIfActive(userId, conversationId, "failed").catch((statusErr) => {
+          log.error({ err: statusErr, conversationId }, "Failed to mark conversation as failed");
+        });
+        await releaseSlot(userId, conversationId);
+      }
       return;
     }
     const result = await persistAndDownloadAttachments({

@@ -240,6 +240,7 @@ describe("replaceStaleWorkspaceCopy", () => {
     expect((await start()).outcome).toBe("kept");
     expect(lstatSync(copy).isSymbolicLink()).toBe(true);
     expect(h.warn).toHaveBeenCalledTimes(1);
+    expect(h.warn.mock.calls[0][1]).toMatchObject({ op: "copy-unreadable", extra: { reason: "not-a-folder" } });
   });
 
   it("a failed read of the record deletes nothing and the session continues", async () => {
@@ -283,7 +284,7 @@ describe("replaceStaleWorkspaceCopy", () => {
     for (const key of ["mine", "other"]) {
       const leave = enterWorkspaceTree(ID, { key, stop: (own) => { seen.push([key, own]); leave(); } });
     }
-    const r = await start({ enter: undefined, warm: { ownKey: "mine", refuse: never } });
+    const r = await start({ enter: undefined, isOwn: (key: string) => key === "mine", warm: { refuse: never } });
     expect(r.outcome).toBe("replaced");
     expect(seen).toEqual([["mine", true], ["other", false]]);
     expect(keys()).toEqual([]);
@@ -301,6 +302,7 @@ describe("replaceStaleWorkspaceCopy", () => {
     expect(existsSync(join(copy, "old-repo.txt"))).toBe(true);
     expect(h.deleteWorkspace).not.toHaveBeenCalled();
     expect(keys()).toEqual(["stuck"]);
+    expect(h.warn.mock.calls[0][1]).toMatchObject({ op: "session-did-not-stop", extra: { sessionsStopped: 1 } });
     leave();
   });
 
@@ -318,6 +320,7 @@ describe("replaceStaleWorkspaceCopy", () => {
     expect(h.deleteWorkspace).not.toHaveBeenCalled();
     expect(existsSync(join(copy, "old-repo.txt"))).toBe(true);
     expect(warnedOps()).toEqual(["session-entered-leftover"]);
+    expect(h.warn.mock.calls[0][1].extra).toMatchObject({ sessionsStopped: 0 });
   });
 
   it("three leaders starting together all survive, and the first one's new clone is not deleted", async () => {
@@ -366,7 +369,7 @@ describe("replaceStaleWorkspaceCopy", () => {
     leftover();
     const stop = vi.fn();
     enterWorkspaceTree(ID, { key: "mine", stop });
-    const r = await start({ enter: undefined, warm: { ownKey: "mine", refuse: async () => true } });
+    const r = await start({ enter: undefined, isOwn: (key: string) => key === "mine", warm: { refuse: async () => true } });
     expect(r.outcome).toBe("refused");
     expect(stop).not.toHaveBeenCalled();
     expect(existsSync(copy)).toBe(true);
@@ -376,15 +379,62 @@ describe("replaceStaleWorkspaceCopy", () => {
     seed();
     recordedAt(null);
     const refuse = vi.fn(async () => true);
-    expect((await start({ enter: undefined, warm: { ownKey: "mine", refuse } })).outcome).toBe("kept");
+    expect((await start({ enter: undefined, isOwn: (key: string) => key === "mine", warm: { refuse } })).outcome).toBe("kept");
     expect(refuse).not.toHaveBeenCalled();
+  });
+
+  it("a session is registered before the lock is free: the next one finds it", async () => {
+    seed();
+    let free: () => void = () => {};
+    const held = withWorkspacePermissionLock(copy, () => new Promise<void>((r) => (free = r)));
+    recordedAt(null);
+    const a = start({ enter: { key: "a", stop: vi.fn() } });
+    await vi.waitFor(() => expect(h.read).toHaveBeenCalledTimes(1));
+    await new Promise((r) => setImmediate(r));
+    recordedAt(birth() + 11 * MIN);
+    // It has read "stale" and no session is registered yet, so only the check under the lock can protect A's copy.
+    const b = start({ enter: { key: "b", stop: vi.fn() } });
+    await vi.waitFor(() => expect(h.read).toHaveBeenCalledTimes(2));
+    await new Promise((r) => setImmediate(r));
+    free();
+    await held;
+    await a;
+    await expect(b).rejects.toMatchObject({ state: { kind: "old-copy" } });
+    expect(existsSync(join(copy, "old-repo.txt"))).toBe(true);
+  });
+
+  it("the copy was replaced while the pause was read: the session in the new one is not stopped", async () => {
+    leftover();
+    const at = birth() + 11 * MIN;
+    const stop = vi.fn();
+    const refuse = async () => {
+      rmSync(copy, { recursive: true });
+      recordedAt(null);
+      await start({ enter: { key: "new-session", stop } });
+      return false;
+    };
+    recordedAt(at);
+    expect((await start({ enter: undefined, isOwn: (key: string) => key === "k", warm: { refuse } })).outcome).toBe("kept");
+    expect(stop).not.toHaveBeenCalled();
+  });
+
+  it("only the session copy decides: an old folder in the setup's root is not looked at", async () => {
+    const setupClone = join(process.env.WORKSPACES_ROOT as string, ID);
+    mkdirSync(setupClone);
+    await new Promise((r) => setTimeout(r, 20));
+    seed();
+    expect(lstatSync(setupClone).birthtimeMs).toBeLessThan(birth());
+    recordedAt(birth()); // the session copy is current, the setup clone is older than the disconnect
+    expect((await start()).outcome).toBe("kept");
+    expect(h.warn).not.toHaveBeenCalled();
+    expect([existsSync(copy), existsSync(setupClone)]).toEqual([true, true]);
   });
 
   describe("a warm Concierge turn (review D12)", () => {
     const OTHER = "99999999-9999-4999-8999-999999999999";
     const other = () => join(dirname(copy), OTHER);
-    const turn = (sessionWorkspaceId?: string) =>
-      replaceStaleCopyOnWarmTurn("u-1", OTHER, { conversationId: "c-1", sessionWorkspaceId });
+    const turn = (sessionWorkspaceId?: string, conversationWorkspaceId = sessionWorkspaceId ?? OTHER) =>
+      replaceStaleCopyOnWarmTurn("u-1", OTHER, { conversationId: "c-1", sessionWorkspaceId, conversationWorkspaceId });
     beforeEach(() => {
       active.refused.mockResolvedValue(false);
       mkdirSync(other());
@@ -399,6 +449,39 @@ describe("replaceStaleWorkspaceCopy", () => {
       expect(h.read.mock.calls).toEqual([[ID]]);
       expect(existsSync(copy)).toBe(false);
       expect(existsSync(other())).toBe(true);
+    });
+
+    // #14952: the session was started in the wrong workspace, and the user is back in the conversation's own.
+    it("the active workspace is the conversation's own: the turn starts cold there", async () => {
+      leftover();
+      expect(await turn(ID, OTHER)).toBe("replaced");
+      expect(existsSync(copy)).toBe(false);
+    });
+
+    it("the active one is the session's, but not the conversation's: the user is sent to the conversation's", async () => {
+      recordedAt(lstatSync(other()).birthtimeMs + 11 * MIN);
+      await expect(turn(OTHER, ID)).rejects.toMatchObject({ state: { kind: "changed-elsewhere", workspaceId: ID } });
+      expect(existsSync(other())).toBe(false);
+    });
+
+    it("kept after all once its own session was stopped: it does not go on in another workspace", async () => {
+      leftover();
+      const old = birth();
+      const leave = enterWorkspaceTree(ID, {
+        key: "cc:u-1:c-1",
+        stop: () => {
+          // Another session opens the copy unverified while this one waits for the stop, and leaves again.
+          h.read.mockResolvedValue({ ok: false });
+          const clock = vi.spyOn(Date, "now").mockReturnValue(old + 12 * MIN);
+          void start({ enter: { key: "second", stop: vi.fn() } }).then((r) => {
+            r.leave();
+            leave();
+          });
+          setImmediate(() => clock.mockRestore());
+        },
+      });
+      await expect(turn(ID)).rejects.toMatchObject({ state: { kind: "changed-elsewhere", workspaceId: ID } });
+      expect(existsSync(copy)).toBe(true);
     });
 
     it("its own copy is current: it goes on, whatever the active workspace holds", async () => {
@@ -424,7 +507,7 @@ describe("replaceStaleWorkspaceCopy", () => {
   });
 
   describe("before attachments are downloaded (review D2)", () => {
-    const before = (warm?: { conversationId: string; sessionWorkspaceId?: string }) =>
+    const before = (warm?: Parameters<typeof replaceStaleCopyBeforeAttachments>[0]["warm"]) =>
       replaceStaleCopyBeforeAttachments({ userId: "u-1", tenant: { from: vi.fn() }, feature: "agent-runner", warm });
 
     it("replaces a leftover and registers nothing", async () => {
@@ -443,8 +526,19 @@ describe("replaceStaleWorkspaceCopy", () => {
       leftover();
       active.resolve.mockResolvedValue({ ok: true, workspaceId: ID });
       active.refused.mockResolvedValue(true);
-      expect(await before({ conversationId: "c-1" })).toBe("refused");
+      expect(await before({ conversationId: "c-1", conversationWorkspaceId: ID })).toBe("refused");
       expect(existsSync(copy)).toBe(true);
+    });
+
+    it("a warm turn checks its session's workspace here too: refused before anything is downloaded", async () => {
+      leftover();
+      const active2 = "99999999-9999-4999-8999-999999999999";
+      active.resolve.mockResolvedValue({ ok: true, workspaceId: active2 });
+      active.refused.mockResolvedValue(false);
+      await expect(before({ conversationId: "c-1", sessionWorkspaceId: ID, conversationWorkspaceId: ID })).rejects.toMatchObject({
+        state: { kind: "changed-elsewhere", workspaceId: ID },
+      });
+      expect(h.read.mock.calls).toEqual([[ID]]);
     });
 
     it("the workspace cannot be resolved: nothing is read or touched", async () => {
@@ -485,6 +579,25 @@ describe("replaceStaleWorkspaceCopy", () => {
       leave();
       await start();
       expect(existsSync(join(copy, "written-since.txt"))).toBe(kept);
+    });
+
+    it("a warm turn that goes on in it marks it too", async () => {
+      seed();
+      h.read.mockResolvedValue({ ok: false });
+      const clock = vi.spyOn(Date, "now").mockReturnValue(birth() + 12 * MIN);
+      await start({ enter: undefined, isOwn: (key: string) => key === "k", warm: { refuse: never } });
+      clock.mockRestore();
+      recordedAt(birth() + 11 * MIN);
+      expect((await start()).outcome).toBe("kept");
+      expect(existsSync(copy)).toBe(true);
+    });
+
+    it("a later unverified opening moves the mark: work done after a second disconnect is kept", async () => {
+      seed();
+      (await openUnverified(birth() + 12 * MIN, birth() + 11 * MIN)).leave();
+      (await openUnverified(birth() + 60 * MIN, birth() + 40 * MIN)).leave();
+      await start();
+      expect(existsSync(join(copy, "written-since.txt"))).toBe(true);
     });
 
     it("opened while another session waits to delete it: nothing is deleted", async () => {
@@ -547,7 +660,7 @@ describe("replaceStaleWorkspaceCopy", () => {
         feature: "stale-copy-after-disconnect",
         op: "workspace-tree-erasure",
         tags: { kind: "leftover-not-deleted" },
-        extra: { errName: "WorkspaceReapError", failures: [{ root: "worktree", kind: "survived" }] },
+        extra: { sessionsStopped: 0, errName: "WorkspaceReapError", failures: [{ root: "worktree", kind: "survived" }] },
       });
       expect(h.log).not.toHaveBeenCalled();
       expect(JSON.stringify(h.report.mock.calls)).not.toContain(ID);

@@ -139,6 +139,7 @@ vi.mock("../server/review-gate", () => ({
 vi.mock("../server/domain-leaders", () => {
   const leaders = [
     { id: "cpo", name: "CPO", title: "Chief Product Officer", description: "Product" },
+    { id: "cto", name: "CTO", title: "Chief Technology Officer", description: "Technology" },
   ];
   return { DOMAIN_LEADERS: leaders, ROUTABLE_DOMAIN_LEADERS: leaders };
 });
@@ -222,10 +223,17 @@ import { lstatSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import * as Sentry from "@sentry/nextjs";
 import { sendUserMessage, startAgentSession } from "../server/agent-runner";
 import { SessionAbortError } from "../server/abort-classifier";
-import { abortSession } from "../server/agent-session-registry";
+import {
+  abortAllSessionsForWorkspace,
+  abortAllWorkspaceMemberSessions,
+  abortSession,
+  clearUserWorkspace,
+  setUserWorkspace,
+} from "../server/agent-session-registry";
+import { routeMessage } from "../server/domain-router";
 import { syncPush } from "../server/session-sync";
 import { WORKSPACE_FILES_NOTICE } from "../server/workspace-files-notice";
-import { WORKSPACE_CHANGED_STOP_COPY, WORKSPACE_OLD_COPY_MSG } from "../server/workspace-not-ready";
+import { WORKSPACE_CHANGED_STOP_COPY, WORKSPACE_CHANGED_STOP_REASON, WORKSPACE_OLD_COPY_MSG } from "../server/workspace-not-ready";
 import { sendToClient } from "../server/ws-handler";
 import { REPO_CLONING_MSG } from "../server/repo-readiness";
 import { beginWorkspaceProvision } from "../server/workspace-reap-guard";
@@ -243,6 +251,7 @@ const INSTALL = 4242;
 const inserted: Record<string, unknown>[] = [];
 const statuses: unknown[] = [];
 let conversationCreatedAt = "2020-01-01T00:00:00Z";
+let domainLeader: string | null = "cpo";
 
 function singleRowChain(row: unknown) {
   const chain: Record<string, unknown> = {};
@@ -273,7 +282,7 @@ function setupSupabaseMock() {
       const sel: Record<string, unknown> = {
         eq: vi.fn(),
         single: vi.fn(() => ({
-          data: { domain_leader: "cpo", session_id: null, workspace_id: ACTIVE_WS_ID },
+          data: { domain_leader: domainLeader, session_id: null, workspace_id: ACTIVE_WS_ID },
           error: null,
         })),
         maybeSingle: vi.fn(async () => ({ data: { created_at: conversationCreatedAt }, error: null })),
@@ -322,6 +331,7 @@ beforeEach(() => {
   mockReadDisconnectedAt.mockResolvedValue({ ok: true, atMs: null });
   inserted.length = 0;
   del.fail = false;
+  domainLeader = "cpo";
   statuses.length = 0;
   conversationCreatedAt = "2020-01-01T00:00:00Z";
   viewed.mockReturnValue(true);
@@ -574,6 +584,72 @@ describe("agent-runner leader — a leftover copy", () => {
       expect(statuses).toContain("failed");
     });
 
+    test.each([["with a file", true], ["without one", false]])(
+      "the conversation's own next message, %s: the stopped answers do not ask for it again",
+      async (_n, withFile) => {
+        mkdirSync(ACTIVE_DIR, { recursive: true });
+        answering("throws");
+        answering("throws");
+        const cpo = startAgentSession(MEMBER_ID, "conv-1", "cpo");
+        const cto = startAgentSession(MEMBER_ID, "conv-1", "cto");
+        await vi.waitFor(() => expect(workspaceTreeSessions(ACTIVE_WS_ID)).toHaveLength(2));
+        await vi.waitFor(() => expect(frames().filter((f) => f.type === "stream")).toHaveLength(2));
+        makeLeftover();
+        if (withFile) {
+          await sendUserMessage(MEMBER_ID, "conv-1", "read it", undefined, [
+            { storagePath: "p/a.md", filename: "a.md", contentType: "text/markdown", sizeBytes: 1 },
+          ]);
+        } else {
+          await startAgentSession(MEMBER_ID, "conv-1", "cpo");
+        }
+        await Promise.all([cpo, cto]);
+        // Without a file the same leader's older answer is superseded, which saves no partial text (as before).
+        const content = `Half an answer\n\n${WORKSPACE_CHANGED_STOP_REASON}`;
+        const stopped = answers().filter((r) => r.status === "aborted");
+        expect(stopped.map((r) => [r.leader_id, r.content])).toEqual(
+          withFile ? expect.arrayContaining([["cpo", content], ["cto", content]]) : [["cto", content]],
+        );
+        expect(stopped).toHaveLength(withFile ? 2 : 1);
+        await vi.waitFor(() => expect(workspaceTreeSessions(ACTIVE_WS_ID)).toEqual([]));
+      },
+    );
+
+    test.each([["ends", false], ["throws", true]])("a finished answer stopped afterwards gets no stop text (the SDK %s)", async (_n, throws) => {
+      mkdirSync(ACTIVE_DIR, { recursive: true });
+      mockQuery.mockImplementationOnce(({ options }: { options: { abortController: AbortController } }) => ({
+        async *[Symbol.asyncIterator]() {
+          yield { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "All done" }] } };
+          yield { type: "result", session_id: "s" };
+          workspaceTreeSessions(ACTIVE_WS_ID).forEach((x) => x.stop(false));
+          if (throws) throw options.abortController.signal.reason;
+        },
+      }));
+      await startAgentSession(MEMBER_ID, "conv-1", "cpo");
+      expect(answers().map((r) => r.content)).toEqual(["All done"]);
+      expect(JSON.stringify(frames())).not.toContain(WORKSPACE_CHANGED_STOP_REASON);
+    });
+
+    test("the bubble on screen keeps only its own text; the saved answer has all of it", async () => {
+      mkdirSync(ACTIVE_DIR, { recursive: true });
+      const say = (text: string) => ({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text }] } });
+      mockQuery.mockImplementationOnce(({ options }: { options: { abortController: AbortController } }) => ({
+        async *[Symbol.asyncIterator]() {
+          yield say("First part.");
+          yield { type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t", content: "ok" }] } };
+          yield say("Second part.");
+          workspaceTreeSessions(ACTIVE_WS_ID).forEach((x) => x.stop(false));
+          throw options.abortController.signal.reason;
+        },
+      }));
+      await startAgentSession(MEMBER_ID, "conv-1", "cpo");
+      const streams = frames().filter((f) => f.type === "stream").map((f) => String(f.content));
+      const shownBefore = streams.at(-2);
+      expect(streams.at(-1)).toBe(`${shownBefore}\n\n${WORKSPACE_CHANGED_STOP_COPY}`);
+      const row = String(answers()[0].content);
+      expect(row).toContain("First part.");
+      expect(row.endsWith(`Second part.\n\n${WORKSPACE_CHANGED_STOP_COPY}`)).toBe(true);
+    });
+
     test("any other stop keeps its own text", async () => {
       mkdirSync(ACTIVE_DIR, { recursive: true });
       answering("throws");
@@ -587,36 +663,44 @@ describe("agent-runner leader — a leftover copy", () => {
 
   // D7
   describe("a session stopped just after its result", () => {
-    const run = async (kind: "workspace_stale" | "disconnected", when: "before" | "during") => {
+    const stale = () => workspaceTreeSessions(ACTIVE_WS_ID).forEach((x) => x.stop(false));
+    const abort = (kind: "superseded" | "disconnected") => abortSession(MEMBER_ID, "conv-1", kind);
+    afterEach(() => clearUserWorkspace(MEMBER_ID));
+
+    const run = async (before: () => void, during: () => void) => {
       store.enabled.mockReturnValue(true);
-      let abort: () => void = () => {};
-      mockQuery.mockImplementationOnce(({ options }: { options: { abortController: AbortController } }) => ({
+      setUserWorkspace(MEMBER_ID, ACTIVE_WS_ID);
+      mockQuery.mockImplementationOnce(() => ({
         async *[Symbol.asyncIterator]() {
-          abort = () => options.abortController.abort(new SessionAbortError(kind));
           yield {
             type: "result",
             session_id: "s",
             // Read while the result is handled, before the first save.
             get usage() {
-              if (when === "before") abort();
+              before();
               return undefined;
             },
           };
         },
       }));
-      vi.mocked(syncPush).mockImplementation(async () => {
-        if (when === "during") abort();
-      });
+      vi.mocked(syncPush).mockImplementation(async () => during());
       await startAgentSession(MEMBER_ID, "conv-1", "cpo");
       expect(vi.mocked(Sentry.captureException)).not.toHaveBeenCalled();
       return [vi.mocked(syncPush).mock.calls.length, store.save.mock.calls.length];
     };
+    const nothing = () => {};
+    const disconnect = () => abortAllSessionsForWorkspace(ACTIVE_WS_ID, "repo_disconnected");
     test.each([
-      ["workspace_stale", "before", [0, 0]],
-      ["workspace_stale", "during", [1, 0]],
-      ["disconnected", "before", [1, 1]],
-    ] as const)("%s, %s the push: push and store save run %j times", async (kind, when, calls) => {
-      expect(await run(kind, when)).toEqual(calls);
+      ["the copy goes before the push", stale, nothing, [0, 0]],
+      ["the copy goes during the push", nothing, stale, [1, 0]],
+      ["a closed tab", () => abort("disconnected"), nothing, [1, 1]],
+      // An abort keeps its first reason, so the second one must count all the same.
+      ["a closed tab, then the copy goes during the push", () => abort("disconnected"), stale, [1, 0]],
+      ["a newer message, then the copy goes during the push", () => abort("superseded"), stale, [1, 0]],
+      ["a newer message, then a disconnect", () => (abort("superseded"), disconnect()), nothing, [0, 0]],
+      ["a member is removed", () => abortAllWorkspaceMemberSessions(ACTIVE_WS_ID, MEMBER_ID), nothing, [1, 1]],
+    ])("%s: push and store save run as ruled", async (_n, before, during, calls) => {
+      expect(await run(before, during)).toEqual(calls);
     });
   });
 
@@ -659,15 +743,81 @@ describe("agent-runner leader — a leftover copy", () => {
       expect(atQuery).toEqual([true, false]);
     });
 
-    test("refused: the user reads the reason, and nothing is downloaded, started or thrown", async () => {
+    test("two leaders answer: one download, after the leftover is gone, and both find the file", async () => {
+      makeLeftover();
+      domainLeader = null;
+      vi.mocked(routeMessage).mockResolvedValue({ leaders: ["cpo", "cto"], source: "mention" });
+      createQueryMock(mockQuery);
+      const query = mockQuery.getMockImplementation()!;
+      const found: boolean[] = [];
+      mockQuery.mockImplementation((args: unknown) => (found.push(fileExists("attachments/conv-1/notes.md")), query(args)));
+      await send();
+      await vi.waitFor(() => expect(found).toEqual([true, true]));
+      expect(mockAttachments).toHaveBeenCalledTimes(1);
+      expect(fileExists("old-repo.txt")).toBe(false);
+    });
+
+    const released = () => mockRpc.mock.calls.filter((c) => c[0] === "release_conversation_slot");
+
+    test.each([["a setup runs", REPO_CLONING_MSG], ["it cannot be deleted", WORKSPACE_OLD_COPY_MSG]])(
+      "refused (%s): the user reads the reason, nothing is downloaded or started, and the row and slot are freed",
+      async (_n, message) => {
+        makeLeftover();
+        del.fail = message === WORKSPACE_OLD_COPY_MSG;
+        const release = del.fail ? () => {} : beginWorkspaceProvision(ACTIVE_WS_ID);
+        await send();
+        release();
+        expect(frames().filter((f) => f.type === "error")).toEqual([{ type: "error", message }]);
+        expect(mockAttachments).not.toHaveBeenCalled();
+        expect(mockQuery).not.toHaveBeenCalled();
+        expect(statuses).toEqual(["failed"]);
+        expect(released()).toHaveLength(1);
+      },
+    );
+
+    test("refused while the only other session of the conversation is already ending: the row and the slot are freed", async () => {
+      mkdirSync(ACTIVE_DIR, { recursive: true });
+      let end: () => void = () => {};
+      mockQuery.mockImplementationOnce(() => ({
+        async *[Symbol.asyncIterator]() {
+          yield { type: "system", subtype: "init", session_id: "sess-old" };
+          await new Promise<void>((r) => (end = r));
+        },
+      }));
+      const other = startAgentSession(MEMBER_ID, "conv-1", "cto");
+      await vi.waitFor(() => expect(workspaceTreeSessions(ACTIVE_WS_ID)).toHaveLength(1));
+      abortSession(MEMBER_ID, "conv-1", "superseded");
       makeLeftover();
       const release = beginWorkspaceProvision(ACTIVE_WS_ID);
+      statuses.length = 0;
+      await send();
+      release();
+      expect([statuses, released().length]).toEqual([["failed"], 1]);
+      end();
+      await other;
+    });
+
+    test("refused while another leader of the conversation answers: the row and the slot stay its own", async () => {
+      mkdirSync(ACTIVE_DIR, { recursive: true });
+      untilAborted();
+      const other = startAgentSession(MEMBER_ID, "conv-1", "cto");
+      await vi.waitFor(() => expect(mockQuery).toHaveBeenCalledTimes(1));
+      makeLeftover();
+      const release = beginWorkspaceProvision(ACTIVE_WS_ID);
+      statuses.length = 0;
       await send();
       release();
       expect(frames()).toContainEqual({ type: "error", message: REPO_CLONING_MSG });
-      expect(mockAttachments).not.toHaveBeenCalled();
-      expect(mockQuery).not.toHaveBeenCalled();
-      expect(statuses).not.toContain("failed");
+      expect([statuses, released()]).toEqual([[], []]);
+      abortSession(MEMBER_ID, "conv-1", "superseded");
+      await other;
     });
+  });
+
+  test("no attachments: the extra step does not run before the message is routed", async () => {
+    makeLeftover();
+    await sendUserMessage(MEMBER_ID, "conv-1", "hello");
+    await vi.waitFor(() => expect(mockQuery).toHaveBeenCalledTimes(1));
+    expect(mockReadDisconnectedAt).toHaveBeenCalledTimes(1); // the session's own start
   });
 });

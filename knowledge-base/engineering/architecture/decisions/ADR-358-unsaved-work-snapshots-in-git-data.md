@@ -74,16 +74,18 @@ its session was started for, not the one the user has open now.
   continues. A copy that was opened while the time could not be read then counts as created at that moment, so the next good read does
   not delete the work done in between.
 - A session that does not stop within 5 s, or a deletion that fails: the old copy is not opened, and the new session stops with a
-  message. If the copy was already moved aside and only the later removal failed, the session continues in a new folder.
-- A repository setup running on this host, or a pause for new sessions during a warm turn: nothing is deleted, and the turn is refused.
+  message. If the copy was already moved aside and only the later removal failed, the session continues in a new folder, unless that removal is still running.
+- There is a leftover, and a repository setup runs on this host or, on a warm turn, new sessions are paused: nothing is deleted, and
+  the turn is refused.
 
 The trigger compares the repository, not the text, so a different spelling of the same address deletes nothing.
 
 A host whose clock is more than ten minutes behind can make a new folder look older than the disconnect. It normally cannot clone, because GitHub refuses its token request, but it can still create an empty folder for a workspace without a repository. Once a session start has found the copy current, or has replaced it, the running process does not judge it against that disconnect again. Accepted: after a restart, such a host can still delete a folder made since the disconnect.
 
 The rule holds only while a new copy always gets a new folder. A tool that copies the volume must not reuse a workspace's folder across
-a repository change. Two leftovers stay without a report, both on the side of keeping: every folder on a volume that was itself copied
-(they all get a new creation time), and one made on a host whose clock runs ahead.
+a repository change. Three kinds of leftover stay without a report, all on the side of keeping: every folder on a volume that was itself copied (they all get
+a new creation time), one made on a host whose clock runs ahead, and one from a disconnect before migration 215, for which no time is
+recorded.
 
 Outside this rule, and tracked: the separate clone that repository setup makes in `/workspaces/<id>` (#14949), and readers that open a
 copy without starting a session (#14950). The rulings are `cto-ruling-pr-1b-1.md` and `cto-ruling-pr-1b-1-review.md` in

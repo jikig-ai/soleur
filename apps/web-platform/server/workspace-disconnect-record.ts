@@ -12,7 +12,7 @@ const RETRY_AFTER_MS = 250;
 /**
  * #14806 — reads `workspaces.repo_disconnected_at` (migration 215). The only reader that acts on it; the self-serve data
  * export also includes it, with the whole row. Service role, because members cannot select it (register PA-17).
- * `workspaceId` MUST be the membership-verified id of the session being started, never a value from a request. Tries twice,
+ * `workspaceId` MUST be an id whose membership was verified when its session started, never a value from a request. Tries twice,
  * because a session that starts without the time works in a copy that may be a leftover. Never throws.
  */
 export async function readRepoDisconnectedAt(workspaceId: string): Promise<RepoDisconnectedRead> {

@@ -325,7 +325,9 @@ describe("dispatchSoleurGo — warm-dispatch reclone await (#5715)", () => {
       });
     }
     const [warm, cold] = vi.mocked(reprovisionWorkspaceOnDispatch).mock.calls;
-    expect(warm[2]).toEqual({ warmTurn: { conversationId: "conv-s6", sessionWorkspaceId: "ws-started" } });
+    expect(warm[2]).toEqual({
+      warmTurn: { conversationId: "conv-s6", sessionWorkspaceId: "ws-started", conversationWorkspaceId: expect.any(String) },
+    });
     expect(cold[2]).toBeUndefined();
   });
 

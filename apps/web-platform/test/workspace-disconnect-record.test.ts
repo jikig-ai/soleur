@@ -56,6 +56,7 @@ describe("a second attempt", () => {
     expect(h.warn).not.toHaveBeenCalled();
   });
 
+  // Real time on purpose (4.25 s): the limit is about AbortSignal.timeout, which fake timers do not drive.
   it("a database that never answers holds the session for less than five seconds", async () => {
     const signals: AbortSignal[] = [];
     h.create.mockReturnValue({

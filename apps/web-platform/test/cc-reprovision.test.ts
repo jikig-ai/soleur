@@ -78,9 +78,9 @@ vi.mock("@/server/git-worktree-validity", () => ({
   evaluateAgentReadiness: mockEvaluateAgentReadiness,
 }));
 
-const { mockReplaceStale, mockRefused } = vi.hoisted(() => ({ mockReplaceStale: vi.fn(), mockRefused: vi.fn() }));
+const { mockReplaceStale } = vi.hoisted(() => ({ mockReplaceStale: vi.fn() }));
 vi.mock("@/server/stale-workspace-copy", () => ({ replaceStaleCopyOnWarmTurn: mockReplaceStale }));
-vi.mock("@/server/quiet-window", () => ({ newAgentSessionsRefused: mockRefused }));
+vi.mock("@/server/quiet-window", () => ({ newAgentSessionsRefused: vi.fn() }));
 
 import { RepoNotReadyError } from "@/server/repo-readiness";
 import { WorkspaceNotReadyError } from "@/server/workspace-not-ready";
@@ -413,7 +413,7 @@ describe("reprovisionWorkspaceOnDispatch — ReprovisionObserver.recloned (#1389
 
 // #14806 (cto-ruling-pr-1b-1.md Q5): the stale-copy step of a warm turn.
 describe("reprovisionWorkspaceOnDispatch — a leftover copy on a warm turn", () => {
-  const warm = { warmTurn: { conversationId: "conv-1", sessionWorkspaceId: "ws-of-session" } };
+  const warm = { warmTurn: { conversationId: "conv-1", sessionWorkspaceId: "ws-of-session", conversationWorkspaceId: "ws-of-conversation" } };
   // Braces: vitest runs a function returned from beforeEach as a cleanup, and a mock is a function.
   beforeEach(() => {
     mockReplaceStale.mockResolvedValue("kept");

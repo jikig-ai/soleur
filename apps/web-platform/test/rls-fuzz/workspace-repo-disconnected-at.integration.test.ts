@@ -106,11 +106,14 @@ describe.skipIf(!ENABLED)("workspaces.repo_disconnected_at (local, live database
       await t`set local role service_role`;
       const setup = (url: string) => t`
         update workspaces set repo_url = ${url}, github_installation_id = null, repo_status = 'cloning', repo_error = null,
-               repo_last_synced_at = now() where id = ${ws} and repo_status <> 'cloning'`;
+               repo_last_synced_at = now() where id = ${ws} and repo_status <> 'cloning' returning id`;
       const ready = () => t`update workspaces set repo_status = 'ready', repo_last_synced_at = now() where id = ${ws}`;
-      expect((await setup(BASE)).count).toBe(1);
+      expect(await setup(BASE)).toHaveLength(1);
+      // A second setup while the first one clones is refused by the filter, so its other repository sets no time.
+      expect(await setup(`${BASE}-two`)).toHaveLength(0);
+      expect(await stamp(t, ws)).toBeNull();
       await ready();
-      expect((await setup(`${BASE}.git`)).count).toBe(1);
+      expect(await setup(`${BASE}.git`)).toHaveLength(1);
       await ready();
       expect(await stamp(t, ws)).toBeNull();
       await t`update workspaces set github_installation_id = null, repo_url = null, repo_status = 'not_connected',

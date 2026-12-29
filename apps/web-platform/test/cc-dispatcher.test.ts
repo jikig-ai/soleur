@@ -1484,7 +1484,7 @@ describe("cc-dispatcher singletons + orchestration", () => {
         return release;
       };
 
-      it.each([[false, undefined], [true, { conversationId: "conv-att", sessionWorkspaceId: "ws-started" }]])(
+      it.each([[false, undefined], [true, { conversationId: "conv-att", sessionWorkspaceId: "ws-started", conversationWorkspaceId: "ws-A" }]])(
         "is replaced before the download (warm: %s)",
         async (warm, turn) => {
           const { registerCcTreePlace } = await import("@/server/cc-dispatcher");
@@ -1534,6 +1534,20 @@ describe("cc-dispatcher singletons + orchestration", () => {
         expect(mockPersistAttachments).not.toHaveBeenCalled();
         expect(runner.dispatch).not.toHaveBeenCalled();
         expect(release).toHaveBeenCalledTimes(1);
+      });
+
+      it("not cleared yet, while the conversation's next message is already starting: its lease stays", async () => {
+        const release = await lease();
+        const { runner, p } = await run("read this", { warm: true });
+        // Closed, and a cold start is under way: `hasWarmQuery` is false, `hasActiveQuery` still true.
+        Object.assign(runner, { hasWarmQuery: () => runner.warmNow });
+        runner.warmNow = true;
+        mockStaleBeforeAttachments.mockImplementation(async () => {
+          runner.warmNow = false;
+          throw new WorkspaceNotReadyError({ kind: "old-copy" });
+        });
+        await p;
+        expect(release).not.toHaveBeenCalled();
       });
 
       it.each([[true, 1], [false, 0]])("the download fails after the Query closed (%s): lease released %i times", async (closed, times) => {

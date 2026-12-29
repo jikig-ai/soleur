@@ -446,3 +446,94 @@ File D8 and D11 part 2 as two issues. **Neither has to close before PR 1b-2 merg
 **Verified:** run 48387775795 succeeded on 2026-12-09 with `serve`, and no later run exists; the pool's steering; the routing by lease; the shared page resolver and its 503 screen; the cold factory's use of the active workspace; the lead's commit 0978f7c867 for D11 part 1 and L3.
 **Taken from the CLO:** the sessions and folder counts per host, and the number of arms-length accounts.
 **Not verified:** whether any leftover exists now, and the live state of the load balancer itself. No new test reproduces D8 or D12; both are by reading.
+
+## Fix round 1, 2026-12-29
+
+By the CTO agent, on PR #14945 at 3c875d38f5. Findings: `.soleur/runs/14806/seats/<seat>-r1.md`. Where this section differs from the text above, it wins. All of it is by reading; no test was run.
+
+| Item | Ruling |
+|---|---|
+| 1. DI-R1-1 | **Upheld.** One flag on the session |
+| 2. DI-R1-2 | **Upheld**, with the same flag and no new abort kind |
+| 3. TS-R1-2 | **Upheld.** My premise "the row is not `active` yet" was wrong for a first message |
+| 4. SEC-R1-1, SEC-R1-2, UIR-3 | **Amended.** Compare with the conversation's workspace, and name that one. The membership check goes to #14952 |
+| 5a. UIR-1 | **Amended.** Not `superseded`: a shorter stop text |
+| 5b. UIR-2 | **Accepted** |
+| 6. UIR-4, UIR-6 | **Both accepted** |
+
+### 1 and 2. When a leader's push and save are skipped (amends D7)
+
+**Decision:** add `copyIsGoing?: boolean` to `AgentSession` (`server/review-gate.ts`). Two places set it to true, each **before** its `abort()`:
+- the `stop` that the leader registers with the stale step;
+- `abortAllSessionsForWorkspace` (disconnect and erasure).
+
+The result branch reads only `session.copyIsGoing`, before the push and again before the save. It no longer looks at the abort kind.
+
+**Why:** an abort keeps its first reason, so the kind cannot say what happened later. The flag can, and it also covers a disconnect that arrives after `superseded`. `abortAllWorkspaceMemberSessions` does not set it, so after a member removal or an ownership transfer both steps run as before this PR.
+
+**Rejected:** a new abort kind for disconnect. It would still lose to an earlier reason, and every reader of the kinds would need a change.
+
+**Dissent:** a session in a leftover that ends normally *before* any stop still saves. That is the recorded follow-up on disconnects handled by the other host.
+
+**Failing tests:**
+1. `superseded` before the push, the registered `stop` during it: push 1, save 0. The same with `disconnected` first.
+2. `abortAllSessionsForWorkspace` after `superseded`: push 0, save 0.
+3. `abortAllWorkspaceMemberSessions` after the result: push 1, save 1.
+
+### 3. A refused first message keeps its slot (amends D2)
+
+**Decision:** in the refusal branch of `sendUserMessageInner`, before `return`: when no session of the conversation is still running, await `updateConversationStatusIfActive(userId, conversationId, "failed")` with a logged `.catch`, then `releaseSlot(userId, conversationId)`.
+
+"Still running" means registered **and not aborted**. An aborted session is on its way out and must not keep the row active.
+
+**Failing tests:** a first message with a file, refused as `old-copy` and as `cloning`: status `failed`, slot released once, one error frame. The same while another leader of the conversation still answers: neither is touched.
+
+### 4. Which workspace the user is sent to (amends the D12 table)
+
+**Decision:**
+1. `CcWarmTurn` gains a required `conversationWorkspaceId`, which the dispatcher has already read.
+2. After `replaced`, compare the **active** workspace with the **conversation's**, not with the session's. Same: start cold. Different: throw `changed-elsewhere` with `workspaceId` set to the conversation's.
+3. On a warm turn, return `replaced` whenever a leftover was found and the sessions were stopped, also when the copy was kept in the end (UIR-3). The own session is closed by then, so the check in point 2 must run.
+4. New text, true in every one of these cases: "This conversation belongs to another workspace. The files it was working with were removed because a repository was disconnected or changed. Switch to that workspace, then send your message again."
+
+| Conversation | Session | Active | After `replaced` |
+|---|---|---|---|
+| W1 | W1 | W1 | Cold start |
+| W1 | W1 | W2 | Switch to W1 |
+| W1 | W2 | W1 | Cold start |
+| W1 | W2 | W2 | Switch to W1. Before this section it started cold in W2, the wrong place |
+
+**Membership of the session's workspace: part of #14952, not this PR.** The step deletes only a copy that the owner's own change has already made due, any member's next session start would do the same, and with point 2 the former member is told nothing about that workspace. The real exposure is that the session itself keeps running there, which is older. Now: correct the three "membership-verified" comments to "verified when the session started", and add the case to #14952.
+
+**Dissent:** in point 3's rare case the text says "were removed" although the copy was kept.
+
+**Failing tests:** the four rows above, with the workspace id in the frame; and a read that fails while the step waits, session W1, active W2: no Query is built.
+
+### 5a. A follow-up tells the user to send again (amends D3)
+
+**Decision:** keep the abort kind `workspace_stale`, so the partial answer is still saved. Only the text changes. When the session belongs to the conversation whose message causes the stop, leave out the last sentence, "Send your message again to continue."
+- Both leader calls of the step, the attachment call and the one at the session start, pass the conversation's key. The step then calls `stop(true)` for every leader session of that conversation.
+- The leader's `stop` stores `own`, and the abort branch picks the text.
+
+**Why not `superseded`:** that path saves no partial text. A follow-up can go to a different leader than the one that is answering, so that answer would be cut without a trace. Aborting before the step would also stop leaders when there is no leftover at all.
+
+**Why also at the session start:** without a file, only the same leader is superseded. Another leader of the conversation gets the same wrong sentence today.
+
+**Dissent:** the stopped session sets the row to `failed` and releases the slot. The follow-up sets it to `active` again and runs without a slot, as resumed turns already do.
+
+**Failing tests:** a leftover, leaders A and B answering, a follow-up to A with a file and without one: B's saved answer has the reason and not the last sentence; with a file, A's too. A stop caused by another conversation keeps the full text.
+
+### 5b. The Concierge's own cut answer (amends the reasoning of D3)
+
+**Accepted.** It needs two overlapping messages in one conversation, a leftover, and a refusal of the second. The user reads why the second was refused, both messages stay in the history, and only the partial text is lost. Saving it would need a second meaning for the close reason `workspace-recloned`, which another path also uses.
+
+D3 gave "the same turn continues" as the reason. In these three cases no turn continues, so this acceptance replaces it. Change the plan sentence "A stopped answer is saved with the reason" to add: "except the conversation's own Concierge answer, when its next message replaces the copy".
+
+### 6. Two small losses
+
+- **UIR-4, accepted.** A refused message shows without its file in the history. The user still has the file, the refusal is rare, and the uploaded object is still erased and exported by its storage prefix. Writing the rows first would split a pipeline that both dispatchers share.
+- **UIR-6, accepted.** A finished answer can report changes that are then dropped. The window is seconds, after a change of repository by the workspace's owner. The conversation's next turn tells the agent through the files notice (D4). A second saved line would also appear when nothing was lost. **Dissent:** until that next turn, the user has an untrue "done".
+
+### Correction to D11
+
+DI-R1-3 is right: with the store on, the first sync's step also deletes the setup clone that was just made, because `deleteWorkspace` clears both folders. No work is lost. Add this to #14949 and correct the comment in the setup route. No code change here.

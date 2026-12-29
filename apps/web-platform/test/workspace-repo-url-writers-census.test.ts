@@ -97,7 +97,7 @@ const REVIEWED = [
 describe("writers of workspaces.repo_url", () => {
   // A git pathspec `*` also crosses slashes; `**/` would skip the files directly under each folder.
   const files = tracked("*.ts", "*.tsx", "*.mts", "*.mjs", "*.cjs", "*.js", "*.sh", "*.py").filter(
-    (f) => !/(^|\/)(test|e2e|__tests__)\/|\.test\.|\.d\.ts$/.test(f),
+    (f) => !/(?:^|\/)(?:test|e2e|__tests__)\//.test(f) && !f.includes(".test.") && !f.endsWith(".d.ts"),
   );
   const matching = (p: (src: string) => boolean): string[] => files.filter((f) => p(read(f))).sort();
 

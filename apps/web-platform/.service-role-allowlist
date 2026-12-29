@@ -487,6 +487,6 @@ apps/web-platform/server/opencode-offboarding.ts
 apps/web-platform/server/inngest/functions/cron-repo-binding-recheck.ts
 
 # 2026-12-29 (#14806, cto-ruling-pr-1b-1.md Q7) — PERMANENT: reads `workspaces.repo_disconnected_at`
-# (migration 215), which members cannot select (they get it only in their own data export). One primary-key read of that single column, for the membership-verified
-# workspace id of the session being started. Reports carry an 8-hex hash prefix, never the id.
+# (migration 215), which members cannot select (they get it only in their own data export). One primary-key read of that single column, for a
+# workspace id whose membership was verified when its session started. Reports carry an 8-hex hash prefix, never the id.
 apps/web-platform/server/workspace-disconnect-record.ts

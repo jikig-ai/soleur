@@ -194,8 +194,26 @@ at most an 8-hex peppered prefix of the workspace id, never the id itself.
 | `request-stale-owner` | a request older than 24 h is still not owner-gone. The message names both causes ("live user rows: an aborted delete cascade; or a member row awaiting finalize's retain mark"); tell them apart with the [stale-owner query](#stale-owner-query) |
 | `request-retained-late-member` | finalize marked a request retained because a member joined after account-delete's last membership read (hourly; `extra.retained` is the count, no id). Action: [Late-member retain](#late-member-retain) |
 | `table-absent` | migration 195 or 196 is not applied on this database (197 alone missing shows as `heartbeat_absent`; see `table_absent` above) |
-| `leftover-not-deleted` | not an account deletion. A session start found a working copy older than the workspace's last repository disconnect or change and could not delete it (`feature=stale-copy-after-disconnect`, `server/stale-workspace-copy.ts`). Unless the copy was only moved aside (`extra.failures` says `moved-aside`), the workspace's users are refused on that host until a later start can delete it. `extra.surface` names the dispatcher. Every start tries again, so a repeat means the cause persists: read the `Workspace root reap failed` lines of that host in Better Stack |
+| `leftover-not-deleted` | not an account deletion. A session start found a working copy older than the workspace's last repository disconnect or change and could not delete it (`feature=stale-copy-after-disconnect`, `server/stale-workspace-copy.ts`). While the old copy is still at its path, the workspace's users are refused on that host; every start tries again. If it is gone from the path (it was only moved aside, or only the setup clone's folder failed), they work on in a new folder. `extra.surface` names the dispatcher, `extra.sessionsStopped` how many sessions were ended for it. Action: [Leftover not deleted](#leftover-not-deleted) |
 | `pepper-unset` | the HMAC pepper is missing, so id prefixes cannot be correlated |
+
+### Leftover not deleted
+
+The search key is the event's `extra.workspaceIdHash` (`scripts/sentry-issue.sh --latest-event <issue-id>`):
+
+```bash
+doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 24h --grep '<workspaceIdHash>'
+```
+
+A later `leftover-deleted` line for the same hash and host means that it is solved. If there is none, read `kind` in `extra.failures`
+(the `Workspace root reap failed` lines carry the same, with `code`):
+
+| `kind` | Action |
+|---|---|
+| `moved-aside` | Nobody is refused once the removal has ended. The old files are still on the disk as `<id>.orphaned-<ts>`, and no job removes them there: file an issue with host and hash |
+| `timeout`, `recreated` | A process still wrote there, or the removal took too long. The next start usually succeeds. If it repeats, a deploy ends such processes; it does not delete the folder, the next start does. Deploy on the operator's go |
+| `survived`, `error` | The folder cannot be removed. `code` names the cause (`EACCES`, `EBUSY`, `EIO`). A deploy does not change permissions or a disk: file a P1 issue with host, hash and `code` |
+| none (`failures` is empty) | The removal reported success and a folder with the old age is still there, or an unexpected error (`errName`): file an issue |
 
 `membership-read-failed`, by `extra.phase`:
 
