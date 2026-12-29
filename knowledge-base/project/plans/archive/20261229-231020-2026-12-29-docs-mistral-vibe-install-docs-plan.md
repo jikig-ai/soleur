@@ -184,7 +184,6 @@ logs: CI build logs retained per standard GitHub Actions retention policy.
 discoverability_test:
   command: grep -rl "Mistral Vibe" README.md plugins/soleur/docs/pages/getting-started.njk plugins/soleur/docs/llms.txt.njk | wc -l
   expected_output: "3"
-  credentials_required: none — local grep, no credentials needed
 
 ## User-Brand Impact
 
