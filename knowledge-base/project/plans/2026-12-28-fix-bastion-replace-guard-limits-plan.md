@@ -302,7 +302,7 @@ New or changed rows in `test-bastion-host-replace-gate.sh`. `T_RUN` is the live 
 | F8-31 (rewritten) | one live, state unread | RED `IDENTITY UNKNOWN`; the text shows `created` unread, the `run_at`, and the web-2 condition before the power-off |
 | F8-37 | one live, created `T_RUN` + 1 | PASS "started before" |
 | F8-38 | one live, created equal to `T_RUN` | RED `IDENTITY UNKNOWN` |
-| F8-40a | one live, created readable, `run_at` `0001-01-01T00:00:00Z` | RED |
+| F8-40a (not built as its own row) | one live, created readable, `run_at` `0001-01-01T00:00:00Z` | RED; F8-40b's second row holds it: an early start beside the zero date refuses only if the zero date reads as unread |
 | F8-40b | the live connector listed twice: one early `run_at`, the other missing, then the zero date | RED (2 rows) |
 | F8-43 | known id, web-2's id listed twice, one start before and one after the bastion's send | RED `IDENTITY STALE` |
 | F8-44 | one live entry, then an entry without `conns` | RED `CENSUS UNREADABLE`; the text names the missing `conns` array |
@@ -463,14 +463,14 @@ No other open code-review issue names an edited file.
 ## Acceptance Criteria
 
 ### Pre-merge
-- [ ] AC1. `bash tests/scripts/test-bastion-host-replace-gate.sh` ends in `PASS`, holds every row in Test Scenarios, and its `MIN_CASES` floor is raised to the measured count.
-- [ ] AC2. Every matrix row marked S is a mutant in the suite and goes red for its own reason; every row marked R names a test row that asserts it directly.
-- [ ] AC3. `bash tests/scripts/test-bastion-boot-verify.sh` and `bash scripts/sentry-events-dataset-pins.test.sh` pass.
+- [x] AC1. `bash tests/scripts/test-bastion-host-replace-gate.sh` ends in `PASS`, holds every row in Test Scenarios, and its `MIN_CASES` floor is raised to the measured count.
+- [x] AC2. Every matrix row marked S is a mutant in the suite and goes red for its own reason; every row marked R names a test row that asserts it directly.
+- [x] AC3. `bash tests/scripts/test-bastion-boot-verify.sh` and `bash scripts/sentry-events-dataset-pins.test.sh` pass.
 - [ ] AC4. `scripts/jump-flip-preflight` passes, locally or in CI's required `test` check on the pushed head.
-- [ ] AC5. `git grep -nE 'statsPeriod=48h|bastion_no_identity_48h' -- tests/scripts scripts knowledge-base/engineering/operations` returns only the F8-T1-M21 mutant (and `scripts/followthroughs/` and `lint-followthrough-varq-ban.test.sh`, which are other reads); no prose in the guard, the preflight header or the runbook's F8 and preflight tables still says 48 h for the connector id.
-- [ ] AC6. `git diff --name-only origin/main...HEAD` lists no file under `apps/` or `.github/`, and not `scripts/tunnel-connector-census.sh`.
-- [ ] AC7. Every guard, boot-verify and runbook text that tells the reader to power off a bastion the connector guard has not passed names the web-2 condition first. The errors printed after the guard passed are exempt.
-- [ ] AC8. ADR-327 and ADR-289 carry the dated texts, and `c4-count-parity` is green.
+- [x] AC5. `git grep -nE 'statsPeriod=48h|bastion_no_identity_48h' -- tests/scripts scripts knowledge-base/engineering/operations` returns only the F8-T1-M21 mutant (and `scripts/followthroughs/` and `lint-followthrough-varq-ban.test.sh`, which are other reads); no prose in the guard, the preflight header or the runbook's F8 and preflight tables still says 48 h for the connector id.
+- [x] AC6. `git diff --name-only origin/main...HEAD` lists no file under `apps/` or `.github/`, and not `scripts/tunnel-connector-census.sh`.
+- [x] AC7. Every guard, boot-verify and runbook text that tells the reader to power off a bastion the connector guard has not passed names the web-2 condition first. The errors printed after the guard passed are exempt.
+- [x] AC8. ADR-327 and ADR-289 carry the dated texts, and `c4-count-parity` is green.
 - [ ] AC9. The PR body says `Ref #13918` and holds no closing keyword for it.
 
 ### Post-merge
