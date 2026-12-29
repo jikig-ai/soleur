@@ -140,7 +140,16 @@ print(json.dumps(obj))
 PY
 )"
 
-assert_fixture_dir() { case "${1-}" in /*) : ;; *) exit 2 ;; esac; }
+assert_fixture_dir() {
+  case "${1-}" in
+    "") printf 'FATAL: fixture dir is EMPTY; git -C "" would operate on %s\n' "$PWD" >&2; exit 2 ;;
+    */../*|*/..) printf 'FATAL: fixture dir %s contains ..; refusing\n' "$1" >&2; exit 2 ;;
+    /proc/*|/sys/*|/dev/*) printf 'FATAL: fixture dir %s is a synthetic-fs path; refusing\n' "$1" >&2; exit 2 ;;
+    /|//|/.) printf 'FATAL: fixture dir resolves to the filesystem root; refusing\n' >&2; exit 2 ;;
+    /*) : ;;
+    *)  printf 'FATAL: fixture dir %s is RELATIVE; refusing\n' "$1" >&2; exit 2 ;;
+  esac
+}
 if [[ -n "${OUT_JSON}" ]]; then
   assert_fixture_dir "${OUT_JSON}"
   printf '%s\n' "${RESULT_JSON}" > "${OUT_JSON}"

@@ -139,7 +139,10 @@ function emitStage(opts, stageName, data) {
   const sf = path.join(opts.stageDir, `${stageName}.json`);
   writeJson(sf, data);
   if (opts.onStageScript) {
-    execFileSync("bash", [opts.onStageScript, stageName, sf], { stdio: ["ignore", "pipe", "inherit"] });
+    execFileSync("bash", [opts.onStageScript, stageName, sf], {
+      env: { ...process.env },
+      stdio: ["ignore", "pipe", "inherit"],
+    });
   }
   if (opts.stageEventsStdout) {
     process.stdout.write(`STAGE_READY\t${stageName}\t${sf}\n`);
@@ -177,20 +180,20 @@ function ensurePinnedRunscInstalled(workDir) {
   const dlDir = path.join(workDir, "gvisor-dl");
   fs.mkdirSync(dlDir, { recursive: true });
   const archive = path.join(dlDir, "gvisor-x86_64.tar.zstd");
+  const env = { ...process.env };
+  delete env.TAR_OPTIONS;
   execFileSync(
     "curl",
     ["--disable", "--noproxy", "*", "--proto", "=https", "--proto-redir", "=https", "--retry", "3", "-fsSL", "-o", archive, GVISOR_ARCHIVE_URL],
-    { stdio: ["ignore", "pipe", "inherit"] },
+    { env, stdio: ["ignore", "pipe", "inherit"] },
   );
   verifyFileSha256(archive, GVISOR_ARCHIVE_SHA256);
-  const env = { ...process.env };
-  delete env.TAR_OPTIONS;
   execFileSync("tar", ["--zstd", "--no-same-owner", "--no-same-permissions", "-xf", archive, "-C", dlDir], { env, stdio: ["ignore", "pipe", "inherit"] });
   verifyFileSha256(path.join(dlDir, "runsc"), RUNSC_SHA256);
   verifyFileSha256(path.join(dlDir, "containerd-shim-runsc-v1"), SHIM_SHA256);
   verifyFileSha256(path.join(dlDir, "gvisor-bin/gvisor_sentry"), GVISOR_KERNEL_BIN_SHA256);
-  execFileSync("install", ["-m", "0755", path.join(dlDir, "runsc"), "/usr/local/bin/runsc"]);
-  execFileSync("install", ["-m", "0755", path.join(dlDir, "containerd-shim-runsc-v1"), "/usr/local/bin/containerd-shim-runsc-v1"]);
+  execFileSync("install", ["-m", "0755", path.join(dlDir, "runsc"), "/usr/local/bin/runsc"], { env });
+  execFileSync("install", ["-m", "0755", path.join(dlDir, "containerd-shim-runsc-v1"), "/usr/local/bin/containerd-shim-runsc-v1"], { env });
   fs.cpSync(path.join(dlDir, "gvisor-bin"), "/usr/local/bin/gvisor-bin", { recursive: true });
   fs.chmodSync("/usr/local/bin/gvisor-bin", 0o755);
   for (const entry of fs.readdirSync("/usr/local/bin/gvisor-bin")) {
@@ -199,26 +202,44 @@ function ensurePinnedRunscInstalled(workDir) {
   return "/usr/local/bin/runsc";
 }
 
+function gitFixtureEnv(fixtureDir) {
+  const env = { ...process.env };
+  for (const key of Object.keys(env)) {
+    if (key.startsWith("GIT_")) delete env[key];
+  }
+  env.GIT_CONFIG_GLOBAL = "/dev/null";
+  env.GIT_CONFIG_NOSYSTEM = "1";
+  env.GIT_TERMINAL_PROMPT = "0";
+  env.GIT_CEILING_DIRECTORIES = path.dirname(path.resolve(fixtureDir));
+  env.GIT_AUTHOR_NAME = "Stage0";
+  env.GIT_AUTHOR_EMAIL = "stage0@example.com";
+  env.GIT_COMMITTER_NAME = "Stage0";
+  env.GIT_COMMITTER_EMAIL = "stage0@example.com";
+  return env;
+}
+
 function buildSyntheticRepo(repoDir) {
   fs.rmSync(repoDir, { recursive: true, force: true });
   fs.mkdirSync(repoDir, { recursive: true });
-  execFileSync("git", ["init", "-q", repoDir]);
+  const env = gitFixtureEnv(repoDir);
+  execFileSync("git", ["init", "-q", repoDir], { env });
   for (let i = 0; i < 1050; i += 1) {
     const sub = path.join(repoDir, `pkg-${String(i % 25).padStart(2, "0")}`);
     fs.mkdirSync(sub, { recursive: true });
     fs.writeFileSync(path.join(sub, `file-${i}.ts`), `export const v${i} = ${i};\n`, "utf8");
   }
-  execFileSync("git", ["-C", repoDir, "-c", "user.name=Stage0", "-c", "user.email=stage0@example.com", "add", "."]);
-  execFileSync("git", ["-C", repoDir, "-c", "user.name=Stage0", "-c", "user.email=stage0@example.com", "commit", "-q", "-m", "seed"]);
+  execFileSync("git", ["-C", repoDir, "add", "."], { env });
+  execFileSync("git", ["-C", repoDir, "commit", "-q", "-m", "seed"], { env });
 }
 
 function measureNativeGitClone(srcRepo, scratchRoot) {
   const times = [];
+  const env = gitFixtureEnv(scratchRoot);
   for (let i = 0; i < 8; i += 1) {
     const dst = path.join(scratchRoot, `native-clone-${i}`);
     fs.rmSync(dst, { recursive: true, force: true });
     const t0 = performance.now();
-    execFileSync("git", ["clone", "-q", "--no-hardlinks", srcRepo, dst], { stdio: "pipe" });
+    execFileSync("git", ["clone", "-q", "--no-hardlinks", srcRepo, dst], { stdio: "pipe", env });
     const elapsed = performance.now() - t0;
     fs.rmSync(dst, { recursive: true, force: true });
     if (i > 0) times.push(elapsed); // 1 warmup + 7 timed
@@ -301,7 +322,11 @@ function runRunscScoped(runscBin, stateRoot, unitName, bundleDir, containerId, e
     bundleDir,
     containerId,
   ];
-  return spawnSync("systemd-run", args, { encoding: "utf8", timeout: 120_000 });
+  return spawnSync("systemd-run", args, {
+    env: { ...process.env },
+    encoding: "utf8",
+    timeout: 120_000,
+  });
 }
 
 async function measureStreamingOverUds(scratchDir) {
@@ -417,8 +442,14 @@ function runSelfCheck() {
       throw new Error(`Missing required bundled asset: ${rel}`);
     }
   }
-  const s5Out = execFileSync("bash", [path.join(HERE, "s5-nftables-probe.sh"), "--dry-run"], { encoding: "utf8" }).trim();
-  const armBOut = execFileSync("bash", [path.join(HERE, "arm-b-k3s-setup.sh"), "--dry-run"], { encoding: "utf8" }).trim();
+  const s5Out = execFileSync("bash", [path.join(HERE, "s5-nftables-probe.sh"), "--dry-run"], {
+    env: { ...process.env },
+    encoding: "utf8",
+  }).trim();
+  const armBOut = execFileSync("bash", [path.join(HERE, "arm-b-k3s-setup.sh"), "--dry-run"], {
+    env: { ...process.env },
+    encoding: "utf8",
+  }).trim();
   const ts = {
     baseline: { startedAtMs: 1, finishedAtMs: 2 },
     arm_a_s2: { startedAtMs: 2, finishedAtMs: 3 },
@@ -565,12 +596,18 @@ async function runLiveBundled(opts) {
   // Stage 3: Carried-Forward S5 host inet OUTPUT nftables probe (pre-k3s)
   timestamps.s5_nftables = { startedAtMs: Date.now(), finishedAtMs: 0 };
   const s5OutPath = path.join(opts.stageDir, "s5_nftables.json");
-  execFileSync("bash", [path.join(HERE, "s5-nftables-probe.sh"), "--out-json", s5OutPath], { stdio: ["ignore", "pipe", "inherit"] });
+  execFileSync("bash", [path.join(HERE, "s5-nftables-probe.sh"), "--out-json", s5OutPath], {
+    env: { ...process.env },
+    stdio: ["ignore", "pipe", "inherit"],
+  });
   const s5Data = JSON.parse(fs.readFileSync(s5OutPath, "utf8"));
   timestamps.s5_nftables.finishedAtMs = Date.now();
   stageMap.s5_nftables = s5Data;
   if (opts.onStageScript) {
-    execFileSync("bash", [opts.onStageScript, "s5_nftables", s5OutPath], { stdio: ["ignore", "pipe", "inherit"] });
+    execFileSync("bash", [opts.onStageScript, "s5_nftables", s5OutPath], {
+      env: { ...process.env },
+      stdio: ["ignore", "pipe", "inherit"],
+    });
   }
   if (opts.stageEventsStdout) {
     process.stdout.write(`STAGE_READY\ts5_nftables\t${s5OutPath}\n`);
@@ -614,7 +651,10 @@ async function runLiveBundled(opts) {
 
   // Stage 5: S0 Arm B (k3s + agent-sandbox + gVisor RuntimeClass)
   timestamps.arm_b_k3s = { startedAtMs: Date.now(), finishedAtMs: 0 };
-  execFileSync("bash", [path.join(HERE, "arm-b-k3s-setup.sh"), "--work-dir", path.join(opts.workDir, "arm-b")], { stdio: ["ignore", "pipe", "inherit"] });
+  execFileSync("bash", [path.join(HERE, "arm-b-k3s-setup.sh"), "--work-dir", path.join(opts.workDir, "arm-b")], {
+    env: { ...process.env },
+    stdio: ["ignore", "pipe", "inherit"],
+  });
   const idleControlPlaneRssMiB = readRssMiBByComm(["k3s", "containerd"]);
   timestamps.arm_b_k3s.finishedAtMs = Date.now();
   const armBK3s = {

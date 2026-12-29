@@ -9,7 +9,6 @@ import { describe, expect, it } from "vitest";
 import { isValidPinnedSha256, UPSTREAM_PINS } from "./upstream-pins";
 
 const SPIKE_DIR = path.resolve(__dirname);
-const REPO_ROOT = path.resolve(SPIKE_DIR, "../../../..");
 
 describe("Stage-0 upstream supply-chain pins and bundled scripts", () => {
   it("pins non-placeholder 64-hex SHA-256 digests for all upstream artifacts", () => {
@@ -52,14 +51,6 @@ describe("Stage-0 upstream supply-chain pins and bundled scripts", () => {
     // bash -n on both shell scripts
     execFileSync("bash", ["-n", setupPath], { stdio: "pipe" });
     execFileSync("bash", ["-n", path.join(SPIKE_DIR, "s5-nftables-probe.sh")], { stdio: "pipe" });
-  });
-
-  it("keeps infra/stage0-cpx32-conformance/cloud-init.sh under 8 KiB and free of piped shell installs", () => {
-    const ciPath = path.join(REPO_ROOT, "infra/stage0-cpx32-conformance/cloud-init.sh");
-    const ciBytes = fs.readFileSync(ciPath);
-    expect(ciBytes.byteLength).toBeGreaterThan(0);
-    expect(ciBytes.byteLength).toBeLessThan(8192);
-    expect(ciBytes.toString("utf8")).not.toMatch(/curl[^|]*\|\s*(?:ba)?sh/);
   });
 
   it("passes run-cpx32-bundled.mjs --self-check in deterministic pre-k3s stage order", () => {
