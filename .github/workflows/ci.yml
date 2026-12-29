@@ -2161,6 +2161,7 @@ jobs:
       # interpolation): the mutation battery proves that direction RED for the heavy job (ROW5D)
       # but the light binding has no mutation row. Tracked in #7931.
       SCRIPTS_SHARD: ${{ matrix.shard }}
+      MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
     steps:
       # fetch-depth: 0 — scripts/lint-trap-tempfile-ownership.py scopes rule (c) to
       # lines added vs the merge base against origin/main. The default shallow

@@ -91,6 +91,7 @@ readonly SIG_KEY_RE='^signatures/([0-9a-f]{64})\.json$'
 readonly ALLOWLIST_KEY_RE='^allowlist/([A-Za-z0-9][A-Za-z0-9._-]*)/([0-9]{4}-q[1-4])\.json$'
 readonly TOMBSTONE_KEY_RE='^tombstones/([0-9a-f]{64})\.deleted\.json$'
 readonly TS_MANIFEST_KEY_RE='^timestamps/([0-9]{4}-[0-9]{2})/manifest(-[0-9]+-[0-9]+)?\.(jsonl|tsr)$'
+readonly TS_ANCHOR_KEY_RE='^timestamps/([0-9]{4}-(0[1-9]|1[0-2]))/chain-anchor(-[0-9]+-[0-9]+)?\.json$'
 readonly TS_PROVENANCE_KEY_RE='^timestamps/migration-13199-p6/provenance\.(jsonl|tsr)$'
 readonly PROBE_KEY_RE='^bootstrap-probe/[0-9]{8}T[0-9]{6}Z\.json$'
 
@@ -760,7 +761,7 @@ classify_key() {
     printf 'allowlist'
   elif [[ "$k" =~ $TOMBSTONE_KEY_RE ]]; then
     printf 'tombstone'
-  elif [[ "$k" =~ $TS_MANIFEST_KEY_RE ]]; then
+  elif [[ "$k" =~ $TS_MANIFEST_KEY_RE || "$k" =~ $TS_ANCHOR_KEY_RE ]]; then
     printf 'timestamp'
   elif [[ "$k" =~ $TS_PROVENANCE_KEY_RE && "$side" == "soleur" ]]; then
     printf 'provenance'
@@ -1459,6 +1460,48 @@ validate_legacy_object() {
         if ((vrc != 0)) || ! "$T_GREP" -qxF "Verification: OK" <<<"$vout"; then
           die 1 "reason=tsr-verify-failed"
         fi
+      elif [[ "$k" == *.json ]]; then
+        local anchor_ym
+        [[ "$k" =~ $TS_ANCHOR_KEY_RE ]] || die 1 "reason=unknown-key"
+        anchor_ym="${BASH_REMATCH[1]}"
+        # shellcheck disable=SC2016
+        if ! "$T_JQ" -e -s --arg ym "$anchor_ym" '
+          length == 1
+          and (.[0] |
+            type == "object"
+            and ((keys | sort) == [
+              "anchor_yyyy_mm",
+              "chain_sha512",
+              "manifest_sha256",
+              "manifest_sha512",
+              "prev_chain_sha512",
+              "prev_yyyy_mm",
+              "schema_version",
+              "tsr_sha256",
+              "tsr_sha512"
+            ])
+            and .schema_version == "1.0"
+            and .anchor_yyyy_mm == $ym
+            and (.manifest_sha256 | type == "string" and test("^[0-9a-f]{64}$"))
+            and (.manifest_sha512 | type == "string" and test("^[0-9a-f]{128}$"))
+            and (.tsr_sha256 | type == "string" and test("^[0-9a-f]{64}$"))
+            and (.tsr_sha512 | type == "string" and test("^[0-9a-f]{128}$"))
+            and (.chain_sha512 | type == "string" and test("^[0-9a-f]{128}$"))
+            and (
+              if .prev_yyyy_mm == null then
+                .prev_chain_sha512 == "GENESIS"
+              else
+                (.prev_yyyy_mm | type == "string" and test("^[0-9]{4}-(0[1-9]|1[0-2])$"))
+                and (.prev_yyyy_mm < .anchor_yyyy_mm)
+                and (.prev_chain_sha512 | type == "string" and test("^[0-9a-f]{128}$"))
+              end
+            )
+          )
+        ' "$obj_f" >/dev/null 2>&1; then
+          die 1 "reason=schema-version-mismatch"
+        fi
+      else
+        die 1 "reason=unknown-key"
       fi
       ;;
     *)

@@ -5797,6 +5797,7 @@ AFFECTED_SCRIPTS_LINT_ENCRYPTION_POSTURE_PATHS=(
   "apps/web-platform/infra/"
   "apps/web-platform/server/readiness.ts"
   "apps/web-platform/server/byok.ts"
+  "apps/cla-evidence/scripts/cla-archival-anchor.sh"
   "apps/cla-evidence/infra/"
   "infra/"
   "glob:apps/**.tf"
@@ -5970,6 +5971,42 @@ AFFECTED_SCRIPTS_IMAGE_CVE_PUBLIC_CLAIM_GUARD_PATHS=(
   ".claude-plugin/marketplace.json"
   "knowledge-base/marketing/"
   "scripts/image-cve-public-claim-guard.test.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+# ADR-343 §2 C5 whole-surface PQC public-claim & C1 merge-base anti-self-certification guard (#13779).
+AFFECTED_SCRIPTS_PQC_PUBLIC_CLAIM_GUARD_PATHS=(
+  "plugins/soleur/docs/"
+  "docs/legal/"
+  "README.md"
+  "apps/web-platform/app/"
+  "apps/web-platform/public/"
+  "apps/web-platform/components/"
+  "apps/web-platform/lib/legal/disclosures.ts"
+  "apps/web-platform/lib/messages/"
+  "glob:plugins/soleur/skills/*/SKILL.md"
+  "plugins/soleur/agents/"
+  "plugins/soleur/README.md"
+  "plugins/soleur/.claude-plugin/plugin.json"
+  "plugins/soleur/.claude-plugin/agents.manifest.json"
+  ".claude-plugin/marketplace.json"
+  "knowledge-base/marketing/"
+  "knowledge-base/legal/public-security-claim-ledger.md"
+  "scripts/encryption-posture-ledger.json"
+  "scripts/lib/encryption_posture/"
+  "scripts/pqc-public-claim-guard.test.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+# CLA archival SHA-512 chain-anchor CLI & workflow wiring tests (#13779).
+AFFECTED_APPS_CLA_EVIDENCE_SCRIPTS_CLA_ARCHIVAL_ANCHOR_TEST_SH_PATHS=(
+  "apps/cla-evidence/scripts/cla-archival-anchor.sh"
+  "apps/cla-evidence/scripts/cla-archival-anchor.test.sh"
+  ".github/workflows/cla-evidence-timestamp.yml"
+  "scripts/lib/test-affected-paths.sh"
+)
+# Keyward v2 hybrid Ed25519+ML-DSA-65 2027-06-30 deadline probe tests (#13779 / #14965).
+AFFECTED_SCRIPTS_FOLLOWTHROUGHS_KEYWARD_MLDSA_TRIGGER_14965_PATHS=(
+  "scripts/followthroughs/keyward-mldsa-trigger-14965.sh"
+  "scripts/followthroughs/keyward-mldsa-trigger-14965.test.sh"
   "scripts/lib/test-affected-paths.sh"
 )
 

@@ -6148,6 +6148,8 @@ if want_scripts; then
   run_suite "scripts/image-cve-verdict-consumers" bash scripts/image-cve-verdict-consumers.test.sh
   run_suite "scripts/image-cve-triage" bash scripts/image-cve-triage.test.sh
   run_suite "scripts/image-cve-public-claim-guard" bash scripts/image-cve-public-claim-guard.test.sh
+  # ADR-343 §2 C5 whole-surface PQC public-claim & C1 merge-base anti-self-certification guard (#13779).
+  run_suite "scripts/pqc-public-claim-guard" bash scripts/pqc-public-claim-guard.test.sh
   # Egress audit rollup retention/freshness probe (#9545, ADR-288): hermetic (curl PATH shim, stub gateway
   # query); scripts/*.test.sh is not in SUITE_GLOBS, so it is registered explicitly.
   run_suite "scripts/egress-audit-retention-check" bash scripts/egress-audit-retention-check.test.sh
@@ -6720,6 +6722,8 @@ if want_scripts; then
   # #12738: exit-code harness for the inngest write-token revisit probe (notify-only; exits 2, 3 or
   # 5, never 0 or 1). Registered explicitly (orphan-suite class above).
   run_suite "scripts/inngest-write-token-revisit-12738" bash scripts/followthroughs/inngest-write-token-revisit-12738.test.sh
+  # #13779 / #14965: Keyward v2 hybrid Ed25519+ML-DSA-65 2027-06-30 deadline probe (notify-only; always exits 5).
+  run_suite "scripts/followthroughs/keyward-mldsa-trigger-14965" bash scripts/followthroughs/keyward-mldsa-trigger-14965.test.sh
   # #13198: exit-code and wording harness for the legacy Cloudflare account's final-charge reminder (notify-only;
   # exits 5, 78 under xtrace, never 0 or 1). Registered explicitly (orphan-suite class above).
   run_suite "scripts/legacy-cf-final-charge-13198" bash scripts/followthroughs/legacy-cf-final-charge-13198.test.sh

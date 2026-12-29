@@ -216,6 +216,41 @@ jobs:
             exit 1
           fi
 
+      # Build and verify sibling cumulative SHA-512 archival chain anchor (#13779, CTO T1).
+      # Zero R2 credentials in step env (least privilege). Runs strictly AFTER FreeTSA
+      # verification and BEFORE WORM R2 upload so a broken chain never seals to R2.
+      - name: Build and verify SHA-512 archival chain anchor
+        env:
+          YYYY_MM: ${{ steps.month.outputs.yyyy_mm }}
+        run: |
+          set -euo pipefail
+          git fetch origin cla-signatures --quiet
+          if git ls-tree -r origin/cla-signatures -- timestamps/ | awk '$1 == "120000" { found=1 } END { exit !found }'; then
+            echo "::error::Refusing symlink entry under origin/cla-signatures timestamps/"
+            exit 1
+          fi
+          vdir="$(mktemp -d)"
+          trap 'rm -rf "$vdir"' EXIT
+          mkdir -p "$vdir/timestamps"
+          ts_entries="$(git ls-tree -r --name-only origin/cla-signatures -- timestamps/)"
+          if [[ -n "$ts_entries" ]]; then
+            git archive origin/cla-signatures timestamps | tar -x -C "$vdir"
+          fi
+          bash apps/cla-evidence/scripts/cla-archival-anchor.sh build \
+            --yyyy-mm "$YYYY_MM" \
+            --manifest out/manifest.jsonl \
+            --tsr out/response.tsr \
+            --timestamps-dir "$vdir/timestamps" \
+            --out out/chain-anchor.json
+          mkdir -p "$vdir/timestamps/${YYYY_MM}"
+          cp out/manifest.jsonl "$vdir/timestamps/${YYYY_MM}/manifest.jsonl"
+          cp out/response.tsr "$vdir/timestamps/${YYYY_MM}/manifest.tsr"
+          cp out/chain-anchor.json "$vdir/timestamps/${YYYY_MM}/chain-anchor.json"
+          bash apps/cla-evidence/scripts/cla-archival-anchor.sh verify-chain \
+            --timestamps-dir "$vdir/timestamps" \
+            --freetsa-ca apps/cla-evidence/freetsa/cacert.pem \
+            --freetsa-tsa apps/cla-evidence/freetsa/tsa.crt
+
       # Upload both artifacts to R2 at timestamps/<yyyy-mm>/ under a per-run
       # versioned key (manifest-<run_id>-<attempt>.{jsonl,tsr}): the bucket's
       # Lock Rule seals every written object, so a fixed monthly key would make
@@ -238,6 +273,9 @@ jobs:
           aws --endpoint-url "$R2_ENDPOINT" s3 cp out/response.tsr \
             "s3://${R2_BUCKET}/timestamps/${YYYY_MM}/manifest-${RUN_ID}-${RUN_ATTEMPT}.tsr" \
             --content-type application/timestamp-reply
+          aws --endpoint-url "$R2_ENDPOINT" s3 cp out/chain-anchor.json \
+            "s3://${R2_BUCKET}/timestamps/${YYYY_MM}/chain-anchor-${RUN_ID}-${RUN_ATTEMPT}.json" \
+            --content-type application/json
 
       # Persist via PR-with-auto-merge to the cla-signatures branch (learning
       # #3 — direct push from github-actions[bot] is rejected by the CLA
@@ -267,7 +305,8 @@ jobs:
           mkdir -p "timestamps/${YYYY_MM}"
           cp out/manifest.jsonl "timestamps/${YYYY_MM}/manifest.jsonl"
           cp out/response.tsr "timestamps/${YYYY_MM}/manifest.tsr"
-          git add "timestamps/${YYYY_MM}/manifest.jsonl" "timestamps/${YYYY_MM}/manifest.tsr"
+          cp out/chain-anchor.json "timestamps/${YYYY_MM}/chain-anchor.json"
+          git add "timestamps/${YYYY_MM}/manifest.jsonl" "timestamps/${YYYY_MM}/manifest.tsr" "timestamps/${YYYY_MM}/chain-anchor.json"
 
           # If a prior run for the same month already landed identical bytes,
           # there is nothing to commit; exit cleanly. The R2 upload above is
