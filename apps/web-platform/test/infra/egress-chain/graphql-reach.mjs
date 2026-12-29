@@ -339,6 +339,7 @@ function checks(ask, targets, captures) {
       if (odd) return unknown(odd);
       if (words.length > 0) return fail(words[0]);
       if (!data.node) return unknown("no-target");
+      if (data.node.statusCheckRollup === undefined) return unknown("no-data");
       const contexts = data.node.statusCheckRollup?.nodes?.[0]?.commit?.statusCheckRollup?.contexts;
       if (!contexts) return fail("no-rollup");
       if (contexts.nodes.some((context) => context?.__typename === "StatusContext")) return pass("status-shown");

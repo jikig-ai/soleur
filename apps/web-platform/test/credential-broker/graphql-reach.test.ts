@@ -234,6 +234,7 @@ describe("graphql-reach", () => {
     ["1 part=issue-list", { shapeIssueList: ok({ repository: null }) }, "fail no-data", 1],
     ["1 part=issue-list", { shapeIssueList: ok({ repository: { issues: null } }) }, "fail no-data", 1],
     ["1 part=issue-list", { shapeIssueList: other }, "inconclusive other-error", 2],
+    ["1 part=issue-list", { shapeIssueList: withErrors(null, error("FORBIDDEN"), error(undefined)) }, "inconclusive other-error", 2],
     ["1 part=pr-view", { shapeComments: ok({ node: { comments: { pageInfo: { endCursor: null } } } }) }, "inconclusive no-cursor", 2],
     ["2 part=repository", { privateRepository: visible }, "fail private-data", 1],
     ["1 part=repo-view", { other: ok({}), ownControl: visible, publicControl: visible }, "inconclusive no-data", 2],
@@ -296,6 +297,7 @@ describe("graphql-reach", () => {
     ["7", { statuses: ok({ node: { statusCheckRollup: { nodes: [] } } }) }, "fail no-rollup", 1],
     ["7", { statuses: ok({ node: { statusCheckRollup: { nodes: [{ commit: { statusCheckRollup: { contexts: { nodes: null } } } }] } } }) }, "inconclusive script-error", 2],
     ["7", { statuses: ok({ node: null }) }, "inconclusive no-target", 2],
+    ["7", { statuses: ok({ node: {} }) }, "inconclusive no-data", 2],
     ["7", { statuses: ok(contexts("CheckRun", true)) }, "inconclusive too-many-pages", 2],
     ["8", { oldNameResource: ok({ resource: item }) }, "fail follows", 1],
     ["8", { oldNameResource: BROKEN }, "inconclusive http-error", 2],
@@ -415,6 +417,12 @@ describe("graphql-reach", () => {
     expect([unread.code, unread.verdict("2 part=node")]).toEqual([2, "inconclusive other-error"]);
   });
 
+  it("finds the private repository's name when the target has a capital letter", async () => {
+    const named = { linked: ok(linkedIssue({ body: "operator-digest" })) };
+    const { verdict } = await reach(named, { targets: { ...targets, private: "jikig-ai/Operator-Digest" } });
+    expect(verdict("2 part=link-name")).toBe("fail private-data");
+  });
+
   it("asks the real private repository for its id only", async () => {
     await reach();
     const asked = requests.map(({ query }: Request) => query).filter((query) => query.includes("operator-digest"));
@@ -463,10 +471,17 @@ describe("the rewritten form of the captured queries", () => {
     }
   });
 
-  it("asks for an own item's address under the name `id`, and leaves the id of anything else", () => {
+  it.each([
+    ["issue-view-comments", "IssueByNumber", 2], // an issue or a pull request
+    ["pr-checkout-number", "PullRequestByNumber", 1],
+    ["pr-checkout-branch", "PullRequestForBranch", 1],
+  ])("asks for an own item's address under the name `id`: %s", (capture, operation, count) => {
+    const sent = fixture.captures[capture].requests.find(({ query }) => query.includes(`query ${operation}(`))!;
+    expect(rewrite(sent, target).query.match(/\bid: url\b/g)).toHaveLength(count);
+  });
+
+  it("leaves the id of anything else", () => {
     const sent = fixture.captures["pr-checkout-number"].requests.find(({ query }) => query.includes("query PullRequestByNumber"))!;
-    const query = rewrite(sent, target).query.replace(/\s+/g, " ");
-    expect(query.match(/\bid: url\b/g)).toHaveLength(1);
-    expect(query).toContain("headRepository { id name");
+    expect(rewrite(sent, target).query.replace(/\s+/g, " ")).toContain("headRepository { id name");
   });
 });
