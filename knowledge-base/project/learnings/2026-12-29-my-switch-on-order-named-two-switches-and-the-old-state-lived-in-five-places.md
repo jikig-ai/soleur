@@ -27,7 +27,7 @@ The order was wrong in a way that no test could show. The old state also lived i
 4. the mirror **in the running process**, which is the value from its start;
 5. a session that is already open, which keeps the token it was given.
 
-With list and flag right and 4 or 5 old, an enrolled workspace still got the token that the feature exists to remove. Five of the 18 review
+With list and flag right and 4 or 5 old, an enrolled workspace would still get the token that the feature exists to remove. Five of the 18 review
 seats found a piece of it: architecture (4), user impact and the path map (5), security (a wrong id in 1), code quality (as a question).
 
 ## Solution
@@ -81,6 +81,11 @@ Two smaller ones from the same review:
 12. **Forwarded from planning:** one command blocked by an unpushed commit, no product test during planning, six plan reviewers instead of the
     full set. Recovery: pushed; the tests ran in the work phase.
     **Prevention:** none needed.
+13. **The legal attestation answered the triggers of this issue's own audits only.** Audits of other issues had triggers that fire on the same
+    merge (any commit under `server/approval/`, any edit to the three public documents). A reader of the last commits found it. Recovery: the
+    CLO agent swept every audit and answered them in the same file.
+    **Prevention:** ask for an attestation with the sweep in the request: every file in `knowledge-base/legal/audits/` that has
+    re-evaluation triggers, each held against `git diff --name-only origin/main...HEAD`.
 
 ## Related
 
