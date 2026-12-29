@@ -27,14 +27,14 @@ That query has more than 1,000 tokens, so the token limit refused it, and two mu
 
 ## Solution
 
-- For strings, repository names, item addresses and variable names, find the largest query that passes and check that one more use would still have fitted. Then the
+- For each kind of text whose length the client chooses (strings, names, item addresses, enums, object keys), find the largest query that passes and check that one more use would still have fitted. Then the
   count refused it, not the final check. A count that is too low lets queries through until the final check stops them, and the test turns red.
 - For the count itself, use an input where only the count can give the answer: the project-cards bomb is refused with `graphql-form` if the
   walk stops, and with `graphql-projects` if it goes on.
 - Keep the input of a limit test below every other limit, and measure it: 100 uses are 842 of 1,000 tokens, 200 are 1,042.
-- Run one mutant for each amount that is charged, and read which test turns red. Six small ones have no test of their own: the type of an
-  inline fragment, the name in `__type`, `isRequired`, the 8 bytes for each value, a number or enum, and the key of an object. If one of them is
-  wrong, only the early stop suffers: the final check still limits what is sent.
+- Run one mutant for each amount that is charged, and read which test turns red. Four small ones have no test of their own: the type of an
+  inline fragment, the name in `__type`, `isRequired`, and the 8 bytes for each value. If one of them is wrong, only the early stop
+  suffers: the final check still limits what is sent.
 
 ## Key Insight
 

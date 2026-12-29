@@ -445,6 +445,8 @@ describe("limits", () => {
     ["a repository's names", `repository(owner: "${owner}", name: "${name}") { id }`],
     ["the address of an item", `node(id: "https://github.com/${OTHER}/pull/1") { ... on PullRequest { number } }`],
     ["the name of a variable", `repository(owner: "example-owner", name: "example-repo") { pullRequests(headRefName: $${LONG}, first: 1) { totalCount } }`, `query($${LONG}: String = "main") `],
+    ["the name of an enum", `repository(owner: "example-owner", name: "example-repo") { issues(first: 1, orderBy: ${LONG}) { totalCount } }`],
+    ["the key of an object", `repository(owner: "example-owner", name: "example-repo") { issues(first: 1, orderBy: { ${LONG}: 1 }) { totalCount } }`],
   ])("the size that is counted is never less than the size that is written: %s", (_what, costly, head = "") => {
     const sizes = Array.from({ length: 400 }, (_, i) => rewriteGraphqlRead(bytes({ query: `${head}{ ${"...f ".repeat(i + 1)} } fragment f on Query { ${costly} }` }), [...OWN, OTHER])).map((read) => (read.ok ? read.body.length : read.subreason));
     const written = sizes.filter((size) => typeof size === "number");

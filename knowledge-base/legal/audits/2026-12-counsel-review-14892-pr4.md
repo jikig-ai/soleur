@@ -7,7 +7,7 @@ pr: 14894
 related: [11637, 13946, 14436, 14745, 14898, 14903, 14942, 9853]
 head_read: "f712f3840693ba75e3d2af726adca7f6272f505b"
 merge_base: "e4d0d790a68fef2f451419944a780c4c27070696 (main at the time of the read)"
-status: "SIGNED-OFF WITH OPEN CONDITIONS (CLO-agent-attested, Soleur-as-tenant-zero v1): C1 to C5 are open"
+status: "SIGNED-OFF WITH OPEN CONDITIONS (CLO-agent-attested, Soleur-as-tenant-zero v1): C1 to C4 are open"
 disposition: "BLOCKED for the merge of PR #14894 until C1, C2, C4 and C5 are met, the text of C3 is ready, and the evidence for C1 and C2 is in the PR body; DISCHARGED for that merge from then on, with no new attestation (void if unmerged). It covers no flag-on, in dev or in production. Internal CLO-agent attestation on draft material, not external legal advice."
 brand_survival_threshold: single-user incident
 in_pr_conditions:
