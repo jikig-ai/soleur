@@ -775,7 +775,8 @@ base_exists=0 head_exists=0 base_planned=0'
   has "main: the nested root is named" "$C" "**Changed but not compared here (1)**"
   hasnt "main: a test file is not listed" "$C" "some.test.sh"
   has "main: the run link" "$C" "(https://example.invalid/o/r/actions/runs/7)"
-  has "main: the commit ids are the two parents" "$C" "head $(git_fixture_env "$WORK/case-main/repo"; git -C "$WORK/case-main/repo" rev-parse --short=10 'HEAD^2')"
+  head_id="$(git_fixture_env "$WORK/case-main/repo" && git -C "$WORK/case-main/repo" rev-parse --short=10 'HEAD^2')" || exit 2
+  has "main: the commit ids are the two parents" "$C" "head $head_id"
   eq "main: the backend is local on both sides" "$(grep -c '^pr-stateless-plan: side=\(base\|head\) backend=local$' "$WORK/run-main/log")" "2"
   eq "main: Terraform sees the closed environment and nothing else" "$(environment_of main)" "$ENVIRONMENT"
   eq "main: the live token reaches Terraform (positive control)" "$(sort -u "$WORK/run-main/token")" "$LIVE"
