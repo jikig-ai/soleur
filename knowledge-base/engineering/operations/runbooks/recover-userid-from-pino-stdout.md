@@ -250,14 +250,16 @@ the corrections above; the measurement they would have called for is the one
    which is the same Art. 5(2) defect this runbook's own §Re-verification
    triggers preamble is about, one step earlier. It now fires on any change to
    the **`docker run --log-driver` / `--log-opt` invocation** at **any** of its
-   three sites: `apps/web-platform/infra/cloud-init.yml` (host birth) and
-   `apps/web-platform/infra/ci-deploy.sh` (TWO sites — the per-deploy path that
-   starts the live container on every merge). Anchoring on `cloud-init.yml`
+   four sites: `apps/web-platform/infra/cloud-init.yml` (host birth) and
+   `apps/web-platform/infra/ci-deploy.sh` (THREE sites — two on the per-deploy
+   path that starts the live container on every merge, and, since #12870, the
+   one-off container `soleur-worktree-flush`). Anchoring on `cloud-init.yml`
    alone, as the first re-scope did, reproduces the original miss one file over:
    fresh hosts would keep journald while the live production container silently
    fell back to the json-file daemon default, and nothing would fire.
    `apps/web-platform/infra/vector.toml` already recorded that both files start
-   the container. *Not fired since re-scoping.*
+   the container. **FIRED 2026-12-28** (#12870, the fourth site), discharged by
+   the dated note in PA-8 §(f).
 3. **Off-host log shipper introduction** — fires when any of `promtail`,
    `vector`, `fluent`, `filebeat`, `rsyslog` is added to the infra.
    **FIRED 2026-06-02** — Vector, `[sources.app_container_journald]` (#4786).

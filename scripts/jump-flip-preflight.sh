@@ -30,7 +30,7 @@
 # until CF_API_TOKEN_TUNNEL_READ and CF_TUNNEL_ID are provisioned in prd_terraform). With committed holders exactly
 # {bastion, web-2} (#12867 PR 2, ADR-289 addendum 2026-12-21) it wants exactly two live connectors, one of them the
 # bastion's latest identity id for the READY bastion server (the newest replace's or birth's ##[notice], via _live_load), read from
-# Sentry bastion-identity (dataset=errors, 48 h) by the production replace guard's own reader _bhrg_cg_sent_id with
+# Sentry bastion-identity (dataset=errors, 72 h) by the production replace guard's own reader _bhrg_cg_sent_id with
 # SENTRY_ISSUE_RO_TOKEN bound only inside an env-scrubbed subshell; the other is web-2 by elimination. A committed set
 # naming more than one web host, or a web host other than web-2, is bad. UF-b NO_SESSIONS is unverified, never ok.
 #
@@ -1070,7 +1070,7 @@ _census_two() { # <live count> <tunnel-connections JSON line>
     return
   fi
   local here="live=$(_census_csv "${p8[@]}")"
-  if [[ "$out" == none ]]; then bad "bastion_no_identity_48h server=$LIVE_SERVER ready_run=$READY_RUN $here"; return; fi
+  if [[ "$out" == none ]]; then bad "bastion_no_identity_72h server=$LIVE_SERVER ready_run=$READY_RUN $here"; return; fi
   local id_re='^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}) ([1-9][0-9]{0,11}|-)$'
   [[ "$out" =~ $id_re ]] || { unv "identity reader output malformed"; return; }
   local sent="${BASH_REMATCH[1]}" ep="${BASH_REMATCH[2]}" b w e i stale=0
