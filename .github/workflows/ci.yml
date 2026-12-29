@@ -1546,7 +1546,7 @@ jobs:
     # (run 34774037658: buildkit 9s, `npm ci` 33s, `next build` 44s), against 1m53s-2m00s
     # for the full-checkout form it replaced (#8020 measured max 2.2m). The `cli-tools` step
     # below adds about a minute (npm registry only): >=3x headroom. The runner stage is not
-    # built here (apt, cli.github.com and the Playwright CDN would sit inside a required
+    # built here (apt, gh's release page and the Playwright CDN would sit inside a required
     # aggregate); it is FROM `cli-tools`, which holds both global installs the release layers.
     timeout-minutes: 10
     runs-on: ubuntu-24.04

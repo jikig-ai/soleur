@@ -119,7 +119,7 @@ import {
   isPreExecSandboxDenialOutput,
   BASH_UNAVAILABLE_NOTICE,
 } from "./sandbox-startup-classifier";
-import { redactCommandForDisplay } from "../lib/safety/redaction-allowlist";
+import { redactCommandForDisplay, redactOutputForDisplay } from "../lib/safety/redaction-allowlist";
 import { CC_ROUTER_TIER3_DENYLIST } from "./tool-tiers";
 import { formatAssistantText } from "@/lib/format-assistant-text";
 import { sanitizeToolNameForLog } from "@/lib/tool-name-sanitize";
@@ -6336,7 +6336,7 @@ async function dispatchSoleurGoInner(
 
         // 3) Redact the (capped) output at the emit boundary + probe.
         const redactedOutput = probeRedactionFallthrough(
-          redactCommandForDisplay(totalCapped.text),
+          redactOutputForDisplay(totalCapped.text),
           { userId, conversationId, field: "output" },
         );
 

@@ -8,7 +8,7 @@ import {
   warnSilentFallback,
   mirrorWarnWithDebounce,
 } from "@/server/observability";
-import { redactGithubSourcedText } from "@/lib/safety/redaction-allowlist";
+import { redactOutputForDisplay } from "@/lib/safety/redaction-allowlist";
 import { emitClaudeCostMarker } from "@/server/claude-cost-marker";
 import { emitCronTier2Deferred } from "@/server/cron-liveness-marker";
 import {
@@ -1591,7 +1591,7 @@ const SENTRY_TAIL_CHARS = 4000;
  * `undefined` for empty/absent input so callers can omit the key entirely.
  */
 export function formatTailForSentry(tail?: string): string | undefined {
-  const scrubbed = redactGithubSourcedText(tail ?? "").slice(-SENTRY_TAIL_CHARS);
+  const scrubbed = redactOutputForDisplay(tail ?? "").slice(-SENTRY_TAIL_CHARS);
   return scrubbed || undefined;
 }
 
@@ -1784,7 +1784,7 @@ const DEFAULT_AUDIT_TAIL_CHARS = 500;
 // the inline-code table cell into rendered markdown (image-autofetch / banner
 // injection). Mirrors the github-sourced-text redaction discipline.
 export function formatTailForIssue(tail: string | undefined): string {
-  const scrubbed = redactGithubSourcedText(tail ?? "").slice(
+  const scrubbed = redactOutputForDisplay(tail ?? "").slice(
     -DEFAULT_AUDIT_TAIL_CHARS,
   );
   if (!scrubbed) return "(empty)";

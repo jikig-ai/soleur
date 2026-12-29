@@ -24,19 +24,27 @@
 # #12167), so every reference is `[0]`. All four resources ride the per-merge saved
 # plan in apply-web-platform-infra.yml (key and cert together: a cert in prd without
 # its key is unusable). SOLEUR_PROXY_BIND is not a Doppler value; ci-deploy.sh
-# resolves it per host. Rationale and flip record: the ADR-118 amendment (#8754).
+# resolves it per host. Rationale and flip record: the ADR-118 amendment (#8754),
+# superseded for zero-downtime cert rotation by the ADR-118 #13778 addendum
+# (prevent_destroy + ignore_changes + roster postcondition; rotate via 3-PR
+# PROXY_TLS_CA_ACCEPT_ALSO in knowledge-base/engineering/operations/runbooks/proxy-tls-rotation.md).
 
 resource "tls_private_key" "proxy_server" {
   count = var.host_proxy_tls_enabled ? 1 : 0
 
   algorithm   = "ECDSA"
   ecdsa_curve = "P256"
+
+  lifecycle {
+    prevent_destroy = true
+  }
 }
 
 resource "tls_self_signed_cert" "proxy_server" {
   count = var.host_proxy_tls_enabled ? 1 : 0
 
-  private_key_pem = tls_private_key.proxy_server[0].private_key_pem
+  private_key_pem   = tls_private_key.proxy_server[0].private_key_pem
+  is_ca_certificate = false
 
   subject {
     common_name  = "soleur-web-proxy"
@@ -48,15 +56,27 @@ resource "tls_self_signed_cert" "proxy_server" {
   ip_addresses = [for h in values(var.web_hosts) : h.private_ip]
   dns_names    = concat(keys(var.web_hosts), ["localhost"])
 
-  # 10 years — long-lived by design (no rotation cron; ADR-068 amendment).
+  # 10 years — long-lived by design (no automatic early renewal; ADR-118 #13778 addendum).
   validity_period_hours = 87600
-  early_renewal_hours   = 720
 
   allowed_uses = [
     "digital_signature",
     "key_encipherment",
     "server_auth",
   ]
+
+  lifecycle {
+    prevent_destroy = true
+    ignore_changes  = [ip_addresses, dns_names]
+    postcondition {
+      condition = (
+        alltrue([for h in values(var.web_hosts) : contains(self.ip_addresses, h.private_ip)]) &&
+        alltrue([for k in keys(var.web_hosts) : contains(self.dns_names, k)]) &&
+        contains(self.dns_names, "localhost")
+      )
+      error_message = "var.web_hosts IP or DNS SANs drifted from proxy_server cert; rotate via 3-PR _next procedure (knowledge-base/engineering/operations/runbooks/proxy-tls-rotation.md) before adding/renaming hosts."
+    }
+  }
 }
 
 # Private key → Doppler `prd` (RUNTIME secret; same rationale + config as the

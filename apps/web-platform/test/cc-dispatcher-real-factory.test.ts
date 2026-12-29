@@ -3171,6 +3171,7 @@ const EXPECTED_SA_ACCOUNTS = Array.from(
       SOLEUR_DISABLE_DESTRUCTIVE_GUARD: "1",
       SOLEUR_DISABLE_REVIEW_SEAT_GUARD: "1",
       LAUNCH_CHECK_HEADLESS: "1",
+      GH_TELEMETRY: "false", // added by hand: #14892 turns off the usage data that gh sends to GitHub
       PATH: "/usr/bin:/bin",
       NODE_ENV: "test",
       LANG: "C.UTF-8",

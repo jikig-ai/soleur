@@ -343,6 +343,7 @@ plugins/soleur/test/pr-fanout-ledger.test.sh	2
 plugins/soleur/test/pr-overlap-preflight.test.sh	5
 plugins/soleur/test/preflight-check10-suite-integrity.test.sh	8
 plugins/soleur/test/proc.test.sh	10
+plugins/soleur/test/push-after-commit.test.sh	8
 plugins/soleur/test/r2-cla-evidence-move.test.sh	6
 plugins/soleur/test/r2-luks-header-move.test.sh	1
 plugins/soleur/test/r2-mint-receive.test.sh	5
@@ -512,7 +513,7 @@ scripts/followthrough-varq-ban	3
 scripts/followthrough-varq-ban-live	10
 scripts/followthroughs/archive-kb-staged-rename-9136	12
 scripts/followthroughs/ci-push-dedupe-soak-9512	12
-scripts/followthroughs/claude-5-6-watch-14844	8
+scripts/followthroughs/claude-5-6-watch-14844	1
 scripts/followthroughs/debug-probe-residue-budget-13882	5
 scripts/followthroughs/discord-blog-webhook-fallback	4
 scripts/followthroughs/dispatch-recovery-sweeper-11211	9
@@ -567,7 +568,7 @@ scripts/inngest-probe-heartbeat-feeder	6
 scripts/inngest-provision-unit-8562	9
 scripts/inngest-restart-age-gate	11
 scripts/inngest-restart-poll-classify	3
-scripts/inngest-tls-soak-10136	1
+scripts/inngest-stunnel-pqc-13778	1
 scripts/inngest-write-token-revisit-12738	9
 scripts/inngest-zot-boot-7462	12
 scripts/inngest-zot-client-authz-6500	3
