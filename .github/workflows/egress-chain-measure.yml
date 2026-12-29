@@ -187,7 +187,7 @@ jobs:
       - name: The hook bundle boots in the runner image (F80)
         run: |
           set -euo pipefail
-          out="$(docker run --rm --entrypoint "" egress-chain-measure:runner /bin/sh -c 'd=$(mktemp -d) && mkfifo "$d/ch" && exec 3<>"$d/ch" && timeout 5 node --max-old-space-size=128 /app/infra/egress-hook.mjs --chain-dir "$d" 2>&1; echo "rc=$?"')"
+          out="$(docker run --rm --entrypoint "" egress-chain-measure:runner /bin/sh -c 'd=$(mktemp -d) && mkfifo "$d/ch" && exec 3<>"$d/ch" && timeout 5 node --max-old-space-size=128 --max-semi-space-size=4 /app/infra/egress-hook.mjs --chain-dir "$d" 2>&1; echo "rc=$?"')"
           if [[ "$out" != "rc=124" ]]; then
             echo "::error::EGRESS_CHAIN_MEASURE_FAIL row=hook-boot expected the hook to wait for its handshake (rc=124, no output); got: ${out//$'\n'/ | }"
             exit 1

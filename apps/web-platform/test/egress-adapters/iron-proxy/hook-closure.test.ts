@@ -286,7 +286,7 @@ describe("boot: the built hook bundle", () => {
     await esbuild.build({ ...(build.HOOK_BUNDLE_OPTIONS as object), outfile: bundle, write: true });
     const certs = mintCerts(dir, work);
 
-    const hook = spawn(process.execPath, ["--max-old-space-size=128", bundle, "--chain-dir", dir], {
+    const hook = spawn(process.execPath, ["--max-old-space-size=128", "--max-semi-space-size=4", bundle, "--chain-dir", dir], {
       stdio: ["ignore", "pipe", "pipe", "pipe"],
       detached: true,
       env: { PATH: process.env.PATH ?? "/usr/bin:/bin" } as unknown as NodeJS.ProcessEnv,

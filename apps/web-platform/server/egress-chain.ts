@@ -138,6 +138,8 @@ export const EGRESS_INJECTOR_PATH = "/app/bin/egress-injector";
 export const EGRESS_HOOK_BUNDLE = "infra/egress-hook.mjs";
 /** The hook's V8 heap ceiling (R16). */
 export const HOOK_MAX_OLD_SPACE_MB = 128;
+/** V8's default of 16 lets short-lived memory grow past R16 under a burst of GraphQL queries at their limits (#14892, row `rss-budget`). */
+export const HOOK_MAX_SEMI_SPACE_MB = 4;
 /** The hook's whole environment (CTO Q6): an allowlist, so no proxy variable in any case can reach the hook or the injector. */
 export const HOOK_ENV_KEYS = Object.freeze(["PATH"] as const);
 
@@ -1469,7 +1471,7 @@ export async function spawnEgressChain(input: EgressChainSpawnInput, ioOverrides
     // file only when the host `core_pattern` is not a pipe: the kernel ignores RLIMIT_CORE for a piped handler (systemd-coredump,
     // apport), which must honour the limit itself (host `core_pattern` read-back, #13946).
     step = "hook";
-    const proc = io.spawn(PRLIMIT_BIN, ["--core=0", "--", io.nodePath(), `--max-old-space-size=${HOOK_MAX_OLD_SPACE_MB}`, rt.hookPath, HOOK_CHAIN_DIR_FLAG, rt.dir], {
+    const proc = io.spawn(PRLIMIT_BIN, ["--core=0", "--", io.nodePath(), `--max-old-space-size=${HOOK_MAX_OLD_SPACE_MB}`, `--max-semi-space-size=${HOOK_MAX_SEMI_SPACE_MB}`, rt.hookPath, HOOK_CHAIN_DIR_FLAG, rt.dir], {
       detached: true,
       env: hookEnv(),
       stdio: ["ignore", "pipe", "pipe", "pipe"],

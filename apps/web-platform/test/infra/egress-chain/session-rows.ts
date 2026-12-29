@@ -46,6 +46,7 @@ import pino from "pino";
 
 import { CREDENTIAL_VEND_TOOL } from "@/server/approval/tools";
 import { canonicalizeVendAction, computeActionHashWithKey } from "@/server/approval/canonical";
+import { GRAPHQL_MAX_BODY_BYTES, rewriteGraphqlRead } from "@/server/credential-broker/graphql-read";
 import { BROKER_TOKEN_PERMISSIONS } from "@/server/credential-broker/session-scope";
 import { GITHUB_INJECT_HOSTS } from "@/server/credential-broker/inject-hosts";
 import { BROKER_LIVE_PROMPT_ADDENDUM, DEFAULT_BRANCH_COMMAND, NEW_COMMITS_COMMAND, OPEN_PR_COMMAND, OPEN_PRS_COMMAND, vendAgentText } from "@/server/credential-broker/vend-agent-text";
@@ -936,8 +937,8 @@ ROWS["chain-live"] = async ({ main: c }) => {
     chainDirMode: c.dir ? (statSync(c.dir).mode & 0o777).toString(8) : null,
     chainRootUnderDevShm: c.dir.startsWith(`${EGRESS_CHAIN_ROOT}/`),
   };
-  const ok = c.ok && st?.state === "live" && hookArgv[1] === "--max-old-space-size=128" && observed.injectorInHookGroup && observed.chainDirMode === "700" && observed.chainRootUnderDevShm;
-  return { verdict: verdict(ok), expected: { ok: true, state: "live", hookHeap: "--max-old-space-size=128", injectorInHookGroup: true, chainDirMode: "700" }, observed };
+  const ok = c.ok && st?.state === "live" && hookArgv.slice(1, 3).join(" ") === "--max-old-space-size=128 --max-semi-space-size=4" && observed.injectorInHookGroup && observed.chainDirMode === "700" && observed.chainRootUnderDevShm;
+  return { verdict: verdict(ok), expected: { ok: true, state: "live", hookHeap: "--max-old-space-size=128 --max-semi-space-size=4", injectorInHookGroup: true, chainDirMode: "700" }, observed };
 };
 
 /** CTO R2 (D2, Gate B-3): the hook is spawned through `prlimit --core=0`, and the injector inherits the limit from it, so
@@ -1534,15 +1535,56 @@ ROWS["channel-timeout"] = async () => {
   }
 };
 
-/** R16: hook + injector RSS against the per-chain budget, after the rows above ran their traffic through this chain. */
+const GRAPHQL_URL = "https://api.github.com/graphql";
+/** The dearest query the read check lets pass: near 1,000 tokens, a body of 16 KiB, and names as long as its limit on the new text allows (#14892). */
+function graphqlAtTheLimits(repository: string): string {
+  const [owner, name] = repository.split("/");
+  const query = (aliasLength: number) => {
+    const fields = Array.from({ length: 290 }, (_, i) => `${`a${i}`.padEnd(aliasLength, "x")}:number`).join(" ");
+    return JSON.stringify({ query: `{ repository(owner: "${owner}", name: "${name}") { pullRequest(number: 1) { ...f ... { ...f } ... { ...f } } } } fragment f on PullRequest { ${fields} }` });
+  };
+  const passes = (body: string) => rewriteGraphqlRead(Buffer.from(body), [repository]).ok;
+  let length = 4;
+  while (passes(query(length + 1))) length += 1;
+  return query(length).padEnd(GRAPHQL_MAX_BODY_BYTES, " ");
+}
+/** A short text that stands for a million fields: each fragment uses the next one twice (security review). */
+function graphqlBomb(repository: string): string {
+  const [owner, name] = repository.split("/");
+  const levels = Array.from({ length: 20 }, (_, i) => `fragment f${i} on PullRequest { ...f${i + 1} ...f${i + 1} }`).join(" ");
+  return JSON.stringify({ query: `{ repository(owner: "${owner}", name: "${name}") { pullRequest(number: 1) { ...f0 } } } ${levels} fragment f20 on PullRequest { number }` });
+}
+/** Sends one body `count` times, 32 at a time, and gives how often each status came back. */
+async function graphqlBurst(c: Chain, body: string, count: number): Promise<{ statuses: Record<string, number>; ms: number }> {
+  const file = join(c.home, `graphql-${randomBytes(4).toString("hex")}.json`);
+  writeFileSync(file, body);
+  const r = await run("curl", ["-sS", "-Z", "--parallel-max", "32", "-o", "/dev/null", "-w", "%{http_code}\\n", "--proxy", proxyUrl(c), "--cacert", c.caBundle, "-m", "60", "-H", `Authorization: token ${c.standIn}`, "-H", "Content-Type: application/json", "--data-binary", `@${file}`, `${GRAPHQL_URL}#[1-${count}]`], { env: { PATH: process.env.PATH }, timeoutMs: 90_000 });
+  const statuses: Record<string, number> = {};
+  for (const code of r.stdout.split("\n").filter(Boolean)) statuses[code] = (statuses[code] ?? 0) + 1;
+  return { statuses, ms: r.ms };
+}
+
+/** R16: hook + injector RSS against the per-chain budget, after the rows above ran their traffic through this chain, and after 400
+ *  GraphQL queries at the limits of the read check and a fragment bomb (#14892). */
 ROWS["rss-budget"] = async ({ main: c }) => {
+  const before = { hookPeakKb: procStatusKb(c.hookPid, "VmHWM"), injectorPeakKb: procStatusKb(c.injectorPid, "VmHWM") };
+  resetRecords();
+  const atTheLimits = graphqlAtTheLimits("o/r");
+  const passed = await graphqlBurst(c, atTheLimits, 400);
+  const sent = S.upstream.filter((u) => u.url === "/graphql");
+  const bombs = await graphqlBurst(c, graphqlBomb("o/r"), 40);
+  const graphql = {
+    queryBytes: atTheLimits.length, passed, bombs, upstream: sent.length, upstreamAfterBombs: S.upstream.length,
+    credentialed: sent.filter((u) => credentialed(c, u)).length, smallestNewBody: Math.min(...sent.map((u) => u.bodyBytes)),
+  };
+  const burstOk = passed.statuses["200"] === 400 && bombs.statuses["403"] === 40 && graphql.upstream === 400 && graphql.upstreamAfterBombs === 400 && graphql.credentialed === 400 && graphql.smallestNewBody > 30_000;
   const observed = {
     hookRssKb: procStatusKb(c.hookPid, "VmRSS"), hookPeakKb: procStatusKb(c.hookPid, "VmHWM"),
     injectorRssKb: procStatusKb(c.injectorPid, "VmRSS"), injectorPeakKb: procStatusKb(c.injectorPid, "VmHWM"),
-    forwarderRssKb: procStatusKb(c.forwarder.pid, "VmRSS"), budgetKb: RSS_BUDGET_KB, derivation: BUDGET_DERIVATION,
+    forwarderRssKb: procStatusKb(c.forwarder.pid, "VmRSS"), budgetKb: RSS_BUDGET_KB, derivation: BUDGET_DERIVATION, before, graphql,
   };
   const peak = observed.hookPeakKb + observed.injectorPeakKb;
-  return { verdict: verdict(observed.hookRssKb > 0 && observed.injectorRssKb > 0 && peak <= RSS_BUDGET_KB), expected: { hookPlusInjectorPeakKb: `<= ${RSS_BUDGET_KB}` }, observed: { ...observed, hookPlusInjectorPeakKb: peak } };
+  return { verdict: verdict(burstOk && observed.hookRssKb > 0 && observed.injectorRssKb > 0 && peak <= RSS_BUDGET_KB), expected: { hookPlusInjectorPeakKb: `<= ${RSS_BUDGET_KB}`, graphql: "400 answers of 200, 40 refusals, and only the hook's text upstream" }, observed: { ...observed, hookPlusInjectorPeakKb: peak } };
 };
 
 /** B-9 (gRPC error), R3, AC-B10b, AC-B5, AC-B11 no-respawn: a killed hook marks the chain dead and disposes it; the forwarder's

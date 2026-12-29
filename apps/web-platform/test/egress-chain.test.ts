@@ -526,7 +526,7 @@ describe("spawn order and outcome (R19)", () => {
     const s = world.spawns[0];
     expect(s.command).toBe(PRLIMIT_BIN);
     expect(PRLIMIT_BIN).toBe("/usr/bin/prlimit");
-    expect(s.args).toEqual(["--core=0", "--", NODE, "--max-old-space-size=128", HOOK_PATH, "--chain-dir", dir]);
+    expect(s.args).toEqual(["--core=0", "--", NODE, "--max-old-space-size=128", "--max-semi-space-size=4", HOOK_PATH, "--chain-dir", dir]);
     expect(s.options.detached).toBe(true);
     expect(s.options.stdio).toEqual(["ignore", "pipe", "pipe", "pipe"]);
   });
@@ -1250,7 +1250,7 @@ describe("reapOrphanEgressChains (startup reaper)", () => {
     mkdirSync(orphanDir2, { mode: 0o700 });
     writeFileSync(join(orphanDir2, INJECTOR_FILES.token), "ghs_orphanSynthesizedToken1111111111", { mode: 0o600 });
     const orphanInjector = world.addProc({ argv: [EGRESS_INJECTOR_PATH, "-config", join(orphanDir, CHAIN_FILES.injectorConfig)] });
-    const orphanHook = world.addProc({ argv: [NODE, "--max-old-space-size=128", HOOK_PATH, "--chain-dir", orphanDir] });
+    const orphanHook = world.addProc({ argv: [NODE, "--max-old-space-size=128", "--max-semi-space-size=4", HOOK_PATH, "--chain-dir", orphanDir] });
     const elsewhere = world.addProc({ argv: [EGRESS_INJECTOR_PATH, "-config", "/tmp/other/injector.yaml"] });
     const unrelated = world.addProc({ argv: ["/usr/bin/vim", join(orphanDir, "notes")] });
     const order: string[] = [];
