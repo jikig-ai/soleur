@@ -828,7 +828,7 @@
 },
 "technology": "iron-proxy v0.56.0 binary baked into the app image at /app/bin/egress-injector (pinned digest, cosign-verified and sha256-checked at release build, re-checked in the Dockerfile); spawned by the hook into its process group",
 "description": {
-"txt": "Terminates TLS only for the four GitHub inject hosts, with the session's name-constrained CA, on a tunnel listener bound to 127.0.0.1. Transforms run grpc -> allowlist -> secrets: the hook decides each request (and the synthetic CONNECT) before a credential exists; the secrets stage swaps the session's stand-in, which only the hook's inject verdict writes into Authorization, for the session's scoped installation token (mode-0600 file in the tmpfs chain dir, read once, never refreshed), and only on the path rules of the session's repositories; a forward verdict sends a read on without a credential (#11637 PR-3e, ADR-325 amendment 2026-12-26); max_request_body_bytes is the vend body cap plus one. Its upstream is the session's forwarder only, carrying the per-chain upstream-only credential. Its output is scrubbed of paths, queries and bodies before journald (verified end-to-end against real iron-proxy output in PR-3c Gate B-3 item 13(a), with RLIMIT_CORE=0 and zero heap/diagnostic flags per item 13(b)). Holds the session CA key, the token, the upstream-only credential and the hook client key; never the router-only credential or its verifier"
+"txt": "Terminates TLS only for the four GitHub inject hosts, with the session's name-constrained CA, on a tunnel listener bound to 127.0.0.1. Transforms run grpc -> allowlist -> secrets: the hook decides each request (and the synthetic CONNECT) before a credential exists; the secrets stage swaps the session's stand-in, which only the hook's inject verdict writes into Authorization, for the session's scoped installation token (mode-0600 file in the tmpfs chain dir, read once, never refreshed), and only on the path rules of the session's repositories and on POST /graphql, which names none (#14892); for a GraphQL read it sends the body that the hook wrote; a forward verdict sends a read on without a credential (#11637 PR-3e, ADR-325 amendment 2026-12-26); max_request_body_bytes is the vend body cap plus one. Its upstream is the session's forwarder only, carrying the per-chain upstream-only credential. Its output is scrubbed of paths, queries and bodies before journald (verified end-to-end against real iron-proxy output in PR-3c Gate B-3 item 13(a), with RLIMIT_CORE=0 and zero heap/diagnostic flags per item 13(b)). Holds the session CA key, the token, the upstream-only credential and the hook client key; never the router-only credential or its verifier"
 },
 "title": "Per-Session iron-proxy Injector",
 "kind": "component",
@@ -841,7 +841,7 @@
 },
 "technology": "Node bundle infra/egress-hook.mjs (--max-old-space-size=128), process-group leader, allowlisted env (PATH only); gRPC transform.v1 server over mTLS on a per-session unix socket",
 "description": {
-"txt": "The only interception point running the broker core (createInterceptor through the iron-proxy adapter, ADR-325 amendment 2026-12-09). Admits a tunnel only when the synthetic CONNECT carries exactly one Proxy-Authorization whose SHA-256 equals the chain's router-credential verifier (constant-time), else an explicit REJECT. Every core dependency is a request over its fd-3 socketpair to the dispatcher's production channelDepsFactory (server/credential-broker/channel-deps.ts, #11637 PR-3c; closed set, anything else ends the chain; concurrent in-flight requests capped at MAX_CHANNEL_IN_FLIGHT_REQUESTS=64 with immediate too_many_requests rejection without killing the chain; createVend carries the exact body text of a REST write, at most 64 KiB, and nothing returns it (#13872); it emits the Owner approval card via server/approval/vend-card-emit.ts from the exact hashed canonical object). Holds only the derived action-hash subkey and its mTLS server key, beside the verifier (memo section 15 item 2); no service-role key, pepper, Flagsmith key or token. Watched by the dispatcher's socketpair probe; its death or a missed probe ends the chain (token revoked, group killed, dir removed; Sentry egress-chain-dead)"
+"txt": "The only interception point running the broker core (createInterceptor through the iron-proxy adapter, ADR-325 amendment 2026-12-09). Admits a tunnel only when the synthetic CONNECT carries exactly one Proxy-Authorization whose SHA-256 equals the chain's router-credential verifier (constant-time), else an explicit REJECT. Checks a GraphQL query against a closed field table and the session's repositories, and answers with a query of its own, the only one sent on; GraphQL writes are refused (#14892, ADR-325 amendment 2026-12-29). Every core dependency is a request over its fd-3 socketpair to the dispatcher's production channelDepsFactory (server/credential-broker/channel-deps.ts, #11637 PR-3c; closed set, anything else ends the chain; concurrent in-flight requests capped at MAX_CHANNEL_IN_FLIGHT_REQUESTS=64 with immediate too_many_requests rejection without killing the chain; createVend carries the exact body text of a REST write, at most 64 KiB, and nothing returns it (#13872); it emits the Owner approval card via server/approval/vend-card-emit.ts from the exact hashed canonical object). Holds only the derived action-hash subkey and its mTLS server key, beside the verifier (memo section 15 item 2); no service-role key, pepper, Flagsmith key or token. Watched by the dispatcher's socketpair probe; its death or a missed probe ends the chain (token revoked, group killed, dir removed; Sentry egress-chain-dead)"
 },
 "title": "Per-Session Transform Hook",
 "kind": "component",
@@ -1465,7 +1465,7 @@
 },
 "technology": "Hetzner Cloud cpx12 (soleur-bastion, private 10.0.1.70), no public inbound",
 "description": {
-"txt": "The dedicated management-plane jump host of ADR-327 (#12866, step 2a). BORN 2026-11-28 (bastion-host-create run 46196464336, fresh_boot_ready). Holds the CI SSH jump role whenever tunnel.tf local.jump_holder = bastion (flipped by #12867 J-b2; reversible to web-1 via stacked drain PR J-c); while local.jump_holder = web-1 the one dial is the owner-dispatched jump-dial-probe via-web-2 rehearsal (#12867 J-b1, from web-2, as soleur-jump). sshd listens behind a gate (the armed marker, the closed input chain holding the one connector-holder row, and the Terraform host-key proof) for the soleur-jump account only, which may only port-forward to tcp/22 on the web hosts and git-data (PermitOpen and a uid-bound nft output row); its nftables input and output chains drop by default, and its egress is DNS to the Hetzner resolvers, NTP for systemd-timesync, metadata for root, and tcp/443 to the apt mirrors and Sentry ingest for root and _apt, and to Better Stack (heartbeat and, since #13157, the Logs ingest host in its own optional set) for root only. Born only by the reviewer-gated bastion-host-create dispatch (plan_only first); a birth that does not report fresh_boot_ready is powered off. Replaced only by the reviewer-gated bastion-host-replace dispatch (#12879, step 2b: confirm=REPLACE-bastion, the live server id pinned three ways, plan_only first; expected_bastion_server_id=none recovers a lost server). Its heartbeat (#13113, ADR-327 addendum 2026-11-29) beats only while the egress allowlist is fresh; the monitor was born paused and was armed on 2026-12-02, after the replace that delivered the beat. Its kernel marker (#13157, ADR-327 addendum 2026-12-02) is its own emitter, held to the shared collector by a parity test, posting to its own single-purpose Logs source soleur-bastion-logs-prd; source minted 2026-12-03 (2868384); J-log (#13671) booted on bastion 179612616. Host key Terraform-minted and NOT rotated on replace (ADR-327 addendum 2026-11-18). Authorized CI jump key is sourced from ci-ssh-key.tf local.ci_ssh_pubkey (rotated out-of-band in #10582 O-SSH-2, flipped to new_pub in PR-D, rebaked in O-SSH-3; Track B retired in PR B #14268). Committed second tunnel connector holder (#12867 C-b, var.tunnel_connector_holders = [\"web-2\", \"bastion\"], soleur-cloudflared.service with TUNNEL_POST_QUANTUM=true, shutdown_before_deletion=true; live since C-b's activation replace on 2026-12-17 (ADR-327 connector addendum, Activation record); the jump holder is web-1 until J-d)"
+"txt": "The dedicated management-plane jump host of ADR-327 (#12866, step 2a). BORN 2026-11-28 (bastion-host-create run 46196464336, fresh_boot_ready). Holds the CI SSH jump role whenever tunnel.tf local.jump_holder = bastion (flipped by #12867 J-b2; reversible to web-1 via stacked drain PR J-c); while local.jump_holder = web-1 the one dial is the owner-dispatched jump-dial-probe via-web-2 rehearsal (#12867 J-b1, from web-2, as soleur-jump). sshd listens behind a gate (the armed marker, the closed input chain holding the one connector-holder row, and the Terraform host-key proof) for the soleur-jump account only, which may only port-forward to tcp/22 on the web hosts and git-data (PermitOpen and a uid-bound nft output row); its nftables input and output chains drop by default, and its egress is DNS to the Hetzner resolvers, NTP for systemd-timesync, metadata for root, and tcp/443 to the apt mirrors and Sentry ingest for root and _apt, to Better Stack (heartbeat and, since #13157, the Logs ingest host in its own optional set) for root only, and (when connector-enabled, #14823) to api.cftunnel.com tcp/443 via @soleur_egress_cf_bootstrap plus Cloudflare edge udp+tcp/7844 for skuid cloudflared. Born only by the reviewer-gated bastion-host-create dispatch (plan_only first); a birth that does not report fresh_boot_ready is powered off. Replaced only by the reviewer-gated bastion-host-replace dispatch (#12879, step 2b: confirm=REPLACE-bastion, the live server id pinned three ways, plan_only first; expected_bastion_server_id=none recovers a lost server). Its heartbeat (#13113, ADR-327 addendum 2026-11-29) beats only while the egress allowlist is fresh; the monitor was born paused and was armed on 2026-12-02, after the replace that delivered the beat. Its kernel marker (#13157, ADR-327 addendum 2026-12-02) is its own emitter, held to the shared collector by a parity test, posting to its own single-purpose Logs source soleur-bastion-logs-prd; source minted 2026-12-03 (2868384); J-log (#13671) booted on bastion 179612616. Host key Terraform-minted and NOT rotated on replace (ADR-327 addendum 2026-11-18). Authorized CI jump key is sourced from ci-ssh-key.tf local.ci_ssh_pubkey (rotated out-of-band in #10582 O-SSH-2, flipped to new_pub in PR-D, rebaked in O-SSH-3; Track B retired in PR B #14268). Committed second tunnel connector holder (#12867 C-b, var.tunnel_connector_holders = [\"web-2\", \"bastion\"], soleur-cloudflared.service with TUNNEL_POST_QUANTUM=true, shutdown_before_deletion=true; live since C-b's activation replace on 2026-12-17 (ADR-327 connector addendum, Activation record); the jump holder is web-1 until J-d)"
 },
 "title": "Bastion",
 "kind": "container",
@@ -1785,17 +1785,6 @@
 },
 "id": "12q4x3ff6xxxs",
 "title": "Durable queue + run-state"
-},
-"12s8qxnveec80": {
-"technology": "cloudflared (outbound QUIC/HTTP2 udp+tcp/7844, TUNNEL_POST_QUANTUM=true)",
-"source": {
-"model": "platform.infra.bastion"
-},
-"target": {
-"model": "platform.infra.tunnel"
-},
-"id": "12s8qxnveec80",
-"title": "Second cloudflared connector for the management-plane tunnel (#12867 C-b, ADR-327 addendum 2026-12-07; var.tunnel_connector_holders = [\"web-2\", \"bastion\"], live since C-b's activation replace on 2026-12-17 (ADR-327 connector addendum, Activation record)): pinned cloudflared .deb (sha256-verified before egress lock), soleur-cloudflared.service runs as user cloudflared with Environment=TUNNEL_POST_QUANTUM=true (PostQuantumStrict) and token via EnvironmentFile=/etc/soleur/bastion-tunnel.env (0640 root:cloudflared, defer: true); probes the three holder-free nft origins (deploy. 10.0.1.10:9443 TLS 1.3 against pinned /etc/soleur/webhook-tls-ca.pem, registry. 10.0.1.30:5000, ssh. drain 10.0.1.10:22) before starting (while runtime ssh. to 10.0.1.70:22 traverses loopback lo + authorized_keys.d/soleur-jump from=\"10.0.1.70\") and emits its /diag/tunnel connector_id to Sentry bastion-identity on start and daily for F8 replace-guard attribution"
 },
 "12uked7poqden": {
 "technology": "HTTPS (npm) + CLI",
@@ -3340,6 +3329,17 @@
 },
 "id": "2yr82vu9vvbf7",
 "title": "Hetzner Cloud control-plane API (api.hetzner.cloud), never the hosts themselves. Named here: cutover-inngest.yml resolves the created time of the ONE server named soleur-inngest, the generation anchor below which op=resume G3 does not count a liveness row (ADR-225 section 4 amendment, AP-027; op=arm G3.7 H and op=luks-* G3 shared it until #9927 item 8 retired those verbs), and workspaces-luks-cutover.yml looks up its volume id; both read HCLOUD_TOKEN_READONLY alone, with no fall-back to the write token (ADR-241 D4, #9927 item 8b, #10664). During #6604 step 7 (2026-10-08) workspaces-luks-cutover.yml ALSO WRITES through this edge, once: its environment-gated `wipe` job, holding the Tier-B token from the infra-credentials loader, proves write capability with an idempotent labels PUT, then DETACHES and DELETES the retired plaintext volume (105149570) — only after the host zeroed and read it back, and only for the pinned id — while its preflight and the single-use workspaces-plaintext-forget.yml read the volume and web-1 (a presence proof: a 404 counted as gone only from a token that could see web-1 holding the LUKS volume 106443278). The `wipe` job and the forget workflow run from main, where they exist until PR #9348 merges (only after both have run), and that PR deletes them; the cutover workflow's remaining Hetzner calls through this edge are reads. Since #10138 git-data-cutover.yml's environment-gated `wipe` job (ADR-239 DL-2) READS through this edge (the server and volume identity, the volume's action history and the read-back, all with HCLOUD_TOKEN_READONLY and never a fall-back to the write token) and WRITES through it in two modes only: mode=wipe makes one detach and one DELETE, and mode=wipe_finish makes no detach call and at most one DELETE (none when the volume is already absent), each of the allow-listed plaintext volume soleur-git-data-store, named by the owner by id and checked against the API, with the Tier-B token from the infra-credentials loader reaching only those two steps; owner-named, environment-approved, and the only claim it makes about the end state is that the device was deleted at the provider API (a wipe_finish that finds the volume already absent claims only that it is absent, with the delete outcome in the origin run). From 2026-10-07 until its retirement on 2026-10-12 (#9372) web-host-reboot.yml's environment-gated `reboot` job also WROTE through this edge: one soft-reboot request (POST /servers/{id}/actions/reboot) for the allow-listed web-2 server only, never web-1, with the Tier-B token from the loader, dispatch-only; the workflow is deleted. Since #10540 inngest-key-rotate.yml (ADR-307) is a dispatch-only owner-authorised caller: its `guard` job resolves the ONE server named soleur-inngest at 10.0.1.40 and reads its action list with HCLOUD_TOKEN_READONLY alone, and its environment-gated `reboot` job WRITES through this edge exactly once per run, a soft-reboot request (POST /servers/{id}/actions/reboot) for that server only, with the Tier-B token from the infra-credentials loader reaching only that POST step (every later step runs under an exec env -i allow-list); the action status only means the ACPI request reached the guest, so the evidence of a restart is a new boot_id read from Better Stack, never this edge; no retry and never a hard reset (the earlier restart lever, restart-inngest-server.yml, terminates on web-1 and cannot reach this host). Other CI callers include op=backup create_image, the git-data rung-2 rehearsal (including a server reset), the #9175 inngest-provision forced-race rehearsal (Phase A births a NIC-less throwaway host, Phase B attaches it to the prod private net at 10.0.1.60, and a soft-reboot action proves the provisioning latch), drift and apply workflows, and every Terraform apply through the hcloud provider."
+},
+"302q126dt0h5z": {
+"technology": "cloudflared (api.cftunnel.com tcp/443 bootstrap + outbound QUIC/HTTP2 udp+tcp/7844, TUNNEL_POST_QUANTUM=true)",
+"source": {
+"model": "platform.infra.bastion"
+},
+"target": {
+"model": "platform.infra.tunnel"
+},
+"id": "302q126dt0h5z",
+"title": "Second cloudflared connector for the management-plane tunnel (#12867 C-b, ADR-327 addendum 2026-12-07; var.tunnel_connector_holders = [\"web-2\", \"bastion\"], live since C-b's activation replace on 2026-12-17 (ADR-327 connector addendum, Activation record)): pinned cloudflared .deb (sha256-verified before egress lock; 2026.12.2 committed in #14823, live host replace from 2026.10.4 tracked in #14932), soleur-cloudflared.service runs as user cloudflared with Environment=TUNNEL_POST_QUANTUM=true (PostQuantumStrict) and token via EnvironmentFile=/etc/soleur/bastion-tunnel.env (0640 root:cloudflared, defer: true); on the 2026.12.2 template reaches api.cftunnel.com tcp/443 via @soleur_egress_cf_bootstrap (TUN-11732, dynamically refreshed by bastion-egress.sh) before opening udp+tcp/7844; probes the three holder-free nft origins (deploy. 10.0.1.10:9443 TLS 1.3 against pinned /etc/soleur/webhook-tls-ca.pem, registry. 10.0.1.30:5000, ssh. drain 10.0.1.10:22) before starting (while runtime ssh. to 10.0.1.70:22 traverses loopback lo + authorized_keys.d/soleur-jump from=\"10.0.1.70\") and emits its /diag/tunnel connector_id to Sentry bastion-identity on start and daily for F8 replace-guard attribution"
 },
 "30pbbiwriec5y": {
 "technology": "HTTPS",
@@ -21981,7 +21981,7 @@
 "size": "md"
 },
 "description": {
-"txt": "The dedicated management-plane jump host of ADR-327 (#12866, step 2a). BORN 2026-11-28 (bastion-host-create run 46196464336, fresh_boot_ready). Holds the CI SSH jump role whenever tunnel.tf local.jump_holder = bastion (flipped by #12867 J-b2; reversible to web-1 via stacked drain PR J-c); while local.jump_holder = web-1 the one dial is the owner-dispatched jump-dial-probe via-web-2 rehearsal (#12867 J-b1, from web-2, as soleur-jump). sshd listens behind a gate (the armed marker, the closed input chain holding the one connector-holder row, and the Terraform host-key proof) for the soleur-jump account only, which may only port-forward to tcp/22 on the web hosts and git-data (PermitOpen and a uid-bound nft output row); its nftables input and output chains drop by default, and its egress is DNS to the Hetzner resolvers, NTP for systemd-timesync, metadata for root, and tcp/443 to the apt mirrors and Sentry ingest for root and _apt, and to Better Stack (heartbeat and, since #13157, the Logs ingest host in its own optional set) for root only. Born only by the reviewer-gated bastion-host-create dispatch (plan_only first); a birth that does not report fresh_boot_ready is powered off. Replaced only by the reviewer-gated bastion-host-replace dispatch (#12879, step 2b: confirm=REPLACE-bastion, the live server id pinned three ways, plan_only first; expected_bastion_server_id=none recovers a lost server). Its heartbeat (#13113, ADR-327 addendum 2026-11-29) beats only while the egress allowlist is fresh; the monitor was born paused and was armed on 2026-12-02, after the replace that delivered the beat. Its kernel marker (#13157, ADR-327 addendum 2026-12-02) is its own emitter, held to the shared collector by a parity test, posting to its own single-purpose Logs source soleur-bastion-logs-prd; source minted 2026-12-03 (2868384); J-log (#13671) booted on bastion 179612616. Host key Terraform-minted and NOT rotated on replace (ADR-327 addendum 2026-11-18). Authorized CI jump key is sourced from ci-ssh-key.tf local.ci_ssh_pubkey (rotated out-of-band in #10582 O-SSH-2, flipped to new_pub in PR-D, rebaked in O-SSH-3; Track B retired in PR B #14268). Committed second tunnel connector holder (#12867 C-b, var.tunnel_connector_holders = [\"web-2\", \"bastion\"], soleur-cloudflared.service with TUNNEL_POST_QUANTUM=true, shutdown_before_deletion=true; live since C-b's activation replace on 2026-12-17 (ADR-327 connector addendum, Activation record); the jump holder is web-1 until J-d)"
+"txt": "The dedicated management-plane jump host of ADR-327 (#12866, step 2a). BORN 2026-11-28 (bastion-host-create run 46196464336, fresh_boot_ready). Holds the CI SSH jump role whenever tunnel.tf local.jump_holder = bastion (flipped by #12867 J-b2; reversible to web-1 via stacked drain PR J-c); while local.jump_holder = web-1 the one dial is the owner-dispatched jump-dial-probe via-web-2 rehearsal (#12867 J-b1, from web-2, as soleur-jump). sshd listens behind a gate (the armed marker, the closed input chain holding the one connector-holder row, and the Terraform host-key proof) for the soleur-jump account only, which may only port-forward to tcp/22 on the web hosts and git-data (PermitOpen and a uid-bound nft output row); its nftables input and output chains drop by default, and its egress is DNS to the Hetzner resolvers, NTP for systemd-timesync, metadata for root, and tcp/443 to the apt mirrors and Sentry ingest for root and _apt, to Better Stack (heartbeat and, since #13157, the Logs ingest host in its own optional set) for root only, and (when connector-enabled, #14823) to api.cftunnel.com tcp/443 via @soleur_egress_cf_bootstrap plus Cloudflare edge udp+tcp/7844 for skuid cloudflared. Born only by the reviewer-gated bastion-host-create dispatch (plan_only first); a birth that does not report fresh_boot_ready is powered off. Replaced only by the reviewer-gated bastion-host-replace dispatch (#12879, step 2b: confirm=REPLACE-bastion, the live server id pinned three ways, plan_only first; expected_bastion_server_id=none recovers a lost server). Its heartbeat (#13113, ADR-327 addendum 2026-11-29) beats only while the egress allowlist is fresh; the monitor was born paused and was armed on 2026-12-02, after the replace that delivered the beat. Its kernel marker (#13157, ADR-327 addendum 2026-12-02) is its own emitter, held to the shared collector by a parity test, posting to its own single-purpose Logs source soleur-bastion-logs-prd; source minted 2026-12-03 (2868384); J-log (#13671) booted on bastion 179612616. Host key Terraform-minted and NOT rotated on replace (ADR-327 addendum 2026-11-18). Authorized CI jump key is sourced from ci-ssh-key.tf local.ci_ssh_pubkey (rotated out-of-band in #10582 O-SSH-2, flipped to new_pub in PR-D, rebaked in O-SSH-3; Track B retired in PR B #14268). Committed second tunnel connector holder (#12867 C-b, var.tunnel_connector_holders = [\"web-2\", \"bastion\"], soleur-cloudflared.service with TUNNEL_POST_QUANTUM=true, shutdown_before_deletion=true; live since C-b's activation replace on 2026-12-17 (ADR-327 connector addendum, Activation record); the jump holder is web-1 until J-d)"
 },
 "tags": [],
 "notation": "Container",
@@ -26251,12 +26251,12 @@
 },
 "parent": "platform.infra",
 "relations": [
-"12s8qxnveec80"
+"302q126dt0h5z"
 ],
 "color": "gray",
 "line": "dashed",
 "head": "normal",
-"technology": "cloudflared (outbound QUIC/HTTP2 udp+tcp/7844, TUNNEL_POST_QUANTUM=true)"
+"technology": "cloudflared (api.cftunnel.com tcp/443 bootstrap + outbound QUIC/HTTP2 udp+tcp/7844, TUNNEL_POST_QUANTUM=true)"
 },
 {
 "id": "9mslq4",
@@ -39606,7 +39606,7 @@
 "_stage": "layouted",
 "sourcePath": "views.c4",
 "description": {
-"txt": "Cold-dispatch B-1/B-11 admission, chain spawn, and one request from sandboxed git or gh to a GitHub inject host in a brokerLive session, including create-vend approval card emission (ADR-325 amendments 2026-12-11, 2026-12-15 and 2026-12-26, ADR-278 addendum 2026-12-11)."
+"txt": "Cold-dispatch B-1/B-11 admission, chain spawn, and one request from sandboxed git or gh to a GitHub inject host in a brokerLive session, including create-vend approval card emission (ADR-325 amendments 2026-12-11, 2026-12-15, 2026-12-26 and 2026-12-29, ADR-278 addendum 2026-12-11)."
 },
 "title": "Credential broker — flag-on GitHub request path (dynamic)",
 "id": "egressChainFlagOn",
@@ -39695,7 +39695,7 @@
 {
 "id": "step-02_target",
 "cx": 173,
-"cy": 421,
+"cy": 420,
 "height": 24,
 "type": "target",
 "position": "right"
@@ -39703,7 +39703,7 @@
 {
 "id": "step-07_target",
 "cx": 173,
-"cy": 866,
+"cy": 864,
 "height": 24,
 "type": "target",
 "position": "right"
@@ -39711,7 +39711,7 @@
 {
 "id": "step-08_source",
 "cx": 173,
-"cy": 1017,
+"cy": 1014,
 "height": 40,
 "type": "source",
 "position": "right"
@@ -39719,7 +39719,7 @@
 {
 "id": "step-09_source",
 "cx": 173,
-"cy": 1168,
+"cy": 1164,
 "height": 40,
 "type": "source",
 "position": "right"
@@ -39727,7 +39727,7 @@
 {
 "id": "step-10_source",
 "cx": 173,
-"cy": 1319,
+"cy": 1314,
 "height": 40,
 "type": "source",
 "position": "right"
@@ -39752,7 +39752,7 @@
 {
 "id": "step-02_source",
 "cx": 178,
-"cy": 421,
+"cy": 420,
 "height": 40,
 "type": "source",
 "position": "left"
@@ -39769,7 +39769,7 @@
 {
 "id": "step-03_source",
 "cx": 160,
-"cy": 538,
+"cy": 536,
 "height": 40,
 "type": "source",
 "position": "right"
@@ -39786,7 +39786,7 @@
 {
 "id": "step-03_target",
 "cx": 299,
-"cy": 538,
+"cy": 536,
 "height": 24,
 "type": "target",
 "position": "left"
@@ -39794,7 +39794,7 @@
 {
 "id": "step-04_source",
 "cx": 299,
-"cy": 560,
+"cy": 558,
 "height": 40,
 "type": "source",
 "position": "right"
@@ -39802,7 +39802,7 @@
 {
 "id": "step-12_target",
 "cx": 299,
-"cy": 1444,
+"cy": 1438,
 "height": 24,
 "type": "target",
 "position": "right"
@@ -39810,7 +39810,7 @@
 {
 "id": "step-13_source",
 "cx": 299,
-"cy": 1612,
+"cy": 1606,
 "height": 40,
 "type": "source",
 "position": "right"
@@ -39827,7 +39827,7 @@
 {
 "id": "step-04_target",
 "cx": 183,
-"cy": 560,
+"cy": 558,
 "height": 24,
 "type": "target",
 "position": "left"
@@ -39835,7 +39835,7 @@
 {
 "id": "step-05_source",
 "cx": 183,
-"cy": 582,
+"cy": 580,
 "height": 40,
 "type": "source",
 "position": "right"
@@ -39843,7 +39843,7 @@
 {
 "id": "step-06_source",
 "cx": 183,
-"cy": 733,
+"cy": 730,
 "height": 40,
 "type": "source",
 "position": "right"
@@ -39851,7 +39851,7 @@
 {
 "id": "step-11_target",
 "cx": 183,
-"cy": 1422,
+"cy": 1416,
 "height": 24,
 "type": "target",
 "position": "right"
@@ -39859,7 +39859,7 @@
 {
 "id": "step-12_source",
 "cx": 183,
-"cy": 1444,
+"cy": 1438,
 "height": 40,
 "type": "source",
 "position": "left"
@@ -39876,7 +39876,7 @@
 {
 "id": "step-05_target",
 "cx": 185,
-"cy": 582,
+"cy": 580,
 "height": 24,
 "type": "target",
 "position": "left"
@@ -39884,7 +39884,7 @@
 {
 "id": "step-06_target",
 "cx": 185,
-"cy": 733,
+"cy": 730,
 "height": 24,
 "type": "target",
 "position": "left"
@@ -39892,7 +39892,7 @@
 {
 "id": "step-07_source",
 "cx": 185,
-"cy": 866,
+"cy": 864,
 "height": 40,
 "type": "source",
 "position": "left"
@@ -39900,7 +39900,7 @@
 {
 "id": "step-10_target",
 "cx": 185,
-"cy": 1319,
+"cy": 1314,
 "height": 24,
 "type": "target",
 "position": "left"
@@ -39908,7 +39908,7 @@
 {
 "id": "step-11_source",
 "cx": 185,
-"cy": 1422,
+"cy": 1416,
 "height": 40,
 "type": "source",
 "position": "left"
@@ -39925,7 +39925,7 @@
 {
 "id": "step-08_target",
 "cx": 166,
-"cy": 1027,
+"cy": 1024,
 "height": 24,
 "type": "target",
 "position": "left"
@@ -39942,7 +39942,7 @@
 {
 "id": "step-09_target",
 "cx": 162,
-"cy": 1168,
+"cy": 1164,
 "height": 24,
 "type": "target",
 "position": "left"
@@ -39959,7 +39959,7 @@
 {
 "id": "step-13_target",
 "cx": 175,
-"cy": 1612,
+"cy": 1606,
 "height": 24,
 "type": "target",
 "position": "left"
@@ -39967,7 +39967,7 @@
 {
 "id": "step-14_source",
 "cx": 175,
-"cy": 1634,
+"cy": 1628,
 "height": 40,
 "type": "source",
 "position": "right"
@@ -39984,7 +39984,7 @@
 {
 "id": "step-14_target",
 "cx": 177,
-"cy": 1634,
+"cy": 1628,
 "height": 24,
 "type": "target",
 "position": "left"
@@ -40000,7 +40000,7 @@
 "targetHandle": "step-01_target",
 "labelBBox": {
 "width": 322,
-"height": 77
+"height": 76
 }
 },
 {
@@ -40009,7 +40009,7 @@
 "targetHandle": "step-02_target",
 "labelBBox": {
 "width": 272,
-"height": 43
+"height": 42
 }
 },
 {
@@ -40026,7 +40026,7 @@
 "sourceHandle": "step-04_source",
 "targetHandle": "step-04_target",
 "labelBBox": {
-"width": 274,
+"width": 275,
 "height": 94
 }
 },
@@ -40036,7 +40036,7 @@
 "targetHandle": "step-05_target",
 "labelBBox": {
 "width": 314,
-"height": 77
+"height": 76
 }
 },
 {
@@ -40045,7 +40045,7 @@
 "targetHandle": "step-06_target",
 "labelBBox": {
 "width": 314,
-"height": 59
+"height": 60
 }
 },
 {
@@ -40053,8 +40053,8 @@
 "sourceHandle": "step-07_source",
 "targetHandle": "step-07_target",
 "labelBBox": {
-"width": 287,
-"height": 77
+"width": 288,
+"height": 76
 }
 },
 {
@@ -40063,7 +40063,7 @@
 "targetHandle": "step-08_target",
 "labelBBox": {
 "width": 282,
-"height": 77
+"height": 76
 }
 },
 {
@@ -40072,7 +40072,7 @@
 "targetHandle": "step-09_target",
 "labelBBox": {
 "width": 299,
-"height": 77
+"height": 76
 }
 },
 {
@@ -40081,7 +40081,7 @@
 "targetHandle": "step-10_target",
 "labelBBox": {
 "width": 282,
-"height": 29
+"height": 28
 }
 },
 {
@@ -40089,8 +40089,8 @@
 "sourceHandle": "step-11_source",
 "targetHandle": "step-11_target",
 "labelBBox": {
-"width": 279,
-"height": 77
+"width": 287,
+"height": 94
 }
 },
 {
@@ -40098,7 +40098,7 @@
 "sourceHandle": "step-12_source",
 "targetHandle": "step-12_target",
 "labelBBox": {
-"width": 325,
+"width": 304,
 "height": 94
 }
 },
@@ -40116,8 +40116,8 @@
 "sourceHandle": "step-14_source",
 "targetHandle": "step-14_target",
 "labelBBox": {
-"width": 290,
-"height": 29
+"width": 289,
+"height": 28
 }
 }
 ],
@@ -40127,14 +40127,14 @@
 "x": 0,
 "y": 0,
 "width": 4433,
-"height": 1722
+"height": 1716
 }
 },
 "bounds": {
 "x": 0,
 "y": 0,
-"width": 3943,
-"height": 1338
+"width": 3955,
+"height": 1355
 },
 "nodes": [
 {
@@ -40167,7 +40167,7 @@
 "notation": "Container",
 "technology": "Next.js API",
 "kind": "container",
-"x": 882,
+"x": 883,
 "y": 758,
 "width": 346,
 "height": 180,
@@ -40204,15 +40204,15 @@
 "notation": "Data store",
 "technology": "PostgreSQL",
 "kind": "database",
-"x": 44,
-"y": 1148,
+"x": 45,
+"y": 1165,
 "width": 356,
 "height": 180,
 "labelBBox": {
 "x": 18,
 "y": 46,
 "width": 321,
-"height": 85
+"height": 84
 }
 },
 {
@@ -40239,7 +40239,7 @@
 "notation": "Container",
 "technology": "Claude Code",
 "kind": "container",
-"x": 2512,
+"x": 2521,
 "y": 0,
 "width": 320,
 "height": 180,
@@ -40278,7 +40278,7 @@
 "notation": "Component",
 "technology": "egress-forwarder.mjs — spawned per entitled dispatch inside the webapp dispatcher process, binds 127.0.0.1:0, ppid watchdog",
 "kind": "component",
-"x": 2373,
+"x": 2382,
 "y": 362,
 "width": 597,
 "height": 180,
@@ -40312,13 +40312,13 @@
 "size": "md"
 },
 "description": {
-"txt": "Terminates TLS only for the four GitHub inject hosts, with the session's name-constrained CA, on a tunnel listener bound to 127.0.0.1. Transforms run grpc -> allowlist -> secrets: the hook decides each request (and the synthetic CONNECT) before a credential exists; the secrets stage swaps the session's stand-in, which only the hook's inject verdict writes into Authorization, for the session's scoped installation token (mode-0600 file in the tmpfs chain dir, read once, never refreshed), and only on the path rules of the session's repositories; a forward verdict sends a read on without a credential (#11637 PR-3e, ADR-325 amendment 2026-12-26); max_request_body_bytes is the vend body cap plus one. Its upstream is the session's forwarder only, carrying the per-chain upstream-only credential. Its output is scrubbed of paths, queries and bodies before journald (verified end-to-end against real iron-proxy output in PR-3c Gate B-3 item 13(a), with RLIMIT_CORE=0 and zero heap/diagnostic flags per item 13(b)). Holds the session CA key, the token, the upstream-only credential and the hook client key; never the router-only credential or its verifier"
+"txt": "Terminates TLS only for the four GitHub inject hosts, with the session's name-constrained CA, on a tunnel listener bound to 127.0.0.1. Transforms run grpc -> allowlist -> secrets: the hook decides each request (and the synthetic CONNECT) before a credential exists; the secrets stage swaps the session's stand-in, which only the hook's inject verdict writes into Authorization, for the session's scoped installation token (mode-0600 file in the tmpfs chain dir, read once, never refreshed), and only on the path rules of the session's repositories and on POST /graphql, which names none (#14892); for a GraphQL read it sends the body that the hook wrote; a forward verdict sends a read on without a credential (#11637 PR-3e, ADR-325 amendment 2026-12-26); max_request_body_bytes is the vend body cap plus one. Its upstream is the session's forwarder only, carrying the per-chain upstream-only credential. Its output is scrubbed of paths, queries and bodies before journald (verified end-to-end against real iron-proxy output in PR-3c Gate B-3 item 13(a), with RLIMIT_CORE=0 and zero heap/diagnostic flags per item 13(b)). Holds the session CA key, the token, the upstream-only credential and the hook client key; never the router-only credential or its verifier"
 },
 "tags": [],
 "notation": "Component",
 "technology": "iron-proxy v0.56.0 binary baked into the app image at /app/bin/egress-injector (pinned digest, cosign-verified and sha256-checked at release build, re-checked in the Dockerfile); spawned by the hook into its process group",
 "kind": "component",
-"x": 2102,
+"x": 2111,
 "y": 758,
 "width": 366,
 "height": 180,
@@ -40352,21 +40352,21 @@
 "size": "md"
 },
 "description": {
-"txt": "The only interception point running the broker core (createInterceptor through the iron-proxy adapter, ADR-325 amendment 2026-12-09). Admits a tunnel only when the synthetic CONNECT carries exactly one Proxy-Authorization whose SHA-256 equals the chain's router-credential verifier (constant-time), else an explicit REJECT. Every core dependency is a request over its fd-3 socketpair to the dispatcher's production channelDepsFactory (server/credential-broker/channel-deps.ts, #11637 PR-3c; closed set, anything else ends the chain; concurrent in-flight requests capped at MAX_CHANNEL_IN_FLIGHT_REQUESTS=64 with immediate too_many_requests rejection without killing the chain; createVend carries the exact body text of a REST write, at most 64 KiB, and nothing returns it (#13872); it emits the Owner approval card via server/approval/vend-card-emit.ts from the exact hashed canonical object). Holds only the derived action-hash subkey and its mTLS server key, beside the verifier (memo section 15 item 2); no service-role key, pepper, Flagsmith key or token. Watched by the dispatcher's socketpair probe; its death or a missed probe ends the chain (token revoked, group killed, dir removed; Sentry egress-chain-dead)"
+"txt": "The only interception point running the broker core (createInterceptor through the iron-proxy adapter, ADR-325 amendment 2026-12-09). Admits a tunnel only when the synthetic CONNECT carries exactly one Proxy-Authorization whose SHA-256 equals the chain's router-credential verifier (constant-time), else an explicit REJECT. Checks a GraphQL query against a closed field table and the session's repositories, and answers with a query of its own, the only one sent on; GraphQL writes are refused (#14892, ADR-325 amendment 2026-12-29). Every core dependency is a request over its fd-3 socketpair to the dispatcher's production channelDepsFactory (server/credential-broker/channel-deps.ts, #11637 PR-3c; closed set, anything else ends the chain; concurrent in-flight requests capped at MAX_CHANNEL_IN_FLIGHT_REQUESTS=64 with immediate too_many_requests rejection without killing the chain; createVend carries the exact body text of a REST write, at most 64 KiB, and nothing returns it (#13872); it emits the Owner approval card via server/approval/vend-card-emit.ts from the exact hashed canonical object). Holds only the derived action-hash subkey and its mTLS server key, beside the verifier (memo section 15 item 2); no service-role key, pepper, Flagsmith key or token. Watched by the dispatcher's socketpair probe; its death or a missed probe ends the chain (token revoked, group killed, dir removed; Sentry egress-chain-dead)"
 },
 "tags": [],
 "notation": "Component",
 "technology": "Node bundle infra/egress-hook.mjs (--max-old-space-size=128), process-group leader, allowlisted env (PATH only); gRPC transform.v1 server over mTLS on a per-session unix socket",
 "kind": "component",
-"x": 2330,
-"y": 1148,
+"x": 2331,
+"y": 1165,
 "width": 370,
 "height": 180,
 "labelBBox": {
 "x": 38,
 "y": 19,
 "width": 294,
-"height": 139
+"height": 138
 }
 },
 {
@@ -40393,15 +40393,15 @@
 "notation": "Data store",
 "technology": "Supabase (approval_request, mig 180)",
 "kind": "database",
-"x": 670,
-"y": 1138,
+"x": 671,
+"y": 1155,
 "width": 331,
 "height": 200,
 "labelBBox": {
 "x": 18,
 "y": 29,
 "width": 296,
-"height": 139
+"height": 138
 }
 },
 {
@@ -40428,15 +40428,15 @@
 "notation": "Container",
 "technology": "React, Next.js",
 "kind": "container",
-"x": 1112,
-"y": 1148,
+"x": 1113,
+"y": 1165,
 "width": 324,
 "height": 180,
 "labelBBox": {
 "x": 22,
 "y": 46,
 "width": 280,
-"height": 85
+"height": 84
 }
 },
 {
@@ -40465,7 +40465,7 @@
 "notation": "Container",
 "technology": "Squid CONNECT-only on dedicated docker bridge soleur-egress0 (172.31.100.2:8443)",
 "kind": "container",
-"x": 3425,
+"x": 3432,
 "y": 758,
 "width": 350,
 "height": 180,
@@ -40501,8 +40501,8 @@
 ],
 "notation": "System",
 "kind": "system",
-"x": 3522,
-"y": 1148,
+"x": 3533,
+"y": 1165,
 "width": 353,
 "height": 180,
 "labelBBox": {
@@ -40518,42 +40518,42 @@
 "id": "step-01",
 "source": "platform.webapp.api",
 "target": "platform.infra.supabase",
-"label": "Cold dispatch (flag & web access ON): \ncheck_credential_broker_b1_admission RPC \n(B-1 workspace/personnel/repo allowlists \n+ B-11 notice b11-v3)",
+"label": "Cold dispatch (flag & web access ON): \ncheck_credential_broker_b1_admission RPC \n(B-1 workspace/personnel/repo allowlists \n+ B-11 notice b11-v4)",
 "points": [
 [
-882,
+883,
 862
 ],
 [
-602,
+603,
 884
 ],
 [
-74,
+75,
 934
 ],
 [
-18,
+19,
 998
 ],
 [
--24,
-1046
+-26,
+1051
 ],
 [
-15,
-1100
+18,
+1112
 ],
 [
-70,
-1145
+77,
+1161
 ]
 ],
 "labelBBox": {
-"x": 27,
-"y": 1002,
+"x": 28,
+"y": 1011,
 "width": 306,
-"height": 69
+"height": 68
 },
 "parent": null,
 "relations": [
@@ -40574,39 +40574,39 @@
 "label": "Admit (or closed-set refusal; zero DB \nreads when flag or web access is off)",
 "points": [
 [
-872,
-881
+873,
+879
 ],
 [
 765,
-904
+902
 ],
 [
-630,
-942
+629,
+939
 ],
 [
-519,
+518,
 998
 ],
 [
-443,
-1037
+438,
+1041
 ],
 [
-369,
-1097
+361,
+1109
 ],
 [
-314,
-1147
+306,
+1164
 ]
 ],
 "labelBBox": {
-"x": 528,
-"y": 1019,
+"x": 527,
+"y": 1028,
 "width": 256,
-"height": 35
+"height": 34
 },
 "dir": "back",
 "parent": null,
@@ -40624,24 +40624,24 @@
 "label": "CONNECT github.com:443 with the session \ncredential",
 "points": [
 [
-2672,
+2681,
 180
 ],
 [
-2672,
+2681,
 232
 ],
 [
-2672,
+2681,
 298
 ],
 [
-2672,
+2681,
 352
 ]
 ],
 "labelBBox": {
-"x": 2681,
+"x": 2690,
 "y": 244,
 "width": 298,
 "height": 52
@@ -40664,38 +40664,38 @@
 "label": "Armed inject route: CONNECT to the \ntunnel listener with the router-only \ncredential",
 "points": [
 [
-2373,
+2382,
 513
 ],
 [
-2330,
+2339,
 534
 ],
 [
-2291,
+2300,
 563
 ],
 [
-2263,
+2273,
 602
 ],
 [
-2234,
+2243,
 644
 ],
 [
-2237,
+2246,
 700
 ],
 [
-2248,
+2257,
 748
 ]
 ],
 "labelBBox": {
-"x": 2273,
+"x": 2282,
 "y": 606,
-"width": 258,
+"width": 259,
 "height": 86
 },
 "parent": null,
@@ -40716,39 +40716,39 @@
 "label": "Synthetic CONNECT: the hook checks the \nrouter-credential verifier",
 "points": [
 [
-2102,
-855
+2111,
+858
 ],
 [
-1867,
-869
+1873,
+875
 ],
 [
-1506,
-916
+1504,
+929
 ],
 [
-1641,
-1078
+1642,
+1094
 ],
 [
-1726,
-1179
+1727,
+1196
 ],
 [
-2089,
-1216
+2091,
+1233
 ],
 [
-2320,
-1229
+2321,
+1246
 ]
 ],
 "labelBBox": {
-"x": 1650,
-"y": 1002,
+"x": 1651,
+"y": 1011,
 "width": 298,
-"height": 69
+"height": 68
 },
 "parent": null,
 "relations": [
@@ -40768,39 +40768,51 @@
 "label": "The decrypted request",
 "points": [
 [
-2120,
+2118,
 938
 ],
 [
+2098,
+956
+],
+[
+2080,
+976
+],
+[
 2068,
-978
+998
 ],
 [
-2032,
-1028
+2048,
+1036
 ],
 [
-2067,
-1078
+2043,
+1060
 ],
 [
-2124,
-1159
+2068,
+1094
 ],
 [
-2227,
-1199
+2125,
+1176
 ],
 [
-2320,
-1219
+2228,
+1216
+],
+[
+2321,
+1235
 ]
 ],
 "labelBBox": {
-"x": 2076,
-"y": 1011,
+"x": 2077,
+"y": 1019,
 "width": 298,
-"height": 51
+"height": 52
 },
 "parent": null,
 "relations": [
@@ -40820,39 +40832,39 @@
 "label": "Flag and strict web-access re-reads; for \na write, list-live and consume (or \ncreate-vend), capped at 64 in-flight",
 "points": [
 [
-1238,
+1239,
 865
 ],
 [
-1596,
+1597,
 896
 ],
 [
-2354,
+2356,
 965
 ],
 [
-2401,
+2402,
 998
 ],
 [
-2450,
-1033
+2456,
+1038
 ],
 [
-2479,
-1096
+2485,
+1108
 ],
 [
-2495,
-1148
+2500,
+1165
 ]
 ],
 "labelBBox": {
-"x": 2474,
-"y": 1002,
-"width": 271,
-"height": 69
+"x": 2483,
+"y": 1011,
+"width": 272,
+"height": 68
 },
 "dir": "back",
 "parent": null,
@@ -40873,39 +40885,39 @@
 "label": "listLive (binding.conversationId + \ncredential-vend), consumeApproval, or \nallowlist-checked canonical \ncreate_vend_approval_request",
 "points": [
 [
-885,
+886,
 938
 ],
 [
-865,
+866,
 955
 ],
 [
-848,
+849,
 976
 ],
 [
-836,
+837,
 998
 ],
 [
-815,
-1037
+814,
+1042
 ],
 [
-812,
-1084
+811,
+1096
 ],
 [
 815,
-1127
+1143
 ]
 ],
 "labelBBox": {
-"x": 845,
-"y": 1002,
+"x": 846,
+"y": 1011,
 "width": 266,
-"height": 69
+"height": 68
 },
 "parent": null,
 "relations": [],
@@ -40922,27 +40934,39 @@
 "label": "On pending createVend: emit Owner WS \napproval_request card \n(vend-card-emit.ts, agentWaiting: \nfalse); on consume: live consumed status",
 "points": [
 [
-1105,
+1106,
 938
+],
+[
+1117,
+958
+],
+[
+1129,
+979
 ],
 [
 1139,
 998
 ],
 [
-1184,
-1077
+1167,
+1050
 ],
 [
-1219,
-1139
+1198,
+1108
+],
+[
+1224,
+1156
 ]
 ],
 "labelBBox": {
-"x": 1187,
-"y": 1002,
+"x": 1197,
+"y": 1011,
 "width": 283,
-"height": 69
+"height": 68
 },
 "parent": null,
 "relations": [],
@@ -40959,51 +40983,51 @@
 "label": "Answers, inside one revocation budget",
 "points": [
 [
-1228,
+1229,
 865
 ],
 [
-1426,
+1428,
 883
 ],
 [
-1760,
+1766,
 914
 ],
 [
-2047,
+2056,
 938
 ],
 [
-2128,
+2137,
 945
 ],
 [
-2721,
+2731,
 939
 ],
 [
-2776,
+2786,
 998
 ],
 [
-2824,
-1050
+2838,
+1055
 ],
 [
-2776,
-1104
+2783,
+1114
 ],
 [
-2709,
-1147
+2710,
+1161
 ]
 ],
 "labelBBox": {
-"x": 2804,
-"y": 1025,
+"x": 2816,
+"y": 1034,
 "width": 266,
-"height": 21
+"height": 20
 },
 "parent": null,
 "relations": [],
@@ -41017,42 +41041,42 @@
 "id": "step-11",
 "source": "platform.webapp.egressHook",
 "target": "platform.webapp.egressInjector",
-"label": "Verdict: CONTINUE with a rewritten \nrequest (inject: the stand-in in \nAuthorization; forward: no credential) \nor REJECT (refusal text)",
+"label": "Verdict: CONTINUE with a rewritten \nrequest (inject: the stand-in in \nAuthorization, and for a GraphQL read \nthe hook's own query; forward: no \ncredential) or REJECT (refusal text)",
 "points": [
 [
-2478,
+2488,
 853
 ],
 [
-2718,
+2725,
 862
 ],
 [
-3105,
-892
+3107,
+893
 ],
 [
-3195,
+3196,
 998
 ],
 [
-3340,
-1169
+3343,
+1171
 ],
 [
-2948,
-1218
+2949,
+1227
 ],
 [
-2700,
-1231
+2701,
+1245
 ]
 ],
 "labelBBox": {
-"x": 3235,
+"x": 3237,
 "y": 1002,
-"width": 263,
-"height": 69
+"width": 271,
+"height": 86
 },
 "dir": "back",
 "parent": null,
@@ -41067,41 +41091,41 @@
 "id": "step-12",
 "source": "platform.webapp.egressInjector",
 "target": "platform.webapp.egressForwarder",
-"label": "Stand-in swapped for the token on the \nsession's own paths, inject only; \nupstream CONNECT with the upstream-only \ncredential",
+"label": "Stand-in swapped for the token on the \nsession's own paths and POST /graphql, \ninject only; upstream CONNECT with the \nupstream-only credential",
 "points": [
 [
-2643,
+2652,
 552
 ],
 [
-2624,
+2633,
 600
 ],
 [
-2597,
+2606,
 657
 ],
 [
-2558,
+2567,
 698
 ],
 [
-2532,
+2542,
 726
 ],
 [
-2501,
+2510,
 749
 ],
 [
-2468,
+2477,
 769
 ]
 ],
 "labelBBox": {
-"x": 2628,
+"x": 2637,
 "y": 606,
-"width": 309,
+"width": 288,
 "height": 86
 },
 "dir": "back",
@@ -41123,24 +41147,24 @@
 "label": "CONNECT tunnel",
 "points": [
 [
-2881,
+2890,
 542
 ],
 [
-3042,
-611
+3050,
+610
 ],
 [
-3262,
+3269,
 704
 ],
 [
-3416,
+3423,
 769
 ]
 ],
 "labelBBox": {
-"x": 3255,
+"x": 3263,
 "y": 623,
 "width": 281,
 "height": 52
@@ -41163,27 +41187,27 @@
 "label": "Re-encrypted request to the inject host",
 "points": [
 [
-3623,
+3630,
 938
 ],
 [
-3638,
-998
+3646,
+1002
 ],
 [
-3658,
-1076
+3668,
+1089
 ],
 [
-3674,
-1138
+3685,
+1155
 ]
 ],
 "labelBBox": {
-"x": 3664,
-"y": 1025,
-"width": 274,
-"height": 21
+"x": 3677,
+"y": 1034,
+"width": 273,
+"height": 20
 },
 "parent": null,
 "relations": [

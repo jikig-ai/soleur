@@ -1140,9 +1140,23 @@ if sum("bastion-connector-id.timer" in l.split() for l in on) != 1: no("no runcm
 named = [l.strip() for l in ci.splitlines() if "bastion-connector-id" in l and not l.lstrip().startswith("#")
          and not re.fullmatch(r"(?:timeout [0-9]+ )?systemctl (?:show|status|is-active|is-enabled) [\w.@=, -]+(?: 2>&1 \| tr '\\n' ' ' > \$D)? \|\| :", l.strip())]
 if len(named) != 3: no("another line names the id units: %s" % named)
-# The whole line: units only, no option and nothing appended.
-if not any(re.fullmatch(r'timeout [1-9][0-9]+ systemctl enable --now (?:[\w@][\w.@-]*\.(?:service|timer) )+> \$D 2>&1 \|\| _emit "[^"$`]*" \w+ warning', l) for l in named):
+# The whole line: units only, no option and nothing appended. When the failure arm opens a `{ ... }` block,
+# require it to stay warning-only (no exit) and end with the warning emit before `}`.
+en_lines = [l for l in named if re.fullmatch(r'timeout [1-9][0-9]+ systemctl enable --now (?:[\w@][\w.@-]*\.(?:service|timer) )+> \$D 2>&1 \|\| (?:_emit "[^"$`]*" \w+ warning|\{)', l)]
+if not en_lines:
     no("the enable line has another shape: %s" % named)
+if en_lines[0].endswith("|| {"):
+    ci_lines = [l.strip() for l in ci.splitlines() if l.strip() and not l.lstrip().startswith("#")]
+    idx = ci_lines.index(en_lines[0])
+    arm = []
+    closed = False
+    for nxt in ci_lines[idx + 1:]:
+        if nxt == "}":
+            closed = True
+            break
+        arm.append(nxt)
+    if not closed or not arm or not re.fullmatch(r'_emit "[^"$`]*" \w+ warning', arm[-1]) or any(re.search(r"\bexit\b", a) for a in arm):
+        no("the enable line's failure arm is not a closed warning-only block: %s" % arm)
 for u, want in (("service", ["Service"]), ("timer", ["Install", "Timer"])):
     got = sorted(re.findall(r"^\s*\[(\w+)\]", "".join(b for p, b in entries if p == D + u), re.M))
     if got != want: no("bastion-connector-id.%s has sections %s, want %s" % (u, got, want))
@@ -1194,7 +1208,7 @@ idtrow "F8-T1-M16 must-PASS: a line that only reads the timer's state" ok ci \
   "      timeout 90 systemctl enable --now soleur-cloudflared.service bastion-connector-id.timer" \
   $'      timeout 10 systemctl show -p Result bastion-connector-id.timer 2>&1 | tr \'\\n\' \' \' > $D || :\n      timeout 90 systemctl enable --now soleur-cloudflared.service bastion-connector-id.timer'
 idtrow "F8-T1-M17 a disable appended to the enable line is caught" "the enable line has another shape" ci \
-  "tunnel_connector_start warning" "tunnel_connector_start warning; systemctl disable --now bastion-connector-id.timer"
+  'bastion-connector-id.timer > $D 2>&1 || {' 'bastion-connector-id.timer > $D 2>&1 || { systemctl disable --now bastion-connector-id.timer;'
 idtrow "F8-T1-M18 a [Unit] condition on the id service is caught" "bastion-connector-id.service has sections" ci \
   $'      Type=oneshot\n      ExecStart=/usr/local/sbin/bastion-connector.sh id' $'      Type=oneshot\n      ExecStart=/usr/local/sbin/bastion-connector.sh id\n      [Unit]\n      ConditionPathExists=/nope'
 idtrow "F8-T1-M19 --runtime on the enable line (lost at the next reboot) is caught" "the enable line has another shape" ci \
@@ -1202,6 +1216,9 @@ idtrow "F8-T1-M19 --runtime on the enable line (lost at the next reboot) is caug
 idtrow "F8-T1-M20 a state read that can end the boot script is caught" "another line names the id units" ci \
   "      timeout 90 systemctl enable --now soleur-cloudflared.service bastion-connector-id.timer" \
   $'      systemctl is-active bastion-connector-id.timer\n      timeout 90 systemctl enable --now soleur-cloudflared.service bastion-connector-id.timer'
+idtrow "F8-T1-M21 a fatal exit inside the connector enable failure arm is caught" "not a closed warning-only block" ci \
+  '_emit "soleur-cloud-init boot stage" tunnel_connector_start warning' \
+  $'exit 1\n        _emit "soleur-cloud-init boot stage" tunnel_connector_start warning'
 idtrow "F8-T1-M8 must-PASS: RandomizedDelaySec 2h" ok ci "$IDT_SCHED" "${IDT_SCHED/=1h/=2h}"
 
 # F8-T2: the real `id` mode's event, through the real reader. The fakes sit first on the script's PATH (its BCN_TEST
@@ -1969,7 +1986,7 @@ if h1_ok "$(h1_replay "$GATE_FN")"; then
 fi
 
 echo
-MIN_CASES=492  # measured 2026-12-29 (review of #14902): 450 -> 492, F8-55 to F8-70, L24, L25, P22, G4-M25 to M39, less three duplicate rows; 2026-12-28 (#13918 limits 1 to 6): 383 -> 450, F8-37 to F8-54, L17 to L23, R13, R16, G4-M9 to M24 and their controls; 2026-12-27 (#13918 review): 367 -> 383, F8-L13, F8-L13-M1, F8-L14..L16, F8-T1-M10..M20; (#13918 items 1, 2, 7, 8b): 339 -> 367, F8-T1 and its 9 mutants, F8-T2 and its 3, F8-N1..N4 (7 rows) and 7 mutants, F8-R12, less F8-24 (the same call as F8-9); #13894 review round 2: 313 -> 339, F8-P1..P21 and F8-X1..X5 (ruling E, the plan guard and the executed rows); 300 -> 313, F8-I1..I5, the identity control and 7 identity mutations (ruling A); #13894 review: 280 -> 300, F8-O1 x3, F8-26..34, L9-L12, R11, G4-M6..M8; #12867 C-a: 223 -> 280, the F8 / Guard 4 rows (F8-1..25, L1-L8, R1-R10, G4-M1/M2/M3/M5, F8-H1, S1-S6, E1-E3); measured 2026-12-08 (#12867 J-a review D1: 233 -> 223, R10-4/R10-6, R10-T1..T6 and M50/M51 deleted); 2026-12-07 (#12867 J-a: 211 -> 233, the R10, TOCTOU re-check and DR-1 rows and M50/M51; 2026-11-29 #13113: 195 -> 211, the Guard 2 heartbeat rows and M44-M49; 2026-11-28 H3; round 3: 193, the live-binding rows and M28-M43; review: 121 -> 136, the Guard 2 grep rows moved to the workflow suite, Q-R1/Q-R2/B5/B6 rows and mutations added; round 2: 144, the before.firewall_id rows and M26/M27)
+MIN_CASES=493  # measured 2026-12-29 (#14823 review): 492 -> 493 (F8-T1-M21); 2026-12-29 (review of #14902): 450 -> 492, F8-55 to F8-70, L24, L25, P22, G4-M25 to M39, less three duplicate rows; 2026-12-28 (#13918 limits 1 to 6): 383 -> 450, F8-37 to F8-54, L17 to L23, R13, R16, G4-M9 to M24 and their controls; 2026-12-27 (#13918 review): 367 -> 383, F8-L13, F8-L13-M1, F8-L14..L16, F8-T1-M10..M20; (#13918 items 1, 2, 7, 8b): 339 -> 367, F8-T1 and its 9 mutants, F8-T2 and its 3, F8-N1..N4 (7 rows) and 7 mutants, F8-R12, less F8-24 (the same call as F8-9); #13894 review round 2: 313 -> 339, F8-P1..P21 and F8-X1..X5 (ruling E, the plan guard and the executed rows); 300 -> 313, F8-I1..I5, the identity control and 7 identity mutations (ruling A); #13894 review: 280 -> 300, F8-O1 x3, F8-26..34, L9-L12, R11, G4-M6..M8; #12867 C-a: 223 -> 280, the F8 / Guard 4 rows (F8-1..25, L1-L8, R1-R10, G4-M1/M2/M3/M5, F8-H1, S1-S6, E1-E3); measured 2026-12-08 (#12867 J-a review D1: 233 -> 223, R10-4/R10-6, R10-T1..T6 and M50/M51 deleted); 2026-12-07 (#12867 J-a: 211 -> 233, the R10, TOCTOU re-check and DR-1 rows and M50/M51; 2026-11-29 #13113: 195 -> 211, the Guard 2 heartbeat rows and M44-M49; 2026-11-28 H3; round 3: 193, the live-binding rows and M28-M43; review: 121 -> 136, the Guard 2 grep rows moved to the workflow suite, Q-R1/Q-R2/B5/B6 rows and mutations added; round 2: 144, the before.firewall_id rows and M26/M27)
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'test-bastion-host-replace-gate: FAIL (only %d assertions ran; floor %d)\n' "$cases" "$MIN_CASES" >&2
   exit 1

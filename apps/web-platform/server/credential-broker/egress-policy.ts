@@ -6,13 +6,16 @@
  *
  * Pure: no I/O, no environment, no transport type. Host names come from `inject-hosts.ts` only; the REST write rules are
  * generated from `VEND_REST_ENDPOINTS` and matched with `isVendRestEndpoint` (`server/approval/canonical.ts`), never copied.
- * GraphQL has no rule: every GraphQL request is refused (B-6, F73).
+ * GraphQL has no rule: its address names no repository, so `graphql-read.ts` reads the query instead (B-6, F73; #14892).
  */
 import { isVendRestEndpoint, VEND_REST_ENDPOINTS } from "@/server/approval/canonical";
 import { GITHUB_INJECT_HOSTS, isGithubInjectHost, type GithubInjectHost } from "./inject-hosts";
 
 // By position in the tuple, whose order test/credential-broker/inject-hosts-consistency.test.ts pins; the literal types follow.
 export const [GITHUB_HOST, API_HOST, UPLOADS_HOST, ARCHIVE_HOST] = GITHUB_INJECT_HOSTS;
+
+/** The one spelling of GraphQL's address, on the API host, that a request may go on with (#14892). */
+export const GRAPHQL_TARGET = "/graphql";
 
 // ---------------------------------------------------------------------------------------------------------------------------
 // Host names (F90, conformance row 38)
@@ -171,9 +174,11 @@ export function parseRequestTarget(raw: string): RequestTarget | null {
 // Repository resolution (CLO L-j)
 // ---------------------------------------------------------------------------------------------------------------------------
 
-/** The shapes of `vendRepository` in canonical.ts: a GitHub owner, and a repository name that is never `.` or `..`. */
-const OWNER = /^[a-z0-9](?:[a-z0-9-]{0,38})$/;
-const REPO = /^(?!\.{1,2}$)[a-z0-9._-]{1,100}$/;
+/** The shapes of `vendRepository` in canonical.ts, in either case: a GitHub owner, and a repository name that is never `.` or `..`. ASCII only. */
+export const OWNER_NAME = "[A-Za-z0-9][A-Za-z0-9-]{0,38}";
+export const REPO_NAME = "(?!\\.{1,2}(?:/|$))[A-Za-z0-9._-]{1,100}";
+const OWNER = new RegExp(`^${OWNER_NAME}$`);
+const REPO = new RegExp(`^${REPO_NAME}$`);
 
 /** Where `{owner}/{repo}` sits in each host's paths: after `/repos` on the API hosts, first on the git and archive hosts. */
 const REPO_PREFIX: Readonly<Record<GithubInjectHost, readonly string[]>> = Object.freeze({
@@ -201,7 +206,7 @@ export function resolveRepository(host: GithubInjectHost, segments: readonly str
 // The rules
 // ---------------------------------------------------------------------------------------------------------------------------
 
-/** A route the policy knows. `graphql` is refused; the others are classified by `classify.ts`. */
+/** A route the policy knows. `graphql` is read by `graphql-read.ts`; the others are classified by `classify.ts`. */
 export type PolicyRoute =
   | "rest-read"
   | "archive-read"
@@ -269,7 +274,8 @@ function queryMatches(want: PolicyRule["query"], query: string | null): boolean 
 
 /**
  * The policy's answer for one request on an inject host (method byte-exact, target from `parseRequestTarget`):
- * - `graphql`: the API host's `/graphql`, any method, query, case, escape or trailing slash. Checked first: no repository needed.
+ * - `graphql`: an address of the API host whose first segment starts with `graphql`, in any case or escape; any method and query.
+ *   Checked first: no repository needed.
  * - `unresolved`: no `{owner}/{repo}` in the exact bytes (`not-allowlisted` / `no-repository`, L-j, #13871).
  * - a `PolicyRoute`, `unmatched` (`unclassified`) or `cross-repository` (a compare naming another repository:
  *   `not-allowlisted` / `outside-allowlist`), with the resolved lowercase repository. The caller checks the session
@@ -323,11 +329,26 @@ export function repositoryCaseTarget(host: GithubInjectHost, requestTarget: stri
   return repositoryCasePath(host, target.segments) + requestTarget.slice(target.path.length);
 }
 
+/** No other address of the API starts so. What follows the word is no way out: a blank, `;` or a control character, escaped. */
+const isGraphqlPath = (target: RequestTarget): boolean => decodePercent(target.segments[0] ?? "").toLowerCase().startsWith("graphql");
+
+/**
+ * Whether a request can reach GraphQL, whatever the core said of it: the adapters ask before they send a client's own body with the
+ * credential (#14892). Another spelling of a GitHub host counts as one, and on the API host an address that cannot be read.
+ */
+export function mayBeGraphql(rawHost: string, requestTarget: string): boolean {
+  const host = normalizeHost(rawHost);
+  if (host.kind !== "inject") return host.kind === "host-spelling";
+  if (host.host !== API_HOST) return false;
+  const target = parseRequestTarget(requestTarget);
+  return target === null || isGraphqlPath(target);
+}
+
 /** A repository id as GitHub writes it: at most 16 digits, so every id the session can hold (a safe integer) fits. */
 const REPOSITORY_ID = /^[1-9][0-9]{0,15}$/;
 
 export function matchPolicy(host: GithubInjectHost, method: string, target: RequestTarget): PolicyMatch {
-  if (host === API_HOST && decodePercent(target.segments[0] ?? "").toLowerCase() === "graphql") return { route: "graphql" };
+  if (host === API_HOST && isGraphqlPath(target)) return { route: "graphql" };
   const [collection, id, ...idTail] = target.segments;
   if (host === API_HOST && collection === "repositories" && id !== undefined && REPOSITORY_ID.test(id)) {
     return { route: "repository-id", id, crossRepository: isCrossRepositoryCompare(idTail) };
