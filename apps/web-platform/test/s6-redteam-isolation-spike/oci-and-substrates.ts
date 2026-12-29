@@ -38,7 +38,6 @@ import {
 import type {
   BwrapFallbackReport,
   InProcessBaselineReport,
-  LiveRepoAttacksReport,
   RunscSubstrateReport,
 } from "./s6-evaluator";
 
