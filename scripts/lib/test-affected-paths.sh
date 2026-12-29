@@ -6422,6 +6422,7 @@ AFFECTED_SCRIPTS_SENTRY_EVENTS_DATASET_PINS_PATHS=(
   "scripts/followthroughs/ac8-founder-ambiguous-soak-5673.sh"
   "scripts/followthroughs/accounted-beacon-live-6462.sh"
   "scripts/followthroughs/anthropic-admin-key-6297.sh"
+  "scripts/followthroughs/claude-5-6-watch-14844.sh"
   "scripts/followthroughs/cron-machinery-soak-9272.sh"
   "scripts/followthroughs/discord-blog-webhook-fallback.sh"
   "scripts/followthroughs/egress-enforce-probe-11361.sh"

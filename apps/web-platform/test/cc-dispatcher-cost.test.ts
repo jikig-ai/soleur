@@ -126,10 +126,12 @@ describe("cc-dispatcher — onResult wires persistTurnCost (#3626)", () => {
                 cache_read_input_tokens: number;
                 cache_creation_input_tokens: number;
               };
+              model: string | null;
             }) => void;
           };
         }) => {
           args.events.onResult?.({
+            model: "claude-sonnet-5-6",
             totalCostUsd: 0.0042,
             usage: {
               input_tokens: 521,
@@ -178,9 +180,8 @@ describe("cc-dispatcher — onResult wires persistTurnCost (#3626)", () => {
           cache_creation_input_tokens: 800,
         },
       },
-      // #cost-attribution (plan Phase 1): the cc-soleur-go marker (model rides
-      // null on this path — see cc-dispatcher.ts onResult).
-      { source: "cc-soleur-go", model: null },
+      // #14551: the marker carries the main model the runner read from the assistant messages.
+      { source: "cc-soleur-go", model: "claude-sonnet-5-6" },
       undefined,
     );
   });

@@ -601,6 +601,10 @@ describe("persistFailure reports the dead-letter exactly once across handler rep
     // function never throws — which memoizes like any resolved value.
     const memo: StepMemo = new Map([
       ["resolve-installation", { ok: true, data: 99 }],
+      [
+        "pin-leader-prompt",
+        { ok: true, data: { systemPrompt: "s", tools: [], promptVersion: "v1.0.0", userPrompt: "u" } },
+      ],
       ["check-runtime-pause", { ok: true, data: { pausedAt: null, capCents: 2000 } }],
       ["read-action-send-created-at", { ok: true, data: "2026-09-03T10:00:00.000Z" }],
       [

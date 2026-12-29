@@ -63,6 +63,10 @@ import sys
 
 JQ_FLAG_TOKENS = {"--arg", "--argjson", "--argfile", "--slurpfile", "--rawfile"}
 JQ_FLAG_PREFIX = re.compile(r"^--(arg|argjson|argfile|slurpfile|rawfile)=")
+# Cheap pre-check. Both tests above need one of these spellings verbatim, and a
+# spelling never forms across a line seam (joining a continuation inserts a
+# space there), so text without a match here cannot hold a finding.
+JQ_FLAG_HINT = re.compile("|".join(sorted(map(re.escape, JQ_FLAG_TOKENS))))
 
 # Transparent prefixes peeled before the command word. `timeout` is special:
 # it consumes option tokens AND a duration before the wrapped command.
@@ -320,10 +324,13 @@ def scan_file(path: str, rel: str):
     findings = []
     try:
         with open(path, "r", encoding="utf-8", errors="replace") as f:
-            phys = f.read().split("\n")
+            text = f.read()
     except OSError as e:
         print(f"{rel}:0: unreadable ({e})", file=sys.stderr)
         return findings
+    if not JQ_FLAG_HINT.search(text):
+        return findings
+    phys = text.split("\n")
 
     # 1. logical lines: join trailing backslash continuations, tracking the
     #    physical start line of each logical line.
@@ -353,6 +360,9 @@ def scan_file(path: str, rel: str):
             # is this logical line a bare delimiter line?
             if ltext.strip() == pending_hd[0]:
                 pending_hd.pop(0)
+            continue
+        # Only a jq flag (a finding) or a `<<` (heredoc state) can matter below.
+        if "<<" not in ltext and not JQ_FLAG_HINT.search(ltext):
             continue
         stripped = _strip_comment(ltext)
         pending_hd.extend(_find_heredocs(stripped))

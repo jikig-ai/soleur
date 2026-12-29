@@ -179,11 +179,22 @@ mk_drift_root() {  # <dir>
 # (the preflight checks a selected suite exists; it never runs one).
 # ---------------------------------------------------------------------------------------------------------------------
 G() { git -C "$1" "${@:2}"; }
+# Every fixture starts as a copy of ONE base repo, built once per run of this file by build_repo: a build forks about 30
+# times, a copy once, and a full run makes over 300 fixtures. The base is never handed to a row (its checksum is compared at the end), and a <dir> that already exists is refused.
+REPO_BASE="$WORK/repo-base"
+base_sum() { ( cd "$REPO_BASE" && { find . -printf '%P %m %y %l\n'; find . -type f -exec cksum {} +; } | LC_ALL=C sort ) | cksum; }
 mk_repo() {  # <dir> [noreg]
+  local d="$1"
+  if [[ "${2:-}" == noreg ]]; then build_repo "$d" noreg; return; fi
+  assert_fixture_dir "$d"; assert_fixture_dir "$REPO_BASE"
+  [[ -e "$REPO_BASE.ok" ]] || { build_repo "$REPO_BASE" && base_sum > "$REPO_BASE.ok"; } || return 1
+  [[ ! -e "$d" ]] && cp -a "$REPO_BASE" "$d"
+}
+build_repo() {  # <dir> [noreg]
   local d="$1" id ere scope suite anchor runner
   assert_fixture_dir "$d"
   mkdir -p "$d" || return 1
-  G "$d" init -q -b main || return 1
+  G "$d" init -q -b main && G "$d" config maintenance.auto false || return 1  # nothing may touch the base after its commit returns
   if [[ "${2:-}" != noreg ]]; then
     mkdir -p "$d/scripts" && cp "$REGISTRY" "$d/$REG_REL" 2>/dev/null
     while IFS=$'\t' read -r id ere scope suite anchor runner; do
@@ -534,6 +545,10 @@ fi
 # preflight half + 13 preflight mutation rows + 2 registry mutation rows = 54. P-replay adds 1 when it runs.
 # A section run or a run against a mutant executes fewer rows and ends here by design: mutation rows score on the
 # named [FAIL] label, never on this exit code.
+if [[ -e "$REPO_BASE.ok" && "$(base_sum)" != "$(cat "$REPO_BASE.ok")" ]]; then
+  printf '[FATAL] the shared base repo changed during the run: a row wrote outside its own copy\n'
+  exit 1
+fi
 SELFTEST_PASSES=1
 TOTAL=$((PASSES + FAILS - SELFTEST_PASSES))
 FLOOR=54

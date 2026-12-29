@@ -359,20 +359,28 @@ fi
 #     printed line is the PR-body evidence; locked >= 1 proves the derivation still fires on the real population.
 lc_locked=0; lc_total=0
 for lbl in "${!argv_of[@]}"; do
+  lc_total=$((lc_total + 1))
+  # lane_tokens_for already derived this label in section 1 unless an override answered for it. A non-overridden label
+  # whose set had no lock then has none now; every other label is derived here, so each lock counted is a direct one.
+  if [[ -n "${tok_of[$lbl]+x}" && -z "${dup_check[$lbl]:-}" && " ${tok_of[$lbl]} " != *" lock:test-all "* ]]; then continue; fi
   IFS=$'\t' read -ra fields <<<"${argv_of[$lbl]}"
   d="$(_lane_derive "${fields[@]:2}")"
-  lc_total=$((lc_total + 1))
   [[ " $d " == *" lock:test-all "* ]] && lc_locked=$((lc_locked + 1))
+done
+# The skip above must not swallow a lock: the count is at least the locked, non-overridden sets of section 1.
+lc_seen=0
+for lbl in "${!tok_of[@]}"; do
+  [[ -z "${dup_check[$lbl]:-}" && " ${tok_of[$lbl]} " == *" lock:test-all "* ]] && lc_seen=$((lc_seen + 1))
 done
 printf 'lock_census locked=%s total=%s\n' "$lc_locked" "$lc_total"
 # Folded into a flag first: this is a census property, not the file's anti-vacuity floor (that is the PASSES floor
 # below), and guard-vacuity-floor reads an `if` comparing an incremented counter by `>=` as one.
 lc_ok=0
-(( lc_locked > 0 && lc_total == ${#tok_of[@]} )) && lc_ok=1
+(( lc_locked > 0 && lc_locked >= lc_seen && lc_total == ${#tok_of[@]} )) && lc_ok=1
 if (( lc_ok == 1 )); then
   pass "lock census: $lc_locked of $lc_total enumerated labels derive lock:test-all (total matches section 1)"
 else
-  fail "lock census: locked=$lc_locked (want >= 1), total=$lc_total (want section-1 count ${#tok_of[@]})"
+  fail "lock census: locked=$lc_locked (want >= 1 and >= $lc_seen, the locks section 1 saw), total=$lc_total (want section-1 count ${#tok_of[@]})"
 fi
 
 # Dispatch floor, reported directly (never through fail()): deleting a block of assertions lowers PASSES.
