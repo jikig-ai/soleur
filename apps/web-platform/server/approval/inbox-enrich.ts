@@ -23,7 +23,7 @@ interface RlsClient {
 
 const COLUMNS = "id, workspace_id, conversation_id, tool_name, action_sha256, status, expires_at, created_at, decided_at, decided_by, consumed_at, revoked_at, canonical_action";
 
-/** Checking a row hashes up to 64 KiB, so each load gives way after this many. Per load: loads that run at once add up (#13946, CTO T22). */
+/** Checking a row hashes a body of up to 65,536 characters, so each load gives way after this many. Per load: loads that run at once add up (#13946, CTO T22). */
 const ROWS_PER_TURN = 10;
 
 function stateOf(r: StoredApprovalRow): ApprovalInboxState {

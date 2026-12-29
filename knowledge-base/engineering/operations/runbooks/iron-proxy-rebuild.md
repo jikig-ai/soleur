@@ -6,7 +6,7 @@ date: 2026-12-27
 
 # iron-proxy: rebuild, publish, restore
 
-**Issue:** #14436 (our own build), #11637 and #13946 (the credential broker that uses it), #13322 (the old v0.56.0 copies)
+**Issue:** #14436 (our own build), #11637 and #13946 (the credential broker that uses it), #13322 (build attestations), #14829 (the old v0.56.0 copies)
 **Decision:** ADR-325, amendment of 2026-12-27
 
 We build the iron-proxy image ourselves from an unmodified upstream commit. Two rows of
@@ -86,13 +86,16 @@ has completed. The 24-hour rule for a finding stands beside this one, and the ea
 - **`status=fix_state_unknown` alone** is the one exception. It applies when this is the run's only `EGRESS_INJECTOR_WATCH_CVE status=`
   line, `cve_canary=ok`, and `ghsa_open_count` is a number. The script then prints `error` in place of every `cve_*` count that is 0. That
   is expected here. The run counts as completed once a person has read the finding and recorded the reading on #13946. Until then the 72
-  hours of the previous completed scan go on. After that they run from the start of this run, not from the reading. The reading starts
-  the 24 hours only if it shows a critical finding with a fix.
+  hours of the previous completed scan go on. After that they run from the start of this run, not from the reading. If the
+  reading shows a critical finding with a fix, the 24 hours run from the start of the first run that showed it, not from the reading. If
+  they are over, the broker goes off at once.
 - **A finding starts the 24 hours** even in a run that is not completed.
 - **Live digest:** the watcher prints no digest. Compare the digest in `apps/web-platform/infra/iron-proxy-image.provenance.md` at the run's
   `headSha` with the one at the deployed commit (`build_sha` from `https://app.soleur.ai/health`). They must be equal.
 - **New pin:** while the flag is on, no pin goes live, an undo included, without a completed scan of its own digest from the day of the
-  merge, run on the branch (section 4, step 2). Its 72 hours start at that scan, not at the deploy.
+  merge, run on the branch (section 4, step 2). Its 72 hours start at that scan, not at the deploy. The scan must be completed
+  and read 0 fixable critical, high and unknown and 0 open advisories. `fix_state_unknown` does not pass. If the previous digest does not
+  pass, turn the flag off first, then undo.
 
 #### The commands that turn it off
 
@@ -127,10 +130,12 @@ off is not enough: the script switches it on again. The agent records that on th
 so that Doppler follows. With the flag off, sessions get today's
 unscoped GitHub token again.
 
-**Then take each workspace off the B-1 list**, but only after the script ended with exit code 0. Note its repository list first,
-because delisting deletes it. While a workspace stays on the list, a failed flag read can refuse GitHub access to its sessions although
-the flag is off. No release is needed. To switch on again, follow the whole switch-on order in ADR-325 (amendment of 2026-12-29),
-starting with the list.
+**Then take each workspace off the B-1 list**, but only after all three checks above hold. If only one workspace leaves: the role is off,
+and the dry run lists the others but not this one; the mirror stays `1`. Delisting is `remove_credential_broker_b1_workspace` (migration
+202), a production write that the owner authorizes. Note the repository list first, because delisting deletes it. It also marks the
+workspace's notice records as ended; listing the workspace again clears that for its current members. While a workspace stays on the
+list, a failed flag read can refuse GitHub access to its sessions although the flag is off. No release is needed. To switch on again,
+follow the whole switch-on order in ADR-325 (amendment of 2026-12-29), starting with the list.
 
 ### Before the flag is ever turned on
 
