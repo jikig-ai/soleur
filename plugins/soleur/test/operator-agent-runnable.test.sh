@@ -465,6 +465,31 @@ g1_p3() {
 }
 assert_green g1_p3 "P3 a stage's git ignores a fetch, refuses a push and passes local reads on"
 
+# P4: the doppler a token relay gets (#14331). Its two settings reads and its state read count as reads,
+# and the child is never run; the same verbs with any other argument stay mutating and refused.
+g1_p4() {
+  g1_world p4 || return 1
+  local d=(env "PATH=${G1_ROOT}/bin:${PATH}" doppler) rc n=0 out shape body
+  shape=(run --no-fallback -p soleur-infra-privileged -c prd --only-secrets TF_STATE_AWS_ACCESS_KEY_ID,TF_STATE_AWS_SECRET_ACCESS_KEY --
+    /usr/bin/env -u BASH_ENV /usr/bin/bash --noprofile --norc -p -c)
+  # shellcheck disable=SC2016 # literal child text
+  body='export AWS_ACCESS_KEY_ID="${TF_STATE_AWS_ACCESS_KEY_ID:?}" AWS_SECRET_ACCESS_KEY="${TF_STATE_AWS_SECRET_ACCESS_KEY:?}"
+    unset TF_STATE_AWS_ACCESS_KEY_ID TF_STATE_AWS_SECRET_ACCESS_KEY
+    exec terraform output -no-color -raw "$1"'
+  out="$("${d[@]}" configure get api-host --plain --scope /x)" && [[ "$out" == "https://api.doppler.com" ]] || { echo "p4: the api-host read failed"; return 1; }
+  "${d[@]}" "${shape[@]}" "$body" _ some_output; rc=$?
+  [[ "$rc" -eq 1 && "$(stub_calls read)" -eq 2 && "$(stub_calls mutating)" -eq 0 ]] || { echo "p4: the state read is not a failing read (rc ${rc})"; return 1; }
+  for out in "${body/terraform output/terraform apply}" "${body}; terraform apply" "doppler secrets set X"; do
+    n=$((n + 1)); "${d[@]}" "${shape[@]}" "$out" _ some_output 2>/dev/null; rc=$?
+    [[ "$rc" -eq 64 && "$(stub_calls mutating)" -eq "$n" ]] || { echo "p4: a doppler run with another child was not refused (rc ${rc}): ${out}"; return 1; }
+  done
+  "${d[@]}" configure set api-host https://example.invalid 2>/dev/null; rc=$?
+  [[ "$rc" -eq 64 && "$(stub_calls mutating)" -eq $((n + 1)) ]] || { echo "p4: configure set was not refused (rc ${rc})"; return 1; }
+  "${d[@]}" configure get token --plain --scope /x 2>/dev/null; rc=$?
+  [[ "$rc" -eq 64 && "$(stub_calls mutating)" -eq $((n + 2)) ]] || { echo "p4: reading the CLI token was not refused (rc ${rc})"; return 1; }
+}
+assert_green g1_p4 "P4 a stage's doppler answers the relay's settings and state reads, runs no child, and refuses every other run or configure"
+
 echo "== Guard 1 — mutation matrix =="
 # 1. an unconditional TTY demand on a read stage
 mutate_copy "g1-1 read stage demands a terminal" "$SB/fx/template-baked.sh" "$SB/mut/m1.sh" <<'PERL' && assert_red_for g1_check "g1-1 [[ -t 0 ]] || exit 64 on a read stage" 'demands a terminal|not a defined outcome' "$SB/mut/m1.sh"
