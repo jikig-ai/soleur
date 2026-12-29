@@ -845,107 +845,6 @@ assert_flock_rejection
 echo ""
 echo "--- Doppler hardening (resolve_env_file) ---"
 
-# Helper: run deploy with Doppler-specific environment controls.
-# MOCK_DOPPLER_MISSING=1  -> doppler binary not in PATH
-# MOCK_DOPPLER_TOKEN=""   -> DOPPLER_TOKEN unset
-# MOCK_DOPPLER_FAIL=1     -> doppler secrets download fails
-run_deploy_doppler() {
-  local cmd="${1:-}"
-  (
-    export SSH_ORIGINAL_COMMAND="$cmd"
-    MOCK_DIR=$(mktemp -d)
-    trap 'rm -rf "$MOCK_DIR"' EXIT
-    # Redirect the plugin-seed bind-mount under MOCK_DIR so the seed block can
-    # mkdir/find/cp/sentinel-write without needing /mnt/data on the runner.
-    export PLUGIN_MOUNT_DIR="$MOCK_DIR/plugin-mount"
-
-    export CI_DEPLOY_LOCK="$MOCK_DIR/ci-deploy.lock"
-    # #5669: keep the cron-drain lease + state writes off /mnt/data and /var/run
-    # on the runner unless the caller pinned them (drain tests do).
-    if [[ -z "${CRON_DEPLOY_LEASE_FILE:-}" ]]; then
-      export CRON_DEPLOY_LEASE_FILE="$MOCK_DIR/deploy-lease"
-    fi
-    if [[ -z "${CRON_DRAIN_STATE_FILE:-}" ]]; then
-      export CRON_DRAIN_STATE_FILE="$MOCK_DIR/cron-drain.json"
-    fi
-    create_base_mocks "$MOCK_DIR"
-
-    # Effective tool PATH: mocks first, then standard system dirs.
-    local effective_path="$MOCK_DIR:$TEST_PATH_BASE"
-
-    # Override: doppler mock with MOCK_DOPPLER_MISSING/MOCK_DOPPLER_FAIL support
-    if [[ "${MOCK_DOPPLER_MISSING:-}" == "1" ]]; then
-      rm -f "$MOCK_DIR/doppler"
-      # ci-deploy.sh gates on `command -v doppler`. Removing the MOCK_DIR mock is
-      # NOT enough on hosts that ALSO ship a system-wide doppler in a TEST_PATH_BASE
-      # dir (e.g. /usr/bin/doppler on many dev boxes — NOT the CI runner): it leaks
-      # past the removed mock, the real binary runs against the fake token, and the
-      # "not installed" branch is never exercised (false FAIL, local-only). When we
-      # detect such a leak, mirror the base dirs into a farm WITHOUT doppler so the
-      # negative path is reachable everywhere. No-op on CI (no system doppler).
-      if PATH="$TEST_PATH_BASE" command -v doppler >/dev/null 2>&1; then
-        local _farm="$MOCK_DIR/nodoppler-bin"; mkdir -p "$_farm"
-        local _d _f _b _oldifs="$IFS"; IFS=:
-        for _d in $TEST_PATH_BASE; do
-          [[ -d "$_d" ]] || continue
-          for _f in "$_d"/*; do
-            _b="${_f##*/}"
-            [[ "$_b" == doppler ]] && continue
-            [[ -e "$_farm/$_b" ]] || ln -s "$_f" "$_farm/$_b" 2>/dev/null || true
-          done
-        done
-        IFS="$_oldifs"
-        effective_path="$MOCK_DIR:$_farm"
-      fi
-    elif [[ "${MOCK_DOPPLER_DOWNLOAD_FAIL:-}" == "1" ]]; then
-      # #8036 1c: fail ONLY `secrets download`, leaving `secrets get` working.
-      #
-      # MOCK_DOPPLER_FAIL below replaces the whole binary, so it also kills `secrets get` — and
-      # after 1c that means the zot gate cannot read its URL or credential, ZOT_ACTIVE stays 0,
-      # and with no GHCR fallback the deploy dies at the PULL. `resolve_env_file` is then never
-      # reached and its three fail-closed error messages become untestable through a full deploy.
-      # This mode keeps the gate working so the rows that are ABOUT resolve_env_file still drive
-      # the code they name. The stderr text is unchanged, so the message assertions are untouched.
-      cat > "$MOCK_DIR/doppler" << 'MOCK'
-#!/bin/bash
-if [[ "${1:-}" == "secrets" && "${2:-}" == "download" ]]; then
-  echo "Doppler Error: mkdir /home/deploy/.doppler: read-only file system" >&2
-  exit 1
-fi
-if [[ "${1:-}" == "secrets" && "${2:-}" == "get" ]]; then
-  [[ -n "${MOCK_DOPPLER_GET_LOG:-}" ]] && printf '%s\n' "${3:-}" >> "$MOCK_DOPPLER_GET_LOG"
-  case "${3:-}" in
-    ZOT_REGISTRY_URL) echo "10.0.1.30:5000" ;;
-    *) echo "mock-${3}" ;;
-  esac
-  exit 0
-fi
-exit 0
-MOCK
-      chmod +x "$MOCK_DIR/doppler"
-    elif [[ "${MOCK_DOPPLER_FAIL:-}" == "1" ]]; then
-      cat > "$MOCK_DIR/doppler" << 'MOCK'
-#!/bin/bash
-echo "Doppler Error: mkdir /home/deploy/.doppler: read-only file system" >&2
-exit 1
-MOCK
-      chmod +x "$MOCK_DIR/doppler"
-    fi
-
-    # Set DOPPLER_TOKEN unless explicitly empty
-    if [[ "${MOCK_DOPPLER_TOKEN_UNSET:-}" != "1" ]]; then
-      export DOPPLER_TOKEN="dp.st.prd.mock-token"
-    else
-      unset DOPPLER_TOKEN
-    fi
-
-    # MOCK_DIR mocks win over system tools; for MOCK_DOPPLER_MISSING on a host with
-    # a system doppler, effective_path is a doppler-free farm (see above).
-    export PATH="$effective_path"
-    bash "$DEPLOY_SCRIPT" 2>&1
-  )
-}
-
 # #8036 1c: the "Doppler CLI not installed" and "DOPPLER_TOKEN not set" arms of
 # `resolve_env_file` are STRUCTURALLY UNREACHABLE THROUGH A FULL DEPLOY, and both rows that
 # drove them are re-pointed here rather than left asserting an outcome that can no longer occur.
@@ -1218,22 +1117,6 @@ assert_cosign_reads_mounted_config
 # anonymous `{"auths":{},"credHelpers":{"ghcr.io":""}}` config + `env -u DOCKER_AUTH_CONFIG`; the deploy config stays on the :ro mount.
 # Every canary below is synthesized (cq-test-fixtures-synthesized-only).
 COSIGN_ANON_CANARY="canary-ghcr-auth-5d2b"
-
-# The canonical fixture-dir assertion, byte-equal to the definition in
-# plugins/soleur/test/test-helpers.sh (copied, not sourced: that file also defines counters this
-# suite owns itself). plugins/soleur/test/fixture-dir-operand-assert.test.sh compares every copy
-# against that one — edit there, then re-sync here. The #8036 capture helpers below write into a
-# caller-supplied dir and call it first, so a relative or empty workdir aborts instead of writing.
-assert_fixture_dir() {
-  case "${1-}" in
-    "") printf 'FATAL: fixture dir is EMPTY; git -C "" would operate on %s\n' "$PWD" >&2; exit 2 ;;
-    */../*|*/..) printf 'FATAL: fixture dir %s contains ..; refusing\n' "$1" >&2; exit 2 ;;
-    /proc/*|/sys/*|/dev/*) printf 'FATAL: fixture dir %s is a synthetic-fs path; refusing\n' "$1" >&2; exit 2 ;;
-    /|//|/.) printf 'FATAL: fixture dir resolves to the filesystem root; refusing\n' >&2; exit 2 ;;
-    /*) : ;;
-    *)  printf 'FATAL: fixture dir %s is RELATIVE; refusing\n' "$1" >&2; exit 2 ;;
-  esac
-}
 
 # run_cosign_anon_capture <workdir> [extra]: one full deploy with a PRIVATE deploy config dir
 # ($workdir/deploy-cfg, seeded by the caller) and both the cosign argv recorder and the journald

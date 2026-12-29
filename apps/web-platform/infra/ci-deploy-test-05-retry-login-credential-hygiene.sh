@@ -1798,7 +1798,7 @@ assert_marker_field "credential file readable"   present "" cred_file present
 # a root runner this arm would silently measure `present` and report a false PASS. Skip loudly.
 if [[ "$(id -u)" -eq 0 ]]; then
   echo "  SKIP: credential file unreadable — running as root, [ -r ] cannot fail on mode 000."
-  echo "        Re-run as non-root to cover it: bash apps/web-platform/infra/ci-deploy.test.sh"
+  echo "        Re-run as non-root to cover it: bash apps/web-platform/infra/ci-deploy-login-hygiene.test.sh"
 else
   assert_marker_field "credential file unreadable" unreadable "" cred_file unreadable
 fi
@@ -1921,7 +1921,7 @@ unset _tmpl _ids _ids_alt _n
 # `canaryuser-7f3a:canarytok-9c1e`, a canary user and token, never a real credential.
 echo ""
 echo "--- #8036 1b: SOLEUR_DEPLOY_GHCR_CONFIG marker ---"
-GCFG_AUTH_CANARY="Y2FuYXJ5dXNlci03ZjNhOmNhbmFyeXRvay05YzFl"
+# GCFG_AUTH_CANARY is set in fragment 01, because the 1c rows of fragment 06 use it in another suite.
 
 # run_ghcr_cfg_capture <workdir> [extra]: one full deploy whose three config slots are private
 # paths — deploy ($workdir/deploy-cfg/config.json), home ($workdir/home/.docker/config.json) and
@@ -2167,20 +2167,6 @@ assert_ghcr_cfg_one_line_absent_cfg
 # use `grep -c` and `grep -q` as predicates, and under `set -e` a legitimate no-match (rc=1)
 # kills the run before the summary prints — a red suite that reports nothing at all.
 set -e -o pipefail
-
-# #6665: surface a sleep-cap fire BY NAME. Any test whose run_deploy hot-spun under the no-op
-# `sleep` aborted with a bare nonzero rc, which reads as an ordinary assertion failure naming the
-# wrong cause (the mock's stderr is discarded at 18 call sites, and $MOCK_DIR is removed by
-# run_deploy's EXIT trap). This is the one channel that survives, so report it adjacent to the
-# results line where it cannot be mistaken for an assertion message.
-if [[ -s "$MOCK_SLEEP_CAP_MARKER" ]]; then
-  TOTAL=$((TOTAL + 1)); FAIL=$((FAIL + 1))
-  echo ""
-  echo "  FAIL: sleep-mock invocation cap fired — a wall-clock-gated loop hot-spun under the no-op sleep."
-  echo "        This is the named cause; the failing assertion above will name a different one."
-  sort -u "$MOCK_SLEEP_CAP_MARKER" | sed 's/^/          /'
-fi
-rm -f "$MOCK_SLEEP_CAP_MARKER"
 
 # ---------------------------------------------------------------------------------------------
 # #7103 R1 — the no-credential reason is EXECUTED, not grepped. SPLIT 2026-09-23 (#8036 1c):

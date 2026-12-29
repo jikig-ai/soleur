@@ -143,7 +143,7 @@
 #                   git-data-runcmd-rehearsal, git-data-rung2-rehearsal,
 #                   workspaces-luks-g4-mutation
 #   cloud-init  1   cloud-init-inngest-bootstrap
-#   jq          9   canary-bundle-claim-check, ci-deploy,
+#   jq          9   canary-bundle-claim-check, the ci-deploy family,
 #                   cosign-trusted-root-staleness, doppler-download-error-channel,
 #                   git-data-root-key, inngest, registry-boot-guard, zot-log-shipper,
 #                   workspaces-luks-t2-rehearsal
@@ -724,13 +724,6 @@ _SUITE_BOUNDS=(
   "apps/web-platform/infra/inngest-redis-luks-import-rehearsal.test.sh=540"
   "apps/web-platform/infra/git-data-cutover-access.test.sh=600"
   "apps/web-platform/infra/git-data-ownership.test.sh=300"
-  # #8609: the Guard 7 mutation rows took the suite from ~360 to 485 assertions. At 180 s it was
-  # bound-killed mid-run (rc=124 at 180 s, run 36730312987) while green; measured 385 s serial on a
-  # contended local host. 540 s matched the other mutation-heavy suites at the time.
-  # #11568: at 735 assertions the suite now measures ~350 s serial locally and >540 s on a contended
-  # hosted leg (rc=124 at 540 s, run 40951090093 leg 2/4, twice) while green. 900 s is ≥1.5x that
-  # worst observed and still fits the leg ceiling.
-  "apps/web-platform/infra/ci-deploy.test.sh=900"
   "apps/web-platform/infra/cloud-init-plugin-seed.test.sh=60"
   "apps/web-platform/infra/cloud-init-web-zot-seed.test.sh=300"
   "apps/web-platform/infra/registry-userdata-budget.test.sh=120"

@@ -2650,10 +2650,14 @@ pj_trim() { local __t="${!1}"; __t="${__t#"${__t%%[![:space:]]*}"}"; __t="${__t%
 PJ_UNIQ_SH="$(printf '%s\n' "$PJ_ALL" | LC_ALL=C awk '{ b = $0; sub(/^.*\//, "", b); bc[b]++; bp[b] = $0 } END { for (b in bc) if (bc[b] == 1 && bp[b] ~ /\.sh$/) print bp[b] }')"
 # pj_sourced <test file> -> the tracked .sh files it sources, one hop, by that unique basename, comment lines skipped, the file itself excluded. The derivation
 # (`src` in PJ_AWK) reads the same statements, and pj_check_rows reads the stubs of the sourced files as well as the test file's own.
+# For the ci-deploy family index it returns every ci-deploy-test fragment, sourced or not (#13062): eight suites share the fragments, and the
+# derivation charges them all to that one name (CIDEP_FRAGOWN), so its rows must see the stubs of every fragment. Each fragment is printed once.
 pj_sourced() {
-  LC_ALL=C awk -v self="$1" 'NR == FNR { b = $0; sub(/^.*\//, "", b); bu[b] = $0; next }
+  LC_ALL=C awk -v self="$1" 'NR == FNR { b = $0; sub(/^.*\//, "", b); bu[b] = $0
+      if (self == "apps/web-platform/infra/ci-deploy.test.sh" && $0 ~ /^apps\/web-platform\/infra\/ci-deploy-test-[0-9][^\/]*\.sh$/) { print; seen[$0] = 1 }
+      next }
     match($0, /^[ \t]*(\.|source)[ \t]+"?[^" \t;]+/) { m = substr($0, RSTART, RLENGTH); sub(/^[ \t]*(\.|source)[ \t]+"?/, "", m); sub(/^.*\//, "", m)
-      if ((m in bu) && bu[m] != self) print bu[m] }' <(printf '%s\n' "$PJ_UNIQ_SH") "$1"
+      if ((m in bu) && bu[m] != self && !(bu[m] in seen)) print bu[m] }' <(printf '%s\n' "$PJ_UNIQ_SH") "$1"
 }
 # pj_defs <file> <verb> <token> -> one line per stub definition of the verb in the file: `ok <file>:<line>` when a drain keyed on the
 # token (any drain when the token is *; the token may sit on an earlier line of the window than the drain) sits in the definition's
@@ -3302,6 +3306,12 @@ printf '%s\n' '. ./lib/fxl.sh' '# . ./lib/fxc.sh' 'source "$D/fxm.sh"' '. ./fxdu
 pj_src_got="$(PJ_UNIQ_SH=$'lib/fxl.sh\nlib/fxm.sh\nlib/fxc.sh\nlib/fxq.sh\n'"$probe/pj/src.test.sh"; pj_sourced "$probe/pj/src.test.sh" | tr '\n' ' ')"
 [[ "$pj_src_got" == "lib/fxl.sh lib/fxm.sh " ]] \
   || sweep_probe_fail+=("producer-join-sourced: pj_sourced read [${pj_src_got:-nothing}] from a file that sources a unique library, a quoted variable path, a comment, a shared name, itself and an echo (want [lib/fxl.sh lib/fxm.sh ])")
+# The ci-deploy family index: a fragment it does not source is returned, once each, and one in another directory is not; another suite gets only what it sources.
+printf 'source apps/web-platform/infra/ci-deploy-test-01-a.sh\n' > "$probe/pjfrag/apps/web-platform/infra/other.test.sh"
+pj_fam_got="$(cd "$probe/pjfrag" && PJ_UNIQ_SH=$'apps/web-platform/infra/ci-deploy-test-01-a.sh\napps/web-platform/infra/ci-deploy-test-02-b.sh\napps/web-platform/infra/ci-deploy-test-03-c.sh\napps/web-platform/infra-other/ci-deploy-test-04-d.sh'
+  pj_sourced apps/web-platform/infra/ci-deploy.test.sh | tr '\n' ' '; printf '| '; pj_sourced apps/web-platform/infra/other.test.sh | tr '\n' ' ')"
+[[ "${pj_fam_got//apps\/web-platform\/infra\/ci-deploy-test-/}" == "01-a.sh 02-b.sh 03-c.sh | 01-a.sh " ]] \
+  || sweep_probe_fail+=("producer-join-cideploy-family: pj_sourced read [${pj_fam_got:-nothing}] (want fragments 01-a, 02-b and 03-c of infra once each for the index, and 01-a alone for another suite)")
 # THE DYNAMIC CONTROL. A pin reads text; this runs the hazard. The producer writes more than a pipe buffer holds (1 MiB), so a stub
 # that exits unread fails the pipeline under pipefail whatever the timing, with SIGPIPE ignored (CI: EPIPE, rc 1) and with the default
 # disposition (rc 141); a stub that drains it succeeds. Each spelling runs under the interpreter it is tagged for. Both arrays feed the
