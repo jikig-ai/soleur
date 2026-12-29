@@ -1079,19 +1079,19 @@ ok "the act names are exactly the six" "$([[ "$(sed -n 's/^ACTS_RE=.\^(\(.*\))\$
 ok "the seams sit behind JFP_TEST=1" "$([[ "$(grep -c 'JFP_TEST:-' "$SUT")" == 1 ]]; echo $?)"
 FX="$WORK/fx.seam"; rm -rf "$FX"; mkdir -p "$FX/api"; : > "$FX/calls"
 out="$(env -i PATH="$STUB:/usr/bin:/bin" HOME="$WORK" JFP_ROOT="$FX/root" JFP_FX="$FX" "$BASH" "$SUT" --print-f7 2>/dev/null)"
-eq "without JFP_TEST=1, JFP_ROOT is ignored (the real workflows are read)" "$(wc -l <<< "$out" | tr -d ' ')" "13"
+eq "without JFP_TEST=1, JFP_ROOT is ignored (the real workflows are read)" "$(wc -l <<< "$out" | tr -d ' ')" "14"
 
 echo "=== F7: derived from .github/workflows (plan U4) ==="
-F7_WANT="apply-deploy-pipeline-fix apply-web-platform-infra cf-lb-overlay git-data-cutover inngest-key-rotate inngest-provision-rehearsal jump-dial-probe key-rotate scheduled-terraform-drift web-platform-release web1-mgmt-failover workspaces-luks-cutover workspaces-luks-verify "
-pin13() { [[ "$(grep -c . <<< "$1")" == 13 && "$(tr '\n' ' ' <<< "$1")" == "$F7_WANT" ]]; }
+F7_WANT="apply-deploy-pipeline-fix apply-web-platform-infra cf-lb-overlay git-data-cutover inngest-key-rotate inngest-provision-rehearsal jump-dial-probe key-rotate scheduled-terraform-drift web-platform-release web-worktree-flush web1-mgmt-failover workspaces-luks-cutover workspaces-luks-verify "
+pin14() { [[ "$(grep -c . <<< "$1")" == 14 && "$(tr '\n' ' ' <<< "$1")" == "$F7_WANT" ]]; }
 f7() { env -i PATH=/usr/bin:/bin HOME="$WORK" "$BASH" "$SUT" --print-f7 "$@" 2> "$WORK/f7.err"; }
 REAL="$(f7)"; RC=$?
 eq "--print-f7 over the real repo exits 0" "$RC" "0"
-eq "--print-f7 over the real repo prints the 13 members, sorted" "$(tr '\n' ' ' <<< "$REAL")" "$F7_WANT"
-eq "the F7 count is pinned at 13" "$(grep -c . <<< "$REAL")" "13"
-ok "the pin row is green over the real repo" "$(pin13 "$REAL"; echo $?)"
+eq "--print-f7 over the real repo prints the 14 members, sorted" "$(tr '\n' ' ' <<< "$REAL")" "$F7_WANT"
+eq "the F7 count is pinned at 14" "$(grep -c . <<< "$REAL")" "14"
+ok "the pin row is green over the real repo" "$(pin14 "$REAL"; echo $?)"
 SBX="$WORK/wf"; rm -rf "$SBX"; mkdir -p "$SBX"; assert_fixture_dir "$SBX"; cp -a "$REPO_ROOT/.github/workflows/." "$SBX/"
-eq "(control) the sandbox copy derives the same 13" "$(f7 --workflows-dir "$SBX" | tr '\n' ' ')" "$F7_WANT"
+eq "(control) the sandbox copy derives the same 14" "$(f7 --workflows-dir "$SBX" | tr '\n' ' ')" "$F7_WANT"
 cat > "$SBX/zz-swap-sharer.yml" <<'Y'
 name: fixture swap sharer
 on:
@@ -1104,9 +1104,9 @@ jobs:
     steps:
       - run: echo shares the swap group only
 Y
-OUT14="$(f7 --workflows-dir "$SBX")"
-eq "(a) a new workflow that only shares concurrency.group web-1-swap is counted (14)" "$(grep -c . <<< "$OUT14")/$(grep -cx zz-swap-sharer <<< "$OUT14")" "14/1"
-ok "(a) ... and the pin row goes red" "$(! pin13 "$OUT14"; echo $?)"
+OUT15="$(f7 --workflows-dir "$SBX")"
+eq "(a) a new workflow that only shares concurrency.group web-1-swap is counted (15)" "$(grep -c . <<< "$OUT15")/$(grep -cx zz-swap-sharer <<< "$OUT15")" "15/1"
+ok "(a) ... and the pin row goes red" "$(! pin14 "$OUT15"; echo $?)"
 rm -f "$SBX/zz-swap-sharer.yml"
 cat > "$SBX/zz-callee.yml" <<'Y'
 name: fixture callee
@@ -1127,7 +1127,7 @@ jobs:
     uses: ./.github/workflows/zz-callee.yml
 Y
 OUTC="$(f7 --workflows-dir "$SBX")"
-eq "(b) a workflow_call-only bridge user maps to its caller, not itself" "$(grep -cx zz-caller <<< "$OUTC")/$(grep -cx zz-callee <<< "$OUTC")/$(grep -c . <<< "$OUTC")" "1/0/14"
+eq "(b) a workflow_call-only bridge user maps to its caller, not itself" "$(grep -cx zz-caller <<< "$OUTC")/$(grep -cx zz-callee <<< "$OUTC")/$(grep -c . <<< "$OUTC")" "1/0/15"
 rm -f "$SBX/zz-callee.yml" "$SBX/zz-caller.yml"
 eq "(c) infra-validation stays out over the real file" "$(f7 --workflows-dir "$SBX" | grep -cx infra-validation)" "0"
 python3 -I - "$SBX/infra-validation.yml" <<'PY'
@@ -1169,7 +1169,7 @@ eq "(c, control) a plan at a sub-root is not" "$(f7 --workflows-dir "$SBX" | gre
 EMPTY="$WORK/wf-empty"; mkdir -p "$EMPTY"
 OUT0="$(f7 --workflows-dir "$EMPTY")"; RC=$?
 eq "(d) an empty workflows dir derives 0 members" "$RC/$(grep -c . <<< "$OUT0")" "0/0"
-ok "(d) ... and the pin row goes red (anti-vacuity)" "$(! pin13 "$OUT0"; echo $?)"
+ok "(d) ... and the pin row goes red (anti-vacuity)" "$(! pin14 "$OUT0"; echo $?)"
 f7 --workflows-dir "$WORK/does-not-exist" > /dev/null; RC=$?
 ok "a missing workflows dir fails (non-zero), never an empty set" "$([[ "$RC" -ne 0 ]]; echo $?)"
 printf 'on: [push\n' > "$EMPTY/broken.yml"
@@ -2326,7 +2326,7 @@ eq "census2 S1: the request is the guard's dataset=errors identity query for the
   "$(python3 -I -c 'import sys, urllib.parse as p
 u = p.urlsplit(sys.argv[1]); q = p.parse_qs(u.query)
 print(u.scheme, u.netloc, u.path, q.get("dataset"), q.get("statsPeriod"), q.get("query"))' "$(head -n 1 "$FX/sentry_calls" 2> /dev/null)" 2> /dev/null)" \
-  "https de.sentry.io /api/0/organizations/jikigai-eu/events/ ['errors'] ['48h'] ['project:bastion-identity stage:tunnel_connector host_name:soleur-bastion host_id:4242']"
+  "https de.sentry.io /api/0/organizations/jikigai-eu/events/ ['errors'] ['72h'] ['project:bastion-identity stage:tunnel_connector host_name:soleur-bastion host_id:4242']"
 eq "census2 S1: curl's own environ keys are within the allowlist, no fixture secret in its environ or argv, the RO bearer arrives on stdin" "$(cat "$FX/curl_iso" 2> /dev/null)" "$CENSUS2_ISO"
 eq "census2 S1: gh and cloudflare-readonly saw no Sentry value" "$(leaks)" ""
 ok "census2 S1: the reader's -o body sits in the preflight's trap-cleaned temp dir under TMPDIR (not RUNNER_TEMP, not TMPDIR itself)" \
@@ -2335,7 +2335,7 @@ eq "census2 S1: TMPDIR and RUNNER_TEMP are empty after the run" "$(find "$FX/tmp
 ok "census2 S1: the planted detail marker reaches neither stdout nor stderr" "$(! grep -qE 'MARKER-[a-z]+-7f3a' "$FX/err" && ! grep -qE 'MARKER-[a-z]+-7f3a' <<< "$OUT"; echo $?)"
 
 crow "S2 no SENTRY_ISSUE_RO_TOKEN" unverified "SENTRY_ISSUE_RO_TOKEN not in the environment (no-credential, add it to the header doppler --only-secrets list)" 0 m_touch no_sentry_cred
-crow "S4 no identity for the READY server in 48 h" bad "bastion_no_identity_48h server=4242 ready_run=9901 live=b0000000,c0000000" 1 \
+crow "S4 no identity for the READY server in 72 h" bad "bastion_no_identity_72h server=4242 ready_run=9901 live=b0000000,c0000000" 1 \
   m_ser "$(srow 2026-12-10T09:00:00+00:00 9999 "connector_id=$CB")"
 crow "S5a latest identity not live, a live connector opened after it (9-digit fraction)" bad \
   "bastion_identity_stale sent=d0000000 sent_at=2026-12-10T09:00:00Z live=b0000000,c0000000 opened_at=2026-12-10T08:00:00Z,2026-12-10T09:30:00Z server=4242" 1 \
@@ -2357,6 +2357,8 @@ crow "S8c no Better Stack query credentials" unverified "bastion server id unrea
 crow "S9 Sentry HTTP 500" unverified "bastion identity read failed cause=http_500_or_no_data_array" 1 \
   eval 'echo 500 > "$FX/sentry_code"; printf "{\"detail\":\"MARKER-body-7f3a\"}\n" > "$FX/sentry_body"'
 ok "census2 S9: the planted body marker reaches neither stdout nor stderr" "$(! grep -qE 'MARKER-[a-z]+-7f3a' "$FX/err" && ! grep -qE 'MARKER-[a-z]+-7f3a' <<< "$OUT"; echo $?)"
+crow "S9b an identity event without its detail column" unverified "bastion identity read failed cause=columns_missing" 1 \
+  eval 'm_ser "$(srow 2026-12-10T09:00:00+00:00 4242 "connector_id=$CB")" "$(srow 2026-12-10T08:00:00+00:00 4242 "connector_id=$CB" | jq -c "del(.detail)")"'
 crow "S10 the identity event time is unreadable (+01:00)" unverified "bastion identity event time unreadable" 1 \
   m_ser "$(srow 2026-12-10T09:00:00+01:00 4242 "connector_id=$CB")"
 crow "C2 one live connector" bad "live=1 expected=2 holders=bastion,web-2 main=@MAIN@ client_ids=11111111 opened_at=2026-12-10T09:00:00Z" 0 cf_tunnel_ok
@@ -2694,7 +2696,7 @@ ok "zero_drift parity mutant: with that exclude only in a dead heredoc, the scop
   "$([[ "$(zd_excl "$ZD_MUT")" != "$zd_wf" ]]; echo $?)"
 
 echo
-MIN_CASES=947
+MIN_CASES=950
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'jump-flip-preflight: FAIL (only %d assertions; floor %d)\n' "$cases" "$MIN_CASES" >&2
   exit 1

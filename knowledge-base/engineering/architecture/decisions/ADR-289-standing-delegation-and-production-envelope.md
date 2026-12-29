@@ -500,3 +500,5 @@ Accepted residuals, disclosed on every `ok` as `web2_by_elimination=<id> web2_op
 2. A second connector held by bastion infrastructure, such as the old server still running after a partial replace, is invisible to the current-server filter. It would read `ok`, with `web2_by_elimination` naming a bastion connector.
 
 The identity read is read-only preflight evidence for the owner's go. It is not a Class R act and does not widen standing-delegation section 9; reconciling the preflight header's "Class R reads" wording is #14496. When #14301 lands, the preflight moves to the shared Sentry constructor alongside the guard. This is not a delegation, adds no Gate kind, and discharges no hold. `status: adopting` is unchanged and there is no C4 change.
+
+> **Superseded in part 2026-12-28 (Ref #13918):** the shared reader's window is now 72 hours, not 48, and the token is `bastion_no_identity_72h`, not `bastion_no_identity_48h`. An identity event without one of its columns is a failed read (`unverified`, `cause=columns_missing`). See the ADR-327 addendum of that date. This addendum is otherwise left as written.
