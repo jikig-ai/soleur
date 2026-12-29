@@ -737,31 +737,32 @@ it: `decideVend` and `vendGate`; the difference is that here the clearing answer
 
 ### Before merge
 
-- [ ] **AC1** 214's function is 198's plus the edit list, byte for byte; its down restores 198's body; both cite the unchanged rollback heading.
-- [ ] **AC2** On the real database, a third create after a used approval answers `used_before: true` when the second card was denied and when it expired,
+- [x] **AC1** 214's function is 198's plus the edit list, byte for byte; its down restores 198's body; both cite the unchanged rollback heading.
+- [x] **AC2** On the real database, a third create after a used approval answers `used_before: true` when the second card was denied and when it expired,
       and false for another conversation, another action and a never-used one.
-- [ ] **AC3** The app follows `used_before` when present and `previous_status` when absent; every wrong type is `bad_payload`.
-- [ ] **AC4** At mirror 1 with an unreadable flag, only `workspace-not-listed` for a well-formed id gives posture `off`. Every other answer refuses, and no
+- [x] **AC3** The app follows `used_before` when present and `previous_status` when absent; every wrong type is `bad_payload`.
+- [x] **AC4** At mirror 1 with an unreadable flag, only `workspace-not-listed` for a well-formed id gives posture `off`. Every other answer refuses, and no
       answer admits. At mirror 0 the store is not read.
-- [ ] **AC5** Through the real factory with a failing first Flagsmith read, a workspace that is not listed gets the same session as with the flag off,
+- [x] **AC5** Through the real factory with a failing first Flagsmith read, a workspace that is not listed gets the same session as with the flag off,
       with web access off and on.
-- [ ] **AC6** The mirror-1 `flag-unreadable` event is sent for a refused session and not for a cleared one. The boot check is unchanged.
-- [ ] **AC7** An inbox load renders no card and gives way after every ten approval rows. Titles, order and static fallbacks equal today's, and every check of
+- [x] **AC6** The mirror-1 `flag-unreadable` event is sent for a refused session and not for a cleared one. The boot check is unchanged.
+- [x] **AC7** An inbox load renders no card and gives way after every ten approval rows. Titles, order and static fallbacks equal today's, and every check of
       `readStoredApproval` still runs before a title is shown. The median of three cost runs is not higher than before; both costs are in
-      the pull request text.
+      the pull request text. *(The review measured again: the total time shows no reliable difference, the longest block is 5 to 7 times
+      shorter. The pull request text says that instead.)*
 - [ ] **AC8** The battery has 554 rows, 548 of them killed, in three arms that cover the table; each of the 11 new rows is killed by the test it names. No old
       range or total is left outside `knowledge-base/`.
-- [ ] **AC9** The runbook states the 72-hour rule, the scan by hand on the first missed day and the unchanged 24-hour rule; the matching line is marked done.
-- [ ] **AC10** ADR-309 and ADR-325 carry the dated entries and the in-text markers; the three C4 labels and the generated model match; `c4-count-parity` passes.
-- [ ] **AC11** `git diff --name-only origin/main...HEAD` lists none of the files named in "Sharp Edges" as off limits, nor `flag.ts`, `b1-store.ts` or
+- [x] **AC9** The runbook states the 72-hour rule, the scan by hand on the first missed day and the unchanged 24-hour rule; the matching line is marked done.
+- [x] **AC10** ADR-309 and ADR-325 carry the dated entries and the in-text markers; the three C4 labels and the generated model match; `c4-count-parity` passes.
+- [x] **AC11** `git diff --name-only origin/main...HEAD` lists none of the files named in "Sharp Edges" as off limits, nor `flag.ts`, `b1-store.ts` or
       `lib/feature-flags/server.ts`. `soleur:flag-list --json` still shows `credential-broker` off in dev and prd with no override, as on 2026-12-29.
-- [ ] **AC12** The pull request text uses `Ref` for #11637, #13946 and #13618, and `Closes` only for #13322.
-- [ ] **AC13** The register holds PA-44 with `#14930` and no `#NNN`, and the two Vendor Mapping rows name activity 44.
-- [ ] **AC14** `b11-v1` occurs in no file under `docs/legal/` or `plugins/soleur/docs/`; the three hashes match the documents (`check-tc-document-sha.sh` passes on
+- [x] **AC12** The pull request text uses `Ref` for #11637, #13946 and #13618, and `Closes` only for #13322.
+- [x] **AC13** The register holds PA-44 with `#14930` and no `#NNN`, and the two Vendor Mapping rows name activity 44.
+- [x] **AC14** `b11-v1` occurs in no file under `docs/legal/` or `plugins/soleur/docs/`; the three hashes match the documents (`check-tc-document-sha.sh` passes on
       the final head); `TC_VERSION` and "Last Updated" are unchanged.
-- [ ] **AC15** Ledger row I7 reads `dark` with the dated flag read and `yes`. The texts M1 to M7 stand at their places, and no existing line of the memo is
+- [x] **AC15** Ledger row I7 reads `dark` with the dated flag read and `yes`. The texts M1 to M7 stand at their places, and no existing line of the memo is
       changed.
-- [ ] **AC16** The CLO agent has read the final diff of the legal files, M1 to M7 included, and its answer is in the pull request.
+- [x] **AC16** The CLO agent has read the final diff of the legal files, M1 to M7 included, and its answer is in the pull request.
 
 ### After merge
 

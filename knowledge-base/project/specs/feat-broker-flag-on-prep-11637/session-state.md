@@ -96,3 +96,8 @@ One fresh seat over a58e4d9906..63739d32b9: 0 P1, 0 P2, 5 P3, all wording. The s
 - Connected fixture for the legacy runner's "no token" test
 - The header of `canonical.ts` repeats the pepper sentence that ADR-309 marks as too narrow
 - Comments in `issue-alerts.tf`, `flag.ts`, `lib/feature-flags/server.ts` and `egress-chain.ts` that still say every unreadable read at mirror 1 refuses
+
+## QA
+- The plan's scenarios are prose without browser or API steps, so no automated QA ran. The seven test files behind them pass on 027dfea09d (492 tests); the real-database cases pass in CI (`rls-fuzz` on 168b2be9d3, no test or SQL change since).
+- AC1 to AC7 and AC9 to AC16 checked on that head. AC8 waits for the three battery arms, which CI runs once the pull request is ready.
+- Live read: `credential-broker` off, no segment override, 0 in both Doppler configs.
