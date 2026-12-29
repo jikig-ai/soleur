@@ -1191,7 +1191,7 @@ function normalizeIssueNumber(value) {
 }
 
 function queryExternalPr(prNumber) {
-  const result = spawnSync(ghBin(), ["pr", "view", String(prNumber), "--json", "number,url,state,mergedAt,mergeCommit,headRefName,headRefOid,baseRefName,body,changedFiles,closingIssuesReferences,isCrossRepository,files"], { encoding: "utf8", timeout: 10000 });
+  const result = spawnSync(ghBin(), ["pr", "view", String(prNumber), "--json", "number,url,state,mergedAt,mergeCommit,headRefName,headRefOid,baseRefName,body,changedFiles,isCrossRepository,files"], { encoding: "utf8", timeout: 10000 });
   if (result.status !== 0) return { ok: false, error: (result.stderr || result.stdout || "gh pr view failed").trim() };
   try {
     const pr = JSON.parse(result.stdout);
@@ -1200,6 +1200,43 @@ function queryExternalPr(prNumber) {
   } catch {
     return { ok: false, error: "gh-pr-view-json" };
   }
+}
+
+function queryExternalPrClosingIssues(prNumber) {
+  const result = spawnSync(ghBin(), ["pr", "view", String(prNumber), "--json", "closingIssuesReferences"], { encoding: "utf8", timeout: 10000 });
+  if (result.error || result.status !== 0) {
+    return { ok: false, transportIncomplete: true, error: (result.stderr || result.stdout || result.error?.message || "gh pr view closingIssuesReferences failed").trim(), closing: null };
+  }
+  try {
+    const parsed = JSON.parse(result.stdout);
+    if (
+      !parsed || typeof parsed !== "object" || Array.isArray(parsed) ||
+      !Array.isArray(parsed.closingIssuesReferences) ||
+      parsed.closingIssuesReferences.some((item) => !item || typeof item !== "object" || Array.isArray(item))
+    ) {
+      return { ok: false, transportIncomplete: true, error: "gh-pr-closing-issues-shape", closing: null };
+    }
+    return { ok: true, transportIncomplete: false, error: null, closing: parsed.closingIssuesReferences };
+  } catch {
+    return { ok: false, transportIncomplete: true, error: "gh-pr-closing-issues-json", closing: null };
+  }
+}
+
+function normalizeGithubIssueRef(value) {
+  const match = String(value ?? "").match(/^https:\/\/github\.com\/([A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9._-]{1,100})\/issues\/([1-9][0-9]*)(?:[/?#]|$)/);
+  return match ? { repo: match[1].toLowerCase(), number: Number(match[2]) } : null;
+}
+
+function closingIssueMatchesTarget(issue, targetIssueUrl, targetIssueNumber) {
+  if (typeof issue.url === "string" && issue.url.length > 0) {
+    const targetRef = normalizeGithubIssueRef(targetIssueUrl);
+    if (targetRef) {
+      const candidateRef = normalizeGithubIssueRef(issue.url);
+      return candidateRef !== null && candidateRef.repo === targetRef.repo && candidateRef.number === targetRef.number;
+    }
+    return normalizeIssueNumber(issue.url) === targetIssueNumber;
+  }
+  return Number.isSafeInteger(issue.number) && issue.number === targetIssueNumber;
 }
 
 function queryGhJson(argv, errorLabel) {
@@ -1398,7 +1435,7 @@ function queryCommitChecks(mergeSha, pr) {
   return { ok: problems.length === 0, error: problems.length ? problems.join(",") : null, problems, checks: runs, required, authority: "pr-head-at-merge-and-default-branch-push-postmerge", transportIncomplete, default_branch: branch };
 }
 
-function verifyExternalPrEvidence(node, receipt, postmerge, args, journal, prefetchedQuery = null) {
+function verifyExternalPrEvidence(node, receipt, postmerge, args, journal, prefetchedQuery = null, prefetchedClosingQuery = null) {
   const prNumber = normalizePrNumber(args.pr ?? receipt?.pr ?? postmerge?.pr ?? node.pr_number ?? node.pr);
   if (!prNumber) return { transportOk: true, prMerged: null, prNumber: null, mergeSha: undefined, changedPaths: undefined, problems: ["missing-pr-number"] };
   const query = prefetchedQuery ?? queryExternalPr(prNumber);
@@ -1425,16 +1462,22 @@ function verifyExternalPrEvidence(node, receipt, postmerge, args, journal, prefe
     problems.push(...checkQuery.problems);
     if (checkQuery.default_branch && pr.baseRefName !== checkQuery.default_branch) problems.push("pr-base-branch-mismatch");
   }
+  let closingTransportIncomplete = false;
   const issueNumber = normalizeIssueNumber(node.issue);
-  if (issueNumber) {
-    const closing = Array.isArray(pr.closingIssuesReferences) ? pr.closingIssuesReferences : [];
-    if (!closing.some((issue) => normalizeIssueNumber(issue.url) === issueNumber || Number(issue.number) === issueNumber)) problems.push("pr-does-not-close-child-issue");
+  if (merged && issueNumber) {
+    const closingQuery = prefetchedClosingQuery ?? queryExternalPrClosingIssues(prNumber);
+    if (!closingQuery.ok) {
+      closingTransportIncomplete = true;
+      problems.push("pr-closing-issues-unverified");
+    } else if (!closingQuery.closing.some((issue) => closingIssueMatchesTarget(issue, node.issue, issueNumber))) {
+      problems.push("pr-does-not-close-child-issue");
+    }
   }
   if (receipt?.merge_sha && mergeSha && receipt.merge_sha !== mergeSha) problems.push("receipt-merge-sha-mismatch");
   if (postmerge?.merge_commit && mergeSha && postmerge.merge_commit !== mergeSha) problems.push("postmerge-merge-sha-mismatch");
   if (node.pr && normalizePrNumber(node.pr) !== null && normalizePrNumber(node.pr) !== prNumber) problems.push("journaled-pr-mismatch");
   return {
-    transportOk: !(checkQuery?.transportIncomplete),
+    transportOk: !(checkQuery?.transportIncomplete) && !closingTransportIncomplete,
     prMerged: merged,
     prNumber,
     mergeSha,
