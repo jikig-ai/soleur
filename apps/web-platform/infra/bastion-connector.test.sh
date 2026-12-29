@@ -20,7 +20,8 @@
 #            detail connector_id=<uuid>) to the env file's SENTRY_ID_DSN (the infra-only identity project, #13894
 #            ruling A), never to SENTRY_DSN; no id, or an id whose send failed (SENTRY_ID_DSN absent included), sends
 #            warning tunnel_connector_id to SENTRY_DSN, without the id (boot-stage events stay on web-platform).
-#            Every send ends inside the unit's TimeoutStartSec=60, which covers ExecStartPost= too.
+#            Worst case 54 s, inside the unit's TimeoutStartSec=60, which covers ExecStartPost= too: ten tries of 1 s + 1 s
+#            on the local port, then two sends of about 17 s (two 8 s attempts and a 1 s backoff).
 #   TOKEN    with TUNNEL_TOKEN exported (as soleur-cloudflared.service's EnvironmentFile= hands it to the
 #            ExecStartPost= id sender), the token never reaches any fake's argv or environment, nor any output.
 #            Mutant: the script's `unset TUNNEL_TOKEN` deleted must turn that row RED.
@@ -97,7 +98,7 @@ fake curl '
 case "$*" in
   "--proto =https --proto-redir =https -fsSL --connect-timeout 15 --retry 2 -m 180 -o "*" https://github.com/cloudflare/cloudflared/releases/download/'"$VER"'/cloudflared-linux-amd64.deb")
     [[ "${FAKE_DL_RC:-0}" -eq 0 ]] || exit "$FAKE_DL_RC"; cp "${FAKE_DEB:?}" "${13}"; exit 0 ;;
-  "-fsS -m 3 http://127.0.0.1:20241/diag/tunnel")
+  "-fsS -m 1 http://127.0.0.1:20241/diag/tunnel")
     printf diag >> "$FAKE_DIAG_N"; [[ -n "${FAKE_DIAG:-}" ]] || exit 7; printf "%s" "$FAKE_DIAG"; exit 0 ;;
   "--proto =https --tlsv1.2 --connect-timeout 5 -m 8 --retry 1 --retry-max-time 10 -sf -X POST https://o1.ingest.de.sentry.io/api/4242/store/ -H Content-Type: application/json -H X-Sentry-Auth: Sentry sentry_version=7, sentry_key=pubkey123 -d "*)
     printf "%s\n" "${21}" >> "$FAKE_SENT"; exit 0 ;;
@@ -119,7 +120,7 @@ if [[ $# -eq 16 && "$1 $2 $3 $4 $5 $6 $7 $8 $9" == "--reuid=cloudflared --regid=
 fi
 unexpected "$@"'
 fake hostname '[[ $# -eq 0 ]] || unexpected "$@"; echo soleur-bastion'
-fake sleep '[[ $# -eq 1 && "$1" == 2 ]] || unexpected "$@"; exit 0'
+fake sleep '[[ $# -eq 1 && "$1" == 1 ]] || unexpected "$@"; exit 0'
 fake cloudflared 'unexpected "$@"'
 # x509 runs the real binary on the synthesized anchors; s_client is driven per row by FAKE_TLS_FAIL (the dialled
 # <ip>:<port> values that fail), or runs for real under FAKE_REAL_TLS=1.

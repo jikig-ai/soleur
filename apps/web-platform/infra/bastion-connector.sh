@@ -48,7 +48,7 @@ case "${1:-} $#" in
     v=${v# } r=${r# } b=${b# } b=${b:-none}
     echo "verified=${v// /,} reachable=${r// /,} missing=${b// /,}" ;;
   "id 1")
-    for _ in 1 2 3 4 5 6 7 8 9 10; do j=$(curl -fsS -m 3 http://127.0.0.1:20241/diag/tunnel 2>/dev/null) && break; sleep 2; done
+    for _ in 1 2 3 4 5 6 7 8 9 10; do j=$(curl -fsS -m 1 http://127.0.0.1:20241/diag/tunnel 2>/dev/null) && break; sleep 1; done
     c=$(printf '%s' "${j:-}" | grep -oE '"connectorID": ?"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}"' | head -1 | grep -oE '[0-9a-f-]{36}')
     [[ -n "$c" ]] || { send SENTRY_DSN tunnel_connector_id warning why=no_id; echo why=no_id; exit 1; }
     send SENTRY_ID_DSN tunnel_connector info "connector_id=$c" || { send SENTRY_DSN tunnel_connector_id warning why=id_send_failed; echo why=id_send_failed; exit 1; }

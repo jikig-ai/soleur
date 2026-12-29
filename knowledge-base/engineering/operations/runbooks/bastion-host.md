@@ -409,7 +409,8 @@ Design and rulings: the ADR-327 addendum of 2026-12-07 (J-a). This section holds
 below comes from a run's log or summary, a gate run from a session that can read `prd_terraform`, or the Cloudflare API.
 
 **What it is.** `local.jump_holder` in `apps/web-platform/infra/tunnel.tf` names the host that CI's `ssh.` ingress
-lands on: a `var.web_hosts` key or `bastion`. It is `bastion` since J-d (#14397). It is a local, not a variable, so only a merged
+lands on: a `var.web_hosts` key or `bastion`. It is `web-1` since #14398 (2026-12-26); read the line in `tunnel.tf` before you
+rely on this. It is a local, not a variable, so only a merged
 edit of that line moves it; there is no `TF_VAR_` override (CTO ruling 2026-12-08, D2). A value that is not a role-map
 key fails every plan at `local.jump_role_private_ips[local.jump_holder]`. Each merge that changes it needs the owner's
 typed go.
@@ -838,8 +839,10 @@ a boot, the replace run's connector line and the census decide.
   If the census does not list it after 10 minutes, take the event's detail to the owner; the web host's connector serves alone.
 - `tunnel_connector_id`: the id did not reach us; the connector may well be live, and the census decides that. `why=no_id`: the
   local port gave no readable id. `why=id_send_failed`: the id was read and its send was not confirmed. The next start or daily
-  send tries again. If the warning repeats daily, `SENTRY_ID_DSN` in the env file is missing or malformed (`bastion_identity_dsn`
-  in `bastion.tf`): fix it, then replace the bastion. A replace run that saw this warning after the id ends not proven.
+  send tries again. A replace run that saw this warning after the id ends not proven. If it repeats daily, act by its cause:
+  - `why=no_id`: the identity DSN is not involved. Read the census, then take the event to the owner.
+  - `why=id_send_failed`: check the `bastion-identity` project for a revoked key or a rate limit, and the host's egress to it.
+    Replace the bastion only if the DSN baked into it (`bastion_identity_dsn` in `bastion.tf`) must change.
 
 The `tunnel_connector_probe` warning's `detail` tag carries the probe's `why=` (`bastion-connector.sh probe`, #13782 D4):
 
@@ -962,7 +965,8 @@ every `CENSUS UNREADABLE`; there, clear that verdict's cause first.
 days ago, the bastion replace rehearsal refused too, and neither proof of the power-off below holds. The same goes for a web
 host replace whose `BASTION ID UNREAD` (`page_full`) or `IDENTITY UNREADABLE` does not clear while neither proof holds. The
 connector keeps serving: replace nothing, and power nothing off without the owner's go. The owner may accept the trial under
-"When neither proof can hold" below.
+"When neither proof can hold" below, but not on `IDENTITY UNREADABLE`: the trial's check needs the live connector's full
+`client_id`, so power nothing off until the census lists it.
 Take it to the owner, with the reason the id sends fail (the `bastion_no_identity_72h` row below).
 
 Design: the ADR-327 addendum and `tests/scripts/lib/bastion-host-replace-gate.sh`'s F8 header.
