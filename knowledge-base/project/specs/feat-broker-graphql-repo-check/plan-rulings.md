@@ -565,3 +565,14 @@ Item 8, exact wording:
 > `subIssuesSummary`; expands fragments; and drops unused variables and `operationName`. Client-chosen names and other argument and variable values can
 > still pass, the omissions apply to GraphQL only (GitHub's REST answer for an issue still holds a sub-issue count), and a request that an omission
 > would leave with an empty selection is refused.
+
+## CTO, 2026-12-29: project cards get their own subreason
+
+**1. A sixth subreason, `graphql-projects`.** Its next step differs (leave out `projectItems`; gh goes on by itself), so finding 6 holds. The text and
+the Sentry fingerprint both depend on the subreason. The rewriter notes `projectItems`, skips what is below it and goes on, so any other refusal
+wins and a real one is never masked. This changes "five" to six in the plan, the DPIA memo (B-4), the copy deck and the runbook.
+
+**2. The log line and the Sentry warning stay as they are.** The `credential-vend-refused` alert admits only `approval-unavailable`, `internal` and some
+`consume-failed` and `flag-off` pairs, never `graphql-refused`, so this refusal does not alert. `reportVendRefusal` sends at most one event per
+reason and subreason in 10 minutes. Pin it: add `graphql-projects` and `graphql-field` to `NOT_ALERTED` in
+`sentry-credential-vend-refused-alert-op-contract.test.ts`.

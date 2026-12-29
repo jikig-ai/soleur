@@ -1,0 +1,398 @@
+// #14892 PR 4: the GraphQL read check. A query leaves with the credential only as the text that `rewriteGraphqlRead` wrote, and
+// only when the field table resolves every repository, id and field in it to the session's own repositories. The captured queries
+// are what the pinned gh sends (fixtures/gh-queries.json). Everything else here is synthesized.
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { parse, print } from "graphql/language";
+import { describe, expect, it } from "vitest";
+
+import { rewriteGraphqlRead } from "@/server/credential-broker/graphql-read";
+
+interface Captured {
+  query: string;
+  variables?: Record<string, unknown>;
+}
+interface Fixture {
+  captures: Record<string, { command: string; requests: Captured[] }>;
+  jsonFields: Record<string, Record<string, { command: string; requests: Captured[] }>>;
+}
+const FIXTURE: Fixture = JSON.parse(readFileSync(path.join(__dirname, "fixtures/gh-queries.json"), "utf8"));
+
+const OWN = ["example-owner/example-repo", "example-owner/second"];
+const PULL = "https://github.com/example-owner/example-repo/pull/1";
+const ISSUE = "https://github.com/example-owner/example-repo/issues/1";
+const bytes = (value: unknown) => new TextEncoder().encode(typeof value === "string" ? value : JSON.stringify(value));
+
+/** The refusal subreason, or the new query on one line and the new variables. */
+function send(value: unknown, repositories: readonly string[] = OWN): string | { query: string; variables?: Record<string, unknown> } {
+  const read = rewriteGraphqlRead(bytes(value), repositories);
+  if (!read.ok) return read.subreason;
+  const body = JSON.parse(new TextDecoder().decode(read.body));
+  return { ...body, query: body.query.replace(/\s+/g, " ").trim() };
+}
+const flat = (query: string) => print(parse(query)).replace(/\s+/g, " ").trim();
+/** The new query of a request that must pass. */
+function passed(value: unknown): string {
+  const read = send(value);
+  if (typeof read === "string") throw new Error(`refused: ${read}`);
+  return read.query;
+}
+const own = (inner: string) => `{ repository(owner: "example-owner", name: "example-repo") { ${inner} } }`;
+const ownOut = (inner: string) => `{ repository(owner: "example-owner", name: "example-repo", followRenames: false) { ${inner} } }`;
+
+describe("what GitHub gets for `gh pr checks`", () => {
+  const requests = Object.entries(FIXTURE.captures).filter(([name]) => name.startsWith("pr-checks")).flatMap(([, c]) => c.requests);
+  const named = (operation: string) => requests.find(({ query }) => query.includes(`query ${operation}(`) || query.includes(`query ${operation}{`));
+
+  it("passes every request of every form of the command", () => {
+    expect(requests.length).toBeGreaterThan(20);
+    for (const request of requests) expect(send(request), request.query).toBeTypeOf("object");
+  });
+
+  it("the pull request by number: literals, no renames, and the address in place of the id", () => {
+    expect(send(named("PullRequestByNumber"))).toEqual({
+      query: flat(`query PullRequestByNumber($pr_number: Int!) {
+        repository(owner: "example-owner", name: "example-repo", followRenames: false) { pullRequest(number: $pr_number) { number headRefName id: url } }
+      }`),
+      variables: { pr_number: expect.any(Number) },
+    });
+  });
+
+  it("the checks: `node(id:)` by address, and `isRequired` by number", () => {
+    expect(send(named("PullRequestStatusChecks"))).toEqual({
+      query: flat(`query PullRequestStatusChecks($endCursor: String) {
+        node: resource(url: "${PULL}") { ... on PullRequest { statusCheckRollup: commits(last: 1) { nodes { commit { statusCheckRollup {
+          contexts(first: 100, after: $endCursor) {
+            nodes {
+              __typename
+              ... on StatusContext { context state targetUrl createdAt description isRequired(pullRequestNumber: 1) }
+              ... on CheckRun { name checkSuite { workflowRun { event workflow { name } } } status conclusion startedAt completedAt detailsUrl isRequired(pullRequestNumber: 1) }
+            }
+            pageInfo { hasNextPage endCursor }
+          }
+        } } } } } }
+      }`),
+    });
+  });
+
+  it("the schema questions, with the type name as a literal", () => {
+    expect(passed(named("PullRequest_fields2"))).toBe(flat('query PullRequest_fields2 { WorkflowRun: __type(name: "WorkflowRun") { fields(includeDeprecated: true) { name } } }'));
+    expect(passed({ query: "query($t: String!) { __type(name: $t) { fields { name } } }", variables: { t: "PullRequest" } })).toBe('{ __type(name: "PullRequest") { fields { name } } }');
+    expect(send({ query: '{ __type(name: "User") { fields { name } } }' })).toBe("graphql-field");
+  });
+
+  // Guard 1, row 18.
+  it("does not depend on gh's aliases, field order or white space", () => {
+    expect(passed({ query: 'query { a: repository(name: "example-repo", owner: "Example-Owner") {\n\n b: pullRequest(number: 1) { id c: id headRefName } } }' })).toBe(
+      flat('{ a: repository(owner: "Example-Owner", name: "example-repo", followRenames: false) { b: pullRequest(number: 1) { id: url c: url headRefName } } }'),
+    );
+  });
+});
+
+describe("repositories", () => {
+  const byName = (owner: unknown, name: unknown) => ({ query: "query($o: String!, $n: String!) { repository(owner: $o, name: $n) { pullRequest(number: 1) { number } } }", variables: { o: owner, n: name } });
+
+  it.each([
+    ["another owner", "someone", "example-repo"],
+    ["another name", "example-owner", "other"],
+    ["a listed name as a prefix", "example-owner", "example-repo-private"],
+    ["a `.git` ending", "example-owner", "example-repo.git"],
+    ["a slash in the name", "example-owner", "example-repo/x"],
+    ["a blank", "example-owner ", "example-repo"],
+    ["an empty owner", "", "example-repo"],
+  ])("%s is refused", (_what, owner, name) => {
+    expect(send(byName(owner, name))).toBe("graphql-repository");
+  });
+
+  // Guard 1, row 12: `"\u212a".toLowerCase()` is "k", and GitHub reads it as one too.
+  it("the Kelvin sign is not a k", () => {
+    const list = ["kay/kay"];
+    expect(send(byName("kay", "KAY"), list)).toBeTypeOf("object");
+    expect(send(byName("\u212aay", "kay"), list)).toBe("graphql-repository");
+    expect(send(byName("kay", "\u212aay"), list)).toBe("graphql-repository");
+    expect(send({ query: '{ node(id: "https://github.com/\u212aay/kay/pull/1") { ... on PullRequest { id } } }' }, list)).toBe("graphql-field");
+  });
+
+  it.each([[null], [1], [["example-owner"]], [{}], [undefined]])("an owner that is %j and no text is refused", (owner) => {
+    expect(send(byName(owner, "example-repo"))).toBe("graphql-field");
+  });
+
+  // Guard 1, row 3.
+  it("every one of several is checked", () => {
+    const two = (second: string) => ({ query: `{ a: repository(owner: "example-owner", name: "example-repo") { pullRequest(number: 1) { number } } b: repository(owner: "example-owner", name: "${second}") { pullRequest(number: 1) { number } } }` });
+    expect(passed(two("second")).match(/followRenames: false/g)).toHaveLength(2);
+    expect(send(two("third"))).toBe("graphql-repository");
+  });
+
+  // Guard 1, row 7.
+  it("a variable's default is what is checked when the variable has no value", () => {
+    const query = (name: string) => `query($n: String! = "${name}") { repository(owner: "example-owner", name: $n) { pullRequest(number: 1) { number } } }`;
+    expect(send({ query: query("other") })).toBe("graphql-repository");
+    expect(send({ query: query("other"), variables: {} })).toBe("graphql-repository");
+    expect(passed({ query: query("second") })).toContain('name: "second"');
+    expect(passed({ query: query("other"), variables: { n: "second" } })).toContain('name: "second"');
+    expect(send({ query: query("second"), variables: { n: null } })).toBe("graphql-field");
+  });
+
+  it("the client's own `followRenames` is refused, and so is a missing name", () => {
+    expect(send({ query: '{ repository(owner: "example-owner", name: "example-repo", followRenames: true) { pullRequest(number: 1) { number } } }' })).toBe("graphql-field");
+    expect(send({ query: '{ repository(owner: "example-owner") { pullRequest(number: 1) { number } } }' })).toBe("graphql-field");
+  });
+});
+
+describe("addresses in place of ids", () => {
+  const node = (id: unknown) => ({ query: "query($id: ID!) { node(id: $id) { ... on PullRequest { number } } }", variables: { id } });
+
+  it("the response name is the alias, or `node`", () => {
+    expect(passed(node(PULL))).toBe(`{ node: resource(url: "${PULL}") { ... on PullRequest { number } } }`);
+    expect(passed({ query: `{ x: node(id: "${PULL}") { ... on PullRequest { number } } }` })).toBe(`{ x: resource(url: "${PULL}") { ... on PullRequest { number } } }`);
+  });
+
+  it("the client's spelling of the names is kept", () => {
+    expect(passed(node(PULL.replace("example-owner", "Example-OWNER")))).toContain("https://github.com/Example-OWNER/example-repo/pull/1");
+  });
+
+  // Guard 1, row 6.
+  it.each([
+    ["a node id", "PR_kwDOAAAAAM4AAAAA"],
+    ["another host", "https://github.example/example-owner/example-repo/pull/1"],
+    ["an upper-case host", "https://GitHub.com/example-owner/example-repo/pull/1"],
+    ["an upper-case scheme", "HTTPS://github.com/example-owner/example-repo/pull/1"],
+    ["http", PULL.replace("https", "http")],
+    ["a leading zero", PULL.replace("/1", "/01")],
+    ["zero", PULL.replace("/1", "/0")],
+    ["a query", `${PULL}?x=1`],
+    ["a fragment", `${PULL}#x`],
+    ["a final slash", `${PULL}/`],
+    ["a page below it", `${PULL}/files`],
+    ["a line break after it", `${PULL}\n`],
+    ["a repository", "https://github.com/example-owner/example-repo"],
+    ["a dot segment", "https://github.com/example-owner/../pull/1"],
+    ["a number too long to be one", `${PULL}${"0".repeat(20)}`],
+    ["no text", 7],
+  ])("%s is refused", (_what, id) => {
+    expect(send(node(id))).toBe("graphql-field");
+  });
+
+  it("an address of another repository is refused, a listed name as a prefix too", () => {
+    expect(send(node("https://github.com/example-owner/example-repo-private/pull/1"))).toBe("graphql-repository");
+    expect(send(node("https://github.com/someone/example-repo/pull/1"))).toBe("graphql-repository");
+  });
+
+  it("GitHub's own ways in by address or id are not the client's to use", () => {
+    expect(send({ query: `{ resource(url: "${PULL}") { ... on PullRequest { number } } }` })).toBe("graphql-field");
+    expect(send({ query: `{ nodes(ids: ["${PULL}"]) { ... on PullRequest { number } } }` })).toBe("graphql-field");
+  });
+
+  describe("isRequired", () => {
+    const required = (id: string, inner: string) => ({
+      query: `query($id: ID!, $other: ID) { node(id: $id) { ... on PullRequest { commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 1) { nodes { ... on CheckRun { ${inner} } } } } } } } } } }`,
+      variables: { id, other: "https://github.com/example-owner/example-repo/pull/2" },
+    });
+
+    it("takes the number of its own `node`", () => {
+      expect(passed(required(PULL, "x: isRequired(pullRequestId: $id)"))).toContain("x: isRequired(pullRequestNumber: 1)");
+      expect(passed(required(PULL, `isRequired(pullRequestId: "${PULL}")`))).toContain("isRequired(pullRequestNumber: 1)");
+    });
+
+    it.each([
+      ["another number", PULL, "isRequired(pullRequestId: $other)"],
+      ["the same number of another own repository", PULL, 'isRequired(pullRequestId: "https://github.com/example-owner/second/pull/1")'],
+      ["a node id", PULL, 'isRequired(pullRequestId: "PR_kwDOAAAAAM4AAAAA")'],
+      ["an issue's address", ISSUE, "isRequired(pullRequestId: $id)"],
+      ["no argument", PULL, "isRequired"],
+      ["a number from the client", PULL, "isRequired(pullRequestNumber: 1)"],
+    ])("%s is refused", (_what, id, inner) => {
+      expect(send(required(id, inner))).toBe("graphql-field");
+    });
+
+    it("without a `node` above it, it is refused", () => {
+      const inner = `commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 1) { nodes { ... on CheckRun { isRequired(pullRequestId: "${PULL}") } } } } } } }`;
+      expect(send({ query: own(`pullRequest(number: 1) { ${inner} }`) })).toBe("graphql-field");
+    });
+  });
+});
+
+describe("the table is closed", () => {
+  // Guard 1, rows 1 and 11.
+  it.each(["body2", "constructor", "toString", "__proto__", "hasOwnProperty", "headRef", "baseRef", "timelineItems", "__schema"])("the field `%s` is refused", (name) => {
+    expect(send({ query: own(`pullRequest(number: 1) { ${name} }`) })).toBe("graphql-field");
+    expect(send({ query: own(name) })).toBe("graphql-field");
+    expect(send({ query: `{ ${name} }` })).toBe("graphql-field");
+  });
+
+  it.each(["viewer { login }", 'user(login: "x") { login }', 'organization(login: "x") { login }', "rateLimit { cost }", "nodes(ids: []) { id }", "relay { x }"])("the root `%s` is refused", (root) => {
+    expect(send({ query: `{ ${root} }` })).toBe("graphql-field");
+  });
+
+  it.each(["constructor", "toString", "__proto__", "ref"])("the argument `%s` is refused", (name) => {
+    expect(send({ query: own(`pullRequest(number: 1, ${name}: 1) { number }`) })).toBe("graphql-field");
+  });
+
+  it.each(["constructor", "toString", "__proto__"])("the variable `%s` has no value unless it was sent", (name) => {
+    const query = `query($${name}: String!) { repository(owner: "example-owner", name: $${name}) { pullRequest(number: 1) { number } } }`;
+    expect(send({ query })).toBe("graphql-field");
+    expect(send(`{"query":${JSON.stringify(query)},"variables":{"${name}":"second"}}`)).toBeTypeOf("object");
+  });
+
+  // Guard 1, row 10.
+  it("a type condition that the table does not have is refused", () => {
+    for (const type of ["Node", "User", "Repository", "constructor", "__proto__"]) {
+      expect(send({ query: own(`pullRequest(number: 1) { ... on ${type} { number } }`) }), type).toBe("graphql-field");
+    }
+    expect(passed({ query: own("pullRequest(number: 1) { ... on PullRequest { number } ... { headRefName } }") })).toBe(ownOut("pullRequest(number: 1) { ... on PullRequest { number } ... { headRefName } }"));
+  });
+
+  it("a field needs a selection exactly when it leads on", () => {
+    expect(send({ query: own("pullRequest(number: 1)") })).toBe("graphql-field");
+    expect(send({ query: own("pullRequest(number: 1) { number { x } }") })).toBe("graphql-field");
+  });
+
+  it("a search is refused with its own subreason", () => {
+    expect(send({ query: '{ search(query: "x", type: ISSUE, first: 1) { issueCount } }' })).toBe("graphql-search");
+    expect(send({ query: own("search { x }") })).toBe("graphql-field");
+  });
+});
+
+describe("fragments", () => {
+  it("are written where they are used, and none is sent", () => {
+    const query = 'fragment pr on PullRequest { number ...head } fragment head on PullRequest { headRefName id } query Q { repository(owner: "example-owner", name: "example-repo") { pullRequest(number: 1) { ...pr } } }';
+    expect(passed({ query })).toBe(`query Q ${ownOut("pullRequest(number: 1) { ... on PullRequest { number ... on PullRequest { headRefName id: url } } }")}`);
+  });
+
+  it.each([
+    ["one that is not there", "graphql-form", "{ ...gone }"],
+    ["one that uses itself", "graphql-form", "{ ...a } fragment a on Query { ...a }"],
+    ["two that use each other", "graphql-form", "{ ...a } fragment a on Query { ...b } fragment b on Query { ...a }"],
+    ["two of the same name", "graphql-form", `${own("pullRequest(number: 1) { ...a }")} fragment a on PullRequest { number } fragment a on PullRequest { headRefName }`],
+  ])("%s is refused", (_what, subreason, query) => {
+    expect(send({ query })).toBe(subreason);
+  });
+});
+
+describe("the form of a request", () => {
+  const good = own("pullRequest(number: 1) { number }");
+
+  it.each([
+    ["no JSON", "query"],
+    ["an array", [{ query: good }]],
+    ["no query", { variables: {} }],
+    ["a query that is no text", { query: 1 }],
+    ["another key", { query: good, extensions: {} }],
+    ["variables that are a list", { query: good, variables: [] }],
+    ["variables that are text", { query: good, variables: "{}" }],
+    ["a syntax error", { query: "{ repository(" }],
+    ["an empty query", { query: "" }],
+    ["a type definition", { query: `${good} type A { b: Int }` }],
+    ["only a fragment", { query: "fragment a on Query { x }" }],
+    // Guard 1, row 8.
+    ["a second operation", { query: `query A ${good} query B ${good}` }],
+    ["a second operation, picked by name", { query: `query A ${good} query B ${good}`, operationName: "A" }],
+    ["a directive on a field", { query: own("pullRequest(number: 1) { number @include(if: true) }") }],
+    ["a directive on a fragment", { query: own("pullRequest(number: 1) { ... on PullRequest @skip(if: false) { number } }") }],
+    ["a directive on a spread", { query: `${own("pullRequest(number: 1) { ...a @skip(if: false) }")} fragment a on PullRequest { number }` }],
+    ["a directive on a used fragment", { query: `${own("pullRequest(number: 1) { ...a }")} fragment a on PullRequest @x { number }` }],
+    ["a directive on the operation", { query: `query @x ${good}` }],
+    ["a directive on a variable", { query: `query($n: Int @x) ${own("pullRequest(number: $n) { number }")}` }],
+    // Guard 1, row 13.
+    ["an argument twice", { query: '{ repository(owner: "example-owner", name: "example-repo", name: "other") { pullRequest(number: 1) { number } } }' }],
+    ["a variable twice", { query: `query($n: Int, $n: Int) ${own("pullRequest(number: $n) { number }")}` }],
+    ["a variable that is not defined", { query: own("pullRequest(number: $n) { number }") }],
+    ["another operation name", { query: `query A ${good}`, operationName: "B" }],
+    ["an operation name for a query without one", { query: good, operationName: "A" }],
+    ["an operation name that is no text", { query: `query A ${good}`, operationName: 1 }],
+  ])("%s is refused", (_what, body) => {
+    expect(send(body)).toBe("graphql-form");
+  });
+
+  it("bytes that are no UTF-8, or start with a byte-order mark, are refused", () => {
+    const body = bytes({ query: good });
+    expect(rewriteGraphqlRead(body, OWN).ok).toBe(true);
+    expect(rewriteGraphqlRead(new Uint8Array([0xef, 0xbb, 0xbf, ...body]), OWN)).toEqual({ ok: false, subreason: "graphql-form" });
+    const broken = new Uint8Array(body);
+    broken[broken.indexOf("e".charCodeAt(0), 12)] = 0xff;
+    expect(rewriteGraphqlRead(broken, OWN)).toEqual({ ok: false, subreason: "graphql-form" });
+  });
+
+  it("the name of the one operation is accepted and not sent on", () => {
+    expect(send({ query: `query A ${good}`, operationName: "A" })).toEqual({ query: `query A ${ownOut("pullRequest(number: 1) { number }")}` });
+    expect(send({ query: good, operationName: null, variables: null })).toEqual({ query: ownOut("pullRequest(number: 1) { number }") });
+  });
+
+  it("of a key sent twice, only the value that was checked goes on", () => {
+    expect(send(`{"query":"{ viewer { login } }","query":${JSON.stringify(good)}}`)).toEqual({ query: ownOut("pullRequest(number: 1) { number }") });
+  });
+
+  it.each(["mutation { addStar(input: {}) { clientMutationId } }", "mutation M($i: X!) { a(input: $i) { b } }", "subscription { x }"])("`%s` is a write", (query) => {
+    expect(send({ query })).toBe("graphql-write");
+  });
+
+  it("an unused variable is dropped with its value; a used one keeps its type and its default", () => {
+    const query = `query($a: Int! = 7, $b: String, $list: [PullRequestState!]! = [OPEN, MERGED]) ${own("pullRequest(number: $a) { number } pullRequests(states: $list, first: 1) { nodes { number } }")}`;
+    expect(send({ query, variables: { b: "x", c: "y" } })).toEqual({
+      query: `query ($a: Int! = 7, $list: [PullRequestState!]! = [OPEN, MERGED]) ${ownOut("pullRequest(number: $a) { number } pullRequests(states: $list, first: 1) { nodes { number } }")}`,
+    });
+    expect(send({ query, variables: { a: 3, b: "x" } })).toMatchObject({ variables: { a: 3 } });
+  });
+});
+
+describe("limits", () => {
+  const good = own("pullRequest(number: 1) { number }");
+
+  it("a body of 16 KiB passes and one byte more does not", () => {
+    const pad = (size: number) => {
+      const body = JSON.stringify({ query: good });
+      return new TextEncoder().encode(body + " ".repeat(size - body.length));
+    };
+    expect(rewriteGraphqlRead(pad(16 * 1024), OWN).ok).toBe(true);
+    expect(rewriteGraphqlRead(pad(16 * 1024 + 1), OWN)).toEqual({ ok: false, subreason: "graphql-form" });
+  });
+
+  it("more than 1,000 tokens are refused", () => {
+    expect(send({ query: own(`pullRequest(number: 1) { ${"number ".repeat(900)} }`) })).toBeTypeOf("object");
+    expect(send({ query: own(`pullRequest(number: 1) { ${"number ".repeat(1000)} }`) })).toBe("graphql-form");
+  });
+
+  it("more than 24 levels are refused", () => {
+    const deep = (levels: number) => own(`pullRequest(number: 1) { ${"... { ".repeat(levels)} number ${"} ".repeat(levels)} }`);
+    expect(send({ query: deep(20) })).toBeTypeOf("object");
+    expect(send({ query: deep(25) })).toBe("graphql-form");
+  });
+
+  // Each fragment uses the next one twice, so a short text stands for a very long one.
+  const bomb = (levels: number, leaf: string) =>
+    `${own("pullRequest(number: 1) { ...f0 }")} ${Array.from({ length: levels }, (_, i) => `fragment f${i} on PullRequest { ...f${i + 1} ...f${i + 1} }`).join(" ")} fragment f${levels} on PullRequest { ${leaf} }`;
+
+  it("a fragment bomb is refused by what it would write, at once", () => {
+    expect(send({ query: bomb(4, "number") })).toBeTypeOf("object");
+    const started = performance.now();
+    expect(send({ query: bomb(20, "number") })).toBe("graphql-form");
+    expect(performance.now() - started).toBeLessThan(500);
+  });
+
+  // Guard 1, row 14. Under 2,000 selections, so only the size can refuse it.
+  it("the output is limited while it is written", () => {
+    const alias = "a".repeat(900);
+    expect(send({ query: bomb(4, `${alias}: number`) })).toBeTypeOf("object");
+    expect(send({ query: bomb(7, `${alias}: number`) })).toBe("graphql-form");
+  });
+
+  it("the size that is counted is never less than the size that is written", () => {
+    // Text that grows twice: once in the query, once more in the JSON around it.
+    const value = JSON.stringify("\u0001\"\\".repeat(700));
+    const query = `${own("...r")} fragment r on Repository { ${Array.from({ length: 12 }, (_, i) => `p${i}: pullRequests(headRefName: ${value}, first: 1) { nodes { number } }`).join(" ")} }`;
+    const read = rewriteGraphqlRead(bytes({ query: query.slice(0, 16_000) === query ? query : "{" }), OWN);
+    if (read.ok) expect(read.body.length).toBeLessThanOrEqual(64 * 1024 + 16 * 1024);
+    else expect(read.subreason).toBe("graphql-form");
+  });
+
+  it.each(["first", "last"])("`%s` is a whole number from 1 to 100, wherever it comes from", (name) => {
+    const list = (value: string, head = "", variables?: object) => send({ query: `${head}${own(`pullRequests(${name}: ${value}) { nodes { number } }`)}`, variables });
+    expect(list("100")).toBeTypeOf("object");
+    expect(list("$n", "query($n: Int) ", { n: 100 })).toBeTypeOf("object");
+    for (const value of ["101", "0", "-1", '"5"', "1.5", "null", "[1]", "1e1"]) expect(list(value), value).toBe("graphql-form");
+    for (const n of [101, 0, -1, "5", 1.5, null, [1]]) expect(list("$n", "query($n: Int) ", { n }), String(n)).toBe("graphql-form");
+    expect(list("$n", "query($n: Int = 101) ")).toBe("graphql-form");
+    expect(list("$n", "query($n: Int) ")).toBe("graphql-form");
+  });
+});

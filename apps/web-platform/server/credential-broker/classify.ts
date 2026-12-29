@@ -36,6 +36,7 @@ import {
 import { VEND_PUSH_MAX_UPDATES, vendRestTemplate } from "@/server/approval/canonical";
 import { decodeVendRestBody, parseVendRestBody, VEND_REST_BODY_CAP_BYTES } from "@/server/approval/vend-rest-body";
 import { parseReceivePackRequest, type ReceivePackRequest } from "./receive-pack";
+import { isPlainObject, onAllowlist } from "./request-checks";
 import type { GithubInjectHost } from "./inject-hosts";
 import type { VEND_INTERCEPT_SUBREASONS, VendReason } from "./vend-audit-keys";
 import { VEND_BODY_CAP_BYTES } from "./vend-limits";
@@ -355,7 +356,6 @@ function isLfsContentType(headers: Headers): boolean {
 const LFS_BATCH_KEYS: readonly string[] = ["operation", "transfers", "ref", "objects", "hash_algo"];
 const LFS_BATCH_MAX_OBJECTS = 1000;
 
-const isPlainObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const hasOnly = (o: Record<string, unknown>, keys: readonly string[]): boolean => Object.keys(o).every((k) => keys.includes(k));
 
 /** One object of a batch: a lowercase sha256 and a size, nothing else. */
@@ -384,10 +384,6 @@ function isLfsDownloadBatch(body: Uint8Array): boolean {
 
 const FLUSH = [0x30, 0x30, 0x30, 0x30]; // "0000"
 const isFlushOnly = (b: Uint8Array): boolean => b.length === 4 && FLUSH.every((c, i) => b[i] === c);
-
-function onAllowlist(repository: string, repositories: readonly string[]): boolean {
-  return repositories.some((r) => r.toLowerCase() === repository);
-}
 
 /** A gzip body that did not decode within the cap (F104: one rule for the upload-pack POST and a push). */
 const gzipFailure = (tooLarge: boolean, cls: AuditClass): Deny => (tooLarge ? deny(cls, "body-too-large") : deny(cls, "invalid-action", "encoding"));
