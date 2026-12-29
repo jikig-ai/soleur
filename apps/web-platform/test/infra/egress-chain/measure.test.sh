@@ -23,11 +23,11 @@
 # throwaway stub CA into the system trust store (the injector's Go TLS trusts the system roots only; removed on exit).
 # Limits of a session run cut short (deadline or kill): the harness's cleanup is skipped, so
 # /dev/shm/soleur-egress-chain (0700) can keep a chain's token and CA key until reboot. No later run removes it:
-# delete it by hand when no local server uses it. Ctrl-C does not reach the harness: this script waits for it
-# (up to about 520 s); to stop sooner, send TERM to the outer `timeout`.
+# delete it by hand when no local server uses it.
+# Either suite: Ctrl-C does not reach the harness, and this script waits for it (up to about 520 s); to stop sooner, send TERM to the outer `timeout`.
 # Exit: the suite's (0 every row matches its recorded expectation, 1 a row differs, 2 harness error), 64 usage. Either
 # suite also exits 124 or 137 when its harness reached the deadline or was killed (the seconds= field tells which); the
-# last *_START line names the row. The session suite exits 143 when `timeout` was sent TERM.
+# last *_START line names the row. Either suite exits 143 when `timeout` was sent TERM.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

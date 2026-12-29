@@ -160,9 +160,9 @@ children="$(jq -r '[.manifests[] | select(.platform.os == "linux" and .platform.
 CHILD="$children"
 
 # ── verify: offline, exact identity pairs from iron-proxy-cosign.env ────────────────────────────────────────
-# A signature verifies when ANY pair verifies. A transient answer (neither the measured unsigned answer nor an
-# identity mismatch) is retried; the reason reported is the highest-ranked answer seen: infra, then
-# identity_mismatch, then unsigned.
+# A signature verifies when ANY pair verifies. The reason reported is the highest-ranked answer seen: infra (any answer
+# not named here, retried), then not_verified (a signature exists but does not verify), then identity_mismatch, then
+# unsigned. The answers are the ones scripts/iron-proxy-image-mirror.sh (probe_signature) tells apart.
 verified=""
 reason=""
 for attempt in 1 2 3; do
@@ -176,7 +176,9 @@ for attempt in 1 2 3; do
     if [[ $rc -eq 10 ]] && grep -qx 'Error: no signatures found' "$WORK/verify.err"; then
       :
     elif grep -q 'no matching CertificateIdentity found' "$WORK/verify.err"; then
-      [[ "$reason" == "infra" ]] || reason="identity_mismatch"
+      [[ "$reason" != "unsigned" ]] || reason="identity_mismatch"
+    elif grep -qE 'no matching (attestations|signatures)' "$WORK/verify.err"; then
+      [[ "$reason" == "infra" ]] || reason="not_verified"
     else
       reason="infra"
     fi

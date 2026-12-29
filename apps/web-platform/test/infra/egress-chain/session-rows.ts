@@ -1371,8 +1371,8 @@ function plainHttp(port: number, head: string | null, payload: string): Promise<
 /** A plain-HTTP request to an inject host is refused before the token exists for it: not through the forwarder, not on the
  *  injector's own tunnel listener with the router's credential, with or without a CONNECT (#14436). `gatewayDials` and `upstream`
  *  count the forwarder's path only. The injector would dial a plain-HTTP upstream directly, past the forwarder, which this row
- *  cannot see: the probe row `require-tls-plain-http` counts those dials and finds none after a refusal. Two layers
- *  refuse it. Inside a CONNECT to :443 the injector reads a `Host` without a port as port 80 and answers 400 itself. With `:443`
+ *  cannot see: the probe row `require-tls-plain-http` counts those dials and finds none after a hook's refusal of the
+ *  second form below. Two layers refuse it. Inside a CONNECT to :443 the injector reads a `Host` without a port as port 80 and answers 400 itself. With `:443`
  *  in the `Host` that check passes and the hook answers 403: there is no server name, which the core reads as `host-mismatch`.
  *  Without a CONNECT only the hook refuses. The control is the same read inside TLS. */
 ROWS["plain-http-refused"] = async ({ main: c }) => {

@@ -481,14 +481,14 @@ gh run view <run-id> --log-failed | grep SOLEUR_IRON_PROXY_FETCH_FAILED
 
 | Stage | Meaning | Action |
 |---|---|---|
-| `setup` | A tool the step needs (`crane`, `cosign`) did not resolve on the runner, or the pinned inputs (`iron-proxy-cosign.env`, the digest pin) are missing or malformed | Read the setup step's log first. If a pinned input changed in the release commit, do not re-run: review that change as you would a `verify` failure. Otherwise re-run the job; if it repeats, the runner image changed. |
-| `login` | GHCR refused the workflow token | Check that the release job still has its `packages` permission and that the `jikig-ai/iron-proxy` package still grants this repository read access. |
+| `setup` | A tool the step needs (`crane`, `cosign`) did not resolve on the runner, the pinned inputs (`iron-proxy-cosign.env`, the digest pin) are missing or malformed, or the binary could not be written (`--out` in the message) | Read the setup step's log first. If a pinned input changed in the release commit, do not re-run: review that change as you would a `verify` failure. For `--out`, check the runner's free disk. Otherwise re-run the job; if it repeats, the runner image changed. |
+| `login` | GHCR refused the workflow token | Check that the release job still has its `packages` permission and that the `jikig-ai/iron-proxy` package still grants this repository read access. Only an organisation owner's token can read that: see case 4 of "Lost copy or tamper?" in [iron-proxy-rebuild.md](./iron-proxy-rebuild.md). |
 | `pull` | The pinned digest is not at the GHCR mirror | Run `iron-proxy-image-mirror.yml` in `verify` mode and compare its digest with the pin in `apps/web-platform/infra/iron-proxy-image.provenance.md`. If the copy is gone, follow "A lost copy of the pin" in [iron-proxy-rebuild.md](iron-proxy-rebuild.md). Do not run `mirror` mode: since #14436 it publishes the candidate, never the pin. |
-| `verify` | The offline signature check failed: a possible tamper | Do not bypass, and do not re-run the release until `iron-proxy-image-mirror.yml` in `verify` mode has re-checked the pinned GHCR copy against `iron-proxy-cosign.env`. With `reason=infra` cosign gave no verdict: if `verify` is green, re-run the release. With any other reason open a security issue with the run link. |
-| `extract`, `sha256` | The binary is missing from the image or its sha256 differs from the committed constant | Do not bypass. `could not export` is a failed registry read: re-run the job. Treat anything else as a supply-chain event: open a security issue with the run link. |
+| `verify` | The offline signature check failed: a possible tamper | Do not bypass, and do not re-run the release until `iron-proxy-image-mirror.yml` in `verify` mode has re-checked the pinned GHCR copy against `iron-proxy-cosign.env`. Only `reason=infra` means that cosign gave no verdict: if `verify` is green, re-run the release. For any other reason, for an `infra` that repeats, and when `verify` is not green, open a security issue with the run link. |
+| `extract`, `sha256` | The binary is missing from the image or its sha256 differs from the committed constant | Do not bypass. Re-run the job only when the line says `could not export` and names a network or HTTP error. Treat anything else, a digest or checksum error included, as a supply-chain event: open a security issue with the run link. |
 
-A `stage=build` line has `mode=test`: it comes from `egress-chain-measure.yml`, where the binary is rebuilt from the pin's recipe
-(#14436), never from a release. Its cause is in the `IRON_PROXY_BUILD_FAIL` line above it. That job publishes nothing, so it can be
+A line with `mode=test` comes from `egress-chain-measure.yml`, where the binary is rebuilt from the pin's recipe (#14436), never from
+a release. With `stage=build` its cause is in the `IRON_PROXY_BUILD_FAIL` line above it. That job publishes nothing, so it can be
 run again without a go:
 
 ```bash

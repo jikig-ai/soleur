@@ -172,10 +172,11 @@ All three ran `.github/workflows/iron-proxy-image-mirror.yml` by `workflow_dispa
 
 **How the sha256 was derived.** It is the `BINARY_SHA256` of the recipe, which was computed on one machine
 and reached again by a GitHub-hosted runner (rehearse run 52202035801). `scripts/iron-proxy-build.sh` builds the recipe and
-stops when the binary differs. It compares the index too, but only when the running BuildKit is the recipe's. The measure workflow's test mode (`fetch-iron-proxy-binary.sh --mode test`) does exactly that on every change to the
-chain, and reads no registry copy. Release mode reads the signed copy at GHCR, takes the member above out of it, and
-refuses any other bytes; the Dockerfile's `egress-injector-verified` stage checks the sha256 again. A re-pin changes the
-digest, this sha256, the fetch script and the Dockerfile together (Guard 5 in the image-pin test).
+stops when the binary differs. It compares the index too, but only when the running BuildKit is the recipe's. The measure
+workflow's test mode (`fetch-iron-proxy-binary.sh --mode test`) does exactly that on every change to the chain, and reads
+no registry copy. Release mode reads the signed copy at GHCR, takes the member above out of it, and
+refuses any other bytes; the Dockerfile's `egress-injector-verified` stage checks the sha256 again. What a
+re-pin changes is listed in the runbook ("2. Prepare the re-pin"), and the image-pin test holds the copies of the pin equal.
 
 ### How the previous pin's sha256 was derived
 

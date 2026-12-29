@@ -270,7 +270,7 @@ jobs:
   premise-probe:
     runs-on: ubuntu-24.04
     # The injector's rebuild takes about 2 min and stops itself after about 30.
-    timeout-minutes: 50
+    timeout-minutes: 60
     concurrency:
       group: egress-chain-measure-premise-${{ github.event.pull_request.number || github.run_id }}
       cancel-in-progress: false
@@ -314,7 +314,7 @@ jobs:
       - name: Annotate premise probe failure
         if: failure() && steps.premise_probe.outcome == 'failure'
         run: |
-          echo "::error::EGRESS_CHAIN_MEASURE_FAIL row=premise-probe: a row differs from premise-probe-measurements.md; re-measure before building on it"
+          echo "::error::EGRESS_CHAIN_MEASURE_FAIL row=premise-probe: read its rc in the EGRESS_CHAIN_MEASURE line. 1: a row differs from its recorded expectation, see the PREMISE_PROBE line with verdict fail or error; re-measure before building on it. 2: harness error. 124, 137 or 143: cut short, and the last PREMISE_PROBE_START with no PREMISE_PROBE line after it names the row"
 
   session-rows:
     runs-on: ubuntu-24.04

@@ -36,6 +36,7 @@ if [[ $# -ne 4 || "$1" != api || "$3" != --jq ||
   echo "stub: unexpected argv: $*" >&2; exit 99
 fi
 [[ "$FIX_RUN" != error ]] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
+echo "warning: a notice from gh, see https://example.test/notice" >&2
 printf '%s' "$FIX_RUN" | jq -r "$4"
 STUB
 chmod +x "$WORK/bin/gh"
