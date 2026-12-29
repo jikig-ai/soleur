@@ -319,16 +319,16 @@ discoverability_test:
 
 ### Pre-merge (PR)
 
-- [ ] AC1. `git diff --name-only origin/main...HEAD` lists only the eight files above plus this feature's plan and spec files.
+- [x] AC1. `git diff --name-only origin/main...HEAD` lists only the eight files above plus this feature's plan and spec files.
   Nothing under `apps/web-platform/infra`, `scripts/lib` or `scripts/test-all.sh`, and none of the four exempt workflows.
-- [ ] AC2. Guard 1 was red before Phase 3, naming the four workflows, and is green after it. All rows behave as in the matrix.
+- [x] AC2. Guard 1 was red before Phase 3, naming the four workflows, and is green after it. All rows behave as in the matrix.
 - [ ] AC3. The required `test` check is green on the pushed head, which includes `scripts/ci-push-dedupe` and
   `scripts/ci-parked-hold`.
 - [ ] AC4. In this PR's own CI run, the checkout step header of `test-webplat`, of `e2e` (container) and of
   `skill-security-scan PR gate` (v4.2.2) lists `GIT_HTTP_LOW_SPEED_TIME: 60`. Read with `gh api --allow-escape-sequences`.
-- [ ] AC5. No check starts a Doppler read because of this diff (some workflows read Doppler on every PR): the plan steps of `sentry-destroy-required` and
+- [x] AC5. No check starts a Doppler read because of this diff (some workflows read Doppler on every PR): the plan steps of `sentry-destroy-required` and
   `rundevoo-destroy-required` are skipped, and the `tenant-integration` job is skipped.
-- [ ] AC6. The PR body has `Closes #14911`, names the three uncovered contexts and the follow-up issue, and says the stall's
+- [x] AC6. The PR body has `Closes #14911`, names the three uncovered contexts and the follow-up issue, and says the stall's
   cause is unknown.
 
 ### Post-merge (read by hand once 20 runs exist, read-only)

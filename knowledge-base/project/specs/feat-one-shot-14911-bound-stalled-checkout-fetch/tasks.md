@@ -27,5 +27,5 @@ Plan: `knowledge-base/project/plans/2026-12-29-fix-bound-stalled-checkout-fetch-
 - [x] 4.1 ADR-270 addendum, with the revert step.
 - [ ] 4.2 CI's required `test` check on the pushed head.
 - [ ] 4.3 AC1, AC4 and AC5 from the PR's own run (`gh api --allow-escape-sequences`).
-- [ ] 4.4 PR body: `Closes #14911`, partial-fix statement, cause unknown.
+- [x] 4.4 PR body: `Closes #14911`, partial-fix statement, cause unknown.
 - [ ] 4.5 After the merge: AC7.
