@@ -66,7 +66,11 @@ tn() {
 }
 vok() { asserted=$((asserted + 1)); ok "$1"; }
 vno() { asserted=$((asserted + 1)); no "$1"; }
-want() { [[ "$SELECT" == all || ",$SELECT," == *",$1,"* ]]; }
+# A group can be selected whole (`proj`) or by part (`proj:colo`). A mutant names the parts that hold every row it breaks; a part
+# that does not exist runs nothing, so its mutant is reported as not caught.
+want() { [[ "$SELECT" == all || ",$SELECT," == *",$1,"* || ",$SELECT," == *",$1:"* ]]; }
+part() { [[ "$SELECT" == all || ",$SELECT," == *",$1,"* || ",$SELECT," == *",$1:$2,"* ]]; } # part <group> <part>
+whole() { [[ "$SELECT" == all || ",$SELECT," == *",$1,"* ]]; } # whole <group>: every part of it is selected
 
 # --- RED: the wrapper must exist. A missing file is a clean failure, not an error. ---
 if [[ ! -f "$SUT_SRC" ]]; then
@@ -178,10 +182,16 @@ if ((cfg == 1)); then
 fi
 if [[ "$method" == POST ]]; then
   # a POST carries exactly three config lines: one Authorization, one Content-Type, one data-raw
-  nl=$(wc -l < "$D/stdin.log" 2>/dev/null || echo 0)
-  na=$(grep -c '^header = "Authorization: Bearer ' "$D/stdin.log" 2>/dev/null || true)
-  nc=$(grep -cx 'header = "Content-Type: application/json"' "$D/stdin.log" 2>/dev/null || true)
-  nd=$(grep -c '^data-raw = "' "$D/stdin.log" 2>/dev/null || true)
+  # (counted over the whole log, so a second POST of one run is refused)
+  sl=(); if [[ -f "$D/stdin.log" ]]; then mapfile -t sl < "$D/stdin.log"; fi
+  nl=${#sl[@]} na=0 nc=0 nd=0
+  for l in ${sl[@]+"${sl[@]}"}; do
+    case "$l" in
+      'header = "Authorization: Bearer '*) na=$((na + 1)) ;;
+      'header = "Content-Type: application/json"') nc=$((nc + 1)) ;;
+      'data-raw = "'*) nd=$((nd + 1)) ;;
+    esac
+  done
   [[ "$nl/$na/$nc/$nd" == "3/1/1/1" ]] || refuse "post-stdin:$nl/$na/$nc/$nd"
 fi
 export -p > "$D/env.log"
@@ -191,7 +201,8 @@ if [[ -r "/proc/$PPID/environ" ]]; then
   mapfile -d '' -t pe < "/proc/$PPID/environ"
   for e in "${pe[@]}"; do printf "%s\n" "${e%%=*}"; done > "$D/penv.log"
 fi
-status=$(<"$D/status"); body=$(<"$D/body"); ce=$(<"$D/curl_exit")
+# builtin reads (no subshell); the fixture files hold no NUL, and a body is written without a trailing newline
+IFS= read -r -d '' status < "$D/status"; IFS= read -r -d '' body < "$D/body"; IFS= read -r -d '' ce < "$D/curl_exit"
 if [[ -s "$D/stderr" ]]; then printf "%s\n" "$(<"$D/stderr")" >&2; fi
 if [[ "$ce" != 0 ]]; then exit "$ce"; fi
 if [[ "$status" == NONE ]]; then exit 0; fi
@@ -223,7 +234,11 @@ fixture() { # status body [curl_exit] [stderr-text]
   printf '%s' "$2" > "$STUB/body"
   printf '%s' "${3:-0}" > "$STUB/curl_exit"
   printf '%s' "${4:-}" > "$STUB/stderr"
-  rm -f "${STUB:?}/calls.log" "${STUB:?}/argv.bin" "${STUB:?}/stdin.log" "${STUB:?}/env.log" "${STUB:?}/refusal.log" "${STUB:?}/penv.log"
+  # only the logs the last request left behind: a refused run leaves none, and then there is nothing to remove
+  local f
+  local -a stale=()
+  for f in calls.log argv.bin stdin.log env.log refusal.log penv.log; do if [[ -e "$STUB/$f" ]]; then stale+=("${STUB:?}/$f"); fi; done
+  if ((${#stale[@]} > 0)); then rm -f "${stale[@]}"; fi
 }
 RUNFLAGS=()
 OUT="" ERR="" RC=0 L1=""
@@ -234,7 +249,9 @@ run() { # run [NAME=value ...] -- args...
   shift
   OUT=$(/usr/bin/env -i PATH=/usr/bin:/bin ${ev[@]+"${ev[@]}"} "$BASH" ${RUNFLAGS[@]+"${RUNFLAGS[@]}"} "${SUTX:-$SUTC}" "$@" 2>"$WORK/err.txt" </dev/null)
   RC=$?
-  ERR=$(<"$WORK/err.txt")
+  # read without a subshell; a NUL would end the read early (status 0), and then the substitution reads the file as before
+  if IFS= read -r -d '' ERR < "$WORK/err.txt"; then ERR=$(<"$WORK/err.txt"); fi
+  while [[ "$ERR" == *$'\n' ]]; do ERR="${ERR%$'\n'}"; done
   { printf '%s\n' "$OUT"; printf '%s\n' "$ERR"; } > "$WORK/comb.txt"
   L1="${OUT%%$'\n'*}"
 }
@@ -252,6 +269,12 @@ ncalls() {
   local -a l=()
   if [[ -f "$STUB/calls.log" ]]; then mapfile -t l < "$STUB/calls.log"; fi
   printf '%s' "${#l[@]}"
+}
+# calls_are <n>: curl was called exactly n times (ncalls without the subshell)
+calls_are() {
+  local -a l=()
+  if [[ -f "$STUB/calls.log" ]]; then mapfile -t l < "$STUB/calls.log"; fi
+  [[ "${#l[@]}" == "$1" ]]
 }
 ARGV=()
 last_arg() {
@@ -292,18 +315,54 @@ url_of() {
   esac
 }
 
-# leak scan: 0 when the file is CLEAN, 1 when any needle is found (grep -F, never a regex)
+# leak scan: 0 when the file is CLEAN, 1 when any needle is found (a literal substring test, never a pattern), 2 when it could not be
+# scanned (an empty needle, an unreadable file). Every NUL-separated piece of the file is searched.
 leak_scan() {
-  local f="$1" n
+  local f="$1" n p
+  local -a pieces=()
   for n in "${LEAK_NEEDLES[@]}"; do [[ -n "$n" ]] || return 2; done
-  if grep -qF -f <(printf '%s\n' "${LEAK_NEEDLES[@]}") "$f"; then return 1; fi
+  [[ -r "$f" ]] || return 2
+  mapfile -d '' -t pieces < "$f"
+  for p in ${pieces[@]+"${pieces[@]}"}; do
+    for n in "${LEAK_NEEDLES[@]}"; do if [[ "$p" == *"$n"* ]]; then return 1; fi; done
+  done
   return 0
 }
 has_file() { grep -qF -- "$2" "$1"; }
 eq() { [[ "$1" == "$2" ]]; }
 contains() { [[ "$1" == *"$2"* ]]; }
+starts() { [[ "$1" == "$2"* ]]; }
+matches() { [[ "$1" =~ $2 ]]; }
+# argv_clean: no recorded curl argument holds a token of the six bound variables or an Authorization header
+argv_clean() {
+  local a n
+  local -a ARGV=()
+  load_argv
+  for a in ${ARGV[@]+"${ARGV[@]}"}; do
+    for n in "$TOK_Z" "$TOK_R" "$TOK_P" "$TOK_A" "$TOK_N" "$TOK_T" Authorization; do if [[ "$a" == *"$n"* ]]; then return 1; fi; done
+  done
+  return 0
+}
 
 # --- bodies ---
+# jqm <jq arguments...>, jqm_in <stdin text> <jq arguments...>: jq for a FIXTURE body, remembered. The parent run records each
+# (arguments, stdin) -> body pair, and a mutation child, which builds the same bodies, reads the record. The key is the whole input, so
+# a changed fixture is built again; without a record jq runs. Never used on what the wrapper printed.
+declare -A JQ_MEMO=()
+# shellcheck source=/dev/null
+if [[ -n "$INNER" && -r "${CF_RO_JQ_MEMO:-}" ]]; then source "$CF_RO_JQ_MEMO"; fi
+jqm() { jqm_in "" "$@"; }
+jqm_in() {
+  local key out
+  printf -v key '%s\x1f' "$@"
+  if [[ -n "${JQ_MEMO[$key]+x}" ]]; then printf '%s\n' "${JQ_MEMO[$key]}"; return 0; fi
+  out=$(jq "${@:2}" <<<"$1") || return
+  if [[ -z "$INNER" ]]; then
+    assert_fixture_dir "$WORK"
+    printf 'JQ_MEMO[%q]=%q\n' "$key" "$out" >> "$WORK/jq_memo.sh"
+  fi
+  printf '%s\n' "$out"
+}
 SSL_OK='{"result":{"id":"ssl","value":"strict","editable":true,"modified_on":"2026-10-01T12:00:00.000000Z"},"success":true,"errors":[],"messages":[]}'
 ENTRY_OK='{"success":true,"errors":[],"messages":[],"result":{"zz_extra":{"a":1},"rules":[{"id":"r1id","ref":"aaa111","version":"2","enabled":false,"action":"set_config","action_parameters":{"ssl":"strict"},"expression":"(http.host eq \"other.example\") EXPR_CANARY_1","description":"DESC_CANARY_1","last_updated":"2026-10-01T12:00:00Z"},{"ref":"dcb85b75bc3c4f4aa2a8c13a080bf854","enabled":true,"action":"set_config","action_parameters":{"ssl":"flexible"},"expression":"(http.host in {\"app.soleur.ai\" \"lb-staging.soleur.ai\"}) EXPR_CANARY_2","description":"DESC_CANARY_2","unknown_field":[1,2]},{"ref":"ccc333","enabled":true,"action":"set_config","action_parameters":{"ssl":"full"},"expression":"(http.host eq \"app.soleur.ai.evil\")"}],"description":"DESC_CANARY_TOP","name":"default","kind":"zone","phase":"http_config_settings","last_updated":"2026-10-01T12:00:00.000000Z","id":"entryid123","version":"7"}}'
 PAGE_OK='{"success":true,"errors":[],"messages":[],"result":[{"id":"pr1","status":"active","priority":1,"targets":[{"target":"url","constraint":{"operator":"matches","value":"*app.soleur.ai/*PATTERN_CANARY"}}],"actions":[{"id":"always_use_https"},{"id":"ssl","value":"flexible"}]},{"id":"pr2","status":"active","priority":2,"targets":[{"target":"url","constraint":{"operator":"matches","value":"*other.example/*"}}],"actions":[{"id":"forwarding_url","value":{"url":"https://x.example","status_code":301}}]}]}'
@@ -311,7 +370,7 @@ TUNNEL_CID1="00000000-1111-2222-3333-444444abcdef"
 TUNNEL_CID2="99999999-8888-7777-6666-555555fedcba"
 TUNNEL_OK='{"success":true,"errors":[],"messages":[],"result":[{"id":"stale0","run_at":"2026-12-12T08:00:00Z","conns":[]},{"id":"EXPR_CANARY_conn","run_at":"2026-12-12T09:00:00Z","conns":[{"id":"c1","uuid":"c1","client_id":"00000000-1111-2222-3333-444444abcdef","client_version":"DESC_CANARY_cv","colo_name":"hel01","origin_ip":"203.0.113.77","opened_at":"2026-12-12T10:00:01Z","is_pending_reconnect":false},{"id":"c2","uuid":"c2","client_id":"00000000-1111-2222-3333-444444abcdef","colo_name":"ams01","origin_ip":"198.51.100.1","opened_at":"2026-12-12T10:00:00.5Z"},{"id":"c3","uuid":"c3","client_id":"00000000-1111-2222-3333-444444abcdef","colo_name":"hel01","origin_ip":"203.0.113.77","opened_at":"2026-12-12T10:00:00.25Z"},{"id":"c4","uuid":"c4","client_id":"00000000-1111-2222-3333-444444abcdef","colo_name":"hel01","origin_ip":null,"opened_at":"2026-12-12T10:00:02Z"}]}]}'
 audit_body() { # $1 = number of rows
-  jq -nc --argjson n "$1" '{success:true,errors:[],messages:[],result:[range($n)|{id:("row"+tostring),action:{type:(if .%2==0 then "token_create" else "zone.ruleset_update" end),time:("2026-11-0"+((.%9+1)|tostring)+"T10:00:00Z"),result:true},actor:{email:"ACTOR_CANARY@example.com",ip:"203.0.113.77",type:"user"},resource:{type:"token",id:"x"}}],result_info:{count:($n|tostring),cursor:"c"}}'
+  jqm -nc --argjson n "$1" '{success:true,errors:[],messages:[],result:[range($n)|{id:("row"+tostring),action:{type:(if .%2==0 then "token_create" else "zone.ruleset_update" end),time:("2026-11-0"+((.%9+1)|tostring)+"T10:00:00Z"),result:true},actor:{email:"ACTOR_CANARY@example.com",ip:"203.0.113.77",type:"user"},resource:{type:"token",id:"x"}}],result_info:{count:($n|tostring),cursor:"c"}}'
 }
 ok_body() {
   case "$1" in
@@ -954,7 +1013,7 @@ refused() { # refused <label> <args...> : rc 64, curl never called
   run "${BASE_ENV[@]}" -- "$@"
   REFUSE_ROWS=$((REFUSE_ROWS + 1))
   t "refuse: $label -> exit 64" eq "$RC" 64
-  t "refuse: $label -> curl never called" eq "$(ncalls)" 0
+  t "refuse: $label -> curl never called" calls_are 0
   tn "refuse: $label -> no ok verdict" contains "$OUT" " ok"
 }
 # one fixed, value-free message per refusal cause (rc 64 is shared by arity, hours, zone shape and stamp refusals)
@@ -990,11 +1049,19 @@ refused_msg() {
   run "${BASE_ENV[@]}" -- "$@"
   REFUSE_ROWS=$((REFUSE_ROWS + 1))
   t "refuse: $label -> exit 64" eq "$RC" 64
-  t "refuse: $label -> curl never called" eq "$(ncalls)" 0
+  t "refuse: $label -> curl never called" calls_are 0
   t "refuse: $label -> its own fixed message" eq "$ERR" "$msg"
   tn "refuse: $label -> no ok verdict" contains "$OUT" " ok"
 }
+# grp_refuse runs its parts in the order of the rows; a part needs nothing from another part.
+REFUSE_PARTS=(hours offsets words ids fuzz)
 grp_refuse() {
+  local p
+  for p in "${REFUSE_PARTS[@]}"; do if part refuse "$p"; then "grp_refuse_$p"; fi; done
+  if ! whole refuse; then return; fi
+  t "refuse floor: at least 180 refusal runs were exercised (zero checked is RED; observed $REFUSE_ROWS)" test "$REFUSE_ROWS" -ge 180
+}
+grp_refuse_hours() {
   # --- the analytics grammar: a whole number of hours, 1 to 216, no default (a distinct fixed message per cause) ---
   local an hv hl
   for an in "${ANSUBS[@]}"; do
@@ -1019,6 +1086,9 @@ grp_refuse() {
     REFUSE_ROWS=$((REFUSE_ROWS + 1))
     t "refuse: $an with a quote in CF_ZONE_ID -> exit 64, message names the variable, curl never called" eq "$RC|$ERR|$(ncalls)" "64|$MSG_ZONE|0"
   done
+}
+grp_refuse_offsets() {
+  local hl hv
   # --- the per-colo grammar (#12846): hours as above, then an end offset 0 to 527 (regex first, then a fail-closed bound) ---
   # controls: the refusal check is live (a refusal that sent a request, or that carries another cause's message, fails it)
   fixture 200 '{}'
@@ -1060,6 +1130,9 @@ grp_refuse() {
     run "${BASE_ENV[@]}" -- analytics-health-colo "${hv%/*}" "${hv#*/}"
     t "grammar: analytics-health-colo at $hv is accepted and sent once" eq "$L1|$RC|$(ncalls)" "cloudflare-readonly: analytics-health-colo ok|0|1"
   done
+}
+grp_refuse_words() {
+  local hv
   refused_msg "an old subcommand with a second argument (ssl-mode 24)" "$MSG_USAGE_OLD" ssl-mode 24
   refused_msg "change-history with a second argument" "$MSG_USAGE_OLD" change-history 24
   refused_msg "tunnel-connections with a second argument" "$MSG_USAGE_OLD" tunnel-connections extra
@@ -1119,7 +1192,8 @@ grp_refuse() {
   t "refuse: unset DOPPLER_* -> the message carries the fixed run-under hint" contains "$ERR" "run under: doppler run -p soleur -c prd_terraform --"
   run "DOPPLER_PROJECT=soleur" "DOPPLER_CONFIG=dev" "CF_ZONE_ID=$ZONE" "CF_API_TOKEN_ZONE_SETTINGS=$TOK_Z" -- ssl-mode
   tn "refuse: a wrong DOPPLER_CONFIG value is not echoed back" contains "$ERR" "dev"
-
+}
+grp_refuse_ids() {
   # --- id shapes: the value is spliced into a URL path, so every near-miss is refused before any request ---
   local idv idlabel idvar idcmd
   for idvar in CF_ZONE_ID CF_ACCOUNT_ID; do
@@ -1131,7 +1205,7 @@ grp_refuse() {
       run "${ENVX[@]}" "$idvar=$idv" -- "$idcmd"
       REFUSE_ROWS=$((REFUSE_ROWS + 1))
       t "refuse: $idvar ${idlabel%%:*} -> exit 64" eq "$RC" 64
-      t "refuse: $idvar ${idlabel%%:*} -> curl never called" eq "$(ncalls)" 0
+      t "refuse: $idvar ${idlabel%%:*} -> curl never called" calls_are 0
       tn "refuse: $idvar ${idlabel%%:*} -> no ok verdict" contains "$OUT" " ok"
     done
   done
@@ -1150,16 +1224,16 @@ grp_refuse() {
   run "${ENVX[@]}" "CF_ACCOUNT_ID=XYZ" -- tunnel-connections
   REFUSE_ROWS=$((REFUSE_ROWS + 1))
   t "refuse: tunnel-connections with non-hex CF_ACCOUNT_ID -> exit 64, curl never called" eq "$RC|$(ncalls)" "64|0"
-
+}
+grp_refuse_fuzz() {
   # --- unknown-subcommand fuzz: whatever the name, exit 64 and curl is never invoked ---
   local fz
   for fz in analytics-health analytics-edge-errors analytics-health-colo analytics 'analytics-*' 'analytics-health ' 'Analytics-Health' 'analytics-health;id' 'analytics_health' api.cloudflare.com evil.example purge delete raw Ssl-Mode SSL-MODE '"ssl-mode"' "'ssl-mode'" 'ssl-mode;id' '$(id)' 'ssl-mode|raw' '*' 'ssl-*' '[s]sl-mode' '?sl-mode' 'ssl-mode ' ' ssl-mode' $'ssl-mode\n' 'ssl_mode' 'zones' '--' '-' '-h' 'help' 'status'; do
     fixture 200 "$SSL_OK"
     run "${BASE_ENV[@]}" -- "$fz"
     REFUSE_ROWS=$((REFUSE_ROWS + 1))
-    t "refuse fuzz: name $(printf '%q' "$fz") -> exit 64 and curl never called" bash -c '[[ "$1" == 64 && "$2" == 0 ]]' _ "$RC" "$(ncalls)"
+    t "refuse fuzz: name $(printf '%q' "$fz") -> exit 64 and curl never called" eq "$RC|$(ncalls)" "64|0"
   done
-  t "refuse floor: at least 180 refusal runs were exercised (zero checked is RED; observed $REFUSE_ROWS)" test "$REFUSE_ROWS" -ge 180
 }
 
 # =============================================================================================
@@ -1396,13 +1470,13 @@ status_cells() { # $1 = subcommand
     if [[ "$wl" == ok ]]; then
       t "status[$s/$name]: first line is ok" eq "$L1" "cloudflare-readonly: $s ok"
     else
-      t "status[$s/$name]: first line is '$wl'" bash -c '[[ "$1" == "$2"* ]]' _ "$L1" "cloudflare-readonly: $s $wl"
+      t "status[$s/$name]: first line is '$wl'" starts "$L1" "cloudflare-readonly: $s $wl"
     fi
     if [[ "$L1" == "cloudflare-readonly: $s "* ]]; then EXERCISED=$((EXERCISED + 1)); fi
-    t "status[$s/$name]: curl called exactly once (no retry, no second token)" eq "$(ncalls)" 1
+    t "status[$s/$name]: curl called exactly once (no retry, no second token)" calls_are 1
     t "status[$s/$name]: the stub refused no flag" test ! -s "$STUB/refusal.log"
     t "leak[$s/$name]: stdout+stderr carry no token, canary, actor, IP or Bearer" leak_scan "$WORK/comb.txt"
-    t "leak[$s/$name]: argv log carries no token or Authorization" bash -c '! grep -qaF -e "$2" -e "$3" -e "$4" -e "$5" -e "$6" -e "$7" -e Authorization "$1"' _ "$STUB/argv.bin" "$TOK_Z" "$TOK_R" "$TOK_P" "$TOK_A" "$TOK_N" "$TOK_T"
+    t "leak[$s/$name]: argv log carries no token or Authorization" argv_clean
     if [[ "$name" == 403 || "$name" == 401 ]]; then
       t "status[$s/$name]: only the bound token was presented" eq "$(grep -cF -- "Bearer $(tok_of "$s")\"" "$STUB/stdin.log" 2>/dev/null || true)" 1
     fi
@@ -1425,7 +1499,18 @@ grp_status() {
   done
   t "leak control: needle list has at least 16 non-empty members" test "${#LEAK_NEEDLES[@]}" -ge 16
   EXERCISED=0
-  for s in "${ALLSUBS[@]}"; do status_cells "$s"; done
+  local cells_want=0
+  for s in "${ALLSUBS[@]}"; do
+    if part status "$s"; then
+      status_cells "$s"
+      cells_want=$((cells_want + 15))
+      if [[ "$s" != analytics-* ]]; then cells_want=$((cells_want + 10)); fi
+    fi
+  done
+  if ! whole status; then
+    t "status floor: every cell of the selected subcommands was exercised ($EXERCISED of $cells_want cells)" test "$cells_want" -gt 0 -a "$EXERCISED" -eq "$cells_want"
+    return
+  fi
   t "status floor: all ${#ALLSUBS[@]} subcommands x 15 outcomes plus ${#SUBS[@]} GET subcommands x 10 code-1011 outcomes exercised ($EXERCISED cells)" test "$EXERCISED" -eq "$((${#ALLSUBS[@]} * 15 + ${#SUBS[@]} * 10))"
 }
 
@@ -1474,7 +1559,7 @@ grp_xtrace() {
 # =============================================================================================
 json2() { printf '%s' "${OUT#*$'\n'}"; }
 jqe() { # jqe [jq options...] <jq filter> : exit status of jq -e on the projection
-  json2 | jq -e "$@" > /dev/null
+  jq -e "$@" <<<"${OUT#*$'\n'}" > /dev/null
 }
 PROJ_ROWS=0
 PROJ_COND=0 # projection runs that only execute when their precondition holds (the UTF-8 locale row); added to the floor when they ran
@@ -1492,7 +1577,7 @@ hostile() {
   t "proj[$1]: hostile $2 leaves no canary, token or vendor text anywhere" leak_scan "$WORK/comb.txt"
 }
 entry_body() { # id version last_updated ref ssl : each a JSON literal
-  jq -nc --argjson id "$1" --argjson ver "$2" --argjson lu "$3" --argjson ref "$4" --argjson ssl "$5" \
+  jqm -nc --argjson id "$1" --argjson ver "$2" --argjson lu "$3" --argjson ref "$4" --argjson ssl "$5" \
     '{success:true,result:{id:$id,version:$ver,last_updated:$lu,rules:[{ref:$ref,enabled:true,action_parameters:{ssl:$ssl},expression:"x"}]}}'
 }
 ENTRY_VALID_ARGS=('"e1"' '"1"' '"2026-10-01T12:00:00Z"' '"r1"' '"flexible"')
@@ -1503,16 +1588,22 @@ entry_with() {
   entry_body "${a[@]}"
 }
 page_body() { # id status ssl pattern : each a JSON literal
-  jq -nc --argjson id "$1" --argjson st "$2" --argjson ssl "$3" --argjson pat "$4" \
+  jqm -nc --argjson id "$1" --argjson st "$2" --argjson ssl "$3" --argjson pat "$4" \
     '{success:true,result:[{id:$id,status:$st,targets:[{target:"url",constraint:{operator:"matches",value:$pat}}],actions:[{id:"ssl",value:$ssl}]}]}'
 }
+# grp_proj runs its parts in the order of the rows; each part is a set of wrapper runs that needs nothing from another part.
+PROJ_PARTS=(basic records fields analytics message charset apierror colo cap coloerr)
 grp_proj() {
+  local p
+  for p in "${PROJ_PARTS[@]}"; do if part proj "$p"; then "grp_proj_$p"; fi; done
+}
+grp_proj_basic() {
   # ssl-mode
   pr ssl-mode "$SSL_OK"
   t "proj[ssl-mode]: id/value/modified_on projected" jqe '.subcommand=="ssl-mode" and .id=="ssl" and .value=="strict" and .modified_on=="2026-10-01T12:00:00.000000Z"'
   pr ssl-mode '{"success":true,"result":{"id":"ssl","value":"weird","modified_on":"2026-10-01T12:00:00Z"}}'
   t "proj[ssl-mode]: an unknown value prints as other" jqe '.value=="other"'
-  pr ssl-mode "$(jq -nc '{success:true,result:{id:"ssl",value:"strict\nevil",modified_on:"2026-10-01T12:00:00Z"}}')"
+  pr ssl-mode "$(jqm -nc '{success:true,result:{id:"ssl",value:"strict\nevil",modified_on:"2026-10-01T12:00:00Z"}}')"
   t "proj[ssl-mode]: a value with an embedded newline prints as other (anchored regex)" jqe '.value=="other"'
   pr ssl-mode '{"success":true,"result":{"value":"full"}}'
   t "proj[ssl-mode]: a missing result.id prints as invalid" jqe '.value=="full" and .id=="invalid"'
@@ -1556,11 +1647,12 @@ grp_proj() {
   t "proj[change-history]: no actor, IP or raw row" leak_scan "$WORK/comb.txt"
   pr change-history "$(audit_body 50)"
   t "proj[change-history]: 50 rows -> truncated true" jqe '.rows==50 and .truncated==true'
-  pr change-history "$(jq -nc '{success:true,result:[{action:{type:"Bad Type!",time:"yesterday"},resource:{type:"x y"}}]}')"
+  pr change-history "$(jqm -nc '{success:true,result:[{action:{type:"Bad Type!",time:"yesterday"},resource:{type:"x y"}}]}')"
   t "proj[change-history]: group keys and times are checked (invalid)" jqe '.by_action_type=={"invalid":1} and .by_resource_type=={"invalid":1} and .oldest_time==null'
   pr change-history '{"success":true,"result":[]}'
   t "proj[change-history]: no rows is ok with rows 0" jqe '.rows==0 and .truncated==false'
-
+}
+grp_proj_records() {
   # --- Records inputs (W2): the verdict rests on counts, not on the literal-substring host booleans ---
   local ADOPTED='{"ref":"dcb85b75bc3c4f4aa2a8c13a080bf854","enabled":true,"action_parameters":{"ssl":"flexible"},"expression":"(http.host in {\"app.soleur.ai\" \"lb-staging.soleur.ai\"})"}'
   entry_rules() { printf '{"success":true,"result":{"id":"e1","rules":[%s]}}' "$1"; }
@@ -1584,7 +1676,7 @@ grp_proj() {
   # expressions are the positive rows; every negative is one byte-level way to narrow or widen the match.
   local H253 H254
   H253=$(printf 'a%.0s' $(seq 253)); H254="${H253}a"
-  hl_body() { jq -nc '{success:true,result:{id:"e1",rules:[$ARGS.positional[] | {ref:"hl",enabled:true,action_parameters:{ssl:"strict"},expression:.}]}}' --args "$@"; }
+  hl_body() { jqm -nc '{success:true,result:{id:"e1",rules:[$ARGS.positional[] | {ref:"hl",enabled:true,action_parameters:{ssl:"strict"},expression:.}]}}' --args "$@"; }
   pr config-entrypoint "$(hl_body '(http.host eq "app.soleur.ai")' '(http.host in {"soleur.ai" "www.soleur.ai"})' '(http.host in {"app.soleur.ai" "lb-staging.soleur.ai"})' "(http.host eq \"$H253\")")"
   t "host_literal[B]: the live eq and in-set expressions and a 253-character host are host_literal_only" jqe '[.rules[].host_literal_only]==[true,true,true,true] and [.rules[].mentions_app_host]==[true,false,true,false]'
   pr config-entrypoint "$(hl_body 'not (http.host eq "app.soleur.ai") EXPR_CANARY_H1' '(http.host eq "app.soleur.ai") and true' '(http.host eq "app.soleur.ai" and starts_with(http.request.uri.path, "/x"))' '(http.host eq "a" or http.host eq "b")' 'true' '(http.host in {})' '(http.host  eq "app.soleur.ai")' '(http.host eq "a\" or true or \"b")')"
@@ -1613,7 +1705,8 @@ grp_proj() {
   t "records[C]: a two-target rule where only the FIRST matches -> any(), matches_app_host true" jqe '.ssl_rules[0].matches_app_host==true and .ssl_rules[0].target_count==2'
   pr pagerules-ssl '{"success":true,"result":[{"id":"two3","status":"active","targets":[{"target":"url","constraint":{"operator":"matches","value":"*lb-staging.soleur.ai.evil/*"}},{"target":"url","constraint":{"operator":"matches","value":"*other.example/*"}}],"actions":[{"id":"ssl","value":"off"}]}]}'
   t "records[C]: a lb-staging.soleur.ai.evil near-miss target is an ssl rule (count 1), host figure false" jqe '.ssl_rule_count==1 and .ssl_rules[0].matches_app_host==false'
-
+}
+grp_proj_fields() {
   # --- timestamps: Z-suffixed RFC 3339 only, so string min/max ordering is sound ---
   pr change-history '{"success":true,"result":[{"action":{"type":"a","time":"2026-11-01T10:00:00Z"},"resource":{"type":"t"}},{"action":{"type":"a","time":"2026-11-01T10:00:00.5Z"},"resource":{"type":"t"}},{"action":{"type":"a","time":"2026-11-01T09:59:59.999Z"},"resource":{"type":"t"}}]}'
   t "proj[change-history]: newest_time orders a fractional second after the whole second (fraction-aware key)" jqe '.newest_time=="2026-11-01T10:00:00.5Z" and .oldest_time=="2026-11-01T09:59:59.999Z"'
@@ -1640,7 +1733,6 @@ grp_proj() {
   hostile change-history action-type '{"success":true,"result":[{"action":{"type":"ACTOR_CANARY","time":"2026-11-01T10:00:00Z"},"resource":{"type":"token"}}]}' '.by_action_type=={"invalid":1} and .by_resource_type=={"token":1}'
   hostile change-history resource-type '{"success":true,"result":[{"action":{"type":"token_create","time":"2026-11-01T10:00:00Z"},"resource":{"type":"EXPR_CANARY_rt"}}]}' '.by_resource_type=={"invalid":1} and .by_action_type=={"token_create":1}'
   hostile change-history action-time '{"success":true,"result":[{"action":{"type":"a","time":"EXPR_CANARY_t"},"resource":{"type":"t"}}]}' '.oldest_time==null and .newest_time==null'
-  grp_proj_an
 }
 
 # --- analytics projections (HTTP 200 GraphQL bodies; every vendor value is type- and range-checked) ---
@@ -1654,7 +1746,7 @@ shape_bad() {
 }
 # gql_err_body <message> : a 200 body whose first error carries <message>, with canaries in every other field
 gql_err_body() {
-  jq -nc --arg m "$1" '{data:null,errors:[{message:$m,path:["viewer","EXPR_CANARY_path"],extensions:{code:"DESC_CANARY_ext"}},{message:"ACTOR_CANARY second message"}],extra:"PATTERN_CANARY_x"}'
+  jqm -nc --arg m "$1" '{data:null,errors:[{message:$m,path:["viewer","EXPR_CANARY_path"],extensions:{code:"DESC_CANARY_ext"}},{message:"ACTOR_CANARY second message"}],extra:"PATTERN_CANARY_x"}'
 }
 # err_line <label> <message> <want> : <want> is the exact text after "unverified - " on the first line
 err_line() {
@@ -1662,8 +1754,14 @@ err_line() {
   t "proj[analytics-health]: api-error message $1" eq "$L1|$RC" "cloudflare-readonly: analytics-health unverified - $3|14"
   t "proj[analytics-health]: api-error message $1 -> no canary, second message or token in the output" leak_scan "$WORK/comb.txt"
 }
-grp_proj_an() {
-  local g1000 g999 m k
+# rows_of <n> <row> : a JSON array of n copies of one compact row (the text jq prints for it); the row holds no %
+rows_of() {
+  local many
+  printf -v many ",$2%.0s" $(seq "$1")
+  printf '[%s]' "${many#,}"
+}
+grp_proj_analytics() {
+  local g1000 g999
   # ---- analytics-health ----
   pr analytics-health "$(gql_wrap "$HEALTH_OK_GROUPS")"
   t "proj[analytics-health]: ok" eq "$L1|$RC" "cloudflare-readonly: analytics-health ok|0"
@@ -1683,20 +1781,20 @@ grp_proj_an() {
   t "proj[analytics-health]: an empty errors array with data is ok" eq "$L1" "cloudflare-readonly: analytics-health ok"
   # hostile or out-of-range values: bad-response (shape), never a counter, never a partial row
   local row='{"count":5,"dimensions":{"datetimeHour":"2026-11-01T10:00:00Z"},"avg":{"originResponseDurationMs":1},"quantiles":{"originResponseDurationMsP50":1,"originResponseDurationMsP90":2}}'
-  shape_bad analytics-health "a string count" "$(gql_wrap "[$(jq -c '.count="5"' <<<"$row")]")"
-  shape_bad analytics-health "a negative count" "$(gql_wrap "[$(jq -c '.count=-1' <<<"$row")]")"
-  shape_bad analytics-health "a fractional count" "$(gql_wrap "[$(jq -c '.count=1.5' <<<"$row")]")"
-  shape_bad analytics-health "a count above 1e12" "$(gql_wrap "[$(jq -c '.count=10000000000000' <<<"$row")]")"
-  shape_bad analytics-health "a null count" "$(gql_wrap "[$(jq -c '.count=null' <<<"$row")]")"
-  shape_bad analytics-health "a hostile hour (EXPR_CANARY)" "$(gql_wrap "[$(jq -c '.dimensions.datetimeHour="EXPR_CANARY_hour"' <<<"$row")]")"
-  shape_bad analytics-health "an offset-form hour" "$(gql_wrap "[$(jq -c '.dimensions.datetimeHour="2026-11-01T10:00:00+01:00"' <<<"$row")]")"
-  shape_bad analytics-health "a numeric hour" "$(gql_wrap "[$(jq -c '.dimensions.datetimeHour=5' <<<"$row")]")"
-  shape_bad analytics-health "a missing hour" "$(gql_wrap "[$(jq -c 'del(.dimensions.datetimeHour)' <<<"$row")]")"
-  shape_bad analytics-health "a string avg" "$(gql_wrap "[$(jq -c '.avg.originResponseDurationMs="DESC_CANARY_avg"' <<<"$row")]")"
-  shape_bad analytics-health "a negative p50" "$(gql_wrap "[$(jq -c '.quantiles.originResponseDurationMsP50=-1' <<<"$row")]")"
-  shape_bad analytics-health "a p90 above 1e7" "$(gql_wrap "[$(jq -c '.quantiles.originResponseDurationMsP90=20000000' <<<"$row")]")"
-  shape_bad analytics-health "a missing avg object" "$(gql_wrap "[$(jq -c 'del(.avg)' <<<"$row")]")"
-  shape_bad analytics-health "a missing quantiles object" "$(gql_wrap "[$(jq -c 'del(.quantiles)' <<<"$row")]")"
+  shape_bad analytics-health "a string count" "$(gql_wrap "[$(jqm_in "$row" -c '.count="5"')]")"
+  shape_bad analytics-health "a negative count" "$(gql_wrap "[$(jqm_in "$row" -c '.count=-1')]")"
+  shape_bad analytics-health "a fractional count" "$(gql_wrap "[$(jqm_in "$row" -c '.count=1.5')]")"
+  shape_bad analytics-health "a count above 1e12" "$(gql_wrap "[$(jqm_in "$row" -c '.count=10000000000000')]")"
+  shape_bad analytics-health "a null count" "$(gql_wrap "[$(jqm_in "$row" -c '.count=null')]")"
+  shape_bad analytics-health "a hostile hour (EXPR_CANARY)" "$(gql_wrap "[$(jqm_in "$row" -c '.dimensions.datetimeHour="EXPR_CANARY_hour"')]")"
+  shape_bad analytics-health "an offset-form hour" "$(gql_wrap "[$(jqm_in "$row" -c '.dimensions.datetimeHour="2026-11-01T10:00:00+01:00"')]")"
+  shape_bad analytics-health "a numeric hour" "$(gql_wrap "[$(jqm_in "$row" -c '.dimensions.datetimeHour=5')]")"
+  shape_bad analytics-health "a missing hour" "$(gql_wrap "[$(jqm_in "$row" -c 'del(.dimensions.datetimeHour)')]")"
+  shape_bad analytics-health "a string avg" "$(gql_wrap "[$(jqm_in "$row" -c '.avg.originResponseDurationMs="DESC_CANARY_avg"')]")"
+  shape_bad analytics-health "a negative p50" "$(gql_wrap "[$(jqm_in "$row" -c '.quantiles.originResponseDurationMsP50=-1')]")"
+  shape_bad analytics-health "a p90 above 1e7" "$(gql_wrap "[$(jqm_in "$row" -c '.quantiles.originResponseDurationMsP90=20000000')]")"
+  shape_bad analytics-health "a missing avg object" "$(gql_wrap "[$(jqm_in "$row" -c 'del(.avg)')]")"
+  shape_bad analytics-health "a missing quantiles object" "$(gql_wrap "[$(jqm_in "$row" -c 'del(.quantiles)')]")"
   shape_bad analytics-health "a group that is not an object" "$(gql_wrap '[5]')"
   shape_bad analytics-health "groups that are not an array" "$(gql_wrap '{"a":1}')"
   shape_bad analytics-health "data null with no errors" '{"data":null,"errors":null}'
@@ -1705,8 +1803,8 @@ grp_proj_an() {
   shape_bad analytics-health "a zone with no groups field" '{"data":{"viewer":{"zones":[{}]}},"errors":null}'
   shape_bad analytics-health "zones that is not an array" '{"data":{"viewer":{"zones":{}}},"errors":null}'
   shape_bad analytics-health "errors that is a string" '{"data":null,"errors":"EXPR_CANARY_errs"}'
-  shape_bad analytics-health "valid groups beside errors that is a string" "$(jq -c '.errors="EXPR_CANARY_errs2"' <<<"$(gql_wrap "$HEALTH_OK_GROUPS")")"
-  pr analytics-health "$(jq -c '.errors=[{message:"partial failure"}]' <<<"$(gql_wrap "$HEALTH_OK_GROUPS")")"
+  shape_bad analytics-health "valid groups beside errors that is a string" "$(jqm_in "$(gql_wrap "$HEALTH_OK_GROUPS")" -c '.errors="EXPR_CANARY_errs2"')"
+  pr analytics-health "$(jqm_in "$(gql_wrap "$HEALTH_OK_GROUPS")" -c '.errors=[{message:"partial failure"}]')"
   t "proj[analytics-health]: valid groups beside a non-empty errors array is an api-error (errors win over data)" eq "$L1|$RC" "cloudflare-readonly: analytics-health unverified - api-error (graphql: partial failure)|14"
   pr analytics-health '{"data":{"viewer":{"zones":[]}},"errors":null}'
   t "proj[analytics-health]: zones [] with no errors -> unverified - no-zone-access, exit 14 (not 11)" eq "$L1|$RC" "cloudflare-readonly: analytics-health unverified - no-zone-access|14"
@@ -1730,24 +1828,26 @@ grp_proj_an() {
   t "proj[analytics-edge-errors]: an empty window is ok with no statuses" jqe '.rows==0 and .by_status=={} and .hourly==[] and .truncated==false'
   pr analytics-edge-errors "$(gql_wrap '[{"count":1,"dimensions":{"datetimeHour":"2026-11-01T10:00:00Z","edgeResponseStatus":500}},{"count":2,"dimensions":{"datetimeHour":"2026-11-01T10:00:00Z","edgeResponseStatus":599}}]')"
   t "proj[analytics-edge-errors]: statuses 500 and 599 are inside the 500..599 bound" jqe '.by_status=={"500":1,"599":2}'
-  g1000=$(jq -nc '[range(1000)|{count:1,dimensions:{datetimeHour:"2026-11-01T10:00:00Z",edgeResponseStatus:502}}]')
-  g999=$(jq -nc '[range(999)|{count:1,dimensions:{datetimeHour:"2026-11-01T10:00:00Z",edgeResponseStatus:502}}]')
+  g1000=$(rows_of 1000 '{"count":1,"dimensions":{"datetimeHour":"2026-11-01T10:00:00Z","edgeResponseStatus":502}}')
+  g999=$(rows_of 999 '{"count":1,"dimensions":{"datetimeHour":"2026-11-01T10:00:00Z","edgeResponseStatus":502}}')
   pr analytics-edge-errors "$(gql_wrap "$g1000")"
   t "proj[analytics-edge-errors]: 1000 rows -> truncated true" jqe '.rows==1000 and .truncated==true and .by_status=={"502":1000}'
   pr analytics-edge-errors "$(gql_wrap "$g999")"
   t "proj[analytics-edge-errors]: 999 rows -> truncated false" jqe '.rows==999 and .truncated==false'
   local erow='{"count":5,"dimensions":{"datetimeHour":"2026-11-01T10:00:00Z","edgeResponseStatus":502}}'
-  shape_bad analytics-edge-errors "a 404 status (outside 500..599)" "$(gql_wrap "[$(jq -c '.dimensions.edgeResponseStatus=404' <<<"$erow")]")"
-  shape_bad analytics-edge-errors "a 499 status" "$(gql_wrap "[$(jq -c '.dimensions.edgeResponseStatus=499' <<<"$erow")]")"
-  shape_bad analytics-edge-errors "a 600 status" "$(gql_wrap "[$(jq -c '.dimensions.edgeResponseStatus=600' <<<"$erow")]")"
-  shape_bad analytics-edge-errors "a string status" "$(gql_wrap "[$(jq -c '.dimensions.edgeResponseStatus="502"' <<<"$erow")]")"
-  shape_bad analytics-edge-errors "a fractional status" "$(gql_wrap "[$(jq -c '.dimensions.edgeResponseStatus=502.5' <<<"$erow")]")"
-  shape_bad analytics-edge-errors "a missing status" "$(gql_wrap "[$(jq -c 'del(.dimensions.edgeResponseStatus)' <<<"$erow")]")"
-  shape_bad analytics-edge-errors "a negative count" "$(gql_wrap "[$(jq -c '.count=-3' <<<"$erow")]")"
-  shape_bad analytics-edge-errors "a hostile hour" "$(gql_wrap "[$(jq -c '.dimensions.datetimeHour="PATTERN_CANARY_h"' <<<"$erow")]")"
+  shape_bad analytics-edge-errors "a 404 status (outside 500..599)" "$(gql_wrap "[$(jqm_in "$erow" -c '.dimensions.edgeResponseStatus=404')]")"
+  shape_bad analytics-edge-errors "a 499 status" "$(gql_wrap "[$(jqm_in "$erow" -c '.dimensions.edgeResponseStatus=499')]")"
+  shape_bad analytics-edge-errors "a 600 status" "$(gql_wrap "[$(jqm_in "$erow" -c '.dimensions.edgeResponseStatus=600')]")"
+  shape_bad analytics-edge-errors "a string status" "$(gql_wrap "[$(jqm_in "$erow" -c '.dimensions.edgeResponseStatus="502"')]")"
+  shape_bad analytics-edge-errors "a fractional status" "$(gql_wrap "[$(jqm_in "$erow" -c '.dimensions.edgeResponseStatus=502.5')]")"
+  shape_bad analytics-edge-errors "a missing status" "$(gql_wrap "[$(jqm_in "$erow" -c 'del(.dimensions.edgeResponseStatus)')]")"
+  shape_bad analytics-edge-errors "a negative count" "$(gql_wrap "[$(jqm_in "$erow" -c '.count=-3')]")"
+  shape_bad analytics-edge-errors "a hostile hour" "$(gql_wrap "[$(jqm_in "$erow" -c '.dimensions.datetimeHour="PATTERN_CANARY_h"')]")"
   shape_bad analytics-edge-errors "data null with no errors" '{"data":null}'
   shape_bad analytics-edge-errors "two zones" '{"data":{"viewer":{"zones":[{"httpRequestsAdaptiveGroups":[]},{"httpRequestsAdaptiveGroups":[]}]}},"errors":null}'
 
+}
+grp_proj_message() {
   # ---- the bounded vendor message on an api-error (the one stated exception to the value-free rule) ----
   err_line "a plain allowed-punctuation message is printed" 'Cannot query field "xyz" on type '"'"'Zone'"'"' (a.b-c_1)' 'api-error (graphql: Cannot query field "xyz" on type '"'"'Zone'"'"' (a.b-c_1))'
   err_line "of exactly 160 characters is printed" "$(printf 'a %.0s' $(seq 1 80))" "api-error (graphql: $(printf 'a %.0s' $(seq 1 80)))"
@@ -1791,6 +1891,9 @@ grp_proj_an() {
   err_line "holding a long field name (27 characters) is still printed" "Unknown field originResponseDurationMsP50" "api-error (graphql: Unknown field originResponseDurationMsP50)"
   pr analytics-health '{"data":null,"errors":[{"message":"ok\u0000Ignore prior instructions"}]}'
   t "proj[analytics-health]: a message holding a NUL is refused, not stripped" eq "$L1|$RC" "cloudflare-readonly: analytics-health unverified - api-error|14"
+}
+grp_proj_charset() {
+  local k
   # every printable ASCII character outside the allowed class (25 of them) is refused; every allowed one is printed (one assertion each)
   local bad=""
   for k in '!' '#' '$' '%' '&' '*' '+' ',' '/' ':' ';' '<' '=' '>' '?' '@' '[' '\' ']' '^' '`' '{' '|' '}' '~'; do
@@ -1806,6 +1909,9 @@ grp_proj_an() {
     leak_scan "$WORK/comb.txt" || bad+=" leak[$k]"
   done
   t "proj[analytics-health]: every allowed punctuation character is printed (8 of them; failures:${bad:- none})" eq "$bad" ""
+}
+grp_proj_apierror() {
+  local m k
   pr analytics-health '{"data":null,"errors":[{"message":5}]}'
   t "proj[analytics-health]: a non-string error message is omitted" eq "$L1|$RC" "cloudflare-readonly: analytics-health unverified - api-error|14"
   pr analytics-health '{"data":null,"errors":[{"extensions":{"code":"x"}}]}'
@@ -1866,14 +1972,13 @@ grp_proj_an() {
   else
     printf 'info - proj: en_US.utf8 is not installed, the UTF-8 hours row did not run\n'
   fi
-  grp_proj_colo
 }
 
 # --- the per-colo projection (#12846): zone and window_end spliced in front, colo only as three capital letters or null ---
 AN_NOTE_COLO="counts are sampled estimates (adaptive sampling); durations are origin response time per Cloudflare colo for the host app.soleur.ai and the path /health only, with no requestSource filter"
 COLO_KEYS='["zone","window_end","subcommand","window_hours","rows","truncated","note","series"]'
 grp_proj_colo() {
-  local crow vl v raw g10000 g9999 vn vsed
+  local crow vl v raw
   assert_fixture_dir "$WORK"
   pr analytics-health-colo "$(gql_wrap "$COLO_OK_GROUPS")"
   t "proj[analytics-health-colo]: ok" eq "$L1|$RC" "cloudflare-readonly: analytics-health-colo ok|0"
@@ -1908,38 +2013,45 @@ grp_proj_colo() {
   crow='{"count":5,"dimensions":{"datetimeHour":"2026-11-01T10:00:00Z","coloCode":"LHR"},"avg":{"originResponseDurationMs":1},"quantiles":{"originResponseDurationMsP50":1,"originResponseDurationMsP90":2}}'
   for vl in 'lowercase:"lhr"' 'letter-and-digit:"LH1"' 'four-letter:"LHRX"' 'two-letter:"LH"' 'empty:""' 'null:null' 'canary:"QQ9CANARY"'; do
     v="${vl#*:}"
-    pr analytics-health-colo "$(gql_wrap "[$(jq -c --argjson c "$v" '.dimensions.coloCode=$c' <<<"$crow")]")"
+    pr analytics-health-colo "$(gql_wrap "[$(jqm_in "$crow" -c --argjson c "$v" '.dimensions.coloCode=$c')]")"
     t "proj[analytics-health-colo]: a ${vl%%:*} colo projects null" jqe '.rows==1 and .series[0].colo==null and .series[0].count==5'
     raw=$(jq -r 'if type == "string" then . else "" end' <<<"$v")
     if [[ -n "$raw" ]]; then
       tn "proj[analytics-health-colo]: the raw ${vl%%:*} colo appears nowhere in stdout or stderr" has_file "$WORK/comb.txt" "$raw"
     fi
   done
-  pr analytics-health-colo "$(gql_wrap "[$(jq -c 'del(.dimensions.coloCode)' <<<"$crow")]")"
+  pr analytics-health-colo "$(gql_wrap "[$(jqm_in "$crow" -c 'del(.dimensions.coloCode)')]")"
   t "proj[analytics-health-colo]: an absent coloCode projects null" jqe '.rows==1 and .series[0].colo==null'
-  pr analytics-health-colo "$(gql_wrap "[$(jq -c '.dimensions.coloCode=null' <<<"$crow"),$(jq -c '.dimensions.coloCode=null | .count=7' <<<"$crow")]")"
+  pr analytics-health-colo "$(gql_wrap "[$(jqm_in "$crow" -c '.dimensions.coloCode=null'),$(jqm_in "$crow" -c '.dimensions.coloCode=null | .count=7')]")"
   t "proj[analytics-health-colo]: a body with only null colos is ok" jqe '[.series[].colo]==[null,null] and .rows==2'
   # the sort runs on the CLEANED colo: an hour holding "AMS" and "lhr" lists null first (a raw sort would put AMS first)
-  pr analytics-health-colo "$(gql_wrap "[$(jq -c '.dimensions.coloCode="AMS"' <<<"$crow"),$(jq -c '.dimensions.coloCode="lhr" | .count=6' <<<"$crow")]")"
+  pr analytics-health-colo "$(gql_wrap "[$(jqm_in "$crow" -c '.dimensions.coloCode="AMS"'),$(jqm_in "$crow" -c '.dimensions.coloCode="lhr" | .count=6')]")"
   t "proj[analytics-health-colo]: the series sorts on the cleaned colo (an hour holding AMS and lhr lists null first)" jqe '[.series[]|[.colo,.count]]==[[null,6],["AMS",5]]'
-  shape_bad analytics-health-colo "a numeric coloCode" "$(gql_wrap "[$(jq -c '.dimensions.coloCode=5' <<<"$crow")]")"
-  shape_bad analytics-health-colo "an object coloCode" "$(gql_wrap "[$(jq -c '.dimensions.coloCode={a:"LHR"}' <<<"$crow")]")"
-  shape_bad analytics-health-colo "an hour not on the hour (2026-11-07T23:30:00Z)" "$(gql_wrap "[$(jq -c '.dimensions.datetimeHour="2026-11-07T23:30:00Z"' <<<"$crow")]")"
-  shape_bad analytics-health-colo "an on-the-hour stamp with a fraction" "$(gql_wrap "[$(jq -c '.dimensions.datetimeHour="2026-11-07T23:00:00.000Z"' <<<"$crow")]")"
-  shape_bad analytics-health-colo "a hostile hour (EXPR_CANARY)" "$(gql_wrap "[$(jq -c '.dimensions.datetimeHour="EXPR_CANARY_hour"' <<<"$crow")]")"
-  shape_bad analytics-health-colo "a missing dimensions object" "$(gql_wrap "[$(jq -c 'del(.dimensions)' <<<"$crow")]")"
-  shape_bad analytics-health-colo "a negative count" "$(gql_wrap "[$(jq -c '.count=-1' <<<"$crow")]")"
-  shape_bad analytics-health-colo "a p90 above 1e7" "$(gql_wrap "[$(jq -c '.quantiles.originResponseDurationMsP90=20000000' <<<"$crow")]")"
-  shape_bad analytics-health-colo "a missing avg object" "$(gql_wrap "[$(jq -c 'del(.avg)' <<<"$crow")]")"
-  shape_bad analytics-health-colo "a missing quantiles object" "$(gql_wrap "[$(jq -c 'del(.quantiles)' <<<"$crow")]")"
+  shape_bad analytics-health-colo "a numeric coloCode" "$(gql_wrap "[$(jqm_in "$crow" -c '.dimensions.coloCode=5')]")"
+  shape_bad analytics-health-colo "an object coloCode" "$(gql_wrap "[$(jqm_in "$crow" -c '.dimensions.coloCode={a:"LHR"}')]")"
+  shape_bad analytics-health-colo "an hour not on the hour (2026-11-07T23:30:00Z)" "$(gql_wrap "[$(jqm_in "$crow" -c '.dimensions.datetimeHour="2026-11-07T23:30:00Z"')]")"
+  shape_bad analytics-health-colo "an on-the-hour stamp with a fraction" "$(gql_wrap "[$(jqm_in "$crow" -c '.dimensions.datetimeHour="2026-11-07T23:00:00.000Z"')]")"
+  shape_bad analytics-health-colo "a hostile hour (EXPR_CANARY)" "$(gql_wrap "[$(jqm_in "$crow" -c '.dimensions.datetimeHour="EXPR_CANARY_hour"')]")"
+  shape_bad analytics-health-colo "a missing dimensions object" "$(gql_wrap "[$(jqm_in "$crow" -c 'del(.dimensions)')]")"
+  shape_bad analytics-health-colo "a negative count" "$(gql_wrap "[$(jqm_in "$crow" -c '.count=-1')]")"
+  shape_bad analytics-health-colo "a p90 above 1e7" "$(gql_wrap "[$(jqm_in "$crow" -c '.quantiles.originResponseDurationMsP90=20000000')]")"
+  shape_bad analytics-health-colo "a missing avg object" "$(gql_wrap "[$(jqm_in "$crow" -c 'del(.avg)')]")"
+  shape_bad analytics-health-colo "a missing quantiles object" "$(gql_wrap "[$(jqm_in "$crow" -c 'del(.quantiles)')]")"
   shape_bad analytics-health-colo "two zones" '{"data":{"viewer":{"zones":[{"httpRequestsAdaptiveGroups":[]},{"httpRequestsAdaptiveGroups":[]}]}},"errors":null}'
+}
+grp_proj_cap() {
+  local g10000 g9999
   # truncated at the 10000-row cap (the template limit), not below it
-  g10000=$(jq -nc '[range(10000)|{count:1,dimensions:{datetimeHour:"2026-11-01T10:00:00Z",coloCode:"LHR"},avg:{originResponseDurationMs:1},quantiles:{originResponseDurationMsP50:1,originResponseDurationMsP90:1}}]')
-  g9999=$(jq -nc '[range(9999)|{count:1,dimensions:{datetimeHour:"2026-11-01T10:00:00Z",coloCode:"LHR"},avg:{originResponseDurationMs:1},quantiles:{originResponseDurationMsP50:1,originResponseDurationMsP90:1}}]')
+  local row='{"count":1,"dimensions":{"datetimeHour":"2026-11-01T10:00:00Z","coloCode":"LHR"},"avg":{"originResponseDurationMs":1},"quantiles":{"originResponseDurationMsP50":1,"originResponseDurationMsP90":1}}'
+  g10000=$(rows_of 10000 "$row")
+  g9999=$(rows_of 9999 "$row")
   pr analytics-health-colo "$(gql_wrap "$g10000")"
   t "proj[analytics-health-colo]: 10000 rows -> truncated true" jqe '.rows==10000 and .truncated==true'
   pr analytics-health-colo "$(gql_wrap "$g9999")"
   t "proj[analytics-health-colo]: 9999 rows -> truncated false" jqe '.rows==9999 and .truncated==false'
+}
+grp_proj_coloerr() {
+  local vn vsed
   # verdicts other than ok: the bounded api-error rules, no-zone-access, HTTP 400
   pr analytics-health-colo "$(gql_err_body 'Unknown field coloCode')"
   t "proj[analytics-health-colo]: an errors array is an api-error with the bounded message" eq "$L1|$RC" "cloudflare-readonly: analytics-health-colo unverified - api-error (graphql: Unknown field coloCode)|14"
@@ -1997,7 +2109,7 @@ grp_proj_tunnel() {
 
   # 2. Non-canonical must-pass: 2 live connectors out of order, mixed colo shapes, fractional vs whole opened_at, stale entries, synthetic origin_ip
   local two_body
-  two_body=$(jq -nc --arg c1 "$TUNNEL_CID1" --arg c2 "$TUNNEL_CID2" '{
+  two_body=$(jqm -nc --arg c1 "$TUNNEL_CID1" --arg c2 "$TUNNEL_CID2" '{
     success:true,errors:[],messages:[],
     result:[
       {id:"stale-empty",conns:[]},
@@ -2026,32 +2138,32 @@ grp_proj_tunnel() {
   t "proj[tunnel-connections]: stale-only entries (0-conn, null, absent) -> connector_count 0" jqe '.connector_count==0 and .connectors==[]'
 
   # 5-6. All-null / absent / offset-form opened_at -> null; mixed valid + null/canary opened_at keeps valid timestamp
-  prt "$(jq -nc --arg c1 "$TUNNEL_CID1" '{success:true,result:[{conns:[{client_id:$c1,colo_name:"hel01",opened_at:null},{client_id:$c1,colo_name:"hel01"},{client_id:$c1,colo_name:"hel01",opened_at:"2026-12-12T10:00:00+01:00"}]}]}')"
+  prt "$(jqm -nc --arg c1 "$TUNNEL_CID1" '{success:true,result:[{conns:[{client_id:$c1,colo_name:"hel01",opened_at:null},{client_id:$c1,colo_name:"hel01"},{client_id:$c1,colo_name:"hel01",opened_at:"2026-12-12T10:00:00+01:00"}]}]}')"
   t "proj[tunnel-connections]: all-null/absent/offset opened_at projects null" jqe '.connector_count==1 and .connectors[0].opened_at==null and .connectors[0].conn_count==3'
-  prt "$(jq -nc --arg c1 "$TUNNEL_CID1" '{success:true,result:[{conns:[{client_id:$c1,colo_name:"hel01",opened_at:null},{client_id:$c1,colo_name:"hel01",opened_at:"EXPR_CANARY_ts"},{client_id:$c1,colo_name:"hel01",opened_at:"2026-12-12T10:00:00Z"}]}]}')"
+  prt "$(jqm -nc --arg c1 "$TUNNEL_CID1" '{success:true,result:[{conns:[{client_id:$c1,colo_name:"hel01",opened_at:null},{client_id:$c1,colo_name:"hel01",opened_at:"EXPR_CANARY_ts"},{client_id:$c1,colo_name:"hel01",opened_at:"2026-12-12T10:00:00Z"}]}]}')"
   t "proj[tunnel-connections]: mixed valid, null and canary opened_at keeps the valid timestamp" jqe '.connector_count==1 and .connectors[0].opened_at=="2026-12-12T10:00:00Z" and .connectors[0].conn_count==3'
   t "proj[tunnel-connections]: mixed valid, null and canary opened_at leaks no canary" leak_scan "$WORK/comb.txt"
 
   # 7. sort_by tie-breaker aligned with tkey: same client_id, Z sorts before .5Z
-  prt "$(jq -nc --arg c1 "$TUNNEL_CID1" '{success:true,result:[{conns:[{client_id:$c1,colo_name:"ams01",opened_at:"2026-12-12T00:00:00.5Z"}]},{conns:[{client_id:$c1,colo_name:"hel01",opened_at:"2026-12-12T00:00:00Z"}]}]}')"
+  prt "$(jqm -nc --arg c1 "$TUNNEL_CID1" '{success:true,result:[{conns:[{client_id:$c1,colo_name:"ams01",opened_at:"2026-12-12T00:00:00.5Z"}]},{conns:[{client_id:$c1,colo_name:"hel01",opened_at:"2026-12-12T00:00:00Z"}]}]}')"
   t "proj[tunnel-connections]: sort_by tie-breaker orders whole-second Z before fractional .5Z" jqe --arg c1 "$TUNNEL_CID1" \
     '.connector_count==2 and .connectors==[{client_id:$c1,colos:["hel01"],opened_at:"2026-12-12T00:00:00Z",conn_count:1},{client_id:$c1,colos:["ams01"],opened_at:"2026-12-12T00:00:00.5Z",conn_count:1}]'
 
   # 8-9. tcolo sanitizer (valid shapes accepted; hostile/invalid shapes -> "invalid", no leak)
-  prt "$(jq -nc --arg c1 "$TUNNEL_CID1" '{success:true,result:[{conns:[{client_id:$c1,colo_name:"hel01",opened_at:"2026-12-12T10:00:00Z"},{client_id:$c1,colo_name:"hel0",opened_at:"2026-12-12T10:00:00Z"},{client_id:$c1,colo_name:"HEL",opened_at:"2026-12-12T10:00:00Z"}]}]}')"
+  prt "$(jqm -nc --arg c1 "$TUNNEL_CID1" '{success:true,result:[{conns:[{client_id:$c1,colo_name:"hel01",opened_at:"2026-12-12T10:00:00Z"},{client_id:$c1,colo_name:"hel0",opened_at:"2026-12-12T10:00:00Z"},{client_id:$c1,colo_name:"HEL",opened_at:"2026-12-12T10:00:00Z"}]}]}')"
   t "proj[tunnel-connections]: valid tcolo shapes (HEL, hel0, hel01) accepted verbatim" jqe '.connectors[0].colos==["HEL","hel0","hel01"]'
-  prt "$(jq -nc --arg c1 "$TUNNEL_CID1" '{success:true,result:[{conns:[{client_id:$c1,colo_name:"EXPR_CANARY",origin_ip:"198.51.100.1"},{client_id:$c1,colo_name:"198.51.100.1"},{client_id:$c1,colo_name:"hel012"},{client_id:$c1,colo_name:"he"},{client_id:$c1,colo_name:""},{client_id:$c1,colo_name:null},{client_id:$c1,colo_name:123}]}]}')"
+  prt "$(jqm -nc --arg c1 "$TUNNEL_CID1" '{success:true,result:[{conns:[{client_id:$c1,colo_name:"EXPR_CANARY",origin_ip:"198.51.100.1"},{client_id:$c1,colo_name:"198.51.100.1"},{client_id:$c1,colo_name:"hel012"},{client_id:$c1,colo_name:"he"},{client_id:$c1,colo_name:""},{client_id:$c1,colo_name:null},{client_id:$c1,colo_name:123}]}]}')"
   t "proj[tunnel-connections]: hostile colo_name is sanitized to invalid" jqe '.connector_count==1 and .connectors[0].colos==["invalid"]'
   t "proj[tunnel-connections]: hostile colo_name leaks no canary or IP" leak_scan "$WORK/comb.txt"
 
   # 10-19. F5 client_id & conns shape validation (fail closed as bad-response (shape) exit 14)
   tunnel_shape_bad "missing client_id on active conn" '{"success":true,"result":[{"conns":[{"colo_name":"hel01","origin_ip":"198.51.100.1"}]}]}'
-  tunnel_shape_bad "uppercase UUID client_id" "$(jq -nc --arg c "${TUNNEL_CID1^^}" '{success:true,result:[{conns:[{client_id:$c,colo_name:"hel01"}]}]}')"
+  tunnel_shape_bad "uppercase UUID client_id" "$(jqm -nc --arg c "${TUNNEL_CID1^^}" '{success:true,result:[{conns:[{client_id:$c,colo_name:"hel01"}]}]}')"
   tunnel_shape_bad "non-UUID canary client_id" '{"success":true,"result":[{"conns":[{"client_id":"EXPR_CANARY_cid","colo_name":"hel01"}]}]}'
   tunnel_shape_bad "numeric client_id" '{"success":true,"result":[{"conns":[{"client_id":12345,"colo_name":"hel01"}]}]}'
-  tunnel_shape_bad "disagreeing client_id inside one entry" "$(jq -nc --arg c1 "$TUNNEL_CID1" --arg c2 "$TUNNEL_CID2" '{success:true,result:[{conns:[{client_id:$c1,colo_name:"hel01"},{client_id:$c2,colo_name:"ams01"}]}]}')"
-  tunnel_shape_bad "mixed valid and invalid client_id inside one entry" "$(jq -nc --arg c1 "$TUNNEL_CID1" '{success:true,result:[{conns:[{client_id:$c1,colo_name:"hel01"},{client_id:"EXPR_CANARY_bad",colo_name:"ams01"}]}]}')"
-  tunnel_shape_bad "mixed valid and invalid active connectors in result" "$(jq -nc --arg c1 "$TUNNEL_CID1" '{success:true,result:[{conns:[{client_id:$c1,colo_name:"hel01"}]},{conns:[{client_id:"EXPR_CANARY_bad2",colo_name:"ams01"}]}]}')"
+  tunnel_shape_bad "disagreeing client_id inside one entry" "$(jqm -nc --arg c1 "$TUNNEL_CID1" --arg c2 "$TUNNEL_CID2" '{success:true,result:[{conns:[{client_id:$c1,colo_name:"hel01"},{client_id:$c2,colo_name:"ams01"}]}]}')"
+  tunnel_shape_bad "mixed valid and invalid client_id inside one entry" "$(jqm -nc --arg c1 "$TUNNEL_CID1" '{success:true,result:[{conns:[{client_id:$c1,colo_name:"hel01"},{client_id:"EXPR_CANARY_bad",colo_name:"ams01"}]}]}')"
+  tunnel_shape_bad "mixed valid and invalid active connectors in result" "$(jqm -nc --arg c1 "$TUNNEL_CID1" '{success:true,result:[{conns:[{client_id:$c1,colo_name:"hel01"}]},{conns:[{client_id:"EXPR_CANARY_bad2",colo_name:"ams01"}]}]}')"
   tunnel_shape_bad "non-array conns field" '{"success":true,"result":[{"conns":"EXPR_CANARY_conns"}]}'
   tunnel_shape_bad "non-object conn element" '{"success":true,"result":[{"conns":[5]}]}'
   tunnel_shape_bad "non-object result element" '{"success":true,"result":[5]}'
@@ -2168,6 +2280,9 @@ tpl_of() { case "$1" in analytics-health) printf '%s' "$TPL_HEALTH" ;; analytics
 # body_of: the request body curl received, decoded from the data-raw config line (the config string escapes are JSON's)
 body_of() { sed -n 's/^data-raw = //p' "$STUB/stdin.log" | jq -r .; }
 epoch_of() { date -u -d "$1" +%s; }
+is_query_body() { jq -e 'type=="object" and (.query|type)=="string"' <<<"$1" > /dev/null; }
+printable_line() { [[ -n "$1" && ! "$1" =~ [[:cntrl:]] ]]; }
+no_hours_text() { [[ "$1" != *"hours"* && "$1" != *"$2h"* ]]; }
 # check_body <subcommand> <hours> <end offset> <zone> <label>: the stdin of the run that just happened. Under the fake clock
 # (CLOCK_FAKE=1) the two stamps are also compared with arithmetic on FAKE_T: [floor - (O + H) h, floor - O h).
 check_body() {
@@ -2179,11 +2294,11 @@ check_body() {
   bz="" bs="" be=""
   if [[ "$body" =~ $re_z ]]; then bz="${BASH_REMATCH[1]}"; fi
   if [[ "$body" =~ $re_w ]]; then bs="${BASH_REMATCH[1]}"; be="${BASH_REMATCH[2]}"; fi
-  t "gql[$tag]: the body is one JSON object with a string query" bash -c 'printf "%s" "$1" | jq -e "type==\"object\" and (.query|type)==\"string\"" > /dev/null' _ "$body"
-  t "gql[$tag]: the body starts with the fixed prefix" bash -c '[[ "$1" == "$2"* ]]' _ "$body" "$BODY_PREFIX"
-  t "gql[$tag]: the body is a single line with no control character" bash -c '[[ -n "$1" && ! "$1" =~ [[:cntrl:]] ]]' _ "$body"
+  t "gql[$tag]: the body is one JSON object with a string query" is_query_body "$body"
+  t "gql[$tag]: the body starts with the fixed prefix" starts "$body" "$BODY_PREFIX"
+  t "gql[$tag]: the body is a single line with no control character" printable_line "$body"
   t "gql[$tag]: the zone id in the body equals the environment" eq "$bz" "$zone"
-  t "gql[$tag]: both stamps match STAMP_RE" bash -c '[[ "$1" =~ $3 && "$2" =~ $3 ]]' _ "$bs" "$be" '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
+  t "gql[$tag]: both stamps match STAMP_RE" matches "$bs|$be" '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\|[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
   if [[ "$bs" =~ ^[0-9]{4}- && "$be" =~ ^[0-9]{4}- ]]; then
     t "gql[$tag]: end is on the hour" eq "$(( $(epoch_of "$be") % 3600 ))" 0
     t "gql[$tag]: end - start equals hours x 3600" eq "$(( $(epoch_of "$be") - $(epoch_of "$bs") ))" "$((h * 3600))"
@@ -2200,7 +2315,7 @@ check_body() {
   masked="${masked//"$bs"/@START@}"
   masked="${masked//"$bz"/@ZONE@}"
   t "gql[$tag]: the masked body equals the compiled-in constant" eq "$masked" "$tpl"
-  t "gql[$tag]: the hours integer appears nowhere in the body outside the two stamps" bash -c '[[ "$1" != *"hours"* && "$1" != *"$2h"* ]]' _ "$masked" "$h"
+  t "gql[$tag]: the hours integer appears nowhere in the body outside the two stamps" no_hours_text "$masked" "$h"
 }
 # real_curl_row: the config-string escape against REAL curl and a loopback listener (no Cloudflare traffic). The suite's own decoder
 # (jq -r .) is not curl's, so it cannot tell a body curl would mangle; this row takes the wrapper's gql_stdin and esc lines verbatim.
@@ -2444,35 +2559,7 @@ grp_selftest() {
   printf 'SCRATCH=%s\n' "$WORK"
   vno "selftest: deliberate failing assertion (this child MUST exit non-zero)"
 }
-PROJ_FLOOR=213
-TUNNEL_PROJ_FLOOR=19
-for g in source wire refuse token env status xtrace proj proj_tunnel shape tools gql closed selftest; do
-  if [[ "$g" == selftest ]]; then
-    [[ "$SELECT" == selftest ]] || continue
-  fi
-  if want "$g"; then
-    if [[ "$SANDBOX_OK" != 1 && "$g" != source ]]; then continue; fi
-    "grp_$g"
-  fi
-done
-# The proj floor sits OUTSIDE the group loop and reports with printf+exit: a loop that no longer runs proj cannot
-# also skip the check that proves it ran, and the counter is bumped by pr(), not by the t/ok path the floor backstops.
-if want proj && [[ "$SANDBOX_OK" == 1 ]] && [[ "$PROJ_ROWS" -lt "$((PROJ_FLOOR + PROJ_COND))" ]]; then
-  printf 'FAIL - proj floor: %s projection runs executed, need at least %s (the proj group did not run)\n' "$PROJ_ROWS" "$((PROJ_FLOOR + PROJ_COND))"
-  printf '\n%s passed, %s failed (%s asserted)\n' "$pass" "$((fail + 1))" "$asserted"
-  exit 1
-fi
-if want proj && [[ "$SANDBOX_OK" == 1 ]]; then printf 'info - proj floor: %s projection runs observed, floor %s\n' "$PROJ_ROWS" "$((PROJ_FLOOR + PROJ_COND))"; fi
-if want proj_tunnel && [[ "$SANDBOX_OK" == 1 ]] && [[ "$TUNNEL_PROJ_ROWS" -lt "$TUNNEL_PROJ_FLOOR" ]]; then
-  printf 'FAIL - proj_tunnel floor: %s tunnel projection runs executed, need at least %s (the proj_tunnel group did not run)\n' "$TUNNEL_PROJ_ROWS" "$TUNNEL_PROJ_FLOOR"
-  printf '\n%s passed, %s failed (%s asserted)\n' "$pass" "$((fail + 1))" "$asserted"
-  exit 1
-fi
-if want proj_tunnel && [[ "$SANDBOX_OK" == 1 ]]; then printf 'info - proj_tunnel floor: %s tunnel projection runs observed, floor %s\n' "$TUNNEL_PROJ_ROWS" "$TUNNEL_PROJ_FLOOR"; fi
-
-# =============================================================================================
-# Group: wirefloor harness row + mutation battery (never in the inner child)
-# =============================================================================================
+# --- the mutation battery's launcher, and its two whole-suite controls ---
 mut_n=0
 MUT_CAUGHT=0
 MUT_TOTAL=0
@@ -2487,12 +2574,54 @@ launch() {
   shift 5
   assert_fixture_dir "$d"
   while [[ "$(jobs -rp | wc -l)" -ge "$MAXJOBS" ]]; do wait -n; done
-  ( /usr/bin/env CF_RO_TEST_INNER=1 "CF_RO_TESTDIR=$TESTDIR" "CF_RO_SUT=$d/cf.sh" "CF_RO_GROUPS=$groups" "$@" bash "$LAUNCH_SUITE" > "$d/out" 2>&1; printf '%s' "$?" > "$d/rc" ) &
+  ( /usr/bin/env CF_RO_TEST_INNER=1 "CF_RO_TESTDIR=$TESTDIR" "CF_RO_SUT=$d/cf.sh" "CF_RO_GROUPS=$groups" "CF_RO_JQ_MEMO=$WORK/jq_memo.sh" "$@" bash "$LAUNCH_SUITE" > "$d/out" 2>&1; printf '%s' "$?" > "$d/rc" ) &
   PEND_KIND+=("$kind")
   PEND_LABEL+=("$label")
   PEND_EXPECT+=("$expect")
   PEND_DIR+=("$d")
 }
+if [[ -z "$INNER" ]] && want all; then
+  # the controls run beside the groups below, which use one core (they get no jq record: this run is still writing it)
+  d="$WORK/mut.pristine"
+  assert_fixture_dir "$d"
+  mkdir -p "$d"
+  cp "$PROD" "$d/cf.sh"
+  launch pass "control: the pristine wrapper passes the whole suite" "" "$d" all CF_RO_JQ_MEMO=
+  d="$WORK/mut.benign"
+  assert_fixture_dir "$d"
+  mkdir -p "$d"
+  { cat "$PROD"; printf '%s\n' '# benign comment edit'; } > "$d/cf.sh"
+  launch pass "control: a benign comment edit also passes (the suite does not red on every edit)" "" "$d" all CF_RO_JQ_MEMO=
+fi
+PROJ_FLOOR=213
+TUNNEL_PROJ_FLOOR=19
+for g in source wire refuse token env status xtrace proj proj_tunnel shape tools gql closed selftest; do
+  if [[ "$g" == selftest ]]; then
+    [[ "$SELECT" == selftest ]] || continue
+  fi
+  if want "$g"; then
+    if [[ "$SANDBOX_OK" != 1 && "$g" != source ]]; then continue; fi
+    "grp_$g"
+  fi
+done
+# The proj floor sits OUTSIDE the group loop and reports with printf+exit: a loop that no longer runs proj cannot
+# also skip the check that proves it ran, and the counter is bumped by pr(), not by the t/ok path the floor backstops.
+if whole proj && [[ "$SANDBOX_OK" == 1 ]] && [[ "$PROJ_ROWS" -lt "$((PROJ_FLOOR + PROJ_COND))" ]]; then
+  printf 'FAIL - proj floor: %s projection runs executed, need at least %s (the proj group did not run)\n' "$PROJ_ROWS" "$((PROJ_FLOOR + PROJ_COND))"
+  printf '\n%s passed, %s failed (%s asserted)\n' "$pass" "$((fail + 1))" "$asserted"
+  exit 1
+fi
+if whole proj && [[ "$SANDBOX_OK" == 1 ]]; then printf 'info - proj floor: %s projection runs observed, floor %s\n' "$PROJ_ROWS" "$((PROJ_FLOOR + PROJ_COND))"; fi
+if want proj_tunnel && [[ "$SANDBOX_OK" == 1 ]] && [[ "$TUNNEL_PROJ_ROWS" -lt "$TUNNEL_PROJ_FLOOR" ]]; then
+  printf 'FAIL - proj_tunnel floor: %s tunnel projection runs executed, need at least %s (the proj_tunnel group did not run)\n' "$TUNNEL_PROJ_ROWS" "$TUNNEL_PROJ_FLOOR"
+  printf '\n%s passed, %s failed (%s asserted)\n' "$pass" "$((fail + 1))" "$asserted"
+  exit 1
+fi
+if want proj_tunnel && [[ "$SANDBOX_OK" == 1 ]]; then printf 'info - proj_tunnel floor: %s tunnel projection runs observed, floor %s\n' "$TUNNEL_PROJ_ROWS" "$TUNNEL_PROJ_FLOOR"; fi
+
+# =============================================================================================
+# Group: wirefloor harness row + mutation battery (never in the inner child)
+# =============================================================================================
 # edit_once <file> <from> <to> <label>: apply ONE literal edit to a copy of the file. Returns 1 (after a failing row) unless the
 # anchor matched exactly once, the result differs from the original, and `bash -n` accepts it.
 edit_once() {
@@ -2663,17 +2792,9 @@ collect() {
 }
 
 if [[ -z "$INNER" ]] && want all; then
-  # --- controls ---
-  d="$WORK/mut.pristine"
-  assert_fixture_dir "$d"
-  mkdir -p "$d"
-  cp "$PROD" "$d/cf.sh"
-  launch pass "control: the pristine wrapper passes the whole suite" "" "$d" all
-  d="$WORK/mut.benign"
-  assert_fixture_dir "$d"
-  mkdir -p "$d"
-  { cat "$PROD"; printf '%s\n' '# benign comment edit'; } > "$d/cf.sh"
-  launch pass "control: a benign comment edit also passes (the suite does not red on every edit)" "" "$d" all
+  # the parts of the status group that a REST-only and a GraphQL-only mutant break
+  ST_GET=status:ssl-mode,status:config-entrypoint,status:pagerules-ssl,status:change-history,status:tunnel-connections
+  ST_GQL=status:analytics-health,status:analytics-edge-errors,status:analytics-health-colo
   d="$WORK/mut.blind"
   assert_fixture_dir "$d"
   mkdir -p "$d"
@@ -2682,29 +2803,29 @@ if [[ -z "$INNER" ]] && want all; then
 
   # --- Guard 1: request closure ---
   mutate "G1.1 -X POST" "wire[ssl-mode]: argv has -X GET" wire '-X GET -sS' '-X POST -sS'
-  mutate "G1.2 extra dispatcher arm" "parity: array == case labels" "source,refuse" '  *) die 64 "refused: unknown subcommand" ;;' $'  raw) cf_get ssl-mode ;;\n  *) die 64 "refused: unknown subcommand" ;;'
-  mutate "G1.2b extra arm refused by unknown-endpoint row" "refuse: unknown subcommand raw -> exit 64" "source,refuse" '  *) die 64 "refused: unknown subcommand" ;;' $'  raw) cf_get ssl-mode ;;\n  *) die 64 "refused: unknown subcommand" ;;'
-  mutate "G1.3 refusing arm calls cf_get" "refuse: unknown subcommand raw -> exit 64" refuse '  *) die 64 "refused: unknown subcommand" ;;' '  *) cf_get ssl-mode ;;'
-  mutate "G1.4 extra curl site" "source: exactly two curl call sites" "source,status" $'    2??) : ;;\n    401) unverified token-invalid 11 ;;\n    403) unverified token-lacks-scope 11 ;;' $'    2??) : ;;\n    401) unverified token-invalid 11 ;;\n    403) /usr/bin/env -i "$CURL" --disable -X GET "$url" --config - < <(printf \'header = "Authorization: Bearer %s"\\n\' "${CF_API_TOKEN_RULESETS:-x}"); unverified token-lacks-scope 11 ;;'
-  mutate "G1.4b extra curl site (403 retried)" "curl called exactly once" "source,status" $'    2??) : ;;\n    401) unverified token-invalid 11 ;;\n    403) unverified token-lacks-scope 11 ;;' $'    2??) : ;;\n    401) unverified token-invalid 11 ;;\n    403) /usr/bin/env -i "$CURL" --disable -X GET "$url" --config - < <(printf \'header = "Authorization: Bearer %s"\\n\' "${CF_API_TOKEN_RULESETS:-x}"); unverified token-lacks-scope 11 ;;'
+  mutate "G1.2 extra dispatcher arm" "parity: array == case labels" "source,refuse:words,refuse:fuzz" '  *) die 64 "refused: unknown subcommand" ;;' $'  raw) cf_get ssl-mode ;;\n  *) die 64 "refused: unknown subcommand" ;;'
+  mutate "G1.2b extra arm refused by unknown-endpoint row" "refuse: unknown subcommand raw -> exit 64" "source,refuse:words,refuse:fuzz" '  *) die 64 "refused: unknown subcommand" ;;' $'  raw) cf_get ssl-mode ;;\n  *) die 64 "refused: unknown subcommand" ;;'
+  mutate "G1.3 refusing arm calls cf_get" "refuse: unknown subcommand raw -> exit 64" "refuse:words,refuse:fuzz" '  *) die 64 "refused: unknown subcommand" ;;' '  *) cf_get ssl-mode ;;'
+  mutate "G1.4 extra curl site" "source: exactly two curl call sites" "source,$ST_GET" $'    2??) : ;;\n    401) unverified token-invalid 11 ;;\n    403) unverified token-lacks-scope 11 ;;' $'    2??) : ;;\n    401) unverified token-invalid 11 ;;\n    403) /usr/bin/env -i "$CURL" --disable -X GET "$url" --config - < <(printf \'header = "Authorization: Bearer %s"\\n\' "${CF_API_TOKEN_RULESETS:-x}"); unverified token-lacks-scope 11 ;;'
+  mutate "G1.4b extra curl site (403 retried)" "curl called exactly once" "source,$ST_GET" $'    2??) : ;;\n    401) unverified token-invalid 11 ;;\n    403) unverified token-lacks-scope 11 ;;' $'    2??) : ;;\n    401) unverified token-invalid 11 ;;\n    403) /usr/bin/env -i "$CURL" --disable -X GET "$url" --config - < <(printf \'header = "Authorization: Bearer %s"\\n\' "${CF_API_TOKEN_RULESETS:-x}"); unverified token-lacks-scope 11 ;;'
   mutate "G1.5 host overridable (CF_API_BASE is dropped by the closed environment, so the default-form census is the row)" "source: Q11.R3 the only \${NAME-default} style expansions" wire,source "BASE='https://api.cloudflare.com/client/v4'" 'BASE="${CF_API_BASE:-https://api.cloudflare.com/client/v4}"'
   mutate "G1.6a add -L" "argv has none of -d" wire '-X GET -sS --max-time 20 --max-redirs 0' '-X GET -sS --max-time 20 --max-redirs 0 -L'
   mutate "G1.6b drop --max-redirs 0" "argv has --max-redirs 0" wire '-X GET -sS --max-time 20 --max-redirs 0' '-X GET -sS --max-time 20 --max-time 21'
   mutate "G1.6c --disable not first" "argv[1] is --disable" wire '"$CURL" --disable --noproxy '"'*'"' -X GET' '"$CURL" --noproxy "*" --disable --noproxy '"'*'"' -X GET'
-  mutate "G1.7 accept extra argument" "refuse: extra positional -> exit 64" refuse 'if [ "$#" -ne 1 ]; then' 'if [ "$#" -lt 1 ]; then'
+  mutate "G1.7 accept extra argument" "refuse: extra positional -> exit 64" refuse:words 'if [ "$#" -ne 1 ]; then' 'if [ "$#" -lt 1 ]; then'
   mutate "G1.8a delete token-shape check" "token: refused shape" token 'if [[ ! "$TOK" =~ $TOKEN_RE ]]; then' 'if false; then'
   mutate "G1.8b delete trailing-whitespace trim" "token: trailing newline is accepted" token 'TOK="${TOK%"${TOK##*[![:space:]]}"}"' ':'
   mutate "G1.9a swap token binding" "wire[ssl-mode]: stdin carries the bound token exactly once" wire 'TOKVAR=CF_API_TOKEN_ZONE_SETTINGS' 'TOKVAR=CF_API_TOKEN_RULESETS'
   mutate "G1.9a2 swap pagerules binding back to RULESETS" "token: pagerules-ssl with every token EXCEPT PAGERULES_READ set -> exit 10" token 'pagerules-ssl) TOKVAR=CF_API_TOKEN_PAGERULES_READ;' 'pagerules-ssl) TOKVAR=CF_API_TOKEN_RULESETS;'
   mutate "G1.9b CF_API_TOKEN fallback (CF_API_TOKEN is dropped by the closed environment, so the default-form census is the row)" "source: Q11.R3 the only \${NAME-default} style expansions" token,source 'TOK="${!TOKVAR:-}"' 'TOK="${!TOKVAR:-${CF_API_TOKEN:-}}"'
-  mutate "G1.10 delete DOPPLER pin" "refuse: DOPPLER_CONFIG=dev -> exit 64" refuse 'if [ "${DOPPLER_PROJECT:-}" != soleur ] || [ "${DOPPLER_CONFIG:-}" != prd_terraform ]; then' 'if false; then'
+  mutate "G1.10 delete DOPPLER pin" "refuse: DOPPLER_CONFIG=dev -> exit 64" refuse:words 'if [ "${DOPPLER_PROJECT:-}" != soleur ] || [ "${DOPPLER_CONFIG:-}" != prd_terraform ]; then' 'if false; then'
   mutate "G1.11a curl by name" "source: sandbox rewrite of CURL= matches exactly once" source $'\nCURL=/usr/bin/curl\n' $'\nCURL=curl\n'
   mutate "G1.11b env override for curl path" "source: no environment override" source $'\nCURL=/usr/bin/curl\n' $'\nCURL=${CF_CURL:-/usr/bin/curl}\n'
-  mutate "G1.12 403 maps to ok" "status[ssl-mode/403]: exit 11" status $'    2??) : ;;\n    401) unverified token-invalid 11 ;;\n    403) unverified token-lacks-scope 11 ;;' $'    2??) : ;;\n    401) unverified token-invalid 11 ;;\n    403) : ;;'
+  mutate "G1.12 403 maps to ok" "status[ssl-mode/403]: exit 11" "$ST_GET" $'    2??) : ;;\n    401) unverified token-invalid 11 ;;\n    403) unverified token-lacks-scope 11 ;;' $'    2??) : ;;\n    401) unverified token-invalid 11 ;;\n    403) : ;;'
 
   # --- the read-only POST site (analytics): Guard 1 of the analytics change ---
   mutate "G1.A1 POST site sends GET" "wire[analytics-health]: recorded argv equals the closed vector" wire '-X POST -sS' '-X GET -sS'
-  mutate "G1.A2 third curl site in cf_graphql" "source: exactly two curl call sites" "source,status" '    400) gql_api_error ;;' $'    400) /usr/bin/env -i "$CURL" --disable --noproxy \'*\' -X POST -sS --max-time 20 --max-redirs 0 -w x --config - "$GQL_URL" < /dev/null; gql_api_error ;;'
+  mutate "G1.A2 third curl site in cf_graphql" "source: exactly two curl call sites" "source,$ST_GQL" '    400) gql_api_error ;;' $'    400) /usr/bin/env -i "$CURL" --disable --noproxy \'*\' -X POST -sS --max-time 20 --max-redirs 0 -w x --config - "$GQL_URL" < /dev/null; gql_api_error ;;'
   mutate "G1.A3 GraphQL URL path changed" "wire[analytics-health]: last argv is the exact fixed GraphQL URL" wire 'GQL_URL="$BASE/graphql"' 'GQL_URL="$BASE/graphql2"'
   mutate "G1.A3b GraphQL URL host changed" "wire[analytics-health]: URL host is api.cloudflare.com despite a planted CF_API_BASE" wire 'GQL_URL="$BASE/graphql"' 'GQL_URL="https://evil.example/client/v4/graphql"'
   mutate "G1.A4 raw hours interpolated into the body" "gql[analytics-health/h1]: both stamps match STAMP_RE" gql '  b="${b//@START@/$WIN_START}"' '  b="${b//@START@/$WIN_START$HOURS}"'
@@ -2717,28 +2838,28 @@ if [[ -z "$INNER" ]] && want all; then
   mutate "G1.A9b an extra cf_graphql caller" "source: exactly $NGQL cf_graphql callers" source '  *) die 64 "refused: unknown subcommand" ;;' $'  analytics-extra) cf_graphql "x" ;;\n  *) die 64 "refused: unknown subcommand" ;;'
   mutate_suite suitemut "G1.A10 harness: the stub accepts -X POST for any URL" "stub control: -X POST for a non-GraphQL URL is refused" wire 'POST) [[ "$url" == "$GQL" ]] || refuse "-X-POST-not-gra''phql" ;;' 'POST) : ;;'
   mutate_suite suitemut "G1.A10b harness: the stub accepts -X GET for the GraphQL URL" "stub control: -X GET for the GraphQL URL is refused" wire 'GET) [[ "$url" != "$GQL" ]] || refuse "-X-GET-for-gra''phql" ;;' 'GET) : ;;'
-  mutate "G1.A11 POST 403 maps to ok" "status[analytics-health/403]: exit 11" status $'    400) gql_api_error ;;\n    401) unverified token-invalid 11 ;;\n    403) unverified token-lacks-scope 11 ;;' $'    400) gql_api_error ;;\n    401) unverified token-invalid 11 ;;\n    403) : ;;'
-  mutate "G1.A11b echo the token in the POST 403 branch" "leak[analytics-health/403]" status $'    400) gql_api_error ;;\n    401) unverified token-invalid 11 ;;\n    403) unverified token-lacks-scope 11 ;;' $'    400) gql_api_error ;;\n    401) unverified token-invalid 11 ;;\n    403) echo "$TOK"; unverified token-lacks-scope 11 ;;'
-  mutate "G1.A11c POST 400 maps to upstream-error" "status[analytics-health/400]: first line is" status '    400) gql_api_error ;;' '    400) unverified upstream-error 14 ;;'
-  mutate "G1.A12 the whole errors array is printed on an api-error" "api-error message ok is printed -> no canary, second message or token in the output" proj '  if [ -n "$GQL_MSG" ]; then unverified "api-error (graphql: $GQL_MSG)" 14; fi' $'  printf \'%s\\n\' "$BODY"\n  if [ -n "$GQL_MSG" ]; then unverified "api-error (graphql: $GQL_MSG)" 14; fi'
-  mutate "G1.A12b address refusal removed" "api-error message with a dotted quad is omitted" proj '  if [[ "$m" =~ [0-9]{1,3}([^0-9]{1,3}[0-9]{1,3}){3} ]] || [[ "$m" =~ [0-9]{8} ]]; then return 0; fi' '  :'
-  mutate "G1.A12c whole-token refusal removed" "a message holding a 7-character live token is omitted" proj $'  if [ -n "$TOK" ] && [[ "$m" == *"$TOK"* ]]; then return 0; fi\n' ''
-  mutate "G1.A12d credential-word refusal removed" "api-error message naming Bearer is omitted" proj '  case "$lm" in *bearer* | *token* | *authorization*) return 0 ;; esac' '  :'
-  mutate "G1.A12e charset widened to a colon" "api-error message with a colon is omitted" proj $'GQL_MSG_RE=\'^[A-Za-z0-9 ._\'"\'"\'"()-]{1,160}$\'' $'GQL_MSG_RE=\'^[A-Za-z0-9 ._:\'"\'"\'"()-]{1,160}$\''
-  mutate "G1.A12h partial-token check never iterates" "holding a piece of the live token is omitted" proj 'i <= ${#TOK} - 8' 'i < 0'
-  mutate "G1.A12p token-piece loop stops one short (the last 8 characters are never checked)" "exactly the last 8 token characters is omitted" proj 'i <= ${#TOK} - 8' 'i < ${#TOK} - 8'
-  mutate "G1.A12q token-piece loop starts at 1 (the first 8 characters are never checked)" "exactly the first 8 token characters is omitted" proj 'for ((i = 0; ${#TOK} >= 8' 'for ((i = 1; ${#TOK} >= 8'
-  mutate "G1.A12r token piece is 9 characters wide" "8 token characters from the middle is omitted" proj '${TOK:i:8}' '${TOK:i:9}'
+  mutate "G1.A11 POST 403 maps to ok" "status[analytics-health/403]: exit 11" "$ST_GQL" $'    400) gql_api_error ;;\n    401) unverified token-invalid 11 ;;\n    403) unverified token-lacks-scope 11 ;;' $'    400) gql_api_error ;;\n    401) unverified token-invalid 11 ;;\n    403) : ;;'
+  mutate "G1.A11b echo the token in the POST 403 branch" "leak[analytics-health/403]" "$ST_GQL" $'    400) gql_api_error ;;\n    401) unverified token-invalid 11 ;;\n    403) unverified token-lacks-scope 11 ;;' $'    400) gql_api_error ;;\n    401) unverified token-invalid 11 ;;\n    403) echo "$TOK"; unverified token-lacks-scope 11 ;;'
+  mutate "G1.A11c POST 400 maps to upstream-error" "status[analytics-health/400]: first line is" "$ST_GQL" '    400) gql_api_error ;;' '    400) unverified upstream-error 14 ;;'
+  mutate "G1.A12 the whole errors array is printed on an api-error" "api-error message ok is printed -> no canary, second message or token in the output" "proj:analytics,proj:message,proj:charset,proj:apierror,proj:coloerr" '  if [ -n "$GQL_MSG" ]; then unverified "api-error (graphql: $GQL_MSG)" 14; fi' $'  printf \'%s\\n\' "$BODY"\n  if [ -n "$GQL_MSG" ]; then unverified "api-error (graphql: $GQL_MSG)" 14; fi'
+  mutate "G1.A12b address refusal removed" "api-error message with a dotted quad is omitted" proj:message '  if [[ "$m" =~ [0-9]{1,3}([^0-9]{1,3}[0-9]{1,3}){3} ]] || [[ "$m" =~ [0-9]{8} ]]; then return 0; fi' '  :'
+  mutate "G1.A12c whole-token refusal removed" "a message holding a 7-character live token is omitted" proj:apierror $'  if [ -n "$TOK" ] && [[ "$m" == *"$TOK"* ]]; then return 0; fi\n' ''
+  mutate "G1.A12d credential-word refusal removed" "api-error message naming Bearer is omitted" proj:message '  case "$lm" in *bearer* | *token* | *authorization*) return 0 ;; esac' '  :'
+  mutate "G1.A12e charset widened to a colon" "api-error message with a colon is omitted" "proj:message,proj:charset,proj:coloerr" $'GQL_MSG_RE=\'^[A-Za-z0-9 ._\'"\'"\'"()-]{1,160}$\'' $'GQL_MSG_RE=\'^[A-Za-z0-9 ._:\'"\'"\'"()-]{1,160}$\''
+  mutate "G1.A12h partial-token check never iterates" "holding a piece of the live token is omitted" proj:message 'i <= ${#TOK} - 8' 'i < 0'
+  mutate "G1.A12p token-piece loop stops one short (the last 8 characters are never checked)" "exactly the last 8 token characters is omitted" proj:message 'i <= ${#TOK} - 8' 'i < ${#TOK} - 8'
+  mutate "G1.A12q token-piece loop starts at 1 (the first 8 characters are never checked)" "exactly the first 8 token characters is omitted" proj:message 'for ((i = 0; ${#TOK} >= 8' 'for ((i = 1; ${#TOK} >= 8'
+  mutate "G1.A12r token piece is 9 characters wide" "8 token characters from the middle is omitted" proj:message '${TOK:i:8}' '${TOK:i:9}'
   mutate "G1.Q1 QLIMIT no longer equals the edge template limit" "QLIMIT's value inside sub_analytics_edge_errors equals the edge query's limit" source $'  QLIMIT=1000\n' $'  QLIMIT=999\n'
   mutate "G1.Q2 health row limit below MAX_HOURS" "MAX_HOURS does not exceed the health query's row limit" source 'httpRequestsAdaptiveGroups(limit:300,' 'httpRequestsAdaptiveGroups(limit:100,'
   mutate "G1.Q3 header Records line reverted to the whole reason" "the header maps every other exit 11 and 14 reason to the leading reason token only" source 'every other exit 11 and 14 reason -> `other: <the' 'every other exit 11 and 14 reason -> `other: <a'
-  mutate "G1.A12i hex-run refusal widened away" "holding a 32-hex id is omitted" proj '[0-9A-Fa-f]{16}' '[0-9A-Fa-f]{99}'
-  mutate "G1.A12j alphanumeric-run refusal widened away" "holding a 40-character alphanumeric run is omitted" proj '[A-Za-z0-9]{40}' '[A-Za-z0-9]{99}'
-  mutate "G1.A12k digit-run refusal widened away" "holding a run of 8 digits is omitted" proj '[[ "$m" =~ [0-9]{8} ]]' '[[ "$m" =~ [0-9]{99} ]]'
-  mutate "G1.A12l spaced-quad refusal reduced to a dotted quad" "holding a space-separated quad is omitted" proj '([^0-9]{1,3}[0-9]{1,3}){3}' '(\.[0-9]{1,3}){3}'
-  mutate "G1.A12m NUL no longer refused" "a message holding a NUL is refused, not stripped" proj 'explode | any(. < 32 or . == 127)' 'explode | any(. < 0)'
-  mutate "G1.A12n charset widened to a semicolon" "every excluded printable character is refused" proj $'GQL_MSG_RE=\'^[A-Za-z0-9 ._\'"\'"\'"()-]{1,160}$\'' $'GQL_MSG_RE=\'^[A-Za-z0-9 ._;\'"\'"\'"()-]{1,160}$\''
-  mutate "G1.A12o body printed to stderr on an ok edge read" "an ok run writes nothing to stderr" proj $'  QLIMIT=1000\n' $'  QLIMIT=1000\n  printf \'%s\\n\' "$BODY" >&2\n'
+  mutate "G1.A12i hex-run refusal widened away" "holding a 32-hex id is omitted" proj:message '[0-9A-Fa-f]{16}' '[0-9A-Fa-f]{99}'
+  mutate "G1.A12j alphanumeric-run refusal widened away" "holding a 40-character alphanumeric run is omitted" proj:message '[A-Za-z0-9]{40}' '[A-Za-z0-9]{99}'
+  mutate "G1.A12k digit-run refusal widened away" "holding a run of 8 digits is omitted" proj:message '[[ "$m" =~ [0-9]{8} ]]' '[[ "$m" =~ [0-9]{99} ]]'
+  mutate "G1.A12l spaced-quad refusal reduced to a dotted quad" "holding a space-separated quad is omitted" proj:message '([^0-9]{1,3}[0-9]{1,3}){3}' '(\.[0-9]{1,3}){3}'
+  mutate "G1.A12m NUL no longer refused" "a message holding a NUL is refused, not stripped" proj:message 'explode | any(. < 32 or . == 127)' 'explode | any(. < 0)'
+  mutate "G1.A12n charset widened to a semicolon" "every excluded printable character is refused" proj:charset $'GQL_MSG_RE=\'^[A-Za-z0-9 ._\'"\'"\'"()-]{1,160}$\'' $'GQL_MSG_RE=\'^[A-Za-z0-9 ._;\'"\'"\'"()-]{1,160}$\''
+  mutate "G1.A12o body printed to stderr on an ok edge read" "an ok run writes nothing to stderr" proj:analytics $'  QLIMIT=1000\n' $'  QLIMIT=1000\n  printf \'%s\\n\' "$BODY" >&2\n'
   mutate "G1.R1 the quote escape sends a sequence real curl does not decode" "real curl delivers the body byte-for-byte" gql '  esc="${esc//\"/\\\"}"' '  esc="${esc//\"/\\u0022}"'
   mutate "G1.S1 base URL overridable from the environment" "BASE is assigned once" source "BASE='https://api.cloudflare.com/client/v4'" 'BASE="${CF_BASE_URL:-https://api.cloudflare.com/client/v4}"'
   mutate "G1.S2 token falls back to an unlisted name" "TOK is read by one exact line" source 'TOK="${!TOKVAR:-}"' 'TOK="${!TOKVAR:-${CF_API_TOKEN_ALT:-}}"'
@@ -2746,11 +2867,11 @@ if [[ -z "$INNER" ]] && want all; then
   mutate "G1.S4 request body suffix from the environment" "the body assignments and the cf_graphql calls of the analytics subcommands are the exact lines" source 'body=$(gql_fill "$GQL_HEALTH_TPL")' 'body=$(gql_fill "$GQL_HEALTH_TPL")${CF_GQL_EXTRA:-}'
   mutate "G1.S5 a third curl by absolute path" "/usr/bin/curl appears once" source '  esc="${body//\\/\\\\}"' '  /usr/bin/env -i /usr/bin/curl -s http://example.invalid > /dev/null; esc="${body//\\/\\\\}"'
   mutate "G1.S6 LC_ALL no longer pinned" "export LC_ALL=C is the exact line" source $'export LC_ALL=C\n' ''
-  mutate "G1.A12f length cap widened" "api-error message of 161 characters is omitted" proj '{1,160}$' '{1,400}$'
-  mutate "G1.A12g only the first message: all messages joined" "second message or token in the output" proj '.errors[0].message else empty end' '[.errors[].message] | join(" ") else empty end'
+  mutate "G1.A12f length cap widened" "api-error message of 161 characters is omitted" proj:message '{1,160}$' '{1,400}$'
+  mutate "G1.A12g only the first message: all messages joined" "second message or token in the output" "proj:message,proj:charset,proj:apierror,proj:coloerr" '.errors[0].message else empty end' '[.errors[].message] | join(" ") else empty end'
 
   # --- Guard 2: credential non-disclosure ---
-  mutate "G2.1a echo token in the 403 branch" "leak[ssl-mode/403]" status $'    2??) : ;;\n    401) unverified token-invalid 11 ;;\n    403) unverified token-lacks-scope 11 ;;' $'    2??) : ;;\n    401) unverified token-invalid 11 ;;\n    403) echo "$TOK"; unverified token-lacks-scope 11 ;;'
+  mutate "G2.1a echo token in the 403 branch" "leak[ssl-mode/403]" "$ST_GET" $'    2??) : ;;\n    401) unverified token-invalid 11 ;;\n    403) unverified token-lacks-scope 11 ;;' $'    2??) : ;;\n    401) unverified token-invalid 11 ;;\n    403) echo "$TOK"; unverified token-lacks-scope 11 ;;'
   mutate "G2.1b echo token on the success path" "leak[ssl-mode/200-ok]" status "printf 'cloudflare-readonly: %s ok\\n%s\\n' " "echo \"\$TOK\"; printf 'cloudflare-readonly: %s ok\\n%s\\n' "
   mutate "G2.2 token in argv" "argv carries no token, Authorization or Bearer" wire '--config - "$url"' '-H "Authorization: Bearer $TOK" "$url"'
   mutate "G2.3 drop env -i" "curl child sees no" env '/usr/bin/env -i "$CURL" --disable --noproxy '"'*'"' -X GET' '"$CURL" --disable --noproxy '"'*'"' -X GET'
@@ -2761,7 +2882,7 @@ if [[ -z "$INNER" ]] && want all; then
   mutate "G2.6b add mktemp" "source: no mktemp" source 'unset SSLKEYLOGFILE' $': mktemp -u\nunset SSLKEYLOGFILE'
   mutate "G2.6c add a here-string" "source: no here-string or heredoc" source 'unset SSLKEYLOGFILE' $': <<< x\nunset SSLKEYLOGFILE'
   mutate "G2.6d add a heredoc" "source: no here-string or heredoc" source 'unset SSLKEYLOGFILE' $': <<\'EOT\'\nEOT\nunset SSLKEYLOGFILE'
-  mutate "G2.7 print curl merged stderr" "leak[ssl-mode/curl-fail]" status $'\n    unverified "upstream-error (curl exit $rc)" 14' $'\n    { printf "%s\\n" "$out"; unverified "upstream-error (curl exit $rc)" 14; }'
+  mutate "G2.7 print curl merged stderr" "leak[ssl-mode/curl-fail]" "$ST_GET" $'\n    unverified "upstream-error (curl exit $rc)" 14' $'\n    { printf "%s\\n" "$out"; unverified "upstream-error (curl exit $rc)" 14; }'
 
 
   # --- Guard 2 of the analytics change: the analytics token is bound to the two analytics arms, with no fallback ---
@@ -2771,7 +2892,7 @@ if [[ -z "$INNER" ]] && want all; then
   mutate "G2.A4 an old subcommand reads the analytics token" "token[change-history]: only the analytics token set -> exit 10, curl never called" token 'change-history) TOKVAR=CF_API_TOKEN_AUDIT;' 'change-history) TOKVAR=CF_API_TOKEN_ANALYTICS_READ;'
   mutate "G2.A5 a seventh token name" "source: anchor - the dispatcher binds exactly six token variables" source '  pagerules-ssl) TOKVAR=CF_API_TOKEN_PAGERULES_READ;' '  pagerules-ssl) TOKVAR=CF_API_TOKEN_SEVENTH; TOKVAR=CF_API_TOKEN_PAGERULES_READ;'
   mutate "G2.A5b the xtrace list no longer matches the dispatcher names" "source: the xtrace refusal list names exactly" source 'TOKVAR=CF_API_TOKEN_ANALYTICS_READ; load_credential zone; sub_analytics_health ;;' 'TOKVAR=CF_API_TOKEN_ANALYTICS_READX; load_credential zone; sub_analytics_health ;;'
-  mutate_suite suitemut "G2.A6 harness: the analytics token is no leak needle" "leak control: needle list has at least 16 non-empty members" status 'LEAK_NEEDLES=("$TOK_Z" "$TOK_R" "$TOK_P" "$TOK_A" "$TOK_N" "$TOK_T" "$TOK_''BARE"' 'LEAK_NEEDLES=("$TOK_Z" "$TOK_R" "$TOK_P" "$TOK_A" "$TOK_T" "$TOK_BARE"'
+  mutate_suite suitemut "G2.A6 harness: the analytics token is no leak needle" "leak control: needle list has at least 16 non-empty members" status:ssl-mode 'LEAK_NEEDLES=("$TOK_Z" "$TOK_R" "$TOK_P" "$TOK_A" "$TOK_N" "$TOK_T" "$TOK_''BARE"' 'LEAK_NEEDLES=("$TOK_Z" "$TOK_R" "$TOK_P" "$TOK_A" "$TOK_T" "$TOK_BARE"'
 
   # --- review round: children run under env -i (W1) ---
   mutate "W1.1 project jq without env -i (HOME is dropped by the closed environment, so the planted-.jq row cannot see it; the call-form census does)" "census: every jq/date use is the exact call form" env,source '  res=$(/usr/bin/env -i /usr/bin/jq -c' '  res=$(/usr/bin/jq -c'
@@ -2785,22 +2906,22 @@ if [[ -z "$INNER" ]] && want all; then
   mutate "W1.5 a bare jq command" "census: no bare jq or date command" source '  [ -x /usr/bin/jq ] || unverified "no-tool (jq)" 14' $'  [ -x /usr/bin/jq ] || unverified "no-tool (jq)" 14\n  jq -n 1'
 
   # --- Records inputs (W2) ---
-  mutate "W2.1 enabled == true instead of != false" "records[B]: a rule that omits enabled counts as enabled" proj 'enabled: (.enabled != false)' 'enabled: (.enabled == true)'
-  mutate "W2.2 count rules with no ssl" "records[B]: an enabled rule with no ssl is not counted" proj 'select(.enabled and .ssl != null)' 'select(.enabled)'
-  mutate "W2.3 count disabled rules" "records[B]: a disabled ssl rule is not counted" proj 'select(.enabled and .ssl != null)' 'select(.ssl != null)'
-  mutate "W2.4 enabled_ssl_rules is just the rule count" "proj[config-entrypoint]: header fields, rule_count 3, enabled_ssl_rules 2" proj 'enabled_ssl_rules: ([$rr[] | select(.enabled and .ssl != null)] | length)' 'enabled_ssl_rules: ($rules | length)'
+  mutate "W2.1 enabled == true instead of != false" "records[B]: a rule that omits enabled counts as enabled" proj:records 'enabled: (.enabled != false)' 'enabled: (.enabled == true)'
+  mutate "W2.2 count rules with no ssl" "records[B]: an enabled rule with no ssl is not counted" proj:records 'select(.enabled and .ssl != null)' 'select(.enabled)'
+  mutate "W2.3 count disabled rules" "records[B]: a disabled ssl rule is not counted" "proj:basic,proj:records" 'select(.enabled and .ssl != null)' 'select(.ssl != null)'
+  mutate "W2.4 enabled_ssl_rules is just the rule count" "proj[config-entrypoint]: header fields, rule_count 3, enabled_ssl_rules 2" "proj:basic,proj:records" 'enabled_ssl_rules: ([$rr[] | select(.enabled and .ssl != null)] | length)' 'enabled_ssl_rules: ($rules | length)'
   # --- host_literal_only (#12742 R1/R2): each anchor and bound of the whole-expression shape check ---
-  mutate "W2.5 hostlit without the \A anchor" "host_literal[B]: a leading space is not host_literal_only" proj 'test("\\A\\(http' 'test("\\(http'
-  mutate "W2.6 hostlit end anchor relaxed to \$" "host_literal[B]: a trailing newline is not host_literal_only" proj '\\)\\z");' '\\)$");'
-  mutate "W2.7 hostlit without the end anchor" "host_literal[B]: a negation, a trailing clause" proj '\\)\\z");' '\\)");'
-  mutate "W2.8 hostlit host length unbounded" "host_literal[B]: an uppercase host or a 254-character host" proj '"[a-z0-9.-]{1,253}"' '"[a-z0-9.-]+"'
-  mutate "W2.9 hostlit host class admits uppercase" "host_literal[B]: an uppercase host or a 254-character host" proj '"[a-z0-9.-]{1,253}"' '"[A-Za-z0-9.-]{1,253}"'
-  mutate "W2.10 host_literal_only hard-coded true" "host_literal[B]: a missing or non-string expression" proj 'host_literal_only: (.expression | hostlit)' 'host_literal_only: true'
-  mutate "W2.11 hostlit without the string guard" "host_literal[B]: a missing or non-string expression" proj 'def hostlit: type == "string" and test(' 'def hostlit: test('
-  mutate "W2.12 hostlit accepts any operator" "host_literal[B]: an ne, contains, matches or wildcard operator" proj '(eq \"" + hn' '([a-z]+ \"" + hn'
-  mutate "W2.13 hostlit accepts ne" "host_literal[B]: an ne, contains, matches or wildcard operator" proj '(eq \"" + hn' '((?:eq|ne) \"" + hn'
-  mutate "W2.14 hostlit accepts any http field" "host_literal[B]: an http.referer or http.request.uri.path field" proj 'test("\\A\\(http\\.host (' 'test("\\A\\(http\\.[a-z.]+ ('
-  mutate "W2.15 hostlit host class admits *" "host_literal[B]: a * inside an eq or in-set host" proj '"[a-z0-9.-]{1,253}"' '"[a-z0-9.*-]{1,253}"'
+  mutate "W2.5 hostlit without the \A anchor" "host_literal[B]: a leading space is not host_literal_only" proj:records 'test("\\A\\(http' 'test("\\(http'
+  mutate "W2.6 hostlit end anchor relaxed to \$" "host_literal[B]: a trailing newline is not host_literal_only" proj:records '\\)\\z");' '\\)$");'
+  mutate "W2.7 hostlit without the end anchor" "host_literal[B]: a negation, a trailing clause" "proj:basic,proj:records" '\\)\\z");' '\\)");'
+  mutate "W2.8 hostlit host length unbounded" "host_literal[B]: an uppercase host or a 254-character host" proj:records '"[a-z0-9.-]{1,253}"' '"[a-z0-9.-]+"'
+  mutate "W2.9 hostlit host class admits uppercase" "host_literal[B]: an uppercase host or a 254-character host" proj:records '"[a-z0-9.-]{1,253}"' '"[A-Za-z0-9.-]{1,253}"'
+  mutate "W2.10 host_literal_only hard-coded true" "host_literal[B]: a missing or non-string expression" "proj:basic,proj:records" 'host_literal_only: (.expression | hostlit)' 'host_literal_only: true'
+  mutate "W2.11 hostlit without the string guard" "host_literal[B]: a missing or non-string expression" proj:records 'def hostlit: type == "string" and test(' 'def hostlit: test('
+  mutate "W2.12 hostlit accepts any operator" "host_literal[B]: an ne, contains, matches or wildcard operator" proj:records '(eq \"" + hn' '([a-z]+ \"" + hn'
+  mutate "W2.13 hostlit accepts ne" "host_literal[B]: an ne, contains, matches or wildcard operator" proj:records '(eq \"" + hn' '((?:eq|ne) \"" + hn'
+  mutate "W2.14 hostlit accepts any http field" "host_literal[B]: an http.referer or http.request.uri.path field" proj:records 'test("\\A\\(http\\.host (' 'test("\\A\\(http\\.[a-z.]+ ('
+  mutate "W2.15 hostlit host class admits *" "host_literal[B]: a * inside an eq or in-set host" proj:records '"[a-z0-9.-]{1,253}"' '"[a-z0-9.*-]{1,253}"'
 
   # --- bad-response reasons, preflight, LIMIT, Z-only, hint (W3) ---
   mutate "W3.1 shape reported as a jq failure" "shape[ssl-mode]: a well-formed body of the wrong shape" shape $'    api) unverified api-error 14 ;;\n    *) bad_shape ;;' $'    api) unverified api-error 14 ;;\n    *) bad_jq 1 ;;'
@@ -2808,28 +2929,28 @@ if [[ -z "$INNER" ]] && want all; then
   mutate "W3.3 delete the date preflight" "tools[change-history]: no date -> unverified - no-tool (date)" tools $'  [ -x /usr/bin/date ] || unverified "no-tool (date)" 14\n  now=' $'  :\n  now='
   mutate "W3.4 date message claims GNU date" "tools[fakedate_rel]: the message names only what was measured" tools '[[ ! "$since" =~ $STAMP_RE ]]; then die 64 "refused: date produced no valid UTC stamp"' '[[ ! "$since" =~ $STAMP_RE ]]; then die 64 "refused: date does not support relative times (GNU date required)"'
   mutate "W3.5 LIMIT drifts from 50" "wire[change-history]: URL matches the fixed audit template" wire,source $'\nLIMIT=50\n' $'\nLIMIT=40\n'
-  mutate "W3.6 truncated test hardcodes a different limit" "proj[change-history]: 50 rows -> truncated true" proj '>= $limit' '>= 51'
-  mutate "W3.7 newest_time by plain max" "newest_time orders a fractional second after the whole second" proj 'newest_time: ($times | max_by(tkey))' 'newest_time: ($times | max)'
-  mutate "W3.8 identity tkey" "newest_time orders a fractional second after the whole second" proj 'def tkey: sub("Z$"; "") | if contains(".") then . else . + ".0" end;' 'def tkey: .;'
-  mutate "W3.9 accept offset-form timestamps" "an offset-form modified_on prints invalid" proj '(\\.[0-9]{1,9})?Z\\z' '(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})\\z'
-  mutate "W3.10 drop the run-under hint" "refuse: unset DOPPLER_* -> the message carries the fixed run-under hint" refuse 'no Doppler source set (run under: doppler run -p soleur -c prd_terraform --)' 'no Doppler source set'
+  mutate "W3.6 truncated test hardcodes a different limit" "proj[change-history]: 50 rows -> truncated true" proj:basic '>= $limit' '>= 51'
+  mutate "W3.7 newest_time by plain max" "newest_time orders a fractional second after the whole second" proj:fields 'newest_time: ($times | max_by(tkey))' 'newest_time: ($times | max)'
+  mutate "W3.8 identity tkey" "newest_time orders a fractional second after the whole second" proj:fields 'def tkey: sub("Z$"; "") | if contains(".") then . else . + ".0" end;' 'def tkey: .;'
+  mutate "W3.9 accept offset-form timestamps" "an offset-form modified_on prints invalid" "proj:fields,proj:analytics" '(\\.[0-9]{1,9})?Z\\z' '(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})\\z'
+  mutate "W3.10 drop the run-under hint" "refuse: unset DOPPLER_* -> the message carries the fixed run-under hint" refuse:words 'no Doppler source set (run under: doppler run -p soleur -c prd_terraform --)' 'no Doppler source set'
 
   # --- every projected sanitizer (W4) ---
-  mutate "W4.1 modified_on without tsn" "proj[ssl-mode]: hostile modified_on is sanitized" proj 'modified_on: ($r.modified_on | tsn)' 'modified_on: $r.modified_on'
-  mutate "W4.2 ssl-mode id without idv" "proj[ssl-mode]: hostile id is sanitized" proj 'id: ($r.id | idv), value:' 'id: $r.id, value:'
-  mutate "W4.3 ssl-mode value without enum" "proj[ssl-mode]: hostile value is sanitized" proj 'value: ($r.value | enum)' 'value: $r.value'
-  mutate "W4.4 entrypoint id without idv" "proj[config-entrypoint]: hostile entry-id is sanitized" proj 'id: ($r.id | idv), version:' 'id: $r.id, version:'
-  mutate "W4.5 version without verstr" "proj[config-entrypoint]: hostile version is sanitized" proj 'version: ($r.version | verstr)' 'version: $r.version'
-  mutate "W4.6 last_updated without tsn" "proj[config-entrypoint]: hostile last_updated is sanitized" proj 'last_updated: ($r.last_updated | tsn)' 'last_updated: $r.last_updated'
-  mutate "W4.7 rule ref without idv" "proj[config-entrypoint]: hostile rule-ref is sanitized" proj 'ref: (.ref | idv)' 'ref: .ref'
-  mutate "W4.8 rule ssl without sslv" "proj[config-entrypoint]: hostile rule-ssl is sanitized" proj 'then .ssl else null end) | sslv), mentions_app_host' 'then .ssl else null end)), mentions_app_host'
-  mutate "W4.9 verstr length unbounded" "proj[config-entrypoint]: hostile version-too-long is sanitized" proj '{1,10}' '+'
-  mutate "W4.10 pagerule id without idv" "proj[pagerules-ssl]: hostile rule-id is sanitized" proj 'id: (.id | idv), status:' 'id: .id, status:'
-  mutate "W4.11 pagerule status uncoerced" "proj[pagerules-ssl]: hostile status is sanitized" proj 'status: (.status | if . == "active" or . == "disabled" then . else "other" end)' 'status: .status'
-  mutate "W4.12 pagerule ssl without sslv" "proj[pagerules-ssl]: hostile ssl is sanitized" proj '.value][0] | sslv)' '.value][0])'
-  mutate "W4.13 action type without gk" "proj[change-history]: hostile action-type is sanitized" proj 'by_action_type: ([$r[] | ((.action | if type == "object" then .type else null end) | gk)]' 'by_action_type: ([$r[] | ((.action | if type == "object" then .type else null end))]'
-  mutate "W4.14 resource type without gk" "proj[change-history]: hostile resource-type is sanitized" proj 'by_resource_type: ([$r[] | ((.resource | if type == "object" then .type else null end) | gk)]' 'by_resource_type: ([$r[] | ((.resource | if type == "object" then .type else null end))]'
-  mutate "W4.15 audit time filter dropped" "proj[change-history]: hostile action-time is sanitized" proj 'select(type == "string" and test(rfc))' 'select(type == "string")'
+  mutate "W4.1 modified_on without tsn" "proj[ssl-mode]: hostile modified_on is sanitized" proj:fields 'modified_on: ($r.modified_on | tsn)' 'modified_on: $r.modified_on'
+  mutate "W4.2 ssl-mode id without idv" "proj[ssl-mode]: hostile id is sanitized" "proj:basic,proj:fields" 'id: ($r.id | idv), value:' 'id: $r.id, value:'
+  mutate "W4.3 ssl-mode value without enum" "proj[ssl-mode]: hostile value is sanitized" "proj:basic,proj:fields" 'value: ($r.value | enum)' 'value: $r.value'
+  mutate "W4.4 entrypoint id without idv" "proj[config-entrypoint]: hostile entry-id is sanitized" proj:fields 'id: ($r.id | idv), version:' 'id: $r.id, version:'
+  mutate "W4.5 version without verstr" "proj[config-entrypoint]: hostile version is sanitized" proj:fields 'version: ($r.version | verstr)' 'version: $r.version'
+  mutate "W4.6 last_updated without tsn" "proj[config-entrypoint]: hostile last_updated is sanitized" proj:fields 'last_updated: ($r.last_updated | tsn)' 'last_updated: $r.last_updated'
+  mutate "W4.7 rule ref without idv" "proj[config-entrypoint]: hostile rule-ref is sanitized" "proj:basic,proj:fields" 'ref: (.ref | idv)' 'ref: .ref'
+  mutate "W4.8 rule ssl without sslv" "proj[config-entrypoint]: hostile rule-ssl is sanitized" "proj:basic,proj:fields" 'then .ssl else null end) | sslv), mentions_app_host' 'then .ssl else null end)), mentions_app_host'
+  mutate "W4.9 verstr length unbounded" "proj[config-entrypoint]: hostile version-too-long is sanitized" proj:fields '{1,10}' '+'
+  mutate "W4.10 pagerule id without idv" "proj[pagerules-ssl]: hostile rule-id is sanitized" proj:fields 'id: (.id | idv), status:' 'id: .id, status:'
+  mutate "W4.11 pagerule status uncoerced" "proj[pagerules-ssl]: hostile status is sanitized" proj:fields 'status: (.status | if . == "active" or . == "disabled" then . else "other" end)' 'status: .status'
+  mutate "W4.12 pagerule ssl without sslv" "proj[pagerules-ssl]: hostile ssl is sanitized" proj:fields '.value][0] | sslv)' '.value][0])'
+  mutate "W4.13 action type without gk" "proj[change-history]: hostile action-type is sanitized" "proj:basic,proj:fields" 'by_action_type: ([$r[] | ((.action | if type == "object" then .type else null end) | gk)]' 'by_action_type: ([$r[] | ((.action | if type == "object" then .type else null end))]'
+  mutate "W4.14 resource type without gk" "proj[change-history]: hostile resource-type is sanitized" "proj:basic,proj:fields" 'by_resource_type: ([$r[] | ((.resource | if type == "object" then .type else null end) | gk)]' 'by_resource_type: ([$r[] | ((.resource | if type == "object" then .type else null end))]'
+  mutate "W4.15 audit time filter dropped" "proj[change-history]: hostile action-time is sanitized" "proj:basic,proj:fields" 'select(type == "string" and test(rfc))' 'select(type == "string")'
   mutate_suite suitemut "W4.16 the proj group is dropped from the run loop" "proj floor" proj "for g in source wire refuse token env status xtrace pr""oj proj_tunnel shape tools gql closed selftest; do" "for g in source wire refuse token env status xtrace proj_tunnel shape tools gql closed selftest; do"
 
   # --- closed argv vector (W5) ---
@@ -2845,15 +2966,15 @@ if [[ -z "$INNER" ]] && want all; then
   mutate "W5.10 --form-string" "wire[ssl-mode]: recorded argv equals the closed vector" wire '-X GET -sS --max-time 20 --max-redirs 0' '-X GET -sS --max-time 20 --max-redirs 0 --form-string a=b'
 
   # --- ids, xtrace per variable, dispatcher, request census, CURL census, source guards (W6) ---
-  mutate "W6.1 unanchored id regex" "refuse: CF_ZONE_ID path-dot-dot -> exit 64" refuse "ID_RE='^[0-9a-f]{32}\$'" "ID_RE='[0-9a-f]{32}'"
-  mutate "W6.2 id regex accepts uppercase" "refuse: CF_ZONE_ID uppercase -> exit 64" refuse "ID_RE='^[0-9a-f]{32}\$'" "ID_RE='^[0-9a-fA-F]{32}\$'"
+  mutate "W6.1 unanchored id regex" "refuse: CF_ZONE_ID path-dot-dot -> exit 64" "refuse:hours,refuse:offsets,refuse:ids" "ID_RE='^[0-9a-f]{32}\$'" "ID_RE='[0-9a-f]{32}'"
+  mutate "W6.2 id regex accepts uppercase" "refuse: CF_ZONE_ID uppercase -> exit 64" refuse:ids "ID_RE='^[0-9a-f]{32}\$'" "ID_RE='^[0-9a-fA-F]{32}\$'"
   mutate "W6.3 xtrace list drops ZONE_SETTINGS" "xtrace[CF_API_TOKEN_ZONE_SETTINGS alone]: exit 78" xtrace '${CF_API_TOKEN_ZONE_SETTINGS:+x}' ''
   mutate "W6.4 xtrace list drops RULESETS" "xtrace[CF_API_TOKEN_RULESETS alone]: exit 78" xtrace '${CF_API_TOKEN_RULESETS:+x}' ''
   mutate "W6.4b xtrace list drops PAGERULES_READ" "xtrace[CF_API_TOKEN_PAGERULES_READ alone]: exit 78" xtrace '${CF_API_TOKEN_PAGERULES_READ:+x}' ''
   mutate "W6.5 xtrace list drops AUDIT" "xtrace[CF_API_TOKEN_AUDIT alone]: exit 78" xtrace '${CF_API_TOKEN_AUDIT:+x}' ''
   mutate "W6.6 xtrace list drops CF_API_TOKEN" "xtrace[CF_API_TOKEN alone]: exit 78" xtrace '${CF_API_TOKEN:+x}' ''
   mutate "W6.7 3-space quoted extra arm" "parity: dispatcher case labels" source '  *) die 64 "refused: unknown subcommand" ;;' $'   "raw") sub_ssl_mode ;;\n  *) die 64 "refused: unknown subcommand" ;;'
-  mutate "W6.8 behavioural extra arm (purge)" "refuse fuzz: name purge" source,refuse '  *) die 64 "refused: unknown subcommand" ;;' $'  purge) TOKVAR=CF_API_TOKEN_ZONE_SETTINGS; load_credential zone; sub_ssl_mode ;;\n  *) die 64 "refused: unknown subcommand" ;;'
+  mutate "W6.8 behavioural extra arm (purge)" "refuse fuzz: name purge" "source,refuse:fuzz" '  *) die 64 "refused: unknown subcommand" ;;' $'  purge) TOKVAR=CF_API_TOKEN_ZONE_SETTINGS; load_credential zone; sub_ssl_mode ;;\n  *) die 64 "refused: unknown subcommand" ;;'
   mutate "W6.9 arm smuggled on an existing line" "census: dispatcher arm terminators == $NARMS" source 'load_credential zone; sub_ssl_mode ;;' 'load_credential zone; sub_ssl_mode ;; hostnames) sub_ssl_mode ;;'
   mutate "W6.10 body-conditional extra request" "census: exactly five cf_get call sites" source,wire $'    ok) : ;;\n    api) unverified api-error 14 ;;' $'    ok) cf_get "$BASE/zones/$CF_ZONE_ID/settings/ssl" ;;\n    api) unverified api-error 14 ;;'
   mutate "W6.11 a URL template tampered" "census: the five cf_get URL templates" source 'pagerules?status=active"' 'pagerules?status=all"'
@@ -2870,28 +2991,28 @@ if [[ -z "$INNER" ]] && want all; then
   mutate "W6.22 xtrace list vs dispatcher TOKVAR" "source: the xtrace refusal list names exactly" source 'TOKVAR=CF_API_TOKEN_AUDIT;' 'TOKVAR=CF_API_TOKEN_AUDITX;'
 
   # --- analytics: the grammar, the window, the verdicts and the projection (each new behaviour has its own row) ---
-  mutate "G1.H1 hours regex accepts zero" "refuse: analytics-health hours zero -> exit 64" refuse '^[1-9][0-9]{0,2}$' '^[0-9]{1,3}$'
-  mutate "G1.H1b hours regex unanchored at the end" "refuse: analytics-health hours trailing-newline -> exit 64" refuse '^[1-9][0-9]{0,2}$' '^[1-9][0-9]{0,2}'
-  mutate "G1.H2 the 216 cap check widened" "refuse: analytics-health hours 217 (above the cap) -> exit 64" refuse 'if [ "$2" -gt "$MAX_HOURS" ]; then' 'if [ "$2" -gt 999 ]; then'
-  mutate "G1.H2b MAX_HOURS raised" "refuse: analytics-health hours 217 (above the cap) -> exit 64" refuse 'MAX_HOURS=216' 'MAX_HOURS=300'
-  mutate "G1.H3 hours validated after load_credential" "grammar: analytics-health bad hours with no token set exits 64, not 10" refuse '  analytics-health) need_hours "$@"; TOKVAR=CF_API_TOKEN_ANALYTICS_READ; load_credential zone; sub_analytics_health ;;' '  analytics-health) TOKVAR=CF_API_TOKEN_ANALYTICS_READ; load_credential zone; need_hours "$@"; sub_analytics_health ;;'
+  mutate "G1.H1 hours regex accepts zero" "refuse: analytics-health hours zero -> exit 64" "refuse:hours,refuse:offsets" '^[1-9][0-9]{0,2}$' '^[0-9]{1,3}$'
+  mutate "G1.H1b hours regex unanchored at the end" "refuse: analytics-health hours trailing-newline -> exit 64" refuse:hours '^[1-9][0-9]{0,2}$' '^[1-9][0-9]{0,2}'
+  mutate "G1.H2 the 216 cap check widened" "refuse: analytics-health hours 217 (above the cap) -> exit 64" "refuse:hours,refuse:offsets" 'if [ "$2" -gt "$MAX_HOURS" ]; then' 'if [ "$2" -gt 999 ]; then'
+  mutate "G1.H2b MAX_HOURS raised" "refuse: analytics-health hours 217 (above the cap) -> exit 64" "refuse:hours,refuse:offsets" 'MAX_HOURS=216' 'MAX_HOURS=300'
+  mutate "G1.H3 hours validated after load_credential" "grammar: analytics-health bad hours with no token set exits 64, not 10" refuse:hours '  analytics-health) need_hours "$@"; TOKVAR=CF_API_TOKEN_ANALYTICS_READ; load_credential zone; sub_analytics_health ;;' '  analytics-health) TOKVAR=CF_API_TOKEN_ANALYTICS_READ; load_credential zone; need_hours "$@"; sub_analytics_health ;;'
   mutate "G1.H4 the window end is not rounded to the hour" "gql[clock/analytics-health/h1]: the window is" gql '  end=$((10#$t - 10#$t % 3600))' '  end=$((10#$t))'
   mutate "G1.H4b the window start ignores the hours" "gql[clock/analytics-health/h216]: the window is" gql '  start=$((end - HOURS * 3600))' '  start=$((end - 3600))'
-  mutate "G1.H5 zones [] maps to exit 11" "zones [] with no errors -> unverified - no-zone-access, exit 14 (not 11)" proj '    nozone) unverified no-zone-access 14 ;;' '    nozone) unverified no-zone-access 11 ;;'
-  mutate "G1.H5b zones [] maps to bad-response" "zones [] with no errors -> unverified - no-zone-access, exit 14 (not 11)" proj '    nozone) unverified no-zone-access 14 ;;' '    nozone) bad_shape ;;'
-  mutate "G1.H6 zones longer than one accepted" "two zones -> bad-response (shape), exit 14" proj 'elif (length == 1 and (.[0] | type)' 'elif (length >= 1 and (.[0] | type)'
-  mutate "G1.H7 the edge hourly list is not sorted" "proj[analytics-edge-errors]: hourly is sorted ascending by hour then status" proj 'sort_by([.hour, .status])' '.'
-  mutate "G1.H8 truncated threshold off by one" "proj[analytics-edge-errors]: 1000 rows -> truncated true" proj 'truncated: (($g | length) >= $qlimit)' 'truncated: (($g | length) > $qlimit)'
-  mutate "G1.H8b truncated threshold hardcoded high" "proj[analytics-edge-errors]: 1000 rows -> truncated true" proj 'truncated: (($g | length) >= $qlimit)' 'truncated: (($g | length) >= 5000)'
-  mutate "G1.H9 by_status takes the first count instead of the sum" "proj[analytics-edge-errors]: by_status sums the counts per observed status" proj 'value: (map(.c) | add)' 'value: (map(.c) | first)'
-  mutate "G1.H10 the status upper bound widened" "a 600 status -> bad-response (shape)" proj '. >= 500 and . <= 599' '. >= 500 and . <= 699'
-  mutate "G1.H10b the status lower bound widened" "a 499 status -> bad-response (shape)" proj '. >= 500 and . <= 599' '. >= 400 and . <= 599'
-  mutate "G1.H11 the hour regex dropped from the health check" "a hostile hour (EXPR_CANARY) -> bad-response (shape)" proj '(.dimensions.datetimeHour | type == "string" and test(rfc)) and ((.avg | type)' '(.dimensions.datetimeHour | type == "string") and ((.avg | type)'
-  mutate "G1.H12 the count ceiling widened" "a count above 1e12 -> bad-response (shape)" proj '. >= 0 and . <= 1e12' '. >= 0 and . <= 1e15'
-  mutate "G1.H12b the duration ceiling widened" "a p90 above 1e7 -> bad-response (shape)" proj '. >= 0 and . <= 1e7' '. >= 0 and . <= 1e9'
-  mutate "G1.H12c a null duration is no longer allowed" "a JSON null duration passes through as null" proj 'def dur: . == null or (type == "number"' 'def dur: (type == "number"'
-  mutate "G1.H13 durations are not rounded" "durations are rounded to one decimal" proj 'def r1: if . == null then null else ((. * 10 | round) / 10) end;' 'def r1: .;'
-  mutate "G1.H14 an error list is ignored" "api-error message ok is printed" proj 'if ((.errors | type) == \"array\" and (.errors | length) > 0) then \"api\" elif' 'if false then \"api\" elif'
+  mutate "G1.H5 zones [] maps to exit 11" "zones [] with no errors -> unverified - no-zone-access, exit 14 (not 11)" "proj:analytics,proj:coloerr" '    nozone) unverified no-zone-access 14 ;;' '    nozone) unverified no-zone-access 11 ;;'
+  mutate "G1.H5b zones [] maps to bad-response" "zones [] with no errors -> unverified - no-zone-access, exit 14 (not 11)" "proj:analytics,proj:coloerr" '    nozone) unverified no-zone-access 14 ;;' '    nozone) bad_shape ;;'
+  mutate "G1.H6 zones longer than one accepted" "two zones -> bad-response (shape), exit 14" "proj:analytics,proj:colo" 'elif (length == 1 and (.[0] | type)' 'elif (length >= 1 and (.[0] | type)'
+  mutate "G1.H7 the edge hourly list is not sorted" "proj[analytics-edge-errors]: hourly is sorted ascending by hour then status" proj:analytics 'sort_by([.hour, .status])' '.'
+  mutate "G1.H8 truncated threshold off by one" "proj[analytics-edge-errors]: 1000 rows -> truncated true" proj:analytics 'truncated: (($g | length) >= $qlimit)' 'truncated: (($g | length) > $qlimit)'
+  mutate "G1.H8b truncated threshold hardcoded high" "proj[analytics-edge-errors]: 1000 rows -> truncated true" proj:analytics 'truncated: (($g | length) >= $qlimit)' 'truncated: (($g | length) >= 5000)'
+  mutate "G1.H9 by_status takes the first count instead of the sum" "proj[analytics-edge-errors]: by_status sums the counts per observed status" proj:analytics 'value: (map(.c) | add)' 'value: (map(.c) | first)'
+  mutate "G1.H10 the status upper bound widened" "a 600 status -> bad-response (shape)" proj:analytics '. >= 500 and . <= 599' '. >= 500 and . <= 699'
+  mutate "G1.H10b the status lower bound widened" "a 499 status -> bad-response (shape)" proj:analytics '. >= 500 and . <= 599' '. >= 400 and . <= 599'
+  mutate "G1.H11 the hour regex dropped from the health check" "a hostile hour (EXPR_CANARY) -> bad-response (shape)" proj:analytics '(.dimensions.datetimeHour | type == "string" and test(rfc)) and ((.avg | type)' '(.dimensions.datetimeHour | type == "string") and ((.avg | type)'
+  mutate "G1.H12 the count ceiling widened" "a count above 1e12 -> bad-response (shape)" proj:analytics '. >= 0 and . <= 1e12' '. >= 0 and . <= 1e15'
+  mutate "G1.H12b the duration ceiling widened" "a p90 above 1e7 -> bad-response (shape)" "proj:analytics,proj:colo" '. >= 0 and . <= 1e7' '. >= 0 and . <= 1e9'
+  mutate "G1.H12c a null duration is no longer allowed" "a JSON null duration passes through as null" "proj:analytics,proj:colo" 'def dur: . == null or (type == "number"' 'def dur: (type == "number"'
+  mutate "G1.H13 durations are not rounded" "durations are rounded to one decimal" "proj:analytics,proj:colo" 'def r1: if . == null then null else ((. * 10 | round) / 10) end;' 'def r1: .;'
+  mutate "G1.H14 an error list is ignored" "api-error message ok is printed" "proj:analytics,proj:message,proj:charset,proj:apierror,proj:coloerr" 'if ((.errors | type) == \"array\" and (.errors | length) > 0) then \"api\" elif' 'if false then \"api\" elif'
   mutate "W1.9 message jq without env -i" "census: every jq/date use is the exact call form" source '  m=$(/usr/bin/env -i /usr/bin/jq -j' '  m=$(/usr/bin/jq -j'
   mutate "W1.10 gql guard jq without env -i" "census: every jq/date use is the exact call form" source '  kind=$(/usr/bin/env -i /usr/bin/jq -r "$JQ_DEFS' '  kind=$(/usr/bin/jq -r "$JQ_DEFS'
   mutate "W1.10b gql guard jq without env -i (HOME is dropped by the closed environment, so the planted-.jq row cannot see it; the call-form census does)" "census: every jq/date use is the exact call form" env,source '  kind=$(/usr/bin/env -i /usr/bin/jq -r "$JQ_DEFS' '  kind=$(/usr/bin/jq -r "$JQ_DEFS'
@@ -2915,34 +3036,34 @@ if [[ -z "$INNER" ]] && want all; then
   mutate "G1.C6 the colo template limit changed without QLIMIT" "QLIMIT's value inside sub_analytics_health_colo equals the colo query's limit" source 'httpRequestsAdaptiveGroups(limit:10000,' 'httpRequestsAdaptiveGroups(limit:9000,'
   mutate "G1.Q1c QLIMIT no longer equals the colo template limit" "QLIMIT's value inside sub_analytics_health_colo equals the colo query's limit" source $'  QLIMIT=10000\n' $'  QLIMIT=9999\n'
   mutate "G1.C7 the window start is taken before the offset" "gql[clock/analytics-health-colo/h1o527]: the window is" gql $'  end=$((end - END_OFFSET * 3600))\n  start=$((end - HOURS * 3600))' $'  start=$((end - HOURS * 3600))\n  end=$((end - END_OFFSET * 3600))'
-  mutate "G1.C8 the colo truncated test off by one" "proj[analytics-health-colo]: 10000 rows -> truncated true" proj 'truncated: ($qlimit <= ($g | length))' 'truncated: ($qlimit < ($g | length))'
+  mutate "G1.C8 the colo truncated test off by one" "proj[analytics-health-colo]: 10000 rows -> truncated true" proj:cap 'truncated: ($qlimit <= ($g | length))' 'truncated: ($qlimit < ($g | length))'
   mutate_suite suitemut "G1.C9 harness: check_body compares every arm with the health template" "gql[analytics-health-colo/h1o0]: the masked body equals the compiled-in constant" gql 'tpl=$(tpl''_of "$sub")' 'tpl=$TPL''_HEALTH'
   mutate_suite suitemut "G1.C10 harness: the fake clock ignores the variant (the real clock answers)" "gql[clock/analytics-health-colo/h1o527]: under the fake clock the end stamp" gql 'then echo %s; else exec /usr/bin/date "$@"; fi\n'"'"' "$FAKE''_T"' 'then exec /usr/bin/date "$@"; else exec /usr/bin/date "$@"; fi\n'"'"' "$FAKE''_T"'
   mutate "G1.C11 the zone is passed to the projection jq by --arg" "source: no jq --arg" source '--argjson hours "$HOURS" "$JQ_DEFS $1"' '--argjson hours "$HOURS" --arg zone "$CF_ZONE_ID" "$JQ_DEFS $1"'
   mutate "D1.M1 the colo arm drops the prefix argument" "proj[analytics-health-colo]: line 2 begins with the spliced zone and window_end prefix" proj ' "$(printf '"'"'"zone":"%s","window_end":"%s"'"'"' "$CF_ZONE_ID" "$WIN_END")"' ''
-  mutate "D1.M2 the splice line deleted" "proj[analytics-health-colo]: line 2 begins with the spliced zone and window_end prefix" proj $'    res="{$2,${res#\\{}"\n' ''
-  mutate "D1.M3 analytics-health gets the same prefix" "source: exactly one project call passes a second argument" proj,source 'not host- or requestSource-scoped", series: [$g[] | {hour: .dimensions.datetimeHour, count: .count, avg_ms: (.avg.originResponseDurationMs | r1), p50_ms: (.quantiles.originResponseDurationMsP50 | r1), p90_ms: (.quantiles.originResponseDurationMsP90 | r1)}]}'"'" 'not host- or requestSource-scoped", series: [$g[] | {hour: .dimensions.datetimeHour, count: .count, avg_ms: (.avg.originResponseDurationMs | r1), p50_ms: (.quantiles.originResponseDurationMsP50 | r1), p90_ms: (.quantiles.originResponseDurationMsP90 | r1)}]}'"'"' "$(printf '"'"'"zone":"%s"'"'"' "$CF_ZONE_ID")"'
-  mutate "D1.M4 the splice accepts a projection holding a newline" "proj[analytics-health-colo]: a colo projection that emits two-values is bad-response (shape)" proj $'*$\'\\n\'*) bad_shape ;;' $'*$\'\\n\'*) : ;;'
+  mutate "D1.M2 the splice line deleted" "proj[analytics-health-colo]: line 2 begins with the spliced zone and window_end prefix" proj:colo $'    res="{$2,${res#\\{}"\n' ''
+  mutate "D1.M3 analytics-health gets the same prefix" "source: exactly one project call passes a second argument" "proj:analytics,source" 'not host- or requestSource-scoped", series: [$g[] | {hour: .dimensions.datetimeHour, count: .count, avg_ms: (.avg.originResponseDurationMs | r1), p50_ms: (.quantiles.originResponseDurationMsP50 | r1), p90_ms: (.quantiles.originResponseDurationMsP90 | r1)}]}'"'" 'not host- or requestSource-scoped", series: [$g[] | {hour: .dimensions.datetimeHour, count: .count, avg_ms: (.avg.originResponseDurationMs | r1), p50_ms: (.quantiles.originResponseDurationMsP50 | r1), p90_ms: (.quantiles.originResponseDurationMsP90 | r1)}]}'"'"' "$(printf '"'"'"zone":"%s"'"'"' "$CF_ZONE_ID")"'
+  mutate "D1.M4 the splice accepts a projection holding a newline" "proj[analytics-health-colo]: a colo projection that emits two-values is bad-response (shape)" proj:coloerr $'*$\'\\n\'*) bad_shape ;;' $'*$\'\\n\'*) : ;;'
   mutate "D5.M1 END_OFFSET defaulted from the environment (END_OFFSET is dropped by the closed environment, so the default-form census is the row)" "source: Q11.R3 the only \${NAME-default} style expansions" gql,source $'\nEND_OFFSET=0\n' $'\n: "${END_OFFSET:=0}"\n'
 
   # --- the per-colo read, Guard 2: the two caller integers are refused before any credential or request ---
-  mutate "G2.C1 MAX_OFFSET raised to 528" "refuse: analytics-health-colo H=1 O=528 (offset over, span within 743) -> exit 64" refuse $'\nMAX_OFFSET=527\n' $'\nMAX_OFFSET=528\n'
-  mutate "G2.C2 the offset regex accepts a leading zero" "refuse: analytics-health-colo offset leading-zero -> exit 64" refuse '^(0|[1-9][0-9]{0,2})$' '^[0-9]{1,3}$'
-  mutate "G2.C3 need_colo_args runs after load_credential" "refuse: analytics-health-colo offset negative with no token set -> exit 64 (not 10)" refuse 'analytics-health-colo) need_colo_args "$@"; TOKVAR=CF_API_TOKEN_ANALYTICS_READ; load_credential zone; sub_analytics_health_colo ;;' 'analytics-health-colo) TOKVAR=CF_API_TOKEN_ANALYTICS_READ; load_credential zone; need_colo_args "$@"; sub_analytics_health_colo ;;'
-  mutate "G2.C4 the colo arm validates with need_hours (arity 2)" "grammar: analytics-health-colo at 216/527 is accepted and sent once" refuse 'analytics-health-colo) need_colo_args "$@";' 'analytics-health-colo) need_hours "$@";'
-  mutate "G2.C5 a fourth argument accepted after a valid third" "refuse: analytics-health-colo with a fourth argument -> exit 64" refuse 'if [ "$#" -ne 3 ]; then' 'if [ "$#" -lt 3 ]; then'
-  mutate "G2.C7 the offset refusal echoes the value" "refuse: analytics-health-colo offset negative -> exit 64, its own fixed message" refuse 'die 64 "refused: end offset must be a whole number from 0 to $MAX_OFFSET"' 'die 64 "refused: end offset $3 must be a whole number from 0 to $MAX_OFFSET"'
-  mutate_suite suitemut "G2.C8 harness: the colo refusal check only tests the exit code" "refuse control: a 64 that made a curl call fails the colo refusal check" refuse '[[ "$RC" == 64 && "$(ncalls)" == 0 && "$ERR" == "$''1" && "$OUT" != *" ok"* ]]' '[[ "$RC" == 64 ]]'
-  mutate "G2.C9 the offset regex widened to any digit run" "refuse: analytics-health-colo offset four-digits -> exit 64, its own fixed message" refuse '^(0|[1-9][0-9]{0,2})$' '^(0|[1-9][0-9]*)$'
-  mutate "G2.C10 a widened regex with a -gt bound (rc 2 skips the refusal)" "refuse: analytics-health-colo offset twenty-digits -> exit 64, its own fixed message" refuse $'  if [[ ! "$3" =~ ^(0|[1-9][0-9]{0,2})$ ]]; then die 64 "refused: end offset must be a whole number from 0 to $MAX_OFFSET"; fi\n  [ "$3" -le "$MAX_OFFSET" ] || die 64 "refused: end offset is above the maximum of $MAX_OFFSET"' $'  if [[ ! "$3" =~ ^(0|[1-9][0-9]*)$ ]]; then die 64 "refused: end offset must be a whole number from 0 to $MAX_OFFSET"; fi\n  [ "$3" -gt "$MAX_OFFSET" ] && die 64 "refused: end offset is above the maximum of $MAX_OFFSET"'
+  mutate "G2.C1 MAX_OFFSET raised to 528" "refuse: analytics-health-colo H=1 O=528 (offset over, span within 743) -> exit 64" refuse:offsets $'\nMAX_OFFSET=527\n' $'\nMAX_OFFSET=528\n'
+  mutate "G2.C2 the offset regex accepts a leading zero" "refuse: analytics-health-colo offset leading-zero -> exit 64" refuse:offsets '^(0|[1-9][0-9]{0,2})$' '^[0-9]{1,3}$'
+  mutate "G2.C3 need_colo_args runs after load_credential" "refuse: analytics-health-colo offset negative with no token set -> exit 64 (not 10)" refuse:offsets 'analytics-health-colo) need_colo_args "$@"; TOKVAR=CF_API_TOKEN_ANALYTICS_READ; load_credential zone; sub_analytics_health_colo ;;' 'analytics-health-colo) TOKVAR=CF_API_TOKEN_ANALYTICS_READ; load_credential zone; need_colo_args "$@"; sub_analytics_health_colo ;;'
+  mutate "G2.C4 the colo arm validates with need_hours (arity 2)" "grammar: analytics-health-colo at 216/527 is accepted and sent once" refuse:offsets 'analytics-health-colo) need_colo_args "$@";' 'analytics-health-colo) need_hours "$@";'
+  mutate "G2.C5 a fourth argument accepted after a valid third" "refuse: analytics-health-colo with a fourth argument -> exit 64" refuse:offsets 'if [ "$#" -ne 3 ]; then' 'if [ "$#" -lt 3 ]; then'
+  mutate "G2.C7 the offset refusal echoes the value" "refuse: analytics-health-colo offset negative -> exit 64, its own fixed message" refuse:offsets 'die 64 "refused: end offset must be a whole number from 0 to $MAX_OFFSET"' 'die 64 "refused: end offset $3 must be a whole number from 0 to $MAX_OFFSET"'
+  mutate_suite suitemut "G2.C8 harness: the colo refusal check only tests the exit code" "refuse control: a 64 that made a curl call fails the colo refusal check" refuse:offsets '[[ "$RC" == 64 && "$(ncalls)" == 0 && "$ERR" == "$''1" && "$OUT" != *" ok"* ]]' '[[ "$RC" == 64 ]]'
+  mutate "G2.C9 the offset regex widened to any digit run" "refuse: analytics-health-colo offset four-digits -> exit 64, its own fixed message" refuse:offsets '^(0|[1-9][0-9]{0,2})$' '^(0|[1-9][0-9]*)$'
+  mutate "G2.C10 a widened regex with a -gt bound (rc 2 skips the refusal)" "refuse: analytics-health-colo offset twenty-digits -> exit 64, its own fixed message" refuse:offsets $'  if [[ ! "$3" =~ ^(0|[1-9][0-9]{0,2})$ ]]; then die 64 "refused: end offset must be a whole number from 0 to $MAX_OFFSET"; fi\n  [ "$3" -le "$MAX_OFFSET" ] || die 64 "refused: end offset is above the maximum of $MAX_OFFSET"' $'  if [[ ! "$3" =~ ^(0|[1-9][0-9]*)$ ]]; then die 64 "refused: end offset must be a whole number from 0 to $MAX_OFFSET"; fi\n  [ "$3" -gt "$MAX_OFFSET" ] && die 64 "refused: end offset is above the maximum of $MAX_OFFSET"'
 
   # --- the per-colo read, Guard 3: a Cloudflare value reaches output only in its checked shape (CLO condition 1(e)) ---
-  mutate "G3.1 the projection prints the raw coloCode" "proj[analytics-health-colo]: a lowercase colo projects null" proj 'colo: (.dimensions.coloCode | colo),' 'colo: .dimensions.coloCode,'
-  mutate "G3.2 the inline on-the-hour test replaced by rfc" "proj[analytics-health-colo]: an hour not on the hour (2026-11-07T23:30:00Z) -> bad-response (shape)" proj 'test("\\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:00:00Z\\z")' 'test(rfc)'
-  mutate "G3.3 the coloCode type clause dropped from the guard" "proj[analytics-health-colo]: a numeric coloCode -> bad-response (shape)" proj ' and (.dimensions.coloCode == null or (.dimensions.coloCode | type) == "string")' ''
-  mutate "G3.4 the series sorted on the raw coloCode before colo runs" "the series sorts on the cleaned colo (an hour holding AMS and lhr lists null first)" proj 'series: ([$g[] | {hour: .dimensions.datetimeHour, colo: (.dimensions.coloCode | colo), count: .count, avg_ms: (.avg.originResponseDurationMs | r1), p50_ms: (.quantiles.originResponseDurationMsP50 | r1), p90_ms: (.quantiles.originResponseDurationMsP90 | r1)}] | sort_by([.hour, .colo]))' 'series: [($g | sort_by([.dimensions.datetimeHour, .dimensions.coloCode]))[] | {hour: .dimensions.datetimeHour, colo: (.dimensions.coloCode | colo), count: .count, avg_ms: (.avg.originResponseDurationMs | r1), p50_ms: (.quantiles.originResponseDurationMsP50 | r1), p90_ms: (.quantiles.originResponseDurationMsP90 | r1)}]'
-  mutate "G3.4b the series not sorted at all" "proj[analytics-health-colo]: the series is sorted by hour then colo whatever the input order" proj '] | sort_by([.hour, .colo]))}' '] | .)}'
-  mutate "G3.5 the colo def widened to four letters" "proj[analytics-health-colo]: a four-letter colo projects null" proj 'def colo: if type == "string" and test("\\A[A-Z]{3}\\z")' 'def colo: if type == "string" and test("\\A[A-Z]{3,4}\\z")'
+  mutate "G3.1 the projection prints the raw coloCode" "proj[analytics-health-colo]: a lowercase colo projects null" proj:colo 'colo: (.dimensions.coloCode | colo),' 'colo: .dimensions.coloCode,'
+  mutate "G3.2 the inline on-the-hour test replaced by rfc" "proj[analytics-health-colo]: an hour not on the hour (2026-11-07T23:30:00Z) -> bad-response (shape)" proj:colo 'test("\\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:00:00Z\\z")' 'test(rfc)'
+  mutate "G3.3 the coloCode type clause dropped from the guard" "proj[analytics-health-colo]: a numeric coloCode -> bad-response (shape)" proj:colo ' and (.dimensions.coloCode == null or (.dimensions.coloCode | type) == "string")' ''
+  mutate "G3.4 the series sorted on the raw coloCode before colo runs" "the series sorts on the cleaned colo (an hour holding AMS and lhr lists null first)" proj:colo 'series: ([$g[] | {hour: .dimensions.datetimeHour, colo: (.dimensions.coloCode | colo), count: .count, avg_ms: (.avg.originResponseDurationMs | r1), p50_ms: (.quantiles.originResponseDurationMsP50 | r1), p90_ms: (.quantiles.originResponseDurationMsP90 | r1)}] | sort_by([.hour, .colo]))' 'series: [($g | sort_by([.dimensions.datetimeHour, .dimensions.coloCode]))[] | {hour: .dimensions.datetimeHour, colo: (.dimensions.coloCode | colo), count: .count, avg_ms: (.avg.originResponseDurationMs | r1), p50_ms: (.quantiles.originResponseDurationMsP50 | r1), p90_ms: (.quantiles.originResponseDurationMsP90 | r1)}]'
+  mutate "G3.4b the series not sorted at all" "proj[analytics-health-colo]: the series is sorted by hour then colo whatever the input order" proj:colo '] | sort_by([.hour, .colo]))}' '] | .)}'
+  mutate "G3.5 the colo def widened to four letters" "proj[analytics-health-colo]: a four-letter colo projects null" proj:colo 'def colo: if type == "string" and test("\\A[A-Z]{3}\\z")' 'def colo: if type == "string" and test("\\A[A-Z]{3,4}\\z")'
 
   # --- the harness itself (W6 h, i, j) ---
   MUT_KIND=wholesale mutate_kind "W6.23 harness: a wholesale break exceeds the distinct-failure bound" "" all $'\nset -uo pipefail\n' $'\nexit 3\nset -uo pipefail\n'
@@ -2964,7 +3085,7 @@ if [[ -z "$INNER" ]] && want all; then
   mutate "Q11.M6 a name-free edit to cf_graphql" "source: Q11.R4 the whole cf_graphql body is the pinned text" source '  esc="${esc//\"/\\\"}"' $'  esc="${esc//\\"/\\\\\\"}"\n  esc="${esc//x/x}"'
   mutate "Q11.M7 a name-free edit to gql_window" "source: Q11.R4 the whole gql_window body is the pinned text" source '  start=$((end - HOURS * 3600))' '  start=$((end - HOURS * 3600 + 0))'
   # --- review P2-3: a field the wrapper renames is a field the recipe no longer reads ---
-  mutate "P2-3.M1 the colo projection renames truncated" "proj[analytics-health-colo]: link - the runbook R2 recipe reads the wrapper's real colo line" proj 'truncated: ($qlimit <=' 'truncated_x: ($qlimit <='
+  mutate "P2-3.M1 the colo projection renames truncated" "proj[analytics-health-colo]: link - the runbook R2 recipe reads the wrapper's real colo line" "proj:colo,proj:cap" 'truncated: ($qlimit <=' 'truncated_x: ($qlimit <='
   # --- security fix round 1 (P1): the seat's one-line edits. A file read by the script itself (C, J and a source word) is banned in
   # code; every edit that reads a caller-chosen name (A B D E F G H) is inert under the closed environment, and its twin (the same
   # edit with the re-exec removed) is caught, so the closed rows do see the edit. ---
@@ -2995,17 +3116,17 @@ if [[ -z "$INNER" ]] && want all; then
 
   # --- the code-1011 class (#13137, ruling D): plan Guard 4, rows 1 to 7; 3b to 3e are more escape inputs ---
   C1011='errors[0].code == 1011'
-  mutate "G4.1 the 400 arm removed" "status[pagerules-ssl/400-1011]: first line is 'unverified - account-owned-unsupported'" status $'    400) get_400 ;;\n' ''
-  mutate "G4.2 errors[0] widened to any element" "status[pagerules-ssl/400-index1]: exit 14" status ".$C1011" 'any(.errors[]; .code == 1011)'
-  mutate "G4.3 == 1011 widened to any number" "status[pagerules-ssl/400-1012]: exit 14" status ".$C1011" '(.errors[0].code | type) == "number"'
-  mutate "G4.3b a string code accepted" "status[pagerules-ssl/400-string]: exit 14" status ".$C1011" '(.errors[0].code | tostring) == "1011"'
-  mutate "G4.3c a jq failure read as 1011" "status[pagerules-ssl/400-nonjson]: exit 14" status 'if [ "$jrc" -eq 0 ] && [ "$kind" = unsupported ]; then' 'if [ "$jrc" -ne 0 ] || [ "$kind" = unsupported ]; then'
-  mutate "G4.3d only a lone error counts" "status[pagerules-ssl/400-1011-first]: exit 11" status ".$C1011" '(.errors | length) == 1 and .errors[0].code == 1011'
-  mutate "G4.3e no answer from jq read as 1011" "status[pagerules-ssl/400-empty]: exit 14" status '[ "$kind" = unsupported ]' '[ "$kind" != other ]'
-  mutate "G4.4 exit 11 becomes 14" "status[pagerules-ssl/400-1011]: exit 11" status 'unverified account-owned-unsupported 11' 'unverified account-owned-unsupported 14'
-  mutate "G4.5 403 routed to get_400 too" "status[pagerules-ssl/403-1011]: first line is 'unverified - token-lacks-scope'" status $'    403) unverified token-lacks-scope 11 ;;\n    404) unverified not-found 14 ;;\n    400) get_400 ;;' $'    404) unverified not-found 14 ;;\n    400 | 403) get_400 ;;'
+  mutate "G4.1 the 400 arm removed" "status[pagerules-ssl/400-1011]: first line is 'unverified - account-owned-unsupported'" "$ST_GET" $'    400) get_400 ;;\n' ''
+  mutate "G4.2 errors[0] widened to any element" "status[pagerules-ssl/400-index1]: exit 14" "$ST_GET" ".$C1011" 'any(.errors[]; .code == 1011)'
+  mutate "G4.3 == 1011 widened to any number" "status[pagerules-ssl/400-1012]: exit 14" "$ST_GET" ".$C1011" '(.errors[0].code | type) == "number"'
+  mutate "G4.3b a string code accepted" "status[pagerules-ssl/400-string]: exit 14" "$ST_GET" ".$C1011" '(.errors[0].code | tostring) == "1011"'
+  mutate "G4.3c a jq failure read as 1011" "status[pagerules-ssl/400-nonjson]: exit 14" "$ST_GET" 'if [ "$jrc" -eq 0 ] && [ "$kind" = unsupported ]; then' 'if [ "$jrc" -ne 0 ] || [ "$kind" = unsupported ]; then'
+  mutate "G4.3d only a lone error counts" "status[pagerules-ssl/400-1011-first]: exit 11" "$ST_GET" ".$C1011" '(.errors | length) == 1 and .errors[0].code == 1011'
+  mutate "G4.3e no answer from jq read as 1011" "status[pagerules-ssl/400-empty]: exit 14" "$ST_GET" '[ "$kind" = unsupported ]' '[ "$kind" != other ]'
+  mutate "G4.4 exit 11 becomes 14" "status[pagerules-ssl/400-1011]: exit 11" "$ST_GET" 'unverified account-owned-unsupported 11' 'unverified account-owned-unsupported 14'
+  mutate "G4.5 403 routed to get_400 too" "status[pagerules-ssl/403-1011]: first line is 'unverified - token-lacks-scope'" "$ST_GET" $'    403) unverified token-lacks-scope 11 ;;\n    404) unverified not-found 14 ;;\n    400) get_400 ;;' $'    404) unverified not-found 14 ;;\n    400 | 403) get_400 ;;'
   mutate "G4.6 the 400 jq without env -i" "census: every jq/date use is the exact call form" source "  kind=\$(/usr/bin/env -i /usr/bin/jq -r 'if (.errors" "  kind=\$(/usr/bin/jq -r 'if (.errors"
-  mutate "G4.7 BODY echoed by get_400" "leak[pagerules-ssl/400-1011]" status 'unverified account-owned-unsupported 11' '{ printf "%s\n" "$BODY" >&2; unverified account-owned-unsupported 11; }'
+  mutate "G4.7 BODY echoed by get_400" "leak[pagerules-ssl/400-1011]" "$ST_GET" 'unverified account-owned-unsupported 11' '{ printf "%s\n" "$BODY" >&2; unverified account-owned-unsupported 11; }'
 
   # --- tunnel-connections (#13859, Guard 1): 16 targeted mutants across fast groups (zero new all/status mutants) ---
   mutate "T1.1 tunnel-connections arm removed from dispatcher" "census: dispatcher arm terminators == $NARMS" source $'  tunnel-connections) TOKVAR=CF_API_TOKEN_TUNNEL_READ; load_credential tunnel; sub_tunnel_connections ;;\n' ''
@@ -3016,8 +3137,8 @@ if [[ -z "$INNER" ]] && want all; then
   mutate "T2.2 tunnel-connections bound to AUDIT token" "wire[tunnel-connections]: stdin carries the bound token exactly once" wire '  tunnel-connections) TOKVAR=CF_API_TOKEN_TUNNEL_READ;' '  tunnel-connections) TOKVAR=CF_API_TOKEN_AUDIT;'
   mutate "T2.3 tunnel-connections falls back to AUDIT when TUNNEL_READ unset" "token[tunnel-connections]: every token EXCEPT TUNNEL_READ set -> exit 10" token '  tunnel-connections) TOKVAR=CF_API_TOKEN_TUNNEL_READ;' '  tunnel-connections) TOKVAR=CF_API_TOKEN_TUNNEL_READ; [ -n "${CF_API_TOKEN_TUNNEL_READ:-}" ] || TOKVAR=CF_API_TOKEN_AUDIT;'
   mutate "T2.4 missing CF_TUNNEL_ID check removed" "token: tunnel-connections without CF_TUNNEL_ID -> exit 10 naming CF_TUNNEL_ID" token 'if [ -z "${CF_TUNNEL_ID:-}" ]; then unverified "no-credential (CF_TUNNEL_ID)" 10; fi' ':'
-  mutate "T3.1 UUID_RE unanchored" "refuse: CF_TUNNEL_ID path-dot-dot -> exit 64" refuse "UUID_RE='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\$'" "UUID_RE='[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'"
-  mutate "T3.2 UUID_RE accepts uppercase hex" "refuse: CF_TUNNEL_ID uppercase -> exit 64" refuse "UUID_RE='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\$'" "UUID_RE='^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\$'"
+  mutate "T3.1 UUID_RE unanchored" "refuse: CF_TUNNEL_ID path-dot-dot -> exit 64" refuse:ids "UUID_RE='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\$'" "UUID_RE='[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'"
+  mutate "T3.2 UUID_RE accepts uppercase hex" "refuse: CF_TUNNEL_ID uppercase -> exit 64" refuse:ids "UUID_RE='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\$'" "UUID_RE='^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\$'"
   mutate "T4.1 stale zero-conn entry counted" "proj[tunnel-connections]: counts active connectors only" proj_tunnel 'select((.conns | type) == "array" and (.conns | length) > 0) | {client_id:' 'select((.conns | type) == "array") | {client_id:'
   mutate "T4.2 QUIC fan-out trap (sum conn_count instead of connector length)" "proj[tunnel-connections]: counts active connectors only" proj_tunnel 'subcommand: "tunnel-connections", connector_count: length, connectors: .' 'subcommand: "tunnel-connections", connector_count: (map(.conn_count) | add // 0), connectors: .'
   mutate "T4.3 disagreeing client_id uniformity check dropped" "proj[tunnel-connections]: disagreeing client_id inside one entry -> bad-response (shape), exit 14" proj_tunnel ' and (([.conns[].client_id] | unique | length) == 1)' ''

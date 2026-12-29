@@ -85,11 +85,8 @@ done
 command -v git >/dev/null || { printf 'FATAL: git required\n' >&2; exit 2; }
 
 g() { env -u GIT_DIR -u GIT_INDEX_FILE -u GIT_WORK_TREE -u GIT_COMMON_DIR git -C "$ROOT" "$@"; }
-hash_stdin() {
-  if command -v sha256sum >/dev/null 2>&1; then sha256sum | awk '{print $1}'
-  else shasum -a 256 | awk '{print $1}'; fi
-}
-lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
+# has_line <text> <line>: the text holds that exact whole line (grep -Fxq without a process).
+has_line() { [[ $'\n'"$1"$'\n' == *$'\n'"$2"$'\n'* ]]; }
 
 # Frontmatter = line 1 through the second `---` line, inclusive.
 frontmatter_of() { awk 'NR == 1 && $0 == "---" { f = 1; print; next } f { print } f && $0 == "---" { exit }' "$1"; }
@@ -101,20 +98,27 @@ body_of()        { awk 'NR == 1 && $0 == "---" { f = 1; next } f == 1 && $0 == "
 # (Own -> own-the-epic, Assess -> assess, Rule -> rule). A rule without cues is the fallback. Cues are
 # matched CASE-SENSITIVELY, in rule order, first match wins.
 selector_rules() { # <cto.md> -> one `N<TAB>verb<TAB>target<TAB>cue` line per cue (cue empty for the fallback)
-  local line n verb head tgt cue cues
+  local line n verb head tgt cue cues rest
+  local bold='\*\*([^*]*)\*\*' tick='`([^`]*)`'
   while IFS= read -r line; do
     n="${line%%.*}"; head="${line%%->*}"
     verb=contains; [[ "$head" == *' starts '* ]] && verb=starts
-    tgt="$(printf '%s' "${line#*->}" | grep -o '\*\*[^*]*\*\*' | head -n1 | tr -d '*')"; tgt="$(lower "${tgt%% *}")"
+    tgt=""; [[ "${line#*->}" =~ $bold ]] && tgt="${BASH_REMATCH[1]}"; tgt="${tgt%% *}"; tgt="${tgt,,}"
     case "$tgt" in own) tgt=own-the-epic ;; esac
-    cues="$(printf '%s' "$head" | grep -o '`[^`]*`' | tr -d '`' || true)"
+    cues=""; rest="$head"
+    while [[ "$rest" =~ $tick ]]; do cues+="${cues:+$'\n'}${BASH_REMATCH[1]}"; rest="${rest#*"${BASH_REMATCH[0]}"}"; done
     if [[ -z "$cues" ]]; then printf '%s\tfallback\t%s\t\n' "$n" "$tgt"; continue; fi
     while IFS= read -r cue; do printf '%s\t%s\t%s\t%s\n' "$n" "$verb" "$tgt" "$cue"; done <<< "$cues"
   done < <(awk '/^## Interface selector/ { f = 1; next } f && /^## / { f = 0 } f && /^[0-9]+\. / { print }' "$1")
 }
-selector_cues() { # <cto.md> <target> -> the cues whose rule selects <target>
-  selector_rules "$1" | awk -F'\t' -v t="$2" '$3 == t && $2 != "fallback" { print $4 }'
+# The rules are split on US, not TAB: `read` would merge two TABs around an empty field.
+cues_in() { # <selector_rules output> <target> -> the cues whose rule selects <target>
+  local n verb tgt cue
+  while IFS=$'\037' read -r n verb tgt cue; do
+    [[ "$tgt" == "$2" && "$verb" != fallback ]] && printf '%s\n' "$cue"
+  done <<< "${1//$'\t'/$'\037'}"
 }
+selector_cues() { cues_in "$(selector_rules "$1")" "$2"; } # <cto.md> <target>
 # classify <cto.md> <prompt> -> own-the-epic | rule | assess
 classify() {
   local doc="$1" p="$2" n verb tgt cue
@@ -139,7 +143,8 @@ resolve_link() { # <link target as written in cto.md> -> an absolute path (relat
   esac
 }
 link_in() { # <text> <basename-fragment> -> the first markdown link target whose path contains the fragment
-  printf '%s\n' "$1" | grep -Eo '\]\([^)]*'"$2"'[^)]*\)' | head -n1 | sed 's/^](//; s/)$//'
+  local nl=$'\n' re; re="\\]\\(([^)$nl]*$2[^)$nl]*)\\)"
+  [[ "$1" =~ $re ]] && printf '%s' "${BASH_REMATCH[1]}"
 }
 
 # --- real caller phrases, extracted -----------------------------------------------------------------
@@ -198,8 +203,14 @@ CANON_DISCOVERY="$(grep -F -m1 -- 'gh api repos/{owner}/{repo}/issues/<epic>/com
 base_blob_of() { # <base> <rel-path>; a base written `file:<path>` reads that file (the degenerate-anchor control)
   case "$1" in file:*) cat "${1#file:}" 2>/dev/null ;; *) g show "$1:$2" 2>/dev/null ;; esac
 }
+# The two bases that nearly every row uses are read from git once; one that does not resolve is not remembered.
+declare -A CTO_BLOB=()
+for _ref in "$BASE_REF" "$HEAD_SHA"; do
+  [[ -n "$_ref" ]] && _o="$(base_blob_of "$_ref" "$CTO_REL")" && CTO_BLOB["$_ref"]="$_o"
+done
 evaluate_cto() { # <cto.md> <base> [check|skip]   skip = the merge-base anchor is not evaluated (base == HEAD)
-  local f="$1" base="$2" anchor="${3:-check}" v=0 base_blob bfm ffm body line link target sel rsec esec nd
+  local f="$1" base="$2" anchor="${3:-check}" v=0 base_blob bfm ffm body line link target sel rsec esec nd rules c_epic c_rule c_assess
+  local -A have=()
   emit() { printf 'V:%s\n' "$1"; v=1; }
   body="$(body_of "$f")"
   sel="$(section_of "$f" '## Interface selector')"
@@ -210,29 +221,36 @@ evaluate_cto() { # <cto.md> <base> [check|skip]   skip = the merge-base anchor i
   # must be the real file (a degenerate anchor would make both checks vacuous when base == HEAD).
   if [[ "$anchor" == skip ]]; then
     :
-  elif ! base_blob="$(base_blob_of "$base" "$CTO_REL")" || [[ -z "$base_blob" ]]; then
+  elif ! base_blob="${CTO_BLOB["$base"]-$(base_blob_of "$base" "$CTO_REL")}" || [[ -z "$base_blob" ]]; then
     emit base-unresolvable; emit frontmatter-differs; emit preserved-line-missing
   else
     printf '%s\n' "$base_blob" > "$SANDBOX/base-cto.md"
     [[ "$base_blob" == *'name: cto'* && "$base_blob" == *'## Domain Leader Interface'* && "$base_blob" == *'### 3. Sharp Edges'* ]] || emit base-degenerate
-    bfm="$(frontmatter_of "$SANDBOX/base-cto.md" | hash_stdin)"; ffm="$(frontmatter_of "$f" | hash_stdin)"
-    [[ -n "$bfm" && "$bfm" == "$ffm" ]] || emit frontmatter-differs
+    # `printf .` keeps the trailing newlines that $(...) would cut, so the comparison is byte for byte.
+    bfm="$(frontmatter_of "$SANDBOX/base-cto.md"; printf .)"; ffm="$(frontmatter_of "$f"; printf .)"
+    [[ "$bfm" == "$ffm" ]] || emit frontmatter-differs
+    while IFS= read -r line || [[ -n "$line" ]]; do have["=$line"]=1; done < "$f"
     while IFS= read -r line; do
       [[ -n "${line//[[:space:]]/}" ]] || continue
-      grep -Fxq -- "$line" "$f" || { emit preserved-line-missing; break; }
+      [[ -n "${have["=$line"]-}" ]] || { emit preserved-line-missing; break; }
     done < <(body_of "$SANDBOX/base-cto.md")
   fi
 
   # Selector: four-shaped, ordered, case-sensitive.
   [[ -n "$sel" && "$body" == *'## Interface selector'* ]] || emit selector-missing
-  [[ -n "$(selector_cues "$f" own-the-epic)" && -n "$(selector_cues "$f" rule)" && -n "$(selector_cues "$f" assess)" ]] || emit selector-missing
-  local n_assess n_rule
-  n_assess="$(selector_rules "$f" | awk -F'\t' '$3 == "assess" && $2 != "fallback" { print NR; exit }')"
-  n_rule="$(selector_rules "$f" | awk -F'\t' '$3 == "rule" { print NR; exit }')"
+  rules="$(selector_rules "$f")"
+  c_epic="$(cues_in "$rules" own-the-epic)"; c_rule="$(cues_in "$rules" rule)"; c_assess="$(cues_in "$rules" assess)"
+  [[ -n "$c_epic" && -n "$c_rule" && -n "$c_assess" ]] || emit selector-missing
+  local n_assess="" n_rule="" i=0 verb tgt
+  while IFS=$'\037' read -r _ verb tgt _; do
+    i=$((i + 1))
+    [[ -z "$n_assess" && "$tgt" == assess && "$verb" != fallback ]] && n_assess=$i
+    [[ -z "$n_rule" && "$tgt" == rule ]] && n_rule=$i
+  done <<< "${rules//$'\t'/$'\037'}"
   [[ -n "$n_assess" && -n "$n_rule" && "$n_assess" -lt "$n_rule" ]] || emit selector-assess-after-rule
-  grep -Fxq 'Structured advisory only' < <(selector_cues "$f" assess) || emit selector-assess-cue-structured
-  grep -Fxq 'IMPLEMENTATION PLAN (not code)' < <(selector_cues "$f" assess) || emit selector-assess-cue-plan
-  if grep -Fxq 'binding' < <(selector_cues "$f" rule); then emit selector-lowercase-binding; fi
+  has_line "$c_assess" 'Structured advisory only' || emit selector-assess-cue-structured
+  has_line "$c_assess" 'IMPLEMENTATION PLAN (not code)' || emit selector-assess-cue-plan
+  if has_line "$c_rule" 'binding'; then emit selector-lowercase-binding; fi
   [[ "$sel" == *'case-sensitive'* ]] || emit selector-case-undeclared
 
   # Rule interface.
@@ -273,7 +291,7 @@ evaluate_cto() { # <cto.md> <base> [check|skip]   skip = the merge-base anchor i
   [[ "$esec" == *'Headless'* && "$esec" == *'holds stand'* && "$esec" == *'never ask'* ]] || emit epic-headless
   [[ "$esec" == *'recorded consent'* && "$esec" == *'drift guard'* ]] || emit epic-consent-wording
   [[ "$esec" != *'two independent keys'* ]]              || emit epic-two-keys-claim
-  nd="$(printf '%s\n' "$esec" | grep -F 'Non-delegable, ever:' || true)"
+  nd="$(grep -F 'Non-delegable, ever:' <<<"$esec" || true)"
   local kw; for kw in 'user-data loss' 'sole-copy destruction' 'money' 'legal-risk' 'brand' 'scope' 'force-push to main' 'bypassing required checks' 'editing this delegation' 'credential rotation' 'third-party or tenant' 'rollback is not named' 'reserves a decision'; do
     [[ "$nd" == *"$kw"* ]] || { emit epic-nondelegable-list; break; }
   done
@@ -295,7 +313,7 @@ evaluate_cto() { # <cto.md> <base> [check|skip]   skip = the merge-base anchor i
 
   # The record format is defined once, in standing-delegation.md: no copy of it here. (The marker string
   # appears inside the discovery command; what is forbidden is the template's own whole-line marker.)
-  if grep -Fxq '<!-- soleur-delegation v1 -->' <<<"$body" || [[ "$body" == *'**Confirmation:**'* || "$body" == *'**Excluded (still operator-only):**'* ]]; then
+  if has_line "$body" '<!-- soleur-delegation v1 -->' || [[ "$body" == *'**Confirmation:**'* || "$body" == *'**Excluded (still operator-only):**'* ]]; then
     emit format-duplicated
   fi
   return "$v"

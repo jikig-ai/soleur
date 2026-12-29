@@ -91,7 +91,11 @@ trap cleanup EXIT INT TERM HUP
 # Working-tree contents of every TRACKED file, so an in-flight fix is under test
 # rather than whatever HEAD happens to hold. A setup failure ABORTS: a harness
 # that cannot build its sandbox must not degrade into scoring the previous row.
-if ! ( cd "$REPO_ROOT" && git ls-files -z | tar --null -T - -cf - ) 2>/dev/null | tar -x -C "$WORK" 2>/dev/null; then
+#
+# Except knowledge-base/ and apps/: 500 of the tree's 630 MB, and nothing the contract suite runs reads them.
+# Named as exclusions, so a new top-level directory is copied by default; if a hook comes to need one of these
+# two, the contract assertion that notices reddens the CONTROL row, which is fatal.
+if ! ( cd "$REPO_ROOT" && git ls-files -z -- . ':(exclude)knowledge-base' ':(exclude)apps' | tar --null -T - -cf - ) 2>/dev/null | tar -x -C "$WORK" 2>/dev/null; then
   echo "FATAL: could not populate the sandbox from tracked files" >&2; exit 2
 fi
 SUT="$WORK/.claude/hooks/lib/hook-input.sh"
