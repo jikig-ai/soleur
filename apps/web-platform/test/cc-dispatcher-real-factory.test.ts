@@ -32,6 +32,8 @@ const {
   mockBuildAgentEnv,
   mockBuildAgentSandboxConfig,
   mockSupabaseFrom,
+  mockSupabaseRpc,
+  mockGetIdentityFlags,
   mockResolveInstallationId,
   mockGenerateInstallationToken,
   mockResolveBashAutonomous,
@@ -100,6 +102,8 @@ const {
   mockBuildAgentEnv: vi.fn(),
   mockBuildAgentSandboxConfig: vi.fn(),
   mockSupabaseFrom: vi.fn(),
+  mockSupabaseRpc: vi.fn(),
+  mockGetIdentityFlags: vi.fn(),
   mockResolveInstallationId: vi.fn(),
   mockGenerateInstallationToken: vi.fn(),
   mockResolveBashAutonomous: vi.fn(),
@@ -357,7 +361,14 @@ vi.mock("@/server/observability", () => ({
 }));
 
 vi.mock("@supabase/supabase-js", () => ({
-  createClient: vi.fn(() => ({ from: mockSupabaseFrom })),
+  createClient: vi.fn(() => ({ from: mockSupabaseFrom, rpc: mockSupabaseRpc })),
+}));
+
+// #13946 (P-1): the real flag library over a fake Flagsmith client. Inert unless a row sets FLAGSMITH_ENVIRONMENT_KEY.
+vi.mock("flagsmith-nodejs", () => ({
+  Flagsmith: class {
+    getIdentityFlags = mockGetIdentityFlags;
+  },
 }));
 
 // PR-C §2.4 / §2.10 / §2.11 (#3244): tenant migration of conversation-
@@ -590,6 +601,7 @@ import {
   reResolveWarmWebEgress,
 } from "@/server/cc-dispatcher";
 import { ccPushPromptAddendum } from "@/server/cc-github-push";
+import { __resetFeatureFlagsForTests } from "@/lib/feature-flags/server";
 import { CHAIN_REFUSED_STAGES, egressChainStatus } from "@/server/egress-chain";
 import { BROKER_LIVE_PROMPT_ADDENDUM } from "@/server/credential-broker/vend-agent-text";
 import { EGRESS_CHAIN_NOTICES, EGRESS_CHAIN_PROMPT_SECTIONS } from "@/server/egress-chain-notice-hook";
@@ -3237,8 +3249,8 @@ const EXPECTED_SA_ACCOUNTS = Array.from(
       mockResolveWebEgress.mockResolvedValue(true);
       mockSpawnEgressForwarder.mockResolvedValue({ port: 28711, token: "tok-abc", pid: 4242 });
     };
-    const dispatch = async () => {
-      await realSdkQueryFactory(makeArgs());
+    const dispatch = async (over: Parameters<typeof makeArgs>[0] = {}) => {
+      await realSdkQueryFactory(makeArgs(over));
       const o = mockQuery.mock.calls.at(-1)![0].options;
       return {
         prompt: o.systemPrompt as string,
@@ -3274,6 +3286,79 @@ const EXPECTED_SA_ACCOUNTS = Array.from(
         expect(s.prompt).toBe(prompt.join("\n\n"));
         expect(s.env).toEqual({ ...FLAG0_ENV_BASE, HOME: home, ...(c.minted ? FLAG0_ENV_TOKEN : {}), ...(c.web ? FLAG0_ENV_PROXY : {}) });
         expect(s.domains).toEqual(c.minted ? ENTITLED : []);
+      });
+    });
+
+    // #13946 (P-1, P-2, Q8): Flagsmith's first read of a process fails while the env mirror is 1. The real flag library, the
+    // real seam and the real store reader run; only Flagsmith and the database answer are fake. The control is a flag-off session
+    // on the same ids, whose own values are checked against the captured literals for everything but the id.
+    describe("the first flag read fails with the mirror at 1", () => {
+      const USER = "33333333-3333-4333-8333-333333333333";
+      const WS = "22222222-2222-4222-8222-222222222222";
+      const own = { userId: USER, conversationId: "11111111-1111-4111-8111-111111111111" };
+      // The file-wide stub sends `mirrorWithDebounce` (the seam's error event) to this spy.
+      const events = () => mockReportSilentFallback.mock.calls.filter(([, ctx]) => (ctx as { op?: string }).op === "flag-unreadable");
+
+      beforeEach(() => {
+        __resetFeatureFlagsForTests();
+        mockSupabaseRpc.mockReset().mockResolvedValue({ data: null, error: { code: "XX000", message: "not arranged" } });
+        mockGetIdentityFlags.mockReset().mockRejectedValue(new Error("synthetic Flagsmith timeout"));
+        mockResolveActiveWorkspace.mockResolvedValue({ ok: true, workspaceId: WS });
+        mockGetCurrentRepoUrl.mockResolvedValue(REPO);
+        mockResolveInstallationId.mockResolvedValue(987654);
+        for (const k of ["FLAGSMITH_ENVIRONMENT_KEY", "FLAG_CREDENTIAL_BROKER"]) vi.stubEnv(k, undefined);
+      });
+      afterEach(() => {
+        __resetFeatureFlagsForTests();
+        mockSupabaseRpc.mockReset();
+        mockGetIdentityFlags.mockReset();
+      });
+
+      const flagOffControl = async (web: boolean) => {
+        if (web) webOn();
+        const s = await dispatch(own);
+        expect(mockGetIdentityFlags).not.toHaveBeenCalled();
+        const ownTmp = expect.stringMatching(/^\/tmp\/\.cs\/[0-9a-f]{16}$/);
+        const proxy = Object.fromEntries(Object.entries(FLAG0_ENV_PROXY).map(([k, v]) => [k, v.replace("user-1", WS)]));
+        expect(s.env).toEqual({ ...FLAG0_ENV_BASE, CLAUDE_CODE_TMPDIR: ownTmp, TMPDIR: ownTmp, HOME: home, ...FLAG0_ENV_TOKEN, ...(web ? proxy : {}) });
+        expect(s.prompt).toBe([...FLAG0_HEAD, FLAG0_CONNECTED, ...(web ? [FLAG0_WEB_ON, FLAG0_READS_UNCONFIRMED] : [])].join("\n\n"));
+        expect(s.domains).toEqual(ENTITLED);
+        mockReportSilentFallback.mockClear();
+        mockGenerateInstallationToken.mockClear();
+        mockWriteAskpassScriptTo.mockClear();
+        return s;
+      };
+      const failedRead = async (answer: unknown) => {
+        __resetFeatureFlagsForTests();
+        vi.stubEnv("FLAGSMITH_ENVIRONMENT_KEY", "synthetic-environment-key");
+        vi.stubEnv("FLAG_CREDENTIAL_BROKER", "1");
+        mockSupabaseRpc.mockResolvedValue({ data: answer, error: null });
+        const s = await dispatch(own);
+        // Neither answer came from a cache or a mocked seam.
+        expect(mockGetIdentityFlags).toHaveBeenCalledWith(`org:${WS}:prd`, { role: "prd", orgId: WS }, true);
+        expect(mockSupabaseRpc.mock.calls.filter(([fn]) => fn === "check_credential_broker_b1_admission")).toEqual([
+          ["check_credential_broker_b1_admission", expect.objectContaining({ p_workspace_id: WS, p_requester_user_id: USER, p_repositories: ["acme/widgets"] })],
+        ]);
+        return s;
+      };
+
+      it.each([["off", false], ["on", true]] as const)("a workspace the store does not list, web access %s: the session of a flag-off workspace, and no event", async (_n, web) => {
+        const control = await flagOffControl(web);
+        const s = await failedRead({ admit: false, condition: "workspace-not-listed" });
+        expect(s).toEqual(control);
+        expect(mockGenerateInstallationToken).toHaveBeenCalledTimes(1);
+        expect(events()).toEqual([]);
+      });
+
+      it.each([["off", false], ["on", true]] as const)("a workspace the store admits, web access %s: refused with no credential of any kind, and one event", async (_n, web) => {
+        const control = await flagOffControl(web);
+        const s = await failedRead({ admit: true });
+        expect(s.env).toEqual(Object.fromEntries(Object.entries(control.env).filter(([k]) => !FIVE.includes(k))));
+        expect(s.domains).toEqual(web ? ENTITLED : []);
+        expect(mockGenerateInstallationToken).not.toHaveBeenCalled();
+        expect(mockWriteAskpassScriptTo).not.toHaveBeenCalled();
+        expectTexts(s.prompt, "flag-unreadable", web);
+        expect(events()).toHaveLength(1);
       });
     });
 

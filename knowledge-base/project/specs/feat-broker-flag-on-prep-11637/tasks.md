@@ -37,11 +37,11 @@ One commit per phase. The plan holds the detail; the numbers match its steps. Br
 
 ## 3. A failed flag read while the mirror is 1 (P-1, P-2, Q8)
 
-- [ ] 3.1 Decision table in `b1-seam.test.ts`, red first
-- [ ] 3.2 `storeSaysNotListed` and the branch in `resolveBrokerPosture`
-- [ ] 3.3 Comments and the event text
-- [ ] 3.4 Real-factory tests: not listed with web access off and on; one refusing answer
-- [ ] 3.5 Enrolment order in the comment (the ADR text is 6.3)
+- [x] 3.1 Decision table in `b1-seam.test.ts`, red first
+- [x] 3.2 `storeSaysNotListed` and the branch in `resolveBrokerPosture`
+- [x] 3.3 Comments and the event text
+- [x] 3.4 Real-factory tests: not listed with web access off and on; one refusing answer
+- [x] 3.5 Enrolment order in the comment (the ADR text is 6.3)
 
 ## 4. Inbox cost (#13946, T22)
 

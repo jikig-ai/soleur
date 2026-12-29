@@ -11,8 +11,8 @@
  *   - `resolveBrokerPosture`, resolved once before the session-env mint block (R6): from the broker flag the dispatcher
  *     read in its cold-dispatch `Promise.all` (CTO R1, R3: every repo-lifecycle session, through `flag.ts`) and the
  *     web-access grant, then the seam, then the session's repository scope. A posture that is not `off` means the flag read
- *     on, or was unreadable while the env mirror is 1, so the dispatcher skips the unscoped session-env mint whatever
- *     follows (F2, AC-L15).
+ *     on, or was unreadable while the env mirror is 1 and the B-1 store did not say that the workspace is not listed, so the
+ *     dispatcher skips the unscoped session-env mint whatever follows (F2, AC-L15; #13946 P-1).
  *   - `startBrokerChain`, the ONE production call of `spawnEgressChain` (Guard 12), behind a single-use admission that only
  *     `resolveBrokerPosture` issues after the seam admitted. Receives the production `channelDepsFactory` from
  *     `createBrokerChannelDepsFactory` (`channel-deps.ts`, PR-3c); if omitted, refuses `spawn-failed` before spawning anything.
@@ -27,8 +27,8 @@
  * passes the dispatcher's "repository not connected" read to the tombstone's notice marker only, never to the report (CTO R8).
  *
  * The one family it reports (CTO R2, fr2 R2): an unreadable flag read (`reportBrokerFlagUnreadable`), with no workspace or
- * conversation id, once per process per mirror value per subreason per 5-minute window: error level while the mirror reads 1
- * (every repo-lifecycle session is refused its GitHub credential), a warning for a failed read while it reads 0 (a swallowed
+ * conversation id, once per process per mirror value per subreason per 5-minute window: error level when a session is refused
+ * at mirror 1 (a session of a workspace that is not listed keeps today's credential and reports nothing), a warning for a failed read while it reads 0 (a swallowed
  * exception), nothing for a fallen-back read at mirror 0 (the Flagsmith reader already warns, or no Flagsmith is configured,
  * the normal deploy without it). Tags `mirror` and `subreason`; `extra.flagsmith_configured`.
  *
@@ -43,6 +43,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 
 import { flagsmithClientConfigured } from "@/lib/feature-flags/server";
+import { isUuid } from "@/lib/is-uuid";
 import { deriveApprovalHashKey } from "@/server/approval/hash-key";
 import {
   egressChainStatus,
@@ -151,7 +152,8 @@ const FLAG_UNREADABLE_DEBOUNCE_KEY = "broker-posture";
 
 /**
  * CTO R2 (amended by CTO fr2 R2): an unreadable broker flag read, reported once per process per mirror value per subreason per
- * `MIRROR_DEBOUNCE_MS` window, with no workspace or conversation id. Mirror 1: error level (either subreason). Mirror 0: a warn
+ * `MIRROR_DEBOUNCE_MS` window, with no workspace or conversation id. Mirror 1: error level (either subreason), and the posture
+ * calls it only for a session it refuses (#13946 P-1), so the event always means a lost credential. Mirror 0: a warn
  * for `read-failed` only. The mirror value is in the fingerprint, the debounce class and the tags (`mirror`, `subreason`, both
  * closed sets), so a mirror-0 warning never joins or holds back a mirror-1 outage, and an alert can filter on `mirror:1`.
  * Never throws.
@@ -172,7 +174,7 @@ export function reportBrokerFlagUnreadable(subreason: "read-failed" | "fell-back
       extra: { flagsmith_configured: flagsmithConfigured },
       fingerprint: ["egress-chain-flag-unreadable", mirror ? "mirror-1" : "mirror-0", subreason],
       message: mirror
-        ? "credential-broker: the broker flag could not be read with the mirror at 1; repo-lifecycle sessions get no GitHub credential"
+        ? "credential-broker: the broker flag could not be read with the mirror at 1; repo-lifecycle sessions of a workspace that is or may be enrolled get no GitHub credential"
         : "credential-broker: the broker flag read failed with the mirror at 0; the session keeps today's credential",
     };
     const errorClass = `egress-chain-flag-unreadable:mirror-${mirror ? 1 : 0}:${subreason}`;
@@ -217,7 +219,10 @@ export async function readBrokerFlagForDispatch(workspaceId: string): Promise<Br
   }
 }
 
-/** What the dispatcher read for the posture in its cold-dispatch `Promise.all` (CTO R1, R3): the posture makes no read itself. */
+/**
+ * What the dispatcher read for the posture in its cold-dispatch `Promise.all` (CTO R1, R3). The posture reads neither again; the
+ * one read of its own is the B-1 store's.
+ */
 export interface BrokerPostureReads {
   /** `resolveCredentialBrokerFlag` for the session's workspace, read once for every repo-lifecycle session. */
   flag: BrokerFlag;
@@ -226,25 +231,52 @@ export interface BrokerPostureReads {
 }
 
 /**
+ * Whether the B-1 store itself says that this workspace is not in its list (#13946 P-1). Asked only when the flag is unreadable
+ * at mirror 1. False for every other answer, an admitting one and a failed read included, so the caller refuses. A malformed id
+ * is never asked about: the store answers `workspace-not-listed` for one, which here would clear the session. It returns no
+ * admission and logs no condition (CLO condition, r3).
+ *
+ * Enrolment order, because a workspace that is not listed keeps today's unscoped token here: LIST THE WORKSPACE FIRST, THEN TURN
+ * ITS FLAG ON; TURN THE FLAG OFF FIRST, THEN TAKE IT OFF THE LIST. The order protects new sessions only: a web process keeps a
+ * flag answer for up to 30 s and a session that started `off` keeps its token, so after flag-on wait 30 s, then end the sessions
+ * of that workspace that are already open.
+ */
+async function storeSaysNotListed(s: BrokerSessionInput): Promise<boolean> {
+  if (!isUuid(s.workspaceId)) return false;
+  try {
+    const decision = await b1Admit({
+      workspaceId: s.workspaceId,
+      requesterUserId: s.requesterUserId,
+      repositories: sessionRepoScope(s.repoUrl)?.repositories ?? [],
+    });
+    return !decision.admit && decision.condition === "workspace-not-listed";
+  } catch {
+    return false;
+  }
+}
+
+/**
  * The broker posture of a cold dispatch (R6; CTO R1 amending fork 4). The caller passes it the flag read and the web-access
- * grant for every repo-lifecycle, writable session; it reads nothing itself and never throws. It is `off` only when the flag
- * reads definitively off, or when an unreadable read meets the env mirror at 0 (today's posture). Otherwise no unscoped
- * session-env token is minted (F2, AC-L15):
+ * grant for every repo-lifecycle, writable session; it never throws, and the only thing it reads itself is the B-1 store. It is
+ * `off` (today's session) in three cases: the flag reads definitively off; an unreadable read meets the env mirror at 0; an
+ * unreadable read meets the mirror at 1 and the store says the workspace is not listed (#13946 P-1), whatever the web access.
+ * Otherwise no unscoped session-env token is minted (F2, AC-L15):
+ *   - any other fell-back or failed read while the mirror `FLAG_CREDENTIAL_BROKER` is 1: `flag-unreadable`, never admitted;
  *   - flag on, web access off (or its read failed): `web-off`;
- *   - a fell-back or failed read while the mirror `FLAG_CREDENTIAL_BROKER` is 1: `flag-unreadable`;
  *   - flag on: the seam, then the scope. An unexpected failure is a `spawn-failed` refusal.
  */
 export async function resolveBrokerPosture(s: BrokerSessionInput, reads: BrokerPostureReads): Promise<BrokerPosture> {
   const flag = reads.flag;
   if (flag.on !== true) {
-    const unreadable = flag.subreason === "read-failed" || flag.subreason === "fell-back";
+    if (flag.subreason !== "read-failed" && flag.subreason !== "fell-back") return OFF;
     let mirror = false;
     try {
-      mirror = unreadable && credentialBrokerMirrorOn();
+      mirror = credentialBrokerMirrorOn();
     } catch {
       mirror = false;
     }
-    if (flag.subreason === "read-failed" || flag.subreason === "fell-back") reportBrokerFlagUnreadable(flag.subreason, mirror);
+    if (mirror && (await storeSaysNotListed(s))) return OFF;
+    reportBrokerFlagUnreadable(flag.subreason, mirror);
     return mirror ? refused(s.conversationId, "flag-unreadable") : OFF;
   }
   try {
