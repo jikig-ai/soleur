@@ -36,9 +36,9 @@ round had ended, so the change is task 4.9.6 of the next pull request on the sam
 A test whose name says "every" is a claim about a set. Before writing a loop, look for the set in the file, and compare
 the number of items the loop reads with the set's size. A loop built again from the inputs covers the inputs I thought of.
 
-The same mistake was in the merge of `main` one hour later. The commit message said that `main` had not changed the three
-shared files. It had: the pull request below this one had just been squash-merged, and that commit changes them. The merged
-files were right, the sentence was not, and nobody could see from it which version had won.
+The same mistake was in the merge of `main` the next morning. The commit message said that `main` had not changed the three
+shared files. It had: the pull request below this one had been squash-merged, and that commit changes them. The merged files
+were right; the reason the message gave for keeping this branch's versions was not.
 
 ## Session Errors
 
