@@ -699,13 +699,15 @@ for forbidden names, because `doppler run --name-transformer tf-var` or the `inf
   `apps/web-platform/infra/sentry/**`, any `apply-*.yml`, and the infra-credentials loader's `action.yml`. On the final diff, no workflow
   in the "Not started" list matches a changed path.
   Met on `a77e35dd1a`.
-- [ ] 12. `origin/main` is merged in before shipping. If #14800 or #14706 landed first, both their changes and ours are present.
-- [ ] 13. The first line of the PR body says that the merge starts the web-platform apply and that 0/0/0 is expected. The body uses Ref, never Closes, for #14331,
+- [x] 12. `origin/main` is merged in before shipping. If #14800 or #14706 landed first, both their changes and ours are present.
+  Met on `a1b3ce408e` (main `614dd77850`): #14800 is in; #14706 was still open on 2026-12-29. Read again just before the merge.
+- [x] 13. The first line of the PR body says that the merge starts the web-platform apply and that 0/0/0 is expected. The body uses Ref, never Closes, for #14331,
   #12158, #9927 and #10390.
+  Met on the live body, 2026-12-29: GitHub lists no closing reference.
 
-- [ ] 14. (Amended by ruling Y1.) The latest drift run for `apps/web-platform/infra` started after the last green push apply finished, and lists no address
+- [ ] 14. (Amended by rulings Y1 and Y4.) The latest drift run for `apps/web-platform/infra` started after the last green push apply finished, and lists no address
   that the push apply plans (its targets and their dependencies). Every address that it lists is named in the PR body. Read just before the merge. Stop when the
-  run lists an address beyond the six of #10835 named in ruling Y1 or another action for one of the six, when an apply (push or dispatch) is red, queued, running or newer than the run, when `main` has a
+  run lists an address beyond the nine of #10835 named in rulings Y1 and Y4, or another action for one of the nine, when an apply (push or dispatch) is red, queued, running or newer than the run, when `main` has a
   newer commit on a path that starts the push apply, or when the marker that acknowledges a destroy is in the PR or the merge message.
 
 ### After the merge
@@ -742,6 +744,8 @@ for forbidden names, because `doppler run --name-transformer tf-var` or the `inf
 **Assessment:** The CPO agent signed off on the threshold and the two harms. It asked for two changes, both applied: name the production apply as a harm, and make a clean
 drift run a condition of the merge (AC 14). On 2026-12-28 it confirmed the sign-off for the amended AC 14 (ruling Y1): the drift run is not clean, but no
 pending change is one that this merge applies. The sign-off does not cover applying the six; #10835 stays open.
+On 2026-12-29 it extended the sign-off to the nine addresses of ruling Y4, for this merge only. The replace of the Inngest host is not approved by it: that needs the operator's typed go,
+after #14331, and first a proof that the moved write relay can read the main-only state, because `op=resume` needs its token.
 
 No user interface is touched, so there is no Product/UX gate and no wireframe.
 
@@ -764,7 +768,7 @@ new store. It narrows what a public comment can carry. No register entry changes
 | The real Hetzner catalogue answers differently from the stub | The PR's own `plan` run measures it (AC 1). If the web-platform root cannot plan cold in CI, stop and take it to the CTO agent; do not restore a state read |
 | A pin suite outside the affected set goes red only in CI | Files to Edit names the pins found by search; the full required checks run on the pushed head |
 | PR #14800 changes the same workflow | Merge main before shipping; run Guards 3 and 4 again after the merge |
-| Drift already waiting in the web-platform root is applied by this merge | AC 14 (amended by ruling Y1): the drift run may list only addresses that the push apply does not plan, each named in the PR body; else report and do not merge |
+| Drift already waiting in the web-platform root is applied by this merge | AC 14 (amended by rulings Y1 and Y4): the drift run may list only addresses that the push apply does not plan, each named in the PR body; else report and do not merge |
 
 ## Rollback
 

@@ -45,10 +45,10 @@ Lane: cross-domain. Export `PU_TIERB=0` for every local run. Never run a relay s
 
 ## Phase 6: verification
 
-- [ ] 6.1 Run the suites of AC 3 to AC 9 in separate parts, then the affected gate
+- [x] 6.1 Run the suites of AC 3 to AC 9 in separate parts, then the affected gate (15 suites green on `a1b3ce408e`; the 233 infra suites in CI on `554141c5f7`: 232 pass, 1 red that is red on `main`, #14901)
 - [x] 6.2 Check AC 10 and AC 11 on the final diff; merge `origin/main` again
-- [ ] 6.3 PR body: first line names the production apply; Ref, never Closes
-- [ ] 6.4 Read the latest drift run (AC 14). Amended by ruling Y1: it may list only changes that the push apply does not plan
+- [x] 6.3 PR body: first line names the production apply; Ref, never Closes
+- [ ] 6.4 Read the latest drift run (AC 14). Amended by rulings Y1 and Y4: it may list only changes that the push apply does not plan
 - [ ] 6.5 After the merge: AC 15 and AC 16 (four lists: the two of AC 16, the other readers of the old pair, the PR B list)
 
 ## PR B list (rulings X1 to X3; also posted on #14331, because this folder is archived with PR A)
@@ -59,6 +59,7 @@ Checks, fixed by class, at the latest before PR C merges:
 - CQ4-2, S8: the census resolves a bare `../` in a module from the root, and reports local modules outside `modules/`, roots with only `.tf.json` files, and links below the top level.
 - S9, R4-TDR-3: refuse a byte order mark. Whoever raises `TERRAFORM_VERSION` extends the import strip to modules, because newer versions accept import blocks there.
 - R4-TDR-1: a row for a changed `named.test.tf.json`.
+- Z2: `-u TF_CLI_ARGS_init` in `TF_INIT_FIX` and `tf_output_value` of both relays, with a row that fails without it.
 - PAT-12: row lk.2 of the flip-read suite removes the sandbox path before its scan. Do not loosen the pattern.
 
 Wording:
@@ -68,7 +69,8 @@ Wording:
 - UI-7: `inngest-server.md`, `Nothing to change for this stage`: cover a repeated exit 3 too.
 - AN-13: the keyward `readPin` recovery needs the live ETag, which this refusal does not print; correct the README sentence.
 - AN-14, PAT-11: one line in the flip section of `inngest-server.md` with the rule "stop, keep the token, escalate". No relay edit.
-- AN-15: `import_not_stripped` and `unread_tf_json` name the file and the way out.
+- AN-15, Z1: `import_not_stripped` and `unread_tf_json` name the file and the way out; when the side is `base`, a refusal says that this PR may be the repair and that merging it clears it.
+- Y6: `inngest-server.md`, one line beside the replace command: one replace for #14331, #14370 and #13778, after section 4 of the design ruling.
 - R3-ARCH-1: `inngest-server.md`, "The source key is what every untargeted plan reads" still names infra-validation.
 
 Skill edits from the learning `2026-12-28-the-guard-banned-names-and-the-green-drift-run-was-not-clean.md` (one bullet each, not in PR A because of ruling X4):
