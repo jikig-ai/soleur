@@ -68,6 +68,7 @@ import { persistAndDownloadAttachments } from "./attachment-pipeline";
  * map flows through automatically.
  */
 const CONVERSATION_STATUS_VALUES = new Set(Object.keys(STATUS_LABELS));
+import type { ChatTurnEndStatus } from "./chat-turn-stop";
 import {
   createSoleurGoRunner,
   type SoleurGoRunner,
@@ -335,7 +336,7 @@ import {
 } from "./permission-callback";
 import { abortableReviewGate, type AgentSession } from "./review-gate";
 import { sendToClient as defaultSendToClient } from "./ws-handler";
-import { notifyOfflineUser, notifyTaskCompleted } from "./notifications";
+import { notifyOfflineUser, notifyTaskCompleted, notifyTaskStopped } from "./notifications";
 import { createChildLogger } from "./logger";
 import { requireModelRelay } from "./model-relay";
 
@@ -519,6 +520,8 @@ const TOOL_ORPHAN_PENDING_TTL_MS = 30 * 60 * 1_000;
 let _dispatchGenSeq = 0;
 const dispatchGeneration = new Map<string, number>();
 const _toolOrphanResetPending = new Map<string, number>();
+/** #14551: status writes of turns that ended, still on their way: the next turn's `active` must land after them. */
+const _turnEndStatusWrites = new Map<string, Promise<void>>();
 
 function setFifoCapped<V>(map: Map<string, V>, key: string, value: V): void {
   map.delete(key);
@@ -1202,6 +1205,7 @@ function buildRow(
   conversationId: string,
   workspaceId: string,
   leaderId: string = CC_ROUTER_LEADER_ID,
+  id: string = randomUUID(),
 ): Record<string, unknown> {
   // #3603 W4 — gated single-read site for `CC_PERSIST_USAGE`. The hot-path
   // env read is intentional: enables runtime rollback flip without a
@@ -1215,7 +1219,7 @@ function buildRow(
     flagOn && mode.usage ? { cost_usd: mode.usage.costUsd } : null;
 
   const row: Record<string, unknown> = {
-    id: randomUUID(),
+    id,
     conversation_id: conversationId,
     // mig 059: messages.workspace_id NOT NULL + member-keyed INSERT RLS.
     // Derived from the parent conversation by the caller; see saveAssistantMessage.
@@ -6039,6 +6043,7 @@ async function dispatchSoleurGoInner(
   async function saveAssistantMessage(
     mode: PersistMode,
     text: string,
+    id?: string,
   ): Promise<void> {
     // #3603 W1 — Cross-tenant write-boundary sentinel. Post-migration 059,
     // RLS on `messages` requires `workspace_id` to be a workspace the caller
@@ -6059,7 +6064,7 @@ async function dispatchSoleurGoInner(
     // future caller can't silently produce an empty assistant row.
     if (!text) return;
 
-    const row = buildRow(mode, text, conversationId, conversationWorkspaceId, args.crmLead ? "cro" : undefined);
+    const row = buildRow(mode, text, conversationId, conversationWorkspaceId, args.crmLead ? "cro" : undefined, id);
     // PR-C §2.11 (#3244): tenant-scoped assistant-row INSERT. Reuses
     // the `tenant` minted at function entry (above the user-row INSERT) and
     // the `conversationWorkspaceId` read once there (mig 059 member-keyed RLS).
@@ -6077,7 +6082,31 @@ async function dispatchSoleurGoInner(
   const TOOL_PROGRESS_DEBOUNCE_MS = 5_000;
   const toolProgressLastSentAt = new Map<string, number>();
 
+  /**
+   * #14551: the conversation's status after a turn that stopped. Only over an active row, and only while this dispatch is the
+   * newest: a newer turn has set the row active for itself.
+   */
+  function writeTurnEndStatus(status: ChatTurnEndStatus): void {
+    if (args.persona === "support" || dispatchGeneration.get(conversationId) !== myGen) return;
+    const write = updateConversationFor(
+      userId,
+      conversationId,
+      { status },
+      { feature: "cc-dispatcher", op: "turn-end-status", onlyIfStatusIn: ["active"], expectMatch: false, deadline: true },
+    )
+      .then(
+        () => {},
+        // updateConversationFor has already mirrored a real error.
+        () => {},
+      )
+      .finally(() => {
+        if (_turnEndStatusWrites.get(conversationId) === write) _turnEndStatusWrites.delete(conversationId);
+      });
+    _turnEndStatusWrites.set(conversationId, write);
+  }
+
   const events: DispatchEvents = {
+    onTextSoFar: (text) => state.setText(text),
     onText: (text) => {
       // #3603 W8 — replace, not append. Mirrors chat-state-machine REPLACE
       // semantic so persisted content matches the UI's live render.
@@ -6423,11 +6452,15 @@ async function dispatchSoleurGoInner(
       // turn N's snapshot.
       const consumed = state.consumeForComplete();
       if (consumed === null) return;
+      const assistantMessageId = randomUUID();
       // Fire-and-forget — user already saw the streamed text; helper mirrors on failure.
       void saveAssistantMessage(
         { kind: "complete", usage: consumed.usage },
         consumed.text,
+        assistantMessageId,
       );
+      const endStatus = turn?.authFailure ? "failed" : turn?.status;
+      if (endStatus && !turn?.replaced) writeTurnEndStatus(endStatus);
       // task_completed inbox nudge (feat-severity-ranked-inbox #6007) — the
       // cc-soleur-go turn-boundary analog of the legacy startAgentSession emit
       // (arch review P1: this is the DOMINANT production path since #3270). Only
@@ -6438,8 +6471,9 @@ async function dispatchSoleurGoInner(
       // mirrors :3712). Shared helper so the two lineages cannot drift. Guarded
       // on workspacePath: an unresolved workspace can't attribute a workspace-
       // grain row, so skip the nudge rather than emit an unscoped one.
-      // #11086 — a turn that ended in a terminal sign-in failure is not a completion: no "finished" push or inbox card.
-      if (workspacePath && !turn?.authFailure) {
+      // #11086, #14551 — a turn that ended in a terminal sign-in failure, an error, a refusal or a cut answer is not a
+      // completion: no "finished" push or inbox card.
+      if (workspacePath && !turn?.authFailure && !turn?.failed) {
         void notifyTaskCompleted({
           userId,
           conversationId,
@@ -6452,6 +6486,21 @@ async function dispatchSoleurGoInner(
           // ring-stamps (ADR-059) and `delivered` means "OPEN chat socket,"
           // never "SSE enqueue succeeded."
           emit: defaultSendToClient,
+        });
+      } else if (
+        workspacePath &&
+        turn?.stopped &&
+        !turn.replaced &&
+        // `replaced` does not see a message that still waits for this dispatch to start.
+        dispatchGeneration.get(conversationId) === myGen &&
+        args.persona !== "support"
+      ) {
+        // The inbox item for a founder who has left the conversation. The id of the saved answer names the turn.
+        void notifyTaskStopped({
+          userId,
+          conversationId,
+          workspaceId: path.basename(workspacePath),
+          turnId: assistantMessageId,
         });
       }
       // Per-turn boundary → terminal stream event for the cc_router bubble.
@@ -6582,10 +6631,10 @@ async function dispatchSoleurGoInner(
     },
     onResult: (result) => {
       // #3603 W4 — capture per-turn cost telemetry for attachment to the
-      // assistant row that `onTextTurnEnd` writes. `totalCostUsd` is a
-      // per-turn delta (`soleur-go-runner.ts` `handleResultMessage` —
-      // `delta = msg.total_cost_usd ?? 0`), not a cumulative running total,
-      // so the value is safe to attach verbatim. The `turnIndex` tag pins
+      // assistant row that `onTextTurnEnd` writes. `totalCostUsd` is booked
+      // as a per-turn delta, but the SDK reports the running total of its
+      // session, so every turn after the first is over-counted (measured, see
+      // `ClaudeCostMarker.cost_usd`). The `turnIndex` tag pins
       // capture to the active turn so a stale callback arriving after the
       // bump cannot misattribute to a later row.
       state.captureUsage(state.currentTurnIndex(), result.totalCostUsd);
@@ -6630,16 +6679,8 @@ async function dispatchSoleurGoInner(
         conversationId,
         CC_ROUTER_LEADER_ID,
         userId,
-        result,
-        // Cost-attribution marker (plan Phase 1). The cc-soleur-go onResult
-        // callback contract (soleur-go-runner) forwards only the accumulated
-        // `{ totalCostUsd, usage }` — the SDKResultMessage's `modelUsage` is
-        // available one layer up but is not threaded through this callback, so
-        // the marker rides `model: null` here. Attribution gap (not an SDK
-        // limitation): the Phase-3 Admin per-model report is the authoritative
-        // per-model reconciliation; threading the model through the onResult
-        // payload is a tracked follow-up.
-        { source: "cc-soleur-go", model: null },
+        { totalCostUsd: result.totalCostUsd, usage: result.usage },
+        { source: "cc-soleur-go", model: result.model },
         leaseDelegationCtx,
       );
     },
@@ -6840,6 +6881,7 @@ async function dispatchSoleurGoInner(
   // session keeps the slot heartbeat fresh, so `find_stuck_active_…` would
   // never reap such a row). `expectMatch: false`: a mid-setup-deleted row is
   // silent-success; real errors still mirror inside the wrapper.
+  await _turnEndStatusWrites.get(conversationId);
   await updateConversationFor(
     userId,
     conversationId,

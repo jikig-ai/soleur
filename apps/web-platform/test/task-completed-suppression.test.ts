@@ -12,6 +12,7 @@ import type { ClientSession } from "../server/ws-handler";
 
 const {
   mockFrom,
+  mockInsert,
   mockInsertSingle,
   mockPushSelectEq,
   mockAdminGetUserById,
@@ -20,6 +21,7 @@ const {
   mockSetVapidDetails,
 } = vi.hoisted(() => ({
   mockFrom: vi.fn(),
+  mockInsert: vi.fn(),
   mockInsertSingle: vi.fn(),
   mockPushSelectEq: vi.fn(),
   mockAdminGetUserById: vi.fn(),
@@ -76,7 +78,7 @@ vi.mock("@/server/observability", () => ({
   mirrorWithDebounce: vi.fn(),
 }));
 
-import { notifyTaskCompleted } from "../server/notifications";
+import { notifyTaskCompleted, notifyTaskStopped } from "../server/notifications";
 import { sessions } from "../server/session-registry";
 
 const USER_ID = "11111111-1111-1111-1111-111111111111";
@@ -98,12 +100,11 @@ function wireSupabase() {
   });
   mockResendSend.mockResolvedValue({ data: { id: "email-1" }, error: null });
 
+  mockInsert.mockReturnValue({ select: () => ({ single: mockInsertSingle }) });
   mockFrom.mockImplementation((table: string) => {
     if (table === "inbox_item") {
       return {
-        insert: () => ({
-          select: () => ({ single: mockInsertSingle }),
-        }),
+        insert: mockInsert,
       };
     }
     if (table === "push_subscriptions") {
@@ -227,5 +228,43 @@ describe("notifyTaskCompleted suppression seam", () => {
     ).resolves.toBeUndefined();
     expect(mockFrom).toHaveBeenCalledWith("push_subscriptions");
     expect(mockResendSend).toHaveBeenCalled();
+  });
+});
+
+describe("notifyTaskStopped", () => {
+  const stopped = { userId: USER_ID, conversationId: CONV_ID, workspaceId: "ws-1", turnId: "turn-1" };
+
+  it("adds one item for the founder who ran the turn, and sends the nudge", async () => {
+    await notifyTaskStopped(stopped);
+
+    expect(mockInsert).toHaveBeenCalledExactlyOnceWith({
+      workspace_id: "ws-1",
+      user_id: USER_ID,
+      severity: "info",
+      source: "system",
+      title: "Soleur stopped before finishing your request",
+      source_ref: { path: `/dashboard/chat/${CONV_ID}` },
+      dedup_key: `task-stopped:${USER_ID}:turn-1`,
+    });
+    expect(mockResendSend).toHaveBeenCalledOnce();
+  });
+
+  it("does nothing when the founder has the conversation open", async () => {
+    sessions.set(USER_ID, fakeViewingSession(CONV_ID));
+    await notifyTaskStopped(stopped);
+    expect(mockFrom).not.toHaveBeenCalled();
+    expect(mockResendSend).not.toHaveBeenCalled();
+  });
+
+  it("notifies a founder who has another conversation open", async () => {
+    sessions.set(USER_ID, fakeViewingSession(OTHER_CONV_ID));
+    await notifyTaskStopped(stopped);
+    expect(mockInsert).toHaveBeenCalledOnce();
+  });
+
+  it("sends no second nudge for the same turn", async () => {
+    mockInsertSingle.mockResolvedValue({ data: null, error: { code: "23505" } });
+    await notifyTaskStopped(stopped);
+    expect(mockResendSend).not.toHaveBeenCalled();
   });
 });

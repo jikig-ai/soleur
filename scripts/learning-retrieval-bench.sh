@@ -525,12 +525,11 @@ anthropic_paraphrase() {
     rc=$(printf '%s' "$resp" | awk -F: '/^__HTTP_STATUS__:/{print $2}' | tr -d ' ')
     body=$(printf '%s' "$resp" | sed '/^__HTTP_STATUS__:/d')
     if [[ "$rc" =~ ^2[0-9][0-9]$ ]]; then
-      text=$(printf '%s' "$body" | jq -r 'first(.content[]? | select(.type == "text") | .text | strings) // empty' 2>/dev/null || echo "")
+      text=$(printf '%s' "$body" | jq -r '[.content[]? | select(.type == "text") | .text | strings] | last // empty' 2>/dev/null || echo "")
       stop_reason=$(printf '%s' "$body" | jq -r '.stop_reason // empty' 2>/dev/null || echo "")
-      if [[ -n "$text" ]]; then
-        if [[ "$stop_reason" == "max_tokens" ]]; then
-          echo "warn: stop_reason=max_tokens — paraphrase may be truncated" >&2
-        fi
+      if [[ -n "$text" && "$stop_reason" != "end_turn" ]]; then
+        echo "warn: unfinished paraphrase (stop_reason=${stop_reason//[^a-z_]/}), not used" >&2
+      elif [[ -n "$text" ]]; then
         # MANDATORY newline strip (Sharp Edges: multi-line paraphrase breaks grep -F).
         printf '%s' "$text" | tr -d '\n\r' | tr -s ' '
         return 0

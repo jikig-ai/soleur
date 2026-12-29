@@ -183,7 +183,7 @@ export { KILL_ESCALATION_MS } from "./_cron-claude-eval-substrate";
 // Originally mirrored .github/workflows/scheduled-community-monitor.yml
 // `claude_args` (--max-turns 50). Raised to 80 on 2026-06-03 — see the
 // TURN BUDGET rationale above MAX_TURN_DURATION_MS.
-//   --model claude-sonnet-5-5
+//   --model claude-sonnet-5-6
 //   --max-turns 80
 //   --allowedTools Bash
 //   --disallowedTools COMMUNITY_DISALLOWED_TOOLS (#7122)

@@ -2,7 +2,7 @@
 
 Copy everything under **Brief** below WHOLE into every review seat brief and every fix-agent brief (ja-sk-01). Fill only the bracketed fields; never reword, drop or reorder a numbered item. The lead's reasons for each line live in the §Briefing bullets of [risk-tier-and-fix-rounds.md](risk-tier-and-fix-rounds.md); `plugins/soleur/skills/review/test/seat-brief-base.test.sh` pins the safety lines whole and exactly once.
 
-`guard-scope: yes` is exactly the ADR-339 guard's scope: the `soleur:engineering:review:*` seats and `soleur:engineering:research:git-history-analyzer`. Fix agents and the general-purpose structural seat are `guard-scope: no`. The canary (item 1) runs only when `guard-scope: yes` and `guard: active`; outside the guard's scope it would always print and abort a healthy review. On OpenCode, item 1 includes separate direct shell and top-level execute evidence.
+`guard-scope: yes` is exactly the ADR-339 guard's scope: the `soleur:engineering:review:*` seats and `soleur:engineering:research:git-history-analyzer`. Fix agents and every seat that runs as `general-purpose` (`structural-enumeration`, `nextjs-react`) are `guard-scope: no`: set it from the seat's agent type, not from its name. The canary (item 1) runs only when `guard-scope: yes` and `guard: active`; outside the guard's scope it would always print and abort a healthy review. On OpenCode, item 1 includes separate direct shell and top-level execute evidence.
 
 ## Brief
 
@@ -45,4 +45,5 @@ Copy everything under **Brief** below WHOLE into every review seat brief and eve
    Never start background shell work or a Monitor, and never end a turn while your own background work runs.
    Run each suite in one foreground Bash call with a timeout of at most 300000 ms; a suite that does not finish is `UNVERIFIED: <suite> (timeout under load=<1m>/<cores>)` in your Not verified: list, never waited on.
    Run only the suites your question names; the battery, group or affected runs and ratchet-lane members belong to the lead, which runs each once per head.
+   Put `NO_UPDATE_NOTIFIER=1 npm_config_update_notifier=false` before every `npm`, `npx` or `node_modules/.bin` command, so that no suite contacts the registry.
    Write the final reply only after the findings file exists.

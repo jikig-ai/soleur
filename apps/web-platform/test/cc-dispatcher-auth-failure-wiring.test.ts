@@ -14,6 +14,7 @@ const {
   mockMessagesInsert,
   mockUpdateConversationFor,
   mockNotifyTaskCompleted,
+  mockNotifyTaskStopped,
 } = vi.hoisted(() => ({
   mockReportSilentFallback: vi.fn(),
   mockMirrorP0Deduped: vi.fn(),
@@ -23,6 +24,7 @@ const {
   mockMessagesInsert: vi.fn().mockResolvedValue({ error: null }),
   mockUpdateConversationFor: vi.fn().mockResolvedValue({ ok: true }),
   mockNotifyTaskCompleted: vi.fn(),
+  mockNotifyTaskStopped: vi.fn(),
 }));
 
 vi.mock("@/server/observability", async () => {
@@ -93,7 +95,7 @@ vi.mock("@/server/logger", () => ({
 
 vi.mock("@/server/notifications", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/server/notifications")>();
-  return { ...actual, notifyTaskCompleted: mockNotifyTaskCompleted, notifyOfflineUser: vi.fn() };
+  return { ...actual, notifyTaskCompleted: mockNotifyTaskCompleted, notifyTaskStopped: mockNotifyTaskStopped, notifyOfflineUser: vi.fn() };
 });
 
 vi.mock("@/server/workspace-binding-gate", async (importOriginal) => ({
@@ -309,5 +311,169 @@ describe("cc-dispatcher — runner events for a terminal sign-in failure (#11086
   it("positive control: an ordinary completed turn IS announced", async () => {
     await runTurn("command_center", false);
     expect(mockNotifyTaskCompleted).toHaveBeenCalledTimes(1);
+  });
+
+  it("a refused or cut turn keeps its text and its stream_end, and is not announced as finished (#14551)", async () => {
+    __setCcRunnerForTests(
+      stubRunner(async ({ events }) => {
+        events.onText("partial\n\nour copy");
+        events.onResult({ totalCostUsd: 0, usage: { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }, model: null });
+        events.onTextTurnEnd({ authFailure: false, failed: true });
+      }),
+    );
+    const sendToClient = vi.fn().mockReturnValue(true);
+    await dispatchSoleurGo({ ...BASE, persona: "command_center", sendToClient });
+    expect(mockNotifyTaskCompleted).not.toHaveBeenCalled();
+    expect(frames(sendToClient).map((x) => x.type)).toEqual(expect.arrayContaining(["stream", "stream_end"]));
+    const assistantRows = mockMessagesInsert.mock.calls.map(([row]) => row).filter((r) => r?.role === "assistant");
+    expect(assistantRows.map((r) => r.content)).toEqual(["partial\n\nour copy"]);
+  });
+});
+
+describe("cc-dispatcher: what a turn's end leaves behind (#14551)", () => {
+  /** The conversation row: a guarded write lands only when the guard allows the status before it. */
+  let row: { status: string };
+  beforeEach(() => {
+    vi.clearAllMocks();
+    __resetDispatcherForTests();
+    row = { status: "completed" };
+    mockFetchUserWorkspacePath.mockResolvedValue("/tmp/ws-auth");
+    mockMessagesInsert.mockResolvedValue({ error: null });
+    mockUpdateConversationFor.mockImplementation(async (_user, _conversation, patch, opts) => {
+      if (patch.status && (!opts.onlyIfStatusIn || opts.onlyIfStatusIn.includes(row.status))) row.status = patch.status;
+      return { ok: true };
+    });
+  });
+
+  type Events = Record<string, (...a: unknown[]) => void>;
+  const assistantRows = () => mockMessagesInsert.mock.calls.map(([r]) => r).filter((r) => r?.role === "assistant");
+  const settle = () => new Promise((r) => setTimeout(r, 0));
+  async function runTurn(turnEnd: unknown, opts: { persona?: "command_center" | "support"; before?: () => void } = {}) {
+    __setCcRunnerForTests(
+      stubRunner(async ({ events }) => {
+        events.onText("partial\n\ncopy");
+        opts.before?.();
+        events.onTextTurnEnd(turnEnd);
+      }),
+    );
+    await dispatchSoleurGo({ ...BASE, persona: opts.persona ?? "command_center", sendToClient: vi.fn().mockReturnValue(true) });
+    await settle();
+  }
+
+  it.each(["waiting_for_user", "failed"] as const)("a stopped turn: the row is %s, the answer is saved, one inbox item", async (status) => {
+    await runTurn({ authFailure: false, failed: true, status, stopped: true });
+    expect(row.status).toBe(status);
+    expect(assistantRows().map((r) => r.content)).toEqual(["partial\n\ncopy"]);
+    expect(mockNotifyTaskStopped.mock.calls).toEqual([
+      [{ userId: BASE.userId, conversationId: BASE.conversationId, workspaceId: "ws-auth", turnId: assistantRows()[0].id }],
+    ]);
+    expect(mockNotifyTaskCompleted).not.toHaveBeenCalled();
+  });
+
+  it("a sign-in failure: the row is failed, and no inbox item", async () => {
+    await runTurn({ authFailure: true, failed: true });
+    expect(row.status).toBe("failed");
+    expect(mockNotifyTaskStopped).not.toHaveBeenCalled();
+  });
+
+  it("an ordinary turn keeps its status and is only announced as finished", async () => {
+    await runTurn({ authFailure: false });
+    expect(row.status).toBe("active");
+    expect(mockNotifyTaskCompleted).toHaveBeenCalledTimes(1);
+    expect(mockNotifyTaskStopped).not.toHaveBeenCalled();
+  });
+
+  it("support chat: no status and no inbox item", async () => {
+    await runTurn({ authFailure: false, failed: true, status: "failed", stopped: true }, { persona: "support" });
+    expect(row.status).toBe("active");
+    expect(mockNotifyTaskStopped).not.toHaveBeenCalled();
+  });
+
+  it("an unresolved workspace: no inbox item, but the status is written", async () => {
+    mockFetchUserWorkspacePath.mockRejectedValue(new Error("unresolved"));
+    await runTurn({ authFailure: false, failed: true, status: "failed", stopped: true });
+    expect(row.status).toBe("failed");
+    expect(mockNotifyTaskStopped).not.toHaveBeenCalled();
+  });
+
+  it("a row that is no longer active keeps its status", async () => {
+    await runTurn({ authFailure: false, failed: true, status: "failed", stopped: true }, { before: () => void (row.status = "completed") });
+    expect(row.status).toBe("completed");
+  });
+
+  it("a turn that the next message replaced writes no status and makes no inbox item", async () => {
+    await runTurn({ authFailure: false, failed: true, status: "failed", stopped: true, replaced: true });
+    expect(row.status).toBe("active");
+    expect(mockNotifyTaskStopped).not.toHaveBeenCalled();
+    await runTurn({ authFailure: true, failed: true, replaced: true });
+    expect(row.status).toBe("active");
+  });
+
+  it("a stopped turn makes no inbox item when the next message is already waiting for it to start", async () => {
+    let next: Promise<unknown> | undefined;
+    let turns = 0;
+    const dispatch = () => dispatchSoleurGo({ ...BASE, persona: "command_center", sendToClient: vi.fn().mockReturnValue(true) });
+    __setCcRunnerForTests(
+      stubRunner(async ({ events }) => {
+        if (++turns > 1) return;
+        next = dispatch();
+        await vi.waitFor(() => expect(mockMessagesInsert.mock.calls.filter(([r]) => r?.role === "user").length).toBeGreaterThan(1));
+        await settle();
+        events.onText("copy");
+        events.onTextTurnEnd({ authFailure: false, failed: true, status: "failed", stopped: true });
+      }),
+    );
+    await dispatch();
+    await next;
+    await settle();
+    expect(mockNotifyTaskStopped).not.toHaveBeenCalled();
+    expect(row.status).toBe("active");
+  });
+
+  it("the end of an older dispatch does not touch the row of a newer one", async () => {
+    let older: Events | undefined;
+    __setCcRunnerForTests(
+      stubRunner(async ({ events }) => {
+        older ??= events;
+      }),
+    );
+    const dispatch = () => dispatchSoleurGo({ ...BASE, persona: "command_center", sendToClient: vi.fn().mockReturnValue(true) });
+    await dispatch();
+    await dispatch();
+    older?.onText("partial");
+    older?.onTextTurnEnd({ authFailure: false, failed: true, status: "failed", stopped: true });
+    await settle();
+    expect(row.status).toBe("active");
+  });
+
+  it("only the status write at a turn's end has a deadline, because the next turn waits for it", async () => {
+    await runTurn({ authFailure: false, failed: true, status: "failed", stopped: true });
+    const writes = mockUpdateConversationFor.mock.calls.filter(([, , patch]) => patch.status).map(([, , patch, opts]) => [patch.status, opts.deadline]);
+    expect(writes).toEqual([["active", undefined], ["failed", true]]);
+  });
+
+  it("a slow status write of one turn is over before the next turn makes the row active", async () => {
+    let release = () => {};
+    const slow = new Promise<void>((r) => {
+      release = r;
+    });
+    const plain = mockUpdateConversationFor.getMockImplementation()!;
+    mockUpdateConversationFor.mockImplementation(async (user, conversation, patch, opts) => {
+      if (patch.status === "failed") await slow;
+      return plain(user, conversation, patch, opts);
+    });
+    const writes = () => mockUpdateConversationFor.mock.calls.map((c) => c[2].status).filter(Boolean);
+    await runTurn({ authFailure: false, failed: true, status: "failed", stopped: true });
+    expect(writes()).toEqual(["active", "failed"]);
+    __setCcRunnerForTests(stubRunner(async () => {}));
+    const next = dispatchSoleurGo({ ...BASE, persona: "command_center", sendToClient: vi.fn().mockReturnValue(true) });
+    // The message is saved right before the write, so the dispatch has come that far.
+    const userRows = () => mockMessagesInsert.mock.calls.map(([r]) => r).filter((r) => r?.role === "user");
+    await vi.waitFor(() => expect(userRows()).toHaveLength(2));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(writes()).toEqual(["active", "failed"]);
+    release();
+    await next;
+    expect(row.status).toBe("active");
   });
 });

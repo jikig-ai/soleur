@@ -1657,7 +1657,7 @@ describe("spawnClaudeEval — stdout tail capture (#4773 PR-A)", () => {
     costMarkerMock.mockReset();
     const resultLine = JSON.stringify({
       type: "result", subtype: "error_max_budget_usd", is_error: true, num_turns: 7,
-      result: "stopped", total_cost_usd: 2.5, modelUsage: { "claude-sonnet-5-5": {} }, permission_denials: [],
+      result: "stopped", total_cost_usd: 2.5, modelUsage: { "claude-sonnet-5-6": {} }, permission_denials: [],
     });
     const spawnCwd = installFakeClaudeBin(`process.stdout.write(${JSON.stringify(resultLine)} + "\\n");`);
     await runFakeEval(spawnCwd);
@@ -1735,6 +1735,22 @@ describe("spawnClaudeEval — stdout tail capture (#4773 PR-A)", () => {
     const res = await runCapturing(installFakeClaudeBin(`process.stdout.write("Error: Reached max turns (80)\\n");`));
     expect(res.finalMessage).toBeUndefined();
     expect(res.finalMessageTruncated).toBeUndefined();
+  });
+
+  // The CLI ends a cut run on `stop_sequence` and names the cut in `api_error` (measured, #14551).
+  it.each([
+    [{ is_error: true, stop_reason: "refusal" }, "refusal"],
+    [{ is_error: true, stop_reason: "stop_sequence", api_error: "max_output_tokens" }, "max_tokens"],
+    [{ is_error: true, stop_reason: "max_tokens" }, "max_tokens"],
+    [{ is_error: true, stop_reason: "model_context_window_exceeded" }, "model_context_window_exceeded"],
+    [{ is_error: true, stop_reason: "schema_enforcement_failed" }, "schema_enforcement_failed"],
+    [{ is_error: true, subtype: "error_max_turns", stop_reason: "tool_use" }, undefined],
+    [{ stop_reason: "end_turn" }, undefined],
+    [{ stop_reason: "new_reason" }, undefined],
+    [{}, undefined],
+  ])("a result event with %j has unfinishedStop %s", async (extra, stop) => {
+    const res = await runFakeEval(installFakeClaudeBin(emitLine(resultEvent("x", extra))));
+    expect(res.unfinishedStop).toBe(stop);
   });
 
   it("#7122: a result EVENT without a string `result` (error_max_turns) is also absent, not the two-character empty-string stand-in", async () => {
@@ -1912,7 +1928,7 @@ describe("parseClaudeResultLine (AC4 — result-event cost capture)", () => {
     result: "stopped: budget",
     total_cost_usd: 4.02,
     usage: { input_tokens: 10, output_tokens: 20, cache_read_input_tokens: 30, cache_creation_input_tokens: 40 },
-    modelUsage: { "claude-opus-5-5": { costUSD: 4.02 } },
+    modelUsage: { "claude-opus-5-6": { costUSD: 4.02 } },
   });
 
   it("#8611: parses is_error, subtype and num_turns from the result event", () => {

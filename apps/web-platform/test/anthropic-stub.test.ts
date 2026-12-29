@@ -19,11 +19,11 @@ async function start(opts?: AnthropicStubOptions) {
 describe("anthropic stub: what it records", () => {
   it("records method, path and parsed body of every request, in order", async () => {
     const s = await start();
-    await (await s.post({ model: "claude-opus-5-5", max_tokens: 128000 })).text();
+    await (await s.post({ model: "claude-opus-5-6", max_tokens: 128000 })).text();
     await (await fetch(`${s.base}/api/hello`)).text();
     await (await s.post("not json")).text();
     expect(s.stub.recorded()).toEqual([
-      { method: "POST", path: "/v1/messages?beta=true", body: { model: "claude-opus-5-5", max_tokens: 128000 } },
+      { method: "POST", path: "/v1/messages?beta=true", body: { model: "claude-opus-5-6", max_tokens: 128000 } },
       { method: "GET", path: "/api/hello", body: undefined },
       { method: "POST", path: "/v1/messages?beta=true", body: undefined },
     ]);
