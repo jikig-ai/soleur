@@ -4,9 +4,10 @@
 import type { ReapRootLabel } from "./workspace-resolver";
 
 /**
- * The `op` tag of the Art. 17 local working-tree erasure failure. Emitted by BOTH
- * account-delete (`feature: account-delete`) and repo/disconnect
- * (`feature: repo-disconnect`); `sentry_alert.art17_workspace_tree_erasure_incomplete`
+ * The `op` tag of the Art. 17 local working-tree erasure failure. Emitted by account-delete
+ * (`feature: account-delete`), repo/disconnect (`feature: repo-disconnect`) and, for a leftover copy
+ * that a session start could not delete, stale-workspace-copy (`feature: stale-copy-after-disconnect`;
+ * there the session can be refused); `sentry_alert.art17_workspace_tree_erasure_incomplete`
  * pages on this op regardless of feature.
  */
 export const WORKSPACE_TREE_ERASURE_OP = "workspace-tree-erasure";

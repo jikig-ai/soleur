@@ -703,7 +703,8 @@ resource "sentry_alert" "art17_erasure_incomplete" {
 # erasure. `deleteWorkspace` reaps WORKSPACES_ROOT/<id> and WORKTREE_ROOT/<id>; a root it cannot
 # remove (or a tree only MOVED ASIDE to `<id>.orphaned-<ts>`) is mirrored as op=workspace-tree-
 # erasure by account-delete (feature=account-delete) AND repo/disconnect (feature=repo-disconnect)
-# while the caller still succeeds, so the filter is the OP ALONE. Triggers/actions copy the rule
+# while the caller still succeeds, and by a session start that could not delete a leftover copy
+# (feature=stale-copy-after-disconnect, #14806; that session can be refused), so the filter is the OP ALONE. Triggers/actions copy the rule
 # above (re-pages per event). Distinct `frequency_minutes = 38` avoids Sentry POST-time
 # exact-duplicate dedup (taken: 5,10-37,60-63,120,240,1440-1442; keyed on action shape +
 # frequency, NOT conditions). Contract: test/sentry-git-data-pin-fault-alert-op-contract.test.ts.

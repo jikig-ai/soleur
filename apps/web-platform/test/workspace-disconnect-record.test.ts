@@ -1,11 +1,11 @@
-// #14806 (CTO ruling Q7): the one reader of workspaces.repo_disconnected_at. Any failure is "could not read", which the
+// #14806 (CTO rulings Q7 and review D1): reads workspaces.repo_disconnected_at, twice when the first attempt fails. Any failure is "could not read", which the
 // caller treats as "delete nothing".
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 const h = vi.hoisted(() => ({ result: vi.fn(), select: vi.fn(), eq: vi.fn(), warn: vi.fn(), create: vi.fn() }));
-vi.mock("@/lib/supabase/service", () => ({ createServiceClient: h.create }));
+vi.mock("@/lib/supabase/service", () => ({ getServiceClient: h.create }));
 vi.mock("@/server/observability", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/server/observability")>()),
   mirrorWarnWithDebounce: h.warn,
@@ -14,6 +14,7 @@ process.env.SENTRY_USERID_PEPPER ??= "test-pepper";
 import { readRepoDisconnectedAt } from "@/server/workspace-disconnect-record";
 
 const ID = "abcdef01-2222-4333-8444-5555555555ab";
+afterEach(() => vi.useRealTimers());
 beforeEach(() => {
   vi.resetAllMocks();
   h.create.mockReturnValue({
@@ -44,6 +45,34 @@ describe("readRepoDisconnectedAt", () => {
     expect(h.warn).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(h.warn.mock.calls[0].slice(0, 2))).not.toContain(ID);
   });
+});
+
+describe("a second attempt", () => {
+  it("a read that fails once is tried again, without a report", async () => {
+    h.result
+      .mockResolvedValueOnce({ data: null, error: { code: "57014", message: "canceling" } })
+      .mockResolvedValue({ data: { repo_disconnected_at: "2026-12-29T10:00:00Z" }, error: null });
+    expect(await readRepoDisconnectedAt(ID)).toEqual({ ok: true, atMs: Date.parse("2026-12-29T10:00:00Z") });
+    expect(h.warn).not.toHaveBeenCalled();
+  });
+
+  it("a database that never answers holds the session for less than five seconds", async () => {
+    const signals: AbortSignal[] = [];
+    h.create.mockReturnValue({
+      from: () => ({ select: () => ({ eq: () => ({ maybeSingle: () => ({
+        abortSignal: (signal: AbortSignal) => {
+          signals.push(signal);
+          return new Promise((resolve) =>
+            signal.addEventListener("abort", () => resolve({ data: null, error: { code: "", message: "aborted" } })));
+        },
+      }) }) }) }),
+    });
+    const t0 = Date.now();
+    expect(await readRepoDisconnectedAt(ID)).toEqual({ ok: false });
+    expect(Date.now() - t0).toBeLessThan(5_000);
+    expect(signals).toHaveLength(2);
+    expect(h.warn).toHaveBeenCalledTimes(1);
+  }, 10_000);
 });
 
 describe("service-role boundary", () => {

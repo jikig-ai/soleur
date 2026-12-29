@@ -276,7 +276,7 @@ export async function POST(request: Request) {
       );
     }
 
-    // #14806: from here until the background clone settles, a session starting on this host must not delete the copy this
+    // #14806: from here until the background clone has finished, a session starting on this host must not delete the copy this
     // setup writes. Same tick as the check above.
     releaseProvision = beginWorkspaceProvision(activeWorkspaceId);
 
@@ -426,6 +426,9 @@ export async function POST(request: Request) {
         // fires — i.e. AFTER triggerHeadlessSync's keyless presence-gate passes.
         // Keyless users never pull the SDK graph (restores the pre-extraction
         // ordering the setup-route tests assert).
+        // #14806: the clone is finished, so the hold ends here. The first sync is a session of its own: when this host still
+        // has a session copy of the earlier repository, that session has to replace it, which the hold would refuse.
+        releaseProvision();
         await triggerHeadlessSync(user.id, repoUrl, {
           startAgentSession: async (...args) => {
             const { startAgentSession } = await import("@/server/agent-runner");

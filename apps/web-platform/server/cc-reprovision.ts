@@ -131,9 +131,11 @@ export async function reprovisionWorkspaceOnDispatch(
         workspaceId: activeWorkspaceId,
         workspacePath,
         feature: "cc-dispatcher",
-        ownKey: ccTreeSessionKey(userId, opts.warmTurnOf),
-        // A deleted copy makes this turn a new session, so a pause on new sessions applies to it.
-        refuse: () => newAgentSessionsRefused({ userId }),
+        warm: {
+          ownKey: ccTreeSessionKey(userId, opts.warmTurnOf),
+          // A deleted copy makes this turn a new session, so a pause on new sessions applies to it.
+          refuse: () => newAgentSessionsRefused({ userId }),
+        },
       });
       if (outcome !== "kept") {
         if (observe) observe.staleCopy = outcome;

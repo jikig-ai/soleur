@@ -588,6 +588,7 @@ import {
   __setCcRunnerForTests,
   getCcRegisteredApprovalTools,
   getCcRegisteredReadTools,
+  __registerCcWorktreeLeaseForTests,
   handleCcCloseQuery,
   realSdkQueryFactory,
   reResolveWarmWebEgress,
@@ -595,6 +596,7 @@ import {
 import { ensureWorkspaceDirExists } from "@/server/ensure-workspace-repo";
 import { beginWorkspaceProvision } from "@/server/workspace-reap-guard";
 import { __resetWorkspaceTreeSessionsForTests, workspaceTreeSessions } from "@/server/workspace-tree-sessions";
+import { __resetStaleCopyMemoryForTests } from "@/server/stale-workspace-copy";
 import { ccPushPromptAddendum } from "@/server/cc-github-push";
 import { CHAIN_REFUSED_STAGES, egressChainStatus } from "@/server/egress-chain";
 import { BROKER_LIVE_PROMPT_ADDENDUM } from "@/server/credential-broker/vend-agent-text";
@@ -797,6 +799,7 @@ describe("realSdkQueryFactory — cc-soleur-go SDK binding", () => {
     beforeEach(() => {
       __resetDispatcherForTests();
       __resetWorkspaceTreeSessionsForTests();
+      __resetStaleCopyMemoryForTests();
       root = mkdtempSync(join(tmpdir(), "soleur-cc-leftover-"));
       process.env.WORKSPACES_ROOT = root;
       delete process.env.WORKTREE_ROOT;
@@ -859,6 +862,37 @@ describe("realSdkQueryFactory — cc-soleur-go SDK binding", () => {
       for (const s of workspaceTreeSessions(WS)) s.stop(true);
       await vi.waitFor(() => expect(ids()).toEqual([]));
       expect(closeConversation.mock.calls).toEqual([["conv-old", "workspace-stale"], ["conv-old", "workspace-recloned"]]);
+    });
+
+    it("stays registered until its last save ends, and cannot cancel the same conversation's next start", async () => {
+      mockReadDisconnectedAt.mockResolvedValue({ ok: true, atMs: null });
+      const closeConversation = vi.fn();
+      // biome-ignore lint/suspicious/noExplicitAny: minimal runner stub
+      __setCcRunnerForTests({ closeConversation } as any);
+      await realSdkQueryFactory(makeArgs({ conversationId: "conv-x" }));
+      let saved: () => void = () => {};
+      __registerCcWorktreeLeaseForTests("user-1", "conv-x", {
+        leaseGeneration: 1,
+        release: () => new Promise<void>((r) => (saved = r)),
+        detach: vi.fn(),
+      });
+      handleCcCloseQuery({ conversationId: "conv-x", userId: "user-1", reason: "workspace-stale" });
+      await new Promise((r) => setTimeout(r, 20));
+      expect(ids()).toEqual(["cc:user-1:conv-x"]);
+
+      // The copy is a leftover now. The conversation starts again, and so does another one, while the save still runs.
+      mockReadDisconnectedAt.mockResolvedValue({ ok: true, atMs: lstatSync(copy).birthtimeMs + 11 * 60_000 });
+      const starts = Promise.all([
+        realSdkQueryFactory(makeArgs({ conversationId: "conv-x" })),
+        realSdkQueryFactory(makeArgs({ conversationId: "conv-y" })),
+      ]);
+      await new Promise((r) => setTimeout(r, 20));
+      expect(existsSync(copy)).toBe(true);
+      saved();
+      await starts;
+      expect(closeConversation).not.toHaveBeenCalled();
+      expect(existsSync(copy)).toBe(false);
+      expect(ids().sort()).toEqual(["cc:user-1:conv-x", "cc:user-1:conv-y"]);
     });
 
     it("a start that fails after the step is no longer registered", async () => {

@@ -194,6 +194,7 @@ at most an 8-hex peppered prefix of the workspace id, never the id itself.
 | `request-stale-owner` | a request older than 24 h is still not owner-gone. The message names both causes ("live user rows: an aborted delete cascade; or a member row awaiting finalize's retain mark"); tell them apart with the [stale-owner query](#stale-owner-query) |
 | `request-retained-late-member` | finalize marked a request retained because a member joined after account-delete's last membership read (hourly; `extra.retained` is the count, no id). Action: [Late-member retain](#late-member-retain) |
 | `table-absent` | migration 195 or 196 is not applied on this database (197 alone missing shows as `heartbeat_absent`; see `table_absent` above) |
+| `leftover-not-deleted` | not an account deletion. A session start found a working copy older than the workspace's last repository disconnect or change and could not delete it (`feature=stale-copy-after-disconnect`, `server/stale-workspace-copy.ts`). Unless the copy was only moved aside (`extra.failures` says `moved-aside`), the workspace's users are refused on that host until a later start can delete it. `extra.surface` names the dispatcher. Every start tries again, so a repeat means the cause persists: read the `Workspace root reap failed` lines of that host in Better Stack |
 | `pepper-unset` | the HMAC pepper is missing, so id prefixes cannot be correlated |
 
 `membership-read-failed`, by `extra.phase`:

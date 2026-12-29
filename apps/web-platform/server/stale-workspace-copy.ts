@@ -1,10 +1,11 @@
 import { lstatSync } from "node:fs";
 import { endApprovedPushRuns } from "./approved-push-runs";
+import { createChildLogger } from "./logger";
 import { mirrorWarnWithDebounce, reportSilentFallback } from "./observability";
 import { REPO_CLONING_MSG, RepoNotReadyError } from "./repo-readiness";
 import { deleteWorkspace } from "./workspace";
-import { probeCopyAge } from "./workspace-copy-age";
-import { readRepoDisconnectedAt } from "./workspace-disconnect-record";
+import { classifyCopyAge, type CopyAge, probeCopyAge } from "./workspace-copy-age";
+import { readRepoDisconnectedAt, type RepoDisconnectedRead } from "./workspace-disconnect-record";
 import { WorkspaceNotReadyError } from "./workspace-not-ready";
 import { withWorkspacePermissionLock } from "./workspace-permission-lock";
 import { WORKSPACE_TREE_ERASURE_OP, WorkspaceReapError } from "./workspace-reap-error";
@@ -17,10 +18,34 @@ import {
   type WorkspaceTreeSession,
 } from "./workspace-tree-sessions";
 
+const log = createChildLogger("stale-workspace-copy");
 const FEATURE = "stale-copy-after-disconnect";
 
 /** How long the sessions that work in the leftover get to stop. After that nothing is deleted. */
 export const STALE_COPY_STOP_WAIT_MS = 5_000;
+
+/**
+ * What this process knows about a workspace's copy beyond its folder time (cto-ruling-pr-1b-1-review.md D1, D6). On
+ * globalThis, because the server bundle and the Next.js bundle load separate copies of this module. Never cleared: a new
+ * folder is newer than the mark, and a new disconnect has a new time.
+ */
+interface CopyMemory {
+  /** The last time a session opened the copy while the disconnect time could not be read. */
+  openedUnverifiedAt?: number;
+  /** The disconnect time that the copy at the path was found newer than, or replaced for. */
+  checkedAgainst?: number;
+}
+const MEMORY = Symbol.for("soleur.staleCopyMemory");
+const g = globalThis as typeof globalThis & { [MEMORY]?: Map<string, CopyMemory> };
+const memory = (g[MEMORY] ??= new Map<string, CopyMemory>());
+function remember(workspaceId: string, facts: CopyMemory): void {
+  const id = workspaceId.toLowerCase();
+  memory.set(id, { ...memory.get(id), ...facts });
+}
+
+export function __resetStaleCopyMemoryForTests(): void {
+  memory.clear();
+}
 
 export interface StaleCopyStep {
   /** Membership-verified. */
@@ -28,12 +53,15 @@ export interface StaleCopyStep {
   workspacePath: string;
   /** Which dispatcher runs the step, for the reports. */
   feature: "agent-runner" | "cc-dispatcher";
-  /** The session that starts. Absent on a turn of a session that is already registered. */
+  /** The session that starts. Absent on a turn of a session that is already registered, and before a download. */
   enter?: WorkspaceTreeSession;
-  /** The registered key of the conversation whose turn this is: its session is stopped with `own: true`. */
-  ownKey?: string;
-  /** Read only when there is a leftover, before anything stops. `true` leaves everything as it is. */
-  refuse?: () => Promise<boolean>;
+  /** Set on a turn of a session that is already running. */
+  warm?: {
+    /** Its registered key: that session is stopped with `own: true`. */
+    ownKey: string;
+    /** Read only when there is a leftover, before anything stops. `true` leaves everything as it is. */
+    refuse: () => Promise<boolean>;
+  };
 }
 
 /**
@@ -42,6 +70,8 @@ export interface StaleCopyStep {
  */
 export interface StaleCopyResult {
   outcome: "kept" | "replaced" | "refused";
+  /** When the repository was last disconnected or changed. `null`: never, or not known. */
+  disconnectedAtMs: number | null;
   leave: () => void;
 }
 
@@ -51,44 +81,78 @@ export interface StaleCopyResult {
  * cto-ruling-pr-1b-1.md Q1 to Q9). Runs before the folder is ensured and before the write lease, whether or not a repository
  * is connected.
  *
- * Throws `RepoNotReadyError` while a repository setup runs on this host, and `WorkspaceNotReadyError` (`old-copy`) when a
- * session does not stop in time or the deletion fails: the old copy is then never opened. Both are expected states with
- * their own message, already reported here where needed.
+ * When there is a leftover, it throws `RepoNotReadyError` while a repository setup runs on this host, and
+ * `WorkspaceNotReadyError` (`old-copy`) when a session does not stop in time or the deletion fails: the old copy is then
+ * never opened. Both are expected states with their own message; each `old-copy` is reported here.
  */
 export async function replaceStaleWorkspaceCopy(step: StaleCopyStep): Promise<StaleCopyResult> {
   const { workspaceId, workspacePath } = step;
   const read = await readRepoDisconnectedAt(workspaceId);
-  const age = () => (read.ok ? probeCopyAge(workspacePath, read.atMs) : "current");
+  // Set before the lock is taken, so that a session that waits there to delete sees it.
+  if (!read.ok) remember(workspaceId, { openedUnverifiedAt: Date.now() });
+  const disconnectedAtMs = read.ok ? read.atMs : null;
+  const age = () => copyAge(step, read);
 
   let found = age();
-  if (found === "stale" && step.refuse) {
+  if (found === "stale" && step.warm) {
     assertNoSetup(workspaceId);
-    if (await step.refuse()) return { outcome: "refused", leave: () => {} };
+    if (await step.warm.refuse()) return { outcome: "refused", disconnectedAtMs, leave: () => {} };
     found = age();
   }
-  if (found === "unsure" || found === "unreadable") {
-    warn(step, `copy-${found}`, "a working copy could not be told apart from one that predates the disconnect; it is kept");
-  }
+  let stopped = 0;
   if (found === "stale") {
     // Same tick as the check above: whatever is registered now works in the leftover.
     assertNoSetup(workspaceId);
-    for (const s of workspaceTreeSessions(workspaceId)) s.stop(s.key === step.ownKey);
+    const sessions = workspaceTreeSessions(workspaceId);
+    stopped = sessions.length;
+    for (const s of sessions) s.stop(s.key === step.warm?.ownKey);
     endApprovedPushRuns({ workspaceId }, { endedBy: "repo_disconnected" });
     if (!(await waitForWorkspaceTreeSessions(workspaceId, STALE_COPY_STOP_WAIT_MS))) {
       warn(step, "session-did-not-stop", "a session still works in the leftover copy; nothing was deleted");
       throw new WorkspaceNotReadyError({ kind: "old-copy" });
     }
   }
-  const leave = await withWorkspacePermissionLock(workspacePath, async () => {
+  return withWorkspacePermissionLock(workspacePath, async () => {
     // Checked again under the lock: another session may have replaced the copy already, and its clone must stay.
-    if (found === "stale" && age() === "stale") {
+    let now = age();
+    if (found === "stale" && now === "stale") {
       assertNoSetup(workspaceId);
-      if (workspaceTreeSessions(workspaceId).length > 0) throw new WorkspaceNotReadyError({ kind: "old-copy" });
-      await deleteLeftover(step, age);
+      if (workspaceTreeSessions(workspaceId).length > 0) {
+        warn(step, "session-entered-leftover", "a session opened the leftover copy meanwhile; nothing was deleted");
+        throw new WorkspaceNotReadyError({ kind: "old-copy" });
+      }
+      await deleteLeftover(step, age, stopped, disconnectedAtMs);
+      now = age();
     }
-    return step.enter ? enterWorkspaceTree(workspaceId, step.enter) : () => {};
+    if (now === "unsure" || now === "unreadable") warnKept(step, now, disconnectedAtMs);
+    if (now === "current" && disconnectedAtMs !== null) remember(workspaceId, { checkedAgainst: disconnectedAtMs });
+    return {
+      outcome: found === "stale" && now === "current" ? "replaced" : "kept",
+      disconnectedAtMs,
+      leave: step.enter ? enterWorkspaceTree(workspaceId, step.enter) : () => {},
+    };
   });
-  return { outcome: found === "stale" ? "replaced" : "kept", leave };
+}
+
+/** The folder's age, corrected by what this process remembers. Synchronous: callers act on it in the same tick. */
+function copyAge({ workspaceId, workspacePath }: StaleCopyStep, read: RepoDisconnectedRead): CopyAge {
+  if (!read.ok) return "current";
+  const known = memory.get(workspaceId.toLowerCase());
+  if (read.atMs !== null && read.atMs === known?.checkedAgainst) return "current";
+  const age = probeCopyAge(workspacePath, read.atMs);
+  // Work may have been done in it since a session opened it unverified: it counts as made at that moment.
+  const opened = known?.openedUnverifiedAt;
+  return age === "stale" && opened !== undefined && classifyCopyAge(opened, read.atMs) !== "stale" ? "unsure" : age;
+}
+
+function warnKept(step: StaleCopyStep, age: "unsure" | "unreadable", disconnectedAtMs: number | null): void {
+  if (age === "unreadable") {
+    warn(step, "copy-unreadable", "a working copy has no usable creation time or is no folder; it is kept");
+  } else if (probeCopyAge(step.workspacePath, disconnectedAtMs) === "stale") {
+    warn(step, "copy-opened-unverified", "a leftover copy was opened while the disconnect time could not be read; it is kept");
+  } else {
+    warn(step, "copy-unsure", "a working copy was made within minutes of the disconnect; it is kept");
+  }
 }
 
 /** A setup writes a new copy at this path, and it registers before it changes the recorded time. */
@@ -96,34 +160,55 @@ function assertNoSetup(workspaceId: string): void {
   if (isWorkspaceBeingProvisioned(workspaceId)) throw new RepoNotReadyError("cloning", REPO_CLONING_MSG);
 }
 
-async function deleteLeftover(step: StaleCopyStep, age: () => string): Promise<void> {
+async function deleteLeftover(
+  step: StaleCopyStep,
+  age: () => CopyAge,
+  sessionsStopped: number,
+  disconnectedAtMs: number | null,
+): Promise<void> {
   const { workspaceId, workspacePath } = step;
+  const facts = { surface: step.feature, workspaceIdHash: idHashPrefix(workspaceId) };
+  const olderByMs = disconnectedAtMs === null ? null : Math.round(disconnectedAtMs - birthMs(workspacePath));
+  const startedAt = Date.now();
   let failure: unknown;
   try {
     await deleteWorkspace(workspaceId);
-    if (age() !== "stale") return;
+    if (age() !== "stale") {
+      // The only trace of a deletion that leaves the host: below WARN the log shipper drops it. No `err`, so no Sentry event.
+      log.warn(
+        { feature: FEATURE, op: "leftover-deleted", ...facts, olderByMs, sessionsStopped, durationMs: Date.now() - startedAt },
+        "a leftover working copy was deleted",
+      );
+      return;
+    }
     failure = new Error("the leftover copy is still at its path");
   } catch (err) {
     failure = err;
   }
-  // WorkspaceReapError and the message above hold no path or id; anything else is reduced to its name.
-  reportSilentFallback(
-    failure instanceof WorkspaceReapError
-      ? failure
-      : new Error(failure instanceof Error && failure.name !== "Error" ? failure.name : "leftover copy not deleted"),
-    {
-      feature: FEATURE,
-      op: WORKSPACE_TREE_ERASURE_OP,
-      extra: {
-        surface: step.feature,
-        workspaceIdHash: idHashPrefix(workspaceId),
-        ...(failure instanceof WorkspaceReapError ? { failures: failure.failures } : {}),
-      },
+  // `null`: with an Error, the logger's own Sentry capture comes first and the one with these tags is dropped (#8629), so the
+  // alert on this op would never match. Only a WorkspaceReapError's summary is free of paths and ids.
+  reportSilentFallback(null, {
+    feature: FEATURE,
+    op: WORKSPACE_TREE_ERASURE_OP,
+    tags: { kind: "leftover-not-deleted" },
+    message: "a leftover working copy could not be deleted",
+    extra: {
+      ...facts,
+      errName: failure instanceof Error ? failure.name : "unknown",
+      failures: failure instanceof WorkspaceReapError ? failure.failures : [],
     },
-  );
+  });
   // A copy that was only moved aside is gone from the path, so the session can start clean. Anything else stops it.
   if (isAbsent(workspacePath) && !isWorkspaceBeingReaped(workspaceId)) return;
   throw new WorkspaceNotReadyError({ kind: "old-copy" });
+}
+
+function birthMs(path: string): number {
+  try {
+    return lstatSync(path).birthtimeMs;
+  } catch {
+    return Number.NaN; // Only the reported age is lost; the decision was made by probeCopyAge.
+  }
 }
 
 function isAbsent(path: string): boolean {

@@ -22,7 +22,14 @@ import { vi, describe, test, expect, beforeEach, afterEach } from "vitest";
 
 process.env.NEXT_PUBLIC_SUPABASE_URL ??= "https://test.supabase.co";
 process.env.NEXT_PUBLIC_APP_URL ??= "https://app.soleur.ai";
-process.env.WORKSPACES_ROOT = "/tmp/soleur-leader-reprovision-root";
+// Real folders are made and removed below: one root per run, so that two checkouts never share it.
+const ROOT = vi.hoisted(() => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports -- hoisted above the imports
+  const { mkdtempSync } = require("node:fs") as typeof import("node:fs");
+  // eslint-disable-next-line @typescript-eslint/no-require-imports -- hoisted above the imports
+  const { tmpdir } = require("node:os") as typeof import("node:os");
+  return (process.env.WORKSPACES_ROOT = mkdtempSync(`${tmpdir()}/soleur-leader-reprovision-`));
+});
 
 const {
   mockFrom,
@@ -187,11 +194,11 @@ import { sendToClient } from "../server/ws-handler";
 import { REPO_CLONING_MSG } from "../server/repo-readiness";
 import { beginWorkspaceProvision } from "../server/workspace-reap-guard";
 import { __resetWorkspaceTreeSessionsForTests, workspaceTreeSessions } from "../server/workspace-tree-sessions";
+import { __resetStaleCopyMemoryForTests } from "../server/stale-workspace-copy";
 import { createApiKeysMock, createQueryMock } from "./helpers/agent-runner-mocks";
 
 const MEMBER_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const ACTIVE_WS_ID = "44444444-4444-4444-8444-444444444444";
-const ROOT = "/tmp/soleur-leader-reprovision-root";
 const ACTIVE_DIR = `${ROOT}/${ACTIVE_WS_ID}`;
 const GIT_PATH = `${ACTIVE_DIR}/.git`;
 const REPO = "https://github.com/acme/widget";
@@ -404,6 +411,7 @@ describe("agent-runner leader — a leftover copy", () => {
     setupSupabaseMock();
     createQueryMock(mockQuery);
     __resetWorkspaceTreeSessionsForTests();
+    __resetStaleCopyMemoryForTests();
   });
   afterEach(() => rmSync(ROOT, { recursive: true, force: true }));
 

@@ -429,11 +429,11 @@ describe("reprovisionWorkspaceOnDispatch — a leftover copy on a warm turn", ()
     await reprovisionWorkspaceOnDispatch(USER, {}, warm);
     expect(mockReplaceStale).toHaveBeenCalledTimes(1);
     const step = mockReplaceStale.mock.calls[0][0];
-    expect(step).toMatchObject({ workspaceId: ACTIVE, workspacePath: WS, ownKey: "cc:user-1:conv-1" });
+    expect(step).toMatchObject({ workspaceId: ACTIVE, workspacePath: WS, warm: { ownKey: "cc:user-1:conv-1" } });
     expect(step.enter).toBeUndefined();
     expect(mockReplaceStale.mock.invocationCallOrder[0]).toBeLessThan(mockIsReadyGitWorkTree.mock.invocationCallOrder[0]);
     mockRefused.mockResolvedValue(true);
-    await expect(step.refuse()).resolves.toBe(true);
+    await expect(step.warm.refuse()).resolves.toBe(true);
     expect(mockRefused).toHaveBeenCalledWith({ userId: USER });
   });
 

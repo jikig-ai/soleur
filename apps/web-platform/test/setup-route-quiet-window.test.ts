@@ -348,24 +348,27 @@ describe("POST /api/repo/setup — quiet-window kill-switch & background start t
     const post = () => POST(makeRequest({ repoUrl: "https://github.com/synthetic-org/synthetic-repo" }));
     const held = () => isWorkspaceBeingProvisioned("user-1");
 
-    test("taken before the row changes, kept while the clone and the sync run, then released", async () => {
+    test("taken before the row changes, kept while the clone runs, released before the first sync starts", async () => {
       let heldAtFlip: boolean | undefined;
       mockWriteRepoCloningFlipToWorkspace.mockImplementation(async () => {
         heldAtFlip = held();
         return { data: { id: "user-1" }, error: null };
       });
       let resolveClone!: (path: string) => void;
-      let resolveSync!: (outcome: string) => void;
+      let heldAtSync: boolean | undefined;
       mockProvisionWorkspaceWithRepo.mockImplementation(() => new Promise<string>((r) => (resolveClone = r)));
-      mockTriggerHeadlessSync.mockImplementation(() => new Promise<string>((r) => (resolveSync = r)));
+      // The sync is a session: held, it could not replace this host's session copy of the earlier repository.
+      mockTriggerHeadlessSync.mockImplementation(async () => {
+        heldAtSync = held();
+        return "started";
+      });
       expect((await post()).status).toBe(200);
       expect(heldAtFlip).toBe(true);
       expect(held()).toBe(true);
       resolveClone("/workspaces/user-1");
       await vi.waitFor(() => expect(mockTriggerHeadlessSync).toHaveBeenCalledTimes(1));
-      expect(held()).toBe(true);
-      resolveSync("started");
-      await vi.waitFor(() => expect(held()).toBe(false));
+      expect(heldAtSync).toBe(false);
+      expect(held()).toBe(false);
     });
 
     test.each([

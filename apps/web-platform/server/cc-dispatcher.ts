@@ -1974,21 +1974,35 @@ function registerCcWorktreeLease(
   });
 }
 
-/** #14806: how each Concierge session leaves its workspace's working copy (`workspace-tree-sessions.ts`). */
-const _ccTreeLeaves = new Map<string, () => void>();
+/**
+ * #14806: one Concierge session's place in its workspace's working copy (`workspace-tree-sessions.ts`). One object per
+ * start, not per conversation: a session that has closed can still be saving when the same conversation starts again.
+ */
+interface CcTreePlace {
+  /** Set in the tick the session closes. Its `stop` then does nothing, so that it cannot cancel the conversation's next start. */
+  closing: boolean;
+  leave: () => void;
+}
+const _ccTreePlaces = new Map<string, CcTreePlace>();
 
-function registerCcTreeLeave(userId: string, conversationId: string, leave: () => void): void {
+function registerCcTreePlace(userId: string, conversationId: string, place: CcTreePlace): void {
   const key = ccTreeSessionKey(userId, conversationId);
-  _ccTreeLeaves.get(key)?.();
-  _ccTreeLeaves.set(key, leave);
+  const earlier = _ccTreePlaces.get(key);
+  if (earlier) {
+    earlier.closing = true;
+    earlier.leave();
+  }
+  _ccTreePlaces.set(key, place);
 }
 
-/** Takes the conversation's leave function out of the map, so that a later session of it is never affected. */
-function takeCcTreeLeave(userId: string, conversationId: string): () => void {
+/** Takes the conversation's place out of the map and marks it as closing. The caller leaves after the last write. */
+function takeCcTreePlace(userId: string, conversationId: string): () => void {
   const key = ccTreeSessionKey(userId, conversationId);
-  const leave = _ccTreeLeaves.get(key);
-  _ccTreeLeaves.delete(key);
-  return leave ?? (() => {});
+  const place = _ccTreePlaces.get(key);
+  _ccTreePlaces.delete(key);
+  if (!place) return () => {};
+  place.closing = true;
+  return () => place.leave();
 }
 
 /** Release + drop the conversation's lease WITHOUT replicating. Used by the
@@ -2366,7 +2380,7 @@ export function handleCcCloseQuery({
   // released. The push-options ride the git-data push ONLY (never the in-sandbox
   // agent's GitHub origin push).
   // #14806: the session leaves its working copy only after the last of these has read or written it.
-  const leaveTree = takeCcTreeLeave(userId, conversationId);
+  const leaveTree = takeCcTreePlace(userId, conversationId);
   void Promise.allSettled([
     replicateAndReleaseCcWorktreeLease(
       userId,
@@ -2556,7 +2570,7 @@ export const realSdkQueryFactory: QueryFactory = async (args) => {
     return await buildRealSdkQuery(args);
   } catch (err) {
     // #14806: a session that did not start is no longer in its working copy. The close hook never runs for it.
-    takeCcTreeLeave(args.userId, args.conversationId)();
+    takeCcTreePlace(args.userId, args.conversationId)();
     throw err;
   }
 };
@@ -2931,16 +2945,20 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
     // user's workspace, so it does NOT need the workspace dir ensured/created.
     if (mode.runRepoLifecycle) {
       // #14806 — first, a copy left over from a repository that was disconnected or replaced is deleted, never opened.
-      const { leave } = await replaceStaleWorkspaceCopy({
+      const place: CcTreePlace = { closing: false, leave: () => {} };
+      const copy = await replaceStaleWorkspaceCopy({
         workspaceId: activeWorkspaceId,
         workspacePath,
         feature: "cc-dispatcher",
         enter: {
           key: ccTreeSessionKey(args.userId, args.conversationId),
-          stop: (own) => closeCcConversation(args.conversationId, own ? "workspace-recloned" : "workspace-stale"),
+          stop: (own) => {
+            if (!place.closing) closeCcConversation(args.conversationId, own ? "workspace-recloned" : "workspace-stale");
+          },
         },
       });
-      registerCcTreeLeave(args.userId, args.conversationId, leave);
+      place.leave = copy.leave;
+      registerCcTreePlace(args.userId, args.conversationId, place);
       await ensureWorkspaceDirExists(workspacePath, {
         feature: "cc-dispatcher",
         userId: args.userId,
@@ -7063,7 +7081,7 @@ export function __setCcRunnerForTests(stub: SoleurGoRunner): void {
 // Exported for test cleanup only. Double-underscore + explicit suffix
 // signals the contract: do not call from production code paths.
 export function __resetDispatcherForTests(): void {
-  _ccTreeLeaves.clear();
+  _ccTreePlaces.clear();
   if (_reaperInterval) {
     clearInterval(_reaperInterval);
     _reaperInterval = null;
