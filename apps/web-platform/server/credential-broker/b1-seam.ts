@@ -8,11 +8,8 @@
  *   - `b1Admit`, the production B-1 seam (#11637 PR-3c). Delegates unconditionally to `b1-store.ts` (`readB1Admission` ->
  *     migration 202's atomic `check_credential_broker_b1_admission` RPC): zero admit literals, zero env/global/override
  *     bypasses, and fail-closed (`store-absent` / `store-unreadable`) when the stores are absent or unreadable.
- *   - `resolveBrokerPosture`, resolved once before the session-env mint block (R6): from the broker flag the dispatcher
- *     read in its cold-dispatch `Promise.all` (CTO R1, R3: every repo-lifecycle session, through `flag.ts`) and the
- *     web-access grant, then the seam, then the session's repository scope. A posture that is not `off` means the flag read
- *     on, or was unreadable while the env mirror is 1 and the B-1 store did not say that the workspace is not listed, so the
- *     dispatcher skips the unscoped session-env mint whatever follows (F2, AC-L15; #13946 P-1).
+ *   - `resolveBrokerPosture`, resolved once before the session-env mint block (R6). Any posture but `off` makes the dispatcher
+ *     skip the unscoped session-env mint, whatever follows (F2, AC-L15); its doc lists the cases.
  *   - `startBrokerChain`, the ONE production call of `spawnEgressChain` (Guard 12), behind a single-use admission that only
  *     `resolveBrokerPosture` issues after the seam admitted. Receives the production `channelDepsFactory` from
  *     `createBrokerChannelDepsFactory` (`channel-deps.ts`, PR-3c); if omitted, refuses `spawn-failed` before spawning anything.
@@ -26,11 +23,7 @@
  * raised here, before any spawn, adds the `step` it failed at (`PRE_SPAWN_STEPS`, never error text). A scope-empty refusal
  * passes the dispatcher's "repository not connected" read to the tombstone's notice marker only, never to the report (CTO R8).
  *
- * The one family it reports (CTO R2, fr2 R2): an unreadable flag read (`reportBrokerFlagUnreadable`), with no workspace or
- * conversation id, once per process per mirror value per subreason per 5-minute window: error level when a session is refused
- * at mirror 1 (a session of a workspace that is not listed keeps today's credential and reports nothing), a warning for a failed read while it reads 0 (a swallowed
- * exception), nothing for a fallen-back read at mirror 0 (the Flagsmith reader already warns, or no Flagsmith is configured,
- * the normal deploy without it). Tags `mirror` and `subreason`; `extra.flagsmith_configured`.
+ * The one family it reports (CTO R2, fr2 R2) is an unreadable flag read: see `reportBrokerFlagUnreadable`.
  *
  * Exports beyond those above (review fr2 AR2-1): `reportBrokerFlagUnreadable` (called by `resolveBrokerPosture` and
  * `verifyBrokerMirrorBootPosture`), `verifyBrokerMirrorBootPosture` (CPO P6-a / CTO-2 limb 1 boot-time mirror check),
@@ -154,7 +147,8 @@ const FLAG_UNREADABLE_DEBOUNCE_KEY = "broker-posture";
  * CTO R2 (amended by CTO fr2 R2): an unreadable broker flag read, reported once per process per mirror value per subreason per
  * `MIRROR_DEBOUNCE_MS` window, with no workspace or conversation id. Mirror 1: error level (either subreason), and the posture
  * calls it only for a session it refuses (#13946 P-1); the boot check calls it at server start. Mirror 0: a warn
- * for `read-failed` only. The mirror value is in the fingerprint, the debounce class and the tags (`mirror`, `subreason`, both
+ * for `read-failed` only (a swallowed exception); a fallen-back read is silent there, because the Flagsmith reader already warns
+ * or no Flagsmith is configured. The mirror value is in the fingerprint, the debounce class and the tags (`mirror`, `subreason`, both
  * closed sets), so a mirror-0 warning never joins or holds back a mirror-1 outage, and an alert can filter on `mirror:1`.
  * Never throws.
  */
@@ -219,10 +213,7 @@ export async function readBrokerFlagForDispatch(workspaceId: string): Promise<Br
   }
 }
 
-/**
- * What the dispatcher read for the posture in its cold-dispatch `Promise.all` (CTO R1, R3). The posture reads neither again; the
- * one read of its own is the B-1 store's.
- */
+/** What the dispatcher read for the posture in its cold-dispatch `Promise.all` (CTO R1, R3). */
 export interface BrokerPostureReads {
   /** `resolveCredentialBrokerFlag` for the session's workspace, read once for every repo-lifecycle session. */
   flag: BrokerFlag;
@@ -236,10 +227,10 @@ export interface BrokerPostureReads {
  * is never asked about: the store answers `workspace-not-listed` for one, which here would clear the session. It returns no
  * admission and logs no condition (CLO condition, r3).
  *
- * Enrolment order, because a workspace that is not listed keeps today's unscoped token here: LIST THE WORKSPACE FIRST, THEN TURN
- * ITS FLAG ON; TURN THE FLAG OFF FIRST, THEN TAKE IT OFF THE LIST. The order protects new sessions only: a web process keeps a
- * flag answer for up to 30 s and a session that started `off` keeps its token, so after flag-on wait 30 s, then end the sessions
- * of that workspace that are already open.
+ * A workspace that is not listed keeps today's unscoped token here, so the order matters. ON: list the workspace, flip (mirror,
+ * then flag), then release both web hosts; the broker counts as on only when both run that release. OFF: flag off, then delist.
+ * The release is part of the order: a running process keeps its boot-time mirror, and a session that started `off` keeps its
+ * token until it ends (ADR-325, amendment of 2026-12-29).
  */
 async function storeSaysNotListed(s: BrokerSessionInput): Promise<boolean> {
   if (!isUuid(s.workspaceId)) return false;

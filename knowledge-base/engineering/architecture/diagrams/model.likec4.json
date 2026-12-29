@@ -39606,7 +39606,7 @@
 "_stage": "layouted",
 "sourcePath": "views.c4",
 "description": {
-"txt": "Cold-dispatch B-1/B-11 admission, chain spawn, and one request from sandboxed git or gh to a GitHub inject host in a brokerLive session, including create-vend approval card emission (ADR-325 amendments 2026-12-11, 2026-12-15 and 2026-12-26, ADR-278 addendum 2026-12-11)."
+"txt": "Cold-dispatch B-1/B-11 admission, chain spawn, and one request from sandboxed git or gh to a GitHub inject host in a brokerLive session, including create-vend approval card emission. With an unreadable flag at mirror 1 the admission answer can only refuse or keep today's path (ADR-325 amendments 2026-12-11, 2026-12-15, 2026-12-26 and 2026-12-29, ADR-278 addendum 2026-12-11)."
 },
 "title": "Credential broker — flag-on GitHub request path (dynamic)",
 "id": "egressChainFlagOn",
@@ -40518,7 +40518,7 @@
 "id": "step-01",
 "source": "platform.webapp.api",
 "target": "platform.infra.supabase",
-"label": "Cold dispatch (flag & web access ON; \nalso flag unreadable at mirror 1, where \nthe answer can only refuse or keep \ntoday's path): \ncheck_credential_broker_b1_admission RPC ",
+"label": "Cold dispatch (flag & web ON, or flag \nunreadable at mirror 1): \ncheck_credential_broker_b1_admission RPC \n(B-1 workspace/personnel/repo allowlists \n+ B-11 notice b11-v3)",
 "points": [
 [
 893,

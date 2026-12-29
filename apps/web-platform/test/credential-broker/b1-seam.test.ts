@@ -189,7 +189,7 @@ describe("the production seam delegates to b1-store with closed refusal conditio
 });
 
 // CTO R1 (review D1) & Gate A-1: the dispatcher reads the flag once, in its cold-dispatch Promise.all, for every repo-lifecycle
-// session; zero DB reads occur when flag or web access is off.
+// session; zero DB reads occur when the flag reads off, or reads on with web access off. An unreadable flag at mirror 1 asks the store (P-1).
 describe("the cold-dispatch posture", () => {
   const ON = { on: true } as const;
   const reads = (flag: { on: boolean; subreason?: string }, webEntitled = true) => ({ flag: flag as never, webEntitled });
@@ -276,11 +276,6 @@ describe("the cold-dispatch posture", () => {
       h.b1Throws = true;
       expectRefused(await unreadable(), 1);
     });
-  });
-
-  it("the unreadable-flag rows cover every refusal condition", () => {
-    expect(B1_REFUSAL_CONDITIONS.length).toBeGreaterThanOrEqual(7);
-    expect(B1_REFUSAL_CONDITIONS).toContain("workspace-not-listed");
   });
 
   it("flag off, mirror 1: off (the mirror alone never refuses a definite off, and never turns anything on)", async () => {
@@ -551,14 +546,14 @@ describe("the scope check after the seam (CTO R8)", () => {
   });
 });
 
-// Review TD-N2: the dispatcher's flag leg maps a throw to read-failed, so with the mirror at 1 a throwing reader still refuses.
+// Review TD-N2: the dispatcher's flag leg maps a throw to read-failed, so with the mirror at 1 a throwing reader still refuses (unless the store says that the workspace is not listed, P-1).
 describe("the cold-dispatch flag read (TD-N2)", () => {
   it("a throw from the flag reader is read-failed, never off", async () => {
     h.flagThrows = true;
     await expect(readBrokerFlagForDispatch(WS)).resolves.toEqual({ on: false, subreason: "read-failed" });
   });
 
-  it("a throw with the mirror at 1: the posture is flag-unreadable, never off (no unscoped mint)", async () => {
+  it("a throw with the mirror at 1: the posture of a workspace that may be listed is flag-unreadable, never off (no unscoped mint)", async () => {
     h.flagThrows = true;
     h.mirror = true;
     const flag = await readBrokerFlagForDispatch(WS);

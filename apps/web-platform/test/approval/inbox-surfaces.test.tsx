@@ -46,8 +46,9 @@ const row = (over: Partial<InboxItemRowData> = {}): InboxItemRowData => ({
 beforeEach(() => {
   mockPush.mockClear();
   reportOp.mockClear();
-  vi.mocked(renderApprovalInboxTitle).mockClear();
-  vi.mocked(renderApprovalView).mockClear();
+  // mockReset also drops an unused `once` and restores the real function.
+  vi.mocked(renderApprovalInboxTitle).mockReset();
+  vi.mocked(renderApprovalView).mockReset();
   global.fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ ok: true }) }) as unknown as typeof fetch;
 });
 afterEach(cleanup);
@@ -328,22 +329,16 @@ describe("enrichApprovalInboxRows (GET /api/inbox)", () => {
   it("a title that cannot be built keeps the static title for that row only, and the load reports it once", async () => {
     const { rows, data } = page(5);
     const boom = new Error("synthetic title fault");
-    const real = vi.mocked(renderApprovalInboxTitle).getMockImplementation();
-    let call = 0;
-    vi.mocked(renderApprovalInboxTitle).mockImplementation(() => {
-      call += 1;
-      if (call === 2 || call === 4) throw boom;
-      return `title ${call}`;
-    });
-    try {
-      const out = await enrichApprovalInboxRows(client(data).c, rows);
-      expect(out.map((r) => r.title)).toEqual(["title 1", "static 1", "title 3", "static 3", "title 5"]);
-      expect(out.every((r) => r.approval?.status === "pending")).toBe(true);
-      expect(reportOp.mock.calls).toEqual([["inboxEnrichFailed", boom, {}]]);
-    } finally {
-      if (real) vi.mocked(renderApprovalInboxTitle).mockImplementation(real);
-      else vi.mocked(renderApprovalInboxTitle).mockReset();
+    for (const title of ["title 1", null, "title 3", null, "title 5"]) {
+      vi.mocked(renderApprovalInboxTitle).mockImplementationOnce(() => {
+        if (title === null) throw boom;
+        return title;
+      });
     }
+    const out = await enrichApprovalInboxRows(client(data).c, rows);
+    expect(out.map((r) => r.title)).toEqual(["title 1", "static 1", "title 3", "static 3", "title 5"]);
+    expect(out.every((r) => r.approval?.status === "pending")).toBe(true);
+    expect(reportOp.mock.calls).toEqual([["inboxEnrichFailed", boom, { extra: { cause: "title", rows: 2 } }]]);
   });
 
   it("the approval page's read still answers unverifiable (shape) when the card cannot be built", () => {

@@ -80,16 +80,21 @@ gh workflow run scheduled-egress-injector-watch.yml
 has completed. The 24-hour rule for a finding stands beside this one, and the earlier deadline wins. (CTO ruling of 2026-12-29, #13946.)
 
 - **Completed** means that the run's line `EGRESS_INJECTOR_WATCH status=…` shows `cve_canary=ok` and a number, not
-  `error`, in every other `cve_*` field and in `ghsa_open_count`, and that the run has no `EGRESS_INJECTOR_WATCH_CVE status=` line. A failed
-  release, review or visibility check does not make the image unscanned. The 72 hours run from the start of that run
-  (`gh run view <run-id> --json createdAt,headSha`).
-- **`status=fix_state_unknown` alone** makes the run count only from the moment that the finding has been read by hand and the reading is
-  recorded on #13946. It starts the 24 hours only if the reading shows a critical finding with a fix.
+  `error`, in every other `cve_*` field and in `ghsa_open_count`, and that the run has no `EGRESS_INJECTOR_WATCH_CVE status=` line. The
+  next bullet is the only exception. A failed release, review or visibility check does not make the image unscanned. The 72 hours run
+  from the start of that run (`gh run view <run-id> --json createdAt,headSha`).
+- **`status=fix_state_unknown` alone** is the one exception. It applies when this is the run's only `EGRESS_INJECTOR_WATCH_CVE status=`
+  line, `cve_canary=ok`, and `ghsa_open_count` is a number. The script then prints `error` in place of every `cve_*` count that is 0. That
+  is expected here. The run counts as completed once a person has read the finding and recorded the reading on #13946. Until then the 72
+  hours of the previous completed scan go on. After that they run from the start of this run, not from the reading. The reading starts
+  the 24 hours only if it shows a critical finding with a fix.
 - **A finding starts the 24 hours** even in a run that is not completed.
 - **Live digest:** the watcher prints no digest. Compare the digest in `apps/web-platform/infra/iron-proxy-image.provenance.md` at the run's
   `headSha` with the one at the deployed commit (`build_sha` from `https://app.soleur.ai/health`). They must be equal.
 - **New pin:** while the flag is on, no pin goes live, an undo included, without a completed scan of its own digest from the day of the
   merge, run on the branch (section 4, step 2). Its 72 hours start at that scan, not at the deploy.
+
+#### The commands that turn it off
 
 The script asks the owner to type `yes` in their own terminal. The agent prepares the commands and reads the result:
 
@@ -122,6 +127,11 @@ off is not enough: the script switches it on again. The agent records that on th
 so that Doppler follows. With the flag off, sessions get today's
 unscoped GitHub token again.
 
+**Then take each workspace off the B-1 list**, but only after the script ended with exit code 0. Note its repository list first,
+because delisting deletes it. While a workspace stays on the list, a failed flag read can refuse GitHub access to its sessions although
+the flag is off. No release is needed. To switch on again, follow the whole switch-on order in ADR-325 (amendment of 2026-12-29),
+starting with the list.
+
 ### Before the flag is ever turned on
 
 All of these, tracked on #13946:
@@ -133,7 +143,11 @@ All of these, tracked on #13946:
 - the CTO has ruled again on the source commit, because upstream #348 and #333 are not in the current recipe;
 - the legal re-check is done on the live pin;
 - the B-2 measurement ran on the live digest;
-- the owner has decided about the old v0.56.0 copies (#13322).
+- the owner has decided about the old v0.56.0 copies (#14829);
+- the switch-on order of ADR-325 (amendment of 2026-12-29) is written here as steps with commands;
+- the check of the internal-test list answers for a workspace that is not on it without reading that workspace's members, and the corrected
+  public texts on the internal-test tables are live (CLO rulings of 2026-12-29 on PR #14924; LIA of PA-43, section 10). Both bind before the
+  mirror reads `1` in production, so before the flip script runs.
 
 ## 1. Write a recipe
 
@@ -279,7 +293,8 @@ pull request. `publish-ghcr` and `sign-ghcr` refuse a withdrawn candidate; `mirr
 3. Merge by hand, watch the release, and check the injector sha256 line in its log. Then run the watcher on `main`; expect `status=ok`.
 
 **Undo:** revert the re-pin pull request as a whole, with `candidate` set to `none`. This works only while the previous
-image is still at GHCR.
+image is still at GHCR. While the flag is on, scan the previous digest on the branch first, as for any new pin (step 2, and "New pin"
+under "An image that was not scanned").
 
 ## Lost copy or tamper?
 

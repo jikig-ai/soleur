@@ -5,7 +5,7 @@
  * The in-product row, behind sign-in, names the action in full, so this reads the approval requests the rows point at on the
  * CALLER's RLS client (Owner-only select) and rebuilds the row text from the stored canonical action, re-verified against
  * the bound hash like the landing page. A failed or empty read, or a title that cannot be built, leaves the row on its static
- * title: never a wrong row. No card is built here, and a long page gives way to other work every `ROWS_PER_TURN` rows.
+ * title: never a wrong row. No card is built here, and each load gives way to other work every `ROWS_PER_TURN` rows.
  *
  * Never used for the inbox_list agent tool: the agent reads the static titles only.
  */
@@ -23,7 +23,7 @@ interface RlsClient {
 
 const COLUMNS = "id, workspace_id, conversation_id, tool_name, action_sha256, status, expires_at, created_at, decided_at, decided_by, consumed_at, revoked_at, canonical_action";
 
-/** Checking a row hashes up to 64 KiB, so other work gets a turn after this many (#13946, CTO T22). */
+/** Checking a row hashes up to 64 KiB, so each load gives way after this many. Per load: loads that run at once add up (#13946, CTO T22). */
 const ROWS_PER_TURN = 10;
 
 function stateOf(r: StoredApprovalRow): ApprovalInboxState {
@@ -54,7 +54,7 @@ export async function enrichApprovalInboxRows(client: RlsClient, rows: InboxItem
   }
   const out: InboxItemRowData[] = [];
   let checked = 0;
-  let titleFault: { err: unknown } | null = null;
+  let titleFault: { err: unknown; rows: number } | null = null;
   for (const r of rows) {
     const a = r.source === "approval_required" && r.source_ref?.approvalId ? byId.get(r.source_ref.approvalId) : undefined;
     if (!a) {
@@ -69,12 +69,13 @@ export async function enrichApprovalInboxRows(client: RlsClient, rows: InboxItem
       try {
         title = renderApprovalInboxTitle(read.action, stateOf(a), r.title);
       } catch (err) {
-        titleFault ??= { err };
+        titleFault ??= { err, rows: 0 };
+        titleFault.rows += 1;
       }
     }
     out.push({ ...r, title, approval: { status: a.status, expiresAt: a.expires_at } });
   }
-  // Once per load, however many rows failed.
-  if (titleFault) reportApprovalOp("inboxEnrichFailed", titleFault.err, {});
+  // Once per load, with the number of rows; a failed read sends the same event without `cause`.
+  if (titleFault) reportApprovalOp("inboxEnrichFailed", titleFault.err, { extra: { cause: "title", rows: titleFault.rows } });
   return out;
 }
