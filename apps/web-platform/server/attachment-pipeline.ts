@@ -31,6 +31,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 
 import type { AttachmentRef } from "@/lib/types";
 import {
+  ATTACHMENTS_DIR,
   ATTACHMENT_EXTENSION_BY_TYPE,
   resolveAttachmentContentType,
   sanitizeAttachmentFilename,
@@ -174,7 +175,7 @@ export async function persistAndDownloadAttachments(
   // solely "every download failed" (filePaths.length === 0 below).
   const workspacePath = await resolveActiveWorkspacePath(userId, supabase);
 
-  const attachDir = path.join(workspacePath, "attachments", conversationId);
+  const attachDir = path.join(workspacePath, ATTACHMENTS_DIR, conversationId);
   await mkdir(attachDir, { recursive: true });
 
   const results = await Promise.allSettled(

@@ -51,6 +51,7 @@ const EXPECTED_OVERRIDES: Record<string, string> = {
   DISABLE_AUTOUPDATER: "1",
   DISABLE_TELEMETRY: "1",
   CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+  CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS: "20",
   // Plugin Stop hook `unkept-promise-hook.sh` is operator-CLI vocabulary; the web
   // Concierge loads the plugin's hooks.json, so it must opt out (ADR-093 amendment).
   SOLEUR_DISABLE_UNKEPT_PROMISE_HOOK: "1",
@@ -64,6 +65,8 @@ const EXPECTED_OVERRIDES: Record<string, string> = {
   SOLEUR_DISABLE_REVIEW_SEAT_GUARD: "1",
   // launch-check refuses to file issues or write its report when unattended; a hosted session is unattended (ADR-314).
   LAUNCH_CHECK_HEADLESS: "1",
+  // gh sends usage data to GitHub unless this is false (#14892).
+  GH_TELEMETRY: "false",
   // #9600 git config-carrier pin, applied to every session (git-auth or not): see the describe below.
   GIT_CONFIG_NOSYSTEM: "1",
   GIT_CONFIG_GLOBAL: "/usr/local/share/soleur/agent.gitconfig",
@@ -129,6 +132,13 @@ describe("buildAgentEnv", () => {
     }
   });
 
+  test("at most 20 subagents run at once for both schemes, and an ambient value loses (#14551)", () => {
+    vi.stubEnv("CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS", "64");
+    for (const credential of [{ value: "sk-ant-test", scheme: "api_key" }, { value: "oauth-test", scheme: "oauth_token" }] as const) {
+      expect(buildAgentEnv(credential).CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS).toBe("20");
+    }
+  });
+
   test("operator-only Stop hook opt-out is set for both schemes and an ambient value cannot override it", () => {
     // Rides AGENT_ENV_OVERRIDES, not the allowlist: an ambient "0" must lose.
     vi.stubEnv("SOLEUR_DISABLE_UNKEPT_PROMISE_HOOK", "0");
@@ -164,6 +174,12 @@ describe("buildAgentEnv", () => {
     const oauthEnv = buildAgentEnv({ value: "oauth-test", scheme: "oauth_token" });
     expect(apiKeyEnv.LAUNCH_CHECK_HEADLESS).toBe("1");
     expect(oauthEnv.LAUNCH_CHECK_HEADLESS).toBe("1");
+  });
+
+  test("gh sends no usage data for both schemes, and an ambient value loses", () => {
+    vi.stubEnv("GH_TELEMETRY", "enabled");
+    expect(buildAgentEnv({ value: "sk-ant-test", scheme: "api_key" }).GH_TELEMETRY).toBe("false");
+    expect(buildAgentEnv({ value: "oauth-test", scheme: "oauth_token" }).GH_TELEMETRY).toBe("false");
   });
 
   test("omits allowlisted vars not present in process.env", () => {

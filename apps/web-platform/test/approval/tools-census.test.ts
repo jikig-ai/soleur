@@ -197,6 +197,8 @@ describe("cc registration sweep (derived from the registry function)", () => {
       workspacePath: "/tmp/ws",
       webEgressEntitled: true,
       grants: new ExecutionGrants(),
+      conversationId: "sweep-conversation",
+      checkRepo: async () => ({ verdict: "current" }),
       readFlag: async () => ({ value: true, fellBack: false }),
       lookupDefaultBranch: async () => "main",
     });

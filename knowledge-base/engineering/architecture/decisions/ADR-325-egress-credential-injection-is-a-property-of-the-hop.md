@@ -56,6 +56,9 @@ The mapping from the T-1 location gate to #5274 is unverified: the compliance po
 
 - **#11637 owns adoption.** The measured mechanism needs production changes this PR does not make (each measured with the change applied in the harness only): removing the inject hosts from `NO_PROXY` (production sends GitHub traffic direct today), an explicit `SandboxNetworkAccess` arm in `createCanUseTool` (#12585; production denies it as an unknown tool, entitled sessions included), a sanctioned `gh` placeholder token, `NODE_USE_ENV_PROXY=1` for Node fetch, a migration adding the vend tool name to `approval_request`'s `tool_name` CHECK, and a hook deadline or watchdog. #11637 is blocked by #12585. It also inherits these preconditions from the review of this PR (rulings R36 to R40 in the spec's decision record):
   - per-session installation tokens minted with `repositories` set to the session allowlist (`generateInstallationToken` already takes it), because GraphQL queries and mutations are not repository-scoped by the hook; GraphQL refused in production until then; a GraphQL mutation's approval card names the repository, resolved server-side, or the mutation is refused (R38). A scoped token is not the whole boundary for reads: it can still read public repositories over GraphQL (inferred from GitHub's token model, not measured), which the REST allowlist refuses, so GraphQL stays refused until the hook checks the repository a query targets;
+    > **Measured 2026-12-28 (#14892, PR #14903):** with the workflow's token, limited to one public repository, GraphQL read another public repository (`cli/cli`), and of a private one no name, title, address or content, only one bare count. Six kinds of linked items were not measured; three of them stay in PR 4's queries. See "Measured outcome — GraphQL token reach". For the App token the reach stays inferred until #13946 measures it.
+    >
+    > **Superseded 2026-12-29 (#14892; takes effect on the merge of PR #14894), as to "GraphQL refused in production until then" and "so GraphQL stays refused until the hook checks the repository a query targets":** the hook now makes that check for queries, so a query on the session's own repositories gets the token. Every mutation stays refused. See "Amendment — 2026-12-29 (#14892, PR #14894)".
   - the injector's request-body cap stated as a product limit: iron-proxy cuts bodies above `max_request_body_bytes` with no error, so the hook refuses at the cap, and pushes above it cannot be approved (R39, R40). A refused over-cap push hung its client until the harness timeout, with no row for the owner to see, so a refused over-cap body must fail fast with a reason the client shows and the owner sees. The cap cannot rise above about 4 MiB without changing the hook's gRPC receive limit;
   - the `secrets` rules' method list generated from the policy, and the hook's SNI and tunnel checks kept (R36, R37);
   - action hashing through `server/approval/canonical.ts`, not the spike's recipe;
@@ -68,6 +71,7 @@ The mapping from the T-1 location gate to #5274 is unverified: the compliance po
   > **Superseded 2026-12-11 (#11637, PR-3b2; takes effect on the merge of PR #13857):** there is one hook per session, not one per host. Its only secrets are the derived action-hash subkey and its per-session mTLS server key, beside the router-credential verifier (not a key). It reaches the approval store only through the dispatcher's closed request set and holds no service-role key, pepper or installation token. See item 3 of the amendment of 2026-12-11 below (CTO R16; memo section 15 items 1-3).
 - **Tracer facts that bind any production design (CTO R24 to R27).** iron-proxy v0.56.0 terminates every tunnel, so selective termination needs a router (this router, forwarder-first, or an upstream passthrough). A frozen hook meets no iron-proxy deadline. The plain-HTTP, HTTPS and metrics listeners cannot be switched off and default to all interfaces. The hook channel is authenticated by mutual TLS. The spike adds the measured guard that every non-CONNECT request must arrive on a tunnel to its own host (R28).
 - **Reads vend without a row**, so the confused-deputy residual is recorded, not removed: an agent can read any allowlisted repository over REST and git, and any repository the token reaches over GraphQL, without a human seeing each read (R38).
+  > **Superseded 2026-12-29 (#14892; takes effect on the merge of PR #14894), as to "any repository the token reaches over GraphQL":** over GraphQL too, the hook lets an agent read only the session's own repositories, plus the references that their items make to others. See item 3 of the amendment of 2026-12-29 below.
 - **The results go stale at merge** until #11637 owns the job; the re-measure trigger is in the results note.
 - #12467 (per-verb tools) closes on the merge of a GO, superseded by #11637 as the home of approval-gated writes. It reopens if #11637 is closed as not planned or drops the injector, if a re-run of the spike job under #11637 records NO-GO or fails criterion 2, 3 or 5, or if #11637 has no merged PR at the next `soleur:product-roadmap` review of Phase 4 (CTO R42).
 - **Status.** This record stays `adopting` on merge, becomes `accepted` when #11637 ships the injector with the spike job green, and `superseded` if a #12467 reopen trigger fires or #9859 picks a managed platform (CTO R42).
@@ -190,6 +194,8 @@ Takes effect on the merge of PR #13857 (PR-3b2 of #11637). Appended; the dated t
 
 **Consequences.** Per-chain memory is budgeted at N = 256 MiB for the hook and injector peaks together. CI measured 179,900 kB (CTO R16 as ruled in Phase 10). The host-wide cap on concurrent brokered chains and the container's `memory.peak` with chains on are flag-on gates in #13946. The Consequences preconditions above are met as follows: the hook deadline by the watchdog and the core's per-read deadlines (AC-B4), the scoped token by item 5, and the secrets method list by item 4. GraphQL stays refused. The `SandboxNetworkAccess` arm allows only the four inject hosts, and only when `brokerLive`. The revocation bound (Guard 7) is 35 s. Each request gets one 4.5 s decision budget, which starts when the hook's flag read starts. Every later read or RPC before an inject runs inside it. So no inject is decided more than 34.7 s after the flag source answers off: the 30 s flag cache, plus Flagsmith's 0.2 s timeout, plus the 4.5 s budget. A create never injects and is bounded at 5 s (CTO 2026-12-11). Web-off rests on PR-3c keeping `readWebAccess` at most 30 s stale.
 
+> **Superseded 2026-12-29 (#14892; takes effect on the merge of PR #14894), as to "GraphQL stays refused":** checked queries get the token; mutations stay refused. CI then measured 188,820 kB for the two peaks, after 400 queries at the limits (`egress-chain-measure.yml` run 52574945849, row `rss-budget`). See the amendment of 2026-12-29 below.
+
 **Review rulings (PR #13857 review and fix round 1, 2026-12-11).** Rulings: the same `decision-challenges.md`, sections "Review rulings" and "Fix round 1".
 
 - **Two more no-chain stages** (CTO R1, fix-round R1). With the flag on, a repository-lifecycle session is also refused with today's mint-failed posture in two cases:
@@ -301,12 +307,16 @@ Takes effect on the merge of PR #14745. Appended; the dated text above is edited
 
 1. **A third verdict, `forward`.** The core now answers `inject`, `forward` or a refusal. A `forward` sends a read on to GitHub without any credential, and writes no audit line, because nothing was vended or refused. It covers:
    - a GET or HEAD on `github.com`, `api.github.com` or `codeload.github.com` for a repository outside the session's, or, except on `codeload.github.com`, for no repository at all;
+     > **Superseded 2026-12-28 (#14892; takes effect on the merge of PR #14898), as to "for no repository at all":** `/event-subscriptions` on `api.github.com` is refused. gh asks it in the background, to choose a hint. Only `gh event` needs the answer, and it cannot get one without a credential. Owner: `neverForwards` in `server/credential-broker/classify.ts`.
    - the POST of a `git fetch` or `git clone` of such a repository;
    - on the session's own repository, a compare that names another repository, and a `github.com` page, source archive or release file that no rule matches.
 
    Writes, pushes, push discovery and the Git LFS API never forward, also when the address is escaped or in other letter case, when it ends in a slash, or when a part of its path ends in an escaped blank or goes on after an escaped control character, `;`, `?` or `#`, and whether or not it names a readable repository: `forwardOr`, with `neverForwards`, decides it for every GET and HEAD. Deeper in a repository's pages, a file or folder that only has a pack or Git LFS endpoint's name is a page and still forwards. GraphQL is refused before that, in any spelling (`matchPolicy`). The one forwarded POST, a fetch, has its own checks (`readUploadPack`). A GET or HEAD with a body does not forward, and gets no token either. The adapter removes the headers by which GitHub accepts an identity, so a token the agent typed itself is dropped too; on an `inject` the client's cookie, proxy credential and one-time code go the same way, so no second identity travels beside the token. Owners: `classifyRequest`, `STRIPPED_HEADERS` and `FORWARD_STRIPPED_HEADERS` in `server/credential-broker/classify.ts` (CTO E1 to E4, O4, and the rulings on the review, `rulings/cto-review-ruling.md`).
+
+   > **Superseded 2026-12-29 (#14892; takes effect on the merge of PR #14894), as to "GraphQL is refused before that, in any spelling":** `matchPolicy` still finds it in any spelling, and a GraphQL request still never forwards without a credential. A checked query, sent as a POST to exactly `/graphql`, gets the token. See the amendment of 2026-12-29 below.
 2. **Primary control: the token replaces a stand-in.** The injector's `secrets` stage moves from `inject` mode to `replace` mode. It swaps the session's random stand-in for the token, in the `Authorization` header only. Only the hook's `inject` arm writes the stand-in there, after it drops the client's own `Authorization`. So the token follows the hook's decision, whatever the path, letter case or percent-encoding of the request. Both `inject` and `forward` always send the rewritten request, and the reply guard rejects one that is missing or has no header value. Owners: `renderInjectorConfig` in `server/egress-chain.ts`, `handleTransformRequest` and `guardRequestReply` in `server/egress-adapters/iron-proxy/` (CTO E7, N8).
 3. **Second control: path rules return.** `secretsPathRules` in `server/egress-chain.ts` limits the same swap to paths of the session's own repositories. It holds every path the core can inject on; its bound is the repository, not the single route. `uploads.github.com` gets no rule. The injector reads a rule without paths as "every path", so an empty list throws. If a path the core injects on is missing here, GitHub receives the stand-in, not the token (CTO E5).
+   > **Superseded 2026-12-29 (#14892; takes effect on the merge of PR #14894), as to "limits the same swap to paths of the session's own repositories" and "its bound is the repository":** there is one more path, `POST /graphql` on `api.github.com`. It names no repository, so there the hook's check and the token's own scope are the only two controls. See item 5 of the amendment of 2026-12-29 below.
 4. **Target-case exception.** The carrier still forwards the request target exactly as sent, with one exception: on `inject` it lowercases the owner and repository segments, and nothing else. The path rules compare case-sensitively, so one spelling on both sides removes the casing 404s that ended G16. For a REST write this is the spelling its approval already hashes. Owner: `repositoryCaseTarget` in `server/credential-broker/egress-policy.ts` (CTO E6, N9).
 5. **Reads by repository id.** GitHub addresses later pages of a list as `/repositories/<id>/...`. A GET or HEAD with an id of the session's own repositories injects. Any other id forwards, and other methods are refused. The ids come from the mint reply, which already refuses a repository outside the allowlist. They travel as 1 to 64 numbers, without names (CTO E8, N7).
 6. **Git LFS downloads and the two file hosts.** The LFS batch POST of an own repository injects as a read, only when its body can only be a download (`isLfsDownloadBatch` in `classify.ts`; CTO E9, O3). Every other request on that API is refused, listing locks included: without a credential GitHub answers it 401 and git-lfs asks again without end. Files come from `github-cloud.githubusercontent.com` (Git LFS) and `release-assets.githubusercontent.com` (releases). A session that started with a live chain reaches both through the egress gateway, with the npm registry and the Actions log hosts, and keeps that reach after the chain ends, until web access or the session ends. Soleur decrypts none of them and adds no credential (`BROKER_LIVE_UNCREDENTIALED_DOMAINS` in `server/agent-runner-sandbox-config.ts`; CTO E10, E12; CLO L6). The image carries git-lfs outside PATH, for `infra/lfs-get.sh` only (CTO O1, O2).
@@ -316,6 +326,7 @@ Takes effect on the merge of PR #14745. Appended; the dated text above is edited
 10. **The Cloudflare adapter rejects a `forward`.** `server/egress-adapters/cloudflare/handler.ts` answers one with a refusal and the fault `unsupported-outcome`. Only tests import that adapter. It needs a `forward` arm, and the conformance rows for it, before any production use (CTO O5; #9842).
 11. **C4.** `model.c4` corrects how the injector attaches the token, names the uncredentialed reads on the injector's way to GitHub, and gains gateway edges for GitHub's two file hosts and the npm registry. `views.c4` corrects the verdict and token steps of `egressChainFlagOn`.
 12. **Notice.** `B11_NOTICE_VERSION` becomes `b11-v3` on the merge of PR #14745, after the `b11-v2` of the amendment above.
+    > **Superseded 2026-12-29 (#14892; takes effect on the merge of PR #14894):** it becomes `b11-v4`.
 
 **Not proven yet.**
 
@@ -330,3 +341,143 @@ Takes effect on the merge of PR #14745. Appended; the dated text above is edited
 | A check in the core that models the injector's path matching | A second copy of the injector's rules, which can drift. The stand-in makes it unnecessary; it survives only as the fallback above (CTO E7) |
 | Render two spellings of each path | Letter case has more than two spellings. Lowercasing the target gives one (CTO E6) |
 | Look up repository ids with a separate GitHub read at the mint | The mint reply already carries them (CTO E8) |
+
+## Amendment — 2026-12-27 (#14436): we build the injector image ourselves
+
+Takes effect on the merge of PR #14790 for the build and publish path, and on the merge of the re-pin pull request for production. Until then the pin stays upstream's v0.56.0 image. Appended; the dated text above is not edited. Rulings: `knowledge-base/project/specs/archive/20261227-192300-feat-one-shot-14436-iron-proxy-self-build/decision-challenges.md` (CTO and CLO, 2026-12-27). The owner decided on 2026-12-27 to build now, which ends the CTO's hold until 2027-01-25. Status stays `adopting`; `FLAG_CREDENTIAL_BROKER` stays off.
+
+**Why.** The bar for the image is a whole-image scan with no fixable critical, high or unknown finding. No upstream release meets it: v0.56.0 has 58 such findings and v0.65.0, the newest, has 23 (Grype 0.119.0, database of 2026-12-27). Our build from upstream commit `aa1d2c01`, three commits after v0.65.0, has none.
+
+**Decision.**
+
+1. **We publish the image; upstream still writes the code.** The source is an unmodified upstream commit, checked to be on upstream's main and after its release tag. We carry no patch and no fork.
+2. **The reviewed recipe is the root of trust.** One file per tag under `apps/web-platform/infra/iron-proxy-build/` names the commit, the build images and the BuildKit by digest, and the expected sha256 of the binary and digest of the index. The build is reproducible: another machine must reach the same digest, or it stops. So what the owner approves is a digest that was built and tested before, not whatever a run happens to produce. A published recipe is never edited and a tag is never reused.
+3. **Base image: distroless.** `gcr.io/distroless/static-debian13:nonroot`, by digest. It has no shell and no package manager, and it names its operating system, which the scan needs to be believed.
+4. **Publishing has an owner gate and is split by privilege.** `approve` waits for the owner's click and checks that the gate is real. `publish-ghcr` builds, scans and pushes; it cannot sign. `sign-ghcr` signs; it builds nothing. `mirror-zot` copies. The signing identity is unchanged, so nothing that verifies has to change.
+5. **Publishing and using are separate.** The pin file has a `candidate` row for what may be published and the pin for what releases read. Publishing never moves the pin.
+6. **A clean scan must be proven.** The scanner has to find a planted vulnerable package first, name the system and list Go modules and system packages. The daily watcher and the build share one classifier.
+7. **No separate build attestation now.** The reproducible digest and the signature carry the claim.
+
+**Consequences.**
+
+- Keeping the image free of known flaws is now our work. The rebuild times and steps are in `knowledge-base/engineering/operations/runbooks/iron-proxy-rebuild.md`. There is no automatic rebuild; that is looked at again at flag-on or after the third rebuild.
+- The watcher also fails when an upstream release stays unreviewed too long, because our tag no longer follows upstream's.
+- `mode=mirror` cannot restore the v0.56.0 pin any more. The runbook has the restore steps.
+- A BuildKit rotation can make an unpublished recipe unpublishable; it then needs the next tag.
+- The owner's click is a rule, not a wall: an agent session that holds the owner's login could approve through the API. No setting prevents that.
+- The approval covers this workflow on `main`. Someone who can push a branch can also run a changed copy of a workflow there and push an image to our tag. So the claim is "no **signed** image without the approval", not "no image": the signing identity is this workflow on `main`, releases read by digest and check that signature, and a tag that holds other bytes stops the next publish.
+
+**Alternatives considered.**
+
+| Alternative | Why not |
+|---|---|
+| Upstream's newest image (v0.65.0) | 23 fixable critical, high or unknown findings |
+| Upstream's main at `423f947` | Scans clean, but a tunnel our hook refuses answers 503 there instead of 403, and two probe rows fail |
+| Alpine with `apk upgrade` | Reaches zero, but the result changes from day to day and cannot be reproduced |
+| `scratch` | Names no operating system, so the scan cannot be believed |
+| A second workflow for signing | A new signing identity that every verifier would have to accept |
+| Hand the image to the signing job as an Actions artifact | An artifact of a public repository is a public copy (CLO ruling L3) |
+
+## Measured outcome — GraphQL token reach
+
+Measured 2026-12-28 for #14892 (PR #14903): dispatch run [52395251052](https://github.com/jikig-ai/soleur/actions/runs/52395251052) of
+`apps/web-platform/test/infra/egress-chain/graphql-reach.mjs` at commit `0f712b7a00`. The token was the workflow's own, limited to this public
+repository, so the result is **public only**: it says nothing about an own repository that is private. **No row is proven for the App
+token.** Before the run, the script's `--confirm` mode showed that a login that may see the private targets of check 2 does see each of them.
+
+| Check | Result |
+|---|---|
+| Controls. The token reads the own repository and another public one (`cli/cli`) | pass |
+| 1. The default queries of ten gh 2.108.0 commands work on the own repository. An empty list counts as an answer. Not sent: project cards, and the `--json` fields | pass |
+| 2. Nothing of a private repository: by name, address or node id, as an issue's parent, sub-issue, blocker or blocked issue, or in the owner's count of private repositories | no name, title, address or content; **one bare count** (below) |
+| 3. Two organization settings (two-factor requirement, IP allow list) | pass |
+| 4. Project cards | **not measured**. The hook will refuse `projectItems` |
+| 5. Three forms of an issue query do not follow a transfer to another repository | pass |
+| 6. A hidden linked item gives no `errors` entry | pass |
+| 7. The checks query still shows commit statuses without the `statuses` permission | pass |
+| 8. A repository's old name in `resource(url:)` gives null | pass |
+
+**The gate passes; a bare sub-issue count does not stop it** (CTO and CLO, 2026-12-28). This was the second run. The first,
+[52385909789](https://github.com/jikig-ai/soleur/actions/runs/52385909789), did not decide it: it failed on a sub-issue count without saying
+which of the two it was, its script took a missing field for a hidden one, and nobody had confirmed that check 4's project is private. After the
+second run, review made the script stricter about missing fields and unknown errors, mostly in check 1. The stricter form has run against a stub only.
+
+- **Sub-issue counts.** For a public issue with a hidden private sub-issue, `subIssuesSummary` counted it. GitHub's page showed that count to a
+  signed-out visitor too. `subIssues` gave no entry and a `totalCount` of 0 in this run. PR 4's hook drops both counts from the query, as ruled
+  before this run: one reading of 0 does not show that the second count always hides the item. The counts of `blockedBy` and `blocking` stay: they
+  read 0 in the second run, the first run flagged neither, and GitHub was not seen to count a hidden item there. If a later run flags one, it leaves too.
+- **Project cards.** PR 4's hook will refuse every query with `projectItems`, with a text that gh is expected to ignore, so that the commands go on
+  without board names. That is not measured here: PR 4 shows it with gh 2.108.0.
+- **Not measured when the item is hidden:** `headRepository`, repository `parent` (name, ssh address, description), requested team (kept); `closingIssuesReferences`,
+  `closedByPullRequestsReferences`, `templateRepository` (left out). The script prints this as `other-links`, `noted`. #13946 adds a check for each
+  of the three that are kept, or they leave PR 4's table before any flag-on, dev included.
+- **The App run (#13946)** must pass before any flag-on, dev included. It writes its own steps, which must meet these conditions:
+  - the measured token has the broker's own permissions (`BROKER_TOKEN_PERMISSIONS`), or checks 1 and 7 say nothing about the broker's token;
+  - the own repository is private and belongs to an organization; the script's control line must say `readable-private`. Give all of
+    `own`, `ownPull`, `ownPullBranch` and `ownIssue` for that repository: with a branch that it does not have, check 1 still says `works`;
+  - the installation also covers the private repository of check 2 and only the measured token is limited to the own one, or check 2 passes and
+    tests nothing. A token of the same installation without that limit confirms the targets first;
+  - the owner's count of private repositories is expected to include the own one, so 1 is the right answer. The script accepts only 0 today;
+  - the issue of check 2 stays in the own repository and is therefore private; its links go to the private repository of check 2, and the
+    signed-out look falls away.
+
+## Amendment — 2026-12-29 (#14892, PR #14894): GraphQL reads are checked and rewritten
+
+Takes effect on the merge of PR #14894. Appended; the text above is edited only by the markers dated 2026-12-29. Rulings:
+`plan-rulings.md` in the archived spec directory `feat-broker-graphql-repo-check` (CTO, CLO, CPO). This amendment describes the code at merge.
+Production holds it only from the first flag-on: the broker stays off, and status stays `adopting`. #14942 (Soleur's own skills read linked pull
+requests, which the hook refuses) must close before any flag-on.
+
+**What it replaces.** The refusal of every GraphQL request. R38 is met for queries. Mutations and subscriptions stay refused.
+
+1. **The hook reads the query, and writes its own.** `rewriteGraphqlRead` in `server/credential-broker/graphql-read.ts` parses a POST to exactly
+   `/graphql` with `graphql/language` (graphql 16.14.2) and walks it with a closed table of fields, `graphql-fields.ts`. What the table does not
+   have is refused. The walk builds a new document, and only that is sent on. So GitHub never parses text that the hook read in another way.
+2. **The verdict carries the body.** `inject` of class `graphql` has the new body; no other verdict has one. The stand-in scan reads the new body
+   too, where the escapes of the client's text are gone. The iron-proxy adapter forwards exactly that body, and `guardRequestReply` refuses a
+   reply in which it differs, is empty, or appears on another address. The Cloudflare adapter does the same and drops the client's `Content-Length`.
+   A verdict without a body is refused by both on every address of the API host that starts with the word `graphql`, in any case or escape, or that
+   cannot be read (`mayBeGraphql`). The trial worker refuses an API address that starts with the word, escaped at most once, or that cannot be decoded.
+3. **What a query can reach.** Everything starts at a `repository` whose owner and name are on the session's list, or at the address of one of its
+   issues or pull requests. The one exception is `__type(name:)` for three GitHub schema types, which gives field names only and no personal data.
+   Items and repositories that an own item points to give references only: id, number, title, address, state, the repository's name, and a count of
+   blocked and blocking issues; the owner of the repository a pull request comes from gives id, login and name. The `parent` of a fork also gives
+   the settings that `gh repo clone` asks for. The owner of an own repository gives id and login. People on own items can give id, account number,
+   login and name, and a comment or review also its author's association with the repository; a requested team gives name, slug and its organization's login. No `email` field is in the table. Free text,
+   such as a body or an auto-merge commit message (`commitHeadline`, `commitBody`), comes back as it is and can hold names and email addresses.
+4. **The closed list of rewrites** (CLO, confirmed 2026-12-29; anything more goes back to the CLO first):
+   - `repository` gets `followRenames: false`, and its checked owner and name as literals;
+   - `id` directly on an own issue or pull request becomes its address, so `--json id` prints an address. Other ids stay GitHub's own;
+   - `node(id:)` becomes `resource(url:)`, and `isRequired(pullRequestId:)` becomes `isRequired(pullRequestNumber:)`, with checked values as literals;
+   - left out: `autoMergeRequest.authorEmail`, an email address that gh asks for; and on own issues `subIssues.totalCount` and
+     `subIssuesSummary`, in which GitHub counts private items;
+   - fragments are written where they are used; unused variables and `operationName` are dropped.
+
+   Client-chosen names, and argument and variable values that no rule checks, can still pass.
+5. **Two controls on `/graphql`, not three.** `secretsPathRules` has the path, but a path rule cannot name a repository there. The hook's check
+   and the token's own scope are the only two controls.
+6. **Limits.** 16 KiB in, 1,000 tokens, depth 24, 2,000 selections counted after fragments are expanded, 64 KiB out, pages of at most 100. The
+   query's size is counted before it is written, and the whole new body, variables included, is measured before it is sent. The hook and injector peaks stay within R16: 193,340 kB of 262,144 kB after 400 queries at the limits (run 52586638285).
+7. **Refusals.** Reason `graphql-refused` has six subreasons: `graphql-write`, `graphql-search`, `graphql-repository`, `graphql-field`,
+   `graphql-form` and `graphql-projects`. Each has its own text, with the next step.
+   A fault of the hook's own is not one of them: it is refused as `internal`, which alerts. gh reads project cards with some of its views;
+   it ignores the refusal of `graphql-projects`, whose text holds `Resource not accessible by`, and the command goes on without the cards (rows
+   `sdk-graphql-stub` and `pc-graphql-reads`, gh 2.108.0).
+8. **Residual: a reused name (accepted for state B).** The hook checks a repository's name, while the token is bound to its id. If a repository is
+   renamed during a session and another one takes its old name, a public repository of that name can be read, as anyone can read it without a
+   credential. It ends with the chain.
+9. **Not measured with a hidden item.** `headRepository` (`id`, `name`, `nameWithOwner`), `headRepositoryOwner` (`id`, `login`, `name`), the
+   `parent` of a repository, and the requested team. gh asks for `headRepositoryOwner` in `gh pr list`, `view`, `checks` and `checkout`; the measured
+   outcome above did not name it. #13946 measures these four with the App token, or they leave the table before any flag-on, dev included.
+10. **C4.** `model.c4` corrects the hook, which now writes a body, and the injector's path rules. `views.c4` corrects the verdict and token steps and
+    the notice version of `egressChainFlagOn`. No element or edge is new.
+11. **Notice.** `B11_NOTICE_VERSION` becomes `b11-v4`.
+
+**Alternatives considered (#14892).**
+
+| Alternative | Why not |
+|---|---|
+| Vendor GitHub's schema and check against it | Large, and stale as GitHub changes it. The table holds only what gh asks for |
+| Allow any query and rely on the token's scope | Gate B-6 asks for a repository check, and the token reads other public repositories (measured above) |
+| Allow gh's exact query texts | gh's version, and so its texts, can change at an image build |
+| Check the client's query and forward it unchanged | GitHub could read duplicate JSON keys, comments or escapes in another way than the hook did |

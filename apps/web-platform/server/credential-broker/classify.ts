@@ -26,6 +26,7 @@ import {
   ARCHIVE_HOST,
   decodePercent,
   GITHUB_HOST,
+  GRAPHQL_TARGET,
   INVISIBLE_CHARS,
   matchPolicy,
   normalizeHost,
@@ -35,9 +36,11 @@ import {
 } from "./egress-policy";
 import { VEND_PUSH_MAX_UPDATES, vendRestTemplate } from "@/server/approval/canonical";
 import { decodeVendRestBody, parseVendRestBody, VEND_REST_BODY_CAP_BYTES } from "@/server/approval/vend-rest-body";
+import { rewriteGraphqlRead } from "./graphql-read";
 import { parseReceivePackRequest, type ReceivePackRequest } from "./receive-pack";
+import { isPlainObject, onAllowlist } from "./request-checks";
 import type { GithubInjectHost } from "./inject-hosts";
-import type { VEND_INTERCEPT_SUBREASONS, VendReason } from "./vend-audit-keys";
+import type { GraphqlSubreason, VEND_INTERCEPT_SUBREASONS, VendReason } from "./vend-audit-keys";
 import { VEND_BODY_CAP_BYTES } from "./vend-limits";
 
 type InterceptSubreason = (typeof VEND_INTERCEPT_SUBREASONS)[number];
@@ -287,6 +290,8 @@ export type Classification =
    * `repository` is absent on a read by the repository's id (PR-3e, CTO N7): the session holds ids without names.
    */
   | { outcome: "inject"; class: "read" | "push-discovery"; repository?: string; decoded?: Uint8Array }
+  /** A GraphQL read (#14892): `body` is the query that `graphql-read.ts` wrote, and the only one that may go on. */
+  | { outcome: "inject"; class: "graphql"; body: Uint8Array }
   /** Send on without a credential (PR-3e, CTO E1): a read the session's token must not go with. `decoded` as for `inject`. */
   | { outcome: "forward"; class: "read"; decoded?: Uint8Array }
   /** A REST write for `decideVend` / `createVend`: kind `rest`, these fields, `bodyBytes` for the create's cap check. */
@@ -302,7 +307,7 @@ export type Classification =
       outcome: "deny";
       class: AuditClass;
       reason: Extract<VendReason, "graphql-refused" | "not-allowlisted" | "unclassified" | "invalid-action" | "body-too-large">;
-      subreason?: Extract<InterceptSubreason, "outside-allowlist" | "no-repository" | "content-type" | "encoding" | "request-target" | "too-many-updates" | "push-option" | "receive-pack" | "body-over-card-cap" | "body-not-showable">;
+      subreason?: Extract<InterceptSubreason, "outside-allowlist" | "no-repository" | "content-type" | "encoding" | "request-target" | "too-many-updates" | "push-option" | "receive-pack" | "body-over-card-cap" | "body-not-showable" | GraphqlSubreason>;
       /** A receive-pack body that parsed and is refused anyway: its ref names go in the git reply's `ng` lines (CTO R1). */
       push?: ReceivePackRequest;
     };
@@ -355,7 +360,6 @@ function isLfsContentType(headers: Headers): boolean {
 const LFS_BATCH_KEYS: readonly string[] = ["operation", "transfers", "ref", "objects", "hash_algo"];
 const LFS_BATCH_MAX_OBJECTS = 1000;
 
-const isPlainObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const hasOnly = (o: Record<string, unknown>, keys: readonly string[]): boolean => Object.keys(o).every((k) => keys.includes(k));
 
 /** One object of a batch: a lowercase sha256 and a size, nothing else. */
@@ -385,15 +389,11 @@ function isLfsDownloadBatch(body: Uint8Array): boolean {
 const FLUSH = [0x30, 0x30, 0x30, 0x30]; // "0000"
 const isFlushOnly = (b: Uint8Array): boolean => b.length === 4 && FLUSH.every((c, i) => b[i] === c);
 
-function onAllowlist(repository: string, repositories: readonly string[]): boolean {
-  return repositories.some((r) => r.toLowerCase() === repository);
-}
-
 /** A gzip body that did not decode within the cap (F104: one rule for the upload-pack POST and a push). */
 const gzipFailure = (tooLarge: boolean, cls: AuditClass): Deny => (tooLarge ? deny(cls, "body-too-large") : deny(cls, "invalid-action", "encoding"));
 
 /**
- * A github.com path in the two ways a server could read it, both decoded and in one case (CTO, 2026-12-27). Plain: as it is,
+ * A path in the two ways a server could read it, both decoded and in one case (CTO, 2026-12-27). Plain: as it is,
  * without one slash at the end. Lenient: each segment also without what a server can drop, which is an escaped `;`, `?`, `#` or
  * control character with all that follows, then blanks at the end; an empty segment goes. Both count, because the cut can also
  * take away the `.git` that makes the plain one a git address.
@@ -409,6 +409,9 @@ function readPaths(target: RequestTarget): readonly string[] {
 /** Git's pack endpoints and the Git LFS API (group 1): behind at most two segments, or three when the last one ends in `.git`. */
 const GIT_ENDPOINT = /^(?:\/[^/]+){0,2}(?:\/[^/]+\.git)?\/(?:git-(?:receive|upload)-pack|(info\/lfs(?:\/.*)?))$/s;
 const GIT_DISCOVERY = "/info/refs";
+/** gh asks this API address by itself, to choose a hint, and asks again after a 401 but not soon after our 403 (#14892). Only
+ *  `gh event` needs the answer, and it cannot get one without a credential. */
+const GH_BACKGROUND_PATH = "/event-subscriptions";
 
 /**
  * Whether a request is on a repository's Git LFS API, so its refusal is written for the LFS client (CTO N2). A request-target
@@ -421,7 +424,8 @@ export function isGitLfsTarget(host: GithubInjectHost | null, requestTarget: unk
 }
 
 /**
- * Whether a github.com address keeps its refusal instead of being forwarded, whatever repository it names or fails to name
+ * Whether an address keeps its refusal instead of being forwarded. On the API host: the one gh asks in the background
+ * (`GH_BACKGROUND_PATH`). On github.com, whatever repository it names or fails to name
  * (CTO, review of PR #14745, row 6 as amended). Discovery (`info/refs`, at any depth) without exactly the query of a fetch: it
  * could be a push in another spelling, and receive-pack never forwards (PR-3e, CLO L1 condition 4). Git's pack endpoints, which
  * no GET reads. And the Git LFS API: GitHub answers a request without a credential 401 there (listing locks is a GET), and
@@ -429,6 +433,7 @@ export function isGitLfsTarget(host: GithubInjectHost | null, requestTarget: unk
  * endpoint is a page and still forwards.
  */
 function neverForwards(host: GithubInjectHost, target: RequestTarget): boolean {
+  if (host === API_HOST) return readPaths(target).includes(GH_BACKGROUND_PATH);
   if (host !== GITHUB_HOST) return false;
   return readPaths(target).some((path) => GIT_ENDPOINT.test(path) || (path.endsWith(GIT_DISCOVERY) && target.query !== "service=git-upload-pack"));
 }
@@ -467,8 +472,24 @@ function readUploadPack(input: ClassifyInput): Deny | { outcome: "ok"; decoded?:
 }
 
 /**
+ * GraphQL (#14892). The rewriter reads the bytes as they came, so only the one form of request it knows gets that far: gh's own,
+ * with no other schema feature switched on than the one gh asks for.
+ */
+function readGraphql(input: ClassifyInput, repositories: readonly string[]): Classification {
+  const { headers } = input;
+  const known =
+    input.method === "POST" &&
+    input.requestTarget === GRAPHQL_TARGET &&
+    isJsonContentType(headers) &&
+    headerValues(headers, "content-encoding").length === 0 &&
+    headerValues(headers, "graphql-features").every((v) => v === "merge_queue");
+  const read = known ? rewriteGraphqlRead(input.body, repositories) : ({ ok: false, subreason: "graphql-form" } as const);
+  return read.ok ? { outcome: "inject", class: "graphql", body: read.body } : deny("graphql", "graphql-refused", read.subreason);
+}
+
+/**
  * Classifies one request on a bound inject host against the session's repositories, by name (`InterceptSession.repositories`)
- * or by id (`repositoryIds`). Order: request-target; GraphQL (`graphql-refused`, B-6); the repository, before any approval read
+ * or by id (`repositoryIds`). Order: request-target; GraphQL (`readGraphql`, B-6); the repository, before any approval read
  * (L-j); the route and its body and header checks. A read outside the session's repositories, an own compare that names another
  * one and an own github.com read with no rule go on without the credential (PR-3e, CTO E1 to E3). What does not is refused:
  * `no-repository` when the bytes name none (#13871), `outside-allowlist` when it is off the allowlist, else `unclassified`.
@@ -482,7 +503,7 @@ export function classifyRequest(input: ClassifyInput, repositories: readonly str
   const target: RequestTarget | null = parseRequestTarget(input.requestTarget);
   if (target === null) return deny("unknown", "invalid-action", "request-target");
   const match = matchPolicy(input.host, input.method, target);
-  if (match.route === "graphql") return deny("graphql", "graphql-refused");
+  if (match.route === "graphql") return readGraphql(input, repositories);
   const noRepository = deny("unknown", "not-allowlisted", "no-repository");
   // PR-3e (CTO E2): a path on the archive host without a repository is no address GitHub serves.
   if (match.route === "unresolved") return input.host === ARCHIVE_HOST ? noRepository : forwardOr(noRepository, input, target);

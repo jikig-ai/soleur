@@ -456,7 +456,8 @@ function foldReplacedText(
   contentStartedAt: number | undefined,
   answerSnapshot?: true,
 ): ActivityEntry[] | undefined {
-  if (answerSnapshot || !prevContent || nextContent.startsWith(prevContent)) return activity;
+  // Empty: a retry withdrew the text, so no trace of it stays (#14551).
+  if (answerSnapshot || !prevContent || !nextContent || nextContent.startsWith(prevContent)) return activity;
   const firstLine = prevContent
     .split("\n")
     .map((l) => l.trim())

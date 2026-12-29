@@ -800,6 +800,74 @@ _b2_row "git-data keyward enroll FAILED class=recipient reason=age_r_mismatch" k
 _b2_row "git-data keyward enroll recorded" keyward_enroll_ok info \
   "label=prd" "mode=reprint" "host_key_fp=$_B2_FP" "r_sha256=$_B2_R" "age_r_sha256=$_B2_A" "kek_version=1" "keyslots=3" "kw_warn=1"
 
+# --- #14762: nft_metadata_drop capture-then-match (no pipefail SIGPIPE on Ubuntu 26.04) ---
+_boot_file="$DIR/git-data-bootstrap.sh"
+_boot_code="$(grep -vE '^[[:space:]]*#' "$_boot_file" || true)"
+if grep -qE 'nft list .*\|[[:space:]]*grep' <<<"$_boot_code"; then
+  fail "14762: git-data-bootstrap.sh still pipes nft list into grep under pipefail"
+else
+  pass
+fi
+if grep -qF '_nft_out="$(nft list chain inet soleur_git_data output 2>/dev/null)"' <<<"$_boot_code" \
+   && grep -qF '[[ "$_nft_out" == *169.254.169.254* ]]' <<<"$_boot_code"; then
+  pass
+else
+  fail "14762: git-data-bootstrap.sh missing capture-then-match for nft_metadata_drop"
+fi
+# Extract the live _nft_drop block from git-data-bootstrap.sh and verify extraction invariants
+# before executing it under set -euo pipefail against a ~220 KB nft mock (#9392, #14762).
+_nft_block="$(awk '/^_nft_drop=no$/{f=1} f{print} f && /^fi$/{exit}' "$_boot_file")"
+_nft_block_lines="$(printf '%s\n' "$_nft_block" | wc -l | tr -d ' ')"
+_nft_block_last="$(printf '%s\n' "$_nft_block" | tail -n 1)"
+if [ -n "$_nft_block" ] && [ "$_nft_block_lines" -ge 4 ] && [ "$_nft_block_lines" -le 25 ] \
+   && [ "$_nft_block_last" = "fi" ] \
+   && grep -qF 'nft list chain inet soleur_git_data output' <<<"$_nft_block"; then
+  pass
+else
+  fail "14762: extracted _nft_drop block shape invalid" "lines=$_nft_block_lines last=$_nft_block_last"
+fi
+_nft_shim="$TMP/nft-shim"
+mkdir -p "$_nft_shim"
+cat > "$_nft_shim/nft" <<'NFTMOCK'
+#!/usr/bin/env bash
+if [ "$*" != "list chain inet soleur_git_data output" ]; then
+  printf 'nft-shim: unexpected args: %s\n' "$*" >&2
+  exit 64
+fi
+if [ -e "${NFT_FAIL:-}" ]; then exit 1; fi
+if [ ! -e "${NFT_ABSENT:-}" ]; then
+  printf 'table inet soleur_git_data {\n  chain output {\n    ip daddr 169.254.169.254 meta skuid != 0 drop\n'
+fi
+awk 'BEGIN { for (i = 0; i < 4000; i++) printf "    # padding rule line %06d to exceed pipe buffer capacity\n", i }'
+printf '  }\n}\n'
+NFTMOCK
+chmod +x "$_nft_shim/nft"
+# Negative control: prove the old `nft list ... | grep -q` pipeline actually trips SIGPIPE (rc 141)
+# under set -euo pipefail against the same mock (with default SIGPIPE disposition restored).
+_old_pipe_rc=0
+PATH="$_nft_shim:/usr/bin:/bin" bash -c "trap - PIPE; set -euo pipefail; nft list chain inet soleur_git_data output 2>/dev/null | grep -q '169\.254\.169\.254'" >/dev/null 2>&1 || _old_pipe_rc=$? # sigpipe-demo: intentional (negative control reproducing old nft|grep -q SIGPIPE under pipefail, #14762)
+if [ "$_old_pipe_rc" -ne 0 ]; then
+  pass
+else
+  fail "14762: negative control expected old pipe to fail under pipefail+SIGPIPE" "rc=$_old_pipe_rc"
+fi
+_nft_ok=1
+_nft_err=""
+for _trial in 1 2 3 4 5; do
+  _rc=0
+  _got="$(PATH="$_nft_shim:/usr/bin:/bin" bash -c "trap - PIPE; set -euo pipefail; ${_nft_block}; printf '%s' \"\$_nft_drop\"" 2>"$TMP/nft.err")" || _rc=$?
+  if [ "$_rc" -ne 0 ] || [ "$_got" != yes ]; then
+    _nft_ok=0; _nft_err="trial=$_trial rc=$_rc got=$_got err=$(cat "$TMP/nft.err")"; break
+  fi
+done
+if [ "$_nft_ok" -eq 1 ]; then pass; else fail "14762: _nft_drop block must read yes on 5/5 large-output pipefail trials" "$_nft_err"; fi
+_rc=0
+_got_absent="$(PATH="$_nft_shim:/usr/bin:/bin" NFT_ABSENT="$_nft_shim/nft" bash -c "trap - PIPE; set -euo pipefail; ${_nft_block}; printf '%s' \"\$_nft_drop\"" 2>"$TMP/nft.err")" || _rc=$?
+if [ "$_rc" -eq 0 ] && [ "$_got_absent" = no ]; then pass; else fail "14762: _nft_drop block must read no when 169.254.169.254 is absent" "rc=$_rc got=$_got_absent err=$(cat "$TMP/nft.err")"; fi
+_rc=0
+_got_fail="$(PATH="$_nft_shim:/usr/bin:/bin" NFT_FAIL="$_nft_shim/nft" bash -c "trap - PIPE; set -euo pipefail; ${_nft_block}; printf '%s' \"\$_nft_drop\"" 2>"$TMP/nft.err")" || _rc=$?
+if [ "$_rc" -eq 0 ] && [ "$_got_fail" = no ]; then pass; else fail "14762: _nft_drop block must read no when nft exits non-zero" "rc=$_rc got=$_got_fail err=$(cat "$TMP/nft.err")"; fi
+
 # --- Minimum-cardinality guard: a silently-empty harness must fail loud ---
 # The floor literal and the message drifted apart: the message said `<47` while the test read
 # 59, so an operator diagnosing a short run was told the wrong threshold. Both now read from
@@ -811,7 +879,8 @@ _b2_row "git-data keyward enroll recorded" keyward_enroll_ok info \
 # 72 -> 73 (#5274): the AC30 fixture loop gains plaintext_journal=dirty.
 # 73 -> 111 (B-2): the producer rows for keyward_host_dl, liveness_fetch, luks_reopen_ok,
 # luks_reopen_fallback, keyward_enroll and keyward_enroll_ok (6 stage rows + 32 tag rows).
-MIN_ASSERTIONS=111
+# 111 -> 118 (#14762): 7 rows for nft_metadata_drop capture-then-match + block-shape guard + negative pipe control + pipefail SIGPIPE regression.
+MIN_ASSERTIONS=118
 total=$((passes + fails))
 if [ "$total" -lt "$MIN_ASSERTIONS" ]; then
   echo "FAIL: ran only ${total} assertions (floor ${MIN_ASSERTIONS}) — suite did not execute fully" >&2

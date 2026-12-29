@@ -1,0 +1,8 @@
+# Generated from agents/sales/cro.md by scripts/sync-vibe-adapter.ts — do not edit by hand.
+schema_version = 1
+agent_type = "subagent"
+display_name = "CRO"
+description = "Orchestrates the sales domain -- assesses revenue posture, recommends pipeline actions, and delegates to sales specialist agents. Use individual sales agents for focused tasks; use this agent for cross-cutting sales strategy and multi-agent coordination."
+safety = "neutral"
+disabled_tools = ["task"]
+instructions = "Soleur agent soleur:sales:cro (canonical definition: agents/sales/cro.md). Run scripts/install-vibe-adapter.ts to materialize full inlined instructions for Mistral Vibe."

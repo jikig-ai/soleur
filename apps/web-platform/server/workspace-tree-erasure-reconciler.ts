@@ -40,7 +40,7 @@
 // stdout (vector.toml drops pino JSON below level 40). Never logs or tags a workspace id.
 
 import { randomBytes } from "node:crypto";
-import { lstatSync, opendirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
+import { lstatSync, opendirSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createServiceClient } from "@/lib/supabase/service";
 import { ANON_IDENTITY, readRuntimeFlagDetailed } from "@/lib/feature-flags/server";
@@ -52,6 +52,7 @@ import { holdsWorktreeLeaseFor } from "./worktree-write-lease";
 import { abortAllSessionsForWorkspace, drainBeforeReap, waitForWorkspaceSessionsToDeregister } from "./agent-session-registry";
 import { reapWorkspaceTenantArtifacts } from "./workspace";
 import { WORKSPACE_TREE_ERASURE_OP, WorkspaceReapError } from "./workspace-reap-error";
+import { defaultRootProofSys, mountedOnWorkspacesMapper, type RootProofSys } from "./workspaces-mount";
 import {
   finalizeWorkspaceTreeErasure,
   idHashPrefix,
@@ -119,25 +120,9 @@ export const ESCALATION_REPEAT_MS = 60 * 60_000;
 export const STALE_OWNER_WARN_AFTER_SECONDS = 24 * 3_600;
 export const STALE_OWNER_REPEAT_MS = 24 * 60 * 60_000;
 
-/** The dm-crypt mapper name the workspaces volume is opened under (cloud-init `cryptsetup open ... workspaces`). */
-export const WORKSPACES_DM_NAME = "workspaces";
-
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export type RootProof = { ok: true } | { ok: false; reason: string };
-
-/** The kernel views the root proof reads, injectable for tests. */
-export interface RootProofSys {
-  /** /proc/self/mountinfo of THIS process (the container's own mount namespace). */
-  mountinfo: () => string;
-  /** /sys/dev/block/<maj:min>/dm/name for a device-mapper device. */
-  dmName: (majMin: string) => string;
-}
-
-export const defaultRootProofSys: RootProofSys = {
-  mountinfo: () => readFileSync("/proc/self/mountinfo", "utf8"),
-  dmName: (majMin) => readFileSync(`/sys/dev/block/${majMin}/dm/name`, "utf8"),
-};
 
 /** The readiness write/unlink probe (server/readiness.ts): O_EXCL file, unlinked at once. */
 function writable(dir: string): boolean {
@@ -163,39 +148,6 @@ function realDir(p: string): boolean {
   } catch {
     return false;
   }
-}
-
-/** mountinfo escapes space, tab, newline and backslash as \ooo octal. */
-function unescapeMountField(f: string): string {
-  return f.replace(/\\([0-7]{3})/g, (_, o: string) => String.fromCharCode(parseInt(o, 8)));
-}
-
-/**
- * Is `root` the mount point of a filesystem backed by the `workspaces` dm mapper, in THIS process's mount
- * namespace? The LAST mountinfo entry for the mount point wins (stacked mounts). The source is either
- * `/dev/mapper/workspaces` or a `/dev/dm-N` whose sysfs dm name is `workspaces` (CTO D2, deployment seat).
- * Throws when mountinfo is unreadable.
- */
-function mountedOnWorkspacesMapper(root: string, sys: RootProofSys): boolean {
-  const text = sys.mountinfo();
-  let hit: { majMin: string; source: string } | null = null;
-  for (const line of text.split("\n")) {
-    const fields = line.split(" ");
-    const sep = fields.indexOf("-");
-    if (fields.length < 7 || sep < 6 || fields.length < sep + 3) continue;
-    if (unescapeMountField(fields[4]) !== root) continue;
-    hit = { majMin: fields[2], source: unescapeMountField(fields[sep + 2]) };
-  }
-  if (!hit) return false;
-  if (hit.source === `/dev/mapper/${WORKSPACES_DM_NAME}`) return true;
-  if (/^\/dev\/dm-[0-9]+$/.test(hit.source) && /^[0-9]+:[0-9]+$/.test(hit.majMin)) {
-    try {
-      return sys.dmName(hit.majMin).trim() === WORKSPACES_DM_NAME;
-    } catch {
-      return false;
-    }
-  }
-  return false;
 }
 
 /** At least one UUID-named directory directly under `root`; stops at the first (opendirSync, no full listing). */
@@ -307,7 +259,7 @@ export type ReapDeps = Pick<ReconcilerDeps, "reap" | "abortSessions" | "drainSes
 export function defaultReapDeps(): ReapDeps {
   return {
     reap: (id) => reapWorkspaceTenantArtifacts(id),
-    abortSessions: (id) => abortAllSessionsForWorkspace(id),
+    abortSessions: (id) => abortAllSessionsForWorkspace(id, "workspace_erased"),
     drainSessions: (id) =>
       drainBeforeReap(() => waitForWorkspaceSessionsToDeregister(id), log, { workspaceIdHashPrefix: idHashPrefix(id) }),
     holdsLease: (id) => holdsWorktreeLeaseFor(id),

@@ -186,7 +186,8 @@ row R3 "dispatch/ck" RED "helper self-test" \
 #
 # This row was a SURVIVING mutant on the first run, and the honest reading was fixture
 # inadequacy rather than an equivalent mutant: removing the conjunct changed no verdict because
-# NO SITE IN THE TREE carries a positive tag request alongside --no-tags. The conjunct is still
+# NO SITE IN THE TREE carried a positive tag request alongside --no-tags at that time. One does now:
+# scripts/iron-proxy-build.sh, declared in the subject's ledger (#14436). The conjunct is
 # load-bearing — `git fetch --no-tags` with an explicit refs/tags refspec fetches tags anyway,
 # and `--no-tags --tags` precedence is NOT documented, so the guard refuses to guess.
 #
@@ -197,11 +198,13 @@ row R3 "dispatch/ck" RED "helper self-test" \
 #   R4b — exclusion removed, conjunct REMOVED -> guard goes GREEN (the conjunct is what caught it)
 # R4a is R4b's positive control: without it, R4b's green is indistinguishable from a fixture the
 # guard never saw in the first place.
+# R4b and R14b also drop the ledger's one `fetch` entry (scripts/iron-proxy-build.sh): with fetches suppressed or unseen it
+# would be an orphan, and the red would say nothing about the fixture.
 row R4a "fixture-direction/control" RED "undeclared tag-authoring command(s)" \
   'sed -i -e "s|^FIXTURE_EXCLUSION=.*|FIXTURE_EXCLUSION=(\"scripts/__absent__.sh\" \"tests/scripts/fixtures/battery-tag-bare-fetch.sh\" \"tests/scripts/fixtures/battery-tag-marker-no-ledger.sh\")|" "$1"'
 
 row R4b "fixture-direction/conjunct" GREEN "" \
-  'sed -i -e "s|^FIXTURE_EXCLUSION=.*|FIXTURE_EXCLUSION=(\"scripts/__absent__.sh\" \"tests/scripts/fixtures/battery-tag-bare-fetch.sh\" \"tests/scripts/fixtures/battery-tag-marker-no-ledger.sh\")|" -e "/tagOpt) \]\] \&\& return 1/d" "$1"'
+  'sed -i -e "s|^FIXTURE_EXCLUSION=.*|FIXTURE_EXCLUSION=(\"scripts/__absent__.sh\" \"tests/scripts/fixtures/battery-tag-bare-fetch.sh\" \"tests/scripts/fixtures/battery-tag-marker-no-ledger.sh\")|" -e "/tagOpt) \]\] \&\& return 1/d" -e "/scripts\/iron-proxy-build.sh|timeout/d" "$1"'
 
 # Axis: MEMBER CARDINALITY — empty the exemption ledger; every declared site must resurface.
 row R5 "ledger/empty" RED "undeclared tag-authoring command(s)" \
@@ -229,11 +232,11 @@ PY'
 
 # Axis: POPULATION GROWTH — a ceiling that cannot bind is not a ceiling.
 row R7 "ledger/ceiling" RED "exceeds ceiling" \
-  'sed -i "s/^LEDGER_CEILING=17$/LEDGER_CEILING=3/" "$1"'
+  'sed -i "s/^LEDGER_CEILING=18$/LEDGER_CEILING=3/" "$1"'
 
 # Axis: AUTHORITY/ROOT INPUT — the ceiling has ONE home; drift from it must red.
 row R8 "ceiling/adr-parity" RED "ceiling drift" \
-  'sed -i "s/^LEDGER_CEILING=17$/LEDGER_CEILING=18/" "$1"'
+  'sed -i "s/^LEDGER_CEILING=18$/LEDGER_CEILING=19/" "$1"'
 
 # Axis: AUTHORITY/ROOT INPUT — a collapsed root set must red BEFORE any classification.
 row R9 "roots/floor" RED "root set collapsed" \
@@ -283,7 +286,7 @@ row R14a "verb-set/control" RED "undeclared tag-authoring command(s)" \
   'sed -i -e "s|^FIXTURE_EXCLUSION=.*|FIXTURE_EXCLUSION=(\"scripts/battery-tag-authorship-mutations.test.sh\" \"scripts/__absent__.sh\" \"tests/scripts/fixtures/battery-tag-marker-no-ledger.sh\")|" "$1"'
 
 row R14b "verb-set/fetch-pull" GREEN "" \
-  'sed -i -e "s|^FIXTURE_EXCLUSION=.*|FIXTURE_EXCLUSION=(\"scripts/battery-tag-authorship-mutations.test.sh\" \"scripts/__absent__.sh\" \"tests/scripts/fixtures/battery-tag-marker-no-ledger.sh\")|" -e "s/(fetch|pull|remote\[\[:space:\]\]+update|tag|update-ref)/(remote[[:space:]]+update|tag|update-ref)/" "$1"'
+  'sed -i -e "s|^FIXTURE_EXCLUSION=.*|FIXTURE_EXCLUSION=(\"scripts/battery-tag-authorship-mutations.test.sh\" \"scripts/__absent__.sh\" \"tests/scripts/fixtures/battery-tag-marker-no-ledger.sh\")|" -e "s/(fetch|pull|remote\[\[:space:\]\]+update|tag|update-ref)/(remote[[:space:]]+update|tag|update-ref)/" -e "/scripts\/iron-proxy-build.sh|timeout/d" "$1"'
 
 # Axis: THE SUPPRESSION PREDICATE's FIRST conjunct. R4b already pins the negative conjunct;
 # this pins the `--no-tags` requirement itself. Measured surviving: without it a bare

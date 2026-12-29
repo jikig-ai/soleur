@@ -23,11 +23,13 @@ const ALL_HARNESSES: readonly Harness[] = [
   "cursor",
   "opencode",
   "antigravity",
+  "dsh",
+  "vibe",
   "unknown",
 ] as const;
 
 describe("getLivenessCapabilities (FR1)", () => {
-  test("covers all 8 Harness values with deterministic capability flags", () => {
+  test("covers all 10 Harness values with deterministic capability flags", () => {
     for (const h of ALL_HARNESSES) {
       const caps: LivenessCapabilities = getLivenessCapabilities(h);
       expect(caps.harness).toBe(h);
@@ -63,6 +65,13 @@ describe("getLivenessCapabilities (FR1)", () => {
       childDiskHeartbeat: true,
       subagentHooks: false,
     });
+    expect(getLivenessCapabilities("dsh")).toEqual({
+      harness: "dsh",
+      inBandNudge: true,
+      asyncWait: true,
+      childDiskHeartbeat: true,
+      subagentHooks: false,
+    });
   });
 
   test("grok supports asyncWait and childDiskHeartbeat without inBandNudge or subagentHooks", () => {
@@ -86,6 +95,14 @@ describe("getLivenessCapabilities (FR1)", () => {
 
     expect(getLivenessCapabilities("opencode")).toEqual({
       harness: "opencode",
+      inBandNudge: false,
+      asyncWait: true,
+      childDiskHeartbeat: true,
+      subagentHooks: false,
+    });
+
+    expect(getLivenessCapabilities("vibe")).toEqual({
+      harness: "vibe",
       inBandNudge: false,
       asyncWait: true,
       childDiskHeartbeat: true,

@@ -199,3 +199,6 @@ Cannot create worktree — git identity could not be set (see SOLEUR_GIT_LOCK_ID
 - **0.6 (browser missing):** this predates #12824. The image installs Chromium as root into `/root/.cache/ms-playwright`, which the uid-1001 cron never had as HOME, before or after this PR. Filed as #12860 (F5).
 - **0.7e (worktree-manager refuses under the pin):** this predates #12824. `ensure_worktree_identity` refuses the bot-only global identity that `CRON_GIT_CONFIG_PIN` (#12757) supplies. The fix-issue SKILL already falls back to `git worktree add .worktrees/bot-fix-… -b bot-fix/… origin/main` on a non-zero exit, and that form is allowlisted for bug-fixer. Disposition: degrade through the SKILL fallback, no change here.
 
+## Repeated on CLI 2.1.354 (2026-12-24, #14551)
+
+Arms 0.1, 0.2, 0.3, 0.3c, 0.4, 0.5, 0.7g and 0.7h ran offline (`--api mock`) on 2.1.321 and on 2.1.354, each time with the installed binary instead of `npx`. Every arm gave the same result on both versions and matched the verdicts above. Arms 0.6 and 0.7a to 0.7e do not start the CLI and were not repeated.

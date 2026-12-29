@@ -60,6 +60,8 @@ Step names are deterministic and keyed off `actionSendId` + turn index. **Innges
 
 > **Amended 2026-09-25 (#8783, #8803).** A transient that is still THROWN now carries its `FailureReason` as a string own-property `cause`: inside the step, `tagTransientAnthropicError` reads the live error and throws a fresh Error with its message, stack and that `cause`. That is the one field that survives the StepError round-trip, and `ByokLeaseError` already relies on it. A 429 is tagged `anthropic_rate_limited`. A 408, 409 or 5xx, or any error that is `instanceof APIConnectionError`, is tagged `anthropic_timeout`. The check is `instanceof`, not `name`, because the SDK sets `name === "Error"` on both connection classes. The error is still thrown and retried 3 times; only the label of the final failure changes. The handler's classifier now matches positively only: a lease `cause`, or a transient tag. Any other thrown error is `leader_internal_error`, which pages. This newly pages any error in `turn-${n}-claude` that is neither a lease error nor a tagged Anthropic transient, for example a post-billing cost-write failure or a `TypeError`: defects on our side that used to read as an Anthropic timeout. Rejected alternative: #8783's final-attempt `TurnRejection` keyed on `ctx.maxAttempts`, because that field is optional in SDK 3.54.2, so the final attempt cannot be known.
 
+> **Amended 2026-12-28 (#14551):** see point 1 of the amendment of that date below.
+
 ### I2 — BYOK lease opens INSIDE each SDK-calling `step.run`
 
 `runWithByokLease({ workspaceContextUserId, keyOwnerUserId }, fn)` (`byok-lease.ts:338`) uses AsyncLocalStorage to attach the operator's BYOK key to SDK calls inside the callback. **The ALS context CANNOT escape a `step.run` boundary** — Inngest serializes step results to durable storage; the next step starts with a fresh callback frame, no ALS context. Therefore:
@@ -97,6 +99,8 @@ The system prompt for each class MUST enumerate the available tools by name. Per
 - `apps/web-platform/test/server/inngest/leader-prompts/tool-surface.test.ts` — `grep -nE "probeOctokit\(|new Octokit\(" leader-prompts/ agent-on-spawn-requested.ts` returns 0.
 - `apps/web-platform/test/server/inngest/leader-prompts/prompt-version-stability.test.ts` — each module's system prompt enumerates its tools.
 
+> **Amended 2026-12-28 (#14551):** see point 4 of the amendment of that date below.
+
 ### I4 — Prompt versioning pinned at loop start
 
 Each leader-prompt module exports `promptVersion: "v${number}.${number}.${number}"` — a **developer-maintained version string** bumped on every material edit to systemPrompt / userPromptTemplate / tools. At loop start (`turn-1-progress-write`), the active module's `promptVersion` is written to `action_sends.prompt_version`. In-flight runs are deterministic against the prompt-version they started with.
@@ -104,6 +108,8 @@ Each leader-prompt module exports `promptVersion: "v${number}.${number}.${number
 **Why developer-maintained instead of hashed source**: JS engine `.toString()` of arrow functions varies across Node major versions (whitespace, comment preservation). A `sha256(systemPrompt + userPromptTemplate.toString() + …)` hash would silently diverge between CI (Node 22) and prod (Node 24), breaking in-flight replay determinism on runtime upgrades. The manual bump trades type-checker enforcement (developers can forget to bump) for runtime stability (Kieran review M6, 2026-05-25).
 
 **Sentinel test**: prompt-version-stability test asserts the type narrows to `\`v${number}.${number}.${number}\``.
+
+> **Amended 2026-12-28 (#14551):** see points 2 and 3 of the amendment of that date below.
 
 ### I5 — `cache_control: ephemeral` ON; cache tokens load-bearing in `persistTurnCost`
 
@@ -114,6 +120,8 @@ All Anthropic calls use `cache_control: { type: "ephemeral" }` markers on the sy
 **Sentinel test**: `byok-audit-writer-sweep` lint + `agent-on-spawn-requested-leader-loop.test.ts` assertion that mocked SDK calls returning cache fields propagate to the RPC call args, plus the same file's "Guard 1 — leader-loop cache breakpoints" block (≤ 4 and exactly 2 breakpoints per request, for every class in `LEADER_PROMPTS` and every turn).
 
 > **Amended 2026-09-24 (leader-loop prompt-caching fix).** Marker placement is now **one explicit marker on the last system block plus top-level automatic caching** (`cache_control` on the request), never one per tool definition. The Messages API caps a request at 4 breakpoints, the automatic one included, and `security.cve_alert` has 5 tools, so per-tool markers made every one of its turns a 400. Render order is tools → system → messages, so the system marker already covers the tools, though today tools + system sit below every leader model's minimum cacheable length, so that marker is inert until prompts grow and the real caching comes from the automatic breakpoint, which moves forward each turn so calls 2..N read the growing conversation from cache. Both markers keep the 5-minute default TTL, which `MODEL_PRICING`'s cache-write rate assumes. If the TTL ever changes, change both, and keep the explicit marker's TTL ≥ the top-level one (a 1-hour automatic entry after a 5-minute marker is a 400).
+
+> **Amended 2026-12-28 (#14551):** see point 5 of the amendment of that date below.
 
 ### I6 — Every leader-loop run ends in a terminal `action_sends` state, with four tracked exceptions
 
@@ -184,3 +192,16 @@ Reconciles stale per-spawn ceiling figures and spend-limit semantics recorded in
 1. **Per-spawn cost ceiling SSOT (`$2.00` → `$2.60`):** The `$2.00` figure in `## Context` and `### I1` (step 2, `turn-${n}-precheck-cost-ceiling`) is superseded. The live per-spawn ceiling was raised to `$2.60` in `#5849` (anchored to `ADR-041`) and extracted in `#14514` to the zero-import shared module `apps/web-platform/lib/leader-loop-constants.ts` (`PER_SPAWN_COST_CEILING_CENTS = 260`), re-exported by `apps/web-platform/server/inngest/leader-prompts/constants.ts` so both server enforcement and client UI copy (`components/dashboard/failure-reason-copy.ts`) share one single source of truth.
 2. **Stop-subsequent-turns enforcement semantics:** `turn-${n}-cap-check` and `turn-${n}-precheck-cost-ceiling` run **before** dispatching turn `n` against previously persisted `audit_byok_use` rows. Once either the rolling 1-hour BYOK spend limit (`ADR-041`) or the `$2.60` per-spawn ceiling is reached, Soleur stops starting subsequent turns — it cannot abort a turn already dispatched to Anthropic. The turn that trips the ceiling (or any turn already in progress when an operator clicks Stop) completes and bills directly to the customer's Anthropic account.
 3. **Cache-aware recording vs. provider billing authority (`## Consequences → Positive → Cache-correct`):** The note that dashboard cost reads `"match Anthropic Console"` specifically describes fixing the ~90% cache-read under-count by persisting `cache_read_input_tokens` and `cache_creation_input_tokens`. It is not a guarantee of exact invoice parity: Soleur displays recorded spend for completed SDK responses, whereas the Anthropic Console and invoice remain the billing source of truth (excluding in-flight turns, direct non-Soleur key usage, unpriced models, transient write drops, and late provider adjustments or taxes).
+
+## Amendment — 2026-12-28 (#14551): the prompt is pinned per run
+
+The API now checks the thinking blocks it returned earlier against the `system`, `tools` and messages of the next request. A deploy between two turns of one run could change those, because every replay rebuilt them from the live leader module. The rules below supersede the sentences they name.
+
+1. **I1, new step:** `pin-leader-prompt` runs once per run, right after the kill-switch check and before turn 1. It memoizes the system prompt, the tool definitions, `promptVersion` and the rendered first user message.
+2. **I4, how the pin works:** every turn builds its request from that step's result, and `turn-1-progress-write` stores the pinned version in `action_sends.prompt_version`, not the active module's. Until this change, "in-flight runs are deterministic" was true only while no deploy landed. A run that was already in flight when the step shipped records its pin on its next replay and keeps it from there.
+3. **What stays live:** `model`, `effort` and `max_tokens`. The API's check ignores them, and a fix to the model should reach a run in flight.
+4. **I3, two checks:** a tool outside the pinned list still ends the run with `leader_tool_invalid`, now before the tool step. A tool that is pinned but that the live module has since dropped returns an error result to the model and does not run, so removing a tool takes effect at once.
+5. **I5, where the markers sit:** `buildLeaderTurnRequest` in `leader-prompts/turn-request.ts` owns both `cache_control` markers, `max_tokens` and `output_config`. It has no Inngest import, so the model comparison sends the same request as production. The placement rule itself is unchanged.
+6. **Effort is explicit:** each leader module must state its `effort`, so a new default at a model launch cannot change it unseen. `null` means the request carries no `output_config`; the Haiku classes use it.
+
+**Data:** the pin holds fixed prompt text plus the owner, repository and number (or source reference) that the triggering event already carries, so Inngest stores nothing new. If a later change passes `scrubbedContent` to `userPromptTemplate`, the pin step would store that content too, and this needs a fresh look.

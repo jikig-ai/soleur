@@ -1,0 +1,8 @@
+# Generated from agents/engineering/research/session-retrospective-analyst.md by scripts/sync-vibe-adapter.ts — do not edit by hand.
+schema_version = 1
+agent_type = "subagent"
+display_name = "Session Retrospective Analyst"
+description = "Fresh-context analyst that reads a session transcript and run-health ledger to produce improvement proposals. Use soleur:engineering:research:repo-research-analyst for repo structure research; use this agent for session forensics."
+safety = "safe"
+disabled_tools = ["task"]
+instructions = "Soleur agent soleur:engineering:research:session-retrospective-analyst (canonical definition: agents/engineering/research/session-retrospective-analyst.md). Run scripts/install-vibe-adapter.ts to materialize full inlined instructions for Mistral Vibe."

@@ -10,6 +10,7 @@ import {
   noTextBlockExtra,
   refusalCategory,
   safeStopReason,
+  unfinishedTurn,
 } from "@/server/anthropic-stop-report";
 
 const MODEL = "claude-haiku-5-5";
@@ -35,6 +36,12 @@ describe("noTextBlockExtra — when a turn is an unusable answer", () => {
       stop_reason: "model_context_window_exceeded",
       model: MODEL,
     });
+    // Sonnet 5.6 and later: a billed 200 whose structured output is empty or cut.
+    expect(run('{"a":1}', "schema_enforcement_failed")).toEqual({
+      stop_reason: "schema_enforcement_failed",
+      model: MODEL,
+    });
+    expect(run('{"a":1}', "server_timeout")).toEqual({ stop_reason: "server_timeout", model: MODEL });
   });
 
   it("a refusal carries its category, and ONLY the category — never the rest of stop_details", () => {
@@ -51,6 +58,32 @@ describe("noTextBlockExtra — when a turn is an unusable answer", () => {
   it("a category on a non-refusal stop is dropped (stop_details is a refusal detail)", () => {
     expect(run("", "max_tokens", { category: "cyber" })).toEqual({
       stop_reason: "max_tokens",
+      model: MODEL,
+    });
+  });
+});
+
+describe("unfinishedTurn — the rule for callers that parse structured output", () => {
+  it("only end_turn is finished; every other, unknown or missing stop is not", () => {
+    expect(unfinishedTurn({ stopReason: "end_turn", model: MODEL })).toBeNull();
+    for (const stop of KNOWN_STOP_REASONS.filter((s) => s !== "end_turn")) {
+      expect(unfinishedTurn({ stopReason: stop, model: MODEL })).toEqual({
+        stop,
+        tags: { stop_reason: stop, model: MODEL },
+      });
+    }
+    for (const stop of ["SENTINEL-new-stop", undefined, null]) {
+      expect(unfinishedTurn({ stopReason: stop, model: MODEL })).toEqual({
+        stop: "unknown",
+        tags: { stop_reason: "unknown", model: MODEL },
+      });
+    }
+  });
+
+  it("the category is a tag when there is one", () => {
+    expect(unfinishedTurn({ stopReason: "refusal", category: "bio", model: MODEL })?.tags).toEqual({
+      stop_reason: "refusal",
+      category: "bio",
       model: MODEL,
     });
   });
@@ -79,7 +112,9 @@ describe("closed vocabularies — API strings are allowlisted before they reach 
   });
 
   it("the vocabularies are the documented ones (a rename or removal is a deliberate test change)", () => {
-    expect([...KNOWN_REFUSAL_CATEGORIES].sort()).toEqual(["bio", "cyber", "frontier_llm", "general_harms"]);
+    expect([...KNOWN_REFUSAL_CATEGORIES].sort()).toEqual(
+      ["bio", "cryptanalysis", "cyber", "frontier_llm", "general_harms", "reasoning_extraction"],
+    );
     // The whole set, literally: dropping stop_sequence/tool_use/pause_turn would make a
     // perfectly normal stop read as "unknown" in the sink.
     expect([...KNOWN_STOP_REASONS].sort()).toEqual(
@@ -89,6 +124,8 @@ describe("closed vocabularies — API strings are allowlisted before they reach 
         "model_context_window_exceeded",
         "pause_turn",
         "refusal",
+        "schema_enforcement_failed",
+        "server_timeout",
         "stop_sequence",
         "tool_use",
       ].sort(),

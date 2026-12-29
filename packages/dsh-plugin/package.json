@@ -1,0 +1,48 @@
+{
+  "name": "@soleur/dsh",
+  "version": "0.0.0-dev",
+  "description": "Local Soleur plugin bundle (Developer Preview, compatible with DeepSeek Harness)",
+  "private": true,
+  "type": "module",
+  "license": "BUSL-1.1",
+  "author": "Jikigai",
+  "homepage": "https://soleur.ai",
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jikig-ai/soleur.git",
+    "directory": "packages/dsh-plugin"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "cordis",
+    "soleur",
+    "ai-agents",
+    "ai-cto",
+    "ai-engineering"
+  ],
+  "exports": {
+    ".": "./index.ts",
+    "./patch": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "README.md",
+    "package.json",
+    "index.ts",
+    "cordis.patch.yml"
+  ],
+  "engines": {
+    "node": ">=22.18.0",
+    "dsh": "0.3.0-rc.5"
+  },
+  "dsh": {
+    "manifestVersion": 1,
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

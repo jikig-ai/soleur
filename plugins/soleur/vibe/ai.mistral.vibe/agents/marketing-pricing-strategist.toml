@@ -1,0 +1,8 @@
+# Generated from agents/marketing/pricing-strategist.md by scripts/sync-vibe-adapter.ts — do not edit by hand.
+schema_version = 1
+agent_type = "subagent"
+display_name = "Pricing Strategist"
+description = "Designs and analyzes SaaS pricing strategy -- pricing research methods, tier design, value metric selection, and competitive pricing analysis. Use soleur:sales:deal-architect for deal-level negotiation and proposals; use soleur:finance:revenue-analyst for company-level revenue tracking and P&L..."
+safety = "neutral"
+disabled_tools = ["task"]
+instructions = "Soleur agent soleur:marketing:pricing-strategist (canonical definition: agents/marketing/pricing-strategist.md). Run scripts/install-vibe-adapter.ts to materialize full inlined instructions for Mistral Vibe."

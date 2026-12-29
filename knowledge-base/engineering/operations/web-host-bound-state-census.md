@@ -29,13 +29,33 @@ A roster change has one more coupling outside this table: `hcloud_server.inngest
 `user_data`, which it does not ignore, so adding or removing a key also plans a replace of the scheduler host. Sequence that
 replace on purpose in the roster PR.
 
+## Inngest paths that still name web-1
+
+Recorded 2026-12-27 (#12868). Step 4 of #9421 cannot remove these, so step 7 (#12871) owns the criterion
+"no Inngest path names web-1". The registration poll and the step calls already use `https://app.soleur.ai`.
+
+| Path | Where | Moves when |
+|---|---|---|
+| Pinned step execution (`EXEC_HOST_PRIVATE_IP`, `EXEC_FORWARD_URL`), and the `:8445` egress rule that admits it | `apps/web-platform/server/inngest/exec-placement.ts`, `apps/web-platform/infra/cron-egress-nftables.sh` | With the ADR-119 workspaces volume, between steps 6 and 7 |
+| Fallback `app` A record, used when the Cloudflare load balancer is off | `apps/web-platform/infra/dns.tf` (`cloudflare_record.app`) | Step 7, once another host serves |
+| The `/hooks/inngest-*` hooks, and the Inngest `restart` and `deploy` commands, sent to `deploy.` | Hooks: `apps/web-platform/infra/hooks.json.tmpl`. Callers include `restart-inngest-server.yml`, `deploy-inngest-image.yml`, `scheduled-inngest-health.yml`, `scripts/cutover-inngest.sh` and `scripts/inngest-link-flip.sh` | Step 7: retired or re-homed. They run on web-1, and web-2 runs no scheduler |
+| Cutover host list `CUTOVER_HOSTS`, which holds web-1 (10.0.1.10) and web-2 (10.0.1.11) | `.github/workflows/cutover-inngest.yml` | Step 7: drop web-1 from the list. web-2 is a separate decision |
+| Consumer probe that feeds the Inngest consumer heartbeat | `apps/web-platform/infra/server.tf` (`terraform_data.inngest_consumer_probe_install`) | Step 7: moved to a host that stays |
+
+## Before the `web-3` PR
+
 Rows C3 and C4 are the forcing function for the `web-3` PR (#9421 sequence, PR 5). The suite
 counts the `host_kernel_web_*` heartbeats against the `var.web_hosts` keys, so adding a key without
 its heartbeat reds CI.
 
-The users' worktrees under `/var/lib/soleur/worktrees` are host-bound data, not configuration. Nothing
-is mounted there: they sit in the app container's writable layer (`apps/web-platform/Dockerfile`), so a
-redeploy discards them as surely as a replace does, and the plan's flush step (PR 6) is what covers them.
-web-1 also holds the sole copy of the `/mnt/data` workspaces volume, whose attachment is pinned to web-1,
-so a web-1 retirement must account for that volume too. Both are outside this census, which covers only what a
+The users' worktrees are host-bound data, not configuration. Since #13365 they sit on the encrypted `/mnt/data` volume, one
+directory per deploy generation under `/mnt/data/worktrees/<generation>`; the running generation is mounted at
+`/var/lib/soleur/worktrees`. Trees from before the git-data flip are under `/mnt/data/workspaces`. A deploy starts an empty generation
+and deletes the older ones. It keeps the workspaces that hold a `backup-pending` marker, and a whole generation that it could not read or
+delete. So unsaved work can still be lost at a redeploy (#14806).
+`/mnt/data/worktree-flush` is scratch space of the unflushed count (#12870): it is emptied before and after each root, except when a run
+is killed, and holds nothing a replacement would lose.
+
+How much unsaved work a host holds: `bash scripts/worktree-flush-status.sh` reads the last count (ADR-358). web-1's `/mnt/data` volume
+is attached to web-1 only, so its retirement must account for that volume too. Both are outside this census, which covers only what a
 birth must recreate.

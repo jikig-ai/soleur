@@ -15,6 +15,7 @@ import {
   MIN_AUTOFIX_PAIRS,
   assertPairFloors,
   parseAutofixPairs as parseAutofixPairsFrom,
+  parseHeld,
 } from "./lib/autofix-pairs";
 
 const REPO_ROOT = resolve(import.meta.dir, "../../..");
@@ -22,18 +23,18 @@ const SKILL_DIR = resolve(REPO_ROOT, "plugins/soleur/skills/model-launch-review"
 const SKILL_MD = resolve(SKILL_DIR, "SKILL.md");
 const AUDIT_SH = resolve(SKILL_DIR, "scripts/audit-models.sh");
 
-// Current model landscape (2026-11). The auditor flags anything NOT in this set
+// Current model landscape (2026-12). The auditor flags anything NOT in this set
 // that lives in a config-class path. Source of truth: claude-api skill table +
 // https://platform.claude.com/docs/en/about-claude/models/overview.md.
 // `claude-fable-5` moved OUT of this set at the Fable 5.1 launch and
 // `claude-fable-5-1` at the Fable 5.2 launch (2026-11-09),
 // `claude-opus-5` at the Opus 5.5 launch (2026-09-22), and `claude-sonnet-5`
-// at the Sonnet 5.5 launch (2026-09-28) — all are now source ids
-// (still served, but superseded in-tier by `claude-fable-5-2` / `claude-opus-5-5` /
-// `claude-sonnet-5-5`).
+// at the Sonnet 5.5 launch (2026-09-28), and both 5.5 ids at the 5.6 launch
+// (#14551) — all are now source ids (still served, but superseded in-tier by
+// `claude-fable-5-2` / `claude-opus-5-6` / `claude-sonnet-5-6`).
 const CURRENT_IDS = [
-  "claude-opus-5-5",
-  "claude-sonnet-5-5",
+  "claude-opus-5-6",
+  "claude-sonnet-5-6",
   "claude-haiku-5-5",
   "claude-fable-5-2",
 ];
@@ -200,9 +201,8 @@ describe("model-launch-review auto-fix safety (AC5, AC6)", () => {
       join(root, "apps/web-platform/server/inngest/functions/cron-fake-audit.ts"),
       "utf8",
     );
-    // Quoted: a bare `claude-opus-5` would pass by prefix against `claude-opus-5-5`
-    // AND against an un-migrated `claude-opus-5`.
-    expect(config).toContain('"claude-opus-5-5"');
+    // Quoted, so a longer id cannot pass by prefix.
+    expect(config).toContain('"claude-opus-5-6"');
     expect(config).not.toContain("claude-opus-4-7");
     // excluded classes untouched
     const fixture = readFileSync(
@@ -237,7 +237,7 @@ describe("model-launch-review auto-fix safety (AC5, AC6)", () => {
 });
 
 describe("model-launch-review multi-tier auto-fix (Sonnet 5 launch)", () => {
-  test("--fix maps a stale Sonnet id to claude-sonnet-5-5", () => {
+  test("--fix maps a stale Sonnet id to claude-sonnet-5-6", () => {
     const root = makeFixtureRoot("claude-sonnet-4-6");
     expect(run([], root).stdout).toContain("claude-sonnet-4-6");
     expect(run(["--fix"], root).status).toBe(0);
@@ -245,7 +245,7 @@ describe("model-launch-review multi-tier auto-fix (Sonnet 5 launch)", () => {
       join(root, "apps/web-platform/server/inngest/functions/cron-fake-audit.ts"),
       "utf8",
     );
-    expect(config).toContain("claude-sonnet-5-5");
+    expect(config).toContain("claude-sonnet-5-6");
     expect(config).not.toContain("claude-sonnet-4-6");
     rmSync(root, { recursive: true, force: true });
   }, SPAWN_TEST_TIMEOUT_MS);
@@ -279,13 +279,15 @@ describe("model-launch-review multi-tier auto-fix (Sonnet 5 launch)", () => {
     // pair leaves them green. Pin the superseded set explicitly (grow it at each
     // launch): a removed pair means real stale ids stop being auto-fixed.
     const SUPERSEDED: Record<string, string> = {
-      "claude-opus-5": "claude-opus-5-5",
-      "claude-opus-4-8": "claude-opus-5-5",
-      "claude-opus-4-7": "claude-opus-5-5",
-      "claude-opus-4-6": "claude-opus-5-5",
-      "claude-sonnet-5": "claude-sonnet-5-5",
-      "claude-sonnet-4-6": "claude-sonnet-5-5",
-      "claude-sonnet-4-5": "claude-sonnet-5-5",
+      "claude-opus-5-5": "claude-opus-5-6",
+      "claude-sonnet-5-5": "claude-sonnet-5-6",
+      "claude-opus-5": "claude-opus-5-6",
+      "claude-opus-4-8": "claude-opus-5-6",
+      "claude-opus-4-7": "claude-opus-5-6",
+      "claude-opus-4-6": "claude-opus-5-6",
+      "claude-sonnet-5": "claude-sonnet-5-6",
+      "claude-sonnet-4-6": "claude-sonnet-5-6",
+      "claude-sonnet-4-5": "claude-sonnet-5-6",
       "claude-fable-5": "claude-fable-5-2",
       "claude-fable-5-1": "claude-fable-5-2",
       // Haiku 5.5 (2026-10-08): BOTH spellings. The id boundary means the undated
@@ -323,7 +325,7 @@ describe("model-launch-review multi-tier auto-fix (Sonnet 5 launch)", () => {
     const sandbox = mkdtempSync(join(tmpdir(), "mlr-chain-"));
     const copy = join(sandbox, "audit-models.sh");
     const src = readFileSync(AUDIT_SH, "utf8").replace(
-      '"claude-opus-4-7=claude-opus-5-5"',
+      '"claude-opus-4-7=claude-opus-5-6"',
       '"claude-opus-4-7=claude-opus-4-8"',
     );
     // Landing check: a replace() whose needle drifted (a retargeted pair) is a
@@ -451,7 +453,7 @@ describe("model-launch-review multi-tier auto-fix (Sonnet 5 launch)", () => {
     expect(run(["--detect"], root).status, "EOL id must be seen").toBe(10);
     expect(run(["--fix"], root).status).toBe(0);
     expect(readFileSync(join(dir, "cron.env"), "utf8")).toBe(
-      `MODEL=claude-opus-5-5`,
+      `MODEL=claude-opus-5-6`,
     );
     expect(run(["--detect"], root).status).toBe(0);
 
@@ -464,7 +466,7 @@ describe("model-launch-review multi-tier auto-fix (Sonnet 5 launch)", () => {
     // protecting. Three independent mutations of the sed — dropping the
     // boundary, dropping the backreference, and skewing the boundary charset
     // away from selection's — each left the suite 17/17 green while corrupting
-    // real source (`claude-opus-4-7-20260101` -> `claude-opus-5-5-20260101`,
+    // real source (`claude-opus-4-7-20260101` -> `claude-opus-5-6-20260101`,
     // `claude-fable-5-2` -> `claude-fable-5-2-2`, and an eaten closing quote
     // that makes the file stop parsing). One fixture reds all three.
     const root = mkdtempSync(join(tmpdir(), "mlr-sed-anchor-"));
@@ -485,7 +487,7 @@ describe("model-launch-review multi-tier auto-fix (Sonnet 5 launch)", () => {
     // grow a second suffix, a stale `-5-1` lands on exactly `-5-2`, and the quoting
     // must survive intact.
     expect(readFileSync(file, "utf8")).toBe(
-      `export const STALE = "claude-opus-5-5";\n` +
+      `export const STALE = "claude-opus-5-6";\n` +
         `export const DATED = "claude-opus-4-7-20260101";\n` +
         `export const CURRENT = "claude-fable-5-2";\n` +
         `export const STALE_FABLE = "claude-fable-5-2";\n`,
@@ -517,155 +519,19 @@ describe("model-launch-review multi-tier auto-fix (Sonnet 5 launch)", () => {
     rmSync(root, { recursive: true, force: true });
   }, SPAWN_TEST_TIMEOUT_MS);
 
-  test("[2b] distinguishes pin-matches-install, skew, and no-install", () => {
-    // The whole [2b] version-comparison block had ZERO coverage: inverting its
-    // `!=` to `==`, breaking the pin extraction, and deleting the block outright
-    // all left the suite green. The inverted form is the dangerous one — it
-    // prints "matches the package.json pin" on a genuine skew, the false-PASS
-    // direction the block's own comment calls out as worse.
-    const mk = (pinned: string, installed: string | null) => {
-      const root = mkdtempSync(join(tmpdir(), "mlr-2b-"));
-      const wp = join(root, "apps/web-platform");
-      mkdirSync(join(wp, "server/inngest/leader-prompts"), { recursive: true });
-      writeFileSync(
-        join(wp, "package.json"),
-        JSON.stringify({
-          dependencies: { "@anthropic-ai/claude-code": pinned },
-        }),
-      );
-      // The scanned registries the tier loop harvests ids from.
-      writeFileSync(
-        join(wp, "server/inngest/model-tiers.ts"),
-        `export const AUDIT_MODEL = "claude-opus-5" as const;\n`,
-      );
-      writeFileSync(
-        join(wp, "server/inngest/leader-prompts/constants.ts"),
-        `export const SONNET_MODEL = "claude-sonnet-5-5" as const;\n`,
-      );
-      if (installed !== null) {
-        const pkg = join(
-          wp,
-          "node_modules/@anthropic-ai/claude-code-linux-x64",
-        );
-        mkdirSync(pkg, { recursive: true });
-        writeFileSync(
-          join(pkg, "package.json"),
-          JSON.stringify({ version: installed }),
-        );
-        // The bundle: carries opus-5 but NOT sonnet-5-5, so the tier loop must
-        // report one ok and one DRIFT — proving the loop ran at all.
-        writeFileSync(join(pkg, "cli.blob"), `\0claude-opus-5\0filler\n`);
-      }
-      return root;
-    };
-
-    // (a) pin === installed -> the reassuring line is legitimate.
-    const same = mk("2.1.219", "2.1.219");
-    const sameOut = run([], same).stdout;
-    expect(sameOut).toContain("(matches the package.json pin)");
-    expect(sameOut).toContain("ok      claude-opus-5");
-    // Anchored presence probe: sonnet-5-5 is genuinely absent from this bundle.
-    expect(sameOut).toContain("DRIFT   claude-sonnet-5-5");
-    rmSync(same, { recursive: true, force: true });
-
-    // (b) skew -> must NOT claim a match, and must say which is which.
-    const skew = mk("2.1.219", "2.1.142");
-    const skewOut = run([], skew).stdout;
-    expect(skewOut).toContain("NOTE: measuring INSTALLED 2.1.142");
-    expect(skewOut).toContain("but package.json pins 2.1.219");
-    expect(skewOut).not.toContain("(matches the package.json pin)");
-    rmSync(skew, { recursive: true, force: true });
-
-    // (c) no install at all -> UNKNOWN, never a match. Guarding the reassuring
-    // branch on the pin alone printed "matches the package.json pin" here,
-    // directly above the UNKNOWN line contradicting it.
-    const none = mk("2.1.219", null);
-    const noneOut = run([], none).stdout;
-    expect(noneOut).not.toContain("(matches the package.json pin)");
-    expect(noneOut).toContain("installed: (none)");
-    expect(noneOut).toContain("NOT a pass");
-    rmSync(none, { recursive: true, force: true });
-  }, SPAWN_TEST_TIMEOUT_MS);
-
-  test("[2b] presence probe is anchored — a longer id does not vouch for its prefix", () => {
-    // The probe was `grep -raqF`, unanchored on both sides, so a bundle holding
-    // only `claude-opus-5-20260101` answered "ok present" for `claude-opus-5`
-    // and even for the bare tier `claude-opus`. That is this file's own
-    // prefix-shadowing class in the PRESENCE direction: the one tier whose id
-    // the pin genuinely lacks reports green.
-    const root = mkdtempSync(join(tmpdir(), "mlr-2b-anchor-"));
-    const wp = join(root, "apps/web-platform");
-    mkdirSync(join(wp, "server/inngest/leader-prompts"), { recursive: true });
-    writeFileSync(
-      join(wp, "package.json"),
-      JSON.stringify({ dependencies: { "@anthropic-ai/claude-code": "9.9.9" } }),
-    );
-    writeFileSync(
-      join(wp, "server/inngest/model-tiers.ts"),
-      `export const AUDIT_MODEL = "claude-opus-5" as const;\n`,
-    );
-    writeFileSync(
-      join(wp, "server/inngest/leader-prompts/constants.ts"),
-      `export const X = "claude-haiku-5-5" as const;\n`,
-    );
-    const pkg = join(wp, "node_modules/@anthropic-ai/claude-code-linux-x64");
+  test("[2b] says it measures nothing and names the test that does, whatever is installed", () => {
+    // It used to grep the installed bundle. The bundle is bytecode since 2.1.346, so that grep would call every id absent.
+    const root = mkdtempSync(join(tmpdir(), "mlr-2b-"));
+    const pkg = join(root, "apps/web-platform/node_modules/@anthropic-ai/claude-code-linux-x64");
     mkdirSync(pkg, { recursive: true });
     writeFileSync(join(pkg, "package.json"), JSON.stringify({ version: "9.9.9" }));
-    // Only the DATED opus id and the dated haiku id are in the bundle.
-    writeFileSync(
-      join(pkg, "cli.blob"),
-      `\0claude-opus-5-20260101\0claude-haiku-5-5\0\n`,
-    );
-
-    // A SIBLING package under the same @anthropic-ai scope that DOES carry the
-    // id. The probe used to grep the whole scope, so this package alone made
-    // the answer "ok present in the pinned CLI bundle" while claude-code lacked
-    // the id entirely — measured in this repo, where claude-agent-sdk and
-    // claude-agent-sdk-linux-x64 both contain `claude-sonnet-5`. A false PASS on
-    // the exact #6934 degradation [2b] exists to catch.
-    const sibling = join(wp, "node_modules/@anthropic-ai/claude-agent-sdk");
-    mkdirSync(sibling, { recursive: true });
-    writeFileSync(join(sibling, "index.js"), `const m = "claude-opus-5";\n`);
-
+    writeFileSync(join(pkg, "claude"), "\0claude-opus-5-5\0");
     const out = run([], root).stdout;
-    // The bare id is NOT vouched for by the longer one, NOR by the sibling package.
-    expect(out).toContain("DRIFT   claude-opus-5");
-    // Non-vacuity: an exact match in the same bundle still reports ok, so this
-    // is anchoring rather than a probe that has stopped matching anything.
-    expect(out).toContain("ok      claude-haiku-5-5");
-
-    rmSync(root, { recursive: true, force: true });
-  }, SPAWN_TEST_TIMEOUT_MS);
-
-  test("[2b] presence probe is left-anchored — a Bedrock-form token does not vouch for the id", () => {
-    // #8603: the CI twin (claude-cli-pin-knows-models.test.ts) rejects an id
-    // that appears only inside `us.anthropic.<id>`; the hand-run probe must
-    // agree, or the two report opposite answers for the same bundle.
-    const root = mkdtempSync(join(tmpdir(), "mlr-2b-left-"));
-    const wp = join(root, "apps/web-platform");
-    mkdirSync(join(wp, "server/inngest/leader-prompts"), { recursive: true });
-    writeFileSync(
-      join(wp, "package.json"),
-      JSON.stringify({ dependencies: { "@anthropic-ai/claude-code": "9.9.9" } }),
-    );
-    writeFileSync(
-      join(wp, "server/inngest/model-tiers.ts"),
-      `export const AUDIT_MODEL = "claude-opus-5" as const;\n`,
-    );
-    writeFileSync(
-      join(wp, "server/inngest/leader-prompts/constants.ts"),
-      `export const X = "claude-haiku-5-5" as const;\n`,
-    );
-    const pkg = join(wp, "node_modules/@anthropic-ai/claude-code-linux-x64");
-    mkdirSync(pkg, { recursive: true });
-    writeFileSync(join(pkg, "package.json"), JSON.stringify({ version: "9.9.9" }));
-    writeFileSync(
-      join(pkg, "cli.blob"),
-      `"us.anthropic.claude-opus-5"\0"claude-haiku-5-5"\n`,
-    );
-    const out = run([], root).stdout;
-    expect(out).toContain("DRIFT   claude-opus-5");
-    expect(out).toContain("ok      claude-haiku-5-5");
+    const block = out.slice(out.indexOf("[2b]"), out.indexOf("[3]"));
+    expect(block).toContain("not measured here");
+    const named = block.match(/test\/\S+\.test\.ts/)?.[0] ?? "";
+    expect(existsSync(join(REPO_ROOT, "apps/web-platform", named)), `${named} does not exist`).toBe(true);
+    expect(block).not.toMatch(/\bok\b|DRIFT|UNKNOWN|claude-opus-5-5/);
     rmSync(root, { recursive: true, force: true });
   }, SPAWN_TEST_TIMEOUT_MS);
 
@@ -710,9 +576,9 @@ describe("model-launch-review multi-tier auto-fix (Sonnet 5 launch)", () => {
     writeFileSync(join(dir, "cron-a.ts"), `export const M = "claude-opus-4-7";\n`);
     writeFileSync(join(dir, "cron-b.ts"), `export const M = "claude-sonnet-4-6";\n`);
     expect(run(["--fix"], root).status).toBe(0);
-    // Per-tier map: opus → opus-5-5, sonnet → sonnet-5-5 (not a single global target).
-    expect(readFileSync(join(dir, "cron-a.ts"), "utf8")).toBe(`export const M = "claude-opus-5-5";\n`);
-    expect(readFileSync(join(dir, "cron-b.ts"), "utf8")).toBe(`export const M = "claude-sonnet-5-5";\n`);
+    // Per-tier map: opus → opus-5-6, sonnet → sonnet-5-6 (not a single global target).
+    expect(readFileSync(join(dir, "cron-a.ts"), "utf8")).toBe(`export const M = "claude-opus-5-6";\n`);
+    expect(readFileSync(join(dir, "cron-b.ts"), "utf8")).toBe(`export const M = "claude-sonnet-5-6";\n`);
     rmSync(root, { recursive: true, force: true });
   }, SPAWN_TEST_TIMEOUT_MS);
 });
@@ -827,5 +693,137 @@ describe("model-launch-review Fable 5.2 launch", () => {
     );
     expect(run(["--detect"], root).status).toBe(0);
     rmSync(root, { recursive: true, force: true });
+  }, SPAWN_TEST_TIMEOUT_MS);
+});
+
+// Guard 1 of the 5.6 plan (#14551): an id left behind on purpose is reported as HELD and nothing else is exempt.
+// The table's own paths drive the fixtures; what the table must contain is pinned literally in the first test.
+describe("model-launch-review held ids", () => {
+  const HELD = parseHeld(readFileSync(AUDIT_SH, "utf8"));
+  const HELD_12589 = [
+    ".github/workflows/claude-code-review.yml",
+    ".github/workflows/fix-constraints-stage-a.yml",
+    ".github/workflows/scheduled-machinery-drain.yml",
+    ".github/workflows/test-pretooluse-hooks.yml",
+    "plugins/soleur/skills/constraint-scaffold/references/fix-constraints-stage-a.template",
+    "plugins/soleur/skills/drain-labeled-backlog/SKILL.md",
+    "plugins/soleur/skills/schedule/SKILL.md",
+  ];
+  const [REVIEW] = HELD_12589;
+  const heldBody = (id: string): string => `          claude_args: '--model ${id}'\n`;
+  const heldLine = (h: (typeof HELD)[number]): string => `HELD ${h.path} ${h.id} ${h.issue}\n`;
+
+  function withRoot(files: Record<string, string | null>, body: (root: string) => void): void {
+    const root = mkdtempSync(join(tmpdir(), "mlr-held-"));
+    try {
+      const all = { ...Object.fromEntries(HELD.map((h) => [h.path, heldBody(h.id)])), ...files };
+      for (const [rel, text] of Object.entries(all)) {
+        if (text === null) continue;
+        mkdirSync(join(root, rel, ".."), { recursive: true });
+        writeFileSync(join(root, rel), text);
+      }
+      body(root);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+  /** Without --root, as rule-audit.yml runs it: outside a git tree the scan root is the working directory. */
+  const runWhole = (args: string[], cwd: string) => spawnSync("bash", [AUDIT_SH, ...args], { encoding: "utf8", cwd });
+
+  test("the table holds exactly the seven #12589 files at claude-sonnet-5-5", () => {
+    const rows = HELD.filter((h) => h.issue === "#12589");
+    expect(rows.map((h) => h.path).sort()).toEqual(HELD_12589);
+    expect([...new Set(rows.map((h) => h.id))]).toEqual(["claude-sonnet-5-5"]);
+  });
+
+  test("on the real tree every hold exists, still has its id, and hides no other stale id", () => {
+    for (const h of HELD) expect(existsSync(join(REPO_ROOT, h.path)), h.path).toBe(true);
+    const r = runWhole(["--detect"], REPO_ROOT);
+    // Not the exit code: other files may carry drift, which rule-audit.yml reports.
+    expect([0, 10]).toContain(r.status ?? -1);
+    for (const h of HELD) expect(r.stdout).toContain(heldLine(h));
+    expect(r.stdout).not.toMatch(/fix by hand|HOLD BROKEN/);
+  }, SPAWN_TEST_TIMEOUT_MS);
+
+  test("every mode reports the holds; none counts as drift or is written, wherever the line sits", () => {
+    const moved = "name: x\n\n# moved\n" + heldBody("claude-sonnet-5-5");
+    withRoot({ [REVIEW]: moved }, (root) => {
+      const detect = runWhole(["--detect"], root);
+      expect(detect.stdout).toContain("model-drift: none");
+      expect(detect.status).toBe(0);
+      const audit = run([], root);
+      expect(audit.stdout).toContain("none — config model IDs are current.");
+      const fix = run(["--fix"], root);
+      expect(fix.status).toBe(0);
+      expect(fix.stdout).not.toContain("fixed:");
+      for (const r of [detect, audit, fix]) for (const h of HELD) expect(r.stdout).toContain(heldLine(h));
+      expect(readFileSync(join(root, REVIEW), "utf8")).toBe(moved);
+    });
+  }, SPAWN_TEST_TIMEOUT_MS);
+
+  test("another stale id in a held file is drift to fix by hand, and --fix leaves the file alone", () => {
+    const body = heldBody("claude-sonnet-5-5") + "          # then claude-opus-5-5, claude-sonnet-5\n";
+    withRoot({ [REVIEW]: body }, (root) => {
+      const detect = run(["--detect"], root);
+      expect(detect.status).toBe(10);
+      const audit = run([], root);
+      expect(audit.stdout).not.toContain("none — config model IDs are current.");
+      const fix = run(["--fix"], root);
+      for (const r of [detect, audit, fix]) {
+        expect(r.stdout).toContain(`fix by hand: ${REVIEW} [claude-opus-5-5 claude-sonnet-5]`);
+      }
+      expect(readFileSync(join(root, REVIEW), "utf8")).toBe(body);
+    });
+  }, SPAWN_TEST_TIMEOUT_MS);
+
+  test("a hold covers its exact path only: the same id anywhere else is drift and is rewritten", () => {
+    const others = [`${REVIEW}.bak`, `copy/${REVIEW}`, "apps/web-platform/server/x/a.ts"];
+    withRoot(Object.fromEntries(others.map((rel) => [rel, heldBody("claude-sonnet-5-5")])), (root) => {
+      const detect = run(["--detect"], root);
+      expect(detect.status).toBe(10);
+      const fix = run(["--fix"], root);
+      for (const rel of others) {
+        expect(detect.stdout).toContain(`  - ${rel}\n`);
+        expect(fix.stdout).toContain(`fixed: ${rel}\n`);
+        expect(readFileSync(join(root, rel), "utf8")).toBe(heldBody("claude-sonnet-5-6"));
+      }
+      expect(readFileSync(join(root, REVIEW), "utf8")).toBe(heldBody("claude-sonnet-5-5"));
+    });
+  }, SPAWN_TEST_TIMEOUT_MS);
+
+  test("a held file that no longer has its id is drift, also under --root", () => {
+    const [, second] = HELD_12589;
+    withRoot({ [REVIEW]: heldBody("claude-sonnet-5-6"), [second]: heldBody("claude-sonnet-5-5-20260101") }, (root) => {
+      const r = run(["--detect"], root);
+      expect(r.status).toBe(10);
+      for (const path of [REVIEW, second]) expect(r.stdout).toContain(`HOLD BROKEN ${path} claude-sonnet-5-5 #12589`);
+      expect(r.stdout).not.toContain("model-drift: none");
+    });
+  }, SPAWN_TEST_TIMEOUT_MS);
+
+  test("a missing held file is drift for the whole repository, and only noted for a --root tree", () => {
+    withRoot({ [REVIEW]: null }, (root) => {
+      const whole = runWhole(["--detect"], root);
+      expect(whole.status).toBe(10);
+      expect(whole.stdout).toContain(`HOLD BROKEN ${REVIEW} claude-sonnet-5-5 #12589`);
+      const part = run(["--detect"], root);
+      expect(part.status).toBe(0);
+      expect(part.stdout).toContain("1 held file(s) are not in this --root tree");
+    });
+  }, SPAWN_TEST_TIMEOUT_MS);
+
+  test("a malformed entry stops the script and the shared parser", () => {
+    const good = `"${REVIEW}=claude-sonnet-5-5=#12589"`;
+    const src = readFileSync(AUDIT_SH, "utf8");
+    expect(src.split(good)).toHaveLength(2);
+    for (const bad of [`"${REVIEW}=claude-sonnet-5-5"`, `"${REVIEW}=#12589"`, `"${REVIEW}=claude-sonnet-5-5=soon"`]) {
+      const mutated = src.replace(good, bad);
+      expect(() => parseHeld(mutated)).toThrow(/HELD_PARSE/);
+      withRoot({ "audit.sh": mutated }, (root) => {
+        const r = spawnSync("bash", [join(root, "audit.sh"), "--root", root, "--detect"], { encoding: "utf8" });
+        expect(r.status).toBe(78);
+        expect(r.stderr).toContain("MALFORMED HELD ENTRY");
+      });
+    }
   }, SPAWN_TEST_TIMEOUT_MS);
 });

@@ -36,7 +36,9 @@ import {
   emitClaudeCostMarker,
   type CaptureStatus,
 } from "@/server/claude-cost-marker";
+import { UNUSABLE_STOPS } from "@/server/anthropic-stop-report";
 import { budgetFlags } from "@/server/inngest/cron-budgets";
+import { SUBAGENT_LIMIT_ENV } from "@/server/agent-env";
 import { assertTrustedPluginPath, getPluginPath } from "@/server/plugin-path";
 import * as spawnFs from "./_cron-spawn-fs";
 import { deriveWriteRoots } from "../cron-bash-allowlist-hook.mjs";
@@ -82,6 +84,8 @@ export interface SpawnResult {
   isError?: boolean;
   subtype?: string;
   numTurns?: number;
+  // Set when the last answer was refused or cut: the agent's edits may be half made.
+  unfinishedStop?: string;
   // #7122 — the run's final assistant message (the `result` event's text), for a
   // cron whose handler validates and publishes it (community-monitor's JSON draft).
   // Redacted with the child redactor, capped at FINAL_MESSAGE_CAP_BYTES CUT FROM THE
@@ -139,6 +143,7 @@ export interface ParsedEvalResult {
     isError: boolean | null;
     subtype: string | null;
     numTurns: number | null;
+    unfinishedStop: string | null;
   };
   // The human-readable `result` text (the CLI's final assistant output OR, on
   // an API error, the error message). Folded into stdoutTail so the I8
@@ -158,6 +163,12 @@ export interface ParsedEvalResult {
   // above stands in `""` (two characters) for an absent one, which a strict consumer
   // must not mistake for a message.
   finalMessage: string | undefined;
+}
+
+/** The CLI ends a cut run on `stop_sequence` and names the cut in `api_error`. Max turns is not in the list. */
+function unfinishedStopOf(r: { stop_reason?: unknown; api_error?: unknown }): string | null {
+  if (r.api_error === "max_output_tokens") return "max_tokens";
+  return typeof r.stop_reason === "string" && UNUSABLE_STOPS.has(r.stop_reason) ? r.stop_reason : null;
 }
 
 /**
@@ -198,6 +209,8 @@ export function parseClaudeResultLine(
     is_error?: unknown;
     subtype?: unknown;
     num_turns?: unknown;
+    stop_reason?: unknown;
+    api_error?: unknown;
   };
   return {
     // `fieldPresent` splits "no denials" from "the CLI stopped emitting the
@@ -232,6 +245,7 @@ export function parseClaudeResultLine(
         Number.isInteger(r.num_turns) && (r.num_turns as number) >= 0
           ? (r.num_turns as number)
           : null,
+      unfinishedStop: unfinishedStopOf(r),
     },
     resultText:
       typeof r.result === "string"
@@ -926,6 +940,14 @@ export function buildClaudeArgv(
     ...flags,
     prompt,
   ];
+}
+
+/** True when the flags hold `--model <value>` before the `--` separator (after it, everything is prompt text). */
+function namesModel(flags: readonly string[]): boolean {
+  const end = flags.indexOf("--");
+  const options = end === -1 ? flags : flags.slice(0, end);
+  const value = options[options.indexOf("--model") + 1];
+  return options.includes("--model") && !!value && !value.startsWith("-");
 }
 
 /** True for a caller flag that names a plugin dir in either the `--plugin-dir X` or `--plugin-dir=X` form. */
@@ -1818,6 +1840,10 @@ async function spawnClaudeEvalUnguarded(args: {
         `so setup resolves the read-only plugin root before the clone`,
     );
   }
+  // Without a model the CLI picks its own default, so a pin bump would change the model and the price unseen.
+  if (!namesModel(flags)) {
+    throw new Error(`claude-eval ${cronName}: flags must name a model: --model <value> before the "--" separator`);
+  }
   // Before any side effect: a refused root reports once and throws NonRetriableError.
   const plugin = loadPlugin ? await resolveCronPluginRootOrFail(cronName) : null;
   // #12847 fix round 2 — a cron that runs plugin scripts without loading the plugin (community-monitor) gets
@@ -1952,6 +1978,7 @@ async function spawnClaudeEvalUnguarded(args: {
           HOME: home,
           TMPDIR: join(home, "tmp"),
           CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+          ...SUBAGENT_LIMIT_ENV,
           ...CRON_GIT_HARDENING,
           // #12757 — LAST, so a cron's buildSpawnEnv cannot replace it. Unlike spawnSimple this keeps no /dev/null:
           // the agent commits, and needs the identity the pinned file carries.
@@ -2202,6 +2229,7 @@ async function spawnClaudeEvalUnguarded(args: {
             isError: evalCost?.isError ?? undefined,
             subtype: evalCost?.subtype ?? undefined,
             numTurns: evalCost?.numTurns ?? undefined,
+            unfinishedStop: evalCost?.unfinishedStop ?? undefined,
             // #7122 P2-3 — present ONLY for a caller that opted in.
             ...(captureFinalMessage
               ? { finalMessage: evalFinalMessage, finalMessageTruncated: evalFinalMessageTruncated }

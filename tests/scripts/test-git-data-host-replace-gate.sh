@@ -132,6 +132,16 @@ else
   pass
 fi
 
+# --- Test 7b: FAIL — an undelivered in-place update of the LUKS volume (#14762) is out of scope, and the refusal says why ---
+LVOL_UPDATE="$(rc_obj 'hcloud_volume.git_data_luks' '"update"')"
+write_plan "${PASS_SET},${LVOL_UPDATE}"
+T7B_RC=0; T7B_OUT="$(git_data_host_replace_gate "$TMP/plan.json")" || T7B_RC=$?
+if [[ "$T7B_RC" -eq 1 && "$T7B_OUT" == *"out_of_scope=1 "* && "$T7B_OUT" == *"HINT"*"hcloud_volume.git_data_luks"* ]]; then
+  pass
+else
+  fail "T7b: a pending LUKS volume update must ABORT with out_of_scope=1 and the HINT (rc=${T7B_RC})"
+fi
+
 # --- Test 8 (control: no-op/read on a retired address passes by design): PASS — the volumes/passphrase
 # appear as explicit ["no-op"] (still preserved). A `no-op` (or a `read`) on the retired plaintext
 # volume is not a change, so the positive-action out_of_scope filter does not fire; the RETIRED_ADDRS
@@ -720,11 +730,11 @@ gate_mutate_layered "PM7 readable call in the post-apply assert (hands off to th
 # A FLOOR, NOT EQUALITY — the count is developer-incremented, so `-eq` would redden the
 # suite on every legitimately-added assertion and train people to bump it unread.
 _ran=$((passes + fails))
-if [[ "$_ran" -lt 111 ]]; then
+if [[ "$_ran" -lt 112 ]]; then
   fails=$((fails + 1))
-  printf '  FAIL ANTI-VACUITY: only %s assertions ran, floor is 111 (HK13 skips without terraform). Arms were deleted, skipped, or the suite exited early.\n' "$_ran"
+  printf '  FAIL ANTI-VACUITY: only %s assertions ran, floor is 112 (HK13 skips without terraform). Arms were deleted, skipped, or the suite exited early.\n' "$_ran"
 else
-  printf '  ok   anti-vacuity floor: %s assertions ran (floor 111)\n' "$_ran"
+  printf '  ok   anti-vacuity floor: %s assertions ran (floor 112)\n' "$_ran"
 fi
 
 echo ""

@@ -25,9 +25,11 @@
 #       it stays counted (A12-floor). A12-mixed-ok: each key is a NARROW_WANT row (so A12-narrow-set's
 #       exact multiset is the one source for the row), and each key's extras are EXACTLY the
 #       non-NARROW_SECRETS names the job references (an unused extra is RED).
-#       A12-arm-token: no parsed string of any workflow, and no other file under .github, names the retired
-#       Inngest arm token, except the one `-target` line that keeps its repo secret in the per-merge plan
-#       (#12158; the revoke and cleanup PRs drop the secret and then this exemption).
+#       A12-arm-token: no parsed string of any workflow, and no other file under .github, spells the
+#       retired Inngest arm token's repo secret or its Terraform address. No exception: both were destroyed on
+#       2026-12-27 (#12158). RESIDUAL, not checked: a YAML comment in a workflow; an escaped name in any other
+#       file; a name built from parts; the token's Doppler name (inngest-cutover-arm); a file behind a symlinked folder; the same token under another resource
+#       name or a block in another Terraform root (refused at most by the advisory infra suite).
 #       RESIDUAL, not checked: what the soleur-deploy-channel project itself holds (a broad credential
 #       seeded there is exported by the narrow arm); a credential that reaches a later step through an
 #       artifact, a job output or a non-`secrets` context; a `secrets` reference other than
@@ -203,36 +205,37 @@ def analyze_workflow(doc):
                 res.append(jid); break
     return res
 
-# Per-file results are cached by content hash (NARROW_SCOPE_CACHE), so the mutation rows, which
-# change one file each, re-analyze only that file. The key is the bytes of the file AND of this
-# analyzer, so a mutated copy of either can never be served a stale answer.
+# A cache of scan() in NARROW_SCOPE_CACHE, keyed by content (the whole analyzer, the action's bytes, the
+# file's name and bytes), so the mutation rows, which change one file each, redo only that file. A mutated
+# copy of any of them never gets an answer computed without the mutation.
 import datetime, hashlib, pickle
 CACHE = os.environ.get("NARROW_SCOPE_CACHE", "")
 SELF = open(os.path.abspath(__file__), "rb").read()
-docs, analyzed, texts = {}, {}, {}
+ACTION_TEXT = open(action_path).read()
+def cached(name, parts, fn):
+    """fn(), or its stored value for the same <name> and byte strings (each hashed with its length)."""
+    if not CACHE: return fn()
+    h = hashlib.sha256()
+    for p in parts: h.update(b"%d:" % len(p)); h.update(p)
+    path = os.path.join(CACHE, name + "." + h.hexdigest())
+    if os.path.exists(path):
+        with open(path, "rb") as fh: return pickle.load(fh)
+    v = fn()
+    with open(path, "wb") as fh: pickle.dump(v, fh)
+    return v
+def read_doc(t):
+    """-> (doc, why it does not parse or None, analyze_workflow's jobs when the text can hold terraform)"""
+    try: doc = yaml.load(t, Loader=Loader) or {}
+    except Exception as e: return {}, why(e), []
+    return doc, None, analyze_workflow(doc) if "terraform" in t or "infra-credentials" in t else []
+raws = {}
 for f in sorted(glob.glob(os.path.join(wfdir, "*.yml")) + glob.glob(os.path.join(wfdir, "*.yaml"))):
-    t = open(f).read()
-    rel = os.path.basename(f)
-    texts[rel] = t
-    if "terraform" not in t and "infra-credentials" not in t:
-        continue
-    cpath = os.path.join(CACHE, hashlib.sha256(SELF + (rel + "\0" + t).encode()).hexdigest()) if CACHE else ""
-    if cpath and os.path.exists(cpath):
-        with open(cpath, "rb") as fh:
-            docs[rel], analyzed[rel] = pickle.load(fh)
-        continue
-    try:
-        doc = yaml.load(t, Loader=Loader) or {}
-    except Exception as e:
-        out("RED", "parse", "%s does not parse: %s" % (rel, why(e)))
-        continue
-    docs[rel] = (doc, t)
-    analyzed[rel] = analyze_workflow(doc)
-    if cpath:
-        with open(cpath, "wb") as fh:
-            pickle.dump((docs[rel], analyzed[rel]), fh)
+    with open(f, "rb") as fh: raws[os.path.basename(f)] = fh.read()
+def text(rel):
+    with open(os.path.join(wfdir, rel)) as fh: return fh.read()
+def parsed(rel): return read_doc(text(rel))
 
-action = yaml.load(open(action_path).read(), Loader=Loader)
+action = yaml.load(ACTION_TEXT, Loader=Loader)
 inputs = set((action.get("inputs") or {}).keys())
 CANON = "./.github/actions/infra-credentials"
 NARROW_WITH = {"doppler-project": "soleur-deploy-channel",
@@ -271,6 +274,7 @@ NARROW_WANT = sorted([
     ("scheduled-followthrough-sweeper.yml", "sweep-deploy-channel"),
     ("scheduled-inngest-health.yml", "probe"),
     ("web-platform-release.yml", "deploy"), ("web-platform-release.yml", "verify-peer-deploy"),
+    ("web-worktree-flush.yml", "count"),
 ])
 # The ONE reviewed mixed job, mapped to the secrets it may reference beyond NARROW_SECRETS. Before its
 # narrow load, cutover-inngest.yml/cutover installs Doppler and, for op=backup, makes a broad load
@@ -296,8 +300,10 @@ EXPR = re.compile(r"\$\{\{((?:'[^']*'|[^'])*?)\}\}", re.S)
 SECRET_TOKEN = re.compile(r"(?<![A-Za-z0-9_-])secrets(?![A-Za-z0-9_-])", re.I)
 SECRET_REF = re.compile(r"secrets\.([A-Za-z_][A-Za-z0-9_]*)(?![A-Za-z0-9_.-])")
 CHANNEL_TOKEN = "DOPPLER_TOKEN_DEPLOY_CHANNEL"
-ARM_TOKEN, ARM_TARGET = "DOPPLER_TOKEN_INNGEST_ARM", "-target=github_actions_secret.doppler_token_inngest_arm"
-arm_bad = []
+ARM_NAMES = ("DOPPLER_TOKEN_INNGEST_ARM", "INNGEST_ARM_WRITE")
+def names_arm(s):
+    u = s.upper()
+    return any(n in u for n in ARM_NAMES)
 def strings(x):
     if isinstance(x, dict):
         for k, v in x.items():
@@ -325,20 +331,14 @@ def secret_problems(x, allowed):
                 r = SECRET_REF.match(e, m.start())
                 if not r or r.group(1) not in allowed:
                     yield "secret reference outside NARROW_SECRETS and the job's MIXED_OK extras (add only a name that cannot read Doppler, R2, AWS or Terraform state): " + e.strip()[:80]
-calls, narrow, unclassified, bad12, narrow_jobs, token_bad, mixed_used = 0, [], [], [], 0, [], {}
-# Every workflow, parsed: the text filter that fills `docs` cannot see an escaped spelling. A file that
-# does not parse is RED (A12-token): its raw text cannot show an escaped name.
-def parsed(rel):
-    if rel in docs: return docs[rel][0] or {}
-    try: return yaml.load(texts[rel], Loader=Loader) or {}
-    except Exception as e:
-        token_bad.append("%s: does not parse, so it cannot be checked (%s)" % (rel, why(e)))
-        return {}
-for n in sorted(os.listdir(wfdir)):
-    if n.lower().endswith((".yml", ".yaml")) and n not in texts:
-        token_bad.append("%s: a workflow file name the glob skips, so it cannot be checked" % n)
-for rel in sorted(texts):
-    doc = parsed(rel)
+def scan(rel):
+    """One workflow's share of every count and list below: a function of this file, the action's inputs,
+    the workflow's name and its text, and nothing else (its result is cached on exactly those)."""
+    calls, narrow, unclassified, bad12, narrow_jobs, token_bad, mixed_used, arm_bad = 0, [], [], [], 0, [], {}, []
+    # Every workflow, parsed: a text filter cannot see an escaped spelling. A file that does not parse is
+    # RED (A12-token): its raw text cannot show an escaped name.
+    doc, bad, tf_jobs = parsed(rel)
+    if bad: token_bad.append("%s: does not parse, so it cannot be checked (%s)" % (rel, bad))
     jobs = doc.get("jobs") if isinstance(doc, dict) else None
     here = 0
     for jid, job in (jobs or {}).items() if isinstance(jobs, dict) else []:
@@ -362,7 +362,7 @@ for rel in sorted(texts):
             if k == "narrow" and set(s) - NARROW_STEP_KEYS:
                 bad12.append(where + "the narrow load step has keys outside NARROW_STEP_KEYS (an if, env or continue-on-error there would hide a skipped or failed load): %s" % sorted(set(s) - NARROW_STEP_KEYS))
         runs = [str(s.get("run") or "") for s in steps if isinstance(s, dict)]
-        if TF_INVOKE.search("\n".join(normal_text(r) for r in runs)) or jid in analyzed.get(rel, []):
+        if TF_INVOKE.search("\n".join(normal_text(r) for r in runs)) or jid in tf_jobs:
             bad12.append(where + "runs an inline terraform command")
         trig = doc.get("on", doc.get(True))
         if "workflow_call" in (trig if isinstance(trig, (dict, list)) else [trig]):
@@ -372,8 +372,19 @@ for rel in sorted(texts):
     # The deploy-channel token may be named only as a narrow step's input: without the token there is no
     # narrow load, whatever path the loader is called by.
     got = sum(s.upper().count(CHANNEL_TOKEN) for s in strings(doc))
-    if any(ARM_TOKEN in s.replace(ARM_TARGET, "").upper() for s in strings(doc)): arm_bad.append(rel)
+    if any(names_arm(s) for s in strings(doc)): arm_bad.append(rel)
     if got != here: token_bad.append("%s: %s has %d mentions, %d narrow loads" % (rel, CHANNEL_TOKEN, got, here))
+    return calls, narrow, unclassified, bad12, narrow_jobs, token_bad, mixed_used, arm_bad, bad
+calls, narrow, unclassified, bad12, narrow_jobs, token_bad, mixed_used, arm_bad = 0, [], [], [], 0, [], {}, []
+for n in sorted(os.listdir(wfdir)):
+    if n.lower().endswith((".yml", ".yaml")) and n not in raws:
+        token_bad.append("%s: a workflow file name the glob skips, so it cannot be checked" % n)
+for rel in sorted(raws):
+    r = cached("scan", [SELF, ACTION_TEXT.encode(), rel.encode(), raws[rel]], lambda: scan(rel))
+    calls += r[0]; narrow += r[1]; unclassified += r[2]; bad12 += r[3]; narrow_jobs += r[4]
+    token_bad += r[5]; mixed_used.update(r[6]); arm_bad += r[7]
+    if r[8] and re.search(b"terraform|infra-credentials", raws[rel]):
+        out("RED", "parse", "%s does not parse: %s" % (rel, r[8]))
 for d, _, fs in os.walk(os.path.join(repo_root, ".github")):
     reld = os.path.relpath(d, repo_root)
     loader = reld == ".github/actions/infra-credentials"  # it names the deploy-channel token; nothing may name the arm token
@@ -382,7 +393,7 @@ for d, _, fs in os.walk(os.path.join(repo_root, ".github")):
         if not os.path.isfile(os.path.join(d, n)): continue
         with open(os.path.join(d, n), errors="replace") as fh:
             raw = fh.read().upper()
-            if ARM_TOKEN in raw: arm_bad.append("%s/%s" % (reld, n))
+            if names_arm(raw): arm_bad.append("%s/%s" % (reld, n))
             if CHANNEL_TOKEN in raw and not loader: token_bad.append("%s/%s: mentions %s outside a workflow" % (reld, n, CHANNEL_TOKEN))
 for f in sorted(glob.glob(os.path.join(repo_root, ".github/actions/*/action.y*ml"))):
     comp = yaml.load(open(f).read(), Loader=Loader) or {}
@@ -393,13 +404,13 @@ out("RED" if unclassified else "OK", "A12-classify",
     else "every loader call in every workflow is broad or narrow")
 out("RED" if token_bad else "OK", "A12-token", ("a token outside a narrow load step, or a file that cannot be checked: " + "; ".join(token_bad[:5])) if token_bad
     else "the deploy-channel token appears only as a narrow load's input")
-out("RED" if arm_bad else "OK", "A12-arm-token", ("%s is named by: " % ARM_TOKEN + "; ".join(arm_bad[:5])) if arm_bad
-    else "nothing under .github names the retired Inngest arm token but its -target line")
+out("RED" if arm_bad else "OK", "A12-arm-token", ("%s is spelled by: " % " or ".join(ARM_NAMES) + "; ".join(arm_bad[:5])) if arm_bad
+    else "no workflow string and no other file under .github spells the retired Inngest arm token's secret or address")
 narrow.sort()
 extra = [p for p in sorted(set(narrow)) if narrow.count(p) > NARROW_WANT.count(p)]
 missing = [p for p in sorted(set(NARROW_WANT)) if NARROW_WANT.count(p) > narrow.count(p)]
 out("RED" if narrow != NARROW_WANT else "OK", "A12-narrow-set",
-    ("extra=%s missing=%s: edit NARROW_WANT, and the 11 in A11-narrow-count, only after checking the job needs no Terraform state" % (extra, missing))
+    ("extra=%s missing=%s: edit NARROW_WANT, and the 12 in A11-narrow-count, only after checking the job needs no Terraform state" % (extra, missing))
     if narrow != NARROW_WANT else "the %d narrow calls are the reviewed rows" % len(narrow))
 out("RED" if bad12 else "OK", "A12-narrow-jobs", "; ".join(bad12[:5]) if bad12
     else "%d narrow jobs run no inline terraform and reference only the closed secret list (reviewed mixed job: %s)" % (narrow_jobs, sorted(MIXED_OK)))
@@ -571,7 +582,7 @@ for rel, jid, i, w, je in narrow:
     good = rc == 0 and source == "tier_b_deploy_channel" and arrived
     out("OK" if good else "RED", "A11-narrow-call", "%s/%s step %d: load rc=%s source=%s payload=%s%s" % (
         rel, jid, i, rc, source or "-", arrived, "" if good else " %s" % tail(o)))
-out("OK" if len(narrow) == 11 else "RED", "A11-narrow-count", "%d narrow calls driven (this count and NARROW_WANT both say 11)" % len(narrow))
+out("OK" if len(narrow) == 12 else "RED", "A11-narrow-count", "%d narrow calls driven (this count and NARROW_WANT both say 12)" % len(narrow))
 # The load's own refusals on the narrow arm (the stub admits only the deploy-channel token, so a load
 # that used the broad or legacy token fails here).
 base = {"doppler-project": "soleur-deploy-channel", "doppler-token-deploy-channel": TOKEN}
@@ -639,11 +650,14 @@ drive_row "the narrow arm drops the not-used-to-load notice" 's#^( +)echo "::not
 drive_row "a Doppler call precedes the empty-token refusal" 's#^( +)if \[\[ -z "\$\{DP_DEPLOY_CHANNEL:-\}" \]\]; then$#\1DOPPLER_TOKEN="$DP_DEPLOY_CHANNEL" doppler secrets download --no-file --format json -p soleur-deploy-channel -c prd >/dev/null 2>\&1 || true\n&#' '^RED A11-narrow-refusal an empty deploy-channel token'
 
 # ── mutation rows ──────────────────────────────────────────────────────────────────────────
+WF_FILES=()
+for f in "$WFDIR"/*.yml "$WFDIR"/*.yaml; do [[ -e "$f" ]] && WF_FILES+=("$f"); done
 # mirror <name>: a workflows dir of symlinks to the real files, so one file can be replaced.
 mirror() {
   local d="$WORK/mut/$1"
   mkdir -p "$d/wf"
-  for f in "$WFDIR"/*.yml "$WFDIR"/*.yaml; do [[ -e "$f" ]] && ln -s "$f" "$d/wf/$(basename "$f")"; done
+  # One ln for all of them: the basenames of one directory's files are distinct.
+  (( ${#WF_FILES[@]} )) && ln -s "${WF_FILES[@]}" "$d/wf/"
   printf '%s' "$d"
 }
 # mut_row <label> <check-id> <workflow file> <sed-expr> [RED|OK, default RED]
@@ -675,10 +689,11 @@ _pc_p=$PASS; _pc_f=$FAIL; _pc_c=$CASES
 mut_row "control wrong verdict" A12-token auto-label-security.yml "$DATE_SED" RED >/dev/null
 mut_row "control sed error"     A12-narrow-set canary-status.yml 's#x' RED >/dev/null 2>&1
 mut_row "control blank file"    A12-token auto-label-security.yml 'd' OK >/dev/null
+mut_row "control no-op"         A12-token auto-label-security.yml 's#^NO SUCH LINE$#x#' OK >/dev/null
 ana_row "control analyzer wrong verdict" A12-mixed-ok 's#^MIXED_OK = .*$#&\nassert True#' RED >/dev/null
 ana_row "control analyzer sed error"     A12-mixed-ok 's#x' RED >/dev/null 2>&1
 ana_row "control analyzer no-op"         A12-mixed-ok 's#^NO SUCH LINE$#x#' OK >/dev/null
-if (( PASS != _pc_p || FAIL != _pc_f + 6 || CASES != _pc_c + 6 )); then
+if (( PASS != _pc_p || FAIL != _pc_f + 7 || CASES != _pc_c + 7 )); then
   printf '[FATAL] mut_row or ana_row passed a row that must fail\n' >&2
   exit 2
 fi
@@ -754,6 +769,9 @@ mut_row "a second narrow job is appended"            A12-narrow-set       canary
 # #12158: a workflow that is not in any trigger list of the infra suites reads the arm token.
 mut_row "a workflow reads the arm token"             A12-arm-token        auto-label-security.yml 's#^jobs:$#env: {X: "${{ secrets.DOPPLER_TOKEN_INNGEST_ARM }}"}\njobs:#'
 mut_row "a workflow reads the arm token by an escaped name" A12-arm-token auto-label-security.yml 's#^jobs:$#env: {X: "${{ secrets.doppler_token_inngest\\x5farm }}"}\njobs:#'
+# The two `-target` lines that #14793 removed, each put back after the first `-target` line of the apply workflow.
+mut_row "the apply workflow targets the arm token's secret again" A12-arm-token apply-web-platform-infra.yml '0,/^( +)-target=[^ ]+ \\$/s##&\n\1-target=github_actions_secret.doppler_token_inngest_arm \\#'
+mut_row "the apply workflow targets the arm token again" A12-arm-token apply-web-platform-infra.yml '0,/^( +)-target=[^ ]+ \\$/s##&\n\1-target=doppler_service_token.inngest_arm_write \\#'
 
 # The .github walk reads the repo root, which no row above replaces.
 mkdir -p "$WORK/walk/.github/actions/w" "$WORK/walk/.github/actions/infra-credentials"
@@ -774,7 +792,9 @@ fi
 # rows (four on the mixed cutover job, one unused MIXED_OK extra, three A11 conjunct drive rows).
 # 82 -> 83 (2026-12-07, #13627): the load step back on the builtin bash is refused. Measured: 83 ran.
 # 83 -> 87 (#14686): the A12-arm-token check and its three mutation rows.
-MIN_ASSERTIONS=87
+# 87 -> 89 (#14793): the two rows that put the old -target lines of the arm secret and the arm token back. 88 ran when
+# measured with the first row; the second adds one.
+MIN_ASSERTIONS=89
 TOTAL=$((PASS + FAIL))
 if [[ "$TOTAL" -lt "$MIN_ASSERTIONS" ]]; then
   printf 'ANTI-VACUITY FLOOR: only %s assertions ran, floor is %s\n' "$TOTAL" "$MIN_ASSERTIONS" >&2

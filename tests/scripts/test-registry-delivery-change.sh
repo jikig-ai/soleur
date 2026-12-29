@@ -52,7 +52,7 @@ for a in "$@"; do
       sha="${a%/pulls}"; sha="${sha##*/}"
       f="$STUB_DIR/pulls/$sha"
       [[ -f "$f" ]] || { echo "stub: no pulls fixture for $sha" >&2; exit 64; }
-      cat "$f"; exit 0 ;;
+      exec cat "$f" ;;
   esac
 done
 # The compare and the listing are the two calls the SUT string-builds, so the stub checks the
@@ -81,7 +81,7 @@ for a in "$@"; do
       sha="${a##*/}"
       f="$STUB_DIR/commit/$sha"
       [[ -f "$f" ]] || { echo "stub: no commit fixture for $sha" >&2; exit 64; }
-      cat "$f"; exit 0 ;;
+      exec cat "$f" ;;
   esac
 done
 echo "stub: unrouted gh call: $*" >&2
@@ -105,14 +105,13 @@ S2=$(mksha 7c)
 # compare_json <status> <total> <sha>... (oldest -> newest, as the API)
 compare_json() {
   local st="$1" tot="$2"; shift 2
-  local arr; arr="$(printf '%s\n' "$@" | jq -R . | jq -s 'map({sha: .})')"
-  jq -cn --arg s "$st" --argjson t "$tot" --argjson c "$arr" '{status:$s,total_commits:$t,commits:$c}'
+  jq -cn --arg s "$st" --argjson t "$tot" '{status:$s,total_commits:$t,commits:($ARGS.positional|map({sha:.}))}' --args "$@"
 }
 # entry <sha> <subject> -> one listing/commit object (multi-line messages allowed)
 entry() { jq -cn --arg s "$1" --arg m "$2" '{sha:$s, commit:{message:$m}}'; }
 # listing <entry-json>... (newest -> oldest, as the API)
-listing() { printf '%s\n' "$@" | jq -cs .; }
-pulls() { jq -cn --argjson n "$1" '[{number:$n, merged_at:"2026-09-19T00:00:00Z"}]'; }
+listing() { local IFS=,; printf '[%s]\n' "$*"; }
+pulls() { printf '[{"number":%d,"merged_at":"2026-09-19T00:00:00Z"}]\n' "$1"; }
 
 reset_fixtures() {
   rm -rf "$TMP/fx"; mkdir -p "$TMP/fx/pulls" "$TMP/fx/commit"
@@ -137,17 +136,28 @@ run_sut() {
       STUB_PATH_RC="$STUB_PATH_RC" STUB_PATH_JSON="$STUB_PATH_JSON" \
       bash "$SUT" --repo jikig-ai/soleur --path "$CFG" "$@" > "$TMP/out" 2>"$TMP/err"; RC=$?
 }
-val() { sed -n "s/^$1=//p" "$TMP/out"; }
+# Read with builtins: a mutation battery runs this whole suite once per mutant, and these two helpers
+# launched most of the greps and seds in it.
+val() { local l; while IFS= read -r l || [[ -n "$l" ]]; do [[ "$l" != "$1="* ]] || printf '%s\n' "${l#"$1="}"; done < "$TMP/out"; }
 # Every row: the six keys, each exactly once, and nothing else on stdout.
 assert_shape() {
-  local ok=1 k
+  local ok=1 k l miss=""
+  local -A seen=()
+  while IFS= read -r l || [[ -n "$l" ]]; do
+    case "$l" in
+      range=*|range_note=*|commits=*|prs=*|unattributed=*|summary=*) k="${l%%=*}"; seen[$k]=$(( ${seen[$k]:-0} + 1 )) ;;
+      *) ok=0 ;;
+    esac
+  done < "$TMP/out"
   for k in range range_note commits prs unattributed summary; do
-    [[ "$(grep -c "^$k=" "$TMP/out")" -eq 1 ]] || ok=0
+    [[ "${seen[$k]:-0}" -eq 1 ]] || ok=0
   done
-  [[ "$(grep -cvE '^(range|range_note|commits|prs|unattributed|summary)=' "$TMP/out")" -eq 0 ]] || ok=0
   if [[ "$ok" -eq 1 ]]; then pass "$1: output shape — six keys, each once, nothing else"; else fail "$1: output shape broken: $(tr '\n' '|' < "$TMP/out")"; fi
   # The SUT swallows the stub's stderr, so a forgotten fixture would read as the no-PR arm.
-  if grep -q '^stub: ' "$TMP/err"; then fail "$1: a stub MISS impersonated an arm: $(grep '^stub: ' "$TMP/err" | head -1)"; else pass "$1: no stub miss"; fi
+  while IFS= read -r l || [[ -n "$l" ]]; do
+    [[ "$l" != "stub: "* ]] || { miss="$l"; break; }
+  done < "$TMP/err"
+  if [[ -n "$miss" ]]; then fail "$1: a stub MISS impersonated an arm: $miss"; else pass "$1: no stub miss"; fi
 }
 
 # ============================================================================================

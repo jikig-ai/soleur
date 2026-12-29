@@ -80,9 +80,16 @@ _SOLEUR_SCRATCH_ROOT_SOURCED=1
 # container-produced root from reading dead to a host reaper.
 
 soleur_scratch_session_begin() {
+  # bash 4.2 or later: $BASHPID, `declare -g` and `exec {fd}<` below do not exist before it (macOS ships 3.2). Callers go on
+  # without a session root. First, because the next test reads $BASHPID.
+  local _maj="${BASH_VERSINFO[0]}" _min="${BASH_VERSINFO[1]}"
+  if (( _maj < 4 || (_maj == 4 && _min < 2) )); then
+    echo "scratch-session: no session root: this needs bash 4.2 or later, running ${_maj}.${_min}" >&2
+    return 1
+  fi
   # Caller-frame guard: invoked from a sourced context is fine; invoked in a
   # subshell (`$(begin)`) is not — the fd + export would die with the subshell.
-  if [[ "$BASHPID" != "$$" ]]; then
+  if [[ "${BASHPID:-}" != "$$" ]]; then
     echo "scratch-session: refusing to allocate inside a subshell (export/fd would be lost)" >&2
     return 1
   fi

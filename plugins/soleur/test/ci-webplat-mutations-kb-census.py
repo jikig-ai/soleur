@@ -330,6 +330,8 @@ def resolve_import(spec: str, base: Path) -> Path | None:
         candidates.append(cand)
         if cand.suffix == ".js":
             candidates += [cand.with_suffix(".ts"), cand.with_suffix(".tsx")]
+        # A dotted module name without its extension (`../sentry.server.config`): the last part is not a file type.
+        candidates += [cand.with_name(cand.name + ext) for ext in (".ts", ".tsx", ".js", ".mjs")]
     else:
         candidates += [cand.with_suffix(ext) for ext in (".ts", ".tsx", ".js", ".mjs", ".mts", ".cts")]
         candidates += [cand / "index.ts", cand / "index.tsx", cand / "index.js"]
@@ -589,6 +591,9 @@ def scan_closure(files: set[Path]) -> list[str]:
                     or "process.env.GIT_DIR = saved" in line
                     or "\"/other/.git\"" in line
                     or line.strip().startswith("test(\"hardened: server GIT_DIR")
+                    # buildSnapshotGitEnv (#12870): a scratch git directory the server creates and that may not overlap the work
+                    # tree. No battery calls it; it is in the import closure only because it sits next to the hardened push env.
+                    or (str(rel).endswith("server/git-hardened-env.ts") and stripped == "env.GIT_DIR = gitDir;")
                 )
                 if not fixture_git_dir:
                     findings.append(f"{rel}:{index + 1}: repository escape construct requires adjudication: {stripped[:160]}")

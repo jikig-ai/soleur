@@ -53,7 +53,7 @@ export function makeAssistant(
     message: {
       id: partial.uuid ?? "msg_1",
       role: "assistant",
-      model: "claude-sonnet-5-5",
+      model: "claude-sonnet-5-6",
       stop_reason: null,
       stop_sequence: null,
       type: "message",
@@ -200,7 +200,7 @@ function queryControlStubs(): Omit<
 > {
   return {
     interrupt: vi.fn(async () => undefined),
-    setPermissionMode: vi.fn(async () => {}),
+    setPermissionMode: vi.fn(async () => undefined),
     setModel: vi.fn(async () => {}),
     setMaxThinkingTokens: vi.fn(async () => {}),
     applyFlagSettings: vi.fn(async () => {}),

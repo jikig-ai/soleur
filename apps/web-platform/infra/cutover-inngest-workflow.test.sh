@@ -3830,19 +3830,25 @@ QW_POLL_REGION="$(mktemp)"; SCRATCH+=("$QW_POLL_REGION")
 awk '/^    TRIGGER_TS=\$\(date \+%s\)$/{f=1} f&&/# SECONDARY confirm/{exit} f' "$QW_ARM_FILE" > "$QW_POLL_REGION"
 QW_POLL_N=$(grep -cv '^[[:space:]]*#' "$QW_POLL_REGION" || true)
 assert "#6921 §9 poll region extraction is non-vacuous (>= 30 non-comment lines, got $QW_POLL_N)" "[[ '$QW_POLL_N' -ge 30 ]]"
-render_qw_poll() { # $1 QSEQ `reason:exit,…` → output, __RC=, __CALLS=
-  local seq="$1" tmpd rc=0
+render_qw_poll() { render_poll "$QW_POLL_REGION" "$1"; }
+render_poll() { # $1 region file, $2 QSEQ `reason:exit,…`, $3 RB_CUR (the rollback reads it), $4 the HTTP code of its POST → output, __RC=, __CALLS=
+  local seq="$2" tmpd rc=0
   tmpd="$(mktemp -d)"; printf '%s\n' "$tmpd" >> "$RENDER_TMPDS"
-  sed "s|/tmp/quiesce-status|$tmpd/quiesce-status|g" "$QW_POLL_REGION" > "$tmpd/region.sh"
+  sed -E "s#/tmp/(quiesce|rollback)-(status|body)#$tmpd/\\1-\\2#g" "$1" > "$tmpd/region.sh"
   {
     printf 'set -euo pipefail\n'
     printf 'BASE="https://stub.invalid"; WEBHOOK_DEPLOY_SECRET="stub"; CF_ACCESS_CLIENT_ID="stub"; CF_ACCESS_CLIENT_SECRET="stub"\n'
-    printf 'QSEQ=%q; TMPD=%q\n' "$seq" "$tmpd"
+    printf 'QSEQ=%q; TMPD=%q; RB_CUR=%q; POST_CODE=%q; CUTOVER_HOSTS=10.0.1.12; HOSTS=(10.0.1.12)\n' "$seq" "$tmpd" "${3:-}" "${4:-202}"
     printf '%s\n' "$SIG_CURL_FNS"
     cat <<'DRIVER'
 sleep() { :; }
 curl() {
   local o="" n entry
+  case " $* " in
+    *" -X POST "*" https://stub.invalid/deploy "*) printf '%s' "$POST_CODE"; return 0 ;;
+    *" -X GET https://stub.invalid/deploy-status "*) ;;
+    *) echo "bad request: $*" >&2; return 9 ;;
+  esac
   while [[ $# -gt 0 ]]; do [[ "$1" == "-o" ]] && o="$2"; shift; done
   n=$(( $(cat "$TMPD/curl.count" 2>/dev/null || echo 0) + 1 )); printf '%s' "$n" > "$TMPD/curl.count"
   IFS=',' read -r -a _seq <<< "$QSEQ"
@@ -3874,6 +3880,118 @@ assert "#6921 §9 poller: running, lock_contention, quiesced -> keeps polling pa
 QW_POLL_LCT="$(render_qw_poll 'lock_contention:1')"
 assert "#6921 §9 poller: lock_contention to the end -> the timeout error names lock_contention as the last reason (rc 1)" \
   "printf '%s\n' \"\$QW_POLL_LCT\" | grep -cx '__RC=1' >/dev/null && printf '%s\n' \"\$QW_POLL_LCT\" | grep -E '^::error::quiesce-web did not reach' | grep -cF 'lock_contention' >/dev/null"
+# shellcheck disable=SC2034
+QW_POLL_FC="$(render_qw_poll 'flush_count_running:1')"
+assert "#12870 poller: flush_count_running -> fails at once: nothing was stopped, dispatch again after the count" \
+  "qw_poll_failed \"\$QW_POLL_FC\" 1 'reason=flush_count_running' 'nothing was stopped' 'Web Worktree Flush'"
+
+# ── #12870: op=rollback reads web-1's deploy lock BEFORE it stops the dedicated scheduler ─────────────────────────────────────────
+# web1_lock_state runs for real over a sequence of deploy-status frames; the rollback arm runs up to the end of its case with every
+# external command stubbed and logged.
+lock_state() { # lock_state <script> <frame>[|<frame>…]; an empty frame is a failed request → "<answer> tries=<n>"
+  local tmpd; tmpd="$(mktemp -d)"; printf '%s\n' "$tmpd" >> "$RENDER_TMPDS"
+  {
+    printf 'set -euo pipefail\nBASE="https://stub.invalid"; WEBHOOK_DEPLOY_SECRET=stub\nFRAMES=%q; TMPD=%q\n' "$2" "$tmpd"
+    awk '/^web1_lock_state\(\) \{$/,/^\}$/' "$1"
+    cat <<'DRIVER'
+sleep() { :; }
+_sig_curl() {
+  local n f
+  [[ "${!1:-}" =~ ^[0-9a-f]{64}$ && " $* " == *" -X GET https://stub.invalid/deploy-status "* ]] || { echo "bad request: $*" >&2; exit 9; }
+  n=$(( $(cat "$TMPD/n" 2>/dev/null || echo 0) + 1 )); printf '%s' "$n" > "$TMPD/n"
+  f="$(cut -d'|' -f"$n" <<< "$FRAMES")"
+  [[ -n "$f" ]] || return 7
+  printf '%s' "$f"
+}
+answer="$(web1_lock_state)"
+printf '%s tries=%s' "$answer" "$(cat "$TMPD/n")"
+DRIVER
+  } > "$tmpd/driver.sh"
+  bash "$tmpd/driver.sh" 2>&1 || printf ' rc=%s' "$?"
+}
+lk_frame() { printf '{"exit_code":%s,"reason":"%s","component":"web-platform","start_ts":%s}' "$1" "$2" "$(( $(date +%s) - $3 ))"; } # <exit code> <reason> <age>
+lk_row() { # <what> <want> <frames>
+  local got; got="$(lock_state "$BODY_SH" "$3" | sed -E 's/ [0-9]{10} [0-9]{10} / <start> <end> /')"
+  assert "#12870 lock: $1 -> $2 (got: $got)" "[[ '$got' == '$2' ]]"
+}
+lk_row "a finished deploy" "free tries=1" "$(lk_frame 0 ok 100)"
+lk_row "a failed deploy" "free tries=1" "$(lk_frame 1 canary_failed 100)"
+lk_row "no deploy on record" "free tries=1" '{"exit_code":-2,"reason":"no_prior_deploy"}'
+lk_row "a running deploy" "busy running web-platform <start> <end> tries=1" "$(lk_frame -1 running 100)"
+lk_row "a refused loser over a running count" "busy flush_count_running web-platform <start> <end> tries=1" "$(lk_frame 1 flush_count_running 100)"
+lk_row "a refused loser over a running deploy" "busy lock_contention web-platform <start> <end> tries=1" "$(lk_frame 1 lock_contention 100)"
+lk_row "a running frame just inside the wrapper's limit" "busy running web-platform <start> <end> tries=1" "$(lk_frame -1 running 4500)"
+lk_row "a running frame that no live run can own" "free tries=1" "$(lk_frame -1 running 4900)"
+lk_row "a running frame without its start" "unreadable tries=3" '{"exit_code":-1,"reason":"running"}'
+lk_row "a corrupt state, three times" "unreadable tries=3" '{"exit_code":-3,"reason":"corrupt_state"}|{"exit_code":-3,"reason":"corrupt_state"}|{"exit_code":-3,"reason":"corrupt_state"}'
+lk_row "no answer, then an error page, then a frame" "free tries=3" "|<html>502</html>|$(lk_frame 0 ok 100)"
+lk_row "no answer at all" "unreadable tries=3" "||"
+lk_row "a reason outside the word shape is not repeated" "busy unnamed web-platform <start> <end> tries=1" "$(lk_frame -1 '::error::x' 100)"
+lk_row "the host key that a count carries as its component" "busy running web-1 <start> <end> tries=1" "$(lk_frame -1 running 100 | sed 's/web-platform/web-1/')"
+LK_DEAD="$(awk '/^web1_lock_state\(\) \{$/,/^\}$/' "$BODY_SH" | grep -oE '(\.start_ts|\\\(\.) \+ [0-9]+' | grep -oE '[0-9]+$' | sort -u || true)"
+read -r LK_AFTER LK_KILL <<< "$(sed -nE 's/^exec timeout --signal=TERM --kill-after=([0-9]+)s ([0-9]+)s .*/\1 \2/p' "$REPO_ROOT/apps/web-platform/infra/ci-deploy-wrapper.sh")"
+assert "#12870 lock: a frame counts as dead only after the wrapper has killed its run (dead at '$LK_DEAD', killed at '$LK_KILL' + '$LK_AFTER')" \
+  "[[ '$LK_DEAD' =~ ^[0-9]+\$ && '$LK_KILL' =~ ^[0-9]+\$ && '$LK_AFTER' =~ ^[0-9]+\$ && $((10#${LK_DEAD//[^0-9]/} + 0)) -gt $((${LK_KILL:-999999} + ${LK_AFTER:-0})) ]]"
+lk_ok() { [[ "$(lock_state "$1" "$(lk_frame 1 flush_count_running 100)")" == busy* && "$(lock_state "$1" "$(lk_frame -1 running 100)")" == busy* && "$(lock_state "$1" "||")" == unreadable* ]]; }
+mutate_file "#12870 a count's refused loser reads as free" "$BODY_SH" 's/IN("flush_count_running", "lock_contention")/IN("lock_contention")/' lk_ok
+mutate_file "#12870 a running frame reads as free" "$BODY_SH" 's/      elif \.exit_code == -1 or (\.reason/      elif (.reason/' lk_ok
+mutate_file "#12870 no answer reads as free" "$BODY_SH" "s/^  printf 'unreadable'$/  printf 'free'/" lk_ok
+
+rb_arm() { # rb_arm <flip state> <answer of web1_lock_state> → the arm's output, then __RC= and __WROTE=<number of flip writes>
+  local tmpd rc=0; tmpd="$(mktemp -d)"; printf '%s\n' "$tmpd" >> "$RENDER_TMPDS"
+  awk '/^    case "\$RB_CUR" in$/{f=1} f{print} f&&/^    esac$/{exit}' "$BODY_SH" > "$tmpd/arm.sh"
+  {
+    printf 'set -euo pipefail\nRB_CUR=%q; LOCK=%q; DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE=stub\n' "$1" "$2"
+    printf 'web1_lock_state() { printf "%%s" "$LOCK"; }\ndoppler() { cat >/dev/null; echo w >> %q; }\nconfirm_flip_state() { echo rolled-back; }\n' "$tmpd/writes"
+    printf 'source %q\necho __REACHED_HALF_B__\n' "$tmpd/arm.sh"
+  } > "$tmpd/driver.sh"
+  bash "$tmpd/driver.sh" 2>&1 || rc=$?
+  echo "__RC=$rc"; echo "__WROTE=$(cat "$tmpd/writes" 2>/dev/null | grep -c . || true)"
+}
+rb_is() { # rb_is <output> <rc> <writes> [<needle>…]
+  local out="$1" rc="$2" wrote="$3"; shift 3
+  grep -qx "__RC=$rc" <<< "$out" && grep -qx "__WROTE=$wrote" <<< "$out" || return 1
+  while [[ $# -gt 0 ]]; do grep -qF -- "$1" <<< "$out" || return 1; shift; done
+}
+# shellcheck disable=SC2034
+RB_FREE="$(rb_arm done free)"; RB_BUSY="$(rb_arm done 'busy flush_count_running web-platform 1800000000 1800004900')"; RB_BLIND="$(rb_arm armed unreadable)"; RB_AGAIN="$(rb_arm rolled-back 'busy running web-platform 1800000000 1800004900')"
+assert "#12870 rollback: a free lock -> the flip is written once and the re-enable follows" "rb_is \"\$RB_FREE\" 0 1 __REACHED_HALF_B__"
+assert "#12870 rollback: a held lock -> refused before the write: nothing was stopped" "rb_is \"\$RB_BUSY\" 1 0 'reason=flush_count_running component=web-platform, reported at 2027-01-15 08:00:00 UTC' 'nothing was stopped' 'Dispatch op=rollback again' 'by itself at 2027-01-15 09:21:40 UTC'"
+assert "#12870 rollback: an unreadable lock -> refused before the write" "rb_is \"\$RB_BLIND\" 1 0 'nothing was stopped' 'in three tries'"
+assert "#12870 rollback: with the dedicated scheduler already stopped, a held lock does not block the re-enable attempt" "rb_is \"\$RB_AGAIN\" 0 0 __REACHED_HALF_B__"
+RB_POLL_REGION="$(mktemp)"; SCRATCH+=("$RB_POLL_REGION")
+awk '/^  rollback\)$/{r=1} r&&/# What a failed re-enable leaves behind/{f=1} f&&/# web-2 scope/{exit} f' "$BODY_SH" > "$RB_POLL_REGION"
+RB_POLL_N=$(grep -cv '^[[:space:]]*#' "$RB_POLL_REGION" || true)
+assert "#12870 rollback poll: the region is not empty (>= 40 lines of code, got $RB_POLL_N)" "[[ '$RB_POLL_N' -ge 40 ]]"
+# shellcheck disable=SC2034
+RP_WON="$(render_poll "$RB_POLL_REGION" 'running:-1,lock_contention:1,enabled:0' done)"; RP_LOST="$(render_poll "$RB_POLL_REGION" 'lock_contention:1' done)"
+RP_UNSET="$(render_poll "$RB_POLL_REGION" 'flush_count_running:1' unset)"
+assert "#12870 rollback poll: running, lock_contention, enabled -> keeps polling and confirms" \
+  "grep -qx '__RC=0' <<< \"\$RP_WON\" && grep -qx '__CALLS=3' <<< \"\$RP_WON\" && grep -qx '__POLL_FELL_THROUGH__' <<< \"\$RP_WON\""
+assert "#12870 rollback poll: lock_contention to the end -> the timeout names it and says that no scheduler runs" \
+  "qw_poll_failed \"\$RP_LOST\" 120 'last reason read: lock_contention' 'NO scheduler does' 'Dispatch op=rollback again'"
+for RB_ST in armed flipping flushed done rollback rolled-back aborted; do
+  # shellcheck disable=SC2034
+  RP_COUNT="$(render_poll "$RB_POLL_REGION" 'flush_count_running:1' "$RB_ST")"
+  assert "#12870 rollback poll: a count refuses the re-enable in flip state $RB_ST -> fails at once and says that no scheduler runs" \
+    "qw_poll_failed \"\$RP_COUNT\" 1 'reason=flush_count_running' 'NOT re-enabled' 'NO scheduler does' 'Dispatch op=rollback again'"
+done
+for RB_ST in inngest_enable_failed inngest_start_failed inngest_reenable_unverified bogus_reason; do
+  # shellcheck disable=SC2034
+  RP_FAILED="$(render_poll "$RB_POLL_REGION" "$RB_ST:1" done)"
+  assert "#12870 rollback poll: $RB_ST after the dedicated scheduler was stopped -> says that no scheduler may run" "qw_poll_failed \"\$RP_FAILED\" 1 '$RB_ST' 'NO scheduler does'"
+done
+# shellcheck disable=SC2034
+RP_REJECTED="$(render_poll "$RB_POLL_REGION" 'enabled:0' done 502)"
+assert "#12870 rollback: a rejected re-enable request says so too" "qw_poll_failed \"\$RP_REJECTED\" 0 'HTTP 502' 'NO scheduler does'"
+assert "#12870 rollback poll: with a dedicated scheduler that it did not touch, it does not say that none runs" \
+  "qw_poll_failed \"\$RP_UNSET\" 1 'did not touch the dedicated scheduler' && ! grep -q 'NO scheduler' <<< \"\$RP_UNSET\""
+RB_IMG="$REPO_ROOT/.github/workflows/deploy-inngest-image.yml"
+RB_IMG_ARM="$(grep -nE '^ *flush_count_running\) echo "::error::.*nothing was deployed' "$RB_IMG" | cut -d: -f1 || true)"
+assert "#12870 deploy-inngest-image: a count's refusal is named before the generic bootstrap fault" \
+  "[[ '$RB_IMG_ARM' =~ ^[0-9]+\$ && '$RB_IMG_ARM' -lt \"\$(grep -nF 'likely inngest-redis-bootstrap' '$RB_IMG' | cut -d: -f1)\" ]]"
+assert "#12870 restart-inngest-server: a count's refusal is named, and not as a failed restart" \
+  "grep -qE '^ *flush_count_running\) echo \"::error::.*nothing was restarted' '$REPO_ROOT/.github/workflows/restart-inngest-server.yml'"
 # shellcheck disable=SC2034
 QW_POLL_CF="$(render_qw_poll 'quiesce_capture_failed:1')"
 assert "#6921 §9 poller: quiesce_capture_failed -> fails fast naming the Better Stack read, restart-inngest-server.yml and the re-dispatch" \
@@ -4856,7 +4974,7 @@ _g2a_row "#12742 G2 the combined case arm's archive labels equal the table's ops
   "$([[ "$(_g2a_fact ARM_LABELS "$G2A_FACTS")" == "$(_g2a_fact TABLE_OPS "$G2A_FACTS")" && "$(_g2a_fact ARM_CALLS "$G2A_FACTS")" == yes ]] && echo 1 || echo 0)" "arm=$(_g2a_fact ARM_LABELS "$G2A_FACTS") table=$(_g2a_fact TABLE_OPS "$G2A_FACTS") calls=$(_g2a_fact ARM_CALLS "$G2A_FACTS")"
 # Exact, measured on the real orchestrator (32 at #12742 review round 1): a site the scanner stops seeing (a curl
 # rewritten through a form TOK cannot match) moves this count, which the UNCLASSIFIED bucket cannot see.
-_G2A_SITES_EXACT=32
+_G2A_SITES_EXACT=33
 _g2a_row "#12742 G2 census non-vacuity: EXACTLY $_G2A_SITES_EXACT transport sites classified (the census reads the real script)" \
   "$([[ "$(_g2a_fact SITES "$G2A_FACTS")" == "$_G2A_SITES_EXACT" ]] && echo 1 || echo 0)" "sites=$(_g2a_fact SITES "$G2A_FACTS") want=$_G2A_SITES_EXACT"
 _g2a_row "#12742 G2 census: no transport site lands in the UNCLASSIFIED bucket (every target is \$BASE/<HOOK_IDS member>, a literal https host, or a wrapper's \"\$@\")" \
@@ -5198,7 +5316,12 @@ _DISPATCHED=$((PASS + FAIL))
 #   step-order row; the parsed wiring rows judge the same properties), and four are new (step order, no default shell, the runbook
 #   heading, the unquoted and spaced secrets spellings).
 # 1069 -> 1070 (+1) after the full panel of #14686: the row that only the export and check steps name the write token.
-_EXACT_FLOOR=1070
+# 1070 -> 1093 (+23) at #12870 PR 1: the deploy-lock read before the reverse flip (13 executed frames, 3 mutations, 4 rollback-arm
+#   rows) and the refused-lock arms of the two polls (3). The census site count is 33: web1_lock_state is the new site.
+# 1093 -> 1098 (+5) at the second fix round: the rollback poll runs (4 rows and its region) instead of being searched for a text (-1), and
+#   the age limit of the lock read is tied to the wrapper (+1).
+# 1098 -> 1111 (+13) at the third fix round: every flip state and every failure exit of the rollback has its own row.
+_EXACT_FLOOR=1111
 if [[ "$_DISPATCHED" -lt "$_EXACT_FLOOR" ]]; then
   printf '\n[FATAL] anti-deletion floor: suite dispatched %d assertions, floor is %d — an assertion was removed or skipped.\n' "$_DISPATCHED" "$_EXACT_FLOOR" >&2
   echo ""

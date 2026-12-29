@@ -92,7 +92,8 @@ describe("#5691 — spawnClaudeEval at-source egress silencing", () => {
       prompt: "do the thing",
       maxTurnDurationMs: 60_000,
       cronName: "cron-ux-audit",
-      buildSpawnEnv: (token) => ({ PATH: "/usr/bin", NODE_ENV: "test", GH_TOKEN: token }),
+      // A cron's own subagent limit must lose (#14551).
+      buildSpawnEnv: (token) => ({ PATH: "/usr/bin", NODE_ENV: "test", GH_TOKEN: token, CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS: "64" }),
       // minimal logger
       logger: { info: vi.fn(), error: vi.fn(), warn: vi.fn() } as never,
     });
@@ -107,7 +108,7 @@ describe("#5691 — spawnClaudeEval at-source egress silencing", () => {
 
   it("prepends --strict-mcp-config BEFORE --print (position-safe vs a trailing -- separator)", async () => {
     // A cron whose flags end with the `--` end-of-options marker (e.g. cron-ux-audit).
-    const { argv } = await captureSpawn(["--print", "--max-turns", "60", "--"]);
+    const { argv } = await captureSpawn(["--print", "--model", "test-model", "--max-turns", "60", "--"]);
     const strictIdx = argv.indexOf("--strict-mcp-config");
     const printIdx = argv.indexOf("--print");
     expect(strictIdx).toBeGreaterThanOrEqual(0);
@@ -134,7 +135,7 @@ describe("#5691 — spawnClaudeEval at-source egress silencing", () => {
       loadPlugin: false,
       spawnCwd: process.cwd(), // #12824 — not the tmp root the per-spawn HOME is created under
       installationToken: "tok-test",
-      flags: ["--print", "--"],
+      flags: ["--print", "--model", "test-model", "--"],
       prompt: "x",
       maxTurnDurationMs: 60_000,
       cronName: "cron-ux-audit",
@@ -147,10 +148,17 @@ describe("#5691 — spawnClaudeEval at-source egress silencing", () => {
   });
 
   it("sets CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 in the spawn env", async () => {
-    const { env } = await captureSpawn(["--print", "--"]);
+    const { env } = await captureSpawn(["--print", "--model", "test-model", "--"]);
     expect(env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC).toBe("1");
     // The caller's buildSpawnEnv allowlist is preserved (merged, not replaced).
     expect(env.GH_TOKEN).toBe("tok-test");
+  });
+
+  it("limits a run to 20 subagents at once, whatever the cron or the server environment says (#14551)", async () => {
+    vi.stubEnv("CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS", "64");
+    const { env } = await captureSpawn(["--print", "--model", "test-model", "--"]);
+    vi.unstubAllEnvs();
+    expect(env.CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS).toBe("20");
   });
 });
 

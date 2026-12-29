@@ -3353,10 +3353,24 @@ describe("#7393 G — credentials_required corpus baseline", () => {
   // Logs via BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD} from Doppler soleur/prd_terraform. NO SUBSTITUTE: Better Stack
   // Logs exposes no unauthenticated read surface, and no public endpoint proves live web-1/web-2 host-local private-network
   // TLS floor rows without SSH; a source grep proves only that the emitter exists. Genuine.
-  // 131 -> 132 (Ref #11170, PR #9051). The planned collector status probe in
+  // 131 -> 132 on 2026-12-28 (Ref #13778, PR #14890, Wave 3.2 Inngest stunnel4 TLS 1.3 X25519MLKEM768; origin/main at 131):
+  // the new entry is `2026-12-28-feat-inngest-stunnel-pqc-cert-rotation-plan.md`. PLACEMENT: a correctly-indented child of
+  // its `discoverability_test:` sub-block, value on one line. TRUTH: the probe (`bash scripts/followthroughs/inngest-stunnel-pqc-13778.sh`)
+  // queries Better Stack Logs via BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD} from Doppler soleur/prd_terraform for post-replace
+  // `soleur-inngest` `tls-health` (`tls_proto=TLSv1.3 tls_kex=X25519MLKEM768`) and `ci-deploy` `pqc_inngest_kex_probe` rows.
+  // NO SUBSTITUTE: Better Stack Logs exposes no unauthenticated read surface, and no public endpoint exposes private-network
+  // `10.0.1.40:8443` TLS KEX negotiation without SSH. Genuine.
+  // 132 -> 133 on 2026-12-29 (Ref #12870, PR #14870; origin/main at 132): the new entry is
+  // `2026-12-27-feat-web1-worktree-flush-and-unflushed-count-plan.md`. PLACEMENT: a correctly-indented child of its
+  // `discoverability_test:` sub-block, value on one line. TRUTH: the probe
+  // (`bash scripts/worktree-flush-status.sh --self-test`) reads the deploy script's log lines from Better Stack Logs via
+  // BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD} from Doppler soleur/prd_terraform; run with them it prints FLUSH_STATUS_OK.
+  // NO SUBSTITUTE: Better Stack Logs exposes no unauthenticated read surface, and no public endpoint shows those lines.
+  // Genuine.
+  // 133 -> 134 (Ref #11170, PR #9051). The planned collector status probe in
   // 2026-10-26-fix-codex-notice-rights-and-retention-plan.md requires read-only
   // Doppler access and an independently authenticated observer for private worker state.
-  const BASELINE_DECLARED_PROBES = 132;
+  const BASELINE_DECLARED_PROBES = 134;
 
   test("G1 the number of plans declaring credentials_required equals the baseline", () => {
     const plansDir = join(import.meta.dir, "..", "..", "..", "knowledge-base", "project", "plans");

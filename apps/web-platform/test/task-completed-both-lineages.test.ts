@@ -22,6 +22,12 @@ describe("task_completed producer covers both agent-run lineages", () => {
     expect(read("cc-dispatcher.ts")).toMatch(/notifyTaskCompleted\(/);
   });
 
+  it("both tell a founder who left about a turn that stopped (#14551)", () => {
+    for (const f of ["agent-runner.ts", "cc-dispatcher.ts"]) {
+      expect(read(f), f).toMatch(/notifyTaskStopped\(\{/);
+    }
+  });
+
   it("both import the shared helper (no per-lineage inline copy)", () => {
     for (const f of ["agent-runner.ts", "cc-dispatcher.ts"]) {
       expect(read(f)).toMatch(/notifyTaskCompleted/);

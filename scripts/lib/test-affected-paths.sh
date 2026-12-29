@@ -1396,6 +1396,26 @@ AFFECTED_SCRIPTS_TUNNEL_CONNECTOR_CENSUS_PATHS=(
   "apps/web-platform/infra/tunnel-connector-holders.lock"
   "apps/web-platform/infra/variables.tf"
   ".github/workflows/scheduled-inngest-health.yml"
+  # (#13918) the caller row greps every tracked *.sh, *.yml and *.yaml for a new caller of the census. One edge per
+  # directory and extension that exists today: a new pair needs a new edge (CI runs the suite either way).
+  "glob:.claude/**.sh"
+  "glob:.github/**.sh"
+  "glob:apps/**.sh"
+  "glob:bin/**.sh"
+  "glob:infra/**.sh"
+  "glob:knowledge-base/**.sh"
+  "glob:plugins/**.sh"
+  "glob:scripts/**.sh"
+  "glob:test/**.sh"
+  "glob:tests/**.sh"
+  "glob:.github/**.yml"
+  "glob:apps/**.yml"
+  "glob:knowledge-base/**.yml"
+  "glob:plugins/**.yml"
+  "glob:scripts/**.yml"
+  "glob:plugins/**.yaml"
+  "glob:*.yml"
+  "glob:*.yaml"
 )
 # apps/web-platform/scripts/home-census-trigger.test.sh — the SUT names the committed
 # CLO record (home-census-trigger.sh:55) and opens it via `git show` at :246; the test's
@@ -1726,6 +1746,7 @@ AFFECTED_PLUGINS_SOLEUR_PATHS=(
   ".claude/hooks/ship-soak-followthrough-gate.sh"  # plugins/soleur/test/repo-hook-launchers.test.ts:37
   ".claude/settings.json"  # plugins/soleur/skills/verification-scaffold/test/generator.test.sh:8
   ".claude/hooks/opencode-dispositions.tsv"  # plugins/soleur/test/opencode-plugin.test.ts:987
+  ".claude/hooks/vibe-dispositions.tsv"  # plugins/soleur/test/vibe-hooks.test.ts
   ".github/workflows/cf-lb-overlay.yml"
   # #10540: terraform-target-parity.test.ts reads the dispatch-only key-rotation workflow at runtime (existsSync-guarded, then parses its jobs).
   ".github/workflows/infra-validation.yml"  # plugins/soleur/test/main-health-monitor-workflow.test.sh:48
@@ -1774,6 +1795,7 @@ AFFECTED_PLUGINS_SOLEUR_PATHS=(
   "apps/web-platform/infra/inngest-luks-sole-copy.test.sh"
   "apps/web-platform/infra/infra-config-apply.sh"
   "apps/web-platform/infra/infra-config-install.sh"
+  "apps/web-platform/infra/inngest-config-install.sh"
   "apps/web-platform/infra/inngest-archive-stale-apps.sh"
   "apps/web-platform/infra/inngest-bootstrap.sh"
   "apps/web-platform/infra/inngest-cutover-flip.sh"
@@ -2200,6 +2222,12 @@ AFFECTED_TESTS_SCRIPTS_BASTION_HOST_REPLACE_GATE_PATHS=(
   # (#12867 C-a, F8) the connector guard sources the census classifier; its route sweep reads the web replace job.
   "scripts/tunnel-connector-census.sh"
   ".github/workflows/apply-web-platform-infra.yml"
+  # (#13918) F8-T1 reads the id timer and F8-T2 runs the id sender, both from the files the bastion boots with; F8-T2
+  # reads the host name from bastion.tf, and the F8-N rows read the live holders lock.
+  "apps/web-platform/infra/bastion.tf"
+  "apps/web-platform/infra/tunnel-connector-holders.lock"
+  "apps/web-platform/infra/bastion-cloud-init.yml"
+  "apps/web-platform/infra/bastion-connector.sh"
 )
 
 # tests/scripts/bastion-host-birth-gate (#12866; #12879 review) — derivation reaches the birth gate but
@@ -3963,6 +3991,7 @@ AFFECTED_TESTS_SCRIPTS_NO_TOFU_SSH_MUTATION_PATHS=(
 # same-version redeploy lever (#8211 PR2); the follower workflow is retired.
 AFFECTED_TESTS_SCRIPTS_DISPATCH_WEB_REDEPLOY_PATHS=(
   ".github/actions/dispatch-web-redeploy/"
+  "scripts/lib/flush-count-render.sh"
   ".github/workflows/git-data-cutover.yml"
   ".github/workflows/apply-web-platform-infra.yml"
   "scripts/lib/test-affected-paths.sh"
@@ -4976,7 +5005,7 @@ AFFECTED_SCRIPTS_BETTERSTACK_EMITTER_READ_PATHS=(
   "scripts/followthroughs/image-cve-scan-window-9826.sh"
   "scripts/followthroughs/inngest-private-nic-8539.sh"  # ./scripts/followthroughs/inngest-provision-unit-8562.sh:4
   "scripts/followthroughs/inngest-provision-unit-8562.sh"
-  "scripts/followthroughs/inngest-tls-soak-10136.sh"
+  "scripts/followthroughs/inngest-stunnel-pqc-13778.sh"
   "scripts/followthroughs/inngest-watchdog-functions-query-6407.sh"
   "scripts/followthroughs/inngest-zot-boot-7462.sh"
   "scripts/followthroughs/l3-probe-armed-6438.sh"
@@ -5052,6 +5081,16 @@ AFFECTED_SCRIPTS_INNGEST_PROBE_HEARTBEAT_FEEDER_PATHS=(
   "scripts/inngest-probe-heartbeat-feeder.sh"
   "scripts/inngest-probe-heartbeat-feeder.test.sh"
   "scripts/lib/inngest-probe-row.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# scripts/inngest-stunnel-pqc-13778 — #13778 dual-endpoint live wire KEX follow-through probe (Guard 4).
+# C12 executes the real scripts/betterstack-query.sh (which references betterstack-log-query.md).
+AFFECTED_SCRIPTS_INNGEST_STUNNEL_PQC_13778_PATHS=(
+  "knowledge-base/engineering/operations/runbooks/betterstack-log-query.md"
+  "scripts/betterstack-query.sh"
+  "scripts/followthroughs/inngest-stunnel-pqc-13778.sh"
+  "scripts/followthroughs/inngest-stunnel-pqc-13778.test.sh"
   "scripts/lib/test-affected-paths.sh"
 )
 
@@ -6398,6 +6437,7 @@ AFFECTED_SCRIPTS_SENTRY_EVENTS_DATASET_PINS_PATHS=(
   "scripts/followthroughs/ac8-founder-ambiguous-soak-5673.sh"
   "scripts/followthroughs/accounted-beacon-live-6462.sh"
   "scripts/followthroughs/anthropic-admin-key-6297.sh"
+  "scripts/followthroughs/claude-5-6-watch-14844.sh"
   "scripts/followthroughs/cron-machinery-soak-9272.sh"
   "scripts/followthroughs/discord-blog-webhook-fallback.sh"
   "scripts/followthroughs/egress-enforce-probe-11361.sh"
@@ -6485,11 +6525,64 @@ AFFECTED_TESTS_SCRIPTS_WEB1_QUIESCE_GATE_PATHS=(
   "scripts/lib/test-affected-paths.sh"
 )
 
+# tests/scripts/test-web-worktree-flush-workflow.sh (#12870, ADR-358: the unflushed count's workflow and status script)
+AFFECTED_TESTS_SCRIPTS_WEB_WORKTREE_FLUSH_WORKFLOW_PATHS=(
+  "knowledge-base/engineering/architecture/decisions/ADR-358-unsaved-work-snapshots-in-git-data.md"
+  "glob:knowledge-base/engineering/architecture/decisions/*ADR-027-process-local-state-for-runners.md"  # names-as-data mention, one hop away in ci-deploy.sh
+  ".github/workflows/web-worktree-flush.yml"
+  "scripts/worktree-flush-status.sh"
+  "scripts/lib/flush-count-render.sh"
+  "apps/web-platform/infra/ci-deploy.sh"
+  "tests/scripts/test-web-worktree-flush-workflow.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+
 # tests/scripts/test-web1-host-quiesce-workflow.sh (Ref #14081, Vehicle 2 quiescence workflow prerequisite)
 AFFECTED_TESTS_SCRIPTS_WEB1_HOST_QUIESCE_WORKFLOW_PATHS=(
   ".github/workflows/web1-host-quiesce.yml"
   "scripts/lib/command-manifest.py"
   "tests/scripts/lib/web1-quiesce-gate.sh"
   "tests/scripts/test-web1-host-quiesce-workflow.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# tests/scripts/test-web1-ac2-wire-proof.sh (Ref #14081, AC2 Layer 1 loopback hcloud wire-capture proof)
+AFFECTED_TESTS_SCRIPTS_WEB1_AC2_WIRE_PROOF_PATHS=(
+  "scripts/web1-ac2-hcloud-wire-proof.py"
+  "apps/web-platform/infra/.terraform.lock.hcl"
+  "apps/web-platform/infra/workspaces-luks.tf"
+  "tests/scripts/lib/web-host-replace-gate.sh"
+  "tests/scripts/test-web1-ac2-wire-proof.sh"
+  "tests/scripts/live-web1-ac2-wire-proof.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# tests/scripts/test-web1-host-replace-workflow.sh (Ref #14081, Gate G4 PR-2 replacement workflow prerequisite)
+AFFECTED_TESTS_SCRIPTS_WEB1_HOST_REPLACE_WORKFLOW_PATHS=(
+  ".github/workflows/web1-host-replace.yml"
+  "scripts/lib/command-manifest.py"
+  "tests/scripts/lib/plan-gate-preamble.sh"
+  "tests/scripts/lib/web-host-replace-gate.sh"
+  "tests/scripts/lib/web-host-birth-gate.sh"
+  "tests/scripts/lib/web1-quiesce-gate.sh"
+  "tests/scripts/test-web1-host-replace-workflow.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# tests/scripts/test-web1-luks-rehearsal-plan-shape.sh (Ref #14081, Gate G1 Layer 2 plan-shape & parity gate)
+AFFECTED_TESTS_SCRIPTS_WEB1_LUKS_REHEARSAL_PLAN_SHAPE_PATHS=(
+  "scripts/web1-luks-rehearsal-plan-shape.sh"
+  "tests/scripts/lib/web1-luks-rehearsal-gate.sh"
+  "tests/scripts/test-web1-luks-rehearsal-plan-shape.sh"
+  "infra/web1-luks-rehearsal/"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# tests/scripts/test-web1-luks-rehearsal-workflow.sh (Ref #14081, Gate G1 Layer 2 AP-024 rehearsal workflow)
+AFFECTED_TESTS_SCRIPTS_WEB1_LUKS_REHEARSAL_WORKFLOW_PATHS=(
+  ".github/workflows/web1-luks-rehearsal.yml"
+  "scripts/web1-luks-rehearsal-plan-shape.sh"
+  "infra/web1-luks-rehearsal/"
+  "tests/scripts/test-web1-luks-rehearsal-workflow.sh"
   "scripts/lib/test-affected-paths.sh"
 )

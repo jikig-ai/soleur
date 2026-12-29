@@ -152,11 +152,12 @@ interface ToolInvocation {
 const toolInvocations: ToolInvocation[] = [];
 let octokitResponses: Record<string, unknown> = {};
 let octokitThrowFor: string | null = null;
+let octokitThrowStatus: number | undefined = 401;
 
 const requestSpy = vi.fn(async (route: string, params: unknown) => {
   toolInvocations.push({ route, params });
   if (octokitThrowFor && route === octokitThrowFor) {
-    const err = Object.assign(new Error("Bad credentials"), { status: 401 });
+    const err = Object.assign(new Error("Bad credentials"), { status: octokitThrowStatus });
     throw err;
   }
   return octokitResponses[route] ?? { data: {} };
@@ -377,6 +378,9 @@ function apiError(
 
 const logger = { warn: vi.fn(), info: vi.fn(), error: vi.fn() };
 
+// The model of makeEvent's default class.
+const REVIEW_MODEL = LEADER_PROMPTS["engineering.pr_review_pending"].model;
+
 // Both report spies' calls, in no particular order.
 function reportCalls(): unknown[][] {
   return [...reportSilentFallbackSpy.mock.calls, ...warnSilentFallbackSpy.mock.calls];
@@ -482,6 +486,7 @@ beforeEach(() => {
   cumulativeCostCents = 0;
   auditSelectError = null;
   gtFilters = [];
+  octokitThrowStatus = 401;
   octokitResponses = {
     "POST /repos/{owner}/{repo}/issues/{issue_number}/comments": {
       data: { id: 42, html_url: "https://github.com/acme/repo/pull/7#c-42" },
@@ -551,10 +556,13 @@ describe("agent-on-spawn-requested — Anthropic leader loop (PR-B)", () => {
     });
     expect(result).toMatchObject({ acknowledged: true });
 
-    // Step ordering: resolve-installation → turn-1 cap/cost/cancel/progress/
+    // Step ordering: resolve-installation → pin-leader-prompt → turn-1 cap/cost/cancel/progress/
     // claude/tool → turn-2 cap/cost/cancel/progress/claude → mark-acknowledged.
     const names = step.calls.map((c) => c.name);
     expect(names[0]).toBe("resolve-installation");
+    // Right after the (synchronous) kill-switch check, before anything reads a prompt.
+    expect(names[1]).toBe("pin-leader-prompt");
+    expect(names[2]).toBe("check-runtime-pause");
     expect(names).toContain("turn-1-cap-check");
     expect(names).toContain("turn-1-precheck-cost-ceiling");
     expect(names).toContain("turn-1-cancel-check");
@@ -668,6 +676,7 @@ describe("agent-on-spawn-requested — Anthropic leader loop (PR-B)", () => {
         "byok_cap_exceeded",
     );
     expect(failureUpdates.length).toBeGreaterThanOrEqual(1);
+    expect(deadletterTags()).toEqual({ reason: "byok_cap_exceeded", model: REVIEW_MODEL });
   });
 
   it("#7774 Layer 2 is scoped to THIS spawn — the sum excludes rows predating the action send", async () => {
@@ -740,6 +749,7 @@ describe("agent-on-spawn-requested — Anthropic leader loop (PR-B)", () => {
     expect(notifyCalls).toHaveLength(1);
     expect(notifyCalls[0].payload.reason).toBe("cost_ceiling_exceeded");
     expect(notifyCalls[0].payload.which_window).toBe("spawn");
+    expect(deadletterTags()).toEqual({ reason: "cost_ceiling_exceeded", model: REVIEW_MODEL });
   });
 
   it("AC10 cancelled_by_operator: cancellation_requested_at NOT NULL → short-circuit", async () => {
@@ -838,6 +848,7 @@ describe("agent-on-spawn-requested — Anthropic leader loop (PR-B)", () => {
     expect(notifyCalls).toHaveLength(1);
     expect(notifyCalls[0].payload.reason).toBe("cap_check_unavailable");
     expect(notifyCalls[0].payload.which_window).toBe("cap-1h");
+    expect(deadletterTags()).toEqual({ reason: "cap_check_unavailable", model: REVIEW_MODEL });
   });
 
   it("AC3 notify: byok_cap_exceeded fires cost_breaker_tripped BEFORE the action_sends UPDATE", async () => {
@@ -928,7 +939,11 @@ describe("agent-on-spawn-requested — Anthropic leader loop (PR-B)", () => {
       acknowledged: false,
       failureReason: "leader_response_truncated",
     });
-    expect(deadletterTags()).toEqual({ reason: "leader_response_truncated" });
+    expect(deadletterTags()).toEqual({
+      reason: "leader_response_truncated",
+      stop_reason: "max_tokens",
+      model: REVIEW_MODEL,
+    });
   });
 
   it("#8719: a failed persist-failure write is reported with a hashable founder id, never logged raw", async () => {
@@ -982,7 +997,7 @@ describe("agent-on-spawn-requested — Anthropic leader loop (PR-B)", () => {
       logger,
     });
     expect(result).toEqual({ acknowledged: false, failureReason: "leader_tool_invalid" });
-    expect(deadletterTags()).toEqual({ reason: "leader_tool_invalid" });
+    expect(deadletterTags()).toEqual({ reason: "leader_tool_invalid", model: REVIEW_MODEL });
     const call = deadletterCall()!;
     expect((call[1] as { extra: Record<string, unknown> }).extra.tool).toBe("evil?name");
     expect(JSON.stringify(call)).not.toContain("\u2028");
@@ -1014,7 +1029,7 @@ describe("agent-on-spawn-requested — Anthropic leader loop (PR-B)", () => {
       acknowledged: false,
       failureReason: "leader_tool_invalid",
     });
-    expect(deadletterTags()).toEqual({ reason: "leader_tool_invalid" });
+    expect(deadletterTags()).toEqual({ reason: "leader_tool_invalid", model: REVIEW_MODEL });
     expect(
       (deadletterCall()![1] as { extra: Record<string, unknown> }).extra,
     ).toMatchObject({
@@ -1066,6 +1081,7 @@ describe("agent-on-spawn-requested — Anthropic leader loop (PR-B)", () => {
     });
     // 8 anthropic calls, 8 tool invocations.
     expect(anthropicCreateSpy).toHaveBeenCalledTimes(8);
+    expect(deadletterTags()).toEqual({ reason: "leader_max_turns_exceeded", model: REVIEW_MODEL });
   });
 
   it("AC10 byok_lease_unavailable: lease opener throws → persist failure", async () => {
@@ -1237,6 +1253,61 @@ describe("agent-on-spawn-requested — Anthropic leader loop (PR-B)", () => {
     expect(kinds).toContain("issue_comment");
   });
 
+  it("addLabels stores a handle for every label it added, and none for a label the issue already had", async () => {
+    octokitResponses["GET /repos/{owner}/{repo}/issues/{issue_number}"] = {
+      data: { labels: ["bug", { name: "Priority/P1" }] },
+    };
+    octokitResponses["POST /repos/{owner}/{repo}/issues/{issue_number}/labels"] = { data: [{ name: "bug" }] };
+    const labels = ["bug", "priority/p1", "domain/legal", "soleur/triage", "Soleur/Triage"];
+    anthropicCreateSpy.mockResolvedValueOnce(
+      endTurnResponse({
+        tools: [{ name: "addLabels", input: { owner: "acme", repo: "repo", issue_number: 42, labels } }],
+      }),
+    );
+    anthropicCreateSpy.mockResolvedValueOnce(endTurnResponse());
+    const { agentOnSpawnRequestedHandler } = await import(
+      "@/server/inngest/functions/agent-on-spawn-requested"
+    );
+    await agentOnSpawnRequestedHandler({
+      event: makeEvent({ sourceRef: "issue-acme:repo:42", actionClass: "triage.p0p1_issue" }),
+      step: makeStep(),
+      logger,
+    });
+    const patch = updateCalls.find((u) => (u.patch as Record<string, unknown>).acknowledged_at !== undefined)!
+      .patch as Record<string, unknown>;
+    const handle = { kind: "issue_label", owner: "acme", repo: "repo", issueNumber: 42, installationId: 99 };
+    expect(patch.reversal_handles).toEqual([
+      { ...handle, labelName: "domain/legal" },
+      { ...handle, labelName: "soleur/triage" },
+    ]);
+    // What the model asked for is sent unchanged.
+    expect(toolInvocations.at(-1)?.params).toMatchObject({ labels });
+  });
+
+  it.each([
+    [502, 1],
+    [undefined, 1],
+    [422, 0],
+  ])("addLabels answered with %s: a handle only when GitHub may have added the label", async (status, handles) => {
+    octokitThrowFor = "POST /repos/{owner}/{repo}/issues/{issue_number}/labels";
+    octokitThrowStatus = status;
+    anthropicCreateSpy.mockResolvedValueOnce(
+      endTurnResponse({ tools: [{ name: "addLabels", input: { owner: "acme", repo: "repo", issue_number: 42, labels: ["domain/legal"] } }] }),
+    );
+    anthropicCreateSpy.mockResolvedValueOnce(endTurnResponse());
+    const { agentOnSpawnRequestedHandler } = await import("@/server/inngest/functions/agent-on-spawn-requested");
+    await agentOnSpawnRequestedHandler({
+      event: makeEvent({ sourceRef: "issue-acme:repo:42", actionClass: "triage.p0p1_issue" }),
+      step: makeStep(),
+      logger,
+    });
+    const patch = updateCalls.find((u) => (u.patch as Record<string, unknown>).acknowledged_at !== undefined)!
+      .patch as Record<string, unknown>;
+    expect(patch.reversal_handles).toHaveLength(handles);
+    // The model is told that the call failed.
+    expect(JSON.stringify(anthropicCreateSpy.mock.calls.at(-1))).toContain('"is_error":true');
+  });
+
   it("AC8: all Octokit calls route through createGitHubAppClient(installationId, founderId)", async () => {
     anthropicCreateSpy.mockResolvedValueOnce(
       endTurnResponse({
@@ -1402,6 +1473,9 @@ function expectCompliantRequest(params: CreateParams, cls: string): void {
   // assumes the 5-minute default.
   expect(params.cache_control).toEqual({ type: "ephemeral" });
   expect(params.system.at(-1)?.cache_control).toEqual({ type: "ephemeral" });
+  const { effort } = LEADER_PROMPTS[cls as keyof typeof LEADER_PROMPTS];
+  if (effort === null) expect(params).not.toHaveProperty("output_config");
+  else expect(params.output_config).toEqual({ effort });
   // Tools go out exactly as the class module defines them, with no marker.
   expect(params.tools).toEqual(
     LEADER_PROMPTS[cls as keyof typeof LEADER_PROMPTS].tools,
@@ -1547,6 +1621,7 @@ describe("Guard 2 — deterministic rejections are returned from the step (ADR-0
     expect(call![0]).not.toBeInstanceOf(Error);
     expect((call![1] as { tags: Record<string, string> }).tags).toEqual({
       reason: "anthropic_request_rejected",
+      model: REVIEW_MODEL,
     });
     expect((call![1] as { extra: Record<string, unknown> }).extra).toMatchObject({
       status: 400,
@@ -1566,7 +1641,10 @@ describe("Guard 2 — deterministic rejections are returned from the step (ADR-0
       });
       expect(anthropicCreateSpy).toHaveBeenCalledTimes(1);
       expect(deadletterCall()![0]).not.toBeInstanceOf(Error);
-      expect(deadletterTags()).toEqual({ reason: "anthropic_request_rejected" });
+      expect(deadletterTags()).toEqual({
+        reason: "anthropic_request_rejected",
+        model: REVIEW_MODEL,
+      });
     },
   );
 
@@ -1727,6 +1805,7 @@ describe("Guard 2 — deterministic rejections are returned from the step (ADR-0
     expect(paged).toHaveLength(1);
     expect((paged[0][1] as { tags: Record<string, string> }).tags).toEqual({
       reason: "leader_internal_error",
+      model: REVIEW_MODEL,
     });
   });
 
@@ -1816,6 +1895,344 @@ describe("Guard 2 — deterministic rejections are returned from the step (ADR-0
   });
 });
 
+// --- The pinned prompt (ADR-042 §I4) -------------------------------------------
+
+describe("pin-leader-prompt — one prompt for the whole run (ADR-042 §I4)", () => {
+  const CLS = "engineering.pr_review_pending";
+  type LiveModule = (typeof LEADER_PROMPTS)[typeof CLS];
+
+  const comment = (body: string) => ({
+    name: "createComment",
+    input: { owner: "acme", repo: "repo", issue_number: 7, body },
+  });
+
+  /** What a deploy does to the live module, undone after `fn`. */
+  async function withLiveModule<T>(patch: Partial<LiveModule>, fn: () => Promise<T>): Promise<T> {
+    const live = LEADER_PROMPTS[CLS];
+    const before = { ...live };
+    try {
+      Object.assign(live, patch);
+      return await fn();
+    } finally {
+      Object.assign(live, before);
+    }
+  }
+
+  const DEPLOYED: Partial<LiveModule> = {
+    systemPrompt: "A LATER PROMPT",
+    userPromptTemplate: () => "A LATER FIRST MESSAGE",
+    promptVersion: "v99.0.0",
+    tools: [
+      ...LEADER_PROMPTS[CLS].tools,
+      { name: "addLabels", description: "new", input_schema: { type: "object", properties: {} } },
+    ],
+  };
+
+  function capture(responses: unknown[], onCall?: (n: number) => void): CreateParams[] {
+    const captured: CreateParams[] = [];
+    anthropicCreateSpy.mockImplementation(async (p: CreateParams) => {
+      captured.push(structuredClone(p));
+      onCall?.(captured.length);
+      return responses.shift();
+    });
+    return captured;
+  }
+
+  async function runReal(memo: StepMemo = new Map()) {
+    const { agentOnSpawnRequestedHandler } = await import(
+      "@/server/inngest/functions/agent-on-spawn-requested"
+    );
+    const out = await runLikeInngest(
+      ({ step }) =>
+        agentOnSpawnRequestedHandler({
+          event: makeEvent({ sourceRef: "pr-acme:repo:7" }),
+          step,
+          logger,
+        }),
+      { maxAttempts: 1, memo },
+    );
+    return { out, memo };
+  }
+
+  const prefix = (p: CreateParams) => ({
+    system: p.system,
+    tools: p.tools,
+    first: p.messages[0],
+  });
+
+  const recordedPin = (memo: StepMemo) => (memo.get("pin-leader-prompt") as { data: unknown }).data;
+
+  it("a run that spans a prompt and tool change sends the same system, tools and first message", async () => {
+    const original = { ...LEADER_PROMPTS[CLS] };
+    await withLiveModule({}, async () => {
+      const captured = capture(
+        [
+          endTurnResponse({ tools: [comment("1")] }),
+          endTurnResponse({ tools: [comment("2")] }),
+          endTurnResponse(),
+        ],
+        (n) => {
+          if (n === 1) Object.assign(LEADER_PROMPTS[CLS], DEPLOYED);
+        },
+      );
+      const { out, memo } = await runReal();
+      expect(out.value).toMatchObject({ acknowledged: true });
+      expect(captured).toHaveLength(3);
+      expect(captured[0].system[0]).toMatchObject({ text: original.systemPrompt });
+      expect(captured[0].tools).toEqual(original.tools);
+      expect(prefix(captured[1])).toEqual(prefix(captured[0]));
+      expect(prefix(captured[2])).toEqual(prefix(captured[0]));
+      expect(recordedPin(memo)).toEqual({
+        systemPrompt: original.systemPrompt,
+        tools: original.tools,
+        promptVersion: original.promptVersion,
+        userPrompt: captured[0].messages[0].content,
+      });
+    });
+  });
+
+  it("prompt_version is the pinned one, while model and effort stay live", async () => {
+    const pinnedVersion = LEADER_PROMPTS[CLS].promptVersion;
+    const liveModel = LEADER_PROMPTS["triage.p0p1_issue"].model;
+    const { memo } = await (async () => {
+      capture([endTurnResponse()]);
+      return runReal();
+    })();
+    const pinOnly: StepMemo = new Map([["pin-leader-prompt", memo.get("pin-leader-prompt")!]]);
+    updateCalls.length = 0;
+    await withLiveModule({ ...DEPLOYED, model: liveModel, effort: null }, async () => {
+      const captured = capture([endTurnResponse()]);
+      await runReal(pinOnly);
+      const versions = updateCalls
+        .map((u) => (u.patch as Record<string, unknown>).prompt_version)
+        .filter((v) => v !== undefined);
+      expect(versions).toEqual([pinnedVersion]);
+      expect(captured[0].model).toBe(liveModel);
+      expect(captured[0]).not.toHaveProperty("output_config");
+      expect(captured[0].system[0]).not.toMatchObject({ text: DEPLOYED.systemPrompt });
+    });
+  });
+
+  it("a run whose turn 1 predates the step records the pin once on its next replay and goes on", async () => {
+    // Turn 1 as the old code left it: every step memoized, and no pin.
+    capture([endTurnResponse({ tools: [comment("1")] }), endTurnResponse()]);
+    const { memo: full } = await runReal();
+    const inFlight: StepMemo = new Map(
+      [...full].filter(([id]) => id !== "pin-leader-prompt" && !/^(turn-2-|mark-)/.test(id)),
+    );
+    expect(inFlight.has("turn-1-tool-0")).toBe(true);
+    updateCalls.length = 0;
+    toolInvocations.length = 0;
+
+    const captured = capture(
+      [endTurnResponse({ tools: [comment("2")] }), endTurnResponse()],
+      (n) => {
+        // A second deploy, after the replay that recorded the pin.
+        if (n === 1) Object.assign(LEADER_PROMPTS[CLS], DEPLOYED);
+      },
+    );
+    await withLiveModule({}, async () => {
+      const { out, memo } = await runReal(inFlight);
+      expect(out.value).toMatchObject({ acknowledged: true });
+      expect(recordedPin(memo)).toEqual(recordedPin(full));
+      // Turns 2 and 3 only: turn 1 is neither billed nor posted again.
+      expect(captured).toHaveLength(2);
+      expect(toolInvocations).toHaveLength(1);
+      expect(captured[0].messages).toHaveLength(3);
+      expect(prefix(captured[1])).toEqual(prefix(captured[0]));
+      expect(prefix(captured[0]).system[0]).not.toMatchObject({ text: DEPLOYED.systemPrompt });
+    });
+  });
+
+  it("a pinned tool that the live module dropped returns an error result and never runs", async () => {
+    const kept = LEADER_PROMPTS[CLS].tools.filter((t) => t.name !== "createComment");
+    // The new tool is not in the pin, so the model must not be told about it.
+    const without = [...kept, { ...kept[0], name: "addLabels" }] as typeof kept;
+    await withLiveModule({}, async () => {
+      const captured = capture([endTurnResponse({ tools: [comment("1")] }), endTurnResponse()], (n) => {
+        if (n === 1) LEADER_PROMPTS[CLS].tools = without;
+      });
+      const { out } = await runReal();
+      expect(out.value).toEqual({ acknowledged: true, artifactUrl: "" });
+      expect(toolInvocations).toHaveLength(0);
+      expect(createGitHubAppClientSpy).not.toHaveBeenCalled();
+      const results = captured[1].messages.at(-1)?.content as Record<string, unknown>[];
+      expect(results).toEqual([
+        {
+          type: "tool_result",
+          tool_use_id: "tu_0",
+          is_error: true,
+          content: JSON.stringify({
+            error:
+              "tool createComment was removed during this run and will not come back. Do not call it again. " +
+              "Still available: createPullRequestReviewComment",
+          }),
+        },
+      ]);
+      // Once per call, although the handler replays after every step.
+      const withdrawn = warnSilentFallbackSpy.mock.calls.filter(
+        (c) => (c[1] as { op?: string }).op === "leader-tool-withdrawn",
+      );
+      expect(withdrawn).toEqual([
+        [null, expect.objectContaining({ feature: "spawn-agent", tags: { tool: "createComment" } })],
+      ]);
+      // The model still sees the tool it was given, so the prefix does not change.
+      expect(captured[1].tools).toEqual(captured[0].tools);
+    });
+  });
+
+  it("a tool added after the pin ends the run, although the live module lists it", async () => {
+    await withLiveModule({}, async () => {
+      capture(
+        [
+          endTurnResponse({
+            tools: [
+              { name: "addLabels", input: { owner: "acme", repo: "repo", issue_number: 7, labels: ["x"] } },
+            ],
+          }),
+        ],
+        () => Object.assign(LEADER_PROMPTS[CLS], DEPLOYED),
+      );
+      const { out } = await runReal();
+      expect(out.value).toEqual({ acknowledged: false, failureReason: "leader_tool_invalid" });
+      expect(toolInvocations).toHaveLength(0);
+    });
+  });
+
+  it("a disabled class pins nothing", async () => {
+    vi.stubEnv("LEADER_CLASSES_DISABLED", CLS);
+    try {
+      const { memo } = await runReal();
+      expect(memo.has("pin-leader-prompt")).toBe(false);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+});
+
+// --- A failure after a tool ran (Undo, and the model that answered) ---------------
+
+describe("a run that fails after it wrote to GitHub", () => {
+  const CLS = "engineering.pr_review_pending";
+  const COMMENT_TURN = endTurnResponse({
+    tools: [
+      { name: "createComment", input: { owner: "acme", repo: "repo", issue_number: 7, body: "hi" } },
+    ],
+  });
+  const stop = (stopReason: string) => ({ ...endTurnResponse(), stop_reason: stopReason });
+
+  /** Replays after every step, as Inngest does, so nothing kept outside a step's result survives. */
+  async function run(memo: StepMemo = new Map()) {
+    const { agentOnSpawnRequestedHandler } = await import(
+      "@/server/inngest/functions/agent-on-spawn-requested"
+    );
+    const out = await runLikeInngest(
+      ({ step }) =>
+        agentOnSpawnRequestedHandler({ event: makeEvent({ sourceRef: "pr-acme:repo:7" }), step, logger }),
+      { maxAttempts: 1, memo, maxInvocations: 100 },
+    );
+    return { out, memo, maxInvocations: 100 };
+  }
+
+  const failureWrites = () =>
+    updateCalls
+      .map((u) => u.patch as Record<string, unknown>)
+      .filter((p) => p.failure_reason !== undefined);
+
+  it.each<[string, () => void]>([
+    ["leader_refused", () => anthropicCreateSpy.mockResolvedValueOnce(stop("refusal"))],
+    ["leader_response_truncated", () => anthropicCreateSpy.mockResolvedValueOnce(stop("max_tokens"))],
+    ["anthropic_request_rejected", () => anthropicCreateSpy.mockRejectedValueOnce(apiError(400))],
+    ["anthropic_timeout", () => anthropicCreateSpy.mockRejectedValueOnce(apiError(529))],
+    [
+      "leader_tool_invalid",
+      () => anthropicCreateSpy.mockResolvedValueOnce(endTurnResponse({ tools: [{ name: "addLabels", input: {} }] })),
+    ],
+    ["byok_cap_exceeded", () => { capRpcResult = { cumulativeCents: 9999, killTripped: true }; }],
+    ["cap_check_unavailable", () => { capRpcThrows = new Error("db"); }],
+    ["cost_ceiling_exceeded", () => { cumulativeCostCents = 9999; }],
+    [
+      "cancelled_by_operator",
+      () => {
+        actionSendsSelectResult = {
+          data: { cancellation_requested_at: "2026-12-28T00:00:00Z", clicked_at: "2026-12-28T00:00:00Z" },
+          error: null,
+        };
+      },
+    ],
+    ["leader_max_turns_exceeded", () => anthropicCreateSpy.mockResolvedValue(COMMENT_TURN)],
+  ])("%s on turn 2 stores the comment's handle and its URL with the reason", async (reason, breakTurn2) => {
+    anthropicCreateSpy.mockImplementationOnce(async () => {
+      breakTurn2();
+      return COMMENT_TURN;
+    });
+    const { out } = await run();
+    expect(out.value).toEqual({ acknowledged: false, failureReason: reason });
+    const comments = toolInvocations.length;
+    expect(comments).toBe(reason === "leader_max_turns_exceeded" ? 8 : 1);
+    const handle = { kind: "pr_comment", owner: "acme", repo: "repo", commentId: 42, issueNumber: 7, installationId: 99 };
+    expect(failureWrites()).toEqual([
+      {
+        failure_reason: reason,
+        reversal_handles: Array(comments).fill(handle),
+        artifact_url: "https://github.com/acme/repo/issues/7#issuecomment-42",
+      },
+    ]);
+    // What the Today card makes of that row.
+    const { deriveTodayCardState } = await import("@/components/dashboard/today-card-state-matrix");
+    const row = {
+      undone_at: null,
+      acknowledged_at: null,
+      cancellation_requested_at: null,
+      current_turn: 2,
+      ...failureWrites()[0],
+    };
+    expect(deriveTodayCardState(row as never)).toMatchObject({ kind: "failure_with_artifact", showUndo: true });
+  });
+
+  it("a failed acknowledgment write keeps the handle too", async () => {
+    const error = new StepError("mark-acknowledged", { name: "Error", message: "db" });
+    anthropicCreateSpy.mockResolvedValueOnce(COMMENT_TURN).mockResolvedValueOnce(endTurnResponse());
+    const { out } = await run(new Map([["mark-acknowledged", { ok: false, error }]]));
+    expect(out.value).toEqual({ acknowledged: false, failureReason: "acknowledgment_persist_failed" });
+    expect(failureWrites()).toEqual([
+      expect.objectContaining({ reversal_handles: [expect.objectContaining({ commentId: 42 })] }),
+    ]);
+  });
+
+  it("without a handle the write holds the reason only", async () => {
+    anthropicCreateSpy.mockResolvedValueOnce(stop("refusal"));
+    await run();
+    expect(failureWrites()).toEqual([{ failure_reason: "leader_refused" }]);
+  });
+
+  // A deploy between the answer and the report changes the live model. The report names the model that answered.
+  it.each<[string, unknown]>([
+    ["leader_refused", { ...stop("refusal"), model: "claude-haiku-5-5" }],
+    ["leader_tool_invalid", { ...endTurnResponse({ tools: [{ name: "addLabels", input: {} }] }), model: "claude-haiku-5-5" }],
+  ])("%s is reported with the model in the memoized response", async (reason, response) => {
+    anthropicCreateSpy.mockResolvedValueOnce(response);
+    await run();
+    expect(deadletterTags()).toMatchObject({ reason, model: "claude-haiku-5-5" });
+  });
+
+  it("a rejected request is reported with the model it asked for", async () => {
+    anthropicCreateSpy.mockRejectedValueOnce(apiError(400));
+    const { memo } = await run();
+    const live = LEADER_PROMPTS[CLS];
+    const before = live.model;
+    warnSilentFallbackSpy.mockClear();
+    reportSilentFallbackSpy.mockClear();
+    try {
+      live.model = LEADER_PROMPTS["triage.p0p1_issue"].model;
+      await run(memo);
+    } finally {
+      live.model = before;
+    }
+    expect(deadletterTags()).toMatchObject({ reason: "anthropic_request_rejected", model: before });
+  });
+});
+
 // --- Terminal stop reasons ------------------------------------------------------
 
 describe("stop_reason other than end_turn/tool_use is terminal", () => {
@@ -1823,6 +2240,7 @@ describe("stop_reason other than end_turn/tool_use is terminal", () => {
     ["refusal", "leader_refused"],
     ["model_context_window_exceeded", "leader_response_truncated"],
     ["max_tokens", "leader_response_truncated"],
+    ["schema_enforcement_failed", "leader_response_truncated"],
   ])("%s → %s, with no further create call", async (stopReason, reason) => {
     anthropicCreateSpy.mockResolvedValueOnce({
       ...endTurnResponse(),
@@ -1838,7 +2256,7 @@ describe("stop_reason other than end_turn/tool_use is terminal", () => {
     });
     expect(result).toEqual({ acknowledged: false, failureReason: reason });
     expect(anthropicCreateSpy).toHaveBeenCalledTimes(1);
-    expect(deadletterTags()).toEqual({ reason });
+    expect(deadletterTags()).toEqual({ reason, stop_reason: stopReason, model: REVIEW_MODEL });
   });
 
   // Haiku 5.5 can end a turn with stop_reason "refusal" and a stop_details.category
@@ -1869,7 +2287,12 @@ describe("stop_reason other than end_turn/tool_use is terminal", () => {
     });
     expect(result).toEqual({ acknowledged: false, failureReason: "leader_refused" });
     expect(anthropicCreateSpy).toHaveBeenCalledTimes(1);
-    expect(deadletterTags()).toEqual({ reason: "leader_refused" });
+    expect(deadletterTags()).toEqual({
+      reason: "leader_refused",
+      stop_reason: "refusal",
+      category: "cyber",
+      model: LEADER_PROMPTS["triage.p0p1_issue"].model,
+    });
     // The model on the request is the Haiku tier and no `fallbacks` field is sent.
     const req = anthropicCreateSpy.mock.calls[0][0] as Record<string, unknown>;
     expect(req.model).toBe("claude-haiku-5-5");
@@ -1916,6 +2339,7 @@ describe("stop_reason other than end_turn/tool_use is terminal", () => {
     expect(result).toEqual({ acknowledged: false, failureReason: "leader_response_truncated" });
     expect(JSON.stringify(deadletterCall())).not.toContain("SENTINEL");
     expect(JSON.stringify(deadletterCall())).toContain("stop_reason=unknown");
+    expect(deadletterTags()).toMatchObject({ stop_reason: "unknown" });
   });
 });
 
@@ -2008,4 +2432,103 @@ describe("retired and unknown action classes fail closed (#14420)", () => {
       }
     },
   );
+});
+
+// Every leader tool is a write, and its result carries ids, URLs, SHAs, a ref or the issue's label names: no issue or
+// pull-request body (#10194). The mocked responses carry an extra `body`, so passing one through unfiltered fails here.
+describe("leader tool results carry no third-party body (#10194)", () => {
+  const PR = { actionClass: "engineering.pr_review_pending", sourceRef: "pr-acme:repo:7" };
+  const ISSUE = { actionClass: "triage.p0p1_issue", sourceRef: "issue-acme:repo:42" };
+  const DRIFT = { actionClass: "knowledge.kb_drift", sourceRef: "issue-acme:repo:42" };
+  const repo = { owner: "acme", repo: "repo" };
+  const BODY = "CANARY_BODY_7f3a";
+  const TOOLS = [
+    {
+      name: "createComment",
+      ...PR,
+      route: "POST /repos/{owner}/{repo}/issues/{issue_number}/comments",
+      input: { ...repo, issue_number: 7, body: "ok" },
+      data: { id: 42, html_url: "u", body: BODY },
+      result: { id: 42, html_url: "u" },
+    },
+    {
+      name: "createPullRequestReviewComment",
+      ...PR,
+      route: "POST /repos/{owner}/{repo}/pulls/{pull_number}/comments",
+      input: { ...repo, pull_number: 7, body: "ok", path: "a.ts", line: 1 },
+      data: { id: 7, html_url: "u", body: BODY },
+      result: { id: 7, html_url: "u" },
+    },
+    {
+      name: "addLabels",
+      ...ISSUE,
+      route: "POST /repos/{owner}/{repo}/issues/{issue_number}/labels",
+      input: { ...repo, issue_number: 42, labels: ["a"] },
+      data: [
+        { name: "a", body: BODY },
+        { name: "b", body: BODY },
+      ],
+      result: { added: ["a", "b"] },
+    },
+    {
+      name: "createBranch",
+      ...DRIFT,
+      route: "POST /repos/{owner}/{repo}/git/refs",
+      input: { ...repo, branch_name: "soleur/x", sha: "s" },
+      data: { ref: "refs/heads/soleur/x", body: BODY },
+      result: { ref: "refs/heads/soleur/x" },
+    },
+    {
+      name: "createBlob",
+      ...DRIFT,
+      route: "POST /repos/{owner}/{repo}/git/blobs",
+      input: { ...repo, content: "x" },
+      data: { sha: "blob-sha", body: BODY },
+      result: { sha: "blob-sha" },
+    },
+    {
+      name: "createCommit",
+      ...DRIFT,
+      route: "POST /repos/{owner}/{repo}/git/commits",
+      input: { ...repo, message: "m", tree: "t" },
+      data: { sha: "commit-sha", body: BODY },
+      result: { sha: "commit-sha" },
+    },
+  ];
+
+  /** Runs one tool call through the handler and returns the tool_result in the second model request. */
+  async function toolResult(row: (typeof TOOLS)[number]) {
+    octokitResponses[row.route] = { data: row.data };
+    const responses = [endTurnResponse({ tools: [{ name: row.name, input: row.input }] }), endTurnResponse()];
+    const captured: Array<{ messages: Array<{ content: unknown }> }> = [];
+    anthropicCreateSpy.mockImplementation(async (params: (typeof captured)[number]) => {
+      captured.push(structuredClone(params));
+      return responses.shift();
+    });
+    const { agentOnSpawnRequestedHandler } = await import("@/server/inngest/functions/agent-on-spawn-requested");
+    await agentOnSpawnRequestedHandler({
+      event: makeEvent({ sourceRef: row.sourceRef, actionClass: row.actionClass }),
+      step: makeStep(),
+      logger,
+    });
+    expect(captured).toHaveLength(2);
+    const blocks = captured[1]!.messages.at(-1)!.content as Array<{ type: string; content: string; is_error?: boolean }>;
+    const results = blocks.filter((b) => b.type === "tool_result");
+    expect(results).toHaveLength(1);
+    return { payload: JSON.parse(results[0]!.content) as unknown, isError: results[0]!.is_error };
+  }
+
+  it("covers every leader tool", () => {
+    const names = Object.values(LEADER_PROMPTS).flatMap((prompt) => prompt.tools.map((tool) => tool.name));
+    expect(TOOLS.map((row) => row.name).sort()).toEqual([...new Set(names)].sort());
+  });
+
+  it.each(TOOLS)("$name: exactly the known fields", async (row) => {
+    expect(await toolResult(row)).toEqual({ payload: row.result, isError: false });
+  });
+
+  it.each(TOOLS)("$name: a failed call gives the error text and the status only", async (row) => {
+    octokitThrowFor = row.route;
+    expect(await toolResult(row)).toEqual({ payload: { error: "Bad credentials", status: 401 }, isError: true });
+  });
 });

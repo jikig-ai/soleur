@@ -170,7 +170,7 @@ _excluded() {
 # Each entry MUST cite an OPEN tracking issue or a stated re-review trigger — `#7917` is closed
 # by the PR that adds this file, so citing it would leave every entry pointing at a dead ref.
 # CEILING: raising it is an ADR-207 edit, not a local decision.
-LEDGER_CEILING=17
+LEDGER_CEILING=18
 LEDGER=(
   # scripts/lib/repo-write-boundary.test.sh — 11 deliberate probe-tag creations. This is the
   # suite that TESTS the refs/tags boundary, so it is the one place a real tag author belongs;
@@ -213,6 +213,14 @@ LEDGER=(
   # row's own mktemp fixture repo (#13974): the stranded-commit count must not treat it as on origin.
   # Re-review trigger: void if the site stops tagging inside a fixture root the suite itself created.
   '.claude/hooks/ship-unpushed-commits-gate.test.sh|git -C "$work" tag "origin/feat-merged-10" HEAD'
+  # scripts/iron-proxy-build.sh — the build fetches upstream's release tag into the new repository it makes
+  # under --out (#14436): Go stamps the module version from that tag, so --no-tags alone changes the binary.
+  # Not a test: the closure walk reaches the file through the suites that name it. The suites that run this line
+  # do so with a stub `git`; the real fetch runs only in
+  # iron-proxy-image-mirror.yml or by hand.
+  # Re-review trigger: void if $SRC stops being that new repository, or the script stops unsetting every GIT_*
+  # variable before its first git command.
+  'scripts/iron-proxy-build.sh|timeout -k 5 180 git -C "$SRC" fetch -q --no-tags "${R[SOURCE_REPO]}" "${R[SOURCE_COMMIT]}" "refs/tags/${R[BASE_TAG]}:refs/tags/${R[BASE_TAG]}" && break'
 )
 
 # --- out-of-class registration ledger (Stage A, AC6) ----------------------------------------

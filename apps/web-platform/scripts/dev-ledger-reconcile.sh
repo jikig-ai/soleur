@@ -148,9 +148,12 @@ USAGE
 #                     when none): transaction-control, non-transactional,
 #                     later-row-sensitive, destructive, unparseable. A body that is
 #                     not strict UTF-8 is unparseable.
+#   scan <in>...      --scan-down: "<basename><TAB><classes>" per file, "backslash"
+#                     first, then the same judge() as check. Exit 3: not a
+#                     file, 4: a file could not be read.
 # ---------------------------------------------------------------------------
 read -r -d '' DLR_PY <<'PY'
-import re, sys
+import os, re, sys
 
 def ident_char(ch):
     # PostgreSQL identifier characters: letters, digits, _, $ and every high-bit byte.
@@ -265,16 +268,33 @@ def classes(text):
         got.append("destructive")
     return got
 
-if sys.argv[1] == "check":
+def judge(raw):
+    # bytes -> (normalized text, class list), the ONE judgement behind check and scan.
     try:
-        raw = open(sys.argv[2], "rb").read().decode("utf-8", "strict")
+        norm = normalize(raw.decode("utf-8", "strict"))
     except UnicodeDecodeError:
-        open(sys.argv[3], "w").write("")
-        print("unparseable")
-        sys.exit(0)
-    norm = normalize(raw)
+        return "", "unparseable"
+    return norm, ",".join(classes(norm)) or "-"
+
+if sys.argv[1] == "check":
+    norm, got = judge(open(sys.argv[2], "rb").read())
     open(sys.argv[3], "w", encoding="utf-8").write(norm)
-    print(",".join(classes(norm)) or "-")
+    print(got)
+elif sys.argv[1] == "scan":
+    protected = set(sys.argv[2].split())
+    for path in sys.argv[3:]:
+        if not os.path.isfile(path):
+            sys.exit(3)
+        try:
+            raw = open(path, "rb").read()
+        except OSError:
+            sys.exit(4)
+        got = "backslash" if b"\\" in raw else judge(raw)[1]
+        name = os.path.basename(path)
+        forward = name[:-9] + ".sql" if name.endswith(".down.sql") else name
+        if forward in protected:
+            got = "codex-forward-only" if got == "-" else got + ",codex-forward-only"
+        sys.stdout.buffer.write(os.fsencode(os.path.basename(path)) + b"\t" + got.encode() + b"\n")
 else:
     sys.exit(2)
 PY
@@ -291,46 +311,36 @@ has_backslash() {
 
 # Retain every historical auth-mode identity after source renumbering. Numeric
 # prefixes alone are not identities: other migrations reuse 165 and 167.
+readonly -a CODEX_PROTECTED_NAMES=(
+  145_codex_auth_mode_rebind.sql
+  165_codex_auth_mode_rebind.sql
+  167_codex_auth_mode_rebind.sql
+)
 dlr_codex_auth_mode_protected() {
-  local forward_filename="$1"
+  local forward_filename="$1" name
   case "$forward_filename" in
     *.down.sql) forward_filename="${forward_filename%.down.sql}.sql" ;;
   esac
-  case "$forward_filename" in
-    145_codex_auth_mode_rebind.sql|165_codex_auth_mode_rebind.sql|167_codex_auth_mode_rebind.sql) return 0 ;;
-  esac
+  for name in "${CODEX_PROTECTED_NAMES[@]}"; do
+    if [[ "$forward_filename" == "$name" ]]; then return 0; fi
+  done
   return 1
 }
 
 # --scan-down <file>... — read-only: "<basename><TAB><classes>" per file, the same
-# refusal step the writer runs (backslash first, then the stripped-view classes).
+# refusal step the writer runs (backslash first, then the stripped-view classes), in
+# one python3 process for all the files.
 dlr_scan_down() {
-  local f tmpn rc cls
+  local rc=0
   command -v python3 >/dev/null 2>&1 || { echo "::error::ledger-discard: python3 not found on PATH" >&2; return 2; }
-  tmpn=$(mktemp "${TMPDIR:-/tmp}/dlr-scan.XXXXXX") || { echo "::error::ledger-discard: mktemp failed" >&2; return 2; }
-  trap 'rm -f "$tmpn"' RETURN
-  for f in "$@"; do
-    [[ -f "$f" ]] || { echo "::error::ledger-discard: --scan-down: not a file" >&2; return 2; }
-    rc=0; has_backslash "$f" || rc=$?
-    case "$rc" in
-      0)
-        cls=""
-        if dlr_codex_auth_mode_protected "$(basename "$f")"; then
-          cls=",codex-forward-only"
-        fi
-        printf '%s\tbackslash%s\n' "$(basename "$f")" "$cls"
-        continue
-        ;;
-      1) : ;;
-      *) echo "::error::ledger-discard: --scan-down: reading a file failed" >&2; return 2 ;;
-    esac
-    cls=$(dlr_classify "$f" "$tmpn") || { echo "::error::ledger-discard: --scan-down: the classifier failed" >&2; return 2; }
-    if dlr_codex_auth_mode_protected "$(basename "$f")"; then
-      cls="${cls:+${cls},}codex-forward-only"
-    fi
-    printf '%s\t%s\n' "$(basename "$f")" "$cls"
-  done
-  return 0
+  python3 -c "$DLR_PY" scan "${CODEX_PROTECTED_NAMES[*]}" "$@" || rc=$?
+  case "$rc" in
+    0) return 0 ;;
+    3) echo "::error::ledger-discard: --scan-down: not a file" >&2 ;;
+    4) echo "::error::ledger-discard: --scan-down: reading a file failed" >&2 ;;
+    *) echo "::error::ledger-discard: --scan-down: the classifier failed" >&2 ;;
+  esac
+  return 2
 }
 
 # --help is answered first, before every refusal.

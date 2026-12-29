@@ -94,3 +94,16 @@ and prints one `NPM_OIDC_VERDICT=` line with the values the entry must carry; th
 stays red until the owner step lands (no soft-skip). See
 `knowledge-base/engineering/operations/runbooks/npm-publish-trusted-publisher.md`.
 Status stays `adopting`.
+
+## Amendment — 2026-12-28 (#14822)
+
+`.github/workflows/npm-publish.yml` now carries two OIDC publish jobs — `jobs.publish`
+(`@soleur/opencode`, unchanged and `accepted`) and `jobs.publish-dsh` (`@soleur/dsh`,
+`gated-pre-1.0` behind read-only `jobs.gate-dsh` until upstream `@deepseek-ai/dsh >= 1.0.0`
+and interactive 2FA `npm trust github @soleur/dsh` `OP-1` complete). Both publish jobs share
+the identical OIDC contract (`id-token: write`, `npm@11.21.1`, zero credential/env/registry-url/
+`.npmrc` wiring, no job `environment:`, GitHub-hosted runner, failure-only diagnostic).
+`.github/scripts/npm-oidc-diagnose.sh` adds a closed 2-package positional allowlist
+(`@soleur/opencode` default, `@soleur/dsh` opt-in; never env-overridable), and
+`plugins/soleur/test/npm-publish-oidc.test.sh` enforces the full contract structurally across
+every publish job and `jobs.gate-dsh`.

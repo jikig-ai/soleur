@@ -1,6 +1,6 @@
 /**
  * Tool-map coverage — every Claude Code tool an agent-read doc names has a stated
- * Codex, Devin and OpenCode translation (#8318, ADR-245, ADR-291).
+ * Codex, Devin, OpenCode, DSH, and Mistral Vibe translation (#8318, ADR-245, ADR-291, ADR-357, ADR-359).
  *
  * WHY A TABLE AND NOT A BLOCKLIST. #8318's original proposal was a born-blocking
  * blocklist of "bare mechanism nouns" (`Skill tool`, `Task tool`, `subagent_type`).
@@ -10,7 +10,7 @@
  * corpus use it, and if so, do ALL adapter tables translate it?
  *
  * The tables are the translation authority the plugin already ships
- * (`codex/INSTRUCTIONS.md`, `devin/INSTRUCTIONS.md`, `opencode/INSTRUCTIONS.md` §Tools).
+ * (`codex/INSTRUCTIONS.md`, `devin/INSTRUCTIONS.md`, `opencode/INSTRUCTIONS.md`, `dsh/INSTRUCTIONS.md`, `vibe/INSTRUCTIONS.md` §Tools).
  * A Codex, Devin or OpenCode session that meets `SendMessage` in a skill body has
  * nothing else to resolve it with, which is exactly the gap #8318 names: `SendMessage`
  * is used in `review` and `work` and had a row in neither table.
@@ -108,6 +108,8 @@ export const CODEX_INSTRUCTIONS = resolve(PLUGIN_ROOT, "codex/INSTRUCTIONS.md");
 export const DEVIN_INSTRUCTIONS = resolve(PLUGIN_ROOT, "devin/INSTRUCTIONS.md");
 export const ANTIGRAVITY_INSTRUCTIONS = resolve(PLUGIN_ROOT, "antigravity/INSTRUCTIONS.md");
 export const OPENCODE_INSTRUCTIONS = resolve(PLUGIN_ROOT, "opencode/INSTRUCTIONS.md");
+export const DSH_INSTRUCTIONS = resolve(PLUGIN_ROOT, "dsh/INSTRUCTIONS.md");
+export const VIBE_INSTRUCTIONS = resolve(PLUGIN_ROOT, "vibe/INSTRUCTIONS.md");
 
 /**
  * The names a `## Tools` table's FIRST column translates.

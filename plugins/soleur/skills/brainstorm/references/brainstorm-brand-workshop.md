@@ -5,7 +5,8 @@
 1. **Create worktree:**
    - Derive feature name: use the first 2-3 descriptive words from the feature description in kebab-case (e.g., "define our brand identity" -> `brand-identity`). If the description is fewer than 3 words, default to `brand-guide`.
    - Run `"${CLAUDE_PLUGIN_ROOT}/skills/git-worktree/scripts/worktree-manager.sh" feature <name>`
-   - Set `WORKTREE_PATH`
+   - Exit code 75 is not a failure: do the steps it prints, then work in the directory `EnterWorktree` printed.
+   - Set `WORKTREE_PATH` to the absolute worktree path that was printed
 
 2. **Handle issue:**
    - Parse feature_description for existing issue reference (`#N` pattern)
@@ -16,7 +17,7 @@
 
 3. **Navigate to worktree and create draft PR:**
 
-   Run `cd` to the worktree path from step 1 (e.g., `.worktrees/feat-<name>`), then run `pwd` to verify the path shows `.worktrees/feat-<name>`.
+   Run `cd` to `WORKTREE_PATH` from step 1, then verify that `pwd` prints `WORKTREE_PATH`.
 
    After verifying the path, create a draft PR:
 
@@ -152,7 +153,7 @@ a.1. **Commit the `.pen` source immediately after first save (recover-from-wipe 
    Founder approval: <date> on mockup set <path> (if Visual Direction changed)
    Issue: #N (using existing) | #N (created)
    Branch: feat-<name> (if worktree created)
-   Working directory: .worktrees/feat-<name>/ (if worktree created)
+   Working directory: <WORKTREE_PATH> (if worktree created)
 
    Next: The brand guide is now available for discord-content and other marketing skills.
    ```

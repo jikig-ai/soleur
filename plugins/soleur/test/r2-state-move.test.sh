@@ -126,6 +126,7 @@ S_EXCL=("telegram-bridge/terraform.tfstate")
 S_NATIVE=(
   "factory-orchestrator/terraform.tfstate"
   "web-platform/cf-sandbox-trial/terraform.tfstate"
+  "web1-luks-rehearsal/terraform.tfstate"
 )
 # The validator pins in index order 1-9, the suite's own literal (the oracle the wrapper's
 # SHARED_VALIDATORS is compared to), from the 09:47Z P2 inventory (confirmed 10:17Z after the re-pin):
@@ -222,7 +223,7 @@ read -r -d '' FAKE_CURL_SRC <<'PY' || true
 import base64, hashlib, json, os, re, sys, time, urllib.parse
 from email.utils import formatdate
 
-STATE = "@@STATE@@"
+STATE = sys.modules["__main__"].STATE
 argv = sys.argv[1:]
 
 def append(name, obj):
@@ -662,7 +663,8 @@ PY
 make_tools() {
   local t="$RUN/tools" s="$RUN/r2" tool
   assert_fixture_dir "$t"
-  printf '%s\n' "${FAKE_CURL_SRC//@@STATE@@/$s}" >"$t/curl"
+  # The fake is compiled once per suite run (FAKE_MOD): compiling its source on every request cost more than the request.
+  printf '#!/usr/bin/python3 -I\nimport sys\nSTATE = "%s"\nsys.path.insert(0, "%s")\nimport fake_r2\n' "$s" "$FAKE_MOD" >"$t/curl"
   chmod +x "$t/curl"
   for tool in jq sha256sum md5sum tee base64 wc; do
     {
@@ -685,6 +687,12 @@ make_tools() {
     assert_fixture_dir "$t"
   done
 }
+
+FAKE_MOD="$SUITE_ROOT/fake-mod"
+assert_fixture_dir "$FAKE_MOD"
+mkdir -p "$FAKE_MOD"
+printf '%s\n' "$FAKE_CURL_SRC" >"$FAKE_MOD/fake_r2.py"
+/usr/bin/python3 -I -m py_compile "$FAKE_MOD/fake_r2.py"
 
 RUN_N=0
 RUN=""
@@ -2448,7 +2456,7 @@ import json, os, re, sys
 root, wrapper, listfile = sys.argv[1], sys.argv[2], sys.argv[3]
 expected_copy = sys.argv[4].split("\n") if sys.argv[4] else []
 BUCKET = "soleur-terraform-state"
-FLOOR = 11
+FLOOR = 12
 
 wtext = open(wrapper, encoding="utf-8").read()
 def warr(name):
@@ -2620,7 +2628,7 @@ wire_enum_git "$WIRE_ROOT/real.list" apps infra
 wire_scan "$REPO_ROOT" "$WRAPPER" "$WIRE_ROOT/real.list"
 assert_eq "" "$WIRE_TAGS" "Guard 3: no violation on the repo (backend keys == copy + native, every endpoint == SOLEUR_HOST)"
 [[ -z "$WIRE_TAGS" ]] || echo "    detail: $( { grep -E '^violation ' <<<"$WIRE_OUT" || true; } | head -20 | tr '\n' ';')"
-assert_eq 0 "$(tv "${WIRE_FOUND:-0}" -ge 11)" "Guard 3: the floor holds (at least eleven backends on the shared bucket; got ${WIRE_FOUND:-0})"
+assert_eq 0 "$(tv "${WIRE_FOUND:-0}" -ge 12)" "Guard 3: the floor holds (at least twelve backends on the shared bucket; got ${WIRE_FOUND:-0})"
 assert_eq 1 "$(grep -cE '^remote apps/web-platform/infra/main\.tf soleur-terraform-state web-platform/sentry/terraform\.tfstate ' <<<"$WIRE_OUT" || true)" "Guard 3: the terraform_remote_state.sentry config is in the chokepoint"
 assert_eq 1 "$(grep -cE "^backend apps/factory-orchestrator/infra/main\.tf soleur-terraform-state ${S_NATIVE[0]//./\\.} " <<<"$WIRE_OUT" || true)" "P4-27: the native key is the factory-orchestrator backend"
 

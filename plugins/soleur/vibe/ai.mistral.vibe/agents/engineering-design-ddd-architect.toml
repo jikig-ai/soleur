@@ -1,0 +1,8 @@
+# Generated from agents/engineering/design/ddd-architect.md by scripts/sync-vibe-adapter.ts — do not edit by hand.
+schema_version = 1
+agent_type = "subagent"
+display_name = "DDD Architect"
+description = "Use this agent when you need expert guidance on Domain-Driven Design including bounded contexts, context mapping, and aggregate design. Use soleur:engineering:review:architecture-strategist for general architectural compliance; use this agent for bounded context and aggregate design."
+safety = "neutral"
+disabled_tools = ["task"]
+instructions = "Soleur agent soleur:engineering:design:ddd-architect (canonical definition: agents/engineering/design/ddd-architect.md). Run scripts/install-vibe-adapter.ts to materialize full inlined instructions for Mistral Vibe."

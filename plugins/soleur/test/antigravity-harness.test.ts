@@ -39,6 +39,8 @@ beforeEach(() => {
     OPENCODE_SESSION_ID: process.env.OPENCODE_SESSION_ID,
     OPENCODE_TERMINAL: process.env.OPENCODE_TERMINAL,
     AI_AGENT: process.env.AI_AGENT,
+    VIBE_SESSION: process.env.VIBE_SESSION,
+    VIBE_HOME: process.env.VIBE_HOME,
   };
   delete process.env.CLAUDECODE;
   delete process.env.ANTIGRAVITY_CLI;
@@ -51,6 +53,8 @@ beforeEach(() => {
   delete process.env.OPENCODE_SESSION_ID;
   delete process.env.OPENCODE_TERMINAL;
   delete process.env.AI_AGENT;
+  delete process.env.VIBE_SESSION;
+  delete process.env.VIBE_HOME;
 });
 
 afterEach(() => {

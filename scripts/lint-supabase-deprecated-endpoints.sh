@@ -194,17 +194,20 @@ assembly_hostpin() {
 # retired 2026-09-19 with the #6488 drop), so a global `--`
 # rule would silently drop the majority of the corpus and the ratchet would report the loss
 # as green.
-comment_re_for() {
+COMMENT_RE=""
+set_comment_re() {   # sets COMMENT_RE instead of printing it: no subshell per file
   case "$1" in
-    *.sql)                       printf '%s' '^[0-9]+:[[:space:]]*(--|/\*)' ;;
-    *.ts|*.tsx|*.js|*.jsx|*.mjs) printf '%s' '^[0-9]+:[[:space:]]*(//|\*|/\*)' ;;
-    *)                           printf '%s' '^[0-9]+:[[:space:]]*#' ;;
+    *.sql)                       COMMENT_RE='^[[:space:]]*(--|/\*)' ;;
+    *.ts|*.tsx|*.js|*.jsx|*.mjs) COMMENT_RE='^[[:space:]]*(//|\*|/\*)' ;;
+    *)                           COMMENT_RE='^[[:space:]]*#' ;;
   esac
 }
 
-# `NNN:text` for every non-comment line.
+# `NNN:text` for every non-comment line. Read once per file, into `$code`; every helper below takes
+# that text, not the path.
 code_lines() {
-  grep -nE '^' -- "$1" 2>/dev/null | grep -vE "$(comment_re_for "$1")" || true
+  set_comment_re "$1"
+  grep -nvE "$COMMENT_RE" -- "$1" 2>/dev/null || true
 }
 
 # Variable names used as the HOST TOKEN immediately before /v1/projects in this file.
@@ -216,14 +219,13 @@ code_lines() {
 # slash, this file yielded zero host vars, zero census sites, and a clean bill of health for a
 # PAT-bearing call to a no-waiver deprecated path. `/v1/projects` alone is the anchor; what
 # follows it (a slash, a quote, end of line) is the caller's business, not the guard's.
-used_host_vars() {
-  code_lines "$1" \
-    | grep -oE '\$\{?[A-Za-z_][A-Za-z0-9_]*\}?/v1/projects' \
+used_host_vars() {   # <code lines>
+  grep -oE '\$\{?[A-Za-z_][A-Za-z0-9_]*\}?/v1/projects' <<< "$1" \
     | sed -E 's#^\$\{?##; s#\}?/v1/projects$##' \
     | sort -u || true
 }
 
-# Every RHS assigned to $2 in file $1, trailing comment and one layer of quoting removed.
+# Every RHS assigned to $2 in the code lines $1, trailing comment and one layer of quoting removed.
 # Reads CODE LINES only. A commented-out assignment is not an assignment, and documenting the
 # exfil shape you are defending against ("# never write API=\"${SUPABASE_API_HOST:-...}\"") is a
 # thing this repo does constantly -- a raw grep here would red the very comment explaining the
@@ -236,21 +238,22 @@ used_host_vars() {
 # UNRESOLVABLE-HOST. Fail-closed is the right direction to be wrong in, but a guard that reds
 # on the compliant shape gets switched off, so `const|let|var NAME =` (with the spaces, the
 # trailing `;`/`,` and backtick template literals that come with it) is recognised too.
+#
+# ONE sed, in this order: drop the line number, keep only an assignment to $2 and drop its left side,
+# then the trailing comment, the trailing `;`/`,`, and one layer of each quote. The first `t` only
+# clears sed's substitution flag, so the second one tests the assignment alone.
 var_rhs() {
-  local f="$1" v="$2"
+  local v="$2"
   local pre='^[[:space:]]*((export|local|readonly|const|let|var)[[:space:]]+)?'
   local eq='[[:space:]]*=[[:space:]]*'
-  code_lines "$f" | sed -E 's/^[0-9]+://' | grep -hE "${pre}${v}${eq}" 2>/dev/null \
-    | sed -E "s#${pre}${v}${eq}##" \
-    | sed -E 's/[[:space:]]+(#|\/\/).*$//' \
-    | sed -E 's/[[:space:]]*[;,]+[[:space:]]*$//' \
-    | sed -E 's/^"(.*)"$/\1/' \
-    | sed -E "s/^'(.*)'\$/\1/" \
-    | sed -E "s/^${BT}(.*)${BT}\$/\1/" || true
+  sed -nE -e 's/^[0-9]+://' -e 't clear' -e ':clear' \
+    -e "s#${pre}${v}${eq}##" -e 't rhs' -e 'd' -e ':rhs' \
+    -e 's/[[:space:]]+(#|\/\/).*$//' \
+    -e 's/[[:space:]]*[;,]+[[:space:]]*$//' \
+    -e 's/^"(.*)"$/\1/' \
+    -e "s/^'(.*)'\$/\1/" \
+    -e "s/^${BT}(.*)${BT}\$/\1/" -e 'p' <<< "$1" || true
 }
-
-# Scheme through authority, nothing after the first /v1. This is the ONLY span arm 2 asserts.
-host_span() { printf '%s' "$1" | sed -E 's#/v1/.*$##'; }
 
 # ── Scan ────────────────────────────────────────────────────────────────────────────────
 FINDINGS=()
@@ -287,8 +290,13 @@ while IFS= read -r rel; do
   # token — resolved or not. Including UNRESOLVED vars is deliberate: a deprecated call made
   # through a redirected host is still a deprecated call, and arm 2 reports the redirect
   # separately. Narrowing this to pinned vars only would hide the worst case.
+  # `has_projects` only saves processes: every pattern below that it guards contains the literal
+  # `/v1/projects`, so on a file without it each of them matches nothing.
+  has_projects=0
+  [[ "$code" == *'/v1/projects'* ]] && has_projects=1
   hostalt="$HOST_LITERAL_RE"
-  vars="$(used_host_vars "$abs")"
+  vars=""
+  [[ "$has_projects" -eq 1 ]] && vars="$(used_host_vars "$code")"
   while IFS= read -r v; do
     [[ -n "$v" ]] || continue
     hostalt="$hostalt"'|\$'"$v"'|\$\{'"$v"'\}'
@@ -303,8 +311,8 @@ while IFS= read -r rel; do
   # ends the segment on a quote, and demanding the slash made that whole caller invisible.
   site_re="(https?://${AUTHORITY_CH}+|\\\$\\{?[A-Za-z_][A-Za-z0-9_]*\\}?)/v1/projects"
   file_sites=0
-  if [[ -n "$code" ]]; then
-    file_sites="$(printf '%s\n' "$code" | grep -cE "$site_re" || true)"
+  if [[ "$has_projects" -eq 1 ]]; then
+    file_sites="$(grep -cE "$site_re" <<< "$code" || true)"
   fi
   [[ "$file_sites" =~ ^[0-9]+$ ]] || file_sites=0
   SITES=$((SITES + file_sites))
@@ -314,10 +322,10 @@ while IFS= read -r rel; do
     dpath="${entry%%|*}"
     rest="${entry#*|}"
     waiver="${rest%%|*}"
-    dpath_re="$(printf '%s' "$dpath" | sed -E 's/\./\\./g')"
+    dpath_re="${dpath//./\\.}"
     hits=""
-    if [[ -n "$code" ]]; then
-      hits="$(printf '%s\n' "$code" | grep -E "(${hostalt})/v1/projects/${PATHSEG_CH}*${dpath_re}" || true)"
+    if [[ "$has_projects" -eq 1 && "$code" == *"$dpath"* ]]; then
+      hits="$(grep -E "(${hostalt})/v1/projects/${PATHSEG_CH}*${dpath_re}" <<< "$code" || true)"
     fi
     [[ -n "$hits" ]] || continue
     while IFS= read -r hit; do
@@ -336,9 +344,9 @@ while IFS= read -r rel; do
   # producer takes SIGPIPE (141), and the PIPELINE reports 141 even though grep MATCHED — so
   # `... | grep -qxF "$rel" && in_pin=1` silently skips arm 2 for exactly the files it matched.
   # Latent at 30 paths (well under the 64 KB pipe buffer) and load-bearing the moment it is not.
-  # A herestring has no producer process and cannot take the signal.
+  # A whole-line match inside the shell has no producer process and cannot take the signal.
   in_pin=0
-  grep -qxF -- "$rel" <<< "$pin_files" && in_pin=1
+  [[ $'\n'"$pin_files"$'\n' == *$'\n'"$rel"$'\n'* ]] && in_pin=1
   if [[ "$in_pin" -eq 1 ]]; then
     # MEMBERSHIP IS MEASURED OVER CODE LINES, never the raw file. Arm 1 and the census both
     # read `$code`; if arm 2 read the raw bytes, a file could satisfy the host pin on COMMENT
@@ -347,10 +355,7 @@ while IFS= read -r rel; do
     # SUPABASE_ACCESS_TOKEN and its ONLY host literal is a `#` comment, so it passed the host
     # pin on prose. A comment is not a pin.
     has_literal=0
-    if [[ -n "$code" ]]; then
-      has_literal="$(printf '%s\n' "$code" | grep -cF -- "$HOST_LITERAL" || true)"
-    fi
-    [[ "$has_literal" =~ ^[0-9]+$ ]] || has_literal=0
+    [[ "$code" == *"$HOST_LITERAL"* ]] && has_literal=1
 
     allow_reason=""
     for a in "${ALLOWLIST[@]}"; do
@@ -377,14 +382,15 @@ while IFS= read -r rel; do
     # Host span via a resolved variable.
     while IFS= read -r v; do
       [[ -n "$v" ]] || continue
-      rhs_all="$(var_rhs "$abs" "$v")"
+      rhs_all="$(var_rhs "$code" "$v")"
       if [[ -z "$rhs_all" ]]; then
         FINDINGS+=("$rel:0: UNRESOLVABLE-HOST — \$$v is used as the host before /v1/projects/ but is assigned nowhere in this file, so the host span cannot be proven pinned")
         continue
       fi
       while IFS= read -r rhs; do
         [[ -n "$rhs" ]] || continue
-        span="$(host_span "$rhs")"
+        # Scheme through authority, nothing after the first /v1/. This is the ONLY span arm 2 asserts.
+        span="${rhs%%/v1/*}"
         if [[ "$span" != "$HOST_LITERAL" ]]; then
           FINDINGS+=("$rel:0: HOST-SPAN-NOT-PINNED — \$$v resolves to host span '$span', expected the bare literal $HOST_LITERAL (an expansion here is a PAT-exfil-via-redirect seam)")
         fi
@@ -392,13 +398,13 @@ while IFS= read -r rel; do
     done <<< "$vars"
 
     # Host span written inline as a literal URL.
-    if [[ -n "$code" ]]; then
+    if [[ "$has_projects" -eq 1 ]]; then
       while IFS= read -r span_hit; do
         [[ -n "$span_hit" ]] || continue
         span="${span_hit%/v1/projects}"
         [[ "$span" == "$HOST_LITERAL" ]] && continue
         FINDINGS+=("$rel:0: HOST-SPAN-NOT-PINNED — inline URL host span '$span', expected $HOST_LITERAL")
-      done < <(printf '%s\n' "$code" | grep -oE "[A-Za-z][A-Za-z0-9+.-]*://${AUTHORITY_CH}+/v1/projects" | sort -u || true)
+      done < <(grep -oE "[A-Za-z][A-Za-z0-9+.-]*://${AUTHORITY_CH}+/v1/projects" <<< "$code" | sort -u || true)
     fi
   fi
 done <<< "$union"

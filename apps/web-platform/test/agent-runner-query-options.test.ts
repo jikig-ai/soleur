@@ -86,7 +86,7 @@ describe("buildAgentQueryOptions — canonical shape (T1)", () => {
     const opts = buildAgentQueryOptions(minArgs);
 
     expect(opts.cwd).toBe(WORKSPACE);
-    expect(opts.model).toBe("claude-sonnet-5-5");
+    expect(opts.model).toBe("claude-sonnet-5-6");
     expect(opts.permissionMode).toBe("default");
     expect(opts.settingSources).toEqual([]);
     expect(opts.includePartialMessages).toBe(true);
@@ -213,16 +213,18 @@ describe("buildAgentQueryOptions — tool-attempt telemetry per-caller opt-in (#
     });
     // The sandbox entry stays first + unchanged (its matcher is preserved), and
     // the telemetry entry is appended matcher-less (full-surface capture).
-    expect(on.hooks!.PreToolUse).toHaveLength(2);
+    expect(on.hooks!.PreToolUse).toHaveLength(3);
     expect(on.hooks!.PreToolUse![0].matcher).toContain("Bash");
     expect(on.hooks!.PreToolUse![1].matcher).toBeUndefined();
     expect(on.hooks!.PreToolUse![1].hooks).toEqual([telemetryHook]);
+    expect(on.hooks!.PreToolUse![2].matcher).toBe("EnterWorktree|ExitWorktree");
   });
 
-  it("legacy caller (hook absent) keeps exactly ONE PreToolUse entry — the sandbox hook (AC5 byte-unchanged)", () => {
+  it("legacy caller (hook absent) keeps the sandbox hook and the worktree guard (#14551), no telemetry entry (AC5)", () => {
     const off = buildAgentQueryOptions(minArgs);
-    expect(off.hooks!.PreToolUse).toHaveLength(1);
+    expect(off.hooks!.PreToolUse).toHaveLength(2);
     expect(off.hooks!.PreToolUse![0].matcher).toContain("Bash");
+    expect(off.hooks!.PreToolUse![1].matcher).toBe("EnterWorktree|ExitWorktree");
   });
 });
 
@@ -258,7 +260,7 @@ describe("buildAgentQueryOptions — per-call overrides (T2/T3)", () => {
     expect(opts.resume).toBeUndefined();
   });
 
-  it("threads model override (cc path uses claude-sonnet-5-5 too — same default)", () => {
+  it("threads model override (cc path uses claude-sonnet-5-6 too — same default)", () => {
     const opts = buildAgentQueryOptions({
       ...minArgs,
       model: "claude-opus-4-7",
@@ -536,7 +538,7 @@ describe("buildAgentQueryOptions — drift-guard snapshot (T4)", () => {
       JSON.stringify(
         {
           cwd: WORKSPACE,
-          model: "claude-sonnet-5-5",
+          model: "claude-sonnet-5-6",
           permissionMode: "default",
           settingSources: [],
           includePartialMessages: true,
