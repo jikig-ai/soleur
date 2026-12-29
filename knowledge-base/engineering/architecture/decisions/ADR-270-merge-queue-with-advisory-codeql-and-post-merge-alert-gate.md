@@ -1319,22 +1319,26 @@ states are in `plugins/soleur/skills/ship/references/queue-mode.md`, which owns 
 
 ### Addendum 2026-12-29 (#14911): a stalled checkout fetch is ended after 60 s so the action's own retry starts
 
-**Problem.** `actions/checkout` retries a failed `git fetch` (three attempts, 10 to 20 s apart). A stalled fetch never fails: it ran to the job limit, the required check went red, and the queue removed a green PR (the #12030 shape, now also seen in `ci.yml` and `pr-quality-guards.yml`). Why the fetches stall is not known.
+**Problem.** `actions/checkout` retries a failed `git fetch` (three attempts, 10 to 20 s apart). A stalled fetch never fails: it ran to the job limit, the required check went red, and the queue removed a green PR. It was seen in `ci.yml`, `pr-quality-guards.yml` and other workflows. This is not #12030, where jobs waited for a free runner. Why the fetches stall is not known.
 
 **Decision (ruled by CTO agent, 2026-12-29).** `GIT_HTTP_LOW_SPEED_LIMIT: "1000"` and `GIT_HTTP_LOW_SPEED_TIME: "60"` as workflow-level `env:` in `ci.yml`, `pr-quality-guards.yml`, `secret-scan.yml` and `vendor-pin-verify.yml`. Git ends a fetch that stays under 1000 bytes/s for 60 s, and the retry starts. A `timeout-minutes` with a second checkout step was rejected: it repeats a retry that exists, on 18 steps in `ci.yml` alone.
 
 - **Why 60 s.** The longest silence measured from GitHub was 10 s, from three requests only. The whole checkout step took at most 69 s in 2712 healthy steps.
 - **Why 1000 bytes/s.** A limit of 1 does not end a fetch that receives only keepalive packets.
-- **Cost.** Two stalls and a success add at most about 160 s. That fits every required job. The advisory `oracle-selection` (3 min) fits one stall.
+- **Cost.** Two stalls and a success add about 160 s when the stalls start at once, and up to about 220 s when they start late. The tightest required job is `quality-guards` (15 min limit, longest recent success 11.2 min): two late stalls use nearly all of its margin. The advisory `oracle-selection` (3 min) fits one stall.
 
 **Exempt**, listed with the reason in `scripts/probe-merge-group-coverage.sh`, which turns red when a `merge_group` workflow with a checkout lacks the bound and is not listed:
 
 - `apply-rundevoo-infra.yml` and `apply-sentry-infra.yml`: editing the file starts a plan that reads `prd_terraform`. Tracked in #14929.
 - `tenant-integration.yml`: editing the file starts the tenant suite with a dev-config Doppler read. Tracked in #14929.
-- `merge-queue-cla-synthetics.yml`: the whole file is pinned by sha256.
+- `merge-queue-cla-synthetics.yml`: the whole file is pinned by sha256, and its wiring test (check W14) refuses a workflow-level env. Tracked in #14929.
 
-**Residual.** The two variables do not cover a stalled TLS handshake. In a local test curl ended that one after 300 s, and the retry then starts. One such stall fits jobs of 10 minutes or more, not `oracle-review-required` (5 min).
+**Residuals.**
 
-**Reopen the values** when the line "Waiting N seconds before trying again" appears in the checkout of three or more jobs of the same `ci.yml` run: that points to healthy fetches being ended.
+- **TLS handshake.** The two variables do not cover a stalled handshake. In a local test curl ended that one after 300 s, and the retry then starts. One such stall fits a usual run of the required jobs with a limit of 10 minutes or more. It does not fit a slow `quality-guards` run or `oracle-review-required` (5 min).
+- **Fetches without a retry.** The variables also reach the `git fetch` commands in `run:` steps, and nothing retries those. A stall in `rule-body-lint` (`ci.yml`) or in `scripts/check-backstop-revision.sh` (`pr-quality-guards.yml`) still turns a required check red, after 60 s instead of at the job limit.
+- **`cla-evidence.yml`** is required on the PR and has no bound. The guard does not examine it, because it has no `merge_group` trigger. Tracked in #14929.
+
+**Reopen the values** when the line "Waiting N seconds before trying again" appears in the checkout of three or more jobs of the same `ci.yml` run: that points to healthy fetches being ended. `soleur:postmerge` checks the first 20 runs after the merge. After that nothing watches for it.
 
 **Revert recipe.** `git revert` the squash commit. The values are pinned in the four workflows, in `scripts/probe-merge-group-coverage.sh` and in `scripts/ci-push-dedupe.test.sh`, so a change to one place alone is red. No C4 change.

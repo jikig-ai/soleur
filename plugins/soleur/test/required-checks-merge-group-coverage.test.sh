@@ -12,7 +12,7 @@
 #   rows 10+ the `if:` shapes that exclude merge_group (negated, `&& false`), the synthetic
 #            workflow's step-level if / continue-on-error / needs, and the queue-off SKIPPED
 #            path (a rollback PR re-adding CodeQL must not go red; SKIPPED is never read as OK)
-#   B1-B5    the checkout stall bound (#14911)
+#   B1-B6    the checkout stall bound (#14911)
 #   C1-C4    controls: each verdict helper (engine_green, engine_skipped, row_red, row_green)
 #            is driven once with an input that must fail and must record that failure
 #   H1       loader mutant (reads d["on"] only, misses the PyYAML True key) must be caught
@@ -368,7 +368,8 @@ fi
 
 # ---- B rows: the checkout stall bound (#14911) ----------------------------------------------------
 # Every workflow that runs on merge_group and uses actions/checkout carries both GIT_HTTP_LOW_SPEED_*
-# values. The must-PASS input is the live tree (case 0). B5, the engine mutant, sits with the others.
+# values, unless the engine exempts it. The must-PASS input is the live tree (case 0). B6, the engine
+# mutant, sits with the others. B4 uses the exemption that is hardest to retire (sha256 pin and W14).
 echo "-- B rows: checkout bound"
 b1() { sed -i 's/^  GIT_HTTP_LOW_SPEED_TIME: "60"$/  GIT_HTTP_LOW_SPEED_TIME: "600"/' "$SBX/.github/workflows/pr-quality-guards.yml"; }
 mutate b1
@@ -389,9 +390,12 @@ EOF
 }
 mutate b3
 row_red "B3: a new merge_group workflow checks out without the bound" "merge-group-coverage: zz-unbounded.yml: checkout without the stall bound"
-b4() { sed -i 's/^env:$/env:\n  GIT_HTTP_LOW_SPEED_LIMIT: "1000"\n  GIT_HTTP_LOW_SPEED_TIME: "60"/' "$SBX/.github/workflows/apply-sentry-infra.yml"; }
+b4() { sed -i 's/^jobs:$/env:\n  GIT_HTTP_LOW_SPEED_LIMIT: "1000"\n  GIT_HTTP_LOW_SPEED_TIME: "60"\njobs:/' "$SBX/.github/workflows/merge-queue-cla-synthetics.yml"; }
 mutate b4
-row_red "B4: an exempt workflow gains both variables" "merge-group-coverage: apply-sentry-infra.yml: stale checkout-bound exemption"
+row_red "B4: an exempt workflow gains both variables" "merge-group-coverage: merge-queue-cla-synthetics.yml: stale checkout-bound exemption: it now sets both"
+b5() { sed -i '0,/^    env:$/s//&\n      GIT_HTTP_LOW_SPEED_LIMIT: "1"/' "$SBX/.github/workflows/ci.yml"; }
+mutate b5
+row_red "B5: one job of ci.yml overrides LIMIT" "merge-group-coverage: ci.yml: a job or step env overrides the workflow-level checkout bound, remove it: GIT_HTTP_LOW_SPEED_LIMIT in job "
 
 # ---- F2: if: forms (positive conjunction accepted; anything that can skip merge_group rejected) ----
 # Each decision is a row. ACCEPTED: forms that run on merge_group by construction (a positively named
@@ -650,7 +654,7 @@ else fail "MF5: mutation did not land"; fi
 # mutant: the checkout test matches nothing, so no workflow is examined for the bound
 eng_mutate 'startswith("actions/checkout@")' 'startswith("no-such-action@")'
 run_engine "$SBX"
-row_red "B5: an engine that recognises no checkout step is caught" "merge-group-coverage: ci.yml: its checkouts were not examined"
+row_red "B6: an engine that recognises no checkout step is caught" "merge-group-coverage: ci.yml: its checkouts were not examined"
 # ---- controls: each verdict helper must fail on an input that must fail ----------------------
 echo "-- controls"
 control_fails() {
@@ -703,7 +707,7 @@ control_fails "row_on (the engine printed SKIPPED for a queue-ON shape)" "read a
 echo
 echo "=== merge-group coverage: $passes passed, $fails failed ==="
 # Exact assertion floor (printf + exit): a deleted row or a neutered helper changes the count.
-EXPECTED_PASSES=78
+EXPECTED_PASSES=79
 if [[ "$fails" -eq 0 && "$passes" -ne "$EXPECTED_PASSES" ]]; then
   printf 'FAIL: %s assertions passed, the floor is exactly %s\n' "$passes" "$EXPECTED_PASSES" >&2
   exit 1

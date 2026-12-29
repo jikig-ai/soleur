@@ -65,8 +65,8 @@ issue. Since 2026-12-20: `pr-quality-guards.yml` 2 (`quality-guards`, `skill-sec
 `apply-sentry-infra.yml` 1. ADR-270's addendum of 2026-11-03 (#12030) records one in `tenant-integration-required` that
 removed a PR from the queue. None found in `secret-scan.yml` or `vendor-pin-verify.yml`.
 
-**Time budget.** A success on the third attempt costs at most 2 x 60 s + 2 x 20 s = 160 s (2.7 min) more, if the stalls
-start at once.
+**Time budget.** A success on the third attempt costs 2 x 60 s + 2 x 20 s = 160 s (2.7 min) more if the stalls start at once,
+and up to about 220 s if they start late. The last column uses 160 s; at 220 s `quality-guards` reaches 14.9 of 15 min.
 
 | Job (tightest first) | Limit | Longest recent success | With two stalls |
 |---|---|---|---|
@@ -83,6 +83,7 @@ start at once.
   same three-attempt retry. Read at each pinned commit.
 - `ci.yml` has five explicit `git fetch` steps. They are now bounded too, with no retry. Four end in `|| true` and go on
   with the `origin/main` that checkout fetched; the one in `rule-body-lint` goes red sooner than before.
+  The same holds for `scripts/check-backstop-revision.sh` in `pr-quality-guards.yml` (found in review).
 - No docker build, npm dependency or suite in these workflows depends on the two variables. `docker build` does not
   receive them. The suites that assert `lowSpeed` check the arguments of a stub git.
 - `e2e` and `critical-css-gate` run in a container (git 2.34.1). AC4 checks the variables there.
@@ -178,7 +179,7 @@ the four workflows.
 mutants: they edit the real `env:` block of `ci.yml`, which does not exist before this phase.
 
 **Phase 4, record.** ADR-270 addendum: the two values, the measured silence (10 s, three requests), the four exemptions with
-reasons, the 300 s handshake residual (one retry fits jobs of 10 minutes or more, not `oracle-review-required`), what would
+reasons, the 300 s handshake residual (one retry fits a usual run of the jobs of 10 minutes or more, not a slow `quality-guards` or `oracle-review-required`), what would
 reopen the choice (retry lines on many jobs of the same run), and the way back: `git revert` of the squash commit, because
 the values are pinned in four workflows, the engine and `ci-push-dedupe.test.sh`. That revert goes through the same queue
 with the bound still active, which holds unless healthy fetches fail three times in a row.
@@ -267,7 +268,7 @@ discoverability_test:
 
 ## Architecture Decision (ADR/C4)
 
-- **ADR:** addendum to ADR-270, which owns queue removals and already records this failure (#12030). No new ADR.
+- **ADR:** addendum to ADR-270, which owns queue removals (#12030 is a different cause: jobs waiting for a runner). No new ADR.
 - **C4 views:** no change. Checked in `model.c4`: GitHub is already modelled with its edges, and this adds no actor, system,
   store, access relation or count. CI's `c4-count-parity.test.sh` confirms the counts.
 

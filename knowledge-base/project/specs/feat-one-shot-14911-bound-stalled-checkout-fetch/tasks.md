@@ -11,7 +11,7 @@ Plan: `knowledge-base/project/plans/2026-12-29-fix-bound-stalled-checkout-fetch-
 
 - [x] 2.1 Guard 1 in `scripts/probe-merge-group-coverage.sh`: exact values at workflow level, no job or step override, four named
   exemptions with reasons, stale-exemption check, `ci.yml` must have been examined. OK line unchanged.
-- [x] 2.2 Five rows in `plugins/soleur/test/required-checks-merge-group-coverage.test.sh`; raise `EXPECTED_PASSES`.
+- [x] 2.2 Six rows in `plugins/soleur/test/required-checks-merge-group-coverage.test.sh`; raise `EXPECTED_PASSES`.
 - [x] 2.3 Run that suite once: red, naming ci, pr-quality-guards, secret-scan and vendor-pin-verify.
 
 ## 3. Fix (GREEN)
