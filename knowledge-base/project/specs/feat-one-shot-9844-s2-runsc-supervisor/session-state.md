@@ -20,3 +20,4 @@ soleur:plan, soleur:deepen-plan, soleur:gdpr-gate, soleur:typescript-node, soleu
 ## Operator Constraints
 
 - constraint: Note cpx32 provisioning requires explicit operator spend authorization per ADR-355 Cost Preview.
+- ci-is-the-gate: can we rely on Ci as the machine as contended
