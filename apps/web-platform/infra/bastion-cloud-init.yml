@@ -758,7 +758,7 @@ runcmd:
       rm -f $D
     }
 %{ if bastion_tunnel_connector ~}
-    # (#12867 C-a, F6) Each origin as the cloudflared uid, then the unit; a failure warns and leaves it stopped.
+    # (#12867 C-a, F6) Each origin as the cloudflared uid, then the unit; a failed probe warns and leaves it stopped.
     # (#12868) A pass is recorded once: which origins verified, answered or are missing.
     STAGE=tunnel_origin_probe
     if /usr/local/sbin/bastion-connector.sh probe > $D 2>&1; then

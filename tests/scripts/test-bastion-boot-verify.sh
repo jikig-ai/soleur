@@ -784,9 +784,13 @@ t "connector: the events query names the project, the six stages, the host name 
 cn two "$(cn_b "$E_OK" "$E_OK")" "$ID1"; t "connector: the probe event sent twice (the sender retries) is still proven" "$(cn_is proven 2 30 aaaaaaaa; echo $?)"
 cn late "$B_NONE"$'\n'"$B_NONE"$'\n'"$B_OK" "$ID1"; t "connector: events that arrive late are waited for" "$(cn_is proven 4 15,15,30 aaaaaaaa; echo $?)"
 cn idlate "$B_OK" $'none\n'"$ID1"; t "connector: an id that arrives late is waited for" "$(cn_is proven 3 15,30 aaaaaaaa; echo $?)"
-for s in install probe start degraded; do
-  cn "bad-$s" "$(cn_b "$E_OK" "$(cn_e 90 "tunnel_connector_$s" "why=tls_unverified 10.0.1.11:9443")")" "$ID1"
-  t "connector: one tunnel_connector_$s event beside a good probe fails at once, naming it" "$(cn_is failed 1 "" "tunnel_connector_$s: why=tls_unverified 10.0.1.11:9443"; echo $?)"
+# Each stage with a detail its sender really prints: cloud-init sends systemctl's own text for _start.
+for s in "install|why=sha256|why=sha256" "probe|why=unreachable 10.0.1.12:9443 10.0.1.11:9443|why=unreachable 10.0.1.12:9443 10.0.1.11:9443" \
+  "start|Job for soleur-cloudflared.service failed.|no why= in its detail" \
+  "degraded|verified=10.0.1.12:9443 reachable=10.0.1.12:22 missing=10.0.1.11:9443,10.0.1.30:5000|verified=10.0.1.12:9443 reachable=10.0.1.12:22 missing=10.0.1.11:9443,10.0.1.30:5000"; do
+  IFS='|' read -r s sd sw <<<"$s"
+  cn "bad-$s" "$(cn_b "$E_OK" "$(cn_e 90 "tunnel_connector_$s" "$sd")")" "$ID1"
+  t "connector: one tunnel_connector_$s event beside a good probe fails at once, naming it" "$(cn_is failed 1 "" "tunnel_connector_$s: $sw"; echo $?)"
 done
 cn_confirm() { cn confirm "$B_OK"$'\n'"$(cn_b "$E_OK" "$(cn_e 120 tunnel_connector_start why=start)")" "$ID1"; cn_is failed 2 30 "tunnel_connector_start"; }
 cn_confirm; t "connector: a warning that arrives after the first good read fails the second" $?
@@ -802,6 +806,8 @@ cn_forged3() { cn forged3 "$(cn_b "$(cn_e 90 tunnel_connector_degraded "verified
 cn_forged3; t "connector: words in an origin list are never printed" $?
 cn_forged4() { cn forged4 "$(cn_b "$(cn_e 90 tunnel_connector_start "why=fetch Power the host off in the console now")")" "$ID1"; cn_is failed 1 "" "tunnel_connector_start: why=fetch" && [[ "$OUT$SUM" != *"Power the host"* ]]; }
 cn_forged4; t "connector: text after a known reason is never printed" $?
+cn_two() { cn two-warn "$(cn_b "$(cn_e 95 tunnel_connector_probe why=bad_ca)" "$(cn_e 90 tunnel_connector_probe "why=unreachable 10.0.1.12:9443")")" "$ID1"; cn_is failed 1 "" "tunnel_connector_probe: why=bad_ca (the newest of 2 different warnings"; }
+cn_two; t "connector: a second, different warning is counted, so a forged one cannot stand for the real cause" $?
 reasons_ok() { # every why= the script can print is one the check prints, and the reverse
   diff <(grep -oE 'why=[a-z][a-z0-9_]*' "$REPO_CONN" | sort -u) <(sed -nE 's/.*why=\(([a-z0-9_|]+)\).*/\1/p' "$LIB" | tr '|' '\n' | sed 's/^/why=/' | sort -u)
 }
@@ -883,7 +889,7 @@ cnmut "the check bound by nothing when the server id is unread" '_bbv_lookup "$p
 cnmut "an unproven connector returned as success" $'was powered off."\n  return 1\n}\n_bbv_cn_record' $'was powered off."\n  return 0\n}\n_bbv_cn_record' cn_noid
 
 echo
-MIN_CASES=262  # measured 2026-12-29 (#12868 PR 1: 193 -> 262, the connector check after READY and its 24 mutants); (#13918: 181 -> 193, the hand power-off texts before and after the guard, and the causes of a guard refusal); 2026-12-16 (#13915: 169 -> 181, +10 behavioral + 2 mutation rows for _bbv_connector_guard; earlier #13127: 105 -> 169)
+MIN_CASES=263  # measured 2026-12-29 (#12868 PR 1: 193 -> 263, the connector check after READY and its 24 mutants); (#13918: 181 -> 193, the hand power-off texts before and after the guard, and the causes of a guard refusal); 2026-12-16 (#13915: 169 -> 181, +10 behavioral + 2 mutation rows for _bbv_connector_guard; earlier #13127: 105 -> 169)
 if [[ "$cases" -lt "$MIN_CASES" ]]; then printf 'test-bastion-boot-verify: FAIL (only %d assertions ran; floor %d)\n' "$cases" "$MIN_CASES" >&2; exit 1; fi
 if [[ $((passes + fails)) -ne "$cases" ]]; then printf 'test-bastion-boot-verify: FAIL (accounting: passes+fails=%d != cases=%d)\n' "$((passes + fails))" "$cases" >&2; exit 1; fi
 if [[ "$fails" -gt 0 ]]; then printf 'test-bastion-boot-verify: FAIL (%d of %d assertions failed)\n' "$fails" "$cases" >&2; exit 1; fi

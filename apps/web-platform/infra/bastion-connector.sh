@@ -11,9 +11,10 @@ N=/etc/soleur/bastion-nftables.conf E=/etc/soleur/bastion-connector.env I=/var/l
 [[ "${BCN_TEST:-}" != 1 ]] || PATH="$BCN_BIN:$PATH" N=$BCN_NFT E=$BCN_ENV I=$BCN_IID C=$BCN_CA
 send() { # <env key> <stage> <level> <detail>: the id to SENTRY_ID_DSN (identity project, ruling A), never the web DSN
   [[ "$(sed -n "s/^$1=//p" "$E" 2>/dev/null)" =~ ^https://([A-Za-z0-9]+)@([A-Za-z0-9.-]+)/([0-9]+)$ ]] || return 78
-  curl --proto =https --tlsv1.2 --connect-timeout 5 -m 8 --retry 1 --retry-max-time 10 -sf -X POST "https://${BASH_REMATCH[2]}/api/${BASH_REMATCH[3]}/store/" \
+  # The code, not curl's rc: a 429 whose Retry-After passes the retry limit ends rc 0 even with -f.
+  [[ "$(curl --proto =https --tlsv1.2 --connect-timeout 5 -m 8 --retry 1 --retry-max-time 10 -s -o /dev/null -w '%{http_code}' -X POST "https://${BASH_REMATCH[2]}/api/${BASH_REMATCH[3]}/store/" \
     -H 'Content-Type: application/json' -H "X-Sentry-Auth: Sentry sentry_version=7, sentry_key=${BASH_REMATCH[1]}" \
-    -d "$(printf '{"message":"soleur-cloud-init boot stage","level":"%s","tags":{"stage":"%s","host_id":"%s","detail":"%s","host_name":"%s"}}' "$3" "$2" "$(tr -cd 'A-Za-z0-9._-' < "$I" 2>/dev/null | head -c 64)" "$4" "$(hostname | tr -cd 'a-z0-9.-')")" >/dev/null
+    -d "$(printf '{"message":"soleur-cloud-init boot stage","level":"%s","tags":{"stage":"%s","host_id":"%s","detail":"%s","host_name":"%s"}}' "$3" "$2" "$(tr -cd 'A-Za-z0-9._-' < "$I" 2>/dev/null | head -c 64)" "$4" "$(hostname | tr -cd 'a-z0-9.-')")" 2>/dev/null)" == 200 ]]
 }
 case "${1:-} $#" in
   "install 3")

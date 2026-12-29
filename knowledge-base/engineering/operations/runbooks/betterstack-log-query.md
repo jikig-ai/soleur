@@ -2104,7 +2104,7 @@ A page on `soleur-host-kernel-<role>-prd` means that host has had no qualifying 
 Remediation of a dark production host (restarting a unit, re-delivering the collector, a host replace) is operator-reserved and
 tracked in #12386; this section only reads.
 
-## Querying `SOLEUR_WEBHOOK_TLS_HEALTH` (web-1 deploy webhook TLS terminator, #13782, ADR-346)
+## Querying `SOLEUR_WEBHOOK_TLS_HEALTH` (web-1 and web-2 deploy webhook TLS terminators, #13782, ADR-346)
 
 `web-1`'s `soleur-webhook-tls-health.timer` runs `/usr/local/bin/soleur-webhook-tls` every 5 minutes. It logs one line under
 `SYSLOG_IDENTIFIER=webhook-tls-health`, and journald ships it through Vector to this source:

@@ -151,8 +151,9 @@ describe("mutation rows: each broken copy goes red", () => {
     return ruleProblems(copy);
   };
 
-  it("the live block alone passes, and so does another order of the stages", () => {
+  it("the live block alone passes, and so do another order of the stages and a comment after the empty trigger list", () => {
     expect(ruleProblems(live)).toEqual([]);
+    expect(broken("trigger_conditions = []", "trigger_conditions = [] # fires on every match")).toEqual([]);
     expect(broken(/value = "[^"]+" \} \}/, `value = "${[...PAGED].reverse().join(",")}" } }`)).toEqual([]);
   });
 

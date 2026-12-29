@@ -487,15 +487,16 @@ _bbv_cn_read() {
     # Only the reasons and address lists bastion-connector.sh prints: anyone can post an event here, and this text ends up
     # in the run summary.
     def text: ((.detail // "") | tostring) as $d
-      | ($d | capture("(?<x>verified=[0-9.:,]* reachable=[0-9.:,]* missing=(none|[0-9.:,]+)) *$").x)
+      | ($d | capture("(?<x>verified=[0-9.:,]+ reachable=[0-9.:,]* missing=(none|[0-9.:,]+)) *$").x)
         // ($d | capture("(?<x>why=(fetch|sha256|dpkg|not_installed|no_origins|no_deploy_origin|no_ca|bad_ca|unreachable|tls_unverified|no_id|id_send_failed)(?![A-Za-z0-9_])( [0-9.:]+)*)").x) // "no why= in its detail, so read the boot trail";
     if (.data | length) >= 100 then "unread 0 a full page of events, so an older one may be missing"
     elif [.data[] | (.stage, .host_name, .host_id, .timestamp)] | any(. == null) then "unread 0 an event lacks a column"
     else [.data[] | select(.host_name == "soleur-bastion" and (.host_id | tostring) == $sid and t >= $since)]
       | ([.[] | select(.stage == "tunnel_connector_id") | t] | max // 0) as $warn
-      | ([.[] | select(.stage | IN("tunnel_connector_install", "tunnel_connector_probe", "tunnel_connector_start", "tunnel_connector_degraded"))][0]) as $bad
+      | ([.[] | select(.stage | IN("tunnel_connector_install", "tunnel_connector_probe", "tunnel_connector_start", "tunnel_connector_degraded"))]) as $bads
+      | ($bads[0]) as $bad | ([$bads[] | "\(.stage) \(text)"] | unique | length) as $n
       | ([.[] | select(.stage == "tunnel_origin_probe") | text | select(test(" missing=none$"))][0]) as $ok
-      | if $bad != null then "failed 0 \($bad.stage): \($bad | text)"
+      | if $bad != null then "failed 0 \($bad.stage): \($bad | text)\(if $n > 1 then " (the newest of \($n) different warnings: read them all in the boot trail)" else "" end)"
         elif $ok != null then "ok \($warn) \($ok)" else "pending 0 no tunnel_origin_probe event yet" end end' <<<"$body" 2>/dev/null)" || out=""
   read -r kind warn text <<<"$out"
   case "$kind" in

@@ -684,7 +684,7 @@ cgrow "F8-22 the web route's pin must be '-' (a pin there is a mis-wired call)" 
 # The committed holders count (the 6th argument): the inert pass holds only at 1 [ruling B].
 # F8-23 is not redundant with F8-1: it is the only cgrow refusal at holders 2, and r_f823 is the only row that kills G4-M2.
 cgrow "F8-23 C-b merged (holders 2), one live connector, no bastion id, web-2 replace: refuses [G4 mutation 2]" RED "IDENTITY UNKNOWN" web-2 - 200 "$C_W" none 2 -
-r_f823s() { say "F8-23 the refusal waits for the send, then names the bastion rehearsal that can pass (V-4)" "$("$CG_FN" web-2 - 200 "$C_W" none 2 - 2>&1)" "IDENTITY UNKNOWN" "(client_id ${CID_W:0:8}), no bastion id in 72 h" "in 90 days" "next daily send" "apply_target=bastion-host-replace, plan_only=true" "off or was created after the live connector started" "replace nothing" "'When every route refuses'" '!server_id=none'; }
+r_f823s() { say "F8-23 the refusal waits for the send, then names the bastion rehearsal that can pass (V-4)" "$("$CG_FN" web-2 - 200 "$C_W" none 2 - 2>&1)" "IDENTITY UNKNOWN" "(client_id ${CID_W:0:8}), no bastion id in 72 h" "in 90 days" "tunnel_connector_probe events" "next daily send" "apply_target=bastion-host-replace, plan_only=true" "off or was created after the live connector started" "each dispatch needs the owner's typed go" "replace nothing" "'When every route refuses'" '!server_id=none'; }
 r_f823s
 cgrow "F8-26 zero live, the bastion id unread, web-2 replace: passes (the census page's recovery) [ruling 1]" PASS "0 live" web-2 - 200 "$C_0" unread
 cgrow "F8-27 zero live, the bastion id unread, pinned bastion replace: passes [ruling 1]" PASS "0 live" bastion "$PIN" 200 "$C_0" unread
@@ -841,7 +841,7 @@ r_f8l30
 CG_BODY="$C_NOID1" CG_EXPECTED=2 CG_SID="$PIN" CG_EVER=seen cglive "F8-L31 web route, the live connector shows no full id: the 90-day question is not asked, refuses" 1 "IDENTITY UNREADABLE" "census|expected|sid web-2 -|sent $PIN" web-2 -
 r_f8l32() { CG_BODY="$C_B" CG_EXPECTED=2 CG_SID=none CG_EVER=seen cglive "F8-L32 web route, no soleur-bastion exists: nothing is asked of Sentry, refuses and says so" 1 "no soleur-bastion server exists" "census|expected|sid web-2 -" web-2 -; }
 r_f8l32
-say "F8-L32 the refusal names the recovery rehearsal and claims no read it did not make" "$("$CG_FN" web-2 - 200 "$C_W" none 2 - absent 2>&1)" "IDENTITY UNKNOWN" "expected_bastion_server_id=none and plan_only=true" "two connectors" '!72 h' '!90 days' '!daily send'
+say "F8-L32 the refusal names the recovery rehearsal and claims no read it did not make" "$("$CG_FN" web-2 - 200 "$C_W" none 2 - absent 2>&1)" "IDENTITY UNKNOWN" "expected_bastion_server_id=none and plan_only=true" "each dispatch needs the owner's typed go" "two connectors" '!72 h' '!90 days' '!daily send'
 r_f8l32m() { cgrow "F8-L32 absent is a web target's word only: refuses for a bastion target" RED "argument malformed" bastion "$PIN" 200 "$C_W" none 2 - absent; }
 r_f8l32m
 CG_BODY="$C_B" CG_EXPECTED=2 CG_SID="$PIN" CG_SENT_RC=1 CG_SENT=unread CG_EVER=seen cglive "F8-L33 web route, the 72 h read fails: the 90-day question is not asked, refuses" 1 "BASTION ID UNREAD" "census|expected|sid web-2 -|sent $PIN" web-2 -
@@ -1274,7 +1274,7 @@ idtrow "F8-T1-M20 a state read that can end the boot script is caught" "another 
 idtrow "F8-T1-M8 must-PASS: RandomizedDelaySec 2h" ok ci "$IDT_SCHED" "${IDT_SCHED/=1h/=2h}"
 
 # F8-T2: the real `id` mode's event, through the real reader. The fakes sit first on the script's PATH (its BCN_TEST
-# seam); the fake curl answers the loopback diag read, records the identity project's POST body and refuses anything else.
+# seam); the fake curl answers the loopback diag read, records the identity project's POST body (code 200) and refuses anything else.
 ST="$WORK/st"; mkdir -p "$ST/bin" "$ST/bin-norecord"
 printf '%s\n' 'SENTRY_DSN=https://synthweb@web.sentry.invalid/1' 'SENTRY_ID_DSN=https://synthid@id.sentry.invalid/2' > "$ST/env"
 printf '%s\n' "$PIN" > "$ST/iid"
@@ -1284,7 +1284,7 @@ url="" d="" prev=""
 for a in "\$@"; do case "\$a" in *://*) url="\$a" ;; esac; [[ "\$prev" != -d ]] || d="\$a"; prev="\$a"; done
 case "\$url" in
   http://127.0.0.1:20241/diag/tunnel) printf '{"connectorID":"%s"}' "$CID_B" ;;
-  https://id.sentry.invalid/api/2/store/) printf '%s' "\$d" > "$ST/sent" ;;
+  https://id.sentry.invalid/api/2/store/) printf '%s' "\$d" > "$ST/sent"; printf 200 ;;
   *) exit 64 ;;
 esac
 SH

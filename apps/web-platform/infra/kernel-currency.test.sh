@@ -118,10 +118,11 @@ WORST_B=$((DS + G + 2 * (SL + CM) + 3 * RQ))
 ok "budget: bastion strict deadline ($DS s) is at least the web deadline ($D s)" "$([[ "$DS" -ge "$D" ]]; echo $?)"
 ok "budget: bastion birth worst case ($((PRE_POLL_S + 60 + WORST_B)) s) fits timeout-minutes $TB" "$([[ $((PRE_POLL_S + 60 + WORST_B)) -le $((TB * 60)) ]]; echo $?)"
 # Bastion replace (#12879): the birth's budget plus 60 s for the destroy that precedes the create, plus the connector
-# check after READY (#12868 PR 1), whose own timeout-minutes bounds it.
+# check after READY (#12868 PR 1), whose own timeout-minutes bounds it, plus the two connector-guard runs before the
+# apply: a bastion target makes three reads of about 80 s at most (census, Hetzner server, 72 h id).
 CNM=$(awk '/^        id: connector$/{f=1;next} f&&/^      - name:/{exit} f&&/^        timeout-minutes: [0-9]+$/{print $2; exit}' "$BRWF")
 [[ "$CNM" =~ ^[0-9]+$ ]] || harness "budget operand CNM unreadable ('$CNM')"
-WORST_R=$((PRE_POLL_S + 60 + 60 + WORST_B + CNM * 60))
+WORST_R=$((PRE_POLL_S + 60 + 60 + 2 * 3 * 80 + WORST_B + CNM * 60))
 ok "budget: bastion replace worst case ($WORST_R s, $CNM min of it the connector check) fits timeout-minutes $TBR" "$(if [[ "$WORST_R" -le $((TBR * 60)) ]]; then echo 0; else echo 1; fi)"
 # The check's own worst case (its header): reads until the poll limit, a gap and a read, the settle and a read, a gap and a read.
 CNL="$DIR/../../../scripts/lib/bastion-boot-verify.sh"
