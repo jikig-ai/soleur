@@ -22,7 +22,7 @@ broker flag stays 0 in dev and prd. Rulings and draft texts: `plan-rulings.md` b
 - [x] 1.7 Bring over the two learnings of 2026-12-28 (`d2c56e4be4` and the one on query limits) and the checklist line (`6a189bf398`)
 - [x] 1.8 CPO approves the prompt text
 - [x] 1.9 Guard 3 mutation rows, review, ship with `Ref #14892`
-- [ ] 1.10 After the deploy: does the daily image scan recognise this gh package?
+- [x] 1.10 After the deploy: does the daily image scan recognise this gh package?
 
 ## PR 2: pull requests over REST (new branch from main, merged after PR 1)
 

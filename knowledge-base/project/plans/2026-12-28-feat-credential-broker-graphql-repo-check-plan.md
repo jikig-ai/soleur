@@ -325,7 +325,8 @@ Where this list and the text above differ, this list holds. Source: ADR-325 "Mea
    anywhere, dev included.
 5. **Property 8 has a third change:** with the broker off, PR 1 also redacts command output, job output and run-log errors with their terminal codes
    taken into account. Acceptance criterion 9 counts these three changes.
-6. **One copy of the rewriter:** `graphql-reach.mjs` uses the real one and its own copy is deleted.
+6. **One copy of the rewriter:** `graphql-reach.mjs` uses the real one and its own copy is deleted. The queries then hold no sub-issue counts,
+   so the script's sub-issue parts check the entries only, and its `subissues-summary` part goes.
 7. **Audit lines:** a refused `projectItems` query writes a refusal line and an injector line. Section 19 of the DPIA memo and the notice count both.
 8. **Order inside PR 4:** `gh pr checks` works end to end, memory row included, before the whole table is written.
 
