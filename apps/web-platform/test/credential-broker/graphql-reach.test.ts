@@ -20,7 +20,12 @@ const PRIVATE = "planted-private-name";
 const TOKEN = "stub-token";
 const targets: Record<string, unknown> = { linkedIssue: 901, privateIssue: 902, privateIssueNodeId: "synthetic-node-id", statusPull: 904 };
 
-const fixture = JSON.parse(readFileSync(FIXTURE, "utf8")) as { captures: Record<string, Capture>; jsonFields: Record<string, unknown> };
+const fixture = JSON.parse(readFileSync(FIXTURE, "utf8")) as {
+  gh: string;
+  debSha256: string;
+  captures: Record<string, Capture>;
+  jsonFields: Record<string, unknown>;
+};
 // Enough for a row of the table: every row runs every check. The first test sends all captures.
 const FEW = ["issue-list", "issue-view-number", "pr-checkout-number", "pr-checks-number", "pr-list", "pr-view-many", "repo-clone-name", "repo-view"];
 const few = Object.fromEntries(FEW.map((name) => [name, fixture.captures[name]]));
@@ -413,6 +418,12 @@ describe("graphql-reach", () => {
 });
 
 describe("the rewritten form of the captured queries", () => {
+  it("comes from the gh that the image installs", () => {
+    const dockerfile = readFileSync(path.join(__dirname, "../../Dockerfile"), "utf8");
+    const args = ["GH_VERSION", "GH_DEB_SHA256"].map((name) => [...dockerfile.matchAll(new RegExp(`^ARG ${name}=(.*)$`, "gm"))].map(([, value]) => value));
+    expect(args, "run capture-gh-queries.sh again").toEqual([[fixture.gh], [fixture.debSha256]]);
+  });
+
   const captures = Object.entries(fixture.captures);
   const target = { repo: "own/repo", number: 7, url: "https://github.com/own/repo/pull/7", branch: "topic" };
 

@@ -2,9 +2,8 @@
 # Writes test/credential-broker/fixtures/gh-<version>-queries.json: the GraphQL reads that the pinned gh sends (#14892).
 # gh runs against gh-query-stub.mjs over a Unix socket. No login, no network and no real repository data.
 #
-# Usage: capture-gh-queries.sh [<version> <sha256 of the .deb>]
-#   The version and the sha256 come from ARG GH_VERSION and ARG GH_DEB_SHA256 in the Dockerfile. The arguments are used only
-#   while the Dockerfile has no GH_DEB_SHA256.
+# Usage: capture-gh-queries.sh
+#   The version and the sha256 come from ARG GH_VERSION and ARG GH_DEB_SHA256 in the Dockerfile.
 #   It is run by hand, when gh changes. graphql-reach.mjs and its test read the result.
 # Needs: node, git, curl, ar, tar, and the app's node_modules.
 set -euo pipefail
@@ -17,11 +16,7 @@ die() { echo "capture-gh-queries.sh: $*" >&2; exit 1; }
 
 version="$(sed -n 's/^ARG GH_VERSION=\([0-9.]*\)$/\1/p' "$WP/Dockerfile")"
 sha256="$(sed -n 's/^ARG GH_DEB_SHA256=\([0-9a-f]*\)$/\1/p' "$WP/Dockerfile")"
-if [[ -z "$sha256" ]]; then
-  [[ $# -eq 2 ]] || die "the Dockerfile has no GH_DEB_SHA256: give <version> <sha256>"
-  version="$1" sha256="$2"
-fi
-[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$sha256" =~ ^[0-9a-f]{64}$ ]] || die "not a version and a sha256: '$version' '$sha256'"
+[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$sha256" =~ ^[0-9a-f]{64}$ ]] || die "the Dockerfile has no GH_VERSION and GH_DEB_SHA256: '$version' '$sha256'"
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/capture-gh-queries.XXXXXXXX")"
 stub_pid=""
