@@ -8,7 +8,7 @@
  * and validates redacted `schemaVersion: "s5.egress.v1"` JSON).
  */
 import { execFileSync, spawnSync } from "node:child_process";
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import https from "node:https";
@@ -60,10 +60,13 @@ function generateTenantCaAndLeaf(scratchDir: string, tenantId: string): Ephemera
     "utf8",
   );
 
-  execFileSync("openssl", ["ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", caKey], {
-    stdio: "ignore",
+  const caKeyPem = execFileSync("openssl", ["ecparam", "-name", "prime256v1", "-genkey", "-noout"], {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "ignore"],
   });
-  execFileSync(
+  fs.writeFileSync(caKey, caKeyPem, { mode: 0o600 });
+
+  const caCertPem = execFileSync(
     "openssl",
     [
       "req",
@@ -80,22 +83,23 @@ function generateTenantCaAndLeaf(scratchDir: string, tenantId: string): Ephemera
       "v3_ca",
       "-config",
       caExt,
-      "-out",
-      caCert,
     ],
-    { stdio: "ignore" },
+    { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
   );
-  execFileSync(
-    "openssl",
-    ["ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", leafKey],
-    { stdio: "ignore" },
-  );
+  fs.writeFileSync(caCert, caCertPem, "utf8");
+
+  const leafKeyPem = execFileSync("openssl", ["ecparam", "-name", "prime256v1", "-genkey", "-noout"], {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "ignore"],
+  });
+  fs.writeFileSync(leafKey, leafKeyPem, { mode: 0o600 });
+
   execFileSync(
     "openssl",
     ["req", "-new", "-key", leafKey, "-subj", "/CN=api.anthropic.com", "-out", leafCsr],
     { stdio: "ignore" },
   );
-  execFileSync(
+  const leafCertPem = execFileSync(
     "openssl",
     [
       "x509",
@@ -107,8 +111,6 @@ function generateTenantCaAndLeaf(scratchDir: string, tenantId: string): Ephemera
       "-CAkey",
       caKey,
       "-CAcreateserial",
-      "-out",
-      leafCert,
       "-days",
       "1",
       "-sha256",
@@ -117,20 +119,21 @@ function generateTenantCaAndLeaf(scratchDir: string, tenantId: string): Ephemera
       "-extensions",
       "v3_leaf",
     ],
-    { stdio: "ignore" },
+    { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
   );
+  fs.writeFileSync(leafCert, leafCertPem, "utf8");
 
   return {
     tenantId,
-    caCertPem: fs.readFileSync(caCert, "utf8"),
-    caKeyPem: fs.readFileSync(caKey, "utf8"),
-    leafCertPem: fs.readFileSync(leafCert, "utf8"),
-    leafKeyPem: fs.readFileSync(leafKey, "utf8"),
+    caCertPem,
+    caKeyPem,
+    leafCertPem,
+    leafKeyPem,
   };
 }
 
-function sha256Buf(raw: string): Buffer {
-  return createHash("sha256").update(raw, "utf8").digest();
+function hmacTag(key: Buffer, raw: string): Buffer {
+  return createHmac("sha256", key).update(raw, "utf8").digest();
 }
 
 const TLS_CERT_VERIFY_ERROR_CODES = new Set<string>([
@@ -218,13 +221,14 @@ export async function runTwoTenantBrokerIsolationProbe(
       readonly realSecret: string;
       readonly ca: EphemeralTenantCa;
     }): https.Server {
-      const expectedHash = sha256Buf(opts.expectedPlaceholder);
+      const hmacKey = randomBytes(32);
+      const expectedTag = hmacTag(hmacKey, opts.expectedPlaceholder);
       return https.createServer(
         { key: opts.ca.leafKeyPem, cert: opts.ca.leafCertPem, minVersion: "TLSv1.3" },
         (req, res) => {
           const presented = String(req.headers["x-api-key"] ?? "");
-          const presentedHash = sha256Buf(presented);
-          const matched = presented.length > 0 && timingSafeEqual(presentedHash, expectedHash);
+          const presentedTag = hmacTag(hmacKey, presented);
+          const matched = presented.length > 0 && timingSafeEqual(presentedTag, expectedTag);
           // Never log credentials or request/response bodies.
           structuredLogs.push(
             JSON.stringify({
