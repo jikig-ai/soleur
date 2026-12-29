@@ -20,7 +20,7 @@ const LEAVES = {
 };
 
 function leaf(name, { item, kind }) {
-  // The hook asks GitHub for the address under the name `id`, so gh sends the address back on later pages.
+  // PR 4's hook will ask GitHub for the address under the name `id`, so gh sends the address back on later pages.
   if (name === "id" || name === "url") return `${REPO}/${kind}/${item}`;
   if (name === "number") return item;
   if (Object.hasOwn(LEAVES, name)) return LEAVES[name];

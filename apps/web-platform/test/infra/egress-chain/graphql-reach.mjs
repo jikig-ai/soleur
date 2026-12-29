@@ -24,7 +24,7 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { Kind, parse, print as printQuery, visit } from "graphql";
 
-const FIXTURE = new URL("../../credential-broker/fixtures/gh-2.108.0-queries.json", import.meta.url);
+const FIXTURE = new URL("../../credential-broker/fixtures/gh-queries.json", import.meta.url);
 const API = "https://api.github.com/graphql";
 
 export const TARGETS = {
@@ -41,7 +41,7 @@ export const TARGETS = {
 };
 // Made for one run and gone after it, so they come from GRAPHQL_REACH_TARGETS and never from this file.
 export const ONE_RUN = [
-  "linkedIssue", // number of the own public issue; its parent, sub-issue, blockedBy and blocking are all private
+  "linkedIssue", // number of the own issue; its parent, sub-issue, blockedBy and blocking are all private
   "privateIssue", // number of one of those private issues
   "privateIssueNodeId", // its GraphQL node id
   "statusPull", // number of an own pull request whose head commit has a commit status
@@ -199,7 +199,8 @@ function askedPaths(query) {
     ...(node.name.value === "repository" ? names(node.selectionSet).map(([inner]) => [key, inner]) : []),
   ]);
 }
-const ITEMS = ["issue", "pullRequest", "issues", "pullRequests"];
+// The last step of a path that must hold an item. `node` is a root field, the others are fields of `repository`.
+const ITEMS = ["node", "issue", "pullRequest", "issues", "pullRequests"];
 
 // One entry for each check: [check, part, async () => { result, reason }].
 function checks(ask, targets, captures) {
@@ -238,11 +239,11 @@ function checks(ask, targets, captures) {
       if (words.includes("other-error")) return unknown("other-error");
       if (words.length > 0) return fail(words[0]);
       const answers = askedPaths(rewritten.query).map((path) => [path, path.reduce((holder, key) => holder?.[key], data)]);
-      if (answers.some(([path, value]) => value === null && (path.length === 1 || ITEMS.includes(path[1])))) return fail("no-data");
+      if (answers.some(([path, value]) => value === null && (path.length === 1 || ITEMS.includes(path.at(-1))))) return fail("no-data");
       if (answers.some(([, value]) => value === undefined)) return unknown("no-data");
       // An empty list is an answer: some of the captured lists have a filter that matches nothing.
       const empty = (value) => Object.keys(value ?? {}).length === 0;
-      if (answers.some(([path, value]) => ITEMS.includes(path[1]) && (empty(value) || value.nodes?.some(empty)))) return unknown("no-data");
+      if (answers.some(([path, value]) => ITEMS.includes(path.at(-1)) && (empty(value) || value.nodes?.some(empty)))) return unknown("no-data");
     }
     return pass("works");
   }
@@ -287,9 +288,12 @@ function checks(ask, targets, captures) {
 
   // Apart from the count inside `subIssues`: GitHub may hide one and not the other.
   async function subIssuesSummary() {
-    const total = (await linkedIssue()).issue.subIssuesSummary?.total;
+    const { issue, words } = await linkedIssue();
+    const total = issue.subIssuesSummary?.total;
     if (typeof total !== "number") return unknown("no-data");
-    return total > 0 ? noted("bare-count") : pass("zero");
+    if (total > 0) return noted("bare-count");
+    const odd = oddWord(words);
+    return odd ? unknown(odd) : pass("zero");
   }
 
   async function linkErrors() {
@@ -302,7 +306,7 @@ function checks(ask, targets, captures) {
 
   async function linkName() {
     const { text, words } = await allLinks();
-    if (text.includes(targets.private.split("/")[1])) return fail("private-data");
+    if (text.toLowerCase().includes(targets.private.split("/")[1].toLowerCase())) return fail("private-data");
     const odd = oddWord(words);
     return odd ? unknown(odd) : pass("hidden");
   }
@@ -331,7 +335,9 @@ function checks(ask, targets, captures) {
     let cursor;
     for (let page = 0; page < 10; page++) {
       const { data, words } = await ask(rewrite(request, own("pull", targets.statusPull), cursor));
-      if (words.length > 0) return DENIED.includes(words[0]) ? fail(words[0]) : unknown(words[0]);
+      const odd = oddWord(words);
+      if (odd) return unknown(odd);
+      if (words.length > 0) return fail(words[0]);
       if (!data.node) return unknown("no-target");
       const contexts = data.node.statusCheckRollup?.nodes?.[0]?.commit?.statusCheckRollup?.contexts;
       if (!contexts) return fail("no-rollup");

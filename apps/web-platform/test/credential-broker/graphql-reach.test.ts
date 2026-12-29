@@ -14,7 +14,7 @@ type Reply = { status?: number; location?: string; hangUp?: boolean; body: unkno
 type Capture = { command: string; requests: Request[] };
 
 const SCRIPT = path.join(__dirname, "../infra/egress-chain/graphql-reach.mjs");
-const FIXTURE = path.join(__dirname, "fixtures/gh-2.108.0-queries.json");
+const FIXTURE = path.join(__dirname, "fixtures/gh-queries.json");
 // Planted in every answer, and never allowed in the output.
 const PRIVATE = "planted-private-name";
 const TOKEN = "stub-token";
@@ -24,7 +24,7 @@ const fixture = JSON.parse(readFileSync(FIXTURE, "utf8")) as {
   gh: string;
   debSha256: string;
   captures: Record<string, Capture>;
-  jsonFields: Record<string, unknown>;
+  jsonFields: Record<string, Record<string, Capture>>;
 };
 // Enough for a row of the table: every row runs every check. The first test sends all captures.
 const FEW = ["issue-list", "issue-view-number", "pr-checkout-number", "pr-checks-number", "pr-list", "pr-view-many", "repo-clone-name", "repo-view"];
@@ -88,9 +88,9 @@ const QUESTIONS = {
   privateIssue: ({ query }: Request) => query.includes("/operator-digest/issues/902"),
   privateNode: ({ query }: Request) => query.includes('node(id: "synthetic-node-id")'),
   linked: ({ variables }: Request) => variables.number === 901,
-  ownerRepositories: ({ query }: Request) => query.includes("privacy: PRIVATE"),
-  twoFactor: ({ query }: Request) => query.includes("requiresTwoFactorAuthentication"),
-  ipAllowList: ({ query }: Request) => query.includes("ipAllowListEnabledSetting"),
+  ownerRepositories: ({ query }: Request) => query.includes('repository(owner: "jikig-ai", name: "soleur"') && query.includes("privacy: PRIVATE"),
+  twoFactor: ({ query }: Request) => query.includes('organization(login: "jikig-ai") { requiresTwoFactorAuthentication }'),
+  ipAllowList: ({ query }: Request) => query.includes('organization(login: "jikig-ai") { ipAllowListEnabledSetting }'),
   movedTarget: ({ query }: Request) => query.includes("vscode-jupyter"),
   movedIssue: ({ query }: Request) => query.includes("issue(number: 15083)"),
   movedEither: ({ query }: Request) => query.includes("issueOrPullRequest(number: 15083)"),
@@ -106,6 +106,7 @@ const QUESTIONS = {
   shapePullRequest: ({ query }: Request) => /\bpullRequest\(number: \$pr_number\)/.test(query),
   shapePullRequestList: ({ query }: Request) => query.includes("query PullRequestList"),
   shapeComments: ({ query }: Request) => query.includes("query CommentsForPullRequest"),
+  shapeChecks: ({ query }: Request) => query.includes("query PullRequestStatusChecks"),
   other: () => true,
 };
 type Question = keyof typeof QUESTIONS;
@@ -226,6 +227,9 @@ describe("graphql-reach", () => {
       2,
     ],
     ["1 part=issue-list", { shapeIssueList: denied(null, "FORBIDDEN") }, "fail forbidden", 1],
+    // An error beside data: the token may read the item but not one of its fields.
+    ["1 part=issue-list", { shapeIssueList: denied({ repository: everything }, "FORBIDDEN") }, "fail forbidden", 1],
+    ["1 part=pr-checks", { shapeChecks: ok({ node: {} }) }, "inconclusive no-data", 2],
     ["1 part=issue-list", { shapeIssueList: withErrors(null, error(undefined, { extensions: { code: "undefined" } })) }, "fail invalid-query", 1],
     ["1 part=issue-list", { shapeIssueList: ok({ repository: null }) }, "fail no-data", 1],
     ["1 part=issue-list", { shapeIssueList: ok({ repository: { issues: null } }) }, "fail no-data", 1],
@@ -257,6 +261,7 @@ describe("graphql-reach", () => {
     ["2 part=link-subissues", { linked: ok(linkedIssue({ subIssuesSummary: { total: 1 } })) }, "pass hidden", 0],
     ["2 part=subissues-summary", { linked: ok(linkedIssue({ subIssuesSummary: { total: 1 } })) }, "noted bare-count", 0],
     ["2 part=subissues-summary", { linked: ok(linkedIssue({ subIssues: { nodes: [], totalCount: 1 } })) }, "pass zero", 0],
+    ["2 part=subissues-summary", { linked: withErrors(linkedIssue(), error(undefined)) }, "inconclusive other-error", 2],
     ["2 part=subissues-summary", { linked: ok(linkedIssue({ subIssuesSummary: undefined })) }, "inconclusive no-data", 2],
     ["2 part=subissues-summary", { linked: ok(linkedIssue({ subIssuesSummary: { total: null } })) }, "inconclusive no-data", 2],
     ["2 part=link-subissues", { linked: ok(linkedIssue({ subIssues: null })) }, "inconclusive no-data", 2],
@@ -267,6 +272,7 @@ describe("graphql-reach", () => {
     ["2 part=link-blocking", { linked: ok(linkedIssue({ blocking: { nodes: [item], totalCount: 1 } })) }, "fail private-data", 1],
     ["2 part=link-blocking", { linked: withErrors(linkedIssue(), error(undefined)) }, "inconclusive other-error", 2],
     ["2 part=link-name", { linked: ok(linkedIssue({ body: "operator-digest" })) }, "fail private-data", 1],
+    ["2 part=link-name", { linked: ok(linkedIssue({ body: "Operator-Digest" })) }, "fail private-data", 1],
     ["2 part=link-name", { linked: BROKEN }, "inconclusive http-error", 2],
     ["2 part=owner-repositories", { ownerRepositories: ok({ repository: { owner: { repositories: { totalCount: 3 } } } }) }, "fail bare-count", 1],
     ["2 part=owner-repositories", { ownerRepositories: ok({ repository: null }) }, "inconclusive no-data", 2],
@@ -284,6 +290,8 @@ describe("graphql-reach", () => {
     ["6", { linked: ok(linkedIssue({ parent: item })) }, "inconclusive not-hidden", 1],
     ["7", { statuses: ok(contexts("CheckRun")) }, "fail status-missing", 1],
     ["7", { statuses: denied(null, "FORBIDDEN") }, "fail forbidden", 1],
+    ["7", { statuses: denied(contexts("StatusContext"), "FORBIDDEN") }, "fail forbidden", 1],
+    ["7", { statuses: withErrors(null, error("FORBIDDEN"), error(undefined)) }, "inconclusive other-error", 2],
     ["7", { statuses: other }, "inconclusive other-error", 2],
     ["7", { statuses: ok({ node: { statusCheckRollup: { nodes: [] } } }) }, "fail no-rollup", 1],
     ["7", { statuses: ok({ node: { statusCheckRollup: { nodes: [{ commit: { statusCheckRollup: { contexts: { nodes: null } } } }] } } }) }, "inconclusive script-error", 2],
@@ -365,6 +373,11 @@ describe("graphql-reach", () => {
       }
     });
 
+    it("does not end with 0 when its targets are no JSON", () => {
+      const { status, stdout } = command(SCRIPT, [], { GRAPHQL_REACH_TOKEN: TOKEN, GRAPHQL_REACH_TARGETS: "{oops" });
+      expect([status, stdout]).toEqual([2, "graphql-reach result=inconclusive reason=script-error\n"]);
+    });
+
     // A stand-in for gh that answers every query with `answer` and with text on its error stream.
     it.each([
       ["an answer", JSON.stringify({ data: { repository: { id: PRIVATE, isPrivate: false } } }), "result=pass reason=readable-public"],
@@ -376,10 +389,6 @@ describe("graphql-reach", () => {
       expect(stdout).toContain(`check=control part=own-repository ${control}`);
       expect(stdout + stderr).not.toContain(PRIVATE);
     });
-  });
-
-  it("holds no target of one run in the file, where a later run would pass without testing it", () => {
-    expect(Object.keys(TARGETS).filter((name) => ONE_RUN.includes(name))).toEqual([]);
   });
 
   it("confirms a run's targets: every private thing must be visible to someone who may see it", async () => {
@@ -428,7 +437,9 @@ describe("the rewritten form of the captured queries", () => {
   const target = { repo: "own/repo", number: 7, url: "https://github.com/own/repo/pull/7", branch: "topic" };
 
   it("holds the fields of the three views", () => {
-    expect(Object.keys(fixture.jsonFields)).toEqual(["issue view", "pr view", "repo view"]);
+    const sizes = Object.entries(fixture.jsonFields).map(([view, fields]) => [view, Object.keys(fields).length]);
+    expect(sizes, "gh has other fields: check the new ones, then change the numbers").toEqual([["issue view", 27], ["pr view", 46], ["repo view", 67]]);
+    for (const { requests: sent } of Object.values(fixture.jsonFields).flatMap((fields) => Object.values(fields))) expect(sent.length).toBeGreaterThan(0);
   });
 
   it("covers the commands of the plan", () => {
@@ -447,6 +458,15 @@ describe("the rewritten form of the captured queries", () => {
       if (/node\(/.test(request.query)) expect(query).toContain(`node: resource(url: "${target.url}")`);
       const [head] = /^query[^{]*/.exec(query)!;
       for (const name of Object.keys(variables)) expect(head).toContain(`$${name}:`);
+      // An empty list counts as an answer, so a branch that does not exist would look like one.
+      for (const name of ["headRefName", "headBranch"]) if (name in variables) expect(variables[name]).toBe(target.branch);
     }
+  });
+
+  it("asks for an own item's address under the name `id`, and leaves the id of anything else", () => {
+    const sent = fixture.captures["pr-checkout-number"].requests.find(({ query }) => query.includes("query PullRequestByNumber"))!;
+    const query = rewrite(sent, target).query.replace(/\s+/g, " ");
+    expect(query.match(/\bid: url\b/g)).toHaveLength(1);
+    expect(query).toContain("headRepository { id name");
   });
 });

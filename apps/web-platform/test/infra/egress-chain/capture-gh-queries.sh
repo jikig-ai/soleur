@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Writes test/credential-broker/fixtures/gh-<version>-queries.json: the GraphQL reads that the pinned gh sends (#14892).
+# Writes test/credential-broker/fixtures/gh-queries.json: the GraphQL reads that the pinned gh sends (#14892).
 # gh runs against gh-query-stub.mjs over a Unix socket. No login, no network and no real repository data.
 #
 # Usage: capture-gh-queries.sh
@@ -50,7 +50,7 @@ chmod +x "$WORK/bin/git"
 PATH="$WORK/bin:$PATH"
 repo="$WORK/repo"
 git_fixture_env "$repo"
-export HOME="$WORK/home" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$WORK/home/.gitconfig" GIT_ALLOW_PROTOCOL=file GIT_TERMINAL_PROMPT=0
+export HOME="$WORK/home" GIT_CONFIG_GLOBAL="$WORK/home/.gitconfig" GIT_ALLOW_PROTOCOL=file
 git config --global user.name example
 git config --global user.email example@example.invalid
 git config --global init.defaultBranch main
@@ -150,7 +150,7 @@ for view in "pr 1" "issue 1" "repo $R"; do
   for field in "${fields[@]}"; do record "$WORK/json/$noun view/$field" 0 "$noun" view "${view#* }" --json "$field"; done
 done
 
-out="$WP/test/credential-broker/fixtures/gh-$version-queries.json"
+out="$WP/test/credential-broker/fixtures/gh-queries.json"
 mkdir -p "$(dirname "$out")"
 # Some requests go out at the same time, so they are sorted. Writes are left out.
 node --input-type=module - "$WORK" "$version" "$sha256" > "$WORK/fixture.json" <<'JS'
