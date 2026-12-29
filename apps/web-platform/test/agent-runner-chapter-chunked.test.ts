@@ -150,6 +150,10 @@ vi.mock("../server/observability", () => ({
   reportSilentFallback: vi.fn(),
   reportSilentFallbackWarning: vi.fn(),
 }));
+// The document label (#10194) has its own suite; here its flag is off.
+vi.mock("../server/resolve-untrusted-content-flags", () => ({
+  resolveUntrustedContentFlags: vi.fn(async () => ({ classify: false, wrap: false })),
+}));
 vi.mock("../server/leader-document-resolver", () => ({
   resolveLeaderDocumentContext: resolveLeaderDocumentContextSpy,
 }));

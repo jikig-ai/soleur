@@ -11,8 +11,8 @@ import type { ChatDebugEventMessage } from "@/lib/chat-state-machine";
  * Renders the workspace-scoped harness instruction stream APART from the
  * user-facing conversation (never inline). Render-only + ephemeral: the panel
  * imports NO `@/server/*` module (pino client-bundle trap — TR6) and re-redacts
- * every body at render via `redactCommandForDisplay` (dual-gate, mirroring
- * `message-bubble.tsx`). The dual-gate catches an emit-site WIRING bug (a path
+ * every body at render via `redactCommandForDisplay` (dual-gate).
+ * The dual-gate catches an emit-site WIRING bug (a path
  * that forgot to redact); it is the SAME redactor twice, so it is NOT
  * independent coverage for a redactor regex MISS — the server-side
  * DEBUG_REDACTION_PROBES superset is the real coverage backstop (Sharp Edge).

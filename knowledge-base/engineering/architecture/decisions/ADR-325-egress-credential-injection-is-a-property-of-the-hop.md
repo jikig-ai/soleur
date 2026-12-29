@@ -301,6 +301,7 @@ Takes effect on the merge of PR #14745. Appended; the dated text above is edited
 
 1. **A third verdict, `forward`.** The core now answers `inject`, `forward` or a refusal. A `forward` sends a read on to GitHub without any credential, and writes no audit line, because nothing was vended or refused. It covers:
    - a GET or HEAD on `github.com`, `api.github.com` or `codeload.github.com` for a repository outside the session's, or, except on `codeload.github.com`, for no repository at all;
+     > **Superseded 2026-12-28 (#14892; takes effect on the merge of PR #14898), as to "for no repository at all":** `/event-subscriptions` on `api.github.com` is refused. gh asks it in the background, to choose a hint. Only `gh event` needs the answer, and it cannot get one without a credential. Owner: `neverForwards` in `server/credential-broker/classify.ts`.
    - the POST of a `git fetch` or `git clone` of such a repository;
    - on the session's own repository, a compare that names another repository, and a `github.com` page, source archive or release file that no rule matches.
 
