@@ -29,9 +29,16 @@ apps/web-platform/infra/cf-access-deploy-token-rotate.test.sh	100000	estimate
 apps/web-platform/infra/cf-sandbox-trial/main.test.sh	4000	floor
 apps/web-platform/infra/ci-deploy-broker-probes.test.sh	4000	floor
 apps/web-platform/infra/ci-deploy-flush.test.sh	4000	floor
+apps/web-platform/infra/ci-deploy-key-overlay-decision.test.sh	80000	estimate
+apps/web-platform/infra/ci-deploy-key-overlay-refusal.test.sh	130000	estimate
+apps/web-platform/infra/ci-deploy-login-hygiene.test.sh	70000	estimate
 apps/web-platform/infra/ci-deploy-pqc-probes.test.sh	4500	floor
+apps/web-platform/infra/ci-deploy-relay-hostkey.test.sh	95000	estimate
+apps/web-platform/infra/ci-deploy-replica-restart.test.sh	65000	estimate
+apps/web-platform/infra/ci-deploy-sdk-smoke.test.sh	95000	estimate
+apps/web-platform/infra/ci-deploy-state-file.test.sh	90000	estimate
 apps/web-platform/infra/ci-deploy-wrapper.test.sh	1000	measured
-apps/web-platform/infra/ci-deploy.test.sh	878000	measured
+apps/web-platform/infra/ci-deploy.test.sh	105000	estimate
 apps/web-platform/infra/cloud-init-ghcr-seed-login.test.sh	32000	measured
 apps/web-platform/infra/cloud-init-inngest-bootstrap.test.sh	5500	measured
 apps/web-platform/infra/cloud-init-inngest-provision-unit.test.sh	369500	measured
