@@ -46,9 +46,9 @@ Answers trigger 1 of `2026-12-counsel-review-14436.md` and trigger 1 of `2026-12
 - **Licence files:** five module archives read again from `proxy.golang.org` (section 4).
 - **Tests run by the CLO** in the worktree, with the CLO's edits in place: 4 files, 692 tests, all passed (`iron-proxy-image-pin`, the adapter's `types`, `egress-chain` and the notice version).
 - **Live state, about 18:20 UTC:** both GHCR packages read `private`. The four measurement and publishing runs have no Actions artifact. No Actions cache key names the injector or iron-proxy. The assets of the 30 newest releases hold no binary.
-- **Edited by the CLO:** this file, memo section 19 with its frontmatter key and the marker under section 15 item 12, and the table in the PR-3e addendum. They now say which limbs are met.
+- **Edited by the CLO:** this file, memo section 20 with its frontmatter key and the marker under section 15 item 12, and the table in the PR-3e addendum. They now say which limbs are met.
 - **Review notes left open:** the 18 P3 notes of the last fix round were read. None makes a legal statement false. One has a legal side: the "Undo" list of the runbook does not name `transform.proto`. After a rollback its header would name the wrong source commit, so a rollback must restore that header too.
-- **New behaviour of the binary, not measured:** the dependency review names three changes that reach a session. None makes a sentence of the DPIA memo or of notice `b11-v3` false (memo section 19 item 3). They stay open on #13946 for any flag-on.
+- **New behaviour of the binary, not measured:** the dependency review names three changes that reach a session. None makes a sentence of the DPIA memo or of notice `b11-v3` false (memo section 20 item 3). They stay open on #13946 for any flag-on.
 
 **First read, 2026-12-28, at `688dacc64d`.**
 
@@ -68,7 +68,7 @@ Answers trigger 1 of `2026-12-counsel-review-14436.md` and trigger 1 of `2026-12
 | ADR-325, provenance: nothing reads iron-proxy from Docker Hub | Test mode of the fetch script calls `iron-proxy-build.sh`; `upstream_repo` is gone; the guard refuses a Docker Hub name in the fetch script and in the measure workflow | True from the merge |
 | No copy in an Actions artifact or cache | No upload, cache or `setup-go` step in the mirror, measure and watch workflows; the runner build does not push; the live lists of 2026-12-29 (section 1) | True |
 | Provenance, publishing record: digests, signatures, identity, scan, visibility, times and gap | The logs of runs 52495373986 and 52559541572 | True |
-| ADR-325 and memo section 19 item 6: when a stub hook refuses a plain-HTTP request inside a CONNECT, the injector opens no connection | The row `require-tls-plain-http` in run 52577289861: `403, 0 connections` | True for that form only, as both texts say |
+| ADR-325 and memo section 20 item 6: when a stub hook refuses a plain-HTTP request inside a CONNECT, the injector opens no connection | The row `require-tls-plain-http` in run 52577289861: `403, 0 connections` | True for that form only, as both texts say |
 | ADR-325: with `require_tls` the rule does not match a request that did not arrive inside TLS | `MatchesRequest` in `rule.go`; `renderInjectorConfig` | True. The probe row `require-tls-plain-http` shows it on the pinned binary: with the key the token stays out, without it the token goes out |
 | Dependency review: 87 linked modules, their counts by licence, none under GPL, LGPL or AGPL | The module list of the binary and the root licence texts | True, with K1 to K3 applied |
 | Dependency review: three modules with prebuilt WebAssembly, size and sha256 of `core.wasm` | The module archives; all four files are found byte for byte in the binary | True |

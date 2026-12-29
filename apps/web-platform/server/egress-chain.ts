@@ -138,6 +138,8 @@ export const EGRESS_INJECTOR_PATH = "/app/bin/egress-injector";
 export const EGRESS_HOOK_BUNDLE = "infra/egress-hook.mjs";
 /** The hook's V8 heap ceiling (R16). */
 export const HOOK_MAX_OLD_SPACE_MB = 128;
+/** V8's default of 16 lets short-lived memory grow past R16 under a burst of GraphQL queries at their limits (#14892, row `rss-budget`). */
+export const HOOK_MAX_SEMI_SPACE_MB = 4;
 /** The hook's whole environment (CTO Q6): an allowlist, so no proxy variable in any case can reach the hook or the injector. */
 export const HOOK_ENV_KEYS = Object.freeze(["PATH"] as const);
 
@@ -585,9 +587,9 @@ export interface SecretsPathRule {
 const REPOSITORY_NAME = /^[a-z0-9][a-z0-9_-]*\/(?!\.{1,2}$)[a-z0-9._-]+$/;
 
 /**
- * The paths a token may attach on (PR-3e, CTO E5): every route the core can inject, and nothing outside these repositories. It is
- * the second bound: the first is that only the hook's `inject` arm writes the stand-in. A new inject route needs its path
- * here, or it goes upstream with the stand-in in place of the token (the drift test in egress-chain.test.ts goes red first).
+ * The paths a token may attach on (PR-3e, CTO E5): every route the core can inject, and nothing outside these repositories but
+ * GraphQL's one address. It is the second bound: the first is that only the hook's `inject` arm writes the stand-in. A new
+ * inject route needs its path here, or it goes upstream with the stand-in in place of the token (the drift test in egress-chain.test.ts goes red first).
  *
  * @param repositories - the session's lowercase `owner/repo` allowlist
  * @param repositoryIds - the ids of those repositories (CTO E8), read only
@@ -600,6 +602,8 @@ export function secretsPathRules(repositories: readonly string[], repositoryIds:
   return [
     { host: API_HOST, methods: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"], paths: repositories.map((r) => `/repos/${r}/*`) },
     { host: API_HOST, methods: ["GET", "HEAD"], paths: repositoryIds.map((id) => `/repositories/${id}/*`) },
+    // #14892: this address names no repository, so for GraphQL the hook and the token's own scope are the only two controls.
+    { host: API_HOST, methods: ["POST"], paths: ["/graphql"] },
     { host: ARCHIVE_HOST, methods: ["GET", "HEAD"], paths: repositories.map((r) => `/${r}/*`) },
     {
       host: GIT_HOST,
@@ -1468,7 +1472,7 @@ export async function spawnEgressChain(input: EgressChainSpawnInput, ioOverrides
     // file only when the host `core_pattern` is not a pipe: the kernel ignores RLIMIT_CORE for a piped handler (systemd-coredump,
     // apport), which must honour the limit itself (host `core_pattern` read-back, #13946).
     step = "hook";
-    const proc = io.spawn(PRLIMIT_BIN, ["--core=0", "--", io.nodePath(), `--max-old-space-size=${HOOK_MAX_OLD_SPACE_MB}`, rt.hookPath, HOOK_CHAIN_DIR_FLAG, rt.dir], {
+    const proc = io.spawn(PRLIMIT_BIN, ["--core=0", "--", io.nodePath(), `--max-old-space-size=${HOOK_MAX_OLD_SPACE_MB}`, `--max-semi-space-size=${HOOK_MAX_SEMI_SPACE_MB}`, rt.hookPath, HOOK_CHAIN_DIR_FLAG, rt.dir], {
       detached: true,
       env: hookEnv(),
       stdio: ["ignore", "pipe", "pipe", "pipe"],

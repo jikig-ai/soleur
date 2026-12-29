@@ -398,6 +398,8 @@ COPY --from=builder /app/infra/egress-forwarder.mjs ./infra/egress-forwarder.mjs
 # The egress chain hook bundle (PR-3b2 of #11637), built in the builder stage above; server/egress-chain.ts spawns it as
 # process.cwd()/infra/egress-hook.mjs only for a session whose chain the B-1 seam admits (none until PR-3c).
 COPY --from=builder /app/infra/egress-hook.mjs ./infra/egress-hook.mjs
+# The bundle inlines `graphql` (#14892) and esbuild drops its notice, so its MIT licence text ships beside it.
+COPY --from=builder /app/node_modules/graphql/LICENSE ./infra/egress-hook.graphql.LICENSE
 
 # OpenCode sibling broker supervisor/sidecar & pinned native plugin bundles (Stage-2 PR C, #14404, CTO T43).
 # Supervisor/sidecar run exclusively inside sibling container `soleur-opencode-broker` (UID/GID 1002:1002);
