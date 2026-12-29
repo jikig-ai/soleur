@@ -800,8 +800,9 @@ bastion. C-b sets `["web-2", "bastion"]`; the bastion starts its connector only 
 
 **Boot stages when the bastion is a holder.** `cloudflared_install` (before the egress filter loads: pinned `.deb`,
 sha256 check), `tunnel_origin_probe` (each origin dialled as the `cloudflared` user) and `tunnel_connector` (the unit
-`soleur-cloudflared.service` started). These are shell stage names: a pass sends no event. A failure sends one warning,
-`tunnel_connector_install`, `tunnel_connector_probe` or `tunnel_connector_start`, leaves the unit stopped and disabled,
+`soleur-cloudflared.service` started, reaching `api.cftunnel.com:443` via the conditional `@soleur_egress_cf_bootstrap`
+set refreshed by `bastion-egress.sh` before opening port `7844`, #14823). These are shell stage names: a pass sends no event. A failure sends one warning,
+`tunnel_connector_install`, `tunnel_connector_probe` or `tunnel_connector_start` (whose detail carries `soleur-cloudflared.service` status plus `skip_cf=` from `bastion-egress.service`/`bastion-egress-refresh.service` if `api.cftunnel.com` resolution was skipped), leaves the unit stopped and disabled,
 and does not make the boot not-ready. The bastion then runs no connector and the census reads `under_expected`.
 
 The `tunnel_connector_probe` warning's `detail` tag carries the probe's `why=` (`bastion-connector.sh probe`, #13782 D4):

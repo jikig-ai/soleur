@@ -912,9 +912,23 @@ if sum("bastion-connector-id.timer" in l.split() for l in on) != 1: no("no runcm
 named = [l.strip() for l in ci.splitlines() if "bastion-connector-id" in l and not l.lstrip().startswith("#")
          and not re.fullmatch(r"(?:timeout [0-9]+ )?systemctl (?:show|status|is-active|is-enabled) [\w.@=, -]+(?: 2>&1 \| tr '\\n' ' ' > \$D)? \|\| :", l.strip())]
 if len(named) != 3: no("another line names the id units: %s" % named)
-# The whole line: units only, no option and nothing appended.
-if not any(re.fullmatch(r'timeout [1-9][0-9]+ systemctl enable --now (?:[\w@][\w.@-]*\.(?:service|timer) )+> \$D 2>&1 \|\| _emit "[^"$`]*" \w+ warning', l) for l in named):
+# The whole line: units only, no option and nothing appended. When the failure arm opens a `{ ... }` block,
+# require it to stay warning-only (no exit) and end with the warning emit before `}`.
+en_lines = [l for l in named if re.fullmatch(r'timeout [1-9][0-9]+ systemctl enable --now (?:[\w@][\w.@-]*\.(?:service|timer) )+> \$D 2>&1 \|\| (?:_emit "[^"$`]*" \w+ warning|\{)', l)]
+if not en_lines:
     no("the enable line has another shape: %s" % named)
+if en_lines[0].endswith("|| {"):
+    ci_lines = [l.strip() for l in ci.splitlines() if l.strip() and not l.lstrip().startswith("#")]
+    idx = ci_lines.index(en_lines[0])
+    arm = []
+    closed = False
+    for nxt in ci_lines[idx + 1:]:
+        if nxt == "}":
+            closed = True
+            break
+        arm.append(nxt)
+    if not closed or not arm or not re.fullmatch(r'_emit "[^"$`]*" \w+ warning', arm[-1]) or any(re.search(r"\bexit\b", a) for a in arm):
+        no("the enable line's failure arm is not a closed warning-only block: %s" % arm)
 for u, want in (("service", ["Service"]), ("timer", ["Install", "Timer"])):
     got = sorted(re.findall(r"^\s*\[(\w+)\]", "".join(b for p, b in entries if p == D + u), re.M))
     if got != want: no("bastion-connector-id.%s has sections %s, want %s" % (u, got, want))
@@ -965,7 +979,7 @@ idtrow "F8-T1-M16 must-PASS: a line that only reads the timer's state" ok ci \
   "      timeout 90 systemctl enable --now soleur-cloudflared.service bastion-connector-id.timer" \
   $'      timeout 10 systemctl show -p Result bastion-connector-id.timer 2>&1 | tr \'\\n\' \' \' > $D || :\n      timeout 90 systemctl enable --now soleur-cloudflared.service bastion-connector-id.timer'
 idtrow "F8-T1-M17 a disable appended to the enable line is caught" "the enable line has another shape" ci \
-  "tunnel_connector_start warning" "tunnel_connector_start warning; systemctl disable --now bastion-connector-id.timer"
+  'bastion-connector-id.timer > $D 2>&1 || {' 'bastion-connector-id.timer > $D 2>&1 || { systemctl disable --now bastion-connector-id.timer;'
 idtrow "F8-T1-M18 a [Unit] condition on the id service is caught" "bastion-connector-id.service has sections" ci \
   $'      Type=oneshot\n      ExecStart=/usr/local/sbin/bastion-connector.sh id' $'      Type=oneshot\n      ExecStart=/usr/local/sbin/bastion-connector.sh id\n      [Unit]\n      ConditionPathExists=/nope'
 idtrow "F8-T1-M19 --runtime on the enable line (lost at the next reboot) is caught" "the enable line has another shape" ci \

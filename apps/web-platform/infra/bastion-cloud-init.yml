@@ -767,8 +767,10 @@ runcmd:
     if /usr/local/sbin/bastion-connector.sh probe > $D 2>&1; then
       STAGE=tunnel_connector
       timeout 90 systemctl enable --now soleur-cloudflared.service bastion-connector-id.timer > $D 2>&1 || {
+        timeout 10 systemctl show -p Result -p ExecMainStatus soleur-cloudflared.service 2>&1 | tr '\n' ' ' > $D || :
         timeout 10 journalctl --sync 2>/dev/null || :
-        _cf_s=$(timeout 10 journalctl -b _SYSTEMD_UNIT=bastion-egress.service --no-pager -o cat 2>/dev/null | grep -E '^\[bastion-egress\] SKIP-CF: ' | tail -1 | tr -d '\n' | head -c 60) || _cf_s=unread
+        _cf_j=$(timeout 10 journalctl -b -u bastion-egress.service -u bastion-egress-refresh.service --no-pager -o cat 2>/dev/null) && _cf_s=$(printf '%s\n' "$_cf_j" | grep -E '^\[bastion-egress\] SKIP-CF: ' | tail -1 | sed 's/^\[bastion-egress\] SKIP-CF: //' | tr -d '\n' | head -c 100) || _cf_s=unread
+        [ -n "$_cf_s" ] || _cf_s=none
         printf ' skip_cf=%s' "$_cf_s" >> $D || :
         _emit "soleur-cloud-init boot stage" tunnel_connector_start warning
       }
