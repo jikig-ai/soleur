@@ -110,7 +110,7 @@ const GRAPHQL_TEXT: Readonly<Record<GraphqlSubreason, (what: string) => string>>
     `Soleur refuses changes through GitHub's GraphQL API, which commands such as \`gh pr create\`, \`gh pr comment\` and \`gh issue create\` use. ${NOT_USED(what)} Do not retry it. ${OPEN_PR} ${COMMENT} ${OTHER_CHANGE}`,
   "graphql-search": (what) =>
     "This list uses GitHub's search through GraphQL, which Soleur refuses. `gh pr list` does so with `--search`, `--label`, `--draft`, `--author` or `--assignee`. `gh issue list` does so with `--search`, `--label`, `--milestone` or `--type`. " +
-    `${NOT_USED(what)} Do not retry it with these options. To filter by label, run \`${LABEL_LIST_COMMAND}\`. For another filter, replace \`-f labels='<label>'\` with \`-f creator='<login>'\`, \`-f assignee='<login>'\` or \`-f milestone=<number>\`. These commands list open items only; for closed ones too, write \`-f state=all\`. ` +
+    `${NOT_USED(what)} Do not retry it with these options. To filter by label, run \`${LABEL_LIST_COMMAND}\`: it lists issues and pull requests together, and the address shows which each one is. For another filter, replace \`-f labels='<label>'\` with \`-f creator='<login>'\`, \`-f assignee='<login>'\`, \`-f milestone=<number>\` or \`-f type='<type>'\`. These commands list open items only; for closed ones too, write \`-f state=all\` in place of \`-f state=open\`. ` +
     `For draft pull requests, run \`${DRAFT_LIST_COMMAND}\`. For words, list the open items without a filter and read the titles; words in descriptions and comments are not found that way. ` +
     "A filtered list can leave items out. Tell the user which filter you used, and do not say the list shows everything.",
   "graphql-repository": (what) =>
@@ -118,7 +118,7 @@ const GRAPHQL_TEXT: Readonly<Record<GraphqlSubreason, (what: string) => string>>
     `${NOT_USED(what)} Do not retry it through GraphQL. To read another repository, use \`gh api repos/<owner>/<repo>/...\` or \`git clone\`. They read public repositories without a credential. If the answer is 401 or 404, tell the user the repository can't be reached from this conversation; do not say it does not exist.`,
   "graphql-field": (what) =>
     `This query asks for something Soleur does not allow through GraphQL. ${NOT_USED(what)} Do not retry it unchanged. If you chose fields with \`--json\`, leave out \`commits\`, \`closingIssuesReferences\`, \`closedByPullRequestsReferences\` and every field you do not need, and retry once. Do not say that a field you left out is empty. If you wrote \`@me\`, write the person's GitHub login instead and retry once; if you do not know it, ask the user. ` +
-    "Otherwise read the item with `gh api repos/{owner}/{repo}/pulls/<number>` or `gh api repos/{owner}/{repo}/issues/<number>`, or other information at its own `gh api repos/{owner}/{repo}/...` address. " +
+    "In any other case, read the item with `gh api repos/{owner}/{repo}/pulls/<number>` or `gh api repos/{owner}/{repo}/issues/<number>`, or other information at its own `gh api repos/{owner}/{repo}/...` address. " +
     CHANGE_WAY_OUT,
   // gh prints an empty list for cards when the error has these first words, and goes on with the rest of the item (CTO ruling).
   "graphql-projects": (what) =>
@@ -172,7 +172,7 @@ export const VEND_AGENT_TEXT: Readonly<Record<VendReason, Text>> = Object.freeze
   unclassified: (c, what) =>
     c.read === true
       ? `Soleur has no rule for a GitHub read in this form, so it can't use the Owner's GitHub access. ${NOT_USED(what)} Do not retry it unchanged. If the request had a body, for example from \`--input\`, retry once without the body: use \`-X GET\`, and pass any fields with \`-f\`. If this was a request to list Git LFS locks, that can't be done from here: tell the user. Otherwise, look for the same information at another \`gh api repos/{owner}/{repo}/...\` address, read the checked-out repository with Grep or Read, or use a GitHub read tool such as \`github_read_pr\` if it is in your tool list.`
-      : `Soleur could not tell what this GitHub request would change, so it can't use the Owner's GitHub access. ${NOT_USED(what)} Do not retry it unchanged. ${READ_AGAIN} If \`lfs-get\` gave this message, do not run it again: tell the user. For any other Git LFS request: uploads and lock changes are refused here, and to download a file of this conversation's repository, run \`${LFS_GET}\` with the oid and size from its pointer and the file's extension without the dot. ${PUSH} ${OPEN_PR} ${NO_OTHER_CHANGE}`,
+      : `Soleur could not tell what this GitHub request would change, so it can't use the Owner's GitHub access. ${NOT_USED(what)} Do not retry it unchanged. ${READ_AGAIN} If \`lfs-get\` gave this message, do not run it again: tell the user. For any other Git LFS request: uploads and lock changes are refused here, and to download a file of this conversation's repository, run \`${LFS_GET}\` with the oid and size from its pointer and the file's extension without the dot. ${PUSH} ${OPEN_PR} ${COMMENT} ${NO_OTHER_CHANGE}`,
   "invalid-action": (c, what) => {
     if (c.subreason === "too-many-updates") {
       return "This push updates more than 100 refs at once, the most one approval can cover. The Owner's GitHub access was not used for this push. Do not retry it with `--tags`, `--all` or `--mirror`. Push only the branches and tags the user asked for, at most 100 refs per push, for example `git push origin '<branch>'` or `git push origin '<tag1>' '<tag2>'`, and tell the user each push needs its own approval.";
@@ -180,7 +180,7 @@ export const VEND_AGENT_TEXT: Readonly<Record<VendReason, Text>> = Object.freeze
     if (c.subreason === "method-override") {
       return c.read === true
         ? `This read has \`_method\` in the name of a query parameter, or a method-override header. Soleur refuses both because they can turn a read into a write. ${NOT_USED(what)} Do not retry it unchanged. Remove that parameter or header and retry once; if it is refused again, tell the user.`
-        : `This request asks GitHub to treat it as a different method, through \`_method\` in its query or a method-override header. Soleur refuses method overrides. ${NOT_USED(what)} Do not retry it unchanged. ${PUSH} ${OPEN_PR} ${NO_OTHER_CHANGE}`;
+        : `This request asks GitHub to treat it as a different method, through \`_method\` in its query or a method-override header. Soleur refuses method overrides. ${NOT_USED(what)} Do not retry it unchanged. ${PUSH} ${OPEN_PR} ${COMMENT} ${NO_OTHER_CHANGE}`;
     }
     if (c.subreason === "body-not-showable") {
       return `The Owner's approval card can show only a plain UTF-8 JSON object for this request, so no new approval card was shown. A pull request takes \`title\`, \`head\`, \`base\` and optionally \`body\`, \`draft\` and \`maintainer_can_modify\`; a comment takes \`body\` only. Each member may appear once, as text (true or false for \`draft\` and \`maintainer_can_modify\`). \`title\` must be one line of 1 to 256 characters, not only spaces, with no tab, line break or other control character; a title read from a file often ends with a line break, so remove it. \`head\` and \`base\` must be printable ASCII without spaces; if the branch's real name is not, do not retry. ${NOT_USED("request")} ${READ_AGAIN} If you meant to make a change, tell the user. If the change needs any other member, do not drop it and do not retry. If the change needs no other member, correct the request and retry once; if it is refused again, stop.`;
@@ -327,8 +327,8 @@ export const BROKER_LIVE_PROMPT_ADDENDUM =
   "otherwise ask the user which branch the changes should go into.\n" +
   "  - Not open yet: `" + OPEN_PRS_COMMAND + "` prints the base and the address of each open pull request from this branch. " +
   "If one has your `<base>`, it is already open: give the address to the user and stop. If one has another base and the user " +
-  "did not name a base, give the address to the user and ask before you go on. A check that fails with an error has " +
-  "told you nothing: do not read it as no open pull request.\n" +
+  "did not name a base, give the address to the user and ask before you go on. If this check fails with an error, it " +
+  "has told you nothing: do not read that as no open pull request.\n" +
   "  Then write the description to a file with the Write tool, not with the shell. Put it outside `knowledge-base/` " +
   "and do not commit it. Run `" + OPEN_PR_COMMAND + "`. Add `-F draft=true` only if the user asked for a draft. Keep the " +
   "single quotes, and write an apostrophe inside them as `'\\''`. The push and the pull request each need their own approval " +
@@ -351,7 +351,7 @@ export const BROKER_LIVE_PROMPT_ADDENDUM =
   "raise the limit, or tell the user the list can be incomplete. `gh pr view --json files` gives at most 100 files.\n" +
   "- Some list filters are refused: `--search`, `--label`, `--draft`, `--author` and `--assignee` on `gh pr list`, and " +
   "`--search`, `--label`, `--milestone` and `--type` on `gh issue list`. Use the `gh api` list of open issues and pull requests " +
-  "above, and add a filter such as `-f labels='<label>'`. Write the person's GitHub login, not `@me`; if you do not know it, ask the user. A filtered list can leave items out. Tell the user which filter " +
+  "above, and add one of these filters: `-f labels='<label>'`, `-f creator='<login>'`, `-f assignee='<login>'`, `-f milestone=<number>` or `-f type='<type>'`. For `<login>`, write the person's GitHub login, not `@me`; if you do not know it, ask the user. A filtered list can leave items out. Tell the user which filter " +
   "you used, and do not say the list shows everything.\n" +
   "- An issue or a pull request can link to items in other repositories, such as a parent issue or a sub-issue. You see " +
   "only the number, title, address, state and repository of such an item. Some links can be missing, and the output does not " +

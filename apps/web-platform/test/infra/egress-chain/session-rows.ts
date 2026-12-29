@@ -419,7 +419,7 @@ function apiReply(q: StubRequest): StubReply | null {
       query.set("page", String(n));
       return `<https://api.github.com/repositories/${REPOSITORY_IDS[repo]}/${rest}?${query}>; rel="${rel}"`;
     };
-    return jsonReply(200, [list.item(repo, page, [q.query.get("state") ?? "any", ...["labels", "creator", "assignee", "milestone"].flatMap((f) => (q.query.has(f) ? [`${f}=${q.query.get(f)}`] : []))].join(" "))], page < list.pages ? { link: `${link(page + 1, "next")}, ${link(list.pages, "last")}` } : {});
+    return jsonReply(200, [list.item(repo, page, [q.query.get("state") ?? "any", ...["labels", "creator", "assignee", "milestone", "type"].flatMap((f) => (q.query.has(f) ? [`${f}=${q.query.get(f)}`] : []))].join(" "))], page < list.pages ? { link: `${link(page + 1, "next")}, ${link(list.pages, "last")}` } : {});
   };
   const commented = q.method === "POST" ? /^\/repos\/([^/]+\/[^/]+)\/issues\/(\d+)\/comments$/.exec(q.path) : null;
   if (commented) {
@@ -2333,7 +2333,7 @@ ROWS["sdk-graphql-refusals"] = () =>
         const own = (id: string, command: string, hooks?: Pick<SandboxStep, "before">) => step(id, `cd "${ws}/own" && ${command}`, hooks);
         const comment = named("graphql-write", COMMENT_COMMAND, { "<number>": String(GRAPH.pull), "<file>": "../a comment.md" });
         const labelled = named("graphql-search", LABEL_LIST_COMMAND, { "<label>": "bug" });
-        const other = (field: string, value: string) => labelled.replace("-f labels='bug'", () => named("graphql-search", field, { "<login>": value, "<number>": value }));
+        const other = (field: string, value: string) => labelled.replace("-f labels='bug'", () => named("graphql-search", field, { "<login>": value, "<number>": value, "<type>": value }));
         const closedToo = (command: string) => command.replace("-f state=open", () => named("graphql-search", "-f state=all"));
         return [
           cloneBoth(ws),
@@ -2350,6 +2350,7 @@ ROWS["sdk-graphql-refusals"] = () =>
           own("created", other("-f creator='<login>'", "writer")),
           own("assigned", other("-f assignee='<login>'", "writer")),
           own("milestone", other("-f milestone=<number>", "3")),
+          own("typed", other("-f type='<type>'", "Bug")),
           own("drafts", named("graphql-search", DRAFT_LIST_COMMAND)),
           own("draftsAll", closedToo(DRAFT_LIST_COMMAND)),
           own("repository", `gh repo view ${PUBLIC_REPO}`),
@@ -2374,7 +2375,7 @@ ROWS["sdk-graphql-refusals"] = () =>
           tooLongAWrite: refused("longWrite", "graphql-form", 2),
           comment: failed(v, "commentHeld") && v.cards.commentHeld === 1 && v.upstream.commentHeld.length === 0 && stepOk(v, "comment") && v.output.comment.startsWith(`${pullAddress("o/r", GRAPH.pull)}#issuecomment-1`) && same(S.comments, [`o/r#${GRAPH.pull} ${COMMENT}`]),
           search: ["search", "searchDraft", "searchIssues", "searchMilestone"].every((id) => refused(id, "graphql-search")),
-          filters: listed("labelled", "open labels=bug") && listed("labelledAll", "all labels=bug") && listed("created", "open creator=writer") && listed("assigned", "open assignee=writer") && listed("milestone", "open milestone=3"),
+          filters: listed("labelled", "open labels=bug") && listed("labelledAll", "all labels=bug") && listed("created", "open creator=writer") && listed("assigned", "open assignee=writer") && listed("milestone", "open milestone=3") && listed("typed", "open type=Bug"),
           drafts: stepOk(v, "drafts") && v.output.drafts.includes("6\tsynthesized open pull request of o/r") && stepOk(v, "draftsAll") && v.output.draftsAll.includes("6\tsynthesized all pull request of o/r"),
           repository: refused("repository", "graphql-repository") && stepOk(v, "repositoryRead") && same(v.upstream.repositoryRead, [`GET api.github.com/repos/${PUBLIC_REPO} clean`]),
           field: refused("field", "graphql-field") && refused("closing", "graphql-field") && stepOk(v, "fieldLeftOut") && v.output.fieldLeftOut.includes(`graph pull request ${GRAPH.pull}`) && stepOk(v, "fieldRead"),

@@ -26,6 +26,9 @@ const SIGNED = "copywriter signed off 2026-12-26";
 /** The way out for a pull request (#14892; signed in the copy deck, 2026-12-29), written out once: every text must carry exactly this. */
 const OPEN_PR =
   "To open a pull request, push the branch first. If your instructions have the section `GitHub access in this session`, make its two checks next and follow its rules for `<base>` and apostrophes. Then write the description to a file with the Write tool, not with the shell, and run `gh api -X POST repos/{owner}/{repo}/pulls -f title='<title>' -f head='<branch>' -f base='<base>' -F body=@'<file>' --jq .html_url`. The workspace Owner must approve it. If the Owner denies it, tell the user, ask what they want instead, and wait for the answer.";
+/** The way out for a comment (#14892), written out once like `OPEN_PR`. */
+const COMMENT =
+  "To comment on an issue or a pull request, write the comment to a file with the Write tool, not with the shell, and run `gh api -X POST repos/{owner}/{repo}/issues/<number>/comments -F body=@'<file>' --jq .html_url`. The Owner must approve that too.";
 const DECK_PATH = resolve(__dirname, "../../../../knowledge-base/product/design/approvals/credential-vend-copy-deck.md");
 
 describe("VEND_REASONS widening (AC-A20)", () => {
@@ -152,7 +155,7 @@ describe("the copy deck's Agent rows, byte for byte (CPO P1)", () => {
     "unclassified, write (CPO P-c, 2026-12-10, LFS sentence 2026-12-11; replaces the code-only text)",
   ];
   /** Replaced when GraphQL reads began to work (#14892). */
-  const PR4_REPLACED = ["graphql-refused (#14892, 2026-12-28)", "unclassified, write (#14892, 2026-12-28)"];
+  const PR4_REPLACED = ["graphql-refused (#14892, 2026-12-28)", "unclassified, write (#14892, 2026-12-28)", "invalid-action, method-override, write (#14892, 2026-12-28)"];
   /** [deck label, reason, context, which kinds the row covers]. */
   const PRODUCED: ReadonlyArray<[string, VendReason, VendAgentTextContext, ReadonlyArray<"push" | "request">]> = [
     ["no-approval, push", "no-approval", {}, ["push"]],
@@ -209,8 +212,8 @@ describe("the copy deck's Agent rows, byte for byte (CPO P1)", () => {
     [`chain-dead (${SIGNED})`, "chain-dead", {}, ["push", "request"]],
     // #13871 (CTO G1-G3; CPO P-a..P-c, 2026-12-10, revised 2026-12-11): `read` is method exactly GET or HEAD.
     [`invalid-action, method-override, read (${SIGNED})`, "invalid-action", { subreason: "method-override", read: true }, ["push", "request"]],
-    ["invalid-action, method-override, write (#14892, 2026-12-28)", "invalid-action", { subreason: "method-override", read: false }, ["push", "request"]],
-    ["invalid-action, method-override, write (#14892, 2026-12-28)", "invalid-action", { subreason: "method-override" }, ["push", "request"]],
+    ["invalid-action, method-override, write (#14892, 2026-12-29)", "invalid-action", { subreason: "method-override", read: false }, ["push", "request"]],
+    ["invalid-action, method-override, write (#14892, 2026-12-29)", "invalid-action", { subreason: "method-override" }, ["push", "request"]],
     [`not-allowlisted, no-repository (${SIGNED})`, "not-allowlisted", { subreason: "no-repository" }, ["push", "request"]],
     [`not-allowlisted, no-repository (${SIGNED})`, "not-allowlisted", { subreason: "no-repository", read: true }, ["push", "request"]],
     [
@@ -461,7 +464,7 @@ describe("review rulings (CPO P2, P8, P9, P10)", () => {
     expect(vendAgentText("not-allowlisted", {})).toMatch(/Use a platform tool for this change if one is in your tool list; otherwise tell the user it can't be made from here\.$/);
     expect(vendAgentText("read-not-supported", {})).toMatch(/Use a `github_read_\*` or `github_list_\*` tool if one is in your tool list; otherwise tell the user\.$/);
     // Not "Otherwise": after `OPEN_PR` that would read as "if the Owner approves".
-    const changeEnd = `${PUSH} ${OPEN_PR} If you meant any other change, tell the user this change can't be made from here.`;
+    const changeEnd = `${PUSH} ${OPEN_PR} ${COMMENT} If you meant any other change, tell the user this change can't be made from here.`;
     expect(vendAgentText("unclassified", { read: false }).endsWith(changeEnd)).toBe(true);
     expect(vendAgentText("invalid-action", { subreason: "method-override", read: false }).endsWith(changeEnd)).toBe(true);
     expect(vendAgentText("approval-unavailable", { subreason: "hash-divergence" })).toMatch(new RegExp(`${escape(PUSH)}$`));
@@ -662,7 +665,7 @@ describe("PR-3e: the agent prompt sections, and rules for every text", () => {
       "commit your changes on a feature branch, never on the default branch, and then push it.",
       "After you commit and before you push, if you can see locally that the branch has no commits that `origin/<base>` lacks, do not push:",
       "Their addresses need the codes above; the command that opens the pull request does not.",
-      "A check that fails with an error has told you nothing: do not read it as no open pull request.",
+      "If this check fails with an error, it has told you nothing: do not read that as no open pull request.",
       "must print a number above 0. A 0 means there is nothing to open: tell the user and stop.",
       "If one has your `<base>`, it is already open: give the address to the user and stop.",
       "If one has another base and the user did not name a base, give the address to the user and ask before you go on.",

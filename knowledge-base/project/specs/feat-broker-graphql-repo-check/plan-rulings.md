@@ -584,13 +584,20 @@ percent codes, the seven commands, limits, `--json id`, the auto-merge email, re
 
 1. **Blocker, fixed:** before each filtered list gh asks `__type(name: "SearchType")`, and `--milestone <number>` asks for `repository.milestone`. Both
    were `graphql-field`; they are `graphql-search` now, still refused. The fixture's `refused` part holds these queries as gh sends them.
-2. `graphql-search` names `-f state=all`. `graphql-field` names the three fields to leave out and says what to do about `@me`. `graphql-projects` allows
+2. `graphql-search` names `-f state=all`. `graphql-field` names `commits`, `closingIssuesReferences` and
+   `closedByPullRequestsReferences` as fields to leave out, and says what to do about `@me`. `graphql-projects` allows
    one retry without `projectItems`. `graphql-form` ends like `graphql-field`, because a change over 16 KiB gets it.
 3. The prompt: "names the Owner or Soleur"; `@me`; an empty `projectItems`; a comment's file and a second look before a second comment; the refused
    linked fields.
 4. **The three `--json` fields** `closingIssuesReferences`, `closedByPullRequestsReferences` and `templateRepository` stay refused (`graphql-field`):
-   confirmed, on condition that the sentence on linked items ships. `one-shot`, `plan`, `brainstorm` and `ship` read two of them; an issue to adapt
-   these skills blocks turning the flag on, not this merge.
+   confirmed, on condition that the sentence on linked items ships. `one-shot`, `plan`, `brainstorm`, `ship` and `review` read one of the first
+   two, and `feature-orchestrator` names one (use not checked). #14942, to adapt these skills, blocks turning the flag on, not this merge.
 
 **After the ruling (session row `sdk-graphql-refusals`):** gh prints the refusal of a filtered list as a quoted string, with a backslash before each `"`.
 The label command therefore prints an item's address and title and has no double quote; the address says whether it is a pull request.
+
+**Approved as a set at `b4ea444ada`,** on condition that these rows pass in CI: `sdk-graphql-stub`, `sdk-graphql-refusals`, `sdk-read-commands`,
+`sdk-open-pull-request` and `pc-graphql-reads`. The prompt's bullet on checks stays out, because PR 3 measured commit statuses as present.
+
+The copywriter's edits, the comment sentence in the two write texts (`unclassified` and `method-override`) and `-f type='<type>'` were approved after
+that commit, on the same condition. GitHub's REST list has the `type` filter, and refuses an unknown type with HTTP 422.
