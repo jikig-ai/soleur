@@ -48,7 +48,9 @@ const {
   readFileSpy,
   extractPdfTextSpy,
   reportSilentFallbackSpy,
+  warnSilentFallbackSpy,
 } = vi.hoisted(() => ({
+  warnSilentFallbackSpy: vi.fn(),
   selectChapterSpy: vi.fn(),
   readFileSpy: vi.fn(),
   extractPdfTextSpy: vi.fn(),
@@ -76,7 +78,7 @@ vi.mock("@/server/pdf-text-extract", async (importOriginal) => {
 
 vi.mock("@/server/observability", () => ({
   reportSilentFallback: reportSilentFallbackSpy,
-  warnSilentFallback: vi.fn(),
+  warnSilentFallback: warnSilentFallbackSpy,
 }));
 
 import {
@@ -86,6 +88,7 @@ import {
   type WorkflowEnd,
 } from "@/server/soleur-go-runner";
 import type { ConversationRouting } from "@/server/conversation-routing";
+import { stoppedTurnCopy } from "@/server/chat-turn-stop";
 import {
   createMockQueryLean as createMockQuery,
   makeAssistant as sharedMakeAssistant,
@@ -153,6 +156,7 @@ describe("soleur-go-runner chapter-chunked dispatch (Phase 3.B)", () => {
     readFileSpy.mockReset();
     extractPdfTextSpy.mockReset();
     reportSilentFallbackSpy.mockReset();
+    warnSilentFallbackSpy.mockReset();
   });
 
   it("Case 1 — routed answer: prepends `[Answering from chapter N: \"title\"]` to first text block", async () => {
@@ -261,6 +265,9 @@ describe("soleur-go-runner chapter-chunked dispatch (Phase 3.B)", () => {
       expect(ceiling.cap).toBe(2.0);
       expect(ceiling.totalCostUsd).toBe(2.5);
     }
+    // #14551 — this path does not go through the result message, and reports its crossing too.
+    const capped = warnSilentFallbackSpy.mock.calls.filter((c) => c[1]?.tags?.outcome === "capped");
+    expect(capped).toHaveLength(1);
     expect(readFileSpy).not.toHaveBeenCalled();
   });
 
@@ -278,6 +285,243 @@ describe("soleur-go-runner chapter-chunked dispatch (Phase 3.B)", () => {
     await flushMicrotasks(12);
     const err = events._ended.find((e) => e.status === "internal_error");
     expect(err).toBeDefined();
+  });
+
+  it("Case 6b: a routing turn that the model refused is our text and an ordinary turn end, not internal_error (#14551)", async () => {
+    selectChapterSpy.mockResolvedValueOnce({
+      kind: "router-error",
+      reason: "API Error: Sonnet 5's safeguards flagged this message.",
+      routingCostUsd: 0.001,
+      stopped: {
+        outcome: "refused",
+        account: null,
+        failed: true,
+        model: "claude-sonnet-4-6",
+        stopReason: "refusal",
+        category: "cyber",
+        fellBack: false,
+        apiStatus: null,
+        vendorText: null,
+      },
+    });
+    const mock = createMockQuery();
+    const factory: QueryFactory = () => mock.query;
+    const runner = createSoleurGoRunner({ queryFactory: factory, now: () => 0 });
+    const turnEnds: unknown[] = [];
+    const events = { ...makeEvents(), onTextTurnEnd: (t: unknown) => void turnEnds.push(t) };
+    await runner.dispatch(baseDispatchArgs("c-refused", "go", events));
+    await flushMicrotasks(12);
+    expect(events._ended).toEqual([]);
+    expect(events._text).toEqual([
+      "Claude declined this request. Work done before this point is kept. Try rewording your message.",
+    ]);
+    expect(turnEnds).toEqual([{ authFailure: false, failed: true, status: "waiting_for_user", stopped: true }]);
+    expect(runner.activeQueriesSize()).toBe(1);
+    const reported = reportSilentFallbackSpy.mock.calls.map((c) => [c[0], c[1].op, c[1].tags?.outcome, c[1].tags?.runner]);
+    expect(reported).toEqual([[null, "chat-turn-stop", "refused", "cc-soleur-go"]]);
+    expect(reportSilentFallbackSpy.mock.calls[0][1].tags.routing).toBe("true");
+    expect(JSON.stringify(reportSilentFallbackSpy.mock.calls)).not.toContain("API Error");
+  });
+
+  // #14551: the routing turn runs on Soleur's own key, and that account stopped it.
+  const ownAccountStop = (ownAccount: "billing" | "usage_limit" | "sign_in") => ({
+    kind: "router-error",
+    reason: "API Error: 402 (fixed text)",
+    routingCostUsd: 0,
+    ownAccount,
+    stopped: { outcome: "errored", account: null, failed: true, model: "claude-sonnet-4-6", stopReason: "stop_sequence", category: null, fellBack: false, apiStatus: null, vendorText: null },
+  });
+  async function routeOnce(result: unknown, extra: { sessionId?: string } = {}) {
+    selectChapterSpy.mockResolvedValueOnce(result);
+    const mock = createMockQuery();
+    const factory = vi.fn(() => mock.query);
+    const runner = createSoleurGoRunner({ queryFactory: factory, now: () => 0 });
+    const order: unknown[] = [];
+    const events = {
+      ...makeEvents(),
+      onTextTurnEnd: (t: unknown) => void order.push(t),
+      onAgentAuthFailure: (frame: { errorCode?: string }) => void order.push(frame.errorCode),
+    };
+    await runner.dispatch({ ...baseDispatchArgs("c-account", "go", events), ...extra });
+    await flushMicrotasks(12);
+    return { runner, factory, events, order };
+  }
+
+  it.each(["billing", "usage_limit", "sign_in"] as const)(
+    "Case 6c: %s of Soleur's own account is a failure of ours, never a message about the founder's account",
+    async (account) => {
+      const { events, order } = await routeOnce(ownAccountStop(account));
+      expect(events._ended).toEqual([]);
+      expect(events._text).toEqual([stoppedTurnCopy("errored")]);
+      expect(order).toEqual([{ authFailure: false, failed: true, status: "failed", stopped: true }]);
+      const [, report] = warnSilentFallbackSpy.mock.calls[0];
+      expect(warnSilentFallbackSpy).toHaveBeenCalledTimes(1);
+      expect(report).toMatchObject({ tags: { outcome: "errored", api_status: "other", routing: "true" }, extra: { ownAccount: account } });
+    },
+  );
+
+  it("Case 6d: after a stopped routing turn the conversation goes on in the same Query", async () => {
+    const { runner, factory } = await routeOnce(ownAccountStop("billing"));
+    selectChapterSpy.mockResolvedValueOnce({ kind: "ambiguous", routingCostUsd: 0 });
+    await runner.dispatch(baseDispatchArgs("c-account", "again", makeEvents()));
+    await flushMicrotasks(12);
+    expect(factory).toHaveBeenCalledTimes(1);
+  });
+
+  /** A conversation whose Query is running. `ask` sends a message; `route` ends its chapter choice; `sent` holds the SDK's ids. */
+  async function runningConversation(clock: () => number = () => 0) {
+    const mock = createMockQuery();
+    const sent: Array<string | undefined> = [];
+    const factory: QueryFactory = ({ prompt }) => {
+      void (async () => {
+        for await (const m of prompt) sent.push(m.uuid);
+      })();
+      return mock.query;
+    };
+    const runner = createSoleurGoRunner({ queryFactory: factory, now: clock, wallClockTriggerMs: 90_000 });
+    readFileSpy.mockResolvedValue(Buffer.from("pdf"));
+    extractPdfTextSpy.mockResolvedValue({ text: "chapter text", truncated: false, pageCount: 12 });
+    // Only a Query that is already running takes a second message while the first is being routed.
+    selectChapterSpy.mockResolvedValueOnce({ kind: "ambiguous", routingCostUsd: 0 });
+    await runner.dispatch(baseDispatchArgs("c-two", "zero", makeEvents()));
+    const ask = (message: string) => {
+      const ends: unknown[] = [];
+      const events = { ...makeEvents(), onTextTurnEnd: (t: unknown) => void ends.push(t) };
+      let end!: (r: unknown) => void;
+      selectChapterSpy.mockReturnValueOnce(new Promise((r) => (end = r)));
+      void runner.dispatch(baseDispatchArgs("c-two", message, events));
+      const route = async (result: unknown) => {
+        end(result);
+        await flushMicrotasks(20);
+      };
+      return { ends, text: events._text, ended: events._ended, route };
+    };
+    const refuse = async (...answered: number[]) => {
+      mock.emit({ ...makeResult(0), is_error: true, stop_reason: "refusal", user_message_uuids: answered.map((n) => sent[n]) } as never);
+      await flushMicrotasks(20);
+    };
+    return { mock, ask, refuse, sent };
+  }
+  const chapter = { kind: "selected", chapterIndex: 0, routingCostUsd: 0 };
+  const failedTurn = { authFailure: false, failed: true, stopped: true };
+
+  it("Case 6e: a routing turn that stops after the next message was sent ends on its own events, as replaced", async () => {
+    const t = await runningConversation();
+    const [one, two] = [t.ask("one"), t.ask("two")];
+    await one.route(ownAccountStop("billing"));
+    expect(one.text).toEqual([stoppedTurnCopy("errored")]);
+    expect(one.ends).toEqual([{ ...failedTurn, replaced: true }]);
+    expect([two.text, two.ends, two.ended]).toEqual([[], [], []]);
+  });
+
+  it("Case 6f: of two messages whose chapters are picked at the same time, the stop of the first is not the last word", async () => {
+    const t = await runningConversation();
+    const [one, two] = [t.ask("one"), t.ask("two")];
+    await one.route(chapter);
+    await two.route(chapter);
+    expect(t.sent).toHaveLength(2);
+    await t.refuse(0);
+    expect(two.ends).toEqual([{ ...failedTurn, replaced: true }]);
+    await t.refuse(1);
+    expect(two.ends.at(-1)).toEqual({ ...failedTurn, status: "waiting_for_user" });
+  });
+
+  it("Case 6g: a routing turn that stops during an earlier answer leaves the status and the bubble to that answer", async () => {
+    const t = await runningConversation();
+    const one = t.ask("one");
+    await one.route(chapter);
+    t.mock.emit(makeAssistant("Half an answer"));
+    await flushMicrotasks(20);
+    const two = t.ask("two");
+    await two.route(ownAccountStop("billing"));
+    expect(two.ends).toEqual([failedTurn]);
+    expect(two.text).toEqual([stoppedTurnCopy("errored"), one.text.at(-1)]);
+    expect(two.text.at(-1)).toContain("Half an answer");
+    // The model never got the second message, so it does not replace the first.
+    await t.refuse(0);
+    expect(two.ends.at(-1)).toEqual({ ...failedTurn, status: "waiting_for_user" });
+  });
+
+  it("Case 6h: a message that ends without the SDK does not replace the running answer", async () => {
+    const t = await runningConversation();
+    await t.ask("one").route(chapter);
+    const two = t.ask("two");
+    await two.route({ kind: "ambiguous", routingCostUsd: 0 });
+    // The question ends as a text of its own: no status and no inbox item, the first message is still being answered.
+    const question = { authFailure: false, failed: true };
+    expect(two.ends).toEqual([question]);
+    await t.refuse(0);
+    expect(two.ends).toEqual([question, { ...failedTurn, status: "waiting_for_user" }]);
+  });
+
+  it("Case 6l: with no answer running, the question which chapter to use is not the end of a turn", async () => {
+    const t = await runningConversation();
+    const one = t.ask("one");
+    await one.route({ kind: "ambiguous", routingCostUsd: 0 });
+    expect(one.text).toHaveLength(1);
+    expect(one.ends).toEqual([]);
+  });
+
+  it("Case 6l-2: a turn that the CLI started by itself, with no message of the founder, keeps its bubble too", async () => {
+    const t = await runningConversation();
+    await t.ask("one").route(chapter);
+    await t.refuse(0);
+    t.mock.emit(makeAssistant("The background task has finished"));
+    await flushMicrotasks(20);
+    const two = t.ask("two");
+    await two.route({ kind: "ambiguous", routingCostUsd: 0 });
+    expect(two.text).toEqual([expect.stringContaining("which chapter"), "The background task has finished"]);
+    expect(two.ends).toEqual([{ authFailure: false, failed: true }]);
+  });
+
+  it("Case 6m: the running answer goes back to the newest message, not to the older one that got our text", async () => {
+    const t = await runningConversation();
+    await t.ask("one").route(chapter);
+    t.mock.emit(makeAssistant("Half an answer"));
+    await flushMicrotasks(20);
+    const [two, three, four] = [t.ask("two"), t.ask("three"), t.ask("four")];
+    await two.route({ kind: "ambiguous", routingCostUsd: 0 });
+    expect(two.text).toEqual([expect.stringContaining("which chapter")]);
+    expect(four.text).toEqual([expect.stringContaining("Half an answer")]);
+    await three.route(ownAccountStop("billing"));
+    expect(three.text).toEqual([stoppedTurnCopy("errored")]);
+    expect(three.ends).toEqual([{ ...failedTurn, replaced: true }]);
+    expect(four.text).toHaveLength(2);
+  });
+
+  it("Case 6i: a message whose chapter is still being picked keeps the conversation open when a later one ends first", async () => {
+    const t = await runningConversation();
+    const [one, two] = [t.ask("one"), t.ask("two")];
+    await two.route(chapter);
+    await t.refuse(0);
+    expect(two.ends).toEqual([failedTurn]);
+    await one.route(ownAccountStop("billing"));
+    expect(one.ends).toEqual([{ ...failedTurn, status: "failed" }]);
+  });
+
+  it("Case 6j: the question which chapter to use goes to the message that asked, not to the one sent after it", async () => {
+    const t = await runningConversation();
+    const [one, two] = [t.ask("one"), t.ask("two")];
+    await one.route({ kind: "ambiguous", routingCostUsd: 0 });
+    expect(one.text).toHaveLength(1);
+    expect(two.text).toEqual([]);
+  });
+
+  it("Case 6k: the running answer keeps its timer while the chapter of the next message is picked", async () => {
+    vi.useFakeTimers();
+    try {
+      const t = await runningConversation(() => Date.now());
+      await t.ask("one").route(chapter);
+      t.mock.emit(sharedMakeAssistant({ content: [{ type: "tool_use", id: "t1", name: "Read", input: {} }] }));
+      await flushMicrotasks(20);
+      const two = t.ask("two");
+      await two.route(ownAccountStop("billing"));
+      vi.advanceTimersByTime(90_001);
+      await flushMicrotasks(20);
+      expect(two.ended.map((e) => e.status)).toEqual(["runner_runaway"]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("Case 8a — KD-5 path mismatch with new chapters: re-routes against new outline same turn", async () => {

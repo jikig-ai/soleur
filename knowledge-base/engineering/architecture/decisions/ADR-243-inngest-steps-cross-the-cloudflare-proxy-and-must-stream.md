@@ -123,6 +123,7 @@ pinned call (503) rather than executing it on the wrong host.
   is still billed. It spreads a burst of manual `soleur:trigger-cron` fires out long enough for the
   hourly burn alert to page first. The dollar bound is the burn alert and, ultimately, a Console
   workspace spend limit (#8614).
+- **Superseded 2026-12-28 (#14551):** `AUDIT_MODEL` is `claude-opus-5-6` now, at the same prices.
 - `AUDIT_MODEL` is `claude-opus-5-5` (cheaper than Opus 5 on every price axis). This PR planned the
   re-pin; #8601 landed the same change on main first, so it arrives here through the merge.
 - Better Stack alerts: any `invalid status code: 524`, or either dropped-stream text, from

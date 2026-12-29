@@ -27,6 +27,7 @@ vi.mock("@/server/observability", async (importOriginal) => ({
 import { reportSilentFallback } from "@/server/observability";
 import {
   AGENTS_EDIT_LINE_MAX_CHARS,
+  ANTHROPIC_MODEL,
   DRAFT_EDIT_MAX_TOKENS,
   DRAFT_EDIT_TIMEOUT_MS,
   EDIT_LINE_TARGET_CHARS,
@@ -580,7 +581,7 @@ describe("draftAdditiveEdit -- the model call", () => {
     expect(call.maxTokens).toBe(DRAFT_EDIT_MAX_TOKENS);
     expect(call.markerSource).toBe("cron-compound-promote");
     expect(call.markerRunId).toBe("RUN-1");
-    expect(call.outputConfig).toEqual({ format: { type: "json_schema", schema: EDIT_OUTPUT_SCHEMA } });
+    expect(call.outputConfig).toEqual({ effort: "medium", format: { type: "json_schema", schema: EDIT_OUTPUT_SCHEMA } });
   });
 
   it("T21: the prompt carries delimited data blocks under a data-not-instructions statement", async () => {
@@ -746,6 +747,22 @@ describe("draftAdditiveEdit -- the model call", () => {
   it("a max_tokens stop is edit-invalid/max_tokens (a truncated insertion is never applied)", async () => {
     const r = await draftAdditiveEdit(args(answer(good, "max_tokens")));
     expect(r).toMatchObject({ ok: false, reason: "edit-invalid", cause: "max_tokens" });
+  });
+
+  it.each([
+    ["schema_enforcement_failed", undefined, "schema_enforcement_failed"],
+    ["refusal", "bio", "refusal"],
+    ["SENTINEL-stop", undefined, "unknown"],
+    [undefined, undefined, "unknown"],
+  ])("a VALID edit that stopped at %s is never applied; the refusal carries the stop tags", async (stopReason, refusalCategory, stop) => {
+    const post = vi.fn(async (..._a: unknown[]) => ({ text: JSON.stringify(good), stopReason, ...(refusalCategory ? { refusalCategory } : {}) }));
+    const r = await draftAdditiveEdit(args(post));
+    expect(r).toEqual({
+      ok: false,
+      reason: "edit-invalid",
+      cause: stop,
+      stopTags: { stop_reason: stop, ...(refusalCategory ? { category: refusalCategory } : {}), model: ANTHROPIC_MODEL },
+    });
   });
 
   it("empty text and malformed JSON are edit-invalid/schema", async () => {

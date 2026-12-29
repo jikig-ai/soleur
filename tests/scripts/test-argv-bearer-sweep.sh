@@ -756,7 +756,8 @@ SELFTEST_PASSES=0
 # 830 -> 831 at #13327 (the S4 manifest's image-mirror glob is pinned to exactly one tracked script): one cardinality row. Measured (831 passed, 0 failed).
 # 831 -> 833 at #12870 (op=rollback asks web-1's deploy lock first: the 21st canonical HMAC copy, in `web1_lock_state`): one per-copy
 #   parity row and one per-copy drop-the--I mutation row (02-s2a-hmac.sh loops `seq 1 21`). Measured (833 passed, 0 failed).
-EXPECTED_TESTS=833
+# 833 -> 834 at #14551 (claude-5-6-watch-14844 joins DELEGATED_MANIFEST, owned by its own .test.sh): one delegation row. Measured (834 passed, 0 failed).
+EXPECTED_TESTS=834
 REAL=$((pass + fail - SELFTEST_PASSES))
 if [[ "$REAL" -lt "$EXPECTED_TESTS" ]]; then
   printf 'ANTI-VACUITY FLOOR: only %s rows ran, floor is %s -- rows were skipped, truncated, or the assertion machinery was neutered.\n' "$REAL" "$EXPECTED_TESTS" >&2

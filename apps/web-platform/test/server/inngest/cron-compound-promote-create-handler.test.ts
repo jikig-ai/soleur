@@ -589,7 +589,7 @@ describe("Step A: create-propose is ONE bounded model call, memoized, and never 
     expect(args).toMatchObject({ maxTokens: CREATE_MAX_TOKENS, markerSource: "cron-compound-promote", markerRunId: "RUN-C" });
     expect(typeof args.timeoutMs).toBe("number");
     expect(args.maxTokens).toBe(3000);
-    expect(args.outputConfig).toMatchObject({ format: { type: "json_schema" } });
+    expect(args.outputConfig).toMatchObject({ effort: "medium", format: { type: "json_schema" } });
   });
 
   it.each([
@@ -1056,16 +1056,21 @@ describe("review round -- the same-run collision, the token, the lost clone, the
     expect((editCommits()[0][0] as { branchName: string }).branchName).not.toContain(ENTRY_HASH);
   });
 
-  it("L: a truncated clustering answer with allow_create never spends create-propose (no create step, no create call)", async () => {
+  it.each([
+    ["truncated", { text: "{", stopReason: "max_tokens" }, "max_tokens"],
+    ["schema-failed", { text: "", stopReason: "schema_enforcement_failed" }, "schema_enforcement_failed"],
+    ["empty", { text: "", stopReason: "end_turn" }, "empty"],
+    ["malformed", { text: "{", stopReason: "end_turn" }, "malformed"],
+  ])("L: a %s clustering answer with allow_create never spends create-propose (no create step, no create call)", async (_n, reply, unusable) => {
     h.post.mockImplementation(async (a: { messages: Array<{ content: string }> }) => {
-      if (a.messages[0].content.includes("clustering agent")) return { text: "{", stopReason: "max_tokens" };
+      if (a.messages[0].content.includes("clustering agent")) return reply;
       throw new Error("unstubbed prompt");
     });
     const r = await run(PATTERNS_CREATE());
     expect(r.result.status).toBe("anthropic-truncated");
     expect(r.names.some((n) => n.startsWith("create-"))).toBe(false);
     expect(createPrompts()).toHaveLength(0);
-    expect(r.last).toMatchObject({ status: "anthropic-truncated", create_requested: true });
+    expect(r.last).toMatchObject({ status: "anthropic-truncated", cluster_unusable: unusable, create_requested: true });
     expect(r.last).not.toHaveProperty("create_arm");
   });
 

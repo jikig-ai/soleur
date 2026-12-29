@@ -12,8 +12,8 @@
 //   2. failure_reason IS NOT NULL AND reversal_handles IS NULL →
 //      "Failed — {copy}." + Retry (if Retry-eligible).
 //   3. undone_at IS NOT NULL → "Undone."
-//   4. acknowledged_at IS NOT NULL AND reversal_handles IS NOT NULL →
-//      "Done — {artifact_kind} at {artifact_url}." + Undo.
+//   4. acknowledged_at IS NOT NULL → "Done — {artifact_kind} at
+//      {artifact_url}.", + Undo when reversal_handles IS NOT NULL.
 //   5. cancellation_requested_at IS NOT NULL AND acknowledged_at IS NULL
 //      AND failure_reason IS NULL →
 //      "Stopping — turn N of MAX." (Stop disabled.)
@@ -152,8 +152,8 @@ export function deriveTodayCardState(
     };
   }
 
-  // Row 4: acknowledged with artifact.
-  if (row.acknowledged_at && hasArtifact) {
+  // Row 4: acknowledged. A run that changed nothing on GitHub has no artifact and nothing to undo.
+  if (row.acknowledged_at) {
     return {
       kind: "done",
       copy: row.artifact_url
@@ -161,7 +161,7 @@ export function deriveTodayCardState(
         : "Done.",
       showStop: false,
       stopDisabled: false,
-      showUndo: true,
+      showUndo: hasArtifact,
       showRetry: false,
       showResume: false,
     };

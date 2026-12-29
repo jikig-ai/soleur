@@ -321,16 +321,16 @@ _w6="$(cat "$RUNNER" "$CACHELIB" | grep -c '_ADC_REC_PSET' || true)"
 if [[ "$_w6" == "0" ]]; then pass "W6: the growing dedupe string _ADC_REC_PSET is gone from the runner and the cache lib"; else fail "W6: $_w6 line(s) still name _ADC_REC_PSET"; fi
 
 # ---- #13221: _affected_normpath equals the sed chain it replaced ------------------------------------------
-# Each row holds a literal expected value taken from the committed sed AND re-runs that sed, so neither an oracle that
+# Each `np_row` holds a literal expected value taken from the committed sed AND re-runs that sed, so neither an oracle that
 # drifts nor an oracle wired to the function under test can pass a fault. Three rows look wrong and are right: one sed
 # pass skips every second `..` of a run, and an empty segment is never removed. Selection depends on both.
 NP_ORACLE='old_np() { _OLD="$1"; _OLD="${_OLD#./}"; local _i
   for _i in 1 2 3 4 5 6; do case "$_OLD" in
     *../*|*/..) _OLD="$(printf "%s" "$_OLD" | command sed -e "s|^\./||" -e "s|/\./|/|g" -e "s|[^/][^/]*/\.\./||g" -e "s|[^/][^/]*/\.\.\$||")" ;;
     *) break ;; esac; done; }'
-np_row() { # np_row <id> <input> <expected> [locale]
+np_row() { # np_row <id> <input> <expected>
   local _got
-  _got="$(NPI="$2" LC_ALL="${4:-C}" derive_run "$FXW" "$NP_ORACLE"'; _affected_normpath "$NPI"; old_np "$NPI"; printf "%s\n%s" "$_NP" "$_OLD"' 2>&1)"
+  _got="$(NPI="$2" LC_ALL=C derive_run "$FXW" "$NP_ORACLE"'; _affected_normpath "$NPI"; old_np "$NPI"; printf "%s\n%s" "$_NP" "$_OLD"' 2>&1)"
   if [[ "$_got" == "$3"$'\n'"$3" ]]; then
     pass "$1: normpath $(printf '%q' "$2") -> $(printf '%q' "$3"), as sed did"
   else
@@ -355,8 +355,15 @@ if [[ -z "$_r3d_loc" ]]; then
   skip_or_fail "N13" "a UTF-8 locale (C.UTF-8, en_US.UTF-8)"
   skip_or_fail "N14" "a UTF-8 locale (C.UTF-8, en_US.UTF-8)"
 else
-  # sed's `[^/]` does not match an invalid byte in a UTF-8 locale, so the committed answer leaves the path alone.
-  cases=$((cases + 1)); np_row N13 $'a/\xff/../b' $'a/\xff/../b' "$_r3d_loc"
+  # sed's `[^/]` does not match an invalid byte in a UTF-8 locale, so the old chain left the path alone and its edge was lost. The
+  # function runs sed in the C locale (#14651). The old answer is the control: it shows that this locale has the fault.
+  cases=$((cases + 1))
+  _n13="$(NPI=$'a/\xff/../b' LC_ALL="$_r3d_loc" derive_run "$FXW" "$NP_ORACLE"'; _affected_normpath "$NPI"; old_np "$NPI"; printf "%s\n%s" "$_NP" "$_OLD"' 2>&1)"
+  if [[ "$_n13" == $'a/b\na/\xff/../b' ]]; then
+    pass "N13: a segment with an invalid byte in front of a .. is removed in a UTF-8 locale too"
+  else
+    fail "N13: new/old $(printf '%q' "${_n13:0:120}") (want a/b, then the path as it came)"
+  fi
   cases=$((cases + 1))
   _n14="$(LC_ALL="$_r3d_loc" derive_run "$FXW" 'sed() { echo x >> sed.calls; command sed "$@"; }; : > sed.calls
     _affected_normpath "a/b/../c"; a="$_NP $(wc -l < sed.calls | tr -d " ")"; _affected_normpath $'"'"'a/\xc3\xa9/../c'"'"'; printf "%s|%s %s" "$a" "$_NP" "$(( $(wc -l < sed.calls) > 0 ))"' 2>&1)"
@@ -453,7 +460,7 @@ asg_map() { # asg_map <locale> <fast|regex>
     /^  # Index the map for _affected_resolve_vars/ {print "  for (( _k=0; _k<${#_vn[@]}; _k++ )); do printf \"%s=%s;\" \"${_vn[$_k]}\" \"${_vv[$_k]}\"; done; return 0"}
     off == "regex" && index($0, fast) {print "    _an=\" \""; next}
     {print}' "$DERIVE_SRC" > "$_src"
-  LC_ALL="$1" derive_run "$FXW" 'grep() { command grep -a "$@"; }; eval "$(cat "assign-src.'"$2"'")"; _affected_file_edges_uncached assign.sh' 2>&1
+  LC_ALL="$1" derive_run "$FXW" 'eval "$(cat "assign-src.'"$2"'")"; _affected_file_edges_uncached assign.sh' 2>&1
 }
 _asg_want='A=x" y "z;B=plain;E=a;G=tab;H=exp;I=dec;J=k=v=w;K=v;L=;M=1;O=a;'
 _asg_c="$(asg_map C fast)"; _asg_cr="$(asg_map C regex)"
@@ -462,8 +469,8 @@ if [[ "$_asg_n" == "1/1" && "$_asg_c" == "$_asg_cr" && "$_asg_c" == "$_asg_want"
 else
   fail "P1: anchors $_asg_n, fast $(printf '%q' "$_asg_c") regex $(printf '%q' "$_asg_cr")"
 fi
-# In a UTF-8 locale `.` refuses an invalid byte, so such a line belongs to the regexes. GNU grep drops the line there, a grep
-# that does not look for binary text passes it on; asg_map reads with `-a` so the line reaches the loop.
+# In a UTF-8 locale `.` refuses an invalid byte, so such a line belongs to the regexes. The feed reads with `-a`, so grep hands
+# the line on; without it GNU grep calls the file binary there and prints none of its lines.
 if [[ -z "$_r3d_loc" ]]; then
   skip_or_fail "P2" "a UTF-8 locale (C.UTF-8, en_US.UTF-8)"
 else
@@ -500,8 +507,8 @@ if [[ "$_p5a$_p5b" == "10" ]]; then pass "P5: a memo entry made without recordin
 # _affected_edge_token asks for a literal before it tries a pattern. One row per spelling behind each such test, driven on
 # the token itself with the file's directory set to `s`, and the expected edge written out: a test that became narrower
 # than its pattern leaves that spelling without its edge.
-mkdir -p "$FXW/s" "$FXW/pkg"
-: > "$FXW/s/h.sh"; : > "$FXW/pkg/mod.py"
+mkdir -p "$FXW/s" "$FXW/pkg/sub"
+: > "$FXW/s/h.sh"; : > "$FXW/pkg/mod.py"; : > "$FXW/pkg/sub/mod.py"
 tok_row() { # tok_row <id> <token> <expected edges>
   local _got
   _got="$(TK="$2" derive_run "$FXW" 'f() { local _fdir=s; _FE_BUF=(); _affected_edge_token "$TK"; printf "%s" "${_FE_BUF[*]-}"; }; f' 2>&1)"
@@ -524,6 +531,7 @@ cases=$((cases + 1)); tok_row K13 '$REPO_ROOT/lib/helper.sh' lib/helper.sh
 cases=$((cases + 1)); tok_row K14 '${REPO_ROOT}/lib/helper.sh' lib/helper.sh
 cases=$((cases + 1)); tok_row K15 '$ROOT_DIR/lib/helper.sh' lib/helper.sh
 cases=$((cases + 1)); tok_row K16 'pkg.mod' pkg/mod.py
+cases=$((cases + 1)); tok_row K19 'pkg.sub.mod' pkg/sub/mod.py
 
 # ---- the bench: compare logic and dispatch ----------------------------------------------------------
 # A stream is N AFFECTED_SELECTED rows (label, bit, class, edges) and a summary whose of= is N.
@@ -946,9 +954,9 @@ fi
 cases=$((cases + 1))
 # The runner-changed fallback names the same two files by literal; they are coupled by name only, so the
 # equality is pinned here. Extract the literals from the `_aff_runner_in_diff` block by content anchor.
-_fb_lits="$(awk '/_aff_runner_in_diff=0/ {s=1} s && /grep -qF/ {print} s && /_aff_runner_in_diff=1/ {exit}' "$RUNNER" | grep -oE "grep -qF '[^']+'" | sed -E "s/grep -qF '([^']+)'/\1/" | LC_ALL=C sort | tr '\n' ' ')"
+_fb_lits="$(awk '/_aff_runner_in_diff=0/ {s=1} s && /"\$_diff_names" == / {print} s && /_aff_runner_in_diff=1/ {exit}' "$RUNNER" | grep -oE "== \*'[^']+'\*" | cut -d"'" -f2 | LC_ALL=C sort | tr '\n' ' ')"
 if [[ "$_fb_lits" == "$_leaf_lib" && -n "$_fb_lits" ]]; then
-  pass "A5: the two literals the runner-changed fallback greps equal CLOSURE_LEAF_FILES"
+  pass "A5: the two literals the runner-changed fallback looks for equal CLOSURE_LEAF_FILES"
 else
   fail "A5: fallback literals '${_fb_lits}' vs leaf set '${_leaf_lib}'"
 fi
@@ -1017,8 +1025,8 @@ cases=$((cases + 1))
 _d1h="$(d1_edges app/deep/t8.sh)"
 _g_old="    if [[ \"\$_cdt\" != *'\$'* ]]; then"
 _g_n="$(grep -cF -- "$_g_old" "$DERIVE_SRC")"
-_blk="$(cat "$DERIVE_SRC")"
-printf '%s\n' "${_blk/"$_g_old"/    if true; then}" > "$TESTROOT/derive-noguard.sh"
+# By line, not with ${text/pattern/}: bash 3.2 needs minutes for that on a text of this size.
+G_OLD="$_g_old" awk '$0 == ENVIRON["G_OLD"] { print "    if true; then"; next } { print }' "$DERIVE_SRC" > "$TESTROOT/derive-noguard.sh"
 _g_mut="$(DERIVE_BLOCK="$TESTROOT/derive-noguard.sh" d1_edges app/deep/t8.sh)"
 if [[ "$_g_n" == "1" ]] && ! cmp -s "$DERIVE_SRC" "$TESTROOT/derive-noguard.sh" \
    && [[ " $_d1h " != *" ^lib/real.sh "* && " $_g_mut " == *" ^lib/real.sh "* ]]; then
@@ -1733,13 +1741,333 @@ else
   fail "G1-M4: anchor=$_m4_n mutant edges '${_m4:0:160}' (fixed: '${_sut3:0:160}')"
 fi
 
+# ---- #14651: a tool that dies while the derive reads a file is never read as "no match" ------------------
+# Each stand-in is a script on PATH that fails on the call whose arguments hold <match> and hands every other call to the real
+# tool. It logs the hit outside the block under test: without the log line the row proves nothing. The snippets set
+# errexit themselves (derive_run does not), because that is how the runner runs the block.
+FXB="$TESTROOT/fxb"
+mkdir -p "$FXB/lib"
+assert_fixture_dir "$FXB"
+: > "$FXB/lib/helper.sh"; : > "$FXB/lib/second.sh"; : > "$FXB/lib/x.sh"
+printf '%s\n' 'load "lib/helper.sh"' 'V="lib/second.sh"' 'D=lib' 'bash "$V"' 'cat "$D/x.sh"' > "$FXB/all.sh"
+printf 'nothing here\n' > "$FXB/nomatch.sh"
+cp "$FXB/all.sh" "$FXB/two words.sh"
+awk 'BEGIN {for (i = 0; i < 20000; i++) print "load \"lib/helper.sh\" # " i}' > "$FXB/busy.sh"
+standin() { # standin <dir> <tool> <match> <command to run on a hit>
+  local _real; _real="$(command -v "$2")" || return 1
+  assert_fixture_dir "$1"
+  mkdir -p "$1"; : > "$1/log"
+  { printf '#!/usr/bin/env bash\ncase "$*" in *%q*) echo hit >> %q; %s ;; esac\nexec %q "$@"\n' "$3" "$1/log" "$4" "$_real"; } > "$1/$2"
+  chmod +x "$1/$2"
+}
+_brk_file='set -euo pipefail; _affected_reset_edges; _affected_file_edges "$BRK_ARG"; printf "%s|END" "$_AFF_FEED_BROKEN"'
+brk_row() { # brk_row <id> <tool> <match> <on hit> <file or path> <want mark> <snippet>
+  local _d="$TESTROOT/bin-$1" _got
+  standin "$_d" "$2" "$3" "$4" || { fail "$1: no $2 on PATH"; return 0; }
+  _got="$(BRK_ARG="$5" PATH="$_d:$PATH" derive_run "$FXB" "$7" 2>/dev/null)"
+  if [[ "$_got" == "$6|END" && -s "$_d/log" ]]; then pass "$1: $2 ($4) on $5 is recorded as '$6'"
+  else fail "$1: $2 ($4) on $5: got '${_got:0:160}' (want '$6|END'), stand-in hits $(grep -c hit "$_d/log")"; fi
+}
+_m_f1='load[[:space:]]+'; _m_f2='(declare[[:space:]]+-[a-zA-Z]+[[:space:]]+)?[A-Za-z_]'; _m_f3='[[:space:](&|;])('; _m_f4='[A-Za-z0-9_.$}{-]+)+'
+_kill='kill -KILL $$'
+cases=$((cases + 1)); brk_row B1 grep "$_m_f1" "$_kill" all.sh '137 all.sh' "$_brk_file"
+cases=$((cases + 1)); brk_row B2 grep "$_m_f2" "$_kill" all.sh '137 all.sh' "$_brk_file"
+cases=$((cases + 1)); brk_row B3 grep "$_m_f3" "$_kill" all.sh '137 all.sh' "$_brk_file"
+cases=$((cases + 1)); brk_row B4 grep "$_m_f4" "$_kill" all.sh '137 all.sh' "$_brk_file"
+cases=$((cases + 1)); brk_row B5 sed '(require|import)' "$_kill" all.sh '137 all.sh' "$_brk_file"
+cases=$((cases + 1)); brk_row B6 sort '-u' "$_kill" all.sh '137 all.sh' "$_brk_file"
+# Status 2 is grep's "could not read": an unreadable file proves nothing for root in a container, so the stand-in says it.
+cases=$((cases + 1)); brk_row B7 grep "$_m_f1" 'exit 2' all.sh '2 all.sh' "$_brk_file"
+cases=$((cases + 1)); brk_row B8 grep "$_m_f3" 'exit 2' all.sh '2 all.sh' "$_brk_file"
+# sed stops while grep still has much to write: grep dies of SIGPIPE (141), and the mark must name sed's status.
+cases=$((cases + 1)); brk_row B9 sed '(require|import)' 'exit 1' busy.sh '1 busy.sh' "$_brk_file"
+# The two tools outside the feeds: the path sed (a path sed decides because it is not ASCII) and the label tr.
+cases=$((cases + 1)); brk_row B10 sed '[^/][^/]*' "$_kill" $'a\303\251/../lib/x.sh' '137 my_file.sh' \
+  'set -euo pipefail; f() { local _f=my_file.sh; _affected_normpath "$BRK_ARG"; }; f; printf "%s|END" "$_AFF_FEED_BROKEN"'
+cases=$((cases + 1)); brk_row B11 sed '[^/][^/]*' "$_kill" $'a\303\251/../lib/x.sh' '137 unknown' \
+  'set -euo pipefail; _affected_normpath "$BRK_ARG"; printf "%s|END" "$_AFF_FEED_BROKEN"'
+_brk_cls='set -euo pipefail; TEST_GROUP=all; _affected_classify "$BRK_ARG" bash all.sh; printf "%s|END" "$_AFF_FEED_BROKEN"'
+cases=$((cases + 1)); brk_row B12 tr 'a-z A-Z' "$_kill" 'my label' '137 label:my?label' "$_brk_cls"
+# The FIRST failure is kept, a name is cleaned and capped, and the mark survives the next file.
+cases=$((cases + 1))
+_b13="$(derive_run "$FXB" 'set -euo pipefail; _affected_feed_broken "$(printf "a b\tc\n%0300d" 0)" 137; _affected_feed_broken other 2; _affected_reset_edges; _affected_file_edges all.sh; printf "%s|%s|END" "${_AFF_FEED_BROKEN:0:10}" "$(( ${#_AFF_FEED_BROKEN} <= 220 ))"' 2>/dev/null)"
+if [[ "$_b13" == "137 a?b?c?|1|END" ]]; then pass "B13: the first failure is kept with a cleaned, capped name"; else fail "B13: '${_b13:0:200}'"; fi
+# Must pass: no match in any feed, a name with a space, and every edge of a healthy read, all without a mark.
+cases=$((cases + 1))
+_b14="$(derive_run "$FXB" 'set -euo pipefail; for f in nomatch.sh "two words.sh" all.sh; do _affected_reset_edges; _affected_file_edges "$f"; printf "%s;" "${_AC_EDGES[*]-}"; done; printf "%s|END" "$_AFF_FEED_BROKEN"' 2>/dev/null)"
+if [[ "$_b14" == ";^lib/helper.sh ^lib/second.sh ^lib/x.sh;^lib/helper.sh ^lib/second.sh ^lib/x.sh;|END" ]]; then
+  pass "B14: a file without a match and a name with a space are healthy reads"
+else
+  fail "B14: '${_b14:0:240}'"
+fi
+
+# Receipt mode: a broken read or a missing helper ends with exit 2 and an ERROR line on stdout, which is all the linter keeps.
+# The suite named here has no edge but itself: print mode stops at the first edge.
+RCPT_SRC="$TESTROOT/receipt-block.sh"
+{ cat "$DERIVE_SRC"; awk '/^_affected_(feed_advice|emit_receipt)\(\) \{/ {s=1} s {print} /^\}$/ {s=0}' "$RUNNER"; } > "$RCPT_SRC"
+_rcpt='set -euo pipefail; _PRINT_AFFECTED=1; TEST_GROUP=all; eval "${RCPT_PRE:-:}"; _affected_emit_receipt my-suite bash nomatch.sh'
+cases=$((cases + 1))
+_b15="$(DERIVE_BLOCK="$RCPT_SRC" derive_run "$FXB" "$_rcpt" 2>/dev/null)"; _b15r=$?
+if [[ "$_b15r" == 0 && "$_b15" == $'AFFECTED_CLASS\tmy-suite\tunclassified' ]]; then pass "B15: receipt mode prints the class of a healthy read"; else fail "B15: rc=$_b15r '${_b15:0:200}'"; fi
+rcpt_row() { # rcpt_row <id> <on hit> <want status> <want text> <text that must be absent>
+  local _d="$TESTROOT/bin-$1" _got _rc=0
+  standin "$_d" grep "$_m_f1" "$2" || { fail "$1: no grep on PATH"; return 0; }
+  _got="$(PATH="$_d:$PATH" DERIVE_BLOCK="$RCPT_SRC" derive_run "$FXB" "$_rcpt" 2>/dev/null)" || _rc=$?
+  if [[ "$_rc" == 2 && -s "$_d/log" && "$_got" == "ERROR: affected derive failed: status $3 while reading nomatch.sh; the --print-affected-set flag is present and no classification is wrong; "*"$4"* \
+     && "$_got" != *"$5"* && "$_got" != *"goes on as the full battery"* && "$_got" != *AFFECTED_CLASS* && "$_got" != *$'\n'* ]]; then
+    pass "$1: receipt mode exits 2 and names the file, status $3 and the action"
+  else fail "$1: rc=$_rc '${_got:0:400}'"; fi
+}
+cases=$((cases + 1)); rcpt_row B16 "$_kill" 137 'run the same command again, once' 'could not be read or processed'
+cases=$((cases + 1)); rcpt_row B17 'exit 2' 2 '(status 2); run the same command once more. If the same status and file come back, it is a real fault' 'killed by signal'
+# A shell can see any status up to 255; only 129 to 192 are signals.
+cases=$((cases + 1)); rcpt_row B28 'exit 255' 255 '(status 255); run the same command once more' 'killed by signal'
+cases=$((cases + 1))
+_b18r=0; _b18="$(RCPT_PRE='unset -f _affected_split' DERIVE_BLOCK="$RCPT_SRC" derive_run "$FXB" "$_rcpt" 2>/dev/null)" || _b18r=$?
+if [[ "$_b18r" == 2 && "$_b18" == "ERROR: affected derive failed: _affected_split is not defined" ]]; then pass "B18: receipt mode without the split helper exits 2 and prints no class"; else fail "B18: rc=$_b18r '${_b18:0:200}'"; fi
+
+# B19 census: every external command the block starts must report through the mark. The scan reads the block as shell text (quotes,
+# escapes and comments skipped) and reports the substitutions, pipes, here-strings and input redirects it finds, and the commands it names.
+# It finds a forgotten check; it proves nothing. Not seen, for example: a command held in a variable, in quotes or right behind a `)`, a
+# tool outside its list, a helper defined outside the block, a second command inside a reviewed substitution, and a pipe that reads like
+# a `case` pattern (`a|b ... )`).
+CENSUS="$TESTROOT/census.py"
+cat > "$CENSUS" <<'PY'
+import re, sys
+s = open(sys.argv[1], encoding="utf-8", errors="surrogateescape").read()
+need_a = len(sys.argv) > 2
+TOOLS = {"grep","sed","awk","sort","tr","cut","cat","head","tail","git","find","xargs","wc","uniq","python3","dirname","basename",
+         "jq","perl","rg","comm","eval","source",".","mapfile","readarray","coproc"}
+out, noarm = [], []
+stack = []            # one entry per open $( : [start index in out, saved double-quote state]
+i, n, dq, test = 0, len(s), False, False
+def word(k):
+    # The command's own name: assignments before it are skipped, and so are a leading backslash and a directory.
+    m = re.match(r"""\s*(?:[A-Za-z_]\w*=(?:"[^"]*"|'[^']*'|[^\s"'$|;)]*)\s+)*([^\s"'$|;)]+)""", s[k:])
+    return name(m.group(1)) if m else "?"
+def name(w): return w.lstrip("\\").rsplit("/", 1)[-1]
+def arith_end(k):         # k is just behind `((`; returns the index behind the matching `))`
+    d = 2
+    while d: d += {"(": 1, ")": -1}.get(s[k], 0); k += 1
+    return k
+while i < n:
+    c = s[i]
+    if not stack and not dq and not test and (i == 0 or s[i-1] in " \t\n;&!("):
+        m = re.match(r"\\?[A-Za-z0-9_./-]+", s[i:])
+        if m and name(m.group(0)) in TOOLS and s[i+m.end():i+m.end()+1] not in ("=", ")") and (m.group(0) != "." or s[i+1:i+2].isspace()):
+            out.append("bare:" + name(m.group(0))); i += m.end(); continue
+    if c == "\\": i += 2; continue
+    if not dq and c == "'":
+        i = s.index("'", i + 1) + 1; continue
+    if not dq and s.startswith("$'", i):
+        i += 2
+        while s[i] != "'": i += 2 if s[i] == "\\" else 1
+        i += 1; continue
+    if c == '"': dq = not dq; i += 1; continue
+    if s.startswith("$((", i) or (not dq and not test and s.startswith("((", i)):
+        e = arith_end(s.index("((", i) + 2)
+        if s[e-2:e] == "))":       # else a subshell that starts with a subshell: `((cmd); cmd)`
+            if re.search(r"\$\((?!\()|`", s[i:e]): out.append("command-in-arithmetic")
+            i = e; continue
+    if s.startswith("$(", i):
+        out.append("$(" + word(i + 2)); stack.append([dq, word(i + 2)]); dq = False; i += 2; continue
+    if c == "`": out.append("backtick"); i += 1; continue
+    if dq: i += 1; continue
+    if c == "#" and (i == 0 or s[i-1] in " \t\n;"):
+        i = s.find("\n", i); i = n if i < 0 else i; continue
+    if s.startswith("[[ ", i): test = True; i += 3; continue
+    if s.startswith(" ]]", i): test = False; i += 3; continue
+    if test: i += 1; continue
+    if s.startswith("<<<", i): out.append("<<<"); i += 3; continue
+    if s.startswith("<(", i) or s.startswith(">(", i): out.append("<("); i += 2; continue
+    if s.startswith("<<", i): out.append("<<"); i += 2; continue
+    if c == "<": out.append("<"); i += 1; continue
+    if s.startswith("||", i): i += 2; continue
+    if c == "|":
+        # `a|b)` in a `case` is a pattern: one word up to the `|`, counted from the line start, ` in ` or `;;`, and a `)` later on.
+        eol = s.find("\n", i); head = re.sub(r"\"[^\"]*\"|'[^']*'", "Q", s[s.rfind("\n", 0, i) + 1:i])
+        head = re.split(r" in |;;", head)[-1]
+        if not (re.match(r"\s*\S*$", head) and ")" in s[i:eol]): out.append("|" + word(i + 1))
+        i += 1; continue
+    if c == "(" and stack: stack.append(None); i += 1; continue
+    if c == ")" and stack:
+        top = stack.pop(); i += 1
+        if top is not None:
+            dq = top[0]
+            # compgen is a builtin that reads the shell's own names; its status 1 means "none".
+            if top[1] != "compgen" and not re.match(r'"?(\\\n|\s)*\|\|\s*(\{\s*)?_affected_feed_broken ', s[i:]): noarm.append(s[max(0, i-60):i].replace("\n", " "))
+        continue
+    if not stack:
+        m = re.match(r"[A-Za-z0-9_]+", s[i:])
+        if m: i += len(m.group(0)); continue
+    i += 1
+if stack or dq or test: print("UNBALANCED")
+if need_a:
+    for m in re.finditer(r'grep\s+(-\S+)[^\n]*"\$_f"', s):
+        if "a" not in m.group(1): print("no -a:", m.group(0)[:60])
+for x in noarm: print("no arm:", x)
+print(" ".join(out))
+PY
+# The three `eval`s read one shell variable or array by its name; they start nothing.
+_cen_want='bare:eval $(printf |sed $(compgen $(compgen bare:eval bare:eval $(grep |sed $(grep $(grep $(grep |sort $(printf |tr'
+cases=$((cases + 1))
+_cen="$(python3 -I "$CENSUS" "$DERIVE_SRC" need-a 2>&1)"
+if [[ "$_cen" == "$_cen_want" ]]; then pass "B19: every command that the scan finds in the derive block is on the reviewed list and reports a failure, and each grep that reads a file has -a"; else fail "B19: $(printf '%s' "${_cen:0:900}" | head -20)"; fi
+# B20: the scan sees what it is there for. Each line below, added to the block, must change its answer.
+cases=$((cases + 1))
+_b20=""; _b20n=0
+while IFS= read -r _cl; do
+  _b20n=$((_b20n + 1))
+  { cat "$DERIVE_SRC"; printf '_x_new() {\n%s\n}\n' "$_cl"; } > "$TESTROOT/census-mut.sh"
+  [[ "$(python3 -I "$CENSUS" "$TESTROOT/census-mut.sh" 2>&1)" != "$_cen" ]] || _b20+="[$_cl]"
+done <<'MUT'
+  x="$(cut -f1 "$_f")"
+  x="$(grep q "$_f")" || true
+  while read -r l; do :; done < <(cat "$_f")
+  read -r x <<< "$_f"
+  printf '%s' "$_f" | wc -c
+  printf '%s' "$_f"|wc -c
+  x=`cat "$_f"`
+  if grep -q x "$_f"; then :; fi
+  if /usr/bin/grep -q x "$_f"; then :; fi
+  \grep -q x "$_f"
+  LC_ALL=C command grep -q x "$_f"
+  jq . "$_f"
+  perl -ne 1 "$_f"
+  rg x "$_f"
+  comm a b
+  eval "$_f"
+  source "$_f"
+  . "$_f"
+  coproc wait
+  mapfile -t x
+  readarray -t x
+  while read -r l; do :; done < "$_f"
+  read -r x <"$_f"
+  read -r x <<EOT
+  ((grep -q x "$_f"); true)
+  ((grep x "$_f" | cat) && :)
+MUT
+if [[ -z "$_b20" && "$_b20n" == 26 ]]; then pass "B20: the scan reports a new command in each of $_b20n spellings"; else fail "B20: unseen: '$_b20' (rows $_b20n)"; fi
+
+# B21: only an identifier enters the variable map on the fast path. The real grep lets no other line through, so a stand-in hands
+# them over and the regexes (which stay the definition) must refuse them.
+cases=$((cases + 1))
+_b21d="$TESTROOT/bin-B21"
+standin "$_b21d" grep "$_m_f2" "printf 'A\\001B=\"x\"\\n1A=\"x\"\\nA-B=\"x\"\\n=\"x\"\\nOK=\"y\"\\n'; exit 0"
+awk '/^  # Index the map for _affected_resolve_vars/ {print "  for (( _k=0; _k<${#_vn[@]}; _k++ )); do printf \"%s=%s;\" \"${_vn[$_k]}\" \"${_vv[$_k]}\"; done; return 0"} {print}' "$DERIVE_SRC" > "$FXB/map-src.sh"
+_b21="$(PATH="$_b21d:$PATH" DERIVE_BLOCK="$FXB/map-src.sh" derive_run "$FXB" 'set -euo pipefail; _affected_file_edges_uncached all.sh' 2>/dev/null)"
+if [[ "$_b21" == "OK=y;" && -s "$_b21d/log" ]]; then pass "B21: a name part that is no identifier does not enter the variable map"; else fail "B21: map $(printf '%q' "${_b21:0:200}")"; fi
+
+# ---- #14651: the split helper, and "is this path in the diff" without a temp file --------------------------
+cases=$((cases + 1))
+_b22="$(cd "$FXB" && bash -c 'set -euo pipefail; source "$1"; o="$-"; _affected_split $'"'"'*\n\na b\tc\n'"'"' $'"'"'\n'"'"'; printf "%s:" "${#_ASL[@]}" "${_ASL[@]}"; [[ "$-" == "$o" ]] && printf same; set -f; o="$-"; _affected_split "* x" " "; [[ "$-" == "$o" ]] && printf same; _affected_split "" " "; printf ":%s" "${#_ASL[@]}"; [[ "$IFS" == $'"'"' \t\n'"'"' ]] && printf ":ifs"' _ "$REPO_ROOT/scripts/lib/affected-glob.sh" 2>&1)"
+if [[ "$_b22" == $'2:*:a b\tc:samesame:0:ifs' ]]; then pass "B22: the split helper globs nothing and leaves the shell options and IFS alone"; else fail "B22: $(printf '%q' "${_b22:0:200}")"; fi
+DEH_SRC_F="$TESTROOT/deh.sh"
+awk '/^_diff_edge_hit\(\) \{/ {s=1} s {print} s && /^\}$/ {exit}' "$RUNNER" > "$DEH_SRC_F"
+# deh_notmp <edge>: "HERE=<0|1> HIT=<0|1>", in a shell that can write no file at all. HERE says whether a here-string of this size
+# still works there: the row proves nothing unless it does not. The answer goes out through a pipe, never through a file.
+deh_notmp() {
+  bash -c '
+    set -uo pipefail
+    source "$1"; eval "$(cat "$2")"
+    _NL=$'"'"'\n'"'"'; _DEH_SRC=""; _DEH_N=""
+    _diff_names="$(awk "BEGIN {for (i = 0; i < 4000; i++) print \"some/long/directory/name/file-number-\" i \".txt\"}")"
+    _diff_names+="${_NL}kb/deep/hit.sh${_NL}top-hit.sh"
+    trap "" XFSZ; ulimit -f 0
+    here=0; hit=0
+    { [[ "$(cat <<< "$_diff_names" | wc -c)" -gt 1000 ]] && here=1; } 2>/dev/null
+    _diff_edge_hit "$3" 2>/dev/null && hit=1
+    printf "HERE=%s HIT=%s" "$here" "$hit"' _ "$REPO_ROOT/scripts/lib/affected-glob.sh" "$DEH_SRC_F" "$1" 2>/dev/null | cat
+}
+deh_row() { # deh_row <id> <edge> <want HIT>
+  local _got; _got="$(deh_notmp "$2")"
+  if [[ "$_got" == "HERE=0 HIT=$3" ]]; then pass "$1: with no temp file, $2 answers $3"; else fail "$1: $2: '${_got:0:120}' (want 'HERE=0 HIT=$3')"; fi
+}
+cases=$((cases + 1)); deh_row B23 'glob:kb/*.sh' 1
+cases=$((cases + 1)); deh_row B24 'glob:top-*.sh' 1
+cases=$((cases + 1)); deh_row B25 'glob:kb/*.md' 0
+cases=$((cases + 1)); deh_row B26 'glob:top-*.md' 0
+# B27: a lib that lacks either helper must answer "touched": a missing classifier may widen a selection, never narrow it.
+cases=$((cases + 1))
+_b27="$(for _fn in _affected_glob_split _affected_split; do bash -c 'set -uo pipefail; source "$1"; eval "$(cat "$2")"; _NL=$'"'"'\n'"'"'; _DEH_SRC=""; _DEH_N=""; _diff_names="a/b.txt"; unset -f "$3"; _diff_edge_hit "glob:kb/*.sh" 2>/dev/null; printf "%s;" "$?"' _ "$REPO_ROOT/scripts/lib/affected-glob.sh" "$DEH_SRC_F" "$_fn"; done)"
+if [[ "$_b27" == "0;0;" ]]; then pass "B27: without either helper a glob edge counts as touched"; else fail "B27: '${_b27:0:80}' (want '0;0;')"; fi
+
+# ---- #14651: a NUL byte hides nothing -----------------------------------------------------------------------
+# One file per feed, so that a feed without `-a` cannot hide behind another one that finds the same path. Each file ends in a NUL
+# byte, which makes GNU grep call the whole file binary; `plain-` is the same text without it.
+FXN="$TESTROOT/fx-nul"
+mkdir -p "$FXN/lib"; assert_fixture_dir "$FXN"
+printf 'echo x\n' > "$FXN/lib/x.sh"; printf 'load y\n' > "$FXN/lib/y.bash"; printf 'export {};\n' > "$FXN/lib/z.ts"
+nul_row() { # nul_row <id> <file name> <text> <wanted edges>
+  local _n="$FXN/$2" _p="$FXN/plain-$2" _a _b
+  printf '%s' "$3" > "$_p"; { printf '%s' "$3"; printf '# \0\n'; } > "$_n"
+  _a="$(derive_run "$FXN" "_affected_reset_edges; _affected_file_edges '$2'; printf '%s ' \${_AC_EDGES[@]+\"\${_AC_EDGES[@]}\"}" 2>&1)"
+  _b="$(derive_run "$FXN" "_affected_reset_edges; _affected_file_edges 'plain-$2'; printf '%s ' \${_AC_EDGES[@]+\"\${_AC_EDGES[@]}\"}" 2>&1)"
+  if [[ "$(LC_ALL=C tr -dc '\000' < "$_n" | wc -c)" -eq 1 && "$_a" == "$4" && "$_b" == "$4" ]]; then
+    pass "$1: $2 has the same edges with and without a NUL byte"
+  else
+    fail "$1: $2: with NUL '${_a:0:200}', without '${_b:0:200}' (want '$4')"
+  fi
+}
+cases=$((cases + 1)); nul_row N1 load.bats $'load \'lib/y.bash\'\n' '^lib/y.bash '
+cases=$((cases + 1)); nul_row N2 imp.ts $'import { z } from \'./lib/z.ts\';\n' '^lib/z.ts '
+cases=$((cases + 1)); nul_row N4 run.sh $'bash lib/x.sh\n' '^lib/x.sh '
+cases=$((cases + 1)); nul_row N5 cat.sh $'cat "$HERE/lib/x.sh"\n' '^lib/x.sh '
+# NB1: here the byte sits on the matched line itself. bash drops it and warns; the warning must not reach the user. (The feed for
+# invocations and the one for assignments: in the feed for loads, sed has already cut the line behind the name.)
+cases=$((cases + 1))
+printf 'VN="lib/none.sh" # \0\nbash lib/x.sh # \0\n' > "$FXN/same-line.sh"
+_n6="$(derive_run "$FXN" '_affected_reset_edges; _affected_file_edges same-line.sh; printf "%s|%s|END" "${_AC_EDGES[*]-}" "$_AFF_FEED_BROKEN"' 2>&1)"
+if [[ "$_n6" == '^lib/x.sh||END' ]]; then pass "NB1: a NUL byte on the matched line keeps the edge and prints nothing"; else fail "NB1: '${_n6:0:200}'"; fi
+# NB2: a byte that is no valid UTF-8 on the matched line. In a UTF-8 locale `.` in sed does not match it, so sed left the tail on the
+# name. The instrument is the locale: without one that reads UTF-8 the row proves nothing.
+_utf8="$_r3d_loc"
+_n7c=""; [[ -z "$_utf8" ]] || _n7c="$(printf 'a\377\n' | LC_ALL="$_utf8" sed -E 's/a.*/x/' 2>/dev/null | od -An -tx1 | tr -d ' \n')" || _n7c=""
+_n8c=""; [[ -z "$_utf8" ]] || _n8c="$(printf 'a \377\n' | LC_ALL="$_utf8" grep -acE '[[:space:]][^[:space:]]' 2>/dev/null)" || true
+if [[ "$_n7c" != 78ff0a ]]; then
+  skip_or_fail "NB2" "a UTF-8 locale in which sed does not match an invalid byte"
+else
+  cases=$((cases + 1))
+  printf 'load "lib/y.bash" # \377\n' > "$FXN/latin.bats"
+  _n7="$(LC_ALL="$_utf8" derive_run "$FXN" '_affected_reset_edges; _affected_file_edges latin.bats; printf "%s|%s|END" "${_AC_EDGES[*]-}" "$_AFF_FEED_BROKEN"' 2>&1)"
+  if [[ "$_n7" == '^lib/y.bash||END' ]]; then pass "NB2: an invalid byte on the matched line keeps the edge under $_utf8"; else fail "NB2: '${_n7:0:200}'"; fi
+fi
+# NB3: the byte is the first one behind the invocation word. `[^[:space:]]` in grep does not match it there, so grep skipped the line.
+if [[ "$_n8c" != 0 ]]; then
+  skip_or_fail "NB3" "a UTF-8 locale in which grep does not match an invalid byte"
+else
+  cases=$((cases + 1))
+  printf 'bash \377t.sh lib/x.sh\n' > "$FXN/first-byte.sh"
+  _n8="$(LC_ALL="$_utf8" derive_run "$FXN" '_affected_reset_edges; _affected_file_edges first-byte.sh; printf "%s|%s|END" "${_AC_EDGES[*]-}" "$_AFF_FEED_BROKEN"' 2>&1)"
+  if [[ "$_n8" == '^lib/x.sh||END' ]]; then pass "NB3: an invalid byte behind the invocation word keeps the edges of the line under $_utf8"; else fail "NB3: '${_n8:0:200}'"; fi
+fi
+# N3: the assignment feed only fills the variable map, and the feeds that use the map read the same file; so the row reads the map.
+cases=$((cases + 1))
+printf 'NV="lib/x.sh"\n# \0\n' > "$FXN/var.sh"
+cp "$FXB/map-src.sh" "$FXN/map-src.sh"
+_n3="$(DERIVE_BLOCK="$FXN/map-src.sh" derive_run "$FXN" '_affected_file_edges_uncached var.sh' 2>&1)"
+if [[ "$(LC_ALL=C tr -dc '\000' < "$FXN/var.sh" | wc -c)" -eq 1 && "$_n3" == "NV=lib/x.sh;" ]]; then pass "N3: an assignment in a file with a NUL byte enters the variable map"; else fail "N3: map $(printf '%q' "${_n3:0:200}")"; fi
+
+# ---- #14651: an unquoted cd target -----------------------------------------------------------------------------
+# The pattern takes everything up to the `&&`, so an unquoted target came with a blank or a redirect behind it and named no directory.
+cd_row() { # cd_row <id> <assignment> <wanted edges>
+  printf '%s\nbash "$R/x.sh"\n' "$2" > "$FXN/cd-$1.sh"
+  local _a; _a="$(derive_run "$FXN" "_affected_reset_edges; _affected_file_edges 'cd-$1.sh'; printf '%s ' \${_AC_EDGES[@]+\"\${_AC_EDGES[@]}\"}" 2>&1)"
+  if [[ "$_a" == "$3" ]]; then pass "$1: $2 leads to lib/x.sh"; else fail "$1: $2: '${_a:0:200}' (want '$3')"; fi
+}
+cases=$((cases + 1)); cd_row U1 'R="$(cd lib && pwd)"' '^lib/x.sh '
+cases=$((cases + 1)); cd_row U2 'R="$(cd lib 2>/dev/null && pwd)"' '^lib/x.sh '
+cases=$((cases + 1)); cd_row U3 'R="$(cd "lib" 2>/dev/null && pwd)"' '^lib/x.sh '
+cases=$((cases + 1)); cd_row U4 'R="$(cd lib 2>&1 && pwd -P)"' '^lib/x.sh '
+
 # ---- verdict accounting -----------------------------------------------------------------------------
 echo ""
 if (( PASS + FAIL != cases )); then
   echo "[FATAL] verdict mismatch: PASS($PASS)+FAIL($FAIL) != cases($cases) — a row was skipped" >&2
   exit 2
 fi
-MIN_CASES=192
+MIN_CASES=233
 if (( cases + SKIPPED < MIN_CASES )); then
   echo "[FATAL] only $cases cases ran (+$SKIPPED skipped) — below the $MIN_CASES floor" >&2
   exit 2

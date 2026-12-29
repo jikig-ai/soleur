@@ -46,6 +46,16 @@ const streams = (entries: [DomainLeaderId, string][]): Map<DomainLeaderId, strin
   new Map(entries);
 
 describe("activity trail — superseded-step append", () => {
+  test("a text that a retry withdrew leaves no trace in the trail (#14551)", () => {
+    const stream = (messages: ChatMessage[], content: string) =>
+      applyStreamEvent(messages, streams([[CC, "stream-cc_router-1"]]), { type: "stream", leaderId: CC, content } as any).messages;
+    const start = [liveBubble(CC, { content: "Refused half answer.", toolLabel: undefined })];
+    const m = stream(stream(start, ""), "New answer.")[0] as any;
+    expect([m.content, m.activity ?? []]).toEqual(["New answer.", []]);
+    // Control: a text that another one replaces does go into the trail.
+    expect((stream(start, "New answer.")[0] as any).activity.map((a: any) => a.label)).toEqual(["Refused half answer."]);
+  });
+
   test("tool_use pushes the prior toolLabel into activity with tool kind", () => {
     const prev = [liveBubble()];
     const r = applyStreamEvent(prev, streams([[CC, "stream-cc_router-1"]]), {
