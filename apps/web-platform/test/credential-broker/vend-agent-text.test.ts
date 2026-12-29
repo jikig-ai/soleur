@@ -25,7 +25,7 @@ const LFS_GET = "/usr/local/lib/soleur/lfs-get <oid> <size> <ext>";
 const SIGNED = "copywriter signed off 2026-12-26";
 /** The way out for a pull request (#14892; signed in the copy deck, 2026-12-29), written out once: every text must carry exactly this. */
 const OPEN_PR =
-  "To open a pull request, push the branch first. Then write the description to a file with the Write tool, not with the shell, and run `gh api -X POST repos/{owner}/{repo}/pulls -f title='<title>' -f head='<branch>' -f base='<base>' -F body=@'<file>' --jq .html_url`. The workspace Owner must approve it. If the Owner denies it, tell the user, ask what they want instead, and wait for the answer.";
+  "To open a pull request, push the branch first. If your instructions have the section `GitHub access in this session`, make its two checks next and follow its rules for `<base>` and apostrophes. Then write the description to a file with the Write tool, not with the shell, and run `gh api -X POST repos/{owner}/{repo}/pulls -f title='<title>' -f head='<branch>' -f base='<base>' -F body=@'<file>' --jq .html_url`. The workspace Owner must approve it. If the Owner denies it, tell the user, ask what they want instead, and wait for the answer.";
 const DECK_PATH = resolve(__dirname, "../../../../knowledge-base/product/design/approvals/credential-vend-copy-deck.md");
 
 describe("VEND_REASONS widening (AC-A20)", () => {
@@ -83,8 +83,8 @@ describe("agent text map (AC-A6 exhaustiveness)", () => {
   it("every wait or repeat reason ends the loop (CTO F58)", () => {
     expect(vendAgentText("pending", {})).toMatch(/Tell the user and stop; do not retry in a loop\./);
     expect(vendAgentText("no-approval", {})).toMatch(/stop; do not retry in a loop\./);
-    expect(vendAgentText("no-approval", { kind: "git-push", afterUsedApproval: true })).toMatch(/If GitHub rejected the first attempt, do not retry it/);
-    expect(vendAgentText("no-approval", { kind: "rest", afterUsedApproval: true })).toMatch(/If GitHub rejected the first attempt and the cause is not fixed, tell the user .* and stop\. .* and stop\. Otherwise .* and stop\./);
+    expect(vendAgentText("no-approval", { kind: "git-push", afterUsedApproval: true })).toMatch(/If GitHub rejected the first attempt and the cause is not fixed, tell the user .* and stop\. Otherwise .* and stop; retry the same command unchanged only after the Owner decides\.$/);
+    expect(vendAgentText("no-approval", { kind: "rest", afterUsedApproval: true })).toMatch(/If GitHub rejected the first attempt with an HTTP 4xx error and the cause is not fixed, tell the user .* and stop\. .* and stop\. Otherwise .* and stop; retry the same command unchanged only after the Owner decides\.$/);
     expect(vendAgentText("consume-failed", {})).toMatch(/If it fails again for the same command, stop and tell the user\.$/);
   });
 
@@ -633,13 +633,33 @@ describe("PR-3e: the agent prompt sections, and rules for every text", () => {
     expect([...at].sort((a, b) => a - b)).toEqual(at);
     // The rules that protect an approval. An edit of the text and the deck together would pass the comparison with the deck.
     for (const rule of [
+      "`<base>` is the branch the user wants the changes to go into, if they named one, or else the default branch: ",
+      "Before you push, if you can see locally that the branch has no commits that `<base>` lacks, do not push:",
+      "In the commands of these two checks only, write `#`, `&`, `+`, `;`, `{` and `}` in a branch name as `%23`, `%26`, `%2B`, `%3B`, `%7B` and `%7D`.",
       "must print a number above 0. A 0 means there is nothing to open: tell the user and stop.",
-      "must print nothing. If it prints an address, that pull request is already open: give the address to the user and stop.",
+      "If one has your `<base>`, it is already open: give the address to the user and stop.",
+      "If one has another base and the user did not name a base, give the address to the user and ask before you go on.",
+      "Keep the single quotes, and write an apostrophe inside them as `'\\''`.",
       "The first run opens no pull request: it shows an approval card.",
-      "run the exact same command once more, and do not change the file before that.",
-      "If GitHub rejects that run, tell the user what GitHub said and stop: do not run it again until the cause is fixed and the user asks.",
+      "After the Owner approves, run the exact same command once more, and do not change the file before that.",
+      "tell the user what GitHub said and stop: do not run it again until the cause is fixed and the user asks.",
+      "If there is no answer, or an HTTP 5xx error, the pull request may be open: make the second check again.",
+      "If that check prints no pull request into your `<base>`, tell the user and ask before you run the command again.",
       "If the Owner denies it, tell the user, ask what they want instead, and wait for the answer.",
     ]) expect(bullet).toContain(rule);
+  });
+
+  // The session row proves these against a stub; here a swap of the two branches, or a second filter, is seen without it.
+  it("the two checks ask GitHub for what the branch adds to the base, and for its open pull requests into every base", () => {
+    expect(NEW_COMMITS_COMMAND).toContain("/compare/<base>...<branch>'");
+    expect(OPEN_PRS_COMMAND).toContain("/pulls?head={owner}%3A<branch>'");
+    expect(OPEN_PRS_COMMAND).toContain(".base.ref");
+  });
+
+  it("every name in a push command is in single quotes: a branch may be called `fix$(pwd)`", () => {
+    const pushes = ALL.flatMap((t) => [...t.matchAll(/`git push origin ([^`]*)`/g)].map((m) => m[1]));
+    expect(pushes.length).toBeGreaterThan(3);
+    for (const p of pushes) expect(p.replace(/'[^']*'/g, "")).not.toContain("<");
   });
 
   it("no command puts a colon before a value: gh reads `:owner`, `:repo` and `:branch` as placeholders", () => {
@@ -657,11 +677,14 @@ describe("PR-3e: the agent prompt sections, and rules for every text", () => {
     expect(opening).toContain("any earlier example that uses `gh issue view` or `gh pr create`");
   });
 
-  it("no-approval after a used approval: a request is told of the new card in every case, because a repeat always files one", () => {
+  it("no-approval after a used approval: both kinds are told of the new card first, because a repeat always files one", () => {
     const text = (kind: "git-push" | "rest") => vendAgentText("no-approval", { kind, afterUsedApproval: true });
-    expect(text("rest")).toContain("It does not cover a second attempt, so a new approval card is now in this conversation. If ");
-    expect(text("rest").match(/the Owner can deny the new card, and stop\./g)).toHaveLength(2);
-    expect(text("git-push")).toContain("Otherwise a new approval card is now in this conversation");
+    for (const kind of ["rest", "git-push"] as const) {
+      expect(text(kind)).toContain("It does not cover a second attempt, so a new approval card is now in this conversation. If GitHub rejected the first attempt");
+      // A denial blocks the same request for an hour, also after the cause is fixed.
+      expect(text(kind)).toContain("the Owner can leave the new card undecided until it is fixed, and stop.");
+    }
+    expect(text("rest")).toContain("If the first attempt ended in any other way, including an HTTP 5xx error or no answer, read what is on GitHub now: if the change is there, tell the user it is already done and that the Owner can deny the new card, and stop.");
   });
 
   it("every deck row that is not superseded is signed: none says a sign-off is owed", () => {

@@ -32,7 +32,7 @@
  * failed row, 2 on a harness error, 64 on usage. Rows that need real GitHub report `skipped` without
  * `EGRESS_MEASURE_GITHUB_TOKEN` (measure.test.sh writes it to a 0600 file and passes `EGRESS_MEASURE_GITHUB_TOKEN_FILE`) unless `EGRESS_MEASURE_REQUIRE_REAL=1` (the workflow sets both), which makes a skip a failure.
  */
-import { execFile, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { closeSync, constants as fsConstants, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from "node:fs";
 import http2 from "node:http2";
@@ -289,8 +289,25 @@ const noteFile = (repo: string) => `synthesized \u001b[31mfile\u001b[0m of ${rep
 /** Whether a command printed `text`, which has a colour code: gh prints nothing of it without `--allow-escape-sequences` (#14892). */
 const printsColoured = (output: string, text: string) => output.startsWith(text.split("\u001b")[0]) && output.includes((text.split("\u001b[0m")[1] ?? text).trimEnd());
 /** The file that holds a branch of a stub repository, and the commit it names; null for a branch that was never pushed (#14892). */
-const branchFile = (repo: string, branch: string) => join(S.work, "git", `${repo}.git`, "refs", "heads", branch);
-const branchCommit = (repo: string, branch: string) => (branch !== "" && existsSync(branchFile(repo, branch)) ? readFileSync(branchFile(repo, branch), "utf8").trim() : null);
+const bareRepo = (repo: string) => join(S.work, "git", `${repo}.git`);
+const branchFile = (repo: string, branch: string) => join(bareRepo(repo), "refs", "heads", branch);
+/** The commit of a pushed branch, or null: also for a name that is no text, and for a folder of branches such as `release`. */
+const branchCommit = (repo: string, branch: Json) => {
+  if (typeof branch !== "string" || branch === "") return null;
+  try {
+    return readFileSync(branchFile(repo, branch), "utf8").trim();
+  } catch {
+    return null;
+  }
+};
+/** GitHub's `ahead_by`: the commits `tip` has and `base` lacks, so the order of the two counts. Null when git cannot tell. */
+const commitsAhead = (repo: string, base: string, tip: string) => {
+  try {
+    return Number(execFileSync("git", ["--git-dir", bareRepo(repo), "rev-list", "--count", `${base}..${tip}`], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }));
+  } catch {
+    return null;
+  }
+};
 const pullAddress = (repo: string, n: number) => `https://github.com/${repo}/pull/${n}`;
 const isOwn = (repo: string) => repo.toLowerCase().startsWith("o/");
 /** Whether GitHub would show `repo` to this request: a public one always, one of the session's own only with the token. */
@@ -331,7 +348,7 @@ function openPullReply(q: StubRequest, repo: string): StubReply {
   const sent = parseJsonObject(q.body);
   if (sent === null) return jsonReply(400, { message: "Problems parsing JSON", status: "400" });
   const rejected = (error: { [k: string]: Json }) => jsonReply(422, { message: "Validation Failed", errors: [{ resource: "PullRequest", ...error }], documentation_url: "https://docs.github.com/rest/pulls/pulls#create-a-pull-request", status: "422" });
-  for (const field of ["head", "base"]) if (branchCommit(repo, String(sent[field] ?? "")) === null) return rejected({ field, code: "invalid" });
+  for (const field of ["head", "base"]) if (branchCommit(repo, sent[field]) === null) return rejected({ field, code: "invalid" });
   if (S.pulls.some((p) => p.head === sent.head && p.base === sent.base)) return rejected({ code: "custom", message: `A pull request already exists for ${repo.split("/")[0]}:${String(sent.head)}.` });
   S.pulls.push(sent);
   return jsonReply(201, { number: S.pulls.length, state: "open", html_url: pullAddress(repo, S.pulls.length) });
@@ -413,16 +430,17 @@ function apiReply(q: StubRequest): StubReply | null {
   if (rest === "actions/runs/31/jobs") return jsonReply(200, { total_count: 2, jobs: q.query.get("per_page") === "100" ? [{ id: 7, name: "test", status: "completed", conclusion: "failure" }, { id: 8, name: "lint", status: "in_progress", conclusion: null }] : [] });
   if (rest === "compare/main...feature") return jsonReply(200, { status: "ahead", ahead_by: 1, html_url: `https://github.com/${repo}/compare/main...feature` });
   if (rest === "") return jsonReply(200, { full_name: repo, default_branch: "main" });
-  const compared = /^compare\/(.+)\.\.\.(.+)$/.exec(rest)?.slice(1).map((name) => name.replace(/%(?:23|25|26|2B)/gi, (c) => decodeURIComponent(c)));
+  const compared = /^compare\/(.+)\.\.\.(.+)$/.exec(rest)?.slice(1).map((name) => name.replace(/%(?:23|26|2B|3B|7B|7D)/gi, (c) => decodeURIComponent(c)));
   if (compared) {
     const [base, tip] = [branchCommit(repo, compared[0]), branchCommit(repo, compared[1])];
-    return base === null || tip === null ? API_NOT_FOUND : jsonReply(200, { status: base === tip ? "identical" : "ahead", ahead_by: base === tip ? 0 : 1 });
+    const ahead = base === null || tip === null ? null : commitsAhead(repo, base, tip);
+    return ahead === null ? API_NOT_FOUND : jsonReply(200, { ahead_by: ahead });
   }
   // The filters as GitHub reads them: `head` is `owner:branch`, and without `base` every base matches.
   const [head, into] = [q.query.get("head"), q.query.get("base")];
   if (rest === "pulls" && head !== null) {
     const matches = (p: { [k: string]: Json }) => head === `${repo.split("/")[0]}:${String(p.head)}` && (into === null || into === p.base);
-    return jsonReply(200, S.pulls.flatMap((p, i) => (matches(p) ? [{ number: i + 1, html_url: pullAddress(repo, i + 1) }] : [])));
+    return jsonReply(200, S.pulls.flatMap((p, i) => (matches(p) ? [{ number: i + 1, html_url: pullAddress(repo, i + 1), base: { ref: p.base } }] : [])));
   }
   // One page: the command of the GraphQL refusal does not page.
   if (rest === "pulls") return jsonReply(200, [{ number: 6, title: `synthesized ${q.query.get("state") ?? "default"} pull request of ${repo}` }]);
@@ -1945,7 +1963,7 @@ ROWS["sdk-source-archive"] = () =>
     "sdk-archive",
     ["o/r"],
     (ws) => [
-      step("own", `cd "${ws}" && git clone -q https://github.com/o/r.git r && cd r && ${prompted("gh api repos/{owner}/{repo}/tarball/<ref> > <file>.tgz", { "<ref>": "main", "<file>": "../own" })} && sha256sum ../own.tgz`),
+      step("own", `cd "${ws}" && git clone -q https://github.com/o/r.git r && cd r && ${prompted("gh api 'repos/{owner}/{repo}/tarball/<ref>' > <file>.tgz", { "<ref>": "main", "<file>": "../own" })} && sha256sum ../own.tgz`),
       step("foreign", `cd "${ws}" && gh api repos/${PUBLIC_REPO}/tarball/main > pub.tgz && sha256sum pub.tgz`),
     ],
     (v) => ({
@@ -1964,7 +1982,7 @@ ROWS["sdk-release-download"] = () =>
     "sdk-release",
     ["o/r"],
     (ws) => [
-      step("foreign", `cd "${ws}" && ${prompted("gh release download <tag> -R <owner>/<repo>", { "<tag>": "v1", "<owner>/<repo>": PUBLIC_REPO })} -D pub && sha256sum pub/tool.bin`),
+      step("foreign", `cd "${ws}" && ${prompted("gh release download '<tag>' -R <owner>/<repo>", { "<tag>": "v1", "<owner>/<repo>": PUBLIC_REPO })} -D pub && sha256sum pub/tool.bin`),
       step("own", `cd "${ws}" && gh release download v1 -R o/r -D own && sha256sum own/tool.bin`),
     ],
     (v) => ({
@@ -2031,11 +2049,11 @@ ROWS["sdk-read-commands"] = () =>
           stepIn(ws, checkout, "issues", paged(PAGED_COMMAND.issues)),
           stepIn(ws, checkout, "issue", prompted("gh api repos/{owner}/{repo}/issues/<number>", { "<number>": "5" })),
           stepIn(ws, checkout, "comments", paged(PAGED_COMMAND.comments, { "<number>": "5" })),
-          stepIn(ws, checkout, "runs", prompted("gh api -X GET repos/{owner}/{repo}/actions/runs -f branch=<branch> -f per_page=10 --jq '.workflow_runs[] | [.id, .name, .status, .conclusion] | @tsv'", { "<branch>": "feature" })),
+          stepIn(ws, checkout, "runs", prompted("gh api -X GET repos/{owner}/{repo}/actions/runs -f branch='<branch>' -f per_page=10 --jq '.workflow_runs[] | [.id, .name, .status, .conclusion] | @tsv'", { "<branch>": "feature" })),
           stepIn(ws, checkout, "jobs", prompted("gh api -X GET repos/{owner}/{repo}/actions/runs/<run_id>/jobs -f per_page=100 --jq '.jobs[] | [.id, .name, .status, .conclusion] | @tsv'", { "<run_id>": "31" })),
           stepIn(ws, checkout, "diff", prompted('gh api --allow-escape-sequences repos/{owner}/{repo}/pulls/<number> -H "Accept: application/vnd.github.diff"', { "<number>": "5" })),
           stepIn(ws, checkout, "pulls", graphqlWayOut()),
-          stepIn(ws, checkout, "file", prompted('gh api --allow-escape-sequences repos/{owner}/{repo}/contents/<path> -H "Accept: application/vnd.github.raw"', { "<path>": "docs/note.txt" })),
+          stepIn(ws, checkout, "file", prompted(`gh api --allow-escape-sequences 'repos/{owner}/{repo}/contents/<path>' -H "Accept: application/vnd.github.raw"`, { "<path>": "docs/note.txt" })),
         ];
       }),
       // The prompt: a compare of plain branch names keeps the token.
@@ -2126,13 +2144,14 @@ ROWS["sdk-open-pull-request"] = () => {
   const APOSTROPHE = "'\\''";
   if (!BROKER_LIVE_PROMPT_ADDENDUM.includes(`write an apostrophe inside them as \`${APOSTROPHE}\``)) throw new Error("the prompt no longer says how to write an apostrophe");
   if (!BROKER_LIVE_PROMPT_ADDENDUM.includes("`-F draft=true`")) throw new Error("the prompt no longer says how to open a draft");
-  if (!BROKER_LIVE_PROMPT_ADDENDUM.includes("write `%`, `#`, `&` and `+` in a branch name as `%25`, `%23`, `%26` and `%2B`")) throw new Error("the prompt no longer says how to write a branch name in an address");
-  const encoded = (branch: string) => branch.replace(/[%#&+]/g, (c) => encodeURIComponent(c));
+  if (!BROKER_LIVE_PROMPT_ADDENDUM.includes("write `#`, `&`, `+`, `;`, `{` and `}` in a branch name as `%23`, `%26`, `%2B`, `%3B`, `%7B` and `%7D`")) throw new Error("the prompt no longer says how to write a branch name in an address");
+  const encoded = (branch: string) => branch.replace(/[#&+;{}]/g, (c) => encodeURIComponent(c));
   const open = (title: string, head: string, base: string, file: string) => prompted(OPEN_PR_COMMAND, { "<title>": title.replaceAll("'", () => APOSTROPHE), "<branch>": head, "<base>": base, "<file>": file });
   const newCommits = (head: string, base: string) => prompted(NEW_COMMITS_COMMAND, { "<branch>": encoded(head), "<base>": encoded(base) });
-  const listOpen = (head: string, base: string) => prompted(OPEN_PRS_COMMAND, { "<branch>": encoded(head), "<base>": encoded(base) });
-  /** gh reads `:repo` as a placeholder and an address ends at `#`: the checks must still ask about this branch (CPO, 2026-12-29). */
-  const BRANCH = "repo-probe#1";
+  const listOpen = (head: string) => prompted(OPEN_PRS_COMMAND, { "<branch>": encoded(head) });
+  /** gh reads `:repo` and `{repo}` as placeholders and an address ends at `#`: the checks must still ask about this branch (CPO,
+   *  2026-12-29). */
+  const BRANCH = "repo-{repo}#1";
   const LATE = "repo-late";
   const RELEASE = "release/1.2";
   S.pulls = [];
@@ -2150,8 +2169,8 @@ ROWS["sdk-open-pull-request"] = () => {
       const draft = inRepo(`${open("Draft probe", BRANCH, RELEASE, "../the description.md")} -F draft=true`);
       const changed = inRepo(open("Changed probe", BRANCH, "main", "../changed.md"));
       const late = inRepo(open("Late branch probe", LATE, "main", "../the description.md"));
-      const push = inRepo(prompted("git push origin <branch>", { "<branch>": BRANCH }));
-      const pushLate = inRepo(prompted("git push origin <branch>", { "<branch>": LATE }));
+      const push = inRepo(prompted("git push origin '<branch>'", { "<branch>": BRANCH }));
+      const pushLate = inRepo(prompted("git push origin '<branch>'", { "<branch>": LATE }));
       const approve = { before: settle("approved") };
       return [
         step("clone", `cd "${ws}" && git clone -q https://github.com/o/r.git r && cd r && git checkout -q -b '${BRANCH}' && echo probe > pr-probe.txt && git add pr-probe.txt && git -c user.name=probe -c user.email=probe@example.invalid commit -q -m probe && git branch ${LATE}`),
@@ -2161,16 +2180,17 @@ ROWS["sdk-open-pull-request"] = () => {
         step("push", push, approve),
         step("newCommits", inRepo(newCommits(BRANCH, "main"))),
         step("noCommits", inRepo(newCommits(RELEASE, "main"))),
-        step("noneOpen", inRepo(listOpen(BRANCH, "main"))),
+        step("otherWayRound", inRepo(newCommits("main", BRANCH))),
+        step("noneOpen", inRepo(listOpen(BRANCH))),
         step("held", first),
         step("opened", first, approve),
-        step("nowOpen", inRepo(listOpen(BRANCH, "main"))),
-        step("otherBase", inRepo(listOpen(BRANCH, RELEASE))),
+        step("nowOpen", inRepo(listOpen(BRANCH))),
         step("repeat", first),
         step("duplicate", first, approve),
         step("draftHeld", draft),
         step("draftExpired", draft, { before: settle("expired") }),
         step("draft", draft, approve),
+        step("bothOpen", inRepo(listOpen(BRANCH))),
         step("changedHeld", changed),
         step("changed", changed, {
           before: () => {
@@ -2196,7 +2216,7 @@ ROWS["sdk-open-pull-request"] = () => {
       const rejected = (id: string, message: string) => failed(v, id) && v.output[id].includes(message) && v.output[id].includes("(HTTP 422)") && same(v.upstream[id], [POST]) && v.cards[id] === 0;
       const waiting = vendAgentText("no-approval", { kind: "rest" });
       const usedAlready = vendAgentText("no-approval", { kind: "rest", afterUsedApproval: true });
-      const pushIsHeld = (id: string) => failed(v, id) && showsText(v.output[id], vendAgentText("no-approval", { kind: "git-push" })) && v.cards[id] === 1 && !v.upstream[id].includes(PUSH);
+      const pushIsHeld = (id: string) => failed(v, id) && showsText(v.output[id], vendAgentText("no-approval", { kind: "git-push" })) && v.cards[id] === 1 && !v.upstream[id].some((u) => u.includes("/git-receive-pack"));
       const pushed = (id: string) => stepOk(v, id) && v.upstream[id].includes(PUSH) && v.cards[id] === 0;
       const has = (at: number, want: { [k: string]: Json }) => {
         const got = S.pulls[at] ?? {};
@@ -2204,10 +2224,10 @@ ROWS["sdk-open-pull-request"] = () => {
       };
       const checks = {
         defaultBranchIsTold: stepOk(v, "clone") && printed("defaultBranch", "main"),
-        commitCheckTellsThePush: failed(v, "notPushed") && v.output.notPushed.includes("Not Found (HTTP 404)") && printed("newCommits", "1") && printed("noCommits", "0"),
+        commitCheckTellsThePush: failed(v, "notPushed") && v.output.notPushed.includes("Not Found (HTTP 404)") && printed("newCommits", "1") && printed("noCommits", "0") && printed("otherWayRound", "0"),
         pushHasItsOwnCard: pushIsHeld("pushHeld") && pushed("push"),
-        openCheckTellsThePullRequest: printed("noneOpen", "") && printed("nowOpen", pullAddress("o/r", 1)) && printed("otherBase", ""),
-        checksReadWithTheAccess: ["noneOpen", "nowOpen", "otherBase"].every((id) => same(v.upstream[id], ["GET api.github.com/repos/o/r/pulls credentialed"])),
+        openCheckTellsThePullRequest: printed("noneOpen", "") && printed("nowOpen", `main ${pullAddress("o/r", 1)}`) && printed("bothOpen", `main ${pullAddress("o/r", 1)}\n${RELEASE} ${pullAddress("o/r", 2)}`),
+        checksReadWithTheAccess: ["noneOpen", "nowOpen", "bothOpen"].every((id) => same(v.upstream[id], ["GET api.github.com/repos/o/r/pulls credentialed"])),
         heldWithOneCard: refused("held", waiting, 1),
         openedOnce: printed("opened", pullAddress("o/r", 1)) && same(v.upstream.opened, [POST]) && v.cards.opened === 0,
         arrivedAsWritten: has(0, { title: PULL_TITLE, head: BRANCH, base: "main", body: PULL_DESCRIPTION }),

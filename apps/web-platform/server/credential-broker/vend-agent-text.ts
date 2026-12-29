@@ -76,13 +76,14 @@ export const OPEN_PR_COMMAND =
 /**
  * The three reads the live prompt gives before a pull request (#14892); the session row runs each as spelled here. The owner is
  * joined to the branch with `%3A`, not `:`, because gh reads `:owner`, `:repo` and `:branch` as placeholders, so a branch named
- * `repo-x` would become another name (measured with gh 2.108.0).
+ * `repo-x` would become another name; it fills `{repo}` in an address too (both measured with gh 2.108.0). The hook refuses `;` and
+ * `%25` in a path. The open pull requests of every base are listed, so that one into another base is seen.
  */
 export const DEFAULT_BRANCH_COMMAND = "gh api repos/{owner}/{repo} --jq .default_branch";
 export const NEW_COMMITS_COMMAND = "gh api 'repos/{owner}/{repo}/compare/<base>...<branch>' --jq .ahead_by";
-export const OPEN_PRS_COMMAND = "gh api 'repos/{owner}/{repo}/pulls?head={owner}%3A<branch>&base=<base>' --jq '.[].html_url'";
+export const OPEN_PRS_COMMAND = "gh api 'repos/{owner}/{repo}/pulls?head={owner}%3A<branch>' --jq '.[] | .base.ref + \" \" + .html_url'";
 const OPEN_PR =
-  `To open a pull request, push the branch first. Then write the description to a file with the Write tool, not with the shell, and run \`${OPEN_PR_COMMAND}\`. ` +
+  `To open a pull request, push the branch first. If your instructions have the section \`GitHub access in this session\`, make its two checks next and follow its rules for \`<base>\` and apostrophes. Then write the description to a file with the Write tool, not with the shell, and run \`${OPEN_PR_COMMAND}\`. ` +
   "The workspace Owner must approve it. If the Owner denies it, tell the user, ask what they want instead, and wait for the answer.";
 /** After `OPEN_PR`, whose last sentence is an "if": a bare "Otherwise" would read as "if the Owner approves". */
 const NO_OTHER_CHANGE = "If you meant any other change, tell the user this change can't be made from here.";
@@ -134,7 +135,7 @@ export const VEND_AGENT_TEXT: Readonly<Record<VendReason, Text>> = Object.freeze
       : `Soleur could not tell what this GitHub request would change, so it can't use the Owner's GitHub access. ${NOT_USED(what)} Do not retry it unchanged. ${READ_AGAIN} If \`lfs-get\` gave this message, do not run it again: tell the user. For any other Git LFS request: uploads and lock changes are refused here, and to download a file of this conversation's repository, run \`${LFS_GET}\` with the oid and size from its pointer and the file's extension without the dot. ${PUSH} ${OPEN_PR} ${NO_OTHER_CHANGE}`,
   "invalid-action": (c, what) => {
     if (c.subreason === "too-many-updates") {
-      return "This push updates more than 100 refs at once, the most one approval can cover. The Owner's GitHub access was not used for this push. Do not retry it with `--tags`, `--all` or `--mirror`. Push only the branches and tags the user asked for, at most 100 refs per push, for example `git push origin <branch>` or `git push origin <tag1> <tag2>`, and tell the user each push needs its own approval.";
+      return "This push updates more than 100 refs at once, the most one approval can cover. The Owner's GitHub access was not used for this push. Do not retry it with `--tags`, `--all` or `--mirror`. Push only the branches and tags the user asked for, at most 100 refs per push, for example `git push origin '<branch>'` or `git push origin '<tag1>' '<tag2>'`, and tell the user each push needs its own approval.";
     }
     if (c.subreason === "method-override") {
       return c.read === true
@@ -155,12 +156,12 @@ export const VEND_AGENT_TEXT: Readonly<Record<VendReason, Text>> = Object.freeze
   },
   "no-approval": (c, what) =>
     c.afterUsedApproval
-      ? "The Owner's approval for this exact request was already used once. It does not cover a second attempt" +
+      ? "The Owner's approval for this exact request was already used once. It does not cover a second attempt, so a new approval card is now in this conversation. " +
         // A card is filed on every repeat, whatever GitHub answered the first time (`createVend`).
         (what === "request"
-          ? ", so a new approval card is now in this conversation. If GitHub rejected the first attempt and the cause is not fixed, tell the user what GitHub said and that the Owner can deny the new card, and stop. If GitHub did not reject it, read what is on GitHub now: if the change is there, tell the user it is already done and that the Owner can deny the new card, and stop. Otherwise tell the user the card is waiting for the Owner and stop."
-          : ". If GitHub rejected the first attempt, do not retry it: tell the user what GitHub said and stop. Otherwise a new approval card is now in this conversation; tell the user it is waiting for the Owner and stop.") +
-        " Retry the same command unchanged only after the Owner decides."
+          ? "If GitHub rejected the first attempt with an HTTP 4xx error and the cause is not fixed, tell the user what GitHub said and that the Owner can leave the new card undecided until it is fixed, and stop. If the first attempt ended in any other way, including an HTTP 5xx error or no answer, read what is on GitHub now: if the change is there, tell the user it is already done and that the Owner can deny the new card, and stop."
+          : "If GitHub rejected the first attempt and the cause is not fixed, tell the user what GitHub said and that the Owner can leave the new card undecided until it is fixed, and stop.") +
+        " Otherwise tell the user the card is waiting for the Owner and stop; retry the same command unchanged only after the Owner decides."
       : `This needs the workspace Owner's approval to use their GitHub access. An approval card is now in this conversation. Tell the user it is waiting for the Owner and stop; do not retry in a loop. Retry the exact same command only after the Owner decides. ${what === "push" ? "Do not amend, rebase or add commits: any change makes it a new request." : REQUEST_UNCHANGED}`,
   "ambiguous-approval": (_c, what) =>
     `More than one approval in this conversation matches this exact request, so none of them was used. ${NOT_USED(what)} Tell the user; they can revoke the extra approvals in this conversation.`,
@@ -182,7 +183,7 @@ export const VEND_AGENT_TEXT: Readonly<Record<VendReason, Text>> = Object.freeze
   "body-too-large": (c, what) =>
     // #13872: REST only (a push has its own cap and text), so the push branch stays first.
     what === "push"
-      ? "This push sends more than 3 MiB, the most one approval can cover. The Owner's GitHub access was not used for this push. Do not amend, squash or rebase to make it smaller. Push fewer new commits at a time, for example an earlier commit first with `git push origin <commit>:refs/heads/<branch>`, and tell the user each push needs its own approval. Or use the `github_push_branch` platform tool if it is in your tool list. If one commit alone is over 3 MiB, tell the user it can't be pushed from here."
+      ? "This push sends more than 3 MiB, the most one approval can cover. The Owner's GitHub access was not used for this push. Do not amend, squash or rebase to make it smaller. Push fewer new commits at a time, for example an earlier commit first with `git push origin '<commit>:refs/heads/<branch>'`, and tell the user each push needs its own approval. Or use the `github_push_branch` platform tool if it is in your tool list. If one commit alone is over 3 MiB, tell the user it can't be pushed from here."
       : c.subreason === "body-over-card-cap"
         ? `This request's JSON body is larger than 64 KiB, the most the Owner's approval card can show in full, so no new approval card was shown. The size includes JSON escaping: some tools write each \`<\`, \`>\` and \`&\` as a six-character code, which makes the body larger. ${NOT_USED(what)} Tell the user. Shorten the text and retry once; if it is refused again, stop. Do not split it into several requests unless the user asks.`
         : // No approval covers what is left here (CPO AN-E2). A carrier that can report a small body as incomplete needs its own
@@ -255,10 +256,10 @@ export const BROKER_LIVE_PROMPT_ADDENDUM =
   "  - Its comments: `gh api --paginate repos/{owner}/{repo}/issues/<number>/comments --jq '.[] | .user.login, " +
   ".body'`\n" +
   "  - Pull request diff: `gh api --allow-escape-sequences repos/{owner}/{repo}/pulls/<number> -H \"Accept: application/vnd.github.diff\"`\n" +
-  "  - One file: `gh api --allow-escape-sequences repos/{owner}/{repo}/contents/<path> -H \"Accept: application/vnd.github.raw\"`\n" +
-  "  - Source archive: `gh api repos/{owner}/{repo}/tarball/<ref> > <file>.tgz`\n" +
-  "  - Release files: `gh release download <tag> -R <owner>/<repo>`\n" +
-  "  - Newest workflow runs of a branch: `gh api -X GET repos/{owner}/{repo}/actions/runs -f branch=<branch> " +
+  "  - One file: `gh api --allow-escape-sequences 'repos/{owner}/{repo}/contents/<path>' -H \"Accept: application/vnd.github.raw\"`\n" +
+  "  - Source archive: `gh api 'repos/{owner}/{repo}/tarball/<ref>' > <file>.tgz`\n" +
+  "  - Release files: `gh release download '<tag>' -R <owner>/<repo>`\n" +
+  "  - Newest workflow runs of a branch: `gh api -X GET repos/{owner}/{repo}/actions/runs -f branch='<branch>' " +
   "-f per_page=10 --jq '.workflow_runs[] | [.id, .name, .status, .conclusion] | @tsv'`\n" +
   "  - Jobs of a run: `gh api -X GET repos/{owner}/{repo}/actions/runs/<run_id>/jobs -f per_page=100 --jq " +
   "'.jobs[] | [.id, .name, .status, .conclusion] | @tsv'`\n" +
@@ -270,26 +271,30 @@ export const BROKER_LIVE_PROMPT_ADDENDUM =
   "- To read with `-f` or `-F`, always add `-X GET`. Without it, `gh api` sends a change, which is refused or asks " +
   "the Owner for an approval.\n" +
   "- Every push needs the workspace Owner's approval. Use the `github_push_branch` tool if it is in your tool " +
-  "list, otherwise `git push origin <branch>`. Push to a feature branch only, and never force-push.\n" +
-  "- To open a pull request, push the branch first. `<base>` is the branch the user wants the changes to go into, if " +
-  "they named one, or else the default branch: `" + DEFAULT_BRANCH_COMMAND + "`. Make two checks before you ask the " +
-  "Owner, because if either one fails, GitHub would reject the request after the approval. In the commands of these " +
-  "two checks only, write `%`, `#`, `&` and `+` in a branch name as `%25`, `%23`, `%26` and `%2B`:\n" +
+  "list, otherwise `git push origin '<branch>'`. Push to a feature branch only, and never force-push.\n" +
+  "- To open a pull request, push the branch first, and push again if you have committed since the last push. `<base>` " +
+  "is the branch the user wants the changes to go into, if they named one, or else the default branch: `" +
+  DEFAULT_BRANCH_COMMAND + "`. Before you push, if you can see locally that the branch has no commits that `<base>` lacks, do not push: tell the " +
+  "user there is nothing to open, and stop. Make two checks before you ask the Owner for the pull request. In the commands of these two " +
+  "checks only, write `#`, `&`, `+`, `;`, `{` and `}` in a branch name as `%23`, `%26`, `%2B`, `%3B`, `%7B` and `%7D`. If a " +
+  "branch name contains `%`, the first check can't be made: tell the user, and ask before you go on. In the second check, " +
+  "write `%` as `%25`.\n" +
   "  - New commits: `" + NEW_COMMITS_COMMAND + "` must print a number above 0. A 0 means there is nothing to open: tell " +
-  "the user and stop. A 404 means GitHub does not have one of the two branches: push yours if you have not; otherwise " +
-  "ask the user which branch the changes should go into.\n" +
-  "  - Not open yet: `" + OPEN_PRS_COMMAND + "` must print nothing. If it prints an address, that pull request is " +
-  "already open: give the address to the user and stop.\n" +
+  "the user and stop. A 404 usually means GitHub does not have one of the two branches: push yours if you have not; " +
+  "otherwise ask the user which branch the changes should go into.\n" +
+  "  - Not open yet: `" + OPEN_PRS_COMMAND + "` prints the base and the address of each open pull request from this branch. " +
+  "If one has your `<base>`, it is already open: give the address to the user and stop. If one has another base and the user " +
+  "did not name a base, give the address to the user and ask before you go on.\n" +
   "  Then write the description to a file with the Write tool, not with the shell. Put it outside `knowledge-base/` " +
-  "and do not commit it. Run `" + OPEN_PR_COMMAND + "`. Add `-F draft=true` for a draft. Keep the single quotes, and " +
-  "write an apostrophe inside them as `'\\''`. The push and the pull request each need their own approval from the " +
-  "workspace Owner. The first run opens no pull request: it shows an approval card. Tell the user it is waiting for " +
+  "and do not commit it. Run `" + OPEN_PR_COMMAND + "`. Add `-F draft=true` only if the user asked for a draft. Keep the " +
+  "single quotes, and write an apostrophe inside them as `'\\''`. The push and the pull request each need their own approval " +
+  "from the workspace Owner. The first run opens no pull request: it shows an approval card. Tell the user it is waiting for " +
   "the Owner, and stop. After the Owner approves, run the exact same command once more, and do not change the file " +
-  "before that. When the command prints an address, the pull request is open: give the address to the user. If GitHub " +
-  "rejects that run, tell the user what GitHub said and stop: do not run it again until the cause is fixed and the " +
-  "user asks. If there is no answer, the pull request may be open: make the second check again. If that check prints " +
-  "nothing, tell the user and ask before you run the command again. If the Owner denies it, tell the user, ask what they want " +
-  "instead, and wait for the answer.\n" +
+  "before that. When the command prints an address, the pull request is open: give the address to the user. If the output " +
+  "of that run is a Soleur message, follow it. If GitHub itself rejects that run with an HTTP 4xx error, tell the user what GitHub said and stop: do not run it again until the cause is " +
+  "fixed and the user asks. If there is no answer, or an HTTP 5xx error, the pull request may be open: make the second check " +
+  "again. If that check prints no pull request into your `<base>`, tell the user and ask before you run the command again. If " +
+  "the Owner denies it, tell the user, ask what they want instead, and wait for the answer.\n" +
   "- If a command is refused, follow the reason and next step in its output, if there is one. If it says an " +
   "approval card is waiting, tell the user and stop; retry the exact same command only after the Owner decides.\n" +
   "- `gh` commands that use GitHub's GraphQL API, such as `gh pr create`, `gh pr view`, `gh pr list`, `gh issue " +
