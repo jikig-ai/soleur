@@ -274,16 +274,17 @@ Each phase is one pull request and needs the owner's go to start. All can merge 
       reads as unflushed: this first number measures scale, not progress. Record the app's latency too, and set
       the 40-minute budget from the measured time.
 
-### Phase 1b (its own PR): keep unsaved copies across a deploy
+### Phase 1b (two code PRs, then a text PR): keep unsaved copies across a deploy
 
-Needs the owner's go to start and to switch on, and first a CLO ruling: files would outlive a
-deploy, which the published text allows only after a failed save.
+The owner gave the go to start on 2026-12-29; switching on needs its own. Rewritten the same day after two rulings, which bind:
+`knowledge-base/project/specs/archive/20261228-222608-feat-12870-worktree-flush/cto-ruling-phase-1b.md` and
+`knowledge-base/legal/audits/2026-12-29-clo-ruling-14806-unsaved-copies-across-deploy.md`.
 
-- [ ] 1b.1 Failing test first: a dirty tree, a deploy, and the tree is gone.
-- [ ] 1b.2 In `ci-deploy.sh`, between removing the old app container and starting the new one, rename each
-      copy that PR 1's check calls unsaved or unreadable into the new generation. Cap the check at 60 s;
-      unfinished means move. If the new container fails to start, skip the reap of that generation.
-- [ ] 1b.3 Measure the added swap time. Switch it off when the Phase 4 sweep goes on.
+- [ ] PR 1b-1: record a repository disconnect; at session start, delete copies older than it and bring a carried copy up to date.
+- [ ] PR 1b-2 (#14944): check while the old app serves, recheck after it stops, move unsaved copies, start the new app. Merged off.
+- [ ] Text PR with the CLO's wording, then `report` on one real deploy, then `true`, each on the owner's typed go.
+
+Tasks: `knowledge-base/project/specs/archive/20261228-222608-feat-12870-worktree-flush/tasks.md`, Phase 1b.
 
 ### Phase 2 (PR 2): writer and data export
 
