@@ -30,8 +30,8 @@ broker flag stays 0 in dev and prd. Rulings and draft texts: `plan-rulings.md` b
 - [x] 2.2 `OPEN_PR` constant, live-prompt bullet, the two checks before the command, `no-approval` text
 - [x] 2.3 Correct `kb-sync-held-agent-line.ts` and `egress-chain-notice-hook.ts`
 - [x] 2.4 Workflow path `vend-rest-body.ts`; copy deck
-- [ ] 2.5 CPO approval, then copywriter sign-off; two-cards note on #13618
-- [ ] 2.6 Review, ship with `Ref #14892`
+- [x] 2.5 CPO approval, then copywriter sign-off; two-cards note on #13618
+- [x] 2.6 Review, ship with `Ref #14892`
 
 ## PR 3: token reach (new branch from main)
 
@@ -42,11 +42,11 @@ broker flag stays 0 in dev and prd. Rulings and draft texts: `plan-rulings.md` b
 - [x] 3.4 Confirm the targets, dispatch from the branch, read the result
 - [x] 3.5 Remove the links, close the issues, remove the job
 - [x] 3.6 ADR-325 "Measured outcome"; a decision for each check on #14892
-- [ ] 3.7 Review, ship with `Ref #14892`
+- [x] 3.7 Review, ship with `Ref #14892`
 
 ## Gate
 
-- [ ] G.1 Checks 2 and 3 pass, and the other failures have their decision (plan, PR 3 table)
+- [x] G.1 Checks 2 and 3 pass, and the other failures have their decision (plan, PR 3 table)
 
 ## PR 4: checked and rewritten reads (this branch, #14894)
 

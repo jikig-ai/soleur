@@ -140,6 +140,6 @@ text, variables, the URL value, repository or owner names, node ids, aliases, op
 ## Acceptance Criteria
 
 - [ ] FR1 to FR6 hold, shown by session rows on the real proxy where a command is named.
-- [ ] TR5's result is recorded in ADR-325 before PR 4's policy code is written.
+- [x] TR5's result is recorded in ADR-325 before PR 4's policy code is written.
 - [ ] The CPO approved the agent texts of PRs 1, 2 and 4, and the CLO attested PR 4.
 - [ ] The flag reads 0 in dev and prd at every merge.
