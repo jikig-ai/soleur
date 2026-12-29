@@ -4,7 +4,7 @@ issue: 14893
 lane: cross-domain
 brand_survival_threshold: single-user incident
 status: draft
-blocked_by: [12668, 11637, 13618]
+blocked_by: [12668]
 ---
 
 # Feature: Merge-only approval
@@ -34,6 +34,7 @@ change in view.
   body without a card: deferred to #14896.
 - Closing #12668. It is separate work that comes first.
 - Detecting personal data or private text in a push.
+- Scanning the two existing writes to the default branch (#14926), and limiting the token of today's carded push (#14927).
 
 ## Functional Requirements
 
@@ -42,17 +43,18 @@ frames 03 and 04, FR4 frames 01 and 02, FR6 frame 07, FR7 frames 02 and 06.
 
 ### FR1: Uncarded push
 
-In an eligible session the agent pushes to the branch Soleur named for the conversation, without a card, after the scan passes. A
-push to any other branch gets today's card.
+In an eligible session the agent pushes to the branch Soleur named for its pull request, without a card, after the scan passes. A push to
+any other branch gets today's card.
 
-### FR2: Conversation publishing card
+### FR2: Publishing card
 
-A public repository, one whose visibility is unknown, one whose CI can use secrets, or one that lists environments on GitHub needs a
-card once per conversation and pull request. The card shows the repository, branch, end date, CI workflows, how to withdraw, and that the Owner will not see each push
-before it goes out. For a public repository it also says that anyone can read what is pushed, commit messages, file names and the pull
-request's text included, and not to approve if the work may contain customer data. If visibility is unknown, it says so and asks the
-Owner to treat the repository as public. It covers later pushes to that branch and its one pull
-request. A later pull request in the same conversation asks again.
+A public repository, one whose visibility is unknown, or one whose CI can use secrets needs a card once per pull request. It comes only
+after a clean check. The title is "Let this conversation send work to its own branch on GitHub" ("… in a public GitHub repository" if it
+is public), the button "Allow pushes". The card shows the repository, branch, end date, CI workflows and how to withdraw, says that the
+Owner will not see each push before it goes out, and that it does not merge anything. For a public repository it also says that anyone can
+read what is pushed, commit messages, file names and the pull request's text included, and not to approve if the work may contain customer
+data. If visibility is unknown, it says so and asks the Owner to treat the repository as public. It covers one branch and one pull request;
+a later one in the same conversation asks again.
 
 ### FR3: Uncarded pull request
 
@@ -63,7 +65,8 @@ exist in web conversations today and has no approval check of its own; both come
 
 Only the Owner can approve. The card shows the target branch, exact commit, files changed, flags for sign-in, payments, data,
 dependencies and deployment, check results for that commit, that it may go live, and how to undo it. No card is shown while checks fail
-or run, or while GitHub requires a review: a message says so, with a link. With no check runs it says "Soleur found no check runs". Text the agent wrote, the commit title included, appears only
+or run, or while GitHub requires a review: a message says so, with a link. The same holds when GitHub does not force a pull request on the target branch.
+With no check runs it says "Soleur found no automatic tests for this version". Text the agent wrote, the commit title included, appears only
 under a label that says so. The card never says "reviewed", "safe", "secure", "verified" or "no secrets".
 
 ### FR5: Visibility and stopping
@@ -74,11 +77,13 @@ conversation, or for the workspace by turning the setting off, from the next pus
 ### FR6: Workspace setting
 
 Off by default. Only an Owner can turn it on, in a workspace with one member, after a confirmation that says what it allows and that a
-hosting service may publish previews. No agent tool can change it.
+hosting service may publish previews. It also says that knowledge-base sync still saves to the default branch without a check. While the
+setting is on, the agent's diagram tool is off. No agent tool can change the setting, and the page shows it only while the feature is on.
 
 ### FR7: Clear refusals
 
-A scan hit, a merge queue, a moved branch or an ended permission each gives a plain message: what did not happen and what to do.
+A scan hit, a block by GitHub's push protection, a merge queue, a moved branch or an ended permission each gives a plain message: what did
+not happen and what to do.
 A secret is never shown.
 
 ## Technical Requirements
@@ -92,14 +97,15 @@ workspace with one member, and the server enforces it.
 ### TR2: Server-owned branch
 
 The server names and stores one active branch per pull request. The first push needs a branch that does not exist; later pushes are
-fast-forwards from the branch's live tip on GitHub. The push carries a lease on that tip, and the server checks ancestry itself, because a lease alone accepts a rewritten history. One ref per push. Refuse if the pull request has auto-merge armed.
+fast-forwards from the branch's live tip on GitHub, read once per push. The push carries a lease on that tip, and the server checks ancestry itself, because a lease alone accepts a rewritten history. One ref per push. Refuse if any open pull request from that branch has auto-merge armed, or if this cannot be read.
 
 ### TR3: Publishing grant
 
-A `publish_grant` table, opened in the transaction that consumes a single-use approval. Each push runs two atomic steps: *authorize*,
-after the scan and before the token, re-checks Owner and membership, counts the push and writes the audit row as started; *settle*
-records the outcome after the push. The grant ends when its pull request is merged or closed. The plan's table says what else ends it and
-what restarts it.
+The grant is part of the row that `conversation_publish` keeps for each branch and pull request, opened in the transaction that consumes a
+single-use approval. Each push runs two atomic steps: *authorize*, after the scan and before the token, re-checks Owner, membership,
+setting, visibility and stop, and writes the event row as started; *settle* records the outcome after the push, on every exit. The grant
+ends after 7 days or when its pull request is merged or closed. A stop, a pause or turning the setting off also ends every pending or
+approved publishing request. The plan says what restarts pushing.
 
 ### TR3b: Expiry of requests
 
@@ -112,22 +118,22 @@ Runs on every new object, commit messages and file names included, and on the pu
 minted. "New" excludes only commits that GitHub confirms are in the default branch, and the branch's live tip on GitHub.
 Whole objects are scanned, not diffs. Fails closed. The scan record stores only the verdict and scanner version.
 
-Too much new content, an archive or a compressed file gives today's card instead. A value that the same
-rule already flags anywhere in the default branch is not a new hit. Settings, ignore files and inline waivers in the repository have no effect.
+Too much new content, an archive or a compressed file gives today's card instead. A value is not a new hit if the same rule flags it in the
+old version of the same path in the default branch. Settings, ignore files and inline waivers in the repository have no effect.
 
 After a hit, the conversation message and the tool result may name the file, as plain text, only when the path itself passes the
 scan, uses only `A-Z a-z 0-9 . _ / -` and has at most 200 characters. Otherwise they say "a file in this commit". They may name a fixed
 category, such as "looks like a private key", but no line number, excerpt, length or hash. The path never goes to the audit row, logs,
 Sentry, notifications or a card; it is conversation content and is deleted with the conversation (CLO, 2026-12-28).
 
-A hit pauses the conversation's branch, also where no publishing card was needed. Resuming needs a clean check-only run and then an
-Owner-approved publishing card. The card never overrides a hit. While paused, the conversation's carded pushes to other branches are
-refused too.
+A hit, and a block by GitHub's push protection, pauses the conversation, also where no publishing card was needed. Resuming needs a clean check-only run and then an
+Owner-approved publishing card. The card never overrides a hit. While paused, all other pushes and new pull
+requests of the conversation are refused, through the broker too.
 
 ### TR5: CI check
 
 Reads the pushed commit's tree and the default branch for workflows that can use a secret, identity token, write token or
-self-hosted runner, and GitHub's list of environments. An unreadable file or list counts as a match. Runs at each push and at pull request open. Changes under
+self-hosted runner. A job with an environment, a reusable workflow, missing permissions and a file that cannot be read count as a match. Runs at each push and at pull request open. Changes under
 `.github/workflows` or `.github/actions` are not pushed without a card. The App has no `workflows` permission, so GitHub may refuse them
 even with one: measure it, and offer no card that cannot work.
 
@@ -135,27 +141,30 @@ even with one: measure it, and offer no card that cannot work.
 
 Platform tool only. Sends `sha`. Binds repository, pull request, head, base, method and commit message. Re-reads the pull
 request just before merging; refuses a draft, closed, fork, retargeted or moved one. Merges only when GitHub's merge state is clean and no
-check run is failing or pending. An unknown state, or an unknown merge queue, refuses. A new push voids a pending merge card. No
+check run is failing or pending. An unknown state, or an unknown merge queue, refuses. GitHub must force a pull request on the target
+branch, without a bypass for the App and with auto-merge off; missing or unreadable rules refuse. The merge commit names the approval id. A new push voids a pending merge card. No
 fallback merge of any kind. An unclear answer is resolved by reading the pull request again.
 
 ### TR7: Broker refusals
 
 The broker refuses, card or not: the default branch, `main`, `master`, refs outside `refs/heads/`, deletes, more than one update
-and push options. If the default branch cannot be read, refuse.
+and push options. If the default branch cannot be read, refuse. Once uncarded push exists, it also refuses the conversation's open
+branch, so that every push there goes through the scan.
 
-### TR8: Scoped tokens
+### TR8: Limited tokens
 
-Push and merge use tokens limited to the repository and `contents: write`; opening a pull request uses `pull_requests: write`. This
-changes the live push path, so it ships alone with its own regression tests.
+The new calls use tokens limited to the repository: `contents: write` for push and merge, `pull_requests: write` for opening a pull request,
+read-only for the checks. Today's carded push keeps its token (#14927).
 
 ### TR9: Audit
 
-One durable row per uncarded push, pull request, merge and refused attempt: workspace, conversation, requester, authority, repository,
-action, old and new commit, pull request number, scan verdict and version, outcome and time. The authority is the publishing grant, the
+One durable row per uncarded push, pull request, merge, refused attempt, fallback to a card, and start or end of a permission: workspace, conversation, requester, authority, repository,
+action, old and new commit, pull request number, scan verdict and version, stage, closed reason, outcome and time. For a merge also the
+approver, merge commit, state of the checks and card text version. The authority is the publishing grant, the
 workspace setting (which Owner turned it on, and when) or the merge approval. Never commit text, diff, title, body, branch, author
 emails, matched secrets or agent-chosen names. No push or merge runs if its row cannot be written.
 
-Rows are deleted 36 months after creation (12 months for record-only rows), grants and settings 36 months after they end. All new tables
+Rows are deleted 36 months after creation (12 months for fallbacks to a card), settings 36 months after they end. All new tables
 are in the data export. Account deletion
 clears that person's ids; a personal workspace with no member left loses all its rows.
 
@@ -169,18 +178,20 @@ production, so it cannot keep this dark.
 A new ADR owns the uncarded path. ADR-309 invariant 2 gains one exception and invariant 8 is clarified. ADR-311 and ADR-325 get
 pointers.
 
-### TR12: Record-only step
+### TR12: Proof before the card goes
 
-Before uncarded push ships, the scan, CI check and records run on carded pushes in one Jikigai workspace, without changing any push. At
-least 20 recorded pushes must meet the plan's limits first.
+The scanner is replayed over at least 300 past merges, reported per rule. Then every push in one Jikigai workspace runs the real order of
+steps while it still shows a card. Only after that live test may a push skip the card.
 
 ## Gates
 
 | Before | Needed |
 |---|---|
-| Starting to build | #12668 closed; the broker on for a Jikigai workspace; cards per task counted (recorded only, no pass mark) |
-| Turning on for Jikigai | Merge card live; refusal tests green; enabling record, audit row and scan working; DPIA addendum; interest assessment; member notice; a recorded erasure run; a trial workspace with one member |
-| Turning on for a customer | All of the above; the full DPIA and counsel's answer to Q-1; live texts and mirrors; terms version; overdue screening and interest assessment; opt-in through an `Auto` grant for a named action class |
+| Starting to build | #12668 closed. The measuring task and the broker refusals (TR7) may start now |
+| The live test | The broker on in that workspace (#11637); replay done; legal records in place; a named private repository; one member |
+| The trial | The live test passed. Cards are counted once, here, without a pass mark |
+| Turning on for a customer | All of the above; the trial decided; at most 1 in 20 merged pull requests with a false alarm; both default-branch writes scanned (#14926); the full DPIA and counsel's answer to Q-1; live texts and mirrors; terms version; overdue screening and interest assessment; opt-in through an `Auto` grant for a named action class |
+| The first partner, who approves on the merge card | All of the above; the conditions that replace C3 (#14928) |
 
 First trial: a private Jikigai repository without a merge queue.
 
@@ -190,5 +201,7 @@ First trial: a private Jikigai repository without a merge queue.
   push; a merge after the head moved; a merge after the base changed.
 - Each uncarded push has an audit row, which names its authority, and a line in the conversation.
 - A planted secret stops the push before a token exists and appears in no row, log, Sentry event or notification.
+- An approval given after a stop opens nothing.
+- A new way to write to GitHub turns a test red until its approval rule is recorded.
 - Withdrawal, demotion, removal, a visibility change and expiry each stop the next push.
 - With both flags off, existing behaviour is unchanged, including the registered tools and the prompt.
