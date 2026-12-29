@@ -15,8 +15,8 @@
 #   git-ls-remote <url>
 #   git-clone <url> <dest>
 #   git-push <clone-dir>           one synthesized commit, pushed to origin main
-#   git-push-bytes <clone-dir> <n> one commit of <n> random bytes, pushed to the branch probe (Phase 10 session rows)
-#   git-push-again <clone-dir>     push the branch probe again, no new commit (the retry after an approval)
+#   git-push-bytes <clone-dir> <n> one commit of <n> random bytes, pushed to the branch probe-<clone-dir name> (Phase 10 session rows)
+#   git-push-again <clone-dir>     push that branch again, no new commit (the retry after an approval)
 #   gh-api <path>                  `gh api <path>`
 #   gh-api-paginate <path>         `gh api --paginate <path>`
 #   gh-api-out <path> <file>       `gh api <path>` written to <file> (the P-c tarball row)
@@ -133,18 +133,18 @@ case "$action" in
     exec git -C "$1" push -q origin main
     ;;
   git-push-bytes)
-    # One synthesized commit holding <bytes> random (incompressible) bytes, pushed to the branch `probe` (a session may not
-    # push to `main`: #14893): the pack is about that size, so a push over http.postBuffer (1 MiB) sends git's `0000` probe first and then a chunked POST (AC-B11).
+    # One synthesized commit holding <bytes> random (incompressible) bytes, pushed to a branch of the clone's own (a session may not
+    # push to `main`: #14893; on a shared branch, git rejects the second clone's push itself, before it reaches the hook): the pack is about that size, so a push over http.postBuffer (1 MiB) sends git's `0000` probe first and then a chunked POST (AC-B11).
     [[ $# -eq 2 && "$2" =~ ^[0-9]+$ ]] || exit 64
     head -c "$2" /dev/urandom > "$1/blob-$(date +%s%N).bin" || exit 1
     git -C "$1" add -A . || exit 1
     git -C "$1" commit -q -m "probe push bytes" || exit 1
-    exec git -C "$1" push -q origin HEAD:refs/heads/probe
+    exec git -C "$1" push -q origin "HEAD:refs/heads/probe-$(basename "$1")"
     ;;
   git-push-again)
     # The same push again, no new commit (the retry after an approval).
     [[ $# -eq 1 ]] || exit 64
-    exec git -C "$1" push -q origin HEAD:refs/heads/probe
+    exec git -C "$1" push -q origin "HEAD:refs/heads/probe-$(basename "$1")"
     ;;
   gh-api)
     [[ $# -eq 1 ]] || exit 64

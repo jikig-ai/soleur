@@ -428,4 +428,4 @@ The broker keeps one approval per write. This amendment removes pushes that an a
 4. **Accepted:** a default branch renamed during a session stays writable, by an approved push, until the next admission.
 5. **Not covered:** the approved push tool (`github_push_branch`) and its own checks are unchanged.
 6. **One enforcer.** Only the hook applies these refusals. The dispatcher checks the repository of a `createVend` again, not its refs, so a
-   faulty hook could still file a card for such a push. A retry of that push meets the same refusal in the hook.
+   hook whose classifier is wrong could file a card for such a push, and the approved card would release it.

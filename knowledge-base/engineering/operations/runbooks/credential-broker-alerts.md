@@ -130,22 +130,23 @@ RPC codes (`VEND_RPC_CODES`; any other code is dropped and the subreason is the 
 
 ### A default branch that was not read
 
-For group (d). The cause is in the report `op: broker-default-branch-resolve` (`readBrokerDefaultBranch` in `server/cc-dispatcher.ts`), sent
-at the START of the session, which can be an hour or more before the email. Take `extra.session` from the email's event; it equals the
-report's `conversationId`, which is no Sentry tag, so search Better Stack:
+For group (d). First step: ask for a new conversation, which reads the branch again. The email needs a live chain, and the chain's own token
+is minted after this read, so the App's key and its access to the repository worked then.
+
+If the same workspace repeats it, read the report `op: broker-default-branch-resolve` (`readBrokerDefaultBranch` in
+`server/cc-dispatcher.ts`). It is sent at the START of the session, which can be an hour or more before the email. Its `conversationId` equals
+the email's `extra.session`; that is no Sentry tag, so search Better Stack:
 
 ```bash
 doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 24h --grep '<extra.session>'
 ```
 
-| `reason`, `errName`, `status` | Cause | Next step |
-|---|---|---|
-| `unusable-answer` | GitHub answered with no name, or with one the broker does not accept (over 255 characters, with a space, or starting with `refs/`). | Open an issue. |
-| `read-failed`, `status` 401 or 404 | The GitHub App may have lost access to the repository. | A new conversation fails the same way until the workspace renews its GitHub connection. |
-| `read-failed`, `status` 403 | Lost access, or a rate limit. | The log line `GitHub API 403` of the same time holds GitHub's message (`githubMessage`). |
-| `read-failed`, `status` 429 or 5xx | GitHub. | Check GitHub's status. A new conversation reads the branch again. |
-| `read-failed`, `DeadlineExceededError`, no `status` | No answer in 3 s. A lasting 5xx shows this way too, because the retries use up the time. | If there are log lines with `401 on installation token` at that time, GitHub rejects the App's key, which is not an outage. Otherwise check GitHub's status. |
-| `read-failed`, another `errName`, no `status` | The App's token could not be minted, or the network failed. | Find the log line `Failed to generate installation token` of the same time. Its `status` 403 or 404: the App was suspended or removed. 5xx: GitHub. No such line: the network. |
+- `reason: unusable-answer`: GitHub answered with no name, or with one the broker does not accept (over 255 characters, with a space or control
+  character, or starting with `refs/`). A new conversation does not help. Open an issue.
+- `reason: read-failed` with a `status`: GitHub's answer to the read.
+- `reason: read-failed` without a `status`: no answer in 3 s, a network error, or a failure before the read. `errName` says which class of
+  error it was. These log lines of the same time say more, if there are any: `401 on installation token`, `Failed to generate installation
+  token` (with `status`) and `Customer installation binding refused` (with `state`).
 
 ### Refused pushes
 
