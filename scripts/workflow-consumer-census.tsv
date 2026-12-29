@@ -109,4 +109,5 @@ exclude	tests/scripts/test-registry-d10-workflow-wiring.sh	named-file: WORKFLOW=
 census	tests/scripts/test-single-job-required-gates.sh	live-tree: WF_DIR=ROOT/.github/workflows, os.listdir over every *.yml/*.yaml feeds the tree-wide (k) required-context census
 census	tests/scripts/test-trio-baseline-census.sh	live-tree: REPODIR defaults to live ROOT, ls-files scan, ROOTS has .github/workflows
 census	tests/scripts/test-weakness-miner.sh	live-tree: _wm_guard "$REPO_ROOT/.github/workflows" -> os.listdir(WF_DIR)
+exclude	tests/scripts/test-web-worktree-flush-workflow.sh	cost: 60000 ms, CI runs it (unmeasured default weight, 6945 ms locally; reads the live tree: W3 globs .github/workflows/*.yml for the members of the web-1-swap group)
 census	tests/scripts/test-workspaces-luks-recut-gate.sh	live-tree: WF_DIR=${_PG_DIR}/../../.github/workflows is handed to the Guard 3 python, which scans every workflow for callers of workspaces-luks-recut.yml

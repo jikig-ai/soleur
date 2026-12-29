@@ -1,0 +1,127 @@
+# Tasks: flush web-1's unsaved work and count what is left (#12870)
+
+Derived from `knowledge-base/project/plans/2026-12-27-feat-web1-worktree-flush-and-unflushed-count-plan.md`,
+which holds the rulings, guards and acceptance criteria. Plan only: each phase is one pull request and
+starts on the owner's go. No production act runs without the owner's typed go naming the exact command.
+
+## Before Phase 1
+
+- [ ] 0.1 CPO sign-off holds (signed off with conditions, 2026-12-27; PR 1 may start).
+- [ ] 0.2 Run each phase's tests through the affected gate, and rely on CI's required `test` check on the
+      pushed head.
+
+## Phase 1 (PR 1): the read-only count
+
+- [x] 1.1 Real-git tests first, over a store built by the real push path, including a shallow one.
+- [x] 1.2 `worktree-snapshot.ts`: the reproducible snapshot of one tree, computed from a server-owned git
+      directory on the encrypted volume, ignoring the tree's own git config. Needs a snapshot environment
+      and linked-worktree support that `git-isolated-push-dir.ts` and `git-hardened-env.ts` lack today.
+- [x] 1.3 `git-data-flush-refs.ts`: the only builder and parser of the R1 grammar.
+- [x] 1.4 `worktree-flush-count.ts`: `CountResult` is `complete` with totals or `unknown` with reasons, so a
+      zero without a full read cannot be expressed. An empty listing needs proof that the roots were read.
+- [x] 1.5 Build the executor as `dist/server/worktree-flush.cjs` in `build:server`; smoke-test it in the
+      image. It starts Sentry and flushes it before exit.
+- [x] 1.6 `flush-count` in `ci-deploy.sh` and the workflow verb `count`. It names its host, refuses on any
+      other and is never fanned out. The host adds up one result per root; a missing one is `unknown`.
+      Add `scripts/worktree-flush-status.sh`, which reads the latest result; `--self-test` fails if it cannot.
+- [x] 1.7 ADR, C4 and census corrections.
+- [ ] 1.8 Run the count on web-1 (typed go). Record duration and memory. Before Phase 2 every unsaved tree
+      reads as unflushed: this first number measures scale, not progress. Record the app's latency too, and set
+      the 40-minute budget and the 300 seconds per copy from the measured times. Nothing but the time limits can stop a count without
+      SSH, so choose a quiet hour; if the app's latency doubles, lower the budget before the next count.
+      Not before the corrected Privacy Policy, DPD and GDPR Policy of PR 1 are live (CLO, 2026-12-28).
+- [ ] 1.9 After the merge: `mint-inngest-bootstrap-tag.yml` cuts the next `vinngest-v*` tag, because `vector.toml` changed; a small PR then
+      moves the pin. Until then exactly one row (GuardA, drifted: `vector.toml`) of `cloud-init-inngest-bootstrap.test.sh` is red by design.
+
+## Phase 1b (its own PR): keep unsaved copies across a deploy
+
+Needs the owner's go to start and to switch on, and first a CLO ruling on the published text.
+
+- [ ] 1b.1 Failing test first: a dirty tree, a deploy, and the tree is gone.
+- [ ] 1b.2 In `ci-deploy.sh`, between removing the old app container and starting the new one, rename each
+      copy that PR 1's check calls unsaved or unreadable into the new generation. Cap the check at 60 s;
+      unfinished means move. If the new container fails to start, skip the reap of that generation.
+- [ ] 1b.3 Measure the added swap time. Switch it off when the Phase 4 sweep goes on.
+- [ ] 1b.4 Messages of the count that promise too much (verification pass of PR 1, all P3):
+      a. `flush_count_next UNKNOWN` and the ADR-358 row: `root_missing` has no log line of its own and `generation_unrecognised` names no
+         entry. Give `root_missing` its own row ("a defect in `ci-deploy.sh`") and log the type of an unrecognised entry.
+      b. ADR-358 `executor_failed`: without a Sentry event it can also be Node out of heap. Log the scrubbed tail of the error file for it.
+      c. `reduce_failed`: `ci-deploy.sh` does not log the error of `jq`. Log it.
+      d. `flush_count_next UNFLUSHED`: put the sentence about the deploy before the command; its full stop sticks to the last search term.
+         `executor_absent`: "the next routine release brings it".
+      e. `op=rollback`, flip state `rollback`: the stop is not confirmed, so "NO scheduler does" is not certain. Goes with #14694.
+- [ ] 1b.5 `walkCopy`: except `objects` only directly below a git directory; today a branch named `HEAD` beside `objects/x` hides a change
+      of that branch during the read.
+
+## Phase 2 (PR 2): writer and data export
+
+- [ ] 2.1 `git-data-flush.ts`: owner resolution, the R2 lease protocol, chunked push, proof. Reuses the
+      namespace, transport, slot limiter, retry and erased-during-save check of `git-data-replication.ts`,
+      which are private today. An isolated push over the git-data transport is new; the helper allows only
+      HTTPS.
+- [ ] 2.2 `worktree-write-lease.ts`: an acquire result of `held`, `held_elsewhere` or `error` (today both
+      failures are `null`), and a reader of every row of a workspace that fails closed.
+- [ ] 2.3 Data export: solo snapshots in a dated folder, also when the export reads the local copy; shared
+      ones declared by count only.
+- [ ] 2.4 Erasure: account deletion removes the user's own snapshots in workspaces kept for others, found
+      through their `.flush` lease rows.
+- [ ] 2.5 `git-data-refs-assert.sh` accepts both R1 shapes, live before the first snapshot is pushed.
+
+- [ ] 2.6 Before the first snapshot is stored: `readPlainFile` must not follow a link in a parent folder either (it would store another
+      workspace's bytes), and `publish` needs a time limit.
+- [ ] 2.7 Cost of the first saves: `git am` patches start one git process per file, and `core.compression = 0` also packs uncompressed.
+- [ ] 2.8 Decide what a save does with `changedWhileRead`: a busy copy must still be saved, and must not be called flushed.
+- [ ] 2.9 Other readers of web-1's one status slot: the release poll takes a failed count's frame for its own failure (arm `*)`, no tag
+      check), and the probe before a rerun reads a refused loser as "no deploy in flight". Both end red or late, never falsely green.
+
+## Phase 3 (PR 3): restore
+
+- [ ] 3.1 Wireframe (`.pen`) and copy approved before code (`wg-ui-feature-requires-pen-wireframe`).
+- [ ] 3.2 Restore per R3 from a new, resumed or sidebar chat. "Not now" keeps the snapshot and offers a way
+      back; "Discard" is offered only on a solo snapshot, asks for confirmation and is final. The agent can restore on request.
+- [ ] 3.3 States: restoring, restored, partly restored, failed, expired, already restored by a colleague,
+      agent running, sessions paused, still being saved, and kept on the server but not saved yet. One card
+      lists several snapshots by date.
+- [ ] 3.4 Replace `checkout-index -a -f`, which can overwrite a git-ignored file. Correct
+      `CHECKPOINT_REFUSED_MESSAGE`.
+- [ ] 3.5 Ships before Phase 4, so no snapshot exists that a user cannot get back (CPO condition).
+
+## Phase 4 (PR 4): stop the everyday loss, expire old snapshots
+
+- [ ] 4.1 Failing test first: dirty tree, deploy, reap; the work must survive and be restorable.
+- [ ] 4.2 The deploy sweep per R5. It closes #13997 and is checked against #14713.
+- [ ] 4.3 Hourly expiry loop on each web host, live before the first capture. The warning is one inbox row
+      per snapshot and recipient, sent under the flush lease, read back after writing. Expiry is the later
+      of 30 days after capture and 7 days after the last recipient was reached, at most 60 days.
+- [ ] 4.4 The notices for saved work, for expiry and for git-ignored files.
+- [ ] 4.5 Merges switched off (`WORKTREE_FLUSH_ENABLED` absent). Switching it on is a production act and
+      waits for every PR 4 precondition.
+- [ ] 4.6 Relax `reflog_only_commits` and `ignored_trees` in `tests/scripts/lib/web1-quiesce-gate.sh`, which PR 1 made required zeros;
+      step 7 of #9421 cannot pass before that. The CLO rules what proves that their owners were told.
+- [ ] 4.7 `ignored_trees` stops counting tracked files that match an ignore rule, so that no owner is told of a loss that does not exist.
+- [ ] 4.8 The numbers beside the total are read again after the quiesce gate's Q2, not only the total.
+
+## Phase 5 (PR 5): hold, flush and rehearsal
+
+- [ ] 5.1 `run` takes the hold itself: a root-owned file checked straight after the `flock`. A deploy to a
+      held web-1 skips its own swap, still fans out to peers and reports `held_fanout_only`, which the
+      release workflow accepts. `run` frees the deploy lock once the hold is written.
+- [ ] 5.2 `run` with `scope=all` refuses to start unless every act 5 condition in Preconditions reads true. A root check proves that
+      `/mnt/data/lost+found` is empty and that each generation holds only `worktrees` and `claude`; the count sees neither.
+- [ ] 5.3 `run`: stop web-1's app container, flush every generation, erase tombstoned trees,
+      verify content (5.6), count. At zero it writes a seal, and web-1 can never restart after that.
+- [ ] 5.4 `release` restarts the same container and removes the hold. It refuses once the seal exists.
+- [ ] 5.5 A synthetic scope of `run` is the rehearsal: no hold, no app stop, one ref deletion.
+- [ ] 5.6 Fetch each pushed ref into an empty repository and compare tree ids.
+- [ ] 5.7 Runbook with the exact command for each production act.
+
+## Before Phase 4 goes live
+
+- [ ] 6.1 Publish the amendments in `clo-wording.md` and file the assessment, DPIA screening and
+      determination supplement named in the plan's Preconditions. Confirm export support is live, users
+      can get saved work back, and they are told about git-ignored files.
+- [ ] 6.2 Get the CLO agent's ruling on how long receipts are kept.
+
+## Follow-up issues (filed)
+
+- #14806 (closed by Phase 4), #14807, #14808, #14809 (needed before Phase 4 goes live)
