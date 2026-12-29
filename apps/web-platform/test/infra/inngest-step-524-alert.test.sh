@@ -350,7 +350,7 @@ _vbody = _vsrc.group(1) if _vsrc else ""
 check(re.search(r'^include_units = \["inngest-server\.service", "inngest-trace-retention\.service", "soleur-inngest-tls\.service"\]\s*$', _vbody, re.M) is not None
       and re.search(r'^include_matches\.PRIORITY = \["3", "4"\]\s*$', _vbody, re.M) is not None
       and re.search(r'^exclude_matches\.SYSLOG_IDENTIFIER = ', _vbody, re.M) is not None
-      and re.search(r'^exclude_matches\.CONTAINER_NAME = \["soleur-web-platform", "soleur-egress-gw"\]\s*$', _vbody, re.M) is not None
+      and re.search(r'^exclude_matches\.CONTAINER_NAME = \["soleur-web-platform", "soleur-worktree-flush", "soleur-egress-gw"\]\s*$', _vbody, re.M) is not None
       and len(re.findall(r"^include_matches\.", _vbody, re.M)) == 1,
       "vector: the inngest_journald source is exactly the observed shape the 524 rows ship through (the three units + PRIORITY {3,4} + emitter/container excludes)")
 # Routing is a PARSE of the real file, not a regex over its text: the old `inputs = [...\"inngest_journald\"` regex

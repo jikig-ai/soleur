@@ -3987,6 +3987,7 @@ AFFECTED_TESTS_SCRIPTS_NO_TOFU_SSH_MUTATION_PATHS=(
 # same-version redeploy lever (#8211 PR2); the follower workflow is retired.
 AFFECTED_TESTS_SCRIPTS_DISPATCH_WEB_REDEPLOY_PATHS=(
   ".github/actions/dispatch-web-redeploy/"
+  "scripts/lib/flush-count-render.sh"
   ".github/workflows/git-data-cutover.yml"
   ".github/workflows/apply-web-platform-infra.yml"
   "scripts/lib/test-affected-paths.sh"
@@ -6489,6 +6490,18 @@ AFFECTED_TESTS_SCRIPTS_WEB1_QUIESCE_GATE_PATHS=(
   ".github/workflows/web1-host-quiesce.yml"
   "scripts/lib/command-manifest.py"
   "tests/scripts/test-web1-quiesce-gate.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# tests/scripts/test-web-worktree-flush-workflow.sh (#12870, ADR-358: the unflushed count's workflow and status script)
+AFFECTED_TESTS_SCRIPTS_WEB_WORKTREE_FLUSH_WORKFLOW_PATHS=(
+  "knowledge-base/engineering/architecture/decisions/ADR-358-unsaved-work-snapshots-in-git-data.md"
+  "glob:knowledge-base/engineering/architecture/decisions/*ADR-027-process-local-state-for-runners.md"  # names-as-data mention, one hop away in ci-deploy.sh
+  ".github/workflows/web-worktree-flush.yml"
+  "scripts/worktree-flush-status.sh"
+  "scripts/lib/flush-count-render.sh"
+  "apps/web-platform/infra/ci-deploy.sh"
+  "tests/scripts/test-web-worktree-flush-workflow.sh"
   "scripts/lib/test-affected-paths.sh"
 )
 

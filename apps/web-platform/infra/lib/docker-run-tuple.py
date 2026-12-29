@@ -188,6 +188,8 @@ EXEMPT_RUN = {("ci-deploy.sh", "image", "$COSIGN_IMAGE")}      # the cosign veri
 #   - soleur-plugin-seed (#8743): plugin-mount seed
 #   - soleur-worktrees-prep (#13365): per-generation LUKS worktrees/transcripts dir create + chown 1001:1001
 #   - soleur-worktrees-reap (#13365): idempotent reaping of stale worktree generation dirs
+#   - soleur-worktree-flush (#12870): the read-only unflushed count. Unlike the root helpers it runs as the app's uid with no
+#     capability, reaches the network, and starts the image the app runs ($FLUSH_IMAGE, read from the app container)
 EXEMPT_RUN_NAMED_SPECS = {
     ("ci-deploy.sh", "soleur-plugin-seed"): {
         "flags": {"--rm"},
@@ -223,6 +225,28 @@ EXEMPT_RUN_NAMED_SPECS = {
             "-e": {"REAP_MODE=$mode", "TARGET_GEN=$target_gen"},
         },
         "image": "$VERIFIED_REF",
+    },
+    ("ci-deploy.sh", "soleur-worktree-flush"): {
+        "flags": {"--rm"},
+        "value_opts": {
+            "--name": {"soleur-worktree-flush"},
+            "--log-driver": {"journald"},
+            "--memory": {"1536m"},
+            "--memory-swap": {"1536m"},
+            "--cpu-shares": {"256"},
+            "--pids-limit": {"256"},
+            "--cap-drop": {"ALL"},
+            "--security-opt": {"no-new-privileges"},
+            "--ulimit": {ULIMIT_CORE},
+            "--tmpfs": {TMPFS},
+            "-u": {"1001"},
+            "--entrypoint": {"/bin/sh"},
+            "--mount": {"type=bind,src=$src,dst=$dst,readonly", "type=bind,src=$FLUSH_SCRATCH_ROOT/scratch,dst=/scratch"},
+            "--env-file": {"$FLUSH_ENV_FILE"},
+            "-e": {"HOME=/tmp", "SOLEUR_HOST_KEY=$HOST_KEY", "SOLEUR_HOST_PRIVATE_IP=$PROXY_BIND", "SOLEUR_FLUSH_HOST=$HOST_KEY",
+                   "SOLEUR_FLUSH_GENERATION=$gen", "SOLEUR_FLUSH_SCRATCH=/scratch", "FLUSH_SECONDS=$secs"},
+        },
+        "image": "$FLUSH_IMAGE",
     },
 }
 EXEMPT_RUN_NAMED = set(EXEMPT_RUN_NAMED_SPECS)

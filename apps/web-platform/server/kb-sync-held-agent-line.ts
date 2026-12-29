@@ -168,6 +168,8 @@ export function buildKbSyncHeldAgentLine(input: KbSyncHeldLineInput): string | n
           `Owner approves the push); ${they} ${one ? "stops" : "stop"} being counted only once a pull request for that branch is ` +
           "merged into the main branch on GitHub. " +
           (input.runner === "cc"
+            // True with the credential broker off. The chain is not started yet when this line is built, so a live broker session
+            // replaces it in its own section (`BROKER_LIVE_PROMPT_ADDENDUM`), where the agent opens the pull request (#14892).
             ? "After the push, the user opens the pull request for that branch on GitHub."
             : "After the push, you can open the pull request with `create_pull_request`, which the workspace Owner approves."),
       );

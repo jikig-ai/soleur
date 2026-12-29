@@ -303,6 +303,18 @@ assert_eq "class=not-waitable" "$(classify "$LOG_FB_NOREASON")" "A31 an AFFECTED
 assert_eq "class=not-waitable" "$(classify "$LOG_FB_QUOTED")" "A32 a quoted AFFECTED_FALLBACK reason stops"
 assert_eq "class=not-waitable" "$(classify "$LOG_FB_TWO_A")" "A33 runner-changed then index-missing: every fallback line is judged (the second stops)"
 assert_eq "class=not-waitable" "$(classify "$LOG_FB_TWO_B")" "A34 index-missing then runner-changed: every fallback line is judged (the first stops)"
+# A35: every reason the runner can print, with the class it must get. The names are read from the runner, so a reason that is added,
+# renamed or dropped there reds this row until someone decides whether it can be waited out.
+FB_TABLE="enumerate-unavailable=class=not-waitable extraction-failed=class=contention force-all=class=contention-force-all index-missing=class=not-waitable runner-changed=class=contention undecidable-diff=class=contention"
+FB_GOT=""
+for r in $(grep -oE '_aff_fallback="[^"]+"' "$HERE/../../../scripts/test-all.sh" | cut -d'"' -f2 | sort -u); do FB_GOT+="${FB_GOT:+ }$r=$(classify "$(fb_log "$r")")"; done
+assert_eq "$FB_TABLE" "$FB_GOT" "A35 every fallback reason of the runner has its reviewed class"
+assert_fixture_dir "$LOGROOT"
+printf 'AFFECTED_FALLBACK\treason=extraction-failed\tstatus=137\tat=label:my?suite\n%s\n' "$SIB1" > "$LOGROOT/fb-fields.log"
+assert_eq "class=contention" "$(classify "$LOGROOT/fb-fields.log")" "A36 the fields after the reason (status, file) do not change the class"
+assert_fixture_dir "$LOGROOT"
+printf 'AFFECTED_FALLBACK\treason=extraction-failed\tstatus=2\tat=scripts/foo.test.sh\n%s\n' "$SIB1" > "$LOGROOT/fb-status2.log"
+assert_eq "class=contention" "$(classify "$LOGROOT/fb-status2.log")" "A37 extraction-failed waits for any status: the advice is to run once more, and that needs a free machine"
 
 # --- B. wait loop ----------------------------------------------------------------------------
 start_arm; cap "$CAP_BUSY"
@@ -946,4 +958,4 @@ assert_eq "$(( PASS + FAIL + 1 ))" "$H1_FLOOR" "H1b the numeric PASS floor equal
 
 # The floor counts the instrument self-test's two rows plus every row above. Set EQUAL to the
 # current count, not below it: slack is budget for a silently deleted row.
-print_results 243
+print_results 246

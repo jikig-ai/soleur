@@ -1774,7 +1774,8 @@ Every saved-plan apply step in this workflow runs
 reads nothing unless the plan deletes a bastion or web server. Its sent-id read (`conns[].client_id`
 matched against the infra-only `bastion-identity` Sentry project) needs `SENTRY_ACTIONS_RO_TOKEN`, so
 the steps that run it carry that secret; a step without it fails closed when a delete is planned while
-exactly one connector is live.
+exactly one connector is live. For a bastion delete it also reads that server's state from Hetzner
+(`HCLOUD_TOKEN`; #13918): without that token the state is unread, which only ever refuses.
 
 The web-host replace job also runs Guard 4 (`connector-guard "${WEB_HOST_KEY}" -`) as a command, not
 sourced: see the library's `bastion_connector_guard_live` header (`HCLOUD_TOKEN` is exported in that

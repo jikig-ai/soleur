@@ -564,6 +564,13 @@ kill_row K34m-prep-missing-network-none   'm_frepl "$CI_DEPLOY_REL" "--name sole
 kill_row K34n-prep-duplicate-site         'm_append "$CI_DEPLOY_REL" "docker run --rm --name soleur-worktrees-prep --network=none -u 0 --entrypoint /bin/sh -v \"\$WORKTREE_HOST_ROOT\":/worktrees-root -e \"WORKTREE_GEN=\$gen\" \"\$VERIFIED_REF\" -c '\''true'\''"' 'UNCLASSIFIED_DOCKER_RUN: ci-deploy.sh expected exactly 1 exempt docker run for soleur-worktrees-prep, got 2'
 kill_row K34o-prep-bad-prefix             'm_append "$CI_DEPLOY_REL" "sudo docker run --rm --name soleur-worktrees-prep --network=none -u 0 --entrypoint /bin/sh -v \"\$WORKTREE_HOST_ROOT\":/worktrees-root -e \"WORKTREE_GEN=\$gen\" \"\$VERIFIED_REF\" -c '\''true'\''"' 'UNCLASSIFIED_DOCKER_RUN: ci-deploy.sh' 'unexpected command prefix'
 kill_row K34p-reap-dup-rm                 'm_append "$CI_DEPLOY_REL" "docker run --rm --rm --name soleur-worktrees-reap --network=none -u 0 --entrypoint /bin/sh -v \"\$WORKTREE_HOST_ROOT\":/worktrees-root -e \"REAP_MODE=\$mode\" -e \"TARGET_GEN=\$target_gen\" \"\$VERIFIED_REF\" -c '\''true'\''"' 'UNCLASSIFIED_DOCKER_RUN: ci-deploy.sh' 'carries duplicate option --rm'
+# the unflushed count (#12870): the app's uid, no capability, a read-only root, and only the filtered env file
+kill_row K34q-flush-writable-root         'm_frepl "$CI_DEPLOY_REL" "dst=\$dst,readonly" "dst=\$dst"' 'UNCLASSIFIED_DOCKER_RUN: ci-deploy.sh' 'has an unexpected value for --mount'
+kill_row K34r-flush-full-env              'm_frepl "$CI_DEPLOY_REL" "--env-file \"\$FLUSH_ENV_FILE\"" "--env-file \"\$ENV_FILE\""' 'UNCLASSIFIED_DOCKER_RUN: ci-deploy.sh' 'has an unexpected value for --env-file'
+kill_row K34s-flush-keeps-capabilities    'm_frepl "$CI_DEPLOY_REL" "--cap-drop ALL --security-opt" "--security-opt"' 'UNCLASSIFIED_DOCKER_RUN: ci-deploy.sh' 'is missing required option --cap-drop ALL'
+kill_row K34s2-flush-no-cpu-weight        'm_frepl "$CI_DEPLOY_REL" "--cpu-shares 256 --pids-limit" "--pids-limit"' 'UNCLASSIFIED_DOCKER_RUN: ci-deploy.sh' 'is missing required option --cpu-shares 256'
+kill_row K34s3-flush-more-processes       'm_frepl "$CI_DEPLOY_REL" "--pids-limit 256" "--pids-limit -1"' 'UNCLASSIFIED_DOCKER_RUN: ci-deploy.sh' 'has an unexpected value for --pids-limit'
+kill_row K34t-flush-swapped-image         'm_frepl "$CI_DEPLOY_REL" "\"\$FLUSH_IMAGE\" -c" "\"\$IMAGE:\$TAG\" -c"' 'UNCLASSIFIED_DOCKER_RUN: ci-deploy.sh' 'starts a different image'
 
 # --- #13946 D2 (PR-3d2): --ulimit core=0 core-dump hardening across all 3 tuples ---
 kill_row K35a-canary-no-ulimit            'm_del canary "--ulimit"'                                                 'POSTURE_DIVERGENCE' 'MISSING_DECLARED: option --ulimit missing from ci-deploy.sh canary' '!prod' '!cloud-init.yml' '#2'
@@ -814,7 +821,7 @@ if [ "$((PASS + FAIL))" -ne "$ROWS" ]; then
   printf '[FATAL] accounting identity: passes(%s) + fails(%s) != rows(%s) - a verdict was discarded\n' "$PASS" "$FAIL" "$ROWS" >&2
   exit 1
 fi
-MIN_ROWS=417  # #13946 D2 (PR-3d2): +18 (7 kill rows K35a..K35g + 1 pass row P15 + 10 H1 stub rows)
+MIN_ROWS=423  # #12870: +6 (K34q..K34t, K34s2, K34s3). Earlier: #13946 D2 (PR-3d2): +18 (7 kill rows K35a..K35g + 1 pass row P15 + 10 H1 stub rows)
 if [ "$ROWS" -lt "$MIN_ROWS" ]; then
   printf '[FATAL] anti-vacuity floor: only %s rows ran, floor is %s\n' "$ROWS" "$MIN_ROWS" >&2
   exit 1
