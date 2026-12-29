@@ -996,14 +996,39 @@ describe("S2 Phase 2 — Guard 2 Chokepoint, Atomic State, & Union-Sweep Reconci
       // Flip caller liveness -> watcher reaps and frees the single admission slot.
       callerAlive = false;
       const deadline = Date.now() + 1_500;
-      while (backend.active.size > 0 && Date.now() < deadline) {
+      while (
+        (backend.active.size > 0 ||
+          fs.readdirSync(stateDir).length > 0 ||
+          fs.readdirSync(bundleRoot).length > 0) &&
+        Date.now() < deadline
+      ) {
         await new Promise((r) => setTimeout(r, 20));
       }
       expect(backend.active.size).toBe(0);
+      expect(fs.readdirSync(stateDir).length).toBe(0);
+      expect(fs.readdirSync(bundleRoot).length).toBe(0);
 
       callerAlive = true;
       const second = await daemon.handleLaunchRequest(peer, makeReq("jti-kf-3"));
       expect(second.ok).toBe(true);
+
+      // Even if backend.reap() throws, reapSession releases the slot and cleans state/bundle.
+      const origReap = backend.reap.bind(backend);
+      backend.reap = async () => {
+        throw new Error("simulated reap failure");
+      };
+      await expect(daemon.reapSession(second.sessionId ?? "")).rejects.toThrow(/simulated reap failure/);
+      backend.reap = origReap;
+      expect(fs.readdirSync(stateDir).length).toBe(0);
+      expect(fs.readdirSync(bundleRoot).length).toBe(0);
+
+      // Slot is free after throwing reap, and shutdown() rejects subsequent launches fail-closed.
+      const third = await daemon.handleLaunchRequest(peer, makeReq("jti-kf-4"));
+      expect(third.ok).toBe(true);
+      await daemon.shutdown();
+      const postShutdown = await daemon.handleLaunchRequest(peer, makeReq("jti-kf-5"));
+      expect(postShutdown.ok).toBe(false);
+      expect(postShutdown.code).toBe("daemon_shutting_down");
     } finally {
       await daemon.shutdown();
     }
@@ -1322,56 +1347,59 @@ describe("S2 Phase 2 — Guard 2 Chokepoint, Atomic State, & Union-Sweep Reconci
       postReconcilePollMs: 40,
     });
 
-    const summary = await daemon.reconcileOnStartup();
-    expect(summary.corruptStateFilesRemoved).toBe(4);
-    expect([...summary.reapedContainers].sort()).toEqual([
-      `${prefix}dead-ctr`,
-      `${prefix}phantom-ctr`,
-      `${prefix}stopped-ctr`,
-      `${prefix}untracked-ctr`,
-    ]);
-    expect(backend.reaped.some((r) => r.containerId === "foreign-app-ctr")).toBe(false);
-    expect(backend.reaped.some((r) => r.scopeUnit === "unrelated.scope")).toBe(false);
-    expect(summary.preservedLiveSessions).toEqual(["live"]);
-    expect(backend.active.has(`${prefix}live-ctr`)).toBe(true);
-    expect(fs.existsSync(path.join(stateDir, ".stale.1234.tmp"))).toBe(false);
-    expect(fs.existsSync(path.join(bundleRoot, "orphan-bundle"))).toBe(false);
+    try {
+      const summary = await daemon.reconcileOnStartup();
+      expect(summary.corruptStateFilesRemoved).toBe(4);
+      expect([...summary.reapedContainers].sort()).toEqual([
+        `${prefix}dead-ctr`,
+        `${prefix}phantom-ctr`,
+        `${prefix}stopped-ctr`,
+        `${prefix}untracked-ctr`,
+      ]);
+      expect(backend.reaped.some((r) => r.containerId === "foreign-app-ctr")).toBe(false);
+      expect(backend.reaped.some((r) => r.scopeUnit === "unrelated.scope")).toBe(false);
+      expect(summary.preservedLiveSessions).toEqual(["live"]);
+      expect(backend.active.has(`${prefix}live-ctr`)).toBe(true);
+      expect(fs.existsSync(path.join(stateDir, ".stale.1234.tmp"))).toBe(false);
+      expect(fs.existsSync(path.join(bundleRoot, "orphan-bundle"))).toBe(false);
 
-    // Explicit reap-all mode reaps even live peers unconditionally.
-    const reapAllSummary = await daemon.reconcileOnStartup("reap-all");
-    expect(reapAllSummary.preservedLiveSessions).toEqual([]);
-    expect(reapAllSummary.reapedContainers).toContain(`${prefix}live-ctr`);
-    expect(backend.active.has(`${prefix}live-ctr`)).toBe(false);
+      // Explicit reap-all mode reaps even live peers unconditionally.
+      const reapAllSummary = await daemon.reconcileOnStartup("reap-all");
+      expect(reapAllSummary.preservedLiveSessions).toEqual([]);
+      expect(reapAllSummary.reapedContainers).toContain(`${prefix}live-ctr`);
+      expect(backend.active.has(`${prefix}live-ctr`)).toBe(false);
 
-    // Verify preserve-live watcher still reaps when liveness flips on a fresh live session.
-    backend.active.set(`${prefix}watch-ctr`, {
-      containerId: `${prefix}watch-ctr`,
-      scopeUnit: `${prefix}watch-ctr.scope`,
-      status: "running",
-    });
-    fs.writeFileSync(
-      path.join(stateDir, "watch.json"),
-      JSON.stringify({
-        sessionId: "watch",
+      // Verify preserve-live watcher still reaps when liveness flips on a fresh live session.
+      backend.active.set(`${prefix}watch-ctr`, {
         containerId: `${prefix}watch-ctr`,
         scopeUnit: `${prefix}watch-ctr.scope`,
-        callerPid: 40002,
-        callerStarttime: "222",
-        callerCgroup: "0::/user.slice",
-        phase: "running",
-        startedAtMs: Date.now() - 5_000,
-        bundleDir: path.join(bundleRoot, "watch"),
-      }),
-    );
-    const watchSummary = await daemon.reconcileOnStartup("preserve-live");
-    expect(watchSummary.preservedLiveSessions).toEqual(["watch"]);
-    livePeerAlive = false;
-    const deadline = Date.now() + 1_500;
-    while (backend.active.has(`${prefix}watch-ctr`) && Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, 25));
+        status: "running",
+      });
+      fs.writeFileSync(
+        path.join(stateDir, "watch.json"),
+        JSON.stringify({
+          sessionId: "watch",
+          containerId: `${prefix}watch-ctr`,
+          scopeUnit: `${prefix}watch-ctr.scope`,
+          callerPid: 40002,
+          callerStarttime: "222",
+          callerCgroup: "0::/user.slice",
+          phase: "running",
+          startedAtMs: Date.now() - 5_000,
+          bundleDir: path.join(bundleRoot, "watch"),
+        }),
+      );
+      const watchSummary = await daemon.reconcileOnStartup("preserve-live");
+      expect(watchSummary.preservedLiveSessions).toEqual(["watch"]);
+      livePeerAlive = false;
+      const deadline = Date.now() + 1_500;
+      while (backend.active.has(`${prefix}watch-ctr`) && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      expect(backend.active.has(`${prefix}watch-ctr`)).toBe(false);
+    } finally {
+      await daemon.shutdown();
     }
-    expect(backend.active.has(`${prefix}watch-ctr`)).toBe(false);
-    await daemon.shutdown();
   });
 });
 

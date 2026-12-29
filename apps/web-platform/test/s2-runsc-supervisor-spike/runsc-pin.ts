@@ -844,14 +844,29 @@ export function collectNodeExtraRoBinds(
   const parent = path.dirname(binDir);
   const candidate = path.basename(binDir) === "bin" ? parent : binDir;
   const resolvedHome = path.resolve(homeDir);
+  let realHome = resolvedHome;
+  try {
+    realHome = fs.realpathSync(resolvedHome);
+  } catch {
+    // keep resolvedHome when synthetic homeDir does not exist on disk
+  }
   const broadRoots = new Set<string>([
     "/",
     "/opt",
+    "/etc",
+    "/srv",
+    "/data",
+    "/run",
     "/home",
     "/root",
     "/var",
+    "/var/lib",
     resolvedHome,
+    realHome,
     path.join(resolvedHome, ".local"),
+    path.join(realHome, ".local"),
+    path.join(resolvedHome, ".local", "share"),
+    path.join(realHome, ".local", "share"),
   ]);
   if (broadRoots.has(path.resolve(candidate))) {
     return [nodeBin];

@@ -249,8 +249,12 @@ export async function startPersistentUdsBridge(opts: {
   });
 
   let spawnErr: Error | null = null;
+  let exited = false;
   child.on("error", (err) => {
     spawnErr = err;
+  });
+  child.once("exit", () => {
+    exited = true;
   });
 
   let stderrTail = "";
@@ -268,8 +272,10 @@ export async function startPersistentUdsBridge(opts: {
       if (spawnErr) {
         throw new Error(`UDS bridge spawn error: ${String(spawnErr)}`);
       }
-      if (child.exitCode !== null) {
-        throw new Error(`UDS bridge exited early (code=${child.exitCode}): ${stderrTail}`);
+      if (exited || child.exitCode !== null || child.signalCode !== null) {
+        throw new Error(
+          `UDS bridge exited early (code=${String(child.exitCode)}, signal=${String(child.signalCode)}): ${stderrTail}`,
+        );
       }
       if (fs.existsSync(readyPath)) {
         const raw = fs.readFileSync(readyPath, "utf8").trim();
@@ -283,15 +289,21 @@ export async function startPersistentUdsBridge(opts: {
     }
 
     if (port <= 0) {
-      child.kill("SIGKILL");
+      if (!exited && child.exitCode === null && child.signalCode === null) {
+        child.kill("SIGKILL");
+      }
       throw new Error(`Timed out waiting for UDS bridge ready file after ${timeoutMs} ms: ${stderrTail}`);
     }
   } catch (err) {
-    if (child.exitCode === null) child.kill("SIGKILL");
+    if (!exited && child.exitCode === null && child.signalCode === null) {
+      child.kill("SIGKILL");
+    }
     fs.rmSync(scriptPath, { force: true });
     fs.rmSync(readyPath, { force: true });
     throw err;
   }
+
+  let closePromise: Promise<void> | null = null;
 
   return {
     port,
@@ -299,22 +311,30 @@ export async function startPersistentUdsBridge(opts: {
     pid: child.pid ?? 0,
     scriptPath,
     readyPath,
-    async close(): Promise<void> {
-      if (child.exitCode === null) {
-        await new Promise<void>((resolve) => {
-          const timer = setTimeout(() => {
-            if (child.exitCode === null) child.kill("SIGKILL");
-          }, 1_500);
-          timer.unref();
-          child.once("exit", () => {
-            clearTimeout(timer);
-            resolve();
+    close(): Promise<void> {
+      if (closePromise) return closePromise;
+      closePromise = (async () => {
+        if (!exited && child.exitCode === null && child.signalCode === null) {
+          await new Promise<void>((resolve) => {
+            const done = (): void => {
+              clearTimeout(timer);
+              resolve();
+            };
+            const timer = setTimeout(() => {
+              if (!exited && child.exitCode === null && child.signalCode === null) {
+                child.kill("SIGKILL");
+              }
+              resolve();
+            }, 1_500);
+            timer.unref();
+            child.once("exit", done);
+            child.kill("SIGTERM");
           });
-          child.kill("SIGTERM");
-        });
-      }
-      fs.rmSync(scriptPath, { force: true });
-      fs.rmSync(readyPath, { force: true });
+        }
+        fs.rmSync(scriptPath, { force: true });
+        fs.rmSync(readyPath, { force: true });
+      })();
+      return closePromise;
     },
   };
 }

@@ -57,18 +57,41 @@ const execFileAsync = promisify(execFileCb);
 
 export const S2_BRIDGE_PROBE_SCHEMA_VERSION = "s2.phase-b-bridge-probe.v1" as const;
 
-export const S2_BRIDGE_PROBE_REPORT_SCHEMA = z.strictObject({
-  schemaVersion: z.literal(S2_BRIDGE_PROBE_SCHEMA_VERSION),
-  runId: z.string().regex(/^[a-zA-Z0-9._-]{3,80}$/),
-  recordedAtUtc: z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/),
-  bus: z.enum(["user", "system"]),
-  bindsToService: z.string().min(1).max(128).nullable(),
-  claudeBinPresent: z.boolean(),
-  brokerSwapsVerified: z.boolean(),
-  passed: z.boolean(),
-  failureReasons: z.array(z.string().max(256)),
-  udsNativeArm: S2_8_BRIDGE_ARM_SCHEMA.extend({ bridgeKind: z.literal("uds-native") }),
-});
+export const S2_BRIDGE_PROBE_REPORT_SCHEMA = z
+  .strictObject({
+    schemaVersion: z.literal(S2_BRIDGE_PROBE_SCHEMA_VERSION),
+    runId: z.string().regex(/^[a-zA-Z0-9._-]{3,80}$/),
+    recordedAtUtc: z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/),
+    bus: z.enum(["user", "system"]),
+    bindsToService: z.string().min(1).max(128).nullable(),
+    claudeBinPresent: z.boolean(),
+    brokerSwapsVerified: z.boolean(),
+    passed: z.boolean(),
+    failureReasons: z.array(z.string().max(256)),
+    udsNativeArm: S2_8_BRIDGE_ARM_SCHEMA.extend({ bridgeKind: z.literal("uds-native") }),
+  })
+  .superRefine((val, ctx) => {
+    if (val.passed !== (val.failureReasons.length === 0)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["passed"],
+        message: "passed must equal (failureReasons.length === 0)",
+      });
+    }
+    if (
+      val.passed &&
+      (!val.brokerSwapsVerified ||
+        val.udsNativeArm.droppedDeltas !== 0 ||
+        !val.udsNativeArm.cutShortResetVerified ||
+        val.udsNativeArm.sampleMemory !== false)
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["passed"],
+        message: "passed=true requires brokerSwapsVerified, 0 droppedDeltas, cutShortResetVerified, and sampleMemory=false",
+      });
+    }
+  });
 
 export type S2BridgeProbeReport = z.infer<typeof S2_BRIDGE_PROBE_REPORT_SCHEMA>;
 
@@ -339,6 +362,13 @@ async function main(): Promise<number> {
     return S2_EXIT_CODES.CONFIG_OR_STORAGE_GUARD_FAIL;
   }
 
+  if (!cli.runscPath || !cli.benchDir) {
+    process.stderr.write(
+      "Usage: run-s2-cpx32-conformance.ts --runsc <path> --bench-dir <block-backed-dir> [--run-id <id>] [--bus user|system] [--out <file>]\n",
+    );
+    return S2_EXIT_CODES.CONFIG_OR_STORAGE_GUARD_FAIL;
+  }
+
   const preflight = await runCpx32SubstratePreflight({
     runscPath: cli.runscPath,
     claudeBin: cli.claudeBin,
@@ -349,11 +379,6 @@ async function main(): Promise<number> {
       `cpx32 conformance substrate unavailable (exit 3): missing ${preflight.missing.join(", ")}\n`,
     );
     return S2_EXIT_CODES.SUBSTRATE_UNAVAILABLE;
-  }
-
-  if (!cli.benchDir) {
-    process.stderr.write("Missing --bench-dir <block-backed-dir>\n");
-    return S2_EXIT_CODES.CONFIG_OR_STORAGE_GUARD_FAIL;
   }
 
   fs.mkdirSync(cli.benchDir, { recursive: true, mode: 0o700 });

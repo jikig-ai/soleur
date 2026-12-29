@@ -465,6 +465,7 @@ export class S2SupervisorDaemon {
   private readonly connToSession = new Map<number, string>();
   private readonly inFlightLaunches = new Set<string>();
   private readonly inFlightLaunchConns = new Set<number>();
+  private readonly inFlightLaunchPromises = new Set<Promise<unknown>>();
   private readonly disconnectedConns = new Set<number>();
   private readonly launchCancelRequested = new Set<string>();
   private readonly inFlightReaps = new Map<string, Promise<void>>();
@@ -513,8 +514,14 @@ export class S2SupervisorDaemon {
     rawLine: string,
     connId?: number,
   ): Promise<LaunchResponsePayload> {
-    const res = await this.handleLaunchRequestInternal(peer, rawLine, connId);
-    return res.response;
+    const p = this.handleLaunchRequestInternal(peer, rawLine, connId);
+    this.inFlightLaunchPromises.add(p);
+    try {
+      const res = await p;
+      return res.response;
+    } finally {
+      this.inFlightLaunchPromises.delete(p);
+    }
   }
 
   private async handleLaunchRequestInternal(
@@ -852,10 +859,10 @@ export class S2SupervisorDaemon {
           });
         }
       } finally {
+        this.activeSessions.delete(sessionId);
         if (record && this.isBundleDirWithinRoot(record.bundleDir)) {
           await fsp.rm(record.bundleDir, { recursive: true, force: true }).catch(() => undefined);
         }
-        this.activeSessions.delete(sessionId);
         if (STRICT_IDENTIFIER_RE.test(sessionId)) {
           await fsp
             .rm(path.join(this.opts.stateDir, `${sessionId}.json`), { force: true })
@@ -888,6 +895,7 @@ export class S2SupervisorDaemon {
       checking = true;
       void this.isCallerAlive(record.callerPid, record.callerStarttime)
         .then(async (alive) => {
+          if (this.shuttingDown) return;
           if (!alive) {
             await this.reapSession(record.sessionId);
             this.clearWatcher(record.sessionId);
@@ -1023,12 +1031,18 @@ export class S2SupervisorDaemon {
       socketPath,
       allowedCallerUids: this.opts.allowedCallerUids,
       onRequest: async (ctx) => {
-        const res = await this.handleLaunchRequestInternal(ctx.peer, ctx.rawLine, ctx.connId);
-        const payload: Record<string, unknown> = { ...res.response };
-        return {
-          response: payload,
-          keepOpen: res.keepOpen,
-        };
+        const p = this.handleLaunchRequestInternal(ctx.peer, ctx.rawLine, ctx.connId);
+        this.inFlightLaunchPromises.add(p);
+        try {
+          const res = await p;
+          const payload: Record<string, unknown> = { ...res.response };
+          return {
+            response: payload,
+            keepOpen: res.keepOpen,
+          };
+        } finally {
+          this.inFlightLaunchPromises.delete(p);
+        }
       },
       onPeerDisconnect: (connId) => {
         if (this.inFlightLaunchConns.has(connId)) {
@@ -1063,6 +1077,7 @@ export class S2SupervisorDaemon {
     for (const sessionId of [...this.watchers.keys()]) {
       this.clearWatcher(sessionId);
     }
+    await Promise.allSettled([...this.inFlightLaunchPromises, ...this.inFlightReaps.values()]);
     this.inFlightLaunchConns.clear();
     this.disconnectedConns.clear();
     this.connToSession.clear();
