@@ -31,7 +31,7 @@ deb="$WORK/gh.deb"
 curl --proto '=https' -fsSL --retry 5 --retry-all-errors -m 300 -o "$deb" \
   "https://github.com/cli/cli/releases/download/v${version}/gh_${version}_linux_amd64.deb" || die "cannot download gh $version"
 echo "$sha256  $deb" | sha256sum -c - >/dev/null || die "the gh package does not match the sha256"
-mkdir "$WORK/gh" "$WORK/home" "$WORK/config" "$WORK/captures" "$WORK/json"
+mkdir "$WORK/gh" "$WORK/home" "$WORK/config" "$WORK/captures" "$WORK/refused" "$WORK/json"
 ar p "$deb" data.tar.gz | tar -xz -C "$WORK/gh" ./usr/bin/gh
 GH="$WORK/gh/usr/bin/gh"
 
@@ -123,6 +123,15 @@ capture issue-list-many issue list -L 150
 capture issue-list-all issue list --state all
 capture issue-list-author issue list --author example-user
 capture issue-list-assignee issue list --assignee example-user
+# The hook refuses these. They go through GitHub's search, or ask who the login is; gh may ask something else first.
+refused() { record "refused/$1" 0 "${@:2}"; }
+refused pr-list-label pr list --label synthetic
+refused pr-list-draft pr list --draft
+refused pr-list-search pr list --search synthetic
+refused issue-list-label issue list --label synthetic
+refused issue-list-milestone issue list --milestone 1
+refused issue-list-type issue list --type synthetic
+refused issue-list-assignee-me issue list --assignee @me
 
 capture issue-view-number issue view 1
 capture issue-view-url issue view "$URL/issues/1"
@@ -162,7 +171,7 @@ const read = (file) => {
 };
 const readAll = (dir) => Object.fromEntries(readdirSync(dir).sort().map((name) => [name, read(`${dir}/${name}`)]));
 const jsonFields = Object.fromEntries(readdirSync(`${work}/json`).sort().map((view) => [view, readAll(`${work}/json/${view}`)]));
-const fixture = { writtenBy: "test/infra/egress-chain/capture-gh-queries.sh", gh: version, debSha256, captures: readAll(`${work}/captures`), jsonFields };
+const fixture = { writtenBy: "test/infra/egress-chain/capture-gh-queries.sh", gh: version, debSha256, captures: readAll(`${work}/captures`), refused: readAll(`${work}/refused`), jsonFields };
 writeFileSync(out, `${JSON.stringify(fixture, null, 2)}\n`);
 JS
 echo "wrote $out"
