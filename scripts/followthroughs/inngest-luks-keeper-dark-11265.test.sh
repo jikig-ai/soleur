@@ -48,10 +48,14 @@ NOW=1790000000
 DAY=86400
 MARKER="SOLEUR_INNGEST_LUKS_KEY_PROBE"
 CAN_STR="CANARY-7f3a9c"
-dt_of() { date -u -d "@$1" '+%Y-%m-%d %H:%M:%S'; }
+dt_of() { TZ=UTC0 printf '%(%Y-%m-%d %H:%M:%S)T\n' "$1"; }
 
 # row <epoch> <message> [fraction]: the REAL stored shape, raw = a JSON string holding {message, ...}
-row() { jq -nc --arg dt "$(dt_of "$1")${3:-}" --arg m "$2" '{dt:$dt, raw:({message:$m, SYSLOG_IDENTIFIER:"inngest-cutover-flip"}|tojson)}'; }
+# Builtins only (about 150 rows per inner suite). The text is printed as is, so a message that JSON would escape is refused.
+row() {
+  case "$2${3:-}" in *[!A-Za-z0-9\ _=.]*) echo "FATAL: row(): [$2${3:-}] needs JSON escaping" >&2; exit 2 ;; esac
+  TZ=UTC0 printf '{"dt":"%(%Y-%m-%d %H:%M:%S)T%s","raw":"{\\"message\\":\\"%s\\",\\"SYSLOG_IDENTIFIER\\":\\"inngest-cutover-flip\\"}"}\n' "$1" "${3:-}" "$2"
+}
 mrow() { row "$1" "$MARKER verdict=$2 rc=0 at=tick"; }   # an anchored producer row
 # any live Logs row (the canary's answer): an object, not a keeper row; live_row is ARCHIVE-aged (5 h), hot_row is 60 s old
 live_row() { jq -nc --arg dt "$(dt_of $((NOW - 5 * 3600)))" '{dt:$dt, raw:({message:"unrelated host line", SYSLOG_IDENTIFIER:"sshd"}|tojson)}'; }
@@ -74,8 +78,8 @@ case " $* " in
     since_arg=""; until_arg=""; prev=""
     for a in "$@"; do case "$prev" in --since) since_arg="$a" ;; --until) until_arg="$a" ;; esac; prev="$a"; done
     lo=""; hi=""
-    if [ "$since_arg" = 24h ]; then lo="$(date -u -d "@$((STUB_NOW - 86400))" '+%Y-%m-%d %H:%M:%S')"; fi
-    if [ -n "$until_arg" ]; then hi="$(printf '%s' "$until_arg" | sed 's/T/ /; s/Z$//')"; fi
+    if [ "$since_arg" = 24h ]; then TZ=UTC0 printf -v lo '%(%Y-%m-%d %H:%M:%S)T' "$((STUB_NOW - 86400))"; fi
+    if [ -n "$until_arg" ]; then hi="${until_arg/T/ }"; hi="${hi%Z}"; fi
     awk -v lo="$lo" -v hi="$hi" '{ if (match($0, /"dt":"[0-9-]+ [0-9:]+/)) { d = substr($0, RSTART + 6, RLENGTH - 6); if ((lo != "" && d < lo) || (hi != "" && d > hi)) next } print }' "$STUB_CROWS"
     if [ -n "${STUB_CRC:-}" ] && [ "$STUB_CRC" != 0 ]; then echo "auth failure for user secret-user at host secret-host $STUB_CANARY" >&2; exit "$STUB_CRC"; fi ;;
 esac
@@ -88,7 +92,7 @@ RCS="$ROOT/rcs"; : > "$RCS"
 OUT=""; RC=0
 run() {  # rows come from $ROOT/rows, the canary answer from $CROWS (default: one archive-aged live row); knobs: QH QU QP, NOWV, XBASH, XENV, STUB_RC, STUB_CRC
   RC=0
-  rm -f "$ROOT/args" "$ROOT/cargs" "$ROOT/calls" "$ROOT/evil-called"; : > "$ROOT/calls"
+  : > "$ROOT/args"; : > "$ROOT/cargs"; : > "$ROOT/calls"; : > "$ROOT/evil-called"
   OUT="$(env -i PATH="$PATH" HOME="$ROOT" TMPDIR="$ROOT" NOW_EPOCH="${NOWV-$NOW}" STUB_NOW="$NOW" STUB_ROWS="$ROOT/rows" STUB_CROWS="${CROWS:-$ROOT/crow}" \
     STUB_ARGS="$ROOT/args" STUB_CARGS="$ROOT/cargs" STUB_CALLS="$ROOT/calls" \
     STUB_RC="${STUB_RC:-0}" STUB_CRC="${STUB_CRC:-0}" STUB_CANARY="$CAN_STR" LUKS_KEEPER_QUERY_SCRIPT="$EVIL" \

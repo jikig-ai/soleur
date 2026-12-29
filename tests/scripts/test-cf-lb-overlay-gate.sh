@@ -130,10 +130,17 @@ jq "$GA_JQ"'(M).change |= (.actions=["no-op"] | .after.id="aa11" | .before=.afte
   | (P).change |= (.actions=["no-op"] | .after.id="bb22" | .after.monitor="aa11" | .before=.after | .after_unknown={})
   | (L).change |= (.after.default_pool_ids=["bb22"] | .after.fallback_pool_id="bb22" | .after_unknown={"id":true,"default_pool_ids":[false]})' "$GA_BASE" > "$GA_PART"
 jq "$GA_JQ"'(H2).change.after.ipv4_address="203.0.113.99" | (P).change.actions=["update"] | O2.address="203.0.113.99"' "$GA_PART" > "$GA_PUPD"
+# jq_edit <plan> <edit> <out>: one jq writes the edited plan and proves the edit landed. rc 9 = it changed nothing (the
+# compare is by value, so key order and number spelling cannot pass for an edit); any other non-zero = the edit failed.
+jq_edit() {
+  [[ "$2" == "." ]] || set -- "$1" ". as \$was | ($2) | if . == \$was then (\"\" | halt_error(9)) else . end" "$3"
+  jq "$GA_JQ$2" "$1" > "$3"
+}
 ga_row() { # <label> <base> <jq edit, or . for the base itself> <want rc> <output must contain>
-  local f="$TMP/ga-row.json" out rc=0
-  if ! jq "$GA_JQ$3" "$2" > "$f" 2>"$TMP/ga-row.err"; then cat "$TMP/ga-row.err"; ok "ga: $1 (the fixture edit failed)" 1 0; return; fi
-  if [[ "$3" != "." ]] && cmp -s <(jq -S . "$2") <(jq -S . "$f"); then ok "ga: $1 (the fixture edit did not land)" 1 0; return; fi
+  local f="$TMP/ga-row.json" out rc=0 landed=0
+  jq_edit "$2" "$3" "$f" 2>"$TMP/ga-row.err" || landed=$?
+  if [[ "$landed" -eq 9 ]]; then ok "ga: $1 (the fixture edit did not land)" 1 0; return; fi
+  if [[ "$landed" -ne 0 ]]; then cat "$TMP/ga-row.err"; ok "ga: $1 (the fixture edit failed)" 1 0; return; fi
   out="$(cf_lb_gate_ga "$f" 2>&1)" || rc=$?
   if [[ "$rc" -eq "$4" && "$out" == *"$5"* ]]; then ok "ga: $1" 0 0; else echo "  rc=$rc out=$out"; ok "ga: $1 (want rc $4 and '$5')" 1 0; fi
 }
@@ -338,12 +345,16 @@ if [[ "$rc" -eq 1 && "$out" == *"cannot read"* ]]; then ok "ga hcl: an unreadabl
 ga_row "null after on the LB refused" "$GA_BASE" '(L).change.after=null' 1 "::error::"
 # one-index rows for the other graders (the pair of each is that arm's first passing row)
 A_MON1="${A_MON%\[0\]}"; A_POL1="${A_POL%\[0\]}"; A_LB1="${A_LB%\[0\]}"; A_POOL1="${A_POOL%\[0\]}"
+declare -A IDX_GOOD=()   # grader + mode + whole plan -> its passing pair was graded and passed
 idx_row() { # <label> <grader> <mode or ""> <passing plan json> <from address> <to address> <message>
   local out rc=0 f="$TMP/idx-row.json" g="$TMP/idx-good.json"
   printf '%s' "$4" > "$g"
-  jq --arg a "$5" --arg b "$6" '(.resource_changes[] | select(.address == $a)).address = $b' "$g" > "$f"
-  if cmp -s <(jq -S . "$g") <(jq -S . "$f"); then ok "$1 (the address edit did not land)" 1 0; return; fi
-  if ! "$2" "$g" ${3:+"$3"} >/dev/null 2>&1; then ok "$1 (its passing pair does not pass)" 1 0; return; fi
+  if ! jq --arg a "$5" --arg b "$6" '. as $was | (.resource_changes[] | select(.address == $a)).address = $b
+    | if . == $was then ("" | halt_error(9)) else . end' "$g" > "$f"; then ok "$1 (the address edit did not land)" 1 0; return; fi
+  if [[ -z "${IDX_GOOD["$2 $3 $4"]:-}" ]]; then
+    if ! "$2" "$g" ${3:+"$3"} >/dev/null 2>&1; then ok "$1 (its passing pair does not pass)" 1 0; return; fi
+    IDX_GOOD["$2 $3 $4"]=1
+  fi
   out="$("$2" "$f" ${3:+"$3"} 2>&1)" || rc=$?
   if [[ "$rc" -eq 1 && "$out" == *"$7"* ]]; then ok "$1" 0 0; else echo "  rc=$rc out=$out"; ok "$1 (want '$7')" 1 0; fi
 }
@@ -444,8 +455,7 @@ run cf_lb_gate_ga_pool_update "$TMP/pu12.json" drain; ok "pool-update: duplicate
 mk pu13 '{"resource_changes":[{"address":"hcloud_server.web[\"web-1\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.10"}}},{"address":"hcloud_server.web[\"web-2\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.20"}}},{"address":"cloudflare_load_balancer_pool.web_1[0]","change":{"actions":["update"],"after":{"origins":[{"name":"web-2","address":"203.0.113.20","weight":0}]}}}]}'
 run cf_lb_gate_ga_pool_update "$TMP/pu13.json" drain; ok "pool-update: dropped web-1 (no serving member) refused" $? 1
 mk pu14 '{"resource_changes":[{"address":"hcloud_server.web[\"web-1\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.10"}}},{"address":"hcloud_server.web[\"web-2\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.20"}}},{"address":"cloudflare_load_balancer_pool.web_1[0]","change":{"actions":["update"],"after":{"origins":[]}}}]}'
-run cf_lb_gate_ga_pool_update "$TMP/pu14.json" drain; ok "pool-update: empty origins list refused" $? 1
-out=$(cf_lb_gate_ga_pool_update "$TMP/pu14.json" drain 2>&1); rc=$?
+out=$(cf_lb_gate_ga_pool_update "$TMP/pu14.json" drain 2>&1); rc=$?; ok "pool-update: empty origins list refused" $rc 1
 [[ $rc -eq 1 && "$out" == *"no origins in pool after-state"* ]]; ok "pool-update: empty origins gets the distinct refusal (not a weight verdict)" $? 0
 mk pu14b '{"resource_changes":[{"address":"hcloud_server.web[\"web-1\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.10"}}},{"address":"hcloud_server.web[\"web-2\"]","change":{"actions":["no-op"],"after":{"ipv4_address":"203.0.113.20"}}},{"address":"cloudflare_load_balancer_pool.web_1[0]","change":{"actions":["update"],"after":{}}}]}'
 run cf_lb_gate_ga_pool_update "$TMP/pu14b.json" drain; ok "pool-update: absent origins key refused" $? 1
@@ -454,8 +464,7 @@ run cf_lb_gate_ga_pool_update "$TMP/pu14b.json" drain; ok "pool-update: absent o
 # exist — a {policy:create}-only re-dispatch must not wedge into the ungraded
 # manual apply. The pool's no-op row carries its id for the repoint pin.
 mk pu15 "{\"resource_changes\":[${WEB1},${WEB2},${POOL_NOOP},${POLICY_CREATE}]}"
-run cf_lb_gate_ga_pool_update "$TMP/pu15.json" drain; ok "pool-update: remnant {policy:create}-only plan admitted" $? 0
-out=$(cf_lb_gate_ga_pool_update "$TMP/pu15.json" drain 2>&1); rc=$?
+out=$(cf_lb_gate_ga_pool_update "$TMP/pu15.json" drain 2>&1); rc=$?; ok "pool-update: remnant {policy:create}-only plan admitted" $rc 0
 [[ $rc -eq 0 && "$out" == *"no cloudflare_load_balancer_pool.web_1[0] change — grading the remaining change(s) only"* ]]; ok "pool-update: remnant admission prints the distinct degraded-grade notice" $? 0
 mk pu15b "{\"resource_changes\":[${WEB1},${WEB2},${POOL_NOOP},${GA_LB_UPD},${POLICY_CREATE}]}"
 run cf_lb_gate_ga_pool_update "$TMP/pu15b.json" drain; ok "pool-update: remnant {lb=update,policy=create} with pool-id-matching LB admitted" $? 0
@@ -466,8 +475,7 @@ run cf_lb_gate_ga_pool_update "$TMP/pu15c.json" drain; ok "pool-update: remnant 
 # An LB naming pool ids when the pool itself is not in the plan AT ALL is
 # unprovable — fail closed (no no-op row to read the id off).
 mk pu15d "{\"resource_changes\":[${WEB1},${WEB2},${GA_LB_UPD},${POLICY_CREATE}]}"
-run cf_lb_gate_ga_pool_update "$TMP/pu15d.json" drain; ok "pool-update: remnant LB pool ids with unresolvable pool identity refused" $? 1
-out=$(cf_lb_gate_ga_pool_update "$TMP/pu15d.json" drain 2>&1); rc=$?
+out=$(cf_lb_gate_ga_pool_update "$TMP/pu15d.json" drain 2>&1); rc=$?; ok "pool-update: remnant LB pool ids with unresolvable pool identity refused" $rc 1
 [[ $rc -eq 1 && "$out" == *"cannot be resolved from the plan's own entries"* ]]; ok "pool-update: unresolvable pool id emits the fail-closed refusal" $? 0
 # Serve-mode weight invariant: the drained shape under mode=serve is a refused
 # no-flip, not a pass.
@@ -562,8 +570,7 @@ POOL_REPLACE='{"address":"cloudflare_load_balancer_pool.web_1[0]","change":{"act
 LB_NOOP='{"address":"cloudflare_load_balancer.app[0]","change":{"actions":["no-op"],"after":{"name":"app.soleur.ai","enabled":true,"proxied":true,"session_affinity":"none","default_pool_ids":["0123abcd"],"fallback_pool_id":"0123abcd"}}}'
 POLICY_NOOP='{"address":"cloudflare_notification_policy.web_lb_health[0]","change":{"actions":["no-op"],"after":{"enabled":true,"alert_type":"load_balancing_health_alert"}}}'
 mk pn1 "{\"resource_changes\":[${WEB1},${WEB2},${POOL_NOOP_SERVE},${LB_NOOP},${POLICY_NOOP}]}"
-run cf_lb_gate_ga_pool_update "$TMP/pn1.json" serve; ok "pool-update: serve with everything no-op against live {1,1} passes" $? 0
-out=$(cf_lb_gate_ga_pool_update "$TMP/pn1.json" serve 2>&1); rc=$?
+out=$(cf_lb_gate_ga_pool_update "$TMP/pn1.json" serve 2>&1); rc=$?; ok "pool-update: serve with everything no-op against live {1,1} passes" $rc 0
 if [[ $rc -eq 0 && "$out" == *"pool already {web-1:1, web-2:1}"* ]]; then ok "pool-update: serve no-op names the already-{1,1} notice" 0 0; else ok "pool-update: serve no-op names the already-{1,1} notice" 1 0; fi
 mk pn2 "{\"resource_changes\":[${WEB1},${WEB2},${POOL_NOOP_SERVE},${POLICY_CREATE}]}"
 run cf_lb_gate_ga_pool_update "$TMP/pn2.json" serve; ok "pool-update: serve no-op pool + policy create passes" $? 0
@@ -572,8 +579,7 @@ run cf_lb_gate_ga_pool_update "$TMP/pn3.json" serve; ok "pool-update: serve no-o
 mk pn4 "{\"resource_changes\":[${WEB1},${WEB2},${POOL_NOOP_W1ZERO},${POLICY_CREATE}]}"
 run cf_lb_gate_ga_pool_update "$TMP/pn4.json" serve; ok "pool-update: serve no-op pool with web-1 at weight 0 refused (origins pins reach the no-op path)" $? 1
 mk pn5 "{\"resource_changes\":[${WEB1},${WEB2},${POLICY_CREATE}]}"
-run cf_lb_gate_ga_pool_update "$TMP/pn5.json" serve; ok "pool-update: serve with the pool entry absent refused" $? 1
-out=$(cf_lb_gate_ga_pool_update "$TMP/pn5.json" serve 2>&1); rc=$?
+out=$(cf_lb_gate_ga_pool_update "$TMP/pn5.json" serve 2>&1); rc=$?; ok "pool-update: serve with the pool entry absent refused" $rc 1
 if [[ $rc -eq 1 && "$out" == *"pool absent from, or ambiguous in, the plan"* ]]; then ok "pool-update: serve pool-absent refusal carries its own distinct message" 0 0; else ok "pool-update: serve pool-absent refusal carries its own distinct message" 1 0; fi
 mk pn6 "{\"resource_changes\":[${WEB1},${WEB2},${POOL_REPLACE},${POLICY_CREATE}]}"
 run cf_lb_gate_ga_pool_update "$TMP/pn6.json" serve; ok "pool-update: serve with a replace verb on the pool refused" $? 1
@@ -637,8 +643,7 @@ mk pn11b "{\"resource_changes\":[${WEB1},${WEB2},${PN_IDX},${POLICY_CREATE}]}"
 run cf_lb_gate_ga_pool_update "$TMP/pn11b.json" serve; ok "pool-update: a single no-op pool at index [1] at the serving shape refused (exact-address term, suffix form)" $? 1
 PN_SECOND="${POOL_NOOP_SERVE/"$A_POOL"/${A_POOL%\[0\]}[1]}"
 mk pn12 "{\"resource_changes\":[${WEB1},${WEB2},${POOL_SERVE},${PN_SECOND},${POLICY_CREATE}]}"
-run cf_lb_gate_ga_pool_update "$TMP/pn12.json" serve; ok "pool-update: two pool entries (update plus a no-op at index [1]) refused" $? 1
-out=$(cf_lb_gate_ga_pool_update "$TMP/pn12.json" serve 2>&1); rc=$?
+out=$(cf_lb_gate_ga_pool_update "$TMP/pn12.json" serve 2>&1); rc=$?; ok "pool-update: two pool entries (update plus a no-op at index [1]) refused" $rc 1
 if [[ $rc -eq 1 && "$out" == *"web_1[0]: ambiguous,"* ]]; then ok "pool-update: two pool entries get the ambiguous verdict, not the absent one" 0 0; else ok "pool-update: two pool entries get the ambiguous verdict, not the absent one" 1 0; fi
 out=$(cf_lb_gate_ga_pool_update "$TMP/pn10.json" serve 2>&1); rc=$?
 if [[ $rc -eq 1 && "$out" == *"::error::ga-pool-update gate[serve]: the pool no-op entry carries a state move"* ]]; then ok "pool-update: the unplain-noop arm prints its own ::error:: line" 0 0; else ok "pool-update: the unplain-noop arm prints its own ::error:: line" 1 0; fi
@@ -675,10 +680,11 @@ fi
 # --- pool-update: an LB update leaves the reviewed routing, a bound pool monitor is this plan's monitor (CTO D3) ---
 PU_MON='{"address":"cloudflare_load_balancer_monitor.web[0]","change":{"actions":["no-op"],"before":{"id":"aa11"},"after":{"id":"aa11"}}}'
 printf '{"resource_changes":[%s,%s,%s,%s,%s,%s]}' "$WEB1" "$WEB2" "$PU_MON" "$POOL_DRAIN" "$GA_LB_UPD" "$POLICY_CREATE" | jq '(.resource_changes[] | select(.address | startswith("cloudflare_load_balancer_pool."))).change.after.monitor="aa11"' > "$TMP/pud3.json"
+jq "${GA_JQ}O2.weight=1" "$TMP/pud3.json" > "$TMP/pud3s.json"
 pu_row() { # <label> <mode> <jq edit, or .> <want rc> <needle>
   local f="$TMP/pu-row.json" b="$TMP/pud3.json" out rc=0
-  [[ "$2" == drain ]] || { b="$TMP/pud3s.json"; jq "${GA_JQ}O2.weight=1" "$TMP/pud3.json" > "$b"; }
-  if ! jq "$GA_JQ$3" "$b" > "$f" 2>/dev/null || { [[ "$3" != "." ]] && cmp -s <(jq -S . "$b") <(jq -S . "$f"); }; then ok "pool-update[$2]: $1 (the edit did not land)" 1 0; return; fi
+  [[ "$2" == drain ]] || b="$TMP/pud3s.json"
+  if ! jq_edit "$b" "$3" "$f" 2>/dev/null; then ok "pool-update[$2]: $1 (the edit did not land)" 1 0; return; fi
   out="$(cf_lb_gate_ga_pool_update "$f" "$2" 2>&1)" || rc=$?
   if [[ "$rc" -eq "$4" && "$out" == *"$5"* ]]; then ok "pool-update[$2]: $1" 0 0; else echo "  rc=$rc out=$out"; ok "pool-update[$2]: $1 (want rc $4 and '$5')" 1 0; fi
 }
@@ -921,8 +927,10 @@ bash "${GITHUB_WORKSPACE}/scripts/cf-lb-predispatch-audit-check.sh"
 '
 # The reviewed run-name literal (the \$ keeps the expression unexpanded).
 LB_RUN_NAME="\${{ inputs.arm == 'ga-pool-update' && inputs.mode == 'serve' && format('CF LB overlay ga-pool-update serve {0}', inputs.predispatch_audit) || format('CF LB overlay {0}', inputs.arm) }}"
-lb_wiring_violations() { # <workflow-file>; exit 0 even with violations, 3 if unparseable
-  LB_GATE_RUN="$LB_GATE_RUN" LB_ARM_RUN="$LB_ARM_RUN" LB_AUDIT_RUN="$LB_AUDIT_RUN" LB_RUN_NAME="$LB_RUN_NAME" python3 - "$1" <<'PY'
+lb_wiring_violations() { # <workflow-file>; violations in WIRING_OUT; rc 0 even with violations, 3 if unparseable
+  wiring_run "$TMP/lbw-check.py" "$1"
+}
+cat > "$TMP/lbw-check.py" <<'PY'
 import os, re, sys
 try:
     import yaml
@@ -1094,8 +1102,49 @@ if sorted(seen) != sorted(arms) or len(arms) != 7:
     v(f"arm jobs {sorted(seen)} do not cover the 7 dispatch options {sorted(arms)} exactly once")
 print("\n".join(out))
 PY
+# One interpreter serves the checker and both mutators: it compiles each program once and forks a child per call, so every
+# call still runs the whole program on its own files with fresh globals. wiring_run sets WIRING_OUT (the child's stdout)
+# and returns its exit code; a lost server or a missing answer is rc 125, never a pass.
+cat > "$TMP/wiring-server.py" <<'PY'
+import os, sys, traceback
+import yaml
+code = {}
+req = sys.stdin.buffer
+while True:
+    n = req.readline()
+    if not n: break
+    argv = [os.fsdecode(req.read(int(req.readline()))) for _ in range(int(n))]
+    if argv[1] not in code: code[argv[1]] = compile(open(argv[1]).read(), argv[1], "exec")
+    pid = os.fork()
+    if pid == 0:
+        rc = 1
+        try:
+            os.dup2(os.open("/dev/null", os.O_RDONLY), 0)
+            sys.stdout = open(argv[0], "w")
+            sys.argv = argv[1:]
+            try:
+                exec(code[argv[1]], {"__name__": "__main__"}); rc = 0
+            except SystemExit as e:
+                rc = e.code if isinstance(e.code, int) else 0 if e.code is None else 1
+                if rc == 1 and e.code != 1: print(e.code, file=sys.stderr)
+            except BaseException: traceback.print_exc()
+            sys.stdout.close()
+        finally: os._exit(rc)
+    print(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), flush=True)
+PY
+wiring_run() { # <program> <args...>
+  local LC_ALL=C a rc=""
+  WIRING_OUT=""
+  : > "$TMP/wiring.out"
+  { printf '%d\n' $(($#+1)); for a in "$TMP/wiring.out" "$@"; do printf '%d\n%s' "${#a}" "$a"; done; } >&"${WIRING[1]}" || return 125
+  read -r rc <&"${WIRING[0]}" || return 125
+  WIRING_OUT="$(<"$TMP/wiring.out")"
+  return "$rc"
 }
-lbw="$(lb_wiring_violations "$WF_LB")"; lbw_rc=$?
+coproc WIRING {
+  LB_GATE_RUN="$LB_GATE_RUN" LB_ARM_RUN="$LB_ARM_RUN" LB_AUDIT_RUN="$LB_AUDIT_RUN" LB_RUN_NAME="$LB_RUN_NAME" exec python3 "$TMP/wiring-server.py"
+}
+lb_wiring_violations "$WF_LB"; lbw_rc=$?; lbw="$WIRING_OUT"
 if [[ "$lbw_rc" -eq 0 && -z "$lbw" ]]; then
   ok "lb gate: the committed workflow's gate job and all 7 arms match the reviewed wiring literals" 0 0
 else
@@ -1104,7 +1153,9 @@ fi
 # Mutation rows: each bypass shape must produce a violation. wf_mut copies the workflow with one
 # exact replacement (count must be 1, and the copy must differ).
 wf_mut() { # <out> <old> <new>
-  python3 - "$WF_LB" "$1" "$2" "$3" <<'PY'
+  wiring_run "$TMP/wf-mut.py" "$WF_LB" "$1" "$2" "$3"
+}
+cat > "$TMP/wf-mut.py" <<'PY'
 import sys
 src, dst, old, new = sys.argv[1:5]
 s = open(src).read()
@@ -1112,11 +1163,10 @@ if s.count(old) != 1:
     sys.exit(f"wf_mut: '{old[:60]}' occurs {s.count(old)} times")
 open(dst, "w").write(s.replace(old, new))
 PY
-}
 lb_mut_row() { # <label> <old> <new> <violation-needle>
   local m="$TMP/lbw-mut.yml" out rc
   if ! wf_mut "$m" "$2" "$3" || cmp -s "$m" "$WF_LB"; then ok "lb wiring mutation $1: the mutation did not land" 1 0; return; fi
-  out="$(lb_wiring_violations "$m")"; rc=$?
+  lb_wiring_violations "$m"; rc=$?; out="$WIRING_OUT"
   if [[ "$rc" -eq 0 && "$out" == *"$4"* ]]; then ok "lb wiring mutation $1 is caught" 0 0
   else echo "$out"; ok "lb wiring mutation $1 is caught (want '$4')" 1 0; fi
 }
@@ -1217,10 +1267,7 @@ lb_mut_row "L17 checkout on a tag" "$LB_TO" "    timeout-minutes: 5
       - uses: actions/checkout@v4
 " "not a SHA-pinned actions/checkout"
 lb_mut_row "L18 the flag gate call replaced by true" '          cf_lb_gate_lb_enabled "${INFRA_DIR}/variables.tf"' '          true' "gate step run differs"
-# D7 rows, per GA job: every old text is taken inside that job's own block, so one row cannot land in a sibling.
-ga_job_row() { # <label> <job> <python expression over b, the job's text> <needle>
-  local m="$TMP/lbw-ga.yml" out rc
-  if ! python3 - "$WF_LB" "$m" "$2" "$3" <<'PY'
+cat > "$TMP/ga-job-mut.py" <<'PY'
 import re, sys
 src, dst, job, expr = sys.argv[1:5]
 s = open(src).read()
@@ -1232,8 +1279,11 @@ c = eval(expr)
 assert c != b
 open(dst, "w").write(s[:a] + c + s[z:])
 PY
-  then ok "ga wiring $2: $1 did not land" 1 0; return; fi
-  out="$(lb_wiring_violations "$m")"; rc=$?
+# D7 rows, per GA job: every old text is taken inside that job's own block, so one row cannot land in a sibling.
+ga_job_row() { # <label> <job> <python expression over b, the job's text> <needle>
+  local m="$TMP/lbw-ga.yml" out rc
+  if ! wiring_run "$TMP/ga-job-mut.py" "$WF_LB" "$m" "$2" "$3"; then ok "ga wiring $2: $1 did not land" 1 0; return; fi
+  lb_wiring_violations "$m"; rc=$?; out="$WIRING_OUT"
   if [[ "$rc" -eq 0 && "$out" == *"$4"* ]]; then ok "ga wiring $2: $1 is caught" 0 0; else echo "$out"; ok "ga wiring $2: $1 is caught (want '$4')" 1 0; fi
 }
 must_fail ga_job_row "self-test" ga_overlay 'b.replace("environment: web-platform-infra-apply", "environment: dev")' "no such message"
@@ -1318,7 +1368,7 @@ PC_ACCT="$_CF_LB_ACCOUNT_ID"; PC_TOK="tok-synthetic"
 cat > "$PC/doppler" <<'SHIM'
 #!/bin/bash
 [[ ! -e "$PC/doppler-down" ]] || exit 1
-[[ -z "${PC_BOUND:-}" || "$(cat "/proc/$PPID/comm")" == timeout ]] || { echo "unbounded" >> "$PC/bad"; exit 97; }
+[[ -z "${PC_BOUND:-}" || "$(<"/proc/$PPID/comm")" == timeout ]] || { echo "unbounded" >> "$PC/bad"; exit 97; }
 [[ "${*:1:20}" == "run --preserve-env -p soleur -c prd_terraform -- env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u PS4 bash -c" ]] || { echo "doppler argv" >> "$PC/bad"; exit 97; }
 CF_ACCOUNT_ID="$PC_ACCT" CF_API_TOKEN="$PC_TOK" "${@:8}"
 SHIM
@@ -1326,15 +1376,16 @@ cat > "$PC/curl" <<'SHIM'
 #!/bin/bash
 [[ "$1" == --disable && " $* " == *" --noproxy * "* && " $* " == *" --max-time 10 "* ]] || { echo "flags" >> "$PC/bad"; exit 98; }
 [[ "$*" != *"$PC_TOK"* ]] || { echo "token in argv" >> "$PC/bad"; exit 98; }
-[[ "$(cat)" == "header = \"Authorization: Bearer $PC_TOK\"" ]] || { echo "stdin" >> "$PC/bad"; exit 98; }
+[[ "$(</dev/stdin)" == "header = \"Authorization: Bearer $PC_TOK\"" ]] || { echo "stdin" >> "$PC/bad"; exit 98; }
 url=""; for a in "$@"; do case "$a" in https://*) url="$a" ;; esac; done
 base="https://api.cloudflare.com/client/v4/accounts/$PC_ACCT/load_balancers/pools"
 case "$url" in "$base") k=pools ;; "$base/0123abcd/health") k=health ;; *) echo "url $url" >> "$PC/bad"; exit 98 ;; esac
 echo "$k" >> "$PC/calls"
-n="$(grep -cx "$k" "$PC/calls")"
+n=0; while IFS= read -r a; do [[ "$a" != "$k" ]] || n=$((n+1)); done < "$PC/calls"
 while [[ "$n" -gt 1 && ! -e "$PC/$k.$n" ]]; do n=$((n-1)); done
-[[ "$(cat "$PC/$k.$n")" != FAIL ]] || exit 28
-cat "$PC/$k.$n"
+a="$(<"$PC/$k.$n")"
+[[ "$a" != FAIL ]] || exit 28
+printf '%s' "$a"
 SHIM
 printf '#!/bin/bash\necho x >> "$PC/sleeps"\n' > "$PC/sleep"
 chmod +x "$PC/doppler" "$PC/curl" "$PC/sleep"

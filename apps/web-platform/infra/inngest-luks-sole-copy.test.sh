@@ -173,6 +173,28 @@ assert_fixture_dir "$PRISTINE"
 cp "$DIR"/*.tf "$PRISTINE"/ || { printf 'FATAL: could not snapshot %s/*.tf\n' "$DIR" >&2; exit 2; }
 [ -f "$PRISTINE/$LUKS_TF" ] && [ -f "$PRISTINE/$HOST_TF" ] || { printf 'FATAL: %s or %s missing from %s\n' "$LUKS_TF" "$HOST_TF" "$DIR" >&2; exit 2; }
 
+# --- Memo of pure readers -------------------------------------------------------
+# Almost every row changes ONE block of ONE file, so nearly all of the text a row evaluates was already read by
+# an earlier row. The two helpers below remember the output of a reader keyed by the reader, its arguments and
+# the WHOLE text it reads (never a path, a time or a hash): one changed byte is a new key and runs the real
+# reader. Only pure functions of their text may go through them. Call them in the main shell, not inside $(...),
+# or what they remember is lost with the subshell. A nested harness run is its own process with an empty memo.
+declare -A MEMO=()
+memo_text() { # <outvar> <fn> <text>
+  local mk="$2"$'\037'"$3"
+  [ -n "${MEMO[$mk]+x}" ] || MEMO[$mk]="$("$2" "$3")"
+  printf -v "$1" '%s' "${MEMO[$mk]}"
+}
+memo_file() { # <outvar> <fn> <file> [<arg>...]
+  local mv="$1" mf="$2" mp="$3" mt mk
+  shift 3
+  # `read -d ''` succeeds only on a NUL byte: the text would be cut there, so such a file is never remembered.
+  if [ ! -r "$mp" ] || IFS= read -r -d '' mt < "$mp"; then printf -v "$mv" '%s' "$("$mf" "$mp" "$@")"; return; fi
+  mk="$mf $*"$'\037'"$mt"
+  [ -n "${MEMO[$mk]+x}" ] || MEMO[$mk]="$("$mf" "$mp" "$@")"
+  printf -v "$mv" '%s' "${MEMO[$mk]}"
+}
+
 # --- Block scanners -------------------------------------------------------------
 
 # stdin: one resource block (comment-stripped). `direct` prints the lines at brace depth 1 (the
@@ -254,14 +276,20 @@ p_attachment_unpinned() { # <block> : NO lifecycle block and no prevent_destroy 
 # (CAND_FILES, an array set by evaluate_tree) picks the candidate files for all six addresses; a header hidden in
 # a comment is still resolved by block_of itself. A header the raw grep cannot see is not a header
 # block_of can see either (both anchor on column 0).
+file_block() { # <file> <type> <name> -> the declaration count on line 1, then the block; nothing when absent
+  local b
+  grep -Eq "^resource[[:space:]]+\"$2\"[[:space:]]+\"$3\"" "$1" || return 0
+  b="$(block_of "$1" "$2" "$3")"
+  [ -n "$b" ] || return 0
+  printf '%s\n%s' "$(grep -Ec "^resource[[:space:]]+\"$2\"[[:space:]]+\"$3\"" <<<"$b")" "$b"
+}
 tree_block() { # <dir> <type> <name>
   local dir="$1" type="$2" name="$3" f b n
   TB_COUNT=0; TB_BLOCK=""
   for f in ${CAND_FILES[@]+"${CAND_FILES[@]}"}; do
-    grep -Eq "^resource[[:space:]]+\"${type}\"[[:space:]]+\"${name}\"" "$f" || continue
-    b="$(block_of "$f" "$type" "$name")"
+    memo_file b file_block "$f" "$type" "$name"
     [ -n "$b" ] || continue
-    n="$(grep -Ec "^resource[[:space:]]+\"${type}\"[[:space:]]+\"${name}\"" <<<"$b")"
+    n="${b%%$'\n'*}"; b="${b#*$'\n'}"
     TB_COUNT=$((TB_COUNT + n))
     TB_BLOCK="${TB_BLOCK}${b}"$'\n'
   done
@@ -304,18 +332,20 @@ secret_elsewhere() { # <project> <config> -> 0 when provably elsewhere
 # Writers of INNGEST_REDIS_LUKS_KEY on soleur-inngest/prd across the root's top-level *.tf: every
 # doppler_secret named so, except one PROVABLY on another project or config by a string literal. A
 # project or config that is a reference, a local or a templated string counts as a writer.
-count_key_writers() { # <dir> -> number
-  local dir="$1" f total=0 nm pj cf
+count_key_writers() { # <dir> -> KEY_WRITERS
+  local dir="$1" f total=0 nm pj cf blocks
   local -a files
   mapfile -t files < <(grep -l 'INNGEST_REDIS_LUKS_KEY' "$dir"/*.tf 2>/dev/null)
   for f in ${files[@]+"${files[@]}"}; do
     [ -f "$f" ] || continue
+    memo_file blocks doppler_secret_blocks "$f"
+    [ -n "$blocks" ] || continue
     while IFS="$US" read -r nm pj cf; do
       [ "$nm" = '"INNGEST_REDIS_LUKS_KEY"' ] || continue
       secret_elsewhere "$pj" "$cf" || total=$((total + 1))
-    done < <(doppler_secret_blocks "$f")
+    done <<<"$blocks"
   done
-  echo "$total"
+  KEY_WRITERS="$total"
 }
 
 # Every doppler_secret in the root that is not PROVABLY on another project or config (the same `elsewhere`
@@ -323,9 +353,9 @@ count_key_writers() { # <dir> -> number
 # whose name it can READ; `name = local.k`, `upper("inngest_redis_luks_key")`, a templated "${local.p}_KEY" or
 # `for_each` with `name = each.key` would write the same key invisibly, and so would a secret whose project
 # and config are locals too (the opaque shape is flagged, not only the one that names the inngest project).
-# Prints 1 (all literal or provably elsewhere) or 0.
+# Sets NAMES_LITERAL to 1 (all literal or provably elsewhere) or 0.
 p_inngest_secret_names_literal() { # <dir>
-  local dir="$1" f nm pj cf bad=0
+  local dir="$1" f nm pj cf bad=0 blocks
   # RAW greps first (they only ever over-select: the lexer cannot create a token that is not in the file), so
   # the lexer runs only on files that declare a doppler_secret AND hold a `name =` line that is not a plain
   # quoted literal (a non-literal name is the only way to be flagged below). The second grep needs PCRE; when
@@ -338,13 +368,15 @@ p_inngest_secret_names_literal() { # <dir>
   fi
   for f in ${cand[@]+"${cand[@]}"}; do
     [ -f "$f" ] || continue
+    memo_file blocks doppler_secret_blocks "$f"
+    [ -n "$blocks" ] || continue
     while IFS="$US" read -r nm pj cf; do
       is_literal "$nm" && continue
       secret_elsewhere "$pj" "$cf" && continue
       bad=1
-    done < <(doppler_secret_blocks "$f")
+    done <<<"$blocks"
   done
-  if [ "$bad" = "0" ]; then echo 1; else echo 0; fi
+  if [ "$bad" = "0" ]; then NAMES_LITERAL=1; else NAMES_LITERAL=0; fi
 }
 
 # `change_protection` is the Hetzner volume action that lifts delete protection (API
@@ -355,16 +387,21 @@ p_inngest_secret_names_literal() { # <dir>
 # Trailing comments are kept by the lexer, so a trailing-comment mention is RED too (fail safe: reword
 # it); whole-line and block comments are blanked and may discuss it freely.
 CP_TOKENS=(-e change_protection -e disable-protection -e enable-protection)
-p_no_change_protection() { # <dir>
-  local f txt
+file_no_change_protection() { # <file> -> 1|0
+  local txt
+  txt="$(strip_comments "$1")"
+  if grep -Fq "${CP_TOKENS[@]}" <<<"$txt"; then echo 0; else echo 1; fi
+}
+p_no_change_protection() { # <dir> -> NO_CHANGE_PROTECTION
+  local f v
   local -a cand
   mapfile -t cand < <(grep -lF "${CP_TOKENS[@]}" "$1"/*.tf 2>/dev/null)   # raw superset, then the lexer
   for f in ${cand[@]+"${cand[@]}"}; do
     [ -f "$f" ] || continue
-    txt="$(strip_comments "$f")"
-    if grep -Fq "${CP_TOKENS[@]}" <<<"$txt"; then echo 0; return; fi
+    memo_file v file_no_change_protection "$f"
+    [ "$v" = "1" ] || { NO_CHANGE_PROTECTION=0; return; }
   done
-  echo 1
+  NO_CHANGE_PROTECTION=1
 }
 
 # --- The evaluator ----------------------------------------------------------------
@@ -376,6 +413,11 @@ VIOLS=(); CHECKED=0
 check() { # <code> <1|0>
   CHECKED=$((CHECKED + 1))
   [ "$2" = "1" ] || VIOLS+=("$1")
+}
+check_block() { # <code> <predicate> <block>
+  local v
+  memo_text v "$2" "$3"
+  check "$1" "$v"
 }
 extract() { # <type> <name> <outvar>
   tree_block "$TREE" "$1" "$2"
@@ -397,25 +439,27 @@ evaluate_tree() { # <dir>
   extract doppler_secret inngest_redis_luks_key B_SEC
   extract doppler_project inngest B_PROJ
   extract doppler_environment inngest_prd B_ENV
-  check VOL_DELETE_PROTECTION "$(p_delete_protection "$B_VOL")"
-  check VOL_PREVENT_DESTROY "$(p_prevent_destroy "$B_VOL")"
-  check VOL_IGNORE_CHANGES "$(p_no_ignore_changes "$B_VOL")"
-  check PW_PREVENT_DESTROY "$(p_prevent_destroy "$B_PW")"
-  check PW_IGNORE_CHANGES "$(p_no_ignore_changes "$B_PW")"
-  check SEC_PREVENT_DESTROY "$(p_prevent_destroy "$B_SEC")"
-  check SEC_IGNORE_CHANGES "$(p_no_ignore_changes "$B_SEC")"
-  check PROJ_PREVENT_DESTROY "$(p_prevent_destroy "$B_PROJ")"
-  check ENV_PREVENT_DESTROY "$(p_prevent_destroy "$B_ENV")"
-  check ATT_PINNED "$(p_attachment_unpinned "$B_ATT")"
-  local meta=1 mb
+  check_block VOL_DELETE_PROTECTION p_delete_protection "$B_VOL"
+  check_block VOL_PREVENT_DESTROY p_prevent_destroy "$B_VOL"
+  check_block VOL_IGNORE_CHANGES p_no_ignore_changes "$B_VOL"
+  check_block PW_PREVENT_DESTROY p_prevent_destroy "$B_PW"
+  check_block PW_IGNORE_CHANGES p_no_ignore_changes "$B_PW"
+  check_block SEC_PREVENT_DESTROY p_prevent_destroy "$B_SEC"
+  check_block SEC_IGNORE_CHANGES p_no_ignore_changes "$B_SEC"
+  check_block PROJ_PREVENT_DESTROY p_prevent_destroy "$B_PROJ"
+  check_block ENV_PREVENT_DESTROY p_prevent_destroy "$B_ENV"
+  check_block ATT_PINNED p_attachment_unpinned "$B_ATT"
+  local meta=1 mb v
   for mb in "$B_VOL" "$B_ATT" "$B_PW" "$B_SEC" "$B_PROJ" "$B_ENV"; do
-    [ "$(p_no_meta_args "$mb")" = "1" ] || meta=0
+    memo_text v p_no_meta_args "$mb"
+    [ "$v" = "1" ] || meta=0
   done
   check META_ARGS "$meta"
-  check SEC_NAME_NOT_LITERAL "$(p_inngest_secret_names_literal "$TREE")"
-  check CHANGE_PROTECTION "$(p_no_change_protection "$TREE")"
+  p_inngest_secret_names_literal "$TREE"; check SEC_NAME_NOT_LITERAL "$NAMES_LITERAL"
+  p_no_change_protection "$TREE"; check CHANGE_PROTECTION "$NO_CHANGE_PROTECTION"
   check OVERRIDE_FILES "$(p_b4_no_override_files "$TREE")"
-  if [ "$(count_key_writers "$TREE")" = "1" ]; then check KEY_WRITER_COUNT 1; else check KEY_WRITER_COUNT 0; fi
+  count_key_writers "$TREE"
+  if [ "$KEY_WRITERS" = "1" ]; then check KEY_WRITER_COUNT 1; else check KEY_WRITER_COUNT 0; fi
   if [ "$CHECKED" -ne "$EXPECTED_CHECKS" ]; then
     printf 'INSTRUMENT FAIL - evaluator ran %s checks, expected %s (a predicate was skipped)\n' "$CHECKED" "$EXPECTED_CHECKS" >&2
     exit 2

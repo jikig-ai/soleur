@@ -84,9 +84,30 @@ g() { git -C "$1" -c user.email=suite@example.com -c user.name=suite "${@:2}"; }
 new_fixture() {
   local d="$TESTROOT/$1"
   assert_fixture_dir "$d"
+  [[ -d "$TESTROOT/tmpl.plain" ]] || _fixture_build "$TESTROOT/tmpl.plain"
+  _fixture_copy "$TESTROOT/tmpl.plain" "$d"
+  F="$d/repo"; FD="$d"
+}
+# _fixture_copy <template> <case dir> — the template's repo and origin copied whole, origin's url re-pointed at the copy's own
+# bare repo (a copy still naming the template's origin would let one case push into the next).
+# The template's checksum is taken before its first copy and compared at the end of the suite.
+_tmpl_sum() { ( cd "$1" && { find . -printf '%P %m %y %l\n'; find . -type f -exec cksum {} +; } | LC_ALL=C sort ) | cksum; }
+_fixture_copy() {
+  local t="$1" d="$2"
+  assert_fixture_dir "$t"
+  [[ -e "$t.sum" ]] || _tmpl_sum "$t" > "$t.sum"
+  assert_fixture_dir "$d"
   mkdir -p "$d"
-  git init -q -b main "$d/repo"
-  git init -q --bare "$d/origin.git"
+  cp -a "$t/." "$d/"
+  git -C "$d/repo" remote set-url origin "$d/origin.git"
+}
+# _fixture_build <dir> — the one real build the copies come from.
+_fixture_build() {
+  local d="$1"
+  assert_fixture_dir "$d"
+  mkdir -p "$d"
+  git init -q -b main "$d/repo"; git -C "$d/repo" config maintenance.auto false  # no background git in a checksummed template
+  git init -q --bare "$d/origin.git"; git -C "$d/origin.git" config receive.autogc false  # nor after a push into it
   g "$d/repo" remote add origin "$d/origin.git"
   printf 'seed\n' > "$d/repo/seed.txt"
   g "$d/repo" add seed.txt
@@ -97,7 +118,6 @@ new_fixture() {
   printf 'branch\n' > "$d/repo/branch-file.txt"
   g "$d/repo" add branch-file.txt
   g "$d/repo" commit -qm branch-work
-  F="$d/repo"; FD="$d"
 }
 
 # write_members <file> — stub member table from stdin rows `name|tier|argv`.
@@ -2705,14 +2725,18 @@ a26_build() {
   local n="$1" v="$2" w k f var
   local -a paths=()
   [[ "$v" == "-" ]] && v=""
-  new_fixture "$n"
+  local t="$TESTROOT/tmpl.a26"
+  [[ "$v" == *del:* || "$v" == *rep:* ]] && t="$TESTROOT/tmpl.a26fn"
+  assert_fixture_dir "$t"
+  if [[ ! -d "$t" ]]; then
+  new_fixture "${t##*/}"
   assert_fixture_dir "$F"
   g "$F" checkout -q main
   mkdir -p "$F/scripts/lib"
   for f in mod other; do
     printf '%s\n' '#!/usr/bin/env bash' 'stub() { :; }' 'd=/tmp' "echo base-$f" > "$F/scripts/$f.test.sh"
   done
-  if [[ "$v" == *del:* || "$v" == *rep:* ]]; then
+  if [[ "$t" == *fn ]]; then
     printf '%s\n' "${A26_LINE[FN]}" >> "$F/scripts/mod.test.sh"
   fi
   # a tracked suite under lib/ for the deleted-arm row that fires only through the `plain` term (L17b)
@@ -2723,6 +2747,10 @@ a26_build() {
   g "$F" fetch -q origin
   g "$F" checkout -q feat-x
   g "$F" rebase -q main
+  fi
+  _fixture_copy "$t" "$TESTROOT/$n"
+  F="$TESTROOT/$n/repo"; FD="$TESTROOT/$n"
+  assert_fixture_dir "$F"
   for w in $v; do
     k="${w%%:*}"; f="${w#*:}"
     case "$k" in
@@ -3258,6 +3286,14 @@ SHIM
   LOADF="$FD/load"
   assert_fixture_dir "$LOADF"
 }
+# a27_clock — a `date` shim in $FD/bin: `date +%s` is the real clock plus the seconds in $FD/skew (absent: 0). A member that
+# writes 7 there spends 7 s of the lane's budget without 7 s passing.
+a27_clock() {
+  assert_fixture_dir "$FD/bin/date"
+  printf '#!/usr/bin/env bash\n_r=%q; _s=%q\nif [[ "${1:-}" == +%%s && -s "$_s" ]]; then printf "%%s\\n" "$(( $("$_r" +%%s) + $(cat "$_s") ))"; exit 0; fi\nexec "$_r" "$@"\n' \
+    "$(command -v date)" "$FD/skew" > "$FD/bin/date"
+  chmod +x "$FD/bin/date"
+}
 a27_run() {  # <load1> <cores> [ENV=val ...]
   local l="$1" c="$2"; shift 2
   assert_fixture_dir "$LOADF"
@@ -3388,7 +3424,7 @@ ASSERTED=$((ASSERTED + 1))
 # U9/U10: a budget stop after an overloaded TIMEOUT carries retry=load; without one it carries no retry field.
 for _case in high low; do
   a27_fixture "a27b-$_case"
-  stub "$FD/slow-to.sh" 'sleep 7' 'exit 0'
+  a27_clock; stub "$FD/slow-to.sh" "echo 7 > '$FD/skew'" 'exit 0'
   stub "$FD/pass.sh" 'exit 0'
   write_members "$FD/members.txt" <<EOF
 slow|fast|bash $FD/slow-to.sh
@@ -3415,7 +3451,7 @@ done
 # (the RED member is a branch defect; a load retry would only re-run it red).
 a27_fixture a27b-hardred
 stub "$FD/red.sh" 'exit 1'
-stub "$FD/slow-to.sh" 'sleep 7' 'exit 0'
+a27_clock; stub "$FD/slow-to.sh" "echo 7 > '$FD/skew'" 'exit 0'
 stub "$FD/pass.sh" 'exit 0'
 write_members "$FD/members.txt" <<EOF
 red|fast|bash $FD/red.sh
@@ -4804,6 +4840,13 @@ printf '\n=== Results: %s passed, %s failed ===\n' "$PASS" "$FAIL"
 # + 3 (#14462 review round 2: R13's (a) rc-1 add under a budget allowance, (b) a kill at 300 under budget 3600, (c) the
 # zero allowance) + 5 (#14437 Arm 27 window-peak sampling: U12a, U12b, U12c, U12d, U12e).
 # Recount when a row, loop or the shipped member count changes.
+for _t in "$TESTROOT"/tmpl.*.sum; do
+  [[ -e "$_t" ]] || continue
+  if [[ "$(_tmpl_sum "${_t%.sum}")" != "$(<"$_t")" ]]; then
+    printf 'FAIL: the fixture template %s changed during the run: a case wrote outside its own copy\n' "${_t##*/}" >&2
+    exit 1
+  fi
+done
 MIN_ASSERTED=386
 if (( ASSERTED < MIN_ASSERTED )); then
   printf 'FAIL: only %s assertions ran (expected >= %s) — a suite that measured less certifies less\n' \

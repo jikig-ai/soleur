@@ -92,6 +92,8 @@ check "recorder positive control: one invocation is counted as 1" "$([[ "$(calls
 
 # ---- the one run: real script, hostile environment -------------------------------------------------
 HOME_DIR="$TESTROOT/home"; mkdir -p "$HOME_DIR"
+# The benches run thousands of `git grep` calls over 20 tiny files: starting threads costs more than the search.
+printf '[grep]\n\tthreads = 1\n' > "$HOME_DIR/.gitconfig"
 # A TMPDIR with a space, a double quote, a dollar sign and a backtick: the generated curl stubs must
 # survive it. Created as a real directory so mktemp inside the script works.
 WEIRD_TMP="$TESTROOT/"'we ird"$x`y'
@@ -160,7 +162,7 @@ done
     echo "- [Topic ${idx} Failure Mode](project/learnings/2026-01-${idx}-topic-${idx}.md)"
   done
 } > "$FIXTURE_REPO/knowledge-base/INDEX.md"
-(cd "$FIXTURE_REPO" && git init -q -b main && git config user.email t@t && git config user.name t && git add -A && git commit -q -m "at5 fixture")
+(cd "$FIXTURE_REPO" && git init -q -b main && git config maintenance.auto false && git config user.email t@t && git config user.name t && git add -A && git commit -q -m "at5 fixture")
 
 FULL_CACHE="$TESTROOT/at5-full-cache.ndjson"
 PARTIAL_CACHE="$TESTROOT/at5-partial-cache.ndjson"
