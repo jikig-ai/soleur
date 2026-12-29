@@ -930,7 +930,7 @@ live at merge. The mechanics are in the F8 header of `tests/scripts/lib/bastion-
 
 No C4 change: the guard already read Cloudflare, Hetzner and Sentry.
 
-## Addendum — 2026-12-29 (#12868 step 4, PR 1) — the bastion's connector starts on `deploy.`'s origin alone
+## Addendum — 2026-12-29 (#12868 step 4, PR 1) — the bastion's connector starts on `deploy.`'s host alone
 
 Ruled by CTO agent, 2026-12-29 (the plan's start rule, and the two forks in the PR's `decision-challenges.md`). This amends the
 2026-12-07 connector addendum. The code is live at merge; the running bastion follows it from its next replace.
@@ -944,7 +944,7 @@ Ruled by CTO agent, 2026-12-29 (the plan's start rule, and the two forks in the 
 - **The boot records it once.** `tunnel_origin_probe` (info) when every origin answered, `tunnel_connector_degraded` (warning)
   when one was missing.
 - **A Sentry rule pages on the five warning stages.** "bastion tunnel connector: start warning" emails `issue_owners` with
-  `ActiveMembers`: the host reads READY either way, so nothing else reports a connector that did not start.
+  `ActiveMembers`: the host reads READY either way, and the census, which pages a missing connector, does not name the cause.
 - **The replace route proves the connector after READY.** With two or more committed holders, a green run also needs the probe
   record with `missing=none` and a connector id sent by the new server. A connector that is not proven makes the run red. It
   never powers the host off and files no issue: a connector on fewer origins still serves `deploy.`. The birth route does not
@@ -952,8 +952,8 @@ Ruled by CTO agent, 2026-12-29 (the plan's start rule, and the two forks in the 
 - **A web host replace asks one more question** when the bastion has no id in 72 h: did the current bastion server send the live
   id within 90 days? If it did, the live connector is the bastion's and the replace may pass; if not, it still refuses (V-4).
 - **Messages that ordered a power-off now ask for its checks first (V-1 to V-3).** The bastion routes said "Power it off in the
-  Hetzner console now" after a failed power-off. They now point to the checks in the runbook. With fewer than two readable ids
-  the guard no longer offers the power-off at all, because its check needs the full id of every live entry (V-5).
+  Hetzner console now" after a failed power-off. They now point to the checks in the runbook. The guard offers the power-off only
+  when the entries it counts as live show a full id, because the power-off's check needs those ids (V-5).
 - **Accepted residuals.**
   - The bastion does not probe again until its next replace (the probe runs once per server, not at a reboot). An origin that
     breaks later shows as failed requests to that host, not as an event of the bastion.

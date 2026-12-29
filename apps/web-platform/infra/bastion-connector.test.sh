@@ -18,8 +18,9 @@
 #            the handshake is shimmed per row, plus one real s_server/s_client case on an ephemeral loopback port.
 #   ID       `id` reads the connector id from /diag/tunnel and sends _emit's event shape (stage tunnel_connector,
 #            detail connector_id=<uuid>) to the env file's SENTRY_ID_DSN (the infra-only identity project, #13894
-#            ruling A), never to SENTRY_DSN, and sends nothing when SENTRY_ID_DSN is absent; no id sends warning
-#            tunnel_connector_id to SENTRY_DSN (boot-stage events stay on web-platform).
+#            ruling A), never to SENTRY_DSN; no id, or an id whose send failed (SENTRY_ID_DSN absent included), sends
+#            warning tunnel_connector_id to SENTRY_DSN, without the id (boot-stage events stay on web-platform).
+#            Every send ends inside the unit's TimeoutStartSec=60, which covers ExecStartPost= too.
 #   TOKEN    with TUNNEL_TOKEN exported (as soleur-cloudflared.service's EnvironmentFile= hands it to the
 #            ExecStartPost= id sender), the token never reaches any fake's argv or environment, nor any output.
 #            Mutant: the script's `unset TUNNEL_TOKEN` deleted must turn that row RED.
@@ -98,10 +99,10 @@ case "$*" in
     [[ "${FAKE_DL_RC:-0}" -eq 0 ]] || exit "$FAKE_DL_RC"; cp "${FAKE_DEB:?}" "${13}"; exit 0 ;;
   "-fsS -m 3 http://127.0.0.1:20241/diag/tunnel")
     printf diag >> "$FAKE_DIAG_N"; [[ -n "${FAKE_DIAG:-}" ]] || exit 7; printf "%s" "$FAKE_DIAG"; exit 0 ;;
-  "--proto =https --tlsv1.2 --connect-timeout 5 -m 8 --retry 1 -sf -X POST https://o1.ingest.de.sentry.io/api/4242/store/ -H Content-Type: application/json -H X-Sentry-Auth: Sentry sentry_version=7, sentry_key=pubkey123 -d "*)
-    printf "%s\n" "${19}" >> "$FAKE_SENT"; exit 0 ;;
-  "--proto =https --tlsv1.2 --connect-timeout 5 -m 8 --retry 1 -sf -X POST https://o1.ingest.de.sentry.io/api/5151/store/ -H Content-Type: application/json -H X-Sentry-Auth: Sentry sentry_version=7, sentry_key=idkey456 -d "*)
-    printf "%s\n" "${19}" >> "$FAKE_SENT_ID"; exit 0 ;;
+  "--proto =https --tlsv1.2 --connect-timeout 5 -m 8 --retry 1 --retry-max-time 10 -sf -X POST https://o1.ingest.de.sentry.io/api/4242/store/ -H Content-Type: application/json -H X-Sentry-Auth: Sentry sentry_version=7, sentry_key=pubkey123 -d "*)
+    printf "%s\n" "${21}" >> "$FAKE_SENT"; exit 0 ;;
+  "--proto =https --tlsv1.2 --connect-timeout 5 -m 8 --retry 1 --retry-max-time 10 -sf -X POST https://o1.ingest.de.sentry.io/api/5151/store/ -H Content-Type: application/json -H X-Sentry-Auth: Sentry sentry_version=7, sentry_key=idkey456 -d "*)
+    [[ "${FAKE_ID_POST_RC:-0}" -eq 0 ]] || exit "$FAKE_ID_POST_RC"; printf "%s\n" "${21}" >> "$FAKE_SENT_ID"; exit 0 ;;
 esac
 unexpected "$@"'
 fake dpkg '[[ $# -eq 2 && "$1" == -i && -f "$2" ]] || unexpected "$@"; exit "${FAKE_DPKG_RC:-0}"'
@@ -309,9 +310,12 @@ FAKE_DIAG="" ENV_FILE="$WORK/bad.env" run "$SUT" id
 row "id: no id and a non-https SENTRY_DSN sends no warning anywhere (never to the identity DSN), rc 1" eval '[[ $RC -eq 1 && "$OUT" == why=no_id && ! -s "$FAKE_SENT" && ! -s "$FAKE_SENT_ID" ]] && [[ $(calls curl) -eq 10 ]]'
 printf 'SENTRY_DSN=https://pubkey123@o1.ingest.de.sentry.io/4242\n' > "$WORK/noid.env"
 FAKE_DIAG="$DIAG_OK" ENV_FILE="$WORK/noid.env" run "$SUT" id
-send_failed() { [[ $RC -eq 1 && "$OUT" == why=id_send_failed && ! -s "$FAKE_SENT_ID" && $(calls curl) -eq 2 ]] && grep -q '"level":"warning","tags":{"stage":"tunnel_connector_id".*"detail":"why=id_send_failed"' "$FAKE_SENT" && ! grep -qF "$UUID" "$FAKE_SENT"; }
+send_failed() { # [curl calls, default 2: the read and the warning]
+  [[ $RC -eq 1 && "$OUT" == why=id_send_failed && ! -s "$FAKE_SENT_ID" && $(calls curl) -eq ${1:-2} ]] && grep -q '"level":"warning","tags":{"stage":"tunnel_connector_id".*"detail":"why=id_send_failed"' "$FAKE_SENT" && ! grep -qF "$UUID" "$FAKE_SENT"; }
 row "id: no SENTRY_ID_DSN sends the warning why=id_send_failed on the web DSN, never the id, rc 1" send_failed
 printf 'SENTRY_DSN=https://pubkey123@o1.ingest.de.sentry.io/4242\nSENTRY_ID_DSN=http://idkey456@o1.ingest.de.sentry.io/5151\n' > "$WORK/badid.env"
+FAKE_DIAG="$DIAG_OK" FAKE_ID_POST_RC=22 run "$SUT" id
+row "id: a refused id send sends the same warning, never the id, rc 1" send_failed 3
 FAKE_DIAG="$DIAG_OK" ENV_FILE="$WORK/badid.env" run "$SUT" id
 row "id: a non-https SENTRY_ID_DSN sends the same warning, never the id, rc 1" send_failed
 
@@ -332,10 +336,10 @@ fi
 
 echo
 # Floor: INSTALL, PROBE (incl. the #13782 CA gate, :9443 handshake, real s_server rows incl. the R1 re-run, and their 2
-# mutants; the #12868 start rule's 15 rows, 6 mutants and always-succeeding dialer), ID, USAGE and the token mutant = 61
+# mutants; the #12868 start rule's 15 rows, 6 mutants and always-succeeding dialer), ID, USAGE and the token mutant = 62
 # rows (measured).
 SELFTEST_PASSES=1
-MIN_ASSERTIONS=61
+MIN_ASSERTIONS=62
 if [[ $((passes + fails - SELFTEST_PASSES)) -lt "$MIN_ASSERTIONS" ]]; then
   printf 'bastion-connector: FAIL (only %d assertions ran; floor %d)\n' "$((passes + fails - SELFTEST_PASSES))" "$MIN_ASSERTIONS" >&2
   exit 1

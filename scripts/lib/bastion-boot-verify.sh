@@ -484,10 +484,11 @@ _bbv_cn_read() {
   # `<kind> <epoch of the newest id warning, or 0> <text>`; the query's own conditions are checked again on every row.
   out="$(jq -r --arg sid "$sid" --argjson since "$since" '
     def t: .timestamp | sub("\\.[0-9]+"; "") | sub("(\\+00:00|Z)$"; "Z") | fromdateiso8601;
-    # Only the shapes bastion-connector.sh prints: anyone can post an event here, and this text ends up in the run summary.
+    # Only the reasons and address lists bastion-connector.sh prints: anyone can post an event here, and this text ends up
+    # in the run summary.
     def text: ((.detail // "") | tostring) as $d
-      | ($d | capture("(?<x>verified=[0-9.:,]* reachable=[0-9.:,]* missing=[0-9a-z.:,]+) *$").x)
-        // ($d | capture("(?<x>why=[a-z0-9_]+( [0-9.:]+)*)").x) // "no why= in its detail, so read the boot trail";
+      | ($d | capture("(?<x>verified=[0-9.:,]* reachable=[0-9.:,]* missing=(none|[0-9.:,]+)) *$").x)
+        // ($d | capture("(?<x>why=(fetch|sha256|dpkg|not_installed|no_origins|no_deploy_origin|no_ca|bad_ca|unreachable|tls_unverified|no_id|id_send_failed)(?![A-Za-z0-9_])( [0-9.:]+)*)").x) // "no why= in its detail, so read the boot trail";
     if (.data | length) >= 100 then "unread 0 a full page of events, so an older one may be missing"
     elif [.data[] | (.stage, .host_name, .host_id, .timestamp)] | any(. == null) then "unread 0 an event lacks a column"
     else [.data[] | select(.host_name == "soleur-bastion" and (.host_id | tostring) == $sid and t >= $since)]

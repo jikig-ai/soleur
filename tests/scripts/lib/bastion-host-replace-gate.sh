@@ -424,7 +424,8 @@ if ((_bhrg_o_u)); then set -u; fi
 if ((_bhrg_o_p)); then set -o pipefail; fi
 unset _bhrg_o_e _bhrg_o_u _bhrg_o_p
 # How long before the bastion's send another host's connector must have started. Measured 2026-12-28: the sender's
-# `--retry 1` waits out a Retry-After that its `-m 8` does not cap, so 60 s of Retry-After make about 77 s.
+# `--retry 1` waits out a Retry-After that its `-m 8` does not cap, so 60 s of Retry-After make about 77 s. (A bastion
+# replaced since #12868 PR 1 stops retrying after 10 s; the margin stays for the older ones.)
 _BHRG_SEND_MARGIN=120
 # The entries that are live, each with its live conns only: a conn marked is_pending_reconnect is cut (an absent mark reads
 # as live), and a cut conn's client_id never counts, not even inside an entry that serves.
@@ -570,7 +571,7 @@ bastion_connector_guard() {
       return 1
     fi
     if [[ "$st" == absent ]]; then
-      _bhrg_cg_abort "$g" "IDENTITY UNKNOWN: ${expected} committed holders, one live connector (client_id ${live:0:8}) and no soleur-bastion server exists, so the live one is taken to be ${target}'s and the only one. Rehearse a bastion replace with expected_bastion_server_id=none and plan_only=true (apply_target=bastion-host-replace); re-dispatch this one once the census shows two connectors."
+      _bhrg_cg_abort "$g" "IDENTITY UNKNOWN: ${expected} committed holders, one live connector (client_id ${live:0:8}) and no soleur-bastion server exists, so the live one is taken to be ${target}'s and the only one. Rehearse a bastion replace with expected_bastion_server_id=none and plan_only=true (apply_target=bastion-host-replace), then run the real one on the owner's typed go; re-dispatch this one once the census shows two connectors."
       return 1
     fi
     _bhrg_cg_abort "$g" "IDENTITY UNKNOWN: ${expected} committed holders, one live connector (client_id ${live:0:8}), no bastion id in 72 h, and no send of the live id by this bastion server in 90 days, so the live one is ${target}'s by elimination and the only one (or the bastion's, with its id sends lost). Wait for the bastion's next daily send (bastion-connector-id.timer), then re-dispatch: it names the bastion's connector. If none comes, rehearse a bastion replace (apply_target=bastion-host-replace, plan_only=true): this guard passes it when the bastion is off or was created after the live connector started. If it refuses too, replace nothing: bastion-host.md 'When every route refuses'."

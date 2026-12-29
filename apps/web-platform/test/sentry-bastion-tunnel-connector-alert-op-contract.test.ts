@@ -50,8 +50,8 @@ export function emittedStages(...sources: string[]): Array<{ stage: string; leve
   const out: Array<{ stage: string; level: string }> = [];
   for (const src of sources) {
     const code = codeLines(src);
-    for (const m of code.matchAll(/\b_emit\s+"[^"]*"\s+"?(tunnel_\w+)"?\s+(\w+)/g)) out.push({ stage: m[1], level: m[2] });
-    for (const m of code.matchAll(/\bsend\s+[A-Z]\w*\s+"?([^\s"]+)"?\s+(\w+)/g)) out.push({ stage: m[1], level: m[2] });
+    for (const m of code.matchAll(/\b_emit\s+"[^"]*"\s+"?(tunnel_\w+)"?\s+"?([^\s";]+)/g)) out.push({ stage: m[1], level: m[2] });
+    for (const m of code.matchAll(/\bsend\s+[A-Z]\w*\s+"?([^\s"]+)"?\s+"?([^\s";]+)/g)) out.push({ stage: m[1], level: m[2] });
   }
   return out;
 }
@@ -82,7 +82,8 @@ export function ruleProblems(hcl: string, all = hcl): string[] {
   }
   // Sentry refuses event_frequency_count as a trigger (HTTP 400, #13559), and first_seen_event fires once for the one
   // issue all boot stages share. An empty list fires on every event the filter matches.
-  if (!/^\s*trigger_conditions\s*=\s*\[\s*\]\s*$/m.test(block)) bad.push("trigger_conditions must be empty");
+  if (!/^\s*trigger_conditions\s*=\s*\[\s*\]\s*(#.*)?$/m.test(block)) bad.push("trigger_conditions must be empty");
+  if (/^\s*legacy_trigger_conditions\b/m.test(block)) bad.push("legacy_trigger_conditions must be absent");
   if (!/^\s*monitor_ids\s*=\s*\[data\.sentry_project_issue_stream_monitor\.web_platform\.id\]/m.test(block)) bad.push("monitor_ids");
   if (!/ignore_changes\s*=\s*\[environment\]/.test(block)) bad.push("ignore_changes must be [environment]");
   const freq = Number(block.match(/^\s*frequency_minutes\s*=\s*(\d+)/m)?.[1]);
@@ -163,6 +164,7 @@ describe("mutation rows: each broken copy goes red", () => {
     ["the rule is off", "= true", "= false"],
     ["the trigger Sentry refuses", "trigger_conditions = []", 'trigger_conditions = [{ event_frequency_count = { interval = "1h", value = 0 } }]'],
     ["a first-seen trigger", "trigger_conditions = []", "trigger_conditions = [{ first_seen_event = {} }]"],
+    ["a legacy trigger", "trigger_conditions = []", 'trigger_conditions = []\n  legacy_trigger_conditions = ["event_unique_user_frequency_count"]'],
     ["a day between mails", "= 65", "= 1439"],
   ])("%s", (_label, from, to) => {
     expect(broken(from, to).length).toBeGreaterThan(0);
@@ -178,6 +180,8 @@ describe("mutation rows: each broken copy goes red", () => {
     expect(warningStages("send SENTRY_DSN tunnel_connector_other error why=x")).toEqual(["tunnel_connector_other"]);
     expect(warningStages(`_emit "x" "tunnel_connector_new" warning`)).toEqual(["tunnel_connector_new"]);
     expect(warningStages('send SENTRY_DSN "$STAGE" warning why=x')).toEqual(["$STAGE"]);
+    expect(warningStages('_emit "x" tunnel_connector_new "warning"')).toEqual(["tunnel_connector_new"]);
+    expect(warningStages('send SENTRY_DSN tunnel_connector_new "$lvl" why=x')).toEqual(["tunnel_connector_new"]);
     expect(warningStages("# send SENTRY_DSN tunnel_connector_other error why=x")).toEqual([]);
   });
 });

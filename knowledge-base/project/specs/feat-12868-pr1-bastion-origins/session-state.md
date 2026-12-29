@@ -5,7 +5,8 @@
 - PR #14943, draft, branch `feat-12868-pr1-bastion-origins`. The build is complete (`tasks.md` sections 1 to 4).
 - The full review panel (11 seats, reviewed commit `2e7a73b15a`) has reported. Its two P1s were the Sentry trigger that Sentry
   refuses and the template key list in `terraform-target-parity.test.ts`. The three dissents were ruled by the CTO agent
-  (`decision-challenges.md`). Next: the fix round, compound, then ship up to a ready PR.
+  (`decision-challenges.md`). Fix round 1 (six seats over `2e7a73b15a..5922bfd1ea`) found no P1; its findings are fixed in the
+  commit after it. Next: one verification seat, the ratchet lane, compound, then ship up to a ready PR.
 - The live bastion is server `183056769` (replaced 2026-12-26, read from its daily ids on 2026-12-29). Read it again before a dispatch.
 - #14925 was open and out of draft, not on `main`. If it is still not there when this PR is ready, this PR and its replace go first and
   #14925 waits until after that replace. If it lands first, merge `origin/main` here and re-base the assertion floors in

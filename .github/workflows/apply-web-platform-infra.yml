@@ -4923,7 +4923,7 @@ jobs:
       # GHCR is a PRIVATE package; the digest resolve below authenticates with
       # GITHUB_TOKEN + this scope. Anonymous `imagetools inspect` 401s.
       packages: read
-    # Budget = web_host_create's + one destroy minute (kernel-currency.test.sh checks it).
+    # Budget = web_host_create's + one destroy minute + two connector-guard runs (kernel-currency.test.sh checks it).
     timeout-minutes: 50
     env:
       IMAGE_REPO: "ghcr.io/jikig-ai/soleur-web-platform"
