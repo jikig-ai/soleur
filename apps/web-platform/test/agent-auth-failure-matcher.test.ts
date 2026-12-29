@@ -74,7 +74,7 @@ describe("matchAgentAuthFailure: positive family", () => {
     const viaFlag = {
       type: "assistant",
       is_api_error_message: true,
-      message: { model: "claude-sonnet-5-5", content: [{ type: "text", text }] },
+      message: { model: "claude-sonnet-5-6", content: [{ type: "text", text }] },
     };
     expect(matchAgentAuthFailure(viaFlag)).toBe(kind);
   });
@@ -166,7 +166,7 @@ describe("matchAgentAuthFailure: negative near-misses and the forgery row", () =
   });
 
   it("FORGERY: a plain assistant block with a real model id, no is_api_error_message, carrying the exact CLI text, is null", () => {
-    const forged = { type: "assistant", message: { model: "claude-sonnet-5-5", content: [{ type: "text", text: TEXT }] } };
+    const forged = { type: "assistant", message: { model: "claude-sonnet-5-6", content: [{ type: "text", text: TEXT }] } };
     expect(matchAgentAuthFailure(forged)).toBeNull();
     expect(matchAgentAuthFailure({ ...forged, is_api_error_message: false })).toBeNull();
     // ... and the same block with either CLI-set field matches.
@@ -180,7 +180,7 @@ describe("matchAgentAuthFailure: negative near-misses and the forgery row", () =
   });
 
   it("the CLI-set flag must be exactly true and the model exactly <synthetic>: truthy look-alikes do not unlock the text arm", () => {
-    const real = { type: "assistant", message: { model: "claude-sonnet-5-5", content: [{ type: "text", text: TEXT }] } };
+    const real = { type: "assistant", message: { model: "claude-sonnet-5-6", content: [{ type: "text", text: TEXT }] } };
     for (const flag of ["true", 1, {}, [true]]) {
       expect(matchAgentAuthFailure({ ...real, is_api_error_message: flag }), String(flag)).toBeNull();
     }
