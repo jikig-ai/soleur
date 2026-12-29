@@ -539,9 +539,12 @@ command_merge_lexed() {
       # Brace expansion happens before command execution but is not modelled
       # as an x word by the shell lexer. Brace text in command position, or in
       # a gh/pr invocation, is therefore a merge candidate whenever the raw
-      # shape carries the merge evidence; the strict arm rejects it.
+      # shape carries the merge evidence; the strict arm rejects it. A command
+      # named exactly `{` or `}` is the shell reserved word of a group or a
+      # function body, never an expansion, and the group's contents are lexed
+      # as their own commands (#14127).
       if (( brace_seen == 1 )); then
-        if [[ "$first" == *"{"* || "$first" == *"}"* || "$first" == *"*"* || "$first" == *"?"* || "$first" == *"["* ]] \
+        if [[ "$first" != "{" && "$first" != "}" && ( "$first" == *"{"* || "$first" == *"}"* || "$first" == *"*"* || "$first" == *"?"* || "$first" == *"["* ) ]] \
           || { (( gh_seen == 1 )) && [[ "$cmd" == *gh*pr*\{* ]]; } \
           || { (( gh_seen == 1 && ( merge_evidence == 1 ) )); } \
           || { (( embedded_ok == 1 && ( merge_evidence == 1 ) )); }; then

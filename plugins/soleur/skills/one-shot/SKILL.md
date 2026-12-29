@@ -111,7 +111,7 @@ If this fails (no network, or "No commits between main and <branch>"), warn and 
 **Step 0d: Initialize the tally.** In the worktree: `bash "${CLAUDE_PLUGIN_ROOT}/scripts/pipeline-tally.sh" init` (each parsed `--max-*`), `bash "${CLAUDE_PLUGIN_ROOT}/scripts/pipeline-tally.sh" gate agent_rounds`, `bash "${CLAUDE_PLUGIN_ROOT}/scripts/pipeline-tally.sh" incr agent_rounds` — `STOP` on the gate → budget-capped exit. When the operator named no `--max-escalations`, the `init` also passes `--max-escalations 2` (the ratchet keeps a higher armed cap), so the cap is armed and shown.
 
 <!-- run-health-emit:start -->
-**Run health & retrospective.** After step 0d and on every return path, read [run-health-schema.md](${CLAUDE_PLUGIN_ROOT}/skills/one-shot/references/run-health-schema.md) and run its `bash "${CLAUDE_PLUGIN_ROOT}/scripts/run-health-emit.sh"` lines (including `--seal`), then invoke `soleur:session-retrospective-compound` on the sealed `$RUN_DIR`.
+**Run health & retrospective.** Read [run-health-schema.md](${CLAUDE_PLUGIN_ROOT}/skills/one-shot/references/run-health-schema.md) after step 0d. Run its `bash "${CLAUDE_PLUGIN_ROOT}/scripts/run-health-emit.sh"` line with `--status started` when each of steps `1-2`, `3`, `4`, `5`, `5.5`, `6`, `7` and `8` begins, and with `completed` when it ends. After a compaction, read the ledger's last phase and close or open the current one before going on. On every return path run the `--seal` line, then invoke `soleur:session-retrospective-compound` on the sealed `$RUN_DIR`.
 <!-- run-health-emit:end -->
 
 **Steps 1-2: Plan + Deepen (Isolated Subagent)**

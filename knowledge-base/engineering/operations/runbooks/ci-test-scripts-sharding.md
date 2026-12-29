@@ -411,7 +411,13 @@ measured the code before the PR. The rules and their reasons are in ADR-240,
 
    A refusal that names any other suite, or the total weight: make that suite faster, then take a new S
    and a new window. Do not add runs, drop runs or extend the list.
-6. If main changes a shard table before the PR lands, take main's tables, commit the
+6. Before marking the PR ready, list the open and queued PRs that edit a
+   `scripts/suite-durations*.tsv` or `scripts/suite-shard-legs*.tsv` file.
+   `pr-overlap-preflight.sh` does not report them: it counts these tables as generated
+   noise. If one is already queued, let it land and do step 5 after it. Ask the owners of
+   the others to arm after this PR, and agree a time after which they go first. Check the
+   list again just before arming.
+   If main changes a shard table before the PR lands, take main's tables, commit the
    merge and repeat step 5 on the same runs. Never merge the tables by hand. The write
    replaces every row that main priced after S, with the floor when S never ran that
    suite: name those rows in the commit. The generator prints only the ones that went from
