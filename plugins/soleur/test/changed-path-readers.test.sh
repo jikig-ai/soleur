@@ -1497,18 +1497,19 @@ ss_argv() { # prints the recorded argv, one per line, sorted (C locale)
   [ "${#a[@]}" -gt 0 ] && printf '%s\n' "${a[@]}" | LC_ALL=C sort
 }
 secret_scan_rows() {
-  local d lbl got pdir='apps/web-platform/test/fixtures' sdir='tests/scripts/fixtures'
+  # cdir: in the pattern of BOTH selection steps; losing it in either one fails here (#14892). Other directories of the patterns have no row.
+  local d lbl got pdir='apps/web-platform/test/fixtures' sdir='tests/scripts/fixtures' cdir='apps/web-platform/test/credential-broker/fixtures'
   # pull_request arm: three special fixture names + one control outside the patterns.
   lbl="secret-scan/pr/special-names"
   new_row || { fail "$lbl: setup"; return; }
   d="$ROW_DIR"
-  put_in "$d" "$pdir/é\"q.json"; put_in "$d" "$pdir/b\\s.json"; put_in "$d" "$sdir/$NAME_TAB"; put_in "$d" "docs/${NAME_E}.json"
+  put_in "$d" "$pdir/é\"q.json"; put_in "$d" "$pdir/b\\s.json"; put_in "$d" "$sdir/$NAME_TAB"; put_in "$d" "$cdir/c.json"; put_in "$d" "docs/${NAME_E}.json"
   commit_row || { fail "$lbl: commit"; return; }
   run_step ss-files-pr pr
   if [ "$S_RC" -ne 0 ]; then fail "$lbl: the selection step failed rc=$S_RC ($(printf '%s' "$S_LOG" | tr '\n' ' ' | cut -c1-200))"; else
     run_step ss-lint pr
     got="$(ss_argv)"
-    SS_WANT="$(printf '%s\n' "$pdir/é\"q.json" "$pdir/b\\s.json" "$sdir/$NAME_TAB" | LC_ALL=C sort)"
+    SS_WANT="$(printf '%s\n' "$pdir/é\"q.json" "$pdir/b\\s.json" "$sdir/$NAME_TAB" "$cdir/c.json" | LC_ALL=C sort)"
     if [ "$S_RC" -eq 0 ] && [ "$got" = "$SS_WANT" ]; then s_ok "$lbl: the accented, quoted, backslash and tab names reach the linter argv intact; the control stays out"
     else fail "$lbl: linter argv differs (rc=$S_RC): got [$(printf '%s' "$got" | tr '\n' '|')] want [$(printf '%s' "$SS_WANT" | tr '\n' '|')]"; fi
   fi
@@ -1544,12 +1545,12 @@ secret_scan_rows() {
   lbl="secret-scan/nonpr/special-names"
   new_row || { fail "$lbl: setup"; return; }
   d="$ROW_DIR"
-  put_in "$d" "$pdir/é\"q.json"; put_in "$d" "$pdir/b\\s.json"; put_in "$d" "$sdir/$NAME_TAB"; put_in "$d" "docs/${NAME_E}.json"
+  put_in "$d" "$pdir/é\"q.json"; put_in "$d" "$pdir/b\\s.json"; put_in "$d" "$sdir/$NAME_TAB"; put_in "$d" "$cdir/c.json"; put_in "$d" "docs/${NAME_E}.json"
   commit_row || { fail "$lbl: commit"; return; }
   run_step ss-files-nonpr push
   run_step ss-lint push
   got="$(ss_argv)"
-  SS_WANT="$(printf '%s\n' "$pdir/keep.json" "$pdir/é\"q.json" "$pdir/b\\s.json" "$sdir/$NAME_TAB" | LC_ALL=C sort)"
+  SS_WANT="$(printf '%s\n' "$pdir/keep.json" "$pdir/é\"q.json" "$pdir/b\\s.json" "$sdir/$NAME_TAB" "$cdir/c.json" | LC_ALL=C sort)"
   if [ "$S_RC" -eq 0 ] && [ "$got" = "$SS_WANT" ]; then s_ok "$lbl: the push/schedule arm selects the same names through the NUL chain"; else fail "$lbl: got [$(printf '%s' "$got" | tr '\n' '|')] want [$(printf '%s' "$SS_WANT" | tr '\n' '|')] rc=$S_RC"; fi
   free_row
   lbl="secret-scan/nonpr/gitfail"
