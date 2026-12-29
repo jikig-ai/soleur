@@ -122,6 +122,8 @@ import { ExecutionGrants } from "./approval/grants";
 import { reportSilentFallback, hashUserId, mirrorWarnWithDebounce } from "./observability";
 import { persistTurnCost } from "./cost-writer";
 import { selectChapter } from "./pdf-chapter-router";
+import { resolveUntrustedContentFlags } from "./resolve-untrusted-content-flags";
+import { documentLabelLines } from "./untrusted-content";
 import { extractPdfText } from "./pdf-text-extract";
 import { FULL_TEXT_CAP_BYTES } from "./kb-document-resolver";
 import { applyPrefillGuard } from "./agent-prefill-guard";
@@ -1412,6 +1414,7 @@ ${READ_TOOL_PDF_CAPABILITY_DIRECTIVE}`;
       outline: import("./pdf-text-extract").ChapterIndex[];
       fullPath: string;
       displayPath: string;
+      labelAsData: boolean;
     } | null = null;
     const safeContextPath = context?.path ? sanitizePromptIdentifier(context.path) : "";
 
@@ -1470,12 +1473,15 @@ ${READ_TOOL_PDF_CAPABILITY_DIRECTIVE}`;
           // the chapter-chunked contract holds.
           const chapters = resolved.documentExtractMeta?.chapters;
           if (chapters && chapters.length > 0) {
+            // #10194 / ADR-287: off if the read throws or takes over 2 s.
+            const { classify: labelAsData } = await resolveUntrustedContentFlags(userId);
             // Capture for the pre-`query()` chapter-routing pass below
             // (single-callsite, no shared helper per parent plan §3.4).
             leaderChapterRouting = {
               outline: chapters,
               fullPath: safeFullPath,
               displayPath: safeContextPath,
+              labelAsData,
             };
             const tocLines = chapters
               .map((c, i) => {
@@ -1486,6 +1492,7 @@ ${READ_TOOL_PDF_CAPABILITY_DIRECTIVE}`;
             artifactDirective = [
               `The user is currently viewing: ${safeContextPath}`,
               "",
+              ...documentLabelLines(labelAsData),
               "This PDF is too long to inline. It has been chapter-chunked. Table of contents:",
               tocLines,
               "",
@@ -2071,6 +2078,7 @@ are the requirements to implement.`;
           // probe; set perConvCap loose enough to never trip here.
           perConvCap: 100.0,
         },
+        labelAsData: routing.labelAsData,
       });
       if (result.kind === "selected") {
         const chapter = routing.outline[result.chapterIndex];
@@ -2123,10 +2131,13 @@ are the requirements to implement.`;
             },
           );
           if (!("error" in sliceResult)) {
-            const sanitizedSlice = sliceResult.text
-              // eslint-disable-next-line no-control-regex -- intentional: strip control chars + U+2028/U+2029
-              .replace(/[\x00-\x1f\x7f\u2028\u2029]/g, "")
-              .replaceAll("</chapter-content>", "<\\/chapter-content>");
+            // The off arm is today's text, kept until the flag is removed; then only the shared sanitiser stays (#10194).
+            const sanitizedSlice = routing.labelAsData
+              ? sanitizeDocumentBody(sliceResult.text, "chapter-content")
+              : sliceResult.text
+                  // eslint-disable-next-line no-control-regex -- intentional: strip control chars + U+2028/U+2029
+                  .replace(/[\x00-\x1f\x7f\u2028\u2029]/g, "")
+                  .replaceAll("</chapter-content>", "<\\/chapter-content>");
             // Sanitize chapter title before user-visible prefix
             // (security P3 review fix — pdfjs outline titles can
             // carry control chars / U+2028/9).
@@ -2147,6 +2158,7 @@ are the requirements to implement.`;
             // 200K-context model, ~50K-100K of chapter text, single
             // turn.
             prompt = [
+              ...documentLabelLines(routing.labelAsData),
               `Chapter ${leaderChapterFor.displayNumber}: ${leaderChapterFor.title} (pages ${chapter.startPage}-${chapter.endPage})`,
               "<chapter-content>",
               sanitizedSlice,

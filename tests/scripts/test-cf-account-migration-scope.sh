@@ -273,6 +273,7 @@ NARROW_WANT = sorted([
     ("scheduled-followthrough-sweeper.yml", "sweep-deploy-channel"),
     ("scheduled-inngest-health.yml", "probe"),
     ("web-platform-release.yml", "deploy"), ("web-platform-release.yml", "verify-peer-deploy"),
+    ("web-worktree-flush.yml", "count"),
 ])
 # The ONE reviewed mixed job, mapped to the secrets it may reference beyond NARROW_SECRETS. Before its
 # narrow load, cutover-inngest.yml/cutover installs Doppler and, for op=backup, makes a broad load
@@ -404,7 +405,7 @@ narrow.sort()
 extra = [p for p in sorted(set(narrow)) if narrow.count(p) > NARROW_WANT.count(p)]
 missing = [p for p in sorted(set(NARROW_WANT)) if NARROW_WANT.count(p) > narrow.count(p)]
 out("RED" if narrow != NARROW_WANT else "OK", "A12-narrow-set",
-    ("extra=%s missing=%s: edit NARROW_WANT, and the 11 in A11-narrow-count, only after checking the job needs no Terraform state" % (extra, missing))
+    ("extra=%s missing=%s: edit NARROW_WANT, and the 12 in A11-narrow-count, only after checking the job needs no Terraform state" % (extra, missing))
     if narrow != NARROW_WANT else "the %d narrow calls are the reviewed rows" % len(narrow))
 out("RED" if bad12 else "OK", "A12-narrow-jobs", "; ".join(bad12[:5]) if bad12
     else "%d narrow jobs run no inline terraform and reference only the closed secret list (reviewed mixed job: %s)" % (narrow_jobs, sorted(MIXED_OK)))
@@ -576,7 +577,7 @@ for rel, jid, i, w, je in narrow:
     good = rc == 0 and source == "tier_b_deploy_channel" and arrived
     out("OK" if good else "RED", "A11-narrow-call", "%s/%s step %d: load rc=%s source=%s payload=%s%s" % (
         rel, jid, i, rc, source or "-", arrived, "" if good else " %s" % tail(o)))
-out("OK" if len(narrow) == 11 else "RED", "A11-narrow-count", "%d narrow calls driven (this count and NARROW_WANT both say 11)" % len(narrow))
+out("OK" if len(narrow) == 12 else "RED", "A11-narrow-count", "%d narrow calls driven (this count and NARROW_WANT both say 12)" % len(narrow))
 # The load's own refusals on the narrow arm (the stub admits only the deploy-channel token, so a load
 # that used the broad or legacy token fails here).
 base = {"doppler-project": "soleur-deploy-channel", "doppler-token-deploy-channel": TOKEN}

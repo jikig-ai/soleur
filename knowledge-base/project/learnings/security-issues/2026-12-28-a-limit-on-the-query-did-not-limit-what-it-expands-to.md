@@ -21,11 +21,11 @@ few queries, while V8 lets the heap grow as long as it may: 1,000-token queries 
 ## Solution
 
 - The walk counts depth, selections and output bytes after expansion, and stops before anything is printed.
-- The limit is 1,000 tokens, about three times what gh needs, not a round number.
+- The limit is 1,000 tokens, about three times what gh needs (at most 350).
 - The memory test sends hundreds of queries at the limit, and the reviewer's query, through the real chain.
 - `--max-semi-space-size=2` kept 3,000 rounds at 30 MB. It is the first lever if the chain's row exceeds its budget; lower limits are the second.
 
-This is the plan's design. The rewriter is not built yet, so the figures come from a prototype, not from the real hook.
+This is the plan's design. The rewriter is not built yet, so the figures come from a prototype on Node 26, not from the real hook on the image's Node 24.
 
 ## Key Insight
 

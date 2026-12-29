@@ -186,7 +186,8 @@ row R3 "dispatch/ck" RED "helper self-test" \
 #
 # This row was a SURVIVING mutant on the first run, and the honest reading was fixture
 # inadequacy rather than an equivalent mutant: removing the conjunct changed no verdict because
-# NO SITE IN THE TREE carries a positive tag request alongside --no-tags. The conjunct is still
+# NO SITE IN THE TREE carried a positive tag request alongside --no-tags at that time. One does now:
+# scripts/iron-proxy-build.sh, declared in the subject's ledger (#14436). The conjunct is
 # load-bearing — `git fetch --no-tags` with an explicit refs/tags refspec fetches tags anyway,
 # and `--no-tags --tags` precedence is NOT documented, so the guard refuses to guess.
 #

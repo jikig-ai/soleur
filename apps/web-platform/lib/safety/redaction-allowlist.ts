@@ -221,17 +221,17 @@ export function redactGithubSourcedText(
 }
 
 /**
- * Command-shaped redaction wrapper used at the `command_stream` emit
- * boundary (`server/cc-dispatcher.ts`) AND as the render-time gate in
- * `components/chat/message-bubble.tsx`. Thin over `redactGithubSourcedText`
+ * Command-shaped redaction wrapper used for the command at the
+ * `command_stream` emit boundary (`server/cc-dispatcher.ts`); what the
+ * command printed goes through `redactOutputForDisplay` below. Thin over `redactGithubSourcedText`
  * — the same allowlist that now covers GitHub PATs/OAuth tokens, Stripe/
  * Anthropic/OpenAI/AWS/Slack keys, JWTs, the `GH_TOKEN=`/`*_SECRET=`
  * env-assignment shape, and the `Authorization: <scheme> <value>` header
  * literal (feat-concierge-stream-commands TR4).
  *
  * Separate named export (rather than calling `redactGithubSourcedText`
- * directly at the emit site) so the command/output redaction surface has a
- * single, greppable name for the dual-gate invariant — and so a future
+ * directly at the emit site) so the command redaction surface has a
+ * single, greppable name — and so a future
  * command-specific shape (e.g. process-substitution `@<(printf …)`) has one
  * place to land without touching the third-party-ingest signature.
  *
@@ -241,4 +241,75 @@ export function redactGithubSourcedText(
 export function redactCommandForDisplay(command: string): string {
   if (typeof command !== "string" || command.length === 0) return "";
   return redactGithubSourcedText(command);
+}
+
+const ESC = "\u001b";
+/** The terminal codes that ordinary tools print: colour, cursor and erase, modes, character set, save and restore. */
+const CODE_RE = new RegExp(`${ESC}(?:\\[[0-9;:]*[A-DGHJKm]|\\[\\?[0-9;]+[hl]|\\(B|[78])`, "g");
+/** Enough of the text behind a code or a line to recognise a secret that starts there. */
+const SECRET_START = 256;
+
+const redactionMarks = (text: string): string[] => redactCommandForDisplay(text).match(/\[redacted-[a-z]+\]/g) ?? [];
+
+/** Whether a secret appears once the end of a code counts as the start of the text behind it. */
+function codeTookAStart(code: string, behind: string): boolean {
+  const without = redactionMarks(behind);
+  // A to D can also be a hex digit of an id or address, with the digits before it (39 characters at most, the longest address).
+  const digits = /[0-9:]{0,39}(?=[A-D]$)/.exec(code)?.[0].length ?? 0;
+  for (let taken = 1; taken <= digits + 1; taken++) {
+    const kinds = redactionMarks(code.slice(-taken) + behind);
+    if (kinds.some((kind) => kinds.filter((k) => k === kind).length > without.filter((k) => k === kind).length)) return true;
+  }
+  return false;
+}
+
+/** Whether a line with codes, before the text `behind` it, can hold a secret that its text without codes does not show. */
+function cannotJudge(line: string, behind: string): boolean {
+  const plain = line.replace(CODE_RE, "");
+  if (plain.includes(ESC)) return true;
+  const bounded = redactCommandForDisplay(`${line.replace(CODE_RE, ESC)}\n${behind}`).replaceAll(ESC, "");
+  if (redactCommandForDisplay(`${plain}\n${behind}`) !== bounded) return true;
+  return [...line.matchAll(CODE_RE)].some((code) => {
+    const end = code.index + code[0].length;
+    const rest = line.slice(end, end + 2 * SECRET_START).replace(CODE_RE, "");
+    return codeTookAStart(code[0], `${rest}\n${behind}`.slice(0, SECRET_START));
+  });
+}
+
+/** Whether a secret that starts in a line without codes goes on in the text `behind` it. */
+const runsOn = (line: string, behind: string): boolean =>
+  !redactCommandForDisplay(`${line}\n${behind}`).endsWith(`\n${redactCommandForDisplay(behind)}`);
+
+/**
+ * `redactCommandForDisplay` for what a command PRINTED, without its terminal codes (#14892). A code hides a secret from the
+ * patterns: its last letter takes the word boundary before a token, or it splits the token; and a code that was cut off takes the
+ * first letter of a name such as `Authorization:` as its own last one. So a line with codes is shown only if it has no unknown
+ * code, it reads the same with the codes gone and with each code as a boundary, and no code took the start of a secret. A hidden
+ * line can hold the name of a value on the next line, so the next line with text is hidden too.
+ * (`[line hidden]` is not a `[redacted-*]` mark: those name a kind of secret.) Cost: a coloured name with its value in another
+ * colour can be hidden, with the line after it.
+ * Left open, all rare: a secret that a code splits, or takes the start of, and that a letter, digit or `_` touches; a secret
+ * behind the rest of a code whose start was cut away, or behind a name that a cut code broke; a value two lines, or further than
+ * SECRET_START, below its name; and whatever the same text without codes shows.
+ * Not for a command an approver reads: there a dropped code could hide a part of what runs.
+ */
+export function redactOutputForDisplay(output: string): string {
+  if (typeof output !== "string") return "";
+  const text = output.replaceAll("\u009b", `${ESC}[`);
+  let next = 0;
+  let hideNext = false;
+  const shown = text.split("\n").map((line) => {
+    next += line.length + 1;
+    if (!hideNext && !line.includes(ESC)) return line;
+    const plain = line.replace(CODE_RE, "");
+    if (plain.trim() === "") return plain;
+    // The cut can fall inside a code: no ESC may stay, or the readings of the line would differ by it.
+    const behind = text.slice(next, next + 2 * SECRET_START).replace(CODE_RE, "").replaceAll(ESC, "").slice(0, SECRET_START);
+    const hidden = line.includes(ESC) && cannotJudge(line, behind);
+    if (!hidden && !hideNext) return plain;
+    hideNext = hidden || runsOn(plain, behind);
+    return "[line hidden]";
+  });
+  // Once, over all of it: some patterns run over a line end.
+  return redactCommandForDisplay(shown.join("\n"));
 }

@@ -83,7 +83,7 @@ RUN echo "ffc438b55c104b896a918dca74fb8b016d0b5e84bf12349586d50e07ea5c9b1f  /out
 # A stage of their own, FROM the pinned base image (never from `builder`, whose build ARGs
 # declare SENTRY_AUTH_TOKEN), so that CI can build exactly this stage on every pull request
 # (`web-platform-build`, about a minute, npm registry only) instead of a full runner build
-# that also needs apt, the rolling cli.github.com repo and the Playwright CDN. `runner` is
+# that also needs apt, gh's release page and the Playwright CDN. `runner` is
 # FROM this stage, so the move alone changes no layer; editing an install line re-keys that layer and
 # everything after it once. Tested for structure in test/c4-likec4-version-pin.test.ts.
 FROM mirror.gcr.io/library/node:24-trixie-slim@sha256:83079001d4ca6bf276035aa1c7b819b9542fc87a858a4fdc52ccc014bbf92143 AS cli-tools
@@ -239,41 +239,29 @@ RUN mkdir -p /usr/local/share/soleur \
 # container (v0.333.1 canary_sandbox_failed). Elevation arm is a follow-up
 # decision (setuid is the only non-userns path upstream supports).
 
-# GitHub CLI (needed by cron-follow-through-monitor gh label/issue commands
-# and event-ship-merge gh pr checkout). Not in default Debian repos.
+# GitHub CLI (needed by cron-follow-through-monitor gh label/issue commands, event-ship-merge gh pr checkout and the
+# agent's sessions). Debian's own package is an older gh (2.46.0 in trixie).
 #
-# THE PIN IS PREFERRED, NOT REQUIRED — and that distinction is load-bearing.
-# `cli.github.com/packages` is a ROLLING repo: it carries only recent versions
-# and drops older ones with no deprecation window. An exact `gh=<version>` pin
-# therefore has a silent expiry date, and when it passes, `apt-get install`
-# exits 100, the image build fails, and the release job's `deploy` step is
-# SKIPPED — so production keeps serving the last good image while every merge
-# reports a failed release. Observed 2026-07-25: `gh=2.93.0` aged out (upstream
-# had moved to 2.96.0) and blocked EVERY deploy for ~17 hours. Nothing about
-# that failure names the pin, which is why this comment does.
+# It comes from the package on gh's own release page, checked against GH_DEB_SHA256. Release files stay available, unlike
+# the CLI's apt source, which drops old versions: on 2026-07-25 that failed every image build for about 17 hours. So there
+# is no fallback to another version: a failure here stops the build and names gh.
 #
-# So: try the pin for build reproducibility; if the repo no longer carries it,
-# install the newest available rather than failing the build, and say so LOUDLY
-# in the build log. A silent fallback here would trade a visible outage for an
-# invisible version drift, which is worse — the `::warning::` is the signal that
-# GH_VERSION needs re-pinning, and `SOLEUR_GH_INSTALLED` records what actually
-# landed in the image on every build, pinned or not.
-ARG GH_VERSION=2.96.0
-RUN apt-get update && apt-get install -y --no-install-recommends curl \
-    && curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
-       -o /usr/share/keyrings/githubcli-archive-keyring.gpg \
-    && chmod go+r /usr/share/keyrings/githubcli-archive-keyring.gpg \
-    && echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
-       > /etc/apt/sources.list.d/github-cli.list \
-    && apt-get update \
-    && if apt-get install -y --no-install-recommends "gh=${GH_VERSION}"; then \
-         echo "SOLEUR_GH_PIN_OK requested=${GH_VERSION}"; \
-       else \
-         echo "::warning::SOLEUR_GH_PIN_UNAVAILABLE requested=${GH_VERSION} — the rolling GitHub CLI apt repo no longer carries this version. Installing the newest available so the deploy is not blocked; re-pin ARG GH_VERSION in apps/web-platform/Dockerfile to the version reported below."; \
-         apt-get install -y --no-install-recommends gh; \
-       fi \
+# gh is updated only for a security fix or a feature we need, and by hand: change both lines together, with the .deb's line
+# in the release's gh_<version>_checksums.txt. The session rows take the same package (measure.test.sh), so they show how
+# this gh behaves behind the credential broker. test/dockerfile-gh-install.test.ts guards the steps; that version and sha256
+# belong together shows only in an image build and in the session rows.
+ARG GH_VERSION=2.108.0
+ARG GH_DEB_SHA256=76a64c047e63e296c7dc193ec56918dd852b6da8f1dbeeab5e60eb1faed01b7f
+RUN deb="/tmp/gh_${GH_VERSION}_linux_amd64.deb" \
+    && { apt-get update && apt-get install -y --no-install-recommends curl \
+         && curl --proto '=https' -fsSL --retry 5 --retry-all-errors -m 120 -o "$deb" \
+            "https://github.com/cli/cli/releases/download/v${GH_VERSION}/${deb##*/}" \
+         && echo "${GH_DEB_SHA256}  $deb" | sha256sum -c - \
+         && apt-get install -y --no-install-recommends "$deb" \
+         && gh --version | grep -F "gh version ${GH_VERSION} "; } \
+       || { echo "::error::SOLEUR_GH_INSTALL_FAILED requested=${GH_VERSION}: the GitHub CLI package failed to install or has another version"; exit 1; } \
     && echo "SOLEUR_GH_INSTALLED version=$(gh --version | head -1)" \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf "$deb" /var/lib/apt/lists/*
 
 # Playwright Chromium system deps + browser binary (TR9 PR-11).
 # Baked at image-build time — bwrap sandbox blocks apt at handler runtime.
@@ -630,11 +618,17 @@ RUN set -eu; d=/etc/claude-code; f="$d/managed-settings.json"; \
     test "$(ls -A "$d")" = managed-settings.json; \
     grep -q 'bwrap-shim:' /usr/local/bin/bwrap; test -x /usr/local/bin/bwrap; \
     test -x /usr/bin/socat
+# The unflushed-work executor (ADR-358, #12870): ci-deploy.sh runs this bundle in a one-shot container of the serving image. An image
+# whose bundle does not load, or whose git cannot take a snapshot, must not build. Runs as the server's own uid.
+RUN test "$(node dist/server/worktree-flush.cjs self-test)" = WORKTREE_FLUSH_SELF_TEST_OK
 # Both the agent's git and the server's host-side git (server/host-git.ts) read the identity in
 # /usr/local/share/soleur/agent.gitconfig (#9600; host-side git runs with HOME set to a temp dir). This HOME global
 # identity is kept equal to it for any other process in the image (asserted in test/dockerfile-git-version-floor.test.ts).
 RUN git config --global user.name "github-actions[bot]" \
     && git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+# The gh a session runs is /usr/bin/gh and has the version checked above: no later step put another version in its place or one before it on PATH.
+RUN { test "$(command -v gh)" = /usr/bin/gh && gh --version | grep -F "gh version ${GH_VERSION} "; } \
+    || { echo "::error::SOLEUR_GH_REPLACED expected=${GH_VERSION} found=$(command -v gh)"; exit 1; }
 
 EXPOSE 3000
 

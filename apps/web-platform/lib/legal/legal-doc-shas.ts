@@ -19,15 +19,15 @@ export const LEGAL_DOC_SHAS: Readonly<Record<string, string>> = {
   "corporate-cla":
     "03cbf51b1543cdb3699ec71fbfa2946ff28d264ef574ae7252eac17b89ab6bad",
   "data-protection-disclosure":
-    "7f176e50940671c91c8cecb28443ea90065d1a0a0666bd921e6f111c06858d47",
+    "8f6b1d8fe6b73717f9a5df0e8f800cb9acf3153dce40f84b089f00633bc16af3",
   "disclaimer":
     "a316915e0527cdbf99055a221767fca609b3bc63266687f8a9c95a494b072924",
   "gdpr-policy":
-    "e7b152ae1d0c8d3d74a3f6115f2a174b9d7eb6e788bee14c0652f17e3ab8d96b",
+    "8862c89321f935ccce8c2321d1a4aa536dda5bda43be76b42d0e98c59b1b907e",
   "individual-cla":
     "5694ade1ea93d53b1aef2ad5867308750f8725eda016634db9e4312352f7008b",
   "privacy-policy":
-    "67d57e774c535eccb9fa1f9cfc7ffc77dd448150f578eb3fd6c0b239d127acb8",
+    "cd0fa8efa49d150e6d4654b1c64f519dc790fec3799ce1d7190ace946708b3b8",
   "sub-processors":
     "b5005df64e4a0deec8171112a0f93bba1a602f42a6f37ca502937641b138c04e",
 };

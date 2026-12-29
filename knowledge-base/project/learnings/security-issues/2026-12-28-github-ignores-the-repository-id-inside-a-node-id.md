@@ -26,8 +26,8 @@ A checkable form exists, because a URL names its repository and GitHub does reso
 - later pages: accept only an exact own-repository URL, and forward `resource(url: $id)` instead of `node(id: $id)`;
 - `isRequired(pullRequestId: $id)` in the same query then fails with NOT_FOUND. Forward `isRequired(pullRequestNumber: n)`.
 
-Each query form was run against the live API. The real gh has not yet run through a rewriter, and whether a URL follows a transferred
-issue is not measured (spec TR5).
+Each query form was run against the live API. The real gh has not yet run through a rewriter. A URL did not follow three transferred
+public issues; the repeat with a token limited to one repository is still open (spec TR5).
 
 ## Key Insight
 

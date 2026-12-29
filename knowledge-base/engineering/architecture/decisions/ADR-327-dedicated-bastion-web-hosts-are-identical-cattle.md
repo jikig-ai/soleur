@@ -893,3 +893,37 @@ hostname, so both must reach every web host.
 - **What would reopen the load balancer.** A measured Inngest step outage caused by the Cloudflare path.
 
 The plan is `knowledge-base/project/plans/archive/20261227-125544-2026-12-27-infra-per-host-deploy-hostnames-plan.md`.
+
+## Addendum — 2026-12-28 (#13918) — a bastion replace with no sent id needs proof
+
+Ruled by CTO agent, 2026-12-28. This amends "No replace takes the last connector" in the 2026-12-07 connector addendum. It is
+live at merge. The mechanics are in the F8 header of `tests/scripts/lib/bastion-host-replace-gate.sh`.
+
+- **No id is no evidence.** Until now, with two committed holders, one live connector and no bastion id, a bastion replace
+  passed: the bastion was taken to run no connector. Lost sends look the same. It now passes only when Hetzner reports the
+  bastion server off, or when the live connector started before that server was created.
+- **An off server runs no connector.** A bastion replace then passes even when a census entry has no `conns` array. A failed
+  census read still refuses.
+- **Connectors are counted by distinct id.** One connector listed twice is one. An entry without a `conns` array, or two live
+  entries that do not show two readable ids, leave the census unreadable unless two other connectors are live.
+- **A cut connector is not live.** Cloudflare lists it for several minutes with `is_pending_reconnect`. When every listed
+  connector is marked so, the replace refuses: that is not zero connectors.
+- **A known id needs a margin.** A live connector that is not the bastion's sent id passes only when it started more than
+  120 s before that send. The sent time is Sentry's receipt time, so a send still in flight across a restart arrives late.
+- **The window is 72 h**, was 48 h. The id is sent daily, up to an hour late, so one lost send leaves it at most 49 h old. Two
+  in a row leave it up to 73 h old, so it can read as none for up to an hour before the next send; three in a row do not fit.
+- **Rejected: a plain refusal whenever there is no id.** A bastion whose sends are broken could then never be replaced, and
+  the replace is what repairs it. The two proofs leave a way out that a reader can check.
+- **Accepted residuals.** A dead connector counts as live only while Cloudflare lists it without `is_pending_reconnect` (an
+  earlier bastion's included), and then as another host's when its id is not the sent one. A connector that stops between the
+  guard's reads and the apply is not seen.
+  `run_at` and the server's creation time are compared without a margin, and a sender that waits above about 100 s outlasts
+  the 120 s. The hand power-off runs outside the guard, on written proofs, the owner's go and a deploy dial. With one
+  committed holder, a bastion replace with no id still passes unproven, so the drain has a precondition: just before that
+  replace, the census lists two distinct live ids, one of them the bastion's latest sent id (`bastion-host.md`, "The drain").
+- **Accepted false refusals.** web-2's connector restarted after the bastion was created, and the bastion has no id in 72 h.
+  The runbook's power-off opens it when the live id was seen beside the bastion's 24 h apart; otherwise only by an
+  owner-accepted trial, judged by a deploy dial with the power-on approved beforehand. Also: a web host replace refuses on
+  an entry without conns even when the one readable live connector is the bastion's.
+
+No C4 change: the guard already read Cloudflare, Hetzner and Sentry.
