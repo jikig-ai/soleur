@@ -18,7 +18,7 @@ version="$(sed -n 's/^ARG GH_VERSION=\([0-9.]*\)$/\1/p' "$WP/Dockerfile")"
 sha256="$(sed -n 's/^ARG GH_DEB_SHA256=\([0-9a-f]*\)$/\1/p' "$WP/Dockerfile")"
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$sha256" =~ ^[0-9a-f]{64}$ ]] || die "the Dockerfile has no GH_VERSION and GH_DEB_SHA256: '$version' '$sha256'"
 
-WORK="$(mktemp -d "${TMPDIR:-/tmp}/capture-gh-queries.XXXXXXXX")"
+WORK="$(mktemp -d)"
 stub_pid=""
 # shellcheck disable=SC2329  # invoked by the EXIT trap
 cleanup() {
@@ -80,16 +80,16 @@ gh_stub() {
     GH_TOKEN=stub GH_TELEMETRY=false GH_NO_UPDATE_NOTIFIER=1 GH_PROMPT_DISABLED=1 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$GIT_CONFIG_GLOBAL" \
     GIT_ALLOW_PROTOCOL=file GIT_TERMINAL_PROMPT=0 "$GH" "$@" < /dev/null)
 }
-# record <file> <expected exit code> <gh arguments...>: the first line is the command, then one request body on each line.
+# record <file in $WORK> <expected exit code> <gh arguments...>: the first line is the command, then one request body on each line.
 record() {
   local file="$1" want="$2" rc=0
   shift 2
   : > "$requests"
   gh_stub "$@" > "$WORK/out" 2>&1 || rc=$?
   [[ "$rc" == "$want" && -s "$requests" ]] || { cat "$WORK/out" >&2; die "gh $* ended with $rc, expected $want and a GraphQL request"; }
-  { echo "gh $*"; cat "$requests"; } > "$file"
+  { echo "gh $*"; cat "$requests"; } > "$WORK/$file"
 }
-capture() { record "$WORK/captures/$1" 0 "${@:2}"; }
+capture() { record "captures/$1" 0 "${@:2}"; }
 
 R=example-owner/example-repo
 URL="https://github.com/$R"
@@ -138,8 +138,8 @@ rm -rf "${repo:?}/example-repo"
 capture repo-clone-url repo clone "$URL"
 
 # The stub refuses the mutation, so gh fails after its reads.
-record "$WORK/captures/pr-create" 1 pr create --title synthetic --body synthetic
-record "$WORK/captures/pr-create-repo-flag" 1 pr create -R "$R" --head new-feature --title synthetic --body synthetic
+record "captures/pr-create" 1 pr create --title synthetic --body synthetic
+record "captures/pr-create-repo-flag" 1 pr create -R "$R" --head new-feature --title synthetic --body synthetic
 
 # One query for each --json field.
 for view in "pr 1" "issue 1" "repo $R"; do
@@ -147,22 +147,22 @@ for view in "pr 1" "issue 1" "repo $R"; do
   mapfile -t fields < <(gh_stub "$noun" view "${view#* }" --json 2>&1 | sed -n 's/^  \([A-Za-z0-9]*\)$/\1/p')
   [[ ${#fields[@]} -gt 10 ]] || die "gh did not list the --json fields of gh $noun view"
   mkdir "$WORK/json/$noun view"
-  for field in "${fields[@]}"; do record "$WORK/json/$noun view/$field" 0 "$noun" view "${view#* }" --json "$field"; done
+  for field in "${fields[@]}"; do record "json/$noun view/$field" 0 "$noun" view "${view#* }" --json "$field"; done
 done
 
 out="$WP/test/credential-broker/fixtures/gh-queries.json"
 mkdir -p "$(dirname "$out")"
 # Some requests go out at the same time, so they are sorted. Writes are left out.
-node --input-type=module - "$WORK" "$version" "$sha256" > "$WORK/fixture.json" <<'JS'
-import { readdirSync, readFileSync } from "node:fs";
-const [work, version, debSha256] = process.argv.slice(2);
+node --input-type=module - "$WORK" "$version" "$sha256" "$out" <<'JS'
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+const [work, version, debSha256, out] = process.argv.slice(2);
 const read = (file) => {
   const [command, ...bodies] = readFileSync(file, "utf8").trim().split("\n");
   return { command, requests: bodies.sort().map((body) => JSON.parse(body)).filter(({ query }) => !/^\s*mutation\b/.test(query)) };
 };
 const readAll = (dir) => Object.fromEntries(readdirSync(dir).sort().map((name) => [name, read(`${dir}/${name}`)]));
 const jsonFields = Object.fromEntries(readdirSync(`${work}/json`).sort().map((view) => [view, readAll(`${work}/json/${view}`)]));
-console.log(JSON.stringify({ writtenBy: "test/infra/egress-chain/capture-gh-queries.sh", gh: version, debSha256, captures: readAll(`${work}/captures`), jsonFields }, null, 2));
+const fixture = { writtenBy: "test/infra/egress-chain/capture-gh-queries.sh", gh: version, debSha256, captures: readAll(`${work}/captures`), jsonFields };
+writeFileSync(out, `${JSON.stringify(fixture, null, 2)}\n`);
 JS
-cp "$WORK/fixture.json" "$out"
 echo "wrote $out"
