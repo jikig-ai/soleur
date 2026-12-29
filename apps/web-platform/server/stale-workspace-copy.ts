@@ -178,7 +178,8 @@ export async function replaceStaleCopyOnWarmTurn(
 /**
  * The step for a message with attachments, directly before they are downloaded into the working copy: the session's own step
  * comes later and would delete them with the leftover (cto-ruling-pr-1b-1-review.md D2). Registers nothing. Throws like
- * `replaceStaleWorkspaceCopy`. When the workspace cannot be resolved nothing is done: the session's start refuses by itself.
+ * `replaceStaleWorkspaceCopy`, and `db-error` when the workspace cannot be resolved: a later lookup in the same message can
+ * succeed, and the files would then go into the leftover.
  */
 export async function replaceStaleCopyBeforeAttachments(args: {
   userId: string;
@@ -189,7 +190,7 @@ export async function replaceStaleCopyBeforeAttachments(args: {
 }): Promise<StaleCopyResult["outcome"]> {
   const { userId, tenant, feature, isOwn, warm } = args;
   const active = await resolveActiveWorkspace(userId, tenant);
-  if (!active.ok) return "kept";
+  if (!active.ok) throw new WorkspaceNotReadyError({ kind: "db-error" });
   const { workspaceId } = active;
   if (warm) return replaceStaleCopyOnWarmTurn(userId, workspaceId, warm);
   const workspacePath = workspacePathForWorkspaceId(workspaceId);

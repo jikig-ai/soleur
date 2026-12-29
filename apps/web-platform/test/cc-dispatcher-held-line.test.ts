@@ -1037,14 +1037,6 @@ describe("cc held-files agent line (#12714)", () => {
       expect(mockRefreshHeldCount).toHaveBeenCalledTimes(1);
     });
 
-    it("closed because its copy is a leftover (#14806) -> no refresh from the folder that is being deleted", async () => {
-      eligible();
-      await realSdkQueryFactory(makeArgs());
-      handleCcCloseQuery({ userId: "user-1", conversationId: makeArgs().conversationId, reason: "workspace-stale" });
-      await flush();
-      expect(mockRefreshHeldCount).not.toHaveBeenCalled();
-    });
-
     it.each([
       ["no repo", () => eligible({ repo: false })],
       ["no installation", () => (eligible(), mockResolveInstallationId.mockResolvedValue(null))],

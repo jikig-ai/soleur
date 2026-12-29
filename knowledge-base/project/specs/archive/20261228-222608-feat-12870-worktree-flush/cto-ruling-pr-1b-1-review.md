@@ -641,3 +641,20 @@ Add to the runbook:
 The carry step (#14944) moves copies into the new generation. Its PR must check statement 1 again.
 
 **Not verified:** whether the store is on in production today.
+
+## After the escalated panel, 2026-12-30
+
+Panel of 13 seats at `55da2b1724`: no P1, no P2. **Decision:** one last commit, then the full panel once more. After that round only a P1 holds the merge; P2 and P3 are filed.
+
+**In this PR**
+1. Breach-register row: the start is 2026-11-08 (wording by the CLO agent).
+2. `replaceStaleCopyBeforeAttachments` throws `db-error` when the workspace cannot be resolved. A later lookup in the same message can succeed, and the files would then be deleted with the leftover. On a warm turn only this message is refused.
+3. The stored count of held files: the Concierge `stop` drops the refresh at close, inside the `place.closing` guard, because outside it the next start's entry could be dropped. A cold start that replaced a leftover treats the stored count as absent. A `workspace-recloned` close for another reason still refreshes: `coldStartAfterWarmReclone` needs that. The older check for `workspace-stale` at close is removed: only this `stop` sends that reason.
+4. Runbook row `moved-aside` and the definition of `workspace_stale`: corrected.
+5. Tests: the arguments of `isConversationViewed` in both lineages; both `globalThis` memories, each with a second module copy.
+
+**Not in this PR**
+- A disconnect that deletes what arrived during its own wait: #14951. The proposed guard (skip the deletion while a setup runs) is not safe: a copy made less than 10 minutes before the disconnect reads as `unsure`, so it would be kept and opened under the new repository.
+- `handleSessionError` writes `failed` without the idle test: its own issue. A bare `idle()` is wrong there, because three callers run the handler before `endTurn`.
+
+**Dissent, upheld ruling:** `copyIsGoing` stays out of the loop of `abortAllSessionsForWorkspace`. A leader that is aborted between its registration and its entry into the copy cannot reach the push or the save: both sit in the result branch, and the message loop ends first on an aborted signal. Setting it in the loop would again cost a leader in another workspace its push and save.

@@ -69,6 +69,7 @@ import { withWorkspacePermissionLock } from "@/server/workspace-permission-lock"
 import {
   __resetWorkspaceTreeSessionsForTests,
   enterWorkspaceTree,
+  leaderTreeSessions,
   workspaceTreeSessions,
 } from "@/server/workspace-tree-sessions";
 import {
@@ -518,6 +519,17 @@ describe("replaceStaleWorkspaceCopy", () => {
     });
   });
 
+  it("the server and the Next.js bundle share the sessions: a leader entered in one is found in the other", async () => {
+    const stop = vi.fn();
+    const leave = enterWorkspaceTree(ID, { key: "leader:u-1:c-1:cpo", stop });
+    vi.resetModules();
+    const other = await import("@/server/workspace-tree-sessions");
+    expect(other.leaderTreeSessions).not.toBe(leaderTreeSessions);
+    expect(other.leaderTreeSessions(ID).map((s) => s.key)).toEqual(["leader:u-1:c-1:cpo"]);
+    leave();
+    expect(other.leaderTreeSessions(ID)).toEqual([]);
+  });
+
   describe("before attachments are downloaded (review D2)", () => {
     const before = (warm?: Parameters<typeof replaceStaleCopyBeforeAttachments>[0]["warm"]) =>
       replaceStaleCopyBeforeAttachments({ userId: "u-1", tenant: { from: vi.fn() }, feature: "agent-runner", warm });
@@ -553,10 +565,13 @@ describe("replaceStaleWorkspaceCopy", () => {
       expect(h.read.mock.calls).toEqual([[ID]]);
     });
 
-    it("the workspace cannot be resolved: nothing is read or touched", async () => {
+    it.each([
+      ["a start", undefined],
+      ["a warm turn", { conversationId: "c-1", sessionWorkspaceId: ID, conversationWorkspaceId: ID }],
+    ])("the workspace cannot be resolved, %s: refused before the download, nothing is read or touched", async (_n, warm) => {
       leftover();
       active.resolve.mockResolvedValue({ ok: false, reason: "db-error" });
-      expect(await before()).toBe("kept");
+      await expect(before(warm)).rejects.toMatchObject({ state: { kind: "db-error" } });
       expect(h.read).not.toHaveBeenCalled();
       expect(existsSync(copy)).toBe(true);
     });
@@ -602,6 +617,17 @@ describe("replaceStaleWorkspaceCopy", () => {
       recordedAt(birth() + 11 * MIN);
       expect((await start()).outcome).toBe("kept");
       expect(existsSync(copy)).toBe(true);
+    });
+
+    it("opened in one bundle, started in the other: the second module copy knows the mark", async () => {
+      seed();
+      (await openUnverified(birth() + 12 * MIN, birth() + 11 * MIN)).leave();
+      vi.resetModules();
+      const other = await import("@/server/stale-workspace-copy");
+      expect(other.replaceStaleWorkspaceCopy).not.toBe(replaceStaleWorkspaceCopy);
+      const step = { workspaceId: ID, workspacePath: copy, feature: "agent-runner", enter: { key: "new", stop: vi.fn() } } as const;
+      expect((await other.replaceStaleWorkspaceCopy(step)).outcome).toBe("kept");
+      expect(existsSync(join(copy, "written-since.txt"))).toBe(true);
     });
 
     it("a later unverified opening moves the mark: work done after a second disconnect is kept", async () => {

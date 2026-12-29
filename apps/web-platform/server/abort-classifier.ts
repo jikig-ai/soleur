@@ -28,7 +28,8 @@ export type AbortKind =
   | "account_deleted"
   | "server_shutdown"
   | "workspace_membership_revoked"
-  /** #14806: another session's start replaces the leftover working copy that this one works in. */
+  /** #14806: the working copy that this session works in is being deleted: by a session start that found it to be a leftover,
+   *  or by a disconnect or erasure of the workspace. */
   | "workspace_stale";
 
 const ABORT_KINDS: ReadonlySet<AbortKind> = new Set([

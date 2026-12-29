@@ -596,6 +596,7 @@ describe("agent-runner leader — a leftover copy", () => {
       expect(answers()).toEqual([expect.objectContaining({ conversation_id: "conv-old", status: "aborted", content })]);
       const shown = frames().filter((f) => f.type === "stream" && String(f.content).includes(WORKSPACE_CHANGED_STOP_COPY));
       expect(shown).toHaveLength(onScreen ? 1 : 0);
+      expect(viewed.mock.calls).toEqual([[MEMBER_ID, "conv-old"]]);
       expect(statuses).toContain("failed");
     });
 

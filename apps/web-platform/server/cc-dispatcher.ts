@@ -2404,8 +2404,8 @@ export function handleCcCloseQuery({
   // #12704 D39(a): the cc runner never runs syncPull/syncPush, so the held-files count is refreshed here, fire-and-forget after
   // the user-visible end (`refreshHeldCount` never throws and is single-flight per workspace). The dynamic import keeps the
   // git modules off the dispatcher's load path; a failed import is a warning, never a throw from the close hook.
-  // Not for a copy that is about to be deleted (#14806).
-  if (heldRefresh && reason !== "workspace-stale") {
+  // A session that is stopped because its copy is being deleted has dropped its entry before (#14806).
+  if (heldRefresh) {
     void import("./kb-sync-held-refresh")
       .then((m) => m.refreshHeldCount({ ...heldRefresh, userId }))
       .catch((err: unknown) => {
@@ -2706,7 +2706,7 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
       repoUrlResult,
       repoReadinessRow,
       webEgressEntitled,
-      kbSyncHeld,
+      storedKbSyncHeld,
       coldStartHistoryResult,
       brokerFlagRead,
     ] =
@@ -2955,6 +2955,7 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
     // ADR-113 — support runs at the plugin docs root (agentWorkspacePath), not the
     // user's workspace, so it does NOT need the workspace dir ensured/created.
     let repoDisconnectedAtMs: number | null = null;
+    let kbSyncHeld = storedKbSyncHeld;
     if (mode.runRepoLifecycle) {
       // #14806 — first, a copy left over from a repository that was disconnected or replaced is deleted, never opened.
       const place: CcTreePlace = { closing: false, workspaceId: activeWorkspaceId, leave: () => {} };
@@ -2965,11 +2966,16 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
         enter: {
           key: ccTreeSessionKey(args.userId, args.conversationId),
           stop: (own) => {
-            if (!place.closing) closeCcConversation(args.conversationId, own ? "workspace-recloned" : "workspace-stale");
+            if (place.closing) return;
+            // Its count of held files would come from the folder that is being deleted.
+            _ccHeldRefreshContext.delete(makeAckPostureKey(args.userId, args.conversationId));
+            closeCcConversation(args.conversationId, own ? "workspace-recloned" : "workspace-stale");
           },
         },
       });
       place.leave = copy.leave;
+      // The stored count can describe the copy that was just deleted.
+      if (copy.outcome === "replaced") kbSyncHeld = null;
       repoDisconnectedAtMs = copy.disconnectedAtMs;
       registerCcTreePlace(args.userId, args.conversationId, place);
       await ensureWorkspaceDirExists(workspacePath, {

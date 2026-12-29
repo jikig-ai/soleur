@@ -1605,6 +1605,7 @@ describe("cc-dispatcher singletons + orchestration", () => {
     ])("one saved row, one frame, one end, status failed: %s", async (_n, textSoFar, content) => {
       const { row, frames, failed } = await stopped(textSoFar, true);
       expect(row).toMatchObject({ content, status: "aborted" });
+      expect(mockViewed.mock.calls).toEqual([["u-stop", "conv-stop"]]);
       expect(frames).toEqual([
         expect.objectContaining({ type: "stream", content }),
         expect.objectContaining({ type: "stream_end" }),

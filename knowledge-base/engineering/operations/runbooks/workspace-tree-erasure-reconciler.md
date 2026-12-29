@@ -210,7 +210,7 @@ A later `leftover-deleted` line for the same hash and host means that it is solv
 
 | `kind` | Action |
 |---|---|
-| `moved-aside` | Nobody is refused once the removal has ended. The renamed folder is deleted by the next deploy (`root: worktree`) or by the host's `orphan-reaper.timer`, every 6 hours, once it is 24 hours old (`root: workspaces`). This event does not repeat. `worktree`: file an issue if the `WORKTREES_REAP` line of the next deploy has `delete_failed_count` above 0. `workspaces`: a failed cleanup is not reported |
+| `moved-aside` | Nobody is refused once the removal has ended. The renamed folder is deleted by the next deploy (`root: worktree`) or by the host's `orphan-reaper.timer`, every 6 hours, once it is 24 hours old (`root: workspaces`). This event does not repeat. `worktree`: search the lines of the next deploy for `WORKTREES_REAP`. File an issue if `delete_failed_count` is above 0, if `retained` lists a generation with `probe_failed`, or if there is only a `WORKTREES_REAP_WARN` line. `workspaces`: a failed cleanup sends no alert. Search Better Stack on that host for `Failed to start orphan-reaper.service`, 24 to 30 hours after the event, and file an issue if it is there. That line names no folder |
 | `timeout`, `recreated` | A process still wrote there, or the removal took too long. The next start usually succeeds. If it repeats, treat it as `survived` |
 | `survived`, `error` | The folder cannot be removed. File a P1 issue with host, hash, `root` and `code`. To end the refusals before that is solved, see below |
 | none (`failures` is empty) | The removal reported success and a folder with the old age is still there, or an unexpected error (`errName`): file an issue |

@@ -545,6 +545,8 @@ vi.mock("@/server/broker-session-files", async (importOriginal) => ({
   prepareBrokerSessionFiles: () => brokerRow.files,
   releaseBrokerSessionCa: vi.fn(),
 }));
+const mockRefreshHeldCount = vi.hoisted(() => vi.fn(async () => undefined));
+vi.mock("@/server/kb-sync-held-refresh", () => ({ refreshHeldCount: mockRefreshHeldCount }));
 vi.mock("@/server/kb-sync-held-agent-line", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/server/kb-sync-held-agent-line")>();
   return {
@@ -870,6 +872,52 @@ describe("realSdkQueryFactory — cc-soleur-go SDK binding", () => {
       for (const s of workspaceTreeSessions(WS)) s.stop(true);
       await vi.waitFor(() => expect(ids()).toEqual([]));
       expect(closeConversation.mock.calls).toEqual([["conv-old", "workspace-stale"], ["conv-old", "workspace-recloned"]]);
+    });
+
+    describe("the stored count of held files", () => {
+      const checkedAt = "2026-12-20T09:05:41+00:00";
+      beforeEach(() => {
+        mockRefreshHeldCount.mockClear();
+        mockGetCurrentRepoUrl.mockResolvedValue("https://github.com/acme/widget");
+        mockGetCurrentRepoStatus.mockResolvedValue({ repoStatus: "ready", repoError: null });
+        mockResolveInstallationId.mockResolvedValue(987654);
+        brokerRow.held = { heldFiles: 3, checkedAt, pullBlocked: null };
+      });
+      afterEach(() => void (brokerRow.held = null));
+      const heldLines = (): number => {
+        const { systemPrompt } = (mockQuery.mock.calls[0] as unknown as [{ options: { systemPrompt: unknown } }])[0].options;
+        return JSON.stringify(systemPrompt).split("changed code file").length - 1;
+      };
+
+      it.each([["not told to the agent after a leftover was replaced", true, 0], ["told for a current copy", false, 1]])("%s", async (_n, stale, lines) => {
+        if (!stale) mockReadDisconnectedAt.mockResolvedValue({ ok: true, atMs: null });
+        await realSdkQueryFactory(makeArgs());
+        expect(existsSync(join(copy, "old-repo.txt"))).toBe(!stale);
+        expect(heldLines()).toBe(lines);
+      });
+
+      it.each([
+        ["its copy is being deleted for its own next start: no refresh", true, "workspace-recloned", 0],
+        ["its copy is being deleted for another start: no refresh", false, "workspace-stale", 0],
+        ["a new clone for any other reason: one refresh", null, "workspace-recloned", 1],
+      ] as const)(
+        "closed because of %s",
+        async (_n, own, reason, refreshes) => {
+          mockReadDisconnectedAt.mockResolvedValue({ ok: true, atMs: null });
+          const closeConversation = vi.fn((conversationId: string, reason?: "workspace-stale" | "workspace-recloned") =>
+            handleCcCloseQuery({ conversationId, userId: "user-1", reason }),
+          );
+          // biome-ignore lint/suspicious/noExplicitAny: minimal runner stub
+          __setCcRunnerForTests({ closeConversation } as any);
+          await realSdkQueryFactory(makeArgs());
+          if (own === null) closeConversation("conv-1", reason);
+          else for (const s of workspaceTreeSessions(WS)) s.stop(own);
+          await vi.waitFor(() => expect(ids()).toEqual([]));
+          for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
+          expect(closeConversation.mock.calls).toEqual([["conv-1", reason]]);
+          expect(mockRefreshHeldCount).toHaveBeenCalledTimes(refreshes);
+        },
+      );
     });
 
     it("stays registered until its last save ends, and cannot cancel the same conversation's next start", async () => {
