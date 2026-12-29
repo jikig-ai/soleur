@@ -2,7 +2,7 @@
  * feat-debug-mode-stream — Phase 5.2 client-render tests (AC8).
  *   - the panel is HIDDEN for the non-dev cohort (available=false)
  *   - render RE-REDACTION: a frame whose body still carries a secret is
- *     redacted in the DOM (dual-gate, mirroring message-bubble)
+ *     redacted in the DOM (dual-gate)
  *   - withheld + disconnected affordances
  *   - the settings toggle is read-only (disabled) for a non-owner dev
  */

@@ -7024,10 +7024,10 @@ if want_scripts; then
   # reproduces #7674's own 0/40-vs-40/40 measurement and passes while testing nothing.
   run_suite "scripts/inngest-host-not-serving-7674" bash scripts/followthroughs/inngest-host-not-serving-7674.test.sh
 
-  # #10136 Inngest link TLS soak probe (Guard 2). Drives the predicate over a 48 h synthetic `tls-health` series through a
-  # fake gh (trusted-verdict lib) and an argv-asserting fake betterstack-query.sh: the seven Guard 2 mutation rows, the two
-  # harness rows, the anchor trust rows, and per-check deletion mutants of the probe copy.
-  run_suite "scripts/inngest-tls-soak-10136" bash scripts/followthroughs/inngest-tls-soak-10136.test.sh
+  # #13778 Inngest stunnel4 TLS 1.3 X25519MLKEM768 dual-endpoint follow-through probe (Guard 4; retires
+  # completed #10136 soak probe inngest-tls-soak-10136). Exercises causal AP-027 boot anchoring, dual-host
+  # ci-deploy pqc_inngest_kex_probe grading, CHECK-ISO-* self-mutation, and real betterstack-query.sh SQL.
+  run_suite "scripts/inngest-stunnel-pqc-13778" bash scripts/followthroughs/inngest-stunnel-pqc-13778.test.sh
   # #11218 owner-ask probe for A5/A6 of the Inngest TLS arc (#10136). Notify-only (never exits 0 or 1): drives the 7-row
   # decision table through a gh shim and the REAL trusted-verdict and relayed-verdict libs (untrusted-author, fenced-anchor and
   # RELAYED-record rows included; the relayed-verdict lib has no suite of its own, this one drives it).
@@ -7315,6 +7315,9 @@ if want_scripts; then
   run_suite "tests/scripts/web1-ac2-wire-proof" bash tests/scripts/test-web1-ac2-wire-proof.sh
   # (Ref #14081, Gate G4 PR-2) Manual-only AP-024 web1-host-replace verification workflow + real-step suite.
   run_suite "tests/scripts/web1-host-replace-workflow" bash tests/scripts/test-web1-host-replace-workflow.sh
+  # (Ref #14081, Gate G1 Layer 2) Disposable Hetzner LUKS rehearsal plan-shape/parity gate and AP-024 workflow suites.
+  run_suite "tests/scripts/web1-luks-rehearsal-plan-shape" bash tests/scripts/test-web1-luks-rehearsal-plan-shape.sh
+  run_suite "tests/scripts/web1-luks-rehearsal-workflow" bash tests/scripts/test-web1-luks-rehearsal-workflow.sh
   # (#13351, Guard 4) The serve-only pre-dispatch audit gate of cf-lb-overlay.yml and its workflow step body.
   # scripts/*.test.sh is not globbed, so this line is its only registration.
   run_suite "scripts/cf-lb-predispatch-audit-check" bash scripts/cf-lb-predispatch-audit-check.test.sh

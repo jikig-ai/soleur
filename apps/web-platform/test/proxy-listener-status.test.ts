@@ -352,7 +352,7 @@ describe("/internal/readyz: the proxy block is NON-GATING", () => {
 // ERR_OSSL_PEM_NO_START_LINE on that. Real loaders, real https server, real handshake.
 // ---------------------------------------------------------------------------
 describe("collapsed (docker env-file) PEM reaches a working listener", () => {
-  function pinnedHandshake(port: number, ca: string): Promise<boolean> {
+  function pinnedHandshake(port: number, ca: string | string[]): Promise<boolean> {
     return new Promise((resolve) => {
       const sock = tlsConnect({ host: "127.0.0.1", port, ca, rejectUnauthorized: true }, () => {
         const ok = sock.authorized;

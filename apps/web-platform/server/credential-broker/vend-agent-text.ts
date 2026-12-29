@@ -226,15 +226,15 @@ export const BROKER_LIVE_PROMPT_ADDENDUM =
   "  - One issue: `gh api repos/{owner}/{repo}/issues/<number>`\n" +
   "  - Its comments: `gh api --paginate repos/{owner}/{repo}/issues/<number>/comments --jq '.[] | .user.login, " +
   ".body'`\n" +
-  "  - Pull request diff: `gh api repos/{owner}/{repo}/pulls/<number> -H \"Accept: application/vnd.github.diff\"`\n" +
-  "  - One file: `gh api repos/{owner}/{repo}/contents/<path> -H \"Accept: application/vnd.github.raw\"`\n" +
+  "  - Pull request diff: `gh api --allow-escape-sequences repos/{owner}/{repo}/pulls/<number> -H \"Accept: application/vnd.github.diff\"`\n" +
+  "  - One file: `gh api --allow-escape-sequences repos/{owner}/{repo}/contents/<path> -H \"Accept: application/vnd.github.raw\"`\n" +
   "  - Source archive: `gh api repos/{owner}/{repo}/tarball/<ref> > <file>.tgz`\n" +
   "  - Release files: `gh release download <tag> -R <owner>/<repo>`\n" +
   "  - Newest workflow runs of a branch: `gh api -X GET repos/{owner}/{repo}/actions/runs -f branch=<branch> " +
   "-f per_page=10 --jq '.workflow_runs[] | [.id, .name, .status, .conclusion] | @tsv'`\n" +
   "  - Jobs of a run: `gh api -X GET repos/{owner}/{repo}/actions/runs/<run_id>/jobs -f per_page=100 --jq " +
   "'.jobs[] | [.id, .name, .status, .conclusion] | @tsv'`\n" +
-  "  - Workflow log of a job: `gh api repos/{owner}/{repo}/actions/jobs/<job_id>/logs`\n" +
+  "  - Workflow log of a job: `gh api --allow-escape-sequences repos/{owner}/{repo}/actions/jobs/<job_id>/logs`\n" +
   "- The same commands, except the workflow log, read other public repositories without a credential; write " +
   "that repository's names in place of `{owner}/{repo}`. There, leave out `--paginate`, which can use up a " +
   "limit that all sessions share. You then get only the first page, so do not call the list complete. Nothing " +

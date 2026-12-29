@@ -493,7 +493,9 @@ locals {
     # and the payload's own comment-strip removes the installer's ~16 kB of `#` lines
     # before gzip (the b64 fallback's whole benefit, without the b64 tax). Var values
     # are substituted literally — templatefile never re-scans them for `${`/`%{`.
-    infra_config_install_text = file("${path.module}/infra-config-install.sh")
+    # #13430 / #13778 (CTO T3-Amended Option B1): host-scoped installer carrying only the
+    # 4 dedicated-host refresh-set members (zero web-host DEST_SPEC coupling).
+    infra_config_install_text = file("${path.module}/inngest-config-install.sh")
     cosign_trusted_root_text  = file("${path.module}/cosign-trusted-root.json")
   }), local.inngest_rationale_strip, "")
 

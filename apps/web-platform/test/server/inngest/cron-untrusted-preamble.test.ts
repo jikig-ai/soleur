@@ -15,6 +15,7 @@ import { EventEmitter } from "node:events";
 import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { parse } from "yaml";
 
 vi.hoisted(() => {
   process.env.INNGEST_SIGNING_KEY ||= "signkey-test-10194";
@@ -154,5 +155,30 @@ describe("the substrate has exactly one claude spawn site", () => {
       .filter((f) => f.endsWith(".ts") && f !== "_cron-claude-eval-substrate.ts")
       .filter((f) => readFileSync(resolve(dir, f), "utf8").includes("append-system-prompt"));
     expect(offenders).toEqual([]);
+  });
+});
+
+describe("the weekly machinery drain carries the same text behind a repository variable", () => {
+  const FRAMING =
+    "${{ vars.MACHINERY_DRAIN_GH_FRAMING == 'on' && format(' --append-system-prompt \"{0}\"', env.UNTRUSTED_GH_PREAMBLE) || '' }}";
+  type Step = { uses?: string; with?: { claude_args?: string } };
+  const workflow = parse(
+    readFileSync(resolve(REPO_ROOT, ".github/workflows/scheduled-machinery-drain.yml"), "utf8"),
+  ) as { env: Record<string, unknown>; jobs: Record<string, { steps: Step[] }> };
+
+  it("the workflow's copy equals the module's text and is safe inside double quotes", () => {
+    expect(workflow.env.UNTRUSTED_GH_PREAMBLE).toBe(UNTRUSTED_PREAMBLES.github);
+    expect(UNTRUSTED_PREAMBLES.github).not.toMatch(/["$`\\\n]/);
+  });
+
+  it("the arguments are the model alone, plus the one gated expression", () => {
+    const args = Object.values(workflow.jobs)
+      .flatMap((job) => job.steps)
+      .filter((step) => step.uses?.startsWith("anthropics/claude-code-action@"))
+      .map((step) => step.with?.claude_args ?? "");
+    expect(args).toHaveLength(1);
+    expect(args[0]!.match(/\$\{\{.*?\}\}/gs)).toEqual([FRAMING]);
+    // With the variable unset the expression is an empty string, so this is what the action gets.
+    expect(args[0]!.replace(FRAMING, "")).toMatch(/^--model claude-[a-z0-9-]+$/);
   });
 });

@@ -156,6 +156,13 @@ describe("dispatchSoleurGo onToolResult — the platform notice wire (#10455 c, 
     expect(outputFrames(sendToClient)[0].output).toBe(HELPER);
   });
 
+  it("a token behind a colour code is redacted in what is streamed (#14892)", async () => {
+    const { events, sendToClient } = await dispatch();
+    const token = `${"ghs"}_A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5`;
+    events.onToolResult!({ toolUseId: "tu-colour", command: "gh api x", output: `a \u001b[31m${token}\u001b[0m b`, isError: false });
+    expect(outputFrames(sendToClient)[0].output).toBe("a [redacted-key] b");
+  });
+
   it("mixed or multi-line error output is streamed unchanged", async () => {
     const { events, sendToClient } = await dispatch();
     events.onToolResult!({ toolUseId: "tu-mixed", command: "x", output: `hello\n${HELPER}`, isError: true });
