@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # bastion-egress.sh — bastion egress allowlist (#12866, ADR-327; CTO F2).
 # Loads in one atomic `nft -f` transaction: baseline (/etc/soleur/bastion-nftables.conf, drop policy)
-# plus three mandatory IPv4 tcp/443 sets (allow for root/_apt, beat & logs for root) and conditional
+# plus three always-declared IPv4 tcp/443 sets (allow for root/_apt, beat & logs for root) and conditional
 # soleur_egress_cf_bootstrap when CF_BOOTSTRAP_HOST is rendered. Run at boot and by bastion-egress.timer.
 # Mandatory row lookup/bad-answer failure dies before nft; optional Logs (SKIP) and cf-bootstrap (SKIP-CF)
 # admit zero addresses on empty/bad answer without dying. Every hostname cites its consumer (`soleur-egress:`).

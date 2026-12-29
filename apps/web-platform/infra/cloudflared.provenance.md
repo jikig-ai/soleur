@@ -63,9 +63,9 @@ staleness gate's previous-known-good check; rotate it on every bump.
 
 Recovery: a rollback is a coherent revert of every `.github/` pin site, both
 composite-action `e.g.` claims, both `.deb` cloud-init templates
-(`cloud-init.yml` and `bastion-cloud-init.yml`), the mirror test fixture pin
-(`apps/web-platform/test/infra/iron-proxy-image-pin.test.ts`), and this sidecar
-(`Pinned version`, `Upstream release date`, `## Current pin`, and rotating `## Previous
+(`cloud-init.yml` and `bastion-cloud-init.yml`), any test fixture pinning
+`cloudflared-version` (`git grep -n 'cloudflared-version' apps/web-platform/test/`),
+and this sidecar (`Pinned version`, `Upstream release date`, `## Current pin`, and rotating `## Previous
 known-good pin` to `2026.12.2`; previous==current reds the gate, deliberately).
 **Check the advisory floor before rolling back:** 2026.12.0 is above the
 2026.10.2 eMudhra floor and ships on Go 1.27.4, so a coherent rollback to
@@ -123,8 +123,8 @@ moved, use the bump procedure below instead.
 4. **Update every `.github/` pin site together** — the census
    (`terraform-target-parity.test.ts`, Guard 1) discovers them; do not restate
    the file list here. Both `e.g.` claim comments in the two composite actions
-   move with the bump (claim register above), along with the mirror workflow
-   fixture pin in `apps/web-platform/test/infra/iron-proxy-image-pin.test.ts`.
+   move with the bump (claim register above), along with any test fixture
+   pinning `cloudflared-version` (`git grep -n 'cloudflared-version' apps/web-platform/test/`).
 5. **Update the two `.deb` install pairs outside `.github/`** — `cloud-init.yml`'s
    `CLOUDFLARED_VERSION`/`CLOUDFLARED_SHA256` and the bastion template's
    `bastion-connector.sh install <version> <deb-sha256>` line in

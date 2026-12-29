@@ -83,10 +83,23 @@ PINNED_SCRIPT_ELEMENTS = {
     '[[ -z "$logs_ips" ]] || BATCH+="add element inet soleur_bastion soleur_egress_logs { ${logs_ips} }',
     '[[ -z "$cf_ips" ]] || BATCH+="add element inet soleur_bastion soleur_egress_cf_bootstrap { ${cf_ips} }',
 }
+PINNED_BATCH_BODY = [
+    'BATCH="include \\"${BASELINE}\\"',
+    'add set inet soleur_bastion soleur_egress_allow { type ipv4_addr; }',
+    'add element inet soleur_bastion soleur_egress_allow { ${ips} }',
+    'add set inet soleur_bastion soleur_egress_beat { type ipv4_addr; }',
+    'add element inet soleur_bastion soleur_egress_beat { ${beat_ips} }',
+    'add rule inet soleur_bastion output ip daddr @soleur_egress_allow tcp dport 443 meta skuid { root, _apt } accept comment \\"soleur-egress: bastion-egress.service\\"',
+    'add rule inet soleur_bastion output ip daddr @soleur_egress_beat tcp dport 443 meta skuid root accept comment \\"soleur-egress: bastion-heartbeat.service\\"',
+    'add set inet soleur_bastion soleur_egress_logs { type ipv4_addr; }',
+    'add rule inet soleur_bastion output ip daddr @soleur_egress_logs tcp dport 443 meta skuid root accept comment \\"soleur-egress: bastion-kernel-marker.service\\"',
+    '"',
+]
 RUNCMD_NFT_ALLOWED = {
     'if [ "$STAGE" = egress_load ]; then nft flush ruleset 2>/dev/null || :; fi',
     'install -m 0644 /etc/soleur/bastion-nftables.conf /etc/nftables.conf',
     'nft list set inet soleur_bastion soleur_egress_allow >/dev/null',
+    'W=$(printf \'why=no_reason_line nft=%s egress=%s st=%s last=%s\' "$_ew_n" "$_ew_e" "$_ew_s" "$_ew_l" | head -c 180)',
 }
 METADATA_ROW = "meta skuid 0 ip daddr 169.254.169.254 tcp dport 80"
 # (#12867 PR B) The infra directory the jump set is derived from (variables.tf web_hosts, git-data.tf), never
@@ -291,10 +304,8 @@ def egress(render, tf_path, lock=None):
             pass
         elif re.fullmatch(r"add table \S+ soleur_bastion", s):
             pass
-        elif re.fullmatch(r"add chain \S+ soleur_bastion (input|output) \{ [^{}]* \}", s):
-            inner = s[s.index("{") + 1:s.rindex("}")]
-            if re.search(r"\b(add|insert|create|replace|delete|flush|include|chain|rule|element|table|set)\b", inner):
-                bad.append("bastion-nftables.conf carries a nested statement inside add chain: %s" % s)
+        elif re.fullmatch(r"add chain \S+ soleur_bastion (input|output) \{ type filter hook \1 priority 0; policy (?:drop|accept); \}", s):
+            pass
         elif re.fullmatch(r"add set \S+ soleur_bastion [a-z0-9_]+ \{ type [a-z0-9_]+; \}", s):
             pass
         elif re.match(r"^add rule \S+ soleur_bastion\b", s):
@@ -310,12 +321,15 @@ def egress(render, tf_path, lock=None):
         bad.append("soleur_egress_cf_bootstrap set declared in a render that does not install %s" % CF_UNIT)
     # The script's batch rows: `add ...` lines inside the BATCH string (whitespace-normalised so `add rule\t` cannot evade).
     script_stmts = [re.sub(r"\s+", " ", l.strip().replace('\\"', '"')) for l in script.splitlines() if re.match(r'^\s*add\s+(rule|set|element|chain|table)\s+', l)]
-    # (#14823, CTO T1) Close comment-stripped smuggling, BATCH reassignment, continuation lines, and non-canonical nft calls in bastion-egress.sh.
+    # (#14823, CTO T1) Threat model: guards against accidental regression and template/script drift across
+    # bastion-nftables.conf, bastion-egress.sh, and runcmd/bootcmd; deliberate bash obfuscation (e.g. eval or
+    # `read -r BATCH`) is an accepted static-reader residual outside this linter's scope.
     if script:
         sc_lines = [l for l in script.splitlines() if not l.lstrip().startswith("#")]
         sc_body = "\n".join(sc_lines)
         for rx, desc in ((re.compile(r"\b(insert|create|replace|delete|flush)\s+(rule|chain|table|set|element)\b"), "forbidden nft verb"),
                          (re.compile(r"\belements\s*="), "inline elements ="),
+                         (re.compile(r"\btable\s+\S+\s*\{"), "declarative table block"),
                          (re.compile(r"(?<!add\s)\btable\s+(?:inet|ip|ip6|bridge|arp|netdev)\b"), "declarative table block"),
                          (re.compile(r"\badd\s+\$\{?|\$\{?[a-zA-Z_]\w*\}?\s+inet\s+soleur_bastion\b"), "indirect nft verb expansion"),
                          (re.compile(r"\b(?:printf\s+-v\s+BATCH|declare\b[^\n]*\bBATCH)\b"), "indirect BATCH assignment")):
@@ -327,6 +341,19 @@ def egress(render, tf_path, lock=None):
         batch_assigns = [l.strip() for l in sc_lines if re.search(r"(?<![A-Za-z0-9_])BATCH=", l)]
         if batch_assigns != ['BATCH="include \\"${BASELINE}\\"']:
             bad.append("bastion-egress.sh carries unexpected BATCH= assignments: %s" % batch_assigns)
+        # Exact line-by-line whitelist over the BATCH="..." literal (blocks implicit-add, extra chain/set/table blocks).
+        b_starts = [i for i, l in enumerate(sc_lines) if l.strip() == PINNED_BATCH_BODY[0]]
+        if len(b_starts) == 1:
+            b_end = next((i for i in range(b_starts[0] + 1, len(sc_lines)) if sc_lines[i].strip() == '"'), None)
+            if b_end is None:
+                bad.append("bastion-egress.sh BATCH literal is unclosed")
+            else:
+                got_batch = [l.strip() for l in sc_lines[b_starts[0]:b_end + 1]]
+                if got_batch != PINNED_BATCH_BODY:
+                    bad.append("bastion-egress.sh BATCH literal drifts from the pinned template: %s" % [x for x in got_batch if x not in PINNED_BATCH_BODY])
+        allow_assigns = [l.strip() for l in sc_lines if re.search(r"(?<![A-Za-z0-9_])ALLOW\+?=", l)]
+        if allow_assigns and allow_assigns != ["ALLOW='"]:
+            bad.append("bastion-egress.sh carries unexpected ALLOW assignments: %s" % allow_assigns)
         top_add_n = sum(1 for l in sc_lines if re.match(r'^\s*add\s+(rule|chain|table|set)\b', l))
         any_add_n = len(re.findall(r"\badd\s+(rule|chain|table|set)\b", sc_body))
         if any_add_n != top_add_n:
@@ -365,7 +392,7 @@ def egress(render, tf_path, lock=None):
                 bad.append("bastion-egress.sh invokes nft outside the canonical BATCH pipe: %s" % nc)
         if len(nft_cmds) != 2:
             bad.append("bastion-egress.sh carries %d nft invocations (expected 2: nft -c -f - and nft -f -)" % len(nft_cmds))
-    # (#14823) Close connector-ON runcmd/bootcmd direct nft or bastion-nftables.conf mutation.
+    # (#14823) Close connector-ON runcmd/bootcmd direct nft or bastion-nftables.conf / /etc/nftables.conf mutation.
     for bk in ("bootcmd", "runcmd"):
         for item in doc.get(bk) or []:
             text = item if isinstance(item, str) else " ".join(map(str, item))
@@ -373,8 +400,8 @@ def egress(render, tf_path, lock=None):
                 rls = rl.strip()
                 if not rls or rls.startswith("#"):
                     continue
-                if re.search(r"(?<![\w.-])(?:/[\w./-]*/)?nft(?![\w.-])|/etc/soleur/bastion-nftables\.conf", rls):
-                    if rls not in RUNCMD_NFT_ALLOWED and not re.search(r"\bnft=%s\b", rls):
+                if re.search(r"(?<![\w.-])(?:/[\w./-]*/)?nft(?![\w.-])|/etc/soleur/bastion-nftables\.conf|/etc/nftables\.conf", rls):
+                    if rls not in RUNCMD_NFT_ALLOWED:
                         bad.append("%s invokes nft or touches %s outside the pinned lines: %s" % (bk, BASELINE, rls))
     stmts = base_stmts + script_stmts
     base_rules = [s for s in base_stmts if s.startswith("add rule ")]

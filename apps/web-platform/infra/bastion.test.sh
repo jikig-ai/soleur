@@ -638,9 +638,18 @@ egress_row "CF-16: tab-after-keyword add rule smuggling in bastion-egress.sh" RE
 add rule	inet soleur_bastion output tcp dport 80 accept' "no soleur-egress citation"
 egress_row "CF-17: direct nft invocation in runcmd" RED tpl '    nft list set inet soleur_bastion soleur_egress_allow >/dev/null' '    nft list set inet soleur_bastion soleur_egress_allow >/dev/null
     nft add rule inet soleur_bastion output tcp dport 80 accept' "invokes nft or touches /etc/soleur/bastion-nftables.conf outside the pinned lines"
+egress_row "CF-18: inline rule inside add chain block in bastion-nftables.conf" RED tpl 'add chain inet soleur_bastion output { type filter hook output priority 0; policy drop; }' 'add chain inet soleur_bastion output { type filter hook output priority 0; policy drop; tcp dport 80 accept; }' "forbidden statement"
+egress_row "CF-19: ALLOW+= smuggling in bastion-egress.sh" RED sh 'ips=""
+beat_ips=""' 'ALLOW+="evil.example.com soleur-egress: cloud-init"
+ips=""
+beat_ips=""' "unexpected ALLOW assignments"
+egress_row "CF-20: inline table block inside BATCH literal in bastion-egress.sh" RED sh 'add rule inet soleur_bastion output ip daddr @soleur_egress_logs tcp dport 443 meta skuid root accept comment \"soleur-egress: bastion-kernel-marker.service\"' 'add rule inet soleur_bastion output ip daddr @soleur_egress_logs tcp dport 443 meta skuid root accept comment \"soleur-egress: bastion-kernel-marker.service\"
+add table inet soleur_bastion { chain output { tcp dport 80 accept; }; }' "BATCH literal drifts"
+egress_row "CF-21: nft=%s comment decoy beside direct nft call in runcmd" RED tpl '    nft list set inet soleur_bastion soleur_egress_allow >/dev/null' '    nft list set inet soleur_bastion soleur_egress_allow >/dev/null
+    nft add rule inet soleur_bastion output tcp dport 80 accept # nft=%s' "invokes nft or touches /etc/soleur/bastion-nftables.conf outside the pinned lines"
 egress_row "CF-H: a comment mentioning add rule in bastion-egress.sh is allowed" PASS sh 'ENV_FILE=' '# note: add rule inet soleur_bastion output accept is never emitted here
 ENV_FILE='
-EG_RED_N=81
+EG_RED_N=85
 egress_row "H2: a cited row with reordered match fields and extra spaces" PASS tpl "$NTP_ROW" 'add rule inet soleur_bastion output   meta skuid systemd-timesync   udp   dport 123    accept   comment "soleur-egress: systemd-timesyncd"'
 h1="$(passes=0; fails=0; for r in "${EG_RED[@]}"; do check x RED true "${r%%|*}" "${r#*|}" >/dev/null; done; printf '%s %s' "$passes" "$fails")"
 cases=$((cases + 1))
@@ -2475,12 +2484,13 @@ off_ok() {
   render "$1" "$2" "$n.off.raw"; render "$n.strip.yml" "$2" "$n.strip.raw"
   cmp -s "$n.off.raw" "$n.strip.raw" || { echo "off render differs from the stripped template's render: $(diff "$n.strip.raw" "$n.off.raw" | head -4 | tr '\n' ' ')"; return 1; }
   ! grep -nE "$CONN_ART" "$n.off.raw" > "$n.art" || { echo "off render names a connector artifact: $(head -2 "$n.art" | tr '\n' ' ')"; return 1; }
-  python3 - "$n.off.raw" <<'PY' || return 1
-import base64, re, sys, yaml
+  CONN_ART="$CONN_ART" python3 - "$n.off.raw" <<'PY' || return 1
+import base64, os, re, sys, yaml
 L = open(sys.argv[1]).read().splitlines()
 body = "\n".join(L[1:-1] if L and L[0].startswith("<<") else L)
 doc = yaml.safe_load(body)
 rx = re.compile(r"CF_BOOTSTRAP_HOST|soleur_egress_cf_bootstrap|api\.cftunnel\.com", re.I)
+conn_rx = re.compile(os.environ["CONN_ART"])
 # 1) Raw text scan (including YAML comments) outside the /usr/local/sbin/bastion-egress.sh content block.
 raw_lines = body.splitlines()
 in_egress = False
@@ -2488,11 +2498,11 @@ for i, ln in enumerate(raw_lines):
     if ln.strip() == "- path: /usr/local/sbin/bastion-egress.sh":
         in_egress = True
         continue
-    if in_egress and re.match(r"^\s{2}- path: |^[a-zA-Z_]", ln):
+    if in_egress and re.match(r"^\s{4}(?:owner|permissions|encoding|defer):|^\s{2}- path: |^[a-zA-Z_]", ln):
         in_egress = False
     if not in_egress and rx.search(ln):
         sys.exit("off render leaks cf-bootstrap in raw text line %d: %s" % (i + 1, ln.strip()))
-# 2) Decoded recursive YAML walk (catches encoding: b64 write_files and non-write_files keys).
+# 2) Decoded recursive YAML walk (catches encoding: b64 write_files for both cf-bootstrap and CONN_ART, plus non-write_files keys).
 def walk(obj, loc):
     if isinstance(obj, dict):
         if obj.get("path") == "/usr/local/sbin/bastion-egress.sh":
@@ -2507,6 +2517,8 @@ def walk(obj, loc):
                 dec = obj["content"]
             if rx.search(dec):
                 sys.exit("off render leaks cf-bootstrap in b64 %s" % obj.get("path", loc))
+            if conn_rx.search(dec):
+                sys.exit("off render leaks connector artifact in b64 %s" % obj.get("path", loc))
         for k, v in obj.items():
             walk(v, f"{loc}.{k}")
     elif isinstance(obj, list):
@@ -2698,8 +2710,8 @@ if named[0].endswith("|| {"):
 PY
 }
 check "connector on: the token rides only its b64 env file (root:cloudflared 0640, defer), never argv; the unit keeps its sandboxing" PASS tok_ok "$WORK/on.raw"
-if mutate "$WORK/on.raw" "$WORK/on_fatal.raw" '_emit "soleur-cloud-init boot stage" tunnel_connector_start warning' '_emit "soleur-cloud-init boot stage" tunnel_connector_start warning
-        exit 1' > "$WORK/m.out"; then
+if mutate "$WORK/on.raw" "$WORK/on_fatal.raw" '_emit "soleur-cloud-init boot stage" tunnel_connector_start warning' 'exit 1
+        _emit "soleur-cloud-init boot stage" tunnel_connector_start warning' > "$WORK/m.out"; then
   EXPECT="closed warning-only block" check "connector on mutant: fatal exit 1 inside tunnel_connector_start arm is caught by tok_ok" RED tok_ok "$WORK/on_fatal.raw"
 else cases=$((cases + 1)); fail "connector on mutant: fatal exit 1 in CF_ARM (did not land)" "$(cat "$WORK/m.out")"; fi
 # (#13918 Guard 5) Mutants of that unit in the rendered text. Other units carry the same directive lines, so the edit is
@@ -2845,7 +2857,7 @@ cn_row "cf-bootstrap mutant: static IP 104.18.0.109" RED "$CF_BOOT_RULE" 'add ru
 cn_row "cf-bootstrap mutant: static CIDR 104.16.0.0/13" RED "$CF_BOOT_RULE" 'add rule inet soleur_bastion output meta skuid cloudflared ip daddr 104.16.0.0/13 tcp dport 443 accept comment "soleur-egress: soleur-cloudflared.service"' "cf-bootstrap / cloudflared row is not exactly"
 cn_row "cf-bootstrap mutant: meta skuid{ cloudflared } spacing evasion" RED "$CF_BOOT_RULE" 'add rule inet soleur_bastion output meta skuid{ cloudflared } ip daddr 104.18.0.109 tcp dport 443 accept comment "soleur-egress: soleur-cloudflared.service"' "cf-bootstrap / cloudflared row is not exactly"
 cn_row "cf-bootstrap mutant: wrong consumer comment (cloud-init)" RED "$CF_BOOT_RULE" 'add rule inet soleur_bastion output meta skuid cloudflared ip daddr @soleur_egress_cf_bootstrap tcp dport 443 accept comment "soleur-egress: cloud-init"' "cf-bootstrap / cloudflared row is not exactly"
-cn_row "cf-bootstrap mutant: rule moved above metadata drop" RED '      add rule inet soleur_bastion output ip daddr 169.254.169.254 drop' "      $CF_BOOT_RULE
+cn_row "cf-bootstrap mutant: rule placed above metadata drop" RED '      add rule inet soleur_bastion output ip daddr 169.254.169.254 drop' "      $CF_BOOT_RULE
       add rule inet soleur_bastion output ip daddr 169.254.169.254 drop" "wrong side of the metadata drop"
 cn_row "cf-bootstrap mutant: set declaration removed (0 sets)" RED "      $CF_BOOT_SET
 " '' "soleur_egress_cf_bootstrap"
@@ -3273,11 +3285,11 @@ echo
 # +2 (#10582 G1b PR-C review): R11 ci_ssh_pubkey index-flip RED + /* ... */ comment-wrapped decoy RED.
 # +42 (#13918): 28 connector-unit sandboxing rows (12 per-directive mutants, the [Unit] move, three drop-in paths, ten
 # that undo the four in place, two must-PASS), 9 probe/lock parity rows and 5 holders-lock expression rows.
-# +83 (#14823 + review hardening): 18 EG_RED/CF-H smuggling rows, 32 egress 28 dynamic/boundary/NUL/bad_answer/SKIP-CF rows,
+# +87 (#14823 + review hardening): 22 EG_RED/CF-H smuggling rows, 32 egress 28 dynamic/boundary/NUL/bad_answer/SKIP-CF rows,
 # 5 Guard 1 connector-off leak mutants, 9 connector-on egresswhy/cf_reads/tok_ok rows, 19 CN_RED/sh cf-bootstrap rows, plus +3*NFT_RAN connector-on/tamper nft -c rows.
 # NFT_RAN is re-bound here so the floor block stands alone (guard-vacuity-floor mutates only this block).
 NFT_RAN="${NFT_RAN:-0}"
-MIN_CASES=$((599 + 6 * NFT_RAN))
+MIN_CASES=$((603 + 6 * NFT_RAN))
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'bastion: FAIL (only %d assertions ran; floor %d)\n' "$cases" "$MIN_CASES" >&2; exit 1
 fi
