@@ -1070,7 +1070,8 @@ M("G1-APR11-shutdown-removes-under-a-running-push", PREAP, E("  await within(Pro
 
 # #14893 phase 1, Guard 4 row 4: a push that leaves the receive-pack arm before the refusals run. Rows 1-3 and 5 are ordinary tests there.
 CLS = "server/credential-broker/classify.ts"
-M("G1-PR1-push-leaves-before-the-ref-refusals", CLS, E("      const refusal = pushRefusal(parsed.request, defaultBranch);\n", '      if (parsed.request.updates.length > 0) return { outcome: "write", class: "git-push", repository, push: parsed.request };\n      const refusal = pushRefusal(parsed.request, defaultBranch);\n'), "test/credential-broker/classify.test.ts", ["the default branch is default-branch", "main, when it is not the default branch is default-branch", "a delete of refs/heads/feature is delete", "refs/tags/v1 is ref-outside-heads", "two feature branches is too-many-updates", "a push of refs/heads/feature with the default branch unknown is default-branch-unknown"])
+T_VCLS = "test/credential-broker/classify.test.ts"
+M("G1-PR1-push-leaves-before-the-ref-refusals", CLS, E("      const refusal = pushRefusal(parsed.request, defaultBranch);\n", '      if (parsed.request.updates.length > 0) return { outcome: "write", class: "git-push", repository, push: parsed.request };\n      const refusal = pushRefusal(parsed.request, defaultBranch);\n'), T_VCLS, ["the default branch is default-branch", "main, when it is not the default branch is default-branch", "a delete of refs/heads/feature is delete", "refs/tags/v1 is ref-outside-heads", "two feature branches is too-many-updates", "a push of refs/heads/feature with the default branch unknown is default-branch-unknown"])
 json.dump(TABLE, open(sys.argv[1], "w"))
 PYTBL
 rc=$?

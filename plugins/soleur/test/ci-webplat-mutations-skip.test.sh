@@ -90,7 +90,7 @@ argv_reject "repeated rows" --rows 1-2 --rows 3-4
 argv_reject "missing rows value" --rows
 argv_reject "equals-shaped rows" --rows=1-2
 argv_reject "reversed range" --rows 5-1
-argv_reject "out-of-bounds range" --rows 1-544
+argv_reject "out-of-bounds range" --rows 1-545
 argv_reject "rows mixed with --only" --rows 1-2 --only G1-1a
 argv_reject "rows mixed with --list" --rows 1-2 --list
 argv_reject "rows mixed with --check-anchors" --rows 1-2 --check-anchors
