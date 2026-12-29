@@ -109,6 +109,7 @@ readonly -a SHARED_EXCLUDED_KEYS=(
 # Never read, written or deleted; the Soleur-side checks treat them as absent. Index 11+.
 readonly -a SHARED_NATIVE_KEYS=(
   "factory-orchestrator/terraform.tfstate"
+  "stage0-cpx32-conformance/terraform.tfstate"
   "web-platform/cf-sandbox-trial/terraform.tfstate"
   "web1-luks-rehearsal/terraform.tfstate"
 )

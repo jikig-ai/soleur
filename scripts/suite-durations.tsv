@@ -875,6 +875,8 @@ tests/scripts/sentry-monitors-audit-class-d	669	measured
 tests/scripts/sentry-squash-ack-detect	87	measured
 tests/scripts/single-job-required-gates	2706	measured
 tests/scripts/soleur-sandbox	2437	measured
+tests/scripts/stage0-cpx32-conformance-plan-shape	2188	floor
+tests/scripts/stage0-cpx32-conformance-workflow	2188	floor
 tests/scripts/stock-preflight-gate	3919	measured
 tests/scripts/supabase-advisor-scan	1396	measured
 tests/scripts/supabase-logs-query	8906	measured

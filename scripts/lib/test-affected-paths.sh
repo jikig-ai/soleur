@@ -6555,3 +6555,21 @@ AFFECTED_TESTS_SCRIPTS_WEB1_LUKS_REHEARSAL_WORKFLOW_PATHS=(
   "tests/scripts/test-web1-luks-rehearsal-workflow.sh"
   "scripts/lib/test-affected-paths.sh"
 )
+
+# tests/scripts/test-stage0-cpx32-conformance-plan-shape.sh (Ref #9844, #9859, #14941 plan-shape & evidence gate)
+AFFECTED_TESTS_SCRIPTS_STAGE0_CPX32_CONFORMANCE_PLAN_SHAPE_PATHS=(
+  "scripts/stage0-cpx32-conformance-plan-shape.sh"
+  "tests/scripts/lib/stage0-cpx32-conformance-gate.sh"
+  "tests/scripts/test-stage0-cpx32-conformance-plan-shape.sh"
+  "infra/stage0-cpx32-conformance/"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# tests/scripts/test-stage0-cpx32-conformance-workflow.sh (Ref #9844, #9859, #14941 AP-024 conformance workflow)
+AFFECTED_TESTS_SCRIPTS_STAGE0_CPX32_CONFORMANCE_WORKFLOW_PATHS=(
+  ".github/workflows/stage0-cpx32-conformance.yml"
+  "scripts/stage0-cpx32-conformance-plan-shape.sh"
+  "infra/stage0-cpx32-conformance/"
+  "tests/scripts/test-stage0-cpx32-conformance-workflow.sh"
+  "scripts/lib/test-affected-paths.sh"
+)

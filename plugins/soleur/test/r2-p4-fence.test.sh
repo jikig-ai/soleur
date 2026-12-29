@@ -1244,6 +1244,7 @@ CZ_CLASSES=(
   '.github/workflows/workspaces-luks-recut.yml|excluded|exits before its init'
   '.github/workflows/web1-mgmt-failover.yml|excluded|added post-#13199 P4 (#14137) after apps/web-platform/infra/main.tf moved to Soleur R2 backend; workflow_dispatch-only under environment web-platform-infra-apply (Ref #14081)'
   '.github/workflows/web1-luks-rehearsal.yml|excluded|Soleur-native disposable rehearsal root (SHARED_NATIVE_KEYS, infra/web1-luks-rehearsal), workflow_dispatch-only under environment web-platform-infra-apply (Ref #14081)'
+  '.github/workflows/stage0-cpx32-conformance.yml|excluded|Soleur-native disposable Stage-0 cpx32 conformance root (SHARED_NATIVE_KEYS, infra/stage0-cpx32-conformance), workflow_dispatch-only under environment web-platform-infra-apply (Ref #9844, #9859, #14941)'
   '.github/workflows/infra-validation.yml|excluded|plan is pull_request-only, Tier-A read'
   '.github/workflows/scheduled-zot-restart-loop.yml|excluded|no terraform command, text only'
   '.github/actions/infra-credentials/action.yml|excluded|an output description names init; runs no terraform'

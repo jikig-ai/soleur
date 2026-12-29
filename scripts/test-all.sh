@@ -7320,6 +7320,9 @@ if want_scripts; then
   # (Ref #14081, Gate G1 Layer 2) Disposable Hetzner LUKS rehearsal plan-shape/parity gate and AP-024 workflow suites.
   run_suite "tests/scripts/web1-luks-rehearsal-plan-shape" bash tests/scripts/test-web1-luks-rehearsal-plan-shape.sh
   run_suite "tests/scripts/web1-luks-rehearsal-workflow" bash tests/scripts/test-web1-luks-rehearsal-workflow.sh
+  # (Ref #9844, #9859, #14941) Disposable Stage-0 bundled S2/S0 cpx32 conformance plan-shape/evidence gate and AP-024 workflow suites.
+  run_suite "tests/scripts/stage0-cpx32-conformance-plan-shape" bash tests/scripts/test-stage0-cpx32-conformance-plan-shape.sh
+  run_suite "tests/scripts/stage0-cpx32-conformance-workflow" bash tests/scripts/test-stage0-cpx32-conformance-workflow.sh
   # (#13351, Guard 4) The serve-only pre-dispatch audit gate of cf-lb-overlay.yml and its workflow step body.
   # scripts/*.test.sh is not globbed, so this line is its only registration.
   run_suite "scripts/cf-lb-predispatch-audit-check" bash scripts/cf-lb-predispatch-audit-check.test.sh

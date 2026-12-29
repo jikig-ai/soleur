@@ -1,0 +1,629 @@
+# Stage-0 Bundled S2 Phase B + S0 (Arm A vs. Arm B) Disposable Hetzner cpx32 Conformance
+# (Ref #9844, #9859, #9842, #9773, #14404, #14941; hard $5.00 USD NTE / <= 4h cap; AP-024).
+#
+# BUILD IT, TEST OFFLINE, DO NOT FIRE UNATTENDED:
+#   - workflow_dispatch ONLY (zero push, pull_request, schedule, or workflow_run triggers).
+#   - Workflow-level permissions: contents: read (never commits evidence directly; uploads a
+#     redacted JSON artifact).
+#   - Workflow-level concurrency serializes run + teardown atomically on
+#     stage0-cpx32-conformance-state (while preview uses a per-run group).
+#   - `preview` holds ZERO environment and ZERO secrets.* (credential-free offline grade).
+#   - `run` and `teardown_only` run under reviewer-gated `environment: web-platform-infra-apply`.
+#   - `teardown` runs under unattended main-only `environment: infra-privileged` (`if: always()`)
+#     so automatic cleanup never stalls waiting for a second manual approval click.
+#   - Apply and destroy run guarded saved plans through scripts/stage0-cpx32-conformance-plan-shape.sh
+#     with umask 077 and per-step scratch shredding; zero SSH, zero prod network/volume/Doppler prd.
+
+name: Stage-0 S2+S0 Bundled cpx32 Conformance (Manual Gated)
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Execution mode: preview (credential-free offline grade), run (reviewer-gated live cpx32), or teardown_only (recovery destroy)"
+        required: true
+        default: preview
+        type: choice
+        options:
+          - preview
+          - run
+          - teardown_only
+      confirm:
+        description: "Type RUN-STAGE0-CPX32 to confirm mode=run or mode=teardown_only (ignored in preview)"
+        required: false
+        default: ""
+        type: string
+      max_hours:
+        description: "Upper-bound wall-clock lifetime in hours (integer 1..4, hard $5.00 USD NTE cap)"
+        required: true
+        default: "2"
+        type: string
+      reason:
+        description: "Operator audit reason for this dispatch"
+        required: true
+        default: "Stage-0 bundled S2 Phase B + S0 Arm A vs. Arm B cpx32 conformance"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ inputs.mode == 'preview' && format('stage0-cpx32-conformance-preview-{0}', github.run_id) || 'stage0-cpx32-conformance-state' }}
+  cancel-in-progress: false
+
+env:
+  TERRAFORM_VERSION: "1.10.5"
+  CONFORMANCE_DIR: infra/stage0-cpx32-conformance
+  CONFORMANCE_PREFIX: soleur-stage0-cpx32-
+
+jobs:
+  preview:
+    if: inputs.mode == 'preview'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      verdict: ${{ steps.grade.outputs.verdict }}
+      worst_case_vat_incl_usd: ${{ steps.grade.outputs.worst_case_vat_incl_usd }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        timeout-minutes: 2
+        with:
+          persist-credentials: false
+
+      - uses: hashicorp/setup-terraform@5e8dbf3c6d9deaf4193ca7a8fb23f2ac83bb6c85 # v4.0.0
+        timeout-minutes: 3
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+
+      - name: Grade inputs, $5.00 USD NTE cap, and offline Terraform guardrails (AP-024 preview)
+        id: grade
+        timeout-minutes: 8
+        env:
+          MAX_HOURS: ${{ inputs.max_hours }}
+          REASON: ${{ inputs.reason }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${REASON// }" ]]; then
+            echo "verdict=HOLD" >> "$GITHUB_OUTPUT"
+            echo "VERDICT=HOLD reason=empty_reason"
+            exit 1
+          fi
+          COST_USD="$(python3 - "$MAX_HOURS" <<'PY'
+          import sys
+          mh_raw = sys.argv[1]
+          if not mh_raw.isdigit():
+              print("HOLD reason=invalid_max_hours", file=sys.stderr)
+              sys.exit(1)
+          mh = int(mh_raw)
+          if mh < 1 or mh > 4:
+              print("HOLD reason=max_hours_out_of_range", file=sys.stderr)
+              sys.exit(1)
+          net_eur = (0.0481 * mh) + (0.50 * (mh / 730.0))
+          vat_incl_usd = net_eur * 1.20 * 1.20
+          if vat_incl_usd > 5.00:
+              print(f"HOLD reason=nte_cap_exceeded cost_usd={vat_incl_usd:.2f}", file=sys.stderr)
+              sys.exit(1)
+          print(f"{vat_incl_usd:.4f}")
+          PY
+          )"
+          echo "worst_case_vat_incl_usd=${COST_USD}" >> "$GITHUB_OUTPUT"
+
+          bash infra/stage0-cpx32-conformance/main.test.sh
+          bash scripts/stage0-cpx32-conformance-plan-shape.sh --check-root infra/stage0-cpx32-conformance
+          terraform -chdir="${CONFORMANCE_DIR}" fmt -check -recursive .
+          terraform -chdir="${CONFORMANCE_DIR}" init -backend=false -input=false -lockfile=readonly
+          terraform -chdir="${CONFORMANCE_DIR}" validate
+          terraform -chdir="${CONFORMANCE_DIR}" test
+
+          echo "verdict=PASS" >> "$GITHUB_OUTPUT"
+          echo "VERDICT=PASS server_type=cpx32 location=hel1 max_hours=${MAX_HOURS} worst_case_vat_incl_usd=${COST_USD}"
+
+  run:
+    if: inputs.mode == 'run' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && inputs.confirm == 'RUN-STAGE0-CPX32'
+    runs-on: ubuntu-24.04
+    environment: web-platform-infra-apply
+    permissions:
+      contents: read
+    outputs:
+      validated: ${{ steps.validate.outputs.validated }}
+      host_name: ${{ steps.validate.outputs.host_name }}
+      worst_case_vat_incl_usd: ${{ steps.validate.outputs.worst_case_vat_incl_usd }}
+      report_sha256: ${{ steps.poll.outputs.report_sha256 }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        timeout-minutes: 2
+        with:
+          persist-credentials: false
+
+      - uses: hashicorp/setup-terraform@5e8dbf3c6d9deaf4193ca7a8fb23f2ac83bb6c85 # v4.0.0
+        timeout-minutes: 3
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+
+      - name: Load infra credentials (Tier-B)
+        timeout-minutes: 3
+        uses: ./.github/actions/infra-credentials
+        with:
+          doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}
+          doppler-token-legacy: ${{ secrets.DOPPLER_TOKEN }}
+
+      - name: Validate dispatch contract, confirm token, and $5.00 USD NTE cap
+        id: validate
+        timeout-minutes: 2
+        env:
+          CONFIRM: ${{ inputs.confirm }}
+          MAX_HOURS: ${{ inputs.max_hours }}
+          REASON: ${{ inputs.reason }}
+          GH_REF: ${{ github.ref }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          if [[ "$GH_REF" != "refs/heads/main" ]]; then
+            echo "::error::stage0-cpx32-conformance: mode=run requires refs/heads/main (got ${GH_REF})"
+            exit 1
+          fi
+          if [[ "$RUN_ATTEMPT" != "1" ]]; then
+            echo "::error::stage0-cpx32-conformance: mode=run requires run_attempt == 1 (got ${RUN_ATTEMPT})"
+            exit 1
+          fi
+          if [[ "$CONFIRM" != "RUN-STAGE0-CPX32" ]]; then
+            echo "::error::stage0-cpx32-conformance: confirm must equal RUN-STAGE0-CPX32"
+            exit 1
+          fi
+          if [[ -z "${REASON// }" ]]; then
+            echo "::error::stage0-cpx32-conformance: reason must be non-empty"
+            exit 1
+          fi
+          COST_USD="$(python3 - "$MAX_HOURS" <<'PY'
+          import sys
+          mh_raw = sys.argv[1]
+          if not mh_raw.isdigit():
+              sys.exit(1)
+          mh = int(mh_raw)
+          if mh < 1 or mh > 4:
+              sys.exit(1)
+          net_eur = (0.0481 * mh) + (0.50 * (mh / 730.0))
+          vat_incl_usd = net_eur * 1.20 * 1.20
+          if vat_incl_usd > 5.00:
+              sys.exit(1)
+          print(f"{vat_incl_usd:.4f}")
+          PY
+          )"
+          echo "worst_case_vat_incl_usd=${COST_USD}" >> "$GITHUB_OUTPUT"
+          echo "host_name=${CONFORMANCE_PREFIX}${RUN_ID}" >> "$GITHUB_OUTPUT"
+          echo "validated=true" >> "$GITHUB_OUTPUT"
+
+      - name: Static zero-production-address and lockfile parity gate
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          bash infra/stage0-cpx32-conformance/main.test.sh
+          bash scripts/stage0-cpx32-conformance-plan-shape.sh --check-root infra/stage0-cpx32-conformance
+
+      - name: Preflight Hetzner hel1 cpx32 stock and server slot guard (< 9)
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          case "$-" in *x*) exit 78 ;; esac
+          SERVERS_JSON="$(curl --disable --noproxy '*' --proto =https -fsS -K - "https://api.hetzner.cloud/v1/servers?per_page=50" < <(printf 'header = "Authorization: Bearer %s"\n' "${HCLOUD_TOKEN}"))"
+          TYPES_JSON="$(curl --disable --noproxy '*' --proto =https -fsS -K - "https://api.hetzner.cloud/v1/server_types?name=cpx32" < <(printf 'header = "Authorization: Bearer %s"\n' "${HCLOUD_TOKEN}"))"
+          python3 - "$SERVERS_JSON" "$TYPES_JSON" <<'PY'
+          import json, sys
+          servers = json.loads(sys.argv[1]).get("servers") or []
+          if len(servers) >= 9:
+              raise SystemExit(f"::error::Hetzner server slot guard tripped ({len(servers)} >= 9)")
+          types = json.loads(sys.argv[2]).get("server_types") or []
+          hel1 = [loc for t in types for loc in (t.get("locations") or []) if loc.get("name") == "hel1" and loc.get("deprecation") is None]
+          if not hel1:
+              raise SystemExit("::error::Hetzner hel1 cpx32 unavailable or deprecated")
+          print(f"PREFLIGHT_OK active_servers={len(servers)} hel1_cpx32=available")
+          PY
+
+      - name: Init conformance Terraform root (lockfile-readonly)
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          terraform -chdir="${CONFORMANCE_DIR}" init -input=false -lockfile=readonly
+
+      - name: Plan, grade, and apply disposable hel1 cpx32 conformance host
+        working-directory: infra/stage0-cpx32-conformance
+        timeout-minutes: 10
+        env:
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
+          MAX_HOURS: ${{ inputs.max_hours }}
+          RUN_ID: ${{ github.run_id }}
+          REPO_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          case "$-" in *x*) exit 78 ;; esac
+          umask 077
+          PLAN_BIN="${RUNNER_TEMP}/stage0-apply.tfplan"
+          PLAN_JSON="${RUNNER_TEMP}/stage0-apply.json"
+          trap 'shred -u "${PLAN_BIN}" "${PLAN_JSON}" 2>/dev/null || rm -f "${PLAN_BIN}" "${PLAN_JSON}"' EXIT
+          BS_TOKEN="$(doppler secrets get BETTERSTACK_LOGS_TOKEN --project soleur --config prd_terraform --plain)"
+          if [[ -z "${BS_TOKEN}" ]]; then
+            echo "::error::BETTERSTACK_LOGS_TOKEN empty in soleur/prd_terraform"
+            exit 1
+          fi
+          export TF_VAR_hcloud_token="${HCLOUD_TOKEN}"
+          export TF_VAR_betterstack_logs_token="${BS_TOKEN}"
+          terraform plan -input=false \
+            -var="conformance_run_id=${RUN_ID}" \
+            -var="repo_commit_sha=${REPO_SHA}" \
+            -var="server_type=cpx32" \
+            -var="location=hel1" \
+            -var="max_hours=${MAX_HOURS}" \
+            -out="${PLAN_BIN}"
+          terraform show -json "${PLAN_BIN}" > "${PLAN_JSON}"
+          bash "${GITHUB_WORKSPACE}/scripts/stage0-cpx32-conformance-plan-shape.sh" "${PLAN_JSON}" create
+          terraform apply -input=false "${PLAN_BIN}"
+
+      - name: Poll Better Stack ClickHouse for 5-stage bundled completion
+        id: poll
+        timeout-minutes: 80
+        env:
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
+          RUN_ID: ${{ github.run_id }}
+          REPO_SHA: ${{ github.sha }}
+          MAX_HOURS: ${{ inputs.max_hours }}
+          WORST_CASE_USD: ${{ steps.validate.outputs.worst_case_vat_incl_usd }}
+        run: |
+          set -euo pipefail
+          HOST_LABEL="${CONFORMANCE_PREFIX}${RUN_ID}"
+          SQL="SELECT JSONExtractString(raw, 'message') AS msg FROM remote(\$BS_TABLE) WHERE dt >= now() - INTERVAL 120 MINUTE AND JSONExtractString(raw, 'host_name') = '${HOST_LABEL}' AND JSONExtractString(raw, 'message') LIKE 'SOLEUR_STAGE0_CPX32 run_id=${RUN_ID} %' ORDER BY dt DESC LIMIT 200 FORMAT JSONEachRow"
+          DEADLINE=$(( $(date +%s) + 4500 ))
+          CONSEC_ERR=0
+          OUT_FILE="${RUNNER_TEMP}/stage0-poll.out"
+          ERR_FILE="${RUNNER_TEMP}/stage0-poll.err"
+          EVIDENCE_FILE="${RUNNER_TEMP}/stage0-cpx32-evidence-pre-teardown.json"
+          trap 'rm -f "${OUT_FILE}" "${ERR_FILE}"' EXIT
+          COMPLETE_LINE=""
+          while [[ "$(date +%s)" -lt "${DEADLINE}" ]]; do
+            rc=0
+            doppler run --preserve-env -p soleur -c prd_terraform -- bash scripts/betterstack-query.sh "${SQL}" > "${OUT_FILE}" 2> "${ERR_FILE}" || rc=$?
+            if [[ "$rc" -ne 0 ]]; then
+              cat "${ERR_FILE}" >&2
+              if [[ "$rc" -eq 2 || "$rc" -eq 3 || "$rc" -eq 64 ]]; then
+                echo "::error::stage0-cpx32-conformance: non-transient betterstack-query.sh failure (rc=${rc})"
+                exit 1
+              fi
+              CONSEC_ERR=$((CONSEC_ERR + 1))
+              if [[ "$CONSEC_ERR" -ge 3 ]]; then
+                echo "::error::stage0-cpx32-conformance: 3 consecutive ClickHouse poll failures (last rc=${rc})"
+                exit 1
+              fi
+              sleep 30
+              continue
+            fi
+            CONSEC_ERR=0
+            SCAN_RC=0
+            COMPLETE_LINE="$(python3 - "${OUT_FILE}" <<'PY'
+          import json, sys
+          lines = [l.strip() for l in open(sys.argv[1], encoding="utf-8") if l.strip()]
+          msgs = []
+          for l in lines:
+              obj = json.loads(l)
+              if isinstance(obj, dict) and isinstance(obj.get("msg"), str):
+                  msgs.append(obj["msg"])
+          for m in msgs:
+              if "stage=complete status=ok" in m:
+                  print(m)
+                  sys.exit(0)
+          for m in msgs:
+              if "status=failed" in m:
+                  print(m, file=sys.stderr)
+                  sys.exit(2)
+          sys.exit(3)
+          PY
+            )" || SCAN_RC=$?
+            if [[ "$SCAN_RC" -eq 0 && -n "${COMPLETE_LINE}" ]]; then
+              break
+            elif [[ "$SCAN_RC" -eq 2 ]]; then
+              echo "::error::stage0-cpx32-conformance: disposable cpx32 host reported status=failed"
+              exit 1
+            elif [[ "$SCAN_RC" -ne 3 ]]; then
+              echo "::error::stage0-cpx32-conformance: unparseable ClickHouse JSONEachRow response"
+              exit 1
+            fi
+            sleep 30
+          done
+          if [[ -z "${COMPLETE_LINE}" ]]; then
+            echo "::error::stage0-cpx32-conformance: completion marker not observed within 75 minutes"
+            exit 1
+          fi
+          python3 - "${OUT_FILE}" "${COMPLETE_LINE}" "${EVIDENCE_FILE}" "${RUN_ID}" "${REPO_SHA}" "${MAX_HOURS}" "${WORST_CASE_USD}" >> "$GITHUB_OUTPUT" <<'PY'
+          import json, re, sys
+          out_path, complete_line, ev_path, run_id, repo_sha, max_hours, worst_usd = sys.argv[1:8]
+          m_sha = re.search(r'report_sha256=([0-9a-f]{64})', complete_line)
+          if not m_sha:
+              raise SystemExit("missing valid report_sha256 in complete marker")
+          report_sha256 = m_sha.group(1)
+          stages = {}
+          for raw_line in open(out_path, encoding="utf-8"):
+              raw_line = raw_line.strip()
+              if not raw_line:
+                  continue
+              msg = json.loads(raw_line).get("msg", "")
+              m = re.match(r'^SOLEUR_STAGE0_CPX32 run_id=[0-9]+ stage=([a-z0-9_]+) status=ok json=(\{.*\})$', msg)
+              if m and m.group(1) not in stages:
+                  stages[m.group(1)] = json.loads(m.group(2))
+          doc = {
+              "schema": "soleur.stage0_cpx32_evidence.v1",
+              "run_id": run_id,
+              "repo_commit_sha": repo_sha,
+              "report_sha256": report_sha256,
+              "server_type": "cpx32",
+              "location": "hel1",
+              "image": "ubuntu-26.04",
+              "max_hours": int(max_hours),
+              "worst_case_vat_incl_usd": float(worst_usd),
+              "pre_k3s_ordering_verified": bool(stages.get("summary", {}).get("pre_k3s_ordering_verified", False)),
+              "stages": {k: stages[k] for k in ("baseline", "arm_a_s2", "s5_nftables", "s6_parity", "arm_b_k3s") if k in stages},
+              "summary": stages.get("summary", {}),
+          }
+          with open(ev_path, "w", encoding="utf-8") as fh:
+              json.dump(doc, fh, indent=2, sort_keys=True)
+          print(f"report_sha256={report_sha256}")
+          PY
+
+      - name: Upload pre-teardown Stage-0 evidence JSON artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: stage0-cpx32-evidence-pre-teardown-${{ github.run_id }}
+          path: ${{ runner.temp }}/stage0-cpx32-evidence-pre-teardown.json
+          if-no-files-found: warn
+          retention-days: 30
+
+  teardown:
+    needs: [run]
+    if: always() && inputs.mode == 'run' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && inputs.confirm == 'RUN-STAGE0-CPX32' && needs.run.outputs.validated == 'true'
+    runs-on: ubuntu-24.04
+    environment: infra-privileged
+    permissions:
+      contents: read
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        timeout-minutes: 2
+        with:
+          persist-credentials: false
+
+      - uses: hashicorp/setup-terraform@5e8dbf3c6d9deaf4193ca7a8fb23f2ac83bb6c85 # v4.0.0
+        timeout-minutes: 3
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+
+      - name: Load infra credentials (Tier-B unattended teardown)
+        timeout-minutes: 3
+        uses: ./.github/actions/infra-credentials
+        with:
+          doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}
+          doppler-token-legacy: ${{ secrets.DOPPLER_TOKEN }}
+
+      - name: Plan, grade, and destroy all disposable conformance resources
+        working-directory: infra/stage0-cpx32-conformance
+        timeout-minutes: 8
+        env:
+          MAX_HOURS: ${{ inputs.max_hours }}
+          RUN_ID: ${{ github.run_id }}
+          REPO_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          case "$-" in *x*) exit 78 ;; esac
+          umask 077
+          PLAN_BIN="${RUNNER_TEMP}/stage0-destroy.tfplan"
+          PLAN_JSON="${RUNNER_TEMP}/stage0-destroy.json"
+          trap 'shred -u "${PLAN_BIN}" "${PLAN_JSON}" 2>/dev/null || rm -f "${PLAN_BIN}" "${PLAN_JSON}"' EXIT
+          export TF_VAR_hcloud_token="${HCLOUD_TOKEN}"
+          terraform init -input=false -lockfile=readonly
+          terraform plan -destroy -input=false \
+            -var="conformance_run_id=${RUN_ID}" \
+            -var="repo_commit_sha=${REPO_SHA}" \
+            -var="server_type=cpx32" \
+            -var="location=hel1" \
+            -var="max_hours=${MAX_HOURS}" \
+            -out="${PLAN_BIN}"
+          terraform show -json "${PLAN_BIN}" > "${PLAN_JSON}"
+          bash "${GITHUB_WORKSPACE}/scripts/stage0-cpx32-conformance-plan-shape.sh" "${PLAN_JSON}" destroy
+          terraform apply -input=false "${PLAN_BIN}"
+
+      - name: Six-endpoint paginated Hetzner zero-orphan readback
+        id: orphan_check
+        timeout-minutes: 4
+        run: |
+          set -euo pipefail
+          case "$-" in *x*) exit 78 ;; esac
+          python3 - "${CONFORMANCE_PREFIX}" <<'PY'
+          import json, os, subprocess, sys
+          prefix = sys.argv[1]
+          token = os.environ["HCLOUD_TOKEN"]
+          endpoints = [
+              ("servers", "https://api.hetzner.cloud/v1/servers?per_page=50"),
+              ("volumes", "https://api.hetzner.cloud/v1/volumes?per_page=50"),
+              ("primary_ips", "https://api.hetzner.cloud/v1/primary_ips?per_page=50"),
+              ("firewalls", "https://api.hetzner.cloud/v1/firewalls?per_page=50"),
+              ("ssh_keys", "https://api.hetzner.cloud/v1/ssh_keys?per_page=50"),
+              ("images", "https://api.hetzner.cloud/v1/images?type=snapshot&per_page=50"),
+          ]
+          survivors = []
+          for key, base_url in endpoints:
+              page = 1
+              while True:
+                  sep = "&" if "?" in base_url else "?"
+                  url = f"{base_url}{sep}page={page}"
+                  proc = subprocess.run(
+                      ["curl", "--disable", "--noproxy", "*", "--proto", "=https", "-fsS", "-K", "-", url],
+                      input=f'header = "Authorization: Bearer {token}"\n',
+                      capture_output=True,
+                      text=True,
+                      check=True,
+                  )
+                  payload = json.loads(proc.stdout)
+                  items = payload.get(key) or []
+                  for item in items:
+                      name = str(item.get("name") or item.get("description") or "")
+                      labels = item.get("labels") or {}
+                      if name.startswith(prefix) or labels.get("app") == "soleur-stage0-cpx32-conformance":
+                          survivors.append(f"{key}:{item.get('id')}:{name}")
+                  meta = (payload.get("meta") or {}).get("pagination") or {}
+                  next_page = meta.get("next_page")
+                  if not next_page:
+                      break
+                  page = int(next_page)
+          if survivors:
+              print(f"::error::stage0-cpx32-conformance teardown left surviving resources: {survivors}", file=sys.stderr)
+              sys.exit(1)
+          print(f"ZERO_ORPHANS_OK endpoints_checked={len(endpoints)} surviving_resources=0")
+          PY
+
+      - name: Download pre-teardown evidence and finalize graded evidence artifact
+        if: needs.run.result == 'success'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        continue-on-error: true
+        with:
+          name: stage0-cpx32-evidence-pre-teardown-${{ github.run_id }}
+          path: ${{ runner.temp }}
+
+      - name: Finalize and grade Stage-0 evidence JSON
+        id: finalize_evidence
+        if: needs.run.result == 'success'
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          IN_FILE="${RUNNER_TEMP}/stage0-cpx32-evidence-pre-teardown.json"
+          OUT_FILE="${RUNNER_TEMP}/stage0-cpx32-evidence-final.json"
+          if [[ ! -r "${IN_FILE}" ]]; then
+            echo "::error::stage0-cpx32-conformance: missing pre-teardown evidence artifact"
+            exit 1
+          fi
+          python3 - "${IN_FILE}" "${OUT_FILE}" <<'PY'
+          import json, sys
+          with open(sys.argv[1], encoding="utf-8") as fh:
+              doc = json.load(fh)
+          doc["teardown"] = {
+              "destroy_ok": True,
+              "surviving_resources": 0,
+              "endpoints_checked": 6,
+          }
+          with open(sys.argv[2], "w", encoding="utf-8") as fh:
+              json.dump(doc, fh, indent=2, sort_keys=True)
+          PY
+          source tests/scripts/lib/stage0-cpx32-conformance-gate.sh
+          stage0_cpx32_grade_evidence "${OUT_FILE}"
+
+      - name: Upload finalized graded Stage-0 evidence JSON artifact
+        if: needs.run.result == 'success'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: stage0-cpx32-evidence-final-${{ github.run_id }}
+          path: ${{ runner.temp }}/stage0-cpx32-evidence-final.json
+          if-no-files-found: error
+          retention-days: 30
+
+  teardown_only:
+    if: inputs.mode == 'teardown_only' && github.ref == 'refs/heads/main' && inputs.confirm == 'RUN-STAGE0-CPX32'
+    runs-on: ubuntu-24.04
+    environment: web-platform-infra-apply
+    permissions:
+      contents: read
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        timeout-minutes: 2
+        with:
+          persist-credentials: false
+
+      - uses: hashicorp/setup-terraform@5e8dbf3c6d9deaf4193ca7a8fb23f2ac83bb6c85 # v4.0.0
+        timeout-minutes: 3
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+
+      - name: Load infra credentials (Tier-B recovery teardown)
+        timeout-minutes: 3
+        uses: ./.github/actions/infra-credentials
+        with:
+          doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}
+          doppler-token-legacy: ${{ secrets.DOPPLER_TOKEN }}
+
+      - name: Recovery destroy disposable conformance resources
+        working-directory: infra/stage0-cpx32-conformance
+        timeout-minutes: 8
+        env:
+          MAX_HOURS: ${{ inputs.max_hours }}
+          RUN_ID: ${{ github.run_id }}
+          REPO_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          case "$-" in *x*) exit 78 ;; esac
+          umask 077
+          PLAN_BIN="${RUNNER_TEMP}/stage0-recovery-destroy.tfplan"
+          PLAN_JSON="${RUNNER_TEMP}/stage0-recovery-destroy.json"
+          trap 'shred -u "${PLAN_BIN}" "${PLAN_JSON}" 2>/dev/null || rm -f "${PLAN_BIN}" "${PLAN_JSON}"' EXIT
+          export TF_VAR_hcloud_token="${HCLOUD_TOKEN}"
+          terraform init -input=false -lockfile=readonly
+          terraform plan -destroy -input=false \
+            -var="conformance_run_id=${RUN_ID}" \
+            -var="repo_commit_sha=${REPO_SHA}" \
+            -var="server_type=cpx32" \
+            -var="location=hel1" \
+            -var="max_hours=${MAX_HOURS}" \
+            -out="${PLAN_BIN}"
+          terraform show -json "${PLAN_BIN}" > "${PLAN_JSON}"
+          bash "${GITHUB_WORKSPACE}/scripts/stage0-cpx32-conformance-plan-shape.sh" "${PLAN_JSON}" destroy
+          terraform apply -input=false "${PLAN_BIN}"
+
+      - name: Six-endpoint paginated Hetzner zero-orphan readback (recovery)
+        timeout-minutes: 4
+        run: |
+          set -euo pipefail
+          case "$-" in *x*) exit 78 ;; esac
+          python3 - "${CONFORMANCE_PREFIX}" <<'PY'
+          import json, os, subprocess, sys
+          prefix = sys.argv[1]
+          token = os.environ["HCLOUD_TOKEN"]
+          endpoints = [
+              ("servers", "https://api.hetzner.cloud/v1/servers?per_page=50"),
+              ("volumes", "https://api.hetzner.cloud/v1/volumes?per_page=50"),
+              ("primary_ips", "https://api.hetzner.cloud/v1/primary_ips?per_page=50"),
+              ("firewalls", "https://api.hetzner.cloud/v1/firewalls?per_page=50"),
+              ("ssh_keys", "https://api.hetzner.cloud/v1/ssh_keys?per_page=50"),
+              ("images", "https://api.hetzner.cloud/v1/images?type=snapshot&per_page=50"),
+          ]
+          survivors = []
+          for key, base_url in endpoints:
+              page = 1
+              while True:
+                  sep = "&" if "?" in base_url else "?"
+                  url = f"{base_url}{sep}page={page}"
+                  proc = subprocess.run(
+                      ["curl", "--disable", "--noproxy", "*", "--proto", "=https", "-fsS", "-K", "-", url],
+                      input=f'header = "Authorization: Bearer {token}"\n',
+                      capture_output=True,
+                      text=True,
+                      check=True,
+                  )
+                  payload = json.loads(proc.stdout)
+                  items = payload.get(key) or []
+                  for item in items:
+                      name = str(item.get("name") or item.get("description") or "")
+                      labels = item.get("labels") or {}
+                      if name.startswith(prefix) or labels.get("app") == "soleur-stage0-cpx32-conformance":
+                          survivors.append(f"{key}:{item.get('id')}:{name}")
+                  meta = (payload.get("meta") or {}).get("pagination") or {}
+                  next_page = meta.get("next_page")
+                  if not next_page:
+                      break
+                  page = int(next_page)
+          if survivors:
+              print(f"::error::stage0-cpx32-conformance recovery left surviving resources: {survivors}", file=sys.stderr)
+              sys.exit(1)
+          print(f"ZERO_ORPHANS_OK endpoints_checked={len(endpoints)} surviving_resources=0")
+          PY

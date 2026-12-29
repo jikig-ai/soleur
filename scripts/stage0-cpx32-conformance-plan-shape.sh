@@ -1,0 +1,294 @@
+#!/usr/bin/env bash
+# Fail-closed Terraform plan-shape & root structural guard for infra/stage0-cpx32-conformance/
+# (Ref #9844, #9859, #14941).
+#
+# Modes:
+#   stage0-cpx32-conformance-plan-shape.sh <plan.json> <create|destroy>
+#     Validates `terraform show -json <plan>` against the closed 4-managed + 1-data resource set:
+#       Managed (4):
+#         - tls_private_key.conformance
+#         - hcloud_ssh_key.conformance
+#         - hcloud_firewall.conformance
+#         - hcloud_server.conformance
+#       Data (1):
+#         - data.hcloud_server_type.conformance
+#     Refuses any unlisted resource/data source, child module_calls, imports, volumes, private
+#     networks, placement groups, inbound firewall rules, non-cpx32/non-hel1/non-ubuntu-26.04
+#     servers, or delete_protection=true deletes. Prints ONLY addresses, verbs, and non-sensitive attrs.
+#
+#   stage0-cpx32-conformance-plan-shape.sh --check-root <dir>
+#     Fast (<1s) offline structural discoverability check verifying the Terraform root contains
+#     exact closed-set resources, R2 backend key, .pr-plan-skip, hard $5.00 USD / 4h caps, and
+#     zero prod/SSH/volume/network/Doppler references.
+#
+# Exit: 0 PASS | 1 FAIL/HOLD | 64 usage.
+set -euo pipefail
+
+usage() {
+  echo "usage: stage0-cpx32-conformance-plan-shape.sh <plan.json> <create|destroy> | --check-root <dir>" >&2
+  exit 64
+}
+
+[[ $# -eq 2 ]] || usage
+
+if [[ "$1" == "--check-root" ]]; then
+  ROOT_DIR="$2"
+  if [[ ! -d "$ROOT_DIR" ]]; then
+    echo "HOLD reason=missing_root_dir dir=${ROOT_DIR}" >&2
+    exit 1
+  fi
+  python3 - "$ROOT_DIR" <<'PY'
+import pathlib, re, sys
+
+root = pathlib.Path(sys.argv[1])
+required = ["main.tf", "conformance.tf", "variables.tf", "outputs.tf", "cloud-init.sh", ".pr-plan-skip", ".terraform.lock.hcl"]
+missing = [f for f in required if not (root / f).is_file()]
+if missing:
+    print(f"HOLD reason=missing_required_files files={','.join(missing)}", file=sys.stderr)
+    sys.exit(1)
+
+tf_text = "\n".join((root / f).read_text(encoding="utf-8") for f in ["main.tf", "conformance.tf", "variables.tf", "outputs.tf"])
+ci_text = (root / "cloud-init.sh").read_text(encoding="utf-8")
+
+errors = []
+if not re.search(r'bucket\s*=\s*"soleur-terraform-state"', tf_text):
+    errors.append("missing_r2_bucket")
+if not re.search(r'key\s*=\s*"stage0-cpx32-conformance/terraform\.tfstate"', tf_text):
+    errors.append("missing_r2_key")
+if not re.search(r'conformance_prefix\s*=\s*"soleur-stage0-cpx32-"', tf_text):
+    errors.append("missing_conformance_prefix")
+if not re.search(r'nte_cap_usd\s*=\s*5\.00', tf_text):
+    errors.append("missing_nte_cap_usd")
+if not re.search(r'max_hours_cap\s*=\s*4', tf_text):
+    errors.append("missing_max_hours_cap")
+if not re.search(r'image\s*=\s*"ubuntu-26\.04"', tf_text):
+    errors.append("missing_ubuntu_26_04_pin")
+
+managed_found = set(re.findall(r'^\s*resource\s+"([^"]+)"\s+"([^"]+)"', tf_text, re.M))
+expected_managed = {
+    ("tls_private_key", "conformance"),
+    ("hcloud_ssh_key", "conformance"),
+    ("hcloud_firewall", "conformance"),
+    ("hcloud_server", "conformance"),
+}
+if managed_found != expected_managed:
+    errors.append(f"managed_set_mismatch:{sorted(managed_found)}")
+
+data_found = set(re.findall(r'^\s*data\s+"([^"]+)"\s+"([^"]+)"', tf_text, re.M))
+expected_data = {("hcloud_server_type", "conformance")}
+if data_found != expected_data:
+    errors.append(f"data_set_mismatch:{sorted(data_found)}")
+
+if re.search(r'^\s*direction\s*=\s*"in"', tf_text, re.M):
+    errors.append("inbound_firewall_rule_forbidden")
+if re.search(r'^\s*provisioner\s+"', tf_text, re.M):
+    errors.append("provisioner_forbidden")
+if re.search(r'soleur-web-platform([^a-z0-9-]|$)|soleur-web-2|soleur-private|10\.0\.1\.|workspaces_luks', tf_text + "\n" + ci_text):
+    errors.append("prod_reference_forbidden")
+if len(ci_text.encode("utf-8")) >= 8192:
+    errors.append("cloud_init_too_large")
+if "exit 78" not in ci_text or "-K -" not in ci_text or "shred -u" not in ci_text:
+    errors.append("cloud_init_hygiene_missing")
+
+if errors:
+    print("HOLD reason=root_check_failed details=" + ",".join(errors), file=sys.stderr)
+    sys.exit(1)
+
+print("PASS reason=stage0_cpx32_root_verified managed=4 data=1 cap_usd=5.00 max_hours=4")
+PY
+  exit $?
+fi
+
+PLAN="$1"
+MODE="$2"
+case "$MODE" in
+  create|destroy) ;;
+  *) usage ;;
+esac
+
+if [[ ! -r "$PLAN" ]]; then
+  echo "::error::stage0-cpx32-conformance-plan-shape: cannot read ${PLAN}" >&2
+  exit 1
+fi
+
+python3 - "$PLAN" "$MODE" <<'PY'
+import json
+import sys
+
+plan_path, mode = sys.argv[1], sys.argv[2]
+
+def reject_const(val):
+    raise ValueError(f"non-standard JSON constant {val!r}")
+
+try:
+    with open(plan_path, encoding="utf-8") as fh:
+        plan = json.load(fh, parse_constant=reject_const)
+except Exception as exc:
+    print(f"::error::stage0-cpx32-conformance-plan-shape: unparseable plan JSON: {exc}", file=sys.stderr)
+    sys.exit(1)
+
+if not isinstance(plan, dict) or not isinstance(plan.get("format_version"), str):
+    print("::error::stage0-cpx32-conformance-plan-shape: plan JSON missing format_version", file=sys.stderr)
+    sys.exit(1)
+
+if "resource_changes" not in plan:
+    if mode != "destroy":
+        print("::error::stage0-cpx32-conformance-plan-shape: plan JSON missing resource_changes array", file=sys.stderr)
+        sys.exit(1)
+    rc_list = []
+elif isinstance(plan["resource_changes"], list):
+    rc_list = plan["resource_changes"]
+else:
+    print("::error::stage0-cpx32-conformance-plan-shape: resource_changes is not an array", file=sys.stderr)
+    sys.exit(1)
+
+CLOSED_MANAGED = {
+    "tls_private_key.conformance": "tls_private_key",
+    "hcloud_ssh_key.conformance": "hcloud_ssh_key",
+    "hcloud_firewall.conformance": "hcloud_firewall",
+    "hcloud_server.conformance": "hcloud_server",
+}
+CLOSED_CONFIG = {
+    "tls_private_key.conformance": ("managed", "tls_private_key"),
+    "hcloud_ssh_key.conformance": ("managed", "hcloud_ssh_key"),
+    "hcloud_firewall.conformance": ("managed", "hcloud_firewall"),
+    "hcloud_server.conformance": ("managed", "hcloud_server"),
+    "data.hcloud_server_type.conformance": ("data", "hcloud_server_type"),
+}
+PREFIX = "soleur-stage0-cpx32-"
+ALLOWED_VERBS = {"no-op", "read", "create", "delete", "update"}
+
+errors = []
+
+cfg = plan.get("configuration")
+if isinstance(cfg, dict):
+    root_mod = cfg.get("root_module")
+    if isinstance(root_mod, dict):
+        if root_mod.get("module_calls"):
+            errors.append("unexpected child module_calls in conformance root")
+        for res in root_mod.get("resources") or []:
+            if not isinstance(res, dict):
+                errors.append("malformed configuration resource entry")
+                continue
+            raddr = res.get("address")
+            rmode = res.get("mode")
+            rtype = res.get("type")
+            if raddr not in CLOSED_CONFIG or CLOSED_CONFIG[raddr] != (rmode, rtype):
+                errors.append(f"unlisted configuration resource: {raddr} ({rmode}/{rtype})")
+
+def is_nonempty_unknown(val):
+    if val is True:
+        return True
+    if isinstance(val, dict):
+        return any(is_nonempty_unknown(v) for v in val.values())
+    if isinstance(val, list):
+        return any(is_nonempty_unknown(v) for v in val)
+    return False
+
+by_addr = {}
+for rc in rc_list:
+    if not isinstance(rc, dict):
+        errors.append("malformed resource_changes entry")
+        continue
+    addr = rc.get("address")
+    rmode = rc.get("mode")
+    rtype = rc.get("type")
+    change = rc.get("change")
+    if not isinstance(change, dict):
+        errors.append(f"{addr}: missing change object")
+        continue
+    if change.get("importing") is not None:
+        errors.append(f"{addr}: import action forbidden")
+    actions = change.get("actions")
+    if not isinstance(actions, list) or not actions or not all(isinstance(a, str) and a in ALLOWED_VERBS for a in actions):
+        errors.append(f"{addr}: invalid actions {actions!r}")
+        continue
+
+    if rmode == "data":
+        if addr != "data.hcloud_server_type.conformance" or rtype != "hcloud_server_type":
+            errors.append(f"unlisted data source: {addr} ({rtype})")
+        if actions not in (["read"], ["no-op"]):
+            errors.append(f"{addr}: disallowed data actions {actions!r}")
+        continue
+
+    if rmode != "managed" or addr not in CLOSED_MANAGED or CLOSED_MANAGED[addr] != rtype:
+        errors.append(f"unlisted managed resource: {addr} ({rmode}/{rtype})")
+        continue
+
+    if addr in by_addr:
+        errors.append(f"duplicate resource_changes entry for {addr}")
+    by_addr[addr] = (actions, change)
+
+if mode == "create":
+    if not by_addr:
+        errors.append("create plan contains zero managed resources")
+    for addr, (actions, change) in by_addr.items():
+        if actions not in (["create"], ["no-op"]):
+            errors.append(f"create: {addr} has disallowed actions {actions!r}")
+        after = change.get("after") if isinstance(change.get("after"), dict) else {}
+        after_unknown = change.get("after_unknown") if isinstance(change.get("after_unknown"), dict) else {}
+
+        if addr == "hcloud_ssh_key.conformance":
+            name = after.get("name", "")
+            if not isinstance(name, str) or not name.startswith(PREFIX):
+                errors.append(f"apply: ssh key name must start with {PREFIX!r} (got {name!r})")
+
+        if addr == "hcloud_firewall.conformance":
+            name = after.get("name", "")
+            if not isinstance(name, str) or not name.startswith(PREFIX):
+                errors.append(f"apply: firewall name must start with {PREFIX!r} (got {name!r})")
+            if after.get("apply_to") not in (None, []):
+                errors.append("apply: firewall apply_to must be empty")
+            if is_nonempty_unknown(after_unknown.get("apply_to")):
+                errors.append("apply: firewall apply_to must not be unknown")
+            rules = after.get("rule") or []
+            if not isinstance(rules, list) or not rules:
+                errors.append("apply: firewall must declare outbound rules")
+            for idx, rule in enumerate(rules):
+                if not isinstance(rule, dict) or rule.get("direction") != "out":
+                    errors.append(f"apply: firewall rule[{idx}] must have direction='out'")
+
+        if addr == "hcloud_server.conformance":
+            name = after.get("name", "")
+            if not isinstance(name, str) or not name.startswith(PREFIX):
+                errors.append(f"apply: server name must start with {PREFIX!r} (got {name!r})")
+            if after.get("server_type") != "cpx32":
+                errors.append(f"apply: server_type must be 'cpx32' (got {after.get('server_type')!r})")
+            if after.get("location") != "hel1":
+                errors.append(f"apply: location must be 'hel1' (got {after.get('location')!r})")
+            if after.get("image") != "ubuntu-26.04":
+                errors.append(f"apply: image must be 'ubuntu-26.04' (got {after.get('image')!r})")
+            if after.get("network") not in (None, []) or is_nonempty_unknown(after_unknown.get("network")):
+                errors.append("apply: server network block forbidden (must stay off prod private net)")
+            if after.get("placement_group_id") not in (None, 0) or is_nonempty_unknown(after_unknown.get("placement_group_id")):
+                errors.append("apply: server placement_group_id forbidden")
+            pnet = after.get("public_net")
+            if isinstance(pnet, list) and pnet:
+                if pnet[0].get("ipv6_enabled") is not False:
+                    errors.append("apply: server ipv6_enabled must be false")
+
+    for req in ("hcloud_ssh_key.conformance", "hcloud_firewall.conformance", "hcloud_server.conformance"):
+        if req not in by_addr:
+            errors.append(f"apply: required resource {req} missing from plan")
+
+elif mode == "destroy":
+    for addr, (actions, change) in by_addr.items():
+        if actions not in (["delete"], ["no-op"]):
+            errors.append(f"destroy: {addr} has disallowed actions {actions!r}")
+        if actions == ["delete"]:
+            before = change.get("before") if isinstance(change.get("before"), dict) else {}
+            if addr.startswith("hcloud_"):
+                bname = before.get("name")
+                if bname is not None and (not isinstance(bname, str) or not bname.startswith(PREFIX)):
+                    errors.append(f"destroy: {addr} before.name {bname!r} lacks prefix {PREFIX!r}")
+                if before.get("delete_protection") is True:
+                    errors.append(f"destroy: {addr} carries delete_protection=true")
+
+if errors:
+    for err in errors:
+        print(f"::error::stage0-cpx32-conformance-plan-shape: {err}", file=sys.stderr)
+    sys.exit(1)
+
+summary = ",".join(f"{a}:{'+'.join(act)}" for a, (act, _) in sorted(by_addr.items()))
+print(f"PASS mode={mode} resources={len(by_addr)} actions={summary or 'empty'}")
+PY
