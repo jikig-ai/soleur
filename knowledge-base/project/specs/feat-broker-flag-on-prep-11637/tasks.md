@@ -53,9 +53,9 @@ One commit per phase. The plan holds the detail; the numbers match its steps. Br
 
 ## 5. Runbook: off after 72 hours without a scan (Q5)
 
-- [ ] 5.1 The rule, its three definitions, and the scan by hand on the first missed day
-- [ ] 5.2 The four table rows point to it
-- [ ] 5.3 The open item is marked done
+- [x] 5.1 The rule, its three definitions, and the scan by hand on the first missed day
+- [x] 5.2 The four table rows point to it
+- [x] 5.3 The open item is marked done
 
 ## 6. Decision records
 

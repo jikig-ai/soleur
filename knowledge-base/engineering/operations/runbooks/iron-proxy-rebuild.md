@@ -43,14 +43,14 @@ gh run view <run-id> --log | grep EGRESS_INJECTOR_WATCH
 | fixable high or unknown above 0 | rebuild pull request within 14 days | new pin live in 7 days |
 | `upstream_review=overdue` | review upstream's releases, then raise `upstream_reviewed` in a pull request | the same |
 | `reason=reviewed_not_a_release` | `upstream_reviewed` names a tag that upstream has not published: correct the row in a pull request | the same |
-| `status=fix_state_unknown` | a finding has no fix state. Seen so far: an Alpine package that only NVD lists, with no fix. Read the finding by hand; the strict rule stays | the same |
-| `status=ignored_findings` | something hid findings from the count. Read `appliedIgnoreRules` in a local scan report (section 1): remove a rule of ours; if the scanner excluded the finding by itself, read it by hand and ask the CTO agent | the same, and treat the image as unscanned |
-| `status=system_alert` | the scanner has poor data for the image's system, for example past its end of life: rebuild on a supported base | the same, and treat the image as unscanned |
-| `status=canary_...`, `scan_error`, `jq_error`, `unclassified_rows` | the scan proves nothing: fix the scanner first | the same, and treat the image as unscanned |
+| `status=fix_state_unknown` | a finding has no fix state. Seen so far: an Alpine package that only NVD lists, with no fix. Read the finding by hand; the strict rule stays | the same; the day counts as scanned only once the reading is recorded, see "An image that was not scanned" |
+| `status=ignored_findings` | something hid findings from the count. Read `appliedIgnoreRules` in a local scan report (section 1): remove a rule of ours; if the scanner excluded the finding by itself, read it by hand and ask the CTO agent | the same, and the day is unscanned: see "An image that was not scanned" |
+| `status=system_alert` | the scanner has poor data for the image's system, for example past its end of life: rebuild on a supported base | the same, and the day is unscanned: see "An image that was not scanned" |
+| `status=canary_...`, `scan_error`, `jq_error`, `unclassified_rows` | the scan proves nothing: fix the scanner first | the same, and the day is unscanned: see "An image that was not scanned" |
 | `EGRESS_INJECTOR_WATCH_VISIBILITY` with `package=jikig-ai/iron-proxy` and `visibility=public` | see "The GHCR package reads public" | the same |
 | the same line with `package=jikig-ai/iron-proxy` and any other visibility | delete nothing. `http_404`: run `mode=verify` and use "Lost copy or tamper?". Otherwise start the watcher again; if it repeats, ask the CTO agent | the same |
 | the same line with **another package** | nothing in this runbook applies. Delete nothing; ask the CTO and CLO agents the same day | the same |
-| any other error line with `EGRESS_INJECTOR_WATCH` that shows no counts, or **no line at all** | that check did not finish and proves nothing. Read `gh run view <run-id> --log-failed`, fix it the same day, and count the day as unscanned | the same |
+| any other error line with `EGRESS_INJECTOR_WATCH` that shows no counts, or **no line at all** | that check did not finish and proves nothing. Read `gh run view <run-id> --log-failed` and fix it the same day | the same; if it was the scan or the advisory check, or there is no line at all, the day is unscanned: see "An image that was not scanned" |
 
 An upstream release is reviewed within 30 days even when nothing is found. The check turns red when the oldest
 unreviewed stable release is more than 21 days old. Reviewing means: read its notes and diff for a security fix or a
@@ -66,7 +66,30 @@ pin is live, or the CTO rules in writing within those hours that the vulnerable 
 The flag stays off until a clean pin is live.
 
 The 24 hours are reaction time, not exposure. The scan is daily and often starts hours late, so allow about two days from
-disclosure. If a daily check-in is missing, start the watcher by hand the same day.
+disclosure.
+
+#### An image that was not scanned
+
+On the first day without a completed scan, start the watcher by hand:
+
+```bash
+gh workflow run scheduled-egress-injector-watch.yml
+```
+
+**Once 72 hours have passed since the last completed scan of the live digest, the broker goes off.** It stays off until such a scan
+has completed. The 24-hour rule for a finding stands beside this one, and the earlier deadline wins. (CTO ruling of 2026-12-29, #13946.)
+
+- **Completed** means that the run's line `EGRESS_INJECTOR_WATCH status=…` shows `cve_canary=ok` and a number, not
+  `error`, in every other `cve_*` field and in `ghsa_open_count`, and that the run has no `EGRESS_INJECTOR_WATCH_CVE status=` line. A failed
+  release, review or visibility check does not make the image unscanned. The 72 hours run from the start of that run
+  (`gh run view <run-id> --json createdAt,headSha`).
+- **`status=fix_state_unknown` alone** makes the run count only from the moment that the finding has been read by hand and the reading is
+  recorded on #13946. It starts the 24 hours only if the reading shows a critical finding with a fix.
+- **A finding starts the 24 hours** even in a run that is not completed.
+- **Live digest:** the watcher prints no digest. Compare the digest in `apps/web-platform/infra/iron-proxy-image.provenance.md` at the run's
+  `headSha` with the one at the deployed commit (`build_sha` from `https://app.soleur.ai/health`). They must be equal.
+- **New pin:** while the flag is on, no pin goes live, an undo included, without a completed scan of its own digest from the day of the
+  merge, run on the branch (section 4, step 2). Its 72 hours start at that scan, not at the deploy.
 
 The script asks the owner to type `yes` in their own terminal. The agent prepares the commands and reads the result:
 
@@ -105,7 +128,7 @@ All of these, tracked on #13946:
 
 - critical findings and open advisories have their own routed monitor, because one that stays red emails only once;
 - a person who can turn the flag off is reachable at weekends;
-- the CTO has ruled after how many days with an unscanned image the flag goes off;
+- done (2026-12-29): the CTO has ruled after how long without a scan the flag goes off: 72 hours, see "An image that was not scanned";
 - the watcher's alert is routed (PR 3 of #14436) and its daily check reads ok on the live pin;
 - the CTO has ruled again on the source commit, because upstream #348 and #333 are not in the current recipe;
 - the legal re-check is done on the live pin;
