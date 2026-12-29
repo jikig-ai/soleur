@@ -436,7 +436,8 @@ requests, which the hook refuses) must close before any flag-on.
 2. **The verdict carries the body.** `inject` of class `graphql` has the new body; no other verdict has one. The stand-in scan reads the new body
    too, where the escapes of the client's text are gone. The iron-proxy adapter forwards exactly that body, and `guardRequestReply` refuses a
    reply in which it differs, is empty, or appears on another address. The Cloudflare adapter does the same and drops the client's `Content-Length`.
-   A verdict without a body on GraphQL's address, in any spelling, is refused by both (`mayBeGraphql`), and by the trial worker.
+   A verdict without a body is refused by both on every address that starts with the word `graphql`, in any case or escape, or that cannot be read
+   (`mayBeGraphql`). The trial worker does the same for an address that is escaped once.
 3. **What a query can reach.** Everything starts at a `repository` whose owner and name are on the session's list, or at the address of one of its
    issues or pull requests. The one exception is `__type(name:)` for three GitHub schema types, which gives field names only and no personal data.
    Items and repositories that an own item points to give references only: id, number, title, address, state, the repository's name, and a count of
@@ -448,7 +449,7 @@ requests, which the hook refuses) must close before any flag-on.
    - `repository` gets `followRenames: false`, and its checked owner and name as literals;
    - `id` directly on an own issue or pull request becomes its address, so `--json id` prints an address. Other ids stay GitHub's own;
    - `node(id:)` becomes `resource(url:)`, and `isRequired(pullRequestId:)` becomes `isRequired(pullRequestNumber:)`, with checked values as literals;
-   - left out: `autoMergeRequest.authorEmail`, an email address that gh asks for and does not print; and on own issues `subIssues.totalCount` and
+   - left out: `autoMergeRequest.authorEmail`, an email address that gh asks for; and on own issues `subIssues.totalCount` and
      `subIssuesSummary`, in which GitHub counts private items;
    - fragments are written where they are used; unused variables and `operationName` are dropped.
 
@@ -456,7 +457,7 @@ requests, which the hook refuses) must close before any flag-on.
 5. **Two controls on `/graphql`, not three.** `secretsPathRules` has the path, but a path rule cannot name a repository there. The hook's check
    and the token's own scope are the only two controls.
 6. **Limits.** 16 KiB in, 1,000 tokens, depth 24, 2,000 selections counted after fragments are expanded, 64 KiB out, pages of at most 100. The
-   query's size is counted before it is written, and the whole new body, variables included, is measured before it is sent. The hook and injector peaks stay within R16: 188,820 kB of 262,144 kB after 400 queries at the limits.
+   query's size is counted before it is written, and the whole new body, variables included, is measured before it is sent. The hook and injector peaks stay within R16: 193,340 kB of 262,144 kB after 400 queries at the limits (run 52586638285).
 7. **Refusals.** Reason `graphql-refused` has six subreasons: `graphql-write`, `graphql-search`, `graphql-repository`, `graphql-field`,
    `graphql-form` and `graphql-projects`. Each has its own text, with the next step.
    A fault of the hook's own is not one of them: it is refused as `internal`, which alerts. gh reads project cards with some of its views;

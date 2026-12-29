@@ -676,7 +676,7 @@ test("egress adapter enforces C1/C3/C5, HTTPS/port/userinfo guards, passthrough 
   });
   assert.equal(resGraphql.status, 403);
   assert.equal(seen.length, 1);
-  // The deciding service need not name a class, so the address refuses too, in any spelling.
+  // The deciding service need not name a class, so the address refuses too: in any case, escaped once, or with more after the word.
   for (const target of ["/graphql", "/graphql?x=1", "/%67raphQL/", "//graphql", "/%2Fgraphql", "/graphql%2F", "/graphql%20", "/graphql%3Fx", "/%zz"]) {
     const res = await handleInterceptedFetch({
       request: new Request(`https://api.github.com${target}`, { method: "POST", body: payload }),

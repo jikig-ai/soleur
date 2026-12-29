@@ -260,7 +260,7 @@ Until the App-token run, ADR-325 says that the reach of linked items is unproven
 - `node(id:)` becomes `node: resource(url:)`. The value must match `https://github.com/<owner>/<repo>/(issues|pull)/<number>` as a whole: lower-case
   scheme and host, no leading zero, query, fragment or final slash. The address is rebuilt from its parts.
 - `isRequired(pullRequestId:)` becomes `isRequired(pullRequestNumber:)`, if the address equals the one of the enclosing `node`.
-- `autoMergeRequest.authorEmail` is left out. gh does not print it.
+- `autoMergeRequest.authorEmail` is left out.
 - Unused variables are dropped.
 
 **Verdict.** `inject` becomes a union: class `graphql` always has a `body`, every other class never has one. The classifier's result carries the
