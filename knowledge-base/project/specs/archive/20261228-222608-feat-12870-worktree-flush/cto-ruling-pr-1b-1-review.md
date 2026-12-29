@@ -537,3 +537,107 @@ D3 gave "the same turn continues" as the reason. In these three cases no turn co
 ### Correction to D11
 
 DI-R1-3 is right: with the store on, the first sync's step also deletes the setup clone that was just made, because `deleteWorkspace` clears both folders. No work is lost. Add this to #14949 and correct the comment in the setup route. No code change here.
+
+## Fix round 2, 2026-12-29
+
+By the CTO agent, on PR #14945 at 416a6da357. Findings: `.soleur/runs/14806/seats/<seat>-r2.md`. Where this section differs from the text above, it wins. All of it is by reading; no test was run.
+
+| Point | Ruling |
+|---|---|
+| 1. DI-R2-1, AR2-1 | **Upheld.** A session removes only its own entry |
+| 2. TS-R2-1, PF-3, UIR2-1, DI-R2-3 | **Amended.** Free only when no turn and no session of the conversation is running, checked twice |
+| 3. DI-R2-2, AR2-2 | **Upheld, with one addition:** the disconnect also waits for the sessions it stops this way |
+| 4. TS-R2-2 | **Accept 240 s.** Correct the comment and the two test handles |
+| OBS-R2-1 | **Confirmed**, with four additions for the runbook |
+
+### 1. Whose registry entry is removed
+
+**Decision:** in the `finally` of `startAgentSessionInner`: `if (getSession(userId, conversationId, leaderId) === session) unregisterSession(userId, conversationId, leaderId);`.
+
+Skipping the call is safe for `activeTurnConversations`: the successor has the same user and conversation and has already set the binding, and its own `finally` recomputes it. The Stop button and the disconnect then find the successor too.
+
+**Failing test:** leader session S1, then a real follow-up S2 to the same leader; S1 ends while S2 answers; leftover, setup held, message with a file. Expect no status write and no release, and `abortSession` returns 1. Do not use `abortSession(..., "superseded")` for the follow-up: that leaves S1's entry in place and hides the fault.
+
+### 2. When a refused message frees the row and the slot (amends "Fix round 1", item 3)
+
+**Decision:** in the refusal branch:
+
+```ts
+const idle = () => !runningTurns.has(conversationId) && !hasRunningSessionForConversation(userId, conversationId);
+if (idle()) {
+  await updateConversationStatusIfActive(userId, conversationId, "failed").catch(/* as now */);
+  if (idle()) await releaseSlot(userId, conversationId);
+}
+```
+
+**Why not the proposed form:** "a turn is running while none of the conversation's sessions is registered" misses the trace of PF-3. There, a stopped session of the same conversation is still registered, because it did not leave within 5 s, while the next message is being routed. The condition is then false, and the slot is freed under that next message.
+
+**Why a turn whose sessions were aborted may now keep the row.** My reason for not counting aborted sessions was that they must not hold the row active. They do not: the abort branch of a session stopped as `workspace_stale` writes `failed` and frees the slot itself, and the refused message has no turn that could prevent it. An aborted session without a turn is still not counted, so the existing test for that case stays green.
+
+**Why both conditions:** some sessions start without a turn (`ws-handler.ts`, the automatic sync). **Why twice:** a message can begin during the status write.
+
+**Rejected:** `newerTurn()` alone, because in UIR2-1 the turn being routed is the *older* one. Accepting the gap (DI-R2-3): the fix is one line.
+
+**Dissent:** when the routed message is then refused by the repository readiness gate, that gate returns without touching the row or the slot. That is how it behaves today for a message sent alone (#5399), so it is not this PR's.
+
+**Failing tests:**
+1. Message 1 waits in `routeMessage`; message 2 with a file is refused: no status write, no release; message 1 then answers.
+2. The same with a stopped leader of the same conversation that has not left yet.
+3. Message B begins during the refused message's status write: no release.
+
+### 3. Where a disconnect sets the flag (amends "Fix round 1", items 1 and 2)
+
+**Decision:** in `abortAllSessionsForWorkspace`, remove `session.copyIsGoing = true` from the loop. After the loop: `for (const s of workspaceTreeSessions(workspaceId)) if (s.key.startsWith("leader:")) s.stop(false);`.
+
+**Addition:** `hasRegisteredSessionForWorkspace` also returns true while such a leader entry exists. Without it the disconnect stops a session of a user who has switched away and then deletes the folder without waiting for it. The bound of 5 s stays. Concierge entries stay out of both, because nothing stops them here (#14951); waiting for them would cost 5 s on every disconnect with an open Concierge.
+
+**Why this and not a workspace id on `AgentSession`:** the working-copy registration already records exactly this fact, per session and not per key. It also finds a superseded session that is still saving, which `activeSessions` no longer holds. A second record of the workspace would miss that one.
+
+**Order matters:** the loop runs first, in the same tick, so a session that it reaches keeps its reason `workspace_membership_revoked`.
+
+**Account deletion stays right:**
+- `abortAllUserSessions` runs first, so the user's own sessions keep `account_deleted` and get no stop text. Those in the erased workspace are flagged, so nothing is pushed or saved from it.
+- The user's session in a *team* workspace is no longer flagged. Its copy stays, and its push and save run as before this PR.
+- With members remaining, `abortAllSessionsForWorkspace` is not called at all.
+- The reconciler calls it only after it has proved that the owner is gone.
+
+**The stop text is acceptable.** After a disconnect it is true. After an erasure, only a leader session of somebody who is no longer a member, and who has switched away, can get it, and there "disconnected or changed" is imprecise. No separate text for that.
+
+**Dissent:** the loop still aborts a session that works in another workspace, because it goes by the user's connection. That is older than this PR and no longer costs the push or the save. Add it to #14951.
+
+**Failing tests:**
+1. User bound to W2, leader in W1, W2 disconnected after the result: push 1, save 1 (today 0, 0).
+2. User bound to W2, leader in W1, W1 disconnected after the result: push 0, save 0 (today 1, 1). `waitForWorkspaceSessionsToDeregister(W1)` does not report `drained` before the session has left.
+3. S1 is pushing, a real follow-up S2 to the same leader, then the disconnect: S1's save 0.
+4. `abortAllUserSessions`, then `abortAllSessionsForWorkspace(userId, "workspace_erased")`: push 0, save 0, no stop text.
+5. A Concierge entry is not stopped, and the wait does not include it.
+
+### 4. The kept lease (amends the D12 table)
+
+**Decision:** accept the 240 s and change no lease code. In the D12 table, "Drop the kept lease" means: drop the kept in-memory record; the row expires by itself within 240 s.
+
+**Why:**
+- **The row does no harm in the normal case.** `resolveSessionRoute` sends a new connection to the host that holds a live row, so after a switch or a reload the user reaches this host, where the lease is granted again. A freed row only makes the next connection start wherever it lands.
+- **What remains is small:** a connection that is already open on the other host can be refused for up to 240 s, and so can the user if this host goes down in that time. The refusal is retryable.
+- **The change has a risk of its own.** The lease row belongs to the user and the workspace, not to the conversation, and a re-acquire on the same host keeps its generation. A `release()` after a detach that runs while another conversation's acquire is under way would not see that lease in `holdsSameLease` yet and would end it. The comment at the detach in `replicateAndReleaseCcWorktreeLease` warns of the same thing.
+- `releaseCcWorktreeLease` has two more callers after a detach (a factory that throws, and a refused credential lease). The comment at the second one already says that release does nothing after a detach.
+
+**Exact change:** the comment on `dropKeptCcLease` says that it drops the record, that the detached row is not freed, and that it expires within 240 s. No code.
+
+**Test to write:** with the real `acquireAndHoldWorktreeLease`: `detach()`, then `release()`: no `release_worktree_lease` call. It passes today and pins what the comment says. In `cc-dispatcher.test.ts` and `cc-dispatcher-warm-reclone-await.test.ts`, assert that the *record* is gone, because the independent `release` and `detach` mocks suggest that the row is freed.
+
+**What would flip it:** `ERR_WORKTREE_LEASE_UNAVAILABLE` reports that follow a refused warm turn within 240 s.
+
+### Runbook fact (OBS-R2-1): confirmed
+
+With the store on, each deploy mounts a new, empty generation at `WORKTREE_ROOT`. The next start finds no leftover, so the refusals for `root: worktree` end. The cleanup after the swap deletes the older generations except the copies of workspaces with a `backup-pending` marker, and what it could not read or delete. So other users' unsaved copies without a marker are lost.
+
+Add to the runbook:
+1. **Only after a completed deploy of that host.** One that stops before the swap changes nothing.
+2. **The go has a fixed form.** While the store is on, `git-data-luks-cutover-5274.md` ("After RF6, before a rollback or any deploy while the flag is true") requires a fresh reading and the owner's typed "deploy and accept the loss of N sessions"; an unknown N goes to the CTO. Link to it instead of writing "on the operator's go". A release restarts both hosts, so the loss is on both.
+3. **The end of the refusals is not the deletion.** If the cleanup cannot delete the old folder either (`delete_failed`), or it has a `backup-pending` marker, it stays on the disk in the old generation. File the P1 issue in either case; deleting a kept generation is reserved to the operator.
+4. **With `root: workspaces` a deploy ends nothing:** that folder is mounted unchanged. This is the case for every copy while the store is off.
+
+The carry step (#14944) moves copies into the new generation. Its PR must check statement 1 again.
+
+**Not verified:** whether the store is on in production today.

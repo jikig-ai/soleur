@@ -5161,9 +5161,10 @@ function refuseStaleCopyTurn(userId: string, sendToClient: (userId: string, mess
 }
 
 /**
- * #14806 — a warm turn that replaced a leftover copy has closed its Query and kept the lease for its own cold start. Call it
- * when that start does not follow. No-op while the Query is still open, and while the conversation's next message is already
- * starting one: that start has taken the lease over.
+ * #14806 — a warm turn that replaced a leftover copy has closed its Query and kept the lease record for its own cold start. Call
+ * it when that start does not follow. It drops the record only: the handle is detached, so the row is not freed and expires by
+ * itself within 240 s (cto-ruling-pr-1b-1-review.md, "Fix round 2", 4). No-op while the Query is still open, and while the
+ * conversation's next message is already starting one: that start has taken the lease over.
  */
 async function dropKeptCcLease(userId: string, conversationId: string): Promise<void> {
   if (!hasActiveCcQuery(conversationId)) await releaseCcWorktreeLease(userId, conversationId);
@@ -7148,6 +7149,10 @@ export function __registerCcWorktreeLeaseForTests(
     "/tmp/fake-workspace",
     "ws-fake",
   );
+}
+
+export function __ccWorktreeLeaseHeldForTests(userId: string, conversationId: string): boolean {
+  return _ccWorktreeLeases.has(makeWorktreeLeaseKey(userId, conversationId));
 }
 
 export function __setCcRunnerForTests(stub: SoleurGoRunner): void {

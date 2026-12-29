@@ -205,15 +205,26 @@ The search key is the event's `extra.workspaceIdHash` (`scripts/sentry-issue.sh 
 doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 24h --grep '<workspaceIdHash>'
 ```
 
-A later `leftover-deleted` line for the same hash and host means that it is solved. If there is none, read `kind` in `extra.failures`
-(the `Workspace root reap failed` lines carry the same, with `code`):
+A later `leftover-deleted` line for the same hash and host means that it is solved. If there is none, read `kind` and `root` in
+`extra.failures` (the `Workspace root reap failed` lines carry the same; `code` is there only when a call threw):
 
 | `kind` | Action |
 |---|---|
-| `moved-aside` | Nobody is refused once the removal has ended. The old files are still on the disk as `<id>.orphaned-<ts>`, and no job removes them there: file an issue with host and hash |
-| `timeout`, `recreated` | A process still wrote there, or the removal took too long. The next start usually succeeds. If it repeats, a deploy ends such processes; it does not delete the folder, the next start does. Deploy on the operator's go |
-| `survived`, `error` | The folder cannot be removed. `code` names the cause (`EACCES`, `EBUSY`, `EIO`). A deploy does not change permissions or a disk: file a P1 issue with host, hash and `code` |
+| `moved-aside` | Nobody is refused once the removal has ended. The renamed folder is deleted by the next deploy (`root: worktree`) or by the host's `orphan-reaper.timer`, every 6 hours, once it is 24 hours old (`root: workspaces`). File an issue only if it is still reported after that |
+| `timeout`, `recreated` | A process still wrote there, or the removal took too long. The next start usually succeeds. If it repeats, treat it as `survived` |
+| `survived`, `error` | The folder cannot be removed. File a P1 issue with host, hash, `root` and `code`. To end the refusals before that is solved, see below |
 | none (`failures` is empty) | The removal reported success and a folder with the old age is still there, or an unexpected error (`errName`): file an issue |
+
+**Ending the refusals with a deploy.** This works only for `root: worktree` while `GIT_DATA_STORE_ENABLED` is true: each deploy starts
+that host with an empty folder. With `root: workspaces` (every copy while the store is off) a deploy ends nothing.
+
+- It also deletes other users' unsaved copies that have no `backup-pending` marker, and a release restarts both hosts, so the loss is on
+  both. Follow "After RF6, before a rollback or any deploy while the flag is true" in
+  [git-data-luks-cutover-5274.md](git-data-luks-cutover-5274.md): a fresh reading, and the owner's typed "deploy and accept the loss of
+  N sessions". An unknown N goes to the CTO.
+- Only a completed deploy of that host counts. One that stops before the swap changes nothing.
+- The refusals can end while the old folder stays on the disk, in the old generation (`delete_failed`, or a `backup-pending` marker). The
+  P1 issue stays open until it is gone. Only the owner may delete a kept generation.
 
 `membership-read-failed`, by `extra.phase`:
 

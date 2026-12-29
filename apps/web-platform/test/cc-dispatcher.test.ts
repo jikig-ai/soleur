@@ -1477,9 +1477,11 @@ describe("cc-dispatcher singletons + orchestration", () => {
       beforeEach(() => {
         mockPersistAttachments.mockReset().mockResolvedValue({ attachmentContext: "CTX" });
       });
+      let held = () => false;
       const lease = async () => {
-        const { __registerCcWorktreeLeaseForTests } = await import("@/server/cc-dispatcher");
+        const { __ccWorktreeLeaseHeldForTests, __registerCcWorktreeLeaseForTests } = await import("@/server/cc-dispatcher");
         const release = vi.fn().mockResolvedValue(undefined);
+        held = () => __ccWorktreeLeaseHeldForTests("u-att", "conv-att");
         __registerCcWorktreeLeaseForTests("u-att", "conv-att", { leaseGeneration: 1, release, detach: vi.fn() });
         return release;
       };
@@ -1533,7 +1535,8 @@ describe("cc-dispatcher singletons + orchestration", () => {
         expect(sendToClient.mock.calls).toEqual([["u-att", { type: "error", ...frame }]]);
         expect(mockPersistAttachments).not.toHaveBeenCalled();
         expect(runner.dispatch).not.toHaveBeenCalled();
-        expect(release).toHaveBeenCalledTimes(1);
+        // The record goes. The row itself expires later: test/worktree-write-lease-lifecycle.test.ts.
+        expect([release.mock.calls.length, held()]).toEqual([1, false]);
       });
 
       it("not cleared yet, while the conversation's next message is already starting: its lease stays", async () => {
@@ -1547,10 +1550,10 @@ describe("cc-dispatcher singletons + orchestration", () => {
           throw new WorkspaceNotReadyError({ kind: "old-copy" });
         });
         await p;
-        expect(release).not.toHaveBeenCalled();
+        expect([release.mock.calls.length, held()]).toEqual([0, true]);
       });
 
-      it.each([[true, 1], [false, 0]])("the download fails after the Query closed (%s): lease released %i times", async (closed, times) => {
+      it.each([[true, 1], [false, 0]])("the download fails after the Query closed (%s): lease dropped %i times", async (closed, times) => {
         const release = await lease();
         mockPersistAttachments.mockRejectedValue(new Error("storage"));
         mockStaleBeforeAttachments.mockImplementation(async () => {
@@ -1559,7 +1562,7 @@ describe("cc-dispatcher singletons + orchestration", () => {
         });
         const { p } = await run("read this", { warm: true });
         await expect(p).rejects.toThrow("storage");
-        expect(release).toHaveBeenCalledTimes(times);
+        expect([release.mock.calls.length, held()]).toEqual([times, !closed]);
       });
     });
   });

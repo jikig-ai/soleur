@@ -92,6 +92,7 @@ import { evaluateRepoReadiness, RepoNotReadyError, type RepoReadiness } from "./
 import { replaceStaleCopyBeforeAttachments, replaceStaleWorkspaceCopy } from "./stale-workspace-copy";
 import { workspaceFilesNotice } from "./workspace-files-notice";
 import { WORKSPACE_CHANGED_STOP_COPY, WORKSPACE_CHANGED_STOP_REASON, WorkspaceNotReadyError } from "./workspace-not-ready";
+import { LEADER_TREE_KEY_PREFIX } from "./workspace-tree-sessions";
 import { isConversationViewed } from "./session-registry";
 import {
   assertActiveWorkspaceBound,
@@ -959,7 +960,7 @@ export function startStuckActiveReaper(): NodeJS.Timeout {
 
 /** #14806 — how a leader's session is registered in its workspace's working copy. */
 const leaderTreeKey = (userId: string, conversationId: string, leaderId?: string) =>
-  `leader:${sessionKey(userId, conversationId, leaderId)}`;
+  `${LEADER_TREE_KEY_PREFIX}${sessionKey(userId, conversationId, leaderId)}`;
 /** Matches every leader's session of the conversation. */
 function isLeaderOf(userId: string, conversationId: string): (key: string) => boolean {
   const prefix = leaderTreeKey(userId, conversationId);
@@ -3396,7 +3397,8 @@ are the requirements to implement.`;
     await (worktreeLeaseHandle as WorktreeLeaseHandle | null)?.release();
     (leaveWorkspaceTree as (() => void) | null)?.();
 
-    unregisterSession(userId, conversationId, leaderId);
+    // A follow-up to the same leader has taken this key over: its entry has to stay, or a stop would not find that session.
+    if (getSession(userId, conversationId, leaderId) === session) unregisterSession(userId, conversationId, leaderId);
   }
 }
 
@@ -3615,11 +3617,14 @@ async function sendUserMessageInner(
       );
       sendToClient(userId, { type: "error", message: err.message });
       // A first message finds its conversation already active and with a slot, and no session of its own would end either.
-      if (!hasRunningSessionForConversation(userId, conversationId)) {
+      // Both conditions: a message that is still being routed has no session yet, and some sessions start without a message.
+      const idle = () => !runningTurns.has(conversationId) && !hasRunningSessionForConversation(userId, conversationId);
+      if (idle()) {
         await updateConversationStatusIfActive(userId, conversationId, "failed").catch((statusErr) => {
           log.error({ err: statusErr, conversationId }, "Failed to mark conversation as failed");
         });
-        await releaseSlot(userId, conversationId);
+        // Asked again: a message can have begun meanwhile.
+        if (idle()) await releaseSlot(userId, conversationId);
       }
       return;
     }

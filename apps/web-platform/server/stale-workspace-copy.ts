@@ -129,7 +129,7 @@ export async function replaceStaleWorkspaceCopy(step: StaleCopyStep): Promise<St
       await deleteLeftover(step, age, stopped, disconnectedAtMs);
       now = age();
     }
-    if (now === "unsure" || now === "unreadable") warnKept(step, now, disconnectedAtMs);
+    if (now === "unsure" || now === "unreadable") warnKept(step, now, disconnectedAtMs, stopped);
     if (now === "current" && disconnectedAtMs !== null) remember(workspaceId, { checkedAgainst: disconnectedAtMs });
     return {
       outcome: found === "stale" && (now === "current" || step.warm) ? "replaced" : "kept",
@@ -207,13 +207,20 @@ function copyAge({ workspaceId, workspacePath }: StaleCopyStep, read: RepoDiscon
   return age === "stale" && opened !== undefined && classifyCopyAge(opened, read.atMs) !== "stale" ? "unsure" : age;
 }
 
-function warnKept(step: StaleCopyStep, age: "unsure" | "unreadable", disconnectedAtMs: number | null): void {
+function warnKept(
+  step: StaleCopyStep,
+  age: "unsure" | "unreadable",
+  disconnectedAtMs: number | null,
+  sessionsStopped: number,
+): void {
   if (age === "unreadable") {
     warn(step, "copy-unreadable", "a working copy has no usable creation time or is no folder; it is kept", {
       reason: unreadableReason(step.workspacePath),
     });
   } else if (probeCopyAge(step.workspacePath, disconnectedAtMs) === "stale") {
-    warn(step, "copy-opened-unverified", "a leftover copy was opened while the disconnect time could not be read; it is kept");
+    warn(step, "copy-opened-unverified", "a leftover copy was opened while the disconnect time could not be read; it is kept", {
+      sessionsStopped,
+    });
   } else {
     warn(step, "copy-unsure", "a working copy was made within minutes of the disconnect; it is kept");
   }

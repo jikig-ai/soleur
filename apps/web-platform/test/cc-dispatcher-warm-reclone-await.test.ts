@@ -104,6 +104,7 @@ vi.mock("@/server/workspace-binding-gate", async (importOriginal) => ({
 
 import {
   dispatchSoleurGo,
+  __ccWorktreeLeaseHeldForTests,
   __registerCcWorktreeLeaseForTests,
   __setCcRunnerForTests,
   registerCcTreePlace,
@@ -326,7 +327,7 @@ describe("dispatchSoleurGo — warm-dispatch reclone await (#5715)", () => {
     }
     const [warm, cold] = vi.mocked(reprovisionWorkspaceOnDispatch).mock.calls;
     expect(warm[2]).toEqual({
-      warmTurn: { conversationId: "conv-s6", sessionWorkspaceId: "ws-started", conversationWorkspaceId: expect.any(String) },
+      warmTurn: { conversationId: "conv-s6", sessionWorkspaceId: "ws-started", conversationWorkspaceId: "ws-A" },
     });
     expect(cold[2]).toBeUndefined();
   });
@@ -377,7 +378,7 @@ describe("dispatchSoleurGo — warm-dispatch reclone await (#5715)", () => {
     await dispatchSoleurGo({ persona: "command_center", ...BASE_ARGS, conversationId: "conv-s9", sendToClient });
     expect(stubRunner.dispatch).not.toHaveBeenCalled();
     expect(errorMessages(sendToClient)).toEqual([message]);
-    expect(release).toHaveBeenCalledTimes(1);
+    expect([release.mock.calls.length, __ccWorktreeLeaseHeldForTests(BASE_ARGS.userId, "conv-s9")]).toEqual([1, false]);
     // The harness has reports of its own; none may carry this error.
     expect(mockReportSilentFallback.mock.calls.filter(([reported]) => reported === err)).toEqual([]);
   });

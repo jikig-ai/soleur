@@ -26,6 +26,12 @@ vi.mock("@/server/logger", async (importOriginal) => {
       context === "stale-workspace-copy" ? { warn: h.log } : actual.createChildLogger(context),
   };
 });
+const probe = vi.hoisted(() => vi.fn());
+vi.mock("@/server/workspace-copy-age", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/server/workspace-copy-age")>();
+  probe.mockImplementation(actual.probeCopyAge);
+  return { ...actual, probeCopyAge: probe };
+});
 const active = vi.hoisted(() => ({ resolve: vi.fn(), refused: vi.fn() }));
 vi.mock("@/server/workspace-resolver", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/server/workspace-resolver")>()),
@@ -425,7 +431,10 @@ describe("replaceStaleWorkspaceCopy", () => {
     seed();
     expect(lstatSync(setupClone).birthtimeMs).toBeLessThan(birth());
     recordedAt(birth()); // the session copy is current, the setup clone is older than the disconnect
+    probe.mockClear();
     expect((await start()).outcome).toBe("kept");
+    // Its age is not even read: a creation time cannot be set, so no clone here is old enough to count as a leftover.
+    expect([...new Set(probe.mock.calls.map((c) => c[0]))]).toEqual([copy]);
     expect(h.warn).not.toHaveBeenCalled();
     expect([existsSync(copy), existsSync(setupClone)]).toEqual([true, true]);
   });
@@ -444,8 +453,10 @@ describe("replaceStaleWorkspaceCopy", () => {
       leftover();
       const stop = vi.fn((_own: boolean) => leave());
       const leave = enterWorkspaceTree(ID, { key: "cc:u-1:c-1", stop });
+      const stopOther = vi.fn((_own: boolean) => leaveOther());
+      const leaveOther = enterWorkspaceTree(ID, { key: "cc:u-1:c-2", stop: stopOther });
       await expect(turn(ID)).rejects.toMatchObject({ state: { kind: "changed-elsewhere", workspaceId: ID } });
-      expect(stop.mock.calls).toEqual([[true]]);
+      expect([stop.mock.calls, stopOther.mock.calls]).toEqual([[[true]], [[false]]]);
       expect(h.read.mock.calls).toEqual([[ID]]);
       expect(existsSync(copy)).toBe(false);
       expect(existsSync(other())).toBe(true);
@@ -482,6 +493,7 @@ describe("replaceStaleWorkspaceCopy", () => {
       });
       await expect(turn(ID)).rejects.toMatchObject({ state: { kind: "changed-elsewhere", workspaceId: ID } });
       expect(existsSync(copy)).toBe(true);
+      expect(h.warn.mock.calls.at(-1)?.[1]).toMatchObject({ op: "copy-opened-unverified", extra: { sessionsStopped: 1 } });
     });
 
     it("its own copy is current: it goes on, whatever the active workspace holds", async () => {

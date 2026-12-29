@@ -29,11 +29,11 @@ export const WORKSPACE_CHANGED_ELSEWHERE_MSG =
   "This conversation belongs to another workspace. The files it was working with were removed because a repository was " +
   "disconnected or changed. Switch to that workspace, then send your message again.";
 
-/** #14806: added to an answer that ended because another session's start replaced the working copy. */
-/** For an answer that the conversation's own next message stopped: that message is already being answered. */
+/** #14806: for an answer that the conversation's own next message stopped: that message is already being answered. */
 export const WORKSPACE_CHANGED_STOP_REASON =
   "This answer was stopped because this workspace's repository was disconnected or changed. Changes that were not saved " +
   "to the earlier repository are not carried over.";
+/** #14806: added to an answer that ended because another session's start or a disconnect took its working copy away. */
 export const WORKSPACE_CHANGED_STOP_COPY = `${WORKSPACE_CHANGED_STOP_REASON} Send your message again to continue.`;
 
 /**

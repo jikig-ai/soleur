@@ -1,3 +1,11 @@
+/**
+ * A failed query's cause as one short word for a report: its code, `timeout` past a deadline, else `no-code`. Never the
+ * message, which can hold data. The client resolves a timeout as an error with an empty code; the message alone names it.
+ */
+export function queryErrorCode(error: { code?: string; message?: string }): string {
+  return error.code || (/^(TimeoutError|AbortError)\b/.test(error.message ?? "") ? "timeout" : "no-code");
+}
+
 /** The bound on the lookups a tenant client and a git-data save wait for after the token mint (#14696). */
 const RPC_DEADLINE_MS = 10_000;
 

@@ -36,6 +36,7 @@ describe("workspaceFilesNotice", () => {
 
   it.each([
     ["an error", "42501", () => row.mockResolvedValue({ data: null, error: { code: "42501" } })],
+    ["an error without a code", "no-code", () => row.mockResolvedValue({ data: null, error: { code: "", message: "TypeError: fetch failed" } })],
     ["no row", "no-row", () => row.mockResolvedValue({ data: null, error: null })],
     ["a throw", "TypeError", () => row.mockRejectedValue(new TypeError("db"))],
   ])("%s: one warning with the cause, without the conversation id, and no text", async (_n, code, arrange) => {
@@ -48,10 +49,12 @@ describe("workspaceFilesNotice", () => {
 
   it("a read that never answers does not hold up the start: it has a deadline", async () => {
     const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(AbortSignal.abort());
-    row.mockReturnValue({ abortSignal: (signal: AbortSignal) => Promise.reject(signal.reason) });
+    // As the client answers: it resolves, with an empty code.
+    const error = { code: "", message: "TimeoutError: The operation was aborted due to timeout" };
+    row.mockReturnValue({ abortSignal: async () => ({ data: null, error }) });
     expect(await notice(Date.parse(CREATED) + 1)).toBeNull();
     expect(timeout.mock.calls).toEqual([[2_000]]);
-    expect(h.warn.mock.calls[0][1].extra.code).toBe("AbortError");
+    expect(h.warn.mock.calls[0][1].extra.code).toBe("timeout");
     timeout.mockRestore();
   });
 

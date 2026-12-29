@@ -225,10 +225,13 @@ import { sendUserMessage, startAgentSession } from "../server/agent-runner";
 import { SessionAbortError } from "../server/abort-classifier";
 import {
   abortAllSessionsForWorkspace,
+  abortAllUserSessions,
   abortAllWorkspaceMemberSessions,
   abortSession,
   clearUserWorkspace,
+  getSession,
   setUserWorkspace,
+  waitForWorkspaceSessionsToDeregister,
 } from "../server/agent-session-registry";
 import { routeMessage } from "../server/domain-router";
 import { syncPush } from "../server/session-sync";
@@ -237,7 +240,7 @@ import { WORKSPACE_CHANGED_STOP_COPY, WORKSPACE_CHANGED_STOP_REASON, WORKSPACE_O
 import { sendToClient } from "../server/ws-handler";
 import { REPO_CLONING_MSG } from "../server/repo-readiness";
 import { beginWorkspaceProvision } from "../server/workspace-reap-guard";
-import { __resetWorkspaceTreeSessionsForTests, workspaceTreeSessions } from "../server/workspace-tree-sessions";
+import { __resetWorkspaceTreeSessionsForTests, enterWorkspaceTree, workspaceTreeSessions } from "../server/workspace-tree-sessions";
 import { __resetStaleCopyMemoryForTests } from "../server/stale-workspace-copy";
 import { createApiKeysMock, createQueryMock } from "./helpers/agent-runner-mocks";
 
@@ -245,6 +248,7 @@ const MEMBER_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const ACTIVE_WS_ID = "44444444-4444-4444-8444-444444444444";
 const ACTIVE_DIR = `${ROOT}/${ACTIVE_WS_ID}`;
 const GIT_PATH = `${ACTIVE_DIR}/.git`;
+const OTHER_WS = "99999999-9999-4999-8999-999999999999";
 const REPO = "https://github.com/acme/widget";
 const INSTALL = 4242;
 
@@ -252,6 +256,8 @@ const inserted: Record<string, unknown>[] = [];
 const statuses: unknown[] = [];
 let conversationCreatedAt = "2020-01-01T00:00:00Z";
 let domainLeader: string | null = "cpo";
+/** Holds up a write of `failed`. */
+let whileFailing: () => Promise<unknown> = async () => {};
 
 function singleRowChain(row: unknown) {
   const chain: Record<string, unknown> = {};
@@ -288,13 +294,24 @@ function setupSupabaseMock() {
         maybeSingle: vi.fn(async () => ({ data: { created_at: conversationCreatedAt }, error: null })),
       };
       (sel.eq as ReturnType<typeof vi.fn>).mockReturnValue(sel);
+      let failing = false;
       const upd: Record<string, unknown> = {
         error: null,
         eq: vi.fn(),
         select: vi.fn(() => Promise.resolve({ data: [{ id: "mock" }], error: null })),
+        // The write that is limited to some statuses ends here.
+        in: vi.fn(async () => {
+          if (failing) await whileFailing();
+          return { error: null };
+        }),
       };
       (upd.eq as ReturnType<typeof vi.fn>).mockReturnValue(upd);
-      return { update: vi.fn((patch: { status?: string }) => (statuses.push(patch.status), upd)), select: vi.fn(() => sel) };
+      const update = vi.fn((patch: { status?: string }) => {
+        statuses.push(patch.status);
+        failing = patch.status === "failed";
+        return upd;
+      });
+      return { update, select: vi.fn(() => sel) };
     }
     if (table === "messages") {
       return {
@@ -332,6 +349,7 @@ beforeEach(() => {
   inserted.length = 0;
   del.fail = false;
   domainLeader = "cpo";
+  whileFailing = async () => {};
   statuses.length = 0;
   conversationCreatedAt = "2020-01-01T00:00:00Z";
   viewed.mockReturnValue(true);
@@ -665,9 +683,12 @@ describe("agent-runner leader — a leftover copy", () => {
   describe("a session stopped just after its result", () => {
     const stale = () => workspaceTreeSessions(ACTIVE_WS_ID).forEach((x) => x.stop(false));
     const abort = (kind: "superseded" | "disconnected") => abortSession(MEMBER_ID, "conv-1", kind);
-    afterEach(() => clearUserWorkspace(MEMBER_ID));
+    afterEach(() => {
+      clearUserWorkspace(MEMBER_ID);
+      vi.mocked(syncPush).mockReset(); // or a later session's push would run this test's step
+    });
 
-    const run = async (before: () => void, during: () => void) => {
+    const run = async (before: () => void, during: () => void | Promise<void>) => {
       store.enabled.mockReturnValue(true);
       setUserWorkspace(MEMBER_ID, ACTIVE_WS_ID);
       mockQuery.mockImplementationOnce(() => ({
@@ -698,9 +719,67 @@ describe("agent-runner leader — a leftover copy", () => {
       ["a closed tab, then the copy goes during the push", () => abort("disconnected"), stale, [1, 0]],
       ["a newer message, then the copy goes during the push", () => abort("superseded"), stale, [1, 0]],
       ["a newer message, then a disconnect", () => (abort("superseded"), disconnect()), nothing, [0, 0]],
+      // The user is connected to another workspace by now, so only the place in the copy tells where the session works.
+      ["another workspace is disconnected", () => (setUserWorkspace(MEMBER_ID, OTHER_WS), abortAllSessionsForWorkspace(OTHER_WS, "repo_disconnected")), nothing, [1, 1]],
+      ["this one is disconnected after the user switched away", () => (setUserWorkspace(MEMBER_ID, OTHER_WS), disconnect()), nothing, [0, 0]],
+      [
+        "the user's account is deleted",
+        () => (abortAllUserSessions(MEMBER_ID), abortAllSessionsForWorkspace(ACTIVE_WS_ID, "workspace_erased")),
+        nothing,
+        [0, 0],
+      ],
       ["a member is removed", () => abortAllWorkspaceMemberSessions(ACTIVE_WS_ID, MEMBER_ID), nothing, [1, 1]],
     ])("%s: push and store save run as ruled", async (_n, before, during, calls) => {
       expect(await run(before, during)).toEqual(calls);
+      expect(JSON.stringify([inserted, frames()])).not.toContain(WORKSPACE_CHANGED_STOP_REASON);
+    });
+
+    test("a session that a follow-up replaced is still pushing when the workspace is disconnected: its save does not run", async () => {
+      let second: Promise<unknown> = Promise.resolve();
+      const calls = await run(nothing, async () => {
+        const first = getSession(MEMBER_ID, "conv-1", "cpo");
+        untilAborted();
+        second = startAgentSession(MEMBER_ID, "conv-1", "cpo");
+        await vi.waitFor(() => expect(getSession(MEMBER_ID, "conv-1", "cpo")).not.toBe(first));
+        disconnect();
+      });
+      await second;
+      expect(calls[1]).toBe(0);
+    });
+
+    test("a session of a user who is connected to the disconnected workspace keeps the reason of that stop", async () => {
+      let reason: unknown;
+      const calls = await run(() => {
+        const session = getSession(MEMBER_ID, "conv-1", "cpo");
+        disconnect();
+        reason = session?.abort.signal.reason;
+      }, nothing);
+      expect(reason).toMatchObject({ kind: "workspace_membership_revoked" });
+      expect(calls).toEqual([0, 0]);
+    });
+
+    test("a disconnect waits for a leader in the copy whose user has switched away, and leaves Concierge alone", async () => {
+      mkdirSync(ACTIVE_DIR, { recursive: true });
+      const concierge = vi.fn();
+      const leaveConcierge = enterWorkspaceTree(ACTIVE_WS_ID, { key: "cc:u:c", stop: concierge });
+      let end: () => void = () => {};
+      mockQuery.mockImplementationOnce(() => ({
+        async *[Symbol.asyncIterator]() {
+          yield { type: "system", subtype: "init", session_id: "s" };
+          await new Promise<void>((r) => (end = r));
+        },
+      }));
+      const leader = startAgentSession(MEMBER_ID, "conv-1", "cpo");
+      await vi.waitFor(() => expect(workspaceTreeSessions(ACTIVE_WS_ID)).toHaveLength(2));
+      setUserWorkspace(MEMBER_ID, OTHER_WS);
+      disconnect();
+      const wait = () => waitForWorkspaceSessionsToDeregister(ACTIVE_WS_ID, { maxMs: 30, stepMs: 5 });
+      expect((await wait()).drained).toBe(false);
+      end();
+      await leader;
+      expect((await wait()).drained).toBe(true);
+      expect(concierge).not.toHaveBeenCalled();
+      leaveConcierge();
     });
   });
 
@@ -795,6 +874,88 @@ describe("agent-runner leader — a leftover copy", () => {
       expect([statuses, released().length]).toEqual([["failed"], 1]);
       end();
       await other;
+    });
+
+    test("an unexpected error of the step reaches the caller, which reports it and tells the user; nothing is downloaded", async () => {
+      mockReadDisconnectedAt.mockRejectedValue(new Error("unexpected"));
+      await expect(send()).rejects.toThrow("unexpected");
+      expect(mockAttachments).not.toHaveBeenCalled();
+    });
+
+    /** A message with a file while a setup runs: refused. */
+    const refused = async () => {
+      makeLeftover();
+      const release = beginWorkspaceProvision(ACTIVE_WS_ID);
+      statuses.length = 0;
+      await send();
+      release();
+      expect(frames()).toContainEqual({ type: "error", message: REPO_CLONING_MSG });
+    };
+
+    test("refused while a follow-up to the same leader answers: the first session's end has not hidden it", async () => {
+      mkdirSync(ACTIVE_DIR, { recursive: true });
+      untilAborted();
+      untilAborted();
+      const first = startAgentSession(MEMBER_ID, "conv-1", "cpo");
+      await vi.waitFor(() => expect(mockQuery).toHaveBeenCalledTimes(1));
+      const second = startAgentSession(MEMBER_ID, "conv-1", "cpo");
+      await first;
+      await vi.waitFor(() => expect(mockQuery).toHaveBeenCalledTimes(2));
+      await refused();
+      expect([statuses, released()]).toEqual([[], []]);
+      expect(abortSession(MEMBER_ID, "conv-1", "superseded")).toBe(1);
+      await second;
+    });
+
+    test.each([["alone", false], ["and a stopped leader has not left yet", true]])(
+      "refused while an earlier message is still being routed (%s): the row and the slot stay that message's",
+      async (_n, withStopped) => {
+        mkdirSync(ACTIVE_DIR, { recursive: true });
+        let end: () => void = () => {};
+        let stopped: Promise<unknown> = Promise.resolve();
+        if (withStopped) {
+          mockQuery.mockImplementationOnce(() => ({
+            async *[Symbol.asyncIterator]() {
+              yield { type: "system", subtype: "init", session_id: "s" };
+              await new Promise<void>((r) => (end = r));
+            },
+          }));
+          stopped = startAgentSession(MEMBER_ID, "conv-1", "cto");
+          await vi.waitFor(() => expect(workspaceTreeSessions(ACTIVE_WS_ID)).toHaveLength(1));
+          abortSession(MEMBER_ID, "conv-1", "superseded");
+        }
+        domainLeader = null;
+        let route: (r: Awaited<ReturnType<typeof routeMessage>>) => void = () => {};
+        vi.mocked(routeMessage).mockReturnValueOnce(new Promise((r) => (route = r)));
+        const earlier = sendUserMessage(MEMBER_ID, "conv-1", "hello");
+        await vi.waitFor(() => expect(routeMessage).toHaveBeenCalledTimes(1));
+        await refused();
+        expect([statuses, released()]).toEqual([[], []]);
+        end();
+        await stopped;
+        const before = mockQuery.mock.calls.length;
+        route({ leaders: ["cpo"], source: "auto" });
+        await earlier;
+        await vi.waitFor(() => expect(mockQuery.mock.calls.length).toBe(before + 1));
+      },
+    );
+
+    test("a message that begins while the refused one writes its status keeps the slot", async () => {
+      domainLeader = null;
+      let route: (r: Awaited<ReturnType<typeof routeMessage>>) => void = () => {};
+      vi.mocked(routeMessage).mockReturnValueOnce(new Promise((r) => (route = r)));
+      let next: Promise<unknown> = Promise.resolve();
+      whileFailing = async () => {
+        whileFailing = async () => {};
+        next = sendUserMessage(MEMBER_ID, "conv-1", "hello");
+        await vi.waitFor(() => expect(routeMessage).toHaveBeenCalledTimes(1));
+      };
+      await refused();
+      expect(statuses[0]).toBe("failed");
+      expect(released()).toEqual([]);
+      route({ leaders: ["cpo"], source: "auto" });
+      await next;
+      await vi.waitFor(() => expect(mockQuery).toHaveBeenCalledTimes(1));
     });
 
     test("refused while another leader of the conversation answers: the row and the slot stay its own", async () => {

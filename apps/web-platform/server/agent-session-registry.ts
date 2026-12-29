@@ -31,6 +31,7 @@ import type { AgentSession } from "./review-gate";
 import { SessionAbortError, type AbortKind } from "./abort-classifier";
 import { reportSilentFallback } from "./observability";
 import { endApprovedPushRuns, type ApprovedPushEndedBy } from "./approved-push-runs";
+import { leaderTreeSessions } from "./workspace-tree-sessions";
 
 // Anchor process-local maps on globalThis via Symbol.for so the custom server
 // bundle (`dist/server/index.cjs`) and Next.js App Router bundle (`.next/server/**`)
@@ -486,10 +487,13 @@ export function abortAllSessionsForWorkspace(
   for (const [key, session] of activeSessions) {
     const sessionUserId = key.split(":")[0];
     if (userWorkspaces.get(sessionUserId) === workspaceId) {
-      session.copyIsGoing = true;
       session.abort.abort(new SessionAbortError("workspace_membership_revoked"));
     }
   }
+  // #14806: the loop goes by where the user is connected now. This goes by where a session works: only those must not push or
+  // save the copy that is about to go, and it also finds one whose user has switched away. After the loop, so that a session
+  // which the loop reached keeps its reason.
+  for (const s of leaderTreeSessions(workspaceId)) s.stop(false);
 }
 
 /** True while ANY registered session exists for `userId` (legacy lineage). */
@@ -501,12 +505,12 @@ export function hasRegisteredSessionForUser(userId: string): boolean {
   return false;
 }
 
-/** True while ANY registered session is bound to `workspaceId` (any member). */
+/** True while ANY registered session is bound to `workspaceId` (any member), or a leader's session works in its copy. */
 export function hasRegisteredSessionForWorkspace(workspaceId: string): boolean {
   for (const key of activeSessions.keys()) {
     if (userWorkspaces.get(key.split(":")[0]) === workspaceId) return true;
   }
-  return false;
+  return leaderTreeSessions(workspaceId).length > 0;
 }
 
 export const SESSION_DRAIN_MAX_MS = 5_000;

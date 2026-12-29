@@ -42,6 +42,14 @@ export function workspaceTreeSessions(workspaceId: string): readonly WorkspaceTr
   return [...(byWorkspace.get(norm(workspaceId)) ?? [])];
 }
 
+/** Starts the key of a leader's session (`server/agent-runner.ts`). */
+export const LEADER_TREE_KEY_PREFIX = "leader:";
+
+/** The leader sessions among them: the ones that a disconnect stops and waits for. Concierge sessions: #14951. */
+export function leaderTreeSessions(workspaceId: string): readonly WorkspaceTreeSession[] {
+  return workspaceTreeSessions(workspaceId).filter((s) => s.key.startsWith(LEADER_TREE_KEY_PREFIX));
+}
+
 /** Waits until every session registered now has left. `false` when one is still there at `maxMs`. */
 export async function waitForWorkspaceTreeSessions(workspaceId: string, maxMs: number): Promise<boolean> {
   const entries = [...(byWorkspace.get(norm(workspaceId)) ?? [])];

@@ -1,4 +1,4 @@
-import { withRpcDeadline } from "@/lib/supabase/rpc-deadline";
+import { queryErrorCode, withRpcDeadline } from "@/lib/supabase/rpc-deadline";
 import { getServiceClient } from "@/lib/supabase/service";
 import { mirrorWarnWithDebounce } from "./observability";
 import { idHashPrefix } from "./workspace-tree-erasure-ledger";
@@ -43,7 +43,7 @@ async function attempt(workspaceId: string): Promise<{ ok: true; atMs: number | 
       getServiceClient().from("workspaces").select("repo_disconnected_at").eq("id", workspaceId).maybeSingle(),
       ATTEMPT_DEADLINE_MS,
     );
-    if (error) return { ok: false, code: error.code || "no-code" };
+    if (error) return { ok: false, code: queryErrorCode(error) };
     const at = (data as { repo_disconnected_at: string | null } | null)?.repo_disconnected_at ?? null;
     const atMs = at === null ? null : Date.parse(at);
     return atMs === null || Number.isFinite(atMs) ? { ok: true, atMs } : { ok: false, code: "unparseable" };

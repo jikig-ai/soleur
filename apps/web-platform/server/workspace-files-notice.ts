@@ -1,4 +1,4 @@
-import { withRpcDeadline } from "@/lib/supabase/rpc-deadline";
+import { queryErrorCode, withRpcDeadline } from "@/lib/supabase/rpc-deadline";
 import type { SupabaseLike } from "./current-workspace-id";
 import { mirrorWarnWithDebounce } from "./observability";
 
@@ -6,7 +6,7 @@ import { mirrorWarnWithDebounce } from "./observability";
 type ConversationRead = {
   select: (columns: string) => {
     eq: (column: string, value: string) => {
-      maybeSingle: () => PromiseLike<{ data: { created_at: string } | null; error: { code?: string } | null }>;
+      maybeSingle: () => PromiseLike<{ data: { created_at: string } | null; error: { code?: string; message?: string } | null }>;
     };
   };
 };
@@ -44,7 +44,7 @@ export async function workspaceFilesNotice(args: {
       conversations.select("created_at").eq("id", conversationId).maybeSingle(),
       READ_DEADLINE_MS,
     );
-    if (error) code = error.code || "no-code";
+    if (error) code = queryErrorCode(error);
     createdAtMs = Date.parse(data?.created_at ?? "");
   } catch (err) {
     // Reported below by name only: the text of a database error can hold the id.
