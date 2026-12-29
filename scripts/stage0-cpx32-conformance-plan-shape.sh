@@ -101,6 +101,8 @@ if re.search(r'^\s*direction\s*=\s*"in"', tf_text, re.M):
     errors.append("inbound_firewall_rule_forbidden")
 if re.search(r'^\s*provisioner\s+"', tf_text, re.M):
     errors.append("provisioner_forbidden")
+if re.search(r'^\s*module\s+"', tf_text, re.M):
+    errors.append("child_module_forbidden")
 if re.search(r'soleur-web-platform([^a-z0-9-]|$)|soleur-web-2|soleur-private|10\.0\.1\.|workspaces_luks', tf_text + "\n" + ci_text):
     errors.append("prod_reference_forbidden")
 if len(ci_text.encode("utf-8")) >= 8192:

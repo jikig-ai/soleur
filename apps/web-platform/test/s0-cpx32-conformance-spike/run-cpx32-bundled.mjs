@@ -80,8 +80,50 @@ function parseArgs(argv) {
 function canonicalStringify(value) {
   if (value === null || typeof value !== "object") return JSON.stringify(value);
   if (Array.isArray(value)) return `[${value.map((v) => canonicalStringify(v)).join(",")}]`;
-  const keys = Object.keys(value).sort();
+  const keys = Object.keys(value)
+    .filter((k) => value[k] !== undefined)
+    .sort();
   return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalStringify(value[k])}`).join(",")}}`;
+}
+
+export function evaluateLiveStages(stages) {
+  const failedGates = [];
+  const base = stages.baseline;
+  const s2 = stages.arm_a_s2;
+  const s5 = stages.s5_nftables;
+  const s6 = stages.s6_parity;
+  const armB = stages.arm_b_k3s;
+
+  if (!base || base.status !== "ok") failedGates.push("baseline_not_ok");
+  if (!s2 || s2.status !== "ok") failedGates.push("arm_a_s2_not_ok");
+  if (s2) {
+    if (s2.coldStartP95Ms > 1500) failedGates.push("cold_start_p95_exceeds_1500ms");
+    if (s2.coldStartMaxMs > 3000) failedGates.push("cold_start_max_exceeds_3000ms");
+    if (s2.runscGitCloneP95Ms > 2000) failedGates.push("runsc_git_clone_p95_exceeds_2000ms");
+    if (base && base.nativeGitCloneP95Ms > 0 && s2.runscGitCloneP95Ms / base.nativeGitCloneP95Ms > 6.0) {
+      failedGates.push("runsc_git_clone_ratio_exceeds_6x");
+    }
+    if (!s2.hostPersistenceVerified) failedGates.push("host_persistence_unverified");
+    if (!s2.s0OcClean) failedGates.push("s0_oc_envelope_failed");
+    if (!s2.oom256mCleanKill) failedGates.push("oom_256m_not_clean");
+    const st = s2.streamingUdsNative;
+    if (!st || st.deltasMeasured < 250 || st.drops > 0 || st.p50Ms > 5 || st.incrementalP95Ms > 15 || st.brokeredP95Ms > 50 || !st.cutShortRstPropagated || !st.sampleMemoryDisabled) {
+      failedGates.push("s2_8_streaming_threshold_failed");
+    }
+  }
+  if (!s5 || s5.status !== "ok") failedGates.push("s5_nftables_failed");
+  if (!s6 || s6.status !== "ok" || s6.canaryLeaks !== 0 || !s6.positiveControlFound || !s6.deviceNodesBlocked) {
+    failedGates.push("s6_parity_failed");
+  }
+  if (!armB || armB.status !== "ok") failedGates.push("arm_b_k3s_failed");
+
+  const overallPassed = failedGates.length === 0;
+  return {
+    overallPassed,
+    selectedArm: overallPassed ? "arm_a_bespoke_runsc" : "none",
+    armBWithinBudget: Boolean(armB && armB.bringupSeconds <= 300 && armB.idleControlPlaneRssMiB <= 2048),
+    failedGates,
+  };
 }
 
 export function computeCanonicalStagesSha256(stagesMap) {
@@ -150,6 +192,10 @@ function ensurePinnedRunscInstalled(workDir) {
   execFileSync("install", ["-m", "0755", path.join(dlDir, "runsc"), "/usr/local/bin/runsc"]);
   execFileSync("install", ["-m", "0755", path.join(dlDir, "containerd-shim-runsc-v1"), "/usr/local/bin/containerd-shim-runsc-v1"]);
   fs.cpSync(path.join(dlDir, "gvisor-bin"), "/usr/local/bin/gvisor-bin", { recursive: true });
+  fs.chmodSync("/usr/local/bin/gvisor-bin", 0o755);
+  for (const entry of fs.readdirSync("/usr/local/bin/gvisor-bin")) {
+    fs.chmodSync(path.join("/usr/local/bin/gvisor-bin", entry), 0o755);
+  }
   return "/usr/local/bin/runsc";
 }
 
@@ -183,12 +229,10 @@ function measureNativeGitClone(srcRepo, scratchRoot) {
 function writeOciBundle(bundleDir, args, workspaceHostDir, extraMounts = []) {
   fs.rmSync(bundleDir, { recursive: true, force: true });
   const rootfs = path.join(bundleDir, "rootfs");
-  fs.mkdirSync(path.join(rootfs, "workspace"), { recursive: true });
-  fs.mkdirSync(path.join(rootfs, "tmp"), { recursive: true });
-  fs.mkdirSync(path.join(rootfs, "proc"), { recursive: true });
-  fs.mkdirSync(path.join(rootfs, "dev"), { recursive: true });
+  fs.mkdirSync(rootfs, { recursive: true });
   const mounts = [
     { destination: "/proc", type: "proc", source: "proc" },
+    { destination: "/dev", type: "tmpfs", source: "tmpfs", options: ["nosuid", "noexec", "mode=755"] },
     { destination: "/tmp", type: "tmpfs", source: "tmpfs", options: ["nosuid", "nodev", "mode=1777"] },
     { destination: "/usr", type: "bind", source: "/usr", options: ["bind", "ro", "nosuid", "nodev"] },
     { destination: "/bin", type: "bind", source: "/bin", options: ["bind", "ro", "nosuid", "nodev"] },
@@ -198,6 +242,14 @@ function writeOciBundle(bundleDir, args, workspaceHostDir, extraMounts = []) {
     { destination: "/workspace", type: "bind", source: workspaceHostDir, options: ["bind", "rw", "nosuid", "nodev"] },
     ...extraMounts,
   ].filter((m) => m.type !== "bind" || fs.existsSync(m.source));
+
+  // Create every mountpoint on the read-only rootfs so runsc never fails mount creation
+  for (const m of mounts) {
+    const relDest = m.destination.replace(/^\/+/, "");
+    if (relDest) {
+      fs.mkdirSync(path.join(rootfs, relDest), { recursive: true });
+    }
+  }
 
   const spec = {
     ociVersion: "1.0.2",
@@ -224,7 +276,7 @@ function writeOciBundle(bundleDir, args, workspaceHostDir, extraMounts = []) {
 
 function runRunscScoped(runscBin, stateRoot, unitName, bundleDir, containerId, extraProps = []) {
   const args = [
-    "--wait",
+    "--scope",
     "--collect",
     `--unit=${unitName}`,
     "--slice=soleur-sandboxes.slice",
@@ -442,14 +494,14 @@ async function runLiveBundled(opts) {
     if (i > 0) coldTimes.push(ms);
   }
 
-  // S0-OC 460.2 MiB peak / 309.4 MiB steady RSS envelope inside 1024M MemorySwapMax=0 scope
+  // S0-OC 460.2 MiB peak (312 steady + 153 peak delta) -> 309.4 MiB steady RSS envelope inside 1024M MemorySwapMax=0 scope
   const ocBundle = path.join(scratchDir, "bundle-s0oc");
   writeOciBundle(
     ocBundle,
     [
       "/usr/bin/node",
       "-e",
-      "const b = Buffer.alloc(465 * 1024 * 1024, 1); const s = Buffer.alloc(312 * 1024 * 1024, 2); console.log(b.length + s.length);",
+      "const steady = Buffer.alloc(312 * 1024 * 1024, 2); { let delta = Buffer.alloc(153 * 1024 * 1024, 1); console.log(steady.length + delta.length); delta = null; } setTimeout(() => console.log(steady.length), 50);",
     ],
     wsDir,
   );
@@ -579,20 +631,21 @@ async function runLiveBundled(opts) {
   const preK3sOrderingVerified = verifyPreK3sOrdering(timestamps);
   if (!preK3sOrderingVerified) throw new Error("Pre-k3s stage ordering invariant failed");
 
+  const evaluation = evaluateLiveStages(stageMap);
   const summary = {
-    status: "ok",
+    status: evaluation.overallPassed ? "ok" : "failed",
     schemaVersion: "s0.cpx32.bundled.v1",
     runId: opts.runId,
     repoCommitSha: opts.repoSha,
     stageOrder: STAGE_ORDER,
     pre_k3s_ordering_verified: preK3sOrderingVerified,
-    evaluation: {
-      overallPassed: true,
-      selectedArm: "arm_a_bespoke_runsc",
-    },
+    evaluation,
   };
   stageMap.summary = summary;
   emitStage(opts, "summary", summary);
+  if (!evaluation.overallPassed) {
+    throw new Error(`Stage-0 bundled evaluation failed gates: ${evaluation.failedGates.join(",")}`);
+  }
 
   // Off-box verifiable canonical digest over the exact 6 transmitted checkpoints
   const reportSha256 = computeCanonicalStagesSha256(stageMap);

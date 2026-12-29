@@ -86,5 +86,75 @@ describe("Stage-0 upstream supply-chain pins and bundled scripts", () => {
     ]);
     expect(parsed.s5DryRun).toContain("soleur_stage0_egress_out");
     expect(parsed.armBDryRun).toContain(UPSTREAM_PINS.k3sBinaryAmd64.sha256);
+
+    // Sync-check gVisor SHA-256 constants in run-cpx32-bundled.mjs too
+    const runnerSrc = fs.readFileSync(path.join(SPIKE_DIR, "run-cpx32-bundled.mjs"), "utf8");
+    expect(runnerSrc).toContain(UPSTREAM_PINS.gvisorArchiveX86_64.sha256);
+    expect(runnerSrc).toContain(UPSTREAM_PINS.runscBinaryX86_64.sha256);
+    expect(runnerSrc).toContain(UPSTREAM_PINS.containerdShimRunscV1X86_64.sha256);
+    expect(runnerSrc).toContain(UPSTREAM_PINS.gvisorSentryX86_64.sha256);
+    expect(runnerSrc).toContain('"--scope"');
+    expect(runnerSrc).not.toContain('"--wait"');
+  });
+
+  it("evaluateLiveStages fails closed on threshold breach and canonical digest skips undefined", async () => {
+    const mod = (await import("./run-cpx32-bundled.mjs")) as {
+      computeCanonicalStagesSha256: (m: Record<string, unknown>) => string;
+      evaluateLiveStages: (s: Record<string, unknown>) => {
+        overallPassed: boolean;
+        selectedArm: string;
+        failedGates: string[];
+      };
+    };
+    const passingStages = {
+      baseline: { status: "ok", nativeGitCloneP95Ms: 250 },
+      arm_a_s2: {
+        status: "ok",
+        coldStartP95Ms: 220,
+        coldStartMaxMs: 400,
+        runscGitCloneP95Ms: 900,
+        hostPersistenceVerified: true,
+        s0OcClean: true,
+        oom256mCleanKill: true,
+        streamingUdsNative: {
+          deltasMeasured: 250,
+          drops: 0,
+          p50Ms: 2.1,
+          incrementalP95Ms: 4.0,
+          brokeredP95Ms: 14.0,
+          cutShortRstPropagated: true,
+          sampleMemoryDisabled: true,
+        },
+      },
+      s5_nftables: { status: "ok" },
+      s6_parity: {
+        status: "ok",
+        canaryLeaks: 0,
+        positiveControlFound: true,
+        deviceNodesBlocked: true,
+      },
+      arm_b_k3s: { status: "ok", bringupSeconds: 120, idleControlPlaneRssMiB: 900 },
+    };
+    const okEval = mod.evaluateLiveStages(passingStages);
+    expect(okEval.overallPassed).toBe(true);
+    expect(okEval.selectedArm).toBe("arm_a_bespoke_runsc");
+    expect(okEval.failedGates).toEqual([]);
+
+    const slowEval = mod.evaluateLiveStages({
+      ...passingStages,
+      arm_a_s2: {
+        ...passingStages.arm_a_s2,
+        coldStartP95Ms: 2000,
+        streamingUdsNative: { ...passingStages.arm_a_s2.streamingUdsNative, incrementalP95Ms: 19 },
+      },
+    });
+    expect(slowEval.overallPassed).toBe(false);
+    expect(slowEval.selectedArm).toBe("none");
+    expect(slowEval.failedGates).toContain("cold_start_p95_exceeds_1500ms");
+    expect(slowEval.failedGates).toContain("s2_8_streaming_threshold_failed");
+
+    expect(mod.computeCanonicalStagesSha256({ a: 1, b: undefined })).toBe(
+      mod.computeCanonicalStagesSha256({ a: 1 }),
+    );
   });
 });

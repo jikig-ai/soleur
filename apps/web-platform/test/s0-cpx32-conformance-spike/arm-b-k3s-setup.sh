@@ -58,6 +58,10 @@ if [[ ! -x /usr/local/bin/containerd-shim-runsc-v1 ]]; then
   assert_fixture_dir "${WORK_DIR}"
   cp -a "${WORK_DIR}/gvisor-bin" /usr/local/bin/gvisor-bin
 fi
+# Always verify installed gVisor binaries fail-closed even when pre-installed by Stage 2
+verify_sha256 "${RUNSC_SHA256}" /usr/local/bin/runsc
+verify_sha256 "${SHIM_SHA256}" /usr/local/bin/containerd-shim-runsc-v1
+verify_sha256 "${GVISOR_KERNEL_BIN_SHA256}" /usr/local/bin/gvisor-bin/gvisor_sentry
 
 # 2. Configure containerd 2.x (config-v3.toml.tmpl, native for k3s v1.35+) + v2 fallback
 cat > /var/lib/rancher/k3s/agent/etc/containerd/config-v3.toml.tmpl <<'EOF'
