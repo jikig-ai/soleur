@@ -3360,7 +3360,14 @@ describe("#7393 G — credentials_required corpus baseline", () => {
   // `soleur-inngest` `tls-health` (`tls_proto=TLSv1.3 tls_kex=X25519MLKEM768`) and `ci-deploy` `pqc_inngest_kex_probe` rows.
   // NO SUBSTITUTE: Better Stack Logs exposes no unauthenticated read surface, and no public endpoint exposes private-network
   // `10.0.1.40:8443` TLS KEX negotiation without SSH. Genuine.
-  const BASELINE_DECLARED_PROBES = 132;
+  // 132 -> 133 on 2026-12-29 (Ref #12870, PR #14870; origin/main at 132): the new entry is
+  // `2026-12-27-feat-web1-worktree-flush-and-unflushed-count-plan.md`. PLACEMENT: a correctly-indented child of its
+  // `discoverability_test:` sub-block, value on one line. TRUTH: the probe
+  // (`bash scripts/worktree-flush-status.sh --self-test`) reads the deploy script's log lines from Better Stack Logs via
+  // BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD} from Doppler soleur/prd_terraform; run with them it prints FLUSH_STATUS_OK.
+  // NO SUBSTITUTE: Better Stack Logs exposes no unauthenticated read surface, and no public endpoint shows those lines.
+  // Genuine.
+  const BASELINE_DECLARED_PROBES = 133;
 
   test("G1 the number of plans declaring credentials_required equals the baseline", () => {
     const plansDir = join(import.meta.dir, "..", "..", "..", "knowledge-base", "project", "plans");

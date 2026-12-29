@@ -62,8 +62,9 @@ on:
       - "apps/web-platform/server/egress-forwarder.ts"
       - "apps/web-platform/server/egress-adapters/iron-proxy/**"
       - "apps/web-platform/server/credential-broker/**"
-      # The rows compute the vend approval hash with these two.
+      # The rows compute the vend approval hash with these, and the hook reads a REST write's body with the second (#14892).
       - "apps/web-platform/server/approval/canonical.ts"
+      - "apps/web-platform/server/approval/vend-rest-body.ts"
       - "apps/web-platform/server/approval/tools.ts"
       # Review B1 / PR-3d3a: the session rows take the client trust/proxy env, sandbox config, network arm, and held-line builder from production.
       - "apps/web-platform/server/agent-env.ts"
@@ -377,7 +378,7 @@ jobs:
       # (sudo -n), builds the hook bundle, and runs session-rows.ts. EGRESS_MEASURE_REQUIRE_REAL=1: a P-c row with no token
       # fails instead of skipping. xtrace is never on here; the token is masked before anything else runs.
       - name: Session rows (the production chain, end to end)
-        # Above measure.test.sh's own deadlines (480 s, then 500 s); the rows take about 70 s.
+        # Above measure.test.sh's own deadlines (480 s, then 500 s); 43 rows took about 140 s on 2026-12-28.
         timeout-minutes: 12
         env:
           EGRESS_MEASURE_GITHUB_TOKEN: ${{ github.token }}

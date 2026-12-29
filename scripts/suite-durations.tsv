@@ -889,6 +889,7 @@ tests/scripts/weakness-miner	7386	measured
 tests/scripts/web-host-birth-gate	1905	measured
 tests/scripts/web-host-replace-gate	6236	measured
 tests/scripts/web-platform-plan-time-data	991	measured
+tests/scripts/web-worktree-flush-workflow	1729	floor
 tests/scripts/web1-ac2-wire-proof	1723	floor
 tests/scripts/web1-host-quiesce-workflow	1723	floor
 tests/scripts/web1-host-replace-workflow	1723	floor

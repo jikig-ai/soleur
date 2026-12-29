@@ -55,25 +55,11 @@ Q1_REQUIRED = {
     "verified_at",
 }
 
-Q2_REQUIRED = {
-    "weights_unchanged",
-    "old_web1_weight",
-    "web2_weight",
-    "agent_sessions_live",
-    "write_leases_live",
-    "lease_census_includes_web_host_keys",
-    "lease_census_includes_fallback_host_ids",
-    "lease_census_joined_host_identity",
-    "dirty_worktrees",
-    "git_index_locks",
-    "tmp_packs",
-    "gc_pids",
-    "redis_temp_writes",
-    "backup_pending",
-    "overlay_pending",
-    "replication_backlog",
-    "verified_at",
-}
+# unflushed_work and dirty_worktrees both carry the total of the unflushed count (#12870, ADR-358), so "dirty" means "not proven saved in
+# git-data", not only "has uncommitted files". git_index_locks and tmp_packs count only under a root that a running container mounts. All
+# come from `gh workflow run web-worktree-flush.yml` (VERDICT line and totals); its `unknown` is not an integer, so it can never pass.
+# So do the numbers that the total leaves out (FLUSH_COUNT_SIDE_NUMBERS in scripts/lib/flush-count-render.sh): a host with only those left
+# still holds work. #12870 PR 4 relaxes reflog_only_commits and ignored_trees once their owners were told.
 Q2_ZERO_INT_KEYS = (
     "agent_sessions_live",
     "write_leases_live",
@@ -84,8 +70,21 @@ Q2_ZERO_INT_KEYS = (
     "redis_temp_writes",
     "backup_pending",
     "overlay_pending",
+    "reflog_only_commits",
+    "outside_worktrees",
+    "ignored_trees",
+    "unknown_data_entries",
     "replication_backlog",
 )
+Q2_REQUIRED = set(Q2_ZERO_INT_KEYS) | {
+    "weights_unchanged",
+    "old_web1_weight",
+    "web2_weight",
+    "lease_census_includes_web_host_keys",
+    "lease_census_includes_fallback_host_ids",
+    "lease_census_joined_host_identity",
+    "verified_at",
+}
 
 SOLE_TARGET = {
     "B1": "Q3",

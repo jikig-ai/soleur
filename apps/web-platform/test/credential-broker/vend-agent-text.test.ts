@@ -9,8 +9,9 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { VEND_REASONS, VEND_RPC_CODES, VEND_SUBREASONS, safeVendFields, type VendReason } from "@/server/credential-broker/vend-audit-keys";
-import { BROKER_LIVE_PROMPT_ADDENDUM, VEND_AGENT_TEXT, vendAgentText, vendCreateRefusalReason, type VendAgentTextContext } from "@/server/credential-broker/vend-agent-text";
+import { BROKER_LIVE_PROMPT_ADDENDUM, DEFAULT_BRANCH_COMMAND, NEW_COMMITS_COMMAND, OPEN_PR_COMMAND, OPEN_PRS_COMMAND, VEND_AGENT_TEXT, vendAgentText, vendCreateRefusalReason, type VendAgentTextContext } from "@/server/credential-broker/vend-agent-text";
 import { EGRESS_CHAIN_NOTICES, EGRESS_CHAIN_PROMPT_SECTIONS } from "@/server/egress-chain-notice-hook";
+import { buildKbSyncHeldAgentLine } from "@/server/kb-sync-held-agent-line";
 import { isBashCommandBlocked } from "@/server/permission-callback";
 import { VEND_REST_ENDPOINTS } from "@/server/approval/canonical";
 import { vendRestMemberNames, VEND_REST_BODY_CAP_BYTES } from "@/server/approval/vend-rest-body";
@@ -22,6 +23,9 @@ const OUTCOME_WORDS = /(?<!can't be )\bsent\b|\b(executed|delivered|succeeded)\b
 /** infra/lfs-get.sh at its place in the image (CTO O2). */
 const LFS_GET = "/usr/local/lib/soleur/lfs-get <oid> <size> <ext>";
 const SIGNED = "copywriter signed off 2026-12-26";
+/** The way out for a pull request (#14892; signed in the copy deck, 2026-12-29), written out once: every text must carry exactly this. */
+const OPEN_PR =
+  "To open a pull request, push the branch first. If your instructions have the section `GitHub access in this session`, make its two checks next and follow its rules for `<base>` and apostrophes. Then write the description to a file with the Write tool, not with the shell, and run `gh api -X POST repos/{owner}/{repo}/pulls -f title='<title>' -f head='<branch>' -f base='<base>' -F body=@'<file>' --jq .html_url`. The workspace Owner must approve it. If the Owner denies it, tell the user, ask what they want instead, and wait for the answer.";
 const DECK_PATH = resolve(__dirname, "../../../../knowledge-base/product/design/approvals/credential-vend-copy-deck.md");
 
 describe("VEND_REASONS widening (AC-A20)", () => {
@@ -79,7 +83,8 @@ describe("agent text map (AC-A6 exhaustiveness)", () => {
   it("every wait or repeat reason ends the loop (CTO F58)", () => {
     expect(vendAgentText("pending", {})).toMatch(/Tell the user and stop; do not retry in a loop\./);
     expect(vendAgentText("no-approval", {})).toMatch(/stop; do not retry in a loop\./);
-    expect(vendAgentText("no-approval", { afterUsedApproval: true })).toMatch(/If GitHub rejected the first attempt, do not retry it/);
+    expect(vendAgentText("no-approval", { kind: "git-push", afterUsedApproval: true })).toMatch(/If GitHub rejected the first attempt and the cause is not fixed, tell the user .* and stop\. Otherwise .* and stop; retry the same command unchanged only after the Owner decides\.$/);
+    expect(vendAgentText("no-approval", { kind: "rest", afterUsedApproval: true })).toMatch(/If GitHub rejected the first attempt with an HTTP 4xx error and the cause is not fixed, tell the user .* and stop\. .* and stop\. Otherwise .* and stop; retry the same command unchanged only after the Owner decides\.$/);
     expect(vendAgentText("consume-failed", {})).toMatch(/If it fails again for the same command, stop and tell the user\.$/);
   });
 
@@ -96,7 +101,7 @@ describe("agent text map (AC-A6 exhaustiveness)", () => {
       for (const c of [{}, { kind: "rest" }] as const) expect(vendAgentText(reason, c)).toMatch(/Do not change the request or any file it reads: any change needs a new approval\.$/);
       expect(vendAgentText(reason, { kind: "git-push" })).toMatch(/Do not amend, rebase or add commits: /);
     }
-    expect(vendAgentText("graphql-refused", {})).toContain("To open a pull request, tell the user to open it on GitHub for the pushed branch.");
+    expect(vendAgentText("graphql-refused", {})).toContain(OPEN_PR);
     expect(vendAgentText("flag-off", {})).toContain("For a push, use the `github_push_branch` platform tool if it is in your tool list.");
   });
 
@@ -150,7 +155,8 @@ describe("the copy deck's Agent rows, byte for byte (CPO P1)", () => {
   const PRODUCED: ReadonlyArray<[string, VendReason, VendAgentTextContext, ReadonlyArray<"push" | "request">]> = [
     ["no-approval, push", "no-approval", {}, ["push"]],
     ["no-approval, request (CPO AN-E3, 2026-12-27)", "no-approval", {}, ["request"]],
-    ["no-approval, after a used approval", "no-approval", { afterUsedApproval: true }, ["push", "request"]],
+    ["no-approval, after a used approval, push", "no-approval", { afterUsedApproval: true }, ["push"]],
+    ["no-approval, after a used approval, request (#14892, 2026-12-28)", "no-approval", { afterUsedApproval: true }, ["request"]],
     ["pending, push", "pending", {}, ["push"]],
     ["pending, request (CPO AN-E3, 2026-12-27)", "pending", {}, ["request"]],
     ["denied-recently", "denied-recently", { liftsAt: "{time}" }, ["push", "request"]],
@@ -163,7 +169,7 @@ describe("the copy deck's Agent rows, byte for byte (CPO P1)", () => {
     ["session-restart-required", "session-restart-required", { subreason: "web-off" }, ["push", "request"]],
     ["session-restart-required", "session-restart-required", { subreason: "web-off", webAccessSeenOn: true }, ["push", "request"]],
     // CPO P5: the reads-and-writes text; the deck keeps the old row marked superseded (listed below).
-    [`graphql-refused (${SIGNED})`, "graphql-refused", {}, ["push", "request"]],
+    ["graphql-refused (#14892, 2026-12-28)", "graphql-refused", {}, ["push", "request"]],
     ["body-too-large", "body-too-large", {}, ["request"]],
     ["internal", "internal", {}, ["push", "request"]],
     // PR-3e: a read of another repository is forwarded, so the two texts are a push and everything else.
@@ -199,8 +205,8 @@ describe("the copy deck's Agent rows, byte for byte (CPO P1)", () => {
     [`chain-dead (${SIGNED})`, "chain-dead", {}, ["push", "request"]],
     // #13871 (CTO G1-G3; CPO P-a..P-c, 2026-12-10, revised 2026-12-11): `read` is method exactly GET or HEAD.
     [`invalid-action, method-override, read (${SIGNED})`, "invalid-action", { subreason: "method-override", read: true }, ["push", "request"]],
-    [`invalid-action, method-override, write (${SIGNED})`, "invalid-action", { subreason: "method-override", read: false }, ["push", "request"]],
-    [`invalid-action, method-override, write (${SIGNED})`, "invalid-action", { subreason: "method-override" }, ["push", "request"]],
+    ["invalid-action, method-override, write (#14892, 2026-12-28)", "invalid-action", { subreason: "method-override", read: false }, ["push", "request"]],
+    ["invalid-action, method-override, write (#14892, 2026-12-28)", "invalid-action", { subreason: "method-override" }, ["push", "request"]],
     [`not-allowlisted, no-repository (${SIGNED})`, "not-allowlisted", { subreason: "no-repository" }, ["push", "request"]],
     [`not-allowlisted, no-repository (${SIGNED})`, "not-allowlisted", { subreason: "no-repository", read: true }, ["push", "request"]],
     [
@@ -210,13 +216,13 @@ describe("the copy deck's Agent rows, byte for byte (CPO P1)", () => {
       ["push", "request"],
     ],
     [
-      `unclassified, write (${SIGNED})`,
+      "unclassified, write (#14892, 2026-12-28)",
       "unclassified",
       { read: false },
       ["push", "request"],
     ],
     [
-      `unclassified, write (${SIGNED})`,
+      "unclassified, write (#14892, 2026-12-28)",
       "unclassified",
       {},
       ["push", "request"],
@@ -257,7 +263,7 @@ describe("the copy deck's Agent rows, byte for byte (CPO P1)", () => {
   });
 
   it.each(PR3E_REPLACED)("%s is marked superseded by PR-3e", (label) => {
-    expect(agentRows.get(label)).toMatch(/ Superseded by PR-3e \(2026-12-26\): see the next row\.$/);
+    expect(agentRows.get(label)).toMatch(/ Superseded by PR-3e \(2026-12-26\)(?:, whose text was replaced by #14892 \(2026-12-28\))?: see the next row\.$/);
   });
 
   it("the pre-P-d chain-dead row is marked superseded by the CPO P-d row", () => {
@@ -334,8 +340,8 @@ describe("fix round 2 texts (CPO P4, P5, P6)", () => {
     const t = vendAgentText("graphql-refused", { kind: "rest" });
     expect(t).toContain("for reads or for writes");
     expect(t).toContain("`gh api repos/{owner}/{repo}/pulls`");
-    // CPO review P2 (2026-12-11): no `create_pull_request` tool is named; the user opens the pull request on GitHub.
-    expect(t).toMatch(/To open a pull request, tell the user to open it on GitHub for the pushed branch\.$/);
+    // CPO review P2 (2026-12-11): no `create_pull_request` tool is named. #14892: the agent opens it over REST.
+    expect(t.endsWith(` ${OPEN_PR}`)).toBe(true);
     expect(t).not.toContain("create_pull_request");
     expect(t).not.toContain("$");
   });
@@ -427,14 +433,15 @@ describe("#13871 texts (CPO P-a, P-b, P-c, as replaced by the PR-3e rows)", () =
 // names `create_pull_request`, and an approval is said to carry over only when it was not used yet and in this conversation.
 describe("review rulings (CPO P2, P8, P9, P10)", () => {
   const PUSH = "For a push, use the `github_push_branch` platform tool if it is in your tool list.";
-  const OPEN_PR = "To open a pull request, tell the user to open it on GitHub for the pushed branch.";
 
   it("P2: each push or pull-request way out is the fixed sentence", () => {
     expect(vendAgentText("flag-off", { subreason: "off" })).toMatch(new RegExp(`${escape(PUSH)}$`));
     expect(vendAgentText("not-allowlisted", {})).toMatch(/Use a platform tool for this change if one is in your tool list; otherwise tell the user it can't be made from here\.$/);
     expect(vendAgentText("read-not-supported", {})).toMatch(/Use a `github_read_\*` or `github_list_\*` tool if one is in your tool list; otherwise tell the user\.$/);
-    expect(vendAgentText("unclassified", { read: false })).toContain(`${PUSH} ${OPEN_PR}`);
-    expect(vendAgentText("invalid-action", { subreason: "method-override", read: false })).toContain(`${PUSH} ${OPEN_PR}`);
+    // Not "Otherwise": after `OPEN_PR` that would read as "if the Owner approves".
+    const changeEnd = `${PUSH} ${OPEN_PR} If you meant any other change, tell the user this change can't be made from here.`;
+    expect(vendAgentText("unclassified", { read: false }).endsWith(changeEnd)).toBe(true);
+    expect(vendAgentText("invalid-action", { subreason: "method-override", read: false }).endsWith(changeEnd)).toBe(true);
     expect(vendAgentText("approval-unavailable", { subreason: "hash-divergence" })).toMatch(new RegExp(`${escape(PUSH)}$`));
     for (const ctx of [{ subreason: "web-off", webAccessSeenOn: false }, { subreason: "flag-off" }]) {
       expect(vendAgentText("session-restart-required", ctx)).toMatch(new RegExp(`${escape(PUSH)}$`));
@@ -519,7 +526,7 @@ describe("PR-3e: the agent prompt sections, and rules for every text", () => {
   const ALL: string[] = [...SECTIONS.map(([, t]) => t), ...Object.values(EGRESS_CHAIN_NOTICES), ...REFUSALS];
 
   it("the refusal texts are all there: a new text raises this number on purpose", () => {
-    expect(REFUSALS.size).toBe(62);
+    expect(REFUSALS.size).toBe(63);
   });
 
   it("each section equals its block in the deck, and the deck has no other", () => {
@@ -599,6 +606,97 @@ describe("PR-3e: the agent prompt sections, and rules for every text", () => {
     expect(vendAgentText("unclassified", { kind: "rest", read: false })).toContain("If `lfs-get` gave this message, do not run it again: tell the user.");
     // An open session has web tools too, so the text never makes the platform tools the only way.
     expect(EGRESS_CHAIN_NOTICES.refusedOpen).toContain("needs something else from GitHub that your tools can't do");
+  });
+
+  // #14892: `gh pr create` needs GraphQL, so a pull request is opened over REST, on the Owner's card.
+  it("one command opens a pull request, the same in every text, and the card can show what it sends", () => {
+    expect(OPEN_PR).toContain(`\`${OPEN_PR_COMMAND}\``);
+    const naming = ALL.filter((t) => t.includes("repos/{owner}/{repo}/pulls -f title"));
+    // The prompt, and three refusals, each for a push and for a request.
+    expect(naming.length).toBe(7);
+    for (const t of naming) expect(t).toContain(`\`${OPEN_PR_COMMAND}\``);
+    for (const t of ALL) expect(t).not.toContain("tell the user to open it on GitHub");
+    const [method, path] = [/ -X (\S+)/.exec(OPEN_PR_COMMAND)?.[1], / (repos\/\S+)/.exec(OPEN_PR_COMMAND)?.[1]];
+    const endpoint = VEND_REST_ENDPOINTS.find((e) => e.method === method && e.path === `/${path?.replace("{owner}/{repo}", "{repo}")}`);
+    expect(endpoint).toBeDefined();
+    const fields = [...OPEN_PR_COMMAND.matchAll(/ -[fF] ([a-z_]+)=/g)].map((m) => m[1]);
+    expect(fields).toEqual(["title", "head", "base", "body"]);
+    for (const f of [...fields, "draft"]) expect(vendRestMemberNames(endpoint!.path)).toContain(f);
+    // A shell runs text between backticks in `-f body="..."`, so the description only ever comes from a file.
+    expect(OPEN_PR_COMMAND).toContain("-F body=@'<file>'");
+  });
+
+  it("the live section has the agent choose the base and make both checks before it asks the Owner", () => {
+    const bullet = /^- To open a pull request, .*(?:\n {2}.*)*/m.exec(BROKER_LIVE_PROMPT_ADDENDUM)?.[0] ?? "";
+    const at = [DEFAULT_BRANCH_COMMAND, NEW_COMMITS_COMMAND, OPEN_PRS_COMMAND, OPEN_PR_COMMAND].map((c) => bullet.indexOf(`\`${c}\``));
+    expect(at.every((i) => i > 0), JSON.stringify(at)).toBe(true);
+    expect([...at].sort((a, b) => a - b)).toEqual(at);
+    // The rules that protect an approval. An edit of the text and the deck together would pass the comparison with the deck.
+    for (const rule of [
+      "`<base>` is the branch the user wants the changes to go into, if they named one, or else the default branch: ",
+      "Before you push, if you can see locally that the branch has no commits that `origin/<base>` lacks, do not push:",
+      "In the commands of these two checks only, write `#`, `&`, `+`, `;`, `{` and `}` in a branch name as `%23`, `%26`, `%2B`, `%3B`, `%7B` and `%7D`.",
+      "must print a number above 0. A 0 means there is nothing to open: tell the user and stop.",
+      "If one has your `<base>`, it is already open: give the address to the user and stop.",
+      "If one has another base and the user did not name a base, give the address to the user and ask before you go on.",
+      "write the description to a file with the Write tool, not with the shell.",
+      "Keep the single quotes, and write an apostrophe inside them as `'\\''`.",
+      "The first run opens no pull request: it shows an approval card.",
+      "Tell the user it is waiting for the Owner, and stop.",
+      "After the Owner approves, run the exact same command once more, and do not change the file before that.",
+      "If that run is refused and the output names the Owner or Soleur, it is a Soleur message: follow it.",
+      "If GitHub itself rejects that run with an HTTP 4xx error, tell the user what GitHub said and stop: do not run it again until the cause is fixed and the user asks.",
+      "If there is no answer, or an HTTP 5xx error, the pull request may be open: make the second check again.",
+      "If that check prints no pull request into your `<base>`, tell the user and ask before you run the command again.",
+      "If the Owner denies it, tell the user, ask what they want instead, and wait for the answer.",
+    ]) expect(bullet).toContain(rule);
+  });
+
+  // The session row proves these against a stub; here a swap of the two branches, or a second filter, is seen without it.
+  it("the two checks ask GitHub for what the branch adds to the base, and for its open pull requests into every base", () => {
+    expect(NEW_COMMITS_COMMAND).toContain("/compare/<base>...<branch>'");
+    expect(OPEN_PRS_COMMAND).toContain("/pulls?head={owner}%3A<branch>'");
+    expect(OPEN_PRS_COMMAND).toContain(".base.ref");
+  });
+
+  it("every name in a push command is in single quotes: a branch may be called `fix$(pwd)`", () => {
+    const pushes = ALL.flatMap((t) => [...t.matchAll(/`git push origin ([^`]*)`/g)].map((m) => m[1]));
+    expect(pushes.length).toBeGreaterThan(3);
+    for (const p of pushes) expect(p.replace(/'[^']*'/g, "")).not.toContain("<");
+  });
+
+  // Soleur's refusals reach `gh` as HTTP 403 as well: the prompt tells the agent to know them by these two names.
+  it("every refusal names the Owner or Soleur", () => {
+    for (const reason of Object.keys(VEND_AGENT_TEXT) as (keyof typeof VEND_AGENT_TEXT)[]) {
+      for (const kind of ["git-push", "rest"] as const) {
+        for (const afterUsedApproval of [false, true]) expect(vendAgentText(reason, { kind, afterUsedApproval })).toMatch(/\bOwner\b|\bSoleur\b/);
+      }
+    }
+  });
+
+  it("no command puts a colon before a value: gh reads `:owner`, `:repo` and `:branch` as placeholders", () => {
+    for (const text of ALL) expect(text).not.toMatch(/:<[a-z]+>/);
+    // Every value of the three commands is inside single quotes: `$(...)` is valid in a branch name.
+    for (const c of [NEW_COMMITS_COMMAND, OPEN_PRS_COMMAND, OPEN_PR_COMMAND]) expect(c.replace(/'[^']*'/g, "")).not.toContain("<");
+  });
+
+  it("the live section replaces what earlier sections say about opening a pull request", () => {
+    // Shared with sessions whose broker is off, where it is true, so it is overridden here and not edited.
+    const held = buildKbSyncHeldAgentLine({ heldFiles: 2, checkedAt: "2026-12-28T00:00:00Z", route: "registered", runner: "cc" });
+    expect(held).toContain("After the push, the user opens the pull request for that branch on GitHub.");
+    const opening = BROKER_LIVE_PROMPT_ADDENDUM.split("\n")[1];
+    expect(opening).toMatch(/This replaces any earlier statement that .*that you can't open a pull request, that you should offer ready-to-paste text instead of opening one, or that the user opens it on GitHub after a push, or that/);
+    expect(opening).toContain("any earlier example that uses `gh issue view` or `gh pr create`");
+  });
+
+  it("no-approval after a used approval: both kinds are told of the new card first, because a repeat always files one", () => {
+    const text = (kind: "git-push" | "rest") => vendAgentText("no-approval", { kind, afterUsedApproval: true });
+    for (const kind of ["rest", "git-push"] as const) {
+      expect(text(kind)).toContain("It does not cover a second attempt, so a new approval card is now in this conversation. If GitHub rejected the first attempt");
+      // A denial blocks the same request for an hour, also after the cause is fixed.
+      expect(text(kind)).toContain("the Owner can leave the new card undecided until it is fixed, and stop.");
+    }
+    expect(text("rest")).toContain("If the first attempt ended in any other way, including an HTTP 5xx error or no answer, read what is on GitHub now: if the change is there, tell the user it is already done and that the Owner can deny the new card, and stop.");
   });
 
   it("every deck row that is not superseded is signed: none says a sign-off is owed", () => {

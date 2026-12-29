@@ -121,6 +121,7 @@ declare -A ALLOW=(
   [".github/workflows/apply-web-platform-infra.yml"]="hint-only: betterstack-query.sh references are remediation text inside ::error:: strings (e.g. :3664)"
   [".github/workflows/build-inngest-bootstrap-image.yml"]="hint-only: _ptr evidence strings embed the query recipe for the operator (:741,:743)"
   [".github/workflows/scheduled-zot-restart-loop.yml"]="hint-only: references live in remediation printf blocks; BETTERSTACK_QUERY_* env there feeds betterstack-ingest-probe.sh (the write probe) and, since #7521, the fill-rate probe step, which reads rows only through scripts/followthroughs/zot-fill-rate-probe.sh (envelope-anchored, its own entry below)"
+  ["scripts/lib/flush-count-render.sh"]="hint-only: flush_count_next prints the query for a person to run; the reader of the rows is scripts/worktree-flush-status.sh, which selects on the decoded SYSLOG_IDENTIFIER (deploy_messages)"
   ["scripts/registry-heartbeat-poll.sh"]="hint-only: the reference sits inside a diagnostic heredoc listing reproduce commands (:203)"
   ["scripts/followthroughs/l3-probe-armed-6438.sh"]="hint-only: 'Diagnose:' echo string (:125); the probe reads the Better Stack REST API, not query output"
   ["scripts/followthroughs/web2-standby-soak-6459.sh"]="hint-only: 'Diagnose:' echo string (:156); the soak reads the Better Stack REST API status, not query output"
