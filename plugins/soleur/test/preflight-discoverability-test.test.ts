@@ -3353,7 +3353,13 @@ describe("#7393 G — credentials_required corpus baseline", () => {
   // Logs via BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD} from Doppler soleur/prd_terraform. NO SUBSTITUTE: Better Stack
   // Logs exposes no unauthenticated read surface, and no public endpoint proves live web-1/web-2 host-local private-network
   // TLS floor rows without SSH; a source grep proves only that the emitter exists. Genuine.
-  const BASELINE_DECLARED_PROBES = 131;
+  // 131 -> 132 on 2026-12-27 (Ref #14081, PR #14408 semantic-rebase planning correction; origin/main at 131): the new entry is
+  // `2026-12-18-feat-webhook-loopback-narrowing-plan.md`. PLACEMENT: a correctly-indented
+  // child of its `discoverability_test:` sub-block, value on one line. TRUTH: the probe reads
+  // `SOLEUR_WEBHOOK_TLS_HEALTH` from Better Stack Logs using Doppler `soleur/prd_terraform`
+  // query credentials. NO SUBSTITUTE: no unauthenticated warehouse or public host-health read
+  // surface exists, and a source grep is not live evidence. Genuine.
+  const BASELINE_DECLARED_PROBES = 132;
 
   test("G1 the number of plans declaring credentials_required equals the baseline", () => {
     const plansDir = join(import.meta.dir, "..", "..", "..", "knowledge-base", "project", "plans");
