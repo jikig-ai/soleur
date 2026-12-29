@@ -1341,4 +1341,4 @@ states are in `plugins/soleur/skills/ship/references/queue-mode.md`, which owns 
 
 **Reopen the values** when the line "Waiting N seconds before trying again" appears in the checkout of three or more jobs of the same `ci.yml` run: that points to healthy fetches being ended. Nothing watches for this automatically. The plan has one manual read of the first 20 runs after the merge (AC7).
 
-**Revert recipe.** `git revert` the squash commit. The values are pinned in the four workflows, in `scripts/probe-merge-group-coverage.sh` and in `scripts/ci-push-dedupe.test.sh`, so a change to one place alone is red. No C4 change.
+**Revert recipe.** `git revert` the squash commit. The values are pinned in the four workflows, in `scripts/probe-merge-group-coverage.sh`, in `scripts/ci-push-dedupe.test.sh` and in Test 12 of `plugins/soleur/test/required-checks-canonical-parity.test.sh`, so a change to one place alone is red. No C4 change.
