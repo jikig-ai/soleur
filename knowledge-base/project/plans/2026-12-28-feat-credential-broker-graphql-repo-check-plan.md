@@ -396,7 +396,7 @@ does not change: the hook inlines `graphql`, and no other server code imports it
 
 - **PR 1:** `apps/web-platform/test/dockerfile-gh-install.test.ts`
 - **PR 3:** `apps/web-platform/test/infra/egress-chain/graphql-reach.mjs`, `apps/web-platform/test/infra/egress-chain/capture-gh-queries.sh`,
-  `apps/web-platform/test/credential-broker/fixtures/gh-2.108.0-queries.json`
+  `apps/web-platform/test/credential-broker/fixtures/gh-queries.json`
 - **PR 4:** `apps/web-platform/server/credential-broker/graphql-fields.ts`, `apps/web-platform/server/credential-broker/graphql-read.ts`,
   `apps/web-platform/server/credential-broker/request-checks.ts`, `apps/web-platform/test/credential-broker/graphql-read.test.ts`, the MIT notice
   of `graphql` beside the hook bundle, a CLO attestation in `knowledge-base/legal/audits/`
