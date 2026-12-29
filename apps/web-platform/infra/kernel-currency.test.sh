@@ -114,8 +114,18 @@ ok "budget: replace worst case ($((PRE_POLL_S + 60 + WORST)) s) fits timeout-min
 WORST_B=$((DS + G + 2 * (SL + CM) + 3 * RQ))
 ok "budget: bastion strict deadline ($DS s) is at least the web deadline ($D s)" "$([[ "$DS" -ge "$D" ]]; echo $?)"
 ok "budget: bastion birth worst case ($((PRE_POLL_S + 60 + WORST_B)) s) fits timeout-minutes $TB" "$([[ $((PRE_POLL_S + 60 + WORST_B)) -le $((TB * 60)) ]]; echo $?)"
-# Bastion replace (#12879): the birth's budget plus 60 s for the destroy that precedes the create.
-ok "budget: bastion replace worst case ($((PRE_POLL_S + 60 + 60 + WORST_B)) s) fits timeout-minutes $TBR" "$(if [[ $((PRE_POLL_S + 60 + 60 + WORST_B)) -le $((TBR * 60)) ]]; then echo 0; else echo 1; fi)"
+# Bastion replace (#12879): the birth's budget plus 60 s for the destroy that precedes the create, plus the connector
+# check after READY (#12868 PR 1), whose own timeout-minutes bounds it.
+CNM=$(awk '/^        id: connector$/{f=1;next} f&&/^      - name:/{exit} f&&/^        timeout-minutes: [0-9]+$/{print $2; exit}' "$BRWF")
+[[ "$CNM" =~ ^[0-9]+$ ]] || harness "budget operand CNM unreadable ('$CNM')"
+WORST_R=$((PRE_POLL_S + 60 + 60 + WORST_B + CNM * 60))
+ok "budget: bastion replace worst case ($WORST_R s, $CNM min of it the connector check) fits timeout-minutes $TBR" "$(if [[ "$WORST_R" -le $((TBR * 60)) ]]; then echo 0; else echo 1; fi)"
+# The check's own worst case (its header): reads until the poll limit, one gap, a last read, the settle, one more read.
+CNL="$DIR/../../../scripts/lib/bastion-boot-verify.sh"
+read -r CP CGAP CSET < <(sed -nE 's/^_BBV_CN_POLL_S=([0-9]+) _BBV_CN_TRIES=[0-9]+ _BBV_CN_GAP_S=([0-9]+) _BBV_CN_SETTLE_S=([0-9]+)$/\1 \2 \3/p' "$CNL")
+for v in CP CGAP CSET; do [[ "${!v}" =~ ^[0-9]+$ ]] || harness "budget operand $v unreadable ('${!v}')"; done
+CNW=$((CP + CGAP + 80 + CSET + 80))
+ok "budget: the connector check's worst case ($CNW s) ends before its step's $CNM min" "$(if [[ "$CNW" -lt $((CNM * 60)) ]]; then echo 0; else echo 1; fi)"
 ok "budget: the replace job's timeout is the birth's plus one destroy minute ($TB + 1 = $TBR)" "$(if [[ "$TBR" -eq $((TB + 1)) ]]; then echo 0; else echo 1; fi)"
 
 # ── Raw-template structural rows ───────────────────────────────────────────────────────────────

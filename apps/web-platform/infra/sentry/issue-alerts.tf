@@ -4114,3 +4114,36 @@ resource "sentry_alert" "repo_binding_recheck" {
   }
 }
 
+# bastion_tunnel_connector_warning (#12868 PR 1): the bastion's cloudflared connector did not start, started without a
+# web host it should reach, or has no connector id. The boot goes on, so the host reads READY and nothing else reports it.
+# These five stages are failure-only, so value = 0 pages the first event of any group. NEVER list `tunnel_connector` or
+# `tunnel_origin_probe`: both are info events of a healthy boot. It pages (ActiveMembers) because deploys and SSH use this
+# tunnel (CTO ruling 2026-12-29). frequency_minutes 65 is used by no other rule
+# (sentry-bastion-tunnel-connector-alert-op-contract.test.ts checks it).
+resource "sentry_alert" "bastion_tunnel_connector_warning" {
+  organization      = var.sentry_org
+  name              = "bastion tunnel connector: start warning"
+  enabled           = true
+  frequency_minutes = 65
+  monitor_ids       = [data.sentry_project_issue_stream_monitor.web_platform.id]
+
+  trigger_conditions = [
+    { event_frequency_count = { interval = "1h", value = 0 } },
+  ]
+
+  action_filters = [
+    {
+      logic_type = "any-short"
+      conditions = [
+        { tagged_event = { key = "stage", match = "in", value = "tunnel_connector_install,tunnel_connector_probe,tunnel_connector_start,tunnel_connector_id,tunnel_connector_degraded" } },
+      ]
+      actions = [
+        { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
+      ]
+    },
+  ]
+
+  lifecycle {
+    ignore_changes = [environment]
+  }
+}

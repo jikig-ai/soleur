@@ -46,6 +46,8 @@
 #   $GITHUB_STEP_SUMMARY  one line stating what actually happened to the host (never a claim the
 #                         power-off arm did not achieve)
 #
+# bastion_connector_verify <since> <server-id> <pre-ids>: the replace route's connector check after READY; its header has the rule.
+#
 # _bbv_poweroff <pre-ids> (also called on its own by the job's cancelled-path step): powers off the one
 # soleur-bastion OUTSIDE the pre-apply id set; sets _BBV_POWEROFF=powered_off|absent|old_untouched|
 # refused_no_preids|refused_connector_guard|failed; returns 0 unless it failed or refused. The set is
@@ -156,7 +158,7 @@ _bbv_poweroff() {  # <pre-ids>: power off the one soleur-bastion outside the pre
     _BBV_POWEROFF=refused_connector_guard
     return 1
   fi
-  _BBV_ADVICE="The connector guard did not refuse server ${_BBV_SERVER_ID} in this run. Read its status; if it is not off, confirm that web-2's connector is still live, then power it off on the owner's typed go (bastion-host.md 'Powering the bastion off to pass the guard' has the reads and the command)."
+  _BBV_ADVICE="The connector guard did not refuse server ${_BBV_SERVER_ID} in this run. Read its status; if it is not off, confirm that web-2's connector is live, then power it off on the owner's typed go (bastion-host.md 'Powering the bastion off to pass the guard' has the reads and the command)."
   resp="$(_bbv_call POST "https://api.hetzner.cloud/v1/servers/${_BBV_SERVER_ID}/actions/poweroff")"
   code="${resp##*$'\n'}"
   if [[ "$code" != 201 && "$code" != 200 ]]; then
@@ -403,4 +405,104 @@ bastion_boot_verify() {
   echo "$recovery"
   _bbv_file_alert "$label" "$poweroff_note" "$route"
   return 1
+}
+
+# bastion_connector_verify <boot-trail-since-epoch> <server-id|unread> <pre-ids>   # 0 proven or not a holder, 1 not proven
+# The replace route's own check after READY (#12868 PR 1, ruled by the CTO agent 2026-12-29): the first boot warns and goes on
+# when its tunnel connector does not start, so READY says nothing about it. It never powers the host off and files no
+# issue: a connector on fewer origins still serves deploy., so a power-off would remove working redundancy. Proven is, for
+# this server and since the anchor, twice about 30 s apart (events arrive late):
+#   - a tunnel_origin_probe event whose detail ends `missing=none` (more than one is fine: the host's sender retries);
+#   - a connector id in the identity project, sent after any tunnel_connector_id warning;
+#   - no tunnel_connector_install, _probe, _start or _degraded event. One of these ends the check at once.
+# With one committed holder the bastion runs no connector (`not_a_holder`). An unreadable lock, server id, event page or
+# identity is not proven, and is said to be unread. Worst case 295 s, inside the step's timeout-minutes 5: 20 s lookup, reads until
+# 90 s, one gap, one read of 80 s, 30 s, one read of 80 s. kernel-currency.test.sh counts the step in the job's budget.
+# Outputs: connector_result=proven|not_a_holder|failed|unread and one summary line. Only 8 characters of the id are printed.
+_BBV_CN_POLL_S=90 _BBV_CN_TRIES=7 _BBV_CN_GAP_S=15 _BBV_CN_SETTLE_S=30
+bastion_connector_verify() {
+  local since="${1:-}" sid="${2:-}" pre="${3:-}" root expected="" t0=$SECONDS try passed=0 LC_ALL=C
+  root="${GITHUB_WORKSPACE:-$(cd "${_BBV_DIR}/../.." 2>/dev/null && pwd)}"
+  _BBV_CN_STATE=unread _BBV_CN_WHY=""
+  # shellcheck source=scripts/tunnel-connector-census.sh
+  if ! expected="$(source "${root}/scripts/tunnel-connector-census.sh" 2>/dev/null \
+      && connector_holders_expected "${root}/apps/web-platform/infra/tunnel-connector-holders.lock")" || [[ ! "$expected" =~ ^[1-9][0-9]*$ ]]; then
+    _BBV_CN_WHY="tunnel-connector-holders.lock did not read"
+  elif [[ "$expected" -eq 1 ]]; then
+    echo "bastion-boot-verify: connector check: one committed holder, so soleur-bastion runs no tunnel connector (not_a_holder)."
+    _bbv_cn_record not_a_holder "- connector: one committed holder, so soleur-bastion runs no tunnel connector."
+    return 0
+  elif [[ ! "$since" =~ ^[1-9][0-9]{0,11}$ ]]; then
+    _BBV_CN_WHY="the run anchor is missing or malformed"
+  elif [[ ! "$sid" =~ ^[1-9][0-9]{0,11}$ ]] && ! { _bbv_preids_ok "$pre" && _bbv_lookup "$pre" && sid="$_BBV_SERVER_ID"; }; then
+    # Never bound by the host name alone: the web-platform DSN is public, and an earlier bastion had the same name.
+    _BBV_CN_WHY="the new server's id did not read"
+  else
+    for ((try = 1; try <= _BBV_CN_TRIES; try++)); do
+      _bbv_cn_read "$since" "$sid" "$root"
+      echo "bastion-boot-verify: connector check ${try}: ${_BBV_CN_STATE} (${_BBV_CN_WHY})"
+      if [[ "$_BBV_CN_STATE" == proven ]]; then
+        [[ "$passed" -eq 0 ]] || break
+        passed=1; sleep "$_BBV_CN_SETTLE_S"; try=$((_BBV_CN_TRIES - 1)); continue
+      fi
+      if [[ "$_BBV_CN_STATE" == failed || "$passed" -eq 1 ]] || ((SECONDS - t0 >= _BBV_CN_POLL_S)); then break; fi
+      [[ "$try" -eq "$_BBV_CN_TRIES" ]] || sleep "$_BBV_CN_GAP_S"
+    done
+  fi
+  if [[ "$_BBV_CN_STATE" == proven ]]; then
+    echo "bastion-boot-verify: connector PROVEN on server ${sid}: ${_BBV_CN_WHY}"
+    _bbv_cn_record proven "- connector: **PROVEN** — server ${sid}: ${_BBV_CN_WHY}"
+    return 0
+  fi
+  [[ "$_BBV_CN_STATE" == unread ]] || _BBV_CN_STATE=failed
+  echo "::error::bastion-boot-verify: host READY and running, connector not proven (${_BBV_CN_STATE}): ${_BBV_CN_WHY}. Nothing was powered off. Leave soleur-bastion running and read bastion-host.md 'The tunnel connector'. If the next replace is refused, its way out is 'Powering the bastion off to pass the guard', a separate act on the owner's typed go."
+  _bbv_cn_record "$_BBV_CN_STATE" "- connector: **NOT PROVEN** (${_BBV_CN_STATE}) — the host is READY and running: ${_BBV_CN_WHY}. Nothing was powered off."
+  return 1
+}
+_bbv_cn_record() {  # <connector_result> <summary line>
+  [[ -z "${GITHUB_OUTPUT:-}" ]] || printf 'connector_result=%s\n' "$1" >> "$GITHUB_OUTPUT"
+  [[ -z "${GITHUB_STEP_SUMMARY:-}" ]] || printf '%s\n' "$2" >> "$GITHUB_STEP_SUMMARY"
+}
+
+# _bbv_cn_read <since> <server-id> <workspace>: one reading of both Sentry projects. Sets _BBV_CN_STATE (proven, pending,
+# failed, unread) and _BBV_CN_WHY. The identity is read by the replace guard's own reader, run as a command and never sourced.
+_bbv_cn_read() {
+  local since="$1" sid="$2" gate="$3/tests/scripts/lib/bastion-host-replace-gate.sh" resp code body out kind warn text id at
+  _BBV_CN_STATE=unread
+  resp="$(bc_curl bastion-boot-verify 'Authorization:Bearer :SENTRY_ACTIONS_RO_TOKEN' -- -sS --max-time 15 --retry 1 --retry-max-time 20 -w '\n%{http_code}' \
+    "https://de.sentry.io/api/0/organizations/jikigai-eu/events/?query=$(printf '%s' "project:web-platform stage:[tunnel_origin_probe,tunnel_connector_install,tunnel_connector_probe,tunnel_connector_start,tunnel_connector_degraded,tunnel_connector_id] host_name:soleur-bastion host_id:${sid}" | jq -sRr @uri)&statsPeriod=2h&dataset=errors&per_page=100&sort=-timestamp&field=timestamp&field=stage&field=host_name&field=host_id&field=detail" 2>/dev/null)" || true
+  code="${resp##*$'\n'}"; body="${resp%$'\n'*}"
+  if [[ "$code" != 200 ]] || ! jq -e '.data | arrays' <<<"$body" >/dev/null 2>&1; then
+    _BBV_CN_WHY="the boot events did not read (HTTP ${code:-000}, or no data array)"; return 0
+  fi
+  # `<kind> <epoch of the newest id warning, or 0> <text>`; the query's own conditions are checked again on every row.
+  out="$(jq -r --arg sid "$sid" --argjson since "$since" '
+    def t: .timestamp | sub("\\.[0-9]+"; "") | sub("(\\+00:00|Z)$"; "Z") | fromdateiso8601;
+    def text: (.detail // "") | tostring | gsub("[^A-Za-z0-9 .,:=_-]"; "") | .[0:200];
+    if (.data | length) >= 100 then "unread 0 a full page of events, so an older one may be missing"
+    elif [.data[] | (.stage, .host_name, .host_id, .timestamp)] | any(. == null) then "unread 0 an event lacks a column"
+    else [.data[] | select(.host_name == "soleur-bastion" and (.host_id | tostring) == $sid and t >= $since)]
+      | ([.[] | select(.stage == "tunnel_connector_id") | t] | max // 0) as $warn
+      | ([.[] | select(.stage | IN("tunnel_connector_install", "tunnel_connector_probe", "tunnel_connector_start", "tunnel_connector_degraded"))][0]) as $bad
+      | ([.[] | select(.stage == "tunnel_origin_probe") | text | select(test(" missing=none *$"))][0]) as $ok
+      | if $bad != null then "failed 0 \($bad.stage): \($bad | text)"
+        elif $ok != null then "ok \($warn) \($ok)" else "pending 0 no tunnel_origin_probe event yet" end end' <<<"$body" 2>/dev/null)" || out=""
+  read -r kind warn text <<<"$out"
+  case "$kind" in
+    failed | pending | unread) _BBV_CN_STATE="$kind"; _BBV_CN_WHY="$text"; return 0 ;;
+    ok) ;;
+    *) _BBV_CN_WHY="the boot events did not parse"; return 0 ;;
+  esac
+  if ! out="$(timeout 45 "${BASH:-/usr/bin/bash}" "$gate" sent-id "$sid")"; then
+    _BBV_CN_WHY="the connector id did not read (the cause line above names it)"; return 0
+  fi
+  id="${out%% *}" at="${out#* }"
+  if [[ "$out" == none ]]; then _BBV_CN_STATE=pending; _BBV_CN_WHY="no connector id sent yet"; return 0; fi
+  if [[ ! "$id" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ || ! "$at" =~ ^[1-9][0-9]{0,11}$ ]]; then
+    _BBV_CN_WHY="the connector id did not parse"; return 0
+  fi
+  if ((at < since || at <= warn)); then
+    _BBV_CN_STATE=pending; _BBV_CN_WHY="no connector id sent after the run anchor and the last tunnel_connector_id warning"; return 0
+  fi
+  _BBV_CN_STATE=proven; _BBV_CN_WHY="connector ${id:0:8}, ${text}"
 }

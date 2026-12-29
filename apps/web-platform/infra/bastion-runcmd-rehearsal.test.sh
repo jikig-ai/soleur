@@ -126,6 +126,9 @@ JF_DENIED=10.0.1.30                                    # a private address outsi
 CONN_SH="$DIR/bastion-connector.sh"
 ORIGINS_LOCK="$DIR/bastion-connector-origins.lock"
 ORIGIN_ELEMS="$(grep -vE '^[[:space:]]*(#|$)' "$ORIGINS_LOCK" | sed 's/:/ . /' | paste -sd, - | sed 's/,/, /g')"
+# (#12868 PR 1) web-1's var.web_hosts address on :9443, as local.bastion_deploy_origin derives it.
+DEPLOY_ORIGIN="$(sed -nE 's/^    "web-1" = \{.*private_ip = "([0-9.]+)".*/\1:9443/p' "$DIR/variables.tf")"
+case "$DEPLOY_ORIGIN" in *.*.*.*:9443) : ;; *) printf 'HARNESS: web-1 private_ip not read from variables.tf\n' >&2; exit 2 ;; esac
 CONN_TOKEN="BrhTunnelTok3n-synthesized-0000"   # synthesized; never a live value
 # C1's unroutable addresses (a prohibit route each, checked on boot): the release host's pin and every origin.
 C1_GITHUB_IP=192.0.2.1
@@ -555,8 +558,8 @@ def events(path, src, hostid, port=None):
             if b.get("message") != MSG:
                 why.append("message %r" % b.get("message"))
             # `warning` belongs to the first beat (#13113) and the first marker post (#13157) alone.
-            # (#12867 C-a) and the connector's four warning stages (C1), never fatal.
-            if b.get("level") not in (("warning",) if t.get("stage") in ("heartbeat_first_beat", "kernel_marker_first_post", "tunnel_connector_install", "tunnel_connector_probe", "tunnel_connector_start", "tunnel_connector_id") else ("info", "fatal")):
+            # (#12867 C-a, #12868) and the connector's five warning stages (C1), never fatal.
+            if b.get("level") not in (("warning",) if t.get("stage") in ("heartbeat_first_beat", "kernel_marker_first_post", "tunnel_connector_install", "tunnel_connector_probe", "tunnel_connector_degraded", "tunnel_connector_start", "tunnel_connector_id") else ("info", "fatal")):
                 why.append("level %r" % b.get("level"))
             if not t.get("stage"):
                 why.append("no stage tag")
@@ -1442,10 +1445,10 @@ selftest_preds
 render() { # <template> <egress-sh> <out.yml> [sentry_ingest_host] [heartbeat path]
   assert_fixture_dir "$WORK"
   local inputs
-  inputs="$(printf '{ host_name="soleur-bastion", sentry_dsn="%s", sentry_ingest_host="%s", private_ip="10.0.1.70", host_ssh_ed25519_private_key=file("%s"), host_ssh_ed25519_public_key=trimspace(file("%s")), bastion_egress_sh=file("%s"), bastion_heartbeat_env_b64=base64encode("HEARTBEAT_URL=https://%s%s\\n"), bastion_heartbeat_sh=file("%s"), bastion_kernel_marker_sh=file("%s"), bastion_kernel_marker_env_b64=base64encode("LOGS_TOKEN=%s\\nLOGS_INGEST_URL=https://%s/\\n"), bastion_betterstack_ingest_host="%s", bastion_jump_log_sh=file("%s"), bastion_hostkey_proof_sh=file("%s"), bastion_permitopen="%s", bastion_jump_set="%s", ssh_source_ip="%s", jump_authorized_key=trimspace(file("%s")), bastion_tunnel_connector=%s, bastion_tunnel_token_env_b64=%s, bastion_connector_sh=file("%s"), bastion_connector_origin_elems="%s", bastion_webhook_tls_ca_b64=%s, bastion_identity_dsn="%s" }' \
+  inputs="$(printf '{ host_name="soleur-bastion", sentry_dsn="%s", sentry_ingest_host="%s", private_ip="10.0.1.70", host_ssh_ed25519_private_key=file("%s"), host_ssh_ed25519_public_key=trimspace(file("%s")), bastion_egress_sh=file("%s"), bastion_heartbeat_env_b64=base64encode("HEARTBEAT_URL=https://%s%s\\n"), bastion_heartbeat_sh=file("%s"), bastion_kernel_marker_sh=file("%s"), bastion_kernel_marker_env_b64=base64encode("LOGS_TOKEN=%s\\nLOGS_INGEST_URL=https://%s/\\n"), bastion_betterstack_ingest_host="%s", bastion_jump_log_sh=file("%s"), bastion_hostkey_proof_sh=file("%s"), bastion_permitopen="%s", bastion_jump_set="%s", ssh_source_ip="%s", jump_authorized_key=trimspace(file("%s")), bastion_tunnel_connector=%s, bastion_tunnel_token_env_b64=%s, bastion_connector_sh=file("%s"), bastion_connector_origin_elems="%s", bastion_deploy_origin="%s", bastion_webhook_tls_ca_b64=%s, bastion_identity_dsn="%s" }' \
     "$DSN" "${4:-$INGEST}" "$WORK/k/hk" "$WORK/k/hk.pub" "$2" "$HB_HOST" "${5:-$HB_PATH}" "$BEAT_SH" "$BKM_SH" "$LOGS_TOKEN" "$LOGS_HOST" "$LOGS_HOST" \
     "$BJL_SH" "$PROOF_SH" "$(printf '%s:22 ' "${JUMP_TARGETS[@]}" | sed 's/ $//')" "$(printf '%s, ' "${JUMP_TARGETS[@]}" | sed 's/, $//')" "$SSH_SOURCE_IP" "$WORK/k/jf.pub" \
-    "${RENDER_CONN:-false}" "$([ "${RENDER_CONN:-false}" = true ] && printf 'base64encode("TUNNEL_TOKEN=%s\\n")' "$CONN_TOKEN" || printf '""')" "$CONN_SH" "$ORIGIN_ELEMS" \
+    "${RENDER_CONN:-false}" "$([ "${RENDER_CONN:-false}" = true ] && printf 'base64encode("TUNNEL_TOKEN=%s\\n")' "$CONN_TOKEN" || printf '""')" "$CONN_SH" "$ORIGIN_ELEMS" "$DEPLOY_ORIGIN" \
     "$([ "${RENDER_CONN:-false}" = true ] && printf 'filebase64("%s")' "$WORK/pki/wtls.pem" || printf '""')" \
     "$([ "${RENDER_CONN:-false}" = true ] && printf 'https://fixtureidkey0@%s/222' "${4:-$INGEST}")")"
   # RENDER_MAP_EDIT: a sed expression over the map, set only by the raw-script check's RED control.
@@ -2617,8 +2620,8 @@ assert_C1() { # (#12867 C-a, CTO Q2) the connector-on render, degraded: no relea
            tunnel_connector_probe ssh_listen "$ST_COMPLETE" "$ST_READY" "count:$ST_READY=1" \
          && pred warning "$RD/capture-boot.log" "$SRC" "$HID" tunnel_connector_install why=fetch \
          && pred warning_is "$RD/capture-boot.log" "$SRC" "$HID" tunnel_connector_probe "$C1_PROBE_WANT" \
-         && pred absent "$RD/capture-boot.log" "$SRC" "$HID" tunnel_connector_start tunnel_connector)"
-  rk "stages: tunnel_connector_install warning (why=fetch), egress_load, tunnel_connector_probe warning (its detail exactly why=unreachable and every origins-lock line in order; STAGE=tunnel_origin_probe), fresh_boot_ready once, no start or id event" $? "$out"
+         && pred absent "$RD/capture-boot.log" "$SRC" "$HID" tunnel_connector_start tunnel_connector tunnel_origin_probe tunnel_connector_degraded)"
+  rk "stages: tunnel_connector_install warning (why=fetch), egress_load, tunnel_connector_probe warning (its detail exactly why=unreachable and every origins-lock line in order; STAGE=tunnel_origin_probe), fresh_boot_ready once, no pass record, start or id event" $? "$out"
   rk "soleur-cloudflared.service inactive and not enabled" "$(grep -qx 'inactive disabled' "$RD/f/c1unit.out"; echo $?)" "$(rf c1unit.out)"
   out="$(python3 - "$RD/f/c1rules.out" "$ORIGIN_ELEMS" <<'PY' 2>&1
 import re, sys

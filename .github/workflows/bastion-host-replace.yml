@@ -83,7 +83,7 @@ jobs:
     permissions:
       contents: read
       issues: write  # bastion-boot-verify files the not-ready alert issue
-    # Budget: the birth's 60 plus one minute for the destroy (kernel-currency suite's bastion rows).
+    # Budget: the birth's 60 plus one minute for the destroy; the connector step's 5 fit inside (kernel-currency suite's bastion rows).
     timeout-minutes: 61
     steps:
       # Q-R6: a branch dispatch is a RED refusal, never a skipped (green-looking) job. The environment's
@@ -309,9 +309,9 @@ jobs:
           fi
           # F8 (#12867 C-a, Guard 4): never destroy the sole live tunnel connector. Pin none (recovery) reads nothing; otherwise
           # the census (CF_API_TOKEN through this step's DOPPLER_TOKEN, as DR-1), the pin as the bastion's server, and its latest
-          # sent connector id (SENTRY_ACTIONS_RO_TOKEN). Inert while the bastion sends no id and one connector is live.
+          # sent connector id (SENTRY_ACTIONS_RO_TOKEN). With two committed holders and one live connector, a bastion that sent no id is refused unless it is provably not the live one.
           if ! bastion_connector_guard_live bastion "$EXPECTED_ID"; then
-            echo "::error::bastion-host-replace F8 ABORTED: the replace would take down the only live tunnel connector, or a read it needs failed; the ABORT line above names which. NOTHING HAS BEEN DESTROYED."
+            echo "::error::bastion-host-replace F8 ABORTED: the replace would take down the only live tunnel connector, or the live one may be the bastion's own, or a read it needs failed; the ABORT line above names which. NOTHING HAS BEEN DESTROYED."
             exit 1
           fi
           # C2 (#12867 J-a, R4): grades the saved plan itself; the contract is tests/scripts/lib/jump-holder-gate.sh's header.
@@ -506,7 +506,7 @@ jobs:
           set -uo pipefail
           # shellcheck source=scripts/lib/bastion-boot-verify.sh
           source "${GITHUB_WORKSPACE}/scripts/lib/bastion-boot-verify.sh" || {
-            echo "::error::could not load scripts/lib/bastion-boot-verify.sh — the boot was not read and the replacement was NOT powered off (apply outcome ${APPLY_OUTCOME:-unknown}). Power it off in the Hetzner console now."
+            echo "::error::could not load scripts/lib/bastion-boot-verify.sh — the boot was not read and the replacement was NOT powered off (apply outcome ${APPLY_OUTCOME:-unknown}). Power it off only after the checks in bastion-host.md 'Powering the bastion off to pass the guard'."
             exit 1
           }
           rc=0
@@ -531,7 +531,7 @@ jobs:
           # shellcheck source=scripts/lib/bastion-boot-verify.sh
           source "${GITHUB_WORKSPACE}/scripts/lib/bastion-boot-verify.sh" || {
             echo "result=failed" >> "$GITHUB_OUTPUT"
-            echo "::error::could not load scripts/lib/bastion-boot-verify.sh — the replacement was NOT powered off. Power it off in the Hetzner console now."
+            echo "::error::could not load scripts/lib/bastion-boot-verify.sh — the replacement was NOT powered off. Power it off only after the checks in bastion-host.md 'Powering the bastion off to pass the guard'."
             exit 1
           }
           # The library's own verdict on both arms (Q-R7): a refusal (refused_no_preids / refused_connector_guard) is not a failure.
@@ -568,6 +568,26 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           echo "::notice title=bastion-pin::server ${SERVER_ID}, fingerprint ${fp}, private IP ${ip}"
 
+      # READY says nothing about the tunnel connector: the first boot warns and goes on when it does not start. After the pin
+      # is recorded, and never a power-off (CTO ruling 2026-12-29, #12868 PR 1); kernel-currency.test.sh counts its 5 minutes.
+      - name: Verify the tunnel connector (the host stays up whatever it finds)
+        id: connector
+        if: ${{ !cancelled() && steps.verify.outcome == 'success' }}
+        timeout-minutes: 5
+        env:
+          BOOT_TRAIL_SINCE: ${{ steps.boot_anchor.outputs.epoch }}
+          PRE_IDS: ${{ steps.toctou.outputs.pre_ids }}
+          SERVER_ID: ${{ steps.verify.outputs.server_id }}
+          SENTRY_ACTIONS_RO_TOKEN: ${{ secrets.SENTRY_ACTIONS_RO_TOKEN }}
+        run: |
+          set -uo pipefail
+          # shellcheck source=scripts/lib/bastion-boot-verify.sh
+          source "${GITHUB_WORKSPACE}/scripts/lib/bastion-boot-verify.sh" || {
+            echo "::error::could not load scripts/lib/bastion-boot-verify.sh: the host is READY and running, and its tunnel connector was not checked."
+            exit 1
+          }
+          bastion_connector_verify "${BOOT_TRAIL_SINCE:-}" "${SERVER_ID:-}" "${PRE_IDS:-}"
+
       - name: Dispatch summary
         id: summary
         # No working-directory: Require main refuses before the checkout, when that directory does not exist.
@@ -589,6 +609,8 @@ jobs:
           CANCEL_COMMENT_TARGET: ${{ steps.cancel_poweroff.outputs.comment_target }}
           CANCEL_COMMENT_RESULT: ${{ steps.cancel_poweroff.outputs.comment_result }}
           CANCEL_POWEROFF: ${{ steps.cancel_poweroff.outputs.result }}
+          CONNECTOR_OUTCOME: ${{ steps.connector.outcome }}
+          CONNECTOR_RESULT: ${{ steps.connector.outputs.connector_result }}
         run: |
           # The power-off line states what the library REPORTED, never what it was meant to do.
           case "${POWEROFF_RESULT}" in
@@ -597,10 +619,10 @@ jobs:
             old_untouched) po="Not ready: the only soleur-bastion is the pre-apply server; it was left untouched (the apply did not replace it)." ;;
             refused_no_preids) po="**power-off REFUSED: the pre-apply id set was missing or malformed.** Check the Hetzner project for which soleur-bastion is this run's." ;;
             refused_connector_guard) po="**power-off REFUSED by connector guard: the replacement was left running to protect the sole live tunnel connector.** Do NOT power it off until web-2's connector is live." ;;
-            failed) po="**power-off FAILED — the replacement may be running.** Power it off in the Hetzner console now (Servers > soleur-bastion > Power > Power off)." ;;
+            failed) po="**power-off FAILED — the replacement may be running.** Power it off only after the checks in bastion-host.md 'Powering the bastion off to pass the guard'." ;;
             not_needed) po="Ready: no power-off was needed." ;;
             "") po="Power-off: no verdict recorded (boot-verify did not run to completion)." ;;
-            *) po="**power-off: UNKNOWN verdict (boot-verify recorded a result this summary does not map) — the replacement may be running.** Power it off in the Hetzner console now." ;;
+            *) po="**power-off: UNKNOWN verdict (boot-verify recorded a result this summary does not map) — the replacement may be running.** Power it off only after the checks in bastion-host.md 'Powering the bastion off to pass the guard'." ;;
           esac
           if [[ -n "${CANCEL_COMMENT_RESULT}" ]]; then
             COMMENT_TARGET="${CANCEL_COMMENT_TARGET}"
@@ -620,10 +642,20 @@ jobs:
             old_untouched) po="Cancelled: only the pre-apply soleur-bastion exists; it was left untouched." ;;
             refused_no_preids) po="**power-off after a cancel REFUSED: the pre-apply id set was missing or malformed, so nothing was powered off.** Check the Hetzner project for which soleur-bastion is this run's." ;;
             refused_connector_guard) po="**power-off after a cancel REFUSED by connector guard: the replacement was left running to protect the sole live tunnel connector.** Do NOT power it off until web-2's connector is live." ;;
-            failed) po="**power-off FAILED after a cancel — the replacement may be running.** Power it off in the Hetzner console now." ;;
+            failed) po="**power-off FAILED after a cancel — the replacement may be running.** Power it off only after the checks in bastion-host.md 'Powering the bastion off to pass the guard'." ;;
             "") ;;
-            *) po="**power-off after a cancel: UNKNOWN verdict (the cancel step recorded a result this summary does not map) — the replacement may be running.** Power it off in the Hetzner console now." ;;
+            *) po="**power-off after a cancel: UNKNOWN verdict (the cancel step recorded a result this summary does not map) — the replacement may be running.** Power it off only after the checks in bastion-host.md 'Powering the bastion off to pass the guard'." ;;
           esac
+          # The tunnel connector, after a READY only. Anything but a green step with a known result is not proven, and red below.
+          cn="" cn_bad=""
+          if [[ "${APPLY_OUTCOME}/${VERIFY_OUTCOME}" == success/success ]]; then
+            case "${CONNECTOR_OUTCOME}/${CONNECTOR_RESULT}" in
+              success/proven) cn="Connector: proven (the connector line above names its origins)." ;;
+              success/not_a_holder) cn="Connector: none expected (one committed holder)." ;;
+              *) cn_bad="host READY and running, connector not proven (check outcome '${CONNECTOR_OUTCOME:-empty}', result '${CONNECTOR_RESULT:-none}')"
+                 cn="**${cn_bad}.** Leave soleur-bastion running and read bastion-host.md 'The tunnel connector'." ;;
+            esac
+          fi
           # The next dispatch (Q-R7). Nothing is read when the run stopped before the plan, and a READY
           # replacement needs none; a passed rehearsal names the real run; otherwise it comes from a FRESH read (the API and `terraform state list`).
           if [[ "${PLAN_OUTCOME:-skipped}" == skipped ]]; then
@@ -631,6 +663,7 @@ jobs:
           elif [[ "${APPLY_OUTCOME}/${VERIFY_OUTCOME}" == success/success ]]; then
             [[ "${SERVER_ID:-}" =~ ^[0-9]+$ ]] || SERVER_ID=unread
             next="next dispatch: none needed — the replacement is READY as server ${SERVER_ID}; the next replace pins that id."
+            [[ -z "${cn_bad}" ]] || next="next dispatch: none until the connector is settled (the line above); the next replace pins server ${SERVER_ID}."
           elif [[ "${PLAN_ONLY}/${PLAN_OUTCOME}/${RUN_STATUS}" == true/success/success ]]; then
             next="next dispatch: the real run, with the confirm value this summary prints above."
           else
@@ -654,8 +687,9 @@ jobs:
             echo "- outcome: ${RUN_STATUS} (plan_only: ${PLAN_ONLY}; apply outcome: ${APPLY_OUTCOME:-none}; boot-verify outcome: ${VERIFY_OUTCOME:-none})"
             echo "- reason: $(printf '%s' "${REASON:-n/a}" | tr -d '<>`' | tr '\r\n' '  ')"
             echo ""
-            echo "A green run means: the pinned plan applied AND the replacement reported fresh_boot_ready after this run's anchor. It does NOT mean monitored: read the live state with the status form of the runbook bastion-host.md, Heartbeat (it wraps apps/web-platform/infra/arm-heartbeats.sh --status soleur-bastion-prd). The bastion's live roles are listed in bastion-host.md (#12867)."
+            echo "A green run means: the pinned plan applied AND the replacement reported fresh_boot_ready after this run's anchor AND, with two or more committed connector holders, its tunnel connector was proven. It does NOT mean monitored: read the live state with the status form of the runbook bastion-host.md, Heartbeat (it wraps apps/web-platform/infra/arm-heartbeats.sh --status soleur-bastion-prd). The bastion's live roles are listed in bastion-host.md (#12867)."
             [[ "${PLAN_ONLY}" == true ]] || echo "${po}"
+            [[ -z "${cn}" ]] || echo "${cn}"
             [[ -z "${cm}" ]] || echo "${cm}"
             echo ""
             echo "- ${next//::error::/}"
@@ -669,14 +703,14 @@ jobs:
             exit 1
           fi
           case "${APPLY_OUTCOME}/${VERIFY_OUTCOME}" in
-            success/success) ;;
+            success/success) if [[ -n "${cn_bad}" ]]; then echo "::error::${cn_bad}. Nothing was powered off; read bastion-host.md 'The tunnel connector'."; exit 1; fi ;;
             */failure) ;;
             skipped/skipped) echo "::notice::no apply ran (an earlier step failed or the run was cancelled); this is not a verdict on the host. ${next}" ;;
             success/*)
               if [[ "${CANCEL_POWEROFF}" == refused_connector_guard ]]; then
-                echo "::error::apply succeeded, boot-verify did not reach a verdict (outcome '${VERIFY_OUTCOME}'), and connector guard REFUSED power-off — do NOT power it off in the Hetzner console until web-2's connector is live; read the runbook"; exit 1
+                echo "::error::apply succeeded, boot-verify did not reach a verdict (outcome '${VERIFY_OUTCOME}'), and connector guard REFUSED power-off — do NOT power it off until web-2's connector is live; read the runbook"; exit 1
               fi
-              echo "::error::apply succeeded but boot-verify did not reach a verdict (outcome '${VERIFY_OUTCOME}') — the replacement is UNVERIFIED and may be running; power it off in the Hetzner console and read the runbook"; exit 1 ;;
+              echo "::error::apply succeeded but boot-verify did not reach a verdict (outcome '${VERIFY_OUTCOME}') — the replacement is UNVERIFIED and may be running; power it off only after the checks in bastion-host.md 'Powering the bastion off to pass the guard'"; exit 1 ;;
             cancelled/*) echo "::warning::apply was cancelled mid-flight — inspect Terraform state and the Hetzner project before any re-dispatch. ${po} ${next}" ;;
             *) echo "::error::unrecognised outcome pair '${APPLY_OUTCOME}/${VERIFY_OUTCOME}' — do not treat this run as verified"; exit 1 ;;
           esac

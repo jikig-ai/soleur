@@ -924,6 +924,33 @@ live at merge. The mechanics are in the F8 header of `tests/scripts/lib/bastion-
 - **Accepted false refusals.** web-2's connector restarted after the bastion was created, and the bastion has no id in 72 h.
   The runbook's power-off opens it when the live id was seen beside the bastion's 24 h apart; otherwise only by an
   owner-accepted trial, judged by a deploy dial with the power-on approved beforehand. Also: a web host replace refuses on
-  an entry without conns even when the one readable live connector is the bastion's.
+  an entry without conns even when the one readable live connector is the bastion's. And: a listed entry without one readable
+  id (`?` in the guard's `run_at` line) may be the live connector listed again, so its start reads `unread` and a bastion
+  replace refuses although the start it did read was early enough.
 
 No C4 change: the guard already read Cloudflare, Hetzner and Sentry.
+
+## Addendum — 2026-12-29 (#12868 step 4, PR 1) — the bastion's connector starts on `deploy.`'s origin alone
+
+Ruled by CTO agent, 2026-12-29 (the plan's start rule, and the two forks in the PR's `decision-challenges.md`). This amends the
+2026-12-07 connector addendum. The code is live at merge; the running bastion follows it from its next replace.
+
+- **Origins for every web host.** The bastion's connector may reach the `:9443` of every key in `var.web_hosts`, not web-1's
+  alone, so a per-host `deploy-<key>.` rule can name any of them. The list still never reads the jump holder.
+- **The start rule.** Before, every origin had to answer or the connector stayed off, so a web host being replaced could keep the
+  bastion's connector off. Now it starts when the origin behind `deploy.` (`DEPLOY_ORIGIN`) answers and verifies; any other
+  origin may be down. An origin that answers with a wrong certificate still keeps it off.
+- **The boot records it once.** `tunnel_origin_probe` (info) when every origin answered, `tunnel_connector_degraded` (warning)
+  when one was missing.
+- **A Sentry rule pages on the five warning stages.** "bastion tunnel connector: start warning" emails `issue_owners` with
+  `ActiveMembers`: the host reads READY either way, so nothing else reports a connector that did not start.
+- **The replace route proves the connector after READY.** With two or more committed holders, a green run also needs the probe
+  record with `missing=none` and a connector id sent by the new server. A connector that is not proven makes the run red. It
+  never powers the host off and files no issue: a connector on fewer origins still serves `deploy.`. The birth route does not
+  run this check.
+- **A web host replace asks one more question** when the bastion has no id in 72 h: did the current bastion server send the live
+  id within 90 days? If it did, the live connector is the bastion's and the replace may pass; if not, it still refuses (V-4).
+- **Accepted residual.** The bastion does not probe again until its next boot. An origin that breaks later shows as failed
+  requests to that host, not as an event of the bastion.
+
+No C4 change: the bastion already reached the web hosts, and the route already read Sentry.

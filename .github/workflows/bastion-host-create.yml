@@ -358,7 +358,7 @@ jobs:
           set -uo pipefail
           # shellcheck source=scripts/lib/bastion-boot-verify.sh
           source "${GITHUB_WORKSPACE}/scripts/lib/bastion-boot-verify.sh" || {
-            echo "::error::could not load scripts/lib/bastion-boot-verify.sh — the boot was not read and soleur-bastion was NOT powered off (apply outcome ${APPLY_OUTCOME:-unknown}). Power it off in the Hetzner console now."
+            echo "::error::could not load scripts/lib/bastion-boot-verify.sh — the boot was not read and soleur-bastion was NOT powered off (apply outcome ${APPLY_OUTCOME:-unknown}). Power it off only after the checks in bastion-host.md 'Powering the bastion off to pass the guard'."
             exit 1
           }
           rc=0
@@ -384,7 +384,7 @@ jobs:
           # shellcheck source=scripts/lib/bastion-boot-verify.sh
           source "${GITHUB_WORKSPACE}/scripts/lib/bastion-boot-verify.sh" || {
             echo "result=failed" >> "$GITHUB_OUTPUT"
-            echo "::error::could not load scripts/lib/bastion-boot-verify.sh — soleur-bastion was NOT powered off. Power it off in the Hetzner console now."
+            echo "::error::could not load scripts/lib/bastion-boot-verify.sh — soleur-bastion was NOT powered off. Power it off only after the checks in bastion-host.md 'Powering the bastion off to pass the guard'."
             exit 1
           }
           # The library's own verdict on both arms (Q-R7): a refusal (refused_no_preids / refused_connector_guard) is not a failure.
@@ -445,10 +445,10 @@ jobs:
             old_untouched) po="Not ready: the only soleur-bastion is a server that existed before this apply; it was left untouched. Read bastion-host.md (\"Lost state\") before any re-dispatch." ;;
             refused_no_preids) po="**power-off REFUSED: the pre-apply id set was missing or malformed.** Check the Hetzner project for which soleur-bastion is this run's." ;;
             refused_connector_guard) po="**power-off REFUSED by connector guard: soleur-bastion was left running to protect the sole live tunnel connector.** Do NOT power it off until web-2's connector is live." ;;
-            failed) po="**power-off FAILED — the bastion may be running.** Power it off in the Hetzner console now (Servers > soleur-bastion > Power > Power off)." ;;
+            failed) po="**power-off FAILED — the bastion may be running.** Power it off only after the checks in bastion-host.md 'Powering the bastion off to pass the guard'." ;;
             not_needed) po="Ready: no power-off was needed." ;;
             "") po="Power-off: no verdict recorded (boot-verify did not run to completion)." ;;
-            *) po="**power-off: UNKNOWN verdict (boot-verify recorded a result this summary does not map) — the bastion may be running.** Power it off in the Hetzner console now." ;;
+            *) po="**power-off: UNKNOWN verdict (boot-verify recorded a result this summary does not map) — the bastion may be running.** Power it off only after the checks in bastion-host.md 'Powering the bastion off to pass the guard'." ;;
           esac
           # The cancel step's own verdict, one line each (a REFUSED power-off is not a FAILED one).
           case "${CANCEL_POWEROFF}" in
@@ -457,9 +457,9 @@ jobs:
             old_untouched) po="Cancelled: the only soleur-bastion is a server that existed before this apply; it was left untouched. Read bastion-host.md (\"Lost state\") before any re-dispatch." ;;
             refused_no_preids) po="**power-off after a cancel REFUSED: the pre-apply id set was missing or malformed, so nothing was powered off.** Check the Hetzner project for which soleur-bastion is this run's." ;;
             refused_connector_guard) po="**power-off after a cancel REFUSED by connector guard: soleur-bastion was left running to protect the sole live tunnel connector.** Do NOT power it off until web-2's connector is live." ;;
-            failed) po="**power-off FAILED after a cancel — the bastion may be running.** Power it off in the Hetzner console now." ;;
+            failed) po="**power-off FAILED after a cancel — the bastion may be running.** Power it off only after the checks in bastion-host.md 'Powering the bastion off to pass the guard'." ;;
             "") ;;
-            *) po="**power-off after a cancel: UNKNOWN verdict (the cancel step recorded a result this summary does not map) — the bastion may be running.** Power it off in the Hetzner console now." ;;
+            *) po="**power-off after a cancel: UNKNOWN verdict (the cancel step recorded a result this summary does not map) — the bastion may be running.** Power it off only after the checks in bastion-host.md 'Powering the bastion off to pass the guard'." ;;
           esac
           if [[ -n "${CANCEL_COMMENT_RESULT}" ]]; then
             COMMENT_TARGET="${CANCEL_COMMENT_TARGET}"
@@ -497,9 +497,9 @@ jobs:
             skipped/skipped) echo "::notice::no apply ran (an earlier step failed or the run was cancelled); this is not a verdict on the host" ;;
             success/*)
               if [[ "${CANCEL_POWEROFF}" == refused_connector_guard ]]; then
-                echo "::error::apply succeeded, boot-verify did not reach a verdict (outcome '${VERIFY_OUTCOME}'), and connector guard REFUSED power-off — do NOT power it off in the Hetzner console until web-2's connector is live; read the runbook"; exit 1
+                echo "::error::apply succeeded, boot-verify did not reach a verdict (outcome '${VERIFY_OUTCOME}'), and connector guard REFUSED power-off — do NOT power it off until web-2's connector is live; read the runbook"; exit 1
               fi
-              echo "::error::apply succeeded but boot-verify did not reach a verdict (outcome '${VERIFY_OUTCOME}') — the bastion is UNVERIFIED and may be running; power it off in the Hetzner console and read the runbook"; exit 1 ;;
+              echo "::error::apply succeeded but boot-verify did not reach a verdict (outcome '${VERIFY_OUTCOME}') — the bastion is UNVERIFIED and may be running; power it off only after the checks in bastion-host.md 'Powering the bastion off to pass the guard'"; exit 1 ;;
             cancelled/*) echo "::warning::apply was cancelled mid-flight — inspect Terraform state and the Hetzner project for a half-created bastion before any re-dispatch. ${po}" ;;
             *) echo "::error::unrecognised outcome pair '${APPLY_OUTCOME}/${VERIFY_OUTCOME}' — do not treat this run as verified"; exit 1 ;;
           esac
