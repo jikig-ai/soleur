@@ -187,16 +187,28 @@ matrix_ok "$MON_WF" && pass "main-health-monitor.yml matrix.battery carries all 
 
 # The step's text is RUN once per matrix entry against a stub battery: a line that changes MATRIX_ROWS on the way leaves every
 # string in place, and then rows run in no arm while each arm accounts only for the range it got.
-# $1 = workflow file, $2 = "1" to plant that line after `args=()` (the mutant). Exit 0 iff every entry gets exactly its own argv.
+# The step's keys and the job's `defaults`, `env` and `continue-on-error` are pinned too: `shell: bash -n {0}` or an `if:` would run no row.
+# Threat model: an accidental edit. Not covered: scripts/lib/rows-range.sh and the inside of the battery (their own tests), earlier
+# steps of the job, ci.yml's job-level `if:`, and the workflow-level `env` of the monitor.
+# $1 = workflow file, $2 = "1" to plant that line after `args=()`, "2" to plant a `shell:` (the mutants). Exit 0 iff every entry gets
+# exactly its own argv; 4 = a wrong argv, 5 = another shape of the step or the job.
 step_argv_ok() {
   python3 - "$1" "${2:-}" 2>/dev/null <<'PYSTEP'
 import os, subprocess, sys, tempfile, yaml
-job = yaml.safe_load(open(sys.argv[1]))["jobs"]["test-webplat-mutations"]
+doc = yaml.safe_load(open(sys.argv[1]))
+job = doc["jobs"]["test-webplat-mutations"]
 steps = [s for s in job["steps"] if s.get("name") == "Run mutation battery"]
 assert len(steps) == 1
 env, run = steps[0]["env"], steps[0]["run"]
 assert env["MATRIX_BATTERY"] == "${{ matrix.battery }}" and env["MATRIX_ROWS"] == "${{ matrix.rows }}"
-if sys.argv[2]:
+if sys.argv[2] == "2":
+    steps[0]["shell"] = "bash -n {0}"
+own = {"if": "steps.detect.outputs.run_battery != 'false'"} if sys.argv[1].endswith("/ci.yml") else {"id": "suite"}
+if (set(steps[0]) != {"name", "timeout-minutes", "env", "run"} | set(own) or any(steps[0][k] != v for k, v in own.items())
+        or set(env) != {"GITHUB_TOKEN", "MATRIX_BATTERY", "MATRIX_ROWS"}
+        or "defaults" in doc or {"defaults", "env", "continue-on-error"} & set(job)):
+    raise SystemExit(5)
+if sys.argv[2] == "1":
     planted = run.replace("args=()\n", 'args=()\nif [ "$MATRIX_BATTERY" = approval-guard1-mutation ]; then MATRIX_ROWS="1-202"; fi\n')
     if planted == run:
         raise SystemExit(3)
@@ -212,7 +224,7 @@ for e in entries:
             f.write('printf "%s\\n" "$0" "$@" >> "$ARGV_LOG"\n')
         log = os.path.join(d, "argv")
         r = subprocess.run(["bash", "-e", "-c", run], cwd=d, capture_output=True, timeout=30, env={
-            "PATH": os.environ["PATH"], "RUNNER_TEMP": d, "GITHUB_OUTPUT": os.path.join(d, "out"), "ARGV_LOG": log,
+            "PATH": os.environ["PATH"], "GITHUB_ACTIONS": "true", "CI": "true", "RUNNER_TEMP": d, "GITHUB_OUTPUT": os.path.join(d, "out"), "ARGV_LOG": log,
             "MATRIX_BATTERY": e["battery"], "MATRIX_ROWS": e.get("rows", "")})
         got = open(log).read().split("\n")[:-1] if os.path.exists(log) else None
         want = [suite] + (["--rows", e["rows"]] if "rows" in e else [])
@@ -225,6 +237,8 @@ for wf in "$CI_WF" "$MON_WF"; do
     || fail "$(basename "$wf"): every matrix entry runs its battery with exactly its own rows"
   step_argv_ok "$wf" 1; rc=$?
   if [[ $rc == 4 ]]; then pass "$(basename "$wf"): a planted MATRIX_ROWS line is detected"; else fail "$(basename "$wf"): a planted MATRIX_ROWS line is detected (rc=$rc)"; fi
+  step_argv_ok "$wf" 2; rc=$?
+  if [[ $rc == 5 ]]; then pass "$(basename "$wf"): a planted shell is detected"; else fail "$(basename "$wf"): a planted shell is detected (rc=$rc)"; fi
 done
 echo ""
 
@@ -394,11 +408,11 @@ echo ""
 echo "=== Results ==="
 echo "Passed: $PASS"
 echo "Failed: $FAIL"
-# Anti-vacuity floor: 37 assertions run above (4 for the executed battery step, 2 for A7, 16 for the #7498 split arms,
+# Anti-vacuity floor: 39 assertions run above (6 for the executed battery step, 2 for A7, 16 for the #7498 split arms,
 # 15 for the #12626 battery gate: 7 A5/A6 positive + 8 Guard Contract mutant
 # rows). A refactor that silently drops arms must not read as a pass.
-if (( PASS + FAIL < 37 )); then
-  echo "ANTI-VACUITY FLOOR TRIPPED: only $((PASS + FAIL)) assertions ran, expected 37." >&2
+if (( PASS + FAIL < 39 )); then
+  echo "ANTI-VACUITY FLOOR TRIPPED: only $((PASS + FAIL)) assertions ran, expected 39." >&2
   exit 1
 fi
 if (( FAIL > 0 )); then echo "SOME TESTS FAILED"; exit 1; fi
