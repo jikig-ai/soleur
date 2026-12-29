@@ -66,9 +66,9 @@ RUN npm run build:opencode-broker
 # `egress-injector` is an empty placeholder. The release (reusable-release.yml) and the measure workflow
 # (egress-chain-measure.yml) build with the named context `egress-injector=<dir>`, which REPLACES this stage: <dir>
 # holds only `iron-proxy`, fetched and checked by infra/fetch-iron-proxy-binary.sh (release: private GHCR mirror by
-# digest, cosign verify --offline, committed sha256; measure: a rebuild from the recipe, same sha256). A build without that context fails at the COPY below
-# (lstat /iron-proxy: no such file), with no registry fallback. The `builder` and `cli-tools` targets ci.yml
-# builds never reach these stages, so they need no context.
+# digest, cosign verify --offline, committed sha256; measure: a rebuild from the recipe, same sha256). A build
+# without that context fails at the COPY below (lstat /iron-proxy: no such file), with no registry fallback. The
+# `builder` and `cli-tools` targets ci.yml builds never reach these stages, so they need no context.
 #
 # `egress-injector-verified` re-checks the sha256 inside the build (the same constant as the fetch script; Guard 5
 # in test/infra/iron-proxy-image-pin.test.ts pins both). Only the binary crosses into `runner`, never the rest of

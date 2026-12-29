@@ -132,6 +132,11 @@ The Go 1.27.5 standard library (BSD-3-Clause) is linked too and is no row of a m
 
 The MIT notices and the PostgreSQL notice are in `knowledge-base/legal/notices/injector-linked-modules-mit.md`.
 
+**Changed behaviour from v0.56.0.** Read from upstream's release notes and source, and listed in part 5 of
+`knowledge-base/project/plans/archive/20261227-192300-2026-12-27-feat-iron-proxy-self-build-and-repin-plan.md`. Two changes reach a session and have no
+measured row, so they are noted on #13946 for flag-on: a tunnel with no client bytes for 5 seconds is closed, and a path with dot segments
+gets the injector's own 400 before the hook. Response trailers are now passed on; no row covers that either (the plan says one does).
+
 **Prebuilt WebAssembly inside three modules.** We compile their Go code, not these files, and the module checksum covers them:
 
 - `core.wasm` in `github.com/ironsh/onepassword-sdk-go` (9,496,396 bytes, sha256 `ee73572134c6cda202703cfa41c9c9223180bd7affba88f749261ea277657099`):

@@ -747,6 +747,10 @@ describe("secretsPathRules (PR-3e, CTO E5; Guard 2)", () => {
   it("the copy the measurement scripts read is what the function renders for their repository", () => {
     const copy = JSON.parse(readFileSync(join(__dirname, "infra", "egress-chain", "path-rules.json"), "utf8")) as unknown;
     expect(copy).toEqual(secretsPathRules(["o/r"], [1]));
+    // Both scripts write the rules themselves, so their copies of `require_tls` are held by their text.
+    const script = (name: string) => readFileSync(join(__dirname, "infra", "egress-chain", name), "utf8");
+    expect(script("memory-peak-container.mjs")).toContain('`              paths: ${qList(paths)}`, "              require_tls: true"]');
+    expect(script("premise-probe.mjs")).toContain("({ host, methods, paths, requireTls = true }) =>");
   });
 
   it("every pattern names one of the session's repositories, and other repositories match nothing", () => {

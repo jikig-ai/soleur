@@ -620,7 +620,7 @@ const q = (s: string | number): string => JSON.stringify(String(s));
 const qList = (xs: readonly string[]): string => `[${xs.map((x) => q(x)).join(", ")}]`;
 
 /**
- * The injector's YAML (the pinned v0.65.0-soleur.1). Every listener on 127.0.0.1 (http, https and metrics cannot be switched off and
+ * The injector's YAML. Every listener on 127.0.0.1 (http, https and metrics cannot be switched off and
  * default to every interface); `tunnel_listen` is the one the forwarder's inject route dials, gated by the hook's CONNECT
  * check (CTO Q3). Transforms in the order grpc -> allowlist -> secrets, so the hook decides before a credential exists and a
  * REJECT ends the pipeline. `max_request_body_bytes` is the vend body cap plus one, so the core sees an over-cap body as over

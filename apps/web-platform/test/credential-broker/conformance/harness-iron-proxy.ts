@@ -120,14 +120,15 @@ function encodeRequest(spec: RequestSpec, body: Uint8Array): TransformRequestReq
 interface SecretEntry {
   replace?: { proxy_value: string; match_headers?: string[] };
   inject?: { header: string; formatter: string };
-  rules: Array<{ host: string; methods?: string[]; paths?: string[]; require_tls?: boolean }>;
+  rules: Array<{ host: string; methods?: string[]; paths?: string[] }>;
 }
 
 /**
  * The injector's `secrets` transform over what `renderInjectorConfig` writes for a session: an entry applies when a rule's host,
  * method and DECODED path match. `replace` swaps the stand-in for the token in the named headers, by the exact canonical key,
  * looking inside a `Basic` value; an `inject` entry would add the header to every matching request, so a config that went back
- * to it is seen attaching a credential to a request that holds no stand-in.
+ * to it is seen attaching a credential to a request that holds no stand-in. `require_tls` is not modelled: every request here
+ * counts as inside TLS, and the probe row `require-tls-plain-http` measures the key on the real binary.
  */
 export function injectorSecrets(session: { repositories: readonly string[]; repositoryIds: readonly number[]; credentialStandIn: string }): (req: ForwardedRequest) => ForwardedRequest {
   const ports = { tunnelPort: 1, httpPort: 2, httpsPort: 3, metricsPort: 4, forwarderPort: 5 };

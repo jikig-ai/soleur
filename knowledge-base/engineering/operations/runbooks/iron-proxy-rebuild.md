@@ -110,6 +110,7 @@ All of these, tracked on #13946:
 - the CTO has ruled again on the source commit, because upstream #348 and #333 are not in the current recipe;
 - the legal re-check is done on the live pin;
 - the B-2 measurement ran on the live digest;
+- gate B-9 covers plain HTTP: the injector would dial a plain-HTTP upstream directly, past the forwarder, and only the hook refuses it;
 - the owner has decided about the old v0.56.0 copies (#13322).
 
 ## 1. Write a recipe
@@ -157,10 +158,18 @@ next `-soleur.N` with images that exist.
 
 ## 2. Prepare the re-pin
 
-Open a second pull request that moves the pin, as a **draft**, before asking the owner. It changes `digest` and `mirror_tag` in
-`apps/web-platform/infra/iron-proxy-image.provenance.md`, both sha256 copies (`apps/web-platform/infra/fetch-iron-proxy-binary.sh` and
-`apps/web-platform/Dockerfile`), and sets `candidate` to `none`. `apps/web-platform/test/infra/iron-proxy-image-pin.test.ts` names every copy
-that disagrees. Read the licences again too: the source commit (`SOURCE_COMMIT`, not the tag), the base packages and the linked Go modules (dependency review, "Re-review
+Open a second pull request that moves the pin, as a **draft**, before asking the owner. It changes:
+
+- `apps/web-platform/infra/iron-proxy-image.provenance.md`: `digest`, `mirror_tag`, `binary_sha256`, and `candidate` to `none`. The old values
+  go to "Previous pin". "Source" is written again, and so is the publishing record once the image is published;
+- `apps/web-platform/infra/fetch-iron-proxy-binary.sh`: `IRON_PROXY_DIGEST`, `IRON_PROXY_BINARY_SHA256` and `IRON_PROXY_RECIPE`;
+- `apps/web-platform/Dockerfile`: the sha256;
+- `MEASURED` in `apps/web-platform/test/infra/iron-proxy-image-pin.test.ts`, after a green measurement;
+- `knowledge-base/legal/notices/injector-linked-modules-mit.md`, made again from the new binary;
+- the vendored `transform.proto` with its sha256 in `types.test.ts`, if upstream changed it.
+
+That test names every pin copy that disagrees, but it does not read the "Previous pin" rows: check those by hand, because a rollback
+uses them. Read the licences again too: the source commit (`SOURCE_COMMIT`, not the tag), the base packages and the linked Go modules (dependency review, "Re-review
 triggers"). Its jobs `runner-build`, `premise-probe`
 and `session-rows` must be green with no skipped row. Never arm auto-merge on it: a merge before the image is
 published breaks every web-platform release.
@@ -255,8 +264,18 @@ pull request. `publish-ghcr` and `sign-ghcr` refuse a withdrawn candidate; `mirr
    It must read 0 fixable critical, high and unknown. If a new CVE appeared, hold and start the next recipe the same day.
 3. Merge by hand, watch the release, and check the injector sha256 line in its log. Then run the watcher on `main`; expect `status=ok`.
 
-**Undo:** revert the re-pin pull request as a whole, with `candidate` set to `none`. This works only while the previous
-image is still at GHCR.
+4. If the watcher's alert is not routed yet, file the tracker of `scripts/followthroughs/injector-watch-routing-14436.sh`: an issue with the
+   label `follow-through` and the directive in that script's header. Without it the probe never runs.
+
+**Undo:** a pull request that puts back, in one step, the previous values of the pin (the "Previous pin" rows) and the code that came with
+them: the provenance pin rows, the fetch script, the Dockerfile, the injector config in `server/egress-chain.ts`, the measure workflow and their
+tests. Do not revert the whole pull request. Three rules:
+
+- `candidate` is `none`. A plain revert would name the image you are backing out of.
+- The records stay, with a dated rollback note: the legal files, the licence notices, the publishing record, the probe and its tracker.
+- `release-fetch-preflight` is green on it. That job shows that the previous image is still at GHCR; without it no release can be built.
+
+After going back to v0.56.0 the watcher reads red again, because that image has the findings the re-pin removed.
 
 ## Lost copy or tamper?
 

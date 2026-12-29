@@ -57,8 +57,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/../../.." && pwd)"
 COSIGN_ENV="$HERE/iron-proxy-cosign.env"
 
-REPO="$IRON_PROXY_GHCR_REPO"
-SRC="${REPO}@${IRON_PROXY_DIGEST}"
+SRC="${IRON_PROXY_GHCR_REPO}@${IRON_PROXY_DIGEST}"
 
 # ── setup ─────────────────────────────────────────────────────────────────────────────────────────────────────
 # Tool integrity (as scripts/iron-proxy-image-mirror.sh, CTO F47): a COSIGN_*, SIGSTORE_* or TUF_* variable
@@ -117,8 +116,8 @@ finish() {
   sum="$(sha256sum "$file")" || fail sha256 "could not hash the binary"
   sum="${sum%% *}"
   [[ "$sum" == "$IRON_PROXY_BINARY_SHA256" ]] || fail sha256 "the binary's sha256 is ${sum}, not the committed constant"
-  mkdir -p "$OUT"
-  install -m 0755 "$file" "$OUT/iron-proxy"
+  mkdir -p "$OUT" || fail setup "could not create --out: ${OUT}"
+  install -m 0755 "$file" "$OUT/iron-proxy" || fail setup "could not write the binary to --out: ${OUT}"
   echo "IRON_PROXY_FETCH_OK mode=${MODE} source=${source} platform=linux/amd64 sha256=${sum}"
 }
 
@@ -126,7 +125,6 @@ finish() {
 if [[ "$MODE" == "test" ]]; then
   bash "$ROOT/scripts/iron-proxy-build.sh" --recipe "$IRON_PROXY_RECIPE" --out "$WORK/build" >&2 \
     || fail build "the recipe ${IRON_PROXY_RECIPE} did not build; the lines above say why"
-  [[ -f "$WORK/build/iron-proxy" && ! -L "$WORK/build/iron-proxy" ]] || fail build "the build left no binary"
   finish "$WORK/build/iron-proxy" "recipe:${IRON_PROXY_RECIPE}"
   exit 0
 fi
@@ -153,7 +151,7 @@ printf '%s' "$GITHUB_TOKEN" | timeout -k 5 60 crane auth login ghcr.io -u "$GITH
 retry timeout -k 5 120 crane manifest "$SRC" > "$WORK/index.json" 2>"$WORK/pull.err" \
   || fail pull "could not read ${SRC}: $(tail -n 1 "$WORK/pull.err")"
 got="sha256:$(sha256sum "$WORK/index.json" | cut -d' ' -f1)"
-[[ "$got" == "$IRON_PROXY_DIGEST" ]] || fail pull "the index read from ${REPO} hashes to ${got}, not the pinned digest"
+[[ "$got" == "$IRON_PROXY_DIGEST" ]] || fail pull "the index read from ${IRON_PROXY_GHCR_REPO} hashes to ${got}, not the pinned digest"
 jq -e '.mediaType == "application/vnd.oci.image.index.v1+json"' "$WORK/index.json" >/dev/null 2>&1 \
   || fail pull "the pinned digest is not an OCI image index"
 children="$(jq -r '[.manifests[] | select(.platform.os == "linux" and .platform.architecture == "amd64" and ((.platform.variant // "") == ""))] | map(.digest) | join(" ")' "$WORK/index.json" 2>/dev/null)" \
@@ -191,8 +189,8 @@ done
   || fail verify "possible tamper: no pinned identity verified the signature of ${SRC} (reason=${reason}); do not re-run until the GHCR copy is re-checked with iron-proxy-image-mirror.yml verify"
 
 # ── extract: the one binary member, a regular file ──────────────────────────────────────────────────────────
-retry timeout -k 5 300 crane export "${REPO}@${CHILD}" "$WORK/fs.tar" 2>"$WORK/export.err" \
-  || fail extract "could not export ${REPO}@${CHILD}: $(tail -n 1 "$WORK/export.err")"
+retry timeout -k 5 300 crane export "${IRON_PROXY_GHCR_REPO}@${CHILD}" "$WORK/fs.tar" 2>"$WORK/export.err" \
+  || fail extract "could not export ${IRON_PROXY_GHCR_REPO}@${CHILD}: $(tail -n 1 "$WORK/export.err")"
 mkdir -p "$WORK/fs"
 tar -xf "$WORK/fs.tar" -C "$WORK/fs" --no-same-owner --no-same-permissions "$BINARY_MEMBER" 2>"$WORK/tar.err" \
   || fail extract "the image has no ${BINARY_MEMBER}: $(tail -n 1 "$WORK/tar.err")"

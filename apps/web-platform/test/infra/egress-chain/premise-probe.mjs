@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Egress chain premise probe (PR-3b2 of #11637; plan Phase 1.5; CTO F6, R4, R12, R18, R21; R9 for /dev/shm). Test path only.
 //
-// Runs the REAL pinned injector binary (iron-proxy v0.65.0-soleur.1, the bytes the release bakes at /app/bin/egress-injector)
+// Runs the REAL pinned injector binary (iron-proxy, the bytes the release bakes at /app/bin/egress-injector)
 // against stubs, one fresh injector process per row, and measures each behaviour the carrier plan builds on before
 // Phases 3-5 rely on it. Zero npm dependencies (Node >= 18 built-ins only), so the measure workflow runs it with no
 // install step. The gRPC hook is a raw HTTP/2 server with a hand-rolled protobuf codec, so every failure shape
@@ -588,6 +588,7 @@ function replaceSecrets(o) {
           rules:
 ${o.replaceRules.map(({ host, methods, paths, requireTls = true }) => `            - host: ${JSON.stringify(host)}\n              methods: ${yamlList(methods)}\n${paths === undefined ? "" : `              paths: ${yamlList(paths)}\n`}${requireTls ? "              require_tls: true\n" : ""}`).join("")}`;
 }
+/** Without `replaceRules`: `inject` mode on whole hosts, which production does not use. Those rules leave `require_tls` out. */
 function renderConfig(o) {
   const secretsSource = (path) => `            type: file\n            path: ${JSON.stringify(path)}\n${o.secretTtl ? `            ttl: ${JSON.stringify(o.secretTtl)}\n` : ""}`;
   return `# rendered by premise-probe.mjs (test only)
@@ -1374,32 +1375,42 @@ ROWS["upgrade-relay"] = async (binary, certs) => {
 // `require_tls` (#14436): the second bound for a plain-HTTP request in a tunnel. The core refuses it (session row
 // `plain-http-refused`); were the hook to write the stand-in all the same, the rule must not match and the token stays here. Without
 // the key the same request carries the token in clear. The host is a listener on localhost: a plain-HTTP upstream is dialled
-// directly, past `upstream_proxy`.
+// directly, past `upstream_proxy`. So the third case counts connections: once the hook refuses the request, none is opened.
 ROWS["require-tls-plain-http"] = async (binary, certs) => {
   const received = [];
+  let connections = 0;
   const plain = http.createServer((req, res) => {
     received.push(req.headers.authorization ?? null);
     res.end("ok");
   });
+  plain.on("connection", () => connections++);
   await new Promise((resolve) => plain.listen(0, "127.0.0.1", resolve));
   const host = `localhost:${plain.address().port}`;
-  const send = async (requireTls) => {
+  const send = async (requireTls, hookMode = "write-stand-in") => {
     const inj = await startInjector(binary, certs, { replaceRules: [{ host: "localhost", methods: ["GET"], paths: ["/repos/o/r/*"], requireTls }], allowlist: ["localhost"] });
-    S.hookMode = "write-stand-in";
+    S.hookMode = hookMode;
     received.length = 0;
+    connections = 0;
     try {
       const status = await new Promise((resolve, reject) => {
         const sock = net.connect(S.ports.front, "127.0.0.1", () => sock.write(`CONNECT ${host} HTTP/1.1\r\nHost: ${host}\r\n\r\n`));
-        sock.on("error", reject);
+        let text = "";
+        // Armed before the CONNECT is answered, so an injector that stays silent ends the case with status 0.
+        const timer = setTimeout(() => sock.destroy(), 5000);
+        sock.on("close", () => {
+          clearTimeout(timer);
+          resolve(Number(/^HTTP\/1\.1 (\d{3})/.exec(text)?.[1] ?? 0));
+        });
+        sock.on("error", (e) => {
+          if (text === "") reject(e);
+        });
         readHead(sock).then(() => {
-          let text = "";
           sock.on("data", (d) => (text += d.toString("latin1")));
-          sock.on("close", () => resolve(Number(/^HTTP\/1\.1 (\d{3})/.exec(text)?.[1] ?? 0)));
           sock.resume();
           sock.write(`GET /repos/o/r/issues HTTP/1.1\r\nHost: ${host}\r\nUser-Agent: probe\r\nConnection: close\r\n\r\n`);
-          setTimeout(() => sock.destroy(), 5000);
         }, reject);
       });
+      if (connections !== 1) return `${status}, ${connections} connections`;
       return `${status}, ${received.length === 1 ? (carriesDecoy(received[0]) ? "token" : received[0] === `token ${S.standIn}` ? "stand-in" : "other") : `${received.length} requests`}`;
     } finally {
       S.hookMode = "continue";
@@ -1407,7 +1418,10 @@ ROWS["require-tls-plain-http"] = async (binary, certs) => {
     }
   };
   try {
-    return compare({ withRequireTls: "200, stand-in", without: "200, token" }, { withRequireTls: await send(true), without: await send(false) });
+    return compare(
+      { withRequireTls: "200, stand-in", without: "200, token", refused: "403, 0 connections" },
+      { withRequireTls: await send(true), without: await send(false), refused: await send(true, "reject-status-0") },
+    );
   } finally {
     plain.closeAllConnections();
     plain.close();
@@ -1505,6 +1519,7 @@ async function main() {
   let worst = 0;
   for (const id of rows) {
     let r;
+    console.log(`PREMISE_PROBE_START row=${id}`);
     try {
       r = await ROWS[id](args.binary, certs);
     } catch (e) {

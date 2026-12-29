@@ -169,8 +169,8 @@ Ruled by CLO agent, 2026-12-28. Appended; the signed body above is not edited. I
 | Condition | State on 2026-12-28 |
 |---|---|
 | Memo section 18, its markers and the notice read against the new version | Done by reading, at head `688dacc64d8f1ce464793eca25449622750ff10f`. No sentence of the notice changes, so `b11-v3` stands. See memo section 19 item 3 |
-| `require_tls` on every rule, with a test | Done: `renderInjectorConfig`; the exact rules in `egress-chain.test.ts`; the rows `plain-http-refused` and `require-tls-plain-http` are written |
-| Every probe and session row green on the final head | Owed. No green run exists |
+| `require_tls` on every rule, with a test | Done: `renderInjectorConfig`; the exact rules in `egress-chain.test.ts`; the rows `plain-http-refused` and `require-tls-plain-http` are written. Memo section 19 item 6 says what they show and what they do not |
+| Every probe and session row green on the final head | Owed. Run 52560928521 of 2026-12-29 is green at the earlier head `4099596bb8`, not on the final head |
 | Gate A-5 again: mirror run, verify run at least three hours later, packages private, dependency and licence review | Part done. The review is written and has open corrections; no image is published |
 | The re-pin on main and deployed | Owed |
 | No open advisory and no fixable critical or high finding, or a written ruling | Owed on merge day. The `rehearse` run 52202035801 of 2026-12-28 is reported on #14436 as reading 0; the CLO did not read the scan itself |

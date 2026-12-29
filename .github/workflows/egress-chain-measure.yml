@@ -86,11 +86,6 @@ on:
 permissions:
   contents: read
 
-env:
-  # go-containerregistry crane, release v0.20.2, linux x86_64 tarball (the mirror and release workflows' pin).
-  CRANE_VERSION: v0.20.2
-  CRANE_SHA256: c14340087103ba9dadf61d45acd20675490fd0ccbd56ac7901fc1b502137f44b
-
 jobs:
   runner-build:
     runs-on: ubuntu-24.04
@@ -140,7 +135,7 @@ jobs:
           done < <(find "$DEST" -type l)
 
       # No push, no registry login, no cache export; placeholder NEXT_PUBLIC_ args as ci.yml's builder check.
-      - name: Build the runner stage with the fetched injector
+      - name: Build the runner stage with the rebuilt injector
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         env:
           DOCKER_BUILD_RECORD_UPLOAD: "false"
@@ -245,6 +240,10 @@ jobs:
           persist-credentials: false
 
       - name: Install crane (pinned, sha256-checked)
+        env:
+          # go-containerregistry crane, release v0.20.2, linux x86_64 tarball (the mirror and release workflows' pin).
+          CRANE_VERSION: v0.20.2
+          CRANE_SHA256: c14340087103ba9dadf61d45acd20675490fd0ccbd56ac7901fc1b502137f44b
         run: |
           set -euo pipefail
           url="https://github.com/google/go-containerregistry/releases/download/${CRANE_VERSION}/go-containerregistry_Linux_x86_64.tar.gz"

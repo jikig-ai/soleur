@@ -1341,7 +1341,6 @@ function plainHttp(port: number, head: string | null, payload: string): Promise<
     const sock = net.connect(port, "127.0.0.1");
     let connect: number | null = null;
     let text = "";
-    let timer: NodeJS.Timeout | undefined;
     const done = () => {
       clearTimeout(timer);
       sock.destroy();
@@ -1352,9 +1351,13 @@ function plainHttp(port: number, head: string | null, payload: string): Promise<
       sock.on("close", done);
       sock.resume();
       sock.write(payload);
-      timer = setTimeout(done, 5_000);
     };
-    sock.on("error", reject);
+    // Armed before anything is sent: a CONNECT that is never answered ends here too, with `connect` null.
+    const timer = setTimeout(done, 5_000);
+    // A reset after the answer keeps what was read: `close` follows and resolves with it.
+    sock.on("error", (e) => {
+      if (text === "") reject(e);
+    });
     if (head === null) return void send();
     sock.write(head);
     readHead(sock).then(({ head: answer }) => {
@@ -1365,8 +1368,10 @@ function plainHttp(port: number, head: string | null, payload: string): Promise<
   });
 }
 
-/** A plain-HTTP request to an inject host is refused before the token exists for it, and nothing is dialled: not through the
- *  forwarder, not on the injector's own listener with the router's credential, with or without a CONNECT (#14436). Two layers
+/** A plain-HTTP request to an inject host is refused before the token exists for it: not through the forwarder, not on the
+ *  injector's own tunnel listener with the router's credential, with or without a CONNECT (#14436). `gatewayDials` and `upstream`
+ *  count the forwarder's path only. The injector would dial a plain-HTTP upstream directly, past the forwarder, which this row
+ *  cannot see: the probe row `require-tls-plain-http` counts those dials and finds none after a refusal. Two layers
  *  refuse it. Inside a CONNECT to :443 the injector reads a `Host` without a port as port 80 and answers 400 itself. With `:443`
  *  in the `Host` that check passes and the hook answers 403: there is no server name, which the core reads as `host-mismatch`.
  *  Without a CONNECT only the hook refuses. The control is the same read inside TLS. */
