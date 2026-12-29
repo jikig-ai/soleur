@@ -689,6 +689,7 @@ export async function cronContentGeneratorHandler({
         resolveOutputAwareOk({
           spawnOk: spawnResult!.ok,
           pluginReseeded: spawnResult!.pluginReseeded,
+          unfinishedStop: spawnResult!.unfinishedStop,
           label: SENTRY_MONITOR_SLUG,
           runStartedAt,
           cronName: "cron-content-generator",

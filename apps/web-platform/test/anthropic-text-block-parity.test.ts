@@ -4,7 +4,8 @@ import { describe, expect, it } from "vitest";
 
 /**
  * #8392 — the three TypeScript readers of an Anthropic `content` array must all
- * select the first block whose `type` is `"text"`.
+ * select a block whose `type` is `"text"`: the last one in the cron transport (on 5.6
+ * an earlier text block can hold unfinished JSON), the first one in the two Haiku readers.
  *
  * Why a SOURCE test and not three behavioural ones: each reader already has its
  * own behavioural case, and a unit test observes a helper — never whether a
@@ -26,17 +27,17 @@ import { describe, expect, it } from "vitest";
 const REPO_ROOT = join(__dirname, "..");
 
 const READERS = [
-  { path: "server/inngest/functions/_cron-shared.ts", label: "postAnthropicMessage (shared cron transport)" },
-  { path: "server/domain-router.ts", label: "routeMessage classify (inlined leaf-light copy)" },
-  { path: "server/email-triage/summarize.ts", label: "email-triage summarize (pre-existing correct reader)" },
+  { path: "server/inngest/functions/_cron-shared.ts", method: "findLast", label: "postAnthropicMessage (shared cron transport)" },
+  { path: "server/domain-router.ts", method: "find", label: "routeMessage classify (inlined leaf-light copy)" },
+  { path: "server/email-triage/summarize.ts", method: "find", label: "email-triage summarize (pre-existing correct reader)" },
 ] as const;
 
-/** `.content` (optionally chained) → `.find(b => b.type === "text")`, whitespace-tolerant. */
+/** `.content` (optionally chained) → `.find(b => b.type === "text")` or `.findLast(…)`, whitespace-tolerant. */
 const SELECT_BY_TYPE =
-  /\.content\s*\)?\s*\??\.?\s*find\(\s*\(?\s*(\w+)\s*\)?\s*=>\s*\1\.type\s*===\s*"text"\s*\)/;
+  /\.content\s*\)?\s*\??\.?\s*(?<method>find|findLast)\(\s*\(?\s*(?<b>\w+)\s*\)?\s*=>\s*\k<b>\.type\s*===\s*"text"\s*\)/;
 
 /** A denylist reader — the mutation that survives a thinking-only fixture set. */
-const SELECT_BY_NOT_THINKING = /find\(\s*\(?\s*(\w+)\s*\)?\s*=>\s*\1\.type[^)]*!==\s*"thinking"/;
+const SELECT_BY_NOT_THINKING = /find(?:Last)?\(\s*\(?\s*(\w+)\s*\)?\s*=>\s*\1\.type[^)]*!==\s*"thinking"/;
 
 function sourceOf(rel: string): string {
   // Comments stripped: every assertion below names a literal this file also
@@ -53,10 +54,9 @@ describe("#8392 — Anthropic content-block selection parity across the TS reade
     expect(READERS).toHaveLength(3);
   });
 
-  for (const { path, label } of READERS) {
-    it(`${label} selects the first block by type === "text"`, () => {
-      const src = sourceOf(path);
-      expect(src).toMatch(SELECT_BY_TYPE);
+  for (const { path, method, label } of READERS) {
+    it(`${label} selects with ${method} by type === "text"`, () => {
+      expect(SELECT_BY_TYPE.exec(sourceOf(path))?.groups?.method).toBe(method);
     });
 
     it(`${label} does not select by a "not thinking" denylist`, () => {

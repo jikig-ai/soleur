@@ -19,6 +19,8 @@ vi.mock("@sentry/nextjs", () => ({
   addBreadcrumb: addBreadcrumbSpy,
 }));
 
+import { LEADER_PROMPTS, SONNET_MODEL } from "@/server/inngest/leader-prompts";
+
 type Emitter = typeof import("@/server/spawn-dead-letter");
 type MessageCtx = {
   level: string;
@@ -191,7 +193,83 @@ describe("reportSpawnDeadLetter (real logger + real observability)", () => {
   });
 });
 
+describe("reportSpawnDeadLetter — stop_reason, category and model are searchable tags", () => {
+  it("tags all three beside the tags the alert filters on, and keeps them in extra", async () => {
+    const { reportSpawnDeadLetter, SPAWN_DEAD_LETTER_FEATURE, SPAWN_DEAD_LETTER_OP } = await load();
+    reportSpawnDeadLetter({
+      reason: "leader_refused",
+      actionClass: CLASS,
+      err: new Error("stop_reason=refusal on turn 1"),
+      extra: { turn: 1, stop_reason: "refusal", category: "cyber", model: SONNET_MODEL },
+    });
+    const [, ctx] = onlyMessage();
+    expect(ctx.tags).toEqual({
+      feature: SPAWN_DEAD_LETTER_FEATURE,
+      op: SPAWN_DEAD_LETTER_OP,
+      reason: "leader_refused",
+      stop_reason: "refusal",
+      category: "cyber",
+      model: SONNET_MODEL,
+    });
+    expect(ctx.extra).toMatchObject({ stop_reason: "refusal", category: "cyber", model: SONNET_MODEL });
+  });
+
+  it("a value outside the closed lists never becomes a tag value", async () => {
+    const { reportSpawnDeadLetter } = await load();
+    reportSpawnDeadLetter({
+      reason: "leader_refused",
+      actionClass: CLASS,
+      err: new Error("x"),
+      extra: { stop_reason: "SENTINEL-stop", category: "SENTINEL-category", model: "SENTINEL-model" },
+    });
+    const [, ctx] = onlyMessage();
+    expect(ctx.tags).toMatchObject({
+      stop_reason: "unknown",
+      category: "unrecognized",
+      model: "unknown",
+    });
+    expect(JSON.stringify(ctx.tags)).not.toContain("SENTINEL");
+  });
+
+  it("every model a leader class runs on is a known tag value", async () => {
+    const { reportSpawnDeadLetter } = await load();
+    const models = Object.values(LEADER_PROMPTS).map((m) => m.model);
+    for (const model of models) {
+      reportSpawnDeadLetter({ reason: "leader_refused", actionClass: CLASS, err: null, extra: { model } });
+    }
+    expect(captureMessageSpy.mock.calls.map((c) => (c[1] as MessageCtx).tags.model)).toEqual(models);
+  });
+
+  it("an absent value sends no tag", async () => {
+    const { reportSpawnDeadLetter } = await load();
+    reportSpawnDeadLetter({ reason: "run_paused", actionClass: CLASS, err: null, extra: { turn: 1 } });
+    expect(Object.keys(onlyMessage()[1].tags).sort()).toEqual(["feature", "op", "reason"]);
+  });
+});
+
 describe("reportSpawnDeadLetter — a failure inside the report never escapes", () => {
+  it("the 'report failed' message keeps the stop_reason, category and model tags", async () => {
+    vi.doMock("@/server/observability", () => {
+      const fail = () => {
+        throw new Error("synthetic reporter failure");
+      };
+      return { reportSilentFallback: fail, warnSilentFallback: fail };
+    });
+    const { reportSpawnDeadLetter } = await load();
+    reportSpawnDeadLetter({
+      reason: "leader_refused",
+      actionClass: CLASS,
+      err: null,
+      extra: { stop_reason: "refusal", category: "bio", model: SONNET_MODEL },
+    });
+    expect(onlyMessage()[1].tags).toMatchObject({
+      reason: "leader_refused",
+      stop_reason: "refusal",
+      category: "bio",
+      model: SONNET_MODEL,
+    });
+  });
+
   it("a throwing reporter: swallowed, cause sent to pino, one tagged 'report failed' message", async () => {
     vi.doMock("@/server/observability", () => ({
       reportSilentFallback: () => {

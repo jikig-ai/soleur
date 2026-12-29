@@ -101,6 +101,11 @@ describe("deriveTodayCardState (AC11)", () => {
     expect(state.showUndo).toBe(true);
   });
 
+  it("Row 4 without artifact: a finished run that changed nothing is Done, without Undo", () => {
+    const state = deriveTodayCardState(row({ acknowledged_at: "2026-05-25T12:55:00Z", artifact_url: "", reversal_handles: [], current_turn: 2 }));
+    expect([state.kind, state.copy, state.showUndo]).toEqual(["done", "Done.", false]);
+  });
+
   it("Row 5 (stopping): Stop button shown but disabled; turn number rendered", () => {
     const state = deriveTodayCardState(
       row({

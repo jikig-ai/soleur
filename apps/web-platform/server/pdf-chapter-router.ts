@@ -19,8 +19,11 @@
 //                      failed to produce an assistant reply. Mirrored
 //                      to Sentry via `reportSilentFallback` per
 //                      `cq-silent-fallback-must-mirror-to-sentry`.
+//                      With `stopped` (#14551) the model refused or cut
+//                      the turn, or the API failed it: the caller, which
+//                      knows its conversation, reports that instead.
 //
-// Per plan §Sharp Edges, the model is PINNED to Sonnet 4.6 / 200K — even
+// Per plan §Sharp Edges, the model is PINNED (`PDF_ROUTING_MODEL`) — even
 // if the parent runner switches to Opus-1M for KB chats. Routing-turn
 // cost is reported via `routingCostUsd` so the caller can charge the
 // session cost ledger BEFORE deciding whether to fire the answer turn.
@@ -41,6 +44,7 @@ import type {
 
 import { PDF_ROUTING_MODEL } from "./agent-model-defaults";
 import { AgentSessionsPausedError } from "./agent-shim-enforcement";
+import { createChatTurnTracker, isErrorResultEcho, stoppedTurnCopy, type ChatTurnAccountStop, type ChatTurnEnd, type ChatTurnOutcome } from "./chat-turn-stop";
 import { applyModelRelay } from "./model-relay";
 import { reportSilentFallback } from "./observability";
 import type { ChapterIndex } from "./pdf-text-extract";
@@ -76,19 +80,29 @@ export interface SelectChapterArgs {
    * disambiguation already in place (and tests pinned).
    */
   candidateDocumentTitles?: string[];
+  /** The model for the routing turn. Default: `PDF_ROUTING_MODEL`. */
+  model?: string;
   /** Label the table of contents as data (#10194). The caller has read the flag. Required, so a caller that forgets it does not compile. */
   labelAsData: boolean;
 }
 
+/**
+ * The model that wrote the last assistant message, which after a CLI refusal fallback is not the one asked for. Absent when no
+ * message named one.
+ */
+interface ServedModel {
+  servedModel?: string;
+}
+
 export type SelectChapterResult =
-  | {
+  | ({
       kind: "selected";
       /** 0-based index into `outline`. The user-visible "chapter <N>"
        *  number is `chapterIndex + 1`. */
       chapterIndex: number;
       routingCostUsd: number;
-    }
-  | { kind: "ambiguous"; routingCostUsd: number }
+    } & ServedModel)
+  | ({ kind: "ambiguous"; routingCostUsd: number } & ServedModel)
   /**
    * KD-6 — multi-PDF active context AND the question text does not name
    * exactly one candidate document title. Caller surfaces a synthetic
@@ -99,13 +113,30 @@ export type SelectChapterResult =
    * coverage are wired now so the multi-PDF upgrade lands without a
    * silent-drop on the cross-document path.
    */
-  | {
+  | ({
       kind: "ambiguous-which-document";
       candidateTitles: string[];
       routingCostUsd: number;
-    }
+    } & ServedModel)
   | { kind: "cost-cap-hit"; cap: number; totalCostUsd: number }
-  | { kind: "router-error"; reason: string; routingCostUsd: number };
+  /**
+   * `stopped`: how the routing turn ended, when it was refused, cut or failed. `ownAccount`: it failed because of SOLEUR's
+   * account with Anthropic, whose key this turn uses, so nothing about it may be shown as the founder's.
+   */
+  | ({
+      kind: "router-error";
+      reason: string;
+      routingCostUsd: number;
+      stopped?: ChatTurnEnd & { outcome: ChatTurnOutcome };
+      ownAccount?: ChatTurnAccountStop;
+    } & ServedModel);
+
+/** Instead of the vendor's text. `scripts/lib/model-compare-lib.ts` reads the status in these. */
+const OWN_ACCOUNT_REASONS: Readonly<Record<ChatTurnAccountStop, string>> = {
+  usage_limit: "API Error: 400 (the usage limit of Soleur's own key)",
+  billing: "API Error: 402 (the billing of Soleur's own key)",
+  sign_in: "API Error: 401 (Soleur's own key was not accepted)",
+};
 
 export async function selectChapter(
   args: SelectChapterArgs,
@@ -142,7 +173,18 @@ export async function selectChapter(
   const userMessage = buildRouterUserMessage(question);
 
   let routingCostUsd = 0;
+  const turnTracker = createChatTurnTracker();
   let assistantText = "";
+  let stopped: (ChatTurnEnd & { outcome: ChatTurnOutcome }) | null = null;
+  let ownAccount: ChatTurnAccountStop | null = null;
+  const served: ServedModel = {};
+  const stoppedResult = (turn: ChatTurnEnd & { outcome: ChatTurnOutcome }, reason: string): SelectChapterResult => ({
+    kind: "router-error",
+    routingCostUsd,
+    ...served,
+    stopped: turn,
+    ...(ownAccount === null ? { reason } : { reason: OWN_ACCOUNT_REASONS[ownAccount], ownAccount }),
+  });
 
   // Drive the SDK turn. Empty `allowedTools` + `maxTurns: 1` keeps the
   // routing turn a single request/response. Errors surface via try/catch
@@ -162,7 +204,7 @@ export async function selectChapter(
     const q = query({
       prompt: routerUserStream(userMessage),
       options: {
-        model: PDF_ROUTING_MODEL,
+        model: args.model ?? PDF_ROUTING_MODEL,
         env,
         systemPrompt,
         // `env` is the server environment (W1, ADR-272) with the model address set to the
@@ -179,14 +221,27 @@ export async function selectChapter(
     });
 
     for await (const msg of q as AsyncIterable<SDKMessage>) {
+      if (turnTracker.observe(msg)) continue;
       if (msg.type === "assistant") {
-        assistantText += extractAssistantText(msg);
+        turnTracker.addText(extractAssistantText(msg));
+        assistantText = turnTracker.allText();
+        const model: unknown = msg.message?.model;
+        if (typeof model === "string" && model !== "<synthetic>") served.servedModel = model;
       } else if (msg.type === "result") {
         const cost = (msg as { total_cost_usd?: number }).total_cost_usd;
         if (typeof cost === "number" && cost >= 0) routingCostUsd = cost;
+        assistantText = turnTracker.allText();
+        const end = turnTracker.settle(msg);
+        ownAccount = end.account;
+        // The tracker calls these the founder's, which is true of an answer turn. This turn runs on the server's own key.
+        const outcome = end.account !== null ? "errored" : end.outcome;
+        if (outcome !== null && stoppedTurnCopy(outcome) !== null) stopped = { ...end, outcome, account: null };
       }
     }
   } catch (err) {
+    if (stopped !== null && isErrorResultEcho(err)) {
+      return stoppedResult(stopped, (err as Error).message);
+    }
     // A refusal has already sent its own event. The callers also report `router-error`; both check the relay when a session starts,
     // so a refusal here means that it stopped after that.
     if (!(err instanceof AgentSessionsPausedError)) {
@@ -199,8 +254,12 @@ export async function selectChapter(
       kind: "router-error",
       reason: err instanceof Error ? err.message : String(err),
       routingCostUsd,
+      ...served,
     };
   }
+
+  // The SDK threw nothing after the error result.
+  if (stopped !== null) return stoppedResult(stopped, stopped.vendorText ?? `routing turn ${stopped.outcome}`);
 
   const projectedTotal = conversationCostState.totalCostUsd + routingCostUsd;
   if (projectedTotal >= conversationCostState.perConvCap) {
@@ -224,11 +283,12 @@ export async function selectChapter(
       kind: "router-error",
       reason: "empty_reply",
       routingCostUsd,
+      ...served,
     };
   }
 
   if (reply.toUpperCase() === AMBIGUOUS_SENTINEL) {
-    return { kind: "ambiguous", routingCostUsd };
+    return { kind: "ambiguous", routingCostUsd, ...served };
   }
 
   // 1. Numeric parse — strict 1-based, must be in range.
@@ -244,6 +304,7 @@ export async function selectChapter(
         kind: "selected",
         chapterIndex: oneBased - 1,
         routingCostUsd,
+        ...served,
       };
     }
   }
@@ -255,11 +316,12 @@ export async function selectChapter(
       kind: "selected",
       chapterIndex: fuzzyHit,
       routingCostUsd,
+      ...served,
     };
   }
 
   // 3. Both parse strategies failed — ambiguous.
-  return { kind: "ambiguous", routingCostUsd };
+  return { kind: "ambiguous", routingCostUsd, ...served };
 }
 
 function extractAssistantText(msg: SDKMessage): string {
