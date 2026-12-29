@@ -137,3 +137,112 @@ PA-8 and PA-36 need no change.
 ## For the owner
 
 Give the separate go to switch Phase 1b on once lists A and B are met. A longer notice period is optional and not required by this ruling.
+
+## Addendum (2026-12-29): follow-up ruling on the Phase 1b design
+
+Internal v1 ruling, 2026-12-29, read at worktree commit `5cc3c3235a`. This is draft material, not external counsel. File it as an addendum to the first ruling. Where they differ, this one wins.
+
+| Question | Ruling |
+|---|---|
+| 1. `report` before the text is live | **PERMITTED WITH CONDITIONS** |
+| 2. Register lines | **Required**, text below |
+| 3. PR 1b-1, earlier deletion | **PERMITTED WITH CONDITIONS**. One phrase changes in 5 places, in the same PR or before it. |
+| 4. A1 to A11 | **Five changes needed.** Both cases you named are accepted, each with a condition. |
+
+### 1. `report` mode
+
+Yes, it may run first. It keeps nothing longer, sends no per-copy row and adds no recipient, so no published sentence becomes false. Conditions:
+
+- **R1.** It deletes exactly what `false` deletes. It writes no marker, date file or move.
+- **R2.** The verdict files hold raw workspace ids. They are deleted when the step ends, on success or failure, and again at the start of the next run. This applies to `true` as well.
+- **R3.** Only the counts line and closed reason words leave the host, Sentry events included.
+- **R4.** The stored value is read back as exactly `report` before the next deploy. A typo triggers the "anything else" row, which keeps copies the published text says are deleted.
+- **R5.** The register text in section 2 is merged first, with PR 2.
+
+The owner's typed go stays as the CTO set it.
+
+### 2. Register lines
+
+Both are needed. For a solo workspace the workspace id is the owner's user id, so these are personal data. No public text is needed for them.
+
+**Condition for PR 1:** account deletion keeps a workspace row that has no member left (migration 065). `repo_disconnected_at` must be cleared there, as `repo_last_synced_at` already is. The self-serve export already includes the column, because it selects every column of `workspaces`.
+
+**PA-17, new paragraph after sub-clause (c):**
+
+> **[<DATE> AMENDMENT (#14806; fires on the merge of PR #<PR 1b-1>; void if unmerged): disconnect record.** `workspaces.repo_disconnected_at` holds the time a workspace's repository was last disconnected or replaced. **Purpose:** recognise and delete a working copy of the earlier repository left on another web host, so that it is neither kept nor opened again. **Basis:** Art. 6(1)(b), as PA-2; it also serves Art. 5(1)(e). **Data subjects:** the workspace owner; for a solo workspace the row id is the owner's user id. **Recipients and transfers:** none new (Supabase, as PA-2 (d)/(e)). **Retention:** overwritten at the next disconnect or change; cleared at account deletion where no member is left; otherwise kept with the workspace row. **Access:** service role only. **Export:** included with the workspace row. Corrections of a stored address that do not change the repository do not set it.]**
+
+**PA-2 amendment from my first ruling.** Replace its opening words, up to "unsaved working copies carried across a redeploy.**", with:
+
+> **[<DATE> AMENDMENT (#14806, #12870 Phase 1b; fires on the merge of PR #14944; void if unmerged): unsaved working copies carried across a redeploy.** From that merge the application writes the `last-session` file described below. While `WORKTREE_CARRY_UNSAVED` is `report`, a redeploy runs the check and logs counts only, and keeps nothing. Copies are carried only from the day it is set to `true`.
+
+**Add to that amendment, before "Re-open triggers":**
+
+> **Working files.** In `<worktree root>/.soleur-markers/<workspaceId>/`, all empty files: `carried-<UTC time>` (when the copy was first carried), `last-session` (its file time is the last session start in that copy, by any member), and `carry-pending` or `carry-pending-live` (the copy must not be deleted by the redeploy that wrote the marker). They name no user. Purpose: the 30-day review, and preventing loss during a redeploy. They go with the workspace's marker folder: at workspace or account erasure, at a repository disconnect on that host, or with their storage generation. The check also writes one result file per generation, holding workspace ids and results, in a `0700` folder on the encrypted volume, deleted when the step ends. None of these leaves the host.
+
+### 3. PR 1b-1: deletion at session start
+
+**Is it compatible?** In substance yes: it shortens retention. But "stays until its next redeploy" is no longer accurate, so the phrase must change **in the same PR or earlier, not after**. No notice period.
+
+**May the leftover's unsaved work be deleted?** Yes. The disconnect dialog already says "Your workspace files will be removed, including any code changes your agent made that are not on your repository's main branch yet." It also prevents a session from opening the earlier repository. Conditions:
+
+- **S1. Only a real disconnect or change of repository sets the time.** As designed, the trigger fires on any change to a non-null `repo_url`. Migration 163 rewrote stored addresses only to normalise them. A repeat would mark every affected current copy as a leftover and delete unsaved work. Test: a normalising update sets nothing.
+- **S2. Clock differences never cause a deletion.** If the folder's creation time and the disconnect time are too close to order safely, session start deletes nothing and reports it. The CTO sets the margin.
+- **S3.** A creation time that cannot be read deletes nothing, as designed.
+
+**Replacement text**, canonical and mirror:
+
+| Where | Now | Replace with |
+|---|---|---|
+| PP 7 | "stays on that server's encrypted volume until its next redeploy, and deleting it" | "stays on that server's encrypted volume until that server next starts a session for the workspace or is next redeployed, whichever comes first, and deleting it" |
+| DPD 2.3(ak) and 10.3(b), GDPR 8.4 | "a copy on another web server stays until its next redeploy" | "a copy on another web server stays until that server next starts a session for the workspace or is next redeployed, whichever comes first" |
+| GDPR 3.7 | "a copy on another web host stays until its next redeploy" | "a copy on another web host stays until that host next starts a session for the workspace or is next redeployed, whichever comes first" |
+
+Add at each place: *(Amended <DATE>, ref #14806: such a copy is now also deleted when that server next starts a session for the workspace.)* Re-pin the three hashes. PR #14811 changes the same three documents, so expect conflicts.
+
+**Main passage from my first ruling.** Replace "a copy on another web server is not moved: that server's next redeploy deletes it or, if that redeploy cannot check it, the first later one that can." with:
+
+> a copy on another web server is not moved: it is deleted when that server next starts a session for the workspace or is next redeployed, whichever comes first, or, if it cannot be checked then, at the first later redeploy that can check it.
+
+### 4. A1 to A11 against the design
+
+**Changes needed**
+
+1. **A3: a stale `carry-pending-live` marker can defeat an erasure.**
+   - It overrides a tombstone in the reap. Suppose a move fails, the marker stays, and the account is deleted later. The next reap would then keep the erased copy.
+   - Required: `carry-pending*` markers count only in the deploy that wrote them. Each deploy clears or recomputes them before its reap, in invalid mode too. This also stops an old marker from protecting a copy now found saved, gone or disconnected.
+   - Test: failed move, account deleted, next deploy, copy gone.
+2. **A4: a disconnected copy that also has a `backup-pending` marker.**
+   - The table does not say which row wins, and today the marker does. The new text promises deletion.
+   - Required: with the setting `true`, a proven leftover is deleted despite that marker.
+3. **A8: copying `overlay-pending-*` keeps departed members' markers.**
+   - These names contain a keyed hash of a user id. The register says a departed member's marker on another host goes at that host's next redeploy (#13992), and copying removes that limit.
+   - Required: do not copy them, or copy only those of current members. Item 8 already sets the marker again at session start when the store cannot be merged, so copying may be unnecessary.
+4. **A9: delete the verdict files after use** (R2).
+5. **A4: use S1 and S2 for the deploy verdict `disconnected` too**, not only at session start. In doubt, the copy moves.
+
+**The two cases you named**
+
+- **Live user with a leftover tombstone, check not finished: accepted.** It is what A3 requires, because erasure wins when the owner cannot be confirmed. It affects only accounts whose deletion was started and failed. The text must say so. In the main passage, after "a later redeploy that can check them deletes those.", add:
+
+  > If an account deletion was started for a workspace but did not complete, a redeploy that cannot finish this check deletes that workspace's copy.
+
+  Fixing #14712 removes the case. I recommend it before switch-on but do not require it.
+
+- **Erased copy moves because the tombstone write failed and the check did not finish: accepted as a residual, with one condition.** "The next finished check removes it" has no time limit, the reconciler skips a host already marked done, and the orphan sweep only reports by default. Required: the new 6-hourly loop also asks whether each carried copy's owner is gone. If so, it alerts at once or deletes through the existing `reapIfOwnerGone`. The copy must be gone within one month of the deletion request (Art. 12(3)).
+
+**Met as designed:** A1, A2, A5, A6, A7, A10 and A11. Alerting earlier than "workspace not used" is fine.
+
+**Additions to list B (before `true`)**
+
+- **B7.** Every serving host has finished one deploy with the setting off or `report` after the PR 1 migration, because earlier disconnects are not recorded.
+- **B8.** Rolling `ci-deploy.sh` back to a version without the carry step counts as switching off, so B5 applies.
+
+### Verified, and not verified
+
+- **Read in code:** the disconnect and setup routes, the dialog text, migrations 081 and 163, the export query, `deleteWorkspace`, the orphan sweep, and the five published sentences.
+- **Taken from the CTO ruling:** everything not yet built, the `mv` and creation-time behaviour, and web-2 at weight 0.
+- **Not verified:** whether a user who changes repository without disconnecting first sees the same warning. If not, add it. This does not block PR 1b-1.
+
+### For the owner
+
+Nothing new: the two typed goes the CTO listed (`report`, then `true`) remain the only ones.
