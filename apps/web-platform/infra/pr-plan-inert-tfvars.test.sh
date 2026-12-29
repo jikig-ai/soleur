@@ -26,6 +26,7 @@
 #   5  the script passes the fixture of the base and then of the head on its one `terraform plan` command, and nothing adds to
 #      those arguments afterwards. The workflow names neither the fixture nor -var-file. The DSN that the script gives the
 #      Sentry output is a DSN of another project on the ingest host of the fixture's sentry_dsn (bastion.tf preconditions).
+#      It is the exact placeholder, the only DSN-shaped URL in the script, and on the only line that names the identity DSN.
 #      The `if:` of the plan job is pinned by plugins/soleur/test/infra-validation-detect.test.sh (TS18).
 #   6  closed sets over `git ls-files`. FLOOR: the walk saw exactly `git ls-files | wc -l` files (derived, never typed).
 #      (a) the files naming the fixture path are exactly this suite, the script, its suite pr-stateless-plan.test.sh, the
@@ -60,6 +61,7 @@
 #   M3 a tracked tests/pr-plan-inert.auto.tfvars copy                              -> 6c, 1 (tracked-but-ignored)
 #   M4 the script passes only its own side's fixture                             -> 5
 #   M5 the fixture's DSN names another ingest host than the script's               -> 5
+#   M5c-f another key in the script's DSN; a DSN in a comment; a second DSN on the default's line; the name SENTRY_ID_DSN -> 5
 #   M6 the webhook value shortened to 31 characters                                -> 3
 #   M7 a `TF_VAR_<stem>` comment line in the workflow                              -> 7
 #   M8 an extra assignment / a misspelled name / a dropped name in the fixture     -> 2
@@ -392,6 +394,16 @@ if len(theirs) != 1 or len(ours) != 1 or not theirs[0] or not ours[0]:
     print("5 dsn: one well-formed DSN in the fixture and one in the script are wanted")
 elif theirs[0][1] != ours[0][1] or theirs[0][2] == ours[0][2]:
     print("5 dsn: the two DSNs must share the ingest host and differ in the project")
+# F8-I3 exempts the script, so its value is checked here, on the raw text: comments count too.
+inert = "https://0000placeholder0000@placeholder.invalid/2"
+named = [l for l in script.split("\n") if re.search(r"bastion_identity_dsn|SENTRY_ID_DSN|BASTION_IDENTITY_DSN", l, re.I)]
+if len(named) != 1:
+    print("5 dsn: %d lines of the script name the identity DSN (want 1)" % len(named))
+elif 'bastion_identity_dsn = "%s"' % inert not in named[0]:
+    print("5 dsn: the script's default is not the exact placeholder")
+urls = re.findall(r"https?://[^\s/\"'@]+@[^\s/\"'@]+/[0-9]+", script, re.I)
+if len(urls) != 1:
+    print("5 dsn: the script holds %d DSN-shaped URLs (want 1)" % len(urls))
 PY
 }
 
@@ -637,6 +649,26 @@ has "M5 RED on 5 (the bastion's precondition would refuse the pair)" "$(r5 "$SH_
 W5="$M/wf5.yml"
 { cat "$WF_REL"; printf '# -var-file=tests/pr-plan-inert.tfvars\n'; } > "$W5"
 has "M5b RED on 5 (the workflow names the fixture)" "$(r5 "$SH_REL" "$W5" "$FIXTURE_REL")" "5 workflow:"
+# M5c to M5f: F8-I3 of tests/scripts/test-bastion-host-replace-gate.sh does not read the script, so row 5 must see each of
+# these. The key and the project are synthetic.
+D5='https://a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4@ingest.example/77'
+S5C="$M/s5c.sh"
+replaced "$SH_REL" "$S5C" '0000placeholder0000@placeholder.invalid/2' 'a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4@placeholder.invalid/2'
+landed "M5c" "$SH_REL" "$S5C"
+has "M5c RED on 5 (another key on the placeholder host)" "$(r5 "$S5C" "$WF_REL" "$FIXTURE_REL")" "5 dsn: the script's default is not the exact placeholder"
+S5D="$M/s5d.sh"
+{ cat "$SH_REL"; printf '# %s\n' "$D5"; } > "$S5D"
+landed "M5d" "$SH_REL" "$S5D"
+has "M5d RED on 5 (a DSN in a comment that does not name the output)" "$(r5 "$S5D" "$WF_REL" "$FIXTURE_REL")" "5 dsn: the script holds 2 DSN-shaped URLs"
+S5E="$M/s5e.sh"
+replaced "$SH_REL" "$S5E" '@placeholder.invalid/2"' "@placeholder.invalid/2\" # ${D5/@/:legacy@}"
+landed "M5e" "$SH_REL" "$S5E"
+has "M5e RED on 5 (a second DSN, in the old key:secret form, on the default's line)" "$(r5 "$S5E" "$WF_REL" "$FIXTURE_REL")" "5 dsn: the script holds 2 DSN-shaped URLs"
+S5F="$M/s5f.sh"
+# shellcheck disable=SC2016  # the mutant's literal text
+{ cat "$SH_REL"; printf '%s\n' 'echo "$SENTRY_ID_DSN"'; } > "$S5F"
+landed "M5f" "$SH_REL" "$S5F"
+has "M5f RED on 5 (the other spelling that F8-I3 knows)" "$(r5 "$S5F" "$WF_REL" "$FIXTURE_REL")" "5 dsn: 2 lines of the script name the identity DSN"
 
 # M6: the webhook value shortened to 31 characters
 F6="$M/fx6.tfvars"
@@ -833,7 +865,7 @@ eq "Hc passes rows 2-5" "$(r2 "$F_C" "$ROOT_REL" "$WF_REL"; r3 "$F_C" "$SERVER_R
 
 echo
 # MIN_CASES is the measured count; a `-lt` floor (only a removed assertion trips it), moved up by hand when rows are added.
-MIN_CASES=85
+MIN_CASES=93
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'pr-plan-inert-tfvars: FAIL (only %d assertions ran; floor %d - the suite may have been truncated)\n' "$cases" "$MIN_CASES" >&2
   exit 1
