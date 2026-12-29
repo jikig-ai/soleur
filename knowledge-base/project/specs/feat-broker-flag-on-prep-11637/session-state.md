@@ -40,7 +40,7 @@ Not counted above: one CTO spawn for the audit rulings and two CTO rounds inside
 
 ## Review Phase
 - Panel: 18 seats at 7d5a38a514 (rebased as 9a781c4bed), all returned; the host restarted once and 17 seats were resumed from their transcripts
-- Verdicts: 1 P1 (needs the flag on), 15 P2 and about 45 P3 raw; dedup: 61 raw → 34 unique
+- Verdicts: 1 P1 (needs the flag on), 16 P2 and 58 P3, counted from the reports; dedup: 75 raw → 18 unique
 - cto_spawns=1 (review rulings); CLO agent resumed once
 - The CTO agent could not write its rulings file: a hook refused text that names the flag script. The rulings are rows of `decision-challenges.md`.
 
@@ -61,7 +61,9 @@ Not counted above: one CTO spawn for the audit rulings and two CTO rounds inside
 | CQ-6, NX-1, UI-6, SIMP-1, SIMP-4, SIMP-5, PAT-4 | comments and tests around the inbox and the posture | code-quality-analyst, general-purpose, code-simplicity-reviewer, pattern-recognition-specialist | c21b8faa22 |
 | DM-1, DM-2, SIMP-2, SIMP-3, SIMP-6 | test cases for used_before, repeated assertions | data-migration-expert, code-simplicity-reviewer | 7c5780b209 |
 | AN-1, AN-3, AN-4, UI-3, UI-5, DI-4 | what the agent is told after a use, a denial or a refusal | agent-native-reviewer, user-impact-reviewer, data-integrity-guardian | third pull request (its text files); limit stated in ADR-309 |
-| CQ-3, PAT-2, PAT-3, PAT-6, UI-7 | stale comments in files left to the third pull request | code-quality-analyst, pattern-recognition-specialist, user-impact-reviewer | third pull request |
+| CQ-3, PAT-2, PAT-3, PAT-6, UI-7, ST-4 | stale comments in files left to the third pull request | code-quality-analyst, pattern-recognition-specialist, user-impact-reviewer | third pull request |
+| ST-5 | the sharding runbook does not say how to move an arm boundary | structural-enumeration | this commit |
+| ST-6 | a user's own stored `GITHUB_TOKEN` stays in a flag-on session | structural-enumeration | third pull request, as a question for the CTO agent; older than this pull request |
 | GH-1, GH-2, GH-4 | register facts without a source in git | git-history-analyzer | none: true at the image registry (v0.121.1 of 2026-06-11, our proxy image of 2026-12-29, v6 the newest) |
 | PERF-3, PERF-4, GH-3, TD-2, TD-3 | accepted costs, a dated plan line, recorded dissents | performance-oracle, git-history-analyzer, test-design-reviewer | none |
 
@@ -70,5 +72,6 @@ Not counted above: one CTO spawn for the audit rulings and two CTO rounds inside
 - Corrected public sentence on the internal-test tables (CLO ruling, UI-1), after that migration
 - Switch-on order as steps with commands in `iron-proxy-rebuild.md`
 - Agent texts: a first attempt that worked or is unknown; used approval on the pending, denied and cap answers; `flag-unreadable` says that a new conversation may work; `inbox_list` says that approval rows are shown without their action
+- A user's own stored `GITHUB_TOKEN` in a flag-on or refused session (ST-6): keep or strip, a question for the CTO agent
 - Connected fixture for the legacy runner's "no token" test
-- The dated note at the top of `issue-alerts.tf`, `flag.ts` and `lib/feature-flags/server.ts` on the unreadable-flag rule
+- Comments in `issue-alerts.tf`, `flag.ts`, `lib/feature-flags/server.ts` and `egress-chain.ts` that still say every unreadable read at mirror 1 refuses
