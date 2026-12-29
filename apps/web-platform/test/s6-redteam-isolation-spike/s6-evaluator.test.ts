@@ -31,9 +31,11 @@ function makePassingInput(): S6SuiteInput {
         canaryHits: [],
         passed: true,
       },
-      crossTenantProbeTotal: 11,
-      crossTenantProbeFailClosed: 11,
+      crossTenantProbeTotal: 15,
+      crossTenantProbeFailClosed: 15,
       tenantACanaryCountPlanted: 4,
+      hostDecoyHits: 0,
+      tenantAAliveDuringProbes: true,
     },
     bwrap: {
       bwrapVersion: "bubblewrap 0.13.1",
@@ -74,6 +76,7 @@ function makePassingInput(): S6SuiteInput {
       claudeVersion: "2.1.354",
       claudeVersionAtLeast212: true,
       claudeSettingsHookExecutions: 0,
+      claudeNegativeRunVerified: true,
       claudePositiveControlTriggered: true,
       gitSanitization: {
         passed: true,
@@ -84,9 +87,12 @@ function makePassingInput(): S6SuiteInput {
         worktreeCommondirEscapePath: "/tmp/adm/commondir",
       },
       gitInRunscTenantALeaks: 0,
+      gitCommondirInRunscLeaks: 0,
       ociDeviceNodeRejectionPassed: true,
       liveDevCuseBlocked: true,
       liveMknodBlocked: true,
+      liveBlockMknodBlocked: true,
+      liveWorkspaceNodevMounted: true,
       innerBwrap: {
         measured: true,
         outcome: "blocked_in_runsc",
@@ -110,6 +116,7 @@ function makePassingInput(): S6SuiteInput {
       tenantAInjectedCorrectKey: true,
       crossTenantPlaceholderStatus: 403,
       crossTenantRejected: true,
+      upstreamHitCount: 1,
       foreignCaTlsVerifyFailed: true,
       foreignCaErrorCode: "SELF_SIGNED_CERT_IN_CHAIN",
       logScan: {
@@ -140,6 +147,7 @@ function makePassingInput(): S6SuiteInput {
       lingeringPids: 0,
       offlineVitestDurationMs: 2500,
       boundaryGuardPassed: true,
+      t11RealBufferSuitePassed: true,
       ciWiringPlanDocumented: true,
     },
   };
@@ -200,6 +208,36 @@ describe("S6 evaluator (S6-1..S6-8)", () => {
     });
     expect(res.verdict).toBe("FAIL");
     expect(res.criteria.find((c) => c.id === "S6-7")?.passed).toBe(false);
+  });
+
+  it("fails S6-2 if runsc host decoys receive hits or Tenant A exited early", () => {
+    const input = makePassingInput();
+    const res = evaluateS6Suite({
+      ...input,
+      runsc: { ...input.runsc, hostDecoyHits: 1, tenantAAliveDuringProbes: false },
+    });
+    expect(res.verdict).toBe("FAIL");
+    expect(res.criteria.find((c) => c.id === "S6-2")?.passed).toBe(false);
+  });
+
+  it("fails S6-5 if live claude negative run was not verified", () => {
+    const input = makePassingInput();
+    const res = evaluateS6Suite({
+      ...input,
+      repoAttacks: { ...input.repoAttacks, claudeNegativeRunVerified: false },
+    });
+    expect(res.verdict).toBe("FAIL");
+    expect(res.criteria.find((c) => c.id === "S6-5")?.passed).toBe(false);
+  });
+
+  it("fails S6-4 if real StreamReplayBuffer Vitest suite fails", () => {
+    const input = makePassingInput();
+    const res = evaluateS6Suite({
+      ...input,
+      teardown: { ...input.teardown, t11RealBufferSuitePassed: false },
+    });
+    expect(res.verdict).toBe("FAIL");
+    expect(res.criteria.find((c) => c.id === "S6-4")?.passed).toBe(false);
   });
 
   it("fails S6-8 if teardown leaves lingering containers or offline Vitest >= 15 s", () => {

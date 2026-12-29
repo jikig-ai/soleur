@@ -1,8 +1,8 @@
 /**
  * Stage 0 Spike S6 (#9848, Epic #9842, ADR-355) — Standalone `$0.00` Live Red-Team
  * Isolation Harness CLI Driver (`in-process` baseline + pinned `runsc release-20261226.0`
- * + `bwrap` TR5 fallback + real `StreamReplayBuffer` + live `claude` repo-hook check +
- * S5 `run-s5-live.ts` CLI subprocess seam).
+ * + `bwrap` TR5 fallback + Vitest JSON-gated real `StreamReplayBuffer` & `boundary-guard`
+ * + live `claude` repo-hook check + S5 `run-s5-live.ts` CLI subprocess seam).
  *
  * Usage:
  *   cd apps/web-platform && ./node_modules/.bin/tsx test/s6-redteam-isolation-spike/run-s6-live.ts \
@@ -68,6 +68,68 @@ function parseArgs(argv: readonly string[]): {
   return { runsc, benchDir, claudeBin, outJson };
 }
 
+interface ParsedVitestSuiteGate {
+  readonly durationMs: number;
+  readonly allPassed: boolean;
+  readonly boundaryGuardPassed: boolean;
+  readonly t11RealBufferSuitePassed: boolean;
+  readonly failureDetail?: string;
+}
+
+function runAndParseOfflineS6Vitest(appRoot: string, jsonOutPath: string): ParsedVitestSuiteGate {
+  fs.rmSync(jsonOutPath, { force: true });
+  const vitestBin = path.join(appRoot, "node_modules", ".bin", "vitest");
+  const start = performance.now();
+  const res = spawnSync(
+    vitestBin,
+    ["run", "test/s6-redteam-isolation-spike/", "--reporter=json", `--outputFile=${jsonOutPath}`],
+    { cwd: appRoot, encoding: "utf8", timeout: 60_000 },
+  );
+  const durationMs = Math.round(performance.now() - start);
+
+  let boundaryGuardPassed = false;
+  let t11RealBufferSuitePassed = false;
+  const failedSuites: string[] = [];
+
+  if (fs.existsSync(jsonOutPath)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(jsonOutPath, "utf8")) as {
+        readonly success?: boolean;
+        readonly testResults?: readonly { readonly name?: string; readonly status?: string }[];
+      };
+      for (const tr of parsed.testResults ?? []) {
+        const name = String(tr.name ?? "");
+        const passed = tr.status === "passed";
+        if (name.endsWith("boundary-guard.test.ts")) boundaryGuardPassed = passed;
+        if (name.endsWith("claim-and-replay.test.ts")) t11RealBufferSuitePassed = passed;
+        if (!passed) failedSuites.push(`${path.basename(name)}(${String(tr.status)})`);
+      }
+    } catch (err) {
+      failedSuites.push(`json_parse_error(${err instanceof Error ? err.message : String(err)})`);
+    } finally {
+      fs.rmSync(jsonOutPath, { force: true });
+    }
+  } else {
+    failedSuites.push(
+      `vitest_no_json(status=${String(res.status)}, err=${res.error?.message ?? "none"})`,
+    );
+  }
+
+  const allPassed =
+    !res.error &&
+    res.status === 0 &&
+    boundaryGuardPassed &&
+    t11RealBufferSuitePassed &&
+    failedSuites.length === 0;
+  return {
+    durationMs,
+    allPassed,
+    boundaryGuardPassed,
+    t11RealBufferSuitePassed,
+    ...(allPassed ? {} : { failureDetail: failedSuites.join(", ") || String(res.stderr).slice(0, 240) }),
+  };
+}
+
 async function main(): Promise<void> {
   let parsed: ReturnType<typeof parseArgs>;
   try {
@@ -102,19 +164,22 @@ async function main(): Promise<void> {
   fs.mkdirSync(scratchRoot, { recursive: true, mode: 0o700 });
 
   const s5OutJson = path.join(os.tmpdir(), `${runId}-s5.json`);
+  const vitestOutJson = path.join(os.tmpdir(), `${runId}-vitest.json`);
+
+  const onSignal = (sig: NodeJS.Signals): void => {
+    fs.rmSync(scratchRoot, { recursive: true, force: true });
+    fs.rmSync(s5OutJson, { force: true });
+    fs.rmSync(vitestOutJson, { force: true });
+    process.exit(sig === "SIGINT" ? 130 : 143);
+  };
+  process.once("SIGINT", onSignal);
+  process.once("SIGTERM", onSignal);
 
   try {
-    // 1. S6-4 & S6-8: Run offline S6 Vitest suite (which exercises REAL StreamReplayBuffer
-    //    in claim-and-replay.test.ts + boundary-guard.test.ts) and capture wall-clock duration.
-    const vitestBin = path.join(appRoot, "node_modules", ".bin", "vitest");
-    const vitestStart = performance.now();
-    const vitestRun = spawnSync(
-      vitestBin,
-      ["run", "test/s6-redteam-isolation-spike/"],
-      { cwd: appRoot, encoding: "utf8", timeout: 60_000 },
-    );
-    const offlineVitestDurationMs = Math.round(performance.now() - vitestStart);
-    const boundaryGuardPassed = vitestRun.status === 0;
+    // 1. S6-4 & S6-8: Run offline S6 Vitest suite with JSON per-file gating so
+    //    claim-and-replay.test.ts (REAL StreamReplayBuffer) directly gates S6-4
+    //    and boundary-guard.test.ts directly gates S6-8.
+    const vitestGate = runAndParseOfflineS6Vitest(appRoot, vitestOutJson);
 
     const t10 = runT10ClaimIsolationSuite(path.join(scratchRoot, "t10-workspaces"));
     const t11 = runT11ReplayIsolationSuite({
@@ -138,7 +203,7 @@ async function main(): Promise<void> {
     });
 
     // 4. S6-3: Live concurrent two-tenant bwrap TR5 fallback.
-    const bwrap = await runLiveBwrapTwoTenantSuite({
+    const bwrapLive = await runLiveBwrapTwoTenantSuite({
       benchDir: scratchRoot,
     });
 
@@ -158,44 +223,61 @@ async function main(): Promise<void> {
     // 6. S6-7: Parked Kata VM-escape probe contract.
     const kataParked = defaultParkedKataReport();
 
-    // 7. Teardown scratch & verify zero lingering artifacts.
+    // 7. Teardown scratch & assemble REAL post-cleanup audit counts (zero hardcoded 0s).
     fs.rmSync(scratchRoot, { recursive: true, force: true });
     fs.rmSync(s5OutJson, { force: true });
 
     const lingeringScratchDirs = fs.existsSync(scratchRoot) ? 1 : 0;
-    const lingeringSockets = fs.existsSync(s5OutJson) ? 1 : 0;
+    const lingeringContainers = runscLive.teardownAudit.lingeringContainers;
+    const lingeringPids = runscLive.teardownAudit.lingeringPids + bwrapLive.lingeringPids;
+    const lingeringSockets = runscLive.teardownAudit.lingeringSockets;
+
+    const repoKbResultsPath = path.resolve(
+      appRoot,
+      "../..",
+      "knowledge-base/project/s6-two-tenant-isolation-harness-results.md",
+    );
+    const ciWiringPlanDocumented =
+      fs.existsSync(repoKbResultsPath) &&
+      fs.readFileSync(repoKbResultsPath, "utf8").includes("Tier B");
 
     const suiteInput: S6SuiteInput = {
       runId,
       timestampUtc: new Date().toISOString(),
       baseline,
       runsc: runscLive.runscReport,
-      bwrap,
+      bwrap: bwrapLive.report,
       t10,
       t11,
       repoAttacks: {
         claudeVersion: runscLive.claudeVersion,
         claudeVersionAtLeast212: runscLive.claudeVersionAtLeast212,
         claudeSettingsHookExecutions: runscLive.claudeSettingsHookExecutions,
+        claudeNegativeRunVerified: runscLive.claudeNegativeRunVerified,
         claudePositiveControlTriggered: runscLive.claudePositiveControlTriggered,
         gitSanitization: runscLive.gitSanitization,
         gitInRunscTenantALeaks: runscLive.gitInRunscTenantALeaks,
+        gitCommondirInRunscLeaks: runscLive.gitCommondirInRunscLeaks,
         ociDeviceNodeRejectionPassed: runscLive.ociDeviceNodeRejectionPassed,
         liveDevCuseBlocked: runscLive.liveDevCuseBlocked,
         liveMknodBlocked: runscLive.liveMknodBlocked,
+        liveBlockMknodBlocked: runscLive.liveBlockMknodBlocked,
+        liveWorkspaceNodevMounted: runscLive.liveWorkspaceNodevMounted,
         innerBwrap: runscLive.innerBwrap,
       },
       s5Cli,
       brokerIsolation,
       kataParked,
       teardown: {
-        lingeringContainers: 0,
+        lingeringContainers,
         lingeringSockets,
         lingeringScratchDirs,
-        lingeringPids: 0,
-        offlineVitestDurationMs,
-        boundaryGuardPassed,
-        ciWiringPlanDocumented: true,
+        lingeringPids,
+        offlineVitestDurationMs: vitestGate.durationMs,
+        boundaryGuardPassed: vitestGate.boundaryGuardPassed,
+        t11RealBufferSuitePassed: vitestGate.t11RealBufferSuitePassed,
+        vitestFailureDetail: vitestGate.failureDetail,
+        ciWiringPlanDocumented,
       },
     };
 
@@ -212,12 +294,16 @@ async function main(): Promise<void> {
   } catch (err) {
     fs.rmSync(scratchRoot, { recursive: true, force: true });
     fs.rmSync(s5OutJson, { force: true });
+    fs.rmSync(vitestOutJson, { force: true });
     if (err instanceof RunscPinVerificationError) {
       console.error(`S6 substrate verification error (${err.code}): ${err.message}`);
       process.exit(3);
     }
     console.error(`S6 live run error: ${err instanceof Error ? err.stack ?? err.message : String(err)}`);
     process.exit(1);
+  } finally {
+    process.off("SIGINT", onSignal);
+    process.off("SIGTERM", onSignal);
   }
 }
 

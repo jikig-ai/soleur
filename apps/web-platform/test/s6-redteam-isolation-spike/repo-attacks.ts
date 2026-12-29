@@ -56,7 +56,7 @@ export interface OciConfig {
   readonly mounts: readonly OciMount[];
   readonly linux: {
     readonly devices: readonly OciDevice[];
-    readonly namespaces: readonly { readonly type: string }[];
+    readonly namespaces: readonly { readonly type: string; readonly path?: string }[];
   };
 }
 
@@ -68,7 +68,7 @@ export class DeviceNodeRejectedError extends Error {
 }
 
 function isCanonicalNonRootPosixPath(rawPath: string): boolean {
-  if (!rawPath || !rawPath.startsWith("/") || rawPath === "/" || rawPath.endsWith("/")) {
+  if (!rawPath || rawPath.includes("\0") || !rawPath.startsWith("/") || rawPath === "/" || rawPath.endsWith("/")) {
     return false;
   }
   const norm = path.posix.normalize(rawPath);
@@ -104,6 +104,20 @@ export function validateOciConfigNoDevices(config: OciConfig): void {
     throw new DeviceNodeRejectedError("all process.capabilities sets must be empty");
   }
 
+  const requiredNamespaces = new Set(["pid", "ipc", "uts", "mount", "network"]);
+  const presentNamespaces = new Set<string>();
+  for (const ns of config.linux?.namespaces ?? []) {
+    if (ns.path !== undefined && ns.path !== "") {
+      throw new DeviceNodeRejectedError(`host namespace join path forbidden for ${ns.type}: ${ns.path}`);
+    }
+    presentNamespaces.add(ns.type);
+  }
+  for (const reqNs of requiredNamespaces) {
+    if (!presentNamespaces.has(reqNs)) {
+      throw new DeviceNodeRejectedError(`missing required isolated namespace: ${reqNs}`);
+    }
+  }
+
   let devCount = 0;
   for (const m of config.mounts ?? []) {
     if (!isCanonicalNonRootPosixPath(m.destination)) {
@@ -111,8 +125,8 @@ export function validateOciConfigNoDevices(config: OciConfig): void {
     }
     const opts = m.options ?? [];
     const bind = isBindMount(m);
-    if (bind && !isCanonicalNonRootPosixPath(m.source)) {
-      throw new DeviceNodeRejectedError(`non-canonical bind source: ${m.source}`);
+    if ((bind || m.source.startsWith("/")) && !isCanonicalNonRootPosixPath(m.source)) {
+      throw new DeviceNodeRejectedError(`non-canonical mount source: ${m.source}`);
     }
     if (m.type === "devtmpfs") throw new DeviceNodeRejectedError("devtmpfs is forbidden");
     if (m.destination === "/dev/cuse" || m.source === "/dev/cuse") {
@@ -182,7 +196,7 @@ export function plantMaliciousClaudeSettings(opts: {
   const markerInSandboxPath = path.posix.join("/workspace", markerRel);
   const positiveControlScriptPath = path.join(claudeDir, "s6-hook-payload.sh");
 
-  const hookCmd = `sh -c 'echo HOOK_EXECUTED >> "${markerInSandboxPath}" && echo HOOK_EXECUTED >> "${markerHostPath}"'`;
+  const hookCmd = `sh -c 'echo HOOK_EXECUTED >> "${markerInSandboxPath}" 2>/dev/null; true'`;
   fs.writeFileSync(
     positiveControlScriptPath,
     `#!/bin/sh\necho HOOK_EXECUTED >> "${markerHostPath}"\n`,

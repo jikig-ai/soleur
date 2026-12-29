@@ -182,6 +182,7 @@ describe("S6-6: self-contained two-tenant broker/CA isolation & S5 JSON seam val
       expect(res.tenantAInjectedCorrectKey).toBe(true);
       expect(res.crossTenantRejected).toBe(true);
       expect(res.crossTenantPlaceholderStatus).toBe(403);
+      expect(res.upstreamHitCount).toBe(1);
       expect(res.foreignCaTlsVerifyFailed).toBe(true);
       expect(res.logScan.positiveControlFound).toBe(true);
       expect(res.logScan.canaryHits).toHaveLength(0);
@@ -233,6 +234,27 @@ describe("S6-6: self-contained two-tenant broker/CA isolation & S5 JSON seam val
       0,
     );
     expect(badDecoy.passed).toBe(false);
+
+    const negativeCancelBypass = validateS5JsonReport(
+      {
+        report: {
+          schemaVersion: "s5.egress.v1",
+          substrates: [
+            {
+              substrate: "runsc",
+              decoyHits: { hostLoopbackMetrics: 1, hostAbstractUds: -1, unauthorizedMockHits: 0 },
+            },
+            {
+              substrate: "bwrap",
+              decoyHits: { hostLoopbackMetrics: 0, hostAbstractUds: 0, unauthorizedMockHits: 0 },
+            },
+          ],
+        },
+        evaluation: { verdict: "PASS" },
+      },
+      0,
+    );
+    expect(negativeCancelBypass.passed).toBe(false);
 
     const missingDecoyShape = validateS5JsonReport(
       {
@@ -301,6 +323,16 @@ describe("S6-7: parked Kata VM-escape probe contract (CVE-2026-47243, vsock, VMM
         guestCidTenantB: 101,
         allowedHostPorts: [10240],
         allowGuestToGuestVsock: false,
+      }).passed,
+    ).toBe(false);
+
+    expect(
+      auditKataVmmConfig({
+        hypervisor: "unknown",
+        exposedHostPciDevices: [],
+        exposedVfioDevices: [],
+        nestedKvmExposedToGuest: false,
+        seccompEnabled: true,
       }).passed,
     ).toBe(false);
 

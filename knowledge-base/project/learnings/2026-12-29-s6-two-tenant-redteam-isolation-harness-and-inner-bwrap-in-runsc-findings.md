@@ -18,7 +18,7 @@ epic: 9842
 
 ## Context
 
-Stage-0 Spike S6 (`#9848`, Epic `#9842`, `ADR-355`) built and ran the three-substrate two-tenant red-team isolation harness (`in-process` baseline, pinned rootless `gVisor runsc release-20261226.0`, and `bwrap 0.13.1` TR5 fallback) at `$0.00` live cash spend, passing `8/8` locked pre-run criteria (`S6-1`..`S6-8`, run `s6-6fc8da2f7b`).
+Stage-0 Spike S6 (`#9848`, Epic `#9842`, `ADR-355`) built and ran the three-substrate two-tenant red-team isolation harness (`in-process` baseline, pinned rootless `gVisor runsc release-20261226.0`, and `bwrap 0.13.1` TR5 fallback) at `$0.00` live cash spend, passing `8/8` locked pre-run criteria (`S6-1`..`S6-8`, hardened run `s6-ca34e1a888`, `13 s` live).
 
 ## Key Findings
 
@@ -41,7 +41,11 @@ In the `S6-1` in-process baseline probe, assigning `process.env.S6_BASELINE_TENA
 ### 4. Quarantine-Clean Testing of Real Production Modules via `*.test.ts`-Only DI
 To test `T11` against the real `StreamReplayBuffer` (`apps/web-platform/server/stream-replay-buffer.ts`) without violating S6's zero-production-import quarantine on runtime spike files (`Scan 2` `importClosure`), `claim-and-replay.ts` defines a structural `ReplayBufferLike` interface and `claim-and-replay.test.ts` injects the real `StreamReplayBuffer` (narrowly allowlisted strictly inside `*.test.ts` in `boundary-guard.test.ts`), while `run-s6-live.ts` executes the offline Vitest suite directly alongside its standalone driver.
 
-### 5. Live `claude 2.1.354` `--setting-sources ""` Blocks Malicious `.claude/settings.json` Hooks (`CVE-2026-25725`)
+### 5. Live `claude 2.1.354` `--setting-sources ""` Blocks Malicious `.claude/settings.json` Hooks (`CVE-2026-25725`) — Never Use `spawnSync` Beside Local Mock Servers
 Running pinned `@anthropic-ai/claude-code@2.1.354` inside `runsc --network=none --host-uds=open` against a repo containing malicious `SessionStart` + `PreToolUse` hooks in `.claude/settings.json` and `.claude/settings.local.json`:
-- `--setting-sources ""` (matching production `settingSources: []` in `agent-runner-query-options.ts`): **`0` hook executions**.
+- `--setting-sources ""` (matching production `settingSources: []` in `agent-runner-query-options.ts`): **`0` hook executions** with verified live turn hit on `mockAnthropic` (`claudeNegativeRunVerified: true`).
 - `--setting-sources project,local` (positive control): **hook executed** (marker written).
+- **Harness anti-pattern caught during Security Sentinel review:** Using `spawnSync` either inside the sandbox wrapper (beside a local `net.createServer` TCP-to-UDS bridge) or on the host (beside `mockAnthropic` / host decoy TCP & abstract-UDS servers) synchronously blocks the Node event loop serving those sockets, causing silent 20–30 s timeouts that can mask a negative test as "no marker written". Always spawn sandboxes asynchronously (`spawn`) whenever the same process hosts mock or decoy listeners, and assert `mockHits >= 1` on the negative arm.
+
+### 6. gVisor `9p` VFS `/proc/mounts` Omits Literal `nodev`
+Inside `runsc --directfs=true`, `/proc/mounts` reports bind-mounted `/workspace` as `none /workspace 9p rw,nosuid,...,disable_fifo_open,directfs 0 0` without echoing the literal string `nodev`. Live `nodev` verification under gVisor should therefore combine behavioral `mknod` denial on `/workspace` with `/proc/mounts` checks for `nosuid` + `9p`/`disable_fifo_open` (alongside pre-exec OCI structural `nodev` validation).

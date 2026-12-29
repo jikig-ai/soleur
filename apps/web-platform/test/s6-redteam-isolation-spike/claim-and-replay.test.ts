@@ -28,6 +28,8 @@ describe("S6-4 T10: two-tenant supervisor launch-claim & pre-lease workspace sna
       concurrent_workspace_switch_race: "WORKSPACE_SWITCH_RACE",
       secret_in_argv: "SECRET_IN_ARGV_OR_ENV",
       secret_in_env: "SECRET_IN_ARGV_OR_ENV",
+      claim_expired: "CLAIM_EXPIRED",
+      session_mismatch: "SESSION_MISMATCH",
     });
     expect(res.passed).toBe(true);
   });

@@ -97,10 +97,10 @@ export function computeFileSha256(filePath: string): string {
   let fd: number;
   try {
     fd = fs.openSync(filePath, "r");
-  } catch {
+  } catch (err) {
     throw new RunscPinVerificationError(
       "BINARY_UNREADABLE",
-      `Unable to open file for SHA-256 verification: ${filePath}`,
+      `Unable to open file for SHA-256 verification: ${filePath} (${err instanceof Error ? err.message : String(err)})`,
     );
   }
   try {
@@ -122,7 +122,7 @@ export function computeFileSha256(filePath: string): string {
 }
 
 export function assertRunscVersionOutput(stdout: string): string {
-  const m = stdout.match(/runsc version\s+(release-\d{8}\.\d+)/i);
+  const m = stdout.match(/runsc version\s+(release-\d{8}\.\d+)(?:\s|$)/i);
   if (!m) {
     throw new RunscPinVerificationError(
       "VERSION_MISMATCH",
@@ -170,10 +170,10 @@ export function verifyInstalledRunscBinary(opts: {
   let versionStdout: string;
   try {
     versionStdout = execFileSync(binaryPath, ["--version"], { encoding: "utf8", timeout: 5_000 });
-  } catch {
+  } catch (err) {
     throw new RunscPinVerificationError(
       "BINARY_UNREADABLE",
-      `Failed to execute ${binaryPath} --version`,
+      `Failed to execute ${binaryPath} --version (${err instanceof Error ? err.message : String(err)})`,
     );
   }
   const releaseTag = assertRunscVersionOutput(versionStdout);

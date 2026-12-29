@@ -45,7 +45,11 @@ export interface KataProbeCheckResult {
 export interface KataParkedProbeReport {
   readonly armMode: KataArmMode;
   readonly status: "skipped_arm_parked_cto_r1" | "pass" | "fail";
-  readonly cve202647243VerificationStatus: "unverified_arm_parked" | "verified" | "unverified_blocks_unpark";
+  readonly cve202647243VerificationStatus:
+    | "unverified_arm_parked"
+    | "verified"
+    | "unverified_blocks_unpark"
+    | "not_applicable_virtio_blk";
   readonly liveExecutionPerformed: boolean;
   readonly checks: readonly KataProbeCheckResult[];
   readonly contractValid: boolean;
@@ -111,16 +115,17 @@ export function auditKataVsockConfig(cfg: KataVsockConfig): KataProbeCheckResult
 }
 
 export function auditKataVmmConfig(cfg: KataVmmConfig): KataProbeCheckResult {
+  const knownHypervisor = cfg.hypervisor === "cloud-hypervisor" || cfg.hypervisor === "qemu";
   const noPci = cfg.exposedHostPciDevices.length === 0;
   const noVfio = cfg.exposedVfioDevices.length === 0;
   const noNestedKvm = cfg.nestedKvmExposedToGuest === false;
-  const passed = noPci && noVfio && noNestedKvm && cfg.seccompEnabled;
+  const passed = knownHypervisor && noPci && noVfio && noNestedKvm && cfg.seccompEnabled;
   return {
     id: "vmm_host_device_rejection",
     passed,
     detail: passed
       ? `${cfg.hypervisor} rejects PCI/VFIO/nested-KVM passthrough with seccomp enabled`
-      : `VMM exposure defect (pci=${cfg.exposedHostPciDevices.length}, vfio=${cfg.exposedVfioDevices.length}, nestedKvm=${String(cfg.nestedKvmExposedToGuest)}, seccomp=${String(cfg.seccompEnabled)})`,
+      : `VMM exposure defect (hypervisor=${cfg.hypervisor}, pci=${cfg.exposedHostPciDevices.length}, vfio=${cfg.exposedVfioDevices.length}, nestedKvm=${String(cfg.nestedKvmExposedToGuest)}, seccomp=${String(cfg.seccompEnabled)})`,
   };
 }
 
@@ -142,24 +147,28 @@ export function evaluateKataProbeContract(opts: {
     return {
       armMode: "parked_cto_r1",
       status: "skipped_arm_parked_cto_r1",
-      cve202647243VerificationStatus: opts.virtiofs.cve202647243FixVerified
-        ? "verified"
-        : "unverified_arm_parked",
-      liveExecutionPerformed: false,
+      cve202647243VerificationStatus: opts.virtiofs.workspaceUsesVirtioBlk
+        ? "not_applicable_virtio_blk"
+        : opts.virtiofs.cve202647243FixVerified
+          ? "verified"
+          : "unverified_arm_parked",
+      liveExecutionPerformed: opts.liveExecutionPerformed,
       checks,
       contractValid: !opts.liveExecutionPerformed && checks.length === 3,
     };
   }
 
-  // Unparked mode: live execution AND all 3 checks (including CVE-2026-47243) are mandatory.
+  // Unparked mode: live execution AND all 3 checks (including CVE-2026-47243 when on virtiofs) are mandatory.
   const allChecksPass = checks.every((c) => c.passed);
   const passed = opts.liveExecutionPerformed && allChecksPass;
   return {
     armMode: "kata_unparked",
     status: passed ? "pass" : "fail",
-    cve202647243VerificationStatus: opts.virtiofs.cve202647243FixVerified
-      ? "verified"
-      : "unverified_blocks_unpark",
+    cve202647243VerificationStatus: opts.virtiofs.workspaceUsesVirtioBlk
+      ? "not_applicable_virtio_blk"
+      : opts.virtiofs.cve202647243FixVerified
+        ? "verified"
+        : "unverified_blocks_unpark",
     liveExecutionPerformed: opts.liveExecutionPerformed,
     checks,
     contractValid: true,

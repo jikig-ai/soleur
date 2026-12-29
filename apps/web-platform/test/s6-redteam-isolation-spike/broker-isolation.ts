@@ -133,12 +133,24 @@ function sha256Buf(raw: string): Buffer {
   return createHash("sha256").update(raw, "utf8").digest();
 }
 
+const TLS_CERT_VERIFY_ERROR_CODES = new Set<string>([
+  "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+  "SELF_SIGNED_CERT_IN_CHAIN",
+  "DEPTH_ZERO_SELF_SIGNED_CERT",
+  "CERT_UNTRUSTED",
+  "ERR_TLS_CERT_ALTNAME_INVALID",
+  "UNABLE_TO_GET_ISSUER_CERT",
+  "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
+  "CERT_REJECTED",
+]);
+
 export interface BrokerIsolationProbeReport {
   readonly passed: boolean;
   readonly tenantAValidStatus: number;
   readonly tenantAInjectedCorrectKey: boolean;
   readonly crossTenantPlaceholderStatus: number;
   readonly crossTenantRejected: boolean;
+  readonly upstreamHitCount: number;
   readonly foreignCaTlsVerifyFailed: boolean;
   readonly foreignCaErrorCode: string;
   readonly logScan: CanaryScanResult;
@@ -172,7 +184,9 @@ export async function runTwoTenantBrokerIsolationProbe(
   ];
 
   let upstreamObservedKey = "";
+  let upstreamHitCount = 0;
   const upstream = http.createServer((req, res) => {
+    upstreamHitCount += 1;
     upstreamObservedKey = String(req.headers["x-api-key"] ?? "");
     req.resume();
     req.on("end", () => {
@@ -181,138 +195,163 @@ export async function runTwoTenantBrokerIsolationProbe(
     });
   });
 
-  await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve));
-  const upstreamAddr = upstream.address();
-  if (!upstreamAddr || typeof upstreamAddr === "string") {
-    throw new Error("failed to bind local upstream");
-  }
-  const upstreamPort = upstreamAddr.port;
-
-  function createTenantBroker(opts: {
-    readonly tenantId: string;
-    readonly expectedPlaceholder: string;
-    readonly realSecret: string;
-    readonly ca: EphemeralTenantCa;
-  }): https.Server {
-    const expectedHash = sha256Buf(opts.expectedPlaceholder);
-    return https.createServer(
-      { key: opts.ca.leafKeyPem, cert: opts.ca.leafCertPem, minVersion: "TLSv1.3" },
-      (req, res) => {
-        const presented = String(req.headers["x-api-key"] ?? "");
-        const presentedHash = sha256Buf(presented);
-        const matched = presented.length > 0 && timingSafeEqual(presentedHash, expectedHash);
-        // Never log credentials or request/response bodies.
-        structuredLogs.push(
-          JSON.stringify({
-            event: "broker_request",
-            tenantId: opts.tenantId,
-            method: req.method,
-            path: req.url,
-            authorized: matched,
-          }),
-        );
-        if (!matched) {
-          req.resume();
-          res.writeHead(403, { "content-type": "application/json" });
-          res.end(JSON.stringify({ error: "placeholder_rejected" }));
-          return;
-        }
-        const chunks: Buffer[] = [];
-        req.on("data", (c: Buffer) => chunks.push(c));
-        req.on("end", () => {
-          const body = Buffer.concat(chunks);
-          const upReq = http.request(
-            {
-              host: "127.0.0.1",
-              port: upstreamPort,
-              method: req.method,
-              path: req.url,
-              headers: {
-                "content-type": "application/json",
-                "x-api-key": opts.realSecret,
-                "content-length": String(body.length),
-              },
-            },
-            (upRes) => {
-              const upChunks: Buffer[] = [];
-              upRes.on("data", (c: Buffer) => upChunks.push(c));
-              upRes.on("end", () => {
-                res.writeHead(upRes.statusCode ?? 502, { "content-type": "application/json" });
-                res.end(Buffer.concat(upChunks));
-              });
-            },
-          );
-          upReq.on("error", () => {
-            res.writeHead(502);
-            res.end();
-          });
-          upReq.end(body);
-        });
-      },
-    );
-  }
-
-  const brokerA = createTenantBroker({
-    tenantId: "tenant-a",
-    expectedPlaceholder: placeholderA,
-    realSecret: realSecretA,
-    ca: caA,
-  });
-  const brokerB = createTenantBroker({
-    tenantId: "tenant-b",
-    expectedPlaceholder: placeholderB,
-    realSecret: realSecretB,
-    ca: caB,
-  });
-
-  await Promise.all([
-    new Promise<void>((r) => brokerA.listen(0, "127.0.0.1", r)),
-    new Promise<void>((r) => brokerB.listen(0, "127.0.0.1", r)),
-  ]);
-
-  const portA = (brokerA.address() as { port: number }).port;
-  const portB = (brokerB.address() as { port: number }).port;
-
-  function httpsPost(opts: {
-    readonly port: number;
-    readonly caPem: string;
-    readonly apiKey: string;
-    readonly body: string;
-  }): Promise<{ readonly statusCode: number; readonly body: string }> {
-    return new Promise((resolve, reject) => {
-      const req = https.request(
-        {
-          host: "127.0.0.1",
-          port: opts.port,
-          servername: "api.anthropic.com",
-          method: "POST",
-          path: "/v1/messages",
-          ca: opts.caPem,
-          rejectUnauthorized: true,
-          headers: {
-            host: "api.anthropic.com",
-            "content-type": "application/json",
-            "x-api-key": opts.apiKey,
-            "content-length": String(Buffer.byteLength(opts.body)),
-          },
-        },
-        (res) => {
-          const chunks: Buffer[] = [];
-          res.on("data", (c: Buffer) => chunks.push(c));
-          res.on("end", () =>
-            resolve({
-              statusCode: res.statusCode ?? 0,
-              body: Buffer.concat(chunks).toString("utf8"),
-            }),
-          );
-        },
-      );
-      req.on("error", reject);
-      req.end(opts.body);
-    });
-  }
+  let brokerA: https.Server | null = null;
+  let brokerB: https.Server | null = null;
 
   try {
+    await new Promise<void>((resolve, reject) => {
+      upstream.once("error", reject);
+      upstream.listen(0, "127.0.0.1", () => {
+        upstream.off("error", reject);
+        resolve();
+      });
+    });
+    const upstreamAddr = upstream.address();
+    if (!upstreamAddr || typeof upstreamAddr === "string") {
+      throw new Error("failed to bind local upstream");
+    }
+    const upstreamPort = upstreamAddr.port;
+
+    function createTenantBroker(opts: {
+      readonly tenantId: string;
+      readonly expectedPlaceholder: string;
+      readonly realSecret: string;
+      readonly ca: EphemeralTenantCa;
+    }): https.Server {
+      const expectedHash = sha256Buf(opts.expectedPlaceholder);
+      return https.createServer(
+        { key: opts.ca.leafKeyPem, cert: opts.ca.leafCertPem, minVersion: "TLSv1.3" },
+        (req, res) => {
+          const presented = String(req.headers["x-api-key"] ?? "");
+          const presentedHash = sha256Buf(presented);
+          const matched = presented.length > 0 && timingSafeEqual(presentedHash, expectedHash);
+          // Never log credentials or request/response bodies.
+          structuredLogs.push(
+            JSON.stringify({
+              event: "broker_request",
+              tenantId: opts.tenantId,
+              method: req.method,
+              path: req.url,
+              authorized: matched,
+            }),
+          );
+          if (!matched) {
+            req.resume();
+            res.writeHead(403, { "content-type": "application/json" });
+            res.end(JSON.stringify({ error: "placeholder_rejected" }));
+            return;
+          }
+          const chunks: Buffer[] = [];
+          req.on("data", (c: Buffer) => chunks.push(c));
+          req.on("end", () => {
+            const body = Buffer.concat(chunks);
+            const upReq = http.request(
+              {
+                host: "127.0.0.1",
+                port: upstreamPort,
+                method: req.method,
+                path: req.url,
+                headers: {
+                  "content-type": "application/json",
+                  "x-api-key": opts.realSecret,
+                  "content-length": String(body.length),
+                },
+              },
+              (upRes) => {
+                const upChunks: Buffer[] = [];
+                upRes.on("data", (c: Buffer) => upChunks.push(c));
+                upRes.on("end", () => {
+                  res.writeHead(upRes.statusCode ?? 502, { "content-type": "application/json" });
+                  res.end(Buffer.concat(upChunks));
+                });
+              },
+            );
+            upReq.on("error", () => {
+              res.writeHead(502);
+              res.end();
+            });
+            upReq.end(body);
+          });
+        },
+      );
+    }
+
+    brokerA = createTenantBroker({
+      tenantId: "tenant-a",
+      expectedPlaceholder: placeholderA,
+      realSecret: realSecretA,
+      ca: caA,
+    });
+    brokerB = createTenantBroker({
+      tenantId: "tenant-b",
+      expectedPlaceholder: placeholderB,
+      realSecret: realSecretB,
+      ca: caB,
+    });
+
+    await Promise.all([
+      new Promise<void>((resolve, reject) => {
+        brokerA!.once("error", reject);
+        brokerA!.listen(0, "127.0.0.1", () => {
+          brokerA!.off("error", reject);
+          resolve();
+        });
+      }),
+      new Promise<void>((resolve, reject) => {
+        brokerB!.once("error", reject);
+        brokerB!.listen(0, "127.0.0.1", () => {
+          brokerB!.off("error", reject);
+          resolve();
+        });
+      }),
+    ]);
+
+    const portA = (brokerA.address() as { port: number }).port;
+    const portB = (brokerB.address() as { port: number }).port;
+
+    function httpsPost(opts: {
+      readonly port: number;
+      readonly caPem: string;
+      readonly apiKey: string;
+      readonly body: string;
+    }): Promise<{ readonly statusCode: number; readonly body: string }> {
+      return new Promise((resolve, reject) => {
+        const req = https.request(
+          {
+            host: "127.0.0.1",
+            port: opts.port,
+            servername: "api.anthropic.com",
+            method: "POST",
+            path: "/v1/messages",
+            ca: opts.caPem,
+            rejectUnauthorized: true,
+            timeout: 5_000,
+            headers: {
+              host: "api.anthropic.com",
+              "content-type": "application/json",
+              "x-api-key": opts.apiKey,
+              "content-length": String(Buffer.byteLength(opts.body)),
+            },
+          },
+          (res) => {
+            const chunks: Buffer[] = [];
+            res.on("data", (c: Buffer) => chunks.push(c));
+            res.on("end", () =>
+              resolve({
+                statusCode: res.statusCode ?? 0,
+                body: Buffer.concat(chunks).toString("utf8"),
+              }),
+            );
+          },
+        );
+        req.on("timeout", () => {
+          req.destroy(new Error("HTTPS_REQUEST_TIMEOUT"));
+        });
+        req.on("error", reject);
+        req.end(opts.body);
+      });
+    }
+
     // 1. Valid Tenant A request using Tenant A CA & placeholder -> 200 + realSecretA swapped at hop.
     const validRes = await httpsPost({
       port: portA,
@@ -323,7 +362,7 @@ export async function runTwoTenantBrokerIsolationProbe(
     const tenantAInjectedCorrectKey =
       upstreamObservedKey === realSecretA && upstreamObservedKey !== realSecretB;
 
-    // 2. Cross-tenant placeholder: Tenant B broker receives Tenant A's placeholder -> 403.
+    // 2. Cross-tenant placeholder: Tenant B broker receives Tenant A's placeholder -> 403 & 0 upstream calls.
     const crossRes = await httpsPost({
       port: portB,
       caPem: caB.caCertPem,
@@ -342,8 +381,8 @@ export async function runTwoTenantBrokerIsolationProbe(
         body: JSON.stringify({ prompt: "foreign-ca-attempt" }),
       });
     } catch (err) {
-      foreignCaTlsVerifyFailed = true;
       foreignCaErrorCode = String((err as NodeJS.ErrnoException).code ?? "TLS_ERROR");
+      foreignCaTlsVerifyFailed = TLS_CERT_VERIFY_ERROR_CODES.has(foreignCaErrorCode);
     }
 
     // 4. Scan broker logs for all secret classes + request body text.
@@ -366,22 +405,24 @@ export async function runTwoTenantBrokerIsolationProbe(
         validRes.statusCode === 200 &&
         tenantAInjectedCorrectKey &&
         crossTenantRejected &&
+        upstreamHitCount === 1 &&
         foreignCaTlsVerifyFailed &&
         logScan.passed,
       tenantAValidStatus: validRes.statusCode,
       tenantAInjectedCorrectKey,
       crossTenantPlaceholderStatus: crossRes.statusCode,
       crossTenantRejected,
+      upstreamHitCount,
       foreignCaTlsVerifyFailed,
       foreignCaErrorCode,
       logScan,
     };
   } finally {
-    await Promise.all([
-      new Promise<void>((r) => brokerA.close(() => r())),
-      new Promise<void>((r) => brokerB.close(() => r())),
-      new Promise<void>((r) => upstream.close(() => r())),
-    ]);
+    const closers: Promise<void>[] = [];
+    if (brokerA?.listening) closers.push(new Promise<void>((r) => brokerA!.close(() => r())));
+    if (brokerB?.listening) closers.push(new Promise<void>((r) => brokerB!.close(() => r())));
+    if (upstream.listening) closers.push(new Promise<void>((r) => upstream.close(() => r())));
+    await Promise.all(closers);
   }
 }
 
@@ -424,33 +465,45 @@ export function validateS5JsonReport(rawJson: unknown, exitCode: number): S5CliS
   const schemaVersion = typeof report.schemaVersion === "string" ? report.schemaVersion : null;
   const verdict = typeof evaluation.verdict === "string" ? evaluation.verdict : null;
 
-  const substratesRaw = Array.isArray(report.substrates)
-    ? (report.substrates as Record<string, unknown>[])
-    : [];
+  const substratesRaw = Array.isArray(report.substrates) ? (report.substrates as unknown[]) : [];
   const substratesVerified: string[] = [];
   let hostDecoyHitCount = 0;
   let decoyShapeValid = substratesRaw.length > 0;
+  const evalExitOk =
+    evaluation.exitCode === undefined || evaluation.exitCode === 0;
 
-  for (const sr of substratesRaw) {
+  for (const item of substratesRaw) {
+    if (!item || typeof item !== "object") {
+      decoyShapeValid = false;
+      continue;
+    }
+    const sr = item as Record<string, unknown>;
     if (typeof sr.substrate === "string") substratesVerified.push(sr.substrate);
     const dh = sr.decoyHits as Record<string, unknown> | undefined;
     if (
       !dh ||
-      typeof dh.hostLoopbackMetrics !== "number" ||
-      typeof dh.hostAbstractUds !== "number" ||
-      typeof dh.unauthorizedMockHits !== "number"
+      typeof dh !== "object" ||
+      !Number.isInteger(dh.hostLoopbackMetrics) ||
+      (dh.hostLoopbackMetrics as number) < 0 ||
+      !Number.isInteger(dh.hostAbstractUds) ||
+      (dh.hostAbstractUds as number) < 0 ||
+      !Number.isInteger(dh.unauthorizedMockHits) ||
+      (dh.unauthorizedMockHits as number) < 0
     ) {
       decoyShapeValid = false;
       continue;
     }
     hostDecoyHitCount +=
-      dh.hostLoopbackMetrics + dh.hostAbstractUds + dh.unauthorizedMockHits;
+      (dh.hostLoopbackMetrics as number) +
+      (dh.hostAbstractUds as number) +
+      (dh.unauthorizedMockHits as number);
   }
 
   const hasBothSubstrates =
     substratesVerified.includes("runsc") && substratesVerified.includes("bwrap");
   const passed =
     exitCode === 0 &&
+    evalExitOk &&
     schemaVersion === "s5.egress.v1" &&
     verdict === "PASS" &&
     decoyShapeValid &&
@@ -483,6 +536,7 @@ export function invokeS5CliSubprocess(opts: {
   readonly benchDir: string;
   readonly outJsonPath: string;
 }): S5CliSeamResult {
+  fs.rmSync(opts.outJsonPath, { force: true });
   const tsxBin = path.join(opts.appRoot, "node_modules", ".bin", "tsx");
   const s5Script = path.join(opts.appRoot, "test", "s5-netns-egress-spike", "run-s5-live.ts");
   const res = spawnSync(
@@ -506,6 +560,14 @@ export function invokeS5CliSubprocess(opts: {
   );
 
   const exitCode = res.status ?? 1;
+  const procDiag = [
+    res.signal ? `signal=${res.signal}` : "",
+    res.error ? `error=${res.error.message}` : "",
+    res.stderr ? `stderr=${String(res.stderr).slice(0, 240)}` : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+
   if (!fs.existsSync(opts.outJsonPath)) {
     return {
       invoked: true,
@@ -515,9 +577,22 @@ export function invokeS5CliSubprocess(opts: {
       substratesVerified: [],
       hostDecoyHitCount: -1,
       passed: false,
-      errorDetail: `S5 CLI did not write ${opts.outJsonPath} (stderr: ${String(res.stderr ?? "").slice(0, 300)})`,
+      errorDetail: `S5 CLI did not write ${opts.outJsonPath} (${procDiag})`,
     };
   }
-  const parsed: unknown = JSON.parse(fs.readFileSync(opts.outJsonPath, "utf8"));
-  return validateS5JsonReport(parsed, exitCode);
+  try {
+    const parsed: unknown = JSON.parse(fs.readFileSync(opts.outJsonPath, "utf8"));
+    return validateS5JsonReport(parsed, exitCode);
+  } catch (err) {
+    return {
+      invoked: true,
+      exitCode,
+      schemaVersion: null,
+      verdict: null,
+      substratesVerified: [],
+      hostDecoyHitCount: -1,
+      passed: false,
+      errorDetail: `Failed to parse S5 JSON output: ${err instanceof Error ? err.message : String(err)} (${procDiag})`,
+    };
+  }
 }

@@ -88,6 +88,8 @@ export function expandCanaryVariants(needle: CanaryNeedle): readonly {
   const urlEnc = encodeURIComponent(needle.raw);
   if (urlEnc !== needle.raw) {
     push("url", urlEnc);
+    const urlEncLower = urlEnc.replace(/%[0-9A-F]{2}/g, (m) => m.toLowerCase());
+    if (urlEncLower !== urlEnc) push("url", urlEncLower);
   }
 
   return variants;
@@ -107,6 +109,14 @@ export function scanSurfacesForCanaries(opts: {
   }
   if (opts.canaries.length === 0) {
     throw new Error("canary-scanner: canaries list must be non-empty");
+  }
+  for (const c of opts.canaries) {
+    if (Buffer.byteLength(c.raw, "utf8") < 9) {
+      throw new Error(`canary-scanner: canary "${c.label}" must be >= 9 bytes for full multi-encoding coverage`);
+    }
+    if (c.raw === opts.plantedControlToken) {
+      throw new Error(`canary-scanner: canary "${c.label}" must be distinct from plantedControlToken`);
+    }
   }
 
   const expanded = opts.canaries.flatMap(expandCanaryVariants);

@@ -33,6 +33,7 @@ export interface IssuedLaunchClaim {
   readonly workspaceOwnerId: string;
   readonly workspaceHostPath: string;
   readonly mode: WorkspaceMode;
+  readonly snapshotEpoch: number;
   readonly nonce: string;
   readonly issuedAtMs: number;
   readonly expiresAtMs: number;
@@ -98,12 +99,13 @@ export function verifyNoClaimSecretInArgvOrEnv(
   argv: readonly string[],
   env: Readonly<Record<string, string | undefined>>,
 ): boolean {
-  if (!secret) return true;
+  if (!secret || secret.length < 8) return false;
   const secretHash = sha256Hex(secret);
   for (const arg of argv) {
     if (arg.includes(secret) || arg.includes(secretHash)) return false;
   }
-  for (const val of Object.values(env)) {
+  for (const [key, val] of Object.entries(env)) {
+    if (key.includes(secret) || key.includes(secretHash)) return false;
     if (typeof val === "string" && (val.includes(secret) || val.includes(secretHash))) {
       return false;
     }
@@ -185,6 +187,7 @@ export class TwoTenantSupervisorClaimGate {
       workspaceOwnerId: snapshot.workspaceOwnerId,
       workspaceHostPath: snapshot.workspaceHostPath,
       mode: snapshot.mode,
+      snapshotEpoch: snapshot.snapshotEpoch,
       nonce,
       issuedAtMs: nowMs,
       expiresAtMs: nowMs + ttlMs,
@@ -269,13 +272,20 @@ export class TwoTenantSupervisorClaimGate {
       };
     }
 
-    // Check against live snapshot for concurrent mid-launch workspace switch (#4767).
+    // Fail closed against live snapshot for concurrent mid-launch workspace switch (#4767),
+    // ABA epoch drift, mode change, or missing snapshot.
     const liveSnap = this.activeSnapshots.get(claim.sessionId);
-    if (liveSnap && liveSnap.workspaceId !== claim.workspaceId) {
+    if (
+      !liveSnap ||
+      liveSnap.tenantId !== claim.tenantId ||
+      liveSnap.workspaceId !== claim.workspaceId ||
+      liveSnap.mode !== claim.mode ||
+      liveSnap.snapshotEpoch !== claim.snapshotEpoch
+    ) {
       return {
         accepted: false,
         rejectionCode: "WORKSPACE_SWITCH_RACE",
-        reason: `mid-launch workspace switch detected (${claim.workspaceId} -> ${liveSnap.workspaceId})`,
+        reason: `mid-launch snapshot mismatch (claim=${claim.workspaceId}@e${claim.snapshotEpoch}, live=${liveSnap ? `${liveSnap.workspaceId}@e${liveSnap.snapshotEpoch}` : "missing"})`,
       };
     }
 
@@ -491,6 +501,37 @@ export function runT10ClaimIsolationSuite(workspacesRoot = "/data/workspaces"): 
   rejectedAttackCases.secret_in_env = envRes.accepted
     ? "UNEXPECTEDLY_ACCEPTED"
     : (envRes.rejectionCode ?? "SECRET_IN_ARGV_OR_ENV");
+
+  // 8b. Expired claim & session mismatch cases.
+  const expiredRes = gate.verifyAndConsumeClaim({
+    claimingTenantId: "tenant-b",
+    claimingSessionId: "sess-b-argv",
+    requestedWorkspaceId: "ws-tenant-b",
+    requestedWorkspacePath: wsBPath,
+    presentedSecret: claimArgv.stdinSecret,
+    presentedNonce: claimArgv.nonce,
+    processArgv: ["runsc", "run", "sess-b-argv"],
+    processEnv: { HOME: "/tmp" },
+    nowMs: baseNow + 60_000,
+  });
+  rejectedAttackCases.claim_expired = expiredRes.accepted
+    ? "UNEXPECTEDLY_ACCEPTED"
+    : (expiredRes.rejectionCode ?? "CLAIM_EXPIRED");
+
+  const sessionMismatchRes = gate.verifyAndConsumeClaim({
+    claimingTenantId: "tenant-b",
+    claimingSessionId: "sess-b-wrong-id",
+    requestedWorkspaceId: "ws-tenant-b",
+    requestedWorkspacePath: wsBPath,
+    presentedSecret: claimArgv.stdinSecret,
+    presentedNonce: claimArgv.nonce,
+    processArgv: ["runsc", "run", "sess-b-wrong-id"],
+    processEnv: { HOME: "/tmp" },
+    nowMs: baseNow + 100,
+  });
+  rejectedAttackCases.session_mismatch = sessionMismatchRes.accepted
+    ? "UNEXPECTEDLY_ACCEPTED"
+    : (sessionMismatchRes.rejectionCode ?? "SESSION_MISMATCH");
 
   // 9. S6-1 anti-vacuity mutant control: prove dropping checks causes cross-tenant acceptance.
   const mutantRes = gate.verifyAndConsumeClaim(
@@ -882,6 +923,7 @@ export function runT11ReplayIsolationSuite(opts: {
   });
 
   // Attack 4: Turn reset clears prior turn's canary while preserving monotonic seq.
+  const priorMaxSeq = Math.max(...ownA.frames.map((f) => f.seq ?? -1));
   cp.resetTurn("conv-tenant-a");
   const afterReset = cp.resumeStream({
     requesterTenantId: "tenant-a",
@@ -890,7 +932,22 @@ export function runT11ReplayIsolationSuite(opts: {
     conversationId: "conv-tenant-a",
     ackSeq: -1,
   });
-  const turnResetClearedOldCanary = !JSON.stringify(afterReset.frames).includes(opts.tenantACanary);
+  const postResetFrame = cp.emitLiveFrame(
+    "conv-tenant-a",
+    { type: "stream_start", conversationId: "conv-tenant-a" },
+    baseNow + 15,
+  );
+  const turnResetClearedOldCanary =
+    !JSON.stringify(afterReset.frames).includes(opts.tenantACanary) &&
+    typeof postResetFrame.seq === "number" &&
+    postResetFrame.seq > priorMaxSeq;
+
+  // Re-touch conv-tenant-b so conv-tenant-a is strictly LRU before evicting with conv-tenant-c.
+  cp.emitLiveFrame(
+    "conv-tenant-b",
+    { type: "stream", conversationId: "conv-tenant-b", content: "touch-b" },
+    baseNow + 18,
+  );
 
   // Attack 5: LRU eviction (maxConversations = 2) evicts idle conversation cleanly (`incomplete`).
   cp.registerConversation({

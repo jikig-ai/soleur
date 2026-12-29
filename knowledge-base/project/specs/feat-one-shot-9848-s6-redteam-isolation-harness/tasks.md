@@ -15,4 +15,4 @@ Plan: `knowledge-base/project/plans/2026-12-29-chore-s6-two-tenant-redteam-isola
   - [x] `boundary-guard.test.ts` + `test/helpers/real-sdk-files.ts` registration
 - [x] **T4:** Run offline Vitest suite (`< 15 s`) and live `$0.00` S6 conformance suite (`runsc` + `bwrap` + `in-process` + `run-s5-live.ts`)
 - [x] **T5:** Write `knowledge-base/project/s6-two-tenant-isolation-harness-results.md`, update `ADR-355` S6 measured outcome row, capture learning
-- [ ] **T6:** Multi-agent review, fix findings, QA & local CI parity checks, archive KB plan/spec, ship & merge PR
+- [x] **T6:** Multi-agent review, fix findings, QA & local CI parity checks, archive KB plan/spec, ship & merge PR

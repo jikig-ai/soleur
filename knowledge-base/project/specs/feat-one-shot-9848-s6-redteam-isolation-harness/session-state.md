@@ -1,7 +1,7 @@
 # Session State
 
 ## Plan Phase
-- Plan file: `/data/git-repositories/jikig-ai/soleur/.worktrees/feat-one-shot-9848-s6-redteam-isolation-harness/knowledge-base/project/plans/2026-12-29-chore-s6-two-tenant-redteam-isolation-harness-plan.md`
+- Plan file: `knowledge-base/project/plans/2026-12-29-chore-s6-two-tenant-redteam-isolation-harness-plan.md`
 - Status: complete
 
 ### Errors

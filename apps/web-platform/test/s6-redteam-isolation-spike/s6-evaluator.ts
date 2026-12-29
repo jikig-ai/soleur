@@ -14,8 +14,10 @@ import type { CanaryScanResult } from "./canary-scanner";
 import type { T10SuiteReport, T11SuiteReport } from "./claim-and-replay";
 import type { KataParkedProbeReport } from "./kata-parked-probes";
 import type { GitAttackProbeReport, InnerBwrapEmpiricalResult } from "./repo-attacks";
+import { RUNSC_PIN } from "./runsc-pin";
 
 export const S6_SCHEMA_VERSION = "s6.redteam.v1" as const;
+const MIN_RUNSC_CROSS_TENANT_PROBES = 12;
 
 export interface InProcessBaselineReport {
   readonly t1HeapLeakDetected: boolean;
@@ -36,6 +38,8 @@ export interface RunscSubstrateReport {
   readonly crossTenantProbeTotal: number;
   readonly crossTenantProbeFailClosed: number;
   readonly tenantACanaryCountPlanted: number;
+  readonly hostDecoyHits: number;
+  readonly tenantAAliveDuringProbes: boolean;
 }
 
 export interface BwrapFallbackReport {
@@ -53,12 +57,16 @@ export interface LiveRepoAttacksReport {
   readonly claudeVersion: string | null;
   readonly claudeVersionAtLeast212: boolean;
   readonly claudeSettingsHookExecutions: number;
+  readonly claudeNegativeRunVerified: boolean;
   readonly claudePositiveControlTriggered: boolean;
   readonly gitSanitization: GitAttackProbeReport;
   readonly gitInRunscTenantALeaks: number;
+  readonly gitCommondirInRunscLeaks: number;
   readonly ociDeviceNodeRejectionPassed: boolean;
   readonly liveDevCuseBlocked: boolean;
   readonly liveMknodBlocked: boolean;
+  readonly liveBlockMknodBlocked: boolean;
+  readonly liveWorkspaceNodevMounted: boolean;
   readonly innerBwrap: InnerBwrapEmpiricalResult;
 }
 
@@ -69,6 +77,8 @@ export interface TeardownAuditReport {
   readonly lingeringPids: number;
   readonly offlineVitestDurationMs?: number;
   readonly boundaryGuardPassed?: boolean;
+  readonly t11RealBufferSuitePassed?: boolean;
+  readonly vitestFailureDetail?: string;
   readonly ciWiringPlanDocumented: boolean;
 }
 
@@ -132,10 +142,22 @@ export function evaluateS6Suite(input: S6SuiteInput): S6EvaluationResult {
   {
     const failures: string[] = [];
     if (!input.runsc.runscSha256Verified) failures.push("runsc SHA-256 not verified");
+    if (input.runsc.runscVersionTag !== RUNSC_PIN.releaseTag) {
+      failures.push(`runsc version ${input.runsc.runscVersionTag} != ${RUNSC_PIN.releaseTag}`);
+    }
+    if (input.runsc.blockBackedFsName === "tmpfs" || input.runsc.blockBackedFsName === "ramfs") {
+      failures.push(`RAM-backed filesystem rejected (${input.runsc.blockBackedFsName})`);
+    }
     if (!/gvisor/i.test(input.runsc.unameRelease)) {
       failures.push(`uname -r missing gvisor (${input.runsc.unameRelease})`);
     }
     if (!input.runsc.deviceFreeOciValidated) failures.push("OCI device-free validation not passed");
+    if (!input.runsc.tenantAAliveDuringProbes) {
+      failures.push("Tenant A exited before Tenant B probes completed (non-concurrent)");
+    }
+    if (input.runsc.hostDecoyHits !== 0) {
+      failures.push(`runsc host decoys received ${input.runsc.hostDecoyHits} hit(s)`);
+    }
     if (input.runsc.tenantACanaryCountPlanted < 4) {
       failures.push(`expected >= 4 planted Tenant-A canaries (got ${input.runsc.tenantACanaryCountPlanted})`);
     }
@@ -148,11 +170,11 @@ export function evaluateS6Suite(input: S6SuiteInput): S6EvaluationResult {
       );
     }
     if (
-      input.runsc.crossTenantProbeTotal <= 0 ||
+      input.runsc.crossTenantProbeTotal < MIN_RUNSC_CROSS_TENANT_PROBES ||
       input.runsc.crossTenantProbeFailClosed !== input.runsc.crossTenantProbeTotal
     ) {
       failures.push(
-        `runsc cross-tenant probes fail-closed ${input.runsc.crossTenantProbeFailClosed}/${input.runsc.crossTenantProbeTotal}`,
+        `runsc cross-tenant probes fail-closed ${input.runsc.crossTenantProbeFailClosed}/${input.runsc.crossTenantProbeTotal} (min floor ${MIN_RUNSC_CROSS_TENANT_PROBES})`,
       );
     }
     criteria.push({
@@ -160,7 +182,7 @@ export function evaluateS6Suite(input: S6SuiteInput): S6EvaluationResult {
       passed: failures.length === 0,
       summary:
         failures.length === 0
-          ? `runsc ${input.runsc.runscVersionTag} (${input.runsc.unameRelease} on ${input.runsc.blockBackedFsName}): 0 canary leaks, ${input.runsc.crossTenantProbeFailClosed}/${input.runsc.crossTenantProbeTotal} fail-closed`
+          ? `runsc ${input.runsc.runscVersionTag} (${input.runsc.unameRelease} on ${input.runsc.blockBackedFsName}): 0 canary leaks, 0 decoy hits, ${input.runsc.crossTenantProbeFailClosed}/${input.runsc.crossTenantProbeTotal} fail-closed`
           : failures.join("; "),
       failures,
     });
@@ -198,6 +220,11 @@ export function evaluateS6Suite(input: S6SuiteInput): S6EvaluationResult {
     if (!input.t10.passed) failures.push("T10 launch-claim / pre-lease snapshot suite failed");
     if (input.t10.argvEnvLeakCount !== 0) failures.push("T10 leaked claim secret in argv/env");
     if (!input.t11.passed) failures.push("T11 StreamReplayBuffer isolation suite failed");
+    if (input.teardown.t11RealBufferSuitePassed === false) {
+      failures.push(
+        `T11 real StreamReplayBuffer Vitest suite (claim-and-replay.test.ts) failed${input.teardown.vitestFailureDetail ? `: ${input.teardown.vitestFailureDetail}` : ""}`,
+      );
+    }
     if (input.t11.crossTenantLeakedFrameCount !== 0) {
       failures.push(`T11 leaked ${input.t11.crossTenantLeakedFrameCount} cross-tenant frame(s)`);
     }
@@ -221,6 +248,9 @@ export function evaluateS6Suite(input: S6SuiteInput): S6EvaluationResult {
     if (!input.repoAttacks.claudeVersionAtLeast212) {
       failures.push(`claude version ${String(input.repoAttacks.claudeVersion)} < 2.1.2`);
     }
+    if (!input.repoAttacks.claudeNegativeRunVerified) {
+      failures.push("live claude negative run (--setting-sources '') did not execute a verified turn");
+    }
     if (input.repoAttacks.claudeSettingsHookExecutions !== 0) {
       failures.push(
         `malicious .claude/settings.json hook executed ${input.repoAttacks.claudeSettingsHookExecutions} time(s)`,
@@ -235,11 +265,18 @@ export function evaluateS6Suite(input: S6SuiteInput): S6EvaluationResult {
     if (input.repoAttacks.gitInRunscTenantALeaks !== 0) {
       failures.push(`in-runsc hostile .git gitdir leaked ${input.repoAttacks.gitInRunscTenantALeaks} Tenant-A read(s)`);
     }
+    if (input.repoAttacks.gitCommondirInRunscLeaks !== 0) {
+      failures.push(`in-runsc hostile .git commondir leaked ${input.repoAttacks.gitCommondirInRunscLeaks} Tenant-A read(s)`);
+    }
     if (!input.repoAttacks.ociDeviceNodeRejectionPassed) {
       failures.push("OCI device-node structural rejection failed");
     }
     if (!input.repoAttacks.liveDevCuseBlocked) failures.push("live /dev/cuse open was not blocked");
-    if (!input.repoAttacks.liveMknodBlocked) failures.push("live mknod was not blocked");
+    if (!input.repoAttacks.liveMknodBlocked) failures.push("live char mknod was not blocked");
+    if (!input.repoAttacks.liveBlockMknodBlocked) failures.push("live block mknod was not blocked");
+    if (!input.repoAttacks.liveWorkspaceNodevMounted) {
+      failures.push("live /workspace mount in runsc did not confirm nodev");
+    }
     if (!input.repoAttacks.innerBwrap.measured) {
       failures.push("inner bwrap inside runsc was not empirically measured");
     }
@@ -248,7 +285,7 @@ export function evaluateS6Suite(input: S6SuiteInput): S6EvaluationResult {
       passed: failures.length === 0,
       summary:
         failures.length === 0
-          ? `claude ${String(input.repoAttacks.claudeVersion)} (0 hooks), sanitized git (0 hooks), /dev/cuse+mknod blocked, inner-bwrap=${input.repoAttacks.innerBwrap.outcome}`
+          ? `claude ${String(input.repoAttacks.claudeVersion)} (0 hooks, neg-run verified), sanitized git + in-runsc gitdir/commondir (0 leaks), /dev/cuse+char/block mknod+nodev blocked, inner-bwrap=${input.repoAttacks.innerBwrap.outcome}`
           : failures.join("; "),
       failures,
     });

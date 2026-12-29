@@ -36,6 +36,7 @@ import {
 const SPIKE_DIR = "test/s6-redteam-isolation-spike";
 const SPIKE_PREFIX = `${SPIKE_DIR}/`;
 const SELF_GUARD_FILE = `${SPIKE_PREFIX}boundary-guard.test.ts`;
+const T11_TEST_FILE = `${SPIKE_PREFIX}claim-and-replay.test.ts`;
 const SOURCE_SCAN_HELPER = "test/approval/source-scan.ts";
 const T11_REPLAY_BUFFER_SUBJECT = "server/stream-replay-buffer.ts";
 
@@ -340,10 +341,14 @@ function runSpikeHygieneScan(
         problems.push(`scan2-unresolved-spec: ${file} imports ${spec}`);
         continue;
       }
-      if (resolved.startsWith(SPIKE_PREFIX)) continue;
-      if (isTestFile && (resolved === SOURCE_SCAN_HELPER || resolved === T11_REPLAY_BUFFER_SUBJECT)) {
+      if (resolved.startsWith(SPIKE_PREFIX)) {
+        if (!isTestFile && resolved.endsWith(".test.ts")) {
+          problems.push(`scan2-runtime-imports-test: ${file} imports ${spec} -> ${resolved}`);
+        }
         continue;
       }
+      if (file === SELF_GUARD_FILE && resolved === SOURCE_SCAN_HELPER) continue;
+      if (file === T11_TEST_FILE && resolved === T11_REPLAY_BUFFER_SUBJECT) continue;
       problems.push(`scan2-forbidden-import: ${file} imports ${spec} -> ${resolved}`);
     }
   }
@@ -431,6 +436,13 @@ describe("S6 Guard 1 — Quarantine & Zero-Production-Leakage Boundary Guard", (
           [`${SPIKE_PREFIX}__mut_glob.ts`]: `export const g = import.meta.glob("./**/*.ts");`,
         },
         expectedPrefix: "scan2-disallowed-glob:",
+      },
+      {
+        file: `${SPIKE_PREFIX}__mut_import_test.ts`,
+        overlayFiles: {
+          [`${SPIKE_PREFIX}__mut_import_test.ts`]: `import "./s6-evaluator.test"; export const z = 1;`,
+        },
+        expectedPrefix: "scan2-runtime-imports-test:",
       },
     ];
 

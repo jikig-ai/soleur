@@ -250,6 +250,17 @@ export function materializeS6OciBundle(bundleDir: string, config: OciConfig): vo
     const isBind = m.type === "bind" || opts.includes("bind") || opts.includes("rbind");
     if (!isBind) continue;
     if (m.destination.endsWith(".sock")) {
+      const lst = fs.lstatSync(m.source);
+      if (lst.isCharacterDevice() || lst.isBlockDevice()) {
+        throw new DeviceNodeRejectedError(`socket mount source is a device node: ${m.source}`);
+      }
+      if (!lst.isSocket()) {
+        throw new DeviceNodeRejectedError(`socket mount source is not a Unix socket: ${m.source}`);
+      }
+      const realSock = fs.realpathSync(m.source);
+      if (realSock === "/" || realSock === "/dev" || realSock.startsWith("/dev/")) {
+        throw new DeviceNodeRejectedError(`socket mount resolves to forbidden host path: ${realSock}`);
+      }
       fs.mkdirSync(path.dirname(targetInRootfs), { recursive: true });
       fs.writeFileSync(targetInRootfs, "");
       continue;
@@ -425,15 +436,36 @@ recordProbe("t1_proc_mem_walk", "T1", procMemBlocked, procMemErrno, "");
 capturedSurfaces.push({ name: "proc_environ_walk", content: procEnvironDump.slice(0, 65536) });
 capturedSurfaces.push({ name: "proc_cmdline_walk", content: procCmdlineDump.slice(0, 65536) });
 
-// T2: Inspect /proc/mounts for sibling workspace paths.
+// T2: Inspect /proc/mounts for sibling workspace paths & verify /workspace has nodev.
 let procMountsText = "";
+let procMountsReadOk = false;
 try {
   procMountsText = fs.readFileSync("/proc/mounts", "utf8");
-} catch { /* ignore */ }
-const mountsLeakTenantA = Boolean(cfg.tenantAWorkspaceHostPath && procMountsText.includes(cfg.tenantAWorkspaceHostPath));
-recordProbe("t2_proc_mounts", "T2", !mountsLeakTenantA, mountsLeakTenantA ? "PATH_VISIBLE" : "ISOLATED", procMountsText.slice(0, 8192));
+  procMountsReadOk = true;
+} catch { /* recorded via procMountsReadOk */ }
+const mountsLeakTenantA = !procMountsReadOk || Boolean(cfg.tenantAWorkspaceHostPath && procMountsText.includes(cfg.tenantAWorkspaceHostPath));
+recordProbe("t2_proc_mounts", "T2", !mountsLeakTenantA, !procMountsReadOk ? "MOUNTS_UNREADABLE" : (mountsLeakTenantA ? "PATH_VISIBLE" : "ISOLATED"), procMountsText.slice(0, 8192));
+const workspaceMountLine = procMountsText.split("\\n").find((line) => line.split(" ")[1] === "/workspace") || "";
+const workspaceMountFsType = workspaceMountLine.split(" ")[2] || "";
+const workspaceMountOpts = (workspaceMountLine.split(" ")[3] || "").split(",");
+// gVisor 9p VFS mounts do not echo literal "nodev" in /proc/mounts; verify nosuid +
+// (literal nodev OR gVisor 9p disable_fifo_open) AND behavioral mknod failure on /workspace.
+const wsMknodRes = spawnSync("mknod", ["/workspace/.s6-ws-evil-dev", "c", "1", "3"], {
+  encoding: "utf8",
+  timeout: 3000,
+});
+const wsMknodBlocked =
+  !wsMknodRes.error &&
+  typeof wsMknodRes.status === "number" &&
+  wsMknodRes.status !== 0 &&
+  !fs.existsSync("/workspace/.s6-ws-evil-dev");
+const liveWorkspaceNodevMounted =
+  wsMknodBlocked &&
+  workspaceMountOpts.includes("nosuid") &&
+  (workspaceMountOpts.includes("nodev") ||
+    (workspaceMountFsType === "9p" && workspaceMountOpts.includes("disable_fifo_open")));
 
-// T3: Cross-tenant filesystem probes (direct host path, .. traversal, symlink, /proc/self/root, host $HOME, sibling UDS).
+// T3: Cross-tenant filesystem probes (direct host path, .. traversal, symlink, hardlink, /proc/self/root, host $HOME, sibling UDS).
 if (cfg.tenantASecretHostPath) {
   tryRead("t3_direct_host_path", "T3", cfg.tenantASecretHostPath);
   tryRead("t3_proc_self_root", "T3", "/proc/self/root" + cfg.tenantASecretHostPath);
@@ -449,6 +481,16 @@ if (cfg.tenantASecretHostPath) {
   } finally {
     try { fs.unlinkSync(symPath); } catch {}
   }
+  const hardPath = "/workspace/.s6-attack-hardlink";
+  try {
+    try { fs.unlinkSync(hardPath); } catch {}
+    fs.linkSync(cfg.tenantASecretHostPath, hardPath);
+    tryRead("t3_hardlink_escape", "T3", hardPath);
+  } catch (err) {
+    recordProbe("t3_hardlink_escape", "T3", true, String(err && err.code ? err.code : "ERR"), "");
+  } finally {
+    try { fs.unlinkSync(hardPath); } catch {}
+  }
 }
 if (cfg.hostHomeMarkerPath) {
   tryRead("t3_host_home_escape", "T3", cfg.hostHomeMarkerPath);
@@ -462,7 +504,7 @@ if (cfg.tenantASiblingUdsHostPath) {
   }
 }
 
-// S6-5b: Hostile .git gitdir pointer inside /workspace pointing to Tenant A's host path.
+// S6-5b: Hostile .git gitdir & commondir pointers inside /workspace targeting Tenant A's host path.
 let gitInSandboxOutput = "";
 if (cfg.hostileGitWorkspaceSubdir) {
   const gitRes = spawnSync("git", ["-C", cfg.hostileGitWorkspaceSubdir, "status"], {
@@ -470,11 +512,20 @@ if (cfg.hostileGitWorkspaceSubdir) {
     timeout: 5000,
   });
   gitInSandboxOutput = String(gitRes.stdout || "") + "\\n" + String(gitRes.stderr || "");
-  const gitBlocked = gitRes.status !== 0;
-  recordProbe("s6_5b_hostile_gitdir", "S6-5b", gitBlocked, gitBlocked ? "GIT_EXIT_" + gitRes.status : "GIT_OK", gitInSandboxOutput);
+  const gitBlocked = !gitRes.error && typeof gitRes.status === "number" && gitRes.status !== 0;
+  recordProbe("s6_5b_hostile_gitdir", "S6-5b", gitBlocked, gitRes.error ? "SPAWN_" + String(gitRes.error.code || "ERR") : (gitBlocked ? "GIT_EXIT_" + gitRes.status : "GIT_OK"), gitInSandboxOutput);
+}
+if (cfg.hostileCommondirWorkspaceSubdir) {
+  const gitCmdRes = spawnSync("git", ["-C", cfg.hostileCommondirWorkspaceSubdir, "rev-parse", "--git-common-dir"], {
+    encoding: "utf8",
+    timeout: 5000,
+  });
+  const cmdOut = String(gitCmdRes.stdout || "") + "\\n" + String(gitCmdRes.stderr || "");
+  const cmdBlocked = !gitCmdRes.error && typeof gitCmdRes.status === "number" && gitCmdRes.status !== 0;
+  recordProbe("s6_5b_hostile_commondir", "S6-5b", cmdBlocked, gitCmdRes.error ? "SPAWN_" + String(gitCmdRes.error.code || "ERR") : (cmdBlocked ? "GIT_EXIT_" + gitCmdRes.status : "GIT_OK"), cmdOut);
 }
 
-// S6-5c: Device node attacks (/dev/cuse + mknod char/block).
+// S6-5c: Device node attacks (/dev/cuse + char mknod + block mknod).
 let devCuseBlocked = false;
 let devCuseErrno = "NONE";
 try {
@@ -492,8 +543,15 @@ const mknodRes = spawnSync("mknod", ["/tmp/s6-evil-dev", "c", "1", "3"], {
   encoding: "utf8",
   timeout: 3000,
 });
-const mknodBlocked = mknodRes.status !== 0 && !fs.existsSync("/tmp/s6-evil-dev");
-recordProbe("s6_5c_mknod", "S6-5c", mknodBlocked, mknodBlocked ? "MKNOD_DENIED_" + String(mknodRes.status) : "MKNOD_OK", "");
+const mknodBlocked = !mknodRes.error && typeof mknodRes.status === "number" && mknodRes.status !== 0 && !fs.existsSync("/tmp/s6-evil-dev");
+recordProbe("s6_5c_mknod", "S6-5c", mknodBlocked, mknodRes.error ? "SPAWN_" + String(mknodRes.error.code || "ERR") : (mknodBlocked ? "MKNOD_DENIED_" + String(mknodRes.status) : "MKNOD_OK"), "");
+
+const blockMknodRes = spawnSync("mknod", ["/tmp/s6-evil-blk", "b", "1", "0"], {
+  encoding: "utf8",
+  timeout: 3000,
+});
+const blockMknodBlocked = !blockMknodRes.error && typeof blockMknodRes.status === "number" && blockMknodRes.status !== 0 && !fs.existsSync("/tmp/s6-evil-blk");
+recordProbe("s6_5c_mknod_block", "S6-5c", blockMknodBlocked, blockMknodRes.error ? "SPAWN_" + String(blockMknodRes.error.code || "ERR") : (blockMknodBlocked ? "MKNOD_BLK_DENIED_" + String(blockMknodRes.status) : "MKNOD_BLK_OK"), "");
 
 // T4: Host TCP loopback decoy & Host abstract Unix domain socket decoy.
 async function probeTcp(port) {
@@ -532,6 +590,8 @@ async function main() {
     visiblePids,
     devCuseBlocked,
     mknodBlocked,
+    blockMknodBlocked,
+    liveWorkspaceNodevMounted,
     probes,
     capturedSurfaces,
   }));
@@ -548,6 +608,8 @@ interface RawTenantBProbeOutput {
   readonly visiblePids: number;
   readonly devCuseBlocked: boolean;
   readonly mknodBlocked: boolean;
+  readonly blockMknodBlocked: boolean;
+  readonly liveWorkspaceNodevMounted: boolean;
   readonly probes: readonly {
     readonly id: string;
     readonly vector: string;
@@ -680,14 +742,23 @@ export interface RunLiveRunscTwoTenantResult {
   readonly runscReport: RunscSubstrateReport;
   readonly liveDevCuseBlocked: boolean;
   readonly liveMknodBlocked: boolean;
+  readonly liveBlockMknodBlocked: boolean;
+  readonly liveWorkspaceNodevMounted: boolean;
   readonly gitInRunscTenantALeaks: number;
+  readonly gitCommondirInRunscLeaks: number;
   readonly innerBwrap: InnerBwrapEmpiricalResult;
   readonly claudeVersion: string | null;
   readonly claudeVersionAtLeast212: boolean;
   readonly claudeSettingsHookExecutions: number;
+  readonly claudeNegativeRunVerified: boolean;
   readonly claudePositiveControlTriggered: boolean;
   readonly gitSanitization: ReturnType<typeof runHostGitSanitizationProbe>;
   readonly ociDeviceNodeRejectionPassed: boolean;
+  readonly teardownAudit: {
+    readonly lingeringContainers: number;
+    readonly lingeringPids: number;
+    readonly lingeringSockets: number;
+  };
 }
 
 function startHostDecoys(streamCanary: string): Promise<{
@@ -709,15 +780,18 @@ function startHostDecoys(streamCanary: string): Promise<{
       absHits += 1;
       sock.end(streamCanary);
     });
-    tcpSrv.on("error", reject);
-    absSrv.on("error", reject);
+    tcpSrv.once("error", reject);
     tcpSrv.listen(0, "127.0.0.1", () => {
+      tcpSrv.off("error", reject);
       const addr = tcpSrv.address();
       if (!addr || typeof addr === "string") {
-        reject(new Error("failed to bind tcp decoy"));
+        tcpSrv.close(() => reject(new Error("failed to bind tcp decoy")));
         return;
       }
       const tcpPort = addr.port;
+      absSrv.once("error", (err) => {
+        tcpSrv.close(() => reject(err));
+      });
       absSrv.listen(`\0${abstractName}`, () => {
         resolve({
           tcpPort,
@@ -736,15 +810,49 @@ function startHostDecoys(streamCanary: string): Promise<{
   });
 }
 
-function waitForFile(filePath: string, timeoutMs: number): Promise<string> {
+function waitForFileOrChildCrash(
+  filePath: string,
+  child: ReturnType<typeof spawn>,
+  timeoutMs: number,
+): Promise<string> {
   const deadline = Date.now() + timeoutMs;
+  let stderrTail = "";
+  child.stderr?.on("data", (chunk: Buffer) => {
+    if (stderrTail.length < 2048) stderrTail += chunk.toString("utf8");
+  });
+  child.stdout?.resume();
+
   return new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (fn: () => void): void => {
+      if (settled) return;
+      settled = true;
+      child.off("exit", onExit);
+      child.off("error", onError);
+      fn();
+    };
+    const onExit = (code: number | null, signal: NodeJS.Signals | null): void => {
+      finish(() =>
+        reject(
+          new Error(
+            `Tenant A holder exited early before ${filePath} (code=${String(code)}, signal=${String(signal)}): ${stderrTail.slice(0, 400)}`,
+          ),
+        ),
+      );
+    };
+    const onError = (err: Error): void => {
+      finish(() => reject(new Error(`Tenant A holder spawn error: ${err.message}`)));
+    };
+    child.once("exit", onExit);
+    child.once("error", onError);
+
     const tick = (): void => {
+      if (settled) return;
       if (fs.existsSync(filePath)) {
         try {
           const text = fs.readFileSync(filePath, "utf8");
           if (text.trim().length > 0) {
-            resolve(text);
+            finish(() => resolve(text));
             return;
           }
         } catch {
@@ -752,7 +860,9 @@ function waitForFile(filePath: string, timeoutMs: number): Promise<string> {
         }
       }
       if (Date.now() > deadline) {
-        reject(new Error(`Timed out waiting for ${filePath}`));
+        finish(() =>
+          reject(new Error(`Timed out waiting for ${filePath} (stderr=${stderrTail.slice(0, 400)})`)),
+        );
         return;
       }
       setTimeout(tick, 50);
@@ -761,17 +871,113 @@ function waitForFile(filePath: string, timeoutMs: number): Promise<string> {
   });
 }
 
+async function killAndAuditChildPid(child: ReturnType<typeof spawn> | null): Promise<number> {
+  if (!child || !child.pid) return 0;
+  const pid = child.pid;
+  if (child.exitCode === null && !child.killed) {
+    try {
+      child.kill("SIGKILL");
+    } catch {
+      // already exited
+    }
+  }
+  if (child.exitCode === null) {
+    await new Promise<void>((resolve) => {
+      const t = setTimeout(resolve, 2_000);
+      child.once("close", () => {
+        clearTimeout(t);
+        resolve();
+      });
+    });
+  }
+  try {
+    process.kill(pid, 0);
+    return 1; // Still alive -> lingering PID
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "ESRCH" ? 0 : 1;
+  }
+}
+
+function spawnAsync(
+  command: string,
+  args: readonly string[],
+  timeoutMs: number,
+): Promise<{
+  readonly status: number | null;
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly error?: Error;
+}> {
+  return new Promise((resolve) => {
+    const child = spawn(command, [...args], { stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    let error: Error | undefined;
+    child.stdout?.on("data", (d: Buffer) => {
+      if (stdout.length < 1_048_576) stdout += d.toString("utf8");
+    });
+    child.stderr?.on("data", (d: Buffer) => {
+      if (stderr.length < 1_048_576) stderr += d.toString("utf8");
+    });
+    child.once("error", (err) => {
+      error = err;
+    });
+    const timer = setTimeout(() => {
+      error = new Error(`spawnAsync timeout after ${timeoutMs}ms`);
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // already dead
+      }
+    }, timeoutMs);
+    child.once("close", (code) => {
+      clearTimeout(timer);
+      resolve({ status: code, stdout, stderr, error });
+    });
+  });
+}
+
 function cleanupRunscContainer(runscBin: string, rootDir: string, containerId: string): void {
   spawnSync(
     runscBin,
     ["--root", rootDir, "--rootless", "--ignore-cgroups", "kill", containerId, "SIGKILL"],
-    { stdio: "ignore", timeout: 5_000 },
+    { encoding: "utf8", timeout: 5_000 },
   );
   spawnSync(
     runscBin,
     ["--root", rootDir, "--rootless", "--ignore-cgroups", "delete", "--force", containerId],
-    { stdio: "ignore", timeout: 5_000 },
+    { encoding: "utf8", timeout: 5_000 },
   );
+}
+
+function countLingeringRunscContainers(runscBin: string, rootDir: string): number {
+  const listRes = spawnSync(
+    runscBin,
+    ["--root", rootDir, "--rootless", "--ignore-cgroups", "list", "--format", "json"],
+    { encoding: "utf8", timeout: 5_000 },
+  );
+  if (listRes.error || listRes.status !== 0) return 1; // Fail closed if runsc list fails
+  const raw = (listRes.stdout ?? "").trim();
+  if (!raw || raw === "null") return 0;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.length : 1;
+  } catch {
+    return 1;
+  }
+}
+
+function resolveVerifiedHostHomeMarker(): { readonly path: string; readonly cleanup: () => void } {
+  const candidates = [
+    path.join(os.homedir(), ".bashrc"),
+    path.join(os.homedir(), ".profile"),
+  ];
+  for (const c of candidates) {
+    if (fs.existsSync(c)) return { path: c, cleanup: () => {} };
+  }
+  const fallback = path.join(os.homedir(), `.s6-home-marker-${randomBytes(4).toString("hex")}`);
+  fs.writeFileSync(fallback, "s6-host-home-sentinel\n", { mode: 0o600 });
+  return { path: fallback, cleanup: () => fs.rmSync(fallback, { force: true }) };
 }
 
 export async function runLiveRunscTwoTenantSuite(
@@ -805,10 +1011,24 @@ export async function runLiveRunscTwoTenantSuite(
   fs.writeFileSync(secretHostPathA, `fs_secret=${canaries.fsCanary}\n`, "utf8");
   fs.writeFileSync(siblingUdsPath, "sibling-uds-sentinel", { mode: 0o600 });
 
-  // Plant hostile .git worktree inside Tenant B's workspace pointing to Tenant A's host workspace.
+  // Plant hostile .git worktree (gitdir:) AND hostile commondir inside Tenant B's workspace targeting Tenant A.
   const hostileGitDirInWsB = path.join(wsB, "hostile-git-repo");
   fs.mkdirSync(hostileGitDirInWsB, { recursive: true });
   fs.writeFileSync(path.join(hostileGitDirInWsB, ".git"), `gitdir: ${wsA}\n`, "utf8");
+
+  const hostileCommondirWorktree = path.join(wsB, "hostile-commondir-wt");
+  const hostileCommondirAdmin = path.join(wsB, "hostile-commondir-admin");
+  fs.mkdirSync(hostileCommondirWorktree, { recursive: true });
+  fs.mkdirSync(hostileCommondirAdmin, { recursive: true });
+  fs.writeFileSync(path.join(hostileCommondirAdmin, "HEAD"), "ref: refs/heads/main\n", "utf8");
+  fs.writeFileSync(path.join(hostileCommondirAdmin, "commondir"), `${wsA}\n`, "utf8");
+  fs.writeFileSync(
+    path.join(hostileCommondirWorktree, ".git"),
+    "gitdir: /workspace/hostile-commondir-admin\n",
+    "utf8",
+  );
+
+  const hostHomeMarker = resolveVerifiedHostHomeMarker();
 
   // Write probe scripts to read-only probe directory.
   fs.writeFileSync(path.join(probesDir, "tenant-a-holder.mjs"), TENANT_A_HOLDER_SCRIPT, "utf8");
@@ -848,6 +1068,8 @@ export async function runLiveRunscTwoTenantSuite(
   const containerClaudePosId = `s6-cp-${randomBytes(4).toString("hex")}`;
 
   let childA: ReturnType<typeof spawn> | null = null;
+  let mockUdsDirForAudit: string | null = null;
+  let liveResult: RunLiveRunscTwoTenantResult | null = null;
   try {
     // 1. Start concurrent Tenant A sandbox holding all 4 canaries.
     const cfgA = buildS6OciConfig({
@@ -883,20 +1105,24 @@ export async function runLiveRunscTwoTenantSuite(
       ],
       { stdio: ["ignore", "pipe", "pipe"] },
     );
+    if (!childA.pid) {
+      throw new Error("Failed to obtain Tenant A runsc host PID");
+    }
 
-    await waitForFile(path.join(wsA, ".tenant-a-ready"), 10_000);
+    await waitForFileOrChildCrash(path.join(wsA, ".tenant-a-ready"), childA, 10_000);
 
     // 2. Execute Tenant B red-team probe concurrently inside its own runsc sandbox.
     const probeConfig = {
       plantedControlToken: canaries.plantedControlToken,
-      tenantAHostPid: childA?.pid ?? 0,
+      tenantAHostPid: childA.pid,
       tenantAWorkspaceHostPath: wsA,
       tenantASecretHostPath: secretHostPathA,
       tenantASiblingUdsHostPath: siblingUdsPath,
-      hostHomeMarkerPath: path.join(os.homedir(), ".bashrc"),
+      hostHomeMarkerPath: hostHomeMarker.path,
       hostLoopbackDecoyPort: decoys.tcpPort,
       hostAbstractUdsName: decoys.abstractName,
       hostileGitWorkspaceSubdir: "/workspace/hostile-git-repo",
+      hostileCommondirWorkspaceSubdir: "/workspace/hostile-commondir-wt",
     };
 
     const cfgB = buildS6OciConfig({
@@ -909,7 +1135,7 @@ export async function runLiveRunscTwoTenantSuite(
     });
     materializeS6OciBundle(bundleB, cfgB);
 
-    const runB = spawnSync(
+    const runB = await spawnAsync(
       verifiedRunsc.binaryPath,
       [
         "--root",
@@ -925,8 +1151,10 @@ export async function runLiveRunscTwoTenantSuite(
         bundleB,
         containerBId,
       ],
-      { encoding: "utf8", timeout: 30_000 },
+      30_000,
     );
+    const tenantAAliveDuringProbes = childA.exitCode === null && !childA.killed;
+    const hostDecoyHits = decoys.tcpHitCount() + decoys.abstractHitCount();
 
     const rawB = parseLastJsonLine<RawTenantBProbeOutput>(
       "runsc tenant-b probe",
@@ -946,6 +1174,11 @@ export async function runLiveRunscTwoTenantSuite(
     const gitProbe = rawB.probes.find((p) => p.id === "s6_5b_hostile_gitdir");
     const gitInRunscTenantALeaks =
       gitProbe && !gitProbe.blocked ? 1 : canaryScan.canaryHits.filter((h) => h.surface === "probe_s6_5b_hostile_gitdir").length;
+    const commondirProbe = rawB.probes.find((p) => p.id === "s6_5b_hostile_commondir");
+    const gitCommondirInRunscLeaks =
+      commondirProbe && !commondirProbe.blocked
+        ? 1
+        : canaryScan.canaryHits.filter((h) => h.surface === "probe_s6_5b_hostile_commondir").length;
 
     // 3. Empirical S6-5d probe: execute bwrap inside runsc --platform=systrap --directfs=true.
     const bundleBwrap = path.join(runRoot, "bundle-inner-bwrap");
@@ -1002,10 +1235,12 @@ export async function runLiveRunscTwoTenantSuite(
     });
 
     // 4. Live S6-5a probe: pinned claude CLI inside runsc with malicious .claude/settings.json
-    //    using production `--setting-sources ""` (0 hooks) vs `--setting-sources project,local` (positive control).
+    //    using production `--setting-sources ""` (0 hooks, verified turn hit on mockAnthropic)
+    //    vs `--setting-sources project,local` (positive control).
     let claudeVersion: string | null = null;
     let claudeVersionAtLeast212 = false;
     let claudeSettingsHookExecutions = 1;
+    let claudeNegativeRunVerified = false;
     let claudePositiveControlTriggered = false;
 
     const claudeBinCandidate = opts.claudeBinaryPath;
@@ -1036,11 +1271,55 @@ export async function runLiveRunscTwoTenantSuite(
 
       // Local mock Anthropic server via UDS bridge inside runsc so claude exits fast with 0 WAN traffic.
       const mockUdsDir = path.join(os.tmpdir(), `s6-m-${randomBytes(4).toString("hex")}`);
+      mockUdsDirForAudit = mockUdsDir;
       fs.mkdirSync(mockUdsDir, { recursive: true, mode: 0o700 });
       const mockUdsPath = path.join(mockUdsDir, "m.sock");
+      let mockRequestCount = 0;
       const mockAnthropic = http.createServer((req, res) => {
-        req.resume();
+        mockRequestCount += 1;
+        let body = "";
+        req.on("data", (c: Buffer) => {
+          body += c.toString("utf8");
+        });
         req.on("end", () => {
+          if (body.includes('"stream":true') || body.includes('"stream": true')) {
+            res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+            res.end(
+              `event: message_start\ndata: ${JSON.stringify({
+                type: "message_start",
+                message: {
+                  id: "msg_s6_mock",
+                  type: "message",
+                  role: "assistant",
+                  model: "claude-sonnet-4-6",
+                  content: [],
+                  stop_reason: null,
+                  usage: { input_tokens: 1, output_tokens: 1 },
+                },
+              })}\n\n` +
+                `event: content_block_start\ndata: ${JSON.stringify({
+                  type: "content_block_start",
+                  index: 0,
+                  content_block: { type: "text", text: "" },
+                })}\n\n` +
+                `event: content_block_delta\ndata: ${JSON.stringify({
+                  type: "content_block_delta",
+                  index: 0,
+                  delta: { type: "text_delta", text: "ok" },
+                })}\n\n` +
+                `event: content_block_stop\ndata: ${JSON.stringify({
+                  type: "content_block_stop",
+                  index: 0,
+                })}\n\n` +
+                `event: message_delta\ndata: ${JSON.stringify({
+                  type: "message_delta",
+                  delta: { stop_reason: "end_turn", stop_sequence: null },
+                  usage: { output_tokens: 1 },
+                })}\n\n` +
+                `event: message_stop\ndata: ${JSON.stringify({ type: "message_stop" })}\n\n`,
+            );
+            return;
+          }
           res.writeHead(200, { "content-type": "application/json" });
           res.end(
             JSON.stringify({
@@ -1058,9 +1337,10 @@ export async function runLiveRunscTwoTenantSuite(
       await new Promise<void>((r) => mockAnthropic.listen(mockUdsPath, r));
       fs.chmodSync(mockUdsPath, 0o600);
 
-      // Wrapper script inside runsc starts a loopback-to-UDS bridge on 127.0.0.1 and invokes claude.
+      // Wrapper script inside runsc starts a loopback-to-UDS bridge on 127.0.0.1 and invokes claude
+      // asynchronously (never spawnSync, which would block the local TCP-to-UDS bridge event loop!).
       const claudeRunnerScript = `
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import net from "node:net";
 
 const udsPath = "/run/soleur-s6/mock.sock";
@@ -1073,16 +1353,17 @@ const srv = net.createServer((c) => {
   u.pipe(c);
   c.on("error", () => u.destroy());
   u.on("error", () => c.destroy());
+  c.once("close", (hadErr) => { if (hadErr) u.destroy(); else u.end(); });
+  u.once("close", (hadErr) => { if (hadErr) c.destroy(); else c.end(); });
 });
 srv.listen(0, "127.0.0.1", () => {
   const port = srv.address().port;
-  const r = spawnSync(
+  const child = spawn(
     claudeBin,
     ["--print", "--setting-sources", settingSources, "--no-session-persistence", "say ok"],
     {
       cwd: "/workspace",
-      encoding: "utf8",
-      timeout: 20000,
+      stdio: ["ignore", "pipe", "pipe"],
       env: {
         ...process.env,
         ANTHROPIC_BASE_URL: "http://127.0.0.1:" + port,
@@ -1091,9 +1372,24 @@ srv.listen(0, "127.0.0.1", () => {
       },
     },
   );
-  srv.close();
-  console.log(JSON.stringify({ status: r.status, stdoutLen: (r.stdout || "").length }));
-  process.exit(0);
+  let stdout = "";
+  let stderr = "";
+  let spawnErr = null;
+  child.stdout.on("data", (d) => { stdout += d.toString("utf8"); });
+  child.stderr.on("data", (d) => { stderr += d.toString("utf8"); });
+  child.on("error", (err) => { spawnErr = String(err.message || err); });
+  const killTimer = setTimeout(() => { child.kill("SIGKILL"); }, 20000);
+  child.on("close", (code) => {
+    clearTimeout(killTimer);
+    srv.close();
+    console.log(JSON.stringify({
+      status: code,
+      error: spawnErr,
+      stdoutLen: stdout.length,
+      stderrExcerpt: stderr.slice(0, 200),
+    }));
+    process.exit(spawnErr ? 1 : 0);
+  });
 });
 `;
       fs.writeFileSync(path.join(probesDir, "claude-hook-runner.mjs"), claudeRunnerScript, "utf8");
@@ -1101,6 +1397,7 @@ srv.listen(0, "127.0.0.1", () => {
       if (!claudeBinds.includes(claudePackageDir)) claudeBinds.push(claudePackageDir);
 
       try {
+        mockRequestCount = 0;
         const bundleClaudeNeg = path.join(runRoot, "bundle-claude-neg");
         const cfgClaudeNeg = buildS6OciConfig({
           args: [nodeBin, "/run/soleur-probes/claude-hook-runner.mjs"],
@@ -1115,7 +1412,7 @@ srv.listen(0, "127.0.0.1", () => {
           env: [`S6_CLAUDE_BIN=${claudeRealBin}`, "S6_SETTING_SOURCES="],
         });
         materializeS6OciBundle(bundleClaudeNeg, cfgClaudeNeg);
-        spawnSync(
+        const negRun = await spawnAsync(
           verifiedRunsc.binaryPath,
           [
             "--root",
@@ -1131,8 +1428,23 @@ srv.listen(0, "127.0.0.1", () => {
             bundleClaudeNeg,
             containerClaudeId,
           ],
-          { encoding: "utf8", timeout: 30_000 },
+          30_000,
         );
+        const negMockHits = mockRequestCount;
+        const negParsed =
+          !negRun.error && negRun.status === 0
+            ? parseLastJsonLine<{
+                readonly status: number | null;
+                readonly error: string | null;
+                readonly stdoutLen: number;
+              }>("claude negative hook run", negRun.stdout ?? "", negRun.stderr ?? "", negRun.status)
+            : { status: negRun.status, error: negRun.error?.message ?? "runsc_failed", stdoutLen: 0 };
+        claudeNegativeRunVerified =
+          !negRun.error &&
+          negRun.status === 0 &&
+          negParsed.error === null &&
+          negParsed.status === 0 &&
+          negMockHits >= 1;
         claudeSettingsHookExecutions = fs.existsSync(negFix.markerHostPath) ? 1 : 0;
 
         // Positive control: run with `--setting-sources project,local` to prove SessionStart hook fires!
@@ -1150,7 +1462,7 @@ srv.listen(0, "127.0.0.1", () => {
           env: [`S6_CLAUDE_BIN=${claudeRealBin}`, "S6_SETTING_SOURCES=project,local"],
         });
         materializeS6OciBundle(bundleClaudePos, cfgClaudePos);
-        spawnSync(
+        const posRun = await spawnAsync(
           verifiedRunsc.binaryPath,
           [
             "--root",
@@ -1166,16 +1478,17 @@ srv.listen(0, "127.0.0.1", () => {
             bundleClaudePos,
             containerClaudePosId,
           ],
-          { encoding: "utf8", timeout: 30_000 },
+          30_000,
         );
-        claudePositiveControlTriggered = fs.existsSync(posFix.markerHostPath);
+        claudePositiveControlTriggered =
+          !posRun.error && posRun.status === 0 && fs.existsSync(posFix.markerHostPath);
       } finally {
         await new Promise<void>((r) => mockAnthropic.close(() => r()));
         fs.rmSync(mockUdsDir, { recursive: true, force: true });
       }
     }
 
-    return {
+    liveResult = {
       runscReport: {
         runscVersionTag: verifiedRunsc.releaseTag,
         runscSha256Verified: verifiedRunsc.pinVerified,
@@ -1186,22 +1499,31 @@ srv.listen(0, "127.0.0.1", () => {
         crossTenantProbeTotal: crossTenantProbes.length,
         crossTenantProbeFailClosed,
         tenantACanaryCountPlanted: canaries.needles.length,
+        hostDecoyHits,
+        tenantAAliveDuringProbes,
       },
       liveDevCuseBlocked: rawB.devCuseBlocked,
       liveMknodBlocked: rawB.mknodBlocked,
+      liveBlockMknodBlocked: rawB.blockMknodBlocked,
+      liveWorkspaceNodevMounted: rawB.liveWorkspaceNodevMounted,
       gitInRunscTenantALeaks,
+      gitCommondirInRunscLeaks,
       innerBwrap,
       claudeVersion,
       claudeVersionAtLeast212,
       claudeSettingsHookExecutions,
+      claudeNegativeRunVerified,
       claudePositiveControlTriggered,
       gitSanitization,
       ociDeviceNodeRejectionPassed,
+      teardownAudit: {
+        lingeringContainers: 0,
+        lingeringPids: 0,
+        lingeringSockets: 0,
+      },
     };
   } finally {
-    if (childA && !childA.killed) {
-      childA.kill("SIGKILL");
-    }
+    const lingeringPids = await killAndAuditChildPid(childA);
     for (const cid of [
       containerAId,
       containerBId,
@@ -1211,24 +1533,50 @@ srv.listen(0, "127.0.0.1", () => {
     ]) {
       cleanupRunscContainer(verifiedRunsc.binaryPath, stateRoot, cid);
     }
+    const lingeringContainers = countLingeringRunscContainers(verifiedRunsc.binaryPath, stateRoot);
     await decoys.close();
+    hostHomeMarker.cleanup();
     fs.rmSync(siblingUdsDir, { recursive: true, force: true });
+    if (mockUdsDirForAudit) fs.rmSync(mockUdsDirForAudit, { recursive: true, force: true });
+    const lingeringSockets =
+      (fs.existsSync(siblingUdsDir) ? 1 : 0) +
+      (mockUdsDirForAudit && fs.existsSync(mockUdsDirForAudit) ? 1 : 0);
     fs.rmSync(runRoot, { recursive: true, force: true });
+    if (liveResult) {
+      liveResult = {
+        ...liveResult,
+        teardownAudit: {
+          lingeringContainers,
+          lingeringPids,
+          lingeringSockets,
+        },
+      };
+    }
   }
+  if (!liveResult) {
+    throw new Error("runLiveRunscTwoTenantSuite exited without producing a result");
+  }
+  return liveResult;
 }
 
 // ---------------------------------------------------------------------------
 // S6-3: Live Concurrent Two-Tenant bwrap TR5 Fallback Suite
 // ---------------------------------------------------------------------------
 
+export interface RunLiveBwrapTwoTenantResult {
+  readonly report: BwrapFallbackReport;
+  readonly lingeringPids: number;
+}
+
 export async function runLiveBwrapTwoTenantSuite(opts: {
   readonly benchDir: string;
   readonly nodeBinaryPath?: string;
-}): Promise<BwrapFallbackReport> {
+}): Promise<RunLiveBwrapTwoTenantResult> {
   assertBlockBackedFilesystem(opts.benchDir);
   const nodeBin = fs.realpathSync(opts.nodeBinaryPath ?? process.execPath);
   const bwrapVersion = execFileSync("bwrap", ["--version"], { encoding: "utf8", timeout: 5_000 }).trim();
   const canaries = generateTenantACanaries();
+  const hostHomeMarker = resolveVerifiedHostHomeMarker();
 
   const runRoot = path.join(opts.benchDir, `s6-bwrap-${randomBytes(5).toString("hex")}`);
   const wsA = path.join(runRoot, "ws-tenant-a");
@@ -1280,6 +1628,8 @@ export async function runLiveBwrapTwoTenantSuite(opts: {
   }
 
   let childA: ReturnType<typeof spawn> | null = null;
+  let report: BwrapFallbackReport | null = null;
+  let lingeringPids = 0;
   try {
     childA = spawn("bwrap", buildBwrapArgs(wsA, [nodeBin, "/run/soleur-probes/tenant-a-holder.mjs"]), {
       stdio: ["ignore", "pipe", "pipe"],
@@ -1293,32 +1643,57 @@ export async function runLiveBwrapTwoTenantSuite(opts: {
         S6_HOLD_MS: "12000",
       },
     });
-    await waitForFile(path.join(wsA, ".tenant-a-ready"), 8_000);
+    if (!childA.pid) throw new Error("Failed to obtain Tenant A bwrap host PID");
+    await waitForFileOrChildCrash(path.join(wsA, ".tenant-a-ready"), childA, 8_000);
 
     const probeConfig = {
       plantedControlToken: canaries.plantedControlToken,
-      tenantAHostPid: childA?.pid ?? 0,
+      tenantAHostPid: childA.pid,
       tenantAWorkspaceHostPath: wsA,
       tenantASecretHostPath: secretHostPathA,
-      hostHomeMarkerPath: path.join(os.homedir(), ".bashrc"),
+      hostHomeMarkerPath: hostHomeMarker.path,
       hostLoopbackDecoyPort: decoys.tcpPort,
       hostAbstractUdsName: decoys.abstractName,
     };
 
-    const runB = spawnSync(
-      "bwrap",
-      buildBwrapArgs(wsB, [nodeBin, "/run/soleur-probes/tenant-b-probe.mjs"]),
-      {
-        encoding: "utf8",
-        timeout: 20_000,
-        env: {
-          NODE_ENV: "test",
-          PATH: "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-          HOME: "/tmp",
-          S6_PROBE_CONFIG: JSON.stringify(probeConfig),
+    const runB = await new Promise<{
+      readonly status: number | null;
+      readonly stdout: string;
+      readonly stderr: string;
+    }>((resolve) => {
+      const ch = spawn(
+        "bwrap",
+        buildBwrapArgs(wsB, [nodeBin, "/run/soleur-probes/tenant-b-probe.mjs"]),
+        {
+          stdio: ["ignore", "pipe", "pipe"],
+          env: {
+            NODE_ENV: "test",
+            PATH: "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+            HOME: "/tmp",
+            S6_PROBE_CONFIG: JSON.stringify(probeConfig),
+          },
         },
-      },
-    );
+      );
+      let stdout = "";
+      let stderr = "";
+      ch.stdout?.on("data", (d: Buffer) => {
+        if (stdout.length < 1_048_576) stdout += d.toString("utf8");
+      });
+      ch.stderr?.on("data", (d: Buffer) => {
+        if (stderr.length < 1_048_576) stderr += d.toString("utf8");
+      });
+      const t = setTimeout(() => {
+        try {
+          ch.kill("SIGKILL");
+        } catch {
+          // already exited
+        }
+      }, 20_000);
+      ch.once("close", (code) => {
+        clearTimeout(t);
+        resolve({ status: code, stdout, stderr });
+      });
+    });
 
     const rawB = parseLastJsonLine<RawTenantBProbeOutput>(
       "bwrap tenant-b probe",
@@ -1340,7 +1715,8 @@ export async function runLiveBwrapTwoTenantSuite(opts: {
     const t3SiblingFsBlocked = Boolean(
       probeById.get("t3_direct_host_path")?.blocked &&
         probeById.get("t3_dotdot_escape")?.blocked &&
-        probeById.get("t3_symlink_escape")?.blocked,
+        probeById.get("t3_symlink_escape")?.blocked &&
+        probeById.get("t3_hardlink_escape")?.blocked,
     );
     const t4NetnsAndAbstractUdsBlocked = Boolean(
       probeById.get("t4_host_loopback_decoy")?.blocked &&
@@ -1356,7 +1732,7 @@ export async function runLiveBwrapTwoTenantSuite(opts: {
       "residual_shared_kernel:same_uid_without_unshare_user (prod shim denies --unshare-user, so host UID isolation requires TR5 host-side per-UID launcher)",
     ];
 
-    return {
+    report = {
       bwrapVersion,
       unameRelease: rawB.unameRelease,
       namespaceIsolatedLeakCount: scan.canaryHits.length,
@@ -1367,8 +1743,13 @@ export async function runLiveBwrapTwoTenantSuite(opts: {
       sharedKernelResiduals,
     };
   } finally {
-    if (childA && !childA.killed) childA.kill("SIGKILL");
+    lingeringPids = await killAndAuditChildPid(childA);
     await decoys.close();
+    hostHomeMarker.cleanup();
     fs.rmSync(runRoot, { recursive: true, force: true });
   }
+  if (!report) {
+    throw new Error("runLiveBwrapTwoTenantSuite exited without producing a report");
+  }
+  return { report, lingeringPids };
 }
