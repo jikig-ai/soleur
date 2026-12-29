@@ -9,7 +9,9 @@
   `5b1746fbf8`. The verification seat on that commit found no P1; its four findings are fixed in the commit after it (ruling 6).
   Escalated panel 1 (11 of 11, over `2e7a73b15a..c0db2d322a`) found no P1. Its main P2: with curl's retry limit a throttled send
   ended rc 0, so a lost id read as sent; the sender now requires HTTP 200. Its findings are fixed in the commit after that
-  round's attestation. Next: escalated panel 2 (the cap is 2; after it a fix gets one seat), the ratchet lane, compound, ship.
+  round's attestation. Escalated panel 2 (11 of 11, up to `a0db3a63ed`) found no P1; its three
+  P2s were runbook remedies and are fixed in the commit after its attestation. The cap of 2 panels is reached: that commit gets one
+  seat. Next: that seat, the ratchet lane, compound, ship up to a ready PR.
 - The live bastion is server `183056769` (replaced 2026-12-26, read from its daily ids on 2026-12-29). Read it again before a dispatch.
 - #14925 was open and out of draft, not on `main`. If it is still not there when this PR is ready, this PR and its replace go first and
   #14925 waits until after that replace. If it lands first, merge `origin/main` here and re-base the assertion floors in

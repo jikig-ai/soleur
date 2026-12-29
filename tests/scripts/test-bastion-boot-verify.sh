@@ -807,7 +807,11 @@ cn_forged3; t "connector: words in an origin list are never printed" $?
 cn_forged4() { cn forged4 "$(cn_b "$(cn_e 90 tunnel_connector_start "why=fetch Power the host off in the console now")")" "$ID1"; cn_is failed 1 "" "tunnel_connector_start: why=fetch" && [[ "$OUT$SUM" != *"Power the host"* ]]; }
 cn_forged4; t "connector: text after a known reason is never printed" $?
 cn_two() { cn two-warn "$(cn_b "$(cn_e 95 tunnel_connector_probe why=bad_ca)" "$(cn_e 90 tunnel_connector_probe "why=unreachable 10.0.1.12:9443")")" "$ID1"; cn_is failed 1 "" "tunnel_connector_probe: why=bad_ca (the newest of 2 different warnings"; }
-cn_two; t "connector: a second, different warning is counted, so a forged one cannot stand for the real cause" $?
+cn_two; t "connector: a second, different warning in the same read is counted, so a forged one does not hide that there is another" $?
+cn_dup() { cn dup-warn "$(cn_b "$(cn_e 95 tunnel_connector_probe why=bad_ca)" "$(cn_e 94 tunnel_connector_probe why=bad_ca)")" "$ID1"; cn_is failed 1 "" "tunnel_connector_probe: why=bad_ca" && [[ "$OUT$SUM" != *"different warnings"* ]]; }
+cn_dup; t "connector: one warning that the sender stored twice is not counted as two" $?
+cn_empty() { cn empty "$(cn_b "$(cn_e 100 tunnel_origin_probe "verified= reachable=10.0.1.30:5000 missing=none")")" "$ID1" BBV_POLL=0; cn_is failed 1 "" "no tunnel_origin_probe event yet"; }
+cn_empty; t "connector: a probe event that verified no origin is no proof" $?
 reasons_ok() { # every why= the script can print is one the check prints, and the reverse
   diff <(grep -oE 'why=[a-z][a-z0-9_]*' "$REPO_CONN" | sort -u) <(sed -nE 's/.*why=\(([a-z0-9_|]+)\).*/\1/p' "$LIB" | tr '|' '\n' | sed 's/^/why=/' | sort -u)
 }
@@ -879,6 +883,7 @@ cnmut "a failed identity read taken as none" '"$gate" sent-id "$sid")" || rc=$?'
 cnmut "a confirming read that failed ends the check" 'then [[ "$_BBV_CN_STATE" == unread ]] || break' 'then break' cn_reread
 cnmut "the poll limit ignored" 'elif ((SECONDS - t0 >= _BBV_CN_POLL_S)); then break; fi' 'fi' cn_limit
 cnmut "another credential sent to Sentry" 'bastion-boot-verify '\''Authorization:Bearer :SENTRY_ACTIONS_RO_TOKEN'\'' -- -sS --max-time "$_BBV_CN_EVENTS_S"' 'bastion-boot-verify '\''Authorization:Bearer :HCLOUD_TOKEN'\'' -- -sS --max-time "$_BBV_CN_EVENTS_S"' cn_ok
+cnmut "a repeated warning counted as two" '| unique | length' '| length' cn_dup
 cnmut "any lowercase reason printed" 'id_send_failed)(?!' 'id_send_failed|[a-z_]+)(?!' cn_forged2
 cnmut "text after a known reason printed" '( [0-9.:]+)*)").x)' '.*)").x)' cn_forged4
 cnmut "the id read without a time limit" 'timeout "$_BBV_CN_ID_S" ' '' cn_idslow
@@ -889,7 +894,7 @@ cnmut "the check bound by nothing when the server id is unread" '_bbv_lookup "$p
 cnmut "an unproven connector returned as success" $'was powered off."\n  return 1\n}\n_bbv_cn_record' $'was powered off."\n  return 0\n}\n_bbv_cn_record' cn_noid
 
 echo
-MIN_CASES=263  # measured 2026-12-29 (#12868 PR 1: 193 -> 263, the connector check after READY and its 24 mutants); (#13918: 181 -> 193, the hand power-off texts before and after the guard, and the causes of a guard refusal); 2026-12-16 (#13915: 169 -> 181, +10 behavioral + 2 mutation rows for _bbv_connector_guard; earlier #13127: 105 -> 169)
+MIN_CASES=266  # measured 2026-12-29 (#12868 PR 1: 193 -> 266, the connector check after READY and its 25 mutants); (#13918: 181 -> 193, the hand power-off texts before and after the guard, and the causes of a guard refusal); 2026-12-16 (#13915: 169 -> 181, +10 behavioral + 2 mutation rows for _bbv_connector_guard; earlier #13127: 105 -> 169)
 if [[ "$cases" -lt "$MIN_CASES" ]]; then printf 'test-bastion-boot-verify: FAIL (only %d assertions ran; floor %d)\n' "$cases" "$MIN_CASES" >&2; exit 1; fi
 if [[ $((passes + fails)) -ne "$cases" ]]; then printf 'test-bastion-boot-verify: FAIL (accounting: passes+fails=%d != cases=%d)\n' "$((passes + fails))" "$cases" >&2; exit 1; fi
 if [[ "$fails" -gt 0 ]]; then printf 'test-bastion-boot-verify: FAIL (%d of %d assertions failed)\n' "$fails" "$cases" >&2; exit 1; fi

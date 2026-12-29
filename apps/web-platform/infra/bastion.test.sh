@@ -2426,7 +2426,7 @@ assert not any("TUNNEL_POST_QUANTUM=false" in l for l in u[0]["content"].splitli
 # takes the last of two), and no drop-in directory systemd reads for this unit (its own, the soleur- prefix's, or the
 # service type's) written by the render. Accepted: ExecStartPost=-+ runs outside the sandbox by design.
 kv = [tuple(x.strip() for x in l.split("=", 1)) for l in svc_lines if "=" in l and l[0] not in "#;"]
-for k, v in (("NoNewPrivileges", "yes"), ("ProtectSystem", "strict"), ("ProtectHome", "yes"), ("PrivateTmp", "yes")):
+for k, v in (("NoNewPrivileges", "yes"), ("ProtectSystem", "strict"), ("ProtectHome", "yes"), ("PrivateTmp", "yes"), ("TimeoutStartSec", "60")):  # 60: the bound of the id sender (#12868)
     got = [b for a, b in kv if a == k]
     assert got == [v], "soleur-cloudflared.service [Service] %s is %s, want exactly one %s" % (k, got, v)
 drop = [x["path"] for x in doc["write_files"] if re.search(r"/(soleur-cloudflared\.service|soleur-\.service|service)\.d/", x["path"])]

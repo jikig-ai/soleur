@@ -961,7 +961,7 @@ Ruled by CTO agent, 2026-12-29 (the plan's start rule, and the two forks in the 
   - If only the bastion cannot reach the registry, `registry.` requests that land on it fail and can block a release. The
     replace guard counts connectors, not origins, so it would still pass a web-2 replace.
   - The boot events are on the public web-platform DSN. A forged probe record can hide a lost `tunnel_connector_degraded` from
-    the route's check, and a forged warning can page or turn a run red. Neither can prove a connector that does not run: its
+    the route's check or change the origins its summary names, and a forged warning can page or turn a run red. Neither can prove a connector that does not run: its
     id comes from the infra-only identity project.
 
 C4: the connector edge in `model.c4` names the origins and the start rule. No element or relation is new.

@@ -1633,7 +1633,7 @@ connector_lines() { # the summary after a READY: only a green check with a known
     run_step summary "$WS" "${senv[@]}" "@steps.connector.outcome=$o" "@steps.connector.outputs.connector_result=$r" @job.status=failure
     want="host READY and running, connector not proven (check outcome '${o:-empty}', result '${r:-none}')"
     [[ "$RS_RC" -ne 0 ]] && grep -qF -- "::error::$want" "$OUT" && grep -qF -- "**$want.** Leave soleur-bastion running" "$GS" \
-      && grep -qF -- "- next dispatch: none until the connector is settled (the line above); the next replace pins server 333." "$GS" && ! grep -qiF "power it off" "$GS" && ! logged next_dispatch
+      && grep -qF -- "- next dispatch: none until the connector is settled or its cause is fixed (the line above); the next replace pins server 333." "$GS" && ! grep -qiF "power it off" "$GS" && ! logged next_dispatch
     v "D-connector-${o:-empty}-${r:-none}-red" $?
   done
   run_step summary "$WS" "${senv[@]}" @steps.apply.outcome=failure @steps.verify.outcome=failure @steps.connector.outcome=skipped @steps.connector.outputs.connector_result= @job.status=failure

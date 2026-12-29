@@ -83,7 +83,7 @@ jobs:
     permissions:
       contents: read
       issues: write  # bastion-boot-verify files the not-ready alert issue
-    # Budget: the birth's 60 plus one minute for the destroy; the connector step's 5 fit inside (kernel-currency suite's bastion rows).
+    # Budget: the birth's 60 plus one minute for the destroy; the connector step's 5 and the two guard runs fit inside (kernel-currency suite's bastion rows).
     timeout-minutes: 61
     steps:
       # Q-R6: a branch dispatch is a RED refusal, never a skipped (green-looking) job. The environment's
@@ -663,7 +663,7 @@ jobs:
           elif [[ "${APPLY_OUTCOME}/${VERIFY_OUTCOME}" == success/success ]]; then
             [[ "${SERVER_ID:-}" =~ ^[0-9]+$ ]] || SERVER_ID=unread
             next="next dispatch: none needed — the replacement is READY as server ${SERVER_ID}; the next replace pins that id."
-            [[ -z "${cn_bad}" ]] || next="next dispatch: none until the connector is settled (the line above); the next replace pins server ${SERVER_ID}."
+            [[ -z "${cn_bad}" ]] || next="next dispatch: none until the connector is settled or its cause is fixed (the line above); the next replace pins server ${SERVER_ID}."
           elif [[ "${PLAN_ONLY}/${PLAN_OUTCOME}/${RUN_STATUS}" == true/success/success ]]; then
             next="next dispatch: the real run, with the confirm value this summary prints above."
           else
