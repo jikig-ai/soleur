@@ -1060,6 +1060,8 @@ ROWS["b3-real-output-scrub"] = async ({ main: c }) => {
   const childLines = parsed.filter((o) => o.op === "child-line");
   const injectHostLines = childLines.filter((o) => (GITHUB_INJECT_HOSTS as readonly string[]).includes(String(o.host)) && typeof o.status === "number");
   const warned401 = childLines.some((o) => o.host === "api.github.com" && o.status === 401 && o.level === logger.levels.values.warn);
+  // The injector's own line for a request the hook refused, at the level it gives it (#14892, CLO part 3 b): Better Stack keeps warn and above.
+  const refusalLevels = [...new Set(childLines.filter((o) => o.host === "api.github.com" && o.status === 403).map((o) => String(o.child_level)))];
   const badKeys = childLines.flatMap((o) => Object.keys(o).filter((k) => !ALLOWED_CHILD_LINE_KEYS.has(k)));
   const badHosts = childLines
     .map((o) => o.host)
@@ -1077,6 +1079,7 @@ ROWS["b3-real-output-scrub"] = async ({ main: c }) => {
     anonymousStatus,
     injectHostLinesWithStatus: injectHostLines.length,
     warned401,
+    refusalLevels,
     err502Status,
     errResetStatus,
     capturedTotalLines: rawLines.length,
@@ -1092,6 +1095,7 @@ ROWS["b3-real-output-scrub"] = async ({ main: c }) => {
     anonymousStatus === 401 &&
     injectHostLines.length >= 1 &&
     warned401 &&
+    refusalLevels.join() === "warn" &&
     err502Status === 502 &&
     errResetStatus !== 200 &&
     childLines.length >= 1 &&
@@ -1100,7 +1104,7 @@ ROWS["b3-real-output-scrub"] = async ({ main: c }) => {
     leakedCount === 0;
   return {
     verdict: verdict(ok),
-    expected: { allowlistedStatus: 200, refusedStatus: 403, refusedReason: "no-approval", anonymousStatus: 401, injectHostLinesWithStatus: ">= 1 (N10: the scrubber reads the injector's own fields)", warned401: true, err502Status: 502, errResetStatus: "not 200", childLineCount: ">= 1", badKeys: [], badHosts: [], leakedCount: 0 },
+    expected: { allowlistedStatus: 200, refusedStatus: 403, refusedReason: "no-approval", anonymousStatus: 401, injectHostLinesWithStatus: ">= 1 (N10: the scrubber reads the injector's own fields)", warned401: true, refusalLevels: ["warn"], err502Status: 502, errResetStatus: "not 200", childLineCount: ">= 1", badKeys: [], badHosts: [], leakedCount: 0 },
     observed,
   };
 };
