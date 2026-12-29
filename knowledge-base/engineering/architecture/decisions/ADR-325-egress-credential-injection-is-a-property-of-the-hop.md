@@ -436,8 +436,8 @@ requests, which the hook refuses) must close before any flag-on.
 2. **The verdict carries the body.** `inject` of class `graphql` has the new body; no other verdict has one. The stand-in scan reads the new body
    too, where the escapes of the client's text are gone. The iron-proxy adapter forwards exactly that body, and `guardRequestReply` refuses a
    reply in which it differs, is empty, or appears on another address. The Cloudflare adapter does the same and drops the client's `Content-Length`.
-   A verdict without a body is refused by both on every address that starts with the word `graphql`, in any case or escape, or that cannot be read
-   (`mayBeGraphql`). The trial worker does the same for an address that is escaped once.
+   A verdict without a body is refused by both on every address of the API host that starts with the word `graphql`, in any case or escape, or that
+   cannot be read (`mayBeGraphql`). The trial worker refuses an API address that starts with the word, escaped at most once, or that cannot be decoded.
 3. **What a query can reach.** Everything starts at a `repository` whose owner and name are on the session's list, or at the address of one of its
    issues or pull requests. The one exception is `__type(name:)` for three GitHub schema types, which gives field names only and no personal data.
    Items and repositories that an own item points to give references only: id, number, title, address, state, the repository's name, and a count of
