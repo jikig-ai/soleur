@@ -1791,6 +1791,7 @@ AFFECTED_PLUGINS_SOLEUR_PATHS=(
   "apps/web-platform/infra/inngest-luks-sole-copy.test.sh"
   "apps/web-platform/infra/infra-config-apply.sh"
   "apps/web-platform/infra/infra-config-install.sh"
+  "apps/web-platform/infra/inngest-config-install.sh"
   "apps/web-platform/infra/inngest-archive-stale-apps.sh"
   "apps/web-platform/infra/inngest-bootstrap.sh"
   "apps/web-platform/infra/inngest-cutover-flip.sh"
@@ -4973,7 +4974,7 @@ AFFECTED_SCRIPTS_BETTERSTACK_EMITTER_READ_PATHS=(
   "scripts/followthroughs/image-cve-scan-window-9826.sh"
   "scripts/followthroughs/inngest-private-nic-8539.sh"  # ./scripts/followthroughs/inngest-provision-unit-8562.sh:4
   "scripts/followthroughs/inngest-provision-unit-8562.sh"
-  "scripts/followthroughs/inngest-tls-soak-10136.sh"
+  "scripts/followthroughs/inngest-stunnel-pqc-13778.sh"
   "scripts/followthroughs/inngest-watchdog-functions-query-6407.sh"
   "scripts/followthroughs/inngest-zot-boot-7462.sh"
   "scripts/followthroughs/l3-probe-armed-6438.sh"
@@ -5049,6 +5050,16 @@ AFFECTED_SCRIPTS_INNGEST_PROBE_HEARTBEAT_FEEDER_PATHS=(
   "scripts/inngest-probe-heartbeat-feeder.sh"
   "scripts/inngest-probe-heartbeat-feeder.test.sh"
   "scripts/lib/inngest-probe-row.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# scripts/inngest-stunnel-pqc-13778 — #13778 dual-endpoint live wire KEX follow-through probe (Guard 4).
+# C12 executes the real scripts/betterstack-query.sh (which references betterstack-log-query.md).
+AFFECTED_SCRIPTS_INNGEST_STUNNEL_PQC_13778_PATHS=(
+  "knowledge-base/engineering/operations/runbooks/betterstack-log-query.md"
+  "scripts/betterstack-query.sh"
+  "scripts/followthroughs/inngest-stunnel-pqc-13778.sh"
+  "scripts/followthroughs/inngest-stunnel-pqc-13778.test.sh"
   "scripts/lib/test-affected-paths.sh"
 )
 

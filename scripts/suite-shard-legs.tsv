@@ -2,7 +2,7 @@
 # n=12
 # generated-from-run=incremental
 # generated-from-runs=incremental
-# default-weight-ms=1734
+# default-weight-ms=1729
 # generated-at=2026-12-14T09:50:41Z
 # generator=regenerate-shard-manifest.py v3
 # regen: python3 scripts/regenerate-shard-manifest.py --incremental --write   # suite added/removed; --runs 5 --write rebalances
@@ -343,6 +343,7 @@ plugins/soleur/test/pr-fanout-ledger.test.sh	2
 plugins/soleur/test/pr-overlap-preflight.test.sh	5
 plugins/soleur/test/preflight-check10-suite-integrity.test.sh	8
 plugins/soleur/test/proc.test.sh	10
+plugins/soleur/test/push-after-commit.test.sh	8
 plugins/soleur/test/r2-cla-evidence-move.test.sh	6
 plugins/soleur/test/r2-luks-header-move.test.sh	1
 plugins/soleur/test/r2-mint-receive.test.sh	5
@@ -566,7 +567,7 @@ scripts/inngest-probe-heartbeat-feeder	6
 scripts/inngest-provision-unit-8562	9
 scripts/inngest-restart-age-gate	11
 scripts/inngest-restart-poll-classify	3
-scripts/inngest-tls-soak-10136	1
+scripts/inngest-stunnel-pqc-13778	1
 scripts/inngest-write-token-revisit-12738	9
 scripts/inngest-zot-boot-7462	12
 scripts/inngest-zot-client-authz-6500	3
@@ -889,7 +890,7 @@ tests/scripts/weakness-miner	7
 tests/scripts/web-host-birth-gate	6
 tests/scripts/web-host-replace-gate	11
 tests/scripts/web-platform-plan-time-data	2
-tests/scripts/web-worktree-flush-workflow	8
+tests/scripts/web-worktree-flush-workflow	1
 tests/scripts/web1-ac2-wire-proof	8
 tests/scripts/web1-host-quiesce-workflow	8
 tests/scripts/web1-host-replace-workflow	8

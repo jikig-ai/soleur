@@ -39,7 +39,7 @@ import { Middleware } from "inngest";
 import * as Sentry from "@sentry/nextjs";
 import { getServiceClient } from "@/lib/supabase/service";
 import { ROUTINE_METADATA } from "@/server/inngest/routine-metadata";
-import { redactCommandForDisplay } from "@/lib/safety/redaction-allowlist";
+import { redactOutputForDisplay } from "@/lib/safety/redaction-allowlist";
 import { finishRoutineRunProgress } from "@/server/inngest/routine-run-progress";
 
 const ERROR_SUMMARY_MAX = 500;
@@ -54,7 +54,7 @@ function errorSummary(err: unknown): string {
   // this is the scrub. Reuses the same allowlist as the command-stream emit
   // boundary (tokens, JWTs, conn-string passwords, emails, UUIDs, IPs).
   const firstLine = msg.split("\n")[0] ?? "";
-  return redactCommandForDisplay(firstLine).slice(0, ERROR_SUMMARY_MAX);
+  return redactOutputForDisplay(firstLine).slice(0, ERROR_SUMMARY_MAX);
 }
 
 // #5674: error_summary for a handler that RETURNED { ok:false } (without
@@ -63,7 +63,7 @@ function errorSummary(err: unknown): string {
 // recorded as failed (never a null error_summary on a failed row).
 function formatErrorSummary(summary?: string): string {
   const firstLine = (summary ?? "").split("\n")[0] ?? "";
-  const scrubbed = redactCommandForDisplay(firstLine).slice(0, ERROR_SUMMARY_MAX);
+  const scrubbed = redactOutputForDisplay(firstLine).slice(0, ERROR_SUMMARY_MAX);
   return scrubbed || "cron returned ok:false (see Sentry)";
 }
 

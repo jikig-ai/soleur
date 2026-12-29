@@ -677,15 +677,38 @@ fan_out_to_peers() {
 readonly RELAY_PROBE_JS='
 const tls=require("node:tls"),crypto=require("node:crypto");
 const host=process.env.RELAY_PROBE_PEER,port=Number(process.env.RELAY_PROBE_PORT);
-let ca=(process.env.PROXY_TLS_CERT||"").trim();
-if(ca.indexOf("\n")<0)ca=ca.split("\\r\\n").join("\n").split("\\n").join("\n");
+const norm=(v)=>{let s=(v||"").trim();if(s.indexOf("\n")<0&&s.indexOf("\\n")>=0)s=s.split("\\r\\n").join("\n").split("\\n").join("\n").trim();return s};
+const tlv=(b,o,lim)=>{const L=lim===undefined?b.length:lim;if(o<0||o>=L||L>b.length)return null;const t=b[o];let p=o+1;if(p>=L)return null;let l=b[p++];if(l&128){const n=l&127;if(!n||n>4||n>L-p)return null;l=0;for(let i=0;i<n;i++)l=l*256+b[p++];}if(l>L-p)return null;return{t,s:p,e:p+l};};
+const normSubj=(s)=>String(s||"").trim().replace(/\s+/g," ").toLowerCase();
+const leafOk=(raw)=>{const c=tlv(raw,0,raw.length);if(!c||c.t!==48)return false;const tb=tlv(raw,c.s,c.e);if(!tb||tb.t!==48)return false;let ok=false,p=tb.s;while(p<tb.e){const f=tlv(raw,p,tb.e);if(!f)return false;p=f.e;if(f.t!==163)continue;const es=tlv(raw,f.s,f.e);if(!es||es.t!==48||es.e!==f.e)return false;let ep=es.s;while(ep<es.e){const ex=tlv(raw,ep,es.e);if(!ex||ex.t!==48)return false;ep=ex.e;const oid=tlv(raw,ex.s,ex.e);if(!oid||oid.t!==6)return false;let nx=tlv(raw,oid.e,ex.e);if(!nx)return false;if(nx.t===1)nx=tlv(raw,nx.e,ex.e);if(!nx||nx.t!==4||nx.e!==ex.e)return false;if(oid.e-oid.s===3&&raw[oid.s]===85&&raw[oid.s+1]===29){if(raw[oid.s+2]===19){const bc=tlv(raw,nx.s,nx.e);if(!bc||bc.t!==48||bc.e!==nx.e)return false;if(bc.s===bc.e)ok=true;else{const f0=tlv(raw,bc.s,bc.e);if(f0&&f0.e===bc.e&&f0.t===1&&f0.e-f0.s===1&&raw[f0.s]===0)ok=true;else return false;}}else if(raw[oid.s+2]===15){const ku=tlv(raw,nx.s,nx.e);if(!ku||ku.t!==3||ku.e!==nx.e)return false;const bl=ku.e-ku.s;if(bl<1||raw[ku.s]>7)return false;if(bl>=2&&(bl>2||raw[ku.s]<=2)&&(raw[ku.s+1]&4))return false;}}}}return ok;};
+const primary=norm(process.env.PROXY_TLS_CERT);
+const ca=[];
+if(primary){
+  ca.push(primary);
+  const also=norm(process.env.PROXY_TLS_CA_ACCEPT_ALSO);
+  if(also){
+    const h="-----"+"BEGIN ";
+    const c1=also.split(h+"CERTIFICATE-----").length-1;
+    const c2=also.split(h).length-1;
+    if(c1===1&&c2===1&&also.indexOf("PRIVATE KEY")<0){
+      try{
+        const x=new crypto.X509Certificate(also);
+        let subjCollision=false;
+        try{const px=new crypto.X509Certificate(primary);if(px.fingerprint256!==x.fingerprint256&&normSubj(px.subject)===normSubj(x.subject))subjCollision=true;}catch{}
+        if(!x.ca&&leafOk(x.raw)&&!subjCollision)ca.push(x.toString().trim());
+      }catch{}
+    }
+  }
+}
 let done=false,up=false,sock=null,buf=Buffer.alloc(0),hdr=-1;
 const fin=(r)=>{if(done)return;done=true;process.stdout.write(r);process.exit(0)};
 const verdict=()=>fin(buf.length>hdr+4&&buf[hdr+4]===0x88?"denied":"ok");
 setTimeout(()=>fin("timeout"),Number(process.env.RELAY_PROBE_TIMEOUT_MS)||4000);
-if(!ca)fin("tls");
+if(process.env["NODE_TLS_"+"REJECT_UNAUTHORIZED"]==="0"||!primary)fin("tls");
 else{
+try{
 sock=tls.connect({host,port,ca,rejectUnauthorized:true,minVersion:"TLSv1.3"});
+}catch{fin("tls");return;}
 sock.on("secureConnect",()=>{up=true;sock.write("GET /ws-proxy HTTP/1.1\r\nHost: "+host+"\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: "+crypto.randomBytes(16).toString("base64")+"\r\n\r\n")});
 sock.on("data",(d)=>{buf=Buffer.concat([buf,d]);if(hdr>=0)return;hdr=buf.indexOf("\r\n\r\n");if(hdr<0)return;if(!/^HTTP\/1\.1 101 /.test(buf.subarray(0,hdr).toString("latin1")))return fin("refused");setTimeout(verdict,700)});
 sock.on("close",()=>{if(hdr>=0)verdict();else fin(up?"refused":"tls")});
@@ -759,14 +782,35 @@ relay_peer_probe() {
 # Single docker exec per peer probes both :8443 and :8445 in parallel; strict ADR-323 closed-format
 # validation rejects metacharacters and 64-hex secret tokens. Single quotes forbidden inside '...'.
 readonly PQC_PEER_KEX_JS='
-const tls=require("node:tls");
+const tls=require("node:tls"),crypto=require("node:crypto");
 const host=process.env.PQC_PEER_KEX_PEER;
 const timeoutMs=Number(process.env.PQC_PEER_KEX_TIMEOUT_MS)||3000;
-let ca=(process.env.PROXY_TLS_CERT||"").trim();
-if(ca.indexOf("\n")<0)ca=ca.split("\\r\\n").join("\n").split("\\n").join("\n");
+const norm=(v)=>{let s=(v||"").trim();if(s.indexOf("\n")<0&&s.indexOf("\\n")>=0)s=s.split("\\r\\n").join("\n").split("\\n").join("\n").trim();return s};
+const tlv=(b,o,lim)=>{const L=lim===undefined?b.length:lim;if(o<0||o>=L||L>b.length)return null;const t=b[o];let p=o+1;if(p>=L)return null;let l=b[p++];if(l&128){const n=l&127;if(!n||n>4||n>L-p)return null;l=0;for(let i=0;i<n;i++)l=l*256+b[p++];}if(l>L-p)return null;return{t,s:p,e:p+l};};
+const normSubj=(s)=>String(s||"").trim().replace(/\s+/g," ").toLowerCase();
+const leafOk=(raw)=>{const c=tlv(raw,0,raw.length);if(!c||c.t!==48)return false;const tb=tlv(raw,c.s,c.e);if(!tb||tb.t!==48)return false;let ok=false,p=tb.s;while(p<tb.e){const f=tlv(raw,p,tb.e);if(!f)return false;p=f.e;if(f.t!==163)continue;const es=tlv(raw,f.s,f.e);if(!es||es.t!==48||es.e!==f.e)return false;let ep=es.s;while(ep<es.e){const ex=tlv(raw,ep,es.e);if(!ex||ex.t!==48)return false;ep=ex.e;const oid=tlv(raw,ex.s,ex.e);if(!oid||oid.t!==6)return false;let nx=tlv(raw,oid.e,ex.e);if(!nx)return false;if(nx.t===1)nx=tlv(raw,nx.e,ex.e);if(!nx||nx.t!==4||nx.e!==ex.e)return false;if(oid.e-oid.s===3&&raw[oid.s]===85&&raw[oid.s+1]===29){if(raw[oid.s+2]===19){const bc=tlv(raw,nx.s,nx.e);if(!bc||bc.t!==48||bc.e!==nx.e)return false;if(bc.s===bc.e)ok=true;else{const f0=tlv(raw,bc.s,bc.e);if(f0&&f0.e===bc.e&&f0.t===1&&f0.e-f0.s===1&&raw[f0.s]===0)ok=true;else return false;}}else if(raw[oid.s+2]===15){const ku=tlv(raw,nx.s,nx.e);if(!ku||ku.t!==3||ku.e!==nx.e)return false;const bl=ku.e-ku.s;if(bl<1||raw[ku.s]>7)return false;if(bl>=2&&(bl>2||raw[ku.s]<=2)&&(raw[ku.s+1]&4))return false;}}}}return ok;};
+const primary=norm(process.env.PROXY_TLS_CERT);
+const ca=[];
+if(primary){
+  ca.push(primary);
+  const also=norm(process.env.PROXY_TLS_CA_ACCEPT_ALSO);
+  if(also){
+    const h="-----"+"BEGIN ";
+    const c1=also.split(h+"CERTIFICATE-----").length-1;
+    const c2=also.split(h).length-1;
+    if(c1===1&&c2===1&&also.indexOf("PRIVATE KEY")<0){
+      try{
+        const x=new crypto.X509Certificate(also);
+        let subjCollision=false;
+        try{const px=new crypto.X509Certificate(primary);if(px.fingerprint256!==x.fingerprint256&&normSubj(px.subject)===normSubj(x.subject))subjCollision=true;}catch{}
+        if(!x.ca&&leafOk(x.raw)&&!subjCollision)ca.push(x.toString().trim());
+      }catch{}
+    }
+  }
+}
 function probe(port){
   return new Promise((resolve)=>{
-    if(!ca){resolve(port+" none none error");return;}
+    if(process.env["NODE_TLS_"+"REJECT_UNAUTHORIZED"]==="0"||!primary){resolve(port+" none none error");return;}
     let done=false;
     let t=null;
     const fin=(line)=>{if(done)return;done=true;if(t)clearTimeout(t);resolve(line);};
@@ -786,6 +830,7 @@ function probe(port){
       fin(port+" "+proto+" "+kex+" ok");
     });
     sock.once("error",()=>{fin(port+" none none error");});
+    sock.once("close",()=>{fin(port+" none none error");});
   });
 }
 Promise.all([probe(8443),probe(8445)]).then((lines)=>{process.stdout.write(lines.join("\n")+"\n");process.exit(0);});
@@ -840,6 +885,74 @@ pqc_peer_kex_probe() {
     [[ "$seen_8443" -eq 0 ]] && logger -t "$LOG_TAG" "pqc_peer_kex_probe peer=$peer port=8443 skipped=exec_failed"
     [[ "$seen_8445" -eq 0 ]] && logger -t "$LOG_TAG" "pqc_peer_kex_probe peer=$peer port=8445 skipped=exec_failed"
   done
+  return 0
+}
+
+# Post-swap web-container -> dedicated Inngest stunnel4 (10.0.1.40:8443) TLS 1.3 / ML-KEM KEX probe (#13778, CTO T6).
+# Bounded, non-blocking (`|| true` at call site), ADR-323 strict closed-format validation. Single quotes forbidden inside '...'.
+readonly PQC_INNGEST_KEX_JS='
+const tls=require("node:tls"),fs=require("node:fs");
+const host=process.env.PQC_INNGEST_KEX_HOST||"10.0.1.40";
+const port=Number(process.env.PQC_INNGEST_KEX_PORT)||8443;
+const timeoutMs=Number(process.env.PQC_INNGEST_KEX_TIMEOUT_MS)||3000;
+const expectedCa=process.env.PQC_INNGEST_KEX_EXPECTED_CA||"/etc/soleur/inngest-ca.pem";
+let done=false,t=null,sock=null;
+const fin=(line)=>{if(done)return;done=true;if(t)clearTimeout(t);process.stdout.write(line+"\n");process.exit(0);};
+if(process.env["NODE_TLS_"+"REJECT_UNAUTHORIZED"]==="0"||process.env.NODE_EXTRA_CA_CERTS!==expectedCa){fin("none none error");}
+let ca="";
+try{ca=fs.readFileSync(expectedCa,"utf8").trim();}catch{fin("none none error");}
+if(!ca||ca.indexOf("-----"+"BEGIN CERTIFICATE-----")<0){fin("none none error");}
+try{
+  sock=tls.connect({host,port,ca,rejectUnauthorized:true,minVersion:"TLSv1.3"});
+}catch{
+  fin("none none error");
+}
+t=setTimeout(()=>{try{sock.destroy();}catch{}fin("none none error");},timeoutMs);
+sock.once("secureConnect",()=>{
+  const proto=sock.getProtocol()||"none";
+  const info=sock.getEphemeralKeyInfo();
+  const kex=info&&typeof info==="object"&&typeof info.name==="string"&&info.name.length>0?info.name:"unknown";
+  try{sock.end();}catch{}
+  fin(proto+" "+kex+" ok");
+});
+sock.once("error",()=>{fin("none none error");});
+sock.once("close",()=>{fin("none none error");});
+'
+pqc_inngest_kex_probe() {
+  local out p_tls p_kex p_res p_extra v_tls v_kex v_res
+  if [[ "${INNGEST_BASE_URL_RESOLVED:-}" != "https://10.0.1.40:8443" ]]; then
+    logger -t "$LOG_TAG" "pqc_inngest_kex_probe target=10.0.1.40 port=8443 skipped=http_mode"
+    return 0
+  fi
+  out=$(timeout 8 docker exec -e PQC_INNGEST_KEX_PROBE=1 soleur-web-platform node -e "$PQC_INNGEST_KEX_JS" 2>/dev/null) || out=""
+  if [[ -z "$out" || "$out" == *$'\n'* ]]; then
+    logger -t "$LOG_TAG" "pqc_inngest_kex_probe target=10.0.1.40 port=8443 skipped=exec_failed"
+    return 0
+  fi
+  p_tls=""; p_kex=""; p_res=""; p_extra=""
+  IFS=' ' read -r p_tls p_kex p_res p_extra <<<"$out"
+  if [[ -n "${p_extra:-}" ]]; then
+    logger -t "$LOG_TAG" "pqc_inngest_kex_probe target=10.0.1.40 port=8443 skipped=exec_failed"
+    return 0
+  fi
+  v_tls=""
+  case "$p_tls" in
+    TLSv1.3|TLSv1.2|none) v_tls="$p_tls" ;;
+  esac
+  v_res=""
+  case "$p_res" in
+    ok|error) v_res="$p_res" ;;
+  esac
+  if [[ -z "$v_tls" || -z "$v_res" ]]; then
+    logger -t "$LOG_TAG" "pqc_inngest_kex_probe target=10.0.1.40 port=8443 skipped=exec_failed"
+    return 0
+  fi
+  if [[ "$p_kex" =~ ^[A-Za-z0-9._-]{1,32}$ ]]; then
+    v_kex="$p_kex"
+  else
+    v_kex="unknown"
+  fi
+  logger -t "$LOG_TAG" "pqc_inngest_kex_probe target=10.0.1.40 port=8443 tls=$v_tls kex=$v_kex result=$v_res"
   return 0
 }
 
@@ -5000,46 +5113,100 @@ _inngest_link_snap_get() {
   return 0
 }
 
-# _inngest_link_validate_ca <base64>: decode and validate; the single certificate block is left in _IL_CERT (the caller
-# writes it to its own mktemp file). Returns 0 valid, 1 invalid (_IL_CERT empty) with _IL_WHY naming the first failed check (a
-# fixed token, so the ca_invalid event is diagnosable without SSH): tool|decode|size|empty|key|count|parse|expired|ca. Deliberately
-# small: <= 4 KiB, no PRIVATE KEY, EXACTLY ONE CERTIFICATE block (a second one would become a trust anchor for ALL outbound TLS of
-# the container), parses, not expired, and ONE deny-list grep over the basicConstraints and keyUsage lines: no CA:TRUE and no
-# `Certificate Sign` (why=ca for both: a v3 certificate WITHOUT basicConstraints and keyUsage=keyCertSign is a working issuing CA).
-# Name/SAN/EKU/self-signature are NOT re-checked here: the host-side `curl --cacert ... https://10.0.1.40:8443/health` self-gate
-# and the canary's CA-withheld negative control prove the pinned file against the real listener. `openssl` is required
-# (ca-certificates depends on it, so it is on every Ubuntu host): without it a flag-on deploy fails closed with why=tool rather than
-# trusting an unvalidated file.
+# _inngest_link_validate_ca <base64>: decode and validate 1 or 2 non-CA leaf certificates for NODE_EXTRA_CA_CERTS
+# (#10136, #13778 CTO T5); the canonical PEM bundle is left in _IL_CERT (the caller writes it to its own mktemp file).
+# Returns 0 valid, 1 invalid (_IL_CERT empty) with _IL_WHY naming the first failed check (fixed token, diagnosable
+# without SSH): tool|decode|size|empty|key|count|parse|expired|ca|san|subject. Enforces positive CA:FALSE, no CA:TRUE /
+# Certificate Sign / keyCertSign, exact IP-only SAN matching INNGEST_LINK_HTTPS_URL, distinct DER SHA-256 fingerprints
+# and distinct Subject DNs when 2 certs are present (preventing OpenSSL X509_STORE DEPTH_ZERO_SELF_SIGNED_CERT collisions),
+# size caps (24000 b64 / 16384 decoded B for future ML-DSA), NUL-byte rejection, strictly alternating BEGIN/END
+# CERTIFICATE blocks, and canonical openssl x509 re-emission.
 _inngest_link_validate_ca() {
-  local b64="$1" wd raw n_begin n_cert x509 rc=1
+  local b64="$1" wd raw raw_size no_nul_size n_begin n_end_any n_cert n_end x509 san_lines san_count expected_ip f i meta fp fp_prev subj subj_prev rc=1
   _IL_WHY=""; _IL_CERT=""
   command -v openssl >/dev/null 2>&1 || { _IL_WHY=tool; return 1; }
-  # at most 4 KiB decoded is <= 5462 base64 characters; refuse an oversize secret before decoding it
-  if (( ${#b64} == 0 || ${#b64} > 6000 )); then _IL_WHY=size; return 1; fi
+  # at most 16 KiB decoded is <= 21846 base64 characters; cap at 24000 b64 (accommodates 2 future ML-DSA certs)
+  if (( ${#b64} == 0 || ${#b64} > 24000 )); then _IL_WHY=size; return 1; fi
   wd="$(mktemp -d /tmp/inngest-ca-check.XXXXXX 2>/dev/null)" || { _IL_WHY=tool; return 1; }  # lint-trap-ownership: ok rm -rf on every path below; the unit has PrivateTmp, so an abort leaks nothing outside its namespace
   raw="$wd/raw"
+  expected_ip="${INNGEST_LINK_HTTPS_URL:-https://10.0.1.40:8443}"
+  expected_ip="${expected_ip#https://}"
+  expected_ip="${expected_ip%%[:/]*}"
+  [[ -n "$expected_ip" ]] || expected_ip="10.0.1.40"
   while :; do
     printf '%s' "$b64" | base64 -d 2>/dev/null | tr -d '\r' > "$raw" || { _IL_WHY=decode; break; }
-    [[ "$(wc -c < "$raw" 2>/dev/null | tr -d ' ')" -le 4096 ]] || { _IL_WHY=size; break; }
+    raw_size="$(wc -c < "$raw" 2>/dev/null | tr -d ' ')"
+    [[ "$raw_size" -le 16384 ]] || { _IL_WHY=size; break; }
     [[ -s "$raw" ]] || { _IL_WHY=empty; break; }
+    no_nul_size="$(tr -d '\0' < "$raw" 2>/dev/null | wc -c | tr -d ' ')"
+    [[ "$raw_size" == "$no_nul_size" ]] || { _IL_WHY=parse; break; }
     if grep -q 'PRIVATE KEY' "$raw"; then _IL_WHY=key; break; fi
     n_begin="$(grep -cE '^[[:space:]]*-----BEGIN ' "$raw")" || n_begin=0
+    n_end_any="$(grep -cE '^[[:space:]]*-----END ' "$raw")" || n_end_any=0
     n_cert="$(grep -cE '^[[:space:]]*-----BEGIN CERTIFICATE-----[[:space:]]*$' "$raw")" || n_cert=0
-    [[ "$n_begin" == 1 && "$n_cert" == 1 ]] || { _IL_WHY=count; break; }
-    # keep only the block itself: text around it never reaches the CA file
-    awk '
-      /^[[:space:]]*-----BEGIN CERTIFICATE-----[[:space:]]*$/ { inb = 1 }
-      inb { sub(/^[[:space:]]+/, ""); sub(/[[:space:]]+$/, ""); print }
-      /^[[:space:]]*-----END CERTIFICATE-----[[:space:]]*$/ { inb = 0 }' "$raw" > "$wd/cert.pem" || { _IL_WHY=parse; break; }
-    # ONE parse: -checkend prints "will not expire" (rc 0) or "will expire" (rc 1); -ext prints the basicConstraints and keyUsage lines
-    x509="$(timeout 10 openssl x509 -in "$wd/cert.pem" -noout -checkend 0 -ext basicConstraints,keyUsage 2>/dev/null)" || true
-    case "$x509" in
-      *"will not expire"*) : ;;
-      *"will expire"*) _IL_WHY=expired; break ;;
-      *) _IL_WHY=parse; break ;;
-    esac
-    if grep -qE 'CA:TRUE|Certificate Sign' <<< "$x509"; then _IL_WHY=ca; break; fi
-    _IL_CERT="$(cat "$wd/cert.pem")"
+    n_end="$(grep -cE '^[[:space:]]*-----END CERTIFICATE-----[[:space:]]*$' "$raw")" || n_end=0
+    [[ "$n_begin" == "$n_cert" && "$n_end_any" == "$n_cert" && "$n_end" == "$n_cert" && ( "$n_cert" == 1 || "$n_cert" == 2 ) ]] || { _IL_WHY=count; break; }
+    # Strictly alternating BEGIN/END CERTIFICATE extraction (stripping surrounding prose, rejecting nested BEGIN / stray END / unclosed EOF)
+    if ! awk -v dir="$wd" '
+      /^[[:space:]]*-----BEGIN CERTIFICATE-----[[:space:]]*$/ {
+        if (inb) exit 2
+        inb = 1; n++; out = dir "/cert-" n ".pem"
+      }
+      inb {
+        sub(/^[[:space:]]+/, ""); sub(/[[:space:]]+$/, "")
+        print > out
+      }
+      /^[[:space:]]*-----END CERTIFICATE-----[[:space:]]*$/ {
+        if (!inb) exit 3
+        close(out); inb = 0
+      }
+      END { if (inb || n < 1 || n > 2) exit 4 }
+    ' "$raw"; then
+      _IL_WHY=parse; break
+    fi
+    : > "$wd/canon.pem"
+    fp_prev=""
+    subj_prev=""
+    i=1
+    while [[ "$i" -le "$n_cert" ]]; do
+      f="$wd/cert-$i.pem"
+      x509="$(timeout 10 openssl x509 -in "$f" -noout -checkend 0 -ext basicConstraints,keyUsage,subjectAltName 2>/dev/null)" || true
+      case "$x509" in
+        *"will not expire"*) : ;;
+        *"will expire"*) _IL_WHY=expired; break ;;
+        *) _IL_WHY=parse; break ;;
+      esac
+      if grep -qiE 'CA:TRUE|Certificate Sign|keyCertSign' <<< "$x509" || ! grep -qE '^[[:space:]]*CA:FALSE$' <<< "$x509"; then
+        _IL_WHY=ca; break
+      fi
+      san_lines="$(awk '
+        /X509v3 Subject Alternative Name:/ { s=1; next }
+        s && /^[[:space:]]+/ { gsub(/^[[:space:]]+|[[:space:]]+$/, ""); if ($0 != "") print; next }
+        s { exit }
+      ' <<< "$x509")"
+      san_count="$(printf '%s\n' "$san_lines" | grep -c . || true)"
+      if [[ "$san_count" != 1 || "$san_lines" != "IP Address:${expected_ip}" ]]; then
+        _IL_WHY=san; break
+      fi
+      meta="$(timeout 10 openssl x509 -in "$f" -noout -subject -fingerprint -sha256 2>/dev/null)" || meta=""
+      subj="$(grep -m1 '^subject=' <<< "$meta" || true)"
+      fp="$(grep -im1 -E '^sha(2-)?256 Fingerprint=' <<< "$meta" || true)"
+      [[ -n "$fp" && -n "$subj" ]] || { _IL_WHY=parse; break; }
+      fp="${fp#*=}"
+      subj="$(printf '%s' "$subj" | tr '[:upper:]' '[:lower:]' | tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//')"
+      if [[ -n "$fp_prev" && "$fp" == "$fp_prev" ]]; then
+        _IL_WHY=count; break
+      fi
+      if [[ -n "$subj_prev" && "$subj" == "$subj_prev" ]]; then
+        _IL_WHY=subject; break
+      fi
+      fp_prev="$fp"
+      subj_prev="$subj"
+      timeout 10 openssl x509 -in "$f" >> "$wd/canon.pem" 2>/dev/null || { _IL_WHY=parse; break; }
+      i=$((i + 1))
+    done
+    [[ -z "$_IL_WHY" ]] || break
+    _IL_CERT="$(cat "$wd/canon.pem")"
     [[ -n "$_IL_CERT" ]] || { _IL_WHY=parse; break; }
     rc=0
     break
@@ -5055,6 +5222,7 @@ _inngest_link_validate_ca() {
 _inngest_link_install() {
   local tmp
   mkdir -p "$(dirname "$2")" 2>/dev/null || true
+  [[ ! -L "$(dirname "$2")" ]] || return 1
   if [[ -d "$2" && ! -L "$2" ]]; then rmdir "$2" 2>/dev/null || true; fi
   tmp="$(mktemp "$(dirname "$2")/.$(basename "$2").XXXXXX" 2>/dev/null)" || return 1
   if install -m "$3" "$1" "$tmp" 2>/dev/null && mv -fT "$tmp" "$2" 2>/dev/null; then
@@ -5135,7 +5303,7 @@ _inngest_link_selfgate() { # <cafile>: no -k, no --capath; success = TLS verifie
   case "$max" in '' | *[!0-9]*) max=3 ;; esac
   while :; do
     rc=0
-    out="$(timeout 20 curl --disable --noproxy '*' -s -o /dev/null -w '%{http_code} %{time_connect} %{time_appconnect} %{ssl_verify_result}' --connect-timeout 5 --max-time 10 \
+    out="$(timeout 20 curl --disable --noproxy '*' --proto '=https' --proto-redir '=https' -s -o /dev/null -w '%{http_code} %{time_connect} %{time_appconnect} %{ssl_verify_result}' --connect-timeout 5 --max-time 10 \
       --cacert "$1" "$INNGEST_LINK_HTTPS_URL/health" 2>/dev/null)" || rc=$?
     code=""; tc=""; ta=""; ver=""
     IFS=' ' read -r code tc ta ver <<< "$out" || true
@@ -7265,6 +7433,9 @@ case "$COMPONENT" in
 
         # Post-swap core-dump posture probe (#13946 D2): best-effort, bounded; `|| true` is LOAD-BEARING (set -e).
         core_dump_posture_probe || true
+
+        # Post-swap Inngest stunnel4 PQC KEX probe (#13778, CTO T6): best-effort, bounded, journal-only; `|| true` is LOAD-BEARING (set -e).
+        pqc_inngest_kex_probe || true
 
         echo "Deploy succeeded"
         # Local prod swap succeeded — now fan out to peer hosts (dormant/no-op at
