@@ -471,9 +471,9 @@ run_filter_fixture "filter KEEPS string-typed level (to_int parses \"40\")" \
 # matching is FIELD=value equality, so this excludes `soleur-web-platform-canary`
 # (which also logs to journald via ci-deploy.sh). A future widen to a prefix /
 # regex would silently start ingesting canary lines and double Better Stack
-# quota — pin the exact single-element array so that change fails this gate.
-assert_grep "source pins exact production container name (no canary, no wildcard)" \
-  '^include_matches\.CONTAINER_NAME = \["soleur-web-platform"\]$'
+# quota — pin the exact array so that change fails this gate.
+assert_grep "source pins the exact production container names (app and unflushed count; no canary, no wildcard)" \
+  '^include_matches\.CONTAINER_NAME = \["soleur-web-platform", "soleur-worktree-flush"\]$'
 
 # ============================================================
 # #5499 — host-script `logger -t` journald source: config assertions
