@@ -712,12 +712,14 @@ def main() -> int:
         return 0
 
     if args.mode == "redos":
-        # 50 KB adversarial repeated-token input (nested spaces, dashes, unclosed comment openers)
-        adv = ("post-" + " " * 200 + "quantum-not " + "<!--" * 20 + "----" * 20 + "\n") * 120
-        t0 = time.perf_counter()
+        # >=50 KB adversarial repeated-token input (nested spaces, dashes, unclosed comment openers)
+        # Measure CPU time (process_time) so shared-runner OS scheduling jitter never flakes,
+        # while any super-linear / catastrophic backtracking still exceeds the 50 ms CPU budget.
+        adv = ("post-" + " " * 200 + "quantum-not " + "<!--" * 20 + "----" * 20 + "\n") * 140
+        t0 = time.process_time()
         _ = scan_text_for_pqc(adv)
-        dt_ms = (time.perf_counter() - t0) * 1000.0
-        print(f"REDOS-MS={dt_ms:.2f} LEN={len(adv)}")
+        dt_ms = (time.process_time() - t0) * 1000.0
+        print(f"REDOS-CPU-MS={dt_ms:.2f} LEN={len(adv)}")
         if dt_ms >= 50.0:
             print(f"REDOS-SLOW: {dt_ms:.2f}ms >= 50ms")
             return 1
