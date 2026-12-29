@@ -289,7 +289,7 @@ the `graphql-form` text. Wording: the CPO's drafts.
 they are refused, that `--json id` prints an address, and that Soleur leaves out the email of the person who set auto-merge.
 
 **Fixtures** (script and captures come from PR 3). `capture-gh-queries.sh` is one command: it runs the pinned gh with `GH_DEBUG=api` on a public repository and stores request bodies
-only. The unit test builds the file name from `ARG GH_VERSION`; when the file is missing it fails and prints that command. Captured: the seven
+only. The unit test compares the version and sha256 inside the file with the Dockerfile; when they differ it fails and names that script. Captured: the seven
 commands, `gh pr diff`, `gh pr checkout`, and the reads that `gh pr create` sends before its mutation (if the table refuses one of them, its row
 expects `graphql-field`), each by number, branch and address, with `-R`, with `--comments`, and past 100 checks and 100
 comments. A second test takes every `--json` field name of gh and pins it as allowed or refused. A third fails on a table entry that no fixture
