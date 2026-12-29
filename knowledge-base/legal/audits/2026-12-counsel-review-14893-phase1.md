@@ -14,7 +14,7 @@ in_pr_conditions:
   - "C2 - This file and the later_review pointers in the PR-3e, PR-3b2, PR-3c and #14892 PR 1 audits are in the PR."
   - "C3 - The PR body says what the report of a failed read holds, and that the shared GitHub client's own events can hold the repository's address."
   - "C4 - At the merge, CI and egress-chain-measure.yml are green on the final head, and FLAG_CREDENTIAL_BROKER reads 0 with no Flagsmith override."
-  - "C5 - Recorded on #13946, blocking any flag-on: the next version of notice b11-v3 (sections 1.1 and 1.2) names the default branch, lists broker-default-branch-resolve with its four fields, and says that the event can link a conversation to a repository through a breadcrumb, or the address is scrubbed first, and corrects the statement in section 1.2 that these logs hold no repository name."
+  - "C5 - Recorded on #13946, blocking any flag-on: a new version of the notice after b11-v4, which does not have these points (sections 1.1 and 1.2), names the default branch, lists broker-default-branch-resolve with its four fields, and says that the event can link a conversation to a repository through a breadcrumb, or the address is scrubbed first, and corrects the statement in section 1.2 that these logs hold no repository name."
 re_evaluation_triggers: "1. A commit after the head read that refuses fewer pushes, forwards or gives a credential to more, adds a field to a handshake, a log line or a report, or changes a legal statement. This file, the pointers and a mechanical merge of main are excepted. OR 2. FLAG_CREDENTIAL_BROKER set to anything but 0, or any Flagsmith override of credential-broker. OR 3. First arms-length account, EEA-out deployment or regulated-industry scope (external counsel)."
 ---
 
@@ -40,7 +40,7 @@ PR-3e trigger 2, PR-3b2 trigger 1 and PR-3c trigger 1 fire on the merge of PR #1
 | The shared GitHub client | `handleErrorResponse` in `server/github-api.ts` | Its own log lines and events can hold the repository's address, as before; this read is a new caller. A breadcrumb can put that address on the new event, so the event can link a conversation to a repository |
 | Notice `b11-v3`, sections 1.1 and 1.2 | the same code | Incomplete once the broker is on (C5) |
 
-PR #14898's attestation, trigger 1, also fires, on "adds a log field" and "changes a legal statement"; the rows above answer it. Trigger 1 of the #14596 audit fires by its letter only, for a comment in `server/approval/canonical.ts`. Memo section 9: r3 is re-screened for the new event, with the conclusion unchanged; r9 does not fire, because the hook gains no key and the dispatcher accepts no new request.
+PR #14898's attestation, trigger 1, also fires, on "adds a log field" and "changes a legal statement"; the rows above answer it. Trigger 1 of the #14596 audit fires by its letter only, for a comment in `server/approval/canonical.ts`. Memo section 9: r3 is re-screened for the new event, with the conclusion unchanged; r9 does not fire, because the hook gains no key and the dispatcher accepts no new request. Trigger 1 of the #14892 PR 4 attestation (PR #14894) also fires, on "logs more" and "changes a legal statement"; the rows above answer it. The new alert group adds no field and no recipient. The row on notice `b11-v3` holds for `b11-v4` too.
 
 **Not touched:** lawful basis, consent, retention periods, the LIA, register PA-43, `compliance-posture.md` and every published document.
 
