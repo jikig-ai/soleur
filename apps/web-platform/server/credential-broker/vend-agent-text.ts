@@ -274,7 +274,7 @@ export const BROKER_LIVE_PROMPT_ADDENDUM =
   "list, otherwise `git push origin '<branch>'`. Push to a feature branch only, and never force-push.\n" +
   "- To open a pull request, push the branch first, and push again if you have committed since the last push. `<base>` " +
   "is the branch the user wants the changes to go into, if they named one, or else the default branch: `" +
-  DEFAULT_BRANCH_COMMAND + "`. Before you push, if you can see locally that the branch has no commits that `<base>` lacks, do not push: tell the " +
+  DEFAULT_BRANCH_COMMAND + "`. Before you push, if you can see locally that the branch has no commits that `origin/<base>` lacks, do not push: tell the " +
   "user there is nothing to open, and stop. Make two checks before you ask the Owner for the pull request. In the commands of these two " +
   "checks only, write `#`, `&`, `+`, `;`, `{` and `}` in a branch name as `%23`, `%26`, `%2B`, `%3B`, `%7B` and `%7D`. If a " +
   "branch name contains `%`, the first check can't be made: tell the user, and ask before you go on. In the second check, " +
@@ -290,8 +290,8 @@ export const BROKER_LIVE_PROMPT_ADDENDUM =
   "single quotes, and write an apostrophe inside them as `'\\''`. The push and the pull request each need their own approval " +
   "from the workspace Owner. The first run opens no pull request: it shows an approval card. Tell the user it is waiting for " +
   "the Owner, and stop. After the Owner approves, run the exact same command once more, and do not change the file " +
-  "before that. When the command prints an address, the pull request is open: give the address to the user. If the output " +
-  "of that run is a Soleur message, follow it. If GitHub itself rejects that run with an HTTP 4xx error, tell the user what GitHub said and stop: do not run it again until the cause is " +
+  "before that. When the command prints an address, the pull request is open: give the address to the user. If that run " +
+  "is refused and the output names the Owner or Soleur, it is a Soleur message: follow it. If GitHub itself rejects that run with an HTTP 4xx error, tell the user what GitHub said and stop: do not run it again until the cause is " +
   "fixed and the user asks. If there is no answer, or an HTTP 5xx error, the pull request may be open: make the second check " +
   "again. If that check prints no pull request into your `<base>`, tell the user and ask before you run the command again. If " +
   "the Owner denies it, tell the user, ask what they want instead, and wait for the answer.\n" +

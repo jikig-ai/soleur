@@ -634,15 +634,18 @@ describe("PR-3e: the agent prompt sections, and rules for every text", () => {
     // The rules that protect an approval. An edit of the text and the deck together would pass the comparison with the deck.
     for (const rule of [
       "`<base>` is the branch the user wants the changes to go into, if they named one, or else the default branch: ",
-      "Before you push, if you can see locally that the branch has no commits that `<base>` lacks, do not push:",
+      "Before you push, if you can see locally that the branch has no commits that `origin/<base>` lacks, do not push:",
       "In the commands of these two checks only, write `#`, `&`, `+`, `;`, `{` and `}` in a branch name as `%23`, `%26`, `%2B`, `%3B`, `%7B` and `%7D`.",
       "must print a number above 0. A 0 means there is nothing to open: tell the user and stop.",
       "If one has your `<base>`, it is already open: give the address to the user and stop.",
       "If one has another base and the user did not name a base, give the address to the user and ask before you go on.",
+      "write the description to a file with the Write tool, not with the shell.",
       "Keep the single quotes, and write an apostrophe inside them as `'\\''`.",
       "The first run opens no pull request: it shows an approval card.",
+      "Tell the user it is waiting for the Owner, and stop.",
       "After the Owner approves, run the exact same command once more, and do not change the file before that.",
-      "tell the user what GitHub said and stop: do not run it again until the cause is fixed and the user asks.",
+      "If that run is refused and the output names the Owner or Soleur, it is a Soleur message: follow it.",
+      "If GitHub itself rejects that run with an HTTP 4xx error, tell the user what GitHub said and stop: do not run it again until the cause is fixed and the user asks.",
       "If there is no answer, or an HTTP 5xx error, the pull request may be open: make the second check again.",
       "If that check prints no pull request into your `<base>`, tell the user and ask before you run the command again.",
       "If the Owner denies it, tell the user, ask what they want instead, and wait for the answer.",
@@ -660,6 +663,15 @@ describe("PR-3e: the agent prompt sections, and rules for every text", () => {
     const pushes = ALL.flatMap((t) => [...t.matchAll(/`git push origin ([^`]*)`/g)].map((m) => m[1]));
     expect(pushes.length).toBeGreaterThan(3);
     for (const p of pushes) expect(p.replace(/'[^']*'/g, "")).not.toContain("<");
+  });
+
+  // Soleur's refusals reach `gh` as HTTP 403 as well: the prompt tells the agent to know them by these two names.
+  it("every refusal names the Owner or Soleur", () => {
+    for (const reason of Object.keys(VEND_AGENT_TEXT) as (keyof typeof VEND_AGENT_TEXT)[]) {
+      for (const kind of ["git-push", "rest"] as const) {
+        for (const afterUsedApproval of [false, true]) expect(vendAgentText(reason, { kind, afterUsedApproval })).toMatch(/\bOwner\b|\bSoleur\b/);
+      }
+    }
   });
 
   it("no command puts a colon before a value: gh reads `:owner`, `:repo` and `:branch` as placeholders", () => {

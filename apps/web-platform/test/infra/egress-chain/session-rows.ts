@@ -303,7 +303,7 @@ const branchCommit = (repo: string, branch: Json) => {
 /** GitHub's `ahead_by`: the commits `tip` has and `base` lacks, so the order of the two counts. Null when git cannot tell. */
 const commitsAhead = (repo: string, base: string, tip: string) => {
   try {
-    return Number(execFileSync("git", ["--git-dir", bareRepo(repo), "rev-list", "--count", `${base}..${tip}`], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }));
+    return Number(execFileSync("git", ["--git-dir", bareRepo(repo), "rev-list", "--count", `${base}..${tip}`], { encoding: "utf8", timeout: 10_000, stdio: ["ignore", "pipe", "ignore"] }));
   } catch {
     return null;
   }
