@@ -17,7 +17,7 @@ flag), changelog line and `no-auto-ship` label as the plan says, and the CLO has
 
 ## Phase 0: Measure and record (no product code)
 
-- [ ] 0.0 Get the Owner's go-ahead for throwaway repositories, one of them public
+- [x] 0.0 Get the Owner's go-ahead for throwaway repositories, one of them public (given on 2026-12-29; ask again before deleting them)
 - [ ] 0.1 Merge state with a failing commit status and with a required review
 - [ ] 0.2 Merge queue, branch rules, bypass and auto-merge setting, read with the customer App; fill in both decision tables
 - [ ] 0.3 Workflow changes: push, merge, and a branch that merged them

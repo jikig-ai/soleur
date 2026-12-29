@@ -1199,9 +1199,10 @@ switched-off phases by itself, hence the release-note rule.
 | 2026-12-29 | May a safety step go before the agreed order? | Yes, only the broker refusals (Phase 1) |
 | 2026-12-29 | Name on the publishing card | "Allow pushes", not "Approve publishing" |
 | 2026-12-29 | Order, after a conflict with the broker work | One trial at the end: build after #12668, the broker on just before the first live test, cards counted once |
+| 2026-12-29 | May Phase 0 create two throwaway repositories, one of them public? | Yes, both, with made-up content only. Ask again before deleting them |
+| 2026-12-29 | What is built first? | The broker refusals (Phase 1), in a new session |
 
-Still to decide: which private repository is used (before Phase 7's live test); a go-ahead for the throwaway repositories of Phase 0, one of
-them public; whether to ask counsel about evidence and liability or accept that risk in writing, and what a partner uses if they are ready before the card
+Still to decide: which private repository is used (before Phase 7's live test); whether to ask counsel about evidence and liability or accept that risk in writing, and what a partner uses if they are ready before the card
 is (both before the first partner).
 
 ## Scope Check
