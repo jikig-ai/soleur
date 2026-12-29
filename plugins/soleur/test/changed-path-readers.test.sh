@@ -156,13 +156,14 @@ fgs() { fg "$@"; } # fg fed on stdin (shellcheck reads a bare `fg` as the job-co
 TPL="$WORK_ROOT/tpl"
 TPL_WORK="$TPL/work"
 TPL_ORIGIN="$TPL/origin.git"
+TPL_BASE=""
 put_in() { # <dir> <relpath> [content]
-  mkdir -p "$(dirname "$1/$2")" && printf '%s\n' "${3:-$2}" > "$1/$2"
+  mkdir -p "$1/${2%"${2##*/}"}" && printf '%s\n' "${3:-$2}" > "$1/$2"
 }
 build_template() {
   assert_fixture_dir "$TPL"
   mkdir -p "$TPL_WORK" || return 1
-  fg "$TPL_WORK" init -q -b main || return 1
+  fg "$TPL_WORK" init -q -b main && fg "$TPL_WORK" config maintenance.auto false && rm -f -- "$TPL_WORK"/.git/hooks/*.sample || return 1   # every row copies this .git; keep info/, rows write there
   local f
   for f in \
     apps/web-platform/infra/keep.tf apps/cla-evidence/infra/keep.tf infra/github/keep.tf apps/web-platform/infra/sentry/keep.tf infra/rundevoo-run/keep.tf \
@@ -176,7 +177,8 @@ build_template() {
   fg "$TPL_WORK" add -A && fg "$TPL_WORK" commit -q -m base || return 1
   git clone -q --bare "$TPL_WORK" "$TPL_ORIGIN" || return 1
   fg "$TPL_WORK" remote add origin "$TPL_ORIGIN" && fg "$TPL_WORK" fetch -q origin || return 1
-  return 0
+  # Every row starts on branch `pr` at this one commit, so both are settled here and not once per copy.
+  TPL_BASE="$(fg "$TPL_WORK" rev-parse HEAD)" && fg "$TPL_WORK" checkout -q -b pr || return 1
 }
 
 ROW_SEQ=0
@@ -188,8 +190,7 @@ new_row() {
   ROW_DIR="$WORK_ROOT/rows/r$ROW_SEQ"
   assert_fixture_dir "$ROW_DIR"
   mkdir -p "$WORK_ROOT/rows" && cp -a "$TPL_WORK" "$ROW_DIR" || return 1
-  ROW_BASE="$(fg "$ROW_DIR" rev-parse HEAD)" || return 1
-  fg "$ROW_DIR" checkout -q -b pr || return 1
+  ROW_BASE="$TPL_BASE"
   ROW_HEAD="$ROW_BASE"
 }
 free_row() { assert_fixture_dir "$ROW_DIR"; rm -rf -- "$ROW_DIR"; }
@@ -273,8 +274,8 @@ run_helper() { # <dir> <args...>   (cwd = dir)
   mkdir -p "$WORK_ROOT/io"
   H_RC=0
   (cd "$d" && bash "$HELPER" "$@") > "$WORK_ROOT/io/h.out" 2> "$WORK_ROOT/io/h.err" || H_RC=$?
-  H_OUT="$(cat "$WORK_ROOT/io/h.out")"
-  H_ERR="$(cat "$WORK_ROOT/io/h.err")"
+  H_OUT="$(<"$WORK_ROOT/io/h.out")"
+  H_ERR="$(<"$WORK_ROOT/io/h.err")"
 }
 H_LC_SEEN=""
 run_helper_env() { # <dir> <NAME=value> <args...>   (cwd = dir; one env assignment for the helper only; H_LC_SEEN = the LC_ALL the helper's bash started under)
@@ -285,8 +286,8 @@ run_helper_env() { # <dir> <NAME=value> <args...>   (cwd = dir; one env assignme
   H_RC=0
   (cd "$d" && env "$e" BASH_ENV="$LC_RECORDER" LC_RECORD="$lcrec" bash "$HELPER" "$@") > "$WORK_ROOT/io/h.out" 2> "$WORK_ROOT/io/h.err" || H_RC=$?
   H_LC_SEEN="$(head -n 1 "$lcrec")"
-  H_OUT="$(cat "$WORK_ROOT/io/h.out")"
-  H_ERR="$(cat "$WORK_ROOT/io/h.err")"
+  H_OUT="$(<"$WORK_ROOT/io/h.out")"
+  H_ERR="$(<"$WORK_ROOT/io/h.err")"
 }
 h_ok() { HELPER_ROWS=$((HELPER_ROWS + 1)); pass "helper: $1"; }
 h_bad() { HELPER_ROWS=$((HELPER_ROWS + 1)); fail "helper: $1"; }
@@ -1128,9 +1129,9 @@ run_step() { # <step key> <arm> [fail verbs]   (cwd = $ROW_DIR; sets S_RC, S_LOG
   (cd "$ROW_DIR" && env -i PATH="$path" HOME="$WORK_ROOT/io" LC_ALL="${STEP_LC:-C}" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
       GITHUB_OUTPUT="$outf" RUNNER_TEMP="$tmpd" BASH_ENV="$LC_RECORDER" LC_RECORD="$lcrec" NODE_ARGV_FILE="$WORK_ROOT/io/argv-$ROW_SEQ" "${envargs[@]}" \
       bash --noprofile --norc -e "$STEP_DIR/$key.sh") > "$logf" 2>&1 || S_RC=$?
-  S_LOG="$(cat "$logf")"
-  S_OUT="$(cat "$outf")"
-  S_LC_SEEN="$(head -n 1 "$lcrec")"
+  S_LOG="$(<"$logf")"
+  S_OUT="$(<"$outf")"
+  S_LC_SEEN=""; IFS= read -r S_LC_SEEN < "$lcrec" || true
   STEP_ROWS=$((STEP_ROWS + 1))
   if [ "$S_LC_SEEN" != "${STEP_LC:-C}" ]; then fail "$key: the step started under LC_ALL='$S_LC_SEEN', the row asked for '${STEP_LC:-C}' (STEP_LC was not honoured)"; fi
 }
@@ -1164,7 +1165,7 @@ expect_no_wfcmd() { # <label>: no line of the step log, after trimming leading b
   bad="$(tr '\r' '\n' <<<"$S_LOG" | grep -c -E '^[[:space:]]*::' || true)"
   if [ "$bad" -eq 0 ]; then s_ok "$1: no log line starts with a workflow command"; else fail "$1: $bad log line(s) start with '::' (a workflow-command injection): $(tr '\r\n' '^~' <<<"$S_LOG" | cut -c1-240)"; fi
 }
-flag_of() { printf '%s\n' "$S_OUT" | sed -n "s/^$1=//p" | tail -1; }
+flag_of() { local l v=""; while IFS= read -r l; do case "$l" in "$1="*) v="${l#"$1="}" ;; esac; done <<<"$S_OUT"; printf '%s\n' "$v"; }   # the last one wins
 has_flag() { grep -q "^$1=" <<<"$S_OUT"; }
 s_ok() { pass "$1"; }
 expect_flag() { # <label> <flag> <want>
@@ -2143,7 +2144,7 @@ sent_run() { # <table text> <root> <mode: wf|code|prose> <files...>  -> SENT_OUT
   SENT_RC=0
   SENT_OUT="$(python3 -I "$SENT_PY" "$WORK_ROOT/io/table.tsv" "$root" "$mode" "$@")" || SENT_RC=$?
 }
-sent_n() { printf '%s\n' "$SENT_OUT" | sed -n "s/^$1 //p" | head -1; }
+sent_n() { local l; while IFS= read -r l; do case "$l" in "$1 "*) printf '%s\n' "${l#"$1 "}"; return 0 ;; esac; done <<<"$SENT_OUT"; }   # the first one wins
 
 # Every census reports through THIS function (so selftest_moved can drive it with one-violation inputs): ONE pass when nothing is unlisted
 # or stale, otherwise one FAIL per violation. The site count joins CENSUS_ROWS (floored at the bottom of the file).
@@ -2225,11 +2226,15 @@ selftest_pinned() {
 SKILL_CALL='bash "${CLAUDE_PLUGIN_ROOT}/scripts/changed-paths.sh"'
 RX_CALL='bash "\$\{CLAUDE_PLUGIN_ROOT\}/scripts/changed-paths\.sh"'
 SKILL_ROOT="$REPO_ROOT"   # the tree the skill pins read; the self-tests point it at a synthetic tree
-skill_body() { # <sk> -> comment-stripped SKILL.md on stdout (rc 1 when the file is missing)
+declare -A SKILL_BODIES=()   # path -> body; skill_prose_pins empties it, so no body outlives one pass over one tree
+skill_body() { # <sk> -> comment-stripped SKILL.md in the caller's `body` (rc 1 when the file is missing)
   local f="$SKILL_ROOT/plugins/soleur/skills/$1/SKILL.md"
   [ -f "$f" ] || return 1
-  grep -v '^[[:space:]]*#' "$f"
+  if [ -z "${SKILL_BODIES[$f]:-}" ]; then SKILL_BODIES[$f]="$(grep -v '^[[:space:]]*#' "$f")" || return 1; fi
+  body="${SKILL_BODIES[$f]}"
 }
+has() { [[ "$1" == *"$2"* ]]; }   # <text> <fixed string>: the in-shell `grep -qF`
+count_in() { local rest="${1//"$2"/}"; N=$(( (${#1} - ${#rest}) / ${#2} )); }   # <text> <fixed string>: N = occurrences
 skill_section() { # <sk> <heading ERE> -> comment-stripped body of the `##`/`###` section opening at that heading (code fences respected)
   awk -v pat="$2" '
     /^```/ { fence = !fence }
@@ -2238,24 +2243,26 @@ skill_section() { # <sk> <heading ERE> -> comment-stripped body of the `##`/`###
   ' "$SKILL_ROOT/plugins/soleur/skills/$1/SKILL.md"
 }
 skill_spelling_pin() { # <sk>
-  local sk="$1" body total good
-  if ! body="$(skill_body "$sk")"; then fail "skill pin: plugins/soleur/skills/$sk/SKILL.md is missing"; return; fi
-  total="$(grep -o -- 'changed-paths\.sh' <<<"$body" | wc -l)"
-  good="$(grep -oF -- "$SKILL_CALL" <<<"$body" | wc -l)"
+  local sk="$1" body total good N
+  if ! skill_body "$sk"; then fail "skill pin: plugins/soleur/skills/$sk/SKILL.md is missing"; return; fi
+  count_in "$body" 'changed-paths.sh'; total=$N
+  count_in "$body" "$SKILL_CALL"; good=$N
   if [ "$total" -ge 1 ] && [ "$total" -eq "$good" ]; then pass "skill pin: every changed-paths.sh in $sk/SKILL.md is the call form $SKILL_CALL ($good of $total)"
   else fail "skill pin: $sk/SKILL.md has $total changed-paths.sh mention(s) but only $good in the call form $SKILL_CALL"; fi
 }
 skill_range_pin() { # <sk>
-  local sk="$1" body total ranged
-  if ! body="$(skill_body "$sk")"; then fail "skill pin: $sk/SKILL.md is missing"; return; fi
-  total="$(grep -c -- 'changed-paths\.sh' <<<"$body" || true)"
-  ranged="$(grep -- 'changed-paths\.sh' <<<"$body" | grep -c -F -- 'origin/main...HEAD' || true)"
+  local sk="$1" body total=0 ranged=0 l
+  if ! skill_body "$sk"; then fail "skill pin: $sk/SKILL.md is missing"; return; fi
+  while IFS= read -r l; do
+    has "$l" 'changed-paths.sh' || continue
+    total=$((total + 1)); if has "$l" 'origin/main...HEAD'; then ranged=$((ranged + 1)); fi
+  done <<<"$body"
   if [ "$total" -ge 1 ] && [ "$total" -eq "$ranged" ]; then pass "skill pin: every changed-paths.sh line in $sk/SKILL.md names origin/main...HEAD ($ranged of $total)"
   else fail "skill pin: $sk/SKILL.md has $total changed-paths.sh line(s), only $ranged name origin/main...HEAD"; fi
 }
 skill_ship_handler_pin() {
   local body calls good v missing=""
-  if ! body="$(skill_body ship)"; then fail "skill pin: ship/SKILL.md is missing"; return; fi
+  if ! skill_body ship; then fail "skill pin: ship/SKILL.md is missing"; return; fi
   calls="$(grep -c -E -- "=\\\$\\($RX_CALL --match " <<<"$body" || true)"
   good="$(grep -c -E -- "^([a-z_]+)=\\\$\\($RX_CALL --match .+ origin/main\\.\\.\\.HEAD\\) \\|\\| \\{ \\[ \\\$\\? -eq 42 \\] \\|\\| \\1=unknown; \\}\$" <<<"$body" || true)"
   for v in gdpr_gate_touch diff_match dpf_match ledger_touched plan_refs; do
@@ -2266,28 +2273,28 @@ skill_ship_handler_pin() {
 }
 skill_preflight_pin() {
   local body missing="" sec c
-  if ! body="$(skill_body preflight)"; then fail "skill pin: preflight/SKILL.md is missing"; return; fi
+  if ! skill_body preflight; then fail "skill pin: preflight/SKILL.md is missing"; return; fi
   if grep -q -E -- "^$RX_CALL origin/main\\.\\.\\.HEAD > \"\\\$PREFLIGHT_TMP/[^\"]+\" \\|\\| \\{ rm -f \"\\\$PREFLIGHT_TMP/[^\"]+\"; echo \"PREFLIGHT-CACHE-MISSING" <<<"$body"; then
     pass "skill pin: the preflight Step 0.1 call writes the cache and, on failure, rm -f's it and prints PREFLIGHT-CACHE-MISSING"
   else fail "skill pin: preflight/SKILL.md lost the Step 0.1 form: $RX_CALL origin/main...HEAD > \"\$PREFLIGHT_TMP/...\" || { rm -f \"\$PREFLIGHT_TMP/...\"; echo \"PREFLIGHT-CACHE-MISSING..."; fi
-  if grep -q -F -- 'cache file absent => RUN; `grep` rc 1 => SKIP' <<<"$body"; then pass "skill pin: the Cache-missing rule keeps 'cache file absent => RUN; grep rc 1 => SKIP'"
+  if has "$body" 'cache file absent => RUN; `grep` rc 1 => SKIP'; then pass "skill pin: the Cache-missing rule keeps 'cache file absent => RUN; grep rc 1 => SKIP'"
   else fail "skill pin: preflight/SKILL.md lost the Cache-missing rule wording 'cache file absent => RUN; \`grep\` rc 1 => SKIP'"; fi
   for c in 1 2 6 8 10; do
     sec="$(skill_section preflight "^### Check $c: ")"
     if [ -z "$sec" ]; then missing="$missing $c(no such section)"; continue; fi
-    grep -q -F -- 'cache file is absent, RUN' <<<"$sec" || missing="$missing $c"
-    grep -q -F -- 'SKIP' <<<"$sec" || missing="$missing $c(no SKIP)"
+    has "$sec" 'cache file is absent, RUN' || missing="$missing $c"
+    has "$sec" 'SKIP' || missing="$missing $c(no SKIP)"
   done
   if [ -z "$missing" ]; then pass "skill pin: the SKIP predicate of preflight Checks 1, 2, 6, 8 and 10 each says 'cache file is absent, RUN'"
   else fail "skill pin: preflight Checks missing the 'cache file is absent, RUN' wording or a SKIP predicate:$missing"; fi
 }
 skill_review_pin() {
   local body
-  if ! body="$(skill_body review)"; then fail "skill pin: review/SKILL.md is missing"; return; fi
+  if ! skill_body review; then fail "skill pin: review/SKILL.md is missing"; return; fi
   if grep -q -E -- "^[[:space:]]*$RX_CALL origin/main\\.\\.\\.HEAD > \"[^\"]+\" \\|\\| \\{ .*REVIEW-CLASSIFY-UNKNOWN" <<<"$body"; then pass "skill pin: the review classify call keeps its || { ... REVIEW-CLASSIFY-UNKNOWN ... } handler"
   else fail "skill pin: review/SKILL.md lost the classify form: $RX_CALL origin/main...HEAD > \"...\" || { ...REVIEW-CLASSIFY-UNKNOWN..."; fi
   local trig; trig="$(census_entry review-gdpr || true)"
-  if grep -q -F -- 'does not exit 42 (42 = no match)' <<<"$trig"; then pass "skill pin: the review gdpr-gate trigger reads only exit 42 as no match"
+  if has "$trig" 'does not exit 42 (42 = no match)'; then pass "skill pin: the review gdpr-gate trigger reads only exit 42 as no match"
   else fail "skill pin: review/SKILL.md lost the gdpr-gate trigger arm 'does not exit 42 (42 = no match)' on its --match \"\$CANONICAL_REGEX\" line"; fi
 }
 # ship gate semantics the handler shape alone cannot say: the vendor-cost ledger match is the EXACT path (anchored, `.` escaped, AMT so a deletion is
@@ -2295,21 +2302,21 @@ skill_review_pin() {
 # named `unknown`, prints nothing and lets `Closes` through).
 skill_ship_semantics_pin() {
   local body missing=""
-  if ! body="$(skill_body ship)"; then fail "skill pin: ship/SKILL.md is missing"; return; fi
-  grep -q -F -- "--match '^knowledge-base/operations/expenses\.md\$' --diff-filter=AMT origin/main...HEAD)" <<<"$body" || missing="$missing ledger-regex-anchored-escaped-AMT"
-  grep -q -F -- 'is not exactly `knowledge-base/operations/expenses.md` (`unknown` fires the gate)' <<<"$body" || missing="$missing ledger-exact-equality-rule"
-  grep -q -F -- '[[ $plan_refs == unknown ]] && echo' <<<"$body" || missing="$missing plan_refs-explicit-unknown-branch"
+  if ! skill_body ship; then fail "skill pin: ship/SKILL.md is missing"; return; fi
+  has "$body" "--match '^knowledge-base/operations/expenses\.md\$' --diff-filter=AMT origin/main...HEAD)" || missing="$missing ledger-regex-anchored-escaped-AMT"
+  has "$body" 'is not exactly `knowledge-base/operations/expenses.md` (`unknown` fires the gate)' || missing="$missing ledger-exact-equality-rule"
+  has "$body" '[[ $plan_refs == unknown ]] && echo' || missing="$missing plan_refs-explicit-unknown-branch"
   local ci_line; ci_line="$(census_entry ship-ci || true)"
-  grep -q -F -- 'does not exit 42 (42 = no match)' <<<"$ci_line" || missing="$missing untrusted-ci-notice-no-match-arm"
+  has "$ci_line" 'does not exit 42 (42 = no match)' || missing="$missing untrusted-ci-notice-no-match-arm"
   if [ -z "$missing" ]; then pass "skill pin: ship keeps the exact-path ledger match, the exact-equality exemption rule, the explicit plan_refs unknown branch and the UNTRUSTED-CI exit-42 arm"
   else fail "skill pin: ship/SKILL.md lost:$missing"; fi
 }
 # one-shot: its scope check is the plain-mode list (no --match), so it has no `VAR=unknown` handler; the failure arm is prose: a non-zero exit is a breach.
 skill_oneshot_pin() {
   local body line
-  if ! body="$(skill_body one-shot)"; then fail "skill pin: one-shot/SKILL.md is missing"; return; fi
+  if ! skill_body one-shot; then fail "skill pin: one-shot/SKILL.md is missing"; return; fi
   line="$(grep -F -- 'changed-paths.sh' <<<"$body" | head -n 1)"
-  if grep -q -F -- 'non-zero exit = scope unverified: treat as a breach' <<<"$line" && grep -q -F -- '^knowledge-base/project/(plans|specs)/' <<<"$line"; then
+  if has "$line" 'non-zero exit = scope unverified: treat as a breach' && has "$line" '^knowledge-base/project/(plans|specs)/'; then
     pass "skill pin: the one-shot scope check keeps 'non-zero exit = scope unverified: treat as a breach' and the anchored plans|specs containment regex on the helper line"
   else fail "skill pin: one-shot/SKILL.md lost the scope-check failure arm ('non-zero exit = scope unverified: treat as a breach') or the ^knowledge-base/project/(plans|specs)/ containment regex on the helper line"; fi
 }
@@ -2325,13 +2332,13 @@ plugins/soleur/agents/engineering/review/observability-coverage-reviewer.md	`bas
 TSV
 )"
 skill_ref_pin() { # <repo-relative file> <shape ERE> <failure-arm fixed string>
-  local rel="$1" shape="$2" arm="$3" f body mentions good
+  local rel="$1" shape="$2" arm="$3" f body mentions good N
   f="$SKILL_ROOT/$rel"
   if [ ! -f "$f" ]; then fail "skill pin: $rel is missing"; return; fi
-  body="$(grep -v '^[[:space:]]*#' "$f" | sed -E 's/[[:space:]]+# .*$//' | sed -E 's/^[[:space:]]+//')"
-  mentions="$(grep -o -- 'changed-paths\.sh' <<<"$body" | wc -l)"
+  body="$(sed -E '/^[[:space:]]*#/d; s/[[:space:]]+# .*$//; s/^[[:space:]]+//' "$f")"
+  count_in "$body" 'changed-paths.sh'; mentions=$N
   good="$(grep -o -E -- "$shape" <<<"$body" | wc -l)"
-  if [ "$mentions" -ge 1 ] && [ "$mentions" -eq "$good" ] && grep -q -F -- "$arm" <<<"$body" && ! grep -q -F -- 'CLAUDE_PLUGIN_ROOT:-' <<<"$body"; then
+  if [ "$mentions" -ge 1 ] && [ "$mentions" -eq "$good" ] && has "$body" "$arm" && ! has "$body" 'CLAUDE_PLUGIN_ROOT:-'; then
     pass "skill pin: every changed-paths.sh mention in $rel is the exact capture shape ($good of $mentions) with its failure arm and no :- root arm"
   else fail "skill pin: $rel has $mentions changed-paths.sh mention(s), $good in the exact capture shape; the failure arm '$arm' must be present and the :- root arm absent"; fi
 }
@@ -2423,6 +2430,7 @@ skill_census_pin() {
 }
 skill_prose_pins() {
   local sk
+  SKILL_BODIES=()
   skill_census_pin
   for sk in preflight ship review one-shot; do skill_spelling_pin "$sk"; done
   for sk in preflight ship review one-shot; do skill_range_pin "$sk"; done
@@ -2474,17 +2482,15 @@ skill_fixture() { # <root>
   printf '   %s origin/main...HEAD %s "$REVIEW_TMP/review-changed.txt" || { rc=$?; rm -f "$REVIEW_TMP/review-changed.txt"; echo "REVIEW-CLASSIFY-UNKNOWN: helper rc=$rc"; }\n' "$call" '>' > "$1/plugins/soleur/skills/review/SKILL.md"
   printf -- '- `%s --match "$CANONICAL_REGEX" origin/main...HEAD` does not exit 42 (42 = no match): treat as a match.\n' "$call" >> "$1/plugins/soleur/skills/review/SKILL.md"
 }
-skill_defect() { # <root> <sk> <python old> <python new>: apply ONE defect to the fixture (must apply exactly once)
+skill_defect() { # <root> <sk> <old> <new, with \n for a line break>: apply ONE defect to the fixture (must apply exactly once)
   local target="$1/plugins/soleur/skills/$2/SKILL.md"
   case "$2" in */*) target="$1/$2" ;; esac   # a repo-relative path (a reference or an agent) instead of a skill name
-  python3 -I - "$target" "$3" "$4" <<'PY'
-import sys
-p, old, new = sys.argv[1:4]
-s = open(p, encoding="utf-8").read()
-if s.count(old) != 1:
-    print("DEFECT NOT APPLIED: %d occurrences of %r" % (s.count(old), old)); sys.exit(1)
-open(p, "w", encoding="utf-8").write(s.replace(old, new.replace("\\n", "\n")))
-PY
+  local text N
+  assert_fixture_dir "$target"
+  IFS= read -r -d '' text < "$target" || true   # read stops at EOF, so its rc is 1; the trailing newline is kept
+  count_in "$text" "$3"
+  if [ "$N" -ne 1 ]; then echo "DEFECT NOT APPLIED: $N occurrences of $3"; return 1; fi
+  printf '%s' "${text%%"$3"*}${4//\\n/$NL}${text#*"$3"}" > "$target"
 }
 selftest_skill_tree() { # <name> <good|bad> <root>: skill_prose_pins on a synthetic tree; FAIL must move iff bad
   local name="$1" want="$2" root="$3" p0=$PASS f0=$FAIL o_root="$SKILL_ROOT" dp df
