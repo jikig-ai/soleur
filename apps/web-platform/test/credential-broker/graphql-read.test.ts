@@ -4,9 +4,11 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { parse, print } from "graphql/language";
+import type { FragmentDefinitionNode, SelectionSetNode } from "graphql/language";
 import { describe, expect, it } from "vitest";
 
-import { rewriteGraphqlRead } from "@/server/credential-broker/graphql-read";
+import { GRAPHQL_KINDS, PLAIN_ARGUMENTS, ROOT_KIND } from "@/server/credential-broker/graphql-fields";
+import { GRAPHQL_MAX_TOKENS, rewriteGraphqlRead } from "@/server/credential-broker/graphql-read";
 
 interface Captured {
   query: string;
@@ -233,6 +235,8 @@ describe("the table is closed", () => {
     const query = `query($${name}: String!) { repository(owner: "example-owner", name: $${name}) { pullRequest(number: 1) { number } } }`;
     expect(send({ query })).toBe("graphql-field");
     expect(send(`{"query":${JSON.stringify(query)},"variables":{"${name}":"second"}}`)).toBeTypeOf("object");
+    // Its default counts, and not what every object has under that name.
+    expect(passed({ query: query.replace("String!", 'String! = "second"'), variables: {} })).toContain('name: "second"');
   });
 
   // Guard 1, row 10.
@@ -394,5 +398,234 @@ describe("limits", () => {
     for (const n of [101, 0, -1, "5", 1.5, null, [1]]) expect(list("$n", "query($n: Int) ", { n }), String(n)).toBe("graphql-form");
     expect(list("$n", "query($n: Int = 101) ")).toBe("graphql-form");
     expect(list("$n", "query($n: Int) ")).toBe("graphql-form");
+  });
+});
+
+const commands = Object.entries(FIXTURE.captures);
+const jsonFields = Object.entries(FIXTURE.jsonFields).flatMap(([command, fields]) => Object.entries(fields).map(([field, c]) => ({ command, field, requests: c.requests })));
+const asksForCards = (request: Captured) => /\bprojectItems\b/.test(request.query);
+
+describe("every query the pinned gh sends for the commands of the prompt", () => {
+  it.each(commands)("%s", (_name, { requests }) => {
+    expect(requests.length).toBeGreaterThan(0);
+    for (const request of requests) {
+      if (asksForCards(request)) expect(send(request)).toBe("graphql-projects");
+      else expect(send(request), request.query).toBeTypeOf("object");
+    }
+  });
+
+  it("stays under half the token limit, so a longer query of a later gh fails here first", () => {
+    const all = [...commands.flatMap(([, c]) => c.requests), ...jsonFields.flatMap((f) => f.requests)];
+    expect(all.length).toBeGreaterThan(100);
+    for (const { query } of all) expect(() => parse(query, { maxTokens: GRAPHQL_MAX_TOKENS / 2 }), query.slice(0, 80)).not.toThrow();
+  });
+});
+
+// Each `--json` field of gh is here once: a new one fails until somebody decides about it.
+const REFUSED_JSON: Record<string, Record<string, string>> = {
+  "issue view": { closedByPullRequestsReferences: "graphql-field", projectCards: "graphql-field", projectItems: "graphql-projects" },
+  "pr view": { closingIssuesReferences: "graphql-field", commits: "graphql-field", projectItems: "graphql-projects" },
+  "repo view": Object.fromEntries(
+    (
+      "assignableUsers codeOfConduct contactLinks fundingLinks issueTemplates languages mentionableUsers openGraphImageUrl projects projectsV2 pullRequestTemplates repositoryTopics " +
+      "securityPolicyUrl templateRepository viewerCanAdminister viewerDefaultCommitEmail viewerDefaultMergeMethod viewerHasStarred viewerPossibleCommitEmails viewerSubscription watchers"
+    )
+      .split(" ")
+      .map((field) => [field, "graphql-field"]),
+  ),
+};
+const ALLOWED_JSON: Record<string, string> = {
+  "issue view":
+    "assignees author blockedBy blocking body closed closedAt comments createdAt id isPinned issueType labels milestone number parent reactionGroups state stateReason subIssues subIssuesSummary title updatedAt url",
+  "pr view":
+    "additions assignees author autoMergeRequest baseRefName baseRefOid body changedFiles closed closedAt comments createdAt deletions files fullDatabaseId headRefName headRefOid headRepository " +
+    "headRepositoryOwner id isCrossRepository isDraft labels latestReviews maintainerCanModify mergeCommit mergeStateStatus mergeable mergedAt mergedBy milestone number potentialMergeCommit projectCards " +
+    "reactionGroups reviewDecision reviewRequests reviews state statusCheckRollup title updatedAt url",
+  "repo view":
+    "archivedAt createdAt defaultBranchRef deleteBranchOnMerge description diskUsage forkCount hasDiscussionsEnabled hasIssuesEnabled hasProjectsEnabled hasWikiEnabled homepageUrl id isArchived " +
+    "isBlankIssuesEnabled isEmpty isFork isInOrganization isMirror isPrivate isSecurityPolicyEnabled isTemplate isUserConfigurationRepository issues labels latestRelease licenseInfo mergeCommitAllowed " +
+    "milestones mirrorUrl name nameWithOwner owner parent primaryLanguage pullRequests pushedAt rebaseMergeAllowed squashMergeAllowed sshUrl stargazerCount updatedAt url usesCustomOpenGraphImage " +
+    "viewerPermission visibility",
+};
+
+describe("`--json`", () => {
+  it.each(Object.keys(FIXTURE.jsonFields))("every field of `gh %s` is decided", (command) => {
+    const decided = [...ALLOWED_JSON[command].split(" "), ...Object.keys(REFUSED_JSON[command])];
+    expect(decided.sort()).toEqual(Object.keys(FIXTURE.jsonFields[command]).sort());
+  });
+
+  it.each(jsonFields)("$command --json $field", ({ command, field, requests }) => {
+    const refusals = requests.map((request) => send(request)).filter((read) => typeof read === "string");
+    expect([...new Set(refusals)]).toEqual([REFUSED_JSON[command]?.[field]].filter(Boolean));
+  });
+});
+
+describe("what is left out", () => {
+  const issue = (inner: string) => own(`issue(number: 1) { ${inner} }`);
+  const issueOut = (inner: string) => ownOut(`issue(number: 1) { ${inner} }`);
+
+  it("the counts of sub-issues, under any alias and in any fragment", () => {
+    expect(passed({ query: issue("number a: subIssuesSummary { total } subIssues(first: 5) { x: totalCount ... { totalCount number: nodes { number } } }") })).toBe(
+      flat(issueOut("number subIssues(first: 5) { ... { number: nodes { number } } }")),
+    );
+    const named = `query Q ${issue("...f")} fragment f on Issue { number subIssuesSummary { total } subIssues(first: 1) { ...g } } fragment g on IssueConnection { totalCount nodes { id } }`;
+    expect(passed({ query: named })).toBe(flat(`query Q ${issueOut("... on Issue { number subIssues(first: 1) { ... on IssueConnection { nodes { id } } } }")}`));
+    for (const { command, field, requests } of jsonFields) {
+      if (command === "issue view" && field.startsWith("subIssues")) expect(requests.map((r) => passed(r)).join()).not.toMatch(/subIssuesSummary|totalCount/);
+    }
+  });
+
+  it("the counts of blocking links stay", () => {
+    expect(passed({ query: issue("blockedBy(first: 1) { totalCount } blocking(first: 1) { totalCount }") })).toBe(flat(issueOut("blockedBy(first: 1) { totalCount } blocking(first: 1) { totalCount }")));
+  });
+
+  it("the email of the person who set auto-merge", () => {
+    expect(passed({ query: own("pullRequest(number: 1) { autoMergeRequest { e: authorEmail mergeMethod } }") })).toBe(flat(ownOut("pullRequest(number: 1) { autoMergeRequest { mergeMethod } }")));
+  });
+
+  it("a selection with nothing left refuses the request, and nothing is put in its place", () => {
+    for (const query of [issue("subIssuesSummary { total }"), issue("number subIssues(first: 1) { totalCount }"), own("pullRequest(number: 1) { number autoMergeRequest { authorEmail } }"), issue("number ... { subIssuesSummary { total } }")]) {
+      expect(send({ query }), query).toBe("graphql-field");
+    }
+  });
+
+  it("no captured query leaves with an email, a node id field or a fragment of its own", () => {
+    for (const request of [...commands.flatMap(([, c]) => c.requests), ...jsonFields.flatMap((f) => f.requests)]) {
+      const read = send(request);
+      if (typeof read !== "string") expect(JSON.stringify(read)).not.toMatch(/email|pullRequestId|\bfragment \w+ on|node\(id/i);
+    }
+  });
+});
+
+describe("project cards", () => {
+  const cards = "projectItems(first: 1) { nodes { id project { title } } }";
+  it.each(["issue", "pullRequest"])("are refused with their own subreason under an own %s, by alias and in a fragment too", (item) => {
+    expect(send({ query: own(`${item}(number: 1) { number ${cards} }`) })).toBe("graphql-projects");
+    expect(send({ query: own(`${item}(number: 1) { x: ${cards} }`) })).toBe("graphql-projects");
+    const type = item === "issue" ? "Issue" : "PullRequest";
+    expect(send({ query: `query ${own(`${item}(number: 1) { ...f }`)} fragment f on ${type} { ${cards} }` })).toBe("graphql-projects");
+  });
+
+  it("any other refusal wins, before or after them", () => {
+    expect(send({ query: own(`pullRequest(number: 1) { ${cards} body2 }`) })).toBe("graphql-field");
+    expect(send({ query: own(`pullRequest(number: 1) { body2 ${cards} }`) })).toBe("graphql-field");
+    expect(send({ query: `{ a: repository(owner: "example-owner", name: "example-repo") { issue(number: 1) { ${cards} } } b: repository(owner: "x", name: "y") { id } }` })).toBe("graphql-repository");
+  });
+});
+
+describe("linked items", () => {
+  const LINKED = "id number title url state repository { nameWithOwner }";
+
+  it("give their reference, and `id` stays GitHub's own", () => {
+    const inner = `issue(number: 1) { parent { ${LINKED} } subIssues(first: 1) { nodes { ${LINKED} } } blockedBy(first: 1) { nodes { ${LINKED} } } }`;
+    expect(passed({ query: own(inner) })).toBe(flat(ownOut(inner)));
+  });
+
+  // Guard 1, row 5.
+  it.each(["body", "author { login }", "comments(first: 1) { nodes { body } }", "labels(first: 1) { nodes { name } }", "parent { id }", "subIssues(first: 1) { nodes { id } }", "repository { description }", "projectItems(first: 1) { nodes { id } }"])(
+    "`%s` of one is refused, in a fragment on its type too",
+    (field) => {
+      expect(send({ query: own(`issue(number: 1) { parent { ${field} } }`) })).toBe("graphql-repository");
+      expect(send({ query: own(`issue(number: 1) { subIssues(first: 1) { nodes { ... on Issue { ${field} } } } }`) })).toBe("graphql-repository");
+    },
+  );
+
+  it("one fragment is good for an own issue and refused for its parent", () => {
+    const fragment = "fragment f on Issue { number body }";
+    expect(send({ query: `query ${own("issue(number: 1) { ...f }")} ${fragment}` })).toBeTypeOf("object");
+    expect(send({ query: `query ${own("issue(number: 1) { parent { ...f } }")} ${fragment}` })).toBe("graphql-repository");
+  });
+
+  it("a repository that an own one points to gives no more than gh asks for", () => {
+    for (const field of ["description", "issues(first: 1) { nodes { title } }", "pullRequest(number: 1) { title }", "owner { login }", "parent { id }"]) {
+      expect(send({ query: own(`pullRequest(number: 1) { headRepository { ${field} } }`) }), field).toBe("graphql-repository");
+    }
+    for (const field of ["issues(first: 1) { totalCount }", "pullRequest(number: 1) { title }", "parent { id }", "homepageUrl", "isPrivate"]) {
+      expect(send({ query: own(`parent { ${field} }`) }), field).toBe("graphql-repository");
+    }
+  });
+});
+
+describe("the table itself", () => {
+  const OWN_TYPES = /^(Repository|Issue|PullRequest|IssueOrPullRequest|IssueConnection|PullRequestConnection)(:|$)/;
+
+  // Guard 1, row 9.
+  it("only these links lead to an own repository, issue or pull request", () => {
+    const links: string[] = [];
+    for (const [name, { fields, conditions }] of GRAPHQL_KINDS) {
+      const targets: [string, string | undefined][] = [...[...fields].map(([field, { to }]): [string, string | undefined] => [field, to]), ...[...conditions].filter(([, to]) => to !== name).map(([type, to]): [string, string] => [`... on ${type}`, to])];
+      for (const [by, to] of targets) {
+        if (to === undefined) continue;
+        const kind = GRAPHQL_KINDS.get(to);
+        expect(kind, `${name}.${by}`).toBeDefined();
+        if (OWN_TYPES.test(to) && kind?.linked === false) links.push(`${name}.${by}`);
+      }
+    }
+    expect(links.sort()).toEqual(
+      [
+        "IssueConnection.nodes",
+        "IssueOrPullRequest.... on Issue",
+        "IssueOrPullRequest.... on PullRequest",
+        "Node.... on Issue",
+        "Node.... on PullRequest",
+        "PullRequestConnection.nodes",
+        "Query.repository",
+        "Repository.issue",
+        "Repository.issueOrPullRequest",
+        "Repository.issues",
+        "Repository.pullRequest",
+        "Repository.pullRequests",
+      ].sort(),
+    );
+  });
+
+  it("nothing leads from a linked kind to a kind with more than names in it", () => {
+    const reached = [...GRAPHQL_KINDS].filter(([, kind]) => kind.linked).flatMap(([, { fields, conditions }]) => [...[...fields.values()].map(({ to }) => to), ...conditions.values()]);
+    const open = reached.filter((to) => to !== undefined && !GRAPHQL_KINDS.get(to)?.linked);
+    expect([...new Set(open)]).toEqual(["Ref"]);
+    expect([...(GRAPHQL_KINDS.get("Ref")?.fields.keys() ?? [])]).toEqual(["name"]);
+  });
+
+  // Guard 1, row 15.
+  it("the only field for an email is the one that is left out", () => {
+    const emails = [...GRAPHQL_KINDS].flatMap(([name, { fields }]) => [...fields].filter(([field]) => /e-?mail/i.test(field)).map(([field, { rule }]) => `${name}.${field} ${rule}`));
+    expect(emails).toEqual(["AutoMergeRequest.authorEmail drop"]);
+  });
+
+  it("every `id` of an own issue or pull request is its address", () => {
+    for (const name of ["Issue", "PullRequest"]) expect(GRAPHQL_KINDS.get(name)?.fields.get("id")).toEqual({ rule: "address" });
+  });
+
+  it("has no entry that no query of gh uses", () => {
+    const usedEntries = new Set<string>();
+    const usedArguments = new Set<string>();
+    const visit = (set: SelectionSetNode, name: string, fragments: Map<string, FragmentDefinitionNode>): void => {
+      const kind = GRAPHQL_KINDS.get(name);
+      for (const node of set.selections) {
+        if (node.kind === "Field") {
+          const entry = kind?.fields.get(node.name.value);
+          if (entry === undefined) continue;
+          usedEntries.add(`${name}.${node.name.value}`);
+          if (entry.rule === undefined) for (const argument of node.arguments ?? []) usedArguments.add(argument.name.value);
+          if (entry.to !== undefined && node.selectionSet) visit(node.selectionSet, entry.to, fragments);
+        } else {
+          const fragment = node.kind === "InlineFragment" ? node : fragments.get(node.name.value);
+          const type = fragment?.typeCondition?.name.value ?? "";
+          const to = kind?.conditions.get(type);
+          if (fragment === undefined || to === undefined) continue;
+          if (to !== name) usedEntries.add(`${name}.... on ${type}`);
+          visit(fragment.selectionSet, to, fragments);
+        }
+      }
+    };
+    for (const { query } of [...commands.flatMap(([, c]) => c.requests), ...jsonFields.flatMap((f) => f.requests)]) {
+      const { definitions } = parse(query);
+      const fragments = new Map(definitions.flatMap((d) => (d.kind === "FragmentDefinition" ? [[d.name.value, d] as const] : [])));
+      for (const d of definitions) if (d.kind === "OperationDefinition") visit(d.selectionSet, ROOT_KIND, fragments);
+    }
+    const entries = [...GRAPHQL_KINDS].flatMap(([name, { fields, conditions }]) => [...[...fields.keys()].map((field) => `${name}.${field}`), ...[...conditions].filter(([, to]) => to !== name).map(([type]) => `${name}.... on ${type}`)]);
+    // `search` is there to be refused with its own text. No captured command sends it.
+    expect(entries.filter((entry) => !usedEntries.has(entry))).toEqual(["Query.search"]);
+    expect([...PLAIN_ARGUMENTS].filter((name) => !usedArguments.has(name))).toEqual([]);
   });
 });

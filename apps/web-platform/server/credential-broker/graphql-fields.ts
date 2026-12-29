@@ -26,7 +26,7 @@ export interface GraphqlKind {
 }
 
 /** The arguments that are copied as they are. `owner`, `name`, `id` and `pullRequestId` belong to the field rules. */
-export const PLAIN_ARGUMENTS: ReadonlySet<string> = new Set(["number", "first", "last", "after", "states", "orderBy", "headRefName", "includeDeprecated"]);
+export const PLAIN_ARGUMENTS: ReadonlySet<string> = new Set(["number", "first", "last", "after", "states", "orderBy", "filterBy", "headRefName", "baseRefName", "includeDeprecated"]);
 
 /** What `__type(name:)` may ask about: gh looks up which fields GitHub's schema has. */
 export const SCHEMA_TYPES: ReadonlySet<string> = new Set(["PullRequest", "StatusCheckRollupContextConnection", "WorkflowRun"]);
@@ -64,20 +64,135 @@ export const GRAPHQL_KINDS: ReadonlyMap<string, GraphqlKind> = new Map([
   }),
   kind("__Type", { to: { fields: "__Field" } }),
   kind("__Field", { plain: "name" }),
-  kind("Node", { on: { PullRequest: "PullRequest" } }),
+  kind("Node", { on: { Issue: "Issue", PullRequest: "PullRequest" } }),
 
-  kind("Repository", { to: { pullRequest: "PullRequest", pullRequests: "PullRequestConnection", defaultBranchRef: "Ref" } }),
-  kind("Ref", { plain: "name" }),
-  kind("PageInfo", { plain: "hasNextPage endCursor" }),
-  kind("Actor", { plain: "id login name", on: { User: "Actor" } }),
-
-  kind("PullRequestConnection", { to: { nodes: "PullRequest" } }),
+  // ── own kinds ──
+  kind("Repository", {
+    plain:
+      "id databaseId name nameWithOwner description url sshUrl homepageUrl mirrorUrl visibility viewerPermission createdAt updatedAt pushedAt archivedAt " +
+      "diskUsage forkCount stargazerCount deleteBranchOnMerge mergeCommitAllowed rebaseMergeAllowed squashMergeAllowed usesCustomOpenGraphImage " +
+      "hasDiscussionsEnabled hasIssuesEnabled hasProjectsEnabled hasWikiEnabled isArchived isBlankIssuesEnabled isEmpty isFork isInOrganization isMirror " +
+      "isPrivate isSecurityPolicyEnabled isTemplate isUserConfigurationRepository",
+    to: {
+      issue: "Issue",
+      issues: "IssueConnection",
+      issueOrPullRequest: "IssueOrPullRequest",
+      pullRequest: "PullRequest",
+      pullRequests: "PullRequestConnection",
+      defaultBranchRef: "Ref",
+      owner: "RepositoryOwner",
+      parent: "Repository:parent",
+      labels: "LabelConnection",
+      milestones: "MilestoneConnection",
+      latestRelease: "Release",
+      licenseInfo: "License",
+      primaryLanguage: "Language",
+    },
+  }),
+  kind("IssueOrPullRequest", { plain: "__typename", on: { Issue: "Issue", PullRequest: "PullRequest" } }),
+  kind("IssueConnection", { plain: "totalCount", to: { nodes: "Issue", pageInfo: "PageInfo" } }),
+  kind("Issue", {
+    plain: "number title body url state stateReason createdAt updatedAt closed closedAt isPinned",
+    to: {
+      author: "Actor",
+      assignees: "UserConnection",
+      labels: "LabelConnection",
+      milestone: "Milestone",
+      issueType: "IssueType",
+      reactionGroups: "ReactionGroup",
+      comments: "IssueCommentConnection",
+      parent: "Issue:linked",
+      subIssues: "IssueConnection:subIssues",
+      blockedBy: "IssueConnection:linked",
+      blocking: "IssueConnection:linked",
+    },
+    rules: { id: { rule: "address" }, subIssuesSummary: { rule: "drop" }, projectItems: { rule: "projects" } },
+  }),
+  kind("PullRequestConnection", { plain: "totalCount", to: { nodes: "PullRequest", pageInfo: "PageInfo" } }),
   kind("PullRequest", {
-    plain: "number state headRefName baseRefName isCrossRepository",
-    to: { headRepositoryOwner: "Actor", commits: "PullRequestCommitConnection" },
+    plain:
+      "number title body url state isDraft createdAt updatedAt closed closedAt mergedAt fullDatabaseId additions deletions changedFiles headRefName headRefOid " +
+      "baseRefName baseRefOid isCrossRepository maintainerCanModify mergeable mergeStateStatus reviewDecision",
+    to: {
+      author: "Actor",
+      assignees: "UserConnection",
+      labels: "LabelConnection",
+      milestone: "Milestone",
+      reactionGroups: "ReactionGroup",
+      comments: "IssueCommentConnection",
+      reviews: "PullRequestReviewConnection",
+      latestReviews: "PullRequestReviewConnection",
+      reviewRequests: "ReviewRequestConnection",
+      files: "PullRequestChangedFileConnection",
+      commits: "PullRequestCommitConnection",
+      mergeCommit: "Commit:oid",
+      potentialMergeCommit: "Commit:oid",
+      mergedBy: "Actor",
+      autoMergeRequest: "AutoMergeRequest",
+      headRepository: "Repository:head",
+      headRepositoryOwner: "RepositoryOwner",
+    },
     rules: { id: { rule: "address" }, projectItems: { rule: "projects" } },
   }),
-  kind("PullRequestCommitConnection", { to: { nodes: "PullRequestCommit" } }),
+
+  // ── what an own item points to. The kinds hold what gh asks for and nothing more ──
+  kind("Issue:linked", { linked: true, plain: "id number title url state", to: { repository: "Repository:linked" } }),
+  kind("IssueConnection:linked", { linked: true, plain: "totalCount", to: { nodes: "Issue:linked" } }),
+  // GitHub counts private sub-issues too, so the count is left out.
+  kind("IssueConnection:subIssues", { linked: true, to: { nodes: "Issue:linked" }, rules: { totalCount: { rule: "drop" } } }),
+  kind("Repository:linked", { linked: true, plain: "nameWithOwner" }),
+  kind("Repository:head", { linked: true, plain: "id name nameWithOwner" }),
+  // `gh repo clone` of a fork asks for the settings of its parent.
+  kind("Repository:parent", {
+    linked: true,
+    plain: "id databaseId name sshUrl description hasIssuesEnabled hasWikiEnabled viewerPermission",
+    to: { owner: "RepositoryOwner:linked", defaultBranchRef: "Ref" },
+  }),
+  kind("RepositoryOwner:linked", { linked: true, plain: "id login" }),
+
+  // ── people ──
+  kind("Actor", { plain: "login", on: { User: "User" } }),
+  kind("RepositoryOwner", { plain: "id login", on: { User: "User" } }),
+  kind("User", { plain: "id databaseId login name" }),
+  kind("UserConnection", { plain: "totalCount", to: { nodes: "User" } }),
+  kind("ReviewRequestConnection", { to: { nodes: "ReviewRequest" } }),
+  kind("ReviewRequest", { to: { requestedReviewer: "RequestedReviewer" } }),
+  kind("RequestedReviewer", { plain: "__typename", on: { User: "User", Bot: "Bot", Team: "Team" } }),
+  kind("Bot", { plain: "login" }),
+  kind("Team", { plain: "name slug", to: { organization: "Organization" } }),
+  kind("Organization", { plain: "login" }),
+
+  // ── parts of own items ──
+  kind("PageInfo", { plain: "hasNextPage endCursor" }),
+  kind("Ref", { plain: "name" }),
+  kind("Release", { plain: "name tagName publishedAt url" }),
+  kind("License", { plain: "key name nickname" }),
+  kind("Language", { plain: "name" }),
+  kind("LabelConnection", { plain: "totalCount", to: { nodes: "Label" } }),
+  kind("Label", { plain: "id name description color" }),
+  kind("MilestoneConnection", { to: { nodes: "Milestone" } }),
+  kind("Milestone", { plain: "number title description dueOn" }),
+  kind("IssueType", { plain: "id name description color" }),
+  kind("ReactionGroup", { plain: "content", to: { users: "ReactingUserConnection" } }),
+  kind("ReactingUserConnection", { plain: "totalCount" }),
+  kind("IssueCommentConnection", { plain: "totalCount", to: { nodes: "IssueComment", pageInfo: "PageInfo" } }),
+  kind("IssueComment", {
+    plain: "id authorAssociation body createdAt includesCreatedEdit isMinimized minimizedReason url viewerDidAuthor",
+    to: { author: "Actor", reactionGroups: "ReactionGroup" },
+  }),
+  kind("PullRequestReviewConnection", { plain: "totalCount", to: { nodes: "PullRequestReview", pageInfo: "PageInfo" } }),
+  kind("PullRequestReview", {
+    plain: "id authorAssociation body submittedAt includesCreatedEdit state url",
+    to: { author: "Actor", commit: "Commit:oid", reactionGroups: "ReactionGroup" },
+  }),
+  kind("PullRequestChangedFileConnection", { to: { nodes: "PullRequestChangedFile" } }),
+  kind("PullRequestChangedFile", { plain: "path additions deletions changeType" }),
+  // `authorEmail` is a person's address, and gh never prints it.
+  kind("AutoMergeRequest", { plain: "commitBody commitHeadline mergeMethod enabledAt", to: { enabledBy: "Actor" }, rules: { authorEmail: { rule: "drop" } } }),
+  kind("Commit:oid", { plain: "oid" }),
+
+  // ── the checks of a pull request ──
+  kind("PullRequestCommitConnection", { plain: "totalCount", to: { nodes: "PullRequestCommit" } }),
   kind("PullRequestCommit", { to: { commit: "Commit:checks" } }),
   kind("Commit:checks", { to: { statusCheckRollup: "StatusCheckRollup" } }),
   kind("StatusCheckRollup", { to: { contexts: "StatusCheckRollupContextConnection" } }),

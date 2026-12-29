@@ -54,10 +54,10 @@ broker flag stays 0 in dev and prd. Rulings and draft texts: `plan-rulings.md` b
 - [x] 4.1 Merge main (with PRs 1 and 3)
 - [x] 4.2 `gh pr checks` end to end, tests first: rewriter, `request-checks.ts`, verdict union, classifier, interceptor, stand-in scan
 - [x] 4.3 `handler.ts`, `guardRequestReply`, Cloudflare adapter, sandbox-trial adapter
-- [ ] 4.4 Path rule and its copy; bundle admission; Guard 8 package list; MIT notice; subreasons on both sides in one commit
+- [x] 4.4 Path rule and its copy; bundle admission; Guard 8 package list; MIT notice; subreasons on both sides in one commit
 - [ ] 4.5 That command on real GitHub, and `rss-budget` with the burst and the fragment bomb; fix the limits
-- [ ] 4.6 Failing tests: each construct, each refusal, table census, every `--json` field, token headroom
-- [ ] 4.7 The whole table in `graphql-fields.ts` and `graphql-read.ts`
+- [x] 4.6 Failing tests: each construct, each refusal, table census, every `--json` field, token headroom
+- [x] 4.7 The whole table in `graphql-fields.ts` and `graphql-read.ts`
 - [ ] 4.8 Conformance rows and freeze entries
 - [ ] 4.9 Refusal texts, live prompt, copy deck; CPO, then copywriter
   From the last panel on PR 2 (#14908, 2026-12-29). None is live while the broker is off.

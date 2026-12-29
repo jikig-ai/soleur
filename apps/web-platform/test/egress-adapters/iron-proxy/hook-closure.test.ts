@@ -227,6 +227,11 @@ describe("Guard 10 mutation 3: the Dockerfile builds the hook only through the s
   it("the runner copies the built bundle from the builder", () => {
     expect(lines.some((l) => /^COPY --from=builder \/app\/infra\/egress-hook\.mjs \.\/infra\/egress-hook\.mjs\s*$/.test(l.trim()))).toBe(true);
   });
+  // #14892 PR 4: the bundle inlines `graphql` without its notice, and the MIT licence asks for it in every copy.
+  it("the licence of the inlined `graphql` ships beside the bundle", () => {
+    expect(lines.some((l) => /^COPY --from=builder \/app\/node_modules\/graphql\/LICENSE \.\/infra\/egress-hook\.graphql\.LICENSE\s*$/.test(l.trim()))).toBe(true);
+    expect(readFileSync(join(APP, "node_modules/graphql/LICENSE"), "utf8")).toMatch(/^MIT License\s+Copyright \(c\) GraphQL Contributors/);
+  });
   it("the bundle is a build output, ignored by git", () => {
     expect(readFileSync(join(APP, ".gitignore"), "utf8")).toMatch(/^infra\/egress-hook\.mjs$/m);
   });
