@@ -14,14 +14,15 @@
 # merge bases are not all on the base branch (a stacked PR) can still conflict after the squash, so it is `stacked`, not clean.
 #
 # The trial merges run in a throwaway bare repository that borrows this clone's objects, with an empty environment. GitHub reads none of the
-# caller's merge drivers, attributes, rename settings, replace refs or grafts, and each of them could turn a conflict into `clean`. Of the
-# base branch's root .gitattributes only `-merge` and `binary` lines count, because they can only add a conflict. Not seen: the same lines in
-# a nested .gitattributes.
+# caller's merge drivers, attributes, rename settings, replace refs or grafts, and each of them could turn a conflict into `clean`. The base
+# branch's root .gitattributes does count, with every merge driver taken out: a file it marks `-merge`, `binary` or `merge=binary` conflicts
+# whenever both sides change it. Not seen: the same lines in a nested .gitattributes, a conflict
+# that needs several entries together, and one that appears only after the squash because the base branch changed a line and changed it back.
 #
 # READ-ONLY for the caller: it writes fetched objects and the remote-tracking ref of the base branch, and no other ref, no FETCH_HEAD, no
 # working tree, no index. File names are untrusted PR data: git escapes control characters in them, and they are printed, never executed.
 set -uo pipefail
-export LC_ALL=C GIT_TERMINAL_PROMPT=0
+export LC_ALL=C GIT_TERMINAL_PROMPT=0 GIT_NO_LAZY_FETCH=1
 # An inherited git-location variable (a hook's GIT_DIR) or GH_REPO would redirect the git reads below or gh's {owner}/{repo}.
 unset GH_REPO GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE
 
@@ -31,10 +32,11 @@ usage: queue-ahead-conflicts.sh <pr-number> [--head <sha>]   (read-only)
 One line per member, nothing for a clean pair:
   conflict ahead=#<n> eta_min=<minutes|unknown> files=<a, b|->   conflict base=<branch> files=<a, b|->   (base: with --head, or after a hit)
   unknown ahead=#<n> reason=<stacked|unreadable>                 unknown base=<branch> reason=unreadable
+stacked: the two share a commit that is not on the base branch, or a shallow clone cannot show that it is.
 Last line, always exactly one, and the only authority (a run without it is unknown, whatever its exit code):
   queue-ahead: state=<clean|conflict|unknown|no-queue> pr=<n> listed=<members to compare> checked=<members with a verdict>
 A run that could compare nothing says, before listed=0 checked=0, reason=
-  usage, gh (failed read), parse, partial (not the whole queue), not-open, origin (failed read), base-fetch, temp,
+  usage, gh (failed read), parse, partial (not the whole queue), not-open, origin (failed read), base-fetch, temp, unreadable,
   head (origin does not hold the head the API named: just pushed, or another repository; or --head is not on top of it)
 exit: 0 clean or no-queue, 1 at least one conflict (it wins over an unknown; checked < listed still shows the gap), 2 unknown
 EOF
@@ -95,26 +97,32 @@ while IFS=$'\t' read -r f1 f2 f3 f4 f5 f6 f7; do
 done <<<"$rows"
 [[ "$state" == OPEN ]] || whole not-open
 [[ "$own" == - || "$queue" == yes ]] || whole parse
+remote() { ${limit[@]+"${limit[@]}"} git "$@" 2>/dev/null </dev/null; }
+# gh and git must mean the same repository: the origin that is fetched from has to hold exactly the head the API named.
+pulled="$(remote ls-remote origin "refs/pull/$PR/head")" || whole origin
+[[ "$pulled" == "$head"$'\t'* ]] || whole head
 if [[ "$queue" == yes ]]; then
   { [[ "$page" == last ]] && (( seen == 10#$total )); } || whole partial
 elif [[ -z "$CAND" ]]; then
   printf 'queue-ahead: state=no-queue pr=%s listed=0 checked=0\n' "$PR"; exit 0
 fi
-listed=${#nums[@]}; [[ -z "$CAND" ]] || listed=$((listed + 1))
-if (( listed == 0 )); then printf 'queue-ahead: state=clean pr=%s listed=0 checked=0\n' "$PR"; exit 0; fi
+listed=${#nums[@]}
+if [[ -z "$CAND" ]] && (( listed == 0 )); then printf 'queue-ahead: state=clean pr=%s listed=0 checked=0\n' "$PR"; exit 0; fi
 
 # ── objects ──
-remote() { ${limit[@]+"${limit[@]}"} git "$@" 2>/dev/null </dev/null; }
-fetch() { remote fetch -q --no-tags --no-write-fetch-head --no-recurse-submodules origin "$1" >/dev/null; }
+# No new fetch starts after 55 s, so that the last line is printed within a caller's usual two minutes.
+fetch() { (( SECONDS < 55 )) || return 1; remote fetch -q --no-tags --no-write-fetch-head --no-recurse-submodules origin "$1" >/dev/null; }
+# A partial clone loads a missing object from origin on demand; the isolated repository cannot, so load what a merge needs beforehand.
+partial="$(git config --type=bool remote.origin.promisor)"
+load() { if [[ "$partial" == true ]] && (( SECONDS < 55 )); then GIT_NO_LAZY_FETCH=0 remote "$@" >/dev/null; fi; }
 have() { git cat-file -e "$1^{commit}" 2>/dev/null; }
-# gh and git must mean the same repository: the origin that is fetched from has to hold exactly the head the API named.
-pulled="$(remote ls-remote origin "refs/pull/$PR/head")" || whole origin
-[[ "$pulled" == "$head"$'\t'* ]] || whole head
 # The explicit destination matters: in a single-branch clone a fetch without it returns 0 and leaves an old base behind.
 fetch "+refs/heads/$base:refs/remotes/origin/$base" || whole base-fetch
 base_oid="$(git rev-parse --verify --quiet "refs/remotes/origin/$base^{commit}")" || whole base-fetch
 have "$head" || fetch "refs/pull/$PR/head"
 have "$head" || whole head
+# A head that moved since the read stays missing (unreadable): the SHA from the API is compared, never whatever was fetched.
+for i in "${!nums[@]}"; do have "${oids[$i]}" || fetch "refs/pull/${nums[$i]}/head"; done
 
 # ── the isolated repository: every merge and ancestry question is asked in here, never in the caller's clone ──
 ISO="$(mktemp -d 2>/dev/null)" || whole temp
@@ -122,18 +130,35 @@ trap 'rm -rf "$ISO"' EXIT
 iso() { env -i PATH="$PATH" LC_ALL=C GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_ATTR_NOSYSTEM=1 git --git-dir="$ISO" "$@" 2>/dev/null; }
 { iso init -q --bare --template= --object-format="$(git rev-parse --show-object-format)" && mkdir -p "$ISO/info" "$ISO/objects/info" \
   && git rev-parse --path-format=absolute --git-path objects > "$ISO/objects/info/alternates"; } || whole temp
-iso show "$base_oid:.gitattributes" | grep -E '[[:space:]](-merge|binary)([[:space:]]|$)' > "$ISO/info/attributes"
+load cat-file -e "$base_oid:.gitattributes"
+if [[ -n "$(iso ls-tree "$base_oid" -- .gitattributes)" ]]; then
+  attrs="$(iso show "$base_oid:.gitattributes")" || whole unreadable
+  sed -E 's/([[:space:]])merge=binary([[:space:]]|$)/\1-merge\2/g; s/([[:space:]])merge=[^[:space:]]*/\1merge/g' <<<"$attrs" > "$ISO/info/attributes" || whole temp
+fi
+# A shallow clone: cut the history only where a parent really is missing, because a head fetched above can have brought it in.
+shallow="$(git rev-parse --path-format=absolute --git-path shallow)"
+if [[ -s "$shallow" ]]; then
+  while IFS= read -r c; do
+    for p in $(iso cat-file commit "$c" | sed -n '/^$/q; s/^parent //p'); do
+      iso cat-file -e "$p" || { printf '%s\n' "$c"; break; }
+    done
+  done < "$shallow" > "$ISO/cut"
+  mv "$ISO/cut" "$ISO/shallow"
+fi
 
 ours="$head"
 if [[ -n "$CAND" ]]; then
   ours="$(git rev-parse --verify --quiet --end-of-options "$CAND^{commit}" 2>/dev/null)" || whole head
-  iso merge-base --is-ancestor "$head" "$ours" || whole head
+  rc=0; iso merge-base --is-ancestor "$head" "$ours" || rc=$?
+  (( rc <= 1 )) || whole unreadable
+  (( rc == 0 )) || whole head
 fi
 
 # ── one classify function for every member; its counters are the only inputs of the last line ──
 checked=0; conflicts=0
 classify() {  # classify <label> <oid> [<eta field>]: prints the member's line, if any
   local label="$1" oid="$2" eta="${3:-}" out rc=0 tree line files="" bases b
+  load diff --no-ext-diff --no-textconv --numstat "$oid...$ours"; load diff --no-ext-diff --no-textconv --numstat "$ours...$oid"
   out="$(iso merge-tree --write-tree --name-only --no-messages "$oid" "$ours")" || rc=$?
   tree="${out%%$'\n'*}"
   if ! is_oid "$tree" || (( rc > 1 )); then printf 'unknown %s reason=unreadable\n' "$label"; return; fi
@@ -146,7 +171,6 @@ classify() {  # classify <label> <oid> [<eta field>]: prints the member's line, 
   fi
   # Clean now. It stays clean after the squash only if EVERY merge base is already on the base branch.
   bases="$(iso merge-base --all "$oid" "$ours")" || bases=""
-  [[ -n "$bases" ]] || { printf 'unknown %s reason=unreadable\n' "$label"; return; }
   while IFS= read -r b; do
     rc=0; iso merge-base --is-ancestor "$b" "$base_oid" || rc=$?
     case "$rc" in
@@ -161,14 +185,11 @@ classify() {  # classify <label> <oid> [<eta field>]: prints the member's line, 
 for i in "${!nums[@]}"; do
   n="${nums[$i]}"; oid="${oids[$i]}"; eta=unknown
   [[ "${etas[$i]}" == - ]] || eta=$(( (10#${etas[$i]} + 59) / 60 ))
-  # A head that moved since the read stays missing (unreadable): the SHA from the API is compared, never whatever was fetched.
-  have "$oid" || fetch "refs/pull/$n/head"
   classify "ahead=#$n" "$oid" "eta_min=$eta"
 done
-# After a hit the base is compared as well: a PR that conflicts with the base conflicts with every entry that already contains that change,
+# With --head, and after any hit, the base is compared as well: a PR that conflicts with the base conflicts with every entry that already contains that change,
 # and the entry must not be blamed for it.
-if [[ -z "$CAND" ]] && (( conflicts > 0 )); then listed=$((listed + 1)); CAND="$ours"; fi
-[[ -z "$CAND" ]] || classify "base=$base" "$base_oid"
+if [[ -n "$CAND" ]] || (( conflicts > 0 )); then listed=$((listed + 1)); classify "base=$base" "$base_oid"; fi
 
 verdict=unknown; code=2
 if (( conflicts > 0 )); then verdict=conflict; code=1

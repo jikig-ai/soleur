@@ -128,10 +128,20 @@ at "$M2"; put r43.txt y; E43="$(commit only-contains-main)"; pull 43 "$E43"
 at "$M0"; g mv b.txt b-own.txt; P44="$(commit renamed-one-way)"; pull 44 "$P44"
 at "$M0"; g mv b.txt b-entry.txt; E45="$(commit renamed-another-way)"; pull 45 "$E45"
 # the base branch says that dir2/lock cannot be merged; both sides change different lines of it
-at "$M0"; put dir2/lock 1 2 3 4 5 6 7 8 9; put .gitattributes 'lock -merge' 'a.txt merge=union'; NM="$(commit no-merge)"
+at "$M0"; put dir2/lock 1 2 3 4 5 6 7 8 9; put .gitattributes 'lock -merge' 'a.txt -merge merge=union' '[attr]binary merge=union' 'a.txt binary' 'b.txt -merge' 'b.txt merge'; NM="$(commit no-merge)"
 g push -q "$ORIGIN" "$NM:refs/heads/rel/nm"
 put dir2/lock own 2 3 4 5 6 7 8 9; P46="$(commit lock-own)"; pull 46 "$P46"
 at "$NM"; put dir2/lock 1 2 3 4 5 6 7 8 entry; E47="$(commit lock-entry)"; pull 47 "$E47"
+# two PRs made on the tip of main that conflict: in a depth 1 clone their merge base is the cut commit itself
+at "$M2"; put a.txt own on tip; P48="$(commit tip-own)"; pull 48 "$P48"
+at "$M2"; put a.txt entry on tip; E49="$(commit tip-entry)"; pull 49 "$E49"
+# the base branch alone says that dir2/bin is binary: both heads fork before that line exists
+at "$M0"; put dir2/bin 1 2 3 4 5 6 7 8 9; S0="$(commit before-the-attribute)"; put .gitattributes 'bin binary'; NB="$(commit marks-binary)"
+put .gitattributes 'bin merge=binary'; ND="$(commit names-the-binary-driver)"
+g push -q "$ORIGIN" "$NB:refs/heads/rel/nb" "$ND:refs/heads/rel/nd"
+at "$S0"; put dir2/bin own 2 3 4 5 6 7 8 9; P50="$(commit bin-own)"; pull 50 "$P50"
+at "$S0"; put dir2/bin 1 2 3 4 5 6 7 8 entry; E51="$(commit bin-entry)"; pull 51 "$E51"
+git -C "$ORIGIN" config uploadpack.allowFilter true
 GONE=0123456789abcdef0123456789abcdef01234567   # no such object anywhere
 # candidates for --head: they exist in the clone only, never on origin
 at "$P10"; put e.txt e; C_OK="$(commit fix-clean)"
@@ -230,22 +240,45 @@ row "merge=union in the working tree" 10 1 "$HIT"
 clone; api "$P44" null "45:1:$E45:60"; git -C "$C" config merge.renames false
 row "rename detection switched off" 44 1 "$(git -C "$W" merge-tree --write-tree --name-only --no-messages "$E45" "$P44" | sed 1d | paste -sd, | sed 's/,/, /g; s/^/conflict ahead=#45 eta_min=1 files=/')
 $Q state=conflict pr=44 listed=2 checked=2"
-clone; api "$P10" null "11:1:$E11:60"; git -C "$C" fetch -q --no-write-fetch-head origin refs/pull/11/head; git -C "$C" replace "$E11" "$M0"
+clone; api "$P10" null "11:1:$E11:60"; git -C "$C" fetch -q --no-write-fetch-head origin refs/pull/11/head refs/pull/13/head; git -C "$C" replace "$E11" "$E13"; plain 10 11 "$P10" "$E11" "a replace ref"
 row "a replace ref for the entry head" 10 1 "$HIT"
 clone; BASE=rel/nm; api "$P10" null "11:1:$E11:60"
-row "a merge=union line on the base branch does not hide a conflict" 10 1 "$HIT"
+row "merge=union on a -merge line or in a macro of the base branch does not hide a conflict" 10 1 "$HIT"
 clone; BASE=rel/nm; api "$P46" null "47:1:$E47:60"
-g merge-tree --write-tree "$P46" "$E47" >/dev/null 2>&1; [[ $? -le 1 ]]; chk $? "CONTROL the lock pair is mergeable input" ""
+g merge-tree --write-tree "$P46" "$E47" >/dev/null 2>&1; chk $? "CONTROL the lock pair merges cleanly without the attribute" ""
 row "a file that the base branch marks -merge conflicts, although its lines do not" 46 1 "conflict ahead=#47 eta_min=1 files=dir2/lock
 $Q state=conflict pr=46 listed=2 checked=2"
+
+BINHIT="conflict ahead=#51 eta_min=1 files=dir2/bin
+$Q state=conflict pr=50 listed=2 checked=2"
+clone; BASE=rel/nb; api "$P50" null "51:1:$E51:60"; row "a file that only the base branch marks binary" 50 1 "$BINHIT"
+clone; BASE=rel/nd; api "$P50" null "51:1:$E51:60"; row "a file that the base branch gives the binary driver" 50 1 "$BINHIT"
+clone; git -C "$C" fetch -q --no-write-fetch-head origin refs/pull/20/head refs/pull/21/head; git -C "$C" replace --graft "$P20" "$M0"
+api "$P20" null "21:1:$E21:60"; row "a graft does not hide that two PRs are stacked" 20 2 "unknown ahead=#21 reason=stacked
+$Q state=unknown pr=20 listed=1 checked=0"
+
+# ── kinds of clone ──
+clone; git -C "$C" worktree add -q --detach "$ROOT/linked"; C="$ROOT/linked"; api "$P10" null "12:1:$E12:60"
+row "a linked worktree" 10 0 "$Q state=clean pr=10 listed=1 checked=1"
+partial() { ROWN=$((ROWN + 1)); C="$ROOT/clone$ROWN"; git clone -q --filter=blob:none "file://$ORIGIN" "$C"; }
+partial; api "$P10" null "11:1:$E11:60"; row "a partial clone, conflict" 10 1 "$HIT"
+partial; api "$P44" null "12:1:$E12:60"; row "a partial clone, both sides touch one file, clean" 44 0 "$Q state=clean pr=44 listed=1 checked=1"
+partial; BASE=rel/nb; api "$P50" null "51:1:$E51:60"; row "a partial clone, attributes of the base branch" 50 1 "$BINHIT"
 
 # ── unknown, never clean ──
 clone; BASE=rel/1; api "$P40" null "41:1:$E41:60"
 row "a pair that is stacked for its own base branch, though not for main" 40 2 "unknown ahead=#41 reason=stacked
 $Q state=unknown pr=40 listed=1 checked=0"
-ROWN=$((ROWN + 1)); C="$ROOT/clone$ROWN"; git clone -q --depth 1 "file://$ORIGIN" "$C"; api "$P10" null "12:1:$E12:60"
-row "a shallow clone" 10 2 "unknown ahead=#12 reason=unreadable
+shallow() { ROWN=$((ROWN + 1)); C="$ROOT/clone$ROWN"; git clone -q --depth 1 "file://$ORIGIN" "$C"; }
+shallow; api "$P10" null "12:1:$E12:60"; row "depth 1, merge base below the cut and not known to be on main" 10 2 "unknown ahead=#12 reason=stacked
 $Q state=unknown pr=10 listed=1 checked=0"
+shallow; api "$P42" null "12:1:$E12:60"; row "depth 1, a fetched head brought the missing parent in" 42 0 "$Q state=clean pr=42 listed=1 checked=1"
+shallow; api "$P10" null "11:1:$E11:60"; row "depth 1, merge base below the cut, conflict" 10 1 "conflict ahead=#11 eta_min=1 files=a.txt
+unknown base=main reason=unreadable
+$Q state=conflict pr=10 listed=2 checked=1"
+shallow; api "$P40" null "41:1:$E41:60"; row "depth 1, heads made on the cut, clean" 40 0 "$Q state=clean pr=40 listed=1 checked=1"
+shallow; api "$P48" null "49:1:$E49:60"; row "depth 1, heads made on the cut, conflict" 48 1 "conflict ahead=#49 eta_min=1 files=a.txt
+$Q state=conflict pr=48 listed=2 checked=2"
 clone; api "$P10" null "30:1:$GONE:60"
 row "G1 an entry head that cannot be fetched" 10 2 "unknown ahead=#30 reason=unreadable
 $Q state=unknown pr=10 listed=1 checked=0"
@@ -302,16 +335,26 @@ api "$P10" null; row "a base that is gone from origin is not replaced by the old
 git -C "$ORIGIN" update-ref refs/heads/main "$M2"
 clone; git -C "$C" fetch -q --no-write-fetch-head origin refs/pull/12/head; api "$E12" null "13:1:$E13:60"   # the wrong head is a local object
 row "origin's pull ref is not the head the API named: another repository, or just pushed" 10 2 "$(wu 10 head)"
+clone; api "$E12" null; row "another repository with an empty queue" 10 2 "$(wu 10 head)"
+clone; QUEUE=no; api "$E12" null; row "another repository without a queue" 10 2 "$(wu 10 head)"
+clone; api "$P10" null; C_BR="$(printf 'tree %s\nparent %s\nauthor t <t@example.invalid> 1 +0000\ncommitter t <t@example.invalid> 1 +0000\n\nx\n' \
+  "$(g rev-parse "$M1^{tree}")" "$GONE" | git -C "$C" hash-object -t commit -w --stdin --literally)"
+row "--head with history that cannot be read" 10 2 "$(wu 10 unreadable)" --head "$C_BR"
 clone; git -C "$C" remote set-url origin "$ROOT/no-such-repository"; api "$P10" null "12:1:$E12:60"
 row "an origin that cannot be read" 10 2 "$(wu 10 origin)"
 # a stalled connection: ssh never answers; the stub timeout keeps the script's argv and shortens only the limit
 mkdir -p "$ROOT/slow"
-printf '#!/usr/bin/env bash\n[[ "$1 $2 $3" == "-k 2 60" ]] || exit 64\nshift 3; exec "%s" -k 1 2 "$@"\n' "$(command -v timeout)" > "$ROOT/slow/timeout"
+printf '#!/usr/bin/env bash\n[[ "$1 $2 $3" == "-k 2 60" ]] || exit 64\nshift 3; [[ "$1" == git ]] || exec "$@"\nexec "%s" -k 1 2 "$@"\n' "$(command -v timeout)" > "$ROOT/slow/timeout"
 printf '#!/usr/bin/env bash\nexec sleep 30\n' > "$ROOT/slow/ssh"; chmod +x "$ROOT/slow/timeout" "$ROOT/slow/ssh"
 clone; git -C "$C" remote set-url origin ssh://stalled.invalid/x; api "$P10" null "12:1:$E12:60"
 ENVV=(PATH="$ROOT/slow:$ROOT/bin:$PATH" GIT_SSH_COMMAND="$ROOT/slow/ssh"); t0=$SECONDS
 row "a stalled connection is ended by the limit" 10 2 "$(wu 10 origin)"
 (( SECONDS - t0 < 25 )); chk $? "the stalled row ended before the connection did" "$((SECONDS - t0)) s"
+mkdir -p "$ROOT/seen"; printf '#!/usr/bin/env bash\nshift 3; printf "%%s " "$1 $2" >> "%s/calls"; exec "$@"\n' "$ROOT" > "$ROOT/seen/timeout"; chmod +x "$ROOT/seen/timeout"
+clone; api "$P10" null "12:1:$E12:60"; ENVV=(PATH="$ROOT/seen:$ROOT/bin:$PATH"); row "every network call runs under the limit" 10 0 "$Q state=clean pr=10 listed=1 checked=1"
+_c="$(cat "$ROOT/calls")"; [[ "$_c" == "gh api git ls-remote git fetch git fetch git fetch " ]]; chk $? "the calls under the limit are gh, ls-remote and three fetches" "[$_c]"
+clone; api "$P10" null "12:1:$E12:60"; ENVV=(SECONDS=55)   # bash starts its clock at an inherited value
+row "no new fetch starts after the deadline" 10 2 "$(wu 10 base-fetch)"
 clone; api "$P10" null "12:1:$E12:60"; ENVV=(TMPDIR=/nonexistent)
 row "no place for the isolated repository" 10 2 "$(wu 10 temp)"
 clone; api "$GONE" null "12:1:$E12:60"
@@ -369,7 +412,7 @@ _o="$(bash "$SUT" --help)"; _rc=$?
 # ── totals and the assertion floor ──
 echo ""
 echo "cases_run=$CASES_RUN passes=$passes fails=$fails"
-_min_cases=211
+_min_cases=261
 if [[ "$CASES_RUN" -lt "$_min_cases" ]]; then
   printf '[FATAL] assertion floor: only %s case(s) ran, floor is %s\n' "$CASES_RUN" "$_min_cases" >&2; exit 1
 fi
