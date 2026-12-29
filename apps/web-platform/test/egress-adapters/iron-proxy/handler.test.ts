@@ -22,8 +22,8 @@ const STAND_IN = "soleur-stand-in-synthesized";
 /** The header the credential stage recognises, as the adapter writes it for the API hosts and for github.com. */
 const API_AUTH = { Authorization: { values: [`token ${STAND_IN}`] } };
 const GIT_AUTH = { Authorization: { values: [`Basic ${Buffer.from(`x-access-token:${STAND_IN}`).toString("base64")}`] } };
-const handle = (i: Parameters<typeof handleTransformRequest>[0], m: TransformRequestRequest, fault?: Parameters<typeof handleTransformRequest>[3]) =>
-  handleTransformRequest(i, m, STAND_IN, fault);
+const handle = async (i: Parameters<typeof handleTransformRequest>[0], m: TransformRequestRequest, fault?: Parameters<typeof handleTransformRequest>[3]) =>
+  (await handleTransformRequest(i, m, STAND_IN, fault)).res;
 /** The core's internal reply for the test message's raw host, method and target (F103, CTO T3). */
 const INTERNAL = internalReply({ host: "api.github.com", method: "POST", requestTarget: "/repos/octo-org/widget/pulls" });
 
@@ -45,7 +45,7 @@ function fake(verdict: BrokerVerdict | (() => Promise<BrokerVerdict>)) {
   };
 }
 
-const inject = (stripHeaders: readonly string[] = ["idempotency-key"], cls: InjectClass = "rest"): BrokerVerdict => ({
+const inject = (stripHeaders: readonly string[] = ["idempotency-key"], cls: Exclude<InjectClass, "graphql"> = "rest"): BrokerVerdict => ({
   outcome: "inject",
   class: cls,
   approvalId: cls === "rest" || cls === "git-push" ? "appr-1" : null,
@@ -457,5 +457,34 @@ describe("a forward carries no credential (PR-3e; CTO E1, E4; Guard 1 rows 1, 11
     const res = await handle(fake(forward()), m, (op) => faults.push(op));
     expect(res).toEqual(rejectOf(internalReply({ host: "api.github.com", method: "GET", requestTarget: "/repos/Other/Repo/issues?page=2" })));
     expect(faults).toEqual(["header-strip-empty"]);
+  });
+});
+
+// #14892 PR 4, Guard 2: what GitHub gets is the text the hook wrote, never the client's.
+describe("a GraphQL read", () => {
+  const NEW = new TextEncoder().encode('{"query":"{ synthesized }"}');
+  const graphql = (body: Uint8Array): BrokerVerdict => ({ outcome: "inject", class: "graphql", approvalId: null, stripHeaders: ["idempotency-key"], body });
+  const graphqlMsg = (): TransformRequestRequest => {
+    const m = msg({ Host: { values: ["api.github.com"] }, "Content-Length": { values: ["2"] } });
+    return { ...m, request: { ...m.request, url: "/graphql" } };
+  };
+
+  it("forwards the verdict's body, and returns it beside the reply for the guard", async () => {
+    const { res, graphqlBody } = await handleTransformRequest(fake(graphql(NEW)), graphqlMsg(), STAND_IN);
+    expect(res).toMatchObject({ action: TransformAction.TRANSFORM_ACTION_CONTINUE, modified_request: { url: "/graphql", headers: API_AUTH } });
+    expect(res.modified_request?.body).toEqual(NEW);
+    expect(graphqlBody).toEqual(NEW);
+  });
+
+  it("an empty body is refused: iron-proxy would keep the client's", async () => {
+    const faults: string[] = [];
+    const { res, graphqlBody } = await handleTransformRequest(fake(graphql(new Uint8Array(0))), graphqlMsg(), STAND_IN, (op) => faults.push(op));
+    expect(res.action).toBe(TransformAction.TRANSFORM_ACTION_REJECT);
+    expect(graphqlBody).toBeNull();
+    expect(faults).toEqual(["reply-guard"]);
+  });
+
+  it.each<[string, BrokerVerdict]>([["a write", inject()], ["a read", inject([], "read")], ["a forward", forward()], ["a refusal", { outcome: "deny", reason: "graphql-refused", reply: jsonReply }]])("%s has no body for the guard", async (_what, verdict) => {
+    expect((await handleTransformRequest(fake(verdict), msg({ Host: { values: ["api.github.com"] }, Accept: { values: ["*/*"] } }), STAND_IN)).graphqlBody).toBeNull();
   });
 });
