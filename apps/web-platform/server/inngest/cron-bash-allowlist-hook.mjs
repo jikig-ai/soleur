@@ -848,18 +848,18 @@ const isGhBodyCommand = (tokens) => tokens[0] === "gh" && tokens[1] !== "api";
 
 // #12847 escalation — the path value of every body-file spelling argumentInjectionReason refuses:
 // `--body-file X`, `--body-file=X`, `-F X` / `-F<X>` / `-F=<X>` / `-wF X` / `-wF<X>` (gh body commands),
-// `--input[=]X`, `--recover[=]X`. The off-host metric (classifyNewRuleDeny) judges these values, so a secret
-// body file counts as body-file-secret-path whichever check refused the command first.
+// `--input[=]X`, `--recover[=]X`, `--attach[=]X`. The off-host metric (classifyNewRuleDeny) judges these values, so a secret
+// body file counts as body-file-secret-path whichever check refused the command first (not `--attach .env#label`: refused, not counted).
 function bodyFileValues(tokens) {
   const ghBody = isGhBodyCommand(tokens);
   const values = [];
   for (let i = 0; i < tokens.length; i++) {
     const t = tokens[i];
-    if (t === "--body-file" || t === "--input" || t === "--recover" || (ghBody && /^-[A-Za-z]*F$/.test(t))) {
+    if (t === "--body-file" || t === "--input" || t === "--recover" || t === "--attach" || (ghBody && /^-[A-Za-z]*F$/.test(t))) {
       values.push(tokens[i + 1] || "");
       continue;
     }
-    const eq = /^--(body-file|input|recover)=(.*)$/s.exec(t);
+    const eq = /^--(body-file|input|recover|attach)=(.*)$/s.exec(t);
     if (eq) values.push(eq[2]);
     const attached = ghBody ? /^-[A-Za-z]*F=?(.+)$/s.exec(t) : null;
     if (attached) values.push(attached[1]);
@@ -873,6 +873,9 @@ function argumentInjectionReason(tokens) {
   const ghBody = isGhBodyCommand(tokens);
   for (let i = 0; i < tokens.length; i++) {
     const t = tokens[i];
+    // #14892: gh 2.108.0 uploads the file --attach names and checks only the ending of its name, which a link can carry. No job
+    // needs it, so it is refused whatever the path.
+    if (/^--attach(?:=|$)/.test(t)) return "file upload via --attach -- attach no file; put the text in the body";
     // gh/curl-style file-as-body flags read a file the model never saw and post
     // it to the public repo: --body-file <path>, -F field=@file, --field f=@f,
     // -f body=@file, gh's `@-`/`@file` value forms.

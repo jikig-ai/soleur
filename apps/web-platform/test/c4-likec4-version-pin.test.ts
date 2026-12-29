@@ -193,7 +193,7 @@ function checkLikec4Pins(files: Likec4PinFiles, now: Date): string[] {
 // Image structure. The release builds the default (last) Dockerfile target, `runner`.
 // The three global CLI installs live in the `cli-tools` ancestor stage so that `web-platform-build`
 // can build exactly them per pull request (about a minute, npm registry only) instead of a full
-// runner build (apt, cli.github.com and the Playwright CDN inside a required aggregate). That
+// runner build (apt, gh's release page and the Playwright CDN inside a required aggregate). That
 // only stands in for "builds the runner stage" while these facts hold, so they are pinned here as
 // a pure function over strings (the mutation rows below feed it fixtures, never live files).
 // ---------------------------------------------------------------------------
