@@ -89,8 +89,10 @@ import { buildWorkspaceSettingsTools } from "./workspace-settings-tools";
 import { buildCrmTools } from "./crm/crm-tools";
 import { getCurrentRepoUrl, getCurrentRepoStatus } from "./current-repo-url";
 import { evaluateRepoReadiness, RepoNotReadyError, type RepoReadiness } from "./repo-readiness";
-import { replaceStaleWorkspaceCopy } from "./stale-workspace-copy";
-import { WorkspaceNotReadyError } from "./workspace-not-ready";
+import { replaceStaleCopyBeforeAttachments, replaceStaleWorkspaceCopy } from "./stale-workspace-copy";
+import { workspaceFilesNotice } from "./workspace-files-notice";
+import { WORKSPACE_CHANGED_STOP_COPY, WorkspaceNotReadyError } from "./workspace-not-ready";
+import { isConversationViewed } from "./session-registry";
 import {
   assertActiveWorkspaceBound,
   isInstallationNotBoundSessionError,
@@ -1279,18 +1281,17 @@ async function startAgentSessionInner(
 
     // #14806 — a copy left over from a repository that was disconnected or replaced is deleted, never opened. Before the
     // folder is ensured (it must exist again afterwards) and before the lease, which guards writes between hosts and is not
-    // needed to delete a local folder. The abort kind is the one repo/disconnect uses for the sessions in the deleted copy.
-    leaveWorkspaceTree = (
-      await replaceStaleWorkspaceCopy({
-        workspaceId: activeWorkspaceId,
-        workspacePath,
-        feature: "agent-runner",
-        enter: {
-          key: `leader:${sessionKey(userId, conversationId, leaderId)}`,
-          stop: () => controller.abort(new SessionAbortError("workspace_membership_revoked")),
-        },
-      })
-    ).leave;
+    // needed to delete a local folder.
+    const staleCopy = await replaceStaleWorkspaceCopy({
+      workspaceId: activeWorkspaceId,
+      workspacePath,
+      feature: "agent-runner",
+      enter: {
+        key: `leader:${sessionKey(userId, conversationId, leaderId)}`,
+        stop: () => controller.abort(new SessionAbortError("workspace_stale")),
+      },
+    });
+    leaveWorkspaceTree = staleCopy.leave;
 
     // Unconditional pre-sandbox workspace-dir guarantee (feat-one-shot-warm-
     // reprovision-ensure-dir-presandbox). The leader's bwrap sandbox binds
@@ -1928,6 +1929,14 @@ are the requirements to implement.`;
     // branch, how to bring that work back. Fixed text, same as the cc runner.
     const storageDirective = workspaceStoragePromptDirective(userId, activeWorkspaceId, workspacePath);
     if (storageDirective) systemPrompt += `\n\n${storageDirective}`;
+    // #14806 — the files may not be the ones this conversation worked with.
+    const filesNotice = await workspaceFilesNotice({
+      tenant: sessionTenant,
+      conversationId,
+      disconnectedAtMs: staleCopy.disconnectedAtMs,
+      feature: "agent-runner",
+    });
+    if (filesNotice) systemPrompt += `\n\n${filesNotice}`;
     const mergeBlockedLine = buildKbSyncMergeBlockedAgentLine(pull.pullReason, knownDefaultBranch);
     if (mergeBlockedLine) systemPrompt += `\n\n${mergeBlockedLine}`;
     if (heldLine || mergeBlockedLine) {
@@ -2781,7 +2790,13 @@ are the requirements to implement.`;
           // self-guards (`hasRemote` + `hasLocalCommits` + active installation),
           // so no legacy `repo_status` gate (which would silently drop an
           // invited member's leader edits to a connected shared workspace).
-          await syncPush(userId, workspacePath, supabase(), activeWorkspaceId);
+          // #14806 — not from a copy that is being deleted: neither this push nor the store save. Read before each, because the
+          // stop can arrive during the first. After any other abort the copy stays, and both protect the user's work.
+          const copyIsGoing = () => {
+            const { kind } = classifyAbortReason(controller.signal.reason);
+            return kind === "workspace_stale" || kind === "workspace_membership_revoked";
+          };
+          if (!copyIsGoing()) await syncPush(userId, workspacePath, supabase(), activeWorkspaceId);
 
           // #5274 PR B part 2 (ADR-068) — replicate the workspace's refs to the
           // shared git-data bare store, FENCED by the held lease generation. A
@@ -2791,7 +2806,7 @@ are the requirements to implement.`;
           // git-data push ONLY, never the GitHub `syncPush` above. NO-OP at
           // flag-off. Its failure (incl. a fence reject) is mirrored to Sentry
           // inside replicateToGitData and MUST NOT break the turn.
-          if (isGitDataStoreEnabled() && worktreeLeaseHandle) {
+          if (isGitDataStoreEnabled() && worktreeLeaseHandle && !copyIsGoing()) {
             try {
               // #13891 (CTO V7) — a failed save sends `backup_failed` live; a save that cleared the last marker
               // sends `null`. Unchanged state sends nothing.
@@ -2969,6 +2984,10 @@ are the requirements to implement.`;
         }
       }
     }
+    // #14806 — the loop can also end without an error when the session is stopped. The answer still has to say why it ended.
+    if (classifyAbortReason(controller.signal.reason).kind === "workspace_stale" && !messagePersisted && turnEnd === null) {
+      throw controller.signal.reason;
+    }
     },
     { resolveAuthMode: makeConversationAuthModeResolver(userId, conversationId) },
   );  // end runWithByokLease
@@ -3001,8 +3020,16 @@ are the requirements to implement.`;
       // future kinds (e.g., a `superseded_by_admin`) would have
       // silently flipped that check, and there is one obvious place
       // for the abort branch to read the kind.
-      const { isUserRequested, isSuperseded, isDisconnected } =
+      const { kind: abortKind, isUserRequested, isSuperseded, isDisconnected } =
         classifyAbortReason(controller.signal.reason);
+      if (abortKind === "workspace_stale" && !messagePersisted) {
+        // #14806 — the reason is part of the saved answer, so it is also there after a reload. The frame names no conversation,
+        // and another session's start can cause this while the user reads a different one.
+        fullText = withStoppedTurnCopy(fullText, WORKSPACE_CHANGED_STOP_COPY);
+        if (streamStartSent && isConversationViewed(userId, conversationId)) {
+          sendToClient(userId, { type: "stream", content: fullText, partial: false, leaderId: outerStreamLeaderId });
+        }
+      }
 
       if (!isSuperseded) {
         // Persist partial assistant text. Applies to BOTH user-requested
@@ -3050,7 +3077,7 @@ are the requirements to implement.`;
         // uncommitted edits dirty + unreferenced (a later resume can clobber
         // them). `user_requested_stop` keeps the conversation continuable (no
         // checkpoint); `superseded`/`account_deleted`/`server_shutdown`/
-        // `workspace_membership_revoked` own their terminal state.
+        // `workspace_membership_revoked`/`workspace_stale` own their terminal state.
         //
         // The conversation-bound resolve + checkpoint + Sentry-mirror lives in
         // `checkpointInflightWorkForConversation` (it re-mints a fresh tenant
@@ -3544,6 +3571,26 @@ async function sendUserMessageInner(
   // Kieran P2-2 single-RTT rule.
   let attachmentContext: string | undefined;
   if (attachments && attachments.length > 0) {
+    // #14806 — a leftover copy goes before the files arrive in it, not after. Once per message; each leader's own start then
+    // finds the new folder.
+    try {
+      await replaceStaleCopyBeforeAttachments({ userId, tenant: sendTenant, feature: "agent-runner" });
+    } catch (err) {
+      if (!(err instanceof RepoNotReadyError || err instanceof WorkspaceNotReadyError)) throw err;
+      // An expected state with its own text. The caller's catch would capture it and send a generic one.
+      log.warn(
+        {
+          feature: "agent-runner",
+          op: "workspace-not-ready-gate",
+          kind: err instanceof WorkspaceNotReadyError ? err.state.kind : err.code,
+          userIdHash: hashUserId(userId),
+          conversationId,
+        },
+        "workspace not ready: refused a message with attachments",
+      );
+      sendToClient(userId, { type: "error", message: err.message });
+      return;
+    }
     const result = await persistAndDownloadAttachments({
       supabase: sendTenant,
       userId,

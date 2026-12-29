@@ -27,7 +27,9 @@ export type AbortKind =
   | "user_requested_stop"
   | "account_deleted"
   | "server_shutdown"
-  | "workspace_membership_revoked";
+  | "workspace_membership_revoked"
+  /** #14806: another session's start replaces the leftover working copy that this one works in. */
+  | "workspace_stale";
 
 const ABORT_KINDS: ReadonlySet<AbortKind> = new Set([
   "disconnected",
@@ -36,6 +38,7 @@ const ABORT_KINDS: ReadonlySet<AbortKind> = new Set([
   "account_deleted",
   "server_shutdown",
   "workspace_membership_revoked",
+  "workspace_stale",
 ]);
 
 /** Custom Error subclass carrying a typed `kind` discriminator. The
@@ -69,7 +72,7 @@ export interface AbortReasonClassification {
    *  abort opens the irrecoverable window where the workspace's uncommitted
    *  work would otherwise vanish. `user_requested_stop` keeps the conversation
    *  continuable; `superseded`/`account_deleted`/`server_shutdown`/
-   *  `workspace_membership_revoked` own their terminal state. */
+   *  `workspace_membership_revoked`/`workspace_stale` own their terminal state. */
   isDisconnected: boolean;
 }
 

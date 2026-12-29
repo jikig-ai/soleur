@@ -68,7 +68,7 @@ import { persistAndDownloadAttachments } from "./attachment-pipeline";
  * map flows through automatically.
  */
 const CONVERSATION_STATUS_VALUES = new Set(Object.keys(STATUS_LABELS));
-import type { ChatTurnEndStatus } from "./chat-turn-stop";
+import { type ChatTurnEndStatus, withStoppedTurnCopy } from "./chat-turn-stop";
 import {
   createSoleurGoRunner,
   type SoleurGoRunner,
@@ -212,8 +212,10 @@ import {
 // ADR-044 PR-1 — dispatch-boundary not-ready states (transient db-error +
 // member-reset-to-empty-solo switcher). Distinct from RepoNotReadyError
 // (cloning/error). repo-readiness.ts stays a pure repo_status predicate.
-import { replaceStaleWorkspaceCopy } from "./stale-workspace-copy";
-import { WorkspaceNotReadyError } from "./workspace-not-ready";
+import { type CcWarmTurn, replaceStaleCopyBeforeAttachments, replaceStaleWorkspaceCopy } from "./stale-workspace-copy";
+import { workspaceFilesNotice } from "./workspace-files-notice";
+import { WORKSPACE_CHANGED_STOP_COPY, WorkspaceNotReadyError } from "./workspace-not-ready";
+import { isConversationViewed } from "./session-registry";
 import { ccTreeSessionKey } from "./workspace-tree-sessions";
 import {
   reportRepoResolverDivergence,
@@ -1981,11 +1983,13 @@ function registerCcWorktreeLease(
 interface CcTreePlace {
   /** Set in the tick the session closes. Its `stop` then does nothing, so that it cannot cancel the conversation's next start. */
   closing: boolean;
+  /** The workspace the session was started for. The user can switch while it stays open. */
+  readonly workspaceId: string;
   leave: () => void;
 }
 const _ccTreePlaces = new Map<string, CcTreePlace>();
 
-function registerCcTreePlace(userId: string, conversationId: string, place: CcTreePlace): void {
+export function registerCcTreePlace(userId: string, conversationId: string, place: CcTreePlace): void {
   const key = ccTreeSessionKey(userId, conversationId);
   const earlier = _ccTreePlaces.get(key);
   if (earlier) {
@@ -1993,6 +1997,11 @@ function registerCcTreePlace(userId: string, conversationId: string, place: CcTr
     earlier.leave();
   }
   _ccTreePlaces.set(key, place);
+}
+
+/** Exported for tests, like `registerCcTreePlace`. */
+export function ccWarmTurn(userId: string, conversationId: string): CcWarmTurn {
+  return { conversationId, sessionWorkspaceId: _ccTreePlaces.get(ccTreeSessionKey(userId, conversationId))?.workspaceId };
 }
 
 /** Takes the conversation's place out of the map and marks it as closing. The caller leaves after the last write. */
@@ -2394,7 +2403,8 @@ export function handleCcCloseQuery({
   // #12704 D39(a): the cc runner never runs syncPull/syncPush, so the held-files count is refreshed here, fire-and-forget after
   // the user-visible end (`refreshHeldCount` never throws and is single-flight per workspace). The dynamic import keeps the
   // git modules off the dispatcher's load path; a failed import is a warning, never a throw from the close hook.
-  if (heldRefresh) {
+  // Not for a copy that is about to be deleted (#14806).
+  if (heldRefresh && reason !== "workspace-stale") {
     void import("./kb-sync-held-refresh")
       .then((m) => m.refreshHeldCount({ ...heldRefresh, userId }))
       .catch((err: unknown) => {
@@ -2943,9 +2953,10 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
     // below) rather than building a doomed sandbox.
     // ADR-113 — support runs at the plugin docs root (agentWorkspacePath), not the
     // user's workspace, so it does NOT need the workspace dir ensured/created.
+    let repoDisconnectedAtMs: number | null = null;
     if (mode.runRepoLifecycle) {
       // #14806 — first, a copy left over from a repository that was disconnected or replaced is deleted, never opened.
-      const place: CcTreePlace = { closing: false, leave: () => {} };
+      const place: CcTreePlace = { closing: false, workspaceId: activeWorkspaceId, leave: () => {} };
       const copy = await replaceStaleWorkspaceCopy({
         workspaceId: activeWorkspaceId,
         workspacePath,
@@ -2958,6 +2969,7 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
         },
       });
       place.leave = copy.leave;
+      repoDisconnectedAtMs = copy.disconnectedAtMs;
       registerCcTreePlace(args.userId, args.conversationId, place);
       await ensureWorkspaceDirExists(workspacePath, {
         feature: "cc-dispatcher",
@@ -3894,6 +3906,14 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
   if (storageDirective && mode.runRepoLifecycle) {
     effectiveSystemPrompt += `\n\n${storageDirective}`;
   }
+  // #14806 — the files may not be the ones this conversation worked with. Stays null for support.
+  const filesNotice = await workspaceFilesNotice({
+    tenant: dispatchTenant,
+    conversationId: args.conversationId,
+    disconnectedAtMs: repoDisconnectedAtMs,
+    feature: "cc-dispatcher",
+  });
+  if (filesNotice) effectiveSystemPrompt += `\n\n${filesNotice}`;
   // feat-reasoning-chat-boxes (#5370) — narrate/summarize are always registered,
   // so the directive is appended unconditionally (mirrors GH_403's "always-on").
   effectiveSystemPrompt += `\n\n${NARRATION_PROMPT_DIRECTIVE}`;
@@ -5130,6 +5150,23 @@ async function clearCcSessionId(args: {
   }
 }
 
+/** #14806 — a warm turn that would replace a leftover copy while new sessions are paused. Nothing was touched. */
+function refuseStaleCopyTurn(userId: string, sendToClient: (userId: string, message: WSMessage) => boolean): void {
+  log.warn(
+    { feature: "quiet-window", op: "refuse-new-session", surface: "cc-dispatcher-stale-copy", userIdHash: hashUserId(userId) },
+    "quiet-window: refused a turn that would replace a leftover copy (new-sessions-paused)",
+  );
+  sendToClient(userId, { type: "error", message: QUIET_WINDOW_MESSAGE });
+}
+
+/**
+ * #14806 — a warm turn that replaced a leftover copy has closed its Query and kept the lease for its own cold start. Call it
+ * when that start does not follow. No-op while the Query is still open.
+ */
+async function dropKeptCcLease(userId: string, conversationId: string): Promise<void> {
+  if (!hasWarmCcQuery(conversationId)) await releaseCcWorktreeLease(userId, conversationId);
+}
+
 /**
  * Shared dispatch-failure boundary — the classification + revert + mirror +
  * client-frame contract every `runner.dispatch` failure funnels through.
@@ -5346,17 +5383,17 @@ async function reportDispatchSoleurGoError(
   } else if (err instanceof WorkspaceNotReadyError) {
     // ADR-044 PR-1 (FR2) — db-error → transient copy, NO errorCode (no CTA: a
     // transient fault must not tell the user to take a structural action).
-    // no-repo-switch → `workspace_switch_required` + `switchToWorkspaceId` so
+    // no-repo-switch and changed-elsewhere → `workspace_switch_required` + `switchToWorkspaceId` so
     // the client renders the workspace-switcher affordance (carrying the
     // discarded claim id). MUST sit ABOVE the generic `else` so a benign block
     // does not nuke a resumable session.
     ctx.sendToClient(ctx.userId, {
       type: "error",
       message: err.message,
-      ...(err.state.kind === "no-repo-switch"
+      ...(err.state.kind === "no-repo-switch" || err.state.kind === "changed-elsewhere"
         ? {
             errorCode: "workspace_switch_required" as const,
-            switchToWorkspaceId: err.state.targetTeamId,
+            switchToWorkspaceId: err.state.kind === "changed-elsewhere" ? err.state.workspaceId : err.state.targetTeamId,
           }
         : {}),
     });
@@ -5695,18 +5732,49 @@ async function dispatchSoleurGoInner(
   // defense-in-depth.
   let userMessage = rawUserMessage;
   if (attachments && attachments.length > 0) {
-    const { attachmentContext } = await persistAndDownloadAttachments({
-      supabase: tenant,
-      userId,
-      conversationId,
-      messageId,
-      attachments,
-    });
-    if (attachmentContext) {
-      userMessage = `${rawUserMessage}\n\n${attachmentContext}`;
-    } else if (!rawUserMessage.trim()) {
-      // Attachments-only turn where every download failed: nothing to send.
-      throw new Error(ERR_ATTACHMENT_NOT_FOUND);
+    const wasWarm = hasWarmCcQuery(conversationId);
+    if (resolveWorkspaceMode(args.persona).runRepoLifecycle) {
+      // #14806 — a leftover copy goes before the files arrive in it, not after.
+      try {
+        const outcome = await replaceStaleCopyBeforeAttachments({
+          userId,
+          tenant,
+          feature: "cc-dispatcher",
+          warm: wasWarm ? ccWarmTurn(userId, conversationId) : undefined,
+        });
+        if (outcome === "refused") return refuseStaleCopyTurn(userId, sendToClient);
+      } catch (err) {
+        if (!(err instanceof RepoNotReadyError || err instanceof WorkspaceNotReadyError)) throw err;
+        await reportDispatchSoleurGoError(err, {
+          userId,
+          conversationId,
+          sendToClient,
+          sessionId,
+          onSessionIdPersisted,
+          mirrorOp: "stale-copy-attachments",
+          revertOp: "stale-copy-attachments-revert",
+        });
+        if (wasWarm) await dropKeptCcLease(userId, conversationId);
+        return;
+      }
+    }
+    try {
+      const { attachmentContext } = await persistAndDownloadAttachments({
+        supabase: tenant,
+        userId,
+        conversationId,
+        messageId,
+        attachments,
+      });
+      if (attachmentContext) {
+        userMessage = `${rawUserMessage}\n\n${attachmentContext}`;
+      } else if (!rawUserMessage.trim()) {
+        // Attachments-only turn where every download failed: nothing to send.
+        throw new Error(ERR_ATTACHMENT_NOT_FOUND);
+      }
+    } catch (err) {
+      if (wasWarm) await dropKeptCcLease(userId, conversationId);
+      throw err;
     }
   }
 
@@ -5877,14 +5945,10 @@ async function dispatchSoleurGoInner(
     const reprovisionObserved: ReprovisionObserver = {};
     try {
       reprovisionOutcome = await reprovisionWorkspaceOnDispatch(userId, reprovisionObserved, {
-        warmTurnOf: conversationId,
+        warmTurn: ccWarmTurn(userId, conversationId),
       });
       if (reprovisionObserved.staleCopy === "refused") {
-        log.warn(
-          { feature: "quiet-window", op: "refuse-new-session", surface: "cc-dispatcher-stale-copy", userIdHash: hashUserId(userId) },
-          "quiet-window: refused a turn that would replace a leftover copy (new-sessions-paused)",
-        );
-        sendToClient(userId, { type: "error", message: QUIET_WINDOW_MESSAGE });
+        refuseStaleCopyTurn(userId, sendToClient);
         return;
       }
       if (reprovisionOutcome === "failed") {
@@ -5900,8 +5964,7 @@ async function dispatchSoleurGoInner(
       }
     } catch (err) {
       if (err instanceof RepoNotReadyError || err instanceof WorkspaceNotReadyError) {
-        // #14806 — the old copy is still there, so the turn must not run. The shared boundary sends the message. The Query
-        // may already be closed with its lease kept for a cold start that now does not follow: drop that record.
+        // #14806 — the old copy is still there, so the turn must not run. The shared boundary sends the message.
         await reportDispatchSoleurGoError(err, {
           userId,
           conversationId,
@@ -5911,7 +5974,7 @@ async function dispatchSoleurGoInner(
           mirrorOp: "stale-copy-warm-turn",
           revertOp: "stale-copy-warm-turn-revert",
         });
-        if (!hasWarmCcQuery(conversationId)) await releaseCcWorktreeLease(userId, conversationId);
+        await dropKeptCcLease(userId, conversationId);
         return;
       }
       // Fail-safe: reprovisionWorkspaceOnDispatch is already fail-soft (returns
@@ -6542,6 +6605,18 @@ async function dispatchSoleurGoInner(
       // bubble; its surface keeps the friendly bubble only (the Settings recovery card is a Command Center affordance).
       if (args.persona === "support") return;
       sendToClient(userId, frame);
+    },
+    onStoppedByWorkspaceChange: (textSoFar) => {
+      // The reason is part of the saved answer, so it is also there after a reload.
+      state.setText(withStoppedTurnCopy(textSoFar, WORKSPACE_CHANGED_STOP_COPY));
+      const outcome = state.consumeForAbort();
+      if (outcome.kind !== "text") return;
+      void saveAssistantMessage({ kind: "aborted", usage: outcome.usage }, outcome.text);
+      writeTurnEndStatus("failed");
+      // These frames name no conversation, and another session's start can cause this while the user reads a different one.
+      if (!isConversationViewed(userId, conversationId)) return;
+      sendToClient(userId, { type: "stream", content: outcome.text, partial: true, leaderId: CC_ROUTER_LEADER_ID });
+      sendToClient(userId, { type: "stream_end", leaderId: CC_ROUTER_LEADER_ID });
     },
     onWorkflowDetected: (_workflow) => {
       // Stage 3 emits a dedicated `workflow_started` WS event; for now

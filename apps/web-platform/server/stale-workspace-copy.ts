@@ -1,7 +1,9 @@
 import { lstatSync } from "node:fs";
 import { endApprovedPushRuns } from "./approved-push-runs";
+import type { SupabaseLike } from "./current-workspace-id";
 import { createChildLogger } from "./logger";
 import { mirrorWarnWithDebounce, reportSilentFallback } from "./observability";
+import { newAgentSessionsRefused } from "./quiet-window";
 import { REPO_CLONING_MSG, RepoNotReadyError } from "./repo-readiness";
 import { deleteWorkspace } from "./workspace";
 import { classifyCopyAge, type CopyAge, probeCopyAge } from "./workspace-copy-age";
@@ -10,8 +12,10 @@ import { WorkspaceNotReadyError } from "./workspace-not-ready";
 import { withWorkspacePermissionLock } from "./workspace-permission-lock";
 import { WORKSPACE_TREE_ERASURE_OP, WorkspaceReapError } from "./workspace-reap-error";
 import { isWorkspaceBeingProvisioned, isWorkspaceBeingReaped } from "./workspace-reap-guard";
+import { resolveActiveWorkspace, workspacePathForWorkspaceId } from "./workspace-resolver";
 import { idHashPrefix } from "./workspace-tree-erasure-ledger";
 import {
+  ccTreeSessionKey,
   enterWorkspaceTree,
   waitForWorkspaceTreeSessions,
   workspaceTreeSessions,
@@ -132,6 +136,60 @@ export async function replaceStaleWorkspaceCopy(step: StaleCopyStep): Promise<St
       leave: step.enter ? enterWorkspaceTree(workspaceId, step.enter) : () => {},
     };
   });
+}
+
+/** A turn of a Concierge conversation whose Query is still open. */
+export interface CcWarmTurn {
+  conversationId: string;
+  /** The workspace its session was started for. Absent when that is not known: then the active one is checked. */
+  sessionWorkspaceId?: string;
+}
+
+/**
+ * The step for a warm Concierge turn. It checks the workspace that the session works in, which is not the active one when the
+ * user has switched meanwhile (cto-ruling-pr-1b-1-review.md D12). After `replaced` the turn starts cold, and a cold start uses
+ * the active workspace: when that is another one, this throws `WorkspaceNotReadyError` (`changed-elsewhere`) instead.
+ */
+export async function replaceStaleCopyOnWarmTurn(
+  userId: string,
+  activeWorkspaceId: string,
+  turn: CcWarmTurn,
+): Promise<StaleCopyResult["outcome"]> {
+  const workspaceId = turn.sessionWorkspaceId ?? activeWorkspaceId;
+  const { outcome } = await replaceStaleWorkspaceCopy({
+    workspaceId,
+    workspacePath: workspacePathForWorkspaceId(workspaceId),
+    feature: "cc-dispatcher",
+    warm: {
+      ownKey: ccTreeSessionKey(userId, turn.conversationId),
+      // A deleted copy makes this turn a new session, so a pause on new sessions applies to it.
+      refuse: () => newAgentSessionsRefused({ userId }),
+    },
+  });
+  if (outcome === "replaced" && workspaceId.toLowerCase() !== activeWorkspaceId.toLowerCase()) {
+    throw new WorkspaceNotReadyError({ kind: "changed-elsewhere", workspaceId });
+  }
+  return outcome;
+}
+
+/**
+ * The step for a message with attachments, directly before they are downloaded into the working copy: the session's own step
+ * comes later and would delete them with the leftover (cto-ruling-pr-1b-1-review.md D2). Registers nothing. Throws like
+ * `replaceStaleWorkspaceCopy`. When the workspace cannot be resolved nothing is done: the session's start refuses by itself.
+ */
+export async function replaceStaleCopyBeforeAttachments(args: {
+  userId: string;
+  tenant: SupabaseLike;
+  feature: StaleCopyStep["feature"];
+  warm?: CcWarmTurn;
+}): Promise<StaleCopyResult["outcome"]> {
+  const { userId, tenant, feature, warm } = args;
+  const active = await resolveActiveWorkspace(userId, tenant);
+  if (!active.ok) return "kept";
+  const { workspaceId } = active;
+  if (warm) return replaceStaleCopyOnWarmTurn(userId, workspaceId, warm);
+  const workspacePath = workspacePathForWorkspaceId(workspaceId);
+  return (await replaceStaleWorkspaceCopy({ workspaceId, workspacePath, feature })).outcome;
 }
 
 /** The folder's age, corrected by what this process remembers. Synchronous: callers act on it in the same tick. */

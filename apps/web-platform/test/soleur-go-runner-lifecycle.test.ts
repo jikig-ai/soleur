@@ -15,6 +15,7 @@ import {
 import {
   createMockQueryLean as createMockQuery,
   flushMicrotasks,
+  makeAssistant,
   makeResult,
 } from "./helpers/soleur-go-fixtures";
 
@@ -249,6 +250,97 @@ describe("soleur-go-runner lifecycle (Stage 2.21)", () => {
     m1.finish();
     m2.finish();
     await flushMicrotasks(8);
+  });
+
+  // #14806 (cto-ruling-pr-1b-1-review.md D3): another session's start closes this one, and a message still waits.
+  describe("onStoppedByWorkspaceChange", () => {
+    const setup = (factory?: QueryFactory) => {
+      const mock = createMockQuery();
+      const order: string[] = [];
+      const events = { ...makeEvents(), onStoppedByWorkspaceChange: vi.fn((_t: string) => void order.push("told")) };
+      const runner = createSoleurGoRunner({
+        queryFactory: factory ?? (() => mock.query),
+        now: () => Date.now(),
+        onCloseQuery: () => void order.push("closed"),
+      });
+      const send = () =>
+        runner.dispatch({
+          persona: "command_center",
+          conversationId: "c-st",
+          userId: "u1",
+          userMessage: "hi",
+          currentRouting: { kind: "soleur_go_pending" },
+          events,
+          persistActiveWorkflow: vi.fn().mockResolvedValue(undefined),
+        });
+      return { mock, events, runner, send, order };
+    };
+
+    it("mid-turn: called once with the text so far, before the close", async () => {
+      const { mock, events, runner, send, order } = setup();
+      await send();
+      mock.emit(makeAssistant({ content: [{ type: "text", text: "Half an answer" }] }));
+      await flushMicrotasks(8);
+      runner.closeConversation("c-st", "workspace-stale");
+      runner.closeConversation("c-st", "workspace-stale");
+      expect(events.onStoppedByWorkspaceChange.mock.calls).toEqual([["Half an answer"]]);
+      expect(order).toEqual(["told", "closed"]);
+      expect(events.onWorkflowEnded).not.toHaveBeenCalled();
+    });
+
+    it("mid-turn without text yet: called with none", async () => {
+      const { events, runner, send } = setup();
+      await send();
+      runner.closeConversation("c-st", "workspace-stale");
+      expect(events.onStoppedByWorkspaceChange.mock.calls).toEqual([[""]]);
+    });
+
+    it("idle: the answer is complete, so nothing is called", async () => {
+      const { mock, events, runner, send, order } = setup();
+      await send();
+      mock.emit(makeResult(0.01));
+      await flushMicrotasks(8);
+      runner.closeConversation("c-st", "workspace-stale");
+      expect(events.onStoppedByWorkspaceChange).not.toHaveBeenCalled();
+      expect(order).toEqual(["closed"]);
+    });
+
+    it.each(["workspace-recloned", "disconnected", undefined] as const)("reason %s: not called", async (reason) => {
+      const { events, runner, send } = setup();
+      await send();
+      runner.closeConversation("c-st", reason);
+      expect(events.onStoppedByWorkspaceChange).not.toHaveBeenCalled();
+    });
+
+    it.each([["workspace-stale", [[""]]], ["disconnected", []]] as const)(
+      "a start that is still building when it is cancelled with %s",
+      async (reason, calls) => {
+        const mock = createMockQuery();
+        let built: () => void = () => {};
+        const { events, runner, send } = setup(async () => {
+          await new Promise<void>((r) => (built = r));
+          return mock.query;
+        });
+        const sent = send();
+        await flushMicrotasks(8);
+        runner.closeConversation("c-st", reason);
+        built();
+        await sent;
+        expect(events.onStoppedByWorkspaceChange.mock.calls).toEqual(calls);
+        expect(mock.closeSpy).toHaveBeenCalled();
+      },
+    );
+
+    it("a handler that throws does not keep the Query open", async () => {
+      const { events, runner, send, order } = setup();
+      events.onStoppedByWorkspaceChange.mockImplementation(() => {
+        throw new Error("handler");
+      });
+      await send();
+      runner.closeConversation("c-st", "workspace-stale");
+      expect(order).toEqual(["closed"]);
+      expect(runner.hasActiveQuery("c-st")).toBe(false);
+    });
   });
 
   it("exports DEFAULT_IDLE_REAP_MS = 10 minutes", () => {

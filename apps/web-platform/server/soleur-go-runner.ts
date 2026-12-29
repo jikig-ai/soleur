@@ -996,6 +996,12 @@ export interface DispatchEvents {
    */
   onAgentAuthFailure?: (frame: AuthFailureFrame) => void;
   /**
+   * #14806 — another session's start closed this conversation because it works in a leftover copy of an earlier repository,
+   * and a message still waits for its answer. No other end follows. `textSoFar` is what the answer has shown. Not called for
+   * an idle conversation, nor when the conversation's own turn replaces the copy: that turn goes on.
+   */
+  onStoppedByWorkspaceChange?: (textSoFar: string) => void;
+  /**
    * #3266 — fires exactly once per active state on the first
    * `SDKResultMessage` carrying a non-empty `session_id`. The
    * cc-dispatcher wires this to a `conversations.session_id` write so
@@ -3639,6 +3645,7 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
             });
           }
         }
+        if (startEntry.cancelReason === "workspace-stale") tellStoppedByWorkspaceChange(events, conversationId, "");
         return {
           queryReused: false,
           resumeSessionId: undefined,
@@ -4395,8 +4402,24 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
     }
     const state = activeQueries.get(conversationId);
     if (!state) return;
+    // Before the close, which drops the parked message.
+    if (reason === "workspace-stale" && (state.unanswered.size > 0 || state.parkedUserMessage !== null)) {
+      tellStoppedByWorkspaceChange(state.events, conversationId, state.turnTracker.bubble());
+    }
     state.closed = true;
     closeQuery(state, reason);
+  }
+
+  function tellStoppedByWorkspaceChange(events: DispatchEvents, conversationId: string, textSoFar: string): void {
+    try {
+      events.onStoppedByWorkspaceChange?.(textSoFar);
+    } catch (err) {
+      reportSilentFallback(err, {
+        feature: "soleur-go-runner",
+        op: "onStoppedByWorkspaceChange",
+        extra: { conversationId },
+      });
+    }
   }
 
   function closeAllForShutdown(): number {

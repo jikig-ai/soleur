@@ -15,11 +15,9 @@ import {
   evaluateAgentReadiness,
 } from "./git-worktree-validity";
 import { withWorkspacePermissionLock } from "./workspace-permission-lock";
-import { newAgentSessionsRefused } from "./quiet-window";
 import { RepoNotReadyError } from "./repo-readiness";
-import { replaceStaleWorkspaceCopy } from "./stale-workspace-copy";
+import { type CcWarmTurn, replaceStaleCopyOnWarmTurn } from "./stale-workspace-copy";
 import { WorkspaceNotReadyError } from "./workspace-not-ready";
-import { ccTreeSessionKey } from "./workspace-tree-sessions";
 
 /**
  * #13891 (CTO D7) — optional out-parameter the warm dispatch gate reads. `recloned` is set only when this call reached
@@ -29,7 +27,7 @@ import { ccTreeSessionKey } from "./workspace-tree-sessions";
 export interface ReprovisionObserver {
   recloned?: { workspaceId: string };
   /**
-   * #14806 — set only for a call with `warmTurnOf`, when the workspace holds a copy that predates its last disconnect.
+   * #14806 — set only for a call with `warmTurn`, when the session's workspace holds a copy that predates its last disconnect.
    * `replaced`: it was deleted and the conversation's own Query was closed, so this turn starts cold and clones.
    * `refused`: new sessions are paused, so nothing was touched and the turn must not run in the old copy.
    */
@@ -72,14 +70,14 @@ export interface ReprovisionObserver {
  * recovery SKIPS (returns `"ok"`) rather than throwing `WorkspaceNotReadyError`
  * (the factory is the dispatch readiness boundary; this is not).
  *
- * #14806: `warmTurnOf` is the conversation of an AWAITED warm turn, and only then does the stale-copy step run. The cold
- * path also calls this function, unawaited, and there the factory runs the step: without the flag that call could delete the
- * copy the factory has just made. With it, `RepoNotReadyError` and `WorkspaceNotReadyError` are thrown, not swallowed.
+ * #14806: `warmTurn` is given for an AWAITED warm turn, and only then does the stale-copy step run. The cold
+ * path also calls this function, unawaited, and there the factory runs the step: without the flag that call would stop, wait
+ * and delete a second time beside the factory, and nobody would see its errors. With it, `RepoNotReadyError` and `WorkspaceNotReadyError` are thrown, not swallowed.
  */
 export async function reprovisionWorkspaceOnDispatch(
   userId: string,
   observe?: ReprovisionObserver,
-  opts?: { warmTurnOf: string },
+  opts?: { warmTurn: CcWarmTurn },
 ): Promise<ReprovisionOutcome> {
   try {
     // Resolve the active workspace ONCE (membership-verified). One tenant client,
@@ -127,16 +125,7 @@ export async function reprovisionWorkspaceOnDispatch(
       return "ok";
     }
     if (opts) {
-      const { outcome } = await replaceStaleWorkspaceCopy({
-        workspaceId: activeWorkspaceId,
-        workspacePath,
-        feature: "cc-dispatcher",
-        warm: {
-          ownKey: ccTreeSessionKey(userId, opts.warmTurnOf),
-          // A deleted copy makes this turn a new session, so a pause on new sessions applies to it.
-          refuse: () => newAgentSessionsRefused({ userId }),
-        },
-      });
+      const outcome = await replaceStaleCopyOnWarmTurn(userId, activeWorkspaceId, opts.warmTurn);
       if (outcome !== "kept") {
         if (observe) observe.staleCopy = outcome;
         return "ok";

@@ -78,7 +78,7 @@ vi.mock("fs", async (importOriginal) => {
 });
 
 vi.mock("@supabase/supabase-js", () => ({
-  createClient: vi.fn(() => ({ from: mockFrom })),
+  createClient: vi.fn(() => ({ from: mockFrom, rpc: mockRpc })),
 }));
 
 vi.mock("@/lib/supabase/tenant", () => ({
@@ -184,12 +184,48 @@ vi.mock("../server/cc-effective-installation", () => ({
   resolveEffectiveInstallationId: mockResolveEffectiveInstallationId,
 }));
 
+const viewed = vi.hoisted(() => vi.fn());
+vi.mock("../server/session-registry", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../server/session-registry")>()),
+  isConversationViewed: viewed,
+}));
+const mockAttachments = vi.hoisted(() => vi.fn());
+vi.mock("../server/attachment-pipeline", () => ({ persistAndDownloadAttachments: mockAttachments }));
+const store = vi.hoisted(() => ({ enabled: vi.fn(), save: vi.fn() }));
+vi.mock("../server/workspace-resolver", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../server/workspace-resolver")>()),
+  isGitDataStoreEnabled: store.enabled,
+}));
+vi.mock("../server/worktree-write-lease", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../server/worktree-write-lease")>()),
+  acquireAndHoldWorktreeLease: vi.fn(async () => ({ leaseGeneration: 1, release: async () => {}, detach: () => {} })),
+}));
+vi.mock("../server/git-data-replication", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../server/git-data-replication")>()),
+  replicateToGitData: store.save,
+}));
+const del = vi.hoisted(() => ({ fail: false }));
+vi.mock("../server/workspace", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../server/workspace")>();
+  return {
+    ...actual,
+    deleteWorkspace: async (id: string) => {
+      if (del.fail) throw new Error("rm failed");
+      return actual.deleteWorkspace(id);
+    },
+  };
+});
 const mockReadDisconnectedAt = vi.hoisted(() => vi.fn());
 vi.mock("../server/workspace-disconnect-record", () => ({ readRepoDisconnectedAt: mockReadDisconnectedAt }));
 
 import { lstatSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import * as Sentry from "@sentry/nextjs";
-import { startAgentSession } from "../server/agent-runner";
+import { sendUserMessage, startAgentSession } from "../server/agent-runner";
+import { SessionAbortError } from "../server/abort-classifier";
+import { abortSession } from "../server/agent-session-registry";
+import { syncPush } from "../server/session-sync";
+import { WORKSPACE_FILES_NOTICE } from "../server/workspace-files-notice";
+import { WORKSPACE_CHANGED_STOP_COPY, WORKSPACE_OLD_COPY_MSG } from "../server/workspace-not-ready";
 import { sendToClient } from "../server/ws-handler";
 import { REPO_CLONING_MSG } from "../server/repo-readiness";
 import { beginWorkspaceProvision } from "../server/workspace-reap-guard";
@@ -203,6 +239,10 @@ const ACTIVE_DIR = `${ROOT}/${ACTIVE_WS_ID}`;
 const GIT_PATH = `${ACTIVE_DIR}/.git`;
 const REPO = "https://github.com/acme/widget";
 const INSTALL = 4242;
+
+const inserted: Record<string, unknown>[] = [];
+const statuses: unknown[] = [];
+let conversationCreatedAt = "2020-01-01T00:00:00Z";
 
 function singleRowChain(row: unknown) {
   const chain: Record<string, unknown> = {};
@@ -236,6 +276,7 @@ function setupSupabaseMock() {
           data: { domain_leader: "cpo", session_id: null, workspace_id: ACTIVE_WS_ID },
           error: null,
         })),
+        maybeSingle: vi.fn(async () => ({ data: { created_at: conversationCreatedAt }, error: null })),
       };
       (sel.eq as ReturnType<typeof vi.fn>).mockReturnValue(sel);
       const upd: Record<string, unknown> = {
@@ -244,11 +285,11 @@ function setupSupabaseMock() {
         select: vi.fn(() => Promise.resolve({ data: [{ id: "mock" }], error: null })),
       };
       (upd.eq as ReturnType<typeof vi.fn>).mockReturnValue(upd);
-      return { update: vi.fn(() => upd), select: vi.fn(() => sel) };
+      return { update: vi.fn((patch: { status?: string }) => (statuses.push(patch.status), upd)), select: vi.fn(() => sel) };
     }
     if (table === "messages") {
       return {
-        insert: () => ({ error: null }),
+        insert: (row: Record<string, unknown>) => (inserted.push(row), { error: null }),
         select: () => {
           const chain: Record<string, unknown> = {
             eq: () => chain,
@@ -279,6 +320,14 @@ beforeEach(() => {
   mockEnsureWorkspaceRepoCloned.mockResolvedValue("ok");
   mockEnsureWorkspaceDirExists.mockResolvedValue(undefined);
   mockReadDisconnectedAt.mockResolvedValue({ ok: true, atMs: null });
+  inserted.length = 0;
+  del.fail = false;
+  statuses.length = 0;
+  conversationCreatedAt = "2020-01-01T00:00:00Z";
+  viewed.mockReturnValue(true);
+  store.enabled.mockReturnValue(false);
+  store.save.mockResolvedValue({ status: "replicated" });
+  mockAttachments.mockResolvedValue({ attachmentContext: "CTX" });
   mockResolveInstallationId.mockResolvedValue(INSTALL);
   mockGetCurrentRepoUrl.mockResolvedValue(REPO);
   // Effective-install promotion pass-through by default (stored === owner).
@@ -388,6 +437,13 @@ describe("agent-runner leader — a leftover copy", () => {
       return false;
     }
   };
+  const fileExists = (name: string): boolean => {
+    try {
+      return lstatSync(`${ACTIVE_DIR}/${name}`).isFile();
+    } catch {
+      return false;
+    }
+  };
   const makeLeftover = (): void => {
     mkdirSync(ACTIVE_DIR, { recursive: true });
     writeFileSync(`${ACTIVE_DIR}/old-repo.txt`, "unsaved");
@@ -448,7 +504,7 @@ describe("agent-runner leader — a leftover copy", () => {
     await older;
 
     expect(oldSignal.aborted).toBe(true);
-    expect((oldSignal.reason as { kind?: string }).kind).toBe("workspace_membership_revoked");
+    expect((oldSignal.reason as { kind?: string }).kind).toBe("workspace_stale");
     expect(mockQuery).toHaveBeenCalledTimes(2);
     expect((mockQuery.mock.calls[1][0].options.abortController.signal as AbortSignal).aborted).toBe(false);
     expect(workspaceTreeSessions(ACTIVE_WS_ID)).toEqual([]);
@@ -465,5 +521,153 @@ describe("agent-runner leader — a leftover copy", () => {
     expect(vi.mocked(sendToClient)).toHaveBeenCalledWith(MEMBER_ID, { type: "error", message: REPO_CLONING_MSG });
     expect(vi.mocked(Sentry.captureException)).not.toHaveBeenCalled();
     expect(workspaceTreeSessions(ACTIVE_WS_ID)).toEqual([]);
+  });
+
+  test("cannot be deleted: the session never opens it, and the user reads why", async () => {
+    makeLeftover();
+    del.fail = true;
+    await startAgentSession(MEMBER_ID, "conv-1", "cpo");
+    expect(present()).toBe(true);
+    expect(mockQuery).not.toHaveBeenCalled();
+    expect(vi.mocked(sendToClient)).toHaveBeenCalledWith(MEMBER_ID, { type: "error", message: WORKSPACE_OLD_COPY_MSG });
+    expect(statuses).toContain("failed");
+    expect(vi.mocked(Sentry.captureException)).not.toHaveBeenCalled();
+  });
+
+  const frames = () => vi.mocked(sendToClient).mock.calls.map((c) => c[1]);
+  const answers = () => inserted.filter((r) => r.role === "assistant");
+
+  // cto-ruling-pr-1b-1-review.md D3
+  describe("an answer that is stopped", () => {
+    /** Streams a text, then waits for the stop. The SDK can end with an error or without one. */
+    const answering = (ends: "throws" | "returns") =>
+      mockQuery.mockImplementationOnce(({ options }: { options: { abortController: AbortController } }) => ({
+        async *[Symbol.asyncIterator]() {
+          yield { type: "system", subtype: "init", session_id: "sess-old" };
+          yield { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "Half an answer" }] } };
+          const { signal } = options.abortController;
+          await new Promise<void>((r) => (signal.aborted ? r() : signal.addEventListener("abort", () => r())));
+          if (ends === "throws") throw signal.reason;
+          yield { type: "system", subtype: "status" };
+        },
+      }));
+
+    test.each([
+      ["throws", true],
+      ["returns", true],
+      ["throws", false],
+    ] as const)("the SDK %s, conversation on screen: %s", async (ends, onScreen) => {
+      viewed.mockReturnValue(onScreen);
+      mkdirSync(ACTIVE_DIR, { recursive: true });
+      answering(ends);
+      const older = startAgentSession(MEMBER_ID, "conv-old", "cpo");
+      await vi.waitFor(() => expect(workspaceTreeSessions(ACTIVE_WS_ID)).toHaveLength(1));
+      await vi.waitFor(() => expect(frames().some((f) => f.type === "stream")).toBe(true));
+      makeLeftover();
+      await startAgentSession(MEMBER_ID, "conv-new", "cpo");
+      await older;
+
+      const content = `Half an answer\n\n${WORKSPACE_CHANGED_STOP_COPY}`;
+      expect(answers()).toEqual([expect.objectContaining({ conversation_id: "conv-old", status: "aborted", content })]);
+      const shown = frames().filter((f) => f.type === "stream" && String(f.content).includes(WORKSPACE_CHANGED_STOP_COPY));
+      expect(shown).toHaveLength(onScreen ? 1 : 0);
+      expect(statuses).toContain("failed");
+    });
+
+    test("any other stop keeps its own text", async () => {
+      mkdirSync(ACTIVE_DIR, { recursive: true });
+      answering("throws");
+      const p = startAgentSession(MEMBER_ID, "conv-old", "cpo");
+      await vi.waitFor(() => expect(frames().some((f) => f.type === "stream")).toBe(true));
+      abortSession(MEMBER_ID, "conv-old", "user_requested_stop");
+      await p;
+      expect(answers().map((r) => r.content)).toEqual(["Half an answer"]);
+    });
+  });
+
+  // D7
+  describe("a session stopped just after its result", () => {
+    const run = async (kind: "workspace_stale" | "disconnected", when: "before" | "during") => {
+      store.enabled.mockReturnValue(true);
+      let abort: () => void = () => {};
+      mockQuery.mockImplementationOnce(({ options }: { options: { abortController: AbortController } }) => ({
+        async *[Symbol.asyncIterator]() {
+          abort = () => options.abortController.abort(new SessionAbortError(kind));
+          yield {
+            type: "result",
+            session_id: "s",
+            // Read while the result is handled, before the first save.
+            get usage() {
+              if (when === "before") abort();
+              return undefined;
+            },
+          };
+        },
+      }));
+      vi.mocked(syncPush).mockImplementation(async () => {
+        if (when === "during") abort();
+      });
+      await startAgentSession(MEMBER_ID, "conv-1", "cpo");
+      expect(vi.mocked(Sentry.captureException)).not.toHaveBeenCalled();
+      return [vi.mocked(syncPush).mock.calls.length, store.save.mock.calls.length];
+    };
+    test.each([
+      ["workspace_stale", "before", [0, 0]],
+      ["workspace_stale", "during", [1, 0]],
+      ["disconnected", "before", [1, 1]],
+    ] as const)("%s, %s the push: push and store save run %j times", async (kind, when, calls) => {
+      expect(await run(kind, when)).toEqual(calls);
+    });
+  });
+
+  // D4
+  test.each([
+    ["older", "2020-01-01T00:00:00Z", 1],
+    ["newer", "2999-01-01T00:00:00Z", 0],
+  ])("a conversation %s than the disconnect: the agent is told %s", async (_n, createdAt, times) => {
+    makeLeftover();
+    conversationCreatedAt = createdAt;
+    await startAgentSession(MEMBER_ID, "conv-1", "cpo");
+    const prompt = mockQuery.mock.calls[0][0].options.systemPrompt as string;
+    expect(prompt.split(WORKSPACE_FILES_NOTICE)).toHaveLength(times + 1);
+  });
+
+  // D2
+  describe("a message with attachments", () => {
+    const FILE = `${ACTIVE_DIR}/attachments/conv-1/notes.md`;
+    const refs = [{ storagePath: "p/notes.md", filename: "notes.md", contentType: "text/markdown", sizeBytes: 1 }];
+    beforeEach(() => {
+      mockAttachments.mockImplementation(async () => {
+        mkdirSync(`${ACTIVE_DIR}/attachments/conv-1`, { recursive: true });
+        writeFileSync(FILE, "x");
+        return { attachmentContext: FILE };
+      });
+    });
+    const send = () => sendUserMessage(MEMBER_ID, "conv-1", "read it", undefined, refs);
+
+    test("the leftover goes first, so the downloaded file is there when the agent starts", async () => {
+      makeLeftover();
+      let atQuery: [boolean, boolean] | undefined;
+      createQueryMock(mockQuery);
+      const query = mockQuery.getMockImplementation()!;
+      mockQuery.mockImplementation((args: unknown) => {
+        atQuery = [lstatSync(FILE).isFile(), !lstatSync(ACTIVE_DIR).isDirectory() || fileExists("old-repo.txt")];
+        return query(args);
+      });
+      await send();
+      await vi.waitFor(() => expect(mockQuery).toHaveBeenCalledTimes(1));
+      expect(atQuery).toEqual([true, false]);
+    });
+
+    test("refused: the user reads the reason, and nothing is downloaded, started or thrown", async () => {
+      makeLeftover();
+      const release = beginWorkspaceProvision(ACTIVE_WS_ID);
+      await send();
+      release();
+      expect(frames()).toContainEqual({ type: "error", message: REPO_CLONING_MSG });
+      expect(mockAttachments).not.toHaveBeenCalled();
+      expect(mockQuery).not.toHaveBeenCalled();
+      expect(statuses).not.toContain("failed");
+    });
   });
 });

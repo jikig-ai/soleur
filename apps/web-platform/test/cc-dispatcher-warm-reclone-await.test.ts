@@ -104,7 +104,9 @@ vi.mock("@/server/workspace-binding-gate", async (importOriginal) => ({
 
 import {
   dispatchSoleurGo,
+  __registerCcWorktreeLeaseForTests,
   __setCcRunnerForTests,
+  registerCcTreePlace,
   __resetDispatcherForTests,
 } from "@/server/cc-dispatcher";
 import { reprovisionWorkspaceOnDispatch } from "@/server/cc-reprovision";
@@ -311,7 +313,8 @@ describe("dispatchSoleurGo — warm-dispatch reclone await (#5715)", () => {
   });
 
   // #14806 (cto-ruling-pr-1b-1.md Q5): only the awaited warm call may run the stale-copy step.
-  it("S6: the warm call names its conversation; the unawaited cold call never does", async () => {
+  it("S6: the warm call names its conversation and the workspace its session was started for; the unawaited cold call never does", async () => {
+    registerCcTreePlace(BASE_ARGS.userId, "conv-s6", { closing: false, workspaceId: "ws-started", leave: () => {} });
     for (const hasActiveQuery of [true, false]) {
       __setCcRunnerForTests(makeStubRunner({ hasActiveQuery }));
       await dispatchSoleurGo({
@@ -322,7 +325,7 @@ describe("dispatchSoleurGo — warm-dispatch reclone await (#5715)", () => {
       });
     }
     const [warm, cold] = vi.mocked(reprovisionWorkspaceOnDispatch).mock.calls;
-    expect(warm[2]).toEqual({ warmTurnOf: "conv-s6" });
+    expect(warm[2]).toEqual({ warmTurn: { conversationId: "conv-s6", sessionWorkspaceId: "ws-started" } });
     expect(cold[2]).toBeUndefined();
   });
 
@@ -339,7 +342,7 @@ describe("dispatchSoleurGo — warm-dispatch reclone await (#5715)", () => {
     expect(errorMessages(sendToClient)).toEqual([QUIET_WINDOW_MESSAGE]);
   });
 
-  it("S8: the leftover was replaced → the turn is dispatched (it starts cold)", async () => {
+  it("S8: the leftover was replaced → the turn goes on", async () => {
     const stubRunner = makeStubRunner({ hasActiveQuery: true });
     __setCcRunnerForTests(stubRunner);
     vi.mocked(reprovisionWorkspaceOnDispatch).mockImplementationOnce(async (_u, observe) => {
@@ -361,11 +364,18 @@ describe("dispatchSoleurGo — warm-dispatch reclone await (#5715)", () => {
   ])("S9: %s → its own message once, NO dispatch, no second report", async (_n, err, message) => {
     const stubRunner = makeStubRunner({ hasActiveQuery: true });
     __setCcRunnerForTests(stubRunner);
-    vi.mocked(reprovisionWorkspaceOnDispatch).mockRejectedValueOnce(err);
+    // The step has closed the conversation's Query and kept its lease for the cold start that now does not follow.
+    const release = vi.fn().mockResolvedValue(undefined);
+    __registerCcWorktreeLeaseForTests(BASE_ARGS.userId, "conv-s9", { leaseGeneration: 1, release, detach: vi.fn() });
+    vi.mocked(reprovisionWorkspaceOnDispatch).mockImplementationOnce(async () => {
+      stubRunner.hasActiveQuery = () => false;
+      throw err;
+    });
     const sendToClient = vi.fn().mockReturnValue(true);
     await dispatchSoleurGo({ persona: "command_center", ...BASE_ARGS, conversationId: "conv-s9", sendToClient });
     expect(stubRunner.dispatch).not.toHaveBeenCalled();
     expect(errorMessages(sendToClient)).toEqual([message]);
+    expect(release).toHaveBeenCalledTimes(1);
     // The harness has reports of its own; none may carry this error.
     expect(mockReportSilentFallback.mock.calls.filter(([reported]) => reported === err)).toEqual([]);
   });

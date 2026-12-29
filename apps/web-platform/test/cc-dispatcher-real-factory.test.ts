@@ -589,6 +589,7 @@ import {
   getCcRegisteredApprovalTools,
   getCcRegisteredReadTools,
   __registerCcWorktreeLeaseForTests,
+  ccWarmTurn,
   handleCcCloseQuery,
   realSdkQueryFactory,
   reResolveWarmWebEgress,
@@ -597,6 +598,7 @@ import { ensureWorkspaceDirExists } from "@/server/ensure-workspace-repo";
 import { beginWorkspaceProvision } from "@/server/workspace-reap-guard";
 import { __resetWorkspaceTreeSessionsForTests, workspaceTreeSessions } from "@/server/workspace-tree-sessions";
 import { __resetStaleCopyMemoryForTests } from "@/server/stale-workspace-copy";
+import { WORKSPACE_FILES_NOTICE } from "@/server/workspace-files-notice";
 import { ccPushPromptAddendum } from "@/server/cc-github-push";
 import { CHAIN_REFUSED_STAGES, egressChainStatus } from "@/server/egress-chain";
 import { BROKER_LIVE_PROMPT_ADDENDUM } from "@/server/credential-broker/vend-agent-text";
@@ -830,6 +832,8 @@ describe("realSdkQueryFactory — cc-soleur-go SDK binding", () => {
         expect(atEnsure).toBe(false);
         expect(mockQuery).toHaveBeenCalledTimes(1);
         expect(ids()).toEqual(["cc:user-1:conv-1"]);
+        // A later warm turn checks this workspace, also after the user has switched.
+        expect(ccWarmTurn("user-1", "conv-1")).toEqual({ conversationId: "conv-1", sessionWorkspaceId: WS });
       },
     );
 
@@ -893,6 +897,22 @@ describe("realSdkQueryFactory — cc-soleur-go SDK binding", () => {
       expect(closeConversation).not.toHaveBeenCalled();
       expect(existsSync(copy)).toBe(false);
       expect(ids().sort()).toEqual(["cc:user-1:conv-x", "cc:user-1:conv-y"]);
+    });
+
+    it.each([
+      ["older", "2020-01-01T00:00:00Z", "command_center", 1],
+      ["newer", "2999-01-01T00:00:00Z", "command_center", 0],
+      ["older", "2020-01-01T00:00:00Z", "support", 0],
+    ] as const)("a conversation %s than the disconnect (%s, %s): the agent is told %i times", async (_n, createdAt, persona, times) => {
+      const from = mockSupabaseFrom.getMockImplementation()!;
+      mockSupabaseFrom.mockImplementation((table: string) =>
+        table === "conversations"
+          ? { select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: { created_at: createdAt }, error: null }) }) }) }
+          : from(table),
+      );
+      await realSdkQueryFactory(makeArgs({ persona }));
+      const prompt = mockQuery.mock.calls.at(-1)![0].options.systemPrompt as string;
+      expect(prompt.split(WORKSPACE_FILES_NOTICE)).toHaveLength(times + 1);
     });
 
     it("a start that fails after the step is no longer registered", async () => {

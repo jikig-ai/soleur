@@ -4,7 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 const h = vi.hoisted(() => {
   process.env.SENTRY_USERID_PEPPER = "test-pepper";
@@ -26,6 +26,15 @@ vi.mock("@/server/logger", async (importOriginal) => {
       context === "stale-workspace-copy" ? { warn: h.log } : actual.createChildLogger(context),
   };
 });
+const active = vi.hoisted(() => ({ resolve: vi.fn(), refused: vi.fn() }));
+vi.mock("@/server/workspace-resolver", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/server/workspace-resolver")>()),
+  resolveActiveWorkspace: active.resolve,
+}));
+vi.mock("@/server/quiet-window", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/server/quiet-window")>()),
+  newAgentSessionsRefused: active.refused,
+}));
 vi.mock("@/server/workspace-disconnect-record", () => ({ readRepoDisconnectedAt: h.read }));
 vi.mock("@/server/workspace", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/server/workspace")>();
@@ -45,6 +54,8 @@ vi.mock("@/server/observability", async (importOriginal) => ({
 import { classifyCopyAge, COPY_CLOCK_MARGIN_MS } from "@/server/workspace-copy-age";
 import {
   __resetStaleCopyMemoryForTests,
+  replaceStaleCopyBeforeAttachments,
+  replaceStaleCopyOnWarmTurn,
   replaceStaleWorkspaceCopy,
   STALE_COPY_STOP_WAIT_MS,
 } from "@/server/stale-workspace-copy";
@@ -98,6 +109,8 @@ beforeEach(() => {
   process.env.WORKTREE_ROOT = join(sandbox, "worktrees");
   mkdirSync(process.env.WORKSPACES_ROOT);
   mkdirSync(process.env.WORKTREE_ROOT);
+  // As in production: sessions work in WORKTREE_ROOT.
+  vi.stubEnv("GIT_DATA_STORE_ENABLED", "true");
   copy = join(process.env.WORKTREE_ROOT, ID);
   __resetWorkspaceTreeSessionsForTests();
   __resetReapGuardForTests();
@@ -107,6 +120,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   rmSync(sandbox, { recursive: true, force: true });
   for (const [k, v] of [["WORKSPACES_ROOT", saved.ws], ["WORKTREE_ROOT", saved.wt]] as const) {
     if (v === undefined) delete process.env[k];
@@ -364,6 +378,82 @@ describe("replaceStaleWorkspaceCopy", () => {
     const refuse = vi.fn(async () => true);
     expect((await start({ enter: undefined, warm: { ownKey: "mine", refuse } })).outcome).toBe("kept");
     expect(refuse).not.toHaveBeenCalled();
+  });
+
+  describe("a warm Concierge turn (review D12)", () => {
+    const OTHER = "99999999-9999-4999-8999-999999999999";
+    const other = () => join(dirname(copy), OTHER);
+    const turn = (sessionWorkspaceId?: string) =>
+      replaceStaleCopyOnWarmTurn("u-1", OTHER, { conversationId: "c-1", sessionWorkspaceId });
+    beforeEach(() => {
+      active.refused.mockResolvedValue(false);
+      mkdirSync(other());
+    });
+
+    it("checks the workspace its session was started for, not the active one, and does not start cold in that one", async () => {
+      leftover();
+      const stop = vi.fn((_own: boolean) => leave());
+      const leave = enterWorkspaceTree(ID, { key: "cc:u-1:c-1", stop });
+      await expect(turn(ID)).rejects.toMatchObject({ state: { kind: "changed-elsewhere", workspaceId: ID } });
+      expect(stop.mock.calls).toEqual([[true]]);
+      expect(h.read.mock.calls).toEqual([[ID]]);
+      expect(existsSync(copy)).toBe(false);
+      expect(existsSync(other())).toBe(true);
+    });
+
+    it("its own copy is current: it goes on, whatever the active workspace holds", async () => {
+      seed();
+      recordedAt(birth() - MIN);
+      expect(await turn(ID)).toBe("kept");
+      expect(h.read.mock.calls).toEqual([[ID]]);
+    });
+
+    it.each([["the same workspace", OTHER], ["an unknown one", undefined]])("%s: replaced, and the turn starts cold", async (_n, id) => {
+      recordedAt(lstatSync(other()).birthtimeMs + 11 * MIN);
+      expect(await turn(id)).toBe("replaced");
+      expect(existsSync(other())).toBe(false);
+    });
+
+    it("new sessions are paused: nothing is touched", async () => {
+      leftover();
+      active.refused.mockResolvedValue(true);
+      expect(await turn(ID)).toBe("refused");
+      expect(active.refused).toHaveBeenCalledWith({ userId: "u-1" });
+      expect(existsSync(copy)).toBe(true);
+    });
+  });
+
+  describe("before attachments are downloaded (review D2)", () => {
+    const before = (warm?: { conversationId: string; sessionWorkspaceId?: string }) =>
+      replaceStaleCopyBeforeAttachments({ userId: "u-1", tenant: { from: vi.fn() }, feature: "agent-runner", warm });
+
+    it("replaces a leftover and registers nothing", async () => {
+      leftover();
+      active.resolve.mockResolvedValue({ ok: true, workspaceId: ID });
+      expect(await before()).toBe("replaced");
+      expect(existsSync(copy)).toBe(false);
+      expect(keys()).toEqual([]);
+      // The files that arrive now stay: the session's own step finds the new folder.
+      mkdirSync(join(copy, "attachments"), { recursive: true });
+      expect((await start()).outcome).toBe("kept");
+      expect(existsSync(join(copy, "attachments"))).toBe(true);
+    });
+
+    it("a warm turn asks first whether it may start again", async () => {
+      leftover();
+      active.resolve.mockResolvedValue({ ok: true, workspaceId: ID });
+      active.refused.mockResolvedValue(true);
+      expect(await before({ conversationId: "c-1" })).toBe("refused");
+      expect(existsSync(copy)).toBe(true);
+    });
+
+    it("the workspace cannot be resolved: nothing is read or touched", async () => {
+      leftover();
+      active.resolve.mockResolvedValue({ ok: false, reason: "db-error" });
+      expect(await before()).toBe("kept");
+      expect(h.read).not.toHaveBeenCalled();
+      expect(existsSync(copy)).toBe(true);
+    });
   });
 
   describe("a copy opened while the disconnect time could not be read (review D1)", () => {
