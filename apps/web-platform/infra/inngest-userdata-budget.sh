@@ -225,7 +225,7 @@ locals {
     # #6780 (ADR-135 amendment): the consumer's two baked payloads — measured against the
     # REAL repo files, in the same file() text shape inngest-host.tf passes them (an
     # "x"-run placeholder gzips ~1000:1 and would green an over-cap payload).
-    infra_config_install_text = file("${DIR}/infra-config-install.sh")
+    infra_config_install_text = file("${DIR}/inngest-config-install.sh")
     cosign_trusted_root_text  = file("${DIR}/cosign-trusted-root.json")
   }
 

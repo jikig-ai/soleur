@@ -192,6 +192,11 @@ plugins/soleur/test/preflight-check10-suite-integrity.test.sh	knowledge-base/pro
 plugins/soleur/test/preflight-check10-suite-integrity.test.sh	knowledge-base/project/plans
 plugins/soleur/test/preflight-check10-suite-integrity.test.sh	knowledge-base/project/specs
 plugins/soleur/test/preflight-check10-suite-integrity.test.sh	knowledge-base/project/specs/archive
+plugins/soleur/test/push-after-commit.test.sh	knowledge-base/product/design
+plugins/soleur/test/push-after-commit.test.sh	knowledge-base/project/brainstorms
+plugins/soleur/test/push-after-commit.test.sh	knowledge-base/project/learnings
+plugins/soleur/test/push-after-commit.test.sh	knowledge-base/project/plans
+plugins/soleur/test/push-after-commit.test.sh	knowledge-base/project/specs
 plugins/soleur/test/real-sdk-ask-probe-workflow.test.sh	knowledge-base/engineering/operations/post-mortems/2026-10-11-hosted-bash-ask-bypassed-by-sdk-auto-allow-postmortem.md
 plugins/soleur/test/real-sdk-ask-probe-workflow.test.sh	knowledge-base/product/roadmap.md
 plugins/soleur/test/regenerate-shard-manifest.test.sh	knowledge-base/engineering/operations/runbooks
