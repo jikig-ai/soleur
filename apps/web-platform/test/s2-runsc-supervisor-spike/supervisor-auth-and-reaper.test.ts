@@ -1012,17 +1012,29 @@ describe("S2 Phase 2 — Guard 2 Chokepoint, Atomic State, & Union-Sweep Reconci
       const second = await daemon.handleLaunchRequest(peer, makeReq("jti-kf-3"));
       expect(second.ok).toBe(true);
 
-      // Even if backend.reap() throws, reapSession releases the slot and cleans state/bundle.
+      // When backend.reap() throws, reapSession fails closed: admission slot stays held and
+      // phase="reaping" tombstone + bundle remain intact until a retry succeeds.
       const origReap = backend.reap.bind(backend);
       backend.reap = async () => {
         throw new Error("simulated reap failure");
       };
       await expect(daemon.reapSession(second.sessionId ?? "")).rejects.toThrow(/simulated reap failure/);
+      const blockedDuringFailedReap = await daemon.handleLaunchRequest(peer, makeReq("jti-kf-blocked"));
+      expect(blockedDuringFailedReap.ok).toBe(false);
+      expect(blockedDuringFailedReap.code).toBe("admission_cap_reached");
+      expect(fs.readdirSync(stateDir).length).toBe(1);
+      expect(fs.readFileSync(path.join(stateDir, `${second.sessionId}.json`), "utf8")).toContain(
+        '"phase":"reaping"',
+      );
+      expect(fs.readdirSync(bundleRoot).length).toBe(1);
+
+      // Once backend.reap() recovers, retry reapSession cleans state/bundle and frees the slot.
       backend.reap = origReap;
+      await daemon.reapSession(second.sessionId ?? "");
       expect(fs.readdirSync(stateDir).length).toBe(0);
       expect(fs.readdirSync(bundleRoot).length).toBe(0);
 
-      // Slot is free after throwing reap, and shutdown() rejects subsequent launches fail-closed.
+      // Slot is free after successful reap, and shutdown() rejects subsequent launches fail-closed.
       const third = await daemon.handleLaunchRequest(peer, makeReq("jti-kf-4"));
       expect(third.ok).toBe(true);
       await daemon.shutdown();

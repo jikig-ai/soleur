@@ -720,6 +720,7 @@ export class S2SupervisorDaemon {
 
       let tFsyncDone = tAuthDone;
       let cancelledRecord: SupervisorStateRecord | null = null;
+      let launchReachedBackend = false;
 
       try {
         // Write durable atomic state BEFORE creating bundle or calling backend.launch().
@@ -729,6 +730,7 @@ export class S2SupervisorDaemon {
         if (isCallerGone()) {
           cancelledRecord = launchingRecord;
         } else {
+          launchReachedBackend = true;
           await this.opts.backend.launch({
             sessionId: newSessionId,
             containerId,
@@ -812,7 +814,9 @@ export class S2SupervisorDaemon {
       if (sessionId !== null) {
         this.inFlightLaunches.delete(sessionId);
         this.launchCancelRequested.delete(sessionId);
-        if (!launchPromoted) {
+        // Only drop the admission slot here if backend.launch() was never entered;
+        // once backend.launch() ran, reapSession() owns releasing the slot strictly after backend.reap() succeeds.
+        if (!launchPromoted && !launchReachedBackend) {
           this.activeSessions.delete(sessionId);
         }
       }
@@ -829,6 +833,11 @@ export class S2SupervisorDaemon {
   /**
    * Per-session serialized reap via `inFlightReaps` map — eliminates concurrent
    * disconnect vs. reconciler races.
+   *
+   * Fail-closed on `backend.reap()` failure: retains `record` (in `phase: "reaping"`) in
+   * `activeSessions` and preserves `${sessionId}.json` + `bundleDir` on disk so admission cap
+   * cannot fail open over a still-running container, retries stay executable, and startup
+   * reconciliation retains the durable tombstone.
    */
   async reapSession(
     sessionId: string,
@@ -843,31 +852,30 @@ export class S2SupervisorDaemon {
     const work = (async () => {
       this.clearWatcher(sessionId);
       const record = this.activeSessions.get(sessionId) ?? fallbackRecord;
-      try {
-        if (record) {
-          try {
-            await writeAtomicStateRecord(this.opts.stateDir, {
-              ...record,
-              phase: "reaping",
-            });
-          } catch {
-            // ignore if state dir already cleaned
-          }
-          await this.opts.backend.reap({
-            containerId: record.containerId,
-            scopeUnit: record.scopeUnit,
-          });
+      if (record) {
+        const reapingRecord: SupervisorStateRecord = {
+          ...record,
+          phase: "reaping",
+        };
+        this.activeSessions.set(sessionId, reapingRecord);
+        try {
+          await writeAtomicStateRecord(this.opts.stateDir, reapingRecord);
+        } catch {
+          // ignore if state dir already cleaned
         }
-      } finally {
+        await this.opts.backend.reap({
+          containerId: record.containerId,
+          scopeUnit: record.scopeUnit,
+        });
         this.activeSessions.delete(sessionId);
-        if (record && this.isBundleDirWithinRoot(record.bundleDir)) {
+        if (this.isBundleDirWithinRoot(record.bundleDir)) {
           await fsp.rm(record.bundleDir, { recursive: true, force: true }).catch(() => undefined);
         }
-        if (STRICT_IDENTIFIER_RE.test(sessionId)) {
-          await fsp
-            .rm(path.join(this.opts.stateDir, `${sessionId}.json`), { force: true })
-            .catch(() => undefined);
-        }
+      }
+      if (STRICT_IDENTIFIER_RE.test(sessionId)) {
+        await fsp
+          .rm(path.join(this.opts.stateDir, `${sessionId}.json`), { force: true })
+          .catch(() => undefined);
       }
     })().finally(() => {
       this.inFlightReaps.delete(sessionId);
@@ -1055,7 +1063,7 @@ export class S2SupervisorDaemon {
             // Launch/promotion still in flight: signal cancellation and let
             // handleLaunchRequestInternal execute the single authoritative reap.
             this.launchCancelRequested.add(sessionId);
-          } else {
+          } else if (!this.shuttingDown) {
             void this.reapSession(sessionId).catch(() => undefined);
           }
         }
@@ -1070,16 +1078,18 @@ export class S2SupervisorDaemon {
     for (const sessionId of this.inFlightLaunches) {
       this.launchCancelRequested.add(sessionId);
     }
+    for (const sessionId of [...this.watchers.keys()]) {
+      this.clearWatcher(sessionId);
+    }
     if (this.server) {
       await this.server.close();
       this.server = null;
     }
-    for (const sessionId of [...this.watchers.keys()]) {
-      this.clearWatcher(sessionId);
+    this.connToSession.clear();
+    while (this.inFlightLaunchPromises.size > 0 || this.inFlightReaps.size > 0) {
+      await Promise.allSettled([...this.inFlightLaunchPromises, ...this.inFlightReaps.values()]);
     }
-    await Promise.allSettled([...this.inFlightLaunchPromises, ...this.inFlightReaps.values()]);
     this.inFlightLaunchConns.clear();
     this.disconnectedConns.clear();
-    this.connToSession.clear();
   }
 }

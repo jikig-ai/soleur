@@ -779,18 +779,48 @@ describe("S2 Phase 3 — systemd-scope builders, runsc-pin guards, ADR-122 audit
     expect(probeRes.measurement.cutShortResetVerified).toBe(true);
     expect(probeRes.measurement.droppedDeltas).toBe(0);
 
-    const ser = serializeBridgeProbeReport({
+    const emptyReasons: string[] = [];
+    const baseProbeReport = {
       schemaVersion: S2_BRIDGE_PROBE_SCHEMA_VERSION,
       runId: "s2-probe-unit",
       recordedAtUtc: "2026-12-29T12:00:00.000Z",
-      bus: "user",
+      bus: "user" as const,
       bindsToService: null,
       claudeBinPresent: false,
       brokerSwapsVerified: true,
       passed: true,
-      failureReasons: [],
-      udsNativeArm: probeRes.measurement,
-    });
+      failureReasons: emptyReasons,
+      udsNativeArm: {
+        ...probeRes.measurement,
+        p50Ms: 1.0,
+        incP95Ms: 2.0,
+        brokeredP95Ms: 5.0,
+      },
+    };
+    const ser = serializeBridgeProbeReport(baseProbeReport);
     expect(createHash("sha256").update(ser.canonicalJson, "utf8").digest("hex")).toBe(ser.sha256);
+
+    // Negative cross-field invariants on S2_BRIDGE_PROBE_REPORT_SCHEMA.
+    expect(() =>
+      serializeBridgeProbeReport({
+        ...baseProbeReport,
+        passed: true,
+        failureReasons: ["contradictory"],
+      }),
+    ).toThrow(/passed must equal/);
+    expect(() =>
+      serializeBridgeProbeReport({
+        ...baseProbeReport,
+        passed: true,
+        udsNativeArm: { ...baseProbeReport.udsNativeArm, brokeredP95Ms: 99 },
+      }),
+    ).toThrow(/S2-8 latency bounds/);
+    expect(() =>
+      serializeBridgeProbeReport({
+        ...baseProbeReport,
+        passed: false,
+        failureReasons: [""],
+      }),
+    ).toThrow();
   });
 });

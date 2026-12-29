@@ -67,7 +67,7 @@ export const S2_BRIDGE_PROBE_REPORT_SCHEMA = z
     claudeBinPresent: z.boolean(),
     brokerSwapsVerified: z.boolean(),
     passed: z.boolean(),
-    failureReasons: z.array(z.string().max(256)),
+    failureReasons: z.array(z.string().min(1).max(256)),
     udsNativeArm: S2_8_BRIDGE_ARM_SCHEMA.extend({ bridgeKind: z.literal("uds-native") }),
   })
   .superRefine((val, ctx) => {
@@ -81,14 +81,20 @@ export const S2_BRIDGE_PROBE_REPORT_SCHEMA = z
     if (
       val.passed &&
       (!val.brokerSwapsVerified ||
+        val.udsNativeArm.turnsCompleted < 1 ||
+        val.udsNativeArm.totalDeltas < 1 ||
         val.udsNativeArm.droppedDeltas !== 0 ||
         !val.udsNativeArm.cutShortResetVerified ||
-        val.udsNativeArm.sampleMemory !== false)
+        val.udsNativeArm.sampleMemory !== false ||
+        val.udsNativeArm.p50Ms > S2_THRESHOLDS.s2_8.maxP50Ms ||
+        val.udsNativeArm.incP95Ms > S2_THRESHOLDS.s2_8.maxBrokerHopIncP95Ms ||
+        val.udsNativeArm.brokeredP95Ms > S2_THRESHOLDS.s2_8.maxTotalBrokeredP95Ms)
     ) {
       ctx.addIssue({
         code: "custom",
         path: ["passed"],
-        message: "passed=true requires brokerSwapsVerified, 0 droppedDeltas, cutShortResetVerified, and sampleMemory=false",
+        message:
+          "passed=true requires brokerSwapsVerified, >=1 turn/delta, 0 droppedDeltas, cutShortResetVerified, sampleMemory=false, and S2-8 latency bounds",
       });
     }
   });
@@ -364,7 +370,7 @@ async function main(): Promise<number> {
 
   if (!cli.runscPath || !cli.benchDir) {
     process.stderr.write(
-      "Usage: run-s2-cpx32-conformance.ts --runsc <path> --bench-dir <block-backed-dir> [--run-id <id>] [--bus user|system] [--out <file>]\n",
+      "Usage: run-s2-cpx32-conformance.ts --runsc <path> --bench-dir <block-backed-dir> [--run-id <id>] [--bus user|system] [--binds-to-service <unit>] [--claude-bin <path>] [--out <file>]\n",
     );
     return S2_EXIT_CODES.CONFIG_OR_STORAGE_GUARD_FAIL;
   }
