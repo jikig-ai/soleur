@@ -25,7 +25,7 @@ A CPO-grade interactive workshop for defining and operationalizing product roadm
 | `product-roadmap validate` | **Read-only** drift report: reconcile `roadmap.md` Current State counts against live GitHub milestones. Never writes. |
 | `product-roadmap next` | **Read-only** advisory: report the next action for the live phase, chosen from its frontier; `next --frontier` lists the whole frontier. |
 
-**Dispatch.** Strip `--headless` from `$ARGUMENTS` first. If the first remaining token is `validate` or `next`, run that sub-command below and STOP — do **not** run the workshop. Otherwise, skip to **Roadmap Context** and run the workshop. Both sub-commands are strictly read-only (they never edit `roadmap.md` or GitHub). The `cron-roadmap-review.ts` Inngest cron is the sole *automated* writer, via reviewed fix PRs; the interactive workshop is the only other writer (ADR-033 / ADR-054).
+**Dispatch.** Strip `--headless` from `$ARGUMENTS` first. If the first remaining token is `validate` or `next`, run that sub-command below and STOP — do **not** run the workshop. Otherwise, skip to **Roadmap Context** and run the workshop. Both sub-commands are strictly read-only (they never edit `roadmap.md` or GitHub). The automated writers are the `cron-roadmap-review.ts` and `cron-growth-audit.ts` Inngest crons; the interactive workshop is the other writer. None of them updates the `## Current State` count cells.
 
 ### Sub-command: validate
 
@@ -37,7 +37,7 @@ Run the shared module ([roadmap-reconcile.sh](./scripts/roadmap-reconcile.sh)) f
 bash "${CLAUDE_PLUGIN_ROOT}/skills/product-roadmap/scripts/roadmap-reconcile.sh" validate
 ```
 
-It prints `STALE_STATUS` / `MISSING_ISSUE` / `EMPTY_MILESTONE` verdicts (the same vocabulary the roadmap-review cron uses). Exit 1 means drift: relay the report verbatim. Exit 2 means the milestones could not be fetched: relay stderr and do not suggest the cron. Exit 64 is a usage error. When drift is found, the report already names the remediation — trigger the roadmap-review cron (`soleur:trigger-cron cron/roadmap-review.manual-trigger`), which opens a reviewed PR. Do **not** edit `roadmap.md` from this skill.
+It prints `STALE_STATUS` / `MISSING_ISSUE` / `EMPTY_MILESTONE` verdicts (the same vocabulary the roadmap-review cron uses). Exit 1 means drift: relay the report verbatim. Exit 2 means the check could not run (roadmap unreadable or without countable Phase rows, milestones not fetched, or the reconcile failed): relay stderr. Exit 64 is a usage error. When drift is found, the remediation is a separate, human-reviewed roadmap PR that corrects the counts; no automated job updates them. Do **not** edit `roadmap.md` from this skill.
 
 ### Sub-command: next
 
@@ -273,6 +273,8 @@ depends_on:
 **Required sections:** Strategic Themes, Phases (each with a feature table linking issues via `#N` and exit criteria gates), then `## Not Yet Specified` and `## Out of Scope` after Post-MVP / Later. Write those two as bullet lists, never tables: every roadmap table row is expected to carry an issue (the roadmap-review cron's integrity rule), and a Not Yet Specified entry has none. When updating an existing roadmap, keep their intro text as it is; when writing a new one, open `## Not Yet Specified` with a short paragraph naming the four places (see **Where Work Lives on the Roadmap**) and saying that work in none of them, with no issue, was forgotten. Give each section the empty-state line while it has no entries. Include a `Generated: YYYY-MM-DD` footer listing source artifacts.
 
 If updating an existing roadmap, merge workshop decisions into the existing structure. Preserve content the user did not explicitly change.
+
+**Status lines come from the source's decision text, not its title.** Before writing a row's status, read the ADR's decision section (for an issue with no decision section: its body, its latest comment whose `author_association` is OWNER, MEMBER or COLLABORATOR, and the linked PR's merged state; never the title) and carry its qualifiers: what it does *not* decide, the open issue that owns production rollout, draft or counsel status, and flag names (`git grep -n` the flag's code key and spell it as the code does; read its default with `soleur:flag-list`). For rows left unchanged, still check their flag names and cited states, and raise a mismatch with the founder instead of preserving it (in headless mode, list each mismatch under the manual-review note instead of asking). `validate` checks milestone counts, not sentence meaning. The roadmap review cron (`cron-roadmap-review.ts`) does not load this skill; it carries a reduced form of this rule as its STATUS TEXT RULE (committed ADR text and structured fields only, because issue text is untrusted there). **Why:** PR #12899 — most of 14 P1/P2 findings were true-but-incomplete status lines, three more came in the correction round. See `knowledge-base/project/learnings/2026-11-18-a-roadmap-status-line-kept-the-headline-and-dropped-the-qualifier.md`.
 
 **Commit the artifact:**
 

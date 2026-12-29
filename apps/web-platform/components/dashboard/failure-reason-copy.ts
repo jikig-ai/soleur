@@ -13,8 +13,11 @@
 // Record<FailureReason, ...>` catches a missing row at `tsc` time.
 
 import type { FailureReason } from "@/lib/failure-reason";
+import { PER_SPAWN_COST_CEILING_CENTS } from "@/lib/leader-loop-constants";
 
 export type { FailureReason };
+
+const PER_SPAWN_COST_CEILING_LABEL = `$${(PER_SPAWN_COST_CEILING_CENTS / 100).toFixed(2)}`;
 
 export interface FailureReasonRow {
   /**
@@ -69,12 +72,11 @@ export const FAILURE_REASON_COPY: Record<FailureReason, FailureReasonRow> = {
   // PR-B reasons.
   byok_cap_exceeded: {
     copy:
-      "BYOK cap reached. Raise your cap in Settings → BYOK → Raise Cap, then re-click Spawn.",
+      "Hourly BYOK spend limit reached — new runs are paused (any turn already in progress still bills to your Anthropic account). Adjust your limit in Settings → BYOK, select Resume to clear the pause, then start a fresh run.",
     retryEligible: false,
   },
   cost_ceiling_exceeded: {
-    copy:
-      "Per-spawn cost ceiling ($2.00) reached. The partial artifact is preserved — Undo to remove it.",
+    copy: `Per-run spend limit (${PER_SPAWN_COST_CEILING_LABEL}) reached — no further turns were started (the turn that tripped the limit still bills to your Anthropic account). Use Undo to remove any partial artifact.`,
     retryEligible: false,
   },
   byok_lease_unavailable: {
@@ -132,26 +134,26 @@ export const FAILURE_REASON_COPY: Record<FailureReason, FailureReasonRow> = {
     retryEligible: false,
   },
   cancelled_by_operator: {
-    // Per AC10 + M5 — surface the in-flight turn cost so the operator
-    // isn't surprised by non-zero spend on "Stopped". The actual cost is
-    // injected by the consumer (see today-card.tsx state-matrix row).
+    // Per AC10 + M5 + OD-08 (#14514) — surface the in-flight turn billing
+    // consequence so the operator isn't surprised by non-zero spend on
+    // "Stopped".
     copy:
-      "Stopped. The current turn finished before stopping. Undo any artifacts below.",
+      "Stopped. The in-flight turn finished before stopping and still bills to your Anthropic account. Undo any artifacts below.",
     retryEligible: false,
   },
   // feat-l5-runaway-guard PR-A reasons.
   run_paused: {
-    // The founder's account is paused (a cost cap tripped earlier). No
-    // spend on this attempt. Recovery is out-of-band: clear the pause.
+    // The founder's account is paused (a spending limit tripped earlier). No
+    // spend on this attempt. Recovery is out-of-band: select Resume.
     copy:
-      "Your account is paused because a spending cap was reached earlier. Clear the pause from the halt banner to start a fresh run.",
+      "New runs are paused because a spending limit was reached earlier. Select Resume (or clear the pause from the halt banner) to start a fresh run.",
     retryEligible: false,
   },
   cap_check_unavailable: {
     // A transient budget-check failure — NOT a budget breach (P2-H). Honest
-    // copy: temporary, try again shortly.
+    // copy: temporary, blocked as a precaution, try again shortly.
     copy:
-      "We couldn't check your spending against your cap due to a temporary issue, so the run was stopped as a precaution. Try again in a moment.",
+      "We couldn't verify your spend against your spending limit due to a temporary issue, so this run was blocked as a precaution. Try again in a moment.",
     retryEligible: false,
   },
 };

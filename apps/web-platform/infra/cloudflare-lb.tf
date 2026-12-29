@@ -6,15 +6,18 @@
 # cf-lb-a-record-gaplessness-verify.md (Verdict conditions 1-4, HARD BLOCKERS B1-B3).
 #
 # HARD BLOCKERS:
-#   B1 fallback_pool_id = web-1 pool (so a disabled LB degrades to web-1, not NXDOMAIN).
-#   B2 web-2 is a gated pool member (weight = var.web2_lb_weight, default 1 = serving, live
-#      since the 2026-11-08 serve flip, #12167): the 0→1 flip rode the ga-pool-update serve arm
-#      behind the §(c) gate chain + runtime-bind probe. DRAIN is an explicit act: ga-pool-update
-#      mode=drain passes -var=web2_lb_weight=0, and ga-overlay passes the same 0 so a fresh GA3 create
-#      stays drained (ga-overlay is create-only: it cannot drain a live pool).
+#   B1 fallback_pool_id = this same pool (an unhealthy or unknown pool is still tried). A DISABLED LB falls
+#      back to the A record instead; a disabled pool does not.
+#   B2 web-2 is a gated pool member (weight = var.web2_lb_weight, default 0 = drained, #12983): a fresh
+#      GA3 create lands it drained by default AND by ga-overlay's explicit -var=web2_lb_weight=0. The 0→1
+#      flip is the ga-pool-update serve arm only, behind the §(c) gate chain + runtime-bind probe, and
+#      ends with a PR that sets the default to 1. ga-pool-update mode=drain passes an explicit 0
+#      (ga-overlay cannot drain a live pool: it admits a pool update only beside an LB create).
 #   B3 relay-is-safety: LB weight must not be flipped to web-2 before owner-side relay active.
 #
-# Zone plan is Free Website; Load Balancing is a separately-billed add-on (~$5/mo, approved).
+# Zone plan is Free Website; Load Balancing is a separately-billed add-on (bought 2026-11-29 on the
+# Soleur account, 2 endpoints; expenses.md). Never add a third endpoint without a money decision.
+# All four resources are on since #12983 and counted, so every plan address carries [0] (cf-lb-overlay-gate.sh).
 # Applied via cf-lb-overlay.yml `ga-overlay` arm (R2 backend serializer; the parent
 # apply's -target allow-list deliberately excludes this trio) — never laptop-local apply.
 # UPDATE semantics ride the `ga-monitor-fix` / `ga-pool-update` arms (same gating).
@@ -46,8 +49,11 @@
 # SNI, so the handshake does not depend on it.
 #
 # Rollback is a revert PR plus the `ga-monitor-fix` arm (http/:80, graded by cf_lb_gate_ga_monitor_update).
-# Traffic is not at risk either way: both origins serve (web-2 is weight 1) and the B1 fallback serves web-1 if every origin reads down.
+# web-2 is drained at weight 0. What that does not promise (in-pool retries, a pool with only web-2 healthy, an
+# all-unhealthy or cold pool) is in the ADR-068 addendum 2026-11-29.
 resource "cloudflare_load_balancer_monitor" "web" {
+  count = var.cf_load_balancing_enabled ? 1 : 0
+
   account_id       = var.cf_account_id
   type             = "https"
   port             = 443
@@ -89,17 +95,19 @@ locals {
 }
 
 resource "cloudflare_load_balancer_pool" "web_1" {
+  count = var.cf_load_balancing_enabled ? 1 : 0
+
   account_id    = var.cf_account_id
   name          = "web-1"
   check_regions = ["WEU"]
-  # Fallback to itself so a disabled LB degrades to web-1, never NXDOMAIN (B1).
+  # B1: the LB names this pool as its own fallback. A disabled LB falls back to the A record (dns.tf).
   # (fallback_pool_id is set on the LB resource below.)
 
   # B2: gated member — weight 0 means health is still checked but no traffic is routed
-  # (provider drained semantic); weight 1 serves. var.web2_lb_weight DEFAULTS to 1
-  # (variables.tf) = live, so plans that do not name it are clean; DRAIN is an explicit
-  # -var=web2_lb_weight=0 (cf-lb-overlay `ga-pool-update mode=drain`; `ga-overlay` passes it for a fresh create), and the
-  # 0→1 flip rode `mode=serve` behind the §(c) gate chain + lb-weight-gate-with-marker.sh.
+  # (provider drained semantic); weight 1 serves. var.web2_lb_weight DEFAULTS to 0
+  # (variables.tf) = the shape a fresh create lands, so a plan that does not name it never serves web-2;
+  # cf-lb-overlay `ga-pool-update mode=drain` and `ga-overlay` pass the same 0 explicitly, and the
+  # 0→1 flip rides `mode=serve` behind the §(c) gate chain + lb-weight-gate-with-marker.sh.
   # lb-weight-gate.test.sh C.3/C.4 pin all of this (through local.web_lb_gate above).
   dynamic "origins" {
     for_each = var.web_hosts
@@ -120,7 +128,7 @@ resource "cloudflare_load_balancer_pool" "web_1" {
     policy = "random"
   }
 
-  monitor = cloudflare_load_balancer_monitor.web.id
+  monitor = cloudflare_load_balancer_monitor.web[0].id
 
   latitude  = 0
   longitude = 0
@@ -142,6 +150,8 @@ resource "cloudflare_load_balancer_pool" "web_1" {
 # `load_balancing_health_alert` IS in the account's available_alerts (unlike the
 # http_alert_* Enterprise types documented at uptime-alerts.tf).
 resource "cloudflare_notification_policy" "web_lb_health" {
+  count = var.cf_load_balancing_enabled ? 1 : 0
+
   account_id  = var.cf_account_id
   name        = "GA LB pool health (app.soleur.ai)"
   description = "Alert when the GA load balancer's web pool or any origin reports unhealthy (ADR-068 §(b))"
@@ -149,7 +159,7 @@ resource "cloudflare_notification_policy" "web_lb_health" {
   enabled     = true
 
   filters {
-    pool_id      = [cloudflare_load_balancer_pool.web_1.id]
+    pool_id      = [cloudflare_load_balancer_pool.web_1[0].id]
     event_source = ["pool", "origin"]
     # new_health is ["Unhealthy"] only — the documented vocabulary for
     # load_balancing_health_alert is {Unhealthy, Healthy} (CF docs; the shipped
@@ -168,19 +178,21 @@ resource "cloudflare_notification_policy" "web_lb_health" {
 # The Load Balancer itself, overlaid on app.soleur.ai. The retained A record
 # (cloudflare_record.app in dns.tf) stays as the automatic fallback for a disabled LB.
 resource "cloudflare_load_balancer" "app" {
+  count = var.cf_load_balancing_enabled ? 1 : 0
+
   zone_id = var.cf_zone_id
   name    = "app.soleur.ai"
   # default_pool_ids contains ONLY web-1's pool; web-2 rides inside it as a gated member (B2).
-  default_pool_ids = [cloudflare_load_balancer_pool.web_1.id]
-  fallback_pool_id = cloudflare_load_balancer_pool.web_1.id
+  default_pool_ids = [cloudflare_load_balancer_pool.web_1[0].id]
+  fallback_pool_id = cloudflare_load_balancer_pool.web_1[0].id
   steering_policy  = "off" # pool-level knob; one default pool — origin selection lives in the pool's origin_steering
   proxied          = true
 
   session_affinity = "none"
 
-  # NOTE: this description is deliberately stale (web-2 has served at weight 1 since the 2026-11-08 serve flip):
-  # editing an attribute value plans a standing in-place LB update, so it changes together with an intended
-  # `ga-pool-update` apply (follow-up issue: stale web-2 weight-0 wording).
+  # NOTE: the weight statement is true for the fresh drained create (#12983); the issue number in the value is
+  # stale (#12986 owns the serve). Editing an attribute value plans a standing in-place LB update, so it changes
+  # together with an intended `ga-pool-update` apply (#12437).
   description = "ADR-068 §(b) multi-host GA overlay (web-2 drained at weight 0 until the #6027 window flip)"
 }
 

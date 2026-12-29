@@ -40,6 +40,7 @@ const deps = (notifyRequested?: (id: string, workspaceId: string, expiresAt: str
     workspaceId: WORKSPACE_ID,
     repoSlug: "acme/repo",
     workspacePath: "/tmp/ws",
+    installationId: 1,
     grants: new ExecutionGrants(),
     isEnabled: async () => true,
     serviceClient: () => ({ rpc: async () => ({ data: null, error: null }) }),

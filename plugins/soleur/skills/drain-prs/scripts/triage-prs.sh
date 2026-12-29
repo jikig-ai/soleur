@@ -34,7 +34,7 @@
 # keeps today's reading too. Live mode calls the resolver for each non-draft PR with a failing
 # `test` row; --fixture mode never does unless CI_HEAD_VERDICT_BIN is set (a test seam). A resolver that cannot read prints
 # state=error (exit 3), outside the six whitelisted states, so it is ignored: a real red `test` is never softened by an outage.
-# `no-run` goes to ready-unarmed too, with a recovery that first asks whether another session is still inside wait-ready-run.
+# `no-run` goes to ready-unarmed too, with a recovery that first asks whether another session is still inside wait-ready-run or a queue wait.
 
 set -euo pipefail
 
@@ -167,7 +167,7 @@ CLASSIFIED="$(jq --argjson verdicts "$VERDICTS" '
       )
     }
     | if .tier == "parked" then . + { recovery: "held for the operator, do nothing here: the operator removes the parked label in the GitHub UI or their own terminal; a draft PR is the real hold (GitHub refuses to merge a draft)" } else . end
-    | if .tier == "ready-unarmed" then . + { recovery: "if no session is still inside wait-ready-run for it: gh pr ready --undo \(.number) && gh pr ready \(.number)  (user token, never GITHUB_TOKEN), then re-run the whole ship step 6 block (read ready-count first, arm only after wait-ready-run exits 0)" } else . end
+    | if .tier == "ready-unarmed" then . + { recovery: "if no session is still inside wait-ready-run, or (PR BEHIND) a Phase 7 queue wait, for it: gh pr ready --undo \(.number) && gh pr ready \(.number)  (user token, never GITHUB_TOKEN), then re-run the whole ship step 6 block (read ready-count first, arm only after wait-ready-run exits 0)" } else . end
   ]' <<<"$PR_JSON")"
 
 # --- Emit -------------------------------------------------------------------

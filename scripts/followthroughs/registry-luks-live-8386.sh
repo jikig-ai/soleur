@@ -296,11 +296,11 @@ if [[ -z "$RAWOUT" ]]; then
   exit 2
 fi
 
-# MIRRORS zot_envelope_anchor (scripts/lib/zot-telemetry-parse.sh). NOT sourced, for the
-# mechanical reason zot-fill-rate-7341.sh and zot-last-err-redact-7500.sh both record: the
-# library's `zot_trusted_region` cuts to END OF LINE, which on a JSONEachRow row also removes the
-# closing `"}` so the row no longer decodes. The invariants are mirrored post-decode below, each
-# labelled with the library function it mirrors.
+# MIRRORS zot_envelope_anchor (scripts/lib/zot-telemetry-parse.sh). NOT sourced: the library's
+# line-oriented `zot_trusted_region` cuts to END OF LINE, which on a JSONEachRow row also removes
+# the closing `"}` so the row no longer decodes, and its JSON-aware form `zot_samples_json`
+# (#10463) emits only `<epoch> <pcent>`, not the store_* fields this probe reads. The invariants
+# are mirrored post-decode below, each labelled with the library function it mirrors.
 #
 # WHY THE ANCHOR IS LOAD-BEARING. `--grep SOLEUR_ZOT_DISK` compiles to an UNANCHORED
 # `raw LIKE '%…%'` over a source every host multiplexes into, and the library's header records

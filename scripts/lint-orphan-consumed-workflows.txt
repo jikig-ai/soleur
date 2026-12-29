@@ -3,11 +3,14 @@
 .github/workflows/apply-git-data-root-key.yml
 .github/workflows/apply-github-infra.yml
 .github/workflows/apply-web-platform-infra.yml
+.github/workflows/bastion-host-create.yml
+.github/workflows/bastion-host-replace.yml
 .github/workflows/board-status-sync.yml
 .github/workflows/build-inngest-bootstrap-image.yml
 .github/workflows/build-inngest-config-bundle.yml
 .github/workflows/cancel-superseded-pr-runs.yml
 .github/workflows/cf-lb-overlay.yml
+.github/workflows/cf-sandbox-trial.yml
 .github/workflows/check-inngest-bootstrap-build.yml
 .github/workflows/ci.yml
 .github/workflows/cla-evidence-timestamp.yml
@@ -16,9 +19,10 @@
 .github/workflows/cutover-inngest.yml
 .github/workflows/deploy-docs.yml
 .github/workflows/diagnose-inngest-verify.yml
-.github/workflows/egress-injector-spike.yml
+.github/workflows/egress-chain-measure.yml
 .github/workflows/gdpr-gate-self-test.yml
 .github/workflows/git-data-cutover.yml
+.github/workflows/git-data-host-reboot.yml
 .github/workflows/git-data-rung2-rehearsal.yml
 .github/workflows/image-cve-scan.yml
 .github/workflows/image-cve-verdict.yml
@@ -52,6 +56,7 @@
 .github/workflows/scheduled-zot-restart-loop.yml
 .github/workflows/secret-scan.yml
 .github/workflows/shard-balance-watch.yml
+.github/workflows/shell-launch-smoke.yml
 .github/workflows/validate-vector-config.yml
 .github/workflows/vendor-pin-verify.yml
 .github/workflows/wallclock-p90-watch.yml

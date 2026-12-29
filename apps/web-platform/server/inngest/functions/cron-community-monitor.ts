@@ -1170,7 +1170,7 @@ export async function cronCommunityMonitorHandler({
               // The author gate for a PATCH target is the App's `<slug>[bot]` login,
               // resolved from the authoritative source (GET /app via getAppSlug), not
               // from a build-time env default: a wrong login fails open to a duplicate.
-              const appLogin = `${await getAppSlug()}[bot]`;
+              const appLogin = `${await getAppSlug("ops")}[bot]`;
               return await upsertDigestIssue({
                 octokit,
                 owner: REPO_OWNER,

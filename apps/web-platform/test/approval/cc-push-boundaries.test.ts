@@ -25,7 +25,8 @@ vi.mock("@/server/observability", () => ({ warnSilentFallback: vi.fn(), reportSi
 
 import { createCanUseTool, type CanUseToolContext } from "@/server/permission-callback";
 import { APPROVAL_UNAVAILABLE_DENY } from "@/server/approval/gate-flow";
-import { canonicalizeAction, computeActionHash } from "@/server/approval/canonical";
+import { canonicalizeAction } from "@/server/approval/canonical";
+import { computeActionHash } from "@/server/approval/hash-key";
 import { createApprovalGateDeps } from "@/server/approval/gate";
 import type { ApprovalGateDeps } from "@/server/approval/gate-types";
 import { ExecutionGrants } from "@/server/approval/grants";
@@ -93,6 +94,7 @@ describe("(c) conversation B cannot consume conversation A's approved row", () =
       workspaceId: WORKSPACE_ID,
       repoSlug: "example-org/example-repo",
       workspacePath: "/tmp/ws",
+      installationId: 1,
       grants: new ExecutionGrants(),
       serviceClient: () => ({ rpc }),
     });

@@ -1,5 +1,7 @@
 import { describe, test, expect } from "vitest";
-import { readFileSync, existsSync, readdirSync } from "node:fs";
+import { readFileSync, existsSync, readdirSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { spawnSync } from "node:child_process";
 import path from "node:path";
 import {
   escapeRegExp,
@@ -56,6 +58,13 @@ const VARIABLES_PATH = path.join(
   REPO_ROOT,
   "apps/web-platform/infra/variables.tf",
 );
+
+// The pull_request plan's inert -var-file fixture (#13461); the tfvars walk exempts it by identity only.
+const PR_PLAN_INERT_FIXTURE = "apps/web-platform/infra/tests/pr-plan-inert.tfvars";
+// The tfvars walk's ONLY exemption: exact path identity, and only while the file names no origin-TLS variable.
+function isInertFixtureExempt(rel: string, content: string): boolean {
+  return rel === PR_PLAN_INERT_FIXTURE && !/enable_origin_tls_/i.test(content);
+}
 
 const RESOURCE_NAME = "seo_config_settings";
 const RESOURCE_ADDRESS = `cloudflare_ruleset.${RESOURCE_NAME}`;
@@ -359,70 +368,25 @@ describe("seo-config-rules.tf Email Obfuscation Configuration Rule guard", () =>
     }
   });
 
-  // Without a REACHABLE import block Terraform CREATES this resource, and
-  // creating a zone entrypoint that already exists replaces its whole rule list.
-  //
-  // Every assertion here is mutation-motivated: an earlier version checked only
-  // that an `import {` block existed mentioning the resource, plus that the
-  // ruleset ID appeared somewhere in the file. Three independent reviewers
-  // showed that version stayed 10/10 green while the import was disabled
-  // (`for_each = toset([])`), inverted, stripped of its `provider`, or switched
-  // to the v5 `zones/` prefix — i.e. it pinned the block's EXISTENCE and never
-  // its EFFECT.
-  test("the import block is present, reachable, and correctly addressed", () => {
-    const body = importBlockBody();
-    expect(body, "no import block found in seo-config-rules.tf").toBeTruthy();
-
-    // Addressed at this resource.
-    expect(body).toMatch(
-      new RegExp(`to\\s*=\\s*${escapeRegExp(RESOURCE_ADDRESS)}`),
-    );
-
-    // REACHABLE: the gate must actually consume the variable, and the truthy
-    // branch must be the non-empty set. `for_each = toset([])` is the mutation
-    // that silently restores the create-instead-of-import path.
-    expect(
-      body,
-      "for_each must consume var.adopt_seo_config_entrypoint",
-    ).toMatch(/for_each\s*=\s*var\.adopt_seo_config_entrypoint\s*\?/);
-    expect(
-      body,
-      'the truthy branch must be the NON-empty set (toset(["adopt"]))',
-    ).toMatch(
-      /var\.adopt_seo_config_entrypoint\s*\?\s*toset\(\[\s*"adopt"\s*\]\)\s*:\s*toset\(\[\s*\]\)/,
-    );
-
-    // Explicit provider. Not required — an import block inherits its target
-    // resource's provider (measured: with this line removed and the default
-    // provider's token replaced by garbage, the plan still reported `1 to
-    // import`) — but pinned so it cannot be dropped silently.
-    expect(body).toMatch(/provider\s*=\s*cloudflare\.rulesets/);
-
-    // SINGULAR `zone/`. The v5/plural `zones/` form is what the provider's
-    // published docs show, and on v4 it silently routes to the ACCOUNT path and
-    // reports `Authentication error (10000)` — an error that names
-    // authentication and sends you re-probing a credential that is fine.
-    expect(body, "import ID must use the v4 singular `zone/` prefix").toMatch(
-      new RegExp(
-        `id\\s*=\\s*"zone/\\$\\{var\\.cf_zone_id\\}/${ADOPTED_RULESET_ID}"`,
-      ),
-    );
+  // #12931 (ADR-329): the entrypoint this resource used to ADOPT (a21ac79d…) lives in the OLD
+  // zone, which moved to the Soleur account on 2026-11-18. An import of it now reads an id that
+  // the new zone does not have, so the block is gone: Terraform created the entrypoint in the new
+  // zone in the #12931 migration's `redirects-dns` phase. These are tombstones — each fails if
+  // the old-zone adoption comes back in any form.
+  test("no import block remains in seo-config-rules.tf (the adopted entrypoint was old-zone)", () => {
+    expect(importBlockBody(), "an import block reappeared in seo-config-rules.tf").toBeNull();
   });
 
-  // The gate exists so the credential-free `terraform test` leg can opt out —
-  // `mock_provider` does NOT mock import blocks, so Terraform issues a real API
-  // read even under test. That escape hatch is only safe while the default is
-  // true. Declared in variables.tf, not here (50 of 51 root vars live there).
-  test("entrypoint adoption defaults to true", () => {
+  test("the old-zone entrypoint id appears in no live HCL under apps/web-platform/infra/", () => {
+    const hits = infraTerraformFiles().filter((f) =>
+      stripHclComments(readFileSync(f, "utf-8")).includes(ADOPTED_RULESET_ID),
+    );
+    expect(hits, "the old-zone ruleset id is referenced outside comments").toEqual([]);
+  });
+
+  test("the adopt_seo_config_entrypoint gate is not declared", () => {
     const vars = stripHclComments(readFileSync(VARIABLES_PATH, "utf-8"));
-    const block = vars.match(
-      /variable\s+"adopt_seo_config_entrypoint"\s*\{[^}]*\}/,
-    )?.[0];
-    expect(
-      block,
-      "adopt_seo_config_entrypoint must be declared in variables.tf",
-    ).toBeTruthy();
-    expect(block).toMatch(/default\s*=\s*true/);
+    expect(vars).not.toMatch(/variable\s+"adopt_seo_config_entrypoint"/);
   });
 
   // Secondary assertions: strictly weaker than the exact-equality test above,
@@ -521,12 +485,35 @@ describe("seo-config-rules.tf origin-TLS cleanup tombstones (ADR-321 item 13)", 
         if (e.isDirectory()) {
           if (e.name !== ".terraform" && e.name !== "node_modules") walk(full);
         } else if (/(^|\.)(auto\.)?tfvars(\.json)?$/.test(e.name) || /\.auto\.tfvars(\.json)?$/.test(e.name)) {
-          offenders.push(path.relative(REPO_ROOT, full));
+          const rel = path.relative(REPO_ROOT, full);
+          // The one exemption is by file identity: the pull_request plan's inert fixture (#13461), and only while it
+          // names no origin-TLS variable. That suite (apps/web-platform/infra/pr-plan-inert-tfvars.test.sh) pins its read
+          // sites and its exact variable names (row 2), which is what catches a switch re-added under another name.
+          if (isInertFixtureExempt(rel, readFileSync(full, "utf-8"))) continue;
+          offenders.push(rel);
         }
       }
     };
     walk(dir);
-    expect(offenders, "a tfvars file could set enable_origin_tls_* without a Doppler change").toEqual([]);
+    expect(
+      offenders,
+      "a tfvars file could set enable_origin_tls_* without a Doppler change; exemptions are by identity only " +
+        "(isInertFixtureExempt), and each one must also join row 6a's set in apps/web-platform/infra/pr-plan-inert-tfvars.test.sh",
+    ).toEqual([]);
+  });
+
+  // Pins the exemption in both directions: the clean fixture is exempt (control), and no near-miss path or a fixture
+  // that names an origin-TLS variable is.
+  test.each([
+    [PR_PLAN_INERT_FIXTURE, 'app_url = "placeholder"', true],
+    [PR_PLAN_INERT_FIXTURE, "enable_origin_tls_strict = true", false],
+    [PR_PLAN_INERT_FIXTURE, "ENABLE_ORIGIN_TLS_STRICT = true", false],
+    ["apps/web-platform/infra/tests/other.tfvars", 'app_url = "placeholder"', false],
+    ["apps/web-platform/infra/tests/x.pr-plan-inert.tfvars", 'app_url = "placeholder"', false],
+    ["apps/web-platform/infra/pr-plan-inert.tfvars", 'app_url = "placeholder"', false],
+    ["apps/web-platform/infra/tests/pr-plan-inert.auto.tfvars", 'app_url = "placeholder"', false],
+  ])("tfvars exemption: isInertFixtureExempt(%s, %s) === %s", (rel, content, want) => {
+    expect(isInertFixtureExempt(rel, content)).toBe(want);
   });
 
   test("no workflow sets either switch (TF_VAR_enable_origin_tls_* or -var enable_origin_tls_*)", () => {
@@ -629,6 +616,10 @@ interface FixtureRule {
 // (also Added / Updated / Changed / Removed) describes what a document USED to say, so it is stripped (paren-depth
 // aware) before matching. A present-tense note such as the Last Updated line's "*(Section 11 now says …)*" is a live
 // claim and is matched like body text (verifier round).
+// Since #12742 the same rollback must ALSO set the ledger's sdk_url poll row (leg 2) back to cert_verification off,
+// which the lint then requires to carry an exception block. No such acceptance can be granted again on that leg: the
+// 2026-11-17 A7 record says a fallback to plaintext cannot be re-accepted, so a rollback needs a CLO ruling first. The
+// SDK POLL ROW guard below (sdkPollRowViolations) couples the row and sdk_url in both directions.
 const CERT_CLAIM =
   /verif(?:ies|ying) (?:our|the) (?:servers'|web hosts' origin ca) certificate|fulfilled as to the cloudflare-to-origin connection/g;
 const TLS_CLAIM =
@@ -713,22 +704,132 @@ function rollbackCouplingViolations(input: {
   return v;
 }
 
+// SDK POLL ROW guard (#12742 items 5 and 6). The ledger row for the dedicated host's sdk_url poll is selected by this
+// label prefix, never by index (other open PRs add ledger rows). Rewording the prefix reds this guard by design: the
+// ACs' jq selectors use the same string.
+const SDK_POLL_ROW_PREFIX = "dedicated inngest host -> web-platform app sdk_url poll";
+// The one URL whose hop 1 was measured (#12742 comment 7317031018). Identity, not "looks public": the rollback helper
+// sdkUrlIsPublic treats an unknown host as public, which is the safe direction there and the unsafe one here.
+const SDK_URL_MEASURED = "https://app.soleur.ai/api/inngest";
+type LedgerConnection = {
+  connection: string;
+  in_transit?: { cert_verification?: string; disclosed_as?: string; does_not_defend?: string; exception?: unknown };
+};
+
+function selectSdkPollRow(connections: LedgerConnection[]): LedgerConnection {
+  const hits = connections.filter((c) => c.connection.startsWith(SDK_POLL_ROW_PREFIX));
+  if (hits.length !== 1) {
+    throw new Error(`expected exactly one ledger row starting "${SDK_POLL_ROW_PREFIX}", found ${hits.length} (the prefix is shared with the plan's jq selectors)`);
+  }
+  return hits[0];
+}
+
+/**
+ * The row and the declared sdk_url agree in both directions. The label's "(<url>; ...)" slot must equal the declared
+ * sdk_url and the label must name no other target. A row claiming cert_verification on needs sdk_url to be exactly the
+ * measured URL; that URL needs the row on with no exception (the 2026-11-17 A7 record allows no new acceptance).
+ */
+function sdkPollRowViolations(input: { rowCert: string | null; rowHasException: boolean; rowLabel: string; sdkUrl: string }): string[] {
+  const v: string[] = [];
+  const slot = new RegExp(`^${escapeRegExp(SDK_POLL_ROW_PREFIX)} \\(([^;\\s)]+)[;)]`).exec(input.rowLabel)?.[1] ?? null;
+  if (slot !== input.sdkUrl) {
+    v.push(`sdk_url poll row label names ${slot ?? "no target"}, not the declared sdk_url "${input.sdkUrl}" -> put the declared sdk_url in the label's (...) slot`);
+  } else if (/https?:\/\/|10\.0\.1\.|127\.0\.0\.|localhost/.test(input.rowLabel.replace(slot, ""))) {
+    v.push(`sdk_url poll row label names a second target besides ${slot} -> drop it from the label (history belongs in tls)`);
+  }
+  if (input.rowCert === "on" && input.sdkUrl !== SDK_URL_MEASURED) {
+    v.push(`sdk_url poll row: cert_verification=on while inngest-host.tf sdk_url="${input.sdkUrl}" is not the measured ${SDK_URL_MEASURED} -> restore sdk_url, or set the row off (a CLO ruling first: no A7 acceptance is available)`);
+  }
+  if (input.sdkUrl === SDK_URL_MEASURED && (input.rowCert !== "on" || input.rowHasException)) {
+    v.push(`sdk_url poll row: sdk_url is the measured public URL but the row is cert_verification=${input.rowCert} with exception=${input.rowHasException} -> the leg is verified TLS; set it on with no exception`);
+  }
+  return v;
+}
+
+/**
+ * Hop 1 is measured for one CLI build and arch. When the pinned build moves (inngest.tf), the row must say so in
+ * does_not_defend with a tracker until hop 1 is re-taken; an arch the row was never measured on is always a violation.
+ */
+// The scope sentence is anchored positively ("Hop 1 is verified for Inngest ..."): a negated or hedged form has no such
+// stem. Mirrors SCOPE_STEM in tests/scripts/lib/inngest-replace-preflight.sh; the drift rows below run both readers.
+const HOP1_STEM = "Hop 1 is ";
+function hop1ScopeViolations(input: { doesNotDefend: string; pinnedVersion: string; pinnedArch: string }): string[] {
+  const all = [...input.doesNotDefend.matchAll(/verified for Inngest (v\d+\.\d+\.\d+) linux (amd64|arm64) only/g)];
+  if (all.length === 0) return ['sdk_url poll row does_not_defend lost its "verified for Inngest vX.Y.Z linux <arch> only" hop-1 scope sentence'];
+  if (all.length > 1) return [`sdk_url poll row does_not_defend carries ${all.length} hop-1 scope sentences; exactly one names the verified build`];
+  if (!input.doesNotDefend.includes(HOP1_STEM + all[0][0])) return [`sdk_url poll row's hop-1 scope sentence must read "${HOP1_STEM}${all[0][0]}"; a negated or hedged form verifies nothing`];
+  const m = all[0];
+  const v: string[] = [];
+  if (m[2] !== input.pinnedArch) v.push(`hop 1 measured on linux ${m[2]} but inngest_server_type derives ${input.pinnedArch} -> re-take hop 1 on ${input.pinnedArch} and update the row`);
+  if (m[1] !== input.pinnedVersion && !new RegExp(`#\\d+[^.]*${escapeRegExp(input.pinnedVersion)}|${escapeRegExp(input.pinnedVersion)}[^.]*#\\d+`).test(input.doesNotDefend)) {
+    v.push(`hop 1 measured for Inngest ${m[1]} but inngest.tf pins ${input.pinnedVersion} -> name ${input.pinnedVersion} and its tracker in does_not_defend, or re-take hop 1 and move the scope`);
+  }
+  return v;
+}
+
+/** Full-line shell/YAML comments removed; the wiring pins below must not be satisfiable by a comment. */
+const stripHashCommentLines = (src: string) => src.split("\n").filter((l) => !/^\s*#/.test(l)).join("\n");
+
+/**
+ * The declared sdk_url reaches the CLI through cloud-init and the bootstrap. Each hop is pinned so a hardcoded or
+ * extra URL cannot ride past the inngest-host.tf check: exactly one `"SDK_URL=${sdk_url}"` pass-through, exactly one
+ * `--sdk-url` (the unit's `@@SDK_URL@@`), no `-u` short flag on the launch line, and every bootstrap SDK_URL
+ * assignment is a loopback default (the web-host default and the diagnostic arm's closed port).
+ */
+/** A bootstrap SDK_URL value (quoted, optionally a ${SDK_URL:-default}) that parses to plain http on 127.0.0.1 with no userinfo; unparseable is not loopback. */
+function isLoopbackSdkUrl(raw: string): boolean {
+  const s = raw.replace(/^(["'])(.*)\1$/, "$2").replace(/^\$\{SDK_URL:-(.*)\}$/, "$1");
+  let u: URL;
+  try {
+    u = new URL(s);
+  } catch {
+    return false;
+  }
+  return u.protocol === "http:" && u.hostname === "127.0.0.1" && u.username === "" && u.password === "";
+}
+
+function sdkUrlWiringViolations(input: { hostTf: string; cloudInit: string; bootstrap: string }): string[] {
+  const v: string[] = [];
+  const tf = stripHclComments(input.hostTf);
+  const n = tf.match(/\bsdk_url\b/g)?.length ?? 0;
+  if (n !== 1) v.push(`inngest-host.tf: expected exactly one sdk_url token, found ${n}`);
+  const ci = stripHashCommentLines(input.cloudInit);
+  if ((ci.match(/SDK_URL=/g)?.length ?? 0) !== 1 || !ci.includes('"SDK_URL=${sdk_url}"')) {
+    v.push('cloud-init-inngest.yml: expected exactly one SDK_URL= and it must be "SDK_URL=${sdk_url}"');
+  }
+  if (/--sdk-url/.test(ci)) v.push("cloud-init-inngest.yml: a --sdk-url flag outside the bootstrap unit");
+  const bs = stripHashCommentLines(input.bootstrap).split("\n").filter((l) => !/^\s*log\s/.test(l));
+  const flags = bs.flatMap((l) => [...l.matchAll(/--sdk-url(?:=|\s+)(\S+)/g)].map((x) => x[1]));
+  if (flags.length !== 1 || flags[0] !== "@@SDK_URL@@") v.push(`inngest-bootstrap.sh: expected exactly one --sdk-url @@SDK_URL@@, found [${flags.join(", ")}]`);
+  if (bs.some((l) => /inngest start|@@BACKEND_FLAGS@@|BACKEND_FLAGS=/.test(l) && /(?:^|[\s'"])-u(?:[\s=]|$)/.test(l))) v.push("inngest-bootstrap.sh: a -u (sdk-url short flag) on the launch path");
+  for (const l of bs) {
+    // \b, not ^: an export/local/declare form reaches @@SDK_URL@@ too (INNGEST_SDK_URL= has no \b before SDK_).
+    // Every assignment on the line (a `; SDK_URL=...` tail is a second one), each parsed, not prefix-matched: a URL that
+    // starts with the loopback address can still name another host through its userinfo.
+    for (const a of l.matchAll(/\bSDK_URL=("[^"]*"|'[^']*'|\S+)/g)) {
+      if (!isLoopbackSdkUrl(a[1])) v.push(`inngest-bootstrap.sh: SDK_URL assignment ${a[1]} is not a loopback default`);
+    }
+  }
+  return v;
+}
+
 describe("rollback coupling: published wording, ledger and sdk_url follow the adopted SSL mode", () => {
   const read = (rel: string) => readFileSync(path.join(REPO_ROOT, rel), "utf-8");
-
-  test("the REAL tree has no violations (mode read from seo-config-rules.tf)", () => {
-    const ledger = JSON.parse(read("scripts/encryption-posture-ledger.json")) as {
-      connections: Array<{ in_transit?: { disclosed_as?: string; cert_verification?: string } }>;
-    };
-    const rows = ledger.connections.filter((c) => c.in_transit?.disclosed_as === LEDGER_DISCLOSED_AS);
-    expect(rows, `exactly one ledger row disclosed_as ${LEDGER_DISCLOSED_AS}`).toHaveLength(1);
+  const declaredSdkUrl = () => {
     const sdk = [...stripHclComments(read("apps/web-platform/infra/inngest-host.tf")).matchAll(/^\s*sdk_url\s*=\s*"([^"]*)"/gm)];
     expect(sdk, "exactly one sdk_url in inngest-host.tf").toHaveLength(1);
+    return sdk[0][1];
+  };
+
+  test("the REAL tree has no violations (mode read from seo-config-rules.tf)", () => {
+    const ledger = JSON.parse(read("scripts/encryption-posture-ledger.json")) as { connections: LedgerConnection[] };
+    const rows = ledger.connections.filter((c) => c.in_transit?.disclosed_as === LEDGER_DISCLOSED_AS);
+    expect(rows, `exactly one ledger row disclosed_as ${LEDGER_DISCLOSED_AS}`).toHaveLength(1);
     const input = {
       mode: sslValue(adoptedSslRule()),
       docs: Object.fromEntries(COUPLED_DOCS.map((rel) => [rel, read(rel)])),
       row7Cert: rows[0].in_transit?.cert_verification ?? null,
-      sdkUrl: sdk[0][1],
+      sdkUrl: declaredSdkUrl(),
     };
     if (input.mode !== "strict") {
       // A rollback PR: it is correct exactly when it corrected every coupled surface in the same diff.
@@ -811,5 +912,176 @@ describe("rollback coupling: published wording, ledger and sdk_url follow the ad
         sdkUrl: "https://app.soleur.ai/api/inngest",
       }),
     ).toEqual([]);
+  });
+
+  // The real wiring files; the must-FAIL rows below mutate these so the fixtures cannot drift from the shapes they model.
+  const wiring = () => ({
+    hostTf: read("apps/web-platform/infra/inngest-host.tf"),
+    cloudInit: read("apps/web-platform/infra/cloud-init-inngest.yml"),
+    bootstrap: read("apps/web-platform/infra/inngest-bootstrap.sh"),
+  });
+  test("SDK POLL ROW guard: the REAL ledger row, inngest-host.tf, cloud-init, bootstrap and the CLI pin agree", () => {
+    const ledger = JSON.parse(read("scripts/encryption-posture-ledger.json")) as { connections: LedgerConnection[] };
+    const row = selectSdkPollRow(ledger.connections);
+    const w = wiring();
+    const sdkUrl = declaredSdkUrl();
+    // Tripwire: a rollback of this leg (row off, private sdk_url) passes sdkPollRowViolations but needs a CLO ruling
+    // first (A7 record 2026-11-17, Addendum 2026-12-03 (d)), so it must also edit this line.
+    expect(sdkUrl).toBe(SDK_URL_MEASURED);
+    expect(
+      sdkPollRowViolations({
+        rowCert: row.in_transit?.cert_verification ?? null,
+        rowHasException: row.in_transit?.exception !== undefined,
+        rowLabel: row.connection,
+        sdkUrl,
+      }),
+    ).toEqual([]);
+    expect(sdkUrlWiringViolations(w)).toEqual([]);
+    const pinnedVersion = /inngest_cli_version\s*=\s*"(v[^"]+)"/.exec(stripHclComments(read("apps/web-platform/infra/inngest.tf")))?.[1];
+    const vars = stripHclComments(read("apps/web-platform/infra/variables.tf"));
+    const serverType = /variable\s+"inngest_server_type"\s*\{[^}]*?default\s*=\s*"([^"]+)"/s.exec(vars)?.[1];
+    expect(pinnedVersion, "inngest.tf inngest_cli_version").toMatch(/^v\d+\.\d+\.\d+$/);
+    expect(serverType, "variables.tf inngest_server_type default").toBeTruthy();
+    // Mirrors inngest-host.tf local.inngest_arch: cax* -> arm64, else amd64.
+    const pinnedArch = serverType!.startsWith("cax") ? "arm64" : "amd64";
+    expect(w.hostTf).toContain('inngest_arch = startswith(var.inngest_server_type, "cax") ? "arm64" : "amd64"');
+    expect(hop1ScopeViolations({ doesNotDefend: row.in_transit?.does_not_defend ?? "", pinnedVersion: pinnedVersion!, pinnedArch })).toEqual([]);
+  });
+
+  const onRow = (sdkUrl: string) => ({ rowCert: "on", rowHasException: false, rowLabel: `${SDK_POLL_ROW_PREFIX} (${sdkUrl}; leg 2)`, sdkUrl });
+  const offRow = (sdkUrl: string) => ({ rowCert: "off", rowHasException: true, rowLabel: `${SDK_POLL_ROW_PREFIX} (${sdkUrl})`, sdkUrl });
+  const NOT_MEASURED = /is not the measured/;
+  const LABEL = /label names/;
+  // One row type for the table, so a mapped row missing a field fails to compile (an `as` cast would let it through).
+  type SdkPollRowCase = [string, Parameters<typeof sdkPollRowViolations>[0], RegExp];
+  test.each<SdkPollRowCase>([
+    ["private http sdk_url, row on", onRow("http://10.0.1.12:3000/api/inngest"), NOT_MEASURED],
+    ["private https sdk_url, row on", onRow("https://10.0.1.12:3000/api/inngest"), NOT_MEASURED],
+    ["public host over http, row on", onRow("http://app.soleur.ai/api/inngest"), NOT_MEASURED],
+    ["interpolated sdk_url, row on", onRow("https://${local.app_host}/api/inngest"), NOT_MEASURED],
+    ["unparseable sdk_url, row on", onRow("not-a-url"), NOT_MEASURED],
+    ["IPv6 loopback, row on", onRow("https://[::1]:3000/api/inngest"), NOT_MEASURED],
+    ["metadata IP, row on", onRow("https://169.254.169.254/api/inngest"), NOT_MEASURED],
+    ["bare intranet name, row on", onRow("https://app"), NOT_MEASURED],
+    ["userinfo in front of the public host, row on", onRow("https://10.0.1.12@app.soleur.ai/api/inngest"), NOT_MEASURED],
+    ["a prefix of the measured URL, row on", onRow("https://app.soleur.ai/api"), NOT_MEASURED],
+    ["row off with an exception while sdk_url is the measured URL", offRow(SDK_URL_MEASURED), /set it on with no exception/],
+    ["row on but still carrying an exception", { ...onRow(SDK_URL_MEASURED), rowHasException: true }, /set it on with no exception/],
+    ["label names a private target while sdk_url is public", { ...onRow(SDK_URL_MEASURED), rowLabel: `${SDK_POLL_ROW_PREFIX} (10.0.1.12:3000/api/inngest; leg 2)` }, LABEL],
+    ["label names a longer URL", { ...onRow(SDK_URL_MEASURED), rowLabel: `${SDK_POLL_ROW_PREFIX} (${SDK_URL_MEASURED}-old; leg 2)` }, LABEL],
+    ["label names the public URL and a former private target", { ...onRow(SDK_URL_MEASURED), rowLabel: `${SDK_POLL_ROW_PREFIX} (${SDK_URL_MEASURED}; formerly http://10.0.1.12:3000/api/inngest)` }, /second target/],
+    ...[
+      ["a bare private address", "10.0.1.12:3000/api/inngest"],
+      ["a scheme on a public host", "https://example.com/api/inngest"],
+      ["a bare loopback address", "127.0.0.1:3000/api/inngest"],
+      ["a bare localhost", "localhost:3000/api/inngest"],
+    ].map(([what, extra]): SdkPollRowCase => [`label adds ${what} as a second target`, { ...onRow(SDK_URL_MEASURED), rowLabel: `${SDK_POLL_ROW_PREFIX} (${SDK_URL_MEASURED}; formerly ${extra})` }, /second target/]),
+    ["label drift with the row off", { ...offRow("http://10.0.1.12:3000/api/inngest"), rowLabel: `${SDK_POLL_ROW_PREFIX} (http://10.0.1.11:3000/api/inngest)` }, LABEL],
+    ["empty sdk_url with the row off", { ...offRow(""), rowLabel: `${SDK_POLL_ROW_PREFIX} (http://10.0.1.12:3000/api/inngest)` }, LABEL],
+  ])("SDK POLL ROW guard must-FAIL: %s", (_label, input, expected) => {
+    expect(sdkPollRowViolations(input)).toEqual([expect.stringMatching(expected)]);
+  });
+
+  test.each([
+    ["row on, the measured URL named in the label", onRow(SDK_URL_MEASURED)],
+    ["row off with an exception, private sdk_url named in the label", offRow("http://10.0.1.12:3000/api/inngest")],
+  ])("SDK POLL ROW guard must-PASS: %s", (_label, input) => {
+    expect(sdkPollRowViolations(input)).toEqual([]);
+  });
+
+  const SCOPE = "Hop 1 is verified for Inngest v1.45.1 linux amd64 only: a CLI version change (#13203, v1.53.0) re-opens it.";
+  test.each([
+    ["pinned build equals the measured build", { doesNotDefend: SCOPE, pinnedVersion: "v1.45.1", pinnedArch: "amd64" }],
+    ["pinned build moved, named with its tracker", { doesNotDefend: SCOPE, pinnedVersion: "v1.53.0", pinnedArch: "amd64" }],
+  ])("hop-1 scope must-PASS: %s", (_label, input) => {
+    expect(hop1ScopeViolations(input)).toEqual([]);
+  });
+  test.each([
+    ["pinned build moved and not named", { doesNotDefend: SCOPE, pinnedVersion: "v1.54.0", pinnedArch: "amd64" }, /inngest\.tf pins v1\.54\.0/],
+    ["arch the row was never measured on", { doesNotDefend: SCOPE, pinnedVersion: "v1.45.1", pinnedArch: "arm64" }, /derives arm64/],
+    ["scope sentence lost", { doesNotDefend: "Hop 1 is verified.", pinnedVersion: "v1.45.1", pinnedArch: "amd64" }, /lost its/],
+  ])("hop-1 scope must-FAIL: %s", (_label, input, expected) => {
+    expect(hop1ScopeViolations(input)).toEqual([expect.stringMatching(expected)]);
+  });
+
+  // #13535 drift row: the dispatch-time refusal (tests/scripts/lib/inngest-replace-preflight.sh scope) reads the same
+  // sentence with its own shell regexes and its own cax->arm64 derivation. Each fixture runs through both; they must
+  // agree, except that a pin moved under a named tracker passes the ledger lint and is still refused at dispatch.
+  const PF_LABEL = SDK_POLL_ROW_PREFIX;
+  const runScope = (sentence: string, pin: string, serverType: string) => {
+    const dir = mkdtempSync(path.join(tmpdir(), "pf-drift-"));
+    try {
+      writeFileSync(path.join(dir, "inngest.tf"), `locals {\n  inngest_cli_version = "${pin}"\n}\n`);
+      writeFileSync(path.join(dir, "variables.tf"), `variable "inngest_server_type" {\n  type    = string\n  default = "${serverType}"\n}\n`);
+      writeFileSync(path.join(dir, "ledger.json"), JSON.stringify({ connections: [{ connection: `${PF_LABEL} (fixture)`, in_transit: { does_not_defend: sentence } }] }));
+      const r = spawnSync("bash", [path.join(REPO_ROOT, "tests/scripts/lib/inngest-replace-preflight.sh"), "scope"], {
+        cwd: REPO_ROOT,
+        encoding: "utf8",
+        env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: dir, NODE_ENV: "test", INNGEST_PF_TF: path.join(dir, "inngest.tf"), INNGEST_PF_VARS: path.join(dir, "variables.tf"), INNGEST_PF_LEDGER: path.join(dir, "ledger.json") },
+      });
+      return { rc: r.status, out: `${r.stdout}${r.stderr}` };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  test.each([
+    ["same build, amd64", "Hop 1 is verified for Inngest v1.45.1 linux amd64 only.", "v1.45.1", "cpx31", true],
+    ["same build, arm64", "Hop 1 is verified for Inngest v10.20.30 linux arm64 only.", "v10.20.30", "cax21", true],
+    ["arch never measured", "Hop 1 is verified for Inngest v1.45.1 linux amd64 only.", "v1.45.1", "cax11", false],
+    ["arm64 row on an amd64 type", "Hop 1 is verified for Inngest v1.45.1 linux arm64 only.", "v1.45.1", "ccx13", false],
+    ["pin moved, not named", "Hop 1 is verified for Inngest v1.45.1 linux amd64 only.", "v1.54.0", "cpx31", false],
+    ["sentence lost", "Hop 1 is verified.", "v1.45.1", "cpx31", false],
+    ["sentence negated", "Hop 1 is NOT verified for Inngest v1.45.1 linux amd64 only.", "v1.45.1", "cpx31", false],
+    ["sentence negated (un-)", "Hop 1 is unverified for Inngest v1.45.1 linux amd64 only.", "v1.45.1", "cpx31", false],
+    ["sentence negated (not yet)", "Hop 1 is not yet verified for Inngest v1.45.1 linux amd64 only.", "v1.45.1", "cpx31", false],
+    ["sentence negated (not currently)", "Hop 1 is not currently verified for Inngest v1.45.1 linux amd64 only.", "v1.45.1", "cpx31", false],
+    ["sentence negated (cannot be)", "Hop 1 cannot be verified for Inngest v1.45.1 linux amd64 only.", "v1.45.1", "cpx31", false],
+    ["sentence negated (curly isn’t)", "Hop 1 isn’t verified for Inngest v1.45.1 linux amd64 only.", "v1.45.1", "cpx31", false],
+    ["sentence negated (non-)", "Hop 1 is non-verified for Inngest v1.45.1 linux amd64 only.", "v1.45.1", "cpx31", false],
+    ["sentence negated (could not have been)", "Hop 1 could not have been verified for Inngest v1.45.1 linux amd64 only.", "v1.45.1", "cpx31", false],
+    ["sentence hedged (yet to be)", "Hop 1 is yet to be verified for Inngest v1.45.1 linux amd64 only.", "v1.45.1", "cpx31", false],
+    ["sentence negated (hyphen)", "Hop 1 is not-verified for Inngest v1.45.1 linux amd64 only.", "v1.45.1", "cpx31", false],
+    ["sentence negated (could not be)", "Hop 1 could not be verified for Inngest v1.45.1 linux amd64 only.", "v1.45.1", "cpx31", false],
+    ["sentence negated across a line break", "Hop 1 is NOT\nverified for Inngest v1.45.1 linux amd64 only.", "v1.45.1", "cpx31", false],
+    ["two sentences", "Hop 1 is verified for Inngest v1.45.1 linux amd64 only. Also verified for Inngest v1.53.0 linux amd64 only.", "v1.45.1", "cpx31", false],
+  ] as const)("hop-1 scope drift: the dispatch refusal and hop1ScopeViolations agree on %s", (_label, sentence, pin, stype, ok) => {
+    const ts = hop1ScopeViolations({ doesNotDefend: sentence, pinnedVersion: pin, pinnedArch: stype.startsWith("cax") ? "arm64" : "amd64" });
+    const sh = runScope(sentence, pin, stype);
+    expect(ts.length === 0, "hop1ScopeViolations verdict").toBe(ok);
+    expect(sh.rc === 0, `script verdict: ${sh.out}`).toBe(ok);
+    if (!ok) expect(sh.out).toMatch(/::error::\[scope-(out-of-ledger|ledger-unreadable)\]/);
+  });
+  test("hop-1 scope drift: a pin moved under a named tracker passes the lint and is still refused at dispatch", () => {
+    const sentence = "Hop 1 is verified for Inngest v1.45.1 linux amd64 only; v1.53.0 is tracked in #12742.";
+    expect(hop1ScopeViolations({ doesNotDefend: sentence, pinnedVersion: "v1.53.0", pinnedArch: "amd64" })).toEqual([]);
+    const sh = runScope(sentence, "v1.53.0", "cpx31");
+    expect(sh.rc).toBe(1);
+    expect(sh.out).toContain("::error::[scope-out-of-ledger]");
+  });
+
+  const UNIT = "--poll-interval 60 --sdk-url @@SDK_URL@@";
+  test.each([
+    ["a merge() override adds a second sdk_url", (w: ReturnType<typeof wiring>) => ({ ...w, hostTf: w.hostTf.replace('sdk_url = "https://app.soleur.ai/api/inngest"', 'sdk_url = "https://app.soleur.ai/api/inngest"\n  }, { sdk_url = "http://10.0.1.12:3000/api/inngest"') }), /exactly one sdk_url token/],
+    ["cloud-init hardcodes a private SDK_URL", (w: ReturnType<typeof wiring>) => ({ ...w, cloudInit: w.cloudInit.replace('"SDK_URL=${sdk_url}"', '"SDK_URL=http://10.0.1.12:3000/api/inngest"') }), /SDK_URL=\$\{sdk_url\}/],
+    ["cloud-init drops the pass-through", (w: ReturnType<typeof wiring>) => ({ ...w, cloudInit: w.cloudInit.replace('"SDK_URL=${sdk_url}" ', "") }), /SDK_URL=\$\{sdk_url\}/],
+    ["the unit gains a second --sdk-url", (w: ReturnType<typeof wiring>) => ({ ...w, bootstrap: w.bootstrap.replace(UNIT, `${UNIT} --sdk-url http://10.0.1.11:3000/api/inngest`) }), /exactly one --sdk-url/],
+    ["the launch line gains --sdk-url", (w: ReturnType<typeof wiring>) => ({ ...w, bootstrap: w.bootstrap.replace('--sqlite-dir /var/lib/inngest "$@"', '--sqlite-dir /var/lib/inngest --sdk-url http://10.0.1.12:3000/api/inngest "$@"') }), /exactly one --sdk-url/],
+    ["the launch line gains -u", (w: ReturnType<typeof wiring>) => ({ ...w, bootstrap: w.bootstrap.replace('--sqlite-dir /var/lib/inngest "$@"', '--sqlite-dir /var/lib/inngest -u http://10.0.1.12:3000/api/inngest "$@"') }), /-u \(sdk-url short flag\)/],
+    ["an export form sets a private SDK_URL", (w: ReturnType<typeof wiring>) => ({ ...w, bootstrap: w.bootstrap.replace('SDK_URL="${SDK_URL:-http://127.0.0.1:3000/api/inngest}"', 'SDK_URL="${SDK_URL:-http://127.0.0.1:3000/api/inngest}"\nexport SDK_URL=http://10.0.1.12:3000/api/inngest') }), /not a loopback default/],
+    ["a decoy loopback in the query string", (w: ReturnType<typeof wiring>) => ({ ...w, bootstrap: w.bootstrap.replace('SDK_URL="${SDK_URL:-http://127.0.0.1:3000/api/inngest}"', 'SDK_URL="${SDK_URL:-http://10.0.1.12:3000/?127.0.0.1}"') }), /not a loopback default/],
+    ["a loopback userinfo in front of a private host", (w: ReturnType<typeof wiring>) => ({ ...w, bootstrap: w.bootstrap.replace('SDK_URL="${SDK_URL:-http://127.0.0.1:3000/api/inngest}"', 'SDK_URL="${SDK_URL:-http://127.0.0.1:3000@10.0.1.12:3000/api/inngest}"') }), /not a loopback default/],
+    ["a second assignment on the default's line", (w: ReturnType<typeof wiring>) => ({ ...w, bootstrap: w.bootstrap.replace('SDK_URL="${SDK_URL:-http://127.0.0.1:3000/api/inngest}"', 'SDK_URL="${SDK_URL:-http://127.0.0.1:3000/api/inngest}"; SDK_URL=http://10.0.1.12:3000/api/inngest') }), /not a loopback default/],
+    ["the bootstrap default leaves loopback", (w: ReturnType<typeof wiring>) => ({ ...w, bootstrap: w.bootstrap.replace('SDK_URL="${SDK_URL:-http://127.0.0.1:3000/api/inngest}"', 'SDK_URL="${SDK_URL:-http://10.0.1.12:3000/api/inngest}"') }), /not a loopback default/],
+  ])("sdk_url wiring must-FAIL: %s", (_label, mutate, expected) => {
+    const w = wiring();
+    const mutated = mutate(w);
+    expect(mutated, "the mutation applied").not.toEqual(w);
+    expect(sdkUrlWiringViolations(mutated)).toEqual([expect.stringMatching(expected)]);
+  });
+
+  test("SDK POLL ROW selector throws unless exactly one row carries the prefix", () => {
+    const row = (t: string) => ({ connection: `${SDK_POLL_ROW_PREFIX} (${t})` });
+    expect(() => selectSdkPollRow([{ connection: "Cloudflare edge -> web hosts origin" }])).toThrow(/found 0/);
+    expect(() => selectSdkPollRow([row(SDK_URL_MEASURED), row("10.0.1.12:3000/api/inngest")])).toThrow(/found 2/);
   });
 });

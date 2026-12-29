@@ -102,7 +102,11 @@ def verify_worker_archive(app, root):
     """).split("|")
     with ZipFile(BytesIO(bundle)) as archive:
         manifest = json.loads(archive.read("manifest.json"))
-        entry, = manifest["files"]
+        entry, readme = manifest["files"]
+        if (manifest["workspace_source"] != "none" or readme["path"] != "README.txt"
+                or readme["sha256"] != sha256(archive.read("README.txt")).hexdigest()
+                or archive.namelist() != [entry["path"], "README.txt", "manifest.json"]):
+            raise RuntimeError("Worker archive did not match the disposable workspace verdict")
         if entry["path"] != "tables/codex_history_transfer_notice_issuances.json":
             raise RuntimeError("Worker archive did not identify the notice projection")
         raw_projection = archive.read(entry["path"])

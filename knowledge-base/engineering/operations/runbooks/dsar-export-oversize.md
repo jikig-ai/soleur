@@ -14,15 +14,17 @@ date: 2026-05-12
 ## Symptom
 
 A user's automated DSAR export at `/dashboard/settings/privacy` produced
-a `failed` job with `failure_reason = 'archive_error'` (or `job_timeout`)
+a `failed` job with `failure_reason = 'bundle_too_large'` (or `job_timeout`)
 because the bundle exceeded the `DSAR_EXPORT_SIZE_CAP_MB` configured cap
 (default 1024 MB per plan TR4, validated by the Phase 0 spike).
 
 Symptoms in monitoring:
 
-- `mirrorWithDebounce(*, "dsar-export-failed")` Sentry alert fires.
+- The worker's `DSAR job failed` log line (with `jobId` and `reason`)
+  reaches Sentry as an exception tagged `feature=pino-mirror`; see
+  `dsar-export-failed-job.md` step 2. There is no dedicated alert rule.
 - The user's `dsar_export_jobs` row for this attempt has `status='failed'`
-  with `failure_reason` set to `archive_error` (size cap exceeded inside
+  with `failure_reason` set to `bundle_too_large` (size cap exceeded inside
   `buildArchiveToDisk`) or `job_timeout` (the worker hit the 30-min
   `AbortController` cap before finishing).
 - The `dsar_export_failed_email` Resend log shows the user has been
@@ -104,14 +106,27 @@ operator fallback.
    service-role console with `event_type='enqueue'` and a note in
    `user_agent`: `"operator-fallback: dsar-export-oversize.sh"`.
 
-5. **Close the loop.** Update the corresponding `dsar_export_jobs` row
-   to `status='delivered'` with a `failure_reason` of `null` and
-   `bundle_size_bytes` set to the actual size; this is the source of
-   truth for AC-PM-4 verification.
+5. **Close the loop.** Mark the corresponding `dsar_export_jobs` row
+   `delivered`, with a `failure_reason` of `null` and `bundle_size_bytes`
+   set to the actual size; this is the source of truth for AC-PM-4
+   verification. One guarded statement through Doppler, not a dashboard
+   UPDATE; it touches only this job's size-failed row:
+
+   ```bash
+   doppler run -p soleur -c prd -- bash -c 'psql "$DATABASE_URL_POOLER" -At -v ON_ERROR_STOP=1 -c "$0"' \
+     "UPDATE public.dsar_export_jobs SET status = 'delivered', failure_reason = NULL, bundle_size_bytes = <bytes> WHERE id = '<job-id>' AND status = 'failed' AND user_id IS NOT NULL AND failure_reason IN ('bundle_too_large', 'job_timeout') RETURNING id"
+   ```
+
+   One row (the job id) is expected; no row means the row is not this
+   job's size failure, or the account was deleted meanwhile (the deletion
+   clears `user_id`; deliver nothing to a deleted account), so read it (`dsar-export-failed-job.md` step 1)
+   before anything else. This is a production write: an agent runs it
+   only after the operator authorizes this exact statement for this job
+   (`hr-menu-option-ack-not-prod-write-auth`).
 
 ## When NOT to use this runbook
 
-- If the failure reason is anything other than `archive_error` /
+- If the failure reason is anything other than `bundle_too_large` /
   `job_timeout` (size-related), use `dsar-export-failed-job.md` instead.
 - If the user is asking to receive the bundle in any non-ZIP format
   (CSV, PDF), reply that we deliver structured ZIPs only per the

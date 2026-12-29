@@ -64,10 +64,10 @@ User-POV inventory of every navigable route in `app/`. Consumers: `test-browser`
 
 - route: `/dashboard/chat/[conversationId]`
 - entry: click a row in `conversations-rail`, or direct URL with a real conversation id
-- selectors: `data-testid="connection-banner"`, `data-testid="connection-resumed"`, `data-testid="connection-unrecoverable"`, `data-testid="routing-chip"`
+- selectors: `data-testid="connection-banner"`, `data-testid="connection-resumed"`, `data-testid="connection-unrecoverable"`, `data-testid="routing-chip"`, `[data-message-type="workspace_storage_notice"]`
 - expects: `ChatSurface` renders the thread — message history, composer, connection state; `?context=<path>` preloads a KB context, `?mode=crm-lead` sets lead context
 - auth: bot
-- gotchas: a non-resumable or deleted id soft-replaces to `/new` rather than 404ing; the `context` query beats `mode` when both are present
+- gotchas: a non-resumable or deleted id soft-replaces to `/new` rather than 404ing; the `context` query beats `mode` when both are present; the workspace storage card (#13891) appears only when the git-data store is enabled and a host-only marker exists for the user's worktree
 
 ## `/dashboard/inbox`
 

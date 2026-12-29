@@ -41,6 +41,7 @@ const {
   mockSendToClient,
   mockCaptureException,
   mockReportSilentFallback,
+  mockAssertActiveWorkspaceBound,
 } = vi.hoisted(() => ({
   mockFrom: vi.fn(),
   mockRpc: vi.fn(),
@@ -53,10 +54,11 @@ const {
   mockGetCurrentRepoUrl: vi.fn(),
   mockGetCurrentRepoStatus: vi.fn(),
   mockResolveEffectiveInstallationId: vi.fn(),
-  mockSyncPull: vi.fn(),
+  mockSyncPull: vi.fn(async () => ({ heldFiles: 0, onRecovered: 0, pullReason: null, checkedAt: null })),
   mockSendToClient: vi.fn(),
   mockCaptureException: vi.fn(),
   mockReportSilentFallback: vi.fn(),
+  mockAssertActiveWorkspaceBound: vi.fn(),
 }));
 
 vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
@@ -135,6 +137,10 @@ vi.mock("@/server/resolve-web-egress", () => ({
   resolveWebEgressStrict: vi.fn(async () => false),
 }));
 vi.mock("@/server/egress-forwarder", () => ({
+  markEgressRevoked: vi.fn(),
+  EgressRevokedError: class extends Error {},
+  egressRevocationEpoch: () => 0,
+  isEgressRevoked: () => false,
   spawnEgressForwarder: vi.fn(),
   teardownEgressForwarder: vi.fn(),
   reapOrphanEgressForwarders: vi.fn(),
@@ -197,10 +203,16 @@ vi.mock("../server/current-repo-url", () => ({
 vi.mock("../server/cc-effective-installation", () => ({
   resolveEffectiveInstallationId: mockResolveEffectiveInstallationId,
 }));
+vi.mock("@/server/workspace-binding-gate", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/server/workspace-binding-gate")>()),
+  assertActiveWorkspaceBound: mockAssertActiveWorkspaceBound,
+}));
 
 import { startAgentSession } from "../server/agent-runner";
 // REAL evaluator + copy — validates the emitted message/errorCode shapes.
 import { REPO_CLONING_MSG } from "../server/repo-readiness";
+import { InstallationNotBoundSessionError } from "@/server/workspace-binding-gate";
+import { INSTALLATION_NOT_BOUND_SESSION_MESSAGE } from "@/server/github/installation-errors";
 import { createApiKeysMock, createQueryMock } from "./helpers/agent-runner-mocks";
 
 const MEMBER_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -258,7 +270,11 @@ function setupSupabaseMock() {
         select: () => {
           const chain: Record<string, unknown> = {
             eq: () => chain,
-            order: () => Promise.resolve({ data: [], error: null }),
+            neq: () => chain,
+            is: () => chain,
+            in: () => chain,
+            order: () => chain,
+            limit: () => Promise.resolve({ data: [], error: null }),
             then: (resolve: (v: unknown) => void) => resolve({ data: [], error: null }),
           };
           return chain;
@@ -284,6 +300,8 @@ function gateErrorEmits() {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mockAssertActiveWorkspaceBound.mockReset();
+  mockAssertActiveWorkspaceBound.mockResolvedValue(undefined);
   mockReadFileSync.mockImplementation((filePath: string) => {
     if (String(filePath).includes("plugin.json")) return JSON.stringify({ mcpServers: {} });
     throw new Error(`ENOENT: no such file ${filePath}`);
@@ -380,5 +398,25 @@ describe("agent-runner leader — repo-readiness gate (#5399)", () => {
     );
     expect(gateErrorEmits()).toHaveLength(0);
     expect(mockQuery).toHaveBeenCalled();
+  });
+
+  test("T25: an unbound stored installation refuses before dir, clone, sync, or SDK query", async () => {
+    setupSupabaseMock();
+    createQueryMock(mockQuery);
+    mockAssertActiveWorkspaceBound.mockRejectedValue(
+      new InstallationNotBoundSessionError(),
+    );
+
+    await startAgentSession(MEMBER_ID, "conv-1", "cpo");
+
+    expect(mockSendToClient).toHaveBeenCalledWith(MEMBER_ID, {
+      type: "error",
+      message: INSTALLATION_NOT_BOUND_SESSION_MESSAGE,
+    });
+    expect(mockEnsureWorkspaceDirExists).not.toHaveBeenCalled();
+    expect(mockEnsureWorkspaceRepoCloned).not.toHaveBeenCalled();
+    expect(mockSyncPull).not.toHaveBeenCalled();
+    expect(mockQuery).not.toHaveBeenCalled();
+    expect(mockCaptureException).not.toHaveBeenCalled();
   });
 });

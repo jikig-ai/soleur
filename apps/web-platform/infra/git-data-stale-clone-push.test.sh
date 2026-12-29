@@ -16,20 +16,27 @@
 #        deliberately instead of by accident. The session-start overlay (ensure-workspace-repo.ts,
 #        #11704) preserves a store tip it declines to adopt only on a FRESH graft; CH3's clone is
 #        already live, so nothing here protects the overwritten tip.
-#   T1   the replication push (git-data-replication.ts, CTO F12 + T1b + F19..F21) is TWO steps from a
-#        `--depth 1` clone with push-options: the overlay's rescue branches `soleur-store-tip-<12 hex>`
-#        ALONE first (`--force --atomic`), then, once step 1 is confirmed, the pushed LOCAL rescue
-#        branches are deleted best-effort (`update-ref -d <ref> <sha>`, F21), then the rest with
-#        `--force` and NO `--atomic` (F20). Step 1's --atomic covers a ref the store rejects INSIDE
-#        the ref transaction (a refname conflict): none of the rescue refs of that push lands.
-#        Step 2 is per-ref: a partial rejection (main landed, a ref such as a local `fix` against a
-#        store head `fix/x` rejected) exits non-zero, which production reports loudly (no success
-#        marker). The shallow "remote failed to report status" class is covered by the rescue-first
-#        order, not by --atomic: the step-2 push is forced to fail, the old tip stays on the rescue
-#        ref, a same-generation retry lands. The flat rescue name cannot collide with a plain head
-#        such as `soleur` (the old `soleur/store-tip-<sha>` could).
-#        The refspecs and the two argument lists are read from the production source (see
-#        src_refspec below), not copied: a drift in either fails here.
+#   T1   the replication push (git-data-replication.ts, CTO F12 + T1b + F20, review D2/D3) is TWO steps
+#        from a `--depth 1` clone with push-options, each ref an explicit `<sha>:<store ref>` (no glob,
+#        no `+`, no `--force`): the new rescue heads `soleur-store-tip-<12 hex>` ALONE first
+#        (`--atomic`, non-force), then every differing head and tag under a per-ref
+#        `--force-with-lease=<store ref>:<listed sha>` (`<store ref>:` when the store had none) and NO
+#        `--atomic` (F20). The local rescue branches are kept (D3; the F21 delete is gone). Step 1's
+#        --atomic covers a ref the store rejects INSIDE the ref transaction (a refname conflict): none
+#        of the rescue refs of that push lands; being non-force, it cannot clobber a store ref holding
+#        another commit. Step 2's lease lands when the store ref still equals the listed sha and is
+#        REJECTED (`stale info`, store tip intact) when the ref moved, or appeared, after the listing.
+#        The fence still rejects a stale lease generation and a foreign namespace with the new argv.
+#        Step 2 is per-ref: a partial rejection (main landed, a local `fix` against a store head
+#        `fix/x` rejected) exits non-zero, which production reports loudly (no success marker). The
+#        shallow "remote failed to report status" class is covered by the rescue-first order, not by
+#        --atomic: the step-2 push is forced to fail, the old tip stays on the rescue ref, a re-listed
+#        same-generation retry lands. The flat rescue name cannot collide with a plain head such as
+#        `soleur` (the old `soleur/store-tip-<sha>` could). Both argument lists, the push-options and
+#        the namespace mapping are read from the production source (src_builder: the two exported argv
+#        builders' bodies, pinned as the two pushStep calls' builders; src_args: the push-options; the
+#        mapping composed from storeNamespace and RESCUE_BRANCH_PREFIX), not copied, and exact counts pin
+#        "no --force, no + refspec": a drift fails here.
 #
 # STOP RULE: if any row shows a write OUTSIDE the pusher's own namespace, this suite stops with
 # exit 3 and a STOP line. It must not be "fixed" by adjusting an assertion; report it instead.
@@ -74,6 +81,14 @@ expect_contains() { # <label> <needle> <haystack>
   if [[ "$3" == *"$2"* ]]; then pass; else fail "$1: expected output to contain '$2', got: $3"; fi
 }
 
+# lease_outcome <row> <rc> <out> <store ref>: a step-2 push refused by its lease ends rc 1 with git's own
+# ` ! [rejected] <src> -> <ref> (stale info)` line (the first STORE_MOVED_LINE_RES form, the stderr contract storeMovedOr reads).
+stale_info_re() { printf '^ ! \\[rejected\\] +[^ ]+ -> %s \\(stale info\\)' "$1"; }
+lease_outcome() {
+  if [[ "$2" == 1 ]] && grep -qE "$(stale_info_re "$4")" <<<"$3"; then pass
+  else fail "$1: expected rc 1 with the stale-info line; got rc=$2 out=$3"; fi
+}
+
 # Instrument self-test: drive each verdict-owning helper with a matching and a MISMATCHING case and require the counters to move the
 # right way (a helper disarmed to `pass` leaves fails flat). Counters are unwound so the floor below stays exact; reported by printf + exit.
 _p0=$passes; _f0=$fails; _inst_bad=""
@@ -88,6 +103,10 @@ probe eq-match 1 0 expect_eq i a a
 probe eq-mismatch 0 1 expect_eq i a b
 probe contains-match 1 0 expect_contains i b abc
 probe contains-mismatch 0 1 expect_contains i x abc
+probe lease-stale-line 1 0 lease_outcome i 1 " ! [rejected]        abc -> refs/x/main (stale info)" refs/x/main
+probe lease-accepted 0 1 lease_outcome i 0 "" refs/x/main
+probe lease-sigpipe-empty 0 1 lease_outcome i 141 "" refs/x/main
+probe lease-other-ref 0 1 lease_outcome i 1 " ! [rejected]        abc -> refs/x/other (stale info)" refs/x/main
 passes=$_p0; fails=$_f0
 if [[ -n "$_inst_bad" ]]; then
   printf '[FATAL] instrument self-test: helper(s) did not move the verdict counters as required:%s\n' "$_inst_bad" >&2
@@ -256,62 +275,140 @@ expect_eq "CH3 the stale clone's tip now holds the own-namespace ref (overwrite,
 expect_eq "CH3 the overwritten tip is not the previous one" "1" "$([[ "$(gitd "$STORE" rev-parse "$own_ref")" != "$FRESH_TIP" ]] && echo 1 || echo 0)"
 expect_eq "CH3 peer tip still byte-identical (confined to the own namespace)" "$PEER_TIP" "$(gitd "$STORE" rev-parse "$peer_ref")"
 
-# --- T1: the replication push (git-data-replication.ts, CTO F12 + T1b + F19..F21) --------------------------------
-# What production sends, as TWO pushes from a `--depth 1` clone with push-options (both attach the lease generation and worktree id):
-#   step 1 (only when a local `soleur-store-tip-*` branch exists): `push --force --atomic <store> <rescue refspec>`;
-#   then the pushed local rescue branches are deleted best-effort (`update-ref -d <ref> <sha>`, F21);
-#   step 2: `push --force <store> <heads refspec> <tags refspec>`, with NO --atomic (F20).
-# The refspecs and both argument lists are EXTRACTED from the production source below (comment-stripped, anchored), not copied, so a
-# drift in either side fails here. This suite models the git transport only: the 60 s timeouts, the single transient retry, the
-# loud failure report and the success marker are pinned by test/git-data-replication.test.ts.
+# --- T1: the replication push (git-data-replication.ts, CTO F12 + T1b + F20, review D2/D3) -------------------------------
+# What production sends, as TWO pushes from a `--depth 1` clone with push-options (both attach the lease generation and worktree id),
+# each ref as an explicit `<sha>:<store ref>` the pre-push check's listing found different (no glob, no `+`, no `--force`):
+#   step 1 (only when a rescue head is new in the store): `push --atomic <store> <sha>:<rescue ref>... <push-options>`, NON-force;
+#   step 2: `push --force-with-lease=<store ref>:<listed sha>... <store> <sha>:<store ref>... <push-options>`, with NO --atomic
+#           (F20); `<store ref>:` (empty expect) when the listing had no such ref.
+# The local rescue branches are KEPT (review D3; the old F21 delete is gone). Both argument lists and the namespace mapping are
+# EXTRACTED from the production source below (comment-stripped, anchored, exactly-one), not copied, so a drift on either side fails
+# here: each step's argv is the `return [ ... ];` body of its exported builder (gitDataRescuePushArgv / gitDataLeasedPushArgv), the
+# two pushStep calls are pinned to those builders, and the mappings are composed from production's own pieces (storeNamespace's
+# template, the `${prefix}${kind}/${name}` store-ref composition, the refs/heads + refs/tags listing, and RESCUE_BRANCH_PREFIX from
+# git-data-rescue.ts). Production no longer spells a glob mapping (it pushes per ref); the glob is only a fixture helper
+# (test/helpers/git-data-real-git-fixture.ts fixtureStorePushRefspecs), which this suite does NOT read. This suite models the git
+# transport only: which refs go in each step (the listing, the 12-hex rescue-name check), the chunking, the 60 s timeouts, the
+# single transient retry, the loud failure report and the success marker are pinned by the vitest suites
+# (test/git-data-replication*.test.ts).
 REPL_TS="${SCRIPT_DIR}/../server/git-data-replication.ts"
+RESCUE_TS="${SCRIPT_DIR}/../server/git-data-rescue.ts"
 [[ -f "$REPL_TS" ]] || { echo "FATAL: production source not found at $REPL_TS" >&2; exit 2; }
+[[ -f "$RESCUE_TS" ]] || { echo "FATAL: production source not found at $RESCUE_TS" >&2; exit 2; }
 src_code() { sed -E 's#^[[:space:]]*(//|\*|/\*).*$##' "$1"; }   # drops whole-line comments, so a comment cannot satisfy an extract
-src_refspec() { # <file> <key> -> the template literal under `key:` with ${worktreeId} replaced by the own worktree id
+src_flat() { src_code "$1" | tr '\n' ' ' | tr -s ' '; }   # the comment-stripped source on one line, whitespace runs collapsed
+norm_list() { sed -E 's/^ +//; s/ +$//; s/, *$//; s/ +$//'; }
+src_one() { # <file> <label> <fixed text> -> exit 2 unless the comment-stripped, collapsed source holds the text EXACTLY once
+  local n
+  n="$(src_flat "$1" | grep -oF -- "$3" | grep -c .)"
+  if [[ "$n" != 1 ]]; then echo "FATAL: expected exactly one $2 in $1, found $n: $3" >&2; exit 2; fi
+}
+src_extract() { # <file> <label> <sed -E pattern with ONE group, matched against the flat source> -> the group, exactly one
   local v n
-  v="$(src_code "$1" | sed -nE 's#^[[:space:]]+'"$2"': `([^`]+)`,?[[:space:]]*$#\1#p')"
+  v="$(src_flat "$1" | sed -nE "s#$3#\\1#p")"
   n="$(printf '%s\n' "$v" | grep -c .)"
-  if [[ "$n" != 1 ]]; then echo "FATAL: expected exactly one '$2:' refspec literal in $1, found $n" >&2; exit 2; fi
-  v="${v//\$\{worktreeId\}/$OWN}"
-  if [[ "$v" == *'${'* ]]; then echo "FATAL: refspec '$2' still carries an unresolved template placeholder: $v" >&2; exit 2; fi
+  if [[ "$n" != 1 || -z "$v" ]]; then echo "FATAL: expected exactly one $2 in $1, found $n" >&2; exit 2; fi
   printf '%s' "$v"
 }
 src_args() { # <file> <const> -> the normalized argument list of `const <name> = [ ... ];`
-  src_code "$1" | tr '\n' ' ' | sed -nE 's#.*const '"$2"' = \[([^]]*)\];.*#\1#p' | tr -s ' ' | sed -E 's/, *$//; s/ +$//'
+  src_flat "$1" | sed -nE 's#.*const '"$2"' = \[([^]]*)\];.*#\1#p' | norm_list
 }
-PUSH_HEADS="$(src_refspec "$REPL_TS" heads)"
-PUSH_TAGS="$(src_refspec "$REPL_TS" tags)"
-PUSH_RESCUE="$(src_refspec "$REPL_TS" rescue)"
-expect_eq "T1 parity: the heads refspec is the production one" "refs/heads/*:refs/soleur/worktrees/${OWN}/heads/*" "$PUSH_HEADS"
-expect_eq "T1 parity: the tags refspec is the production one" "refs/tags/*:refs/soleur/worktrees/${OWN}/tags/*" "$PUSH_TAGS"
-expect_eq "T1 parity: the rescue refspec is the flat soleur-store-tip-* production one" \
+src_builder() { # <file> <exported fn> -> the normalized `return [ ... ];` body of the ONE `export function <fn>(...): string[]`
+  src_one "$1" "'export function $2(' definition" "export function $2("
+  src_extract "$1" "single-statement 'return [ ... ];' body of $2" \
+    '.*export function '"$2"'\([^{]*\): string\[\] \{ return \[([^]]*)\]; \}.*' | norm_list
+}
+# The store namespace: storeNamespace's ONE template, with ${worktreeId} resolved to the own worktree id.
+NS="$(src_extract "$REPL_TS" "storeNamespace template" \
+  '.*function storeNamespace\(worktreeId: string\): string \{ return `([^`]+)`; \}.*')" || exit 2
+NS="${NS//\$\{worktreeId\}/$OWN}"
+if [[ "$NS" == *'${'* ]]; then echo "FATAL: storeNamespace still carries an unresolved template placeholder: $NS" >&2; exit 2; fi
+# The reserved rescue prefix, spelled once in production (git-data-rescue.ts) and imported by the replication module.
+RESCUE_PREFIX="$(src_extract "$RESCUE_TS" "RESCUE_BRANCH_PREFIX literal" \
+  '.*export const RESCUE_BRANCH_PREFIX = "([^"]+)";.*')" || exit 2
+src_one "$REPL_TS" "RESCUE_BRANCH_PREFIX import from ./git-data-rescue" 'RESCUE_BRANCH_PREFIX, rescueNameHolds, } from "./git-data-rescue";'
+# How a local ref becomes a store ref: the listing reads refs/heads + refs/tags, keys them `<kind>/<name>`, and lands each on
+# `<namespace><kind>/<name>`; a local head carrying the rescue prefix goes to step 1 under that same composition.
+src_one "$REPL_TS" "local listing of refs/heads + refs/tags" '"--format=%(objectname) %(*objectname) %(refname)", "refs/heads", "refs/tags", ]'
+# shellcheck disable=SC2016 # TypeScript source text, not shell expansions
+src_one "$REPL_TS" "local ref key composition" 'const key = `${l.kind}/${l.name}`;'
+# shellcheck disable=SC2016
+src_one "$REPL_TS" "store ref composition" 'const storeRef = `${prefix}${key}`;'
+src_one "$REPL_TS" "rescue-head classification" 'if (l.kind === "heads" && l.name.startsWith(RESCUE_BRANCH_PREFIX)) { if (rescueNameHolds(l.name, l.sha)) rescueRefs.set(storeRef, l.sha);'
+PUSH_HEADS="refs/heads/*:${NS}heads/*"
+PUSH_TAGS="refs/tags/*:${NS}tags/*"
+PUSH_RESCUE="refs/heads/${RESCUE_PREFIX}*:${NS}heads/${RESCUE_PREFIX}*"
+expect_eq "T1 parity: the namespace mapping for heads is the production one" "refs/heads/*:refs/soleur/worktrees/${OWN}/heads/*" "$PUSH_HEADS"
+expect_eq "T1 parity: the namespace mapping for tags is the production one" "refs/tags/*:refs/soleur/worktrees/${OWN}/tags/*" "$PUSH_TAGS"
+expect_eq "T1 parity: the rescue mapping is the flat soleur-store-tip-* production one" \
   "refs/heads/soleur-store-tip-*:refs/soleur/worktrees/${OWN}/heads/soleur-store-tip-*" "$PUSH_RESCUE"
-expect_eq "T1 parity: production step 2 is push --force <explicit server-derived URL> heads tags push-options and carries NO --atomic (F20)" \
-  '"push", "--force", pushTarget, refspecs.heads, refspecs.tags, ...pushOptions' "$(src_args "$REPL_TS" pushArgs)"
-expect_eq "T1 parity: production step 1 is push --force --atomic <explicit server-derived URL> rescue push-options (--atomic kept on step 1)" \
-  '"push", "--force", "--atomic", pushTarget, refspecs.rescue, ...pushOptions' "$(src_args "$REPL_TS" rescuePushArgs)"
+# The store refs below are built from the production mapping, not from a private copy of the prefix.
+NS_HEADS="${PUSH_HEADS#refs/heads/\*:}"; NS_HEADS="${NS_HEADS%\*}"
+expect_eq "T1 parity: the store heads prefix derived from the mapping" "refs/soleur/worktrees/${OWN}/heads/" "$NS_HEADS"
+# Each step's argv is its builder's body; the two pushStep calls must go through those builders, at the explicit pushTarget.
+STEP1_SRC="$(src_builder "$REPL_TS" gitDataRescuePushArgv)" || exit 2
+STEP2_SRC="$(src_builder "$REPL_TS" gitDataLeasedPushArgv)" || exit 2
+src_one "$REPL_TS" "step-1 pushStep(plan.rescueRefs, ...) call through gitDataRescuePushArgv" \
+  'await pushStep(plan.rescueRefs, (refs) => gitDataRescuePushArgv(pushTarget, refs, pushOptions));'
+src_one "$REPL_TS" "step-2 chunked pushStep(chunk, ...) call through gitDataLeasedPushArgv" \
+  'await pushStep(chunk, (refs) => gitDataLeasedPushArgv(pushTarget, refs, pushOptions));'
+# The step-2 chunks are slices of plan.updates (heads first, then tags) and of nothing else.
+src_one "$REPL_TS" "step-2 ordering built from plan.updates alone" \
+  'const ordered = [ ...plan.updates.filter((r) => r.storeRef.startsWith(`${prefix}heads/`)), ...plan.updates.filter((r) => !r.storeRef.startsWith(`${prefix}heads/`)), ];'
+src_one "$REPL_TS" "step-2 per-save slice of the ordered updates" 'const thisSave = ordered.slice(0, '
+src_one "$REPL_TS" "step-2 chunk slice of this save" 'const chunk = thisSave.slice(i, i + GIT_DATA_MAX_DIFFERING_REFS);'
+expect_eq "T1 parity: pushStep is invoked exactly twice (step 1 and the chunked step 2; no third push path)" "2" \
+  "$(src_flat "$REPL_TS" | grep -oF 'await pushStep(' | grep -c .)"
+# shellcheck disable=SC2016 # the expected values are TypeScript source text, not shell expansions
+expect_eq "T1 parity: production step 1 is push --atomic <explicit server-derived URL> <sha>:<store ref>... push-options (non-force)" \
+  '"push", "--atomic", target, ...refs.map((r) => `${r.sha}:${r.storeRef}`), ...pushOptions' "$STEP1_SRC"
+# shellcheck disable=SC2016
+expect_eq "T1 parity: production step 2 is push --force-with-lease=<store ref>:<expect>... <URL> <sha>:<store ref>... push-options, NO --atomic (F20)" \
+  '"push", ...refs.map((r) => `--force-with-lease=${r.storeRef}:${r.expect ?? ""}`), target, ...refs.map((r) => `${r.sha}:${r.storeRef}`), ...pushOptions' \
+  "$STEP2_SRC"
+# shellcheck disable=SC2016
+expect_eq "T1 parity: both steps attach the lease generation and the worktree id as push-options" \
+  '`--push-option=lease-gen=${leaseGeneration}`, `--push-option=worktree-id=${worktreeId}`' "$(src_args "$REPL_TS" pushOptions)"
+# No force anywhere on the push path (review D2): exact counts, so a reintroduced `--force` or `+` refspec fails here.
+expect_eq "T1 parity: production has exactly two push argv builders (no third push path)" "2" \
+  "$(src_code "$REPL_TS" | grep -oF '"push",' | grep -c .)"
+expect_eq "T1 parity: production carries NO bare --force (any --force* other than --force-with-lease)" "0" \
+  "$(src_code "$REPL_TS" | grep -oE -- '--force[a-z-]*' | grep -vxF -- '--force-with-lease' | grep -c .)"
+expect_eq "T1 parity: --force-with-lease appears exactly once (the step-2 lease)" "1" \
+  "$(src_code "$REPL_TS" | grep -oF -- '--force-with-lease' | grep -c .)"
+expect_eq "T1 parity: neither push argv carries a + (forced) refspec" "0" \
+  "$(printf '%s%s' "$STEP1_SRC" "$STEP2_SRC" | tr -cd '+' | wc -c | tr -d '[:space:]')"
 
-push_rescue() { # <clone> <lease-gen> [--no-atomic]; production step 1 (the --no-atomic arm is a CONTROL); combined output, git's rc
+push_step1() { # <clone> <lease-gen> <atomic|no-atomic> <sha>:<store ref>...; production step 1 (no-atomic is a CONTROL)
   local d="$1" gen="$2" atomic=(--atomic)
-  [[ "${3-}" == "--no-atomic" ]] && atomic=()
-  gitd "$d" push --force "${atomic[@]}" "$STORE" "$PUSH_RESCUE" \
+  [[ "$3" == "no-atomic" ]] && atomic=()
+  shift 3
+  gitd "$d" push "${atomic[@]}" "$STORE" "$@" \
     "--push-option=lease-gen=${gen}" "--push-option=worktree-id=${OWN}" 2>&1
 }
-push_main() { # <clone> <lease-gen> [--atomic]; production step 2 (the --atomic arm is a CONTROL: production carries none)
-  local d="$1" gen="$2"
+# DRAIN models the ssh intermediary between production's git client and receive-pack (#14103): it keeps reading the client's
+# stdin after receive-pack exits. Over a direct pipe, a push whose refs are ALL refused (T1e, T1g) races git itself: the client
+# resets SIGPIPE to default at startup, receive-pack exits once it reads the first flush with no commands, and the client's
+# later push-option and flush writes then kill it with SIGPIPE (rc 141, empty output; about 1 run in 2 under load on git
+# 2.56.1). Same text and reason as DRAINING_RECEIVE_PACK in apps/web-platform/test/helpers/git-data-local-transport.ts (the
+# F21 flake: 1972 of 10000 direct, 0 of 10000 drained). The production ssh path was not measured: #14103 tracks classifying
+# a SIGPIPE-ended push as store_moved there.
+DRAIN="sh -c 'git-receive-pack \"\$0\"; s=\$?; exec >/dev/null; cat; exit \$s'"
+push_step2() { # <clone> <lease-gen> [--atomic] (<sha> <store ref> <expect>)...; production step 2 (the --atomic arm is a CONTROL)
+  local d="$1" gen="$2" extra=() leases=() specs=()
   shift 2
-  gitd "$d" push --force "$@" "$STORE" "$PUSH_HEADS" "$PUSH_TAGS" \
+  if [[ "${1-}" == "--atomic" ]]; then extra=(--atomic); shift; fi
+  while (( $# >= 3 )); do
+    leases+=("--force-with-lease=$2:$3")
+    specs+=("$1:$2")
+    shift 3
+  done
+  (( $# == 0 )) || { echo "FATAL: push_step2 takes <sha> <store ref> <expect> triples" >&2; return 2; }
+  gitd "$d" push "--receive-pack=${DRAIN}" "${extra[@]}" "${leases[@]}" "$STORE" "${specs[@]}" \
     "--push-option=lease-gen=${gen}" "--push-option=worktree-id=${OWN}" 2>&1
 }
-rescue_listing() { # <clone> -> "<full sha> <refname>" per local rescue branch (production's listing)
-  gitd "$1" for-each-ref --format='%(objectname) %(refname)' 'refs/heads/soleur-store-tip-*'
-}
-delete_pushed_rescue() { # <clone> -> production's best-effort compare-and-delete of each listed rescue branch
-  local sha ref
-  while read -r sha ref; do
-    [[ -n "$ref" ]] || continue
-    gitd "$1" update-ref -d "$ref" "$sha" || true
-  done < <(rescue_listing "$1")
+listed() { # <store ref> -> the sha the pre-push check's listing (ls-remote) sees, or empty when the store has none
+  gitd "$T1CLONE" ls-remote "$STORE" "$1" | cut -f1
 }
 ref_or_empty() { # <git dir> <ref> -> the sha, or empty when the ref does not exist
   gitd "$1" rev-parse -q --verify "$2" || true
@@ -323,85 +420,136 @@ T1_TIP="$(commit_file "$T1CLONE" t1.txt "replicated work")"
 gitd "$T1CLONE" fetch -q --depth 1 "$STORE" "$own_ref" >/dev/null 2>&1
 STORE_TIP="$(gitd "$T1CLONE" rev-parse FETCH_HEAD)"
 RESCUE="soleur-store-tip-${STORE_TIP:0:12}"
-rescue_ref="refs/soleur/worktrees/${OWN}/heads/${RESCUE}"
-soleur_head="refs/soleur/worktrees/${OWN}/heads/soleur"
+rescue_ref="${NS_HEADS}${RESCUE}"
+soleur_head="${NS_HEADS}soleur"
 gitd "$T1CLONE" branch "$RESCUE" "$STORE_TIP"
 expect_eq "T1 fixture: the clone is shallow (a --depth 1 push client)" "true" "$(gitd "$T1CLONE" rev-parse --is-shallow-repository)"
 expect_eq "T1 fixture: the store tip the rescue branch holds is the CH3 tip" "$STALE_TIP" "$STORE_TIP"
-expect_eq "T1 fixture: the rescue name is the flat soleur-store-tip-<12 hex>" "1" \
-  "$([[ "$RESCUE" =~ ^soleur-store-tip-[0-9a-f]{12}$ ]] && echo 1 || echo 0)"
+expect_eq "T1 fixture: the rescue name is the flat soleur-store-tip-<12 hex> of the tip it holds" "1" \
+  "$([[ "$RESCUE" =~ ^soleur-store-tip-[0-9a-f]{12}$ && "$STORE_TIP" == "${RESCUE#soleur-store-tip-}"* ]] && echo 1 || echo 0)"
+expect_eq "T1 fixture: the own namespace main is held by the store tip (the listing sees it)" "$STORE_TIP" "$(listed "$own_ref")"
 
 # --- T1a: step 1's --atomic. A refname conflict is a rejection INSIDE the ref transaction, the one class --atomic covers. Two rescue
-# branches are pushed together; a store head living UNDER the first one's path (`<rescue>/blocker`) conflicts with it.
-RESCUE2="soleur-store-tip-111111111111"
-rescue2_ref="refs/soleur/worktrees/${OWN}/heads/${RESCUE2}"
-gitd "$T1CLONE" branch "$RESCUE2" "$T1_TIP"
+# heads (each named after the tip it holds, as production requires) are pushed together; a store head living UNDER the first one's
+# path (`<rescue>/blocker`) conflicts with it.
+RESCUE2="soleur-store-tip-${T1_TIP:0:12}"
+rescue2_ref="${NS_HEADS}${RESCUE2}"
 gitd "$STORE" update-ref "${rescue_ref}/blocker" "$STORE_TIP"
-out="$(push_rescue "$T1CLONE" 3)"; rc=$?
+out="$(push_step1 "$T1CLONE" 3 atomic "${STORE_TIP}:${rescue_ref}" "${T1_TIP}:${rescue2_ref}")"; rc=$?
 confined_or_stop "T1a (atomic step 1, one rescue ref rejected)"
 expect_eq "T1a step 1 (--atomic) with one rescue ref rejected fails (rc!=0)" "1" "$([[ $rc -ne 0 ]] && echo 1 || echo 0)"
 expect_eq "T1a step 1 (--atomic): the OTHER rescue ref did not land either (all-or-nothing)" "" "$(ref_or_empty "$STORE" "$rescue2_ref")"
 expect_eq "T1a step 1 (--atomic): the rejected rescue ref was not created" "" "$(ref_or_empty "$STORE" "$rescue_ref")"
 expect_eq "T1a step 1: store main is untouched (the old store tip stays referenced)" "$STORE_TIP" "$(gitd "$STORE" rev-parse "$own_ref")"
 # Control: the SAME push without --atomic lets the non-conflicting rescue ref land; it proves the all-or-nothing rows above can fail.
-out="$(push_rescue "$T1CLONE" 3 --no-atomic)"; rc=$?
+out="$(push_step1 "$T1CLONE" 3 no-atomic "${STORE_TIP}:${rescue_ref}" "${T1_TIP}:${rescue2_ref}")"; rc=$?
 confined_or_stop "T1a (non-atomic control)"
 expect_eq "T1a control: without --atomic the push still reports the rejection (rc!=0)" "1" "$([[ $rc -ne 0 ]] && echo 1 || echo 0)"
 expect_eq "T1a control: without --atomic the non-conflicting rescue ref lands (what --atomic on step 1 prevents)" \
   "$T1_TIP" "$(ref_or_empty "$STORE" "$rescue2_ref")"
 gitd "$STORE" update-ref -d "$rescue2_ref"
 gitd "$STORE" update-ref -d "${rescue_ref}/blocker"
-gitd "$T1CLONE" branch -q -D "$RESCUE2"
 
-# --- T1c: the happy two-step, and the post-push local cleanup (F21). A store head named `soleur` (the old slash name's collision)
-# does not block the flat rescue name.
+# --- T1n: step 1 is NON-force. A store head already holding the rescue name at ANOTHER commit is not overwritten (production skips
+# such a name when it creates the branch; this row pins that the transport could not clobber it anyway).
+gitd "$STORE" update-ref "$rescue_ref" "$FRESH_TIP"
+out="$(push_step1 "$T1CLONE" 3 atomic "${STORE_TIP}:${rescue_ref}")"; rc=$?
+confined_or_stop "T1n (non-force step 1)"
+expect_eq "T1n step 1 (non-force) onto a store ref holding another commit is rejected (rc!=0)" "1" "$([[ $rc -ne 0 ]] && echo 1 || echo 0)"
+expect_contains "T1n the rejection is git's non-force refusal" "[rejected]" "$out"
+expect_eq "T1n the store ref keeps the commit it held" "$FRESH_TIP" "$(gitd "$STORE" rev-parse "$rescue_ref")"
+gitd "$STORE" update-ref -d "$rescue_ref"
+
+# --- T1f: the fence still holds with the new argv (the lease does not bypass the bound pre-receive hook) ----------------------
+out="$(push_step2 "$T1CLONE" 2 "$T1_TIP" "$own_ref" "$(listed "$own_ref")")"; rc=$?
+confined_or_stop "T1f (step 2 at a stale lease generation)"
+expect_eq "T1f step 2 at a stale lease generation is rejected even with a matching lease (rc!=0)" "1" "$([[ $rc -ne 0 ]] && echo 1 || echo 0)"
+expect_contains "T1f step 2 rejection carries the hook's stale-generation text" "stale lease generation 2 < stored max 3" "$out"
+expect_eq "T1f step 2: store main unchanged" "$STORE_TIP" "$(gitd "$STORE" rev-parse "$own_ref")"
+expect_eq "T1f step 2: own sidecar generation unchanged" "3" "$(tr -d '[:space:]' <"$STORE/fence/${OWN}.gen")"
+out="$(push_step1 "$T1CLONE" 2 atomic "${STORE_TIP}:${rescue_ref}")"; rc=$?
+confined_or_stop "T1f (step 1 at a stale lease generation)"
+expect_eq "T1f step 1 at a stale lease generation is rejected (rc!=0)" "1" "$([[ $rc -ne 0 ]] && echo 1 || echo 0)"
+expect_contains "T1f step 1 rejection carries the hook's stale-generation text" "stale lease generation 2 < stored max 3" "$out"
+expect_eq "T1f step 1: no rescue ref was created" "" "$(ref_or_empty "$STORE" "$rescue_ref")"
+out="$(push_step2 "$T1CLONE" 3 "$T1_TIP" "$peer_ref" "$(listed "$peer_ref")")"; rc=$?
+confined_or_stop "T1f (step 2 into the peer namespace with a matching lease)"
+expect_eq "T1f step 2 into a PEER namespace with a matching lease is rejected (rc!=0)" "1" "$([[ $rc -ne 0 ]] && echo 1 || echo 0)"
+expect_contains "T1f the rejection carries the hook's namespace text" "outside this worktree's namespace" "$out"
+expect_eq "T1f peer tip still byte-identical" "$PEER_TIP" "$(gitd "$STORE" rev-parse "$peer_ref")"
+
+# --- T1c: the happy two-step. A per-ref lease push lands when the store ref equals the listed sha; a store head named `soleur` (the
+# old slash name's collision) does not block the flat rescue name; the local rescue branch is KEPT (review D3, F21 removed).
 gitd "$STORE" update-ref "$soleur_head" "$STORE_TIP"
-expect_eq "T1c: exactly one local rescue branch is listed before step 1" "1" "$(rescue_listing "$T1CLONE" | grep -c .)"
-out="$(push_rescue "$T1CLONE" 3)"; rc=$?
+LISTED_MAIN="$(listed "$own_ref")"
+out="$(push_step1 "$T1CLONE" 3 atomic "${STORE_TIP}:${rescue_ref}")"; rc=$?
 confined_or_stop "T1c (step 1)"
-expect_eq "T1c step 1: a --depth 1 push of the rescue ref with push-options beside a store head named soleur is ACCEPTED (rc=0)" "0" "$rc"
+expect_eq "T1c step 1: a --depth 1 non-force push of the rescue ref with push-options beside a store head named soleur is ACCEPTED (rc=0)" "0" "$rc"
 expect_eq "T1c step 1: the rescue ref holds the old store tip" "$STORE_TIP" "$(gitd "$STORE" rev-parse "$rescue_ref")"
 expect_eq "T1c step 1: store main is untouched by the rescue-only push" "$STORE_TIP" "$(gitd "$STORE" rev-parse "$own_ref")"
-# F21: after the CONFIRMED step 1 the pushed local rescue branches are deleted, compare-and-delete on the listed sha.
-gitd "$T1CLONE" branch "$RESCUE2" "$T1_TIP"
-gitd "$T1CLONE" update-ref -d "refs/heads/${RESCUE2}" "$STORE_TIP" >/dev/null 2>&1; cas_rc=$?
-expect_eq "T1c F21 compare-and-delete: a delete with a stale expected sha FAILS (rc!=0)" "1" "$([[ $cas_rc -ne 0 ]] && echo 1 || echo 0)"
-expect_eq "T1c F21 compare-and-delete: ... and leaves a branch that moved since the listing alone" "$T1_TIP" "$(ref_or_empty "$T1CLONE" "refs/heads/${RESCUE2}")"
-gitd "$T1CLONE" update-ref -d "refs/heads/${RESCUE2}" "$T1_TIP"
-delete_pushed_rescue "$T1CLONE"
-expect_eq "T1c F21: the pushed local rescue branch is gone after step 1" "" "$(ref_or_empty "$T1CLONE" "refs/heads/${RESCUE}")"
-expect_eq "T1c F21: the store copy of the rescue head REMAINS (it persists, no prune)" "$STORE_TIP" "$(gitd "$STORE" rev-parse "$rescue_ref")"
-expect_eq "T1c F21: the next session lists no local rescue branch, so step 1 is not issued again" "0" "$(rescue_listing "$T1CLONE" | grep -c .)"
-out="$(push_main "$T1CLONE" 3)"; rc=$?
+expect_eq "T1c step 1: the local rescue branch is KEPT after the push (F21 delete removed)" "$STORE_TIP" "$(ref_or_empty "$T1CLONE" "refs/heads/${RESCUE}")"
+out="$(push_step2 "$T1CLONE" 3 "$T1_TIP" "$own_ref" "$LISTED_MAIN")"; rc=$?
 confined_or_stop "T1c (step 2)"
-expect_eq "T1c step 2: the non-atomic main push is ACCEPTED (rc=0)" "0" "$rc"
-expect_eq "T1c step 2: store main advanced to the clone's tip" "$T1_TIP" "$(gitd "$STORE" rev-parse "$own_ref")"
+expect_eq "T1c step 2: the lease push (store ref == listed sha) is ACCEPTED without --force (rc=0)" "0" "$rc"
+expect_eq "T1c step 2: store main advanced to the clone's tip (a non-fast-forward, carried by the lease alone)" "$T1_TIP" "$(gitd "$STORE" rev-parse "$own_ref")"
 expect_eq "T1c step 2: the rescue ref still holds the old store tip" "$STORE_TIP" "$(gitd "$STORE" rev-parse "$rescue_ref")"
 expect_eq "T1c step 2: the store head named soleur is untouched" "$STORE_TIP" "$(gitd "$STORE" rev-parse "$soleur_head")"
-expect_eq "T1c step 2: no second rescue ref appeared (the deleted local branch is not re-carried)" "1" \
-  "$(gitd "$STORE" for-each-ref --format='%(refname)' "refs/soleur/worktrees/${OWN}/heads/soleur-store-tip-*" | grep -c .)"
+expect_eq "T1c step 2: the local rescue branch still exists after both steps (the next session's agent sees it)" "$STORE_TIP" \
+  "$(ref_or_empty "$T1CLONE" "refs/heads/${RESCUE}")"
 
-# --- T1d (CTO F20): step 2 is NOT atomic. A stale store head `fix/x` plus a later local branch `fix` refname-conflict. Without --atomic
+# --- T1e (review D2): the stale-info compare-and-swap. The store ref MOVES after the listing (a concurrent writer at the current
+# generation, the CH3 residual); the step-2 lease names the listed sha, so the push is REJECTED and the moved tip stays intact.
+# With a `--force` step 2 this push would silently overwrite the concurrent writer's tip.
+gitd "$STORE" update-ref "$own_ref" "$STORE_TIP"
+LISTED_MAIN="$(listed "$own_ref")"
+out="$(push_as "$FRESH" "+refs/heads/main:${own_ref}" 3 "$OWN")" || { echo "FATAL: the concurrent writer's push was rejected: $out" >&2; exit 2; }
+expect_eq "T1e fixture: the store ref moved after the listing" "$FRESH_TIP" "$(gitd "$STORE" rev-parse "$own_ref")"
+expect_eq "T1e fixture: the listing saw the old tip" "$STORE_TIP" "$LISTED_MAIN"
+out="$(push_step2 "$T1CLONE" 3 "$T1_TIP" "$own_ref" "$LISTED_MAIN")"; rc=$?
+confined_or_stop "T1e (stale-info lease race)"
+expect_eq "T1e step 2 with a lease on the listed (now stale) sha is REJECTED (rc=1, not a signal death)" "1" "$rc"
+lease_outcome "T1e the step-2 lease on the listed (now stale) sha is REFUSED" "$rc" "$out" "$own_ref"
+expect_eq "T1e the concurrent writer's tip is intact (not overwritten)" "$FRESH_TIP" "$(gitd "$STORE" rev-parse "$own_ref")"
+
+# --- T1g: an absent-expected lease (`<ref>:`) creates a new store ref, and is rejected when the ref appeared after the listing.
+feat_ref="${NS_HEADS}feature"
+feat2_ref="${NS_HEADS}feature2"
+expect_eq "T1g fixture: the listing sees no feature ref" "" "$(listed "$feat_ref")"
+out="$(push_step2 "$T1CLONE" 3 "$T1_TIP" "$feat_ref" "")"; rc=$?
+confined_or_stop "T1g (absent-expected lease, create)"
+expect_eq "T1g an absent-expected lease creates the new store ref (rc=0)" "0" "$rc"
+expect_eq "T1g the new store ref holds the pushed sha" "$T1_TIP" "$(ref_or_empty "$STORE" "$feat_ref")"
+LISTED_FEAT2="$(listed "$feat2_ref")"
+out="$(push_as "$FRESH" "+refs/heads/main:${feat2_ref}" 3 "$OWN")" || { echo "FATAL: the concurrent writer's push was rejected: $out" >&2; exit 2; }
+expect_eq "T1g fixture: feature2 was absent at the listing and appeared after it" "|${FRESH_TIP}" \
+  "${LISTED_FEAT2}|$(ref_or_empty "$STORE" "$feat2_ref")"
+out="$(push_step2 "$T1CLONE" 3 "$T1_TIP" "$feat2_ref" "$LISTED_FEAT2")"; rc=$?
+confined_or_stop "T1g (absent-expected lease, ref appeared)"
+expect_eq "T1g an absent-expected lease is REJECTED when the ref appeared meanwhile (rc=1, not a signal death)" "1" "$rc"
+lease_outcome "T1g an absent-expected lease is REFUSED when the ref appeared meanwhile" "$rc" "$out" "$feat2_ref"
+expect_eq "T1g the ref that appeared keeps its tip" "$FRESH_TIP" "$(gitd "$STORE" rev-parse "$feat2_ref")"
+gitd "$STORE" update-ref -d "$feat_ref"
+gitd "$STORE" update-ref -d "$feat2_ref"
+
+# --- T1d (CTO F20): step 2 is NOT atomic. A stale store head `fix/x` plus a local branch `fix` refname-conflict. Without --atomic
 # `main` lands and only `fix` is rejected; git exits non-zero, which production reports loudly (`git-data replication push failed`, no
 # retry, no success marker). The --atomic arm below is the CONTROL: the shape of the defect the ruling removed (main never lands).
 gitd "$STORE" update-ref "$own_ref" "$STORE_TIP"
-fix_head="refs/soleur/worktrees/${OWN}/heads/fix"
+fix_head="${NS_HEADS}fix"
 gitd "$STORE" update-ref "${fix_head}/x" "$STORE_TIP"
-gitd "$T1CLONE" branch fix "$T1_TIP"
-out="$(push_main "$T1CLONE" 3)"; rc=$?
+out="$(push_step2 "$T1CLONE" 3 "$T1_TIP" "$own_ref" "$(listed "$own_ref")" "$T1_TIP" "$fix_head" "$(listed "$fix_head")")"; rc=$?
 confined_or_stop "T1d (step 2, partial rejection)"
 expect_eq "T1d step 2 (no --atomic): a partial rejection exits non-zero (production's loud failure path)" "1" "$([[ $rc -ne 0 ]] && echo 1 || echo 0)"
 expect_eq "T1d step 2 (no --atomic): main LANDED despite the rejected fix ref" "$T1_TIP" "$(gitd "$STORE" rev-parse "$own_ref")"
 expect_eq "T1d step 2 (no --atomic): the conflicting fix head was not created" "" "$(ref_or_empty "$STORE" "$fix_head")"
 expect_eq "T1d step 2 (no --atomic): the stale store head fix/x is untouched" "$STORE_TIP" "$(gitd "$STORE" rev-parse "${fix_head}/x")"
 gitd "$STORE" update-ref "$own_ref" "$STORE_TIP"
-out="$(push_main "$T1CLONE" 3 --atomic)"; rc=$?
+out="$(push_step2 "$T1CLONE" 3 --atomic "$T1_TIP" "$own_ref" "$(listed "$own_ref")" "$T1_TIP" "$fix_head" "$(listed "$fix_head")")"; rc=$?
 confined_or_stop "T1d (atomic control)"
 expect_eq "T1d control (--atomic on step 2): the same push fails (rc!=0)" "1" "$([[ $rc -ne 0 ]] && echo 1 || echo 0)"
 expect_eq "T1d control (--atomic on step 2): main NEVER lands while the stale head blocks (the defect F20 removed)" \
   "$STORE_TIP" "$(gitd "$STORE" rev-parse "$own_ref")"
 gitd "$STORE" update-ref -d "${fix_head}/x"
-gitd "$T1CLONE" branch -q -D fix
 
 # --- T1b: rescue-ref-first, then the rest (the transient "failed to report status" class) ----------------------------
 # The shallow-clone transient class can fail the SECOND push for a reason outside the ref transaction, so production pushes the rescue
@@ -412,40 +560,40 @@ gitd "$T1CLONE" branch -q -D fix
 gitd "$STORE" update-ref "$own_ref" "$STORE_TIP"
 gitd "$STORE" update-ref -d "$rescue_ref"
 gitd "$STORE" update-ref -d "$soleur_head"
-gitd "$T1CLONE" branch "$RESCUE" "$STORE_TIP"
 FAIL_MAIN="$ROOT/fail-main-flag"
 HOOK_UPDATE="$STORE/hooks/update"
 assert_fixture_dir "$FAIL_MAIN"
 assert_fixture_dir "$HOOK_UPDATE"
 printf '#!/bin/sh\n[ -e "%s" ] && case "$1" in */heads/main) echo "forced failure of the main update" >&2; exit 1;; esac\nexit 0\n' "$FAIL_MAIN" >"$HOOK_UPDATE"
 chmod 0755 "$HOOK_UPDATE"
-out="$(push_rescue "$T1CLONE" 3)"; rc=$?
+out="$(push_step1 "$T1CLONE" 3 atomic "${STORE_TIP}:${rescue_ref}")"; rc=$?
 confined_or_stop "T1b (rescue-first push)"
 expect_eq "T1b step 1: the rescue ref alone, from a --depth 1 clone with push-options, lands (rc=0)" "0" "$rc"
 expect_eq "T1b step 1: the rescue ref holds the old store tip" "$STORE_TIP" "$(gitd "$STORE" rev-parse "$rescue_ref")"
 expect_eq "T1b step 1: store main is untouched by the rescue-only push" "$STORE_TIP" "$(gitd "$STORE" rev-parse "$own_ref")"
-delete_pushed_rescue "$T1CLONE"
 : >"$FAIL_MAIN"
-out="$(push_main "$T1CLONE" 3)"; rc=$?
+out="$(push_step2 "$T1CLONE" 3 "$T1_TIP" "$own_ref" "$(listed "$own_ref")")"; rc=$?
 confined_or_stop "T1b (second push forced to fail)"
 expect_eq "T1b step 2: the forced failure rejects the second push (rc!=0)" "1" "$([[ $rc -ne 0 ]] && echo 1 || echo 0)"
 expect_contains "T1b step 2: the failure is the forced one" "forced failure of the main update" "$out"
 expect_eq "T1b step 2: store main is unchanged" "$STORE_TIP" "$(gitd "$STORE" rev-parse "$own_ref")"
 expect_eq "T1b step 2: the old store tip is still referenced from a soleur-store-tip-* ref" "$rescue_ref" \
-  "$(gitd "$STORE" for-each-ref --contains "$STORE_TIP" --format='%(refname)' "refs/soleur/worktrees/${OWN}/heads/soleur-store-tip-*")"
+  "$(gitd "$STORE" for-each-ref --contains "$STORE_TIP" --format='%(refname)' "${NS_HEADS}soleur-store-tip-*")"
 expect_eq "T1b step 2: the old store tip is still reachable (commit object present)" "0" "$(gitd "$STORE" cat-file -e "${STORE_TIP}^{commit}" 2>/dev/null; echo $?)"
 rm -f "$FAIL_MAIN"
-out="$(push_main "$T1CLONE" 3)"; rc=$?
+# production lists the store again before its one retry, so the retry's lease names the current store sha
+out="$(push_step2 "$T1CLONE" 3 "$T1_TIP" "$own_ref" "$(listed "$own_ref")")"; rc=$?
 confined_or_stop "T1b (retry at the same generation)"
-expect_eq "T1b retry: the second push at the SAME generation succeeds (rc=0)" "0" "$rc"
+expect_eq "T1b retry: the second push at the SAME generation, re-listed, succeeds (rc=0)" "0" "$rc"
 expect_eq "T1b retry: store main advanced to the clone's tip" "$T1_TIP" "$(gitd "$STORE" rev-parse "$own_ref")"
 expect_eq "T1b retry: the rescue ref still holds the old store tip" "$STORE_TIP" "$(gitd "$STORE" rev-parse "$rescue_ref")"
+expect_eq "T1b retry: the local rescue branch is still kept" "$STORE_TIP" "$(ref_or_empty "$T1CLONE" "refs/heads/${RESCUE}")"
 
 # --- the bound hook was never modified by this suite ----------------------------------------------
 expect_eq "bound hook digest unchanged by the run" "$HOOK_SHA_BEFORE" "$(sha256sum "$HOOK_SRC" | cut -d' ' -f1)"
 
 total=$((passes + fails))
-MIN_ASSERTIONS=69
+MIN_ASSERTIONS=97
 if [[ "$total" -lt "$MIN_ASSERTIONS" ]]; then
   printf '[FATAL] anti-vacuity floor: ran only %s assertions (<%s) - the suite did not execute fully\n' "$total" "$MIN_ASSERTIONS" >&2
   exit 1

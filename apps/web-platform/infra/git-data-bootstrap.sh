@@ -396,13 +396,14 @@ rm -f "$STORE_VERIFIED"
 # in the runcmd detail file that on_err ships to Sentry (the rc still fails the count).
 # `repositories` is CLASSIFIED before it is counted and is never followed: `[ -d ]` follows a
 # symlink and find -P does not descend a symlinked start point, so a link (dangling or not) or a
-# plain file read as "0 entries". Absent -> 0; a directory -> counted; anything else -> rc 2.
+# plain file read as "0 entries". Absent -> 0 (or rc 2 when $2 is set); a directory -> counted;
+# anything else -> rc 2.
 _repo_count() {
   local _t
   _t="$(find "$1" -mindepth 1 -maxdepth 1 -name repositories -printf '%y' 2>/dev/null)" || return 1
-  case "$_t" in
+  case "$_t${2:-}" in
     "") echo 0 ;;
-    d) find "$1/repositories" -mindepth 1 -maxdepth 1 ! -name '.*.init.lock' ! -name '.init.lock' ! -name lost+found -printf x 2>/dev/null | wc -c ;;
+    d*) find "$1/repositories" -mindepth 1 -maxdepth 1 ! -name '.*.init.lock' ! -name '.init.lock' ! -name lost+found -printf x 2>/dev/null | wc -c ;;
     *) return 2 ;;
   esac
 }
@@ -625,11 +626,13 @@ if [ -n "$_pt_id" ]; then
 fi
 # ---- END plaintext-count unit ----
 _plaintext_empty=yes
-# 3. THE SERVED STORE HOLDS NOTHING UNKNOWN (luks_residue). Counted with the same exclusions,
-#    BEFORE the probe writes its lock dotfile. Unknown content on an adopted volume blocks the
-#    host rather than being served.
-_served_repos="$(_repo_count "$GIT_DATA_ROOT")" || _served_repos=unreadable
-[ "$_served_repos" = 0 ] || { log "FATAL: luks_residue count=$_served_repos — $REPO_ROOT on the served store is not empty"; exit 1; }
+# 3. THE SERVED STORE IS READABLE AND COUNTED (served_repos). Counted with the same exclusions,
+#    BEFORE the probe writes its lock dotfile. Post-cutover (2026-11-05, run 42042079868), an
+#    adopted LUKS volume legitimately holds user repositories on a ForceNew replace; a numeric
+#    count >= 0 is admitted and emitted in stage=boot_complete. A missing, non-directory, or
+#    unreadable repositories/ still FATALs closed before the marker is written.
+_pt_rc=0; _served_repos="$(_repo_count "$GIT_DATA_ROOT" 1)" || _pt_rc=$?
+[[ "$_pt_rc:$_served_repos" =~ ^0:[0-9]+$ ]] || { log "FATAL: served_store_unverified rc=$_pt_rc"; exit 1; }
 # 4. THE FENCE SITS ON THE MAPPER. The hook was installed at step 5 above; -T resolves the mount
 #    that CONTAINS it, so a hook on the root disk (an unmounted store) reads as not-the-mapper.
 _fence_src="$(findmnt -n -o SOURCE -T "$PRE_RECEIVE" 2>/dev/null || true)"

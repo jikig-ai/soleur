@@ -109,6 +109,10 @@ vi.mock("@/server/resolve-web-egress", () => ({
   resolveWebEgressStrict: vi.fn(async () => false),
 }));
 vi.mock("@/server/egress-forwarder", () => ({
+  markEgressRevoked: vi.fn(),
+  EgressRevokedError: class extends Error {},
+  egressRevocationEpoch: () => 0,
+  isEgressRevoked: () => false,
   spawnEgressForwarder: vi.fn(),
   teardownEgressForwarder: vi.fn(),
   reapOrphanEgressForwarders: vi.fn(),
@@ -140,7 +144,7 @@ vi.mock("../server/domain-leaders", () => {
 });
 vi.mock("../server/domain-router", () => ({ routeMessage: vi.fn() }));
 vi.mock("../server/session-sync", () => ({
-  syncPull: vi.fn(),
+  syncPull: vi.fn(async () => ({ heldFiles: 0, onRecovered: 0, pullReason: null, checkedAt: null })),
   syncPush: vi.fn(),
 }));
 vi.mock("../server/github-api", () => ({
@@ -157,6 +161,16 @@ vi.mock("../server/service-tools", () => ({
 vi.mock("../server/observability", () => ({
   reportSilentFallback: vi.fn(),
   reportSilentFallbackWarning: vi.fn(),
+}));
+
+vi.mock("../server/workspace-binding-gate", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../server/workspace-binding-gate")>()),
+  assertActiveWorkspaceBound: vi.fn(async () => {}),
+}));
+
+vi.mock("@/server/github/customer-bindings", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/server/github/customer-bindings")>()),
+  assertCustomerInstallationBound: vi.fn(async () => {}),
 }));
 
 import { startAgentSession } from "../server/agent-runner";

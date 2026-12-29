@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "plugin": "soleur",
-  "count": 69,
+  "count": 70,
   "agents": [
     {
       "id": "soleur:engineering:cto",
@@ -218,6 +218,13 @@
       "path": "agents/engineering/review/test-design-reviewer.md",
       "name": "test-design-reviewer",
       "description": "Use this agent to score test quality (Farley's 8 properties) or check a diff's new tests against the test pyramid — layer classification, e2e justification markers, fast-feedback cost signals. Produces a weighted score, a separate Pyramid verdict block, and recommendations.",
+      "model": "inherit"
+    },
+    {
+      "id": "soleur:engineering:review:typescript-reviewer",
+      "path": "agents/engineering/review/typescript-reviewer.md",
+      "name": "typescript-reviewer",
+      "description": "Use this agent when you need to review TypeScript or Node.js changes against the typescript-node skill. Use soleur:engineering:review:code-quality-analyst for language-agnostic smells; use this agent for TypeScript-specific conventions.",
       "model": "inherit"
     },
     {

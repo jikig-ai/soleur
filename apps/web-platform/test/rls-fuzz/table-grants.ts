@@ -204,10 +204,43 @@ const INTERNAL: Record<string, string> = {
   // sentinels in the migration carry the same reasons).
   git_data_erasure_pending: "service-role RPC-only erasure ledger (migration 182, #8211): no api-role table privilege, access only via record/claim/resolve SECURITY DEFINER RPCs",
   git_data_erasure_counts: "service-role RPC-only erasure counter (migration 182, #8211): no api-role table privilege, written only by resolve_git_data_erasure_pending",
+  // Migration 195 (#13364): the cross-host workspace-tree erasure ledger, its per-host done rows and its counter. RLS on
+  // with no policy; every api role is revoked and the tables are reached only through service_role-only SECURITY DEFINER RPCs.
+  workspace_tree_erasure_requests: "service-role RPC-only erasure request ledger (migration 195, #13364): no api-role table privilege, access only via record/list/finalize SECURITY DEFINER RPCs",
+  workspace_tree_erasure_done: "service-role RPC-only per-host erasure confirmation (migration 195, #13364): no api-role table privilege, written only by mark_workspace_tree_erasure_done",
+  workspace_tree_erasure_counts: "service-role RPC-only erasure counter (migration 195, #13364): no api-role table privilege, written only by finalize_workspace_tree_erasure",
+  // Migration 197 (PR #13387 R2-2, R4-1): web-host liveness for the finalize roster guard. Same posture as the 195 tables.
+  workspace_tree_erasure_hosts: "service-role RPC-only web-host liveness (migration 197, PR #13387): no api-role table privilege, written only by touch_workspace_tree_erasure_host (the tick heartbeat), read only by finalize_workspace_tree_erasure",
   // Migration 184 (#12011): the single-use email-code challenge. RLS on, no policy, every api role revoked.
   legal_reauth_event: "service-role RPC-only single-use challenge (migration 184, #12011): no api-role table privilege, reached only via issue/claim/mark SECURITY DEFINER RPCs and record_legal_acceptance",
   // Migration 185 (#12011 PR-D): the acknowledgement marker behind the row_without_event reconciliation. RLS on, no policy, every api role revoked.
   legal_acceptance_ack: "service-role RPC-only acknowledgement marker (migration 185, #12011): no api-role table privilege, written only by ack_legal_acceptance, read only by legal_acceptance_ack_state",
+  // Migration 202 (#11637 PR-3c): B-1 internal-test workspace allowlist. RLS on, zero policies, all api roles revoked; reached only via SECURITY DEFINER RPCs.
+  credential_broker_b1_workspaces: "service-role RPC-only B-1 workspace allowlist (migration 202, #11637 PR-3c): no api-role table privilege, access only via check/upsert/remove/erase SECURITY DEFINER RPCs",
+  // Migration 204 (Ref #14038, PA-42 dark): ADR-344 Factory Orchestrator run state, typed approvals, and action intents. RLS on, zero policies, all api roles revoked; reached only via service_role-only SECURITY DEFINER RPCs.
+  factory_runs: "service-role RPC-only ADR-344 run state (migration 204, Ref #14038, PA-42 dark): no api-role table privilege, access only via factory_* SECURITY DEFINER RPCs",
+  factory_approvals: "service-role RPC-only ADR-309/ADR-344 factory approvals (migration 204, Ref #14038, PA-42 dark): no api-role table privilege, access only via factory_* SECURITY DEFINER RPCs",
+  factory_action_intents: "service-role RPC-only ADR-344 action intents (migration 204, Ref #14038, PA-42 dark): no api-role table privilege, access only via factory_* SECURITY DEFINER RPCs",
+  // Migrations 207-211 (Stage-2 PR C, #14404, dark behind flag): hosted OpenCode credential lifecycle, residency, authorization, and cap ledger stores.
+  api_key_leases: "service-role RPC-only metadata-only credential leases (migration 207, #14404): no api-role table privilege",
+  api_key_lifecycle_events: "service-role RPC-only WORM credential lifecycle audit log (migration 207, #14404): no api-role table privilege",
+  api_key_lifecycle_events_id_seq: "owned by RPC-only WORM table api_key_lifecycle_events (migration 207, #14404): no api-role sequence privilege",
+  opencode_residency_policies: "service-role RPC-only residency policy store (migration 208, #14404): no api-role table privilege",
+  opencode_residency_events: "service-role RPC-only WORM residency audit log (migration 208, #14404): no api-role table privilege",
+  opencode_residency_events_id_seq: "owned by RPC-only WORM table opencode_residency_events (migration 208, #14404): no api-role sequence privilege",
+  customer_authorization_grants: "RPC-only customer authorization grants (migration 209, #14404): no api-role table privilege",
+  customer_authorization_events: "RPC-only WORM hash-chained customer authorization events (migration 209, #14404): no api-role table privilege",
+  customer_authorization_events_id_seq: "owned by RPC-only WORM table customer_authorization_events (migration 209, #14404): no api-role sequence privilege",
+  customer_authorization_receipts: "RPC-only WORM customer authorization receipts (migration 209, #14404): no api-role table privilege",
+  opencode_budget_policies: "service-role RPC-only OpenCode budget policy authority (migration 211, #14404): no api-role table privilege",
+  opencode_cap_reservations: "service-role RPC-only OpenCode cap reservation ledger (migration 211, #14404): no api-role table privilege",
+  opencode_cap_events: "service-role RPC-only WORM OpenCode cap audit events (migration 211, #14404): no api-role table privilege",
+  opencode_cap_events_id_seq: "owned by RPC-only WORM table opencode_cap_events (migration 211, #14404): no api-role sequence privilege",
+  opencode_usage_events: "service-role RPC-only WORM financial usage store (migration 211, #14404): no api-role table privilege",
+  // Migration 212 (Stage-2.5b / W38, #14404, dark behind flag): hosted OpenCode offboarding state machine and WORM audit log.
+  opencode_offboarding_states: "service-role RPC-only OpenCode offboarding state machine (migration 212, #14404): no api-role table privilege",
+  opencode_offboarding_events: "service-role RPC-only WORM OpenCode offboarding audit log (migration 212, #14404): no api-role table privilege",
+  opencode_offboarding_events_id_seq: "owned by RPC-only WORM table opencode_offboarding_events (migration 212, #14404): no api-role sequence privilege",
 };
 
 /**
@@ -299,6 +332,44 @@ const OVERRIDES: Record<string, RegistryEntry> = {
   "tc_acceptances": exposed({ service_role: ["DELETE","INSERT","MAINTAIN","REFERENCES","SELECT","TRIGGER","TRUNCATE","UPDATE"] }, { provenance: "migration 175 revokes anon/authenticated on TOM-4 shape-(iv) tables (inert on prd, RLS already denies); aligns corpus with the documented service-role-only posture" }),
   "tenant_deploy_audit": exposed({ service_role: ["DELETE","INSERT","MAINTAIN","REFERENCES","SELECT","TRIGGER","TRUNCATE","UPDATE"] }, { provenance: "migration 175 revokes anon/authenticated on TOM-4 shape-(iv) tables (inert on prd, RLS already denies); aligns corpus with the documented service-role-only posture" }),
   "workspace_member_actions": exposed({ service_role: ["MAINTAIN","REFERENCES","SELECT","TRIGGER","TRUNCATE"] }, { provenance: "migration 175 revokes anon/authenticated on TOM-4 shape-(iv) tables (inert on prd, RLS already denies); aligns corpus with the documented service-role-only posture" }),
+  // Migration 200 (Ref #13980, ADR-345): Segment B Beta Tester application intake table.
+  // RLS enabled with zero policies; PUBLIC, anon, and authenticated revoked; service_role-only table access.
+  "beta_applications": exposed({ service_role: ["DELETE","INSERT","MAINTAIN","REFERENCES","SELECT","TRIGGER","TRUNCATE","UPDATE"] }, { provenance: "migration 200 (Ref #13980, ADR-345): service_role table access only (RLS enabled with zero policies; PUBLIC, anon, and authenticated revoked)" }),
+  // Migration 202 (#11637 PR-3c): B-1 personnel list & B-11 notice record store.
+  // RLS enabled with zero policies; PUBLIC, anon, authenticated revoked; service_role holds SELECT ONLY for Art. 15 DSAR export (mutations strictly via SECURITY DEFINER RPCs).
+  "credential_broker_b1_personnel": exposed({ service_role: ["SELECT"] }, { provenance: "migration 202 (#11637 PR-3c): service_role SELECT only for Art. 15 DSAR export (dsar-export.ts); mutations strictly via SECURITY DEFINER RPCs; anon/authenticated revoked" }),
+  "credential_broker_b11_notices": exposed({ service_role: ["SELECT"] }, { provenance: "migration 202 (#11637 PR-3c): service_role SELECT only for Art. 15 DSAR export (dsar-export.ts); mutations strictly via SECURITY DEFINER RPCs; anon/authenticated revoked" }),
+  // Migration 207 (#14404, CTO T44): api_key_versions sole OpenRouter store; service_role holds column-level SELECT ONLY on the 20 non-ciphertext metadata columns for Art. 15 DSAR export (encrypted_key/iv/auth_tag never selectable via data API).
+  "api_key_versions": exposed(
+    {},
+    {
+      columns: {
+        service_role: {
+          id: ["SELECT"],
+          credential_id: ["SELECT"],
+          credential_version: ["SELECT"],
+          organization_id: ["SELECT"],
+          workspace_id: ["SELECT"],
+          credential_owner_user_id: ["SELECT"],
+          provider: ["SELECT"],
+          key_purpose: ["SELECT"],
+          content_scope_id: ["SELECT"],
+          encryption_envelope_version: ["SELECT"],
+          status: ["SELECT"],
+          local_state: ["SELECT"],
+          provider_state: ["SELECT"],
+          key_fingerprint_sha256: ["SELECT"],
+          candidate_expires_at: ["SELECT"],
+          validated_at: ["SELECT"],
+          promoted_at: ["SELECT"],
+          ciphertext_nulled_at: ["SELECT"],
+          created_at: ["SELECT"],
+          updated_at: ["SELECT"],
+        },
+      },
+      provenance: "migration 207 (#14404, CTO T44): service_role column-level SELECT on non-ciphertext metadata columns only for Art. 15 DSAR export; encrypted_key/iv/auth_tag never selectable via data API; anon/authenticated revoked",
+    },
+  ),
 };
 
 const SNAPSHOT_GRANTS = parseSnapshotGrants(readFileSync(SNAPSHOT_PATH, "utf8"));

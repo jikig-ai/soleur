@@ -38,3 +38,7 @@ The measured result: cold gate 6522 s against a 600 s bar, with the three `ci-pr
 ## Tags
 category: workflow-issues
 module: plugins/soleur/scripts/affected-tests.sh, scripts/test-all.sh, scripts/ci-pr-affected-replay.py
+
+## Related Learnings
+
+- [OpenRouter estimate scope double-counted shared work](workflow-issues/2026-12-18-estimate-scope-double-count-hosted-opencode.md) — separates provider increments, shared enablement, internal compliance, and external waiting before estimating reuse.

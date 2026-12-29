@@ -98,12 +98,16 @@ jobs = wf.get("jobs") or {}
 # and the step itself (json.dumps: run, env, with, uses, name). A URL in a job-level env and a
 # `curl -X DELETE "$EP"` in the step are then still one write. Matching is inside that text, never
 # per line, so a method on one line and its path on the next is still one write.
-check("B3 jobs are exactly {preflight, cutover} (the gated `wipe` job is retired)",
-      set(jobs) == {"preflight", "cutover"}, sorted(jobs))
-for jn in ("preflight", "cutover"):
-    check(f"B3 job `{jn}` carries no job-level if: (a failed preflight blocks cutover through the implicit success())",
-          "if" not in (jobs.get(jn) or {}), (jobs.get(jn) or {}).get("if"))
-HZ_STEP = ("cutover", "Run workspaces-luks cutover")
+check("B3 jobs are exactly {preflight, cutover_dry_run, cutover_apply} (literal Tier-B split; the gated `wipe` job stays retired)",
+      set(jobs) == {"preflight", "cutover_dry_run", "cutover_apply"}, sorted(jobs))
+check("B3 job `preflight` carries no job-level if:",
+      "if" not in (jobs.get("preflight") or {}), (jobs.get("preflight") or {}).get("if"))
+for jn in ("cutover_dry_run", "cutover_apply"):
+    if_str = str((jobs.get(jn) or {}).get("if", ""))
+    check(f"B3 job `{jn}` does not bypass a failed preflight (no always()/failure() in job if:)",
+          "always()" not in if_str and "failure()" not in if_str, if_str)
+HZ_STEPS = {("cutover_dry_run", "Run workspaces-luks cutover (dry-run)"), ("cutover_apply", "Run workspaces-luks cutover")}
+HZ_STEP = ("cutover_apply", "Run workspaces-luks cutover")
 LOCAL_USES_OK = {"./.github/actions/cf-tunnel-ssh-bridge"}
 # Naming the API at all, outside the allowlisted step. Case-insensitive: HCLOUD_TOKEN is the credential.
 HZ_NAMED = re.compile(r"api\.hetzner\.cloud|hcloud|/volumes\b|/servers\b", re.I)
@@ -150,7 +154,7 @@ def census(doc):
             n += 1
             tag = f"{jn}:{st.get('id') or st.get('name') or i}"
             eff = flat({"wf_env": doc.get("env"), "job_env": j.get("env"), "job_defaults": j.get("defaults"), "step": st})
-            is_hz = (jn, str(st.get("name", ""))) == HZ_STEP
+            is_hz = (jn, str(st.get("name", ""))) in HZ_STEPS
             allowed += is_hz
             uses = str(st.get("uses", ""))
             if uses.startswith("./") and uses not in LOCAL_USES_OK:
@@ -170,14 +174,17 @@ hz_writers, census_steps, census_allowed = census(wf)
 open(f"{scratch}/census-steps.txt", "w").write(str(census_steps))
 check("B3 census: no step can name the Hetzner API, hcloud or Doppler outside the one allowlisted step, and that step carries no write",
       not hz_writers, hz_writers)
-check("B3 census: the allowlisted step resolves exactly once (a rename would empty the allowlist silently)", census_allowed == 1, census_allowed)
-# H1 (must-PASS) — the cutover Run step's read-only LUKS-device lookup reaches the Hetzner volumes API
-# and is NOT a write: the census is exercised on a real Hetzner-touching step, not on an empty file.
-_run = next((st for st in ((jobs.get("cutover") or {}).get("steps") or []) if "Run workspaces-luks cutover" in str(st.get("name", ""))), None)
+check("B3 census: the two allowlisted Run steps resolve exactly once each (a rename would empty the allowlist silently)", census_allowed == 2, census_allowed)
+# H1 (must-PASS) — both cutover Run steps' read-only LUKS-device lookups reach the Hetzner volumes API
+# and are NOT writes: the census is exercised on real Hetzner-touching steps, not on an empty file.
+_run = next((st for st in ((jobs.get("cutover_apply") or {}).get("steps") or []) if st.get("name") == "Run workspaces-luks cutover"), None)
+_run_dry = next((st for st in ((jobs.get("cutover_dry_run") or {}).get("steps") or []) if st.get("name") == "Run workspaces-luks cutover (dry-run)"), None)
 _run_txt = flat(_run) if _run else ""
-check("B3 H1: the cutover Run step reads /volumes on the Hetzner API (the census has a live target to judge)",
-      "api.hetzner.cloud/v1/volumes" in _run_txt)
-check("B3 H1: that read-only GET is not classified a write", bool(_run) and not hz_write(_run_txt))
+_run_dry_txt = flat(_run_dry) if _run_dry else ""
+check("B3 H1: both cutover Run steps read /volumes on the Hetzner API (the census has live targets to judge)",
+      "api.hetzner.cloud/v1/volumes" in _run_txt and "api.hetzner.cloud/v1/volumes" in _run_dry_txt)
+check("B3 H1: those read-only GETs are not classified as writes",
+      bool(_run) and bool(_run_dry) and not hz_write(_run_txt) and not hz_write(_run_dry_txt))
 # The classifier's own teeth, on synthesized step text (never on the live file): each spelling the
 # retired code used or could have used must classify as a write.
 for probe in ('hapi DELETE "/volumes/${PIN}"', 'hapi "DELETE" "/volumes/${PIN}"', 'hapi POST "/volumes/${PIN}/actions/detach"',
@@ -204,26 +211,26 @@ for probe in ("hcloud volume list -o json", "hcloud server describe soleur-web-1
 import copy
 def _step(doc, job, name):
     return next(s for s in doc["jobs"][job]["steps"] if s.get("name") == name)
-VERIFY = ("cutover", "Verify required secrets present")
+VERIFY = ("cutover_apply", "Verify required secrets present")
 def _append(doc, where, line):
     s = _step(doc, *where); s["run"] = str(s.get("run", "")) + "\n" + line + "\n"
 def m_w2(d):
-    d["jobs"]["cutover"]["env"] = {"HZ_EP": "https://api.hetzner.cloud/v1/volumes/106443278"}
+    d["jobs"]["cutover_apply"]["env"] = {"HZ_EP": "https://api.hetzner.cloud/v1/volumes/106443278"}
     _append(d, VERIFY, 'curl -fsS -X DELETE -H "Authorization: Bearer $T" "$HZ_EP"')
 def m_w2_detach(d):
-    d["jobs"]["cutover"]["env"] = {"EP": "https://api.hetzner.cloud/v1/volumes/106443278/actions/detach"}
+    d["jobs"]["cutover_apply"]["env"] = {"EP": "https://api.hetzner.cloud/v1/volumes/106443278/actions/detach"}
     _append(d, VERIFY, 'curl -fsS -X POST "$EP"')
 def m_w7(d):
     d["env"]["HZ_API"] = "https://api.hetzner.cloud/v1"
     _append(d, VERIFY, 'curl -X DELETE "$HZ_API/servers/$WEB1_ID"')
 def m_defaults(d):
-    d["jobs"]["cutover"]["defaults"] = {"run": {"working-directory": "/srv/api.hetzner.cloud"}}
+    d["jobs"]["cutover_apply"]["defaults"] = {"run": {"working-directory": "/srv/api.hetzner.cloud"}}
 def m_w4(d):
     _append(d, HZ_STEP, 'hcloud volume "$VERB" 106443278')
 def m_w5(d):
     _append(d, VERIFY, "python3 -c \"import requests; requests.delete('https://api.hetzner.cloud/v1/volumes/'+V)\"")
 def m_w9(d):
-    d["jobs"]["cutover"]["steps"].insert(1, {"name": "detach", "uses": "./.github/actions/hz-detach"})
+    d["jobs"]["cutover_apply"]["steps"].insert(1, {"name": "detach", "uses": "./.github/actions/hz-detach"})
 def m_script(d):
     _append(d, HZ_STEP, 'bash scripts/hz-detach.sh "$VID"')
 def m_doppler(d):
@@ -239,30 +246,41 @@ for tag, mut in (("W2 job-level env URL + DELETE in another step", m_w2), ("W2b 
     got_off = census(d)[0]
     check(f"B3 mutation [{tag}] is named by the census", bool(got_off), got_off)
 # Negative control: a harmless added step is NOT an offender (the allowlist is not refuse-everything).
-d = copy.deepcopy(wf); d["jobs"]["cutover"]["steps"].insert(1, {"name": "harmless", "run": "echo hello"})
+d = copy.deepcopy(wf); d["jobs"]["cutover_apply"]["steps"].insert(1, {"name": "harmless", "run": "echo hello"})
 check("B3 mutation control: a harmless added step is not named", not census(d)[0], census(d)[0])
 
-# (1) the gate expression, EXACT — operand inversion is the real risk.
-EXPECT = "${{ (!inputs.dry_run || inputs.clean_stray || inputs.rollback) && 'workspaces-luks-cutover' || '' }}"
-got = (jobs.get("cutover") or {}).get("environment")
-check("cutover environment expression is exactly the fail-closed form", got == EXPECT, repr(got))
+# (1) #10582 G1b PR-B: literal Tier-B job split — NO expression environments.
+# preflight and cutover_dry_run declare literal `ssh-bridge` (main-only, 0 reviewers);
+# cutover_apply declares literal `workspaces-luks-cutover` (main-only + required reviewer).
+EXPECT_DRY_IF = "${{ inputs.dry_run && !inputs.clean_stray && !inputs.rollback }}"
+EXPECT_APPLY_IF = "${{ !inputs.dry_run || inputs.clean_stray || inputs.rollback }}"
+check("preflight declares literal environment: ssh-bridge (main-only, 0 reviewers)",
+      (jobs.get("preflight") or {}).get("environment") == "ssh-bridge",
+      repr((jobs.get("preflight") or {}).get("environment")))
+check("cutover_dry_run declares literal environment: ssh-bridge",
+      (jobs.get("cutover_dry_run") or {}).get("environment") == "ssh-bridge",
+      repr((jobs.get("cutover_dry_run") or {}).get("environment")))
+check("cutover_apply declares literal environment: workspaces-luks-cutover",
+      (jobs.get("cutover_apply") or {}).get("environment") == "workspaces-luks-cutover",
+      repr((jobs.get("cutover_apply") or {}).get("environment")))
+got_dry_if = (jobs.get("cutover_dry_run") or {}).get("if")
+got_apply_if = (jobs.get("cutover_apply") or {}).get("if")
+check("cutover_dry_run if: is exact fail-closed rehearsal predicate", got_dry_if == EXPECT_DRY_IF, repr(got_dry_if))
+check("cutover_apply if: is exact fail-closed destructive predicate", got_apply_if == EXPECT_APPLY_IF, repr(got_apply_if))
 for tok in ("!inputs.dry_run", "inputs.clean_stray", "inputs.rollback"):
-    check(f"gate expression carries operand {tok}", tok in (got or ""))
-
-# preflight is the ungated pre-gate job: an `environment:` key here would defeat its whole purpose,
-# because a gate blocks a job BEFORE its first step runs.
-check("preflight declares NO environment (must run before a reviewer is paged)",
-      "environment" not in (jobs.get("preflight") or {}))
-check("cutover needs preflight", (jobs.get("cutover") or {}).get("needs") == "preflight")
+    check(f"cutover_apply if: carries operand {tok}", tok in (got_apply_if or ""))
+check("cutover_dry_run needs preflight", (jobs.get("cutover_dry_run") or {}).get("needs") == "preflight")
+check("cutover_apply needs preflight", (jobs.get("cutover_apply") or {}).get("needs") == "preflight")
 
 pf_text = json.dumps(jobs.get("preflight") or {})
 check("preflight never references WORKSPACES_LUKS_BOOT_TOKEN (strictly less credential)",
       "WORKSPACES_LUKS_BOOT_TOKEN" not in pf_text)
 check("preflight issues no rm (it is a read-only probe)", "rm -rf" not in pf_text)
 
-steps = (jobs.get("cutover") or {}).get("steps") or []
+steps = (jobs.get("cutover_apply") or {}).get("steps") or []
+dry_steps = (jobs.get("cutover_dry_run") or {}).get("steps") or []
 lb = [s for s in steps if "Loopback" in str(s.get("name", ""))]
-check("loopback validation gate step exists", len(lb) == 1)
+check("loopback validation gate step exists in cutover_apply", len(lb) == 1)
 if lb:
     cond = str(lb[0].get("if", ""))
     for tok in ("!inputs.dry_run", "!inputs.rollback", "!inputs.clean_stray"):
@@ -278,14 +296,28 @@ desc = str(cs.get("description", ""))
 check("clean_stray description names the AP-009 deviation at dispatch time", "AP-009" in desc)
 check("clean_stray description states it deletes user data", "USER DATA" in desc.upper())
 
-# CLEAN_STRAY must actually reach the host, or the mode is unreachable in production.
-run_step = [s for s in steps if "Run workspaces-luks cutover" in str(s.get("name", ""))]
-check("the Run step exists", len(run_step) == 1)
+# CLEAN_STRAY must actually reach the host in cutover_apply, and cutover_dry_run must hardcode dry-run-only env.
+run_step = [s for s in steps if s.get("name") == "Run workspaces-luks cutover"]
+dry_run_step = [s for s in dry_steps if s.get("name") == "Run workspaces-luks cutover (dry-run)"]
+check("the cutover_apply Run step exists", len(run_step) == 1)
+check("the cutover_dry_run Run step exists", len(dry_run_step) == 1)
 if run_step:
     body = str(run_step[0].get("run", ""))
     env = run_step[0].get("env") or {}
-    check("CLEAN_STRAY is plumbed into the Run step env", "CLEAN_STRAY" in env)
+    check("CLEAN_STRAY is plumbed into the cutover_apply Run step env", "CLEAN_STRAY" in env)
     check("CLEAN_STRAY is written into the host .env printf", "CLEAN_STRAY=%s" in body)
+if dry_run_step:
+    denv = dry_run_step[0].get("env") or {}
+    dbody = str(dry_run_step[0].get("run", ""))
+    dbody_code = "\n".join(l for l in dbody.splitlines() if not l.lstrip().startswith("#"))
+    check("cutover_dry_run hardcodes DRY_RUN='1', ROLLBACK='0', ROLLBACK_ACK_LUKS_WRITES='0', CLEAN_STRAY='0'",
+          str(denv.get("DRY_RUN")) == "1" and str(denv.get("ROLLBACK")) == "0"
+          and str(denv.get("ROLLBACK_ACK_LUKS_WRITES")) == "0" and str(denv.get("CLEAN_STRAY")) == "0",
+          {k: denv.get(k) for k in ("DRY_RUN", "ROLLBACK", "ROLLBACK_ACK_LUKS_WRITES", "CLEAN_STRAY")})
+    check("cutover_dry_run carries runtime refusal if DRY_RUN!=1 or ROLLBACK!=0 or CLEAN_STRAY!=0 (comment-stripped)",
+          'DRY_RUN" != "1"' in dbody_code and 'ROLLBACK" != "0"' in dbody_code and 'CLEAN_STRAY" != "0"' in dbody_code
+          and 'IN_DRY_RUN" != "true"' in dbody_code and 'IN_ROLLBACK" == "true"' in dbody_code and 'IN_CLEAN_STRAY" == "true"' in dbody_code)
+    open(f"{scratch}/cutover-dry-run.sh", "w").write(dbody)
 
 # Extract every run: body so bash can syntax-check them, and the pre-gate step so bash can EXECUTE
 # it against real input combinations.
@@ -383,11 +415,11 @@ for jn, j in jobs.items():
         if "${{ inputs." in str(st.get("run", "")) or "${{inputs." in str(st.get("run", "")):
             inline.append(f"{jn}:{st.get('name')}")
 check("no run: body interpolates ${{ inputs.* }} (untrusted input reaches shell only via env:)", not inline, inline)
-# The first environment: line in the FILE is still cutover's (workspaces-luks-header.test.sh H17 reads it).
-first_env = next((l.strip() for l in wf_text.splitlines() if re.match(r"^\s*environment:", l)), "")
-check("the first environment: line in the file is still the cutover gate expression", first_env == "environment: " + EXPECT, first_env)
-check("the cutover gate is the ONLY environment: line in the file (the unconditional `wipe` gate is retired)",
-      sum(1 for l in wf_text.splitlines() if re.match(r"^\s*environment:", l)) == 1)
+# All three jobs declare literal Tier-B environments (zero expression environments; G1j-ssh / G1l).
+env_lines = [l.strip() for l in wf_text.splitlines() if re.match(r"^\s*environment:", l)]
+check("exactly three literal Tier-B environment: lines exist in the file (ssh-bridge, ssh-bridge, workspaces-luks-cutover)",
+      env_lines == ["environment: ssh-bridge", "environment: ssh-bridge", "environment: workspaces-luks-cutover"],
+      env_lines)
 if run_step:
     cenv = run_step[0].get("env") or {}
     check("cutover's Run step env carries no CONFIRM_WIPE / PIN / PLAINTEXT_SIZE_BYTES",
@@ -423,14 +455,31 @@ def gh_eval(expr, inputs, extra):
     e = e.replace("&&", " and ").replace("||", " or ").replace("!", " not ")
     v = eval(e, {"__builtins__": {}}, {})
     return "" if v is False or v is None else ("true" if v is True else str(v))
-if run_step:
-    for tag, dry in (("rehearsal", True), ("freeze", False)):
-        inputs = {"dry_run": dry, "rollback": False, "rollback_ack_luks_writes": False, "clean_stray": False}
-        extra = {"env.WEB_HOST_PRIVATE_IP": str(wenv.get("WEB_HOST_PRIVATE_IP")),
-                 "secrets.WORKSPACES_LUKS_BOOT_TOKEN": "dp.st.boot-token-synth", "secrets.DOPPLER_TOKEN": "dp.st.runner-synth"}
-        with open(f"{scratch}/cutover-env-{tag}.txt", "w") as fh:
-            for k, v in (run_step[0].get("env") or {}).items():
-                fh.write(f"{k}={gh_eval(v, inputs, extra)}\n")
+# Exhaustive 8-triple truth table for cutover_dry_run vs cutover_apply mutual exclusion & fail-closed routing.
+mutex_bad = []
+for dry_v in (False, True):
+    for cs_v in (False, True):
+        for rb_v in (False, True):
+            in_t = {"dry_run": dry_v, "clean_stray": cs_v, "rollback": rb_v}
+            d_on = gh_eval(got_dry_if or "", in_t, {}) == "true"
+            a_on = gh_eval(got_apply_if or "", in_t, {}) == "true"
+            want_dry = (dry_v and not cs_v and not rb_v)
+            if d_on != want_dry or a_on != (not want_dry) or (d_on == a_on):
+                mutex_bad.append((in_t, d_on, a_on))
+check("cutover_dry_run and cutover_apply are mutually exclusive & exhaustive across all 8 boolean input triples (only pure dry_run takes ssh-bridge)",
+      not mutex_bad, mutex_bad)
+
+if run_step and dry_run_step:
+    extra = {"env.WEB_HOST_PRIVATE_IP": str(wenv.get("WEB_HOST_PRIVATE_IP")),
+             "secrets.WORKSPACES_LUKS_BOOT_TOKEN": "dp.st.boot-token-synth", "secrets.DOPPLER_TOKEN": "dp.st.runner-synth"}
+    inputs_dry = {"dry_run": True, "rollback": False, "rollback_ack_luks_writes": False, "clean_stray": False}
+    with open(f"{scratch}/cutover-env-rehearsal.txt", "w") as fh:
+        for k, v in (dry_run_step[0].get("env") or {}).items():
+            fh.write(f"{k}={gh_eval(v, inputs_dry, extra)}\n")
+    inputs_freeze = {"dry_run": False, "rollback": False, "rollback_ack_luks_writes": False, "clean_stray": False}
+    with open(f"{scratch}/cutover-env-freeze.txt", "w") as fh:
+        for k, v in (run_step[0].get("env") or {}).items():
+            fh.write(f"{k}={gh_eval(v, inputs_freeze, extra)}\n")
 
 # ── #6604 PR B — the operator-facing text tells the truth once the plaintext is retired ──────────
 # Guard 5 refuses every rollback once web-1's plaintext volume is gone, so the rollback input must not
@@ -462,7 +511,7 @@ done < "$SCRATCH/verdicts.tsv"
 
 # Guard B3 — the census scanned EVERY step. Pinned exactly, against an independent count of the
 # file's step keys (one `run:` or `uses:` per step), so a census that skips a job or a step is RED.
-B3_STEPS=15
+B3_STEPS=23
 b3_indep="$(grep -cE '^[[:space:]]+(- )?(run|uses):' "$WF" || true)"
 b3_scanned="$(cat "$SCRATCH/census-steps.txt" 2>/dev/null || echo 0)"
 if [[ "$b3_scanned" == "$b3_indep" && "$b3_indep" == "$B3_STEPS" ]]; then
@@ -632,24 +681,37 @@ writes() { grep -cE '^(POST|PUT|DELETE|PATCH) ' "$SCRATCH/curl.log" || true; }
 fx_luks() { fx GET "/volumes?name=soleur-web-platform-data-luks" 0 200 '{"volumes":[{"id":106443278,"name":"soleur-web-platform-data-luks"}]}'; }
 
 # --- T5 — the cutover job's delivery body, EXECUTED with the step env EVALUATED from the YAML ---------
-if [[ -f "$SCRATCH/cutover-run.sh" && -f "$SCRATCH/cutover-env-rehearsal.txt" && -f "$SCRATCH/cutover-env-freeze.txt" ]]; then
+if [[ -f "$SCRATCH/cutover-run.sh" && -f "$SCRATCH/cutover-dry-run.sh" && -f "$SCRATCH/cutover-env-rehearsal.txt" && -f "$SCRATCH/cutover-env-freeze.txt" ]]; then
   CENV=(); FENV=()
   while IFS= read -r l; do [[ -n "$l" ]] && CENV+=("$l"); done < "$SCRATCH/cutover-env-rehearsal.txt"
   while IFS= read -r l; do [[ -n "$l" ]] && FENV+=("$l"); done < "$SCRATCH/cutover-env-freeze.txt"
   RUN_ARGS=(WEB_HOST_SSH="$BIN/ssh-stub" RO_TOKEN=ro-token-synth)
   WANT_KEYS="DOPPLER_TOKEN WORKSPACES_LUKS_DEV ROLLBACK ROLLBACK_ACK_LUKS_WRITES CLEAN_STRAY DRY_RUN "
   fx_reset; fx_luks
-  run_body "$SCRATCH/cutover-run.sh" "${CENV[@]}" "${RUN_ARGS[@]}"
+  run_body "$SCRATCH/cutover-dry-run.sh" "${CENV[@]}" "${RUN_ARGS[@]}"
   if [[ "$BODY_RC" == 0 ]] && [[ "$(cut -d= -f1 "$SCRATCH/env.capture" | tr '\n' ' ')" == "$WANT_KEYS" ]] \
     && grep -qx 'DRY_RUN=1' "$SCRATCH/env.capture" && grep -qx 'WORKSPACES_LUKS_DEV=/dev/disk/by-id/scsi-0HC_Volume_106443278' "$SCRATCH/env.capture" \
     && [[ "$(cat "$SCRATCH/gh_env")" == "REMOTE_DIR=/var/lib/workspaces-luks/wl-cutover.TESTAB" ]]; then
-    ok "T5 the EXECUTED rehearsal delivery (env evaluated from the YAML) sends exactly the six .env keys, DRY_RUN=1 last — no CONFIRM_WIPE, no WORKSPACES_PLAINTEXT_*"
+    ok "T5 the EXECUTED rehearsal delivery (cutover_dry_run env evaluated from the YAML) sends exactly the six .env keys, DRY_RUN=1 last — no CONFIRM_WIPE, no WORKSPACES_PLAINTEXT_*"
   else
     no "T5 the rehearsal delivery is wrong (rc=$BODY_RC keys=[$(cut -d= -f1 "$SCRATCH/env.capture" | tr '\n' ' ')]) ${BODY_OUT:0:240}"
   fi
   [[ "$(writes)" == 0 && "$(grep -c '^GET /volumes?name=soleur-web-platform-data-luks$' "$SCRATCH/curl.log")" == 1 ]] \
     && ok "B3 H1 (executed): the cutover body's only Hetzner call is ONE read-only GET of the LUKS volume by name" \
     || no "B3 H1 (executed): the cutover body made a Hetzner write or an unexpected call: $(tr '\n' '|' < "$SCRATCH/curl.log")"
+  for _ov in "DRY_RUN=0" "ROLLBACK=1" "CLEAN_STRAY=1" "IN_DRY_RUN=false" "IN_ROLLBACK=true" "IN_CLEAN_STRAY=true"; do
+    _k="${_ov%%=*}"
+    fx_reset; fx_luks
+    run_body "$SCRATCH/cutover-dry-run.sh" "${CENV[@]/#${_k}=*/${_ov}}" "${RUN_ARGS[@]}"
+    [[ "$BODY_RC" != 0 && "$BODY_OUT" == *cutover_dry_run_mode_refused* && ! -s "$SCRATCH/curl.log" && ! -s "$SCRATCH/ssh.log" && ! -s "$SCRATCH/env.capture" ]] \
+      && ok "T5-dry-guard cutover_dry_run refuses tampered ${_ov} with cutover_dry_run_mode_refused before any API or SSH call" \
+      || no "T5-dry-guard cutover_dry_run accepted ${_ov} or missed refusal slug (rc=$BODY_RC)"
+  done
+  fx_reset; fx_luks; : > "$SCRATCH/doppler.log"
+  run_body "$SCRATCH/cutover-dry-run.sh" "${CENV[@]}" "${RUN_ARGS[@]}" RO_TOKEN= DOPPLER_LOG="$SCRATCH/doppler.log"
+  [[ "$BODY_RC" != 0 && "$BODY_OUT" == *readonly_absent* && ! -s "$SCRATCH/curl.log" && ! -s "$SCRATCH/ssh.log" && ! -s "$SCRATCH/env.capture" ]] \
+    && ok "T5-dry-RO-absent cutover_dry_run STOPS on an empty read-only Hetzner token (readonly_absent) before any request or delivery" \
+    || no "T5-dry-RO-absent cutover_dry_run did not stop cleanly on empty read-only token (rc=$BODY_RC)"
   fx_reset; fx_luks
   run_body "$SCRATCH/cutover-run.sh" "${FENV[@]}" "${RUN_ARGS[@]}"
   [[ "$BODY_RC" == 0 && "$(tail -n 1 "$SCRATCH/env.capture")" == "DRY_RUN=0" && "$(writes)" == 0 ]] \
@@ -739,11 +801,11 @@ printf '\n%s passed, %s failed\n' "$pass" "$fail"
 
 # NON-DEGENERACY FLOOR — see the sibling rationale in workspaces-luks-staging.test.sh. A python
 # leg that dies before emitting verdicts, or a `check()` block deleted wholesale, would otherwise
-# leave this suite reporting "0 passed, 0 failed" and exiting 0. The floor (WF_MIN_ASSERTIONS, 111) is
+# leave this suite reporting "0 passed, 0 failed" and exiting 0. The floor (WF_MIN_ASSERTIONS, 126) is
 # a literal on the `if` itself and is reported by printf + exit 1, never through ok()/no(), so a
 # neutered helper cannot silence the check that exists to notice it.
-if [[ "$pass" -lt 111 ]]; then
-  printf 'FAIL - WF_MIN_ASSERTIONS: only %s assertions passed (floor 111) — the structural leg produced fewer verdicts than expected; a green run here would be vacuous\n' "$pass"
+if [[ "$pass" -lt 126 ]]; then
+  printf 'FAIL - WF_MIN_ASSERTIONS: only %s assertions passed (floor 126) — the structural leg produced fewer verdicts than expected; a green run here would be vacuous\n' "$pass"
   exit 1
 fi
 [[ "$fail" -eq 0 ]] || exit 1

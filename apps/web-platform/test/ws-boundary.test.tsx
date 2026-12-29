@@ -90,7 +90,29 @@ describe("useWebSocket — boundary admission (#9515)", () => {
       ([, opts]) => (opts as { op?: string }).op === "ws-unknown-event",
     );
     expect(unknownCalls.length).toBe(1);
+    expect(unknownCalls[0][1].extra).toEqual({ rawType: "zz_does_not_exist", issues: [{ code: expect.any(String) }] });
     expect(result.current.liveNarration).toBeNull();
+  });
+
+  // #13872: a card frame may hold a whole pull request body.
+  it("a malformed card frame is dropped and its report holds no text of the body", async () => {
+    const { result } = renderHook(() => useWebSocket("conv-1"));
+    await act(async () => {});
+    const marker = "zqleakmarker";
+    const before = result.current.messages.length;
+
+    deliver({
+      type: "approval_request",
+      approvalId: marker,
+      conversationId: "conv-1",
+      toolName: marker,
+      view: { vend: { body: { endpoint: "issue-comment", entries: [{ kind: "box", label: "Comment", text: marker, [marker]: marker }] } } },
+    });
+
+    expect(result.current.messages).toHaveLength(before);
+    const parseCalls = reportSilentFallback.mock.calls.filter(([, opts]) => (opts as { op?: string }).op === "ws-zod-parse-failure");
+    expect(parseCalls).toHaveLength(1);
+    expect(JSON.stringify(reportSilentFallback.mock.calls)).not.toContain(marker);
   });
 
   it("shape-miss on a known type reports ws-zod-parse-failure, not ws-unknown-event", async () => {
@@ -108,6 +130,8 @@ describe("useWebSocket — boundary admission (#9515)", () => {
       ([, opts]) => (opts as { op?: string }).op === "ws-unknown-event",
     );
     expect(parseCalls.length).toBe(1);
+    // The code only: a message can quote a key of the frame.
+    expect(parseCalls[0][1].extra).toEqual({ rawType: "stream", issues: [{ code: expect.any(String) }] });
     expect(unknownCalls.length).toBe(0);
   });
 

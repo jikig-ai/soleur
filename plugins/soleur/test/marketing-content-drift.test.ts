@@ -2,6 +2,7 @@
 // Closes #2666, #2665, #2664, #2663, #2659, #2658, #2657 (Ref #2656).
 //
 // Test 1 prose sweep allowlist (DO NOT scan these directories):
+//   - knowledge-base/marketing/archive/**             — archived CaaS marketing queues/artifacts (#13980; deferred queue appended until Wave 2b)
 //   - knowledge-base/marketing/audits/**              — frozen historical audit snapshots
 //   - knowledge-base/marketing/distribution-content/**— dated social posts and drafts (numbers correct at post time)
 //   - knowledge-base/marketing/copy/**                — page copy drafts with baked-in product stats
@@ -12,7 +13,7 @@
 
 import { describe, test, expect, beforeAll } from "bun:test";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import {
   bulkRedirectPairs,
   missingEdge301Flags,
@@ -25,6 +26,7 @@ const DOCS_ROOT = join(REPO_ROOT, "plugins", "soleur", "docs");
 const SITE_ROOT = join(REPO_ROOT, "_site");
 
 const PROSE_NUMERAL_ALLOWLIST = [
+  join(KB_ROOT, "marketing", "archive"),
   join(KB_ROOT, "marketing", "audits"),
   join(KB_ROOT, "marketing", "distribution-content"),
   join(KB_ROOT, "marketing", "copy"),
@@ -34,13 +36,16 @@ const PROSE_NUMERAL_ALLOWLIST = [
 ];
 
 function isAllowlisted(filePath: string): boolean {
-  return PROSE_NUMERAL_ALLOWLIST.some((prefix) => filePath.startsWith(prefix));
+  return PROSE_NUMERAL_ALLOWLIST.some(
+    (prefix) => filePath === prefix || filePath.startsWith(prefix + sep),
+  );
 }
 
 function walkMarkdown(dir: string, acc: string[] = []): string[] {
   if (!existsSync(dir)) return acc;
   for (const entry of readdirSync(dir)) {
     const full = join(dir, entry);
+    if (isAllowlisted(full)) continue;
     const s = statSync(full);
     if (s.isDirectory()) walkMarkdown(full, acc);
     else if (entry.endsWith(".md")) acc.push(full);
@@ -328,14 +333,24 @@ describe("marketing-content-drift", () => {
     }
   });
 
-  test("Test 5: /pricing/ footnote has >=2 external citations + a YYYY-MM-DD date", () => {
+  test("Test 1b: PROSE_NUMERAL_ALLOWLIST covers marketing/archive with strict path-separator boundaries", () => {
+    expect(
+      isAllowlisted(
+        join(KB_ROOT, "marketing", "archive", "2026-12-11-caas-content-queue-deferred.md"),
+      ),
+    ).toBe(true);
+    expect(isAllowlisted(join(KB_ROOT, "marketing", "content-strategy.md"))).toBe(false);
+    expect(isAllowlisted(join(KB_ROOT, "marketing", "seo-refresh-queue.md"))).toBe(false);
+    expect(isAllowlisted(join(KB_ROOT, "marketing", "archive-notes.md"))).toBe(false);
+    expect(isAllowlisted(join(KB_ROOT, "marketing", "archived-messaging.md"))).toBe(false);
+  });
+
+  test("Test 5: /pricing/ removes the old hiring-comparison footnote (price rule: Guard 1, Ref #13980)", () => {
     if (!buildOk) throw new Error(`Eleventy build failed:\n${buildStderr}`);
     const html = readFileSync(join(SITE_ROOT, "pricing", "index.html"), "utf8");
-    const footnoteMatch = html.match(/<p\s+class=["']hiring-footnote["'][^>]*>([\s\S]*?)<\/p>/i);
-    expect(footnoteMatch).not.toBeNull();
-    const footnote = footnoteMatch![1];
-    const links = footnote.match(/<a\s+[^>]*href=["']https:\/\//gi) || [];
-    expect(links.length).toBeGreaterThanOrEqual(2);
-    expect(/\b\d{4}-\d{2}-\d{2}\b/.test(footnote)).toBe(true);
+    expect(html).not.toMatch(/\bclass=["'][^"']*\bhiring-footnote\b[^"']*["']/i);
+    // The price rule itself moved to segment-b-positioning-guard.test.ts (Guard 1 is its
+    // only owner, Wave 2b): /pricing/ now carries MRR bands ("$0", "Up to $10K") that are
+    // application answers, not prices, so a bare `$<digit>` pin no longer states the property.
   });
 });

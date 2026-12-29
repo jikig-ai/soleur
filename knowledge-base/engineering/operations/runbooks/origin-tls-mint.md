@@ -14,7 +14,7 @@ no agent dispatches it without a fresh in-session go that names the command.
 ## Preconditions
 
 - The listener release (slice 1, #12181) is deployed on both web hosts. Publishing the secret earlier is harmless but proves nothing.
-- `CF_API_TOKEN_ORIGIN_CA` (Zone / SSL and Certificates / Edit, zone `soleur.ai`) is in the Tier-B project `soleur-infra-privileged/prd`; `CF_ZONE_ID` is in `soleur/prd_terraform`. A copy of the token left in `prd_terraform` is ignored.
+- `CF_API_TOKEN_ORIGIN_CA` (Zone / SSL and Certificates / Edit and Zone / Zone / Read, zone `soleur.ai`; account-owned `433ca7e7`, expires 2027-02-20) is in the Tier-B project `soleur-infra-privileged/prd`; `CF_ZONE_ID` is in `soleur/prd_terraform`. A copy of the token left in `prd_terraform` is ignored.
 
 ## 1. Rehearse (read-only)
 
@@ -42,7 +42,9 @@ gh workflow run mint-origin-ca-cert.yml --ref main -f mode=apply -f replace=true
 ```
 
 The old certificate is not revoked: a running container may still serve it until restarted. Revoke it afterwards by serial
-(`DELETE /client/v4/certificates/<id>` with the same token) only once both hosts run the new one.
+(`DELETE /client/v4/certificates/<id>` with the same token) only once both hosts run the new one. Exception: the old-zone
+certificate. The old token could not read it (1101) and the current one is scoped to the new zone, so the migration runbook's
+Phase 5 covers it, in a session signed in to the old account.
 
 ## Verdicts
 

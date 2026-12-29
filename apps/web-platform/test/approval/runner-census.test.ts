@@ -47,6 +47,9 @@ describe("runner registration census", () => {
     const block = createCanUseToolBlock("server/agent-runner.ts");
     expect(block).toMatch(new RegExp(String.raw`createApprovalGateDeps\(\{[\s\S]{0,600}?` + GRANTS_ARG.source));
     expect(runner).toMatch(new RegExp(String.raw`buildGithubTools\(\{[^}]*` + GRANTS_ARG.source, 's'));
+    // #14595: the workflow start needs the installation at the gate and the session's signal at the handler.
+    expect(block).toMatch(/createApprovalGateDeps\(\{[\s\S]{0,600}?\binstallationId,/);
+    expect(runner).toMatch(/buildGithubTools\(\{[^}]*\bsessionSignal: controller\.signal\b/s);
     expect(runner).toMatch(new RegExp(String.raw`buildKbShareTools\(\{[^}]*` + GRANTS_ARG.source, 's'));
     expect(runner).toMatch(new RegExp(String.raw`buildWorkspaceSettingsTools\(\{[^}]*` + GRANTS_ARG.source, 's'));
   });
@@ -59,6 +62,7 @@ describe("runner registration census", () => {
     const passed = /createApprovalGateDeps\(\{[\s\S]{0,600}?grants:\s*(\w+)\s*[,}]/.exec(cc);
     expect(passed, "createApprovalGateDeps receives a grants argument").not.toBeNull();
     expect(passed?.[1]).toBe(bound?.[1]);
+    expect(cc).toMatch(/createApprovalGateDeps\(\{[\s\S]{0,600}?\binstallationId: effectiveInstallationId,/);
     // The registrar gets the SAME object (a fresh one would leave the gate marking one object enforcing while the handler consults another).
     const registrar = /resolveCcGithubPushRegistration\(\{[\s\S]{0,900}?grants:\s*(\w+)\s*[,}]/.exec(cc);
     expect(registrar, "resolveCcGithubPushRegistration receives a grants argument").not.toBeNull();
@@ -140,6 +144,22 @@ describe("runner registration census", () => {
     expect(cc.match(/\bconst\s+activeWorkspaceId\s*=/g)).toHaveLength(1);
     // Every assignment-shaped occurrence is that one declaration: a `let` re-declaration or a later `activeWorkspaceId = ...` adds one.
     expect(cc.match(/\bactiveWorkspaceId\s*=(?!=)/g)).toHaveLength(1);
+  });
+
+  test("the approval-required short-name list has nine entries, the credential vend name included (#11637)", () => {
+    expect(SHORT).toHaveLength(9);
+    expect(SHORT).toContain("credential_vend");
+  });
+
+  test("neither runner nor any slice-1 builder names credential_vend in code (the vend is never registered as a tool, #11637)", () => {
+    const files = ["server/agent-runner.ts", "server/cc-dispatcher.ts", ...BUILDERS.map((b) => `server/${b}.ts`)];
+    expect(files).toHaveLength(6);
+    for (const f of files) {
+      const text = src(f);
+      expect(text.length, `${f} was read`).toBeGreaterThan(1000);
+      expect(text, `${f} names the vend`).not.toMatch(/credential_vend/);
+      expect(text, `${f} names the vend constant`).not.toMatch(/\bCREDENTIAL_VEND_TOOL\b/);
+    }
   });
 
   test("the census is not vacuous: the legacy runner does register the slice-1 builders", () => {

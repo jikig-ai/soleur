@@ -38,7 +38,7 @@ import {
 import { mkdir, open, rm, stat, readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, posix as posixPath } from "node:path";
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomInt, randomUUID } from "node:crypto";
 import { isIP } from "node:net";
 import { Readable, PassThrough } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -60,7 +60,8 @@ import { isUuid } from "@/lib/is-uuid";
 import { createServiceClient, serverUrl } from "@/lib/supabase/service";
 import { describeDbError } from "@/server/dsar-db-error";
 import { DsarAdmissionRateLimited, ReauthEventInvalid } from "./dsar-reauth";
-import { mirrorCrossTenantViolation, hashUserId, reportSilentFallback } from "./observability";
+import { DSAR_ACCOUNT_DELETED_FAILURE_REASON, type DsarExportFailureReason } from "./dsar-failure-reason";
+import { mirrorCrossTenantViolation, hashUserId, reportSilentFallback, warnSilentFallback } from "./observability";
 import {
   sendDsarExportReadyEmail,
   sendDsarExportFailedEmail,
@@ -72,9 +73,21 @@ import {
   DSAR_TABLE_ALLOWLIST,
   type DsarTableSpec,
 } from "./dsar-export-allowlist";
+import { API_KEY_VERSIONS_NON_CIPHERTEXT_COLUMNS } from "./opencode-credential-lifecycle";
 import { enumerateCoUploaderAttachments } from "./dsar-export-co-uploader";
 import { startDsarExportPoller } from "./dsar-export-poller";
 import { workspacePathForWorkspaceId } from "./workspace-resolver";
+import {
+  WorkspaceSourceUnavailableError,
+  withDsarWorkspaceSource,
+  workspaceRootVanished,
+  type DsarSourceDb,
+  type DsarWorkspaceAlias,
+  type DsarWorkspaceInput,
+  type DsarWorkspaceRoot,
+  type DsarWorkspaceSkipReason,
+  type DsarWorkspaceSourceKind,
+} from "./dsar-workspace-source";
 
 const log = createChildLogger("dsar-export");
 
@@ -95,6 +108,9 @@ const log = createChildLogger("dsar-export");
  * (possibly shared) workspace would over-export the owner's files into the
  * member's DSAR — a cross-tenant leak. The single-arg signature (no supabase
  * client, no active claim) makes that over-export structurally impossible.
+ *
+ * #13366: this path is the LOCAL working copy only. Which copy the export reads (this one, the git-data store, or a
+ * named skip) is decided by `withDsarWorkspaceSource` (server/dsar-workspace-source.ts), keyed on the same solo id.
  */
 export function resolveDsarWorkspacePath(subjectUserId: string): string {
   return workspacePathForWorkspaceId(subjectUserId);
@@ -208,7 +224,7 @@ export function pseudonymiseUserId(rawUserId: string, salt: Buffer): string {
 // Constants
 // ---------------------------------------------------------------------------
 
-const JOB_HARD_TIMEOUT_MS = 30 * 60 * 1000; // 30 min
+export const JOB_HARD_TIMEOUT_MS = 30 * 60 * 1000; // 30 min (the stale temp reaper's max age must exceed it)
 const POLLER_INTERVAL_MS = 5 * 1000;
 const SIGNED_URL_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 const STORAGE_BUCKET = "dsar-exports";
@@ -270,6 +286,25 @@ interface ManifestRoot {
    * One entry per table that had at least one redacted row.
    */
   redactions: { path: string; reason: string; count: number }[];
+  /**
+   * #13366 (Guard 7): where the workspace files came from. Exactly one value on every completed export; a store that
+   * could not be read never completes (the job fails with `workspace_source_unavailable`).
+   */
+  workspace_source: DsarWorkspaceSourceKind;
+  /** True iff `workspace_source` is `git_data_store`: edits not yet saved on the working copy are not included. */
+  uncommitted_changes_not_included: boolean;
+  /** Store labels whose tree is identical to an included one (materialized once). Empty for every other source. */
+  workspace_aliases: DsarWorkspaceAlias[];
+  /**
+   * The named skip of a `none` / `none_store_disabled` source (`no_saved_workspace`, `store_disabled`,
+   * `shared_with_members`); null for a plain `none` and for a source with files.
+   */
+  workspace_source_reason: DsarWorkspaceSkipReason | null;
+  /**
+   * CLO ruling (2026-12-02): how many co-member worktrees were left out; the archive carries the subject's own files
+   * only and never a co-member's id. null when it could not be counted.
+   */
+  co_member_worktrees_excluded: number | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -541,7 +576,6 @@ export async function exportSqlTable(
     results.push({ table: "users", spec: DSAR_TABLE_ALLOWLIST.users, rows });
   }
 
-  // -- api_keys ----------------------------------------------------------
   // -- workspace_engine_settings (migration 138) -----------------------
   {
     const { data, error, status, statusText } = await service
@@ -1706,6 +1740,72 @@ export async function exportSqlTable(
     });
   }
 
+  // -- credential_broker_b1_personnel (migration 202, #11637 PR-3c, PA-43)
+  {
+    const { data, error, status, statusText } = await service
+      .from("credential_broker_b1_personnel")
+      .select("user_id, added_at")
+      .eq("user_id", expectedUserId);
+    if (signal.aborted) throw new Error("aborted");
+    if (error)
+      throw new Error(
+        `credential_broker_b1_personnel read failed: ${describeDbError(error, status, statusText)}`,
+      );
+    const rows = (data ?? []) as Record<string, unknown>[];
+    assertReadScope(rows, expectedUserId, "credential_broker_b1_personnel", {
+      ownerField: "user_id",
+    });
+    results.push({
+      table: "credential_broker_b1_personnel",
+      spec: DSAR_TABLE_ALLOWLIST.credential_broker_b1_personnel,
+      rows,
+    });
+  }
+
+  // -- credential_broker_b11_notices (migration 202, #11637 PR-3c, PA-43)
+  {
+    const { data, error, status, statusText } = await service
+      .from("credential_broker_b11_notices")
+      .select("user_id, workspace_id, notice_version, recorded_at, member_left_at")
+      .eq("user_id", expectedUserId);
+    if (signal.aborted) throw new Error("aborted");
+    if (error)
+      throw new Error(
+        `credential_broker_b11_notices read failed: ${describeDbError(error, status, statusText)}`,
+      );
+    const rows = (data ?? []) as Record<string, unknown>[];
+    assertReadScope(rows, expectedUserId, "credential_broker_b11_notices", {
+      ownerField: "user_id",
+    });
+    results.push({
+      table: "credential_broker_b11_notices",
+      spec: DSAR_TABLE_ALLOWLIST.credential_broker_b11_notices,
+      rows,
+    });
+  }
+
+  // -- api_key_versions (migration 207, #14404, CTO T44 — non-ciphertext metadata only)
+  {
+    const { data, error, status, statusText } = await service
+      .from("api_key_versions")
+      .select(API_KEY_VERSIONS_NON_CIPHERTEXT_COLUMNS)
+      .eq("credential_owner_user_id", expectedUserId);
+    if (signal.aborted) throw new Error("aborted");
+    if (error)
+      throw new Error(
+        `api_key_versions read failed: ${describeDbError(error, status, statusText)}`,
+      );
+    const rows = (data ?? []) as Record<string, unknown>[];
+    assertReadScope(rows, expectedUserId, "api_key_versions", {
+      ownerField: "credential_owner_user_id",
+    });
+    results.push({
+      table: "api_key_versions",
+      spec: DSAR_TABLE_ALLOWLIST.api_key_versions,
+      rows,
+    });
+  }
+
   return results;
 }
 
@@ -1853,7 +1953,10 @@ interface WorkspaceFileResult {
 
 interface WorkspaceSkip {
   archivePath: string;
-  reason: "symlink_rejected" | "inode_mismatch";
+  // A `DsarWorkspaceSkipReason` (#13366): a named skip of the whole `workspace/` tree (the store is disabled here, the
+  // shared local copy cannot be scoped, or nothing was ever saved); one entry, recorded by buildArchiveToDisk (never by
+  // the walk).
+  reason: "symlink_rejected" | "inode_mismatch" | DsarWorkspaceSkipReason;
 }
 
 interface WorkspaceWalkResult {
@@ -1864,8 +1967,11 @@ interface WorkspaceWalkResult {
 const MAX_WORKSPACE_DEPTH = 16;
 const MAX_WORKSPACE_FILES = 100_000; // bounded sweep — defense in depth
 
+// #13366 (Guard 7): the walk takes one root of a source VERDICT (server/dsar-workspace-source.ts). A root that is
+// missing or not a directory is no longer an empty result: it throws WorkspaceSourceUnavailableError, so the job fails
+// instead of completing with no workspace files and no skip (the pre-#13366 silent omission).
 async function enumerateWorkspaceFiles(
-  workspacePath: string | null,
+  root: DsarWorkspaceRoot,
   signal: AbortSignal,
   appendToArchive: (
     archivePath: string,
@@ -1874,16 +1980,17 @@ async function enumerateWorkspaceFiles(
 ): Promise<WorkspaceWalkResult> {
   const included: WorkspaceFileResult[] = [];
   const skipped: WorkspaceSkip[] = [];
-  if (!workspacePath) return { included, skipped };
+  const workspacePath = root.dir;
 
   let resolvedRoot: string;
+  let isDir = false;
   try {
-    const st = await stat(workspacePath);
-    if (!st.isDirectory()) return { included, skipped };
-    resolvedRoot = workspacePath;
+    isDir = (await stat(workspacePath)).isDirectory();
   } catch {
-    return { included, skipped };
+    isDir = false;
   }
+  if (!isDir) throw workspaceRootVanished();
+  resolvedRoot = workspacePath;
 
   let fileCount = 0;
   const queue: { abs: string; rel: string; depth: number }[] = [
@@ -1906,7 +2013,7 @@ async function enumerateWorkspaceFiles(
       if (fileCount >= MAX_WORKSPACE_FILES) break;
       const abs = join(dir.abs, e.name);
       const rel = dir.rel ? `${dir.rel}/${e.name}` : e.name;
-      const archivePath = `workspace/${rel}`;
+      const archivePath = `${root.archivePrefix}${rel}`;
 
       if (e.isSymbolicLink()) {
         skipped.push({ archivePath, reason: "symlink_rejected" });
@@ -2013,7 +2120,7 @@ export async function buildArchiveToDisk(
   jobId: string,
   userId: string,
   tables: TableExportResult[],
-  workspacePath: string | null,
+  workspace: DsarWorkspaceInput,
   pseudonymSalt: Buffer,
   signal: AbortSignal,
 ): Promise<BuildArchiveResult> {
@@ -2029,7 +2136,7 @@ export async function buildArchiveToDisk(
   void archiveDone.catch(() => {});
   try {
     return await writeArchiveToDisk(
-      archive, archiveDone, localPath, jobId, userId, tables, workspacePath, pseudonymSalt, signal,
+      archive, archiveDone, localPath, jobId, userId, tables, workspace, pseudonymSalt, signal,
     );
   } catch (err) {
     archive.abort();
@@ -2047,7 +2154,7 @@ async function writeArchiveToDisk(
   jobId: string,
   userId: string,
   tables: TableExportResult[],
-  workspacePath: string | null,
+  workspace: DsarWorkspaceInput,
   pseudonymSalt: Buffer,
   signal: AbortSignal,
 ): Promise<BuildArchiveResult> {
@@ -2108,32 +2215,53 @@ async function writeArchiveToDisk(
     files.push(entry);
   }
 
-  // Workspace files (`/workspaces/<userId>/*`). O_NOFOLLOW + fstat ino
-  // verify per AC17 + AC18. Per-file errors land in `excluded_files[]`
-  // per AC26.
-  const workspaceWalk = await enumerateWorkspaceFiles(
-    workspacePath,
-    signal,
-    (archivePath, buf) => {
-      archive.append(buf, { name: archivePath });
-    },
-  );
-  for (const w of workspaceWalk.included) {
-    files.push({
-      path: w.archivePath,
-      included: true,
-      article: "15+20",
-      sha256: w.sha256,
-      bytes: w.bytes,
-    });
+  // Workspace files, from the source verdict (#13366): the local working copy (`workspace/…`) or the materialized
+  // store tips (`workspace/<worktree>/<branch>/…`). O_NOFOLLOW + fstat ino verify per AC17 + AC18. Per-file errors
+  // land in `excluded_files[]` per AC26.
+  for (const root of workspace.roots) {
+    if (signal.aborted) {
+      archive.abort();
+      throw new Error("aborted");
+    }
+    const workspaceWalk = await enumerateWorkspaceFiles(
+      root,
+      signal,
+      (archivePath, buf) => {
+        archive.append(buf, { name: archivePath });
+      },
+    );
+    for (const w of workspaceWalk.included) {
+      files.push({
+        path: w.archivePath,
+        included: true,
+        article: "15+20",
+        sha256: w.sha256,
+        bytes: w.bytes,
+      });
+    }
+    for (const s of workspaceWalk.skipped) {
+      excluded.push({
+        path: s.archivePath,
+        included: false,
+        reason: s.reason,
+      });
+    }
   }
-  for (const s of workspaceWalk.skipped) {
-    excluded.push({
-      path: s.archivePath,
-      included: false,
-      reason: s.reason,
-    });
+  const skipReason = workspaceSkipReason(workspace);
+  if (skipReason !== null) {
+    const skip: WorkspaceSkip = { archivePath: "workspace/", reason: skipReason };
+    excluded.push({ path: skip.archivePath, included: false, reason: skip.reason });
   }
+
+  // README.txt (#13366, CPO C2): plain wording of the workspace source; the manifest keeps the machine values.
+  const readmeBuf = Buffer.from(renderDsarExportReadme(workspace), "utf-8");
+  archive.append(readmeBuf, { name: "README.txt" });
+  files.push({
+    path: "README.txt",
+    included: true,
+    sha256: sha256Hex(readmeBuf),
+    bytes: readmeBuf.length,
+  });
 
   // Art. 15(4) redaction disclosure (#4319). Builds one entry per
   // table that had at least one redacted row; tables with count=0 are
@@ -2183,6 +2311,12 @@ async function writeArchiveToDisk(
     files,
     excluded_files: excluded,
     redactions,
+    workspace_source: workspace.source,
+    uncommitted_changes_not_included: workspace.source === "git_data_store",
+    workspace_aliases: workspace.source === "git_data_store" ? workspace.aliases : [],
+    workspace_source_reason: skipReason,
+    co_member_worktrees_excluded:
+      workspace.coMemberWorktreesExcluded === undefined ? 0 : workspace.coMemberWorktreesExcluded,
   };
   const manifestJson = dsarStringify(manifest);
   archive.append(Buffer.from(manifestJson, "utf-8"), {
@@ -2241,6 +2375,105 @@ async function writeArchiveToDisk(
   }
 
   return { localPath, sha256: bundleSha256, bytes: fileStat.size, manifest };
+}
+
+// ---------------------------------------------------------------------------
+// Export README (#13366, CPO condition C2). Never an internal term (store, lease, host, web-2, worktree id): the
+// manifest carries the machine-stable values; this text is what a person reads. A test sweeps every source.
+// ---------------------------------------------------------------------------
+
+/** The named skip of a verdict with no files; `none_store_disabled` without a reason is `store_disabled`. */
+function workspaceSkipReason(workspace: DsarWorkspaceInput): DsarWorkspaceSkipReason | null {
+  if (workspace.source === "none_store_disabled") return workspace.reason ?? "store_disabled";
+  if (workspace.source === "none") return workspace.reason ?? null;
+  return null;
+}
+
+export function renderDsarExportReadme(workspace: DsarWorkspaceInput): string {
+  const lines = [
+    "Your Soleur data export",
+    "",
+    "This archive holds a copy of the personal data Soleur keeps about you. manifest.json lists every file in it,",
+    "with a checksum, and every file that was left out together with the reason.",
+    "",
+  ];
+  switch (workspace.source) {
+    case "local_working_copy":
+      lines.push(
+        "Workspace files: the workspace folder holds your workspace files as they were when this export",
+        "was prepared, including changes not yet saved.",
+      );
+      break;
+    case "git_data_store":
+      lines.push(
+        "Workspace files: the workspace folder holds your latest saved state of your workspace files;",
+        "edits not yet saved are not included.",
+      );
+      if (workspace.roots.length === 0) {
+        lines.push("No saved workspace files were found for your account.");
+      }
+      lines.push(
+        "",
+        "Folder layout: each saved copy of your workspace has its own folder inside the workspace folder, named by",
+        "an identifier and then by branch name (a / in a branch name is written as %2F). When two copies are",
+        "identical, the files appear once, and manifest.json lists the other folder name under workspace_aliases.",
+      );
+      break;
+    case "none":
+      if (workspace.reason === "no_saved_workspace") {
+        lines.push(
+          "Workspace files: your account has a workspace, but no saved copy of your workspace files was found,",
+          "so this export contains none.",
+        );
+      } else {
+        lines.push("Workspace files: no workspace files exist for your account.");
+      }
+      break;
+    case "none_store_disabled":
+      if (workspace.reason === "shared_with_members") {
+        lines.push(
+          "Workspace files: your workspace folder is shared with other members, and their files could not be",
+          "separated from yours, so this export contains none. To ask for your workspace files, write to the",
+          "address below.",
+        );
+      } else {
+        lines.push("Workspace files: workspace files are not stored for this account, so this export contains none.");
+      }
+      break;
+  }
+  // user-impact P3: printed whenever the count is not 0. `null` means it could not be counted (the lease read failed);
+  // absent (`undefined`) reads as 0. Not printed when the shared local copy was skipped whole (`shared_with_members`):
+  // that paragraph already says the export holds no workspace files, and a "may not be included" hedge after it would
+  // read as if the subject's own files were there.
+  const coMembers = workspace.coMemberWorktreesExcluded;
+  const sharedFolderSkipped = workspace.reason === "shared_with_members";
+  if (!sharedFolderSkipped && coMembers === null) {
+    lines.push("", "Files saved by other members of your workspace may not be included.");
+  } else if (!sharedFolderSkipped && (coMembers ?? 0) > 0) {
+    lines.push("", "Files saved by other members of your workspace are not included.");
+  }
+  lines.push("", "Questions: legal@jikigai.com", "");
+  return lines.join("\n");
+}
+
+/**
+ * Distinct failure_reason values so the failure email picks the right user-facing copy (user-impact-reviewer P1 on
+ * PR #3634):
+ *   - job_timeout                  -> the 30-min worker timeout fired
+ *   - bundle_too_large             -> exceeded DSAR_EXPORT_SIZE_CAP_MB; retry will fail identically, the user must
+ *                                     email legal@jikigai.com for the operator fallback
+ *   - workspace_source_unavailable -> (#13366) the workspace files could not be read; no archive was built, so an
+ *                                     incomplete export never looks complete; retry later
+ *   - archive_error                -> generic; retry is the right next step
+ */
+export function dsarFailureReasonFor(
+  err: unknown,
+  aborted: boolean,
+): Exclude<DsarExportFailureReason, typeof DSAR_ACCOUNT_DELETED_FAILURE_REASON> {
+  if (aborted) return "job_timeout";
+  if (err instanceof BundleTooLargeError) return "bundle_too_large";
+  if (err instanceof WorkspaceSourceUnavailableError) return "workspace_source_unavailable";
+  return "archive_error";
 }
 
 // ---------------------------------------------------------------------------
@@ -2340,20 +2573,255 @@ export async function enqueueExport(input: EnqueueExportInput): Promise<EnqueueE
 // runExport — orchestrate one job from claim to completed.
 // ---------------------------------------------------------------------------
 
-async function runExport(job: {
+/**
+ * Bound of the job-row reads/UPDATEs inside `runExport`, of its Storage removal and of its ready/failed emails
+ * (performance P3). X5 runs one export per process, so a stalled PostgREST, Storage, GoTrue or Resend call would
+ * otherwise hold the host's only export slot for undici's 300 s header timeout. Deliberately NOT the job's AbortSignal:
+ * after the hard timeout that signal is already aborted, and the catch-path `failed` UPDATE would cancel itself and
+ * leave the row `running`. The poller's claim RPC and the startup orphan reset carry no bound (see the poller).
+ */
+const JOB_ROW_CALL_TIMEOUT_MS = 15_000;
+const rowCallSignal = (): AbortSignal => AbortSignal.timeout(JOB_ROW_CALL_TIMEOUT_MS);
+
+/**
+ * X6 claim token (code-quality P2). `claim_next_dsar_export_job` (mig 041) returns no `started_at`, and changing its
+ * RETURNS TABLE needs a migration, so right after the claim the worker stamps `started_at` with a value only it holds
+ * (the current millisecond plus 3 random microsecond digits, which timestamptz keeps exactly) and binds every later
+ * re-check and conditional UPDATE to it. Another process's startup orphan reset nulls `started_at` and the next claim
+ * sets a new one, so a re-claimed row never matches this worker's token: two workers can no longer both complete it.
+ */
+function newClaimToken(): string {
+  return `${new Date().toISOString().slice(0, 23)}${String(randomInt(0, 1000)).padStart(3, "0")}Z`;
+}
+
+/** Only stamp a running legacy job. Snapshot claims are owned by the claim-ID RPC. */
+async function stampClaim(service: ReturnType<typeof createServiceClient>, jobId: string): Promise<string | null> {
+  const token = newClaimToken();
+  const { data, error, status, statusText } = await service
+    .from("dsar_export_jobs")
+    .update({ started_at: token })
+    .eq("id", jobId)
+    .eq("notice_snapshot_required", false)
+    .eq("status", "running")
+    .select("id")
+    .abortSignal(rowCallSignal());
+  if (error) throw new Error(`job claim stamp failed: ${describeDbError(error, status, statusText)}`);
+  return (data ?? []).length > 0 ? token : null;
+}
+
+/**
+ * The job row under `claimToken` (null = no row, or the row is not under that claim). A read error throws. `columns`
+ * adds `failure_reason` for the catch path's re-read (R5-5); every other re-read selects `status` alone.
+ */
+async function readClaimedJobRow(
+  service: ReturnType<typeof createServiceClient>,
+  jobId: string,
+  claimToken: string,
+  columns: "status" | "status, failure_reason",
+): Promise<{ status: string; failureReason: string | null } | null> {
+  const { data, error, status, statusText } = await service
+    .from("dsar_export_jobs")
+    .select(columns)
+    .eq("id", jobId)
+    .eq("started_at", claimToken)
+    .abortSignal(rowCallSignal());
+  if (error) throw new Error(`job status re-read failed: ${describeDbError(error, status, statusText)}`);
+  const row = ((data ?? []) as { status?: unknown; failure_reason?: unknown }[])[0];
+  if (typeof row?.status !== "string") return null;
+  return { status: row.status, failureReason: typeof row.failure_reason === "string" ? row.failure_reason : null };
+}
+
+/** The job row's status under `claimToken` (null = no row, or the row is not under that claim). A read error throws. */
+async function readJobStatus(
+  service: ReturnType<typeof createServiceClient>,
+  jobId: string,
+  claimToken: string,
+): Promise<string | null> {
+  return (await readClaimedJobRow(service, jobId, claimToken, "status"))?.status ?? null;
+}
+
+/**
+ * X6: whether the job row is still `running` under THIS worker's claim. Something else may have moved it while the
+ * archive was built or uploaded: the Art. 17 cascade flips it to `failed` (account-delete.ts), and another process's
+ * startup orphan reset puts it back to `pending`, after which another worker may claim it again (a new `started_at`).
+ * A read error throws (the job then fails through the conditional `failed` UPDATE).
+ */
+async function jobStillRunning(
+  service: ReturnType<typeof createServiceClient>,
+  jobId: string,
+  claimToken: string,
+): Promise<boolean> {
+  return (await readJobStatus(service, jobId, claimToken)) === "running";
+}
+
+/**
+ * A timestamptz as a comparable key at microsecond precision: PostgREST answers `+00:00` and trims trailing fraction
+ * zeros, while the claim token is written with `Z` and 6 digits, so the strings differ for the same instant. Null when
+ * the value is not an ISO timestamp.
+ */
+function timestamptzKey(ts: unknown): string | null {
+  if (typeof ts !== "string") return null;
+  const m = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,6}))?(Z|[+-]\d\d(?::?\d\d)?)$/.exec(ts);
+  if (!m) return null;
+  const offset = /^[+-]\d\d$/.test(m[3]) ? `${m[3]}:00` : m[3];
+  const epochMs = Date.parse(`${m[1]}${offset}`);
+  return Number.isNaN(epochMs) ? null : `${epochMs}.${(m[2] ?? "").padEnd(6, "0")}`;
+}
+
+/**
+ * Whether the bundle path `<user>/<job>.zip` may belong to another claim (code-quality P3): the row is `completed` (its
+ * object is the one the user downloads), or `running` under ANOTHER worker's claim. Then this worker must not remove
+ * the object (it is the same path). A `delivered` row's object was hard-deleted on download, and an `expired`, `failed`
+ * or `pending` row (or no row) has none to deliver, so an object there is a stale upload no TTL sweep covers: removed.
+ * A row `running` under this worker's own claim (its `failed` UPDATE errored) is this worker's path: removed. One read
+ * of `status, started_at` (R4-9; the claim token lives in `started_at`), decided here. A read error, or a `started_at`
+ * that does not parse, answers true (keep the object: removing another worker's completed bundle is worse than an
+ * orphan).
+ */
+async function bundlePathHeldElsewhere(
+  service: ReturnType<typeof createServiceClient>,
+  jobId: string,
+  claimToken: string,
+): Promise<boolean> {
+  try {
+    const { data, error, status, statusText } = await service
+      .from("dsar_export_jobs")
+      .select("status, started_at")
+      .eq("id", jobId)
+      .abortSignal(rowCallSignal());
+    if (error) throw new Error(`job status re-read failed: ${describeDbError(error, status, statusText)}`);
+    const row = ((data ?? []) as { status?: unknown; started_at?: unknown }[])[0];
+    if (row?.status === "completed") return true;
+    if (row?.status !== "running") return false;
+    const held = timestamptzKey(row.started_at);
+    return held === null || held !== timestamptzKey(claimToken);
+  } catch (err) {
+    log.error({ jobId, err }, "DSAR abandoned bundle kept: the job row could not be read");
+    return true;
+  }
+}
+
+/**
+ * Race a ready/failed email against JOB_ROW_CALL_TIMEOUT_MS (performance P3): each send does a GoTrue lookup and a
+ * Resend call with no timeout of their own, inside the host's only export slot. The send is not cancelled; a late
+ * result is dropped. A send failure never fails the job (the row already says what happened; /settings/privacy shows it).
+ */
+async function sendJobEmailBounded(jobId: string, kind: "ready" | "failed", send: () => Promise<boolean>): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  let didTimeout = false;
+  try {
+    const timedOut = new Promise<"timeout">((resolve) => {
+      timer = setTimeout(() => {
+        didTimeout = true;
+        resolve("timeout");
+      }, JOB_ROW_CALL_TIMEOUT_MS);
+      timer.unref?.();
+    });
+    const sent = Promise.resolve()
+      .then(send)
+      .catch((err: unknown) => {
+        // #8629: reportSilentFallback calls logger.error({ err }) before Sentry.captureException.
+        // Passing an Error instance lets pino-mirror mark it captured first so @sentry/core drops
+        // `op: "dsar-export-email-throw"`. Convert Error instances to a plain { name, message }
+        // object so reportSilentFallback takes the captureMessage path while redactErrorForEmit
+        // still scrubs any email substrings in message.
+        const plainErr = err instanceof Error ? { name: err.name, message: err.message } : err;
+        reportSilentFallback(plainErr, {
+          feature: "dsar-export",
+          op: "dsar-export-email-throw",
+          message: `DSAR ${kind} email threw`,
+          extra: { jobId, kind, afterTimeout: didTimeout },
+        });
+        return false;
+      });
+    if ((await Promise.race([sent, timedOut])) === "timeout") {
+      warnSilentFallback(new Error(`DSAR ${kind} email timed out`), {
+        feature: "dsar-export",
+        op: "dsar-export-email-timeout",
+        extra: { jobId, kind, timeoutMs: JOB_ROW_CALL_TIMEOUT_MS },
+      });
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * X6: remove an uploaded bundle whose job is no longer this worker's to complete (best effort, mirrored to the log).
+ * `released` = this worker itself just moved the row out of `running` under its claim; otherwise the row is read first
+ * and the object is kept when another claim may own the path. Storage `remove` takes no AbortSignal, so it races a
+ * timer.
+ */
+async function removeUploadedBundle(
+  service: ReturnType<typeof createServiceClient>,
+  userId: string,
+  jobId: string,
+  claimToken: string,
+  opts: { released?: boolean } = {},
+): Promise<void> {
+  if (!opts.released && (await bundlePathHeldElsewhere(service, jobId, claimToken))) {
+    log.info({ jobId }, "DSAR uploaded bundle kept: the job row is held or completed by another claim");
+    return;
+  }
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    const timedOut = new Promise<{ error: Error }>((resolve) => {
+      timer = setTimeout(() => resolve({ error: new Error("storage remove timed out") }), JOB_ROW_CALL_TIMEOUT_MS);
+      timer.unref?.();
+    });
+    const { error } = await Promise.race([service.storage.from(STORAGE_BUCKET).remove([`${userId}/${jobId}.zip`]), timedOut]);
+    if (error) log.error({ jobId, err: error }, "DSAR abandoned bundle removal failed");
+  } catch (err) {
+    log.error({ jobId, err }, "DSAR abandoned bundle removal threw");
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Exported for the #13366 failure-path test; production calls it from the poller below. */
+export async function runExport(job: {
   id: string;
   user_id: string;
   owner_session_id: string;
 }): Promise<void> {
   const service = createServiceClient();
   const expectedUserId = job.user_id;
+
+  // This worker's claim on the row, stamped before anything else (simplicity P3: its own `try`, so `claimToken` is
+  // non-null below). R3-4 (code-quality P2): a stamp that throws leaves this worker with no token, and a `failed`
+  // UPDATE on `running` alone would be unfenced: a stamp that aborted on the client may have committed after another
+  // process's orphan reset and another worker's claim, and that live export would be failed and its owner emailed.
+  // Nothing is written and no email goes out; the row stays `running` until the next process start's orphan reset
+  // re-queues it.
+  let claimToken: string;
+  try {
+    const stamped = await stampClaim(service, job.id);
+    if (stamped === null) {
+      log.info({ jobId: job.id }, "DSAR job left running before its claim was stamped; nothing built");
+      return;
+    }
+    claimToken = stamped;
+  } catch (err) {
+    log.error({ jobId: job.id, err }, "DSAR job claim stamp failed");
+    reportSilentFallback(err, {
+      feature: "dsar-export",
+      op: "dsar-export-claim-stamp",
+      message: "DSAR job claim stamp failed; row left to the startup orphan reset",
+      extra: { jobId: job.id },
+    });
+    return;
+  }
+
   const controller = new AbortController();
   const timeoutHandle = setTimeout(
     () => controller.abort(new Error("job_timeout")),
     JOB_HARD_TIMEOUT_MS,
   );
-
   let localPath: string | null = null;
+  /** Set before the upload starts: an aborted upload may still have landed the object. */
+  let uploadStarted = false;
+  /** The signed-URL expiry the complete UPDATE wrote; set just before it is sent (R4-9: a late commit's ready email). */
+  let completedExpiresAt: Date | null = null;
 
   try {
     const pseudonymSalt = randomBytes(32);
@@ -2366,18 +2834,43 @@ async function runExport(job: {
     // `resolveDsarWorkspacePath` for the no-over-export rationale. The `users`
     // table is still emitted by `exportSqlTable` above; only the path *source*
     // moved.
-    const workspacePath = resolveDsarWorkspacePath(expectedUserId);
-    const archive = await buildArchiveToDisk(
-      job.id,
+    //
+    // #13366: that local path is read only when this host holds every live lease of the workspace (or the store is
+    // disabled here); otherwise the store tips are materialized into a 0700 temp dir that is removed as soon as the
+    // archive is built (before the upload). A store that cannot be read throws WorkspaceSourceUnavailableError and no
+    // archive is built.
+    const archive = await withDsarWorkspaceSource(
       expectedUserId,
-      tables,
-      workspacePath,
-      pseudonymSalt,
       controller.signal,
+      { db: service as unknown as DsarSourceDb },
+      (workspace) =>
+        buildArchiveToDisk(
+          job.id,
+          expectedUserId,
+          tables,
+          workspace,
+          pseudonymSalt,
+          controller.signal,
+        ),
     );
     localPath = archive.localPath;
 
+    // X6: the job may have stopped being this worker's while the archive was built (account deletion, or another
+    // process's orphan reset and a new claim). Then nothing is uploaded and nothing is written over the row.
+    if (!(await jobStillRunning(service, job.id, claimToken))) {
+      log.info({ jobId: job.id }, "DSAR job no longer running under this claim before upload; abandoned without upload");
+      return;
+    }
+
+    uploadStarted = true;
     await uploadToStorage(expectedUserId, job.id, archive.localPath, controller.signal);
+
+    if (!(await jobStillRunning(service, job.id, claimToken))) {
+      // Removed only when no other claim holds the row: the object path is the same for every claim of this job.
+      await removeUploadedBundle(service, expectedUserId, job.id, claimToken);
+      log.info({ jobId: job.id }, "DSAR job no longer running under this claim after upload; not completed");
+      return;
+    }
 
     // AC19 — signed-URL TTL relaxation (1h -> 7d) standing reminder:
     // the compensating defences are
@@ -2391,8 +2884,10 @@ async function runExport(job: {
     // defence without explicitly naming the new ceiling that
     // replaces it.
     const expiresAt = new Date(Date.now() + SIGNED_URL_TTL_MS);
+    completedExpiresAt = expiresAt;
 
     const {
+      data: completedRows,
       error: updateErr,
       status: updateErrStatus,
       statusText: updateErrStatusText,
@@ -2405,42 +2900,111 @@ async function runExport(job: {
         bundle_sha256: archive.sha256,
         bundle_size_bytes: archive.bytes,
       })
-      .eq("id", job.id);
+      .eq("id", job.id)
+      .eq("status", "running")
+      .eq("started_at", claimToken)
+      .select("id")
+      .abortSignal(rowCallSignal());
     if (updateErr) {
-      throw new Error(
+      const completeFailure = new Error(
         `job complete update failed: ${describeDbError(updateErr, updateErrStatus, updateErrStatusText)}`,
       );
+      // performance P3: the 15 s client abort can fire after PostgREST committed the UPDATE. Re-read under this claim:
+      // a row this worker completed gets its ready email; anything else (or a re-read error) fails through the catch.
+      const after = await readJobStatus(service, job.id, claimToken).catch((err: unknown) => {
+        log.error({ jobId: job.id, err }, "DSAR job status re-read after a failed complete update failed");
+        return null;
+      });
+      if (after !== "completed") throw completeFailure;
+      log.warn({ jobId: job.id, err: completeFailure.message }, "DSAR complete update errored after it committed; row is completed");
+    } else if ((completedRows ?? []).length === 0) {
+      // The row left `running` under this claim between the re-read and this UPDATE: the bundle is not ours to deliver.
+      await removeUploadedBundle(service, expectedUserId, job.id, claimToken);
+      log.info({ jobId: job.id }, "DSAR job left running before complete; uploaded bundle removed");
+      return;
     }
 
-    // Email is fire-and-forget — a Resend failure does not roll back
-    // the completed job. The user sees the new job in /settings/privacy
-    // even if the email never arrives.
-    await sendDsarExportReadyEmail(expectedUserId, job.id, expiresAt);
+    // A send failure does not roll back the completed job. The user sees the new job in /settings/privacy even if the
+    // email never arrives. Bounded so a stalled send cannot hold the export slot.
+    await sendJobEmailBounded(job.id, "ready", () => sendDsarExportReadyEmail(expectedUserId, job.id, expiresAt));
 
     log.info({ jobId: job.id, bytes: archive.bytes }, "DSAR job completed");
   } catch (err) {
-    // Distinct failure_reason values so the failure email picks the
-    // right user-facing copy (user-impact-reviewer P1 on PR #3634):
-    //   - job_timeout       -> the 30-min worker timeout fired
-    //   - bundle_too_large  -> exceeded DSAR_EXPORT_SIZE_CAP_MB; retry
-    //                          will fail identically, user must email
-    //                          legal@jikigai.com for operator fallback
-    //   - archive_error     -> generic; retry is the right next step
-    const reason = controller.signal.aborted
-      ? "job_timeout"
-      : err instanceof BundleTooLargeError
-        ? "bundle_too_large"
-        : "archive_error";
+    // See dsarFailureReasonFor for the reason taxonomy and the email each one selects.
+    const reason = dsarFailureReasonFor(err, controller.signal.aborted);
     log.error({ jobId: job.id, err, reason }, "DSAR job failed");
-    await service
+    // X6: conditional on `running` under this worker's claim, so a row the Art. 17 cascade already failed (or another
+    // process re-queued, or another worker re-claimed) is not overwritten, and its owner gets no failure email for a job
+    // that is no longer this worker's. Bounded by its own timeout, never by `controller.signal` (already aborted after
+    // the hard timeout).
+    const {
+      data: failedRows,
+      error: failErr,
+      status: failErrStatus,
+      statusText: failErrStatusText,
+    } = await service
       .from("dsar_export_jobs")
       .update({
         status: "failed",
         failure_reason: reason,
         completed_at: new Date().toISOString(),
       })
-      .eq("id", job.id);
-    await sendDsarExportFailedEmail(expectedUserId, job.id, reason);
+      .eq("id", job.id)
+      .eq("status", "running")
+      .eq("started_at", claimToken)
+      .select("id")
+      .abortSignal(rowCallSignal());
+    const failedOwnRow = !failErr && (failedRows ?? []).length > 0;
+    // R4-9 (performance P3): when this UPDATE errored or matched no row, the complete UPDATE may still have committed
+    // (PostgREST does not cancel a statement when the client's 15 s abort fires, so it can land after the re-read that
+    // sent this worker here). Re-read under this claim (bounded) and act on what the row says.
+    /** The row's status under this claim; null = not under this claim (or gone); "unknown" = the re-read errored. */
+    let after: string | null = failedOwnRow ? "failed" : null;
+    /** The re-read row's `failure_reason` (R5-5): who wrote `failed` when this worker's UPDATE errored. */
+    let afterReason: string | null = null;
+    if (!failedOwnRow) {
+      const row = await readClaimedJobRow(service, job.id, claimToken, "status, failure_reason").catch(
+        (readErr: unknown) => {
+          log.error({ jobId: job.id, err: readErr }, "DSAR job status re-read after the failed update failed");
+          return "unknown" as const;
+        },
+      );
+      after = row === "unknown" ? row : (row?.status ?? null);
+      afterReason = row === "unknown" ? null : (row?.failureReason ?? null);
+    }
+    if (after === "completed" && completedExpiresAt !== null) {
+      // Only this worker writes `completed` under its claim: the export is done and its bundle is the one delivered.
+      const expiresAt = completedExpiresAt;
+      log.warn({ jobId: job.id, reason }, "DSAR complete update committed late; row is completed, ready email sent");
+      // R5-13: nothing after the ready email can throw (sendJobEmailBounded catches and bounds the send).
+      await sendJobEmailBounded(job.id, "ready", () => sendDsarExportReadyEmail(expectedUserId, job.id, expiresAt));
+      return;
+    }
+    if (failErr && after === "failed" && afterReason === DSAR_ACCOUNT_DELETED_FAILURE_REASON) {
+      // R5-5: the Art. 17 cascade (account-delete.ts step 1.5) failed the row, not this worker: the account is being
+      // deleted, so no failure email goes to a mailbox that is about to be tombstoned.
+      log.info({ jobId: job.id, reason }, "DSAR job failed by account deletion during export; no failure email");
+    } else if (failedOwnRow || (failErr && after === "failed")) {
+      await sendJobEmailBounded(job.id, "failed", () => sendDsarExportFailedEmail(expectedUserId, job.id, reason));
+    } else if (failErr) {
+      // Still `running` under this claim (the failed UPDATE did not land) or unreadable: what the user should be told
+      // is unknown, so neither email goes out. The row is left to the startup orphan reset; Sentry carries the job.
+      const failDetail = describeDbError(failErr, failErrStatus, failErrStatusText);
+      reportSilentFallback(new Error(`DSAR failed update errored: ${failDetail}`), {
+        feature: "dsar-export",
+        op: "dsar-export-failed-update-unknown",
+        message: "DSAR failed update errored and the row state is unknown; no email sent",
+        extra: { jobId: job.id, reason, rowStatus: after },
+      });
+    } else {
+      log.info({ jobId: job.id, reason }, "DSAR job failed after it left running; no row written, no email");
+    }
+    // code-quality P3: an upload that started is removed when the job did not complete (e.g. the post-upload re-check
+    // threw). When the row is `failed` or `running` under this claim the path is ours; otherwise the row is read first.
+    if (uploadStarted) {
+      const released = after === "failed" || after === "running";
+      await removeUploadedBundle(service, expectedUserId, job.id, claimToken, { released });
+    }
   } finally {
     clearTimeout(timeoutHandle);
     if (localPath) {
@@ -2533,10 +3097,13 @@ export async function startDsarExportReaper(): Promise<{ stop: () => Promise<voi
     log.error({ err }, "DSAR orphan reset threw at startup");
   }
 
+  // The shared poller skips ticks while a claim is in flight and drains it on stop.
   const poller = startDsarExportPoller(
     POLLER_INTERVAL_MS,
     async () => {
       const service = createServiceClient();
+      // Unbounded on purpose (performance seat): a client abort cannot undo a claim that committed, and that row would
+      // stay `running` with no worker until the next process start's orphan reset.
       const { data, error, status, statusText } = await service.rpc(
         "claim_next_dsar_export_job",
       );

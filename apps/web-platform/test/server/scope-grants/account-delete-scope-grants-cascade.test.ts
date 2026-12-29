@@ -1,4 +1,12 @@
 import { describe, test, expect, vi, beforeEach } from "vitest";
+import {
+  FACTORY_ERASE_RPC,
+  FACTORY_ERASE_SOLO,
+  OPENCODE_LEGAL_HOLD_CLEAR,
+  OPENCODE_LEGAL_HOLD_RPC,
+  REVOKE_READ_RPC,
+  REVOKE_READ_SOLO,
+} from "../../helpers/account-delete-ledger-fakes";
 
 // PR-G (#3947) Phase 9.3 / AC5 — account-delete cascade ordering.
 //
@@ -72,6 +80,9 @@ vi.mock("@/lib/supabase/service", () => ({
       },
     },
     rpc: (name: string, args: unknown) => {
+      if (name === OPENCODE_LEGAL_HOLD_RPC) return Promise.resolve(OPENCODE_LEGAL_HOLD_CLEAR); // step 1.1 (W38), not under test here
+      if (name === REVOKE_READ_RPC) return Promise.resolve(REVOKE_READ_SOLO); // step 3.0 (R4-2), not under test here
+      if (name === FACTORY_ERASE_RPC) return Promise.resolve(FACTORY_ERASE_SOLO); // step 3.9996 (ADR-344), not under test here
       callOrder.push(name);
       return mockRpc(name, args);
     },
@@ -87,7 +98,9 @@ vi.mock("@/lib/supabase/service", () => ({
       // mig 068 #4318 step 3.901 ordering-guard probe.
       select: (_cols: string, _opts?: unknown) => ({
         eq: (_col: string, _val: unknown) =>
-          Promise.resolve({ count: 1, data: null, error: null }),
+          // data: [] — a non-head select returns an array; the pre-deletion membership read (#13364 E1) fails
+          // closed on anything else. Empty = solo workspace.
+          Promise.resolve({ count: 1, data: [], error: null }),
       }),
     }),
     storage: {
@@ -105,7 +118,7 @@ vi.mock("@/server/agent-runner", () => ({
 
 vi.mock("@/server/workspace", () => ({
   purgeWorkspaceLogoObjects: vi.fn().mockResolvedValue(undefined),
-  deleteWorkspace: mockDeleteWorkspace,
+  reapWorkspaceTenantArtifacts: mockDeleteWorkspace,
 }));
 
 vi.mock("@/server/logger", () => ({

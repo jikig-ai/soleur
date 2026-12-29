@@ -113,7 +113,7 @@ vi.mock("../server/domain-leaders", () => {
 });
 vi.mock("../server/domain-router", () => ({ routeMessage: vi.fn() }));
 vi.mock("../server/session-sync", () => ({
-  syncPull: vi.fn(),
+  syncPull: vi.fn(async () => ({ heldFiles: 0, onRecovered: 0, pullReason: null, checkedAt: null })),
   syncPush: vi.fn(),
 }));
 vi.mock("../server/github-api", () => ({
@@ -131,9 +131,20 @@ vi.mock("../server/observability", () => ({
   reportSilentFallbackWarning: vi.fn(),
 }));
 
+vi.mock("../server/workspace-binding-gate", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../server/workspace-binding-gate")>()),
+  assertActiveWorkspaceBound: vi.fn(async () => {}),
+}));
+
+vi.mock("@/server/github/customer-bindings", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/server/github/customer-bindings")>()),
+  assertCustomerInstallationBound: vi.fn(async () => {}),
+}));
+
 import { startAgentSession } from "../server/agent-runner";
 import { CREDENTIALS_PROMPT_DIRECTIVE } from "../server/soleur-go-runner";
-import { AGENT_AUTH_ENV_VARS } from "../server/agent-auth-env-vars";
+import { AGENT_AUTH_ENV_VARS, deriveOpencodeCredentialEnvVars } from "../server/agent-auth-env-vars";
+import { OPENCODE_PRODUCTION_ROUTES } from "../server/opencode-route-config";
 import {
   DEFAULT_API_KEY_ROW,
   createSupabaseMockImpl,
@@ -638,8 +649,9 @@ describe("agent-runner MCP tool wiring", () => {
     const sandbox = mockQuery.mock.calls[0][0].options.sandbox as {
       credentials?: { envVars: { name: string; mode: string }[] };
     };
+    // Builder-derived census (#14177): Anthropic names ∪ opencode derivation.
     expect((sandbox.credentials?.envVars ?? []).map((e) => e.name).sort()).toEqual(
-      [...AGENT_AUTH_ENV_VARS].sort(),
+      [...new Set([...AGENT_AUTH_ENV_VARS, ...deriveOpencodeCredentialEnvVars(OPENCODE_PRODUCTION_ROUTES)])].sort(),
     );
     for (const e of sandbox.credentials?.envVars ?? []) expect(e.mode).toBe("deny");
   });
@@ -687,5 +699,65 @@ describe("agent-runner MCP tool wiring", () => {
     expect(options.systemPrompt).toContain("## Connected Services");
     expect(options.systemPrompt).toContain("- Cloudflare: connected");
     expect(options.systemPrompt).not.toContain("- Plausible: connected");
+  });
+
+  test("CTO T1 / W02: excludes openrouter from getUserServiceTokens (no decryption), buildAgentEnv args, and legacy prompt while keeping OPENROUTER_API_KEY denied in sandbox", async () => {
+    const { getUserServiceTokens } = await import("../server/agent-runner");
+    const { decryptKey } = await import("../server/byok");
+    const { buildAgentEnv } = await import("../server/agent-env");
+    const openrouterRow = {
+      ...DEFAULT_API_KEY_ROW,
+      id: "key-openrouter",
+      provider: "openrouter",
+    };
+    const cloudflareRow = {
+      ...DEFAULT_API_KEY_ROW,
+      id: "key-cloudflare",
+      provider: "cloudflare",
+    };
+
+    // Direct getUserServiceTokens check: mutation-kills deleting LEGACY_EXCLUDED_SERVICE_PROVIDERS
+    vi.mocked(decryptKey).mockClear();
+    setupSupabaseMock(
+      {
+        workspace_path: "/tmp/test-workspace",
+        repo_status: "ready",
+        github_installation_id: 12345,
+        repo_url: "https://github.com/alice/my-repo",
+      },
+      [DEFAULT_API_KEY_ROW, openrouterRow, cloudflareRow],
+    );
+    const loadedTokens = await getUserServiceTokens("00000000-0000-4000-8000-000000000001");
+    expect(loadedTokens).toEqual({ CLOUDFLARE_API_TOKEN: "sk-test-key" });
+    expect(loadedTokens).not.toHaveProperty("OPENROUTER_API_KEY");
+    expect(decryptKey).toHaveBeenCalledTimes(1);
+
+    // Full startAgentSession check: only openrouter + anthropic -> empty serviceTokens passed to buildAgentEnv & no Connected Services heading
+    vi.mocked(buildAgentEnv).mockClear();
+    setupSupabaseMock(
+      {
+        workspace_path: "/tmp/test-workspace",
+        repo_status: "ready",
+        github_installation_id: 12345,
+        repo_url: "https://github.com/alice/my-repo",
+      },
+      [DEFAULT_API_KEY_ROW, openrouterRow],
+    );
+    setupQueryMockImmediate();
+
+    await startAgentSession("00000000-0000-4000-8000-000000000001", "conv-1", "cpo");
+
+    const buildEnvCall = vi.mocked(buildAgentEnv).mock.calls[0];
+    expect(buildEnvCall?.[1]).toEqual({});
+    const options = mockQuery.mock.calls[0][0].options;
+    expect(options.systemPrompt).not.toContain("## Connected Services");
+    expect(options.systemPrompt).not.toContain("OpenRouter");
+    const sandbox = options.sandbox as {
+      credentials?: { envVars: { name: string; mode: string }[] };
+    };
+    expect(sandbox.credentials?.envVars).toContainEqual({
+      name: "OPENROUTER_API_KEY",
+      mode: "deny",
+    });
   });
 });

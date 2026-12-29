@@ -130,6 +130,7 @@ build_runner() {
   # before any arm runs. The `cp -R` above carries it, and this line states the dependency where the
   # relocation-without-the-lib scan in scripts/lib/repo-write-boundary.test.sh can read it.
   cp "$SRC_LIB/repo-write-boundary.sh" "$dir/scripts/lib/" || return 1
+  cp "$SRC_LIB/infra-triggers.sh" "$dir/scripts/lib/" || return 1
   cp "$REPO_ROOT"/scripts/suite-shard-legs*.tsv "$dir/scripts/" || return 1
   python3 - "$dir/scripts/test-all.sh" "$recorder" <<'PY' || return 1
 import re, sys
@@ -608,7 +609,7 @@ done
 
 # row 8b: an extra --pr-gated site the arms do not exercise reds the set-equality assertion
 SIXTH_DIR="$TMP/mut-extra-site"; build_runner "$SIXTH_DIR" 1 || harness_die "could not build the extra-site runner"
-mutate "$SIXTH_DIR" 's = sub_once(s, "skip_suite \"scripts/test-all-affected-d\" \"relevance\" \\\n      \"bash scripts/test-all-affected.test.sh --rows 37-38\"\n  fi", "skip_suite \"scripts/test-all-affected-d\" \"relevance\" \\\n      \"bash scripts/test-all-affected.test.sh --rows 37-38\"\n  fi\n  if _diff_touches --pr-gated \"${C4_PRODUCER_PATHS[@]}\"; then :; fi")' || harness_die "the extra-site mutation did not land"
+mutate "$SIXTH_DIR" 's = sub_once(s, "skip_suite \"scripts/test-all-affected-d\" \"relevance\" \\\n      \"bash scripts/test-all-affected.test.sh --rows 36-38\"\n  fi", "skip_suite \"scripts/test-all-affected-d\" \"relevance\" \\\n      \"bash scripts/test-all-affected.test.sh --rows 36-38\"\n  fi\n  if _diff_touches --pr-gated \"${C4_PRODUCER_PATHS[@]}\"; then :; fi")' || harness_die "the extra-site mutation did not land"
 bash -n "$SIXTH_DIR/scripts/test-all.sh" || harness_die "the extra-site mutant does not parse"
 MUT_N=$((MUT_N + 1))
 if [[ "$(derive_sites "$SIXTH_DIR/scripts/test-all.sh")" != "$want_sites" ]]; then MUT_CAUGHT=$((MUT_CAUGHT + 1)); pass "mutant extra-site: the set-equality assertion goes RED on an unexercised --pr-gated site"

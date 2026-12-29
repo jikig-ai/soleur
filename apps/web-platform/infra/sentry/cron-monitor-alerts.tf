@@ -53,6 +53,17 @@ locals {
     # heartbeats (soleur-luks-monitor-host-timer-prd, soleur-claude-cost-capture-prd) are the paging surface and
     # time out when the feeder goes dark; route this after three measured check-ins (tracked on #11672).
     scheduled_deadman_heartbeat_feeder = "the Better Stack heartbeats are the paging surface; route after three measured check-ins (tracked on #11672)"
+    # #13620 — the keyward deploy watcher's liveness monitor, added under the two-PR rule: its findings page through
+    # sentry_alert.keyward_refusal_or_watch; route this after its first apply.
+    cron_keyward_deploy_watch = "route after first apply (#13620)"
+    # #13890 — keyward slice B-2's watcher (scheduled-keyward-host-watch.yml: bump watch plus the D2 live chain
+    # probe), added under the two-PR rule; the move into monitor_ids rides the B-2 evidence PR (a named row in the
+    # B-2 tracking issue #14171; #13890 closes with the merge).
+    scheduled_keyward_host_watch = "route after first apply (#14171)"
+    # #13946 (#11637 PR-3d3b Part 1) — Obligations 9 & 11 daily egress-injector watch
+    # (scheduled-egress-injector-watch.yml), added under the two-PR rule; PR 2 moves it
+    # into monitor_ids and regenerates alert-reference.json after first apply.
+    scheduled_egress_injector_watch = "route after first apply (#13946)"
   }
 }
 
@@ -66,6 +77,7 @@ resource "sentry_alert" "cron_monitor_failure" {
     sentry_cron_monitor.cron_egress_resolve.id,
     sentry_cron_monitor.cron_email_ingress_probe.id,
     sentry_cron_monitor.cron_kb_template_health.id,
+    sentry_cron_monitor.cron_repo_binding_recheck.id,
     sentry_cron_monitor.cron_workspace_sync_health.id,
     sentry_cron_monitor.image_cve_scan.id,
     sentry_cron_monitor.main_health_monitor.id,

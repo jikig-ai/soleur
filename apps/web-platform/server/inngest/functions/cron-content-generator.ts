@@ -30,7 +30,9 @@ import {
   unwrapSetupVerdict,
   type WorkspaceSetupVerdict,
   DEFAULT_CRON_TOKEN_PERMISSIONS,
+  REPO_OWNER,
   REPO_NAME,
+  fetchAllPages,
   type HandlerArgs,
 } from "./_cron-shared";
 import {
@@ -40,13 +42,16 @@ import {
   makeThrewSpawnResult,
   type SpawnResult,
 } from "./_cron-claude-eval-substrate";
-import { safeCommitAndPr } from "./_cron-safe-commit";
+import { deriveBranchPrefix, safeCommitAndPr } from "./_cron-safe-commit";
 import {
   emitCronDedupSkip,
   emitCronDigestLiveness,
+  emitCronOpenPrSkip,
   emitCronPersistSkipped,
   type CronDigestLivenessMarker,
 } from "@/server/cron-liveness-marker";
+import { createProbeOctokit } from "@/server/github/probe-octokit";
+import { redactGithubSourcedText } from "@/lib/safety/redaction-allowlist";
 import { inngest } from "@/server/inngest/client";
 import { reportSilentFallback } from "@/server/observability";
 import { EXECUTION_MODEL } from "@/server/inngest/model-tiers";
@@ -104,20 +109,25 @@ const CLAUDE_CODE_FLAGS = [
 
 // Verbatim prompt extracted from
 // .github/workflows/scheduled-content-generator.yml.
-const CONTENT_GENERATOR_PROMPT = `IMPORTANT: This is an automated CI workflow. Do NOT push directly to main.
+export const CONTENT_GENERATOR_PROMPT = `IMPORTANT: This is an automated CI workflow. Do NOT push directly to main.
 
 MILESTONE RULE: Every gh issue create command must include --milestone "Post-MVP / Later".
 
-STEP 1 — Select topic from queue:
-Read knowledge-base/marketing/seo-refresh-queue.md and identify the highest-priority item without a "generated_date" annotation. Priority order: Priority 1 first, then Priority 2 pillar, then Priority 2 comparison.
+SEGMENT B GUARDRAILS (#13980 — standing policy; retain after Wave 2b):
+- Topics: write only for the Segment B reader (a non-technical founder who already runs a SaaS) or the Segment B Tier 0 primary deal alternatives (Dev Agencies & Freelancers, Fractional CTOs, DIY AI Builders, Devin/Cofounder, Cursor). NEVER write a Tier 3 CaaS (Company-as-a-Service) article or state a Soleur price, even when a queue row asks for one — skip that row and select the next open item.
 
-If ALL items have a generated_date:
-  STEP 1b — Run /soleur:growth plan "Company-as-a-Service content for solo founders building with AI"
+STEP 1 — Select topic from queue:
+Read knowledge-base/marketing/seo-refresh-queue.md and identify the highest-priority open item without a "generated_date" annotation (skip sections/rows marked [DONE] or Done, skip Priority 3 Monitoring and Refresh Schedule, and NEVER read knowledge-base/marketing/archive/). Priority order: Segment B Topics first (P1 rows before P2), then Priority 1, then Priority 2 pillar, then Priority 2 comparison.
+
+If ALL open items have a generated_date:
+  STEP 1b — Run /soleur:growth plan "AI Engineering Department content for non-technical founders who already run a SaaS"
   Extract the single highest-priority P1 content suggestion.
   If no usable topic, create issue "[Scheduled] Content Generator - {{RUN_DATE}}" with label "scheduled-content-generator" and stop.
 
 STEP 2 — Generate article:
 Run /soleur:content-writer <topic> --headless
+Write the blog file as plugins/soleur/docs/blog/<slug>.md with NO YYYY-MM-DD- filename prefix (put the publication date in unquoted frontmatter date: YYYY-MM-DD only — date-prefixed filenames require a blog_redirect_pairs entry in apps/web-platform/infra/seo-bulk-redirects.tf, which is outside your allowlist).
+Do NOT set a pillar: frontmatter key on generated posts (plugins/soleur/docs/_data/pillars.js is outside your allowlist and Guard 3 fails on unregistered pillar keys).
 If content-writer aborts due to FAIL citations, create issue and stop.
 
 STEP 3 — Generate distribution content:
@@ -127,6 +137,7 @@ Ensure frontmatter has: publish_date: <today>, status: scheduled, channels: disc
 
 STEP 4 — Validation runs in CI (do NOT build locally):
 This ephemeral workspace is a shallow clone with no node_modules, so a local "npx @11ty/eleventy" build cannot run here. Validation happens on the PR the platform opens from your changes after the run: CI runs "npx @11ty/eleventy" and "scripts/validate-blog-links.sh", and the PR only auto-merges once those required checks pass. Your job is to make CI green — ensure the article's Eleventy frontmatter is valid and every internal link resolves. Do NOT attempt a local build or run the validation scripts yourself.
+Before finishing, re-read the article and its distribution content: no Soleur price, no Company-as-a-Service as the current offer, and no banned claims (knowledge-base/marketing/brand-guide.md §Banned claims). The PR's required \`test\` check runs Guard 1 (plugins/soleur/test/segment-b-positioning-guard.test.ts) on the built site.
 
 STEP 5 — Record topic in queue:
 Update seo-refresh-queue.md with generated_date annotation.
@@ -205,6 +216,207 @@ function buildSpawnEnv(installationToken: string): NodeJS.ProcessEnv {
 // create` uses; `hr-github-app-auth-not-pat`).
 
 // =============================================================================
+// Single-in-flight open-PR dedup helper (#13981)
+// =============================================================================
+
+/**
+ * Discriminated union returned by `findOpenContentGeneratorPrs`.
+ *
+ * Narrow on `result.oldestPr !== null` (rather than `result.count > 0`) so
+ * TypeScript refines `oldestPr` to `number` with zero type assertions.
+ */
+export type OpenContentPrCheckResult =
+  | { readonly count: 0; readonly oldestPr: null }
+  | { readonly count: number; readonly oldestPr: number };
+
+/**
+ * Minimal Octokit surface required by `findOpenContentGeneratorPrs` to list
+ * open pull requests targeting `main`.
+ */
+export interface OpenPrListOctokit {
+  request(
+    route: "GET /repos/{owner}/{repo}/pulls",
+    params: {
+      owner: string;
+      repo: string;
+      state: "open";
+      base: "main";
+      sort: "created";
+      direction: "asc";
+      per_page: number;
+      page: number;
+      headers: { "X-GitHub-Api-Version": string };
+      request: { signal: AbortSignal };
+    },
+  ): Promise<{ data: unknown }>;
+}
+
+const OPEN_PR_CHECK_TIMEOUT_MS = 30_000;
+const MAX_STEP_ERROR_MSG_CHARS = 440;
+const MAX_STEP_ERROR_NAME_CHARS = 128;
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+function sanitizeStepErrorText(raw: string, maxLen: number): string {
+  return redactGithubSourcedText(raw)
+    .replace(/[\p{Cc}\u2028\u2029]/gu, " ")
+    .trim()
+    .slice(0, maxLen);
+}
+
+function abortError(signal: AbortSignal): Error {
+  return signal.reason instanceof Error
+    ? signal.reason
+    : new Error("open-pr dedup check timed out");
+}
+
+async function raceWithAbort<T>(
+  fn: () => Promise<T>,
+  signal: AbortSignal,
+): Promise<T> {
+  if (signal.aborted) {
+    throw abortError(signal);
+  }
+  const promise = fn();
+  // Absorb late rejections if the abort race settles first so Node never
+  // observes an unhandledRejection from the losing promise.
+  void promise.catch(() => {});
+  let onAbort: (() => void) | undefined;
+  const abortPromise = new Promise<never>((_resolve, reject) => {
+    onAbort = () => reject(abortError(signal));
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  try {
+    return await Promise.race([promise, abortPromise]);
+  } finally {
+    if (onAbort) {
+      signal.removeEventListener("abort", onAbort);
+    }
+  }
+}
+
+/**
+ * Enumerate trusted open `ci/content-generator-*` PRs targeting `main`.
+ *
+ * Fail-closed: any probe-octokit error, HTTP failure, timeout, non-array 200
+ * payload (including iterable HTML/empty strings), malformed PR element
+ * (including missing/malformed non-null `head.repo`), or 20-page cap exhaustion
+ * throws a fresh, redacted, length-capped Error with HTTP status folded into
+ * the message (Inngest `StepError` drops `.status` across the step boundary).
+ *
+ * @param octokit Optional pre-built Octokit instance for unit tests; defaults to
+ *   a fresh `createProbeOctokit({ signal })` bounded by the shared 30s timeout.
+ */
+export async function findOpenContentGeneratorPrs(
+  octokit?: OpenPrListOctokit,
+): Promise<OpenContentPrCheckResult> {
+  try {
+    const signal = AbortSignal.timeout(OPEN_PR_CHECK_TIMEOUT_MS);
+    const client: OpenPrListOctokit =
+      octokit ?? (await raceWithAbort(() => createProbeOctokit({ signal }), signal));
+    const branchPrefix = deriveBranchPrefix("cron-content-generator");
+    const expectedRepoFullName = `${REPO_OWNER}/${REPO_NAME}`.toLowerCase();
+
+    // Validate and project each page to `number | null` inside fetchPage so
+    // peak heap stays bounded across up to 20 pages while preserving exact
+    // `data.length === perPage` pagination stop and cap detection.
+    const projected = await raceWithAbort(
+      () =>
+        fetchAllPages<number | null>(
+        async (page) => {
+          const res = await client.request("GET /repos/{owner}/{repo}/pulls", {
+            owner: REPO_OWNER,
+            repo: REPO_NAME,
+            state: "open",
+            base: "main",
+            sort: "created",
+            direction: "asc",
+            per_page: 100,
+            page,
+            headers: { "X-GitHub-Api-Version": "2022-11-28" },
+            request: { signal },
+          });
+          const raw: unknown = res?.data;
+          if (!Array.isArray(raw)) {
+            throw new Error("open-pr dedup: pulls payload was not an array");
+          }
+          const pageMatches: (number | null)[] = raw.map((pr: unknown) => {
+            if (!isRecord(pr) || !isRecord(pr.head) || !isRecord(pr.base)) {
+              throw new Error("open-pr dedup: malformed PR object in pulls response");
+            }
+            if (
+              typeof pr.head.ref !== "string" ||
+              typeof pr.base.ref !== "string" ||
+              typeof pr.number !== "number" ||
+              !Number.isInteger(pr.number) ||
+              pr.number <= 0
+            ) {
+              throw new Error(
+                "open-pr dedup: PR missing required ref or positive integer number",
+              );
+            }
+            if (typeof pr.state === "string" && pr.state !== "open") {
+              return null;
+            }
+            // Deleted-fork PRs legitimately carry `head.repo === null`; ignore cleanly.
+            // Any other non-record / missing `head.repo` (including `undefined` or `{}`)
+            // is a degraded payload and must fail closed.
+            if (pr.head.repo === null) {
+              return null;
+            }
+            if (
+              !isRecord(pr.head.repo) ||
+              typeof pr.head.repo.full_name !== "string"
+            ) {
+              throw new Error("open-pr dedup: PR missing valid head.repo.full_name");
+            }
+            if (pr.head.repo.full_name.toLowerCase() !== expectedRepoFullName) {
+              return null;
+            }
+            if (pr.base.ref !== "main") {
+              return null;
+            }
+            if (!pr.head.ref.startsWith(branchPrefix)) {
+              return null;
+            }
+            return pr.number;
+          });
+          return { data: pageMatches };
+        },
+        { perPage: 100 },
+      ),
+      signal,
+    );
+
+    const matched = new Set<number>();
+    for (const prNumber of projected) {
+      if (prNumber !== null) {
+        matched.add(prNumber);
+      }
+    }
+
+    if (matched.size === 0) {
+      return { count: 0, oldestPr: null };
+    }
+    return { count: matched.size, oldestPr: Math.min(...matched) };
+  } catch (err) {
+    const rawMsg = err instanceof Error ? err.message : String(err);
+    const status =
+      isRecord(err) && typeof err.status === "number" && Number.isFinite(err.status)
+        ? err.status
+        : undefined;
+    const scrubbed = sanitizeStepErrorText(rawMsg, MAX_STEP_ERROR_MSG_CHARS);
+    const suffix = status !== undefined ? ` (status ${status})` : "";
+    const clean = new Error(`${scrubbed || "open-pr dedup check failed"}${suffix}`);
+    const rawName = err instanceof Error ? err.name : "Error";
+    clean.name = sanitizeStepErrorText(rawName, MAX_STEP_ERROR_NAME_CHARS) || "Error";
+    throw clean;
+  }
+}
+
+// =============================================================================
 // Handler
 // =============================================================================
 
@@ -214,7 +426,7 @@ export async function cronContentGeneratorHandler({
   attempt,
   maxAttempts,
   runId,
-}: HandlerArgs): Promise<{ ok: boolean }> {
+}: HandlerArgs): Promise<{ ok: boolean; errorSummary?: string }> {
   // D6 (#5018) / #5046 PR-2: still Tier-2-deferred — the firewall landed but
   // this cron needs per-construct Bash-allowlist refinement or non-GitHub
   // egress coverage before restore (see TIER2_DEFERRED_CRONS). Posts an
@@ -293,6 +505,64 @@ export async function cronContentGeneratorHandler({
   }
   if (digestAlreadyExists && artifactCommitted) {
     await step.run("sentry-heartbeat", async () => {
+      await postSentryHeartbeat({
+        ok: true,
+        sentryMonitorSlug: SENTRY_MONITOR_SLUG,
+        cronName: "cron-content-generator",
+        logger,
+      });
+    });
+    return { ok: true };
+  }
+
+  // #13981 — single-in-flight-PR gate (CTO T1-T4). Runs AFTER dedup-digest-check
+  // (preserving cron-cohort-dedup AC2 ordering) and BEFORE mint-installation-token.
+  // Skips emit SOLEUR_CRON_OPEN_PR_SKIP (ADR-126 enumerable GREEN); stuck PRs are
+  // escalated independently by cron-bot-pr-reaper (armed PRs, 2h/6h/24h),
+  // stale_bot_pr (all open bot PRs incl. disarmed/draft, 48h),
+  // cron-cloud-task-heartbeat (9d issue silence), and scripts/cron-artifact-age.sh (13d).
+  let openPrs: OpenContentPrCheckResult;
+  try {
+    openPrs = await step.run("check-open-content-prs", async () =>
+      findOpenContentGeneratorPrs(),
+    );
+  } catch (err) {
+    const rawName = err instanceof Error ? err.name : "Error";
+    const rawMsg = err instanceof Error ? err.message : String(err);
+    const errorName =
+      sanitizeStepErrorText(rawName, MAX_STEP_ERROR_NAME_CHARS) || "Error";
+    const errorMessage =
+      sanitizeStepErrorText(rawMsg, MAX_STEP_ERROR_MSG_CHARS + 32) ||
+      "open-pr dedup check failed";
+    await step.run("sentry-heartbeat", async () => {
+      // #8629: pass null so pino-mirror does not capture first and strip feature/op tags.
+      reportSilentFallback(null, {
+        feature: "cron-content-generator",
+        op: "open-pr-dedup-read-failed",
+        message: "Failed to list open content-generator PRs (failing closed without spawning)",
+        extra: { fn: "cron-content-generator", errorName, errorMessage },
+      });
+      await postSentryHeartbeat({
+        ok: false,
+        sentryMonitorSlug: SENTRY_MONITOR_SLUG,
+        cronName: "cron-content-generator",
+        logger,
+      });
+    });
+    return {
+      ok: false,
+      errorSummary: `open-pr-dedup-read-failed: ${errorMessage}`,
+    };
+  }
+  const { count: openPrCount, oldestPr } = openPrs;
+  if (oldestPr !== null) {
+    await step.run("sentry-heartbeat", async () => {
+      emitCronOpenPrSkip({
+        cron: "cron-content-generator",
+        date: runStartedAt.slice(0, 10),
+        open_pr_count: openPrCount,
+        oldest_pr: oldestPr,
+      });
       await postSentryHeartbeat({
         ok: true,
         sentryMonitorSlug: SENTRY_MONITOR_SLUG,

@@ -44,6 +44,8 @@
 #      pipeline in cloud-init-inngest.yml's provision script)
 #      must see ALL names to do its job; demanding a bound there would self-defeat the
 #      provision-time control this guard is the runtime half of. Pinned by a must-PASS row.
+#      runcmd calls are NOT unguarded: doppler-no-fallback.test.sh (#13634) scans every host
+#      `doppler run` / `secrets download`, runcmd included, for `--no-fallback`.
 #
 #   4. AN EXEMPTION CLASS IS REQUIRED, NOT OPTIONAL. Four probe units resolve their own secret by
 #      indirect expansion over a per-host key name Terraform bakes in and the tracked unit never

@@ -96,6 +96,27 @@ row G2-4 KILLED '  if [[ -n "$body" ]]; then
   if [[ -n "$body" ]]; then
     bsha=' 1
 
+# Guard 4 — exact + clean-skipped is final in the fast path (#13659 item 12). Numbered as the plan's Guard 4 matrix.
+# G4-1: drop `C_CREATED >= ci_started_e` -> K3 (created before the CI start) reds.
+row G4-1 KILLED '[[ "${C_CLASS[n]}" == "exact" && "${C_DEPLOY[n]}" == "skipped" ]] && (( C_CREATED[n] >= ci_started_e )); then' \
+  '[[ "${C_CLASS[n]}" == "exact" && "${C_DEPLOY[n]}" == "skipped" ]]; then' 1
+# G4-3: the condition moved after the loop, testing only the first (newest) candidate -> K4 (second candidate) reaches the window.
+row G4-3 KILLED '      if [[ "${C_CLASS[n]}" == "exact" && "${C_DEPLOY[n]}" == "skipped" ]] && (( C_CREATED[n] {GT}= ci_started_e )); then arm_line "$n"; return 0; fi
+|||    done < <(LC_ALL=C sort -r "$fg")
+' '|||    done < <(LC_ALL=C sort -r "$fg")
+    if (( n {GT} 0 )) && [[ "${C_CLASS[0]}" == "exact" && "${C_DEPLOY[0]}" == "skipped" ]] && (( C_CREATED[0] {GT}= ci_started_e )); then arm_line 0; return 0; fi
+' 1
+# G4-4: the attempt-1 guard dropped (fast path entered on any attempt, the delivering exit kept attempt-1-only) -> K5 reds.
+row G4-4 KILLED '  if [[ -n "$row" && "$ci_attempt" == "1" ]]; then|||      if [[ "${C_CLASS[n]}" == "exact" ]] && delivering "${C_DEPLOY[n]}"; then arm_line "$n"; return 0; fi' \
+  '  if [[ -n "$row" ]]; then|||      if [[ "$ci_attempt" == "1" && "${C_CLASS[n]}" == "exact" ]] && delivering "${C_DEPLOY[n]}"; then arm_line "$n"; return 0; fi' 1
+
+# G4-5 (#13709 review): the class check dropped (any clean-skipped arm is final) -> K7 (a descendant's skipped arm) reds.
+row G4-5 KILLED '[[ "${C_CLASS[n]}" == "exact" && "${C_DEPLOY[n]}" == "skipped" ]] && (( C_CREATED[n] >= ci_started_e )); then' \
+  '[[ "${C_DEPLOY[n]}" == "skipped" ]] && (( C_CREATED[n] >= ci_started_e )); then' 1
+# G4-6 (#13709 review): "skipped" widened to "anything not delivering" -> K8 (exact cancelled) stops there and reds.
+row G4-6 KILLED '[[ "${C_CLASS[n]}" == "exact" && "${C_DEPLOY[n]}" == "skipped" ]] && (( C_CREATED[n] >= ci_started_e )); then' \
+  '[[ "${C_CLASS[n]}" == "exact" ]] && ! delivering "${C_DEPLOY[n]}" && (( C_CREATED[n] >= ci_started_e )); then' 1
+
 # H3 — the stub's flag check is load-bearing: with a lax stub, G1-2 survives.
 row H3 SURVIVED 'gh api --allow-escape-sequences ' 'gh api ' 1 STUB_LAX_ESCAPES=1
 

@@ -13,6 +13,8 @@ import {
   GRANT_TTL_MS,
   grantRefusalResponse,
   putGrant,
+  WORKFLOW_APPROVAL_SPENT,
+  WORKFLOW_GRANT_MISSING_MESSAGE,
   WORKSPACE_CHANGED_MESSAGE,
 } from "@/server/approval/grants";
 import { TOOLS, WORKSPACE_ID } from "./fixtures";
@@ -137,5 +139,20 @@ describe("the terminal refusal texts say what actually happened (one per cause, 
     for (const r of ["grant_missing", "grant_error"] as const) {
       expect(body(r)).toEqual({ error: GRANT_MISSING_MESSAGE, code: "approval_grant_missing", status: 403 });
     }
+    // #14595: a workflow start that was refused. Both say that nothing was started and that the approval is spent.
+    const moved = body("ref_moved");
+    const unverified = body("ref_unverified");
+    expect(moved).toMatchObject({ code: "workflow_ref_moved", status: 409 });
+    expect(unverified).toMatchObject({ code: "workflow_ref_unverified", status: 409 });
+    for (const b of [moved, unverified]) {
+      expect(b.error).toContain("so nothing was started.");
+      expect(b.error.endsWith(WORKFLOW_APPROVAL_SPENT)).toBe(true);
+    }
+    // A handler may give its own text; the code and status stay those of the reason.
+    expect(JSON.parse(grantRefusalResponse("grant_missing", WORKFLOW_GRANT_MISSING_MESSAGE).content[0].text)).toEqual({
+      error: WORKFLOW_GRANT_MISSING_MESSAGE,
+      code: "approval_grant_missing",
+      status: 403,
+    });
   });
 });

@@ -413,6 +413,31 @@ else
   # preflight in the resolver runs on whichever arm produced the root.
   DO_RESTORE=true
   if [ -f "${ROOT}/skills/git-worktree/scripts/worktree-manager.sh" ]; then
+    # Re-take this worktree's lease BEFORE the reaper runs (#13602 retro item 7): a resumed
+    # session whose lease has expired is otherwise reapable by its own session start. Runs only
+    # inside a linked worktree with a branch checked out. The key is the reaper's
+    # `_safe_worktree_name` (every `/` becomes `-`), computed inline because that helper lives
+    # only in worktree-manager.sh. rc 0 is not proof: acquire_lease returns 0 and writes nothing
+    # when the layer is disabled, so the FILE is checked and the existing paged marker printed
+    # when it is absent. Never stops the session; nothing releases it at go exit (postmerge
+    # releases it after the merge, or it expires).
+    LEASE_BRANCH="$(git branch --show-current 2>/dev/null)"
+    case "$(git rev-parse --show-toplevel 2>/dev/null)" in
+      */.worktrees/*)
+        if [ -n "$LEASE_BRANCH" ]; then
+          LEASE_KEY="${LEASE_BRANCH//\//-}"
+          if [ -f "${ROOT}/scripts/lib/session-state.sh" ]; then
+            bash "${ROOT}/scripts/lib/session-state.sh" acquire_lease "$LEASE_KEY" go 240
+            LEASE_STATE="${SOLEUR_SESSION_STATE_ROOT:-$(git rev-parse --git-common-dir 2>/dev/null)/soleur-session-state}"
+            if [ ! -f "${LEASE_STATE}/leases/${LEASE_KEY}.lease" ]; then
+              echo "SOLEUR_WORKTREE_LEASE_ACQUIRE_FAILED key=${LEASE_KEY} site=go reason=file-absent"
+            fi
+          else
+            echo "SOLEUR_SESSION_STATE_UNAVAILABLE site=go reason=worktree-UNLEASED-and-reapable"
+          fi
+        fi
+        ;;
+    esac
     bash "${ROOT}/skills/git-worktree/scripts/worktree-manager.sh" cleanup-merged
     git worktree list
   else
@@ -519,7 +544,48 @@ if [ "$DO_RESTORE" = true ]; then
     fi
   fi
 fi
+# OpenCode adapter freshness gate (issue #14189). An installed adapter that predates the
+# checkout omits newer agents (`Unknown agent: <path-derived-id>`). Canonical go.md is read
+# fresh from the checkout, so this bootstraps a stale host; the installed plugin's setup
+# hook handles steady-state refresh. No resolver copy: ROOT/VERIFIED come from this fence.
+# On drift the idempotent installer refreshes and routing stops so a running server is
+# restarted before an agent spawn; on a clean install this emits nothing.
+if [ -n "${OPENCODE:-}" ]; then
+  if [ "$VERIFIED" = true ]; then
+    OC_ADAPTER_CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/opencode"
+    if command -v bun >/dev/null 2>&1; then
+      if [ -f "${ROOT}/scripts/install-opencode-adapter.ts" ]; then
+        OC_CHECK_OUT="$(bun "${ROOT}/scripts/install-opencode-adapter.ts" --check --target "$OC_ADAPTER_CONFIG" --plugin-root "$ROOT" 2>&1)"
+        OC_CHECK_RC=$?
+        if [ "$OC_CHECK_RC" -ne 0 ]; then
+          OC_INSTALL_OUT="$(bun "${ROOT}/scripts/install-opencode-adapter.ts" --target "$OC_ADAPTER_CONFIG" --plugin-root "$ROOT" 2>&1)"
+          OC_INSTALL_RC=$?
+          if [ "$OC_INSTALL_RC" -eq 0 ]; then
+            echo "SOLEUR_OPENCODE_ADAPTER refreshed=1"
+            printf '%s\n' "$OC_CHECK_OUT" | head -n 20
+            echo "SOLEUR_OPENCODE_ADAPTER_STOP OpenCode's installed adapter was stale and has been refreshed; restart OpenCode and re-run the go command."
+          else
+            echo "SOLEUR_OPENCODE_ADAPTER refreshed=0 reason=refused"
+            printf '%s\n' "$OC_INSTALL_OUT" | head -n 20
+            echo "SOLEUR_OPENCODE_ADAPTER_STOP the installer refused the refresh; fix the output above and re-run the go command."
+          fi
+        fi
+      else
+        echo "SOLEUR_OPENCODE_ADAPTER refreshed=0 reason=unavailable missing=installer"
+        echo "SOLEUR_OPENCODE_ADAPTER_STOP the adapter installer is missing at ${ROOT}/scripts/install-opencode-adapter.ts; reinstall or update the Soleur plugin, then re-run the go command."
+      fi
+    else
+      echo "SOLEUR_OPENCODE_ADAPTER refreshed=0 reason=unavailable missing=bun"
+      echo "SOLEUR_OPENCODE_ADAPTER_STOP bun is not on PATH; install bun, then re-run the go command."
+    fi
+  else
+    echo "SOLEUR_OPENCODE_ADAPTER refreshed=0 reason=root-unverified"
+    echo "SOLEUR_OPENCODE_ADAPTER_STOP the plugin root was not verified on OpenCode; type the absolute plugin root from the installed INSTRUCTIONS.md in place of the token and re-run the go command."
+  fi
+fi
 ```
+
+If the fence prints `SOLEUR_OPENCODE_ADAPTER refreshed=1`, or `SOLEUR_OPENCODE_ADAPTER refreshed=0 reason=<root-unverified|unavailable|refused>`, **STOP routing** — do not classify or invoke any skill. Print the fence's `SOLEUR_OPENCODE_ADAPTER_STOP` sentence: after a refresh, OpenCode's installed adapter was stale and has been refreshed, so restart OpenCode and re-run the go command (a running server cannot see newly copied agent files until restart). After a refusal, an unavailable installer, or an unverified root, follow the stop sentence and show the installer's output when present. A clean check prints nothing and routing continues. The gate checks the default config dir (`${XDG_CONFIG_HOME:-$HOME/.config}/opencode`); a custom `--target` install is refreshed by re-running the installer for that target.
 
 The script works from either the bare root or any worktree. The `.mcp.json` refresh is harmless inside a worktree for a clean or untracked file (it is overwritten on next session-start from the new CWD). A `.mcp.json` that is a symlink, or is tracked and differs from HEAD or carries a non-plain index entry (`skip-worktree`, `assume-unchanged`, unmerged), is left alone and reported as `SOLEUR_SESSION_START_SKIPPED reason=mcp-json-dirty cause=<symlink|index-flag|differs-from-head|probe-failed>`; a kept file already equal to `main` stays silent. A stale tracked copy the gate refreshed on an earlier session is not refreshed again once `main` has moved on: the marker prints until the file is dropped or committed. An agent must NOT run `git checkout -- .mcp.json` or `git update-index` in response. For `differs-from-head` show the operator `git diff HEAD -- .mcp.json`; for `index-flag` (where that diff is unreliable) and `symlink`, report the cause and show `git ls-files -v -- .mcp.json` or `ls -l .mcp.json`; for `probe-failed` (the index or the HEAD diff could not be read, with the git exit status as `rc=`), report that the file could not be inspected. In every case keep routing. Operator remedies: commit the file, drop it with `git checkout -- .mcp.json` (a stale tracked copy is refreshed again next session), or pin an intentional local variant with `git update-index --skip-worktree .mcp.json` (the marker still prints for it unless its bytes equal `main`'s). The restore reads `main:./.mcp.json` relative to the current directory inside a work tree, so a run from a subdirectory never writes the root file's bytes; a bare repo keeps the root-relative form. Skip silently on first error — do not block routing on session-start hygiene.
 

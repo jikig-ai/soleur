@@ -504,7 +504,7 @@ elif case == 'C2-ADDRESS-SET':
 elif case == 'C3-CLEARTEXT-TRAP':
     # The trap that reclaims tfplan-repush.json, which carries the live prd Doppler token and
     # the webhook HMAC in CLEARTEXT — terraform's JSON serialization ignores `sensitive`.
-    sub(WF, "          trap 'rm -f tfplan-repush.json' EXIT\n", "")
+    sub(WF, "          trap 'shred -u tfplan-repush.json 2>/dev/null || rm -f tfplan-repush.json' EXIT\n", "")
 
 elif case == 'C4-AC18-ERROR-TOLERANCE':
     # AC18's forbidden key. `continue-on-error: true` pins a step's `conclusion` to success while

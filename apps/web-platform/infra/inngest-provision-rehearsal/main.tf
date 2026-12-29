@@ -26,12 +26,13 @@
 #     sweeper DETECTS `soleur-inngest-rehearsal-*` / `app=soleur-inngest-provision-
 #     rehearsal` / `rehearsal_*` orphans and reports rather than deleting.
 terraform {
+  # #13199 P4: Soleur account (ADR-329 amendment)
   backend "s3" {
     bucket = "soleur-terraform-state"
     # A DISTINCT KEY. This is the control; everything else in this file is defence in depth.
     key                         = "web-platform/inngest-provision-rehearsal/terraform.tfstate"
     region                      = "auto"
-    endpoints                   = { s3 = "https://4d5ba6f096b2686fbdd404167dd4e125.r2.cloudflarestorage.com" }
+    endpoints                   = { s3 = "https://66d4f93f7397f196544e9fe84c3557c2.r2.cloudflarestorage.com" }
     skip_credentials_validation = true
     skip_requesting_account_id  = true
     skip_metadata_api_check     = true

@@ -113,8 +113,11 @@ describe("tracker lookups list by label, never search (#8495)", () => {
     // The title-filtered set is the #8495 rewrite (15 converted sites) plus the two standing
     // fill-rate create-or-comment steps (#7521) plus the connector-version dedupe lookup
     // (ci/tunnel-connector-version, eMudhra floor) plus the two gate-witness dedupe lookups
-    // (ci/inngest-gate-witness filing + crash arms, #8080): 20.
-    expect(lookups.filter((l) => l.line.includes("select(.title")).length).toBe(20);
+    // (ci/inngest-gate-witness filing + crash arms, #8080): 20. Plus #13660's gate-witness
+    // storage-failure filer and #13534's dedicated-host not-serving filer, converted from a
+    // label-only lookup to a title filter: 22. Plus the no-live-scheduler filer (#7674 review Q3: it
+    // now edits the body it finds, so it must not take the newest same-label issue): 23, every one.
+    expect(lookups.filter((l) => l.line.includes("select(.title")).length).toBe(23);
     expect(new Set(lookups.map((l) => l.file)).size).toBe(2);
     for (const l of lookups) expect(l.title, l.line).toMatch(/^\[ci\/[a-z0-9-]+\] /);
   });
@@ -131,9 +134,8 @@ describe("tracker lookups list by label, never search (#8495)", () => {
         { number: 22, title: `${l.title} — annotated` },
         { number: 33, title: l.title },
       ]);
-      // Title-filtered lookups must pick 22; the two pre-existing label-only
-      // lookups (dedicated-host / no-live-scheduler) take the newest same-label
-      // issue by design.
+      // Title-filtered lookups must pick 22; a label-only lookup would take the
+      // newest same-label issue (11). None remains since #7674 review Q3.
       const expected = l.line.includes("select(.title") ? 22 : 11;
       const { out, log } = runBash(
         `search_rc=0\nISSUE_TITLE='${l.title}'\nTITLE='${l.title}'\n${l.line}\necho "RESULT=$EXISTING"`,

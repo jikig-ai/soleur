@@ -199,6 +199,79 @@ else
 fi
 echo ""
 
+# --- TS4d: soleur-authored frontmatter↔table parity & nested last-verified isolation ---
+echo "TS4d: soleur-authored frontmatter count equals ## Soleur-authored layers table rows"
+SA_TABLE_COUNT=$(awk '
+  /^## Soleur-authored layers/ { in_tbl=1; next }
+  /^## / { in_tbl=0 }
+  in_tbl && /^\| `references\// { n++ }
+  END { print n+0 }
+' "$LIVE_NOTICE")
+if (( SA_TABLE_COUNT < 4 )); then
+  echo "  FAIL: gdpr-gate NOTICE ## Soleur-authored layers yielded $SA_TABLE_COUNT rows (expected >= 4)"
+  FAIL=$((FAIL + 1))
+else
+  echo "  PASS: gdpr-gate NOTICE ## Soleur-authored layers yielded $SA_TABLE_COUNT rows"
+  PASS=$((PASS + 1))
+fi
+SA_OUT=$(bash "$PARSER" soleur-authored)
+SA_LINE_COUNT=$(printf '%s\n' "$SA_OUT" | wc -l | tr -d ' ')
+assert_eq "$SA_TABLE_COUNT" "$SA_LINE_COUNT" "soleur-authored frontmatter entries == ## Soleur-authored layers table rows"
+echo ""
+
+echo "TS4e: indented per-item last-verified under soleur-authored never shadows top-level last-verified (ADR-203)"
+TMP_NESTED_LV="$(mktemp)"
+cat > "$TMP_NESTED_LV" <<'EOF'
+---
+upstream: github.com/goSprinto/compliance-skills
+license: MIT
+pinned-commit: 7b58d68461cb1fc033a063e34cc9de63d0b4144b
+last-verified: 2025-01-01
+registry: knowledge-base/engineering/policies/content-vendoring.md
+lifted-files:
+  - path: references/fields.md
+    upstream-path: pii-detector/patterns/fields.md
+    upstream-blob-sha: c1bb748fe00a53b283efe66ec937fa39437d2efc
+    local-blob-sha: 68675dd747fcbc74bb84c99eaa14983c9c5a6b24
+    status: active-eu-extended
+soleur-authored:
+  - path: references/layers/crypto-pqc.md
+    local-blob-sha: 0000000000000000000000000000000000000000
+    status: soleur-authored
+    last-verified: 2026-12-16
+---
+EOF
+OUT=$(NOTICE_FILE="$TMP_NESTED_LV" bash "$PARSER" field last-verified)
+assert_eq "2025-01-01" "$OUT" "field last-verified reads column-0 2025-01-01, not indented 2026-12-16"
+OUT_STALE=$(NOTICE_FILE="$TMP_NESTED_LV" bash "$PARSER" days-stale)
+if [[ "$OUT_STALE" =~ ^[0-9]+$ ]] && (( OUT_STALE > 90 )); then
+  echo "  PASS: days-stale > 90 ($OUT_STALE) when top-level last-verified is stale and nested is fresh"
+  PASS=$((PASS + 1))
+else
+  echo "  FAIL: expected days-stale > 90, got '$OUT_STALE'"
+  FAIL=$((FAIL + 1))
+fi
+rm -f "$TMP_NESTED_LV"
+
+TMP_MISSING_TOP_LV="$(mktemp)"
+cat > "$TMP_MISSING_TOP_LV" <<'EOF'
+---
+upstream: github.com/goSprinto/compliance-skills
+license: MIT
+pinned-commit: 7b58d68461cb1fc033a063e34cc9de63d0b4144b
+registry: knowledge-base/engineering/policies/content-vendoring.md
+soleur-authored:
+  - path: references/layers/crypto-pqc.md
+    local-blob-sha: 0000000000000000000000000000000000000000
+    status: soleur-authored
+    last-verified: 2026-12-16
+---
+EOF
+OUT_MISS=$(NOTICE_FILE="$TMP_MISSING_TOP_LV" bash "$PARSER" days-stale)
+assert_eq "999" "$OUT_MISS" "days-stale=999 fail-safe when top-level last-verified is absent despite fresh indented last-verified"
+rm -f "$TMP_MISSING_TOP_LV"
+echo ""
+
 # --- TS5: days-stale against live NOTICE prints non-negative integer ---
 echo "TS5: days-stale prints a non-negative integer for the live NOTICE"
 OUT=$(bash "$PARSER" days-stale)

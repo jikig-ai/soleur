@@ -210,7 +210,7 @@ drained tick double-fires the cron. That procedure's `routine_runs` check tells 
    allowlist, and `variables.tf` is under the workflow's `paths:` trigger).
 
    **The Doppler secret is therefore an OVERRIDE, not the switch.** There is still no tfvars file in
-   this root and no `-var-file` in any workflow; every variable reaches terraform through
+   this root and no `-var-file` in any workflow except the pull_request plan's inert fixture (#13461); every variable reaches terraform through
    `doppler run --name-transformer tf-var`, so a secret named `INNGEST_LUKS_CUTOVER_COMPLETE` in
    `soleur/prd_terraform` silently wins over the declared default. (**#8209 / ADR-241:** that path
    is the PRE-cutover one. After the Tier-B cutover the loader is nested — an outer
@@ -280,6 +280,10 @@ nothing to restore from. Protection for that (delete protection, edge pins, key-
 #9879 (PR #9925, ADR-282, accepted 2026-10-15) and is described in §5c. It is a point-in-time flag that a holder of the
 read/write Hetzner token can lift: re-read it per §5c before relying on it.
 
+> **Correction 2026-12-22 (#14388):** the host also reads a cached copy of the passphrase, `/etc/default/inngest-luks` on its
+> system disk, at every reboot. While that disk survives it is a third copy; a host replace destroys it. If the Doppler and the
+> Terraform state copies are both lost, do **not** replace, reboot or stop the host: see "Both copies lost" in §5c.
+
 **Signals that used to mean "the store went back to plaintext" are now incidents, not rollbacks.** The wrong-volume
 alert (`logtail_exploration_alert.inngest_luks_wrong_volume`), a probe row whose `data_mount_src` is not
 `/dev/mapper/inngest-redis` all mean the store is on a device the ledger does not claim. Nothing here can put it back on a plaintext volume. Treat each as a production incident
@@ -290,7 +294,7 @@ production write and needs the operator's per-command go-ahead:
 
 | Signal | What it means now | Route |
 | --- | --- | --- |
-| Host dark / probe silent, volume intact (first read `GET /v1/servers/<id>` with the read-only token, §5b read-backs: the LUKS volume must still be attached, else stop and escalate) | Host or shipper failure, store not implicated | `gh workflow run apply-web-platform-infra.yml -f apply_target=inngest-host-replace -f confirm=PUBLIC-SDK-URL -f reason="<why>"` (typed-confirm gate, #12742) (keeps the LUKS volume by omission), then `gh workflow run cutover-inngest.yml -f op=resume` (#7228) |
+| Host dark / probe silent, volume intact (if an issue whose title starts with "Inngest host replace on hold" is open, stop and escalate; the command is in "Before any replace, rehearse" in `inngest-server.md`; then first read `GET /v1/servers/<id>` with the read-only token, §5b read-backs: the LUKS volume must still be attached, else stop and escalate) | Host or shipper failure, store not implicated | `gh workflow run apply-web-platform-infra.yml -f apply_target=inngest-host-replace -f confirm=REPLACE-INNGEST-HOST -f expected_inngest_server_id=<id the rehearsal printed> -f reason="<why>"` (typo-guard token and strict-SSL preflight, #12742; run the plan-only rehearsal first, without the id the dispatch is refused) (keeps the LUKS volume by omission), then `gh workflow run cutover-inngest.yml -f op=resume` (#7228) |
 | `data_mount_src` is not `/dev/mapper/inngest-redis`, or the wrong-volume alert fires | The store is on a device the ledger does not claim | Incident (`soleur:incident`); do NOT replace the host until the probe row says which device is mounted |
 | `op=luks-cutover` dispatched again | The verb no longer exists (deleted 2026-11-05, §5a-2): GitHub rejects the dispatch as an invalid `op` input. Before that it was refused on this host (durable pointer set, flag `done`, G1/G2) | Nothing to do |
 
@@ -318,8 +322,10 @@ refused on a set pointer plus `done`), so nothing operational is lost; what chan
 no arm-token consumer for it any more. The dated history of the verb stays in ADR-142 and in §§1-5b above.
 
 - **What stays in force:** §5c (sole-copy protection, key loss, total loss, deliberate unprotect, break-glass, revert) and the
-  `op=resume` recovery for an inherited `done` after a host replace. `op=rollback` and `op=resume` still use the arm token, so
-  `DOPPLER_TOKEN_INNGEST_ARM` is not revoked by this retirement (that revoke is a separate, owner-reserved act).
+  `op=resume` recovery for an inherited `done` after a host replace. `DOPPLER_TOKEN_INNGEST_ARM` is
+  not revoked by this retirement. `op=rollback` and `op=resume` no longer use it
+  (corrected 2026-12-23, #12158). #14722 removed it from config (2026-12-26); for whether it is
+  live, see "Removal of the arm token" in `inngest-server.md`.
 - **A second LUKS cutover** (for example onto a recreated volume) needs a reviewed re-introduction of the verb: a revert of the
   #9927 item 8 retirement PR, or a new reviewed design. Do not improvise a Doppler write of `INNGEST_LUKS_CUTOVER`; read the
   flag live first, and treat a non-terminal value as an in-flight FSM you must not race.
@@ -370,7 +376,7 @@ answers 200 only to a token that reads this project. If it prints `volume-gone`,
 ### Rules that stay in force
 
 - After retirement the live LUKS volume is the only copy of the store and `INNGEST_REDIS_LUKS_KEY` in Doppler
-  `soleur-inngest/prd` is the only opener the host reads; an independent copy of the passphrase exists in Terraform state
+  `soleur-inngest/prd` is, with the host's own cached copy (§5a, correction of 2026-12-22), the only opener the host reads; an independent copy of the passphrase exists in Terraform state
   (ADR-142 addendum 2026-10-08; protection is described in §5c and ADR-282 (accepted 2026-10-15)).
 - The dead on-host `rollback)` arm in `inngest-luks-cutover.sh`, its FSM comments and fixtures, and the dead
   plaintext-resolver arm in `cloud-init-inngest.yml` leave at the next planned Inngest host replace (#9786).
@@ -404,8 +410,8 @@ Order matters. The merge's own apply delivers the protection, so the read-back i
 2. **Find the merge run and wait for it.**
    `gh run list --workflow apply-web-platform-infra.yml --commit <merge-sha> --json databaseId,status,conclusion`.
    An empty list right after the merge is retried (every 30 seconds, up to 10 minutes), not read as "no run". Watch the run
-   id under Monitor (`gh run watch <id>`; never background polling), bounded to about 65 minutes (the apply job takes up to
-   53 minutes, plus queueing behind the shared concurrency group; keep the bound above that ceiling). Conclusion `success` is read back. Any other
+   id under Monitor (`gh run watch <id>`; never background polling) with the bound and its reasoning stated once, in
+   `soleur:postmerge` Phase 5.7 step 2 (`plugins/soleur/skills/postmerge/SKILL.md`). Conclusion `success` is read back. Any other
    conclusion (`cancelled`, `timed_out`, `startup_failure`, `skipped`, `failure`) and "no run within the bound" mean **not
    delivered or superseded**: read back anyway. A merge-SHA run can be `cancelled` by the shared concurrency group when a
    later merge supersedes it and still have delivered the update; the read-back is the arbiter, not the conclusion.
@@ -460,7 +466,7 @@ file and, when drift is found, to the body or a comment of the open `infra-drift
   the volume).
 - **After any dispatch**, note the newest run id before dispatching, then get the new one with
   `gh run list --workflow apply-web-platform-infra.yml --event workflow_dispatch --limit 1 --json databaseId,status`
-  (an empty or unchanged id is stale: retry). Watch it under Monitor (`gh run watch <id>`), bounded to about 65 minutes (above the apply job's 53-minute ceiling),
+  (an empty or unchanged id is stale: retry). Watch it under Monitor (`gh run watch <id>`), bounded as `soleur:postmerge` Phase 5.7 step 2 states,
   then run the read-back. Outcomes: `success` is read back; `cancelled`, `timed_out`, `startup_failure`, `skipped` or no
   run within the bound is **not delivered or superseded**: read back anyway, and if the read says `not-protected`,
   recommend the dispatch again (owner go-ahead).
@@ -484,15 +490,18 @@ file and, when drift is found, to the body or a comment of the open `infra-drift
 The detection and recovery stance of each mode is in the ADR table. The owner of every mode below is the repository owner
 (the founder, who is also the sole CODEOWNER); there is no second on-call. The passphrase has TWO independent copies (the
 Doppler secret and the Terraform state value `random_password.inngest_redis_luks.result`); its writers are the arm token,
-`DOPPLER_TOKEN_TF` and the host boot token `inngest-boot`.
+`DOPPLER_TOKEN_TF` and the host boot token `inngest-boot`. **Superseded 2026-12-22 (#14388), as to "TWO independent copies" and "the host boot token `inngest-boot`":** the running host's system disk holds a
+third copy until the host is replaced, and `inngest-boot` has been read-only since 2026-11-11; the current writers are in the
+encryption-posture ledger row `hcloud_volume.inngest_redis_luks`. **Superseded 2026-12-26 (#12158), as to the arm token as a
+writer:** #14722 removed it from config; for whether it is live, see "Removal of the arm token" in `inngest-server.md`.
 
 | Mode (ADR table row) | Procedure |
 | --- | --- |
-| Doppler secret deleted | Stop. Deliver a `manual-rerun` of the per-merge apply, with the owner's per-command go-ahead naming it (it applies the whole per-merge plan; "Delivery route") (the create of the Doppler copy alone is legal there and restores the value held in state). Confirm the next drift run shows no pending change at `doppler_secret.inngest_redis_luks_key`. |
-| Doppler secret overwritten | Stop; do not dispatch any apply (a repair is a secret update with `random_password` a no-op, and the per-merge HALT blocks an update of the pair unattended, correctly). Route A: restore the previous value from Doppler version history (plan tier and rollback scope not measured, #9927; never print values or diffs). **Superseded 2026-10-20 (#9927), as to "plan tier and rollback scope not measured":** Route A is **unverified; treat it as unavailable and plan on Route B**. Recorded 2026-10-20: the plan tier is not measurable from the CLI (no plan field); the `soleur-inngest/prd` config log holds 68 entries back to 2026-07-23 (89 days old), which a 3-day activity-log window (documented for the free Developer plan) could not hold; a rollback restores one log entry (a secret add, update or delete), not a whole config (documented, never run); an owner who still chooses Route A reads the entry's age first (it must be inside the 7-day repair horizon stated in the ADR-282 2026-10-22 addendum) and never prints the diff. Route B, when history is unavailable: the Terraform state value is the second, independent copy, so this is NOT total loss; the owner writes it back (below). Total loss only if both copies are gone. **While the Doppler value stays overwritten, every infra-path merge's per-merge apply plans an update of the Doppler copy and halts on the rotation HALT: merge infra PRs with `[skip-web-platform-apply]` until the key is repaired.** |
+| Doppler secret deleted | Stop. Deliver a `manual-rerun` of the per-merge apply, with the owner's per-command go-ahead naming it (it applies the whole per-merge plan; "Delivery route") (the create of the Doppler copy alone is legal there and restores the value held in state). Confirm the next drift run shows no pending change at `doppler_secret.inngest_redis_luks_key`. The restored value is the state value, not proven to open the volume: "Before any host replace", at the end of Route B, applies here too. **Added 2026-12-26 (#14722):** while either arm-token item is out of config but not yet destroyed, every `manual-rerun` stops at the destroy guard; use Route B then (state: "Removal of the arm token" in `inngest-server.md`). |
+| Doppler secret overwritten | Stop; do not dispatch any apply (a repair is a secret update with `random_password` a no-op, and the per-merge HALT blocks an update of the pair unattended, correctly). Route A: restore the previous value from Doppler version history (plan tier and rollback scope not measured, #9927; never print values or diffs). **Superseded 2026-10-20 (#9927), as to "plan tier and rollback scope not measured":** Route A is **unverified; treat it as unavailable and plan on Route B**. Recorded 2026-10-20: the plan tier is not measurable from the CLI (no plan field); the `soleur-inngest/prd` config log holds 68 entries back to 2026-07-23 (89 days old), which a 3-day activity-log window (documented for the free Developer plan) could not hold; a rollback restores one log entry (a secret add, update or delete), not a whole config (documented, never run); an owner who still chooses Route A reads the entry's age first (it must be inside the 7-day repair horizon stated in the ADR-282 2026-10-22 addendum) and never prints the diff. Route B, when history is unavailable: the Terraform state value is the second, independent copy, so this is NOT total loss; the owner writes it back (below). If the state copy is gone too, follow "Both copies lost" below. **While the Doppler value stays overwritten, every infra-path merge's per-merge apply plans an update of the Doppler copy and halts on the rotation HALT: merge infra PRs with `[skip-web-platform-apply]` until the key is repaired.** |
 | Terraform state entry lost | Stop; do not apply. The per-merge HALT blocks a create of `random_password.inngest_redis_luks` (alone or with the Doppler copy); a create of the Doppler copy alone stays legal. **This halt wedges every merge's per-merge apply, so all infra delivery stops, not only the inngest store, until the owner repairs state** (an `import {}` block is not a route that plans as a no-op: it plans the same replacement); until then merging needs `[skip-web-platform-apply]` and applies nothing. Rehearsed offline by `inngest-redis-luks-import-rehearsal.test.sh`: verified on local state with a synthetic value; not run against R2-backed state. Follow "State-loss recovery: owner procedure" directly below the table; result and limits: the ADR-282 addendum of 2026-10-19. The repository owner decides the repair; no agent applies it. |
-| Both copies lost | Total loss of the store. Follow "After a total loss" below. |
-| LUKS header corrupted | No recovery; the host fails to open the volume. Incident (`soleur:incident`); follow "After a total loss" if the data is unreadable. Detection lags to the first Redis failure until the owner delivers the probe-carrying bundle (the probe is merged in #11260 and inert on the host until then, #11266); once delivered, the key-continuity probe (daily while healthy, hourly while not `ok`) pages on a header or keyslot that no longer opens with the held key (see "Key-continuity probe (#9927 item 2)" below; ADR-282 Addendum 2026-10-26 for the limits). |
+| Both copies lost | **Added 2026-12-22 (#14388):** stop; dispatch no host replace, and do not reboot or stop the host. The store stays readable while the running host keeps the volume open, whatever the probe says, and that host's system disk may hold the last copy of the passphrase: a `SOLEUR_INNGEST_LUKS_KEY_PROBE` row from the current host with `verdict=ok` says the cached key still opens the volume. A missing, stale or `indeterminate` row says nothing either way. No route to read the key off the host is built or rehearsed; escalate to the owner. It is total loss only once the volume is closed and no copy opens it: then follow "After a total loss" below. |
+| LUKS header corrupted | No recovery; the host fails to open the volume. While the running host still holds the volume open the store may still be readable: do not replace, reboot or stop the host; escalate to the owner. Incident (`soleur:incident`); follow "After a total loss" if the data is unreadable. Detection lags to the first Redis failure until the owner delivers the probe-carrying bundle (the probe is merged in #11260 and inert on the host until then, #11266); once delivered, the key-continuity probe (daily while healthy, hourly while not `ok`) pages on a header or keyslot that no longer opens with the held key (see "Key-continuity probe (#9927 item 2)" below; ADR-282 Addendum 2026-10-26 for the limits). |
 | Volume deleted despite protection, or project loss | No recovery. Incident; follow "After a total loss". |
 
 **State-loss recovery: owner procedure (owner-run; added 2026-10-19, #9927 item 5; verified on local state with a synthetic value, terraform 1.9.8 and 1.10.5; not run against R2-backed state, and the credential wrapper in step 1 was not exercised).**
@@ -546,13 +555,12 @@ Preconditions, before the write:
 
 Credentials. The state read takes the R2 backend credentials from `prd_terraform` through `--only-secrets
 AWS_ACCESS_KEY_ID,AWS_SECRET_ACCESS_KEY`, so the read/write Hetzner token and the other secrets in that config are not
-injected. The write needs a Doppler token scoped to `soleur-inngest/prd` (the owner's own login, or the arm token
-`DOPPLER_TOKEN_INNGEST_ARM`); if a token is used, supply it only as `DOPPLER_TOKEN` on the two `soleur-inngest` commands
-(an exported token for the wrong project would break the first `doppler run`), and never print it. Run from the repository
+injected. The write uses the owner's own Doppler login, which must reach `soleur-inngest/prd`. The block unsets `DOPPLER_TOKEN`:
+an exported token for the wrong project would break the first `doppler run`. Run from the repository
 root:
 
 ```
-( set -o pipefail
+( set -o pipefail; unset DOPPLER_TOKEN
   v=$(doppler run -p soleur -c prd_terraform --only-secrets AWS_ACCESS_KEY_ID,AWS_SECRET_ACCESS_KEY -- sh -c 'terraform -chdir=apps/web-platform/infra init -input=false -lockfile=readonly >/dev/null && terraform -chdir=apps/web-platform/infra state pull' | jq -er '[.resources[] | select(.mode == "managed" and .type == "random_password" and .name == "inngest_redis_luks" and .module == null) | .instances[0].attributes.result] | if length == 1 and (.[0] | type == "string" and test("^[A-Za-z0-9]{40}$")) then .[0] else error("no unique 40-char value") end') \
   && printf %s "$v" | doppler secrets set INNGEST_REDIS_LUKS_KEY -p soleur-inngest -c prd --silent \
   && [ "$(printf %s "$(doppler secrets get INNGEST_REDIS_LUKS_KEY -p soleur-inngest -c prd --plain)" | sha256sum)" = "$(printf %s "$v" | sha256sum)" ] \
@@ -566,8 +574,18 @@ write itself ran. The filter and the pipeline were run offline against synthetic
 (a good value is written and verified; a null or absent `result`, empty or non-JSON state, a wrong length, a non-alphanumeric
 value, a duplicate resource, a module-only resource, an empty instance list, a failing `terraform init` or `state pull`, and
 a failing write all end `NOT-VERIFIED` with the store unchanged). It was not run against the real backend or the real
-Doppler CLI, and it cannot prove the value opens the header: only a host boot does. Then dispatch nothing: the next drift
-plan should show no change at `doppler_secret.inngest_redis_luks_key`.
+Doppler CLI. After the write, dispatch nothing: the next drift plan should show no change at
+`doppler_secret.inngest_redis_luks_key`.
+
+**Before any host replace after a restore from state** (Route B, or the "Doppler secret deleted" row): stop and escalate to
+the owner. The restored value is not proven to open the volume. A reboot reads the copy cached on the host's own disk;
+only the first boot of a replaced host reads Doppler. If the state value was the wrong one, both remote copies are now
+wrong, and a replace destroys the last working copy. No route that compares the restored value with the host's copy is
+built. Two things look like that proof and are not: a clean drift plan compares Doppler with state, which the restore has
+just made equal, and a probe row with `verdict=ok` tests only the host's own copy. Do not read the key off the host. If
+the old host and its disk are already gone, there is no copy left to protect and this stop does not apply. Record the stop
+where a later reader meets it: open an issue titled "Inngest host replace on hold: key restored from state", and close it only
+on the owner's decision.
 
 ### After a total loss: who tells affected users
 
@@ -618,7 +636,7 @@ label, not an Inngest event, and no `vendor/*` event exists (the only vendor-rel
 | Event family | User reference in the payload | User-visible harm if an armed or in-flight instance is lost | Covered by "all active users"? |
 | --- | --- | --- | --- |
 | `reminder.scheduled` (`app/api/internal/schedule-reminder`, handler `eventScheduledReminder`) | none (`reminder_id`, `fire_at`, a platform actor, `action`); the `action` can hold operator or agent free text | a scheduled operator comment or registered check never fires | not applicable (operator work) |
-| GitHub action-class events: `engineering.pr_review_pending`, `engineering.ci_failed`, `triage.p0p1_issue`, `security.cve_alert` (`app/api/webhooks/github`, handler `githubOnEvent`) | `founderId`, `installationId`, `deliveryId`; a redacted copy of the webhook body (titles, author logins) | the founder's draft card for that PR, CI failure, P0/P1 issue or CVE alert is never created; the webhook dedup row is already claimed, so GitHub does not redeliver | yes if the founder is active; no if inactive |
+| GitHub action-class events: `engineering.pr_review_pending`, `engineering.ci_failed`, `triage.p0p1_issue` (`app/api/webhooks/github-customer`, handler `githubOnEvent`; updated 2026-12-25, Ref `#14420` / ADR-350 — conditioned on merge, void if unmerged: `security.cve_alert` retired from the 2026-10-20 baseline and ingress cut over from `app/api/webhooks/github`) | `founderId`, `installationId`, `deliveryId`; a redacted copy of the webhook body (titles, author logins) | the founder's draft card for that PR, CI failure, or P0/P1 issue is never created; the webhook dedup row is already claimed, so GitHub does not redeliver | yes if the founder is active; no if inactive |
 | `platform/workspace.reconcile.requested` | `installationId`, `deliveryId`, repository slug (no user id since schema v3) | a workspace is not synced to its default branch until the next push | partly (identified by installation and repository, not user) |
 | `finance.payment_failed` (`app/api/webhooks/stripe`, handler `cfoOnPaymentFailed`) | `founderId`, `customerEmailHash`, `invoiceId` | the founder's payment-failure draft card is never created | yes if active; a past-due founder may not be |
 | `agent.spawn.requested` (`app/api/dashboard/today/[id]/send`, handler `agentOnSpawnRequested`) | `founderId`, `messageId`, `actionSendId`, `actionClass`, `sourceRef` | an event lost AFTER Inngest accepted it is never redelivered, so an approved action is never executed and no acknowledgement is posted; an enqueue that was never accepted is replayed by the founder's re-click for 23 hours (#10543) | yes if active |
@@ -653,7 +671,7 @@ Once delivered (merged in #11260, inert on the host until the owner promotes the
 
 The KDF bound is 30 s (measured 4.5-5 s on a loaded 16-core box; a wrong key tries every keyslot, 9-12 s with two). `rc=124` is `indeterminate at=kdf`, which never pages. More than about 6 keyslots at about 5 s each can exceed the bound and mask a wrong key as `indeterminate`; the first real `indeterminate at=kdf` row on the host is the signal to revisit it.
 
-**What the probe can and cannot claim.** Can: at probe time, the key held on this host at `/etc/default/inngest-luks` unlocks a keyslot of the LUKS2 header on the device behind the `/mnt/data` mapper; this covers the reboot path (`inngest-luks-open.service`) for that device. Cannot: that the Doppler copy equals the host file (the 12-hour drift plan covers that, and a host replace reads Doppler); that a header backup exists; that the header survives a future device fault; that the device behind the mapper is the by-id volume the boot unit opens (they coincide by construction while mounted; the probe does not derive the boot unit's device); or that a failed header is recoverable (ADR-282 "No recovery" stands until the legal-gated backup ships). LUKS2 keeps a redundant secondary header, so damage to the primary header alone may not fail the probe. `fail_passphrase` (rc 2) cannot tell a wrong key from damaged keyslot material (the remedy for the latter is a header backup, not a key fix), and until the sandbox rehearsal is recorded it is not proof of a bad key: a permission fault under the unit's sandbox can look the same. A healthy `SOLEUR_INNGEST_SERVER_PROBE` stream shows the volume is currently open and serving, which makes key drift or a probe artifact more likely than a dead volume.
+**What the probe can and cannot claim.** Can: at probe time, the key held on this host at `/etc/default/inngest-luks` unlocks a keyslot of the LUKS2 header on the device behind the `/mnt/data` mapper; this covers the reboot path (`inngest-luks-open.service`) for that device. Cannot: that the Doppler copy equals the host file (nothing checks that; the 12-hour drift plan compares Doppler with Terraform state, and a host replace reads Doppler); that a header backup exists; that the header survives a future device fault; that the device behind the mapper is the by-id volume the boot unit opens (they coincide by construction while mounted; the probe does not derive the boot unit's device); or that a failed header is recoverable (ADR-282 "No recovery" stands until the legal-gated backup ships). LUKS2 keeps a redundant secondary header, so damage to the primary header alone may not fail the probe. `fail_passphrase` (rc 2) cannot tell a wrong key from damaged keyslot material (the remedy for the latter is a header backup, not a key fix), and until the sandbox rehearsal is recorded it is not proof of a bad key: a permission fault under the unit's sandbox can look the same. A healthy `SOLEUR_INNGEST_SERVER_PROBE` stream shows the volume is currently open and serving, which makes key drift or a probe artifact more likely than a dead volume.
 
 **Key-charset assumption.** The key value is `random_password` with `special = false` (ADR-006 addendum), that is `[A-Za-z0-9]`, so the probe's `sed` extraction and systemd's `EnvironmentFile` parsing (the reboot path) read the same bytes. A value outside that set (an `=`, a trailing space) is outside the assumption; the probe suite pins the observed behaviour. A trailing newline would make the right key fail, which is why the probe strips it.
 
@@ -663,8 +681,8 @@ The KDF bound is 30 s (measured 4.5-5 s on a loaded 16-core box; a wrong key tri
 
 | Page | What it means | Action |
 | --- | --- | --- |
-| `fail_key_absent` or `fail_passphrase` | The next reboot cannot reopen the store (key absent), or the header or keyslot no longer matches the host key. | STOP. Dispatch no host replace until the cause is established: a replace re-reads Doppler and may not open the volume. Read the 12-hour drift plan for the Doppler copy. The owner follows the existing "Per-loss-mode owner and procedure" table above (Doppler secret overwritten, state lost, header corrupted). |
-| `fail_header` | The device no longer reads as a LUKS volume. | ADR-282 "No recovery". Follow "After a total loss" if the data is unreadable, and open an incident with `soleur:incident`. |
+| `fail_key_absent` or `fail_passphrase` | The next reboot cannot reopen the store (key absent), or the header or keyslot no longer matches the host key. | STOP. Do not replace, reboot or stop the host until the cause is established: the store may be readable only while this host keeps the volume open, and a replace re-reads Doppler and may not open it. Read the 12-hour drift plan for the Doppler copy. The owner follows the existing "Per-loss-mode owner and procedure" table above (Doppler secret overwritten, state lost, header corrupted). |
+| `fail_header` | The device no longer reads as a LUKS volume. | ADR-282 "No recovery". While the running host still holds the volume open the store may still be readable: do not replace, reboot or stop the host; escalate to the owner. Follow "After a total loss" if the data is unreadable, and open an incident with `soleur:incident`. |
 | `indeterminate` (no page of its own) | The probe could not measure. | Read the `at=` literal from the rows (query below). A probe that keeps emitting `indeterminate` and never `ok` cannot measure (`mount`, `status`, `mem`, `shield`, `kdf`, or a repeating `died`): fix the measurement; it is not health, and until the dead-man alert ships nothing pages on it. |
 
 A fail page re-runs hourly while the verdict stays non-`ok`. The alert pages within about 5 minutes of the first failing row. The incident resolves on time alone, about 4500 to 4800 s after the last failing row; no later row is needed, so a silent probe also resolves it, and resolution is therefore not evidence of recovery (only a `verdict=ok` row is). A continuously failing probe keeps it open without re-paging. A missed hourly failing row (a dying probe, an `at=died` row and then nothing, or a single `indeterminate` row between two failing ones) leaves a gap longer than the recovery period, so the incident resolves and re-pages once; that is noise, not a missed detection. The arithmetic is recorded once, in the `AUTO-RESOLVE WINDOW` comment above the alert in `apps/web-platform/infra/betterstack-logs-alerts.tf`; this paragraph does not restate it. A deliberate key rotation or header re-encryption (which has no route today: ADR-282, "Key rotation has no route today"; #10382 is an unrelated `INNGEST_SIGNING_KEY` rotation) pages `fail_passphrase` or `fail_header` by design until the host key file and the header agree again, so expect the page and do not read it as a fault. The `at=died` logic assumes systemd runs the flip oneshot serially (a unit is not started again while a run is active), so two probe runs never overlap; that assumption, like the rest of the unit-sandbox behaviour, is unverified until the rehearsal result is recorded.
@@ -739,7 +757,10 @@ separately designed and reviewed path; none is built.
 
 That Hetzner allows detach of a delete-protected volume is documented only indirectly; the first sanctioned replace is the
 live proof. If a replace is refused for that reason, the data-safe route is the reviewed two-step route, and **it takes
-several merge cycles; there is no faster data-safe route**:
+several merge cycles; there is no faster data-safe route**.
+
+Before step 1, look for the hold issue ("Before any replace, rehearse" in `inngest-server.md`). If one is open, stop: step 1
+would leave the sole copy unprotected for as long as the hold lasts. If a hold appears after step 1, do step 3 now.
 
 1. A PR sets the volume's delete-protection attribute to false in `inngest-redis-luks.tf` and edits what it trips (the
    Guard 1 rows, the G2e parity-test pin, the census rows, if any). It must also remove the cause of any current halt
@@ -747,7 +768,8 @@ several merge cycles; there is no faster data-safe route**:
    PR merges it opens a dated re-protect follow-through issue (step 3, with its date), because once step 1 lands the
    HCL, the live state and the drift plan all agree on `false` and nothing alerts. The per-merge apply lands it, so live
    state equals the HCL. Read back `not-protected` (the expected word for this PR; not a failure).
-2. Dispatch `inngest-host-replace` (the volume now plans as a no-op, which both gates accept), then `op=resume` per #7228.
+2. First do "Before any replace, rehearse" in `inngest-server.md`: look for the hold issue, then rehearse to get the server id.
+   Then dispatch `inngest-host-replace` with `-f confirm=REPLACE-INNGEST-HOST -f expected_inngest_server_id=<id the rehearsal printed>` (the volume now plans as a no-op, which both gates accept), then `op=resume` per #7228.
 3. A re-protect PR restores the attribute and the guards; the per-merge apply lands it; read back `protected`. **The
    unprotected window is a stated cost of this route**: from step 1's apply until step 3's apply the sole copy is deletable
    by a console click, a wrong id or a pasted recipe, and the dated issue from step 1 is the only forcing function.
@@ -832,9 +854,10 @@ and no `BASELINE_DECLARED_PROBES` bump were created.
   from its own state on the next 30s tick. Do not re-dispatch blind: the retired `op=luks-cutover` refused an
   in-flight flag precisely so a second write cannot race the FSM. Read the rows first.
 - **No rows at all.** The host is dark or the trio never installed. Neither is fixed by writing the
-  flag — the write would park it in a state the next dispatch refuses. The route is
-  `apply_target=inngest-host-replace` (and note #7228: **every** replace strands the scheduler, whose
-  one-dispatch recovery is `gh workflow run cutover-inngest.yml -f op=resume`).
+  flag — the write would park it in a state the next dispatch refuses. First do "Before any replace, rehearse" in
+  `inngest-server.md`: look for the hold issue, then rehearse to get the server id. Then the route is `apply_target=inngest-host-replace`
+  (and note #7228: **every** replace strands the scheduler, whose one-dispatch recovery is
+  `gh workflow run cutover-inngest.yml -f op=resume`).
 - **You want to "just look at the host".** There is no SSH on this host by design
   (`hr-no-ssh-fallback-in-runbooks`). Everything the FSM knows, it emits: flag, phase, reason,
   `k_freeze`, `e_freeze`. If a state you needed is not in a row, that is a gap to fix in the emitter,
@@ -878,6 +901,20 @@ verified statically, not drilled**: every mechanism it names is pinned on main t
 the pointer resolver, the dispatch target, the emitted stage rows), but no run has ever exercised the
 sequence end to end.
 
+**First look for the hold issue** ("Before any replace, rehearse" in `inngest-server.md`). If one is open, stop before the
+preconditions.
+
+If a hold appears later:
+
+- Step 3 has not replaced anything (not dispatched, or its run refused before the apply; a run that has not reached its
+  apply: cancel it first): restore any lifted protection, then do procedure step 5 (`prd` must not stay admitted to the
+  format path), then put `INNGEST_LUKS_ACTIVE_VOLUME_ID` back to its old value if step 1 deleted it.
+- The apply of step 3 has started: let it end, never cancel it. If it replaced the host, finish the procedure (steps 4
+  to 6) and do not restore the old value: it names a volume that the new host does not have, and the next replacement
+  host would refuse it.
+- The apply failed part way: stop and escalate, with the row that fits from the "State to dispatch matrix (after a
+  partial failure)" in `inngest-server.md`. Do not dispatch while the hold is open.
+
 ### Preconditions
 
 1. **Establish the volume is intentionally blank.** The refusal exists because a blank device is
@@ -895,7 +932,7 @@ sequence end to end.
 
 ### Procedure
 
-1. **Delete `INNGEST_LUKS_ACTIVE_VOLUME_ID` in the `soleur-inngest` `prd` Doppler config.** A stale or
+1. **Delete `INNGEST_LUKS_ACTIVE_VOLUME_ID` in the `soleur-inngest` `prd` Doppler config.** Note its old value first. A stale or
    foreign pointer refuses at `STAGE=resolve` ("the pointer names volume N, which is not this host's
    volume") — and on boot ≥2 at `reopen_pointer` — *before* the unpointed arm and its format allowlist
    are ever reached. The pointer must be absent for the resolver to take `mode=unpointed` at all.
@@ -911,7 +948,8 @@ sequence end to end.
    The PR opens a dated revert follow-through before it merges: once `prd` satisfies the glob,
    nothing alerts if it stays — the follow-through script should assert the literal on main is back
    to `rehearsal_*)`, not only remind.
-3. **Dispatch `apply_target=inngest-host-replace`** on `apply-web-platform-infra.yml`, with `-f confirm=PUBLIC-SDK-URL` (the typed-confirm gate in inngest-server.md; read #12742 first). The host is
+3. First do "Before any replace, rehearse" in `inngest-server.md`: look for the hold issue, then rehearse to get the server id.
+   Then **dispatch `apply_target=inngest-host-replace`** with `-f confirm=REPLACE-INNGEST-HOST -f expected_inngest_server_id=<id the rehearsal printed>` on `apply-web-platform-infra.yml` (the job checks that typo-guard token and runs the strict-SSL preflight in inngest-server.md first; read #12742 first). The host is
    born with the new blank volume attached; `STAGE=resolve` takes `mode=unpointed`, the widened
    allowlist admits `prd`, and the unpointed arm runs its format path.
 4. **Verify the stage rows** (Better Stack, `inngest-luks-stage` source): `luks_format` →

@@ -39,8 +39,11 @@ preflight already list changes that mention the same issue, so a second search o
 1. The other change edits a file in the set. Generated files never count as shared: lockfiles, the
    suite timing tables (`suite-*.tsv`), `*.likec4.json`, `rule-body-hashes.txt` and `*.baseline.txt`.
 2. It carries a change with the same title as one of ours. `chore: initialize ...`, `WIP ...`,
-   `fixup!`/`squash!`, merge commits, titles under 20 characters and the session-state record title
-   are generic and ignored.
+   `fixup!`/`squash!`, merge commits, machine-written review trailer subjects (`review-fix-round: ...`,
+   and the exact default subjects `review: no findings`, `review: review complete`, and
+   `review: <N> finding(s) triaged` — custom `review: <summary>` commits remain specific and still
+   trigger exit 12), titles under 20 characters and the session-state record title are generic and
+   ignored.
 
 A DUPLICATE is the second kind, or an overlap where the other change makes the identical edit (equal
 per-file patch identity) on ALL of our changed files, or on at least two of them. One identical hunk in
@@ -104,8 +107,12 @@ Record the CTO ruling as a `decision-challenges.md` row whose Item is `overlap v
 A plain-language block, then ONE last machine line for the agent:
 
 ```text
-SOLEUR_OVERLAP exit=<code> prs=<n,n|none> vehicle=<n|this|none>[ deadline=hit]
+SOLEUR_OVERLAP exit=<code> prs=<n,n|none> vehicle=<n|this|none>[ deadline=hit][ skipped=no-remote]
 ```
+
+`skipped=no-remote` (always with `exit=0 prs=none vehicle=none`): the repository has no git remote
+at all, so no other change can exist. The block is then one line, and no `gh` call is made. Ship's
+path for that case: [no-remote-local-merge.md](${CLAUDE_PLUGIN_ROOT}/skills/ship/references/no-remote-local-merge.md).
 
 An exit 13 with `deadline=hit` is NOT a clean 13: the run stopped comparing early, so a duplicate by a
 team author may be unchecked. Continue, but say plainly that the duplicate check was only partial.

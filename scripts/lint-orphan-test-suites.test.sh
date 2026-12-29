@@ -197,6 +197,7 @@ build_pristine() {
   # The shared glob: classifier — the SUT sources it fail-closed beside AFF_LIB.
   cp "$REPO_ROOT/scripts/lib/affected-glob.sh" "$PRISTINE/scripts/lib/" || return 1
   cp "$REPO_ROOT/scripts/lib/repo-write-boundary.sh" "$PRISTINE/scripts/lib/" || return 1
+  cp "$REPO_ROOT/scripts/lib/infra-triggers.sh" "$PRISTINE/scripts/lib/" || return 1
   cp "$REPO_ROOT/apps/web-platform/infra/run-registered-suites.sh" "$PRISTINE/apps/web-platform/infra/" || return 1
   cp "$REPO_ROOT"/.github/workflows/*.yml "$PRISTINE/.github/workflows/" || return 1
   # ADR-262 Guard 2 reads each --pr-gated battery's OWN text for `$REPO_ROOT/<path>` operands, so the

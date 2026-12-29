@@ -50,7 +50,8 @@ fi
 # It owns its own fetch and scratch lifecycle; the env scrub above already
 # covers the git-location family it re-derives. A member RED stops the push
 # here with a per-member receipt; infra aborts (exit 2) block too — a lane that
-# could not evaluate cannot certify. Deliberately ABOVE the bun check: the lane
+# could not evaluate cannot certify — and so does UNMEASURED (exit 3: a member
+# killed at its timeout on an overloaded host measured nothing). Deliberately ABOVE the bun check: the lane
 # needs only git/bash/python3, so bun-less core.hooksPath hosts still get the
 # ratchet net even though stage 2 skips.
 echo "pre-push: stage 1 — affected-ratchets lane (scripts/pre-push-ratchet-lane.sh)."

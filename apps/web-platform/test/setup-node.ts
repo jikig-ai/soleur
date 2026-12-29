@@ -30,6 +30,20 @@ vi.mock("@/server/host-git", async (importOriginal) => ({
   xdgGitResidualPresent: () => false,
 }));
 
+// Vehicle #3 (`web1-freeze-admission-prerequisite`, Ref #14081; CTO Fork T1):
+// `readNewAgentSessionsPausedDetailed` is strictly fail-closed on `no-client`
+// (`FLAGSMITH_ENVIRONMENT_KEY` is deleted below so unit suites never dial Flagsmith).
+// Partially mock ONLY that reader here so unrelated unit suites stay isolated while
+// dedicated flag/quiet-window suites test the real fail-closed reader via `vi.unmock`
+// or explicit module mocks.
+vi.mock("@/lib/feature-flags/server", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/feature-flags/server")>()),
+  readNewAgentSessionsPausedDetailed: async () => ({
+    status: "authoritative" as const,
+    paused: false,
+  }),
+}));
+
 process.env.WORKSPACES_ROOT ||= join(tmpdir(), "soleur-vitest-workspaces");
 
 // #10734 — the quiet-window kill-switch's env mirror is ON in the dev Doppler config while the
@@ -42,14 +56,17 @@ process.env.WORKSPACES_ROOT ||= join(tmpdir(), "soleur-vitest-workspaces");
 delete process.env.FLAG_NEW_SESSIONS_PAUSED;
 // The env mirror was only HALF of it (PR 10784 cleared it and the push run still failed 3/3): the dev
 // Doppler config ALSO carries FLAGSMITH_ENVIRONMENT_KEY, so `client()` in lib/feature-flags/server.ts
-// is live and `isNewAgentSessionsPaused()` reads the dev Flagsmith environment, where the flag is ON
-// during the rehearsal. A unit suite must never reach a vendor: with no key `client()` returns null and
-// the (now cleared) env mirror answers "allowed". A test that exercises the Flagsmith path mocks the
-// client or sets the key itself, after this setup.
+// is live and `readNewAgentSessionsPausedDetailed()` would dial the dev Flagsmith environment, where
+// the flag may be ON during rehearsal. A unit suite must never reach a vendor: deleting the key keeps
+// `client() === null`, while the partial mock above supplies `{ status: "authoritative", paused: false }`
+// to unrelated unit suites (flag/quiet-window suites `vi.unmock` or override it to test fail-closed).
 delete process.env.FLAGSMITH_ENVIRONMENT_KEY;
 // The rehearsal's exempt synthetic account id (#8211) must never leak in from an ambient Doppler config:
 // a suite that needs it sets it itself, after this setup.
 delete process.env.QUIET_WINDOW_EXEMPT_USER_ID;
+// #14422 (ADR-350) — ambient Gate-A customer binding maps from `doppler run -c dev` must never leak
+// into unit suites; suites that exercise Gate-A bindings set this env var explicitly.
+delete process.env.CUSTOMER_GITHUB_APP_BINDINGS;
 
 // #5796 — raise vitest's `vi.waitFor` default timeout floor (1s → 10s) for the
 // node/unit project. Must mirror the identical install in setup-dom.ts: a

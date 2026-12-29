@@ -538,3 +538,29 @@ allowed, so there only the env pin and the file-tool guard hold.
 - Server-fixed writers that follow a committed symlink (`attachments/<convId>/`, `knowledge-base/overview/vision.md`) can land inside `.git/hooks` under names that are not hook names today; and the bundled CLI's own `git status`/`diff` subprocesses run outside the wrap with the agent env. Pager channels (`core.pager`, `pager.<verb>`) would run only under a PTY; safety rests on agent Bash stdout never being a TTY. The batch-approval prefix cache exists on the cc-dispatcher lineage only.
 - `~/.gitconfig` is still bound read-write into every sandbox (`agent-outer-wrap.ts`) and HOME is shared across tenants; the agent's git no longer reads it, but host-side git that sets no `GIT_CONFIG_GLOBAL` and scripts that run `env -u GIT_CONFIG_GLOBAL` still do. In-session `gh auth setup-git`, `git lfs install` and `git config --global` writes fail by design.
 - The in-sandbox delivery of the pin and the readability of the identity file are probed together by `printenv GIT_CONFIG_COUNT` and `git var GIT_AUTHOR_IDENT` inside a real sandbox (not yet run); an unreadable or missing global file is read as empty, which would only cost the fallback identity.
+
+## Addendum — 2026-11-13 (#12600): `session-sync` no longer pushes through the legacy arm
+
+Appended; no earlier text is edited. The host-side git consumer list in the 2026-11-09 amendment names
+`session-sync` `runConnectedRepoGit` (add, commit, hooks) and "the legacy `gitWithInstallationAuth` and its callers".
+For `session-sync`'s post-session push that is no longer so: its `ls-remote` and `push` run through the hardened arm
+from a server-created isolated GIT_DIR (the push-side `--depth 1` side-branch fetch is removed, review round 1 ruling
+D5d), and its hash checks, tree and commit builds run token-free there
+(`server/git-isolated-local.ts`), never in the workspace. `runConnectedRepoGit` gained exactly two write verbs, each
+behind an exact-argv guard: `unpack-objects -q` and `update-ref --no-deref` in two shapes (a CAS of
+`refs/heads/<branch>` with a mandatory old value, and the tracking ref `refs/remotes/origin/<branch>`). `syncPull`
+still uses the legacy arm (#12718). The reconcile self-heal in `syncWorkspace` (`server/workspace-sync.ts`) now runs
+its local verbs (`rev-parse`, `status`, `rev-list`, `diff`, `branch`, `reset --hard`) through
+`server/workspace-local-git.ts`. That runner is the shared host-git invocation with `GIT_ALLOW_PROTOCOL=none` and no
+auth variable (ruling D6d). Before, they ran on the legacy arm and minted a token per call. Only `pull --ff-only`,
+`fetch origin` and `symbolic-ref` stay on the legacy arm (X3). The `filter.*` residual of that amendment still holds
+for those local verbs: a planted clean or smudge filter still runs, but without a token in its environment
+(`test/workspace-sync-self-heal-real-git.test.ts`, known-positive first through the legacy arm). The exposure statement
+of that amendment is otherwise unchanged.
+
+## Addendum — 2026-12-13 (#13347): 0-byte SDK bwrap `objects/info/alternates` anchor and closed `HostGitRefusedError.detail`
+
+Appended; no earlier text is edited. Ruled by the CTO agent on 2026-12-13 (persisted in `knowledge-base/project/specs/feat-one-shot-fix-13347-14085-git-dir-shape-overlay/decision-challenges.md`).
+
+- **Narrow inert-anchor exception for `objects/info/alternates` only.** On Linux, vendored Claude CLI `2.1.321` (`@anthropic-ai/claude-agent-sdk@0.3.321`, `tengu_enchanted_kite`) pre-creates a permanent 0-byte plain single-link `.git/objects/info/alternates` (`mode 0644`, `nlink=1`) as a `bwrap --ro-bind` mount anchor on every sandboxed turn. Real `git 2.56.1` treats a 0-byte regular `objects/info/alternates` as completely inert (cannot borrow foreign objects; `status`/`rev-parse`/`fsck` exit 0 with empty stderr). `apps/web-platform/server/host-git.ts` exports `isInertSandboxAlternatesAnchor(st)` (`!st.isSymbolicLink() && st.isFile() && st.size === 0 && st.nlink === 1`, requiring `lstatSync` input) and applies it strictly to `objects/info/alternates` inside `assertWorkspaceGitShape`. Non-empty (even 1-byte), symlinked, hardlinked (`nlink !== 1`), directory, FIFO/socket/device `objects/info/alternates` entries remain refused, and `commondir`, `objects/info/http-alternates`, and `info/grafts` remain unconditionally refused even at 0 bytes (`commondir` breaks real `git` with exit 128). `core.alternateRefsCommand=` remains in `HOST_GIT_EXTRA_ARGS` as defense-in-depth.
+- **Closed path-free `HostGitRefusedError.detail`.** `HostGitRefusedError` carries an optional closed union `detail?: HostGitDirShapeDetail` (`not-dir`, `stat-error`, `readdir-error`, `symlink`, `walk-depth`, `walk-entries`, `redirect-commondir`, `redirect-alternates`, `redirect-http-alternates`, `redirect-grafts`), formatted as `host git refused: git-dir-shape (<detail>)` with zero filesystem paths or workspace IDs, and propagated in structured telemetry across all six host-git consumers (`connected-repo-git`, `worktree-config-seed`, `git-data-replication`, `context-queries-hook`, `workspace`, `session-sync`). `ensureGitDataRemote` preserves `{ cause: err }` so `replicateToGitData` unwraps and routes refusals under `op: "git_data_replication_refused"`.

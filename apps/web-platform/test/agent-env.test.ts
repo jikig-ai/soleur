@@ -1,5 +1,5 @@
 import { describe, test, expect, beforeEach, afterEach, vi } from "vitest";
-import { AGENT_ENV_ALLOWLIST, ALLOWED_SERVICE_ENV_VARS, AGENT_GIT_GLOBAL_CONFIG, buildAgentEnv } from "../server/agent-env";
+import { AGENT_ENV_ALLOWLIST, ALLOWED_SERVICE_ENV_VARS, AGENT_GIT_GLOBAL_CONFIG, BROKER_LIVE_TRUST_ENV, buildAgentEnv } from "../server/agent-env";
 
 // Force the production branch of the plugin-path guard (mirrors the harness in
 // plugin-path.test.ts). The `buildAgentEnv` describe's afterEach calls
@@ -26,6 +26,10 @@ const SERVER_SECRETS = [
   "SOLEUR_PLUGIN_PATH",
   "CLAUDECODE",
   "RANDOM_NEW_SECRET",
+  "PRIVACY_HMAC_SECRET",
+  "FACTORY_ORCHESTRATOR_URL",
+  "FACTORY_DISPATCH_HMAC_SECRET",
+  "FACTORY_SUPABASE_SERVICE_ROLE_KEY",
 ] as const;
 
 const EXPECTED_ALLOWLIST = [
@@ -56,6 +60,8 @@ const EXPECTED_OVERRIDES: Record<string, string> = {
   // Plugin PreToolUse hook `destructive-command-guard.sh` (ADR-093/ADR-277): switched off for hosted sessions by decision D8 (the hosted
   // `ask` path is unmeasured; see the comment at the override in agent-env.ts for what actually gates hosted Bash).
   SOLEUR_DISABLE_DESTRUCTIVE_GUARD: "1",
+  // Plugin PreToolUse hook `review-seat-guard.sh` (ADR-339): off in hosted sessions because its prefix would overwrite the GIT_CONFIG_COUNT hardening.
+  SOLEUR_DISABLE_REVIEW_SEAT_GUARD: "1",
   // launch-check refuses to file issues or write its report when unattended; a hosted session is unattended (ADR-314).
   LAUNCH_CHECK_HEADLESS: "1",
   // #9600 git config-carrier pin, applied to every session (git-auth or not): see the describe below.
@@ -513,5 +519,66 @@ describe("buildAgentEnv", () => {
       expect(env.TMPDIR).toBe("test-tmpdir"); // the beforeEach ambient value
       expect(env).not.toHaveProperty("CLAUDE_CODE_TMPDIR");
     });
+  });
+});
+
+// #11637 PR-3b2 Phase 6 (R6, F95, AC-B1; CTO forks 7, 8, 9): the flag-on row. Present only when the session's chain is live.
+describe("buildAgentEnv brokerLive (the flag-on row)", () => {
+  const CRED = { value: "sk-ant-test", scheme: "api_key" as const };
+  const EGRESS = { workspaceId: "w", token: "t", port: 3128 };
+  const ASKPASS = "/workspaces/w/.git/.soleur-askpass.sh";
+  const PLACEHOLDER = `soleur-stand-in-${"ab".repeat(16)}`;
+  const NOPROXY = "localhost,127.0.0.1,::1,api.anthropic.com";
+  const LIVE = { brokerPlaceholder: PLACEHOLDER, caBundlePath: `/workspaces/w/.git/.soleur-session-ca-${"cd".repeat(16)}.pem`, noProxy: NOPROXY };
+
+  test("the stand-in rides GH_TOKEN and the askpass set; the CA copy and the per-session NO_PROXY ride; the proxy is the forwarder", () => {
+    const out = buildAgentEnv(CRED, undefined, { egressProxy: EGRESS, gitAskpassScriptPath: ASKPASS, brokerLive: LIVE });
+    expect(out.GH_TOKEN).toBe(PLACEHOLDER);
+    expect([out.GIT_ASKPASS, out.GIT_USERNAME, out.GIT_INSTALLATION_TOKEN, out.GIT_TERMINAL_PROMPT]).toEqual([ASKPASS, "x-access-token", PLACEHOLDER, "0"]);
+    // Review B1 (design-arch P2-1): gh (Go) reads only SSL_CERT_FILE, and GIT_SSL_CAINFO replaces libcurl's roots, so all
+    // three name the one bundle (system roots + session CA), and BROKER_LIVE_TRUST_ENV is exactly that key set.
+    expect(BROKER_LIVE_TRUST_ENV).toEqual(["SSL_CERT_FILE", "GIT_SSL_CAINFO", "NODE_EXTRA_CA_CERTS"]);
+    expect(BROKER_LIVE_TRUST_ENV.map((k) => out[k])).toEqual([LIVE.caBundlePath, LIVE.caBundlePath, LIVE.caBundlePath]);
+    expect(out.SSL_CERT_DIR).toBeUndefined();
+    expect([out.NO_PROXY, out.no_proxy]).toEqual([NOPROXY, NOPROXY]);
+    expect(out.HTTPS_PROXY).toBe("http://w:t@127.0.0.1:3128");
+    expect(out.NODE_USE_ENV_PROXY).toBeUndefined();
+    expect(Object.values(out).some((v) => /^gh[opsu]_/.test(v))).toBe(false);
+  });
+
+  test("flag off: the env without brokerLive is byte-identical to today's", () => {
+    const base = { egressProxy: EGRESS, gitAskpassScriptPath: ASKPASS };
+    expect(JSON.stringify(buildAgentEnv(CRED, undefined, { ...base, brokerLive: undefined }))).toBe(JSON.stringify(buildAgentEnv(CRED, undefined, base)));
+    expect(buildAgentEnv(CRED, undefined, base).NODE_EXTRA_CA_CERTS).toBeUndefined();
+  });
+
+  test.each([
+    ["with an installation token (a flag-on session never mints)", { ghToken: "ghs_x", egressProxy: EGRESS, gitAskpassScriptPath: ASKPASS }],
+    ["with an askpass token", { gitInstallationToken: "ghs_x", egressProxy: EGRESS, gitAskpassScriptPath: ASKPASS }],
+    ["without the forwarder", { gitAskpassScriptPath: ASKPASS }],
+    ["without the askpass path", { egressProxy: EGRESS }],
+  ])("throws %s", (_n, opts) => {
+    expect(() => buildAgentEnv(CRED, undefined, { ...opts, brokerLive: LIVE })).toThrow(/brokerLive/);
+  });
+
+  test.each([
+    ["a gh token prefix", "ghs_0123456789abcdef0123456789abcdef"],
+    ["an empty stand-in", ""],
+    ["a stand-in with a newline", `${PLACEHOLDER}\n`],
+  ])("throws on %s", (_n, brokerPlaceholder) => {
+    expect(() => buildAgentEnv(CRED, undefined, { egressProxy: EGRESS, gitAskpassScriptPath: ASKPASS, brokerLive: { ...LIVE, brokerPlaceholder } })).toThrow(/brokerLive/);
+  });
+});
+
+describe("CTO T1 / W02 — hosted-OpenCode-only legacy exclusion (OPENROUTER_API_KEY)", () => {
+  test("excludes OPENROUTER_API_KEY from ALLOWED_SERVICE_ENV_VARS and never injects it into legacy Claude sessions", () => {
+    expect(ALLOWED_SERVICE_ENV_VARS.has("OPENROUTER_API_KEY")).toBe(false);
+    expect(ALLOWED_SERVICE_ENV_VARS.has("PLAUSIBLE_API_KEY")).toBe(true);
+    const out = buildAgentEnv(
+      { value: "sk-ant-test", scheme: "api_key" },
+      { OPENROUTER_API_KEY: "decoy-openrouter-value", PLAUSIBLE_API_KEY: "plausible-val" },
+    );
+    expect(out).not.toHaveProperty("OPENROUTER_API_KEY");
+    expect(out.PLAUSIBLE_API_KEY).toBe("plausible-val");
   });
 });

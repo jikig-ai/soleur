@@ -806,7 +806,8 @@ page): the dead-man beat reports a dead DETECTOR, the `/fail` ping reports a bro
 **Arming budget.** Each `arm_one` deadline of `period + grace − 40` would be 2660 s per host. The two literal calls use 300 s (the first run starts
 within about 90 s of an install, and 300 s is far inside the 2700 s before a first absence alert), with the same soft landing as `inngest_consumer`:
 the first merge can precede the image that carries the resolver, and the unit then correctly sends nothing. The ARM-gate ladder is re-derived
-`2020 < 2100 < 2460` to `2790 < 2820 < 3180` seconds and the fleet-wide apply mutex from 47 to 59 minutes (worst case only; a healthy arm returns in
+`2020 < 2100 < 2460` to `2790 < 2820 < 3180` seconds and the fleet-wide apply mutex from 47 to 59 minutes (superseded 2026-12-09: 59 and 65, see the 2026-12-09 addendum of
+`apply-web-platform-infra-job-rationale.md`; superseded 2026-12-13, #13782 D13: 61 and 67) (worst case only; a healthy arm returns in
 seconds). ARMING IS PROBABILISTIC: the cadence is 900 s (start-based, plus `RandomizedDelaySec` jitter, about 93 runs a day) against a 300 s
 window, so a healthy synthetic lands a beat inside one apply's window with p ~ 1/3 per host per apply, and the first run after an install usually
 precedes the ARM step. A soft landing therefore CAN leave a beat paused for several applies. No `soleur:postmerge` check watches it (none exists; an
@@ -842,7 +843,8 @@ heartbeats = 19 objects; this adds two heartbeats (one per host), so 21. The dec
 blocks (and by cloud-init + `soleur-host-bootstrap.sh` on a fresh host). The two workflows are independent, with no ordering between them. From the moment
 a new `ci-deploy.sh` is live until the SSH stage installs the lib, every deploy's SDK Bash smoke takes the lib-absent branch and returns
 `smoke_infra_error reason=verdict_lib_absent` (non-blocking: no rollback, the soak counters HOLD); after three consecutive such results
-`sdk_bash_smoke_stale` goes to Sentry ("the deploy-time Bash check is blind"). The window is the mutex wait plus the apply (up to 59 minutes) and does not close
+`sdk_bash_smoke_stale` goes to Sentry ("the deploy-time Bash check is blind"). The window is the mutex wait plus the apply (up to 59 minutes; superseded 2026-12-09: 59 and 65, see the 2026-12-09 addendum of
+`apply-web-platform-infra-job-rationale.md`; superseded 2026-12-13, #13782 D13: 61 and 67) and does not close
 if the SSH stage is skipped green or fails. ACCEPTED rather than fixed here: delivering the lib through the `deploy_pipeline_fix` channel (a FILE_MAP entry,
 the `push-infra-config.sh` payload, both `deploy_pipeline_fix[_web2]` `triggers_replace`, the workflow `paths:` list and its TRIGGER_FILES parity test) is a
 cross-workflow delivery change that does not belong in this PR (#10777). RE-EVALUATE when the lib is delivered through the same channel as `ci-deploy.sh` (#10777), when the first merge after this lands shows `verdict_lib_absent` in the
@@ -893,3 +895,14 @@ web-bash-synthetic.timer` line is reached (so no `|| soleur-boot-emit` was added
 **The model table is now guarded in both binaries.** `test/server/inngest/claude-cli-pin-knows-models.test.ts` (Guards 4 and 5) requires every current model id (the `AUTOFIX_PAIRS` targets of `audit-models.sh`, the tier harvest, and the hosted SDK default `AGENT_DEFAULT_MODEL`) and the reviewed `default_effort` rows in the SDK binary as well as the CLI binary, closing #8643.
 
 **New cross-boundary contract (intended, CTO F6r).** Because Guard 4 derives its id set from `AUTOFIX_PAIRS`, a plugin-side retarget of that table, which edits files that run on self-hosted users' own unpinned CLI, now also waits for the hosted app's pins to carry the id: the pin move, its re-proof under this ADR, and the 3-day release-age floor (waived once, by the operator, for this bump only). The only scheduled consumer, `rule-audit.yml`, runs `audit-models.sh --detect` and opens no PR, so no automation is blocked by it.
+
+## Addendum — 2026-12-22 (#9250): the smoke proves the shim from inside the sandbox
+
+**Decision (Ruled by CTO agent, 2026-12-22, F1/G6).** The probe no longer looks for the shim on `PATH`, which says nothing about the binary the CLI started. Its child gets a `PATH` without the shim, and it runs two Bash calls with separate nonces. Each call must show that a nested user namespace is refused with EPERM and that `/proc` lists no process, using the commands and classifiers of `scripts/sandbox-canary.mjs`.
+
+- `pass` now carries `reason="ok evidence=in_sandbox"`. The two coverage literals are unchanged, because host scripts treat them as closed sets.
+- Any unhardened field gives `sdk_bash_smoke_failed` with `reason="shim_bypassed userns_denied=… proc_pid_count=…"`. It is decided before the replay-only hold and pages, and it does not block the deploy yet. Blocking on this one reason comes with the pin bump, after a deploy has recorded a pass with the new evidence.
+- Evidence that could not be measured is `smoke_infra_error` / `shim_evidence_missing`, never a pass.
+- The ledger stamp changes from `sdk-bash-smoke` to `sdk-bash-smoke-shim`. The foreign-ledger guard then restarts the #10548 soak: the passes recorded so far never measured the shim. Until the first smoke after the change, deploy-status shows `foreign_ledger_stamp`.
+
+**Proof.** `infra/sandbox-masked-proc-docker.test.sh` (settings arms) runs the smoke through the real SDK under the production posture. Its controls remove the file, point it at the system `bwrap`, and break each evidence field and the second call alone. Measured on 2026-12-22 on the current pins: 74 of 74 assertions, locally with AppArmor unconfined; CI runs the AppArmor half.

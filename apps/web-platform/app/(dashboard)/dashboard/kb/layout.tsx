@@ -18,7 +18,7 @@ import { KbDesktopLayout } from "@/components/kb/kb-desktop-layout";
 import { KbMobileLayout } from "@/components/kb/kb-mobile-layout";
 import { KbSidebarShell } from "@/components/kb/kb-sidebar-shell";
 import { KbMobilePageHeader } from "@/components/kb/kb-mobile-page-header";
-import { ReconnectNotice } from "@/components/repo/reconnect-notice";
+import { KbReconnectBanner } from "@/components/kb/kb-reconnect-banner";
 import { RailSlotPortal } from "@/components/dashboard/rail-slot";
 
 export default function KbLayout({ children }: { children: ReactNode }) {
@@ -43,6 +43,11 @@ export default function KbLayout({ children }: { children: ReactNode }) {
   // because on the landing the browse view (kb-mobile-layout.tsx) owns one.
   const pathname = usePathname();
   const showHeaderBack = isKbDocView(pathname);
+  const showNotEligible =
+    !loading &&
+    !error &&
+    !ctxValue.needsReconnect &&
+    Boolean(ctxValue.connectionNotEligible);
 
   return (
     <KbContext value={ctxValue}>
@@ -74,18 +79,20 @@ export default function KbLayout({ children }: { children: ReactNode }) {
             // header is mobile-only (md:hidden): desktop orientation comes from
             // the persistent rail band.
             <div className="flex h-full flex-col">
-              <KbMobilePageHeader showBack={showHeaderBack} hideOnDesktop />
+              <KbMobilePageHeader
+                showBack={showHeaderBack}
+                hideOnDesktop
+                notEligible={showNotEligible}
+              />
               <div className="flex min-h-0 flex-1 flex-col">
-                {/* #4712 — surface the reconnect banner even on the empty/error
-                    branch. Suppressed during loading to avoid flicker. */}
-                {!loading && ctxValue.needsReconnect && (
-                  <div className="shrink-0 p-4">
-                    <ReconnectNotice
-                      variant="banner"
-                      onReconnected={ctxValue.refreshTree}
-                    />
-                  </div>
-                )}
+                {/* #4712 / #14429 — surface at most one reconnect banner on the
+                    fullWidth branch (needsReconnect wins; not-eligible is gated
+                    on !loading && !error so warm SWR never flashes over 404/503). */}
+                <KbReconnectBanner
+                  needsReconnect={!loading && ctxValue.needsReconnect}
+                  connectionNotEligible={showNotEligible}
+                  onReconnected={ctxValue.refreshTree}
+                />
                 {loading && <LoadingSkeleton />}
                 {error === "workspace-not-ready" && <WorkspaceNotReady />}
                 {error === "not-found" && <NoProjectState />}

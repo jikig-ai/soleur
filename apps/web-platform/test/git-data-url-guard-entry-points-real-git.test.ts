@@ -55,7 +55,13 @@ vi.mock("@/server/observability", async (importOriginal) => ({
   reportSilentFallback: (...a: unknown[]) => reportSilentFallback(...a),
 }));
 
-import { replicateToGitData, gitDataRemoteUrl, gitDataPushRefspecs } from "@/server/git-data-replication";
+import {
+  gitDataLeasedPushArgv,
+  gitDataRemoteUrl,
+  gitDataRescuePushArgv,
+  replicateToGitData,
+} from "@/server/git-data-replication";
+import { fixtureStorePushRefspecs } from "./helpers/git-data-real-git-fixture";
 import { fetchFromGitData, gitDataFetchRefspecs } from "@/server/git-data-client";
 import { GitDataUrlRewriteError } from "@/server/git-data-url-guard";
 
@@ -111,6 +117,8 @@ beforeEach(() => {
   reportSilentFallback.mockClear();
 
   root = fs.mkdtempSync(path.join(os.tmpdir(), "url-guard-entry-"));
+  // (#13891) a refused push writes the backup-pending marker: a writable marker root keeps marker I/O off the report stream
+  vi.stubEnv("WORKTREE_ROOT", path.join(root, "worktrees"));
   fs.mkdirSync(path.join(root, "stores"));
   fs.mkdirSync(path.join(root, "other"));
   storeA = path.join(root, "stores", `${WS}.git`);
@@ -157,7 +165,11 @@ describe("the fake transport's push argv (the F21 fix)", () => {
     const fetch = capture(["fetch", gitDataUrl(), "x:y"]);
     expect(fetch.some((a) => a.startsWith("--receive-pack"))).toBe(false);
     expect(fetch).toContain("protocol.ssh.allow=never");
-    expect(() => capture(["ls-remote", gitDataUrl()])).toThrow(/unsupported verb/);
+    // ls-remote (the pre-push store check, #13891) talks to upload-pack like a fetch: never the receive-pack wrapper
+    const lsRemote = capture(["ls-remote", gitDataUrl()]);
+    expect(lsRemote.some((a) => a.startsWith("--receive-pack"))).toBe(false);
+    expect(lsRemote).toContain("protocol.ssh.allow=never");
+    expect(() => capture(["clone", gitDataUrl()])).toThrow(/unsupported verb/);
     expect(() => capture(["push", "--receive-pack=git-receive-pack", gitDataUrl()])).toThrow(/remote program/);
     expect(() => capture(["push", "--exec", "x", gitDataUrl()])).toThrow(/remote program/);
     expect(() => capture(["push", "--receiv=x", gitDataUrl()])).toThrow(/remote program/);
@@ -168,13 +180,20 @@ describe("the fake transport's push argv (the F21 fix)", () => {
 describe("replicateToGitData — url/remote rewrite carriers, real git (A = own store, B = another tenant)", () => {
   const replicate = () =>
     replicateToGitData({ workspacePath: ws, workspaceId: WS, worktreeId: WT, leaseGeneration: 1, userId: USER });
-  // the production argv (git-data-replication.ts builds the same from the same exports)
   const pushOptions = ["--push-option=lease-gen=1", `--push-option=worktree-id=${WT}`];
+  // the CONTROL push below: every head and tag into the namespace, by the fixture's glob mapping (a carrier that moves
+  // this push to B is live; production itself pushes per-ref under leases, see UG-PUSH-0)
   const mainPushArgv = () => {
-    const r = gitDataPushRefspecs(WT);
+    const r = fixtureStorePushRefspecs(WT);
     return ["push", "--force", gitDataUrl(), r.heads, r.tags, ...pushOptions];
   };
-  const rescuePushArgv = () => ["push", "--force", "--atomic", gitDataUrl(), gitDataPushRefspecs(WT).rescue, ...pushOptions];
+  // the pre-push store check's listing (#13891, CTO V2): on every call, after the guard, before any push
+  const lsRemoteArgv = () => [
+    "ls-remote",
+    gitDataUrl(),
+    `refs/soleur/worktrees/${WT}/heads/*`,
+    `refs/soleur/worktrees/${WT}/tags/*`,
+  ];
 
   for (const withRescue of [false, true]) {
     const shape = withRescue ? "with a rescue branch (two pushes)" : "no rescue branch (one push)";
@@ -183,13 +202,21 @@ describe("replicateToGitData — url/remote rewrite carriers, real git (A = own 
       git(ws, ["remote", "add", "origin", "https://example.invalid/o.git"]);
       git(ws, ["remote", "add", "upstream", "https://example.invalid/u.git"]);
       git(ws, ["config", "remote.pushDefault", "upstream"]);
-      if (withRescue) git(ws, ["branch", RESCUE]);
+      const main = git(ws, ["rev-parse", "main"]);
+      // (#13891 review D2) a rescue head is pushed only when its name records its tip
+      const rescue = `soleur-store-tip-${main.slice(0, 12)}`;
+      if (withRescue) git(ws, ["branch", rescue]);
       const b0 = state(storeB);
 
       await expect(replicate()).resolves.toEqual({ status: "replicated" });
-      expect(git(storeA, ["rev-parse", storeRef("main")])).toBe(git(ws, ["rev-parse", "main"]));
-      expect(transportArgvs()).toEqual(withRescue ? [rescuePushArgv(), mainPushArgv()] : [mainPushArgv()]);
-      if (withRescue) expect(git(storeA, ["rev-parse", storeRef(RESCUE)])).toBe(git(ws, ["rev-parse", "main"]));
+      expect(git(storeA, ["rev-parse", storeRef("main")])).toBe(main);
+      // the production argv (review D2): rescue heads alone and non-force, then each head under its own lease
+      const leasedMainPush = gitDataLeasedPushArgv(gitDataUrl(), [{ sha: main, storeRef: storeRef("main"), expect: "" }], pushOptions);
+      const rescueOnlyPush = gitDataRescuePushArgv(gitDataUrl(), [{ sha: main, storeRef: storeRef(rescue) }], pushOptions);
+      expect(transportArgvs()).toEqual(
+        withRescue ? [lsRemoteArgv(), rescueOnlyPush, leasedMainPush] : [lsRemoteArgv(), leasedMainPush],
+      );
+      if (withRescue) expect(git(storeA, ["rev-parse", storeRef(rescue)])).toBe(main);
       expect(state(storeB)).toBe(b0);
       expect(reportedOps()).toEqual([]);
     });
@@ -264,8 +291,9 @@ describe("replicateToGitData — url/remote rewrite carriers, real git (A = own 
         expect(git(storeB, ["for-each-ref", "--format=%(refname)"])).not.toContain("soleur-store-tip");
         if (withRescue) expect(git(ws, ["rev-parse", RESCUE])).toBe(tip);
 
-        // 6. exactly one report, the refusal, and neither it nor the thrown error carries a path of B
-        expect(reportedOps()).toEqual(["git_data_replication_refused"]);
+        // 6. exactly one refusal report, plus the availability page of the backup-pending write (#13891, CTO V4:
+        //    every marker write pages, reason `other` here), and neither carries a path of B
+        expect(reportedOps()).toEqual(["git-data-unavailable", "git_data_replication_refused"]);
         expect(reportText()).not.toContain(storeB);
         expect(String((err as Error).message)).not.toContain(storeB);
       });
@@ -304,8 +332,13 @@ describe("fetchFromGitData — url/remote rewrite carriers, real git", () => {
   });
 
   it("UG-FETCH-0 no carrier: the fetch lands A's main in refs/remotes/git-data/*", async () => {
-    await expect(fetch()).resolves.toBeUndefined();
-    expect(transportArgvs()).toEqual([fetchArgv()]);
+    // fetchFromGitData resolves true when every store rescue head is local too (review O1: a boolean, not void).
+    await expect(fetch()).resolves.toBe(true);
+    // then the rescue-heads listing (review O1): an upload-pack read of this worktree's own rescue heads only
+    expect(transportArgvs()).toEqual([
+      fetchArgv(),
+      ["ls-remote", gitDataUrl(), gitDataFetchRefspecs(WT).negativeRescue.slice(1)],
+    ]);
     expect(git(ws, ["rev-parse", "refs/remotes/git-data/main"])).toBe(git(ws, ["rev-parse", "main"]));
     expect(gitDataRefs(ws)).not.toContain("evil");
     expect(hasObject(ws, evil)).toBe(false);

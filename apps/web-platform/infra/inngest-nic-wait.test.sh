@@ -583,7 +583,7 @@ h_whitespace() {
 # --- 2. shellcheck the extracted helper -----------------------------------------------------------
 if command -v shellcheck >/dev/null 2>&1; then
   cases=$((cases + 1))
-  if shellcheck -s sh "$HELPER" > "$WORK/shellcheck.out" 2>&1; then
+  if "$SCRIPT_DIR/../../../plugins/soleur/scripts/lib/shellcheck-polite.sh" -s sh "$HELPER" > "$WORK/shellcheck.out" 2>&1; then
     pass "shellcheck -s sh on the extracted helper is clean"
   else
     cat "$WORK/shellcheck.out"

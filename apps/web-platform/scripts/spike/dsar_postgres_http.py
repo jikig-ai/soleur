@@ -286,10 +286,12 @@ class Lifecycle:
         # Assembly uses private fixture scratch and the database claim. Start
         # the shorter storage lease after assembly, before any attempt bytes.
         with TemporaryDirectory(dir=self.root, prefix="assembly-") as assembly:
+            # Start Node directly so the timeout owns the builder, even during cold imports.
+            # Loading the worker alone took 14s. Its independent 10s archive deadline starts after import.
             result = subprocess.run([
-                "./node_modules/.bin/tsx", str(HERE / "dsar-claimed-archive.ts"),
+                "node", "--import", "tsx", str(HERE / "dsar-claimed-archive.ts"),
                 job, subject, workspace, claim,
-            ], cwd=HERE.parent.parent, check=False, capture_output=True, timeout=12, env={
+            ], cwd=HERE.parent.parent, check=False, capture_output=True, timeout=60, env={
                 "PATH": os.environ["PATH"],
                 "NODE_ENV": "test",
                 "SENTRY_USERID_PEPPER": "disposable-dsar-fixture",

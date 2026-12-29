@@ -9,6 +9,7 @@ import {
   workspaceReapRoots,
   workspaceTenantDenyRoots,
 } from "../server/workspace-resolver";
+import { gitDataMarkerRoot } from "../server/git-data-markers";
 
 let sandbox: string;
 const saved = { ws: process.env.WORKSPACES_ROOT, wt: process.env.WORKTREE_ROOT };
@@ -170,6 +171,9 @@ describe("validation parity: workspaceReapRoots vs workspaceTenantDenyRoots (kep
     expect(out.faults[0].label).toBe("worktree");
     expect((out.faults[0].err as Error).message).toMatch(re);
     expect((out.faults[0].err as Error).message).toMatch(/^workspaceReapRoots:/);
+    // The git-data marker root (raw WORKTREE_ROOT) refuses the same text, so reapWorkspace's dropped duplicate
+    // marker failure is the same cause as this fault (server/workspace.ts, #13891).
+    expect(() => gitDataMarkerRoot()).toThrow(/WORKTREE_ROOT is not an absolute normalized path/);
   });
 
   test.each([

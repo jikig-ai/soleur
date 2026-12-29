@@ -186,13 +186,15 @@ forever — which the escrow proof + off-host header backup exist to prevent.
    > this section:
    >
    > 1. **A failure finds you.** A failing scheduled run files a `ci/luks-verify` issue whose title
-   >    names its class, and `drift`/`readiness` additionally page <ops@jikigai.com> by email. You do
+   >    names its class, and `drift`/`readiness`/`posture` additionally page <ops@jikigai.com> by email. You do
    >    not have to watch a dashboard — `hr-no-dashboard-eyeball-pull-data-yourself`.
    > 2. **Read the `outcome_class` column below FIRST, then the reason.** The class is the workflow's
    >    own machine-readable verdict and it answers the only question that governs your next move:
    >    `drift` = encryption is not in effect (a legal re-evaluation trigger); `readiness` = the
    >    volume is a correct mapper but the app cannot serve from it or the inventory shrank;
-   >    `unavailable` = **the run proved nothing in either direction**, so do NOT start a
+   >    `posture` = the volume IS LUKS-encrypted but active `cryptsetup status` cipher/keysize fell
+   >    below the internal AES-256-XTS (512-bit) floor (P1 `luks/class-posture`, ops-email paged,
+   >    not a legal-falsification escalation); `unavailable` = **the run proved nothing in either direction**, so do NOT start a
    >    data-recovery procedure on it. Note `mapper_path_override_refused` is `unavailable` even
    >    though it arrives on `rc=1`: the classifier keys on the REASON first, precisely so a config
    >    refusal cannot masquerade as at-rest drift.
@@ -207,12 +209,12 @@ forever — which the escrow proof + off-host header backup exist to prevent.
 
    `gh workflow run workspaces-luks-verify.yml` → conclusion `success` means `blkid`=`crypto_LUKS`,
    `findmnt /mnt/data`=`/dev/mapper/workspaces`, the `cryptsetup status` mapper→device link is
-   present, `/health`=200, `/internal/readyz` reports `ready=true`, **and** the workspace inventory
+   present with active `cipher=aes-xts-plain64 keysize=512`, `/health`=200, `/internal/readyz` reports `ready=true`, **and** the workspace inventory
    count is at or above the persisted `WORKSPACES_COUNT` baseline. Success is defined by the
-   presence of the verdict line, not by the absence of an error:
+   presence of both positive-control lines (`SOLEUR_WORKSPACES_READYZ` and `OK:` carrying `cipher=aes-xts-plain64 keysize=512`), not by the absence of an error:
 
    ```
-   [luks-monitor] SOLEUR_WORKSPACES_READYZ ready=true writable=true populated=true workspace_count=8 expected=8 capacity=use=41%,mount=rw
+   [luks-monitor] SOLEUR_WORKSPACES_READYZ ready=true writable=true populated=true workspace_count=8 expected=8 capacity=use=41%,mount=rw worktrees_on_luks=true worktrees_writable=true transcripts_on_luks=true transcripts_writable=true
    ```
 
    > **This gate was NON-FUNCTIONAL until #6807.** It asserted 200 on the API-prefixed health path,
@@ -221,7 +223,7 @@ forever — which the escrow proof + off-host header backup exist to prevent.
    > the cutover's own canary (2026-07-19), never this workflow, so the §5 gate was dead from
    > 2026-07-17 until #6807. A `failure` conclusion on a run before this fix says nothing.
    >
-   > **`ready=true` is a FLOOR, not an inventory.** `readiness.ts:81` is
+   > **`ready=true` is a FLOOR, not an inventory.** `readiness.ts` `isWorkspacesPopulated` is
    > `countWorkspaceDirsAt(root) > 0`, so a cutover preserving 1 of 8 sole-copy workspaces still
    > reports ready. The `workspace_count` comparison is what carries the "inventory survived" claim.
    >
@@ -254,10 +256,13 @@ forever — which the escrow proof + off-host header backup exist to prevent.
    | `rc=1` `mount_not_mapper` / `device_not_luks` | `drift` | At-rest drift: `/mnt/data` is **not** the LUKS mapper | **Encryption is not in effect.** Do not re-cut before reading §Rollback — a fresh freeze copies whichever volume is live now. **If a prior cutover was undone by the dead-man** (the LUKS volume is still in state + `crypto_LUKS`), a plain re-cut re-opens the stale header instead of re-formatting — run **Sequence Step 0** (`apply_target=workspaces-luks-recut`) first to make the target genuinely raw. **After Sequence step 7 (PR #9348): never the recut and never a re-cut.** The recut job is hard-retired (its first step exits 1), `prevent_destroy` refuses its `-replace`, the LUKS volume holds the only copy, and no plaintext original exists. Fix forward on the LUKS volume: the boot reopen path (`workspaces-luks-reopen.service` and its timer, Sequence step 4) re-opens the mapper, then run the verify workflow. A recovery that changes Terraform needs a new reviewed PR. Escalate |
    | `rc=1` `escrow_passphrase_mismatch` / `header_uuid_unreadable` | `drift` | Escrow or header problem | Header-recovery path; do **not** wipe the plaintext original. **After Sequence step 7 (PR #9348) there is no plaintext original:** the header-recovery path is the only path, and the escrowed passphrase plus the off-host header are the only recovery material for the sole copy. Halt and escalate before any change |
    | `rc=1` `escrow_check_failed` | `unavailable` | `cryptsetup luksOpen --test-passphrase` could not produce a keyslot verdict — an early device/tooling error, or the key feed's producer dying on a closed pipe (the `#9325` SIGPIPE shape). The probe's FAIL line carries `cryptsetup rc=` and the first 160 bytes of its stderr | **Tooling fault, not a broken escrow** — the passphrase was never judged, so the at-rest escrow verdict was not proven in either direction. Check `cryptsetup` and the device on the host (the stderr fragment in the FAIL line names the real cause) and re-dispatch |
+   | `rc=1` `cipher_unreadable` | `unavailable` | `cryptsetup status` succeeded, but `cipher:` or `keysize:` was absent or unparseable (`#13772` / `ADR-343`); `luks-monitor.sh` logs a scrubbed `cipher unreadable: raw=...` snippet before exiting | **Parse/tooling fault, not plaintext at rest.** Read the `cipher unreadable: raw=` line from `gh run view <id> --log` or Better Stack (`scripts/betterstack-query.sh --grep 'cipher unreadable'`) plus Sentry (`scripts/sentry-issue.sh 135268270 --latest-event`) to inspect the unparsed fields before fixing the parser and re-dispatching (no SSH required) |
+   | `rc=1` `cipher_weak` | `posture` | Live LUKS mapper is active, but `cryptsetup status` reported an active cipher other than `aes-xts-plain64` or a keysize other than `512` (`#13772` / `ADR-343`) | **Internal symmetric-floor posture regression, NOT plaintext at rest** (and not a legal-falsification escalation of published encryption statements). Inspect the `cipher` / `keysize` tags on the Sentry event (`scripts/sentry-issue.sh 135268270 --latest-event`) and plan a controlled volume re-provision/cutover rather than an emergency rollback |
    | `rc=1` `mapper_path_override_refused` | `unavailable` | A `WORKSPACES_MAPPER_PATH` env override on the host | **Config fault, not data loss.** Remove the stray env var; it is a test-only seam |
    | `rc=3` `readyz_not_ready` + `capacity` `use=100%` or `mount=ro` | `readiness` | **CAPACITY fault**, not data loss | Free space / remount rw. **Never** run a data-recovery procedure for this |
    | `rc=3` `readyz_not_ready` on a healthy `rw` mount, space free, `writable=false` | `readiness` | Permission/IO fault (EACCES/EIO/inode exhaustion) — `df -P` block-use looks healthy but the write probe failed | **Not data loss.** Check ownership/perms of the workspaces root and `df -Pi` inodes before any recovery |
    | `rc=3` `readyz_not_ready`, healthy `rw` mount, space free, `writable=true`, `populated=false` | `readiness` | The mount is writable but empty | Data-recovery incident on sole-copy data — halt and escalate |
+   | `rc=3` `readyz_not_ready`, healthy `rw` mount, space free, `writable=true`, `populated=true`, and any of `worktrees_on_luks`, `worktrees_writable`, `transcripts_on_luks`, or `transcripts_writable` = `false` (prefixed `readyz_*` in `luks-monitor` `FAIL` logs and Sentry tags, #13702) | `readiness` | `/workspaces` is healthy, but the container's LUKS worktree (`/var/lib/soleur/worktrees`) or Claude transcript (`/home/soleur/.claude`, including `/home/soleur/.claude/projects`) bind mount is off-LUKS or not writable (`*_on_luks=false` is worktree/transcript encryption-at-rest drift) | **Not `/workspaces` data loss.** Treat any `*_on_luks=false` as encryption-at-rest drift to remediate promptly. Inspect the Sentry `workspaces-luks-drift` event tags and Better Stack `luks-monitor` `FAIL (readyz_not_ready):` / `worktrees_luks_probe` / `worktrees_luks_canary_failed` / `WORKTREES_LUKS_CANARY` telemetry to identify which sibling bind mount drifted or lost write permissions, then remediate via the immutable deploy / bind-mount pipeline (`web-platform-release.yml`) rather than `/workspaces` data recovery |
    | `rc=3` `readyz_gate_regression` | `unavailable` | 307/401/403/404/405 — loopback gate or route regression | **Probe-integrity/routing bug. NOT data loss**, despite the endpoint being about the mount |
    | `rc=3` `readyz_unparseable` | `unavailable` | Proxy error page / truncated body | Transport or proxy fault. Not data loss |
    | `rc=3` `readyz_unreachable` | `unavailable` | `/internal/readyz` gave no response for the whole budget | Container still coming up, or the port moved. Since the probe runs as `docker exec soleur-web-platform curl …` (#6812 — bridge-gateway peer 403 fix), this ALSO covers the transport failing: container not running, wrong `WL_READYZ_CONTAINER`, or `curl` absent from the image (each → code 000, fail-closed). Not (yet) a data finding — re-dispatch |
@@ -279,6 +284,7 @@ forever — which the escrow proof + off-host header backup exist to prevent.
    | `app_health_structural` | `readiness` | `/health` returned a structural code (307/401/403/404/405/525/526) after the full retry budget | **Routing/endpoint regression the operator can act on.** Not data loss. Check the custom server and the CF route |
    | `app_health_unreachable` | `unavailable` | `/health` exhausted its retry budget on a retryable CF-edge code | Transport outage. Nothing proven about the volume — do **not** run a data-recovery procedure |
    | `verdict_line_absent` | `unavailable` | rc=0 but the readiness/inventory verdict line never appeared | The assert did not run (`LUKS_MONITOR_ASSERT_READYZ` lost before reaching the host). Treat as FAILED, re-dispatch |
+   | `cipher_verdict_absent` | `unavailable` | rc=0 with `SOLEUR_WORKSPACES_READYZ`, but the `OK:` line omitted `cipher=aes-xts-plain64 keysize=512` (`#13772`) | **Probe-output mismatch, not plaintext at rest.** Verify the shipped `luks-monitor.sh` bundle emitted the active cipher/keysize tokens and re-dispatch |
    | `ssh_transport_failure` | `unavailable` | rc=255 — SSH/CF-tunnel drop | **Not** a finding. Check the bridge step, re-dispatch |
    | `bundle_or_tooling_missing` | `unavailable` | rc=127 — bundle failed to land or the script was not where the run expected it | **Not** a finding. Check the bundle-ship step |
    | `bridge_web_host_ssh_missing` | `unavailable` | The CF Tunnel bridge did not export `WEB_HOST_SSH` | The run never reached web-1. Check the bridge step logs |
@@ -289,6 +295,7 @@ forever — which the escrow proof + off-host header backup exist to prevent.
    | `seed_below_existing_baseline` | `unavailable` | The seed would LOWER the recorded baseline | **Refused by design.** A downward re-seed masks a real shortfall — treat a shortfall as a data-recovery incident, not a seed |
    | `seed_baseline_unreadable` | `unavailable` | The existing baseline could not be read, or is not a usable integer | Refused rather than seeding blind: a seed written without reading the current baseline can silently lower it. Re-dispatch once the tunnel is healthy |
    | `seed_write_failed` | `unavailable` | The baseline write to web-1 failed | No baseline was recorded. Re-dispatch |
+   | `generation_retained_backup_pending` (deploy-time, from `infra/ci-deploy.sh`; `level=warning`; `level=error` when 3 or more are retained, any is retained for a reason other than `marked` (`probe_failed`, `ws_probe_failed`, `delete_failed`), `delete_failed_count` > 0, any is older than 30 days (`stale_count` > 0, CLO M3; `first-boot` always counts as stale), or the except-mode reap container exits non-zero (detail `reap_rc=<rc> retained=unknown`: the pass did not finish). Fields: `retained_count`, `pruned_count` (entries deleted inside retained generations: unmarked working copies, `<gen>/claude`, `.dsar-export-*` copies, tombstoned workspaces), `stale_count`, `delete_failed_count` (failed deletes, in either mode; generations the reap could not list, whether `probe_failed`, `marked` or `ws_probe_failed`; in a `probe_failed` generation, a `worktrees` or `.soleur-markers` directory that cannot be listed; an `.erased` directory that cannot be listed; a refused or failed tombstone write-ahead to the active generation's `.erased`; a failed drop of a carried hash), `retained=<gen>:<reason>,...`) | n/a (not a verify outcome) | A web redeploy kept a worktree generation on disk because it holds a git-data `backup-pending` marker (or its marker probe failed): those users' unsaved changes are on it, unreachable by the app. In a `marked` generation only the marked workspaces and their marker directories are kept; erasure tombstones are applied to it on every redeploy. In a `probe_failed` generation (its marker directory cannot be read) every working copy, except tombstoned workspaces, and the marker directory are kept, but `<gen>/claude` and every `.dsar-export-*` the reap can list are deleted (CLO G1); an unlistable generation or a failed delete leaves the rest of it in place. A failed delete in any generation (EIO, EBUSY) stops further deletion in that generation only, keeps it as `delete_failed`, and counts in `delete_failed_count`; the reap goes on to the other generations. A `ws_probe_failed` workspace is kept as if marked. Before deleting anything, an except-mode reap copies every tombstone hash it found into the active generation's `.soleur-markers/.erased/`. A pass with `delete_failed_count=0` removes the copied hashes. Otherwise they stay, so the next redeploy reaches what this one could not delete. A generation whose `.erased` cannot be listed, or every tombstone-bearing generation when that copy fails, is kept as `probe_failed`. A `mode=single ... retained=<gen>:delete_failed` page means the rollback cleanup could not delete that new generation (single mode checks no markers), not a marker hold. **Not LUKS drift and not data loss** | Do not delete the generation (`Operator-reserved:`). Follow [Hold web redeploys while storage is down](git-data-luks-cutover-5274.md#hold-web-redeploys-while-storage-is-down-13891) in the git-data runbook |
 
    **Cutover-only reason codes (emitted by `app_canary`).** NOTE: the verify workflow's runner-side
    `/health` loop DOES now emit its own reason codes as of #6808 — `app_health_structural` and
@@ -570,8 +577,10 @@ down, and its `rollback_remount_failed` row carries `recorded=`/`recorded_status
   observe. A failing scheduled run files one `ci/luks-verify` issue classified `drift` (the
   at-rest claim itself — p0, `type/security`, and the counsel re-evaluation trigger), `readiness`
   (an ops or inventory event; a `workspace_count_shortfall` files under its own title at p0 because
-  it is irreversible sole-copy data loss) or `unavailable` (nothing proven in either direction — do
-  NOT run a data-recovery procedure for it). `drift` and `readiness` also page ops by email;
+  it is irreversible sole-copy data loss), `posture` (`luks/class-posture` — p1, `type/security`,
+  internal AES-256-XTS symmetric-floor regression while LUKS remains active; not a legal-falsification
+  trigger) or `unavailable` (nothing proven in either direction — do
+  NOT run a data-recovery procedure for it). `drift`, `readiness`, and `posture` also page ops by email;
   `unavailable` deliberately does not.
   Pull it without a dashboard:
   `gh run list --workflow=workspaces-luks-verify.yml --event=schedule --limit 40 --json databaseId,conclusion,createdAt`
@@ -1199,6 +1208,7 @@ is named in the Precondition column.
 | inngest host | the emitter embedded in `inngest-bootstrap.sh`, delivered ONLY through the digest-pinned bootstrap OCI image | a new bootstrap tag is minted and the pin is bumped. A replaced host boots with whatever the pin names, and a routine bootstrap-version bump re-runs the bootstrap on the RUNNING host and installs the emitter too, so the pin bump itself is the delivery event | none until the pin moves; the pin bump then shows as its own change |
 | registry host | the registry emitter is not in the change that introduces the marker: it is a separate follow-up PR (6-hourly stamp-gated block in `zot-disk-heartbeat.sh`, baked through `cloud-init-registry.yml`) | its merge auto-fires `registry-host-replace-dispatch.yml` (ADR-190) and replaces the production registry host (the sole pull path, no rollback if the create fails): merge only with the owner's explicit go-ahead; do not merge ahead of the owner (verify target-type stock first) | none from the marker change (the registry user_data is unchanged, so the dispatcher emits deliver=false); the follow-up PR's merge IS the delivery event |
 | git-data host, grok-dogfood host | none | git-data is tracked in #12385; grok-dogfood is a census exemption (default off, no shipper) | none; both read `unknown` by design |
+| bastion | cloud-init bake of its own emitter `bastion-kernel-marker.sh` and its timer (#13157), posting to its own Logs source `soleur-bastion-logs-prd` | the source mint of the #13157 bootstrap, then the owner-gated bastion replace (each its own typed go); it must land before #12867 | none: it ships with the template the replaced host is born from |
 
 Until a host class above is delivered, the marker for it does not exist and the host reads `unknown`; that is the honest
 state and not a fault. For the inngest host, #12386 must say that the pin bump is the delivery event, so nobody bumps the pin
@@ -1214,7 +1224,8 @@ row, the `soleur:cve-exposure` host-state output prints `unknown` for it. For th
 long-lived state, because each is delivered by the carrier in the delivery matrix above (the separate registry-emitter PR, or a bootstrap pin
 bump for the inngest host), not by being replaced for an unrelated reason. It is the honest answer and
 not a bug; a host that reads `unknown` is never read as clean. The git-data host (#12385) and the default-off grok-dogfood host
-have no heartbeat here and read `unknown` by design.
+have no heartbeat here and read `unknown` by design. So does the bastion (#13157): its Better Stack heartbeat proves liveness
+and carries no kernel marker.
 
 ## Read back the delete-protection flag (read-only token)
 

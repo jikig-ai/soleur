@@ -36,7 +36,8 @@ import {
 } from "./review-gate";
 import { getToolTier, buildGateCard, buildOfflineGateMessage, pluginToolPrefix, type ToolTier } from "./tool-tiers";
 import { isApprovalRequiredTool } from "./approval/tools";
-import { APPROVAL_UNAVAILABLE_DENY, runApprovalGate } from "./approval/gate-flow";
+import { APPROVAL_SESSION_FULL_DENY, APPROVAL_UNAVAILABLE_DENY, approvalOverCapDeny, runApprovalGate } from "./approval/gate-flow";
+import { overCapField } from "./approval/canonical";
 import { reportApprovalOp } from "./approval/ops";
 import type { ApprovalGateDeps } from "./approval/gate-types";
 import {
@@ -46,8 +47,10 @@ import {
   pathFieldsEscape,
   UNVERIFIED_PARAM_TOOLS,
 } from "./tool-path-checker";
-import { patternEscapesWorkspace } from "./tool-pattern-checker";
-import { isPathInWorkspace } from "./sandbox";
+import { PATTERN_HINT, patternEscapesWorkspace } from "./tool-pattern-checker";
+import { isPathInWorkspace, UNRESOLVED_PATH_HINT } from "./sandbox";
+import { isReadOnlyProviderPath, READ_ONLY_PROVIDER_TOOLS } from "./provider-path";
+import { getProvidersPath } from "./plugin-path";
 import {
   createGitCarrierDenyReporter,
   GIT_CARRIER_DENY_MESSAGE,
@@ -59,7 +62,13 @@ import {
   type BashApprovalCache,
   batchGrantablePrefix,
 } from "./permission-callback-bash-batch";
-import { warnSilentFallback } from "./observability";
+import { reportSilentFallback, warnSilentFallback } from "./observability";
+import {
+  decideSandboxNetworkAccess,
+  SANDBOX_NETWORK_ACCESS_TOOL,
+  sandboxNetworkDenyMessage,
+  type SandboxNetworkReason,
+} from "./sandbox-network-access";
 import { redactCommandForDisplay } from "@/lib/safety/redaction-allowlist";
 import { isSupportAllowedSkill } from "./support-directive";
 import { denySupport } from "./support-escalation";
@@ -348,7 +357,65 @@ export interface CanUseToolContext {
    * message: no card, no `waiting_for_user` write, no offline notification.
    */
   nonInteractive?: boolean;
+  /**
+   * #12585 — the session's live egress-forwarder handle, as a liveness probe (cc-dispatcher passes
+   * `isEgressForwarderLive(conversationId, token)`). Present ONLY when a forwarder was spawned for this Query: it is the
+   * same expression that feeds `buildAgentEnv`'s `egressProxy`, never the grant boolean (CTO F1). Absent => every
+   * `SandboxNetworkAccess` request is denied `not-entitled`. The legacy runner and the support persona never pass it.
+   */
+  sandboxNetworkEgress?: { isLive: () => boolean };
+  /**
+   * #11637 PR-3b2 Phase 6 (AC-B2, AC-L4; CTO fork 3): present ONLY when the session's broker chain went live. `isLive`
+   * probes the chain per request (`isEgressChainLive`), `injectHosts` is the seam's exact allow set and `noProxy` the
+   * session's one per-session value (Guard 6 row 4). Absent (flag off, or no chain) the decision is today's deny-only one.
+   */
+  sandboxNetworkBroker?: { isLive: () => boolean; injectHosts: readonly string[]; noProxy: string };
+  /** #12585 — the web-egress GRANT, for the Sentry `granted` tag and the deny copy only; never a decision input (CTO T13). */
+  webEgressGranted?: boolean;
+  /** #12585 (CTO R1) — live probe: did a toggle-off revoke this session's grant? Revoked reports granted=false (copy and
+   *  tag only, never the decision), so turning web access off neither pages the degraded alert nor says "isn't working". */
+  webEgressRevoked?: () => boolean;
   deps: CanUseToolDeps;
+}
+
+/**
+ * #12585 — denied SandboxNetworkAccess requests log pino warn lines; the Sentry mirror is deduplicated per Query
+ * (closure state of one createCanUseTool instance, CTO T20) on (reason, matchedEntry). Two row shapes reach Better Stack:
+ * the first per key comes from warnSilentFallback (root logger, `err: null`), repeats from this module's child logger.
+ * Pino is capped per key (CTO R3): the first SANDBOX_NETWORK_LOG_CAP rows, then one row per 100 repeats carrying an
+ * `occurrences` count (the alert threshold is `> 0`, so the cap cannot hide a page). The expected ungranted
+ * not-entitled / egress-not-running deny is pino-only, no Sentry (CTO R2). No field carries the requested host, the
+ * tool input or the user (CLO ruling 3): `matchedEntry` is a NO_PROXY list literal.
+ */
+const SANDBOX_NETWORK_DENIED = {
+  feature: "cc-permissions",
+  op: "sandbox-network-denied",
+  message: "sandboxed network request denied",
+} as const;
+const SANDBOX_NETWORK_LOG_CAP = 20;
+function createSandboxNetworkDenyReporter(): (
+  reason: SandboxNetworkReason,
+  matchedEntry: string | undefined,
+  granted: boolean,
+  subagent: boolean,
+) => void {
+  const counts = new Map<string, number>();
+  return (reason, matchedEntry, granted, subagent) => {
+    const key = `${reason}\u0000${matchedEntry ?? ""}`;
+    const n = (counts.get(key) ?? 0) + 1;
+    counts.set(key, n);
+    const extra = { reason, granted, matchedEntry, subagent };
+    const expected = !granted && (reason === "not-entitled" || reason === "egress-not-running");
+    if (n > 1 || expected) {
+      if (n > SANDBOX_NETWORK_LOG_CAP && n % 100 !== 0) return;
+      const { feature, op, message } = SANDBOX_NETWORK_DENIED;
+      const fields = n > SANDBOX_NETWORK_LOG_CAP ? { ...extra, occurrences: n } : extra;
+      log.warn({ feature, op, ...fields }, message);
+      return;
+    }
+    // warnSilentFallback writes the same pino warn line itself, then the Sentry warning.
+    warnSilentFallback(null, { ...SANDBOX_NETWORK_DENIED, tags: { reason, granted: granted ? "true" : "false" }, extra });
+  };
 }
 
 // Wording shared by every Bash deny the agent reads: the command did NOT run, and a retry or a respelling is the
@@ -365,10 +432,9 @@ const PLATFORM_GATE_REJECTED_MESSAGE =
   "User rejected the action. Do not retry unless the user asks. Tell the user the action was not performed and ask how they want to proceed.";
 const PLATFORM_GATE_NON_INTERACTIVE_MESSAGE =
   "This action needs interactive approval and is not available in background sync. Do not retry.";
-const PLATFORM_GATE_TOO_MANY_PENDING_MESSAGE =
-  "Too many approvals are already waiting for the user, so this action was not performed. Tell the user to answer or decline the pending ones, then ask whether to retry. Do not retry on your own.";
-// Gated platform cards and Bash cards share ONE pending counter; past this many open cards a further gated platform call
-// is denied rather than stacking another card in front of the user.
+// Gated platform cards and Bash cards share ONE pending counter; past this many open cards (plus the slots reserved by
+// approval requests that have no card yet, #12657) a further gated platform call is denied with APPROVAL_SESSION_FULL_DENY
+// rather than stacking another card in front of the user.
 const MAX_PENDING_GATES = 5;
 const AUTONOMOUS_NOTICE_EXPIRED_MESSAGE =
   "The autonomous-mode notice was not answered, so this command was held and NOT run. Ask the user to open the notice and choose, then retry once.";
@@ -442,6 +508,14 @@ export function createCanUseTool(ctx: CanUseToolContext): CanUseTool {
   const { deps } = ctx;
   // #9600 — one budgeted reporter per session for the `.git` file-tool deny below.
   const reportGitCarrierDeny = createGitCarrierDenyReporter();
+  const reportSandboxNetworkDeny = createSandboxNetworkDenyReporter();
+  // A throwing egress probe is mirrored once per Query per probe: a curl loop must not send one error per connection.
+  const probeErrorsReported = new Set<string>();
+  const reportProbeError = (err: unknown, op: string) => {
+    if (probeErrorsReported.has(op)) return;
+    probeErrorsReported.add(op);
+    reportSilentFallback(err, { feature: "cc-permissions", op });
+  };
   // #9556 — one injection point for the deny→handoff flag: every support deny
   // path THAT ESCALATES calls `deny(`, which stamps the dispatch-resolved
   // repo-connected state onto the escalation record. (The deliberately
@@ -469,6 +543,11 @@ export function createCanUseTool(ctx: CanUseToolContext): CanUseTool {
   //     while another card is still waiting);
   //   - a status write that fails is mirrored to Sentry and never replaces the verdict.
   let pendingGates = 0;
+  // #12657: slots taken by approval calls that passed the cap and are creating their request, before their card is held. A
+  // separate counter on purpose: `pendingGates` decides the first and last status write, which a reservation must not move.
+  // Each call moves its own slot from here to `pendingGates` in one step (see `releaseSlot` in the gated branch).
+  let reservedGates = 0;
+  const openGates = () => pendingGates + reservedGates;
   // #11303 — the platform-tool gate reuses this helper (one lifecycle path, shared pending counter). `gateClass` only
   // selects the Sentry op labels (`GATE_STATUS_OPS`); the status policy is the same for both classes (ADR-305):
   //   - the hold write is a compare-and-set (active|waiting_for_user -> waiting_for_user) so it can never revive a
@@ -564,6 +643,52 @@ export function createCanUseTool(ctx: CanUseToolContext): CanUseTool {
   return async (toolName, toolInput, options): Promise<PermissionResult> => {
     const subagentCtx = options.agentID ? ` [subagent=${options.agentID}]` : "";
 
+    // #12585 — the SDK's host-side sandbox proxy asks for every host a sandboxed command dials. FIRST branch, exact name,
+    // every persona and subagent, never falls through (a later safe-set or MCP-prefix branch must not shadow it). Deny-all
+    // by measurement (see server/sandbox-network-access.ts); the deny names its reason instead of "Tool not permitted".
+    if (toolName === SANDBOX_NETWORK_ACCESS_TOOL) {
+      let egress: { live: boolean } | undefined;
+      if (ctx.sandboxNetworkEgress) {
+        let live = false;
+        try {
+          live = ctx.sandboxNetworkEgress.isLive() === true;
+        } catch (err) {
+          live = false; // a throwing probe counts as not-live (CTO T4)
+          reportProbeError(err, "sandbox-network-live-probe");
+        }
+        egress = { live };
+      }
+      // #11637 PR-3b2: the one allow, after the four existing denies, exact inject host on a live chain only.
+      // The session's NO_PROXY rides with the broker handle it came from, so no non-null assertion is needed below.
+      let broker: { live: boolean; injectHosts: readonly string[]; noProxy: string } | undefined;
+      if (ctx.sandboxNetworkBroker) {
+        let brokerLive = false;
+        try {
+          brokerLive = ctx.sandboxNetworkBroker.isLive() === true;
+        } catch (err) {
+          reportProbeError(err, "sandbox-network-broker-probe");
+        }
+        broker = { live: brokerLive, injectHosts: ctx.sandboxNetworkBroker.injectHosts, noProxy: ctx.sandboxNetworkBroker.noProxy };
+      }
+      const decision = broker
+        ? decideSandboxNetworkAccess(toolInput, egress, broker.noProxy, { live: broker.live, injectHosts: broker.injectHosts })
+        : decideSandboxNetworkAccess(toolInput, egress);
+      if (decision.behavior === "allow") {
+        logPermissionDecision("canUseTool-sandbox-network", toolName, "allow", decision.reason);
+        return { behavior: "allow" as const, updatedInput: toolInput };
+      }
+      let revoked = false;
+      try {
+        revoked = ctx.webEgressRevoked?.() === true;
+      } catch (err) {
+        reportProbeError(err, "sandbox-network-revoked-probe");
+      }
+      const granted = ctx.webEgressGranted === true && !revoked;
+      reportSandboxNetworkDeny(decision.reason, decision.matchedEntry, granted, Boolean(options.agentID));
+      logPermissionDecision("canUseTool-sandbox-network", toolName, "deny", decision.reason);
+      return { behavior: "deny" as const, message: sandboxNetworkDenyMessage(decision.reason, granted, revoked) };
+    }
+
     // Defense-in-depth: catch any file tool that bypasses PreToolUse hooks.
     // Hooks are the primary enforcement (layer 1); this is layer 2. See #891.
     if (isFileTool(toolName)) {
@@ -581,7 +706,14 @@ export function createCanUseTool(ctx: CanUseToolContext): CanUseTool {
         });
       }
       const filePath = extractToolPath(toolInput);
-      const pathEscapes = pathFieldsEscape(toolInput, (p) => isPathInWorkspace(p, ctx.workspacePath));
+      const allowProviderReads = ctx.persona !== "support" && READ_ONLY_PROVIDER_TOOLS.has(toolName);
+      const pathEscapes = pathFieldsEscape(
+        toolInput,
+        (p) =>
+          isPathInWorkspace(p, ctx.workspacePath) ||
+          (allowProviderReads &&
+            isReadOnlyProviderPath(toolName, p, getProvidersPath())),
+      );
       const patternEscapes = !pathEscapes && patternEscapesWorkspace(toolName, toolInput);
       if (pathEscapes || patternEscapes) {
         if (ctx.persona === "support") {
@@ -601,7 +733,7 @@ export function createCanUseTool(ctx: CanUseToolContext): CanUseTool {
         );
         return {
           behavior: "deny" as const,
-          message: `Access denied: outside workspace${subagentCtx}`,
+          message: `Access denied: outside workspace${subagentCtx}. ${patternEscapes ? PATTERN_HINT : UNRESOLVED_PATH_HINT}`,
         };
       }
       if (
@@ -1583,40 +1715,112 @@ export function createCanUseTool(ctx: CanUseToolContext): CanUseTool {
         const gateCard = buildGateCard(toolName, toolInput);
         if ("deny" in gateCard) {
           log.warn(
-            { sec: true, tool: toolName, tier, decision: "platform-gate-unreviewable", repo: `${ctx.repoOwner}/${ctx.repoName}` },
+            {
+              sec: true,
+              tool: toolName,
+              tier,
+              decision: "platform-gate-unreviewable",
+              // The first field over its cap, by name. A hint, not the deny reason: the card counts UTF-16 units, so it can refuse
+              // a text of many emoji that is under the cap here, and a malformed address is refused first.
+              overCapField: isApprovalRequiredTool(toolName) ? (overCapField(toolName, toolInput)?.field ?? null) : null,
+              conversationId: ctx.conversationId,
+              repo: `${ctx.repoOwner}/${ctx.repoName}`,
+            },
             "Platform tool gate refused: the input could not be shown in full for review",
           );
           logPermissionDecision("canUseTool-platform-gated", toolName, "deny", "input not reviewable");
           return { behavior: "deny" as const, message: gateCard.deny };
         }
 
-        // Stacked cards are bounded: Bash and platform gates count together.
-        if (pendingGates >= MAX_PENDING_GATES) {
+        // #11534: an input over its cap is refused before a card exists, with the approval queue on or off, so nobody approves
+        // a card the tool would then refuse. The report names the field, never the value or its length.
+        const overCap = isApprovalRequiredTool(toolName) ? overCapField(toolName, toolInput) : null;
+        if (overCap) {
+          reportApprovalOp("invalidInput", null, {
+            toolName,
+            conversationId: ctx.conversationId,
+            workspaceId: deps.approval?.workspaceId,
+            userId: ctx.userId,
+            extra: { stage: "cap", field: overCap.field },
+          });
+          logPermissionDecision("canUseTool-platform-gated", toolName, "deny", "input over its limit");
+          return { behavior: "deny" as const, message: approvalOverCapDeny(toolName, overCap) };
+        }
+
+        // Stacked cards are bounded: Bash and platform gates count together, and so do reserved slots.
+        if (openGates() >= MAX_PENDING_GATES) {
           log.warn(
-            { sec: true, tool: toolName, tier, decision: "platform-gate-too-many-pending", repo: `${ctx.repoOwner}/${ctx.repoName}` },
+            {
+              sec: true,
+              tool: toolName,
+              tier,
+              decision: "platform-gate-too-many-pending",
+              held: pendingGates,
+              reserved: reservedGates,
+              conversationId: ctx.conversationId,
+              repo: `${ctx.repoOwner}/${ctx.repoName}`,
+            },
             "Platform tool gate refused: too many approvals are already waiting",
           );
           logPermissionDecision("canUseTool-platform-gated", toolName, "deny", "too many pending approvals");
-          return { behavior: "deny" as const, message: PLATFORM_GATE_TOO_MANY_PENDING_MESSAGE };
+          return { behavior: "deny" as const, message: APPROVAL_SESSION_FULL_DENY };
         }
 
         // #4672 — the durable, action-bound approval flow for the slice-1 tools. `null` = flag off or unreadable: fall
         // through to the in-memory review gate below (Owner only, #12597). Anything else is the final verdict (allow only on a
         // consumed approval; every error, timeout and abort is a static deny).
         if (deps.approval && isApprovalRequiredTool(toolName)) {
-          const approvalVerdict = await runApprovalGate({
-            toolName,
-            toolInput,
-            callSignal: options.signal,
-            controllerSignal: ctx.controllerSignal,
-            userId: ctx.userId,
-            conversationId: ctx.conversationId,
-            approval: deps.approval,
-            sendToClient: deps.sendToClient,
-            hold: (approvalId, signal, wait) => holdForUser(approvalId, signal, [], { gateClass: "platform", wait }),
-            allow,
-            logDecision: (name, decision, reason) => logPermissionDecision("canUseTool-platform-gated", name, decision, reason),
-          });
+          // This call's reserved slot (#12657). Given back exactly once: when its card is held, or on any earlier exit.
+          let reserved = false;
+          const releaseSlot = () => {
+            if (!reserved) return;
+            reserved = false;
+            reservedGates -= 1;
+          };
+          let approvalVerdict: PermissionResult | null;
+          try {
+            approvalVerdict = await runApprovalGate({
+              toolName,
+              toolInput,
+              callSignal: options.signal,
+              controllerSignal: ctx.controllerSignal,
+              userId: ctx.userId,
+              conversationId: ctx.conversationId,
+              approval: deps.approval,
+              sendToClient: deps.sendToClient,
+              reserveSlot: () => {
+                if (openGates() >= MAX_PENDING_GATES) {
+                  log.warn(
+                    {
+                      sec: true,
+                      tool: toolName,
+                      tier,
+                      decision: "platform-gate-too-many-pending",
+                      stage: "reserve",
+                      held: pendingGates,
+                      reserved: reservedGates,
+                      // No `repo`: Privacy Policy 4.15 does not list it (counsel review #11534, C1).
+                      conversationId: ctx.conversationId,
+                    },
+                    "Platform tool gate refused: too many approvals are already waiting",
+                  );
+                  return false;
+                }
+                reservedGates += 1;
+                reserved = true;
+                return true;
+              },
+              // The reservation becomes the held card: holdForUser counts it before its first await.
+              hold: (approvalId, signal, wait) => {
+                releaseSlot();
+                return holdForUser(approvalId, signal, [], { gateClass: "platform", wait });
+              },
+              allow,
+              logDecision: (name, decision, reason) => logPermissionDecision("canUseTool-platform-gated", name, decision, reason),
+            });
+          } finally {
+            releaseSlot();
+          }
           if (approvalVerdict !== null) return approvalVerdict;
         }
 
@@ -1722,7 +1926,7 @@ export function createCanUseTool(ctx: CanUseToolContext): CanUseTool {
           }
           // The role read is an await, so a call that passed the cap check above may find the cap full when it resumes (CTO
           // F10). Nothing is awaited from here to holdForUser's increment, so this re-check is exact; keep it that way.
-          if (pendingGates >= MAX_PENDING_GATES) {
+          if (openGates() >= MAX_PENDING_GATES) {
             log.warn(
               {
                 sec: true,
@@ -1730,13 +1934,15 @@ export function createCanUseTool(ctx: CanUseToolContext): CanUseTool {
                 tier,
                 decision: "platform-gate-too-many-pending",
                 stage: "after-role-read",
+                held: pendingGates,
+                reserved: reservedGates,
                 conversationId: ctx.conversationId,
                 repo: `${ctx.repoOwner}/${ctx.repoName}`,
               },
               "Platform tool gate refused: too many approvals are already waiting",
             );
             logPermissionDecision("canUseTool-platform-gated", toolName, "deny", "too many pending approvals");
-            return { behavior: "deny" as const, message: PLATFORM_GATE_TOO_MANY_PENDING_MESSAGE };
+            return { behavior: "deny" as const, message: APPROVAL_SESSION_FULL_DENY };
           }
           ownerCheckedDeps = approvalDeps;
           // Card emission is otherwise logged only at info (not shipped): this warn is the production trace of every legacy

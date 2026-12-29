@@ -70,6 +70,7 @@ EOF
 cp "$TARGET" "$TMP/runner.sh"
 mkdir -p "$TMP/lib"
 cp "$REPO_ROOT/scripts/lib/repo-write-boundary.sh" "$TMP/lib/"
+cp "$REPO_ROOT/scripts/lib/infra-triggers.sh" "$TMP/lib/"
 for _lib in test-relevance-paths.sh test-suite-lanes.sh; do
   cp "$REPO_ROOT/scripts/lib/$_lib" "$TMP/lib/"
 done

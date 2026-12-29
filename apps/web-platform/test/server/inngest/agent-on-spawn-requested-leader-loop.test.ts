@@ -35,7 +35,10 @@ const updateCalls: UpdateCall[] = [];
 // service-role resolver (resolveInstallationIdForWorkspace → from("workspaces")),
 // no longer from users.github_installation_id. Keyed id=founderId (solo).
 let workspaceInstallResult: { data: unknown; error: unknown } = {
-  data: { github_installation_id: 99 },
+  data: {
+    repo_url: "https://github.com/acme/repo",
+    github_installation_id: 99,
+  },
   error: null,
 };
 let actionSendsSelectResult: { data: unknown; error: unknown } = {
@@ -162,15 +165,21 @@ const createGitHubAppClientSpy = vi.fn(async () => ({ request: requestSpy }));
 vi.mock("@/server/github/app-client", () => ({
   createGitHubAppClient: createGitHubAppClientSpy,
 }));
+vi.mock("@/server/workspace-binding-gate", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/server/workspace-binding-gate")>()),
+  assertWorkspaceBound: assertWorkspaceBoundSpy,
+}));
+import { InstallationNotBoundSessionError } from "@/server/workspace-binding-gate";
 
 // Observability — Sentry mirror.
 // Paged dead-letter reasons use reportSilentFallback (error level); the rest use
 // warnSilentFallback (warning level) — #8719.
 // Hoisted: the leader-prompts import graph reaches @/server/observability at module
 // load (via untrusted-content), so the factory runs before a plain const initialises.
-const { reportSilentFallbackSpy, warnSilentFallbackSpy } = vi.hoisted(() => ({
+const { reportSilentFallbackSpy, warnSilentFallbackSpy, assertWorkspaceBoundSpy } = vi.hoisted(() => ({
   reportSilentFallbackSpy: vi.fn(),
   warnSilentFallbackSpy: vi.fn(),
+  assertWorkspaceBoundSpy: vi.fn(),
 }));
 vi.mock("@/server/observability", () => ({
   reportSilentFallback: reportSilentFallbackSpy,
@@ -448,9 +457,14 @@ beforeEach(() => {
   updateCalls.length = 0;
   toolInvocations.length = 0;
   workspaceInstallResult = {
-    data: { github_installation_id: 99 },
+    data: {
+      repo_url: "https://github.com/acme/repo",
+      github_installation_id: 99,
+    },
     error: null,
   };
+  assertWorkspaceBoundSpy.mockReset();
+  assertWorkspaceBoundSpy.mockResolvedValue(undefined);
   actionSendsSelectResult = {
     // clicked_at is the Layer-2 window anchor (#7774); cancellation_requested_at
     // is read by the same table's cancel-check step.
@@ -1243,7 +1257,7 @@ describe("agent-on-spawn-requested — Anthropic leader loop (PR-B)", () => {
       step: makeStep(),
       logger,
     });
-    expect(createGitHubAppClientSpy).toHaveBeenCalledWith(99, "founder-123");
+    expect(createGitHubAppClientSpy).toHaveBeenCalledWith("customer", 99, "founder-123");
   });
 
   it("PR-A I1 inherited: founder whose solo workspace has no install deadletters with github_installation_unauthorized", async () => {
@@ -1267,6 +1281,32 @@ describe("agent-on-spawn-requested — Anthropic leader loop (PR-B)", () => {
     expect(createGitHubAppClientSpy).not.toHaveBeenCalled();
     // #8719: the error text reaches Sentry/Better Stack verbatim — no founder id in it.
     expect(JSON.stringify(deadletterCall()![0])).not.toContain("founder-123");
+  });
+
+  it("T45: an unbound stored installation deadletters before messages.create or Octokit", async () => {
+    assertWorkspaceBoundSpy.mockRejectedValue(
+      new InstallationNotBoundSessionError(),
+    );
+    const { agentOnSpawnRequestedHandler } = await import(
+      "@/server/inngest/functions/agent-on-spawn-requested"
+    );
+
+    const result = await agentOnSpawnRequestedHandler({
+      event: makeEvent({ sourceRef: "pr-acme:repo:7" }),
+      step: makeStep(),
+      logger,
+    });
+
+    expect(result).toEqual({
+      acknowledged: false,
+      failureReason: "github_installation_unauthorized",
+    });
+    expect(assertWorkspaceBoundSpy).toHaveBeenCalledWith({
+      repo_url: "https://github.com/acme/repo",
+      github_installation_id: 99,
+    });
+    expect(anthropicCreateSpy).not.toHaveBeenCalled();
+    expect(createGitHubAppClientSpy).not.toHaveBeenCalled();
   });
 
   it("LEADER_CLASSES_DISABLED kill switch: configured class deadletters with leader_class_disabled, no Anthropic call", async () => {
@@ -1877,4 +1917,95 @@ describe("stop_reason other than end_turn/tool_use is terminal", () => {
     expect(JSON.stringify(deadletterCall())).not.toContain("SENTINEL");
     expect(JSON.stringify(deadletterCall())).toContain("stop_reason=unknown");
   });
+});
+
+describe("retired and unknown action classes fail closed (#14420)", () => {
+  it("fails closed with leader_class_disabled for retired security.cve_alert without Anthropic, Octokit, or BYOK calls", async () => {
+    const prevDisabled = process.env.LEADER_CLASSES_DISABLED;
+    delete process.env.LEADER_CLASSES_DISABLED;
+    try {
+      const { agentOnSpawnRequestedHandler } = await import(
+        "@/server/inngest/functions/agent-on-spawn-requested"
+      );
+      const step = makeStep();
+      const result = await agentOnSpawnRequestedHandler({
+        event: makeEvent({
+          sourceRef: "cve-GHSA-0000-0000-0001",
+          actionClass: "security.cve_alert",
+        }),
+        step,
+        logger,
+      });
+
+      expect(result).toEqual({
+        acknowledged: false,
+        failureReason: "leader_class_disabled",
+      });
+      expect(updateCalls).toContainEqual(
+        expect.objectContaining({
+          table: "action_sends",
+          patch: expect.objectContaining({ failure_reason: "leader_class_disabled" }),
+        }),
+      );
+      expect(deadletterTags()).toEqual({ reason: "leader_class_disabled" });
+      expect(deadletterCall()?.[0]).toMatchObject({
+        message: expect.stringContaining(
+          "no leader module for class security.cve_alert",
+        ),
+      });
+      expect(step.calls.map((c) => c.name)).not.toContain("turn-1-claude");
+      expect(anthropicCreateSpy).not.toHaveBeenCalled();
+      expect(createGitHubAppClientSpy).not.toHaveBeenCalled();
+      expect(requestSpy).not.toHaveBeenCalled();
+      expect(runWithByokLeaseSpy).not.toHaveBeenCalled();
+      expect(recordByokUseAndCheckCapSpy).not.toHaveBeenCalled();
+    } finally {
+      if (prevDisabled === undefined) {
+        delete process.env.LEADER_CLASSES_DISABLED;
+      } else {
+        process.env.LEADER_CLASSES_DISABLED = prevDisabled;
+      }
+    }
+  });
+
+  it.each(["toString", "constructor"])(
+    "fails closed with leader_class_disabled on Object.prototype key %s",
+    async (protoKey) => {
+      const prevDisabled = process.env.LEADER_CLASSES_DISABLED;
+      delete process.env.LEADER_CLASSES_DISABLED;
+      try {
+        const { agentOnSpawnRequestedHandler } = await import(
+          "@/server/inngest/functions/agent-on-spawn-requested"
+        );
+        const step = makeStep();
+        const result = await agentOnSpawnRequestedHandler({
+          event: makeEvent({
+            sourceRef: "pr-acme:repo:1",
+            actionClass: protoKey,
+          }),
+          step,
+          logger,
+        });
+
+        expect(result).toEqual({
+          acknowledged: false,
+          failureReason: "leader_class_disabled",
+        });
+        expect(deadletterTags()).toEqual({ reason: "leader_class_disabled" });
+        expect(deadletterCall()?.[0]).toMatchObject({
+          message: expect.stringContaining(
+            `no leader module for class ${protoKey}`,
+          ),
+        });
+        expect(anthropicCreateSpy).not.toHaveBeenCalled();
+        expect(runWithByokLeaseSpy).not.toHaveBeenCalled();
+      } finally {
+        if (prevDisabled === undefined) {
+          delete process.env.LEADER_CLASSES_DISABLED;
+        } else {
+          process.env.LEADER_CLASSES_DISABLED = prevDisabled;
+        }
+      }
+    },
+  );
 });

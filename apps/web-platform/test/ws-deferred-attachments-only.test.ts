@@ -45,6 +45,7 @@ const {
           execution_kind: "conversation",
           conversation_id: String(args?.p_conversation_id ?? "conv-1"),
           engine_id: "claude-code",
+          binding: null,
           auth_mode: "managed",
           adapter_version: "claude-code-v1",
           created_at: "2026-01-01T00:00:00.000Z",

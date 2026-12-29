@@ -54,8 +54,10 @@ the mechanism that closes this — and today it can only measure `workspaces_luk
 | hosts → Better Stack (heartbeats + Logs) | `luks-monitor.sh` + heartbeat curls | https, cert verification **on** | conforming |
 
 *In-transit cert-verification defeats (`rejectUnauthorized: false`, `sslmode=require`, `curl -k`,
-etc.) are scanned repo-wide by the Semgrep rules `soleur.tls-cert-verification-defeated` +
-`soleur.postgres-sslmode-unverified` (R6), not by this ledger. The known Supabase-pooler
+etc.) are matched by the Semgrep rules `soleur.tls-cert-verification-defeated` (JS/TS AST),
+`soleur.tls-cert-verification-defeated-text` (text shapes; split out by #13241) and
+`soleur.postgres-sslmode-unverified` (R6), not by this ledger. The review scan gate runs them
+on changed TS/JS/Python/Go files only: it sends `.sh` files to shellcheck, not semgrep (#8398). The known Supabase-pooler
 self-signed-chain dev-only exceptions live in `byok-*.tenant-isolation.test.ts`.*
 
 ## Claim-vs-reality (R5 — the join the incident lacked)

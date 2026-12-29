@@ -245,7 +245,7 @@ class Engine {
     this.child.stderr.on("data", (d) => (this.err += d));
     this.child.on("exit", (code, sig) => (this.exit = { code, sig }));
   }
-  async waitPrompt(timeoutMs = 90000) {
+  async waitPrompt(timeoutMs = 300000) {
     const t0 = Date.now();
     for (;;) {
       if (this.exit) return false;
@@ -254,7 +254,7 @@ class Engine {
         await sleep(150);
         if (this.out.length === n && strip(this.out).endsWith(REPL_PROMPT)) return true;
       }
-      if (Date.now() - t0 > timeoutMs) throw new Error(`no prompt within ${timeoutMs} ms`);
+      if (Date.now() - t0 > timeoutMs) throw new Error(`no prompt within ${timeoutMs} ms (stdout=${this.out.length}B tail=${JSON.stringify(strip(this.out).slice(-120))} stderr=${JSON.stringify(strip(this.err).slice(-120))} exit=${this.exit ? "yes" : "no"})`);
       await sleep(20);
     }
   }
@@ -349,7 +349,30 @@ async function runCases() {
     ver = JSON.parse(readFileSync(pkgPath, "utf8")).version;
   } catch { /* handled by the check */ }
   check(ver === pin, "installed @pen.dev/cli version equals the check_deps.sh pin", `installed=${ver || "unreadable"} pin=${pin}`);
-  // the engine's HTTP client is the lockfile-bumped dependency (pen-cli/package.json overrides); record what this run exercised
+  // The lockfile-bumped dependencies are part of the engine contract under test.
+  // Record every override's locked version population, including nested override keys
+  // (brace-expansion) and any same-major sibling copies; case 14 pins the install
+  // to this byte-identical lockfile, so this is evidence about the tree being exercised,
+  // not merely about package.json intent.
+  try {
+    const manifest = JSON.parse(readFileSync(join(penCliDir, "package.json"), "utf8"));
+    const lock = JSON.parse(readFileSync(join(penCliDir, "package-lock.json"), "utf8"));
+    const names = [];
+    for (const [name, value] of Object.entries(manifest.overrides ?? {})) {
+      if (typeof value === "string") names.push(name);
+      else if (value && typeof value === "object") names.push(...Object.keys(value));
+    }
+    for (const name of [...new Set(names)].sort()) {
+      const suffix = `node_modules/${name}`;
+      const versions = [...new Set(Object.entries(lock.packages ?? {})
+        .filter(([path, meta]) => path.includes("node_modules/") && (path === suffix || path.endsWith(`/${suffix}`)) && meta.version)
+        .map(([, meta]) => meta.version))].sort();
+      record(`${name} overridden version(s) in committed pen-cli lockfile`, versions.join(", ") || "absent");
+    }
+  } catch (err) {
+    record("overridden versions in committed pen-cli lockfile", `unreadable: ${err.message}`);
+  }
+  // Also record the resolved HTTP client in the installed engine tree itself.
   let undici = "unreadable";
   try {
     const nm = dirname(dirname(dirname(dirname(realpathSync(penBin)))));
@@ -623,6 +646,10 @@ let engineGuideNames = [];
   const dynImport = await pr('Print(typeof globalThis.__dyn==="undefined"?"never-settled":globalThis.__dyn)');
   record("dynamic import(\"node:fs\") inside the DSL", dynImport);
   check(!/^loaded/.test(dynImport), "dynamic import does not hand the DSL a loadable node:fs module", dynImport);
+  // Case 11 does not require two live engines. Concurrent engine startup is outside the
+  // contract this probe pins and was observed to stall with no stdout under host load;
+  // keep the path-probe child sequential so the probe measures the contract, not host contention.
+  await s.quit();
 
   // (c) path-taking host functions: Export reaches any path; image-fill urls read local files
   const docDir = join(workDir, "doc-pin");
@@ -729,7 +756,6 @@ let engineGuideNames = [];
   for (const k of Object.keys(PINNED)) {
     check(observed[k] === PINNED[k], `pinned engine behaviour: ${k}`, `observed=${observed[k]} pinned=${PINNED[k]}`);
   }
-  await s.quit();
   await p.quit();
 }
 
@@ -882,6 +908,7 @@ let engineGuideNames = [];
   const lockPath = join(penCliDir, "package-lock.json");
   copyFileSync(join(penCliDir, "package.json"), join(ci, "package.json"));
   copyFileSync(lockPath, join(ci, "package-lock.json"));
+  copyFileSync(join(penCliDir, ".npmrc"), join(ci, ".npmrc"));
   const lock = JSON.parse(readFileSync(lockPath, "utf8"));
   const withScripts = Object.entries(lock.packages ?? {}).filter(([, v]) => v.hasInstallScript).map(([k]) => k.replace(/^.*node_modules\//, ""));
   record("lockfile packages declaring an install script (skipped by --ignore-scripts)", withScripts.length ? withScripts.join(", ") : "none");

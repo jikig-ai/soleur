@@ -165,3 +165,31 @@ describe("client-observability stripPiiKeys", () => {
     expect(extra?.segment).toBe("kept");
   });
 });
+
+describe("a failure that is not an Error", () => {
+  // The shape of a database error. Its texts can hold a person's name, which no pattern recognises.
+  const databaseError = { name: "PostgrestError", code: "23505", status: 409, details: "Key (name)=(Jane Example) exists", message: "Jane Example", hint: "x" };
+
+  it.each([
+    ["reportSilentFallback", reportSilentFallback],
+    ["warnSilentFallback", warnSilentFallback],
+  ])("%s sends its code, name and status only", (_name, report) => {
+    report(databaseError, { feature: "test" });
+    expect(lastMessageExtra()?.err).toEqual({ name: "PostgrestError", code: "23505", status: 409 });
+  });
+
+  it("sends only the kind of a thrown text", () => {
+    reportSilentFallback("Jane Example.pdf", { feature: "test" });
+    expect(lastMessageExtra()).toEqual({ err: "string" });
+  });
+
+  it("leaves out a field that is not a short value", () => {
+    reportSilentFallback({ code: "x".repeat(65), name: { text: "Jane Example" }, status: 500 }, { feature: "test" });
+    expect(lastMessageExtra()?.err).toEqual({ status: 500 });
+  });
+
+  it.each([null, undefined, 7])("keeps %s as it is", (value) => {
+    reportSilentFallback(value, { feature: "test" });
+    expect(lastMessageExtra()).toEqual({ err: value });
+  });
+});

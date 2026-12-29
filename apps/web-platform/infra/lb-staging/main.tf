@@ -12,7 +12,7 @@
 # plan graders pin after.name/type/proxied, not just addresses. Reaching a managed
 # prod STATE address is impossible (disjoint key); reaching the zone is not.
 # Residuals after teardown: monitor/pool objects orphaned by a partial destroy are
-# NOT covered by the zone-clean curl — re-dispatch staging-teardown (idempotent) or
+# NOT covered by the zone-clean curl — re-dispatch staging-teardown (idempotent; all staging arms refused since #12983) or
 # sweep via CF API. data.hcloud_server.web_1 reads the name "soleur-web-platform"
 # (server.tf naming expression) — a web-1 rename/replace fails this root's plan
 # (fail-closed, intended).
@@ -28,12 +28,13 @@
 # `terraform-apply-web-platform-host` concurrency group because R2 has no state lock.
 
 terraform {
+  # #13199 P4: Soleur account (ADR-329 amendment)
   backend "s3" {
     bucket = "soleur-terraform-state"
     # A DISTINCT KEY, directory-shaped like the rung2-rehearsal precedent.
     key                         = "web-platform/lb-staging/terraform.tfstate"
     region                      = "auto"
-    endpoints                   = { s3 = "https://4d5ba6f096b2686fbdd404167dd4e125.r2.cloudflarestorage.com" }
+    endpoints                   = { s3 = "https://66d4f93f7397f196544e9fe84c3557c2.r2.cloudflarestorage.com" }
     skip_credentials_validation = true
     skip_requesting_account_id  = true
     skip_metadata_api_check     = true

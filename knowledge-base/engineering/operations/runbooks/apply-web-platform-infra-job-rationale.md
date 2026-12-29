@@ -366,6 +366,10 @@ later merge-to-main apply arms them. The Dispatch summary says so explicitly.
 
 ```
 
+### keyward B-2 steps (#13890)
+
+Same preconditions step, readback step and `timeout-minutes` 50 -> 105 as `git_data_host_replace` (see its "keyward B-2 steps" subsection). A birth enrolls a label for the first time, so the window it waits for is the first `prd` window (no `--expect-kek`).
+
 ## web_host_create
 
 See also: knowledge-base/engineering/operations/runbooks/web-host-birth.md
@@ -535,13 +539,15 @@ resource; it did not surface #7539, because a MISPLACED resource is
 declared and targeted -- just on the stage that cannot provision it.
 ```
 
-**The two `inngest_cutover_flip_silent_canary` `-target` lines are a throwaway (+1 pair, #12726).** They live only while
-the canary does (tracker #12878). This note sits here because the MAIN plan command is one backslash-continued line, and
-a `#` among its `-target` lines would break the command. The canary retirement PR deletes the canary blocks but keeps
-these two bare lines, and lists both addresses in the census `INTENDED_DESTROYS`, for its own destroying apply: a bare
-target on an address with no configuration is what plans the delete. The removal PR merges with its standalone
-`[ack-destroy]` line. After that apply, a follow-up removes the lines and both `INTENDED_DESTROYS` entries, as the egress
-canary's retirement did (#12268 kept its lines and added the entries, #12306 removed both).
+**The two `inngest_cutover_flip_silent_canary` `-target` lines outlived their pair by one apply (#12726, tracker #12878).**
+This note sits here because the MAIN plan command is one backslash-continued line, and a `#` among its `-target` lines
+would break the command. PR 13218 deleted the canary blocks and kept these two bare lines, with both addresses in the
+census `INTENDED_DESTROYS`, for its own destroying apply: a bare target on an address with no configuration is what plans
+the delete. It merged on 2026-12-02 with its standalone `[ack-destroy]` line, after the owner's typed go; its push apply
+(run 46827849223) destroyed exactly the two addresses, and the vendor reads on #12878 found them absent. The cleanup PR
+then removed the lines and both `INTENDED_DESTROYS` entries, as the egress canary's retirement did (#12268 kept its lines
+and added the entries, #12306 removed both). The pattern for the next retirement: never remove the lines or entries before
+the destroy is proven.
 
 ## Comment prose relocated from the apply step
 
@@ -633,6 +639,21 @@ which also shipped scripts/lint-workflow-errexit-capture.py so the class cannot
 recur silently. The broader `set … pipefail`-without-`-e` audit remains #7098.
 ```
 
+### Tunnel-create HALT text (relocated 2026-12-02, #13300, byte gate)
+
+The HALT (CTO ruling R2 on #13300; ADR-329 2026-12-02 amendment) prints one line. Its fuller first text, verbatim:
+
+```text
+A tunnel token reaches a host only through create-time user_data, so a new tunnel has no running connector, and its
+config moves deploy, ssh and registry onto it: the deploy webhook and CI SSH go dark.
+A planned create means state lost the tunnel entry (a restore of an older state, or the entry removed from state) or
+the account or zone ids moved. It is never a routine merge change.
+[ack-destroy] does NOT reach this HALT (a replace also trips resource_deletes, so acking an unrelated delete would ack
+the rebirth too).
+Remediation: do not apply. Compare terraform state list against tunnel.tf and escalate; a tunnel rebirth is a reviewed
+change that also delivers the new token to every host (ADR-329 Decision 5, ADR-304).
+```
+
 ## registry_luks_recut
 
 See also: knowledge-base/engineering/operations/runbooks/registry-luks-recut-6929.md
@@ -678,7 +699,7 @@ job, and `registry_store_restore`.
 side of the file. The per-merge `apply` job went 15 → 41 and gained a `notify-apply-failure`
 sibling at 5, so the routine-merge arm of this group now has a run-level worst case of
 preflight 1 + apply 41 + notify 5 = 47 min rather than 15 (as of 2026-10-22 apply is 53 and the sum 59 min:
-see the addendum under `## apply`). (`preflight` is chained by `needs:`
+see the addendum under `## apply`) (superseded 2026-12-09: 59 and 65, see the 2026-12-09 addendum; superseded 2026-12-13, #13782 D13: 61 and 67). (`preflight` is chained by `needs:`
 and was uncounted in the first version of this paragraph, which said 40 for what was then 41.)
 This job is dispatch-only and runs by deliberate action — but "deliberate" governs when a
 dispatch is ISSUED, not whether a merge apply is already in flight, and the measurement below
@@ -686,7 +707,7 @@ says it queues: over 80 completed runs of the shared group across 35 days the ov
 was {0 concurrent: 69, 1 concurrent: 11}, i.e. 11 of 80 runs DID queue. Observed queue depth
 never exceeded 1 and the longest run took 23.7 min. Priced consequence, because it lands on the
 dispatches issued during an outage: worst-case wait for an emergency dispatch stuck behind a
-routine merge apply moves from 16 min to 47 min (59 min since 2026-10-22), and this group covers `ci_ssh_token_replace`
+routine merge apply moves from 16 min to 47 min (59 min since 2026-10-22) (superseded 2026-12-09: 59 and 65, see the 2026-12-09 addendum; superseded 2026-12-13, #13782 D13: 61 and 67), and this group covers `ci_ssh_token_replace`
 — described in this same file as "the ONE arm that can run while the SSH bridge is dead".
 
 ### Retired job: `inngest_backstop_retire` (formerly `inngest_volume_recut`)
@@ -787,45 +808,13 @@ scope — the sourced git_data_host_replace_gate's luks_passphrase_touched backs
 The sourced git_data_host_replace_gate (no [ack-destroy] bypass) reads the STRUCTURED plan
 JSON and ABORTS unless the plan is EXACTLY this scoped recreate with the LUKS volume preserved.
 
-## ci_ssh_token_replace
+### keyward B-2 steps (#13890, ADR-341 amendment 2026-12-14)
 
-See also: knowledge-base/engineering/operations/runbooks/ci-ssh-token-replace.md
+The same additions sit in `git_data_host_create`; read this subsection for both jobs.
 
-── #7095: re-mint the CF Access ci_ssh service token ──────────────────────
-
-WHY THIS ARM EXISTS. On 2026-07-28 the ci_ssh Access service token was rotated
-out-of-band during incident response. Cloudflare never returns `client_secret`
-after creation, so `terraform plan` stayed clean while the credential was dead —
-and every remote write path to web-1 runs over the SSH bridge that authenticates
-with it. Production could not be redeployed for three days.
-
-The repair is `terraform apply -replace=` on ONE resource. Before this arm, no
-workflow could run a `-replace`, so the documented recovery was a laptop-local
-`terraform apply` outside CI — i.e. exactly the out-of-band infra step this repo's rules forbid
-(hr-all-infrastructure-provisioning-servers). This is the in-band replacement.
-
-WHY IT IS NARROW, not a general `-replace` input. A free-text `-replace` would let
-a typo destroy an hcloud_server, and the dispatch-input budget is near its 10-input
-cap. The -target set below is TWO addresses and is enumerated in full; the gate
-then re-reads the PLAN and refuses anything outside it. Membership is asserted
-against the plan, not against the flag list — a `-target` is transitive on
-dependencies, so the written flags are a request, never a proof of blast radius.
-
-WHY `.deploy` IS ABSENT AND MUST STAY ABSENT. The sibling
-`cloudflare_zero_trust_access_service_token.deploy` is the only OTHER remote write
-path to web-1. web-1 sits on a cx33, which has been out of stock in all six Hetzner
-datacenters — so the host cannot be replaced if it is stranded. Replacing both
-tokens in one apply means any failure between destroy and Doppler republish leaves
-an unreachable, unreplaceable host. `check-cloudflare-token-drift.test.sh` (W7)
-asserts no `-replace` in this repo ever names `.deploy`.
-
-NO `environment:` REVIEWER GATE, deliberately. This arm's purpose is to restore a
-DEAD control plane; gating recovery behind a reviewer click is how a three-day
-outage becomes a four-day one. It matches the `apply` job's posture (PR #4220
-removed that gate for the same reason). The authorization is the dispatch itself
-plus the typo-guard below, per hr-menu-option-ack-not-prod-write-auth. The
-workflow-level `concurrency:` group still serializes it against every other
-terraform apply, which is the property the lockless R2 backend actually needs.
+- **`Keyward preconditions (assets, B-3, pin, window)` step (T4, T5, PR-C1, PR-C8).** Sources `scripts/lib/git-data-keyward-preconditions.sh` and calls `kw_preconditions "$APPLY_TARGET"` after the plan and destroy-guard and before the boot-trail anchor, so the anchor is never stale; `timeout-minutes: 30` covers the 20-minute window poll. It is unconditional (no `if:`): the G5c census forbids `if:` on gate steps, so `plan_only` runs it too, where it runs every static check, reads `window-open` once, prints what it would decide and exits 0. Order is cheapest first and the window poll last, so a refusal never spends a single-use window: the pinned release assets and their sha256, then the B-3 check (the running web build must contain `apps/web-platform/server/git-data-availability.ts` and the Sentry rule `git-data-unavailable` must be live and enabled; the build-file arm, the `/health` arms and a missing, disabled or duplicated rule have no bypass, but a failed Sentry rule read is `b3_rule_unreadable`, which the override below bypasses, D-2), then the primary-IPv4 printout (a read-only Hetzner read of `hcloud_primary_ip.git_data_v4`, printed with the exact `keyward-window-line.ts` command at the `polling window-open` line; `verdict=pin_unreadable` if it cannot be read), then the window poll (`/v1/window-open?label=prd` every 15 s for up to 20 minutes, `verdict=no_window` on timeout; an override run reads it once, D-7). The pinned-asset check refuses `verdict=asset_missing`. The only bypass is `unpaired_replace=true` with an `unpaired_reason` that starts with `UNPAIRED-REPLACE:`, and it bypasses `no_window` and `b3_rule_unreadable` (D-2): it first sends the `keyward_unpaired_replace` audit to Sentry (`git-data-keyward-unpaired`) and Better Stack (tagged `b3_rule=unreadable` for the second bypass), writes `::error UNAUDITED` and proceeds if one sink fails (D-4 upholds D3a), and refuses `verdict=audit_unsent` when neither took it (no GitHub-issue sink: the job token is `contents: read` + `actions: read` only, decision-challenges D3a). The decisions live in the lib, driven by `tests/scripts/test-git-data-keyward-preconditions.sh`; the workflow holds a thin call. Inputs reach it only through `env:`.
+- **Keyward enroll readback step (T7, PR-D3).** `if: ${{ !cancelled() && steps.apply.outcome == 'success' }}`, after the boot poll. It sources `scripts/lib/keyward-enroll-readback.sh` and calls `keyward_enroll_readback_step prd "$SINCE"` with the boot anchor's epoch, reading the new host's `keyward_enroll_ok` row from Better Stack (field-scoped on stage, label and server id; anchored on the ingest clock) and printing the exact `ack-recovery` command. It returns 0 on every outcome: a missing or failed enroll leaves the host on the Doppler path, which still opens the volume, so it must not red a replace whose volume is mounted. `DOPPLER_TOKEN` is the same `prd_terraform` binding the boot poll uses.
+- **`timeout-minutes` 50 -> 105 (S19; re-priced in review, K2.6 and fix round 1).** The preconditions step is priced at its own 30-minute step cap (asset GETs, B-3, the 20-minute window poll and the audit) and the readback at its 600 s wall-clock deadline plus one 50 s read (11 minutes). The floor also counts the `Load the rotated git-data pin` step (its `REDEPLOY_TIMEOUT_S` of 1,200 s) and its 20 s server-id lookup, which the first floor left out. With the 27-minute boot poll, 10 minutes for plan and apply and 5 for the steps before plan, the floor is about 104. The window poll runs before the delete and the readback after pin-load, so neither adds downtime.
 
 ## registry_store_restore
 
@@ -1011,14 +1000,19 @@ the other.
 ## plan_only
 
 `plan_only` (boolean dispatch input, default false) is the incident-recovery REHEARSAL
-arm, honoured by `web_host_replace` and `git_data_host_replace`. It runs the credential
-load, `terraform init`, `terraform plan` and the path's own gate, then stops.
+arm, honoured by `web_host_replace`, `git_data_host_replace`, `bastion_host_replace` and
+`inngest_host_replace` (#13360). It runs the credential load, `terraform init`, `terraform plan` and
+the path's own gate, then stops. A rehearsal of `inngest-host-replace` still types
+`confirm=REPLACE-INNGEST-HOST` (the confirm step is unconditional) and prints the live id and the
+exact real-dispatch command; see `inngest-server.md`, "Pre-destroy interlocks and the rehearsal".
 
 Three properties make it safe to add to a destructive job, and the census asserts all
 three:
 
 1. It only ever SKIPS steps. Every mutating step from the boot-trail anchor onward carries
-   `inputs.plan_only != true`, so a true value can make the job do less and never more.
+   `inputs.plan_only != true`, so a true value can make the job do less and never more. On
+   `inngest-host-replace` it also lets an interlock REFUSAL (never an instrument fault) reach the
+   read-only report; no mutating step runs.
 2. The set of guarded steps is DERIVED from the mutating set, not hand-kept -- a newly
    added apply step with no guard is red.
 3. Input validation, the typo-guard and the environment gate are UNCONDITIONAL, so
@@ -1181,8 +1175,8 @@ Kill switch: include `[skip-web-platform-apply]` on its own line in the merge
 commit message to skip auto-apply for that merge. Any-commit reach (CTO-ruled
 2026-11-09): the token counts on its own line in ANY of the push's commit
 messages, not only the tip — a merge-queue coalesce cannot bury it. A
-wrongly-suppressed apply is recoverable via the `manual-rerun` dispatch (on
-dispatch `head_commit` is absent so the token cannot arm). Note the carrier is
+wrongly-suppressed apply is recoverable only through § Re-running in
+`apply-web-platform-infra-red-run.md` (on dispatch `head_commit` is absent so the token cannot arm). Note the carrier is
 the whole message: a bare token line inside a code fence DOES fire (only
 `>`-quoted lines and mid-line text are protected by the own-line anchor).
 
@@ -1193,13 +1187,88 @@ an ack authored for one commit's destroys arms every destroy in the same
 coalesced push — merge-queue reviewers are the control for that, and the ack's
 own warning already scopes it to "the WHOLE intended change".
 
+Enqueue read for an `[ack-destroy]` PR: list EVERY merge-queue entry, not only the head
+(`gh api graphql` on `repository.mergeQueue(branch:"main").entries(first:100)` with `totalCount`
+and `pageInfo{hasNextPage}`; the list is complete only when `hasNextPage` is false and the nodes
+read equal `totalCount`), and for each one read its commit messages for either token on its own
+line and its files for the push paths. A page cap can cut either list short: treat an entry whose
+`files` or `commits` page reports `hasNextPage`, or whose nodes read fall short of `changedFiles`
+or `commits.totalCount`, as qualifying. A sibling carrying `[skip-web-platform-apply]` in the
+same group suppresses the whole apply, acked destroy included; one carrying its own deletes rides
+the ack. If any entry AHEAD of yours qualifies, dequeue yours (`dequeuePullRequest`). Its landing is not enough to
+re-arm: your apply plans the whole of `main`, so a delete that was refused, skipped or displaced is still pending, and
+your ack would release it.
+
+**Why:** #12878 — the read for #13218 checked one of three entries
+and missed #13208, which carried push paths and the skip token; caught only by a later re-read.
+
+Before you enqueue or re-arm any acked PR, read the newest push run on `main` of every ack-reading workflow whose push
+paths your PR touches (the four are listed below). It must have finished with its `apply` job at `success`. Read the job,
+not the run: a run suppressed by a skip token is green with `apply` skipped. If it is still running, wait and read again.
+A later dispatch from `main` whose `apply` job succeeded also counts.
+
+If it finished and the job is not at `success`, do not enqueue: a destroy may be pending.
+
+- Web-platform: § Re-running in `apply-web-platform-infra-red-run.md` is the only way to a new apply. Treat a run that a
+  skip token suppressed as evicted, but its cause is cleared only when the owner has decided on the change it held back:
+  any new apply releases that change.
+- Sentry, GitHub, rundevoo: follow the failure issue if the run filed one. Otherwise clear the cause, land a PR without an
+  ack on a push path of that workflow, and read its run: it succeeds, or it stops at the destroy guard and shows what is
+  pending (Sentry and rundevoo: already in the destroy check on the PR). If a skip token held a change back, the owner
+  decides on that change first, because that apply releases it.
+- Web-platform apply: never ack while a reboot-forcing update or a host retirement is on its drift list and not marked
+  "will not run". The exception below does not cover it.
+
+Only exception: the owner's go for your PR names every pending destroy, replacement and nested removal.
+
+- Web-platform: your PR is the one fix PR of § Re-running, and the names are those on its drift list not marked "will not
+  run".
+- The other three: the names match the count in the error line of the newest push run, or of the destroy check on the PR
+  without an ack. The list under that line can leave out replacements and nested removals. If you cannot name them all,
+  stop.
+
+An entry that joins BEHIND an acked PR: what decides is whether it can share your push. Keep your place, and
+record the read, when all three hold on a live read:
+(1) `mergeQueue.configuration` reads `maximumEntriesToBuild` 1 and `mergingStrategy` `ALLGREEN`;
+(2) the entry's `position` is after yours and its `state` is `QUEUED`;
+(3) no run is queued, pending, waiting or in progress in the concurrency group `terraform-apply-web-platform-host`:
+`apply-web-platform-infra.yml`, `apply-deploy-pipeline-fix.yml`, `cf-lb-overlay.yml`, `inngest-provision-rehearsal.yml`,
+`inngest-key-rotate.yml` and `key-rotate.yml` (current list:
+`git grep -l 'group: terraform-apply-web-platform-host' .github/workflows`).
+
+If (3) fails, dequeue yours and wait for the group to be idle, whatever the other two say. If (1) or (2) fails and the
+entry qualifies, dequeue yours. Here "qualifies" covers the push paths of every workflow that reads the ack:
+`apply-web-platform-infra.yml`, `apply-sentry-infra.yml`, `apply-github-infra.yml` and `apply-rundevoo-infra.yml`. Each
+reads `[ack-destroy]` from every commit of the push, so a separate Terraform root and state is no protection.
+`maximumEntriesToMerge` 3 does not change the rule: with one build at a time the later entry gets no checks until yours
+has landed, so it cannot be in your group.
+
+After the merge, check two things:
+
+- The push carried one commit. If it carried more, do not cancel a running apply. Read the destroy list of every apply the
+  push started, and report to the owner any destroy that the go did not name.
+- Your apply is in progress, not pending. An idle group normally lets it start at once, but if your PR also touches a push
+  path of `apply-deploy-pipeline-fix.yml` (for example `server.tf`), that run usually goes first and yours waits. While it
+  is pending, a later push can displace it: merge and dispatch nothing into the group, and watch until it starts. Read it to
+  the end. If it is displaced or fails, take the route for a run not at `success` above (web-platform: never the Re-run
+  button). Check first whether the destroy happened: read the run's apply step, or read the resource itself. If it did, the
+  next PR carries no ack. If it did not, the destroy is still pending and later applies stop at the destroy guard.
+  Web-platform: the fix PR carries the ack again. GitHub and rundevoo: the PR without an ack goes first, and the count in
+  its refusal is what the acked PR's go must match. Sentry: follow its failure issue; if the run filed none, do as for
+  GitHub and rundevoo.
+
+**Why:** #14562 — #14613 joined behind it twice. Measured 2026-12-24: all 606 pushes to `main` from 2026-11-10 to that
+reading carried one commit (build limit 1 since 2026-11-09, `58b1bdb77a`); the nine two-commit pushes of that quarter
+date from when the limit was 2.
+
 Residual (both tokens): `event.commits` is capped at 20 entries, so a token
 older than the window in a giant coalesced push still misses — fail-OPEN for
 the skip (the apply runs), fail-CLOSED for the ack (the apply refuses; re-merge
 carrying the token inside the window, or run the supervised apply).
 
 Manual escape hatch: `workflow_dispatch` is kept for re-runs after a transient
-failure or for ad-hoc applies (still target-scoped to the allow-list below).
+failure or for ad-hoc applies (still target-scoped to the allow-list below),
+only through § Re-running in `apply-web-platform-infra-red-run.md`.
 
 Untrusted-input handling: HEAD_MSG and REASON are routed through env vars
 (never interpolated directly into `run:` blocks) per the github.blog
@@ -1224,7 +1293,8 @@ workflow-injection guidance. All action references are SHA-pinned.
 
     HISTORICAL FIGURES BELOW (2026-08-20): the derivation that follows is kept as the record of how the terms were
     chosen. The numbers it ends on (six arms, 2020 < 2100 < 2460, a 47-minute mutex) are superseded by the
-    `### Addendum — 2026-10-22 (#10455)` at the end of this section (eight arms, 2790 < 2820 < 3180, a 59-minute mutex).
+    `### Addendum — 2026-10-22 (#10455)` at the end of this section (eight arms, 2790 < 2820 < 3180, a 59-minute mutex)
+    (superseded 2026-12-09: 59 and 65, see the 2026-12-09 addendum; superseded 2026-12-13, #13782 D13: 61 and 67).
 
     The replacement is a two-part inequality, every term measured or derived from the shipped
     script, and both asserted by the `the ARM gate's deadlines fit its job` describe in
@@ -1289,6 +1359,29 @@ notify-apply-failure 5 = 59 min, so the worst-case wait for an emergency dispatc
 (it was 47 in the 2026-08-20 accounting above). The sweep step keeps its 3 min ceiling: it covers one re-PATCH per call site (8 × 15 s)
 plus the 30 s mint = 150 s, with 30 s of slack inside the 210 s post-gate term.
 
+> **Addendum 2026-12-09 (#12867 J-a).** The generated bridge (jump up-check with retries, forwards, logins before NAT)
+> has a worst case of about 330 s (superseded 2026-12-09, fix round 4: about 343 s of bounded terms, derived in the
+> paragraph below), against about 75 s before; the measured 111 s pre-gate maximum predates it. The bridge
+> step now carries `timeout-minutes: 6`, and its full 360 s is a separate term of (2), on top of the measured maximum:
+> 3540 − 2820 = 720 ≥ 111 + 360 + 210 = 681, slack 39 s. The job goes from 53 to 59 min and the mutex sum from 59 to
+> 65 min, so an emergency dispatch behind a merge apply can now wait up to 65 minutes. The paragraphs above are left as
+> written. `terraform-target-parity.test.ts` reads the bridge cap live (`bridgeStepCapS`). The `soleur:postmerge`
+> watch bound below moves from about 65 to about 75 minutes, so it stays above both the 59-minute job and the 65-minute
+> mutex (verification pass 2026-12-09). (Superseded 2026-12-09, fix round 4: the queue wait and the run add up, they
+> are not two ceilings; the bound and its reasoning are stated once, in `soleur:postmerge` Phase 5.7 step 2.)
+>
+> **Fix round 4, 2026-12-09: the bridge's worst case, term by term.** Summed from the bounds in
+> `.github/actions/cf-tunnel-ssh-bridge/action.yml` and `scripts/lib/jump-dial.sh`, for a healthy push apply (holder
+> web-1, two web hosts, the jump up-check succeeding on its 6th attempt): 5 failed dials x 30 s + 5 sleeps x 10 s + the
+> final dial (about 205 s), the listener wait 15 s, the forward pid wait 5 s, the web-2 banner read about 18 s, two
+> logins x 30 s = 60 s, and the token-liveness check's 2 curls x 20 s = 40 s. That is about 343 s against the step's
+> 360 s cap (17 s of slack). Three terms are outside that sum: the cloudflared download (bounded since fix round 4 by
+> `curl --max-time 45`, one attempt, no retries), and the Doppler reads and the one `terraform console` read, which have
+> no bound of their own. No ladder change (ruled in fix round
+> 4): the consequence is stated instead. A bridge that hits every bounded worst case plus a slow download exceeds 360 s
+> and is killed as a step timeout before the plan runs. Nothing is applied, and the red names the step, not a cause;
+> re-run once, then read the `jump_up attempt=` lines for which term ran long.
+
 WHY 300 s AND NOT `period + grace − 40` FOR THE NEW ARMS. The sibling formula would give 900 + 1800 − 40 = 2660 s per host, about 90
 minutes of worst-case wall clock in every merge's ARM step whenever no beat can land. 300 s stays far inside the first absence alert
 (2700 s). The cost is that arming is PROBABILISTIC: the synthetic's cadence is 900 s (start-based, plus `RandomizedDelaySec` jitter,
@@ -1302,7 +1395,66 @@ that stays paused is NOT watched by a post-merge check (none exists). The nets a
 Decision record: ADR-079 addendum 2026-10-22.
 
 The `soleur:postmerge` bound for watching this workflow moved with it: it must stay above the 53-minute job ceiling (about 65 minutes
-with queueing), because a bound below the ceiling reads a healthy slow run as "not delivered".
+with queueing), because a bound below the ceiling reads a healthy slow run as "not delivered". (superseded 2026-12-09: 59 and 65, see the 2026-12-09 addendum; superseded 2026-12-13, #13782 D13: 61 and 67; the watch bound
+and its reasoning now live only in `soleur:postmerge` Phase 5.7 step 2).
+
+Bridge-apply refusals (#13737, ruling E1, 2026-12-09; reshaped by #12867 J-a): the `Terraform apply (SSH-provisioned resources,
+over the bridge)` step runs outside the per-merge `tfplan` and its destroy guard; since J-a it plans its own targets into
+`ssh-stage.tfplan`, grades that saved plan with the C2 gate (`ci_key_rotation_gate`, `ci_key_rotation_bound`) and applies exactly
+that file. C2 grades only the CI-key rotation and bastion deletes; the web host stays bounded by the main plan running first. Its
+refusals (exported `TF_*`/`TERRAFORM_CONFIG` names outside the allow-set, auto-loaded tfvars/override
+files, a dirty infra dir, a `*.tf` not in the commit (untracked or git-ignored), assume-unchanged/skip-worktree flags, a non-default
+workspace) live in `tests/scripts/lib/apply-refusals.sh` (extracted 2026-12-10 from two byte-identical inline copies, #13826
+byte budget; CTO ruling A). Both steps `source` it as their first command after `set -euo pipefail`: sourced, not run with
+`bash`, so its `exit 1` stops the step and the step gets the `tf_redact_random_ids` it sources last. If the step fails on
+the `source` line itself (`No such file or directory`), nothing was written: follow `apply-web-platform-infra-red-run.md`
+§ Re-running before merging anything. The restore PR is its one fix PR, and that PR's merge, under the owner's typed go,
+is what starts the apply (the script is in the workflow's `on.push.paths`). Do not press Re-run, which replays the broken
+commit. The same error printed from inside `apply-refusals.sh` names the file it sources last,
+`tests/scripts/lib/tf-redact-random-ids.sh`, which is NOT in `on.push.paths`: its restore starts no apply, so § Re-running
+is the only route. It runs no
+Terraform except the read-only `terraform workspace show` and writes nothing. The first call, at the top of the main
+`Terraform apply` step before its C2 bound and the graded apply, is the one that prevents a half-apply (nothing rotates when it
+refuses; ruling E1: refuse before any apply writes); the bridge step's call is a recheck ahead of its plan. A C2 ABORT in the
+bridge step comes after the main apply has written: a half-apply, recovered by its own `::error::` remedy
+(`tests/scripts/lib/jump-holder-gate.sh`), not this paragraph's. A failed git or terraform READ in
+the script refuses with its own message pointing to the Re-running section of `apply-web-platform-infra-red-run.md`: the
+read failed, so the check it feeds did not run. Every other file-class refusal says the same
+commit replays on a re-run, so the fix is a PR; until it merges, each PR merged before it carries `[skip-web-platform-apply]` as a
+body line of one of its commits (the fix PR does not), which skips that merge's apply and does not perform it. Deliveries wait for
+the fix PR's merge. `terraform-target-parity.test.ts` pins the script line for line (APPLY_PRELUDE) and the call line in both
+steps (APPLY_CALL; the main step is APPLY_CALL then MAIN_GATE_TAIL then the apply, nothing after), runs the script through that
+call, and also pins the bridge plan's flags and `terraform_data` targets, the bridge apply's exact
+arguments (the saved plan, nothing else), the C2 gate lines between them (BRIDGE_GATE) and at the main step's tail, the words of the bridge plan,
+bridge apply and every graded apply line (each right after `ci_key_rotation_bound tfplan || exit 1`, one per job), the apply job's
+key set, env and runner, and the workflow's keys, env names and INFRA_DIR value. C2's placement and blocking grammar is owned by
+`tests/scripts/test-jump-holder-gate.sh`; the parity test's BRIDGE_GATE and MAIN_GATE_TAIL deliberately freeze J-a's in-step
+shape, so a change to a J-a call line edits both suites.
+
+### Addendum — 2026-12-13 (#14073)
+
+#13782 D13 (review round Q7) added a pre-ARM term. After its first deploy-status 200, the `Verify tunnel ingress origins`
+step waits 60 s for the connector to pick up the config push, then makes 3 more deploy-status reads 10 s apart, each
+bounded by the probe's `curl --max-time 15`: 60 + 2 × 10 + 3 × 15 = 125 s. The 111 s pre-gate maximum was measured before
+D13 existed, so the 125 s is a separate term of (2), as the bridge cap is:
+
+      (2) job_timeout − arm_step_timeout ≥ max(pre-gate) + D13 pickup wait + bridge step cap + post-gate budget
+          → 3660 − 2820 = 840 ≥ 111 + 125 + 360 + 210 = 806                          ✓ slack 34 s
+
+At the old 59 minutes, (2) read 720 < 806, so the job goes from 59 to 61 minutes. Term (1) and the ARM step's 47 minutes
+do not change. The mutex sum is now preflight 1 + apply 61 + notify-apply-failure 5 = 67 min, so the worst-case apply-lock
+hold, and the wait for an emergency dispatch issued behind a merge apply, goes from 65 to 67 minutes.
+`terraform-target-parity.test.ts` parses the three numbers out of `verify-tunnel-ingress-origin.sh` (`d13PickupWaitS`:
+the `sleep` before the post-pickup loop, the loop's interval and read count, and the one `--max-time` in
+`deploy_status_probe`), so changing any of them moves the ladder. A conditional wait was rejected (it needs a new pre-apply
+read that fails open exactly when it matters). The paragraphs above are left as written.
+
+The `soleur:postmerge` watch bound for this workflow moves with the job: Phase 5.7 step 2, the one statement of that
+bound, now reads "about 72 min from its start (job `timeout-minutes` 61 + notify 5 + margin)".
+
+### keyward B-2: the git-data primary IPv4 (#13890, T4, PR-D2)
+
+`-target=hcloud_primary_ip.git_data_v4` joins the per-merge allow-list. The resource has no `assignee_id`, so creating it cannot pull `hcloud_server.git_data` into a per-merge plan; the server takes it only in the next `git-data-host-replace` workflow run. The step summary prints `git_data_primary_ipv4` (or `unreadable`) so the address keyward's `prd` window pins is in the run record before the first replace. Cost: about EUR 0.50 a month from the merge apply (`knowledge-base/operations/expenses.md`).
 
 ## registry-host scoped -replace
 
@@ -1466,7 +1618,7 @@ The safe resolution is to skip THAT merge's apply and let the supervised operato
 
 **HCL evaluates `file()` at plan-time regardless of `-target=`** — the userdata render must parse even for scoped targets.
 
-**INHERITED-`done` PREFLIGHT (#8252, 2026-09-17).** A replace of this host strands the scheduler when `INNGEST_CUTOVER_FLIP` is `done` (the root-disk marker is destroyed, the Doppler flag is not). This step does not block that; it makes the recovery known BEFORE the outage. It does FAIL CLOSED when it cannot measure (empty token, blind instrument, failed read of a present key): a skipped guard is not a cleared one (#9927). Rationale, the rc-capture reasoning and the non-`done` stranding values live in runbook inngest-server.md, inherited-done section; the token is inngest-flip-read-token.tf.
+**INHERITED-`done` PREFLIGHT (#8252, 2026-09-17).** A replace of this host strands the scheduler when `INNGEST_CUTOVER_FLIP` is `done` (the root-disk marker is destroyed, the Doppler flag is not). This step does not block that; it makes the recovery known BEFORE the outage. It does FAIL CLOSED when it cannot measure (empty token, blind instrument, failed read of a present key): a skipped guard is not a cleared one (#9927). Rationale, the rc-capture reasoning and the non-`done` stranding values live in runbook inngest-server.md, inherited-done section. The token is declared in inngest-flip-read-token.tf and reaches this job from Tier B: the `Load infra credentials (tiered)` step delivers `DOPPLER_TOKEN_INNGEST_FLIP_READ` from `soleur-infra-privileged/prd` because the job sets `inngest-flip-read-token: true` (#12158 PR 2). No step may bind that name in `env:`, because a binding, even an empty one, would shadow the delivered value.
 
 **Pre-destroy user_data size gate (CTO N9).** On the first replace after the flip-token split both token keys are unknown at plan time, so the user_data length precondition is deferred to APPLY (after the destroy). This offline step is the only pre-destroy size gate; see runbooks/inngest-server.md.
 
@@ -1488,4 +1640,140 @@ The safe resolution is to skip THAT merge's apply and let the supervised operato
 
 **`timeout 90` per read** keeps one stalled Doppler API call from eating the whole window — a timeout surfaces as rc=124 via doppler, counted as a non-verdict read. **`env -u` strips the reader's override seams:** `doppler run` injects EVERY key of prd_terraform into the env, and `INNGEST_STATE_QUERY` / `INNGEST_PROBE_ROW_LIB` / `INNGEST_STATE_SINCE` can substitute a fabricated row source for the real query — a green without a row. The gate's green must be exactly as trustworthy as the config it reads, so the seams cannot arrive through it.
 
-**PUBLIC-SDK-URL confirm gate (#10538, CTO rulings D2 and fix-round F1, PR #12737).** The step right after checkout, before any credential loads and with no `if:`, runs `tests/scripts/lib/inngest-public-sdk-url-confirm.sh PUBLIC-SDK-URL`, which refuses unless `confirm` is exactly that token. The `inngest_host` (birth) job runs the same script with its own token, `PUBLIC-SDK-URL-BIRTH` (distinct, so a birth token never authorizes this destroy). Since #12737 the host's `--sdk-url` is the public serve URL (`https://app.soleur.ai/api/inngest`), and that value reaches a host through this replace, a fresh birth (the disaster-recovery row "server absent" in `inngest-server.md`), or a local untargeted `terraform apply` (the OPERATOR_APPLIED_EXCLUSIONS break-glass that the HALT messages print, for example the pinned-image chain or `luks_key_touched=1`): `hcloud_server.inngest` has no `ignore_changes = [user_data]`, so a full apply plans its replace. That third path has no gate. While #12742 is open, read that apply's plan first and abort, or add `-target`s that exclude `hcloud_server.inngest`, if it replaces the Inngest host. Until #12742 item 1 lands, the replace carries three known risks: (1) the registry persists in Postgres across a replace, so a failing public poll most likely shows a stale non-zero `registry_fns` that the registry-empty alert cannot see; (2) the first sync after boot can double-fire functions (#7228); (3) the stale private-URL app row keeps being polled over plaintext. The token is a typo-guard, not the authorization: the `infra-privileged` environment and the replace gate are. It does not read the live Cloudflare mode (CTO fix-round F2): the #12742 item-1 PR must replace the script with a fail-closed live-mode preflight in the same PR, never delete it bare. Pinned by B10 in `plugins/soleur/test/terraform-target-parity.test.ts`, which also sweeps every copy-paste dispatch recipe for its token.
+<!-- lint-infra-ignore start: describes the pre-existing OPERATOR_APPLIED_EXCLUSIONS break-glass (a local untargeted apply the HALT messages print); owner-reserved recovery, not a prescribed agent step -->
+**Strict-SSL preflight (#12742 item 1; CTO rulings 4, 6 and 10, 2026-11-17; review rulings R1 to R6, 2026-11-18).** The step immediately after `Load infra credentials (tiered)` and before `Terraform init`, with no `if:`, runs `tests/scripts/lib/inngest-public-sdk-url-preflight.sh`; the `inngest_host` (birth) job runs the same step in the same slot. It execs `plugins/soleur/scripts/cloudflare-readonly.sh config-entrypoint` under `doppler run` and judges the wrapper's per-rule projection; the pass predicate, the exact `doppler run` line and the residuals are written once, in that script's header. Every refusal prints one `::error::[<tag>]` line naming #12742 and never a token, ref or body (the remedy per tag is the refusal-tag table in `inngest-server.md`). The protected property: no terraform step runs unless the live read passed, and the step sits before `Extract backend credentials` adds more secret material (ruling 6). The old #10538 step sat before any credential loaded; a live read needs the credential, so that property is gone by design. The replace job refuses unless `inputs.confirm == REPLACE-INNGEST-HOST` (R5), in its own `Validate typed confirm (inngest-host-replace)` step placed before `Load infra credentials (tiered)`, so a typo loads no Tier-B secret: a typo-guard on the destructive target, not authorization, matching the other destroying targets; the birth takes no token, and the `confirm` input stays for the other targets (ruling 10). The preflight is not the authorization either: `infra-privileged` has no reviewers (main-only), so the owner's go before the dispatch is. Since #12737 the host's `--sdk-url` is the public serve URL (`https://app.soleur.ai/api/inngest`), and that value reaches a host through this replace, a fresh birth (the disaster-recovery row "server absent" in `inngest-server.md`), or a local untargeted `terraform apply` (the OPERATOR_APPLIED_EXCLUSIONS break-glass that the HALT messages print, for example the pinned-image chain or `luks_key_touched=1`): `hcloud_server.inngest` has no `ignore_changes = [user_data]`, so a full apply plans its replace. That third path has no gate: run the "Read it yourself first" pair in `inngest-server.md` before it and abort on a refusal, or add `-target`s that exclude `hcloud_server.inngest`. A replace still carries all three known risks: (1) a stale non-zero `registry_fns` hiding a failing poll; (2) the first sync after boot can double-fire functions (#7228); (3) a stale private-URL app row can keep being polled over plaintext. Since probe_schema=10, (1) and (3) are readable in the probe row (`sdk_sync`, and `sdk_app_url`'s per-app entries) once a schema-10 host serves; neither pages (deferred, #12742 ruling 3). Pinned by B10 in `plugins/soleur/test/terraform-target-parity.test.ts`, which also requires every copy-paste replace recipe to carry `-f confirm=REPLACE-INNGEST-HOST` and every birth recipe to carry no `confirm=`.
+<!-- lint-infra-ignore end -->
+
+**Pre-destroy interlocks, id-pin and the shared liveness gate (#10544, #13204, #13360, #13535, #13663; ADR-100 addendum 2026-12-08).** `Pre-destroy interlocks (#10544, #13204, #13535, #13663)` runs after the inherited-`done` step and before `Terraform init`, with no `if:` (census G5c), and calls `tests/scripts/lib/inngest-replace-preflight.sh all`; under `plan_only` its refusals print as warnings only when `INNGEST_PREFLIGHT_REHEARSAL` is exactly `true` on a `workflow_dispatch`, the git-data precedent. The plan step re-runs `scope --plan` (under `plan_only` it carries only a recorded `scope=refused:` verdict on to the report) and calls `inngest_replace_identity` before the apply; the apply step re-reads the live server with `inngest_replace_recheck` first. The two inline steps that resolved the new iid and polled for the first probe row now live in `tests/scripts/lib/inngest-first-probe-gate.sh`; the replace step keeps its name, and the `inngest_host` birth job calls the same script after its apply (so its timeout is 40, like this job's) and runs `scope` after its strict-SSL preflight. Refusal tags and remedies: `inngest-server.md`.
+
+## workspaces_luks_recut
+
+*(Relocated 2026-11-19 from the job's header comment, #12866, byte gate. On 2026-12-12, #8385 slice 3 / #13782 extracted the retired job body to the reusable callee `.github/workflows/workspaces-luks-recut.yml` (`on: workflow_call` only), leaving a thin caller in `apply-web-platform-infra.yml` that retains `concurrency: web-1-swap` and explicit named secrets; Guard 3 in `tests/scripts/test-workspaces-luks-recut-gate.sh` pins the split wiring. The job remains HARD-RETIRED by #6604 step 7: its first step exits 1 on every dispatch. This is its design as it stood.)*
+
+Selected by `-f apply_target=workspaces-luks-recut` (#6855, #6812). A scoped `terraform -replace=hcloud_volume.workspaces_luks` (+ its attachment) that DESTROYS the dead-man-orphaned LUKS volume (Hetzner id 106406962, already crypto_LUKS, holding the operator-ACCEPTED-discarded 2026-07-20 27-min window) and creates a genuinely RAW replacement with the SAME name — so the existing cutover resolves the new device by name (workspaces-luks-cutover.yml queries the Hetzner API `?name=soleur-web-platform-data-luks`), hits the raw→luksFormat arm, and copies from the then-serving plaintext /mnt/data. UNLIKE workspaces-luks-cutover (an ADDITIVE first provision, un-gated), THIS is DESTRUCTIVE on sole-copy data, so it carries an `environment:` reviewer gate — the sole human authorization (DP-11 F8) — plus a typed confirm token. The passphrase is REUSED (never re-minted); the sourced workspaces_luks_recut_gate ABORTS unless the plan is EXACTLY {volume REPLACE + attachment CREATE} with the then-serving plaintext volume/attachment + web-1 + passphrase all untouched. NO [ack-destroy] bypass. Zero downtime (then): /mnt/data served from the untouched /dev/sdb throughout; attach/detach is a hot Hetzner-API operation.
+
+## web_host_key
+
+*(Relocated 2026-11-28 from the `workflow_dispatch.inputs` comment block, #12879, byte gate; ADR-231 2026-11-28 addendum. The workflow keeps the first line and a pointer here.)*
+
+For apply_target=web-host-create and web-host-replace (#6730, #6969). The var.web_hosts key
+of the host to birth or replace (both jobs refuse web-1 by name). Ignored by every other
+target.
+
+UNTRUSTED BY POSTURE, not by threat model: only someone who can already dispatch this
+workflow can set it, but it is interpolated into `-target=` arguments and a shell
+environment, so it is validated against ^web-[0-9]{1,2}$ and routed exclusively through
+env: (never `${{ }}` inside a run: body). The regex is the injection guard; the
+var.web_hosts membership check downstream is the correctness guard; the sourced birth
+gate comparing the PLANNED create address to this key is the guard that actually
+protects production. Three layers because a typo here births the wrong host.
+
+## image_tag
+
+*(Relocated 2026-11-28 from the `workflow_dispatch.inputs` comment block, #12879, byte gate; ADR-231 2026-11-28 addendum. The workflow keeps the first line and a pointer here.)*
+
+For apply_target=web-host-create and web-host-replace (#6730, #6969). Overrides the pin
+source when web-1's /health cannot be read (the fleet is down; web-1 itself is refused by
+both jobs, so it is never the host being born or replaced), or when the host must boot a
+release other than the running one. Name a released version whose baked host-scripts match the commit you are
+applying (the coherence preflight refuses one whose do not); during an outage prefer the last known-good release. The
+preflight compares the baked host-scripts hash only, so it does not catch a bad app build. If a bad release also
+changed host-scripts, the preflight refuses the last known-good release too (its baked host-scripts no longer match
+main): revert the bad commit on main (or re-release from a fixed main), then dispatch. A web-1 birth would have to read
+web-1's own /health to pick its tag, which is circular (#6964); the birth gate refuses web-1, so the /health read only
+ever pins a host other than the one serving it. Not a safety weakening: the value still passes the
+strict-semver guard, still resolves to an immutable digest, and still faces the coherence
+preflight. What it removes is the requirement that a HEALTHY SIBLING exist, a precondition the safety argument never
+needed. Same env:-routed, shape-validated handling as web_host_key.
+
+*(Relocated 2026-12-10 from the web-host-create pin step's run comment, #13826 byte budget; the workflow keeps one line
+pointing here.)* The /health read fails when the fleet is down (the birth gate refuses web-1 by name, so web-1 is never
+the host being born; #6964); `image_tag` is the explicit override for that case.
+
+The coherence preflight call in both jobs starts `env -u HOST_SCRIPTS_SEED_DIR` (#13737): the seed variable's name
+cannot reach the preflight from step, job or `$GITHUB_ENV` env. A `$GITHUB_ENV` `BASH_ENV` or `DOCKER_*` still can:
+the #13829 residual. *(Relocated 2026-12-10 from the two preflight steps' comments, #13826 byte budget.)*
+
+## expected_luks_volume_id
+
+*(Relocated 2026-11-28 from the `workflow_dispatch.inputs` comment block, #12879, byte gate; ADR-231 2026-11-28 addendum. The workflow keeps the first line and a pointer here.)*
+
+For apply_target=workspaces-luks-recut ONLY. The Hetzner id of the ORPHANED LUKS volume the
+operator intends to destroy (read it from the incident / the latest terraform-drift run's
+`hcloud_volume.workspaces_luks: Refreshing state... [id=...]` line). The recut gate PINS the
+replaced volume's before.id to this value, so a state-corruption that mapped the
+workspaces_luks ADDRESS onto the LIVE volume's physical id cannot silently destroy live data
+(user-impact-reviewer P2, #6855). Ignored by every other target.
+
+## expected_registry_store_volume_id
+
+*(Relocated 2026-11-28 from the `workflow_dispatch.inputs` comment block, #12879, byte gate; ADR-231 2026-11-28 addendum. The workflow keeps the first line and a pointer here.)*
+
+For apply_target=registry-luks-recut ONLY (#6929). The Hetzner id of the CURRENT zot store
+volume the operator intends to destroy. Distinctly named from expected_luks_volume_id
+(which is the WORKSPACES volume) — sharing one id input across two targets would make the
+wrong-volume mis-dispatch a typo rather than an impossibility.
+
+PROVENANCE — read it from the Hetzner API, NOT from a drift run's log:
+
+```text
+  printf 'Authorization: Bearer %s' "$HCLOUD_TOKEN" | curl -s -H @- \
+    'https://api.hetzner.cloud/v1/volumes?name=soleur-registry-store' | jq -r '.volumes[0].id'
+```
+
+scheduled-terraform-drift.yml captures its plan into a command substitution, so the
+`Refreshing state... [id=...]` line NEVER reaches the step log; `gh run view` shows only
+the drift verdict. The API read is one bounded command and is independent of the
+terraform state the id-pin exists to guard.
+
+## manual-rerun
+
+*(Relocated 2026-11-28 from the `workflow_dispatch.inputs` comment block, #12879, byte gate; ADR-231 2026-11-28 addendum. The workflow keeps the first line and a pointer here.)*
+
+`manual-rerun` (default) preserves the historical escape-hatch behavior EXACTLY
+— the `apply` job's allow-list re-run. Every other value selects a dedicated,
+MUTUALLY-EXCLUSIVE dispatch job (see each job's `if:`), so a dispatch runs
+exactly one apply path. Post-merge trigger (menu ack, not a prod-write authored
+by a non-technical user — `hr-menu-option-ack-not-prod-write-auth`):
+
+```text
+  gh workflow run apply-web-platform-infra.yml -f apply_target=<target> -f reason='...'
+```
+
+The `warm-standby` and `web-2-recreate` targets were REMOVED 2026-07-20 (#6575)
+after web-2 was retired 2026-07-17 (#6538). Both hard-`-target`ed addresses that
+no longer exist, so neither could run to completion; the runbook surfaces that told
+operators to dispatch them were rewritten or superseded in the same change (the
+host_creates HALT below, scheduled-inngest-health.yml, the stock-preflight tine, and
+knowledge-base/engineering/operations/runbooks/ -- see web-host-birth.md). The web-host
+birth path those targets did NOT provide is `web-host-create` below (#6730, ADR-145):
+generic over var.web_hosts keys rather than hardcoded to web-2, and a purely additive
++create rather than a -replace of a host that must already exist.
+
+## apply_target field label
+
+*(Relocated 2026-11-28 from the `workflow_dispatch.inputs` comment block, #12879, byte gate; ADR-231 2026-11-28 addendum. The workflow keeps the first line and a pointer here.)*
+
+Rendered as the FIELD LABEL above the dropdown — the last thing a non-technical operator
+reads before firing a destructive apply. Kept as a short pointer at the runbooks: the
+previous form was 1574 characters on ONE physical line, which no one reads and whose
+every edit produced an unreviewable whole-line diff. (Evidence that it went unread: its
+registry-region-migrate clause carried the "re-fills from GHCR" wording corrected
+elsewhere in this very change.) Per-target detail now lives in each job's header
+comment and in knowledge-base/engineering/operations/runbooks/.
+
+## F8 connector guards
+
+*(Written 2026-12-10 for #12867 C-a, #13894 review ruling E; byte gate, ADR-231 2026-11-28 addendum. The workflow carries one header pointer here instead of a comment on each guarded apply.)*
+
+Every saved-plan apply step in this workflow runs
+`bash tests/scripts/lib/bastion-host-replace-gate.sh connector-guard-plan <plan> || exit 1` before
+`terraform apply`. The guard refuses a plan that deletes the host of the only live tunnel connector, and
+reads nothing unless the plan deletes a bastion or web server. Its sent-id read (`conns[].client_id`
+matched against the infra-only `bastion-identity` Sentry project) needs `SENTRY_ACTIONS_RO_TOKEN`, so
+the steps that run it carry that secret; a step without it fails closed when a delete is planned while
+exactly one connector is live.
+
+The web-host replace job also runs Guard 4 (`connector-guard "${WEB_HOST_KEY}" -`) as a command, not
+sourced: see the library's `bastion_connector_guard_live` header (`HCLOUD_TOKEN` is exported in that
+step).

@@ -30,6 +30,12 @@ import {
 import { activeLegacySessionCount } from "./agent-session-registry";
 import { startQuietWindowReporter } from "./quiet-window";
 import { startProxyListenerReporter } from "./proxy-listener-status";
+import { hostIdentityBootReport, isProdHostRun } from "./host-identity";
+import {
+  formatWorktreeLeaseCensusLine,
+  readWorktreeLeaseCensus,
+  releaseAllHeldLeases,
+} from "./worktree-write-lease";
 // feat-open-web-egress (#9534) — the orphan-forwarder reaper runs at BOOT,
 // not lazily on first dispatch (getSoleurGoRunner): a dispatcher restart
 // leaves the previous generation's forwarders reparented to init with live
@@ -43,13 +49,12 @@ import { startProxyListenerReporter } from "./proxy-listener-status";
 // dispatcher's live tokens.
 import { reapOrphanEgressForwarders } from "./egress-forwarder";
 import { handleConversationMessages } from "./api-messages";
-import { releaseAllHeldLeases } from "./worktree-write-lease";
 import { createChildLogger } from "./logger";
 import { installCrashHandlers } from "./crash-handlers";
 import { verifyPluginMountOnce } from "./plugin-mount-check";
 import { assertSingleReplicaInvariant } from "./single-replica-assertion";
 import { emitTeamWorkspaceInviteBootBreadcrumb } from "./team-workspace-boot";
-import { logGitDataHostKeyPinAtStartup } from "./git-data-replication";
+import { failWaitingSavesForShutdown, logGitDataHostKeyPinAtStartup } from "./git-data-replication";
 import { startSupabaseEdgeWarmer } from "./supabase-edge-warmer";
 import {
   buildHealthResponse,
@@ -64,9 +69,14 @@ import {
 import { hasProxyMarkers, isLoopbackHost } from "./loopback";
 import { verifyC4RenderSandboxOnce } from "./c4-render";
 import { verifyAgentSandboxHardening } from "./agent-runner-sandbox-config";
+import { startModelRelayAtBoot } from "./model-relay";
 import { verifyOuterWrapInterpose } from "./agent-runner-query-options";
 import { verifyOuterWrapRealizedIsolation } from "./agent-outer-wrap";
+import { verifyBrokerMirrorBootPosture } from "./credential-broker/b1-seam";
 import { startWatchdogDispatchClock } from "./watchdog-dispatch-clock";
+import { startWorkspaceTreeErasureReconciler } from "./workspace-tree-erasure-reconciler";
+import { startWorkspaceTreeOrphanSweep } from "./workspace-tree-orphan-sweep";
+import { startDsarExportTempReaper, stopDsarExportTempReaper } from "./dsar-workspace-source";
 // NOTE: do NOT statically import "@/server/inngest/client" here — it throws at
 // module-load when INNGEST_SIGNING_KEY is unset (client.ts), which would crash
 // the server at startup in environments without Inngest configured (e2e CI,
@@ -81,12 +91,36 @@ import { reportSilentFallback } from "@/server/observability";
 
 const log = createChildLogger("startup");
 
+/**
+ * #14696 — see `failWaitingSavesForShutdown`. The count is logged even at 0, so "none waiting" reads differently from
+ * "never reached". It leaves out the saves the drain below starts (#14713): 0 does not mean that nothing was lost.
+ */
+function recordUnpushedSaves(): void {
+  const count = failWaitingSavesForShutdown();
+  log.warn(
+    { feature: "git-data-replication", op: "git-data-shutdown-waiting-saves", count },
+    "git-data saves not pushed yet at shutdown",
+  );
+}
+
 // #5417 — attribute crash-driven restarts. Installed at module scope (before any
 // async server setup that could itself throw) so a fatal at any point is
 // captured to Sentry and turned into a clean process.exit(1) restart instead of
 // an un-attributable churn. sentry.server.config.ts disables Sentry's auto
 // OnUncaughtException/OnUnhandledRejection integrations so these report once.
-installCrashHandlers();
+installCrashHandlers({ onFatal: recordUnpushedSaves });
+
+// #14404 (CTO T43): OPENCODE_BROKER_ENCRYPTION_KEY belongs EXCLUSIVELY to the
+// sibling `soleur-opencode-broker` container (UID 1002:1002). Fail closed at
+// boot if it ever appears in the app container environment.
+if (
+  typeof process.env.OPENCODE_BROKER_ENCRYPTION_KEY === "string" &&
+  process.env.OPENCODE_BROKER_ENCRYPTION_KEY.trim().length > 0
+) {
+  throw new Error(
+    "FATAL: OPENCODE_BROKER_ENCRYPTION_KEY must never be present in soleur-web-platform environment (CTO T43)",
+  );
+}
 
 // #12289 — read the relay hello keys (current and the verify-only slot, ADR-323 Decision 9) into module memory and
 // delete both from process.env NOW, before the server can spawn any child process (a child spawned with the
@@ -100,6 +134,7 @@ const handle = app.getRequestHandler();
 
 app.prepare().then(() => {
   assertSingleReplicaInvariant();
+  const relayStarted = startModelRelayAtBoot();
   verifyPluginMountOnce();
   // #5966 — one-shot boot-time deep-readiness mirror. verifyPluginMountOnce
   // above checks the PLUGIN mount, not /workspaces; this covers the host-local
@@ -239,15 +274,37 @@ app.prepare().then(() => {
   // .unref() already prevents shutdown blocking (see startCcIdleReaper).
   const ccIdleReaperTimer = startCcIdleReaper();
 
-  // #8211 quiet-window — the counts-only live agent-session read. One fixed-
-  // grammar line per minute per host (agent_sessions_live= ... new_sessions_paused=),
-  // read from Better Stack by host_name because web-2 has no SSH ingress. Counts
-  // and one bit only; unref'd and fenced, so it cannot block shutdown or crash.
+  // #12910 + Vehicle #3 (Ref #14081) — which id the worktree write-lease places this
+  // host under: one closed-grammar boot line (enums + boot_id + numeric server_id),
+  // plus a Sentry event when the PROD container fell back off its verified var.web_hosts
+  // key. Computed once here and shared with `startQuietWindowReporter` so the lease
+  // census joins the exact boot report without a second call.
+  const boot = hostIdentityBootReport();
+  log.warn(
+    { source: boot.source, bootId: boot.bootId, serverId: boot.numericServerId },
+    boot.line,
+  );
+  if (boot.reportFallback) {
+    reportSilentFallback(null, {
+      feature: "host_identity",
+      op: "resolveHostId.key-fallback",
+      message: `${boot.line}: lease placement id is not the verified var.web_hosts key`,
+      tags: { source: boot.source },
+      extra: { source: boot.source },
+    });
+  }
+
+  // #8211 / Vehicle #3 quiet-window — counts-only live agent-session read plus
+  // prod-gated `worktree_lease_census` line joined to `host_identity` boot report.
+  // Fixed-grammar pino WARN (`level >= 40`) per minute per host, unref'd and fenced.
   const quietWindowReporterTimer = startQuietWindowReporter({
     readCounts: () => ({
       ccQueries: activeCcQueryCount(),
       legacySessions: activeLegacySessionCount(),
     }),
+    readLeaseCensus: isProdHostRun() ? () => readWorktreeLeaseCensus() : undefined,
+    formatLeaseCensusLine: formatWorktreeLeaseCensusLine,
+    hostBootReport: boot,
   });
 
   // #12167 — the relay reports its OWN bind: one fixed-grammar warn-level line per
@@ -265,6 +322,18 @@ app.prepare().then(() => {
   // host (NODE_ENV=production + SOLEUR_HOST_ID); the interval is unref'd, and
   // every tick is fenced so it can never take this process down.
   const watchdogClock = startWatchdogDispatchClock();
+
+  // ── #13364 per-host Art. 17 loops (start) ──────────────────────────────────────────────────
+  // The workspace-tree erasure reconciler (one tick at boot, then every 5 min) and the
+  // report-only orphan sweep (10 min after boot, then every 6 h) run on EVERY web host; each
+  // gates itself on describeHostIdentity().source === "web-host-key" (the deploy canary and an
+  // unkeyed first-boot container work on nothing). Both unref'd and fenced; stopped on SIGTERM.
+  // The #13366 DSAR export temp-dir reaper (every 1 h, removes `.dsar-export-*` dirs older than 2 h) is a
+  // per-host loop of the same kind and gates itself the same way. Further per-host loops start here.
+  const workspaceTreeErasureReconciler = startWorkspaceTreeErasureReconciler();
+  const workspaceTreeOrphanSweep = startWorkspaceTreeOrphanSweep();
+  startDsarExportTempReaper();
+  // ── #13364 per-host Art. 17 loops (end) ────────────────────────────────────────────────────
 
   // Self-arm the one-time #4650 monitor-close oneshot (#4654). boot == deploy
   // (web-platform-release.yml restarts the container on every apps/web-platform/**
@@ -385,11 +454,11 @@ app.prepare().then(() => {
             extra: { err: String(err) },
           }),
         );
-      // #8752: the Agent SDK sandbox's hardening pair (bwrap PATH shim +
+      // #8752: the Agent SDK sandbox's hardening pair (enforced bwrap shim +
       // committed nested-userns filter artifact) is measured once here —
       // report-only like the C4 probe; it never gates a deploy.
       void Promise.resolve()
-        .then(verifyAgentSandboxHardening)
+        .then(() => verifyAgentSandboxHardening())
         .catch((err) =>
           reportSilentFallback(null, {
             feature: "agent-sandbox",
@@ -401,8 +470,9 @@ app.prepare().then(() => {
       // #5863: the outer-wrap interpose is installed ONLY when the rollout
       // flag is on — a flag-on-but-unwired build would silently run the CLI
       // unwrapped (the file-tool tier exposed). Same report-only fork.
-      void Promise.resolve()
-        .then(verifyOuterWrapInterpose)
+      // It builds real session options, which need the relay; one that did not start has reported itself.
+      void relayStarted
+        .then((up) => (up ? verifyOuterWrapInterpose() : undefined))
         .catch((err) =>
           reportSilentFallback(null, {
             feature: "agent-sandbox",
@@ -425,6 +495,20 @@ app.prepare().then(() => {
             feature: "agent-sandbox",
             op: "outer-wrap-realized-probe",
             message: "agent sandbox outer-wrap realized probe threw",
+            extra: { err: String(err) },
+          }),
+        );
+      // #13946 CPO P6-a / CTO-2 limb (1): if the broker env mirror is 1 while no
+      // Flagsmith client is configured, emit reportBrokerFlagUnreadable("fell-back", true)
+      // at boot so Sentry pages immediately instead of waiting for a live dispatch.
+      // Report-only and non-throwing; /health stays untouched.
+      void Promise.resolve()
+        .then(verifyBrokerMirrorBootPosture)
+        .catch((err) =>
+          reportSilentFallback(null, {
+            feature: "egress-chain",
+            op: "broker-mirror-boot-selfprobe",
+            message: "broker mirror boot self-probe threw",
             extra: { err: String(err) },
           }),
         );
@@ -459,6 +543,13 @@ app.prepare().then(() => {
     // #8495 — stop the watchdog dispatch clock (synchronous; an in-flight tick is
     // bounded at 90 s and the other web host covers its slot).
     watchdogClock.stop();
+    // ── #13364 per-host Art. 17 loops: stop (an in-flight tick finishes on its own; nothing awaits it)
+    workspaceTreeErasureReconciler.stop();
+    workspaceTreeOrphanSweep.stop();
+    stopDsarExportTempReaper();
+    // ── #13364 per-host Art. 17 loops: stop (end)
+
+    recordUnpushedSaves(); // before anything below can end the process
 
     // Abort all active agent sessions first — stops API credit consumption
     // and triggers the catch block which updates conversation status to "failed".
@@ -500,6 +591,15 @@ app.prepare().then(() => {
       if (client.readyState === WebSocket.OPEN) {
         client.close(WS_CLOSE_CODES.SERVER_GOING_AWAY, "Server shutting down");
       }
+    }
+
+    // Stage 3 KB semantic (#13311, CTO T2-r): abort background indexing, close active
+    // SQLite handles, clear vectorMatrixLru, and dispose ONNX embedder within 2s bound.
+    try {
+      const { disposeHostedKbSemanticRuntime } = await import("./kb-semantic-service");
+      await disposeHostedKbSemanticRuntime();
+    } catch {
+      // Never block graceful shutdown.
     }
 
     await Sentry.flush(2_000);

@@ -8,6 +8,7 @@ import { KeyboardShortcutsToggle } from "./keyboard-shortcuts-toggle";
 import type { WorkspaceIdentity } from "@/server/workspace-identity-resolver";
 import { AgentEngineSettings } from "./agent-engine-settings";
 import { describeCredentialBasis } from "@/lib/credential-basis";
+import type { HeldRouteState } from "@/lib/kb-sync-held-copy";
 
 interface SettingsContentProps {
   userEmail: string;
@@ -18,6 +19,8 @@ interface SettingsContentProps {
   repoStatus: RepoStatus;
   repoLastSyncedAt: string | null;
   needsReconnect: boolean;
+  /** #14429 — `ready` workspace whose stored customer installation is unbound. */
+  connectionNotEligible?: boolean;
   /**
    * feat-operator-cc-oauth — operator+kill-switch gated; surfaces the
    * subscription-token toggle in the key form. Default false (non-operator).
@@ -39,6 +42,10 @@ interface SettingsContentProps {
    * the controls don't render (e.g. an unresolvable workspace).
    */
   workspaceIdentity?: WorkspaceIdentity | null;
+  /** #12714 — `workspaces.kb_sync_held_files` (display-only; null = nothing shown). */
+  heldFiles?: number | null;
+  /** #12714 — the viewer's publish-route predicate result; omitted = "unknown" (transient copy). */
+  heldRoute?: HeldRouteState;
 }
 
 function formatDate(iso: string): string {
@@ -61,11 +68,14 @@ export function SettingsContent({
   repoStatus,
   repoLastSyncedAt,
   needsReconnect,
+  connectionNotEligible = false,
   canUseOauthCredential = false,
   hasOauthToken = false,
   oauthInEffect = false,
   oauthTokenSavedAt = null,
   workspaceIdentity = null,
+  heldFiles = null,
+  heldRoute = "unknown",
 }: SettingsContentProps) {
   // Computed ONCE and passed to KeyRotationForm (null iff no token stored), so
   // the status line and the remove-token confirm dialog cannot disagree.
@@ -119,11 +129,25 @@ export function SettingsContent({
         repoStatus={repoStatus}
         repoLastSyncedAt={repoLastSyncedAt}
         needsReconnect={needsReconnect}
+        connectionNotEligible={connectionNotEligible}
         // ADR-044 PR-1 (FR3): members of a team workspace see the read-only
         // connection summary (no connect/disconnect). Solo users (no identity,
         // or owner of their own workspace) keep the full controls.
         isOwner={workspaceIdentity?.isOwner ?? true}
         ownerLabel={workspaceIdentity?.organizationName ?? null}
+        heldFiles={heldFiles}
+        heldRoute={heldRoute}
+        // #12704 V10: the held notice's audience is "unknown" when the identity did not resolve or the owner check failed;
+        // the controls keep their own rule (out of scope, V10): `isOwner ?? true` applies only when the identity is null; a
+        // failed owner check resolves `isOwner` false (fail closed, workspace-identity-resolver), so an Owner whose check
+        // failed sees the read-only card. Never the notice's rule.
+        heldAudience={
+          !workspaceIdentity || workspaceIdentity.ownerCheck === "unknown"
+            ? "unknown"
+            : workspaceIdentity.ownerCheck === "owner"
+              ? "owner"
+              : "member"
+        }
       />
 
       {/* API Key Section */}

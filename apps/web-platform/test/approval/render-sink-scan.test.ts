@@ -15,7 +15,7 @@
  *   - any file named `*.test.*` or `*.spec.*` (or under `__tests__`) beneath a scan root: the filter drops it, so a production
  *     module that carries such an infix and is imported from server code is unscanned;
  *   - everything outside the five roots: `scripts/`, `infra/`, `e2e/`, `public/`, and the root-level files (`middleware.ts`,
- *     `instrumentation.ts`, `sentry.*.config.ts`);
+ *     `instrumentation.ts`, `instrumentation-client.ts`, `sentry.*.config.ts`);
  *   - a computed-name access (`R["render" + "ApprovalView"]`, `a["send" + "ToClient"]`) and a dynamic `import(expr)` with a
  *     non-literal specifier (including a template with a substitution), `require.resolve`, `createRequire(...)(...)`.
  */
@@ -285,7 +285,7 @@ describe("the scan covers the tree (instrument controls)", () => {
   });
 
   it("finds the definition and every allowed caller (a path typo that walks zero files fails here)", () => {
-    for (const f of ["server/approval/render.ts", "server/approval/view-model.ts", "server/approval/gate-flow.ts", "server/approval/reattach.ts"]) {
+    for (const f of ["server/approval/render.ts", "server/approval/view-model.ts", "server/approval/gate-flow.ts", "server/approval/reattach.ts", "server/approval/vend-card-emit.ts"]) {
       expect(files, f).toContain(f);
     }
   });
@@ -297,11 +297,12 @@ describe("renderApprovalView: callers are exactly the allowed ones", () => {
       .flatMap((c) => c.hits.filter((h) => h.kind === "id" && h.role === role).map(() => c.file))
       .reduce<Record<string, number>>((acc, f) => ({ ...acc, [f]: (acc[f] ?? 0) + 1 }), {});
 
-  it("calls: view-model.ts 1, gate-flow.ts 1, reattach.ts 1, and nothing else", () => {
+  it("calls: view-model.ts 1, gate-flow.ts 1, reattach.ts 1, vend-card-emit.ts 1, and nothing else", () => {
     expect(idHits("call")).toEqual({
       "server/approval/view-model.ts": 1,
       "server/approval/gate-flow.ts": 1,
       "server/approval/reattach.ts": 1,
+      "server/approval/vend-card-emit.ts": 1,
     });
   });
 
@@ -309,8 +310,13 @@ describe("renderApprovalView: callers are exactly the allowed ones", () => {
     expect(idHits("definition")).toEqual({ "server/approval/render.ts": 1 });
   });
 
-  it("imports of the name: exactly the three callers", () => {
-    expect(Object.keys(idHits("import")).sort()).toEqual(["server/approval/gate-flow.ts", "server/approval/reattach.ts", "server/approval/view-model.ts"]);
+  it("imports of the name: exactly the four callers", () => {
+    expect(Object.keys(idHits("import")).sort()).toEqual([
+      "server/approval/gate-flow.ts",
+      "server/approval/reattach.ts",
+      "server/approval/vend-card-emit.ts",
+      "server/approval/view-model.ts",
+    ]);
   });
 
   it("no alias, re-export, namespace use or bare reference anywhere (the red unclassified bucket is empty)", () => {
@@ -319,11 +325,12 @@ describe("renderApprovalView: callers are exactly the allowed ones", () => {
     expect(idHits("other")).toEqual({});
   });
 
-  it("direct value importers of server/approval/render are exactly the known four-module set", () => {
+  it("direct value importers of server/approval/render are exactly the known five-module set", () => {
     expect(importers(RENDER, VALUE_EDGE_ROLES)).toEqual([
       "server/approval/gate-flow.ts",
       "server/approval/inbox-enrich.ts",
       "server/approval/reattach.ts",
+      "server/approval/vend-card-emit.ts",
       "server/approval/view-model.ts",
     ].sort());
   });
@@ -362,6 +369,15 @@ describe("the send census itself (inline sources: every shape that could hide a 
     expect(frames(`a.sendToClient(u, { [k]: "approval_request" });`)).toEqual(["?"]);
     expect(frames(`a.sendToClient(u, { type: KIND });`)).toEqual(["?"]);
     expect(frames(`a.sendToClient(u, { type });`)).toEqual(["?"]);
+  });
+
+  it("a call to the one frame builder is an approval_request frame only through the bare name with one object-literal argument", () => {
+    expect(frames(`a.sendToClient(a.userId, approvalRequestFrame({ approvalId: id }));`)).toEqual([REQ]);
+    expect(frames(`a.sendToClient(a.userId, approvalRequestFrame({ ...base }) as WSMessage);`)).toEqual([REQ]);
+    expect(frames(`a.sendToClient(u, x.approvalRequestFrame({ approvalId: id }));`)).toEqual(["?"]);
+    expect(frames(`a.sendToClient(u, approvalRequestFrame(input));`)).toEqual(["?"]);
+    expect(frames(`a.sendToClient(u, approvalRequestFrame({ a }, extra));`)).toEqual(["?"]);
+    expect(frames(`const b = approvalRequestFrame; a.sendToClient(u, b({ a }));`)).toEqual(["?"]);
   });
 
   it("a conditional spread of keyless object literals (the real requester spread) does not blur the type", () => {
@@ -433,22 +449,39 @@ describe("the send census itself (inline sources: every shape that could hide a 
 describe("the emit sites of an approval_request frame", () => {
   const serverFiles = files.filter((f) => f.startsWith("server/"));
 
-  it("under server/, exactly gate-flow.ts and reattach.ts build an object literal with that type (any quote style, key style or wrapping)", () => {
+  it("under server/, exactly card-frame.ts builds an object literal with that type (any quote style, key style or wrapping)", () => {
     const emitters = serverFiles.map((f) => [f, frameLiterals(source(f), f, "approval_request").length] as const).filter(([, n]) => n > 0);
-    expect(emitters).toEqual([
-      ["server/approval/gate-flow.ts", 1],
-      ["server/approval/reattach.ts", 1],
-    ]);
+    // CTO F16: the one builder. gate-flow.ts and reattach.ts reach the wire only through it (pinned below).
+    expect(emitters).toEqual([["server/approval/card-frame.ts", 1]]);
   });
 
   it("the string literal approval_request appears in exactly these server files (a frame built from a constant or a variable still shows up here)", () => {
     const where = serverFiles.map((f) => [f, stringLiteralSites(source(f), f, "approval_request").length] as const).filter(([, n]) => n > 0);
-    // gate-flow.ts and reattach.ts: the two frames. inbox-enrich.ts: the table name. ws-handler.ts: the message-type dispatch, a consumer.
+    // card-frame.ts: the one frame and its type (`Extract<WSMessage, { type: "approval_request" }>`). inbox-enrich.ts: the
+    // table name. vend-gate.ts: the table name of the decide gate's two-column pre-read (#11637 PR-3b2, AC-B16; CTO Phase 8
+    // fork A), never a frame. ws-handler.ts: the message-type dispatch, a consumer.
     expect(where).toEqual([
-      ["server/approval/gate-flow.ts", 1],
+      ["server/approval/card-frame.ts", 2],
       ["server/approval/inbox-enrich.ts", 1],
-      ["server/approval/reattach.ts", 1],
+      ["server/approval/vend-gate.ts", 1],
       ["server/ws-handler.ts", 1],
+    ]);
+  });
+
+  it("the builder is called from exactly gate-flow.ts, reattach.ts, and vend-card-emit.ts, once each, and named nowhere else under server/ except its definition", () => {
+    const callers = serverFiles.map((f) => [f, callSites(source(f), f, "approvalRequestFrame").length] as const).filter(([, n]) => n > 0);
+    expect(callers).toEqual([
+      ["server/approval/gate-flow.ts", 1],
+      ["server/approval/reattach.ts", 1],
+      ["server/approval/vend-card-emit.ts", 1],
+    ]);
+    const mentions = serverFiles.map((f) => [f, sinkCensus(source(f), f, "approvalRequestFrame").refs] as const).filter(([, n]) => n > 0);
+    // A ref is any non-call mention: the definition and the three imports. An alias or a pass-through would add one.
+    expect(mentions).toEqual([
+      ["server/approval/card-frame.ts", 1],
+      ["server/approval/gate-flow.ts", 1],
+      ["server/approval/reattach.ts", 1],
+      ["server/approval/vend-card-emit.ts", 1],
     ]);
   });
 });
@@ -457,7 +490,8 @@ describe("the first send goes to the proposing session user", () => {
   const GATE = "server/approval/gate-flow.ts";
   const gate = source(GATE);
   const gateSinks = sinkCensus(gate, GATE, "sendToClient");
-  const sends = callSites(gate, GATE, "sendToClient").filter((c) => c.args[1]?.props.type === '"approval_request"');
+  // The card frame is built by the one builder (CTO F16), so its keys are the builder call's object-literal argument.
+  const sends = callSites(gate, GATE, "approvalRequestFrame");
 
   it("gate-flow.ts: every sendToClient mention is a direct call with a literal frame, one approval_status and exactly ONE approval_request, both to a.userId", () => {
     expect(gateSinks.refs).toBe(0);
@@ -470,7 +504,7 @@ describe("the first send goes to the proposing session user", () => {
 
   it("that frame's requester key is the literal REQUESTER_SELF behind isVerifiedRequester, appended after agentWaiting", () => {
     expect(sends).toHaveLength(1);
-    const props = Object.keys(sends[0].args[1].props);
+    const props = Object.keys(sends[0].args[0].props);
     // The conditional spread is not a named property: the last named key is agentWaiting, and the spread follows it.
     expect(props.at(-1)).toBe("agentWaiting");
     expect(gate).toMatch(/\.\.\.\(isSelf\s*\?\s*\{\s*requester:\s*REQUESTER_SELF\s*\}\s*:\s*\{\}\)/);
@@ -484,6 +518,25 @@ describe("the first send goes to the proposing session user", () => {
     expect(c.declarations).toBe(1);
     expect(c.calls.map((x) => [x.frame, x.target, x.via])).toEqual([["approval_request", "a.userId", "direct"]]);
   });
+
+  it("vend-card-emit.ts: every sendToClient mention is a direct call with a literal frame, one approval_request and one approval_status, both to a.userId, with agentWaiting: false and REQUESTER_SELF behind isVerifiedRequester", () => {
+    const VEND_EMIT = "server/approval/vend-card-emit.ts";
+    const src = source(VEND_EMIT);
+    const c = sinkCensus(src, VEND_EMIT, "sendToClient");
+    expect(c.refs).toBe(0);
+    expect(c.declarations).toBe(2);
+    expect(c.calls.map((x) => [x.frame, x.target, x.via])).toEqual([
+      ["approval_request", "a.userId", "direct"],
+      ["approval_status", "a.userId", "direct"],
+    ]);
+    const vendSends = callSites(src, VEND_EMIT, "approvalRequestFrame");
+    expect(vendSends).toHaveLength(1);
+    const props = Object.keys(vendSends[0].args[0].props);
+    expect(props.at(-1)).toBe("agentWaiting");
+    expect(vendSends[0].args[0].props.agentWaiting).toBe("false");
+    expect(src).toMatch(/\.\.\.\(isSelf\s*\?\s*\{\s*requester:\s*REQUESTER_SELF\s*\}\s*:\s*\{\}\)/);
+    expect(callSites(src, VEND_EMIT, "isVerifiedRequester")).toHaveLength(1);
+  });
 });
 
 describe("reattach.ts: the redaction gate is structural", () => {
@@ -495,7 +548,11 @@ describe("reattach.ts: the redaction gate is structural", () => {
       (src.match(/const\s+mayView\s*=\s*canSeeAction\(\s*a\.userId\s*,\s*viewerRole\s*===\s*"owner"\s*,\s*approval\.requested_by_user_id\s*\)/g) ?? []).length,
     ).toBe(1);
     expect((src.match(/toolName:\s*mayView\s*\?\s*approval\.tool_name\s*:\s*"redacted",/g) ?? []).length).toBe(1);
-    expect((src.match(/view:\s*mayView\s*\?\s*renderApprovalView\(action\)\s*:\s*null,/g) ?? []).length).toBe(1);
+    // #13872 (T28): built just before the send, in its own try; the frame carries that one value and nothing else assigns it.
+    expect((src.match(/\bview\s*=\s*mayView\s*\?\s*renderApprovalView\(action\)\s*:\s*null;/g) ?? []).length).toBe(1);
+    expect((src.match(/\bview\s*=(?!=)/g) ?? []).length).toBe(1);
+    expect((src.match(/^\s*view,$/gm) ?? []).length).toBe(1);
+    expect(stripComments(src)).not.toMatch(/\bview:(?!\s*ApprovalView \| null;)/);
   });
 
   it("exactly one canSeeAction( call with exactly those arguments, and one renderApprovalView( call, the latter after the former", () => {
@@ -508,7 +565,7 @@ describe("reattach.ts: the redaction gate is structural", () => {
   });
 
   it("the call text is never in a comment of a scanned file (a comment would make the structural count lie)", () => {
-    for (const f of [FILE, "server/approval/gate-flow.ts"]) {
+    for (const f of [FILE, "server/approval/gate-flow.ts", "server/approval/vend-card-emit.ts"]) {
       const raw = source(f);
       const inCode = codeOffsets(raw, IDENT, f).length;
       const textual = (raw.match(/renderApprovalView\(/g) ?? []).length;

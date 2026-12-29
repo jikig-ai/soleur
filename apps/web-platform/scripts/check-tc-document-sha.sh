@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# All-9-legal-docs SHA-pin guard + T&C mirror-drift guard.
+# All-10-legal-docs SHA-pin guard + body-equivalence mirror-drift guard.
 #
 # File name is preserved (was T&C-only originally) because the CI job
 # context `tc-document-sha-guard` is pinned as a Terraform-managed
@@ -9,17 +9,16 @@
 # 2026-05-22-feat-legal-doc-sha-mirror-guard-plan.md).
 #
 # Per-doc invariants for every canonical at docs/legal/*.md:
-#   1. (terms-and-conditions only) Canonical and Eleventy mirror have
-#      identical normalised prose bodies after the doc-agnostic collapse
-#      pipeline. Body-equivalence enforcement for the 8 non-T&C docs is
-#      intentionally deferred — those docs have pre-existing benign drift
-#      (link autolink form, horizontal-rule layout, agent-count phrasing)
-#      that needs a one-off remediation PR before the gate can fire.
+#   1. (BODY_EQUIVALENCE_DOCS: terms-and-conditions, acceptable-use-policy,
+#      disclaimer, sub-processors) Canonical and Eleventy mirror have identical
+#      normalised prose bodies after the doc-agnostic collapse pipeline.
+#      Body-equivalence enforcement for the remaining 6 legacy docs is
+#      intentionally deferred until their pre-existing drift (#7465) is cleared.
 #   2. The corresponding SHA literal is present in the appropriate file:
 #      - terms-and-conditions: TC_DOCUMENT_SHA in
 #        apps/web-platform/lib/legal/tc-version.ts (load-bearing — written
 #        to the WORM consent ledger at app/api/accept-terms/route.ts).
-#      - other 8 docs: LEGAL_DOC_SHAS["<key>"] in
+#      - other 9 docs: LEGAL_DOC_SHAS["<key>"] in
 #        apps/web-platform/lib/legal/legal-doc-shas.ts (drift-only).
 #   3. The literal equals sha256(canonical doc). For T&C only, the same PR
 #      may bump TC_VERSION as a bypass (existing bump-policy contract).
@@ -44,7 +43,7 @@ MIRROR_DIR=plugins/soleur/docs/pages/legal
 # A vitest harness (apps/web-platform/test/legal-doc-shas-guard.test.ts)
 # asserts EXPECTED_COUNT == |LEGAL_DOC_SHAS| + 1 so this constant cannot
 # silently drift from the TS map.
-EXPECTED_COUNT=9
+EXPECTED_COUNT=10
 
 # ----------------------------------------------------------------------
 # Enumerate canonical docs via filesystem glob.
@@ -69,14 +68,15 @@ for lit in "$LITERAL_FILE_TC" "$LITERAL_FILE_OTHERS"; do
 done
 
 # ----------------------------------------------------------------------
-# Normalisation helpers (T&C body-equivalence step only).
+# Normalisation helpers (BODY_EQUIVALENCE_DOCS body-equivalence step).
 #
 # These three functions used to live inline here. #7387 moved them to
 # scripts/lib/legal-normalise.sh so the mirror-drift ratchet
 # (scripts/lint-legal-mirror-drift-baseline.sh) measures the corpus with
 # the SAME implementation instead of a second one that could drift
 # silently in the opposite direction. Behaviour is unchanged: the library's
-# suite pins the pre-extraction output hash of all nine document pairs.
+# suite pins the pre-extraction output hash on synthesized fixtures and
+# smoke-checks all 10 live document pairs.
 #
 # Resolved relative to BASH_SOURCE, not the CWD -- CI invokes this script
 # from the repo root but a local operator may not, and a CWD-relative
@@ -127,7 +127,7 @@ extract_legal_doc_sha() {
 # Per-doc loop.
 # ----------------------------------------------------------------------
 
-BODY_EQUIVALENCE_DOCS=("terms-and-conditions" "acceptable-use-policy" "disclaimer")
+BODY_EQUIVALENCE_DOCS=("terms-and-conditions" "acceptable-use-policy" "disclaimer" "sub-processors")
 # Enrolled #7349 (6.3) AFTER each reported ZERO normalised drift, never before -- enrolling a
 # drifted document turns a required check red. data-protection-disclosure stays OUT at 4 drift
 # lines (the Last-Updated line and a PR-H comment); it enrols when the successor closes those.

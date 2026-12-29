@@ -1,0 +1,87 @@
+#cloud-config
+# FACTORY_RUNNER_DOPPLER_READ_TOKEN=${runner_doppler_read_token}
+#
+# factory-runner staging host (ADR-352), rendered by runner-host.tf with templatefile() and sent
+# as base64gzip user_data (cap 32,768 bytes; a plan-time precondition and main.test.sh measure it).
+# Template escapes: a literal dollar-brace is written $${...} and a literal percent-brace %%{...},
+# comments included, because templatefile() reads the whole file.
+#
+# READ TOKEN. Line 2 is the only secret in this document and the only place the token appears.
+# No cloud-init module consumes it and no write_files entry copies it:
+# apps/factory-runner/host/secrets-fetch.sh (root) reads that marker line from the Hetzner
+# metadata user_data into memory on each boot. factory-runner-secrets-base.service shreds
+# cloud-init's on-disk copies of user_data after each boot's fetch (best effort on ext4). The
+# keyless render that feeds the host replace trigger carries the reviewable-plan sentinel on line
+# 2; scripts/runner-apply.sh refuses to apply a server create that carries it.
+#
+# ARGV. No runcmd entry carries a secret. Each entry runs under `env -i` with an explicit
+# allowlist of non-secret names; none sources an env file (cloud-init joins every runcmd entry
+# into one sh script). WORKER_ORIGIN is templated here, inside the keyless-render hash (F22).
+#
+# CODE PROVENANCE (CTO ruling F20, amends T2). Only refs/heads/main of the public repository is
+# fetched (never a fetch by SHA, which can return refs/pull/* and fork-network objects). The run
+# fails closed unless the pinned commit is an ancestor of the fetched main and, after checkout,
+# `git rev-parse HEAD` equals the pin: integrity plus main ancestry. The verified clone's
+# apps/factory-runner/host/bootstrap.sh (interface in its header) then installs the pinned
+# cloudflared and Vector artifacts, the units and the drop-ins, and re-checks provenance.
+
+ssh_pwauth: false
+disable_root: true
+
+users:
+  - name: root
+    lock_passwd: true
+
+swap:
+  size: 0
+
+package_update: true
+package_upgrade: false
+packages:
+  - cryptsetup
+  - curl
+  - docker.io
+  - git
+  - nftables
+
+runcmd:
+  # Console-password and SSH lockout: Hetzner emails a root password when no ssh_keys are set,
+  # and its console accepts it whatever the SSH settings are. No swap on this host.
+  - [env, -i, PATH=/usr/sbin:/usr/bin:/sbin:/bin, passwd, -l, root]
+  - [env, -i, PATH=/usr/sbin:/usr/bin:/sbin:/bin, systemctl, mask, --now, ssh.service, ssh.socket]
+  - [env, -i, PATH=/usr/sbin:/usr/bin:/sbin:/bin, swapoff, -a]
+  # Verified clone: main only, the pin must be an ancestor of it, HEAD must equal the pin.
+  - - env
+    - -i
+    - PATH=/usr/sbin:/usr/bin:/sbin:/bin
+    - HOME=/root
+    - GIT_TERMINAL_PROMPT=0
+    - FACTORY_RUNNER_REPO_URL=https://github.com/jikig-ai/soleur.git
+    - FACTORY_RUNNER_COMMIT_SHA=${runner_commit_sha}
+    - sh
+    - -c
+    - >-
+      set -eu;
+      fail() { echo "event=boot result=failed reason=clone_$1" | systemd-cat -t factory-runner-boot -p err; exit 1; };
+      printf '%s' "$FACTORY_RUNNER_COMMIT_SHA" | grep -cEx '[0-9a-f]{40}' >/dev/null || fail pin_shape;
+      rm -rf /opt/factory-runner/repo;
+      mkdir -p /opt/factory-runner;
+      git clone --quiet --filter=blob:none --no-checkout --single-branch --branch main --no-tags
+      "$FACTORY_RUNNER_REPO_URL" /opt/factory-runner/repo || fail clone;
+      git -C /opt/factory-runner/repo fetch --quiet --filter=blob:none --no-tags origin refs/heads/main || fail fetch_main;
+      git -C /opt/factory-runner/repo merge-base --is-ancestor "$FACTORY_RUNNER_COMMIT_SHA" FETCH_HEAD || fail not_main_ancestor;
+      git -C /opt/factory-runner/repo -c advice.detachedHead=false checkout --quiet --detach "$FACTORY_RUNNER_COMMIT_SHA" || fail checkout;
+      test "$(git -C /opt/factory-runner/repo rev-parse HEAD)" = "$FACTORY_RUNNER_COMMIT_SHA" || fail head_mismatch;
+      echo 'event=boot clone=verified' | systemd-cat -t factory-runner-boot -p info
+  # Hand-off to the verified clone (bootstrap.sh INTERFACE). Five non-secret names only.
+  - - env
+    - -i
+    - PATH=/usr/sbin:/usr/bin:/sbin:/bin
+    - HOME=/root
+    - FACTORY_RUNNER_COMMIT_SHA=${runner_commit_sha}
+    - FACTORY_RUNNER_BASE_IMAGE_DIGEST=${runner_base_image_digest}
+    - FACTORY_RUNNER_VOLUME_ID=${state_volume_id}
+    - FACTORY_RUNNER_WORKER_ORIGIN=${worker_origin}
+    - FACTORY_RUNNER_BETTERSTACK_INGEST_HOST=${betterstack_ingest_host}
+    - /bin/bash
+    - /opt/factory-runner/repo/apps/factory-runner/host/bootstrap.sh

@@ -8,7 +8,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { TC_VERSION } from "@/lib/legal/tc-version";
-import { canonicalizeAction, computeActionHash } from "@/server/approval/canonical";
+import { canonicalizeAction, canonicalizeVendAction } from "@/server/approval/canonical";
+import { computeActionHash } from "@/server/approval/hash-key";
 import {
   APPROVAL_ID,
   CANARIES,
@@ -38,6 +39,8 @@ const h = vi.hoisted(() => ({
   flagCalls: [] as Array<{ userId: string; workspaceId: string | null }>,
   /** When set, the attaching session's workspace resolution rejects with this error. */
   resolveWorkspaceError: { value: null as Error | null },
+  /** How many times the attaching session's workspace was resolved (#13891 B15: once per attach). */
+  resolveCalls: { value: 0 },
   report: vi.fn(),
   warn: vi.fn(),
   logWarn: vi.fn(),
@@ -48,6 +51,10 @@ const h = vi.hoisted(() => ({
   failNextTenant: { value: false },
   tenantClient: { value: null as unknown },
   RuntimeAuthError: null as unknown as new (message: string, cause?: string) => Error,
+  /** #11637 PR-3b2 AC-B16: the decide pre-read's answer (the tenant client's RLS read) and the broker flag. */
+  decideTarget: { value: { data: null, error: null } as { data: unknown; error: unknown } },
+  targetReads: [] as string[],
+  brokerFlag: vi.fn(),
 }));
 
 vi.mock("@/server/current-repo-url", () => ({ getCurrentRepoUrl: vi.fn(async () => "https://github.com/acme/repo.git") }));
@@ -81,7 +88,19 @@ vi.mock("@/lib/supabase/tenant", () => {
       },
     });
   const tenantClient = {
-    from: chain,
+    from: (table: string) =>
+      table === "approval_request"
+        ? {
+            select: (cols: string) => ({
+              eq: () => ({
+                maybeSingle: async () => {
+                  h.targetReads.push(cols);
+                  return h.decideTarget.value;
+                },
+              }),
+            }),
+          }
+        : chain(table),
     rpc: (...a: unknown[]) => h.tenantRpc(...a),
   };
   h.tenantClient.value = tenantClient;
@@ -104,6 +123,7 @@ vi.mock("@/server/workspace-resolver", async (importActual) => {
   return {
     ...actual,
     resolveCurrentWorkspaceId: (...a: Parameters<typeof actual.resolveCurrentWorkspaceId>) => {
+      h.resolveCalls.value += 1;
       if (h.resolveWorkspaceError.value) return Promise.reject(h.resolveWorkspaceError.value);
       return actual.resolveCurrentWorkspaceId(...a);
     },
@@ -118,6 +138,8 @@ vi.mock("@/server/approval/flag", () => ({
 }));
 
 // The resume paths' unrelated collaborators: engine binding guard and in-flight checkpoint restore.
+vi.mock("@/server/credential-broker/flag", () => ({ resolveCredentialBrokerFlag: (...a: unknown[]) => h.brokerFlag(...a) }));
+
 vi.mock("@/server/agent-engine-route-guard", () => ({
   assertLegacyConversationEngineBinding: vi.fn(async () => {}),
   assertLegacyEngineBinding: vi.fn(),
@@ -191,6 +213,10 @@ beforeEach(() => {
   h.flagWorkspace.value = null;
   h.flagCalls.length = 0;
   h.resolveWorkspaceError.value = null;
+  h.decideTarget.value = { data: { tool_name: TOOLS.emailSend, workspace_id: WORKSPACE_ID }, error: null };
+  h.targetReads.length = 0;
+  h.brokerFlag.mockResolvedValue({ on: true });
+  h.resolveCalls.value = 0;
   h.tenantRpc.mockImplementation(async (fn: string) => {
     if (fn === "decide_approval") return { data: { outcome: "decided", approval: row() }, error: null };
     if (fn === "is_workspace_owner") return { data: true, error: null };
@@ -224,6 +250,42 @@ describe("approval_decide", () => {
     expect(h.logWarn.mock.calls.some((c) => String(c[1]).startsWith(`SOLEUR_APPROVAL_DECIDED approval_id=${APPROVAL_ID}`))).toBe(true);
   });
 
+  // #14596: every decision that reaches the handler's case is counted, recorded or not.
+  const markers = (name: string) => h.logWarn.mock.calls.filter((c) => String(c[1]).split(" ")[0] === name);
+
+  it("logs the arrival first, with the approval id and path=ws only, and path=ws on the decided marker", async () => {
+    sessions.set(USER_ID, makeSession(CONVERSATION_ID));
+    await send(USER_ID, decideFrame());
+    const received = markers("SOLEUR_APPROVAL_DECIDE_RECEIVED");
+    expect(received).toEqual([
+      [{ sec: true, marker: "SOLEUR_APPROVAL_DECIDE_RECEIVED", approval_id: APPROVAL_ID, path: "ws" }, `SOLEUR_APPROVAL_DECIDE_RECEIVED approval_id=${APPROVAL_ID} path=ws`],
+    ]);
+    const decided = markers("SOLEUR_APPROVAL_DECIDED");
+    expect(decided).toHaveLength(1);
+    expect(decided[0][0]).toMatchObject({ path: "ws", outcome: "decided" });
+    expect(h.logWarn.mock.calls.indexOf(received[0])).toBeLessThan(h.logWarn.mock.calls.indexOf(decided[0]));
+  });
+
+  it("an arrival that is not recorded is logged too: refused by the database, and no bound conversation", async () => {
+    h.tenantRpc.mockImplementation(async () => ({ data: null, error: { message: "approval: not authorized", code: "42501" } }));
+    sessions.set(USER_ID, makeSession(CONVERSATION_ID));
+    await send(USER_ID, decideFrame());
+    expect(markers("SOLEUR_APPROVAL_DECIDE_RECEIVED")).toHaveLength(1);
+    expect(markers("SOLEUR_APPROVAL_DECIDED")).toHaveLength(0);
+
+    h.logWarn.mockClear();
+    sessions.set(USER_ID, makeSession());
+    await send(USER_ID, decideFrame());
+    expect(markers("SOLEUR_APPROVAL_DECIDE_RECEIVED")).toHaveLength(1);
+  });
+
+  it("an id that is not a UUID never reaches the log", async () => {
+    sessions.set(USER_ID, makeSession(CONVERSATION_ID));
+    await send(USER_ID, decideFrame({ approvalId: "x marker=forged path=http" }));
+    const received = markers("SOLEUR_APPROVAL_DECIDE_RECEIVED");
+    expect(received.map((c) => c[1])).toEqual(["SOLEUR_APPROVAL_DECIDE_RECEIVED approval_id=invalid path=ws"]);
+  });
+
   it("a forged user id in the payload cannot change the actor (and the wire schema refuses it outright)", async () => {
     const s = makeSession(CONVERSATION_ID);
     sessions.set(USER_ID, s);
@@ -251,20 +313,89 @@ describe("approval_decide", () => {
     await expect(reg.woken).resolves.toBe("approved");
   });
 
-  it("a refused decision (non-owner, unknown id, RPC error) wakes nothing, reports one op and tells the client in static text", async () => {
+  // #11534 (R6): the database refused the decision (42501: not an Owner, or no such request). A refusal, not a fault.
+  it.each([
+    ["approval: not authorized", "rpc_refused"],
+    ["row echo: secret body", "privilege"],
+  ])("a refused decision (non-owner or unknown id) wakes nothing, reports one warn-level op and tells the client in one static text (%s)", async (message, refusal) => {
     const reg = registerWaiter(APPROVAL_ID);
-    h.tenantRpc.mockImplementation(async () => ({ data: null, error: { message: "row echo: secret body", code: "42501" } }));
+    h.tenantRpc.mockImplementation(async () => ({ data: null, error: { message, code: "42501" } }));
     const s = makeSession(CONVERSATION_ID);
     sessions.set(USER_ID, s);
     await send(USER_ID, decideFrame());
 
     const woken = await Promise.race([reg.woken, new Promise((r) => setTimeout(() => r("not woken"), 20))]);
     expect(woken).toBe("not woken");
-    expect(h.report.mock.calls.some((c) => (c[1] as { op?: string }).op === "approval-decide-failed")).toBe(true);
+    const refused = h.warn.mock.calls.filter((c) => (c[1] as { op?: string }).op === "approval-decide-refused");
+    expect(refused).toHaveLength(1);
+    const report = refused[0][1] as { tags: Record<string, string>; extra: Record<string, unknown> };
+    expect(refused[0][0]).toBeNull();
+    // The user id travels only in `extra.userId`, which the emit boundary hashes; never in a tag.
+    expect(report.tags).toEqual({ approval_id: APPROVAL_ID, surface: "ws", refusal });
+    expect(report.extra).toMatchObject({ conversationId: CONVERSATION_ID, userId: USER_ID, code: "42501" });
+    expect(JSON.stringify(refused)).not.toContain(message);
+    expect(h.report.mock.calls.some((c) => (c[1] as { op?: string }).op === "approval-decide-failed")).toBe(false);
+    const out = frames(s);
+    expect(out.some((f) => f.type === "approval_status")).toBe(false);
+    // Exactly these keys: no code, no cause, nothing that says whether the request exists.
+    expect(out.filter((f) => f.type === "error")).toEqual([
+      {
+        type: "error",
+        message:
+          "Your decision was not recorded. The request may no longer be available, or you may not be able to decide it; only a workspace Owner can. Reload the page to see its current state.",
+      },
+    ]);
+  });
+
+  it("a decision that could not be recorded (another RPC error) wakes nothing, reports the error-level op and tells the client in static text", async () => {
+    const reg = registerWaiter(APPROVAL_ID);
+    h.tenantRpc.mockImplementation(async () => ({ data: null, error: { message: "row echo: secret body", code: "40P01" } }));
+    const s = makeSession(CONVERSATION_ID);
+    sessions.set(USER_ID, s);
+    await send(USER_ID, decideFrame());
+
+    const woken = await Promise.race([reg.woken, new Promise((r) => setTimeout(() => r("not woken"), 20))]);
+    expect(woken).toBe("not woken");
+    const failed = h.report.mock.calls.filter((c) => (c[1] as { op?: string }).op === "approval-decide-failed");
+    expect(failed.map((c) => (c[1] as { tags: unknown }).tags)).toEqual([{ approval_id: APPROVAL_ID, surface: "ws" }]);
+    expect(h.warn.mock.calls.some((c) => (c[1] as { op?: string }).op === "approval-decide-refused")).toBe(false);
     const out = frames(s);
     expect(out.some((f) => f.type === "approval_status")).toBe(false);
     expect(JSON.stringify(out)).not.toContain("secret body");
     expect(out).toContainEqual({ type: "error", message: "Could not record your decision. Please try again." });
+  });
+
+  // #11637 PR-3a (AC-A2, AC-A24): the vend card sends the row's action hash on approve.
+  it("passes the shown action hash to the RPC when the frame carries one", async () => {
+    const shown = "b".repeat(64);
+    sessions.set(USER_ID, makeSession(CONVERSATION_ID));
+    await send(USER_ID, decideFrame({ shownActionSha256: shown }));
+    expect(h.tenantRpc).toHaveBeenCalledWith("decide_approval", { p_id: APPROVAL_ID, p_decision: "approve", p_shown_action_sha256: shown });
+  });
+
+  it("the wire schema admits a lower-case 64-hex shown hash and nothing else", () => {
+    expect(parseWSMessage(decideFrame({ shownActionSha256: "b".repeat(64) })).ok).toBe(true);
+    for (const bad of ["B".repeat(64), "b".repeat(63), "b".repeat(65), "", 7, null]) {
+      expect(parseWSMessage(decideFrame({ shownActionSha256: bad })).ok).toBe(false);
+    }
+  });
+
+  it("AP409 answers the deciding socket with the pending card and outcome 'stale', reports approval-vend-unshown with the id, wakes nothing", async () => {
+    const reg = registerWaiter(APPROVAL_ID);
+    h.tenantRpc.mockImplementation(async () => ({ data: null, error: { message: "approval: approve the request that was shown", code: "AP409" } }));
+    const s = makeSession(CONVERSATION_ID);
+    sessions.set(USER_ID, s);
+    await send(USER_ID, decideFrame({ shownActionSha256: "b".repeat(64) }));
+    const woken = await Promise.race([reg.woken, new Promise((r) => setTimeout(() => r("not woken"), 20))]);
+    expect(woken).toBe("not woken");
+    expect(frames(s)).toContainEqual({ type: "approval_status", approvalId: APPROVAL_ID, conversationId: CONVERSATION_ID, status: "pending", outcome: "stale" });
+    expect(frames(s).some((f) => f.type === "error")).toBe(false);
+    // vendUnshown is warn-level (ops.ts): it goes to warnSilentFallback, never to the error channel.
+    const op = (c: unknown[]) => (c[1] as { op?: string }).op;
+    expect(h.warn.mock.calls.map(op)).toContain("approval-vend-unshown");
+    expect(h.report.mock.calls.map(op)).not.toContain("approval-vend-unshown");
+    expect(h.report.mock.calls.map(op)).not.toContain("approval-decide-failed");
+    expect(JSON.stringify(h.warn.mock.calls.find((c) => op(c) === "approval-vend-unshown"))).toContain(APPROVAL_ID);
   });
 
   it("the loser of a two-Owner race gets the final row (conflict) and the waiter is woken with the final status", async () => {
@@ -347,6 +478,65 @@ describe("approval_decide", () => {
     await send(USER_ID, decideFrame());
     expect(h.tenantRpc).not.toHaveBeenCalled();
     expect(frames(s)).toContainEqual({ type: "error", message: "No active session." });
+  });
+});
+
+// #11637 PR-3b2 AC-B16 (CTO G10, R8, Phase 8 forks B and C).
+describe("approval_decide: the broker gate on a vend approve (AC-B16)", () => {
+  const SHOWN = "b".repeat(64);
+  const op = (c: unknown[]) => (c[1] as { op?: string }).op;
+  const vend = () => {
+    h.decideTarget.value = { data: { tool_name: "mcp__soleur_platform__credential_vend", workspace_id: WORKSPACE_ID }, error: null };
+  };
+
+  it("flag off: the deciding socket gets the pending card with outcome broker_off; no RPC, no waiter wake, no marker, no error frame", async () => {
+    vend();
+    h.brokerFlag.mockResolvedValue({ on: false, subreason: "off" });
+    const reg = registerWaiter(APPROVAL_ID);
+    const s = makeSession(CONVERSATION_ID);
+    sessions.set(USER_ID, s);
+    await send(USER_ID, decideFrame({ shownActionSha256: SHOWN }));
+    const woken = await Promise.race([reg.woken, new Promise((r) => setTimeout(() => r("not woken"), 20))]);
+    expect(woken).toBe("not woken");
+    expect(h.tenantRpc.mock.calls.some((c) => c[0] === "decide_approval")).toBe(false);
+    expect(frames(s)).toContainEqual({ type: "approval_status", approvalId: APPROVAL_ID, conversationId: CONVERSATION_ID, status: "pending", outcome: "broker_off" });
+    expect(frames(s).some((f) => f.type === "error")).toBe(false);
+    expect(h.logWarn.mock.calls.some((c) => String(c[1]).startsWith("SOLEUR_APPROVAL_DECIDED"))).toBe(false);
+    expect(h.targetReads).toEqual(["tool_name, workspace_id"]);
+    expect(h.brokerFlag).toHaveBeenCalledWith({ workspaceId: WORKSPACE_ID });
+    expect([...h.warn.mock.calls, ...h.report.mock.calls].map(op)).not.toContain("approval-vend-flag-read-failed");
+  });
+
+  it("a failed flag read: the same frame plus approval-vend-flag-read-failed (warn) carrying the id", async () => {
+    vend();
+    h.brokerFlag.mockResolvedValue({ on: false, subreason: "read-failed" });
+    const s = makeSession(CONVERSATION_ID);
+    sessions.set(USER_ID, s);
+    await send(USER_ID, decideFrame({ shownActionSha256: SHOWN }));
+    expect(frames(s)).toContainEqual({ type: "approval_status", approvalId: APPROVAL_ID, conversationId: CONVERSATION_ID, status: "pending", outcome: "broker_off" });
+    expect(h.warn.mock.calls.map(op)).toContain("approval-vend-flag-read-failed");
+    expect(JSON.stringify(h.warn.mock.calls.find((c) => op(c) === "approval-vend-flag-read-failed"))).toContain(APPROVAL_ID);
+    expect(h.report.mock.calls.map(op)).not.toContain("approval-decide-failed");
+  });
+
+  it("flag on: the vend approve reaches the RPC", async () => {
+    vend();
+    const s = makeSession(CONVERSATION_ID);
+    sessions.set(USER_ID, s);
+    await send(USER_ID, decideFrame({ shownActionSha256: SHOWN }));
+    expect(h.tenantRpc).toHaveBeenCalledWith("decide_approval", { p_id: APPROVAL_ID, p_decision: "approve", p_shown_action_sha256: SHOWN });
+  });
+
+  it("deny and a non-vend approve are never gated: no pre-read, no flag read", async () => {
+    vend();
+    h.brokerFlag.mockResolvedValue({ on: false, subreason: "off" });
+    const s = makeSession(CONVERSATION_ID);
+    sessions.set(USER_ID, s);
+    await send(USER_ID, decideFrame({ decision: "deny" }));
+    await send(USER_ID, decideFrame());
+    expect(h.targetReads).toEqual([]);
+    expect(h.brokerFlag).not.toHaveBeenCalled();
+    expect(h.tenantRpc.mock.calls.filter((c) => c[0] === "decide_approval")).toHaveLength(2);
   });
 });
 
@@ -532,6 +722,45 @@ describe("reattach re-send", () => {
     const card = frames(s).find((f) => f.type === "approval_request") as Extract<WSMessage, { type: "approval_request" }>;
     expect(card).toMatchObject({ approvalId: APPROVAL_ID, conversationId: CONVERSATION_ID, status: "pending", requestCount: 2, viewerRole: "owner" });
     expect(card.view!.fields.map((f) => f.value).join("|")).toContain("Updated pricing");
+  });
+
+  // #11637 PR-3b2 AC-B16 (CTO G10, Phase 8 fork D): the handler wires the broker gate into reattach.
+  it("a live vend row is re-sent only while the broker is on for its workspace; a push row always is", async () => {
+    const vendAction = canonicalizeVendAction("git-push", "github.com", {
+      repository: "example-org/example-repo",
+      updates: [{ ref: "refs/heads/feature-x", old: "0".repeat(40), new: "a".repeat(40) }],
+      capabilities: ["report-status"],
+      push_options: [],
+    });
+    const VEND_ID = "3c1f8a2e-5b7d-4e9a-8c6f-1d2e3f4a5b6c";
+    const vendHash = computeActionHash({ toolName: "mcp__soleur_platform__credential_vend", workspaceId: WORKSPACE_ID, conversationId: CONVERSATION_ID, action: vendAction });
+    const vendRow = {
+      approval: row({ id: VEND_ID, tool_name: "mcp__soleur_platform__credential_vend", status: "pending", decided_at: null, decided_by: null, canonical_action: vendAction, action_sha256: vendHash }),
+      request_count: 1,
+    };
+    h.flagOn.value = true;
+    for (const [flag, ids] of [
+      [{ on: false, subreason: "off" }, [APPROVAL_ID]],
+      [{ on: true }, [VEND_ID, APPROVAL_ID]],
+    ] as const) {
+      h.brokerFlag.mockReset();
+      h.brokerFlag.mockResolvedValue(flag);
+      h.serviceRpc.mockResolvedValue({ data: [vendRow, liveRow()], error: null });
+      const s = makeSession(CONVERSATION_ID);
+      await resume(s);
+      await settle();
+      expect(frames(s).filter((f) => f.type === "approval_request").map((f) => (f as { approvalId: string }).approvalId)).toEqual(ids);
+      expect(h.brokerFlag).toHaveBeenCalledWith({ workspaceId: WORKSPACE_ID });
+      sessions.delete(USER_ID);
+    }
+  });
+
+  it("no live vend row: zero broker flag reads on attach", async () => {
+    h.flagOn.value = true;
+    h.serviceRpc.mockResolvedValue({ data: [liveRow()], error: null });
+    await resume(makeSession(CONVERSATION_ID));
+    await settle();
+    expect(h.brokerFlag).not.toHaveBeenCalled();
   });
 
   it("flag on: agentWaiting reflects whether THIS process still holds the agent's wait for the request", async () => {
@@ -880,5 +1109,143 @@ describe("reattach role read: a non-boolean is_workspace_owner answer is a faile
       expect(cards(s)[0].viewerRole).toBe(expected);
       expect(h.warn.mock.calls.some((c) => (c[1] as { op?: string }).op === "approval-viewer-role-failed")).toBe(false);
     }
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// #13891 (keyward B-3) — the workspace storage card through the REAL handler, at the three attach sites: the frame is
+// actually DELIVERED (a source census cannot see a neutered helper), on resume_stream it goes out BEFORE the replay
+// outcome (so the reconnect strip never says "workspace restored" next to a stale card that lands later), and the
+// attaching session's workspace is resolved ONCE for both live-card re-sends. Real marker files in an mkdtemp root.
+// ---------------------------------------------------------------------------------------------------------------------
+describe("workspace storage card on attach (#13891)", () => {
+  let markerRoot = "";
+  const settle = () => new Promise((r) => setTimeout(r, 30));
+  const notices = (s: ClientSession) => frames(s).filter((f) => f.type === "workspace_storage_notice");
+
+  beforeEach(async () => {
+    const { mkdtempSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    markerRoot = mkdtempSync(join(tmpdir(), "ws-handler-storage-"));
+    vi.stubEnv("WORKTREE_ROOT", markerRoot);
+    vi.stubEnv("GIT_DATA_STORE_ENABLED", "true");
+    const { writeGitDataMarker } = await import("@/server/git-data-markers");
+    expect(writeGitDataMarker("overlay-pending", WORKSPACE_ID, USER_ID)).toBe(true);
+  });
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    const { rmSync } = await import("node:fs");
+    rmSync(markerRoot, { recursive: true, force: true });
+  });
+
+  const ATTACH: Array<[string, (s: ClientSession) => Promise<void>]> = [
+    ["resume_stream", (s) => (sessions.set(USER_ID, s), send(USER_ID, { type: "resume_stream", conversationId: CONVERSATION_ID, ackSeq: 0 }))],
+    ["resume_session", (s) => (sessions.set(USER_ID, s), send(USER_ID, { type: "resume_session", conversationId: CONVERSATION_ID }))],
+    [
+      "start_session with resumeByContextPath (context_path)",
+      (s) => (sessions.set(USER_ID, s), send(USER_ID, { type: "start_session", resumeByContextPath: "knowledge-base/overview/doc.md" })),
+    ],
+  ];
+
+  it.each(ATTACH)("%s: the attaching user's card is delivered for the attached conversation", async (_n, attach) => {
+    const s = makeSession(undefined);
+    await attach(s);
+    await settle();
+    expect(notices(s)).toEqual([{ type: "workspace_storage_notice", variant: "stale_workspace", conversationId: CONVERSATION_ID }]);
+  });
+
+  it.each(ATTACH.filter(([n]) => n !== "resume_session"))(
+    "%s: the attaching session's workspace is resolved once for both live-card re-sends",
+    async (_n, attach) => {
+      await attach(makeSession(undefined));
+      await settle();
+      expect(h.resolveCalls.value).toBe(1);
+    },
+  );
+
+  it("resume_stream: the card goes out before the replay outcome (never after a 'workspace restored' strip)", async () => {
+    const s = makeSession(CONVERSATION_ID);
+    await ATTACH[0][1](s);
+    await settle();
+    const types = frames(s).map((f) => f.type);
+    expect(types).toContain("stream_replay");
+    expect(types.indexOf("workspace_storage_notice")).toBeGreaterThan(-1);
+    expect(types.indexOf("workspace_storage_notice")).toBeLessThan(types.indexOf("stream_replay"));
+  });
+
+  it("a failed workspace resolution sends no card, is reported once for the card, and never breaks the attach", async () => {
+    h.resolveWorkspaceError.value = Object.assign(new Error("tenant client down"), { code: "PGRST000" });
+    const s = makeSession(CONVERSATION_ID);
+    await ATTACH[0][1](s);
+    await settle();
+    expect(notices(s)).toEqual([]);
+    expect(h.report.mock.calls.filter((c) => (c[1] as { op?: string }).op === "storage-notice-reattach-failed")).toHaveLength(1);
+    expect(frames(s).some((f) => f.type === "error")).toBe(false);
+  });
+
+  // Review: the context_path resume arm fires its re-sends with `void ....then(cb)`. A throw inside `cb` would be an
+  // unhandled rejection, which crash-handlers turns into a process exit: the chain ends in a reporting `.catch`.
+  it("start_session context_path resume: a throw inside the re-sends is reported, never an unhandled rejection", async () => {
+    h.resolveWorkspaceError.value = Object.assign(new Error("tenant client down"), { code: "PGRST000" });
+    h.report.mockImplementation((_e: unknown, o: { op?: string }) => {
+      if (o.op === "storage-notice-reattach-failed") throw new RangeError("reporter blew up");
+    });
+    const unhandled: unknown[] = [];
+    const onUnhandled = (r: unknown) => unhandled.push(r);
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const s = makeSession(undefined);
+      await ATTACH[2][1](s);
+      await settle();
+      expect(unhandled).toEqual([]);
+      const reports = h.report.mock.calls.filter((c) => (c[1] as { op?: string }).op === "attach-resend-failed");
+      expect(reports).toHaveLength(1);
+      expect(reports[0][0]).toBeNull();
+      expect(reports[0][1]).toMatchObject({ feature: "ws-handler", extra: { errName: "RangeError" } });
+      expect(frames(s).some((f) => f.type === "session_resumed")).toBe(true);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+      h.report.mockReset();
+    }
+  });
+
+  // Review: when the reporter throws for attach-resend-failed too, the catch's own catch leaves a WARN line (op and error
+  // class names only) instead of nothing, and the rejection still never escapes.
+  it("start_session context_path resume: a reporter that throws for attach-resend-failed falls back to a warn line", async () => {
+    h.resolveWorkspaceError.value = Object.assign(new Error("tenant client down"), { code: "PGRST000" });
+    h.report.mockImplementation((_e: unknown, o: { op?: string }) => {
+      if (o.op === "storage-notice-reattach-failed") throw new RangeError("reporter blew up");
+      if (o.op === "attach-resend-failed") throw new TypeError("reporter blew up again");
+    });
+    h.logWarn.mockClear();
+    const unhandled: unknown[] = [];
+    const onUnhandled = (r: unknown) => unhandled.push(r);
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const s = makeSession(undefined);
+      await ATTACH[2][1](s);
+      await settle();
+      expect(unhandled).toEqual([]);
+      expect(h.report.mock.calls.filter((c) => (c[1] as { op?: string }).op === "attach-resend-failed")).toHaveLength(1);
+      const warns = h.logWarn.mock.calls.filter((c) => (c[0] as { op?: string } | undefined)?.op === "attach-resend-failed");
+      expect(warns).toHaveLength(1);
+      expect(warns[0][0]).toEqual({ op: "attach-resend-failed", errName: "RangeError", reportErrName: "TypeError" });
+      expect(String(warns[0][1])).toMatch(/the attach stands/);
+      expect(JSON.stringify(warns[0])).not.toContain(USER_ID);
+      expect(JSON.stringify(warns[0])).not.toContain(CONVERSATION_ID);
+      expect(frames(s).some((f) => f.type === "session_resumed")).toBe(true);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+      h.report.mockReset();
+    }
+  });
+
+  it("store disabled: no card and no extra resolution", async () => {
+    vi.stubEnv("GIT_DATA_STORE_ENABLED", "false");
+    const s = makeSession(undefined);
+    await ATTACH[0][1](s);
+    await settle();
+    expect(notices(s)).toEqual([]);
   });
 });

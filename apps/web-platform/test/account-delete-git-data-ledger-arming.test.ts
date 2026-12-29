@@ -29,7 +29,7 @@ vi.mock("@/lib/supabase/tenant", () => ({
 }));
 vi.mock("@/server/agent-runner", () => ({ abortAllUserSessions: vi.fn() }));
 vi.mock("@/server/workspace", () => ({
-  deleteWorkspace: vi.fn().mockResolvedValue(undefined),
+  reapWorkspaceTenantArtifacts: vi.fn().mockResolvedValue(undefined),
   purgeWorkspaceLogoObjects: vi.fn().mockResolvedValue(undefined),
 }));
 vi.mock("../server/git-auth", () => ({

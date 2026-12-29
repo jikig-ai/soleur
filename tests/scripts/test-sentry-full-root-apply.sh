@@ -452,7 +452,7 @@ t_apply_job_fidelity_wiring() {
 import sys, yaml
 d = yaml.safe_load(open(sys.argv[1]))
 jobs = d["jobs"]
-apply = jobs["apply"]["steps"]; plan_pr = jobs["plan_pr"]["steps"]
+apply = jobs["apply"]["steps"]; plan_pr = jobs["sentry-destroy-required"]["steps"]
 bad = []
 fid = [s for s in apply if s.get("id") == "fidelity"]
 if len(fid) != 1: sys.exit(f"expected one apply step id=fidelity, found {len(fid)}")

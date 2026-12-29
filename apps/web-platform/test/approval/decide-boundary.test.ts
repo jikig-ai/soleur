@@ -67,7 +67,10 @@ function valueNames(clause: string): string[] {
 
 /** The VALUE import/re-export edges of a module (type-only imports are not edges). */
 export function valueEdges(rawSource: string): ImportEdge[] {
-  const src = stripComments(rawSource);
+  return valueEdgesFromCode(stripComments(rawSource));
+}
+
+function valueEdgesFromCode(src: string): ImportEdge[] {
   const edges: ImportEdge[] = [];
   for (const m of src.matchAll(FROM_RE)) {
     const [, kind, typeOnly, clause, , spec] = m;
@@ -82,6 +85,35 @@ export function valueEdges(rawSource: string): ImportEdge[] {
   }
   for (const m of src.matchAll(SIDE_EFFECT_RE)) edges.push({ spec: m[2], names: [] });
   for (const m of src.matchAll(DYNAMIC_RE)) edges.push({ spec: m[2], names: ["*"] });
+  return edges;
+}
+
+const fileTextCache = new Map<string, string>();
+const fileCodeCache = new Map<string, string>();
+
+function fileText(file: string): string {
+  const cached = fileTextCache.get(file);
+  if (cached !== undefined) return cached;
+  const text = readFileSync(file, "utf8");
+  fileTextCache.set(file, text);
+  return text;
+}
+
+function fileCode(file: string): string {
+  const cached = fileCodeCache.get(file);
+  if (cached !== undefined) return cached;
+  const code = stripComments(fileText(file));
+  fileCodeCache.set(file, code);
+  return code;
+}
+
+const fileEdgeCache = new Map<string, ImportEdge[]>();
+
+function fileEdges(file: string): ImportEdge[] {
+  const cached = fileEdgeCache.get(file);
+  if (cached) return cached;
+  const edges = valueEdgesFromCode(fileCode(file));
+  fileEdgeCache.set(file, edges);
   return edges;
 }
 
@@ -105,7 +137,7 @@ function reachable(roots: string[]): Map<string, string> {
     if (seen.has(file)) continue;
     seen.set(file, via);
     if (file === HUB) continue; // the process hub: it legitimately imports decide.ts (see the header)
-    for (const e of valueEdges(readFileSync(file, "utf8"))) {
+    for (const e of fileEdges(file)) {
       const target = resolveImport(file, e.spec);
       if (target && !seen.has(target)) queue.push({ file: target, via: file });
     }
@@ -131,7 +163,7 @@ function walkSources(dirs: string[], include: (p: string) => boolean = () => tru
 const rel = (p: string) => relative(ROOT, p);
 
 /** The value-import edges of `file` that resolve to the hub. */
-const hubEdgesOf = (file: string): ImportEdge[] => valueEdges(readFileSync(file, "utf8")).filter((e) => resolveImport(file, e.spec) === HUB);
+const hubEdgesOf = (file: string): ImportEdge[] => fileEdges(file).filter((e) => resolveImport(file, e.spec) === HUB);
 
 // ---------------------------------------------------------------------------
 // The entry set: derived by content, never hand-listed (a rename or a new builder cannot silently leave the walk).
@@ -141,7 +173,7 @@ const SDK_SPEC = "@anthropic-ai/claude-agent-sdk";
 const SDK_BUILDER_NAMES = new Set(["tool", "createSdkMcpServer"]);
 /** True when a module VALUE-imports `tool` or `createSdkMcpServer` from the Agent SDK (a tool builder or a runner). */
 const buildsSdkTools = (p: string): boolean =>
-  valueEdges(readFileSync(p, "utf8")).some((e) => e.spec === SDK_SPEC && e.names.some((n) => SDK_BUILDER_NAMES.has(n)));
+  fileEdges(p).some((e) => e.spec === SDK_SPEC && e.names.some((n) => SDK_BUILDER_NAMES.has(n)));
 
 /** The two runners: they register builders and wire the gate, so they are walk roots in their own right. */
 const RUNNERS = ["server/agent-runner.ts", "server/cc-dispatcher.ts"].map((p) => join(ROOT, p));
@@ -215,23 +247,55 @@ describe("the decide path is unreachable from anything the agent can reach", () 
   });
 
   test("the decide_approval RPC name appears, in code and in any quote style, in exactly one source module", () => {
-    const hits = walkSources(["server", "app", "lib", "components"], (p) => /decide_approval/.test(stripComments(readFileSync(p, "utf8")))).map(rel);
+    const hits = walkSources(["server", "app", "lib", "components"], (p) => /decide_approval/.test(fileCode(p))).map(rel);
     expect(hits).toEqual(["server/approval/decide.ts"]);
   });
 
   test("decide.ts has exactly the allowlisted importers (the WebSocket handler and the HTTP decide route)", () => {
     const importers = walkSources(["server", "app", "lib", "components"], (p) => {
       if (p === DECIDE) return false;
-      return valueEdges(readFileSync(p, "utf8")).some((e) => resolveImport(p, e.spec) === DECIDE);
+      return fileEdges(p).some((e) => resolveImport(p, e.spec) === DECIDE);
     }).map(rel);
     expect(importers.sort()).toEqual(["app/api/approvals/[id]/decide/route.ts", "server/ws-handler.ts"]);
+  });
+});
+
+/**
+ * #14596: `SOLEUR_APPROVAL_DECIDED` is written by the two callers, not by decide.ts. A third call, or a call under another name,
+ * would record a decision that no marker reports, and the quiet-period probe would count zero.
+ */
+describe("every decision that decideApproval returns passes a marker", () => {
+  const count = (file: string, re: RegExp) => [...fileCode(join(ROOT, file)).matchAll(re)].length;
+  const ERRORS_AND_CALL = ["ApprovalBrokerOffError", "ApprovalVendUnshownError", "decideApproval"];
+
+  test.each([
+    ["app/api/approvals/[id]/decide/route.ts", ["APPROVAL_DECISIONS", ...ERRORS_AND_CALL]],
+    ["server/ws-handler.ts", ERRORS_AND_CALL],
+  ])("%s imports exactly the known names, names decideApproval twice (import, one call) and logs once after it", (file, names) => {
+    const code = fileCode(join(ROOT, file));
+    expect(count(file, /\bdecideApproval\b/g)).toBe(2);
+    expect(count(file, /\bawait decideApproval\(/g)).toBe(1);
+    expect(count(file, /\bdecideApproval\s+as\b/g)).toBe(0);
+    const edges = fileEdges(join(ROOT, file)).filter((e) => resolveImport(join(ROOT, file), e.spec) === DECIDE);
+    expect(edges).toHaveLength(1);
+    expect([...edges[0].names].sort()).toEqual(names);
+    expect(count(file, /"SOLEUR_APPROVAL_DECIDED"/g)).toBe(1);
+    expect(count(file, /\blogApprovalMarker\(\s*"SOLEUR_APPROVAL_DECIDED"/g)).toBe(1);
+    expect(code.indexOf('"SOLEUR_APPROVAL_DECIDED"')).toBeGreaterThan(code.indexOf("await decideApproval("));
+  });
+
+  test("decide.ts makes one RPC call, decide_approval, and decideApproval is its only exported function declaration", () => {
+    const code = fileCode(DECIDE);
+    expect([...code.matchAll(/\.rpc\(\s*([^,)\s]+)/g)].map((m) => m[1])).toEqual(['"decide_approval"']);
+    expect([...code.matchAll(/\brpc\b/g)]).toHaveLength(1); // also `rpc<T>(` and `["rpc"](`
+    expect([...code.matchAll(/\bexport (?:async )?function (\w+)/g)].map((m) => m[1])).toEqual(["decideApproval"]);
   });
 });
 
 describe("the hub (ws-handler) is not a back door", () => {
   const SOURCES = walkSources(["server", "app", "lib", "components"]).concat(existsSync(join(ROOT, "server.ts")) ? [join(ROOT, "server.ts")] : []);
   const hubImports = (file: string): ImportEdge[] =>
-    valueEdges(readFileSync(file, "utf8")).filter((e) => {
+    fileEdges(file).filter((e) => {
       const t = resolveImport(file, e.spec);
       return t === HUB;
     });
@@ -289,7 +353,10 @@ describe("the documented allowance: who may reach the hub", () => {
 
 /** The text of each `createCanUseTool(` call's argument (balanced parentheses). */
 export function callSites(src: string): string[] {
-  const code = stripComments(src);
+  return callSitesFromCode(stripComments(src));
+}
+
+function callSitesFromCode(code: string): string[] {
   const out: string[] = [];
   for (const m of code.matchAll(/createCanUseTool\(/g)) {
     const start = m.index! + m[0].length;
@@ -307,6 +374,16 @@ export function callSites(src: string): string[] {
   return out;
 }
 
+const fileCallSiteCache = new Map<string, string[]>();
+
+function fileCallSites(file: string): string[] {
+  const cached = fileCallSiteCache.get(file);
+  if (cached) return cached;
+  const sites = callSitesFromCode(fileCode(file));
+  fileCallSiteCache.set(file, sites);
+  return sites;
+}
+
 describe("runner census: every createCanUseTool call site wires the approval dependency or is on the explicit allowlist", () => {
   // The cc runner (cc-dispatcher.ts) IS wired, but not in a way this parser can see: it passes `deps: ccDeps`, a variable
   // whose `approval:` and `approvalFailClosed:` are set where it is declared, outside the call's own argument text. The
@@ -318,14 +395,14 @@ describe("runner census: every createCanUseTool call site wires the approval dep
   };
 
   test("the call-site parser finds the real call sites (not vacuous)", () => {
-    const all = walkSources(["server", "app", "lib"]).flatMap((f) => callSites(readFileSync(f, "utf8")).map(() => rel(f)));
+    const all = walkSources(["server", "app", "lib"]).flatMap((f) => fileCallSites(f).map(() => rel(f)));
     expect(all.sort()).toEqual(["server/agent-runner.ts", "server/cc-dispatcher.ts"]);
   });
 
   test("each call site passes `approval` or is allowlisted with a reason", () => {
     const unwired: string[] = [];
     for (const f of walkSources(["server", "app", "lib"])) {
-      for (const site of callSites(readFileSync(f, "utf8"))) {
+      for (const site of fileCallSites(f)) {
         if (/\bapproval\s*:/.test(site)) continue;
         if (!ALLOWLIST[rel(f)]) unwired.push(rel(f));
       }
@@ -335,7 +412,7 @@ describe("runner census: every createCanUseTool call site wires the approval dep
 
   test("an allowlisted file really does not pass `approval` (a stale allowlist entry is a lie)", () => {
     for (const [file] of Object.entries(ALLOWLIST)) {
-      const sites = callSites(readFileSync(join(ROOT, file), "utf8"));
+      const sites = fileCallSites(join(ROOT, file));
       expect(sites.length, file).toBeGreaterThan(0);
       for (const s of sites) expect(/\bapproval\s*:/.test(s), `${file} now wires approval: remove it from the allowlist`).toBe(false);
     }

@@ -5,7 +5,7 @@ which re-derives this set from `git ls-files` — a new member with no row here 
 CI failure):
 
 - `.claude/hooks/**/*.sh`, excluding `*.test.sh` and files under `/test/` — **59 files**.
-- `scripts/lint-*`, excluding `*.test.sh`, `*.baseline.txt`, `*.highwater*` — **52 files**.
+- `scripts/lint-*`, excluding `*.test.sh`, `*.baseline.txt`, `*.highwater*` — **53 files**.
 
 ## Verdicts
 
@@ -16,12 +16,16 @@ CI failure):
 | `soleur-coupled` | The guard's *purpose* is Soleur's: it enforces a Soleur rule id, a Soleur corpus path, a vendor in Soleur's stack, or Soleur telemetry/workflow machinery. Not shipped. |
 
 **Counts:** hooks — 0 generic / 10 generic-after-extraction / 48 soleur-coupled.
-lints — 9 generic / 8 generic-after-extraction / 31 soleur-coupled.
+lints — 10 generic / 8 generic-after-extraction / 35 soleur-coupled.
 
 The canonical emit pair `plugins/soleur/scripts/precommit-guard.sh` +
 `plugins/soleur/scripts/lib/wrapper-boundary.sh` is NOT in the census set (it
 lives under `plugins/`, not `.claude/hooks/` or `scripts/lint-*`); it is the
 source the v1 `commit-on-main` guard emits near-verbatim. Likewise
+`plugins/soleur/skills/preflight/scripts/pqc-posture-check.py` lives under
+`plugins/` (outside the census set) and is the portable provenance source for
+the v1 `pqc-crypto-lint` guard (while `scripts/lint-encryption-posture.py` stays
+`soleur-coupled` to Soleur's internal ledger under ADR-343). Likewise
 `.claude/hooks/guardrails.sh` is classified as a whole file; the v1 `block-stash`
 guard extracts its `block-stash-in-worktrees` arm (guardrails.sh:471) as a
 template rather than shipping the monolith.
@@ -48,6 +52,7 @@ template rather than shipping the monolith.
 | `kb-domain-allowlist-guard.sh` | soleur-coupled | `knowledge-base/` domain allowlist — Soleur corpus structure. |
 | `lib/context-sanitize.sh` | generic-after-extraction | Pure display-boundary sanitizer already byte-twinned plugin-side (v2). |
 | `lib/freeze-lock.sh` | soleur-coupled | `guardrails.sh` freeze-state machinery. |
+| `lib/gh-merge-anchor.sh` | soleur-coupled | Shared `gh pr merge` command-position anchor for `pre-merge-auto-close-scan.sh` and `ship-kb-archive-gate.sh` (#13387); gates Soleur's merge-time hooks only. |
 | `lib/hook-input.sh` | generic-after-extraction | Harness-generic hook-stdin parser (ADR-156/157). v1 templates self-contain their parse, so it is not emitted; a v2 hook needing it must inline it. |
 | `lib/hook-tool-kind.sh` | generic-after-extraction | Devin→Claude tool-kind map (#8205) — harness-generic, not Soleur-domain (v2). |
 | `lib/incidents.sh` | soleur-coupled | The `emit_incident` sink — the corpus's named coupling; emitted guards strip its calls. |
@@ -57,6 +62,7 @@ template rather than shipping the monolith.
 | `lib/monitor-sig.sh` | soleur-coupled | Monitor-ledger signature shared by the two monitor hooks. |
 | `lib/technical-fork-cues.sh` | soleur-coupled | Cue vocabulary for `hr-technical-fork-is-not-an-operator-question`. |
 | `lib/test-incident-sandbox.sh` | soleur-coupled | Test sandbox for `incidents.sh`. |
+| `lib/filing-dry-run.sh` | soleur-coupled | Asks the filing hooks what they would decide for a `gh issue create` without running gh (ja-nc-03); reads Soleur's `.claude/settings.json` hook wiring and incident ledger. A diagnostic, not a guard. |
 | `memory-backstop-mutation-battery.sh` | soleur-coupled | Mutation battery for `memory-backstop.sh`; needs a live systemd user bus. |
 | `memory-backstop-resolve.sh` | soleur-coupled | Shim resolving the newest `memory-backstop.sh` across checkouts. |
 | `memory-backstop.sh` | soleur-coupled | Soleur `~/.claude` memory protection. |
@@ -90,10 +96,11 @@ template rather than shipping the monolith.
 | `supabase-loopback-warn.sh` | soleur-coupled | Supabase vendor stack check (ADR-153). |
 | `worktree-write-guard.sh` | generic-after-extraction | Blocks writes to the main checkout while worktrees exist — repo-generic idea (v2); couplings = `incidents.sh`/`hook-input.sh` sourcing. |
 
-## Census — `scripts/lint-*` (51)
+## Census — `scripts/lint-*` (53)
 
 | File | Verdict | Rationale |
 |---|---|---|
+| `lint-actions-event-policy.py` | soleur-coupled | `pull_request_target` allowlist lint: workflow triggers vs Soleur's `scripts/actions-event-policy-canonical.json` (#13445). |
 | `lint-agents-compound-sync.sh` | soleur-coupled | AGENTS budget contract across the plugin corpus. |
 | `lint-agents-enforcement-tags.py` | soleur-coupled | AGENTS `[hook-enforced:]`/`[skill-enforced:]` tag registry. |
 | `lint-agents-rule-budget.py` | soleur-coupled | `AGENTS.{md,rules.md}` byte budgets. |
@@ -134,6 +141,7 @@ template rather than shipping the monolith.
 | `lint-shell-trace-credential-refusal.py` | generic-after-extraction | xtrace-with-credential refusal is a universal class (v2); Soleur incidents cited are comments only, but the credential-binding corpus is repo-shaped. |
 | `lint-skill-body-budget.py` | soleur-coupled | `plugins/soleur` SKILL.md corpus + `skill-body-budget.json`. |
 | `lint-squash-ci-directives.sh` | generic | `[skip ci]` token scan of `gh pr create` bodies in workflows; token set is GitHub-documented. |
+| `lint-subprocessors-parity.py` | soleur-coupled | Public `docs/legal/sub-processors.md` + Eleventy mirror parity against `knowledge-base/legal/compliance-posture.md` (`## Vendor DPA Status`). |
 | `lint-supabase-deprecated-endpoints.sh` | soleur-coupled | Supabase endpoint corpus + `apps/web-platform/lib/supabase`. |
 | `lint-trap-tempfile-ownership.py` | generic-after-extraction | Tempfile-cleanup ownership rules are generic (v2); keys on `SOLEUR_SCRATCH_SESSION_ROOT` markers. |
 | `lint-umbrella-aggregate.sh` | soleur-coupled | Parses the Soleur umbrella-job contract (`- id:` step census, `member(` calls, `!cancelled()` isolation, verdict-flow edge) inside `.github/workflows/` — the #12089 fold topology is Soleur's own. |
@@ -155,6 +163,7 @@ template rather than shipping the monolith.
 | `commit-on-main` | `plugins/soleur/scripts/precommit-guard.sh` + `lib/wrapper-boundary.sh` | Already self-contained by design (the near-verbatim emit). |
 | `block-stash` | `guardrails.sh` `block-stash-in-worktrees` arm | Small extractable arm; boundary-regex detection generalizes. |
 | `orphan-test` | `lint-orphan-test-suites.sh` | The meta-guard: a scaffolded suite that is never wired invisibly does nothing; generalizes to user-declared runner surfaces. |
+| `pqc-crypto-lint` | `plugins/soleur/skills/preflight/scripts/pqc-posture-check.py` | Offline, zero-coupling PQC and legacy-crypto linter for external user repos (TLS/SSH KEX, TLS <=1.2 caps, weak symmetric/MD5/SHA-1 auth, classical age1/unversioned key wraps); advisory-first with hybrid-first Node 20/22 LTS-safe remediation (ADR-343). **Known divergences from source:** omits `cert-verification-defeated` (no egress tokens), splits `classical-only-kex` into `classical-tls-kex` and `classical-ssh-kex`, adds `classical-age-recipient`, `--staged` blob scanning, stamped `DEFAULT_MODE`, and fail-closed inline waivers, and makes `--strict` fail on both HIGH and MEDIUM findings. |
 
 `block-rm-rf` was audited for v1 promotion and stays v2: the
 `block-rm-rf-worktrees`/`block-recursive-delete` arms read freeze-lock state and

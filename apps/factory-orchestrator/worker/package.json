@@ -1,0 +1,15 @@
+{
+  "name": "factory-orchestrator-worker",
+  "private": true,
+  "type": "module",
+  "description": "ADR-344 Cloudflare Strangler Factory Orchestrator: Workflows, MainGuardDO (EU), CallbackInboxDO (EU), Queues (EU), R2 (EU), GitHub App Merge Queue client, workflow validator, and 51-scenario conformance suite. Zero dependencies by design.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "build": "bun scripts/build-worker.ts",
+    "build:check": "bun scripts/build-worker.ts --check",
+    "test": "bun test --preload ./test/no-network.ts",
+    "probe:health": "node scripts/probe-health.ts"
+  }
+}

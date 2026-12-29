@@ -3,12 +3,15 @@ import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, w
 import { tmpdir } from "os";
 import { join } from "path";
 import {
+  agentVerdict,
+  expectedOpenCodeAgentModes,
   expectedOpenCodeSkillFiles,
   expectedSkills,
   isStructurallyParseable,
   parseCodexPromptInput,
   parseArgs,
   parseDevinSkillsList,
+  parseOpenCodeAgentList,
   parseOpenCodeSkillList,
   resolveBin,
   resolveExit,
@@ -489,5 +492,117 @@ describe("untrusted text cannot author the CI log", () => {
   test("ordinary output is returned unchanged", () => {
     const plain = "  - soleur:plan: Create implementation plans\n  - soleur:work: Execute";
     expect(sanitizeForLog(plain)).toBe(plain);
+  });
+});
+
+describe("opencode agent registration — expected ids, listing parser and verdict", () => {
+  const expected = new Map([
+    ["engineering/review/typescript-reviewer", "subagent"],
+    ["engineering/review/session-forensics-analyst", "subagent"],
+  ]);
+
+  test("expected ids derive from the canonical agent files, not the generated stubs", () => {
+    const root = mkdtempSync(join(tmpdir(), "opencode-agent-expected-"));
+    try {
+      mkdirSync(join(root, "agents", "engineering", "review"), { recursive: true });
+      writeFileSync(
+        join(root, "agents", "engineering", "review", "typescript-reviewer.md"),
+        "---\ndescription: Review TypeScript diffs.\n---\n\nBody.\n",
+      );
+      const modes = expectedOpenCodeAgentModes(root);
+      expect([...modes.entries()]).toEqual([["engineering/review/typescript-reviewer", "subagent"]]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("must-PASS: an independently constructed clean listing with an unrelated built-in is clean", () => {
+    const raw = JSON.stringify({
+      location: { directory: "/tmp/project" },
+      data: [
+        { id: "build", name: "Build", mode: "primary", description: "built-in" },
+        { id: "engineering/review/typescript-reviewer", mode: "subagent", name: "ts" },
+        { id: "engineering/review/session-forensics-analyst", mode: "subagent", name: "forensics" },
+      ],
+    });
+    const listing = parseOpenCodeAgentList(raw);
+    expect(listing.parseable).toBe(true);
+    expect(agentVerdict(expected, listing.modes)).toEqual({ missing: [], wrongMode: [] });
+  });
+
+  test("a listing omitting typescript-reviewer fails naming the id", () => {
+    const listing = parseOpenCodeAgentList(
+      JSON.stringify({
+        data: [{ id: "engineering/review/session-forensics-analyst", mode: "subagent" }],
+      }),
+    );
+    const v = agentVerdict(expected, listing.modes);
+    expect(v.missing).toEqual(["engineering/review/typescript-reviewer"]);
+    expect(v.wrongMode).toEqual([]);
+  });
+
+  test("mode primary for session-forensics-analyst fails naming the id and observed mode", () => {
+    const listing = parseOpenCodeAgentList(
+      JSON.stringify({
+        data: [
+          { id: "engineering/review/typescript-reviewer", mode: "subagent" },
+          { id: "engineering/review/session-forensics-analyst", mode: "primary" },
+        ],
+      }),
+    );
+    const v = agentVerdict(expected, listing.modes);
+    expect(v.missing).toEqual([]);
+    expect(v.wrongMode).toHaveLength(1);
+    expect(v.wrongMode[0]).toContain("engineering/review/session-forensics-analyst");
+    expect(v.wrongMode[0]).toContain("primary");
+  });
+
+  test("omitting a second agent after a compliant first reports both missing ids", () => {
+    const twoExpected = new Map([
+      ["engineering/review/typescript-reviewer", "subagent"],
+      ["engineering/review/session-forensics-analyst", "subagent"],
+      ["engineering/review/security-sentinel", "subagent"],
+    ]);
+    const listing = parseOpenCodeAgentList(
+      JSON.stringify({
+        data: [{ id: "engineering/review/security-sentinel", mode: "subagent" }],
+      }),
+    );
+    const v = agentVerdict(twoExpected, listing.modes);
+    expect(v.missing.sort()).toEqual([
+      "engineering/review/session-forensics-analyst",
+      "engineering/review/typescript-reviewer",
+    ]);
+  });
+
+  test("an unparseable payload is not parseable and resolves as exit 3 UNRESOLVED", () => {
+    for (const raw of ["not json at all", "{}", JSON.stringify({ data: "nope" })]) {
+      const listing = parseOpenCodeAgentList(raw);
+      expect(listing.parseable).toBe(false);
+      expect(listing.modes.size).toBe(0);
+      expect(
+        resolveExit({ cliPresent: true, parseable: true, verdict: clean, agentParseable: listing.parseable }),
+      ).toEqual({
+        code: 3,
+        reason: "unparseable-agent-output",
+      });
+    }
+  });
+
+  test("a parseable listing with a missing or primary agent resolves as exit 1 naming the id", () => {
+    const listing = parseOpenCodeAgentList(
+      JSON.stringify({ data: [{ id: "engineering/review/typescript-reviewer", mode: "primary" }] }),
+    );
+    const agent = agentVerdict(expected, listing.modes);
+    const result = resolveExit({
+      cliPresent: true,
+      parseable: true,
+      verdict: clean,
+      agentParseable: listing.parseable,
+      agentVerdict: agent,
+    });
+    expect(result.code).toBe(1);
+    expect(result.reason).toContain("agent-mismatch");
+    expect(result.reason).toContain("engineering/review/typescript-reviewer");
   });
 });

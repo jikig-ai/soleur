@@ -142,6 +142,7 @@ const ANONYMISE_SEQUENCE: ReadonlyArray<
   ["anonymise_routine_runs", "p_user_id", "restrict"],
   ["anonymise_agent_engine_data", "p_user_id", "restrict"],
   ["anonymise_approval_request", "p_user_id", "set-null"],
+  ["anonymise_opencode_all_with_legal_hold_guard", "p_user_id", "restrict"],
 ];
 
 // A schema-cache miss (function not found) — distinct from a real failure.

@@ -288,9 +288,12 @@ class PostgresHttpTest(unittest.TestCase):
                 self.assertCountEqual([code for code, _ in results], [200, 410])
                 bundle = next(body for code, body in results if code == 200)
                 with ZipFile(BytesIO(bundle)) as archive:
-                    self.assertEqual(archive.namelist(), [NOTICE_PATH, "manifest.json"])
+                    self.assertEqual(archive.namelist(), [NOTICE_PATH, "README.txt", "manifest.json"])
                     projection = json.loads(archive.read(NOTICE_PATH))
                     manifest = json.loads(archive.read("manifest.json"))
+                    self.assertEqual(manifest["workspace_source"], "none")
+                    self.assertEqual(manifest["files"][1]["path"], "README.txt")
+                    self.assertEqual(manifest["files"][1]["sha256"], sha256(archive.read("README.txt")).hexdigest())
                     self.assertEqual(manifest["job_id"], first)
                     self.assertEqual(manifest["user_id"], SUBJECT)
                     self.assertEqual(manifest["files"][0]["article"], "15")

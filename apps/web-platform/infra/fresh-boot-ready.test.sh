@@ -26,6 +26,14 @@ pass=0; fail=0
 ok() { pass=$((pass + 1)); echo "[ok] $1"; }
 no() { fail=$((fail + 1)); echo "[FAIL] $1" >&2; }
 
+# INSTRUMENT SELF-TEST (#12659): drive both verdict helpers once; refuse to continue unless both counters moved.
+{ ok "instrument self-test (pass)"; no "instrument self-test (fail)"; } > /dev/null 2>&1
+if [ "$pass" -ne 1 ] || [ "$fail" -ne 1 ]; then
+  printf '[FATAL] INSTRUMENT BROKEN: self-test left pass=%d fail=%d, expected 1/1.\n' "$pass" "$fail" >&2
+  exit 2
+fi
+pass=0; fail=0
+
 # Deliberately-nonzero grep in a command substitution must not trip anything: read FILES directly,
 # never `producer | grep -q` (SIGPIPE early-match fail-open under pipefail — 2026-07-18 learning).
 # `line_of <file> <literal>` → first 1-indexed line number of an exact-substring match, or empty.
@@ -243,7 +251,7 @@ exit "${FBR_CURL_RC:-0}"
 STUB
   cat > "$sb/bin/doppler" <<'STUB'
 #!/bin/sh
-[ "$*" = "secrets get BETTERSTACK_LOGS_TOKEN --plain --project soleur --config prd" ] || { echo "REFUSED doppler $*" >> "$FBR_CAP"; exit 64; }
+[ "$*" = "secrets get BETTERSTACK_LOGS_TOKEN --plain --raw --project soleur --config prd" ] || { echo "REFUSED doppler $*" >> "$FBR_CAP"; exit 64; }
 printf '%s' "${FBR_DOPPLER_TOKEN:-}"
 STUB
   # (#12008) the kernel predicate's two reads. dpkg-query answers only the one query the helper must ask;
@@ -299,6 +307,15 @@ verdict() {
   if [ "${FBR_QUIET:-0}" = 1 ]; then [ "$2" = ok ]; return; fi
   if [ "$2" = ok ]; then ok "B: $1"; else no "B: $1 — $3"; fi
 }
+# Self-test of verdict (#12659): it owns the ok/no choice, so the ok()/no() self-test above cannot see it inverted.
+st_p=$pass; st_f=$fail
+verdict "self-test" ok "" > /dev/null 2>&1; st_ok="$((pass - st_p)) $((fail - st_f))"
+verdict "self-test" no "x" > /dev/null 2>&1
+if [ "$st_ok" != "1 0" ] || [ "$pass" -ne $((st_p + 1)) ] || [ "$fail" -ne $((st_f + 1)) ]; then
+  printf '[FATAL] INSTRUMENT BROKEN: the verdict self-test moved pass/fail by [%s] on ok and [%d %d] in all, expected [1 0] and [1 1].\n' "$st_ok" "$((pass - st_p))" "$((fail - st_f))" >&2
+  exit 2
+fi
+pass=$st_p; fail=$st_f
 
 # run_case <label> <row-substring> <expected-emit-sequence>
 run_case() {
@@ -439,6 +456,14 @@ mut_row() { # <name> <case-fn> <from-literal> <to-literal>
   if [ "$mutated" = "$HELPER" ]; then no "M: $name — the mutation did not land (text not found)"; return; fi
   if FBR_HELPER="$mutated" FBR_QUIET=1 "$fn"; then no "M: $name — the mutant SURVIVED $fn"; else ok "M: $name is caught by $fn"; fi
 }
+# Self-test of mut_row (#12659): a survivor, a mutation that does not land and a red control must each count as a fail.
+st_p=$pass; st_f=$fail; st_m=$MUTATION_ROWS
+{ mut_row "self-test survivor" true "${HELPER:0:1}" "${HELPER:0:1} "; mut_row "self-test no-land" true '@@absent@@' x; mut_row "self-test red control" false x y; } > /dev/null 2>&1
+if [ "$pass" -ne "$st_p" ] || [ "$fail" -ne $((st_f + 3)) ]; then
+  printf '[FATAL] INSTRUMENT BROKEN: the mut_row self-test moved pass by %d and fail by %d, expected 0 and 3.\n' "$((pass - st_p))" "$((fail - st_f))" >&2
+  exit 2
+fi
+pass=$st_p; fail=$st_f; MUTATION_ROWS=$st_m
 mut_row "not-ready Sentry emit removed" case_luks '  soleur-boot-emit "fresh_boot_not_ready_$REASON" fatal' '  :'
 mut_row "not-ready severity fatal -> info" case_luks 'soleur-boot-emit "fresh_boot_not_ready_$REASON" fatal' 'soleur-boot-emit "fresh_boot_not_ready_$REASON" info'
 mut_row "not-ready stage loses the reason" case_luks 'soleur-boot-emit "fresh_boot_not_ready_$REASON" fatal' 'soleur-boot-emit fresh_boot_not_ready fatal'
@@ -477,13 +502,18 @@ MUTATION_ROWS=$((MUTATION_ROWS + 1))
 if FBR_HELPER="${HELPER/'READY=0; REASON=none'/'READY=0; REASON=none # harmless'}" FBR_QUIET=1 case_ready && [ "${HELPER/'READY=0; REASON=none'/'READY=0; REASON=none # harmless'}" != "$HELPER" ]; then ok "M: a comment-only edit stays green (harmless variant)"; else no "M: the harmless variant turned red or did not land"; fi
 
 # Anti-vacuity: an exact floor on the assertions of this file. Deleting a case group, the mutation
-# battery or the structural half leaves a lower count, which reds here.
+# battery or the structural half leaves a lower count, which reds here. Reported by printf + exit 1, never
+# through no(): a neutered no() must not disarm the floor (ADR-193, #12659).
 EXPECTED_ASSERTIONS=75
 total=$((pass + fail))
 if [ "$total" -ne "$EXPECTED_ASSERTIONS" ]; then
-  no "floor: ran $total assertions, expected exactly $EXPECTED_ASSERTIONS (a group of cases was deleted or added without moving the floor)"
+  printf 'fresh-boot-ready: FAIL (%d assertions ran, expected exactly %d - a group of cases was deleted or added without moving the floor)\n' "$total" "$EXPECTED_ASSERTIONS" >&2
+  exit 1
 fi
-if [ "$MUTATION_ROWS" -ne 26 ]; then no "count: $MUTATION_ROWS mutation rows ran, expected exactly 26"; fi
+if [ "$MUTATION_ROWS" -ne 26 ]; then
+  printf 'fresh-boot-ready: FAIL (%d mutation rows ran, expected exactly 26)\n' "$MUTATION_ROWS" >&2
+  exit 1
+fi
 
 echo "=== fresh-boot-ready: $pass passed, $fail failed ==="
 [[ "$fail" -eq 0 ]]

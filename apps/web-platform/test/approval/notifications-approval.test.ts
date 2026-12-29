@@ -15,6 +15,7 @@ const h = vi.hoisted(() => ({
   inserts: [] as Array<Record<string, unknown>>,
   getUserById: vi.fn(),
   report: vi.fn(),
+  warn: vi.fn(),
   capture: vi.fn(),
 }));
 
@@ -36,6 +37,7 @@ vi.mock("@/server/logger", () => ({
 vi.mock("@/server/observability", async (orig) => ({
   ...(await orig<typeof import("@/server/observability")>()),
   reportSilentFallback: (...a: unknown[]) => h.report(...a),
+  warnSilentFallback: (...a: unknown[]) => h.warn(...a),
 }));
 vi.mock("@/lib/supabase/service", () => ({
   serverUrl: () => "https://test.supabase.co",
@@ -49,7 +51,11 @@ vi.mock("@/lib/supabase/service", () => ({
       const chain: Record<string, unknown> = {};
       const self = () => chain;
       for (const m of ["select", "eq", "update", "in", "delete", "order", "limit"]) chain[m] = self;
-      chain.maybeSingle = async () => res();
+      chain.maybeSingle = async () => {
+        const r = res();
+        if (r.error instanceof Error) throw r.error;
+        return r;
+      };
       chain.single = async () => res();
       chain.insert = (row: Record<string, unknown>) => {
         h.inserts.push(row);
@@ -96,6 +102,7 @@ beforeEach(() => {
   h.resendSend.mockReset().mockResolvedValue({ error: null });
   h.getUserById.mockReset().mockResolvedValue({ data: { user: { email: "owner@example.test", user_metadata: { full_name: "Dana Whitfield" } } } });
   h.report.mockReset();
+  h.warn.mockReset();
   h.capture.mockReset();
   h.inserts.length = 0;
   h.subs.value = [{ id: "sub-1", endpoint: "https://push.example.test/1", p256dh: "k", auth: "a" }];
@@ -182,6 +189,51 @@ describe("dispatchInboxPush: the email fallback", () => {
     expect(html).not.toContain("<script>");
     expect(html).not.toContain("<img src=x");
     expect(html).toContain("&lt;script&gt;");
+  });
+
+  // #11534 (R5): the read degrades the copy, so its failure must be visible; the nudge is never blocked.
+  describe("a failed workspace-name read", () => {
+    const nameReports = () => h.warn.mock.calls.filter((c) => (c[1] as { op?: string }).op === "inbox-workspace-name-lookup");
+    const CASES = [
+      ["threw", new Error("secret db text")],
+      ["error", { message: "secret db text", code: "57014" }],
+    ] as const;
+
+    it.each(CASES)("cause %s: one warn report with the inbox item id only, and the email still goes out", async (cause, error) => {
+      h.tables.workspaces = { data: null, error };
+      h.subs.value = [];
+      expect(await dispatchInboxPush(INBOX_ID)).toBe(true);
+      expect(emailArg().html).toContain("in your workspace needs your decision");
+      expect(nameReports()).toEqual([
+        [
+          null,
+          {
+            feature: "inbox",
+            op: "inbox-workspace-name-lookup",
+            message: "Approval nudge: the workspace name could not be read; the copy says your workspace",
+            extra: { inboxItemId: INBOX_ID, cause },
+          },
+        ],
+      ]);
+    });
+
+    it.each(CASES)("cause %s: a report that itself throws is tried once and does not drop the nudge", async (_cause, error) => {
+      h.tables.workspaces = { data: null, error };
+      h.subs.value = [];
+      h.warn.mockImplementation(() => {
+        throw new Error("sentry down");
+      });
+      expect(await dispatchInboxPush(INBOX_ID)).toBe(true);
+      expect(h.resendSend).toHaveBeenCalledTimes(1);
+      expect(nameReports()).toHaveLength(1);
+    });
+
+    it("a missing row with no error stays silent", async () => {
+      h.tables.workspaces = { data: null, error: null };
+      h.subs.value = [];
+      expect(await dispatchInboxPush(INBOX_ID)).toBe(true);
+      expect(nameReports()).toEqual([]);
+    });
   });
 
   it("degrades to 'Hi,' and 'your workspace' when the names are unavailable, and still sends", async () => {

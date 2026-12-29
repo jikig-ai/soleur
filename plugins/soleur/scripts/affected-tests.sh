@@ -38,7 +38,9 @@
 #   4  AFFECTED_GATE_REFUSED — no-stack, bad-config key=<k>,
 #      vacuous-test-command, no-base-ref, not-a-repo (--self-check outside a
 #      repository), toolchain-missing, runner-refused,
-#      foreign-runner (a foreign scripts/test-all.sh AND no adapter resolves)
+#      foreign-runner (a foreign scripts/test-all.sh AND no adapter resolves),
+#      unmerged-index (`git ls-files -u` lists an entry),
+#      unmerged-index-unreadable (that read failed)
 #   6  AFFECTED_GATE_BUDGET_DEFERRED — budget expired AND a CI test workflow was
 #      detected AND no red was seen before the kill; CI stays the authoritative gate
 #   7  no test suite detected at all — disclosed note, never labelled passed
@@ -46,15 +48,15 @@
 # Output contract:
 #   human:  `Ran X of the repo's N test files affected by this change:
 #           passed.` (N is the repo-wide census, not the affected subset) —
-#           never the words "tests verified"; beside it the literal verdict
-#           `affected-suite gate passed.`
+#           never "tests verified"; beside it `affected-suite gate passed.`
 #   inert:  `NO_TESTS_AFFECTED inert_rule=<pat>` + `No tests ran: docs-only change.`
-#   marker: `AFFECTED_GATE ran=<X> of=<N> skipped=<Y>
-#           mode=<selected|full|custom|explain|none|help> reason=<…> stack=<…>
-#           ci=<file|none>` on every verdict path including refusals; counts
-#           are `-` on paths that produce no honest count (delegated runner,
-#           opaque test_command, refusals) — a delegated or custom rc 0 still
-#           prints `affected-suite gate passed.`
+#   budget: `AFFECTED_GATE_BUDGET_EXPIRED budget_s=<N> runner_rc=124 signal=SIGTERM`
+#           on stdout when an armed budget kills the delegated runner (rc 124).
+#   marker: `AFFECTED_GATE ran=<X> of=<N> skipped=<Y> mode=<selected|full|custom|
+#           explain|none|help> reason=<…> stack=<…> ci=<file|none>` on every
+#           verdict path including refusals; counts are `-` where no honest count
+#           exists (delegated runner, opaque test_command, refusals) — a delegated
+#           or custom rc 0 still prints `affected-suite gate passed.`
 #
 # `.soleur-test-gate.json` (repo root, committed, every key optional; unknown
 # key / malformed JSON / wrong type → rc 4 reason=bad-config key=<k>):
@@ -200,6 +202,17 @@ if [[ -z "$REPO_ROOT" ]]; then
   finish 4 none no-base-ref - none - - -
 fi
 cd "$REPO_ROOT" || finish 4 none no-base-ref - none - - -
+
+# --- unmerged index (J-a, ja-te-03) ----------------------------------------------
+# A half-finished merge is not a tree anyone will commit: any unmerged entry
+# (stages 1/2/3 — UU, AA, UD/DU alike) refuses before an arm runs. A failing read
+# refuses too: it is never "nothing unmerged". MERGE_HEAD with everything staged
+# runs normally. Placed after argument parsing so --help still answers.
+if ! AFFECTED_UNMERGED="$(git -C "$REPO_ROOT" ls-files -u 2>/dev/null)"; then
+  finish 4 none unmerged-index-unreadable - none - - -
+fi
+[[ -z "$AFFECTED_UNMERGED" ]] || finish 4 none unmerged-index - none - - -
+unset AFFECTED_UNMERGED
 
 # --- CI detection (needed early: it arms the budget and fills ci=) ----------------
 CI_NAME=none
@@ -535,10 +548,11 @@ if [[ -n "$CFG_TEST_COMMAND" ]]; then
   case "$rc" in
     0)     finish 0 custom custom-command custom "$CI_NAME" - - - ;;
     124|137)
-      (( rc == 137 )) && echo "affected-tests: the command exited 137 (SIGKILL — OOM or kill escalation), not necessarily budget expiry; deferral still applies." >&2
       if [[ "$CI_NAME" != none ]]; then
+        (( rc == 137 )) && echo "affected-tests: the command exited 137 (SIGKILL — OOM or kill escalation), not necessarily budget expiry; deferral still applies." >&2
         finish 6 custom budget-deferred custom "$CI_NAME" - - -
       fi
+      (( rc == 137 )) && echo "affected-tests: the command exited 137 (SIGKILL — OOM or kill escalation); budget deferral is not active." >&2
       finish 1 custom failed custom "$CI_NAME" - - - ;;
     *)     finish 1 custom failed custom "$CI_NAME" - - - ;;
   esac
@@ -610,16 +624,30 @@ if [[ -n "$RUNNER" ]]; then
   case "$rc" in
     0)   finish 0 "$_dmode" delegated runner "$CI_NAME" - - - ;;
     124|137)
-      (( rc == 137 )) && echo "affected-tests: the runner exited 137 (SIGKILL — OOM or kill escalation), not necessarily budget expiry; deferral still applies." >&2
       if [[ "$AFFECTED_BUDGET_ACTIVE" == 1 && "$CI_NAME" != none ]]; then
+        if [[ "$rc" -eq 124 ]]; then
+          printf 'AFFECTED_GATE_BUDGET_EXPIRED budget_s=%s runner_rc=124 signal=SIGTERM — wall-clock budget expired; timeout sent SIGTERM to %s\n' \
+            "$CFG_BUDGET_SECONDS" "$RUNNER"
+        fi
         # (#12013) A red the runner printed before the kill is still a red: a non-zero rc the runner
         # classed `failed` (it never records a named-signal exit, ADR-177), stamped strictly before the
         # deadline (a worker that turns the kill's TERM into exit 1 lands after it). Malformed or
         # missing records resolve to nothing, so the deferral below is the unchanged default.
         if affected_sidecar_red "$PROVISIONAL_FILE" "$AFFECTED_DEADLINE"; then
+          if [[ "$rc" -eq 137 ]]; then
+            echo "affected-tests: the runner exited 137 (SIGKILL — OOM or kill escalation), not necessarily budget expiry; deferral suppressed by provisional failure before deadline." >&2
+          fi
+          printf 'affected-tests: provisional failure recorded before the %ss budget deadline — deferral does not apply (reason=failed-before-budget).\n' \
+            "$CFG_BUDGET_SECONDS"
           finish 1 "$_dmode" failed-before-budget runner "$CI_NAME" - - -
         fi
+        if [[ "$rc" -eq 137 ]]; then
+          echo "affected-tests: the runner exited 137 (SIGKILL — OOM or kill escalation), not necessarily budget expiry; deferral still applies." >&2
+        fi
         finish 6 "$_dmode" budget-deferred runner "$CI_NAME" - - -
+      fi
+      if [[ "$rc" -eq 137 ]]; then
+        echo "affected-tests: the runner exited 137 (SIGKILL — OOM or kill escalation); budget deferral is not active." >&2
       fi
       finish 1 "$_dmode" failed runner "$CI_NAME" - - - ;;
     3)   finish 1 "$_dmode" runner-signal runner "$CI_NAME" - - - ;;
@@ -945,10 +973,11 @@ try_adapter() {
   case "$arc" in
     0)   _affected_aggregate 0 ;;
     124|137)
-      (( arc == 137 )) && echo "affected-tests: stack=$label exited 137 (SIGKILL — OOM or kill escalation), not necessarily budget expiry; deferral still applies." >&2
       if [[ "$AFFECTED_BUDGET_ACTIVE" == 1 && "$CI_NAME" != none ]]; then
+        (( arc == 137 )) && echo "affected-tests: stack=$label exited 137 (SIGKILL — OOM or kill escalation), not necessarily budget expiry; deferral still applies." >&2
         _affected_aggregate 6
       else
+        (( arc == 137 )) && echo "affected-tests: stack=$label exited 137 (SIGKILL — OOM or kill escalation); budget deferral is not active." >&2
         _affected_aggregate 1
       fi ;;
     *)   _affected_aggregate 1 ;;

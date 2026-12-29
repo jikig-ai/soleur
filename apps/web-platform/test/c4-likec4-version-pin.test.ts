@@ -234,7 +234,8 @@ function splitStages(dockerfile: string): Stage[] {
   return stages;
 }
 
-const NODE_DIGEST_FROM = /^node:[^@\s]+@sha256:[0-9a-f]{64}$/;
+// The node base comes from mirror.gcr.io, never bare Docker Hub (#14288). Rotation: knowledge-base/engineering/operations/runbooks/build-image-pin-rotation.md
+const NODE_DIGEST_FROM = /^mirror\.gcr\.io\/library\/node:[^@\s]+@sha256:[0-9a-f]{64}$/;
 // Each `cli-tools` line must be EXACTLY one of these: an extra package, `|| true`, an `ENV NPM_CONFIG_*`,
 // a `COPY` or a backslash continuation would resolve (or change resolution) in a stage the PR-time
 // build runs but nothing else inspects. claude-code keeps lifecycle scripts (its postinstall places the
@@ -244,6 +245,12 @@ const LIKEC4_RUN = new RegExp(`^RUN ${LIKEC4_CMD}$`);
 // vitest rides the same install convention for the report-only canary isolation probe (#2640);
 // the pin-vs-lockfile parity is pinned separately by `dockerfile-vitest-version-pin.test.ts`.
 const VITEST_RUN = /^RUN npm install -g vitest@\d+\.\d+\.\d+ --before=\d{4}-\d{2}-\d{2} --ignore-scripts$/;
+// opencode rides a SHA256-verified GitHub release asset instead of an npm global install (no
+// exact-pinned npm tarball exists for its 2.x line); the version/sha pins are ARG lines whose
+// agreement with server/opencode-route-config.ts is pinned by opencode-binary-pin.test.ts.
+const OPENCODE_VERSION_ARG = /^ARG OPENCODE_VERSION=\d+\.\d+\.\d+$/;
+const OPENCODE_SHA256_ARG = /^ARG OPENCODE_SHA256=[0-9a-f]{64}$/;
+const OPENCODE_RUN = /^RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates && curl -fsSL "https:\/\/github\.com\/anomalyco\/opencode\/releases\/download\/v\$\{OPENCODE_VERSION\}\/opencode-linux-x64\.tar\.gz" -o \/tmp\/opencode\.tar\.gz && echo "\$\{OPENCODE_SHA256\} {2}\/tmp\/opencode\.tar\.gz" \| sha256sum -c - && mkdir -p \/tmp\/opencode-extract && tar -xzf \/tmp\/opencode\.tar\.gz -C \/tmp\/opencode-extract && install -m 0755 \/tmp\/opencode-extract\/opencode \/usr\/local\/bin\/opencode && rm -rf \/tmp\/opencode\.tar\.gz \/tmp\/opencode-extract \/var\/lib\/apt\/lists\/\* && opencode --version \| grep -F "v\$\{OPENCODE_VERSION\}"$/;
 // `runner` inherits all three installs. The only other registry resolutions it may run are these exact lines; a line
 // naming a package manager (or NPM_CONFIG_*) that is not one of them is refused, because the spellings of a
 // global install are unbounded and an allowlist over logical lines is not.
@@ -274,6 +281,12 @@ const ORACLE_SCRIPTS_IF = DRAFT_LIGHT_IF.replace(" }}", `${ORACLE_LANE_TERM("tes
 const ORACLE_MUT_IF = DRAFT_LIGHT_IF.replace(" }}", `${ORACLE_LANE_TERM("test-webplat-mutations")} }}`);
 const ORACLE_BUILD_IF = PUSH_DEDUPE_IF.replace(" }}", `${ORACLE_LANE_TERM("web-platform-build")} }}`);
 const RUNNER_PM_ALLOWED = [/^RUN npm ci --omit=dev$/, /^RUN npx playwright@\S+ install --with-deps chromium$/];
+// PR-3b2 of #11637 (CTO R17): the injector bake adds two stages between `builder` and `cli-tools`: an empty
+// `egress-injector` placeholder (FROM scratch; the release and measure builds replace it with a named build context
+// holding only the fetched binary) and `egress-injector-verified` (the pinned node base, re-checking the sha256).
+// `runner` takes exactly one line from them. The bake's own content is pinned by the image-pin test under test/infra/.
+const STAGE_ORDER = "deps,builder,egress-injector,egress-injector-verified,cli-tools,runner";
+const RUNNER_INJECTOR_COPY = "COPY --from=egress-injector-verified --chown=0:0 --chmod=0755 /out/egress-injector /app/bin/egress-injector";
 
 function checkImageStructure(dockerfile: string, ci: string): string[] {
   const violations: string[] = [];
@@ -283,15 +296,23 @@ function checkImageStructure(dockerfile: string, ci: string): string[] {
   }
   const stages = splitStages(dockerfile);
   const names = stages.map((s) => s.name);
-  if (names.join(",") !== "deps,builder,cli-tools,runner") {
-    violations.push(`Dockerfile: expected stages deps,builder,cli-tools,runner in that order, found [${names.join(",")}]`);
+  if (names.join(",") !== STAGE_ORDER) {
+    violations.push(`Dockerfile: expected stages ${STAGE_ORDER} in that order, found [${names.join(",")}]`);
     return violations;
   }
-  const [, , cliTools, runner] = stages;
+  const [, , injector, verified, cliTools, runner] = stages;
+  if (injector.from !== "scratch" || injector.body.trim() !== "") {
+    violations.push(`Dockerfile: \`egress-injector\` must be an empty FROM scratch placeholder, found FROM ${injector.from}`);
+  }
+  if (verified.from !== stages[0].from) {
+    violations.push(`Dockerfile: \`egress-injector-verified\` must use the same pinned base as \`deps\`, found FROM ${verified.from}`);
+  }
   // `cli-tools` is built from the pinned base image, NOT from `builder`: the builder declares the
   // SENTRY_AUTH_TOKEN build ARGs, which a stage inheriting from it would carry.
   if (!NODE_DIGEST_FROM.test(cliTools.from)) {
-    violations.push(`Dockerfile: \`cli-tools\` must be FROM the pinned node base digest (never builder), found FROM ${cliTools.from}`);
+    violations.push(
+      `Dockerfile: \`cli-tools\` must be FROM the pinned node base digest (never builder), found FROM ${cliTools.from}. Expected: mirror.gcr.io/library/node:<tag>@sha256:<64hex>. Fix: make it a FROM of the mirror-pinned node base (the mirror.gcr.io/library/ prefix, a tag, and an @sha256 digest), the same reference as \`deps\`; do not loosen this test. Rotation: knowledge-base/engineering/operations/runbooks/build-image-pin-rotation.md`,
+    );
   } else if (cliTools.from !== stages[0].from) {
     // runner inherits its node runtime from cli-tools, so a base bumped only in `deps` would ship unnoticed.
     violations.push(`Dockerfile: \`cli-tools\` must use the same pinned base as \`deps\`, found FROM ${cliTools.from} versus ${stages[0].from}`);
@@ -300,18 +321,20 @@ function checkImageStructure(dockerfile: string, ci: string): string[] {
   const claude = bodyLines.filter((l) => CLAUDE_RUN.test(l));
   const likec4 = bodyLines.filter((l) => LIKEC4_RUN.test(l));
   const vitest = bodyLines.filter((l) => VITEST_RUN.test(l));
+  const opencode = bodyLines.filter((l) => OPENCODE_RUN.test(l));
   for (const l of bodyLines) {
-    if (!CLAUDE_RUN.test(l) && !LIKEC4_RUN.test(l) && !VITEST_RUN.test(l)) violations.push(`Dockerfile: \`cli-tools\` may hold only the three pinned global installs, found: ${l}`);
+    if (!CLAUDE_RUN.test(l) && !LIKEC4_RUN.test(l) && !VITEST_RUN.test(l) && !OPENCODE_RUN.test(l) && !OPENCODE_VERSION_ARG.test(l) && !OPENCODE_SHA256_ARG.test(l)) violations.push(`Dockerfile: \`cli-tools\` may hold only the pinned global installs, found: ${l}`);
   }
   if (likec4.length !== 1) violations.push(`Dockerfile: \`cli-tools\` must hold exactly one likec4 install, found ${likec4.length}`);
   if (claude.length !== 1) violations.push(`Dockerfile: \`cli-tools\` must hold exactly one claude-code install, found ${claude.length}`);
   if (vitest.length !== 1) violations.push(`Dockerfile: \`cli-tools\` must hold exactly one vitest install, found ${vitest.length}`);
+  if (opencode.length !== 1) violations.push(`Dockerfile: \`cli-tools\` must hold exactly one opencode install, found ${opencode.length}`);
   for (const l of runner.body.split("\n").map((x) => x.trim()).filter(Boolean)) {
     if (PACKAGE_MANAGER.test(l) && !RUNNER_PM_ALLOWED.some((re) => re.test(l))) {
       violations.push(`Dockerfile: \`runner\` may use a package manager only in its two known lines (npm ci --omit=dev, the pinned playwright install), found: ${l}`);
     }
-    if (/^(?:COPY|ADD)\b.*--from=(?!builder(?:\s|$))/i.test(l)) {
-      violations.push(`Dockerfile: \`runner\` may COPY --from only the builder stage, found: ${l}`);
+    if (/^(?:COPY|ADD)\b.*--from=(?!builder(?:\s|$))/i.test(l) && l !== RUNNER_INJECTOR_COPY) {
+      violations.push(`Dockerfile: \`runner\` may COPY --from only the builder stage (plus the one exact injector line), found: ${l}`);
     }
   }
   // The stage-name check above fixes `runner` as the last stage, which is the release's default target.
@@ -425,7 +448,12 @@ function checkLikec4InstallJobs(src: string, name: string, expected: string[]): 
         "continue-on-error" in job
       )
         violations.push(`${name}: job ${jobId} carries the likec4 install and must not be conditional or non-blocking at job level`);
-      if ("if" in s || "continue-on-error" in s) violations.push(`${name}: the likec4 install step in ${jobId} must not be conditional or non-blocking`);
+      const mutationApplicabilityIf = "steps.detect.outputs.run_battery != 'false'";
+      if (
+        ("if" in s && !(jobId === "test-webplat-mutations" && s.if === mutationApplicabilityIf)) ||
+        "continue-on-error" in s
+      )
+        violations.push(`${name}: the likec4 install step in ${jobId} must not be conditional or non-blocking`);
     }
   }
   if ([...found].sort().join(",") !== [...expected].sort().join(",")) {
@@ -607,7 +635,8 @@ describe("release image structure: the cli-tools stage stands in for the runner'
   });
 });
 
-const DIGEST = `node:22-slim@sha256:${"a".repeat(64)}`;
+const DIGEST = `mirror.gcr.io/library/node:22-slim@sha256:${"a".repeat(64)}`;
+const BARE = `node:22-slim@sha256:${"a".repeat(64)}`;
 
 describe("checkLikec4Pins self-test (string-fed mutations)", () => {
   const NOW = new Date("2026-10-05T00:00:00Z");
@@ -858,6 +887,7 @@ describe("checkImageStructure self-test (string-fed mutations)", () => {
   const ACTION = `docker/build-push-action@${"a".repeat(40)}`;
   const LIKEC4_LINE = "RUN npm install -g likec4@1.50.0 --before=2026-09-28 --ignore-scripts";
   const VITEST_LINE = "RUN npm install -g vitest@4.1.11 --before=2026-08-19 --ignore-scripts";
+  const OPENCODE_LINES = `ARG OPENCODE_VERSION=2.5.1\nARG OPENCODE_SHA256=${"a".repeat(64)}\nRUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates && curl -fsSL "https://github.com/anomalyco/opencode/releases/download/v\${OPENCODE_VERSION}/opencode-linux-x64.tar.gz" -o /tmp/opencode.tar.gz && echo "\${OPENCODE_SHA256}  /tmp/opencode.tar.gz" | sha256sum -c - && mkdir -p /tmp/opencode-extract && tar -xzf /tmp/opencode.tar.gz -C /tmp/opencode-extract && install -m 0755 /tmp/opencode-extract/opencode /usr/local/bin/opencode && rm -rf /tmp/opencode.tar.gz /tmp/opencode-extract /var/lib/apt/lists/* && opencode --version | grep -F "v\${OPENCODE_VERSION}"`;
   const LIKEC4_AND_CLAUDE = `RUN npm install -g @anthropic-ai/claude-code@2.1.284\n${LIKEC4_LINE}`;
   const dockerfile = (o: { cliFrom?: string; runnerFrom?: string; cliBody?: string; runnerBody?: string; tail?: string } = {}): string =>
     [
@@ -866,8 +896,11 @@ describe("checkImageStructure self-test (string-fed mutations)", () => {
       "FROM deps AS builder",
       "ARG SENTRY_AUTH_TOKEN",
       "RUN npm run build",
+      "FROM scratch AS egress-injector",
+      `FROM ${DIGEST} AS egress-injector-verified`,
+      "COPY --from=egress-injector /bin-in /out/egress-injector",
       `FROM ${o.cliFrom ?? DIGEST} AS cli-tools`,
-      o.cliBody ?? `${LIKEC4_AND_CLAUDE}\n${VITEST_LINE}`,
+      o.cliBody ?? `${LIKEC4_AND_CLAUDE}\n${VITEST_LINE}\n${OPENCODE_LINES}`,
       `FROM ${o.runnerFrom ?? "cli-tools"} AS runner`,
       "RUN apt-get update",
       o.runnerBody ?? "",
@@ -906,8 +939,15 @@ describe("checkImageStructure self-test (string-fed mutations)", () => {
   });
 
   it("the stage slicer examines four stages; a missing or reordered one is refused", () => {
-    expect(splitStages(dockerfile()).map((s) => s.name)).toEqual(["deps", "builder", "cli-tools", "runner"]);
-    expect(run(dockerfile().replace("AS cli-tools", "AS tools"))).toMatch(/expected stages deps,builder,cli-tools,runner/);
+    expect(splitStages(dockerfile()).map((s) => s.name)).toEqual(["deps", "builder", "egress-injector", "egress-injector-verified", "cli-tools", "runner"]);
+    expect(run(dockerfile().replace("AS cli-tools", "AS tools"))).toMatch(/expected stages deps,builder,egress-injector,egress-injector-verified,cli-tools,runner/);
+    // PR-3b2 bake rows: the placeholder must stay empty FROM scratch (no registry fallback), the verify stage on the
+    // deps base, and runner may take only the one exact injector line.
+    expect(run(dockerfile().replace("FROM scratch AS egress-injector", `FROM ${DIGEST} AS egress-injector`))).toMatch(/empty FROM scratch placeholder/);
+    expect(run(dockerfile().replace(`FROM ${DIGEST} AS egress-injector-verified`, "FROM builder AS egress-injector-verified"))).toMatch(/`egress-injector-verified` must use the same pinned base/);
+    expect(run(dockerfile({ runnerBody: "COPY --from=egress-injector-verified --chown=0:0 --chmod=0755 /out/egress-injector /app/bin/egress-injector" }))).toBe("");
+    expect(run(dockerfile({ runnerBody: "COPY --from=egress-injector / /opt/iron" }))).toMatch(/COPY --from only the builder stage/);
+    expect(run(dockerfile({ runnerBody: "COPY --from=egress-injector-verified /out/egress-injector /usr/local/bin/egress-injector" }))).toMatch(/COPY --from only the builder stage/);
   });
 
   it("image row 1: the likec4 install moved into runner is refused", () => {
@@ -923,6 +963,12 @@ describe("checkImageStructure self-test (string-fed mutations)", () => {
   it("image row 2: runner not FROM cli-tools, or not the last stage, is refused", () => {
     expect(run(dockerfile({ runnerFrom: DIGEST }))).toMatch(/`runner` must be FROM cli-tools/);
     expect(run(dockerfile({ tail: `FROM ${DIGEST} AS extra` }))).toMatch(/expected stages/);
+  });
+
+  it("image row 3b: every stage on the bare Docker Hub node base is refused (#14288)", () => {
+    const bare = dockerfile().split(DIGEST).join(BARE);
+    expect(bare).not.toBe(dockerfile());
+    expect(run(bare)).toMatch(/`cli-tools` must be FROM the pinned node base digest/);
   });
 
   it("image row 3: cli-tools FROM builder (inheriting its build ARGs) is refused", () => {
@@ -948,7 +994,7 @@ describe("checkImageStructure self-test (string-fed mutations)", () => {
       "RUN npm i -g @anthropic-ai/claude-code@2.1.284 --foo",
     ];
     for (const e of extras) {
-      expect(run(dockerfile({ cliBody: `${LIKEC4_AND_CLAUDE}\n${e}` })), e).toMatch(/may hold only the three pinned global installs/);
+      expect(run(dockerfile({ cliBody: `${LIKEC4_AND_CLAUDE}\n${e}` })), e).toMatch(/may hold only the pinned global installs/);
     }
     // The likec4 line without its flags is not "the pinned install".
     expect(run(dockerfile({ cliBody: "RUN npm install -g @anthropic-ai/claude-code@2.1.284\nRUN npm install -g likec4@1.50.0 --before=2026-09-28" }))).toMatch(/exactly one likec4 install, found 0/);
@@ -984,7 +1030,7 @@ describe("checkImageStructure self-test (string-fed mutations)", () => {
 
   it("image row 7: COPY --from anything but the builder stage, a different base digest, and a parser directive are refused", () => {
     expect(run(dockerfile({ runnerBody: "COPY --from=ghcr.io/x/tools:latest /usr/local/lib/node_modules /n" }))).toMatch(/COPY --from only the builder stage/);
-    expect(run(dockerfile({ cliFrom: `node:22-slim@sha256:${"b".repeat(64)}` }))).toMatch(/same pinned base as `deps`/);
+    expect(run(dockerfile({ cliFrom: `mirror.gcr.io/library/node:22-slim@sha256:${"b".repeat(64)}` }))).toMatch(/same pinned base as `deps`/);
     expect(run(`# syntax=docker/dockerfile:1\n${dockerfile()}`)).toMatch(/parser directive/);
   });
 
@@ -996,7 +1042,7 @@ describe("checkImageStructure self-test (string-fed mutations)", () => {
 
   it("a backslash-continued install is read as the one logical line the builder runs", () => {
     const split = "RUN npm install -g @anthropic-ai/claude-code@2.1.284\nRUN npm install -g likec4@1.50.0 \\\n  --before=2026-09-28 --ignore-scripts";
-    expect(run(dockerfile({ cliBody: `${split}\n${VITEST_LINE}` }))).toBe("");
+    expect(run(dockerfile({ cliBody: `${split}\n${VITEST_LINE}\n${OPENCODE_LINES}` }))).toBe("");
   });
 
   it("ci row 1: no-cache dropped, push/load not false, or the step absent is refused", () => {

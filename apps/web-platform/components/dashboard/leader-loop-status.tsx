@@ -34,6 +34,7 @@ import { usePendingAction } from "@/hooks/use-pending-action";
 import { createClient } from "@/lib/supabase/client";
 import { swrKeys } from "@/lib/swr-config";
 import { reportSilentFallback } from "@/lib/client-observability";
+import { throwIfSignedOut } from "@/lib/auth/revocation-bounce";
 import {
   deriveTodayCardState,
   type TodayCardActionSendInput,
@@ -97,6 +98,7 @@ function isTerminalSubscribeStatus(status: string): boolean {
 // `onError` carries the Sentry mirror the catch block used to.
 async function fetchTodayCost(key: readonly [string, ...unknown[]]): Promise<CostJson> {
   const res = await fetch(key[0]);
+  throwIfSignedOut(res);
   if (!res.ok) throw new Error(`today-cost ${res.status}`);
   return (await res.json()) as CostJson;
 }

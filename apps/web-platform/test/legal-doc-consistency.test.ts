@@ -87,7 +87,7 @@ describe("legal-doc consistency: source ↔ Eleventy mirror", () => {
     // Sentinel guard against a glob miss or accidental doc deletion. If a
     // new doc lands the count grows naturally; if a doc is removed by
     // mistake (or the glob silently fails to pick one up), this fails.
-    expect(DOCS.length).toBeGreaterThanOrEqual(9);
+    expect(DOCS.length).toBeGreaterThanOrEqual(10);
     expect(DOCS).toEqual(
       expect.arrayContaining([
         "acceptable-use-policy",
@@ -98,6 +98,7 @@ describe("legal-doc consistency: source ↔ Eleventy mirror", () => {
         "gdpr-policy",
         "individual-cla",
         "privacy-policy",
+        "sub-processors",
         "terms-and-conditions",
       ]),
     );
@@ -250,16 +251,48 @@ describe("legal-doc consistency: source ↔ Eleventy mirror", () => {
             "utf-8",
           ),
       },
+      {
+        label: "customer-dpa-register frontmatter",
+        load: () =>
+          readFileSync(
+            resolve(REPO_ROOT, "knowledge-base/legal/customer-dpa-register.md"),
+            "utf-8",
+          ),
+      },
+      {
+        label: "data-processing-agreement-template frontmatter",
+        load: () =>
+          readFileSync(
+            resolve(REPO_ROOT, "knowledge-base/legal/data-processing-agreement-template.md"),
+            "utf-8",
+          ),
+      },
+      {
+        label: "segment-b-design-partner-agreement-draft party block",
+        load: () =>
+          readFileSync(
+            resolve(REPO_ROOT, "knowledge-base/legal/segment-b-design-partner-agreement-draft.md"),
+            "utf-8",
+          ),
+      },
     ];
 
-    // Extract every "RCS <City>" token across all sites. Match the
-    // structural shape (RCS followed by a capitalized word), not a
-    // specific city, so the assertion survives any future French move.
-    const rcsTokenRe = /\bRCS\s+([A-Z][A-Za-zÀ-ÿ-]+)/g;
+    // Extract every "RCS <City>" and spelled-out French
+    // "Registre du Commerce et des Sociétés de/d' <City>" token across all
+    // sites. Match the structural shape, not a specific city, so the assertion
+    // survives any future French move. Assert >= 1 match per site so a deleted
+    // or reformatted RCS line on one enrolled document cannot pass silently.
+    const rcsTokenRe =
+      /(?:\bRCS\s+|Registre du Commerce et des Sociétés\s+(?:de|d')\s*)([A-Z][A-Za-zÀ-ÿ-]+)/g;
     const tokens = new Set<string>();
     for (const site of sites) {
       const body = site.load();
-      for (const m of body.matchAll(rcsTokenRe)) {
+      const siteMatches = [...body.matchAll(rcsTokenRe)];
+      expect(
+        siteMatches.length,
+        `${site.label} must declare an RCS jurisdiction token (non-vacuity floor)`,
+      ).toBeGreaterThanOrEqual(1);
+      for (const m of siteMatches) {
         tokens.add(m[1]);
       }
     }
@@ -281,7 +314,7 @@ describe("legal-doc consistency: source ↔ Eleventy mirror", () => {
       expect(
         site.load(),
         `${site.label} must not contain "RCS Luxembourg" (bug class closed by #4086)`,
-      ).not.toMatch(/RCS Luxembourg/);
+      ).not.toMatch(/\bRCS\s+Luxembourg|Registre du Commerce et des Sociétés\s+(?:de|d')\s*Luxembourg/);
     }
   });
 
@@ -418,5 +451,36 @@ describe("legal-doc consistency: source ↔ Eleventy mirror", () => {
       expect(normalise(loadMirror(doc)), `mirror ${doc} lost: ${lit}`).toContain(needle);
     },
   );
+
+  test("Better Stack DPA URL points to live https://betterstack.com/dpa (never 404 /legal/dpa)", () => {
+    for (const doc of DOCS) {
+      const source = loadSource(doc);
+      const mirror = loadMirror(doc);
+      expect(
+        source.toLowerCase(),
+        `source ${doc} still links 404 betterstack.com/legal/dpa`,
+      ).not.toContain("betterstack.com/legal/dpa");
+      expect(
+        mirror.toLowerCase(),
+        `mirror ${doc} still links 404 betterstack.com/legal/dpa`,
+      ).not.toContain("betterstack.com/legal/dpa");
+    }
+    const LIVE_LINK = "[Better Stack DPA](https://betterstack.com/dpa)";
+    for (const doc of [
+      "privacy-policy",
+      "data-protection-disclosure",
+      "gdpr-policy",
+      "sub-processors",
+    ] as const) {
+      expect(loadSource(doc), `source ${doc} missing live ${LIVE_LINK}`).toContain(LIVE_LINK);
+      expect(loadMirror(doc), `mirror ${doc} missing live ${LIVE_LINK}`).toContain(LIVE_LINK);
+      expect(loadSource(doc), `source ${doc} missing verified entity Better Stack, Inc.`).toContain(
+        "Better Stack, Inc.",
+      );
+      expect(loadMirror(doc), `mirror ${doc} missing verified entity Better Stack, Inc.`).toContain(
+        "Better Stack, Inc.",
+      );
+    }
+  });
 
 });

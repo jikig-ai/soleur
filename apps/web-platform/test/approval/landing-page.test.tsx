@@ -7,8 +7,12 @@
  *   - shows the EXACT canonical text re-verified against the bound hash; a row that does not verify gets no buttons.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
-import { canonicalizeAction, computeActionHash } from "@/server/approval/canonical";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { canonicalizeAction, canonicalizeVendAction } from "@/server/approval/canonical";
+import { computeActionHash } from "@/server/approval/hash-key";
+import { CREDENTIAL_VEND_TOOL } from "@/server/approval/tools";
+import { APPROVAL_COPY, APPROVAL_STATE_COPY, VEND_CARD_COPY, formatExpiryDateTimeTz } from "@/lib/approval-copy";
+import { restVend } from "../helpers/vend-rest-fixture";
 import {
   APPROVAL_ID,
   CONVERSATION_ID,
@@ -21,6 +25,7 @@ import {
   WORKSPACE_ID,
   makeLabelerClient,
   type FakeLabelerWorld,
+  withoutCommit,
 } from "./fixtures";
 
 const h = vi.hoisted(() => ({
@@ -39,6 +44,8 @@ const h = vi.hoisted(() => ({
   serviceCalls: { value: 0 },
   flag: vi.fn(),
   report: vi.fn(),
+  /** #11637 PR-3b2 AC-B16: the broker flag (read through server/approval/vend-gate.ts). */
+  brokerFlag: vi.fn(),
 }));
 
 class NotFound extends Error {}
@@ -91,6 +98,8 @@ vi.mock("@/server/approval/flag", () => ({
   isApprovalQueueEnabled: (...a: unknown[]) => h.flag(...a),
 }));
 
+vi.mock("@/server/credential-broker/flag", () => ({ resolveCredentialBrokerFlag: (...a: unknown[]) => h.brokerFlag(...a) }));
+
 vi.mock("@/server/approval/ops", async (orig) => ({
   ...(await orig<typeof import("@/server/approval/ops")>()),
   reportApprovalOp: (...a: unknown[]) => h.report(...a),
@@ -136,6 +145,8 @@ beforeEach(() => {
   h.serviceCalls.value = 0;
   h.flag.mockReset();
   h.report.mockReset();
+  h.brokerFlag.mockReset();
+  h.brokerFlag.mockResolvedValue({ on: true });
 });
 afterEach(cleanup);
 
@@ -207,6 +218,9 @@ describe("rendering", () => {
     render(await run());
     expect(screen.getByTestId("approval-request-card").getAttribute("data-approval-state")).toBe("approved_late");
     expect(screen.getByRole("button", { name: "Revoke approval" })).toBeTruthy();
+    expect(screen.getByText(APPROVAL_COPY.approvedLateNeutral)).toBeTruthy();
+    expect(screen.queryByText(APPROVAL_STATE_COPY.approvedNoCommitLine)).toBeNull();
+    expect(screen.getByText(APPROVAL_STATE_COPY.revokeHint)).toBeTruthy();
   });
 
   it("a revoked row (rejected with revoked_at) renders the revoked state", async () => {
@@ -239,6 +253,82 @@ describe("rendering", () => {
     expect(screen.queryByTestId("approval-request-card")).toBeNull();
     expect(screen.queryAllByRole("button")).toHaveLength(0);
     expect(document.body.textContent).not.toContain("something else entirely");
+    // CTO F62: fail closed, never silently: the cause token and ids only, never the stored text.
+    expect(h.report).toHaveBeenCalledWith("landingUnverifiable", null, expect.objectContaining({ approvalId: APPROVAL_ID, extra: { cause: "hash-mismatch" } }));
+    expect(JSON.stringify(h.report.mock.calls)).not.toContain("something else entirely");
+  });
+
+  it("a verified vend row: Approve sends the row's own bound hash as the shown hash (the wire from row to decide)", async () => {
+    const vendAction = canonicalizeVendAction("git-push", "github.com", {
+      repository: "example-org/example-repo",
+      // A plain fast-forward update: no warning, so Approve sends at once.
+      updates: [{ ref: "refs/heads/feature-x", old: "b".repeat(40), new: "a".repeat(40), fast_forward: "yes" }],
+      capabilities: ["report-status"],
+      push_options: [],
+    });
+    const vendHash = computeActionHash({ toolName: CREDENTIAL_VEND_TOOL, workspaceId: WORKSPACE_ID, conversationId: CONVERSATION_ID, action: vendAction });
+    h.row.value = stored({ tool_name: CREDENTIAL_VEND_TOOL, canonical_action: vendAction, action_sha256: vendHash });
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ outcome: "decided", approval: { status: "approved", decided_at: "2026-10-28T12:00:00Z" } }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      render(await run());
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      });
+      const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+      expect(JSON.parse(init.body as string)).toEqual({ decision: "approve", shownActionSha256: vendHash });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("an unset hash key on the landing page is the gate's keyUnavailable fault, not landingUnverifiable (CTO F62)", async () => {
+    vi.stubEnv("SENTRY_USERID_PEPPER", "");
+    try {
+      render(await run());
+      expect(screen.getByTestId("approval-unverifiable")).toBeTruthy();
+      expect(h.report).toHaveBeenCalledWith("keyUnavailable", null, expect.objectContaining({ approvalId: APPROVAL_ID, extra: { code: "key_unavailable", stage: "landing" } }));
+      expect(h.report.mock.calls.map((c) => c[0])).not.toContain("landingUnverifiable");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  describe("a workflow request saved before its commit was part of the approval (#14595)", () => {
+    const old = withoutCommit(canonicalizeAction(TOOLS.triggerWorkflow, SAMPLES[TOOLS.triggerWorkflow].input, SAMPLES[TOOLS.triggerWorkflow].server));
+    const oldRow = (over: Parameters<typeof stored>[0] = {}) =>
+      stored({
+        tool_name: TOOLS.triggerWorkflow,
+        canonical_action: old,
+        action_sha256: computeActionHash({ toolName: TOOLS.triggerWorkflow, workspaceId: WORKSPACE_ID, conversationId: CONVERSATION_ID, action: old }),
+        ...over,
+      });
+
+    it("pending: the fixed text, no Approve button, and no fault report", async () => {
+      h.row.value = oldRow();
+      render(await run());
+      expect(screen.getByTestId("approval-unverifiable")).toBeTruthy();
+      expect(screen.queryAllByRole("button")).toHaveLength(0);
+      expect(h.report).not.toHaveBeenCalled();
+    });
+
+    it("pending and changed since: still a hash fault that is reported", async () => {
+      h.row.value = oldRow({ action_sha256: "0".repeat(64) });
+      render(await run());
+      expect(h.report).toHaveBeenCalledWith("landingUnverifiable", null, expect.objectContaining({ extra: { cause: "hash-mismatch" } }));
+    });
+
+    it("approved: Revoke stays, the commit reads as not recorded, and the page does not say to use it", async () => {
+      h.row.value = oldRow({ status: "approved", decided_at: "2026-10-28T10:01:00Z", decided_by: USER_ID });
+      render(await run());
+      expect(screen.getByRole("button", { name: "Revoke approval" })).toBeTruthy();
+      expect(document.body.textContent).toContain("Not recorded");
+      expect(document.body.textContent).toContain("Approved, but this approval can no longer be used");
+      expect(document.body.textContent).not.toContain(APPROVAL_STATE_COPY.revokeHint);
+      expect(document.body.textContent).toContain("ask your agent again; that needs a new approval");
+      expect(document.body.textContent).not.toContain("Asking again with the same arguments is allowed");
+      expect(h.report).not.toHaveBeenCalled();
+    });
   });
 
   it("a row for a different conversation than the one it was hashed for does not verify either", async () => {
@@ -255,6 +345,109 @@ describe("rendering", () => {
       expect.anything(),
       expect.objectContaining({ approvalId: APPROVAL_ID, extra: { read: "row" } }),
     );
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// #11637 PR-3b2 AC-B16 (CTO G10, Phase 8 fork E, CPO P-e): Approve is absent at render while the broker is off.
+// ---------------------------------------------------------------------------------------------------------------------
+describe("approving unavailable while the broker is off (AC-B16)", () => {
+  const vendAction = () =>
+    canonicalizeVendAction("git-push", "github.com", {
+      repository: "example-org/example-repo",
+      updates: [{ ref: "refs/heads/feature-x", old: "b".repeat(40), new: "a".repeat(40), fast_forward: "yes" }],
+      capabilities: ["report-status"],
+      push_options: [],
+    });
+  const vendRow = (over: Record<string, unknown> = {}) => {
+    const a = vendAction();
+    return stored({
+      tool_name: CREDENTIAL_VEND_TOOL,
+      canonical_action: a,
+      action_sha256: computeActionHash({ toolName: CREDENTIAL_VEND_TOOL, workspaceId: WORKSPACE_ID, conversationId: CONVERSATION_ID, action: a }),
+      ...over,
+    });
+  };
+
+  it("flag off, pending: no Approve, Deny present, the P-e pending note, no op", async () => {
+    h.row.value = vendRow();
+    h.brokerFlag.mockResolvedValue({ on: false, subreason: "off" });
+    render(await run());
+    expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Deny" })).toBeTruthy();
+    expect(screen.getByTestId("approval-info").textContent).toBe(VEND_CARD_COPY.brokerOff.pendingNote("push"));
+    expect(h.brokerFlag).toHaveBeenCalledWith({ workspaceId: WORKSPACE_ID });
+    expect(h.report).not.toHaveBeenCalled();
+  });
+
+  it("a stored REST write: the page shows its content and Approve (#13872)", async () => {
+    const a = canonicalizeVendAction("rest", "api.github.com", restVend({ endpoint: "pull-request" }).fields);
+    h.row.value = vendRow({
+      canonical_action: a,
+      action_sha256: computeActionHash({ toolName: CREDENTIAL_VEND_TOOL, workspaceId: WORKSPACE_ID, conversationId: CONVERSATION_ID, action: a }),
+    });
+    render(await run());
+    expect(screen.getByTestId("vend-body").textContent).toContain("Adds the missing check.");
+    expect(screen.getByRole("button", { name: "Approve" })).toBeTruthy();
+  });
+
+  it("flag on, pending: Approve is drawn", async () => {
+    h.row.value = vendRow();
+    render(await run());
+    expect(screen.getByRole("button", { name: "Approve" })).toBeTruthy();
+  });
+
+  it.each([[{ on: false, subreason: "read-failed" }], [{ on: false, subreason: "fell-back" }]])(
+    "a failed flag read (%j): no Approve, the pending note, and vendFlagReadFailed with the id",
+    async (flag) => {
+      h.row.value = vendRow();
+      h.brokerFlag.mockResolvedValue(flag);
+      render(await run());
+      expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+      expect(screen.getByTestId("approval-info").textContent).toBe(VEND_CARD_COPY.brokerOff.pendingNote("push"));
+      expect(h.report).toHaveBeenCalledWith("vendFlagReadFailed", null, expect.objectContaining({ approvalId: APPROVAL_ID, userId: USER_ID }));
+    },
+  );
+
+  it("a flag read that throws: no Approve and vendFlagReadFailed", async () => {
+    h.row.value = vendRow();
+    h.brokerFlag.mockRejectedValue(new Error("flagsmith down"));
+    render(await run());
+    expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+    expect(h.report).toHaveBeenCalledWith("vendFlagReadFailed", null, expect.objectContaining({ approvalId: APPROVAL_ID }));
+  });
+
+  it("flag off, approved: the approved-but-unavailable title and line, with Revoke", async () => {
+    h.row.value = vendRow({ status: "approved", decided_at: "2026-10-28T10:05:00Z", decided_by: USER_ID, expires_at: "2099-01-01T00:00:00Z" });
+    h.brokerFlag.mockResolvedValue({ on: false, subreason: "off" });
+    render(await run());
+    expect(screen.getByRole("heading", { level: 3 }).textContent).toBe(VEND_CARD_COPY.brokerOff.approvedTitle("push"));
+    expect(screen.getByTestId("approval-info").textContent).toBe(VEND_CARD_COPY.brokerOff.approvedLine("push", formatExpiryDateTimeTz("2099-01-01T00:00:00Z")));
+    expect(screen.getByTestId("approval-revoke")).toBeTruthy();
+  });
+
+  it("a decided, used or expired vend row reads no flag", async () => {
+    for (const status of ["rejected", "consumed", "expired"]) {
+      h.row.value = vendRow({ status, decided_at: "2026-10-28T10:05:00Z" });
+      render(await run());
+      cleanup();
+    }
+    expect(h.brokerFlag).not.toHaveBeenCalled();
+  });
+
+  it("a tool-call row reads no flag (pending or approved)", async () => {
+    render(await run());
+    cleanup();
+    h.row.value = stored({ status: "approved", decided_at: "2026-10-28T10:05:00Z" });
+    render(await run());
+    expect(h.brokerFlag).not.toHaveBeenCalled();
+  });
+
+  it("an unverifiable vend row reads no flag (it renders no buttons anyway)", async () => {
+    h.row.value = vendRow({ action_sha256: "0".repeat(64) });
+    render(await run());
+    expect(screen.getByTestId("approval-unverifiable")).toBeTruthy();
+    expect(h.brokerFlag).not.toHaveBeenCalled();
   });
 });
 

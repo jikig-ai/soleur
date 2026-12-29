@@ -1,0 +1,43 @@
+[Unit]
+# (B-2, ADR-341) keyward enroll for the git-data LUKS volume. ONE hardened template, two
+# instances: `birth` (started --no-block by the cloud-init runcmd after luks_open, the only
+# key-bearing path) and `reprint` (enabled under multi-user.target; on every later boot it runs
+# the no-secret D3 reprint when /var/lib/keyward/enrolled.json exists, else exits 0 silently).
+# The property list lives here once so the two paths cannot drift (no systemd-run, no
+# --setenv, no -E: the census in keyward-enroll.test.sh refuses all three).
+Description=keyward enroll (%i) for the git-data LUKS volume (B-2)
+Documentation=https://github.com/jikig-ai/soleur/issues/13890
+Wants=network-online.target
+# After the reopen unit, NOT Requires=: enroll holds keyward-host's state lock for up to its
+# 1,500 s deadline, and the reopen unit's own keyward unlock must not queue behind it. A failed
+# reopen must not stop the reprint either; the two rows are independent signals.
+After=network-online.target git-data-luks-reopen.service
+
+[Service]
+# Type=exec, NOT oneshot (A4): a oneshot sits in `activating` until it exits, so a
+# WantedBy=multi-user.target instance would hold the target for up to RuntimeMaxSec. exec
+# reports started once the wrapper is exec'd.
+Type=exec
+# The hard bound (A4). 1700 >= 1500 (enroll --deadline) + 55 (doppler) + 5 (luksDump) + 53
+# (one emission) + margin; keyward-enroll.test.sh pins the arithmetic. On expiry systemd sends
+# SIGTERM and the wrapper's TERM trap emits keyward_enroll class=signal reason=sigterm
+# inside the default 90 s TimeoutStopSec.
+RuntimeMaxSec=1700
+Restart=no
+# The reopen unit's own lines, byte for byte (keyward-enroll.test.sh diffs them): HOME for the
+# doppler CLI, and the 0600 env file carrying DOPPLER_TOKEN, GIT_DATA_LUKS_DEV,
+# GIT_DATA_DOPPLER_CONFIG and the two render-time keyward values (KEYWARD_LABEL,
+# KEYWARD_HOST_SHA256). The values ride the TEMPLATED env file, not an Environment= line here,
+# because this unit is a file()-bound payload compared byte for byte against the repo copy.
+Environment=HOME=/root
+EnvironmentFile=-/etc/default/git-data-doppler
+LimitCORE=0
+NoNewPrivileges=yes
+PrivateTmp=yes
+UMask=0077
+RuntimeDirectory=keyward-enroll-%i
+RuntimeDirectoryMode=0700
+ExecStart=/usr/local/bin/keyward-enroll.sh --%i
+
+[Install]
+WantedBy=multi-user.target

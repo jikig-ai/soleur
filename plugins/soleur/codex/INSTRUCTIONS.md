@@ -7,9 +7,12 @@ current Codex session.
 
 ## Paths and entry points
 
-The installed plugin root is the parent of this `codex/` directory. Resolve
-Soleur's `plugins/soleur/...` references against that root; resolve project
-files and `knowledge-base/` against the user's current project or worktree.
+Use the **Soleur plugin root** supplied at session start for skills, scripts
+and agents. The **Soleur hooks root** holds the approved hook registrations,
+guards and these startup instructions. The two paths coincide on single-package
+installs. Resolve Soleur's `plugins/soleur/...` references against the skills
+root. Resolve project files and `knowledge-base/` against the user's current
+project or worktree.
 Never search another harness's cache for the plugin. In shell examples,
 set `CLAUDE_PLUGIN_ROOT` to the verified installed root for that command.
 Plugin hooks receive that variable automatically; ordinary shell tools need
@@ -67,6 +70,9 @@ claim that an independent review occurred when it did not.
 ## Hooks and completion
 
 Review and trust the plugin hooks through `/hooks` before relying on them.
+On the split marketplace, the hooks belong to `soleur-hooks@soleur-codex`.
+Use the hooks root for checks of the loaded hooks, including `--loaded-root`.
+If Codex still reports an old approval after a refresh, start a new session.
 Installation does not grant hook trust. Codex supports the bundled Bash
 credential guard and Stop hooks, but hook execution does not prove that every
 Claude-only workflow primitive has an equivalent.

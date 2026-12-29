@@ -1,0 +1,619 @@
+{
+  "version": "2.21",
+  "children": [
+    {
+      "type": "frame",
+      "id": "lhD00",
+      "x": 0,
+      "y": 0,
+      "name": "Legal Hub - Desktop 1440",
+      "clip": true,
+      "width": 1440,
+      "fill": "$bg",
+      "layout": "vertical",
+      "children": [
+        {
+          "type": "frame",
+          "id": "lhD01",
+          "name": "Top Nav",
+          "width": "fill_container",
+          "stroke": "$border",
+          "strokeWidth": {
+            "bottom": 1
+          },
+          "padding": [24, 80],
+          "justifyContent": "space_between",
+          "alignItems": "center",
+          "children": [
+            {
+              "type": "text",
+              "id": "lhD02",
+              "name": "Wordmark",
+              "fill": "$text-primary",
+              "content": "SOLEUR",
+              "fontFamily": "Inter",
+              "fontSize": 18,
+              "fontWeight": "500",
+              "letterSpacing": 4
+            },
+            {
+              "type": "text",
+              "id": "lhD03",
+              "name": "Nav Links",
+              "fill": "$text-secondary",
+              "content": "How it works · Security · Pricing · Blog · Legal",
+              "fontFamily": "Inter",
+              "fontSize": 14,
+              "fontWeight": "normal"
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "lhD04",
+          "name": "Page Hero",
+          "width": "fill_container",
+          "layout": "vertical",
+          "gap": 16,
+          "padding": [72, 80, 48, 80],
+          "children": [
+            {
+              "type": "text",
+              "id": "lhD05",
+              "name": "H1 Legal",
+              "fill": "$text-primary",
+              "content": "Legal",
+              "fontFamily": "Cormorant Garamond",
+              "fontSize": 56,
+              "fontWeight": "500"
+            },
+            {
+              "type": "text",
+              "id": "lhD06",
+              "name": "Hero Subtitle",
+              "fill": "$text-secondary",
+              "content": "Terms, data protection, and sub-processor disclosures for the Soleur Web Platform and self-hosted Plugin.",
+              "fontFamily": "Inter",
+              "fontSize": 18,
+              "fontWeight": "normal"
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "lhD07",
+          "name": "Main Container",
+          "width": "fill_container",
+          "layout": "vertical",
+          "gap": 48,
+          "padding": [0, 80, 80, 80],
+          "children": [
+            {
+              "type": "frame",
+              "id": "lhD08",
+              "name": "Section 1: Platform & Data Protection (8)",
+              "width": "fill_container",
+              "layout": "vertical",
+              "gap": 24,
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "lhD09",
+                  "name": "Category Header 1",
+                  "width": "fill_container",
+                  "gap": 12,
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "lhD10",
+                      "name": "Category Title 1",
+                      "fill": "$text-primary",
+                      "content": "Platform & Data Protection",
+                      "fontFamily": "Cormorant Garamond",
+                      "fontSize": 32,
+                      "fontWeight": "500"
+                    },
+                    {
+                      "type": "text",
+                      "id": "lhD11",
+                      "name": "Category Count 1",
+                      "fill": "$gold",
+                      "content": "8",
+                      "fontFamily": "Inter",
+                      "fontSize": 14,
+                      "fontWeight": "600"
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "id": "lhD12",
+                  "name": "Intro Copy",
+                  "fill": "$text-secondary",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "Legal terms and data protection disclosures for the Soleur Web Platform (app.soleur.ai), documentation site, and local Plugin CLI, operated by Jikigai SARL (Paris, France).",
+                  "fontFamily": "Inter",
+                  "fontSize": 15,
+                  "fontWeight": "normal"
+                },
+                {
+                  "type": "frame",
+                  "id": "lhD13",
+                  "name": "Grid Row 1 (3 cols)",
+                  "width": "fill_container",
+                  "gap": 24,
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "lhD14",
+                      "name": "Card: Terms & Conditions",
+                      "width": "fill_container",
+                      "fill": "$surface",
+                      "stroke": "$border",
+                      "strokeWidth": 1,
+                      "cornerRadius": 12,
+                      "padding": 24,
+                      "layout": "vertical",
+                      "gap": 10,
+                      "children": [
+                        { "type": "text", "id": "lhD14a", "fill": "$gold", "content": "Agreement", "fontFamily": "Inter", "fontSize": 12, "fontWeight": "600" },
+                        { "type": "text", "id": "lhD14b", "fill": "$text-primary", "content": "Terms & Conditions", "fontFamily": "Inter", "fontSize": 18, "fontWeight": "600" },
+                        { "type": "text", "id": "lhD14c", "fill": "$text-secondary", "textGrowth": "fixed-width", "width": "fill_container", "content": "License grant, intellectual property, liability limitations, and governing law for using the Soleur platform.", "fontFamily": "Inter", "fontSize": 14 }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "lhD15",
+                      "name": "Card: Privacy Policy",
+                      "width": "fill_container",
+                      "fill": "$surface",
+                      "stroke": "$border",
+                      "strokeWidth": 1,
+                      "cornerRadius": 12,
+                      "padding": 24,
+                      "layout": "vertical",
+                      "gap": 10,
+                      "children": [
+                        { "type": "text", "id": "lhD15a", "fill": "$gold", "content": "Privacy", "fontFamily": "Inter", "fontSize": 12, "fontWeight": "600" },
+                        { "type": "text", "id": "lhD15b", "fill": "$text-primary", "content": "Privacy Policy", "fontFamily": "Inter", "fontSize": 18, "fontWeight": "600" },
+                        { "type": "text", "id": "lhD15c", "fill": "$text-secondary", "textGrowth": "fixed-width", "width": "fill_container", "content": "How Jikigai handles personal data across the Soleur Web Platform, documentation site, and local Plugin CLI.", "fontFamily": "Inter", "fontSize": 14 }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "lhD16",
+                      "name": "Card: Cookie Policy",
+                      "width": "fill_container",
+                      "fill": "$surface",
+                      "stroke": "$border",
+                      "strokeWidth": 1,
+                      "cornerRadius": 12,
+                      "padding": 24,
+                      "layout": "vertical",
+                      "gap": 10,
+                      "children": [
+                        { "type": "text", "id": "lhD16a", "fill": "$gold", "content": "Privacy", "fontFamily": "Inter", "fontSize": 12, "fontWeight": "600" },
+                        { "type": "text", "id": "lhD16b", "fill": "$text-primary", "content": "Cookie Policy", "fontFamily": "Inter", "fontSize": 18, "fontWeight": "600" },
+                        { "type": "text", "id": "lhD16c", "fill": "$text-secondary", "textGrowth": "fixed-width", "width": "fill_container", "content": "Strictly necessary session cookies on app.soleur.ai and zero tracking cookies on soleur.ai or the local Plugin.", "fontFamily": "Inter", "fontSize": 14 }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "lhD17",
+                  "name": "Grid Row 2 (3 cols)",
+                  "width": "fill_container",
+                  "gap": 24,
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "lhD18",
+                      "name": "Card: GDPR Policy",
+                      "width": "fill_container",
+                      "fill": "$surface",
+                      "stroke": "$border",
+                      "strokeWidth": 1,
+                      "cornerRadius": 12,
+                      "padding": 24,
+                      "layout": "vertical",
+                      "gap": 10,
+                      "children": [
+                        { "type": "text", "id": "lhD18a", "fill": "$gold", "content": "Compliance", "fontFamily": "Inter", "fontSize": 12, "fontWeight": "600" },
+                        { "type": "text", "id": "lhD18b", "fill": "$text-primary", "content": "GDPR Policy", "fontFamily": "Inter", "fontSize": 18, "fontWeight": "600" },
+                        { "type": "text", "id": "lhD18c", "fill": "$text-secondary", "textGrowth": "fixed-width", "width": "fill_container", "content": "EU GDPR legal bases, data subject rights, retention schedules, and international transfer safeguards.", "fontFamily": "Inter", "fontSize": 14 }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "lhD19",
+                      "name": "Card: Acceptable Use Policy",
+                      "width": "fill_container",
+                      "fill": "$surface",
+                      "stroke": "$border",
+                      "strokeWidth": 1,
+                      "cornerRadius": 12,
+                      "padding": 24,
+                      "layout": "vertical",
+                      "gap": 10,
+                      "children": [
+                        { "type": "text", "id": "lhD19a", "fill": "$gold", "content": "Agreement", "fontFamily": "Inter", "fontSize": 12, "fontWeight": "600" },
+                        { "type": "text", "id": "lhD19b", "fill": "$text-primary", "content": "Acceptable Use Policy", "fontFamily": "Inter", "fontSize": 18, "fontWeight": "600" },
+                        { "type": "text", "id": "lhD19c", "fill": "$text-secondary", "textGrowth": "fixed-width", "width": "fill_container", "content": "Permitted and prohibited uses of the platform, including automation guardrails and third-party terms.", "fontFamily": "Inter", "fontSize": 14 }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "lhD20",
+                      "name": "Card: Data Protection Disclosure",
+                      "width": "fill_container",
+                      "fill": "$surface",
+                      "stroke": "$border",
+                      "strokeWidth": 1,
+                      "cornerRadius": 12,
+                      "padding": 24,
+                      "layout": "vertical",
+                      "gap": 10,
+                      "children": [
+                        { "type": "text", "id": "lhD20a", "fill": "$gold", "content": "Compliance", "fontFamily": "Inter", "fontSize": 12, "fontWeight": "600" },
+                        { "type": "text", "id": "lhD20b", "fill": "$text-primary", "content": "Data Protection Disclosure", "fontFamily": "Inter", "fontSize": 18, "fontWeight": "600" },
+                        { "type": "text", "id": "lhD20c", "fill": "$text-secondary", "textGrowth": "fixed-width", "width": "fill_container", "content": "Controller and processor roles under GDPR Article 28 across hosted workspaces, team seats, and local CLI runs.", "fontFamily": "Inter", "fontSize": 14 }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "lhD21",
+                  "name": "Grid Row 3 (2 cards: Sub-processors + Disclaimer)",
+                  "width": "fill_container",
+                  "gap": 24,
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "lhD22",
+                      "name": "Card: Sub-processors (NEW)",
+                      "width": "fill_container",
+                      "fill": "$surface",
+                      "stroke": "$gold",
+                      "strokeWidth": 1,
+                      "cornerRadius": 12,
+                      "padding": 24,
+                      "layout": "vertical",
+                      "gap": 10,
+                      "children": [
+                        { "type": "text", "id": "lhD22a", "fill": "$gold", "content": "Compliance", "fontFamily": "Inter", "fontSize": 12, "fontWeight": "600" },
+                        { "type": "text", "id": "lhD22b", "fill": "$text-primary", "content": "Sub-processors", "fontFamily": "Inter", "fontSize": 18, "fontWeight": "600" },
+                        { "type": "text", "id": "lhD22c", "fill": "$text-secondary", "textGrowth": "fixed-width", "width": "fill_container", "content": "Current third-party sub-processors, processing regions, transfer mechanisms, DPA posture, and 30-day change notice.", "fontFamily": "Inter", "fontSize": 14 }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "lhD23",
+                      "name": "Card: Disclaimer",
+                      "width": "fill_container",
+                      "fill": "$surface",
+                      "stroke": "$border",
+                      "strokeWidth": 1,
+                      "cornerRadius": 12,
+                      "padding": 24,
+                      "layout": "vertical",
+                      "gap": 10,
+                      "children": [
+                        { "type": "text", "id": "lhD23a", "fill": "$gold", "content": "Liability", "fontFamily": "Inter", "fontSize": 12, "fontWeight": "600" },
+                        { "type": "text", "id": "lhD23b", "fill": "$text-primary", "content": "Disclaimer", "fontFamily": "Inter", "fontSize": 18, "fontWeight": "600" },
+                        { "type": "text", "id": "lhD23c", "fill": "$text-secondary", "textGrowth": "fixed-width", "width": "fill_container", "content": "Warranty disclaimers, limitation of liability, assumption of risk, and AI-generated output caveats.", "fontFamily": "Inter", "fontSize": 14 }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "lhD24",
+              "name": "Section 2: Open-Source Contributors (2)",
+              "width": "fill_container",
+              "layout": "vertical",
+              "gap": 24,
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "lhD25",
+                  "name": "Category Header 2",
+                  "width": "fill_container",
+                  "gap": 12,
+                  "alignItems": "center",
+                  "children": [
+                    { "type": "text", "id": "lhD26", "fill": "$text-primary", "content": "Open-Source Contributors", "fontFamily": "Cormorant Garamond", "fontSize": 32, "fontWeight": "500" },
+                    { "type": "text", "id": "lhD27", "fill": "$gold", "content": "2", "fontFamily": "Inter", "fontSize": 14, "fontWeight": "600" }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "lhD28",
+                  "name": "Grid Row Contributors (2 cols)",
+                  "width": "fill_container",
+                  "gap": 24,
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "lhD29",
+                      "name": "Card: Individual CLA",
+                      "width": "fill_container",
+                      "fill": "$surface",
+                      "stroke": "$border",
+                      "strokeWidth": 1,
+                      "cornerRadius": 12,
+                      "padding": 24,
+                      "layout": "vertical",
+                      "gap": 10,
+                      "children": [
+                        { "type": "text", "id": "lhD29a", "fill": "$gold", "content": "Agreement", "fontFamily": "Inter", "fontSize": 12, "fontWeight": "600" },
+                        { "type": "text", "id": "lhD29b", "fill": "$text-primary", "content": "Individual CLA", "fontFamily": "Inter", "fontSize": 18, "fontWeight": "600" },
+                        { "type": "text", "id": "lhD29c", "fill": "$text-secondary", "textGrowth": "fixed-width", "width": "fill_container", "content": "Contributor License Agreement for individuals — copyright license grant, patent grant, and relicensing terms.", "fontFamily": "Inter", "fontSize": 14 }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "lhD30",
+                      "name": "Card: Corporate CLA",
+                      "width": "fill_container",
+                      "fill": "$surface",
+                      "stroke": "$border",
+                      "strokeWidth": 1,
+                      "cornerRadius": 12,
+                      "padding": 24,
+                      "layout": "vertical",
+                      "gap": 10,
+                      "children": [
+                        { "type": "text", "id": "lhD30a", "fill": "$gold", "content": "Agreement", "fontFamily": "Inter", "fontSize": 12, "fontWeight": "600" },
+                        { "type": "text", "id": "lhD30b", "fill": "$text-primary", "content": "Corporate CLA", "fontFamily": "Inter", "fontSize": 18, "fontWeight": "600" },
+                        { "type": "text", "id": "lhD30c", "fill": "$text-secondary", "textGrowth": "fixed-width", "width": "fill_container", "content": "Contributor License Agreement for organizations — covers contributions by employees and authorized representatives.", "fontFamily": "Inter", "fontSize": 14 }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "frame",
+      "id": "lhM00",
+      "x": 1520,
+      "y": 0,
+      "name": "Legal Hub - Mobile 390",
+      "clip": true,
+      "width": 390,
+      "fill": "$bg",
+      "layout": "vertical",
+      "children": [
+        {
+          "type": "frame",
+          "id": "lhM01",
+          "name": "Mobile Header",
+          "width": "fill_container",
+          "stroke": "$border",
+          "strokeWidth": { "bottom": 1 },
+          "padding": [16, 20],
+          "justifyContent": "space_between",
+          "children": [
+            { "type": "text", "id": "lhM02", "fill": "$text-primary", "content": "SOLEUR", "fontFamily": "Inter", "fontSize": 16, "fontWeight": "500", "letterSpacing": 3 },
+            { "type": "text", "id": "lhM03", "fill": "$text-secondary", "content": "Menu", "fontFamily": "Inter", "fontSize": 14 }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "lhM04",
+          "name": "Mobile Content",
+          "width": "fill_container",
+          "layout": "vertical",
+          "gap": 20,
+          "padding": [32, 20, 48, 20],
+          "children": [
+            { "type": "text", "id": "lhM05", "fill": "$text-primary", "content": "Legal", "fontFamily": "Cormorant Garamond", "fontSize": 40, "fontWeight": "500" },
+            { "type": "text", "id": "lhM06", "fill": "$text-secondary", "textGrowth": "fixed-width", "width": "fill_container", "content": "Platform & Data Protection (8) stacked 1-col, followed by Open-Source Contributors (2) stacked 1-col. Zero horizontal overflow at 390px.", "fontFamily": "Inter", "fontSize": 14 },
+            {
+              "type": "frame",
+              "id": "lhM07",
+              "name": "Mobile Card: Sub-processors",
+              "width": "fill_container",
+              "fill": "$surface",
+              "stroke": "$gold",
+              "strokeWidth": 1,
+              "cornerRadius": 12,
+              "padding": 20,
+              "layout": "vertical",
+              "gap": 8,
+              "children": [
+                { "type": "text", "id": "lhM07a", "fill": "$gold", "content": "Compliance", "fontFamily": "Inter", "fontSize": 12, "fontWeight": "600" },
+                { "type": "text", "id": "lhM07b", "fill": "$text-primary", "content": "Sub-processors", "fontFamily": "Inter", "fontSize": 17, "fontWeight": "600" },
+                { "type": "text", "id": "lhM07c", "fill": "$text-secondary", "textGrowth": "fixed-width", "width": "fill_container", "content": "Current third-party sub-processors, processing regions, transfer mechanisms, DPA posture, and 30-day change notice.", "fontFamily": "Inter", "fontSize": 13 }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "lhM08",
+              "name": "Mobile Section 2 Header",
+              "width": "fill_container",
+              "gap": 8,
+              "alignItems": "center",
+              "children": [
+                { "type": "text", "id": "lhM08a", "fill": "$text-primary", "content": "Open-Source Contributors", "fontFamily": "Cormorant Garamond", "fontSize": 26, "fontWeight": "500" },
+                { "type": "text", "id": "lhM08b", "fill": "$gold", "content": "2", "fontFamily": "Inter", "fontSize": 13, "fontWeight": "600" }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "frame",
+      "id": "spD00",
+      "x": 0,
+      "y": 1400,
+      "name": "Sub-processors - Desktop 1440",
+      "clip": true,
+      "width": 1440,
+      "fill": "$bg",
+      "layout": "vertical",
+      "children": [
+        {
+          "type": "frame",
+          "id": "spD01",
+          "name": "Page Hero",
+          "width": "fill_container",
+          "layout": "vertical",
+          "gap": 12,
+          "padding": [64, 80, 40, 80],
+          "stroke": "$border",
+          "strokeWidth": { "bottom": 1 },
+          "children": [
+            { "type": "text", "id": "spD02", "fill": "$text-primary", "content": "Sub-processors", "fontFamily": "Cormorant Garamond", "fontSize": 52, "fontWeight": "500" },
+            { "type": "text", "id": "spD03", "fill": "$text-secondary", "content": "Effective December 15, 2026 | Last Updated December 15, 2026", "fontFamily": "Inter", "fontSize": 15 }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "spD04",
+          "name": "Prose & Tables Container",
+          "width": "fill_container",
+          "layout": "vertical",
+          "gap": 32,
+          "padding": [48, 80, 80, 80],
+          "children": [
+            { "type": "text", "id": "spD05", "fill": "$text-primary", "content": "1. Overview and Scope", "fontFamily": "Cormorant Garamond", "fontSize": 28, "fontWeight": "500" },
+            { "type": "text", "id": "spD06", "fill": "$text-secondary", "textGrowth": "fixed-width", "width": "fill_container", "content": "Jikigai SARL (Paris, France) engages the third-party sub-processors below to operate the Soleur Web Platform (app.soleur.ai), documentation site (soleur.ai), and supporting operations. Local Plugin CLI runs under user-supplied API keys do not route inference through Jikigai.", "fontFamily": "Inter", "fontSize": 15 },
+            { "type": "text", "id": "spD07", "fill": "$text-primary", "content": "2. Web Platform & Infrastructure Sub-processors (10)", "fontFamily": "Cormorant Garamond", "fontSize": 28, "fontWeight": "500" },
+            {
+              "type": "frame",
+              "id": "spD08",
+              "name": "Sub-processor Table Frame",
+              "width": "fill_container",
+              "fill": "$surface",
+              "stroke": "$border",
+              "strokeWidth": 1,
+              "cornerRadius": 12,
+              "padding": 24,
+              "layout": "vertical",
+              "gap": 12,
+              "children": [
+                { "type": "text", "id": "spD08a", "fill": "$gold", "content": "Sub-processor  |  Purpose / Role  |  Processing Region  |  Transfer Mechanism & Safeguard  |  DPA Status & Reference  |  Scope", "fontFamily": "Inter", "fontSize": 13, "fontWeight": "600" },
+                { "type": "text", "id": "spD08b", "fill": "$text-primary", "content": "Hetzner Online GmbH · Supabase Inc · Cloudflare Inc · Anthropic PBC · Stripe Inc · Resend Inc · Sentry (Functional Software GmbH) · Bullet Train Limited (Flagsmith) · Doppler Inc (Verification pending) · Better Stack s.r.o. (DPA execution open)", "fontFamily": "Inter", "fontSize": 14 }
+              ]
+            },
+            { "type": "text", "id": "spD09", "fill": "$text-primary", "content": "3. Operational, Documentation & Communications Providers (5)", "fontFamily": "Cormorant Garamond", "fontSize": 28, "fontWeight": "500" },
+            {
+              "type": "frame",
+              "id": "spD10",
+              "name": "Ops Providers Table Frame",
+              "width": "fill_container",
+              "fill": "$surface",
+              "stroke": "$border",
+              "strokeWidth": 1,
+              "cornerRadius": 12,
+              "padding": 24,
+              "layout": "vertical",
+              "gap": 12,
+              "children": [
+                { "type": "text", "id": "spD10a", "fill": "$text-primary", "content": "Buttondown LLC (EU SCCs Module 2 only — not EU-US DPF) · Google LLC (osv.dev) · GitHub Inc (Verification pending) · Plausible Analytics (Verification pending) · Proton AG (DPA execution open)", "fontFamily": "Inter", "fontSize": 14 }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "spD11",
+              "name": "30-Day Advance Notice Callout",
+              "width": "fill_container",
+              "fill": "$surface-2",
+              "stroke": "$gold",
+              "strokeWidth": 1,
+              "cornerRadius": 12,
+              "padding": 24,
+              "layout": "vertical",
+              "gap": 10,
+              "children": [
+                { "type": "text", "id": "spD11a", "fill": "$gold", "content": "5. Advance Notice of Sub-processor Changes (30 Days)", "fontFamily": "Inter", "fontSize": 16, "fontWeight": "600" },
+                { "type": "text", "id": "spD11b", "fill": "$text-secondary", "textGrowth": "fixed-width", "width": "fill_container", "content": "Jikigai provides at least 30 days prior written notice before authorising a new sub-processor for customer personal data. Subscribe or submit objections via legal@jikigai.com.", "fontFamily": "Inter", "fontSize": 14 }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "frame",
+      "id": "spM00",
+      "x": 1520,
+      "y": 1400,
+      "name": "Sub-processors - Mobile 390",
+      "clip": true,
+      "width": 390,
+      "fill": "$bg",
+      "layout": "vertical",
+      "children": [
+        {
+          "type": "frame",
+          "id": "spM01",
+          "name": "Mobile Sub-processors Body",
+          "width": "fill_container",
+          "layout": "vertical",
+          "gap": 20,
+          "padding": [32, 20, 48, 20],
+          "children": [
+            { "type": "text", "id": "spM02", "fill": "$text-primary", "content": "Sub-processors", "fontFamily": "Cormorant Garamond", "fontSize": 36, "fontWeight": "500" },
+            { "type": "text", "id": "spM03", "fill": "$text-secondary", "content": "Effective December 15, 2026 | Last Updated December 15, 2026", "fontFamily": "Inter", "fontSize": 13 },
+            {
+              "type": "frame",
+              "id": "spM04",
+              "name": "Scrollable Table Container (overflow-x: auto)",
+              "width": "fill_container",
+              "fill": "$surface",
+              "stroke": "$border",
+              "strokeWidth": 1,
+              "cornerRadius": 10,
+              "padding": 16,
+              "layout": "vertical",
+              "gap": 8,
+              "children": [
+                { "type": "text", "id": "spM04a", "fill": "$gold", "content": "Responsive Table (horizontal scroll inside prose wrapper)", "fontFamily": "Inter", "fontSize": 12, "fontWeight": "600" },
+                { "type": "text", "id": "spM04b", "fill": "$text-secondary", "textGrowth": "fixed-width", "width": "fill_container", "content": "6-column sub-processor tables scroll cleanly inside the prose table container with zero viewport overflow at 390px.", "fontFamily": "Inter", "fontSize": 13 }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "spM05",
+              "name": "Mobile 30-Day Notice Callout",
+              "width": "fill_container",
+              "fill": "$surface-2",
+              "stroke": "$gold",
+              "strokeWidth": 1,
+              "cornerRadius": 10,
+              "padding": 16,
+              "layout": "vertical",
+              "gap": 8,
+              "children": [
+                { "type": "text", "id": "spM05a", "fill": "$gold", "content": "30-Day Advance Notice", "fontFamily": "Inter", "fontSize": 14, "fontWeight": "600" },
+                { "type": "text", "id": "spM05b", "fill": "$text-secondary", "textGrowth": "fixed-width", "width": "fill_container", "content": "Email legal@jikigai.com to subscribe to sub-processor updates or raise an objection.", "fontFamily": "Inter", "fontSize": 13 }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "variables": {
+    "bg": { "type": "color", "value": "#0A0A0A" },
+    "surface": { "type": "color", "value": "#141414" },
+    "surface-2": { "type": "color", "value": "#1C1C1C" },
+    "border": { "type": "color", "value": "#2A2A2A" },
+    "gold": { "type": "color", "value": "#C9A962" },
+    "text-primary": { "type": "color", "value": "#FFFFFF" },
+    "text-secondary": { "type": "color", "value": "#A3A3A3" },
+    "text-tertiary": { "type": "color", "value": "#848484" }
+  }
+}

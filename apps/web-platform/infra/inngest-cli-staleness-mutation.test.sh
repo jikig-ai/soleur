@@ -141,9 +141,11 @@ m_o() {
       "$1/$TF" \
       "$1/inngest-bootstrap.sh" "$1/inngest-inventory.sh" "$1/inngest-enumerate-reminders.sh" \
       "$1/inngest-doublefire-probe.sh" "$1/inngest-wiped-volume-verify.sh" "$1/ci-deploy.sh" \
+      "$1/inngest-archive-stale-apps.sh" \
       "$1/betterstack-logs-alerts.tf" "$1/inngest-host.tf" \
       "$1/inngest.test.sh" "$1/inngest-inventory.test.sh" "$1/inngest-enumerate-reminders.test.sh" \
-      "$1/inngest-doublefire-probe.test.sh" "$1/inngest-wiped-volume-verify.test.sh"
+      "$1/inngest-doublefire-probe.test.sh" "$1/inngest-wiped-volume-verify.test.sh" \
+      "$1/inngest-archive-stale-apps.test.sh"
 }
 m_p() { sed -i "s|inngest $VER|inngest version ${VER#v}|g" "$1/inngest-inventory.sh"; }        # claim REWORDED away
 # q: shadowed capture date — a '## Bump log' carrying a SECOND capture-date row must be
@@ -164,6 +166,9 @@ m_v() { sed -i "s#Pinned version | \*\*$VER#Pinned version | **v0.0.9#" "$1/$PRO
 m_w() { sed -i '/^## Previous known-good pin/,/^## /{
     s#^\( *| *arm64 *|[^`]*`\)[0-9a-f]\{64\}#\1'"$PAMD"'#
   }' "$1/$PROV"; }
+# x: the archive hook's schema-pin header REWORDED so it carries no `inngest vX.Y.Z` claim (#12742; the hook is a
+# required claim location, so zero claims there must read as drift, never as full coverage).
+m_x() { sed -i "s|^# Schema pinned: inngest $VER|# Schema pinned: $VER|" "$1/inngest-archive-stale-apps.sh"; }
 
 echo "mutations (fresh sandbox copy each; expected rc AND the named check are both asserted):"
 run_mutation a "amd64 sha changed in .tf only"                    10 "sidecar amd64 checksum" m_a
@@ -189,6 +194,7 @@ run_mutation t "'## Previous known-good pin' section renamed"   10 "rollback tar
 run_mutation u "a SECOND checksums.txt URL in Current pin"      10 "expected exactly ONE" m_u
 run_mutation v "header 'Pinned version' row left stale"         10 "header row" m_v
 run_mutation w "prev-pin arm64 row = amd64 sha"                 10 "rollback target" m_w
+run_mutation x "archive hook schema-pin header REWORDED"         10 "0 version-scoped claims" m_x
 
 echo
 echo "RESULT: $RED/$N mutations behaved as expected, $GREENFAIL did not"

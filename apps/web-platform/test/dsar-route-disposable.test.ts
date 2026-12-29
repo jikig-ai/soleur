@@ -78,7 +78,7 @@ describe.skipIf(!fixture.url)("account export through disposable PostgREST", () 
         vi.stubEnv("TMPDIR", dirname(bundlePath));
         try {
           const { localPath } = await buildArchiveToDisk(
-            scope.jobId, scope.userId, [projection], null, Buffer.alloc(32), signal,
+            scope.jobId, scope.userId, [projection], { source: "none", roots: [], aliases: [] }, Buffer.alloc(32), signal,
           );
           try {
             expect(dirname(localPath)).toBe(join(dirname(bundlePath), "dsar-exports"));

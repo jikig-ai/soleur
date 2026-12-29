@@ -55,9 +55,9 @@ drive() {
   # exported, so an arm passing "" for $2 would still see the ambient value and the "unarmed ⇒
   # inert" row would test the armed path instead. Measured: this suite went rc=0 -> rc=1 the
   # moment it was run under the arming it exists to describe.
-  ( cd "$1" && printf '%s %s %s\n' "$3" "$4" "$5" \
-      | env -u BATTERY_TAG_LIVE_COMMON_DIR ${2:+BATTERY_TAG_LIVE_COMMON_DIR="$2"} \
-        bash "$HOOK" prepared >/dev/null 2>&1 ) || rc=$?
+  # Not a pipe: an inert hook exits unread, and the writer's SIGPIPE would become rc (#14391).
+  ( cd "$1" && env -u BATTERY_TAG_LIVE_COMMON_DIR ${2:+BATTERY_TAG_LIVE_COMMON_DIR="$2"} \
+        bash "$HOOK" prepared >/dev/null 2>&1 < <(printf '%s %s %s\n' "$3" "$4" "$5" 2>/dev/null) ) || rc=$?
   printf '%s' "$rc"
 }
 

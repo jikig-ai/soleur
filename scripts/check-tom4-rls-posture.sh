@@ -201,11 +201,31 @@ SHAPE_IV = {  # TOM 4 shape (iv): RLS enabled, ZERO policies, Customer Data
     "agent_engine_attempts", "agent_engine_recovery_checkpoints",
     "pending_checkout_sessions",  # user-keyed checkout claim marker (migration 144)
     "codex_history_transfer_acknowledgments",  # member-scoped ack ledger, RPC-only (migration 149)
+    "dsar_export_proofs", "dsar_notice_snapshots",  # RPC-only web proof and account projection (migration 191)
     "codex_history_transfer_notice_issuances",  # member-linked issuance metadata, zero policies and RPC-only (migration 175)
     "workspace_egress_audit_rollup",  # per-workspace egress audit rollup, dark until PR2 (migration 162, ADR-288)
     "git_data_erasure_pending",  # workspace-id-keyed pending git-data erasure ledger (migration 182, #8211)
     "legal_reauth_event",  # single-use email-code challenge keyed on a user uuid and web session id (migration 184, #12011)
     "legal_acceptance_ack",  # pseudonymous personal data (acceptance id + time; no founder id, but joins to legal_acceptance.founder_id); zero-policy, service-role RPCs only (migration 185, #12011)
+    "workspace_tree_erasure_requests",  # workspace-id-keyed cross-host erasure request ledger (migration 195, #13364)
+    "workspace_tree_erasure_done",  # per-(workspace id, web host key) erasure confirmation rows (migration 195, #13364)
+    "factory_runs",  # ADR-344 Factory Orchestrator run state, dark zero-row while PA-42 is NOT LIVE (migration 204, Ref #14038, CLO L-G3P-4)
+    "factory_approvals",  # ADR-309/ADR-344 typed factory approval records, dark zero-row while PA-42 is NOT LIVE (migration 204, Ref #14038, CLO L-G3P-4)
+    "factory_action_intents",  # ADR-344 AuthorizedActionIntent records, dark zero-row while PA-42 is NOT LIVE (migration 204, Ref #14038, CLO L-G3P-4)
+    "api_key_versions",  # ADR-349 hosted OpenCode BYOK credential versions, dark zero-row while FLAG_OPENCODE_OPENROUTER_BYOK=0 (migration 207, Ref #14404)
+    "api_key_leases",  # ADR-349 hosted OpenCode BYOK short-lived broker leases, dark zero-row while FLAG_OPENCODE_OPENROUTER_BYOK=0 (migration 207, Ref #14404)
+    "api_key_lifecycle_events",  # ADR-349 hosted OpenCode BYOK credential lifecycle audit events, dark zero-row while FLAG_OPENCODE_OPENROUTER_BYOK=0 (migration 207, Ref #14404)
+    "opencode_residency_policies",  # ADR-349 hosted OpenCode workspace residency policy, dark zero-row while FLAG_OPENCODE_OPENROUTER_BYOK=0 (migration 208, Ref #14404)
+    "opencode_residency_events",  # ADR-349 hosted OpenCode workspace residency audit events, dark zero-row while FLAG_OPENCODE_OPENROUTER_BYOK=0 (migration 208, Ref #14404)
+    "customer_authorization_grants",  # ADR-349 hosted OpenCode customer authorization grants, dark zero-row while FLAG_OPENCODE_OPENROUTER_BYOK=0 (migration 209, Ref #14404)
+    "customer_authorization_events",  # ADR-349 hosted OpenCode customer authorization audit events, dark zero-row while FLAG_OPENCODE_OPENROUTER_BYOK=0 (migration 209, Ref #14404)
+    "customer_authorization_receipts",  # ADR-349 hosted OpenCode customer authorization receipts, dark zero-row while FLAG_OPENCODE_OPENROUTER_BYOK=0 (migration 209, Ref #14404)
+    "opencode_budget_policies",  # ADR-349 hosted OpenCode workspace budget caps, dark zero-row while FLAG_OPENCODE_OPENROUTER_BYOK=0 (migration 211, Ref #14404)
+    "opencode_cap_reservations",  # ADR-349 hosted OpenCode per-run cap reservations, dark zero-row while FLAG_OPENCODE_OPENROUTER_BYOK=0 (migration 211, Ref #14404)
+    "opencode_usage_events",  # ADR-349 hosted OpenCode micro-USD usage ledger, dark zero-row while FLAG_OPENCODE_OPENROUTER_BYOK=0 (migration 211, Ref #14404)
+    "opencode_cap_events",  # ADR-349 hosted OpenCode cap-policy audit events, dark zero-row while FLAG_OPENCODE_OPENROUTER_BYOK=0 (migration 211, Ref #14404)
+    "opencode_offboarding_states",  # ADR-349 hosted OpenCode W38 offboarding state machine & Art. 17(3)(e) legal-hold store, dark zero-row while FLAG_OPENCODE_OPENROUTER_BYOK=0 (migration 212, Ref #14404)
+    "opencode_offboarding_events",  # ADR-349 hosted OpenCode W38 WORM offboarding audit events, dark zero-row while FLAG_OPENCODE_OPENROUTER_BYOK=0 (migration 212, Ref #14404)
 }
 # Zero-policy tables that hold no Customer Data. Assertion 4 requires every
 # zero-policy table to sit in exactly one of these two lists, so a NEW
@@ -215,7 +235,13 @@ NOT_CUSTOMER_DATA = {
     "processed_github_events", "processed_resend_events", "processed_stripe_events",
     "statutory_repin_send", "tool_attempts",
     "git_data_erasure_counts",  # monthly non-identifying erasure-latency counter, no id/timestamp (migration 182, #8211)
+    "workspace_tree_erasure_counts",  # monthly non-identifying erasure-latency counter, no id/timestamp (migration 195, #13364)
+    "workspace_tree_erasure_hosts",  # web-host roster key -> last tick heartbeat time, no person identifier (migration 197, PR #13387 R2-2/R4-1)
     "email_inbox_routes",  # inbound address -> (workspace, owner) routing config (migration 155, ADR-269); no Customer Data
+    "beta_applications",  # prospective Beta Tester applications (migration 200, Ref #13980, ADR-345, PA-41); Jikigai sole controller under Art. 6(1)(b), non-account-holders, not Customer Data
+    "credential_broker_b1_workspaces",  # internal-test B-1 Jikigai workspace & repo allowlist (migration 202, #11637 PR-3c, PA-43); Jikigai sole controller under Art. 6(1)(f), internal-only, not Customer Data
+    "credential_broker_b1_personnel",  # internal-test B-1 Jikigai personnel user_id list (migration 202, #11637 PR-3c, PA-43); Jikigai sole controller under Art. 6(1)(f), internal Jikigai personnel only, not Customer Data
+    "credential_broker_b11_notices",  # internal-test B-11 prior-information notice records (migration 202, #11637 PR-3c, PA-43); Jikigai sole controller under Art. 6(1)(f) / L.1222-4, internal Jikigai personnel only, not Customer Data
 }
 WORKSPACE_KEYED = {
     "scope_grants":           "scope_grants_workspace_member_select",
@@ -311,16 +337,18 @@ check("8", not bad8,
       "client-reachable grantees found: %s — shape (iv) warrants that no "
       "client-held credential reaches these tables" % bad8)
 
+rpc_only_notice_tables = {"codex_history_transfer_notice_issuances",
+                          "dsar_export_proofs", "dsar_notice_snapshots"}
 direct_service_table_grants = []
 for mo in re.finditer(r'GRANT\s+[^;]*?\bON\s+(?:TABLE\s+)?(?:public\.)?"?([a-z_][a-z0-9_]*)"?\s+TO\s+[^;]*?;',
                       ALL, re.I | re.S):
-    if mo.group(1) == "codex_history_transfer_notice_issuances" and re.search(
+    if mo.group(1).lower() in rpc_only_notice_tables and re.search(
             r'\bservice_role\b', mo.group(0), re.I):
         direct_service_table_grants.append(mo.group(0).strip())
 check("26", not direct_service_table_grants,
-      "nonce issuance metadata has no direct service_role TABLE grant",
-      "direct grants found: %s — service_role must reach this private table only "
-      "through its narrow RPCs" % direct_service_table_grants)
+      "nonce issuances, proofs and snapshots have no direct service_role TABLE grants",
+      "direct grants found: %s — service_role must reach these private tables only "
+      "through narrow RPCs" % direct_service_table_grants)
 
 # ================================================================= PREDICATES
 ok9 = True
@@ -497,12 +525,39 @@ check("16", corpus_buckets == BUCKETS and all(b in dpa_text for b in BUCKETS),
       "corpus has %s, TOM 4 shape (v) pins %s, and each must appear in %s"
       % (sorted(corpus_buckets), sorted(BUCKETS), DPA))
 
-worm_fns = set(re.findall(r'CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+(?:public\.)?([a-z_]+_(?:no_mutate|no_update|no_delete))',
-                          ALL, re.I))
-worm_tables = {re.sub(r'_(no_mutate|no_update|no_delete)$', '', f) for f in worm_fns}
-named_in_tom7 = set(re.findall(r'`([a-z_]+_(?:no_mutate|no_update|no_delete))`', dpa_text))
-check("17", len(worm_fns) == 20 and len(worm_tables) == 19 and named_in_tom7 <= worm_fns,
-      "WORM trigger functions number 20 across 19 ledgers, and every function TOM 7 names exists",
+worm_fns = {
+    fn.lower() for fn in re.findall(
+        r'CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+(?:public\.)?'
+        r'([a-z_]+_(?:no_mutate|no_update|no_delete)|guard_[a-z_]+_worm)\b',
+        ALL, re.I)
+}
+# Replay CREATE/DROP TRIGGER in migration order rather than stripping suffixes
+# from function names: guard_customer_authorization_worm() guards TWO ledgers
+# (customer_authorization_events and customer_authorization_receipts), so
+# name-stripping undercounts ledgers (24 vs 25).
+worm_trig_op = re.compile(
+    r'(?:(CREATE(?:\s+OR\s+REPLACE)?\s+TRIGGER)\s+"?([a-z_][a-z0-9_]*)"?\s+'
+    r'[^;]*?\bON\s+(?:public\.)?"?([a-z_][a-z0-9_]*)"?\s+[^;]*?\b'
+    r'EXECUTE\s+(?:FUNCTION|PROCEDURE)\s+(?:public\.)?"?([a-z_][a-z0-9_]*)"?\s*\([^;]*?\)\s*;'
+    r'|(DROP\s+TRIGGER)\s+(?:IF\s+EXISTS\s+)?"?([a-z_][a-z0-9_]*)"?\s+ON\s+(?:public\.)?"?([a-z_][a-z0-9_]*)"?(?:\s+(?:CASCADE|RESTRICT))?\s*;)',
+    re.I | re.S)
+live_worm_triggers = {}
+for m in MIGRATIONS:
+    for mo in worm_trig_op.finditer(BODY[m]):
+        if mo.group(1):
+            tr_name, tr_tab, tr_fn = mo.group(2).lower(), mo.group(3).lower(), mo.group(4).lower()
+            if tr_fn in worm_fns:
+                live_worm_triggers[(tr_tab, tr_name)] = tr_fn
+            else:
+                live_worm_triggers.pop((tr_tab, tr_name), None)
+        else:
+            tr_name, tr_tab = mo.group(6).lower(), mo.group(7).lower()
+            live_worm_triggers.pop((tr_tab, tr_name), None)
+worm_tables = {tab for (tab, _tr) in live_worm_triggers if tab in tables}
+named_in_tom7 = set(re.findall(
+    r'`([a-z_]+_(?:no_mutate|no_update|no_delete)|guard_[a-z_]+_worm)`', dpa_text))
+check("17", len(worm_fns) == 26 and len(worm_tables) == 26 and named_in_tom7 <= worm_fns,
+      "WORM trigger functions number 26 across 26 ledgers (trigger-replay net of drops), and every function TOM 7 names exists",
       "corpus has %d functions over %d ledgers; TOM 7 names these that do not "
       "exist: %s" % (len(worm_fns), len(worm_tables), sorted(named_in_tom7 - worm_fns)))
 
@@ -511,7 +566,7 @@ check("17", len(worm_fns) == 20 and len(worm_tables) == 19 and named_in_tom7 <= 
 # the function and this count unchanged. Trigger state is keyed by table/name,
 # matching PostgreSQL's trigger namespace, and replayed in migration statement
 # order so a later DROP or replacement changes the result.
-worm_suffix = re.compile(r'_(?:no_mutate|no_update|no_delete)$', re.I)
+worm_name = re.compile(r'(?:[a-z_]+_(?:no_mutate|no_update|no_delete)|guard_[a-z_]+_worm)$', re.I)
 create_trigger = re.compile(
     r'^\s*CREATE\s+TRIGGER\s+([a-z_][a-z0-9_]*)\s+(.+)$', re.I | re.S)
 drop_trigger = re.compile(
@@ -554,7 +609,7 @@ for migration in MIGRATIONS:
                 events = frozenset(event.upper() for event in re.findall(
                     r'\b(INSERT|UPDATE|DELETE|TRUNCATE)\b', event_clause, re.I))
                 covers_all_updates = not re.search(r'\bUPDATE\s+OF\b', event_clause, re.I)
-                if (worm_suffix.search(function_match.group(1))
+                if (worm_name.fullmatch(function_match.group(1))
                         and re.search(r'\bWHEN\s*\(', trigger_body, re.I | re.S)):
                     # A conditional trigger does not prove that every matching
                     # mutation is blocked; treating its event list as universal
@@ -614,7 +669,7 @@ for migration in MIGRATIONS:
                     live_worm_triggers[trigger_key] = (
                         existing_table, existing_function, enabled_for_application,
                         existing_events, existing_update_scope)
-        elif worm_suffix.search(function):
+        elif worm_name.fullmatch(function):
             live_worm_triggers[key] = (table.lower(), function.lower(), True,
                                        events, covers_all_updates)
         else:
@@ -628,26 +683,39 @@ disabled_worm_triggers = sorted(
     (table, function) for table, function, enabled, _, _ in live_worm_triggers.values()
     if not enabled)
 attached_worm_fns = {function for _, function, _, _ in active_worm_triggers}
-wrong_worm_attachments = sorted(
-    (table, function) for table, function, _, _ in active_worm_triggers
-    if re.sub(r'_(?:no_mutate|no_update|no_delete)$', '', function) != table)
+# Match each table/function pair independently. Events on the authorization
+# events table cannot stand in for coverage of the receipts table.
+guard_ledgers = {
+    "guard_customer_authorization_worm": {"customer_authorization_events", "customer_authorization_receipts"},
+    "guard_opencode_cap_worm": {"opencode_cap_events"},
+}
+required_events = {}
+for function in worm_fns:
+    if function.startswith("guard_") and function.endswith("_worm"):
+        targets = guard_ledgers.get(function, {function[len("guard_"):-len("_worm")]})
+        mutations = {"UPDATE", "DELETE"}
+    else:
+        table, action = function.rsplit("_no_", 1)
+        targets = {table}
+        mutations = {"UPDATE", "DELETE"} if action == "mutate" else {action.upper()}
+    for table in targets:
+        required_events[(table, function)] = mutations
+event_coverage = {}
+for table, function, events, covers_all_updates in active_worm_triggers:
+    # Legacy action_sends splits UPDATE across column-specific triggers.
+    # The guard_*_worm family requires an unrestricted UPDATE event.
+    if function.endswith("_worm") and not covers_all_updates:
+        events = events - {"UPDATE"}
+    event_coverage.setdefault((table, function), set()).update(events)
+wrong_worm_attachments = sorted(event_coverage.keys() - required_events.keys())
 missing_worm_attachments = sorted(worm_fns - attached_worm_fns)
 unexpected_worm_attachments = sorted(attached_worm_fns - worm_fns)
-required_events_by_function = {
-    function: ({'UPDATE', 'DELETE'} if function.lower().endswith('_no_mutate') else
-               {'UPDATE'} if function.lower().endswith('_no_update') else {'DELETE'})
-    for function in worm_fns
-}
-event_coverage = {}
-for _, function, events, covers_all_updates in active_worm_triggers:
-    event_coverage.setdefault(function, set()).update(events)
 missing_worm_events = sorted(
-    (function, sorted(required_events - event_coverage.get(function, set())))
-    for function, required_events in required_events_by_function.items()
-    if required_events - event_coverage.get(function, set()))
-worm_exclusions = {"agent_engine_attempts", "agent_engine_recovery_checkpoints",
-                   "pending_checkout_sessions",
-                   "codex_history_transfer_notice_issuances"}
+    (pair, sorted(events - event_coverage.get(pair, set())))
+    for pair, events in required_events.items()
+    if events - event_coverage.get(pair, set()))
+worm_exclusions = rpc_only_notice_tables | {
+    "agent_engine_attempts", "agent_engine_recovery_checkpoints", "pending_checkout_sessions"}
 excluded_worm_attachments = sorted(
     (table, function) for table, function, _, _ in active_worm_triggers
     if table in worm_exclusions)
@@ -668,7 +736,7 @@ check("24", attached_worm_fns == worm_fns and not wrong_worm_attachments
 # each WORM function and require executable exception behavior after stripping
 # comments; counting function names alone does not prove that the guard remains.
 function_body_re = re.compile(
-    r'CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+(?:public\.)?([a-z_]+_(?:no_mutate|no_update|no_delete))\s*\([^)]*\)'
+    r'CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+(?:public\.)?([a-z_]+_(?:no_mutate|no_update|no_delete)|guard_[a-z_]+_worm)\s*\([^)]*\)'
     r'.*?\bAS\s+(\$[a-zA-Z_0-9]*\$)(.*?)\2', re.I | re.S)
 final_worm_bodies = {}
 for function_match in function_body_re.finditer(ALL):
@@ -682,12 +750,13 @@ check("25", not weak_worm_functions,
       "missing or non-blocking final function bodies: %s — restore explicit exception behavior"
       % weak_worm_functions)
 
-check("18", all(table in dpa_text for table in worm_exclusions)
-      and "outside that WORM set" in dpa_text,
+tom7_exclusions = re.search(
+    r'^7\. \*\*Integrity.*?excluding mutable operational/lifecycle tables by design \((.*?)\) — among them',
+    dpa_text, re.M)
+listed_exclusions = set(re.findall(r'`([a-z_]+)`', tom7_exclusions.group(1))) if tom7_exclusions else set()
+check("18", worm_exclusions <= listed_exclusions,
       "TOM 7 identifies mutable TOM 4 tables outside WORM coverage",
-      "name agent_engine_attempts, agent_engine_recovery_checkpoints, "
-      "pending_checkout_sessions, and codex_history_transfer_notice_issuances "
-      "as outside the WORM set")
+      "missing TOM 7 exclusions: %s" % sorted(worm_exclusions - listed_exclusions))
 
 # ================================================================= CITATIONS
 cited_migrations = set(re.findall(r'`(\d{3}_[a-z0-9_]+)`', dpa_text))
@@ -752,7 +821,7 @@ LEGAL_GLOBS = ("knowledge-base/legal/**/*.md", "docs/legal/**/*.md",
                "plugins/soleur/docs/pages/legal/**/*.md")
 POLICY_CITE = re.compile(r'`([a-z_]+_(?:owner_select|owner_insert|owner_update|owner_delete|'
                          r'workspace_member_select|workspace_member_insert|shared_select|'
-                         r'no_mutate|no_update|no_delete))`')
+                         r'no_mutate|no_update|no_delete)|guard_[a-z_]+_worm)`')
 all_live = {p for t in live for p in live[t]} | worm_fns
 bad21 = []
 for g in LEGAL_GLOBS:
@@ -798,7 +867,7 @@ check("23", not bad22,
 # The floor and the verdict are emitted with sys.stdout.write + an explicit exit
 # code, never through check() — a helper must not be the thing that reports
 # whether the helper ran (ADR-193).
-FLOOR = 25
+FLOOR = 28
 if ASSERTED < FLOOR:
     sys.stderr.write("INSTRUMENT: only %d of %d assertions executed. A partial "
                      "run is not a pass.\n" % (ASSERTED, FLOOR))

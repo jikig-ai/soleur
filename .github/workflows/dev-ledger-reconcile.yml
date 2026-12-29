@@ -63,6 +63,7 @@ on:
   pull_request_target:
     types: [closed]
     branches: [main]
+# pull_request_target is allowed by a repo Actions policy — canonical: scripts/actions-event-policy-canonical.json (#13445); a trigger change here must change it too.
 
 permissions:
   contents: read

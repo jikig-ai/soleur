@@ -95,6 +95,7 @@ Reference layers:
 - [layers/frontend.md](./references/layers/frontend.md) — Frontend checks F-01..F-06 + ePrivacy/TTDSG strict-opt-in footer.
 - [layers/testing-seeding.md](./references/layers/testing-seeding.md) — Test fixture + seed-data checks TS-01..TS-05 + Art. 32 pseudonymization footer.
 - [legal-consent.md](./references/legal-consent.md) — Layer-shaped LC-01..LC-05 ePrivacy + GDPR Art. 7/13/14/35 (Soleur-authored — promoted from prose at v2; see NOTICE; v1 prose preserved at [legacy/legal-consent-v1-prose.md](./references/legacy/legal-consent-v1-prose.md) until v3).
+- [layers/crypto-pqc.md](./references/layers/crypto-pqc.md) — Soleur-authored PQC & Art. 32 state-of-the-art checks (`PQC-01` `Important`, `PQC-02` `Suggestion`, `PQC-03` `Important`; never `Critical`; see [NOTICE](./NOTICE)).
 
 **Reference catalogues (no `check_id` markers — consulted by other layers):**
 
@@ -102,7 +103,7 @@ Reference layers:
 - [leakage-vectors.md](./references/leakage-vectors.md) — PII vector catalogue (verbatim from upstream).
 - [non-negotiables.md](./references/non-negotiables.md) — GDPR-first regulatory framing.
 
-The 5 mandatory v1 checks (FR4 above) fire on every gate invocation. `--repo-scan` (see `## --repo-scan mode` above) additionally fires every layer-id check across all 7 active layers.
+The 5 mandatory v1 checks (FR4 above) fire on every gate invocation. When a diff or plan touches asymmetric key-wrapping/escrow, TLS/SSH config, or legal/copy PQC claims, also read [layers/crypto-pqc.md](./references/layers/crypto-pqc.md) inline and evaluate `PQC-01`..`PQC-03` (`Important`/`Suggestion` only, never `Critical`). `--repo-scan` (see `## --repo-scan mode` above) additionally fires every layer-id check across all 8 active layers over paths matching the canonical regex (`Critical` remains strictly reserved for `GDPR-Art-9`).
 
 ## Output format
 
@@ -209,7 +210,7 @@ Add new severities in this file's table FIRST, then run the three greps before w
 - **`soleur:engineering:review:data-integrity-guardian`** — migration safety + judgment-based PII review. The gate is deterministic pattern-matching; the guardian is judgment-based.
 - **`soleur:engineering:review:security-sentinel`** — OWASP / CWE security-of-processing flaws. Art. 32 overlaps; sentinel handles the "how", gate handles the "what".
 - **`soleur:legal:clo`** — reads `compliance-posture.md`; the gate produces the row contract the CLO consumes. The gate never writes; the operator does.
-- **`legal-audit`** / **`legal-generate`** — document-layer skills (privacy policy, DPA, terms). The gate is code-layer.
+- **`soleur:legal-audit`** / **`soleur:legal-generate`** — document-layer skills (privacy policy, DPA, terms, and `[HIGH]` PQC over-claim auditing). The gate is code-layer; `PQC-03` flags unverified PQC claims in diffs and hands off legal-document review to `soleur:legal:legal-compliance-auditor` and `soleur:legal:clo`.
 
 Canonical disambiguation prose lives in `plugins/soleur/skills/review/SKILL.md` §boundaries.
 

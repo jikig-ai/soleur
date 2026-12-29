@@ -102,6 +102,10 @@ vi.mock("@/lib/supabase/service", async () => {
 vi.mock("@/server/cc-reprovision", () => ({
   reprovisionWorkspaceOnDispatch: vi.fn().mockResolvedValue("ok"),
 }));
+vi.mock("@/server/workspace-binding-gate", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/server/workspace-binding-gate")>()),
+  assertActiveWorkspaceBound: vi.fn(async () => {}),
+}));
 
 // #9558 — resolveC4Eligible resolves installations + can MINT a token and
 // probe api.github.com: it must never fire on a support dispatch. Stubbed

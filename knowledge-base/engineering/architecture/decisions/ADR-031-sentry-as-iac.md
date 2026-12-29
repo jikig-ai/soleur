@@ -59,7 +59,7 @@ inferring ownership from any HTTP status.
 
 | Host class      | Hostname(s)                                         | Serves                                                                                                                       | Does NOT serve                                                                            |
 |-----------------|-----------------------------------------------------|------------------------------------------------------------------------------------------------------------------------------|-------------------------------------------------------------------------------------------|
-| **Ingest**      | `o<id>.ingest.de.sentry.io`, `o<id>.ingest.us.sentry.io` | DSN POSTs (`/api/<project_id>/store/`, `/api/<project_id>/envelope/`); cron-checkin beacons; CSP report-uri POSTs            | Settings UI; REST API; dashboard. Path-only POST sinks — no GET/PUT semantics.            |
+| **Ingest**      | `o<id>.ingest.de.sentry.io`, `o<id>.ingest.us.sentry.io` | DSN POSTs (`/api/<project_id>/store/`, `/api/<project_id>/envelope/`); cron-checkin beacons (CSP report-uri POSTs until the release that carries #14616) | Settings UI; REST API; dashboard. Path-only POST sinks — no GET/PUT semantics.            |
 | **Dashboard**   | `sentry.io`, `<org-slug>.sentry.io`, `eu.sentry.io` | Web UI: org settings, project settings, alerts, monitors, issue triage. **EU-region dashboard host is `eu.sentry.io`** (NOT `de.sentry.io`). | Ingest POSTs (event upload goes to `*.ingest.*.sentry.io`).                               |
 | **API**         | `<org-slug>.sentry.io/api/0/...` (org-scoped), `eu.sentry.io/api/0/...` (region-wide / slug-less only), `us.sentry.io/api/0/...`, `sentry.io/api/0/...` (legacy global) | REST API: `/organizations/{slug}/`, `/projects/{org}/{project}/`, `/releases/`, `/users/me/`. **Org-scoped paths (`/organizations/<slug>/`, `/projects/<slug>/...`) MUST use the org-subdomain `<org-slug>.sentry.io/api/`** — see learning `2026-05-17-sentry-eu-region-host-rewrites-slugs-with-eu-suffix.md`. The `eu.sentry.io/api/` regional host silently rewrites slugs ending in `-eu` to the literal `eu` org via an `activeorg`-cookie hijack (302 → 401 cascade). Use it ONLY for slug-less endpoints (`/users/me/`, `/auth/*`). The bare `sentry.io/api/0/...` host is the legacy global API surface still probe-looped by `apps/web-platform/scripts/sentry-monitors-audit.sh` as a fall-through. | Event ingest (path-disjoint from `/api/<project_id>/store/`).                             |
 
@@ -1286,3 +1286,15 @@ operative reframe.
 
 See plan §"Open Questions" OQ4 for the full dissent text and re-evaluation
 criteria.
+
+## Addendum — 2026-12-05 (#13559)
+
+The provider-schema statement in the Decision section ("`trigger_conditions` offers ...
+`event_frequency_count`") stays true of provider `0.15.7`, but it no longer describes what
+Sentry accepts. Since getsentry/sentry PR #129225 (2026-11-19) every workflow create and update
+rejects a trigger outside Sentry's WORKFLOW_TRIGGER group with HTTP 400, and
+`event_frequency_count` is an action-filter condition. Rules stored before that change keep
+firing. New or edited rules use only the four lifecycle triggers, or an empty group to page on
+every event; tripwire Guard 5 enforces it. Recipes and the legacy-rule migration:
+`apps/web-platform/infra/sentry/README.md` "Trigger conditions Sentry accepts (#13559)";
+tracking #13563.

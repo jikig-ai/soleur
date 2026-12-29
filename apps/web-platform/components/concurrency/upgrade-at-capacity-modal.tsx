@@ -8,6 +8,7 @@ import { PENDING_WATCHDOG_MS } from "@/hooks/use-pending-action";
 import type { PlanTier, ConcurrencyCapHitPreamble } from "@/lib/types";
 import { OPEN_UPGRADE_MODAL_EVENT } from "@/lib/ws-client";
 import { PLAN_LIMITS } from "@/lib/plan-limits";
+import { isRevocationBounce, SignedOutError, throwIfSignedOut } from "@/lib/auth/revocation-bounce";
 import { ResponsiveModal } from "@/components/ui/responsive-modal";
 import {
   LOADING_COPY,
@@ -131,14 +132,18 @@ export function UpgradeAtCapacityModal() {
           setState("error");
           return;
         }
-        Sentry.captureMessage(
-          `/api/checkout returned ${res.status} ${res.statusText}`,
-          { level: "warning", tags: { feature: "concurrency", op: "upgrade-checkout" } },
-        );
+        // An ended session shows the same card, unreported (C10 of #14616).
+        if (!isRevocationBounce(res)) {
+          Sentry.captureMessage(
+            `/api/checkout returned ${res.status} ${res.statusText}`,
+            { level: "warning", tags: { feature: "concurrency", op: "upgrade-checkout" } },
+          );
+        }
         setErrorBody(body?.error ?? null);
         setState("error");
         return;
       }
+      throwIfSignedOut(res); // the redirect to the sign-in page, which is a 200
       const body = (await res.json()) as { url?: string | null; clientSecret?: string | null };
       if (body.url) {
         window.location.href = body.url;
@@ -155,9 +160,11 @@ export function UpgradeAtCapacityModal() {
       // network failures on the upgrade path are observable. Aborts from
       // unmount / close are expected and intentional — skip those.
       if ((err as { name?: string } | null)?.name !== "AbortError") {
-        Sentry.captureException(err, {
-          tags: { feature: "concurrency", op: "upgrade-checkout" },
-        });
+        if (!(err instanceof SignedOutError)) {
+          Sentry.captureException(err, {
+            tags: { feature: "concurrency", op: "upgrade-checkout" },
+          });
+        }
         setState("error");
       }
     }
@@ -217,7 +224,7 @@ export function UpgradeAtCapacityModal() {
                 </Button>
               ) : (
                 <NavLink
-                  href="mailto:jean@soleur.ai"
+                  href="mailto:hello@soleur.ai"
                   className="rounded-lg bg-soleur-accent-gold-fill px-4 py-2 text-sm font-medium text-soleur-text-on-accent hover:opacity-90"
                 >
                   {copy.primaryCtaLabel}
@@ -227,7 +234,16 @@ export function UpgradeAtCapacityModal() {
                 <NavLink href={copy.secondaryLink.href} className="text-sm text-soleur-text-secondary hover:text-soleur-text-primary">
                   {copy.secondaryLink.label}
                 </NavLink>
-              ) : null}
+              ) : (
+                <Button
+                  variant="ghost"
+                  type="button"
+                  onClick={close}
+                  className="hover:text-soleur-text-primary"
+                >
+                  Dismiss
+                </Button>
+              )}
             </div>
           </div>
         )}
@@ -296,14 +312,14 @@ function EnterpriseCapBody({ cap, onClose }: { cap: number; onClose: () => void 
         All {cap} of your conversations are working.
       </h2>
       <p className="mt-2 text-sm text-soleur-text-secondary">
-        50 in parallel is the platform ceiling today. Your Enterprise contract can carry more — let&apos;s size a custom quota against your usage.
+        Your workspace is at its current parallel ceiling. Reach out and we&apos;ll size a custom quota against your usage.
       </p>
       <div className="mt-6 flex items-center justify-between">
         <NavLink
-          href="mailto:jean@soleur.ai"
+          href="mailto:hello@soleur.ai"
           className="rounded-lg bg-soleur-accent-gold-fill px-4 py-2 text-sm font-medium text-soleur-text-on-accent hover:opacity-90"
         >
-          Contact your account team
+          Email us for a custom quota
         </NavLink>
         <Button
           variant="ghost"

@@ -34,10 +34,45 @@ from its root, which is how these became branch-reachable in the first place; le
 GitHub **environment secrets**, on environments whose deployment-branch policy admits `main` only:
 `infra-privileged`, `web-platform-infra-apply`, `inngest-cutover`, `workspaces-luks-cutover`.
 
-The Tier-B names are `DOPPLER_TOKEN_TF`, `HCLOUD_TOKEN` (read/write), `CF_API_TOKEN_R2`, the
+The Tier-B names in the Doppler project (the census's `TIER_B_NAMES`,
+`tests/scripts/test-infra-privileged-tier-census.sh`) are `DOPPLER_TOKEN_TF`, `HCLOUD_TOKEN`
+(read/write), `CF_API_TOKEN_R2`, `CF_API_TOKEN_R2_SOLEUR` (Soleur-account R2, #13199), the
 Terraform GitHub App identity (`GITHUB_INFRA_APP_ID` / `GITHUB_INFRA_APP_INSTALLATION_ID` /
-`GITHUB_INFRA_APP_PRIVATE_KEY`), `DOPPLER_TOKEN_WRITE`, `DOPPLER_TOKEN_GIT_DATA_ROOT` and the
-read/write R2 state pair `TF_STATE_AWS_ACCESS_KEY_ID` / `TF_STATE_AWS_SECRET_ACCESS_KEY`.
+`GITHUB_INFRA_APP_PRIVATE_KEY`), the read/write R2 state pairs `TF_STATE_AWS_ACCESS_KEY_ID` /
+`TF_STATE_AWS_SECRET_ACCESS_KEY` and `GIT_DATA_ROOT_STATE_AWS_ACCESS_KEY_ID` /
+`GIT_DATA_ROOT_STATE_AWS_SECRET_ACCESS_KEY`, and the deploy-channel trio `WEBHOOK_DEPLOY_SECRET` /
+`CF_ACCESS_CLIENT_ID` / `CF_ACCESS_CLIENT_SECRET` (copied one-way into `soleur-deploy-channel`, which
+is what the loader's deploy-channel arm reads; ADR-241). `DOPPLER_TOKEN_WRITE` and
+`DOPPLER_TOKEN_GIT_DATA_ROOT` are GitHub secrets read directly by their jobs (the census still
+classes both as repo-scoped), not keys of the Doppler project. The two R2 account tokens are
+Tier-B names the loader does **not** hand to every Tier-B job: see §R2 account tokens: withheld by
+default (#13199 P3).
+
+**Dated note, decided 2026-12-08 (#13623-B, #13626), effective from PR-B's (#13788) merge.** The two
+R2 account tokens are copied into their own Doppler project, `soleur-r2-account-tokens` (R2-O3, done).
+From #13788's merge the loader reads them only from there; a loader from before that merge still
+reads the broad copies. The broad copies stay in `soleur-infra-privileged/prd` until owner step R2-O4
+deletes them; from that merge the loader never exports them. From the same merge `DOPPLER_TOKEN_TF`
+is withheld too: only jobs that opt in get the real value. See §DOPPLER_TOKEN_TF: withheld by default (#13626). The reasoning and the exact reach are in
+ADR-241's 2026-12-08 amendment.
+
+**Dated note, 2026-12-14 (#13199 P4), effective at the merge of PR #14137, which follows the pre-merge
+per-object proof; the move is complete only once the receipt on #13199 is posted.** Tier-B `TF_STATE_AWS_*` (`soleur-infra-privileged/prd`) and Tier-A `AWS_*`
+(`soleur/prd_terraform`) become Soleur-account tokens scoped to `soleur-terraform-state` only (Object Read
+& Write and Object Read respectively); the legacy-account tokens they replace are revoked at T0. The
+legacy-account endpoint in §State migration is historical (its 2026-12-13 note). Record: ADR-241's 2026-12-14
+amendment; procedure: [r2-soleur-account-move-13199.md](r2-soleur-account-move-13199.md).
+
+**Dated note, 2026-12-15 (#10582 G1b).** The SSH bridge credential trio (`CI_SSH_ACCESS_TOKEN_ID`,
+`CI_SSH_ACCESS_TOKEN_SECRET`, `DEPLOY_SSH_PRIVATE_KEY`) moved into its own narrow Tier-B Doppler project
+`soleur-ssh-bridge/prd`, delivered exclusively via the `main`-only environment secret
+`DOPPLER_TOKEN_SSH_BRIDGE` on `ssh-bridge`, `infra-privileged`, `web-platform-infra-apply`, and
+`workspaces-luks-cutover` (PR-A `#14123`, PR-B `#14163`, PR-C `#14194`, Stage O-SSH-1/O-SSH-2, PR-D).
+All three names are enrolled in `TIER_B_NAMES` (`test-infra-privileged-tier-census.sh`) and in the
+unified 6-stem `tests/scripts/trio-baseline.tsv` (covering twice-daily `deploy-channel-absent-check`).
+Both Terraform-minted secrets were evicted from Tier-A-readable state (ADR-320) and rotated out-of-band;
+zero copies remain in `soleur/prd_terraform`. Record: ADR-241's 2026-12-15 amendment; key rotation runbook:
+[ci-ssh-key-rotation.md](ci-ssh-key-rotation.md).
 
 **Residual R1, stated up front because it bounds every claim below.** The `soleur-ai` App's
 *runtime* private key stays in Doppler `prd`, readable by `DOPPLER_TOKEN_PRD` and by every `prd_*`
@@ -72,6 +107,7 @@ reads Doppler" is the wrong discriminator and the inventory has to show that it 
 | `apply-web-platform-infra.yml::apply` | push, workflow_dispatch | **(none)** — removed deliberately (PR #4220 note in the file) | `DOPPLER_TOKEN` → `prd_terraform` (`--name-transformer tf-var` ×3), `DOPPLER_TOKEN_WRITE`, R2 state `AWS_*` | **write** — 11 apply invocations plus 6 plans | **B** — production apply of the web-platform root, and it holds a read/write Doppler token |
 | `::inngest_host` | workflow_dispatch | (none) | `DOPPLER_TOKEN` tf-var, R2 state `AWS_*` | **write** — plan ×6 then apply ×2 | **B** — apply |
 | `::inngest_host_replace` | workflow_dispatch | (none) | `DOPPLER_TOKEN`, `HCLOUD_TOKEN`, R2 state `AWS_*` | **write** — plan then apply/`-replace` | **B** — replaces a production host |
+| `::inngest_host_replace` (flip-read token, row added 2026-12-17, #12158) | workflow_dispatch | **`infra-privileged`** | `DOPPLER_TOKEN_INNGEST_FLIP_READ`, the read-only `inngest-ci-flip-read` token on `soleur-inngest/prd`. It is the Tier-B key of that name, delivered by the loader opt-in `inngest-flip-read-token: true` (#12158 PR 2, 2026-12-24) and read by `Preflight - inherited-done check, fails closed on a blind instrument (#8252, #9927)` and `Pre-destroy interlocks (#10544, #13204, #13535, #13663)`. No step binds the name in `env:`; a binding would shadow the loader's value | **read** — a names list in each step and one flag `get`; the token itself reads the whole config, LUKS passphrase included | **B** (until 2026-12-24 a repo secret, ADR-282 addendum 2026-11-05). See §Inngest flip-read token: withheld by default (#12158) |
 | `::registry_host_replace` | workflow_dispatch | (none) | `DOPPLER_TOKEN`, `HCLOUD_TOKEN`, R2 state `AWS_*` | **write** | **B** — apply |
 | `::registry_region_migrate` | workflow_dispatch | (none) | `DOPPLER_TOKEN`, `HCLOUD_TOKEN`, R2 state `AWS_*` | **write** | **B** — apply |
 | `::registry_pull_path_gate` | workflow_dispatch (gated on `apply_target == registry-luks-recut`) | (none) | `DOPPLER_TOKEN` → `HCLOUD_TOKEN`, `api.hetzner.cloud` GETs | **read** — the job carries no `-target` and performs no Terraform action at all (its own header says so) | **A** — read-only existence probe → `HCLOUD_TOKEN_READONLY` |
@@ -79,11 +115,13 @@ reads Doppler" is the wrong discriminator and the inventory has to show that it 
 | `::registry_store_restore` | workflow_dispatch (`needs: registry_luks_recut`) | (none) | `DOPPLER_TOKEN_PRD` only — reads the `prd` **root**, deliberately not `prd_terraform` | **read** (then a GHCR → zot image push) | **A** — never touches `prd_terraform`; outside the Tier-B credential set |
 | `::git_data_host_replace` | workflow_dispatch | **(none)** — and its own comment says so | `DOPPLER_TOKEN` tf-var, `HCLOUD_TOKEN`, R2 state `AWS_*` | **write** — plan then apply/`-replace` | **B**, and this is the U5 row: a Tier-B job with no `environment:` can read no environment secret, so Phase 4 item 1 gives it `infra-privileged`. It is one of the two paths that recovers the product |
 | `::workspaces_luks_cutover` | workflow_dispatch | (none) | `DOPPLER_TOKEN` tf-var, R2 state `AWS_*` | **write** | **B** — apply |
-| `::workspaces_luks_recut` | workflow_dispatch | **`workspaces-luks-cutover`** | `DOPPLER_TOKEN` tf-var, R2 state `AWS_*` | **write** | **B** — apply, already on a Tier-B environment |
+| `::workspaces_luks_recut` (#8385 slice 3) | workflow_dispatch (`apply_target=workspaces-luks-recut`). A thin caller; the retired body is `workspaces-luks-recut.yml::workspaces_luks_recut` (reusable; caller passes `DOPPLER_TOKEN_INFRA_PRIVILEGED` and `DOPPLER_TOKEN` by name and retains `concurrency: web-1-swap`) | **`workspaces-luks-cutover`** (set on the called job) | `DOPPLER_TOKEN` tf-var, R2 state `AWS_*` | **write** | **B** — apply, already on a Tier-B environment |
 | `::web_host_create` | workflow_dispatch | **`web-platform-infra-apply`** | `DOPPLER_TOKEN` tf-var, `HCLOUD_TOKEN`, R2 state `AWS_*` | **write** — host birth | **B** |
 | `::web_host_replace` | workflow_dispatch | **`web-platform-infra-apply`** | `DOPPLER_TOKEN` tf-var, `HCLOUD_TOKEN`, R2 state `AWS_*` | **write** — host replace | **B**, and the second U5 recovery path |
 | `::git_data_host_create` | workflow_dispatch | **`web-platform-infra-apply`** | `DOPPLER_TOKEN` tf-var, `HCLOUD_TOKEN`, R2 state `AWS_*` | **write** — host birth | **B** |
-| `::ci_ssh_token_replace` | workflow_dispatch | (none) | `DOPPLER_TOKEN` **and `DOPPLER_TOKEN_WRITE`**, tf-var, R2 state `AWS_*` | **write** — apply plus a Doppler secret write | **B** — the sharpest un-gated row today: a write-scoped Doppler token with no reviewer gate |
+| `::bastion_host_create` (#12866) | workflow_dispatch (`apply_target=bastion-host-create`). A thin caller; the body is `bastion-host-create.yml::bastion_host_create` (reusable; the caller passes three secrets by name: `DOPPLER_TOKEN_INFRA_PRIVILEGED`, `DOPPLER_TOKEN`, `SENTRY_ACTIONS_RO_TOKEN`) | **`web-platform-infra-apply`** (set on the called job) | `DOPPLER_TOKEN_INFRA_PRIVILEGED` → loader `HCLOUD_TOKEN` (read/write; the job refuses the legacy read-only arm), `DOPPLER_TOKEN` tf-var, R2 state `AWS_*`, `SENTRY_ACTIONS_RO_TOKEN` | **write** — host birth, then a power-off of a not-ready bastion | **B** |
+| `::bastion_host_replace` (#12879) | workflow_dispatch (`apply_target=bastion-host-replace`). A thin caller; the body is `bastion-host-replace.yml::bastion_host_replace` (reusable; the caller passes three secrets by name: `DOPPLER_TOKEN_INFRA_PRIVILEGED`, `DOPPLER_TOKEN`, `SENTRY_ACTIONS_RO_TOKEN`) | **`web-platform-infra-apply`** (set on the called job) | `DOPPLER_TOKEN_INFRA_PRIVILEGED` → loader `HCLOUD_TOKEN` (read/write; the job refuses the legacy read-only arm), `DOPPLER_TOKEN` tf-var, R2 state `AWS_*`, `SENTRY_ACTIONS_RO_TOKEN` | **write** — destroys and recreates the pinned bastion (plan then apply), then a power-off of a not-ready replacement | **B** |
+| RETIRED 2026-12-15 (#10582 PR-C): `::ci_ssh_token_replace` | deleted in PR-C `#14194` (job and dispatch input removed from `apply-web-platform-infra.yml`) | (none — deleted) | none — retired after evicting `cloudflare_zero_trust_access_service_token.ci_ssh` from state; routine rotation uses `cf-access-deploy-token-mint.sh --target ci-ssh --rotate-secret` | **retired** | **B (retired)** |
 | `::inngest_link_flag` (#10136, ADR-241 D8) | workflow_dispatch (`apply_target=inngest-link-flag`; driven by `inngest-link-flip.yml`) | **`infra-privileged`** | `DOPPLER_TOKEN_WRITE` (a step after the plan gate and just before the apply records the key's prior state, then sets or deletes the source key `INNGEST_LINK_TLS` in `soleur/prd_terraform`, read-verified; a post-apply step verifies it and an on-failure-or-cancel step restores the prior state if the apply did not succeed), `DOPPLER_TOKEN` tf-var (`--preserve-env`), R2 state `AWS_*`. The requested value is passed to the plan as `env TF_VAR_inngest_link_tls=<value>` after `doppler run` (empty for `off`), so the explicit variable drives the plan and the gate | **write** — one prd_terraform source key plus one prd Doppler secret (`doppler_secret.inngest_link_tls`, `-target`ed, absent from the per-merge list) | **B** — the only route that changes which URL the web tier dials the scheduler on. No new token is minted: the job reuses the Tier-B write token already bound to `infra-privileged`. The source key must exist while the flag is on because `prd_terraform` does **not** inherit a Terraform-written `prd` key created after the branch (measured 2026-10-19: `REGISTRY_PUSH_ACCESS_TOKEN_ID`/`_SECRET` are in `prd`, absent from `prd_terraform`); without it every untargeted plan (drift detector, infra-validation, a full untargeted apply) would plan to destroy the live flag. A key in `prd_terraform` is therefore the normal source while the flag is on; never create or delete it outside this job. For `off` the key is deleted (a failed delete is not swallowed) and the job fails if it is still present after the apply; a cancel mid-apply can leave `prd` applied while the key is restored, so re-check `prd` (`action=off` is the idempotent rollback). Its plan gate admits exactly `doppler_secret.inngest_link_tls[0]` (`off` plans at most one delete and a zero-change plan is `already_absent`; any other value exactly one create or update). `infra-privileged` has no required reviewer, so the owner's dated go for a flag write is procedural, not a technical gate; the 30-minute `pending:<epoch>` lease in the `ci-deploy.sh` resolver bounds only how long a stuck `pending` can make NEW deploys resolve https |
 | `::vector_redeliver` | workflow_dispatch | **`web-platform-infra-apply`** | `DOPPLER_TOKEN` tf-var, R2 state `AWS_*` | **write** | **B** — apply |
 | `::entrypoint_audit` | workflow_dispatch | (none) | `DOPPLER_TOKEN` → `GITHUB_APP_ID` + `GITHUB_APP_PRIVATE_KEY` from `prd_terraform` (inline mint) | **write-capable** — mints an installation token | **B** — mints a GitHub App token |
@@ -99,6 +137,7 @@ The row's "(none)" predates the job's `environment: infra-privileged` binding.
 | `apply-deploy-pipeline-fix.yml::apply` | push, workflow_dispatch | (none) | `DOPPLER_TOKEN` tf-var, R2 state `AWS_*` | **write** | **B** |
 | `apply-github-infra.yml::apply` | push, workflow_dispatch | (none) | `DOPPLER_TOKEN` tf-var, R2 state `AWS_*`, inline App-key mint (`GITHUB_APP_ID` / `GITHUB_APP_PRIVATE_KEY`) | **write** | **B** — apply plus an App key |
 | `apply-git-data-root-key.yml::apply` | workflow_dispatch | **`web-platform-infra-apply`** | `DOPPLER_TOKEN`, tf-var, `HCLOUD_TOKEN`, `api.hetzner.cloud`, R2 state `AWS_*` | **write** | **B** — apply of the root-key root |
+| RETIRED 2026-12-16 (Track B PR B): `apply-ci-ssh-key-root.yml::apply` (#13786) | deleted after live teardown run `49782295370` (`deleted=8 remaining=0`) | (none — deleted) | none — retired after Track A (`soleur-ssh-bridge/prd`, `#10582` CLOSED) superseded Track B and teardown destroyed all 8 resources | **retired** | **B (retired)** |
 | `git-data-rung2-rehearsal.yml::rehearse` | workflow_dispatch | **`web-platform-infra-apply`** | `DOPPLER_TOKEN` tf-var, `HCLOUD_TOKEN`, `api.hetzner.cloud`, R2 state `AWS_*` | **write** | **B** — applies the rehearsal root |
 | `git-data-rung2-rehearsal.yml::teardown` | workflow_dispatch (`needs: rehearse`, `if: always()`) | **`infra-privileged`** | `DOPPLER_TOKEN` tf-var, `HCLOUD_TOKEN`, `api.hetzner.cloud`, R2 state `AWS_*` | **write** — `terraform destroy` of the rehearsal root | **B** — destroys against the privileged state bucket; no reviewer, so teardown never waits on a second approval |
 | `apply-sentry-infra.yml::plan_pr` | **pull_request** | (none) | `DOPPLER_TOKEN` → `prd_terraform`, R2 state `AWS_*` | **read** — plan only | **A work on Tier-B credentials.** PR-reachable, so it must not hold a Tier-B secret: it takes the same split as `infra-validation::plan` — `-refresh=false`, placeholders, `github.token` |
@@ -128,6 +167,97 @@ operator authorizes the change in the App or installation settings
 (`hr-menu-option-ack-not-prod-write-auth`). Verify (agent): dispatch `apply-github-infra.yml` from
 `main` and find `app=soleur-infra` in the `app-token` notice.
 
+*Dated note, 2026-12-16 (Track B decommission PR B, #13786, #14105):* Live teardown completed on 2026-12-16 in run
+`49782295370` (`SOLEUR_CI_SSH_KEY_ROOT_TEARDOWN result=destroyed deleted=8 remaining=0`, `soleur-ci-ssh` absent,
+Cloudflare `ssh.soleur.ai` back to precedence 1 only). Under Case C, the empty 0-resource (`serial=2`, 618-byte) R2
+state object `web-platform/ci-ssh-key-root/terraform.tfstate` in `soleur-terraform-state-privileged` was deleted on
+2026-12-16 (`HEAD` verified `404` on `ci-ssh-key-root/terraform.tfstate`, `200` on `git-data-root-key/terraform.tfstate`).
+Track B PR B deleted `apps/web-platform/infra/ci-ssh-key-root/`, `.github/workflows/apply-ci-ssh-key-root.yml`,
+`apps/web-platform/infra/ci-ssh-key-root.test.sh`, and its census/guard rows; `GIT_DATA_ROOT_STATE_*` again guards
+`git-data-root-key` alone. The historical 2026-12-13 / 2026-12-15 notes below are retained for audit history.
+
+*Dated note, 2026-12-13 (#13786), on `apply-ci-ssh-key-root.yml::apply` (historical — retired 2026-12-16):* the `GIT_DATA_ROOT_STATE_*` pair now
+guards **two** roots, `git-data-root-key` and `ci-ssh-key-root`, both in `soleur-terraform-state-privileged`. Rotating
+the pair touches both: dispatch both workflows from `main` after the new pair is set, before the old one is deleted.
+The extract step reads only that pair, never the loader's `AWS_*` alias and never `prd_terraform` (census row G1i-ck).
+
+*Dated note, 2026-12-15 (Track B decommission PR A, ADR-327 addendum 2026-12-15, CTO rulings T1–T7 — historical, retired 2026-12-16):* Track A (G1b
+`#10582`, `soleur-ssh-bridge/prd`) superseded `ci-ssh-key-root`. The `apply` job now accepts either
+`APPLY-CI-SSH-KEY-ROOT` (`mode=apply`) or `TEARDOWN-CI-SSH-KEY-ROOT` (`mode=teardown`). Teardown mode runs
+`teardown-preconditions` before planning — failing closed unless `soleur-ci-ssh/prd` has 0 Doppler service tokens
+(live `bc_curl` HTTPS GET on `api.doppler.com/v3/configs/config/tokens` with `DOPPLER_TOKEN_TF`, rejecting stand-in,
+non-200 including HTTP 404, pagination, or malformed JSON) and `HEAD` has 0 callers referencing `soleur-ci-ssh`
+outside the five allowed self/test/KB paths — then plans a destroy, enforces the unconditional mode-aware allowlist
+(deletes/no-ops with at least one delete across the 8 declared addresses) and C2 rotation gate, applies the saved
+plan, and verifies 0 remaining state resources (`SOLEUR_CI_SSH_KEY_ROOT_TEARDOWN`).
+
+**Teardown pre-dispatch & post-teardown verification (`apply-ci-ssh-key-root.yml`, Track B PR A — historical, retired 2026-12-16):**
+
+- **Pre-dispatch checks (read-only, before asking for typed go):**
+  1. Confirm `local.jump_holder == "web-1"` in `apps/web-platform/infra/tunnel.tf` (C2 gate `ci_key_rotation_gate` requires the web-1 window when deleting `tls_private_key.ci_ssh` and `doppler_secret.deploy_ssh_private_key`).
+  2. Confirm the post-merge no-op push run of `apply-web-platform-infra.yml` (triggered by editing `apps/web-platform/infra/ci-ssh-key-root.test.sh`, which is outside `!apps/web-platform/infra/ci-ssh-key-root/**`) completed green on `main`.
+  3. Confirm no concurrent `GIT_DATA_ROOT_STATE_*` rotation is in flight.
+  4. Take read-only pre-snapshots confirming 0 service tokens in `soleur-ci-ssh/prd` and recording the precedence-2 policy id on `ssh.soleur.ai` (`51557936-6eca-4062-94e3-2ba0f8aec58f`).
+- **Recovery after a partial teardown:**
+  - **Case A — HTTP 404 deadlock after Doppler project deletion (CTO T3b):** `teardown-preconditions` intentionally fails closed on HTTP `404` from `GET /v3/configs/config/tokens`. If an earlier teardown deleted `doppler_project.ci_ssh` but failed before destroying the Cloudflare Access policy or token (or writing empty state), re-dispatching `TEARDOWN-CI-SSH-KEY-ROOT` will refuse with `verdict=ci_ssh_key_root_teardown_tokens_http_404`. **Do NOT run `APPLY-CI-SSH-KEY-ROOT` to recreate `soleur-ci-ssh`.** Instead, inspect remaining live objects read-only and finish cleanup via a reviewed PR (or operator-authorized targeted API deletion of **only** Track B's precedence-2 policy `Allow GitHub Actions CI SSH (ci-ssh-key-root)` and service token `github-actions-ci-ssh-key-root` — never touching Track A's precedence-1 policy `Allow GitHub Actions CI SSH` or `github-actions-ci-ssh` — followed by PR B cleanup and explicit R2 state object retirement below).
+  - **Case B — Cloudflare provider `v4.52.7` 404-on-delete gotcha:** In `cloudflare/cloudflare` `v4.52.7`, `cloudflare_zero_trust_access_service_token` does not clear state (`d.SetId("")`) on a 404 Read and does not ignore `*cloudflare.NotFoundError` on Delete. If `github-actions-ci-ssh-key-root` was deleted out-of-band before teardown, a destroy run fails on token Read/Delete (and merely deleting the `resource` block in `access.tf` still plans `["delete"]` and hits the same 404). Recover via a reviewed PR adding `removed { from = cloudflare_zero_trust_access_service_token.ci_ssh; lifecycle { destroy = false } }` while temporarily admitting that `removed` block / `["forget"]` action in `allowlist` and `ROOT.census` (never via ad-hoc `terraform state rm` in this workflow, which remains banned) — or, if all other Track B live objects are already verified absent, skip further Terraform runs and retire the stale R2 state object in PR B.
+  - **Case C — Empty-state & R2 state object fate:** After a green teardown run prints `SOLEUR_CI_SSH_KEY_ROOT_TEARDOWN result=destroyed deleted=<N> remaining=0`, `web-platform/ci-ssh-key-root/terraform.tfstate` in `soleur-terraform-state-privileged` holds 0 resources (`verify-teardown` enforces empty state; a second `TEARDOWN-CI-SSH-KEY-ROOT` dispatch fails closed first at `teardown-preconditions` with HTTP 404 once `soleur-ci-ssh` is gone, or at `allowlist` on omitted/empty `resource_changes` if `soleur-ci-ssh/prd` still existed with empty state). PR B deletes `apps/web-platform/infra/ci-ssh-key-root/`, `.github/workflows/apply-ci-ssh-key-root.yml`, `apps/web-platform/infra/ci-ssh-key-root.test.sh`, and remaining registry rows, retires/deletes the R2 state object `web-platform/ci-ssh-key-root/terraform.tfstate` (mandatory if Case A's API-deletion path bypassed writing empty state, since that object still holds `tls_private_key.ci_ssh` and `client_secret`), and closes `#14105`.
+- **Post-teardown verification (read-only):** Confirm `SOLEUR_CI_SSH_KEY_ROOT_TEARDOWN result=destroyed ... remaining=0` in the run summary, confirm `soleur-ci-ssh/prd` is absent (0 secrets/tokens), and confirm Cloudflare `ssh.soleur.ai` (`51557936-6eca-4062-94e3-2ba0f8aec58f`) holds only the Track A precedence-1 policy (`Allow GitHub Actions CI SSH`) via read-only `curl -K -`.
+
+**Recovery after a partial apply (`apply-ci-ssh-key-root.yml` — historical pre-2026-12-15 `mode=apply` reference; Track B is superseded by Track A `#10582` and `APPLY-CI-SSH-KEY-ROOT` must not be used to recreate `soleur-ci-ssh`).** R2 has no lock, and the apply takes seconds, so a
+cancel, a timeout or a lost runner can leave objects that exist live but are not in state. Which recovery applies depends
+on one question first.
+
+**Step 0: has any run ever succeeded?** `gh run list -w apply-ci-ssh-key-root.yml --status success --limit 1 --json
+databaseId` (distinguish `mode=apply` runs printing `SOLEUR_CI_SSH_KEY_ROOT_APPLY` from `mode=teardown` runs printing `SOLEUR_CI_SSH_KEY_ROOT_TEARDOWN`; run `49519295434` already succeeded on 2026-12-15T10:30:47Z).
+
+- **A run has succeeded.** The 8 resources were provisioned (`49519295434`); Track A (`soleur-ssh-bridge/prd`, `#10582`) has since superseded Track B, so do not recreate `soleur-ci-ssh` via apply mode — use the teardown and partial-teardown recovery steps above. An
+  `already exists` error means the STATE was lost or overwritten, not that an orphan was left. **Stop. Delete
+  nothing.** Escalate to the owner; recovery is a reviewed PR (an `import` arm or a `removed {}` block), never a blind delete.
+- **No run has succeeded (first-apply recovery).** Nothing was published or read yet. Recovery is one reset, not a
+  per-object repair, because a single cancel can orphan several objects at once (project, environment, secrets,
+  token and the precedence-2 policy that admits it), and picking "the orphan token" by policy membership can point at
+  the wrong one. Under ONE owner's typed go naming each command:
+  1. Delete the Doppler project `soleur-ci-ssh` (this removes its environment and secrets):
+     `doppler projects delete soleur-ci-ssh --yes`.
+  2. Delete the policy named `Allow GitHub Actions CI SSH (ci-ssh-key-root)` on the ssh application
+     (`51557936-6eca-4062-94e3-2ba0f8aec58f`) first, so no policy still references a token being deleted. List
+     with `GET /zones/$CF_ZONE_ID/access/apps/<app id>/policies`, filtered by name and precedence; the main root's
+     precedence-1 policy is never touched.
+  3. Delete every Access service token named `github-actions-ci-ssh-key-root`. List them (read-only) with
+     `GET /accounts/$CF_ACCOUNT_ID/access/service_tokens`, filtered by `jq` on `.name` to `id`, `client_id` and
+     `created_at`; `CF_API_TOKEN`, `CF_ACCOUNT_ID` and `CF_ZONE_ID` come from `prd_terraform`.
+  4. Re-dispatch. Refresh drops every in-state object whose live copy is gone, the plan becomes creates (the
+     `tls_private_key` stays a no-op), and the allowlist admits it. No import is needed, and imports stay refused.
+
+  *`unverified`:* that the doppler and cloudflare providers drop a resource from state on a 404 during refresh. Check
+  it on the first recovery; if a resource is not dropped, stop and escalate as above.
+
+Other failure shapes:
+
+- **Precedence clash.** Terraform plans a create without asking Cloudflare, so a live policy already holding
+  precedence 2 on the ssh application fails the FIRST APPLY's policy create, after the key, project, environment,
+  secrets and token exist. Fix the precedence in a PR, then re-dispatch (the allowlist admits the remaining create).
+  Before the first dispatch, the read-only policies listing above shows whether precedence 2 is free.
+- **Doppler plan limit.** The workplace plan caps projects. On 2026-12-08 the cap was 10 and all 10 were used (R2-O0
+  below freed one; `soleur-r2-account-tokens` took it). A names-only read on 2026-12-13 counted 11, so that cap no
+  longer describes the workplace and the current one is `unverified`. A full plan fails the project create with a
+  plan-limit error while the key, token and policy are created. Before asking for the first dispatch's go, the agent
+  records the count and confirms `soleur-ci-ssh` is absent; if the create hits the limit, freeing a slot is an owner
+  step (R2-O0) with its own typed go, then the first-apply reset.
+- **Tainted resource.** A cancel during a create can save a resource as tainted, and every later apply plan then wants to
+  replace it: the allowlist refuses the replace (`prevent_destroy` was dropped in Track B decommission PR A). No workflow can `untaint`.
+  Before first success the reset above recovers it (subject to the same `unverified` refresh behaviour), except a
+  tainted `tls_private_key.ci_ssh`: it exists only in state, so no live delete drops it, and its taint is a reviewed
+  PR. After first success every taint is a reviewed PR (or, during Track B decommission, proceed directly with `TEARDOWN-CI-SSH-KEY-ROOT`).
+- **In-place drift.** An edit in the Doppler or Cloudflare UI makes an apply plan carry an `update`, which the allowlist
+  refuses (`ci_ssh_key_root_non_additive`). Because Track B is superseded by Track A (`#10582`), do not recreate drifted objects via apply mode; tear down the superseded root via `TEARDOWN-CI-SSH-KEY-ROOT` (or Cases A/B above).
+
+**Reading the run log.** The step script is echoed into the log, so a bare grep for `verdict=` or for a marker prefix
+also matches the source text. Read refusals from the check-run annotations or anchor on `##[error]`; extract the M2
+public key only with the anchored recipe in the plan's M2 handoff (job-logs API, CR and BOM stripped, one
+`^<timestamp>Z SOLEUR_CI_SSH_KEY_ROOT_PUBKEY=ssh-ed25519 …$` line, cross-checked against the `fingerprint=` field).
+
 ### Group 3 — drift, validation and Hetzner-read jobs
 
 | `workflow.yml::job` | Triggers reaching the job | `environment:` today | Credential(s) used | Read or write | Tier after |
@@ -138,11 +268,14 @@ operator authorizes the change in the App or installation settings
 | `scheduled-terraform-drift.yml::inngest-rehearsal-orphan-sweep` (row added 2026-10-23, Ref #10664) | workflow_dispatch; job-gated `github.ref == 'refs/heads/main'` | (none) — no `environment:` and no `infra-credentials` loader step | `DOPPLER_TOKEN` → `HCLOUD_TOKEN_READONLY` from `soleur/prd_terraform` (no fallback to the read/write name), `api.hetzner.cloud` GETs only; `notify-ops-email` on failure | **read** — GETs only; the filer prints a read-only listing recipe | **A** — same shape as the rung-2 sweep, including the project-identity proof (2026-10-24, Ref #10952) |
 | `scheduled-terraform-drift.yml::orphan-sweeps-checkin` (row added 2026-10-24, Ref #10952) | workflow_dispatch; job-gated `always() && github.ref == 'refs/heads/main'` | (none) — no `environment:` and no `infra-credentials` loader step; job-level `permissions: contents: read` | the three `SENTRY_*` ingest secrets and `RESEND_API_KEY` only; no Hetzner or secret-store credential and no Hetzner host name | **none** — one Sentry check-in POST (slug `scheduled-orphan-sweeps`, `ok` only when both sweeps succeeded) and, when either sweep is not `success`, one `notify-ops-email` | **A** — holds no Tier-B credential |
 | `scheduled-terraform-drift.yml::sole-copy-protection-check` (added 2026-10-18, #10424, #9927 item 9) | workflow_dispatch; job-gated `github.ref == 'refs/heads/main'` | (none) — no `environment:` and no `infra-credentials` loader step | `DOPPLER_TOKEN` → `HCLOUD_TOKEN_READONLY` from `soleur/prd_terraform` (no fallback to the read/write `HCLOUD_TOKEN`), one `api.hetzner.cloud` GET by name per matrix leg (the Inngest store volume and, since 2026-11-10 (#10432), the web-1 workspaces volume; same token, same tier); `github.token` (workflow-level `contents: read` and `issues: write`; the filers need `issues: write`) for the issue filers and the commit-time read | **read** — one GET per attempt, up to three attempts per leg (six per run); the job spells no write and prints no command ([ADR-282](../../architecture/decisions/ADR-282-sole-copy-luks-volume-protection-set.md), addendum 2026-10-16) | **A** — reads the Hetzner Read-permission token only. If step O5 was never done or `HCLOUD_TOKEN_READONLY` is absent, the job reports `no-token` and files its own could-not-perform issue instead of reading the read/write token |
+| `scheduled-terraform-drift.yml::deploy-channel-absent-check` (added 2026-12-06, #13587) | workflow_dispatch; job-gated `github.ref == 'refs/heads/main'` | (none) — no `environment:` and no `infra-credentials` loader step | `DOPPLER_TOKEN`, bound in the probe step's env only, → `doppler secrets --only-names --json -p soleur -c prd_terraform` (names only; the script requires every value to be exactly `{}` and unsets the token after the listing); `github.token` for the issue filers and the clear step; `notify-ops-email` when a filer or the clear step fails, on every present verdict, and once when a could-not-read issue is created | **read**, names only — no value is read into the shell, printed or written; the job spells no write ([cloudflare-service-token-rotation.md](cloudflare-service-token-rotation.md#names-only-absence-check-13587)) | **A** — the token CAN read every value of the config (Doppler has no names-only scope, CTO ruling F7); the closed-vocabulary printer, the `{}` check and `plugins/soleur/test/deploy-channel-absent-check.test.sh` keep values out of the public log |
 | `infra-validation.yml::check-secrets` | push, pull_request, workflow_dispatch | (none) | `DOPPLER_TOKEN` presence probe — never reads a value | **read** | **A** |
 | `infra-validation.yml::plan` | **pull_request only**, deliberately | (none) | `DOPPLER_TOKEN` tf-var, R2 state `AWS_*` | **read** — plan only | **A.** This is the job the whole Tier-A design is built around: `-refresh=false`, a read-only Hetzner token, placeholders for the Doppler and R2 providers, and the workflow's own `github.token` for the GitHub provider (measured, plan M8) |
-| `workspaces-luks-cutover.yml::preflight` | workflow_dispatch | (none) by design | `DOPPLER_TOKEN` → the cf-tunnel SSH bridge | **read** | **A** |
-| `workspaces-luks-cutover.yml::cutover` | workflow_dispatch | **`workspaces-luks-cutover`** | `DOPPLER_TOKEN` → `HCLOUD_TOKEN_READONLY` alone (a volume-id lookup; no read/write fallback since #9927 item 8b, 2026-10-20) | **read** on the Hetzner side — no Terraform in the file | **A** for the Hetzner read → `HCLOUD_TOKEN_READONLY`. The job keeps its Tier-B environment gate for its host-side mutation, which is why that environment gains a `main` policy in this PR |
-| `workspaces-luks-verify.yml::verify` | schedule, workflow_dispatch | (none) | `DOPPLER_TOKEN` — read-only probe | **read** | **A** |
+| `jump-dial-probe.yml::probe` (#10582 PR-B) | workflow_dispatch (owner-dispatched, no `schedule:` trigger) | **`ssh-bridge`** (`main`-only, 0 reviewers) | `DOPPLER_TOKEN_SSH_BRIDGE` → `soleur-ssh-bridge/prd` via `.github/actions/cf-tunnel-ssh-bridge` | **read** — SSH host-key/reachability dial probe | **B (narrow)** — SSH bridge credentials only, `main`-only |
+| `workspaces-luks-cutover.yml::preflight` (#10582 PR-B) | workflow_dispatch | **`ssh-bridge`** (`main`-only, 0 reviewers) | `DOPPLER_TOKEN_SSH_BRIDGE` → `soleur-ssh-bridge/prd` via `.github/actions/cf-tunnel-ssh-bridge` | **read** | **B (narrow)** — SSH bridge credentials only, `main`-only |
+| `workspaces-luks-cutover.yml::cutover_dry_run` (#10582 PR-B) | workflow_dispatch (`mode == 'dry-run'`) | **`ssh-bridge`** (`main`-only, 0 reviewers) | `DOPPLER_TOKEN_SSH_BRIDGE` → `soleur-ssh-bridge/prd` via `.github/actions/cf-tunnel-ssh-bridge`; `DOPPLER_TOKEN` → `HCLOUD_TOKEN_READONLY` | **read** — dry-run only | **B (narrow)** — SSH bridge credentials only, `main`-only |
+| `workspaces-luks-cutover.yml::cutover_apply` (#10582 PR-B; formerly `::cutover`) | workflow_dispatch (`mode == 'cutover'`) | **`workspaces-luks-cutover`** (reviewer-gated, `main`-only) | `DOPPLER_TOKEN_SSH_BRIDGE` → `soleur-ssh-bridge/prd` via `.github/actions/cf-tunnel-ssh-bridge`; `DOPPLER_TOKEN` → `HCLOUD_TOKEN_READONLY` alone (a volume-id lookup; no read/write fallback since #9927 item 8b, 2026-10-20) | **write** on host (read-only on Hetzner) | **B** — reviewer-gated Tier-B environment for host-side LUKS cutover mutation |
+| `workspaces-luks-verify.yml::verify` (#10582 PR-B) | schedule, workflow_dispatch | **`ssh-bridge`** (`main`-only, 0 reviewers) | `DOPPLER_TOKEN_SSH_BRIDGE` → `soleur-ssh-bridge/prd` via `.github/actions/cf-tunnel-ssh-bridge` | **read** — read-only LUKS verify probe | **B (narrow)** — SSH bridge credentials only, `main`-only |
 | RETIRED 2026-10-12: `web-host-reboot.yml::reboot` (#9372) | workflow_dispatch only; job-gated `github.ref == 'refs/heads/main'`; `needs: validate` | **`web-platform-infra-apply`**, with job concurrency `web-1-swap` | `DOPPLER_TOKEN_INFRA_PRIVILEGED` through `.github/actions/infra-credentials` (`HCLOUD_TOKEN`, R2 state `AWS_*`), plus the marker-config token bound to the never-pooled step only; `terraform init` and `terraform state pull` only (no plan, apply or `-target`) | **write** — one `POST /servers/{id}/actions/reboot` for the allow-listed web-2 server, after every refusal; the four steps that run repo code beyond the loader (never-pooled, snapshot, reboot, summary) each run under an `env -i` allow-list; `validate` and the re-check step refuse a re-run (`github.run_attempt` must be 1) | **B** — a new consumer of the Tier-B Hetzner write token. The environment's only reviewer is the owner's own login with `prevent_self_review` off (measured 2026-10-07), so the approval's independence is a rule, not a platform control (ADR-241 dated section 2026-10-07; two-party question: #8044) |
 | RETIRED 2026-10-12: `web-host-reboot.yml::observe` (#9372) | same run (`needs: reboot`, `!cancelled()` and a non-empty anchor output; a cancelled run starts no poll) | (none) | `BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD}` repo secrets only; no credential action, no Doppler, no Hetzner token | **read** — Better Stack rows through `scripts/web-host-reboot-evidence.sh grade` | **A**-class: references no Tier-B secret and is not classified by the census; listed because "it reads Better Stack" is the wrong discriminator |
 
@@ -157,21 +290,22 @@ operator authorizes the change in the App or installation settings
 | `board-status-sync.yml::sync` | `issues`, `pull_request` | (none) | `DOPPLER_TOKEN` → `GITHUB_APP_ID` + `GITHUB_APP_PRIVATE_KEY` inline mint | **write** — mints an installation token and writes board Status | **B** by the rule, and the highest-exposure row in this table: a write-capable App mint reachable from `pull_request`. **This is why O1b exists** — it gets its own least-privilege `soleur-board` App (`apps/web-platform/infra/github-board-app-manifest.json`) whose credentials stay Tier A, rather than a Tier-B carrier it cannot reach from a PR event |
 | `build-inngest-bootstrap-image.yml::bump-cloud-init-pin` (re-tiered by #9262) | workflow_dispatch only — #9262 removed the `push: tags` trigger (ADR-232 A5), so every build is dispatched from `main` | **`infra-privileged`** (#9262) | `DOPPLER_TOKEN_INFRA_APP` (since 2026-10-03, #9321; `DOPPLER_TOKEN_INFRA_PRIVILEGED` from #9262 until then) → `.github/actions/mint-infra-app-token`, which reads `GITHUB_INFRA_APP_ID` / `GITHUB_INFRA_APP_PRIVATE_KEY` from its default source, the narrow project `soleur-infra-app`, config `prd` (no `doppler-project` input; before 2026-10-03 the fixed source was `soleur-infra-privileged`); installation `166065653`, scoped to `permissions: {"contents":"write","pull_requests":"write"}`, `repositories: soleur` | **write** — scoped `contents:write` + `pull_requests:write` installation token of the `soleur-infra` App | **B** — App token for writes. **Before #9262:** push (tags) and workflow_dispatch, no `environment:`, `DOPPLER_TOKEN` → `.github/actions/mint-soleur-ai-app-token` (renamed `mint-infra-app-token` in #9262; project `soleur`, config `prd_terraform`), unscoped |
 | `weakness-miner.yml::open-pr` (added 2026-10-11, #9454 item 4, ADR-285) | schedule (Sunday 06:00 UTC), workflow_dispatch; job-gated `github.ref == 'refs/heads/main'`; `needs: mine`, a job that holds no environment and no secret and hands over one file (the digest) | **`infra-privileged`** | `DOPPLER_TOKEN_INFRA_APP` → `.github/actions/mint-infra-app-token` (default source `soleur-infra-app`/`prd`), installation `166065653`, scoped to `permissions: {"contents":"write","pull_requests":"write"}`, `repositories: soleur`, passed to `.github/actions/bot-pr-with-synthetic-checks` as `pr-token`; the job's `GITHUB_TOKEN` (`contents: read`, `checks: write`) posts the synthetic check-runs only | **write** — a branch push, a PR, and arming auto-merge for one digest file, all as the App | **B** — the third narrow-source consumer of the mint composite (the fourth caller overall). The job runs no inline script (the miner runs in `mine`), so no content-producing step shares it with the credential |
+| `scheduled-provider-skills-sync.yml::open-pr` (added 2026-12-12, #14052, ADR-347) | schedule (Tuesday 10:23 UTC), workflow_dispatch; job-gated `github.ref == 'refs/heads/main' && needs.check.outputs.updated_count != '0'`; `needs: check`, an unprivileged job that downloads/scans upstream tarballs and hands over only `providers.lock.json` + `report.json` | **`infra-privileged`** | `DOPPLER_TOKEN_INFRA_APP` → `.github/actions/mint-infra-app-token` (default source `soleur-infra-app`/`prd`), installation `166065653`, scoped to `permissions: {"contents":"write","pull_requests":"write"}`, `repositories: soleur`; pushed via `GIT_CONFIG_COUNT` (never argv, ADR-280) and revoked in an `if: always()` step | **write** — pushes `ci/provider-skills-sync` and opens/updates a human-reviewed PR for `plugins/soleur/providers.lock.json` (never arms auto-merge) | **B** — the fourth narrow-source consumer of the mint composite (the fifth caller overall). Upstream tarball parsing and `skill-security-scan` run strictly in the unprivileged `check` job |
 | `build-inngest-bootstrap-image.yml::build` | workflow_dispatch (the `push: tags` trigger was removed by #9262) | (none) | `DOPPLER_TOKEN_PRD` | **read** | **A** — `prd` root config |
 | `mint-inngest-bootstrap-tag.yml::mint` (added by #4326; re-tiered by #9262) | push to `main` (paths), workflow_dispatch; job-gated `github.ref == 'refs/heads/main'` | **`infra-privileged`** (#9262) | Two, never in one step: `DOPPLER_TOKEN_INFRA_APP` (since 2026-10-03, #9321; `DOPPLER_TOKEN_INFRA_PRIVILEGED` from #9262 until then) → `.github/actions/mint-infra-app-token` (default source `soleur-infra-app`/`prd`; before 2026-10-03 the fixed source was `soleur-infra-privileged`/`prd`), installation `166065653`, scoped to `permissions: {"actions":"write"}`, `repositories: soleur`, minted BEFORE the tag step and read only by the dispatch step (then revoked); and the job's `GITHUB_TOKEN` (`contents: write`) for the tag write only | **write** — a tag ref, then one `workflow_dispatch` | **B** — a push-to-`main` job, so the `main` policy admits it. **Before #9262:** no `environment:`, and its App step read the soleur-ai key from `prd_terraform` through `DOPPLER_TOKEN`, so O10's sentinel would have failed it with `verdict=legacy_app_key_evicted` before any tag was cut (ADR-232 §8) |
 | `cutover-inngest.yml::cutover` (generation anchor) | workflow_dispatch, push | **`inngest-cutover`** | Since 2026-09-24 the G3 generation anchor (`GET /v1/servers?name=soleur-inngest`) on op=resume (op=arm, op=reflush and op=luks-* also consumed it until they were retired, #9927 item 8, 2026-11-05), which reads `HCLOUD_TOKEN_READONLY` alone (no read/write fallback since #10891, 2026-10-23; `scripts/lint-hcloud-token-readonly-no-fallback.sh` keeps one from returning) | **read** on the Hetzner side; no Terraform | **A** for the Hetzner read → `HCLOUD_TOKEN_READONLY`; keeps its Tier-B environment gate |
-| `cutover-inngest.yml::cutover` (`op=backup`, split from the row above 2026-10-08, #8767; re-plumbed to Tier B by #9755 on 2026-10-28) | workflow_dispatch | **`inngest-cutover`** (the `environment:` ternary lists rollback, resume and backup; arm, reflush and luks-cutover were retired by #9927 item 8 on 2026-11-05, and `luks-rollback` by #8285 PR B) | `DOPPLER_TOKEN_INFRA_PRIVILEGED` → `.github/actions/infra-credentials` (the `if: inputs.op == 'backup'` step, no `doppler-token-legacy`) → `HCLOUD_TOKEN` job env (`${HCLOUD_TOKEN:-}`), masked with `::add-mask::` immediately after the read and shape-checked before first use; the response body is never printed, only the HTTP code | **write** — a Hetzner `create_image` | **B** — the read/write name lives in `soleur-infra-privileged`/`prd` and arrives only on a reviewer-approved backup dispatch |
+| `cutover-inngest.yml::cutover` (`op=backup`, split from the row above 2026-10-08, #8767; re-plumbed to Tier B by #9755 on 2026-10-28) | workflow_dispatch | **`inngest-cutover`** (the `environment:` ternary lists rollback, resume, backup and archive-stale-apps, the last since #12742 with no credential step of its own, its write riding the deploy-channel webhook trio; arm, reflush and luks-cutover were retired by #9927 item 8 on 2026-11-05, and `luks-rollback` by #8285 PR B) | `DOPPLER_TOKEN_INFRA_PRIVILEGED` → `.github/actions/infra-credentials` (the `if: inputs.op == 'backup'` step, no `doppler-token-legacy`) → `HCLOUD_TOKEN` job env (`${HCLOUD_TOKEN:-}`), masked with `::add-mask::` immediately after the read and shape-checked before first use; the response body is never printed, only the HTTP code | **write** — a Hetzner `create_image` | **B** — the read/write name lives in `soleur-infra-privileged`/`prd` and arrives only on a reviewer-approved backup dispatch |
 | `git-data-cutover.yml::cutover` | workflow_dispatch | **`web-platform-infra-apply`** | `DOPPLER_TOKEN_PRD`, `DOPPLER_TOKEN`, **`DOPPLER_TOKEN_GIT_DATA_ROOT`** | **read** of all three; host-side cutover write | **B** — it holds `DOPPLER_TOKEN_GIT_DATA_ROOT`. Since #9294 PR-2 the job ALSO runs the Tier-B loader (privileged mode, both token inputs) in the flip, rollback and redeploy modes for the webhook trio, behind a fail-closed trio preflight; the whole-project export that follows is an accepted, recorded residual (ADR-241, 2026-10-23 amendment). It already declares a Tier-B environment, and an environment secret overrides a repository secret of the same name |
 | `git-data-cutover.yml::wipe` (added 2026-10-14, #10138) | workflow_dispatch; `mode` is `wipe_check`, `wipe`, `wipe_finish` or `snapshot_clear`, and the `cutover` job is skipped for all four (`snapshot_clear` loads no Tier-B credential and makes no provider write: it uses `DOPPLER_TOKEN_PRD` only to write the host-key pin, and the git-data root key for one ssh session) | **`web-platform-infra-apply`** | `DOPPLER_TOKEN`, `DOPPLER_TOKEN_PRD`, `DOPPLER_TOKEN_GIT_DATA_ROOT`, and `DOPPLER_TOKEN_INFRA_PRIVILEGED` through `.github/actions/infra-credentials` (one loader call, with only the Tier-B token: `doppler-token-legacy` is omitted, so only the Tier-B arm can run) | **write** — `mode=wipe`: one detach and one delete of the allow-listed plaintext volume `soleur-git-data-store`; `mode=wipe_finish`: no detach and at most one delete (none when the volume is already absent). The loader's `HCLOUD_TOKEN` is a value source in exactly two steps; every read uses `HCLOUD_TOKEN_READONLY`. `mode=wipe_check` only reads | **B** — the first loader consumer in `git-data-cutover.yml`: the `::cutover` row above only checks that the Tier-B secret is present and never calls the loader, and it is not edited. Every step after the loader runs under an `exec env -i` allow-list, a credential reaches a child on stdin, and the job's only remote `uses:` is `actions/checkout`, pinned by SHA (the two local actions are composite with no `post:` hook; ADR-241, amendment 2026-10-14). Runbook: `git-data-luks-cutover-5274.md`, "The wipe" |
 | `inngest-key-rotate.yml::guard` (added 2026-10-27, #10540) | workflow_dispatch; job-gated on the event; writes nothing (the refusal ladder only) | (none) | `DOPPLER_TOKEN` → the link flag `INNGEST_LINK_TLS` and `HCLOUD_TOKEN_READONLY` from `soleur/prd_terraform` (no fallback to the read/write token), the `BETTERSTACK_QUERY_*` repo secrets, the job's own `github.token` (`contents`, `actions`, `issues` read) | **read** — the Hetzner token is used through `scripts/lib/bearer-curl.sh` (ADR-280) for a server lookup only | **A** — read-only; no Terraform and no environment secret |
 | `inngest-key-rotate.yml::apply1` (added 2026-10-27, #10540) | workflow_dispatch; `needs: guard`, run only when the guard's `go` and `run_apply1` outputs are true | **`infra-privileged`** | `DOPPLER_TOKEN_INFRA_PRIVILEGED` through `.github/actions/infra-credentials` (R2 state `AWS_*`, tf-var project), `DOPPLER_TOKEN` tf-var; concurrency group `terraform-apply-web-platform-host` | **write** — Phase 1, the dedicated copy of the Inngest signing and event keys (`mode=plan` stops at the plan gates and applies nothing) | **B** — apply on the web-platform root, already on a Tier-B environment |
 | `inngest-key-rotate.yml::reboot` (added 2026-10-27, #10540) | workflow_dispatch; `needs: [guard, apply1]` | **`infra-privileged`** | `DOPPLER_TOKEN_INFRA_PRIVILEGED` through the loader (which exports `HCLOUD_TOKEN`, the Hetzner read/write token, into the job). Only the one reboot step passes `HCLOUD_TOKEN` on, under an `env -i` allow-list; the verify step reads the `BETTERSTACK_QUERY_*` repo secrets and no Hetzner token; concurrency group `deploy-inngest-restart` | **write** — one Hetzner reboot POST per run, no retry; then a read-only verify | **B** — holds the Hetzner write token, already on a Tier-B environment |
 | `inngest-key-rotate.yml::apply2` (added 2026-10-27, #10540) | workflow_dispatch; `needs: [guard, apply1, reboot]` | **`infra-privileged`** | `DOPPLER_TOKEN_INFRA_PRIVILEGED` through the loader (R2 state `AWS_*`, tf-var project), `DOPPLER_TOKEN` tf-var; concurrency group `terraform-apply-web-platform-host` | **write** — Phase 2, the app copies of the keys in `soleur/prd`; it never mints a key | **B** — apply on the web-platform root, already on a Tier-B environment |
-| `inngest-key-rotate.yml::redeploy` (added 2026-10-27, #10540) | workflow_dispatch; `needs: [guard, apply1, reboot, apply2]`, run only when the guard's `run_redeploy` output is true | (none) — names the deploy-channel trio in a job with no Tier-B environment | `WEBHOOK_DEPLOY_SECRET`, `CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET` repo secrets (the deploy webhook trio; no Doppler, no Hetzner token), the job's own `github.token` (`issues: write`) | **write** — the canary-then-prod fleet redeploy through `track.sh`, no Terraform | **A** — the same tier as the trio's other readers, so it carries the three `tier-a` rows in `tests/scripts/trio-baseline.tsv` (expiry 2026-11-30) and ends with the trio's own move to Tier B (#9294) |
+| `inngest-key-rotate.yml::redeploy` (added 2026-10-27, #10540) | workflow_dispatch; `needs: [guard, apply1, reboot, apply2]`, run only when the guard's `run_redeploy` output is true | (none) — names the deploy-channel trio in a job with no Tier-B environment | `WEBHOOK_DEPLOY_SECRET`, `CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET` repo secrets (the deploy webhook trio; no Doppler, no Hetzner token), the job's own `github.token` (`issues: write`) | **write** — the canary-then-prod fleet redeploy through `track.sh`, no Terraform | **A** — the same tier as the trio's other readers, so it carries the three `tier-a` rows in `tests/scripts/trio-baseline.tsv` (expiry 2026-11-30) and ends with the trio's own move to Tier B (#9294). *Superseded 2026-12-01 (`383dc19865`, #13006):* the environment is **`deploy-channel`** (Tier B, main-only), the credentials come from the narrow loader and not from repo secrets, and no baseline row exists for this workflow |
 | `key-rotate.yml::guard` (PR opened 2026-11-02, #11294) | workflow_dispatch; job-gated on the event; writes nothing (a redaction sanity step, then the refusal ladder) | (none) | none: no Doppler credential and no Hetzner or Better Stack credential; the job's own `github.token` (`contents`, `actions`, `issues` read) for run lists, labels and open owner-step issues | **read** — GitHub API reads only | **A** — read-only; no Terraform, no secret |
 | `key-rotate.yml::apply` (PR opened 2026-11-02, #11294) | workflow_dispatch; `needs: guard`, run only when the guard's `go`, `run_apply` and `redaction_ok` outputs are true | **`infra-privileged`** | `DOPPLER_TOKEN_INFRA_PRIVILEGED` through `.github/actions/infra-credentials` (R2 state `AWS_*`, tf-var project), `DOPPLER_TOKEN` tf-var; concurrency group `terraform-apply-web-platform-host` for `mode=rotate` only; never names the deploy trio | **write** — the chosen key's `random_id` (and, for the four `inngest_*` secrets, its `doppler_secret`); `mode=plan` applies nothing | **B** — apply on the web-platform root, already on a Tier-B environment (ADR-317) |
-| `key-rotate.yml::redeploy` (PR opened 2026-11-02, #11294) | workflow_dispatch; `needs: [guard, apply]`, run only when the guard's `run_redeploy` output is true and the apply succeeded | (none) — names the deploy-channel trio in a job with no Tier-B environment | `WEBHOOK_DEPLOY_SECRET`, `CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET` repo secrets in the `track.sh` step's env only (no `GH_TOKEN`, no Doppler token in that step); the job's own `github.token` (`contents`, `actions` read) for the re-checks | **write** — the canary-then-prod fleet redeploy through `track.sh`, no Terraform | **A** — the same tier as the trio's other readers, so it carries the three `tier-a` rows in `tests/scripts/trio-baseline.tsv` (expiry 2026-11-30) and ends with the trio's own move to Tier B (#9294) |
-| `key-rotate.yml::notify` (PR opened 2026-11-02, #11294) | workflow_dispatch; `always()` after a `mode=rotate` whose guard said go | (none) | the job's own `github.token` (`issues: write`); the only job in the workflow with that scope | **write** — files the one `action-required` issue after a write that did not end green and closes a key's earlier open key-rotate issues on `rotate_ok` or `owner_step_pending` | **A** — issues only; no credential |
+| `key-rotate.yml::redeploy` (PR opened 2026-11-02, #11294) | workflow_dispatch; `needs: [guard, apply]`, run only when the guard's `run_redeploy` output is true and the apply succeeded | (none) — names the deploy-channel trio in a job with no Tier-B environment | `WEBHOOK_DEPLOY_SECRET`, `CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET` repo secrets in the `track.sh` step's env only (no `GH_TOKEN`, no Doppler token in that step); the job's own `github.token` (`contents`, `actions` read) for the re-checks | **write** — the canary-then-prod fleet redeploy through `track.sh`, no Terraform | **A** — the same tier as the trio's other readers, so it carries the three `tier-a` rows in `tests/scripts/trio-baseline.tsv` (expiry 2026-11-30) and ends with the trio's own move to Tier B (#9294). *Superseded 2026-12-01 (`383dc19865`, #13006):* the environment is **`deploy-channel`** (Tier B, main-only), the credentials come from the narrow loader and not from repo secrets, and no baseline row exists for this workflow; they are ambient in every step after the loader, not in the `track.sh` step alone |
+| `key-rotate.yml::notify` (PR opened 2026-11-02, #11294) | workflow_dispatch; `always()` after a `mode=rotate` whose guard said go | (none) | the job's own `github.token` (`issues: write`); the only job in the workflow with that scope | **write** — files the one `action-required` issue after a write that did not end green and closes a key's earlier open key-rotate issues on `rotate_ok` or `owner_step_pending`, or `rotate_ok_no_redeploy` for a soleur/dev key whose redeploy was skipped (#11927) | **A** — issues only; no credential |
 | `inngest-config-drift.yml::compare` | workflow_dispatch | (none) | `DOPPLER_TOKEN` → ClickHouse / Better Stack read credentials from `prd_terraform` | **read** | **A** |
 | `scheduled-inngest-health.yml::connector_census` | schedule, workflow_dispatch | (none) | `DOPPLER_TOKEN` — already the read-only token for this config | **read** | **A** |
 | `build-inngest-config-bundle.yml::build-sign-publish` | workflow_dispatch | **`inngest-config-signing`** | `DOPPLER_TOKEN_PRD` | **read** | **A** — `prd`, not `prd_terraform` |
@@ -211,6 +345,7 @@ cover them; census row G7f pins their call shape. *Dated note, 2026-10-22 (#9927
 pre-Phase-4 state and is historical. Every one of the 32 jobs that call the loader now declares a Tier-B `environment:`
 (census G1j, which derives the set from the workflow files, so a count written here would go stale).*
 *Dated note, 2026-10-23 (Ref #10664): the two orphan sweeps in `scheduled-terraform-drift.yml` left the loader and the `infra-privileged` environment (see their rows in Group 3); census G1j derives its population from the workflow files, so it follows the change without an edit.*
+*Dated note, 2026-12-08 (#13623-B): `DOPPLER_TOKEN_R2_ACCOUNT_TOKENS` is the seventh `ENV_SECRETS` member, held on `infra-privileged`. Census row G8e pins that exactly three jobs name it. No inventory row changes.*
 
 `infra-privileged` exists: O0's push apply created it with its `main` policy, and it is referenced
 by `apply-web-platform-infra.yml`, `apply-github-infra.yml`, `apply-sentry-infra.yml`,
@@ -409,6 +544,12 @@ plan and here together, not in one copy.
 
 ## State migration
 
+*Dated note, 2026-12-14 (#13199 P4):* this whole section is historical, a one-shot #8209 procedure (O8 and
+O12; see the 2026-12-13 note at its end). Its snippets set `ACCOUNT` to the legacy account and read
+`SRC=soleur-terraform-state` there. From the merge of PR #14137 the shared state bucket is read and written on
+the Soleur account and the legacy copy is stale until its T+30 deletion, so do not re-run these snippets; the
+current procedure is [r2-soleur-account-move-13199.md](r2-soleur-account-move-13199.md).
+
 The one state object `web-platform/git-data-root-key/terraform.tfstate` moves from
 `soleur-terraform-state` to `soleur-terraform-state-privileged`. This section is what O8 and O12
 refer to.
@@ -534,6 +675,8 @@ R2 does not implement the S3 object-versioning API (measured under #7836 and rec
 PA-12 §(f)), so this delete has no vendor-side undo. The destination copy is the only copy from
 that moment, which is why the equality proof is a gate and not a formality.
 
+*Dated note, 2026-12-13 (#13199 P3):* O8 and O12 are historical. The object now moves again: its endpoint moves from the legacy Cloudflare account to the Soleur account with PR #14068, same bucket name. The procedure for that move is [r2-soleur-account-move-13199.md](r2-soleur-account-move-13199.md), not this section.
+
 ## Rotation
 
 Every credential in the Tier-B set was readable from any branch of a public repository for an
@@ -552,9 +695,9 @@ the old value is still valid.
 | # | Credential | Where the new value lands | Canary | The old value's negative probe (AC16) |
 |---|---|---|---|---|
 | 1 | Hetzner read/write token | `HCLOUD_TOKEN` in `soleur-infra-privileged/prd` | O4 | `GET /v1/servers` with the old token returns `401` |
-| 2 | `CF_API_TOKEN_R2` | same project/config | O4 | the old token fails `GET /user/tokens/verify` |
-| 3 | `DOPPLER_TOKEN_TF` (a new **personal** token, then revoke the old one) | same project/config | O4 | `doppler me` with the old token returns `401` |
-| 4 | the read/write R2 state key (`TF_STATE_AWS_*`) | same project/config | O4, whose apply writes state | the old pair's `PutObject` to a scratch key returns `403` |
+| 2 | `CF_API_TOKEN_R2` | `soleur-r2-account-tokens/prd` only. *Dated note, 2026-12-10 (#13873): since R2-O3 (#13623) the copy the loader delivers is the one in `soleur-r2-account-tokens/prd`; set the new value there, and until R2-O4 also here (check 4 of `r2_premerge_checks` must then print `equal`); after R2-O4 set it only there and never re-create this copy.* *Update 2026-12-10 (#13909): R2-O4 done; `r2_premerge_checks` is retired; "here" in the #13873 note above means `soleur-infra-privileged/prd`.* | O4 | the old token fails `GET /user/tokens/verify` |
+| 3 | `DOPPLER_TOKEN_TF` (a new **personal** token, then revoke the old one) | `DOPPLER_TOKEN_TF` in `soleur-infra-privileged/prd` | O4 | `doppler me` with the old token returns `401` |
+| 4 | the read/write R2 state key (`TF_STATE_AWS_*`) | `TF_STATE_AWS_*` in `soleur-infra-privileged/prd` | O4, whose apply writes state | the old pair's `PutObject` to a scratch key returns `403` |
 | 5 | **the `soleur-ai` App key that `prd_terraform` held** — deleted in the App's settings | nowhere; it is a delete, not a rotation | O4 must already be green | a JWT signed with the old Terraform key returns `401` from `GET /app` |
 
 **Step 3 does not start until §O12b below is answered.** **Step 5 is the one irreversible step with
@@ -669,6 +812,928 @@ the live key's birth time compared against their closure times.
 After the one-time move, rotating the key is R-step 9's sub-sequence without its G3 condition: park the **current** key from `soleur-github-app/prd` (not `soleur/prd`, which is empty once R-step 6 has run — R-step 0 as written refuses there), generate the new key into `soleur-github-app/prd`, mint the new read token, push it (R-step 3), ship a release so the canary proves the key (`isolated`/`ok`/`ok`), replace web-2 from `main` (R-step 5, then R-step 5b's host-key re-pin), then delete the old row at GitHub with the `401` proof, revoke the old token and delete the parked name. R-steps 2 and 6 are one-time as written: the key never returns to `prd`, and R-step 1's birth gate stays met once #8209 O13 has run.
 
 **The read token rotates with every key rotation**, never on its own schedule, so one release and one web-2 replace cover both. Mint new before revoking old (learning `security-issues/2026-09-25-doppler-token-rotation-with-a-secret-consumer-and-revoke-first-removes-the-blanket-ack.md`): record the current `web-host-github-app-read` slug (names and slugs only), mint a second token of the same name through R-step 2's pipe, deliver it with R-step 3's dispatch, and ship the release and the web-2 replace. Only then revoke the recorded slug, after confirming it against the name↔slug table as O11 does. Revoking earlier strands web-2, whose credentials change only at a replace. R-step 8's token listing (exactly one `web-host-github-app-read`) is the check that the old one is gone.
+
+### Customer GitHub App private-key rotation (#14426)
+
+`CUSTOMER_GITHUB_APP_PRIVATE_KEY` (`soleur-customer`) shares the `ADR-241` D10 Tier-B custody boundary (`soleur-github-app/prd` for the live PEM; `soleur-github-app/prd_retired` for the parked rollback/proof copy `CUSTOMER_GITHUB_APP_PRIVATE_KEY_RETIRED`; non-secret `CUSTOMER_GITHUB_APP_ID` in `soleur/prd`). It is **strictly distinct** from Terraform-managed `customer_github_webhook_secret` (`key-rotate.yml`, inheriting `ADR-241` Residual R8 `#9277`) and from ops `GITHUB_APP_PRIVATE_KEY` (`soleur-ai`). Never rotate `CUSTOMER_GITHUB_APP_PRIVATE_KEY` via `key-rotate.yml`, and never store either `CUSTOMER_GITHUB_APP_PRIVATE_KEY` or `CUSTOMER_GITHUB_APP_PRIVATE_KEY_RETIRED` in `soleur/prd` or any Terraform file (enforced by `test-infra-privileged-tier-census.sh` `G6c3`).
+
+Every stage below runs via `scripts/bootstrap-customer-github-app.sh` (using `scripts/lib/bearer-curl.sh` stdin `--config -`, canonical `https://api.github.com` origin pinning, `GET /app` `slug=soleur-customer` verification, SPKI public-key DER-SHA-256 base64 fingerprints, and shredded `0600` RAM tmpfs). Every mutating stage defaults to dry-run and requires `--apply-doppler` (under per-command operator authorization per `hr-menu-option-ack-not-prod-write-auth`):
+
+1. **Park the live customer PEM into `soleur-github-app/prd_retired`:**
+
+   ```bash
+   bash scripts/bootstrap-customer-github-app.sh --stage rotate-key-park
+   bash scripts/bootstrap-customer-github-app.sh --stage rotate-key-park --apply-doppler
+   ```
+
+   Records `live_fingerprint=<fp_old>`, verifies `soleur/prd` holds neither `CUSTOMER_GITHUB_APP_PRIVATE_KEY` nor `CUSTOMER_GITHUB_APP_PRIVATE_KEY_RETIRED`, refuses to overwrite a stale retired key (`stale_retired_key_present`), and verifies read-back fingerprint parity. If interrupted after parking, re-run with `--resume`.
+2. **Generate a replacement key on GitHub for `soleur-customer`:** GitHub exposes no REST API to generate or delete App private keys (`[human-only: org owner via GitHub UI]`: `soleur-customer` App settings -> Private keys -> Generate a private key). Save the downloaded `.pem` into RAM tmpfs (`chmod 600`); never commit it or pass PEM bytes on argv.
+3. **Validate and install the new customer PEM into `soleur-github-app/prd`:**
+
+   ```bash
+   bash scripts/bootstrap-customer-github-app.sh --stage rotate-key-install --pem-file <ram-tmpfs-path.pem>
+   bash scripts/bootstrap-customer-github-app.sh --stage rotate-key-install --pem-file <ram-tmpfs-path.pem> --apply-doppler
+   ```
+
+   Requires `CUSTOMER_GITHUB_APP_PRIVATE_KEY_RETIRED` to already match the live key, verifies `GET /app` `200` (`slug=soleur-customer`, `id=CUSTOMER_GITHUB_APP_ID`) **before** writing Doppler, writes via stdin, and verifies read-back SPKI DER-SHA-256 fingerprint + live `GET /app` `200`. Caller's `--pem-file` is never modified or deleted by the script; if post-write verification fails after Doppler accepted the write (`doppler_write=committed_verify_failed`), re-run with `--resume` rather than re-generating a second key.
+4. **Runtime pickup gate (mandatory BEFORE deleting the old key on GitHub):**
+   Because `ci-deploy.sh` intentionally does not abort ops deploys on a customer overlay error and `github-app-key-probe.mjs` probes `soleur-ai` only, you MUST prove both web hosts picked up the new customer PEM before revoking the old key:
+   - Ship a fleet release (`gh workflow run web-platform-release.yml --ref main -f bump_type=patch`) — or, when coupling with a `web-host-github-app-read` token rotation (required if rotating after a suspected host/token compromise; mint new before revoking old per `### Routine rotation (steady state)`), run the R-step 3 generation bump PR, ship the release, replace `web-2` (R-step 5), and re-pin `web-2`'s SSH host key (R-step 5b) before revoking the old token slug.
+   - Verify Better Stack `GITHUB_APP_KEY` overlay logs show `class=customer_ok` (and zero `customer_fetch_failed` / `customer_merge_failed`) for **both** `soleur-web-1` and `soleur-web-2`:
+
+     ```bash
+     doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 2h --grep "GITHUB_APP_KEY"
+     ```
+
+   - Trigger the customer drift guard over HTTP (`POST https://app.soleur.ai/api/internal/trigger-cron` with `{"event":"cron/github-app-drift-guard.manual-trigger"}` via `soleur:trigger-cron`) and confirm `scheduled-github-app-drift-guard` reports `ok` with zero `ci/auth-broken` / `ci/guard-broken` issues and zero Sentry errors for `feature:cron-github-app-drift-guard`.
+5. **Revoke the old key on GitHub (`soleur-customer`):** `[human-only: org owner via GitHub UI]` confirm the row's fingerprint matches `retired_fingerprint` from Step 3 and differs from `new_fingerprint`, then delete that old key row.
+6. **Prove exact `401` revocation (read-only first) and prune `prd_retired`:**
+
+   ```bash
+   # Read-only verification first (proves live 200, 0 tokens on prd_retired, and exact 401 on retired key):
+   bash scripts/bootstrap-customer-github-app.sh --stage rotate-key-verify \
+     --expect-retired-revoked --expected-retired-fingerprint <retired_fingerprint>
+
+   # After confirming retired_revoked=verified, prune prd_retired under per-command go-ahead:
+   bash scripts/bootstrap-customer-github-app.sh --stage rotate-key-verify \
+     --expect-retired-revoked --expected-retired-fingerprint <retired_fingerprint> \
+     --prune-retired --apply-doppler
+   ```
+
+   Verifies live key `GET /app` `200` + `GET /app/installations?per_page=1` `200`, `soleur/prd` clean, `soleur-github-app/prd_retired` holds `0` service tokens, the parked key's SPKI DER-SHA-256 fingerprint equals `<retired_fingerprint>` AND receives exact HTTP `401` (`retry_401=0`), then deletes `CUSTOMER_GITHUB_APP_PRIVATE_KEY_RETIRED` and confirms absence. Remove the local downloaded `.pem` from tmpfs and clear browser download history.
+7. **1-hour watch:** Confirm zero Sentry events for `feature:github-app op:generate-installation-token` over `[delete_time, +1h]`.
+
+**Honesty disclosures (CLO Ruling L5):**
+
+- **Doppler secret-version-history (`DL-01`):** Deleting `CUSTOMER_GITHUB_APP_PRIVATE_KEY_RETIRED` from `soleur-github-app/prd_retired` removes the active config entry, but prior secret versions may remain accessible in Doppler's version history depending on plan retention. **GitHub-side key deletion + Step 6's exact `401` proof is the load-bearing cryptographic revocation control**, not Doppler deletion alone.
+- **`prd_retired` zero-token invariant:** `soleur-github-app/prd_retired` MUST hold `0` service tokens and `0` active secrets outside an in-progress rotation window (verified by Step 6).
+- **CoW/SSD `shred` honesty:** Stage cleanup runs `shred -u -z -n 1` on RAM tmpfs (`/dev/shm` or `XDG_RUNTIME_DIR`). On disk-backed CoW filesystems or SSDs (such as a browser download directory or `--allow-disk-tmp`), `shred` cannot overwrite underlying physical blocks — keep downloaded `.pem` files strictly on RAM tmpfs and treat GitHub revocation as the security boundary.
+
+**Rollback & emergency recovery:**
+
+- **Before Step 5 (old key still valid on GitHub):** Re-install the parked rollback key from `soleur-github-app/prd_retired` back into `soleur-github-app/prd` (dry-run first, then `--apply-doppler`) and redeploy the fleet:
+
+  ```bash
+  bash scripts/bootstrap-customer-github-app.sh --stage rotate-key-install --rollback-from-retired
+  bash scripts/bootstrap-customer-github-app.sh --stage rotate-key-install --rollback-from-retired --apply-doppler
+  ```
+
+  Verifies `GET /app` `200` (`slug=soleur-customer`) on the parked key and `soleur/prd` non-leakage before writing `soleur-github-app/prd`, then verifies read-back SPKI fingerprint + `GET /app` `200`.
+- **After Step 5 (wrong key deleted on GitHub):** Immediately generate a fresh replacement key on GitHub (`soleur-customer`) saved to RAM tmpfs (`chmod 600`), install it via `--emergency-replace` (dry-run first, then `--apply-doppler`), ship a release, verify `class=customer_ok` on both hosts + drift-guard `ok`, and recover any dropped customer webhook deliveries using `bash scripts/bootstrap-customer-github-app.sh --stage redeliver-webhooks --since <ISO-8601-UTC>` (see [key-rotation.md](./key-rotation.md)):
+
+  ```bash
+  bash scripts/bootstrap-customer-github-app.sh --stage rotate-key-install --pem-file <ram-tmpfs-path.pem> --emergency-replace
+  bash scripts/bootstrap-customer-github-app.sh --stage rotate-key-install --pem-file <ram-tmpfs-path.pem> --emergency-replace --apply-doppler
+  ```
+
+  `--emergency-replace` is gated on proving the current live key in `soleur-github-app/prd` returns exact HTTP `401` (`retry_401=0`) on `GET /app` (preventing bypass of normal Step 1 parking while a live key still works) while still verifying `soleur/prd` non-leakage, replacement PEM `GET /app` `200` (`slug=soleur-customer`), and post-write read-back parity.
+
+## R2 account tokens: withheld by default (#13199 P3)
+
+`CF_API_TOKEN_R2_SOLEUR` and `CF_API_TOKEN_R2` are account-wide: either one can be turned into S3
+credentials for every R2 bucket of its account. The infra-credentials loader therefore withholds
+both (plain names and their `TF_VAR_` forms) from every job that does not opt in. The reasoning is
+recorded once, in ADR-241's amendment log (2026-12-06, #13199 P3); this section is the operating
+manual.
+
+**From #13788's merge (#13623-B, decided 2026-12-08)** an opted-in job gets both tokens from the
+isolated project `soleur-r2-account-tokens/prd`, never from `soleur-infra-privileged/prd`. There is no fallback to the
+broad copies. Reasoning and reach: ADR-241's 2026-12-08 amendment.
+
+**Do not revert #13615 once any object sits in a `*_soleur` bucket** (for example, once the first
+#13199 cutover PR has merged). A revert puts `CF_API_TOKEN_R2_SOLEUR` back into the environment of
+every Tier-B job. Fix forward instead.
+
+**The input.** A loader step opts in with `r2-account-tokens: true`. The value must be exactly
+`true` or `false`; anything else stops the job (verdict below). `github-app-runtime-token` is held
+to the same rule (`github_app_runtime_token_input_invalid`). Opted in today, and pinned by the
+census row G8a:
+
+| Job | Value | Why |
+|---|---|---|
+| `apply-web-platform-infra.yml::apply` | `true` | the push apply refreshes the R2 buckets |
+| `apply-deploy-pipeline-fix.yml::apply` | `true` | its post-apply full-root drift plan refreshes them |
+| `scheduled-terraform-drift.yml::drift-check` | `${{ matrix.directory == 'apps/web-platform/infra' }}` | only the web-root leg plans them |
+
+**The read-token input (#13623-B).** An opted-in job also passes
+`doppler-token-r2-account-tokens: ${{ secrets.DOPPLER_TOKEN_R2_ACCOUNT_TOKENS }}` on the same loader
+step. The drift job passes it on its web leg only:
+`${{ matrix.directory == 'apps/web-platform/infra' && secrets.DOPPLER_TOKEN_R2_ACCOUNT_TOKENS || '' }}`.
+The secret is a read service token for `soleur-r2-account-tokens/prd`, named `gha-r2-account-tokens`
+in Doppler, held on the environment `infra-privileged`. Census row G8e pins that exactly the three jobs
+above name it, and only on that input.
+
+A job that only reads or writes objects never opts in: it uses a bucket-scoped S3 pair. A job that
+targets `doppler_secret.workspaces_luks_header_bucket` or `doppler_secret.workspaces_luks_web_header_bucket`
+(they read the R2 bucket resources) needs the opt-in as well.
+
+**What a job that does not opt in gets.** Both names, and both `TF_VAR_` forms, set to the inert
+stand-in `0000000000tierAplaceholder0000000000zzzz`. It passes the `cf_api_token_r2_soleur`
+validation and the provider's token-length check, so plans that never touch R2 run unchanged, and
+it authenticates as nobody. It is not a secret and is not masked. Because the two names are no
+longer in the generic export, the Tier-B notice's `exported=` count is 2 lower than before this
+change.
+
+**The notice field.** Every loader run that gets past its input checks prints
+`r2_account_tokens=<state>` (on the Tier-B notice, the deploy-channel notice and the legacy
+warning); an input refusal stops before it:
+
+| State | Meaning |
+|---|---|
+| `delivered` | opted in, both real values exported |
+| `withheld` | not opted in (since #13623-B, whatever the broad project holds), or the deploy-channel or legacy arm (which never deliver, even for an opted-in job); stand-ins exported |
+| `absent` | before #13623-B only: not opted in, and neither token was in the Doppler project. A current loader never prints it |
+| `refused` | on `::error` lines only: the run stopped; the line names the verdict |
+| (no field) | the loader step predates #13615, or the job never ran the loader |
+
+**The `r2_broad_copy_present` warning (#13623, after R2-O4).** No R2 copy belongs in
+`soleur-infra-privileged/prd` any more. The loader treats as a copy any stem key: a broad key whose
+ASCII-upper-cased name contains `CF_API_TOKEN_R2` (`cf_api_token_r2`, `TF_VAR_cf_api_token_r2`,
+`CF_API_TOKEN_R2_OLD`, ...). When that payload holds one with a non-empty value, every Tier-B run not refused before the warning
+(the aliased and isolated-read refusals stop a run first) prints
+`::warning title=infra-privileged::verdict=r2_broad_copy_present names=<keys>` (names only, sorted,
+never a value). The rule reads the NAME only, so a stem key that is not an R2 token draws it too. It
+is not a refusal: the generic export skips every such key, so the loader never exports it, and it is
+never refused as an alias. Nothing pages on this warning; an issue-filing check is
+#13912. Fix: run §R2 alias sweep (names-only) and act on each line it prints.
+*Since #13909 (2026-12-10) the deploy-channel arm skips any stem key, silently: that arm has no
+`r2_broad_copy_present` warning.* *Removed 2026-12-10
+(#13909): the `r2_broad_copies=` field and the `r2_broad_copy_differs` warning (a differing copy is a
+present copy); a loader from before that change still prints them. Recovery ref:
+`git show 2b999e179dd2:knowledge-base/engineering/operations/runbooks/infra-credential-tiers-8209.md`.*
+
+**Refusals, by verdict.**
+
+- `r2_account_tokens_input_invalid` (and `github_app_runtime_token_input_invalid`) — the input is not
+  exactly `true` or `false`. Checked before any Doppler call and before anything is written to
+  `$GITHUB_ENV`. Fix: set `true` on a job that needs it, or delete the line.
+- `r2_name_stem_drift` — a code-edit-only refusal: an entry of the loader's `R2_NAMES` does not
+  contain `R2_NAME_STEM` (`CF_API_TOKEN_R2`), so the export skip, the alias exclusion and the
+  `r2_broad_copy_present` warning would all miss that name. Checked before any Doppler call and
+  before anything is written to `$GITHUB_ENV`; no Doppler or secret change can cause it. Fix: correct
+  the constants `R2_NAMES` or `R2_NAME_STEM` in `.github/actions/infra-credentials/action.yml`.
+- `r2_account_tokens_absent project=<p> missing=<names>` — opted in, but the named token(s) are not in
+  that project's `prd` config (since #13623-B, `soleur-r2-account-tokens`). Nothing was delivered. Fix:
+  re-mint the missing token into that project, under its own go-ahead (`CF_API_TOKEN_R2`: §Rotation
+  row 2; `CF_API_TOKEN_R2_SOLEUR`: the RE-MINT block in
+  `scripts/followthroughs/r2-soleur-token-expiry-13505.sh`). There is no broad copy to copy back:
+  R2-O4 deleted the ones R2-O3 copied from.
+- `r2_account_tokens_token_missing` — opted in, but the `doppler-token-r2-account-tokens` input is
+  empty. The environment secret `DOPPLER_TOKEN_R2_ACCOUNT_TOKENS` is missing or misnamed, or the job
+  does not pass it. Nothing was exported. Fix: owner step R2-O1+O2, or add the secret line to the job.
+- `r2_account_tokens_read_failed rc=<n> cause=<auth|network|empty|unknown|runner_temp>` — the read of
+  `soleur-r2-account-tokens/prd` failed. The other two reads print the same `cause=` set with the
+  same meanings: `deploy_channel_read_failed rc=<n> cause=...` (`soleur-deploy-channel/prd`, token
+  `DOPPLER_TOKEN_DEPLOY_CHANNEL`) and `privileged_read_failed rc=<n> cause=...`
+  (`soleur-infra-privileged/prd`, token `DOPPLER_TOKEN_INFRA_PRIVILEGED`); for those, `auth` means
+  re-mint that token. The CLI's stderr goes to a fresh `mktemp`-named file under
+  `$RUNNER_TEMP`, is never echoed (only matched against fixed substrings to pick `cause=`), and is
+  deleted when the step exits. The CLI exits 1 for a refused token and an outage alike, so `cause=` is
+  inferred from those substrings; only the label set is closed. A status code counts only as a whole
+  number (so an IPv6 group or a port in a dial error is never read as one). Act on `cause=`:
+  - `auth` — the stderr says `Invalid Auth token` or `Unauthorized`, or carries the CLI's `HTTP 401` or
+    `HTTP 403`. Doppler rejected the read token: it is revoked or mistyped. Re-mint it (R2-O1+O2 and
+    its recovery).
+  - `network` — a dial error (`dial tcp`, `no such host`, connection refused or reset), a timeout
+    (`timeout`, `timed out`, `deadline exceeded`), a rate limit (`rate limit` or `429`) or a Doppler
+    5xx (`500` to `509`). The read did not reach Doppler, or Doppler failed it; the token was not
+    judged. Re-run the job once before re-minting anything; if it repeats, check Doppler's status
+    page.
+  - `empty` — the read exited 0 with an empty payload. Re-run once; if it repeats, check that the
+    project's `prd` config exists and holds both names.
+  - `unknown` — anything else. A token bound to another project or config usually lands here: Doppler
+    answers with its own message, not a status code. Re-run once; if it repeats and Doppler's status
+    page is green, re-mint the read token.
+  - `runner_temp` — the stderr file could not be created, so nothing reached Doppler. Re-run once.
+- `<arm>_read_failed shape=invalid`, for each of the three reads: `deploy_channel_read_failed`
+  (`soleur-deploy-channel/prd`), `privileged_read_failed` (`soleur-infra-privileged/prd`) and
+  `r2_account_tokens_read_failed` (`soleur-r2-account-tokens/prd`) — the download exited 0 but did not
+  return one JSON object of string values. Nothing was printed or exported. Fix: re-run once; if it
+  repeats, the Doppler CLI or API output changed: pin or upgrade the CLI (`DOPPLER_CLI_VERSION` in
+  the loader's `Install Doppler CLI (pinned)` step, `.github/actions/infra-credentials/action.yml`).
+- `r2_account_tokens_unexpected_keys keys=<names>` — the isolated project holds a key other than the
+  two R2 names, apart from the loader's exact metadata names (`META_NAMES`: `DOPPLER_PROJECT`,
+  `DOPPLER_CONFIG`, `DOPPLER_ENVIRONMENT`, `DOPPLER_TOKEN`, `DOPPLER_API_HOST`,
+  `DOPPLER_DASHBOARD_HOST`, `DOPPLER_VERIFY_TLS`; a prefix is not dropped, so a `DOPPLER_TOKEN_TF` copy
+  is refused). Fix: delete the stray key from
+  `soleur-r2-account-tokens/prd`.
+- `doppler_key_probe_failed` — the loader's check for unknown `DOPPLER_`-prefixed keys (the
+  staleness probe) failed on a payload that had already passed the shape check, on the deploy-channel
+  or the broad read. Nothing was exported. The probe's own `jq` program failed, not Doppler; the usual
+  cause is an edit to `META_NAMES` or the probe. Fix: run
+  `.github/actions/infra-credentials/infra-credentials.test.sh` (row an.6) and repair the program.
+- `r2_account_tokens_token_unrequested` — a job passes the read token but does not opt in, or runs
+  on the deploy-channel or legacy arm. The loader refuses it before any Doppler call. Fix: remove the
+  secret line, or add the opt-in.
+- **No refusal, by ruling: an R2 opt-in on the deploy-channel arm.** A job on the narrow
+  deploy-channel arm that sets `r2-account-tokens: true` (and passes no read token) exits 0 with
+  `r2_account_tokens=withheld` and the stand-ins; loader row `p_r2_5` pins that. The same mis-wiring
+  with `doppler-token-tf: true` is refused (`doppler_token_tf_deploy_channel_arm`). The asymmetry is
+  known and accepted (review 2026-12-09, quality Q9; the CTO ruling covers `DOPPLER_TOKEN_TF` only).
+  If a deploy-channel job ever needs the R2 tokens, its first plan fails with `Authentication error
+  (10000)` and the symptom map below applies (`r2_account_tokens=withheld`).
+- `::warning` `r2_broad_copy_present names=<keys>` — not a refusal: a stem key (upper-cased name
+  contains `CF_API_TOKEN_R2`) is back in `soleur-infra-privileged/prd` (the paragraph above). Fix: as in that paragraph.
+- `r2_account_tokens_legacy_arm` — opted in, but the job ran on the legacy arm, where the tokens are
+  never delivered. That arm runs when `DOPPLER_TOKEN_INFRA_PRIVILEGED` is empty in the job: either the
+  job has no Tier-B `environment:` (or ran outside `main`), or that environment's secret is missing.
+  Fix whichever applies.
+- `r2_account_tokens_aliased aliased=<keys>` — another key in `soleur-infra-privileged/prd` holds
+  exactly the value of an R2 token, or of a stem key (an alias, upper- or lower-case; since #13909
+  trailing newlines are ignored on both sides, as the export drops them), which the generic export would
+  hand to every Tier-B job. Nothing was exported. Since #13623-B an opted-in job also compares the
+  broad keys against the isolated values. Since #13909 a key whose upper-cased name contains
+  `CF_API_TOKEN_R2` is an R2 copy, as for the export skip: it is never refused as an alias, its
+  non-empty value joins the compared values, and it draws `r2_broad_copy_present`.
+  Fix: run §R2 alias sweep (names-only) first (it shows which stem key holds the value), then delete
+  the alias key(s); if a stem key is not an R2 token, rename that key instead. Residuals this check does not catch: a value that merely *contains* a token (the token with anything added: a prefix or suffix, a trailing CR or space, a leading newline, an embedded NUL byte; the checks strip trailing newlines only), and an alias in
+  `soleur-deploy-channel` (that arm never reads the R2 values, so it cannot compare them; it does
+  skip a lower-case R2 or App-runtime key name), and a copy under a name that does not contain
+  `CF_API_TOKEN_R2` (say `CF_R2`) while no stem key with its value is in the payload: a job that does
+  not opt in has no value to compare it with, so it exports it. The detection bound in force: the
+  `apps/web-platform/infra` leg of `scheduled-terraform-drift.yml` opts in and runs twice daily, so
+  within about 12 hours (sooner if an opted-in push apply runs first) it refuses as
+  `r2_account_tokens_aliased` a stemless copy of a live isolated value; a stemless key equal to a stem
+  key's value in the payload is refused by every Tier-B run (loader test row r2.13 in `.github/actions/infra-credentials/infra-credentials.test.sh`). A stemless key holding a superseded but unrevoked token matches nothing, and
+  no check compares it (#13912). Refusing stops only that leg: every job that does not opt in keeps
+  exporting the copy until someone deletes the key, and while it stays the leg's plan and token-drift
+  scan do not run. That refusal files no issue: the drift job's issue filer (`Create or update drift
+  issue`) keys on the plan step's exit code, and a loader refusal stops the leg before the plan runs
+  (the loader step has no `id:`). Its signals are the leg's generic `[ERROR] Terraform init failed`
+  email (`Email notification (drift/error)`; it does not name the verdict), which is the persistent
+  channel, and a Sentry check-in `status=error` on a monitor slug the sibling legs share, so a
+  sibling's `ok` can clear it (#13538). Routing it to an issue is #13912.
+
+**Reading the loader's notice (the one query every check in this runbook uses).** The loader's
+final Tier-B notice is a space-separated `key=value` line starting `source=`, posted as a check-run
+annotation titled `infra-privileged`. Read it from the annotations, never from a bare log grep (the
+step's own script text is echoed into the log, so `grep r2_account_tokens=` over a log matches the
+script several times), and never from `gh run view --log-failed` (a loader step that succeeded is
+not in that output). First the job id, from the run id and the job's name (`gh run view <run>
+--json jobs -q '.jobs[].name'` lists them; for the drift matrix leg the name is
+`drift-check (apps/web-platform/infra)`):
+
+```bash
+JID=$(gh run view <run> --repo jikig-ai/soleur --json jobs -q '.jobs[]|select(.name=="<job>")|.databaseId')
+gh api repos/jikig-ai/soleur/check-runs/$JID/annotations \
+  --jq '.[]|select(.title=="infra-privileged")|.message|select(startswith("source="))'
+```
+
+To test one field, pipe that to `grep -oE '(r2_account_tokens|doppler_token_tf)=[a-z]+'`.
+Refusals are `::error` annotations with the same title; they carry `verdict=` and free text after
+` — `, and the query above (anchored on `source=`) does not print them: drop the last `select` to see
+them.
+
+**Symptom map.** A plan or apply fails with `Error: failed reading R2 bucket` and
+`Authentication error (10000)` (Terraform shows no HTTP status). First read the loader state with the
+query above.
+
+- `r2_account_tokens=withheld` → the job is missing its opt-in (or ran on the deploy-channel or
+  legacy arm). Add it, and its G8a row. Any **new** advisory full-root plan step on the web root must
+  opt in too: a quiet 401 there is the one failure this design does not refuse up front (ADR-241
+  amendment 2026-12-06, "The one quiet failure").
+- `r2_account_tokens=absent` → a loader from before #13623-B: neither token was in the project, and
+  the job is also missing its opt-in. Both need fixing.
+- `r2_account_tokens=delivered` → the token itself is expired, revoked, or mis-scoped (a live token
+  without R2 permission or the right account also returns `10000`). Rotate or re-scope it in place;
+  never delete either name, or every opted-in job stops at `r2_account_tokens_absent`. Since R2-O4
+  (2026-12-10) the only copy is the one in `soleur-r2-account-tokens/prd`: rotate it there, and never
+  re-create it in `soleur-infra-privileged/prd`.
+- the job failed on the loader step with `verdict=r2_account_tokens_token_missing` → the environment
+  secret is missing or misnamed (R2-O1+O2 not done, or the job lacks the secret line);
+  `verdict=r2_account_tokens_read_failed` → act on its `cause=` or `shape=` (above): `auth` is the
+  read token; `network`, `empty`, `unknown`, `runner_temp` and `shape=invalid` are a re-run first.
+- no `r2_account_tokens=` field → the run used a loader from before #13615.
+
+**Adding a job.** In one PR: the `r2-account-tokens:` line on the job's loader step; since #13623-B,
+the `doppler-token-r2-account-tokens:` secret line on the same step and the job's entry in census row
+G8e; the job's entry in `R2_OPTIN_EXPECTED` in `tests/scripts/test-infra-privileged-tier-census.sh`; this section's table;
+and, if the job widens who can see the tokens, the reach sentence in
+`scripts/encryption-posture-ledger.json`. The job must have exactly one loader step, spelled
+`./.github/actions/infra-credentials` (census G8b): a second step would export the stand-in over the
+real value. No other action may wrap or copy the loader (also G8b).
+
+**The operator lever `scripts/lib/doppler-read.sh tfapply`.** It nests three `doppler run
+--preserve-env` layers, outermost `soleur-r2-account-tokens/prd`, so the outermost layer that sets a
+name wins. Before any layer runs it lists the R2 project's names with `doppler secrets --only-names`
+(no value is printed, stored or exported; the CLI may still fetch values internally, so Doppler's
+access log can record a secrets read) and refuses unless they are exactly `CF_API_TOKEN_R2` and
+`CF_API_TOKEN_R2_SOLEUR`, besides the three metadata names Doppler generates in every config
+(`DOPPLER_PROJECT`, `DOPPLER_CONFIG`, `DOPPLER_ENVIRONMENT`; exact names, not a prefix). Any other
+`DOPPLER_*` name is an extra name: a `DOPPLER_TOKEN_TF` copy would shadow the real provider token, and
+a CLI setting such as `DOPPLER_API_HOST` would reconfigure the inner layers. This mirrors the loader's
+`r2_account_tokens_absent` and `r2_account_tokens_unexpected_keys`. A missing name would otherwise
+fall through to the broad project, where a re-added copy would win (R2-O4 deleted the last ones on
+2026-12-10), and an extra one would shadow the inner layers. Its
+refusals:
+
+- `tfapply refused (r2_names_unreadable)` — the listing failed, was not a JSON object, or `jq` is
+  missing. Doppler's own reason is discarded, so a lost login, no access to the project and a network
+  failure look the same. Fix: run `doppler secrets --only-names -p soleur-r2-account-tokens -c prd`
+  yourself to see Doppler's reason (it prints names only), or install `jq`.
+- `tfapply refused (r2_names_mismatch)` with the names it found. Fix: re-mint the missing token into
+  that project (`CF_API_TOKEN_R2`: §Rotation row 2; `CF_API_TOKEN_R2_SOLEUR`: the RE-MINT block in
+  `scripts/followthroughs/r2-soleur-token-expiry-13505.sh`) or delete the extra name.
+
+Either way nothing ran. `doppler-read.sh run` serves only the projects its callers use, `soleur` and
+`soleur-deploy-channel` (exact strings), and refuses any other with `run refused (privileged_project)`
+before a Doppler call: it has no `--preserve-env`, so pointed at `soleur-infra-privileged` or
+`soleur-r2-account-tokens` it would replace the loader's stand-ins with real values. `get` and `hash`
+still accept those projects.
+
+**Retiring a token.** The PR that retires `CF_API_TOKEN_R2` (removing `variable "cf_api_token_r2"`
+and the `cloudflare.r2` alias) also drops the name from `R2_NAMES` in
+`.github/actions/infra-credentials/action.yml`. Otherwise every opted-in job stops at
+`r2_account_tokens_absent`. *Dated note, 2026-12-10 (#13909): keep `R2_NAME_STEM` unchanged
+(`CF_API_TOKEN_R2`); narrowing it would re-expose copies of the retired token.*
+
+**Residuals, each with its gating issue** (each blocks #13199):
+
+- #13623 — the two tokens still sit in `soleur-infra-privileged/prd`, which every Tier-B job's
+  Doppler token can read directly. Moving them to their own project is necessary, not sufficient.
+  When it lands, the delivery path must mask the values itself (today it relies on the Tier-B mask
+  loop over the payload).
+  *Update 2026-12-08 (#13623-B):* half closed from #13788's merge. From that merge the loader
+  reads both tokens from `soleur-r2-account-tokens/prd` and masks every line itself. The broad copies stay until R2-O4, and
+  #13623 stays open until then.
+  *Update 2026-12-10 (R2-O4):* the broad copies are deleted (#13623 comment 7589411468); #13623 closes after
+  #13909 lands. The remaining Doppler-level route to the R2 tokens is the two-hop `DOPPLER_TOKEN_TF` route,
+  #13790. A check that files an issue when a broad copy comes back is #13912.
+  *Dated note, 2026-12-10 (#13909):* an R2 S3 key pair derived from an account-wide R2 token matches no
+  name and no value check of the loader, so the state pair (`TF_STATE_AWS_*`,
+  `GIT_DATA_ROOT_STATE_AWS_*`) must be bucket-scoped.
+- #13626 — `DOPPLER_TOKEN_TF` is delivered to every Tier-B job, and it is a personal token that can
+  read every Doppler project, the R2 tokens' included.
+  *Update 2026-12-08:* closes with PR-B's (#13788) withhold, from its merge (§DOPPLER_TOKEN_TF: withheld by default). 35 jobs still get the token; replacing it, or moving it
+  into its own project, is #13790. The exact reach is in ADR-241's 2026-12-08 amendment.
+- #13627 — closed for the loader's own two steps by PR-A (one route, not every route: what it protects
+  is `DOPPLER_TOKEN_INFRA_PRIVILEGED` while the loader holds it). Both loader steps launch
+  under `env -u BASH_ENV -u SHELLOPTS -u BASH_XTRACEFD -u ENV -u BASHOPTS -u PS4 bash --noprofile
+  --norc -p -eo pipefail {0}`, the load step clears `TMOUT`, refuses `DOPPLER_CONFIG_DIR`,
+  `DOPPLER_PASSPHRASE` and the proxy and `SSL_CERT_*` names (naming the one set), moves `HOME` to a
+  fresh directory it removes on exit, and the Tier-B download passes `--no-fallback` (the deploy-channel
+  download does not: its fallback copy is token-keyed and removed with the directory); the install step unsets `TAR_OPTIONS`,
+  and each Doppler download's stderr (deploy-channel, Tier-B and R2) goes to a fresh `mktemp`-named
+  file under `$RUNNER_TEMP`, removed by the step's exit trap. Pinned by
+  `infra-credentials.test.sh` (rows S.1-S.4, E1-E7, E9, H1-H6, I1, F1 and their mutants) and proven on
+  a real runner by `shell-launch-smoke.yml` (its own advisory, secretless workflow: `infra-validation.yml`'s
+  guard seam bans the env names it must plant).
+- #13696 — the #13627 residuals, still open, and the one place their list is kept. Among them: every
+  value the loader EXPORTS to `$GITHUB_ENV` is held by every later step of the job under the runner's
+  default shell, which honours a planted `BASH_ENV`, `SHELLOPTS` or `BASH_FUNC_*`; and
+  `mint-infra-app-token` holds the same Tier-B token under plain `bash`.
+  *Update 2026-12-12 (#13696):* closed (unblocks `#13199` cutover; full details in ADR-241's 2026-12-12
+  amendment). All four composite `run:` steps (`infra-credentials` install + load, `shell-launch-smoke`,
+  and `mint-infra-app-token`) now launch under absolute
+  `/usr/bin/env -u BASH_ENV -u SHELLOPTS -u BASH_XTRACEFD -u ENV -u BASHOPTS -u PS4 -u POSIXLY_CORRECT -u GLOBIGNORE -u CDPATH -u OPENSSL_CONF -u OPENSSL_MODULES -u GCONV_PATH -u LD_PRELOAD -u LD_LIBRARY_PATH -u LD_AUDIT /usr/bin/bash --noprofile --norc -p -eo pipefail {0}`.
+  Both `infra-credentials` `load` and `mint-infra-app-token` enforce NUL-delimited `/proc/self/environ`
+  deny-by-default refusal (allowing exact-case `DOPPLER_TOKEN_TF_OPT_IN`/`DOPPLER_TOKEN_TF` in the
+  loader and `DOPPLER_TOKEN`/`DOPPLER_SOURCE`/`DOPPLER_TOKEN_TF` in `mint-infra-app-token`, refusing all
+  other `DOPPLER_*`/`DOPPLER-*`, proxy/CA, `LD_*`, `GODEBUG`, `SSLKEYLOGFILE`, and DNS/curl/OpenSSL
+  steering variables — note that adding any new `DOPPLER_*` secret to `soleur-infra-privileged/prd` will
+  fail closed downstream loader/mint steps with `verdict=doppler_cli_env_refused` unless reviewed).
+  `mint-infra-app-token` isolates `HOME` under `${RUNNER_TEMP:?}` before `jq` and cleans `APP_PEM_FILE`
+  then `mint_home` on exit; Arm 1 (`legacy_err_file`) reuses `new_err_file` under the unified `EXIT` trap;
+  install `curl` passes leading `-q --proto =https --proto-redir =https`. Census row `G8i` enforces the
+  S5 3-layer pre-loader trust boundary across all 58 loader jobs (27 reviewed pre-loader steps across 13
+  jobs, removing/replacing the two unpinned pre-loader `cli-action` steps); census row `G8j` enforces
+  `unset TAR_OPTIONS` immediately before every CI Doppler CLI `tar` extract (8 sites); `infra-credentials.test.sh`
+  `S.2` is a closed command allow-list and `S.3` runs local behavioral `S3.exec.*` + 8 deletion mutants;
+  replacing `DopplerHQ/cli-action` in the 3 narrow non-loader `mint-infra-app-token` callers is tracked
+  in non-gating follow-up `#14047`.
+  Any suspected credential exposure or unexpected `verdict=doppler_cli_env_refused` in production follows
+  `soleur:incident` and is logged in `knowledge-base/legal/breach-register.md`.
+
+## DOPPLER_TOKEN_TF: withheld by default (#13626)
+
+`DOPPLER_TOKEN_TF` is a workplace personal token that reads every Doppler project. From #13788's
+merge (decided 2026-12-08) the infra-credentials loader withholds it, and `TF_VAR_doppler_token_tf`,
+from every job that does not opt in; a loader from before that merge still exports it to every
+Tier-B job. The reasoning, the needs criterion in full and the exact reach are in ADR-241's 2026-12-08
+amendment; this section is the operating manual.
+
+**The input.** A loader step opts in with `doppler-token-tf: true`. The default is `false`. The value
+must be exactly `true` or `false`; anything else stops the job with `doppler_token_tf_input_invalid`.
+
+**Who opts in.** 35 of the 48 broad-arm loader jobs: 34 with `true`, plus the drift job on its
+`apps/web-platform/infra` leg only. The one list is census row G8c's map `DTF_OPTIN_EXPECTED` in
+`tests/scripts/test-infra-privileged-tier-census.sh`; G8d derives the same set from the tree, so the
+jobs not in the map are the withheld ones. Print the map:
+
+```bash
+sed -n '/^DTF_OPTIN_EXPECTED = /,/^DTF_OPTIN_EXPECTED\[/p' tests/scripts/test-infra-privileged-tier-census.sh
+```
+
+The deploy-channel arm never exports the token.
+*Dated note, 2026-12-10 (#13909): by name only; a copy under another name in `soleur-deploy-channel` is
+not compared (that arm runs no value check).*
+
+**The needs criterion, in one line.** A job needs the token if it runs a terraform plan, apply,
+destroy, import or refresh on a root with a `doppler` provider, or a step or script it runs reads
+either name. Census row G8d derives that set from the tree and reds on any job that needs the token
+without the opt-in.
+
+**What a job that does not opt in gets.** Both names set to the inert stand-in
+`dp.pt.tierAplaceholderNotARealToken0000000000`. It is not empty, because the provider would read an
+empty token as unset. It is not a secret and is not masked. It matches `^dp\.pt\.` on purpose, so a
+shape-only check accepts it. Each of the six current readers refuses it by comparing against that
+literal. Census row G8g checks that the literal is present in every script or `run:` body that reads
+the token (or in a file it sources); it does not prove a refusal before each read. Every refusal text
+contains `DOPPLER_TOKEN_TF is the loader's withheld stand-in; the job did not opt in to
+doppler-token-tf` and ends `Fix: add \`doppler-token-tf: true\` to this job's infra-credentials
+step.`; what sits between, and the verdict token, are each reader's own:
+
+| Reader | How the stand-in refusal surfaces |
+|---|---|
+| `scripts/inngest-key-rotate.sh` | `verdict=credential_absent` before a write (`Nothing was run.`), or a `kr_post_write_failure` with `credential_absent` after phase 1's apply or at phase 2 |
+| `scripts/key-rotate.sh` | `verdict=credential_absent` (the sourced refusal) |
+| `scripts/mint-origin-ca-cert.sh` | `verdict=no_provider_token`; its text adds `; nothing was written` before `Fix:` |
+| `scripts/web-host-escrow-preflight.sh` | a bare `::error::escrow preflight: ...`; the birth aborts before any change |
+| `apps/web-platform/infra/scripts/web-probes-token-rotation-verify.sh` | `UNAVAILABLE: soleur/<config> (src=...): could not read the token listing (DOPPLER_TOKEN_TF is the loader's withheld stand-in; ...); inconclusive`, exit 2: not a pass |
+| `.github/workflows/inngest-provision-rehearsal.yml`, teardown step | a bare `::error::` that adds `, so the scratch-environment check has no verdict`, before any Doppler call |
+
+So a `credential_absent` or `no_provider_token` whose text names the stand-in is a missing opt-in,
+not a missing secret. Fix: add `doppler-token-tf: true` to the job's loader step and its G8c entry. Because the name left the generic export, the Tier-B notice's `exported=` count is
+1 lower than before this change.
+
+**The notice field.** The Tier-B notice prints `doppler_token_tf=<state>`; the deploy-channel notice
+prints `doppler_token_tf=withheld`.
+
+| State | Meaning |
+|---|---|
+| `delivered` | opted in, the real value exported |
+| `withheld` | not opted in, or the deploy-channel arm; the stand-in exported |
+| `absent` | not opted in, and the key is not in `soleur-infra-privileged/prd` |
+| (no field) | the loader step predates #13626, or the job never ran the loader |
+
+**Refusals, by verdict.** Each one stops the job before the generic export, so nothing is partly
+delivered.
+
+- `doppler_token_tf_input_invalid` — the input is not exactly `true` or `false`.
+- `doppler_token_tf_absent` — opted in, but `DOPPLER_TOKEN_TF` is not in `soleur-infra-privileged/prd`.
+  Fix: restore the key, under its own go-ahead.
+- `doppler_token_tf_aliased aliased=<names>` — another key in `soleur-infra-privileged/prd` holds
+  exactly the token's value, so the generic export would hand it to every job. Fix: delete the alias
+  key. This refusal stops all 48 broad jobs. Its one-off pre-merge check (check 5 of the retired
+  `r2_premerge_checks`) is recoverable from the R2-O4 row's Done note in §R2 account-token project owner
+  steps.
+  *Dated note, 2026-12-10 (#13909): trailing newlines are ignored on both sides since #13909.*
+- `doppler_token_tf_legacy_arm` — opted in, but the job ran on the legacy arm. Fix the job's Tier-B
+  `environment:` or its missing environment secret.
+- `doppler_token_tf_deploy_channel_arm` — opted in on the deploy-channel arm, which never delivers
+  it. Remove the opt-in.
+
+**Symptom map.** A Doppler `401` in a job that runs terraform on a root with a `doppler` provider,
+with `doppler_token_tf=withheld` in the job's annotations, means the job lacks the opt-in. So does a
+script that stops with the stand-in text above, whatever its verdict token. Read the state with the
+query in §R2 account tokens, "Reading the loader's notice".
+
+**Adding a job.** In one PR: the `doppler-token-tf: true` line on the job's loader step and the job's
+entry in census row G8c's map in `tests/scripts/test-infra-privileged-tier-census.sh`. The job must have exactly one loader step (census G8b). A script the job runs that
+reads the token must refuse the stand-in before its first read (census G8g checks only that the
+literal is present; the refusal itself is reviewed).
+
+**Who holds the broad token.** Any holder of `DOPPLER_TOKEN_INFRA_PRIVILEGED` can read the real
+`DOPPLER_TOKEN_TF` (and, until R2-O4 deleted them on 2026-12-10, the broad R2 copies) from `soleur-infra-privileged/prd`
+directly, opt-in or not. Census row G8h therefore pins the only four shapes in which a workflow may
+bind `secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED`: a loader step's `doppler-token-infra-privileged` input;
+`mint-infra-app-token`'s `doppler-token` with `doppler-project: soleur-infra-privileged`
+(`apply-github-infra.yml::apply`); a same-named `secrets:` pass-through to a local reusable workflow
+(the bastion create/replace calls); and the presence boolean `${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED != '' }}`
+in an `env:` (`git-data-cutover.yml::cutover`). Any other binding reds G8h, naming the job and the
+path. A new shape is a reviewed edit to G8h, not a workaround.
+
+**Residual.** 35 jobs still get the token, and it still sits in `soleur-infra-privileged/prd`, where
+any holder of `DOPPLER_TOKEN_INFRA_PRIVILEGED` can read it. Replacing it, or moving it to its own
+project, is #13790. *Dated note, 2026-12-10 (#13909): a copy of `DOPPLER_TOKEN_TF` or
+`GITHUB_APP_RUNTIME_DOPPLER_TOKEN` under a re-spelled name is not caught by name; that is #13921.*
+
+### First post-merge run checks (#13626)
+
+The census proves the opt-in map against the tree; it cannot prove a job's first live run. Two groups
+of jobs are checked once, on the first run of each after #13788's merge. A withheld job always
+passes its loader step (it gets the stand-in), so "the credential step passed" proves nothing; a
+misclassified job fails later, inside its own steps. Hence the criterion.
+
+**Pass criterion, per job.** On the first run after the merge in which the job ran at all (any
+conclusion but `skipped`; a run whose loader refused counts, and FAILs): the job concluded `success`
+with no failed step, AND its `infra-privileged` notice carries the expected `doppler_token_tf=` state,
+AND none of its non-notice annotations or `##[error]` log lines shows `credential_absent`,
+`no_provider_token`, a `doppler_token_tf_*` verdict or the stand-in refusal text. The first clause
+is what catches a Doppler 401 from Terraform: Terraform writes its error unprefixed to stderr, so it
+is not an `##[error]` line, but it fails the step and the job. The pattern clause catches the
+scripts' own `::error` refusals. Read-only; no typed go. Define the two helpers once per shell:
+
+```bash
+MERGED_AT=$(gh pr view 13788 --repo jikig-ai/soleur --json mergedAt -q .mergedAt)
+# first_run <workflow file> <job name>: "<run> <job id>" of the first run after the merge in which the job ran
+first_run() {
+  local ids n run jid
+  # Every run created since the merge, bounded by date, oldest first. The run listing API returns at
+  # most 1000 runs for a filtered query; a full window is reported rather than read as "first".
+  ids=$(gh run list --repo jikig-ai/soleur --workflow "$1" --branch main --created ">=$MERGED_AT" \
+        --limit 1000 --json databaseId,createdAt -q 'sort_by(.createdAt)[].databaseId')
+  n=$(printf '%s\n' "$ids" | grep -c .)
+  [ "$n" -lt 1000 ] || { echo "window-full $1::$2 (narrow --created to a range ending soon after the merge)"; return 1; }
+  for run in $ids; do
+    jid=$(gh run view "$run" --repo jikig-ai/soleur --json jobs \
+      -q ".jobs[]|select(.name==\"$2\" and .conclusion!=\"skipped\")|.databaseId")
+    [ -n "$jid" ] && { echo "$run $jid"; return 0; }
+  done
+  echo "not-yet-run $1::$2"; return 1
+}
+# check_job <job id> <delivered|withheld>: PASS only if every clause of the criterion holds;
+# WAITING (return 2) while the job is still running
+check_job() {
+  local c bad st hits
+  c=$(gh api "repos/jikig-ai/soleur/actions/jobs/$1" --jq .conclusion)
+  if [ -z "$c" ] || [ "$c" = null ]; then echo "WAITING $1 (in progress)"; return 2; fi
+  bad=$(gh api "repos/jikig-ai/soleur/actions/jobs/$1" \
+        --jq '[.steps[]|select(.conclusion!="success" and .conclusion!="skipped")]|length')
+  st=$(gh api "repos/jikig-ai/soleur/check-runs/$1/annotations" \
+        --jq '.[]|select(.title=="infra-privileged")|.message|select(startswith("source="))' \
+       | grep -oE 'doppler_token_tf=[a-z]+')
+  hits=$( { gh api "repos/jikig-ai/soleur/check-runs/$1/annotations" --jq '.[]|select(.annotation_level!="notice")|.message'
+            gh run view --repo jikig-ai/soleur --job "$1" --log | grep -F '##[error]'; } \
+          | grep -cE "credential_absent|no_provider_token|doppler_token_tf_[a-z_]+|withheld stand-in")
+  if [ "$c" = success ] && [ "$bad" = 0 ] && [ "$st" = "doppler_token_tf=$2" ] && [ "$hits" = 0 ]; then
+    echo "PASS $1"
+  else
+    echo "FAIL $1 conclusion=$c failed_steps=$bad state=${st:-none} verdict_hits=$hits"; return 1
+  fi
+}
+```
+
+The log grep is anchored on `##[error]` because a bare grep also matches the echoed script text of
+each step. A job whose loader refused has no `source=` notice, so it FAILs with `state=none`; read the
+refusal from its annotations. Then run the two groups; the loop ends with one summary line per
+group, `group (a): PASS=<n> FAIL=<n> WAITING=<n>` and the same for group (b), where `WAITING` counts
+`not-yet-run`, `window-full` and in-progress jobs. A group is done when its `FAIL` and `WAITING` are
+both 0; until then its open lines stay on the follow-through issue:
+
+```bash
+i=0; declare -A tally=()
+while IFS='|' read -r wf job want; do
+  i=$((i + 1)); g=a; [ "$i" -gt 13 ] && g=b
+  if r=$(first_run "$wf" "$job" </dev/null); then
+    printf '%s::%s run=%s ' "$wf" "$job" "${r%% *}"; out=$(check_job "${r#* }" "$want" </dev/null); echo "$out"
+    v=${out%% *}
+  else
+    echo "$r"; v=WAITING
+  fi
+  tally[$g.$v]=$(( ${tally[$g.$v]:-0} + 1 ))
+done <<'EOF'
+apply-github-infra.yml|apply|withheld
+apply-rundevoo-infra.yml|apply|withheld
+apply-sentry-infra.yml|apply|withheld
+apply-web-platform-infra.yml|registry_pull_path_gate|withheld
+apply-web-platform-infra.yml|registry_store_restore|withheld
+apply-web-platform-infra.yml|entrypoint_audit|withheld
+cf-lb-overlay.yml|staging_record|withheld
+cf-lb-overlay.yml|staging_overlay|withheld
+cf-lb-overlay.yml|staging_teardown|withheld
+cutover-inngest.yml|cutover|withheld
+git-data-cutover.yml|cutover|withheld
+git-data-cutover.yml|wipe|withheld
+scheduled-terraform-drift.yml|heartbeat-live-reconcile|withheld
+apply-web-platform-infra.yml|web_host_replace|delivered
+apply-web-platform-infra.yml|git_data_host_replace|delivered
+apply-web-platform-infra.yml|inngest_host_replace|delivered
+apply-web-platform-infra.yml|registry_host_replace|delivered
+apply-web-platform-infra.yml|bastion_host_replace / bastion_host_replace|delivered
+apply-web-platform-infra.yml|workspaces_luks_cutover|delivered
+apply-web-platform-infra.yml|workspaces_luks_recut / workspaces_luks_recut|delivered
+apply-web-platform-infra.yml|registry_luks_recut|delivered
+inngest-key-rotate.yml|apply1|delivered
+inngest-key-rotate.yml|reboot|delivered
+inngest-key-rotate.yml|apply2|delivered
+key-rotate.yml|apply|delivered
+key-rotate.yml|clear|delivered
+EOF
+for g in a b; do
+  echo "group ($g): PASS=${tally[$g.PASS]:-0} FAIL=${tally[$g.FAIL]:-0} WAITING=${tally[$g.WAITING]:-0}"
+done
+```
+
+- **(a) Withheld (`withheld`), the first 13 lines.** Exactly the 13 broad-arm loader jobs not in
+  `DTF_OPTIN_EXPECTED` (census G8d derives the same split). All but the three single-root applies
+  are dispatch-only or conditional, so their first post-merge run may come during an incident:
+  `git-data-cutover`'s `cutover` and `wipe`, `registry_store_restore` (it runs after
+  `registry_luks_recut` when a refill is needed), `cutover-inngest::cutover`, and the three
+  `cf-lb-overlay` staging arms most of all.
+- **(b) Opted in (`delivered`), the last 13 lines.** The multi-apply owner jobs: the host replaces
+  (`bastion_host_replace` runs as a reusable-workflow call, hence its `caller / callee` name), the LUKS
+  jobs and the key rotations. Their readers refuse the stand-in before any write, so a missing opt-in
+  stops at the first step that reads the token, not between two applies.
+
+A `FAIL` on a group (a) job means it needs the token: add its opt-in and G8c entry (§Adding a job). A
+`FAIL` on a group (b) job with `state=doppler_token_tf=withheld` means its opt-in was lost. Any other
+`FAIL` is read from its annotations first.
+
+## Inngest flip-read token: withheld by default (#12158)
+
+`DOPPLER_TOKEN_INNGEST_FLIP_READ` is the read-only Doppler service token `inngest-ci-flip-read`. It
+reads every key of `soleur-inngest/prd`, including the Redis LUKS passphrase. D2-3 (#12158, Ref
+#9927) moved its delivery from a repo secret to a key of the same name in
+`soleur-infra-privileged/prd`: PR 1 withheld it, the owner seeded it on 2026-12-22, and PR 2 opted
+the one consumer in and retired the repo secret. The secret is gone once PR 2's merge apply has
+logged the destroy. The reasoning, the D3 deviation (accepted until #14331 closes) and the residuals
+are in ADR-241's amendments of 2026-12-17 and 2026-12-22; this section is the operating manual.
+
+**What a job gets.** The loader withholds every key whose upper-cased name contains
+`INNGEST_FLIP_READ`. This applies to both export loops, so a `…_NEXT`, `…_OLD` or lower-case
+copy is withheld too, and to the `exporting DOPPLER_-prefixed keys` notice. There is no stand-in and no `TF_VAR_` twin. A loader step
+that sets `inngest-flip-read-token: true` (default `false`; anything other than exactly `true`
+or `false` is refused) gets exactly `DOPPLER_TOKEN_INNGEST_FLIP_READ`, masked, on the Tier-B arm
+only.
+
+**Who opts in.** One job, `apply-web-platform-infra.yml::inngest_host_replace`. The one list is
+census map `IFR_OPTIN_EXPECTED` in `tests/scripts/test-infra-privileged-tier-census.sh`. Adding a job
+needs the opt-in line and the census entry in one PR. The loader writes the value to `$GITHUB_ENV`,
+so every later step of an opted-in job can read it. Print the map:
+
+```bash
+grep -n -A3 '^IFR_OPTIN_EXPECTED' tests/scripts/test-infra-privileged-tier-census.sh
+```
+
+**The notice field.** The Tier-B notice prints `inngest_flip_read_token=<state>`. The
+deploy-channel notice and the legacy-arm warning print a fixed `inngest_flip_read_token=withheld`.
+
+| State | Meaning |
+|---|---|
+| `delivered` | opted in; the real value exported |
+| `withheld` | not opted in, and the canonical key `DOPPLER_TOKEN_INNGEST_FLIP_READ` (the loader's `IFR_NAME`, exact name) holds a value in `soleur-infra-privileged/prd` |
+| `withheld_copy` | not opted in, the canonical key is empty or missing, and some other key whose name contains `INNGEST_FLIP_READ` (any case, `_NEXT` copies included) holds a value. That copy is withheld too, and the Inngest host replace is blocked: it reads the canonical name only |
+| `absent` | not opted in, and no key whose name contains `INNGEST_FLIP_READ` holds a value in the project (the state before the seed). The Inngest host replace is blocked |
+| (no field) | the loader step predates PR 1. After the seed, such a run must not be re-run (below) |
+
+**Refusals, by verdict.** Each one stops the job before the generic export, so nothing is partly
+delivered.
+
+- `inngest_flip_read_token_input_invalid`: the input is not exactly `true` or `false`.
+- `inngest_flip_read_token_malformed`: opted in, but the value is multi-line or not a bearer-shaped
+  token. Nothing is written for the name. Fix: re-run the relay (below).
+- `inngest_flip_read_token_absent`: opted in, but the key is not in the project. The same verdict
+  is returned for an opt-in on the legacy or deploy-channel arm, which never deliver it. Fix: seed
+  with the relay, or fix the job's arm.
+- `inngest_flip_read_token_aliased aliased=<names>`: another key holds the value of a stem-named
+  key, so the generic export would hand it to every job. The check runs whether or not the job
+  opted in, so it stops every broad-arm job. Fix: delete the alias key, under its own go-ahead.
+- `doppler_cli_env_refused` naming the key, in the loader, `mint-infra-app-token` or
+  `cf-tunnel-ssh-bridge`: the withhold is broken and the name reached a later step's environment.
+  The name is deliberately not allow-listed. Act on it with the removal order below.
+
+**Seed and re-seed (owner-gated production write).** The seed uses the relay
+`apps/web-platform/infra/scripts/relay-inngest-flip-read-token.sh`, which copies the Terraform
+output `inngest_flip_read_token` over stdin. Run it from a fresh `main` checkout with the
+web-platform root initialised. The write stage runs only on the owner's explicit in-session go; a
+menu acknowledgement is not that go. Its preflight and write stage refuse until `main`'s loader carries the
+withhold, no queued or running run on `main` predates PR 1, and no finished Tier-B run on a pre-PR-1
+commit was re-run after PR 1 landed. Each refusal prints `SOLEUR_RELAY_VERDICT stage=<stage>
+verdict=<code>` and names the next action. A refusal about a run names it as `run=<id>
+workflow=<name> head=<sha>`. The loader check reads the loader's structure, not its exact text. If a
+loader refactor (for example the withheld-family fold, #14335) makes it refuse with `d1_skip_count`,
+update the relay's `d1_loader_verdict` in the same PR. The relay suite runs that check against the
+real `action.yml`.
+
+```bash
+bash apps/web-platform/infra/scripts/relay-inngest-flip-read-token.sh --list
+bash apps/web-platform/infra/scripts/relay-inngest-flip-read-token.sh --stage preflight
+bash apps/web-platform/infra/scripts/relay-inngest-flip-read-token.sh --stage relay-tierb-secret
+bash apps/web-platform/infra/scripts/relay-inngest-flip-read-token.sh --stage relay-tierb-secret --apply --plan-digest <digest printed by the previous command>
+bash apps/web-platform/infra/scripts/relay-inngest-flip-read-token.sh --stage verify
+```
+
+`verify` prints `equal` or `unequal`, never a digest. It also prints `SOLEUR_RELAY_VERIFY
+evidence=<state>`, read from the loader logs of the finished Tier-B runs on `main` since the seed.
+It lists runs per Tier-B workflow, so the narrow deploy-channel runs, such as
+`scheduled-inngest-health.yml`, are not counted. The seed is dated by the checkout's run ledger. A
+checkout with no seed record counts every run since PR 1 landed as post-seed. The loader prints
+`withheld` only when the canonical name `DOPPLER_TOKEN_INNGEST_FLIP_READ` holds a value where it
+reads. A stem-named copy alone prints `withheld_copy`. So a `withheld` run is itself post-seed
+evidence that the key sits where the consumer reads it. Before it reads any evidence, `verify` runs
+the same in-flight check as preflight. While a queued or running run (or re-run) on `main` sits on a
+pre-PR-1 commit, it refuses with `d1_pre_pr1_run` naming the run, never `confirmed`. Cancel that
+run, then re-run `verify`: once the run has finished, `verify` reads its log.
+**Gate on exit 0 together with `SOLEUR_RELAY_VERIFY evidence=confirmed`.** Every other state exits
+non-zero and prints `SOLEUR_RELAY_VERDICT stage=verify verdict=evidence_<state>`:
+
+- `confirmed`: the newest post-seed run that logged the loader's notice reported
+  `inngest_flip_read_token=withheld`, without the name in the exporting-keys notice.
+- `copy_only`: a post-seed run reported `withheld_copy`. Tier B holds only a non-canonical copy
+  where the loader reads, so the Inngest host replace is blocked.
+  Either `DOPPLER_TOKEN_INFRA_PRIVILEGED` reads a different config from the one the relay wrote, or
+  the canonical key was deleted or renamed after the seed. Re-seed the canonical name where that
+  token reads, dispatch a fresh run, then re-run `verify`.
+- `pending`: no finished Tier-B run since the seed yet. Dispatch one with
+  `gh workflow run scheduled-terraform-drift.yml --repo jikig-ai/soleur --ref main`, watch it with
+  `gh run watch <run-id> --repo jikig-ai/soleur`, then re-run `verify`. Left alone, the twice-daily
+  drift run supplies one within about 12 hours.
+- `key_removal`: a post-seed run ran on a pre-PR-1 commit (a re-run or a late start), named the key
+  in its exporting notice, or logged no state field. Follow the removal order below. With no seed
+  record in the checkout, a run on a pre-PR-1 commit is judged by its own log, not by its commit.
+  Every loader on `main` since 2026-09-23 prints its DOPPLER_-prefixed key notice before it
+  exports, so the key's name appears there if and only if the run exported it. A run that logged
+  its tier_b notice without the name in that notice exported nothing, and is skipped.
+- `possible_exposure_undated`: no seed record in the checkout, and a run on a pre-PR-1 commit
+  finished after PR 1 landed, but its log cannot decide (no tier_b notice, no loader job this
+  checkout can name, or a loader without the notice). Decide by time. Compare the run's
+  completion (`gh run view <run-id> --repo jikig-ai/soleur --json updatedAt`) with the seed time,
+  read from the `tierb_seeded` line in the run ledger of the checkout that seeded, or from the
+  key's creation in the Doppler activity log. If the run finished before the seed, nothing was
+  exposed: run `verify` from the seeding checkout. Otherwise, or if you cannot tell, follow the
+  removal order below.
+- `loader_absent`: a post-seed run reported `absent`, so Tier B does not hold the key where the
+  loader reads it, and the Inngest host replace is blocked. Either the key was deleted after the
+  seed, or `DOPPLER_TOKEN_INFRA_PRIVILEGED` reads a different config from the one the relay wrote.
+  Check which config that token is scoped to, and re-seed if the key is gone.
+- `absent_undated`: the same `absent`, seen from a checkout with no seed record, so the run may
+  predate the seed. Dispatch a fresh run as for `pending`, then re-run `verify`.
+- `inconclusive`: no post-seed run logged the loader's notice, or a run's commit is not in this
+  checkout (run `git fetch origin`). Dispatch a fresh run, then re-run `verify`.
+
+The deciding run is printed as `SOLEUR_RELAY_VERIFY run=<id> workflow=<file> attempt=<n>
+head=<sha>`. **Re-seed** after any change to the token's key (the dead-token repair in `inngest-server.md`,
+or the #14331 rotation): the Tier-B copy is stale until the relay is re-run. **A stale or missing
+copy blocks every Inngest host replace**: the job reads this copy only, and its preflight fails
+closed. (After a state-loss recovery the old key stays valid until its orphan is revoked, so the stale copy
+still works until then: re-run the relay before that revoke.) `verify` skips a run that reported `delivered` (it says nothing about the withhold on the
+other jobs) and lets an older run decide.
+
+**Outage repair order (the Tier-B copy is missing, stale or dead).** This needs no revert. Each write
+or dispatch below needs its own owner go that names the command, so the owner's response time is part
+of the outage.
+
+0. Is the host gone from Hetzner? Then skip steps 1 to 4: take the matching row of the state to dispatch
+   matrix in `inngest-server.md` (usually `apply_target=inngest-host`, which does not read this token), then
+   do step 5. A new host inherits `done` too, and that job is green without a running scheduler.
+1. Re-run the relay's `relay-tierb-secret` stage: plan, then the apply command it prints. If the
+   token itself is dead, do repair 2 in `inngest-server.md` (§The inherited-done preflight) first; that
+   section says how to tell a dead token from a stale copy or a Doppler fault. If the relay refuses with
+   `d1_list_at_limit` and the outage cannot wait, the fallback is the revert of PR 2 (Revert rule below),
+   which makes the token readable from any pushed branch again. Do steps 1 and 2 of that rule only. Then skip `verify`
+   (step 2 of this order), and in step 3 expect only the green inherited-done step, not `delivered`. If that rehearsal
+   fails, decide here, not from the case list in `inngest-server.md` (its cases need `delivered` and `verify`). A timeout
+   (`names list exit 124`) or a Doppler incident says nothing about the token, so do not rotate. If the token reads empty,
+   go back to step 2 of the Revert rule. Only if it fails with another `names list exit <N>` twice while Doppler is healthy
+   is the token dead: then do repair 2 of that section, without its `verify` sentence and with a second
+   `-target=github_actions_secret.doppler_token_inngest_flip_read`, because Terraform carries the key to that secret
+   again, and leave out repair 1. Step 6 waits until PR 2 is back and the relay has run.
+2. Run `verify`. `tierb_copy=equal` with evidence `confirmed` or `pending` is enough to go on. Any
+   other evidence follows its own remedy above first.
+3. First check that no issue whose title starts with "Inngest host replace on hold" is open (the command is in
+   "Before any replace, rehearse" in `inngest-server.md`); if one is, stop and escalate to the owner,
+   because the replace can destroy the last working volume key (`inngest-luks-cutover-6894.md`, "Before any host replace
+   after a restore from state"). Then dispatch the plan-only rehearsal, which applies nothing. It must show
+   `inngest_flip_read_token=delivered` and a green inherited-done step, and it prints the server id
+   the real replace needs: `gh workflow run apply-web-platform-infra.yml -f apply_target=inngest-host-replace -f confirm=REPLACE-INNGEST-HOST -f plan_only=true -f reason="rehearsal: Tier-B delivery of the flip-read token"`.
+4. Dispatch the real replace with the command the rehearsal printed. It carries the server id; without
+   `expected_inngest_server_id` the dispatch is refused.
+5. If `INNGEST_CUTOVER_FLIP` was `done`, the new host does not start the scheduler. Dispatch
+   `gh workflow run cutover-inngest.yml --repo jikig-ai/soleur --ref main -f op=resume`, get the `inngest-cutover` environment
+   approval, and confirm that the scheduler runs. The outage is not over before this step. If it refuses with a
+   `write_token_*` verdict, follow "Recovery order" in `inngest-server.md`; for any other refusal, do what its message says. Then, in this order, because the first limit is the shorter one:
+   - Run the replay check in `inngest-server.md`, "Window controls". Only the user can send an approval again, by
+     clicking it again within 23 hours of the first click, so give the owner the list of affected users at once. An
+     older approval is lost: a click after that archives the draft.
+   - On the owner's go, redeliver the failed GitHub deliveries of the **customer** App, all event types
+     (`origin-tls-strict-flip.md`, "After any 525/526 window"). GitHub does not retry, and allows a redelivery for 3 days
+     only; after that the event is lost.
+
+   Do not re-fire missed cron ticks by hand; each fires once on resume.
+6. Run `verify` again after the next ordinary Tier-B run, until it reports `confirmed`.
+
+`equal` proves that two copies match, not that the token works. The rehearsal is that proof.
+
+**Never re-run a pre-PR-1 Tier-B run after the seed.** A re-run uses the loader of its own head
+commit, so a run on a commit before PR 1 would export the seeded key to every later step. GitHub
+re-runs a run for up to 30 days, and `infra-privileged` has no reviewers, so the rule holds for 30
+days after the seed. Dispatch a fresh run from `main` instead (for the drift check:
+`gh workflow run scheduled-terraform-drift.yml --repo jikig-ai/soleur --ref main`).
+`apply-web-platform-infra.yml` sets `cancel-in-progress: false`, so a queued older run is not
+cancelled for you: the relay refuses to seed while one is queued.
+
+**The operator rule:** after the seed, never `gh run rerun` (or click "Re-run" on) a run whose head
+commit predates PR 1's merge commit. Dispatch a fresh run from `main` instead. This applies even
+when an issue or a drift report says "re-run it".
+
+Nothing prevents such a re-run. The relay only DETECTS one after it has happened. GitHub allows a
+re-run for 30 days, and this is an accepted residual (ADR-241, #13790). The detection works like
+this:
+
+- `verify` reports `key_removal` naming the run, but only if `verify` runs after the re-run has
+  finished. While the re-run is queued or running, `verify` refuses with `d1_pre_pr1_run`.
+- `verify` reads `attempt` and `updatedAt` for each Tier-B workflow's runs created from 31 days
+  before the seed onward. The window goes back at most 62 days, so run `verify` within a month of
+  the seed.
+- Preflight and the write stage refuse with `d1_pre_pr1_rerun` while a pre-PR-1 run that was
+  re-run after PR 1 landed is on that list.
+
+A re-run made after the last `verify` is not seen by anything.
+
+**Revert rule.** Reverting PR 2 alone is safe for the key: the loader withholds it from every job
+that does not opt in. It needs a typed owner go, because its apply publishes a branch-readable repo
+secret again. Undoing PR 1 as well has a fixed order (it replaces the 2026-12-17 rule, which was
+written before the cutover):
+
+1. Revert the code of PR 2 only and keep its documentation changes, or this order goes with the revert. Wait for the
+   apply. If the follow-up PR that drops the secret's `-target` line has merged, the revert must also restore that
+   line, or the create is never planned.
+2. Confirm that the repo secret exists again, whatever the apply's result was (a newer run can displace it, or can
+   already have created the secret):
+   `gh secret list --repo jikig-ai/soleur --json name --jq '[.[]|select(.name=="DOPPLER_TOKEN_INNGEST_FLIP_READ")]|length'`
+   must print `1`. No output means the read failed: read again. Dispatch no host replace before it prints `1`: the reverted
+   job would read an empty secret. If it prints `0` and the revert did not restore the
+   `-target` line (step 1), a PR restores it, on its own owner go, and its apply creates the secret. If the line is there,
+   follow § Re-running in `apply-web-platform-infra-red-run.md`. It is the only way to a new apply; a create needs no ack,
+   so the dispatch it allows is enough. Do not re-run the old run.
+3. Delete the Tier-B key with the command below, then confirm with a names-only read that the name is absent.
+4. Revert PR 1.
+
+Deleting the key while PR 2 is in force blocks every Inngest host replace.
+
+```bash
+doppler secrets delete DOPPLER_TOKEN_INNGEST_FLIP_READ -p soleur-infra-privileged -c prd --yes >/dev/null
+```
+
+The delete is an owner-gated production write. The rule also lives in ADR-241's 2026-12-22 entry.
+
+**After PR 2's destroy, never re-run an apply run or a host-replace run from before PR 2's merge**, and never
+run `break-glass-apply.sh` from an older checkout. An old apply creates the repo secret again, and a create
+needs no `[ack-destroy]`. An old host-replace run reads an empty secret, and its message still advises
+re-running the apply. Dispatch a fresh run from `main` instead.
+
+**The same holds for the Inngest arm token (2026-12-26, #14722).** Never re-run an apply run from before the merge of #14722,
+and never run `break-glass-apply.sh` from a checkout older than it: either can create `doppler_service_token.inngest_arm_write`
+and the repo secret `DOPPLER_TOKEN_INNGEST_ARM` again, and a create needs no `[ack-destroy]`. The command further down looks
+for the flip-read secret only. To see whether the arm token is back, run the two reads in "Removal of the arm token"
+(`inngest-server.md`). Both items are there until the merge apply of #14722 has logged 2 destroyed, and that is no reason to
+act (if that apply ended without it, follow § Re-running in `apply-web-platform-infra-red-run.md`). If either is there after that, follow the recovery below with these changes: use the two arm reads wherever it says to
+run the command, and count the token as gone only when both reads are clean. The PR restores both arm `-target` lines and the
+`A12-arm-token` exemption for the secret's line, if the cleanup PR has removed them;
+otherwise it changes another file on a push path, or no apply starts. If state does not hold an item, remove it by hand, each on its own owner go: the secret
+`DOPPLER_TOKEN_INNGEST_ARM` at GitHub, and the token `inngest-cutover-arm` at Doppler, by its slug.
+
+**PR 2's merge apply deleted the repo secret** on 2026-12-24 (run 51562837430), and a follow-up PR removed its `-target`
+line and its census `INTENDED_DESTROYS` entry. If an old run creates it again, no alert names it. The 12-hour drift check
+may list it in the general drift report, but absence there proves nothing: the report can be cut at 60,000 bytes and never
+shows a secret that Terraform state does not hold. After such a run,
+`gh secret list --repo jikig-ai/soleur --json name --jq '[.[]|select(.name=="DOPPLER_TOKEN_INNGEST_FLIP_READ")]|length'`
+must print `0`; no output means the read failed. (While PR 2 is reverted, `1` is right: Revert rule, step 2.)
+
+If it prints `1`, a PR must restore the bare `-target` line and carry `[ack-destroy]` alone on a line of a commit body, on a
+new owner go. A PR that also deletes the resource block (PR 2 landed again after a revert) needs the census entry too. The
+ack counts only for that one push, and a `manual-rerun` dispatch cannot carry it.
+
+If that push's apply is displaced or fails, do not re-run it: follow § Re-running in `apply-web-platform-infra-red-run.md`.
+Run the command above again first, because it decides what the fix PR carries:
+
+- `0`: the secret is gone. No ack is needed for it; a follow-up PR removes the `-target` line again.
+- `1`: later infrastructure applies stop at the destroy guard. The fix PR is another acked PR on a push path. It releases
+  every pending destroy, so the owner's go must name each one on the drift list not marked "will not run". Never ack while
+  a reboot-forcing update or a host retirement is on that list and not marked "will not run".
+
+If the apply is green but planned no destroy and the command still prints `1`, state does not hold the secret: delete it with
+`gh secret delete DOPPLER_TOKEN_INNGEST_FLIP_READ --repo jikig-ai/soleur`, on its own owner go. Once the command prints
+`0`, a follow-up PR removes the line again.
+
+**If a post-seed Tier-B run is red with the key named** (a refuser's `doppler_cli_env_refused`, or a
+`verify` that prints the key-removal sentence), act in this order:
+
+1. Remove the key with the command above, then confirm the name is absent. **From here until step 4
+   the Inngest host replace is blocked.** Finish any replace that is in flight first, and do not leave
+   the order half done.
+2. Dispatch a fresh Tier-B run from `main`, for example the drift check
+   (`gh workflow run scheduled-terraform-drift.yml --repo jikig-ai/soleur --ref main`, then
+   `gh run watch <run-id> --repo jikig-ai/soleur`), and confirm it is green with
+   `inngest_flip_read_token=absent`.
+3. Fix the loader forward.
+4. Re-seed with the relay. Run `verify` before any re-seed made before 2027-01-17, while a pre-PR-1
+   run can still be re-run: it names such a run before the key exists again.
+5. Re-run `verify` until it reports `confirmed`.
+
+**Residuals** (ADR-241, 2026-12-17). Once the key is seeded, `DOPPLER_TOKEN_INFRA_PRIVILEGED`
+reaches `soleur-inngest/prd` in one hop, so #13790 must move this key too. Nothing signals a stale copy
+before the next host replace: a merge apply that re-creates the token is green, and the loader notice
+says `withheld` for a live and a dead value alike. Run `verify` after any apply that creates or
+replaces `doppler_service_token.inngest_flip_read`. Owner-side whole-config
+`doppler run --name-transformer tf-var` processes carry an unused `TF_VAR_` copy. The token's `.key`
+stays in Tier-A-readable state until #14331. The read/write arm token (repo secret `DOPPLER_TOKEN_INNGEST_ARM`) was removed
+from config by #14722; for whether it is live, see "Removal of the arm token" in `inngest-server.md`.
+
+**Who can read `soleur-infra-privileged/prd` (finding A6, recorded 2026-12-22 from code and GitHub
+names).** Each of these can read the seeded key at the Doppler level:
+
+| Reader | How it reaches the project |
+|---|---|
+| Tier-B CI jobs | `DOPPLER_TOKEN_INFRA_PRIVILEGED`, an environment secret on `infra-privileged`, `web-platform-infra-apply`, `inngest-cutover` and `workspaces-luks-cutover`. All four admit `main` only. No repo, organisation or Dependabot secret has that name |
+| Holders of `DOPPLER_TOKEN_TF` | the token is workplace-wide |
+| Owner processes, with the owner's own Doppler login | `scripts/lib/doppler-read.sh tfapply`, `apps/web-platform/infra/scripts/break-glass-apply.sh`, `apps/web-platform/scripts/bootstrap-live-verify.sh`, `apps/web-platform/infra/scripts/web-probes-token-rotation-verify.sh`, `apps/cla-evidence/infra/bootstrap.sh`, the `apps/factory-orchestrator/infra/scripts/` tools, the keyward admin tool, `scripts/r2-p4-fence.sh`, `apps/web-platform/infra/scripts/cf-access-deploy-token-mint.sh`, the `infra/github/README.md` recipes and the relay |
+
+The service tokens that exist on the project's configs were **not** listed here. That names-only
+Doppler listing is an owner-gated step on #12158 and covers every config, the branch config
+`prd_r2_move_13199` included, because a branch config resolves its root's secrets; until it is recorded there, read this table as "the
+readers the code names", not as "every reader".
 
 ## Release-job App source (#9321)
 
@@ -969,6 +2034,8 @@ pair suffices. One wrinkle worth naming so it is not mistaken for the credential
 loader also injects `prd_terraform`'s `AWS_*` as `TF_VAR_aws_access_key_id`/
 `TF_VAR_aws_secret_access_key` — undeclared-var noise the backend never reads.
 
+*Dated note, 2026-12-10 (#13909):* since R2-O4 neither loader here supplies `cf_api_token_r2` or `cf_api_token_r2_soleur`, and neither variable has a default, so this recipe and `apps/web-platform/scripts/bootstrap-live-verify.sh` (its `doppler run -p soleur-infra-privileged -c prd --name-transformer tf-var` loader) stop at plan with a missing required variable. If a copy is re-added to `soleur-infra-privileged/prd`, they would hand it to Terraform instead. Use `scripts/lib/doppler-read.sh tfapply <args>`, which nests `soleur-r2-account-tokens/prd` outermost. The script's repoint is #13912.
+
 ### The `git-data-root-key` root now needs `-backend-config=bucket=…`
 
 That root's `backend "s3"` block no longer pins a bucket literal — it is a **partial** backend, so
@@ -993,6 +2060,179 @@ before O5b, `TF_STATE_AWS_*` from Tier B after it, and `GIT_DATA_ROOT_STATE_AWS_
 privileged bucket. The PR plan job never initializes this nested root (detect-changes collapses it
 into its parent, ADR-220 D2.2), so no PR-side backend config exists or is needed.
 
+*Dated note, 2026-12-13 (#14068):* the `-backend-config=bucket=…` line above is unchanged (the endpoint move is noted under §State migration). A working directory initialised before #14068 still records the legacy endpoint: re-run init with `-reconfigure`, never `-migrate-state`, which would write the state object through a second, unproven path.
+
+## R2 account-token project owner steps (#13623)
+
+The isolated `soleur-r2-account-tokens` project (`apps/web-platform/infra/r2-account-tokens-project.tf`, ADR-241
+2026-12-07 entry) has its own owner steps. They are prefixed `R2-` because O0-O12 above already name the Tier-B
+rollout's steps. Each production-mutating step needs the owner's own typed go naming the exact command; an agent
+checks names and sha256 digests only and never prints a value.
+
+| Step | What | Done when |
+|---|---|---|
+| R2-O0 | Before PR-A merged: free one Doppler project slot (the free plan lists 10). A names-only `doppler projects --json \| jq -r '.[].name'` had to show 9 or fewer names, include `soleur`, `soleur-cla-evidence` and `soleur-infra-privileged`, and NOT include `soleur-r2-account-tokens`. Before deleting a project, check its integrations tab: deleting a project deletes its integrations. | **Done 2026-12-08**, before PR-A (#13690, `4b01b43de3`) merged that day; the merge's push apply then created `soleur-r2-account-tokens`. Kept as the record, and for the recovery below if a later project create hits the cap. |
+| R2-O1 + R2-O2 | **Before PR-B (#13788) merges, after its review.** The merge's own push apply is the first opted-in run, so the secret must exist first. Mint the read service token `gha-r2-account-tokens` (access `read`) for `soleur-r2-account-tokens/prd`, prove it reads that project, and store it as the environment secret `DOPPLER_TOKEN_R2_ACCOUNT_TOKENS` on `infra-privileged`, in one pipe so the value is never printed. The exact pipe and its recovery are in §R2-O1+O2: the pre-merge pipe, below. *Amended 2026-12-08 (#13623-B): this replaces the earlier post-merge wording and its `<SECRET>`/`<ENV>` placeholders.* | The pipe prints `R2-O1+O2 stored`, and the pre-merge checks below pass. *Both done before #13788 landed (2026-12-09T22:59Z); recorded in #13623 comment 7572018519 on 2026-12-10. The pre-merge checks are retired; see the R2-O4 row's Done note.* |
+| R2-O3 | Copy `CF_API_TOKEN_R2` and `CF_API_TOKEN_R2_SOLEUR` into `soleur-r2-account-tokens/prd`, one name at a time, without printing: `doppler secrets get <NAME> -p soleur-infra-privileged -c prd --plain \| doppler secrets set <NAME> -p soleur-r2-account-tokens -c prd --silent >/dev/null` (a bare `doppler secrets set` prints the config's values). Delete nothing yet. | The names exist in both projects and their sha256 digests match. **Done 2026-12-08**, on the owner's typed go: both names copied, both digests match the source, nothing deleted (#13623 comment 7531854906). The per-name sha256 check is re-run before the merge (below). *That re-run was check 4 of `r2_premerge_checks`, retired 2026-12-10; recovery ref in the R2-O4 row's Done note.* |
+| R2-O4 | Irreversible. Only after PR-B's three opted-in jobs are green AND every other reader of the old copies is repointed: the operator lever `scripts/lib/doppler-read.sh tfapply` (it injects `soleur-infra-privileged/prd` into a break-glass apply, and neither variable has a default), the re-mint instructions in `scripts/followthroughs/r2-soleur-token-expiry-13505.sh`, the broad-copy note in the comment block above `variable "cf_api_token_r2"` in `apps/web-platform/infra/variables.tf` (stale, not broken, once the copy is gone), and the old-login census in `cloudflare-old-login-token-remint.md` (its script initialises `r2=absent`, sets it only when it lists `soleur-infra-privileged/prd/CF_API_TOKEN_R2`, requires `bb4a334a:active`, and so stops on `CF_API_TOKEN_R2 is absent` once the name is gone: repoint it to `soleur-r2-account-tokens/prd`, or retire that check, before the delete). *Amended 2026-12-08 (#13623-B): PR-B repoints the first three readers; the census script is the fourth, and stays open. The rest of the precondition is PR-B's three opted-in jobs green and the one-off names-only sweep (§R2-O4: the alias sweep). After R2-O4 a job that does not opt in has no isolated value to compare against (ADR-241, 2026-12-08).* *Amended 2026-12-10 (#13873, CTO rulings): the census script now reads `CF_API_TOKEN_R2` from `soleur-r2-account-tokens/prd`, so the fourth reader is closed and step (2)'s census check passes once that is on `origin/main`. Step (4) is chained to `r2_premerge_checks` (§The merging session's checks, before PR-B merges; define its block in the same shell first): its check 4 is the only comparison of the two copies in R2-O4, and a rotation that updated one copy only would otherwise go unnoticed before an irreversible delete. Checks 1, 2, 3 and 5 still hold after PR-B, so a `HALT` on any of them also stops the delete.* *Done 2026-12-10; the follow-up is #13909: see the R2-O4 row's Done note.* *Dated note, 2026-12-10 (#13909): "§R2-O4: the alias sweep" above is now §R2 alias sweep (names-only); the steps (1)–(4), the census check and the `r2_premerge_checks` block that the notes above cite are retired (recovery ref in this row's Done note); one more reader of the broad copies is still open, `apps/web-platform/scripts/bootstrap-live-verify.sh` (its nested loader reads `soleur-infra-privileged/prd`; §Local Terraform invocation); its repoint is tracked in #13912.* | Both: (a) `doppler secrets --only-names -p soleur-infra-privileged -c prd --json \| jq -r 'keys[]' \| grep -cx -e CF_API_TOKEN_R2 -e CF_API_TOKEN_R2_SOLEUR` prints `0`; (b) the next push apply's `apply` notice, read with §R2 account tokens, "Reading the loader's notice", carries `r2_broad_copies=absent`. Then #13623 closes. **Done 2026-12-10**, each step on the owner's typed go (#13623 comment 7589411468): (a) the names-only check found neither name in `soleur-infra-privileged/prd`, and both in `soleur-r2-account-tokens/prd`; (b) run 48568379728 (`apply-web-platform-infra.yml`, job `apply` 149230167864, event `push`, conclusion `success`) printed `r2_account_tokens=delivered r2_broad_copies=absent`, read from its annotations. The follow-up change is #13909. Recovery ref for the retired procedure (steps (1)-(4), `r2_premerge_checks`, `r2_o4_precondition`): `git show 2b999e179dd2:knowledge-base/engineering/operations/runbooks/infra-credential-tiers-8209.md`. Of `r2_premerge_checks`, checks 1, 3 and 5 run on every opted-in job as loader refusals (`r2_account_tokens_token_missing`, `r2_account_tokens_unexpected_keys`, `doppler_token_tf_aliased`); check 2 (exactly one read token, `gha-r2-account-tokens`) has no on-demand form any more; check 4 compared the two copies R2-O4 deleted. |
+
+**If the push apply fails on the project.**
+
+- **The free plan is full:** the create fails. Then every later push apply stops at `Terraform apply`, and steps after
+  it are skipped, among them the CF Access CI-SSH token sync, the tunnel verify, the SSH bridge and the SSH-provisioned
+  apply. So host-provisioning changes merged after it are not delivered. Recover by freeing a slot (R2-O0) and
+  re-running the push apply, or by merging a PR that drops only the two `-target=` lines (reverting the whole merge
+  would also undo the #13627 loader hardening).
+- **A project with that name already exists** (made by hand, or a create that succeeded at Doppler but timed out in the
+  client): Terraform does not adopt it. Import the project, and its `prd` environment if one exists, rather than deleting them,
+  with an `import` block in the same PR-and-apply path as any other change. The import ID format is given at the
+  bottom of each resource's page in the DopplerHQ/doppler provider docs; it was not checked when this was written.
+
+### R2-O1+O2: the pre-merge pipe
+
+Run only on the owner's typed go naming this command. The session never prints a value.
+
+```bash
+T="$(doppler configs tokens create gha-r2-account-tokens -p soleur-r2-account-tokens -c prd --access read --plain 2>/dev/null)" \
+  && [[ "$T" == dp.st.* ]] \
+  && HOME="$(mktemp -d)" DOPPLER_TOKEN="$T" doppler secrets --only-names -p soleur-r2-account-tokens -c prd >/dev/null 2>&1 \
+  && printf '%s' "$T" | gh secret set DOPPLER_TOKEN_R2_ACCOUNT_TOKENS --env infra-privileged --repo jikig-ai/soleur \
+  && echo "R2-O1+O2 stored"; unset T
+```
+
+Each guard closes a hole:
+
+- The `dp.st.` guard stops an empty `T`. Otherwise `DOPPLER_TOKEN=""` reads as unset and the CLI falls
+  back to the owner's logged-in personal token, so the read proof passes vacuously.
+- The throwaway `HOME` removes that fallback login.
+- `2>/dev/null` keeps any token prefix in a Doppler auth error out of the transcript.
+
+**Recovery from a half-failed pipe.** The token is created first, so a failed read check or
+`gh secret set` leaves a live read token with no holder. Recover in three steps:
+
+1. List the config's tokens by name, slug and creation time only (Doppler returns `null`, not `[]`,
+   for an empty list, hence `(. // [])`):
+   `doppler configs tokens -p soleur-r2-account-tokens -c prd --json | jq -r '(. // [])[] | "\(.name)\t\(.slug)\t\(.created_at)"'`.
+2. Revoke the orphan (the newest `gha-r2-account-tokens` with no stored secret behind it) by its slug,
+   on its own typed go naming the command:
+   `doppler configs tokens revoke --slug <slug> -p soleur-r2-account-tokens -c prd`.
+3. Re-run the pipe.
+
+Without this, a re-run leaves two `gha-r2-account-tokens` entries. Before 2026-12-10 the
+exactly-one check (check 2 of the retired `r2_premerge_checks`, recovery ref in the R2-O4 row's Done
+note) halted on it.
+
+### The merging session's checks, before PR-B merges
+
+*Retired 2026-12-10 (#13909).* `r2_premerge_checks` gated #13788's landing (it printed `PASS`, #13623
+comment 7572018519) and then R2-O4's delete (`PASS`, comment 7589411468). Procedure and recovery ref:
+the R2-O4 row's Done note (§R2 account-token project owner steps).
+
+### R2 alias sweep (names-only)
+
+Run it on demand, and after any `r2_broad_copy_present` warning. It downloads both configs in-process
+(`--no-fallback`, so no on-disk copy of either; `python3 -I`, so a stray `json.py` in the working
+directory cannot load into a process holding both tokens) and prints names and tags only:
+
+- `r2-broad-copies:` every broad stem key whose value is non-empty (the loader warning's rule; only
+  ASCII letters are upper-cased, as jq's `ascii_upcase`; values are compared with trailing newlines
+  removed, as the loader compares them), tagged `=equal:<NAME>` with the name of the live isolated token it equals, else
+  `=differs` (names only either way). Then delete the key, after:
+  - `=equal:<NAME>`: rotate that token in `soleur-r2-account-tokens/prd` (`CF_API_TOKEN_R2`: §Rotation
+    row 2; `CF_API_TOKEN_R2_SOLEUR`: the RE-MINT block in
+    `scripts/followthroughs/r2-soleur-token-expiry-13505.sh`). Every holder of the broad project's read
+    token could read the live value.
+  - `=differs`: the copy may still be a working account token (an unrevoked `_OLD`, a staged `_NEW`),
+    and a stem key may hold something that is not an R2 token. With the verify recipe below, in order:
+    1. Run it on each isolated token (`CF_API_TOKEN_R2`, `CF_API_TOKEN_R2_SOLEUR` in
+       `soleur-r2-account-tokens/prd`). If either token gets no `success=true status=active` line with
+       an id on either endpoint: STOP. The loader's own source is not live: repair it first (§Rotation row 2 / the RE-MINT
+       block), then rerun the sweep. Revoke nothing.
+    2. Run it on the copy (in `soleur-infra-privileged/prd`):
+       - `success=true`, id equal to a live isolated id: the copy is a working credential of that token,
+         readable by every `DOPPLER_TOKEN_INFRA_PRIVILEGED` holder. Delete the key and rotate that
+         token, as for `=equal:<NAME>`.
+       - `success=true`, id differs from both live isolated ids (any status: active, disabled,
+         expired): confirm from its policies (`GET /accounts/<account_id>/tokens/{id}`, or
+         `GET /user/tokens/{id}` for a user-owned token) that it is an R2 account token; if it is not,
+         rename that stem key and keep it; stop. Otherwise revoke that token id (§Revoke recipe in
+         `cloudflare-account-migration.md`), then delete the key.
+       - `success=false` on both endpoints: the value authenticates nowhere and there is no id to
+         revoke. Delete the key, or rename it and keep it if its owner says it holds something other
+         than a Cloudflare token.
+       - `verdict=no-read` or `refused: bad shape` on either endpoint: the check did not run. Stop and
+         rerun; never conclude dead.
+- `r2-aliases:` every broad key whose upper-cased name does NOT contain the stem and whose value is in
+  the loader's comparison set: the two isolated values plus the non-empty values of the broad stem
+  keys. A broad stem key is never itself reported as an alias. An opted-in job refuses such a key as
+  `r2_account_tokens_aliased`, and so does a job that does not opt in when a stem key with that value
+  is in the payload. Each is tagged, names only: `=equal:<NAME>` when it holds a live isolated value,
+  else `=as:<COPY>[,<COPY>...]` naming the broad stem keys that hold the same value. Then delete it,
+  after:
+  - `=equal:<NAME>`: rotate that token, as for an `=equal:<NAME>` copy.
+  - `=as:<COPY>`: confirm first, as for `=differs`, that the `<COPY>` token is an R2 account token: a
+    stem key may hold something else. If it is not an R2 token, rename that stem key and keep the
+    alias; stop. Otherwise follow that copy's own tag on the
+    `r2-broad-copies:` line.
+
+A clean pair prints `r2-broad-copies: none` and `r2-aliases: none`, and exits 0. If the isolated
+project does not hold two distinct non-empty values, it also prints `isolated: want 2 distinct
+non-empty values, got <n>` and exits 1:
+
+```bash
+python3 -I -c '
+import json, subprocess, sys
+def dl(p):
+    r = subprocess.run(["doppler", "secrets", "download", "--no-file", "--no-fallback", "--format", "json", "-p", p, "-c", "prd"], capture_output=True, text=True)
+    if r.returncode: sys.exit("download failed: " + p)
+    return json.loads(r.stdout)
+b = dl("soleur-infra-privileged"); i = dl("soleur-r2-account-tokens")
+UP = str.maketrans("abcdefghijklmnopqrstuvwxyz", "ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+up = lambda k: k.translate(UP)
+stem = "CF_API_TOKEN_R2"
+nl = lambda v: v.rstrip("\n")
+iso = {n: nl(i[n]) for n in ("CF_API_TOKEN_R2", "CF_API_TOKEN_R2_SOLEUR") if nl(i.get(n, ""))}
+vals = set(iso.values())
+copies = {k: nl(v) for k, v in b.items() if stem in up(k) and v}
+tag = lambda v: "=equal:" + ",".join(sorted(n for n, x in iso.items() if x == v)) if v in vals else "=differs"
+c = sorted(k + tag(v) for k, v in copies.items())
+cmp = vals | {v for v in copies.values() if v}
+atag = lambda v: tag(v) if v in vals else "=as:" + ",".join(sorted(k for k, x in copies.items() if x == v))
+m = sorted(k + atag(nl(v)) for k, v in b.items() if stem not in up(k) and nl(v) in cmp)
+print("r2-broad-copies:", " ".join(c) or "none"); print("r2-aliases:", " ".join(m) or "none")
+if len(vals) != 2: print("isolated: want 2 distinct non-empty values, got", len(vals))
+sys.exit(1 if (c or m or len(vals) != 2) else 0)'
+```
+
+**The verify recipe (a `=differs` copy, without printing it).** For a key `<KEY>` in `<PROJECT>`
+(`soleur-infra-privileged` for the copy, `soleur-r2-account-tokens` for a live isolated token), ask the
+account endpoint first, then the user endpoint (`<account_id>`: the Cloudflare account the token was
+minted in), as `cloudflare-old-login-token-remint.md` does. The value is shape-checked before it
+reaches a header, and the header is fed on stdin (`--header @-`, as in `cloudflare-account-migration.md`
+§Revoke recipe), so the value never reaches argv or the output:
+
+```bash
+set -o pipefail; doppler run -p <PROJECT> -c prd --no-fallback --only-secrets <KEY> -- bash -c 'v="$(printf "%s" "$<KEY>")"; (LC_ALL=C; case "$v" in ""|*[!A-Za-z0-9._~+/=-]*) exit 1;; esac) || { echo "refused: bad shape" >&2; exit 1; }; printf "Authorization: Bearer %s\n" "$v" | curl --disable --noproxy "*" -sS --max-time 30 --header @- https://api.cloudflare.com/client/v4/accounts/<account_id>/tokens/verify' | jq -er '"success=\(.success) status=\(.result.status // "unknown") id=\(.result.id // "none")"' || echo verdict=no-read
+set -o pipefail; doppler run -p <PROJECT> -c prd --no-fallback --only-secrets <KEY> -- bash -c 'v="$(printf "%s" "$<KEY>")"; (LC_ALL=C; case "$v" in ""|*[!A-Za-z0-9._~+/=-]*) exit 1;; esac) || { echo "refused: bad shape" >&2; exit 1; }; printf "Authorization: Bearer %s\n" "$v" | curl --disable --noproxy "*" -sS --max-time 30 --header @- https://api.cloudflare.com/client/v4/user/tokens/verify' | jq -er '"success=\(.success) status=\(.result.status // "unknown") id=\(.result.id // "none")"' || echo verdict=no-read
+```
+
+Each line prints `success=<bool> status=<status> id=<id>` (the id is an identifier, not a credential),
+never the value. Only `success=true status=active`, on either endpoint, means live; `success=true` with
+another status still names the token's id. `success=false` on both endpoints means the value
+authenticates nowhere; on one endpoint alone it means nothing (an account-owned token is unknown to
+`/user/tokens/verify`). `verdict=no-read`, `refused: bad shape` or no line means the check did not run:
+never conclude the token is dead. The value is read through `$(printf ...)`, which drops trailing
+newlines as the loader's export does, and never reaches argv. `verify`
+proves only that the token is live, not what it may do: the policies
+(`GET /accounts/<account_id>/tokens/{id}`, or `GET /user/tokens/{id}`) say whether it is an R2 token.
+
+### R2-O4: before the delete
+
+*Retired 2026-12-10 (#13909).* `r2_o4_precondition` gated R2-O4's delete; it printed `PASS` after the
+`apply-deploy-pipeline-fix.yml` dispatch, run 48562391214 (#13623 comment 7589411468). It required
+`r2_broad_copies=present`, which no loader prints after #13909, so it cannot pass again. Procedure and
+recovery ref: the R2-O4 row's Done note (§R2 account-token project owner steps).
+
 ## Rollback
 
 Each step's own rollback is in its row of the Operator Sequence. This section is O0's, because O0's
@@ -1006,7 +2246,9 @@ and plan a **destroy**: the `soleur-infra-privileged` project (with every secret
 `infra-privileged` environment (with the Tier-B secret O3 put in it), and the
 `soleur-terraform-state-privileged` bucket (which after O8 holds the **only** copy of the git-data
 root-key state). `prevent_destroy` cannot save any of them, because a revert deletes the pin in the
-same diff as the resource.
+same diff as the resource. *Dated note, 2026-12-13 (#14068):* after the #13199 P3 cutover that bucket
+holds the stale legacy copy until its T+30 deletion; the live copy is in the Soleur-account bucket of the
+same name.
 
 **The rollback only goes forward.** It is a follow-up PR that does two things.
 

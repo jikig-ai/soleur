@@ -268,6 +268,14 @@ note (three starter prompts from the setup doc). Reactive-only cadence: you answ
 and contaminates the #1442 signal (see the quiet protocol). Quiet periods in the channel are
 *visibility*, not a nudge trigger on their own — the armed `cohort-quiet` check owns that.
 
+**Storage outage messages (#13891).** When the `git-data-unavailable` Sentry alert pages (saved project history
+unreachable), message the exposed testers in their channel with the approved template,
+[`knowledge-base/support/templates/git-data-unavailable-tester-message.md`](../../../support/templates/git-data-unavailable-tester-message.md),
+following its scope header and the outage flow in `git-data-luks-cutover-5274.md`. These are status messages, not
+broadcasts or nudges: log each send as an `outage_notice_at` row in the
+[Outage notices log](#outage-notices-log-13891) below the tally (never in the tally's `nudged_at` column), and never
+commit a filled-in copy.
+
 ### Cohort tag — do it in the same session
 
 After signup, PATCH the tester into the cohort so server-side metrics can filter on them:
@@ -472,6 +480,17 @@ sent anything and that is the state this column exists to make visible.
 
 **Before recruiting tester #8:** confirm the ≥3 non-Claude-Code floor is still reachable. It
 cannot be recovered afterwards.
+
+### Outage notices log (#13891)
+
+`outage_notice_at` is NOT a tally column: `cohort-status` does not read it, and a status message is never a nudge, so
+it never touches `nudged_at`. Add one row per message sent from
+[`git-data-unavailable-tester-message.md`](../../../support/templates/git-data-unavailable-tester-message.md), keyed
+by the tally's tester number, never a name. The message text itself is never committed.
+
+| Tester | outage_notice_at (UTC) | Variant | Sentry issue |
+|---|---|---|---|
+| — | — | — | — |
 
 ---
 

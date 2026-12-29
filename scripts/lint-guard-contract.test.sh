@@ -135,7 +135,8 @@ if [[ ! -f "$SUT" ]]; then
 fi
 
 # ---------------------------------------------------------------------------
-# TS-1: a fully-compliant plan PASSes
+# TS-1: a fully-compliant plan PASSes. compliant_guard has no Threat model field
+# on purpose: the sweep must keep accepting plans older than that field.
 # ---------------------------------------------------------------------------
 D1="$WORK/ts1"; mk_plan_dir "$D1" || { echo "harness: setup failed" >&2; exit 2; }
 write_plan "$D1/knowledge-base/project/plans/2026-08-11-ok-plan.md" compliant_guard 1 "the good one"
@@ -446,6 +447,153 @@ D20="$WORK/ts20"; mkdir -p "$D20" || exit 2
 assert_case "TS-20 a missing explicit path exits 2, not 1" 2 "" "$D20" "nope.md"
 
 # ---------------------------------------------------------------------------
+# TS-22..TS-29: the Threat model field (#14550). By explicit path (deepen-plan
+# 4.11) every entry needs it; the sweep fails only a placeholder. The needle is
+# the literal field, never "threat": FAIL lines carry the fixture's path.
+# ---------------------------------------------------------------------------
+TM='**Threat model.**'
+guard_with_threat() { compliant_guard "$1" "$2"; printf '\n%s %s\n' "$TM" "$3"; }
+second_lacks_threat() {
+  guard_with_threat 1 "has it" "accidental drift"
+  compliant_guard 2 "lacks it"
+}
+D22="$WORK/ts22"; mk_plan_dir "$D22" || exit 2
+P22="knowledge-base/project/plans/fixture-plan.md"
+write_plan "$D22/$P22" second_lacks_threat
+assert_case "TS-22 explicit path: a SECOND guard without the field fails" 1 "Guard 2 — lacks it: no usable '$TM'" "$D22" "$P22"
+
+D23="$WORK/ts23"; mk_plan_dir "$D23" || exit 2
+write_plan "$D23/$P22" guard_with_threat 1 "placeholder" "TBD"
+assert_case "TS-23 sweep: a placeholder threat model fails" 1 "$TM" "$D23"
+assert_case "TS-24 explicit path: a placeholder threat model fails" 1 "$TM" "$D23" "$P22"
+
+D25="$WORK/ts25"; mk_plan_dir "$D25" || exit 2
+write_plan "$D25/$P22" guard_with_threat 1 "stated" "accidental drift"
+assert_case "TS-25 explicit path: a stated threat model passes" 0 "" "$D25" "$P22"
+
+# The templates are the source authors copy, so each one must carry the field.
+# The sweep, not an explicit path: there a missing field gives the same message.
+TPL="$SCRIPT_DIR/../plugins/soleur/skills/plan/references/plan-issue-templates.md"
+TPL_OUT="$WORK/tpl"; mkdir -p "$TPL_OUT" || exit 2
+awk -v out="$TPL_OUT" '
+  /^## Guard Contract/ { n++; want = 1; next }
+  want && /^```markdown/ { want = 0; on = 1; next }
+  on && /^```/ { on = 0 }
+  on { print > (out "/" n ".md") }
+' "$TPL"
+tpl_blocks="$(find "$TPL_OUT" -name '*.md' -size +0 | wc -l)"
+if [[ "$tpl_blocks" -eq 3 ]]; then
+  pass "TS-26 the plan templates hold three Guard Contract blocks"
+else
+  fail "TS-26 the plan templates hold three Guard Contract blocks" "found $tpl_blocks"
+fi
+for n in 1 2 3; do
+  DT="$WORK/tpl-plan-$n"; mk_plan_dir "$DT" || exit 2
+  write_plan "$DT/$P22" cat "$TPL_OUT/$n.md"
+  assert_case "TS-$((26 + n)) template block $n carries an unfilled threat model" 1 "$TM" "$DT"
+done
+
+# ---------------------------------------------------------------------------
+# TS-30..TS-40: shapes the parser used to accept in silence (CTO ruling T3), and
+# the valid neighbours of each. TS-30.16 to .19 pin "judge the first line" per clause.
+# ---------------------------------------------------------------------------
+# guard_with_line <ordinal> <name> <raw line>: the field spelled exactly as given.
+guard_with_line() { compliant_guard "$1" "$2"; printf '\n%s\n' "$3"; }
+v=0
+for line in '**Threat model**: TBD' '**Threat model** — TBD' '**Threat model**:' \
+            '**Threat model.** TBD, decide later' '**Threat model.** <drift, or evasion>.' \
+            '**Threat model**: N/A' '**Threat model**: <drift, or evasion>' '**Threat model.** TBC by the lead' \
+            '**Threat model.** TODO: ask' '**Threat model.** FIXME later' '**Threat model** - TBD' \
+            '**Threat model** – TBD' '**Threat model**. TBD' '**Threat model**: - TBD' \
+            '**Threat model.** *TBD*, later' '**Threat model.** none.' $'**Threat model.** N/A\nMore prose.' \
+            $'**Threat model.** TBD, decide later\nMore prose.' $'**Threat model.** <drift, or evasion>\nMore prose.'; do
+  v=$((v + 1))
+  DV="$WORK/ts30-$v"; mk_plan_dir "$DV" || exit 2
+  write_plan "$DV/$P22" guard_with_line 1 "variant" "$line"
+  assert_case "TS-30.$v sweep: placeholder variant fails: ${line//$'\n'/ / }" 1 "$TM" "$DV"
+done
+D31="$WORK/ts31"; mk_plan_dir "$D31" || exit 2
+write_plan "$D31/$P22" guard_with_line 1 "dash" '**Threat model** — none: an accident-only guard'
+assert_case "TS-31 explicit path: a stated model after a dash passes" 0 "" "$D31" "$P22"
+
+assembly_variant() { compliant_guard 1 "variant" | sed 's/^\*\*Assembly\.\*\* .*/**Assembly**: TBD/'; }
+D32="$WORK/ts32"; mk_plan_dir "$D32" || exit 2
+write_plan "$D32/$P22" assembly_variant
+assert_case "TS-32 sweep: the same variant fails for Assembly" 1 "'**Assembly.**' is a placeholder" "$D32"
+
+# The template's own Assembly wraps over three lines; left unfilled it must fail.
+half_filled() {
+  sed -e 's/^\*\*Property\.\*\* .*/**Property.** Every rename is checked./' \
+      -e 's/^\*\*Threat model\.\*\* .*/**Threat model.** accidental drift/' "$TPL_OUT/1.md"
+}
+unfilled_assembly() { half_filled | sed 's/^| \([123]\) | <[^>]*> |/| \1 | Edit \1 |/'; }
+D38="$WORK/ts38"; mk_plan_dir "$D38" || exit 2
+write_plan "$D38/$P22" unfilled_assembly
+assert_case "TS-38 sweep: the template's wrapped Assembly placeholder fails" 1 "'**Assembly.**' is a placeholder" "$D38"
+unfilled_then_prose() { unfilled_assembly | awk '{ print } /^the members must flow/ { print "All callers go through f()." }'; }
+D38B="$WORK/ts38b"; mk_plan_dir "$D38B" || exit 2
+write_plan "$D38B/$P22" unfilled_then_prose
+grep -qxF 'All callers go through f().' "$D38B/$P22" || fail "TS-38b fixture" "the prose line did not land"
+assert_case "TS-38b sweep: the same with prose under it fails" 1 "'**Assembly.**' is a placeholder" "$D38B"
+
+# The template has exactly the three matrix rows the floor asks for; unfilled, none of them counts.
+unfilled_matrix() { half_filled | perl -0pe 's/^\*\*Assembly\.\*\* <[^>]*>/**Assembly.** Every caller of f()./m'; }
+D40="$WORK/ts40"; mk_plan_dir "$D40" || exit 2
+write_plan "$D40/$P22" unfilled_matrix
+assert_case "TS-40 sweep: the template's unfilled matrix rows do not count" 1 "mutation matrix has 0 row(s)" "$D40"
+
+v=0
+for line in '**Assembly**:' '**Assembly.** Todoist webhook handlers' '**Assembly.** every comment that holds a TODO' \
+            '**Assembly.** <plan>.md files under plans/'; do
+  v=$((v + 1))
+  DV="$WORK/ts39-$v"; mk_plan_dir "$DV" || exit 2
+  write_plan "$DV/$P22" guard_with_threat 1 "valid" "accidental drift"
+  ASM="$line" perl -i -pe 's/^\*\*Assembly\.\*\* .*/$ENV{ASM}/' "$DV/$P22"
+  grep -qxF -- "$line" "$DV/$P22" || fail "TS-39.$v fixture" "the Assembly line did not land"
+  assert_case "TS-39.$v explicit path: a valid value passes: $line" 0 "" "$DV" "$P22"
+done
+D39B="$WORK/ts39b"; mk_plan_dir "$D39B" || exit 2
+write_plan "$D39B/$P22" guard_with_line 1 "less-than" $'**Threat model.** <50 ms of drift on\nthe route <id>'
+assert_case "TS-39b explicit path: a wrapped value that opens with less-than passes" 0 "" "$D39B" "$P22"
+
+folded_entry() {
+  guard_with_threat 1 "first" "accidental drift"
+  compliant_guard 2 "folds into the first" | sed 's/^### Guard 2/### Gate 2/'
+}
+D33="$WORK/ts33"; mk_plan_dir "$D33" || exit 2
+write_plan "$D33/$P22" folded_entry
+assert_case "TS-33 explicit path: an entry not headed '### Guard' fails" 1 "2 '**Assembly.**'" "$D33" "$P22"
+assert_case "TS-34 sweep: the same plan still passes (path mode only)" 0 "" "$D33"
+
+folded_matrix() { folded_entry | awk '/^### Gate 2/ { g = 1 } !(g && /^\*\*Assembly/)'; }
+D33B="$WORK/ts33b"; mk_plan_dir "$D33B" || exit 2
+write_plan "$D33B/$P22" folded_matrix
+assert_case "TS-33b explicit path: the same with a matrix and no Assembly fails" 1 "2 '**Mutation matrix.**'" "$D33B" "$P22"
+
+fenced_sample() {
+  guard_with_threat 1 "first" "accidental drift"
+  printf '\n## Notes\n\n~~~markdown\n**Assembly.** a sample\n\n**Mutation matrix:**\n~~~\n'
+}
+D35B="$WORK/ts35b"; mk_plan_dir "$D35B" || exit 2
+write_plan "$D35B/$P22" fenced_sample
+assert_case "TS-35b explicit path: a fenced sample of the fields passes" 0 "" "$D35B" "$P22"
+
+noted_entry() { guard_with_threat 1 "first" "accidental drift"; printf '\n### Notes\n\nPlain prose.\n'; }
+D35="$WORK/ts35"; mk_plan_dir "$D35" || exit 2
+write_plan "$D35/$P22" noted_entry
+assert_case "TS-35 explicit path: a '### Notes' heading in the section passes" 0 "" "$D35" "$P22"
+
+D36="$WORK/ts36"; mk_plan_dir "$D36" || exit 2
+write_plan "$D36/$P22" guard_with_threat 1 "stated" "accidental drift"
+sed -i 's/^## Guard Contract$/## Guard Contracts/' "$D36/$P22"
+assert_case "TS-36 explicit path: a plan with no recognised section fails" 1 "no '## Guard Contract' section" "$D36" "$P22"
+
+D37="$WORK/ts37"; mk_plan_dir "$D37" || exit 2
+write_plan "$D37/$P22" guard_with_threat 1 "bytes" "accidental drift"
+printf '\xff\xfe\n' >> "$D37/$P22"
+assert_case "TS-37 a plan that is not UTF-8 exits 2 with a reason" 2 "cannot read" "$D37" "$P22"
+
+# ---------------------------------------------------------------------------
 # MB — mutation battery. Copy the SUT, delete a marked branch, assert the
 # fixture that FAILed at baseline now PASSes. Each mutation is proven landed
 # with `diff -q` against a PRISTINE BACKUP (never against HEAD).
@@ -498,6 +646,13 @@ mb_case "MB-4 deleting the zero-entry floor makes TS-7 pass"      floor    "$D7"
 
 mb_case "MB-5 deleting the own-dispatch floor makes TS-11 pass"      dispatchfloor "$D11"
 mb_case "MB-6 deleting the heading-level check makes TS-18 pass"     level      "$D18"
+mb_case "MB-8 deleting the threat-model check makes TS-22 pass"      threat     "$D22" "$P22"
+mb_case "MB-9 the same deletion makes TS-23 pass"                   threat     "$D23"
+mb_case "MB-10 deleting the variant check makes TS-30.4 pass"       variant    "$WORK/ts30-4"
+mb_case "MB-13 deleting the <...> check makes TS-38 pass"           wrapped    "$D38"
+mb_case "MB-14 deleting the unfilled-row check makes TS-40 pass"     unfilled   "$D40"
+mb_case "MB-11 deleting the label count makes TS-33 pass"           labels     "$D33" "$P22"
+mb_case "MB-12 deleting the no-section check makes TS-36 pass"      nosection  "$D36" "$P22"
 # MB-7 is SEMANTIC, not a deletion: removing the scope check leaves `span` None
 # and crashes, which is a broken mutant rather than a weaker one. Reverting to
 # the ORIGINAL entry-wide counting is the mutation that matters — it is the
@@ -564,7 +719,7 @@ fi
 # printing "0 passed, 0 failed" and exiting 0 is the exact defect this whole PR
 # exists to prevent — so the suite refuses to report success on an empty run.
 # ---------------------------------------------------------------------------
-EXPECTED_MIN=28
+EXPECTED_MIN=79
 if [[ "$TOTAL" -lt "$EXPECTED_MIN" ]]; then
   echo "FAIL: harness dispatched only $TOTAL assertions (expected >= $EXPECTED_MIN) — vacuous run" >&2
   exit 1

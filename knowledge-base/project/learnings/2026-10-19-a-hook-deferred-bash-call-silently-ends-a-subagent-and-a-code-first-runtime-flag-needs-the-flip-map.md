@@ -33,3 +33,14 @@ A silent subagent stop is not a model failure to be resumed around; it is usuall
 ## Tags
 category: workflow-issues
 module: soleur:review, soleur:work, soleur:flag-create
+
+## Recurrence — 2026-12-09 (J-a, #12867 / PR #13684)
+
+Third repeat (#9448, #10546, now J-a). Across the full panel and fix rounds 1-4, seven seats stopped with no report
+on 12 deferral events. Each seat's transcript shows a `hook_deferred_tool` attachment at the stop: Bash heredocs
+writing probe fixtures that held an apply command. The round-1 brief warned about it; the later round briefs,
+rewritten by hand after several compactions, did not. In rounds 3 and 4 the lead misdiagnosed two of the stops as
+output volume and resumed them with output-size advice. The fix is mechanical this time: `prod-write-defer-gate.sh`
+denies a subagent with a reason instead of deferring, every brief starts from
+`plugins/soleur/skills/review/references/seat-brief-base.md`, and `seat-stop-classify.sh` names the stop class
+before any resume (`risk-tier-and-fix-rounds.md` §Briefing).

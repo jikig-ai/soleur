@@ -34,7 +34,7 @@ PIN="${1:-$REPO_ROOT/apps/web-platform/infra/web-2-ssh-host-key.pub}"
 
 # Fingerprints observed on hosts web-2 no longer is. Extend ONLY with a verified
 # predecessor fingerprint (run log or superseded commit), never the current key's.
-PREDECESSOR_FPS='SHA256:mEDiVY6fDx+3uKNPUZdLn7F/Yzfjq7CZQRcemFC8qbM SHA256:P0J9dUv60r9UHDLAxaTZ9hZDLJ9TYuciQQnQTtdtYiQ SHA256:8cJIrIjqGvsIniYIh2caQBBFN0pykjVQBFnY+ubMIWQ SHA256:prjbMlCCSCqiA/C03Ww4VZK1jcB+fx8/wG3Dp4rfZhE SHA256:OB3/fH+fWhoTolCCx9rNMtuW0shPUONHNbhYxRFyqic SHA256:+XVboH77jLWXHsCSimMKVijy5k0EYlZ3gh6zSO4NpDE'
+PREDECESSOR_FPS='SHA256:mEDiVY6fDx+3uKNPUZdLn7F/Yzfjq7CZQRcemFC8qbM SHA256:P0J9dUv60r9UHDLAxaTZ9hZDLJ9TYuciQQnQTtdtYiQ SHA256:8cJIrIjqGvsIniYIh2caQBBFN0pykjVQBFnY+ubMIWQ SHA256:prjbMlCCSCqiA/C03Ww4VZK1jcB+fx8/wG3Dp4rfZhE SHA256:OB3/fH+fWhoTolCCx9rNMtuW0shPUONHNbhYxRFyqic SHA256:+XVboH77jLWXHsCSimMKVijy5k0EYlZ3gh6zSO4NpDE SHA256:2wN/TJbp4J2GSvcJXhzQ1FDWMayM5Rsu75TdyGKrI0A'
 
 # Endpoint/file-derived tokens echoed to the operator's stderr: strip C0+DEL (the capture
 # script strips U+2028/U+2029 too; tokens here come from a committed reviewed file, and
@@ -65,7 +65,7 @@ KEY_SHAPE_RE='^ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyN
 key_body="$(printf '%s' "$key_lines" | awk 'NF {print $2; exit}')"
 hex="$(printf '%s' "$key_body" | base64 -d 2>/dev/null | sha256sum | awk '{print $1}')" \
   || die "key body is not valid base64 — cannot recompute its fingerprint"
-computed="$(printf "$(printf '%s' "$hex" | sed 's/../\\x&/g')" | base64 | tr -d '=')"
+computed="$(printf '%b' "$(printf '%s' "$hex" | sed 's/../\\x&/g')" | base64 | tr -d '=')"
 fp="$(tr -d '\r' < "$PIN" | awk '/^# fingerprint:/ {print $3; exit}')"
 [[ -n "$fp" ]] || die "no '# fingerprint:' header in $PIN (capture-web-2-host-key.sh writes one; a hand-edited pin is unverifiable)"
 [[ "$fp" == SHA256:* ]] || die "'# fingerprint:' header is not a SHA256: value — got: $fp"

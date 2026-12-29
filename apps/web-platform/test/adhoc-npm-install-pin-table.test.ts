@@ -98,6 +98,12 @@ const PIN_TABLE: PinRow[] = [
   { kind: "bare-npx", file: ".github/workflows/ci.yml", pkg: "playwright", resolves: ["apps/web-platform/package-lock.json"] },
   { kind: "bare-npx", file: ".github/workflows/ci.yml", pkg: "@11ty/eleventy", resolves: ["package-lock.json"] },
   { kind: "bare-npx", file: ".github/workflows/ci.yml", pkg: "http-server", resolves: ["same-file-install"] },
+  // ---- .github/workflows/cf-sandbox-trial.yml (#9859 Arm D) ----
+  { kind: "literal", file: ".github/workflows/cf-sandbox-trial.yml", pkg: "wrangler", expect: "4.141.0" },
+  // ---- apps/web-platform/infra/cf-sandbox-trial/main.tf (#9859 Arm D) ----
+  { kind: "literal", file: "apps/web-platform/infra/cf-sandbox-trial/main.tf", pkg: "wrangler", expect: "4.141.0" },
+  // ---- apps/web-platform/infra/cf-sandbox-trial/worker/Dockerfile (#9859 Arm D) ----
+  { kind: "env", file: "apps/web-platform/infra/cf-sandbox-trial/worker/Dockerfile", pkg: "@anthropic-ai/claude-code", envVar: "CLAUDE_VERSION" },
   // ---- .github/workflows/deploy-docs.yml ----
   { kind: "literal", file: ".github/workflows/deploy-docs.yml", pkg: "playwright", expect: "1.60.0" },
   { kind: "literal", file: ".github/workflows/deploy-docs.yml", pkg: "http-server", expect: "14.1.1" },
@@ -145,6 +151,21 @@ const MANIFEST_CARVEOUTS: { manifest: string; deps: Record<string, string>; why:
     manifest: "plugins/soleur/docs/package.json",
     deps: {},
     why: "scripts-only manifest; its `cd ../../../` npx scripts resolve through the root lockfile",
+  },
+  {
+    manifest: "apps/keyward/worker/package.json",
+    deps: {},
+    why: "keyward Worker (ADR-341): no dependencies by design; `bun test` runs on bun's built-ins and terraform uploads worker/src as-is",
+  },
+  {
+    manifest: "apps/factory-orchestrator/worker/package.json",
+    deps: {},
+    why: "factory-orchestrator Worker (ADR-344 Gate 1): no dependencies by design; `bun test` runs on bun's built-ins",
+  },
+  {
+    manifest: "apps/factory-runner/package.json",
+    deps: {},
+    why: "factory runner (ADR-352): zero dependencies by design (node:http, node:sqlite, Web Crypto); `bun test` and Node 24 run src/ as-is, tsc is borrowed from web-platform's lockfile",
   },
   {
     manifest: "plugins/soleur/skills/code-to-prd/test/fixture/package.json",
@@ -543,6 +564,7 @@ const LOCKFILES = [
   "apps/web-platform/package-lock.json",
   "plugins/soleur/skills/pencil-setup/scripts/package-lock.json",
   "plugins/soleur/skills/pencil-setup/scripts/pen-cli/package-lock.json",
+  "plugins/soleur/lib/kb-semantic/package-lock.json",
   "spike/package-lock.json",
 ];
 

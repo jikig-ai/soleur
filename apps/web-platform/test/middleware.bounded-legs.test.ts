@@ -9,6 +9,7 @@ import { readFileSync } from "fs";
 import { resolve } from "path";
 import { describe, test, expect, vi, beforeEach, afterEach } from "vitest";
 import { NextRequest } from "next/server";
+import { AuthApiError, AuthSessionMissingError, AuthUnknownError } from "@supabase/supabase-js";
 
 const {
   mockGetUser,
@@ -219,6 +220,66 @@ describe("bounded Supabase legs (Guard 1)", () => {
       (c) => (c[1] as { op?: string }).op === "mw_auth.timeout",
     );
     expect(calls.length).toBe(1);
+  });
+
+  // One report a minute per process and status, so each row gets its own time.
+  let clock = Date.now();
+  beforeEach(() => {
+    clock += 120_000;
+    vi.useFakeTimers({ toFake: ["Date"], now: clock });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  // A renewal that fails on the server deletes the session, so `getUser()` then only says that it is missing.
+  const missing = { data: { user: null }, error: new AuthSessionMissingError() };
+  const fault = new AuthApiError("synthetic text", 500, undefined);
+  test.each([
+    ["getUser() answers a server fault", { data: { session: null }, error: null }, { data: { user: null }, error: fault }, 1],
+    ["the renewal answers a server fault", { data: { session: null }, error: fault }, missing, 1],
+    ["there is no session", { data: { session: null }, error: null }, missing, 0],
+    ["the renewal is refused", { data: { session: null }, error: new AuthApiError("x", 400, "refresh_token_not_found") }, missing, 0],
+  ])("%s: /login redirect, and a report only for a fault", async (_name, session, user, reports) => {
+    mockGetSession.mockResolvedValue(session);
+    mockGetUser.mockResolvedValue(user);
+    const res = await middleware(makeAuthRequest("/dashboard"));
+    expect(res.headers.get("location") ?? "").toContain("/login");
+    const calls = mockReportEdgeSilentFallback.mock.calls.filter((c) => (c[1] as { op?: string }).op === "mw_auth.error");
+    expect(calls).toHaveLength(reports);
+    if (reports) expect(calls[0][1]).toEqual({ feature: "middleware", op: "mw_auth.error", extra: { errorName: "AuthApiError", status: 500, code: undefined } });
+    expect(JSON.stringify(calls.map((c) => [String(c[0]), c[1]]))).not.toContain("synthetic text");
+  });
+
+  test("a fault on every request is reported once a minute", async () => {
+    mockGetSession.mockResolvedValue({ data: { session: null }, error: fault });
+    mockGetUser.mockResolvedValue(missing);
+    const faults = () => mockReportEdgeSilentFallback.mock.calls.filter((c) => (c[1] as { op?: string }).op === "mw_auth.error").length;
+    await middleware(makeAuthRequest("/dashboard"));
+    await middleware(makeAuthRequest("/dashboard"));
+    expect(faults()).toBe(1);
+    vi.setSystemTime(clock + 60_000);
+    await middleware(makeAuthRequest("/dashboard"));
+    expect(faults()).toBe(2);
+  });
+
+  test("a fault without a status does not hide a server fault in the same minute", async () => {
+    mockGetSession.mockResolvedValue({ data: { session: null }, error: null });
+    const statuses = () =>
+      mockReportEdgeSilentFallback.mock.calls
+        .filter((c) => (c[1] as { op?: string }).op === "mw_auth.error")
+        .map((c) => (c[1] as { extra: { status?: number } }).extra.status);
+    mockGetUser.mockResolvedValue({ data: { user: null }, error: new AuthUnknownError("synthetic text", null) });
+    await middleware(makeAuthRequest("/dashboard"));
+    mockGetUser.mockResolvedValue({ data: { user: null }, error: fault });
+    await middleware(makeAuthRequest("/dashboard"));
+    await middleware(makeAuthRequest("/dashboard"));
+    mockGetUser.mockResolvedValue({ data: { user: null }, error: new AuthApiError("synthetic text", 429, undefined) });
+    await middleware(makeAuthRequest("/dashboard"));
+    vi.setSystemTime(clock + 59_999);
+    mockGetUser.mockResolvedValue({ data: { user: null }, error: new AuthUnknownError("synthetic text", null) });
+    await middleware(makeAuthRequest("/dashboard"));
+    expect(statuses()).toEqual([undefined, 500, 429]);
   });
 
   test("dedup: 6 concurrent cold misses on the same (sub,iat) issue exactly ONE RPC", async () => {

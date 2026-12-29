@@ -1421,7 +1421,6 @@ const routes = (f: ReturnType<typeof makeFake>) => f.calls.map((c) => c.route.sp
 describe("upsertDigestIssue", () => {
   beforeEach(() => {
     warnSpy.mockClear();
-    delete process.env.NEXT_PUBLIC_GITHUB_APP_SLUG;
   });
 
   it("creates with label and the resolved open milestone when no digest exists", async () => {
@@ -1476,17 +1475,12 @@ describe("upsertDigestIssue", () => {
     expect(res).toEqual({ issueNumber: 5, via: "patched" });
   });
 
-  it("the bot login is the INJECTED one: the env slug is not consulted (the handler resolves it via getAppSlug)", async () => {
-    process.env.NEXT_PUBLIC_GITHUB_APP_SLUG = "env-app";
-    try {
-      const fake = makeFake({ issues: [botIssue({ user: { type: "Bot", login: "env-app[bot]" } })] });
-      // injected login differs from the env-derived one -> not a PATCH target
-      expect((await upsert(fake, { appLogin: "real-app[bot]" })).via).toBe("created");
-      const ok = makeFake({ issues: [botIssue({ user: { type: "Bot", login: "real-app[bot]" } })] });
-      expect((await upsert(ok, { appLogin: "real-app[bot]" })).via).toBe("patched");
-    } finally {
-      delete process.env.NEXT_PUBLIC_GITHUB_APP_SLUG;
-    }
+  it("the bot login is the INJECTED one, never derived from build-time env", async () => {
+    const fake = makeFake({ issues: [botIssue({ user: { type: "Bot", login: "env-app[bot]" } })] });
+    // injected login differs from the env-derived one -> not a PATCH target
+    expect((await upsert(fake, { appLogin: "real-app[bot]" })).via).toBe("created");
+    const ok = makeFake({ issues: [botIssue({ user: { type: "Bot", login: "real-app[bot]" } })] });
+    expect((await upsert(ok, { appLogin: "real-app[bot]" })).via).toBe("patched");
     expect(MODULE_SOURCE).not.toContain("NEXT_PUBLIC_GITHUB_APP_SLUG");
   });
 

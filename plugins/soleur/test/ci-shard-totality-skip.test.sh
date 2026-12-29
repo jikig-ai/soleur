@@ -50,7 +50,9 @@ PASS=$_p0; FAIL=$_f0
 
 expect_verdict() { # <desc> <true|false> <event> <stdin-rows>
   local desc="$1" expected="$2" event="$3" rows="$4" actual rc
-  actual="$(printf '%s' "$rows" | bash "$CLASSIFIER" "$event" 2>/dev/null)"
+  # Not a pipe: a classifier that answers unread gives the writer a SIGPIPE, which pipefail reports (#14391).
+  # Not <<<: its added newline would hide a classifier that drops an unterminated last row.
+  actual="$(bash "$CLASSIFIER" "$event" 2>/dev/null < <(printf '%s' "$rows" 2>/dev/null))"
   rc=$?
   if [ "$rc" -eq 0 ] && [ "$actual" = "$expected" ]; then
     pass "$desc"
@@ -202,10 +204,10 @@ else
   fail "falsy-middle ternary found (always evaluates to the right operand): $falsy_hits"
 fi
 e2e_section="$(awk '/^  e2e:/{f=1} f && !/^  e2e:/ && /^  [a-zA-Z0-9_-]+:/{exit} f{print}' "$CI_YML")"
-if grep -qF "fetch-depth: \${{ github.event_name == 'pull_request' && '0' || '1' }}" <<<"$e2e_section"; then
-  pass "e2e checkout depth ternary yields the truthy string '0' on pull_request"
+if grep -qF "fetch-depth: \${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && '0' || '1' }}" <<<"$e2e_section"; then
+  pass "e2e checkout depth ternary yields the truthy string '0' on pull_request and merge_group"
 else
-  fail "e2e fetch-depth ternary is not the quoted-'0' form"
+  fail "e2e fetch-depth ternary is not the quoted-'0' pull_request||merge_group form"
 fi
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -336,7 +338,7 @@ for c in "${CLASSIFIERS[@]}"; do
     mutate "$id" "$ctl" "$mut"
     if cmp -s "$ctl" "$mut"; then fail "$cname/$id: mutation did NOT land (file unchanged)"; continue; fi
     if ! bash -n "$mut" 2>/dev/null; then fail "$cname/$id: mutant is not valid bash"; continue; fi
-    if ! { printf '%s' "$(arow knowledge-base/a.md)" | bash "$mut" pull_request >/dev/null 2>&1; }; then fail "$cname/$id: mutant crashes on an ordinary row (would count RED for the wrong reason)"; continue; fi
+    if ! bash "$mut" pull_request >/dev/null 2>&1 < <(arow knowledge-base/a.md 2>/dev/null); then fail "$cname/$id: mutant crashes on an ordinary row (would count RED for the wrong reason)"; continue; fi
     mm="$(probe_mismatches "$mut")"; arms="$(path_arm_count "$mut")"
     if [ "$mm" -gt 0 ] || [ "$arms" -ne 3 ]; then pass "$cname/$id: RED (mismatches=$mm arms=$arms)"; else fail "$cname/$id: SURVIVED (mismatches=0 arms=3)"; fi
   done

@@ -154,7 +154,7 @@ resource "logtail_exploration_alert" "monitor_send_failed" {
   # a repo path is not actionable for a non-technical reader. A count alert's email carries no
   # row text; the runbook's step 1 is the readback SQL that names the marker. Host-neutral on purpose
   # (#10136): since the Inngest host's TLS check opted in, a page can come from that host and not web-1.
-  incident_cause = "SOLEUR_*_SEND_FAILED / _REFUSED row from a host monitor unit — either a web-1 monitor's own Resend/Sentry send failed, or the Inngest host's TLS check logged SOLEUR_INNGEST_TLS_REFUSED (listener down or certificate near expiry). The runbook's readback names the marker and the host. Runbook: ${local.monitor_send_failed_runbook_url}"
+  incident_cause = "SOLEUR_*_SEND_FAILED / _REFUSED row from a host monitor unit — either a web-1 monitor's own Resend/Sentry send failed, the Inngest host's TLS check logged SOLEUR_INNGEST_TLS_REFUSED, or a web host's deploy webhook TLS check (any roster host, web-2 included, since peer deploys dial every host's :9443; read host_name) logged SOLEUR_WEBHOOK_TLS_REFUSED (listener down, TLS 1.3 fail, TLS 1.2 accepted, cert mismatch, or certificate near expiry). The runbook's readback names the marker and the host. Runbook: ${local.monitor_send_failed_runbook_url}"
   metadata = {
     runbook = local.monitor_send_failed_runbook_url
   }
@@ -924,8 +924,9 @@ locals {
       AND multiSearchAny(JSONExtractString(raw, 'message', 'error'), ['invalid status code: 524', 'error parsing stream: error reading response body', 'Your server reset the connection while we were reading the reply'])
     GROUP BY time
   SQL
-  # The two later needles are the inngest v1.45.1 inngest-server `error` texts for a step STREAM that
-  # dropped mid-response, measured in the #8611 spike (streaming-spike.md): S7's network cut and
+  # The two later needles are inngest-server `error` texts for a step STREAM that dropped
+  # mid-response, measured in the #8611 spike (streaming-spike.md); their literals are unchanged
+  # in the inngest v1.53.0 source (#12787): S7's network cut and
   # app kill -> "error parsing stream: error reading response body to check for status code:
   # unexpected end of JSON input"; S3's ~20-min drop -> "Your server reset the connection while we
   # were reading the reply: Unexpected ending response". Under streaming a 524 should not recur,
@@ -1452,7 +1453,9 @@ locals {
   # `host_name` is Vector's injected per-host field (`soleur-web-platform` /
   # `soleur-web-2`). Accepted residual: this compares a distinct-host COUNT to
   # the roster size, not set identity, so an extra or renamed emitter could mask
-  # a dead host.
+  # a dead host. webhook_tls_probe_silent_sql closes the same gap with a
+  # host_name IN (values(local.web_host_name)) conjunct (#14081 PR 2a, CTO D5);
+  # this query has the gap still, tracked separately (#14366).
   egress_gw_probe_silent_sql = <<-SQL
     SELECT toDateTime({{end_time}}) AS time, greatest(toInt64(${length(var.web_hosts)}) - toInt64(count(DISTINCT JSONExtractString(raw, 'host_name'))), 0) AS value
     FROM {{source}}
@@ -1606,6 +1609,224 @@ resource "logtail_exploration_alert" "egress_gw_probe_silent" {
   incident_cause = "Value = roster hosts NOT emitting an egress_gw_probe row in 15+ min (1 = one dark, ${length(var.web_hosts)} = all dark). Rows on both hosts in the window => suspect the evaluator, not the fleet. Cause: resolver timer, Vector (stale Source-4 allowlist is a measured failure mode) or host journal; allow/deny verification is dark on the silent host(s). Runbook: ${local.egress_gw_runbook_url}"
   metadata = {
     runbook = local.egress_gw_runbook_url
+  }
+
+  escalation_target {
+    policy_id = var.betterstack_paid_tier ? tonumber(betteruptime_policy.uptime[0].id) : null
+    team_name = var.betterstack_paid_tier ? null : "Your team"
+  }
+}
+
+# (#13782 PR 2, D5; N-host since #14081 PR 2a, CTO R5) a web host's webhook TLS terminator health emitter gone
+# silent. ADR-218's inverted missing-host scalar (egress_gw_probe_silent's shape) over a roster of
+# length(var.web_hosts): every web host runs the :9443 terminator and its health timer, and since #14081 PR 2a peer
+# deploys dial every peer's :9443, so a silent host is no longer only web-1.
+# Value = length(var.web_hosts) - distinct hosts emitting an anchored SOLEUR_WEBHOOK_TLS_HEALTH row in the window:
+# 0 healthy, 1 one silent host, length(var.web_hosts) all silent. An aggregate without GROUP BY always returns one row,
+# so a fully dark window yields the roster size, not "no data". No host_name EQUALITY conjunct: every roster host counts.
+# (#14081 PR 2a, CTO D5) The host_name IN (...) conjunct restricts the distinct-host count to the roster names, built
+# from values(local.web_host_name) in server.tf (the same map that names each hcloud_server.web), so a row from an
+# extra, renamed or empty host_name can no longer count as a host and mask a dead one.
+# The filters: the SYSLOG_IDENTIFIER predicate selects rows tagged as the timer's, so a doppler line quoting the
+# marker does not count. The tag is caller-set: ANY local user on a web host (not only code running as deploy) can
+# forge a SOLEUR_WEBHOOK_TLS_HEALTH row with logger, and any holder of the shared Better Stack ingest token can post
+# one directly with any host_name and SYSLOG_IDENTIFIER; a forged row keeps this alert and webhook_tls_peer_absent
+# quiet. Accepted, and recorded in the deploy.soleur.ai ledger row's does_not_defend. On Vector-shipped rows host_name
+# is Vector's injected per-host field ('soleur-web-platform' for web-1, read live 2026-12-13, Phase 0.2 readback;
+# 'soleur-web-2' for web-2). startsWith anchors the 5-minute health row, so SOLEUR_WEBHOOK_TLS_REFUSED rows
+# (monitor_send_failed's) never satisfy it. toInt64 on both operands and greatest(..., 0) for the same unsigned-wrap
+# reason as egress_gw. egress_gw_probe_silent_sql still compares an unrestricted distinct-host count to the roster
+# size and so keeps that gap; it is tracked separately (#14366).
+# The quoted IN list is its own local: the HCL lexer subset the alert drift guards parse (#12917) has no ${ } depth
+# tracking, so an interpolation inside the heredoc must not carry quotes or braces in its body.
+locals {
+  webhook_tls_roster_in        = join(", ", [for n in values(local.web_host_name) : "'${n}'"])
+  webhook_tls_probe_silent_sql = <<-SQL
+    SELECT toDateTime({{end_time}}) AS time, greatest(toInt64(${length(var.web_hosts)}) - toInt64(count(DISTINCT JSONExtractString(raw, 'host_name'))), 0) AS value
+    FROM {{source}}
+    WHERE dt BETWEEN {{start_time}} AND {{end_time}}
+      AND JSONExtractString(raw, 'SYSLOG_IDENTIFIER') = 'webhook-tls-health'
+      AND startsWith(JSONExtractString(raw, 'message'), 'SOLEUR_WEBHOOK_TLS_HEALTH ')
+      AND JSONExtractString(raw, 'host_name') IN (${local.webhook_tls_roster_in})
+  SQL
+
+  webhook_tls_runbook_url = "https://github.com/jikig-ai/soleur/blob/main/knowledge-base/engineering/operations/runbooks/betterstack-log-query.md#standing-alarms-over-this-source-log-content-recurrence-alarms"
+}
+
+resource "logtail_exploration" "webhook_tls_probe_silent" {
+  name      = "soleur-webhook-tls-probe-silent-prd"
+  team_name = "Your team"
+
+  chart {
+    chart_type = "line_chart"
+  }
+
+  query {
+    query_type      = "sql_expression"
+    source_variable = "source"
+    sql_query       = replace(trimspace(local.webhook_tls_probe_silent_sql), "/\\s+/", " ")
+  }
+
+  variable {
+    name          = "source"
+    variable_type = "source"
+    values        = [local.vector_prd_source_id]
+  }
+}
+
+resource "logtail_exploration_alert" "webhook_tls_probe_silent" {
+  exploration_id = logtail_exploration.webhook_tls_probe_silent.id
+  name           = "soleur-webhook-tls-probe-silent-prd"
+
+  # At least one roster web host shipped no SOLEUR_WEBHOOK_TLS_HEALTH row in 15 min (each host's timer emits every
+  # 5 min, so three per host are expected).
+  # higher_than 0 on the missing-host value, never lower_than on an emitting count: the inverted shape is what
+  # egress_gw_probe_silent learned (#12180). Residual, as there: an evaluator error or timeout reads 0 under
+  # treat_as_zero and is quiet; a fully dark window still reads the roster size because the aggregate returns one row.
+  # (#14081 PR 2a, CTO D5) The distinct-count residual egress_gw keeps (an extra or renamed emitter could mask a dead
+  # host) is closed here by the host_name IN (roster names) conjunct; egress_gw's copy is a follow-up issue.
+  alert_type          = "threshold"
+  operator            = "higher_than"
+  value               = 0
+  check_period        = 300
+  query_period        = 900
+  confirmation_period = 0
+  recovery_period     = 900
+  on_missing_data     = "treat_as_zero"
+
+  paused = false
+
+  email          = true
+  push           = false
+  call           = false
+  sms            = false
+  critical_alert = false
+
+  incident_cause = "Value = roster web hosts that shipped no SOLEUR_WEBHOOK_TLS_HEALTH row in 15+ min (1 = one silent, ${length(var.web_hosts)} = all silent). The silent host's :9443 TLS terminator health is unobserved: its refusal pages (monitor_send_failed) cannot fire either. Cause: soleur-webhook-tls-health.timer, Vector Source 4, or the host journal on the silent host(s). First read: the latest SOLEUR_WEBHOOK_TLS_HEALTH row per host_name. Runbook: ${local.webhook_tls_runbook_url}"
+  metadata = {
+    runbook = local.webhook_tls_runbook_url
+  }
+
+  escalation_target {
+    policy_id = var.betterstack_paid_tier ? tonumber(betteruptime_policy.uptime[0].id) : null
+    team_name = var.betterstack_paid_tier ? null : "Your team"
+  }
+}
+
+# (#13782 review round Q1, CTO ruling R3) The standing check that the deploy. TLS path is live, beyond the one
+# post-merge peer_sessions readback (AC10): it pages when no process on any watched holder's IP completed a TLS
+# session with data to web-1:9443 (normally that holder's connector). Same rows as webhook_tls_probe_silent (same
+# source, SYSLOG_IDENTIFIER and startsWith anchor); peer_absent alone pins web-1's host_name (#14081 PR 2a).
+# Per holder IP, a term reads 1 when NO health row in the window carries an exact <ip>:<n> token (n >= 1) in
+# peer_sessions (soleur-webhook-tls.sh logs peer_sessions=<ip>:<n>[,<ip>:<n>...]|none|err, sorted, comma-joined). The
+# token must follow "peer_sessions=" or a comma and end at a comma, a space or the end of the line, with every dot
+# escaped as [.], so 10.0.1.1 never matches 10.0.1.11, 10.0.1.12:3 or 110.0.1.1.
+# Value = toInt64((t1 + ... + tN) = N) over the N watched holders: 1 only when EVERY holder is absent, else 0. With
+# one holder (today ["web-2"]) that is the holder's own term. With two holders it pages only when both are absent:
+# the routine deploy. traffic is a few requests an hour and Cloudflare does not spread them across connectors, so a
+# healthy holder can carry none for an hour. Per-holder proof stays with the AC10 readback; a second holder needs
+# per-holder test traffic or a new ruling before a per-holder page is trusted. Residual: with two holders, one
+# connector still serving the old :9000 rule does not page while the other carries the traffic.
+# A holder reads absent when its connector rejected the config push (it keeps the old :9000 rule and never dials
+# :9443; a MISSING trust anchor is this case, since the push is refused without one) or when its trust anchor does not
+# verify web-1's certificate (a wrong or stale CA: the handshake fails and the timer counts no session).
+# The holder list comes from var.tunnel_connector_holders, the set the connector render reads. The alert follows the
+# variable at merge, but a connector moves only when its host is reborn (web-host-replace), so a holder swap can page
+# (the new holder reads absent) until the new holder's connector serves: within about 70 min of a holder-set change
+# with no rebirth yet, finish the replace, never revert. Presence is by source IP, so any process on a holder's IP
+# that completes a session holds its term quiet, not only the connector.
+# The terminator host (the host part of local.tunnel_origin_deploy, today web-1; the regex reads it for an http:// or an
+# https:// origin alike, so the partial revert's http://<ip>:9000 still yields the IP) is EXCLUDED, by IP:
+# its own connector (if it ever held one) would dial from that private IP, the same source as the health timer's
+# self-probe, and the timer counts that address as self_sessions, never as a peer, so the two cannot be told apart.
+# An aggregate without GROUP BY always returns one row, so a dark window reads every holder absent and the value 1
+# (webhook_tls_probe_silent fires alongside it then, with web-1 (soleur-web-platform) among the silent hosts).
+# A session only exists when deploy. carries a request. The routine source is the in-app watchdog dispatch clock
+# (apps/web-platform/server/watchdog-dispatch-clock.ts), which dispatches scheduled-inngest-health.yml every 15-min
+# slot from both web hosts; GitHub's own schedule: cron is only a fallback, delivered every 2-7 h (that workflow's
+# TRIGGERS header). So no deploy. traffic in the window (the watchdog clock not running, the app down on both hosts,
+# or the dispatch failing) also reads absent: first check that scheduled-inngest-health ran in the last hour AND its
+# log shows a request reached a connector. peer_sessions=err (a failed journal read) also reads as every holder absent:
+# re-read later, never revert on err. Latency: a health row every 5 minutes covers the trailing 16, so the last row
+# with the session lands 11-16 min after it; the query reads 15 minutes of rows (900 s), checked every 300 s, so the
+# first all-absent check comes 26-36 min after the session, and the alert confirms for 1800 s more, so it pages about 55-70 minutes after the last session (56-66 min
+# derived, plus ingest lag; about 26-36 min if Better Stack does not honour confirmation_period).
+locals {
+  webhook_tls_terminator_ip   = regex("^[a-z]+://([^:/]+)", local.tunnel_origin_deploy)[0]
+  webhook_tls_holder_all_ips  = [for k in var.tunnel_connector_holders : k == "bastion" ? local.bastion_private_ip : var.web_hosts[k].private_ip]
+  webhook_tls_peer_holder_ips = sort([for ip in local.webhook_tls_holder_all_ips : ip if ip != local.webhook_tls_terminator_ip])
+  # Each IP as a regex with its dots escaped. A separate local keeps the term's interpolation a bare name (the
+  # one-line ${...} lexer subset that inngest-cutover-flip-silent-alert.test.sh holds this file to).
+  webhook_tls_peer_holder_res   = [for ip in local.webhook_tls_peer_holder_ips : replace(ip, ".", "[.]")]
+  webhook_tls_peer_absent_terms = [for re in local.webhook_tls_peer_holder_res : "toInt64(countIf(match(JSONExtractString(raw, 'message'), ' peer_sessions=([^ ]*,)?${re}:[1-9][0-9]*(,| |$)')) = 0)"]
+  # The per-holder terms summed, and N, each in its own local so the value's interpolations stay bare names. With no
+  # holder other than the terminator host there is nothing to watch: the value is a constant 0.
+  webhook_tls_peer_absent_sum   = join(" + ", local.webhook_tls_peer_absent_terms)
+  webhook_tls_peer_holder_count = length(local.webhook_tls_peer_holder_ips)
+  webhook_tls_peer_absent_value = local.webhook_tls_peer_holder_count > 0 ? "toInt64((${local.webhook_tls_peer_absent_sum}) = ${local.webhook_tls_peer_holder_count})" : "toInt64(0)"
+
+  webhook_tls_peer_absent_sql = <<-SQL
+    SELECT toDateTime({{end_time}}) AS time, ${local.webhook_tls_peer_absent_value} AS value
+    FROM {{source}}
+    WHERE dt BETWEEN {{start_time}} AND {{end_time}}
+      AND JSONExtractString(raw, 'SYSLOG_IDENTIFIER') = 'webhook-tls-health'
+      AND JSONExtractString(raw, 'host_name') = 'soleur-web-platform'
+      AND startsWith(JSONExtractString(raw, 'message'), 'SOLEUR_WEBHOOK_TLS_HEALTH ')
+  SQL
+
+  webhook_tls_peer_runbook_url = "https://github.com/jikig-ai/soleur/blob/main/knowledge-base/engineering/operations/runbooks/betterstack-log-query.md#peer_sessions-and-self_sessions-the-tls-path-proof-d12"
+}
+
+resource "logtail_exploration" "webhook_tls_peer_absent" {
+  name      = "soleur-webhook-tls-peer-absent-prd"
+  team_name = "Your team"
+
+  chart {
+    chart_type = "line_chart"
+  }
+
+  query {
+    query_type      = "sql_expression"
+    source_variable = "source"
+    sql_query       = replace(trimspace(local.webhook_tls_peer_absent_sql), "/\\s+/", " ")
+  }
+
+  variable {
+    name          = "source"
+    variable_type = "source"
+    values        = [local.vector_prd_source_id]
+  }
+}
+
+resource "logtail_exploration_alert" "webhook_tls_peer_absent" {
+  exploration_id = logtail_exploration.webhook_tls_peer_absent.id
+  name           = "soleur-webhook-tls-peer-absent-prd"
+
+  # Every watched holder missing from peer_sessions for 15 min, held for 30 min (confirmation_period 1800) before it
+  # pages (one present holder keeps it quiet): the first health rows after a merge's config push may still show the
+  # old :9000 path, and one quiet window must not page. Unverified: that Better Stack honours confirmation_period on
+  # exploration alerts (the worst case is one false page at merge, which clears in about 20 minutes). Residual, as in
+  # webhook_tls_probe_silent: an evaluator error or timeout reads 0 under treat_as_zero and is quiet.
+  alert_type          = "threshold"
+  operator            = "higher_than"
+  value               = 0
+  check_period        = 300
+  query_period        = 900
+  confirmation_period = 1800
+  recovery_period     = 900
+  on_missing_data     = "treat_as_zero"
+
+  paused = false
+
+  email          = true
+  push           = false
+  call           = false
+  sms            = false
+  critical_alert = false
+
+  incident_cause = "Value 1 = NONE of the watched tunnel connector holders (the terminator host excluded) has an <ip>:<n> token in web-1's SOLEUR_WEBHOOK_TLS_HEALTH peer_sessions for 15+ min: no process on any watched holder's IP completed a TLS session with data to web-1:9443 (normally its connector). First check that scheduled-inngest-health ran in the last hour AND its log shows a request reached a connector: its watchdog dispatch clock is the routine deploy. traffic, and with no traffic every holder reads absent. peer_sessions=err also reads as every holder absent: re-read later, never revert on err. A holder swap can page until the new holder's connector serves (the alert follows var.tunnel_connector_holders at merge, a connector moves only when its host is reborn): finish the replace, never revert. Then the causes: a connector that rejected the config push (it keeps the old :9000 rule; a missing trust anchor is this case), or a holder whose trust anchor does not verify web-1's certificate (wrong or stale CA). With two holders this pages only when every holder is absent: per-holder proof stays with the AC10 readback, a per-holder page needs per-holder test traffic or a new ruling, and one connector still serving :9000 does not page. Pages about 55-70 min after the last session (56-66 min derived, plus ingest lag; about 26-36 min if Better Stack does not honour confirmation_period). If webhook_tls_probe_silent fires too and web-1 (soleur-web-platform) is among the silent hosts, web-1's health rows are missing, not the peers. First read: peer_sessions in the latest health rows. Runbook: ${local.webhook_tls_peer_runbook_url}"
+  metadata = {
+    runbook = local.webhook_tls_peer_runbook_url
   }
 
   escalation_target {
@@ -1892,9 +2113,10 @@ resource "logtail_exploration_alert" "agent_sandbox_bash_denial" {
 
 # ── #10453: the deploy-time SDK Bash smoke reported the build cannot run a real wrapped Bash call ──
 # WHAT IT DETECTS. ci-deploy.sh `run_sdk_bash_smoke` (non-blocking, ADR-079 addendum 2026-10-19) execs the baked
-# `infra/lib/sdk-bash-probe.mjs` in the CANARY container and runs ONE real Bash call through the real Agent SDK, the
+# `infra/lib/sdk-bash-probe.mjs` in the CANARY container and runs TWO real Bash calls through the real Agent SDK, the
 # shipped shim and the production sandbox config. When the probe's verdict is `sdk_bash_smoke_failed` (Bash was dispatched
-# and the per-run nonce did not come back, or the call hung, or the tool_result carries a sandbox error) the script writes
+# and the per-run nonce did not come back, or the call hung, or the tool_result carries a sandbox error,
+# or a call ran without the shim: `shim_bypassed`) the script writes
 # exactly one journald row under `logger -t ci-deploy` through `sandbox_canary_sentry_event`, whose message STARTS with
 #   SANDBOX_CANARY_FAIL: verdict=sandbox_broken reason=sdk_bash_smoke_failed: <detail> sdk= (op=sandbox-canary; report-only canary, never gated)
 # This is the #10445 shape the faithful canary was blind to (its replay ends in `-- true` and never runs the command-side
@@ -1913,7 +2135,7 @@ resource "logtail_exploration_alert" "agent_sandbox_bash_denial" {
 # signal belongs to every deploy host and a host conjunct would silence web-2.
 #
 # Paging semantics are bwrap_probe_rollback's (ADR-218): one matching row in the 5-min window alerts, treat_as_zero so the
-# open incident observes recovery; on the free tier the channel is team email only. ONE row per failed deploy, so the alert
+# open incident observes recovery; on the free tier the channel is team email only. ONE row per failed deploy and host, so the alert
 # cannot flap. The drift guard (test/infra/faithful-canary-sandbox-alert.test.sh) reads all three needles FROM ci-deploy.sh.
 # Both -target= lines are enforced only by that guard (see header step 4).
 locals {
@@ -1975,7 +2197,7 @@ resource "logtail_exploration_alert" "faithful_canary_sandbox_broken" {
   sms            = false
   critical_alert = false
 
-  incident_cause = "Report-only signal (the smoke does not gate the deploy): a canary build could not run one real wrapped Bash call through the real Agent SDK, the shim and the production sandbox config (reason sdk_bash_smoke_failed). The deploy was NOT rolled back and this build is promoted to production in the same run: treat hosted Bash as failing in production until the reason is read and cleared (the 2026-10-06 incident shape, #10445); if only the AF_UNIX variant fails the consequence applies only once the agent-sandbox-unix-deny flag is ON. The email has no row body: read the failure detail without SSH from the deploy-status field sdk_bash_smoke (reason carries the first sandbox error line) or the runbook's Query block. This incident auto-resolves after 10 quiet minutes; resolution does NOT mean the cause was fixed. Runbook: ${local.faithful_canary_sandbox_broken_runbook_url}"
+  incident_cause = "Report-only signal (the smoke does not gate the deploy): a canary build could not run two real wrapped Bash calls through the real Agent SDK, the shim and the production sandbox config (reason sdk_bash_smoke_failed). The deploy was NOT rolled back and this build is promoted to production in the same run: treat hosted Bash as failing in production until the reason is read and cleared (the 2026-10-06 incident shape, #10445); if only the AF_UNIX variant fails the consequence applies only once the agent-sandbox-unix-deny flag is ON. If the reason starts with shim_bypassed the meaning is different and worse: at least one hosted Bash call ran with its isolation OFF, so follow the runbook's section Rollback for a bypassed shim now (pause new sessions, then deploy the revert). The email has no row body: read the failure detail without SSH from the deploy-status field sdk_bash_smoke (reason carries the first sandbox error line) or the runbook's Query block. This incident auto-resolves after 10 quiet minutes; resolution does NOT mean the cause was fixed. Runbook: ${local.faithful_canary_sandbox_broken_runbook_url}"
   metadata = {
     runbook = local.faithful_canary_sandbox_broken_runbook_url
   }
@@ -2131,40 +2353,34 @@ resource "logtail_exploration_alert" "web_nic_guard_unpinned_url" {
 # greatest(toInt64(1) - toInt64(count(DISTINCT host_name)), 0) over the object-typed rows from the production host:
 # 0 = healthy, 1 = no object row in the window. The alert pages on `higher_than 0`, so an evaluator step that reads 0
 # now reads healthy instead of opening a false incident. The greatest/toInt64 form is kept on purpose although the
-# roster is one host: it is the egress_gw_probe_silent_sql form with the roster constant 1, the only inverted shape
-# whose canary fired (incident 1048213461); relay_probe_silent_sql uses another form with no canary of its own. No
-# GROUP BY: an aggregate without one always returns one row, so a fully dark window reads 1, not "no data". The
-# mechanism behind the stuck 0 stays INFERRED, not measured: neither the incident nor the alert object carries an
-# evaluated value.
+# roster is one host: it is the egress_gw_probe_silent_sql form with the roster constant 1, the inverted form
+# whose canaries opened an incident (egress 1048213461, this predicate's own 1054716397); relay_probe_silent_sql uses
+# another form with no canary of its own. No GROUP BY: an aggregate without one always returns one row, so a fully dark window
+# reads 1, not "no data". The mechanism behind the stuck 0 stays INFERRED, not measured: neither the incident nor the
+# alert object carries an evaluated value.
 #
-# THE CANARY (#12726, throwaway; tracker #12878). The canary pair below runs this exact query with only the host pin
-# swapped, by one replace() on the local, to a host no machine has. It is expected (predicted, until the apply +25 min
-# tracker read measures it) to read 1 on every evaluation and to open an incident that never recovers: the positive
-# evidence that the evaluator delivers a non-zero value for THIS predicate shape (the tag IN, the host pin and
-# JSONType), which the egress canary never exercised. If it never fires, the response is the egress rule: keep this
-# alert armed in the inverted shape, build the heartbeat poller (#12190) next, and rely on the LUKS key-probe deadman
-# meanwhile. Never revert, never guess a predicate. Its mirror issue is expected and must not be closed while the
-# canary lives.
-# RETIREMENT (CTO F2 amended, tracker #12878): the canary-removal PR opens at the FIRST of (i) the first tracker read
-# at or after apply +4 h showing the canary incident exists (it fired), (ii) the +25 min read showing the canary absent
-# while its alert has been live and unpaused for more than 20 min (the F3 response above), (iii) apply +24 h, whatever
-# the read shows. No production incident since the apply floor, 1051496324 resolved, this alert unpaused at
-# `higher_than 0` and object rows present gate CLOSING #12726 and #12878, not the removal. A canary incident that
-# recovered is a finding for #12190 that blocks closing #12726, not the retirement.
-# DELETION TRAP: the removal PR deletes the two canary blocks but KEEPS their two bare `-target=` lines in
-# apply-web-platform-infra.yml (and lists both addresses in the census INTENDED_DESTROYS) for its own destroying
-# apply, because a bare target on an address with no configuration is what plans the delete; the removal PR merges
-# with its standalone `[ack-destroy]` line, and after that apply a follow-up removes the lines and both
-# INTENDED_DESTROYS entries. The egress canary went the same way (#12268 kept the targets, #12306 removed them).
+# RETIRED CANARY (#12726, tracker #12878). A throwaway pair, `inngest_cutover_flip_silent_canary`, ran this exact query
+# with only the host pin swapped, by one replace() on the local, to a host no machine has. PR 12865 added it to the
+# config. Run 44427650696 (push of PR 12704) first applied it: its Terraform apply step succeeded
+# 2026-11-19T00:17:32Z-00:17:37Z, and the run went red later, at the deploy-status probe. The vendor alert `created_at` is
+# 2026-11-19T00:17:34Z; incident 1054716397 `started_at` 2026-11-19T00:14:59Z precedes it (cause unmeasured, consistent
+# with window back-dating). The incident was still open, `resolved_at` null, at the one read on 2026-11-30. INFERENCE:
+# the evaluator delivered a non-zero value for THIS predicate shape (the tag IN, the host pin and JSONType). The
+# discriminating control: the production alert was inverted in the same apply and had opened no incident at the one read
+# on 2026-11-30. One incident does not show continued evaluation. PR 13218 removed the pair from the config; its
+# push apply (run 46827849223, 2026-12-02) destroyed both objects, the vendor reads on #12878 found them absent, and
+# incident 1054716397 resolved at 2026-12-02T06:52:03Z. The cleanup PR removed the two bare `-target=` lines and
+# both census INTENDED_DESTROYS entries.
 #
 # FALSE-SILENCE RESIDUAL (accepted, CTO R2/R7). Under treat_as_zero an evaluator error or timeout also reads 0, which
-# this shape reads as healthy. Compensating controls, each scoped to what it sees: the canary (this predicate shape,
-# only while it lives; after its retirement this residual has no positive control); the LUKS key-probe deadman
-# (soleur-inngest-luks-key-probe-deadman-prd, about 26 h to fire) for arms 1 and 3, NOT for a Vector-only outage (its
-# feeder also counts the curl phone-home leg, which bypasses Vector) and unverified for arm 2; the server-probe
-# heartbeat (soleur-inngest-server-probe-prd) for a dark host; and the heartbeat poller (#12190) as the fallback. Also
-# not excluded (ADR-218 2026-11-05): partial visibility or lag of rows in the evaluator's window reads 1 under either
-# operator. Under this shape it would show as a NEW incident on healthy data; the response is the poller, not a revert.
+# this shape reads as healthy. There is no live positive control (the canary above is out of the config).
+# Compensating controls, each scoped to what it sees: the LUKS key-probe deadman
+# (soleur-inngest-luks-key-probe-deadman-prd, up to about 29 h to fire) for arms 1 and 3, NOT for a Vector-only outage (its
+# feeder also counts the curl phone-home leg, which bypasses Vector) and unverified for arm 2; and the server-probe
+# heartbeat (soleur-inngest-server-probe-prd) for a dark host. The fallback, the heartbeat poller (#12190), is not
+# built, and scoped to egress today. Also not excluded (ADR-218 2026-11-05): partial visibility or lag of rows in the
+# evaluator's window reads 1 under either operator. Under this shape it would show as a NEW incident on healthy data;
+# the response is the poller, not a revert.
 #
 # THIS ALERT HAS NO REPLACE-WINDOW SUPPRESSION AND WILL EMAIL DURING AN OWNER-AUTHORIZED
 # `apply_target=inngest-host-replace`: the host is legitimately dark from the destroy until the
@@ -2194,9 +2410,6 @@ locals {
       AND JSONExtractString(raw, 'host_name') = 'soleur-inngest-prd'
       AND JSONType(raw, 'message') = 'Object'
   SQL
-
-  # The canary (#12726, throwaway): the production query with ONLY the host pin swapped to a host no machine has.
-  inngest_cutover_flip_silent_canary_sql = replace(local.inngest_cutover_flip_silent_sql, "'soleur-inngest-prd'", "'soleur-inngest-canary-absent'")
 
   inngest_cutover_flip_silent_runbook_url = "https://github.com/jikig-ai/soleur/blob/main/knowledge-base/engineering/operations/runbooks/inngest-server.md#flip-token-split-adr-282-addendum-2026-10-30-9927-item-4"
 }
@@ -2249,63 +2462,6 @@ resource "logtail_exploration_alert" "inngest_cutover_flip_silent" {
   critical_alert = false
 
   incident_cause = "No JSON inngest-cutover-flip row arrived from the production Inngest host in 15+ min (the value is 1 when the production host sent no object row in the window, 0 when it did). The flip unit is not running to completion: a revoked, rotated-alone or invalid flip Doppler token fails it before the script starts, the boot-time flip-file write may have aborted, or Vector stopped shipping the tag. The LUKS key-continuity probe is silent with it. EXPECTED during an owner-authorized inngest-host-replace (the host is dark until the first noop row after boot), and then it clears on its own. Runbook: ${local.inngest_cutover_flip_silent_runbook_url}"
-  metadata = {
-    runbook = local.inngest_cutover_flip_silent_runbook_url
-  }
-
-  escalation_target {
-    policy_id = var.betterstack_paid_tier ? tonumber(betteruptime_policy.uptime[0].id) : null
-    team_name = var.betterstack_paid_tier ? null : "Your team"
-  }
-}
-
-# The throwaway canary for the alert above (#12726): the same query with only the host pin swapped (see THE CANARY
-# above). It is expected to fire and stay open. Its removal PR opens at the first of the apply +4 h tracker read
-# showing it fired, the +25 min read showing it absent after more than 20 min live and unpaused, or apply +24 h
-# (RETIREMENT above, tracker #12878); that PR keeps the two canary -target= lines (DELETION TRAP above).
-resource "logtail_exploration" "inngest_cutover_flip_silent_canary" {
-  name      = "soleur-inngest-cutover-flip-silent-canary-prd"
-  team_name = "Your team"
-
-  chart {
-    chart_type = "line_chart"
-  }
-
-  query {
-    query_type      = "sql_expression"
-    source_variable = "source"
-    sql_query       = replace(trimspace(local.inngest_cutover_flip_silent_canary_sql), "/\\s+/", " ")
-  }
-
-  variable {
-    name          = "source"
-    variable_type = "source"
-    values        = [local.vector_prd_source_id]
-  }
-}
-
-resource "logtail_exploration_alert" "inngest_cutover_flip_silent_canary" {
-  exploration_id = logtail_exploration.inngest_cutover_flip_silent_canary.id
-  name           = "soleur-inngest-cutover-flip-silent-canary-prd"
-
-  alert_type          = "threshold"
-  operator            = "higher_than"
-  value               = 0
-  check_period        = 300
-  query_period        = 900
-  confirmation_period = 0
-  recovery_period     = 900
-  on_missing_data     = "treat_as_zero"
-
-  paused = false
-
-  email          = true
-  push           = false
-  call           = false
-  sms            = false
-  critical_alert = false
-
-  incident_cause = "CANARY, expected to stay open; do not resolve or close its mirror issue (closing it files a fresh P1 at the next mirror run). Throwaway positive control for soleur-inngest-cutover-flip-silent-prd (#12726), NOT an outage: it runs that alert's query against a host no machine has, so it is expected to read 1 on every evaluation. Never firing = the evaluator cannot evaluate this predicate shape: keep the production alert armed and build the poller (#12190). Removal PR opens per tracker #12878 (first of: fired at the +4 h read, absent at +25 min after 20+ min live and unpaused, apply +24 h). Runbook: ${local.inngest_cutover_flip_silent_runbook_url}"
   metadata = {
     runbook = local.inngest_cutover_flip_silent_runbook_url
   }
@@ -2651,6 +2807,98 @@ resource "logtail_exploration_alert" "inngest_registry_empty" {
   incident_cause = "A serving dedicated Inngest host (server_active=active, http_code=200, uptime above 900 s) reports registry_fns that is not a positive integer: it owns no functions or cannot read its registry, so no step and no cron is planned. After an inngest-host-replace the public sdk_url poll (https://app.soleur.ai/api/inngest, #10538) may be failing. If Vector was down, the row arrived on the phone-home channel (shipper=cloud-init-phone-home, stage=inngest-server-probe-vector-down): decode its .detail. This alert does NOT detect a stale non-zero registry (#12742 adds that field). Runbook: ${local.inngest_registry_empty_runbook_url}"
   metadata = {
     runbook = local.inngest_registry_empty_runbook_url
+  }
+
+  escalation_target {
+    policy_id = var.betterstack_paid_tier ? tonumber(betteruptime_policy.uptime[0].id) : null
+    team_name = var.betterstack_paid_tier ? null : "Your team"
+  }
+}
+
+# ── #12585: a granted session's sandboxed network request was denied because its egress is degraded ───────────────
+# WHAT IT DETECTS. server/permission-callback.ts answers the Agent SDK's `SandboxNetworkAccess` request (a sandboxed
+# command dialing a host) and logs EVERY deny as one pino warn row: feature `cc-permissions`, op `sandbox-network-denied`,
+# msg `sandboxed network request denied`, with the extra keys `reason`, `granted` (a JSON boolean: the workspace's web
+# access grant), `matchedEntry` and `subagent`. This alert pages on the degraded case only: `granted` true AND reason
+# `not-entitled` (the grant is on but the session's egress forwarder failed to spawn) or `egress-not-running` (it died
+# mid-session). Normal count is about zero. Every other reason is expected volume and is read on demand: `not-entitled`
+# with granted false is the default posture, the host reasons are the model's own attempts, and `gateway-unverified` is
+# EVERY sandboxed request of an entitled session while the arm ships deny-all (plan row 6').
+#
+# ROW SHAPE: the agent_sandbox_bash_denial shape above (raw.CONTAINER_NAME `soleur-web-platform`, raw.message an OBJECT
+# with the extra keys at top level). `granted` is read with JSONExtractRaw so only the JSON boolean matches (live-probed
+# 2026-11-18: JSONExtractRaw gives `true` for a boolean and `"true"` for a string, while JSONExtractString gives `true`
+# for both). NO host_name conjunct: the signal belongs to every web host. Live-probed 2026-11-18 over the hot window: the
+# predicate runs and counts 0 while the container population counted 682; no row of this op exists before the deploy, so
+# its first real hit is the positive control, and the drift guard evaluates the predicate on fixture rows.
+#
+# Paging semantics are agent_sandbox_bash_denial's (ADR-218): one matching row in the 5-min window alerts, treat_as_zero
+# so the open incident observes recovery; on the free tier the channel is team email only.
+# Both -target= lines are enforced by apps/web-platform/test/infra/sandbox-network-denied-alert.test.sh.
+locals {
+  sandbox_network_degraded_sql = <<-SQL
+    SELECT {{time}} AS time, count(*) AS value
+    FROM {{source}}
+    WHERE time BETWEEN {{start_time}} AND {{end_time}}
+      AND JSONExtractString(raw, 'CONTAINER_NAME') = 'soleur-web-platform'
+      AND JSONExtractString(raw, 'message', 'feature') = 'cc-permissions'
+      AND JSONExtractString(raw, 'message', 'op') = 'sandbox-network-denied'
+      AND JSONExtractRaw(raw, 'message', 'granted') = 'true'
+      AND JSONExtractString(raw, 'message', 'reason') IN ('not-entitled', 'egress-not-running')
+    GROUP BY time
+  SQL
+
+  sandbox_network_degraded_runbook_url = "https://github.com/jikig-ai/soleur/blob/main/knowledge-base/engineering/operations/runbooks/betterstack-log-query.md#standing-alarms-over-this-source-log-content-recurrence-alarms"
+}
+
+resource "logtail_exploration" "sandbox_network_degraded" {
+  name      = "soleur-sandbox-network-degraded-prd"
+  team_name = "Your team"
+
+  chart {
+    chart_type = "line_chart"
+  }
+
+  query {
+    query_type      = "sql_expression"
+    source_variable = "source"
+    # Single-line at the resource site, for the same perpetual-diff reason as the siblings above.
+    sql_query = replace(trimspace(local.sandbox_network_degraded_sql), "/\\s+/", " ")
+  }
+
+  variable {
+    name          = "source"
+    variable_type = "source"
+    values        = [local.vector_prd_source_id]
+  }
+}
+
+resource "logtail_exploration_alert" "sandbox_network_degraded" {
+  exploration_id = logtail_exploration.sandbox_network_degraded.id
+  name           = "soleur-sandbox-network-degraded-prd"
+
+  # agent_sandbox_bash_denial's values: one row alerts within about a minute, the 5-min window holds ONE incident
+  # across a burst, and 10 quiet minutes auto-resolve it.
+  alert_type          = "threshold"
+  operator            = "higher_than"
+  value               = 0
+  check_period        = 60
+  query_period        = 300
+  confirmation_period = 0
+  recovery_period     = 600
+  on_missing_data     = "treat_as_zero"
+
+  paused = false
+
+  email          = true
+  push           = false
+  call           = false
+  sms            = false
+  critical_alert = false
+
+  incident_cause = "A workspace with web access turned on ran an agent session whose egress forwarder was not running (reason not-entitled: the forwarder failed to spawn; reason egress-not-running: it died mid-session), so the session has no working web egress. The row is the app container's op=sandbox-network-denied pino warn line with granted=true; it carries only the reason, granted, matchedEntry and subagent, never the host. Correlate with feature=cc-dispatcher op=web-egress-forwarder-spawn and feature=egress-forwarder rows in the same window via the runbook Query block, without SSH. This incident auto-resolves after 10 quiet minutes; resolution does NOT mean the cause was fixed. Runbook: ${local.sandbox_network_degraded_runbook_url}"
+  metadata = {
+    runbook = local.sandbox_network_degraded_runbook_url
   }
 
   escalation_target {

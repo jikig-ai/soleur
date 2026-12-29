@@ -28,6 +28,8 @@ const { mockRpc, mockEngine, mockStartAttemptError, mockDispatchSoleurGo } = vi.
     name === "bind_agent_engine_run"
       ? {
           data: {
+            // The RPC returns the agent_engine_runs row itself (RETURNING *). Its `binding` column exists since
+            // migration 210 and is null for a Claude run.
             id: "engine-run-1",
             workspace_id: String(args?.p_workspace_id ?? "ws-mock-workspace-1"),
             execution_kind: "conversation",
@@ -37,6 +39,7 @@ const { mockRpc, mockEngine, mockStartAttemptError, mockDispatchSoleurGo } = vi.
             auth_mode_generation: 0,
             adapter_version: mockEngine.id === "codex" ? "codex-v1" : "claude-code-v1",
             created_at: "2026-09-30T00:00:00Z",
+            binding: null,
           },
           error: null,
         }
@@ -313,6 +316,7 @@ vi.mock("@/server/agent-session-registry", async (importOriginal) => {
   };
 });
 
+import { captureException } from "@sentry/nextjs";
 import { handleMessage, sessions, type ClientSession } from "@/server/ws-handler";
 
 /** Create a fake WS that captures sent messages. */
@@ -519,6 +523,25 @@ describe("deferred conversation creation", () => {
     expect(sent.some((message: any) => message.type === "error")).toBe(true);
     expect(sent.some((message: any) => message.type === "stream")).toBe(false);
     expect((await import("@/server/agent-runner")).sendUserMessage).not.toHaveBeenCalled();
+  });
+
+  it("refuses a new chat whose workspace default has no WebSocket dispatcher", async () => {
+    const { session, sent } = createMockSession();
+    sessions.set("user-1", session);
+    await handleMessage("user-1", JSON.stringify({ type: "start_session" }));
+    mockEngine.id = "opencode";
+
+    await handleMessage("user-1", JSON.stringify({ type: "chat", content: "Set up Stripe webhooks" }));
+
+    expect(mockRpc).toHaveBeenCalledWith("bind_agent_engine_run", expect.anything());
+    expect(sent.some((m: any) => m.type === "error")).toBe(true);
+    // The logger may also mirror the same error with separate Sentry tags.
+    const direct = vi.mocked(captureException).mock.calls.filter((args) => args.length === 1);
+    expect(direct).toEqual([[expect.objectContaining({ code: "engine_dispatch_required" })]]);
+    expect(session.conversationId).toBeUndefined();
+    expect(mockDispatchSoleurGo).not.toHaveBeenCalled();
+    expect((await import("@/server/agent-runner")).sendUserMessage).not.toHaveBeenCalled();
+    expect(mockRpc).not.toHaveBeenCalledWith("start_agent_engine_attempt", expect.anything());
   });
 
   it("chat with only @-mention does not create conversation", async () => {

@@ -94,8 +94,8 @@ mkcorpus() {
   mkdir -p "$d/apps/cla-evidence/roster" || return 2
   ccla_fixture "$d" '| (none yet) | | | | | | |' '{"schema_version":"1.0","organizations":[]}' || return 2
 
-  # The three other register files the token scan requires.
-  for f in article-30-register article-30-2-register compliance-posture; do
+  # The four other register files the token scan requires.
+  for f in article-30-register article-30-2-register compliance-posture customer-dpa-register; do
     printf -- '---\ntitle: "synthetic %s"\n---\n\nNo markers here.\n' "$f" \
       > "$d/knowledge-base/legal/$f.md" || return 2
   done
@@ -653,11 +653,11 @@ fi
 # new lines left the suite 44/44 green. Fixture a marker into the new member so
 # the generic scans actually see it.
 D="$(mkcorpus)" || exit 2
-_n_before="$( ( cd "$D" && bash scripts/lint-legal-registers.sh 2>&1 || true ) | grep -c 'registers=5' )"
+_n_before="$( ( cd "$D" && bash scripts/lint-legal-registers.sh 2>&1 || true ) | grep -c 'registers=6' )"
 if [[ "$_n_before" -ge 1 ]]; then
-  pass "(f) ccla-register.md is inside REGISTER_FILES (the scan reports 5 registers, not 4)"
+  pass "(f) ccla-register.md and customer-dpa-register.md are inside REGISTER_FILES (the scan reports 6 registers)"
 else
-  fail "(f) ccla-register.md is not being scanned as a register -- the REGISTER_FILES addition is unsampled"
+  fail "(f) REGISTER_FILES count mismatch (expected registers=6)"
 fi
 
 echo "passed: $((checks - fails)) failed: $fails total: $checks"
@@ -681,6 +681,20 @@ grep -q 'TODO decide' "$D/knowledge-base/legal/ccla-register.md" \
   || fail "TD7 control: the marker was not written — the arm below would be vacuous"
 reject_because "TD7 a marker in the CCLA register is caught by the (a) token scan (the file IS scanned)" "$D" \
   "unresolved marker in knowledge-base/legal/ccla-register.md"
+
+D="$(mkcorpus)" || exit 2
+python3 - "$D/knowledge-base/legal/customer-dpa-register.md" <<'PYEOF'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+assert "No markers here." in s
+open(p, "w").write(s.replace("No markers here.", "TODO decide customer DPA notice"))
+PYEOF
+grep -q 'TODO decide' "$D/knowledge-base/legal/customer-dpa-register.md" \
+  && pass "TD7 control: the marker landed in the sandbox customer DPA register" \
+  || fail "TD7 control: the marker was not written — the arm below would be vacuous"
+reject_because "TD7 a marker in the customer DPA register is caught by the (a) token scan (the file IS scanned)" "$D" \
+  "unresolved marker in knowledge-base/legal/customer-dpa-register.md"
 
 # --- DI-F7: two counterparties cannot have executed the same bytes -----------
 # `--instrument-file` closes transcription error and cannot close SELECTION
@@ -707,7 +721,7 @@ reject_because "DI-F7 two coverage-map rows sharing one executed-instrument hash
   "share an executed-instrument hash"
 
 # Floor history: 34 -> 55 (block (f) join arms, the review-driven fail-closed arms, the reason-substring conversion, TD7 and DI-F7, #7909), 55 -> 59 (the four multi-source canonical-cell arms, #11294), 59 -> 61 (the labeled/unlabeled second-span pair, #11294 review). The assignment below stays comment-free: guard-vacuity-floor's backward widening rejects assignment lines containing `;`, so a semicolon in a trailing comment would unbind this threshold and score the floor CONSTRUCTION.
-MIN_ASSERTIONS=61
+MIN_ASSERTIONS=63
 if [[ $checks -lt $MIN_ASSERTIONS ]]; then
   printf '::error::lint-legal-registers.test.sh: only %d assertion(s) ran, expected >= %d\n' \
     "$checks" "$MIN_ASSERTIONS" >&2

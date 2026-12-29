@@ -62,7 +62,7 @@ vi.mock("@/server/worktree-config-seed", () => ({ seedWorktreeConfig: vi.fn() })
 vi.mock("@/server/workspace-permission-lock", () => ({
   withWorkspacePermissionLock: (_p: string, fn: () => Promise<unknown>) => fn(),
 }));
-vi.mock("@/server/workspace-repo-mirror", () => ({ writeRepoColsToWorkspace: vi.fn() }));
+vi.mock("@/server/workspace-repo-mirror", () => ({ writeRepoColsToWorkspace: vi.fn(), writeKbSyncHeldCols: vi.fn() }));
 vi.mock("@/server/resolve-installation-id", () => ({ resolveInstallationId: async () => null }));
 vi.mock("@/server/github-app", () => ({
   generateInstallationToken: async () => `ghs_${"a".repeat(36)}`,
@@ -92,6 +92,7 @@ vi.mock("@/server/host-git", async (importOriginal) => {
   };
 });
 
+import { kbPullWriter } from "@/server/connected-repo-git";
 import { syncPush } from "@/server/session-sync";
 import { ensureWorkspaceRepoCloned, __setGraftForTests } from "@/server/ensure-workspace-repo";
 import { gitWithInstallationAuth, gitWithPrivateKeyAuth, KEY_AUTH_ALLOW_PROTOCOL, LEGACY_ALLOW_PROTOCOL } from "@/server/git-auth";
@@ -100,7 +101,7 @@ import { assertNoUrlRewrite, GitDataUrlRewriteError } from "@/server/git-data-ur
 import { ensureGitDataRemote } from "@/server/git-data-replication";
 import { checkpointInflightWork, checkpointRefName } from "@/server/inflight-checkpoint";
 import { gitDataFetchRefspecs } from "@/server/git-data-client";
-import { gitDataPushRefspecs } from "@/server/git-data-replication";
+import { fixtureStorePushRefspecs } from "./helpers/git-data-real-git-fixture";
 
 useSharedFixtureEnv(gitFixtureEnv);
 
@@ -223,7 +224,7 @@ const overlayDriver: Driver = {
     w.git(user, "add", "--", "b.txt");
     w.git(user, "commit", "-q", "-m", "user");
     const storeTip = w.git(user, "rev-parse", "HEAD");
-    w.git(user, "push", "-q", "--force", `file://${store}`, gitDataPushRefspecs(H.WT).heads);
+    w.git(user, "push", "-q", "--force", `file://${store}`, fixtureStorePushRefspecs(H.WT).heads);
     const ws = join(w.root, "workspaces", WS_ID);
     mkdirSync(join(w.root, "workspaces"));
     H.fetchImpl = async ({ workspacePath }) => {
@@ -336,7 +337,51 @@ const checkpointDriver: Driver = {
   },
 };
 
-const DRIVERS: Driver[] = [syncPushDriver, overlayDriver, keyAuthPushDriver, legacyPullDriver, checkpointDriver];
+/**
+ * #12718 (D25(2), D26(2)): the session-start pull's ONE workspace git verb that is new, the pinned `merge` of the verified
+ * tip (the fetch and every object read run in the isolated directory, not the workspace; the hand-over and the tracking
+ * ref are the push writer's verbs, covered by syncPush). The workspace and the target diverge, so the merge writes a
+ * commit (hooks, signing and the reference transaction all get their chance to fire).
+ */
+const pullMergeDriver: Driver = {
+  id: "session-sync syncPull merge (kbPullWriter)",
+  closable: [
+    "fsmonitor-in-git-config",
+    "fsmonitor-in-config-worktree",
+    "hook-pre-commit",
+    "hook-reference-transaction",
+    "signing-program",
+    "core-worktree-foreign",
+  ],
+  residual: ["filter-via-git-config", "filter-via-info-attributes"],
+  refused: ["fsmonitor-via-commondir", "filter-via-commondir"],
+  refusedCheck(c) {
+    expect(w.git(c.ws, "-c", "core.fsmonitor=false", "rev-list", "--count", "HEAD")).toBe("2");
+  },
+  async prepare() {
+    const { ws, upstream } = newWorkspace(w);
+    w.git(ws, "checkout", "-q", "-b", "up");
+    writeFileSync(join(ws, "knowledge-base", "up.md"), "up\n");
+    w.git(ws, "add", "--", "knowledge-base/up.md");
+    w.git(ws, "commit", "-q", "-m", "upstream moves");
+    const storeTip = w.git(ws, "rev-parse", "HEAD");
+    w.git(ws, "checkout", "-q", "main");
+    w.git(ws, "branch", "-q", "-D", "up");
+    writeFileSync(join(ws, "knowledge-base", "local.md"), "local\n");
+    w.git(ws, "add", "--", "knowledge-base/local.md");
+    w.git(ws, "commit", "-q", "-m", "local moves");
+    return { ws, upstream, storeTip };
+  },
+  async run(c) {
+    c.note = await kbPullWriter(c.ws).merge(c.storeTip as string);
+  },
+  verify(c) {
+    expect(c.note).toBe("clean");
+    expect(w.git(c.ws, "-c", "core.fsmonitor=false", "log", "-1", "--format=%P|%s")).toMatch(/^[0-9a-f]{40} [0-9a-f]{40}\|Soleur: merge GitHub before session$/);
+  },
+};
+
+const DRIVERS: Driver[] = [syncPushDriver, overlayDriver, keyAuthPushDriver, legacyPullDriver, checkpointDriver, pullMergeDriver];
 
 let currentPlanters: Planter[] = [];
 
@@ -751,10 +796,12 @@ describe("a .git naming another tenant's repository (gitfile, symlink, commondir
       H.reportSilentFallback.mockClear();
       await syncPush(USER, ws, {} as never, WS_ID).catch(() => {});
       canaryCheckedRuns++;
-      // the refusal is REPORTED once (reason only), not swallowed as "no remote"
+      // the refusal is REPORTED once (reason only in message, closed detail in extra), not swallowed as "no remote"
       const refused = H.reportSilentFallback.mock.calls.filter(([, ctx]) => (ctx as { op?: string }).op === "git-refused");
       expect(refused, `a refused ${name} workspace was not reported`).toHaveLength(1);
       expect((refused[0][0] as Error).message).toBe("session-sync refused: git-dir-shape");
+      const expectedDetail = name === "gitfile" ? "not-dir" : name === "commondir" ? "redirect-commondir" : "symlink";
+      expect((refused[0][1] as { extra?: { detail?: string } }).extra?.detail).toBe(expectedDetail);
       expect(w.git(foreign.ws, "-c", "core.fsmonitor=false", "rev-list", "--all", "--count")).toBe(before);
       expect(w.git(foreign.ws, "-c", "core.fsmonitor=false", "count-objects", "-v")).toBe(objectsBefore);
       expect(refsSnapshot(foreign.ws)).toBe(refsBefore);
@@ -775,6 +822,60 @@ describe("the auto-commit Sentry mirror carries a classified failure, never the 
     expect(reported.message).not.toContain("note.md");
     expect(reported.message).not.toContain(ws);
     expect(JSON.stringify(calls[0][1])).not.toContain(ws);
+  });
+
+  it("auto-commit refusal on a mid-turn commondir reports op auto-commit-push with closed extra.detail (#13347)", async () => {
+    const { ws } = newWorkspace(w);
+    dirty(ws);
+    // Let hasRemote + readStatus succeed on the clean repo, then plant commondir right before `git add`
+    // so autoCommit's own catch (session-sync.ts) handles HostGitRefusedError and propagates extra.detail.
+    const connectedRepo = await import("@/server/connected-repo-git");
+    const origRun = connectedRepo.runConnectedRepoGitAsync;
+    const { HostGitRefusedError } = await import("@/server/host-git");
+    const spy = vi.spyOn(connectedRepo, "runConnectedRepoGitAsync").mockImplementation(async (argv, opts) => {
+      if (argv[0] === "add") {
+        throw new HostGitRefusedError("git-dir-shape", "redirect-commondir");
+      }
+      return origRun(argv, opts);
+    });
+    try {
+      await syncPush(USER, ws, {} as never, WS_ID).catch(() => {});
+    } finally {
+      spy.mockRestore();
+    }
+    const calls = H.reportSilentFallback.mock.calls.filter(([, ctx]) => (ctx as { op?: string }).op === "auto-commit-push");
+    expect(calls).toHaveLength(1);
+    expect((calls[0][0] as Error).message).toBe("auto-commit-push refused: git-dir-shape");
+    expect((calls[0][1] as { extra?: { detail?: string } }).extra?.detail).toBe("redirect-commondir");
+  });
+});
+
+describe("post-SDK bwrap .git layout passes real-git host consumers (#13347)", () => {
+  function plantSdkLayout(ws: string): void {
+    mkdirSync(join(ws, ".git", "branches"), { recursive: true });
+    mkdirSync(join(ws, ".git", "remotes"), { recursive: true });
+    mkdirSync(join(ws, ".git", "info", ".claude-sandbox-noreplace"), { recursive: true });
+    mkdirSync(join(ws, ".git", "objects", "info", ".claude-sandbox-noreplace"), { recursive: true });
+    mkdirSync(join(ws, ".git", "objects", "info", "commit-graphs", ".claude-sandbox-noreplace"), { recursive: true });
+    writeFileSync(join(ws, ".git", "config.worktree"), "", { mode: 0o644 });
+    writeFileSync(join(ws, ".git", "objects", "info", "alternates"), "", { mode: 0o644 });
+  }
+
+  it("ensureGitDataRemote, checkpointInflightWork, and syncPush succeed on a workspace carrying CLI 2.1.321 bwrap artifacts", async () => {
+    const { ws } = newWorkspace(w);
+    dirty(ws);
+    plantSdkLayout(ws);
+
+    expect(() => ensureGitDataRemote(ws, WS_ID)).not.toThrow();
+    expect(w.git(ws, "remote", "get-url", "git-data")).toContain(WS_ID);
+
+    await checkpointInflightWork(ws, CONV, USER);
+    expect(w.git(ws, "rev-parse", "--verify", checkpointRefName(CONV))).toMatch(/^[0-9a-f]{40}$/);
+
+    await syncPush(USER, ws, {} as never, WS_ID);
+    expect(w.git(ws, "log", "-1", "--format=%s")).toBe("Auto-commit after session");
+    const refused = H.reportSilentFallback.mock.calls.filter(([, ctx]) => (ctx as { op?: string }).op === "git-refused");
+    expect(refused).toHaveLength(0);
   });
 });
 
@@ -861,11 +962,15 @@ describe("census: every host-side git exec site is classified (consistency with 
   // The census proves the classification table agrees with the source IN THE SAME COMMIT; a diff can edit both. The
   // behavioural rows above are the integrity half. A sixth in-scope site in any file reddens the unclassified check.
   const SERVER = join(__dirname, "..", "server");
-  const IN_SCOPE = ["session-sync.ts", "ensure-workspace-repo.ts", "git-data-replication.ts", "git-auth.ts", "inflight-checkpoint.ts", "context-queries-hook.ts", "workspace.ts", "git-data-url-guard.ts", "worktree-config-seed.ts"];
+  // ensure-workspace-repo.ts left this list with #12600 D21: it now reaches host git only through workspace-local-git.ts
+  // (the runner twin is merged), pinned by the row below. session-sync.ts left it with the review's Phase 0: its wrapper
+  // (`runConnectedRepoGit`) moved verbatim to connected-repo-git.ts, and session-sync now has no exec site (row below).
+  const IN_SCOPE = ["connected-repo-git.ts", "git-data-replication.ts", "git-auth.ts", "inflight-checkpoint.ts", "context-queries-hook.ts", "workspace.ts", "git-data-url-guard.ts", "worktree-config-seed.ts", "workspace-local-git.ts"];
   const CENSUS_ONLY: Record<string, string> = {
     "compound-promote-create-gates.ts": "own scrubbed env + hardening (the model for the helper); async closed-evidence",
     "git-config-atomic.ts": "census-only: atomic config writes; executes host git on an agent-authored `.git` without the shared hardening, and its write follows a gitfile or commondir redirect (read from source, not measured)",
     "git-worktree-validity.ts": "census-only: own minimal env, rev-parse probe; a redirect only changes its verdict",
+    "git-isolated-local.ts": "census-only: token-free local git in the server-created isolated GIT_DIR (HARDENED_GIT_ARGS + buildIsolatedGitEnv, cwd = the isolated dir); never runs against the workspace `.git`, reads its object store only as the validated alternate (#12600)",
     "push-branch.ts": "census-only: the file holds the operator-held isolated-GIT_DIR push; its direct `cat-file` / `config user.*` calls run unhardened (writes follow a redirect, read from source, not measured)",
   };
   // Cron handlers: classified PER FILE (a new file here is an unclassified hit, not covered by a directory exemption).
@@ -928,6 +1033,23 @@ describe("census: every host-side git exec site is classified (consistency with 
         expect(call, `${rel}: a git exec passes the server environment: ${call.slice(0, 80)}`).not.toMatch(/process\.env/);
       }
     }
+  });
+
+  it("ensure-workspace-repo.ts runs its overlay git through runWorkspaceLocalGit, with no exec site of its own (D21)", () => {
+    const src = code(join(SERVER, "ensure-workspace-repo.ts"));
+    expect(src.match(GIT_EXEC) ?? []).toEqual([]);
+    expect(src).not.toMatch(/\bexecFile\b/);
+    expect(src).toMatch(/import \{[^}]*\brunWorkspaceLocalGit\b[^}]*\} from "@\/server\/workspace-local-git"/);
+    // the default overlay runner is the shared one (the test seam replaces it only in tests)
+    expect(src).toMatch(/const realLocalGit: LocalGitFn = async \(args, cwd\) => \(\{\s*stdout: \(await runWorkspaceLocalGit\(args, \{ cwd, timeout: 30_000 \}\)\)\.toString\(\),?\s*\}\);/);
+  });
+
+  it("session-sync.ts runs its workspace git through connected-repo-git.ts, with no exec site of its own (Phase 0)", () => {
+    const src = code(join(SERVER, "session-sync.ts"));
+    expect(src.match(GIT_EXEC) ?? []).toEqual([]);
+    expect(src).not.toMatch(/\bexecFile(Sync)?\b|\bhostGitInvocation\(/);
+    // D38(1): the one runner is now the async `runConnectedRepoGitAsync` (the sync one is gone)
+    expect(src).toMatch(/import \{[^}]*\brunConnectedRepoGitAsync\b[^}]*\} from "\.\/connected-repo-git"/);
   });
 
   it("production call sites pass only the three allowProtocol constants, each with its pinned value", () => {

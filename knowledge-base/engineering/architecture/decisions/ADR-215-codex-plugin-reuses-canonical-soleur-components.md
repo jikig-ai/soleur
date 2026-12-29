@@ -56,3 +56,31 @@ The native smoke test checks the installed cache, not just source JSON.
 It caught a real failure: a single custom skill root hid the canonical skills.
 All 98 skills and six bundled hooks are discoverable with both roots declared.
 This verifies discovery, not completion of all 95 workflows.
+
+## Amendment 2026-12-14 — isolate the Codex hook package
+
+[Codex checks the contents of the entire plugin that owns a hook](https://github.com/openai/codex/blob/rust-v0.177.4/codex-rs/hooks/src/engine/plugin_trust.rs).
+On the original install a change to a skill or a test invalidated all hook
+approvals. A commit pin would also stop useful updates.
+
+The `codex-marketplace` branch is built from the canonical tree on `main`.
+The generated `soleur-codex` marketplace contains two versionless packages.
+`soleur` retains the skill namespace, agent definitions and MCP bindings.
+`soleur-hooks` owns the registrations, executable dependencies and injected
+startup instructions. Keep helper dependencies in the builder's runtime list.
+The approved bootstrap locates the sibling skills directory without sourcing
+code or loading instructions from it. The original marketplace remains
+available to existing users and to test a checkout.
+
+The [verification workflow](../../../../.github/workflows/codex-marketplace.yml)
+exercises a real Codex installation on the baseline and latest stable CLI
+without model requests or publication credentials. On main, a separate job
+rebuilds the package, checks the tested Git tree ID, and fast-forwards the
+distribution branch. A failed verification leaves the previous build in place.
+The generated branch has its own history. Each commit identifies its source
+revision on main.
+
+The [migration](../../codex-onboarding.md#migrate-an-existing-installation)
+retains the old installation while the user reviews the new plugin identity.
+Only Codex grants hook trust. A checksum on the skills side detects partially
+refreshed pairs even if the old package still has valid approvals.

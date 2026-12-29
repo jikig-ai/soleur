@@ -108,6 +108,12 @@ reference for the rule table; this section records the decisions and why.
   repository's own sessions already defer a plain `terraform apply` through `prod-write-defer-gate.sh`, so the drop costs nothing here.
 - **D3 — Ask versus deny.** `deny` only where no legitimate use exists (delete of `/`, home or an ancestor); everything else `ask`.
   `ask` is never an implicit allow in any measured mode (Measurements).
+  **Amended 2026-12-06** (see "Addendum 2026-12-06" below; CPO sign-off 2026-12-06 on the plan's three conditions (decision-challenges, Product sign-off); CPO re-check 2026-12-07 on conditions 1 and 3 (approved with conditions A and B, applied); a further narrow re-check of A and 1 on the fix-round tail, 2026-12-07, approved with conditions, applied): a second, different `deny`. A lexer-path check
+  that stopped ONLY because a wall clock ran out (`DEADLINE_S`, or the lexer's own 2 s alarm), with nothing matched in what was read,
+  denies under the new rule id `bound-deadline`: the command was not judged, and the agent is told to send it again once, then split
+  it, then report the task as blocked. A person at the prompt can no longer approve that case. A check process that failed while
+  resolving a path (the path walk, or the home lookup when HOME is unset) also denies `bound-deadline`, with its own sentence, unless a
+  deny was found; it overrides an ask-rule match, since the command was not fully checked.
 - **D4 — What the person and the agent see.** The reason names the rule id, quotes the matched simple command (truncated at 200
   characters) and tells the agent to stop and tell the person, to end and report blocked when no person is available rather than
   retry or rephrase, and names the two human routes (run it in their own terminal, or start the session with the kill switch) plus an
@@ -128,6 +134,9 @@ reference for the rule table; this section records the decisions and why.
   hit, exit 0 on a miss) because that harness has no `ask` (the `.openhands` mirror was retired by [ADR-245](./ADR-245-retire-openhands-gemini-ports-and-prove-codex-devin-discovery-in-ci.md); ADR-165's status note keeps its reasoning as precedent, so it is cited here as history). W2 takes the second shape with the first's verb: the harness has `ask`,
   a customer machine may lack `jq` for a reason other than an attacker, and `ask` puts a person in the loop without bricking a
   session whose repair is itself a Bash call.
+  **Amended 2026-12-06** (see "Addendum 2026-12-06" below): a lexer bound trip still asks for depth, budget and crash; the lexer's 2 s
+  alarm, and the hook's own `DEADLINE_S` clock with no cap tripped and nothing matched, deny `bound-deadline` instead. The degraded
+  (`jq`- or `perl`-less) scans keep their `bound` ask on every trip, the clock included: they never deny on a dependency failure.
 - **D7 — Mechanism.** The Perl lexer's marked spans (three, `BEGIN SHARED-LEXER` to `END SHARED-LEXER`) are byte-identical to the same
   spans in `.claude/hooks/lib/filing-shape.pl`; `shell-argv-parity.test.sh` enforces identity, a span count and a minimum span size.
   `process_command` is replaced by a per-simple-command argv record that carries each word's quoted and expanded flags (so `'~'` is not
@@ -242,6 +251,10 @@ ask-as-block.
 > (ADR-033 and ADR-093 amendments 2026-11-17). The guard and its disposition are unchanged;
 > `plugin-pretooluse-hooks-web-parity.test.ts` now counts `loadPlugin: true` callers.
 
+> **Amended 2026-12-06:** a clock-only trip on a command where nothing matched is no longer one of the asks that block a cron: it
+> is a `bound-deadline` deny the agent can act on (send it again once, split it, or report the task blocked). A cap trip, a match
+> followed by a clock trip and the degraded scans still ask (see Residuals).
+
 ## Consequences
 
 - A customer running the plugin gets a human confirmation (or, for the home-directory delete, a block) before the agent runs an
@@ -263,12 +276,17 @@ ask-as-block.
 - **A raw-scan miss with `jq` missing is an allow.** An implicit allow in the hook's own failure paths (a miss in the decoded scan with
   `perl` missing is the same), stated and tested. It has the shape of the raw-scan-miss residual ADR-165 accepted for its retired
   `.openhands` row.
-- **A hook killed at the harness's 10 s timeout is an implicit allow too.** The caps (256 KiB envelope, 4096 bytes a word, 128 path
+- **A hook killed at the harness's 30 s timeout is an implicit allow too.** (The timeout was 10 s until 2026-12-07; it was raised to
+  30 s so that a hook starved by a busy machine still reaches its own decision, which the 9 s cap on the judge extension makes much
+  more likely.) The caps (256 KiB envelope, 4096 bytes a word, 128 path
   components, 2000 records, 20000 words, 16 KiB a degraded segment and 64 KiB of them in all) and the 6 s deadline exist to keep every
   path inside it, and they hold on every shape the reviews measured. They do not hold by construction: a loaded machine can push a
-  path of several seconds past the deadline into a `bound` ask (never an allow), and a stall inside one bash expansion is not
-  interruptible. Round 2 found three shapes that ran past 10 s and closed them (a long word, a comment-only command of tens of
+  path of several seconds past the deadline into a `bound-deadline` deny (since 2026-12-06; a `bound` ask when a cap also tripped or
+  in a degraded scan; never an allow), and a stall inside one bash expansion is not
+  interruptible. Round 2 found three shapes that ran past the harness timeout (10 s at the time) and closed them (a long word, a comment-only command of tens of
   thousands of lines, two near-cap degraded segments).
+- **On OpenCode the adapter kills every guard at 12 s** (plugin.ts GUARD_TIMEOUT_MS); a timeout there is a fail-closed deny with
+  installer advice, not a resend-once deny, so D3's 30 s reasoning applies to Claude Code and Antigravity only (#13668).
 - **A chdir wrapper around a shell or `eval` makes the directory unresolved after it** (`env -C /tmp bash -c 'rm -rf ./x'` asks): the
   lexer makes the inner string a record of its own, and the guard cannot place that record in the wrapper's directory. An over-ask,
   never an under-ask.
@@ -283,6 +301,21 @@ ask-as-block.
   outside the table, strings run later, stdin-fed shells, expansions it cannot read, other tools); D2 above adds the product-level
   items. Each was considered and left out; none is hidden.
 - **Seatbelt, not boundary:** the settings-env route to the kill switch and everything in D2.
+- **The `bound-deadline` resend runs under the same load (2026-12-06).** The tail asks the agent to send the command again once; that
+  call can meet the harness's 30 s kill as the first did, and a killed hook is not a decision (the 30 s residual above). The "once" is
+  advisory: the hook keeps no state, so an agent that ignores it keeps resending, and each resend is refused the same way.
+- **A clock trip between a rank-1 and a rank-2 command asks (2026-12-06).** `terraform destroy; rm -rf ~` whose clock runs out after
+  the first command was read asks `infra-destroy` with the bound sentence instead of denying, as any load trip does; the test seam
+  `SOLEUR_DESTRUCTIVE_GUARD_TEST_TRIP_AT_RECORD` makes that shape deterministic for the suite.
+- **Two timeout denies in a review seat (2026-12-07).** Inside a review agent, `review-seat-guard.sh` (6 s) and this guard can both
+  deny one call on a timeout; the call is refused either way, and splitting satisfies both instructions, so the cost is at most one
+  wasted resend.
+- **What still stalls an unattended run (2026-12-06, #13233).** An ask nobody can answer blocks a headless run until someone
+  approves it. Still asks after this change: a cap trip (alone or followed by a clock trip), a rank-1 match followed by a clock trip,
+  and the degraded scans' clock trip; also every other ask class (#13233's scope).
+- **The test seams are settable through the harness environment (2026-12-06).** `SOLEUR_DESTRUCTIVE_GUARD_TEST_DEADLINE_S` and
+  `..._TRIP_AT_RECORD` can be set from a settings `env` block like the kill switch (D5), which turns the guard off entirely; the seams
+  can only make a trip happen earlier, and the reason names an active seam and the fix.
 
 ## Post-review hardening (2026-10-07)
 
@@ -582,3 +615,123 @@ customer's machine and changes no register row.
 - `scripts/verify-agent-security-slice1.sh`: the registration and a functional probe of the three canonical decisions, run from a
   temp HOME and cwd; `scripts/verify-agent-security-slice1.test.sh` drives copies of the plugin hooks through the probe's seam and
   turns it red for a non-Bash matcher, an unregistered hook, a silent hook, a hook that asks for `ls` and a missing `jq` or `perl`.
+
+## Addendum 2026-12-06 — clock-only trips deny (bound-deadline): amends D3 and D6
+
+**Why.** Under host load (load average 44) the guard's 6 s wall clock ran out on a read-only `gh run view` poll loop, and the
+`bound` ask it produced stalled an unattended run for 24.7 h of a 35 h run: an ask waits for a person, and its "split it into
+smaller commands" hint reaches the person, not the agent. The command was never judged destructive; the machine was busy.
+
+**Decision.** On the lexer path, a check that stopped ONLY because a wall clock ran out, with nothing matched in what was read,
+is a `deny` under the new rule id `bound-deadline`. The wall clocks are the hook's `DEADLINE_S` (every clock site: the frame loop
+and the per-record read check, the judging loop, one command, the targets of `rm`, the git options loop and the three `git push` loops, and the lexer-empty
+text scan) and the Perl lexer's own 2 s alarm (`E alarm`, formerly a `command-not-parsed` ask; CTO Fork 3). The reason reads as a
+timeout, not as a blocked destructive command: "ran out of time while checking this command (...), most likely because this
+machine is busy; nothing in the part it read was recognised as destructive, and the rest was not checked". The alarm's cause
+says "busy or the command is hard to parse", because the alarm also fires on an idle machine for a command that is hard to parse.
+The agent's tail: "Send the same command again once, unchanged; if it is refused this way again, split it into smaller commands
+and send them one at a time, in their original order, stopping at the first one that fails. Split only where parts are joined by
+&& or ; or a line break that does not end in a backslash, never inside quotes, brackets, a pipe, an || list, a loop, an if, a case or a heredoc. Start every part
+with cd to the literal absolute path of the directory it would have run in under the original command, followed by &&, never a
+relative cd. Do not split where a later part uses a variable, export, function or shell option that an earlier part sets, and do
+not copy or move such a line into another part. If you cannot split it this way, or the parts are refused too, stop and report the
+task as blocked, saying which parts already ran." The person's part (the kill switch, their own terminal, the issues URL) follows. A deny never runs
+the command.
+
+Every other shape keeps its answer:
+
+- a size, record, word, word-length or path cap asks the bare `bound`, also when a clock trip follows it, and that ask names the
+  cap (the thing the person must split), not the clock;
+- a clock trip after an ask-class match keeps that rule's ask with the bound sentence (D6's rank-1 behaviour; CTO Fork 7). Since the
+  fix round (CTO ruling F5, 2026-12-07) that sentence says the guard "ran out of time" when only a clock tripped, and keeps "too large
+  to check in full" when a cap tripped (chosen by `BOUND_CAP`), so a person is not told to shrink a command that was only slow;
+- a deny found in the part read keeps its own rule id;
+- the degraded (`jq`- or `perl`-less) scans keep their `bound` ask on every trip, the clock included: they never deny on a
+  dependency failure, because the repair is itself a Bash call (CTO Fork 1);
+- depth, budget and crash lexer trips keep their ask.
+
+**How the cause is known.** Each clock site flags its own trip through `clock_tripped` (and the test seam `record_trip`), which
+set `BOUND_CLOCK`; each lexer-path cap goes through `cap_bound`, which sets `BOUND_CAP` and never clears `BOUND_CLOCK`. The
+decision denies only when `BOUND_CLOCK` is set and `BOUND_CAP` is not. A later trip kind that goes through `cap_bound` asks; one
+that sets `BOUND_WHY` directly is not in the census, and asks with no clock trip but denies `bound-deadline` after one (the stricter
+direction, never an allow). The cause is a flag, never the message text: the long-word cap does not stop the read, so a later clock trip overwrote
+its text. A census in the hook suite holds this shape: every code line that reads the clock (`SECONDS`, `EPOCHSECONDS`, `EPOCHREALTIME`,
+a `date` word followed by `+%s`, `+"%s"` or `+'%s'`, a `printf %(...)T`), every code line that assigns `BOUND_SOFT` (`=`, `+=`,
+`printf -v`), every code line that writes `BOUND_CLOCK`, `BOUND_CAP` or `CAP_WHY` (an assignment in any spacing, a compound
+assignment, `unset`, `read`, `++` or `--`, `${X:=...}`, `printf -v` with the name quoted or not; a comparison is not a write), and
+every code line that can emit `bound-deadline` anywhere (a line naming the rule id, or a `deny_deadline` call) must be one of a
+short reviewed list, so a new line emitting `bound-deadline` or a new flag write reds the suite until it is reviewed. A constants
+check pins the alarm reason's "2 s" to the lexer's `ALARM_S`, checks that the lexer arms its alarm with `ALARM_S` and makes no other
+alarm call, and checks that it cancels its alarm before it prints the records. A read-time extension clamp keeps a seam trip at 0 s from cutting the judging
+from 6 s to 2 s (on a real trip the clamp changes nothing). The deny prints without `jq` (`emit_fixed`) unless a run-time pattern
+match finds a double quote, a backslash or a control character in the composed text, in which case `emit` (jq, then
+`emit_fallback`) builds it, so the output can never be malformed JSON the harness would read as no decision.
+
+**A failed path walk (fix round, CTO ruling F4, 2026-12-07).** `phys_walk` resolves a path through one check process (`cd -P`,
+then `pwd -P`). When that process failed (killed, or the machine short of memory or processes), the walk answered with an empty
+prefix, and the path resolved to its last component directly under `/`: a recursive delete of the home directory's parent was then
+allowed. A failed walk now re-appends every component of the path literally under `/` (so the path resolves to itself, never to a
+shorter one), is not cached, and sets `WALK_FAIL`; the decision then denies `bound-deadline` ("a path could not be resolved because
+a check process failed", most likely because the machine is short of memory or processes) unless a deny was found, before any ask
+or allow. Rows R8-walk-home, R8-walk-home-parent and R8-walk-other (the walk's `pwd` failing through an exported function) pin it;
+mutant M-o restores the old fallback.
+
+**What the person notices.** A person at the prompt can no longer approve a clock-only trip; the tail they see says what to do
+instead (run it in their own terminal, start the session with `SOLEUR_DISABLE_DESTRUCTIVE_GUARD=1`, or report it at the issues URL). An unattended run under sustained load now ends
+with a blocked report instead of stalling until someone approves.
+
+**Test seams (tests only).** `SOLEUR_DESTRUCTIVE_GUARD_TEST_DEADLINE_S` (a value `0`-`5`, applied only when below the current
+deadline) and `SOLEUR_DESTRUCTIVE_GUARD_TEST_TRIP_AT_RECORD` (`1`-`9`: a trip at the per-record read check once that many records
+were read) can only make a trip happen EARLIER, so the new rows are deterministic and never depend on machine load. They are
+validated by `case` patterns before any arithmetic (ADR-156; a row proves an arithmetic-subscript payload never runs), read from
+the harness process environment only, stripped by the suite's `hook_run` and by `scripts/verify-agent-security-slice1.sh`, and an
+active seam is named in every bound reason with its fix ("unset it and restart the session"). A settings `env` block can set them,
+the same trust boundary as the D5 kill switch, which turns the guard off entirely.
+
+**Sign-off.** The ADR requires a recorded sign-off for a change to a D-decision: CPO sign-off 2026-12-06 (single-user incident
+threshold) on the plan's three conditions (decision-challenges, Product sign-off): (1) the retry stops after one resend, then split,
+then report blocked; (2) an active test seam is named in the reason; (3) the deny reads as a timeout, not as a blocked dangerous
+command. CPO re-check 2026-12-07 on conditions 1 and 3 (approved with conditions A and B, applied: A, the tail's split instruction
+keeps each part with the directory and the variables it depends on; B, the plugin README's `bound-deadline` sentence); a further
+narrow re-check of A and 1 on the fix-round tail on 2026-12-07 was approved with conditions, applied. The CTO ruled the forks on
+2026-12-05 and 2026-12-06 (`knowledge-base/project/specs/archive/20261207-160441-feat-one-shot-guard-deadline-bound-retryable-deny/decision-challenges.md`).
+#13233 (unattended asks on every other class) stays open; the shapes that still stall a run are under Residuals.
+
+**Rejected alternatives.**
+
+- Keep the ask: the 24.7 h stall stays.
+- Reuse the `bound` id for the deny: it would silently change an existing id's meaning (CTO Fork 4).
+- A "write it to a script file" hint: a script the guard cannot read is the indirect form D2 does not cover (CTO amendment).
+- A "wait, then retry" hint: the harness blocks a foreground sleep, so it sends the agent to a blocked call (CTO Fork 6).
+- Reword the bound note after a rank-1 match by load: it would make three cap rows load-dependent (CTO Fork 7). The fix-round wording
+  (F5) is chosen by `BOUND_CAP`, not by load, so those cap rows keep "too large to check in full".
+- Deny on a degraded-scan clock trip: the degraded scans never deny on a dependency failure (CTO Fork 1).
+- Drop the clock flag and treat "a bound with no cap" as a clock: a trip of a kind added later would become a deny without review.
+
+**Mutation matrix** (run 2026-12-06 in place on the worktree hook, each mutant landing-checked against a pristine copy and restored
+from it; the unmutated control ran first and was green):
+
+| # | Mutation | Rows that went red | Verdict |
+|---|---|---|---|
+| control | unmutated hook and suite, union of every selection below (62 rows, 134 checks) | none | green |
+| M-a | `clock_tripped` no longer sets `BOUND_CLOCK` | R1, R1b, R2-zero, 8 `deadline_row` rows, and the `deadline_row lexer-empty` row goes red too: its condition also reads BOUND_CLOCK, which M-a stops setting; `slow-none`, `slow-rec-empty`; the census too (a listed line changed) | KILLED |
+| M-a2 | `decide_walk` reads `(( SECONDS >= DEADLINE_S ))` directly instead of `clock_tripped` | census; the 7 `deadline_row` landing checks whose anchor moved | KILLED |
+| M-a3 | `record_trip` no longer sets `BOUND_CLOCK` | R2-reorder, the 6 TRIP-forced R4 rows | KILLED |
+| M-b | the decision drops `&& BOUND_CAP == 0` | R3 | KILLED |
+| M-c | the long-word cap assigns `BOUND_SOFT` directly instead of calling `cap_bound` | R3, census | KILLED |
+| M-d | the `deny_deadline` test moves outside the `BEST_RANK == 0` arm | R2-ask | KILLED |
+| M-e | seam validation replaced by `(( v < 6 ))` arithmetic on the raw value | R4 (`abc`, `-1`, `0x0`, `' 0'` (a leading space), `05`), R4-inject (the payload ran) | KILLED |
+| M-f | the seam assigns without the `< DEADLINE_S` clamp | R4-lower-only | KILLED |
+| M-g | the `record_trip` term dropped from the per-record read check | R2-reorder (R2 alone stays green); also census and the landing checks of the rows that use that anchor | KILLED |
+| M-h | `deny_deadline` emits `ask` | R1, R1b, R1-text, R2-reorder, R2-zero, the 9 R4 rows, R4-five, the 9 `deadline_row` rows, `slow-none`, `slow-rec-empty`, the alarm row | KILLED |
+| M-i | the `ask_parse` alarm arm removed | the lexer seam alarm rows (3 checks) | KILLED |
+| M-k | `hook_run` no longer strips the seam variables (suite mutant) | R5-strip | KILLED |
+| M-l | the read-time extension clamp removed | R7 | KILLED |
+| M-m | `ask_bound` gets `$BOUND_WHY` instead of `${CAP_WHY:-$BOUND_WHY}` | R3 | KILLED |
+| M-n | `checked_emit` always calls `emit_fixed` (the run-time body check removed) | R6 (output malformed) | KILLED |
+| M-c2 | `cap_bound` also clears `BOUND_CLOCK` | census only (its line changed); no behavioural row can red it | equivalent (behaviourally equivalent: `BOUND_CAP=1` alone blocks the deny; the census catch is textual) |
+
+16 mutants: 15 killed by their designed rows, 1 behaviourally equivalent (M-c2, red only through the census's line-content check).
+No survivor. Each mutant was applied in place to the worktree file from a pristine copy, landing-checked (the file differs from
+the pristine copy, the anchor occurred exactly once, `bash -n` passes), run in reduced `DCG_ROWS` mode on its designed rows, then
+restored from the pristine copy and compared byte for byte (`filecmp`, all restored); `git diff HEAD -- plugins/` was empty after.

@@ -82,12 +82,12 @@
 # ACCESS PATH (ADR-220, #6680). The bridge exports WEB_HOST_SSH (root on web-1). git-data
 # (10.0.1.20) has no ingress of its own: it is reached through web-1 as an `ssh -W`
 # direct-tcpip channel, authenticating end to end, so no key and no agent socket lands on
-# web-1. The workflow supplies GIT_DATA_SSH as `ssh -F <ssh_config>`, whose git-data block
-# carries the root key and the literal ProxyCommand through web-1. There are no `ssh`
+# web-1. The bridge supplies GIT_DATA_SSH as `ssh -F <its generated ssh_config>` (#12867 J-a),
+# whose git-data block carries the root key and hops through `Host jump`. There are no `ssh`
 # fallbacks: an unset invocation fails closed instead of dialing a bare `ssh`.
 #
 # HOST KEYS (#7226, ADR-237). Both hops are pinned: the bridge's WEB_HOST_SSH trusts only web-1's
-# committed ECDSA key, and the workflow's ssh_config trusts web-1's key for the jump and
+# committed ECDSA key, and the same generated ssh_config trusts web-1's key for the jump and
 # git-data's Terraform-minted ED25519 key for the git-data hop, each under a fixed HostKeyAlias.
 # A host-key failure is its own verdict, host_key_mismatch, with a reason word (see
 # _access_reason, plan H4).

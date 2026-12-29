@@ -12,16 +12,21 @@ const {
   mockFindRepoOwnerInstallationForUser,
   mockMirrorSelfHealSkip,
   mockReportSilentFallback,
+  mockAssertCustomerInstallationBound,
 } = vi.hoisted(() => ({
   mockGetInstallationAccount: vi.fn(),
   mockFindRepoOwnerInstallationForUser: vi.fn(),
   mockMirrorSelfHealSkip: vi.fn(),
   mockReportSilentFallback: vi.fn(),
+  mockAssertCustomerInstallationBound: vi.fn(),
 }));
 
 vi.mock("@/server/github-app", () => ({
   getInstallationAccount: mockGetInstallationAccount,
   findRepoOwnerInstallationForUser: mockFindRepoOwnerInstallationForUser,
+}));
+vi.mock("@/server/github/customer-bindings", () => ({
+  assertCustomerInstallationBound: mockAssertCustomerInstallationBound,
 }));
 vi.mock("@/server/cc-self-heal-observability", () => ({
   mirrorSelfHealSkip: mockMirrorSelfHealSkip,
@@ -34,24 +39,30 @@ vi.mock("@/server/logger", () => ({
 }));
 
 import { resolveEffectiveInstallationId } from "@/server/cc-effective-installation";
+import { InstallationNotBoundError } from "@/server/github/installation-errors";
 
 const USER = "u1";
 const REPO = "https://github.com/acme-org/widget";
 const STORED = 100;
 const OWNER = 200;
 
-beforeEach(() => vi.clearAllMocks());
+beforeEach(() => {
+  vi.clearAllMocks();
+  mockAssertCustomerInstallationBound.mockResolvedValue(undefined);
+});
 
 describe("resolveEffectiveInstallationId", () => {
   it("null stored install → returns null (no probe)", async () => {
     const out = await resolveEffectiveInstallationId({ userId: USER, installationId: null, repoUrl: REPO });
     expect(out).toBeNull();
+    expect(mockAssertCustomerInstallationBound).not.toHaveBeenCalled();
     expect(mockGetInstallationAccount).not.toHaveBeenCalled();
   });
 
   it("malformed / empty repoUrl (no owner) → returns the stored install, no probe", async () => {
     const out = await resolveEffectiveInstallationId({ userId: USER, installationId: STORED, repoUrl: null });
     expect(out).toBe(STORED);
+    expect(mockAssertCustomerInstallationBound).not.toHaveBeenCalled();
     expect(mockGetInstallationAccount).not.toHaveBeenCalled();
   });
 
@@ -60,6 +71,39 @@ describe("resolveEffectiveInstallationId", () => {
     const out = await resolveEffectiveInstallationId({ userId: USER, installationId: STORED, repoUrl: REPO });
     expect(out).toBe(STORED);
     expect(mockMirrorSelfHealSkip).not.toHaveBeenCalled();
+  });
+
+  it("asserts the stored binding before the account probe", async () => {
+    const order: string[] = [];
+    mockAssertCustomerInstallationBound.mockImplementation(async () => {
+      order.push("binding");
+    });
+    mockGetInstallationAccount.mockImplementation(async () => {
+      order.push("account");
+      return { login: "acme-org", type: "Organization" };
+    });
+
+    const out = await resolveEffectiveInstallationId({ userId: USER, installationId: STORED, repoUrl: REPO });
+
+    expect(out).toBe(STORED);
+    expect(order).toEqual(["binding", "account"]);
+  });
+
+  it("unbound STORED + bound OWNER refuses before account/owner probes or fallback", async () => {
+    const refusal = new InstallationNotBoundError(STORED);
+    mockAssertCustomerInstallationBound.mockRejectedValue(refusal);
+    mockGetInstallationAccount.mockResolvedValue({ login: "alice", type: "User" });
+    mockFindRepoOwnerInstallationForUser.mockResolvedValue({ installationId: OWNER, outcome: "member" });
+
+    await expect(
+      resolveEffectiveInstallationId({ userId: USER, installationId: STORED, repoUrl: REPO }),
+    ).rejects.toBe(refusal);
+
+    expect(mockAssertCustomerInstallationBound).toHaveBeenCalledWith(STORED);
+    expect(mockGetInstallationAccount).not.toHaveBeenCalled();
+    expect(mockFindRepoOwnerInstallationForUser).not.toHaveBeenCalled();
+    expect(mockMirrorSelfHealSkip).not.toHaveBeenCalled();
+    expect(mockReportSilentFallback).not.toHaveBeenCalled();
   });
 
   it("personal install not owning the repo + entitled owner install found → PROMOTES", async () => {

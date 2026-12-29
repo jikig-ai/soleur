@@ -324,9 +324,7 @@ run_neutered_replay
 
 # -- MB-13: new TOM 4 lifecycle tables must remain explicit TOM 7 exclusions.
 mb13() {
-  perl -0pi -e 's/The TOM 4 tables `agent_engine_attempts`.*?daily 24-hour sweep\. //' \
-    "$1/knowledge-base/legal/data-processing-agreement-template.md"
-  perl -0pi -e 's/`codex_history_transfer_notice_issuances` \(migration `175_codex_history_notice_issuance`\) is also outside that WORM set: a reissue replaces the nonce hash, delivery marking updates the row, and lifecycle or erasure paths consume or delete it\. //' \
+  perl -pi -e 'if (/^7\. \*\*Integrity/) { s/`codex_history_transfer_notice_issuances`, // }' \
     "$1/knowledge-base/legal/data-processing-agreement-template.md"
 }
 run_case "MB-13 mutable engine tables remain excluded from TOM 7 WORM claims" 1 18 mb13
@@ -335,10 +333,79 @@ run_case "MB-13 mutable engine tables remain excluded from TOM 7 WORM claims" 1 
 #    read a self-test failure as a green gate; assert the two are distinguishable.
 if [[ 2 -ne 0 ]]; then pass "MB-12 exit 2 (no verdict) is distinct from exit 0 (pass)"; else fail "MB-12"; fi
 
+# -- MB-36: dropping one of the two triggers attached to shared
+#    guard_customer_authorization_worm() reduces guarded ledgers 26 -> 25
+#    while keeping function count at 26; trigger-replay in A17 must catch it.
+mb36() {
+  printf '\nDROP TRIGGER customer_authorization_receipts_worm ON public.customer_authorization_receipts;\n' \
+    >> "$1/$MIGDIR/209_opencode_customer_authorization.sql"
+}
+run_case "MB-36 shared guard_customer_authorization_worm trigger drop -> A17" 1 17 mb36
+
+# -- MB-37: removing a guard_*_worm function drops WORM function count 26 -> 25 -> A17.
+mb37() {
+  perl -0pi -e 's/CREATE OR REPLACE FUNCTION public\.guard_api_key_lifecycle_events_worm/CREATE OR REPLACE FUNCTION public.renamed_non_worm_helper/g' \
+    "$1/$MIGDIR/207_opencode_credential_lifecycle.sql"
+}
+run_case "MB-37 guard_api_key_lifecycle_events_worm renamed -> A17" 1 17 mb37
+
+# -- MB-38: stale guard_*_worm citation in DPA TOM 7 -> A17.
+mb38() {
+  printf '\nStale citation `guard_phantom_ledger_worm` in TOM 7.\n' \
+    >> "$1/knowledge-base/legal/data-processing-agreement-template.md"
+}
+run_case "MB-38 stale guard_*_worm citation in TOM 7 -> A17" 1 17 mb38
+
+# -- MB-39: stale guard_*_worm citation in article-30-register.md (outside A17) -> A22.
+mb39() {
+  printf '\nStale citation `guard_phantom_ledger_worm` in register.\n' \
+    >> "$1/knowledge-base/legal/article-30-register.md"
+}
+run_case "MB-39 stale guard_*_worm citation in register -> A22" 1 22 mb39
+
+# -- MB-40: DROP TRIGGER ... CASCADE removes guarded ledger in A17 trigger replay -> A17.
+mb40() {
+  printf '\nDROP TRIGGER customer_authorization_receipts_worm ON public.customer_authorization_receipts CASCADE;\n' \
+    >> "$1/$MIGDIR/209_opencode_customer_authorization.sql"
+}
+run_case "MB-40 DROP TRIGGER ... CASCADE drops guarded ledger -> A17" 1 17 mb40
+
+# -- MB-41: dropping opencode_offboarding_events_worm drops guarded ledgers 26 -> 25 -> A17.
+mb41() {
+  printf '\nDROP TRIGGER opencode_offboarding_events_worm ON public.opencode_offboarding_events;\n' \
+    >> "$1/$MIGDIR/212_opencode_offboarding_state.sql"
+}
+run_case "MB-41 opencode_offboarding_events_worm dropped -> A17" 1 17 mb41
+
+# The shared guard must block both mutations independently for each ledger.
+mb42() {
+  printf '\nDROP TRIGGER customer_authorization_receipts_worm ON public.customer_authorization_receipts;\nCREATE TRIGGER customer_authorization_receipts_worm BEFORE UPDATE ON public.customer_authorization_receipts FOR EACH ROW EXECUTE FUNCTION public.guard_customer_authorization_worm();\n' \
+    >> "$1/$MIGDIR/209_opencode_customer_authorization.sql"
+}
+run_case "MB-42 shared guard on receipts loses DELETE while events remain protected -> A24" 1 24 mb42
+
+mb43() {
+  printf '\nCREATE OR REPLACE FUNCTION public.guard_opencode_cap_worm() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN OLD; END; $$;\n' \
+    >> "$1/$MIGDIR/211_opencode_request_cap_ledger.sql"
+}
+run_case "MB-43 replacement cap guard allows mutations -> A25" 1 25 mb43
+
+mb44() {
+  printf '\nGRANT SELECT ON TABLE public.dsar_export_proofs TO service_role;\n' \
+    >> "$1/$MIGDIR/191_dsar_notice_admission.sql"
+}
+run_case "MB-44 step-up proofs gain direct service-role SELECT -> A26" 1 26 mb44
+
+mb45() {
+  printf '\nGRANT SELECT ON TABLE public.dsar_notice_snapshots TO service_role;\n' \
+    >> "$1/$MIGDIR/191_dsar_notice_admission.sql"
+}
+run_case "MB-45 snapshots gain direct service-role SELECT -> A26" 1 26 mb45
+
 # ------------------------------------------------------------------ verdict
 # Floor and summary emit with printf + an explicit exit, never through the
 # pass()/fail() helpers they backstop (ADR-193).
-FLOOR=35
+FLOOR=46
 TOTAL=$((PASSED + FAILED))
 if [[ $TOTAL -lt $FLOOR ]]; then
   printf 'ASSERTION FLOOR: only %d of %d cases executed. A partial run is not a pass.\n' "$TOTAL" "$FLOOR" >&2

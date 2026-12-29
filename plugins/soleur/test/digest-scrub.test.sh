@@ -45,6 +45,10 @@ run 1 "stripe live key aborts" 'charge via sk_''live_0123456789abcdefghijklmn'
 run 1 "env_var assignment aborts" 'SUPABASE_SERVICE_ROLE_KEY=''eyJabc123def456 in a log line'
 run 1 "JWT aborts"             'bearer eyJ''0123456789.eyJ0123456789.sig0123456789abc'
 run 1 "PEM private key aborts" '-----BEGIN RSA ''PRIVATE KEY-----'
+run 1 "PQ ML-KEM-768 PEM private key aborts" '-----BEGIN ML-KEM-768 ''PRIVATE KEY-----'
+run 1 "PQ ML-DSA-87 PEM private key aborts" '-----BEGIN ML-DSA-87 ''PRIVATE KEY-----'
+run 0 "PEM public key passes" '-----BEGIN PUBLIC KEY-----'
+run 0 "PEM cross-header prose passes" '-----BEGIN PUBLIC KEY----- --- NOT A PRIVATE KEY-----'
 
 # --- email: first-party PASS (warn), foreign ABORT ---
 run 0 "first-party jikigai email passes" 'Account: <ops@jikigai.com> on the Doppler ledger.'

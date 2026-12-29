@@ -532,3 +532,32 @@ at 9 days like any report, and the closing comment's wording ("the digest file i
 notice issue. The `FAILED`-title and audit-self-report-body exemptions still protect the handler-authored failure issue.
 `resolveOutputAwareOk` also changes role for this cron: it is advisory telemetry after a handler write and no longer a gate
 (ADR-273, interaction with ADR-126).
+
+## Addendum - 2026-12-17 (#14319)
+
+Append-only; nothing above is edited.
+
+**The ledger guard gains a cancellation census (row A8 of `plugins/soleur/test/pr-fanout-ledger.test.sh`).** A job
+with job-level `always()` and no `!cancelled()` keeps running after its run is cancelled, and while it runs it holds
+the workflow's concurrency lock, so the superseding run waits behind it (585 s and 618 s measured on
+`pr-quality-guards.yml`). Step-level `!cancelled()` does not help: a job started through job-level `always()` runs
+its guarded steps anyway.
+
+- **Scope.** Every `pull_request`-firing workflow with a workflow-level `concurrency:` block, whatever
+  `cancel-in-progress` says, because `cancel-superseded-pr-runs.yml` cancels superseded PR runs regardless (CTO T12).
+  Job-level-only concurrency is out of scope: such a zombie burns runner minutes but holds no workflow lock.
+- **Scope rule (T9).** A job is out of scope only when its `if:` (block-scalar aware, `${{ }}` stripped) has no
+  top-level OR operator and has one top-level `&&` conjunct that excludes pull-request events. Anything the rule
+  cannot prove out of scope stays in scope.
+- **Compliance.** An in-scope `always()` job complies when `!cancelled()` is a top-level conjunct of its `if:`.
+- **Exemptions.** Required branch-protection contexts must not take `!cancelled()` (ADR-032: a skipped required check
+  passes fail-open); a few advisory aggregators are exempt for their own stated reasons. The `EXEMPT` literal in `pr-fanout-ledger.test.sh` is the single source
+  of truth for the exemption list; it is not copied here. A stale exemption, for any reason, fails the census.
+- **Shared splitter.** The census and `scripts/probe-merge-group-coverage.sh` parse `if:` expressions through one
+  module, `scripts/lib/gha_if_split.py`.
+
+Rulings: `knowledge-base/project/specs/archive/20261218-035029-feat-one-shot-14319-cancelled-run-concurrency-locks/decision-challenges.md`.
+
+## Addendum - 2026-12-18 (#14320)
+
+Append-only; nothing above is edited. The A8 exemption keys `apply-sentry-infra.yml:sentry-destroy-required` and `apply-rundevoo-infra.yml:rundevoo-destroy-required` are retired: both workflows left A8 scope when their `concurrency:` block moved from workflow level to the job-level `apply` group (ADR-032 Amendment 2026-12-18), and the `EXEMPT` literal in `pr-fanout-ledger.test.sh` stays the single source of truth for what remains. Where the 2026-09-24 text names the `vendor-pin-required` / `sentry-destroy-required` "aggregators" and `vendor-pin-verify.yml`'s `cancel-in-progress: false` block, read the collapsed single required jobs (their `if: always()` verdict step is what still runs on a reaped run) and no concurrency block on `vendor-pin-verify.yml`.

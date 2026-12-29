@@ -772,7 +772,7 @@ app_canary() {
   WL_READYZ_CAPACITY="$(wl_capacity_of "$MOUNT")"; export WL_READYZ_CAPACITY
   if ! wl_probe_readyz "http://127.0.0.1:3000/internal/readyz"; then
     emit_drift "${WL_READYZ_REASON:-readyz_unreachable}"
-    die "/internal/readyz did not certify the repointed volume after restart (reason=${WL_READYZ_REASON:-readyz_unreachable} code=${WL_PROBE_LAST_CODE} writable=${WL_READYZ_WRITABLE} populated=${WL_READYZ_POPULATED}) — cannot confirm the container is serving user data from \$MOUNT. /health alone is a 200-always liveness probe and CANNOT fail on an empty or unmounted \$MOUNT (C13)"
+    die "/internal/readyz did not certify the repointed volume after restart (reason=${WL_READYZ_REASON:-readyz_unreachable} code=${WL_PROBE_LAST_CODE} writable=${WL_READYZ_WRITABLE} populated=${WL_READYZ_POPULATED} worktrees_on_luks=${WL_READYZ_WORKTREES_ON_LUKS:-unknown} worktrees_writable=${WL_READYZ_WORKTREES_WRITABLE:-unknown} transcripts_on_luks=${WL_READYZ_TRANSCRIPTS_ON_LUKS:-unknown} transcripts_writable=${WL_READYZ_TRANSCRIPTS_WRITABLE:-unknown}) — cannot confirm the container is serving user data from \$MOUNT. /health alone is a 200-always liveness probe and CANNOT fail on an empty or unmounted \$MOUNT (C13)"
   fi
   log "app canary PASSED — /health 200 and /internal/readyz ready=true (workspaces writable + populated)"
 }
@@ -2629,7 +2629,7 @@ FRESH_DEV="${WORKSPACES_LUKS_DEV:-}"
 raw_type="$(blkid -p -s TYPE -o value "$FRESH_DEV" 2>/dev/null || true)"
 if [ -z "$raw_type" ]; then
   log "fresh device is RAW (no signature) — luksFormat"
-  [ "$DRY_RUN" = "1" ] || printf '%s' "$KEY" | cryptsetup luksFormat --type luks2 --key-file - "$FRESH_DEV" \
+  [ "$DRY_RUN" = "1" ] || printf '%s' "$KEY" | cryptsetup luksFormat --type luks2 --cipher aes-xts-plain64 --key-size 512 --key-file - "$FRESH_DEV" \
     || { emit_drift luksformat_failed; die "luksFormat failed on $FRESH_DEV — refusing to proceed (no freeze was held; NO rollback is needed and ROLLBACK=1 must NOT be run)"; }
 elif [ "$raw_type" = "crypto_LUKS" ]; then
   log "fresh device already crypto_LUKS — no format (idempotent)"

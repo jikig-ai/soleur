@@ -1,0 +1,27 @@
+[Unit]
+# ADR-352 plan F14: load `table inet factory_runner` (metadata-endpoint drops for non-root
+# host uids and for every forwarded container packet) before Docker starts, so no container
+# ever runs without the forward drop. RequiredBy=docker.service below makes a failed load
+# fail Docker closed.
+Description=factory-runner metadata endpoint nftables table (F14)
+DefaultDependencies=no
+Before=docker.service network-pre.target shutdown.target
+Wants=network-pre.target
+After=local-fs.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+User=root
+SyslogIdentifier=factory-runner-boot
+# The rules file declares, deletes and redefines only its own table (never `flush ruleset`).
+ExecStart=/usr/sbin/nft -f /etc/factory-runner/factory-runner.nft
+ExecStartPost=/usr/sbin/nft list table inet factory_runner
+ExecStop=/usr/sbin/nft delete table inet factory_runner
+NoNewPrivileges=yes
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target
+RequiredBy=docker.service

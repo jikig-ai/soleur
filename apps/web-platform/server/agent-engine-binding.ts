@@ -1,8 +1,22 @@
 import type { EngineExecution, AgentEngineId } from "./agent-engine-contract";
+import { hashOpencodeCanonicalPayload } from "./opencode-canonicalization";
 
 export interface BindingActor {
   userId: string;
   isWorkspaceOwner: boolean;
+}
+
+export interface CanonicalEngineBindingEnvelope {
+  readonly bindingSchemaVersion: "opencode.binding.v1";
+  readonly approvalBundleVersion: string;
+  readonly routeId: string;
+  readonly providerId: string;
+  readonly modelId: string;
+  readonly dataClass: string;
+  readonly allowedRegion: string;
+  readonly credentialId: string;
+  readonly keyPurpose: string;
+  readonly contentScopeId: string;
 }
 
 export interface EngineBindingRecord {
@@ -11,6 +25,14 @@ export interface EngineBindingRecord {
   engineId: AgentEngineId;
   createdBy: string;
   createdAt: string;
+  readonly binding?: CanonicalEngineBindingEnvelope;
+  readonly bindingDigest?: string;
+}
+
+export function computeCanonicalBindingDigest(
+  envelope: CanonicalEngineBindingEnvelope,
+): string {
+  return hashOpencodeCanonicalPayload("opencode.binding.v1", envelope).sha256Hex;
 }
 
 export class EngineBindingAuthorizationError extends Error {

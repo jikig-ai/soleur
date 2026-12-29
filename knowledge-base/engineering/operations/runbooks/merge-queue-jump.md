@@ -75,6 +75,11 @@ fence live watchers**: close other ship/drain sessions, or accept that the
 queue order may be re-arranged by a tail re-enqueue (~2–3.5 min after removal,
 per the measured auto re-queue).
 
+The `dequeuePullRequest` command and the `--disable-auto` step that must
+precede it are in
+[merge-queue-dequeue.md](../../../../plugins/soleur/skills/ship/references/merge-queue-dequeue.md#queued-and-projected-to-conflict-with-main),
+section "Queued and projected to conflict with main".
+
 ## Re-evaluation trigger (deferred capability)
 
 If jump cadence becomes routine (more than ~1/week sustained), file the

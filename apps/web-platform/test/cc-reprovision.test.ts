@@ -78,7 +78,8 @@ vi.mock("@/server/git-worktree-validity", () => ({
   evaluateAgentReadiness: mockEvaluateAgentReadiness,
 }));
 
-import { reprovisionWorkspaceOnDispatch } from "@/server/cc-reprovision";
+import { reprovisionWorkspaceOnDispatch, type ReprovisionObserver } from "@/server/cc-reprovision";
+import { withWorkspacePermissionLock } from "@/server/workspace-permission-lock";
 // The breadcrumb module is NOT mocked — it runs for real and emits through the
 // mocked `reportSilentFallback`, so AC4 asserts the breadcrumb's security-safe
 // shape end-to-end. Its module-level dedupe set must be reset between cases.
@@ -319,5 +320,87 @@ describe("reprovisionWorkspaceOnDispatch — membership-verified single resolve 
     expect(mockGetCurrentRepoUrl).not.toHaveBeenCalled();
     expect(mockEnsureWorkspaceRepoCloned).not.toHaveBeenCalled();
     expect(mockReportSilentFallback).not.toHaveBeenCalled();
+  });
+
+  it("waits on withWorkspacePermissionLock before reading isReadyGitWorkTree and releases before ensureWorkspaceRepoCloned (#14085)", async () => {
+    const order: string[] = [];
+    let enteredLock!: () => void;
+    let releaseLock!: () => void;
+    const inLock = new Promise<void>((r) => {
+      enteredLock = r;
+    });
+    const gate = new Promise<void>((r) => {
+      releaseLock = r;
+    });
+
+    mockIsReadyGitWorkTree.mockImplementation(() => {
+      order.push("isReady");
+      return false;
+    });
+    mockEnsureWorkspaceRepoCloned.mockImplementation(async () => {
+      order.push("clone-start");
+      // Prove the readiness barrier already released the non-re-entrant lock:
+      // re-acquiring it inside ensureWorkspaceRepoCloned must NOT deadlock.
+      await withWorkspacePermissionLock(WS, async () => {
+        order.push("clone-lock-acquired");
+      });
+      return "ok";
+    });
+
+    const holder = withWorkspacePermissionLock(WS, async () => {
+      order.push("holder-start");
+      enteredLock();
+      await gate;
+      order.push("holder-end");
+    });
+
+    await inLock;
+    let dispatchPromise!: Promise<string>;
+    try {
+      dispatchPromise = reprovisionWorkspaceOnDispatch(USER);
+      // Drain the full microtask queue via setImmediate so an unlocked isReadyGitWorkTree would have fired.
+      await new Promise<void>((r) => setImmediate(r));
+      expect(order).toEqual(["holder-start"]);
+      expect(mockIsReadyGitWorkTree).not.toHaveBeenCalled();
+    } finally {
+      releaseLock();
+    }
+
+    const [, outcome] = await Promise.all([holder, dispatchPromise]);
+    expect(outcome).toBe("ok");
+    expect(order).toEqual(["holder-start", "holder-end", "isReady", "clone-start", "clone-lock-acquired"]);
+  });
+});
+
+// #13891 (CTO D7) — the warm dispatch gate reads `observe.recloned` to decide whether a storage-marker check is due.
+// It must be set exactly when this call reached the re-clone, carrying the membership-verified workspace id.
+describe("reprovisionWorkspaceOnDispatch — ReprovisionObserver.recloned (#13891 D7)", () => {
+  it("not-ready tree that re-clones → recloned = { workspaceId } (the membership-verified id)", async () => {
+    const observe: ReprovisionObserver = {};
+    await expect(reprovisionWorkspaceOnDispatch(USER, observe)).resolves.toBe("ok");
+    expect(mockEnsureWorkspaceRepoCloned).toHaveBeenCalledTimes(1);
+    expect(observe.recloned).toEqual({ workspaceId: ACTIVE });
+  });
+
+  it("ready tree (short-circuit, no clone) → recloned stays unset", async () => {
+    mockIsReadyGitWorkTree.mockReturnValue(true);
+    const observe: ReprovisionObserver = {};
+    await expect(reprovisionWorkspaceOnDispatch(USER, observe)).resolves.toBe("ok");
+    expect(mockEnsureWorkspaceRepoCloned).not.toHaveBeenCalled();
+    expect(observe.recloned).toBeUndefined();
+  });
+
+  it("membership-probe skip → recloned stays unset", async () => {
+    mockResolveActiveWorkspace.mockResolvedValue({ ok: false, reason: "db-error" });
+    const observe: ReprovisionObserver = {};
+    await expect(reprovisionWorkspaceOnDispatch(USER, observe)).resolves.toBe("ok");
+    expect(observe.recloned).toBeUndefined();
+  });
+
+  it("workspace path unresolved skip → recloned stays unset", async () => {
+    mockFetchUserWorkspacePath.mockResolvedValue(null);
+    const observe: ReprovisionObserver = {};
+    await expect(reprovisionWorkspaceOnDispatch(USER, observe)).resolves.toBe("ok");
+    expect(observe.recloned).toBeUndefined();
   });
 });

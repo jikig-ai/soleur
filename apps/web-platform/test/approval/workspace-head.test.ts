@@ -3,7 +3,7 @@
  * agent-writable `.git/config`, an inherited `GIT_DIR` and a planted `commondir` cannot change what the gate displays.
  *
  * Real git builds the fixtures and is the oracle for the differential tests; the reader itself is asserted to spawn nothing
- * (a spawn counter over `child_process`) and to import only `node:fs` / `node:path` (a content test).
+ * (a spawn counter over `child_process`) and to import only `node:fs`, `node:path` and the realpath leaf (a content test).
  */
 import { execFileSync } from "node:child_process";
 import {
@@ -47,7 +47,7 @@ vi.mock("node:child_process", async () => {
   };
 });
 
-import { WorkspaceHeadUnreadable, readSmallRegularFile, readWorkspaceHeadSha } from "../../server/approval/workspace-head";
+import { WorkspaceHeadUnreadable, readSmallRegularFile, readWorkspaceHeadRef, readWorkspaceHeadSha } from "../../server/approval/workspace-head";
 
 // A spawn of a non-git program (mkfifo, openssl) reads no git configuration; it still gets an explicit, minimal env.
 const NON_GIT_ENV = { PATH: process.env.PATH ?? "" } as unknown as NodeJS.ProcessEnv;
@@ -478,10 +478,11 @@ describe("workspace-head.ts: module boundary", () => {
   const src = readFileSync(join(__dirname, "../../server/approval/workspace-head.ts"), "utf8");
   const code = stripComments(src);
 
-  test("imports only node:fs and node:path (so decide-boundary and the dependency rules stay satisfied)", () => {
-    const specs = [...code.matchAll(/\bfrom\s*(["'])([^"']+)\1/g)].map((m) => m[2]);
-    expect(specs.length).toBeGreaterThan(0);
-    for (const s of specs) expect(["node:fs", "node:path"], s).toContain(s);
+  test("imports only node:fs, node:path and the realpath leaf, which imports no more (so decide-boundary and the dependency rules stay satisfied)", () => {
+    const specsOf = (text: string) => [...text.matchAll(/\bfrom\s*(["'])([^"']+)\1/g)].map((m) => m[2]);
+    expect(specsOf(code).sort()).toEqual(["../kernel-realpath.mjs", "node:fs", "node:path"]);
+    const leaf = readFileSync(join(__dirname, "../../server/kernel-realpath.mjs"), "utf8");
+    expect(specsOf(leaf).sort()).toEqual(["node:fs", "node:path"]);
     expect(code).not.toMatch(/import\s*\(/);
     expect(code).not.toMatch(/^\s*import\s*["']/m); // a side-effect import (`import "node:child_process"`) has no `from`
     expect(code).not.toMatch(/\brequire\s*\(/);
@@ -490,5 +491,30 @@ describe("workspace-head.ts: module boundary", () => {
   test("names no child_process API and reads no environment variable", () => {
     expect(code).not.toMatch(/child_process|execFile|spawn|\bexec\(/);
     expect(code).not.toMatch(/process\.env|process\.cwd/);
+  });
+});
+
+describe("readWorkspaceHeadRef (#12600): the sha plus the ref name, same reader", () => {
+  test("symbolic HEAD to a loose ref -> refName is the full ref, no spawn", () => {
+    const { dir, head } = mkRepo();
+    const before = spawns.n;
+    expect(readWorkspaceHeadRef(dir)).toEqual({ sha: head, refName: "refs/heads/main" });
+    expect(spawns.n).toBe(before);
+  });
+  test("a packed ref -> refName from HEAD", () => {
+    const { dir, head } = mkRepo();
+    git(dir, "checkout", "-q", "-b", "feature");
+    git(dir, "pack-refs", "--all", "--prune");
+    expect(readWorkspaceHeadRef(dir)).toEqual({ sha: head, refName: "refs/heads/feature" });
+  });
+  test("detached HEAD -> refName null", () => {
+    const { dir, head } = mkRepo();
+    git(dir, "checkout", "-q", "--detach");
+    expect(readWorkspaceHeadRef(dir)).toEqual({ sha: head, refName: null });
+  });
+  test("a loose ref that is itself a symref refuses symref_chain (same as the sha reader)", () => {
+    const { dir } = mkRepo();
+    writeFileSync(join(dir, ".git", "refs", "heads", "main"), "ref: refs/heads/x\n");
+    expect(() => readWorkspaceHeadRef(dir)).toThrow(WorkspaceHeadUnreadable);
   });
 });

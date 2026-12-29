@@ -15,11 +15,14 @@ vi.mock("@/server/approval/ops", async (orig) => ({
   reportApprovalOp: (...a: unknown[]) => h.report(...a),
 }));
 
-import { canonicalizeAction, computeActionHash } from "@/server/approval/canonical";
+import { canonicalizeAction, canonicalizeVendAction } from "@/server/approval/canonical";
+import { computeActionHash } from "@/server/approval/hash-key";
 import { reemitLiveApprovals, type ReemitArgs } from "@/server/approval/reattach";
 import { createRequesterLabeler, type RequesterQueryClient } from "@/server/approval/requester-label";
 import type { ApprovalRpcClient } from "@/server/approval/service";
+import { CREDENTIAL_VEND_TOOL } from "@/server/approval/tools";
 import type { WSMessage } from "@/lib/types";
+import { restVend } from "../helpers/vend-rest-fixture";
 import {
   CANARIES,
   CONVERSATION_ID,
@@ -33,8 +36,10 @@ import {
   SHA40,
   TOOLS,
   WORKSPACE_ID,
+  SAMPLES,
   expectNoLeak,
   makeLabelerClient,
+  withoutCommit,
   type FakeLabelerWorld,
 } from "./fixtures";
 
@@ -57,6 +62,8 @@ const ALL_CANARIES = [CANARIES.to, CANARIES.subject, CANARIES.body, CANARIES.rep
 interface RowSpec {
   id?: string;
   tool?: string;
+  /** A workflow row as it was stored before its commit was part of the action (#14595). */
+  noCommit?: boolean;
   requestedBy?: string | null | undefined;
   status?: "pending" | "approved";
   workspaceId?: string;
@@ -67,9 +74,16 @@ interface RowSpec {
 function buildRow(spec: RowSpec = {}) {
   const tool = spec.tool ?? EMAIL_TOOL;
   const workspaceId = spec.workspaceId ?? WORKSPACE_ID;
+  const workflow = () => canonicalizeAction(tool, SAMPLES[tool].input, SAMPLES[tool].server);
   const action =
-    tool === TOOLS.pushBranch
+    tool === TOOLS.triggerWorkflow
+      ? spec.noCommit
+        ? withoutCommit(workflow())
+        : workflow()
+      : tool === TOOLS.pushBranch
       ? canonicalizeAction(tool, { branch: CANARIES.branch, force: false }, { repo: `example-org/${CANARIES.repo}`, headSha: SHA40 })
+      : tool === CREDENTIAL_VEND_TOOL
+      ? canonicalizeVendAction("rest", "api.github.com", restVend({ bodyText: JSON.stringify({ body: `Hello, ${CANARIES.body}` }) }).fields)
       : canonicalizeAction(tool, emailInput, undefined);
   const row: Record<string, unknown> = {
     id: spec.id ?? ROW_A,
@@ -127,6 +141,7 @@ async function run(o: RunOpts) {
     viewerRole,
     requesterLabel: label,
     isEnabled: async () => true,
+    vendGate: async () => ({ on: true }),
   });
   const cards = frames.filter((f): f is ApprovalFrame => f.type === "approval_request");
   return { sent, frames, cards, label, viewerRole };
@@ -158,6 +173,45 @@ describe("fixture and detector preconditions", () => {
     expect(() => expectNoLeak({}, ALL_CANARIES)).toThrow(/vacuous/);
     expect(() => expectNoLeak({ type: "approval_request", view: null, padding: "x".repeat(40) }, [])).toThrow(/vacuous/);
     expect(() => expectNoLeak({ type: "approval_request", view: null, padding: "x".repeat(40) }, ALL_CANARIES)).not.toThrow();
+  });
+});
+
+describe("a workflow request saved without its commit (#14595)", () => {
+  it.each(["pending", "approved"] as const)("%s: no card is sent again and nothing is reported", async (status) => {
+    const { sent, frames } = await run({ viewer: OWNER_ID, role: "owner", rows: [{ tool: TOOLS.triggerWorkflow, noCommit: true, status }] });
+    expect(sent).toBe(0);
+    expect(frames).toEqual([]);
+    expect(h.report).not.toHaveBeenCalled();
+  });
+
+  it("the same request with its commit is sent, and the old one does not hold back another card", async () => {
+    const { cards } = await run({
+      viewer: OWNER_ID,
+      role: "owner",
+      rows: [{ id: ROW_A, tool: TOOLS.triggerWorkflow, noCommit: true }, { id: ROW_B, tool: TOOLS.triggerWorkflow }],
+    });
+    expect(cards.map((c) => c.approvalId)).toEqual([ROW_B]);
+  });
+});
+
+// #13872: the text of a pull request or a comment is in the card frame now, so the same gate must hold for it.
+describe("a REST write of the credential broker", () => {
+  const rows = [{ tool: CREDENTIAL_VEND_TOOL }];
+
+  it("an Owner and the requester receive the content", async () => {
+    for (const [viewer, role] of [[OWNER_ID, "owner"], [REQUESTER_ID, "member"]] as const) {
+      const { cards } = await run({ viewer, role, rows });
+      expect(cards).toHaveLength(1);
+      expect(JSON.stringify(cards[0].view?.vend?.body)).toContain(CANARIES.body);
+    }
+  });
+
+  it("another member receives a redacted frame with none of it", async () => {
+    const { cards } = await run({ viewer: OTHER_MEMBER_ID, role: "member", rows });
+    expect(cards).toHaveLength(1);
+    expect(cards[0].view).toBeNull();
+    expect(cards[0].toolName).toBe("redacted");
+    expectNoLeak(cards[0], ALL_CANARIES);
   });
 });
 

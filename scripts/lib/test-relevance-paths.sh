@@ -153,6 +153,7 @@ CF_TUNNEL_BATTERY_PATHS=(
   ".github/workflows/git-data-cutover.yml"                  # W7_EXPECTED, and mutated directly by M4
   ".github/workflows/workspaces-luks-cutover.yml"           # W7_EXPECTED (two call sites)
   ".github/workflows/workspaces-luks-verify.yml"            # W7_EXPECTED
+  ".github/workflows/jump-dial-probe.yml"                   # W7_EXPECTED (J-a, #12867)
   "${PR_GATE_MACHINERY_PATHS[@]}"
   "scripts/cf-tunnel-liveness-gate-mutations.test.sh"       # SELF — see the note above
   "scripts/lib/test-relevance-paths.sh"                      # THIS FILE — see the self-reference note above
@@ -182,6 +183,7 @@ LINT_ORPHAN_BATTERY_PATHS=(
   "scripts/lint-orphan-test-suites.sh"                      # SUT
   "scripts/lib/rows-range.sh"                               # sourced --rows preamble/gate (#11647 S2)
   "scripts/lib/repo-write-boundary.sh"                      # copied into the sandbox
+  "scripts/lib/infra-triggers.sh"                           # copied into the sandbox (#14381)
   "apps/web-platform/infra/run-registered-suites.sh"        # copied; a REQUIRED_RUNNERS registration
   # --- consumed workflows, byte-identical to scripts/lint-orphan-consumed-workflows.txt (#9340) ---
   ".github/workflows/apply-delivery-gap-follower.yml"
@@ -189,11 +191,14 @@ LINT_ORPHAN_BATTERY_PATHS=(
   ".github/workflows/apply-git-data-root-key.yml"
   ".github/workflows/apply-github-infra.yml"
   ".github/workflows/apply-web-platform-infra.yml"
+  ".github/workflows/bastion-host-create.yml"
+  ".github/workflows/bastion-host-replace.yml"
   ".github/workflows/board-status-sync.yml"
   ".github/workflows/build-inngest-bootstrap-image.yml"
   ".github/workflows/build-inngest-config-bundle.yml"
   ".github/workflows/cancel-superseded-pr-runs.yml"
   ".github/workflows/cf-lb-overlay.yml"
+  ".github/workflows/cf-sandbox-trial.yml"
   ".github/workflows/check-inngest-bootstrap-build.yml"
   ".github/workflows/ci.yml"                                # also rides PR_GATE_MACHINERY_PATHS — listed because the enumeration must stay byte-identical to the .txt
   ".github/workflows/cla-evidence-timestamp.yml"
@@ -202,9 +207,10 @@ LINT_ORPHAN_BATTERY_PATHS=(
   ".github/workflows/cutover-inngest.yml"
   ".github/workflows/deploy-docs.yml"
   ".github/workflows/diagnose-inngest-verify.yml"
-  ".github/workflows/egress-injector-spike.yml"
+  ".github/workflows/egress-chain-measure.yml"
   ".github/workflows/gdpr-gate-self-test.yml"
   ".github/workflows/git-data-cutover.yml"
+  ".github/workflows/git-data-host-reboot.yml"
   ".github/workflows/git-data-rung2-rehearsal.yml"
   ".github/workflows/image-cve-scan.yml"
   ".github/workflows/image-cve-verdict.yml"
@@ -238,6 +244,7 @@ LINT_ORPHAN_BATTERY_PATHS=(
   ".github/workflows/scheduled-zot-restart-loop.yml"
   ".github/workflows/secret-scan.yml"
   ".github/workflows/shard-balance-watch.yml"
+  ".github/workflows/shell-launch-smoke.yml"
   ".github/workflows/validate-vector-config.yml"
   ".github/workflows/vendor-pin-verify.yml"
   ".github/workflows/wallclock-p90-watch.yml"
@@ -281,6 +288,8 @@ TEST_ALL_AFFECTED_BATTERY_PATHS=(
   "${PR_GATE_MACHINERY_PATHS[@]}"
   "scripts/lib/rows-range.sh"                               # sourced --rows preamble/gate (#11647 S2)
   "scripts/lib/repo-write-boundary.sh"                      # RWB_LIB
+  "scripts/lib/infra-triggers.sh"                           # copied by build_sandbox (#14381)
+  "scripts/lib/test-affected-derive-cache.sh"               # copied & patched by build_sandbox (#14159)
   "scripts/lint-orphan-test-suites.sh"                      # the census linter the sandbox arms drive
   "scripts/test-all-affected.test.sh"                       # SELF — see the note above
   "scripts/lib/test-relevance-paths.sh"                      # THIS FILE — see the self-reference note above
@@ -374,6 +383,7 @@ GIT_DATA_BIRTH_READINESS_GATE_PATHS=(
   "apps/web-platform/infra/cloud-init-git-data.yml"        # the live fixture the gate hashes and interlocks on
   "apps/web-platform/infra/git-data.tf"                    # the plaintext-id interlock fixture
   "apps/web-platform/infra/modules/git-data-userdata"      # the render-module corpus the bound-file digest quantifies over (derived from dirname(cloud-init) — invisible to the operand extraction)
+  "apps/keyward/host/keyward-host.sha256"                  # live B2j pin-existence probe (${ROOT}/apps/keyward/host/keyward-host.sha256)
   ".claude/hooks/grep-q-pipe-guard.test.sh"                # canonical W2_PATTERN source
   "${PR_GATE_MACHINERY_PATHS[@]}"
   "tests/scripts/test-git-data-birth-readiness-gate.sh"    # SELF — see the note above
@@ -602,6 +612,7 @@ webplat_related_files() {
 
 TEST_RELEVANCE_PREFIXES=(
   "apps/web-platform"
+  "apps/keyward"
   "scripts"
   "tests/scripts"
   ".github"

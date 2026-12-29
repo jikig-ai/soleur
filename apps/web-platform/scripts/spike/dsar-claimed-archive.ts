@@ -12,7 +12,9 @@ async function main() {
   }
   const signal = AbortSignal.timeout(10_000);
   const snapshot = await readDsarNoticeSnapshot({ jobId, userId, workspaceId, claimId }, signal);
-  const archive = await buildArchiveToDisk(jobId, userId, [snapshot], null, Buffer.alloc(32), signal);
+  const archive = await buildArchiveToDisk(
+    jobId, userId, [snapshot], { source: "none", roots: [], aliases: [] }, Buffer.alloc(32), signal,
+  );
   try {
     process.stdout.write(await readFile(archive.localPath));
   } finally {

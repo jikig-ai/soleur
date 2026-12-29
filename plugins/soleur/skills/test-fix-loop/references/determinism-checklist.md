@@ -133,9 +133,40 @@ carrying unrelated diffs. Disciplines: allocate ports and tmpdirs per
 worker, never fixed; wait on real signals (poll the port or lock, never
 `sleep`); keep watchdog budgets per-test, not per-run. A contention
 flake can carry two mechanisms at once (an intra-test wait budget AND a
-cold-import cost): triage to mechanism, never bump a timeout. For this
-class an isolated re-run answers pass-on-retry honestly — and the fix is
-the determinism work itself, not the retry.
+cold-import cost): triage to mechanism, never bump a timeout (see "Slow
+or timing-out tests" below). For this class an isolated re-run answers
+pass-on-retry honestly — and the fix is the determinism work itself, not
+the retry.
+
+### Slow or timing-out tests — reduce the work, never the bound
+
+A test or suite that runs past its timeout or per-suite bound is fixed by
+making it do less, never by giving it more time. First find out whether it
+is working or waiting, because splitting a suite that waits removes no work.
+Look for waits in the scripts it runs (`sleep`, `read -t`, `flock -w`,
+`curl --retry`). A wait whose length the test does not check gets a stub
+that records its arguments, and a row asserts the recorded waits, so that a
+removed wait still goes red. A row that proves a timeout, a hang, a lock
+budget or a heartbeat keeps its real wait. **Why:** #14748, a suite that
+served 240 s of real sleeps was filed for a split; see
+`knowledge-base/project/learnings/test-failures/2026-12-26-the-slow-suite-was-waiting-not-working-and-i-filed-a-split.md`.
+When it is working:
+
+- exact-output speedups: the same verdicts from cheaper work (a fast path
+  for the common input, a C-backed parser, skipping files that cannot
+  match), proven by diffing old against new verdicts over every
+  configuration;
+- removing redundant re-runs, fixtures or setup;
+- splitting it into sibling suites that run on other shard legs.
+
+**Never** raise a test timeout, a suite bound, a `_SUITE_BOUNDS` entry in
+`apps/web-platform/infra/run-registered-suites.sh`, or its 360 s default.
+A larger bound grows CI and merge-queue cycle time and hides the next
+slowdown. This is operator policy P1 (2026-12-17); policy P2 sets the
+direction, toward a total test-suite plus merge-queue time under five
+minutes (#14345). `apps/web-platform/infra/suite-bounds-ratchet.test.sh`
+pins the bounds shrink-only. Worked example: #13796 (luks-monitor-install
+made faster and split in two, no bound changed).
 
 ## Using this checklist
 

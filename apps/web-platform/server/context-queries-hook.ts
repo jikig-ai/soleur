@@ -25,11 +25,12 @@
 //
 // Kill-switch: SOLEUR_DISABLE_CONTEXT_QUERIES=1.
 import { execFile } from "node:child_process";
-import { constants as fsConstants, lstatSync, readFileSync, realpathSync } from "node:fs";
+import { constants as fsConstants, lstatSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
 import type { HookCallback, PostToolUseHookInput } from "@anthropic-ai/claude-agent-sdk";
 import { ALLOW_PROTOCOL_NONE, HostGitRefusedError, hostGitInvocation } from "./host-git";
+import { kernelRealpathSync } from "./kernel-realpath.mjs";
 import { createChildLogger } from "./logger";
 import { reportSilentFallback } from "./observability";
 import { getPluginPath } from "./plugin-path";
@@ -51,10 +52,10 @@ export function isContained(real: string, root: string): boolean {
   return real === root || real.startsWith(root + path.sep);
 }
 
-/** realpathSync that yields null instead of throwing on a missing/broken path. */
+/** The real path, or null for a missing/broken path. */
 function realpathOrNull(p: string): string | null {
   try {
-    return realpathSync(p);
+    return kernelRealpathSync(p);
   } catch {
     return null;
   }
@@ -268,7 +269,11 @@ export function createContextQueriesHook(repoRoot: string): HookCallback {
           if (err instanceof HostGitRefusedError) {
             if (!refusalReported) {
               refusalReported = true;
-              reportSilentFallback(err, { feature: "context-queries-hook", op: "git-refused", extra: { reason: err.reason } });
+              reportSilentFallback(err, {
+                feature: "context-queries-hook",
+                op: "git-refused",
+                extra: { reason: err.reason, ...(err.detail ? { detail: err.detail } : {}) },
+              });
             }
             // distinct from "no match": the file may exist, the workspace's git was just not consulted
             skipped.push(`${q} (workspace git unavailable)`);
@@ -344,7 +349,7 @@ export function createContextQueriesHook(repoRoot: string): HookCallback {
     } catch (err) {
       // Fail-open: never throw into the SDK turn. Mirror to Sentry with a
       // SYNTHETIC static Error — NOT the caught `err`, whose `.message` would
-      // embed the skill-derived filesystem path (fs.realpathSync/lstatSync put
+      // embed the skill-derived filesystem path (openSync/lstatSync put
       // the failing path in the message on ENOENT/ENOTDIR), leaking the
       // model-controlled skill name into Sentry regardless of clean tags/extra.
       log.warn({ errName: (err as Error)?.name }, "context-queries hook failed (fail-open: no note)");

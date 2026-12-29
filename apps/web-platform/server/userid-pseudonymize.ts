@@ -36,12 +36,24 @@ export function hashUserIdValue(rawValue: unknown): string {
   return hashUserId(String(rawValue));
 }
 
+const USER_ID_RENAME_SPECS = [
+  { camel: "userId", snake: "user_id", hashKey: "userIdHash" },
+  { camel: "actorUserId", snake: "actor_user_id", hashKey: "actorUserIdHash" },
+  {
+    camel: "credentialOwnerUserId",
+    snake: "credential_owner_user_id",
+    hashKey: "credentialOwnerUserIdHash",
+  },
+] as const;
+
 /**
- * Rename a top-level `userId` (or `user_id`) key on `obj` to `userIdHash`,
- * computing the hash via `hashUserIdValue`. Returns the original `obj`
- * unchanged when no `userId`/`user_id` key is present. Defensive: if both
- * `userIdHash` AND `userId` are present, keep `userIdHash` and drop `userId`
- * (prevents double-hash from re-application across re-entry).
+ * Rename top-level `userId`/`user_id` → `userIdHash`, `actorUserId`/`actor_user_id` →
+ * `actorUserIdHash`, and `credentialOwnerUserId`/`credential_owner_user_id` →
+ * `credentialOwnerUserIdHash`, computing each hash via `hashUserIdValue`. Returns
+ * the original `obj` unchanged when none of those raw keys are present. Defensive:
+ * if a preset `*Hash` key AND its raw counterpart are both present, keep the preset
+ * `*Hash` and drop the raw key(s) (prevents double-hash from re-application across
+ * re-entry).
  *
  * **Top-level only.** This walker does NOT recurse into nested objects.
  * If a future caller needs `extra.userId` rewriting, widen with intent +
@@ -50,24 +62,28 @@ export function hashUserIdValue(rawValue: unknown): string {
 export function renameUserIdToHash(
   obj: Record<string, unknown>,
 ): Record<string, unknown> {
-  const hasUserId = "userId" in obj;
-  const hasUserIdSnake = "user_id" in obj;
-  const hasUserIdHash = "userIdHash" in obj;
-
-  // Defensive: both userId and userIdHash present → keep userIdHash, drop userId.
-  if (hasUserIdHash && (hasUserId || hasUserIdSnake)) {
-    const { userId: _drop1, user_id: _drop2, ...rest } = obj as {
-      userId?: unknown;
-      user_id?: unknown;
-    } & Record<string, unknown>;
-    return rest;
+  let needsRewrite = false;
+  for (const spec of USER_ID_RENAME_SPECS) {
+    if (spec.camel in obj || spec.snake in obj) {
+      needsRewrite = true;
+      break;
+    }
   }
+  if (!needsRewrite) return obj;
 
-  if (!hasUserId && !hasUserIdSnake) return obj;
+  const out: Record<string, unknown> = { ...obj };
+  for (const spec of USER_ID_RENAME_SPECS) {
+    const hasCamel = spec.camel in out;
+    const hasSnake = spec.snake in out;
+    if (!hasCamel && !hasSnake) continue;
 
-  const sourceKey = hasUserId ? "userId" : "user_id";
-  const { [sourceKey]: rawValue, ...rest } = obj as {
-    [k: string]: unknown;
-  };
-  return { ...rest, userIdHash: hashUserIdValue(rawValue) };
+    const hasPreset = spec.hashKey in out;
+    const rawValue = hasCamel ? out[spec.camel] : out[spec.snake];
+    if (hasCamel) delete out[spec.camel];
+    if (hasSnake) delete out[spec.snake];
+    if (!hasPreset) {
+      out[spec.hashKey] = hashUserIdValue(rawValue);
+    }
+  }
+  return out;
 }

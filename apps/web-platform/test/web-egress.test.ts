@@ -31,6 +31,8 @@ import * as SentryMock from "@sentry/nextjs";
 
 import { buildAgentEnv, GIT_CARRIER_ENV_PIN } from "@/server/agent-env";
 import { buildAgentSandboxConfig } from "@/server/agent-runner-sandbox-config";
+import { AGENT_AUTH_ENV_VARS, deriveOpencodeCredentialEnvVars } from "@/server/agent-auth-env-vars";
+import { OPENCODE_PRODUCTION_ROUTES } from "@/server/opencode-route-config";
 import {
   withoutTokenPath,
   egressGwTarget,
@@ -38,7 +40,9 @@ import {
   spawnEgressForwarder,
   teardownEgressForwarder,
   hasEgressForwarder,
+  isEgressForwarderLive,
   reapOrphanEgressForwarders,
+  teardownEgressForwardersForWorkspace,
 } from "@/server/egress-forwarder";
 
 const CREDENTIAL = { value: "sk-test", scheme: "api_key" as const };
@@ -106,6 +110,14 @@ describe("buildAgentEnv — egressProxy (#9534)", () => {
       expect(env.NO_PROXY).toContain(host);
     }
   });
+
+  it("NO_PROXY equals today's literal, written out (#12585 AC10, CTO T1: one source with the SandboxNetworkAccess arm)", () => {
+    const env = buildAgentEnv(CREDENTIAL, {}, { egressProxy: EGRESS });
+    const literal =
+      "localhost,127.0.0.1,::1,api.anthropic.com,mcp-proxy.anthropic.com,statsig.anthropic.com,*.sentry.io,*.datadoghq.com,*.supabase.co,*.supabase.in,api.stripe.com,github.com,*.github.com";
+    expect(env.NO_PROXY).toBe(literal);
+    expect(env.no_proxy).toBe(literal);
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -171,9 +183,9 @@ describe("buildAgentSandboxConfig — allowWebEgress (#9534)", () => {
   // the W1 baseline only, which is also what makes "turn Agent web access off" a real remedy for `gh`.
   const ENTITLED_DENY_LITERAL = [
     "ALL_PROXY", "ANTHROPIC_API_KEY", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "BLUESKY_APP_PASSWORD",
-    "BUTTONDOWN_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "CLOUDFLARE_API_TOKEN", "DOPPLER_TOKEN", "GH_ENTERPRISE_TOKEN", "GH_TOKEN",
+    "BUTTONDOWN_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "CLOUDFLARE_API_TOKEN", "DEEPSEEK_API_KEY", "DOPPLER_TOKEN", "GH_ENTERPRISE_TOKEN", "GH_TOKEN",
     "GITHUB_TOKEN", "GIT_ASKPASS", "GIT_INSTALLATION_TOKEN", "GIT_SSH_COMMAND", "GIT_TERMINAL_PROMPT", "GIT_USERNAME",
-    "GOOGLE_APPLICATION_CREDENTIALS", "HETZNER_API_TOKEN", "LINKEDIN_ACCESS_TOKEN", "OPENAI_API_KEY", "PLAUSIBLE_API_KEY",
+    "GOOGLE_APPLICATION_CREDENTIALS", "HETZNER_API_TOKEN", "LINKEDIN_ACCESS_TOKEN", "OPENAI_API_KEY", "OPENROUTER_API_KEY", "PLAUSIBLE_API_KEY",
     "RESEND_API_KEY", "SSH_AGENT_PID", "SSH_AUTH_SOCK", "STRIPE_SECRET_KEY", "X_BEARER_TOKEN", "all_proxy",
   ];
   const denyNames = (allowWebEgress: boolean) =>
@@ -192,8 +204,9 @@ describe("buildAgentSandboxConfig — allowWebEgress (#9534)", () => {
     }
   });
 
-  it("a non-entitled session gets the W1 baseline ONLY, so `gh` keeps its credentials (the toggle-off remedy)", () => {
-    expect(denyNames(false)).toEqual(["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"]);
+  it("a non-entitled session gets the W1 baseline + builder-derived opencode census ONLY, so `gh` keeps its credentials (the toggle-off remedy) (#14177)", () => {
+    const baseline = [...new Set([...AGENT_AUTH_ENV_VARS, ...deriveOpencodeCredentialEnvVars(OPENCODE_PRODUCTION_ROUTES)])].sort();
+    expect(denyNames(false)).toEqual(baseline);
     for (const n of ["GH_TOKEN", "GIT_ASKPASS", "GIT_INSTALLATION_TOKEN", "GITHUB_TOKEN"]) expect(denyNames(false)).not.toContain(n);
   });
 
@@ -220,8 +233,9 @@ describe("buildAgentSandboxConfig — allowWebEgress (#9534)", () => {
     const names = (
       cfg as { credentials: { envVars: { name: string }[] } }
     ).credentials.envVars.map((e) => e.name);
+    // #14177: baseline is W1 auth vars + the builder-derived opencode census.
     expect(new Set(names)).toEqual(
-      new Set(["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"]),
+      new Set([...AGENT_AUTH_ENV_VARS, ...deriveOpencodeCredentialEnvVars(OPENCODE_PRODUCTION_ROUTES)]),
     );
     // The shared token dir is denied for EVERY session — it holds other
     // sessions' live bearer files (existence = the gateway credential).
@@ -293,7 +307,7 @@ describe("egress-forwarder lifecycle (#9534)", () => {
   });
 
   afterEach(async () => {
-    teardownEgressForwarder("conv-1");
+    teardownEgressForwarder("conv-1", "session-end");
     await new Promise<void>((r) => gwServer.close(() => r()));
     vi.unstubAllEnvs();
     // The forwarder writes the token file; teardown removes it, but the
@@ -307,13 +321,47 @@ describe("egress-forwarder lifecycle (#9534)", () => {
     expect(existsSync(join(tokenDir, h.token))).toBe(true);
     expect(hasEgressForwarder("conv-1")).toBe(true);
 
-    teardownEgressForwarder("conv-1");
+    teardownEgressForwarder("conv-1", "session-end");
     expect(hasEgressForwarder("conv-1")).toBe(false);
     expect(existsSync(join(tokenDir, h.token))).toBe(false);
     // Listener is dead — a fresh connect is refused.
     await expect(
       connectRaw(h.port, "CONNECT x:443 HTTP/1.1\r\n\r\n"),
     ).rejects.toThrow();
+  }, 15000);
+
+  it("#12585 AC7: isEgressForwarderLive is keyed on the token; a re-spawn with a new token never re-arms the old probe", async () => {
+    const first = await spawnEgressForwarder("conv-1", "ws-123");
+    expect(isEgressForwarderLive("conv-1", first.token)).toBe(true);
+    expect(isEgressForwarderLive("conv-1", "not-the-token")).toBe(false);
+    expect(isEgressForwarderLive("conv-other", first.token)).toBe(false);
+    teardownEgressForwarder("conv-1", "session-end");
+    expect(isEgressForwarderLive("conv-1", first.token)).toBe(false);
+    const second = await spawnEgressForwarder("conv-1", "ws-123");
+    expect(second.token).not.toBe(first.token);
+    expect(isEgressForwarderLive("conv-1", second.token)).toBe(true);
+    expect(isEgressForwarderLive("conv-1", first.token)).toBe(false);
+  }, 15000);
+
+  it("#12585 AC7: a forwarder that exits on its own turns the probe false (the exit handler drops the entry)", async () => {
+    const h = await spawnEgressForwarder("conv-1", "ws-123");
+    process.kill(h.pid, "SIGKILL");
+    const deadline = Date.now() + 10_000;
+    while (isEgressForwarderLive("conv-1", h.token) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
+    expect(isEgressForwarderLive("conv-1", h.token)).toBe(false);
+  }, 15000);
+
+  it("#12585 (CTO D1): teardownEgressForwardersForWorkspace tears down only that workspace's forwarders", async () => {
+    const a = await spawnEgressForwarder("conv-1", "ws-123");
+    const b = await spawnEgressForwarder("conv-2", "ws-other");
+    try {
+      expect(teardownEgressForwardersForWorkspace("ws-123")).toBe(1);
+      expect(isEgressForwarderLive("conv-1", a.token)).toBe(false);
+      expect(isEgressForwarderLive("conv-2", b.token)).toBe(true);
+      expect(teardownEgressForwardersForWorkspace("ws-123")).toBe(0);
+    } finally {
+      teardownEgressForwarder("conv-2", "session-end");
+    }
   }, 15000);
 
   it("inbound auth: no/wrong token → 407; correct token passes the auth gate", async () => {
@@ -448,11 +496,11 @@ describe("egress-forwarder lifecycle (#9534)", () => {
       writeFileSync(join(tokPath, "x"), "x");
       vi.mocked(SentryMock.captureException).mockClear();
       if (site === "teardown") {
-        teardownEgressForwarder("conv-1");
+        teardownEgressForwarder("conv-1", "session-end");
       } else if (site === "reap") {
         // drop the registry entry first (the live registry would protect this token), then
         // sweep the leftover directory that is named like a token.
-        teardownEgressForwarder("conv-1");
+        teardownEgressForwarder("conv-1", "session-end");
         vi.mocked(SentryMock.captureException).mockClear();
         mkdirSync(tokPath, { recursive: true });
         writeFileSync(join(tokPath, "x"), "x");

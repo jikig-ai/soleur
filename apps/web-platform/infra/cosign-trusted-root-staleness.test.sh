@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # CI staleness + integrity gate for the pinned cosign trusted root (#6005, ADR-087,
-# security-sentinel HIGH #2). MUST land + stay green before any WARN→ENFORCE flip — a
-# stale pinned root fail-CLOSES every deploy once ENFORCE is on.
+# security-sentinel HIGH #2). IMAGE_VERIFY_MODE has defaulted to enforce since #6129, so a
+# stale pinned root fail-CLOSES every deploy: this gate must stay green.
 #
 # WHY CAPTURE-AGE, NOT EXPIRY-PARSE: sigstore's trusted_root.json has NO root-level
 # expiry. Current CA/tlog/ctlog/tsa key material is open-ended; the only validFor.end
@@ -38,18 +38,29 @@ else
 fi
 
 # 3. Recorded sha256 in the provenance sidecar matches the committed file (drift guard).
+# Read from the `| sha256 |` table row only, and require exactly one such row: the sidecar also
+# carries other 64-hex digests (image refs), so a first-64-hex-anywhere read is order-dependent.
 # (|| true: pipefail + a no-match grep would otherwise abort under set -e.)
-recorded_sha="$(grep -oE '[0-9a-f]{64}' "$PROV" | head -1 || true)"
+sha_rows="$(grep -E '^\| sha256 \| `[0-9a-f]{64}` \|[[:space:]]*$' "$PROV" || true)"
+sha_row_count="$(grep -c . <<<"$sha_rows" || true)"
+recorded_sha="$(grep -oE '[0-9a-f]{64}' <<<"$sha_rows" | head -1 || true)"
 actual_sha="$(sha256sum "$ROOT_JSON" | cut -d' ' -f1)"
-if [[ -n "$recorded_sha" && "$recorded_sha" == "$actual_sha" ]]; then
+if [[ "$sha_row_count" != "1" ]]; then
+  fail "provenance sidecar must carry exactly one '| sha256 | \`<64-hex>\` |' row (found ${sha_row_count})"
+elif [[ -n "$recorded_sha" && "$recorded_sha" == "$actual_sha" ]]; then
   pass "provenance sha256 matches committed trusted root ($actual_sha)"
 else
   fail "provenance sha256 ($recorded_sha) != committed file sha256 ($actual_sha) — update the sidecar"
 fi
 
 # 4. Capture-age gate. Parse "Capture date (UTC) | **YYYY-MM-DD**" from the sidecar.
-capture_date="$(grep -oE 'Capture date \(UTC\) \| \*\*[0-9]{4}-[0-9]{2}-[0-9]{2}\*\*' "$PROV" | grep -oE '[0-9]{4}-[0-9]{2}-[0-9]{2}' | head -1 || true)"
-if [[ -z "$capture_date" ]]; then
+# Exactly one such row: a second (fresher) date row above a stale one must not satisfy the gate.
+date_rows="$(grep -oE 'Capture date \(UTC\) \| \*\*[0-9]{4}-[0-9]{2}-[0-9]{2}\*\*' "$PROV" || true)"
+date_row_count="$(grep -c . <<<"$date_rows" || true)"
+capture_date="$(grep -oE '[0-9]{4}-[0-9]{2}-[0-9]{2}' <<<"$date_rows" | head -1 || true)"
+if [[ "$date_row_count" != "1" ]]; then
+  fail "provenance sidecar must carry exactly one 'Capture date (UTC) | **YYYY-MM-DD**' row (found ${date_row_count})"
+elif [[ -z "$capture_date" ]]; then
   fail "could not parse capture date from provenance sidecar"
 else
   cap_epoch="$(date -u -d "$capture_date" +%s 2>/dev/null || echo '')"
@@ -61,7 +72,7 @@ else
     if (( age_days < 0 )); then
       fail "capture date '$capture_date' is in the future (age=${age_days}d) — check the sidecar"
     elif (( age_days > MAX_AGE_DAYS )); then
-      fail "pinned trusted root is ${age_days}d old (> ${MAX_AGE_DAYS}d) — re-capture per the provenance rotation recipe + re-verify a live signed digest BEFORE relying on ENFORCE"
+      fail "pinned trusted root is ${age_days}d old (> ${MAX_AGE_DAYS}d) — re-capture per the provenance rotation recipe + re-verify a live signed digest (enforce is on: a stale root fail-closes deploys)"
     else
       pass "pinned trusted root capture age ${age_days}d (<= ${MAX_AGE_DAYS}d)"
     fi

@@ -7,11 +7,24 @@
 // Process-local by design: the trees are host-local, and so is the rm.
 import { WorkspaceReapInProgressError } from "./workspace-reap-error";
 
-const inFlight = new Map<string, Promise<void>>();
-// Abandoned-child holds: a reap child that outlived its hard stop (stuck in uninterruptible I/O,
-// ignoring SIGKILL) may still be running its rm. The id stays blocked until that child's callback
-// actually fires, so the reap's own `finally` cannot reopen the race while the rm is alive.
-const liveChildren = new Map<string, number>();
+// Anchor state on globalThis so dist/server/index.cjs (esbuild) and
+// .next/server/** (Next.js) share one authoritative reap registry in the same
+// Node process (#13311, CTO T2-r).
+const REAP_GUARD_KEY = Symbol.for("soleur.workspaceReapGuard");
+interface ReapGuardState {
+  inFlight: Map<string, Promise<void>>;
+  liveChildren: Map<string, number>;
+}
+const _g = globalThis as typeof globalThis & { [REAP_GUARD_KEY]?: ReapGuardState };
+const _state: ReapGuardState = (_g[REAP_GUARD_KEY] ??= {
+  inFlight: new Map<string, Promise<void>>(),
+  // Abandoned-child holds: a reap child that outlived its hard stop (stuck in uninterruptible I/O,
+  // ignoring SIGKILL) may still be running its rm. The id stays blocked until that child's callback
+  // actually fires, so the reap's own `finally` cannot reopen the race while the rm is alive.
+  liveChildren: new Map<string, number>(),
+});
+const inFlight = _state.inFlight;
+const liveChildren = _state.liveChildren;
 
 /** A child that never exits cannot wedge an id forever: the hold is dropped after this. */
 export const REAP_CHILD_HOLD_CEILING_MS = 10 * 60_000;

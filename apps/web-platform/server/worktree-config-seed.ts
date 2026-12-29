@@ -24,10 +24,10 @@
 
 import { execFileSync } from "child_process";
 import { statSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { ALLOW_PROTOCOL_NONE, HostGitRefusedError, hostGitInvocation } from "./host-git";
 import { createChildLogger } from "./logger";
-import { reportSilentFallback } from "./observability";
+import { hashUserId, reportSilentFallback } from "./observability";
 
 const log = createChildLogger("worktree-config-seed");
 
@@ -73,10 +73,11 @@ export function seedWorktreeConfig(workspacePath: string): void {
   } catch (err) {
     // A refused `.git` shape is not "healthy": report it here (reason only: the path embeds the user id).
     if (err instanceof HostGitRefusedError) {
-      log.warn({ reason: err.reason }, "worktree config heal skipped: workspace .git refused");
+      log.warn({ reason: err.reason, ...(err.detail ? { detail: err.detail } : {}) }, "worktree config heal skipped: workspace .git refused");
       reportSilentFallback(new Error(`worktree-config-seed refused: ${err.reason}`), {
         feature: "worktree-config-seed",
         op: "git-refused",
+        ...(err.detail ? { extra: { detail: err.detail } } : {}),
         message: "Host git refused the workspace .git shape during the worktree config heal",
       });
       return;
@@ -90,12 +91,12 @@ export function seedWorktreeConfig(workspacePath: string): void {
     // Reset the format version bumped alongside the old seed. Harmless if already 0.
     git(["config", "core.repositoryformatversion", "0"]);
     log.warn(
-      { workspacePath, sec: true },
+      { workspaceIdHash: hashUserId(basename(workspacePath)), sec: true },
       "healed workspace: removed harmful extensions.worktreeConfig (#4826 regression)",
     );
   } catch (err) {
     log.error(
-      { err, workspacePath },
+      { err, workspaceIdHash: hashUserId(basename(workspacePath)) },
       "FAILED to heal extensions.worktreeConfig — in-sandbox git may stay wedged (#4826)",
     );
   }

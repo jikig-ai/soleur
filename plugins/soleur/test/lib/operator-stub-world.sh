@@ -2,9 +2,12 @@
 # Stub vendor world for the operator-script suites (ADR-264). SOURCED by:
 #   plugins/soleur/test/operator-agent-runnable.test.sh   (Guard 1)
 #   plugins/soleur/test/operator-9321-stages.test.sh
+#   plugins/soleur/test/operator-script.test.sh
+#   plugins/soleur/test/operator-stage-approval-hook.test.sh
 #
 # It builds PATH-shimmed `doppler`, `gh`, `curl`, `openssl` and `jq` that
-#   - answer from files under $STUB_ROOT (no network, no real vendor, ever),
+#   - answer from files under $STUB_ROOT (no network, no real vendor, ever); `git` is NOT shimmed
+#     here, so a suite whose scripts fetch adds its own (g1_world in operator-agent-runnable),
 #   - LOG every call to $STUB_LOG as  <tool>\t<read|mutating>\t<argv>  — argv only,
 #     never a value (a secret travels on stdin or in a child's environment),
 #   - classify a call as READ only when it is on an explicit allowlist of read verbs and
@@ -197,6 +200,20 @@ fi
 case "$1 ${2:-}" in
   "auth status"|"secret list"|"variable list"|"repo view"|"pr view"|"pr list"|"issue view"|"issue list")
     stub_log gh read "$@"; exit 0 ;;
+  # `gh run list` reads run state (the #12931 bootstrap's run-in-flight refusal asks it before a
+  # Doppler write). Only the shape that refusal sends gets an answer: a named --workflow and
+  # --json status. That answer is an empty run list, so no run is in flight in the stub world.
+  # Any other shape exits 64 (the vendor-shape rule above).
+  "run list")
+    stub_log gh read "$@"
+    wf=""; js=""; i=3
+    while (( i <= $# )); do
+      j=$((i+1))
+      case "${!i}" in --workflow) wf="${!j:-}" ;; --json) js="${!j:-}" ;; esac
+      i=$((i+1))
+    done
+    [[ -n "$wf" && "$wf" != -* && "$js" == status ]] || stub_refuse "$@"
+    printf '[]\n'; exit 0 ;;
 esac
 # default-deny: secret delete, variable set|delete, workflow run, pr merge, release create,
 # repo edit ... are all MUTATING and refused.

@@ -1057,9 +1057,10 @@ _require_answer "$fatal_out" "unbounded fatal"
 # server-side (Better Stack through _BS_WHEN, Sentry through --start/--end), and rows outside
 # the window are ignored rather than counted.
 #
-#   0 PASS       a Better Stack stage:luks_reopen_ok row with action=reopened AND
-#                target=/mnt/git-data, and no level:fatal in EITHER channel.
-#   1 FAIL       any post-reset fatal, OR a luks_reopen_ok row whose action is not `reopened`,
+#   0 PASS       a Better Stack stage:luks_reopen_ok or luks_reopen_fallback row with
+#                action=reopened AND target=/mnt/git-data, and no level:fatal in EITHER channel.
+#   1 FAIL       any post-reset fatal, OR a luks_reopen_ok or luks_reopen_fallback row whose
+#                action is not `reopened`,
 #                OR (#8211) a reopened row whose target is anything but /mnt/git-data.
 #                `noop` or `mounted` after a hard reset means the mapper survived a power cycle,
 #                which it cannot — so the probe or the host is lying, and that is not a pass.
@@ -1072,7 +1073,9 @@ _require_answer "$fatal_out" "unbounded fatal"
 # drop an ingest (#7855), and the Sentry row is level:info on an unrouted stage, which the
 # default fatal-pinned host-events query cannot see — hence sentry-issue.sh's --stage.
 if [[ -n "$REBOOT_SINCE" ]]; then
-  _bs_reopen="$(grep 'luks_reopen_ok' <<<"$host_out" || true)"
+  # (B-2, D-1) A keyward fallback reopens too (luks_reopen_fallback, action=reopened): it passes
+  # this arm and fails the rehearsal's keyward step, which names its class.
+  _bs_reopen="$(grep -E '"stage":"luks_reopen_(ok|fallback)"' <<<"$host_out" || true)"
   _bs_fatal="$(grep '"level":"fatal"' <<<"$fatal_out" || true)"
 
   # (#8010 item 5) RESOLVE THE WINDOW ONCE, BEFORE THE CALL, and record THAT.
@@ -1091,6 +1094,7 @@ if [[ -n "$REBOOT_SINCE" ]]; then
   if [[ -n "${SENTRY_ISSUE_RO_TOKEN:-}" && -r "$SENTRY_READER" ]] && command -v jq >/dev/null 2>&1; then
     # The window comes from the ONE helper every other Sentry read here uses (`--reboot-since`
     # assigns SENTRY_SINCE, so it emits the same --start/--end this line used to re-type).
+    # luks_reopen_ok only: a fallback reopen seen only in Sentry stays TRANSIENT below.
     _sentry_reopen="$(bash "$SENTRY_READER" --host-events "$HOST_NAME" --stage luks_reopen_ok \
       "${_rw[@]}" 2>/dev/null)"; _sentry_reopen_rc=$?
   fi
@@ -1115,10 +1119,10 @@ if [[ -n "$REBOOT_SINCE" ]]; then
 
   _bs_reopened=0
   if grep -q '"action":"reopened"' <<<"$_bs_reopen"; then _bs_reopened=1; fi
-  # A luks_reopen_ok row whose action is neither reopened (nor absent) is a hard FAIL.
+  # A luks_reopen_ok or luks_reopen_fallback row whose action is not reopened is a hard FAIL.
   if [[ -n "$_bs_reopen" && "$_bs_reopened" -eq 0 ]] \
      || { [[ "$_sentry_rows" -gt 0 && "$_sentry_reopened" -eq 0 ]]; }; then
-    echo "FAIL (reboot arm): a stage:luks_reopen_ok row arrived after the reset, but its action is"
+    echo "FAIL (reboot arm): a luks_reopen_ok or luks_reopen_fallback row arrived after the reset, but its action is"
     echo "not 'reopened'. A mapper cannot survive a hard reset, so 'noop' or 'mounted' here means"
     echo "the probe window or the host is lying — this is not a pass."
     printf '%s\n' "$_bs_reopen" | head -3
@@ -1148,7 +1152,7 @@ if [[ -n "$REBOOT_SINCE" ]]; then
     _bs_bad_target+="${_rrow}"$'\n'
   done < <(grep '"action":"reopened"' <<<"$_bs_reopen" || true)
   if [[ -n "$_bs_bad_target" ]]; then
-    echo "FAIL (reboot arm): a stage:luks_reopen_ok action=reopened row arrived after the reset, but"
+    echo "FAIL (reboot arm): a luks_reopen_ok or luks_reopen_fallback action=reopened row arrived after the reset, but"
     echo "its target is not /mnt/git-data. The store is served from /mnt/git-data, so a reopen"
     echo "anywhere else (or one that names no target) does not prove the serving root came back."
     printf '%s\n' "$_bs_bad_target" | head -3
@@ -1160,10 +1164,10 @@ if [[ -n "$REBOOT_SINCE" ]]; then
   if [[ "$_bs_reopened" -eq 0 ]]; then
     if [[ "$_sentry_reopened" -eq 1 ]]; then
       echo "TRANSIENT (reboot arm): Sentry carries a stage:luks_reopen_ok action=reopened row after"
-      echo "${REBOOT_SINCE}, but Better Stack does not, and the Sentry read projects no target."
+      echo "${REBOOT_SINCE}, but Better Stack has no reopened luks_reopen_ok or luks_reopen_fallback row, and the Sentry read projects no target."
       echo "Where the mapper was mounted is unread, so this run declines to pass on it."
     else
-      echo "TRANSIENT (reboot arm): no stage:luks_reopen_ok row in EITHER channel after"
+      echo "TRANSIENT (reboot arm): no luks_reopen_ok or luks_reopen_fallback row in EITHER channel after"
       echo "${REBOOT_SINCE}, while the source-liveness anchor answered. An ingest miss is not a"
       echo "failed reopen — the emitter's Better Stack POST carries no retry — so this run declines"
       echo "to read silence as a defect."
@@ -1201,6 +1205,9 @@ if [[ -n "$REBOOT_SINCE" ]]; then
   } >> "$OUT"
   echo "PASS (reboot arm): ${HOST_NAME} reopened /dev/mapper/git-data at /mnt/git-data unattended after the reset at"
   echo "${REBOOT_SINCE} (channel ${_channel}, restarts ${_restarts:-unknown}); no fatal in either channel."
+  if grep -q '"stage":"luks_reopen_fallback"' <<<"$_bs_reopen"; then
+    echo "NOTE: the reopen row is luks_reopen_fallback, sent before the mount; a later luks_reopen fatal means it did not mount."
+  fi
   echo "Appended RUNG2_REBOOT_REOPEN to ${OUT}."
   exit 0
 fi

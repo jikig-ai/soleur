@@ -1,0 +1,34 @@
+#!/usr/sbin/nft -f
+# factory-runner metadata-endpoint block (ADR-352, plan F14). Loaded by
+# factory-runner-nftables.service, which is ordered Before=docker.service.
+#
+# Hetzner serves user_data, which carries the runner's Doppler read token, to any process
+# that can reach 169.254.169.254. This table cuts every path except host root:
+#   - output: host processes. uid 0 (cloud-init's datasource, secrets-fetch.sh) is accepted,
+#     every other uid (cloudflared, Vector, the heartbeat) is dropped.
+#   - forward: the runner container sits on a user-defined bridge network, so its packets
+#     are forwarded, not output. The drop holds whatever uid the container runs as.
+#
+# THE THREE-STATEMENT REPLACE IDIOM IS LOAD-BEARING (cloud-init-git-data.yml precedent,
+# measured on Ubuntu 24.04 / nftables 1.0.9): a bare `table` declaration applied twice MERGES
+# and leaves duplicate rules. Declare, delete, redefine replaces atomically inside one
+# `nft -f` transaction, and applied twice it leaves exactly one copy.
+#
+# NEVER `flush ruleset` here: Docker's own chains live in the same ruleset, and a flush on
+# reload would cut container egress (Doppler, Better Stack, GitHub, mirror.gcr.io, tunnel
+# edges, DNS, NTP). Both chains are policy accept; only the metadata address is dropped.
+table inet factory_runner
+delete table inet factory_runner
+table inet factory_runner {
+  chain output {
+    type filter hook output priority -10; policy accept;
+    meta skuid 0 ip daddr 169.254.169.254 accept
+    ip daddr 169.254.169.254 drop
+    ip6 daddr fe80::a9fe:a9fe drop
+  }
+  chain forward {
+    type filter hook forward priority -10; policy accept;
+    ip daddr 169.254.169.254 drop
+    ip6 daddr fe80::a9fe:a9fe drop
+  }
+}

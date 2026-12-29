@@ -74,6 +74,7 @@ write_files:
       PermitRootLogin prohibit-password
       ClientAliveInterval 300
       ClientAliveCountMax 2
+      KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521
     owner: root:root
     permissions: '0644'
 
@@ -177,7 +178,10 @@ write_files:
       # Ordered after systemd-remount-fs so ensure_mount's /etc/fstab rewrite and mkdir -p
       # cannot land on a still-read-only root on boot >=2 (#10217).
       After=systemd-remount-fs.service
-      Before=inngest-redis.service local-fs.target
+      # Ordered before mnt-data.mount too: fstab `nofail` omits Before=local-fs.target on the
+      # generated mount unit, so without this PID 1 can race mnt-data.mount against ensure_mount()
+      # in both directions as soon as luksOpen brings up /dev/mapper/inngest-redis (Ref #13777).
+      Before=inngest-redis.service local-fs.target mnt-data.mount
       # SKIP-VS-FAIL (#9939). Both EnvironmentFile= paths are runcmd writes late in first boot:
       # /etc/default/inngest-doppler before the LUKS stage and /etc/default/inngest-luks inside
       # it. A stage abort — or any pull-in before those writes — must SKIP this unit (one
@@ -296,7 +300,7 @@ write_files:
       # mountpoint to be mounted FROM $1 (source-congruent, checked through findmnt+readlink -f
       # like the stage's mounted_from): a stale generated mnt-*.mount can hold a wrong-source
       # mount — a mountpoint match alone is not convergence, so that state is umounted and
-      # converged here, never no-op'd (this unit is Before=local-fs.target; nothing holds it).
+      # converged here, never no-op'd (this unit is Before=local-fs.target mnt-data.mount; nothing holds it).
       # Otherwise write the fstab line with the stage's fstab_set semantics (replace the
       # mountpoint's lines, assert exactly one) installed ATOMICALLY via same-dir rename — a
       # mid-write death must never leave /etc/fstab truncated (inngest-luks-cutover.sh
@@ -344,8 +348,19 @@ write_files:
         systemctl daemon-reload || fail reopen_fstab 1 n/a "daemon-reload after the fstab install failed"
         if [ "$_em_mount" -eq 1 ]; then
           mkdir -p "$2" || fail reopen_mount 1 n/a "mkdir -p $2 failed"
-          mount "$2" || fail reopen_mount 1 n/a "mount $2 failed"
-          emit reopen_mount 0 n/a "$1 mounted at $2 via fstab"
+          _em_rc=0; mount "$2" || _em_rc=$?
+          if [ "$_em_rc" -eq 0 ]; then
+            emit reopen_mount 0 n/a "$1 mounted at $2 via fstab"
+          else
+            _em_src="$(findmnt -no SOURCE "$2" 2>/dev/null | tail -1)" || _em_src=""
+            _em_rs="$(readlink -f -- "$_em_src" 2>/dev/null)" || _em_rs=""
+            _em_rw="$(readlink -f -- "$1" 2>/dev/null)" || _em_rw=""
+            if [ "$_em_rc" -eq 32 ] && mountpoint -q "$2" && [ -n "$_em_src" ] && [ -z "$${_em_src##/*}" ] && [ -n "$_em_rs" ] && [ -n "$_em_rw" ] && [ "$_em_rs" = "$_em_rw" ] && [ -w "$2" ]; then
+              emit reopen_mount 0 n/a "$1 already mounted at $2 (raced)"
+            else
+              fail reopen_mount "$_em_rc" n/a "mount $2 failed rc=$_em_rc top=$${_em_src:-unmounted}"
+            fi
+          fi
         else
           emit reopen_mount 0 n/a "$1 already mounted at $2 — fstab line healed"
         fi
@@ -637,7 +652,7 @@ write_files:
       # yields an empty value, which the loop below skips (values under 6 bytes).
       vals+=("$(sed -n 's/^DOPPLER_TOKEN=//p' /etc/default/inngest-flip 2>/dev/null)")
       if [ -n "$DOPPLER_TOKEN" ]; then
-        while IFS= read -r v; do vals+=("$v"); done < <(doppler secrets download --no-file --format json --project soleur-inngest --config ${inngest_doppler_config} 2>/dev/null | jq -r 'to_entries[]|select(.key|startswith("DOPPLER_")|not)|.value' 2>/dev/null)
+        while IFS= read -r v; do vals+=("$v"); done < <(doppler secrets download --no-file --no-fallback --format json --project soleur-inngest --config ${inngest_doppler_config} 2>/dev/null | jq -r 'to_entries[]|select(.key|startswith("DOPPLER_")|not)|.value' 2>/dev/null)
       fi
       for s in "$${vals[@]}"; do
         [ -n "$s" ] && [ "$(printf %s "$s" | wc -c)" -ge 6 ] && data="$${data//"$s"/REDACTED}"
@@ -1001,7 +1016,7 @@ write_files:
       # its own: its off-host signature is provision-unit-armed for an iid followed by NO
       # provision-attempt-start, which the follow-through probe reads as FAIL. Copied from
       # inngest-bootstrap.sh's own refusal (#7797).
-      case "$-" in *x*) printf '[FATAL] soleur-inngest-provision refuses to run under xtrace: every attempt pipes the zot pull token to a registry login and this journal is persistent (#8562)\n' >&2; exit 78 ;; esac
+      case "$-" in *x*) printf '[FATAL] soleur-inngest-provision: xtrace refused (#8562)\n' >&2; exit 78 ;; esac
       STATE=/var/lib/soleur-inngest-provision
       LATCH="$STATE/done"
       attempt=0
@@ -1077,7 +1092,7 @@ write_files:
       [ -n "$${DOPPLER_TOKEN:-}" ] || _missing="$_missing.DOPPLER_TOKEN"
       [ -n "$${DOPPLER_CONFIG_DIR:-}" ] || _missing="$_missing.DOPPLER_CONFIG_DIR"
       if [ -n "$_missing" ]; then
-        echo "[inngest] FATAL: the unit environment lacks $_missing (EnvironmentFile=/etc/default/inngest-doppler or Environment= did not deliver it)" >&2
+        echo "[inngest] FATAL: missing env $_missing" >&2
         last_stage=provision-env-MISSING
         /usr/local/bin/inngest-boot-phone-home.sh provision-env-MISSING "keys=$_missing attempt=$attempt iid=$IID" || true
         exit 1
@@ -1131,7 +1146,7 @@ write_files:
             echo "[inngest] zot login ok"; /usr/local/bin/inngest-boot-phone-home.sh zot-login-ok "$ZOT_EP"
           else
             last_stage=zot-login-FAILED
-            echo "[inngest] zot login failed (the bootstrap pull will miss and end this attempt)"; /usr/local/bin/inngest-boot-phone-home.sh zot-login-FAILED "$ZOT_EP"
+            echo "[inngest] zot login failed"; /usr/local/bin/inngest-boot-phone-home.sh zot-login-FAILED "$ZOT_EP"
           fi
         else
           last_stage=zot-creds-EMPTY
@@ -1238,7 +1253,7 @@ write_files:
       # Names only — NEVER values: a secret's name is not sensitive; its value is. NO .foreign=
       # field means the set matched the allowlist but failed the floor. A check that dies
       # before printing yields an empty suffix — the pre-#12707 shape, never a stale verdict.
-      if d=$(doppler run --project soleur-inngest --config ${inngest_doppler_config} -- bash -s <<'CHKEOF'
+      if d=$(doppler run --project soleur-inngest --config ${inngest_doppler_config} --no-fallback -- bash -s <<'CHKEOF'
       set -euo pipefail
       doppler secrets --only-names --json | jq -r 'keys[]' | grep -v '^DOPPLER_' | awk -v re='^(INNGEST_((SIGNING|EVENT)_KEY|REDIS_(PASSWORD|LUKS_KEY)|POSTGRES_URI|CUTOVER_FLIP|DIAGNOSTIC_BOOT|CONFIG_DIGEST|LUKS_(CUTOVER|ACTIVE_VOLUME_ID)|TLS_(KEY|CERT)|TRACE_RETENTION_(DAYS|BATCH|MAX_BATCHES|SIZE_BUDGET_BYTES)|HEARTBEAT_URL)|BETTERSTACK_LOGS_TOKEN)$' '{m=$0~re;i+=m}!m{f=f".foreign="$0}END{print f".n_total="NR".n_inngest="i+0;exit(NR!=i||i<6)}'
       CHKEOF
@@ -1328,7 +1343,7 @@ write_files:
       # guard reads the tag from it. Deleting it would break the bump bot and disarm the guard;
       # pulling it would be the retired GHCR leg. On a zot hit IREF is re-pointed at the zot ref,
       # and every consumer below follows IREF.
-      IREF=ghcr.io/jikig-ai/soleur-inngest-bootstrap:v1.1.73@sha256:f4cbe04ec0b26677275a840820507d3db0f795f54b209c498d73c02cbd5a28dc
+      IREF=ghcr.io/jikig-ai/soleur-inngest-bootstrap:v1.1.77@sha256:dc55e2190c1b7726e8a2eb5d7ea66f9836775fe1d909113ef7224e44bdd4d05a
       # --- #7462 (ADR-096): resolve the effective ref ONCE, from zot ----------------------------
       # THE DEFECT THIS CLOSED. Every other pull site in the fleet was flipped to prefer the
       # self-hosted zot registry in the ADR-096 Phase-3 dark launch; this one was missed. ADR-096
@@ -1378,7 +1393,7 @@ write_files:
       # mirror_only=true` is picked up by the NEXT attempt on the same host, without a replace.
       set +e
       if [ -n "$ZOT_EP" ]; then
-        ZIREF="$ZOT_EP/jikig-ai/soleur-inngest-bootstrap:v1.1.73@sha256:f4cbe04ec0b26677275a840820507d3db0f795f54b209c498d73c02cbd5a28dc"
+        ZIREF="$ZOT_EP/jikig-ai/soleur-inngest-bootstrap:v1.1.77@sha256:dc55e2190c1b7726e8a2eb5d7ea66f9836775fe1d909113ef7224e44bdd4d05a"
         last_stage=pre-zot-pull
         /usr/local/bin/inngest-boot-phone-home.sh pre-zot-pull "$ZIREF"
         install -m 600 /dev/null /var/log/inngest-zot-pull.log
@@ -1731,7 +1746,8 @@ write_files:
   - path: /etc/systemd/system/soleur-inngest-provision.service
     content: |
       [Unit]
-      Description=Provision the dedicated inngest host from its pinned bootstrap image, retrying until one attempt succeeds (#8562)
+      # Provision the dedicated inngest host from its pinned bootstrap image, retrying until one attempt succeeds.
+      Description=Provision inngest host (#8562)
       Wants=network-online.target docker.service
       After=network-online.target docker.service inngest-luks-open.service inngest-bs-token-restage.service inngest-nftables.service
       ConditionPathExists=!/var/lib/soleur-inngest-provision/done
@@ -1879,7 +1895,7 @@ write_files:
       # path while the traced `docker login` leak stayed open. Every attempt
       # pipes the token to a registry login and this journal is persistent
       # (soleur-inngest-provision's shape — unconditional for the same reason).
-      case "$-" in *x*) printf '[FATAL] inngest-config-refresh refuses to run under xtrace: the pull pipes the zot token to a registry login and this journal is persistent (#7797)\n' >&2; exit 78 ;; esac
+      case "$-" in *x*) printf '[FATAL] inngest-config-refresh: xtrace refused (#7797)\n' >&2; exit 78 ;; esac
 
       # --- SEAM GATE (#7761) -----------------------------------------------------------
       # A `doppler run` child inherits whatever the config injects; a REFRESH_* name in the
@@ -1914,7 +1930,7 @@ write_files:
       TRUSTED_ROOT="$${REFRESH_TRUSTED_ROOT:-/etc/soleur/cosign-trusted-root.json}"
       BUNDLE_REPO="$${REFRESH_BUNDLE_REPO:-jikig-ai/soleur-inngest-config}"
       # Provenance is pinned to the bundle producer's workflow on main — nothing else may sign.
-      IDENTITY_REGEXP="$${REFRESH_IDENTITY_REGEXP:-^https://github\\.com/jikig-ai/soleur/\\.github/workflows/build-inngest-config-bundle\\.yml@refs/heads/main$}"
+      IDENTITY_REGEXP="$${REFRESH_IDENTITY_REGEXP:-^https://github\\.com/(jikig-ai|soleur-ai)/soleur/\\.github/workflows/build-inngest-config-bundle\\.yml@refs/heads/main$}"
       OIDC_ISSUER="https://token.actions.githubusercontent.com"
       NOOP_THROTTLE_S="$${REFRESH_NOOP_THROTTLE_S:-300}"
       PULL_TIMEOUT_S="$${REFRESH_PULL_TIMEOUT_S:-180}"
@@ -2025,7 +2041,7 @@ write_files:
       # throttled on the same fail-open 300 s window — a persisting seam env emits
       # once per window, not ~1,440 rows/day. Bare logger, the registered shape.
       if [ "$${SEAM_REFUSED_COUNT:-0}" -gt 0 ] && emit_due "$SEAM_STAMP"; then
-        logger -t inngest-config-refresh "SOLEUR_INFRA_PULL_SEAM_REFUSED count=$SEAM_REFUSED_COUNT detail=REFRESH_* seam names present without --fixture-seams argv; unset and ignored (#7761)" 2>/dev/null || true
+        logger -t inngest-config-refresh "SOLEUR_INFRA_PULL_SEAM_REFUSED count=$SEAM_REFUSED_COUNT detail=REFRESH_* seams without --fixture-seams, unset (#7761)" 2>/dev/null || true
         touch "$SEAM_STAMP" 2>/dev/null || true
       fi
 
@@ -2302,7 +2318,7 @@ write_files:
       # parameterization every sibling --config site on this path uses (#9175 census):
       # the rehearsal render resolves it to soleur-inngest/rehearsal_<runid>, never a
       # literal prd, and the census regexes in inngest.test.sh accept only that form.
-      ExecStart=/usr/bin/doppler run --project soleur-inngest --config ${inngest_doppler_config} --only-secrets INNGEST_CONFIG_DIGEST --no-exit-on-missing-only-secrets -- /usr/local/bin/inngest-config-refresh.sh
+      ExecStart=/usr/bin/doppler run --project soleur-inngest --config ${inngest_doppler_config} --only-secrets INNGEST_CONFIG_DIGEST --no-exit-on-missing-only-secrets --no-fallback -- /usr/local/bin/inngest-config-refresh.sh
 
       [Install]
       WantedBy=multi-user.target
@@ -2366,19 +2382,19 @@ runcmd:
   # are derived from var.inngest_server_type (cax* → arm64, else amd64; same pin + values as
   # cloud-init-registry.yml). Egress (github release DL) is open.
   - |
+    # No chmod: the pinned archive's doppler entry is 0755 in both arches; re-check with tar tvzf on every pin bump.
+    # `&&`: runcmd has no errexit (#10431), so on its own line a failed checksum would not stop the
+    # extract, and a cut-off download would land a broken binary reported as installed.
     DOPPLER_VERSION="3.75.3"
     DOPPLER_SHA256="${doppler_sha256}"
-    curl -fsSL --retry 3 "https://github.com/DopplerHQ/cli/releases/download/$${DOPPLER_VERSION}/doppler_$${DOPPLER_VERSION}_linux_${doppler_arch}.tar.gz" -o /tmp/doppler.tar.gz
-    echo "$${DOPPLER_SHA256}  /tmp/doppler.tar.gz" | sha256sum -c -
-    tar xzf /tmp/doppler.tar.gz -C /usr/local/bin doppler
-    chmod +x /usr/local/bin/doppler
+    curl -fsSL -m 60 --retry 5 --retry-all-errors "https://github.com/DopplerHQ/cli/releases/download/$${DOPPLER_VERSION}/doppler_$${DOPPLER_VERSION}_linux_${doppler_arch}.tar.gz" -o /tmp/doppler.tar.gz
+    echo "$${DOPPLER_SHA256}  /tmp/doppler.tar.gz" | sha256sum -c - && tar xzf /tmp/doppler.tar.gz -C /usr/local/bin doppler
     # #6178: the inngest-server / flip-guard / vector / cutover-flip units hardcode
     # ExecStart=/usr/bin/doppler (inngest-bootstrap.sh:411/473/619, inngest-cutover-flip.service:19),
     # but cloud-init installs to /usr/local/bin — so every unit died with systemd status=203/EXEC and
     # inngest never bound :8288 (found via the post-boot-health probe). Web hosts have doppler at
     # /usr/bin; this host did not. Symlink so the hardcoded path resolves for all units.
     ln -sf /usr/local/bin/doppler /usr/bin/doppler
-    rm /tmp/doppler.tar.gz
     command -v doppler >/dev/null 2>&1 \
       && /usr/local/bin/inngest-boot-phone-home.sh doppler-cli-installed "$(doppler --version 2>/dev/null | head -1)" \
       || /usr/local/bin/inngest-boot-phone-home.sh doppler-cli-install-FAILED
@@ -2462,7 +2478,7 @@ runcmd:
     set -a
     . /etc/default/inngest-doppler
     set +a
-    doppler run --project soleur-inngest --config ${inngest_doppler_config} -- bash -s <<'LUKSEOF'
+    doppler run --project soleur-inngest --config ${inngest_doppler_config} --only-secrets INNGEST_REDIS_LUKS_KEY,INNGEST_LUKS_ACTIVE_VOLUME_ID --no-exit-on-missing-only-secrets --no-fallback -- bash -s <<'LUKSEOF'
     set -euo pipefail
     # HEREDOC-LOCAL STAGE + TRAP. This is a CHILD of `doppler run`, so the parent's STAGE and
     # on_err do not cross the exec boundary — without a local trap a failed luksOpen and a
@@ -2527,7 +2543,8 @@ runcmd:
     # (specs/feat-one-shot-adr142-inngest-aof-luks-bluegreen/measurements.md §1). runcmd runs as
     # root today; this turns that from a fact about the caller into an assertion.
     STAGE=privilege
-    [ "$(id -u)" -eq 0 ] || { echo "FATAL: the LUKS stage is not running as root (uid $(id -u)) — blkid cannot read a root-owned device and would report it blank" | tee -a "$INNGEST_LUKS_DETAIL"; exit 1; }
+    # blkid cannot read a root-owned device and would report it blank if not running as root.
+    [ "$(id -u)" -eq 0 ] || { echo "FATAL: the LUKS stage is not running as root (uid $(id -u))" | tee -a "$INNGEST_LUKS_DETAIL"; exit 1; }
     [ -n "$${INNGEST_REDIS_LUKS_KEY:-}" ] || { echo "FATAL: INNGEST_REDIS_LUKS_KEY empty — refusing an unencrypted mount" | tee -a "$INNGEST_LUKS_DETAIL"; exit 1; }
 
     STAGE=volume_ids
@@ -2642,7 +2659,8 @@ runcmd:
     chown root:root /etc/default/inngest-luks
     [ -s /etc/default/inngest-luks ] || { echo "FATAL: /etc/default/inngest-luks is empty after staging" | tee -a "$INNGEST_LUKS_DETAIL"; exit 1; }
     if [ -n "$POINTER" ]; then
-      grep -qx "INNGEST_LUKS_ACTIVE_VOLUME_ID=$POINTER" /etc/default/inngest-luks || { echo "FATAL: the pointer did not land in /etc/default/inngest-luks — the boot-reopen unit would take the unpointed arm on boot 2" | tee -a "$INNGEST_LUKS_DETAIL"; exit 1; }
+      # If the pointer did not land, the boot-reopen unit would take the unpointed arm on boot 2.
+      grep -qx "INNGEST_LUKS_ACTIVE_VOLUME_ID=$POINTER" /etc/default/inngest-luks || { echo "FATAL: the pointer did not land in /etc/default/inngest-luks" | tee -a "$INNGEST_LUKS_DETAIL"; exit 1; }
     fi
     luks_emit luks_key_stage 0 n/a staged
 
@@ -2652,7 +2670,8 @@ runcmd:
       # the store. Every check here REFUSES; none formats, none falls back to the other volume.
       STAGE=pointer_device_wait
       wait_dev "$CANON_DEV" || true
-      [ -b "$CANON_DEV" ] || { echo "FATAL: the pointer names volume $POINTER but $CANON_DEV is not attached — refusing; mounting the other volume would start Redis on a stale plaintext AOF" | tee -a "$INNGEST_LUKS_DETAIL"; exit 1; }
+      # Refusing: mounting the other volume would start Redis on a stale plaintext AOF.
+      [ -b "$CANON_DEV" ] || { echo "FATAL: the pointer names volume $POINTER but $CANON_DEV is not attached" | tee -a "$INNGEST_LUKS_DETAIL"; exit 1; }
       STAGE=pointer_blkid_probe
       _blk_rc=0
       BLK_TYPE="$(/usr/sbin/blkid -p -o value -s TYPE "$CANON_DEV" 2>/dev/null)" || _blk_rc=$?
@@ -2716,7 +2735,7 @@ runcmd:
           STAGE=unpointed_raw_refused
           case '${inngest_doppler_config}' in rehearsal_*) ;; *) echo "FATAL: unpointed_raw_refused — $DEV reads blank on a non-rehearsal config with no pointer; refusing to luksFormat the only copy of the AOF" | tee -a "$INNGEST_LUKS_DETAIL"; exit 1 ;; esac
           STAGE=luks_format
-          printf '%s' "$INNGEST_REDIS_LUKS_KEY" | cryptsetup luksFormat --batch-mode --type luks2 --key-file - "$DEV" 2>>"$INNGEST_LUKS_DETAIL"
+          printf '%s' "$INNGEST_REDIS_LUKS_KEY" | cryptsetup luksFormat --batch-mode --type luks2 --cipher aes-xts-plain64 --key-size 512 --key-file - "$DEV" 2>>"$INNGEST_LUKS_DETAIL"
           luks_emit luks_format 0 empty
           STAGE=luks_open_fresh
           printf '%s' "$INNGEST_REDIS_LUKS_KEY" | cryptsetup luksOpen --key-file - "$DEV" inngest-redis 2>>"$INNGEST_LUKS_DETAIL"
@@ -2764,7 +2783,8 @@ runcmd:
     STAGE=verify
     mountpoint -q /mnt/data || { echo "FATAL: /mnt/data is not a mountpoint after the stage completed" | tee -a "$INNGEST_LUKS_DETAIL"; exit 1; }
     mounted_from /mnt/data "$MAPPER" || { echo "FATAL: /mnt/data is not mounted from $MAPPER" | tee -a "$INNGEST_LUKS_DETAIL"; exit 1; }
-    backing_is "$MAPPER" "$CANON_DEV" || { echo "FATAL: $MAPPER is not backed by $CANON_DEV — the canonical mapper sits on the wrong volume" | tee -a "$INNGEST_LUKS_DETAIL"; exit 1; }
+    # The canonical mapper must be backed by the resolved device, never the wrong volume.
+    backing_is "$MAPPER" "$CANON_DEV" || { echo "FATAL: $MAPPER is not backed by $CANON_DEV" | tee -a "$INNGEST_LUKS_DETAIL"; exit 1; }
     luks_emit verify 0 "$${BLK_TYPE:-empty}" "mode=$MODE"
 
     # NO `trap - EXIT`: disarming on success would make the rc guard unreachable and untested.

@@ -1,0 +1,121 @@
+# factory-runner host Vector config (ADR-352 D12). Ships journald ONLY (no host metrics, no
+# network collector) to the Better Stack source soleur-factory-runner-stg.
+#
+# Env (factory-runner-vector.service): FACTORY_RUNNER_BETTERSTACK_INGEST_HOST from the
+# non-secret /etc/factory-runner/host.env; BETTERSTACK_INGEST_TOKEN from the 0600 tmpfs file
+# /run/factory-runner/vector.secrets. A doubled dollar below is Vector's escape for a literal
+# dollar (VRL capture-group references), because Vector interpolates env references across the
+# whole file, comments included.
+#
+# The SYSLOG_IDENTIFIER list is the exact set the host emits: the docker journald log-driver
+# tag, each unit's SyslogIdentifier= and bootstrap.sh's `systemd-cat -t`. host.test.sh checks
+# the two sets are equal in BOTH directions. There is no level floor: info lines ship
+# (runner_heartbeat, secrets_waiting, secrets_latched, boot markers).
+data_dir = "/var/lib/vector"
+
+[sources.factory_runner_journald]
+type = "journald"
+current_boot_only = true
+include_matches.SYSLOG_IDENTIFIER = [
+  "factory-runner",
+  "cloudflared",
+  "factory-runner-luks",
+  "factory-runner-secrets",
+  "factory-runner-boot",
+  "factory-runner-heartbeat",
+]
+# PID-1 rows about the runner's own units (PR-01). Some unit failures are logged ONLY by
+# systemd itself under SYSLOG_IDENTIFIER=systemd, before the unit's script writes a line:
+# "Dependency failed for factory-runner.service", "start operation timed out",
+# "Failed with result 'start-limit-hit'" or "'oom-kill'", status=203/EXEC and 226/NAMESPACE.
+# apps/web-platform/infra/vector.toml ships that class on purpose (its Source 1 PRIORITY arm,
+# #9963). This host keeps no level floor, so it admits the class by the UNIT= field PID 1
+# stamps on rows about a unit instead: the Vector journald source ORs every include field,
+# so a row ships when its SYSLOG_IDENTIFIER is in the list above OR its UNIT is in this list.
+# The `systemd` identifier never joins the SYSLOG_IDENTIFIER list: that would ship every
+# Started/Stopped line for every unit on the host; the routine rows this arm does admit are
+# dropped by the filter below. The list equals every .service file under
+# host/ (host.test.sh checks both directions); the same scrub and allowlist below apply.
+include_matches.UNIT = [
+  "factory-runner-luks.service",
+  "factory-runner-secrets-base.service",
+  "factory-runner-secrets.service",
+  "factory-runner.service",
+  "factory-runner-cloudflared.service",
+  "factory-runner-heartbeat.service",
+  "factory-runner-nftables.service",
+  "factory-runner-vector.service",
+  "factory-runner-start.service",
+]
+
+# PID-1 routine-row drop (PR-06). The UNIT arm above also admits PID 1's routine lifecycle rows
+# ("Starting", "Started"/"Finished", "Deactivated successfully.", "Consumed ..."), about three
+# per activation; the heartbeat oneshot fires every 60 s, so that is about 4,300 rows a day.
+# Those rows are all PRIORITY 6 (info). The failure class above spans PRIORITY 3-5: "Failed to
+# start" (3, err), "Dependency failed" / "Failed with result" (4, warning), and "Main process
+# exited ... FAILURE" (5, NOTICE). So this filter KEEPS every PID-1 row at PRIORITY 0-5 and drops
+# a row only when its SYSLOG_IDENTIFIER is `systemd` AND its PRIORITY is 6 or above. That is
+# WIDER than apps/web-platform/infra/vector.toml, which admits PID-1 rows at 3-4 (Source 1) plus
+# 0-2 (Source 2) and so drops NOTICE. Do not narrow this to `>= 5` to "match" it: that loses the
+# "Main process exited" row (review PR-10). The
+# runner's own identifiers keep no level floor (their info lines still ship). A PRIORITY
+# test, not a MESSAGE_ID list: it needs no catalog IDs and also covers rows that carry none.
+# host.test.sh reads the identifier and threshold from the condition line below.
+[transforms.factory_runner_pid1_routine_drop]
+type = "filter"
+inputs = ["factory_runner_journald"]
+condition = '!((to_string(.SYSLOG_IDENTIFIER) ?? "") == "systemd" && (to_int(.PRIORITY) ?? 0) >= 6)'
+
+# Credential-shape scrub, then a field allowlist: the event is rebuilt from named fields so
+# journald metadata such as _CMDLINE or _EXE never leaves the host.
+# Listed patterns (host.test.sh pins one fixture per pattern):
+#   1. user:pass@host in any scheme://      -> scheme://[redacted]@
+#   2. Doppler service token dp.st.<...>    -> dp.st.[redacted]
+#   3. base64 JSON blob starting eyJ        -> [redacted-b64json]  (the cloudflared tunnel token)
+#   4. the Better Stack heartbeat URL path  -> /api/v1/heartbeat/[redacted]
+#   5. Authorization: Bearer <...>          -> Authorization: Bearer [redacted]
+[transforms.factory_runner_scrub]
+type = "remap"
+inputs = ["factory_runner_pid1_routine_drop"]
+source = '''
+msg = to_string(.message) ?? ""
+if length(msg) > 10000 {
+  msg = slice!(msg, 0, 10000)
+}
+msg = replace(msg, r'([a-zA-Z][a-zA-Z0-9+.-]*://)[^:/@\s]+:[^@/\s]+@', "$${1}[redacted]@")
+msg = replace(msg, r'dp\.st\.[A-Za-z0-9_.-]+', "dp.st.[redacted]")
+msg = replace(msg, r'eyJ[A-Za-z0-9+/=_-]{16,}', "[redacted-b64json]")
+msg = replace(msg, r'(/api/v1/heartbeat/)[A-Za-z0-9]+', "$${1}[redacted]")
+msg = replace(msg, r'(?i)(authorization:\s*bearer\s+)\S+', "$${1}[redacted]")
+. = {
+  "message": msg,
+  "timestamp": .timestamp,
+  "level_priority": .PRIORITY,
+  "syslog_identifier": .SYSLOG_IDENTIFIER,
+  "systemd_unit": ._SYSTEMD_UNIT,
+  "unit": .UNIT,
+  "container_name": .CONTAINER_NAME,
+  "host_name": "factory-runner-staging",
+  "shipper": "vector"
+}
+'''
+
+[sinks.betterstack]
+type = "http"
+inputs = ["factory_runner_scrub"]
+uri = "https://${FACTORY_RUNNER_BETTERSTACK_INGEST_HOST}/"
+method = "post"
+encoding.codec = "json"
+batch.max_events = 50
+tls.verify_certificate = true
+tls.verify_hostname = true
+
+[sinks.betterstack.request.headers]
+authorization = "Bearer ${BETTERSTACK_INGEST_TOKEN}"
+content-type = "application/json"
+
+[sinks.betterstack.request]
+timeout_secs = 10
+retry_attempts = 5
+retry_initial_backoff_secs = 1
+retry_max_duration_secs = 60

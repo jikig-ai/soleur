@@ -78,11 +78,15 @@ FAIL=$(( FAIL - 1 ))   # subtract the deliberate failure
 # --- fixture builder ---------------------------------------------------------
 # Builds: a bare "origin" with a main branch, a clone on a feature branch whose
 # upstream is current. Returns the clone path on stdout.
+# The seed commit on main carries the infra trigger list (scripts/lib/infra-triggers.sh, #14381):
+# the gate has an infra surface only where that lib exists. The optional second argument is the
+# lib's CONTENTS (default: the real lib); the literal __NONE__ seeds none (a customer-shaped repo).
 # `git_fixture_env` EXPORTS into the calling shell and prints nothing; it is
 # called directly, never in a command substitution. Each fixture-mutating block
 # runs in its own subshell so those exports cannot leak into the gate run.
+REAL_INFRA_LIB_TEXT="$(cat "$HERE/../../../scripts/lib/infra-triggers.sh")"
 build_fixture() {
-  local root="$1"
+  local root="$1" lib="${2-$REAL_INFRA_LIB_TEXT}"
   local origin="$root/origin.git" work="$root/work"
   (
     git_fixture_env "$root" || exit 1
@@ -94,6 +98,7 @@ build_fixture() {
     git_fixture_env "$work" || exit 1
     mkdir -p plugins/soleur
     printf 'seed\n' > README.md
+    if [[ "$lib" != "__NONE__" ]]; then mkdir -p scripts/lib && printf '%s\n' "$lib" > scripts/lib/infra-triggers.sh; fi
     git add -A
     git commit --quiet -m "seed"
     git branch -M main
@@ -490,7 +495,7 @@ assert_eq "$OWED" "$(run_gate "$WORK" "$STUB")" \
 # =============================================================================
 # T12 — the 15s bound is asserted in SOURCE, not only behaviourally.
 # T10b's window admits anything under 40s, so widening `timeout 15` to `timeout 35`
-# was free. Pin the literal the way T11 pins INFRA_RE.
+# was free. Pin the literal in source.
 # =============================================================================
 GATE_SRC="$(git rev-parse --show-toplevel)/plugins/soleur/skills/ship/scripts/battery-owed.sh"
 if grep -qE '^\s*REQUIRED_JSON="\$\(timeout 15 gh api' "$GATE_SRC"; then
@@ -568,45 +573,7 @@ else
   assert_eq "took ${_elapsed}s" "bounded" "T10b the gate did NOT bound the hanging call"
 fi
 
-# =============================================================================
-# T11 — parity with test-all.sh's own infra predicate.
-#
-# The gate re-derives which paths make the infra runner relevant. test-all.sh is
-# the authority; this row fails if it grows a prefix the gate does not match, so
-# the drift is caught at the source rather than by a future incident.
-# =============================================================================
 REPO_ROOT="$(git rev-parse --show-toplevel)"
-# The authority: the two literals test-all.sh's _infra_in_diff block greps for.
-# DERIVE the set with an OPEN pattern. An earlier revision extracted with a
-# fixed two-literal alternation naming the very prefixes it expected, so a third
-# prefix added to test-all.sh was invisible and `_auth_n` was 2 BY CONSTRUCTION —
-# the row's own comment ("fails if test-all.sh grows a third") was false, and that
-# is the single thing this row exists to do. Verified: injecting a third
-# `grep -qF '...'` into the authority left every T11 row green.
-#
-# The shape, not the content: every operand of a `grep -qF '<prefix>'` inside the
-# _infra_in_diff block.
-AUTHORITY_PREFIXES="$(awk '/^_infra_in_diff=0$/,/^fi$/' "$REPO_ROOT/scripts/test-all.sh" \
-  | grep -oE "grep -qF '[^']+'" | sed -E "s/^grep -qF '//; s/'$//" | sort -u)"
-GATE_RE_LINE="$(grep -F 'INFRA_RE=' "$REPO_ROOT/plugins/soleur/skills/ship/scripts/battery-owed.sh" | tr -d '\\')"
-
-# Non-vacuity: the extraction must find AT LEAST the two we know of. A `>=` floor,
-# not `== 2`: the whole point is that the authority may grow.
-_auth_n="$(printf '%s\n' "$AUTHORITY_PREFIXES" | grep -c .)"
-if [[ "$_auth_n" -ge 2 ]]; then
-  assert_eq "ok" "ok" "T11 authority extraction derived $_auth_n infra prefix(es) from test-all.sh (>=2)"
-else
-  assert_eq "derived $_auth_n" "ok" "T11 authority extraction found $_auth_n prefixes — the extractor is broken, so every row below is vacuous"
-fi
-
-while IFS= read -r _p; do
-  [[ -z "$_p" ]] && continue
-  if printf '%s\n' "$GATE_RE_LINE" | grep -cF >/dev/null "$_p"; then
-    assert_eq "ok" "ok" "T11 gate matches test-all.sh infra prefix '$_p'"
-  else
-    assert_eq "MISSING" "ok" "T11 gate does NOT match test-all.sh infra prefix '$_p' — predicate drift"
-  fi
-done <<< "$AUTHORITY_PREFIXES"
 
 # =============================================================================
 # T14 — WHICH condition fired, not merely "not 42".
@@ -681,7 +648,7 @@ assert_eq "$OWED" "$(run_gate "$WORKD" "$STUBD")" \
 # T13 — parity with the premise the WHOLE gate rests on.
 #
 # The gate's containment argument is that CI's required `test` context covers
-# every test-all.sh group except infra. T11 pins the infra half. Nothing pinned
+# every test-all.sh group except infra. T22 pins the infra half (INFRA_RE is built from the shared list). Nothing pinned
 # this half: if ci.yml's `test` aggregator drops a shard from its `needs:` list,
 # the gate keeps skipping a suite CI no longer runs, and its verdict line is
 # unchanged. Measured while adding this row: `test` is `needs: [test-webplat,
@@ -1323,6 +1290,78 @@ assert_eq "$SKIPPABLE" "$(run_gate_args "$W19b2" "$S19b2" "$TOKFLAG")" "T19b --t
 reason_args "$W19b2" "$S19b2" "operator declared CI the gate" "T19b on green CI the reason is the operator token, not the CI-evidence verdict" "$TOKFLAG"
 assert_lacks "$(run_gate_args_out "$W19b2" "$S19b2" "$TOKFLAG")" "required contexts present and green" "T19b the CI-evidence verdict never appears under --token-only"
 
+# --- T19b-lane: the token waives the battery, never the repo-wide ratchet lane --
+# Both halves of the instruction are pinned: what is owed, and the verdict that discharges it.
+reason_args "$W19b2" "$S19b2" "repo-wide ratchet lane is still owed before ready" "T19b-lane the token verdict says the repo-wide ratchet lane is still owed before ready" "$TOKFLAG"
+reason_args "$W19b2" "$S19b2" "ready only on verdict=PASS" "T19b-lane the token verdict says to ready only on the lane's verdict=PASS" "$TOKFLAG"
+reason_args "$W19b2" "$S19b2" "the one without member=" "T19b-lane the quoted line is the lane's final verdict, not a member line" "$TOKFLAG"
+reason_args "$W19b2" "$S19b2" "run bash scripts/pre-push-ratchet-lane.sh from the repo root" "T19b-lane the fallback is a runnable command" "$TOKFLAG"
+# Ship Phase 4 calls the gate with no flag: the bare run carries the same lane instruction.
+reason_args "$W19b2" "$S19b2" "repo-wide ratchet lane is still owed before ready" "T19b-lane (bare run) the token verdict says the ratchet lane is still owed"
+# Control: the CI-evidence SKIPPABLE (T19a's tree, no token, bare run) names no lane. The positive row first, so
+# an empty or refused output cannot pass the absence check.
+O19L="$(run_gate_args_out "$W19a" "$H19a")"
+assert_has "$O19L" "required contexts present and green" "T19b-lane (control precondition) the bare no-token run printed the CI-evidence SKIPPABLE"
+assert_lacks "$O19L" "ratchet lane" "T19b-lane (control) the CI-evidence SKIPPABLE does not name the ratchet lane"
+
+# --- T19b-obligations: the token's SKIPPABLE names every pre-ready obligation it does not defer, each once ---
+# Both entry points (ship Phase 4's bare run and --token-only) reach the same message; each phrase is counted on the
+# SKIPPABLE line itself, so a dropped phrase reds as 0 and a duplicated one as 2. The fixed obligation text after the
+# operator's untrusted words is pinned byte-exact as the line's ENDING, once (FR1-F4): a negation scan cannot see a
+# capitalised "No", a reworded clause or an appended ", unless ...", and an exact ending sees all three.
+OBLIG19="The repo-wide ratchet lane is still owed before ready: quote the final RATCHET_LANE verdict= line (the one without member=) from the push of the head you ready; if you cannot quote it, run bash scripts/pre-push-ratchet-lane.sh from the repo root; ready only on verdict=PASS. Also owed before ready, and not deferred by this token: every guard in ready-run-wait.md (every line of its ready-repo-guards and tsc blocks and the reads it prescribes, not only the ones a past PR tripped), the closed-set token sweeps, and test-affected-kb-consumers when a suite file changed (the lane above runs the selected workflow-consumer suites; dropped or SKIPped ones are owed to CI)"
+# The whole fixed text after the operator's words, not only the obligations (V-7): a negating sentence inserted
+# between the words and the obligations must red too. The fixed prefix before the words is pinned once as well.
+TAIL19="): local battery NOT executed; this script read no CI state. Record in the PR Test plan: local battery NOT executed per operator constraint; operator declared CI test the gate. $OBLIG19"
+HEAD19="operator declared CI the gate (untrusted text from session-state.md: "
+# The WHOLE line is pinned (TD-E2/PAT-7): text inserted before HEAD19, or between the operator's words and TAIL19,
+# keeps an ends-with check and both counts green; equality with the composed line sees it. WORDS19 is the token
+# fixture's (TOK18) operator words, exactly as the gate echoes them.
+WORDS19="Rely on CI required test check"
+LINE19="battery-owed: SKIPPABLE — ${HEAD19}${WORDS19}${TAIL19}"
+t19o_ends() { # <line> -> "ends-once" when the line IS LINE19 (so it holds HEAD19, OBLIG19 and TAIL19 once, in place)
+  local n h; n="$(grep -oF -- "$OBLIG19" <<<"$1" | grep -c '' | tr -d ' ')"; h="$(grep -oF -- "$HEAD19" <<<"$1" | grep -c '' | tr -d ' ')"
+  if [[ "$1" == "$LINE19" && "$n" == 1 && "$h" == 1 ]]; then echo ends-once
+  else echo "exact=$([[ "$1" == "$LINE19" ]] && echo y || echo n) ends=$([[ "$1" == *"$TAIL19" ]] && echo y || echo n) count=$n head=$h"; fi
+}
+for _mode in bare token-only; do
+  if [[ "$_mode" == bare ]]; then O19O="$(run_gate_args_out "$W19b2" "$S19b2")"; else O19O="$(run_gate_args_out "$W19b2" "$S19b2" "$TOKFLAG")"; fi
+  L19O="$(grep -F 'SKIPPABLE' <<<"$O19O" | grep -F 'operator declared CI the gate' || true)"
+  assert_eq "1" "$(printf '%s\n' "$L19O" | grep -c 'SKIPPABLE')" "T19b-obligations ($_mode) one token SKIPPABLE line printed"
+  for _ph in "repo-wide ratchet lane is still owed before ready" \
+    "every guard in ready-run-wait.md" \
+    "the closed-set token sweeps" \
+    "test-affected-kb-consumers when a suite file changed" \
+    "the lane above runs the selected workflow-consumer suites"; do
+    assert_eq "1" "$(grep -oF -- "$_ph" <<<"$L19O" | grep -c '' | tr -d ' ')" "T19b-obligations ($_mode) names '$_ph' exactly once"
+  done
+  assert_eq "ends-once" "$(t19o_ends "$L19O")" "T19b-obligations ($_mode) the line ends with the full obligation text, once"
+done
+# Mutant of a COPY: an appended qualifier ("..., unless the lane passed") keeps every phrase count at 1, so only the
+# exact-ending pin can see it; the row must go RED against it.
+M19O="$(mktemp -d)/battery-owed-mut.sh"; cp "$GATE" "$M19O"
+if python3 -I -c '
+import sys; p = sys.argv[1]; s = open(p).read(); o = "are owed to CI)\""
+if s.count(o) != 1: sys.exit(1)
+open(p, "w").write(s.replace(o, "are owed to CI), unless the lane passed\""))' "$M19O"; then
+  _saved="$GATE"; GATE="$M19O"; L19M="$(run_gate_args_out "$W19b2" "$S19b2" "$TOKFLAG" | grep -F 'SKIPPABLE' | grep -F 'operator declared CI the gate' || true)"; GATE="$_saved"
+  assert_has "$L19M" "unless the lane passed" "T19b-obligations (mutant precondition) the mutant prints its appended qualifier"
+  if [[ "$(t19o_ends "$L19M")" != ends-once ]]; then assert_eq red red "T19b-obligations (mutant) an appended ', unless' clause goes RED"
+  else assert_eq red still-green "T19b-obligations (mutant) an appended ', unless' clause goes RED"; fi
+else assert_eq landed "mutation did not land" "T19b-obligations (mutant) mutation lands exactly once"; fi
+# Mutant 2 (TD-E2): a negating clause between the operator's words and the fixed tail keeps the ending and every
+# count at 1; only the whole-line pin sees it.
+M19P="$(mktemp -d)/battery-owed-mut2.sh"; cp "$GATE" "$M19P"
+if python3 -I -c '
+import sys; p = sys.argv[1]; s = open(p).read(); o = "${OPERATOR_CI_WORDS}): local battery"
+if s.count(o) != 1: sys.exit(1)
+open(p, "w").write(s.replace(o, "${OPERATOR_CI_WORDS}; none of this is owed): local battery"))' "$M19P"; then
+  _saved="$GATE"; GATE="$M19P"; L19P="$(run_gate_args_out "$W19b2" "$S19b2" "$TOKFLAG" | grep -F 'SKIPPABLE' | grep -F 'operator declared CI the gate' || true)"; GATE="$_saved"
+  assert_has "$L19P" "none of this is owed" "T19b-obligations (mutant 2 precondition) the mutant prints its inserted clause"
+  if [[ "$(t19o_ends "$L19P")" != ends-once ]]; then assert_eq red red "T19b-obligations (mutant 2) a clause inserted after the operator's words goes RED"
+  else assert_eq red still-green "T19b-obligations (mutant 2) a clause inserted after the operator's words goes RED"; fi
+else assert_eq landed "mutation did not land" "T19b-obligations (mutant 2) mutation lands exactly once"; fi
+
 # --- T19c: the infra surface still wins --------------------------------------
 new_fixture_root R19c; W19c="$(build_fixture "$R19c")"; S19c="$R19c/stub"
 in_fixture "$W19c" bash -c 'mkdir -p apps/web-platform/infra && printf x > apps/web-platform/infra/deploy.sh && git add -A && git commit --quiet -m infra' || true
@@ -1726,7 +1765,215 @@ if (( _p20b - _p20 != 2 || FAIL - _f20b != 2 || _f20b != _f20 )); then
 fi
 FAIL=$(( FAIL - 2 ))
 
+# =============================================================================
+# T21 — the MID-SESSION writer (operator-constraints.md item 5) and the reader agree (retro of #13415).
+#
+# The operator said "rely on CI" during a run; nobody wrote the token, so local suites kept running and ship Phase 4 was
+# skipped on a remembered sentence. Item 5 now tells the agent to write the line itself. These rows take that line FROM
+# THE DOC (content anchor, exactly one match), put real words in place of its placeholder, append it after a
+# one-shot-template body (uncommitted, as a mid-session write is) and run the real gate. T18p covers the fenced example;
+# this is the inline line, a different input. T21c is the renamed-heading control, T21d the remover, T21e the insert into
+# an existing section, T21f the remover on a doubled line.
+# =============================================================================
+OC_ITEM5="$(grep -E '^5\. ' "$REF18" 2>/dev/null || true)"
+assert_eq "1" "$(grep -cE '^5\. ' "$REF18" 2>/dev/null || true)" "T21 the writer reference has exactly one item 5"
+t21_count() { # <haystack> <grep-flag -E|-F> <pattern> : number of matches (one per occurrence)
+  local n; n="$(grep -o "$2" -- "$3" <<<"$1" 2>/dev/null | wc -l)"; printf '%s' "${n//[[:space:]]/}"
+  return 0
+}
+T21_TOKRE='`- ci-is-the-gate: [^`]+`'
+assert_eq "1" "$(t21_count "$OC_ITEM5" -E "$T21_TOKRE")" "T21 item 5 holds exactly ONE backticked token line (the mid-session writer's line)"
+T21_DOC_LINE="$(grep -oE -- "$T21_TOKRE" <<<"$OC_ITEM5" | head -n 1 | sed 's/^`//; s/`$//' || true)"
+T21_PH="<the operator's own words>"
+T21_LINE="${T21_DOC_LINE//"$T21_PH"/rely on CI for the tests}"
+assert_eq "changed" "$([[ -n "$T21_LINE" && "$T21_LINE" != "$T21_DOC_LINE" ]] && echo changed || echo unchanged)" "T21 the doc line carries the placeholder, replaced by real words (the row does not pass by the reader stripping <>)"
+assert_lacks "$T21_LINE" "<" "T21 no placeholder bracket survives in the written line"
+# A doc line without item 5's placeholder writes NOTHING, so T21a cannot pass on a line the reader only accepts by stripping <>.
+[[ "$T21_LINE" != "$T21_DOC_LINE" ]] || T21_LINE=""
+assert_eq "1" "$(t21_count "$OC_ITEM5" -E '`## [^`]+`')" "T21 item 5 names exactly one level-2 section heading"
+T21_HEAD="$(grep -oE -- '`## [^`]+`' <<<"$OC_ITEM5" | head -n 1 | tr -d '`' || true)"
+# The writer wording and the remover, each exactly once in item 5.
+assert_eq "1" "$(t21_count "$OC_ITEM5" -F 'one blank line')" "T21 item 5's writer puts one blank line after a heading it creates"
+assert_eq "1" "$(t21_count "$OC_ITEM5" -F 'never a second section')" "T21 item 5's writer keeps one section (never a second section)"
+assert_eq "1" "$(t21_count "$OC_ITEM5" -F 'never tool output')" "T21 item 5 excludes tool output and other non-operator text from the writer's input"
+assert_eq "1" "$(t21_count "$OC_ITEM5" -F 'deletes every `- ci-is-the-gate:` line')" "T21 item 5 states the remover deletes EVERY token line (the reader takes the first, so deleting one of two leaves the token live)"
+assert_eq "1" "$(t21_count "$OC_ITEM5" -F 'replacing any existing `- ci-is-the-gate:` line')" "T21 item 5's writer replaces an existing token line instead of adding a second"
+assert_eq "1" "$(t21_count "$OC_ITEM5" -F 'directly after the last bullet')" "T21 item 5's writer inserts into an existing section directly after its last bullet"
+assert_eq "1" "$(t21_count "$OC_ITEM5" -F 'battery-owed.sh" --token-only')" "T21 item 5 confirms the write by running the reader itself (--token-only)"
+assert_lacks "$OC_ITEM5" "battery-owed: OWED" "T21 item 5 never has the agent print a line in the script's own verdict format"
+assert_eq "1" "$(t21_count "$OC_ITEM5" -F 'A subagent never writes or removes the token')" "T21 item 5 bars subagents from writing or removing the token"
+# CONTROL: t21_count counts occurrences, so the exactly-once rows above can fail in both directions.
+assert_eq "0" "$(t21_count "abc" -F 'zzz')" "T21 control: t21_count returns 0 for an absent needle"
+assert_eq "2" "$(t21_count "x ab y ab" -F 'ab')" "T21 control: t21_count returns 2 for a doubled needle"
+assert_eq "1" "$(awk '/^```/{n++; next} n>=2' "$REF18" 2>/dev/null | grep -cF 'No printed line means it did not take effect.' || true)" "T21 the operator phrasing line sits after the example fence"
+
+T21_TEMPLATE='# Session State\n\n## Plan Phase\n- Plan file: knowledge-base/project/plans/fixture-plan.md\n- Status: complete\n- run_health_dir: /var/tmp/fixture-run\n\n### Errors\nNone\n\n### Decisions\n- none\n\n### Components Invoked\n- soleur:plan\n'
+T21_SS='knowledge-base/project/specs/feat-fixture/session-state.md'
+# The one-shot template body is committed; the mid-session append (heading, blank line, token line) is not.
+t21_write() { # <work> <heading> <token-line>
+  ss18_write "$1" "$T21_TEMPLATE" commit
+  in_fixture "$1" bash -c 'printf "\n%s\n\n%s\n" "$2" "$3" >> "$1"' _ "$T21_SS" "$2" "$3" || true
+  return 0
+}
+
+# --- T21a: the doc's line, appended mid-session, docs-only diff -> 42 -----------
+new_fixture_root R21a; W21a="$(build_fixture "$R21a")"; S21a="$R21a/stub"
+t21_write "$W21a" "$T21_HEAD" "$T21_LINE"
+make_stub "$S21a" "$TWO_REQUIRED" "$GREEN_CHECKS" ""
+assert_eq "dirty" "$(cd "$W21a" && git_fixture_env "$W21a" >/dev/null 2>&1; [[ -n "$(git status --porcelain)" ]] && echo dirty || echo clean)" "T21a (precondition) the mid-session append is uncommitted"
+assert_eq "$SKIPPABLE" "$(run_gate_args "$W21a" "$S21a" "$TOKFLAG")" "T21a --token-only + item 5's line appended after a template body, docs-only diff -> SKIPPABLE"
+reason_args "$W21a" "$S21a" "local battery NOT executed per operator constraint" "T21a the verdict is the token arm's" "$TOKFLAG"
+assert_eq "$SKIPPABLE" "$(run_gate "$W21a" "$S21a")" "T21a the bare call (ship Phase 4) reads the same line as the token -> SKIPPABLE"
+
+# --- T21b: same token, a comment-only diff under the infra surface -> OWED ----
+new_fixture_root R21b; W21b="$(build_fixture "$R21b")"; S21b="$R21b/stub"
+mk18_tf "$W21b"
+in_fixture "$W21b" bash -c 'printf "\n# comment only\n" >> apps/web-platform/infra/t.tf && git add -A && git commit --quiet -m infra-comment' || true
+t21_write "$W21b" "$T21_HEAD" "$T21_LINE"
+make_stub "$S21b" "$TWO_REQUIRED" "$GREEN_CHECKS" ""
+assert_eq "$OWED" "$(run_gate_args "$W21b" "$S21b" "$TOKFLAG")" "T21b --token-only + the mid-session token + a comment-only infra diff -> OWED"
+reason_args "$W21b" "$S21b" "$INFRA_REASON" "T21b the refusal is the infra surface, not a missing token" "$TOKFLAG"
+
+# --- T21c: control, the heading renamed -> no token -> OWED -------------------
+new_fixture_root R21c; W21c="$(build_fixture "$R21c")"; S21c="$R21c/stub"
+t21_write "$W21c" "## Op Constraints" "$T21_LINE"
+make_stub "$S21c" "$TWO_REQUIRED" "$GREEN_CHECKS" ""
+assert_eq "$OWED" "$(run_gate_args "$W21c" "$S21c" "$TOKFLAG")" "T21c control: the same line under a renamed heading is no token -> OWED (the row can fail)"
+reason_args "$W21c" "$S21c" "no operator ci-is-the-gate token" "T21c control: the reason is the missing token" "$TOKFLAG"
+
+# --- T21d: the remover (CTO G6) -> the token line deleted -> OWED -------------
+new_fixture_root R21d; W21d="$(build_fixture "$R21d")"; S21d="$R21d/stub"
+t21_write "$W21d" "$T21_HEAD" "$T21_LINE"
+make_stub "$S21d" "$TWO_REQUIRED" "$GREEN_CHECKS" ""
+assert_eq "$SKIPPABLE" "$(run_gate_args "$W21d" "$S21d" "$TOKFLAG")" "T21d (precondition) the written token is read before removal -> SKIPPABLE"
+in_fixture "$W21d" bash -c 'grep -vxF -- "$2" "$1" > "$1.tmp"; mv "$1.tmp" "$1"' _ "$T21_SS" "$T21_LINE" || true
+assert_eq "0" "$(grep -cxF -- "$T21_LINE" "$W21d/$T21_SS" 2>/dev/null || true)" "T21d (precondition) the token line is gone from the file"
+assert_eq "$OWED" "$(run_gate_args "$W21d" "$S21d" "$TOKFLAG")" "T21d after the remover deletes the token line -> OWED (the local battery is owed again)"
+reason_args "$W21d" "$S21d" "no operator ci-is-the-gate token" "T21d the reason is the missing token" "$TOKFLAG"
+
+# --- T21e: an existing section (one-shot wrote it) ending in a `- constraint:` bullet, another heading after it ---------
+# Item 5 inserts the token directly after the section's last bullet. The control appends it at end of file instead,
+# which lands it under the later heading: no token, so the insertion point is what the row measures.
+T21E_BODY="${T21_TEMPLATE}\n${T21_HEAD}\n\n- constraint: Ship the fix.\n\n## Work Phase\n- Status: started\n"
+t21_insert_after_last_bullet() { # <work> <heading> <line>
+  in_fixture "$1" bash -c 'awk -v h="$2" -v t="$3" '"'"'{ a[NR] = $0 }
+    END { for (i = 1; i <= NR; i++) if (a[i] == h) { hi = i; break }
+          j = hi + 1; while (j <= NR && a[j] ~ /^[[:space:]]*$/) j++
+          last = 0; while (hi && j <= NR && a[j] ~ /^- /) { last = j; j++ }
+          for (i = 1; i <= NR; i++) { print a[i]; if (i == last) print t } }'"'"' "$1" > "$1.tmp" && mv "$1.tmp" "$1"' _ "$T21_SS" "$2" "$3" || true
+  return 0
+}
+new_fixture_root R21e; W21e="$(build_fixture "$R21e")"; S21e="$R21e/stub"
+ss18_write "$W21e" "$T21E_BODY" commit
+t21_insert_after_last_bullet "$W21e" "$T21_HEAD" "$T21_LINE"
+make_stub "$S21e" "$TWO_REQUIRED" "$GREEN_CHECKS" ""
+assert_eq "1" "$(grep -cxF -- "$T21_LINE" "$W21e/$T21_SS" 2>/dev/null || true)" "T21e (precondition) the token line was inserted once"
+assert_eq "- constraint: Ship the fix." "$(grep -B1 -xF -- "$T21_LINE" "$W21e/$T21_SS" 2>/dev/null | head -n 1 || true)" "T21e (precondition) the token sits directly after the constraint bullet, no blank line between"
+assert_eq "$SKIPPABLE" "$(run_gate_args "$W21e" "$S21e" "$TOKFLAG")" "T21e --token-only + the token inserted after an existing section's last bullet -> SKIPPABLE"
+new_fixture_root R21e2; W21e2="$(build_fixture "$R21e2")"; S21e2="$R21e2/stub"
+ss18_write "$W21e2" "$T21E_BODY" commit
+in_fixture "$W21e2" bash -c 'printf "%s\n" "$2" >> "$1"' _ "$T21_SS" "$T21_LINE" || true
+make_stub "$S21e2" "$TWO_REQUIRED" "$GREEN_CHECKS" ""
+assert_eq "$OWED" "$(run_gate_args "$W21e2" "$S21e2" "$TOKFLAG")" "T21e control: the same line appended at end of file lands under the later heading -> OWED"
+reason_args "$W21e2" "$S21e2" "no operator ci-is-the-gate token" "T21e control: the reason is the missing token" "$TOKFLAG"
+
+# --- T21f: two token lines; the remover deletes EVERY one --------------------------------------------------------------
+# The reader takes the first token line, so deleting only one of two leaves the token live (the control).
+T21F_BODY="${T21_TEMPLATE}\n${T21_HEAD}\n\n- constraint: Ship the fix.\n${T21_LINE}\n${T21_LINE}\n"
+new_fixture_root R21f; W21f="$(build_fixture "$R21f")"; S21f="$R21f/stub"
+ss18_write "$W21f" "$T21F_BODY"
+make_stub "$S21f" "$TWO_REQUIRED" "$GREEN_CHECKS" ""
+assert_eq "2" "$(t21_count "$(cat "$W21f/$T21_SS" 2>/dev/null || true)" -F "$T21_LINE")" "T21f (precondition) the file holds the token line twice"
+assert_eq "$SKIPPABLE" "$(run_gate_args "$W21f" "$S21f" "$TOKFLAG")" "T21f (precondition) the doubled token reads -> SKIPPABLE"
+in_fixture "$W21f" bash -c 'awk -v t="$2" '"'"'!d && $0 == t { d = 1; next } { print }'"'"' "$1" > "$1.tmp" && mv "$1.tmp" "$1"' _ "$T21_SS" "$T21_LINE" || true
+assert_eq "1" "$(grep -cxF -- "$T21_LINE" "$W21f/$T21_SS" 2>/dev/null || true)" "T21f control (precondition) deleting one line leaves one"
+assert_eq "$SKIPPABLE" "$(run_gate_args "$W21f" "$S21f" "$TOKFLAG")" "T21f control: deleting ONE of two token lines leaves the token live -> SKIPPABLE"
+in_fixture "$W21f" bash -c 'grep -v "^- ci-is-the-gate:" "$1" > "$1.tmp"; mv "$1.tmp" "$1"' _ "$T21_SS" || true
+assert_eq "0" "$(grep -c '^- ci-is-the-gate:' "$W21f/$T21_SS" 2>/dev/null || true)" "T21f (precondition) every token line is gone"
+assert_eq "$OWED" "$(run_gate_args "$W21f" "$S21f" "$TOKFLAG")" "T21f after the remover deletes every token line -> OWED"
+reason_args "$W21f" "$S21f" "no operator ci-is-the-gate token" "T21f the reason is the missing token" "$TOKFLAG"
+
+# =============================================================================
+# T22 — INFRA_RE is built from scripts/lib/infra-triggers.sh, and only a repo carrying that lib has an
+# infra surface (#14381, plan Guard 4). Exact codes throughout: an UNDECIDABLE (2) cannot pass a 0 or 42 row.
+# =============================================================================
+T22_LIB=scripts/lib/infra-triggers.sh
+mapfile -t T22_ENTRIES < <(env -u SOLEUR_INFRA_TRIGGER_PATHS bash -c 'source "$1" && printf "%s\n" "${SOLEUR_INFRA_TRIGGER_PATHS[@]}"' _ "$HERE/../../../$T22_LIB")
+if (( ${#T22_ENTRIES[@]} < 2 )); then printf 'FATAL: T22 could not load the real trigger list (%s entries)\n' "${#T22_ENTRIES[@]}" >&2; exit 1; fi
+t22_lib() { local e; printf 'SOLEUR_INFRA_TRIGGER_PATHS=(\n'; for e in "$@"; do printf '  "%s"\n' "$e"; done; printf ')\n'; }
+t22_fx() { # <out-var> <lib-contents|__NONE__> <branch shell snippet> ; builds, commits the snippet, stubs green on HEAD
+  local __r __w
+  new_fixture_root __r; __w="$(build_fixture "$__r" "$2")"
+  in_fixture "$__w" bash -c "$3" || true
+  make_stub "$__r/stub" "$TWO_REQUIRED" "$GREEN_CHECKS" "$(head_sha_of "$__w")"
+  printf -v "$1" '%s' "$__w"
+}
+t22_add() { printf 'mkdir -p "$(dirname %s)" && printf x > %s && git add -A && git commit --quiet -m t22' "$1" "$1"; }
+t22_lib_in_diff() { git -C "$1" diff --name-only refs/remotes/origin/main...HEAD | grep -cxF "$T22_LIB" || true; }
+t22_row() { # <work> <expected-rc> <label> [<reason-needle>]
+  local w="$1"
+  assert_eq "$2" "$(run_gate "$w" "${w%/work}/stub")" "$3"
+  [[ -z "${4:-}" ]] || assert_reason "$w" "${w%/work}/stub" "$4" "$3 (reason)"
+}
+T22_INFRA='diff touches the infra surface'
+T22_HINT='if this branch predates the lib, do not copy it in'
+# Rows 1-3: the generated ERE (file entries are exact, `.` is literal, a `/` entry is an open prefix).
+t22_fx W22a "$REAL_INFRA_LIB_TEXT" "$(t22_add tests/scripts/lib/apply-refusals.sh.bak)"
+assert_eq "0" "$(t22_lib_in_diff "$W22a")" "T22a (precondition) the lib is seeded on main, not in the branch diff"
+t22_row "$W22a" "$SKIPPABLE" "T22a apply-refusals.sh.bak is not the file entry apply-refusals.sh (file entries end in \$)"
+t22_fx W22b "$REAL_INFRA_LIB_TEXT" "$(t22_add tests/scripts/lib/apply-refusalsXsh)"
+t22_row "$W22b" "$SKIPPABLE" "T22b apply-refusalsXsh is not apply-refusals.sh (the . is escaped)"
+t22_fx W22c "$REAL_INFRA_LIB_TEXT" "$(t22_add apps/web-platform/infra/main.tf)"
+t22_row "$W22c" "$OWED" "T22c a child of the prefix entry apps/web-platform/infra/ owes (prefix entries stay open)" "$T22_INFRA"
+# Every entry of the real list is picked up with no edit to the gate: each file entry, and a child of each prefix entry.
+for e in "${T22_ENTRIES[@]}"; do
+  p="$e"; [[ "$e" == */ ]] && p="${e}t22-child.txt"
+  # The lib's own entry: append a comment (overwriting it would make it unreadable, which is T22n's row).
+  snip="$(t22_add "$p")"; [[ "$e" == "$T22_LIB" ]] && snip="printf '# t22\n' >> $T22_LIB && git commit --quiet -am t22-self"
+  t22_fx W22e "$REAL_INFRA_LIB_TEXT" "$snip"
+  t22_row "$W22e" "$OWED" "T22c' list entry '$e' owes ($p)"
+done
+# Row 8: a list without the loader path does not owe on it (no literal fallback in the gate).
+T22_DROP='.github/actions/infra-credentials/action.yml'
+T22_REDUCED=(); for e in "${T22_ENTRIES[@]}"; do [[ "$e" == "$T22_DROP" ]] || T22_REDUCED+=("$e"); done
+t22_fx W22h "$(t22_lib "${T22_REDUCED[@]}")" "$(t22_add "$T22_DROP")"
+assert_eq "0" "$(t22_lib_in_diff "$W22h")" "T22h (precondition) the reduced lib is seeded on main, not in the branch diff"
+t22_row "$W22h" "$SKIPPABLE" "T22h a list without $T22_DROP does not owe on it (INFRA_RE follows the list)"
+# Must-pass: reordered, a sentinel LAST, a trailing comment line.
+T22_REORD=(); for (( i=${#T22_ENTRIES[@]}-1; i>=0; i-- )); do T22_REORD+=("${T22_ENTRIES[$i]}"); done
+T22_REORD_TEXT="$(t22_lib "${T22_REORD[@]}" 'zz-infra-sentinel/trigger.txt')
+# trailing comment line"
+t22_fx W22i "$T22_REORD_TEXT" "$(t22_add zz-infra-sentinel/trigger.txt)"
+t22_row "$W22i" "$OWED" "T22i must-pass: a reordered list owes on its LAST entry (a sentinel)" "$T22_INFRA"
+t22_fx W22j "$T22_REORD_TEXT" "$(t22_add docs/zz-not-infra.md)"
+t22_row "$W22j" "$SKIPPABLE" "T22j must-pass: the same reordered list stays skippable on a non-trigger diff"
+# Rows 4/4b and Guard 2: origin/main carries the lib, HEAD's is missing or unreadable -> UNDECIDABLE with the hint.
+t22_fx W22k "$REAL_INFRA_LIB_TEXT" "git rm --quiet $T22_LIB && git commit --quiet -m t22-rm"
+t22_row "$W22k" "$UNDECIDABLE" "T22k the branch deletes the lib while origin/main has it -> UNDECIDABLE" "$T22_HINT"
+t22_fx W22l "$REAL_INFRA_LIB_TEXT" "printf 'SOLEUR_INFRA_TRIGGER_PATHS=()\n' > $T22_LIB && git commit --quiet -am t22-empty"
+t22_row "$W22l" "$UNDECIDABLE" "T22l an empty array at HEAD -> UNDECIDABLE" "unreadable (empty)"
+t22_fx W22l2 "$REAL_INFRA_LIB_TEXT" "printf 'SOLEUR_INFRA_TRIGGER_PATHS=(\"apps/web-platform/infra/\" \"\")\n' > $T22_LIB && git commit --quiet -am t22-empty-entry"
+t22_row "$W22l2" "$UNDECIDABLE" "T22l2 a trailing empty entry at HEAD -> UNDECIDABLE (review CQ-3)" "unreadable (an empty entry)"
+t22_fx W22m "$REAL_INFRA_LIB_TEXT" "printf 'SOLEUR_INFRA_TRIGGER_PATHS=(\n  \"apps/web-platform/infra/*\"\n)\n' > $T22_LIB && git commit --quiet -am t22-charset"
+t22_row "$W22m" "$UNDECIDABLE" "T22m an out-of-charset entry at HEAD -> UNDECIDABLE" "out of charset"
+t22_fx W22n "$REAL_INFRA_LIB_TEXT" "printf 'SOLEUR_INFRA_TRIGGER_PATHS=(\n' > $T22_LIB && git commit --quiet -am t22-syntax"
+t22_row "$W22n" "$UNDECIDABLE" "T22n a lib that fails to source at HEAD -> UNDECIDABLE" "unreadable (source failed)"
+t22_fx W22o "$REAL_INFRA_LIB_TEXT" ": > $T22_LIB && git commit --quiet -am t22-blank"
+assert_eq "$UNDECIDABLE" "$( cd "$W22o" && git_fixture_env "$W22o" >/dev/null 2>&1; SOLEUR_INFRA_TRIGGER_PATHS=apps/ PATH="${W22o%/work}/stub:$PATH" bash "$GATE" >/dev/null 2>&1; printf '%s' "$?" )" \
+  "T22o an empty lib file plus an exported SOLEUR_INFRA_TRIGGER_PATHS=apps/ -> UNDECIDABLE (no env stand-in)"
+# 4b: the origin/main probe fails (git exits 128 for ls-tree and cat-file) -> UNDECIDABLE naming the probe.
+t22_fx W22p "$REAL_INFRA_LIB_TEXT" "git rm --quiet $T22_LIB && git commit --quiet -m t22-rm"
+( cd "${W22p%/work}/stub" && printf '#!/usr/bin/env bash\ncase " $* " in *" ls-tree "*|*" cat-file "*) exit 128 ;; esac\nexec %s "$@"\n' "$(command -v git)" > git && chmod +x git )
+t22_row "$W22p" "$UNDECIDABLE" "T22p a failing origin/main lib probe (git 128) -> UNDECIDABLE, never the no-lib arm" "origin/main probe for the infra trigger set"
+# Row 5 (D7a): a customer-shaped repo (its own scripts/test-all.sh, no lib anywhere) has no infra surface. The expected
+# verdict is the one the pre-change gate gave on this fixture (measured on 92cc452a74's battery-owed.sh): SKIPPABLE.
+t22_fx W22q __NONE__ "mkdir -p scripts && printf '#!/usr/bin/env bash\n' > scripts/test-all.sh && git add -A && git commit --quiet -m own-runner"
+t22_row "$W22q" "$SKIPPABLE" "T22q a customer-shaped repo (own scripts/test-all.sh, no lib) keeps its pre-change verdict"
+t22_fx W22r __NONE__ "$(t22_add apps/web-platform/infra/run-registered-suites.sh)"
+t22_row "$W22r" "$UNDECIDABLE" "T22r no lib anywhere but the infra runner exists (stale origin/main, review SEC-3) -> UNDECIDABLE" "the infra runner exists"
+# Row 7 positive control for the arm above: the same shape WITH the lib owes on an infra diff (T22c is that row).
+
 # The floor counts the instrument self-test's two rows plus every row above.
 # Set EQUAL to the current count, not below it: slack is budget for a silently
 # deleted row.
-print_results 432
+print_results 528

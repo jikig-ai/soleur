@@ -198,9 +198,7 @@ curl_auth() { # <bearer> <url...>
 # pre-existing env seam. A monitor added here MUST also gain a baseline row in the
 # same change (a row-less monitor scores REGRESSION, not unknown -- see the CUT8
 # block below); --capture-monitor-baseline emits one per array member, so
-# re-capture together. That is why the changelog deep-path monitor ADR-328 moved
-# to Better Stack is NOT listed yet: its entry and its baseline row land together
-# in the follow-up PR, once the monitor is live (the capture refuses `unknown`).
+# re-capture together.
 #
 # Runtime behaviour if a name slips: a name in this array with no live monitor
 # resolves `unknown`, which CUT8 routes to UNREACHABLE (never PASS) and
@@ -212,6 +210,8 @@ curl_auth() { # <bearer> <url...>
 BETTERSTACK_MONITORS=(
   "${CUTOVER_BETTERSTACK_MONITOR:-soleur dot ai apex}"
   "soleur dot ai www redirect 301"
+  "soleur dot ai changelog deep path"
+  "soleur dot ai legal terms page"
 )
 
 probe_monitor_health() {

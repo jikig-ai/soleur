@@ -1,9 +1,10 @@
 terraform {
+  # #13199 P4: Soleur account (ADR-329 amendment)
   backend "s3" {
     bucket                      = "soleur-terraform-state"
     key                         = "web-platform/terraform.tfstate"
     region                      = "auto"
-    endpoints                   = { s3 = "https://4d5ba6f096b2686fbdd404167dd4e125.r2.cloudflarestorage.com" }
+    endpoints                   = { s3 = "https://66d4f93f7397f196544e9fe84c3557c2.r2.cloudflarestorage.com" }
     skip_credentials_validation = true
     skip_requesting_account_id  = true
     skip_metadata_api_check     = true
@@ -81,6 +82,27 @@ terraform {
   # never exercised the floor; an operator on 1.6.x hit a parse error the constraint
   # promised would not happen.
   required_version = ">= 1.7"
+}
+
+# (#12867 C-a, F8, #13894 review ruling A) The Sentry root's state, read for the bastion connector-identity DSN;
+# bastion-identity.tf holds the why and the count rule. Same bucket and credentials as the backend above; a
+# different key, on the same Soleur-account R2 endpoint as the backend above (#13199 P4).
+data "terraform_remote_state" "sentry" {
+  count   = contains(var.tunnel_connector_holders, "bastion") ? 1 : 0
+  backend = "s3"
+  # #13199 P4: Soleur account (ADR-329 amendment)
+  config = {
+    bucket                      = "soleur-terraform-state"
+    key                         = "web-platform/sentry/terraform.tfstate"
+    region                      = "auto"
+    endpoints                   = { s3 = "https://66d4f93f7397f196544e9fe84c3557c2.r2.cloudflarestorage.com" }
+    skip_credentials_validation = true
+    skip_requesting_account_id  = true
+    skip_metadata_api_check     = true
+    skip_region_validation      = true
+    skip_s3_checksum            = true
+    use_path_style              = true
+  }
 }
 
 provider "doppler" {
@@ -234,11 +256,33 @@ provider "cloudflare" {
 # Separate provider for Cloudflare R2 (object storage). The default cf_api_token is scoped
 # "Tunnel, Access, DNS, Notifications" and lacks Workers R2 Storage:Edit (verified 2026-07-18
 # by a live 403 on GET /accounts/<id>/r2/buckets). This alias uses a narrow token scoped to
-# Workers R2 Storage:Edit only. Current consumer:
+# Workers R2 Storage:Edit only. Current consumers (all on the legacy account, var.cf_r2_account_id):
 #   - workspaces-luks-header.tf (cloudflare_r2_bucket.workspaces_luks_header) — #6649 / #6604
+#   - workspaces-luks-header-web.tf (cloudflare_r2_bucket.workspaces_luks_header_web)
+#   - infra-privileged-environment.tf (cloudflare_r2_bucket.terraform_state_privileged)
 provider "cloudflare" {
   alias     = "r2"
   api_token = var.cf_api_token_r2
+
+  # 5xx retry budget ~7.75min/request (15+30+60+120+120+120s vs ~7s v4
+  # default) — rides out multi-minute Cloudflare API blips at plan (#10643).
+  # v5 renames this trio `max_retries`; carry the budget across a migration.
+  retries     = 6
+  min_backoff = 15
+  max_backoff = 120
+}
+
+# Separate provider for Cloudflare R2 on the SOLEUR account (#13199 P2, ADR-329 amendment
+# 2026-12-01). The token var.cf_api_token_r2_soleur carries one policy, Workers R2 Storage
+# Write on the Soleur account only (a request for the legacy account is refused, measured
+# at mint); the legacy cloudflare.r2 alias above stays on the legacy account for every live
+# consumer until its cutover. The state backends are NOT consumers of either alias: each backend
+# host is a literal endpoint (Soleur host since #13199 P3/P4). Scope ledger on
+# var.cf_api_token_r2_soleur. Current consumer:
+#   - r2-soleur-account.tf (the three empty *_soleur target buckets) — #13199 P2
+provider "cloudflare" {
+  alias     = "r2_soleur"
+  api_token = var.cf_api_token_r2_soleur
 
   # 5xx retry budget ~7.75min/request (15+30+60+120+120+120s vs ~7s v4
   # default) — rides out multi-minute Cloudflare API blips at plan (#10643).

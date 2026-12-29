@@ -58,6 +58,20 @@ describe("deriveApprovalCardState (wireframes 04, 05)", () => {
   });
 });
 
+// #11637 PR-3b2 AC-B16 (CTO R8): `broker_off` records nothing, so the card keeps the row's own state; the card hides
+// Approve itself. Like `stale`, it never reads as a decided or lost state.
+describe("broker_off keeps the row's state (AC-B16)", () => {
+  it("a pending row stays pending_owner and decidable (Deny is still offered)", () => {
+    expect(d({ decideOutcome: "broker_off" })).toBe("pending_owner");
+    expect(isDecidable(d({ decideOutcome: "broker_off" }), "owner")).toBe(true);
+    expect(d({ decideOutcome: "broker_off", viewerRole: "member" })).toBe("pending_member");
+  });
+
+  it("a deny that follows reads as denied from the row, not as the earlier refusal", () => {
+    expect(d({ status: "rejected", decideOutcome: "decided" })).toBe("denied");
+  });
+});
+
 describe("revoke and the loser states", () => {
   it("a revoked request is its own state, from the live outcome or from the row", () => {
     expect(d({ status: "rejected", decideOutcome: "revoked" })).toBe("revoked");
@@ -92,6 +106,10 @@ describe("revoke and the loser states", () => {
     expect(d({ status: "rejected", decideOutcome: "conflict" })).toBe("already_decided");
     expect(d({ status: "approved", decideOutcome: "already_decided" })).toBe("already_decided");
   });
+
+  it.each(["already_decided", "conflict", "decided", "expired", undefined] as const)("approved, then expired unused: the card says so whatever this viewer's click was answered (%s)", (decideOutcome) => {
+    expect(d({ status: "expired", expiredAfterApproval: true, decideOutcome })).toBe("expired_after_approval");
+  });
 });
 
 describe("revealInvisible (cq-regex-unicode-separators-escape-only)", () => {
@@ -120,7 +138,7 @@ describe("revealInvisible (cq-regex-unicode-separators-escape-only)", () => {
   });
 
   it("leaves neighbours of the ranges alone, and never touches visible text (emoji, CJK, accents)", () => {
-    for (const cp of [0x202f, 0x2065, 0x061b, 0x061d, 0x00ac, 0x00ae, 0x180f, 0x0020, 0x00a0, 0x2800 - 1, 0x2801, 0x034e, 0x0350, 0x115e, 0x1161, 0x3163, 0x3165, 0xff9f, 0xffa1, 0xfefe, 0xe007f + 1, 0xdfff + 1]) {
+    for (const cp of [0x202f, 0x061b, 0x061d, 0x00ac, 0x00ae, 0x1810, 0x0020, 0x00a0, 0x2800 - 1, 0x2801, 0x034e, 0x0350, 0x115e, 0x1161, 0x3163, 0x3165, 0xff9f, 0xffa1, 0xfefe, 0xe1000, 0xdfff + 1]) {
       expect(revealInvisible(`a${ch(cp)}b`), `U+${cp.toString(16)}`).toBe(`a${ch(cp)}b`);
     }
     expect(revealInvisible(ch(0x1f600) + "caf\u00e9")).toBe(ch(0x1f600) + "caf\u00e9");
@@ -136,11 +154,34 @@ describe("revealInvisible (cq-regex-unicode-separators-escape-only)", () => {
       0x115f, 0x1160, 0x3164, 0xffa0, // Hangul fillers
       0x180b, 0x180c, 0x180d, // Mongolian free variation selectors
       0x2800, // braille blank
+      0x1d159, 0x13441, 0x13442, // null notehead, Egyptian full and half blank
     ];
     for (const cp of cps) {
       const hex = cp.toString(16).toUpperCase().padStart(4, "0");
       expect(revealInvisible(`a${ch(cp)}b`), `U+${hex}`).toBe(`a<U+${hex}>b`);
     }
+  });
+
+  it("reveals every default-ignorable code point of Unicode, unassigned ones too (#13872, T25), and no letter, mark that shows, digit or punctuation", () => {
+    const ignorable = /\p{Default_Ignorable_Code_Point}/u;
+    const visible = /[\p{L}\p{N}\p{P}\p{S}\p{Zs}]/u;
+    // Blank although their category says otherwise: the braille blank and the null notehead are symbols, the Egyptian blanks letters.
+    const blankSymbols = new Set([0x2800, 0x1d159, 0x13441, 0x13442]);
+    const missed: string[] = [];
+    const mangled: string[] = [];
+    let walked = 0;
+    for (let cp = 0; cp <= 0x10ffff; cp++) {
+      if (cp >= 0xd800 && cp <= 0xdfff) continue;
+      const c = ch(cp);
+      const revealed = revealInvisible(c) !== c;
+      if (ignorable.test(c)) {
+        walked += 1;
+        if (!revealed) missed.push(cp.toString(16));
+      } else if (revealed && visible.test(c) && !blankSymbols.has(cp)) mangled.push(cp.toString(16));
+    }
+    expect(walked).toBeGreaterThan(4_000);
+    expect(missed).toEqual([]);
+    expect(mangled).toEqual([]);
   });
 
   it("never mangles ordinary text: letters, digits, spaces, tabs, newlines and CRLF pass through unchanged", () => {
@@ -180,5 +221,34 @@ describe("newer-request banner (04L): parallel same-tool requests are legitimate
   });
   it("a resolved older card never shows the banner", () => {
     expect(hasNewerPendingRequest([card("a", "approved"), card("b", "pending")], 0)).toBe(false);
+  });
+});
+
+// #11637 PR-3a (plan item 3): vend cards share one tool name, so the newer-request banner compares what they change.
+describe("hasNewerPendingRequest, credential vend cards", () => {
+  const VEND = "mcp__soleur_platform__credential_vend";
+  const msg = (approvalId: string, targets: string[]) => ({
+    type: "approval_request",
+    approvalId,
+    toolName: VEND,
+    conversationId: "c1",
+    status: "pending",
+    view: { vend: { targets } },
+  });
+  it("a newer push to the same repository and refs marks the older card; a push to another branch does not", () => {
+    expect(hasNewerPendingRequest([msg("a", ["o/r", "refs/heads/main"]), msg("b", ["o/r", "refs/heads/main"])], 0)).toBe(true);
+    expect(hasNewerPendingRequest([msg("a", ["o/r", "refs/heads/main"]), msg("b", ["o/r", "refs/heads/feat"])], 0)).toBe(false);
+    expect(hasNewerPendingRequest([msg("a", ["o/r", "refs/heads/main"]), msg("b", ["o/other", "refs/heads/main"])], 0)).toBe(false);
+  });
+  it("the same refs in a different update order (or one listed twice) are the same target (CTO F59)", () => {
+    const ab = ["o/r", "refs/heads/a", "refs/heads/b"];
+    expect(hasNewerPendingRequest([msg("a", ab), msg("b", ["o/r", "refs/heads/b", "refs/heads/a"])], 0)).toBe(true);
+    expect(hasNewerPendingRequest([msg("a", ab), msg("b", ["o/r", "refs/heads/b", "refs/heads/a", "refs/heads/b"])], 0)).toBe(true);
+    // Control: a set that differs by one ref, and a repository swapped with a ref, are other targets.
+    expect(hasNewerPendingRequest([msg("a", ab), msg("b", ["o/r", "refs/heads/a", "refs/heads/c"])], 0)).toBe(false);
+    expect(hasNewerPendingRequest([msg("a", ["refs/aa", "refs/bb"]), msg("b", ["refs/bb", "refs/aa"])], 0)).toBe(false);
+  });
+  it("a vend card and a card without a vend view never mark each other", () => {
+    expect(hasNewerPendingRequest([msg("a", ["o/r"]), { ...msg("b", ["o/r"]), view: null }], 0)).toBe(false);
   });
 });

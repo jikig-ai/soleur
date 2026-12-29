@@ -38,7 +38,9 @@ import Anthropic, { APIConnectionError } from "@anthropic-ai/sdk";
 import { inngest } from "@/server/inngest/client";
 import { getServiceClient } from "@/lib/supabase/service";
 import { createGitHubAppClient } from "@/server/github/app-client";
-import { resolveInstallationIdForWorkspace } from "@/server/resolve-installation-id-for-workspace";
+import { assertCustomerInstallationBound } from "@/server/github/customer-bindings";
+import { resolveWorkspaceRepoMetadataForWorkspace } from "@/server/resolve-installation-id-for-workspace";
+import { assertWorkspaceBound } from "@/server/workspace-binding-gate";
 import type { FailureReason } from "@/lib/failure-reason";
 import {
   reportSpawnDeadLetter,
@@ -62,7 +64,10 @@ import {
   type LeaderActionClass,
   type LeaderPromptModule,
 } from "@/server/inngest/leader-prompts";
-import { LEADER_PROMPTS } from "@/server/inngest/leader-prompts";
+import {
+  LEADER_PROMPTS,
+  isKnownLeaderActionClass,
+} from "@/server/inngest/leader-prompts";
 
 // UUIDv5 namespace for the per-spawn conversationId (AC6). LOAD-BEARING —
 // regenerating this constant silently shifts every in-flight loop's
@@ -368,14 +373,24 @@ export async function agentOnSpawnRequestedHandler({
       // (workspaces.github_installation_id keyed id=founderId). Resolver
       // mirrors db-error → null to Sentry; a null result (not-connected,
       // not-found, or read error) throws → github_installation_unauthorized.
-      const install = await resolveInstallationIdForWorkspace(
+      const metadata = await resolveWorkspaceRepoMetadataForWorkspace(
         founderId,
         getServiceClient(),
       );
-      if (install === null) {
+      if (metadata === null) {
         // No founder id in the text: this message reaches Sentry and Better
         // Stack verbatim via the dead-letter report (#8719).
         throw new Error("agent-on-spawn: founder has no github_installation_id");
+      }
+      // D2: repo_url + null is a typed refusal; no-repo + null retains the
+      // existing dead-letter path below. Either way, messages.create is unreached.
+      await assertWorkspaceBound(metadata);
+      const install = metadata.github_installation_id;
+      if (install === null) {
+        throw new Error("agent-on-spawn: founder has no github_installation_id");
+      }
+      if (metadata.repo_url === null) {
+        await assertCustomerInstallationBound(install);
       }
       return install;
     });
@@ -405,9 +420,11 @@ export async function agentOnSpawnRequestedHandler({
     .split(",")
     .map((s) => s.trim())
     .filter((s) => s.length > 0);
-  const leaderModule = LEADER_PROMPTS[actionClass as LeaderActionClass] as
-    | LeaderPromptModule
-    | undefined;
+  const leaderModule: LeaderPromptModule | undefined = isKnownLeaderActionClass(
+    actionClass,
+  )
+    ? LEADER_PROMPTS[actionClass]
+    : undefined;
   if (!leaderModule || disabledClasses.includes(actionClass)) {
     return persistFailure(step, {
       actionSendId,
@@ -431,7 +448,7 @@ export async function agentOnSpawnRequestedHandler({
   const leaderId = `agent.spawn.requested:${actionClass}`;
 
   // Parse the source ref into (owner, repo, number) when applicable. For
-  // kb_drift/cve shapes that carry no GitHub target, omit — the leader
+  // kb_drift shapes that carry no GitHub target, omit — the leader
   // prompt assembles a synthetic context from sourceRef alone.
   const parsed = tryParseSourceRef(sourceRef);
   const userPrompt = leaderModule.userPromptTemplate({
@@ -1001,7 +1018,7 @@ async function executeTool(
   tu: ToolUseBlock,
   actionClass: LeaderActionClass,
 ): Promise<ToolExecResult> {
-  const octokit = await createGitHubAppClient(installationId, founderId);
+  const octokit = await createGitHubAppClient("customer", installationId, founderId);
   const input = tu.input;
   try {
     switch (tu.name) {
@@ -1018,10 +1035,10 @@ async function executeTool(
         )) as { data: { id: number; html_url: string } };
         // Per AC9: issue-targeted classes (triage.p0p1_issue,
         // knowledge.kb_drift) emit `issue_comment` handles; PR-targeted
-        // classes (engineering.{pr_review_pending,ci_failed},
-        // security.cve_alert) emit `pr_comment` handles. The GitHub API
-        // endpoint is the same; the kind distinguishes the reversal verb
-        // path the dashboard undo route uses.
+        // classes (engineering.{pr_review_pending,ci_failed}) emit
+        // `pr_comment` handles. The GitHub API endpoint is the same; the
+        // kind distinguishes the reversal verb path the dashboard undo
+        // route uses.
         const isIssueClass =
           actionClass === "triage.p0p1_issue" ||
           actionClass === "knowledge.kb_drift";
@@ -1147,42 +1164,6 @@ async function executeTool(
         return {
           content: JSON.stringify({ sha: data.sha }),
           isError: false,
-        };
-      }
-      case "createPullRequest": {
-        const params = input as {
-          owner: string;
-          repo: string;
-          title?: string;
-          head: string;
-          base: string;
-          body?: string;
-          draft?: boolean;
-        };
-        const { owner, repo } = params;
-        const { data } = (await octokit.request(
-          "POST /repos/{owner}/{repo}/pulls",
-          params,
-        )) as {
-          data: {
-            number: number;
-            html_url: string;
-            head: { ref: string };
-          };
-        };
-        return {
-          content: JSON.stringify({
-            number: data.number,
-            html_url: data.html_url,
-          }),
-          isError: false,
-          handle: {
-            kind: "pr",
-            owner,
-            repo,
-            prNumber: data.number,
-            branchRef: data.head.ref,
-          },
         };
       }
       default:
@@ -1426,7 +1407,7 @@ async function persistFailure(
 // throw (five steps have no try/catch, and a synchronous throw lands here too),
 // the `finish` timeout, or an Inngest-level cancel. The Today card would stay on
 // "Working" and nobody would be paged. Inngest reports these through two
-// DIFFERENT signals, measured on our server version (v1.45.1):
+// DIFFERENT signals, measured on v1.45.1 and v1.53.0 (#12787):
 //   - a failure past retries fires `onFailure` (`inngest/function.failed`);
 //   - the finish timeout AND an API/dashboard cancel fire only
 //     `inngest/function.cancelled` — `onFailure` never sees them.
@@ -1455,7 +1436,7 @@ const CANCELLED_EVENT = "inngest/function.cancelled";
 const INVALID_ENVELOPE_MESSAGE = "agent-on-spawn-settle: lifecycle envelope failed validation";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-// Inngest run ids are ULIDs (measured on v1.45.1; ADR-251). Required: the settle
+// Inngest run ids are ULIDs (measured on v1.45.1 and v1.53.0; ADR-251). Required: the settle
 // function's idempotency key is the run id, so a missing one would collapse
 // every such settle onto one key.
 const RUN_ID_RE = /^[0-9A-HJKMNP-TV-Z]{26}$/;
@@ -1542,7 +1523,7 @@ export async function agentOnSpawnRequestedOnFailure({ event, step }: OnFailureA
   const data = event.data ?? {};
   const error = asRecord(data.error) ?? {};
   // The failure envelope's own `id` equals the failed run's id (measured on
-  // v1.45.1), so it backs up a missing `data.run_id`.
+  // v1.45.1 and v1.53.0), so it backs up a missing `data.run_id`.
   const runId = asString(data.run_id) ?? asString(event.id);
   try {
     await step.sendEvent("forward-orphan", {

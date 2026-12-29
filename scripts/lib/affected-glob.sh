@@ -31,7 +31,8 @@
 # count is wider: materialise() in scripts/lint-orphan-test-suites.test.sh
 # splits payloads test-side (the replay.py edge_hit() Python mirror retired
 # with the S4 evidence layer, 2026-11-09). The four bash sites plus materialise() classify through THIS
-# function; the Python and awk mirrors keep the same verdicts by inspection —
+# function, as does `kb_input_hit` in scripts/pre-push-ratchet-lane.sh (the lane's
+# kb-consumers trigger, pinned to the runner by a differential row in its suite); the Python and awk mirrors keep the same verdicts by inspection —
 # a drift there is what the differential and k5/Rg fixtures exist to catch.
 #
 # INTERFACE. `_affected_glob_split <payload>` where <payload> is the text AFTER

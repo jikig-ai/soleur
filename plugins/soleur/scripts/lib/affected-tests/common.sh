@@ -320,7 +320,8 @@ _affected_cmd_vacuous() { # <command string> → rc 0 when it certifies nothing
 #           custom-command | delegated | runner-refused | runner-signal | foreign-runner |
 #           no-stack | bad-config key=<k> | vacuous-test-command | no-base-ref |
 #           toolchain-missing | no-tests | budget-deferred | failed-before-budget | bad-usage | help |
-#           content-trigger-failed | inert-content-trigger
+#           content-trigger-failed | inert-content-trigger |
+#           unmerged-index | unmerged-index-unreadable
 #   Counts are decimal, or `-` when the path does not produce a count
 #   (delegated runner, opaque test_command, refused runs).
 finish() {
@@ -376,6 +377,8 @@ finish() {
           remedy="install the detected stack's test tool, or set test_command in .soleur-test-gate.json" ;;
         no-stack|foreign-runner)
           remedy="set test_command in .soleur-test-gate.json" ;;
+        unmerged-index|unmerged-index-unreadable)
+          remedy="\`git add\` the resolved paths, or commit the merge; \`git ls-files -u\` must print nothing" ;;
       esac
       echo "AFFECTED_GATE_REFUSED reason=$reason"
       echo "  remedy: $remedy"

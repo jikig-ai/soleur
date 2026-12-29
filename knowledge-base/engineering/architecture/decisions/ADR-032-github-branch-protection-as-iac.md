@@ -1191,3 +1191,289 @@ check. Ruled by CTO agent, 2026-11-08 (R1, T1 to T3 in the feature's decision re
   stubbed `gh pr view` per statement). The 100-statement run exceeds the 200 ms threshold ruled in T3, so the
   per-statement cost is tracked in #12449 rather than fixed here.
 - **Accepted residual, 2026-11-10 (#12449).** Ruled by CTO agent, 2026-11-10: stated residual 2 (the ruleset's admin bypass lets an admin-credentialed `gh pr merge --admin` pass a parked PR) is accepted with no ruleset change, because every CODEOWNERS entry names one code owner, so a code-owner review rule would block every PR that identity authors (GitHub does not let an author approve their own PR) while the bypass stayed, and both agent merge paths are already gated by `admin-merge-ready.sh` and the local hook.
+
+## Addendum 2026-11-29 (#13123): `guards-ruleset` gains a member, `kb-archive`
+
+Ruled by CTO agent, 2026-11-29 (option 2b of the two routes in #13123). The KB-archive rule
+(`wg-kb-artifacts-archived-in-pr`) had only the PreToolUse hook `.claude/hooks/ship-kb-archive-gate.sh`, which
+reads command text, so `bash -c 'gh pr merge …'` or `gh api -X PUT …/merge` never reached it. Its postmerge
+backstop compares a merge with itself and finds nothing (#12686). A client deny-list for indirection shapes was
+rejected: the set of spellings is open. The required umbrella `guards-ruleset` now carries a member step
+`kb-archive` that runs `scripts/ci-kb-archive-gate.sh` over the diff, so the spelling of the merge is irrelevant.
+
+- **What it judges.** Added, modified and type-changed paths under `knowledge-base/project/{specs,plans,brainstorms}`
+  outside each root's own `archive/` (and `specs/.gitkeep`), from `merge-base(base, head)` to the head. `pull_request`
+  uses the PR head against `refs/remotes/origin/main`; `merge_group` uses the queue head against its base.
+  `merge_group` always enforces; `pull_request` enforces unless the payload says `draft: true`, which prints a notice.
+  An unreadable input fails and is never read as clean.
+- **The one hatch** is the PR label `kb-archive-exempt`, read live with the job token (a job-level
+  `pull-requests: read`; no other member `run:` step is given the token). The hook's `SOLEUR_SKIP_KB_ARCHIVE_GATE=1` does not bypass CI.
+- **Hosting.** `guards-ruleset` is already required and pinned to the Actions app, runs on both events, and checks out
+  full history. No ruleset, Terraform, canonical-JSON, synthetic-check or context-name change; the #6049 disposition
+  (CONTENT-SCOPED, UNREACHABLE) is in `scripts/required-checks.txt`. It is the umbrella's first event-conditional
+  member: the step `if:` names `pull_request` and `merge_group`, and the aggregate row carries the same scope, so a
+  skip on either event fails the umbrella.
+- **Two copies of one predicate.** The hook keeps its own census. `scripts/ci-kb-archive-gate.test.sh` drives both over
+  the same commits and fails when they disagree; a shared library would give the fail-open hook a new dependency.
+- **Residuals.**
+  1. A ruleset bypass actor using raw `--admin` or the UI is not bound.
+  2. A PR that edits the check, the program of an earlier step, or `scripts/lib/umbrella-member.sh` is judged by its own
+     copy, and a new workflow file whose job is named `guards-ruleset` posts a second context of that name (the umbrella
+     lint does not look for one; `probe-merge-group-coverage.sh` in the `test` check catches a literal duplicate name, not one built by an
+     expression, and the PR's own copy of it runs). CODEOWNERS routes review and does not enforce it; `admin-merge-ready.sh` refuses edits under
+     `.github/workflows/` and `.github/actions/`, not under `scripts/`.
+  3. A label added after the `merge_group` build ran is not seen (dequeue and requeue), nor is one removed after an
+     exempt build. The label is not bound to a sha: live rows pushed after labelling stay exempt.
+  4. Whether a later entry's base excludes an exempt earlier entry is unverified if `max_entries_to_build` is raised
+     above 1. Re-check this when that value changes.
+  5. A draft run's green persists until a newer non-draft run reports, and a re-run of a draft run replays `draft: true`
+     as the newest check run on that head. A check run belongs to a sha, so a second PR on the same head can reuse a
+     draft or exempt PR's green. The `merge_group` build enforces in each case; an admin merge on that green does not.
+  6. A pull request whose base is not `main` is compared with `origin/main`, so it inherits its parent branch's live
+     rows (fails closed, as the hook does).
+  7. Any identity with triage access can apply `kb-archive-exempt`. The exempt pass prints a warning and the rows.
+  8. A run of `ci.yml` on an event outside the member's scope (today `workflow_dispatch`, and `push`, which runs only on main) posts a `guards-ruleset` whose
+     `kb-archive` member is out of scope. On the PR head it is the newest check run, which `admin-merge-ready.sh` reads,
+     and the queue still enforces. On the queue ref itself the per-sha concurrency group serialises it with the
+     `merge_group` run; their order and which of the two the queue would count are unverified.
+  9. The hook has no `--ignore-submodules=none` and resolves the short `origin/main` ref, so a gitlink under
+     `ignore = all` or a tag named `origin/main` blinds it, and it skips a root that itself becomes a symlink, a file or
+     a gitlink. Its code is unchanged by the ruling; the member covers all three.
+  10. The census reads literal tracked paths. A symlink in place of `knowledge-base` or `knowledge-base/project` is not
+      under the three pathspecs (the sibling member `cve-safe-status` fails the umbrella on both shapes), a path that
+      differs only in case is a different path, and `specs/.gitkeep` is exempt by name whatever it contains.
+  11. On `pull_request` a criss-cross history can give a merge base that already holds a live path the merge would
+      re-add. The `merge_group` run judges the exact landing diff. The queue squashes, but nothing enforces a
+      linear main: a bypass merge can add a merge commit (#12670 did).
+- **Landing.** A pull request with live rows that is open when this lands keeps its earlier green until a new (not re-run)
+  run; the queue build judges it with main's workflow and ejects it unless it is labelled, and an admin merge on the old green does not. #13006 and #12888 were the two
+  non-draft ones measured on 2026-11-29.
+
+## Addendum 2026-12-03 (#13445): Actions event policies are script-managed, a bounded AP-001 exception
+
+**Bounded exception: a GitHub setting the provider cannot manage is script-managed.** Since 2026-12-02 GitHub blocks
+`pull_request_target` on public repositories without an Actions event policy, and the required CLA checks stopped
+starting. The `integrations/github` provider has no Actions-policy resource (locked 6.12.1, latest 6.13.0; upstream
+PR #3725 closed unmerged 2026-11-25), so the two repository policies (ids 20687 and 20709) live as
+`scripts/actions-event-policy-canonical.json`, the idempotent `scripts/apply-actions-event-policy.sh`
+(`--check` | `--apply`), a twice-daily read-only `--check` on the `infra/github` leg of
+`scheduled-terraform-drift.yml`, and the required static guard `scripts/lint-actions-event-policy.py` in
+`guards-ruleset`. `--apply` is an operator-authorized live write; no workflow writes these policies. The exception
+covers only a setting with no provider resource; everything with one stays in this root. It is registered as AP-029 in
+`knowledge-base/engineering/architecture/principles-register.md` (a narrow AP-001 exception, AP-019 precedent).
+
+> **Superseded 2026-12-04 (#13457):** the clause "a twice-daily read-only `--check` on the `infra/github` leg of
+> `scheduled-terraform-drift.yml`". The policy GET needs Administration: write for a GitHub App token, so the probe got
+> HTTP 403 on every run; it was removed. The `infra/github` leg now checks CLA run outcomes instead, and `--check` is a
+> local maintainer tool. See the 2026-12-04 addendum below.
+
+| Alternative | Verdict |
+|---|---|
+| `Mastercard/restapi` provider in `infra/github` | Rejected: third-party code beside the App key, token in state and posted plan output, weaker `-lockfile=readonly` |
+| `terraform_data` + `local-exec` | Rejected: runs the write with the apply credential, hides the API in HCL |
+| Auto-apply on merge | Rejected: needs a standing `administration:write` token |
+| Catch-all default-deny policy | Rejected: enumerates every workflow's events, relies on an undocumented wildcard |
+
+Measured: creating any policy lifts GitHub's default block for the whole repository, so the static guard is the sole
+control against a new `pull_request_target` workflow. Residual: one diff can add such a workflow together with its
+canonical entry (or edit the guard), and code-owner review is not ruleset-enforced on this repo.
+
+**Revisit** when `integrations/github` ships an Actions-policy resource, or GitHub ships a deny-list rule type. Detail,
+commands and rollback: `infra/github/README.md#actions-event-policies`.
+
+## Addendum 2026-12-04 (#13457, #13520): the live policy probe is replaced by a CLA run-outcome check
+
+Ruled by CTO agent, 2026-12-04 (recorded on #13520). The 2026-12-03 addendum put a read-only `--check` on the
+`infra/github` leg of `scheduled-terraform-drift.yml`, minted with a read-only Administration grant. GitHub's
+"Permissions required for GitHub Apps" page lists repository Administration **write** for
+`GET /repos/{owner}/{repo}/actions/policies` and `.../{policy_id}`, so the first scheduled run after the policies PR
+merged (run 47282951228, 2026-12-04 06:39 UTC) got HTTP 403 and reported `verdict=unverifiable`; a read-only `--check`
+with an operator token returns `clean`. The probe could never pass as built.
+
+**Decision.** Remove the probe (its App-token mint, check, issue filer and close steps) instead of widening the mint.
+The `infra/github` leg runs `scripts/cla-startup-failure-check.sh` with the job's own `GITHUB_TOKEN` (`actions: read`,
+no App token). It reads the `pull_request_target` runs of `cla.yml` and `cla-evidence.yml` and returns one verdict:
+
+- `drift` when a run ended `startup_failure` in the last 26h, OR the newest completed `pull_request_target` run did;
+- `no-evidence` when a watched workflow has no completed `pull_request_target` run, or none in 7 days;
+- `unverifiable` when a read failed or a response was malformed (never read as clean);
+- `clean` otherwise, and only when both workflows were evaluated.
+
+Any non-clean verdict files or comments on `infra: CLA pull_request_target startup_failure check (jikig-ai/soleur)`
+(label `infra-drift`), sends the ops email and sets the Sentry check-in to `error`; a `clean` run closes that issue.
+`scripts/apply-actions-event-policy.sh` and the canonical JSON stay for local use (`--check` with a repo admin's
+`gh auth token`; `--apply` stays operator-authorized).
+
+**Why.** An admin-write token minted twice a day for a read with no security impact is the wrong trade. Any one
+policy lifts GitHub's default block repo-wide (measured 2026-12-03), so the policies are not the boundary; the
+required lint `scripts/lint-actions-event-policy.py` in `guards-ruleset` is. What the live state can break is
+availability, and a refused CLA start (`startup_failure`) is that failure observed directly.
+
+| Alternative | Verdict |
+|---|---|
+| Widen the drift mint to Administration: write | Rejected: a standing admin-write mint on `soleur` twice a day to read a setting that is not the boundary |
+| Keep the probe with the read grant | Rejected: 403 on every run, a permanent `unverifiable` page |
+| Fold the CLA signal into the generic `infra: drift detected in github` issue | Rejected: its remedy is `terraform apply` and it never auto-closes |
+
+**Residual.** Policy configuration is no longer compared by automation: a change that leaves the CLA runs starting,
+or a narrowed `dev-ledger-reconcile` policy (that workflow is not watched, #13528), is unseen until a local `--check`.
+
+**Revisit** when the CLA workflows leave `pull_request_target` (#13480): remove the check step, its issue filer and
+close arm, the three reporter `if:` disjuncts, the Sentry status term and the job's `actions: read`, and close any
+open issue with the CLA title (the check's test pins its watched paths to the canonical, so that PR goes red until
+it does). Also revisit if GitHub scopes the default block per policy: the policies would then become a boundary and
+an automated configuration comparison would earn its admin-write cost.
+
+**Review round, 2026-12-04 (PR #13526; ruled by CTO agent, appended rather than rewritten).** The check described
+above gained these reads and arms before merge; it now makes 9 GETs per run:
+
+- **R1, `issue_comment` window.** A third read per watched workflow: `issue_comment` runs that ended
+  `startup_failure` in the last 26h are `drift`. `issue_comment` is covered by that window only, with no staleness
+  or newest-run arm, because its runs follow PR comments, not every PR.
+- **R2, `STALE_DAYS` 7 -> 2.** `no-evidence` now fires when a watched workflow has no completed
+  `pull_request_target` run in 2 days (the longest gap over 60 days was 20.74h). The "none in 7 days" bullet above
+  reads "none in 2 days" from this round on.
+- **R7, workflow state.** One GET per watched workflow (`repos/{owner}/{repo}/actions/workflows/<file>`): a `state`
+  other than `active` is `drift` (a disabled CLA workflow never starts); a failed or malformed read is
+  `unverifiable`.
+- **R8, `skipped`.** A newest completed `pull_request_target` run that concluded `skipped` is `drift`: a skipped
+  required check counts as passing, so it would let unsigned PRs merge. `cancelled` stays clean.
+- **R9, positive control.** One GET per run lists `cla.yml`'s `pull_request_target` runs with
+  `status=startup_failure` and no date bound; zero results, or a result whose conclusion is not `startup_failure`,
+  is `unverifiable`. It proves the undocumented `status=startup_failure` filter is still honoured. It goes loud
+  (`unverifiable` on every run) once the historical `startup_failure` runs leave GitHub's run retention; how long
+  GitHub keeps them listed is unverified.
+
+Recovery steps for blocked PRs live in `infra/github/README.md#cla-startup-failure-recovery`.
+
+**Fix round, 2026-12-04 (PR #13526; re-ruled by CTO agent on evidence from the review's fix round; appended, the
+R2 and R8 bullets above stand as the record of the earlier ruling).** The check now makes 11 GETs per run:
+
+- **R2', `STALE_DAYS` back to 7.** Three 2026 gaps with zero completed `pull_request_target` runs on both CLA
+  workflows were measured (73h, 96h and 110h; only `GITHUB_TOKEN`-created bot PRs were opened, which trigger no
+  workflows, so nobody was blocked). At 2 days each would have paged `no-evidence` several times; at 5 days the
+  margin over the longest gap is about one 12h check. The R7 `state` read is the fast detector for a disabled
+  workflow. Dissent: a suppression `state` does not show goes unseen for up to 7 days; flip back to 2 days with
+  lower-severity labels if human PRs get no CLA run while `state` is `active`.
+- **R8', `skipped` window.** One more read per watched workflow: `pull_request_target` runs that ended `skipped`
+  in the last 26h are `drift` (every returned run must have concluded `skipped`, else `unverifiable`). The
+  newest-run term stays. Reason: an `if:` that skips only fork PRs is hidden within minutes by the next bot run
+  when only the newest run is read; zero `skipped` `pull_request_target` runs were ever recorded, so the window
+  raises no false pages.
+
+**Correction note, 2026-12-04.** The opening paragraph's "the first scheduled run after the policies PR merged (run
+47282951228, 2026-12-04 06:39 UTC)" is inexact: that run was the first after the merge but was dispatched manually
+by an operator (`workflow_dispatch`, actor a user, created 2026-12-04T06:38:56Z), not scheduled. Its result
+(HTTP 403, `verdict=unverifiable`) stands. And "sets the Sentry check-in to `error`" needs a qualifier: the
+check-in's monitor slug is shared by the sibling drift legs, so a sibling leg's `ok` can resolve this leg's
+`error`; the CLA issue and the ops email are the durable channels (per-leg liveness is #13538).
+
+## Addendum 2026-12-11 (#13851): Guard-2 pins `grouping_strategy=ALLGREEN` for `parked-hold` and `kb-archive`
+
+The 2026-11-08 amendment (#12396, `ASSUMPTION to re-check (ADR-270 per-position build)`) relied on prose to prevent
+flipping `merge_queue.grouping_strategy` to `HEADGREEN` while `scripts/ci-parked-hold.sh` stays single-PR on
+`merge_group`; the `#13851` audit likewise established that `scripts/ci-kb-archive-gate.sh` (added in the 2026-11-29
+addendum, whose Residual 4 flagged `max_entries_to_build > 1` as unverified) checks `kb-archive-exempt` on `MG_HEAD_REF`
+only. Under `#13851` (CTO + CLO rulings, full evidence in
+[ADR-270](./ADR-270-merge-queue-with-advisory-codeql-and-post-merge-alert-gate.md) Addendum 2026-12-11), `HEADGREEN`
+was evaluated and declined, and Guard-2 (`_mq_guard2` in `tests/scripts/test-audit-ruleset-bypass.sh`, mutation rows
+`T-mq-1.m16`/`m16b`/`m17`) now CI-enforces `grouping_strategy == "ALLGREEN"` across the Terraform root, DR skeleton,
+and README table. Changing `grouping_strategy` requires editing Guard-2 deliberately after both
+`scripts/ci-parked-hold.sh` and `scripts/ci-kb-archive-gate.sh` enumerate all group members (`position <= anchor_pos`,
+with per-member exemption scoping for `kb-archive`) and fresh CTO + CLO sign-off per ADR-270 Addendum 2026-12-11.
+Dated bodies above are left as written.
+
+## Amendment — 2026-12-18 (#14320): the in-job step gate replaces detect → heavy → aggregator for three path-gated required checks
+
+Append-only; nothing above is edited. Rulings: `knowledge-base/project/specs/archive/20261220-134350-feat-one-shot-14320-collapse-fast-path-required/decision-challenges.md`.
+
+**What changed.** `sentry-destroy-required` (`apply-sentry-infra.yml`), `rundevoo-destroy-required`
+(`apply-rundevoo-infra.yml`) and `vendor-pin-required` (`vendor-pin-verify.yml`) are no longer an
+always-run aggregator behind `detect-changes` and a path-gated heavy job (`plan_pr` /
+`verify-upstream-blobs`). Each is now one job, the registered context itself, with the steps in this order:
+
+1. checkout (no `if:`, `persist-credentials: false`);
+2. the detect step (`id: filter`), whose body is the former `detect-changes` body;
+3. the heavy steps, each guarded by `steps.filter.outputs.<flag> == 'true'` (sentry and rundevoo also
+   require `github.event_name == 'pull_request'`); the last one has `id: gate`;
+4. an `if: always()` verdict step.
+
+The verdict scripts (`scripts/{sentry,rundevoo}-destroy-gate-verdict.sh`,
+`scripts/vendor-pin-gate-verdict.sh`) take three arguments (detect outcome, gate outcome, flag) and pass
+exactly two cells: `(success, success, true)` and `(success, skipped, false)`. Every other value fails
+closed, including an empty or missing flag. `tests/scripts/test-single-job-required-gates.sh` pins the
+shape by exact equality.
+
+**Preferred shape.** This is the #8450 in-job variant. It is now the preferred shape for a path-gated
+required check whose heavy work needs **no** job-level concurrency or mutex. The detect → heavy →
+aggregator shape stays for gates whose heavy job holds a mutex (`tenant-integration-required`, the
+dev-Supabase lock).
+
+**Guard polarity (correcting the #8450 text).** The #8450 amendment says the `e2e` heavy steps carry
+`if: steps.detect.outputs.applicable == 'true'`. The shipped `e2e` steps in `ci.yml` actually carry
+`!= 'false'`: an empty flag runs the heavy work. That sentence is stale. These three gates deliberately use
+`== 'true'`. An empty flag then skips the credentialed steps, and the verdict reds on the
+`(success, skipped, "")` cell. `!= 'false'` would only add a credentialed run before the same red. A
+single polarity across the three also lets the structural suite pin each guard string exactly (CTO D4).
+
+**Job-level `if:`.** On sentry and rundevoo the job `if:` is a pure event literal,
+`github.event_name == 'pull_request' || github.event_name == 'merge_group'`. It has no `needs:` and no
+data dependence. #8450 rejected a *detector-derived* job-level `if:`, because it can green-skip a
+required check. An event literal skips only on `push` and `workflow_dispatch`, where the context gates
+nothing. `vendor-pin-required` has no job `if:`.
+
+**`env -i` on the verdict.** The sentry and rundevoo plan steps export backend and provider credentials
+to `$GITHUB_ENV`. The verdict step therefore runs its PR-checkout script under
+`env -i PATH="$PATH" HOME="$HOME" GITHUB_STEP_SUMMARY="${GITHUB_STEP_SUMMARY:-}"`, with only the three
+outcome values passed as arguments (CTO D1). vendor-pin uses the same line for uniformity. The allow-list
+scopes only the verdict step: the plan steps themselves still run PR-checkout Terraform with those
+credentials, exactly as the retired `plan_pr` job did (the same-repo PR trust boundary is unchanged).
+
+**Concurrency.** The workflow-level `concurrency:` block of the two apply workflows moved onto
+`jobs.apply`, with a byte-identical group (`terraform-apply-<x>-infra-${{ github.ref }}`,
+`cancel-in-progress: false`). Keeping a workflow-level block *and* a job-level block with the same group
+name would self-deadlock: the run would hold the group while its own `apply` job waited for it. The
+required jobs hold no group, so a merge-group or PR run still never queues behind a `main` apply.
+`vendor-pin-verify.yml` has no `concurrency:` block at all (CTO F3). This deliberately drops the
+job-level `vendor-pin-verify-${{ github.ref }}` group the retired verify job carried (#8203): that group
+existed to serialize runs on one ref without cancelling one mid-flight, yet a `cancel-in-progress: false`
+group still evicts all but one *pending* run, which posts `cancelled` on the required context (the
+eviction recorded for `tenant-integration.yml` at #7986/#8048). The verify step is read-only, so concurrent runs on one ref cannot interfere, and no
+group means no eviction at all. Superseded PR runs are still reaped
+by `cancel-superseded-pr-runs.yml` (ADR-216).
+
+**Anchor coverage is derived (#14395).** Since the step gate makes a narrow anchor a green check that
+never ran the gate, `tests/scripts/test-single-job-required-gates.sh` (`l_assess()`) derives the files
+each job reads and asserts each against the job's own detect regex. Its sources are listed in the
+comment above `TOKEN`. In short:
+
+- the job's own workflow file;
+- path tokens in each step's run text and env/with values, except the filter step's own pattern;
+- the scripts those tokens reach;
+- working-directory and `uses: ./` trees, with their symlink targets and local terraform module and
+  `templatefile()` paths;
+- globs and NOTICE entries.
+
+The anchor-surface rule above ("document every accepted gap") has two slots there:
+
+- `L_EXCLUDE` holds a file the job only names inside a message (a quoted echo/printf argument or a
+  `cat <<EOF` body). The row reds if the file is named anywhere outside a message, or nowhere.
+- `L_ACCEPTED` holds a file the job reads but deliberately leaves unanchored, naming the required
+  check that covers it. The row reds if the file stops being derived. Today it holds
+  `incident/NOTICE`: TS6 of `vendor-bundle-coverage.test.sh` forbids enrolling it, and once it
+  declares both `upstream:` and `pinned-commit:`, TS3 and TS4 there red the required `test` check.
+
+**Not an ADR-276 stage.** This removes runner acquisitions inside three workflows. It changes no pool,
+kill switch or census, so ADR-276 Decision 3(g) does not apply.
+
+**Unchanged.** The context names, `infra/github/ruleset-ci-required.tf`,
+`scripts/required-checks.txt`, the canonical required-status-checks JSON,
+`scripts/required-check-wallclock-bounds.tsv` and ADR-276 Decision 4.
+
+**Measured saving.** The BEFORE sample (2026-12-18, `decompose-check-latency-14041.sh --sample 30`,
+saved in `knowledge-base/project/specs/archive/20261220-134350-feat-one-shot-14320-collapse-fast-path-required/latency-before.md`)
+puts the tail-mean DAG wait of the six (context, surface) rows at 58-217 s. That wait is the hop this
+change removes. The expected AFTER value is about 0 s, because on the fast path the required job is the
+run's first and only non-skipped job. The follow-through probe
+`scripts/followthroughs/required-check-single-hop-14320.sh` asserts that property on post-merge runs.
+The comparable AFTER rows are recorded on its tracker issue with the same script and `--sample 30`.

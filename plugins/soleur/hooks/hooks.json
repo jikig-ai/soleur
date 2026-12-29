@@ -27,7 +27,17 @@
           {
             "type": "command",
             "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/destructive-command-guard.sh\"",
-            "timeout": 10
+            "timeout": 30
+          }
+        ]
+      },
+      {
+        "matcher": "^Bash$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/review-seat-guard.sh\"",
+            "timeout": 30
           }
         ]
       }
@@ -113,7 +123,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/unkept-promise-hook.sh"
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/unkept-promise-hook.sh",
+            "timeout": 10
           }
         ]
       }

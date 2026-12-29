@@ -420,6 +420,17 @@ construction. The boundary is the ownership of the base, not the shape of
 the predicate: the same age-only predicate over shared `/tmp` remains
 forbidden.
 
+## Amendment 5 (2026-12-23, #14608)
+
+A hosted session's sandbox mounts an empty `/proc`. The directory exists, so the classifier's `-d "$TC_PROC"`
+checks passed, and every owner and every open handle then read as dead. A live run directory, and a live
+worktree under a temp base, were judged safe to move or remove.
+
+Decision: `tc_proc_usable` (at least one process entry under `TC_PROC`) replaces those checks. Without it the
+classifier builds no in-use map and answers "alive" for every owner, tree and file. The merged-worktree
+cleanup and the sweep of stale empty sandbox directories need no `/proc` and still run there. The age-only
+sweep of non-empty sandbox directories does not: there the directory may belong to the running session.
+
 ## Alternatives Considered
 
 | Alternative | Rejected because |

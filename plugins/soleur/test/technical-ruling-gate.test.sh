@@ -125,6 +125,25 @@ assert_eq "2" "$(grep -cE '^\[FAIL\] .*: bad-ruling-shape - ' "$TMP/last.err" ||
 run "$GATE" "$FIXTURES/no-class.md"
 ln="$({ grep -n 'T2 second row' "$FIXTURES/no-class.md" || true; } | cut -d: -f1)"
 assert_eq "1" "$(grep -cE "^\[FAIL\] .*:${ln}: bad-class - " "$TMP/last.err" || true)" "row1: the failure names the second row by its file line"
+# arity remedy: every bad-class line separates the prose escape from the command/regex rewrite.
+run "$GATE" "$FIXTURES/arity.md"
+n_bad="$(grep -cE '^\[FAIL\] .*: bad-class - the row must have exactly three cells' "$TMP/last.err" || true)"
+# The WHOLE remedy, fixed text: dropping the prose half or flipping the reason must red (not one clause).
+remedy='(in prose write a literal pipe as \|; inside a command or regex, rewrite it with no pipe, because a copied \| is a literal pipe under grep -E, not alternation)'
+n_hint="$( { grep -E '^\[FAIL\] .*: bad-class - the row must have exactly three cells' "$TMP/last.err" || true; } | grep -cF -- "$remedy" || true)"
+assert_eq "$n_bad" "$n_hint" "arity: every bad-class line carries the whole prose-escape / command-rewrite remedy"
+assert_eq "1" "$(( n_bad >= 1 ? 1 : 0 ))" "arity: the fixture produced at least one bad-class line"
+# source: no gate line emitting the arity text lacks the remedy (a second branch the fixture never fires).
+# Per line, not two whole-file counts, so a comment quoting the remedy cannot balance a bare printf.
+# The gate's printf source escapes each \| as \\| (single-quoted printf format). A second literal, not a
+# ${remedy//...} rewrite: pattern-substitution backslash handling differs across bash versions (3.2 / 4.2 compat).
+remedy_src='(in prose write a literal pipe as \\|; inside a command or regex, rewrite it with no pipe, because a copied \\| is a literal pipe under grep -E, not alternation)'
+# Keyed on the shorter 'bad-class - the row must have' (a reworded or %s-split arity text is still swept), and
+# the remedy must sit INSIDE the format string, right after the header and before its \n' close, so a
+# trailing `# ...` comment quoting it cannot satisfy the check. Residual (stated): a comment that copies the
+# whole format tail verbatim, `Item | Class | Ruling (...)\n'`, on an unfired printf's line still passes.
+remedy_fmt="Item | Class | Ruling ${remedy_src}\\n'"
+assert_eq "0" "$( { grep -F 'bad-class - the row must have' "$GATE" || true; } | grep -vcF -- "$remedy_fmt" || true)" "arity: every arity printf in the gate carries the whole remedy inside its format string"
 # Row 2 remedy text names the CTO spawn and the two-attempt cap.
 run "$GATE" "$FIXTURES/unruled-technical.md"
 assert_eq "1" "$(grep -cE 'soleur:engineering:cto.*two' "$TMP/last.err" || true)" "row2: remedy names the CTO and the two-attempt cap"
@@ -1095,7 +1114,8 @@ while IFS= read -r hit; do
 done < <(grep -nE '(^|[^A-Za-z0-9_])(mkd|mkdr|rcpt|RCT)[[:space:]]|, ran ' "$0" | grep -vE ':[[:space:]]*#|\(\)|\$[0-9]')
 assert_eq "0" "$amb_n" "AMBF: every clock-bearing fixture pairs with a pinned-PATH exec or an instrument assertion"
 
-# 503 = 493 prior + CLK rc/reason/verifier-call + CLK2/CLK3/CLK4 + TBIN + dispatch/argv floors + AMBF.
+# 506 = 493 prior + CLK rc/reason/verifier-call + CLK2/CLK3/CLK4 + TBIN + dispatch/argv floors + AMBF
+# + arity remedy clause, floor and source parity.
 # VT1's three asserts skip on timeout-less hosts, so the floor steps down with them.
-pr_exp=503; command -v timeout >/dev/null 2>&1 || pr_exp=500
+pr_exp=506; command -v timeout >/dev/null 2>&1 || pr_exp=503
 print_results "$pr_exp"

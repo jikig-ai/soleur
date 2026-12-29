@@ -59,13 +59,24 @@ afterEach(() => {
 
 describe("BillingSection — redirect latch", () => {
   it("does NOT reset loading after window.location.href is assigned", async () => {
-    fetchMock.mockResolvedValue(
-      resp(true, { url: "https://billing.stripe.test/portal" }),
+    fetchMock.mockImplementation((input: RequestInfo | URL) => {
+      if (String(input).includes("invoices")) {
+        return Promise.resolve(resp(true, { invoices: [] }));
+      }
+      return Promise.resolve(
+        resp(true, { url: "https://billing.stripe.test/portal" }),
+      );
+    });
+    render(
+      <BillingSection
+        {...BASE_PROPS}
+        subscriptionStatus="active"
+        currentPeriodEnd="2026-05-13T00:00:00.000Z"
+      />,
     );
-    render(<BillingSection {...BASE_PROPS} />);
 
-    const subscribe = screen.getByRole("button", { name: /^subscribe$/i });
-    fireEvent.click(subscribe);
+    const manage = screen.getByRole("button", { name: /manage subscription/i });
+    fireEvent.click(manage);
 
     await vi.waitFor(() =>
       expect(hrefSetter).toHaveBeenCalledWith(
@@ -73,20 +84,31 @@ describe("BillingSection — redirect latch", () => {
       ),
     );
     // The document load is the reset — until then the button stays latched.
-    expect(subscribe).toBeDisabled();
-    expect(subscribe).toHaveTextContent(/redirecting/i);
+    expect(manage).toBeDisabled();
+    expect(manage).toHaveAttribute("aria-busy", "true");
   });
 
   it("resets loading + surfaces role=alert when the endpoint errors", async () => {
-    fetchMock.mockResolvedValue(resp(false, { error: "portal exploded" }));
-    render(<BillingSection {...BASE_PROPS} />);
+    fetchMock.mockImplementation((input: RequestInfo | URL) => {
+      if (String(input).includes("invoices")) {
+        return Promise.resolve(resp(true, { invoices: [] }));
+      }
+      return Promise.resolve(resp(false, { error: "portal exploded" }));
+    });
+    render(
+      <BillingSection
+        {...BASE_PROPS}
+        subscriptionStatus="active"
+        currentPeriodEnd="2026-05-13T00:00:00.000Z"
+      />,
+    );
 
-    const subscribe = screen.getByRole("button", { name: /^subscribe$/i });
-    fireEvent.click(subscribe);
+    const manage = screen.getByRole("button", { name: /manage subscription/i });
+    fireEvent.click(manage);
 
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("portal exploded");
-    expect(subscribe).not.toBeDisabled();
+    expect(manage).not.toBeDisabled();
     expect(hrefSetter).not.toHaveBeenCalled();
   });
 
@@ -147,13 +169,19 @@ describe("BillingSection — ~8s escalation", () => {
 
   it("appends Still working… after ~8s pending and resets per episode", async () => {
     const requests = pendingPortalFetch();
-    render(<BillingSection {...BASE_PROPS} />);
+    render(
+      <BillingSection
+        {...BASE_PROPS}
+        subscriptionStatus="active"
+        currentPeriodEnd="2026-05-13T00:00:00.000Z"
+      />,
+    );
 
     const status = screen.getByRole("status");
-    const subscribe = screen.getByRole("button", { name: /^subscribe$/i });
+    const manage = screen.getByRole("button", { name: /manage subscription/i });
     expect(status).not.toHaveTextContent("Still working…");
 
-    fireEvent.click(subscribe);
+    fireEvent.click(manage);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(7_999);
     });
@@ -168,10 +196,10 @@ describe("BillingSection — ~8s escalation", () => {
       requests[0](resp(false, { error: "boom" }));
     });
     expect(status).not.toHaveTextContent("Still working…");
-    expect(subscribe).not.toBeDisabled();
+    expect(manage).not.toBeDisabled();
 
     // A new pending episode gets a fresh clock — no inherited stale timer.
-    fireEvent.click(subscribe);
+    fireEvent.click(manage);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(7_999);
     });

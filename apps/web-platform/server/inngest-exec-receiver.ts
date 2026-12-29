@@ -34,7 +34,7 @@ import type { Server as HttpServer, IncomingMessage, ServerResponse } from "node
 import { isIP, type Socket } from "node:net";
 import { createChildLogger } from "./logger";
 import { reportSilentFallback } from "./observability";
-import { loadProxyTlsServerOptions } from "./proxy-tls";
+import { INTERNAL_TLS_MIN_VERSION, loadProxyTlsServerOptions } from "./proxy-tls";
 import {
   isAllowedProxyBind,
   isAllowedProxyPeer,
@@ -145,7 +145,7 @@ export function startInngestExecReceiver(params: {
 
   let httpsServer: HttpsServer;
   try {
-    httpsServer = createHttpsServer({ key: tls.key, cert: tls.cert });
+    httpsServer = createHttpsServer({ key: tls.key, cert: tls.cert, minVersion: INTERNAL_TLS_MIN_VERSION });
   } catch (err) {
     const rawCode = (err as NodeJS.ErrnoException | undefined)?.code;
     const code =
@@ -182,6 +182,10 @@ export function startInngestExecReceiver(params: {
 
   httpsServer.on("request", (req: IncomingMessage, res: ServerResponse) => {
     if (isForwardedStepCall(req)) {
+      // Force uncompressed internal-hop responses on :8445 so an older web-2
+      // peer forwarding `accept-encoding: gzip` during web-1-first rolling
+      // deploys cannot trigger double-gzip (#14207).
+      req.headers["accept-encoding"] = "identity";
       // The origin-tls pattern: re-emit on the app's own server so the request
       // runs the SAME handler graph — Next, /api/inngest, the SDK HMAC check —
       // as a public call. The marker is trusted because it arrived here, on

@@ -1,0 +1,16 @@
+[Unit]
+Description=Soleur deploy webhook TLS 1.3 health and certificate-expiry probe
+After=soleur-webhook-tls.service
+
+[Service]
+Type=oneshot
+SyslogIdentifier=webhook-tls-health
+# 120s (#13782): TLS probes 29s + journal read 11s + two systemctl calls with no timeout wrapper (sd-bus
+# default 25s each) + the parse and logger; a run killed here emits no health row at all.
+TimeoutStartSec=120
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ExecStart=/usr/local/bin/soleur-webhook-tls

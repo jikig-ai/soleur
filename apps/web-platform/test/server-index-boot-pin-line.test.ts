@@ -15,6 +15,12 @@ const h = vi.hoisted(() => ({
   stopClock: vi.fn(),
   reporterStartMock: vi.fn(),
   order: [] as string[],
+  failWaitingSaves: vi.fn(() => {
+    h.order.push("failWaitingSavesForShutdown");
+    return 2;
+  }),
+  logWarn: vi.fn(),
+  installCrashHandlers: vi.fn((_opts?: { onFatal?: () => void }) => {}),
   denyFlush: vi.fn(() => {
     h.order.push("denyFlush");
   }),
@@ -75,7 +81,9 @@ vi.mock("../server/proxy-deny-report", () => ({ denyReporter: { flush: h.denyFlu
 vi.mock("../server/stream-replay-buffer", () => ({ streamReplayBuffer: { clearAll: vi.fn() } }));
 vi.mock("@/lib/types", () => ({ WS_CLOSE_CODES: { SERVER_GOING_AWAY: 1001 } }));
 vi.mock("../server/agent-runner", () => ({
-  abortAllSessions: vi.fn(),
+  abortAllSessions: vi.fn(() => {
+    h.order.push("abortAllSessions");
+  }),
   cleanupOrphanedConversations: () => Promise.resolve(),
   startInactivityTimer: vi.fn(),
   startStuckActiveReaper: vi.fn(),
@@ -102,12 +110,16 @@ vi.mock("../server/egress-forwarder", () => ({
   hasEgressForwarder: vi.fn(() => false),
   egressForwarderWorkspaceId: vi.fn(() => undefined),
 }));
-vi.mock("../server/worktree-write-lease", () => ({ releaseAllHeldLeases: vi.fn() }));
+vi.mock("../server/worktree-write-lease", () => ({
+  releaseAllHeldLeases: vi.fn(),
+  readWorktreeLeaseCensus: vi.fn(),
+  formatWorktreeLeaseCensusLine: vi.fn(),
+}));
 vi.mock("../server/logger", () => {
-  const child = () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn(), child });
+  const child = () => ({ info: vi.fn(), warn: h.logWarn, error: vi.fn(), debug: vi.fn(), child });
   return { createChildLogger: child, default: child() };
 });
-vi.mock("../server/crash-handlers", () => ({ installCrashHandlers: vi.fn() }));
+vi.mock("../server/crash-handlers", () => ({ installCrashHandlers: h.installCrashHandlers }));
 vi.mock("../server/plugin-mount-check", () => ({ verifyPluginMountOnce: vi.fn() }));
 vi.mock("../server/single-replica-assertion", () => ({
   // First call in the boot callback: proves the callback ran at all.
@@ -116,6 +128,7 @@ vi.mock("../server/single-replica-assertion", () => ({
 vi.mock("../server/team-workspace-boot", () => ({ emitTeamWorkspaceInviteBootBreadcrumb: vi.fn() }));
 vi.mock("../server/git-data-replication", () => ({
   logGitDataHostKeyPinAtStartup: h.logPin,
+  failWaitingSavesForShutdown: h.failWaitingSaves,
 }));
 vi.mock("../server/health", () => ({
   buildHealthResponse: vi.fn(),
@@ -159,12 +172,17 @@ describe("server/index.ts boot — git-data host-key pin line (#7226 AC16)", () 
     expect(h.bootStarted).toHaveBeenCalledTimes(1);
     expect(h.logPin).toHaveBeenCalledTimes(1);
 
-    // #8211 — the quiet-window reporter is armed exactly once, with both count sources.
+    // #8211 / Vehicle #3 — the quiet-window reporter is armed exactly once, with both count sources,
+    // hostBootReport, and prod-gated readLeaseCensus (undefined in test env).
     expect(h.reporterStartMock).toHaveBeenCalledTimes(1);
     const reporterDeps = h.reporterStartMock.mock.calls[0][0] as {
       readCounts: () => { ccQueries: number; legacySessions: number };
+      readLeaseCensus?: unknown;
+      hostBootReport?: { source: string; line: string };
     };
     expect(reporterDeps.readCounts()).toEqual({ ccQueries: 0, legacySessions: expect.any(Number) });
+    expect(reporterDeps.readLeaseCensus).toBeUndefined();
+    expect(reporterDeps.hostBootReport).toBeDefined();
 
     // #12289 — the hello key is loaded exactly once, before the relay listener is created.
     expect(h.order.filter((x) => x === "loadProxyHelloKeys")).toHaveLength(1);
@@ -194,6 +212,20 @@ describe("server/index.ts boot — git-data host-key pin line (#7226 AC16)", () 
       // The deny summaries are queued BEFORE the final Sentry flush, or they are lost with the process.
       expect(h.order.indexOf("denyFlush")).toBeGreaterThan(-1);
       expect(h.order.indexOf("denyFlush")).toBeLessThan(h.order.indexOf("sentryFlush"));
+
+      // #14696 — saves not pushed yet are marked and paged once, before any session is aborted, and the count
+      // is logged.
+      expect(h.failWaitingSaves).toHaveBeenCalledTimes(1);
+      expect(h.order.indexOf("abortAllSessions")).toBeGreaterThan(-1);
+      expect(h.order.indexOf("failWaitingSavesForShutdown")).toBeLessThan(h.order.indexOf("abortAllSessions"));
+      expect(h.logWarn).toHaveBeenCalledWith(
+        expect.objectContaining({ op: "git-data-shutdown-waiting-saves", count: 2 }),
+        expect.any(String),
+      );
+
+      // A crash records them too.
+      h.installCrashHandlers.mock.calls[0]![0]!.onFatal!();
+      expect(h.failWaitingSaves).toHaveBeenCalledTimes(2);
     } finally {
       exit.mockRestore();
     }

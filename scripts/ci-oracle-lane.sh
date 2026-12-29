@@ -8,7 +8,7 @@
 # proves nothing about it. It is a COST lever that may fail in ONE direction only: every unknown yields the full
 # battery (oracle_only=false, active=false, skip_legs empty). It NEVER fails the step: it always exits 0 (an EXIT
 # trap guarantees it), and the outputs are written as:
-#   1. fail-closed defaults FIRST (oracle_only=false, active=false, skip_legs empty, head_sha empty, base_sha empty), then
+#   1. fail-closed defaults FIRST (oracle_only=false, active=false, skip_legs empty, head_sha empty, base_sha empty, docs_only=false), then
 #   2. ONE final printf block at the very end — to GITHUB_OUTPUT AND to stdout.
 # A step killed anywhere between the two leaves exactly the defaults, so the gated jobs run.
 #
@@ -49,9 +49,11 @@
 #   head_sha     ^([0-9a-f]{40})?$    pull_request: HEAD^2 of the merge ref; merge_group: MERGE_GROUP_HEAD_SHA
 #   base_sha     ^([0-9a-f]{40})?$    pull_request: merge-base(HEAD^2, live base ref) — the base the diff ran
 #                                     against (#12418); merge_group: MERGE_GROUP_BASE_SHA
+#   docs_only    ^(true|false)$       true iff oracle_only AND zero ORACLE_INDEX/oracle-data/diagrams edits AND every
+#                                     changed entry is plain (A, 000000->100644) or (M, 100644->100644) (#13850)
 # The step also prints ONE `::notice title=ci-oracle-lane::SOLEUR_ORACLE_LANE ...` line (fixed tokens only: a path, a
 # ref name, a SHA from the diff, the repository name or the raw switch value is NEVER echoed) and a short step summary.
-# The notice carries, in this order: event, switch, locked, attempt, files, reason, oracle_only, would_skip, active.
+# The notice carries, in this order: event, switch, locked, attempt, files, reason, oracle_only, docs_only, would_skip, active.
 # Reasons `signalled` (HUP/INT/TERM) and `lever_error` (an internal abort) are the two trap exits: both exit 0 with
 # only the defaults. Reason `switch_off`: the variable held a non-`on` value (read the value class from `switch=`:
 # `invalid` is any non-empty value but `on`, `unset` is empty).
@@ -97,7 +99,8 @@ active=false
 skip_legs=""
 head_sha=""
 base_sha=""
-printf 'oracle_only=false\nactive=false\nskip_legs=\nhead_sha=\nbase_sha=\n' >> "$OUT"  # GUARD:O-DEFAULTS
+docs_only=false
+printf 'oracle_only=false\nactive=false\nskip_legs=\nhead_sha=\nbase_sha=\ndocs_only=false\n' >> "$OUT"  # GUARD:O-DEFAULTS
 
 # State that only feeds the annotation. Every value is a literal, a number or a validated token.
 sw="unset"
@@ -111,8 +114,8 @@ sig=0
 work=""
 
 emit_notice() {
-  printf '::notice title=ci-oracle-lane::SOLEUR_ORACLE_LANE event=%s switch=%s locked=%s attempt=%s files=%s reason=%s oracle_only=%s would_skip=%s active=%s\n' \
-    "${EVENT_NAME:-unset}" "$sw" "$locked" "$attempt" "$files" "$reason" "$oracle_only" "$would_skip" "$active"
+  printf '::notice title=ci-oracle-lane::SOLEUR_ORACLE_LANE event=%s switch=%s locked=%s attempt=%s files=%s reason=%s oracle_only=%s docs_only=%s would_skip=%s active=%s\n' \
+    "${EVENT_NAME:-unset}" "$sw" "$locked" "$attempt" "$files" "$reason" "$oracle_only" "$docs_only" "$would_skip" "$active"
 }
 
 # An unexpected abort (an unbound variable, a signal) leaves only the defaults and still exits 0 (SIGKILL cannot be trapped;
@@ -123,6 +126,7 @@ on_exit() {
     finished=1
     active=false
     oracle_only=false
+    docs_only=false
     if [ "$sig" = 1 ]; then reason=signalled; else reason=lever_error; fi
     emit_notice
   fi
@@ -261,7 +265,7 @@ check_hunks() {  # $1 = diff file   GUARD:O1-EXTENT-MISS
 # ---- the work -------------------------------------------------------------------------------------------------------
 run() {
   local parts p1 p2 h rl st p n nul size om nm
-  local diff_base diff_head index_seen diagrams=0
+  local diff_base diff_head index_seen diagrams=0 plain_docs=1
 
   reason=not_lane_event
   [[ "${EVENT_NAME:-}" =~ ^(pull_request|merge_group)$ ]] || return 0  # GUARD:O-EVENT
@@ -371,6 +375,11 @@ run() {
     if is_excluded_path "$p"; then reason=excluded; return 0; fi  # GUARD:O-EXCLUSION
     if is_oracle_data_path "$p" || is_doc_path "$p"; then
       case "$p" in knowledge-base/engineering/architecture/diagrams/*) diagrams=1 ;; esac  # GUARD:O-DIAGRAMS-FLAG
+      if is_oracle_data_path "$p"; then plain_docs=0; fi  # GUARD:O-DOCS-ODATA
+      case "${st}:${om}:${nm}" in
+        A:000000:100644|M:100644:100644) ;;
+        *) plain_docs=0 ;;  # GUARD:O-DOCS-MODE
+      esac
       continue
     fi  # GUARD:O-SURFACE
     reason=outside_surface; return 0  # GUARD:O1-OUTSIDE
@@ -395,6 +404,7 @@ run() {
 
   reason=oracle
   oracle_only=true
+  { [ "$index_seen" = 0 ] && [ "$diagrams" = 0 ] && [ "$plain_docs" = 1 ]; } && docs_only=true || true  # GUARD:O-DOCS-ONLY
   would_skip="$ORACLE_SKIP_SET"
   # The diagrams carve-out (the grammar the retired selector driver carried: diagrams paths feed the web-platform surface, so a doc
   # class that includes one keeps the web-platform legs — test-webplat AND test-webplat-mutations — running even when the lane
@@ -413,6 +423,8 @@ run
 
 # Re-validate every value against its output grammar before it is written. A value that fails collapses to the defaults.
 [[ "$oracle_only" =~ ^(true|false)$ ]] || oracle_only=false  # GUARD:O1-GRAMMAR-ONLY
+[[ "$docs_only" =~ ^(true|false)$ ]] || docs_only=false  # GUARD:O-DOCS-GRAMMAR
+[ "$oracle_only" = true ] || docs_only=false
 # The SHAs describe a classified-oracle diff only; a non-oracle verdict emits them EMPTY so a consumer can never read
 # a bound pair beside oracle_only=false (they are set before the fork/attempt/switch gates for the grammar check).
 [ "$oracle_only" = true ] || { head_sha=""; base_sha=""; }
@@ -427,12 +439,12 @@ fi
 # A signal between this printf and `finished=1` would make the notice say active=false (signalled) while the file says
 # true. Ignore the three signals across the writes (never restored: nothing after this point needs them).
 trap '' HUP INT TERM  # GUARD:O1-SIGNAL-WINDOW
-printf 'oracle_only=%s\nactive=%s\nskip_legs=%s\nhead_sha=%s\nbase_sha=%s\n' "$oracle_only" "$active" "$skip_legs" "$head_sha" "$base_sha" >> "$OUT"  # GUARD:O1-FINAL-BLOCK
-printf 'oracle_only=%s\nactive=%s\nskip_legs=%s\nhead_sha=\nbase_sha=\n' "$oracle_only" "$active" "$skip_legs"  # GUARD:O1-STDOUT-BLOCK shas stay in GITHUB_OUTPUT only — a raw 40-hex on stdout is a leak-sweep hit
+printf 'oracle_only=%s\nactive=%s\nskip_legs=%s\nhead_sha=%s\nbase_sha=%s\ndocs_only=%s\n' "$oracle_only" "$active" "$skip_legs" "$head_sha" "$base_sha" "$docs_only" >> "$OUT"  # GUARD:O1-FINAL-BLOCK
+printf 'oracle_only=%s\nactive=%s\nskip_legs=%s\nhead_sha=\nbase_sha=\ndocs_only=%s\n' "$oracle_only" "$active" "$skip_legs" "$docs_only"  # GUARD:O1-STDOUT-BLOCK shas stay in GITHUB_OUTPUT only — a raw 40-hex on stdout is a leak-sweep hit
 
 # ---- (9) the annotation and the summary -----------------------------------------------------------------------------
 finished=1
 emit_notice
-printf 'oracle-lane: switch=%s locked=%s reason=%s files=%s oracle_only=%s would_skip=%s active=%s\n' \
-  "$sw" "$locked" "$reason" "$files" "$oracle_only" "$would_skip" "$active" >> "$SUMMARY"
+printf 'oracle-lane: switch=%s locked=%s reason=%s files=%s oracle_only=%s docs_only=%s would_skip=%s active=%s\n' \
+  "$sw" "$locked" "$reason" "$files" "$oracle_only" "$docs_only" "$would_skip" "$active" >> "$SUMMARY"
 exit 0  # on_exit removes the scratch dir

@@ -6,8 +6,13 @@ import {
   workspaceEffectiveRoot,
   workspaceTenantDenyRoots,
 } from "./workspace-resolver";
-import { AGENT_AUTH_ENV_VARS } from "./agent-auth-env-vars";
-import { basename, delimiter, dirname, isAbsolute, join, resolve } from "path";
+import {
+  AGENT_AUTH_ENV_VARS,
+  LEGACY_EXCLUDED_SERVICE_ENV_VARS,
+  deriveOpencodeCredentialEnvVars,
+} from "./agent-auth-env-vars";
+import { OPENCODE_PRODUCTION_ROUTES } from "./opencode-route-config";
+import { basename, dirname, isAbsolute, join, resolve } from "path";
 import { homedir } from "os";
 import * as Sentry from "@sentry/nextjs";
 
@@ -20,6 +25,12 @@ import {
   usesUnixDenyArtifact,
 } from "./agent-sandbox-seccomp";
 import { AGENT_SESSION_TMP_ROOT } from "./agent-session-tmp";
+import {
+  BWRAP_SHIM_PATH,
+  checkShimSettings,
+  reportShimNotEnforced,
+  type ShimSettingsFault,
+} from "./agent-shim-enforcement";
 import { createChildLogger } from "./logger";
 import { reportSilentFallback, warnSilentFallback } from "./observability";
 
@@ -28,10 +39,23 @@ import { reportSilentFallback, warnSilentFallback } from "./observability";
 // that stub `createChildLogger` (not the default export) keep working.
 const log = createChildLogger("agent-sandbox");
 
+/** Memoized (#14182, perf F2; CTO T1/W02): union of the production route-table
+ *  derivation and dedicated hosted-OpenCode-only legacy exclusions so excluding
+ *  a provider from `ALLOWED_SERVICE_ENV_VARS` never drops it from the tool deny
+ *  census. */
+const OPENCODE_CREDENTIAL_ENV_VARS: readonly string[] = Object.freeze(
+  Array.from(
+    new Set([
+      ...deriveOpencodeCredentialEnvVars(OPENCODE_PRODUCTION_ROUTES),
+      ...LEGACY_EXCLUDED_SERVICE_ENV_VARS,
+    ]),
+  ).sort(),
+);
+
 // Sandbox config helper extracted from agent-runner.ts so two consumers
 // — `startAgentSession` (legacy domain-leader path) and the cc-soleur-go
 // `realSdkQueryFactory` in `cc-dispatcher.ts` — share the same literal
-// shape, identical except for the token-derived `network.allowedDomains`
+// shape, identical except for the derived `network.allowedDomains`
 // (#5041 follow-up). See drift-guard `agent-runner-helpers.test.ts`.
 //
 // Field semantics:
@@ -52,8 +76,10 @@ const log = createChildLogger("agent-sandbox");
 //     (`sandbox-credential-deny-runtime.test.ts` repeats it).
 //   - `network.allowedDomains` + `allowManagedDomainsOnly: true` —
 //     no outbound network by default; `opts.allowGithubEgress` widens
-//     the allowlist to exactly `ENTITLED_EGRESS_DOMAINS` (entitled-token
-//     sessions only — derived from `ghToken` presence at the consumer).
+//     the allowlist to exactly `ENTITLED_EGRESS_DOMAINS` (a session with
+//     a token, or a refused broker session that reads without one; see
+//     `allowGithubEgress` below). A live broker chain gets the inject
+//     hosts and `BROKER_LIVE_UNCREDENTIALED_DOMAINS` instead.
 //   - `filesystem.allowWrite: [workspacePath]` + broad PARENT `denyRead` —
 //     the agent gets full READ+WRITE of its OWN `/workspaces/<uuid>` while
 //     every OTHER tenant workspace (present AND future) is masked. History
@@ -89,8 +115,9 @@ const log = createChildLogger("agent-sandbox");
 //
 // #8752 — the two hardening layers this config cannot express through the SDK
 // (the vendored builder owns the whole bwrap argv, transported on `--args
-// <fd>`) live OUTSIDE this object, at the spawn layer: the PATH shim
-// `infra/bwrap-shim/bwrap` (installed at /usr/local/bin/bwrap) closes
+// <fd>`) live OUTSIDE this object, at the spawn layer: the shim
+// `infra/bwrap-shim/bwrap` (installed at /usr/local/bin/bwrap, selected by
+// the admin settings file: agent-shim-enforcement.ts) closes
 // inherited fds not referenced by the argv and injects the shared
 // nested-userns filter via --add-seccomp-fd before exec'ing the real
 // /usr/bin/bwrap. `probeAgentSandboxHardening` below is the boot-time
@@ -245,7 +272,8 @@ const GITHUB_ACTIONS_LOG_ACCOUNTS = Object.freeze([
 ] as const);
 
 /**
- * Egress allowlist for an entitled (ghToken-minting) session. Exact
+ * Egress allowlist for an entitled (ghToken-minting) session, and for a
+ * refused broker session that reads GitHub without a credential. Exact
  * hosts only, no wildcards — each added host is exfiltration surface:
  *  - `github.com` — raw `git push/fetch` via the GIT_ASKPASS path.
  *  - `api.github.com` — `gh` (REST + GraphQL).
@@ -254,13 +282,40 @@ const GITHUB_ACTIONS_LOG_ACCOUNTS = Object.freeze([
  *    metadata and tarballs from this one host.
  *  - `...GITHUB_ACTIONS_LOG_ACCOUNTS` — the signed-URL hosts above.
  * Widening further (gist/upload/CDN, GitHub user-content domains)
- * requires its own security review.
+ * requires its own security review. The one done so far is recorded at
+ * `BROKER_LIVE_UNCREDENTIALED_DOMAINS`; it did not widen this list.
  */
 const ENTITLED_EGRESS_DOMAINS = Object.freeze([
   "github.com",
   "api.github.com",
   "registry.npmjs.org",
   ...GITHUB_ACTIONS_LOG_ACCOUNTS,
+] as const);
+
+/**
+ * #11637 PR-3e: the hosts a session with a LIVE broker chain reaches besides
+ * the four inject hosts. Exact names, no wildcard, none an inject host, so
+ * their TLS is never terminated here and no Soleur credential is added:
+ *  - the npm registry and the Actions log accounts, as in the list above
+ *    (CTO E12);
+ *  - the last two entries: GitHub's Git LFS file host (CTO E9) and its
+ *    release file host (CTO E10). A signed link that GitHub issues opens one
+ *    object there.
+ * This is the security review the list above asks for: CTO E9 and E10, CLO
+ * L6. The last two are admitted only for a session that started with a live
+ * chain, so never with the flag off at the start and never in a refused
+ * session. After the chain ends they stay reachable until web access or the
+ * session ends (CLO L6 as amended on review, 2026-12-26: a fixed list, no
+ * credential). They are admitted through
+ * `allowedDomains` alone; the SandboxNetworkAccess arm keeps to the inject
+ * hosts. `infra/cron-egress-firewall.test.sh` lets this file spell each of
+ * the two exactly once.
+ */
+export const BROKER_LIVE_UNCREDENTIALED_DOMAINS = Object.freeze([
+  "registry.npmjs.org",
+  ...GITHUB_ACTIONS_LOG_ACCOUNTS,
+  "github-cloud.githubusercontent.com",
+  "release-assets.githubusercontent.com",
 ] as const);
 
 // feat-open-web-egress (#9534) — Phase-A credential quarantine for sessions
@@ -321,9 +376,18 @@ const WEB_EGRESS_ENV_DENY_CENSUS = Object.freeze(
       "ALL_PROXY",
       "all_proxy",
       ...ALLOWED_SERVICE_ENV_VARS,
+      ...LEGACY_EXCLUDED_SERVICE_ENV_VARS,
     ]),
   ),
 );
+
+/**
+ * #11637 PR-3b2 Phase 6 (CTO and CLO fork 10, AC-B1): the names a brokerLive session's sandboxed commands receive although the
+ * web-egress census denies them otherwise. Their values are the per-session stand-in (`GH_TOKEN`, `GIT_INSTALLATION_TOKEN`),
+ * the fixed askpass path, `x-access-token` and `0`; the real scoped token is held by the injector alone. `GH_ENTERPRISE_TOKEN`
+ * and every other census name stay denied. Any of these values becoming secret or token-derived reopens CLO 8.1.
+ */
+export const BROKER_PLACEHOLDER_ENV_NAMES = Object.freeze(["GH_TOKEN", "GIT_ASKPASS", "GIT_INSTALLATION_TOKEN", "GIT_USERNAME", "GIT_TERMINAL_PROMPT"] as const);
 
 /** Absolute paths denied to the entitled session's sandboxed commands:
  *  the conventional credential file locations
@@ -440,10 +504,13 @@ export function sessionTranscriptDirs(env: Record<string, string | undefined> = 
  * paths automatically.
  *
  * `opts.allowGithubEgress` widens ONLY `network.allowedDomains` to the
- * exact GitHub hosts. Callers must derive it from entitled-token
- * presence (`Boolean(ghToken)`), never pass `true` unconditionally —
- * the sandbox proxy denies all other hosts either way
- * (`allowManagedDomainsOnly` stays on).
+ * exact hosts of `ENTITLED_EGRESS_DOMAINS`. Callers derive it from
+ * entitled-token presence (`Boolean(ghToken)`) or, with web access on,
+ * from a refused broker session's `uncredentialedGithubReads` (#11637
+ * PR-3e); they never pass `true` unconditionally — for every other host the sandbox proxy ASKS canUseTool
+ * (`SandboxNetworkAccess {host}`), and the explicit arm in
+ * permission-callback.ts denies it (#12585; ADR-278 addendum 2026-11-18).
+ * `allowManagedDomainsOnly` stays on.
  */
 export function buildAgentSandboxConfig(
   workspacePath: string,
@@ -463,8 +530,34 @@ export function buildAgentSandboxConfig(
     /** #10455 (a) — the resolved runtime flag `agent-sandbox-unix-deny` (default OFF). Recorded with the
      *  session's egress so `checkSeccompAgreement` can check it against `buildAgentEnv`'s selector. */
     sandboxUnixDeny?: boolean;
+    /** #11637 PR-3b2 Phase 6 (CTO fork 9, AC-L6): the egress-chain root, passed whenever the broker flag read on for the
+     *  session (a chain was attempted), so its sandboxed commands can never read a chain directory (CA key, hook roots,
+     *  the token file). Absent (flag off) the config is byte-identical. */
+    brokerChainRoot?: string;
+    /** #11637 PR-3b2 Phase 6 (CTO fork 3 and 10, AC-B1, AC-B2): the inject hosts (`GITHUB_INJECT_HOSTS`, carried from
+     *  the B-1 seam's live outcome), passed ONLY when the session's chain is live. `allowedDomains` gains exactly these
+     *  hosts and `BROKER_LIVE_UNCREDENTIALED_DOMAINS` (PR-3e; not `ENTITLED_EGRESS_DOMAINS`), and the five placeholder names leave the web-egress deny census (their
+     *  values are the non-secret stand-in and the fixed askpass path; CLO fork 10 conditions). Never with
+     *  `allowGithubEgress` (a flag-on session never holds the unscoped token). */
+    brokerLiveHosts?: readonly string[];
+    // #14182/#14188/#14220: the ADR-349 `opencodeDenyReadRoots` opt stays
+    // deleted here — this generic builder has no opencode tenant BASE.
+    // OpenCode deny-read IS wired at the base-owning dispatch seam:
+    // `buildOpencodeSandboxConfig` derives the roots, brands the config,
+    // and the OpenCode transport refuses spawn unless denyRead exactly
+    // covers every derived tenant root. OS-level bwrap enforcement on the
+    // second-order subprocess remains the recorded #9773 residual. The
+    // generic Claude path is unchanged.
   },
 ): AgentSandboxConfig {
+  const brokerLiveHosts = opts?.brokerLiveHosts;
+  if (brokerLiveHosts !== undefined) {
+    if (opts?.allowGithubEgress) throw new Error("buildAgentSandboxConfig: brokerLive with the unscoped GitHub egress");
+    if (!opts?.allowWebEgress) throw new Error("buildAgentSandboxConfig: brokerLive without the egress forwarder");
+    if (brokerLiveHosts.length === 0 || brokerLiveHosts.some((h) => !/^[a-z0-9.-]+$/.test(h))) {
+      throw new Error("buildAgentSandboxConfig: brokerLive hosts are malformed");
+    }
+  }
   // ADR-113 — support-persona containment: additional absolute paths to obscure
   // (`--tmpfs`) from the read-only support session. The support agent runs under
   // `--ro-bind / /` (whole FS readable) with Bash retained as the
@@ -625,6 +718,7 @@ export function buildAgentSandboxConfig(
       // `<root>/<id>/claude-<uid>` is re-bound writable by the builder (the CLI's own allowWrite), nothing else is.
       AGENT_SESSION_TMP_ROOT,
       ...(opts?.allowWebEgress ? webEgressDenyReadPaths() : []),
+      ...(opts?.brokerChainRoot ? [opts.brokerChainRoot] : []),
     ]),
   );
   // Structured, no-SSH observability of the isolation decision per dispatch
@@ -698,7 +792,7 @@ export function buildAgentSandboxConfig(
     // and pinned by sandbox-credential-deny-runtime.test.ts, the mechanism is not.
     enableWeakerNestedSandbox: true,
     network: {
-      allowedDomains: opts?.allowGithubEgress ? [...ENTITLED_EGRESS_DOMAINS] : [],
+      allowedDomains: opts?.allowGithubEgress ? [...ENTITLED_EGRESS_DOMAINS] : brokerLiveHosts !== undefined ? [...brokerLiveHosts, ...BROKER_LIVE_UNCREDENTIALED_DOMAINS] : [],
       allowManagedDomainsOnly: true,
       // #10445: with this off, the vendored builder wraps EVERY Bash command in
       // its embedded `apply-seccomp` helper to block AF_UNIX sockets, and the
@@ -764,6 +858,24 @@ export function buildAgentSandboxConfig(
         // second deny row for it would break the dedup invariant the tests pin.
         (opts?.allowWebEgress ? WEB_EGRESS_ENV_DENY_CENSUS : [])
           .filter((n) => !(AGENT_AUTH_ENV_VARS as readonly string[]).includes(n))
+          // #11637 PR-3b2 (CTO and CLO Phase 6 fork 10): a live chain's stand-in set reaches sandboxed git and gh.
+          .filter((n) => brokerLiveHosts === undefined || !(BROKER_PLACEHOLDER_ENV_NAMES as readonly string[]).includes(n))
+          .map((name) => ({
+            name,
+            mode: "deny" as const,
+          })),
+      ).concat(
+        // ADR-349 Guard 2 (#14177): opencode provider credential names are
+        // DERIVED inside the builder from the production route table via
+        // the one derivation point — no caller/test-only opts seam. A new
+        // env-shape route lands its name in the deny census the moment it
+        // lands in the table. Deduped against both prior blocks.
+        OPENCODE_CREDENTIAL_ENV_VARS
+          .filter(
+            (n) =>
+              !(AGENT_AUTH_ENV_VARS as readonly string[]).includes(n) &&
+              !(opts?.allowWebEgress ? WEB_EGRESS_ENV_DENY_CENSUS : []).includes(n),
+          )
           .map((name) => ({
             name,
             mode: "deny" as const,
@@ -783,28 +895,13 @@ export function buildAgentSandboxConfig(
 
 /** Default path of the committed nested-userns filter artifact inside the
  *  runner image (Dockerfile COPY) — the same default the C4 close-fds prelude
- *  and the bwrap PATH shim resolve via `SOLEUR_BWRAP_SECCOMP_BPF`. */
+ *  and the bwrap shim resolve via `SOLEUR_BWRAP_SECCOMP_BPF`. */
 const BWRAP_SECCOMP_BPF_DEFAULT = SECCOMP_BASE_ARTIFACT;
 
-/** PATH resolution for `name`; returns the first executable hit or null. */
-function resolveOnPath(name: string, env: Record<string, string | undefined>): string | null {
-  for (const dir of (env.PATH ?? "").split(delimiter)) {
-    if (!dir) continue;
-    const p = join(dir, name);
-    try {
-      accessSync(p, constants.X_OK);
-      return p;
-    } catch {
-      // not here / not executable — keep looking
-    }
-  }
-  return null;
-}
-
 export interface AgentSandboxHardeningProbe {
-  /** Resolved PATH location of `bwrap` (null when absent). */
-  bwrapPath: string | null;
-  /** The resolved binary carries the shim's `bwrap-shim:` marker. */
+  /** Which property of the admin settings file does not hold; null when it selects the shim. Production sessions are refused on it. */
+  shimFault: ShimSettingsFault | null;
+  /** The file at the selected path is executable and carries the shim's `bwrap-shim:` marker. */
   shim: boolean;
   bpfPath: string;
   bpfBytes: number;
@@ -820,22 +917,24 @@ export interface AgentSandboxHardeningProbe {
 
 /**
  * Measure — never throw — whether the agent-sandbox hardening pair is live in
- * this image: PATH-resolved `bwrap` is our shim (closes inherited fds +
+ * this image: the CLI is made to start our shim (closes inherited fds +
  * injects the filter) and the committed seccomp artifact is present and
- * `sock_filter`-shaped. Shim identity is a CONTENT marker (`bwrap-shim:`), not
- * the path — a PATH-order or binary-swap drift cannot satisfy it.
+ * `sock_filter`-shaped. PATH says nothing here (agent-shim-enforcement.ts). Shim identity is a CONTENT marker (`bwrap-shim:`), not the path, so a
+ * binary swap cannot satisfy it.
  */
 export function probeAgentSandboxHardening(
   env: Record<string, string | undefined> = process.env,
+  deps: { checkSettings?: () => ShimSettingsFault | null; shimPath?: string } = {},
 ): AgentSandboxHardeningProbe {
-  const bwrapPath = resolveOnPath("bwrap", env);
+  const shimFault = (deps.checkSettings ?? checkShimSettings)();
+  const shimPath = deps.shimPath ?? BWRAP_SHIM_PATH;
   let shim = false;
-  if (bwrapPath) {
-    try {
-      shim = readFileSync(bwrapPath, "utf8").includes("bwrap-shim:");
-    } catch {
-      shim = false;
-    }
+  try {
+    const marked = readFileSync(shimPath, "utf8").includes("bwrap-shim:");
+    accessSync(shimPath, constants.X_OK);
+    shim = marked;
+  } catch {
+    // absent or not executable
   }
   const sizeOf = (path: string): number => {
     try {
@@ -851,7 +950,7 @@ export function probeAgentSandboxHardening(
   const unixdenyBytes = sizeOf(unixdenyPath);
   const unixdenyFilter = unixdenyBytes > 0 && unixdenyBytes % 8 === 0;
   return {
-    bwrapPath,
+    shimFault,
     shim,
     bpfPath,
     bpfBytes,
@@ -859,24 +958,27 @@ export function probeAgentSandboxHardening(
     unixdenyPath,
     unixdenyBytes,
     unixdenyFilter,
-    ok: shim && filter && unixdenyFilter,
+    ok: shimFault === null && shim && filter && unixdenyFilter,
   };
 }
 
 /**
  * Emit the #8752 self-probe result once at boot: `log.info` + Sentry info on
  * success (the success signal — Vector ships WARN+ to Better Stack, so info
- * goes to Sentry like `c4 render sandbox probe ok`), `warnSilentFallback`
- * otherwise (Sentry warn + Better Stack). Never throws; called un-awaited
- * from the server `listen` callback in production.
+ * goes to Sentry like `c4 render sandbox probe ok`), otherwise one report per
+ * fact that does not hold: `shim-not-enforced` (paged) for the settings file
+ * (every session is refused until it is fixed) or for the shim binary it names
+ * (missing: Bash cannot start; present without our marker: Bash can run WITHOUT
+ * isolation, and sessions are not refused), and `warnSilentFallback` for a filter artifact. Never throws; called un-awaited from the server `listen`
+ * callback in production.
  */
-export function verifyAgentSandboxHardening(): void {
+export function verifyAgentSandboxHardening(probe: () => AgentSandboxHardeningProbe = probeAgentSandboxHardening): void {
   try {
-    const p = probeAgentSandboxHardening();
+    const p = probe();
     if (p.ok) {
       log.info(
         { feature: "agent-sandbox", op: "sandbox-hardening-selfprobe", ...p },
-        "agent-sandbox: hardening self-probe ok (shim on PATH + filter artifact present)",
+        "agent-sandbox: hardening self-probe ok (shim enforced + filter artifact present)",
       );
       try {
         Sentry.captureMessage("agent sandbox hardening probe ok", {
@@ -889,10 +991,13 @@ export function verifyAgentSandboxHardening(): void {
       }
       return;
     }
+    if (p.shimFault !== null) reportShimNotEnforced(p.shimFault, "boot");
+    if (!p.shim) reportShimNotEnforced("shim_binary", "boot");
+    if (p.filter && p.unixdenyFilter) return;
     warnSilentFallback(null, {
       feature: "agent-sandbox",
       op: "sandbox-hardening-selfprobe",
-      message: "agent sandbox hardening self-probe: shim or filter artifact missing",
+      message: "agent sandbox hardening self-probe: filter artifact missing",
       extra: { ...p },
     });
   } catch (err) {

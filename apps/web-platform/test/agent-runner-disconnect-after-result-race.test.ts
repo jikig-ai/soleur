@@ -125,7 +125,7 @@ vi.mock("../server/domain-leaders", () => ({
 }));
 vi.mock("../server/domain-router", () => ({ routeMessage: vi.fn() }));
 vi.mock("../server/session-sync", () => ({
-  syncPull: vi.fn(),
+  syncPull: vi.fn(async () => ({ heldFiles: 0, onRecovered: 0, pullReason: null, checkedAt: null })),
   syncPush: vi.fn(),
 }));
 vi.mock("../server/github-app", () => ({ createPullRequest: vi.fn() }));
@@ -137,11 +137,15 @@ vi.mock("../server/providers", () => ({
   PROVIDER_CONFIG: {},
   EXCLUDED_FROM_SERVICES_UI: [],
 }));
-vi.mock("../server/observability", () => ({
-  reportSilentFallback: vi.fn(),
-  reportSilentFallbackWarning: vi.fn(),
-  warnSilentFallback: vi.fn(),
-}));
+vi.mock("../server/observability", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../server/observability")>();
+  return {
+    ...actual,
+    reportSilentFallback: vi.fn(),
+    reportSilentFallbackWarning: vi.fn(),
+    warnSilentFallback: vi.fn(),
+  };
+});
 vi.mock("../server/concurrency", () => ({
   // ws-handler/agent-runner import these liveness consts from ./concurrency;
   // a wholesale mock must re-export them or accessing the binding throws.

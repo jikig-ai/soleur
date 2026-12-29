@@ -11,11 +11,20 @@ const mockAuth = { admin: { getUserById: vi.fn(), deleteUser: vi.fn() } };
 const mockStorageFrom = vi.fn();
 
 vi.mock("@/lib/supabase/service", () => ({
-  createServiceClient: () => ({ from: mockFrom, rpc: mockRpc, auth: mockAuth, storage: { from: mockStorageFrom } }),
+  createServiceClient: () => ({
+    from: mockFrom,
+    rpc: routeRevokeRead((name, args) => {
+      if (name === OPENCODE_LEGAL_HOLD_RPC) return Promise.resolve(OPENCODE_LEGAL_HOLD_CLEAR);
+      if (name === FACTORY_ERASE_RPC) return Promise.resolve(FACTORY_ERASE_SOLO);
+      return mockRpc(name, args);
+    }),
+    auth: mockAuth,
+    storage: { from: mockStorageFrom },
+  }),
 }));
 vi.mock("@/server/agent-runner", () => ({ abortAllUserSessions: vi.fn() }));
 vi.mock("@/server/workspace", () => ({
-  deleteWorkspace: vi.fn().mockResolvedValue(undefined),
+  reapWorkspaceTenantArtifacts: vi.fn().mockResolvedValue(undefined),
   purgeWorkspaceLogoObjects: vi.fn().mockResolvedValue(undefined),
 }));
 const mockRemoveGitDataRepo = vi.fn();
@@ -31,7 +40,16 @@ vi.mock("@/server/observability", async (importOriginal) => ({
 import { ART17_ERASURE_FEATURE, ART17_ERASURE_OP, deleteAccount } from "../server/account-delete";
 import type { GitDataErasureOutcome } from "../server/git-data-replication";
 import { GIT_DATA_ERASURE_LEDGER_FEATURE, LEDGER_WRITE_TIMEOUT_MS } from "../server/git-data-erasure-ledger";
-import { LEDGER_RPC, UID, setupAccountDeleteFakes } from "./helpers/account-delete-ledger-fakes";
+import {
+  FACTORY_ERASE_RPC,
+  FACTORY_ERASE_SOLO,
+  LEDGER_RPC,
+  OPENCODE_LEGAL_HOLD_CLEAR,
+  OPENCODE_LEGAL_HOLD_RPC,
+  UID,
+  routeRevokeRead,
+  setupAccountDeleteFakes,
+} from "./helpers/account-delete-ledger-fakes";
 
 const setup = () => setupAccountDeleteFakes({ mockFrom, mockRpc, mockAuth, mockStorageFrom });
 

@@ -65,8 +65,8 @@
 #   (default)      measure, verdict, manage the standing tracker
 #   --dry-run      measure + print the report/would-be comment; post nothing
 #                  (exit code still carries the verdict)
-#   --print-report print the derived population + raw aggregated rows + flagged
-#                  set; no tracker reads or writes at all
+#   --print-report print the derived population + sanitized aggregated rows +
+#                  flagged set; no tracker reads or writes at all
 # Env: GH_REPO (workflow-injected). WATCH_SAMPLE / WATCH_REQUIRED /
 # WATCH_BOUNDS are the fixture seams (synthetic population/bounds/sample-size
 # inputs; defaults are the committed population table and bounds TSV).
@@ -84,6 +84,10 @@ set -uo pipefail
 case "$-" in
   *x*) printf '[FATAL] refusing to run under xtrace: this script holds a live GitHub token and -x would print it (see #7797)\n' >&2; exit 78 ;;
 esac
+
+# Population/measurement keys must use the same byte-oriented whitespace grammar
+# as the pre-merge parity comparator, independent of the caller's locale.
+export LC_ALL=C
 
 TRACKER_TITLE='ci-wallclock-p90: required-check wall-clock report'
 SENTINEL_PREFIX='<!-- wallclock-p90-watch:v1 '
@@ -111,19 +115,245 @@ done
 WORK="$(mktemp -d "${TMPDIR:-/var/tmp}/watch-wallclock-p90.XXXXXXXX")" || { echo "::error::cannot create scratch dir" >&2; exit 3; }
 trap 'rm -rf "$WORK"' EXIT
 
+# Display/output sanitization for committer-controlled check names. Raw names
+# remain the internal comparison keys; these helpers only touch copies bound
+# for logs, stdout, issue bodies, or comments. Unicode categories Cc/Cf/Zl/Zp
+# become spaces (deletion can weld adjacent tokens). Stream mode preserves the
+# intentional newline/tab structure of reports and TSV rows; input validation
+# below rejects tabs inside check names so those structural tabs cannot be
+# confused with name content. Workflow-command mode is single-line display: CR
+# and LF flatten with the other control bytes, while `%` is percent-encoded
+# because `%0A`/`%0D` are newline digraphs to the runner even when the input
+# contains no raw control byte.
+cat > "$WORK/sanitize.py" <<'PY'
+import re
+import sys
+import unicodedata
+
+mode = sys.argv[1]
+raw = sys.stdin.buffer.read()
+text = raw.decode("utf-8", errors="replace")
+if mode == "stream":
+    preserve = {chr(10), chr(9)}
+elif mode == "wfc":
+    preserve = set()
+elif mode == "md-inline":
+    # Batch mode for one check name per line. Newlines are structural input,
+    # not name content; every other control/format byte flattens.
+    preserve = {chr(10)}
+else:
+    sys.exit(2)
+out = []
+for ch in text:
+    if ch in preserve:
+        out.append(ch)
+    elif unicodedata.category(ch) in {"Cc", "Cf", "Zl", "Zp"}:
+        out.append(" ")
+    else:
+        out.append(ch)
+result = "".join(out)
+# Display copies are not machine contracts. Break both runner command
+# introducers wherever they appear: the modern `::` form is still parsed after
+# the runner trims leading whitespace, and the legacy `##[` form is parsed even
+# mid-line. Reinserting whitespace inside the introducer itself (rather than
+# merely denting the line) keeps leading Unicode whitespace from exposing it.
+result = re.sub(r":(?=:)", ": ", result)
+result = re.sub(r"#(?=#\[)", "# ", result)
+if mode == "wfc":
+    result = result.replace("%", "%25")
+elif mode == "md-inline":
+    # Every Markdown use of this display copy is inside an inline-code span,
+    # including report-table cells. Inside that span links, mentions, HTML and
+    # emphasis are inert; the remaining structural bytes are the table pipe and
+    # the code-span backtick. GFM's table preprocessor honors `\|` even inside
+    # code spans. Input backslashes are doubled first so the inserted pipe
+    # escape always leaves an odd backslash run. A backtick cannot be escaped
+    # inside a code span, so render it as the visually distinct modifier grave.
+    result = result.replace("\\", "\\\\")
+    result = result.replace("|", "\\|")
+    result = result.replace("`", "ˋ")
+sys.stdout.buffer.write(result.encode("utf-8"))
+PY
+
+sanitize_wfc() { printf '%s' "$1" | python3 "$WORK/sanitize.py" wfc; }
+sanitize_to_file() {
+  local src="$1" dst="$2"
+  if ! python3 "$WORK/sanitize.py" stream <"$src" >"$dst"; then
+    echo "::error::output sanitization failed — refusing to emit unsanitized report content" >&2
+    exit 3
+  fi
+}
+sanitize_file() {
+  local f="$1"
+  sanitize_to_file "$f" "$f.sanitized"
+  if ! mv "$f.sanitized" "$f"; then
+    echo "::error::could not replace report content with its sanitized form" >&2
+    exit 3
+  fi
+}
+
+# Bounds and margins are decimal input data, not floating-point approximations.
+# `awk` binary arithmetic both misjudges exact boundaries (45 x 1.4) and rounds
+# high-precision margins to 1; compare the integer-scaled decimal exact form.
+exact_bound_exceeded() { # <p90-seconds> <integer-bound> <decimal-margin>; stdout 1=breach, 0=no breach
+  python3 - "$1" "$2" "$3" <<'PY'
+import sys
+try:
+    if hasattr(sys, "set_int_max_str_digits"):
+        sys.set_int_max_str_digits(0)
+    p90 = int(sys.argv[1])
+    bound = int(sys.argv[2])
+    whole, dot, frac = sys.argv[3].partition(".")
+    scale = 10 ** len(frac)
+    margin_units = int(whole or "0") * scale + (int(frac) if frac else 0)
+    factor_units = scale + margin_units
+    exceeded = p90 * scale > bound * factor_units
+except Exception:
+    sys.exit(2)
+print("1" if exceeded else "0")
+PY
+}
+
 # ---- (0) population: every non-comment row of the required-checks table ------
 [[ -f "$REQ_FILE" ]] || { echo "::error::required-checks population missing: $REQ_FILE" >&2; exit 3; }
-mapfile -t REQNAMES < <(awk '{ sub(/^[[:space:]]+/,""); sub(/[[:space:]]+$/,"");
-  if ($0 != "" && substr($0,1,1) != "#") print }' "$REQ_FILE")
+input_rc=0
+python3 - "$REQ_FILE" 2>/dev/null <<'PY' || input_rc=$?
+import sys
+try:
+    data = open(sys.argv[1], "rb").read()
+except OSError:
+    sys.exit(5)
+if b"\0" in data:
+    sys.exit(1)
+if data and not data.endswith(b"\n"):
+    sys.exit(2)
+try:
+    data.decode("utf-8")
+except UnicodeDecodeError:
+    sys.exit(4)
+PY
+if [[ "$input_rc" -eq 1 ]]; then
+  echo "::error::required-checks population contains a NUL byte — shell measurement keys cannot represent it" >&2; exit 3
+fi
+if [[ "$input_rc" -eq 2 ]]; then
+  echo "::error::required-checks population has an unterminated final line — newline-terminate the SSOT row explicitly" >&2; exit 3
+fi
+if [[ "$input_rc" -eq 4 ]]; then
+  echo "::error::required-checks population is not valid UTF-8 — measurement keys must have one canonical byte form" >&2; exit 3
+fi
+if [[ "$input_rc" -ne 0 ]]; then
+  echo "::error::could not validate the required-checks population byte input" >&2; exit 3
+fi
+mapfile -t REQNAMES < <(
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    [[ "$line" =~ ^[[:space:]]*# ]] && continue
+    line="${line#"${line%%[![:space:]]*}"}"
+    line="${line%"${line##*[![:space:]]}"}"
+    if [[ "$line" == \"*\" ]]; then
+      line="${line#\"}"
+      line="${line%\"}"
+    fi
+    [[ -z "$line" ]] && continue
+    printf '%s\n' "$line"
+  done < "$REQ_FILE"
+)
+unsupported_names=()
+for n in "${REQNAMES[@]}"; do
+  retrimmed="${n#"${n%%[![:space:]]*}"}"
+  retrimmed="${retrimmed%"${retrimmed##*[![:space:]]}"}"
+  if [[ "$n" == \#* || "$n" != "$retrimmed" ]]; then
+    unsupported_names+=("$n")
+  fi
+done
+if [[ "${#unsupported_names[@]}" -gt 0 ]]; then
+  unsupported_joined=""
+  printf -v unsupported_joined '%s, ' "${unsupported_names[@]}"
+  unsupported_joined="${unsupported_joined%, }"
+  echo "::error::required-checks population contains check name(s) the bounds TSV cannot represent (leading '#' or ASCII edge whitespace): $(sanitize_wfc "$unsupported_joined")" >&2
+  exit 3
+fi
+declare -A REQSEEN=() REQDUPSEEN=()
+duplicate_names=()
+for n in "${REQNAMES[@]}"; do
+  if [[ -n "${REQSEEN[$n]+x}" ]]; then
+    if [[ -z "${REQDUPSEEN[$n]+x}" ]]; then
+      duplicate_names+=("$n")
+      REQDUPSEEN["$n"]=1
+    fi
+  else
+    REQSEEN["$n"]=1
+  fi
+done
+if [[ "${#duplicate_names[@]}" -gt 0 ]]; then
+  duplicate_joined=""
+  printf -v duplicate_joined '%s, ' "${duplicate_names[@]}"
+  duplicate_joined="${duplicate_joined%, }"
+  echo "::error::required-checks population contains duplicate check name(s): $(sanitize_wfc "$duplicate_joined")" >&2
+  exit 3
+fi
 [[ "${#REQNAMES[@]}" -gt 0 ]] || {
   echo "::error::$REQ_FILE derived an EMPTY required-check population — cannot establish the measured set; never a verdict" >&2; exit 3; }
+tabbed_names=()
+for n in "${REQNAMES[@]}"; do
+  [[ "$n" == *$'\t'* ]] && tabbed_names+=("$n")
+done
+if [[ "${#tabbed_names[@]}" -gt 0 ]]; then
+  tabbed_joined=""
+  printf -v tabbed_joined '%s, ' "${tabbed_names[@]}"
+  tabbed_joined="${tabbed_joined%, }"
+  echo "::error::required-checks population contains a TAB in check name(s): $(sanitize_wfc "$tabbed_joined") — tab-separated measurement state cannot represent it" >&2
+  exit 3
+fi
 declare -A REQSET; for n in "${REQNAMES[@]}"; do REQSET["$n"]=1; done
 printf '%s\n' "${REQNAMES[@]}" | jq -Rn '[inputs]' > "$WORK/reqnames.json" || {
   echo "::error::could not build the required-name array" >&2; exit 3; }
+if ! printf '%s\n' "${REQNAMES[@]}" | python3 "$WORK/sanitize.py" md-inline > "$WORK/mdnames.txt"; then
+  echo "::error::could not markdown-escape the required-name display copies" >&2; exit 3
+fi
+mapfile -t md_names < "$WORK/mdnames.txt"
+if [[ "${#md_names[@]}" -ne "${#REQNAMES[@]}" ]]; then
+  echo "::error::markdown-escaped required-name display population drifted from its source population" >&2; exit 3
+fi
+declare -A MDNAME=()
+for idx in "${!REQNAMES[@]}"; do MDNAME["${REQNAMES[$idx]}"]="${md_names[$idx]}"; done
+for n in "${REQNAMES[@]}"; do
+  if [[ -z "${MDNAME[$n]+x}" || -z "${MDNAME[$n]}" ]]; then
+    echo "::error::markdown display copy missing for a validated required-check name" >&2
+    exit 3
+  fi
+done
 echo "required-check population: ${#REQNAMES[@]} names (derived from $REQ_FILE)"
 
 # ---- (0b) bounds table -------------------------------------------------------
 [[ -f "$BOUNDS" ]] || { echo "::error::bounds TSV missing: $BOUNDS" >&2; exit 3; }
+bounds_input_rc=0
+python3 - "$BOUNDS" 2>/dev/null <<'PY' || bounds_input_rc=$?
+import sys
+try:
+    data = open(sys.argv[1], "rb").read()
+except OSError:
+    sys.exit(5)
+if b"\0" in data:
+    sys.exit(1)
+if data and not data.endswith(b"\n"):
+    sys.exit(2)
+try:
+    data.decode("utf-8")
+except UnicodeDecodeError:
+    sys.exit(4)
+PY
+if [[ "$bounds_input_rc" -eq 1 ]]; then
+  echo "::error::bounds TSV contains a NUL byte — shell measurement keys cannot represent it" >&2; exit 3
+fi
+if [[ "$bounds_input_rc" -eq 2 ]]; then
+  echo "::error::bounds TSV has an unterminated final line — newline-terminate the row explicitly" >&2; exit 3
+fi
+if [[ "$bounds_input_rc" -eq 4 ]]; then
+  echo "::error::bounds TSV is not valid UTF-8 — measurement keys must have one canonical byte form" >&2; exit 3
+fi
+if [[ "$bounds_input_rc" -ne 0 ]]; then
+  echo "::error::could not validate the bounds TSV byte input" >&2; exit 3
+fi
 # Initialized-empty so ${#BPR[@]} / "${!BPR[@]}" stay set-u-safe on the
 # zero-row path (a declared-but-never-assigned assoc is still unbound).
 declare -A BPR=() BMQ=() BM=()
@@ -132,31 +362,47 @@ while IFS= read -r line || [[ -n "$line" ]]; do
   # delimiters, so a 5th EMPTY column is invisible to the split itself
   # (NF includes it; a "test 600 600 0.30 <TAB>" row must fail, not pass).
   nf="$(awk -F'\t' '{print NF}' <<<"$line")"
-  # Only 4 fields are bound; on a >4-column row f3 catches the remainder and
-  # the NF check below rejects the row before any field is consumed.
-  IFS=$'\t' read -r bn f1 f2 f3 <<<"$line"
+  # Only 4 fields are bound. Split by parameter expansion rather than
+  # `IFS=$'\t' read`: tab is IFS whitespace, so read collapses leading empty
+  # fields and would mistake `<TAB>#junk...` for a comment row instead of the
+  # structural empty-key row the canonical comparator rejects. On a >4-column
+  # row f3 catches the remainder and the NF check below rejects the row before
+  # any field is consumed.
+  bn="${line%%$'\t'*}"
+  rest="${line#*$'\t'}"
+  f1="${rest%%$'\t'*}"
+  rest="${rest#*$'\t'}"
+  f2="${rest%%$'\t'*}"
+  f3="${rest#*$'\t'}"
   # Trim leading/trailing whitespace off the key before the blank/comment
   # tests — mirrors the required-checks population parser above.
   bn="${bn#"${bn%%[![:space:]]*}"}"; bn="${bn%"${bn##*[![:space:]]}"}"
   if [[ "$bn" == \#* || "$line" =~ ^[[:space:]]*$ ]]; then continue; fi
   if [[ -z "$bn" ]]; then
-    echo "::error::malformed bounds row (empty check_name): $line" >&2; exit 3; fi
+    echo "::error::malformed bounds row (empty check_name): $(sanitize_wfc "$line")" >&2; exit 3; fi
   if [[ "$nf" -ne 4 || -z "${f1:-}" || -z "${f2:-}" || -z "${f3:-}" ]]; then
-    echo "::error::malformed bounds row (needs exactly 4 columns): $bn" >&2; exit 3; fi
+    echo "::error::malformed bounds row (needs exactly 4 columns): $(sanitize_wfc "$bn")" >&2; exit 3; fi
   if [[ -n "${BPR[$bn]+x}" ]]; then
-    echo "::error::duplicate bounds row for '$bn'" >&2; exit 3; fi
+    echo "::error::duplicate bounds row for '$(sanitize_wfc "$bn")'" >&2; exit 3; fi
   if [[ ! "$f1" =~ ^[0-9]+$ || ! "$f2" =~ ^[0-9]+$ || ! "$f3" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
-    echo "::error::malformed bounds row (unparsable number): $bn" >&2; exit 3; fi
-  if [[ "$f1" -eq 0 || "$f2" -eq 0 ]]; then
-    echo "::error::malformed bounds row (bound must be > 0): $bn" >&2; exit 3; fi
+    echo "::error::malformed bounds row (unparsable number): $(sanitize_wfc "$bn")" >&2; exit 3; fi
+  if [[ "$f1" =~ ^0+$ || "$f2" =~ ^0+$ ]]; then
+    echo "::error::malformed bounds row (bound must be > 0): $(sanitize_wfc "$bn")" >&2; exit 3; fi
   # margin must be < 2: a margin >= 2 makes bound x (1+margin) vacuously
-  # permissive — the breach arm can never fire on it.
-  awk -v m="$f3" 'BEGIN{exit !(m < 2)}' || {
-    echo "::error::malformed bounds row (margin $f3 >= 2 — a vacuous bound): $bn" >&2; exit 3; }
+  # permissive — the breach arm can never fire on it. Compare exact decimal
+  # input rather than awk's binary float: 1.99999999999999999999 is below 2
+  # even though it rounds upward as a double. The grammar is nonnegative
+  # decimal, so the normalized integer part alone decides the predicate.
+  margin_whole="${f3%%.*}"
+  while [[ "$margin_whole" == 0* && "${#margin_whole}" -gt 1 ]]; do
+    margin_whole="${margin_whole#0}"
+  done
+  if [[ "${#margin_whole}" -gt 1 || ! "$margin_whole" =~ ^[01]$ ]]; then
+    echo "::error::malformed bounds row (margin $(sanitize_wfc "$f3") >= 2 — a vacuous bound): $(sanitize_wfc "$bn")" >&2; exit 3; fi
   BPR["$bn"]=$f1; BMQ["$bn"]=$f2; BM["$bn"]=$f3
 done < "$BOUNDS"
 for bn in "${!BPR[@]}"; do
-  [[ -n "${REQSET[$bn]:-}" ]] || echo "::warning::bounds row for '$bn' has no required-checks.txt row — stale bound" >&2
+  [[ -n "${REQSET[$bn]:-}" ]] || echo "::warning::bounds row for '$(sanitize_wfc "$bn")' has no required-checks.txt row — stale bound" >&2
 done
 echo "bound rows: ${#BPR[@]}"
 
@@ -180,7 +426,7 @@ for ev in pull_request merge_group; do
       "repos/$GH_REPO/actions/workflows/ci.yml/runs?event=$ev&status=success&per_page=$page_size" \
       --jq '.workflow_runs[] | [.id, (.check_suite_id // 0), .head_sha, .created_at] | @tsv' \
       2>"$WORK/err")" || {
-    echo "::error::workflow-runs list ($ev) failed: $(tail -1 "$WORK/err")" >&2; exit 3; }
+    echo "::error::workflow-runs list ($ev) failed: $(sanitize_wfc "$(tail -1 "$WORK/err")")" >&2; exit 3; }
   runs="$(head -n "$SAMPLE" <<<"$runs")"
   if [[ -z "$runs" ]]; then
     echo "::warning::no green $ev ci.yml runs in the window — surface contributes no samples" >&2
@@ -191,7 +437,7 @@ for ev in pull_request merge_group; do
     runs_seen=$((runs_seen + 1))
     SURF_RUNS[$ev]=$(( ${SURF_RUNS[$ev]:-0} + 1 ))
     checks="$(gh api --paginate "repos/$GH_REPO/commits/$sha/check-runs?per_page=100" 2>"$WORK/err")" || {
-      echo "::warning::check-runs for run $rid unreadable — skipped ($(tail -1 "$WORK/err"))" >&2
+      echo "::warning::check-runs for run $rid unreadable — skipped ($(sanitize_wfc "$(tail -1 "$WORK/err")"))" >&2
       fetch_fail=$((fetch_fail + 1)); continue; }
     # Per required name: prefer the check run in the sampled run's OWN check
     # suite; else the resolvable candidate nearest to the run's creation.
@@ -248,7 +494,7 @@ fi
 if ! python3 - "$WORK/samples.tsv" "$WORK/rows.tsv" <<'PY'; then
 import sys, math
 samples = {}
-for line in open(sys.argv[1]):
+for line in open(sys.argv[1], encoding="utf-8", newline="\n"):
     p = line.rstrip("\n").split("\t")
     if len(p) != 4:
         continue
@@ -256,7 +502,7 @@ for line in open(sys.argv[1]):
 def pct(vals, q):
     v = sorted(vals)
     return v[max(0, math.ceil(q * len(v)) - 1)]
-with open(sys.argv[2], "w") as out:
+with open(sys.argv[2], "w", encoding="utf-8", newline="\n") as out:
     for (name, surf), pairs in samples.items():
         lat = [a for a, _ in pairs]; dur = [b for _, b in pairs]
         out.write(f"{name}\t{surf}\t{len(lat)}\t{pct(lat,.5)}\t{pct(lat,.9)}\t{pct(dur,.9)}\n")
@@ -289,9 +535,15 @@ for n in "${REQNAMES[@]}"; do
     [[ "$n_samp" -gt 0 && "$unbound" -eq 0 ]] || continue
     p90=""; IFS=$'\t' read -r _rc _p50 p90 _d90 <<<"$row"
     if [[ "$ev" == pull_request ]]; then b="${BPR[$n]}"; else b="${BMQ[$n]}"; fi
-    if awk -v p="$p90" -v b="$b" -v m="${BM[$n]}" 'BEGIN{exit !(p > b * (1 + m))}'; then
+    exact_rc=0
+    exact_verdict="$(exact_bound_exceeded "$p90" "$b" "${BM[$n]}")" || exact_rc=$?
+    if [[ "$exact_rc" -ne 0 || ( "$exact_verdict" != "0" && "$exact_verdict" != "1" ) ]]; then
+      echo "::error::could not evaluate the exact decimal wallclock threshold" >&2
+      exit 3
+    fi
+    if [[ "$exact_verdict" == "1" ]]; then
       findings+=("breach	$n	$ev	p90=${p90}s bound=${b}s margin=${BM[$n]}")
-      echo "::error::wallclock p90 breach: '$n' ($ev) p90=${p90}s > bound ${b}s x (1+${BM[$n]})" >&2
+      echo "::error::wallclock p90 breach: '$(sanitize_wfc "$n")' ($ev) p90=${p90}s > bound ${b}s x (1+${BM[$n]})" >&2
     fi
   done
 done
@@ -314,14 +566,15 @@ sentinel="${SENTINEL_PREFIX}drift=${set_sha} -->"
 
 fline() {
   local t n s mag; IFS=$'\t' read -r t n s mag <<<"$1"
+  local dn="${MDNAME[$n]:-missing-check-name}"
   case "$t" in
-    breach)     printf -- "- breach: \`%s\` (\`%s\`) — %s\n" "$n" "$s" "$mag" ;;
-    unbound)    printf -- "- unbound: \`%s\` — %s\n" "$n" "$mag" ;;
-    unmeasured) printf -- "- unmeasured: \`%s\` (\`%s\`) — %s\n" "$n" "$s" "$mag" ;;
+    breach)     printf -- "- breach: \`%s\` (\`%s\`) — %s\n" "$dn" "$s" "$mag" ;;
+    unbound)    printf -- "- unbound: \`%s\` — %s\n" "$dn" "$mag" ;;
+    unmeasured) printf -- "- unmeasured: \`%s\` (\`%s\`) — %s\n" "$dn" "$s" "$mag" ;;
     unsampled)  printf -- "- unsampled: \`%s\` surface — %s\n" "$s" "$mag" ;;
     # An unknown finding type renders VISIBLY — never silently dropped from
     # the report/comment it was flagged into.
-    *)          printf -- "- %s: \`%s\` (\`%s\`) — %s\n" "$t" "$n" "$s" "$mag" ;;
+    *)          printf -- "- %s: \`%s\` (\`%s\`) — %s\n" "$t" "$dn" "$s" "$mag" ;;
   esac
 }
 
@@ -352,11 +605,12 @@ fline() {
       row="${ROW[$n|$ev]:-}"
       if [[ "$ev" == pull_request ]]; then goal=$GOAL_PR_S; else goal=$GOAL_MQ_S; fi
       bound="—"; [[ -n "${BPR[$n]+x}" ]] && { [[ "$ev" == pull_request ]] && bound="${BPR[$n]}" || bound="${BMQ[$n]}"; }
+      dn="${MDNAME[$n]:-missing-check-name}"
       if [[ -n "$row" ]]; then
         IFS=$'\t' read -r rc rp50 rp90 rd90 <<<"$row"
-        printf '| %s | %s | %s | %s | %s | %s | %s | %s |\n' "$n" "$ev" "$rc" "$rp50" "$rp90" "$rd90" "$bound" "$goal"
+        printf '| `%s` | %s | %s | %s | %s | %s | %s | %s |\n' "$dn" "$ev" "$rc" "$rp50" "$rp90" "$rd90" "$bound" "$goal"
       else
-        printf '| %s | %s | 0 | — | — | — | %s | %s |\n' "$n" "$ev" "$bound" "$goal"
+        printf '| `%s` | %s | 0 | — | — | — | %s | %s |\n' "$dn" "$ev" "$bound" "$goal"
       fi
     done
   done
@@ -368,15 +622,21 @@ fline() {
   fi
   printf '\n%s\n' "$sentinel"
 } > "$WORK/body.md"
+sanitize_file "$WORK/body.md"
 cat "$WORK/body.md"
 
 if [[ "$PRINT_REPORT" -eq 1 ]]; then
   printf '\nderived required-check population (%s names):\n' "${#REQNAMES[@]}"
-  printf '%s\n' "${REQNAMES[@]}"
+  printf '%s\n' "${REQNAMES[@]}" > "$WORK/population.raw"
+  sanitize_to_file "$WORK/population.raw" "$WORK/population.clean"
+  cat "$WORK/population.clean"
   printf '\naggregated rows (check / surface / n / p50 / p90 / p90dur):\n'
-  cat "$WORK/rows.tsv"
+  sanitize_to_file "$WORK/rows.tsv" "$WORK/rows.clean"
+  cat "$WORK/rows.clean"
   printf '\nflagged set:\n'
-  printf '%s\n' "${findings[@]:+${findings[@]}}"
+  printf '%s\n' "${findings[@]:+${findings[@]}}" > "$WORK/flagged.raw"
+  sanitize_to_file "$WORK/flagged.raw" "$WORK/flagged.clean"
+  cat "$WORK/flagged.clean"
   exit 0
 fi
 
@@ -394,6 +654,7 @@ fi
   fi
   printf '\n%s\n' "$sentinel"
 } > "$WORK/comment.md"
+sanitize_file "$WORK/comment.md"
 
 verdict=0; [[ "${#findings[@]}" -gt 0 ]] && verdict=1
 
@@ -410,7 +671,7 @@ fi
 # by anyone else on this public repo is never adopted.
 ilist="$(gh issue list -R "$GH_REPO" --state open \
     --search "in:title \"$TRACKER_TITLE\"" --limit 20 --json number,title,author 2>"$WORK/err")" || {
-  echo "::error::tracker find failed: $(tail -1 "$WORK/err")" >&2; exit 3; }
+  echo "::error::tracker find failed: $(sanitize_wfc "$(tail -1 "$WORK/err")")" >&2; exit 3; }
 mapfile -t tracker_ids < <(printf '%s' "$ilist" | jq -r --arg t "$TRACKER_TITLE" '
     def bot: . == "github-actions" or . == "app/github-actions" or . == "github-actions[bot]";
     [.[] | select(.title == $t and ((.author.login // "") | bot)) | .number]
@@ -432,7 +693,7 @@ if [[ -n "$tracker" ]]; then
          + [$i.comments[] | select(((.author.login // "") | bot)
              and ((.body // "") | contains($p))) | .body])
       | map(select(contains($p))) | last // ""
-      | (capture($p + "(?<h>[0-9a-f]{40})") | .h) // ""' 2>/dev/null)" || {
+      | (capture("(?m)^" + $p + "(?<h>[0-9a-f]{40}) -->\r?$") | .h) // ""' 2>/dev/null)" || {
     echo "::error::could not evaluate the sentinel state of #${tracker}" >&2; exit 3; }
 fi
 

@@ -122,6 +122,45 @@ fresh boot has never been observed, only zot-served rolling deploys (392 pulls i
 > boot. The operator then re-armed the soak at `START=2026-09-24T03:22:41Z` (#6122). The table above
 > is the pre-re-arm window's record and is not part of the new window.
 
+## Grep for the bridge markers first
+
+When a release fails at the zot mirror, or an infra apply fails at "Verify tunnel ingress", read the run's own
+markers before forming a hypothesis:
+
+```bash
+gh run view <id> --log-failed | grep -E 'SOLEUR_(ZOT_BRIDGE|TUNNEL_VERIFY)'
+```
+
+- **`SOLEUR_ZOT_BRIDGE stage=<setup|listener|login|push> verdict=<v> cause=<c> host=<h> rc=<n> runbook=<this file>#grep-for-the-bridge-markers-first`.**
+  It is printed on a bridge failure by `.github/actions/cf-tunnel-registry-bridge/action.yml` and again by the
+  `reusable-release.yml` mirror failure path, each time with a `::notice title=SOLEUR_ZOT_BRIDGE::` copy that the
+  run summary shows, and the ops email carries the same line. `stage=setup` means the bridge never started its
+  listener (input, Doppler CLI, cloudflared download, or token read). `verdict` is the token
+  preflight's verdict (the table in step 2 below). `cause` is the cause the classifier measured in
+  `scripts/check-cloudflare-token-drift.sh` `verify_access_pair()`. The remedy for each cause lives only in
+  `zot_mirror_cause_help` in `scripts/zot-mirror-diagnosis.sh`, and a set-equality test pins it to the
+  classifier's causes. Print it there instead of copying it here:
+
+  ```bash
+  bash -c 'source scripts/zot-mirror-diagnosis.sh && zot_mirror_cause_help <cause>'
+  ```
+
+  A field printed as `invalid` failed its own validation, which is a bug in the emitter, not a diagnosis.
+- **`SOLEUR_TUNNEL_VERIFY cause=<c> tunnel=<id> connections=<n>`.** It is printed by
+  `apps/web-platform/infra/scripts/verify-tunnel-ingress-origin.sh` when its data-plane probe fails, and the step
+  still exits non-zero. `cause=no-connector connections=0` means the tunnel that the CNAMEs point at has no
+  connector. That is expected between the ADR-329 `tunnel` apply and the web-2 replace; any later one means no holder's
+  connector is live (web-2's and, since #12867 C-b on 2026-12-17, the bastion's). Re-bake web-2 first, because that
+  restores ingress: `apply_target=web-host-replace web_host_key=web-2 confirm=REPLACE-web-2` (ADR-304). Then recover
+  the bastion's connector by a bastion replace ("Replacing the bastion" and "The tunnel connector" in
+  `bastion-host.md`), not in parallel.
+
+`cause=host-nxdomain` and `cause=edge-error-1000` were the 2026-11-18 shapes: the zone that answers for
+`soleur.ai` had moved account, and the tunnel hostnames had no working records in it. The detection is in
+[ADR-331](../../architecture/decisions/ADR-331-tunnel-and-access-gate-live-in-the-zone-owning-account.md),
+and the move itself is the `tunnel` phase of `cloudflare-account-migration.md`.
+The scheduled zone-authority check files `ci/tunnel-zone-authority` when it happens again.
+
 ## What to do instead when zot is unreachable
 
 The pull path has no second source, so the fix is always to restore zot rather than to
@@ -159,7 +198,10 @@ route around it:
    while the stale value keeps being served. Set the live value in **every config the
    detector names**: Doppler branch configs do **not** inherit values from the `prd` root
    config, so setting root alone leaves every other stale copy in place and looks completely
-   successful. (The detector's own header records the 2026-08-02 measurement behind this;
+   successful. (Corrected 2026-11-19, #12937: the two `REGISTRY_PUSH_ACCESS_TOKEN_*` resources no
+   longer carry `ignore_changes`, because they follow the `registry_push` token;
+   see ADR-331 Decision 3. The `ignore_changes` sentence above no longer describes those two
+   resources. The detector still names each config to set.) (The detector's own header records the 2026-08-02 measurement behind this;
    the count is not re-derivable from a default run, which reads one config — so treat the
    detector's output, not a remembered number, as the list of configs to fix.) The script itself calls the old "branch configs inherit it" advice
    `FALSIFIED`; that correction had never been propagated back here.
@@ -283,8 +325,8 @@ A `401` here is a **healthy** result: it is zot's own auth challenge
     `doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 3h --grep inngest_pull_fatal`.
     Its detail is `zot miss ep=… rc=… tail=…` (or `no zot endpoint baked`). Then rule out the
     private NIC (below), then repair zot (`apply_target=registry-host-replace`) or backfill the
-    missing tag (`build-inngest-bootstrap-image.yml -f mirror_only=true`), then run
-    `inngest-host-replace` again.
+    missing tag (`build-inngest-bootstrap-image.yml -f mirror_only=true`). Then first do "Before any replace, rehearse" in
+    `inngest-server.md`: look for the hold issue, then rehearse to get the server id. Then run `inngest-host-replace` again.
     (**Addendum 2026-09-28, #8562:** on a host born from the #8562 template, the unit retries
     (120 s at first, backing off to 15 minutes), so repair zot first and wait for `bootstrap-done` with the same `iid` before
     dispatching another replace; see [`inngest-server.md` § Provision unit (#8562)](./inngest-server.md#provision-unit-8562). The live host keeps the old behavior until its next
@@ -485,7 +527,7 @@ armed today; `zot-gate-degraded` emits pre-flip, so there is nothing to arm at c
   |---|---|---|
   | `FAIL: N fallback event(s)` | a host really was GHCR-served | this runbook — triage by signal, above |
   | `FAIL(no-freshboot-evidence)` | **zero fallbacks AND zero zot-served fresh boots** — the fleet is UNOBSERVED, not clean. `cloud-init.yml` is `ignore_changes`-pinned, so the beacon only ships on a rebuild | do NOT revert zot. Do NOT recreate a web host to generate evidence while #8651 is open: a fresh web boot currently fails. Wait for #8651 / PR #8660 (no web fresh boot has happened since 2026-07-27; see the Cutover record) |
-  | `FAIL(no-inngest-freshboot-evidence)` | zero fallbacks, but the dedicated `soleur-inngest` host reported no zot-served fresh boot on Sentry in the window. Its reporting only exists on a host BUILT from the #6500 template | do NOT revert zot. If no replace has run in the window: dispatch `apply-web-platform-infra.yml` with `apply_target=inngest-host-replace` in an ADR-100 window (check `INNGEST_CUTOVER_FLIP` first). If one did: read `scripts/betterstack-query.sh --grep 'stage=inngest_zot' --grep sentry-emit-FAILED --grep SOLEUR_INNGEST_BOOT_TRACE_LOST` for the window before replacing again — `inngest_zot` plus `sentry-emit-FAILED` is a delivery fault (DSN or egress), not a missing boot |
+  | `FAIL(no-inngest-freshboot-evidence)` | zero fallbacks, but the dedicated `soleur-inngest` host reported no zot-served fresh boot on Sentry in the window. Its reporting only exists on a host BUILT from the #6500 template | do NOT revert zot. If no replace has run in the window: check `INNGEST_CUTOVER_FLIP`, then do "Before any replace, rehearse" in `inngest-server.md` (if an issue whose title starts with "Inngest host replace on hold" is open, stop and escalate; else rehearse, which prints the full command when every check passes), then dispatch `apply-web-platform-infra.yml` with `-f apply_target=inngest-host-replace -f confirm=REPLACE-INNGEST-HOST -f expected_inngest_server_id=<id the rehearsal printed>` in an ADR-100 window. If one did: read `scripts/betterstack-query.sh --grep 'stage=inngest_zot' --grep sentry-emit-FAILED --grep SOLEUR_INNGEST_BOOT_TRACE_LOST` for the window before replacing again — `inngest_zot` plus `sentry-emit-FAILED` is a delivery fault (DSN or egress), not a missing boot |
   | `FAIL(blocked)` / `FAIL(blocker-closed-but-condition-unmet)` | the soak's criteria hold, but #6500 (the dedicated inngest host's zot-primary pull + Sentry reporting — the pre-#7462 "GHCR-only, invisible to these queries" description is superseded) is still open — or was closed while the code lacks the zot path or the Sentry call sites | do NOT revert zot, and do NOT close #6500 to clear it. Close it as completed only after an operator verifies the replaced host (`RESULT: PASS`) |
 
   Only the first row is a zot problem. The other two are the gate refusing to authorize an
@@ -506,9 +548,9 @@ armed today; `zot-gate-degraded` emits pre-flip, so there is nothing to arm at c
   > |---|---|---|
   > | `FAIL: N watched event(s)` | a rolling-deploy gate degrade (`gate-degraded=`) or a terminal inngest boot (`inngest-pull-fatal=`) | triage by signal, above |
   > | `FAIL(web-pull-fatal)` | a web fresh boot failed its zot pull (`stage:"pull"` fatal) | the `stage=pull` bullet above; the event's `cause=` field |
-  > | `FAIL(retired-names)` | a pre-1d template emitted `inngest_ghcr_fallback` / `app_ghcr_*` after START — a host booted from the OLD template inside the window | find the host from the event; replace it so it boots the 1d template |
+  > | `FAIL(retired-names)` | a pre-1d template emitted `inngest_ghcr_fallback` / `app_ghcr_*` after START — a host booted from the OLD template inside the window | find the host from the event. If it is `soleur-inngest`, first do "Before any replace, rehearse" in `inngest-server.md`: look for the hold issue, then rehearse to get the server id. Then replace the host so it boots the 1d template |
   > | `FAIL(start-after-anchor)` | the script's default START is later than #8660's merge — the window was moved past its anchor | a code defect in the soak; restore START, never move it later to pass |
-  > | `FAIL(insufficient-sample)` | the exercise arm came up thin — read the per-leg counts: `web=N (need >=3)` is zot-served WEB deploy pulls (Sentry quiet or no deploys in the window; deploy enough times to satisfy it — TRANSIENT means Sentry was UNREACHABLE, a different line), and `inngest-boots=N (need >=1)` is the dedicated soleur-inngest host's `stage:"inngest_zot"` boot count. **Since #9097 the inngest leg is a BOOT beacon, not a deploy pull**: `image:"inngest"` pulls are un-emittable post-cutover (the only `deploy inngest` sender targets the quiesced web scheduler), so do NOT dispatch `deploy-inngest-image.yml` to raise it — wait for or dispatch an inngest-host replace (`apply_target=inngest-host-replace`) |
+  > | `FAIL(insufficient-sample)` | the exercise arm came up thin — read the per-leg counts: `web=N (need >=3)` is zot-served WEB deploy pulls (Sentry quiet or no deploys in the window; deploy enough times to satisfy it — TRANSIENT means Sentry was UNREACHABLE, a different line), and `inngest-boots=N (need >=1)` is the dedicated soleur-inngest host's `stage:"inngest_zot"` boot count. **Since #9097 the inngest leg is a BOOT beacon, not a deploy pull**: `image:"inngest"` pulls are un-emittable post-cutover (the only `deploy inngest` sender targets the quiesced web scheduler), so do NOT dispatch `deploy-inngest-image.yml` to raise it — wait for an inngest-host replace, or first do "Before any replace, rehearse" in `inngest-server.md` (look for the hold issue, then rehearse to get the server id) and then dispatch one (`apply_target=inngest-host-replace`) |
   >
   > A line ending `[START overridden (anchor check skipped)]` came from a manual run with
   > `ZOT_SOAK_START` set; it is not the sweeper's verdict and is not evidence for 5.6.

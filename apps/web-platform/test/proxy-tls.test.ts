@@ -30,6 +30,9 @@ vi.mock("@/server/observability", () => ({
 }));
 
 import {
+  INTERNAL_TLS_MIN_VERSION,
+  formatTlsKexSummary,
+  createTlsKexReporter,
   loadProxyTlsServerOptions,
   loadProxyTlsClientCa,
   getProxyCertNotAfter,
@@ -467,5 +470,60 @@ describe("loadProxyHelloKeys: the accept-only slot (#8211)", () => {
     expect(JSON.stringify({ ...keys })).toBe("{}");
     expect(Object.entries(keys)).toEqual([]);
     expect(Object.keys(structuredClone(keys))).toEqual([]);
+  });
+});
+
+describe("INTERNAL_TLS_MIN_VERSION, formatTlsKexSummary, and createTlsKexReporter (#13769)", () => {
+  test("INTERNAL_TLS_MIN_VERSION is pinned to TLSv1.3", () => {
+    expect(INTERNAL_TLS_MIN_VERSION).toBe("TLSv1.3");
+  });
+
+  test("formatTlsKexSummary handles null, missing methods, empty objects, and populated TLSSockets", () => {
+    expect(formatTlsKexSummary(null)).toEqual({ tlsProtocol: "unknown", kexGroup: "unknown" });
+    expect(formatTlsKexSummary(undefined)).toEqual({ tlsProtocol: "unknown", kexGroup: "unknown" });
+    expect(
+      formatTlsKexSummary({
+        getProtocol: () => "TLSv1.3",
+        getEphemeralKeyInfo: () => ({}),
+      } as never),
+    ).toEqual({ tlsProtocol: "TLSv1.3", kexGroup: "unknown" });
+    expect(
+      formatTlsKexSummary({
+        getProtocol: () => "TLSv1.3",
+        getEphemeralKeyInfo: () => ({ type: "X25519", name: "X25519MLKEM768", size: 253 }),
+      } as never),
+    ).toEqual({ tlsProtocol: "TLSv1.3", kexGroup: "X25519MLKEM768" });
+  });
+
+  test("createTlsKexReporter deduplicates per (peer, protocol, kex), enforces maxEntries without extra socket reads, and resets cleanly", () => {
+    const warn = vi.fn();
+    const reporter = createTlsKexReporter({ warn }, "test_kex", 2);
+    const getEphemeralKeyInfo = vi.fn(() => ({ name: "X25519MLKEM768" }));
+    const sock = {
+      getProtocol: () => "TLSv1.3",
+      getEphemeralKeyInfo,
+    } as never;
+
+    reporter.report("peer-a", sock);
+    reporter.report("peer-a", sock); // duplicate suppressed
+    reporter.report("peer-b", sock); // distinct peer logged (cap=2 reached)
+    const callsAtCap = getEphemeralKeyInfo.mock.calls.length;
+    reporter.report("peer-c", sock); // saturated — returns before reading socket
+    expect(getEphemeralKeyInfo.mock.calls.length).toBe(callsAtCap);
+    expect(warn).toHaveBeenCalledTimes(2);
+    expect(warn).toHaveBeenNthCalledWith(
+      1,
+      { event: "test_kex", peer: "peer-a", tlsProtocol: "TLSv1.3", kexGroup: "X25519MLKEM768" },
+      "test_kex: negotiated TLS KEX",
+    );
+    expect(warn).toHaveBeenNthCalledWith(
+      2,
+      { event: "test_kex", peer: "peer-b", tlsProtocol: "TLSv1.3", kexGroup: "X25519MLKEM768" },
+      "test_kex: negotiated TLS KEX",
+    );
+
+    reporter.reset();
+    reporter.report("peer-a", sock);
+    expect(warn).toHaveBeenCalledTimes(3);
   });
 });

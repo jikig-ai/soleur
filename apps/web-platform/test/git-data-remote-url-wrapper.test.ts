@@ -392,12 +392,21 @@ describe("R-PUSH / R-FETCH / R-STALE: real git -> real wrapper", () => {
       0,
     );
     const pushedSha = git(pusher, ["rev-parse", "refs/heads/main"]).stdout.trim();
+    // (review D3(b)) a rescue head saved earlier: the fresh clone must get it back as a LOCAL branch
+    const rescueName = `soleur-store-tip-${pushedSha.slice(0, 12)}`;
     const seed = git(pusher, [
       "push",
       `file://${bare}`,
       `refs/heads/*:refs/soleur/worktrees/${WT}/heads/*`,
     ]);
     expect(seed.status, seed.stderr).toBe(0);
+    // A separate push: a multi-ref first push from a shallow clone can hit `remote failure` (fixture, not the fetch).
+    const seedRescue = git(pusher, [
+      "push",
+      `file://${bare}`,
+      `refs/heads/main:refs/soleur/worktrees/${WT}/heads/${rescueName}`,
+    ]);
+    expect(seedRescue.status, seedRescue.stderr).toBe(0);
     // The fetcher is shallow too and holds NONE of the pushed objects (its own
     // origin), so the pack the store sends is cut at the store's shallow root —
     // the fetch must update .git/shallow, which git refuses without
@@ -434,6 +443,10 @@ describe("R-PUSH / R-FETCH / R-STALE: real git -> real wrapper", () => {
     expect(git(fetcher, ["rev-parse", "refs/remotes/git-data/main"]).stdout.trim()).toBe(
       pushedSha,
     );
+    // (review D3(b)) the second fetch lands the rescue head as a local branch; the overlay's negative refspec keeps it
+    // out of refs/remotes/git-data/.
+    expect(git(fetcher, ["rev-parse", `refs/heads/${rescueName}`]).stdout.trim()).toBe(pushedSha);
+    expect(git(fetcher, ["rev-parse", "-q", "--verify", `refs/remotes/git-data/${rescueName}`]).status).not.toBe(0);
   });
 
   it("R-STALE: a clone holding the old /repositories remote is re-pointed on the next ensure", () => {

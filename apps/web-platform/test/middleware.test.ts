@@ -81,6 +81,13 @@ describe("middleware path routing", () => {
       expect(isPublicPath("/api")).toBe(false);
     });
 
+    test("/api/apply is public (cross-origin Beta Tester application intake, route-gated)", () => {
+      expect(PUBLIC_PATHS).toContain("/api/apply");
+      expect(isPublicPath("/api/apply")).toBe(true);
+      expect(isPublicPath("/api/apply-admin")).toBe(false);
+      expect(isPublicPath("/api")).toBe(false);
+    });
+
     test("/api/internal/schedule-reminder is public (Bearer-gated by route, not Supabase)", () => {
       // Same class as trigger-cron: secret-gated, cookieless operator/agent
       // caller. Without this, Supabase middleware 307→/login before the route's
@@ -706,5 +713,19 @@ describe("Server-Timing stage emission (authenticated passthroughs)", () => {
     const timing = res.headers.get("server-timing") ?? "";
     expect(timing).toMatch(/mw-revoke;dur=[0-9.]+;desc=hit/);
     expect(timing).toMatch(/mw-tc;dur=[0-9.]+;desc=hit/);
+  });
+});
+
+describe("T43 customer webhook middleware reachability", () => {
+  test("unsigned cookie-less POST passes middleware straight through (200 + x-middleware-next), never a login redirect or getUser", async () => {
+    const request = makeAuthRequest("/api/webhooks/github-customer", {
+      method: "POST",
+    });
+
+    const middlewareResponse = await middleware(request);
+    expect(middlewareResponse.status).toBe(200);
+    expect(middlewareResponse.headers.get("x-middleware-next")).toBe("1");
+    expect(middlewareResponse.headers.get("location")).toBeNull();
+    expect(mockGetUser).not.toHaveBeenCalled();
   });
 });

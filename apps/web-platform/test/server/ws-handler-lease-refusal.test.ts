@@ -40,6 +40,7 @@ const { mockRpc, mockStartAgentSession, mockCaptureException, mockLogInfo, mockL
       execution_kind: "conversation",
       conversation_id: args?.p_conversation_id,
       engine_id: "claude-code",
+      binding: null,
       auth_mode: "managed",
       adapter_version: "claude-code-v1",
       created_at: "2026-10-30T00:00:00Z",

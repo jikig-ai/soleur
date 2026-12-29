@@ -3,8 +3,19 @@ title: The local gate defaults to the affected set plus always-on ratchets; the 
 status: active
 date: 2026-09-18
 amends: ADR-181, ADR-183, ADR-196, ADR-133
-related_adrs: [ADR-181, ADR-183, ADR-196, ADR-133, ADR-177]
+related_adrs: [ADR-181, ADR-183, ADR-196, ADR-133, ADR-177, ADR-312]
 amended_by:
+  - "#13221 (2026-12-24) — the derive's lookups are indexed and its probe recording is append-only; decision 16 gains a second way to certify an identity-preserving change without the full bench (four conditions); decision 18 points at it; decision 21 keeps the per-worktree cache, rejects a shared tier, and has two claims corrected (a memo slice under-recorded, so a cached record could narrow); see ## Amendment — 2026-12-24 (#13221)"
+  - "#14462 (2026-12-21) — a measured branch-tier TIMEOUT at overloaded=no is compared against origin/main under the same bound (main=timeout|unchecked soft, host_slow= on UNMEASURED; pass|red|absent|unavailable hard); non-default runs lift the derived bound to 3x measured; the ready path prints host-slow and spends the ladder on a host-slow retry; see ## Amendment — 2026-12-21 (#14462)"
+  - "#14437 (2026-12-21) — window-peak load1 sampling across each ratchet-lane member run (`PREPUSH_LANE_LOAD_SAMPLE_INTERVAL`, default 5 s), shared tree-keyed `--print-selection --paths=<P>` snapshot cache under `<git-common-dir>/soleur-cache/selection/v1/` (`scripts/lib/test-selection-cache.sh`), `_ENUM_WD_PID` deadline watchdog extended to `_PRINT_SELECTION == 1`, and signal-exiting traps in `test-affected-kb-consumers.test.sh`; see ## Amendment — 2026-12-21 (#14437)"
+  - "#14399 (2026-12-20) — the branch-tier bound lookup reads every declared suite-durations table (scripts, infra, heavy) in declared order, an exact path row in any table winning over every label row; see ## Amendment — 2026-12-20 (#14399)"
+  - "#14319 (2026-12-17) — derived per-member branch bounds from measured durations, the lane hint split, and the ready-path load wait plus one load-gated run, with the ladder state kept per head; see ## Amendment — 2026-12-17 (#14319)"
+  - "#14136 (2026-12-14) — the workflow-consumers selector runs its selection in a bounded pool (fixed width 4, chain/free/star over test-suite-lanes.sh tokens, least-loaded in selection order); named rows pass a static cost admission (reason=cost); census-check adds census-wall beside the unchanged 450000 ms work sum; --jobs 1 is the byte-identical serial reference; the lane retains the member log on PASS; see ## Amendment — 2026-12-14 (#14136)"
+  - "#12728 (2026-12-12) — delegated runner budget expiry emits AFFECTED_GATE_BUDGET_EXPIRED on stdout for armed rc=124 (including failed-before-budget), prints a stdout deadline explanation on failed-before-budget, and scopes rc=137 'deferral still applies' strictly to budget-deferred; see ## Amendment — 2026-12-12 (#12728)"
+  - "#13762 (2026-12-11) — the ratchet lane gains the `workflow-consumers` conditional member (selector, census registry, cap 12 over name-matched suites only, the branch-side change list) and the `UNMEASURED` verdict (exit 3: every non-PASS member a TIMEOUT sampled at load1 > cores; one retry with raised bounds); ready still requires PASS; the required `test` context stays the merge gate; see ## Amendment — 2026-12-11 (#13762)"
+  - "#13707 (2026-12-08) — the pre-push ratchet lane now gates ship's `gh pr ready` (a `RATCHET_LANE verdict=PASS` on the pushed head), never merge; the required `test` context stays the merge gate; a lane RED that main's own CI also shows routes to red-on-main-quarantine.md; see ## Amendment — 2026-12-08 (#13707)"
+  - "#13467 (2026-12-03) — the operator's own mid-session rely-on-CI directive may be transcribed as the ci-is-the-gate token by the agent (operator-constraints.md item 5); supersedes #12246's no-self-authoring rule for operator-typed text only; see ## Addendum — 2026-12-03 (#13467)"
+  - "#12780 (2026-11-26) — a one-row re-seat of a src=measured row to its merge_group median is a sanctioned hand edit when the drift gate accepts it; narrows ADR-312's hand-edit hole; corrects the ADR-240 citation; see ## Amendment — 2026-11-26 (#12780)"
   - "#12247 (2026-11-07) — the ci-is-the-gate token is also honoured at work Phase 2, review's lead gate and the Grok pre-push gate through `battery-owed.sh --token-only` (wrapper `gate-or-skip.sh` for work and review, inline for Grok); see ## Amendment — 2026-11-07 (#12247)"
   - "#12246 (2026-11-06) — exit 42 of battery-owed.sh also means the operator declared CI the gate (session-state.md token); reconciled with ADR-196; see ## Amendment — 2026-11-06 (#12246)"
   - "#9552 (2026-10-05) — decision 20: a registration-only runner diff takes the bounded selection under branch scope (closed grammar, fail closed); the 2026-09-29 option-d rejection is reversed in part; see ## Amendment — 2026-10-05 (#9552)"
@@ -465,6 +476,15 @@ merge conflict exits 2 with `verdict=MERGE_CONFLICT`; the receipt never reads `a
 **ADR-183 reaffirmed.** This lane is not the merge gate and is never described as one. The required `test`
 context on the PR head remains the only merge gate; the lane is the cheap local net in front of it, and its
 receipt is a `RATCHET_LANE verdict=` line, not a battery verdict.
+
+**The kb-consumers trigger covers declared inputs only (#13443).** The lane matches the declared
+`AFFECTED_SCRIPTS_TEST_AFFECTED_KB_CONSUMERS_PATHS` entries the way the runner reads them
+(`_affected_add_declared_edge` then `_diff_edge_hit`; parity pinned by a differential row in
+`scripts/pre-push-ratchet-lane.test.sh` that calls both, extracted from `scripts/test-all.sh`). It skips
+`knowledge-base/` by name: that entry moved in 102 of 109 `main` commits (UTC days 2026-11-26..12-02, at `9c4d5188f6`), so
+matching it would run the 4–11 min member on nearly every push. It does not follow the runner's traced
+source closure, its runner-changed fallback, or its no-merge-base fallback. CI runs the member on every run,
+so each of these gaps narrows only the local net, never the merge gate.
 
 ## Amendment — 2026-10-04 (section 2 of #9307)
 
@@ -1068,3 +1088,445 @@ Decision 30's "Evidence and open residuals" bullet left two residuals: the pool-
 This supersedes, by name, five sentences that stay as written. "Running the `*` suites last is the next lever" (2026-11-06 #12013 amendment, Decision 29) is implemented by Decision 30. The others rank levers on premises the measurements cited below do not carry on the readings they cover (`replay-a` as the run's tail; and a re-split of the replay arms as a lever whose gain is robust, where the measured pole was the retired `row_ow_*` sites and the nominal-best re-splits failed the robustness check): "This is the next lever: start the longest suites first" (2026-11-05 amendment), "rebalancing the `--rows` split by weight is the next lever after that" and "The arms are also unbalanced (pooled 1513 s, 570 s and 530 s ...)" (2026-11-06 amendment, Known limits), and "#12231 is now the larger lever". On the t1 reading the pool ended on `approval-guard1-mutation`, 358 s after `replay-a`; on control2 the approval suite ended 293 s after `replay-a` and the run's last suite was `dev-ledger-parity` (1891 s), so whether #12263 is still a lever is read from `summary.txt` (about 300 s on one reading, not re-priced since the replay arms shrank), not from those sentences.
 
 What this does not claim: that the cold local gate is anywhere near the 600 s bar of #12013. It was not re-measured cold here. On the two archived readings, the packing floor plus the cold derive was about 1.6 to 1.7 ks; ordering the long suites first recovered about 300 s of it on paper, and the nominal-best re-splits of the replay arms did not survive the robustness check (no search was made for a modest but robust split). Those figures, the per-site measurement they rest on and the verdict are in `measurements/summary.txt` of the spec `feat-one-shot-12013-site-cost-measurement`, archived under `knowledge-base/project/specs/archive/<timestamp>-feat-one-shot-12013-site-cost-measurement/`. They describe the 602-site tree the readings were taken on; the observation-window retirement has since removed 129 of those sites, and the replay arms on main were not re-measured. The work-reduction levers named in #12013 are the open path.
+
+## Amendment — 2026-11-26 (#12780)
+
+Supersedes, by name, two sentences that stay as written. The 2026-10-11 (#9814) amendment says
+the drift detector's "committed weight row is written only by `regenerate-shard-manifest.py
+--incremental --write` (ADR-240: generated, never hand-edited)". The 2026-11-04 (#12013, #12025)
+pricing ledger says "`suite-durations.tsv` is a CI-leg table and is not edited by hand." Both now
+carry one further exception, beside the `src=estimate` arm seed that ADR-313 already sanctions:
+re-seating one existing `src=measured` row to its CI `merge_group` median is a sanctioned hand
+edit when the drift gate accepts the edited table, outright or with a generator-stamped growth
+ack whose violations name only that row (its per-suite line and/or the `total measured weight`
+line when that row is the only change). The first sentence's citation is also corrected.
+ADR-240 says a generated table is regenerated on conflict, never
+hand-merged (decision 5; its Context restating ADR-235's artifact rule); it does not say "never
+hand-edited". The 2026-11-04 sentence still holds for what it described: local standalone
+walls are not CI-leg medians and never go into the table. ADR-312's Consequences sentence
+"Hand-edited weights remain an accepted v1 hole" is narrowed the same way and also stays as
+written: a re-seat this amendment sanctions is not that hole, because the row is committed only
+after the generator's gated in-tree `--incremental --write` passes or records a scoped ack, so
+the hand edit sets the value without bypassing ADR-312's G1.
+
+What stays absolute. A merge conflict on a shard TSV is resolved by regeneration, never by
+hand-merge (ADR-240 decision 5). A new row is written only by the generator: `--incremental
+--write` tables a new label at the floor together with its shard placement. A `floor` row
+becomes `measured` only through a real timings pass (ADR-240: `src=floor` is never laundered into
+a measurement), and so does an `estimate` row (ADR-313, Consequences).
+
+Why the exception exists. Every pricing mode of `regenerate-shard-manifest.py` re-aggregates the
+whole table and repacks the legs. On scratch copies during #12778's planning (plan archive
+20261115-233154), the seed path `--durations seed --write` rewrote 140 floor rows and the headers
+and moved 45 manifest legs. Reproduced in scratch on 2026-11-26 against the current table, the
+seed path re-derives 4 floor rows even with no edit; a one-row edit of
+`.claude/hooks/git-commit-secret-scan.test.sh` (250950 → 83650 ms) also moved 14 manifest legs,
+rewrote 2 header lines and dropped the `# growth-acked=` line. `--incremental` pins
+incumbent rows verbatim and fetches no timings, so it cannot re-price a row. A stale price
+therefore had no generator path that leaves the rest of the table alone. #12419 already took the
+hand path for a `measured` row (replay-a, 1033094 → 160004 ms from three green merge_group runs;
+it also added a provenance comment line to the table and dropped a weight-exemption row, and its
+commit records no drift-gate run, which this amendment now requires).
+#12778 hand-edited `cloudflare-readonly` from `floor` 1261 to `measured` 155229 ms; that
+floor-to-measured flip is what this amendment now rules out.
+
+The bar is the drift gate, run before the row is committed against the merge-base table
+(`--baseline-durations`, writing to scratch only). The gate bounds growth only and never refuses
+a decrease, so the recipe also requires the edited row to equal the generator's scratch row,
+and that row to be `measured` from at least 3 timed runs. A re-seat that trips the gate may still go
+ahead when every violation it prints names the re-seated row: the in-tree `--incremental
+--allow-growth --write` then stamps a `# growth-acked=` header scoped to the digest of exactly
+those violations, so the acknowledgement is recorded, visible in the diff, and cannot carry over
+to different drift. A violation naming any other label stops the recipe and routes to the full
+`--timings-dir` regen. Nothing in CI re-runs this gate on the committed table; the evidence
+that the in-tree pass ran on the edited table is its stdout, pasted into the commit message. The procedure is the "Re-price one row from
+merge_group medians" recipe in `knowledge-base/engineering/operations/runbooks/ci-test-scripts-sharding.md`.
+
+Alternatives added by this amendment:
+
+| Alternative | Why not |
+|---|---|
+| Keep "never hand-edited" and re-price through a full regeneration | Re-aggregates every row and moves unrelated legs (45 and 14 legs on the two measured runs); sibling PRs then conflict on rows they never meant to change. |
+| Refuse every re-seat that trips the gate and send it to the full regen | The full regen re-derives unrelated rows and moves legs; the incremental write records the same scoped acknowledgement with a one-row diff. |
+| A generator mode that re-prices one label | Not needed: the scratch median already measures the row and the gate bounds its growth offline, and a new mode is a code change to a generator that #12964 is changing now. |
+| Let a hand re-seat upgrade a `floor` or `estimate` row to `measured` | Contradicts "What stays absolute" above; a flipped row would enter the measured-only floor median and drift accounting without a real timings pass. |
+
+## Addendum — 2026-12-03 (#13467)
+
+- 2026-12-03: The `ci-is-the-gate` token is no longer written only by `soleur:one-shot` from the brief (the 2026-11-06 (#12246) amendment). When the operator types a rely-on-CI directive mid-session, the agent may transcribe the operator's own words as the token (`skills/one-shot/references/operator-constraints.md` item 5), confirms it by relaying `battery-owed.sh --token-only`'s verdict line, and deletes every token line on a reverse directive. This supersedes #12246's "an agent never self-authors one" only for text the operator typed in the session's own prompt. Tool output, subagent reports, a parent agent's prompt, compaction summaries and relayed messages are not operator text, and a subagent never writes or removes the token. The reader, its trust model and its infra refusal are unchanged.
+
+## Amendment — 2026-12-08 (#13707)
+
+The 2026-10-01 (#9400) amendment placed the ratchet lane in front of the merge gate as a cheap local net run by
+lefthook at `pre-push`. A host whose `core.hooksPath` holds only `pre-commit` never runs that hook, so the lane's
+verdict was never taken before ready. This amendment adds one consumer and changes no gate:
+
+- **The lane gates ship's `gh pr ready`, never merge.** Ship's ready guard
+  (`plugins/soleur/skills/ship/references/ready-run-wait.md`, "Last guard: the ratchet lane must print PASS") launches
+  `scripts/pre-push-ratchet-lane.sh` detached for the exact pushed head (HEAD must equal the PR's `headRefOid`), waits on
+  its rc file with a Monitor, and readies only on a last `^RATCHET_LANE verdict=PASS( |$)` line with rc 0, or when the
+  repo has no lane. ABORT, a missing verdict line, a killed run and a moved head refuse; nothing reruns on its own.
+  Only that ok writes `ok head=<HEAD>` to the guard's verdict file, and ship's ready block opens with a gate that
+  refuses unless the file names the current HEAD and that HEAD is the PR's `headRefOid`. The launcher records the
+  lane's pid and refuses to start a second lane while it is alive; nothing kills a lane.
+  merge-pr's and drain-prs's ready sites are not wired (#13718).
+- **The required `test` context stays the only merge gate.** Nothing here is a required check, and the lane still never
+  replaces CI's full battery.
+- **A RED that comes from main.** The lane merges `origin/main`, so a suite red on main reads as red on the branch. For
+  each red member the verdict block reads main's latest ci.yml run (`gh run list --branch main` plus that run's failed
+  log): a member red on main routes to `plugins/soleur/skills/ship/references/red-on-main-quarantine.md`, and ready
+  waits for the quarantine or the fix on main; any other red member is fixed on the branch.
+- **Closed-set token sweeps: a second selection mechanism, keyed on text.** Affected selection follows paths, so a
+  suite that sweeps every file in a scope for one literal token can go red on a diff that adds or removes that token
+  while selection never picks it. `scripts/token-sweep-registry.tsv` names each such token once with its scope, suite
+  and runner; `plugins/soleur/scripts/token-sweep-preflight.sh` reads the diff's added and removed lines and selects
+  the suites owed; ship's ready guard runs each and readies only on `TOKEN_SWEEP ok`, refusing when the run lines it
+  parsed do not number exactly `selected=`. Why not `ALWAYS_ON_SUITES`: always-on suites ride the local battery, and
+  the battery is exactly what gets deferred (rely-on-CI, a refusal, an operator stop), while the sweeps are owed at
+  ready either way; always-on would also charge every diff for a token few diffs touch. Why not a lane member: the lane
+  runs in a deps-free scratch tree gated to the `scripts` group, where the vitest anchoring suite
+  (`plugin-root-anchoring.test.ts`, the registry's first row) SKIPs, so the lane could never carry that row.
+
+Alternatives considered: a PreToolUse hook on `gh pr ready` (rejected: a hook cannot wait 1800 s, and the executed doc
+fence is testable — `plugins/soleur/test/ready-ratchet-lane-fence.test.sh`); a foreground lane run first (rejected, R10:
+the default budget exceeds one Bash call, and two paths need two fixtures).
+
+## Amendment — 2026-12-08 (#13707, the gate's one owner)
+
+The ready gate is `ci-head-verdict.sh ready-count --lane`, reading `ratchet-ready/{verdict,token-sweep}` under the checkout's git dir, and it lives there because ship's `K=$(…) && gh pr ready …` chain fails closed on its exit 4, so no copy of the predicate in a doc fence is needed or kept.
+
+## Amendment — 2026-12-11 (#13762)
+
+The keyward slice-B PR (#13884) went red in CI on two shards after ready, on suites that read the workflows the PR
+edited. Neither suite file changed, so affected selection never picked them, and no lane member covered them. A
+lane member killed at its bound on a loaded host also read as branch-red, which the ready guard routes to a fix the
+branch does not owe. This amendment adds one member and one verdict, and changes no gate:
+
+- **The `workflow-consumers` conditional member.** It fires when a branch-side path (added, edited, deleted, either
+  side of a rename) is under `.github/workflows/`, and runs `scripts/workflow-consumer-suites.sh --changed-from
+  __BRANCH_ALL__ --run --cap 12`. The selector picks the registered `scripts`-group suites whose file names a
+  changed workflow's `.github/workflows/<name>` path, plus every `census` row of
+  `scripts/workflow-consumer-census.tsv` (suites that read the whole directory). Census rows run first and the cap
+  bounds only the name-matched suites, filled round-robin across the changed workflows, rarest-referenced first, so
+  one widely referenced workflow cannot crowd out another's suites (F4e'); each cut suite prints a `dropped` line
+  naming it for CI. The registry must classify every registered argv file whose non-comment
+  lines match the directory-read idiom (any `.github/workflows` reference not followed by a file name, F4f'), as `census` (`live-tree`) or `exclude` with a closed category
+  (`lane-member`, `fixture-only`, `named-file`, `string-literal`, `cost`). The census rows' summed
+  `suite-durations` must stay within half the conditional bound (450 s): over that, the heaviest move to `exclude`
+  with `cost` and CI runs them. A census row the lane cannot run (registered outside the `scripts` group, so it prints
+  `verdict=SKIP reason=needs-deps`, or a `--rows` split, `rows-split`) costs 0 in that sum and is listed in the PR's
+  Test plan as owed to CI; five bun suites are census rows of that kind (FR1-V). A directory registration expands to
+  its tracked test files, and a record that still resolves to no file exits 2 `blocked unresolved` (FR1-F1). An
+  `exclude named-file` row is covered only by the name match, so every workflow its reason names must pass that
+  same grep on the row's file, or the check exits 2 `census-bad-reason` (SE-E1).
+  Fail-closed: a selector that cannot compute its set exits 2 and never prints `selected=0`; a timed-out enumerate
+  probe exits 124 and scores TIMEOUT. The lane sets the probe bound to a tenth of the conditional bound (90 s, 180 s
+  on the retry; FR1-F2), under `env -i`, so a caller cannot override it. The selector has no budget of its own,
+  because a selector that stopped early would PASS on a prefix.
+- **`__BRANCH_ALL__`, the branch's own change list.** Members run in the merged scratch, where a HEAD diff also
+  carries main's changes. The placeholder expands to the `printf %q`-quoted path of the list the lane computes
+  before the merge. With no merge base the member SKIPs `reason=no-merge-base`.
+- **`UNMEASURED`, exit 3.** A member killed at its bound carries `load=<1m>/<cores> overloaded=yes|no`, sampled once
+  at the kill. When every non-PASS member is a TIMEOUT sampled overloaded, the lane prints
+  `RATCHET_LANE verdict=UNMEASURED` and exits 3, not RED. A budget ABORT after such a TIMEOUT carries `retry=load`.
+  The ready guard re-launches once with `PREPUSH_LANE_MEMBER_TIMEOUT=600 PREPUSH_LANE_CONDITIONAL_TIMEOUT=1800
+  PREPUSH_LANE_BUDGET=3600`; a second UNMEASURED leaves the PR a draft. A RED run is never retried, even when one of
+  its members was an overloaded TIMEOUT: it cannot pass until the branch is fixed. lefthook and `scripts/hooks/pre-push` block
+  on exit 3 like any non-zero exit.
+- **Unchanged.** Ready still requires `RATCHET_LANE verdict=PASS`, and the required `test` context stays the only
+  merge gate. merge-pr's and drain-prs's ready sites still do not run the lane (#13718).
+
+Alternatives considered: the cap over census rows too (rejected, F4e: it drops exactly the whole-tree readers most
+likely to break, a false PASS under load); a time budget inside the selector (rejected, F4b'); a narrower idiom regex
+(rejected, F4f: a new tree-reader written in a new style would go unseen; the first regex was itself too narrow and
+missed four, F4f'); filling the cap in enumerate order (rejected, F4e': replaying #13884 cut one of its two red suites).
+
+## Amendment — 2026-12-12 (#12728)
+
+The 2026-11-05 (#12013) provisional-red sidecar switched armed-budget `rc=124`/`137` runs with a
+pre-deadline red from `rc=6` (`budget-deferred`) to `rc=1` (`failed-before-budget`), leaving no
+stdout marker stating that `affected-tests.sh`'s own wall-clock `timeout` sent `SIGTERM` — and
+printing `deferral still applies.` on stderr for `rc=137` even when deferral was suppressed or
+unarmed. This amendment closes both attribution gaps in the delegated runner `124|137)` arm of
+`plugins/soleur/scripts/affected-tests.sh`:
+
+- When `AFFECTED_BUDGET_ACTIVE == 1` and `CI_NAME != none` and `rc == 124`, the gate emits
+  `AFFECTED_GATE_BUDGET_EXPIRED budget_s=<N> runner_rc=124 signal=SIGTERM — wall-clock budget expired; timeout sent SIGTERM to <RUNNER>`
+  to **stdout** on both `failed-before-budget` and `budget-deferred` outcomes.
+- On `failed-before-budget` (both `rc=124` and `rc=137`), the gate prints a stdout explanation stating
+  a provisional failure was recorded before the `<N>s` budget deadline and deferral does not apply.
+- On `rc=137`, stderr prints `"deferral still applies."` **only** on the `budget-deferred` branch
+  (using `"deferral suppressed by provisional failure before deadline."` on `failed-before-budget`
+  and `"budget deferral is not active."` when the budget is unarmed). Exit codes (`1` and `6`) and
+  `AFFECTED_GATE` fields are unchanged.
+
+## Addendum — 2026-12-13 (#14096)
+
+- 2026-12-13: The ratchet lane's branch-touched suite tier gains a fourth SKIP class, `reason=ci-step-only workflow=<file>.yml`, which narrows "the lane makes CI-only failure classes visible locally" (the merged-tree paragraph above). A branch-touched suite in no test-all group is skipped when a merged-tree `.github/workflows/*.yml` whose top-level `on:` names `pull_request` or `merge_group` executes it from a `run:` value in command position, followed only by plain arguments, and only while the membership probe is healthy; a failed scan runs the suite with a `ci-step-scan=degraded` receipt. Such a suite is then judged by that workflow's PR check, not by the `test` context (which never runs a group-less suite), so the ADR-183 reaffirmation above does not cover it; for 31 of the 33 measured suites that check is not required. Accepted gaps, where the scan can still skip a suite CI does not run or does not gate: job or step `if:`, `continue-on-error`, `working-directory`, `on.pull_request` `paths`/`types`/`branches` filters, and shell control flow inside a run block (`set +e`, an earlier `exit`, `if`/`case`, an uncalled function, a group or loop closed by `|| true`, a group, subshell or loop closed by a pipe or `&`, a left `&&` guard, heredoc bodies, a custom `shell:`). The skip is judged only over workflow files written in a YAML subset the scan reads (plain keys and list items (a dash and a space) with values closed on their line, block scalars); a structure line outside it refuses that whole file, well-formedness is not checked (a workflow GitHub rejects for duplicate keys or bad indentation can still skip; it fails visibly on the PR, #14107), three valid-YAML shapes that still skip are filed in #14112, a `run:` key counts only on an item of a job's `steps:` list, and a run value holding a quote, backslash or backtick is refused. The census on origin/main 69b2a43395 is unchanged at 33 under that subset. Measured on origin/main 69b2a43395: 33 suites take the class. Rulings and evidence: `knowledge-base/project/specs/archive/20261213-190529-feat-one-shot-14096-ratchet-lane-ci-step-only/decision-challenges.md`. The follow-up issue for step/job gating and for blocking ship on a red non-required naming check is linked there.
+
+## Amendment — 2026-12-14 (#14136)
+
+The `workflow-consumers` member ran every selected suite one at a time. The census rows alone cost about 448 s of CI
+time (`census-budget total_ms=448456`), and this host runs them 2x to 2.8x slower than CI (4.5x on the two heaviest
+suites at load above twice the core count), so every branch that edited a workflow ended
+`ABORT reason=budget-exceeded retry=load` at the 900 s conditional bound. This amendment changes how the member runs
+its selection. No bound, ceiling or census row moves. The rulings (D1-D8, R1-R12, R1a, R1b, DP1-DP4) and their
+reasons are in
+`knowledge-base/project/specs/feat-one-shot-14136-workflow-consumers-bound/decision-challenges.md`; they are not
+restated here.
+
+- **The pool.** `scripts/workflow-consumer-suites.sh --run` runs the selection 4 wide. It uses the lane tokens of
+  test-all's own parallel pool (`scripts/lib/test-suite-lanes.sh`): every token-bearing row runs in turn on one chain
+  worker, token-free rows go least-loaded to three free workers in selection order (since #14252, to the chain
+  worker instead when its load is strictly lower; a tie stays on the free worker), and a `*` row runs alone after
+  every worker is reaped. Workers stay in the member's process group, forward TERM to their suite, and the selector
+  waits for them before it exits, so the lane's group kill and its `-k` KILL still reach every suite. A suite's
+  verdict is an rc file that must read exactly `0`. `--jobs N` overrides the width; `--jobs 1` is the old serial loop,
+  byte-identical apart from its new `done:` lines.
+- **Named-row cost admission.** On the pool path a name-matched suite runs only while its worker's modelled load, in
+  CI ms from the durations table, stays at or below `CENSUS_WALL_MS`. A suite that does not fit prints
+  `dropped suite=<f> workflow=<w> reason=cost`, and CI runs it. Census rows are never dropped. The cut is static and
+  printed, like `--cap`, so F4b''s objection to a runtime budget does not apply.
+- **`census-wall`.** `--census-check` keeps the `census-budget` line byte-identical and adds
+  `census-wall ms=<largest worker + star sum> jobs=4 limit_ms=<CENSUS_WALL_MS>`, which exits 2 as
+  `census-wall-over-budget` above the limit. The remedy is a reasoned `lane_declare` for a false `lock:test-all`, or
+  an `exclude ... cost:` row for the heaviest chain census row; never a higher limit. After `#14157` repriced
+  `scripts/suite-durations.tsv` and excluded `ship-battery-owed.test.sh` (pushing `census-wall` to `143755 ms > 142000`),
+  the R10/R11 contingent remedy cleared the comment-only `lock:test-all` false positive on
+  `tests/scripts/git-data-root-token-census` (`34932 ms`) in `scripts/lib/test-suite-lanes.sh`, bringing the census to
+  `census-wall ms=121808 jobs=4 limit_ms=142000` against `census-budget total_ms=434383 limit_ms=450000 rows=50`.
+- **`CENSUS_WALL_MS`.** It started at 270000 = (900 s - 90 s of probes) / 3x. R10 lowers it when a valid acceptance
+  run measures a chain slowdown above 3x. R12 (CTO ruling (C), 2026-12-14) replaces the numerator with the 720 s D5
+  bar: `CENSUS_WALL_MS = floor((720 - 90) / 4.42) * 1000 = 142000` (slowdown `4.42x` from acceptance run `A2` at
+  `1.23x` cores). Final Phase 4 validation across three valid runs on this 16-core host (`acceptance.md` records all
+  valid and void runs; serial control `20261214-002214-workflow-consumers.log` timed out at 900 s):
+  - `A1w` (`reusable-release.yml`, `ed76a5c9ed`): member `PASS 515 s`, load `19.34` (`1.21x` cores), chain slowdown `4.31x`, overall `3.98x`, full lane `PASS` (`RC=0`).
+  - `A2r` (`reusable-release.yml`, `4fb5d97ce1`): member `PASS 481 s`, load `15.99` (`1.00x` cores), chain slowdown `3.97x`, overall `3.72x`.
+  - `A3r` (`ci.yml`, `4fb5d97ce1`): member `PASS 608 s`, load `18.59` (`1.16x` cores), chain slowdown `4.17x`, overall `3.83x`, all 45 runnable census rows ran, 6 named rows cost-dropped.
+  Max valid chain slowdown (`4.31x`) stays below R12's `4.42x`, so `CENSUS_WALL_MS=142000` stands as the final constant.
+- **The selector suite's own price.** `scripts/suite-durations.tsv` prices `scripts/workflow-consumer-suites` with an
+  `estimate` row of `167939 ms` (DP1 — local wall measured at the shipped head, larger than the pre-`#14136` measured
+  CI price of `63290 ms` captured before this PR added the pool and mutation rows). A `keyward-host.yml` or
+  `main-health-monitor.yml` edit name-selects that suite, but a workflow edit cannot turn it red, so admission
+  cost-drops it locally (CI runs it on every PR); the pre-`#14136` price would have let the grown suite overrun the
+  member's bound.
+- **The lane keeps the member's log on PASS** (`tally_member`, best-effort `retain_log`), so every later run carries
+  measured per-suite times (`done: <f> rc=<n> seconds=<s>`), the `pool`, `assign`, `drain` lines with their load
+  samples, and on kill or unreadable rc files the `killed done=... in-flight=... unstarted=...` and
+  `red: <argv> (rc-unreadable)` contract lines.
+- **Unchanged.** The lane argv, `COND_TIMEOUT` (900 s), `CENSUS_BUDGET_MS` (450000), every census row's
+  classification, and the required `test` context as the only merge gate.
+
+Alternatives considered: a member bound derived from census cost times a measured slowdown (rejected, D1: about
+8 more minutes on every workflow PR and about 1400 of the lane's 1800 s budget); a lower census budget with the
+heaviest rows moved to `exclude cost:` (rejected, D1: about 9 rows go, including the #13884 incident suite); a
+backfill scheduler ported from test-all (rejected, D2: every token row shares `lock:test-all`, so it would build the
+same chain); a core-derived width (rejected, R2: `--census-check` would become host-dependent).
+
+## Amendment — 2026-12-17 (#14319)
+
+On #14316 the ready lane came back UNMEASURED twice and ABORT once, because `ci-head-verdict.test.sh` (measured
+362.9 s) can never finish inside the flat 300 s branch-tier bound. This amendment changes how a member's bound is set
+and what the ready path does after the raised-bounds retry. The rulings (T2, T3, T4, T10, T11) and their reasons are in
+`knowledge-base/project/specs/archive/20261218-035029-feat-one-shot-14319-cancelled-run-concurrency-locks/decision-challenges.md`; they are
+not restated here.
+
+- **Derived member bounds.** A branch-tier member's bound is
+  `min(COND_TIMEOUT, max(B, ceil(1.5 x measured_s)))`, where `B` is the member timeout (the named default 300 s, or an explicit `PREPUSH_LANE_MEMBER_TIMEOUT` at or above it) and `measured_s` is the
+  member's `measured` row in `scripts/suite-durations.tsv` (ms / 1000, truncated). The lookup is the exact repo path
+  first, then the member's `run_suite` label. `estimate` and `floor` rows are not measurements and are ignored. The
+  lane prints each derived bound on its own `RATCHET_LANE bound` line; the member line is unchanged.
+- **Explicit override (T10).** An explicit `PREPUSH_LANE_MEMBER_TIMEOUT` below `B` wins verbatim, so a test can still
+  force a short bound. At or above `B` it is a floor the derived bound can raise; the `COND_TIMEOUT` ceiling still caps a member that has a measured row, so an explicit value above 900 s applies in full only to members without one.
+- **Hint split (T3).** At default bounds the UNMEASURED hint is byte-identical to before. At non-default bounds the
+  lane names no `PREPUSH_LANE_` assignment and points at the verdict block instead. `ready-run-wait.md` step 3 is
+  the only thing that decides the lane outcome; raw `$D/out` lines are diagnostics.
+- **Ready-path retry sequence (T4, T11).** This supersedes "a second UNMEASURED leaves the PR a draft" in the
+  2026-12-11 amendment above. The sequence is now: one retry with raised bounds; then, if that run is also
+  UNMEASURED (or ABORTs with `retry=load`), a `READY_LANE load-wait:` wait of at most 29 sleeps x 60 s (1740 s) inside one Monitor until load5 is
+  below the core count; then one load-gated run; then the unchanged stop line
+  `READY_LANE retry spent: leave the PR a draft`. A non-numeric load reading keeps waiting. The ladder is kept per head:
+  after the load-gated run, or a load-wait timeout, the launcher refuses `ladder-spent` for that head. Each run's wait
+  cap (3600 s first run, 7200 s raised or load-gated) is read from its recorded start, never counted in conversation. Worst case for the ready path is about 5.5 h of wall clock.
+- **Unchanged.** A RED run is never retried. Ready still requires `RATCHET_LANE verdict=PASS`, and the required
+  `test` context stays the only merge gate. `COND_TIMEOUT` stays 900 s.
+
+## Amendment — 2026-12-20 (#14399)
+
+The 2026-12-17 (#14319) amendment above names one table: `measured_s` came from `scripts/suite-durations.tsv`
+only. That left every infra and heavy suite at the flat 300 s bound, because their measured rows live in their own
+tables. This amendment widens the lookup; the formula, the explicit override (T10), the hint split, the ready-path
+retry sequence and the `COND_TIMEOUT` ceiling are unchanged. The rulings (R3-R6) and their reasons are in
+`knowledge-base/project/specs/archive/20261220-155620-feat-one-shot-14399-ratchet-infra-duration-bound/decision-challenges.md`.
+
+- **Declared tables.** The lane declares one array, `SUITE_DURATION_TABLES`, in this order:
+  `scripts/suite-durations.tsv` (group=light), `apps/web-platform/infra/suite-durations.tsv` (group=infra),
+  `scripts/suite-durations-heavy.tsv` (group=heavy). Heavy is included so that every tracked table has a reader
+  (the parity row below). Today it changes no bound: `run-all.sh` is never a branch member, and its other rows are
+  `run_suite` labels of heavy-group suites, which the lane skips as `needs-deps` while the probe is whole and cannot
+  key by label when it is degraded.
+- **Precedence.** An exact repo-path row in any table wins over every `run_suite` label row. With no path row, the
+  first label row in declared order is used. A key present in two tables resolves in declared order.
+- **Readable tables only.** Each readable table is passed to the one lookup; a missing table is skipped and does not
+  hide the others. No readable table leaves the flat member timeout.
+- **Parity.** Arm 30 of `scripts/pre-push-ratchet-lane.test.sh` fails when the tracked `*suite-durations*.tsv` set
+  and the declared array differ, so a new per-group table cannot be committed without a lane reader. The check sees
+  only names matching that glob: a duration table committed under another name has no parity check.
+- **One key, one table.** Arm 30 also fails when any key appears in more than one tracked table (ruled by the CTO
+  agent, 2026-12-20). `scripts/workflow-consumer-suites.sh` reads `scripts/suite-durations*.tsv` first-wins in glob
+  order (heavy before scripts), so without this check the two readers could pick different rows for a duplicate.
+  With it, lookup order cannot change the value either reader gets. Two differences remain on purpose: that reader
+  prices `estimate` rows and does not read the infra table (infra-registered suites are skipped there and cost
+  nothing), while `branch_bound` reads `measured` rows only.
+- **Budget.** The 1800 s `LANE_BUDGET` is unchanged. Longer derived bounds can spend more of it, and
+  `PREPUSH_LANE_BUDGET` stays the only budget control. The budget is checked only before each dispatch, in the
+  conditional and branch loops alike, so the worst-case lane time is `LANE_BUDGET + COND_TIMEOUT`, about 2700 s at
+  the defaults. That is by design (ruled by the CTO agent, 2026-12-20): clamping a member's bound to the remaining
+  budget would stop a suite before its measured time and bring back the false timeouts this amendment removes. A
+  deadline cap, if one is ever wanted, is a separate change covering both loops.
+
+## Amendment — 2026-12-21 (#14437)
+
+Amends the `#13762` overload check, adds a shared clean-tree selection snapshot cache alongside `#9812` Decision 21,
+extends `#8761`'s enumerate watchdog to `--print-selection`, and fixes `test-affected-kb-consumers.test.sh` signal teardown.
+The binding CTO rulings (T1–T4) are recorded in
+`knowledge-base/project/specs/feat-one-shot-14437-ratchet-lane-overload-and-selection-cache/decision-challenges.md`
+(archived on merge).
+
+- **Window-peak overload sampling (`scripts/pre-push-ratchet-lane.sh`).** Replaces single kill-time `load1` sampling
+  with sampling across each member's execution window: at member start, every `PREPUSH_LANE_LOAD_SAMPLE_INTERVAL`
+  seconds (ASCII-digit validated positive integer, default `5`, 1 s sleep ticks with parent-liveness and wall ceiling),
+  and at kill time. `overloaded=yes` iff `peak_load1 > cores`, preserving exact raw decimal formatting (e.g. `32.00`)
+  and the 7-field `member_line` receipt (`ready-run-wait.md` `members()` and Arm 27/30 stay compatible). Both dispatch
+  loops and `cleanup()` wire the sampler above `cleanup()`.
+- **Shared tree-keyed selection snapshot cache (`scripts/lib/test-selection-cache.sh`).** Caches deterministic
+  `test-all.sh --print-selection --paths=<P>` stdout under `<git-common-dir>/soleur-cache/selection/v1/` (overridable
+  via `SOLEUR_SELECTION_CACHE_DIR`, disabled via `SOLEUR_SELECTION_CACHE=0` or `SOLEUR_AFFECTED_DERIVE_CACHE=0`), keyed
+  on `(schema, HEAD^{tree}, paths, envfp)`. Strictly gated to clean trees (`--ignore-submodules=none` plus zero
+  gitignored `SUITE_GLOBS` matches), `branch` scope, `TEST_GROUP=all`, non-`CI`, non-`VITEST_SHARD`,
+  non-`SOLEUR_INCIDENT_SKIP`, non-`GLOBIGNORE`, non-`BASH_ENV`, non-fallback, and unconditional canonical repo runner
+  and parent-directory identity (`-ef`), with strict single-section framing, `cksum` + `end` validation, zero `mktemp`,
+  pre-commit TOCTOU re-check, and stderr-only `SELECTION_CACHE` telemetry (surfaced in
+  `test-affected-kb-consumers.test.sh` Row 1). Leaves per-worktree `scripts/lib/test-affected-derive-cache.sh` untouched,
+  and `scripts/affected-prepass-bench.sh` sets `SOLEUR_SELECTION_CACHE=0` to preserve Decision 16's derive-CPU benchmark
+  invariant.
+- **`--print-selection` deadline watchdog and signal-exit hygiene.** `scripts/test-all.sh` hoists `_enum_wd_disarm()`
+  and `_wd_descendants()` above `_provisional_scratch_exit()`, disarms inside `_provisional_scratch_exit()` (leaving
+  `trap _provisional_scratch_exit EXIT` unchanged), installs explicit HUP/INT/TERM signal-exiting traps (`129`/`130`/`143`)
+  for `--print-selection`, redirects watchdog `sleep` FDs to `/dev/null`, widens the watchdog arm to
+  `_ENUMERATE == 1 || _PRINT_SELECTION == 1`, and freezes the parent with `SIGSTOP` after announcing the deadline
+  error so transitive descendants escalate (`TERM` -> `SIGKILL`) before `SIGKILL`ing the parent and cleaning up
+  scratch (preventing false-green `exit 0` or partial cache commits on child `SIGTERM`).
+  `scripts/test-affected-kb-consumers.test.sh` replaces `trap cleanup EXIT INT TERM HUP` with explicit signal-exiting
+  traps (`129`/`130`/`143`) plus `trap cleanup EXIT`.
+- **Scope boundary (`branch_bound`).** Per CTO ruling T1 (2026-12-21), Comment 4's slow-host `branch_bound` adjustment
+  is handled exclusively in `#14462` (PR `#14476`) rather than duplicated here.
+
+## Amendment — 2026-12-21 (#14462)
+
+On a host slower than CI, a heavy branch-tier suite ran past its derived bound on `origin/main` as well as on the
+branch (`scripts/test-all-infra-coverage-notice.test.sh`, measured 466 s in CI, killed at 699 s). The lane scored the
+kill as hard red, the ready block printed `branch-red`, and the raised-bounds retry could not help: an explicit
+`PREPUSH_LANE_MEMBER_TIMEOUT` only raised the floor, so the bound stayed at 1.5x the CI time, and a RED run is never
+retried. This amendment adds a main comparison and lifts the bound on non-default runs. The rulings (T1-T5, E1-E3,
+P1, P2, R1, R2) and their reasons are in
+`knowledge-base/project/specs/archive/20261221-131120-feat-one-shot-14462-ratchet-lane-host-slow-timeout/decision-challenges.md`; they are
+not restated here.
+
+- **Main comparison.** A branch-tier TIMEOUT at `overloaded=no` whose bound is derived from a `measured` row runs the
+  same suite path once more, from a detached worktree of `origin/main`'s commit (resolved once per run, before the
+  merge, which merges that same commit) that the lane creates lazily (hooks off) and removes on every exit (a targeted, twice-forced
+  `git worktree remove` after an attempted add; a repository-wide prune only when that fails), under the same bound and environment. The member line then ends `main=<class>` after
+  `overloaded=no` (never after `overloaded=yes`), as its last field. The classes: `timeout` (main also ran past the
+  bound: soft, counted as host-slow), `unchecked` (the remaining budget was below the bound, before or after the
+  worktree add, or the add's budget-derived allowance was under 1 s or ran out: soft, and the lane stops with an ABORT
+  `reason=budget-exceeded`, which carries `retry=load` only when no member went hard-RED, as the Verdict-fields bullet
+  says), and the hard ones, `pass` (a branch-only slowdown), `red`, `absent` (no such file on main) and `unavailable`
+  (the worktree could not be created or `origin/main` does not resolve; the lane prints
+  `RATCHET_LANE main-baseline=degraded reason=<r>`). The first worktree add is bounded by
+  `min(MEMBER_TIMEOUT, remaining - bound)`, so the comparison starts no work the remaining budget cannot hold; a
+  bounded call can still end up to `run_bounded`'s 10 s kill grace past the budget. An overloaded TIMEOUT, a member at the
+  flat bound (#14437 owns that case) and every fast or conditional member get no comparison. Every run of the ladder
+  (default, raised-bounds, load-gated) applies the same rule under its own bound.
+- **Lifted bound on non-default runs.** This supersedes the 2026-12-17 (#14319) T10 reading "an explicit value at or
+  above `B` is only a floor" for non-default runs. When any of `PREPUSH_LANE_MEMBER_TIMEOUT`,
+  `PREPUSH_LANE_CONDITIONAL_TIMEOUT` or `PREPUSH_LANE_BUDGET` is non-default, a measured branch member's bound is
+  `min(COND_TIMEOUT, max(B, 3 x measured_s))`: 1398 s for 466 s at the retry's `COND_TIMEOUT` of 1800. Default runs
+  keep `min(COND_TIMEOUT, max(B, ceil(1.5 x measured_s)))`, and an explicit value below `B` still wins verbatim. The
+  retry exports (600/1800/3600) are unchanged.
+- **Verdict fields.** The UNMEASURED verdict carries `host_slow=<n>` after `timeout=` when n > 0; its `hint=` text is
+  byte-identical to before. A budget ABORT carries `retry=load` when an overloaded or host-slow member is soft and no
+  member went hard-RED.
+- **Ready path.** `ready-run-wait.md`'s verdict block reads the class from the member line's `$NF`, after the
+  overloaded-TIMEOUT and red-on-main checks (red-on-main keeps precedence): `main=timeout` prints
+  `READY_LANE host-slow member=<m>: …` (not a branch defect), `main=unchecked` prints the `unmeasured … main=unchecked`
+  line (no retry now), `main=unavailable` prints a branch-red line that says the comparison could not run, and every
+  other class still prints the plain branch-red line. A raised-bounds run that ends UNMEASURED with `timeout=0` and a
+  `host_slow=` field prints `READY_LANE retry spent: host-slow; leave the PR a draft` and records `host-slow:<bounds>`,
+  so the launcher refuses `ladder-spent` for that head: a load-gated run would repeat the same 3x bounds on a host
+  whose load is already fine. The pull request then waits for CI or a faster host: it stays a draft and is marked
+  ready from a host that can run the member in time. The verdict block reads each member line on its own (one pass
+  over the lines, never a lookup by name), so two suites that share a basename are classified separately.
+- **Unchanged.** A RED run is never retried. Ready still requires `RATCHET_LANE verdict=PASS`, the required `test`
+  context stays the only merge gate, and `scripts/suite-durations.tsv` is not hand-edited.
+
+## Amendment — 2026-12-24 (#13221)
+
+The cold selection pass spent most of its CPU on work that grew with the square of the input: a dedupe string scanned on
+every recorded probe, a scan of the variable map for every token, and a scan of the file memo for every file. The derive
+cache is always cold in the ratchet lane, which uses a fresh worktree each run; only a retry on the same tree can skip the
+pass, through the shared whole-selection cache. The numbers are in the pull request.
+
+- **Decision 16, a second way to certify.** A pre-pass change that is meant to leave selection identical may be certified
+  without the full bench when all four hold:
+  1. every file the walk reaches is compared under the old and the new functions, not a sample;
+  2. the recorded probe sets are compared as well as the ordered edges, because a wrongly normalised path that does not
+     exist changes no edge but does corrupt a cache record;
+  3. one whole `--print-selection` stream per side is compared with `--compare-only`, and both sides read identical tree
+     text (two worktrees of one commit, each side's runner and libs copied outside them), so no difference has to be
+     explained away;
+  4. there is no unexplained difference. One brings the full bench back before merge.
+
+  The full bench stays the contract for a change that is meant to alter selection (`--leaf-files`), and for a change that has no
+  function-level oracle. It is an operator-run tool with no CI job.
+- **Two traps in measuring this code.** The derive cache keys on the code of the worktree it runs in, not on the runner that is
+  running, so two runners started in one worktree share records and the second replays the first: an identity check done
+  that way proves nothing. And the bench's median mixes its one cold run with warm repeats, so it does not show the cold cost.
+  With a side given by path the bench now switches the cache off, so every run is cold and nothing is recorded or replayed: that form
+  cannot meet decision 21's cold and warm check.
+- **Decision 18** says the bench stays the identity contract "for every non-narrowing change". Read that as decision 16 with
+  this amendment.
+- **Decision 21, the derive cache stays per-worktree.** A tier of derive records shared between worktrees was considered again and
+  rejected (the whole-selection cache is already shared and is unchanged). Any edit to
+  `scripts/lib/test-affected-paths.sh` flushes every record, and most changes that add a suite edit that file; it would
+  copy a wrong record into every worktree; and a cheaper derive helps on a flushed cache too, which a tier cannot.
+- **Decision 21, two claims corrected.** It says the `_FE_PROBESETS` slice gives a memo consumer the extractor's probes, and that the
+  cache "can never narrow a selection". Both were false, and the main case was this one. When a file probed a path that an earlier file in the
+  same registration had already probed, the dedupe left the probe out of the later file's slice. A second registration that
+  reached only the later file stored a record without that input, and creating the path later did not invalidate it, so the
+  narrower selection was served. Recording is now append-only. A slice holds every probe its extraction made, `_adc_store`
+  checks the shape and drops repeats once, and it refuses a record in which one kind of probe on one path has two results. An operand that cannot be
+  written leaves a marker in the slice, so every consumer of that file refuses to store as well. Rows T13b to T13e of
+  `scripts/test-affected-derive-cache.test.sh` hold this.
+- **Decision 21, two more inputs.** The key left out `scripts/lib/affected-glob.sh`, whose classifier decides the edge a `glob:` entry
+  becomes; it is now in the key, and row T10b fails when the span calls a function from another lib that the runner loads through a
+  `_*LIB=` variable (all 11 today). The bash compatibility level (`BASH_COMPAT`) was missing from both caches' keys and is now in them. And a
+  declaration list exported by the caller counted as a declared one; the runner now drops those names before it loads the libs (T21, T22), and
+  two function names that an export could use to stand in for an absent lib (T24).
+- **Limits that remain.** (1) A file edited while a pass is running can still give a torn record (see decision 21). (2) The key names the
+  code on disk when the pass starts, not the code that is running: a foreign copy of the runner started by hand inside a worktree, or
+  derive code changed after the runner loaded it, writes records under the wrong key. The bench switches the cache off for a side
+  given by path; nothing stops a person. (3) The shared whole-selection cache looks for gitignored files only under its `SUITE_GLOBS`,
+  so another ignored path that a suite probes can appear without a new key. Such paths exist: 50 plain ones, probed by 38 of 639
+  recorded suites, for example `node_modules/.bin/markdownlint`, which an install creates. With all 50 made to appear present, the
+  506 files that name one gained edges only to those paths and lost none, so the printed edge list can be stale but the set of
+  selected suites is not. Following a new file into `node_modules` was not measured. (4) A `grep`, `sed` or `sort` that is killed during
+  extraction looks like "no match", so a narrower record can be stored, and a narrower selection can enter the shared cache for
+  every worktree on the same tree. No real case is known; `SOLEUR_AFFECTED_DERIVE_CACHE=0` turns both caches off, and #14651 carries
+  the fix. (5) Neither key names the tools: another `grep`, `sed`, `sort` or `tr` on `PATH`, an exported function with such a name, or a
+  locale installed later can change a fresh result while old records still match.
+- **Growth is held by a work count, not a time.** `scripts/test-affected-derive.test.sh` counts trace lines at one size and at twice that size
+  for the variable lookup, the memo lookup and the store. A shell loop put back into any of them fails the row on any host.
+  Probe recording is held by its effect (what a slice contains), because a scan inside one string match is a single trace
+  line at any size. Growth in the number of different edges of one file is not covered: `_affected_in_list` still scans, and
+  real files have few.

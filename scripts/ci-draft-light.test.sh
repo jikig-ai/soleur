@@ -6,7 +6,7 @@
 # (test-webplat, test-webplat-mutations, test-scripts, test-scripts-heavy, shard-totality-mutations) may be skipped because the PR is a
 # DRAFT. It is a COST lever allowed to fail in one direction only: every unknown runs the full battery. When it
 # does skip them the `test` aggregator concludes RED by design (Option R, ADR-276 Decision 4), so a light draft can
-# never be merged on the strength of a light run; the `ready_for_review` run is never light, and runs the full set.
+# never be merged on the strength of a light run; the `ready_for_review` run is never light and schedules the full set. FULL here is a scheduling/consumer contract, not a ban on independently proven content-based in-job skips.
 #
 # WHAT THIS SUITE PROVES. Not that the YAML mentions the right words, but that
 #   * the `light` step body, EXTRACTED from ci.yml and EXECUTED under the shell Actions uses

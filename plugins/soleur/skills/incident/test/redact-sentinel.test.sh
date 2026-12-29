@@ -1407,6 +1407,114 @@ assert_grep "Test 26: a non-base64 candidate returns None" "^NONB64=None$" "${t2
 assert_grep "Test 26: a standard-alphabet candidate decodes" "^STD=b'hello'$" "${t26_out}"
 assert_grep "Test 26: a url-safe candidate falls through to the second alphabet" "^URL=True$" "${t26_out}"
 
+# ---------------------------------------------------------------------------
+# Test 27 — ML-KEM-768/1024 and ML-DSA-65/87 PKCS#8 private-key redaction (#13773)
+# All DER blobs are synthesized programmatically (cq-test-fixtures-synthesized-only).
+# ---------------------------------------------------------------------------
+python3 -I - "${TMP_DIR}" <<'PY'
+import base64, os, sys
+
+tmp = sys.argv[1]
+
+def der_len(n):
+    if n < 0x80:
+        return bytes([n])
+    b = n.to_bytes((n.bit_length() + 7) // 8, "big")
+    return bytes([0x80 | len(b)]) + b
+
+def synth_pkcs8(body_len):
+    # Outer SEQUENCE { INTEGER 0 (version), SEQUENCE { OID placeholder }, OCTET STRING { ... } }
+    inner = b"\x02\x01\x00\x30\x05\x06\x03\x55\x04\x03"
+    pad = bytes((i * 37 + 11) % 251 for i in range(max(0, body_len - len(inner) - 4)))
+    body = inner + pad
+    return b"\x30" + der_len(len(body)) + body
+
+def synth_spki(body_len):
+    # Outer SEQUENCE { SEQUENCE { AlgorithmIdentifier }, BIT STRING { ... } } — public key
+    inner = b"\x30\x05\x06\x03\x55\x04\x03\x03"
+    pad = bytes((i * 29 + 7) % 251 for i in range(max(0, body_len - len(inner) - 4)))
+    body = inner + pad
+    return b"\x30" + der_len(len(body)) + body
+
+def wrap64(raw):
+    b64 = base64.b64encode(raw).decode("ascii")
+    return "\n".join(b64[i:i+64] for i in range(0, len(b64), 64))
+
+BEGIN_MARK = "-" * 5 + "BEGIN"
+END_MARK = "-" * 5 + "END"
+KEY_MARK = "PRIVATE KEY" + "-" * 5
+
+for name, size in [("mlkem768", 2420), ("mlkem1024", 3190), ("mldsa65", 4050), ("mldsa87", 4910)]:
+    pem = f"{BEGIN_MARK} {KEY_MARK}\n{wrap64(synth_pkcs8(size))}\n{END_MARK} {KEY_MARK}\n"
+    open(os.path.join(tmp, f"t27-{name}-pem.md"), "w", encoding="utf-8").write(pem)
+
+for name, hdr in [("mlkem768-hdr", "ML-KEM-768"), ("mldsa87-hdr", "ML-DSA-87")]:
+    # Non-DER placeholder body isolates pem_private_key header matching from pem_key_body DER detection.
+    pem = f"{BEGIN_MARK} {hdr} {KEY_MARK}\nnon-der-placeholder-body-line\n{END_MARK} {hdr} {KEY_MARK}\n"
+    open(os.path.join(tmp, f"t27-{name}.md"), "w", encoding="utf-8").write(pem)
+
+# Cross-header negative control (bounded hyphenated-word regex must not span across '-----')
+open(os.path.join(tmp, "t27-cross-header-neg.md"), "w", encoding="utf-8").write(
+    f"{BEGIN_MARK} PUBLIC KEY-----  ---  NOT A {KEY_MARK}\n"
+)
+
+# ReDoS timing control: repeated BEGIN markers without closing PRIVATE KEY must finish linearly (<2s)
+open(os.path.join(tmp, "t27-redos-begin.md"), "w", encoding="utf-8").write(
+    (f"{BEGIN_MARK} " * 20000) + "\n"
+)
+
+# Headerless wrapped PKCS#8 DER: 4902 bytes -> 102 * 48 + 6 -> 8-char final base64 line
+open(os.path.join(tmp, "t27-mlkem768-der.md"), "w", encoding="utf-8").write(
+    "Leaked body:\n" + wrap64(synth_pkcs8(2406)) + "\n"
+)
+open(os.path.join(tmp, "t27-mldsa87-der-short-tail.md"), "w", encoding="utf-8").write(
+    "Leaked body:\n" + wrap64(synth_pkcs8(4902)) + "\n"
+)
+# Public SPKI followed by headerless private DER (must not stop at first clean DER block)
+open(os.path.join(tmp, "t27-spki-then-priv.md"), "w", encoding="utf-8").write(
+    "Public key:\n" + wrap64(synth_spki(1210)) + "\n\nPrivate body:\n" + wrap64(synth_pkcs8(4902)) + "\n"
+)
+# Pure public SPKI keys (must exit 0 — zero false positives)
+open(os.path.join(tmp, "t27-spki-public-only.md"), "w", encoding="utf-8").write(
+    "ML-KEM-768 public SPKI:\n" + wrap64(synth_spki(1210)) + "\n\n"
+    "ML-DSA-87 public SPKI:\n" + wrap64(synth_spki(2620)) + "\n"
+)
+PY
+
+for name in mlkem768 mlkem1024 mldsa65 mldsa87; do
+  t27_out="${TMP_DIR}/t27-${name}-pem.out"
+  bash "${SENTINEL}" "${TMP_DIR}/t27-${name}-pem.md" >"${t27_out}" 2>&1
+  assert_exit "Test 27: ${name} PKCS#8 PEM exits 1" 1 "$?"
+  assert_grep "Test 27: ${name} PKCS#8 PEM reports pem_private_key" "matched pattern pem_private_key" "${t27_out}"
+done
+
+for name in mlkem768-hdr mldsa87-hdr; do
+  t27_out="${TMP_DIR}/t27-${name}.out"
+  bash "${SENTINEL}" "${TMP_DIR}/t27-${name}.md" >"${t27_out}" 2>&1
+  assert_exit "Test 27: ${name} hyphenated PQ PEM header exits 1" 1 "$?"
+  assert_grep "Test 27: ${name} hyphenated PQ PEM header reports pem_private_key" "matched pattern pem_private_key" "${t27_out}"
+done
+
+t27_cross="${TMP_DIR}/t27-cross-header-neg.out"
+bash "${SENTINEL}" "${TMP_DIR}/t27-cross-header-neg.md" >"${t27_cross}" 2>&1
+assert_exit "Test 27: cross-header PUBLIC KEY prose does not false-positive" 0 "$?"
+
+t27_redos_out="${TMP_DIR}/t27-redos-begin.out"
+t27_redos_rc=0
+timeout 2 bash "${SENTINEL}" "${TMP_DIR}/t27-redos-begin.md" >"${t27_redos_out}" 2>&1 || t27_redos_rc=$?
+assert_exit "Test 27: repeated BEGIN ReDoS probe exits 0 within 2s" 0 "${t27_redos_rc}"
+
+for name in mlkem768-der mldsa87-der-short-tail spki-then-priv; do
+  t27_out="${TMP_DIR}/t27-${name}.out"
+  bash "${SENTINEL}" "${TMP_DIR}/t27-${name}.md" >"${t27_out}" 2>&1
+  assert_exit "Test 27: ${name} headerless PQ PKCS#8 DER exits 1" 1 "$?"
+  assert_grep "Test 27: ${name} headerless PQ PKCS#8 DER reports pem_key_body" "matched pattern pem_key_body" "${t27_out}"
+done
+
+t27_pub="${TMP_DIR}/t27-spki-public-only.out"
+bash "${SENTINEL}" "${TMP_DIR}/t27-spki-public-only.md" >"${t27_pub}" 2>&1
+assert_exit "Test 27: synthesized ML-KEM-768 and ML-DSA-87 SPKI public keys exit 0" 0 "$?"
+
 echo "Total: ${PASS} pass, ${FAIL} fail"
 
 # ---------------------------------------------------------------------------
@@ -1426,7 +1534,7 @@ echo "Total: ${PASS} pass, ${FAIL} fail"
 # value from a green run and ratchet it UP when assertions are added — never down to make a
 # failure go away, which is how a floor becomes the thing it was built to prevent.
 # ---------------------------------------------------------------------------
-EXPECTED_MIN=103
+EXPECTED_MIN=124
 TOTAL_DISPATCHED=$(( PASS + FAIL ))
 if [[ "${TOTAL_DISPATCHED}" -lt "${EXPECTED_MIN}" ]]; then
   echo "FAIL: harness dispatched only ${TOTAL_DISPATCHED} assertions (expected >= ${EXPECTED_MIN}) — a vacuous run. Assertions were removed or the dispatch was neutered; a suite that asserts nothing exits 0 and reads as PASS." >&2

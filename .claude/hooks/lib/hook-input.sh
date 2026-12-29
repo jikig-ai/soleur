@@ -162,9 +162,9 @@ def fp: (try (if (.tool_input | has("file_path")) and (.tool_input.file_path != 
 #      aesthetic, not a widened hole.
 #
 # The obvious widening - require a non-empty tool_name - was checked against the
-# tree and REJECTED on evidence, not on scope discipline: grep-rewrite.sh line
-# 197 admits an EMPTY tool_name explicitly (its guard is "empty OR Bash"), i.e. a
-# production hook deliberately treats an absent tool_name as acceptable, and two
+# tree and REJECTED on evidence, not on scope discipline: the tool_name gate in
+# grep-rewrite.sh admits an EMPTY tool_name explicitly (its guard is "empty OR
+# Bash"), i.e. a production hook deliberately treats an absent tool_name as acceptable, and two
 # contract fixtures pass envelopes carrying no tool_name and expect rc 0. The
 # harness invariant such a widening would rest on does not hold here.
 # NB no apostrophes and no dollar signs in this block: it lives inside the jq

@@ -170,8 +170,21 @@ resource "github_repository_ruleset" "ci_required" {
         integration_id = var.actions_integration_id
       }
 
-      # #8203 adds `vendor-pin-required` (24th) — vendor-pin-verify.yml's
-      # always-run aggregator and the THIRD instance of the #5585
+      # #12971 — apply-rundevoo-infra.yml's always-run aggregator, the fourth
+      # instance of the #5585 pattern. Same shape as sentry-destroy-required:
+      # the full-root terraform plan is path-gated behind it, and required is
+      # what makes an unacknowledged destroy of the rundevoo.run zone (or a
+      # `forget` that silently unmanages it) unmergeable rather than merely
+      # visible. Bot-PR disposition is likewise sound-by-UNREACHABILITY
+      # (ALLOWED_PATHS ∩ infra/rundevoo-run/** = ∅); the tripwire comment
+      # lives in scripts/required-checks.txt.
+      required_check {
+        context        = "rundevoo-destroy-required"
+        integration_id = var.actions_integration_id
+      }
+
+      # #8203 adds `vendor-pin-required` (25th — the #12971 rundevoo gate took
+      # the 24th slot ahead of it) — vendor-pin-verify.yml's
       # always-run-aggregator pattern (ADR-032; sentry-destroy-required was
       # the second, #6589). The upstream-blob
       # verification (verify-upstream-blobs, the #8181 path+commit+blob
@@ -268,6 +281,14 @@ resource "github_repository_ruleset" "ci_required" {
     # in the same PR: merge-queue-cla-verify.sh enumerates every member PR
     # (head_ref names only the deepest), and the Guard-2 safety pin sanctions
     # {1,3} so a value-only 1->3 or 3->1 PR needs no guard edit.
+    # `grouping_strategy = "ALLGREEN"` (evaluated & pinned by #13851, CTO + CLO
+    # rulings, ADR-270 / ADR-032): GitHub merge limits do not combine `merge_group`
+    # builds, so `HEADGREEN` yields 0x throughput / 0% runner savings while build
+    # concurrency is 1, and at concurrency >= 2 it would let a deeper passing PR
+    # land a shallower PR whose own `parked-hold` or `kb-archive` gate failed
+    # (neither scripts/ci-parked-hold.sh nor scripts/ci-kb-archive-gate.sh's
+    # exempt-label check enumerates shallower entries). Guard-2 (`T-mq-1`) safety-pins
+    # `ALLGREEN` until both gates enumerate members and CTO/CLO re-approve.
     merge_queue {
       merge_method                      = "SQUASH"
       grouping_strategy                 = "ALLGREEN"

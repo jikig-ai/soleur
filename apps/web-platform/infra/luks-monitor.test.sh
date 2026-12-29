@@ -556,6 +556,14 @@ else
   no "the workflow's positive-control anchor [$wf_anchor] does NOT match the emitted verdict line — the workflow would fail closed on every run: ${MON_OUT:0:200}"
 fi
 
+# (y2) #13772 OK-line cipher/keysize anchor parity against workspaces-luks-verify.yml
+wf_cipher_anchor="$(grep -v '^[[:space:]]*#' "$VERIFY_WF" | grep -oE "grep -cE '\^\\\\\[luks-monitor\\\\\] OK: /mnt/data is LUKS-backed [^']+'" | sed -n '1p' | sed -E "s/^grep -cE '//; s/'$//")"
+if [ -n "$wf_cipher_anchor" ] && printf '%s\n' "$MON_OUT" | grep -cE "$wf_cipher_anchor" >/dev/null; then
+  ok "#13772 verify workflow OK-line cipher/keysize anchor matches emitted OK line (producer/consumer pinned)"
+else
+  no "#13772 workflow OK-line cipher/keysize anchor [$wf_cipher_anchor] does NOT match emitted OK line: ${MON_OUT:0:300}"
+fi
+
 # ===========================================================================
 # (t) #6808 — THE HEARTBEAT PUSH, both arms fatal.
 #
@@ -992,10 +1000,367 @@ kc_mut "the closed-set check removed (shared prd would be honoured)" 'prd_worksp
 kc_mut "the web config never selected (parse result ignored)" 'KEY_CONFIG="$_kc"' 'KEY_CONFIG="$KEY_CONFIG"' "$WEBFILE" "$KC_CFG_WEB" red
 kc_mut "HARMLESS: a trailing comment on the fallback line" 'KEY_CONFIG=prd_workspaces_luks' 'KEY_CONFIG=prd_workspaces_luks # harmless' "$WEBFILE" "$KC_CFG_WEB" green
 
+# ===========================================================================
+# (#13702) wl_probe_readyz 4-field worktree/transcript LUKS scraping,
+# per-attempt reset, Sentry tag emission, SOLEUR_WORKSPACES_READYZ surfacing,
+# and workspaces-cutover.sh failure parity (placed OUTSIDE /etc/default skip).
+# ===========================================================================
+WT_UNIT_DIR="$RUN_SCRATCH/wl-readyz-13702"
+assert_fixture_dir "$WT_UNIT_DIR"
+mkdir -p "$WT_UNIT_DIR/bin"
+cat > "$WT_UNIT_DIR/bin/docker" <<'STUB'
+#!/usr/bin/env bash
+[ "${1:-}" = exec ] && [ "${3:-}" = curl ] || exit 99
+if [ -n "${WL_TEST_SEQ_FILE:-}" ]; then
+  idx=0
+  [ -f "${WL_TEST_SEQ_FILE}.idx" ] && idx="$(cat "${WL_TEST_SEQ_FILE}.idx")"
+  idx=$((idx + 1))
+  printf '%s' "$idx" > "${WL_TEST_SEQ_FILE}.idx"
+  line="$(sed -n "${idx}p" "$WL_TEST_SEQ_FILE")"
+  code="${line%%|*}"
+  body="${line#*|}"
+  printf '%s\n%s' "$body" "$code"
+  exit 0
+fi
+printf '%s\n%s' "${WL_TEST_BODY:-}" "${WL_TEST_CODE:-200}"
+STUB
+cat > "$WT_UNIT_DIR/bin/sleep" <<'STUB'
+#!/usr/bin/env bash
+exit 0
+STUB
+chmod +x "$WT_UNIT_DIR"/bin/*
+
+# (13702-a) Direct wl_probe_readyz scraping on compact 503 JSON with worktrees_on_luks=false and transcripts_writable=false
+_wl13702_compact="$(
+  PATH="$WT_UNIT_DIR/bin:$PATH" \
+  WL_TEST_CODE=503 \
+  WL_TEST_BODY='{"ready":false,"checks":{"workspaces_writable":true,"workspaces_populated":true,"worktrees_on_luks":false,"worktrees_writable":true,"transcripts_on_luks":true,"transcripts_writable":false}}' \
+  WORKSPACES_CANARY_ATTEMPTS=1 WORKSPACES_CANARY_INTERVAL_S=0 \
+  EMIT="$EMIT" bash -c '
+    . "$EMIT"
+    rc=0; wl_probe_readyz "http://127.0.0.1:3000/internal/readyz" 2>/dev/null || rc=$?
+    printf "rc=%s reason=%s wr=%s pop=%s wt_luks=%s wt_wr=%s tr_luks=%s tr_wr=%s\n" \
+      "$rc" "$WL_READYZ_REASON" "$WL_READYZ_WRITABLE" "$WL_READYZ_POPULATED" \
+      "${WL_READYZ_WORKTREES_ON_LUKS:-unset}" "${WL_READYZ_WORKTREES_WRITABLE:-unset}" \
+      "${WL_READYZ_TRANSCRIPTS_ON_LUKS:-unset}" "${WL_READYZ_TRANSCRIPTS_WRITABLE:-unset}"
+  '
+)"
+if [ "$_wl13702_compact" = "rc=1 reason=readyz_not_ready wr=true pop=true wt_luks=false wt_wr=true tr_luks=true tr_wr=false" ]; then
+  ok "#13702 wl_probe_readyz scrapes all 4 worktree/transcript LUKS booleans from compact JSON"
+else
+  no "#13702 wl_probe_readyz compact scraping wrong: got '$_wl13702_compact'"
+fi
+
+# (13702-b) Direct wl_probe_readyz scraping on whitespace-spaced JSON with complementary polarity
+#           (kills the remaining worktrees_writable=false and transcripts_on_luks=false case-arm mutants)
+_wl13702_spaced="$(
+  PATH="$WT_UNIT_DIR/bin:$PATH" \
+  WL_TEST_CODE=503 \
+  WL_TEST_BODY='{ "ready": false, "checks": { "workspaces_writable": true, "workspaces_populated": true, "worktrees_on_luks": true, "worktrees_writable": false, "transcripts_on_luks": false, "transcripts_writable": true } }' \
+  WORKSPACES_CANARY_ATTEMPTS=1 WORKSPACES_CANARY_INTERVAL_S=0 \
+  EMIT="$EMIT" bash -c '
+    . "$EMIT"
+    rc=0; wl_probe_readyz "http://127.0.0.1:3000/internal/readyz" 2>/dev/null || rc=$?
+    printf "rc=%s reason=%s wr=%s pop=%s wt_luks=%s wt_wr=%s tr_luks=%s tr_wr=%s\n" \
+      "$rc" "$WL_READYZ_REASON" "$WL_READYZ_WRITABLE" "$WL_READYZ_POPULATED" \
+      "${WL_READYZ_WORKTREES_ON_LUKS:-unset}" "${WL_READYZ_WORKTREES_WRITABLE:-unset}" \
+      "${WL_READYZ_TRANSCRIPTS_ON_LUKS:-unset}" "${WL_READYZ_TRANSCRIPTS_WRITABLE:-unset}"
+  '
+)"
+if [ "$_wl13702_spaced" = "rc=1 reason=readyz_not_ready wr=true pop=true wt_luks=true wt_wr=false tr_luks=false tr_wr=true" ]; then
+  ok "#13702 wl_probe_readyz scrapes complementary 4-boolean polarity from whitespace-spaced JSON"
+else
+  no "#13702 wl_probe_readyz whitespace-spaced scraping wrong: got '$_wl13702_spaced'"
+fi
+
+# (13702-c) Pre-PR-3b readyz omitting the 4 new keys succeeds (rc=0) with all 4 vars defaulted to unknown
+_wl13702_pre="$(
+  PATH="$WT_UNIT_DIR/bin:$PATH" \
+  WL_TEST_CODE=200 \
+  WL_TEST_BODY='{"ready":true,"checks":{"workspaces_writable":true,"workspaces_populated":true}}' \
+  WORKSPACES_CANARY_ATTEMPTS=1 WORKSPACES_CANARY_INTERVAL_S=0 \
+  EMIT="$EMIT" bash -c '
+    . "$EMIT"
+    rc=0; wl_probe_readyz "http://127.0.0.1:3000/internal/readyz" 2>/dev/null || rc=$?
+    printf "rc=%s reason=%s wt_luks=%s wt_wr=%s tr_luks=%s tr_wr=%s\n" \
+      "$rc" "$WL_READYZ_REASON" \
+      "${WL_READYZ_WORKTREES_ON_LUKS:-unset}" "${WL_READYZ_WORKTREES_WRITABLE:-unset}" \
+      "${WL_READYZ_TRANSCRIPTS_ON_LUKS:-unset}" "${WL_READYZ_TRANSCRIPTS_WRITABLE:-unset}"
+  '
+)"
+if [ "$_wl13702_pre" = "rc=0 reason= wt_luks=unknown wt_wr=unknown tr_luks=unknown tr_wr=unknown" ]; then
+  ok "#13702 wl_probe_readyz pre-PR-3b body omits 4 keys -> rc=0 and all 4 vars stay unknown"
+else
+  no "#13702 wl_probe_readyz pre-PR-3b fallback wrong: got '$_wl13702_pre'"
+fi
+
+# (13702-d) Per-attempt reset: attempt 1 returns 502 with all 4 false (retryable), attempt 2 returns 000 -> all 4 reset to unknown
+printf '%s\n%s\n' \
+  '502|{"ready":false,"checks":{"workspaces_writable":false,"workspaces_populated":false,"worktrees_on_luks":false,"worktrees_writable":false,"transcripts_on_luks":false,"transcripts_writable":false}}' \
+  '000|' > "$WT_UNIT_DIR/seq.txt"
+rm -f "$WT_UNIT_DIR/seq.txt.idx"
+_wl13702_reset="$(
+  PATH="$WT_UNIT_DIR/bin:$PATH" \
+  WL_TEST_SEQ_FILE="$WT_UNIT_DIR/seq.txt" \
+  WORKSPACES_CANARY_ATTEMPTS=2 WORKSPACES_CANARY_INTERVAL_S=0 \
+  EMIT="$EMIT" bash -c '
+    . "$EMIT"
+    rc=0; wl_probe_readyz "http://127.0.0.1:3000/internal/readyz" 2>/dev/null || rc=$?
+    printf "rc=%s reason=%s wr=%s pop=%s wt_luks=%s wt_wr=%s tr_luks=%s tr_wr=%s\n" \
+      "$rc" "$WL_READYZ_REASON" "$WL_READYZ_WRITABLE" "$WL_READYZ_POPULATED" \
+      "${WL_READYZ_WORKTREES_ON_LUKS:-unset}" "${WL_READYZ_WORKTREES_WRITABLE:-unset}" \
+      "${WL_READYZ_TRANSCRIPTS_ON_LUKS:-unset}" "${WL_READYZ_TRANSCRIPTS_WRITABLE:-unset}"
+  '
+)"
+if [ "$_wl13702_reset" = "rc=1 reason=readyz_unreachable wr=unknown pop=unknown wt_luks=unknown wt_wr=unknown tr_luks=unknown tr_wr=unknown" ]; then
+  ok "#13702 wl_probe_readyz resets all 4 new WL_READYZ_* vars to unknown on every retry attempt (no cross-attempt bleed)"
+else
+  no "#13702 wl_probe_readyz per-attempt reset leaked stale booleans: got '$_wl13702_reset'"
+fi
+
+# (13702-e) End-to-end mon_run readyz_not_ready (worktrees_on_luks=false, /workspaces healthy):
+#           rc=3, FAIL log names all 4 readyz_* booleans, 0 heartbeats, Sentry JSON carries all 4 tags
+mon_prepare "$PROBE"; mkdir -p "$WSDIR/ws-a"; seed_count 1
+_sbody_13702="$MON_DIR/sentry-body-13702.json"
+mon_run LUKS_MONITOR_ASSERT_READYZ=1 \
+  MON_READYZ_CODE=503 \
+  MON_READYZ_BODY='{"ready":false,"checks":{"workspaces_writable":true,"workspaces_populated":true,"worktrees_on_luks":false,"worktrees_writable":true,"transcripts_on_luks":true,"transcripts_writable":false}}' \
+  MON_SENTRY_DSN="$EM_FAKE_DSN" \
+  MON_SENTRY_BODY_FILE="$_sbody_13702"
+if [ "$MON_RC" -eq 3 ] && [ "$(hbcnt)" -eq 0 ] \
+   && monOut 'FAIL (readyz_not_ready):' \
+   && monOut 'readyz_writable=true readyz_populated=true' \
+   && monOut 'readyz_worktrees_on_luks=false readyz_worktrees_writable=true readyz_transcripts_on_luks=true readyz_transcripts_writable=false'; then
+  ok "#13702 mon_run readyz_not_ready exits 3, pushes 0 heartbeats, and logs all 4 worktree/transcript LUKS booleans"
+else
+  no "#13702 mon_run readyz_not_ready wrong (rc=$MON_RC pushes=$(hbcnt)): ${MON_OUT:0:300}"
+fi
+if [ -s "$_sbody_13702" ] && jq -e '
+  .tags.feature == "workspaces-luks"
+  and .tags.op == "workspaces-luks-drift"
+  and .tags.reason == "readyz_not_ready"
+  and .tags.readyz_writable == "true"
+  and .tags.readyz_populated == "true"
+  and .tags.readyz_worktrees_on_luks == "false"
+  and .tags.readyz_worktrees_writable == "true"
+  and .tags.readyz_transcripts_on_luks == "true"
+  and .tags.readyz_transcripts_writable == "false"
+' "$_sbody_13702" >/dev/null 2>&1; then
+  ok "#13702 mon_run Sentry envelope JSON carries feature/op and all 4 scrubbed readyz_* worktree/transcript tags"
+else
+  no "#13702 mon_run Sentry envelope JSON missing or wrong: $(cat "$_sbody_13702" 2>/dev/null || echo '<absent>')"
+fi
+
+# (13702-f) End-to-end mon_run green run emits SOLEUR_WORKSPACES_READYZ with all 4 new booleans while preserving prefix anchor
+mon_prepare "$PROBE"; mkdir -p "$WSDIR/ws-a"; seed_count 1
+mon_run LUKS_MONITOR_ASSERT_READYZ=1 \
+  MON_READYZ_CODE=200 \
+  MON_READYZ_BODY='{"ready":true,"checks":{"workspaces_writable":true,"workspaces_populated":true,"worktrees_on_luks":true,"worktrees_writable":true,"transcripts_on_luks":true,"transcripts_writable":true}}'
+if [ "$MON_RC" -eq 0 ] \
+   && monOut '[luks-monitor] SOLEUR_WORKSPACES_READYZ ready=true writable=true populated=true ' \
+   && monOut 'worktrees_on_luks=true worktrees_writable=true transcripts_on_luks=true transcripts_writable=true'; then
+  ok "#13702 mon_run green SOLEUR_WORKSPACES_READYZ verdict line preserves anchor and surfaces all 4 worktree/transcript booleans"
+else
+  no "#13702 mon_run green SOLEUR_WORKSPACES_READYZ wrong (rc=$MON_RC): ${MON_OUT:0:300}"
+fi
+
+# (13702-g) Static pin (syntax-anchored): workspaces_luks_emit() body=printf template carries all 4 new readyz_* tags
+_missing_13702_tags=""
+for _t in readyz_worktrees_on_luks readyz_worktrees_writable readyz_transcripts_on_luks readyz_transcripts_writable; do
+  have '^[[:space:]]*body=\$\(printf.*'"\"$_t\":\"%s\"" "$EMIT" || _missing_13702_tags="$_missing_13702_tags $_t"
+done
+if [ -z "$_missing_13702_tags" ]; then
+  ok "#13702 workspaces-luks-emit.sh Sentry envelope printf template carries all 4 worktree/transcript readyz_* tags"
+else
+  no "#13702 workspaces-luks-emit.sh Sentry envelope printf template missing tag(s):$_missing_13702_tags"
+fi
+
+# (13702-h) Static pin (syntax-anchored on live die statement): workspaces-cutover.sh app_canary die line carries all 4 fields (CTO Ruling T2)
+if have '^[[:space:]]*die ".*populated=\$\{WL_READYZ_POPULATED\} worktrees_on_luks=\$\{WL_READYZ_WORKTREES_ON_LUKS:-unknown\} worktrees_writable=\$\{WL_READYZ_WORKTREES_WRITABLE:-unknown\} transcripts_on_luks=\$\{WL_READYZ_TRANSCRIPTS_ON_LUKS:-unknown\} transcripts_writable=\$\{WL_READYZ_TRANSCRIPTS_WRITABLE:-unknown\}' "$CUT"; then
+  ok "#13702 workspaces-cutover.sh app_canary live die statement surfaces all 4 WL_READYZ_* worktree/transcript fields"
+else
+  no "#13702 workspaces-cutover.sh app_canary live die statement missing 4 WL_READYZ_* worktree/transcript fields"
+fi
+
+# (13702-i) Behavioral pin: workspaces_luks_emit() defaults all 4 new readyz_* Sentry tags to "unknown" when WL_READYZ_* vars are unset
+mon_prepare "$PROBE"
+_sbody_13702_unk="$MON_DIR/sentry-body-13702-unk.json"
+env -u WL_READYZ_WORKTREES_ON_LUKS -u WL_READYZ_WORKTREES_WRITABLE -u WL_READYZ_TRANSCRIPTS_ON_LUKS -u WL_READYZ_TRANSCRIPTS_WRITABLE \
+  PATH="$MON_DIR/bin:$PATH" CALLS="$CALLS" MARKER_LOG="$MARKER_LOG" \
+  MON_SENTRY_DSN="$EM_FAKE_DSN" MON_SENTRY_BODY_FILE="$_sbody_13702_unk" \
+  WL_REASON=mapper_absent EMIT="$EMIT" \
+  bash -c '. "$EMIT"; workspaces_luks_emit' >/dev/null 2>&1 || true
+if [ -s "$_sbody_13702_unk" ] && jq -e '
+  .tags.readyz_worktrees_on_luks == "unknown"
+  and .tags.readyz_worktrees_writable == "unknown"
+  and .tags.readyz_transcripts_on_luks == "unknown"
+  and .tags.readyz_transcripts_writable == "unknown"
+' "$_sbody_13702_unk" >/dev/null 2>&1; then
+  ok "#13702 workspaces_luks_emit defaults all 4 readyz_* worktree/transcript Sentry tags to unknown when unset"
+else
+  no "#13702 workspaces_luks_emit unset default tags wrong: $(cat "$_sbody_13702_unk" 2>/dev/null || echo '<absent>')"
+fi
+
+# ===========================================================================
+# #13772 — Active LUKS cipher & keysize verification (cryptsetup status)
+# ===========================================================================
+
+# (13772-a) Healthy 512 bits (default stub) emits cipher=aes-xts-plain64 keysize=512 before boot_id=
+mon_prepare "$PROBE"
+mon_run
+if [ "$MON_RC" -eq 0 ] && monOut 'header=readable cipher=aes-xts-plain64 keysize=512 boot_id='; then
+  ok "#13772 healthy 512 bits emits cipher=aes-xts-plain64 keysize=512 before boot_id="
+else
+  no "#13772 healthy 512 bits OK line wrong (rc=$MON_RC): ${MON_OUT:0:300}"
+fi
+
+# (13772-b) Healthy 512 [bits] (cryptsetup 2.7+ bracket format) exits 0 and emits keysize=512
+mon_prepare "$PROBE"
+mon_run "MON_KEYSIZE=512 [bits]"
+if [ "$MON_RC" -eq 0 ] && monOut 'header=readable cipher=aes-xts-plain64 keysize=512 boot_id='; then
+  ok "#13772 healthy 512 [bits] bracket format exits 0 and emits keysize=512"
+else
+  no "#13772 512 [bits] format failed (rc=$MON_RC): ${MON_OUT:0:300}"
+fi
+
+# (13772-c) Wrong unit (512 bytes) -> rc=1, FAIL (cipher_unreadable), 0 heartbeats
+mon_prepare "$PROBE"
+mon_run "MON_KEYSIZE=512 bytes"
+if [ "$MON_RC" -eq 1 ] && [ "$(hbcnt)" -eq 0 ] && monOut 'FAIL (cipher_unreadable):'; then
+  ok "#13772 wrong keysize unit (512 bytes) fails closed as cipher_unreadable with 0 heartbeats"
+else
+  no "#13772 wrong keysize unit failed wrong (rc=$MON_RC pushes=$(hbcnt)): ${MON_OUT:0:300}"
+fi
+
+# (13772-d) Absent cipher line -> rc=1, FAIL (cipher_unreadable), 0 heartbeats
+mon_prepare "$PROBE"
+mon_run "MON_CIPHER="
+if [ "$MON_RC" -eq 1 ] && [ "$(hbcnt)" -eq 0 ] && monOut 'FAIL (cipher_unreadable):'; then
+  ok "#13772 absent cipher line fails closed as cipher_unreadable with 0 heartbeats"
+else
+  no "#13772 absent cipher line failed wrong (rc=$MON_RC pushes=$(hbcnt)): ${MON_OUT:0:300}"
+fi
+
+# (13772-e) Absent keysize line -> rc=1, FAIL (cipher_unreadable), 0 heartbeats
+mon_prepare "$PROBE"
+mon_run "MON_KEYSIZE="
+if [ "$MON_RC" -eq 1 ] && [ "$(hbcnt)" -eq 0 ] && monOut 'FAIL (cipher_unreadable):'; then
+  ok "#13772 absent keysize line fails closed as cipher_unreadable with 0 heartbeats"
+else
+  no "#13772 absent keysize line failed wrong (rc=$MON_RC pushes=$(hbcnt)): ${MON_OUT:0:300}"
+fi
+
+# (13772-f) Weak cipher (aes-cbc-essiv:sha256) -> rc=1, FAIL (cipher_weak), 0 heartbeats, Sentry JSON carries cipher+keysize tags
+mon_prepare "$PROBE"
+_sbody_13772="$MON_DIR/sentry-body-13772.json"
+mon_run "MON_CIPHER=aes-cbc-essiv:sha256" "MON_SENTRY_DSN=$EM_FAKE_DSN" "MON_SENTRY_BODY_FILE=$_sbody_13772"
+if [ "$MON_RC" -eq 1 ] && [ "$(hbcnt)" -eq 0 ] && monOut 'FAIL (cipher_weak):' && monOut 'cipher=aes-cbc-essiv:sha256 keysize=512'; then
+  ok "#13772 weak cipher fails closed as cipher_weak with 0 heartbeats and cipher/keysize log fields"
+else
+  no "#13772 weak cipher failed wrong (rc=$MON_RC pushes=$(hbcnt)): ${MON_OUT:0:300}"
+fi
+if [ -s "$_sbody_13772" ] && jq -e '
+  .tags.feature == "workspaces-luks"
+  and .tags.op == "workspaces-luks-drift"
+  and .tags.reason == "cipher_weak"
+  and .tags.cipher == "aes-cbc-essiv:sha256"
+  and .tags.keysize == "512"
+' "$_sbody_13772" >/dev/null 2>&1; then
+  ok "#13772 Sentry envelope JSON carries scrubbed cipher and keysize tags on cipher_weak"
+else
+  no "#13772 Sentry envelope JSON missing cipher/keysize tags: $(cat "$_sbody_13772" 2>/dev/null || echo '<absent>')"
+fi
+
+# (13772-g) Weak keysize (256 bits) -> rc=1, FAIL (cipher_weak), 0 heartbeats
+mon_prepare "$PROBE"
+mon_run "MON_KEYSIZE=256 bits"
+if [ "$MON_RC" -eq 1 ] && [ "$(hbcnt)" -eq 0 ] && monOut 'FAIL (cipher_weak):' && monOut 'cipher=aes-xts-plain64 keysize=256'; then
+  ok "#13772 weak keysize (256 bits) fails closed as cipher_weak with 0 heartbeats"
+else
+  no "#13772 weak keysize failed wrong (rc=$MON_RC pushes=$(hbcnt)): ${MON_OUT:0:300}"
+fi
+
+# (13772-h) Non-zero cryptsetup status exit (rc=4 with stdout) -> FAIL (cryptsetup_status_missing)
+mon_prepare "$PROBE"
+mon_run "MON_STATUS_RC=4" "MON_STATUS_OUT=workspaces is inactive."
+if [ "$MON_RC" -eq 1 ] && [ "$(hbcnt)" -eq 0 ] && monOut 'FAIL (cryptsetup_status_missing):'; then
+  ok "#13772 non-zero cryptsetup status exit with non-empty stdout still fails as cryptsetup_status_missing"
+else
+  no "#13772 non-zero cryptsetup status exit failed wrong (rc=$MON_RC): ${MON_OUT:0:300}"
+fi
+
+# (13772-i) P0-over-P1 precedence: weak cipher + device_not_luks -> emits device_not_luks (never masked by cipher_weak) while carrying cipher/keysize tags
+mon_prepare "$PROBE"
+mon_run "MON_CIPHER=aes-cbc-essiv:sha256" "MON_DEV_TYPE=ext4"
+if [ "$MON_RC" -eq 1 ] && [ "$(hbcnt)" -eq 0 ] && monOut 'FAIL (device_not_luks):' && monOut 'cipher=aes-cbc-essiv:sha256 keysize=512'; then
+  ok "#13772 P0 device_not_luks is never masked by P1 cipher_weak and still logs cipher/keysize"
+else
+  no "#13772 P0-over-P1 precedence broken (rc=$MON_RC): ${MON_OUT:0:300}"
+fi
+
+# (13772-j) Static & behavioral unset-default pins on workspaces-luks-emit.sh cipher/keysize Sentry tags
+_missing_13772_tags=""
+for _t in cipher keysize; do
+  have '^[[:space:]]*body=\$\(printf.*'"\"$_t\":\"%s\"" "$EMIT" || _missing_13772_tags="$_missing_13772_tags $_t"
+done
+if [ -z "$_missing_13772_tags" ]; then
+  ok "#13772 workspaces-luks-emit.sh Sentry envelope printf template carries cipher and keysize tags"
+else
+  no "#13772 workspaces-luks-emit.sh Sentry envelope printf template missing tag(s):$_missing_13772_tags"
+fi
+mon_prepare "$PROBE"
+_sbody_13772_unk="$MON_DIR/sentry-body-13772-unk.json"
+env -u WL_CIPHER -u WL_KEYSIZE \
+  PATH="$MON_DIR/bin:$PATH" CALLS="$CALLS" MARKER_LOG="$MARKER_LOG" \
+  MON_SENTRY_DSN="$EM_FAKE_DSN" MON_SENTRY_BODY_FILE="$_sbody_13772_unk" \
+  WL_REASON=mapper_absent EMIT="$EMIT" \
+  bash -c '. "$EMIT"; workspaces_luks_emit' >/dev/null 2>&1 || true
+if [ -s "$_sbody_13772_unk" ] && jq -e '.tags.cipher == "unknown" and .tags.keysize == "unknown"' "$_sbody_13772_unk" >/dev/null 2>&1; then
+  ok "#13772 workspaces_luks_emit defaults cipher and keysize Sentry tags to unknown when unset"
+else
+  no "#13772 workspaces_luks_emit unset cipher/keysize default wrong: $(cat "$_sbody_13772_unk" 2>/dev/null || echo '<absent>')"
+fi
+
+# (13772-k) Unscrubbed validation invariant: tainted cipher with trailing quote fails closed as cipher_weak while logging scrubbed value
+mon_prepare "$PROBE"
+mon_run 'MON_CIPHER=aes-xts-plain64"'
+if [ "$MON_RC" -eq 1 ] && [ "$(hbcnt)" -eq 0 ] && monOut 'FAIL (cipher_weak):' && monOut 'cipher=aes-xts-plain64 keysize=512'; then
+  ok "#13772 tainted cipher value fails unscrubbed validation as cipher_weak while logging scrubbed cipher=aes-xts-plain64"
+else
+  no "#13772 tainted cipher validation broken (rc=$MON_RC pushes=$(hbcnt)): ${MON_OUT:0:300}"
+fi
+
+# (13772-l) Step-6 precedence: P0 workspace_count_shortfall is never masked by Step-6b P1 cipher_weak
+mon_prepare "$PROBE"; mkdir -p "$WSDIR/ws-a"; seed_count 8
+mon_run LUKS_MONITOR_ASSERT_READYZ=1 "MON_CIPHER=aes-cbc-essiv:sha256"
+if [ "$MON_RC" -eq 3 ] && [ "$(hbcnt)" -eq 0 ] && monOut 'FAIL (workspace_count_shortfall):' && ! monOut 'FAIL (cipher_weak):'; then
+  ok "#13772 Step-6 P0 workspace_count_shortfall is never masked by Step-6b P1 cipher_weak"
+else
+  no "#13772 Step-6 over Step-6b precedence broken (rc=$MON_RC pushes=$(hbcnt)): ${MON_OUT:0:300}"
+fi
+
+# (13772-m) Provably weak cipher + unparseable keysize emits cipher_weak (never downgraded to cipher_unreadable)
+mon_prepare "$PROBE"
+mon_run "MON_CIPHER=aes-cbc-essiv:sha256" "MON_KEYSIZE=512 bytes"
+if [ "$MON_RC" -eq 1 ] && [ "$(hbcnt)" -eq 0 ] && monOut 'FAIL (cipher_weak):'; then
+  ok "#13772 provably weak cipher with unparseable keysize emits cipher_weak (not downgraded to cipher_unreadable)"
+else
+  no "#13772 weak-over-unreadable precedence broken (rc=$MON_RC pushes=$(hbcnt)): ${MON_OUT:0:300}"
+fi
+
+# (13772-n) cipher_unreadable logs scrubbed raw cryptsetup status cipher/keysize snippet (no-SSH diagnostic)
+mon_prepare "$PROBE"
+mon_run "MON_KEYSIZE=512 bytes"
+if [ "$MON_RC" -eq 1 ] && monOut 'cipher unreadable: raw=' && monOut 'keysize: 512 bytes'; then
+  ok "#13772 cipher_unreadable logs scrubbed raw cryptsetup status snippet before exiting"
+else
+  no "#13772 cipher_unreadable raw diagnostic snippet missing (rc=$MON_RC): ${MON_OUT:0:300}"
+fi
+
 # Anti-vacuity: an EXACT assertion count (deleting a block of cases, e.g. (t5)/(t6), must not leave the suite
 # green; adding one means moving the number). A host with a readable /etc/default/luks-monitor reports the
 # three emit-skip cases as one skip line, hence the adjustment.
-EXPECTED_PASSES=158
+EXPECTED_PASSES=185
 [ -r /etc/default/luks-monitor ] && EXPECTED_PASSES=$((EXPECTED_PASSES - 2))
 if [ "$passes" -ne "$EXPECTED_PASSES" ]; then no "count: ${passes} assertions passed, expected exactly ${EXPECTED_PASSES} — a block of cases was deleted or added without moving the number"; fi
 
@@ -1006,7 +1371,7 @@ echo "=== luks-monitor.test.sh: ${passes} passed, ${fails} failed ==="
 # counting. It reports through printf + exit 1, never through no() (ADR-193), and its bound is the
 # literal on the line directly above the `if`, so guard-vacuity-floor can mutation-test it. Raise it
 # when adding rows.
-LUKS_MONITOR_MIN_PASS=92
+LUKS_MONITOR_MIN_PASS=183
 if [ "$passes" -lt "$LUKS_MONITOR_MIN_PASS" ]; then
   printf '[FATAL] luks-monitor.test.sh: only %s assertions passed (floor %s) — a case was dropped, stopped dispatching, or its verdict was discarded\n' "$passes" "$LUKS_MONITOR_MIN_PASS" >&2
   exit 1

@@ -4,10 +4,11 @@ import { existsSync } from "fs";
 import { join } from "path";
 import { parseErrorPayload } from "@/server/git-auth";
 import {
+  resolveActiveWorkspace,
   resolveActiveWorkspacePath,
-  resolveCurrentWorkspaceId,
 } from "@/server/workspace-resolver";
 import { verifiedUserId } from "@/server/request-auth";
+import logger from "@/server/logger";
 
 /**
  * GET /api/repo/status
@@ -23,13 +24,26 @@ export async function GET(request: Request) {
 
   const serviceClient = createServiceClient();
 
-  // ADR-044 PR-2 (#5462): the repo-connection columns are AUTHORITATIVE on the
-  // ACTIVE `workspaces` row (not the caller's own `users` row, which goes
-  // stale for newly-connected users once the write relocated, and is wrong for a
-  // member viewing a shared/team workspace). Resolve the active workspace
-  // (claim → solo fallback, never a sibling) and read the repo cols there.
-  // `health_snapshot` is NOT relocated by ADR-044 — it stays on `users`.
-  const activeWorkspaceId = await resolveCurrentWorkspaceId(userId, serviceClient);
+  // ADR-044 / #14515: the repo-connection columns are authoritative on the
+  // ACTIVE `workspaces` row. Resolve via membership-verified
+  // `resolveActiveWorkspace` before querying `workspaces` with `serviceClient`
+  // (failing closed with 503 on transient `workspace_members` probe errors),
+  // and thread that single resolved id into `resolveActiveWorkspacePath` below.
+  // `health_snapshot` is user-scoped and stays on `users`.
+  const activeResolution = await resolveActiveWorkspace(userId, serviceClient);
+  if (!activeResolution.ok) {
+    return NextResponse.json(
+      { error: "Could not resolve your active workspace. Please retry." },
+      { status: 503 },
+    );
+  }
+  const activeWorkspaceId = activeResolution.workspaceId;
+  if (activeResolution.resetFromClaim) {
+    logger.info(
+      { userId, staleClaim: activeResolution.resetFromClaim },
+      "repo status: stale team claim reset to caller's solo workspace",
+    );
+  }
   const [wsRes, userRes] = await Promise.all([
     serviceClient
       .from("workspaces")
@@ -61,13 +75,14 @@ export async function GET(request: Request) {
     repoName = match?.[1] ?? null;
   }
 
-  // Additional details only available when workspace is ready. Resolve the
-  // active workspace path (#5005) rather than the stale own-row column.
+  // Additional details only available when workspace is ready. Thread the
+  // pre-resolved activeWorkspaceId so DB status and disk KB presence agree.
   let hasKnowledgeBase = false;
   if (status === "ready") {
     const workspacePath = await resolveActiveWorkspacePath(
       userId,
       serviceClient,
+      activeWorkspaceId,
     );
     hasKnowledgeBase = existsSync(join(workspacePath, "knowledge-base"));
   }

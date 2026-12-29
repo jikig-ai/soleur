@@ -15,167 +15,56 @@
  */
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
-const { log, mockWarn, mockReport, mockLogDecision } = vi.hoisted(() => ({
+const { log, mockWarn, mockReport, mockLogDecision, githubPost } = vi.hoisted(() => ({
   log: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
   mockWarn: vi.fn(),
   mockReport: vi.fn(),
   mockLogDecision: vi.fn(),
+  githubPost: vi.fn(),
 }));
 vi.mock("@/server/logger", () => ({ createChildLogger: () => log, default: log }));
+vi.mock("@/server/github-api", () => ({ githubApiPost: githubPost }));
 vi.mock("@/server/permission-log", () => ({ logPermissionDecision: mockLogDecision }));
 vi.mock("@/server/observability", () => ({ warnSilentFallback: mockWarn, reportSilentFallback: mockReport }));
 
 import { createCanUseTool, type CanUseToolContext, type StatusGuard } from "@/server/permission-callback";
-import { canonicalizeAction, computeActionHash, handlerArgsKey } from "@/server/approval/canonical";
-import { ExecutionGrants } from "@/server/approval/grants";
+import { ApprovalCanonicalError, canonicalizeAction, handlerArgsKey, WorkflowRefError } from "@/server/approval/canonical";
+import { resolveWorkflowRefCommit } from "@/server/workflow-ref";
+import { computeActionHash } from "@/server/approval/hash-key";
+import { APPROVAL_ABORTED_SPENT_DENY, ExecutionGrants } from "@/server/approval/grants";
 import { clearAllWaiters, wakeWaiter, waiterCount } from "@/server/approval/waiters";
 import {
   consumeApproval,
   getApprovalStatus,
   submitApprovalRequest,
   type ApprovalRpcClient,
-  type RpcResult,
 } from "@/server/approval/service";
-import { APPROVAL_REQUIRED_TOOLS } from "@/server/approval/tools";
+import { APPROVAL_TOOL_CALL_TOOLS } from "@/server/approval/tools";
 import {
   APPROVAL_ABORTED_DENY,
-  APPROVAL_ABORTED_SPENT_DENY,
+  APPROVAL_ABORTED_UNSAVED_DENY,
   APPROVAL_CONSUME_REJECTED_DENY,
   APPROVAL_EXPIRED_DENY,
   APPROVAL_INVALID_INPUT_DENY,
   APPROVAL_PENDING_DENY,
   APPROVAL_PRINCIPAL_CHANGED_DENY,
   APPROVAL_REJECTED_DENY,
+  APPROVAL_REPLY_TARGET_DENY,
   APPROVAL_TOO_MANY_PENDING_DENY,
   APPROVAL_UNAVAILABLE_DENY,
   consumeRejectedDeny,
   consumeRejectedIsUnusable,
 } from "@/server/approval/gate-flow";
 import type { ApprovalGateDeps } from "@/server/approval/gate-types";
+import { FakeDb } from "./fake-db";
 import { CONVERSATION_ID, OTHER_CONVERSATION_ID, SAMPLES, TOOLS, USER_ID, WORKSPACE_ID } from "./fixtures";
-
-// ---------------------------------------------------------------------------
-// An in-memory database with the migration-180 semantics the gate depends on.
-// ---------------------------------------------------------------------------
-
-interface Row {
-  id: string;
-  workspace_id: string;
-  conversation_id: string;
-  tool_name: string;
-  action_sha256: string;
-  status: "pending" | "approved" | "rejected" | "expired" | "consumed";
-  expires_at: number;
-  requested_by_user_id: string;
-}
-
-class FakeDb {
-  rows: Row[] = [];
-  seq = 0;
-  now = () => Date.now();
-  rpcLog: Array<{ fn: string; args: Record<string, unknown> }> = [];
-  /** Test switches. */
-  failCreate = false;
-  failRead = false;
-  failConsume: "throw" | "garbage" | null = null;
-  /** The pending cap the fake database reports (SQLSTATE AP429 conversation / AP430 workspace). */
-  cap: "AP429" | "AP430" | null = null;
-  /** Coalescing verdict returned by create. */
-  notify = true;
-
-  private id() {
-    this.seq += 1;
-    return `00000000-0000-4000-8000-${String(100 + this.seq).padStart(12, "0")}`;
-  }
-
-  decide(id: string, status: "approved" | "rejected") {
-    const r = this.rows.find((x) => x.id === id)!;
-    expect(r.status).toBe("pending");
-    r.status = status;
-    return r;
-  }
-
-  client: ApprovalRpcClient = {
-    rpc: async (fn, args = {}): Promise<RpcResult> => {
-      this.rpcLog.push({ fn, args });
-      if (fn === "create_approval_request") {
-        if (this.failCreate) return { data: null, error: { message: "db text that must never surface", code: "XX000" } };
-        if (this.cap) return { data: null, error: { message: "approval: too many pending requests", code: this.cap } };
-        const conv = args.p_conversation_id as string;
-        const hash = args.p_action_sha256 as string;
-        let row = this.rows.find((r) => r.conversation_id === conv && r.action_sha256 === hash && ["pending", "approved"].includes(r.status));
-        const created = !row;
-        if (!row) {
-          row = {
-            id: this.id(),
-            workspace_id: args.p_workspace_id as string,
-            conversation_id: conv,
-            tool_name: args.p_tool_name as string,
-            action_sha256: hash,
-            status: "pending",
-            expires_at: this.now() + 24 * 3600_000,
-            requested_by_user_id: args.p_requested_by as string,
-          };
-          this.rows.push(row);
-        }
-        const count = this.rows.filter((r) => r.conversation_id === conv && r.action_sha256 === hash).length;
-        return {
-          data: { approval: this.view(row), created, request_count: count, notify: created && this.notify, expires_at: new Date(row.expires_at).toISOString() },
-          error: null,
-        };
-      }
-      if (fn === "consume_approval") {
-        if (this.failConsume === "throw") throw new Error("socket hang up");
-        if (this.failConsume === "garbage") return { data: { consumed: "true" }, error: null };
-        const row = this.rows.find((r) => r.id === args.p_id);
-        if (!row) return { data: { consumed: false, reason: "not_found" }, error: null };
-        // The SQL predicate, conjunct by conjunct.
-        if (row.status === "consumed") return { data: { consumed: false, reason: "already_consumed" }, error: null };
-        if (row.status !== "approved") return { data: { consumed: false, reason: "not_approved" }, error: null };
-        if (row.expires_at <= this.now()) return { data: { consumed: false, reason: "expired" }, error: null };
-        if (row.action_sha256 !== args.p_hash) return { data: { consumed: false, reason: "hash_mismatch" }, error: null };
-        if (row.conversation_id !== args.p_conversation) return { data: { consumed: false, reason: "wrong_conversation" }, error: null };
-        row.status = "consumed";
-        return { data: { consumed: true }, error: null };
-      }
-      if (fn === "get_approval_status") {
-        if (this.failRead) return { data: null, error: { message: "boom", code: "XX000" } };
-        const row = this.rows.find((r) => r.id === args.p_id);
-        return { data: row ? this.view(row) : null, error: null };
-      }
-      throw new Error(`unexpected rpc ${fn}`);
-    },
-  };
-
-  private view(r: Row) {
-    return {
-      id: r.id,
-      workspace_id: r.workspace_id,
-      conversation_id: r.conversation_id,
-      requested_by_user_id: r.requested_by_user_id,
-      tool_name: r.tool_name,
-      action_sha256: r.action_sha256,
-      status: r.status,
-      expires_at: new Date(r.expires_at).toISOString(),
-      decided_at: null,
-      decided_by: null,
-      consumed_at: null,
-      expired_at: null,
-      revoked_at: null,
-      revoked_by: null,
-      unanswered_flagged_at: null,
-      created_at: new Date().toISOString(),
-      canonical_action: null,
-    };
-  }
-}
 
 // ---------------------------------------------------------------------------
 // Harness
 // ---------------------------------------------------------------------------
 
 const P = "mcp__soleur_platform__";
-const TOOL_NAMES: string[] = [...APPROVAL_REQUIRED_TOOLS];
+const TOOL_NAMES: string[] = [...APPROVAL_TOOL_CALL_TOOLS];
 
 type Frame = Record<string, unknown> & { type: string };
 
@@ -473,6 +362,9 @@ describe("flag on: decision inside the wait window", () => {
     const res = await h.call(TOOLS.emailSend, { ...sampleInput(TOOLS.emailSend), bcc: "attacker@example.test" });
     expect(res.behavior).toBe("deny");
     expect(res.message).toBe(APPROVAL_INVALID_INPUT_DENY);
+    expect(APPROVAL_INVALID_INPUT_DENY).toBe(
+      "The arguments for this action cannot be approved as given (a field is missing, invalid or not part of the action, or a text holds a character that cannot be saved: a null character or half of an emoji), so it was not performed. Correct only that and call this tool once more; never remove, shorten or invent a required disclosure. If it is refused again, stop and tell the user.",
+    );
     expect(h.approval.submit).not.toHaveBeenCalled();
     expect(h.db.rpcLog).toEqual([]);
   });
@@ -868,12 +760,14 @@ describe("the card is told whether the agent is still waiting (honest approved s
     expect(h.db.rows[0].status).toBe("pending");
   });
 
-  test("a rejected request sends no wait-state frame of its own (the decide path settles the card)", async () => {
+  // #14596: the decision can arrive over HTTP, where no other code tells the requester. Approve already ends in `consumed`.
+  test("a rejected request tells the requester once: status rejected, the agent no longer waits", async () => {
     const h = makeHarness({ deadlineMs: 2000 });
     const pending = h.call(TOOLS.createPr, sampleInput(TOOLS.createPr));
     await decideWhenCardArrives(h, "rejected");
-    await pending;
-    expect(statusFrames(h.frames)).toEqual([]);
+    expect((await pending).behavior).toBe("deny");
+    expect(statusFrames(h.frames)).toEqual([expect.objectContaining({ status: "rejected", agentWaiting: false })]);
+    expect(statusFrames(h.frames)[0]).not.toHaveProperty("outcome");
   });
 
   test("a consume that is rejected announces nothing as consumed", async () => {
@@ -983,7 +877,7 @@ describe("Guard 1: terminal outcomes and abort edges are denies, and the release
     });
     abort = () => h.controller.abort();
     const res = await h.call(TOOLS.emailSend, sampleInput(TOOLS.emailSend));
-    expect(res).toEqual({ behavior: "deny", message: APPROVAL_ABORTED_DENY });
+    expect(res).toEqual({ behavior: "deny", message: APPROVAL_ABORTED_UNSAVED_DENY });
     expect(h.approval.submit).not.toHaveBeenCalled();
     expect(h.db.rows).toEqual([]);
   });
@@ -1055,10 +949,124 @@ describe("the hash key is a fail-closed dependency", () => {
   });
 });
 
+describe("a reply target the model got wrong", () => {
+  test("is a warn-level invalid-input report with its own text, not a server fault, and creates nothing", async () => {
+    const h = makeHarness({ serverDerived: () => Promise.reject(new ApprovalCanonicalError("invalid_input")) });
+    const res = await h.call(TOOLS.emailReply, sampleInput(TOOLS.emailReply));
+    expect(res).toEqual({ behavior: "deny", message: APPROVAL_REPLY_TARGET_DENY });
+    expect(APPROVAL_REPLY_TARGET_DENY).toBe(
+      "The inbound email to reply to could not be used (the id is not valid, the item is not available to this user, or it has no sender address), so nothing was sent. Check the id once with email_triage_get. If it is not found, or the reply is refused again, stop and tell the user.",
+    );
+    expect(h.approval.submit).not.toHaveBeenCalled();
+    expect(mockLogDecision.mock.calls).toEqual([[expect.any(String), TOOLS.emailReply, "deny", "reply target not usable"]]);
+    expect(mockReport).not.toHaveBeenCalled();
+    const ops = mockWarn.mock.calls.filter((c) => (c[1] as { op?: string }).op === "approval-invalid-input");
+    expect(ops).toHaveLength(1);
+    expect((ops[0][1] as { extra: Record<string, unknown> }).extra).toEqual({
+      tool: TOOLS.emailReply,
+      conversationId: CONVERSATION_ID,
+      workspaceId: WORKSPACE_ID,
+      userId: USER_ID,
+      stage: "bind",
+    });
+  });
+
+  test("any other canonical error raised while binding stays a server fault", async () => {
+    const h = makeHarness({ serverDerived: () => Promise.reject(new ApprovalCanonicalError("invalid_server_derived")) });
+    const res = await h.call(TOOLS.emailReply, sampleInput(TOOLS.emailReply));
+    expect(res).toEqual({ behavior: "deny", message: APPROVAL_UNAVAILABLE_DENY });
+    expect(mockReport.mock.calls.map((c) => (c[1] as { op?: string }).op)).toEqual(["approval-bind-failed"]);
+  });
+});
+
+describe("a workflow start whose branch or tag gives no commit (#14595)", () => {
+  const tool = TOOLS.triggerWorkflow;
+  const NAME = "That is not a branch or tag name that can be used here. Nothing was started. If you passed a path that starts with refs/, heads/ or tags/, call once more with only the short name. Otherwise, ask the user for another branch or tag. A commit, or a tag that does not lead directly to a commit, does not work.";
+  const SHARED = "A branch and a tag share this name. Nothing was started. Ask the user to rename one or choose another.";
+  const GITHUB =
+    "GitHub could not be reached or did not give a usable answer. Nothing was started. Tell the user they can ask again in a few minutes. If it keeps failing, they should check the GitHub connection in Settings.";
+  const base = { tool, conversationId: CONVERSATION_ID, workspaceId: WORKSPACE_ID, userId: USER_ID };
+  const nothingAsked = (h: ReturnType<typeof makeHarness>) => {
+    expect(h.approval.submit).not.toHaveBeenCalled();
+    expect(h.frames).toEqual([]);
+    expect(h.grants.size()).toBe(0);
+  };
+
+  test.each([
+    ["ref_not_found", NAME],
+    ["ref_ambiguous", SHARED],
+  ] as const)("%s is the user's to correct: a warn report and its own text", async (code, message) => {
+    const h = makeHarness({ serverDerived: () => Promise.reject(new WorkflowRefError({ code })) });
+    expect(await h.call(tool, sampleInput(tool))).toEqual({ behavior: "deny", message });
+    nothingAsked(h);
+    expect(mockReport).not.toHaveBeenCalled();
+    const ops = mockWarn.mock.calls.filter((c) => (c[1] as { op?: string }).op === "approval-invalid-input");
+    expect(ops).toHaveLength(1);
+    expect((ops[0][1] as { extra: unknown }).extra).toEqual({ ...base, stage: "bind", code });
+  });
+
+  test.each([
+    [{ code: "no_installation" }, { code: "no_installation" }],
+    [{ code: "github_timeout" }, { code: "github_timeout" }],
+    [{ code: "github_failed", stage: "http", status: 502 }, { code: "github_failed", stage: "http", status: 502 }],
+    [{ code: "github_failed", stage: "graphql" }, { code: "github_failed", stage: "graphql" }],
+  ] as const)("%o is a server fault that says the user can ask again", async (failure, extra) => {
+    const h = makeHarness({ serverDerived: () => Promise.reject(new WorkflowRefError(failure)) });
+    expect(await h.call(tool, sampleInput(tool))).toEqual({ behavior: "deny", message: GITHUB });
+    nothingAsked(h);
+    expect(mockReport.mock.calls.map((c) => (c[1] as { op?: string }).op)).toEqual(["approval-bind-failed"]);
+    expect((mockReport.mock.calls[0][1] as { extra: unknown }).extra).toMatchObject({ ...base, ...extra });
+  });
+
+  test("a session that ended during the read gets the session-ended text and no fault report", async () => {
+    const ended = makeHarness({ serverDerived: () => Promise.reject(new WorkflowRefError({ code: "aborted" })) });
+    expect(await ended.call(tool, sampleInput(tool))).toEqual({ behavior: "deny", message: APPROVAL_ABORTED_UNSAVED_DENY });
+    const raced = makeHarness({
+      serverDerived: async () => {
+        raced.controller.abort();
+        throw new WorkflowRefError({ code: "github_timeout" });
+      },
+    });
+    expect(await raced.call(tool, sampleInput(tool))).toEqual({ behavior: "deny", message: APPROVAL_ABORTED_UNSAVED_DENY });
+    expect(mockReport).not.toHaveBeenCalled();
+    expect(mockWarn).not.toHaveBeenCalled();
+  });
+
+  test("the gate hands the resolver its session signal", async () => {
+    let seen: AbortSignal | undefined;
+    const h = makeHarness({
+      serverDerived: async (_t, _s, signal) => {
+        seen = signal;
+        throw new WorkflowRefError({ code: "ref_not_found" });
+      },
+    });
+    await h.call(tool, sampleInput(tool));
+    expect(seen?.aborted).toBe(false);
+    h.controller.abort();
+    expect(seen?.aborted).toBe(true);
+  });
+
+  test("with GitHub silent, the real resolver ends at its deadline: no request, no card, no slot held", async () => {
+    githubPost.mockReturnValue(new Promise(() => {}));
+    const h = makeHarness({
+      serverDerived: async (_t, snapshot, signal) => ({
+        repo: "example-org/example-repo",
+        headSha: await resolveWorkflowRefCommit({ installationId: 1, owner: "example-org", repo: "example-repo", ref: snapshot.ref, signal, deadlineMs: 20 }),
+      }),
+    });
+    expect(await h.call(tool, sampleInput(tool))).toEqual({ behavior: "deny", message: GITHUB });
+    expect(githubPost).toHaveBeenCalledTimes(1);
+    nothingAsked(h);
+    // More calls than the session has slots: a leaked slot would turn a later one into the session-full text.
+    for (let i = 0; i < 12; i++) expect((await h.call(tool, sampleInput(tool))).message).toBe(GITHUB);
+  });
+});
+
 describe("pending caps", () => {
   test.each([
     ["AP429", "conversation"],
     ["AP430", "workspace"],
+    ["AP432", "requester"],
   ] as const)("%s -> static too-many-pending deny, a capReached op with the scope, no card, no wait, no hold", async (code, scope) => {
     const db = new FakeDb();
     db.cap = code;
@@ -1073,7 +1081,9 @@ describe("pending caps", () => {
     expect((ops[0][1] as { extra: Record<string, unknown> }).extra.scope).toBe(scope);
     // Not the generic create failure.
     expect(mockReport.mock.calls.some((c) => (c[1] as { op?: string }).op === "approval-create-failed")).toBe(false);
-    expect(APPROVAL_TOO_MANY_PENDING_DENY).toMatch(/answer or decline the pending requests first/);
+    expect(APPROVAL_TOO_MANY_PENDING_DENY).toBe(
+      "Too many approval requests are already waiting for a workspace Owner, so this one was not saved and the action was not performed. Do not retry on your own. Tell the user that a workspace Owner must approve or decline waiting requests in the inbox, or wait for them to expire (within 24 hours), then ask how they want to proceed.",
+    );
   });
 });
 
@@ -1209,6 +1219,21 @@ describe("silent paths are now observable", () => {
     expect((timeout![1] as { extra: { readErrors: number } }).extra.readErrors).toBe(n);
   });
 
+  test("read errors before a decision are reported too, once with the count", async () => {
+    const db = new FakeDb();
+    db.failRead = true;
+    const h = makeHarness({ db, deadlineMs: 2000 });
+    const pending = h.call(TOOLS.emailSend, sampleInput(TOOLS.emailSend));
+    await vi.waitFor(() => expect(requestFrame(h.frames)).toBeTruthy());
+    await new Promise((r) => setTimeout(r, 20));
+    db.failRead = false;
+    await decideWhenCardArrives(h, "approved");
+    expect((await pending).behavior).toBe("allow");
+    const ops = mockWarn.mock.calls.filter((c) => (c[1] as { op?: string }).op === "approval-wait-read-failed");
+    expect(ops).toHaveLength(1);
+    expect((ops[0][1] as { extra: { readErrors: number } }).extra.readErrors).toBeGreaterThan(0);
+  });
+
   test("a clean wait reports no read-failure op", async () => {
     const h = makeHarness({ deadlineMs: 2000 });
     const pending = h.call(TOOLS.emailSend, sampleInput(TOOLS.emailSend));
@@ -1220,8 +1245,6 @@ describe("silent paths are now observable", () => {
 
 describe("R1: the execution grant is written right before allow(), on both allow paths, and never on a deny", () => {
   const input = () => sampleInput(TOOLS.pushBranch);
-  const key = () => handlerArgsKey(TOOLS.pushBranch, input());
-  const headSha = SAMPLES[TOOLS.pushBranch].server.headSha as string;
 
   test("the flag turning on marks the session enforcing; a flag-off call leaves it untouched", async () => {
     const off = makeHarness({ enabled: false });
@@ -1234,24 +1257,32 @@ describe("R1: the execution grant is written right before allow(), on both allow
     expect(on.grants.enforcing).toBe(true);
   });
 
-  test("live approved path: the grant carries the approved headSha and workspace, keyed by the handler args, and is in place when allow() runs", async () => {
-    const h = makeHarness({ deadlineMs: 2000 });
-    const pending = h.call(TOOLS.pushBranch, input());
-    await decideWhenCardArrives(h, "approved");
-    const res = await pending;
-    expect(res.behavior).toBe("allow");
-    expect(h.grants.take(TOOLS.pushBranch, key())).toEqual({ workspaceId: WORKSPACE_ID, headSha });
-    expect(h.grants.take(TOOLS.pushBranch, key())).toBeNull(); // one-shot
-  });
+  // Both commit-bound tools: a grant that loses the commit makes the workflow handler refuse every approved start (#14595).
+  describe.each([["push", TOOLS.pushBranch], ["workflow start", TOOLS.triggerWorkflow]] as const)("%s", (_label, tool) => {
+    const args = () => sampleInput(tool);
+    const argsKey = () => handlerArgsKey(tool, args());
+    const approvedSha = SAMPLES[tool].server.headSha as string;
 
-  test("released (re-proposal) path: the same grant is written", async () => {
-    const db = new FakeDb();
-    const h1 = makeHarness({ db, deadlineMs: 40 });
-    await h1.call(TOOLS.pushBranch, input());
-    db.decide(db.rows[0].id, "approved");
-    const h2 = makeHarness({ db, deadlineMs: 5000 });
-    expect((await h2.call(TOOLS.pushBranch, input())).behavior).toBe("allow");
-    expect(h2.grants.take(TOOLS.pushBranch, key())).toEqual({ workspaceId: WORKSPACE_ID, headSha });
+    test("live approved path: the grant carries the approved headSha and workspace, keyed by the handler args, and is in place when allow() runs", async () => {
+      expect(approvedSha).toMatch(/^[0-9a-f]{40}$/);
+      const h = makeHarness({ deadlineMs: 2000 });
+      const pending = h.call(tool, args());
+      await decideWhenCardArrives(h, "approved");
+      const res = await pending;
+      expect(res.behavior).toBe("allow");
+      expect(h.grants.take(tool, argsKey())).toEqual({ workspaceId: WORKSPACE_ID, headSha: approvedSha });
+      expect(h.grants.take(tool, argsKey())).toBeNull(); // one-shot
+    });
+
+    test("released (re-proposal) path: the same grant is written", async () => {
+      const db = new FakeDb();
+      const h1 = makeHarness({ db, deadlineMs: 40 });
+      await h1.call(tool, args());
+      db.decide(db.rows[0].id, "approved");
+      const h2 = makeHarness({ db, deadlineMs: 5000 });
+      expect((await h2.call(tool, args())).behavior).toBe("allow");
+      expect(h2.grants.take(tool, argsKey())).toEqual({ workspaceId: WORKSPACE_ID, headSha: approvedSha });
+    });
   });
 
   test("a tool without a server-derived commit gets a grant with only the workspace", async () => {
@@ -1463,6 +1494,12 @@ describe("a consume that does not release stops the card claiming the agent is c
 
   test("the byte-identical-arguments text names the server-derived commit for a push", () => {
     expect(APPROVAL_CONSUME_REJECTED_DENY).toMatch(/commit the server derives from the workspace HEAD/);
+    expect(APPROVAL_CONSUME_REJECTED_DENY).toContain(
+      "for a push also the commit the server derives from the workspace HEAD, and for a workflow start the commit the branch or tag points to",
+    );
+    expect(APPROVAL_PENDING_DENY).toContain(
+      "For a workflow start, the approval also covers the commit the branch or tag points to. If that changes, a new request is needed.",
+    );
   });
 });
 

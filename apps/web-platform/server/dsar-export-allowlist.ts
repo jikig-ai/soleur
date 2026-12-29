@@ -376,6 +376,25 @@ export const DSAR_TABLE_ALLOWLIST: Readonly<Record<string, DsarTableSpec>> = {
   // (contact_id, user_id) ON DELETE CASCADE (swept with the contact).
   beta_contact_access_log: { ownerField: "user_id", article: "15" },
 
+  // Credential broker PR-3c (#11637, migration 202, PA-43, AC-C1 / AC-L10) —
+  // internal State-B Jikigai personnel list and per-(member, workspace) B-11
+  // prior-information notice record store (Art. 6(1)(f) GDPR). Both tables
+  // grant SELECT ONLY to service_role so the DSAR worker reads them cleanly
+  // without breaking exports for non-personnel users (0 rows). Art. 15 ACCESS
+  // only (controller-maintained eligibility and compliance notice records, not
+  // Art. 20 user-provided portable content). Art. 17 erasure runs explicitly
+  // via erase_credential_broker_b1_b11_user (account-delete.ts step 5.17) plus
+  // ON DELETE CASCADE from public.users.
+  credential_broker_b1_personnel: { ownerField: "user_id", article: "15" },
+  credential_broker_b11_notices: { ownerField: "user_id", article: "15" },
+
+  // Hosted OpenCode credential lifecycle (migration 207, #14404, CTO T44):
+  // Sole OpenRouter credential version store (zero public.api_keys projection).
+  // service_role holds column-level SELECT ONLY on the 20 non-ciphertext metadata
+  // columns; encrypted_key, iv, and auth_tag are never selectable via PostgREST.
+  // Art. 15 ACCESS only; Art. 17 anonymisation runs via
+  // anonymise_opencode_credential_lifecycle (account-delete.ts) preserving ARCH-06 tombstones.
+  api_key_versions: { ownerField: "credential_owner_user_id", article: "15" },
 };
 
 /**
@@ -658,6 +677,79 @@ export const DSAR_TABLE_EXCLUSIONS: Readonly<Record<string, string>> = {
     "access is answered through legal@jikigai.com, and the matching ack rows can be produced " +
     "on request with the legal_acceptance rows (procedure: the DSAR and notice note, " +
     "Addendum 2026-11-06).",
+  // #11637 PR-3c (migration 202, PA-43, AC-C1 / AC-L10): internal-test B-1 workspace & repository
+  // allowlist. Holds (workspace_id, allowed_repositories, added_at) with no user_id column and zero
+  // api-role table privileges (service_role RPC-only). Solo memberless workspace rows are cleaned up
+  // by erase_credential_broker_b1_b11_user (account-delete.ts step 5.17) plus ON DELETE CASCADE.
+  credential_broker_b1_workspaces:
+    "Migration 202 internal-test B-1 workspace and Jikigai-owned repository allowlist " +
+    "(#11637 PR-3c, PA-43, Art. 6(1)(f)). Keyed solely on workspace_id with no user_id " +
+    "column and zero table privileges for any api role (service_role RPC-only); " +
+    "personal-data stores credential_broker_b1_personnel and credential_broker_b11_notices " +
+    "are exported in DSAR_TABLE_ALLOWLIST under Art. 15. Art. 17 cleans memberless solo " +
+    "workspace rows via erase_credential_broker_b1_b11_user (account-delete.ts step 5.17) " +
+    "plus ON DELETE CASCADE from public.workspaces.",
+
+  // #14404 Stage-2 PR C (migrations 207-211, dark behind feature flag; zero customer rows):
+  // RPC-only tables with zero api-role table privileges (matching approval_request / legal_acceptance).
+  api_key_leases:
+    "Migration 207 (#14404) dark-at-merge RPC-only metadata-only credential lease ledger " +
+    "(zero api-role table privileges; empty while flag-off). Art. 17 anonymises actor_user_id " +
+    "and revokes open leases via anonymise_opencode_credential_lifecycle (account-delete.ts); " +
+    "manual Art. 15 access via legal@jikigai.com until PR D enablement.",
+  api_key_lifecycle_events:
+    "Migration 207 (#14404) dark-at-merge RPC-only WORM credential lifecycle audit log " +
+    "(zero api-role table privileges; empty while flag-off). Art. 17 nulls actor_user_id " +
+    "under WORM carve-out via anonymise_opencode_credential_lifecycle (account-delete.ts); " +
+    "manual Art. 15 access via legal@jikigai.com until PR D enablement.",
+  opencode_residency_policies:
+    "Migration 208 (#14404) dark-at-merge RPC-only workspace residency policy store " +
+    "(zero api-role table privileges; empty while flag-off). Art. 17 nulls updated_by via " +
+    "anonymise_opencode_residency_policy (account-delete.ts); manual Art. 15 via legal@jikigai.com.",
+  opencode_residency_events:
+    "Migration 208 (#14404) dark-at-merge RPC-only WORM residency audit log " +
+    "(zero api-role table privileges; empty while flag-off). Art. 17 nulls actor_user_id " +
+    "under WORM carve-out via anonymise_opencode_residency_policy (account-delete.ts).",
+  customer_authorization_grants:
+    "Migration 209 (#14404) dark-at-merge RPC-only customer authorization grant store " +
+    "(zero api-role table privileges; empty while flag-off). Art. 17 withdraws active grants " +
+    "and nulls actor_user_id via anonymise_opencode_customer_authorization (account-delete.ts); " +
+    "manual Art. 15 via legal@jikigai.com until PR D promotion.",
+  customer_authorization_events:
+    "Migration 209 (#14404) dark-at-merge RPC-only WORM hash-chained authorization events " +
+    "(zero api-role table privileges; empty while flag-off). Art. 17 nulls actor_user_id " +
+    "under WORM carve-out via anonymise_opencode_customer_authorization (account-delete.ts).",
+  customer_authorization_receipts:
+    "Migration 209 (#14404) dark-at-merge RPC-only WORM customer authorization receipts " +
+    "(zero api-role table privileges; empty while flag-off). Art. 17 nulls actor_user_id " +
+    "under WORM carve-out via anonymise_opencode_customer_authorization (account-delete.ts).",
+  opencode_budget_policies:
+    "Migration 211 (#14404) dark-at-merge RPC-only workspace USD budget policy store " +
+    "(zero api-role table privileges; empty while flag-off). Art. 17 nulls updated_by via " +
+    "anonymise_opencode_cap_ledger (account-delete.ts); manual Art. 15 via legal@jikigai.com.",
+  opencode_cap_reservations:
+    "Migration 211 (#14404) dark-at-merge RPC-only atomic cap reservation ledger " +
+    "(zero api-role table privileges; empty while flag-off). Art. 17 nulls actor_user_id via " +
+    "anonymise_opencode_cap_ledger (account-delete.ts); manual Art. 15 via legal@jikigai.com.",
+  opencode_cap_events:
+    "Migration 211 (#14404) dark-at-merge RPC-only WORM cap transition audit log " +
+    "(zero api-role table privileges; empty while flag-off). Art. 17 nulls actor_user_id " +
+    "under WORM carve-out via anonymise_opencode_cap_ledger (account-delete.ts).",
+  opencode_usage_events:
+    "Migration 211 (#14404) dark-at-merge RPC-only WORM financial usage event store " +
+    "(zero api-role table privileges; empty while flag-off). Art. 17 nulls actor_user_id " +
+    "under WORM carve-out via anonymise_opencode_all_with_legal_hold_guard (account-delete.ts); " +
+    "manual Art. 15 via legal@jikigai.com until PR D promotion.",
+  opencode_offboarding_states:
+    "Migration 212 (#14404 Stage-2.5b / W38) dark-at-merge RPC-only workspace offboarding " +
+    "state and Art. 17(3)(e) legal-hold store (zero api-role table privileges; empty while flag-off). " +
+    "Art. 17 checks active legal hold at step 1.1 and nulls requested_by_user_id via " +
+    "anonymise_opencode_all_with_legal_hold_guard (account-delete.ts); manual Art. 15 via legal@jikigai.com.",
+  opencode_offboarding_events:
+    "Migration 212 (#14404 Stage-2.5b / W38) dark-at-merge RPC-only WORM offboarding audit log " +
+    "(zero api-role table privileges; empty while flag-off). Art. 17 nulls actor_user_id under " +
+    "WORM carve-out via anonymise_opencode_all_with_legal_hold_guard (account-delete.ts); " +
+    "manual Art. 15 via legal@jikigai.com.",
 };
 
 /**

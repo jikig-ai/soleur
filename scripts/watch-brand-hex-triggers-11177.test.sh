@@ -126,6 +126,8 @@ printf 'const h = "<td style=\\"color: %s\\">";\n' "$PAL_HEX" > "$TPL/apps/web-p
 printf '#!/usr/bin/env bash\necho session\n' > "$TPL/plugins/soleur/hooks/session.sh"
 printf 'notes\n' > "$TPL/docs/readme.md"
 git init -q -b main "$TPL" || fatal "template git init failed"
+# A commit starts detached maintenance, whose lock file in .git/objects would change the object count.
+git -C "$TPL" config maintenance.auto false && git -C "$TPL" config gc.auto 0 || fatal "template config failed"
 git -C "$TPL" add -A || fatal "template add failed"
 GIT_AUTHOR_DATE="@$BASE_T0 +0000" GIT_COMMITTER_DATE="@$BASE_T0 +0000" \
   git -C "$TPL" -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -q -m base || fatal "template commit failed"

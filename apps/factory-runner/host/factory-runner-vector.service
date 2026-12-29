@@ -1,0 +1,38 @@
+[Unit]
+# ADR-352 D12: ship the runner host's journald to the Better Stack source
+# soleur-factory-runner-stg. Requires phase 1 (the ingest token file). No SyslogIdentifier=:
+# Vector's own lines keep the `vector` identifier, which its journald source does not include,
+# so a Vector fault is never fed back into Vector; a dead Vector is caught by the logs absence
+# alert on runner_heartbeat (plan Observability, F15).
+Description=factory-runner Vector log shipper (ADR-352 D12)
+Requires=factory-runner-secrets-base.service
+Wants=network-online.target
+After=network-online.target factory-runner-secrets-base.service factory-runner-nftables.service
+
+[Service]
+Type=simple
+User=vector
+Group=vector
+SupplementaryGroups=systemd-journal
+EnvironmentFile=/etc/factory-runner/host.env
+EnvironmentFile=/run/factory-runner/vector.secrets
+ExecStartPre=/usr/local/bin/vector validate --no-environment /etc/factory-runner/vector.toml
+ExecStart=/usr/local/bin/vector --config /etc/factory-runner/vector.toml
+StateDirectory=vector
+Restart=always
+RestartSec=10
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+IPAddressDeny=169.254.169.254/32
+InaccessiblePaths=-/var/lib/cloud -/run/cloud-init
+LockPersonality=yes
+RestrictSUIDSGID=yes
+LimitCORE=0

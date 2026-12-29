@@ -1078,6 +1078,11 @@ recorded here. (B) Mirror issue #12242 closed itself at 2026-11-07T12:02Z ("inci
 Better Stack's open list"), with no hand close and no Better Stack write. The probe's transport extraction remains
 #12271.
 
+**Update 2026-11-30 (#12878).** The "keeps posting 'Still open' every 15 minutes" clause of bullet B no longer holds: the
+mirror writes nothing to an issue that already mirrors an open incident (ADR-298, amendment under Decision 1). The rest
+of B stands: an incident the vendor keeps open keeps its issue open, and closing that issue by hand files a fresh P1 at
+the next run.
+
 **Decode ladder:**
 
 1. Find WHICH host went quiet — the row count is fleet-wide but each row carries
@@ -1160,3 +1165,14 @@ is the repair).
    scope-poisoned shape shows the same symptom from the inside): the hang is
    Squid-side — auth helper, `dst` ACL, or the gw's own egress via the
    host's NAT.
+
+## Fresh-host post-container negative probe timing discrimination (T47c / #14404)
+
+`apps/web-platform/infra/cron-egress-enforce-probe.sh` captures `-w '%{time_namelookup}:%{time_connect}'` on the negative (`https://example.com`) container probe so a slow upstream server cannot disguise an inert firewall as a `curl` timeout (`rc=28`):
+
+| Observed verdict | Meaning | Action |
+|---|---|---|
+| `rc=0` or (`rc=28` with `time_connect > 0`) | `PROBE_RESULT=negative_fail` — TCP handshake succeeded before timeout; firewall ruleset is INERT | Host powers off fail-closed; inspect `cron-egress-firewall.service` and `DOCKER-USER` jump before retry |
+| `rc=28` with `time_namelookup == 0` | `PROBE_RESULT=negative_inconclusive` — DNS resolution timed out before TCP SYN; DROP not proven | Host powers off fail-closed; check host/container DNS resolver health |
+| `rc != 0` and `rc != 28` (`6`/`7`/`125`/malformed timing) | `PROBE_RESULT=negative_inconclusive` — DNS/refused/docker-exec/parse failure; DROP not proven | Host powers off fail-closed; inspect container runtime and resolver state |
+| `rc=28` with `time_namelookup > 0` and `time_connect == 0` | `egress-probe-negative-ok` — DNS resolved and TCP SYN was silently dropped by nftables | Healthy pass |

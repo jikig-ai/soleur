@@ -3,7 +3,6 @@ import { mkdtemp, readdir, readFile, rm, stat, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { DSAR_TABLE_ALLOWLIST } from "../server/dsar-export-allowlist";
 
 const { listAttachments, enumerateCoUploaderAttachments, readSnapshot } = vi.hoisted(() => ({
   listAttachments: vi.fn().mockResolvedValue({ data: [], error: null }),
@@ -41,6 +40,10 @@ import {
   startDsarExportReaper,
   startDsarNoticeExportWorker,
 } from "../server/dsar-export";
+import {
+  DSAR_TABLE_ALLOWLIST,
+  DSAR_TABLE_EXCLUSIONS,
+} from "../server/dsar-export-allowlist";
 
 describe("DSAR notice export worker", () => {
   const claim = { id: randomUUID(), user_id: randomUUID(), owner_session_id: randomUUID() };
@@ -142,7 +145,7 @@ describe("Codex history acknowledgment portability", () => {
         spec: DSAR_TABLE_ALLOWLIST.codex_history_transfer_acknowledgments,
         rows: [{ member_user_id: subject, conversation_id: "synthetic-conversation", acknowledged_at: "2026-01-01T00:00:00Z" }],
       }],
-      null, Buffer.alloc(32, 1), new AbortController().signal,
+      { source: "none", roots: [], aliases: [] }, Buffer.alloc(32, 1), new AbortController().signal,
     );
     try {
       expect(listAttachments).toHaveBeenCalledWith(subject, { limit: 1000 });
@@ -173,7 +176,7 @@ describe("request-time Codex notice snapshot", () => {
 
   it("isolates concurrent local archives for the same job", async () => {
     const build = () => buildArchiveToDisk(
-      claim.jobId, claim.userId, [], null, Buffer.alloc(32), signal,
+      claim.jobId, claim.userId, [], { source: "none", roots: [], aliases: [] }, Buffer.alloc(32), signal,
     );
     const [first, second] = await Promise.all([build(), build()]);
     try {
@@ -197,7 +200,7 @@ describe("request-time Codex notice snapshot", () => {
     });
     try {
       await expect(buildArchiveToDisk(
-        claim.jobId, claim.userId, [], null, Buffer.alloc(32), signal,
+        claim.jobId, claim.userId, [], { source: "none", roots: [], aliases: [] }, Buffer.alloc(32), signal,
       )).rejects.toThrow("Synthetic assembly failure");
       expect(await readdir(archiveDir)).toEqual([]);
     } finally {
@@ -406,5 +409,24 @@ describe("dsarStringify (AC23 serialization conventions)", () => {
     const a = dsarStringify(fixture);
     const b = dsarStringify(fixture);
     expect(a).toBe(b);
+  });
+});
+
+describe("Credential broker PR-3c DSAR allowlist classification (AC-C1, AC-L10)", () => {
+  it("allowlists credential_broker_b1_personnel and credential_broker_b11_notices under Art. 15 only", () => {
+    expect(DSAR_TABLE_ALLOWLIST.credential_broker_b1_personnel).toEqual({
+      ownerField: "user_id",
+      article: "15",
+    });
+    expect(DSAR_TABLE_ALLOWLIST.credential_broker_b11_notices).toEqual({
+      ownerField: "user_id",
+      article: "15",
+    });
+  });
+
+  it("excludes credential_broker_b1_workspaces with a documented rationale", () => {
+    expect(DSAR_TABLE_ALLOWLIST.credential_broker_b1_workspaces).toBeUndefined();
+    expect(typeof DSAR_TABLE_EXCLUSIONS.credential_broker_b1_workspaces).toBe("string");
+    expect(DSAR_TABLE_EXCLUSIONS.credential_broker_b1_workspaces.trim().length).toBeGreaterThan(20);
   });
 });

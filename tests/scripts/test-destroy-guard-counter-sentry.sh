@@ -44,7 +44,7 @@ COUNTS="$REPO_ROOT/scripts/sentry-destroy-counts.sh"
 TMPD=$(mktemp -d); trap 'rm -rf "$TMPD"' EXIT
 FIXTURES="$REPO_ROOT/tests/scripts/fixtures"
 pass=0; fail=0
-EXPECTED_TESTS=23
+EXPECTED_TESTS=25
 
 _report() {
   local label="$1" status="$2" detail="${3:-}"
@@ -350,6 +350,30 @@ t_forget_uptime_monitor_trips_gate() {
   fi
 }
 
+# T24-T25 (#12867 C-a, #13894): the identity project and its key have no
+# array-of-blocks, so a removal is a resource-level delete; the gate must trip on it.
+_delete_fixture() { # $1=type -> path to a one-resource delete plan
+  local f; f="$TMPD/delete-$1.json"
+  printf '{"resource_changes":[{"type":"%s","address":"%s.gone","mode":"managed","change":{"actions":["delete"],"before":{},"after":null}}]}' "$1" "$1" > "$f"
+  echo "$f"
+}
+t_delete_sentry_project_trips_gate() {
+  local out; out=$(_run_gate "$(_delete_fixture sentry_project)" "chore: tidy state")
+  if [[ "$out" == "1:0:0:1:1" ]]; then
+    _report "T24 delete of sentry_project TRIPS the gate (rdel=1 ndel=0 rfor=0 dcount=1 rc=1)" ok
+  else
+    _report "T24 delete of sentry_project TRIPS the gate" fail "got '$out' want '1:0:0:1:1'"
+  fi
+}
+t_delete_sentry_key_trips_gate() {
+  local out; out=$(_run_gate "$(_delete_fixture sentry_key)" "chore: tidy state")
+  if [[ "$out" == "1:0:0:1:1" ]]; then
+    _report "T25 delete of sentry_key TRIPS the gate (rdel=1 ndel=0 rfor=0 dcount=1 rc=1)" ok
+  else
+    _report "T25 delete of sentry_key TRIPS the gate" fail "got '$out' want '1:0:0:1:1'"
+  fi
+}
+
 # Row 3 — the AC4 discrimination. A forget on a nested-block-bearing type is
 # counted in BOTH `resource_forgets` and `nested_deletes` (its `after` is null, so
 # every block reads as removed), while `resource_deletes` stays 0. That zero is
@@ -495,6 +519,8 @@ t_sentry_alert_whole_filter_removal_counts_contents
 t_sentry_alert_growth_is_not_negative
 t_forget_cron_monitor_trips_gate
 t_forget_uptime_monitor_trips_gate
+t_delete_sentry_project_trips_gate
+t_delete_sentry_key_trips_gate
 t_forget_issue_alert_keeps_deletes_zero
 t_forget_must_be_summed_into_destroy_count
 t_no_changes_still_emits_forgets_key

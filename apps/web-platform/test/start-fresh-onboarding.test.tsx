@@ -133,7 +133,7 @@ describe("Start Fresh Onboarding - KB State Derivation", () => {
 
     await waitFor(() => {
       expect(
-        screen.getByText(/tell your organization what you're building/i),
+        screen.getByText(/tell your ai cto what you're building/i),
       ).toBeInTheDocument();
     });
   });
@@ -432,7 +432,7 @@ describe("Start Fresh Onboarding - Conditional Rendering", () => {
     expect(document.querySelector(".animate-pulse")).toBeInTheDocument();
     // Neither post-resolve branch can flash while foundation is pending.
     expect(screen.queryByText(/your organization is ready/i)).not.toBeInTheDocument();
-    expect(screen.queryByText(/tell your organization/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/tell your ai cto/i)).not.toBeInTheDocument();
   });
 
   it("first-run view hides leader strip and suggested prompts", async () => {
@@ -449,7 +449,7 @@ describe("Start Fresh Onboarding - Conditional Rendering", () => {
 
     await waitFor(() => {
       expect(
-        screen.getByText(/tell your organization what you're building/i),
+        screen.getByText(/tell your ai cto what you're building/i),
       ).toBeInTheDocument();
     });
 

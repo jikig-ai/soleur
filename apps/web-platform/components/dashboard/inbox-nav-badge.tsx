@@ -18,6 +18,7 @@ import { usePathname } from "next/navigation";
 import { fetchMergedInbox } from "@/components/inbox/inbox-surface";
 import { swrKeys } from "@/lib/swr-config";
 import { usePostFcp } from "@/hooks/use-post-fcp";
+import { isRouteActive } from "@/lib/route-active";
 import { NavCountBadge, NavDotBadge } from "@/components/dashboard/nav-count-badge";
 import { warnSilentFallback } from "@/lib/client-observability";
 import {
@@ -52,7 +53,7 @@ export function InboxNavBadge({ collapsed }: { collapsed: boolean }) {
   // where the count is route-primary content (the list fetches the same key
   // anyway — dedup makes the gate a no-op there, but gating is pointless).
   const postFcp = usePostFcp();
-  const onInboxRoute = (usePathname() ?? "").startsWith("/dashboard/inbox");
+  const onInboxRoute = isRouteActive(usePathname(), "/dashboard/inbox");
   const { data } = useSWR<MergedInboxItem[]>(
     postFcp || onInboxRoute ? swrKeys.inbox("active") : null,
     fetchMergedInbox,

@@ -79,6 +79,46 @@ locals {
   git_data_doppler_sha256 = local.git_data_arch == "arm64" ? "f1954f3717fe4c5b65e906a3c6dfe0d20e97b032af35e43db41250931302e143" : "9c840cdd32cffff06d048329549ba2fa908146b385f21cd1d54bf34a0082d0db"
 }
 
+# (B-2, T2) THE keyward-host PIN, READ FROM THE REPO, NEVER COPIED. apps/keyward/host/
+# keyward-host.sha256 is build.sh's release stdout minus `out`: one `<sha>  keyward-host-linux-
+# <arch>` line per arch plus `recipient_sha256 <sha>`. The regex takes THIS render's arch line, so
+# a pin without it fails the plan (regex() errors on no match); the release tag is derived from
+# the pin file's own sha256 plus apps/keyward/host/release-generation, exactly as the publish job
+# in keyward-host.yml derives it.
+#
+# WHILE THE PIN IS ABSENT (before operator act O1 and the CI-printed pin commit) the render still
+# plans, and the BOOT FAILS CLOSED: the sha is the all-zero sentinel (format(), not a literal: the
+# rung-2 suite counts the module's sha256 literals), which no file hashes to, and
+# cloud-init's keyward_host_dl stage refuses it by value before any fetch, emitting a fatal row
+# (reason=pin_absent) and installing nothing; the reopen then falls back to Doppler with
+# reason=binary_absent on every boot. Nothing is silently skipped, and the replace preconditions
+# refuse an all-zero pin before a host is spent.
+#
+# EVERY PATH IS A LITERAL "${path.module}/…" ARGUMENT, repeated rather than factored into a local:
+# the rung-2 gate (tests/scripts/lib/git-data-birth-readiness-gate.sh) binds the evidence hash to
+# every file this module reads only through that strict form, and ABORTs on any other.
+locals {
+  keyward_host_pin_present = fileexists("${path.module}/../../../../keyward/host/keyward-host.sha256")
+  keyward_host_sha256      = local.keyward_host_pin_present ? regex("([0-9a-f]{64})  keyward-host-linux-${local.git_data_arch}\n", file("${path.module}/../../../../keyward/host/keyward-host.sha256"))[0] : format("%064d", 0)
+  keyward_host_url         = local.keyward_host_pin_present ? "https://github.com/jikig-ai/soleur/releases/download/keyward-host-${substr(filesha256("${path.module}/../../../../keyward/host/keyward-host.sha256"), 0, 16)}-g${trimspace(file("${path.module}/../../../../keyward/host/release-generation"))}/keyward-host-linux-${local.git_data_arch}" : "https://github.com/jikig-ai/soleur/releases/download/keyward-host-pin-absent/keyward-host-linux-${local.git_data_arch}"
+}
+
+# (B-2, T1) THE LIVENESS TRIO LEFT user_data. Each file is published unstripped by
+# publish-git-data-assets.yml as an immutable prerelease tagged
+# git-data-asset-<sha256(file)[:16]>-g<asset-generation>; the host fetches it at birth (runcmd stage
+# liveness_fetch) and checks it against the sha256 rendered here. Both sides derive from the same
+# bytes, so there is no hand-copied hash, and an edit to any of the three files moves its pin and
+# re-holds the rung-2 gate (filesha256() is one of the bindings the gate hashes).
+locals {
+  git_data_asset_generation        = trimspace(file("${path.module}/asset-generation"))
+  git_data_liveness_sha256         = filesha256("${path.module}/../../git-data-liveness.sh")
+  git_data_liveness_service_sha256 = filesha256("${path.module}/../../git-data-liveness.service")
+  git_data_liveness_timer_sha256   = filesha256("${path.module}/../../git-data-liveness.timer")
+  git_data_liveness_url            = "https://github.com/jikig-ai/soleur/releases/download/git-data-asset-${substr(local.git_data_liveness_sha256, 0, 16)}-g${local.git_data_asset_generation}/git-data-liveness.sh"
+  git_data_liveness_service_url    = "https://github.com/jikig-ai/soleur/releases/download/git-data-asset-${substr(local.git_data_liveness_service_sha256, 0, 16)}-g${local.git_data_asset_generation}/git-data-liveness.service"
+  git_data_liveness_timer_url      = "https://github.com/jikig-ai/soleur/releases/download/git-data-asset-${substr(local.git_data_liveness_timer_sha256, 0, 16)}-g${local.git_data_asset_generation}/git-data-liveness.timer"
+}
+
 locals {
   rendered = replace(templatefile("${path.module}/../../cloud-init-git-data.yml", {
     git_data_bootstrap = replace(file("${path.module}/../../git-data-bootstrap.sh"), local.git_data_rationale_strip, "")
@@ -112,12 +152,27 @@ locals {
     git_data_luks_reopen_service         = replace(file("${path.module}/../../git-data-luks-reopen.service"), local.git_data_rationale_strip, "")
     git_data_luks_reopen_failure_service = replace(file("${path.module}/../../git-data-luks-reopen-failure.service"), local.git_data_rationale_strip, "")
     git_data_luks_reopen_timer           = replace(file("${path.module}/../../git-data-luks-reopen.timer"), local.git_data_rationale_strip, "")
-    # (#9438) The host-originated liveness feeder: script + unit + timer. Same strip, same
-    # one-line shape; the URL it pings is NOT here (it is read at runtime from the scoped
-    # Doppler config), so the rung-2 rehearsal render carries no production monitor.
-    git_data_liveness         = replace(file("${path.module}/../../git-data-liveness.sh"), local.git_data_rationale_strip, "")
-    git_data_liveness_service = replace(file("${path.module}/../../git-data-liveness.service"), local.git_data_rationale_strip, "")
-    git_data_liveness_timer   = replace(file("${path.module}/../../git-data-liveness.timer"), local.git_data_rationale_strip, "")
+    # (#9438, B-2 T1) The host-originated liveness feeder: script + unit + timer, now FETCHED
+    # at birth as pinned release assets (the locals above), so only a {url, sha256} pair per
+    # file is rendered. The URL the feeder pings is still NOT here (read at runtime from the
+    # scoped Doppler config), so the rung-2 rehearsal render carries no production monitor.
+    git_data_liveness_url            = local.git_data_liveness_url
+    git_data_liveness_sha256         = local.git_data_liveness_sha256
+    git_data_liveness_service_url    = local.git_data_liveness_service_url
+    git_data_liveness_service_sha256 = local.git_data_liveness_service_sha256
+    git_data_liveness_timer_url      = local.git_data_liveness_timer_url
+    git_data_liveness_timer_sha256   = local.git_data_liveness_timer_sha256
+    # (B-2) keyward enroll: the wrapper and its hardened template unit. Same strip, same
+    # one-line shape as the reopen payloads.
+    keyward_enroll         = replace(file("${path.module}/../../keyward-enroll.sh"), local.git_data_rationale_strip, "")
+    keyward_enroll_service = replace(file("${path.module}/../../keyward-enroll@.service"), local.git_data_rationale_strip, "")
+    # (B-2, T2) The keyward-host download and its pin (the locals above), and the keyward label
+    # this host enrolls and unlocks under (`prd` in production, `rehearsal` in the rung-2 root).
+    # The pin and the label reach the reopen and enroll units through the templated
+    # /etc/default/git-data-doppler, not through their unit files (file()-bound payloads).
+    keyward_host_url    = local.keyward_host_url
+    keyward_host_sha256 = local.keyward_host_sha256
+    keyward_label       = var.keyward_label
     # trimspace()'d by the CALLER — see local.git_transport_pubkey in git-data.tf.
     git_transport_pubkey = var.git_transport_pubkey
     git_provision_pubkey = var.git_provision_pubkey

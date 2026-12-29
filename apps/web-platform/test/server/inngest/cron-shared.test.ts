@@ -86,6 +86,7 @@ import {
   TIER2_DEFERRED_CRONS,
   verifyScheduledIssueCreated,
 } from "@/server/inngest/functions/_cron-shared";
+import { EXPECTED_CRON_FUNCTIONS } from "@/server/inngest/cron-manifest";
 import type { Octokit } from "@octokit/core";
 import {
   ANTHROPIC_CREDIT_EXHAUSTED_FEATURE,
@@ -187,6 +188,22 @@ describe("deferIfTier2Cron (Tier-2 deferral guard)", () => {
   // erasure retry. Asserted here so the sibling-set sweep sees this dependent when EXPECTED_CRON_FUNCTIONS grows.
   it("git-data-erasure-redrive (#8211, ledger re-drive) is NOT in the deferred set", () => {
     expect(TIER2_DEFERRED_CRONS.has("cron-git-data-erasure-redrive")).toBe(false);
+  });
+
+  // #13620 (ADR-341): cron-keyward-deploy-watch is the hourly drift watcher for the keyward Worker (read-only Cloudflare
+  // GETs, no git, no PR). Never Tier-2 deferred: a deferred tick is an unwatched hour on the service holding the KEKs.
+  // Asserted here so the sibling-set sweep sees this dependent when EXPECTED_CRON_FUNCTIONS grows.
+  it("keyward-deploy-watch (#13620, drift watcher) is NOT in the deferred set", () => {
+    // The membership check is what this row adds over the size-0 pin below: a renamed or misspelt id reds here.
+    expect(EXPECTED_CRON_FUNCTIONS).toContain("cron-keyward-deploy-watch");
+    expect(TIER2_DEFERRED_CRONS.has("cron-keyward-deploy-watch")).toBe(false);
+  });
+
+  // #14378 (Ref #13980): cron-repo-binding-recheck is the daily read-only re-verification of stored repository bindings
+  // (no git, no PR, counts-only summary + Sentry check-in). Never Tier-2 deferred.
+  it("repo-binding-recheck (#14378, read-only recheck) is NOT in the deferred set", () => {
+    expect(EXPECTED_CRON_FUNCTIONS).toContain("cron-repo-binding-recheck");
+    expect(TIER2_DEFERRED_CRONS.has("cron-repo-binding-recheck")).toBe(false);
   });
 
   // #6657: cron-gh-pages-cert-reissue is an event-triggered live-infra
@@ -1100,7 +1117,8 @@ describe("mintInstallationToken (least-privilege cron token)", () => {
     });
     expect(token).toBe("ghs_minted");
     expect(generateInstallationTokenSpy).toHaveBeenCalledTimes(1);
-    const [installationId, opts] = generateInstallationTokenSpy.mock.calls[0];
+    const [kind, installationId, opts] = generateInstallationTokenSpy.mock.calls[0];
+    expect(kind).toBe("ops");
     expect(installationId).toBe(424242);
     expect(opts).toMatchObject({
       minRemainingMs: 1000,
@@ -1115,7 +1133,8 @@ describe("mintInstallationToken (least-privilege cron token)", () => {
 
   it("an unscoped mint passes no permissions/repositories (full grant preserved for non-narrowed crons)", async () => {
     await mintInstallationToken({ tokenMinLifetimeMs: 2000 });
-    const [, opts] = generateInstallationTokenSpy.mock.calls[0];
+    const [kind, , opts] = generateInstallationTokenSpy.mock.calls[0];
+    expect(kind).toBe("ops");
     expect(opts.minRemainingMs).toBe(2000);
     expect(opts.permissions).toBeUndefined();
     expect(opts.repositories).toBeUndefined();

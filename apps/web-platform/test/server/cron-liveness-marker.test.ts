@@ -22,6 +22,7 @@ import {
   emitCommunityDigestFile,
   emitCronDedupSkip,
   emitCronDigestLiveness,
+  emitCronOpenPrSkip,
   emitCronPersistResult,
   emitCronPersistSkipped,
   emitCronTier2Deferred,
@@ -127,6 +128,17 @@ const MARKERS = [
       run_event: "schedule",
     },
     msg: "watchdog dispatch tick",
+  },
+  {
+    name: "SOLEUR_CRON_OPEN_PR_SKIP",
+    emit: emitCronOpenPrSkip,
+    payload: {
+      cron: "cron-content-generator",
+      date: "2026-12-11",
+      open_pr_count: 1,
+      oldest_pr: 13725,
+    },
+    msg: "cron open pr skip",
   },
 ] as const;
 

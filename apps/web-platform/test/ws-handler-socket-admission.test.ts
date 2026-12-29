@@ -27,7 +27,11 @@ vi.mock("@/lib/supabase/tenant", () => ({
   RuntimeAuthError: class RuntimeAuthError extends Error { constructor(public cause: string) { super("synthetic auth error"); } },
 }));
 vi.mock("@sentry/nextjs", () => ({ captureException: vi.fn(), addBreadcrumb: vi.fn(), captureMessage: vi.fn() }));
-vi.mock("../server/observability", () => ({ reportSilentFallback: vi.fn(), warnSilentFallback: vi.fn() }));
+vi.mock("../server/observability", () => ({
+  hashUserId: vi.fn(() => "synthetic-hash"),
+  reportSilentFallback: vi.fn(),
+  warnSilentFallback: vi.fn(),
+}));
 vi.mock("../server/concurrency", () => ({
   SLOT_STALENESS_THRESHOLD_SECONDS: 240, SLOT_HEARTBEAT_INTERVAL_MS: 60_000,
   releaseSlot, acquireSlot: vi.fn(), touchSlot: vi.fn(), emitConcurrencyCapHit: vi.fn(),

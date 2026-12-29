@@ -46,6 +46,10 @@
 # runtime — this path is not in the doppler-api-token allowlist, so a contiguous
 # literal here would trip the repo's own scan.
 #
+# T9/T9b (path rules) reuse the same extracted PR-diff log-opts to pin that the
+# path-only doppler-cli-local-file rule fires in git mode: T9 for a commit that
+# adds a doppler.json, T9b for one added in one commit and `git rm`-ed in the next.
+#
 # Run via:  bash plugins/soleur/test/gitleaks-merge-commit.test.sh
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -198,6 +202,15 @@ scan_dir_rules() {
   )
 }
 
+# shipped_log_opts <step-name-regex> -> the --log-opts value of the first
+# log-opts line at or after the matching step in secret-scan.yml; empty when the
+# step or the quoted value is missing (sed -n ... p prints nothing on no match).
+# The regex travels through ENVIRON, not awk -v, so its backslashes survive.
+shipped_log_opts() {
+  STEP_RE="$1" awk '$0 ~ ENVIRON["STEP_RE"] {f=1} f && /log-opts=/ {print; exit}' "$WORKFLOW" \
+    | sed -nE 's/.*--log-opts="([^"]*)".*/\1/p'
+}
+
 # patch_bytes <log-opts-for-git-log> -> bytes of patch body
 # Anchored on 'diff --' so it catches BOTH `diff --git` (normal) and
 # `diff --cc` (combined). Anchoring on 'diff --git' alone silently reports 0
@@ -282,8 +295,7 @@ fi
 
 echo "T3: GATE — the log-opts SHIPPED in secret-scan.yml's weekly cron detects it"
 # Reads the artifact. This is what goes RED if someone drops -m from the cron.
-CRON_OPTS=$(awk '/name: Scan \(full history, weekly cron\)/{f=1} f && /log-opts=/{print; exit}' \
-  "$WORKFLOW" | sed -E 's/.*--log-opts="([^"]*)".*/\1/')
+CRON_OPTS=$(shipped_log_opts 'name: Scan \(full history, weekly cron\)')
 if [[ -z "$CRON_OPTS" ]]; then
   fail "could not extract cron --log-opts from secret-scan.yml (YAML restructured?)"
 elif [[ "$HAVE_GITLEAKS" != "1" ]]; then
@@ -584,6 +596,86 @@ else
     pass "a never-exiting git returns rc=124 in ${_t8_elapsed}s (bound=3s)"
   else
     fail "wedged git not bounded: rc=$_t8_rc elapsed=${_t8_elapsed}s"
+  fi
+fi
+
+echo "T9/T9b: the PR-diff scan flags a committed doppler.json by path (doppler-cli-local-file)"
+# The merge-blocking "Scan (PR diff)" step runs gitleaks git over BASE..HEAD, so
+# git mode is gated input for the path-only rule. The log-opts are read OUT OF
+# secret-scan.yml (as T3 does) and must carry both placeholders before
+# substitution and none after, so a workflow rewrite reports as a harness error,
+# never as a rule failure. A file left at the tip is also caught by the
+# full-tree scan (gitleaks-rules.test.sh T12); T9b pins the case only the diff
+# scan can see: a file added in one commit and `git rm`-ed in the next.
+# shellcheck disable=SC2016  # the literal ${BASE_SHA}/${HEAD_SHA} placeholders are the subject
+PH_BASE='${BASE_SHA}' PH_HEAD='${HEAD_SHA}' PH_OPEN='${'
+PR_OPTS=$(shipped_log_opts 'name: Scan \(PR diff\)')
+# _t9_case <label> <base> <head> <must-differ-from-head> <what>
+#   Substitutes the shipped PR-diff log-opts for the fixture range and requires
+#   doppler-cli-local-file in the RuleIDs. A degenerate range (base == head, or
+#   head equal to the commit the case must be past) is a fixture error.
+_t9_case() {
+  local label="$1" base="$2" head="$3" not_head="$4" what="$5" opts rules
+  opts="${PR_OPTS//"$PH_BASE"/$base}"
+  opts="${opts//"$PH_HEAD"/$head}"
+  if [[ -z "$base" || -z "$head" || -z "$not_head" ]]; then
+    fail "$label fixture repo did not record its commit SHAs — fixture error, not a rule verdict"
+  elif [[ "$base" == "$head" || "$head" == "$not_head" ]]; then
+    fail "$label fixture range is degenerate (base=$base head=$head) — fixture error, not a rule verdict"
+  elif [[ "$opts" == *"$PH_OPEN"* ]]; then
+    fail "$label substitution left a placeholder in '$opts' — harness error, not a rule verdict"
+  else
+    rules=$(scan_git_rules "$DREPO" "$opts")
+    if grep -qx 'doppler-cli-local-file' <<<"$rules"; then
+      pass "$label: PR-diff log-opts ('$PR_OPTS') report doppler-cli-local-file for $what"
+    else
+      fail "$label: PR-diff scan must report doppler-cli-local-file for $what (got: ${rules:-<none>}); a scan that never ran reads the same"
+    fi
+  fi
+}
+if [[ -z "$PR_OPTS" ]]; then
+  fail "could not extract the PR-diff --log-opts from secret-scan.yml (YAML restructured?)"
+elif [[ "$PR_OPTS" != *"$PH_BASE"* || "$PR_OPTS" != *"$PH_HEAD"* ]]; then
+  fail "PR-diff --log-opts ('$PR_OPTS') no longer carries \${BASE_SHA} and \${HEAD_SHA} — T9/T9b cannot substitute the range"
+elif [[ "$HAVE_GITLEAKS" != "1" ]]; then
+  _skip_arm "$SUITE: T9" "$GITLEAKS_REASON"
+  _skip_arm "$SUITE: T9b" "$GITLEAKS_REASON"
+else
+  DREPO="$TMP/doppler-repo"
+  mkdir -p "$DREPO"
+  (
+    cd "$DREPO" || exit 1
+    gl_run 60 git init -q -b trunk
+    gl_run 60 git config user.email "doppler-fixture@example.com"
+    gl_run 60 git config user.name "doppler fixture"
+    echo base > conf.txt
+    gl_run 60 git add -A
+    gl_run 60 git commit -qm "base"
+    gl_run 60 git rev-parse HEAD > "$TMP/doppler-base-sha"
+    mkdir -p cfg
+    printf '%s\n' '{"synthesized_fixture": true, "purpose": "path-only rule test"}' > cfg/doppler.json
+    gl_run 60 git add -A
+    gl_run 60 git commit -qm "add synthesized config"
+    gl_run 60 git rev-parse HEAD > "$TMP/doppler-add-sha"
+    gl_run 60 git rm -q cfg/doppler.json
+    gl_run 60 git commit -qm "remove synthesized config"
+    gl_run 60 git rev-parse HEAD > "$TMP/doppler-rm-sha"
+  )
+  d_base=$(cat "$TMP/doppler-base-sha" 2>/dev/null)
+  d_add=$(cat "$TMP/doppler-add-sha" 2>/dev/null)
+  d_rm=$(cat "$TMP/doppler-rm-sha" 2>/dev/null)
+  # T9: head = the commit that adds the file (it must differ from base).
+  _t9_case "T9" "$d_base" "$d_add" "$d_base" "a committed cfg/doppler.json"
+  # T9b: head = the removal commit, which must be past the add commit, and the
+  # file must be absent from its tree (otherwise this is T9 again). `cat-file -e`
+  # answers the same for a bogus SHA and a removed file, so the SHA is resolved
+  # to a commit first.
+  if [[ -n "$d_rm" ]] && ! git -C "$DREPO" rev-parse --verify -q "${d_rm}^{commit}" >/dev/null 2>&1; then
+    fail "T9b removal SHA '$d_rm' does not resolve to a commit — fixture error, not a rule verdict"
+  elif [[ -n "$d_rm" ]] && git -C "$DREPO" cat-file -e "${d_rm}:cfg/doppler.json" 2>/dev/null; then
+    fail "T9b removal commit still carries cfg/doppler.json — fixture error, not a rule verdict"
+  else
+    _t9_case "T9b" "$d_base" "$d_rm" "$d_add" "cfg/doppler.json added then git rm-ed within the range"
   fi
 fi
 

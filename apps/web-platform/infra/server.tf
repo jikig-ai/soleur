@@ -1,10 +1,43 @@
 locals {
   # Rendered hooks.json content, shared between cloud-init user_data (fresh servers)
   # and the deploy_pipeline_fix provisioner (existing server). Single source of truth
-  # avoids drift between the two code paths (#2201).
+  # avoids drift between the two code paths (#2201). The template keeps even the
+  # single-secret render inside `or`: webhook v2.8.2 turns a top-level HMAC mismatch
+  # into a 500 SignatureError, while a soft-failed arm inside `or` falls through to
+  # the configured 403 trigger-rule mismatch.
   hooks_json = templatefile("${path.module}/hooks.json.tmpl", {
-    webhook_deploy_secret = var.webhook_deploy_secret
+    webhook_deploy_secret      = var.webhook_deploy_secret
+    webhook_deploy_secret_next = var.webhook_deploy_secret_next
   })
+
+  # 128-char non-credential sentinel ("0123456789abcdef" x 8; the next arm is its
+  # reverse). Computed rather than written as a literal so the secret scanners do
+  # not need a line-numbered allowlist entry for it (#13382 review).
+  webhook_hmac_sentinel = join("", [for i in range(8) : "0123456789abcdef"])
+
+  # Trigger-only render: deliberately credential-free in every plan context so
+  # credential availability/rotation does not itself create a diff. The fixed
+  # non-empty sentinels are not credentials; they force the template's dual-arm
+  # branch so edits to EITHER rotation arm still change this hash. Rotation
+  # delivery is controlled by the committed webhook_secret_generation=N literal
+  # beside this in deploy_pipeline_fix and deploy_pipeline_fix_web2.
+  hooks_json_keyless = templatefile("${path.module}/hooks.json.tmpl", {
+    webhook_deploy_secret      = local.webhook_hmac_sentinel
+    webhook_deploy_secret_next = strrev(local.webhook_hmac_sentinel)
+  })
+
+  # The empty-next render differs only by omission of the second arm, so hash it
+  # too: an edit whose effect is visible only in single-secret mode must still
+  # re-fire the delivery resources without ever putting credential material in
+  # the trigger state.
+  hooks_json_keyless_empty = templatefile("${path.module}/hooks.json.tmpl", {
+    webhook_deploy_secret      = local.webhook_hmac_sentinel
+    webhook_deploy_secret_next = ""
+  })
+
+  # One committed rotation generation for every webhook-delivery trigger. Bump this
+  # single scalar at each rotation phase; do not fork per-host literals.
+  webhook_secret_generation = "3"
 
   # --- #7095: re-deliverable web-host Doppler credential ---
   #
@@ -95,6 +128,14 @@ locals {
   sentry_dsn_shape_ok = nonsensitive(var.sentry_dsn == "" || can(regex("^https://[^@/]+@[^/]+/[^/?#]+$", var.sentry_dsn)))
 
   doppler_token_shape_ok = nonsensitive(can(regex("^dp\\.(st|sa|pt|ct)\\.[A-Za-z0-9._-]+$", var.doppler_token)))
+
+  # HMAC keys are jsonencode-safe in hooks.json but single-quote interpolated into
+  # cloud-init for the fresh-host bootstrap. Admit the shell-safe high-entropy alphabet
+  # only; the boolean is nonsensitive, never the key. 32..128 covers the current 64-hex
+  # shape and rotation generations without allowing whitespace, quotes or shell syntax.
+  webhook_hmac_shape_ok      = nonsensitive(can(regex("^[A-Za-z0-9._~+/=-]{32,128}$", var.webhook_deploy_secret)))
+  webhook_hmac_next_shape_ok = nonsensitive(var.webhook_deploy_secret_next == "" || can(regex("^[A-Za-z0-9._~+/=-]{32,128}$", var.webhook_deploy_secret_next)))
+  webhook_hmac_distinct_ok   = nonsensitive(var.webhook_deploy_secret_next == "" || var.webhook_deploy_secret != var.webhook_deploy_secret_next)
 
   # --- #8609 / ADR-241 D10: the web host's read token for the isolated soleur-github-app project ---
   #
@@ -222,6 +263,10 @@ locals {
     # large (~6.8 KB) for cloud-init user_data (32,768-byte cap; already ~29.6 KB). The
     # running host gets it byte-for-byte from terraform_data.cosign_trusted_root below.
     "cosign-trusted-root.json",
+    # The bulk prd env-file fetch soleur-doppler-download calls (#9294 PR-B, D-2): split out of
+    # the bootstrap heredoc so the bulk-read line lives in a file that names no deploy-channel
+    # credential. Installed suffix-less as /usr/local/bin/soleur-doppler-fetch.
+    "soleur-doppler-fetch.sh",
     # Vector shipper config (#6396) — baked so the ungated web-host Vector install
     # (soleur-host-bootstrap.sh authors /usr/local/bin/soleur-vector-install, run fail-open
     # at end-of-cloud-init) can render + install it to /etc/vector/vector.toml. Carries the
@@ -312,6 +357,16 @@ locals {
     "luks-monitor.sh",
     "luks-monitor.service",
     "luks-monitor.timer",
+    # (#13782, #14081, ADR-346) Fresh-boot parity for deploy.soleur.ai private-network webhook TLS 1.3
+    # terminator (stunnel4 :9443 -> 127.0.0.1:9000) and its 5-minute health timer. Baked here,
+    # installed by soleur-host-bootstrap.sh, and activated fail-closed on fresh web hosts via
+    # /usr/local/bin/soleur-webhook-tls-activate (running web-1/web-2 receive hot delivery via Leg 2
+    # webhook_tls_install / webhook_tls_install_web2). Three-way lockstep with Dockerfile + .dockerignore.
+    "webhook-tls.conf.tmpl",
+    "soleur-webhook-tls.sh",
+    "soleur-webhook-tls.service",
+    "soleur-webhook-tls-health.service",
+    "soleur-webhook-tls-health.timer",
   ]
 
   # Combined content-hash over the baked set: each file's sha256 hex, sorted, joined
@@ -346,6 +401,16 @@ resource "hcloud_ssh_key" "default" {
   }
 }
 
+# (#14081 PR 2a, CTO D5) Each web host's hcloud server name, which is also its Better Stack host_name (the
+# templatefile host_name below must equal it). hcloud_server.web's `name` reads it, and web-hosts-generic.test.sh
+# census C8 follows that indirection to the ternary resolve_host_key inverts. It is a local, not
+# [for s in hcloud_server.web : s.name], so a -target=logtail_* apply never pulls the servers into its graph.
+# webhook_tls_probe_silent_sql reads values() of this map as its roster, so a row from an extra or empty host_name
+# cannot count as a roster host.
+locals {
+  web_host_name = { for k, _ in var.web_hosts : k => k == "web-1" ? "soleur-web-platform" : "soleur-${k}" }
+}
+
 resource "hcloud_server" "web" {
   # Multi-host web cluster (#5274 Phase 3, ADR-068). web-1 is the PRE-EXISTING
   # host; its name/server_type/location come from var.web_hosts pinned to current
@@ -358,12 +423,14 @@ resource "hcloud_server" "web" {
   # web-host-provisioner-parity.test.sh, which also pins every artifact these
   # provisioners write to a fresh-boot counterpart (bake + cloud-init).
   for_each    = var.web_hosts
-  name        = each.key == "web-1" ? "soleur-web-platform" : "soleur-${each.key}"
+  name        = local.web_host_name[each.key]
   server_type = each.value.server_type
   location    = each.value.location
-  image       = "ubuntu-24.04"
-  keep_disk   = true
-  ssh_keys    = [hcloud_ssh_key.default.id]
+  # (#13777) cloud-init.yml targets ubuntu-26.04 (OpenSSH 10.x ML-KEM + resolute Docker APT);
+  # web-1's ubuntu-24.04 value is state-matching metadata only (protected by ignore_changes).
+  image     = each.value.image
+  keep_disk = true
+  ssh_keys  = [hcloud_ssh_key.default.id]
 
   # Spread across distinct physical hosts within the EU location (HA). Attaching to
   # the RUNNING web-1 forces a power-off → maintenance-window apply (an in-place
@@ -388,7 +455,7 @@ resource "hcloud_server" "web" {
   # residual launcher + call-sites, exactly as git-data adopted it in #5927. NOT a reversal
   # of #5921.
   #
-  # Decode contract (identical to git-data.tf, same ubuntu-24.04 image): Hetzner base64-decodes
+  # Decode contract (identical to git-data.tf, same ubuntu-26.04 image): Hetzner base64-decodes
   # the stored string (DataSourceHetzner.maybe_b64decode, ≥20.3) → raw gzip bytes (magic 1f 8b)
   # → cloud-init auto-gunzips → byte-identical #cloud-config, so every runcmd / write_files /
   # ${host_scripts_content_hash} runs unchanged. base64 is MANDATORY on Hetzner, which makes
@@ -429,9 +496,11 @@ resource "hcloud_server" "web" {
     # only /hooks/deploy fans out, so deploy-status, infra-config (a WRITE) and ssh. all
     # land coin-flipped. One connector ⇒ deterministic by construction.
     #
-    # The predicate is the keyed `tunnel_connector` field (#9421 Part 2a, ADR-327), validated
-    # exactly-one in variables.tf so a second connector cannot be declared; web-2 holds it. It
-    # replaced an `each.key == "web-2"` literal, and the reasoning below still holds. At the time:
+    # The predicate is membership in var.tunnel_connector_holders (#12867 C-a, F11; before it, the keyed
+    # `tunnel_connector` field of #9421 Part 2a), whose validation admits exactly one web host, so a
+    # second web-host connector cannot be declared; web-2 holds it. The bastion may be the set's second
+    # member, which no web host renders. It replaced an `each.key == "web-2"` literal, and the
+    # reasoning below still holds. At the time:
     # `web["web-1"]` is pinned 23 times across 5 files (`grep -c 'web\["web-1"\]' *.tf`:
     # server.tf 15 provisioner/attachment hosts, outputs.tf 4, placement-group.tf 2,
     # dns.tf 1 (the app A record), ci-ssh-key.tf 1) and stays pinned — the A record
@@ -449,13 +518,14 @@ resource "hcloud_server" "web" {
     #
     # The old ingress-split objection to moving the connector does not apply: all three
     # tunnel ingress services are origin-RELATIVE to private IPs (tunnel.tf — deploy.→
-    # ${web_hosts["web-1"].private_ip}:9000, ssh.→…:22, registry.→10.0.1.30:5000), so a
+    # web-1's stunnel :9443, which proxies to webhook on loopback :9000 (ADR-346); ssh.→…:22,
+    # registry.→10.0.1.30:5000), so a
     # connector on web-2 proxies to web-1's services over the private net; ADR-114 I1's
     # single-connector invariant is unchanged (still exactly one). The ADR-068 A-record
     # coupling concern was about the connector following the A record — it does not have
     # to, once ingress is origin-relative. (No load balancer exists yet — ADR-068 §(c)'s
     # LB weight is future-tense, so it is NOT part of this coupling today. Fold it in
-    # when the LB actually lands.)
+    # when the LB actually lands. 2026-11-29, #12983: in the configuration now, created by dispatch only.)
     #
     # `tunnel_token` above stays in this map unconditionally and is NOT ternary'd to "":
     # templatefile pre-checks expr.Variables() across BOTH branches of the `if` directive, so
@@ -463,7 +533,7 @@ resource "hcloud_server" "web" {
     # from this one — web-1 rendering gate-on with an empty token would `service install `,
     # fail the readiness poll, and boot the LIVE host with deploy+ssh+registry dark. One
     # predicate, one place.
-    web_tunnel_connector = each.value.tunnel_connector
+    web_tunnel_connector = contains(var.tunnel_connector_holders, each.key)
     # webhook_deploy_secret stays: hooks.json is no longer rendered into user_data, but the
     # secret is injected at boot into the extracted hooks.json.tmpl (small, ~64 B).
     webhook_deploy_secret = var.webhook_deploy_secret
@@ -490,10 +560,10 @@ resource "hcloud_server" "web" {
     # has already created at the final 640 root:deploy, so the redirect never opens a
     # world-readable window.
     soleur_doppler_token_env_b64 = base64encode(local.webhook_doppler_token_env)
-    # Fresh-host parity for the CI SSH keypair generated in
-    # ci-ssh-key.tf. local.ci_ssh_pubkey is trimspaced — see locals{}
-    # block in ci-ssh-key.tf for the rationale.
-    ci_ssh_public_key_openssh = local.ci_ssh_pubkey
+    # Fresh-host parity for the CI SSH public key list in ci-ssh-key.tf
+    # (#10582 G1b PR-C: supports 1-key steady state and 2-key Stage A overlap
+    # without editing cloud-init.yml's `ssh_authorized_keys:` YAML block).
+    ci_ssh_public_key_openssh = local.ci_ssh_public_keys_yaml
     # #6178 — gates the "Bootstrap Inngest server on first boot" runcmd item via a
     # templatefile `%{ if web_colocate_inngest }` directive. Default false (dedicated
     # scheduler, ADR-100). Bool is load-bearing (see variables.tf).
@@ -593,6 +663,15 @@ resource "hcloud_server" "web" {
     # file, not from a holder of this token. Reaches only hosts created after this change
     # (ignore_changes = [user_data]); web-1 sees no diff.
     workspaces_luks_fresh_boot_token = doppler_service_token.workspaces_luks_fresh_boot_web.key
+    # (#14081, ADR-346, CTO R3) Revocable read-only Doppler service token for isolated project
+    # soleur-webhook-tls/prd, mirroring workspaces_luks_fresh_boot_token above so fresh cattle web
+    # hosts can activate soleur-webhook-tls.service at boot via /usr/local/bin/soleur-webhook-tls-activate.
+    # Only this revocable token crosses into user_data; tls_*.webhook_tls and doppler_secret.webhook_tls_*
+    # remain banned. CI-1 note: because this transitively references prevent_destroy = true resources
+    # (doppler_project.webhook_tls / doppler_environment.webhook_tls_prd), no tftest.hcl may run
+    # `command = apply` targeting hcloud_server.web. Reaches only hosts created after this change
+    # (ignore_changes = [user_data]); running hosts see no diff.
+    webhook_tls_token = doppler_service_token.webhook_tls_web.key
     # #6441 — the address the first-boot NIC gate waits on, before `cloudflared service
     # install` registers this host as the tunnel's sole connector (ADR-114 I1). Single-sourced
     # from var.web_hosts per ADR-115's single-definition doctrine: a hardcoded literal in
@@ -624,7 +703,7 @@ resource "hcloud_server" "web" {
   # Guarded by plugins/soleur/test/terraform-target-parity.test.ts so it is not
   # dropped silently.
   #
-  # HARD GATE (ADR-068 §(c) / ADR-143 D3, the anti-pooling LB-weight gate) — the deferred cutover
+  # HARD GATE (ADR-068 §(c) / ADR-143 D3, the serving-weight gate, named the anti-pooling gate before 2026-12-02) — the deferred cutover
   # orchestrator must NOT remove this entry or shift web-2's Cloudflare LB weight above 0 until the
   # programmatic gate (REBUILT 2026-07-24 with ADR-143 D3 / #6459 as `lb-weight-gate.sh`, after
   # #6575 deleted the original 2026-07-20 — see ADR-068 §(c) CORRECTION + ADR-143) exits 0 AND its
@@ -634,10 +713,10 @@ resource "hcloud_server" "web" {
   # FAILS unless (1) owner-side relay config-shape holds (SOLEUR_PROXY_PEER_ALLOWLIST /
   # SOLEUR_HOST_ROSTER; the bind is a literal in ci-deploy.sh, not a gate input), (2) git-data store cut over (GIT_DATA_STORE_ENABLED==true + GIT_DATA_LUKS
   # soak marker), AND (3) web-2 /workspaces LUKS-backed (WORKSPACES_LUKS soak marker — ADR-143 D3
-  # coupling #2, so a plaintext web-2 cannot be pooled). Pooling web-2 before all three = a request
+  # coupling #2, so a plaintext web-2 cannot serve). Putting web-2 into serving before all three = a request
   # lands on a host without that user's /workspaces → empty workspace → "workspace-gone" single-user
   # incident. SHAPE-ONLY (prints requires_runtime_bind_probe=true) so exit 0 is NOT weight authorization.
-  # Committed-config anti-pooling (dns.tf web-1-only, no LB pools web-2) is
+  # Committed-config serving-weight assertion (dns.tf web-1-only; as of 2026-12-02 no LB origin weights web-2 above 0 by default) is
   # Condition C in lb-weight-gate.test.sh. The tunnel connector on web-2
   # (web_tunnel_connector above) is management-plane ingress for deploy./ssh./registry.
   # only — it proxies to the origin-relative private IPs and puts NO app.soleur.ai
@@ -651,6 +730,10 @@ resource "hcloud_server" "web" {
     precondition {
       condition     = local.github_app_token_shape_ok
       error_message = "github_app_runtime_doppler_token (Tier B, soleur-infra-privileged GITHUB_APP_RUNTIME_DOPPLER_TOKEN) must be empty or a Doppler service token matching ^dp.st.[A-Za-z0-9._-]{20,}$ with no newline, and non-empty once local.github_app_key_isolated is true in a job that delivers it (var.github_app_runtime_token_delivered, the loader opt-in) (#8609). A fresh web host would otherwise boot with a malformed or missing key-read line. The value is deliberately NOT shown: it is a live credential."
+    }
+    precondition {
+      condition     = local.webhook_hmac_shape_ok && local.webhook_hmac_next_shape_ok && local.webhook_hmac_distinct_ok
+      error_message = "webhook_deploy_secret must be 32..128 shell-safe high-entropy characters and webhook_deploy_secret_next must be empty or the same shape and distinct from the primary (#9294). A quote, whitespace or shell metacharacter in the primary would enter the fresh-host cloud-init command line. The value is deliberately NOT shown: it is a live credential."
     }
   }
 
@@ -685,9 +768,8 @@ locals {
 }
 
 # ── web-2 SSH host-key pin (#9151, ADR-237) ────────────────────────────────────────────────
-# Twin of web_1_ssh_host_key, reading the committed web-2 pin. Only
-# terraform_data.deploy_pipeline_fix_web2's connection block consumes it — the single
-# web-2-dialing resource (#7103-B4's pre-decided shape), reached in CI through the web-1
+# Twin of web_1_ssh_host_key, reading the committed web-2 pin. The running-web-2
+# terraform_data resources consume it as connection.host_key, reached in CI through the web-1
 # bastion forward (ADR-220). web-2 is cattle: a replaced host changes this key legitimately,
 # so the re-capture path (scripts/capture-web-2-host-key.sh + a PR) is the routine flow —
 # the fail-closed shape matters because a wrong pin is a red apply, never a TOFU bypass.
@@ -1000,7 +1082,7 @@ resource "terraform_data" "private_nic_guard_install" {
   }
 }
 
-# Runtime Bash synthetic (#10455 b, ADR-079 addendum 2026-10-22) on web-1: one real wrapped Bash call in the RUNNING container every
+# Runtime Bash synthetic (#10455 b, ADR-079 addendum 2026-10-22) on web-1: two real wrapped Bash calls in the RUNNING container every
 # 15 minutes, heartbeat web_bash_synthetic pinged only on a verified pass. Shape of private_nic_guard_install (same connection, trigger
 # hash, probe-first Vector ordering). web-2 is a RUNNING cattle host whose cloud-init never re-runs, so it has its own twin below.
 resource "terraform_data" "web_bash_synthetic_install" {
@@ -2031,8 +2113,8 @@ resource "terraform_data" "registry_insecure_config" {
 # connection block + positive post-write assertions + service restart are
 # journald_persistent's shape, while the multi-input `sha256(join(...))`
 # triggers_replace and the base64 secret-render are deploy_pipeline_fix's /
-# disk_monitor_install's (a secret-bearing local.hooks_json cannot be a single
-# `file()`). Do NOT "simplify" the multi-input trigger to journald's single-file()
+# disk_monitor_install's (the delivered local.hooks_json is secret-bearing; the
+# trigger hashes only the keyless renders, see hooks_json_keyless). Do NOT "simplify" the multi-input trigger to journald's single-file()
 # form — it legitimately tracks 3 inputs. NOT a reversal of #3756's routine-push
 # decision.
 #
@@ -2041,8 +2123,10 @@ resource "terraform_data" "registry_insecure_config" {
 # (cloud-init.yml, search "path: /usr/local/bin/infra-config-apply.sh") directly.
 # Do NOT add a redundant cloud-init block.
 #
-# DUAL-FIRE IS INTENTIONAL: infra-config-apply.sh, cat-infra-config-state.sh, and
-# local.hooks_json appear in BOTH this triggers_replace AND deploy_pipeline_fix's.
+# DUAL-FIRE IS INTENTIONAL: infra-config-apply.sh, cat-infra-config-state.sh, the
+# keyless hooks renders (local.hooks_json_keyless, local.hooks_json_keyless_empty)
+# and the webhook_secret_generation literal appear in BOTH this triggers_replace
+# AND deploy_pipeline_fix's.
 # A handler edit re-fires both — deploy_pipeline_fix re-pushes the other 7 files,
 # while THIS resource is the only one that actually delivers the handler. Do not
 # "dedupe" them.
@@ -2104,7 +2188,9 @@ resource "terraform_data" "infra_config_handler_bootstrap" {
     file("${path.module}/infra-config-install.sh"),
     file("${path.module}/deploy-inngest-bootstrap.sudoers"),
     file("${path.module}/cat-infra-config-state.sh"),
-    local.hooks_json,
+    local.hooks_json_keyless,
+    local.hooks_json_keyless_empty,
+    "webhook_secret_generation=${local.webhook_secret_generation}",
   ]))
 
   # #4829 — DUAL-CONTEXT connection. Two apply paths reach this bridge:
@@ -2305,6 +2391,10 @@ resource "terraform_data" "deploy_pipeline_fix" {
       condition     = local.github_app_token_shape_ok
       error_message = "github_app_runtime_doppler_token (Tier B, soleur-infra-privileged GITHUB_APP_RUNTIME_DOPPLER_TOKEN) must be empty or a Doppler service token matching ^dp.st.[A-Za-z0-9._-]{20,}$ with no newline (write it with tr -d '\\n', runbook R2), and non-empty once local.github_app_key_isolated is true in a job that delivers it (var.github_app_runtime_token_delivered, the loader opt-in) (#8609). The value is deliberately NOT shown: it is a live credential."
     }
+    precondition {
+      condition     = local.webhook_hmac_shape_ok && local.webhook_hmac_next_shape_ok && local.webhook_hmac_distinct_ok
+      error_message = "webhook_deploy_secret must be 32..128 shell-safe high-entropy characters and webhook_deploy_secret_next must be empty or the same shape and distinct from the primary (#9294). The value is deliberately NOT shown: it is a live credential."
+    }
   }
 
   # AppArmor profile must be loaded before ci-deploy.sh references it (#1570).
@@ -2338,14 +2428,15 @@ resource "terraform_data" "deploy_pipeline_fix" {
   # Accepted trade-off (the over-coupling the old comment feared): an operator-local
   # full apply that replaces deploy_pipeline_fix now also recreates the idempotent,
   # assertion-gated bridge — including a sub-second bounce of the `webhook` listener
-  # restart (server.tf:529) — even when only an UNRELATED hashed trigger changed
-  # (e.g. a ci-deploy.sh edit, one of this resource's ~18 hashed triggers). This is
-  # acceptable: a handler edit ALREADY re-fires both via the dual-fire triggers_replace
-  # (server.tf:396-400), and the bridge's remote-exec is idempotent.
+  # (the remote-exec list element "systemctl restart webhook", above) — even when only an UNRELATED
+  # hashed trigger changed (e.g. a ci-deploy.sh edit, one of this resource's ~18 hashed
+  # triggers). This is acceptable: a handler edit ALREADY re-fires both via the dual-fire
+  # triggers_replace (see "DUAL-FIRE IS INTENTIONAL" above), and the bridge's remote-exec
+  # is idempotent.
   #
   # Secondary benefit: the edge also serializes the bridge's synchronous
-  # webhook-listener restart (server.tf:529, an existing Terraform-managed remote-exec)
-  # BEFORE this push's `provisioner "local-exec"` below. This NARROWS the connection-
+  # webhook-listener restart ("systemctl restart webhook", an existing Terraform-managed
+  # remote-exec) BEFORE this push's `provisioner "local-exec"` below. This NARROWS the connection-
   # reset window but does NOT close it — the ordering is a happens-before on Terraform's
   # graph, not a wait-for-ready on the listener. nonce-1 (#6313, 2026-07-10;
   # push-infra-config.sh:25-31) is the counterexample: the bridge's `systemctl restart
@@ -2414,6 +2505,9 @@ resource "terraform_data" "deploy_pipeline_fix" {
     # DEPLOY_PIPELINE_FIX_TRIGGERS array + DPF_REGEX + the gate test.
     file("${path.module}/inngest-registry-probe.sh"),
     file("${path.module}/inngest-doublefire-probe.sh"),
+    # #12742 — the guarded stale-app archive hook (op=archive-stale-apps), webhook-
+    # delivered like the probes above; same #5492 rationale and lockstep.
+    file("${path.module}/inngest-archive-stale-apps.sh"),
     # #6780 — the four dedicated-host carriers (the ADR-135 refresh set). Webhook-
     # delivered so FILE_MAP/payload stay consistent; on web hosts they are inert
     # /usr/local/bin files. Registered here so a body-only edit re-fires the push,
@@ -2429,7 +2523,9 @@ resource "terraform_data" "deploy_pipeline_fix" {
     # #5492 rationale as the inngest scripts above). Keep in lockstep with the ship
     # DEPLOY_PIPELINE_FIX_TRIGGERS array + DPF_REGEX + the gate test.
     file("${path.module}/git-lock-chardevice-sweep.sh"),
-    local.hooks_json,
+    local.hooks_json_keyless,
+    local.hooks_json_keyless_empty,
+    "webhook_secret_generation=${local.webhook_secret_generation}",
     # #7095 — the re-deliverable Doppler credential. Hashed as the RENDERED content, not as
     # file("soleur-doppler-token.tmpl"): the template's bytes never change when the SECRET
     # rotates, so hashing the .tmpl would leave the exact rot this file exists to fix
@@ -2449,7 +2545,7 @@ resource "terraform_data" "deploy_pipeline_fix" {
     # value must be identical in every plan context, opted in or not (rationale and census row
     # G6o at the webhook_doppler_token_env_keyless local).
     local.webhook_doppler_token_env_keyless,
-    "github_app_runtime_token_generation=1",
+    "github_app_runtime_token_generation=2",
     # #7095 — the two drop-ins re-pointing the generated units (vector, inngest-heartbeat) at
     # the credential above. Plain repo files, so file()-hashed normally; registering them here
     # is what makes a body-only edit re-fire the push and actually reach the host.
@@ -2514,13 +2610,15 @@ resource "terraform_data" "deploy_pipeline_fix" {
 #
 # THE SHAPE. A second SSH terraform_data sibling — the guarded pattern #7103-B4 pre-decided
 # for #9151 — delivering the SAME non-credential file set, reached in CI through the web-1
-# bastion: apply-deploy-pipeline-fix.yml opens `ssh -L 127.0.0.1:2223:<web-2-private>:22`
-# through the pinned bridge and NAT-redirects web-2's public :22 at it (ADR-220's
+# bastion: apply-deploy-pipeline-fix.yml opens `ssh -L 127.0.0.1:2232:<web-2-private>:22`
+# (2223 before #12867 J-a's generated config) through the pinned bridge and NAT-redirects
+# web-2's public :22 at it (ADR-220's
 # second-private-host precedent — no new Cloudflare ingress/Access/DNS objects).
 #
-# CARRIER. Only apply-deploy-pipeline-fix.yml may target this resource: it alone opens the
-# forward. apply-web-platform-infra.yml never lists it in -target (its bridge carries no
-# web-2 route); terraform-target-parity.test.ts pins the union.
+# CARRIER. Only apply-deploy-pipeline-fix.yml may target this resource.
+# apply-web-platform-infra.yml never lists it in -target; terraform-target-parity.test.ts pins
+# the union. Since #12867 J-a every Terraform-mode bridge opens the web-2 forward, so the
+# target sets, not the bridge, are what keep this resource on its one carrier.
 #
 # CREDENTIAL BOUNDARY. The full-prd Doppler token is NOT in this set — #7103's constraint,
 # made mechanical by web-host-provisioner-parity.test.sh §1: no reference to
@@ -2575,8 +2673,11 @@ resource "terraform_data" "deploy_pipeline_fix_web2" {
     file("${path.module}/inngest-inventory.sh"),
     file("${path.module}/inngest-registry-probe.sh"),
     file("${path.module}/inngest-doublefire-probe.sh"),
+    file("${path.module}/inngest-archive-stale-apps.sh"),
     file("${path.module}/git-lock-chardevice-sweep.sh"),
-    local.hooks_json,
+    local.hooks_json_keyless,
+    local.hooks_json_keyless_empty,
+    "webhook_secret_generation=${local.webhook_secret_generation}",
     file("${path.module}/10-vector-doppler-token.conf"),
     file("${path.module}/10-inngest-heartbeat-doppler-token.conf"),
     file("${path.module}/10-inngest-server-doppler-token.conf"),
@@ -2683,6 +2784,10 @@ resource "terraform_data" "deploy_pipeline_fix_web2" {
     destination = "/usr/local/bin/inngest-doublefire-probe.sh"
   }
   provisioner "file" {
+    source      = "${path.module}/inngest-archive-stale-apps.sh"
+    destination = "/usr/local/bin/inngest-archive-stale-apps.sh"
+  }
+  provisioner "file" {
     source      = "${path.module}/10-vector-doppler-token.conf"
     destination = "/etc/systemd/system/vector.service.d/10-vector-doppler-token.conf"
   }
@@ -2752,8 +2857,8 @@ resource "terraform_data" "deploy_pipeline_fix_web2" {
       "printf '%s' '${base64encode(local.hooks_json)}' | base64 -d > /etc/webhook/hooks.json",
       # Ownership/permissions, matching the FILE_MAP modes (scripts root:root 0755,
       # units/confs 0644, hooks.json root:deploy 0640).
-      "chown root:root /usr/local/bin/ci-deploy.sh /usr/local/bin/ci-deploy-wrapper.sh /usr/local/bin/cat-deploy-state.sh /usr/local/bin/canary-bundle-claim-check.sh /usr/local/bin/cat-infra-config-state.sh /usr/local/bin/inngest-enumerate-reminders.sh /usr/local/bin/inngest-rearm-reminders.sh /usr/local/bin/inngest-wiped-volume-verify.sh /usr/local/bin/cat-inngest-verify-state.sh /usr/local/bin/inngest-inventory.sh /usr/local/bin/git-lock-chardevice-sweep.sh /usr/local/bin/inngest-registry-probe.sh /usr/local/bin/inngest-doublefire-probe.sh /usr/local/bin/infra-config-apply.sh /usr/local/bin/infra-config-install",
-      "chmod 0755 /usr/local/bin/ci-deploy.sh /usr/local/bin/ci-deploy-wrapper.sh /usr/local/bin/cat-deploy-state.sh /usr/local/bin/canary-bundle-claim-check.sh /usr/local/bin/cat-infra-config-state.sh /usr/local/bin/inngest-enumerate-reminders.sh /usr/local/bin/inngest-rearm-reminders.sh /usr/local/bin/inngest-wiped-volume-verify.sh /usr/local/bin/cat-inngest-verify-state.sh /usr/local/bin/inngest-inventory.sh /usr/local/bin/git-lock-chardevice-sweep.sh /usr/local/bin/inngest-registry-probe.sh /usr/local/bin/inngest-doublefire-probe.sh /usr/local/bin/infra-config-apply.sh /usr/local/bin/infra-config-install",
+      "chown root:root /usr/local/bin/ci-deploy.sh /usr/local/bin/ci-deploy-wrapper.sh /usr/local/bin/cat-deploy-state.sh /usr/local/bin/canary-bundle-claim-check.sh /usr/local/bin/cat-infra-config-state.sh /usr/local/bin/inngest-enumerate-reminders.sh /usr/local/bin/inngest-rearm-reminders.sh /usr/local/bin/inngest-wiped-volume-verify.sh /usr/local/bin/cat-inngest-verify-state.sh /usr/local/bin/inngest-inventory.sh /usr/local/bin/git-lock-chardevice-sweep.sh /usr/local/bin/inngest-registry-probe.sh /usr/local/bin/inngest-doublefire-probe.sh /usr/local/bin/inngest-archive-stale-apps.sh /usr/local/bin/infra-config-apply.sh /usr/local/bin/infra-config-install",
+      "chmod 0755 /usr/local/bin/ci-deploy.sh /usr/local/bin/ci-deploy-wrapper.sh /usr/local/bin/cat-deploy-state.sh /usr/local/bin/canary-bundle-claim-check.sh /usr/local/bin/cat-infra-config-state.sh /usr/local/bin/inngest-enumerate-reminders.sh /usr/local/bin/inngest-rearm-reminders.sh /usr/local/bin/inngest-wiped-volume-verify.sh /usr/local/bin/cat-inngest-verify-state.sh /usr/local/bin/inngest-inventory.sh /usr/local/bin/git-lock-chardevice-sweep.sh /usr/local/bin/inngest-registry-probe.sh /usr/local/bin/inngest-doublefire-probe.sh /usr/local/bin/inngest-archive-stale-apps.sh /usr/local/bin/infra-config-apply.sh /usr/local/bin/infra-config-install",
       "chown root:root /etc/systemd/system/webhook.service /etc/systemd/system/vector.service.d/10-vector-doppler-token.conf /etc/systemd/system/inngest-heartbeat.service.d/10-inngest-heartbeat-doppler-token.conf /etc/systemd/system/inngest-server.service.d/10-inngest-server-doppler-token.conf /etc/systemd/system/inngest-redis.service.d/10-inngest-redis-doppler-token.conf",
       "chmod 0644 /etc/systemd/system/webhook.service /etc/systemd/system/vector.service.d/10-vector-doppler-token.conf /etc/systemd/system/inngest-heartbeat.service.d/10-inngest-heartbeat-doppler-token.conf /etc/systemd/system/inngest-server.service.d/10-inngest-server-doppler-token.conf /etc/systemd/system/inngest-redis.service.d/10-inngest-redis-doppler-token.conf",
       "chown root:deploy /etc/webhook/hooks.json",
@@ -2783,6 +2888,7 @@ resource "terraform_data" "deploy_pipeline_fix_web2" {
       "[ \"$(sha256sum /usr/local/bin/git-lock-chardevice-sweep.sh | cut -d' ' -f1)\" = \"${filesha256("${path.module}/git-lock-chardevice-sweep.sh")}\" ]",
       "[ \"$(sha256sum /usr/local/bin/inngest-registry-probe.sh | cut -d' ' -f1)\" = \"${filesha256("${path.module}/inngest-registry-probe.sh")}\" ]",
       "[ \"$(sha256sum /usr/local/bin/inngest-doublefire-probe.sh | cut -d' ' -f1)\" = \"${filesha256("${path.module}/inngest-doublefire-probe.sh")}\" ]",
+      "[ \"$(sha256sum /usr/local/bin/inngest-archive-stale-apps.sh | cut -d' ' -f1)\" = \"${filesha256("${path.module}/inngest-archive-stale-apps.sh")}\" ]",
       "[ \"$(sha256sum /etc/systemd/system/vector.service.d/10-vector-doppler-token.conf | cut -d' ' -f1)\" = \"${filesha256("${path.module}/10-vector-doppler-token.conf")}\" ]",
       "[ \"$(sha256sum /etc/systemd/system/inngest-heartbeat.service.d/10-inngest-heartbeat-doppler-token.conf | cut -d' ' -f1)\" = \"${filesha256("${path.module}/10-inngest-heartbeat-doppler-token.conf")}\" ]",
       "[ \"$(sha256sum /etc/systemd/system/inngest-server.service.d/10-inngest-server-doppler-token.conf | cut -d' ' -f1)\" = \"${filesha256("${path.module}/10-inngest-server-doppler-token.conf")}\" ]",
@@ -3203,6 +3309,45 @@ resource "terraform_data" "nonlocal_bind_sysctl_web2" {
   }
 }
 
+# Multi-mount disk-monitor.sh delivery to the RUNNING web-2 (#13311, CTO T6).
+# Credential-free: updates /usr/local/bin/disk-monitor.sh and refreshes the
+# systemd unit without touching /etc/default/disk-monitor (birth-provisioned)
+# and with zero W2_CRED_RE references.
+resource "terraform_data" "disk_monitor_install_web2" {
+  triggers_replace = {
+    config_hash = sha256(file("${path.module}/disk-monitor.sh"))
+    server_id   = hcloud_server.web["web-2"].id
+  }
+
+  connection {
+    type        = "ssh"
+    host        = hcloud_server.web["web-2"].ipv4_address
+    user        = "root"
+    private_key = var.ci_ssh_private_key         # null in operator-local context
+    agent       = var.ci_ssh_private_key == null # agent locally, explicit key in CI
+    host_key    = local.web_2_ssh_host_key
+    # #8706 rule: %RAND% in script_path prevents replaying stale commands.
+    script_path = "/root/tf-disk-monitor-install-web2-%RAND%.sh"
+    # web-2's SSH route is slow (~70s per dial); two dials here.
+    timeout = "10m"
+  }
+
+  provisioner "file" {
+    source      = "${path.module}/disk-monitor.sh"
+    destination = "/usr/local/bin/disk-monitor.sh"
+  }
+
+  provisioner "remote-exec" {
+    inline = [
+      "set -e",
+      "chown root:root /usr/local/bin/disk-monitor.sh",
+      "chmod 0755 /usr/local/bin/disk-monitor.sh",
+      "systemctl daemon-reload",
+      "systemctl enable --now disk-monitor.timer",
+    ]
+  }
+}
+
 # Egress gateway delivery to the RUNNING web-1 (#9534). Fresh hosts get the
 # gateway via the baked set + cloud-init runcmd; web-1's cloud-init is frozen
 # (ignore_changes = [user_data]), so this provisioner is the sanctioned path.
@@ -3291,6 +3436,14 @@ resource "terraform_data" "egress_gateway" {
 #   terraform_data.host_kernel_marker_install_web2 — host-kernel-marker.{sh,service,timer}
 #     + enable the timer and start the oneshot once (#12007; no credential material;
 #     OPERATOR_APPLIED_EXCLUSIONS, so a merge does not run it, a dispatched run does)
+#   terraform_data.disk_monitor_install_web2 — /usr/local/bin/disk-monitor.sh (#13311;
+#     credential-free script update preserving existing /etc/default/disk-monitor)
+#   terraform_data.webhook_tls_ca_web2 — /etc/soleur/webhook-tls-ca.pem + live 3-leg
+#     TLS 1.3 probe against web-1:9443 (#13782; public CA only, zero credential material)
+#   terraform_data.webhook_tls_install_web2 — stunnel4 :9443 terminator + health timer
+#     + WEBHOOK_TLS_TOKEN= env file for isolated soleur-webhook-tls/prd (#14081 PR 1)
+#   terraform_data.root_authorized_keys_web2 — managed `# BEGIN/END SOLEUR-CI-SSH-KEYS`
+#     block in /root/.ssh/authorized_keys on web-2 (#10582 G1b PR-C; public keys only)
 # Everything else reaches a running web-2 only via -replace (birth set) or
 # not at all by role. web-host-provisioner-parity.test.sh forces every new
 # web-1 SSH provisioner through this classification — add the twin here or
@@ -3357,6 +3510,342 @@ resource "terraform_data" "egress_gateway_web2" {
       # Re-run the nftables loader so the three gateway legs (forward accept,
       # reply accept, SOLEUR-EGRESS-GW deny chain) install on the live host.
       "systemctl restart cron-egress-firewall.service",
+    ]
+  }
+}
+
+# (#13782, ADR-346) Running-host SSH delivery of the deploy.soleur.ai private-network TLS 1.3
+# terminator (soleur-webhook-tls.service, stunnel4 <web-1 private_ip>:9443 -> 127.0.0.1:9000)
+# and 5-minute health timer on LUKS-pinned web-1 (twin webhook_tls_install_web2 covers web-2;
+# fresh web hosts bake the same 5 files via soleur-host-bootstrap.sh and activate via
+# /usr/local/bin/soleur-webhook-tls-activate in cloud-init.yml, #14081 CTO R2/R3).
+# Split into secret-only (rm -f -- "$0" first, umask 0177, install -m 0600) and non-secret
+# remote-exec blocks so Terraform's sensitive-output suppression never blinds diagnostics.
+resource "terraform_data" "webhook_tls_install" {
+  depends_on = [
+    terraform_data.journald_persistent,
+    terraform_data.nonlocal_bind_sysctl,
+    doppler_secret.webhook_tls_key,
+    doppler_secret.webhook_tls_cert,
+  ]
+
+  triggers_replace = {
+    server_id    = hcloud_server.web["web-1"].id
+    bind_ip      = var.web_hosts["web-1"].private_ip
+    token_sha256 = nonsensitive(sha256(doppler_service_token.webhook_tls_web.key))
+    ca_sha256    = sha256(tls_self_signed_cert.webhook_tls.cert_pem)
+    # No-SSH reinstall lever (#13782 D16): a one-line bump PR re-runs this install from CI alone (web-host-replace
+    # refuses web-1). Every bump restarts stunnel on :9443, and the bump's own merge also starts a release that
+    # nothing serializes with this leg. Keep the value a string (a type change is itself a trigger change). Runbook:
+    # betterstack-log-query.md, "No-SSH reinstall".
+    reinstall_generation = "1"
+    files_hash = sha256(join(",", [
+      file("${path.module}/webhook-tls.conf.tmpl"),
+      file("${path.module}/soleur-webhook-tls.sh"),
+      file("${path.module}/soleur-webhook-tls.service"),
+      file("${path.module}/soleur-webhook-tls-health.service"),
+      file("${path.module}/soleur-webhook-tls-health.timer"),
+    ]))
+  }
+
+  connection {
+    type        = "ssh"
+    host        = hcloud_server.web["web-1"].ipv4_address
+    user        = "root"
+    private_key = var.ci_ssh_private_key
+    agent       = var.ci_ssh_private_key == null
+    host_key    = local.web_1_ssh_host_key
+    script_path = "/root/tf-webhook-tls-install-%RAND%.sh"
+    timeout     = "10m"
+  }
+
+  provisioner "remote-exec" {
+    inline = [
+      "set -e",
+      "install -d -m 0755 -o root -g root /etc/soleur",
+    ]
+  }
+
+  provisioner "file" {
+    source      = "${path.module}/soleur-webhook-tls.sh"
+    destination = "/usr/local/bin/soleur-webhook-tls"
+  }
+
+  provisioner "file" {
+    source      = "${path.module}/soleur-webhook-tls.service"
+    destination = "/etc/systemd/system/soleur-webhook-tls.service"
+  }
+
+  provisioner "file" {
+    source      = "${path.module}/soleur-webhook-tls-health.service"
+    destination = "/etc/systemd/system/soleur-webhook-tls-health.service"
+  }
+
+  provisioner "file" {
+    source      = "${path.module}/soleur-webhook-tls-health.timer"
+    destination = "/etc/systemd/system/soleur-webhook-tls-health.timer"
+  }
+
+  provisioner "file" {
+    content = templatefile("${path.module}/webhook-tls.conf.tmpl", {
+      bind_ip = var.web_hosts["web-1"].private_ip
+    })
+    destination = "/etc/soleur/webhook-tls.conf"
+  }
+
+  provisioner "file" {
+    content     = tls_self_signed_cert.webhook_tls.cert_pem
+    destination = "/etc/soleur/webhook-tls-ca.pem"
+  }
+
+  # Secret-only remote-exec: rm -f -- "$0" immediately after set -e so a failed run never leaves
+  # the Doppler service token in /root/tf-webhook-tls-install-*.sh (workspaces-luks.tf precedent).
+  provisioner "remote-exec" {
+    inline = [
+      "set -e",
+      "rm -f -- \"$0\"",
+      "umask 0177",
+      "install -m 0600 -o root -g root /dev/null /etc/default/webhook-tls-doppler",
+      "printf 'WEBHOOK_TLS_TOKEN=%s\\n' '${doppler_service_token.webhook_tls_web.key}' > /etc/default/webhook-tls-doppler",
+    ]
+  }
+
+  # Non-secret remote-exec: full stdout/stderr visibility; bare command names for parity parser.
+  provisioner "remote-exec" {
+    inline = [
+      "set -e",
+      "export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l NEEDRESTART_SUSPEND=1",
+      "if ! command -v stunnel4 >/dev/null 2>&1; then timeout -k 10 180 apt-get update -o Acquire::Retries=3 -o DPkg::Lock::Timeout=180; timeout -k 10 240 apt-get install -y --no-install-recommends -o DPkg::Lock::Timeout=180 stunnel4; fi",
+      "systemctl disable --now stunnel4.service 2>/dev/null || true",
+      "chown root:root /usr/local/bin/soleur-webhook-tls /etc/soleur/webhook-tls.conf /etc/soleur/webhook-tls-ca.pem /etc/systemd/system/soleur-webhook-tls.service /etc/systemd/system/soleur-webhook-tls-health.service /etc/systemd/system/soleur-webhook-tls-health.timer",
+      "chmod 0755 /usr/local/bin/soleur-webhook-tls",
+      "chmod 0644 /etc/soleur/webhook-tls.conf /etc/soleur/webhook-tls-ca.pem /etc/systemd/system/soleur-webhook-tls.service /etc/systemd/system/soleur-webhook-tls-health.service /etc/systemd/system/soleur-webhook-tls-health.timer",
+      "systemctl daemon-reload",
+      "systemctl enable soleur-webhook-tls.service soleur-webhook-tls-health.timer",
+      "RS_RC=0; systemctl restart soleur-webhook-tls.service || RS_RC=$?",
+      "WEB1_IP=\"$(sed -n 's/^[[:space:]]*accept[[:space:]]*=[[:space:]]*\\([^:[:space:]]*\\):9443.*/\\1/p' /etc/soleur/webhook-tls.conf | head -n 1)\"",
+      "test -n \"$${WEB1_IP}\"",
+      "READY=0; if [ \"$${RS_RC}\" -eq 0 ]; then for _i in $(seq 1 20); do if systemctl is-active --quiet soleur-webhook-tls.service && ss -ltnH 'sport = :9443' | awk -v want=\"$${WEB1_IP}:9443\" '$4 == want {found=1} END {exit !found}'; then READY=1; break; fi; sleep 0.5; done; fi; FETCH_RC=\"$(cat /run/soleur-webhook-tls/fetch.rc 2>/dev/null || echo missing)\"; if [ \"$${READY}\" -ne 1 ] || [ \"$${FETCH_RC}\" != \"0\" ]; then echo \"WEBHOOK_TLS_INSTALL_NOT_READY rs_rc=$${RS_RC} unit=$(systemctl is-active soleur-webhook-tls.service 2>/dev/null || true) fetch_rc=$${FETCH_RC} bind=$(ss -ltnH 'sport = :9443' 2>/dev/null | awk '{print $4}' | head -n 1)\" >&2; exit 1; fi",
+      "systemctl restart soleur-webhook-tls-health.timer",
+      "timeout -k 3 15 openssl s_client -connect \"$${WEB1_IP}:9443\" -tls1_3 -CAfile /etc/soleur/webhook-tls-ca.pem -verify_return_error -verify_ip \"$${WEB1_IP}\" </dev/null >/dev/null",
+      "soleur-webhook-tls",
+      "echo \"WEBHOOK_TLS_INSTALL_OK bind=$${WEB1_IP}:9443 fetch_rc=$(cat /run/soleur-webhook-tls/fetch.rc 2>/dev/null || echo unknown)\"",
+    ]
+  }
+}
+
+# (#13782, ADR-346) Public CA delivery to web-2 (the active Cloudflare Tunnel connector) + live
+# 3-leg TLS 1.3 verification against web-1:9443. Carries ZERO credential material (public cert
+# PEM only; W2_CRED_RE clean and Guard 1 denylist-checked).
+# Changing this anchor: ADR-346 "Trust-anchor rotation".
+resource "terraform_data" "webhook_tls_ca_web2" {
+  depends_on = [terraform_data.webhook_tls_install]
+
+  triggers_replace = {
+    server_id = hcloud_server.web["web-2"].id
+    web1_ip   = var.web_hosts["web-1"].private_ip
+    ca_sha256 = sha256(tls_self_signed_cert.webhook_tls.cert_pem)
+  }
+
+  connection {
+    type        = "ssh"
+    host        = hcloud_server.web["web-2"].ipv4_address
+    user        = "root"
+    private_key = var.ci_ssh_private_key
+    agent       = var.ci_ssh_private_key == null
+    host_key    = local.web_2_ssh_host_key
+    script_path = "/root/tf-webhook-tls-ca-web-2-%RAND%.sh"
+    timeout     = "10m"
+  }
+
+  provisioner "remote-exec" {
+    inline = [
+      "set -e",
+      "install -d -m 0755 -o root -g root /etc/soleur",
+    ]
+  }
+
+  provisioner "file" {
+    content     = tls_self_signed_cert.webhook_tls.cert_pem
+    destination = "/etc/soleur/webhook-tls-ca.pem"
+  }
+
+  provisioner "remote-exec" {
+    inline = [
+      "set -e",
+      "chown root:root /etc/soleur/webhook-tls-ca.pem",
+      "chmod 0644 /etc/soleur/webhook-tls-ca.pem",
+      "WEB1_IP='${var.web_hosts["web-1"].private_ip}'",
+      "URL=\"https://$${WEB1_IP}:9443/hooks/deploy-status\"",
+      "RC_A=0; CODE_A=\"$(curl --disable --noproxy '*' --max-time 15 --tlsv1.3 --cacert /etc/soleur/webhook-tls-ca.pem -sS -o /dev/null -w '%%{http_code}' \"$${URL}\")\" || RC_A=$?",
+      "test \"$${RC_A}\" -eq 0 && test \"$${CODE_A}\" = '403' || { echo \"WEBHOOK_TLS_WEB2_LEGA_FAIL rc=$${RC_A} code=$${CODE_A}\" >&2; exit 1; }",
+      "RC_B=0; curl --disable --noproxy '*' --max-time 15 --tlsv1.3 -s -o /dev/null \"$${URL}\" || RC_B=$?",
+      "test \"$${RC_B}\" -eq 60 || { echo \"WEBHOOK_TLS_WEB2_LEGB_FAIL rc=$${RC_B}\" >&2; exit 1; }",
+      "RC_C=0; CODE_C=\"$(curl --disable --noproxy '*' --max-time 15 --tls-max 1.2 --cacert /etc/soleur/webhook-tls-ca.pem -s -o /dev/null -w '%%{http_code}' \"$${URL}\")\" || RC_C=$?",
+      "test \"$${CODE_C}\" = '000' && { test \"$${RC_C}\" -eq 35 || test \"$${RC_C}\" -eq 56; } || { echo \"WEBHOOK_TLS_WEB2_LEGC_FAIL rc=$${RC_C} code=$${CODE_C}\" >&2; exit 1; }",
+      "RC_O=0; timeout -k 3 15 openssl s_client -connect \"$${WEB1_IP}:9443\" -tls1_2 </dev/null >/dev/null 2>&1 || RC_O=$?",
+      "test \"$${RC_O}\" -ne 0 || { echo \"WEBHOOK_TLS_WEB2_TLS12_OPEN rc=$${RC_O}\" >&2; exit 1; }",
+      "echo \"WEBHOOK_TLS_WEB2_VERIFY_OK target=$${WEB1_IP}:9443 legA=$${CODE_A} legB_rc=$${RC_B} legC_rc=$${RC_C} tls12_rc=$${RC_O}\"",
+    ]
+  }
+}
+
+# (#14081 PR 1, ADR-346, CTO R2) Symmetric web-2 twin of webhook_tls_install: deploys stunnel4 TLS 1.3
+# terminator (10.0.1.11:9443 -> 127.0.0.1:9000) and 5-minute health timer on web-2. Placed AFTER
+# webhook_tls_ca_web2 so M3b (webhook-tls.test.sh) still mutates webhook_tls_ca_web2 first, and
+# depends_on includes webhook_tls_ca_web2 to serialize /etc/soleur/webhook-tls-ca.pem writes.
+# Writes WEBHOOK_TLS_TOKEN= (never soleur/prd credentials; W2_CRED_RE stays byte-unmodified).
+resource "terraform_data" "webhook_tls_install_web2" {
+  depends_on = [
+    terraform_data.journald_persistent_web2,
+    terraform_data.nonlocal_bind_sysctl_web2,
+    terraform_data.webhook_tls_ca_web2,
+    doppler_secret.webhook_tls_key,
+    doppler_secret.webhook_tls_cert,
+  ]
+
+  triggers_replace = {
+    server_id            = hcloud_server.web["web-2"].id
+    bind_ip              = var.web_hosts["web-2"].private_ip
+    token_sha256         = nonsensitive(sha256(doppler_service_token.webhook_tls_web.key))
+    ca_sha256            = sha256(tls_self_signed_cert.webhook_tls.cert_pem)
+    reinstall_generation = "1"
+    files_hash = sha256(join(",", [
+      file("${path.module}/webhook-tls.conf.tmpl"),
+      file("${path.module}/soleur-webhook-tls.sh"),
+      file("${path.module}/soleur-webhook-tls.service"),
+      file("${path.module}/soleur-webhook-tls-health.service"),
+      file("${path.module}/soleur-webhook-tls-health.timer"),
+    ]))
+  }
+
+  connection {
+    type        = "ssh"
+    host        = hcloud_server.web["web-2"].ipv4_address
+    user        = "root"
+    private_key = var.ci_ssh_private_key
+    agent       = var.ci_ssh_private_key == null
+    host_key    = local.web_2_ssh_host_key
+    script_path = "/root/tf-webhook-tls-install-web2-%RAND%.sh"
+    timeout     = "10m"
+  }
+
+  provisioner "remote-exec" {
+    inline = [
+      "set -e",
+      "install -d -m 0755 -o root -g root /etc/soleur",
+    ]
+  }
+
+  provisioner "file" {
+    source      = "${path.module}/soleur-webhook-tls.sh"
+    destination = "/usr/local/bin/soleur-webhook-tls"
+  }
+
+  provisioner "file" {
+    source      = "${path.module}/soleur-webhook-tls.service"
+    destination = "/etc/systemd/system/soleur-webhook-tls.service"
+  }
+
+  provisioner "file" {
+    source      = "${path.module}/soleur-webhook-tls-health.service"
+    destination = "/etc/systemd/system/soleur-webhook-tls-health.service"
+  }
+
+  provisioner "file" {
+    source      = "${path.module}/soleur-webhook-tls-health.timer"
+    destination = "/etc/systemd/system/soleur-webhook-tls-health.timer"
+  }
+
+  provisioner "file" {
+    content = templatefile("${path.module}/webhook-tls.conf.tmpl", {
+      bind_ip = var.web_hosts["web-2"].private_ip
+    })
+    destination = "/etc/soleur/webhook-tls.conf"
+  }
+
+  provisioner "file" {
+    content     = tls_self_signed_cert.webhook_tls.cert_pem
+    destination = "/etc/soleur/webhook-tls-ca.pem"
+  }
+
+  # Secret-only remote-exec: rm -f -- "$0" immediately after set -e so a failed run never leaves
+  # the isolated webhook-tls read key in /root/tf-webhook-tls-install-web2-*.sh.
+  provisioner "remote-exec" {
+    inline = [
+      "set -e",
+      "rm -f -- \"$0\"",
+      "umask 0177",
+      "install -m 0600 -o root -g root /dev/null /etc/default/webhook-tls-doppler",
+      "printf 'WEBHOOK_TLS_TOKEN=%s\\n' '${doppler_service_token.webhook_tls_web.key}' > /etc/default/webhook-tls-doppler",
+    ]
+  }
+
+  # Non-secret remote-exec: full stdout/stderr visibility; bare command names for parity parser.
+  provisioner "remote-exec" {
+    inline = [
+      "set -e",
+      "export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l NEEDRESTART_SUSPEND=1",
+      "if ! command -v stunnel4 >/dev/null 2>&1; then timeout -k 10 180 apt-get update -o Acquire::Retries=3 -o DPkg::Lock::Timeout=180; timeout -k 10 240 apt-get install -y --no-install-recommends -o DPkg::Lock::Timeout=180 stunnel4; fi",
+      "systemctl disable --now stunnel4.service 2>/dev/null || true",
+      "chown root:root /usr/local/bin/soleur-webhook-tls /etc/soleur/webhook-tls.conf /etc/soleur/webhook-tls-ca.pem /etc/systemd/system/soleur-webhook-tls.service /etc/systemd/system/soleur-webhook-tls-health.service /etc/systemd/system/soleur-webhook-tls-health.timer",
+      "chmod 0755 /usr/local/bin/soleur-webhook-tls",
+      "chmod 0644 /etc/soleur/webhook-tls.conf /etc/soleur/webhook-tls-ca.pem /etc/systemd/system/soleur-webhook-tls.service /etc/systemd/system/soleur-webhook-tls-health.service /etc/systemd/system/soleur-webhook-tls-health.timer",
+      "systemctl daemon-reload",
+      "systemctl enable soleur-webhook-tls.service soleur-webhook-tls-health.timer",
+      "RS_RC=0; systemctl restart soleur-webhook-tls.service || RS_RC=$?",
+      "WEB2_IP=\"$(sed -n 's/^[[:space:]]*accept[[:space:]]*=[[:space:]]*\\([^:[:space:]]*\\):9443.*/\\1/p' /etc/soleur/webhook-tls.conf | head -n 1)\"",
+      "test -n \"$${WEB2_IP}\"",
+      "READY=0; if [ \"$${RS_RC}\" -eq 0 ]; then for _i in $(seq 1 20); do if systemctl is-active --quiet soleur-webhook-tls.service && ss -ltnH 'sport = :9443' | awk -v want=\"$${WEB2_IP}:9443\" '$4 == want {found=1} END {exit !found}'; then READY=1; break; fi; sleep 0.5; done; fi; FETCH_RC=\"$(cat /run/soleur-webhook-tls/fetch.rc 2>/dev/null || echo missing)\"; if [ \"$${READY}\" -ne 1 ] || [ \"$${FETCH_RC}\" != \"0\" ]; then echo \"WEBHOOK_TLS_INSTALL_WEB2_NOT_READY rs_rc=$${RS_RC} unit=$(systemctl is-active soleur-webhook-tls.service 2>/dev/null || true) fetch_rc=$${FETCH_RC} bind=$(ss -ltnH 'sport = :9443' 2>/dev/null | awk '{print $4}' | head -n 1)\" >&2; exit 1; fi",
+      "systemctl restart soleur-webhook-tls-health.timer",
+      "timeout -k 3 15 openssl s_client -connect \"$${WEB2_IP}:9443\" -tls1_3 -CAfile /etc/soleur/webhook-tls-ca.pem -verify_return_error -verify_ip \"$${WEB2_IP}\" </dev/null >/dev/null",
+      "soleur-webhook-tls",
+      "echo \"WEBHOOK_TLS_INSTALL_WEB2_OK bind=$${WEB2_IP}:9443 fetch_rc=$(cat /run/soleur-webhook-tls/fetch.rc 2>/dev/null || echo unknown)\"",
+    ]
+  }
+}
+
+# (#14081 PR 1, ADR-346, CTO R9, CPO-4) Read-only cross-host 3-leg TLS 1.3 verifier from primary web
+# host to web-2:9443. Carries ZERO credentials and ZERO host file writes; proves private-network
+# reachability, CA pin, and TLS 1.2 refusal live before PR 2a cuts peer fan-out clients over.
+resource "terraform_data" "webhook_tls_verify_web2_from_web1" {
+  depends_on = [
+    terraform_data.webhook_tls_install,
+    terraform_data.webhook_tls_install_web2,
+  ]
+
+  triggers_replace = {
+    server_id       = hcloud_server.web["web-1"].id
+    web2_install_id = terraform_data.webhook_tls_install_web2.id
+    web2_ip         = var.web_hosts["web-2"].private_ip
+    ca_sha256       = sha256(tls_self_signed_cert.webhook_tls.cert_pem)
+  }
+
+  connection {
+    type        = "ssh"
+    host        = hcloud_server.web["web-1"].ipv4_address
+    user        = "root"
+    private_key = var.ci_ssh_private_key
+    agent       = var.ci_ssh_private_key == null
+    host_key    = local.web_1_ssh_host_key
+    script_path = "/root/tf-webhook-tls-verify-web2-%RAND%.sh"
+    timeout     = "5m"
+  }
+
+  provisioner "remote-exec" {
+    inline = [
+      "set -e",
+      "WEB2_IP='${var.web_hosts["web-2"].private_ip}'",
+      "URL=\"https://$${WEB2_IP}:9443/hooks/deploy-status\"",
+      "RC_A=0; CODE_A=\"$(curl --disable --noproxy '*' --max-time 15 --tlsv1.3 --cacert /etc/soleur/webhook-tls-ca.pem -sS -o /dev/null -w '%%{http_code}' \"$${URL}\")\" || RC_A=$?",
+      "test \"$${RC_A}\" -eq 0 && test \"$${CODE_A}\" = '403' || { echo \"WEBHOOK_TLS_WEB1_VERIFY_WEB2_LEGA_FAIL rc=$${RC_A} code=$${CODE_A}\" >&2; exit 1; }",
+      "RC_B=0; curl --disable --noproxy '*' --max-time 15 --tlsv1.3 -s -o /dev/null \"$${URL}\" || RC_B=$?",
+      "test \"$${RC_B}\" -eq 60 || { echo \"WEBHOOK_TLS_WEB1_VERIFY_WEB2_LEGB_FAIL rc=$${RC_B}\" >&2; exit 1; }",
+      "RC_C=0; CODE_C=\"$(curl --disable --noproxy '*' --max-time 15 --tls-max 1.2 --cacert /etc/soleur/webhook-tls-ca.pem -s -o /dev/null -w '%%{http_code}' \"$${URL}\")\" || RC_C=$?",
+      "test \"$${CODE_C}\" = '000' && { test \"$${RC_C}\" -eq 35 || test \"$${RC_C}\" -eq 56; } || { echo \"WEBHOOK_TLS_WEB1_VERIFY_WEB2_LEGC_FAIL rc=$${RC_C} code=$${RC_C}\" >&2; exit 1; }",
+      "RC_O=0; timeout -k 3 15 openssl s_client -connect \"$${WEB2_IP}:9443\" -tls1_2 </dev/null >/dev/null 2>&1 || RC_O=$?",
+      "test \"$${RC_O}\" -ne 0 || { echo \"WEBHOOK_TLS_WEB1_VERIFY_WEB2_TLS12_OPEN rc=$${RC_O}\" >&2; exit 1; }",
+      "echo \"WEBHOOK_TLS_WEB1_VERIFY_WEB2_OK target=$${WEB2_IP}:9443 legA=$${CODE_A} legB_rc=$${RC_B} legC_rc=$${RC_C} tls12_rc=$${RC_O}\"",
     ]
   }
 }

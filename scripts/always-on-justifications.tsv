@@ -4,6 +4,7 @@
 # scripts/always-on-ledger.test.sh. Backfilled from the array's
 # section headers and per-entry provenance comments.
 apps/web-platform/scripts/seed-live-verify-user.test.sh	always-on class: repo-global scanners: -live convention
+plugins/soleur/test/ci-buildx-mirror-pin-live.test.sh	#14288 Guard 1: every tracked setup-buildx step must pin the one mirror BuildKit image, and a hand-rolled builder creation or BuildKit registry override anywhere in the tracked tree breaks it, so the verdict is repo-global (CTO T1).
 plugins/soleur/test/gdpr-gate-glob-liveness.test.sh	always-on class: repo-global scanners: -live convention
 scripts/assert-dependabot-drain-live	always-on class: repo-global scanners: -live convention
 scripts/betterstack-emitter-read-live	#8875: the emitter-selection census walks the whole tracked tree — repo-global by construction (git ls-files + per-file comment-stripped invocation discovery).
@@ -72,7 +73,7 @@ scripts/betterstack-ingest-parity	always-on class: whole-corpus guards, drift ch
 scripts/rule-metrics-aggregate	always-on class: whole-corpus guards, drift checks, parity and census gates
 scripts/skill-freshness-aggregate	always-on class: whole-corpus guards, drift checks, parity and census gates
 scripts/cron-artifact-age	#8563's Tier-B credential census — a repo-global property census over every workflow + Terraform tier declaration; no diff-scoped edge can reach it.
-scripts/rename-guard	always-on class: whole-corpus guards, drift checks, parity and census gates
+# scripts/rename-guard WITHDRAWN (#13849, CTO ruling 2026-12-10): demoted to edge-selection when the K=12 5-run re-price put its measured median (13,568 ms, >10s on 5/5 runs) over LOCAL_FAST_CAP_MS=10000; declared edges in AFFECTED_SCRIPTS_RENAME_GUARD_PATHS.
 scripts/allowlist-diff	always-on class: whole-corpus guards, drift checks, parity and census gates
 scripts/assert-dependabot-drain-unit	always-on class: whole-corpus guards, drift checks, parity and census gates
 scripts/expenses-verify-by-check	always-on class: whole-corpus guards, drift checks, parity and census gates

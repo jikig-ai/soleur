@@ -21,6 +21,7 @@ vi.hoisted(() => {
 });
 
 import {
+  CONTENT_GENERATOR_PROMPT,
   cronContentGenerator,
   KILL_ESCALATION_MS,
   MAX_TURN_DURATION_MS,
@@ -114,6 +115,106 @@ describe("CONTENT_GENERATOR_PROMPT — anchor strings (regression-detection)", (
   });
 });
 
+describe("CONTENT_GENERATOR_PROMPT — STEP 1b Segment B growth-plan fallback (#13980 Wave 2b)", () => {
+  // Read the exported CONTENT_GENERATOR_PROMPT value directly, never the whole
+  // source file: a code comment in the SUT also says "STEP 1b", so a
+  // whole-file anchor could be satisfied by the comment
+  // (cq-assert-anchor-not-bare-token). Capture the entire contiguous
+  // STEP 1 → STEP 1b region up to STEP 2 so no unpinned gap exists between
+  // STEP 1 and the STEP 1b fallback. Residual: an added contradicting sentence
+  // placed outside STEP 1 / STEP 1b is caught by the prompt-wide negative
+  // checks below.
+  // window-assembly: step1Region — contiguous STEP 1 through STEP 1b prompt section up to STEP 2 in CONTENT_GENERATOR_PROMPT (complete against STEP 1/1b selection and fallback directives; prompt-wide negative checks below cover outside STEP 1)
+  const step1RegionMatch = CONTENT_GENERATOR_PROMPT.match(
+    /^STEP 1 —[\s\S]*?(?=\n\nSTEP 2 —)/m,
+  );
+  const step1Region = step1RegionMatch ? step1RegionMatch[0] : "";
+  const step1bLine =
+    step1Region.split("\n").find((l) => l.trim().startsWith("STEP 1b —")) ??
+    "";
+
+  const SEGMENT_B_FALLBACK =
+    "AI Engineering Department content for non-technical founders who already run a SaaS";
+  // Pinned verbatim (standing policy, #13980): paraphrase drift fails here.
+  const SEGMENT_B_GUARDRAIL_LINE =
+    "- Topics: write only for the Segment B reader (a non-technical founder who already runs a SaaS) or the Segment B Tier 0 primary deal alternatives (Dev Agencies & Freelancers, Fractional CTOs, DIY AI Builders, Devin/Cofounder, Cursor). NEVER write a Tier 3 CaaS (Company-as-a-Service) article or state a Soleur price, even when a queue row asks for one — skip that row and select the next open item.";
+  const SEGMENT_B_VERIFY_LINE =
+    "Before finishing, re-read the article and its distribution content: no Soleur price, no Company-as-a-Service as the current offer, and no banned claims (knowledge-base/marketing/brand-guide.md §Banned claims). The PR's required `test` check runs Guard 1 (plugins/soleur/test/segment-b-positioning-guard.test.ts) on the built site.";
+
+  it("extracts the contiguous STEP 1 through STEP 1b region without STEP 2 bleed", () => {
+    expect(CONTENT_GENERATOR_PROMPT.length).toBeGreaterThan(0);
+    expect(step1Region.length).toBeGreaterThan(0);
+    expect(step1Region).not.toContain("STEP 2 —");
+    expect(step1bLine.length).toBeGreaterThan(0);
+  });
+
+  it("STEP 1b runs the growth-plan fallback with the Segment B topic string", () => {
+    expect(step1bLine).toContain("/soleur:growth plan");
+    expect(step1bLine).toContain(`"${SEGMENT_B_FALLBACK}"`);
+  });
+
+  it("prompt never carries the old Company-as-a-Service fallback string", () => {
+    expect(CONTENT_GENERATOR_PROMPT.length).toBeGreaterThan(0);
+    expect(CONTENT_GENERATOR_PROMPT).not.toContain(
+      "Company-as-a-Service content for solo founders",
+    );
+    // The term may appear ONLY inside the two pinned prohibitions below; anywhere
+    // else (a fallback topic, a framing line) is the old positioning returning.
+    const withoutPinnedProhibitions = CONTENT_GENERATOR_PROMPT.replace(
+      SEGMENT_B_GUARDRAIL_LINE,
+      "",
+    ).replace(SEGMENT_B_VERIFY_LINE, "");
+    expect(withoutPinnedProhibitions).not.toMatch(/Company-as-a-Service/i);
+  });
+
+  it("pins the Segment B guardrail block verbatim, above STEP 1", () => {
+    const block = [
+      "SEGMENT B GUARDRAILS (#13980 — standing policy; retain after Wave 2b):",
+      SEGMENT_B_GUARDRAIL_LINE,
+    ].join("\n");
+    expect(CONTENT_GENERATOR_PROMPT).toContain(block);
+    expect(CONTENT_GENERATOR_PROMPT.indexOf(block)).toBeLessThan(
+      CONTENT_GENERATOR_PROMPT.indexOf("STEP 1 —"),
+    );
+  });
+
+  it("the Wave 0 queue-hold stop wording is gone from the prompt", () => {
+    expect(CONTENT_GENERATOR_PROMPT.length).toBeGreaterThan(0);
+    expect(CONTENT_GENERATOR_PROMPT).not.toMatch(/queue hold/i);
+    expect(CONTENT_GENERATOR_PROMPT).not.toContain("active hold banner");
+    expect(CONTENT_GENERATOR_PROMPT).not.toContain("held until Wave 2b");
+    expect(CONTENT_GENERATOR_PROMPT).not.toContain(
+      "do NOT run growth planning",
+    );
+  });
+
+  it("exact-matches STEP 1 selection guards, the fallback entry condition, and STEP 1b directives", () => {
+    const lines = step1Region.split("\n").map((l) => l.trim());
+    expect(lines).toEqual([
+      "STEP 1 — Select topic from queue:",
+      'Read knowledge-base/marketing/seo-refresh-queue.md and identify the highest-priority open item without a "generated_date" annotation (skip sections/rows marked [DONE] or Done, skip Priority 3 Monitoring and Refresh Schedule, and NEVER read knowledge-base/marketing/archive/). Priority order: Segment B Topics first (P1 rows before P2), then Priority 1, then Priority 2 pillar, then Priority 2 comparison.',
+      "",
+      "If ALL open items have a generated_date:",
+      `STEP 1b — Run /soleur:growth plan "${SEGMENT_B_FALLBACK}"`,
+      "Extract the single highest-priority P1 content suggestion.",
+      'If no usable topic, create issue "[Scheduled] Content Generator - {{RUN_DATE}}" with label "scheduled-content-generator" and stop.',
+    ]);
+  });
+
+  it.each([
+    "seo-refresh-queue",
+    "content-writer",
+    "social-distribute",
+    "validate-blog-links",
+    "PERSISTENCE: Do NOT run git add",
+    "scheduled-content-generator",
+    "MILESTONE RULE:",
+    "@11ty/eleventy",
+  ])("the eight Ruling 5 pins survive inside the prompt text: %s", (pin) => {
+    expect(CONTENT_GENERATOR_PROMPT).toContain(pin);
+  });
+});
+
 // ---------------------------------------------------------------------------
 // #4987 — skill + build-validation degradation fix.
 //   (A) CLAUDE_CODE_FLAGS must let the headless `claude --print` eval resolve
@@ -182,9 +283,43 @@ describe("CONTENT_GENERATOR_PROMPT — STEP 4 CI-deferred validation (#4987)", (
     expect(step4).not.toMatch(/^\s*bash scripts\/validate-blog-links\.sh/m);
   });
 
+  it("STEP 4 carries the Segment B verification line verbatim (Guard 1 runs on the PR)", () => {
+    // Read the exported value (not SUT_SOURCE): the source escapes the backticks.
+    const promptStep4 =
+      CONTENT_GENERATOR_PROMPT.match(/^STEP 4 —[\s\S]*?(?=\n\nSTEP 5 —)/m)?.[0] ?? "";
+    expect(promptStep4.length).toBeGreaterThan(0);
+    expect(promptStep4).toContain(
+      "Before finishing, re-read the article and its distribution content: no Soleur price, no Company-as-a-Service as the current offer, and no banned claims (knowledge-base/marketing/brand-guide.md §Banned claims). The PR's required `test` check runs Guard 1 (plugins/soleur/test/segment-b-positioning-guard.test.ts) on the built site.",
+    );
+  });
+
   it("STEP 4 still names the CI validation commands (@11ty/eleventy + validate-blog-links)", () => {
     expect(step4).toContain("@11ty/eleventy");
     expect(step4).toContain("validate-blog-links");
+  });
+});
+
+describe("CONTENT_GENERATOR_PROMPT — blog slug & pillar parity guardrails (Ref #13980)", () => {
+  const step2 =
+    CONTENT_GENERATOR_PROMPT.match(/^STEP 2 —[\s\S]*?(?=\n\nSTEP 3 —)/m)?.[0] ?? "";
+
+  it("STEP 2 enforces slug-only blog filename with no YYYY-MM-DD- prefix and unquoted date", () => {
+    expect(step2.length).toBeGreaterThan(0);
+    expect(step2).toMatch(
+      /^Write the blog file as plugins\/soleur\/docs\/blog\/<slug>\.md with NO YYYY-MM-DD- filename prefix\b/m,
+    );
+    expect(step2).toContain("unquoted frontmatter date: YYYY-MM-DD");
+    expect(step2).toContain("blog_redirect_pairs");
+    expect(step2).not.toContain("YYYY-MM-DD-<slug>");
+    expect(step2).not.toContain('date: "YYYY-MM-DD"');
+  });
+
+  it("STEP 2 forbids unregistered pillar: frontmatter keys", () => {
+    expect(step2.length).toBeGreaterThan(0);
+    expect(step2).toMatch(
+      /^Do NOT set a pillar: frontmatter key on generated posts\b/m,
+    );
+    expect(step2).toContain("plugins/soleur/docs/_data/pillars.js");
   });
 });
 

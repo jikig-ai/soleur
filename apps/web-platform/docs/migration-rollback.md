@@ -5,9 +5,16 @@ pipeline in `apps/web-platform/`.
 
 ## Forward-Only Principle
 
-Production uses a **forward-only** migration strategy: the release migration
-runner skips down files. Shared-dev reconciliation can execute eligible paired
-downs under its separate ownership and safety checks.
+This project uses a **forward-only** migration strategy. The migration runner
+(`scripts/run-migrations.sh`) never applies a `*.down.sql` file, and the
+migration-immutability gate (`scripts/lint-migration-immutability.sh`) exempts
+them from its edit rules for that reason. On production a down file is run by
+hand, one file at a time, with `ON_ERROR_STOP=1`; each file sets its own
+transaction boundaries. On the DEV database one path runs downs automatically:
+when a pull request closes unmerged, `.github/workflows/dev-ledger-reconcile.yml`
+runs each eligible paired down under ownership and safety checks, in one
+transaction (a down with more than one wrapping `BEGIN;`/`COMMIT;` pair is
+refused and left for manual handling).
 
 **Why forward-only works:**
 
@@ -15,9 +22,9 @@ downs under its separate ownership and safety checks.
   `--single-transaction`, so a failed migration rolls back automatically and
   leaves no partial state.
 
-## Codex migration 165: retain the schema when reverting code
+## Codex migration 167: retain the schema when reverting code
 
-`165_codex_auth_mode_rebind.sql` is forward-only. Its historical paired down file
+`167_codex_auth_mode_rebind.sql` is forward-only. Its historical paired down file
 is **unsupported**: it drops both `workspace_engine_settings.codex_auth_mode`
 (the owner's separate Codex mode choice) and `agent_engine_attempts.accepted_at`
 (the evidence that an admitted turn may finish after a mode switch). Reapplying
@@ -32,12 +39,14 @@ the retained schema and generation fencing. If no such build is verified,
 keep execution disabled and ship a forward correction. The production migrate
 job calls `scripts/run-migrations.sh`, which skips down files; the deployment
 rollback does not reverse database migrations. Shared-dev reconciliation refuses
-legacy migration 145 and renamed migration 165, including with
-`--allow-later-rows`; the read-only scanner classifies both down-file names as
+legacy names 145 and 165 and the current migration 167, including with
+`--allow-later-rows`; the read-only scanner classifies all three down-file names as
 forward-only.
 
-The runner checks the legacy-to-renamed chain before applying any renamed
-migration: 143 → 163, 144 → 164, and 145 → 165. If a legacy ledger row exists
+Before applying renamed migrations, the runner matches missing filenames
+to current files by slug.
+For example, the former 143 attempt migration now occupies 165 and both
+166 and 167 use the auth-mode rebind slug. If a legacy ledger row exists
 while its renamed counterpart is absent, the runner stops before applying any
 member of the renamed chain and reports the exact mapping. It does not treat the
 renamed file as already applied. Reconcile a ledger only after reviewed schema
@@ -45,18 +54,18 @@ inspection and explicit authorization. This guard is not evidence that a
 mapping or database write has occurred.
 
 The reconciliation restriction also protects the entire retained ledger,
-whether the auth-mode migration is recorded under legacy name 145 or renamed
-name 165:
-migration 138's down removes `workspace_engine_settings`, and migration 163's
-down removes `agent_engine_attempts`. Either would erase migration 165's fields
-without selecting 165 itself for discard. While legacy 145 or renamed 165
+whether the auth-mode migration is recorded under legacy names 145 or 165 or
+the current name 167.
+Migration 138's down removes `workspace_engine_settings`, and migration 165's
+down removes `agent_engine_attempts`. Either would erase migration 167's fields
+without selecting 167 itself for discard. While any protected auth-mode rebind row
 remains applied, the writer
 therefore refuses **every eligible paired down**, regardless of ledger age,
 migration ownership, advisory classification or `--allow-later-rows`. This
 conservative restriction also blocks non-destructive and unrelated downs:
 the advisory scanner strips executable dollar-quoted bodies and cannot prove
 that a down preserves the protected fields. Unrelated ledger-only cleanup
-remains available because it executes no down body; 165's own ledger row always
+remains available because it executes no down body; 167's own ledger row always
 remains protected. Use forward corrections instead of paired-down shared-dev
 reconciliation while the protected schema remains. Direct ancestor downs are
 equally unsupported.
@@ -65,7 +74,7 @@ The read-only refusal classification is available without database credentials:
 
 ```bash
 bash apps/web-platform/scripts/dev-ledger-reconcile.sh --scan-down \
-  apps/web-platform/supabase/migrations/165_codex_auth_mode_rebind.down.sql
+  apps/web-platform/supabase/migrations/167_codex_auth_mode_rebind.down.sql
 ```
 
 Its output includes `codex-forward-only`. This is an enforced refusal in the
@@ -78,7 +87,7 @@ preserve tenant isolation, erasure, retention and admission semantics; this PR
 does not create a new backup store or claim snapshot restoration exists.
 
 First production apply is also guarded in the runner's migration transaction.
-Before executing migration 165, the runner acquires a bounded exclusive lock on
+Before executing migration 167, the runner acquires a bounded exclusive lock on
 `workspace_engine_settings` and refuses unsupported Codex `default_auth_mode`
 values before the unchanged body or its ledger insert runs. The lock stays held
 through the constrained backfill. A separate aggregate count, even zero, is
@@ -109,7 +118,7 @@ WHERE codex_auth_mode IS NULL
 -- Post-apply: expected 1; also compare content_sha with the release blob SHA.
 SELECT count(*) AS applied_rows
 FROM public._schema_migrations
-WHERE filename = '165_codex_auth_mode_rebind.sql';
+WHERE filename = '167_codex_auth_mode_rebind.sql';
 
 -- Post-apply: expected 1 admission-evidence column.
 SELECT count(*) AS admission_columns
@@ -122,7 +131,7 @@ WHERE table_schema = 'public' AND table_name = 'agent_engine_attempts'
 
 When a successfully applied migration must be reversed:
 
-This generic procedure does not authorize the unsupported Codex migration 165
+This generic procedure does not authorize the unsupported Codex migration 167
 downgrade described above.
 
 ### 1. Identify the migration to reverse
@@ -151,20 +160,158 @@ doppler run -c prd -- bash -c 'psql "$DATABASE_URL" --single-transaction \
   --set ON_ERROR_STOP=1 -f reversal.sql'
 ```
 
-### 4. Remove the migration record
+### 4. Keep the migration file and its record
 
-After the reversal succeeds, remove the entry from the tracking table so
-the migration runner does not consider it applied:
+For any migration already on `main`, KEEP both the file and its
+`_schema_migrations` row after the reversal. The runner applies every file it
+has not recorded, so a deleted row re-applies the migration on the next
+release; and the migration-immutability gate forbids removing the file. To go
+forward again, write a new migration at the next free ordinal.
 
-```bash
-doppler run -c prd -- bash -c 'psql "$DATABASE_URL" -c \
-  "DELETE FROM public._schema_migrations WHERE filename = '"'"'<migration_filename>.sql'"'"';"'
-```
+Deleting a `_schema_migrations` row is a DEV-reset step only (re-applying an
+unmerged edit on the dev database), never a production one.
 
 ### 5. Commit a corrective migration
 
 Create a new forward migration that applies the correct schema change.
 This keeps the migration history linear and auditable.
+
+## Approval-request migrations (180, 189, 198, 199)
+
+The approval queue (ADR-309) is `180_approval_request.sql`, extended by
+`189_approval_request_credential_vend.sql`, `198_approval_request_vend_surfaces.sql`
+and `199_approval_request_anonymise_count.sql`. Each has a hand-run `.down.sql`.
+This section is the one place that gives their order; the down headers and
+ADR-309 point here.
+
+**Step 0: the production rollback is a flag, not a down.** Turn
+`credential-broker` OFF, then `approval-queue` if the queue itself must stop,
+with the `soleur:flag-set-role` skill (it flips the flag in Flagsmith and
+mirrors a prd-role flip to Doppler `dev` and `prd`; no dashboard). The schema stays. The downs
+below exist only to revert the feature fully.
+
+**Order.** Merge the PR that reverts the app code and deletes the matching
+verify files; once its release has passed verify-migrations, hand-run the downs
+in reverse order from the newest applied, stopping at the target (199, 198,
+189, 180), keep every ledger row, and reload the PostgREST schema cache. The
+revert PR also deletes or edits every test that reads a verify file it
+deletes (`git grep -l 'verify/<n>'` under `apps/web-platform/test/`).
+
+**How to run a down.** From a checkout of `main` at or after the revert PR, in
+`apps/web-platform/supabase/migrations/`:
+
+```bash
+doppler run -p soleur -c prd -- bash -c 'psql -X "${DATABASE_URL_POOLER:-${DATABASE_URL:?neither DATABASE_URL_POOLER nor DATABASE_URL is set}}" -v ON_ERROR_STOP=1 -f <file>.down.sql'
+doppler run -p soleur -c prd -- bash ../../scripts/postgrest-reload-schema.sh
+doppler run -p soleur -c prd -- bash ../../scripts/run-verify.sh
+```
+
+The last line runs every verify file left in the checkout and exits non-zero
+unless every row reads bad=0; run it after each down. No SSH, no dashboard.
+
+Rehearse on dev first. The psql and `run-verify.sh` lines take `-c dev`
+unchanged. The reload needs `SUPABASE_ACCESS_TOKEN`, which no dev config
+carries (#8028), so read it from `prd_terraform` (the script's `--help` form):
+
+```bash
+doppler run -p soleur -c prd_terraform --only-secrets SUPABASE_ACCESS_TOKEN -- doppler run -p soleur -c dev --preserve-env=SUPABASE_ACCESS_TOKEN -- bash ../../scripts/postgrest-reload-schema.sh
+```
+
+Every down sets a 5 s `lock_timeout`. A lock timeout rolls back the
+transaction it hits and `ON_ERROR_STOP` stops the file, so re-running the file
+is safe. The 199 and 198 downs are one transaction each, the 189 down is one
+`DO` block, and the 180 down is two transactions (see its row).
+
+| Down | What it refuses or drops | Verify files the revert PR deletes | Safe stop after it | Notes |
+|---|---|---|---|---|
+| 199 | Restores 180's `anonymise_approval_request` (it counts a deleted personal-workspace row twice again). No data effect. | `verify/199_approval_request_anonymise_count.sql`; also delete or edit `test/supabase-migrations/199-approval-request-anonymise-count.test.ts`, which asserts verify/199 | Yes | Preferred rollback: a forward migration at the next free ordinal that restores 180's body, so every environment built from the repo matches production; hand-running this down is the fallback. The signature is unchanged, so the app needs no change, and if verify-migrations fails after 199's migrate step committed, production safely runs the new function under the old app while that fix ships. |
+| 198 | Refuses while any `approval_request` row carries the credential vend tool name. Drops `shown_action_sha256` and `notify_sent_at` from EVERY row, vend or not. | `verify/198_approval_request_vend_surfaces.sql` (keep `verify/180`) | Yes | Revert the app first: an app that sends `p_shown_action_sha256` fails against the two-argument `decide_approval`. The 198 header describes the 198-alone case. Vend rows are audit records that no down deletes, so while one remains the chain stops at 199 (only the erasure of a memberless personal workspace, or the cascade of a workspace delete, removes them). |
+| 189 | Refuses while any vend row exists. | `verify/189_approval_request_credential_vend.sql` | Yes | If it refuses after the 198 down has succeeded, stop at 198: that state is consistent. |
+| 180 | NOT a hot rollback. Refuses while 198's `create_vend_approval_request` exists. Drops the table, its RPCs and the guard, deletes the `approval_required` inbox rows and restores the narrower `inbox_item.source` CHECK. | `verify/180_approval_request.sql`; the approval rows of `verify/068_jti_deny_rls_predicate_and_revoke_rpc.sql` (`approval_request_jti_not_denied_policy_present`, and the policy count of `jti_deny_policies_count_29`); and the `anonymise_approval_request` row of `verify/184_legal_acceptance.sql`, deleted, not converted (its bare `::regprocedure` cast ERRORs once the function is gone, and a `to_regprocedure` conversion reads bad=1 then, so either blocks every release). The 068 policy count must hold both before and after the 180 down, because the revert PR's release runs verify before any down: make it `count(*) = 28 + (to_regclass('public.approval_request') IS NOT NULL)::int` | Target | Breaks account deletion if the app still calls the RPCs. Two transactions. The first refuses while any `create_vend_approval_request` or a `decide_approval` without two arguments exists (run the 198 and 189 downs first) or while an `inbox_item` row has a source other than `task_completed`, `system` or `approval_required`; then drops the RPCs, deletes the inbox rows, re-adds the CHECK `NOT VALID`, and LAST drops the table (its FK triggers also lock `public.users` and `public.workspaces`) and the guard, committing at once, so those locks are held only until that commit. The second runs `VALIDATE` under SHARE UPDATE EXCLUSIVE, which blocks neither reads nor writes but is I/O-heavy: run it off-peak. If the second fails (a straggler row), re-run the whole file. Hand-run only, on dev too: dev-ledger-reconcile refuses a down with two transaction pairs, and 180 is on main, so no unmerged PR re-applies it. |
+
+**Data snapshot for a full revert** (CLO ruling H12, 2026-12-09). A snapshot is
+a copy of personal data that later erasures never reach, so:
+
+1. Take one only when a restore is really planned, and take it before the
+   FIRST down of the chain (199): by the 180 down, the 198 down has already
+   dropped two columns. It covers `approval_request` and the
+   `approval_required` inbox rows. Encrypt at write time, so plaintext never
+   touches disk (`<owner-recipient>` is the owner's `age` public key):
+
+   ```bash
+   doppler run -p soleur -c prd -- bash -c 'psql -X "${DATABASE_URL_POOLER:-${DATABASE_URL:?neither DATABASE_URL_POOLER nor DATABASE_URL is set}}" -v ON_ERROR_STOP=1' <<'SQL'
+   \copy (SELECT * FROM public.approval_request) TO PROGRAM 'age -r <owner-recipient> -o <snapshot-dir>/approval_request.csv.age' WITH (FORMAT csv, HEADER)
+   \copy (SELECT * FROM public.inbox_item WHERE source = 'approval_required') TO PROGRAM 'age -r <owner-recipient> -o <snapshot-dir>/inbox.csv.age' WITH (FORMAT csv, HEADER)
+   SQL
+   ```
+
+   `-X` skips the operator's `~/.psqlrc` against prd. `<snapshot-dir>` is an
+   absolute path outside the repo checkout, created with `umask 077` (the run
+   recipe's working directory is inside it). Both tables go through `\copy`
+   rather than `pg_dump`: `pg_dump` cannot filter the inbox rows, and the
+   restore below must filter rows of both.
+2. Keep it encrypted at rest, never in the repo, a ticket or chat, with one
+   named owner: the engineer running the downs.
+3. Delete it within 30 days, or on restore, whichever comes first.
+4. To restore, first re-create the schema the snapshot was taken from,
+   outside any transaction of yours: re-apply 180, 189, 198 and 199 (the
+   snapshot holds 198's columns, and 199 restores the distinct-count
+   anonymise). Their ledger rows stayed, so the runner skips them: hand-run
+   each up file, in that order, from the checkout of the PR that re-lands the
+   feature, before it merges, with the run recipe's psql line plus
+   `--single-transaction` (the ups carry no `BEGIN` of their own). Prefix the
+   180 line with `PGOPTIONS='-c lock_timeout=5s'` and run it off-peak: its
+   foreign keys lock `public.users` and `public.workspaces` until it commits,
+   and that is after it validates the `inbox_item` CHECK. Then reload the
+   schema cache and run `run-verify.sh`. Load the data before that PR merges,
+   while no app code writes approval rows, so a new live row cannot collide
+   with `approval_request_live_uniq` and abort the load. The PR restores the
+   verify files, so its release reads them against the re-applied schema.
+
+   Then load the data in ONE psql session inside one `BEGIN` … `COMMIT`:
+   `DATABASE_URL_POOLER` is the transaction-mode pooler, which does not keep a
+   session's connection between transactions, so a `TEMP` table made in one
+   autocommit statement may be missing in the next. Load each file into a
+   `TEMP` table
+   (`CREATE TEMP TABLE r_ar (LIKE public.approval_request) ON COMMIT DROP`, then
+   `\copy r_ar FROM PROGRAM 'age -d -i <owner-key> <snapshot-dir>/approval_request.csv.age' WITH (FORMAT csv, HEADER MATCH)`;
+   the same for the inbox). `HEADER MATCH` refuses a file whose column names
+   or order differ from the table, so the three adjacent user-id columns can
+   never load swapped. Then, in the same transaction, with
+   `SET LOCAL session_replication_role = replica` (the guard trigger's INSERT
+   branch refuses any row that is not pending, so triggers must be off, and so
+   are the FK checks):
+   1. insert only rows whose `workspace_id` still exists in
+      `public.workspaces` (both tables): a workspace deleted after the
+      snapshot must not come back as orphaned rows whose action text no
+      erasure will ever reach. Insert the approval rows with every original
+      column value, including `id` and the ORIGINAL user ids: each inbox row's
+      `dedup_key` is its request's `id`, so a request restored under a new `id`
+      is never settled, and its inbox entry stays an un-acted action-required
+      entry that the 90-day clean-up never deletes;
+   2. insert the inbox rows, only where `user_id` is NULL or still exists;
+   3. only then, call `public.anonymise_approval_request(u)` for every
+      distinct `u` among their `requested_by_user_id`, `decided_by` and
+      `revoked_by` that no longer exists in `public.users`. The function finds
+      rows only by those three columns and nulls them itself (and the action
+      text of the requester's rows, and expires their live ones), so never
+      null the ids first: a row whose ids are already NULL is out of every
+      later erasure's reach, and an erased user's action text would come back
+      attributed to no one. The inbox rows go in first because the function
+      settles and deletes them too: called earlier, it would leave the inbox
+      rows of the requests it expires and of a memberless personal workspace
+      in place.
+
+   Right after the restore:
+   - re-run the 30-day action-text scrub;
+   - re-apply every account deletion processed since the snapshot, calling
+     `anonymise_approval_request` for each erased user id taken from a durable
+     deletion log. If no such log exists, delete the snapshot and do not
+     restore.
+5. The revert PR keeps account-delete step 5.16 and treats only the
+   undefined-function error (`42883` / `PGRST202`) as success, mirrored to
+   Sentry through `reportSilentFallback`, so erasures between the revert
+   release and the 180 down are not skipped and real failures still abort.
 
 ## Emergency Deploy Blocking
 
@@ -175,8 +322,9 @@ while fixing it:
    from executing.
 2. **Push a fix** that adds a corrective migration. The next CI run picks
    up the fix. Removing or editing the broken file in place is what the
-   migration-immutability gate (`detect-changes`) exists to stop — see the
-   break-glass note in "Rollback Procedure" above for the only exception.
+   migration-immutability gate (`detect-changes`) exists to stop; a
+   `*.down.sql` file is the only kind it lets you edit (see "Forward-Only
+   Principle" above).
 3. **Alternatively**, use `workflow_dispatch` with `skip_deploy: true` to
    release without deploying while you prepare the fix.
 
