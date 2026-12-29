@@ -37,7 +37,7 @@ starts on the owner's go. No production act runs without the owner's typed go na
 
 The owner gave the go to start on 2026-12-29. Switching on needs its own typed go. Binding rulings of 2026-12-29:
 `cto-ruling-phase-1b.md` and its amendment `cto-ruling-pr-1b-1.md` beside this file (design, guard contract, alerts) and
-`knowledge-base/legal/audits/2026-12-29-clo-ruling-14806-unsaved-copies-across-deploy.md` (conditions A1 to A11, B1 to B6).
+`knowledge-base/legal/audits/2026-12-29-clo-ruling-14806-unsaved-copies-across-deploy.md` (conditions A1 to A11, B1 to B8, R1 to R5, and Addendum 3).
 `cpo-signoff-phase-1b.md` beside this file holds the CPO's conditions for each PR and for switching on.
 They replace the single 60 s check of the first draft. Each task starts with its failing test.
 
@@ -75,7 +75,7 @@ Before switching on:
 
 - [x] 1b.15 The CLO confirmed: `report` may run before the text is live, under R1 to R5; register lines in the audit's addendum.
 - [ ] 1b.16 Text PR with the CLO's wording, after a deploy with PR 1b-1 has completed on every serving host (B2 to B4, B7).
-- [ ] 1b.17 Owner's typed go for `report`; one real deploy observed. Then a separate typed go for `true`. Switch it off when Phase 4 has taken over (B5).
+- [ ] 1b.17 Owner's typed go for `report`; one real deploy observed. Then a separate typed go for `true`. Switch it off when Phase 4 has taken over (B5). Rolling `ci-deploy.sh` back counts as switching off (B8). #14949 and #14950 close before `true`.
 
 Housekeeping, its own PR at any time (1b.4 and the rest of the P3 list on #12870); 1b.5 goes first in PR 1b-2:
 

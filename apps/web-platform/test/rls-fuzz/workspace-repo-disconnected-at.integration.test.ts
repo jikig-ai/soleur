@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import type postgres from "postgres";
+import { normalizeRepoUrl } from "@/lib/repo-url";
 import { connect, rolledBackRaw } from "./harness-fixture";
 
 // Live-database cases for 215_workspace_repo_disconnected_at (#14806, CTO ruling Q2 and Q8, CLO S1). Gated like the rest
@@ -83,6 +84,44 @@ describe.skipIf(!ENABLED)("workspaces.repo_disconnected_at (local, live database
     ["a name that only extends the old one", "https://github.com/acme-synth/widget.git.bak"],
   ])("sets the time for %s", async (_name, to) => {
     expect(await change(BASE, to)).toBeInstanceOf(Date);
+  });
+
+  // Setup writes the normalized form over whatever is stored, so every spelling it folds must be one repository here too.
+  test.each([
+    "https://GitHub.com/Acme-Synth/widget.git/",
+    "https://github.com/acme-synth/widget.git.git//",
+    "  https://github.com/acme-synth/widget  ",
+    "HTTPS://github.com/acme-synth/widget",
+    "https://github.com/acme-synth/widget/.git",
+  ])("saving %j again in its normalized form sets nothing", async (raw) => {
+    const to = normalizeRepoUrl(raw);
+    expect(to).not.toBe(raw);
+    expect(await change(raw, to)).toBeNull();
+  });
+
+  // The two production writers send several columns as service_role; every case above sends one as the owner.
+  test("the setup and disconnect writes as service_role: only the real changes set the time, and it can be read", async () => {
+    await rolledBackRaw(sql, async (t) => {
+      const { ws } = await seedUser(t);
+      await t`set local role service_role`;
+      const setup = (url: string) => t`
+        update workspaces set repo_url = ${url}, github_installation_id = null, repo_status = 'cloning', repo_error = null,
+               repo_last_synced_at = now() where id = ${ws} and repo_status <> 'cloning'`;
+      const ready = () => t`update workspaces set repo_status = 'ready', repo_last_synced_at = now() where id = ${ws}`;
+      expect((await setup(BASE)).count).toBe(1);
+      await ready();
+      expect((await setup(`${BASE}.git`)).count).toBe(1);
+      await ready();
+      expect(await stamp(t, ws)).toBeNull();
+      await t`update workspaces set github_installation_id = null, repo_url = null, repo_status = 'not_connected',
+                     repo_last_synced_at = null, repo_error = null where id = ${ws}`;
+      expect(await stamp(t, ws)).toBeInstanceOf(Date);
+      await clearStamp(t, ws);
+      await setup(BASE);
+      await ready();
+      await setup(`${BASE}-two`);
+      expect(await stamp(t, ws)).toBeInstanceOf(Date);
+    });
   });
 
   test("the time is the database's own, and a second real change moves it", async () => {

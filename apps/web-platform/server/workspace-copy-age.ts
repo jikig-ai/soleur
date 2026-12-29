@@ -4,6 +4,9 @@ import { lstatSync } from "node:fs";
  * #14806 — is a workspace's working copy on this host older than its last repository disconnect or change? Rule S1 to S3
  * of the CLO ruling of 2026-12-29 and Q1 of cto-ruling-pr-1b-1.md. No other server module is imported here, so a container
  * that only reads the volume can use the same rule.
+ *
+ * It holds only while a new copy always gets a new folder: a tool that copies the volume must not reuse a workspace's folder
+ * across a repository change (ADR-358, "A copy that outlived its repository", also for the leftovers that it cannot see).
  */
 
 /**

@@ -245,6 +245,11 @@ throwaway store: accepted with the current generation, refused with a stale one 
     limit, and cancelling the GitHub run does not stop the count on the host: it ends by itself, after 80 minutes at most.
   - *A workspace id, file name or secret in a log.* The public log holds totals; rows hold a hash prefix; Docker's
     error text is scrubbed of the values the container was given.
+- **PR 1b-1** deletes copies at session start. Its own (table in `cpo-signoff-phase-1b.md`, section 1):
+  - *A current copy is taken for a leftover, and work is lost.* Only a copy more than ten minutes older than the recorded disconnect
+    is deleted, and it is checked again under the lock. Doubt, or a failed read, keeps it and warns.
+  - *A session is stopped, or a message refused, without a reason.* A stopped answer is saved with the reason, a refused one says what
+    to do, and attachments are downloaded only after the leftover is gone.
 - **Brand-survival threshold:** `single-user incident`
 - **Threshold decision (challengeable):** one user losing the only copy of their work is enough, so the
   aggregate tier would be too low.
@@ -280,8 +285,9 @@ The owner gave the go to start on 2026-12-29; switching on needs its own. Rewrit
 `knowledge-base/project/specs/archive/20261228-222608-feat-12870-worktree-flush/cto-ruling-phase-1b.md` and
 `knowledge-base/legal/audits/2026-12-29-clo-ruling-14806-unsaved-copies-across-deploy.md`.
 
-- [ ] PR 1b-1: record a repository disconnect; at session start, delete copies older than it and bring a carried copy up to date.
-- [ ] PR 1b-2 (#14944): check while the old app serves, recheck after it stops, move unsaved copies, start the new app. Merged off.
+- [ ] PR 1b-1: record a repository disconnect; at session start, delete copies older than it.
+- [ ] PR 1b-2 (#14944): check while the old app serves, recheck after it stops, move unsaved copies, start the new app. Merged off. It also
+      brings every existing copy up to date at session start (CTO ruling Q11 and the 2026-12-29 addendum).
 - [ ] Text PR with the CLO's wording, then `report` on one real deploy, then `true`, each on the owner's typed go.
 
 Tasks: `knowledge-base/project/specs/archive/20261228-222608-feat-12870-worktree-flush/tasks.md`, Phase 1b.

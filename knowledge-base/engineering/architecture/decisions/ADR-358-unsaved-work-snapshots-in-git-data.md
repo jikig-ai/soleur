@@ -64,16 +64,30 @@ git-data's `pre-receive` fence accepts a push only under `refs/soleur/worktrees/
 ### A copy that outlived its repository (2026-12-29, #14806)
 
 A disconnect deletes the copy on the host that handles it, and another host may still have one. Migration 215 records when a
-workspace's repository was disconnected or replaced, in `workspaces.repo_disconnected_at`. A session start in either dispatcher, and
-every warm Concierge turn, compares the folder's creation time with it (`server/stale-workspace-copy.ts`):
+workspace's repository was disconnected or replaced, in `workspaces.repo_disconnected_at`. A session start in either dispatcher, every
+warm Concierge turn, and a message with attachments before they are downloaded compare the folder's creation time with it
+(`server/stale-workspace-copy.ts`). Support sessions run no repository step and do not. A warm turn checks the workspace
+its session was started for, not the one the user has open now.
 
 - Older by more than ten minutes: the sessions that work in the copy are stopped, then it is deleted.
-- Closer than that, or unreadable: nothing is deleted, a warning goes to Sentry, and the session continues.
+- Closer than that, or unreadable, or the recorded time cannot be read: nothing is deleted, a warning goes to Sentry, and the session
+  continues. A copy that was opened while the time could not be read then counts as created at that moment, so the next good read does
+  not delete the work done in between.
 - A session that does not stop within 5 s, or a deletion that fails: the old copy is not opened, and the new session stops with a
-  message.
+  message. If the copy was already moved aside and only the later removal failed, the session continues in a new folder.
+- A repository setup running on this host, or a pause for new sessions during a warm turn: nothing is deleted, and the turn is refused.
 
-The trigger compares the repository, not the text, so a corrected address deletes nothing. A host whose clock is more than ten minutes
-behind breaks the comparison; it cannot get a GitHub token either, so it cannot make a clone. The rulings are in `knowledge-base/project/specs/archive/20261228-222608-feat-12870-worktree-flush/cto-ruling-pr-1b-1.md`.
+The trigger compares the repository, not the text, so a different spelling of the same address deletes nothing.
+
+A host whose clock is more than ten minutes behind can make a new folder look older than the disconnect. It normally cannot clone, because GitHub refuses its token request, but it can still create an empty folder for a workspace without a repository. Once a session start has found the copy current, or has replaced it, the running process does not judge it against that disconnect again. Accepted: after a restart, such a host can still delete a folder made since the disconnect.
+
+The rule holds only while a new copy always gets a new folder. A tool that copies the volume must not reuse a workspace's folder across
+a repository change. Two leftovers stay without a report, both on the side of keeping: every folder on a volume that was itself copied
+(they all get a new creation time), and one made on a host whose clock runs ahead.
+
+Outside this rule, and tracked: the separate clone that repository setup makes in `/workspaces/<id>` (#14949), and readers that open a
+copy without starting a session (#14950). The rulings are `cto-ruling-pr-1b-1.md` and `cto-ruling-pr-1b-1-review.md` in
+`knowledge-base/project/specs/archive/20261228-222608-feat-12870-worktree-flush/`.
 
 ## What the count does not see
 

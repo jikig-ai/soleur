@@ -3196,8 +3196,9 @@ are the requirements to implement.`;
       }
       if (!replacedByNewerTurn()) await releaseSlot(userId, conversationId);
     } else if (err instanceof RepoNotReadyError || err instanceof WorkspaceNotReadyError) {
-      // #14806 — the stale-copy step stopped this session (a setup is running, or the old copy could not be deleted yet).
-      // Expected and retryable; the step has reported what needs a report. WARN without `err` is not a second event.
+      // #14806 — two sources, both retryable: the stale-copy step (a setup is running, or the old copy could not be deleted
+      // yet), and `assertActiveWorkspaceBound` when the workspace row could not be read (`db-error`). Each has reported what
+      // needs a report where it happened, so this is a WARN without `err`, not a second event.
       log.warn(
         {
           feature: "agent-runner",
