@@ -577,7 +577,14 @@ kk_chk_lower_run() { # refuse-only: an earlier key-rotate.yml run still queued o
   local st n
   for st in queued waiting pending requested in_progress; do
     n="$(kk_runs_count "$KK_OWN_WORKFLOW" "$st" "${GITHUB_RUN_ID:-0}")" || { KR_CHECK_TOKEN=run_list_unreadable; KR_CHECK_DETAIL="cannot list ${KK_OWN_WORKFLOW} runs"; return 1; }
-    [[ "$n" == 0 ]] || { KR_CHECK_TOKEN=run_in_flight; KR_CHECK_DETAIL="an earlier ${KK_OWN_WORKFLOW} run (a plan or a rotate dispatch) is still ${st}"; return 1; }
+    [[ "$n" == 0 ]] || {
+      local ids
+      ids="$(gh run list --repo "${GITHUB_REPOSITORY:-}" --workflow "$KK_OWN_WORKFLOW" --status "$st" --limit 50 --json databaseId 2>/dev/null \
+        | jq -r --argjson me "${GITHUB_RUN_ID:-0}" '[.[] | select(.databaseId != $me and (.databaseId < $me or $me == 0)) | .databaseId] | join(",")' 2>/dev/null)" || ids=""
+      KR_CHECK_TOKEN=run_in_flight
+      KR_CHECK_DETAIL="an earlier ${KK_OWN_WORKFLOW} run (a plan or a rotate dispatch) is still ${st} (blocking_run_ids=${ids:-unknown})"
+      return 1
+    }
   done
 }
 

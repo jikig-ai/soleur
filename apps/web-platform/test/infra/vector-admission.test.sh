@@ -259,6 +259,9 @@ run_case "tagged webhook-tls-health PRIORITY 6 (periodic SOLEUR_WEBHOOK_TLS_HEAL
 run_case "tagged webhook-tls-health PRIORITY 2 (CRIT SOLEUR_WEBHOOK_TLS_REFUSED single-ships via Source 4, not Source 2)" \
   '{"_SYSTEMD_UNIT":"soleur-webhook-tls-health.service","SYSLOG_IDENTIFIER":"webhook-tls-health","PRIORITY":"2"}' \
   "host_scripts_journald"
+run_case "tagged webhook-tls-health PRIORITY 4 (SOLEUR_WEBHOOK_TLS_FETCH_FAILED from the main unit single-ships via Source 4, not Source 1)" \
+  '{"_SYSTEMD_UNIT":"soleur-webhook-tls.service","SYSLOG_IDENTIFIER":"webhook-tls-health","PRIORITY":"4"}' \
+  "host_scripts_journald"
 
 # Container rows: Docker's journald driver maps fd1 -> PRIORITY 6, fd2 -> 3.
 # Stderr used to double-ship via Source 1's {0..4} arm AND its container source.
@@ -596,12 +599,12 @@ fi
 # its own if, exiting inside the block — a stranded run must never report clean.
 # Ratchet this number in the same commit that adds a case; it is the measured
 # green count, zero headroom (the convention the sibling suites use). ---
-if [[ "$cases" -lt 64 ]]; then
-  printf '[FATAL] anti-vacuity floor: only %d verdicts recorded, floor is 64 — fixtures or pins were deleted\n' "$cases" >&2
+if [[ "$cases" -lt 65 ]]; then
+  printf '[FATAL] anti-vacuity floor: only %d verdicts recorded, floor is 65 — fixtures or pins were deleted\n' "$cases" >&2
   exit 1
 fi
 
-printf '\n=== %d ok, %d no (%d cases, floor 64) ===\n' "$ok_count" "$no_count" "$cases"
+printf '\n=== %d ok, %d no (%d cases, floor 65) ===\n' "$ok_count" "$no_count" "$cases"
 if (( no_count == 0 && ${#LEDGER[@]} == 0 )); then
   echo "PASSED"
   exit 0

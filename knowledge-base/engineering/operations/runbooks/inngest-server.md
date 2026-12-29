@@ -1780,7 +1780,7 @@ is printed beside it). `--grep` is an unanchored substring match on the double-e
 | `lease_expired` | warning | A `pending:` lease lapsed (`age_secs=`): resolved http. Expected when a flip died after `pending`; the revert or `action=off` is the follow-up. |
 | `https_to_http` | warning | Emitted at resolve time when this host's `last-scheme` file says its last deploy started https and it now resolves http **with a verified scope**. Expected after an intentional `off` or a lapsed lease; otherwise the flag disappeared (hand delete, Doppler restore) and the fleet is moving to plaintext. It never fails the deploy, and an intentional `off` is a warning event only, not a page. **No alert rule routes it** (#10556), so read it after every `off` and on a routine schedule while the flag is on. `last-scheme` is written only after the **production** `docker run` succeeds, never at resolve time, so a failed flip canary and its revert leave it alone, and a scope-unverified run never records one. |
 | `ca_unavailable` | error | https resolved but the CA could not be read from the snapshot or Doppler after three tries. The deploy fails. |
-| `ca_invalid` | error | `why=<tool\|decode\|size\|empty\|key\|count\|parse\|expired\|ca>` names the first failed validator check. The deploy fails. |
+| `ca_invalid` | error | `why=<tool\|decode\|size\|empty\|key\|count\|parse\|expired\|ca\|san\|subject>` names the first failed validator check (`san` = SAN is not exact `IP Address:10.0.1.40`; `subject` = two distinct overlap certs share an identical Subject DN — mint the next cert with a distinct `subject.common_name`). The deploy fails. |
 | `selfgate_failed` | error | `rc=<n> http=<ddd\|none> attempts=<n> phase=<token> tcp=<n> tls=<n> verify=<n>`: the last of the host-side `curl --cacert <candidate>` attempts (three by default) and the stage it reached. Never read it from `rc` alone: see "Reading `selfgate_failed`" below for every field and token, a first read per token and the retry rule. The deploy fails with the run-log reason `inngest_link_selfgate_failed` (a constant); the stage is also written to the deploy state as the closed-enum key `inngest_link_selfgate_phase` (same token as `phase=`), which the next deploy on that host erases (for a failed flip, its automatic revert redeploy normally does that about two minutes later; the revert is best-effort, so a given run may leave the key), and only this event adds `rc`, `http`, `attempts`, `tcp`, `tls` and `verify`; the old CA file is untouched. An event without `phase=` is from before the fix: it cannot be decoded further. |
 | `write_failed` | error | `file=ca_candidate\|ca\|link_env`: installing under `/mnt/data/inngest-link` failed with https. See "CA on web hosts" for what can and cannot be repaired. |
 | `ca_unwritable`, `link_env_unwritable`, `last_scheme_unwritable` | warning | The same directory was not writable on a flag-**off** deploy (the placeholder could not be installed) or for the downgrade memory: the deploy continues. |
@@ -2173,6 +2173,16 @@ than a few hours pass `--limit 1000` or more; the default of 100 silently keeps 
 | `legacy_8288_packets`, `tls_8443_packets` | cumulative nft packet counters **since boot**. Only the **delta from the baseline row** means anything; a non-zero legacy value before the flip is normal |
 | `nft8443_sha256`, `nft_rules` | fingerprint of the `8443` lines and a rule count, used as the measured nftables re-read |
 | `boot_id` | first 8 characters of the kernel boot id; a change means a reboot, the counters reset and the soak clock restarts |
+| `tls_proto`, `tls_kex` | (#13778) negotiated TLS protocol (`TLSv1.3`) and KEX group (`X25519MLKEM768`) extracted from the single `openssl s_client` handshake between `-----END CERTIFICATE-----` and `Verify return code:` (`unknown` when `listener=0`) |
+
+To verify end-to-end web-container wire KEX against `10.0.1.40:8443` without SSH (#13778), query `pqc_inngest_kex_probe` emitted post-swap by `ci-deploy.sh` on both web hosts:
+
+```bash
+doppler run -p soleur -c prd_terraform -- bash scripts/betterstack-query.sh --since 24h --grep 'pqc_inngest_kex_probe' --limit 100 \
+  | jq -R -r 'fromjson? | .dt as $t | .raw? | fromjson? | select(.SYSLOG_IDENTIFIER == "ci-deploy") | "\($t) \(.host_name // .host) \(.message)"'
+```
+
+Expected healthy line on both `soleur-web-platform` and `soleur-web-2`: `pqc_inngest_kex_probe target=10.0.1.40 port=8443 tls=TLSv1.3 kex=X25519MLKEM768 result=ok`.
 
 Dead-emitter detection is the soak probe's gap check (a stretch over 400 seconds without a row) and the monthly certificate
 days-left follow-through. Nothing pages on a missing row by ruling.
@@ -2331,25 +2341,28 @@ TLS then a clean close, 200, 502); the resolver suite's real-curl rows ran 6 of 
 
 ### Certificate expiry and rotation
 
-The certificate is valid for 10 years with no rotation cron; the warning is `notafter_days < 90`. **Re-minting forces two things**:
-the web hosts must pick up the new CA (the CA file comes from `INNGEST_TLS_CA` at deploy time, and `NODE_EXTRA_CA_CERTS` is read once
-at process start, so a CA change needs a new container, not a reload), and the Inngest host must be replaced (the key and
-certificate are fetched at the unit's start from a template that is replace-only). The CA file holds **exactly one certificate**
-(the validator refuses a bundle, because every certificate in `NODE_EXTRA_CA_CERTS` is trusted for all outbound TLS), so there is
-**no overlap window**: an https fleet fails closed between the host replace and the web side picking up the new CA. The order that
-never lets the fleet dial a mismatched pair:
+The certificate is valid for 10 years with no rotation cron (`early_renewal_hours` is forbidden — it would plan a replace that `prevent_destroy` blocks and fail every later merge apply once inside the window); the warning is `notafter_days < 90`.
 
-1. First do "Before any replace, rehearse" below: look for the hold issue, then rehearse to get the server id for step 3. Then `inngest-link-flip.yml -f action=off` (the fleet is back on `http://10.0.1.40:8288`, which stays open through the whole sequence). After a key rotation this `off` also needs `-f confirm_off_after_rotation=OFF-AFTER-ROTATION` (see "Rollback" step 3), and the new key crosses plaintext `:8288` while the fleet is back on it.
-2. Publish the new certificate (the three Doppler copies change together, because they come from one Terraform resource). Both
-   resources carry `prevent_destroy`, so a re-mint is a reviewed code change that lifts the guard for one apply, not a dispatch; no
-   apply route exists for it (#10540 covers the signing and event keys only).
-3. Look for the hold issue again (step 2 can take days), then replace the Inngest host (act A1, under its own authority: an in-session per-command go, never a valid recorded Standing Delegation; already done 2026-10-20). It now serves the new certificate.
-4. `inngest-link-flip.yml -f action=flip`. A separate "redeploy web" step is not needed and would not help: a deploy with the flag
-   **off** never reads or installs the CA, so only the flip's own `pending` redeploy installs the new one, and it does so only after the
-   host-side self-gate has proven the new bytes against the new listener (a mismatch fails the deploy and leaves the old file).
+**Zero-downtime 3-PR crypto-agile rotation (#13778, aligned with ADR-346):** `_inngest_link_validate_ca` in `ci-deploy.sh` admits 1 or 2 non-expired, `CA:FALSE`, IP-only (`IP Address:10.0.1.40`) leaf certificates with distinct DER SHA-256 fingerprints and distinct Subject DNs (`<= 16 KiB` decoded / `<= 24000` base64 chars, sizing ahead for future ML-DSA / hybrid leaf certificates). Rotation therefore keeps HTTPS enabled continuously, never falls back to plaintext `:8288`, and never lifts `prevent_destroy = true`. Always start rotation well before the outgoing certificate's expiry so `-checkend 0` never rejects an overlap bundle during Step 2 or Step 3.
 
-Do not use `early_renewal_hours`: it would plan a replace that `prevent_destroy` blocks and fail every later merge apply once inside the
-window.
+> **Boot-fatal guard:** NEVER add `INNGEST_TLS_KEY_NEXT` or `INNGEST_TLS_CERT_NEXT` to `soleur-inngest/prd`. The `soleur-inngest` boot isolation allowlist (`inngest-host.test.sh` 13-secret pin) fails closed on any unexpected secret name in `soleur-inngest/prd`. Keep `*_next` resources in Terraform state only and update the existing `INNGEST_TLS_KEY` / `INNGEST_TLS_CERT` Doppler secrets in place during PR 2.
+
+1. **PR 1 — Mint `*_next` in Terraform state & publish 2-cert CA overlap (`soleur/prd`):**
+   - Add `tls_private_key.inngest_link_next` and `tls_self_signed_cert.inngest_link_next` (same `IP Address:10.0.1.40` SAN, `is_ca_certificate = false`, `prevent_destroy = true`, zero `early_renewal_hours`, and a **distinct `subject.common_name`** such as `soleur-inngest-link-2027` — NEVER reuse the outgoing cert's `common_name` or OpenSSL `X509_STORE` rejects the 2nd self-signed cert with `DEPTH_ZERO_SELF_SIGNED_CERT`) to `apps/web-platform/infra/inngest-tls.tf`, and add both addresses to `apply-web-platform-infra.yml` `-target=` and `plugins/soleur/test/terraform-target-parity.test.ts`.
+   - Update `doppler_secret.inngest_tls_ca` (`soleur/prd`) value to `base64encode("${tls_self_signed_cert.inngest_link.cert_pem}${tls_self_signed_cert.inngest_link_next.cert_pem}")`.
+   - Merge PR 1 (per-merge CI applies the new state-only key/cert and the 2-cert `INNGEST_TLS_CA`), deploy web hosts via `web-platform-release.yml`, and verify via Better Stack (`ci-deploy` `pqc_inngest_kex_probe ... result=ok` and `INNGEST_LINK: class=resolved ... scheme=https` with timestamps strictly **after** PR 1's `apply-web-platform-infra.yml` run) that both `soleur-web-platform` and `soleur-web-2` have installed the 2-cert overlap bundle and stayed green.
+2. **PR 2 — Switch `soleur-inngest/prd` leaf pair to `*_next` & roll `soleur-inngest`:**
+   - Repoint `doppler_secret.inngest_tls_key` and `doppler_secret.inngest_tls_cert` (`soleur-inngest/prd`) to `tls_private_key.inngest_link_next` and `tls_self_signed_cert.inngest_link_next`.
+   - Merge PR 2 (per-merge CI updates both Doppler secrets in place).
+   - Deliver the new leaf to `soleur-inngest` via the sole no-SSH CI delivery path: rehearse with `gh workflow run apply-web-platform-infra.yml --ref main -f apply_target=inngest-host-replace -f confirm=REPLACE-INNGEST-HOST -f plan_only=true`, execute the approved `inngest-host-replace` dispatch (`-f expected_inngest_server_id=<live_id>`), then dispatch and approve `cutover-inngest.yml -f op=resume` (5–10 min scheduler window; zero active Claude crons and zero in-flight user workflows).
+   - Confirm via Better Stack `tls-health` (`served_sha256 == cert_sha256` matching the `*_next` SHA-256, `tls_proto=TLSv1.3 tls_kex=X25519MLKEM768`, `tls_8443_packets > 0`), and run a post-resume `web-platform-release.yml` deploy so `ci-deploy.sh` emits fresh post-replace `pqc_inngest_kex_probe` (`result=ok`) rows on both `soleur-web-platform` and `soleur-web-2`.
+3. **PR 3a / PR 3b — Collapse CA overlap & retire old state-only key/cert without orphaning:**
+   - **PR 3a:** Collapse `doppler_secret.inngest_tls_ca` (`soleur/prd`) to the single `*_next` cert (`base64encode(tls_self_signed_cert.inngest_link_next.cert_pem)`), remove the old `resource "tls_private_key" "inngest_link"` and `resource "tls_self_signed_cert" "inngest_link"` blocks, and add `removed { from = tls_private_key.inngest_link; lifecycle { destroy = false } }` and `removed { from = tls_self_signed_cert.inngest_link; lifecycle { destroy = false } }` (strictly for state-only `tls_*` resources — NEVER on `doppler_secret`) while **retaining** the old `-target=` entries in `apply-web-platform-infra.yml` so Terraform plans and applies the `forget`. Merge and deploy web hosts; verify single-cert convergence via Better Stack (`pqc_inngest_kex_probe ... result=ok` on both web hosts). For a compromised key, verify zero peers still trust the old fingerprint before closing the incident.
+   - **PR 3b (restore canonical names & clean up `-target=`):** Delete the two `removed {}` tombstones, add `moved { from = tls_private_key.inngest_link_next; to = tls_private_key.inngest_link }` and `moved { from = tls_self_signed_cert.inngest_link_next; to = tls_self_signed_cert.inngest_link }` (renaming the live resources back to canonical `inngest_link` with zero replacement so subsequent rotations and static address guards remain repeatable), and remove the retired `*_next` `-target=` lines (updating `terraform-target-parity.test.ts`; delete the `moved {}` blocks in a follow-up cleanup commit once applied).
+
+**Legacy `:8288` disposition (#13778 CTO T2):** The `#10136`/`#11215` 48h soak is complete (`inngest-tls-soak-10136.{sh,test.sh}` retired), and live `tls-health` reads `legacy_8288_packets=0`. The dormant `:8288` nftables accept rule stays intact through `#13778` to preserve the emergency `### Rollback` (`inngest-link-flip.yml -f action=off`) path and `#11708` fresh `web-2` first boot; physical `:8288` removal is sequenced onto `#11708` + `#10539`. Before any `inngest-host-replace` window, verify zero active Claude crons so an emergency `action=off` rollback cannot stall behind a cron drain.
+
+*Optional future DX optimization:* a dedicated CI reload workflow (reusing the `scripts/inngest-key-rotate.sh` control-plane reboot pattern) could replace the full `inngest-host-replace` in Step 2 without changing the 3-PR trust-anchor contract.
 
 ### Key rotation order (A5)
 
