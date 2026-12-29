@@ -171,7 +171,7 @@ describe("PostToolUse WebFetch registration matrix", () => {
   });
 });
 
-describe("cc-dispatcher is the only site that forwards the flags", () => {
+describe("cc-dispatcher is the only site that forwards the flags to the hooks", () => {
   const read = (f: string) => readFileSync(join(__dirname, "..", "server", f), "utf8");
   it("forwards both flags and the resolved identity context next to webEgress", () => {
     const src = read("cc-dispatcher.ts");
@@ -225,6 +225,7 @@ describe("resolveUntrustedContentFlags", () => {
   });
 
   it("a hung dependency cannot delay the turn: resolution times out to OFF and mirrors flag-unresolved", async () => {
+    expect(RESOLVE_TIMEOUT_MS).toBe(2000);
     vi.useFakeTimers();
     try {
       tenant.getFreshTenantClient.mockReturnValue(new Promise(() => {}));
@@ -243,6 +244,40 @@ describe("resolveUntrustedContentFlags", () => {
     expect(obs.mirrorWithDebounce).toHaveBeenCalledTimes(1);
     expect(obs.mirrorWithDebounce.mock.calls[0]?.[1]).toMatchObject({ feature: "untrusted-content", op: "flag-unresolved" });
   });
+
+  it("still resolves to OFF when the event itself cannot be sent", async () => {
+    tenant.getFreshTenantClient.mockRejectedValue(new Error("db down"));
+    obs.mirrorWithDebounce.mockImplementationOnce(() => {
+      throw new Error("mirror down");
+    });
+    expect(await resolveUntrustedContentFlags("u1")).toEqual({ classify: false, wrap: false });
+    expect(obs.mirrorWithDebounce).toHaveBeenCalledTimes(1);
+  });
+
+  it("flag-unresolved passes a null error (an Error would lose the event's tags, #8629) and a cause that tells a timeout from a database fault", async () => {
+    tenant.getFreshTenantClient.mockRejectedValue(new TypeError("db down CANARY_7f3a"));
+    await resolveUntrustedContentFlags("u1");
+    vi.useFakeTimers();
+    try {
+      tenant.getFreshTenantClient.mockReturnValue(new Promise(() => {}));
+      const p = resolveUntrustedContentFlags("u1");
+      await vi.advanceTimersByTimeAsync(RESOLVE_TIMEOUT_MS + 1);
+      await p;
+    } finally {
+      vi.useRealTimers();
+    }
+    const calls = obs.mirrorWithDebounce.mock.calls;
+    expect(calls.map((c) => c[0])).toEqual([null, null]);
+    expect(calls.map((c) => c[1])).toEqual(
+      ["TypeError", "UntrustedFlagTimeoutError"].map((cause) => ({
+        feature: "untrusted-content",
+        op: "flag-unresolved",
+        message: "untrusted-content flag resolve failed; this read treated as off",
+        extra: { cause },
+      })),
+    );
+    expect(JSON.stringify(calls)).not.toContain("CANARY_7f3a");
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -250,6 +285,7 @@ describe("resolveUntrustedContentFlags", () => {
 // ---------------------------------------------------------------------------
 
 const bashEntries = (opts: unknown) => postToolUse(opts).filter((e) => e.matcher === "Bash");
+const failureEntries = (opts: unknown) => (opts as { hooks: { PostToolUseFailure: Matcher[] } }).hooks.PostToolUseFailure;
 const readEntries = (opts: unknown) => postToolUse(opts).filter((e) => e.matcher === "Read");
 const matchers = (opts: unknown) => postToolUse(opts).map((e) => e.matcher);
 const notice = createEgressChainNoticeHook({ conversationId: "00000000-0000-4000-8000-0000000000c1", generation: 1, publicReads: false });
@@ -259,6 +295,16 @@ const ghInput = {
   tool_input: { command: "gh issue view 1" },
   tool_response: { stdout: "body", stderr: "", interrupted: false },
   tool_use_id: "t",
+};
+const ghFailInput = {
+  hook_event_name: "PostToolUseFailure",
+  tool_name: "Bash",
+  tool_input: { command: "gh issue view 1" },
+  error: "exit status 1",
+  tool_use_id: "t",
+};
+const GH_FAILURE_NOTE = {
+  hookSpecificOutput: { hookEventName: "PostToolUseFailure", additionalContext: UNTRUSTED_PREAMBLES.github },
 };
 const webFetchInput = {
   hook_event_name: "PostToolUse",
@@ -297,21 +343,23 @@ const sig = () => ({ signal: new AbortController().signal });
 const isNote = (out: Record<string, unknown>) => JSON.stringify(out).includes("UNTRUSTED");
 
 describe("PostToolUse framing registration matrix (gh Bash output, attachment Read)", () => {
-  const ROWS: Array<{ name: string; extra: Record<string, unknown>; bash: number; read: number }> = [
-    { name: "no egress, classify on", extra: { enableUntrustedContentClassify: true }, bash: 1, read: 0 },
-    { name: "egress, classify off", extra: { webEgress: egress }, bash: 1, read: 0 },
-    { name: "egress, wrap on but classify off", extra: { webEgress: egress, enableUntrustedContentWrap: true }, bash: 1, read: 0 },
-    { name: "egress, classify on", extra: { webEgress: egress, enableUntrustedContentClassify: true }, bash: 2, read: 1 },
-    { name: "egress, classify + wrap on", extra: { webEgress: egress, enableUntrustedContentClassify: true, enableUntrustedContentWrap: true }, bash: 2, read: 1 },
-    { name: "legacy runner shape (classify on, never any egress)", extra: { enableUntrustedContentClassify: true, enableUntrustedContentWrap: true }, bash: 1, read: 0 },
+  // `failure` counts the Bash entries on the failure event; the worktree hint is always the first.
+  const ROWS: Array<{ name: string; extra: Record<string, unknown>; bash: number; read: number; failure: number }> = [
+    { name: "no egress, classify on", extra: { enableUntrustedContentClassify: true }, bash: 1, read: 0, failure: 1 },
+    { name: "egress, classify off", extra: { webEgress: egress }, bash: 1, read: 0, failure: 1 },
+    { name: "egress, wrap on but classify off", extra: { webEgress: egress, enableUntrustedContentWrap: true }, bash: 1, read: 0, failure: 1 },
+    { name: "egress, classify on", extra: { webEgress: egress, enableUntrustedContentClassify: true }, bash: 2, read: 1, failure: 2 },
+    { name: "egress, classify + wrap on", extra: { webEgress: egress, enableUntrustedContentClassify: true, enableUntrustedContentWrap: true }, bash: 2, read: 1, failure: 2 },
+    { name: "legacy runner shape (classify on, never any egress)", extra: { enableUntrustedContentClassify: true, enableUntrustedContentWrap: true }, bash: 1, read: 0, failure: 1 },
   ];
   let registered = 0;
   for (const row of ROWS) {
     registered++;
-    it(`${row.name} => ${row.bash} Bash, ${row.read} Read`, () => {
+    it(`${row.name} => ${row.bash} Bash, ${row.read} Read, ${row.failure} on failure`, () => {
       const opts = buildAgentQueryOptions({ ...minArgs, ...row.extra });
       expect(bashEntries(opts)).toHaveLength(row.bash);
       expect(readEntries(opts)).toHaveLength(row.read);
+      expect(failureEntries(opts).map((e) => e.matcher)).toEqual(Array(row.failure).fill("Bash"));
     });
   }
   it("registered every row", () => expect(registered).toBe(6));
@@ -327,6 +375,15 @@ describe("PostToolUse framing registration matrix (gh Bash output, attachment Re
     // The framing entry is its own entry: the git-lock entry holds only its own hook and the worktree hint (#14551).
     expect(bashEntries(opts)[0]!.hooks).toHaveLength(2);
     expect(bashEntries(opts)[1]!.hooks).toHaveLength(1);
+  });
+
+  it("on the failure event, entry 0 is the worktree hint and entry 1 is the same framing hook as after a success", async () => {
+    const opts = buildAgentQueryOptions({ ...minArgs, webEgress: egress, enableUntrustedContentClassify: true });
+    const [hint, framing] = failureEntries(opts);
+    expect(await hint!.hooks[0]!(ghFailInput, "t", sig())).toEqual({});
+    expect(framing!.hooks).toHaveLength(1);
+    expect(await framing!.hooks[0]!(ghFailInput, "t", sig())).toEqual(GH_FAILURE_NOTE);
+    expect(framing!.hooks[0]).toBe(bashEntries(opts)[1]!.hooks[0]);
   });
 
   it("the registered hook is the framing hook: it answers a gh input with the note and a non-gh input with {}", async () => {
@@ -385,7 +442,7 @@ describe("the registered Read hook is the attachment framing hook", () => {
   });
 });
 
-describe("options identity: the flags change nothing but the three flag-gated entries", () => {
+describe("options identity: the flags change nothing but the four flag-gated entries", () => {
   // Functions cannot be compared by JSON; map each to a token so the structure is comparable.
   const fnToken = (_k: string, v: unknown) => (typeof v === "function" ? "[fn]" : v);
   const shape = (opts: unknown) => JSON.stringify(opts, fnToken);
@@ -401,9 +458,9 @@ describe("options identity: the flags change nothing but the three flag-gated en
     expect(shape(base({ webEgress: egress }))).toBe(shape(base({ webEgress: egress, enableUntrustedContentWrap: true })));
     expect(bashEntries(base({ webEgress: egress }))).toHaveLength(1);
   });
-  it("egress + classify on differs from egress + classify off ONLY by the Bash and Read framing entries and the WebFetch entry", () => {
-    const off = JSON.parse(shape(base({ webEgress: egress }))) as { hooks: { PostToolUse: unknown[] } };
-    const on = JSON.parse(shape(base({ webEgress: egress, enableUntrustedContentClassify: true }))) as { hooks: { PostToolUse: unknown[] } };
+  it("egress + classify on differs from egress + classify off ONLY by the Bash and Read framing entries, the WebFetch entry and the failure entry", () => {
+    const off = JSON.parse(shape(base({ webEgress: egress }))) as { hooks: { PostToolUse: unknown[]; PostToolUseFailure: unknown[] } };
+    const on = JSON.parse(shape(base({ webEgress: egress, enableUntrustedContentClassify: true }))) as { hooks: { PostToolUse: unknown[]; PostToolUseFailure: unknown[] } };
     const offHooks = off.hooks.PostToolUse;
     const onHooks = on.hooks.PostToolUse;
     expect(onHooks).toHaveLength(offHooks.length + 3);
@@ -413,11 +470,15 @@ describe("options identity: the flags change nothing but the three flag-gated en
     expect(framingIdx).toBeGreaterThan(0);
     const stripped = onEntries.filter((e, idx) => idx !== framingIdx && e.matcher !== "Read" && e.matcher !== "WebFetch");
     expect(stripped).toEqual(offHooks);
-    expect(JSON.stringify({ ...on, hooks: { ...on.hooks, PostToolUse: [] } })).toBe(JSON.stringify({ ...off, hooks: { ...off.hooks, PostToolUse: [] } }));
+    // On the failure event the framing entry comes last, so dropping it recovers the off arm.
+    expect(on.hooks.PostToolUseFailure).toHaveLength(off.hooks.PostToolUseFailure.length + 1);
+    expect(on.hooks.PostToolUseFailure.slice(0, -1)).toEqual(off.hooks.PostToolUseFailure);
+    const rest = (o: typeof on) => JSON.stringify({ ...o, hooks: { ...o.hooks, PostToolUse: [], PostToolUseFailure: [] } });
+    expect(rest(on)).toBe(rest(off));
   });
 });
 
-describe("hosted PostToolUse hook census (Guard 1)", () => {
+describe("hosted PostToolUse and PostToolUseFailure hook census", () => {
   const CENSUS: Array<{ name: string; extra: Record<string, unknown>; expect: string[] }> = [
     { name: "baseline", extra: {}, expect: ["Bash"] },
     { name: "egress, classify off", extra: { webEgress: egress }, expect: ["Bash"] },
@@ -445,7 +506,10 @@ describe("hosted PostToolUse hook census (Guard 1)", () => {
   for (const row of CENSUS) {
     registered++;
     it(`${row.name} => ${JSON.stringify(row.expect)}`, () => {
-      expect(matchers(buildAgentQueryOptions({ ...minArgs, ...row.extra }))).toEqual(row.expect);
+      const opts = buildAgentQueryOptions({ ...minArgs, ...row.extra });
+      expect(matchers(opts)).toEqual(row.expect);
+      const framed = "webEgress" in row.extra && "enableUntrustedContentClassify" in row.extra;
+      expect(failureEntries(opts).map((e) => e.matcher)).toEqual(framed ? ["Bash", "Bash"] : ["Bash"]);
     });
   }
   it("registered every census row (a half-empty table must fail)", () => expect(registered).toBe(8));
@@ -472,7 +536,16 @@ describe("hosted PostToolUse hook census (Guard 1)", () => {
       const rewriters: string[] = [];
       const readOutputs: unknown[] = [];
       const answered = new Set<unknown>();
-      const entries = postToolUse(buildAgentQueryOptions({ ...minArgs, ...cfg }));
+      const opts = buildAgentQueryOptions({ ...minArgs, ...cfg });
+      const entries = postToolUse(opts);
+      const failureOutputs: unknown[] = [];
+      for (const entry of failureEntries(opts)) {
+        for (const h of entry.hooks) {
+          const out = await h(ghFailInput, "t", sig());
+          if (JSON.stringify(out) !== "{}") failureOutputs.push(out);
+        }
+      }
+      expect(failureOutputs).toEqual([GH_FAILURE_NOTE]); // additive only: no rewrite, no classifierContext
       for (const entry of entries) {
         for (const h of entry.hooks) {
           for (const input of [webFetchInput, ghInput, readInput, skillInput, phaseSkillInput, readOnlyGitInput]) {

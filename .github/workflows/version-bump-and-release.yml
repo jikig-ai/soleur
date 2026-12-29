@@ -3,7 +3,7 @@ name: Version Bump and Release
 on:
   push:
     branches: [main]
-    paths: ['plugins/soleur/**', 'packages/opencode-plugin/**', 'plugin.json']
+    paths: ['plugins/soleur/**', 'packages/opencode-plugin/**', 'packages/dsh-plugin/**', 'plugin.json']
   workflow_dispatch:
     inputs:
       bump_type:
@@ -35,7 +35,7 @@ jobs:
     with:
       component: plugin
       component_display: "Soleur"
-      path_filter: "plugins/soleur/"
+      path_filter: "plugins/soleur/ packages/opencode-plugin/ packages/dsh-plugin/ plugin.json"
       tag_prefix: "v"
       bump_type: ${{ inputs.bump_type || '' }}
       force_run: ${{ github.event_name == 'workflow_dispatch' }}
