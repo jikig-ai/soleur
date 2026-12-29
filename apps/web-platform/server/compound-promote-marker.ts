@@ -26,6 +26,7 @@
 // the emitter shape-scrubs it HERE, so the boundary this module declares is
 // enforced by this module and pinned by its own suite.
 import pino from "pino";
+import type { UnfinishedStop } from "@/server/anthropic-stop-report";
 import { redactGithubSourcedText } from "@/lib/safety/redaction-allowlist";
 import type { CreateNoActionReason, CreateRefusalClass } from "@/server/compound-promote-create";
 
@@ -105,8 +106,13 @@ export const COMPOUND_PROMOTE_STATUSES = [
   "error",
 ] as const satisfies readonly CompoundPromoteStatus[];
 
+/** Why the clustering answer was not used: a stop other than `end_turn`, or a finished answer with no text or no valid list. */
+export type ClusterUnusableReason = UnfinishedStop | "empty" | "malformed";
+
 export interface CompoundPromoteOutcome {
   status: CompoundPromoteStatus;
+  /** Only with status `anthropic-truncated`, which covers every unusable clustering answer, not only a cut one. */
+  cluster_unusable?: ClusterUnusableReason;
   corpus_count?: number;
   clusters_proposed?: number;
   clusters_opened?: number;

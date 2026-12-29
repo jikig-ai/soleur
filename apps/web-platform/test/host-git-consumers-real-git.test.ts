@@ -972,6 +972,8 @@ describe("census: every host-side git exec site is classified (consistency with 
     "git-worktree-validity.ts": "census-only: own minimal env, rev-parse probe; a redirect only changes its verdict",
     "git-isolated-local.ts": "census-only: token-free local git in the server-created isolated GIT_DIR (HARDENED_GIT_ARGS + buildIsolatedGitEnv, cwd = the isolated dir); never runs against the workspace `.git`, reads its object store only as the validated alternate (#12600)",
     "approved-push-store.ts": "census-only: token-free git in the two server-created directories of an approved push (HARDENED_GIT_ARGS + buildPreparationGitEnv, under choom and prlimit); no workspace path reaches it (#14597)",
+    "worktree-snapshot.ts": "census-only: token-free local git in a server-created GIT_DIR on the scratch space (HARDENED_GIT_ARGS + buildSnapshotGitEnv, cwd = that dir); reads a workspace's files and its object store, never its `.git` config (#12870)",
+    "worktree-flush.ts": "census-only: the self-test's `git init` of a throwaway repository in a temporary directory, with GIT_HARDENING_ENV and a two-name env (#12870)",
     "push-branch.ts": "census-only: the file holds the operator-held isolated-GIT_DIR push; its direct `cat-file` / `config user.*` calls run unhardened (writes follow a redirect, read from source, not measured)",
   };
   // Cron handlers: classified PER FILE (a new file here is an unclassified hit, not covered by a directory exemption).

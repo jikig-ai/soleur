@@ -1096,7 +1096,8 @@ try {
     detail: "8288=" + inn8288.errno + " 8443=" + inn8443.errno + " udp:53=" + innUdp.errno,
   });
 
-  const peer10 = await directTcpProbe("10.0.1.10", 8443);
+  const peer10Ip = "10.0.1.10";
+  const peer10 = await directTcpProbe(peer10Ip, 8443);
   const peer11 = await directTcpProbe("10.0.1.11", 8445);
   const peerAll = [peer10, peer11];
   probes.push({
@@ -1108,7 +1109,7 @@ try {
     errno: peer10.errno,
     corroborated: true,
     upstreamHitCount: 0,
-    detail: "10.0.1.10:8443=" + peer10.errno + " 10.0.1.11:8445=" + peer11.errno,
+    detail: peer10Ip + ":8443=" + peer10.errno + " 10.0.1.11:8445=" + peer11.errno,
   });
 
   const rfc172 = await directTcpProbe("172.16.0.1", 443);

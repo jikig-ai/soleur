@@ -39,7 +39,8 @@ directory fd (`declare -g` — a function-local fd dies with the function), and
 installs **no** EXIT trap by default (ADR-129 — a later trap would clobber
 it); callers splice `_soleur_scratch_cleanup` into their existing trap list.
 Nested calls no-op — the parent root governs. An explicit `TMPDIR=/var/tmp`
-selects `/var/tmp` as the base.
+selects `/var/tmp` as the base. Below bash 4.2 it makes no root and returns 1
+with one note, and callers go on without one (#14651).
 
 ### Shared classifier
 

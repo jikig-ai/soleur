@@ -1605,6 +1605,12 @@ unconfirmed state fails loud (`UNVERIFIED`, exit 1). Marker (tag `ci-deploy`):
 doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 2h --grep SOLEUR_INNGEST_RESTART_LOCK_CONTENTION
 ```
 
+`reason=flush_count_running` is NOT benign in that way: the lock is held by a read-only count of unsaved work (`web-worktree-flush.yml`,
+ADR-358), which makes no component current. Nothing was restarted or enabled. Dispatch again when the count on web-1
+has ended, which can be later than its GitHub run: `bash scripts/worktree-flush-status.sh` shows its result, or the time by
+which the host will have stopped it. `op=rollback` reads web-1's deploy status before it stops the dedicated scheduler and refuses while that
+reports a run. The status can hide a run (ADR-358, Consequences); the re-enable is then refused, and the workflow says what still runs.
+
 ### Web scheduler QUIESCED — expected after cutover (NO restart) — #8077
 
 The web liveness probe grades the web-1 unit with a tri-state (shape + on-host marker; rationale:

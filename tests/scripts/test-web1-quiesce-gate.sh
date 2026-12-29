@@ -50,7 +50,7 @@ _wqg_floor() {
   local rc="${_wqg_rc:-0}"
   assert_fixture_dir "$TMPD"
   rm -rf -- "$TMPD"
-  MIN_CASES=122
+  MIN_CASES=135
   if [[ "$rc" -eq 0 && $((PASS + FAIL)) -ne "$CASES" ]]; then
     printf 'test-web1-quiesce-gate: FAIL (counter conservation violated: PASS=%d FAIL=%d CASES=%d)\n' "$PASS" "$FAIL" "$CASES" >&2
     exit 1
@@ -221,6 +221,10 @@ write_fixture "$TMPD/q2_ok.json" "{
   \"redis_temp_writes\": 0,
   \"backup_pending\": 0,
   \"overlay_pending\": 0,
+  \"reflog_only_commits\": 0,
+  \"outside_worktrees\": 0,
+  \"ignored_trees\": 0,
+  \"unknown_data_entries\": 0,
   \"replication_backlog\": 0,
   \"verified_at\": \"$T_Q2\"
 }"
@@ -256,6 +260,24 @@ assert_hold "QG-2j: Q2 replication_backlog=1 rejected" "drain_incomplete" web1_q
 
 jq --arg tf "$T_FUTURE" '.verified_at = $tf' "$TMPD/q2_ok.json" > "$TMPD/q2_future.json"
 assert_hold "QG-2k: Q2 future verified_at (> now + 5m) rejected (SEC-02/UI-01)" "timestamp_in_future" web1_quiesce_verify_q2_drain "$TMPD/q2_future.json"
+
+# Every number that the unflushed count reports beside its total holds the drain, above 0 and when it is missing (#12870).
+# shellcheck source=scripts/lib/flush-count-render.sh
+source "$REPO_ROOT/scripts/lib/flush-count-render.sh"
+for side in $FLUSH_COUNT_SIDE_NUMBERS; do
+  jq --arg k "$side" '.[$k] = 1' "$TMPD/q2_ok.json" > "$TMPD/q2_side.json"
+  assert_hold "QG-2l: Q2 $side=1 rejected" "drain_incomplete" web1_quiesce_verify_q2_drain "$TMPD/q2_side.json"
+  jq --arg k "$side" 'del(.[$k])' "$TMPD/q2_ok.json" > "$TMPD/q2_side.json"
+  assert_hold "QG-2m: Q2 without $side rejected" "schema_mismatch" web1_quiesce_verify_q2_drain "$TMPD/q2_side.json"
+done
+CASES=$((CASES + 1))
+if python3 -I - "$GATE_LIB" "$REPO_ROOT/scripts/worktree-flush-status.sh" <<'PY'
+import re, sys
+gate, status = (open(p).read() for p in sys.argv[1:])
+hours = int(re.search(r"MAX_TTL = datetime\.timedelta\(hours=(\d+)\)", gate).group(1))
+sys.exit(hours * 3600 != int(re.search(r"^MAX_AGE_SECS=(\d+)$", status, re.M).group(1)))
+PY
+then pass "QG-2n: the status script calls a count stale at the age this gate refuses"; else fail "QG-2n: MAX_TTL and MAX_AGE_SECS differ"; fi
 
 echo "=== 3. B1-B5 non-reusable boundaries & connection-class zero counts ==="
 

@@ -48,6 +48,7 @@ import {
   checkGitDataMembership,
   fetchFromGitData,
   GitDataAuthorizationError,
+  listGitDataStore,
 } from "@/server/git-data-client";
 import { replicateToGitData } from "@/server/git-data-replication";
 import { RuntimeAuthError } from "@/lib/supabase/tenant";
@@ -377,6 +378,55 @@ describe("replicateToGitData — D2 write-boundary sentinel (TS-1)", () => {
         userId: USER_A,
       }),
     ).rejects.toBeInstanceOf(GitDataAuthorizationError);
+    expect(gitTransport).not.toHaveBeenCalled();
+  });
+});
+
+describe("listGitDataStore: a failed read is never an empty listing (#12870)", () => {
+  const REF = `refs/soleur/worktrees/${WT}/heads/main`;
+  const LINE = Buffer.from(`${"a".repeat(40)}\t${REF}\n`);
+  const failure = (over: object) => Object.assign(new Error("git failed"), { code: 128, stderr: "fatal: the remote end hung up", ...over });
+
+  it("lists what the store answers", async () => {
+    gitTransport.mockResolvedValueOnce(LINE);
+    expect(await listGitDataStore(WS_A)).toEqual({ kind: "listed", refs: [{ sha: "a".repeat(40), name: REF }] });
+    expect(gitTransport.mock.calls[0][0]).toEqual(["ls-remote", expect.stringContaining(WS_A), "refs/soleur/worktrees/*"]);
+    expect(reportSpy).not.toHaveBeenCalled();
+  });
+
+  it("the store's own 'no such repository' is absent, and is not retried", async () => {
+    gitTransport.mockRejectedValueOnce(failure({ stderr: "remote: git-data transport: repo does not exist (provision it first)" }));
+    expect(await listGitDataStore(WS_A)).toEqual({ kind: "absent" });
+    expect(gitTransport).toHaveBeenCalledTimes(1);
+  });
+
+  it("one failure is retried", async () => {
+    gitTransport.mockRejectedValueOnce(failure({})).mockResolvedValueOnce(LINE);
+    expect(await listGitDataStore(WS_A)).toMatchObject({ kind: "listed" });
+  });
+
+  it.each([
+    ["two failures", () => gitTransport.mockRejectedValueOnce(failure({})).mockRejectedValueOnce(failure({}))],
+    ["output it does not understand", () => gitTransport.mockResolvedValue(Buffer.from("warning: x\n"))],
+  ])("%s: unreadable, reported once without the workspace id", async (_label, arrange) => {
+    arrange();
+    expect(await listGitDataStore(WS_A)).toEqual({ kind: "failed", reason: "store_unreadable" });
+    expect(gitTransport).toHaveBeenCalledTimes(2);
+    expect(reportSpy).toHaveBeenCalledTimes(1);
+    expect(reportSpy.mock.calls[0][0]).toBeNull();
+    expect(JSON.stringify(reportSpy.mock.calls[0])).not.toContain(WS_A);
+  });
+
+  it("a pin fault has its own reason, is not retried and does not page", async () => {
+    vi.stubEnv("GIT_DATA_SSH_HOST_KEY", "not a key");
+    expect(await listGitDataStore(WS_A)).toEqual({ kind: "failed", reason: "store_pin_fault" });
+    expect(gitTransport).not.toHaveBeenCalled();
+    expect(reportSpy.mock.calls.at(-1)?.[1]).not.toHaveProperty("tags");
+  });
+
+  it.each([["GIT_DATA_STORE_ENABLED", "false"], ["GIT_TRANSPORT_SSH_PRIVATE_KEY", ""]])("%s=%s: failed without a dial", async (name, value) => {
+    vi.stubEnv(name, value);
+    expect(await listGitDataStore(WS_A)).toMatchObject({ kind: "failed" });
     expect(gitTransport).not.toHaveBeenCalled();
   });
 });

@@ -22,6 +22,7 @@
 // a fallback would keep the monitor green while #releases stays dead.
 
 import { inngest } from "@/server/inngest/client";
+import { unfinishedTurn } from "@/server/anthropic-stop-report";
 import { reportSilentFallback } from "@/server/observability";
 import {
   REPO_OWNER,
@@ -253,26 +254,35 @@ export function renderDigest(input: DigestRender): string {
 
 // --- Anthropic curation ------------------------------------------------------
 
-async function curateViaAnthropic(releases: SanitizedRelease[]): Promise<Highlight[]> {
+/** Null when the answer did not end on `end_turn`; that case is already reported here. */
+async function curateViaAnthropic(releases: SanitizedRelease[]): Promise<Highlight[] | null> {
   const apiKey = process.env.ANTHROPIC_API_KEY;
   if (!apiKey) throw new Error("ANTHROPIC_API_KEY not set");
 
-  const { text, stopReason } = await postAnthropicMessage({
+  const { text, stopReason, refusalCategory } = await postAnthropicMessage({
     apiKey,
     model: ANTHROPIC_MODEL,
     maxTokens: ANTHROPIC_MAX_TOKENS,
     messages: [{ role: "user", content: buildCuratePrompt(releases) }],
     timeoutMs: ANTHROPIC_TIMEOUT_MS,
-    outputConfig: { format: { type: "json_schema", schema: CURATE_OUTPUT_SCHEMA } },
+    outputConfig: { effort: "medium", format: { type: "json_schema", schema: CURATE_OUTPUT_SCHEMA } },
     // The digest emitted NO cost row at all (the marker is gated on markerSource),
     // so any detection clause reading its output tokens was fiction (#8392). No
     // markerRunId: runId is not in scope in this free function, and inventing a
     // signature change for it is out of scope here.
     markerSource: "cron-weekly-release-digest",
   });
-  if (stopReason === "max_tokens") {
-    // The curate step's catch mirrors this to Sentry — no duplicate warn.
-    throw new Error("anthropic response truncated");
+  const unfinished = unfinishedTurn({ stopReason, category: refusalCategory, model: ANTHROPIC_MODEL });
+  if (unfinished) {
+    // Not thrown: the curate step's catch reports on the error path, which loses the tags (#8629).
+    reportSilentFallback(null, {
+      feature: FUNCTION_NAME,
+      op: "anthropic-curate",
+      message: "LLM curation did not finish — deterministic fallback rendered",
+      tags: unfinished.tags,
+      extra: { fn: FUNCTION_NAME, eligible: releases.length },
+    });
+    return null;
   }
   if (!text) throw new Error("empty anthropic response");
 
@@ -400,6 +410,9 @@ export async function cronWeeklyReleaseDigestHandler(args: HandlerArgs) {
       // deterministic fallback posts the week regardless (spec FR4).
       try {
         const highlights = await curateViaAnthropic(fetched.eligible);
+        if (highlights === null) {
+          return { highlights: deterministicFallback(fetched.eligible), fallback: true };
+        }
         return { highlights, fallback: false };
       } catch (err) {
         reportSilentFallback(err as Error, {

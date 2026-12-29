@@ -315,3 +315,43 @@ export function buildPreparationGitEnv(gitDir: string): NodeJS.ProcessEnv {
   if (!isRunSubdirectory(gitDir, ["stage.git", "push.git"])) throw new Error("approved push: not a run directory");
   return gitDirEnv({ gitDir, passthrough: SEALED_ENV_ALLOWLIST }, {});
 }
+
+/** What one git child of a worktree snapshot works on (server/worktree-snapshot.ts). */
+export interface SnapshotGitTarget {
+  /** The server-owned git directory; its config, attributes and alternates file are the server's. */
+  readonly gitDir: string;
+  /** The user's working tree. Absent for a repository whose folder is gone. */
+  readonly workTree?: string;
+  /** A private index file inside `gitDir`. */
+  readonly indexFile?: string;
+}
+
+/**
+ * The environment of a git child that reads a user's working tree for a snapshot (ADR-358). Same rule as the isolated push
+ * above: git never runs against the user's own `.git`, so their config, hooks, filters and index flags are not read. It has no
+ * transport at all, takes no lock in the tree, never fetches a missing object, and treats every path as a literal.
+ */
+export function buildSnapshotGitEnv(target: SnapshotGitTarget): NodeJS.ProcessEnv {
+  const { gitDir, workTree, indexFile } = target;
+  if (!isSafeGitPath(gitDir) || !isCanonicalPath(gitDir)) throw new Error("snapshot git: unsafe git directory");
+  if (workTree !== undefined && (!isAbsolute(workTree) || isUnder(gitDir, workTree) || isUnder(workTree, gitDir))) {
+    throw new Error("snapshot git: unsafe work tree");
+  }
+  if (indexFile !== undefined && dirname(indexFile) !== gitDir) throw new Error("snapshot git: the index is not private");
+  const env: Record<string, string> = {};
+  if (process.env.PATH !== undefined) env.PATH = process.env.PATH;
+  Object.assign(env, GIT_HARDENING_ENV);
+  env.GIT_ATTR_NOSYSTEM = "1";
+  env.GIT_OPTIONAL_LOCKS = "0";
+  env.GIT_NO_LAZY_FETCH = "1";
+  env.GIT_LITERAL_PATHSPECS = "1";
+  env.GIT_TERMINAL_PROMPT = "0";
+  env.GIT_ALLOW_PROTOCOL = "none";
+  env.LC_ALL = "C";
+  env.HOME = gitDir;
+  env.TMPDIR = gitDir;
+  env.GIT_DIR = gitDir;
+  if (workTree !== undefined) env.GIT_WORK_TREE = workTree;
+  if (indexFile !== undefined) env.GIT_INDEX_FILE = indexFile;
+  return env as NodeJS.ProcessEnv;
+}
