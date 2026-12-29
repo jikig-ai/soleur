@@ -5807,3 +5807,25 @@
   record still applies. Hosted archive, authenticated renewal and
   integrated retention and resend admission remain held. PR #9051 is
   draft at `2cb8c6d98325` with auto-merge off. Issue #11170 is open.
+
+### Parked — 2026-12-27, by the owner's decision
+
+- PR #9051 stays a draft and is parked. The 47 commits of 2026-11-27 to
+  2026-12-09 were local only until this push.
+- **Do not push a head that merges cleanly with main.** GitHub then runs
+  `tenant-integration.yml` on the pull request, drafts included, and its
+  "Apply migrations to dev" step writes this branch's unmerged migrations
+  to the shared dev database. This head conflicts with main on purpose.
+- The merge with main at `06f0974c78` is resolved but not committed. It is
+  staged in the worktree `recovery-pr9051-slice-a-grants-20261127`, and the
+  same tree is saved in the local branch
+  `backup/pr9051-merge-in-progress-20261227`. The colour gate refuses the merge
+  commit over `base.njk`, whose content is main's own. `tsc` is clean and nine
+  affected suites pass (222 tests); no full battery and no database suite ran.
+- **Do not run `dev-ledger-reconcile.yml` with `execute=true` for this PR
+  yet.** The down file of migration 143 drops
+  `agent_engine_events.attempt_id`, which main's migration 210 now uses.
+  Migration 144 has no down file. Corrected down files come first (#14440).
+- Before resuming: renumber the migrations. Main now holds other files at 174
+  and 175 and ends at 213, so 190 to 194 are behind it as well.
+- Hosted OpenAI login is still blocked by the legal audit of 2026-10-21.
