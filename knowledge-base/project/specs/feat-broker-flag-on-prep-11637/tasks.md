@@ -83,5 +83,5 @@ One commit per phase. The plan holds the detail; the numbers match its steps. Br
 ## 9. After the merge
 
 - [ ] 9.1 Release jobs migrate, verify-migrations, deploy and verify-peer-deploy pass; `verify/214` reads bad=0
-- [ ] 9.2 Comments on #13946, #13618, #11637 and #13322 (text 1d with `#14930`)
-- [ ] 9.3 Count the two inbox events after the deploy and again at least 24 hours later, on #13946
+- [ ] 9.2 Comments on #13946 (with the two conditions before mirror 1), #13618, #11637 and #13322 (text 1d with `#14930`)
+- [ ] 9.3 Count the two inbox events (AC19) for the 24 hours before the deploy and the first full 24 hours after it, on #13946

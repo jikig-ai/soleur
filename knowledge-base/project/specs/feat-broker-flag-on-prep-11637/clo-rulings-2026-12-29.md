@@ -235,6 +235,8 @@ M7. Section 2, under the bullet "Zero DB reads occur when…", with a blank line
 
 ## Final read and re-screens, 2026-12-29 (table L4, rows 1 and 4)
 
+> **Superseded 2026-12-29, as to row 1 (approval of the legal files at 855e10d42f):** withdrawn by the CLO agent the same day, because the check reads every member of a workspace. The corrected files are approved at 0a7647fbbe, see "Rulings on the review" below. The texts M1, M2, M5 and M7 above are the record of what was ruled first; the files carry the corrected wording.
+
 A third report of the CLO agent, shortened. Internal draft position; no outside counsel. The two owed texts are pasted as they stand.
 
 - **Row 1, PR #14924:** Ruled by CLO agent, 2026-12-29: the legal files are approved at head 855e10d42f - they match the rulings and the code. Dissent: the separate customer-lookup assessment noted with M1 to M7 stays unwritten.
@@ -255,3 +257,256 @@ To open a pull request, your agent first writes the description to a file. That 
 ```
 
 Not verified by the CLO agent: the live flag values, CI on the three heads, the run logs behind #14903, and where the description file is stored and for how long.
+
+## Rulings on the review of PR #14924, 2026-12-29
+
+Read by the CLO agent at 7d5a38a514 and 0a7647fbbe; internal draft position, no outside counsel. The seat reports it names (LEGAL-1 to LEGAL-7, UI-1) are summarised in the ledger of `session-state.md`.
+
+M1, M5 and M7 are not merged yet, so their wording is replaced in place, with no marker on a marker.
+
+### 1. LEGAL-1: the check reads the ids of every member
+
+Ruled by CLO agent, 2026-12-29: correct M1, M5 and M7, add an assessment of the lookup to the LIA now (section 10), and require before the mirror first reads 1 in production that the check answers for a workspace that is not on the list without reading its members - the records must name all persons whose ids are processed, and the answer needs only the workspace id (Art. 5(1)(c) and 25(1) GDPR). Dissent: nothing is stored, returned or logged and the ids are already in the same database, so a stricter condition than the corrected text could be called excessive.
+
+**Does this change my answer on a separate assessment? Yes.** I had left it as a dissent. The LIA says that its outcome "does not cover any external customer or non-Jikigai user", so "Outcome unchanged" cannot carry the members of customer workspaces. Section 10 below is that assessment. A separate document is not needed. No full DPIA follows: nobody is admitted to the broker.
+
+The CTO chooses the mechanism (for example a migration that returns `workspace-not-listed` before the members are read). If he finds that it cannot be done, section 10 comes back to me before the mirror is 1.
+
+**1a. File:** `knowledge-base/legal/audits/2026-11-18-dpia-rescreen-egress-credential-injector.md`, section 15 item 10, first marker (M1). Old text:
+
+```text
+The dispatcher calls the B-1/B-11 admission function once, with the workspace id, the requesting user's id and the session's repository, whether or not web access is on.
+```
+
+New text:
+
+```text
+The dispatcher calls the B-1/B-11 admission function once, with the workspace id, the requesting user's id and the session's repository, whether or not web access is on. As built (migration 203), the function also reads the user ids of all members of that workspace, on the list or not, and compares them with the personnel list and the notice records. This happens inside the database, and only the fixed answer leaves it. Before the mirror first reads 1 in production, the function must answer for a workspace that is not on the list without reading its members (section 10 of the PA-43 legitimate-interest assessment).
+```
+
+**1b. File:** `knowledge-base/legal/article-30-register.md`, PA-43 row (c) Categories of data subjects (M5). Old text:
+
+```text
+the check also receives the workspace id, the requesting user's id and the repository of a session in any workspace, customers included. It compares them with the stores and writes nothing. The stores still hold Jikigai personnel only.]**
+```
+
+New text:
+
+```text
+the check also receives the workspace id, the requesting user's id and the repository of a session in any workspace, customers included, and reads the user ids of all members of that workspace. It compares them with the stores inside the database, returns only a fixed answer and writes nothing. The stores still hold Jikigai personnel only. Before the mirror first reads 1 in production, the check must answer for a workspace that is not on the list without reading its members (LIA section 10).]**
+```
+
+**1c. File:** `knowledge-base/legal/legitimate-interest-assessments/2026-12-credential-broker-b1-b11-stores-lia.md`, marker in section 2 (M7). Old text:
+
+```text
+The check then receives the workspace id, the requesting user's id and the repository of a session in any workspace, customers included. It writes nothing, and its only effect for a workspace that is not listed is that the session keeps its usual GitHub access. **Outcome unchanged.** No trigger in section 7 fires: no such workspace or user is proposed for admission.
+```
+
+New text:
+
+```text
+The check then receives the workspace id, the requesting user's id and the repository of a session in any workspace, customers included, and reads the user ids of all members of that workspace. It writes nothing, and its only effect for a workspace that is not listed is that the session keeps its usual GitHub access. **Outcome for Jikigai personnel unchanged;** the persons in other workspaces are assessed in section 10. No trigger in section 7 fires: no such workspace or user is proposed for admission.
+```
+
+**1d. File:** the same LIA, new section at the end of the file, after section 9 (with `---` between, as between sections 8 and 9):
+
+```markdown
+### 10. The lookup for workspaces that are not listed, 2026-12-29 (#11637, PR #14924)
+
+Takes effect on the merge of PR #14924 and describes production only from the moment the mirror `FLAG_CREDENTIAL_BROKER` first reads 1. Sections 1 to 3 assess Jikigai personnel only. This section assesses the persons in other workspaces, customers included, whose ids the check reads when the flag read fails or falls back while the mirror reads 1 (marker in section 2).
+
+- **Data and persons.** The workspace id, the requesting user's id and the repository of the session, and, as built (migration 203), the user ids of all members of that workspace. All of it is read inside the database that already holds the accounts and memberships. Only one of a fixed set of answers leaves it. Nothing is stored, and the answer is not logged.
+- **Purpose.** Keep the usual GitHub access of a session whose workspace is not in the internal test, without giving a session of an enrolled workspace a token that is not limited to its repository.
+- **Necessity.** Without the lookup, every failed flag read would take GitHub access from every customer's repository session. The workspace id is enough for the answer. Reading the member ids is a side effect of a function written for admission and is **not necessary** here.
+- **Balance.** The effect is in the user's favour, no person is assessed, and no new recipient, processor or transfer is added. Accepted residual: if the lookup fails too, the session gets no GitHub credential.
+- **Outcome (draft, provisional, CLO agent v1 position):** Art. 6(1)(f) is met on two conditions, both due before the mirror first reads 1 in production: (1) the check answers for a workspace that is not on the list without reading its members; (2) the corrected public texts on these tables are live (Privacy Policy 4.19, GDPR Policy 3.21, DPD 2.3(am)). Art. 21 objections go to <legal@jikigai.com>.
+
+This section admits no one to the broker and is not the State C assessment. Ruled by CLO agent, 2026-12-29.
+```
+
+### 2. UI-1 and LEGAL-5: "never apply to customer workspaces or non-Jikigai users"
+
+Ruled by CLO agent, 2026-12-29: no change in PR #14924; the three documents and mirrors must be corrected and live before the mirror `FLAG_CREDENTIAL_BROKER` first reads 1 in production, the trial included, and the change goes into the third pull request - the sentence describes whose records the tables hold and is true while the mirror is 0, but at mirror 1 the check over them can decide whether a customer's session keeps GitHub access, so a customer would then be misled. Dissent: changing it now would remove the risk that the condition is forgotten.
+
+**Reason for "No marker needed" of 2026-12-29:** nothing in the sentence is untrue today. That reason ends at mirror 1; the entry should have said so. **Why not now:** a promise to customers should not be narrowed silently. The correction must say what the check does, and that is not happening yet. It also needs a dated note, which the token removal (L2) did not.
+
+**Text for the third pull request**, in `docs/legal/privacy-policy.md` 4.19, `docs/legal/gdpr-policy.md` 3.21, `docs/legal/data-protection-disclosure.md` 2.3(am) and the three mirrors under `plugins/soleur/docs/pages/legal/` (once in each of the six files). Old text:
+
+```text
+apply strictly to Jikigai personnel in Jikigai-owned internal-test workspaces, and never apply to customer workspaces or non-Jikigai users.
+```
+
+New text:
+
+```text
+and hold records only about Jikigai personnel and Jikigai-owned internal-test workspaces, never about customer workspaces or non-Jikigai users. One check can concern any workspace: if, while the internal test runs, our server cannot read whether the feature is on for a session's workspace, it looks up by workspace identifier whether that workspace is on the internal-test list. If it is not, the session keeps its usual GitHub access. If the lookup fails too, the session gets no GitHub credential from us. The check stores nothing.
+```
+
+This text is true only once condition (1) of LIA section 10 is live, so that migration is deployed first. It is a second narrow Gate A-4 exception, with a new "Last Updated" date and a dated note in each document. I expect no `TC_VERSION` bump. The other sentences that say "apply strictly to Jikigai personnel" (retention and access rights) speak of rows and may stay.
+
+**Where the condition stands:** in the flag-on list on #13946, in table L4 step 8 (pre-trial check), and, in PR #14924, as a new last bullet of "Before the flag is ever turned on" in `knowledge-base/engineering/operations/runbooks/iron-proxy-rebuild.md`:
+
+```markdown
+- the check of the internal-test list answers for a workspace that is not on it without reading that workspace's members, and the corrected
+  public texts on the internal-test tables are live (CLO rulings of 2026-12-29 on PR #14924; LIA of PA-43, section 10).
+```
+
+Because it follows the current last bullet, change that bullet's final full stop to a semicolon.
+
+### 3. LEGAL-2: two texts still owe the removal of `b11-v1`
+
+Ruled by CLO agent, 2026-12-29: one dated marker in each place, and one correction in the comment I dictated - a duty that is met must not read as open, and an HTML comment is not visible to a reader. Dissent: none.
+
+**3a. File:** `knowledge-base/legal/compliance-posture.md`, PA-43 row (line 289), end of the cell. Old text:
+
+```text
+The duty above to drop the token from the GDPR Policy and the DPD stands.**]** |
+```
+
+New text:
+
+```text
+The duty above to drop the token from the GDPR Policy and the DPD stands.**]** **[Superseded 2026-12-29 (#13946; takes effect on the merge of PR #14924), as to "GDPR Policy and DPD (canonical and mirror) still name `b11-v1` and must drop the token" and "The duty above to drop the token from the GDPR Policy and the DPD stands": these two documents and the Privacy Policy, canonical and mirror, no longer name a version of the notice. The duty is met.]** |
+```
+
+**3b. File:** `knowledge-base/legal/audits/2026-11-18-dpia-rescreen-egress-credential-injector.md`, section 17 item 8, after the existing marker of 2026-12-27, with a blank line before and after:
+
+```markdown
+   > **Superseded 2026-12-29 (#13946; takes effect on the merge of PR #14924), as to "GDPR Policy and DPD still name `b11-v1`; both must drop the token before the first notice row is written" and, in the marker above, "The duty on the GDPR Policy and the DPD stands":** these two documents and the Privacy Policy, canonical and mirror, no longer name a version of the notice. The duty is met.
+```
+
+**3c. File:** `knowledge-base/legal/compliance-posture.md`, the 2026-12-29 comment at the top. Memo section 18 item 11 holds no such duty; my text named the wrong place. Old text:
+
+```text
+This discharges the duty in memo section 17 item 8 and section 18 item 11, and extends it to the Privacy Policy.
+```
+
+New text:
+
+```text
+This discharges the duty in memo section 17 item 8 and its marker, and extends it to the Privacy Policy.
+```
+
+### 4. LEGAL-3: zot retention in PA-44 (f)
+
+Ruled by CLO agent, 2026-12-29: state the whole rule - the signature tags hold data that row (c) lists, so their retention belongs in (f). Dissent: none.
+
+**File:** `knowledge-base/legal/article-30-register.md`, PA-44 row (f). Old text:
+
+```text
+**zot:** configured to keep the five newest version tags per repository; its contents were not read for this entry.
+```
+
+New text:
+
+```text
+**zot:** configured to keep, per repository, the tag `latest`, the five newest version tags, the five newest commit tags and the 50 newest `sha256-` tags, which hold signatures; the rule does not delete signatures attached to an image as referrers. Its contents were not read for this entry.
+```
+
+### 5. LEGAL-4: "zero external customers" in the LIA
+
+Ruled by CLO agent, 2026-12-29: M7 does not cover it; add one marker and complete the frontmatter - M7 names only the "0 DB reads" sentences, and section 10 now assesses persons whom both places exclude. Dissent: both sentences are true of the stores, which are the LIA's subject.
+
+**5a. File:** `knowledge-base/legal/legitimate-interest-assessments/2026-12-credential-broker-b1-b11-stores-lia.md`, section 3 (ii), directly under the bullet that begins "**Data subjects:** Strictly Jikigai personnel", with a blank line before and after:
+
+```markdown
+  > **Superseded 2026-12-29 (#11637; takes effect on the merge of PR #14924), as to "zero external customers":** this is true of the stores. The check described in the marker in section 2 also reads ids of persons in other workspaces, customers included; section 10 assesses it.
+```
+
+**5b. File:** the same, frontmatter. Old text:
+
+```text
+data_subjects: "Jikigai personnel authorised for State-B internal testing of the credential broker (zero customer users)"
+```
+
+New text:
+
+```text
+data_subjects: "Jikigai personnel authorised for State-B internal testing of the credential broker (zero customer users in the stores); for the lookup assessed in section 10, also persons in other workspaces, customers included"
+```
+
+### 6. LEGAL-6 and LEGAL-7: dates in the ledger and the posture table
+
+Ruled by CLO agent, 2026-12-29: make I7 a named exception to the ledger's date and commit pin, and set the register's date to 2026-12-29 - the other rows were not re-read, so the ledger must not be re-pinned as a whole. Dissent: a full re-pin would be cleaner, but nobody has re-measured the other rows.
+
+**6a. File:** `knowledge-base/legal/public-security-claim-ledger.md`, intro. Old text:
+
+```text
+(pinned 2026-11-03); every evidence token
+```
+
+New text:
+
+```text
+(pinned 2026-11-03), except row I7, which was rewritten on 2026-12-29 and whose repository paths were resolved at origin/main commit 31f3b304600ec3bf42c59f5b04fff0558075f162; every evidence token
+```
+
+**6b. File:** the same, intro of Part 1B. Old text:
+
+```text
+Flag-state reads were taken on 2026-11-03 by the read-only flag list;
+```
+
+New text:
+
+```text
+Flag-state reads were taken on 2026-11-03 by the read-only flag list, unless a row gives another date;
+```
+
+**6c. File:** `knowledge-base/legal/compliance-posture.md`, document table. Old text:
+
+```text
+| Article 30 Register (RoPA) | `knowledge-base/legal/article-30-register.md` | 0.1.0-draft | 2026-12-25 |
+```
+
+New text:
+
+```text
+| Article 30 Register (RoPA) | `knowledge-base/legal/article-30-register.md` | 0.1.0-draft | 2026-12-29 |
+```
+
+The rows of the three public documents stay at 2026-12-25: that is the date the documents themselves carry, at `origin/main` too.
+
+### 7. Collisions with `origin/main`
+
+- **#14870:** no collision in substance. It changes PA-8 texts and the Better Stack paragraphs, not PA-43, PA-44, the two Vendor Mapping cells or the sentences of L2. A trial merge combines the register, the three documents and the mirrors without a conflict, and my five register insertions survive.
+- **Conflicts in that trial merge:** `legal-doc-shas.ts` (recompute the three hashes from the merged canonical files; take neither side), `ADR-325` (keep both new sections and all markers) and `model.likec4.json` (generated; not a legal file).
+- **After the rebase:** check that no `b11-v` token is left in the six public files, and run the three legal checks again.
+- **#14908 and #14903** are merged. The two texts owed for #14908 stay in the third pull request, before the first notice row and the trial.
+
+### Not verified
+
+- The SQL was read, not run. Flag values, zot and GHCR contents were not read.
+- That a migration can answer before the members are read without losing the single snapshot that migration 203 was written for. That is the CTO's question.
+
+### 8. Final read at head 0a7647fbbe, and the order in the marker on item 14
+
+#### 8.1 Approval of the legal files
+
+Ruled by CLO agent, 2026-12-29: the legal files of PR #14924 are approved at head 0a7647fbbe, on the one condition that the replacement in 8.2 is made - every text of points 1 and 3 to 6 and the runbook bullet stand as ruled, the three hashes match the rebased documents, no `b11-v` token is left in the six public files, and the SHA, mirror-drift and scope-block checks exit 0. Dissent: none. No new read is needed after 8.2 if that text is pasted unchanged and no other legal sentence changes.
+
+The two conditions of LIA section 10 (check without reading members; corrected public texts live) stay open. They bind before the mirror first reads 1 in production, not this merge. L4 step 8 and the runbook bullet state them correctly.
+
+#### 8.2 The switch-on and switch-off order
+
+Ruled by CLO agent, 2026-12-29: replace the order in the marker with a pointer to ADR-325 - the old order alone no longer protects a flag-on workspace, because a running container keeps its old mirror and an open session keeps its token, and a second copy of the steps would drift. Dissent: a legal record that points to an engineering record changes meaning when that record is amended; the last sentence of the new text therefore keeps the legal point in the memo itself.
+
+**File:** `knowledge-base/legal/audits/2026-11-18-dpia-rescreen-egress-credential-injector.md`, section 15 item 14, marker of 2026-12-29. Old text:
+
+```text
+The order is therefore: list the workspace first, then turn its flag on; turn the flag off first, then take the workspace off the list. In the wrong order, a failed read could give a session of a workspace whose flag is on today's unscoped token.
+```
+
+New text:
+
+```text
+The mirror counts as each running web process reads it, and a session keeps the posture of its cold dispatch. The protection therefore depends on the order in which the list, the mirror, the flag and the release of both web hosts change. The binding order is in ADR-325, "Amendment — 2026-12-29", under "Switch-on order." and "Switch-off order.", as later amended there. The broker counts as on for a workspace only when the switch-on order is complete. Before that, or in the wrong order, a session of a workspace whose flag is on could get or keep today's unscoped token.
+```
+
+**Other legal texts:** none repeats the old order. I searched `knowledge-base/legal`, the three public documents and their mirrors. `clo-rulings-2026-12-29.md` still holds the old wording inside M2; it is the record of what was ruled then, so leave that block as it is. This point replaces it.
+
+**My earlier condition** that the enrolment order must be in the enrolment runbook before the first flag-on now means the full order of ADR-325. The bullet "the switch-on order of ADR-325 … is written here as steps with commands" in `iron-proxy-rebuild.md` carries it.
+
+**Taking a workspace off the list at every switch-off** needs no change to PA-43 or the LIA: it starts the two-year period of the notice records, as both texts say, and listing the workspace again clears it for current members (migration 202).
+
+Not verified: no test or SQL was run, and no flag, Doppler or host state was read.

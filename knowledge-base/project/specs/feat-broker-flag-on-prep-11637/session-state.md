@@ -67,11 +67,26 @@ Not counted above: one CTO spawn for the audit rulings and two CTO rounds inside
 | GH-1, GH-2, GH-4 | register facts without a source in git | git-history-analyzer | none: true at the image registry (v0.121.1 of 2026-06-11, our proxy image of 2026-12-29, v6 the newest) |
 | PERF-3, PERF-4, GH-3, TD-2, TD-3 | accepted costs, a dated plan line, recorded dissents | performance-oracle, git-history-analyzer, test-design-reviewer | none |
 
+### Fix round 1
+
+16 of 16 seats at 0a7647fbbe over 9a781c4bed..a58e4d9906: 0 P1, 6 P2, 29 P3. cto_spawns stays 1 (the same agent was resumed once), CLO agent resumed once.
+class=sibling shapes round=1 class-fix=landed run-time-binding=no — the workflow parser and the runner are not available locally; the step's text runs against a stub
+
+| raw finding | canonical defect key | reporting seat(s) | planned fix commit |
+|---|---|---|---|
+| DI-5 | the 198 rollback texts do not name verify/199 | data-integrity-guardian | fix round 1 |
+| ARCH-6, PATF-1 | the DPIA memo repeats the old order | architecture-strategist, pattern-recognition-specialist | fix round 1 |
+| CQ-7, CQ-8, ARCH-7, ARCH-9, PATF-4 | delisting: when, how and what it marks | code-quality-analyst, architecture-strategist, pattern-recognition-specialist | fix round 1 |
+| STF-1, STF-3, TD-4 | the battery step check does not see the shape of the step | structural-enumeration, test-design-reviewer | fix round 1 |
+| CQ-9, CQ-10, ARCH-8, UI-9, STF-2, SEC-2, DV-8 | gaps in the scan rule and the switch-on order | code-quality-analyst, architecture-strategist, user-impact-reviewer, structural-enumeration, security-sentinel, deployment-verification-agent | fix round 1; commands in the third pull request |
+| AN-5 to AN-7, FP-1, TS-F1, CQ-11 to CQ-13, DI-6, DV-7, DV-9, PATF-2, PATF-3, LEGAL-8 to LEGAL-10, UI-10 | wording and records | several | fix round 1, or the list below |
+
 ### For the third pull request (added by the review)
-- Migration with the early return in `check_credential_broker_b1_admission` (CTO ruling), live before the flip script runs
+- Migration with the early return in `check_credential_broker_b1_admission` (CTO ruling), live before the flip script runs. Keep the list check in the deciding statement and what verify/203 requires; compare scan counters with a listed workspace as control; add a verify file; never run its down while the mirror is 1
 - Corrected public sentence on the internal-test tables (CLO ruling, UI-1), after that migration
-- Switch-on order as steps with commands in `iron-proxy-rebuild.md`
-- Agent texts: a first attempt that worked or is unknown; used approval on the pending, denied and cap answers; `flag-unreadable` says that a new conversation may work; `inbox_list` says that approval rows are shown without their action
+- Switch-on order as steps with commands in `iron-proxy-rebuild.md`: `upsert_credential_broker_b1_workspace` and a read-back of the row, the flip, `web-platform-release.yml` by `workflow_dispatch` with `skip_deploy` false, then the log line of both hosts from Better Stack (`host_name` `soleur-web-platform` and `soleur-web-2`, later than the start of the `deploy` job). A pointer to it in the `flag-set-role` skill
+- Agent texts: used approval on the pending, denied and cap answers (denied and cap raise before the database computes it, so a migration; pending needs a read); `flag-unreadable` says that a new conversation may work; `inbox_list` says that approval rows are shown without their action
 - A user's own stored `GITHUB_TOKEN` in a flag-on or refused session (ST-6): keep or strip, a question for the CTO agent
 - Connected fixture for the legacy runner's "no token" test
+- The header of `canonical.ts` repeats the pepper sentence that ADR-309 marks as too narrow
 - Comments in `issue-alerts.tf`, `flag.ts`, `lib/feature-flags/server.ts` and `egress-chain.ts` that still say every unreadable read at mirror 1 refuses

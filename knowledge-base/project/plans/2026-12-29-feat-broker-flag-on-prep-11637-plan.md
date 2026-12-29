@@ -70,7 +70,7 @@ Collision pre-check: #14883, #14903 and #14908 name the same issues. They are th
 ### Findings that shape the work
 
 - **Migration 199 is the pattern for item 1.** It also only replaced a function: an edit list, a test that applies the list to the old
-  body and compares byte for byte, a down file with the old body, and a two-row verify file with one ordered `LIKE`.
+  body and compares byte for byte, a down file with the old body, and a verify file. *(Changed by the review on 2026-12-29: one row that looks for the whole statement in the live body.)*
 - **`verify/198` keeps checking the live function.** Definer, `search_path`, grants, the vend name and the second deny check are read
   from the catalog on every release, whichever migration wrote the body. `verify/214` therefore checks only what is new.
 - **The approval section of `migration-rollback.md` has a pinned heading**, "Approval-request migrations (180, 189, 198, 199)". Frozen up
@@ -201,7 +201,7 @@ All eleven rows and every count are in this one commit, so the totals move once.
 
 - **2.2** A mutant must accept what the rule refuses. One that only throws a `TypeError` proves that the test runs, not that the rule holds. So `G1-CV26` and
   `G1-VRB1` have two edits each.
-- **2.3** Five rows for phase 1: `G214-1` `used_before` is always false; `G214-2` the ordered `LIKE` removed from the verify file; `G1-VC6` the app ignores the
+- **2.3** Five rows for phase 1: *(G214-2 now makes the verify file accept every body.)* `G214-1` `used_before` is always false; `G214-2` the ordered `LIKE` removed from the verify file; `G1-VC6` the app ignores the
   field; `G1-VC7` no fallback to `previous_status`; `G1-SV1` the type is not checked. The byte-for-byte test kills every other edit of the SQL, and 1.7
   covers its behaviour, so more SQL rows would prove nothing new.
 - **2.4** `FLOOR` entries, with measured counts, for `test/supabase-migrations/214-approval-request-vend-used-before.test.ts` and
@@ -289,7 +289,7 @@ The numbers above are computed; the battery's own output is the authority. If th
 ### Phase 4 — Inbox cost (T22 on #13946)
 
 - **4.1** Record the cost before the change: `INBOX_COST_REPORT=1` on the 100-row test in `test/approval/inbox-surfaces.test.tsx`, three runs.
-- **4.2** Tests first (red): the card renderer is not called on an inbox load; other work gets a turn at least once every ten approval rows; order,
+- **4.2** *(In Sentry the op reads `approval-inbox-enrich-failed`; `inboxEnrichFailed` is its key in the code.)* Tests first (red): the card renderer is not called on an inbox load; other work gets a turn at least once every ten approval rows; order,
   titles and the static fallbacks are unchanged; a title that cannot be built keeps the static title for that row only, and the load reports it once with the
   existing op `inboxEnrichFailed`, however many rows fail; `readStoredApproval` still answers `unverifiable`, cause `shape`, when the card renderer throws.
 - **4.3** `server/approval/view-model.ts`: split `readStoredApproval` into `verifyStoredApproval` (every check of today, no view) and the view on top of
@@ -766,10 +766,10 @@ it: `decideVend` and `vendGate`; the difference is that here the clearing answer
 ### After merge
 
 - [ ] **AC17** The release's `migrate`, `verify-migrations`, `deploy` and `verify-peer-deploy` jobs pass, so every web host runs this version. Read them on the `workflow_run`
-      run for the merge commit (the push run skips them); if a newer release superseded its deploy, read the same four jobs there and check that its commit
+      run that deploys the merge commit (the push run skips them; find it with ship's `deploy-arm.sh find <full merge SHA>`, not by `head_sha`); if a newer release superseded its deploy, read the same four jobs there and check that its commit
       contains the merge. The run log shows bad=0 for the row of `verify/214` and for the `create_vend_approval_request` rows of `verify/198` (grants). The
       `deploy-docs.yml` run for the merge commit is green, so the public legal texts are live.
-- [ ] **AC18** One comment on #13946 lists what moved to the third pull request and ticks the T16 and T22 parts that are done; one on #13618 says note 2 is
+- [ ] **AC18** One comment on #13946 lists what moved to the third pull request, adds the two conditions that bind before the mirror first reads 1 (LIA section 10) and ticks the T16 and T22 parts that are done; one on #13618 says note 2 is
       fixed; text 1d, with `#14930`, is on #13322, which this merge closed. No other issue is closed.
       One on #11637 says that P-2's first two parts are met and the third (web access on at the flip) is open, and corrects its list: the
       `credential-broker` switch has existed since 2026-12-08, off.
