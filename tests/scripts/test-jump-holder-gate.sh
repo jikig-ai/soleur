@@ -106,6 +106,7 @@ OTHER_ROOTS = frozenset([
     "apps/web-platform/infra/sentry",
     "infra/github",
     "infra/rundevoo-run",
+    "infra/web1-luks-rehearsal",
 ])
 # The KEY roots (#13786, plan Guard 2): committed terraform roots other than ROOT_DIR that declare the CI key set
 # (tls_private_key.ci_ssh or doppler_secret.deploy_ssh_private_key). Empty after #10582 G1b PR-C (evicted from
@@ -2146,7 +2147,7 @@ krow "G2-5: an empty tree with zero .tf files reds the decl scan floor" decl "$S
 mkdir -p "$KT/apps/newthing/infra"; printf 'terraform {\n  backend "s3" {}\n}\n' > "$KT/apps/newthing/infra/main.tf"
 krow "G2-2: an unlisted root with a backend reds the drift row" drift "$SWEEP" "$KT" "drift: tree-only=apps/newthing/infra"
 krow "G2-mustpass: an unrelated new root with a backend, added to OTHER_ROOTS, passes the drift row" drift \
-  "$(sweepmut 's = s.replace("    \"infra/rundevoo-run\",\n])", "    \"infra/rundevoo-run\",\n    \"apps/newthing/infra\",\n])", 1)')" "$KT" "ok "
+  "$(sweepmut 's = s.replace("    \"infra/web1-luks-rehearsal\",\n])", "    \"infra/web1-luks-rehearsal\",\n    \"apps/newthing/infra\",\n])", 1)')" "$KT" "ok "
 swrow "R4-plaincd (must-PASS): a plain relative cd into another root is tracked, not a site" c2 "$(s2 'cd apps/web-platform/infra/sentry' 'terraform apply tfplan')" 0 "SITES=1 " "VIOLATION "
 # Ruling 6 (fix round 5, security P2): shell quote removal on the command word and the subcommand.
 R6W='wd=${{ env.INFRA_DIR }}'

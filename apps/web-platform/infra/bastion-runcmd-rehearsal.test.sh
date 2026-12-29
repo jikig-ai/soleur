@@ -63,9 +63,10 @@
 # KERNEL MARKER (#13157): every row that reaches the beat also gets a Logs ingest stub (202 on POST /), and the
 # seed is the STORED user_data (terraform's base64gzip() of the render, base64-decoded), so NoCloud boots the
 # bytes Hetzner holds; B1 and B1-C assert the first-boot marker POST reached the stub with a grammar line.
-# 10 boots in three waves of up to three. B1, B2, B1-C and HB404 each get a heartbeat stub on its own address, so a
+# 13 rows, 14 boots (B2 boots twice), in three waves of four, four and five. B1, B2, B1-C and HB404 each get a heartbeat stub on its own address, so a
 # beat proves the heartbeat's own ALLOW row. (#12867 C-a, CTO Q2) C1, in the third wave, boots the connector-on render
-# degraded (no release, no origin): install and probe warnings, the unit never started, the host still ready.
+# degraded (no release, no origin): install and probe warnings, the unit never started, the host still ready. The probe
+# warning must name exactly the origins lock's data lines, in order (#13918).
 #
 # VERDICTS. PASS, FAIL, SKIP (a boot row declined by the archive, ADR-188; never a PASS, CTO Q7) or
 # PARTIAL (a local subset). SKIP exits 0 only on GITHUB_EVENT_NAME pull_request or push, which gate
@@ -129,6 +130,11 @@ CONN_TOKEN="BrhTunnelTok3n-synthesized-0000"   # synthesized; never a live value
 # C1's unroutable addresses (a prohibit route each, checked on boot): the release host's pin and every origin.
 C1_GITHUB_IP=192.0.2.1
 C1_DEAD="$C1_GITHUB_IP $(grep -vE '^[[:space:]]*(#|$)' "$ORIGINS_LOCK" | cut -d: -f1 | sort -u | paste -sd' ' -)"
+# (#13918) The whole detail C1's probe warning must carry: every lock data line, in the lock's order, and nothing else.
+# _emit cuts a detail at 200 bytes, where an exact match would compare a truncated list.
+C1_PROBE_WANT="why=unreachable $(grep -vE '^[[:space:]]*(#|$)' "$ORIGINS_LOCK" | paste -sd' ' -)"
+if [ "$C1_PROBE_WANT" = "why=unreachable " ] || [ "${#C1_PROBE_WANT}" -gt 200 ]; then
+  printf 'HARNESS: %s has no data line, or its probe detail (%s bytes) is over the 200 _emit keeps\n' "$ORIGINS_LOCK" "${#C1_PROBE_WANT}" >&2; exit 2; fi
 GD_SUITE="$DIR/git-data-runcmd-rehearsal.test.sh"
 CREATE_WF="$ROOT/.github/workflows/bastion-host-create.yml"
 # The birth-readiness interlock both routes call (F1, #12879): its `for lit in` list is the anchor.
@@ -145,7 +151,7 @@ BUILD_CAP_S=300     # both fixture images, cold
 APT_BUDGET_S=270    # apt seconds shared by the two image builds: three 90 s attempts (lib/apt-bounded.sh)
 CLOUD_INIT_RECORDED=26.2
 ROWS=(B1 B2 M1 M2 F1 F1-M FA B1-C HB404 HK SL SL-G C1)
-# (#12867 PR B) Waves of up to four: three more boots in the same three waves, so the deadline (and the CI job's
+# Three waves of four, four and five rows: 13 rows, 14 boots. (#12867 PR B) Three more boots in the same three waves, so the deadline (and the CI job's
 # 18-minute ceiling, checked below) is unchanged. B2's container also carries RL, RB, RB-G and RB-M, which are
 # restarts of an already-booted host, not cloud-init boots.
 # (#12867 C-a, CTO Q2) C1 joins the third wave (its worst row still boots once, so the deadline stays 900 s).
@@ -155,7 +161,7 @@ declare -A ROW_MODE=([B1]=settled [B2]=reboot [M1]=settled [M2]=settled [F1]=set
 declare -A ROW_IMG=([B1]=min [B2]=min [M1]=min [M2]=min [F1]=min [F1-M]=min [FA]=min [B1-C]=cloud [HB404]=min [HK]=min [SL]=min [SL-G]=min [C1]=min)
 # Assertions each row makes (its assert_* function); a row that makes a different number is a FAIL.
 declare -A ROW_CASES=([B1]=46 [B2]=23 [M1]=4 [M2]=5 [F1]=4 [F1-M]=5 [FA]=2 [B1-C]=19 [HB404]=5 [HK]=4 [SL]=5 [SL-G]=4 [C1]=7)
-STATIC_CASES=117
+STATIC_CASES=122
 
 # IMAGE_ASSUMED — the declared contract with the Hetzner image (ADR-327 amendment) AND the minimal
 # fixture's install list: packages the template uses but never installs, and the users its rules or
@@ -625,7 +631,7 @@ def main(a):
             die("%d beat(s) spanning %.1f s, wanted %s spanning %s s" % (len(mine), span, a[4], a[5]))
         print("%d beats spanning %.1f s" % (len(mine), span))
         return
-    if cmd in ("trail", "fatal", "nofatal_last", "absent", "firstbeat", "before_fatal", "warning"):
+    if cmd in ("trail", "fatal", "nofatal_last", "absent", "firstbeat", "before_fatal", "warning", "warning_is"):
         port = None
         rest = a[1:]
         if rest and rest[0] == "--port":
@@ -692,10 +698,14 @@ def main(a):
                 die("no fresh_boot_ready after it (trail %s)" % stages)
             print("one first-beat warning: %r" % hb[0][1][2])
             return
-        if cmd == "warning":  # (#12867 C-a) <stage> <has>: exactly one event of that stage, a warning whose detail carries <has>
+        # (#12867 C-a) warning <stage> <has>: exactly one event of that stage, a warning whose detail carries <has>.
+        # (#13918) warning_is <stage> <detail>: the same, but the detail EQUALS <detail>.
+        if cmd in ("warning", "warning_is"):
             w = [e for e in ev if e[0] == rest[3]]
             if len(w) != 1 or w[0][1] != "warning":
                 die("%d %s event(s), wanted one warning (trail %s)" % (len(w), rest[3], stages))
+            if cmd == "warning_is" and w[0][2] != rest[4]:
+                die("the %s detail is %r, wanted exactly %r" % (rest[3], w[0][2], rest[4]))
             if rest[4] not in w[0][2]:
                 die("the %s detail lacks %s: %r" % (rest[3], rest[4], w[0][2]))
             print("one %s warning: %r" % (rest[3], w[0][2]))
@@ -1375,6 +1385,18 @@ selftest_preds() {
     IFS='|' read -r _f _w _l <<<"$c"
     out="$(pred firstbeat "$d/$_f" "${H[@]}" ExecMainStatus=104)"; rc=$?
     chk "predicate must-RED: firstbeat: $_l" "$([ "$rc" -eq 1 ] && case "$out" in *"$_w"*) true ;; *) false ;; esac; echo $?)" "rc=$rc want [$_w] got $out"
+  done
+  # (#13918) C1's probe warning: the detail equals the lock's list. Each RED detail is one edit of the wanted one.
+  local PW="$C1_PROBE_WANT" _o _d
+  _o="${PW#why=unreachable }"
+  pw() { { ev runcmd_start info; ev tunnel_connector_probe warning "" "" "" pubkey123 "$1"; ev fresh_boot_ready info; } > "$d/pw"; }
+  pw "$PW"; out="$(pred warning_is "$d/pw" "${H[@]}" tunnel_connector_probe "$PW")"
+  chk "predicate must-PASS: warning_is on the exact probe detail" $? "$out"
+  for c in "${PW% *}|a missing origin" "$PW $C1_GITHUB_IP:22|an extra trailing origin" \
+           "why=unreachable $(tr ' ' '\n' <<<"$_o" | tac | paste -sd' ' -)|the origins reordered" "$PW (timeout)|trailing text"; do
+    IFS='|' read -r _d _l <<<"$c"
+    pw "$_d"; out="$(pred warning_is "$d/pw" "${H[@]}" tunnel_connector_probe "$PW")"; rc=$?
+    chk "predicate must-RED: warning_is: $_l" "$([ "$rc" -eq 1 ] && case "$out" in *"the tunnel_connector_probe detail is "*", wanted exactly "*) true ;; *) false ;; esac; echo $?)" "rc=$rc got $out"
   done
   bt() { printf '{"t": %s, "port": 443, "src": "198.18.0.10", "method": "%s", "path": "%s", "code": 200}\n' "$1" "$2" "$3"; }
   { bt 100 GET "$HB_PATH"; bt 160 GET "$HB_PATH"; } > "$d/bt-two"
@@ -2594,9 +2616,9 @@ assert_C1() { # (#12867 C-a, CTO Q2) the connector-on render, degraded: no relea
   out="$(pred trail --port 443 "$RD/capture-boot.log" "$SRC" "$HID" runcmd_start tunnel_connector_install egress_load ssh_hostkey \
            tunnel_connector_probe ssh_listen "$ST_COMPLETE" "$ST_READY" "count:$ST_READY=1" \
          && pred warning "$RD/capture-boot.log" "$SRC" "$HID" tunnel_connector_install why=fetch \
-         && pred warning "$RD/capture-boot.log" "$SRC" "$HID" tunnel_connector_probe why=unreachable \
+         && pred warning_is "$RD/capture-boot.log" "$SRC" "$HID" tunnel_connector_probe "$C1_PROBE_WANT" \
          && pred absent "$RD/capture-boot.log" "$SRC" "$HID" tunnel_connector_start tunnel_connector)"
-  rk "stages: tunnel_connector_install warning (why=fetch), egress_load, tunnel_connector_probe warning (why=unreachable; STAGE=tunnel_origin_probe), fresh_boot_ready once, no start or id event" $? "$out"
+  rk "stages: tunnel_connector_install warning (why=fetch), egress_load, tunnel_connector_probe warning (its detail exactly why=unreachable and every origins-lock line in order; STAGE=tunnel_origin_probe), fresh_boot_ready once, no start or id event" $? "$out"
   rk "soleur-cloudflared.service inactive and not enabled" "$(grep -qx 'inactive disabled' "$RD/f/c1unit.out"; echo $?)" "$(rf c1unit.out)"
   out="$(python3 - "$RD/f/c1rules.out" "$ORIGIN_ELEMS" <<'PY' 2>&1
 import re, sys
@@ -2651,10 +2673,10 @@ fi
 if [ -n "$PARTIAL" ]; then
   BRH_PARTIAL_MIN=$STATIC_CASES; for r in "${SELECTED[@]}"; do BRH_PARTIAL_MIN=$((BRH_PARTIAL_MIN + ROW_CASES[$r])); done
 fi
-# 117 static assertions + 133 row assertions (B1 46, B2 23, M1 4, M2 5, F1 4, F1-M 5, FA 2, B1-C 19, HB404 5, HK 4,
-# SL 5, SL-G 4, C1 7; #12867 C-a added C1's render row and its 7 row assertions, CTO Q2; #12867 PR B added 9 static and 53 row assertions (RB-G recovery in its review round); #13771 added 4 row assertions (B1 +3, B1-C +1)); a subset run (PARTIAL only) floors at
+# 122 static assertions + 133 row assertions (B1 46, B2 23, M1 4, M2 5, F1 4, F1-M 5, FA 2, B1-C 19, HB404 5, HK 4,
+# SL 5, SL-G 4, C1 7; #12867 C-a added C1's render row and its 7 row assertions, CTO Q2; #12867 PR B added 9 static and 53 row assertions (RB-G recovery in its review round); #13771 added 4 row assertions (B1 +3, B1-C +1); #13918 added 5 static, the warning_is self-tests); a subset run (PARTIAL only) floors at
 # BRH_PARTIAL_MIN, folded into the condition so the literal stays adjacent.
-MIN_CASES=250
+MIN_CASES=255
 if [ $(( ${passes:-0} + ${fails:-0} + ${SKIPPED_ASSERTIONS:-0} )) -lt "${BRH_PARTIAL_MIN:-$MIN_CASES}" ]; then
   VERDICT_REASON="floor: too few assertions ran"
   printf 'bastion-runcmd-rehearsal: FAIL (only %d assertions ran or were skipped; floor %d)\n' "$(( ${passes:-0} + ${fails:-0} + ${SKIPPED_ASSERTIONS:-0} ))" "${BRH_PARTIAL_MIN:-$MIN_CASES}" >&2; exit 1

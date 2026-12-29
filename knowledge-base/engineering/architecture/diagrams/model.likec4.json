@@ -106,7 +106,7 @@
 "external"
 ],
 "description": {
-"txt": "Local DSH CLI/web runtime (compatible with DeepSeek Harness, MIT, Developer Preview; ADR-357). Mounts canonical Soleur skills directly via Cordis and loads plugins/soleur/dsh/cordis-host.ts + plugin.ts for fail-closed Bash/credential/review guards, stateless AGENTS.rules.md injection, dynamic agent presets, and bidirectional linked-worktree gitdir grants. operator-stage-approval.sh is absent here (staged --apply exits 75; operator-script.sh blocks pty typed-yes) and Stop completion markers are advisory. Upstream DSH enables session-log upload on official API calls by default; local-only scope with zero hosted Concierge or web-platform changes."
+"txt": "Local DSH CLI/web runtime (compatible with DeepSeek Harness, MIT, Developer Preview; ADR-357). Mounts canonical Soleur skills directly via Cordis and loads plugins/soleur/dsh/cordis-host.ts + plugin.ts for fail-closed Bash/credential/review guards, stateless AGENTS.rules.md injection, dynamic agent presets, and bidirectional linked-worktree gitdir grants. operator-stage-approval.sh is absent here (staged --apply exits 75; operator-script.sh blocks pty typed-yes) and Stop completion markers are advisory. Upstream DSH enables session-log upload on official API calls by default; local-only scope with zero hosted Concierge or web-platform changes. Gated npm tarball staging (packages/dsh-plugin/dist/ via sync-dsh-package.ts) and zero-redirect Format 1 plugin-market index delivery (https://soleur.ai/dsh/index.json) unlock once upstream @deepseek-ai/dsh reaches stable >= 1.0.0 and ADR-357 graduation completes (#14822)."
 },
 "title": "DSH (Developer Preview)",
 "kind": "system",
@@ -283,7 +283,7 @@
 "external"
 ],
 "description": {
-"txt": "Public npm registry hosting @soleur/opencode — the documented `npx @soleur/opencode install` delivery channel (#10723), published to by CI on every release. Auth is OIDC trusted publishing bound to jikig-ai/soleur + npm-publish.yml (ADR-310): the publish job's id-token exchanges for a repo+workflow-scoped credential; no long-lived NPM_TOKEN exists in CI (retired after the first green OIDC publish — the ~7-day granular-token expiry behind #11585's E404-masked-authz outage). npm masks publish-authz failures as 404 on PUT to an existing package."
+"txt": "Public npm registry hosting @soleur/opencode — the documented `npx @soleur/opencode install` delivery channel (#10723), published to by CI on every release — and @soleur/dsh (#14822), gated fail-closed in npm-publish.yml until upstream @deepseek-ai/dsh reaches stable >= 1.0.0 and ADR-357 graduation + OP-1 OIDC bootstrap complete. Auth is OIDC trusted publishing bound to jikig-ai/soleur + npm-publish.yml (ADR-310): each publish job's id-token exchanges for a repo+workflow-scoped credential; no long-lived NPM_TOKEN exists in CI (retired after the first green OIDC publish — the ~7-day granular-token expiry behind #11585's E404-masked-authz outage). npm masks publish-authz failures as 404 on PUT to an existing package."
 },
 "title": "npm registry (npmjs.org)",
 "kind": "system",
@@ -313,7 +313,7 @@
 "external"
 ],
 "description": {
-"txt": "THREE ACCOUNTS, ONE VENDOR, ONE DPA (#12931, ADR-329; #13799, ADR-341): DNS, CDN, Pages, the zone and account rulesets, the zero-trust tunnel and Access live on the Soleur account (var.cf_account_id): the zone, its records and the Pages project since the 2026-11-18 registration move, the rulesets and lists since the redirects-dns phase, and the tunnel and Access since PR #12958 (merged 2026-11-28). Removing the legacy-account tunnel is a separate owner-authorized act in the migration runbook's Phase 5; its live state is not asserted here. R2: both Terraform state buckets are on the Soleur account, the privileged one (the git-data root-key state object, soleur-terraform-state-privileged) since #13199 P3 and the shared soleur-terraform-state (bootstrapped outside Terraform; the nine moved roots plus the factory-orchestrator root's own key) from the merge of PR #14137 (#13199 P4); the legacy account keeps same-named buckets holding stale copies, written by no backend any longer, until their dated deletions. From the merge of PR #14210 (#13199 P5, conditioned on merge and per-object digest and restore proofs), both LUKS header escrow buckets (soleur-workspaces-luks-header and soleur-workspaces-luks-header-web) are on the Soleur account (var.cf_account_id) with legacy copies retained read-only until their combined T+30 deletion; from the merge of PR #14284 (#13199 P6, Closes #14141, conditioned on merge, completion of the live cutover, 10-year R2 Lock Rule verification, and RFC 3161 provenance seal), the CLA evidence archive bucket (soleur-cla-evidence, apps/cla-evidence/infra/) is also on the Soleur account (var.cf_account_id) with its legacy copy frozen and WORM-locked until its separate CLO-gated T+30 deletion, leaving only the shared legacy R2 pins (var.cf_r2_account_id, cloudflare.r2) for #13199 P7 cleanup. The third, the dedicated Soleur Keyward account (ef4cdddb9aae42cb52055c99a4e8b912, Workers Paid, sole member the founder, #13799), holds only the keyward Worker and its Durable Objects, served at keyward.soleur-keyward.workers.dev with no custom domain. The soleur.ai zone runs on the Free plan, with DNSSEC gated off (cf_zone_dnssec_enabled=false, locked by validation; re-enable tracked by #12982). From #7640/ADR-194 it is also the HOST of the marketing/docs site, a role it did NOT carry before. A direct-upload `cloudflare_pages_project` (soleur-docs, production_branch=main, no `source` block so the Git integration is deliberately NOT used) with soleur.ai and www.soleur.ai attached as `cloudflare_pages_domain` custom domains; deploy-docs.yml publishes `_site` to it with a version-pinned `wrangler pages deploy` AFTER the same six build gates, so the gate chain stays authoritative over what is served. The point is structural, not vendor preference: Cloudflare serving the site means there is NO ORIGIN LEG and no origin certificate, which is the entire failure class the migration deletes (the apex was GitHub-Pages-hosted behind this same proxy, and GitHub refuses to issue a cert for a proxied host). Also owns the rebuilt `www -> apex` 301, as an ACCOUNT-LEVEL Bulk Redirect on the `http_request_redirect` phase with its own Free quota — NOT a rule in `cloudflare_ruleset.seo_page_redirects`, whose 10-rule Free cap and whose Rule 10 (HTTPS upgrade + its inline ACME carve-out clause) are untouched by this work. Cloudflare documents Bulk Redirects as running IN FRONT OF a Pages project, which is what lets www stay attached to the project rather than parked on a black-hole IP. No new vendor, no new bill and no DPA change: already a sub-processor, already the zone owner. From #11181/PR #11766 until #12931 it carried the GA LOAD BALANCER on app.soleur.ai (ADR-068 §(b)). The account move dropped it. Load Balancing is bought on the Soleur account (2 endpoints) and the load balancer, its pool, monitor and health-alert policy are enabled in the configuration since #12983 (cf_load_balancing_enabled, dispatch-only through cf-lb-overlay.yml); it serves once the `ga-overlay` dispatch has run, with web-2 drained at weight 0, and the proxied app A record serves app.soleur.ai from web-1 alone before that."
+"txt": "THREE ACCOUNTS, ONE VENDOR, ONE DPA (#12931, ADR-329; #13799, ADR-341): DNS, CDN, Pages, the zone and account rulesets, the zero-trust tunnel and Access live on the Soleur account (var.cf_account_id): the zone, its records and the Pages project since the 2026-11-18 registration move, the rulesets and lists since the redirects-dns phase, and the tunnel and Access since PR #12958 (merged 2026-11-28). Removing the legacy-account tunnel is a separate owner-authorized act in the migration runbook's Phase 5; its live state is not asserted here. R2: both Terraform state buckets are on the Soleur account, the privileged one (the git-data root-key state object, soleur-terraform-state-privileged) since #13199 P3 and the shared soleur-terraform-state (bootstrapped outside Terraform; the nine moved roots plus the factory-orchestrator root's own key) from the merge of PR #14137 (#13199 P4); the legacy account keeps same-named buckets holding stale copies, written by no backend any longer, until their dated deletions. From the merge of PR #14210 (#13199 P5, conditioned on merge and per-object digest and restore proofs), both LUKS header escrow buckets (soleur-workspaces-luks-header and soleur-workspaces-luks-header-web) are on the Soleur account (var.cf_account_id) with legacy copies retained read-only until their combined T+30 deletion; from the merge of PR #14284 (#13199 P6, Closes #14141, conditioned on merge, completion of the live cutover, 10-year R2 Lock Rule verification, and RFC 3161 provenance seal), the CLA evidence archive bucket (soleur-cla-evidence, apps/cla-evidence/infra/) is also on the Soleur account (var.cf_account_id) with its legacy copy frozen and WORM-locked until its separate CLO-gated T+30 deletion, leaving only the shared legacy R2 pins (var.cf_r2_account_id, cloudflare.r2) for #13199 P7 cleanup. The third, the dedicated Soleur Keyward account (ef4cdddb9aae42cb52055c99a4e8b912, Workers Paid, sole member the founder, #13799), holds only the keyward Worker and its Durable Objects, served at keyward.soleur-keyward.workers.dev with no custom domain. The soleur.ai zone runs on the Free plan, with DNSSEC gated off (cf_zone_dnssec_enabled=false, locked by validation; re-enable tracked by #12982). From #7640/ADR-194 it is also the HOST of the marketing/docs site, a role it did NOT carry before. A direct-upload `cloudflare_pages_project` (soleur-docs, production_branch=main, no `source` block so the Git integration is deliberately NOT used) with soleur.ai and www.soleur.ai attached as `cloudflare_pages_domain` custom domains; deploy-docs.yml (triggered on docs pushes, Version Bump and Release, and npm Publish) publishes `_site` to it with a version-pinned `wrangler pages deploy` AFTER the same six build gates — including `https://soleur.ai/dsh/index.json` (HTTP 200, zero redirects) emitted by dsh-market-index.ts once @soleur/dsh has published stable npm versions (#14822) — so the gate chain stays authoritative over what is served. The point is structural, not vendor preference: Cloudflare serving the site means there is NO ORIGIN LEG and no origin certificate, which is the entire failure class the migration deletes (the apex was GitHub-Pages-hosted behind this same proxy, and GitHub refuses to issue a cert for a proxied host). Also owns the rebuilt `www -> apex` 301, as an ACCOUNT-LEVEL Bulk Redirect on the `http_request_redirect` phase with its own Free quota — NOT a rule in `cloudflare_ruleset.seo_page_redirects`, whose 10-rule Free cap and whose Rule 10 (HTTPS upgrade + its inline ACME carve-out clause) are untouched by this work. Cloudflare documents Bulk Redirects as running IN FRONT OF a Pages project, which is what lets www stay attached to the project rather than parked on a black-hole IP. No new vendor, no new bill and no DPA change: already a sub-processor, already the zone owner. From #11181/PR #11766 until #12931 it carried the GA LOAD BALANCER on app.soleur.ai (ADR-068 §(b)). The account move dropped it. Load Balancing is bought on the Soleur account (2 endpoints) and the load balancer, its pool, monitor and health-alert policy are enabled in the configuration since #12983 (cf_load_balancing_enabled, dispatch-only through cf-lb-overlay.yml); it serves once the `ga-overlay` dispatch has run, with web-2 drained at weight 0, and the proxied app A record serves app.soleur.ai from web-1 alone before that."
 },
 "title": "Cloudflare",
 "kind": "system",
@@ -774,7 +774,7 @@
 },
 "technology": "Next.js API",
 "description": {
-"txt": "REST endpoints for auth, sessions, and agent control. Registers in-process Agent-SDK options.hooks (sandbox, subagent-audit, phase-surface, tool-attempt-telemetry, context-queries, and a flag-gated PostToolUse(WebFetch) untrusted-content annotator and optional output rewriter that only runs with web egress, and a flag-gated PostToolUse(Bash) gh-output framing note, annotate-only, registered under the same web-egress and classify-flag predicate, and a PostToolUse(Read) chat-attachment framing note under that same predicate, also annotate-only, #11076, ADR-287 #4671; and an additive PostToolUse(Bash) and PostToolUseFailure(Bash) egress-chain cause notice, registered only when a broker chain was attempted, which tells the agent once why the chain ended, #11637 PR-3b2) on web agent sessions — settingSources:[] isolates these from the CLI .claude/ shell Hook Engine (ADR-070 #5772, #5843; ADR-086 #6046), but it does not exclude the platform-deployed plugin's hooks.json command hooks, which do execute in web sessions — the operator-CLI unkept-promise Stop hook, the staged-operator-script approval hook, the destructive-command guard and the review-seat guard each self-disable via a SOLEUR_DISABLE_* variable set by buildAgentEnv (SOLEUR_DISABLE_UNKEPT_PROMISE_HOOK, SOLEUR_DISABLE_OPERATOR_STAGE_APPROVAL_HOOK, SOLEUR_DISABLE_DESTRUCTIVE_GUARD, SOLEUR_DISABLE_REVIEW_SEAT_GUARD; ADR-339). Hosted Bash asks separately, not through that hook, before common forms of a default-branch force-push or delete, terraform destroy and a gh ref or repository delete (a must-ask lane in canUseTool, ADR-284, #9776). Behind the approval-queue flag, eight gated tools instead create and consume a durable single-use approval request in the same branch of canUseTool (ADR-309, #4672). The classification is partial: a census derives every PreToolUse hook from hooks.json (the destructive-command guard, the review-seat guard and the staged-approval hook web-disabled, browser-snapshot-credential-guard deliberately web-active), the Stop hooks are classified separately (stop-hook deferred under #9289), and the SessionStart and PreCompact hooks (welcome-hook, codex-session-start, devin-session-start, compaction-state — registered under both events, version-banner, ext-filter-detect, and bare-root-cwd-guard, the #10392 cross-repo arm) are unclassified with no web override — the latter two carry their own kill switches and bare-root-cwd-guard is context-only. buildAgentEnv decides the env of the hosted Concierge sessions only: the server-side scheduled agents, which spawn claude through spawnClaudeEval with their own per-function buildSpawnEnv allowlists, never receive these overrides, so the destructive-command guard is active there and an ask blocks (ADR-093 amendments 2026-09-30 and 2026-10-07; ADR-277; #9289). Since #12824 the plugin-loading ones (loadPlugin: true) load the deployed read-only plugin root (`--plugin-dir <getPluginPath()>`, inserted by the substrate and checked not-writable at spawn), never their own clone's plugins/soleur (ADR-093 amendment 2026-11-17; ADR-033 amendment 2026-11-17). Since #13311 (ADR-337 Stage 3, dark-launched behind Flagsmith flag `kb-semantic-search`, default OFF), `/api/kb/search` and `command_center` Concierge sessions (`mcp__soleur_platform__kb_semantic_search`) optionally invoke the hosted in-process 4-file mirror (`apps/web-platform/lib/kb-semantic/`) against build-time baked SHA256-verified ONNX weights in `/usr/local/share/soleur/models/` (zero runtime egress; unconditional Art. 17 prune on workspace/session sync; reap abort + SIGTERM dispose; debounced Sentry static-code warnings). Since #14052 (ADR-347), `sandbox-hook.ts` and `permission-callback.ts` (non-support personas only) allow strictly read-only file tools (`Read`/`Glob`/`Grep`/`LS`/`NotebookRead`) on absolute `realpathSync`-contained paths under `/usr/local/share/soleur/providers/` (build-time baked SHA256-verified markdown-only provider skill packs under the ADR-347 SPDX license allowlist; zero runtime egress; never passed to SDK `plugins:[]`)."
+"txt": "REST endpoints for auth, sessions, and agent control. Registers in-process Agent-SDK options.hooks (sandbox, subagent-audit, phase-surface, tool-attempt-telemetry, context-queries, and a flag-gated PostToolUse(WebFetch) untrusted-content annotator and optional output rewriter that only runs with web egress, and a flag-gated PostToolUse(Bash) gh-output framing note, annotate-only, registered under the same web-egress and classify-flag predicate, and a PostToolUse(Read) chat-attachment framing note under that same predicate, also annotate-only, #11076, ADR-287 #4671; the gh-output note also runs on PostToolUseFailure(Bash), and the same flag labels long-PDF text in prompts and board write results as data, with or without web egress, #10194; and an additive PostToolUse(Bash) and PostToolUseFailure(Bash) egress-chain cause notice, registered only when a broker chain was attempted, which tells the agent once why the chain ended, #11637 PR-3b2) on web agent sessions — settingSources:[] isolates these from the CLI .claude/ shell Hook Engine (ADR-070 #5772, #5843; ADR-086 #6046), but it does not exclude the platform-deployed plugin's hooks.json command hooks, which do execute in web sessions — the operator-CLI unkept-promise Stop hook, the staged-operator-script approval hook, the destructive-command guard and the review-seat guard each self-disable via a SOLEUR_DISABLE_* variable set by buildAgentEnv (SOLEUR_DISABLE_UNKEPT_PROMISE_HOOK, SOLEUR_DISABLE_OPERATOR_STAGE_APPROVAL_HOOK, SOLEUR_DISABLE_DESTRUCTIVE_GUARD, SOLEUR_DISABLE_REVIEW_SEAT_GUARD; ADR-339). Hosted Bash asks separately, not through that hook, before common forms of a default-branch force-push or delete, terraform destroy and a gh ref or repository delete (a must-ask lane in canUseTool, ADR-284, #9776). Behind the approval-queue flag, eight gated tools instead create and consume a durable single-use approval request in the same branch of canUseTool (ADR-309, #4672). The classification is partial: a census derives every PreToolUse hook from hooks.json (the destructive-command guard, the review-seat guard and the staged-approval hook web-disabled, browser-snapshot-credential-guard deliberately web-active), the Stop hooks are classified separately (stop-hook deferred under #9289), and the SessionStart and PreCompact hooks (welcome-hook, codex-session-start, devin-session-start, compaction-state — registered under both events, version-banner, ext-filter-detect, and bare-root-cwd-guard, the #10392 cross-repo arm) are unclassified with no web override — the latter two carry their own kill switches and bare-root-cwd-guard is context-only. buildAgentEnv decides the env of the hosted Concierge sessions only: the server-side scheduled agents, which spawn claude through spawnClaudeEval with their own per-function buildSpawnEnv allowlists, never receive these overrides, so the destructive-command guard is active there and an ask blocks (ADR-093 amendments 2026-09-30 and 2026-10-07; ADR-277; #9289). Since #12824 the plugin-loading ones (loadPlugin: true) load the deployed read-only plugin root (`--plugin-dir <getPluginPath()>`, inserted by the substrate and checked not-writable at spawn), never their own clone's plugins/soleur (ADR-093 amendment 2026-11-17; ADR-033 amendment 2026-11-17). Since #13311 (ADR-337 Stage 3, dark-launched behind Flagsmith flag `kb-semantic-search`, default OFF), `/api/kb/search` and `command_center` Concierge sessions (`mcp__soleur_platform__kb_semantic_search`) optionally invoke the hosted in-process 4-file mirror (`apps/web-platform/lib/kb-semantic/`) against build-time baked SHA256-verified ONNX weights in `/usr/local/share/soleur/models/` (zero runtime egress; unconditional Art. 17 prune on workspace/session sync; reap abort + SIGTERM dispose; debounced Sentry static-code warnings). Since #14052 (ADR-347), `sandbox-hook.ts` and `permission-callback.ts` (non-support personas only) allow strictly read-only file tools (`Read`/`Glob`/`Grep`/`LS`/`NotebookRead`) on absolute `realpathSync`-contained paths under `/usr/local/share/soleur/providers/` (build-time baked SHA256-verified markdown-only provider skill packs under the ADR-347 SPDX license allowlist; zero runtime egress; never passed to SDK `plugins:[]`)."
 },
 "title": "API Routes",
 "kind": "container",
@@ -4570,17 +4570,6 @@
 "id": "t0fnv29j13ql",
 "title": "Generates generic guardrail set into user-repo hooks + CI"
 },
-"t37ahwapynz6": {
-"technology": "HTTPS (npm OIDC token exchange + registry PUT)",
-"source": {
-"model": "github"
-},
-"target": {
-"model": "npmRegistry"
-},
-"id": "t37ahwapynz6",
-"title": "npm-publish.yml publishes @soleur/opencode on every release (#10723) via OIDC trusted publishing (ADR-310): the job's id-token exchanges for a credential bound to this repo + workflow filename — no long-lived NPM_TOKEN (the expired-credential class behind #11585's E404-masked-authz outage). npm masks publish-authz failures as 404 on PUT to an existing package, and with the OIDC wiring but no trust entry it swallows the exchange failure and dies ENEEDAUTH"
-},
 "ul5f1kq54xjl": {
 "technology": "File I/O + local git commit",
 "source": {
@@ -4755,6 +4744,17 @@
 "id": "z47jvim9cbvr",
 "title": "Writes learnings, promotes to constitution"
 },
+"zcv6d0pv4y7v": {
+"technology": "HTTPS (npm OIDC token exchange + registry GET/PUT)",
+"source": {
+"model": "github"
+},
+"target": {
+"model": "npmRegistry"
+},
+"id": "zcv6d0pv4y7v",
+"title": "npm-publish.yml publishes @soleur/opencode on every release (#10723) via OIDC trusted publishing (ADR-310) and gates @soleur/dsh (#14822) via read-only jobs.gate-dsh (dsh-release-gate.ts querying registry.npmjs.org/@deepseek-ai%2fdsh for stable >= 1.0.0) feeding OIDC jobs.publish-dsh (sync-dsh-package.ts + closed 2-package npm-oidc-diagnose.sh allowlist): each publish job's id-token exchanges for a credential bound to this repo + workflow filename — no long-lived NPM_TOKEN (the expired-credential class behind #11585's E404-masked-authz outage). deploy-docs.yml also reads registry.npmjs.org/@soleur%2fdsh fail-closed (dsh-market-index.ts, 3 bounded retries) after Eleventy build alongside npm ci / wrangler@4.124.0 to emit _site/dsh/index.json once stable versions exist. npm masks publish-authz failures as 404 on PUT to an existing package, and with the OIDC wiring but no trust entry it swallows the exchange failure and dies ENEEDAUTH"
+},
 "zwq65c0ft453": {
 "technology": "HTTPS",
 "source": {
@@ -4845,7 +4845,7 @@
 ],
 "notation": "Person",
 "kind": "actor",
-"x": 10620,
+"x": 10472,
 "y": 0,
 "width": 330,
 "height": 180,
@@ -5030,7 +5030,7 @@
 ],
 "notation": "Person",
 "kind": "actor",
-"x": 13914,
+"x": 13884,
 "y": 0,
 "width": 327,
 "height": 180,
@@ -5118,7 +5118,7 @@
 "tags": [],
 "notation": "Person",
 "kind": "actor",
-"x": 10604,
+"x": 10456,
 "y": 360,
 "width": 362,
 "height": 180,
@@ -5156,7 +5156,7 @@
 ],
 "notation": "System",
 "kind": "system",
-"x": 6288,
+"x": 7316,
 "y": 770,
 "width": 341,
 "height": 180,
@@ -5187,14 +5187,14 @@
 "size": "md"
 },
 "description": {
-"txt": "Local DSH CLI/web runtime (compatible with DeepSeek Harness, MIT, Developer Preview; ADR-357). Mounts canonical Soleur skills directly via Cordis and loads plugins/soleur/dsh/cordis-host.ts + plugin.ts for fail-closed Bash/credential/review guards, stateless AGENTS.rules.md injection, dynamic agent presets, and bidirectional linked-worktree gitdir grants. operator-stage-approval.sh is absent here (staged --apply exits 75; operator-script.sh blocks pty typed-yes) and Stop completion markers are advisory. Upstream DSH enables session-log upload on official API calls by default; local-only scope with zero hosted Concierge or web-platform changes."
+"txt": "Local DSH CLI/web runtime (compatible with DeepSeek Harness, MIT, Developer Preview; ADR-357). Mounts canonical Soleur skills directly via Cordis and loads plugins/soleur/dsh/cordis-host.ts + plugin.ts for fail-closed Bash/credential/review guards, stateless AGENTS.rules.md injection, dynamic agent presets, and bidirectional linked-worktree gitdir grants. operator-stage-approval.sh is absent here (staged --apply exits 75; operator-script.sh blocks pty typed-yes) and Stop completion markers are advisory. Upstream DSH enables session-log upload on official API calls by default; local-only scope with zero hosted Concierge or web-platform changes. Gated npm tarball staging (packages/dsh-plugin/dist/ via sync-dsh-package.ts) and zero-redirect Format 1 plugin-market index delivery (https://soleur.ai/dsh/index.json) unlock once upstream @deepseek-ai/dsh reaches stable >= 1.0.0 and ADR-357 graduation completes (#14822)."
 },
 "tags": [
 "external"
 ],
 "notation": "System",
 "kind": "system",
-"x": 7380,
+"x": 8362,
 "y": 770,
 "width": 342,
 "height": 180,
@@ -5232,7 +5232,7 @@
 ],
 "notation": "System",
 "kind": "system",
-"x": 8152,
+"x": 9111,
 "y": 770,
 "width": 327,
 "height": 180,
@@ -5771,7 +5771,7 @@
 "size": "md"
 },
 "description": {
-"txt": "Public npm registry hosting @soleur/opencode — the documented `npx @soleur/opencode install` delivery channel (#10723), published to by CI on every release. Auth is OIDC trusted publishing bound to jikig-ai/soleur + npm-publish.yml (ADR-310): the publish job's id-token exchanges for a repo+workflow-scoped credential; no long-lived NPM_TOKEN exists in CI (retired after the first green OIDC publish — the ~7-day granular-token expiry behind #11585's E404-masked-authz outage). npm masks publish-authz failures as 404 on PUT to an existing package."
+"txt": "Public npm registry hosting @soleur/opencode — the documented `npx @soleur/opencode install` delivery channel (#10723), published to by CI on every release — and @soleur/dsh (#14822), gated fail-closed in npm-publish.yml until upstream @deepseek-ai/dsh reaches stable >= 1.0.0 and ADR-357 graduation + OP-1 OIDC bootstrap complete. Auth is OIDC trusted publishing bound to jikig-ai/soleur + npm-publish.yml (ADR-310): each publish job's id-token exchanges for a repo+workflow-scoped credential; no long-lived NPM_TOKEN exists in CI (retired after the first green OIDC publish — the ~7-day granular-token expiry behind #11585's E404-masked-authz outage). npm masks publish-authz failures as 404 on PUT to an existing package."
 },
 "tags": [
 "external"
@@ -5811,7 +5811,7 @@
 "size": "md"
 },
 "description": {
-"txt": "THREE ACCOUNTS, ONE VENDOR, ONE DPA (#12931, ADR-329; #13799, ADR-341): DNS, CDN, Pages, the zone and account rulesets, the zero-trust tunnel and Access live on the Soleur account (var.cf_account_id): the zone, its records and the Pages project since the 2026-11-18 registration move, the rulesets and lists since the redirects-dns phase, and the tunnel and Access since PR #12958 (merged 2026-11-28). Removing the legacy-account tunnel is a separate owner-authorized act in the migration runbook's Phase 5; its live state is not asserted here. R2: both Terraform state buckets are on the Soleur account, the privileged one (the git-data root-key state object, soleur-terraform-state-privileged) since #13199 P3 and the shared soleur-terraform-state (bootstrapped outside Terraform; the nine moved roots plus the factory-orchestrator root's own key) from the merge of PR #14137 (#13199 P4); the legacy account keeps same-named buckets holding stale copies, written by no backend any longer, until their dated deletions. From the merge of PR #14210 (#13199 P5, conditioned on merge and per-object digest and restore proofs), both LUKS header escrow buckets (soleur-workspaces-luks-header and soleur-workspaces-luks-header-web) are on the Soleur account (var.cf_account_id) with legacy copies retained read-only until their combined T+30 deletion; from the merge of PR #14284 (#13199 P6, Closes #14141, conditioned on merge, completion of the live cutover, 10-year R2 Lock Rule verification, and RFC 3161 provenance seal), the CLA evidence archive bucket (soleur-cla-evidence, apps/cla-evidence/infra/) is also on the Soleur account (var.cf_account_id) with its legacy copy frozen and WORM-locked until its separate CLO-gated T+30 deletion, leaving only the shared legacy R2 pins (var.cf_r2_account_id, cloudflare.r2) for #13199 P7 cleanup. The third, the dedicated Soleur Keyward account (ef4cdddb9aae42cb52055c99a4e8b912, Workers Paid, sole member the founder, #13799), holds only the keyward Worker and its Durable Objects, served at keyward.soleur-keyward.workers.dev with no custom domain. The soleur.ai zone runs on the Free plan, with DNSSEC gated off (cf_zone_dnssec_enabled=false, locked by validation; re-enable tracked by #12982). From #7640/ADR-194 it is also the HOST of the marketing/docs site, a role it did NOT carry before. A direct-upload `cloudflare_pages_project` (soleur-docs, production_branch=main, no `source` block so the Git integration is deliberately NOT used) with soleur.ai and www.soleur.ai attached as `cloudflare_pages_domain` custom domains; deploy-docs.yml publishes `_site` to it with a version-pinned `wrangler pages deploy` AFTER the same six build gates, so the gate chain stays authoritative over what is served. The point is structural, not vendor preference: Cloudflare serving the site means there is NO ORIGIN LEG and no origin certificate, which is the entire failure class the migration deletes (the apex was GitHub-Pages-hosted behind this same proxy, and GitHub refuses to issue a cert for a proxied host). Also owns the rebuilt `www -> apex` 301, as an ACCOUNT-LEVEL Bulk Redirect on the `http_request_redirect` phase with its own Free quota — NOT a rule in `cloudflare_ruleset.seo_page_redirects`, whose 10-rule Free cap and whose Rule 10 (HTTPS upgrade + its inline ACME carve-out clause) are untouched by this work. Cloudflare documents Bulk Redirects as running IN FRONT OF a Pages project, which is what lets www stay attached to the project rather than parked on a black-hole IP. No new vendor, no new bill and no DPA change: already a sub-processor, already the zone owner. From #11181/PR #11766 until #12931 it carried the GA LOAD BALANCER on app.soleur.ai (ADR-068 §(b)). The account move dropped it. Load Balancing is bought on the Soleur account (2 endpoints) and the load balancer, its pool, monitor and health-alert policy are enabled in the configuration since #12983 (cf_load_balancing_enabled, dispatch-only through cf-lb-overlay.yml); it serves once the `ga-overlay` dispatch has run, with web-2 drained at weight 0, and the proxied app A record serves app.soleur.ai from web-1 alone before that."
+"txt": "THREE ACCOUNTS, ONE VENDOR, ONE DPA (#12931, ADR-329; #13799, ADR-341): DNS, CDN, Pages, the zone and account rulesets, the zero-trust tunnel and Access live on the Soleur account (var.cf_account_id): the zone, its records and the Pages project since the 2026-11-18 registration move, the rulesets and lists since the redirects-dns phase, and the tunnel and Access since PR #12958 (merged 2026-11-28). Removing the legacy-account tunnel is a separate owner-authorized act in the migration runbook's Phase 5; its live state is not asserted here. R2: both Terraform state buckets are on the Soleur account, the privileged one (the git-data root-key state object, soleur-terraform-state-privileged) since #13199 P3 and the shared soleur-terraform-state (bootstrapped outside Terraform; the nine moved roots plus the factory-orchestrator root's own key) from the merge of PR #14137 (#13199 P4); the legacy account keeps same-named buckets holding stale copies, written by no backend any longer, until their dated deletions. From the merge of PR #14210 (#13199 P5, conditioned on merge and per-object digest and restore proofs), both LUKS header escrow buckets (soleur-workspaces-luks-header and soleur-workspaces-luks-header-web) are on the Soleur account (var.cf_account_id) with legacy copies retained read-only until their combined T+30 deletion; from the merge of PR #14284 (#13199 P6, Closes #14141, conditioned on merge, completion of the live cutover, 10-year R2 Lock Rule verification, and RFC 3161 provenance seal), the CLA evidence archive bucket (soleur-cla-evidence, apps/cla-evidence/infra/) is also on the Soleur account (var.cf_account_id) with its legacy copy frozen and WORM-locked until its separate CLO-gated T+30 deletion, leaving only the shared legacy R2 pins (var.cf_r2_account_id, cloudflare.r2) for #13199 P7 cleanup. The third, the dedicated Soleur Keyward account (ef4cdddb9aae42cb52055c99a4e8b912, Workers Paid, sole member the founder, #13799), holds only the keyward Worker and its Durable Objects, served at keyward.soleur-keyward.workers.dev with no custom domain. The soleur.ai zone runs on the Free plan, with DNSSEC gated off (cf_zone_dnssec_enabled=false, locked by validation; re-enable tracked by #12982). From #7640/ADR-194 it is also the HOST of the marketing/docs site, a role it did NOT carry before. A direct-upload `cloudflare_pages_project` (soleur-docs, production_branch=main, no `source` block so the Git integration is deliberately NOT used) with soleur.ai and www.soleur.ai attached as `cloudflare_pages_domain` custom domains; deploy-docs.yml (triggered on docs pushes, Version Bump and Release, and npm Publish) publishes `_site` to it with a version-pinned `wrangler pages deploy` AFTER the same six build gates — including `https://soleur.ai/dsh/index.json` (HTTP 200, zero redirects) emitted by dsh-market-index.ts once @soleur/dsh has published stable npm versions (#14822) — so the gate chain stays authoritative over what is served. The point is structural, not vendor preference: Cloudflare serving the site means there is NO ORIGIN LEG and no origin certificate, which is the entire failure class the migration deletes (the apex was GitHub-Pages-hosted behind this same proxy, and GitHub refuses to issue a cert for a proxied host). Also owns the rebuilt `www -> apex` 301, as an ACCOUNT-LEVEL Bulk Redirect on the `http_request_redirect` phase with its own Free quota — NOT a rule in `cloudflare_ruleset.seo_page_redirects`, whose 10-rule Free cap and whose Rule 10 (HTTPS upgrade + its inline ACME carve-out clause) are untouched by this work. Cloudflare documents Bulk Redirects as running IN FRONT OF a Pages project, which is what lets www stay attached to the project rather than parked on a black-hole IP. No new vendor, no new bill and no DPA change: already a sub-processor, already the zone owner. From #11181/PR #11766 until #12931 it carried the GA LOAD BALANCER on app.soleur.ai (ADR-068 §(b)). The account move dropped it. Load Balancing is bought on the Soleur account (2 endpoints) and the load balancer, its pool, monitor and health-alert policy are enabled in the configuration since #12983 (cf_load_balancing_enabled, dispatch-only through cf-lb-overlay.yml); it serves once the `ga-overlay` dispatch has run, with web-2 drained at weight 0, and the proxied app A record serves app.soleur.ai from web-1 alone before that."
 },
 "tags": [
 "external"
@@ -6081,7 +6081,7 @@
 ],
 "notation": "System",
 "kind": "system",
-"x": 12589,
+"x": 12597,
 "y": 1591,
 "width": 369,
 "height": 180,
@@ -6341,7 +6341,7 @@
 ],
 "notation": "System",
 "kind": "system",
-"x": 12133,
+"x": 12141,
 "y": 1591,
 "width": 346,
 "height": 180,
@@ -6519,64 +6519,64 @@
 "label": "Loads canonical skills, command \nwrappers, agent instructions, MCP \nconnections, and compatible hooks",
 "points": [
 [
-13574,
+13578,
 2003
 ],
 [
-13595,
+13601,
 1946
 ],
 [
-13607,
+13615,
 1876
 ],
 [
-13564,
+13572,
 1831
 ],
 [
-13480,
+13488,
 1745
 ],
 [
-11517,
+11525,
 1816
 ],
 [
-11406,
+11414,
 1771
 ],
 [
-11296,
+11304,
 1727
 ],
 [
-11314,
-1645
+11323,
+1644
 ],
 [
-11209,
+11217,
 1591
 ],
 [
-10871,
-1420
+10857,
+1411
 ],
 [
-10750,
-1465
+10727,
+1466
 ],
 [
-10375,
+10327,
 1421
 ],
 [
-9520,
-1320
+9481,
+1326
 ],
 [
-6790,
-1282
+6787,
+1284
 ],
 [
 6081,
@@ -6584,7 +6584,7 @@
 ]
 ],
 "labelBBox": {
-"x": 11407,
+"x": 11415,
 "y": 1654,
 "width": 223,
 "height": 52
@@ -6604,60 +6604,60 @@
 "label": "Invokes Soleur skills and company \nworkflows",
 "points": [
 [
-10966,
-453
+10818,
+451
 ],
 [
-11391,
-461
+11318,
+454
 ],
 [
-12445,
-490
+12702,
+489
 ],
 [
-12779,
-600
+13039,
+770
 ],
 [
-13418,
-811
+13459,
+1122
 ],
 [
-13487,
-1181
+13523,
+1302
 ],
 [
-13662,
+13669,
 1831
 ],
 [
-13674,
+13682,
 1879
 ],
 [
-13679,
+13686,
 1896
 ],
 [
-13662,
+13669,
 1942
 ],
 [
-13655,
+13661,
 1960
 ],
 [
-13644,
+13650,
 1978
 ],
 [
-13632,
+13638,
 1995
 ]
 ],
 "labelBBox": {
-"x": 13528,
+"x": 13519,
 "y": 1252,
 "width": 219,
 "height": 35
@@ -6678,51 +6678,51 @@
 "points": [
 [
 10466,
-1742
+1737
 ],
 [
-10507,
-1754
+10518,
+1750
 ],
 [
-10551,
-1765
+10575,
+1763
 ],
 [
-10593,
+10629,
 1771
 ],
 [
-11465,
-1910
+11491,
+1896
 ],
 [
-11710,
-1675
+11730,
+1677
 ],
 [
-12580,
+12588,
 1831
 ],
 [
-12730,
+12738,
 1858
 ],
 [
-12757,
+12765,
 1906
 ],
 [
-12906,
+12914,
 1942
 ],
 [
-13083,
+13088,
 1984
 ],
 [
-13136,
-1953
+13140,
+1954
 ],
 [
 13313,
@@ -6742,7 +6742,7 @@
 ]
 ],
 "labelBBox": {
-"x": 12907,
+"x": 12915,
 "y": 1841,
 "width": 251,
 "height": 89
@@ -6763,52 +6763,64 @@
 "label": "Loads skills, AGENTS.md rules, and MCP \nin both substrates; plugin subagents and \nSessionStart/SessionEnd hooks only on \nlocal. Since #8401 all three /soleur:go \nsession gates also resolve the plugin ",
 "points": [
 [
-13058,
+13060,
 2003
 ],
 [
-13040,
+13044,
 1943
 ],
 [
-13007,
+13014,
 1869
 ],
 [
-12948,
+12956,
 1831
 ],
 [
-12758,
-1709
+12861,
+1769
 ],
 [
-11138,
-1822
+11036,
+1796
 ],
 [
-10918,
+10926,
 1771
 ],
 [
-10553,
-1686
+10734,
+1727
 ],
 [
-10516,
-1507
+10703,
+1668
 ],
 [
-10152,
+10522,
+1591
+],
+[
+10335,
+1512
+],
+[
+10296,
+1463
+],
+[
+10098,
 1421
 ],
 [
-9751,
-1326
+9701,
+1337
 ],
 [
-6822,
-1283
+6816,
+1286
 ],
 [
 6081,
@@ -6816,7 +6828,7 @@
 ]
 ],
 "labelBBox": {
-"x": 10919,
+"x": 10927,
 "y": 1627,
 "width": 265,
 "height": 106
@@ -6837,55 +6849,55 @@
 "label": "Runs Soleur sessions locally in the CLI \nor remotely in Devin Cloud",
 "points": [
 [
-10966,
-451
+10818,
+464
 ],
 [
-11431,
-456
+11333,
+501
 ],
 [
-12649,
-495
+12780,
+620
 ],
 [
-12920,
+12928,
 770
 ],
 [
-13105,
-959
+13020,
+865
 ],
 [
-12962,
-1099
+12979,
+1230
 ],
 [
 12998,
 1361
 ],
 [
-13026,
+13027,
 1570
 ],
 [
-13045,
-1621
-],
-[
-13065,
-1831
-],
-[
-13070,
-1884
+13054,
+1620
 ],
 [
 13073,
+1831
+],
+[
+13077,
+1884
+],
+[
+13078,
 1944
 ],
 [
-13074,
+13078,
 1993
 ]
 ],
@@ -6911,50 +6923,50 @@
 "points": [
 [
 10466,
-1742
+1736
 ],
 [
-10507,
-1754
+10518,
+1750
 ],
 [
-10551,
-1764
+10575,
+1763
 ],
 [
-10593,
+10629,
 1771
 ],
 [
-10772,
-1800
+10806,
+1797
 ],
 [
-12065,
-1751
+12076,
+1753
 ],
 [
-12229,
+12237,
 1831
 ],
 [
-12286,
+12294,
 1859
 ],
 [
-12265,
+12273,
 1911
 ],
 [
-12321,
+12329,
 1942
 ],
 [
-12525,
-2052
+12530,
+2050
 ],
 [
-12614,
+12618,
 1947
 ],
 [
@@ -6975,7 +6987,7 @@
 ]
 ],
 "labelBBox": {
-"x": 12322,
+"x": 12330,
 "y": 1832,
 "width": 234,
 "height": 106
@@ -6996,36 +7008,36 @@
 "label": "Loads generated skill and agent stubs \nfrom the plugin root",
 "points": [
 [
-6362,
-950
+7316,
+894
 ],
 [
-6304,
-1002
+7174,
+922
 ],
 [
-6227,
-1068
+6966,
+965
 ],
 [
-6154,
-1121
+6787,
+1010
 ],
 [
-6128,
-1139
+6539,
+1073
 ],
 [
-6100,
-1158
+6256,
+1160
 ],
 [
-6072,
-1176
+6080,
+1215
 ]
 ],
 "labelBBox": {
-"x": 6292,
+"x": 6788,
 "y": 1037,
 "width": 240,
 "height": 55
@@ -7046,36 +7058,36 @@
 "label": "Runs Soleur from the local Cursor CLI",
 "points": [
 [
-10603,
-453
+10456,
+454
 ],
 [
-10151,
-459
+10092,
+461
 ],
 [
-8937,
-486
+9250,
+491
 ],
 [
-7932,
+8551,
 600
 ],
 [
-7462,
-653
+8236,
+649
 ],
 [
-6916,
-762
+7877,
+745
 ],
 [
-6639,
-820
+7667,
+806
 ]
 ],
 "labelBBox": {
-"x": 7933,
+"x": 8552,
 "y": 645,
 "width": 241,
 "height": 18
@@ -7095,36 +7107,36 @@
 "label": "Mounts canonical skills, reads canonical \nhooks and agent manifests, and runs \nfail-closed Bash guards via Cordis \nplugin",
 "points": [
 [
-7380,
-908
+8361,
+894
 ],
 [
-7182,
-961
+8086,
+946
 ],
 [
-6848,
-1050
+7527,
+1048
 ],
 [
-6560,
+7052,
 1121
 ],
 [
-6398,
-1161
+6708,
+1173
 ],
 [
-6212,
-1203
+6304,
+1223
 ],
 [
 6081,
-1232
+1250
 ]
 ],
 "labelBBox": {
-"x": 6970,
+"x": 7704,
 "y": 1020,
 "width": 253,
 "height": 89
@@ -7145,36 +7157,36 @@
 "label": "Runs local Soleur workflows in DSH \n(Developer Preview)",
 "points": [
 [
-10604,
-456
+10455,
+461
 ],
 [
-10250,
-468
+10108,
+483
 ],
 [
-9445,
-505
+9362,
+534
 ],
 [
-8774,
+9113,
 600
 ],
 [
-8400,
-653
+8969,
+638
 ],
 [
-7970,
-754
+8816,
+708
 ],
 [
-7732,
-813
+8703,
+766
 ]
 ],
 "labelBBox": {
-"x": 8775,
+"x": 9114,
 "y": 636,
 "width": 227,
 "height": 35
@@ -7194,36 +7206,36 @@
 "label": "Materializes Agent Plugins 1.0 bundle \n(skills, 70 subagent TOMLs, \npre_tool/session_start hooks) from the \nplugin root",
 "points": [
 [
-8152,
-908
+9111,
+901
 ],
 [
-7944,
-966
+8867,
+959
 ],
 [
-7573,
-1064
+8393,
+1065
 ],
 [
-7251,
+7985,
 1121
 ],
 [
-6833,
-1194
+7282,
+1216
 ],
 [
-6336,
-1238
+6436,
+1253
 ],
 [
 6081,
-1258
+1265
 ]
 ],
 "labelBBox": {
-"x": 7750,
+"x": 8589,
 "y": 1020,
 "width": 242,
 "height": 89
@@ -7244,36 +7256,36 @@
 "label": "Runs Soleur from the local Mistral Vibe \nCLI",
 "points": [
 [
-10603,
-469
+10455,
+459
 ],
 [
-10369,
-494
+10176,
+473
 ],
 [
-9950,
-542
+9654,
+511
 ],
 [
-9594,
+9492,
 600
 ],
 [
-9196,
-665
+9424,
+637
 ],
 [
-8735,
-765
+9368,
+705
 ],
 [
-8489,
-820
+9330,
+762
 ]
 ],
 "labelBBox": {
-"x": 9595,
+"x": 9493,
 "y": 636,
 "width": 246,
 "height": 35
@@ -7293,48 +7305,60 @@
 "label": "[...]",
 "points": [
 [
-10603,
-455
+10456,
+451
 ],
 [
-9969,
-471
+10026,
+453
 ],
 [
-7853,
-527
+8915,
+472
 ],
 [
-7178,
+7997,
 600
 ],
 [
-6742,
-647
+7652,
+648
 ],
 [
-6566,
-521
+7571,
+686
 ],
 [
-6206,
+7234,
 770
 ],
 [
-6065,
-868
+6849,
+867
 ],
 [
-5981,
+6740,
+859
+],
+[
+6374,
+1010
+],
+[
+6264,
 1056
 ],
 [
-5941,
-1171
+6147,
+1122
+],
+[
+6058,
+1176
 ]
 ],
 "labelBBox": {
-"x": 6207,
+"x": 7235,
 "y": 848,
 "width": 25,
 "height": 18
@@ -7358,60 +7382,60 @@
 "label": "[...]",
 "points": [
 [
-10857,
+10709,
 540
 ],
 [
-10950,
+10802,
 665
 ],
 [
-11094,
+10946,
 904
 ],
 [
-11049,
+10901,
 1121
 ],
 [
-11008,
+10860,
 1316
 ],
 [
-11025,
-1409
+10871,
+1402
 ],
 [
-10868,
+10720,
 1531
 ],
 [
-10737,
-1632
+10641,
+1599
 ],
 [
-10660,
-1546
+10592,
+1557
 ],
 [
-10502,
+10495,
 1591
 ],
 [
-10493,
-1594
+10489,
+1593
 ],
 [
-10485,
+10482,
 1596
 ],
 [
 10476,
-1599
+1598
 ]
 ],
 "labelBBox": {
-"x": 11058,
+"x": 10910,
 "y": 1053,
 "width": 25,
 "height": 18
@@ -7433,36 +7457,48 @@
 "label": "claude plugin marketplace add \njikig-ai/soleur-marketplace — fetches \nthe manifest only (~39 KB, ~13s)",
 "points": [
 [
-10966,
-455
+10818,
+458
 ],
 [
-11612,
-471
+11198,
+474
 ],
 [
-13774,
-540
+12104,
+517
+],
+[
+12860,
+600
+],
+[
+12984,
+614
+],
+[
+13888,
+676
 ],
 [
 13970,
 770
 ],
 [
-14125,
-953
+14126,
+952
 ],
 [
-14033,
-1718
+14034,
+1717
 ],
 [
-13994,
-1993
+13995,
+1992
 ]
 ],
 "labelBBox": {
-"x": 14058,
+"x": 14059,
 "y": 1233,
 "width": 231,
 "height": 73
@@ -7483,36 +7519,36 @@
 "label": "Operates keyward on its dedicated \naccount (ADR-341): the attended \nTerraform deploy with a one-day \naccount-owned deploy token minted per \ndeploy and revoked after it, and ",
 "points": [
 [
-10603,
-455
+10456,
+457
 ],
 [
-9962,
-468
+9893,
+476
 ],
 [
-7745,
-517
+8123,
+537
 ],
 [
-5916,
+6658,
 600
 ],
 [
-5290,
-629
+5867,
+634
 ],
 [
-3719,
-658
+3882,
+633
 ],
 [
 3103,
 770
 ],
 [
-1706,
-1025
+1704,
+1016
 ],
 [
 763,
@@ -7568,40 +7604,28 @@
 "label": "Approves, per exact command, an \nagent-run staged operator script's \nDoppler writes (secret copy into a \ncontainer, service-token mint) at the \nharness approval prompt; the agent runs ",
 "points": [
 [
-10603,
+10456,
 454
 ],
 [
-9873,
-464
+9967,
+462
 ],
 [
-7141,
-510
+8584,
+493
 ],
 [
-6282,
+7440,
 600
 ],
 [
-6151,
-614
+7085,
+633
 ],
 [
-1758,
-1389
-],
-[
-1631,
-1421
-],
-[
-1389,
-1480
-],
-[
-1244,
-1390
+1307,
+1303
 ],
 [
 1097,
@@ -7657,7 +7681,7 @@
 ]
 ],
 "labelBBox": {
-"x": 2949,
+"x": 2918,
 "y": 1217,
 "width": 256,
 "height": 106
@@ -7678,16 +7702,16 @@
 "label": "Closes the terminal (stopping its \nscope), or runs `systemctl --user stop \nsoleur.slice` as an explicit fallback — \nwhich stops EVERY agent session on the \nmachine (ADR-161)",
 "points": [
 [
-10604,
-451
+10455,
+452
 ],
 [
-9567,
-454
+9432,
+455
 ],
 [
-4414,
-475
+4407,
+478
 ],
 [
 4105,
@@ -7776,40 +7800,40 @@
 "label": "cve-exposure host-state read: fixed \nread-only ClickHouse SQL through \nscripts/betterstack-query.sh under the \nDoppler prd_terraform credential via the \nupstream-verified reader (byte-identical ",
 "points": [
 [
-10966,
-452
+10818,
+456
 ],
 [
-11516,
-457
+11351,
+472
 ],
 [
-13164,
-480
+12908,
+524
 ],
 [
-13685,
+13411,
 600
 ],
 [
-14056,
-686
+13564,
+623
 ],
 [
-14219,
-812
+13963,
+677
 ],
 [
-14317,
-1181
+14086,
+770
 ],
 [
-14397,
-1483
+14488,
+1078
 ],
 [
 14322,
-1572
+1379
 ],
 [
 14322,
@@ -7841,7 +7865,7 @@
 ]
 ],
 "labelBBox": {
-"x": 14344,
+"x": 14338,
 "y": 1627,
 "width": 251,
 "height": 106
@@ -7862,36 +7886,36 @@
 "label": "Production flag and segment writes via \nthe flag-* operator scripts, gated on a \nTTY ack in the founder's own terminal. \nThis is the LEGACY TTY path (ADR-249, \nunchanged by ADR-264): the flag scripts ",
 "points": [
 [
-10966,
-519
+10818,
+507
 ],
 [
-11279,
-645
+11156,
+620
 ],
 [
-11919,
-948
+11883,
+912
 ],
 [
-12246,
+12254,
 1421
 ],
 [
-12278,
-1468
+12287,
+1467
 ],
 [
-12293,
-1530
+12302,
+1529
 ],
 [
-12300,
+12309,
 1581
 ]
 ],
 "labelBBox": {
-"x": 11966,
+"x": 11959,
 "y": 1011,
 "width": 260,
 "height": 106
@@ -7912,24 +7936,24 @@
 "label": "Conversation PII origin — the operator \ncaptures notes about this third party",
 "points": [
 [
-10785,
+10637,
 180
 ],
 [
-10785,
+10637,
 232
 ],
 [
-10785,
+10637,
 297
 ],
 [
-10785,
+10637,
 350
 ]
 ],
 "labelBBox": {
-"x": 10786,
+"x": 10638,
 "y": 241,
 "width": 241,
 "height": 56
@@ -7950,24 +7974,24 @@
 "label": "GitHub issue notifications — the \ndelivery hop the incident mirror lands \npages on: [ci/betterstack-incident] \nissues filed by \nscheduled-betterstack-incident-mirror.yml ",
 "points": [
 [
-10325,
+10315,
 1591
 ],
 [
-10415,
+10378,
 1368
 ],
 [
-10651,
-783
+10543,
+784
 ],
 [
-10745,
-549
+10609,
+550
 ]
 ],
 "labelBBox": {
-"x": 10555,
+"x": 10476,
 "y": 1011,
 "width": 261,
 "height": 106
@@ -8029,31 +8053,43 @@
 ],
 [
 14795,
-1195
+1481
 ],
 [
-14589,
-784
+14498,
+967
 ],
 [
-13924,
+14257,
+770
+],
+[
+14078,
+625
+],
+[
+13993,
+644
+],
+[
+13767,
 600
 ],
 [
-13641,
-522
+13199,
+490
 ],
 [
-11614,
-470
+11418,
+460
 ],
 [
-10976,
-455
+10828,
+453
 ]
 ],
 "labelBBox": {
-"x": 14793,
+"x": 14788,
 "y": 1627,
 "width": 262,
 "height": 106
@@ -8103,26 +8139,26 @@
 ],
 [
 15225,
-368
+326
 ],
 [
-14636,
-669
+14582,
+670
 ],
 [
-14150,
+14054,
 600
 ],
 [
-13530,
-512
+13423,
+517
 ],
 [
-11594,
-467
+11453,
+469
 ],
 [
-10976,
+10828,
 455
 ]
 ],
@@ -8193,51 +8229,39 @@
 ],
 [
 8860,
-1639
+1640
 ],
 [
 9045,
 1591
 ],
 [
-9222,
-1545
+9199,
+1550
 ],
 [
-9704,
-1619
+9621,
+1606
 ],
 [
-9865,
+9763,
 1531
 ],
 [
-9950,
-1485
+9873,
+1473
 ],
 [
-10066,
-1256
+10377,
+802
 ],
 [
-10128,
-1181
-],
-[
-10321,
-946
-],
-[
-10564,
-684
-],
-[
-10693,
-547
+10565,
+548
 ]
 ],
 "labelBBox": {
-"x": 10129,
+"x": 10081,
 "y": 1217,
 "width": 265,
 "height": 106
@@ -8321,51 +8345,51 @@
 "points": [
 [
 10466,
-1739
+1733
 ],
 [
-10507,
-1751
+10518,
+1747
 ],
 [
-10551,
-1763
+10575,
+1761
 ],
 [
-10593,
+10629,
 1771
 ],
 [
-10815,
-1817
+10839,
+1812
 ],
 [
-10900,
-1723
+10919,
+1728
 ],
 [
-11100,
+11108,
 1831
 ],
 [
-11156,
+11164,
 1862
 ],
 [
-11138,
+11146,
 1907
 ],
 [
-11192,
+11200,
 1942
 ],
 [
-11280,
-1998
+11285,
+1996
 ],
 [
-11319,
-1971
+11323,
+1972
 ],
 [
 11420,
@@ -8385,7 +8409,7 @@
 ]
 ],
 "labelBBox": {
-"x": 11193,
+"x": 11201,
 "y": 1842,
 "width": 257,
 "height": 86
@@ -8467,36 +8491,48 @@
 "label": "Submits Beta Tester application form via \ncross-origin POST from \nsoleur.ai/pricing/ to /api/apply \n(Origin-checked via extraOrigins, \nhoneypot, cf-connecting-ip throttle, 303 ",
 "points": [
 [
-10620,
-97
+10472,
+107
 ],
 [
-9820,
-130
+9796,
+175
 ],
 [
-6374,
-286
+7240,
+450
 ],
 [
-6024,
-600
+6501,
+770
 ],
 [
-5864,
-744
+6321,
+849
 ],
 [
-5875,
-1022
+6277,
+881
 ],
 [
-5894,
-1171
+6130,
+1010
+],
+[
+6075,
+1059
+],
+[
+6022,
+1121
+],
+[
+5981,
+1173
 ]
 ],
 "labelBBox": {
-"x": 6025,
+"x": 7048,
 "y": 601,
 "width": 255,
 "height": 106
@@ -8517,44 +8553,44 @@
 "label": "Submits docs-site newsletter and \nwaitlist forms directly (double opt-in, \nArt. 6(1)(a); PA-6)",
 "points": [
 [
-10950,
-100
+10801,
+98
 ],
 [
-11474,
-132
+11345,
+126
 ],
 [
-13092,
-258
+13068,
+240
 ],
 [
 13466,
 600
 ],
 [
-13721,
-834
+13722,
+832
 ],
 [
 13828,
-1077
+1076
 ],
 [
 13631,
 1361
 ],
 [
-13482,
-1575
+13484,
+1573
 ],
 [
-13172,
-1646
+13178,
+1644
 ],
 [
-12968,
-1669
+12977,
+1668
 ]
 ],
 "labelBBox": {
@@ -8579,56 +8615,56 @@
 "label": "Opens untrusted PR — head code runs in \nfix-constraints Stage A (pull_request, \ncontents:read, no write token) (ADR-074)",
 "points": [
 [
-13977,
+13952,
 180
 ],
 [
-13833,
-308
+13814,
+309
 ],
 [
-13559,
-554
+13551,
+556
 ],
 [
 13332,
 770
 ],
 [
-13159,
-936
+13247,
+854
 ],
 [
-12789,
-1437
+12686,
+1484
 ],
 [
-12569,
+12577,
 1531
 ],
 [
-12358,
-1622
+12364,
+1623
 ],
 [
-10726,
-1543
+10721,
+1541
 ],
 [
-10502,
+10495,
 1591
 ],
 [
-10493,
+10489,
 1593
 ],
 [
-10485,
-1595
+10482,
+1594
 ],
 [
 10476,
-1598
+1596
 ]
 ],
 "labelBBox": {
@@ -8756,60 +8792,60 @@
 "label": "[...]",
 "points": [
 [
-6071,
+6070,
+1272
+],
+[
+6739,
 1271
 ],
 [
-6751,
-1270
+9292,
+1280
 ],
 [
-9384,
-1276
-],
-[
-9723,
+9621,
 1421
 ],
 [
-9788,
+9685,
 1449
 ],
 [
-9776,
-1495
+9672,
+1498
 ],
 [
-9837,
+9735,
 1531
 ],
 [
-9914,
-1577
+9853,
+1594
 ],
 [
-9944,
-1563
+9901,
+1556
 ],
 [
 10030,
 1591
 ],
 [
-10053,
-1599
+10054,
+1598
 ],
 [
-10078,
-1607
+10079,
+1605
 ],
 [
 10103,
-1616
+1613
 ]
 ],
 "labelBBox": {
-"x": 9838,
+"x": 9736,
 "y": 1463,
 "width": 25,
 "height": 18
@@ -9344,36 +9380,36 @@
 "label": "Subscribes opted-in waitlist and Beta \nTester applicants via Buttondown v1 API \n(double opt-in; /api/apply sends email + \ntag only, omitting ip_address; EU SCCs \nModule 2; ADR-345)",
 "points": [
 [
-6070,
+6071,
 1276
 ],
 [
-7012,
+7013,
 1298
 ],
 [
-11800,
+11808,
 1410
 ],
 [
-11874,
+11882,
 1421
 ],
 [
-12123,
+12131,
 1456
 ],
 [
-12399,
+12407,
 1543
 ],
 [
-12579,
+12587,
 1607
 ]
 ],
 "labelBBox": {
-"x": 12346,
+"x": 12354,
 "y": 1422,
 "width": 255,
 "height": 106
@@ -9634,27 +9670,27 @@
 1771
 ],
 [
-8984,
-1869
+8985,
+1867
 ],
 [
-8573,
-1734
+8579,
+1735
 ],
 [
-8485,
+8493,
 1831
 ],
 [
-8446,
+8454,
 1874
 ],
 [
-8452,
+8458,
 1938
 ],
 [
-8468,
+8472,
 1992
 ]
 ],
@@ -9708,39 +9744,39 @@
 1771
 ],
 [
-9335,
-1886
+9336,
+1884
 ],
 [
-8849,
-1717
+8855,
+1718
 ],
 [
-8744,
+8752,
 1831
 ],
 [
-8710,
+8718,
 1867
 ],
 [
-8720,
+8728,
 1899
 ],
 [
-8744,
+8752,
 1942
 ],
 [
-8755,
+8763,
 1962
 ],
 [
-8770,
+8778,
 1980
 ],
 [
-8788,
+8795,
 1995
 ]
 ],
@@ -10008,52 +10044,52 @@
 1297
 ],
 [
-11491,
+11499,
 1406
 ],
 [
-11523,
+11531,
 1421
 ],
 [
-11580,
+11588,
 1449
 ],
 [
-11559,
+11567,
 1500
 ],
 [
-11615,
+11623,
 1531
 ],
 [
-11786,
+11794,
 1626
 ],
 [
-11860,
+11868,
 1546
 ],
 [
-12050,
+12058,
 1591
 ],
 [
-12074,
+12082,
 1597
 ],
 [
-12099,
+12107,
 1604
 ],
 [
-12123,
+12131,
 1612
 ]
 ],
 "labelBBox": {
-"x": 11616,
+"x": 11624,
 "y": 1447,
 "width": 234,
 "height": 56
@@ -10162,36 +10198,36 @@
 "label": "[...]",
 "points": [
 [
-10188,
-1592
+10158,
+1591
 ],
 [
-10111,
+10060,
 1531
 ],
 [
-10002,
+9922,
 1456
 ],
 [
-9891,
+9789,
 1421
 ],
 [
-9524,
-1305
+9427,
+1325
 ],
 [
-6794,
-1278
+6782,
+1283
 ],
 [
 6081,
-1273
+1274
 ]
 ],
 "labelBBox": {
-"x": 10099,
+"x": 10045,
 "y": 1463,
 "width": 25,
 "height": 18
@@ -10222,63 +10258,63 @@
 "label": "git-subdir entry resolves plugins/soleur \nout of the monorepo at main; the install \nmaterialises the plugin subtree alone \n(~10 MiB, ~33s, well inside the CLI's \n120s default). Keyless and unpinned, so ",
 "points": [
 [
-13902,
+13904,
 2003
 ],
 [
-13843,
+13847,
 1942
 ],
 [
-13756,
+13762,
 1867
 ],
 [
-13662,
+13669,
 1831
 ],
 [
-13470,
-1759
+13478,
+1758
 ],
 [
-12009,
+12017,
 1855
 ],
 [
-11823,
+11831,
 1771
 ],
 [
-11723,
+11731,
 1726
 ],
 [
-11750,
-1645
+11758,
+1644
 ],
 [
-11654,
+11662,
 1591
 ],
 [
-11486,
-1498
+11489,
+1496
 ],
 [
-10998,
+10985,
 1443
 ],
 [
-10808,
+10789,
 1421
 ],
 [
-10331,
-1366
+10314,
+1368
 ],
 [
-6890,
+6888,
 1292
 ],
 [
@@ -10287,7 +10323,7 @@
 ]
 ],
 "labelBBox": {
-"x": 11824,
+"x": 11832,
 "y": 1627,
 "width": 253,
 "height": 106
@@ -10772,32 +10808,32 @@
 1771
 ],
 [
-9518,
-1863
+9773,
+1817
 ],
 [
-8191,
-1690
+7930,
+1757
 ],
 [
-7691,
+7680,
 1831
 ],
 [
-7597,
+7590,
 1858
 ],
 [
-7594,
-1911
+7589,
+1912
 ],
 [
 7501,
 1942
 ],
 [
-7250,
-2023
+7251,
+2026
 ],
 [
 7169,
@@ -10821,7 +10857,7 @@
 ]
 ],
 "labelBBox": {
-"x": 7692,
+"x": 7681,
 "y": 1832,
 "width": 268,
 "height": 106
@@ -10839,7 +10875,7 @@
 "id": "imb5op",
 "source": "github",
 "target": "npmRegistry",
-"label": "npm-publish.yml publishes \n@soleur/opencode on every release \n(#10723) via OIDC trusted publishing \n(ADR-310): the job's id-token exchanges \nfor a credential bound to this repo + ",
+"label": "npm-publish.yml publishes \n@soleur/opencode on every release \n(#10723) via OIDC trusted publishing \n(ADR-310) and gates @soleur/dsh (#14822) \nvia read-only jobs.gate-dsh ",
 "points": [
 [
 10113,
@@ -10858,35 +10894,35 @@
 1771
 ],
 [
-9819,
+9818,
 1810
 ],
 [
-8299,
-1748
+8289,
+1747
 ],
 [
-8102,
+8091,
 1831
 ],
 [
-8037,
+8026,
 1859
 ],
 [
-8048,
-1905
+8036,
+1904
 ],
 [
-7988,
+7977,
 1942
 ],
 [
-7919,
-1984
+7912,
+1982
 ],
 [
-7892,
+7888,
 1974
 ],
 [
@@ -10902,24 +10938,24 @@
 2013
 ],
 [
-7770,
+7771,
 2019
 ]
 ],
 "labelBBox": {
-"x": 8103,
+"x": 8092,
 "y": 1832,
-"width": 256,
+"width": 279,
 "height": 106
 },
 "parent": null,
 "relations": [
-"t37ahwapynz6"
+"zcv6d0pv4y7v"
 ],
 "color": "gray",
 "line": "dashed",
 "head": "normal",
-"technology": "HTTPS (npm OIDC token exchange + registry PUT)"
+"technology": "HTTPS (npm OIDC token exchange + registry GET/PUT)"
 },
 {
 "id": "7g62ea",
@@ -10929,51 +10965,51 @@
 "points": [
 [
 10466,
-1742
+1737
 ],
 [
-10507,
-1754
+10518,
+1751
 ],
 [
-10551,
-1765
+10575,
+1764
 ],
 [
-10593,
+10629,
 1771
 ],
 [
-10877,
-1815
+10910,
+1811
 ],
 [
-12903,
-1759
+12914,
+1760
 ],
 [
-13182,
+13190,
 1831
 ],
 [
-13283,
+13291,
 1858
 ],
 [
-13291,
+13299,
 1908
 ],
 [
-13391,
+13399,
 1942
 ],
 [
-13543,
-1993
+13548,
+1992
 ],
 [
-13593,
-1959
+13596,
+1960
 ],
 [
 13748,
@@ -10993,7 +11029,7 @@
 ]
 ],
 "labelBBox": {
-"x": 13392,
+"x": 13400,
 "y": 1832,
 "width": 265,
 "height": 106
@@ -11233,44 +11269,44 @@
 1771
 ],
 [
-9718,
+9719,
 1830
 ],
 [
-8912,
-1751
+8915,
+1749
 ],
 [
-8606,
+8610,
 1831
 ],
 [
-8500,
+8507,
 1859
 ],
 [
-8485,
-1895
+8494,
+1896
 ],
 [
-8387,
+8399,
 1942
 ],
 [
-8339,
-1964
+8347,
+1966
 ],
 [
-8286,
-1988
+8290,
+1991
 ],
 [
 8237,
-2010
+2014
 ]
 ],
 "labelBBox": {
-"x": 8607,
+"x": 8611,
 "y": 1874,
 "width": 25,
 "height": 18
@@ -11309,32 +11345,32 @@
 1771
 ],
 [
-9767,
-1822
+9769,
+1821
 ],
 [
-9079,
-1735
+9085,
+1737
 ],
 [
-8830,
+8837,
 1831
 ],
 [
-8740,
+8746,
 1866
 ],
 [
-8656,
+8660,
 1936
 ],
 [
-8597,
+8600,
 1995
 ]
 ],
 "labelBBox": {
-"x": 8831,
+"x": 8838,
 "y": 1832,
 "width": 254,
 "height": 106
@@ -11356,51 +11392,51 @@
 "points": [
 [
 10466,
-1741
+1735
 ],
 [
-10507,
-1753
+10518,
+1749
 ],
 [
-10551,
-1764
+10575,
+1762
 ],
 [
-10593,
+10629,
 1771
 ],
 [
-10786,
-1806
+10816,
+1802
 ],
 [
-11299,
-1742
+11313,
+1745
 ],
 [
-11474,
+11482,
 1831
 ],
 [
-11530,
+11538,
 1860
 ],
 [
-11510,
+11518,
 1910
 ],
 [
-11565,
+11573,
 1942
 ],
 [
-11704,
-2021
+11709,
+2020
 ],
 [
-11766,
-1958
+11769,
+1959
 ],
 [
 11920,
@@ -11420,7 +11456,7 @@
 ]
 ],
 "labelBBox": {
-"x": 11566,
+"x": 11574,
 "y": 1832,
 "width": 263,
 "height": 106
@@ -11442,51 +11478,51 @@
 "points": [
 [
 10466,
-1742
+1736
 ],
 [
-10507,
-1753
+10518,
+1750
 ],
 [
-10551,
-1764
+10575,
+1763
 ],
 [
-10593,
+10629,
 1771
 ],
 [
-10731,
-1794
+10764,
+1792
 ],
 [
-11728,
-1769
+11739,
+1770
 ],
 [
-11854,
+11862,
 1831
 ],
 [
-11911,
+11919,
 1860
 ],
 [
-11890,
+11898,
 1910
 ],
 [
-11945,
+11953,
 1942
 ],
 [
-12110,
-2034
+12115,
+2032
 ],
 [
-12183,
-1954
+12186,
+1955
 ],
 [
 12366,
@@ -11506,7 +11542,7 @@
 ]
 ],
 "labelBBox": {
-"x": 11946,
+"x": 11954,
 "y": 1832,
 "width": 258,
 "height": 106
@@ -11543,32 +11579,44 @@
 1771
 ],
 [
-9849,
+9851,
 1808
 ],
 [
-9367,
-1746
+9374,
+1748
 ],
 [
-9203,
+9211,
 1831
 ],
 [
-9199,
-1834
+9155,
+1860
 ],
 [
-9128,
-1921
+9161,
+1893
 ],
 [
-9070,
+9120,
+1942
+],
+[
+9105,
+1959
+],
+[
+9090,
+1976
+],
+[
+9075,
 1994
 ]
 ],
 "labelBBox": {
-"x": 9204,
+"x": 9212,
 "y": 1832,
 "width": 252,
 "height": 106
@@ -11590,38 +11638,38 @@
 "points": [
 [
 10113,
-1744
+1746
 ],
 [
-10025,
-1777
+10029,
+1778
 ],
 [
-9936,
-1813
+9943,
+1814
 ],
 [
-9924,
+9932,
 1831
 ],
 [
-9896,
+9904,
 1872
 ],
 [
-9893,
+9901,
 1903
 ],
 [
-9924,
+9932,
 1942
 ],
 [
-9994,
-2031
+10000,
+2029
 ],
 [
-10064,
+10067,
 1971
 ],
 [
@@ -11642,7 +11690,7 @@
 ]
 ],
 "labelBBox": {
-"x": 9925,
+"x": 9933,
 "y": 1832,
 "width": 267,
 "height": 106
@@ -11664,39 +11712,39 @@
 "points": [
 [
 10113,
-1709
+1710
 ],
 [
-9939,
-1737
+9941,
+1738
 ],
 [
-9688,
-1784
+9694,
+1785
 ],
 [
-9601,
+9609,
 1831
 ],
 [
-9503,
-1884
+9559,
+1858
 ],
 [
-9346,
-2135
+9296,
+2159
 ],
 [
 9246,
 2184
 ],
 [
-8829,
-2387
+8828,
+2384
 ],
 [
 7407,
-2471
+2470
 ],
 [
 6893,
@@ -11704,7 +11752,7 @@
 ]
 ],
 "labelBBox": {
-"x": 9429,
+"x": 9434,
 "y": 2080,
 "width": 25,
 "height": 18
@@ -11726,47 +11774,47 @@
 "points": [
 [
 10466,
-1754
+1752
 ],
 [
-10509,
-1776
+10512,
+1774
 ],
 [
-10553,
-1802
+10559,
+1800
 ],
 [
-10591,
+10599,
 1831
 ],
 [
-10641,
+10649,
 1871
 ],
 [
-10633,
+10641,
 1901
 ],
 [
-10683,
+10691,
 1942
 ],
 [
-10708,
+10715,
 1962
 ],
 [
-10736,
+10743,
 1981
 ],
 [
-10764,
+10771,
 1998
 ]
 ],
 "labelBBox": {
-"x": 10684,
+"x": 10692,
 "y": 1832,
 "width": 275,
 "height": 106
@@ -11788,71 +11836,71 @@
 "points": [
 [
 10466,
-1761
+1763
 ],
 [
-10478,
-1764
+10476,
+1766
 ],
 [
-10490,
-1768
+10485,
+1769
 ],
 [
-10502,
+10495,
 1771
 ],
 [
-10710,
-1827
+10709,
+1829
 ],
 [
-10787,
-1741
+10789,
+1738
 ],
 [
-10983,
+10991,
 1831
 ],
 [
-11048,
+11056,
 1862
 ],
 [
-11043,
-1901
+11051,
+1900
 ],
 [
-11103,
+11111,
 1942
 ],
 [
-11153,
-1976
+11158,
+1975
 ],
 [
-11193,
-1950
+11196,
+1952
 ],
 [
 11226,
 2002
 ],
 [
-11407,
-2292
+11403,
+2294
 ],
 [
-11043,
-2650
+11041,
+2651
 ],
 [
-10839,
+10838,
 2818
 ]
 ],
 "labelBBox": {
-"x": 11268,
+"x": 11266,
 "y": 2286,
 "width": 25,
 "height": 18
@@ -12061,44 +12109,44 @@
 2354
 ],
 [
-9161,
+9163,
 2307
 ],
 [
-9262,
+9264,
 2345
 ],
 [
-9483,
+9487,
 2184
 ],
 [
-9635,
-2072
+9640,
+2073
 ],
 [
-9564,
-1940
+9571,
+1941
 ],
 [
-9718,
+9726,
 1831
 ],
 [
-9830,
-1751
+9836,
+1753
 ],
 [
-9983,
-1714
+9986,
+1716
 ],
 [
 10103,
-1697
+1698
 ]
 ],
 "labelBBox": {
-"x": 9602,
+"x": 9608,
 "y": 2038,
 "width": 265,
 "height": 106
@@ -12123,7 +12171,7 @@
 2017
 ],
 [
-10740,
+10741,
 2011
 ],
 [
@@ -12135,32 +12183,32 @@
 2002
 ],
 [
-10616,
+10618,
 1980
 ],
 [
-10364,
-2008
+10372,
+2006
 ],
 [
-10304,
+10312,
 1942
 ],
 [
-10265,
-1899
+10273,
+1900
 ],
 [
-10262,
+10267,
 1835
 ],
 [
-10268,
+10271,
 1781
 ]
 ],
 "labelBBox": {
-"x": 10305,
+"x": 10313,
 "y": 1841,
 "width": 258,
 "height": 89
@@ -12181,48 +12229,48 @@
 "label": "Incident mirror (ADR-298, epic #10390): \nscheduled-betterstack-incident-mirror.yml \nruns every 15 min (watchdog-dispatch \nprimary — it watches the paging \nsubstrate, so it cannot be ",
 "points": [
 [
-10595,
+10596,
 2825
 ],
 [
-10400,
+10404,
 2670
 ],
 [
-10020,
-2332
+10026,
+2331
 ],
 [
-9875,
+9883,
 1942
 ],
 [
-9858,
+9866,
 1896
 ],
 [
-9846,
+9855,
 1871
 ],
 [
-9875,
+9883,
 1831
 ],
 [
-9927,
-1757
+9933,
+1759
 ],
 [
-10019,
-1720
+10021,
+1722
 ],
 [
 10103,
-1701
+1703
 ]
 ],
 "labelBBox": {
-"x": 10111,
+"x": 10117,
 "y": 2245,
 "width": 261,
 "height": 106
@@ -12627,7 +12675,7 @@
 "tags": [],
 "notation": "Person",
 "kind": "actor",
-"x": 10313,
+"x": 10302,
 "y": 360,
 "width": 362,
 "height": 180,
@@ -12743,7 +12791,7 @@
 ],
 "notation": "System",
 "kind": "system",
-"x": 9426,
+"x": 9415,
 "y": 801,
 "width": 341,
 "height": 180,
@@ -12774,14 +12822,14 @@
 "size": "md"
 },
 "description": {
-"txt": "Local DSH CLI/web runtime (compatible with DeepSeek Harness, MIT, Developer Preview; ADR-357). Mounts canonical Soleur skills directly via Cordis and loads plugins/soleur/dsh/cordis-host.ts + plugin.ts for fail-closed Bash/credential/review guards, stateless AGENTS.rules.md injection, dynamic agent presets, and bidirectional linked-worktree gitdir grants. operator-stage-approval.sh is absent here (staged --apply exits 75; operator-script.sh blocks pty typed-yes) and Stop completion markers are advisory. Upstream DSH enables session-log upload on official API calls by default; local-only scope with zero hosted Concierge or web-platform changes."
+"txt": "Local DSH CLI/web runtime (compatible with DeepSeek Harness, MIT, Developer Preview; ADR-357). Mounts canonical Soleur skills directly via Cordis and loads plugins/soleur/dsh/cordis-host.ts + plugin.ts for fail-closed Bash/credential/review guards, stateless AGENTS.rules.md injection, dynamic agent presets, and bidirectional linked-worktree gitdir grants. operator-stage-approval.sh is absent here (staged --apply exits 75; operator-script.sh blocks pty typed-yes) and Stop completion markers are advisory. Upstream DSH enables session-log upload on official API calls by default; local-only scope with zero hosted Concierge or web-platform changes. Gated npm tarball staging (packages/dsh-plugin/dist/ via sync-dsh-package.ts) and zero-redirect Format 1 plugin-market index delivery (https://soleur.ai/dsh/index.json) unlock once upstream @deepseek-ai/dsh reaches stable >= 1.0.0 and ADR-357 graduation completes (#14822)."
 },
 "tags": [
 "external"
 ],
 "notation": "System",
 "kind": "system",
-"x": 9878,
+"x": 9867,
 "y": 801,
 "width": 342,
 "height": 180,
@@ -12819,7 +12867,7 @@
 ],
 "notation": "System",
 "kind": "system",
-"x": 10330,
+"x": 10319,
 "y": 801,
 "width": 327,
 "height": 180,
@@ -13631,7 +13679,7 @@
 "size": "md"
 },
 "description": {
-"txt": "THREE ACCOUNTS, ONE VENDOR, ONE DPA (#12931, ADR-329; #13799, ADR-341): DNS, CDN, Pages, the zone and account rulesets, the zero-trust tunnel and Access live on the Soleur account (var.cf_account_id): the zone, its records and the Pages project since the 2026-11-18 registration move, the rulesets and lists since the redirects-dns phase, and the tunnel and Access since PR #12958 (merged 2026-11-28). Removing the legacy-account tunnel is a separate owner-authorized act in the migration runbook's Phase 5; its live state is not asserted here. R2: both Terraform state buckets are on the Soleur account, the privileged one (the git-data root-key state object, soleur-terraform-state-privileged) since #13199 P3 and the shared soleur-terraform-state (bootstrapped outside Terraform; the nine moved roots plus the factory-orchestrator root's own key) from the merge of PR #14137 (#13199 P4); the legacy account keeps same-named buckets holding stale copies, written by no backend any longer, until their dated deletions. From the merge of PR #14210 (#13199 P5, conditioned on merge and per-object digest and restore proofs), both LUKS header escrow buckets (soleur-workspaces-luks-header and soleur-workspaces-luks-header-web) are on the Soleur account (var.cf_account_id) with legacy copies retained read-only until their combined T+30 deletion; from the merge of PR #14284 (#13199 P6, Closes #14141, conditioned on merge, completion of the live cutover, 10-year R2 Lock Rule verification, and RFC 3161 provenance seal), the CLA evidence archive bucket (soleur-cla-evidence, apps/cla-evidence/infra/) is also on the Soleur account (var.cf_account_id) with its legacy copy frozen and WORM-locked until its separate CLO-gated T+30 deletion, leaving only the shared legacy R2 pins (var.cf_r2_account_id, cloudflare.r2) for #13199 P7 cleanup. The third, the dedicated Soleur Keyward account (ef4cdddb9aae42cb52055c99a4e8b912, Workers Paid, sole member the founder, #13799), holds only the keyward Worker and its Durable Objects, served at keyward.soleur-keyward.workers.dev with no custom domain. The soleur.ai zone runs on the Free plan, with DNSSEC gated off (cf_zone_dnssec_enabled=false, locked by validation; re-enable tracked by #12982). From #7640/ADR-194 it is also the HOST of the marketing/docs site, a role it did NOT carry before. A direct-upload `cloudflare_pages_project` (soleur-docs, production_branch=main, no `source` block so the Git integration is deliberately NOT used) with soleur.ai and www.soleur.ai attached as `cloudflare_pages_domain` custom domains; deploy-docs.yml publishes `_site` to it with a version-pinned `wrangler pages deploy` AFTER the same six build gates, so the gate chain stays authoritative over what is served. The point is structural, not vendor preference: Cloudflare serving the site means there is NO ORIGIN LEG and no origin certificate, which is the entire failure class the migration deletes (the apex was GitHub-Pages-hosted behind this same proxy, and GitHub refuses to issue a cert for a proxied host). Also owns the rebuilt `www -> apex` 301, as an ACCOUNT-LEVEL Bulk Redirect on the `http_request_redirect` phase with its own Free quota — NOT a rule in `cloudflare_ruleset.seo_page_redirects`, whose 10-rule Free cap and whose Rule 10 (HTTPS upgrade + its inline ACME carve-out clause) are untouched by this work. Cloudflare documents Bulk Redirects as running IN FRONT OF a Pages project, which is what lets www stay attached to the project rather than parked on a black-hole IP. No new vendor, no new bill and no DPA change: already a sub-processor, already the zone owner. From #11181/PR #11766 until #12931 it carried the GA LOAD BALANCER on app.soleur.ai (ADR-068 §(b)). The account move dropped it. Load Balancing is bought on the Soleur account (2 endpoints) and the load balancer, its pool, monitor and health-alert policy are enabled in the configuration since #12983 (cf_load_balancing_enabled, dispatch-only through cf-lb-overlay.yml); it serves once the `ga-overlay` dispatch has run, with web-2 drained at weight 0, and the proxied app A record serves app.soleur.ai from web-1 alone before that."
+"txt": "THREE ACCOUNTS, ONE VENDOR, ONE DPA (#12931, ADR-329; #13799, ADR-341): DNS, CDN, Pages, the zone and account rulesets, the zero-trust tunnel and Access live on the Soleur account (var.cf_account_id): the zone, its records and the Pages project since the 2026-11-18 registration move, the rulesets and lists since the redirects-dns phase, and the tunnel and Access since PR #12958 (merged 2026-11-28). Removing the legacy-account tunnel is a separate owner-authorized act in the migration runbook's Phase 5; its live state is not asserted here. R2: both Terraform state buckets are on the Soleur account, the privileged one (the git-data root-key state object, soleur-terraform-state-privileged) since #13199 P3 and the shared soleur-terraform-state (bootstrapped outside Terraform; the nine moved roots plus the factory-orchestrator root's own key) from the merge of PR #14137 (#13199 P4); the legacy account keeps same-named buckets holding stale copies, written by no backend any longer, until their dated deletions. From the merge of PR #14210 (#13199 P5, conditioned on merge and per-object digest and restore proofs), both LUKS header escrow buckets (soleur-workspaces-luks-header and soleur-workspaces-luks-header-web) are on the Soleur account (var.cf_account_id) with legacy copies retained read-only until their combined T+30 deletion; from the merge of PR #14284 (#13199 P6, Closes #14141, conditioned on merge, completion of the live cutover, 10-year R2 Lock Rule verification, and RFC 3161 provenance seal), the CLA evidence archive bucket (soleur-cla-evidence, apps/cla-evidence/infra/) is also on the Soleur account (var.cf_account_id) with its legacy copy frozen and WORM-locked until its separate CLO-gated T+30 deletion, leaving only the shared legacy R2 pins (var.cf_r2_account_id, cloudflare.r2) for #13199 P7 cleanup. The third, the dedicated Soleur Keyward account (ef4cdddb9aae42cb52055c99a4e8b912, Workers Paid, sole member the founder, #13799), holds only the keyward Worker and its Durable Objects, served at keyward.soleur-keyward.workers.dev with no custom domain. The soleur.ai zone runs on the Free plan, with DNSSEC gated off (cf_zone_dnssec_enabled=false, locked by validation; re-enable tracked by #12982). From #7640/ADR-194 it is also the HOST of the marketing/docs site, a role it did NOT carry before. A direct-upload `cloudflare_pages_project` (soleur-docs, production_branch=main, no `source` block so the Git integration is deliberately NOT used) with soleur.ai and www.soleur.ai attached as `cloudflare_pages_domain` custom domains; deploy-docs.yml (triggered on docs pushes, Version Bump and Release, and npm Publish) publishes `_site` to it with a version-pinned `wrangler pages deploy` AFTER the same six build gates — including `https://soleur.ai/dsh/index.json` (HTTP 200, zero redirects) emitted by dsh-market-index.ts once @soleur/dsh has published stable npm versions (#14822) — so the gate chain stays authoritative over what is served. The point is structural, not vendor preference: Cloudflare serving the site means there is NO ORIGIN LEG and no origin certificate, which is the entire failure class the migration deletes (the apex was GitHub-Pages-hosted behind this same proxy, and GitHub refuses to issue a cert for a proxied host). Also owns the rebuilt `www -> apex` 301, as an ACCOUNT-LEVEL Bulk Redirect on the `http_request_redirect` phase with its own Free quota — NOT a rule in `cloudflare_ruleset.seo_page_redirects`, whose 10-rule Free cap and whose Rule 10 (HTTPS upgrade + its inline ACME carve-out clause) are untouched by this work. Cloudflare documents Bulk Redirects as running IN FRONT OF a Pages project, which is what lets www stay attached to the project rather than parked on a black-hole IP. No new vendor, no new bill and no DPA change: already a sub-processor, already the zone owner. From #11181/PR #11766 until #12931 it carried the GA LOAD BALANCER on app.soleur.ai (ADR-068 §(b)). The account move dropped it. Load Balancing is bought on the Soleur account (2 endpoints) and the load balancer, its pool, monitor and health-alert policy are enabled in the configuration since #12983 (cf_load_balancing_enabled, dispatch-only through cf-lb-overlay.yml); it serves once the `ga-overlay` dispatch has run, with web-2 drained at weight 0, and the proxied app A record serves app.soleur.ai from web-1 alone before that."
 },
 "tags": [
 "external"
@@ -14077,7 +14125,7 @@
 "size": "md"
 },
 "description": {
-"txt": "Public npm registry hosting @soleur/opencode — the documented `npx @soleur/opencode install` delivery channel (#10723), published to by CI on every release. Auth is OIDC trusted publishing bound to jikig-ai/soleur + npm-publish.yml (ADR-310): the publish job's id-token exchanges for a repo+workflow-scoped credential; no long-lived NPM_TOKEN exists in CI (retired after the first green OIDC publish — the ~7-day granular-token expiry behind #11585's E404-masked-authz outage). npm masks publish-authz failures as 404 on PUT to an existing package."
+"txt": "Public npm registry hosting @soleur/opencode — the documented `npx @soleur/opencode install` delivery channel (#10723), published to by CI on every release — and @soleur/dsh (#14822), gated fail-closed in npm-publish.yml until upstream @deepseek-ai/dsh reaches stable >= 1.0.0 and ADR-357 graduation + OP-1 OIDC bootstrap complete. Auth is OIDC trusted publishing bound to jikig-ai/soleur + npm-publish.yml (ADR-310): each publish job's id-token exchanges for a repo+workflow-scoped credential; no long-lived NPM_TOKEN exists in CI (retired after the first green OIDC publish — the ~7-day granular-token expiry behind #11585's E404-masked-authz outage). npm masks publish-authz failures as 404 on PUT to an existing package."
 },
 "tags": [
 "external"
@@ -14265,20 +14313,20 @@
 105
 ],
 [
-7014,
+7013,
 161
 ],
 [
-9579,
+9569,
 373
 ],
 [
-10303,
+10292,
 433
 ]
 ],
 "labelBBox": {
-"x": 8593,
+"x": 8587,
 "y": 241,
 "width": 241,
 "height": 56
@@ -14299,15 +14347,15 @@
 "label": "Interacts via browser",
 "points": [
 [
-10313,
+10302,
 452
 ],
 [
-9382,
+9371,
 459
 ],
 [
-5125,
+5123,
 494
 ],
 [
@@ -14577,15 +14625,15 @@
 "label": "Runs /go (local plugin CLI)",
 "points": [
 [
-10313,
+10302,
 452
 ],
 [
-9456,
+9447,
 459
 ],
 [
-5836,
+5835,
 493
 ],
 [
@@ -15050,15 +15098,15 @@
 "label": "claude plugin marketplace add \njikig-ai/soleur-marketplace — fetches \nthe manifest only (~39 KB, ~13s)",
 "points": [
 [
-10675,
+10664,
 453
 ],
 [
-11254,
+11244,
 462
 ],
 [
-13112,
+13107,
 497
 ],
 [
@@ -15198,15 +15246,15 @@
 "label": "Runs Soleur sessions locally in the CLI \nor remotely in Devin Cloud",
 "points": [
 [
-10675,
+10664,
 455
 ],
 [
-11206,
-469
+11196,
+468
 ],
 [
-12807,
+12802,
 508
 ],
 [
@@ -15345,36 +15393,36 @@
 "label": "Runs Soleur from the local Cursor CLI",
 "points": [
 [
-10313,
+10302,
 468
 ],
 [
-10185,
+10174,
 486
 ],
 [
-10012,
+10001,
 523
 ],
 [
-9878,
+9867,
 600
 ],
 [
-9794,
+9783,
 648
 ],
 [
-9718,
+9707,
 729
 ],
 [
-9667,
+9656,
 793
 ]
 ],
 "labelBBox": {
-"x": 9879,
+"x": 9868,
 "y": 645,
 "width": 241,
 "height": 18
@@ -15394,15 +15442,15 @@
 "label": "Loads generated skill and agent stubs \nfrom the plugin root",
 "points": [
 [
-9571,
+9561,
 981
 ],
 [
-9530,
+9523,
 1098
 ],
 [
-9440,
+9438,
 1302
 ],
 [
@@ -15410,8 +15458,8 @@
 1393
 ],
 [
-9155,
-1469
+9156,
+1470
 ],
 [
 8089,
@@ -15435,7 +15483,7 @@
 ]
 ],
 "labelBBox": {
-"x": 9462,
+"x": 9458,
 "y": 1273,
 "width": 240,
 "height": 56
@@ -15456,36 +15504,36 @@
 "label": "Runs local Soleur workflows in DSH \n(Developer Preview)",
 "points": [
 [
-10315,
+10304,
 540
 ],
 [
-10287,
+10276,
 558
 ],
 [
-10260,
+10249,
 578
 ],
 [
-10237,
+10226,
 600
 ],
 [
-10179,
+10168,
 655
 ],
 [
-10131,
+10120,
 731
 ],
 [
-10097,
+10086,
 792
 ]
 ],
 "labelBBox": {
-"x": 10238,
+"x": 10227,
 "y": 636,
 "width": 227,
 "height": 35
@@ -15505,23 +15553,23 @@
 "label": "Mounts canonical skills, reads canonical \nhooks and agent manifests, and runs \nfail-closed Bash guards via Cordis \nplugin",
 "points": [
 [
-10022,
+10012,
 981
 ],
 [
-9980,
+9972,
 1099
 ],
 [
-9888,
+9883,
 1303
 ],
 [
-9730,
+9726,
 1393
 ],
 [
-9649,
+9646,
 1440
 ],
 [
@@ -15558,7 +15606,7 @@
 ]
 ],
 "labelBBox": {
-"x": 9911,
+"x": 9904,
 "y": 1256,
 "width": 253,
 "height": 90
@@ -15579,48 +15627,48 @@
 "label": "Runs Soleur from the local Mistral Vibe \nCLI",
 "points": [
 [
-10493,
+10482,
 540
 ],
 [
-10493,
+10482,
 560
 ],
 [
-10493,
+10482,
 580
 ],
 [
-10493,
+10482,
 600
 ],
 [
-10493,
+10482,
 649
 ],
 [
-10493,
+10482,
 661
 ],
 [
-10493,
+10482,
 710
 ],
 [
-10493,
+10482,
 736
 ],
 [
-10493,
+10482,
 764
 ],
 [
-10494,
+10483,
 791
 ]
 ],
 "labelBBox": {
-"x": 10494,
+"x": 10483,
 "y": 636,
 "width": 246,
 "height": 35
@@ -15640,36 +15688,36 @@
 "label": "Materializes Agent Plugins 1.0 bundle \n(skills, 70 subagent TOMLs, \npre_tool/session_start hooks) from the \nplugin root",
 "points": [
 [
-10441,
-980
+10420,
+981
 ],
 [
-10429,
+10407,
 1000
 ],
 [
-10416,
+10393,
 1021
 ],
 [
-10404,
+10381,
 1041
 ],
 [
-10310,
-1197
+10287,
+1193
 ],
 [
-10350,
-1301
+10338,
+1300
 ],
 [
-10192,
+10185,
 1393
 ],
 [
-10100,
-1448
+10094,
+1449
 ],
 [
 8367,
@@ -15705,7 +15753,7 @@
 ]
 ],
 "labelBBox": {
-"x": 10333,
+"x": 10314,
 "y": 1256,
 "width": 242,
 "height": 90
@@ -15949,36 +15997,36 @@
 "label": "[...]",
 "points": [
 [
-10675,
+10664,
 459
 ],
 [
-11034,
-475
+11023,
+476
 ],
 [
-11861,
+11846,
 520
 ],
 [
-12552,
+12534,
 600
 ],
 [
-13145,
+13134,
 669
 ],
 [
-13841,
-793
+13839,
+794
 ],
 [
 14167,
-854
+855
 ]
 ],
 "labelBBox": {
-"x": 13298,
+"x": 13287,
 "y": 642,
 "width": 25,
 "height": 18
@@ -16058,19 +16106,19 @@
 718
 ],
 [
-11860,
+11837,
 718
 ],
 [
-11860,
+11837,
 718
 ],
 [
-12723,
+12709,
 760
 ],
 [
-13752,
+13750,
 841
 ],
 [
@@ -16079,7 +16127,7 @@
 ]
 ],
 "labelBBox": {
-"x": 9181,
+"x": 9170,
 "y": 601,
 "width": 262,
 "height": 106
@@ -16148,20 +16196,20 @@
 997
 ],
 [
-11761,
+11738,
 983
 ],
 [
-11860,
+11837,
 981
 ],
 [
-12723,
+12709,
 962
 ],
 [
-13753,
-919
+13750,
+918
 ],
 [
 14167,
@@ -16277,48 +16325,48 @@
 "label": "GitHub issue notifications — the \ndelivery hop the incident mirror lands \npages on: [ci/betterstack-incident] \nissues filed by \nscheduled-betterstack-incident-mirror.yml ",
 "points": [
 [
-14178,
+14177,
 880
 ],
 [
-13817,
+13814,
 859
 ],
 [
-12969,
+12958,
 804
 ],
 [
-12262,
+12244,
 710
 ],
 [
-11988,
+11968,
 674
 ],
 [
-11923,
-642
+11902,
+643
 ],
 [
-11649,
+11626,
 600
 ],
 [
-11311,
+11292,
 548
 ],
 [
-10915,
-499
+10902,
+500
 ],
 [
-10685,
+10675,
 473
 ]
 ],
 "labelBBox": {
-"x": 12263,
+"x": 12245,
 "y": 601,
 "width": 261,
 "height": 106
@@ -16388,27 +16436,27 @@
 "label": "[...]",
 "points": [
 [
-14177,
+14178,
 875
 ],
 [
-13770,
+13767,
 839
 ],
 [
-12731,
-752
+12717,
+753
 ],
 [
-11860,
+11837,
 718
 ],
 [
-9995,
-645
+9977,
+646
 ],
 [
-5324,
+5319,
 622
 ],
 [
@@ -16429,7 +16477,7 @@
 ]
 ],
 "labelBBox": {
-"x": 9486,
+"x": 9475,
 "y": 642,
 "width": 25,
 "height": 18
@@ -16453,27 +16501,27 @@
 "label": "CI installs a pinned Grok CLI (versioned \nx.ai binary, sha256 content pin) and \nruns the inspect-contract + golden-path \neval (grok-fidelity, ADR-245)",
 "points": [
 [
-14178,
+14177,
 897
 ],
 [
-13527,
-917
+13524,
+916
 ],
 [
-11284,
-990
+11263,
+987
 ],
 [
-10967,
+10944,
 1041
 ],
 [
-10789,
+10776,
 1069
 ],
 [
-10755,
+10745,
 1126
 ],
 [
@@ -16482,7 +16530,7 @@
 ],
 [
 10102,
-1219
+1223
 ],
 [
 2421,
@@ -16506,7 +16554,7 @@
 ]
 ],
 "labelBBox": {
-"x": 10968,
+"x": 10945,
 "y": 1050,
 "width": 251,
 "height": 89
@@ -16823,11 +16871,11 @@
 "label": "Operates keyward on its dedicated \naccount (ADR-341): the attended \nTerraform deploy with a one-day \naccount-owned deploy token minted per \ndeploy and revoked after it, and ",
 "points": [
 [
-10313,
+10302,
 453
 ],
 [
-9419,
+9409,
 464
 ],
 [
@@ -16975,35 +17023,35 @@
 897
 ],
 [
-13555,
-917
+13552,
+916
 ],
 [
-11491,
-985
+11469,
+984
 ],
 [
-11361,
+11338,
 1041
 ],
 [
-11296,
+11273,
 1069
 ],
 [
-11312,
+11289,
 1124
 ],
 [
-11247,
+11224,
 1151
 ],
 [
-11076,
+11054,
 1222
 ],
 [
-8093,
+8092,
 1180
 ],
 [
@@ -17024,7 +17072,7 @@
 ]
 ],
 "labelBBox": {
-"x": 11362,
+"x": 11339,
 "y": 1083,
 "width": 25,
 "height": 18
@@ -17119,15 +17167,15 @@
 "label": "Approves, per exact command, an \nagent-run staged operator script's \nDoppler writes (secret copy into a \ncontainer, service-token mint) at the \nharness approval prompt; the agent runs ",
 "points": [
 [
-10675,
+10664,
 456
 ],
 [
-11206,
+11196,
 471
 ],
 [
-12807,
+12802,
 515
 ],
 [
@@ -17338,23 +17386,23 @@
 1211
 ],
 [
-18911,
+18908,
 1057
 ],
 [
-13405,
+13385,
 1114
 ],
 [
-12621,
+12598,
 1109
 ],
 [
-12002,
+11980,
 1104
 ],
 [
-2086,
+2085,
 1085
 ],
 [
@@ -17375,7 +17423,7 @@
 ]
 ],
 "labelBBox": {
-"x": 12515,
+"x": 12492,
 "y": 1075,
 "width": 105,
 "height": 39
@@ -18007,40 +18055,40 @@
 "label": "The release-outcome operator email: an \ninline `curl` to the Resend API from the \nrunner (NOT via webapp/api, which carry \nthe statutory-triage edges), one of \nfifteen Resend emitters under .github/ ",
 "points": [
 [
-14178,
+14177,
 895
 ],
 [
-13665,
+13663,
 905
 ],
 [
-12184,
-941
+12174,
+944
 ],
 [
-11711,
+11698,
 1041
 ],
 [
-11573,
+11556,
 1070
 ],
 [
-11553,
+11534,
 1125
 ],
 [
-11415,
+11392,
 1151
 ],
 [
-10746,
-1279
+10727,
+1274
 ],
 [
-9016,
-1073
+9011,
+1074
 ],
 [
 8348,
@@ -18060,7 +18108,7 @@
 ]
 ],
 "labelBBox": {
-"x": 11712,
+"x": 11699,
 "y": 1042,
 "width": 258,
 "height": 106
@@ -18767,36 +18815,36 @@
 "label": "cve-exposure host-state read: fixed \nread-only ClickHouse SQL through \nscripts/betterstack-query.sh under the \nDoppler prd_terraform credential via the \nupstream-verified reader (byte-identical ",
 "points": [
 [
-10675,
-523
+10664,
+522
 ],
 [
-10709,
+10698,
 543
 ],
 [
-10741,
-569
+10730,
+568
 ],
 [
-10764,
+10753,
 600
 ],
 [
-10979,
-890
+10966,
+892
 ],
 [
-10701,
-1118
+10688,
+1127
 ],
 [
 10933,
 1393
 ],
 [
-11413,
-1963
+11436,
+1942
 ],
 [
 11763,
@@ -18930,43 +18978,43 @@
 "points": [
 [
 14341,
-2149
+2148
 ],
 [
-13712,
-2089
+13713,
+2087
 ],
 [
-11751,
-1869
+11758,
+1863
 ],
 [
 11378,
 1393
 ],
 [
-11281,
-1270
+11279,
+1272
 ],
 [
-11454,
+11433,
 1183
 ],
 [
-11389,
+11366,
 1041
 ],
 [
-11257,
-754
+11233,
+759
 ],
 [
-10906,
-588
+10891,
+592
 ],
 [
-10685,
-509
+10674,
+511
 ]
 ],
 "labelBBox": {
@@ -19143,44 +19191,32 @@
 895
 ],
 [
-13677,
+13675,
 906
 ],
 [
-12271,
-945
+12260,
+946
 ],
 [
-12087,
+12074,
 1041
 ],
 [
-12031,
-1070
+12065,
+1046
 ],
 [
-12039,
-1104
+11994,
+1133
 ],
 [
-11998,
-1151
-],
-[
-11983,
-1169
-],
-[
-11966,
-1187
-],
-[
-11950,
+11936,
 1205
 ]
 ],
 "labelBBox": {
-"x": 12088,
+"x": 12075,
 "y": 1042,
 "width": 252,
 "height": 106
@@ -19202,47 +19238,47 @@
 "points": [
 [
 11697,
-1214
+1226
 ],
 [
-11671,
-1195
+11663,
+1205
 ],
 [
-11646,
-1174
+11629,
+1180
 ],
 [
-11626,
+11603,
 1151
 ],
 [
-11450,
-948
+11422,
+951
 ],
 [
-11587,
+11564,
 764
 ],
 [
-11373,
+11350,
 600
 ],
 [
-11268,
-519
+11247,
+521
 ],
 [
-10911,
-480
+10897,
+481
 ],
 [
-10686,
+10675,
 463
 ]
 ],
 "labelBBox": {
-"x": 11537,
+"x": 11510,
 "y": 837,
 "width": 265,
 "height": 106
@@ -19263,36 +19299,36 @@
 "label": "Production flag and segment writes via \nthe flag-* operator scripts, gated on a \nTTY ack in the founder's own terminal. \nThis is the LEGACY TTY path (ADR-249, \nunchanged by ADR-264): the flag scripts ",
 "points": [
 [
-10313,
+10302,
 461
 ],
 [
-9968,
+9957,
 480
 ],
 [
-9243,
+9232,
 530
 ],
 [
-9153,
+9142,
 600
 ],
 [
-8974,
+8963,
 740
 ],
 [
-9003,
-1044
+8998,
+1045
 ],
 [
-9033,
+9031,
 1202
 ]
 ],
 "labelBBox": {
-"x": 9061,
+"x": 9051,
 "y": 837,
 "width": 260,
 "height": 106
@@ -19403,32 +19439,32 @@
 896
 ],
 [
-13736,
-910
+13731,
+907
 ],
 [
-12607,
-951
+12583,
+945
 ],
 [
-12464,
+12441,
 1041
 ],
 [
-12406,
+12386,
 1078
 ],
 [
-12367,
+12353,
 1146
 ],
 [
-12343,
+12334,
 1203
 ]
 ],
 "labelBBox": {
-"x": 12465,
+"x": 12442,
 "y": 1083,
 "width": 25,
 "height": 18
@@ -19450,35 +19486,35 @@
 "points": [
 [
 14178,
-895
+894
 ],
 [
-13774,
-903
+13770,
+902
 ],
 [
-12812,
-934
+12790,
+933
 ],
 [
-12714,
+12691,
 1041
 ],
 [
-12673,
-1086
+12649,
+1087
 ],
 [
-12696,
-1150
+12677,
+1151
 ],
 [
-12728,
+12715,
 1204
 ]
 ],
 "labelBBox": {
-"x": 12715,
+"x": 12692,
 "y": 1042,
 "width": 275,
 "height": 106
@@ -19499,40 +19535,40 @@
 "label": "ACME HTTP-01 validation of the \nsoleur.ai/www Pages custom domain — \nreaches GitHub's origin ONLY while \napex+www are DNS-only (proxied=false)",
 "points": [
 [
-12939,
+12922,
 1212
 ],
 [
-12965,
+12945,
 1193
 ],
 [
-12991,
+12969,
 1172
 ],
 [
-13014,
+12991,
 1151
 ],
 [
-13063,
-1107
+13039,
+1106
 ],
 [
-13054,
+13032,
 1071
 ],
 [
-13111,
+13090,
 1041
 ],
 [
-13291,
-947
+13274,
+946
 ],
 [
-13867,
-911
+13862,
+910
 ],
 [
 14167,
@@ -19540,7 +19576,7 @@
 ]
 ],
 "labelBBox": {
-"x": 13112,
+"x": 13091,
 "y": 1050,
 "width": 258,
 "height": 89
@@ -19635,15 +19671,15 @@
 "label": "Closes the terminal (stopping its \nscope), or runs `systemctl --user stop \nsoleur.slice` as an explicit fallback — \nwhich stops EVERY agent session on the \nmachine (ADR-161)",
 "points": [
 [
-10313,
+10302,
 453
 ],
 [
-9315,
+9305,
 463
 ],
 [
-4524,
+4523,
 518
 ],
 [
@@ -19923,15 +19959,15 @@
 540
 ],
 [
-12816,
+12811,
 516
 ],
 [
-11227,
+11217,
 472
 ],
 [
-10686,
+10674,
 457
 ]
 ],
@@ -20126,51 +20162,51 @@
 "id": "imb5op",
 "source": "github",
 "target": "npmRegistry",
-"label": "npm-publish.yml publishes \n@soleur/opencode on every release \n(#10723) via OIDC trusted publishing \n(ADR-310): the job's id-token exchanges \nfor a credential bound to this repo + ",
+"label": "npm-publish.yml publishes \n@soleur/opencode on every release \n(#10723) via OIDC trusted publishing \n(ADR-310) and gates @soleur/dsh (#14822) \nvia read-only jobs.gate-dsh ",
 "points": [
 [
 14178,
-906
+904
 ],
 [
-13957,
-926
+13951,
+922
 ],
 [
-13595,
-970
+13573,
+964
 ],
 [
-13481,
+13458,
 1041
 ],
 [
-13464,
-1052
+13427,
+1062
 ],
 [
-13407,
-1135
+13381,
+1138
 ],
 [
-13361,
-1204
+13347,
+1203
 ]
 ],
 "labelBBox": {
-"x": 13482,
+"x": 13459,
 "y": 1042,
-"width": 256,
+"width": 279,
 "height": 106
 },
 "parent": null,
 "relations": [
-"t37ahwapynz6"
+"zcv6d0pv4y7v"
 ],
 "color": "gray",
 "line": "dashed",
 "head": "normal",
-"technology": "HTTPS (npm OIDC token exchange + registry PUT)"
+"technology": "HTTPS (npm OIDC token exchange + registry GET/PUT)"
 }
 ]
 },
@@ -20728,7 +20764,7 @@
 "size": "md"
 },
 "description": {
-"txt": "Local DSH CLI/web runtime (compatible with DeepSeek Harness, MIT, Developer Preview; ADR-357). Mounts canonical Soleur skills directly via Cordis and loads plugins/soleur/dsh/cordis-host.ts + plugin.ts for fail-closed Bash/credential/review guards, stateless AGENTS.rules.md injection, dynamic agent presets, and bidirectional linked-worktree gitdir grants. operator-stage-approval.sh is absent here (staged --apply exits 75; operator-script.sh blocks pty typed-yes) and Stop completion markers are advisory. Upstream DSH enables session-log upload on official API calls by default; local-only scope with zero hosted Concierge or web-platform changes."
+"txt": "Local DSH CLI/web runtime (compatible with DeepSeek Harness, MIT, Developer Preview; ADR-357). Mounts canonical Soleur skills directly via Cordis and loads plugins/soleur/dsh/cordis-host.ts + plugin.ts for fail-closed Bash/credential/review guards, stateless AGENTS.rules.md injection, dynamic agent presets, and bidirectional linked-worktree gitdir grants. operator-stage-approval.sh is absent here (staged --apply exits 75; operator-script.sh blocks pty typed-yes) and Stop completion markers are advisory. Upstream DSH enables session-log upload on official API calls by default; local-only scope with zero hosted Concierge or web-platform changes. Gated npm tarball staging (packages/dsh-plugin/dist/ via sync-dsh-package.ts) and zero-redirect Format 1 plugin-market index delivery (https://soleur.ai/dsh/index.json) unlock once upstream @deepseek-ai/dsh reaches stable >= 1.0.0 and ADR-357 graduation completes (#14822)."
 },
 "tags": [
 "external"
@@ -20930,7 +20966,7 @@
 "size": "md"
 },
 "description": {
-"txt": "REST endpoints for auth, sessions, and agent control. Registers in-process Agent-SDK options.hooks (sandbox, subagent-audit, phase-surface, tool-attempt-telemetry, context-queries, and a flag-gated PostToolUse(WebFetch) untrusted-content annotator and optional output rewriter that only runs with web egress, and a flag-gated PostToolUse(Bash) gh-output framing note, annotate-only, registered under the same web-egress and classify-flag predicate, and a PostToolUse(Read) chat-attachment framing note under that same predicate, also annotate-only, #11076, ADR-287 #4671; and an additive PostToolUse(Bash) and PostToolUseFailure(Bash) egress-chain cause notice, registered only when a broker chain was attempted, which tells the agent once why the chain ended, #11637 PR-3b2) on web agent sessions — settingSources:[] isolates these from the CLI .claude/ shell Hook Engine (ADR-070 #5772, #5843; ADR-086 #6046), but it does not exclude the platform-deployed plugin's hooks.json command hooks, which do execute in web sessions — the operator-CLI unkept-promise Stop hook, the staged-operator-script approval hook, the destructive-command guard and the review-seat guard each self-disable via a SOLEUR_DISABLE_* variable set by buildAgentEnv (SOLEUR_DISABLE_UNKEPT_PROMISE_HOOK, SOLEUR_DISABLE_OPERATOR_STAGE_APPROVAL_HOOK, SOLEUR_DISABLE_DESTRUCTIVE_GUARD, SOLEUR_DISABLE_REVIEW_SEAT_GUARD; ADR-339). Hosted Bash asks separately, not through that hook, before common forms of a default-branch force-push or delete, terraform destroy and a gh ref or repository delete (a must-ask lane in canUseTool, ADR-284, #9776). Behind the approval-queue flag, eight gated tools instead create and consume a durable single-use approval request in the same branch of canUseTool (ADR-309, #4672). The classification is partial: a census derives every PreToolUse hook from hooks.json (the destructive-command guard, the review-seat guard and the staged-approval hook web-disabled, browser-snapshot-credential-guard deliberately web-active), the Stop hooks are classified separately (stop-hook deferred under #9289), and the SessionStart and PreCompact hooks (welcome-hook, codex-session-start, devin-session-start, compaction-state — registered under both events, version-banner, ext-filter-detect, and bare-root-cwd-guard, the #10392 cross-repo arm) are unclassified with no web override — the latter two carry their own kill switches and bare-root-cwd-guard is context-only. buildAgentEnv decides the env of the hosted Concierge sessions only: the server-side scheduled agents, which spawn claude through spawnClaudeEval with their own per-function buildSpawnEnv allowlists, never receive these overrides, so the destructive-command guard is active there and an ask blocks (ADR-093 amendments 2026-09-30 and 2026-10-07; ADR-277; #9289). Since #12824 the plugin-loading ones (loadPlugin: true) load the deployed read-only plugin root (`--plugin-dir <getPluginPath()>`, inserted by the substrate and checked not-writable at spawn), never their own clone's plugins/soleur (ADR-093 amendment 2026-11-17; ADR-033 amendment 2026-11-17). Since #13311 (ADR-337 Stage 3, dark-launched behind Flagsmith flag `kb-semantic-search`, default OFF), `/api/kb/search` and `command_center` Concierge sessions (`mcp__soleur_platform__kb_semantic_search`) optionally invoke the hosted in-process 4-file mirror (`apps/web-platform/lib/kb-semantic/`) against build-time baked SHA256-verified ONNX weights in `/usr/local/share/soleur/models/` (zero runtime egress; unconditional Art. 17 prune on workspace/session sync; reap abort + SIGTERM dispose; debounced Sentry static-code warnings). Since #14052 (ADR-347), `sandbox-hook.ts` and `permission-callback.ts` (non-support personas only) allow strictly read-only file tools (`Read`/`Glob`/`Grep`/`LS`/`NotebookRead`) on absolute `realpathSync`-contained paths under `/usr/local/share/soleur/providers/` (build-time baked SHA256-verified markdown-only provider skill packs under the ADR-347 SPDX license allowlist; zero runtime egress; never passed to SDK `plugins:[]`)."
+"txt": "REST endpoints for auth, sessions, and agent control. Registers in-process Agent-SDK options.hooks (sandbox, subagent-audit, phase-surface, tool-attempt-telemetry, context-queries, and a flag-gated PostToolUse(WebFetch) untrusted-content annotator and optional output rewriter that only runs with web egress, and a flag-gated PostToolUse(Bash) gh-output framing note, annotate-only, registered under the same web-egress and classify-flag predicate, and a PostToolUse(Read) chat-attachment framing note under that same predicate, also annotate-only, #11076, ADR-287 #4671; the gh-output note also runs on PostToolUseFailure(Bash), and the same flag labels long-PDF text in prompts and board write results as data, with or without web egress, #10194; and an additive PostToolUse(Bash) and PostToolUseFailure(Bash) egress-chain cause notice, registered only when a broker chain was attempted, which tells the agent once why the chain ended, #11637 PR-3b2) on web agent sessions — settingSources:[] isolates these from the CLI .claude/ shell Hook Engine (ADR-070 #5772, #5843; ADR-086 #6046), but it does not exclude the platform-deployed plugin's hooks.json command hooks, which do execute in web sessions — the operator-CLI unkept-promise Stop hook, the staged-operator-script approval hook, the destructive-command guard and the review-seat guard each self-disable via a SOLEUR_DISABLE_* variable set by buildAgentEnv (SOLEUR_DISABLE_UNKEPT_PROMISE_HOOK, SOLEUR_DISABLE_OPERATOR_STAGE_APPROVAL_HOOK, SOLEUR_DISABLE_DESTRUCTIVE_GUARD, SOLEUR_DISABLE_REVIEW_SEAT_GUARD; ADR-339). Hosted Bash asks separately, not through that hook, before common forms of a default-branch force-push or delete, terraform destroy and a gh ref or repository delete (a must-ask lane in canUseTool, ADR-284, #9776). Behind the approval-queue flag, eight gated tools instead create and consume a durable single-use approval request in the same branch of canUseTool (ADR-309, #4672). The classification is partial: a census derives every PreToolUse hook from hooks.json (the destructive-command guard, the review-seat guard and the staged-approval hook web-disabled, browser-snapshot-credential-guard deliberately web-active), the Stop hooks are classified separately (stop-hook deferred under #9289), and the SessionStart and PreCompact hooks (welcome-hook, codex-session-start, devin-session-start, compaction-state — registered under both events, version-banner, ext-filter-detect, and bare-root-cwd-guard, the #10392 cross-repo arm) are unclassified with no web override — the latter two carry their own kill switches and bare-root-cwd-guard is context-only. buildAgentEnv decides the env of the hosted Concierge sessions only: the server-side scheduled agents, which spawn claude through spawnClaudeEval with their own per-function buildSpawnEnv allowlists, never receive these overrides, so the destructive-command guard is active there and an ask blocks (ADR-093 amendments 2026-09-30 and 2026-10-07; ADR-277; #9289). Since #12824 the plugin-loading ones (loadPlugin: true) load the deployed read-only plugin root (`--plugin-dir <getPluginPath()>`, inserted by the substrate and checked not-writable at spawn), never their own clone's plugins/soleur (ADR-093 amendment 2026-11-17; ADR-033 amendment 2026-11-17). Since #13311 (ADR-337 Stage 3, dark-launched behind Flagsmith flag `kb-semantic-search`, default OFF), `/api/kb/search` and `command_center` Concierge sessions (`mcp__soleur_platform__kb_semantic_search`) optionally invoke the hosted in-process 4-file mirror (`apps/web-platform/lib/kb-semantic/`) against build-time baked SHA256-verified ONNX weights in `/usr/local/share/soleur/models/` (zero runtime egress; unconditional Art. 17 prune on workspace/session sync; reap abort + SIGTERM dispose; debounced Sentry static-code warnings). Since #14052 (ADR-347), `sandbox-hook.ts` and `permission-callback.ts` (non-support personas only) allow strictly read-only file tools (`Read`/`Glob`/`Grep`/`LS`/`NotebookRead`) on absolute `realpathSync`-contained paths under `/usr/local/share/soleur/providers/` (build-time baked SHA256-verified markdown-only provider skill packs under the ADR-347 SPDX license allowlist; zero runtime egress; never passed to SDK `plugins:[]`)."
 },
 "tags": [],
 "notation": "Container",
@@ -22277,7 +22313,7 @@
 "size": "md"
 },
 "description": {
-"txt": "THREE ACCOUNTS, ONE VENDOR, ONE DPA (#12931, ADR-329; #13799, ADR-341): DNS, CDN, Pages, the zone and account rulesets, the zero-trust tunnel and Access live on the Soleur account (var.cf_account_id): the zone, its records and the Pages project since the 2026-11-18 registration move, the rulesets and lists since the redirects-dns phase, and the tunnel and Access since PR #12958 (merged 2026-11-28). Removing the legacy-account tunnel is a separate owner-authorized act in the migration runbook's Phase 5; its live state is not asserted here. R2: both Terraform state buckets are on the Soleur account, the privileged one (the git-data root-key state object, soleur-terraform-state-privileged) since #13199 P3 and the shared soleur-terraform-state (bootstrapped outside Terraform; the nine moved roots plus the factory-orchestrator root's own key) from the merge of PR #14137 (#13199 P4); the legacy account keeps same-named buckets holding stale copies, written by no backend any longer, until their dated deletions. From the merge of PR #14210 (#13199 P5, conditioned on merge and per-object digest and restore proofs), both LUKS header escrow buckets (soleur-workspaces-luks-header and soleur-workspaces-luks-header-web) are on the Soleur account (var.cf_account_id) with legacy copies retained read-only until their combined T+30 deletion; from the merge of PR #14284 (#13199 P6, Closes #14141, conditioned on merge, completion of the live cutover, 10-year R2 Lock Rule verification, and RFC 3161 provenance seal), the CLA evidence archive bucket (soleur-cla-evidence, apps/cla-evidence/infra/) is also on the Soleur account (var.cf_account_id) with its legacy copy frozen and WORM-locked until its separate CLO-gated T+30 deletion, leaving only the shared legacy R2 pins (var.cf_r2_account_id, cloudflare.r2) for #13199 P7 cleanup. The third, the dedicated Soleur Keyward account (ef4cdddb9aae42cb52055c99a4e8b912, Workers Paid, sole member the founder, #13799), holds only the keyward Worker and its Durable Objects, served at keyward.soleur-keyward.workers.dev with no custom domain. The soleur.ai zone runs on the Free plan, with DNSSEC gated off (cf_zone_dnssec_enabled=false, locked by validation; re-enable tracked by #12982). From #7640/ADR-194 it is also the HOST of the marketing/docs site, a role it did NOT carry before. A direct-upload `cloudflare_pages_project` (soleur-docs, production_branch=main, no `source` block so the Git integration is deliberately NOT used) with soleur.ai and www.soleur.ai attached as `cloudflare_pages_domain` custom domains; deploy-docs.yml publishes `_site` to it with a version-pinned `wrangler pages deploy` AFTER the same six build gates, so the gate chain stays authoritative over what is served. The point is structural, not vendor preference: Cloudflare serving the site means there is NO ORIGIN LEG and no origin certificate, which is the entire failure class the migration deletes (the apex was GitHub-Pages-hosted behind this same proxy, and GitHub refuses to issue a cert for a proxied host). Also owns the rebuilt `www -> apex` 301, as an ACCOUNT-LEVEL Bulk Redirect on the `http_request_redirect` phase with its own Free quota — NOT a rule in `cloudflare_ruleset.seo_page_redirects`, whose 10-rule Free cap and whose Rule 10 (HTTPS upgrade + its inline ACME carve-out clause) are untouched by this work. Cloudflare documents Bulk Redirects as running IN FRONT OF a Pages project, which is what lets www stay attached to the project rather than parked on a black-hole IP. No new vendor, no new bill and no DPA change: already a sub-processor, already the zone owner. From #11181/PR #11766 until #12931 it carried the GA LOAD BALANCER on app.soleur.ai (ADR-068 §(b)). The account move dropped it. Load Balancing is bought on the Soleur account (2 endpoints) and the load balancer, its pool, monitor and health-alert policy are enabled in the configuration since #12983 (cf_load_balancing_enabled, dispatch-only through cf-lb-overlay.yml); it serves once the `ga-overlay` dispatch has run, with web-2 drained at weight 0, and the proxied app A record serves app.soleur.ai from web-1 alone before that."
+"txt": "THREE ACCOUNTS, ONE VENDOR, ONE DPA (#12931, ADR-329; #13799, ADR-341): DNS, CDN, Pages, the zone and account rulesets, the zero-trust tunnel and Access live on the Soleur account (var.cf_account_id): the zone, its records and the Pages project since the 2026-11-18 registration move, the rulesets and lists since the redirects-dns phase, and the tunnel and Access since PR #12958 (merged 2026-11-28). Removing the legacy-account tunnel is a separate owner-authorized act in the migration runbook's Phase 5; its live state is not asserted here. R2: both Terraform state buckets are on the Soleur account, the privileged one (the git-data root-key state object, soleur-terraform-state-privileged) since #13199 P3 and the shared soleur-terraform-state (bootstrapped outside Terraform; the nine moved roots plus the factory-orchestrator root's own key) from the merge of PR #14137 (#13199 P4); the legacy account keeps same-named buckets holding stale copies, written by no backend any longer, until their dated deletions. From the merge of PR #14210 (#13199 P5, conditioned on merge and per-object digest and restore proofs), both LUKS header escrow buckets (soleur-workspaces-luks-header and soleur-workspaces-luks-header-web) are on the Soleur account (var.cf_account_id) with legacy copies retained read-only until their combined T+30 deletion; from the merge of PR #14284 (#13199 P6, Closes #14141, conditioned on merge, completion of the live cutover, 10-year R2 Lock Rule verification, and RFC 3161 provenance seal), the CLA evidence archive bucket (soleur-cla-evidence, apps/cla-evidence/infra/) is also on the Soleur account (var.cf_account_id) with its legacy copy frozen and WORM-locked until its separate CLO-gated T+30 deletion, leaving only the shared legacy R2 pins (var.cf_r2_account_id, cloudflare.r2) for #13199 P7 cleanup. The third, the dedicated Soleur Keyward account (ef4cdddb9aae42cb52055c99a4e8b912, Workers Paid, sole member the founder, #13799), holds only the keyward Worker and its Durable Objects, served at keyward.soleur-keyward.workers.dev with no custom domain. The soleur.ai zone runs on the Free plan, with DNSSEC gated off (cf_zone_dnssec_enabled=false, locked by validation; re-enable tracked by #12982). From #7640/ADR-194 it is also the HOST of the marketing/docs site, a role it did NOT carry before. A direct-upload `cloudflare_pages_project` (soleur-docs, production_branch=main, no `source` block so the Git integration is deliberately NOT used) with soleur.ai and www.soleur.ai attached as `cloudflare_pages_domain` custom domains; deploy-docs.yml (triggered on docs pushes, Version Bump and Release, and npm Publish) publishes `_site` to it with a version-pinned `wrangler pages deploy` AFTER the same six build gates — including `https://soleur.ai/dsh/index.json` (HTTP 200, zero redirects) emitted by dsh-market-index.ts once @soleur/dsh has published stable npm versions (#14822) — so the gate chain stays authoritative over what is served. The point is structural, not vendor preference: Cloudflare serving the site means there is NO ORIGIN LEG and no origin certificate, which is the entire failure class the migration deletes (the apex was GitHub-Pages-hosted behind this same proxy, and GitHub refuses to issue a cert for a proxied host). Also owns the rebuilt `www -> apex` 301, as an ACCOUNT-LEVEL Bulk Redirect on the `http_request_redirect` phase with its own Free quota — NOT a rule in `cloudflare_ruleset.seo_page_redirects`, whose 10-rule Free cap and whose Rule 10 (HTTPS upgrade + its inline ACME carve-out clause) are untouched by this work. Cloudflare documents Bulk Redirects as running IN FRONT OF a Pages project, which is what lets www stay attached to the project rather than parked on a black-hole IP. No new vendor, no new bill and no DPA change: already a sub-processor, already the zone owner. From #11181/PR #11766 until #12931 it carried the GA LOAD BALANCER on app.soleur.ai (ADR-068 §(b)). The account move dropped it. Load Balancing is bought on the Soleur account (2 endpoints) and the load balancer, its pool, monitor and health-alert policy are enabled in the configuration since #12983 (cf_load_balancing_enabled, dispatch-only through cf-lb-overlay.yml); it serves once the `ga-overlay` dispatch has run, with web-2 drained at weight 0, and the proxied app A record serves app.soleur.ai from web-1 alone before that."
 },
 "tags": [
 "external"
@@ -22581,7 +22617,7 @@
 "size": "md"
 },
 "description": {
-"txt": "Public npm registry hosting @soleur/opencode — the documented `npx @soleur/opencode install` delivery channel (#10723), published to by CI on every release. Auth is OIDC trusted publishing bound to jikig-ai/soleur + npm-publish.yml (ADR-310): the publish job's id-token exchanges for a repo+workflow-scoped credential; no long-lived NPM_TOKEN exists in CI (retired after the first green OIDC publish — the ~7-day granular-token expiry behind #11585's E404-masked-authz outage). npm masks publish-authz failures as 404 on PUT to an existing package."
+"txt": "Public npm registry hosting @soleur/opencode — the documented `npx @soleur/opencode install` delivery channel (#10723), published to by CI on every release — and @soleur/dsh (#14822), gated fail-closed in npm-publish.yml until upstream @deepseek-ai/dsh reaches stable >= 1.0.0 and ADR-357 graduation + OP-1 OIDC bootstrap complete. Auth is OIDC trusted publishing bound to jikig-ai/soleur + npm-publish.yml (ADR-310): each publish job's id-token exchanges for a repo+workflow-scoped credential; no long-lived NPM_TOKEN exists in CI (retired after the first green OIDC publish — the ~7-day granular-token expiry behind #11585's E404-masked-authz outage). npm masks publish-authz failures as 404 on PUT to an existing package."
 },
 "tags": [
 "external"
@@ -27693,32 +27729,32 @@
 548
 ],
 [
-7808,
-552
+7807,
+551
 ],
 [
-4900,
-577
+4896,
+575
 ],
 [
-4514,
+4510,
 711
 ],
 [
-4393,
+4390,
 753
 ],
 [
-4277,
+4275,
 844
 ],
 [
-4199,
+4198,
 915
 ]
 ],
 "labelBBox": {
-"x": 4515,
+"x": 4511,
 "y": 722,
 "width": 257,
 "height": 85
@@ -30432,31 +30468,31 @@
 ],
 [
 7862,
-554
+553
 ],
 [
-5323,
-584
+5317,
+582
 ],
 [
-4988,
+4982,
 711
 ],
 [
-4875,
+4870,
 753
 ],
 [
-4771,
+4768,
 844
 ],
 [
-4702,
+4700,
 915
 ]
 ],
 "labelBBox": {
-"x": 4989,
+"x": 4983,
 "y": 712,
 "width": 258,
 "height": 106
@@ -30605,32 +30641,32 @@
 548
 ],
 [
-7915,
-553
+7913,
+552
 ],
 [
-5711,
-579
+5700,
+576
 ],
 [
-5426,
+5416,
 711
 ],
 [
-5333,
+5325,
 754
 ],
 [
-5257,
-842
+5252,
+843
 ],
 [
-5207,
+5204,
 912
 ]
 ],
 "labelBBox": {
-"x": 5427,
+"x": 5417,
 "y": 712,
 "width": 267,
 "height": 106
@@ -30815,32 +30851,32 @@
 547
 ],
 [
-7965,
-549
+7963,
+548
 ],
 [
-6063,
-568
+6046,
+562
 ],
 [
-5832,
+5816,
 711
 ],
 [
-5760,
-755
+5746,
+756
 ],
 [
-5715,
+5706,
 842
 ],
 [
-5689,
+5684,
 911
 ]
 ],
 "labelBBox": {
-"x": 5833,
+"x": 5817,
 "y": 712,
 "width": 263,
 "height": 106
@@ -33766,51 +33802,51 @@
 "id": "imb5op",
 "source": "github",
 "target": "npmRegistry",
-"label": "npm-publish.yml publishes \n@soleur/opencode on every release \n(#10723) via OIDC trusted publishing \n(ADR-310): the job's id-token exchanges \nfor a credential bound to this repo + ",
+"label": "npm-publish.yml publishes \n@soleur/opencode on every release \n(#10723) via OIDC trusted publishing \n(ADR-310) and gates @soleur/dsh (#14822) \nvia read-only jobs.gate-dsh ",
 "points": [
 [
 8559,
 552
 ],
 [
-7995,
-569
+7991,
+568
 ],
 [
-6269,
-628
+6243,
+624
 ],
 [
-6183,
+6160,
 711
 ],
 [
-6131,
-761
+6110,
+763
 ],
 [
-6127,
-845
+6112,
+846
 ],
 [
-6133,
+6125,
 912
 ]
 ],
 "labelBBox": {
-"x": 6184,
+"x": 6161,
 "y": 712,
-"width": 256,
+"width": 279,
 "height": 106
 },
 "parent": null,
 "relations": [
-"t37ahwapynz6"
+"zcv6d0pv4y7v"
 ],
 "color": "gray",
 "line": "dashed",
 "head": "normal",
-"technology": "HTTPS (npm OIDC token exchange + registry PUT)"
+"technology": "HTTPS (npm OIDC token exchange + registry GET/PUT)"
 },
 {
 "id": "pa2j6g",
@@ -40052,7 +40088,7 @@
 "size": "md"
 },
 "description": {
-"txt": "REST endpoints for auth, sessions, and agent control. Registers in-process Agent-SDK options.hooks (sandbox, subagent-audit, phase-surface, tool-attempt-telemetry, context-queries, and a flag-gated PostToolUse(WebFetch) untrusted-content annotator and optional output rewriter that only runs with web egress, and a flag-gated PostToolUse(Bash) gh-output framing note, annotate-only, registered under the same web-egress and classify-flag predicate, and a PostToolUse(Read) chat-attachment framing note under that same predicate, also annotate-only, #11076, ADR-287 #4671; and an additive PostToolUse(Bash) and PostToolUseFailure(Bash) egress-chain cause notice, registered only when a broker chain was attempted, which tells the agent once why the chain ended, #11637 PR-3b2) on web agent sessions — settingSources:[] isolates these from the CLI .claude/ shell Hook Engine (ADR-070 #5772, #5843; ADR-086 #6046), but it does not exclude the platform-deployed plugin's hooks.json command hooks, which do execute in web sessions — the operator-CLI unkept-promise Stop hook, the staged-operator-script approval hook, the destructive-command guard and the review-seat guard each self-disable via a SOLEUR_DISABLE_* variable set by buildAgentEnv (SOLEUR_DISABLE_UNKEPT_PROMISE_HOOK, SOLEUR_DISABLE_OPERATOR_STAGE_APPROVAL_HOOK, SOLEUR_DISABLE_DESTRUCTIVE_GUARD, SOLEUR_DISABLE_REVIEW_SEAT_GUARD; ADR-339). Hosted Bash asks separately, not through that hook, before common forms of a default-branch force-push or delete, terraform destroy and a gh ref or repository delete (a must-ask lane in canUseTool, ADR-284, #9776). Behind the approval-queue flag, eight gated tools instead create and consume a durable single-use approval request in the same branch of canUseTool (ADR-309, #4672). The classification is partial: a census derives every PreToolUse hook from hooks.json (the destructive-command guard, the review-seat guard and the staged-approval hook web-disabled, browser-snapshot-credential-guard deliberately web-active), the Stop hooks are classified separately (stop-hook deferred under #9289), and the SessionStart and PreCompact hooks (welcome-hook, codex-session-start, devin-session-start, compaction-state — registered under both events, version-banner, ext-filter-detect, and bare-root-cwd-guard, the #10392 cross-repo arm) are unclassified with no web override — the latter two carry their own kill switches and bare-root-cwd-guard is context-only. buildAgentEnv decides the env of the hosted Concierge sessions only: the server-side scheduled agents, which spawn claude through spawnClaudeEval with their own per-function buildSpawnEnv allowlists, never receive these overrides, so the destructive-command guard is active there and an ask blocks (ADR-093 amendments 2026-09-30 and 2026-10-07; ADR-277; #9289). Since #12824 the plugin-loading ones (loadPlugin: true) load the deployed read-only plugin root (`--plugin-dir <getPluginPath()>`, inserted by the substrate and checked not-writable at spawn), never their own clone's plugins/soleur (ADR-093 amendment 2026-11-17; ADR-033 amendment 2026-11-17). Since #13311 (ADR-337 Stage 3, dark-launched behind Flagsmith flag `kb-semantic-search`, default OFF), `/api/kb/search` and `command_center` Concierge sessions (`mcp__soleur_platform__kb_semantic_search`) optionally invoke the hosted in-process 4-file mirror (`apps/web-platform/lib/kb-semantic/`) against build-time baked SHA256-verified ONNX weights in `/usr/local/share/soleur/models/` (zero runtime egress; unconditional Art. 17 prune on workspace/session sync; reap abort + SIGTERM dispose; debounced Sentry static-code warnings). Since #14052 (ADR-347), `sandbox-hook.ts` and `permission-callback.ts` (non-support personas only) allow strictly read-only file tools (`Read`/`Glob`/`Grep`/`LS`/`NotebookRead`) on absolute `realpathSync`-contained paths under `/usr/local/share/soleur/providers/` (build-time baked SHA256-verified markdown-only provider skill packs under the ADR-347 SPDX license allowlist; zero runtime egress; never passed to SDK `plugins:[]`)."
+"txt": "REST endpoints for auth, sessions, and agent control. Registers in-process Agent-SDK options.hooks (sandbox, subagent-audit, phase-surface, tool-attempt-telemetry, context-queries, and a flag-gated PostToolUse(WebFetch) untrusted-content annotator and optional output rewriter that only runs with web egress, and a flag-gated PostToolUse(Bash) gh-output framing note, annotate-only, registered under the same web-egress and classify-flag predicate, and a PostToolUse(Read) chat-attachment framing note under that same predicate, also annotate-only, #11076, ADR-287 #4671; the gh-output note also runs on PostToolUseFailure(Bash), and the same flag labels long-PDF text in prompts and board write results as data, with or without web egress, #10194; and an additive PostToolUse(Bash) and PostToolUseFailure(Bash) egress-chain cause notice, registered only when a broker chain was attempted, which tells the agent once why the chain ended, #11637 PR-3b2) on web agent sessions — settingSources:[] isolates these from the CLI .claude/ shell Hook Engine (ADR-070 #5772, #5843; ADR-086 #6046), but it does not exclude the platform-deployed plugin's hooks.json command hooks, which do execute in web sessions — the operator-CLI unkept-promise Stop hook, the staged-operator-script approval hook, the destructive-command guard and the review-seat guard each self-disable via a SOLEUR_DISABLE_* variable set by buildAgentEnv (SOLEUR_DISABLE_UNKEPT_PROMISE_HOOK, SOLEUR_DISABLE_OPERATOR_STAGE_APPROVAL_HOOK, SOLEUR_DISABLE_DESTRUCTIVE_GUARD, SOLEUR_DISABLE_REVIEW_SEAT_GUARD; ADR-339). Hosted Bash asks separately, not through that hook, before common forms of a default-branch force-push or delete, terraform destroy and a gh ref or repository delete (a must-ask lane in canUseTool, ADR-284, #9776). Behind the approval-queue flag, eight gated tools instead create and consume a durable single-use approval request in the same branch of canUseTool (ADR-309, #4672). The classification is partial: a census derives every PreToolUse hook from hooks.json (the destructive-command guard, the review-seat guard and the staged-approval hook web-disabled, browser-snapshot-credential-guard deliberately web-active), the Stop hooks are classified separately (stop-hook deferred under #9289), and the SessionStart and PreCompact hooks (welcome-hook, codex-session-start, devin-session-start, compaction-state — registered under both events, version-banner, ext-filter-detect, and bare-root-cwd-guard, the #10392 cross-repo arm) are unclassified with no web override — the latter two carry their own kill switches and bare-root-cwd-guard is context-only. buildAgentEnv decides the env of the hosted Concierge sessions only: the server-side scheduled agents, which spawn claude through spawnClaudeEval with their own per-function buildSpawnEnv allowlists, never receive these overrides, so the destructive-command guard is active there and an ask blocks (ADR-093 amendments 2026-09-30 and 2026-10-07; ADR-277; #9289). Since #12824 the plugin-loading ones (loadPlugin: true) load the deployed read-only plugin root (`--plugin-dir <getPluginPath()>`, inserted by the substrate and checked not-writable at spawn), never their own clone's plugins/soleur (ADR-093 amendment 2026-11-17; ADR-033 amendment 2026-11-17). Since #13311 (ADR-337 Stage 3, dark-launched behind Flagsmith flag `kb-semantic-search`, default OFF), `/api/kb/search` and `command_center` Concierge sessions (`mcp__soleur_platform__kb_semantic_search`) optionally invoke the hosted in-process 4-file mirror (`apps/web-platform/lib/kb-semantic/`) against build-time baked SHA256-verified ONNX weights in `/usr/local/share/soleur/models/` (zero runtime egress; unconditional Art. 17 prune on workspace/session sync; reap abort + SIGTERM dispose; debounced Sentry static-code warnings). Since #14052 (ADR-347), `sandbox-hook.ts` and `permission-callback.ts` (non-support personas only) allow strictly read-only file tools (`Read`/`Glob`/`Grep`/`LS`/`NotebookRead`) on absolute `realpathSync`-contained paths under `/usr/local/share/soleur/providers/` (build-time baked SHA256-verified markdown-only provider skill packs under the ADR-347 SPDX license allowlist; zero runtime egress; never passed to SDK `plugins:[]`)."
 },
 "tags": [],
 "notation": "Container",
