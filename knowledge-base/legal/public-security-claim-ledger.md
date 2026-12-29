@@ -1,6 +1,6 @@
 # Public security claim ledger
 
-> Internal working ledger. Not a statement by Jikigai about product security, not a warranty, not a published security claim. A status here gates what may be said elsewhere; it is not a representation to anyone. Validity: only as of origin/main commit f05eaab78faec600bb8a2c763891bf79a34d748b (pinned 2026-11-03); every evidence token must be re-resolved before any reliance. The repository is public, so this file is readable by anyone; it is a claimability register, not a publication. Do not rely on this file to decide what data to place in a workspace: no row describes what the service does for a user in production, and the authoritative terms are the published legal documents.
+> Internal working ledger. Not a statement by Jikigai about product security, not a warranty, not a published security claim. A status here gates what may be said elsewhere; it is not a representation to anyone. Validity: only as of origin/main commit f05eaab78faec600bb8a2c763891bf79a34d748b (pinned 2026-11-03), except row I7, which was rewritten on 2026-12-29 and whose repository paths were resolved at origin/main commit 31f3b304600ec3bf42c59f5b04fff0558075f162; every evidence token must be re-resolved before any reliance. The repository is public, so this file is readable by anyone; it is a claimability register, not a publication. Do not rely on this file to decide what data to place in a workspace: no row describes what the service does for a user in production, and the authoritative terms are the published legal documents.
 
 Scope: three claim topics, namely isolation (prefix `I`), egress (prefix `E`) and human approval (prefix `A`). Row IDs may carry a letter suffix (E1a, E1b). A row is a topic descriptor and the control that would measure it, never a sentence meant for any public surface.
 
@@ -49,7 +49,7 @@ Every row below is flag `yes`: no public statement is authorised by this ledger.
 
 ## Part 1B. Not yet claimable
 
-Every row below is `dark`, `not-shipped` or `advisory`. None is claimable. Flag-state reads were taken on 2026-11-03 by the read-only flag list; an upward flip needs a cited measurement artifact, not a flag read.
+Every row below is `dark`, `not-shipped` or `advisory`. None is claimable. Flag-state reads were taken on 2026-11-03 by the read-only flag list, unless a row gives another date; an upward flip needs a cited measurement artifact, not a flag read.
 
 | ID | Topic | Control that would measure it | Status | Evidence | Do not claim |
 |---|---|---|---|---|---|
