@@ -9,7 +9,7 @@
 
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -597,17 +597,49 @@ describe("PROXY_TLS_CA_ACCEPT_ALSO overlap, startup expiry, and live TLS 1.3 3-s
       ],
       { stdio: "ignore" },
     );
-    // Synthesized expired leaf cert using openssl ca-free -not_before/-not_after (OpenSSL 3.2+) or fallback
+    // Synthesized expired leaf cert via `openssl ca -selfsign -startdate/-enddate` (portable across OpenSSL 3.0.13 on Ubuntu 24.04 and 3.2+ locally; `openssl req -not_before/-not_after` requires OpenSSL 3.2+)
+    const expDir = join(dir, "exp-ca");
+    mkdirSync(expDir);
+    writeFileSync(join(expDir, "idx"), "", "utf8");
+    writeFileSync(join(expDir, "serial"), "01\n", "utf8");
+    writeFileSync(
+      join(expDir, "ca.cnf"),
+      [
+        "[ca]",
+        "default_ca=c",
+        "[c]",
+        "database=idx",
+        "serial=serial",
+        "new_certs_dir=.",
+        "default_md=sha256",
+        "policy=p",
+        "unique_subject=no",
+        "[p]",
+        "commonName=supplied",
+        "[ext]",
+        "basicConstraints=critical,CA:FALSE",
+        "subjectAltName=IP:127.0.0.1,DNS:localhost",
+      ].join("\n") + "\n",
+      "utf8",
+    );
     execFileSync(
       "openssl",
       [
-        "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
-        "-keyout", join(dir, "exp.key"), "-out", join(dir, "exp.crt"),
-        "-not_before", "20200101000000Z", "-not_after", "20200102000000Z",
+        "req", "-new", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
+        "-keyout", join(dir, "exp.key"), "-out", join(expDir, "exp.csr"),
         "-subj", "/CN=proxy-rot-expired",
-        "-addext", "basicConstraints=critical,CA:FALSE",
       ],
       { stdio: "ignore" },
+    );
+    execFileSync(
+      "openssl",
+      [
+        "ca", "-batch", "-selfsign", "-config", "ca.cnf",
+        "-keyfile", join(dir, "exp.key"), "-in", "exp.csr", "-out", join(dir, "exp.crt"),
+        "-startdate", "20200101000000Z", "-enddate", "20200102000000Z",
+        "-extensions", "ext", "-notext",
+      ],
+      { cwd: expDir, stdio: "ignore" },
     );
     // v3 cert with NO basicConstraints and keyUsage=keyCertSign (x509.ca===false yet issues leaves)
     writeFileSync(join(dir, "kcs.ext"), "keyUsage=keyCertSign\nsubjectAltName=IP:127.0.0.1\n", "utf8");
