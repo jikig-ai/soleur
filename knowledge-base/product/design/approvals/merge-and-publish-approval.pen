@@ -1689,7 +1689,7 @@
             {
               "type": "frame",
               "id": "eMMo6",
-              "name": "Note: 6 · Members",
+              "name": "Note: 6 · One member only",
               "width": "fill_container",
               "fill": "$surface1",
               "cornerRadius": 8,
@@ -1702,11 +1702,11 @@
                 {
                   "type": "text",
                   "id": "P3dM3",
-                  "name": "6 · Members",
+                  "name": "6 · One member only",
                   "fill": "$gold-text",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "6 · Members",
+                  "content": "6 · One member only",
                   "lineHeight": 1.5,
                   "fontFamily": "Inter",
                   "fontSize": 13,
@@ -1715,11 +1715,11 @@
                 {
                   "type": "text",
                   "id": "LC88T",
-                  "name": "Only an Owner sees Approve merge. Members see th",
+                  "name": "Merging from a conversation works only in a work",
                   "fill": "$text2",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "Only an Owner sees Approve merge. Members see the existing waiting card. If someone else asked, the card names them: 'Requested by maya@example.com'.",
+                  "content": "Merging from a conversation works only in a workspace with one member, the Owner. So the card always says 'Requested by you'.",
                   "lineHeight": 1.5,
                   "fontFamily": "Inter",
                   "fontSize": 12,
@@ -3085,7 +3085,7 @@
       "name": "02 Merge card - variants and decided states",
       "clip": true,
       "width": 1840,
-      "height": 2406,
+      "height": 2631,
       "fill": "$bg",
       "children": [
         {
@@ -3172,11 +3172,11 @@
                             {
                               "type": "text",
                               "id": "LCTmA",
-                              "name": "02A · NO CHECK RUNS FOUND, CAN STILL BE APPROVED",
+                              "name": "02A · NO AUTOMATIC TESTS FOUND, CAN STILL BE APP",
                               "fill": "$muted",
                               "textGrowth": "fixed-width",
                               "width": "fill_container",
-                              "content": "02A · NO CHECK RUNS FOUND, CAN STILL BE APPROVED",
+                              "content": "02A · NO AUTOMATIC TESTS FOUND, CAN STILL BE APPROVED",
                               "lineHeight": 1.5,
                               "fontFamily": "Inter",
                               "fontSize": 11,
@@ -3500,11 +3500,11 @@
                                         {
                                           "type": "text",
                                           "id": "tSUDj",
-                                          "name": "Soleur found no check runs",
+                                          "name": "Soleur found no automatic tests for this version",
                                           "fill": "$amber-fg",
                                           "textGrowth": "fixed-width",
                                           "width": "fill_container",
-                                          "content": "Soleur found no check runs",
+                                          "content": "Soleur found no automatic tests for this version",
                                           "lineHeight": 1.5,
                                           "fontFamily": "Inter",
                                           "fontSize": 14,
@@ -3529,11 +3529,11 @@
                                         {
                                           "type": "text",
                                           "id": "nq86Z",
-                                          "name": "Check runs are automatic tests that GitHub can r",
+                                          "name": "GitHub can run automatic tests before a merge. S",
                                           "fill": "$text",
                                           "textGrowth": "fixed-width",
                                           "width": "fill_container",
-                                          "content": "Check runs are automatic tests that GitHub can run before a merge. Some results may be hidden from Soleur. You can still approve it. Open the preview first, or ask your agent how it tested the change.",
+                                          "content": "GitHub can run automatic tests before a merge. Some results may be hidden from Soleur. You can still approve it. Open the preview first, or ask your agent how it tested the change.",
                                           "lineHeight": 1.5,
                                           "fontFamily": "Inter",
                                           "fontSize": 14,
@@ -3949,11 +3949,11 @@
                     {
                       "type": "text",
                       "id": "z2Uz6o",
-                      "name": "02E intro",
+                      "name": "Soleur reads the pull request on GitHub before i",
                       "fill": "$text2",
                       "textGrowth": "fixed-width",
                       "width": "fill_container",
-                      "content": "Soleur reads the pull request on GitHub before it makes a card. In these six cases it shows no card. Each message says that nothing was merged, and gives a link and one next step.",
+                      "content": "Soleur reads the pull request on GitHub before it makes a card. In these cases it shows no card. Each message says that nothing was merged, and gives a link and one next step.",
                       "lineHeight": 1.5,
                       "fontFamily": "Inter",
                       "fontSize": 14,
@@ -4318,11 +4318,11 @@
                             {
                               "type": "text",
                               "id": "NLpZG",
-                              "name": "Label",
+                              "name": "02E3 · GITHUB NEEDS THE OWNER'S REVIEW: A NORMAL",
                               "fill": "$muted",
                               "textGrowth": "fixed-width",
                               "width": "fill_container",
-                              "content": "02E3 · GITHUB NEEDS THE OWNER'S REVIEW",
+                              "content": "02E3 · GITHUB NEEDS THE OWNER'S REVIEW: A NORMAL STEP",
                               "lineHeight": 1.5,
                               "fontFamily": "Inter",
                               "fontSize": 11,
@@ -4401,7 +4401,7 @@
                                           "fill": "$text",
                                           "textGrowth": "fixed-width",
                                           "width": "fill_container",
-                                          "content": "GitHub needs your review before pull request #218 can be merged. Soleur can't give it for you. Nothing was merged.",
+                                          "content": "GitHub needs your review before pull request #218 can be merged. That is a normal step in this repository, and Soleur can't do it for you. Nothing was merged.",
                                           "lineHeight": 1.5,
                                           "fontFamily": "Inter",
                                           "fontSize": 14,
@@ -4410,11 +4410,11 @@
                                         {
                                           "type": "text",
                                           "id": "Q842q",
-                                          "name": "Open the pull request on GitHub and give your re",
+                                          "name": "Give your review on GitHub, then merge it there.",
                                           "fill": "$text",
                                           "textGrowth": "fixed-width",
                                           "width": "fill_container",
-                                          "content": "Open the pull request on GitHub and give your review. You can merge it there.",
+                                          "content": "Give your review on GitHub, then merge it there.",
                                           "lineHeight": 1.5,
                                           "fontFamily": "Inter",
                                           "fontSize": 14,
@@ -4961,6 +4961,347 @@
                                                 {
                                                   "type": "icon",
                                                   "id": "OZuiw",
+                                                  "name": "Icon external-link",
+                                                  "width": 13,
+                                                  "height": 13,
+                                                  "icon": "external-link",
+                                                  "library": "lucide",
+                                                  "fill": "$gold-text"
+                                                }
+                                              ]
+                                            }
+                                          ]
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "CGNUw",
+                      "name": "Messages row 4",
+                      "width": "fill_container",
+                      "gap": 32,
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "vS9z8",
+                          "name": "02E7",
+                          "width": "fill_container",
+                          "layout": "vertical",
+                          "gap": 10,
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "YOIn3",
+                              "name": "02E7 · GITHUB DOES NOT REQUIRE A PULL REQUEST FO",
+                              "fill": "$muted",
+                              "textGrowth": "fixed-width",
+                              "width": "fill_container",
+                              "content": "02E7 · GITHUB DOES NOT REQUIRE A PULL REQUEST FOR MAIN",
+                              "lineHeight": 1.5,
+                              "fontFamily": "Inter",
+                              "fontSize": 11,
+                              "fontWeight": "500",
+                              "letterSpacing": 1.5
+                            },
+                            {
+                              "type": "frame",
+                              "id": "o9dTsF",
+                              "name": "Chat message 02E5",
+                              "width": "fill_container",
+                              "fill": "$bg",
+                              "cornerRadius": 12,
+                              "stroke": "$border",
+                              "strokeWidth": 1,
+                              "layout": "vertical",
+                              "padding": 22,
+                              "children": [
+                                {
+                                  "type": "frame",
+                                  "id": "gXEhP",
+                                  "name": "Agent message",
+                                  "width": "fill_container",
+                                  "gap": 14,
+                                  "children": [
+                                    {
+                                      "type": "frame",
+                                      "id": "sEI2K",
+                                      "name": "Avatar",
+                                      "width": 36,
+                                      "height": 36,
+                                      "cornerRadius": 18,
+                                      "stroke": "$border-strong",
+                                      "strokeWidth": 1.5,
+                                      "justifyContent": "center",
+                                      "alignItems": "center",
+                                      "children": [
+                                        {
+                                          "type": "text",
+                                          "id": "EsrVi",
+                                          "name": "CS",
+                                          "fill": "$gold-text",
+                                          "content": "CS",
+                                          "lineHeight": 1.5,
+                                          "fontFamily": "Inter",
+                                          "fontSize": 11,
+                                          "fontWeight": "600"
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "type": "frame",
+                                      "id": "MnTy9",
+                                      "name": "Agent text",
+                                      "width": "fill_container",
+                                      "layout": "vertical",
+                                      "gap": 2,
+                                      "children": [
+                                        {
+                                          "type": "text",
+                                          "id": "kkF7t",
+                                          "name": "Chief of Staff",
+                                          "fill": "$text2",
+                                          "textGrowth": "fixed-width",
+                                          "width": "fill_container",
+                                          "content": "Chief of Staff",
+                                          "lineHeight": 1.5,
+                                          "fontFamily": "Inter",
+                                          "fontSize": 13,
+                                          "fontWeight": "normal"
+                                        },
+                                        {
+                                          "type": "text",
+                                          "id": "iIBbO",
+                                          "name": "I can't ask you to approve this merge. In jikig-",
+                                          "fill": "$text",
+                                          "textGrowth": "fixed-width",
+                                          "width": "fill_container",
+                                          "content": "I can't ask you to approve this merge. In jikig-ai/soleur-site, GitHub does not require a pull request for changes to main. Nothing was merged.",
+                                          "lineHeight": 1.5,
+                                          "fontFamily": "Inter",
+                                          "fontSize": 14,
+                                          "fontWeight": "normal"
+                                        },
+                                        {
+                                          "type": "text",
+                                          "id": "tVswC",
+                                          "name": "In the repository's rules on GitHub, require a p",
+                                          "fill": "$text",
+                                          "textGrowth": "fixed-width",
+                                          "width": "fill_container",
+                                          "content": "In the repository's rules on GitHub, require a pull request for main. Then ask me again.",
+                                          "lineHeight": 1.5,
+                                          "fontFamily": "Inter",
+                                          "fontSize": 14,
+                                          "fontWeight": "normal"
+                                        },
+                                        {
+                                          "type": "frame",
+                                          "id": "D5AzcI",
+                                          "name": "Link row",
+                                          "width": "fill_container",
+                                          "layout": "vertical",
+                                          "padding": [
+                                            8,
+                                            0,
+                                            0,
+                                            0
+                                          ],
+                                          "children": [
+                                            {
+                                              "type": "frame",
+                                              "id": "e9qBU",
+                                              "name": "Link: Open pull request #57 on GitHub",
+                                              "gap": 6,
+                                              "alignItems": "center",
+                                              "children": [
+                                                {
+                                                  "type": "text",
+                                                  "id": "fo9Pf",
+                                                  "name": "Open the rules of jikig-ai/soleur-site on GitHub",
+                                                  "fill": "$gold-text",
+                                                  "content": "Open the rules of jikig-ai/soleur-site on GitHub",
+                                                  "lineHeight": 1.5,
+                                                  "fontFamily": "Inter",
+                                                  "fontSize": 13,
+                                                  "fontWeight": "500"
+                                                },
+                                                {
+                                                  "type": "icon",
+                                                  "id": "XaI7F",
+                                                  "name": "Icon external-link",
+                                                  "width": 13,
+                                                  "height": 13,
+                                                  "icon": "external-link",
+                                                  "library": "lucide",
+                                                  "fill": "$gold-text"
+                                                }
+                                              ]
+                                            }
+                                          ]
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                }
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "MaOnQ",
+                          "name": "02E8",
+                          "width": "fill_container",
+                          "layout": "vertical",
+                          "gap": 10,
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "g81fEB",
+                              "name": "02E8 · THE BRANCH IS NOT UP TO DATE WITH MAIN",
+                              "fill": "$muted",
+                              "textGrowth": "fixed-width",
+                              "width": "fill_container",
+                              "content": "02E8 · THE BRANCH IS NOT UP TO DATE WITH MAIN",
+                              "lineHeight": 1.5,
+                              "fontFamily": "Inter",
+                              "fontSize": 11,
+                              "fontWeight": "500",
+                              "letterSpacing": 1.5
+                            },
+                            {
+                              "type": "frame",
+                              "id": "r0qUJ",
+                              "name": "Chat message 02E6",
+                              "width": "fill_container",
+                              "fill": "$bg",
+                              "cornerRadius": 12,
+                              "stroke": "$border",
+                              "strokeWidth": 1,
+                              "layout": "vertical",
+                              "padding": 22,
+                              "children": [
+                                {
+                                  "type": "frame",
+                                  "id": "xJFkc",
+                                  "name": "Agent message",
+                                  "width": "fill_container",
+                                  "gap": 14,
+                                  "children": [
+                                    {
+                                      "type": "frame",
+                                      "id": "flgQW",
+                                      "name": "Avatar",
+                                      "width": 36,
+                                      "height": 36,
+                                      "cornerRadius": 18,
+                                      "stroke": "$border-strong",
+                                      "strokeWidth": 1.5,
+                                      "justifyContent": "center",
+                                      "alignItems": "center",
+                                      "children": [
+                                        {
+                                          "type": "text",
+                                          "id": "sl9Ai",
+                                          "name": "CS",
+                                          "fill": "$gold-text",
+                                          "content": "CS",
+                                          "lineHeight": 1.5,
+                                          "fontFamily": "Inter",
+                                          "fontSize": 11,
+                                          "fontWeight": "600"
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "type": "frame",
+                                      "id": "s3ieu",
+                                      "name": "Agent text",
+                                      "width": "fill_container",
+                                      "layout": "vertical",
+                                      "gap": 2,
+                                      "children": [
+                                        {
+                                          "type": "text",
+                                          "id": "AlD8j",
+                                          "name": "Chief of Staff",
+                                          "fill": "$text2",
+                                          "textGrowth": "fixed-width",
+                                          "width": "fill_container",
+                                          "content": "Chief of Staff",
+                                          "lineHeight": 1.5,
+                                          "fontFamily": "Inter",
+                                          "fontSize": 13,
+                                          "fontWeight": "normal"
+                                        },
+                                        {
+                                          "type": "text",
+                                          "id": "yp2sH",
+                                          "name": "Pull request #218 can't be merged yet, because m",
+                                          "fill": "$text",
+                                          "textGrowth": "fixed-width",
+                                          "width": "fill_container",
+                                          "content": "Pull request #218 can't be merged yet, because main has changed since this work began. Nothing was merged.",
+                                          "lineHeight": 1.5,
+                                          "fontFamily": "Inter",
+                                          "fontSize": 14,
+                                          "fontWeight": "normal"
+                                        },
+                                        {
+                                          "type": "text",
+                                          "id": "r45kH5",
+                                          "name": "Ask me to bring the branch up to date. I will th",
+                                          "fill": "$text",
+                                          "textGrowth": "fixed-width",
+                                          "width": "fill_container",
+                                          "content": "Ask me to bring the branch up to date. I will then ask for your approval of the new version.",
+                                          "lineHeight": 1.5,
+                                          "fontFamily": "Inter",
+                                          "fontSize": 14,
+                                          "fontWeight": "normal"
+                                        },
+                                        {
+                                          "type": "frame",
+                                          "id": "d3Lbt",
+                                          "name": "Link row",
+                                          "width": "fill_container",
+                                          "layout": "vertical",
+                                          "padding": [
+                                            8,
+                                            0,
+                                            0,
+                                            0
+                                          ],
+                                          "children": [
+                                            {
+                                              "type": "frame",
+                                              "id": "tKRbF",
+                                              "name": "Link: Open pull request #57 on GitHub",
+                                              "gap": 6,
+                                              "alignItems": "center",
+                                              "children": [
+                                                {
+                                                  "type": "text",
+                                                  "id": "DiejF",
+                                                  "name": "Open pull request #218 on GitHub",
+                                                  "fill": "$gold-text",
+                                                  "content": "Open pull request #218 on GitHub",
+                                                  "lineHeight": 1.5,
+                                                  "fontFamily": "Inter",
+                                                  "fontSize": 13,
+                                                  "fontWeight": "500"
+                                                },
+                                                {
+                                                  "type": "icon",
+                                                  "id": "E6NMe",
                                                   "name": "Icon external-link",
                                                   "width": 13,
                                                   "height": 13,
@@ -5866,11 +6207,11 @@
                                     {
                                       "type": "text",
                                       "id": "ngfHr",
-                                      "name": "You approved it, but GitHub refused the merge: t",
+                                      "name": "You approved it, but GitHub did not merge it. Th",
                                       "fill": "$text",
                                       "textGrowth": "fixed-width",
                                       "width": "fill_container",
-                                      "content": "You approved it, but GitHub refused the merge: this change conflicts with other work already in main. Your approval can't be used again. Ask your agent to fix the conflict. It will ask you again with the new version.",
+                                      "content": "You approved it, but GitHub did not merge it. The branch may not be up to date with main. Your approval can't be used again. Ask your agent to bring the branch up to date. It will ask you again with the new version.",
                                       "lineHeight": 1.5,
                                       "fontFamily": "Inter",
                                       "fontSize": 14,
@@ -6331,11 +6672,11 @@
                                 {
                                   "type": "text",
                                   "id": "sa1hG",
-                                  "name": "Soleur can't tell whether this was merged",
+                                  "name": "Soleur can't tell yet whether this was merged",
                                   "fill": "$text",
                                   "textGrowth": "fixed-width",
                                   "width": "fill_container",
-                                  "content": "Soleur can't tell whether this was merged",
+                                  "content": "Soleur can't tell yet whether this was merged",
                                   "lineHeight": 1.35,
                                   "fontFamily": "Inter",
                                   "fontSize": 19,
@@ -6484,7 +6825,7 @@
                                       "fill": "$text",
                                       "textGrowth": "fixed-width",
                                       "width": "fill_container",
-                                      "content": "The merge started, but GitHub gave no clear answer. Soleur looked again and still can't tell. It will not try the merge again by itself. Look at the pull request before you ask again.",
+                                      "content": "The merge started, but GitHub gave no clear answer. Soleur will look again later, but it will not try the merge again by itself. Look at the pull request before you ask again.",
                                       "lineHeight": 1.5,
                                       "fontFamily": "Inter",
                                       "fontSize": 14,
@@ -6862,11 +7203,11 @@
                 {
                   "type": "text",
                   "id": "udLhM",
-                  "name": "1 · No check runs is not a pass",
+                  "name": "1 · No tests is not a pass",
                   "fill": "$gold-text",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "1 · No check runs is not a pass",
+                  "content": "1 · No tests is not a pass",
                   "lineHeight": 1.5,
                   "fontFamily": "Inter",
                   "fontSize": 13,
@@ -6879,7 +7220,7 @@
                   "fill": "$text2",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "Amber, never green. The card waits until 120 seconds after the version reached GitHub. Approve stays, because a small repository may have no checks at all.",
+                  "content": "Amber, never green. The card waits until 120 seconds after the last push or the last update of the pull request. Approve stays, because a small repository may have no tests at all.",
                   "lineHeight": 1.5,
                   "fontFamily": "Inter",
                   "fontSize": 12,
@@ -7043,7 +7384,7 @@
                   "fill": "$text2",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "'Merged' needs GitHub's answer. 'Waiting', 'Not merged' and 'can't tell' are separate states. 02F and 02J are neutral, not green.",
+                  "content": "'Merged' needs GitHub's answer. 'Waiting', 'Not merged' and 'can't tell yet' are separate states. 02F and 02J are neutral, not green.",
                   "lineHeight": 1.5,
                   "fontFamily": "Inter",
                   "fontSize": 12,
@@ -7091,6 +7432,47 @@
                   "fontWeight": "normal"
                 }
               ]
+            },
+            {
+              "type": "frame",
+              "id": "oRJeM",
+              "name": "Note: 7 · 02E7 when Soleur can't read the rules",
+              "width": "fill_container",
+              "fill": "$surface1",
+              "cornerRadius": 8,
+              "stroke": "$border",
+              "strokeWidth": 1,
+              "layout": "vertical",
+              "gap": 5,
+              "padding": 14,
+              "children": [
+                {
+                  "type": "text",
+                  "id": "vJcx6",
+                  "name": "7 · 02E7 when Soleur can't read the rules",
+                  "fill": "$gold-text",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "7 · 02E7 when Soleur can't read the rules",
+                  "lineHeight": 1.5,
+                  "fontFamily": "Inter",
+                  "fontSize": 13,
+                  "fontWeight": "600"
+                },
+                {
+                  "type": "text",
+                  "id": "TCTyG",
+                  "name": "The second sentence is then: 'Soleur can't read ",
+                  "fill": "$text2",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "The second sentence is then: 'Soleur can't read whether GitHub requires a pull request for changes to main.' The next step is then: 'Open the pull request on GitHub and merge it there.'",
+                  "lineHeight": 1.5,
+                  "fontFamily": "Inter",
+                  "fontSize": 12,
+                  "fontWeight": "normal"
+                }
+              ]
             }
           ]
         }
@@ -7104,7 +7486,7 @@
       "name": "03 Publishing card - public repository, pending (chat)",
       "clip": true,
       "width": 1440,
-      "height": 1235,
+      "height": 1206,
       "fill": "$bg",
       "children": [
         {
@@ -7374,11 +7756,11 @@
                     {
                       "type": "text",
                       "id": "s82DW9",
-                      "name": "Let this conversation publish to its own branch ",
+                      "name": "Let this conversation send work to its own branc",
                       "fill": "$text",
                       "textGrowth": "fixed-width",
                       "width": "fill_container",
-                      "content": "Let this conversation publish to its own branch in this public repository",
+                      "content": "Let this conversation send work to its own branch in a public GitHub repository",
                       "lineHeight": 1.35,
                       "fontFamily": "Inter",
                       "fontSize": 19,
@@ -7391,115 +7773,11 @@
                       "fill": "$text2",
                       "textGrowth": "fixed-width",
                       "width": "fill_container",
-                      "content": "If you approve, your agent can send its work to GitHub (a push) without asking each time. You will not see each push before it goes out. Your agent still needs your approval to merge.",
+                      "content": "If you approve, your agent can send its work to GitHub (a push) without asking each time. This does not merge anything. This covers one branch and one pull request. A later pull request asks again.",
                       "lineHeight": 1.5,
                       "fontFamily": "Inter",
                       "fontSize": 14,
                       "fontWeight": "normal"
-                    },
-                    {
-                      "type": "frame",
-                      "id": "kTZff",
-                      "name": "Warning: Anyone can read what is pushed",
-                      "width": "fill_container",
-                      "fill": "$red-bg",
-                      "cornerRadius": 8,
-                      "stroke": "$red-bd",
-                      "strokeWidth": 1,
-                      "layout": "vertical",
-                      "gap": 4,
-                      "padding": [
-                        12,
-                        14
-                      ],
-                      "children": [
-                        {
-                          "type": "frame",
-                          "id": "Bb8cY",
-                          "name": "Warning title",
-                          "width": "fill_container",
-                          "gap": 8,
-                          "children": [
-                            {
-                              "type": "frame",
-                              "id": "AfCuY",
-                              "name": "Icon box",
-                              "width": 16,
-                              "padding": [
-                                3,
-                                0
-                              ],
-                              "children": [
-                                {
-                                  "type": "icon",
-                                  "id": "g8tHi",
-                                  "name": "Icon triangle-alert",
-                                  "width": 16,
-                                  "height": 16,
-                                  "icon": "triangle-alert",
-                                  "library": "lucide",
-                                  "fill": "$red-fg"
-                                }
-                              ]
-                            },
-                            {
-                              "type": "text",
-                              "id": "ZOmvz",
-                              "name": "Anyone can read what is pushed",
-                              "fill": "$red-fg",
-                              "textGrowth": "fixed-width",
-                              "width": "fill_container",
-                              "content": "Anyone can read what is pushed",
-                              "lineHeight": 1.5,
-                              "fontFamily": "Inter",
-                              "fontSize": 14,
-                              "fontWeight": "600"
-                            }
-                          ]
-                        },
-                        {
-                          "type": "frame",
-                          "id": "iZNRW",
-                          "name": "Warning body",
-                          "width": "fill_container",
-                          "layout": "vertical",
-                          "gap": 4,
-                          "padding": [
-                            0,
-                            0,
-                            0,
-                            24
-                          ],
-                          "children": [
-                            {
-                              "type": "text",
-                              "id": "gR2r6",
-                              "name": "This repository is public. People can read and c",
-                              "fill": "$text",
-                              "textGrowth": "fixed-width",
-                              "width": "fill_container",
-                              "content": "This repository is public. People can read and copy a push right away. Deleting it later does not reliably take it back. Commit messages (the notes saved with each change), file names, and the pull request's title and description are public too.",
-                              "lineHeight": 1.5,
-                              "fontFamily": "Inter",
-                              "fontSize": 14,
-                              "fontWeight": "normal"
-                            },
-                            {
-                              "type": "text",
-                              "id": "XEuS1",
-                              "name": "Do not approve if this work may contain customer data.",
-                              "fill": "$text",
-                              "textGrowth": "fixed-width",
-                              "width": "fill_container",
-                              "content": "Do not approve if this work may contain customer data.",
-                              "lineHeight": 1.5,
-                              "fontFamily": "Inter",
-                              "fontSize": 14,
-                              "fontWeight": "600"
-                            }
-                          ]
-                        }
-                      ]
                     },
                     {
                       "type": "frame",
@@ -7745,6 +8023,19 @@
                                       ]
                                     }
                                   ]
+                                },
+                                {
+                                  "type": "text",
+                                  "id": "JX4jr",
+                                  "name": "This repository is public. People can read and c",
+                                  "fill": "$text2",
+                                  "textGrowth": "fixed-width",
+                                  "width": "fill_container",
+                                  "content": "This repository is public. People can read and copy a push right away. Deleting it later does not reliably take it back.",
+                                  "lineHeight": 1.5,
+                                  "fontFamily": "Inter",
+                                  "fontSize": 12,
+                                  "fontWeight": "normal"
                                 }
                               ]
                             }
@@ -7946,11 +8237,11 @@
                                 {
                                   "type": "text",
                                   "id": "b1RHK",
-                                  "name": "After 7 days or 100 pushes, whichever comes firs",
+                                  "name": "After 7 days.",
                                   "fill": "$text",
                                   "textGrowth": "fixed-width",
                                   "width": "fill_container",
-                                  "content": "After 7 days or 100 pushes, whichever comes first.",
+                                  "content": "After 7 days.",
                                   "lineHeight": 1.5,
                                   "fontFamily": "Inter",
                                   "fontSize": 14,
@@ -8067,6 +8358,68 @@
                     },
                     {
                       "type": "frame",
+                      "id": "kTZff",
+                      "name": "Warning: Anyone can read what is pushed",
+                      "width": "fill_container",
+                      "fill": "$red-bg",
+                      "cornerRadius": 8,
+                      "stroke": "$red-bd",
+                      "strokeWidth": 1,
+                      "layout": "vertical",
+                      "gap": 4,
+                      "padding": [
+                        12,
+                        14
+                      ],
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "Bb8cY",
+                          "name": "Warning title",
+                          "width": "fill_container",
+                          "gap": 8,
+                          "children": [
+                            {
+                              "type": "frame",
+                              "id": "AfCuY",
+                              "name": "Icon box",
+                              "width": 16,
+                              "padding": [
+                                3,
+                                0
+                              ],
+                              "children": [
+                                {
+                                  "type": "icon",
+                                  "id": "g8tHi",
+                                  "name": "Icon triangle-alert",
+                                  "width": 16,
+                                  "height": 16,
+                                  "icon": "triangle-alert",
+                                  "library": "lucide",
+                                  "fill": "$red-fg"
+                                }
+                              ]
+                            },
+                            {
+                              "type": "text",
+                              "id": "ZOmvz",
+                              "name": "Anyone can read what is pushed, including commit",
+                              "fill": "$text",
+                              "textGrowth": "fixed-width",
+                              "width": "fill_container",
+                              "content": "Anyone can read what is pushed, including commit messages, file names, and the pull request's title and description. You will not see each push before it goes out. Do not approve if this work may contain customer data.",
+                              "lineHeight": 1.5,
+                              "fontFamily": "Inter",
+                              "fontSize": 14,
+                              "fontWeight": "500"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
                       "id": "p2i6N4",
                       "name": "Card footer",
                       "width": "fill_container",
@@ -8127,9 +8480,9 @@
                                 {
                                   "type": "text",
                                   "id": "Pq4lc",
-                                  "name": "Approve publishing",
+                                  "name": "Allow pushes",
                                   "fill": "$on-accent",
-                                  "content": "Approve publishing",
+                                  "content": "Allow pushes",
                                   "lineHeight": 1.5,
                                   "fontFamily": "Inter",
                                   "fontSize": 14,
@@ -8219,11 +8572,11 @@
                 {
                   "type": "text",
                   "id": "nnxCL",
-                  "name": "Red: anyone can read it. Amber: code can run wit",
+                  "name": "Red: anyone can read it, directly above the butt",
                   "fill": "$text2",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "Red: anyone can read it. Amber: code can run with secrets. Separate blocks, as on the existing vend card.",
+                  "content": "Red: anyone can read it, directly above the button. Amber: code can run with secrets. Separate blocks, as on the existing vend card.",
                   "lineHeight": 1.5,
                   "fontFamily": "Inter",
                   "fontSize": 12,
@@ -8264,7 +8617,7 @@
                   "fill": "$text2",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "Lists only the workflows that can use a secret. A new card is needed if that list gains a workflow, trigger, secret, permission or self-hosted runner, or if GitHub lists a new environment.",
+                  "content": "Lists only the workflows that can use a secret. A new card is needed if that list gains a workflow, trigger, secret, permission or self-hosted runner.",
                   "lineHeight": 1.5,
                   "fontFamily": "Inter",
                   "fontSize": 12,
@@ -8383,11 +8736,11 @@
                 {
                   "type": "text",
                   "id": "HEB96",
-                  "name": "If Soleur can't read whether the repository is p",
+                  "name": "Directly below the title the card then says: 'So",
                   "fill": "$text2",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "If Soleur can't read whether the repository is public, that card says: 'Soleur could not tell whether this repository is public. Treat it as public.' Its title and chip do not call the repository public.",
+                  "content": "Directly below the title the card then says: 'Soleur could not tell whether this repository is public. Treat it as public.' The title is the one from 04, there is no Public chip, and the red block stays.",
                   "lineHeight": 1.5,
                   "fontFamily": "Inter",
                   "fontSize": 12,
@@ -8411,11 +8764,11 @@
                 {
                   "type": "text",
                   "id": "QQroq",
-                  "name": "6 · Limits are starting values",
+                  "name": "6 · 7 days is a starting value",
                   "fill": "$gold-text",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "6 · Limits are starting values",
+                  "content": "6 · 7 days is a starting value",
                   "lineHeight": 1.5,
                   "fontFamily": "Inter",
                   "fontSize": 13,
@@ -8424,11 +8777,11 @@
                 {
                   "type": "text",
                   "id": "A036Jj",
-                  "name": "7 days and 100 pushes come from the spec and are",
+                  "name": "The limit of 7 days is not measured yet. There i",
                   "fill": "$text2",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "7 days and 100 pushes come from the spec and are not measured yet.",
+                  "content": "The limit of 7 days is not measured yet. There is no limit on the number of pushes.",
                   "lineHeight": 1.5,
                   "fontFamily": "Inter",
                   "fontSize": 12,
@@ -8439,7 +8792,7 @@
             {
               "type": "frame",
               "id": "v3JAx",
-              "name": "Note: 7 · Who asked",
+              "name": "Note: 7 · One member only",
               "width": "fill_container",
               "fill": "$surface1",
               "cornerRadius": 8,
@@ -8452,11 +8805,11 @@
                 {
                   "type": "text",
                   "id": "FVKpK",
-                  "name": "7 · Who asked",
+                  "name": "7 · One member only",
                   "fill": "$gold-text",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "7 · Who asked",
+                  "content": "7 · One member only",
                   "lineHeight": 1.5,
                   "fontFamily": "Inter",
                   "fontSize": 13,
@@ -8465,11 +8818,11 @@
                 {
                   "type": "text",
                   "id": "Nhlzt",
-                  "name": "If someone other than the Owner asked, the card ",
+                  "name": "Pushing without a card each time works only in a",
                   "fill": "$text2",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "If someone other than the Owner asked, the card names them: 'Requested by maya@example.com'. 04 and 04B do the same.",
+                  "content": "Pushing without a card each time works only in a workspace with one member, the Owner. So the card always says 'Requested by you'.",
                   "lineHeight": 1.5,
                   "fontFamily": "Inter",
                   "fontSize": 12,
@@ -8649,11 +9002,11 @@
                 {
                   "type": "text",
                   "id": "dBDYE",
-                  "name": "Let this conversation publish to its own branch ",
+                  "name": "Let this conversation send work to its own branc",
                   "fill": "$text",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "Let this conversation publish to its own branch in this public repository",
+                  "content": "Let this conversation send work to its own branch in a public GitHub repository",
                   "lineHeight": 1.35,
                   "fontFamily": "Inter",
                   "fontSize": 19,
@@ -8666,115 +9019,11 @@
                   "fill": "$text2",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "If you approve, your agent can send its work to GitHub (a push) without asking each time. You will not see each push before it goes out. Your agent still needs your approval to merge.",
+                  "content": "If you approve, your agent can send its work to GitHub (a push) without asking each time. This does not merge anything. This covers one branch and one pull request. A later pull request asks again.",
                   "lineHeight": 1.5,
                   "fontFamily": "Inter",
                   "fontSize": 14,
                   "fontWeight": "normal"
-                },
-                {
-                  "type": "frame",
-                  "id": "UV4Ov",
-                  "name": "Warning: Anyone can read what is pushed",
-                  "width": "fill_container",
-                  "fill": "$red-bg",
-                  "cornerRadius": 8,
-                  "stroke": "$red-bd",
-                  "strokeWidth": 1,
-                  "layout": "vertical",
-                  "gap": 4,
-                  "padding": [
-                    12,
-                    14
-                  ],
-                  "children": [
-                    {
-                      "type": "frame",
-                      "id": "akAkP",
-                      "name": "Warning title",
-                      "width": "fill_container",
-                      "gap": 8,
-                      "children": [
-                        {
-                          "type": "frame",
-                          "id": "Jl15l",
-                          "name": "Icon box",
-                          "width": 16,
-                          "padding": [
-                            3,
-                            0
-                          ],
-                          "children": [
-                            {
-                              "type": "icon",
-                              "id": "hTg5d",
-                              "name": "Icon triangle-alert",
-                              "width": 16,
-                              "height": 16,
-                              "icon": "triangle-alert",
-                              "library": "lucide",
-                              "fill": "$red-fg"
-                            }
-                          ]
-                        },
-                        {
-                          "type": "text",
-                          "id": "WNhAl",
-                          "name": "Anyone can read what is pushed",
-                          "fill": "$red-fg",
-                          "textGrowth": "fixed-width",
-                          "width": "fill_container",
-                          "content": "Anyone can read what is pushed",
-                          "lineHeight": 1.5,
-                          "fontFamily": "Inter",
-                          "fontSize": 14,
-                          "fontWeight": "600"
-                        }
-                      ]
-                    },
-                    {
-                      "type": "frame",
-                      "id": "MfW8L",
-                      "name": "Warning body",
-                      "width": "fill_container",
-                      "layout": "vertical",
-                      "gap": 4,
-                      "padding": [
-                        0,
-                        0,
-                        0,
-                        24
-                      ],
-                      "children": [
-                        {
-                          "type": "text",
-                          "id": "EMpBv",
-                          "name": "This repository is public. People can read and c",
-                          "fill": "$text",
-                          "textGrowth": "fixed-width",
-                          "width": "fill_container",
-                          "content": "This repository is public. People can read and copy a push right away. Deleting it later does not reliably take it back. Commit messages (the notes saved with each change), file names, and the pull request's title and description are public too.",
-                          "lineHeight": 1.5,
-                          "fontFamily": "Inter",
-                          "fontSize": 14,
-                          "fontWeight": "normal"
-                        },
-                        {
-                          "type": "text",
-                          "id": "flt7u",
-                          "name": "Do not approve if this work may contain customer data.",
-                          "fill": "$text",
-                          "textGrowth": "fixed-width",
-                          "width": "fill_container",
-                          "content": "Do not approve if this work may contain customer data.",
-                          "lineHeight": 1.5,
-                          "fontFamily": "Inter",
-                          "fontSize": 14,
-                          "fontWeight": "600"
-                        }
-                      ]
-                    }
-                  ]
                 },
                 {
                   "type": "frame",
@@ -9019,6 +9268,19 @@
                                   ]
                                 }
                               ]
+                            },
+                            {
+                              "type": "text",
+                              "id": "djKGY",
+                              "name": "This repository is public. People can read and c",
+                              "fill": "$text2",
+                              "textGrowth": "fixed-width",
+                              "width": "fill_container",
+                              "content": "This repository is public. People can read and copy a push right away. Deleting it later does not reliably take it back.",
+                              "lineHeight": 1.5,
+                              "fontFamily": "Inter",
+                              "fontSize": 12,
+                              "fontWeight": "normal"
                             }
                           ]
                         }
@@ -9224,11 +9486,11 @@
                             {
                               "type": "text",
                               "id": "rTKl6",
-                              "name": "After 7 days or 100 pushes, whichever comes firs",
+                              "name": "After 7 days.",
                               "fill": "$text",
                               "textGrowth": "fixed-width",
                               "width": "fill_container",
-                              "content": "After 7 days or 100 pushes, whichever comes first.",
+                              "content": "After 7 days.",
                               "lineHeight": 1.5,
                               "fontFamily": "Inter",
                               "fontSize": 14,
@@ -9346,6 +9608,68 @@
                 },
                 {
                   "type": "frame",
+                  "id": "UV4Ov",
+                  "name": "Warning: Anyone can read what is pushed",
+                  "width": "fill_container",
+                  "fill": "$red-bg",
+                  "cornerRadius": 8,
+                  "stroke": "$red-bd",
+                  "strokeWidth": 1,
+                  "layout": "vertical",
+                  "gap": 4,
+                  "padding": [
+                    12,
+                    14
+                  ],
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "akAkP",
+                      "name": "Warning title",
+                      "width": "fill_container",
+                      "gap": 8,
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "Jl15l",
+                          "name": "Icon box",
+                          "width": 16,
+                          "padding": [
+                            3,
+                            0
+                          ],
+                          "children": [
+                            {
+                              "type": "icon",
+                              "id": "hTg5d",
+                              "name": "Icon triangle-alert",
+                              "width": 16,
+                              "height": 16,
+                              "icon": "triangle-alert",
+                              "library": "lucide",
+                              "fill": "$red-fg"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "text",
+                          "id": "WNhAl",
+                          "name": "Anyone can read what is pushed, including commit",
+                          "fill": "$text",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "Anyone can read what is pushed, including commit messages, file names, and the pull request's title and description. You will not see each push before it goes out. Do not approve if this work may contain customer data.",
+                          "lineHeight": 1.5,
+                          "fontFamily": "Inter",
+                          "fontSize": 14,
+                          "fontWeight": "500"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
                   "id": "oP6Np",
                   "name": "Card footer",
                   "width": "fill_container",
@@ -9406,9 +9730,9 @@
                             {
                               "type": "text",
                               "id": "byCcs",
-                              "name": "Approve publishing",
+                              "name": "Allow pushes",
                               "fill": "$on-accent",
-                              "content": "Approve publishing",
+                              "content": "Allow pushes",
                               "lineHeight": 1.5,
                               "fontFamily": "Inter",
                               "fontSize": 14,
@@ -9445,7 +9769,7 @@
       "name": "04 Publishing card - private repository, CI can use secrets (chat)",
       "clip": true,
       "width": 2160,
-      "height": 1867,
+      "height": 1819,
       "fill": "$bg",
       "children": [
         {
@@ -9728,11 +10052,11 @@
                             {
                               "type": "text",
                               "id": "bBksi",
-                              "name": "Let this conversation publish to its own branch ",
+                              "name": "Let this conversation send work to its own branc",
                               "fill": "$text",
                               "textGrowth": "fixed-width",
                               "width": "fill_container",
-                              "content": "Let this conversation publish to its own branch in this private repository",
+                              "content": "Let this conversation send work to its own branch on GitHub",
                               "lineHeight": 1.35,
                               "fontFamily": "Inter",
                               "fontSize": 19,
@@ -9745,7 +10069,7 @@
                               "fill": "$text2",
                               "textGrowth": "fixed-width",
                               "width": "fill_container",
-                              "content": "If you approve, your agent can send its work to GitHub (a push) without asking each time. You will not see each push before it goes out. Your agent still needs your approval to merge.",
+                              "content": "If you approve, your agent can send its work to GitHub (a push) without asking each time. You will not see each push before it goes out. This does not merge anything. This covers one branch and one pull request. A later pull request asks again.",
                               "lineHeight": 1.5,
                               "fontFamily": "Inter",
                               "fontSize": 14,
@@ -9897,51 +10221,6 @@
                                       "textGrowth": "fixed-width",
                                       "width": "fill_container",
                                       "content": "Workflows are automatic steps that GitHub runs for this repository. Secrets are private keys stored there, such as a hosting password.",
-                                      "lineHeight": 1.5,
-                                      "fontFamily": "Inter",
-                                      "fontSize": 13,
-                                      "fontWeight": "normal"
-                                    },
-                                    {
-                                      "type": "frame",
-                                      "id": "KOVZb",
-                                      "name": "Environments on GitHub",
-                                      "width": "fill_container",
-                                      "gap": 10,
-                                      "alignItems": "center",
-                                      "children": [
-                                        {
-                                          "type": "text",
-                                          "id": "Y0Fdf",
-                                          "name": "Environments",
-                                          "fill": "$text",
-                                          "content": "Environments",
-                                          "lineHeight": 1.5,
-                                          "fontFamily": "Inter",
-                                          "fontSize": 14,
-                                          "fontWeight": "500"
-                                        },
-                                        {
-                                          "type": "text",
-                                          "id": "e5KSQ",
-                                          "name": "staging, production",
-                                          "fill": "$text2",
-                                          "content": "staging, production",
-                                          "lineHeight": 1.5,
-                                          "fontFamily": "JetBrains Mono",
-                                          "fontSize": 12,
-                                          "fontWeight": "normal"
-                                        }
-                                      ]
-                                    },
-                                    {
-                                      "type": "text",
-                                      "id": "e10Gep",
-                                      "name": "Environments are places that GitHub can send wor",
-                                      "fill": "$text2",
-                                      "textGrowth": "fixed-width",
-                                      "width": "fill_container",
-                                      "content": "Environments are places that GitHub can send work to, such as a test site or the live site. A list like this is a warning sign that a push may publish something. It is not a check for previews.",
                                       "lineHeight": 1.5,
                                       "fontFamily": "Inter",
                                       "fontSize": 13,
@@ -10254,11 +10533,11 @@
                                         {
                                           "type": "text",
                                           "id": "jLuFV",
-                                          "name": "After 7 days or 100 pushes, whichever comes firs",
+                                          "name": "After 7 days.",
                                           "fill": "$text",
                                           "textGrowth": "fixed-width",
                                           "width": "fill_container",
-                                          "content": "After 7 days or 100 pushes, whichever comes first.",
+                                          "content": "After 7 days.",
                                           "lineHeight": 1.5,
                                           "fontFamily": "Inter",
                                           "fontSize": 14,
@@ -10435,9 +10714,9 @@
                                         {
                                           "type": "text",
                                           "id": "FCn0W",
-                                          "name": "Approve publishing",
+                                          "name": "Allow pushes",
                                           "fill": "$on-accent",
-                                          "content": "Approve publishing",
+                                          "content": "Allow pushes",
                                           "lineHeight": 1.5,
                                           "fontFamily": "Inter",
                                           "fontSize": 14,
@@ -10471,7 +10750,7 @@
                   "id": "JLyRQ",
                   "name": "04B column",
                   "width": 720,
-                  "height": 1231,
+                  "height": 1162,
                   "stroke": "$divider",
                   "strokeWidth": {
                     "left": 1
@@ -10598,11 +10877,11 @@
                         {
                           "type": "text",
                           "id": "M2gkkD",
-                          "name": "Let this conversation publish to its own branch ",
+                          "name": "Let this conversation send work to its own branc",
                           "fill": "$text",
                           "textGrowth": "fixed-width",
                           "width": "fill_container",
-                          "content": "Let this conversation publish to its own branch in this private repository",
+                          "content": "Let this conversation send work to its own branch on GitHub",
                           "lineHeight": 1.35,
                           "fontFamily": "Inter",
                           "fontSize": 19,
@@ -10615,7 +10894,7 @@
                           "fill": "$text2",
                           "textGrowth": "fixed-width",
                           "width": "fill_container",
-                          "content": "If you approve, your agent can send its work to GitHub (a push) without asking each time. You will not see each push before it goes out. Your agent still needs your approval to merge.",
+                          "content": "If you approve, your agent can send its work to GitHub (a push) without asking each time. You will not see each push before it goes out. This does not merge anything. This covers one branch and one pull request. A later pull request asks again.",
                           "lineHeight": 1.5,
                           "fontFamily": "Inter",
                           "fontSize": 14,
@@ -10976,11 +11255,11 @@
                                     {
                                       "type": "text",
                                       "id": "WrMll",
-                                      "name": "After 7 days or 100 pushes, whichever comes firs",
+                                      "name": "After 7 days.",
                                       "fill": "$text",
                                       "textGrowth": "fixed-width",
                                       "width": "fill_container",
-                                      "content": "After 7 days or 100 pushes, whichever comes first.",
+                                      "content": "After 7 days.",
                                       "lineHeight": 1.5,
                                       "fontFamily": "Inter",
                                       "fontSize": 14,
@@ -11157,9 +11436,9 @@
                                     {
                                       "type": "text",
                                       "id": "YiMFh",
-                                      "name": "Approve publishing",
+                                      "name": "Allow pushes",
                                       "fill": "$on-accent",
-                                      "content": "Approve publishing",
+                                      "content": "Allow pushes",
                                       "lineHeight": 1.5,
                                       "fontFamily": "Inter",
                                       "fontSize": 14,
@@ -11355,11 +11634,11 @@
                             {
                               "type": "text",
                               "id": "F1PFuM",
-                              "name": "Approved. This conversation can publish to its b",
+                              "name": "Approved. This conversation can push to its bran",
                               "fill": "$text",
                               "textGrowth": "fixed-width",
                               "width": "fill_container",
-                              "content": "Approved. This conversation can publish to its branch.",
+                              "content": "Approved. This conversation can push to its branch.",
                               "lineHeight": 1.35,
                               "fontFamily": "Inter",
                               "fontSize": 19,
@@ -11508,7 +11787,7 @@
                                   "fill": "$text",
                                   "textGrowth": "fixed-width",
                                   "width": "fill_container",
-                                  "content": "This card does not show what was pushed. Each push appears as a line in the conversation. If your agent has stopped waiting, ask it again. The approval ends on 4 Jan or after 100 pushes.",
+                                  "content": "This card does not show what was pushed. Each push appears as a line in the conversation. If your agent has stopped waiting, ask it again. The approval ends on 4 Jan.",
                                   "lineHeight": 1.5,
                                   "fontFamily": "Inter",
                                   "fontSize": 14,
@@ -11635,11 +11914,11 @@
                             {
                               "type": "text",
                               "id": "GN04A",
-                              "name": "You denied publishing",
+                              "name": "You denied pushes from this conversation",
                               "fill": "$text",
                               "textGrowth": "fixed-width",
                               "width": "fill_container",
-                              "content": "You denied publishing",
+                              "content": "You denied pushes from this conversation",
                               "lineHeight": 1.35,
                               "fontFamily": "Inter",
                               "fontSize": 19,
@@ -12099,11 +12378,11 @@
                     {
                       "type": "text",
                       "id": "oKPgn",
-                      "name": "Label",
+                      "name": "04F · THE CARD IS BACK: ONE CARD NAMES EVERY REA",
                       "fill": "$muted",
                       "textGrowth": "fixed-width",
                       "width": "fill_container",
-                      "content": "04F · THE CARD IS BACK: ONE LINE SAYS WHY, IN THE SAME PLACE AS IN 04B",
+                      "content": "04F · THE CARD IS BACK: ONE CARD NAMES EVERY REASON THAT APPLIES, IN THE SAME PLACE AS IN 04B",
                       "lineHeight": 1.5,
                       "fontFamily": "Inter",
                       "fontSize": 11,
@@ -12155,182 +12434,253 @@
                               ]
                             },
                             {
-                              "type": "text",
-                              "id": "DBFeT",
-                              "name": "Soleur is asking again because the last approval",
-                              "fill": "$text",
-                              "textGrowth": "fixed-width",
+                              "type": "frame",
+                              "id": "IcS7D",
+                              "name": "Reasons",
                               "width": "fill_container",
-                              "content": "Soleur is asking again because the last approval reached its limit of 7 days.",
-                              "lineHeight": 1.5,
-                              "fontFamily": "Inter",
-                              "fontSize": 14,
-                              "fontWeight": "normal"
+                              "layout": "vertical",
+                              "gap": 4,
+                              "children": [
+                                {
+                                  "type": "text",
+                                  "id": "DBFeT",
+                                  "name": "Soleur is asking again for these reasons:",
+                                  "fill": "$text",
+                                  "textGrowth": "fixed-width",
+                                  "width": "fill_container",
+                                  "content": "Soleur is asking again for these reasons:",
+                                  "lineHeight": 1.5,
+                                  "fontFamily": "Inter",
+                                  "fontSize": 14,
+                                  "fontWeight": "normal"
+                                },
+                                {
+                                  "type": "frame",
+                                  "id": "RZ8FW",
+                                  "name": "Reason",
+                                  "width": "fill_container",
+                                  "gap": 8,
+                                  "children": [
+                                    {
+                                      "type": "text",
+                                      "id": "qdKpj",
+                                      "name": "•",
+                                      "fill": "$gold-text",
+                                      "content": "•",
+                                      "lineHeight": 1.5,
+                                      "fontFamily": "Inter",
+                                      "fontSize": 14,
+                                      "fontWeight": "normal"
+                                    },
+                                    {
+                                      "type": "text",
+                                      "id": "nbWdX",
+                                      "name": "The last approval reached its limit of 7 days.",
+                                      "fill": "$text",
+                                      "textGrowth": "fixed-width",
+                                      "width": "fill_container",
+                                      "content": "The last approval reached its limit of 7 days.",
+                                      "lineHeight": 1.5,
+                                      "fontFamily": "Inter",
+                                      "fontSize": 14,
+                                      "fontWeight": "normal"
+                                    }
+                                  ]
+                                },
+                                {
+                                  "type": "frame",
+                                  "id": "a6r4xI",
+                                  "name": "Reason",
+                                  "width": "fill_container",
+                                  "gap": 8,
+                                  "children": [
+                                    {
+                                      "type": "text",
+                                      "id": "FZdmM",
+                                      "name": "•",
+                                      "fill": "$gold-text",
+                                      "content": "•",
+                                      "lineHeight": 1.5,
+                                      "fontFamily": "Inter",
+                                      "fontSize": 14,
+                                      "fontWeight": "normal"
+                                    },
+                                    {
+                                      "type": "text",
+                                      "id": "C6XzLd",
+                                      "name": "You stopped pushes from this conversation.",
+                                      "fill": "$text",
+                                      "textGrowth": "fixed-width",
+                                      "width": "fill_container",
+                                      "content": "You stopped pushes from this conversation.",
+                                      "lineHeight": 1.5,
+                                      "fontFamily": "Inter",
+                                      "fontSize": 14,
+                                      "fontWeight": "normal"
+                                    }
+                                  ]
+                                },
+                                {
+                                  "type": "frame",
+                                  "id": "NexX6",
+                                  "name": "Reason",
+                                  "width": "fill_container",
+                                  "gap": 8,
+                                  "children": [
+                                    {
+                                      "type": "text",
+                                      "id": "MpF6q",
+                                      "name": "•",
+                                      "fill": "$gold-text",
+                                      "content": "•",
+                                      "lineHeight": 1.5,
+                                      "fontFamily": "Inter",
+                                      "fontSize": 14,
+                                      "fontWeight": "normal"
+                                    },
+                                    {
+                                      "type": "text",
+                                      "id": "dMF9y",
+                                      "name": "Soleur found what looked like a secret. A new ch",
+                                      "fill": "$text",
+                                      "textGrowth": "fixed-width",
+                                      "width": "fill_container",
+                                      "content": "Soleur found what looked like a secret. A new check of the work found nothing.",
+                                      "lineHeight": 1.5,
+                                      "fontFamily": "Inter",
+                                      "fontSize": 14,
+                                      "fontWeight": "normal"
+                                    }
+                                  ]
+                                },
+                                {
+                                  "type": "text",
+                                  "id": "gsldI",
+                                  "name": "One approval covers all of them.",
+                                  "fill": "$text2",
+                                  "textGrowth": "fixed-width",
+                                  "width": "fill_container",
+                                  "content": "One approval covers all of them.",
+                                  "lineHeight": 1.5,
+                                  "fontFamily": "Inter",
+                                  "fontSize": 14,
+                                  "fontWeight": "normal"
+                                }
+                              ]
                             }
                           ]
                         },
                         {
                           "type": "frame",
-                          "id": "wvZbi",
-                          "name": "Why this card is back",
+                          "id": "IUCra",
+                          "name": "Other reasons",
                           "width": "fill_container",
-                          "fill": "$surface2",
-                          "cornerRadius": 8,
-                          "stroke": "$border",
-                          "strokeWidth": 1,
-                          "gap": 8,
-                          "padding": [
-                            12,
-                            14
-                          ],
+                          "layout": "vertical",
+                          "gap": 12,
                           "children": [
                             {
                               "type": "frame",
-                              "id": "ECr41",
-                              "name": "Icon box",
-                              "width": 16,
+                              "id": "zfL9j",
+                              "name": "Why this card is back",
+                              "width": "fill_container",
+                              "fill": "$surface2",
+                              "cornerRadius": 8,
+                              "stroke": "$border",
+                              "strokeWidth": 1,
+                              "gap": 8,
                               "padding": [
-                                3,
-                                0
+                                12,
+                                14
                               ],
                               "children": [
                                 {
-                                  "type": "icon",
-                                  "id": "ZzKQJ",
-                                  "name": "Icon rotate-ccw",
+                                  "type": "frame",
+                                  "id": "gl4eO",
+                                  "name": "Icon box",
                                   "width": 16,
-                                  "height": 16,
-                                  "icon": "rotate-ccw",
-                                  "library": "lucide",
-                                  "fill": "$gold-text"
+                                  "padding": [
+                                    3,
+                                    0
+                                  ],
+                                  "children": [
+                                    {
+                                      "type": "icon",
+                                      "id": "woxDz",
+                                      "name": "Icon rotate-ccw",
+                                      "width": 16,
+                                      "height": 16,
+                                      "icon": "rotate-ccw",
+                                      "library": "lucide",
+                                      "fill": "$gold-text"
+                                    }
+                                  ]
+                                },
+                                {
+                                  "type": "text",
+                                  "id": "b7lvG",
+                                  "name": "Soleur is asking again because the earlier pull ",
+                                  "fill": "$text",
+                                  "textGrowth": "fixed-width",
+                                  "width": "fill_container",
+                                  "content": "Soleur is asking again because the earlier pull request was merged. This card is for a new branch and a new pull request.",
+                                  "lineHeight": 1.5,
+                                  "fontFamily": "Inter",
+                                  "fontSize": 14,
+                                  "fontWeight": "normal"
                                 }
                               ]
                             },
                             {
-                              "type": "text",
-                              "id": "E53Q15",
-                              "name": "Soleur is asking again because the last approval",
-                              "fill": "$text",
-                              "textGrowth": "fixed-width",
-                              "width": "fill_container",
-                              "content": "Soleur is asking again because the last approval reached its limit of 100 pushes.",
-                              "lineHeight": 1.5,
-                              "fontFamily": "Inter",
-                              "fontSize": 14,
-                              "fontWeight": "normal"
-                            }
-                          ]
-                        }
-                      ]
-                    },
-                    {
-                      "type": "frame",
-                      "id": "x7KXJ0",
-                      "name": "Reasons 2",
-                      "width": "fill_container",
-                      "gap": 32,
-                      "children": [
-                        {
-                          "type": "frame",
-                          "id": "OTsO9",
-                          "name": "Why this card is back",
-                          "width": "fill_container",
-                          "fill": "$surface2",
-                          "cornerRadius": 8,
-                          "stroke": "$border",
-                          "strokeWidth": 1,
-                          "gap": 8,
-                          "padding": [
-                            12,
-                            14
-                          ],
-                          "children": [
-                            {
                               "type": "frame",
-                              "id": "ZUUI1",
-                              "name": "Icon box",
-                              "width": 16,
+                              "id": "gZ1yU",
+                              "name": "Why this card is back",
+                              "width": "fill_container",
+                              "fill": "$surface2",
+                              "cornerRadius": 8,
+                              "stroke": "$border",
+                              "strokeWidth": 1,
+                              "gap": 8,
                               "padding": [
-                                3,
-                                0
+                                12,
+                                14
                               ],
                               "children": [
                                 {
-                                  "type": "icon",
-                                  "id": "B3qEth",
-                                  "name": "Icon rotate-ccw",
+                                  "type": "frame",
+                                  "id": "zRvyr",
+                                  "name": "Icon box",
                                   "width": 16,
-                                  "height": 16,
-                                  "icon": "rotate-ccw",
-                                  "library": "lucide",
-                                  "fill": "$gold-text"
-                                }
-                              ]
-                            },
-                            {
-                              "type": "text",
-                              "id": "KvRif",
-                              "name": "Soleur is asking again because pushes from this ",
-                              "fill": "$text",
-                              "textGrowth": "fixed-width",
-                              "width": "fill_container",
-                              "content": "Soleur is asking again because pushes from this conversation were stopped.",
-                              "lineHeight": 1.5,
-                              "fontFamily": "Inter",
-                              "fontSize": 14,
-                              "fontWeight": "normal"
-                            }
-                          ]
-                        },
-                        {
-                          "type": "frame",
-                          "id": "zfL9j",
-                          "name": "Why this card is back",
-                          "width": "fill_container",
-                          "fill": "$surface2",
-                          "cornerRadius": 8,
-                          "stroke": "$border",
-                          "strokeWidth": 1,
-                          "gap": 8,
-                          "padding": [
-                            12,
-                            14
-                          ],
-                          "children": [
-                            {
-                              "type": "frame",
-                              "id": "gl4eO",
-                              "name": "Icon box",
-                              "width": 16,
-                              "padding": [
-                                3,
-                                0
-                              ],
-                              "children": [
+                                  "padding": [
+                                    3,
+                                    0
+                                  ],
+                                  "children": [
+                                    {
+                                      "type": "icon",
+                                      "id": "qqzmL",
+                                      "name": "Icon rotate-ccw",
+                                      "width": 16,
+                                      "height": 16,
+                                      "icon": "rotate-ccw",
+                                      "library": "lucide",
+                                      "fill": "$gold-text"
+                                    }
+                                  ]
+                                },
                                 {
-                                  "type": "icon",
-                                  "id": "woxDz",
-                                  "name": "Icon rotate-ccw",
-                                  "width": 16,
-                                  "height": 16,
-                                  "icon": "rotate-ccw",
-                                  "library": "lucide",
-                                  "fill": "$gold-text"
+                                  "type": "text",
+                                  "id": "CbYhf",
+                                  "name": "Soleur is asking again because the earlier pull ",
+                                  "fill": "$text",
+                                  "textGrowth": "fixed-width",
+                                  "width": "fill_container",
+                                  "content": "Soleur is asking again because the earlier pull request was closed without merging. This card is for a new branch and a new pull request.",
+                                  "lineHeight": 1.5,
+                                  "fontFamily": "Inter",
+                                  "fontSize": 14,
+                                  "fontWeight": "normal"
                                 }
                               ]
-                            },
-                            {
-                              "type": "text",
-                              "id": "b7lvG",
-                              "name": "Soleur is asking again because the earlier pull ",
-                              "fill": "$text",
-                              "textGrowth": "fixed-width",
-                              "width": "fill_container",
-                              "content": "Soleur is asking again because the earlier pull request was merged. This card is for a new branch and a new pull request.",
-                              "lineHeight": 1.5,
-                              "fontFamily": "Inter",
-                              "fontSize": 14,
-                              "fontWeight": "normal"
                             }
                           ]
                         }
@@ -12448,7 +12798,7 @@
                   "fill": "$text2",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "The repository is private, but code from a push can run with its secrets, and GitHub lists environments. Either one is a reason for this card.",
+                  "content": "The repository is private, but code from a push can run with its secrets. That is the reason for this card.",
                   "lineHeight": 1.5,
                   "fontFamily": "Inter",
                   "fontSize": 12,
@@ -12489,7 +12839,7 @@
                   "fill": "$text2",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "A private repository whose workflows can't use secrets, and for which GitHub lists no environments, needs no card before the merge, once the workspace setting in 07 is on.",
+                  "content": "A private repository whose workflows can't use secrets needs no card before the merge, once the workspace setting in 07 is on.",
                   "lineHeight": 1.5,
                   "fontFamily": "Inter",
                   "fontSize": 12,
@@ -12540,49 +12890,8 @@
             },
             {
               "type": "frame",
-              "id": "wEBQY",
-              "name": "Note: 5 · Environments",
-              "width": "fill_container",
-              "fill": "$surface1",
-              "cornerRadius": 8,
-              "stroke": "$border",
-              "strokeWidth": 1,
-              "layout": "vertical",
-              "gap": 5,
-              "padding": 14,
-              "children": [
-                {
-                  "type": "text",
-                  "id": "H1nHd",
-                  "name": "5 · Environments",
-                  "fill": "$gold-text",
-                  "textGrowth": "fixed-width",
-                  "width": "fill_container",
-                  "content": "5 · Environments",
-                  "lineHeight": 1.5,
-                  "fontFamily": "Inter",
-                  "fontSize": 13,
-                  "fontWeight": "600"
-                },
-                {
-                  "type": "text",
-                  "id": "vCD1N",
-                  "name": "Named beside the workflows when GitHub lists any",
-                  "fill": "$text2",
-                  "textGrowth": "fixed-width",
-                  "width": "fill_container",
-                  "content": "Named beside the workflows when GitHub lists any. If Soleur can't read the list, it shows a card too.",
-                  "lineHeight": 1.5,
-                  "fontFamily": "Inter",
-                  "fontSize": 12,
-                  "fontWeight": "normal"
-                }
-              ]
-            },
-            {
-              "type": "frame",
               "id": "ChE0w",
-              "name": "Note: 6 · One branch, one pull request",
+              "name": "Note: 5 · One branch, one pull request",
               "width": "fill_container",
               "fill": "$surface1",
               "cornerRadius": 8,
@@ -12595,11 +12904,11 @@
                 {
                   "type": "text",
                   "id": "V3Ere",
-                  "name": "6 · One branch, one pull request",
+                  "name": "5 · One branch, one pull request",
                   "fill": "$gold-text",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "6 · One branch, one pull request",
+                  "content": "5 · One branch, one pull request",
                   "lineHeight": 1.5,
                   "fontFamily": "Inter",
                   "fontSize": 13,
@@ -12608,11 +12917,11 @@
                 {
                   "type": "text",
                   "id": "p3DCUx",
-                  "name": "An approval covers one branch and one pull reque",
+                  "name": "A later pull request in the same conversation as",
                   "fill": "$text2",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "An approval covers one branch and one pull request. A later pull request in the same conversation needs a new card, with the line in 04F.",
+                  "content": "A later pull request in the same conversation asks again where a card was needed before. A private repository that needed no card gets a new branch and no card.",
                   "lineHeight": 1.5,
                   "fontFamily": "Inter",
                   "fontSize": 12,
@@ -12623,7 +12932,7 @@
             {
               "type": "frame",
               "id": "OHDkr",
-              "name": "Note: 7 · Denied or expired",
+              "name": "Note: 6 · Denied or expired",
               "width": "fill_container",
               "fill": "$surface1",
               "cornerRadius": 8,
@@ -12636,11 +12945,11 @@
                 {
                   "type": "text",
                   "id": "BAnab",
-                  "name": "7 · Denied or expired",
+                  "name": "6 · Denied or expired",
                   "fill": "$gold-text",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "7 · Denied or expired",
+                  "content": "6 · Denied or expired",
                   "lineHeight": 1.5,
                   "fontFamily": "Inter",
                   "fontSize": 13,
@@ -12707,11 +13016,11 @@
                     {
                       "type": "text",
                       "id": "AITdq",
-                      "name": "05A · PUBLISHING IS ALLOWED",
+                      "name": "05A · PUSHES ARE ALLOWED",
                       "fill": "$muted",
                       "textGrowth": "fixed-width",
                       "width": "fill_container",
-                      "content": "05A · PUBLISHING IS ALLOWED",
+                      "content": "05A · PUSHES ARE ALLOWED",
                       "lineHeight": 1.5,
                       "fontFamily": "Inter",
                       "fontSize": 11,
@@ -12799,11 +13108,11 @@
                                 {
                                   "type": "text",
                                   "id": "ifu9a",
-                                  "name": "This conversation can publish",
+                                  "name": "This conversation can push to GitHub",
                                   "fill": "$text",
                                   "textGrowth": "fixed-width",
                                   "width": "fill_container",
-                                  "content": "This conversation can publish",
+                                  "content": "This conversation can push to GitHub",
                                   "lineHeight": 1.5,
                                   "fontFamily": "Inter",
                                   "fontSize": 14,
@@ -13645,11 +13954,11 @@
                                         {
                                           "type": "text",
                                           "id": "WZIvl",
-                                          "name": "You stopped publishing · Today 11:20",
+                                          "name": "You stopped pushes · Today 11:20",
                                           "fill": "$text",
                                           "textGrowth": "fixed-width",
                                           "width": "fill_container",
-                                          "content": "You stopped publishing · Today 11:20",
+                                          "content": "You stopped pushes · Today 11:20",
                                           "lineHeight": 1.5,
                                           "fontFamily": "Inter",
                                           "fontSize": 14,
@@ -13883,11 +14192,11 @@
                                     {
                                       "type": "text",
                                       "id": "mL3x8",
-                                      "name": "This conversation can publish",
+                                      "name": "This conversation can push to GitHub",
                                       "fill": "$text",
                                       "textGrowth": "fixed-width",
                                       "width": "fill_container",
-                                      "content": "This conversation can publish",
+                                      "content": "This conversation can push to GitHub",
                                       "lineHeight": 1.5,
                                       "fontFamily": "Inter",
                                       "fontSize": 14,
@@ -14161,7 +14470,7 @@
                   "fill": "$text2",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "After Stop, one line stays in the conversation. There is no permanent 'stopped' bar. The next push shows a publishing card, in a private repository too.",
+                  "content": "After Stop, one line stays in the conversation. There is no permanent 'stopped' bar. The next push shows the card from 03 or 04, even where no card was needed before.",
                   "lineHeight": 1.5,
                   "fontFamily": "Inter",
                   "fontSize": 12,
@@ -14202,7 +14511,7 @@
                   "fill": "$text2",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "In every conversation that can push without asking. A private repository that needed no publishing card shows no end date, because there is none. The limit of 100 pushes still applies.",
+                  "content": "In every conversation that can push without asking. A private repository that needed no card shows no end date, because there is none.",
                   "lineHeight": 1.5,
                   "fontFamily": "Inter",
                   "fontSize": 12,
@@ -14222,7 +14531,7 @@
       "name": "06 Push refused - secret found",
       "clip": true,
       "width": 2160,
-      "height": 862,
+      "height": 1304,
       "fill": "$bg",
       "children": [
         {
@@ -14767,11 +15076,11 @@
                                 {
                                   "type": "text",
                                   "id": "Qp6Kh",
-                                  "name": "If you are sure that it is not a secret, you can",
+                                  "name": "If you are sure it is not a secret, you can turn",
                                   "fill": "$text",
                                   "textGrowth": "fixed-width",
                                   "width": "fill_container",
-                                  "content": "If you are sure that it is not a secret, you can turn off \"Let agents push without asking\" in the workspace settings. Every push then asks for your approval again, in every conversation. Soleur does not look for secrets in those pushes.",
+                                  "content": "If you are sure it is not a secret, you can turn off 'Let agents push without asking'. This applies to the whole workspace: Soleur then asks you before each push in every conversation, and no longer checks pushes for passwords or keys.",
                                   "lineHeight": 1.5,
                                   "fontFamily": "Inter",
                                   "fontSize": 14,
@@ -14780,11 +15089,11 @@
                                 {
                                   "type": "text",
                                   "id": "GsVsS",
-                                  "name": "Only the Owner sees this row.",
+                                  "name": "Only an Owner sees this text.",
                                   "fill": "$muted",
                                   "textGrowth": "fixed-width",
                                   "width": "fill_container",
-                                  "content": "Only the Owner sees this row.",
+                                  "content": "Only an Owner sees this text.",
                                   "lineHeight": 1.5,
                                   "fontFamily": "Inter",
                                   "fontSize": 12,
@@ -14828,11 +15137,11 @@
                         {
                           "type": "text",
                           "id": "FA2G7",
-                          "name": "This conversation can no longer publish. When th",
+                          "name": "Pushing is paused for this conversation, on ever",
                           "fill": "$text",
                           "textGrowth": "fixed-width",
                           "width": "fill_container",
-                          "content": "Pushing is paused for this conversation. It starts again only after a new check finds nothing and you then approve a publishing card, even if this conversation did not need one before.",
+                          "content": "Pushing is paused for this conversation, on every branch. It starts again only after a new check finds nothing and you then approve a card that allows pushes, even if this conversation did not need one before.",
                           "lineHeight": 1.5,
                           "fontFamily": "Inter",
                           "fontSize": 14,
@@ -14897,7 +15206,7 @@
           "id": "iRmuv",
           "name": "06B column",
           "width": 720,
-          "height": 862,
+          "height": 1304,
           "stroke": "$divider",
           "strokeWidth": {
             "left": 1
@@ -15358,6 +15667,519 @@
                   ]
                 }
               ]
+            },
+            {
+              "type": "text",
+              "id": "n0IGcF",
+              "name": "06C · GITHUB'S OWN CHECK BLOCKED THE PUSH",
+              "fill": "$muted",
+              "textGrowth": "fixed-width",
+              "width": "fill_container",
+              "content": "06C · GITHUB'S OWN CHECK BLOCKED THE PUSH",
+              "lineHeight": 1.5,
+              "fontFamily": "Inter",
+              "fontSize": 11,
+              "fontWeight": "500",
+              "letterSpacing": 1.5
+            },
+            {
+              "type": "frame",
+              "id": "U2cXiA",
+              "name": "Push blocked by GitHub card",
+              "width": "fill_container",
+              "fill": "$surface1",
+              "cornerRadius": 12,
+              "stroke": "$border",
+              "strokeWidth": 2,
+              "layout": "vertical",
+              "gap": 14,
+              "padding": 22,
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "EsJXM",
+                  "name": "Card header",
+                  "width": "fill_container",
+                  "justifyContent": "space_between",
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "Y9bGsC",
+                      "name": "Badge",
+                      "fill": "$red-chip",
+                      "cornerRadius": 6,
+                      "gap": 6,
+                      "padding": [
+                        5,
+                        10
+                      ],
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "icon",
+                          "id": "EOQnp",
+                          "name": "Icon shield-alert",
+                          "width": 13,
+                          "height": 13,
+                          "icon": "shield-alert",
+                          "library": "lucide",
+                          "fill": "$red-fg"
+                        },
+                        {
+                          "type": "text",
+                          "id": "oEibk",
+                          "name": "NOT PUSHED",
+                          "fill": "$red-fg",
+                          "content": "NOT PUSHED",
+                          "lineHeight": 1.5,
+                          "fontFamily": "Inter",
+                          "fontSize": 11,
+                          "fontWeight": "600",
+                          "letterSpacing": 1.6
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "id": "yQMr7",
+                  "name": "GitHub blocked this push because it may contain ",
+                  "fill": "$text",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "GitHub blocked this push because it may contain a secret",
+                  "lineHeight": 1.35,
+                  "fontFamily": "Inter",
+                  "fontSize": 19,
+                  "fontWeight": "500"
+                },
+                {
+                  "type": "text",
+                  "id": "dOK9t",
+                  "name": "A secret is a private key or password. GitHub ha",
+                  "fill": "$text2",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "A secret is a private key or password. GitHub has its own check for them.",
+                  "lineHeight": 1.5,
+                  "fontFamily": "Inter",
+                  "fontSize": 14,
+                  "fontWeight": "normal"
+                },
+                {
+                  "type": "frame",
+                  "id": "BIzA5",
+                  "name": "What happened",
+                  "width": "fill_container",
+                  "fill": "$well",
+                  "cornerRadius": 8,
+                  "stroke": "$border",
+                  "strokeWidth": 1,
+                  "layout": "vertical",
+                  "gap": 16,
+                  "padding": 18,
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "O3RXA",
+                      "name": "What happened",
+                      "width": "fill_container",
+                      "gap": 16,
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "H33jWp",
+                          "name": "WHAT HAPPENED",
+                          "fill": "$muted",
+                          "textGrowth": "fixed-width",
+                          "width": 138,
+                          "content": "WHAT HAPPENED",
+                          "lineHeight": 1.6,
+                          "fontFamily": "Inter",
+                          "fontSize": 11,
+                          "fontWeight": "500",
+                          "letterSpacing": 1.5
+                        },
+                        {
+                          "type": "frame",
+                          "id": "gOUys",
+                          "name": "What happened value",
+                          "width": "fill_container",
+                          "layout": "vertical",
+                          "gap": 4,
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "qUgj4",
+                              "name": "Soleur's check did not find it. GitHub's check d",
+                              "fill": "$text",
+                              "textGrowth": "fixed-width",
+                              "width": "fill_container",
+                              "content": "Soleur's check did not find it. GitHub's check did, so GitHub did not accept the push.",
+                              "lineHeight": 1.5,
+                              "fontFamily": "Inter",
+                              "fontSize": 14,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "H24vyd",
+                      "name": "On GitHub",
+                      "width": "fill_container",
+                      "gap": 16,
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "xABON",
+                          "name": "ON GITHUB",
+                          "fill": "$muted",
+                          "textGrowth": "fixed-width",
+                          "width": 138,
+                          "content": "ON GITHUB",
+                          "lineHeight": 1.6,
+                          "fontFamily": "Inter",
+                          "fontSize": 11,
+                          "fontWeight": "500",
+                          "letterSpacing": 1.5
+                        },
+                        {
+                          "type": "frame",
+                          "id": "L3PQbH",
+                          "name": "On GitHub value",
+                          "width": "fill_container",
+                          "layout": "vertical",
+                          "gap": 4,
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "Yao4v",
+                              "name": "Nothing from this push. Your earlier pushes are ",
+                              "fill": "$text",
+                              "textGrowth": "fixed-width",
+                              "width": "fill_container",
+                              "content": "Nothing from this push. Your earlier pushes are still there.",
+                              "lineHeight": 1.5,
+                              "fontFamily": "Inter",
+                              "fontSize": 14,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "Yr83d",
+                      "name": "The secret",
+                      "width": "fill_container",
+                      "gap": 16,
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "K6fZ0",
+                          "name": "THE SECRET",
+                          "fill": "$muted",
+                          "textGrowth": "fixed-width",
+                          "width": 138,
+                          "content": "THE SECRET",
+                          "lineHeight": 1.6,
+                          "fontFamily": "Inter",
+                          "fontSize": 11,
+                          "fontWeight": "500",
+                          "letterSpacing": 1.5
+                        },
+                        {
+                          "type": "frame",
+                          "id": "VdVX1",
+                          "name": "The secret value",
+                          "width": "fill_container",
+                          "layout": "vertical",
+                          "gap": 4,
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "yXtLQ",
+                              "name": "Not shown here, to keep it private.",
+                              "fill": "$text",
+                              "textGrowth": "fixed-width",
+                              "width": "fill_container",
+                              "content": "Not shown here, to keep it private.",
+                              "lineHeight": 1.5,
+                              "fontFamily": "Inter",
+                              "fontSize": 14,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "z9XjD",
+                      "name": "What to do",
+                      "width": "fill_container",
+                      "gap": 16,
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "il3RS",
+                          "name": "WHAT TO DO",
+                          "fill": "$muted",
+                          "textGrowth": "fixed-width",
+                          "width": 138,
+                          "content": "WHAT TO DO",
+                          "lineHeight": 1.6,
+                          "fontFamily": "Inter",
+                          "fontSize": 11,
+                          "fontWeight": "500",
+                          "letterSpacing": 1.5
+                        },
+                        {
+                          "type": "frame",
+                          "id": "M6d4z",
+                          "name": "What to do value",
+                          "width": "fill_container",
+                          "layout": "vertical",
+                          "gap": 4,
+                          "children": [
+                            {
+                              "type": "frame",
+                              "id": "BQfUX",
+                              "name": "Step 1",
+                              "width": "fill_container",
+                              "gap": 10,
+                              "children": [
+                                {
+                                  "type": "text",
+                                  "id": "c2VFYV",
+                                  "name": "1.",
+                                  "fill": "$gold-text",
+                                  "textGrowth": "fixed-width",
+                                  "width": 16,
+                                  "content": "1.",
+                                  "lineHeight": 1.5,
+                                  "fontFamily": "Inter",
+                                  "fontSize": 14,
+                                  "fontWeight": "600"
+                                },
+                                {
+                                  "type": "text",
+                                  "id": "AFkyb",
+                                  "name": "Ask your agent to take it out of all the work it",
+                                  "fill": "$text",
+                                  "textGrowth": "fixed-width",
+                                  "width": "fill_container",
+                                  "content": "Ask your agent to take it out of all the work it has not pushed yet.",
+                                  "lineHeight": 1.5,
+                                  "fontFamily": "Inter",
+                                  "fontSize": 14,
+                                  "fontWeight": "normal"
+                                }
+                              ]
+                            },
+                            {
+                              "type": "frame",
+                              "id": "Wc0v7",
+                              "name": "Step 2",
+                              "width": "fill_container",
+                              "gap": 10,
+                              "children": [
+                                {
+                                  "type": "text",
+                                  "id": "jqMkv",
+                                  "name": "2.",
+                                  "fill": "$gold-text",
+                                  "textGrowth": "fixed-width",
+                                  "width": 16,
+                                  "content": "2.",
+                                  "lineHeight": 1.5,
+                                  "fontFamily": "Inter",
+                                  "fontSize": 14,
+                                  "fontWeight": "600"
+                                },
+                                {
+                                  "type": "text",
+                                  "id": "iNDeK",
+                                  "name": "If the key is real, make a new one at the servic",
+                                  "fill": "$text",
+                                  "textGrowth": "fixed-width",
+                                  "width": "fill_container",
+                                  "content": "If the key is real, make a new one at the service it belongs to and turn the old one off. Your agent may have seen it.",
+                                  "lineHeight": 1.5,
+                                  "fontFamily": "Inter",
+                                  "fontSize": 14,
+                                  "fontWeight": "normal"
+                                }
+                              ]
+                            },
+                            {
+                              "type": "frame",
+                              "id": "d8M5o",
+                              "name": "Step 3",
+                              "width": "fill_container",
+                              "gap": 10,
+                              "children": [
+                                {
+                                  "type": "text",
+                                  "id": "BIzBM",
+                                  "name": "3.",
+                                  "fill": "$gold-text",
+                                  "textGrowth": "fixed-width",
+                                  "width": 16,
+                                  "content": "3.",
+                                  "lineHeight": 1.5,
+                                  "fontFamily": "Inter",
+                                  "fontSize": 14,
+                                  "fontWeight": "600"
+                                },
+                                {
+                                  "type": "text",
+                                  "id": "Z985I",
+                                  "name": "If it is not a secret, resolve the block on GitH",
+                                  "fill": "$text",
+                                  "textGrowth": "fixed-width",
+                                  "width": "fill_container",
+                                  "content": "If it is not a secret, resolve the block on GitHub. Then ask your agent to push again.",
+                                  "lineHeight": 1.5,
+                                  "fontFamily": "Inter",
+                                  "fontSize": 14,
+                                  "fontWeight": "normal"
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "QEyCi",
+                  "name": "Line: This conversation can no longe",
+                  "width": "fill_container",
+                  "gap": 9,
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "u4fXk5",
+                      "name": "Icon box",
+                      "width": 16,
+                      "padding": [
+                        3,
+                        0
+                      ],
+                      "children": [
+                        {
+                          "type": "icon",
+                          "id": "VHQlj",
+                          "name": "Icon info",
+                          "width": 16,
+                          "height": 16,
+                          "icon": "info",
+                          "library": "lucide",
+                          "fill": "$gold-text"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "id": "I3Lrap",
+                      "name": "Pushing is paused for this conversation, on ever",
+                      "fill": "$text",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container",
+                      "content": "Pushing is paused for this conversation, on every branch. It starts again only after a new check finds nothing and you then approve a card that allows pushes.",
+                      "lineHeight": 1.5,
+                      "fontFamily": "Inter",
+                      "fontSize": 14,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "zfG4R",
+                  "name": "Card footer",
+                  "width": "fill_container",
+                  "justifyContent": "space_between",
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "aohZl",
+                      "name": "Buttons",
+                      "gap": 12,
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "OVSXz",
+                          "name": "Button: Ask your agent to remove it",
+                          "height": 44,
+                          "fill": "$gold",
+                          "cornerRadius": 8,
+                          "gap": 8,
+                          "padding": [
+                            0,
+                            18
+                          ],
+                          "justifyContent": "center",
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "FUHa1",
+                              "name": "Ask your agent to remove it",
+                              "fill": "$on-accent",
+                              "content": "Ask your agent to remove it",
+                              "lineHeight": 1.5,
+                              "fontFamily": "Inter",
+                              "fontSize": 14,
+                              "fontWeight": "500"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "erNgo",
+                      "name": "Link: Resolve it on GitHub",
+                      "gap": 6,
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "oZLFn",
+                          "name": "Resolve it on GitHub",
+                          "fill": "$gold-text",
+                          "content": "Resolve it on GitHub",
+                          "lineHeight": 1.5,
+                          "fontFamily": "Inter",
+                          "fontSize": 12,
+                          "fontWeight": "500"
+                        },
+                        {
+                          "type": "icon",
+                          "id": "N6kS5",
+                          "name": "Icon external-link",
+                          "width": 13,
+                          "height": 13,
+                          "icon": "external-link",
+                          "library": "lucide",
+                          "fill": "$gold-text"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
             }
           ]
         },
@@ -15504,11 +16326,11 @@
                 {
                   "type": "text",
                   "id": "OtXR7",
-                  "name": "There is no 'push anyway'. For a false alarm, th",
+                  "name": "There is no 'push anyway'. For a false alarm, an",
                   "fill": "$text2",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "There is no 'push anyway'. For a false alarm, the Owner can turn the setting off. A member and the agent do not see that row.",
+                  "content": "There is no 'push anyway'. For a false alarm, an Owner gets the text on the card. A member sees 'Ask a workspace Owner.' there instead. The agent gets neither.",
                   "lineHeight": 1.5,
                   "fontFamily": "Inter",
                   "fontSize": 12,
@@ -15545,11 +16367,11 @@
                 {
                   "type": "text",
                   "id": "hE9hA",
-                  "name": "A hit ends the permission. In a repository that ",
+                  "name": "It resumes only after a clean new check, and the",
                   "fill": "$text2",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "It resumes only after a clean new check, and then an Owner approving a publishing card. This also applies to a private repository that needed no card before.",
+                  "content": "It resumes only after a clean new check, and then the Owner's approval on the card from 03 or 04B. The pause covers the conversation's other branches, and a private repository that needed no card before.",
                   "lineHeight": 1.5,
                   "fontFamily": "Inter",
                   "fontSize": 12,
@@ -15586,11 +16408,11 @@
                 {
                   "type": "text",
                   "id": "EFMvv",
-                  "name": "Same card, no steps. Title: 'This push was stopp",
+                  "name": "This is not a finding. Soleur shows today's card",
                   "fill": "$text2",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "Same card, no steps. Title: 'This push was stopped because Soleur could not check it for secrets'. Line: 'Nothing was pushed. Ask your agent to try again.'",
+                  "content": "This is not a finding. Soleur shows today's card for that one push, and the card says that the check could not finish. While pushes are stopped or paused, the push is refused and the message names the file to remove.",
                   "lineHeight": 1.5,
                   "fontFamily": "Inter",
                   "fontSize": 12,
@@ -15638,6 +16460,47 @@
                   "fontWeight": "normal"
                 }
               ]
+            },
+            {
+              "type": "frame",
+              "id": "lcqJI",
+              "name": "Note: 7 · 06C is settled on GitHub",
+              "width": "fill_container",
+              "fill": "$surface1",
+              "cornerRadius": 8,
+              "stroke": "$border",
+              "strokeWidth": 1,
+              "layout": "vertical",
+              "gap": 5,
+              "padding": 14,
+              "children": [
+                {
+                  "type": "text",
+                  "id": "K5uk7",
+                  "name": "7 · 06C is settled on GitHub",
+                  "fill": "$gold-text",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "7 · 06C is settled on GitHub",
+                  "lineHeight": 1.5,
+                  "fontFamily": "Inter",
+                  "fontSize": 13,
+                  "fontWeight": "600"
+                },
+                {
+                  "type": "text",
+                  "id": "z10Nl",
+                  "name": "Only GitHub can lift its own block. So this card",
+                  "fill": "$text2",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "Only GitHub can lift its own block. So this card does not mention the setting in 07. It pauses pushing, as in 06.",
+                  "lineHeight": 1.5,
+                  "fontFamily": "Inter",
+                  "fontSize": 12,
+                  "fontWeight": "normal"
+                }
+              ]
             }
           ]
         }
@@ -15651,7 +16514,7 @@
       "name": "07 Workspace setting - Let agents push without asking",
       "clip": true,
       "width": 1840,
-      "height": 1034,
+      "height": 1118,
       "fill": "$bg",
       "children": [
         {
@@ -15995,11 +16858,11 @@
                             {
                               "type": "text",
                               "id": "CHDWt",
-                              "name": "07D · MEMBER, READ-ONLY",
+                              "name": "07D · MEMBER OF A LARGER WORKSPACE, READ-ONLY",
                               "fill": "$muted",
                               "textGrowth": "fixed-width",
                               "width": "fill_container",
-                              "content": "07D · MEMBER, READ-ONLY",
+                              "content": "07D · MEMBER OF A LARGER WORKSPACE, READ-ONLY",
                               "lineHeight": 1.5,
                               "fontFamily": "Inter",
                               "fontSize": 11,
@@ -16077,11 +16940,11 @@
                                         {
                                           "type": "text",
                                           "id": "TS6Hn",
-                                          "name": "Off. It can't be turned on while the workspace h",
+                                          "name": "Off. This works only in a workspace with one mem",
                                           "fill": "$text2",
                                           "textGrowth": "fixed-width",
                                           "width": "fill_container",
-                                          "content": "Off. It can't be turned on while the workspace has more than one member.",
+                                          "content": "Off. This works only in a workspace with one member.",
                                           "lineHeight": 1.5,
                                           "fontFamily": "Inter",
                                           "fontSize": 13,
@@ -16131,11 +16994,11 @@
                             {
                               "type": "text",
                               "id": "CBOBf",
-                              "name": "07E · OWNER, MORE THAN ONE MEMBER: CAN'T BE TURN",
+                              "name": "07E · OWNER OF A LARGER WORKSPACE: CAN'T BE TURN",
                               "fill": "$muted",
                               "textGrowth": "fixed-width",
                               "width": "fill_container",
-                              "content": "07E · OWNER, MORE THAN ONE MEMBER: CAN'T BE TURNED ON",
+                              "content": "07E · OWNER OF A LARGER WORKSPACE: CAN'T BE TURNED ON",
                               "lineHeight": 1.5,
                               "fontFamily": "Inter",
                               "fontSize": 11,
@@ -16213,11 +17076,11 @@
                                         {
                                           "type": "text",
                                           "id": "r9Zmpm",
-                                          "name": "This can't be turned on while the workspace has ",
+                                          "name": "This can't be turned on here, because it works o",
                                           "fill": "$text",
                                           "textGrowth": "fixed-width",
                                           "width": "fill_container",
-                                          "content": "This can't be turned on while the workspace has more than one member. It has 3 members now, so every push asks for your approval.",
+                                          "content": "This can't be turned on here, because it works only in a workspace with one member. This workspace has 3 members, so every push asks for approval.",
                                           "lineHeight": 1.5,
                                           "fontFamily": "Inter",
                                           "fontSize": 13,
@@ -16540,11 +17403,11 @@
                                             {
                                               "type": "text",
                                               "id": "yFV4Q",
-                                              "name": "Once per pull request, before its first push: pu",
+                                              "name": "Once per pull request, before the first push: pu",
                                               "fill": "$text",
                                               "textGrowth": "fixed-width",
                                               "width": "fill_container",
-                                              "content": "Once per pull request, before its first push: public repositories, and private ones whose automatic steps on GitHub can use secrets such as passwords or keys, or that list environments (places GitHub can send work to, such as a live site).",
+                                              "content": "Once per pull request, before the first push: public repositories, and private ones whose automatic steps on GitHub can use secrets such as passwords or keys.",
                                               "lineHeight": 1.5,
                                               "fontFamily": "Inter",
                                               "fontSize": 13,
@@ -16573,11 +17436,11 @@
                                             {
                                               "type": "text",
                                               "id": "Z8BCF",
-                                              "name": "The first push after Soleur found a secret, afte",
+                                              "name": "The first push after Soleur found a secret, or a",
                                               "fill": "$text",
                                               "textGrowth": "fixed-width",
                                               "width": "fill_container",
-                                              "content": "The first push after Soleur found a secret, after you chose Stop, or after 100 pushes. This applies to private repositories too.",
+                                              "content": "The first push after Soleur found a secret, or after you chose Stop. This applies to private repositories too.",
                                               "lineHeight": 1.5,
                                               "fontFamily": "Inter",
                                               "fontSize": 13,
@@ -16662,11 +17525,11 @@
                                             {
                                               "type": "text",
                                               "id": "Axxu9",
-                                              "name": "Pushes straight to the main branch.",
+                                              "name": "An agent's push straight to the main branch.",
                                               "fill": "$text",
                                               "textGrowth": "fixed-width",
                                               "width": "fill_container",
-                                              "content": "Pushes straight to the main branch.",
+                                              "content": "An agent's push straight to the main branch.",
                                               "lineHeight": 1.5,
                                               "fontFamily": "Inter",
                                               "fontSize": 13,
@@ -16755,7 +17618,40 @@
                                               "fill": "$text",
                                               "textGrowth": "fixed-width",
                                               "width": "fill_container",
-                                              "content": "If a hosting service is connected to a repository, each push may publish a preview of the work, even when the repository is private. Soleur does not check for this. Check the settings of your hosting service first.",
+                                              "content": "If a hosting service is connected to a repository, each push may publish a preview of the work, even when the repository is private. Soleur does not check for this. Check the settings of your hosting service first. Look for 'preview' or 'branch' deployments, or ask your agent where to find them.",
+                                              "lineHeight": 1.5,
+                                              "fontFamily": "Inter",
+                                              "fontSize": 13,
+                                              "fontWeight": "normal"
+                                            }
+                                          ]
+                                        },
+                                        {
+                                          "type": "frame",
+                                          "id": "P78G70",
+                                          "name": "Bullet",
+                                          "width": "fill_container",
+                                          "gap": 8,
+                                          "children": [
+                                            {
+                                              "type": "text",
+                                              "id": "bBI7Z",
+                                              "name": "•",
+                                              "fill": "$gold-text",
+                                              "content": "•",
+                                              "lineHeight": 1.5,
+                                              "fontFamily": "Inter",
+                                              "fontSize": 13,
+                                              "fontWeight": "normal"
+                                            },
+                                            {
+                                              "type": "text",
+                                              "id": "V7SH6",
+                                              "name": "This setting covers your agent's work branches. ",
+                                              "fill": "$text",
+                                              "textGrowth": "fixed-width",
+                                              "width": "fill_container",
+                                              "content": "This setting covers your agent's work branches. Separately, Soleur saves your knowledge-base files to your main branch. If that branch is protected, the files go into a pull request instead. Soleur does this today, without asking and without checking these files for passwords or keys. This setting and Stop do not change that.",
                                               "lineHeight": 1.5,
                                               "fontFamily": "Inter",
                                               "fontSize": 13,
@@ -17011,7 +17907,7 @@
                   "fill": "$text2",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "A switch row with an inline confirmation, as in Agent web access and Autonomous mode. It sits in Scope Grants, next to Agent web access.",
+                  "content": "A switch row with an inline confirmation, as in Agent web access and Autonomous mode, in Scope Grants. While the feature is switched off, the row is not there at all.",
                   "lineHeight": 1.5,
                   "fontFamily": "Inter",
                   "fontSize": 12,
@@ -17093,7 +17989,7 @@
                   "fill": "$text2",
                   "textGrowth": "fixed-width",
                   "width": "fill_container",
-                  "content": "The switch is visible but disabled, as Agent web access does it. It is off, because the setting can't be on with more than one member.",
+                  "content": "The switch is visible but disabled, as Agent web access does it. It is off, because the setting works only in a workspace with one member.",
                   "lineHeight": 1.5,
                   "fontFamily": "Inter",
                   "fontSize": 12,
