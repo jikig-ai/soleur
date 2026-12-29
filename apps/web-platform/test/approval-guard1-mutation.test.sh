@@ -136,7 +136,7 @@ set -uo pipefail
 WALL_BUDGET_S=3000
 APP="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 REPO="$(cd "$APP/../.." && pwd)"
-DECLARED_TOTAL=543
+DECLARED_TOTAL=554
 ROWS_UNIT=rows
 # shellcheck source=scripts/lib/rows-range.sh
 source "$REPO/scripts/lib/rows-range.sh"
@@ -557,6 +557,16 @@ M("G1-CV20-rest-accepts-the-uploads-host", CANON, E('host: z.literal("api.github
 M("G1-CV21-rest-issue-number-accepts-zero", CANON, E('"[1-9][0-9]{0,9}"', '"[0-9]{1,10}"'), T_CANV, ["rest: a path that is issue 0 throws", "rest: a path that is an issue number with a leading zero throws"])
 M("G1-CV22-rest-path-not-bound-to-the-repository", CANON, E("escapeRegExp(repository)", '"[a-z0-9-]+/[a-z0-9._-]+"'), T_CANV, ["rest: a path that is another repository throws", "rest: a path that is a repository that starts the same throws", "rest: a path that is the pulls of a sibling repository throws"])
 M("G1-CV23-rest-repository-not-escaped", CANON, E('p === "{repo}" ? escapeRegExp(repository) :', 'p === "{repo}" ? repository :'), T_CANV, ["rest: a path that is a dotted repository with the dot swapped throws"])
+# #13872, #13946 (T16): the body rules of a REST write. Each mutant ACCEPTS what the rule refuses, so a kill shows that the rule
+# holds, not that the code threw; CV26 and VRB1 need two edits for that.
+M("G1-CV24-rest-body-not-tied-to-its-hash", CANON, E('  if (bodyDigest("sha256").update(f.body, "utf8").digest("hex") !== f.body_sha256) return false;\n', ""), T_CANV, ["a valid body under another body's fingerprint throws", "one changed character throws"])
+M("G1-CV25-rest-body-cap-counts-characters", CANON, E('Buffer.byteLength(f.body, "utf8") > VEND_REST_BODY_CAP_BYTES', "f.body.length > VEND_REST_BODY_CAP_BYTES"), T_CANV, ["the cap is 65,536 bytes, not characters; over it nothing is parsed"])
+M("G1-CV26-rest-body-optional", CANON, [E("      body: z.string(),\n    })\n    .refine(isVendRestWrite),", "      body: z.string().optional(),\n    })\n    .refine((f) => f.body === undefined || isVendRestWrite(f)),")], T_CANV, ["a body field is required on rest and throws on git-push (#13872)"])
+VRB = "server/approval/vend-rest-body.ts"
+T_VRB = "test/approval/vend-rest-body.test.ts"
+M("G1-VRB1-unknown-member-accepted", VRB, [E("Object.hasOwn(members, name) && members[name].ok(sent[name])", "!Object.hasOwn(members, name) || members[name].ok(sent[name])"), E("names.map((name) => [members[name].as", "names.filter((name) => Object.hasOwn(members, name)).map((name) => [members[name].as")], T_VRB, ["an unknown member is refused", "a pull request member is refused"])
+M("G1-VRB2-duplicate-member-accepted", VRB, E("countMembers(text) !== names.length || ", ""), T_VRB, ["the same spelling is refused", "an escaped spelling is refused"])
+M("G1-VRB3-unstorable-text-accepted", VRB, E(" || !isStorable(sent)", ""), T_VRB, ["a U+0000 escape is refused", "a lone surrogate escape is refused"])
 M("G1-CV10-hashable-skips-the-own-text-comparison", CANON, E("return parsed.success && canonicalJson(parsed.data) === canonicalJson(action);", "return parsed.success;"), T_CANV, ["an action the builder would refuse is not hashable (Q2)", "an action whose v or tool is inherited, not its own, is not hashable"])
 M("G1-CV11-audit-outcome-rule-open", VAK, E('outcome: (v) => (v === "vended" || v === "refused" ? v : undefined),', "outcome: (v) => v,"), T_VAUD, ["outcome keeps only vended and refused; any other value is dropped"])
 M("G1-CV12-audit-hash-start-unanchored", VAK, E("const HASH = /^(?:", "const HASH = /(?:"), T_VAUD, ["action_sha256 with a prefix character is dropped", "action_sha256 with 13 hex is dropped"])
@@ -571,6 +581,15 @@ M("G1-VC2-create-readback-skips-requester", VCR, E("    if (out.approval.request
 M("G1-VC3-rest-body-size-optional", VCR, E('  if (r.kind === "rest" && r.bodyBytes === undefined) return { outcome: { ok: false, reason: "invalid-action" } };\n', ""), T_VCR, ["a REST request without its body size is invalid-action (CTO F57)"])
 M("G1-VC5-create-readback-skips-conversation", VCR, E(" || out.approval.conversation_id !== b.conversationId", ""), T_VCR, [K_VCR_BACK])
 M("G1-VC4-create-deadline-unbounded", VCR, E("      VEND_CREATE_DEADLINE_MS,\n", "      VEND_CREATE_DEADLINE_MS * 1000,\n"), T_VCR, ["is approval-unavailable/create-timeout (CTO F60)"])
+# #13618 (note 2): a used approval stays remembered (migration 214). The byte-for-byte test kills every other edit of the SQL.
+M214 = "supabase/migrations/214_approval_request_vend_used_before.sql"
+V214 = "supabase/verify/214_approval_request_vend_used_before.sql"
+T_214 = "test/supabase-migrations/214-approval-request-vend-used-before.test.ts"
+M("G214-1-used-before-always-false", M214, E("'used_before', v_used);", "'used_before', false);"), T_214, ["applying the edit list to 198's function gives 214's byte-for-byte"])
+M("G214-2-verify-ordered-like-removed", V214, E("prosrc LIKE '%v_used := EXISTS (%conversation_id = p_conversation_id%action_sha256 = p_action_sha256%tool_name = ''mcp__soleur_platform__credential_vend''%status = ''consumed''_  );__  RETURN jsonb_build_object(%''used_before'', v_used);%'", "prosrc IS NOT NULL"), T_214, ["two rows: the function exists, and one ordered LIKE over the live prosrc reads 0 only when it matches"])
+M("G1-VC6-used-before-ignored", VCR, E('out.usedBefore ?? out.previousStatus === "consumed"', 'out.previousStatus === "consumed"'), T_VCR, ["the newer field decides (mig 214)"])
+M("G1-VC7-no-fallback-to-previous-status", VCR, E('out.usedBefore ?? out.previousStatus === "consumed"', "out.usedBefore ?? false"), T_VCR, ["previous_status consumed: afterUsedApproval true (CTO F57)"])
+M("G1-SV1-used-before-type-unchecked", SVC, E(' ||\n    (data.used_before !== undefined && typeof data.used_before !== "boolean")', ""), T_SVC, ["a used_before that is not a boolean"])
 
 # ---- 3. The gated flow: allow() input, snapshot, card source, binding ------------------------------------------------------
 GRANT_PUT = "putGrant(a.approval.grants, a.toolName, snapshot, { workspaceId: a.approval.workspaceId, headSha: derived?.headSha });"
@@ -1393,11 +1412,11 @@ python3 "$PROBE_PY" "$CAN/commented.ts" "$CAN/commented.json" > "$CAN/commented.
 check "harness row (probe-comment): anchors that exist only in comments are reported MISSING by the static probe checker" grep -q 'MISSING probe: a case where canUseTool was never invoked is the BYPASS verdict' "$CAN/commented.log"
 
 assert_fixture_dir "$SB"
-# 543 rows today (fix round 1 of #14597 added 2: G1-APS53, APR11, and re-anchored APS17, APS26a, APS50; before it, 541: the review of #14597 added 23: G1-APS34..APS52, APE10..APE12, APR10, and re-anchored ISO22, ISO24, ISO36, ISO47, ISO76, APS7, APS10, APS15, APS17, APS29, APR3; before it, 518: #14597 added 55: G1-APS1..APS33, APE1..APE9, APR1..APR9, the approved push from a private copy; deleted 3 whose guard is gone or has an APS row now, G1-ISO4, ISO5, ISO37; and re-anchored X9, RG3, HD2..HD4, HD11, HD12 and 27 ISO rows, of which HD11, ISO38 and ISO39 hold the same property in its new place; before it, 466: #14595 added 26: G1-WR1..WR26, a workflow start bound to its commit, and re-anchored C11, GD11, 8e, D2d, DB3, GR3; before it, 440: #11534 PR 1 added 8: G1-CAP5..CAP7, G1-C14 and G1-PC3..PC6, the session slot reservation and the input caps, and re-anchored CAP3, CAP4, C12, GD18, LO7; before it, 432: review of #13848 added 1: G1-K10, the all-zero key; #11637 PR-3b1 added 1: G1-K9, the injected key length; before it, 430: #11534 added 8: G1-RPC1..2 and G199-1..6, the RPC adapter, migration 199 and verify/199's ordered LIKE; before it, 422:
+# 554 rows today (#13946 T16 and #13618 added 11: G1-CV24..CV26, G1-VRB1..VRB3, G214-1, G214-2, G1-VC6, G1-VC7, G1-SV1; before it, 543: fix round 1 of #14597 added 2: G1-APS53, APR11, and re-anchored APS17, APS26a, APS50; before it, 541: the review of #14597 added 23: G1-APS34..APS52, APE10..APE12, APR10, and re-anchored ISO22, ISO24, ISO36, ISO47, ISO76, APS7, APS10, APS15, APS17, APS29, APR3; before it, 518: #14597 added 55: G1-APS1..APS33, APE1..APE9, APR1..APR9, the approved push from a private copy; deleted 3 whose guard is gone or has an APS row now, G1-ISO4, ISO5, ISO37; and re-anchored X9, RG3, HD2..HD4, HD11, HD12 and 27 ISO rows, of which HD11, ISO38 and ISO39 hold the same property in its new place; before it, 466: #14595 added 26: G1-WR1..WR26, a workflow start bound to its commit, and re-anchored C11, GD11, 8e, D2d, DB3, GR3; before it, 440: #11534 PR 1 added 8: G1-CAP5..CAP7, G1-C14 and G1-PC3..PC6, the session slot reservation and the input caps, and re-anchored CAP3, CAP4, C12, GD18, LO7; before it, 432: review of #13848 added 1: G1-K10, the all-zero key; #11637 PR-3b1 added 1: G1-K9, the injected key length; before it, 430: #11534 added 8: G1-RPC1..2 and G199-1..6, the RPC adapter, migration 199 and verify/199's ordered LIKE; before it, 422:
 # the test-design seat added G1-VC5 and G1-CV23; before it, 420: the review's CTO F54-F57/F60 rulings re-anchored G198-ST1, ST2, G2-2, replaced G2-3 (no tool-name argument
 # any more) and added 7: G198-ST3, ST4, PS1 and G1-VC1..VC4; before it, 413: CTO F52 retired 6: G1-CV5..CV9 and G1-CV15, with the generic REST path and query validators, and added 7:
 # G1-CV16..CV22, the VEND_REST_ENDPOINTS allowlist; before it, 412: #11637 PR-3a task 5.3 added 15: G1-CV1..G1-CV15, the vend builder, the audit validator and the RPC-code list; before it, 397: #11637 PR-3a added 23: G198-*, migration 198's functions and Guards 1-2; before it, 374: #11637 added 1: G1-7g, the credential vend name re-tiered to gated; before it, 373: #12704 fix round 4 added 2: G1-ISO78, G1-ISO79 on the isolated runner; before it, 371: #12597 added 15: G1-LO1..G1-LO15, the legacy runner's Owner check (review added LO11..LO15 and re-anchored LO4, LO7, LO10, G1-7e, G1-7f, G1-GR4, G1-GR5); before it, 356 (the 9b isolated-push change deleted 2 and added 38: G1-ISO1..ISO25, G1-WH1..WH10, G1-GD29, G1-GD30 and the ISO7b equivalent; review round 1 added 34: G1-ISO26..ISO57, G1-WH11, G1-WH12; review round 2 added 23: G1-ISO58..ISO77, G1-WH13..WH15, with G1-ISO27 and G1-HD8 re-anchored); the floor is the count. The verdict classes are pinned too (below, full run only).)
-MIN_MUTANTS=543
+MIN_MUTANTS=554
 TOTAL="$(jq 'length' "$MUTANTS")"
 if [ "$TOTAL" -lt "$MIN_MUTANTS" ]; then printf 'HALT: mutant table has %s rows, floor %s: a truncated table is vacuous\n' "$TOTAL" "$MIN_MUTANTS"; exit 1; fi
 if [ "$TOTAL" != "$DECLARED_TOTAL" ]; then printf 'HALT: mutant table has %s rows but DECLARED_TOTAL is %s — rows arms cannot tile an unaccounted table\n' "$TOTAL" "$DECLARED_TOTAL" >&2; exit 2; fi
@@ -1425,7 +1444,7 @@ if [ "$actual_eq_ids" != "$expected_eq_ids" ] || [ "$actual_resid_ids" != "$expe
   exit 2
 fi
 MUST_KILL_ROWS=$((DECLARED_TOTAL - ${#EQUIVALENT_IDS[@]} - ${#RESIDUAL_IDS[@]}))
-if [ "$MUST_KILL_ROWS" != 537 ]; then printf 'HALT: must-kill census is %s, expected 537\n' "$MUST_KILL_ROWS" >&2; exit 2; fi
+if [ "$MUST_KILL_ROWS" != 548 ]; then printf 'HALT: must-kill census is %s, expected 548\n' "$MUST_KILL_ROWS" >&2; exit 2; fi
 declare -A IS_EQUIVALENT_ROW=() IS_RESIDUAL_ROW=()
 for class_id in "${EQUIVALENT_IDS[@]}"; do IS_EQUIVALENT_ROW["$class_id"]=1; done
 for class_id in "${RESIDUAL_IDS[@]}"; do IS_RESIDUAL_ROW["$class_id"]=1; done
@@ -1494,6 +1513,8 @@ declare -A FLOOR=(
   ["test/approval/rpc-client.test.ts"]=5  # #11534: rows G1-RPC1..2 (AC-A16 adapter); +2 H13 fresh-object and prototype tests
   ["test/supabase-migrations/199-approval-request-anonymise-count.test.ts"]=16  # #11534: rows G199-1..6 (16 shape tests: review dropped the tautological unlisted-change test, added the base-body premise and the rollback-doc pointer tests)
   ["test/supabase-migrations/198-approval-request-vend-surfaces.test.ts"]=18  # #11637 PR-3a: 3 replaced-body rows + 15 shape tests (review: the F55/F57 re-check row)
+  ["test/supabase-migrations/214-approval-request-vend-used-before.test.ts"]=13  # #13618: rows G214-1, G214-2
+  ["test/approval/vend-rest-body.test.ts"]=64  # #13946 T16: rows G1-VRB1..VRB3
   ["test/approval/canonical-vend.test.ts"]=140  # CTO F52: rows G1-CV1..CV4, CV10, CV16..CV22 (the REST allowlist replaced the generic path and query rows; was 145)
   ["test/credential-broker/vend-audit.test.ts"]=40  # #11637 PR-3a task 5.3: rows G1-CV11..CV13 (CTO F57: 2 fewer reasons, 2 fewer it.each cases; was 42)
   ["test/credential-broker/vend-decision.test.ts"]=105  # #11637 PR-3a task 5.3: row G1-CV14
@@ -1572,7 +1593,7 @@ RANGE_MUST_KILL_EXPECT=$((RANGE_SELECTED_EXPECT - RANGE_EQUIV_EXPECT - RANGE_RES
 if [ "$ROWS_HI" = 0 ]; then EXPECTED_ROWS=$DECLARED_TOTAL; else EXPECTED_ROWS=$((ROWS_HI - ROWS_LO + 1)); fi
 if [ "$RANGE_SELECTED_EXPECT" != "$EXPECTED_ROWS" ]; then printf 'HALT: parsed rows bounds expect %s rows but ordinal intersection found %s\n' "$EXPECTED_ROWS" "$RANGE_SELECTED_EXPECT" >&2; exit 2; fi
 CHECKS_BEFORE_MUTANTS=$CHECKED
-MIN_UNCONDITIONAL_CHECKS=622
+MIN_UNCONDITIONAL_CHECKS=635
 if [ "$CHECKS_BEFORE_MUTANTS" -lt "$MIN_UNCONDITIONAL_CHECKS" ]; then
   printf '[FATAL] unconditional assertion base: only %s checks ran before the mutant loop, floor %s: the control base is vacuous\n' "$CHECKS_BEFORE_MUTANTS" "$MIN_UNCONDITIONAL_CHECKS" >&2
   exit 1
@@ -1681,7 +1702,7 @@ if [ "$_seen_rows_flag" = 1 ]; then
 else
   EXPECT_EQUIV=4
   EXPECT_RESID=2
-  MIN_KILLED=537
+  MIN_KILLED=548
   if [ "$SURVIVED_EQ" != "$EXPECT_EQUIV" ] || [ "$SURVIVED_RES" != "$EXPECT_RESID" ] || [ "$KILLED" -lt "$MIN_KILLED" ]; then
     printf '[FATAL] verdict classes: killed=%s (floor %s) equivalent=%s (expected %s) residual=%s (expected %s)\n' "$KILLED" "$MIN_KILLED" "$SURVIVED_EQ" "$EXPECT_EQUIV" "$SURVIVED_RES" "$EXPECT_RESID" >&2
     exit 1
@@ -1689,8 +1710,8 @@ else
 fi
 
 # Anti-vacuity: the floor is a literal directly above its `if`, and reported by printf + exit, never through ok/bad.
-# 1167 = 622 checks before the mutant loop (19 harness + 65 control files + 537 rows with a named detector + harness row b;
-# a rows arm prints it as unconditional-check-base=622) + 543 mutants + 2 after the loop
+# 1191 = 635 checks before the mutant loop (19 harness + 67 control files + 548 rows with a named detector + harness row b;
+# a rows arm prints it as unconditional-check-base=635) + 554 mutants + 2 after the loop
 # (tracked-status, harness row c). Rows arms enforce that base as MIN_UNCONDITIONAL_CHECKS and then exact range accounting below.
 # Keep MIN_CHECKS directly above a standalone `if` inside the unflagged branch: guard-vacuity-floor slices
 # that pair into an executable mutant, while an `elif` or separated threshold is unconstructible.
@@ -1702,7 +1723,7 @@ if [ "$_seen_rows_flag" = 1 ]; then
     exit 1
   fi
 else
-  MIN_CHECKS=1167
+  MIN_CHECKS=1191
   if [ "$CHECKED" -lt "$MIN_CHECKS" ]; then
     printf '[FATAL] assertion floor: only %s assertions ran, floor %s: the battery is vacuous\n' "$CHECKED" "$MIN_CHECKS" >&2
     exit 1

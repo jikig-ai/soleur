@@ -29,11 +29,11 @@ One commit per phase. The plan holds the detail; the numbers match its steps. Br
 
 ## 2. The battery: six body rules (#13946, T16) and five rows for phase 1
 
-- [ ] 2.1 Six body-rule rows, each run on its own with `--only`
-- [ ] 2.2 Each mutant accepts what the rule refuses
-- [ ] 2.3 Five rows for phase 1
-- [ ] 2.4 Two `FLOOR` entries
-- [ ] 2.5 Every count and the arm boundary, in all files, in this one commit
+- [x] 2.1 Six body-rule rows, each run on its own with `--only`
+- [x] 2.2 Each mutant accepts what the rule refuses
+- [x] 2.3 Five rows for phase 1
+- [x] 2.4 Two `FLOOR` entries
+- [x] 2.5 Every count and the arm boundary, in all files, in this one commit
 
 ## 3. A failed flag read while the mirror is 1 (P-1, P-2, Q8)
 

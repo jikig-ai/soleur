@@ -1821,9 +1821,9 @@ jobs:
           - battery: approval-guard1-mutation
             rows: "1-202"
           - battery: approval-guard1-mutation
-            rows: "203-343"
+            rows: "203-363"
           - battery: approval-guard1-mutation
-            rows: "344-543"
+            rows: "364-554"
           - battery: destroy-ask-mutation
           - battery: home-census-mutations
     # Job-level ceiling after the #13318 rows split. The battery step carries
