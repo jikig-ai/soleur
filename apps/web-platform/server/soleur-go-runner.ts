@@ -116,6 +116,7 @@ import type { DocumentExtractMeta } from "./kb-document-resolver";
 import { FULL_TEXT_CAP_BYTES } from "./kb-document-resolver";
 import { isPathInWorkspace } from "./sandbox";
 import { selectChapter } from "./pdf-chapter-router";
+import { documentLabelLines } from "./untrusted-content";
 import { CRM_LEAD_DIRECTIVE } from "./crm-lead-directive";
 import { SUPPORT_SYSTEM_DIRECTIVE } from "./support-directive";
 import type { Persona } from "./workspace-mode";
@@ -1734,6 +1735,7 @@ export function buildSoleurGoSystemPrompt(
           artifactDirective = [
             `The user is currently viewing: ${safeArtifactPath}`,
             "",
+            ...documentLabelLines(args.documentExtractMeta?.labelAsData),
             "This PDF is too long to inline. It has been chapter-chunked. Table of contents:",
             tocLines,
             "",
@@ -2025,6 +2027,8 @@ interface ActiveQuery {
     fullPath: string;
     outline: ChapterIndex[];
     documentTitle: string;
+    /** Required, so a build site that forgets it does not compile (#10194). */
+    labelAsData: boolean;
   } | null;
   /**
    * Per-turn — set by the chapter-routing block in `dispatch()` before
@@ -3675,6 +3679,7 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
           fullPath,
           outline: initialChapters,
           documentTitle: deriveDocumentTitle(args.artifactPath),
+          labelAsData: args.documentExtractMeta?.labelAsData === true,
         };
       })();
 
@@ -3796,6 +3801,7 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
               fullPath: newFullPath,
               outline: newChapters,
               documentTitle: deriveDocumentTitle(args.artifactPath),
+              labelAsData: args.documentExtractMeta?.labelAsData === true,
             };
           } else {
             reportSilentFallback(
@@ -3957,6 +3963,7 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
         perConvCap: cap,
       },
       candidateDocumentTitles,
+      labelAsData: ctx.labelAsData,
     });
     if (state.closed) return;
 
@@ -4198,6 +4205,7 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
         // sanitizePromptString. Mirror it here.
         const safeChapterTitle = sanitizePromptIdentifier(chapter.title);
         const userTurnText = [
+          ...documentLabelLines(ctx.labelAsData),
           `Chapter ${result.chapterIndex + 1}: ${safeChapterTitle} (pages ${chapter.startPage}-${chapter.endPage})`,
           "<document>",
           sanitizedSlice,

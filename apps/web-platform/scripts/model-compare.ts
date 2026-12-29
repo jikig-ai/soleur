@@ -298,6 +298,7 @@ function routeChapter(permit: lib.Permit, model: string): Promise<SelectChapterR
     outline: [...fx.ROUTING.outline],
     conversationCostState: { totalCostUsd: 0, perConvCap: 100 },
     model,
+    labelAsData: false,
   });
 }
 

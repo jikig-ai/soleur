@@ -893,6 +893,8 @@ tests/scripts/web1-host-quiesce-workflow	1723	floor
 tests/scripts/web1-host-replace-workflow	1723	floor
 tests/scripts/web1-hostkey-gate	1723	floor
 tests/scripts/web1-hostkey-workflow	1723	floor
+tests/scripts/web1-luks-rehearsal-plan-shape	1723	floor
+tests/scripts/web1-luks-rehearsal-workflow	1723	floor
 tests/scripts/web1-mgmt-failover-gate	1723	floor
 tests/scripts/web1-mgmt-failover-workflow	1723	floor
 tests/scripts/web1-quiesce-gate	1723	floor

@@ -208,7 +208,7 @@ describe("claude pin lockstep (#12102)", () => {
     const found = discover();
     expect(
       found,
-      "a file naming claude-code-action appeared or disappeared: add it to EXPECTED_CARRIERS (or remove it) deliberately",
+      "a file naming claude-code-action appeared or disappeared: add it to EXPECTED_CARRIERS (or remove it) deliberately, and record its untrusted-content disposition in ADR-287",
     ).toEqual([...EXPECTED_CARRIERS].sort());
   });
 

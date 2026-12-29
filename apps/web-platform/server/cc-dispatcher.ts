@@ -6798,6 +6798,12 @@ async function dispatchSoleurGoInner(
     },
   };
 
+  // #10194 / ADR-287: label a long PDF's text as data. Read only when the document has chapters, and ahead of the status
+  // write below, which must stay next to `runner.dispatch`. Off if the read throws or takes over 2 s.
+  const labelledExtractMeta = documentExtractMeta?.chapters?.length
+    ? { ...documentExtractMeta, labelAsData: (await resolveUntrustedContentFlags(userId)).classify }
+    : documentExtractMeta;
+
   // Turn-start status flip (rail-live-status fix, PR #9270): a follow-up
   // `chat` message on an existing `completed`/`waiting_for_user`/`failed`
   // conversation IS new activity, but nothing upstream flipped the row back
@@ -6845,7 +6851,7 @@ async function dispatchSoleurGoInner(
     documentKind,
     documentContent,
     documentExtractError,
-    documentExtractMeta,
+    documentExtractMeta: labelledExtractMeta,
     // BYOK Delegations PR-A (#4232) closure-capture: bridge the
     // lease body in realSdkQueryFactory to this dispatchSoleurGo
     // scope so onResult can read leaseDelegationCtx and route

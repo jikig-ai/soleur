@@ -1392,6 +1392,26 @@ AFFECTED_SCRIPTS_TUNNEL_CONNECTOR_CENSUS_PATHS=(
   "apps/web-platform/infra/tunnel-connector-holders.lock"
   "apps/web-platform/infra/variables.tf"
   ".github/workflows/scheduled-inngest-health.yml"
+  # (#13918) the caller row greps every tracked *.sh, *.yml and *.yaml for a new caller of the census. One edge per
+  # directory and extension that exists today: a new pair needs a new edge (CI runs the suite either way).
+  "glob:.claude/**.sh"
+  "glob:.github/**.sh"
+  "glob:apps/**.sh"
+  "glob:bin/**.sh"
+  "glob:infra/**.sh"
+  "glob:knowledge-base/**.sh"
+  "glob:plugins/**.sh"
+  "glob:scripts/**.sh"
+  "glob:test/**.sh"
+  "glob:tests/**.sh"
+  "glob:.github/**.yml"
+  "glob:apps/**.yml"
+  "glob:knowledge-base/**.yml"
+  "glob:plugins/**.yml"
+  "glob:scripts/**.yml"
+  "glob:plugins/**.yaml"
+  "glob:*.yml"
+  "glob:*.yaml"
 )
 # apps/web-platform/scripts/home-census-trigger.test.sh — the SUT names the committed
 # CLO record (home-census-trigger.sh:55) and opens it via `git show` at :246; the test's
@@ -2197,6 +2217,12 @@ AFFECTED_TESTS_SCRIPTS_BASTION_HOST_REPLACE_GATE_PATHS=(
   # (#12867 C-a, F8) the connector guard sources the census classifier; its route sweep reads the web replace job.
   "scripts/tunnel-connector-census.sh"
   ".github/workflows/apply-web-platform-infra.yml"
+  # (#13918) F8-T1 reads the id timer and F8-T2 runs the id sender, both from the files the bastion boots with; F8-T2
+  # reads the host name from bastion.tf, and the F8-N rows read the live holders lock.
+  "apps/web-platform/infra/bastion.tf"
+  "apps/web-platform/infra/tunnel-connector-holders.lock"
+  "apps/web-platform/infra/bastion-cloud-init.yml"
+  "apps/web-platform/infra/bastion-connector.sh"
 )
 
 # tests/scripts/bastion-host-birth-gate (#12866; #12879 review) — derivation reaches the birth gate but
@@ -6485,5 +6511,23 @@ AFFECTED_TESTS_SCRIPTS_WEB1_HOST_REPLACE_WORKFLOW_PATHS=(
   "tests/scripts/lib/web-host-birth-gate.sh"
   "tests/scripts/lib/web1-quiesce-gate.sh"
   "tests/scripts/test-web1-host-replace-workflow.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# tests/scripts/test-web1-luks-rehearsal-plan-shape.sh (Ref #14081, Gate G1 Layer 2 plan-shape & parity gate)
+AFFECTED_TESTS_SCRIPTS_WEB1_LUKS_REHEARSAL_PLAN_SHAPE_PATHS=(
+  "scripts/web1-luks-rehearsal-plan-shape.sh"
+  "tests/scripts/lib/web1-luks-rehearsal-gate.sh"
+  "tests/scripts/test-web1-luks-rehearsal-plan-shape.sh"
+  "infra/web1-luks-rehearsal/"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# tests/scripts/test-web1-luks-rehearsal-workflow.sh (Ref #14081, Gate G1 Layer 2 AP-024 rehearsal workflow)
+AFFECTED_TESTS_SCRIPTS_WEB1_LUKS_REHEARSAL_WORKFLOW_PATHS=(
+  ".github/workflows/web1-luks-rehearsal.yml"
+  "scripts/web1-luks-rehearsal-plan-shape.sh"
+  "infra/web1-luks-rehearsal/"
+  "tests/scripts/test-web1-luks-rehearsal-workflow.sh"
   "scripts/lib/test-affected-paths.sh"
 )
