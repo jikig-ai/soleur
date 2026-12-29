@@ -471,7 +471,7 @@ take 214 first.
 | 4 | the CLO review file in `knowledge-base/legal/audits/`, `supabase/migrations/215_agent_publish_event.sql` with its down file and `supabase/verify/215_agent_publish_event.sql`, `server/publish/records.ts`, `server/publish/settle.ts`, `server/publish/ops.ts`, `scripts/probe-publish-ops.sh`, `test/publish-records.tenant-isolation.test.ts`, `test/publish-settle.test.ts`, `test/server/account-delete-publish-records.test.ts`, `knowledge-base/engineering/operations/runbooks/uncarded-publishing.md` |
 | 5 | `server/push-new-objects.ts`, `server/push-secret-scan.ts`, `server/push-secret-scan.toml`, `server/push-ci-exposure.ts`, `scripts/replay-push-scan.ts`, `test/push-new-objects.test.ts`, `test/push-secret-scan.test.ts`, `test/push-secret-scan-rules.test.ts`, `test/push-ci-exposure.test.ts`, `test/dockerfile-gitleaks-install.test.ts` |
 | 6 | `supabase/migrations/216_publish_setting_and_branch.sql` with its down file and `supabase/verify/216_publish_setting_and_branch.sql`, `server/publish/setting.ts`, `server/publish/branch.ts`, `app/api/workspace/publish-setting/route.ts`, `app/api/conversations/[id]/publish-stop/route.ts`, `components/settings/publish-setting-toggle.tsx`, `test/publish-setting.test.ts`, `test/publish-branch.test.ts` |
-| 7 | `supabase/migrations/217_push_line_and_publish_approval.sql` (also `authorize_uncarded_push`) with its down file and `supabase/verify/217_push_line_and_publish_approval.sql`, `server/publish/restart-rules.ts`, `server/publish/card-notes.ts`, `components/chat/publish-approval-card.tsx`, `components/chat/push-line.tsx`, `components/chat/push-stopped-message.tsx`, `test/publish-restart-rules.test.ts`, `test/publish-push-order.test.ts`, `test/publish-push.integration.test.ts`, `test/push-line.test.tsx`, `test/push-stopped-message.test.tsx` |
+| 7 | `supabase/migrations/217_push_line_and_publish_approval.sql` (also `authorize_uncarded_push`) with its down file and `supabase/verify/217_push_line_and_publish_approval.sql`, `supabase/migrations/218_validate_message_kind.sql` with its down file, `server/publish/restart-rules.ts`, `server/publish/card-notes.ts`, `components/chat/publish-approval-card.tsx`, `components/chat/push-line.tsx`, `components/chat/push-stopped-message.tsx`, `test/publish-restart-rules.test.ts`, `test/publish-push-order.test.ts`, `test/publish-push.integration.test.ts`, `test/push-line.test.tsx`, `test/push-stopped-message.test.tsx` |
 | 8 | `server/publish/decision.ts`, `test/publish-decision.test.ts` |
 
 ## Files to Edit
@@ -628,6 +628,23 @@ Flags are off in dev and production. `infra/sentry/alert-reference.json` and the
 
 No new vendor and no paid tier for Soleur. GitHub offers protected branches and rulesets on private repositories only from the Pro or Team
 plan upwards, so a founder on the free plan needs an upgrade to get a merge card.
+
+## Downtime & Cutover
+
+Nothing goes offline. One operation could block a busy table: the conversation line of Phase 7 widens `messages_message_kind_chk` on
+`public.messages`. `scripts/run-migrations.sh` runs each file in one transaction, so adding and validating the rule in one file would hold
+the strongest lock on `messages` while every row is read, and chats would stall.
+
+| Step | File | Lock on `messages` |
+|---|---|---|
+| Drop the old rule and add the wider one as `NOT VALID`, last in the file, with `SET LOCAL lock_timeout = '5s'` | 217 | short; no rows are read |
+| `VALIDATE CONSTRAINT` alone | 218 | reads and writes go on |
+
+- A lock timeout fails the deploy and changes nothing; run it again. New rows are checked from 217 on.
+- The code that writes the new kind is off until the flag is on, so the old and the new server version both work with either rule.
+- Rollback: the down file adds the old rule as `NOT VALID`, because lines already written would break it.
+- `approval_request` (214, 217) is small and follows migrations 189 and 198: `NOT VALID`, then `VALIDATE` in the same file, 5 s lock limit.
+  The three other tables are new and empty.
 
 ## Observability
 
@@ -908,6 +925,15 @@ workflow runs.
 - 7 days and the scan limits are starting values. The trial records how often each is reached.
 - Migration, ADR and Article 30 numbers are provisional; re-check each before merging.
 - A plan whose `## User-Brand Impact` section is empty or lacks a threshold fails `deepen-plan` Phase 4.6.
+
+**Compared with existing code (precedents):**
+
+| Pattern | Precedent | This plan |
+|---|---|---|
+| Atomic re-check and write | `consume_approval`, migration 180: `SECURITY DEFINER`, `search_path = public, pg_temp`, service role only | Same for `authorize_uncarded_push` and the settle function |
+| Widened rule on a table | Migrations 180, 189 and 198: one file | Same for `approval_request`; two files for `messages`, because it is large |
+| Settling old rows | `cron-approval-expiry.ts`, an Inngest function with a monitor | New steps in that function, no new job |
+| Lease on a push | `git-data-replication.ts`: `--force-with-lease=<ref>:<listed commit>` per ref, empty for a new ref, no `--force` and no `+`; `push-branch.ts` has none | Same form in `push-branch.ts`; the expected commit is the tip read in step 4 |
 
 ## Test Scenarios
 

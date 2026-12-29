@@ -78,7 +78,7 @@ from a fresh main with `Ref #14893`. **Phases 0 and 1 may start now. Everything 
 ## Phase 7: The real order, still with a card
 
 - [ ] 7.0 Load skill soleur:ai-elements; get the current card texts from the copywriter and the CLO
-- [ ] 7.1 Migration for the conversation line, the publishing approval and authorize
+- [ ] 7.1 Migrations 217 (conversation line, publishing approval, authorize) and 218 (validate the rule on `messages` alone)
 - [ ] 7.2 Server-named branches, one GitHub read, ancestry, lease
 - [ ] 7.3 Notes, `origin` values and the restart table
 - [ ] 7.4 Authorize, scoped token, push, settle; expiry-job steps for pushes and pull requests (Guard 1)
