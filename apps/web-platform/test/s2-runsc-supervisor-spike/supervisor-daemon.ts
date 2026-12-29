@@ -536,6 +536,7 @@ export class S2SupervisorDaemon {
 
     let sessionId: string | null = null;
     let launchPromoted = false;
+    let launchReachedBackend = false;
     let keepOpen = false;
 
     try {
@@ -720,7 +721,6 @@ export class S2SupervisorDaemon {
 
       let tFsyncDone = tAuthDone;
       let cancelledRecord: SupervisorStateRecord | null = null;
-      let launchReachedBackend = false;
 
       try {
         // Write durable atomic state BEFORE creating bundle or calling backend.launch().
