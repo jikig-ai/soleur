@@ -32,6 +32,7 @@ Not counted above: one CTO spawn for the audit rulings and two CTO rounds inside
 - constraint: Never touch PR #9051 or its worktrees.
 - constraint: PRs #14803 and #14811 stay postponed.
 - constraint: Three other sessions own part of this. Do not redo their work or touch their branches; follow them on GitHub and message them if something overlaps.
+- ci-is-the-gate: shall we rely on CI as the machine is contended?
 
 ## Work Phase
 - Status: complete (plan phases 1 to 7), head after this commit
