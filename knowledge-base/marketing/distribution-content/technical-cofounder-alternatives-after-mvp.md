@@ -3,7 +3,7 @@ title: "Looking for a Technical Cofounder After Building Your MVP? Compare Your 
 type: pillar
 publish_date: 2026-12-29
 channels: discord, x, bluesky, linkedin-company
-status: scheduled
+status: published
 ---
 
 ## Discord
