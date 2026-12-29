@@ -167,7 +167,7 @@ printf '%s\n' "$CLASSIFICATION_TABLE" > "$SCRATCH/table.txt"
 # ---------------------------------------------------------------------------------------------------------------
 HELPER="$SCRATCH/helper.py"
 cat > "$HELPER" <<'PYEOF'
-import copy, os, re, subprocess, sys
+import copy, functools, os, re, subprocess, sys
 import yaml
 
 PINS = {
@@ -214,6 +214,8 @@ def repo_files(repo):
     return sorted({n for n in names if n and os.path.exists(os.path.join(repo, n))})
 
 
+# cached per process: one `cover` run matches a few dozen patterns against every repo file (about 970,000 calls)
+@functools.lru_cache(maxsize=None)
 def _rx(pat):
     i, res = 0, []
     while i < len(pat):

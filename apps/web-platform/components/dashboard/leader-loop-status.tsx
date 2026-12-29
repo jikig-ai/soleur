@@ -23,7 +23,8 @@
 //     "Already undone" copy.
 //
 // When state === "done" the existing PR-A <AcknowledgedPill> renders (the
-// caller threads the artifact URL through).
+// caller threads the artifact URL through). A run that made no artifact shows
+// its copy instead: the pill would say that one is still to come.
 
 import { useEffect, useState, useRef, useCallback } from "react";
 import useSWR from "swr";
@@ -369,7 +370,7 @@ export function LeaderLoopStatus({
       data-state-kind={state.kind}
       className="mt-2 flex flex-col gap-2"
     >
-      {state.kind === "done" ? (
+      {state.kind === "done" && artifactUrlForPill ? (
         <AcknowledgedPill artifactUrl={artifactUrlForPill} degraded={undefined} />
       ) : (
         <p

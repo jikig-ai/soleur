@@ -35,11 +35,13 @@ import { Octokit } from "@octokit/core";
 import { inngest } from "@/server/inngest/client";
 import {
   emitOutcomeMarker,
+  type ClusterUnusableReason,
   type CompoundPromoteOutcome,
   type CompoundPromoteStatus,
   type RefusalDetailEntry,
   CREATE_MARKER_NUMBERS,
 } from "@/server/compound-promote-marker";
+import { unfinishedTurn } from "@/server/anthropic-stop-report";
 import { redactGithubSourcedText } from "@/lib/safety/redaction-allowlist";
 import { reportSilentFallback } from "@/server/observability";
 import { CRON_GIT_CONFIG_PIN } from "@/server/host-git";
@@ -683,6 +685,14 @@ interface ProposedCluster {
   raw_source_count: number;
 }
 
+/** Memoized step output. `unusable` is null when the answer was read, also when it held no cluster. */
+interface ClusterCallResult {
+  clusters: ProposedCluster[];
+  unusable: ClusterUnusableReason | null;
+  /** Only in outputs from before #14551. */
+  truncated?: boolean;
+}
+
 /** A proposal plus the diff the SERVER derived for it; the only shape the apply step reads. */
 interface Cluster extends Omit<ProposedCluster, "raw_source_count"> {
   proposed_diff_unified: string;
@@ -1008,6 +1018,8 @@ export type EditRefusal = {
   reason: EditRefusalReason | "target-path-refused";
   /** Closed vocabulary; goes to the Sentry tag, never to the marker. */
   cause: string;
+  /** Set when the model's answer did not end on `end_turn`: extra Sentry tags for the same report. */
+  stopTags?: Record<string, string>;
 };
 /**
  * The server-enforced promotion quorum (ADR-092 Amendment 2026-10-20). Its own member rather
@@ -1392,7 +1404,7 @@ export async function draftAdditiveEdit(args: {
     block("target_file", target.base),
   ].join("\n\n");
 
-  const { text, stopReason } = await post({
+  const { text, stopReason, refusalCategory } = await post({
     apiKey,
     model: ANTHROPIC_MODEL,
     maxTokens: DRAFT_EDIT_MAX_TOKENS,
@@ -1400,25 +1412,22 @@ export async function draftAdditiveEdit(args: {
     // cancelling it and leaves a billed zombie call.
     timeoutMs: DRAFT_EDIT_TIMEOUT_MS,
     messages: [{ role: "user", content: prompt }],
-    outputConfig: { format: { type: "json_schema", schema: EDIT_OUTPUT_SCHEMA } },
+    outputConfig: { effort: "medium", format: { type: "json_schema", schema: EDIT_OUTPUT_SCHEMA } },
     markerSource: "cron-compound-promote",
     // The run's id UNCHANGED: it is the correlation id joining a cost row to its
     // reportSilentFallback row (#8392). Per-phase spend is not separable, and that is accepted.
     markerRunId: runId,
   });
 
+  const unfinished = unfinishedTurn({ stopReason, category: refusalCategory, model: ANTHROPIC_MODEL });
+  if (unfinished) return { ...invalidEdit(unfinished.stop), stopTags: unfinished.tags };
   let edit: unknown;
-  let unusable: string | null = null;
-  if (stopReason === "max_tokens") unusable = "max_tokens";
-  else if (!text) unusable = "schema";
-  else {
-    try {
-      edit = JSON.parse(text);
-    } catch {
-      unusable = "schema";
-    }
+  try {
+    edit = JSON.parse(text);
+  } catch {
+    // Empty text lands here too.
+    return invalidEdit("schema");
   }
-  if (unusable !== null) return invalidEdit(unusable);
   return buildAdditiveEditDiff({ targetPath: cluster.target_path, base: target.base, edit });
 }
 
@@ -2072,9 +2081,9 @@ export async function cronCompoundPromoteHandler({
     }
 
     // FR7/FR8: Anthropic cluster call (I3: wall-clock guard)
-    const clusterResult = await step.run("anthropic-cluster", () => withTimeout(async () => {
+    const clusterResult = await step.run("anthropic-cluster", () => withTimeout(async (): Promise<ClusterCallResult> => {
       // One free slot on an `allow_create` run is reserved for the arm: nothing to cluster, no model call.
-      if (editCap === 0) return { clusters: [] as ProposedCluster[], truncated: false };
+      if (editCap === 0) return { clusters: [], unusable: null };
       const apiKey = process.env.ANTHROPIC_API_KEY;
       if (!apiKey) throw new Error("ANTHROPIC_API_KEY not set");
 
@@ -2107,29 +2116,36 @@ export async function cronCompoundPromoteHandler({
         ? renderPatternsTail(patternRows, corpus.entries, nonce)
         : "\n\nCorpus:\n" + JSON.stringify(corpus.entries);
 
-      const { text, stopReason } = await postAnthropicMessage({
+      const { text, stopReason, refusalCategory } = await postAnthropicMessage({
         apiKey,
         model: ANTHROPIC_MODEL,
         maxTokens: ANTHROPIC_MAX_TOKENS,
         messages: [{ role: "user", content: prompt + tail }],
-        outputConfig: { format: { type: "json_schema", schema: CLUSTER_OUTPUT_SCHEMA } },
+        outputConfig: { effort: "high", format: { type: "json_schema", schema: CLUSTER_OUTPUT_SCHEMA } },
         // #cost-attribution (plan Phase 2, choke point #3): real per-cron spend.
         markerSource: "cron-compound-promote",
         markerRunId: runId,
       });
 
-      if (stopReason === "max_tokens") {
-        logger.warn({ fn: "cron-compound-promote" }, "anthropic-response-truncated");
-        return { clusters: [] as ProposedCluster[], truncated: true };
+      const unfinished = unfinishedTurn({ stopReason, category: refusalCategory, model: ANTHROPIC_MODEL });
+      if (unfinished) {
+        reportSilentFallback(null, {
+          feature: "cron-compound-promote",
+          op: "anthropic-cluster",
+          message: "Anthropic cluster answer did not finish",
+          tags: unfinished.tags,
+        });
+        return { clusters: [], unusable: unfinished.stop };
       }
 
+      // err = null here and below: the error path loses `op` (#8629).
       if (!text) {
-        reportSilentFallback(new Error("Empty Anthropic response"), {
+        reportSilentFallback(null, {
           feature: "cron-compound-promote",
           op: "anthropic-cluster",
           message: "Anthropic returned empty content",
         });
-        return { clusters: [] as ProposedCluster[], truncated: false };
+        return { clusters: [], unusable: "empty" };
       }
 
       // Structured output guarantees schema-valid JSON — parse directly, no fence strip.
@@ -2137,21 +2153,21 @@ export async function cronCompoundPromoteHandler({
       try {
         parsed = JSON.parse(text) as { clusters?: unknown };
       } catch {
-        reportSilentFallback(new Error("Malformed Anthropic JSON"), {
+        reportSilentFallback(null, {
           feature: "cron-compound-promote",
           op: "anthropic-cluster",
           message: "Anthropic response is not valid JSON",
         });
-        return { clusters: [] as ProposedCluster[], truncated: false };
+        return { clusters: [], unusable: "malformed" };
       }
 
       if (!Array.isArray(parsed.clusters)) {
-        reportSilentFallback(new Error("Anthropic response is not array"), {
+        reportSilentFallback(null, {
           feature: "cron-compound-promote",
           op: "anthropic-cluster-shape-invalid",
           message: "Anthropic response has no clusters array",
         });
-        return { clusters: [] as ProposedCluster[], truncated: false };
+        return { clusters: [], unusable: "malformed" };
       }
 
       // Known consequence (ADR-092 Amendment 2026-10-20): this slice runs BEFORE the
@@ -2163,8 +2179,11 @@ export async function cronCompoundPromoteHandler({
       // the (at most two; one on an `allow_create` run) slots, and the model is not told which hashes are suppressed, so a repeatedly
       // proposed rejected or merged cluster can end a week `no-qualifying-clusters` (ruling C3, slot
       // top-up cut; trigger tracked in #10977).
-      return { clusters: (parsed.clusters as ProposedCluster[]).slice(0, editCap), truncated: false };
+      return { clusters: (parsed.clusters as ProposedCluster[]).slice(0, editCap), unusable: null };
     }, MAX_RUN_DURATION_MS));
+    // A step memoized before `unusable` existed says `truncated` instead.
+    const clusterUnusable = clusterResult.unusable ?? (clusterResult.truncated ? "max_tokens" : null);
+    const noClusterStatus = clusterUnusable === null ? "no-qualifying-clusters" : "anthropic-truncated";
 
     // Summaries for phase 2 come from the corpus already collected, keyed by path. A
     // model-supplied source_learnings path that is not a key is dropped, never read.
@@ -2306,13 +2325,14 @@ export async function cronCompoundPromoteHandler({
       recordCreateRefusal(persisted);
     };
 
-    if (clusterResult.clusters.length === 0 || clusterResult.truncated || (inputSource === "patterns" && proposals.length === 0)) {
-      if (allowCreate && !clusterResult.truncated) await runCreateArm();
+    if (clusterResult.clusters.length === 0 || clusterUnusable !== null || (inputSource === "patterns" && proposals.length === 0)) {
+      if (allowCreate && clusterUnusable === null) await runCreateArm();
       await step.run("sentry-heartbeat-ok-no-clusters", () =>
         postSentryHeartbeat({ ok: true, sentryMonitorSlug: SENTRY_MONITOR_SLUG, cronName: "cron-compound-promote", logger }),
       );
       emitOutcomeMarker({ trigger, run_id: runId,
-        status: clusterResult.truncated ? "anthropic-truncated" : "no-qualifying-clusters",
+        status: noClusterStatus,
+        ...(clusterUnusable === null ? {} : { cluster_unusable: clusterUnusable }),
         corpus_count: corpus.entries.length,
         clusters_proposed: clusterResult.clusters.length,
         clusters_opened: 0,
@@ -2323,7 +2343,7 @@ export async function cronCompoundPromoteHandler({
         ...patternsMarker(),
         ...createMarker(),
       });
-      return { ok: true, status: clusterResult.truncated ? "anthropic-truncated" : "no-qualifying-clusters" };
+      return { ok: true, status: noClusterStatus };
     }
 
     // FR9-FR18: apply clusters and open PRs
@@ -2395,7 +2415,7 @@ export async function cronCompoundPromoteHandler({
           reportSilentFallback(null, {
             feature: "cron-compound-promote", op: "draft-edit-refused",
             message: `draft edit refused: ${result.reason} (${result.cause})`,
-            tags: { reason: result.reason, cause: result.cause },
+            tags: { reason: result.reason, cause: result.cause, ...("stopTags" in result ? result.stopTags : {}) },
             extra: {
               cluster_hash: clusterHash,
               // Bare integers (a length is not model text). Quorum refusals only: the counts

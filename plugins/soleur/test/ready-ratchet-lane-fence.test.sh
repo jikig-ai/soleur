@@ -91,7 +91,13 @@ mk_bin() {  # <dir> <with-setsid: 1|0>
     ln -s "$p" "$d/$t" || return 1
   done
   # The fast sleep logs each call (its argv) to $SLEEP_LOG when set, so the load-wait rows count polls, not wall clock.
-  printf '#!%s\n[ -n "${SLEEP_LOG:-}" ] && echo "sleep $*" >> "$SLEEP_LOG"\nexec %s 0.1\n' "$(command -v bash)" "$REAL_SLEEP" > "$d/sleep"
+  # A logged call returns at once: those rows count calls. Past 60 calls the stub kills the looping block, so a mutant with
+  # no poll cap goes red on its count instead of running to run_block's timeout.
+  {
+    printf '#!%s\n' "$(command -v bash)"
+    printf 'if [ -n "${SLEEP_LOG:-}" ]; then echo "sleep $*" >> "$SLEEP_LOG"; n=0; while read -r _; do n=$((n + 1)); done < "$SLEEP_LOG"; [ "$n" -gt 60 ] && kill -9 "$PPID"; exit 0; fi\n'
+    printf 'exec %s 0.1\n' "$REAL_SLEEP"
+  } > "$d/sleep"
   # argv-exact: a call whose argv differs from the modelled one by any flag exits 64 and is logged to refused. The
   # workflow file name is spelled split ('ci.y''ml') so this suite names no workflow file to the pipe guard's producer join.
   cat > "$d/gh" <<'GH'

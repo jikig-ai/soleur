@@ -103,6 +103,56 @@ Rulings: `knowledge-base/project/specs/archive/*feat-one-shot-14252-test-jobs-2-
 (R1, C1-C3, S3, D1). The `ci.yml` flip was tried twice and not merged
 (ADR-238, amendments of 2026-12-24 and 2026-12-25).
 
+**Amended 2026-12-26 (#14478):** a PR that changes what suites cost may price
+from its own branch. The runs the generator fetches by default measured the
+code before the PR, so a PR that makes suites faster would land prices for
+code it has just replaced.
+
+- **Source.** `workflow_dispatch` runs of one frozen commit S on the PR's
+  branch, passed with `--timings-dir`. `ci.yml` and `main-health-monitor.yml`
+  both serve, because both run the scripts legs one suite at a time.
+- **Window.** The number of runs is fixed and written down before the first
+  dispatch: nine for #14478, never fewer than five. Every qualifying run is
+  used. The window is closed before any suite price is read, and it is never
+  extended because of a refusal. A refusal caused only by runner speed is not
+  acknowledged: the suite is made faster and a new window is taken. Every
+  suite of a leg shares that leg's runner, and in the nine runs of #14478 the
+  median suite of a light leg took 0.74 to 1.27 times its final price, so a
+  short window refuses rows that did not grow.
+- **Acknowledged growth.** Only a suite that gained coverage may be acknowledged,
+  from a list fixed before the first dispatch. `--allow-growth` acknowledges
+  every violation in the write, so the refusal is compared with the list first.
+- **Checks on each run, made before its prices are read.** Head commit S,
+  event `workflow_dispatch`, every light and heavy scripts leg `success`, one
+  timing artifact per leg. The window is the first runs that qualify. A run is
+  never dropped for being slow.
+- **After S** the PR may change only the tables, their ledgers, docs, and the
+  selection lists that a new price forces: which suites always run in a local
+  `--affected` run, with their count pins and declared edges, and the consumer
+  census. They decide where a suite runs, not what it does. Only the suite that
+  tests a list may gain cases for it, and it keeps its price from S. Any other
+  edit by the PR to a suite, or to a script it tests, voids the window.
+- **Merging main after S is allowed.** A suite that main edited keeps its price
+  from S, the same lag every re-price has. A suite that main added is priced at
+  the floor. The commit that carries the tables names both. If main changed a
+  table, take main's table and regenerate from the same runs. That replaces every
+  row main priced after S, with the floor when S never ran the suite, also
+  where main had an `estimate`. A suite known to be slow needs a new S that has it.
+- **The generator does not enforce this.** It checks that a window is serial.
+  It does not check the commit or the event of a `--timings-dir`. So the commit
+  that carries the tables must name S, the run ids and the generator's output.
+
+The commands are in the runbook `ci-test-scripts-sharding.md`, "Re-price from a
+branch".
+
+Rejected alternatives:
+
+- **Price from the default population.** It measured the old code.
+- **Price from `pull_request` runs.** Gated batteries decline there unless the
+  diff touches them, and a declined suite has no price.
+- **Re-price in a second PR after the first lands.** The legs would run
+  unbalanced in between, on prices the first PR had made wrong.
+
 ## Context
 
 ADR-238's carve-out + K=5 cut the worst `test-scripts*` leg from 31–39 min

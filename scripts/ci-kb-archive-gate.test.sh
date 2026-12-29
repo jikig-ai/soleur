@@ -68,7 +68,7 @@ FAIL=0
 
 [ -f "$SCRIPT" ] || { echo "kb-archive selftest FAILED: scripts/ci-kb-archive-gate.sh is missing" >&2; exit 1; }
 
-# ─── stubs: gh, plus a git/mktemp shim that fails one named operation ────────────────────────────
+# ─── stubs: gh and sleep, plus a git/mktemp shim that fails one named operation ────────────────────────────
 STUB="$WORK/stub"
 SHIM="$WORK/shim"
 STUB_DIR="$WORK/state"
@@ -83,16 +83,17 @@ if [ "$#" -ne 2 ] || [ "$1" != "api" ] || ! [[ "$2" =~ ^repos/[a-z-]+/[a-z]+/pul
   echo "stub gh: unexpected argv" >&2
   exit 64
 fi
-n=$(cat "$STUB_DIR/count" 2>/dev/null || echo 0)
+n=0
+[ -f "$STUB_DIR/count" ] && n=$(<"$STUB_DIR/count")
 n=$((n + 1))
 printf '%s' "$n" >"$STUB_DIR/count"
 f="$STUB_DIR/resp.$n"
 [ -f "$f" ] || f="$STUB_DIR/resp.last"
 [ -f "$f" ] || { echo "stub gh: no response configured" >&2; exit 99; }
-rc=$(sed -n '1p' "$f")
-sed -n '2p' "$f" >&2
-sed -n '3,$p' "$f"
-exit "$rc"
+mapfile -t resp <"$f"
+printf '%s\n' "${resp[1]}" >&2
+printf '%s\n' "${resp[@]:2}"
+exit "${resp[0]}"
 STUBEOF
 cat >"$SHIM/git" <<'SHIMEOF'
 #!/usr/bin/env bash
@@ -110,32 +111,37 @@ cat >"$SHIM/mktemp" <<'SHIMEOF'
 [ "${SHIM_MODE:-}" = mktemp-fails ] && exit 1
 exec "$REAL_MKTEMP" "$@"
 SHIMEOF
-cat >"$SHIM/sleep" <<'SHIMEOF'
+cat >"$STUB/sleep" <<'SHIMEOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$STUB_DIR/sleep.log"
 SHIMEOF
-chmod +x "$STUB/gh" "$SHIM/git" "$SHIM/mktemp" "$SHIM/sleep"
+chmod +x "$STUB/gh" "$SHIM/git" "$SHIM/mktemp" "$STUB/sleep"
 REAL_GIT="$(command -v git)"
 REAL_MKTEMP="$(command -v mktemp)"
 
 set_resp() { printf '%s\n%s\n%s\n' "$2" "$3" "$4" >"$STUB_DIR/resp.$1"; }
-reset_stub() { rm -f "$STUB_DIR"/resp.* "$STUB_DIR/count" "$STUB_DIR/calls.log" "$STUB_DIR/sleep.log"; }
-body() { # body <number> <label,label>
-  local j="[]"
-  [ -n "${2:-}" ] && j=$(printf '%s' "$2" | jq -R 'split(",") | map({name: .})')
-  jq -nc --argjson n "$1" --argjson l "$j" '{number: $n, labels: $l}'
+reset_stub() { # drops every file of the last call; starts no rm when there is none
+  local f old=()
+  for f in "$STUB_DIR"/resp.* "$STUB_DIR/count" "$STUB_DIR/calls.log" "$STUB_DIR/sleep.log"; do [ ! -e "$f" ] || [ "$f" = "${1:-}" ] || old+=("$f"); done
+  [ "${#old[@]}" -eq 0 ] || rm -f "${old[@]}"
 }
-no_label() { reset_stub; set_resp last 0 "" "$(body "${1:-7}" 'enhancement')"; }
+body() { # body <number> <label,label>
+  jq -nc --argjson n "$1" --arg l "${2:-}" '{number: $n, labels: ($l | split(",") | map({name: .}))}'
+}
+NO_LABEL_BODY="$(body 7 'enhancement')"
+no_label() { reset_stub "$STUB_DIR/resp.last"; set_resp last 0 "" "$NO_LABEL_BODY"; }
 calls() { cat "$STUB_DIR/calls.log" 2>/dev/null; }
 
 SHA40="0123456789abcdef0123456789abcdef01234567"
 QREF7="refs/heads/gh-readonly-queue/main/pr-7-$SHA40"
 
-# run_gate <script> <cwd> VAR=VAL ... -> OUT, RC
+# run_gate <script> <cwd> VAR=VAL ... -> OUT, RC. The git/mktemp shim only execs the real tool unless SHIM_MODE names an
+# operation to fail, so it is on PATH only for the calls that pass one.
 run_gate() {
-  local script="$1" cwd="$2"; shift 2
+  local script="$1" cwd="$2" path="$STUB:$ORIG_PATH"; shift 2
   assert_fixture_dir "$cwd"
-  OUT=$(cd "$cwd" && env -i HOME="$WORK" PATH="$SHIM:$STUB:$ORIG_PATH" TMPDIR="$TMPDIR" STUB_DIR="$STUB_DIR" REAL_GIT="$REAL_GIT" \
+  case " $* " in *' SHIM_MODE='*) path="$SHIM:$path" ;; esac
+  OUT=$(cd "$cwd" && env -i HOME="$WORK" PATH="$path" TMPDIR="$TMPDIR" STUB_DIR="$STUB_DIR" REAL_GIT="$REAL_GIT" \
     REAL_MKTEMP="$REAL_MKTEMP" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null KB_ARCHIVE_RETRY_SLEEP=0 \
     REPO=jikig-ai/soleur GH_TOKEN=stub-token-not-real "$@" bash "$script" 2>&1)
   RC=$?
@@ -152,9 +158,13 @@ run_hook() {
   HOUT=$(jq -nc --arg c "$cwd" --arg x "$2" '{tool_name: "Bash", tool_input: {command: $x}, cwd: $c}' \
     | env -i HOME="$WORK" PATH="$ORIG_PATH" TMPDIR="$TMPDIR" INCIDENTS_REPO_ROOT="$inc" GIT_CONFIG_GLOBAL=/dev/null \
       GIT_CONFIG_SYSTEM=/dev/null bash "$HOOK" 2>"$WORK/hook.err")
-  HERR=$(cat "$WORK/hook.err")
-  HDEC=$(jq -r '.hookSpecificOutput.permissionDecision // ""' <<<"${HOUT:-null}" 2>/dev/null)
-  HREASON=$(jq -r '.hookSpecificOutput.permissionDecisionReason // ""' <<<"${HOUT:-null}" 2>/dev/null)
+  HERR=$(<"$WORK/hook.err")
+  HDEC=""; HREASON=""
+  [ -n "$HOUT" ] || return 0
+  # Line 1 is the decision, the rest is the reason.
+  HREASON=$(jq -r '.hookSpecificOutput | (.permissionDecision // ""), (.permissionDecisionReason // "")' <<<"$HOUT" 2>/dev/null)
+  HDEC="${HREASON%%$'\n'*}"
+  HREASON="${HREASON#"$HDEC"}"; HREASON="${HREASON#$'\n'}"
 }
 
 # ─── fixtures ────────────────────────────────────────────────────────────────────────────────────
@@ -168,7 +178,7 @@ g() { # g <dir> <git args...>
 put() { # put <work> <rel path> <content>
   local f="$1/$2"
   assert_fixture_dir "$f"
-  mkdir -p "$(dirname "$f")"
+  [ -d "${f%/*}" ] || mkdir -p "${f%/*}"
   printf '%s\n' "$3" >"$f"
 }
 git_mv() { # git_mv <work> <rel src> <rel dst>
@@ -185,6 +195,9 @@ new_repo() { # new_repo <dir>: <dir>/origin.git and <dir>/work on main with the 
   g "$1/work" config user.email selftest@example.invalid
   g "$1/work" config user.name selftest
   g "$1/work" config commit.gpgsign false
+  # No background housekeeping: each commit, fetch and push would start `git maintenance run --auto` for nothing.
+  g "$1/work" config maintenance.auto false
+  g "$1/origin.git" config receive.autogc false
   put "$1/work" "$KB/specs/live-sib/spec.md" "a sibling feature's live spec, long enough to be a rename source"
   put "$1/work" "$KB/specs/live-sib/tasks.md" "a sibling feature's live tasks, long enough to be a rename source"
   put "$1/work" "$KB/plans/live-old.md" "a live plan that was already on main, long enough to be a rename source"
@@ -614,7 +627,8 @@ import sys
 import yaml
 
 errs = []
-doc = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))
+# The C loader builds the same document as safe_load, several times faster; PyYAML without libyaml falls back.
+doc = yaml.load(open(sys.argv[1], encoding="utf-8"), Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
 job = doc["jobs"]["guards-ruleset"]
 steps = job["steps"]
 ids = [s.get("id") for s in steps]
@@ -714,7 +728,7 @@ for f in "$SCRIPT:path" "$HOOK:_path"; do
 done
 # mutate <src> <dst> <python expression over s>: rc 1 when the source did not change
 mutate() {
-  python3 -I - "$1" "$2" "$3" <<'PYEOF'
+  python3 -I -S - "$1" "$2" "$3" <<'PYEOF'
 import re
 import sys
 

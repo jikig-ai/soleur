@@ -52,6 +52,11 @@ export type CaptureStatus =
   // Better Stack sums do not read an unpriced turn as a free one.
   | "unpriced";
 
+// #14551 — what one marker means for the two hosted chat sources, `agent-runner` and `cc-soleur-go`: ONE TURN that reached a
+// result, whatever its outcome. To count turns, count markers. `model` is the turn's main model, the same value as the `model`
+// tag of its `chat-turn-stop` event. The token fields cover that turn. `cost_usd` does NOT: the SDK reports the running total
+// of its session, also across a resume (measured on agent-sdk 0.3.354), so never sum it; the maximum per `id` is the cost of
+// the conversation, as long as it stayed on one SDK session.
 export interface ClaudeCostMarker {
   source: ClaudeCostSource;
   model: string | null;
@@ -63,8 +68,8 @@ export interface ClaudeCostMarker {
   // Correlation id — `conversationId` for sessions, `runId ?? cronName` for crons.
   id: string;
   capture_status: CaptureStatus;
-  // #8611 — cron claude-eval runs only (optional; other emitters omit them). Whether the run
-  // FAILED and the CLI's reason token (e.g. `error_max_budget_usd`), plus its turn count. All
+  // #8611 — cron runs only (optional; other emitters omit them); a direct API call sends just
+  // `is_error`, true when its answer was refused or cut. Whether the run FAILED and the CLI's reason token (e.g. `error_max_budget_usd`), plus its turn count. All
   // three are closed-shape values validated at parse time — no result or error TEXT.
   is_error?: boolean | null;
   subtype?: string | null;

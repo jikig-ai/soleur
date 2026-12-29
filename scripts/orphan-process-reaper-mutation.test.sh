@@ -51,8 +51,43 @@ SUITE="$REPO_ROOT/scripts/orphan-process-reaper.test.sh"
 # Re-entry point: one row, in its own directory. Writes a result file the parent
 # reads. Nothing here runs inside a command substitution.
 if [[ "${1:-}" == "--worker" ]]; then
-  IFS=$'\t' read -r id target span pattern replacement why <<<"$2"
   WORK="$3"
+
+  # A synthetic `scripts/` directory with the real siblings symlinked in. Rows
+  # and the shared layout control are both built by this ONE function, which is
+  # what lets a single control speak for every suite-target row.
+  mk_layout() {  # dir
+    mkdir -p "$1/scripts"
+    ln -sfn "$REPO_ROOT/scripts/lib" "$1/scripts/lib"
+    ln -sfn "$REPO_ROOT/scripts/test-all.sh" "$1/scripts/test-all.sh"
+  }
+
+  # The three jobs that are not rows but cost a suite run each. Each writes its
+  # log and its exit status; the parent scores them.
+  if [[ "$2" == @* ]]; then
+    job="${2#@}"
+    case "$job" in
+      control)
+        run=(env -u CI timeout 600 bash "$SUITE") ;;
+      layout-control)
+        mk_layout "$WORK/layout-control"
+        ctl="$WORK/layout-control/scripts/control-$(basename "$SUITE")"
+        cp "$SUITE" "$ctl"
+        run=(env -u CI ORPHAN_SUITE_SUT="$ORIG" ORPHAN_SUITE_SKIP_LIVE=1
+          timeout 300 bash "$ctl") ;;
+      h5)
+        run=(env -u CI ORPHAN_SUITE_SUT="$WORK/broken-sut.sh" ORPHAN_SUITE_SKIP_LIVE=1
+          timeout 300 bash "$WORK/h5.sh") ;;
+      *)
+        echo "unknown job: $2" >&2; exit 2 ;;
+    esac
+    job_rc=0
+    "${run[@]}" > "$WORK/job.$job.log" 2>&1 || job_rc=$?
+    printf 'RC=%s\n' "$job_rc" > "$WORK/job.$job"
+    exit 0
+  fi
+
+  IFS=$'\t' read -r id target span pattern replacement why <<<"$2"
   d="$WORK/$id"
   mkdir -p "$d"
   res="$WORK/res.$id"
@@ -72,11 +107,9 @@ if [[ "${1:-}" == "--worker" ]]; then
   # banner string — was recorded as "reddens the suite: PASS". H1, H1b and H5
   # asserted nothing at all.
   #
-  # A synthetic `scripts/` directory with the real siblings symlinked in makes
-  # both resolutions succeed, so a red run is attributable to the mutation.
-  mkdir -p "$d/scripts"
-  ln -sfn "$REPO_ROOT/scripts/lib" "$d/scripts/lib"
-  ln -sfn "$REPO_ROOT/scripts/test-all.sh" "$d/scripts/test-all.sh"
+  # mk_layout makes both resolutions succeed, so a red run is attributable to
+  # the mutation.
+  mk_layout "$d"
   base="$(basename "$src")"
   mut="$d/scripts/$base"
 
@@ -98,18 +131,6 @@ if [[ "${1:-}" == "--worker" ]]; then
   # Drive the REAL suite against the mutant.
   if [[ "$target" == "suite" ]]; then
     run_suite_path="$mut"; run_sut="$ORIG"
-    # PER-ROW CONTROL. A suite-target row runs in this synthetic layout, so it
-    # needs its own proof that the layout itself is green before the mutation's
-    # verdict means anything — the battery's single global control runs from the
-    # repo and cannot see a layout defect.
-    cp "$SUITE" "$d/scripts/control-$base"
-    ctl_out="$d/control.log"; ctl_rc=0
-    env -u CI ORPHAN_SUITE_SUT="$ORIG" ORPHAN_SUITE_SKIP_LIVE=1 \
-      timeout 300 bash "$d/scripts/control-$base" > "$ctl_out" 2>&1 || ctl_rc=$?
-    if [[ "$ctl_rc" != "0" ]]; then
-      printf 'STATUS=CONTROL_RED\nDETAIL=the unmutated suite is RED in the worker layout (rc=%s) — this row would score the environment, not the mutation\n' "$ctl_rc" > "$res"
-      exit 0
-    fi
   else
     run_suite_path="$SUITE"; run_sut="$mut"
   fi
@@ -289,18 +310,40 @@ H4	sut	@--- Borrowed primitives ---..shellcheck source	^TC_SELF_PID="\$ORPHAN_RE
 ROWS_EOF
 
 echo "=== orphan-process-reaper mutation battery ==="
+export ORIG SUITE
+
+# --- 0. The jobs that are not rows ----------------------------------------
+# The control, the layout control and H5's suite run go side by side, because a
+# serial suite run leaves the other cores idle. No ROW starts until the control
+# has been read below. H5 and the layout control are scored after the rows.
+h5_rc=0
+python3 "$WORK/mutate.py" "$SUITE" '@ASSERTION-HELPER POSITIVE CONTROL..fails" -eq 0 ]]' \
+  '^\[\[ "\$fails" -eq 0 \]\] \|\| exit 1$' 'true' "$WORK/h5.sh" >/dev/null 2>&1 || h5_rc=$?
+python3 "$WORK/mutate.py" "$ORIG" "@--- The walk ---..--- The reap set ---" \
+  '^  if \[\[ ! -O "\$d" \]\]; then$' '  if false; then' "$WORK/broken-sut.sh" >/dev/null 2>&1 || true
+ln -sfn "$REPO_ROOT/scripts/lib" "$WORK/lib" 2>/dev/null || true
+
+job_rc() {  # job name -> prints its exit status, or `none` when it never ran
+  local v=none
+  [[ ! -f "$WORK/job.$1" ]] || IFS='=' read -r _ v < "$WORK/job.$1" || true
+  printf '%s' "${v:-none}"
+}
+
+{
+  printf '@control\n@layout-control\n'
+  [[ "$h5_rc" != "0" ]] || printf '@h5\n'
+} | xargs -d '\n' -I{} -P "$PARALLEL" bash "$0" --worker '{}' "$WORK"
 
 # --- 1. GREEN BASELINE, FULL SUITE, BEFORE ANY ROW ------------------------
 echo "--- unmutated control (full suite, live arms included) ---"
-ctl_rc=0
-env -u CI timeout 600 bash "$SUITE" > "$WORK/control.log" 2>&1 || ctl_rc=$?
+ctl_rc="$(job_rc control)"
 cases=$((cases + 1))
 if [[ "$ctl_rc" == "0" ]]; then
   pass "control: the unmutated detector passes the full behavioural suite"
 else
   fail "control: the UNMUTATED suite is RED (rc=$ctl_rc) — aborting rather than scoring rows against a red baseline"
   echo "--- control tail ---" >&2
-  tail -20 "$WORK/control.log" >&2
+  tail -20 "$WORK/job.control.log" >&2
   echo "=== orphan-process-reaper-mutation: $pass_n passed, $fails failed ($cases assertions) ==="
   exit 1
 fi
@@ -336,7 +379,6 @@ fi
 
 # --- 4. Run every row -----------------------------------------------------
 echo "--- rows ---"
-export ORIG SUITE
 # #8163: sibling count sampled BEFORE the row storm — the ceiling verdict at
 # the end needs the load the battery actually ran under.
 _mut_sib_start=0; _mut_sib_unmeasurable=0
@@ -350,6 +392,7 @@ while IFS= read -r line; do printf '%s\n' "$line"; done < "$ROWS" \
 mut_elapsed=$(( ($(date +%s%N) - mut_start) / 1000000 ))
 
 # --- 5. Score, and compute axis distinctness ------------------------------
+layout_ctl_rc="$(job_rc layout-control)"
 declare -A LABELS_OF
 red_rows=0
 # id -> why this mutant provably changes no verdict. Asserted to SURVIVE: a row
@@ -370,13 +413,17 @@ while IFS=$'\t' read -r id target span pattern replacement why; do
     APPLY_FAILED)
       fail "$id: the edit did not apply — $(grep -E '^DETAIL=' "$res" | cut -d= -f2-). A row that matched nothing is VACUOUS, not a pass."
       continue ;;
-    CONTROL_RED)
-      fail "$id: $(grep -E '^DETAIL=' "$res" | cut -d= -f2-)"
-      continue ;;
     PLACEMENT_FAILED)
       fail "$id: $(grep -E '^DETAIL=' "$res" | cut -d= -f2-). 'The mutant differs' proves the file changed, never where."
       continue ;;
   esac
+  # LAYOUT CONTROL. A suite-target row runs in the synthetic layout, so its
+  # verdict means nothing until the UNMUTATED suite is green in that layout. The
+  # global control runs from the repo and cannot see a layout defect.
+  if [[ "$target" == "suite" && "$layout_ctl_rc" != "0" ]]; then
+    fail "$id: the unmutated suite is RED in the worker layout (rc=$layout_ctl_rc) — this row would score the environment, not the mutation"
+    continue
+  fi
   rrc="$(grep -E '^RC=' "$res" | cut -d= -f2- || true)"
   labels="$(grep -E '^LABELS=' "$res" | cut -d= -f2- || true)"
   if [[ -n "${EXPECT_SURVIVE[$id]:-}" ]]; then
@@ -400,9 +447,6 @@ done < "$ROWS"
 # red-detection depends on that exit path. Nothing else exercises it: a suite
 # whose success condition is `fails == 0` exits 0 on "0 passed, 0 failed".
 cases=$((cases + 1))
-h5_rc=0
-python3 "$WORK/mutate.py" "$SUITE" '@ASSERTION-HELPER POSITIVE CONTROL..fails" -eq 0 ]]' \
-  '^\[\[ "\$fails" -eq 0 \]\] \|\| exit 1$' 'true' "$WORK/h5.sh" >/dev/null 2>&1 || h5_rc=$?
 if [[ "$h5_rc" != "0" ]]; then
   # The span/pattern must resolve; if it does not, say so rather than scoring it.
   fail "H5: could not neuter the suite's exit path — the row asserted nothing"
@@ -412,14 +456,8 @@ else
   # still exits 0, so a battery reading only the exit status would score that
   # row as "survived". This is what makes the battery's verdict depend on the
   # suite's exit path rather than on its own optimism.
-  broken="$WORK/broken-sut.sh"
-  python3 "$WORK/mutate.py" "$ORIG" "@--- The walk ---..--- The reap set ---" \
-    '^  if \[\[ ! -O "\$d" \]\]; then$' '  if false; then' "$broken" >/dev/null 2>&1 || true
-  ln -sfn "$REPO_ROOT/scripts/lib" "$WORK/lib" 2>/dev/null || true
-  h5_run_rc=0
-  env -u CI ORPHAN_SUITE_SUT="$broken" ORPHAN_SUITE_SKIP_LIVE=1 \
-    timeout 300 bash "$WORK/h5.sh" > "$WORK/h5.log" 2>&1 || h5_run_rc=$?
-  h5_fails="$(grep -cE '^\s+\[FAIL\]' "$WORK/h5.log" || true)"
+  h5_run_rc="$(job_rc h5)"
+  h5_fails="$(grep -cE '^\s+\[FAIL\]' "$WORK/job.h5.log" || true)"
   if [[ "$h5_run_rc" == "0" && "$h5_fails" -gt 1 ]]; then
     pass "H5: with the exit path neutered the suite reports $h5_fails failures and STILL exits 0 — the battery's verdict rests on that path, not on the suite's own optimism"
   else
@@ -470,6 +508,10 @@ done
 #   x ~19 s per skip-live suite run
 #   / -P6
 #   ~= 124 s ideal, before any contention.
+#
+# That derivation is from before #14478, which made a suite run cheaper by about
+# a third and gave the suite-target rows one shared control, run before the
+# window this measures. The ceiling was left where it was.
 #
 # The plan's original 120000 ms predated both the per-row control (added because
 # suite-target rows were otherwise scored against a red baseline) and the

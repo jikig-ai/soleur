@@ -352,6 +352,17 @@ describe("updateConversationFor", () => {
     expect(mockReportSilentFallback).not.toHaveBeenCalled();
   });
 
+  it("asks for a deadline only when the caller does", async () => {
+    const abortSignal = vi.fn();
+    const chain = { error: null, eq: () => chain, in: () => chain, abortSignal: (s: AbortSignal) => (abortSignal(s), chain) };
+    mockSupabaseFrom.mockImplementation(() => ({ update: () => chain }));
+    const guard = { onlyIfStatusIn: ["active"] as const };
+    await updateConversationFor("user-1", "conv-1", { status: "failed" }, guard);
+    expect(abortSignal).not.toHaveBeenCalled();
+    expect(await updateConversationFor("user-1", "conv-1", { status: "failed" }, { ...guard, deadline: true })).toEqual({ ok: true });
+    expect(abortSignal.mock.calls).toEqual([[expect.any(AbortSignal)]]);
+  });
+
   // T13 — onlyIfStatusIn + expectMatch=true: 0-rows-affected still surfaces
   // as failure (expectMatch's contract is unchanged by the new guard).
   it("returns ok: false when onlyIfStatusIn excludes the row and expectMatch is true", async () => {

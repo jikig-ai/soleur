@@ -41,7 +41,7 @@ import { createGitHubAppClient } from "@/server/github/app-client";
 import { isInstallationNotBoundError } from "@/server/github/installation-errors";
 import { resolveInstallationId } from "@/server/resolve-installation-id";
 import { validateOrigin, rejectCsrf } from "@/lib/auth/validate-origin";
-import { reportSilentFallback } from "@/server/observability";
+import { reportSilentFallback, warnSilentFallback } from "@/server/observability";
 import { verifiedUserId } from "@/server/request-auth";
 
 export const dynamic = "force-dynamic";
@@ -63,6 +63,7 @@ interface ReversalHandle {
   issueNumber?: number;
   labelName?: string;
   branchRef?: string;
+  installationId?: number;
 }
 
 type ElementStatus =
@@ -194,7 +195,7 @@ export async function POST(
 
   for (let i = 0; i < send.reversal_handles.length; i++) {
     const handle = send.reversal_handles[i];
-    const outcome = await reverseHandle(octokit, handle);
+    const outcome = await reverseHandle(octokit, handle, installationId);
     ledger.push({
       index: i,
       kind: handle.kind,
@@ -246,6 +247,14 @@ export async function POST(
     return NextResponse.json({ allSucceeded: true, elements: ledger });
   }
 
+  // Fixed values only: GitHub's text can name the repository.
+  warnSilentFallback(null, {
+    feature: "dashboard-undo",
+    op: "reversal-incomplete",
+    message: "undo left artifacts on GitHub",
+    extra: { userId, messageId, elements: ledger.map((e) => `${e.kind}:${e.status}`) },
+  });
+
   const { error: rewriteErr } = await service
     .from("action_sends")
     .update({ reversal_handles: stillFailing })
@@ -270,9 +279,21 @@ interface ReverseOutcome {
   error?: string;
 }
 
+const OTHER_WORKSPACE = "Not found from this workspace. Remove it on GitHub, or undo from the workspace that ran this task.";
+
+async function canSeeRepository(octokit: OctokitLike, handle: ReversalHandle): Promise<boolean> {
+  try {
+    await octokit.request("GET /repos/{owner}/{repo}", { owner: handle.owner, repo: handle.repo });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function reverseHandle(
   octokit: OctokitLike,
   handle: ReversalHandle,
+  installationId: number,
 ): Promise<ReverseOutcome> {
   try {
     switch (handle.kind) {
@@ -373,6 +394,15 @@ async function reverseHandle(
     const status = (err as { status?: number } | null)?.status;
     const message = err instanceof Error ? err.message : String(err);
     if (status === 404) {
+      // Another installation also gets a 404 for a private repository that it cannot see, so this proves nothing.
+      // It does when this installation can see the repository: the founder has installed the app again since the run.
+      if (
+        handle.installationId !== undefined &&
+        handle.installationId !== installationId &&
+        !(await canSeeRepository(octokit, handle))
+      ) {
+        return { status: "failed_4xx", error: OTHER_WORKSPACE };
+      }
       // Already deleted on GitHub side — idempotent absent.
       return { status: "already_absent" };
     }
