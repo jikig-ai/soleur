@@ -54,7 +54,13 @@ Spec lacks valid `lane:` — defaulted to cross-domain (TR2 fail-closed). There 
 | `gh api graphql` on `pullRequest(number:N){headRefOid mergeQueueEntry{position} mergeQueue{entries(first:100){totalCount pageInfo{hasNextPage} nodes{position state estimatedTimeToMerge pullRequest{number headRefOid}}}}}` | works for a queued PR and for a draft PR that is not queued (`mergeQueueEntry: null`, `mergeQueue` still filled); one query gives everything |
 | last 12 successful `pull_request` runs of `ci.yml` | 38 to 75 minutes, one 2-minute outlier |
 
-So rc 1 alone does not prove a conflict: a conflict is rc 1 **and** a tree OID line **and** at least one file name.
+So rc 1 alone does not prove a conflict: a conflict is rc 1 **and** a tree OID line. File names can be missing: a directory-rename split gives rc 1 and an OID with no name (reproduced by the plan review and by the CTO).
+
+`git merge-base` prints only one base when two heads have several. Both reproduced a pair where one base was on `main` and the other was not: the trial merge was clean, and conflicted after the squash. So the stacked check needs `--all`.
+
+`estimatedTimeToMerge` is in seconds (API schema). `gh pr view --json comments` returns `viewerDidAuthor` (checked on PR 14839). `hold-gate-eval.sh` exits 3 for a hold without a `Delegation:` line, even when its gate is true (run by the plan review).
+
+**Functional overlap.** No registry skill does this for the GitHub merge queue. The closest, `atc`, trial-merges open PRs before a PR is created and uses the same three answers.
 
 **Byte headroom.** `plugins/soleur/skills/ship/SKILL.md` is 273904 bytes; its ceiling is 273955 (`plugins/soleur/test/skill-body-budget.json`, read from the merge base). `ready-run-wait.md` asks for 50 bytes of headroom, so the net change may be at most +1 byte. `merge-pr/SKILL.md` (55866 bytes) and the references have no ceiling.
 
@@ -87,21 +93,22 @@ The paragraph moved out of `ship/SKILL.md` ("This complements the PreToolUse hoo
 
 | Brief | Reality | Plan response |
 |---|---|---|
-| merge-tree rc=1 is a conflict | rc 1 is also returned for a missing object, with empty output | the script needs rc 1 plus an OID line plus a file name; everything else but a clean rc 0 is `unknown` |
+| merge-tree rc=1 is a conflict | rc 1 is also returned for a missing object, with empty output | the script needs rc 1 plus an OID line; everything else but a clean rc 0 is `unknown` |
+| pair 1 and 2 use the head 69c521ec | that is the final head of PR 14839; the heads queued in the two incidents were `a171656280` and `98bfb7054f` | the replay runs the operator's pairs and both queued heads; all four name the expected file |
 | "a pair without a conflict must print nothing" | a fully silent run looks the same as a script that never ran | nothing is printed **for the pair**; each run ends with one summary line of counts (CTO ruling R2) |
 | the clean case "is not yet tested" | PR 14860 x 14870 is a real clean pair (rc 0) | it is the third replay row |
 | add the text to ship/SKILL.md or a reference | 51 bytes of room | references, plus a pointer paid for by moving one 589-byte paragraph |
 
 ## Files to Create
 
-- `plugins/soleur/scripts/queue-ahead-conflicts.sh` — the read-only check (about 100 lines with header).
+- `plugins/soleur/scripts/queue-ahead-conflicts.sh` — the read-only check (about 120 lines with header).
 - `plugins/soleur/scripts/queue-ahead-conflicts.test.sh` — its suite: synthesized git repositories and a stub `gh`.
 - `plugins/soleur/skills/ship/references/unattended-waits.md` — part (B), about 3 KB, without the plugin-root token.
 
 ## Files to Edit
 
-- `plugins/soleur/skills/ship/references/merge-queue-dequeue.md` — new section "Conflict with an entry ahead", placed before "Queued and projected to conflict with main"; the "Loaded from" sentence names it.
-- `plugins/soleur/skills/ship/SKILL.md` — one pointer paragraph in "CI Status Check", a few words at `[ship.phase7.queued]` in the "Queue mode" paragraph, one explanatory paragraph moved out.
+- `plugins/soleur/skills/ship/references/merge-queue-dequeue.md` — new section "Conflict with an entry ahead", placed before "Queued and projected to conflict with main"; the "Loaded from" sentence names it. "Recover" steps 1 and 4 get one clause each for a removal with reason `merge_conflict`, which has no `merge_group` run to read.
+- `plugins/soleur/skills/ship/SKILL.md` — one pointer paragraph in "CI Status Check", a few words at `[ship.phase7.queued]` in the "Queue mode" paragraph, one corrected clause in the hold sentence before Phase 6.45, one explanatory paragraph moved out.
 - `plugins/soleur/skills/ship/references/queue-mode.md` — receives the moved paragraph beside "Standalone guard".
 - `plugins/soleur/skills/merge-pr/SKILL.md` — the same pointer in 5.1 (before "Merge gate") and the same few words at `[ship.phase7.queued]` in 5.2.
 - `scripts/suite-shard-legs.tsv`, `scripts/suite-durations.tsv` — generator output for the new suite.
@@ -121,29 +128,44 @@ None. No open `code-review` issue names `ship/SKILL.md`, `merge-pr/SKILL.md` or 
 
 ## The script
 
-`bash "${CLAUDE_PLUGIN_ROOT}/scripts/queue-ahead-conflicts.sh" <pr-number>` runs inside any checkout of the PR's repository.
+`bash "${CLAUDE_PLUGIN_ROOT}/scripts/queue-ahead-conflicts.sh" <pr-number> [--head <sha>]` runs inside a checkout whose `origin` is the PR's repository.
+
+**Two modes.** Without `--head` it compares the PR's pushed head with the entries **ahead**: every entry when the PR is not queued, only lower positions when it is. With `--head <sha>` it tests a local, unpushed candidate fix against **every** entry except the PR's own, and against the freshly fetched base branch, because leaving the queue puts the PR behind all of them.
 
 **Reads, in order.**
 
-1. One `gh api graphql` query (shape in Research Insights) with `--jq`, giving this PR's head, its own position or `-`, `totalCount`, `hasNextPage` and one row per entry. GitHub supplies the base branch's queue through `pullRequest.mergeQueue`, so no branch name is hard-coded.
-2. "Ahead" is every entry when this PR is not queued, and only entries with a lower position when it is. This PR's own entry is never compared with itself.
-3. `git fetch` of the base branch, and of `refs/pull/<n>/head` for each head that is not present locally, with `--no-tags --no-write-fetch-head`. The trial merge uses the SHA from the API. A head that moved since the read is therefore absent or unchanged, never silently replaced.
-4. Per entry: `git -c core.quotePath=true merge-tree --write-tree --name-only --no-messages <entry-head> <pr-head>`.
+1. One `gh api graphql` query (shape in Research Insights, plus the PR's `state` and `baseRefName`) with `--jq`. GitHub supplies the base branch's queue through `pullRequest.mergeQueue`, so no branch name is hard-coded.
+2. `git fetch` of `refs/heads/<base>`, and of `refs/pull/<n>/head` for each head that is not present locally, with `--no-tags --no-write-fetch-head`. The trial merge uses the SHA from the API, never `FETCH_HEAD`; a head that moved since the read is therefore missing, not silently replaced.
+3. Per entry: `git -c core.quotePath=true merge-tree --write-tree --name-only --no-messages <entry-head> <pr-head or candidate>`.
 
 **Per-entry verdict.**
 
 | Observation | Verdict | Printed |
 |---|---|---|
-| rc 1, first line is an OID, one or more names | conflict | `conflict ahead=#<n> pos=<p> entry_state=<s> eta_min=<m or unknown> files=<a, b>` |
-| rc 0, an OID, and the merge base of the two heads is on the fetched base branch | clean | nothing |
-| rc 0, but the merge base is not on the base branch (a stacked PR: clean here can conflict after the squash) | unknown | `unknown ahead=#<n> pos=<p> reason=stacked` |
-| object missing after the fetch, or any other rc or output | unknown | `unknown ahead=#<n> pos=<p> reason=<fetch or merge-tree>` |
+| rc 1 and the first line is an OID | conflict | `conflict ahead=#<n> eta_min=<m or unknown> files=<a, b>`; `files=-` when git names none |
+| rc 0, an OID, and **every** commit of `git merge-base --all` is an ancestor of the fetched base | clean | nothing |
+| rc 0, but some merge base is not on the base branch (a stacked PR: clean here can conflict after the squash) | unknown | `unknown ahead=#<n> reason=stacked` |
+| anything else: missing object, other rc, empty or failed `--all`, an ancestor test that is neither 0 nor 1 | unknown | `unknown ahead=#<n> reason=unreadable` |
 
-**Last line, always exactly one:** `queue-ahead: state=<clean|conflict|unknown|no-queue> pr=<n> listed=<L> checked=<C>`, with `reason=<word>` added for a queue read that failed, was paginated (`hasNextPage`, or fewer rows than `totalCount`), or could not be parsed. `listed` counts entries ahead; `checked` counts those with a clean or conflict verdict.
+With `--head`, the base branch is one more member: `conflict base=<branch> files=…` or `unknown base=<branch> reason=…`, included in both counts. `eta_min` is `estimatedTimeToMerge` divided by 60 and rounded up.
 
-**Exit code:** 0 clean or no queue, 1 at least one conflict, 2 unknown (usage error included). A conflict wins over an unknown in the exit code, and `checked` below `listed` still shows the gap. **The last line is the authority:** a run without it is unknown whatever its exit code, because a crashed or killed script can also exit 1.
+**Last line, always exactly one:** `queue-ahead: state=<clean|conflict|unknown|no-queue> pr=<n> listed=<L> checked=<C>`. `listed` counts the members to compare, `checked` those with a clean or conflict verdict.
 
-**Constraints.** No `set -e` surprises: every rc is captured at the call. `GIT_DIR` and its relatives are unset as in `required-absent-startup-failure.sh`. Every number and SHA from the API is checked against an explicit digit or hex class before it is used or printed. No `timeout`, no `jq` binary, no GNU-only flag: `gh --jq` parses, and a hung call is cut by the caller and reads as unknown, since the last line is missing. An older git without `merge-tree --write-tree` gives a usage error and reads as unknown. The script writes objects and the base's remote-tracking ref only: never a branch, the index, the working tree, `FETCH_HEAD`, GitHub or the PR. `--help` prints the output contract.
+**Whole-run unknowns** compare nothing and add `reason=<word> listed=0 checked=0`:
+
+| Word | When |
+|---|---|
+| `usage` | bad arguments, or a git without `merge-tree --write-tree`; `pr=-` if no number was given |
+| `gh` | the queue read failed |
+| `parse` | a row, SHA, number or branch name does not have the expected shape |
+| `partial` | fewer rows than `totalCount`, or `hasNextPage` |
+| `not-open` | the PR is merged or closed |
+| `base-fetch` | the base branch could not be fetched |
+| `head` | the PR head is unreadable, or the `--head` value is not a commit that descends from the PR head |
+
+**Exit code:** 0 clean or no queue, 1 at least one conflict, 2 unknown. A conflict wins over an unknown, and `checked` below `listed` still shows the gap. **The last line is the authority:** a run without it is unknown whatever its exit code, because a crashed or killed script can also exit 1.
+
+**Constraints.** Every rc is captured at its call. `GIT_DIR` and its relatives are unset as in `required-absent-startup-failure.sh`. One shape check covers all API values before use. No `timeout`, no `jq` binary, no GNU-only flag: `gh --jq` parses, and a hung call that the caller cuts off reads as unknown. It writes git objects and the base's remote-tracking ref only: never a branch, the index, the working tree, `FETCH_HEAD`, GitHub or the PR. `--help` prints the output contract.
 
 ## The text
 
@@ -151,56 +173,73 @@ None. No open `code-review` issue names `ship/SKILL.md`, `merge-pr/SKILL.md` or 
 
 > ## Conflict with an entry ahead
 >
-> The next section compares a queued PR with `main` only. An entry **ahead** that changes the same lines removes this PR when it merges (reason `merge_conflict`), often hours later: PR 14839 lost 3 h 40 min in the queue and then a new CI run to PR 14860, and was removed a second time by PR 14870. So run this read-only check directly before the arm check, and again at the first `[ship.phase7.queued]` line:
+> The next section compares a queued PR with `main` only. An entry **ahead** that changes the same lines removes this PR after it merges (reason `merge_conflict`), often hours later: PR 14839, twice. Run this read-only check in its own Bash call before the arm check, and again at the first `[ship.phase7.queued]` line after that arm (once per arm, not once per re-armed Monitor window):
 >
 > ```bash
-> N=<pr-number>; bash "${CLAUDE_PLUGIN_ROOT}/scripts/queue-ahead-conflicts.sh" "$N"; echo "rc=$?"
+> N=<pr-number>; bash "${CLAUDE_PLUGIN_ROOT}/scripts/queue-ahead-conflicts.sh" "$N"
 > ```
 >
-> Read the last line (`queue-ahead: state=…`). No such line means unknown, whatever the exit code.
+> The last line (`queue-ahead: state=…`) is the answer. Without it the state is unknown, whatever the exit code.
 >
 > - `clean` or `no-queue`: continue.
-> - `unknown`: never report it as clean. Run it once more; if it stays unknown, say so with its `reason=` in the status message and continue. It never blocks arming and is never a reason to leave the queue.
-> - `conflict`: do these in order.
->   1. **Tell the operator at once**: the PR ahead, the files, and the expected delay. The delay is `eta_min` (until the other PR merges and this one is removed) plus one full CI run (38 to 75 minutes when measured on 2026-12-29) plus a new wait from the end of the queue.
->   2. **Prepare the resolution off the PR branch**, in a detached scratch worktree of this PR's head. Push nothing while the PR is queued.
->   3. **Leave only when the fix can be pushed now**: a commit on this PR alone, not a merge or cherry-pick of the other branch, whose trial merge is clean against both the entry's head and `origin/main`. Then dequeue with step 2 of the next section, push, and re-arm through "Recover" step 3 after `soleur:review`; run this check again first. CI has to run again either way, so leaving early only starts it sooner.
->   4. **Otherwise wait.** When the other PR merges, GitHub removes this one; in both measured cases it did not put it back. Redo the resolution against `origin/main`, then follow "Recover". Nothing but a session does this, so say it in the status message (the ship reference on unattended waits, rule 2).
+> - `unknown`: run it once more, except for `reason=stacked`, which does not change. If it stays unknown, give its `reason=` in the status message, never call it clean, and continue. It never blocks arming and is never a reason to leave the queue.
+> - `conflict`:
+>   1. **Tell the operator at once**: the PR ahead, the files, the expected delay, and any entry that was not checked (`checked` below `listed`). The delay is `eta_min` plus one full CI run (38 to 75 minutes, measured 2026-12-29) plus a new wait from the end of the queue.
+>   2. **Prepare the fix** as a commit on top of this PR's head, in a detached scratch worktree. It changes this PR alone: never merge or cherry-pick the other branch, which can read clean now and conflict after the squash. Push nothing while the PR is queued. The fix is **ready** only when the script, run with `--head <sha of the fix>`, ends in `state=clean`; `unknown` is not ready.
+>   3. **Not armed yet:** fix ready: push it, run `soleur:review`, run this check again, then arm. Do this at most once. Fix not ready, or a further hit: arm anyway and report the delay, because an armed PR still merges without a session if the entry ahead drops out.
+>   4. **Queued, fix ready, and the one re-enqueue unused:** leave. Say in the status message that the PR is leaving the queue. Follow steps 1 and 2 of the next section; where step 2 says "goes to step 3", come back here instead: push the fix, run `soleur:review`, run this check again, then "Recover" step 3 and the Phase 7 poll. If step 2 ends with the PR still queued or armed, go to 5.
+>   5. **Queued, otherwise:** wait with the poll running. It prints `[ship.phase7.queued]` again when the position changes; read then whether the PR ahead is `MERGED`. Not merged: keep waiting. Merged and this PR still queued: follow the next section from its step 1, which decides whether the conflict with `main` is real. Do not wait for the removal: PR 14839 was removed 42 minutes after the other merge, and in both measured cases GitHub did not put it back. Already removed: "Recover".
 >
-> **Before arming, the same choice applies without a dequeue:** push a fix that is clean against both and arm after its review; otherwise arm anyway and report the delay, because an armed PR still merges without a session if the entry ahead drops out. A conflict with `origin/main` itself is the ordinary conflict route, and a standing hold still blocks arming.
+> **Budget.** Leaving, or a foreseen removal, uses the one allowed re-enqueue ("Recover" step 4). A fix pushed before the first arm does not. With the budget used, a second hit only waits; if the conflict then turns out real, report it and do not dequeue.
 >
-> A foreseen removal, or leaving for it, uses up the one allowed re-enqueue ("Recover" step 4).
+> A conflict with `origin/main` itself takes the ordinary conflict route. A standing hold still blocks arming.
 >
-> **Not seen by this check:** two entries that conflict only in combination, an entry that joins or moves ahead later, and a break without a text conflict (PR 14582 failed a list test after another PR had added a file).
+> **Not seen:** entries that conflict only in combination, an entry that joins or moves ahead later, and a break without a text conflict (PR 14582 failed a list test after another PR had added a file).
 
-### ship/SKILL.md pointer (513 bytes with its blank line)
+"Recover" step 1 gets: "`removal=merge_conflict`: there is no failing run, so skip to step 2 and resolve against `origin/main`." Step 4 gets: "or, for `merge_conflict`, with the PR that merged first and the files".
 
-> **Queue-ahead check, directly before the arm check and again at the first `[ship.phase7.queued]`:** `bash "${CLAUDE_PLUGIN_ROOT}/scripts/queue-ahead-conflicts.sh" PR_NUMBER`. If its last line is not `state=clean` or `state=no-queue`: [merge-queue-dequeue.md](${CLAUDE_PLUGIN_ROOT}/skills/ship/references/merge-queue-dequeue.md) ("Conflict with an entry ahead"). Before arming or disarming for a merge order, before promising a watch, and after a restart: [unattended-waits.md](./references/unattended-waits.md).
+### ship/SKILL.md
 
-Place it immediately before "**Arm only through the arm check**". In the "Queue mode (#9710)" paragraph, `[ship.phase7.queued]` gets "; first time: run the queue-ahead check". Budget: the moved paragraph frees 590 bytes with its blank line, so both additions together may use at most 591.
+Pointer, immediately before "**Arm only through the arm check**" (495 bytes with its blank line):
+
+> **Queue-ahead check, in its own Bash call before the arm check and again at the first `[ship.phase7.queued]` after it:** `bash "${CLAUDE_PLUGIN_ROOT}/scripts/queue-ahead-conflicts.sh" PR_NUMBER`. Unless its last line says `clean` or `no-queue`: [merge-queue-dequeue.md](${CLAUDE_PLUGIN_ROOT}/skills/ship/references/merge-queue-dequeue.md) ("Conflict with an entry ahead"). Before ANY arm or disarm, a promised watch, or after a restart: [unattended-waits.md](./references/unattended-waits.md).
+
+- "Queue mode (#9710)" paragraph: inside the parenthesis after `[ship.phase7.queued]` add "; first time: queue-ahead check" (31 bytes).
+- Hold sentence before Phase 6.45 (starts "In that line `hold-gate-eval.sh` is"): "any exit other than 0" becomes "any exit other than 0 or a hand-checked 3" (20 bytes). It contradicts the line above it ("exit 1 or 2 stops arming") and `operator-holds.md` section 4 ("exit 3 does not").
+- Budget: the moved paragraph frees 590 bytes with its blank line; the additions are 546. Expected size 273860, limit for this plan 273905.
 
 The moved paragraph goes to `queue-mode.md` with two changes: the hook link gets one more `../`, and "this loop" becomes "the Phase 7 poll".
 
 ### unattended-waits.md
 
+It names the two sibling references by bare file name, not by link: both carry the plugin-root token, and test W4b refuses a relative link to such a file.
+
 > # Waits that must not need a running session
 >
-> Sessions stop: the computer sleeps or restarts, or the session ends. On 2026-12-29 auto-merge on PR 14839 stayed off so that PR 14706 could go first, with the agreement "if it is not queued by 03:00 UTC, I go first". Both sessions stopped at about 01:00 and nothing acted on the limit until 09:49. Read this before arming or disarming for a merge order, before promising a watch, and after a restart.
+> Sessions stop: the computer sleeps or restarts, or the session ends. On 2026-12-29 auto-merge on PR 14839 stayed off for PR 14706, with an agreed limit of 03:00 UTC. Both sessions stopped at about 01:00, and nothing acted until 09:49.
 >
-> 1. **Merge order: first come, first merged.** Do not keep or switch auto-merge off for an agreed order while the other PR is not in the queue yet. The later PR redoes its part. An order agreed between sessions, or proposed by an agent, is not an operator's order.
->    **If the operator sets the merge order, that order wins.** Record it under `## Operator Holds` in the plan of the PR that goes second, with `Gate: pr-merged <N>` (format and evaluation: the ship reference on operator holds). Keep auto-merge off until the gate is true, also when N is already queued, because N can still drop out. After N merges, expect a sync and a new CI run. If N closes without merging, the hold never clears: report that.
->    This rule is about order only. Switching auto-merge off to push a fix, or for any other hold, stays as written where that step is described.
-> 2. **If auto-merge is off, say in the status message what happens when the session stops**: what the PR waits for, that nothing will move it, and what the operator can type to resume. A time limit agreed with another session is not something that acts.
-> 3. **Before promising the operator a watch**, ask for the computer to be kept awake for that period, or put the checks into a scheduled workflow. Without one of the two, do not promise the watch; name the period that will not be watched.
-> 4. **After a restart, first read which waits have expired**: agreed limits, promised watches, the queue place, whether auto-merge is on. Report the gap with its start and end times before doing anything else.
+> **Before any arm,** read whether an operator order or hold applies: `## Operator Holds` in the plan, and the latest hold comment on the PR written by this account (rule 1).
 >
-> **The test:** for each PR in the order, name the next step that needs no session. If there is none, the operator has been told.
+> 1. **Merge order: first come, first merged.** Do not keep or switch auto-merge off for an agreed order while the other PR is not in the queue yet. The later PR redoes its part. For an agreed order, if the other PR is already queued, arming puts this one behind it, so there is nothing to hold off. An order agreed between sessions, or proposed by an agent, is not an operator's order.
 >
-> **Limit.** These rules would not have merged PR 14839 that night. Its CI run had also failed, twice and for unrelated reasons, and `main` conflicted by the morning.
+>    **An order the operator sets wins.** Auto-merge on the PR that goes second stays off until the first PR, N, has merged, even when N is already queued, because N can drop out.
+>    - If this PR is armed, disarm it. If it is queued, use step 2 of "Queued and projected to conflict with main" in merge-queue-dequeue.md and stop once it reads `disarmed`.
+>    - Record the order once, as a hold with `Gate: pr-merged <N>` (format in operator-holds.md). While the plan is still at its live path: under `## Operator Holds` in the plan. After it is archived, or with no plan: in one PR comment. Never in both, and never in the archived copy. The latest hold comment written by this account counts (`viewerDidAuthor` in `gh pr view <PR> --json comments`); a withdrawn order is a newer comment.
+>    - The hold evaluator exits 3 for this hold, or cannot see the comment, so check by hand: N is `MERGED`, and its merge commit is an ancestor of this branch's HEAD. After N merges, bring `main` into the branch first; expect a new CI run. When both are true, write `Done: <the hold> - checked: pr-merged <N>` in the PR body, leave the hold itself as it is, and go on to the arm check. Until then the hold stands.
+>    - If N closes without merging, ask the operator for the new order. Auto-merge stays off until the answer is recorded.
+>
+>    This rule is about order only. Switching auto-merge off for a fix or another hold stays as written elsewhere.
+> 2. **If only a session can move the PR, say so in the status message**: what the PR waits for, until when, that nothing moves it if the session stops, and what the operator can type to resume. Post the same line as a PR comment, so that a restarted session can read it. No comment when the PR has a next step without a session. The comment may be public: nothing internal in it.
+> 3. **Before promising the operator a watch**, ask for the computer to be kept awake for that period, or put the checks into a scheduled workflow. Without one of the two, do not promise it; name the period that will not be watched.
+> 4. **After a restart, first read which waits have expired**: that comment, the holds, promised watches, and one `sync-pr-behind.sh <PR> --queue-state` read (act on that one read; a second one can answer differently). Report the gap with its start and end times before anything else. Then: `queued`, or `not_queued` and `armed`: start the Phase 7 poll again. `dequeued`: "Recover" in merge-queue-dequeue.md. `disarmed`: the comment or the hold says why; if neither does, report it and do not arm again. A failed read is unknown.
+>
+> **Test:** each PR in the order has a next step that needs no session, or the operator was told that it has none.
+>
+> **Limit:** these rules would not have merged PR 14839 that night. Its CI run had also failed, for two unrelated reasons, and `main` conflicted by the morning.
 
 ### merge-pr/SKILL.md
 
-The same pointer before "**Merge gate.**" in 5.1, with `<number>` and full `${CLAUDE_PLUGIN_ROOT}/skills/ship/references/…` links for both files, and "(first time: run the queue-ahead check of 5.1)" at `[ship.phase7.queued]` in 5.2.
+The same pointer before "**Merge gate.**" in 5.1, with `<number>` and `${CLAUDE_PLUGIN_ROOT}/skills/ship/references/…` for both files, and "(first time: queue-ahead check of 5.1)" at `[ship.phase7.queued]` in 5.2. It says "Before ANY arm", which is how merge-pr gets to read a hold: today its 5.1 never does.
 
 The wording above is the target. The implementer may adjust a phrase to satisfy a pin, but not drop a condition.
 
@@ -208,7 +247,7 @@ The wording above is the target. The implementer may adjust a phrase to satisfy 
 
 1. **Test first.** Write `queue-ahead-conflicts.test.sh` with the rows of the Guard Contract and see it fail for the missing script. The stub `gh` holds raw API JSON and runs the script's own `--jq` expression through real `jq`, refuses any other argv shape, and logs refusals; every row asserts an empty refusal log. Fixtures use a local bare "origin" with `refs/pull/<n>/head`, a private `TMPDIR`, and a cleared `GIT_*` environment.
 2. **Script.** Implement the contract; run the suite, `bash -n`, and shellcheck through the repository's polite wrapper.
-3. **Replay (local, not committed).** With a stub `gh` in the scratch directory that serves the recorded heads, run the real script for the three pairs in the acceptance criteria.
+3. **Replay (local, not committed).** With a stub `gh` in the scratch directory that serves the recorded heads, run the real script for the pairs in the acceptance criteria.
 4. **Text.** Edit the references, `ship/SKILL.md` and `merge-pr/SKILL.md`; measure the byte count; `git add` the new suite, then run `python3 scripts/regenerate-shard-manifest.py --incremental --write`.
 5. **Ready.** Commit, push, and rely on CI. Locally run only the affected suite, the syntax checks and the pre-ready guards of `ready-run-wait.md` (the repo-wide guards block and the token-sweep block). No other local suite. If `suite-*.tsv` conflicts with `main`, take `main`'s copy and regenerate.
 6. **Use it.** Run the new check on PR 14958 itself before arming and at its first `[ship.phase7.queued]`.
@@ -219,7 +258,7 @@ The wording above is the target. The implementer may adjust a phrase to satisfy 
 
 **Property.** The script reports `state=clean` only when every entry ahead of the PR was read and trial-merged without a conflict.
 
-**Assembly.** One producer: the entry rows of the single GraphQL read, walked by one loop, each through one classify function, whose three counters (conflict, unknown, clean) are the only inputs of the last line. Everything that can shrink the set passes through that read (pagination, a null queue, the position filter) or through that function (fetch, object presence, merge-tree rc and output, merge base).
+**Assembly.** One producer: the member list built from the single GraphQL read (plus the base with `--head`), walked by one loop, each member through one classify function, whose three counters are the only inputs of the last line. Everything that can shrink the set passes through that read (pagination, a null queue, the position filter); everything that can turn a bad answer into a clean one passes through that function.
 
 **Threat model.** Accidental drift: a failed read, a changed API shape, a later edit that treats an odd exit code as clean. Accepted residuals, by name: conflicts only in a combination of entries, entries that arrive after the read, breaks without a text conflict, and a merge driver GitHub does not run.
 
@@ -227,18 +266,19 @@ The wording above is the target. The implementer may adjust a phrase to satisfy 
 
 | # | Mutation | Expected |
 |---|---|---|
-| 1 | treat merge-tree rc 1 with empty output as clean, or as a conflict | RED: the missing-object row wants `unknown … reason=fetch` |
-| 2 | drop the `gh` rc check, so a failed read yields zero entries | RED: the failed-read row wants `state=unknown`, rc 2 |
+| 1 | treat merge-tree rc 1 with empty output as clean, or as a conflict | RED: the missing-object row wants `reason=unreadable` |
+| 2 | drop the `gh` rc check, so a failed read yields zero entries | RED: the failed-read row wants `state=unknown reason=gh`, rc 2 |
 | 3 | stop the loop after the first entry | RED: the row with a clean first and a conflicting second entry |
-| 4 | drop the `hasNextPage` / `totalCount` check | RED: the paginated row |
+| 4 | drop the `partial` check | RED: the row with fewer rows than `totalCount` |
 | 5 | drop the position filter for a queued PR | RED: the row whose only conflict is **behind** the PR wants `clean` |
-| 6 | drop the merge-base check | RED: the stacked row wants `reason=stacked` |
+| 6 | drop the merge-base check, or its `--all` | RED: a stacked row, and a row with two bases of which one is off the base branch. The fixture asserts that `--all` lists both, since which one plain `merge-base` prints is not defined |
 | 7 | count an unknown entry as checked | RED: the row with one conflict and one unknown wants rc 1 and `listed=2 checked=1` |
 | 8 | print a line for a clean pair | RED: the clean row compares the whole stdout with the one summary line |
-| 9 | (suite) make the stub `gh` answer any argv | RED: a row calls the stub with a wrong shape and wants a refusal |
-| 10 | (suite) neuter `fail()` | RED: the instrument self-test exits non-zero |
+| 9 | with `--head`, keep the position filter or skip the base | RED: a row that conflicts only with an entry behind, and a row that conflicts only with the base |
+| 10 | accept a `--head` that does not descend from the PR head | RED: that row wants `reason=head` |
+| 11 | (suite) neuter `fail()` | RED: the instrument self-test exits non-zero |
 
-Must-PASS rows that are not the canonical case: a PR that is not queued (all entries count), a repository without a merge queue (`no-queue`, rc 0), an empty queue (`listed=0`, clean), a null estimate (`eta_min=unknown`), and an entry head that exists only on the remote and is fetched. One row records refs, `HEAD`, index, working tree and `FETCH_HEAD` before and after and wants them equal, the base's remote-tracking ref excepted.
+Must-PASS rows that are not the canonical case: a PR that is not queued (all entries count), a repository without a merge queue (`no-queue`, rc 0), an empty queue (`listed=0`, clean), a null estimate (`eta_min=unknown`), a conflict without a file name (`files=-`), and an entry head that exists only on the remote and is fetched. One row records refs, `HEAD`, index, working tree and `FETCH_HEAD` before and after and wants them equal, the base's remote-tracking ref excepted.
 
 ## Observability
 
@@ -253,7 +293,7 @@ error_reporting:
   fail_loud: "state=unknown with reason=, exit 2; a missing last line is defined as unknown"
 failure_modes:
   - mode: "queue read fails, is paginated or changes shape"
-    detection: "state=unknown reason=<word>"
+    detection: "state=unknown reason=<word>, listed=0"
     alert_route: "status message"
   - mode: "one entry cannot be fetched or merged"
     detection: "an unknown line for that entry, checked below listed"
@@ -275,10 +315,10 @@ discoverability_test:
 
 | # | User ask (verbatim) | Plan item | Status |
 |---|---------------------|-----------|--------|
-| 1 | "list the queue entries ahead" | script, reads 1 and 2 | mapped |
-| 2 | "trial-merge each entry's PR head with this PR's head using git merge-tree; name the conflicting files" | script, read 4 and verdict table | mapped |
+| 1 | "list the queue entries ahead" | script, read 1 and the two modes | mapped |
+| 2 | "trial-merge each entry's PR head with this PR's head using git merge-tree; name the conflicting files" | script, read 3 and verdict table | mapped |
 | 3 | "run directly before arming auto-merge and once more when the PR enters the queue" | pointers in ship and merge-pr | mapped |
-| 4 | "on a hit, report the expected delay at once, prepare the resolution, choose between waiting and leaving the queue; never push while queued" | dequeue section, steps 1 to 4 | mapped |
+| 4 | "on a hit, report the expected delay at once, prepare the resolution, choose between waiting and leaving the queue; never push while queued" | dequeue section, steps 1 to 5 | mapped |
 | 5 | "A failed read is unknown, never clean." | verdict table, Guard 1 | mapped |
 | 6 | "Proposal 04, all four rules as text in plugins/soleur/skills/ship/SKILL.md or a reference it loads" | unattended-waits.md rules 1 to 4 | mapped |
 | 7 | "if the operator sets the merge order, that order wins over the first-come default" | unattended-waits.md rule 1 | mapped |
@@ -296,7 +336,10 @@ discoverability_test:
 | `unattended-waits.md` | "prefer a reference file" | asked |
 | moving one paragraph to `queue-mode.md` | "measure the headroom before prescribing text there and prefer a reference file" | asked |
 | `suite-shard-legs.tsv`, `suite-durations.tsv` rows | — | inferred — justification: the shard tables are generated from the registered suites; recent PRs that add a suite carry these rows |
-| stacked-PR verdict | — | inferred — justification: without it a stacked pair reads clean and conflicts after the squash, which breaks ask 5 |
+| stacked-PR verdict | — | inferred — justification: without it a stacked pair reads clean and conflicts after the squash, which breaks ask 5 (CTO rulings R1, F3) |
+| `--head <sha>` mode | "prepare the resolution, choose between waiting and leaving the queue" | asked (the choice needs a test of the unpushed fix; CTO ruling F1) |
+| one clause in the ship hold sentence | — | inferred — justification: the sentence stops arming on exit 3, which every operator-set order produces, so ask 7 would never complete (CTO ruling F4) |
+| PR comment that repeats the status line | — | inferred — justification: rule 4 tells a restarted session to read expired waits, and nothing else survives the session (CTO rulings F5, F7) |
 
 ### Split Assessment
 
@@ -309,15 +352,14 @@ discoverability_test:
 
 1. `bash plugins/soleur/scripts/queue-ahead-conflicts.test.sh` exits 0 with every Guard Contract row and must-PASS row present, and CI's required `test` check is green on the pushed head.
 2. Replay of the real script with a stub `gh`, output pasted in the PR body:
-   - PR head `69c521ecb28bdc24fd96ecffc3be346d40a7efbe`, entry `9dbc7f9cf19b694c50814e1fd731f2e2dddcd0e2`: a conflict line naming `apps/web-platform/server/pdf-chapter-router.ts`, rc 1.
-   - same PR head, entry `f08ac9d77579af7f7f0b886edccfcdc8d6fffa87`: a conflict line naming `tests/scripts/test-argv-bearer-sweep.sh`, rc 1.
+   - PR head `69c521ecb28bdc24fd96ecffc3be346d40a7efbe`, entry `9dbc7f9cf19b694c50814e1fd731f2e2dddcd0e2`: a conflict line naming `apps/web-platform/server/pdf-chapter-router.ts`, rc 1. The same with the head queued at the time, `a171656280c798171be8389fb43dfcb6dda8c7dc`.
+   - PR head `69c521ec…`, entry `f08ac9d77579af7f7f0b886edccfcdc8d6fffa87`: a conflict line naming `tests/scripts/test-argv-bearer-sweep.sh`, rc 1. The same with the head queued at the time, `98bfb7054fece21bddb166bbaaabb5661df43c2c`.
    - PR head `f08ac9d7…`, entry `9dbc7f9c…`: no line for the pair, last line `state=clean … listed=1 checked=1`, rc 0.
-3. `git grep -nE '69c521ec|9dbc7f9c|f08ac9d7' -- plugins scripts tests` prints nothing.
+3. `git grep -nE '69c521ec|9dbc7f9c|f08ac9d7|a171656280|98bfb7054f' -- plugins scripts tests` prints nothing.
 4. `ship/SKILL.md` is at most 273905 bytes, and `python3 scripts/lint-skill-body-budget.py --base "$(git merge-base origin/main HEAD)"` exits 0.
-5. `ship/SKILL.md` and `merge-pr/SKILL.md` each name `queue-ahead-conflicts.sh` before their arm step and again at `[ship.phase7.queued]`, and each links `unattended-waits.md`.
-6. `unattended-waits.md` holds the four rules, the operator-order sentence and the limit; every condition of the moved paragraph is still present in `queue-mode.md`.
-7. The two poll fences are unchanged: `git diff origin/main...HEAD` shows no change inside them.
-8. The PR body cites PR 14839, 14860, 14870 and 14706 as merged, without a closing keyword.
+5. `ship/SKILL.md` and `merge-pr/SKILL.md` each name `queue-ahead-conflicts.sh` before their arm step, mention the check again at `[ship.phase7.queued]`, and link `unattended-waits.md` with "Before ANY arm". The two poll fences show no change in `git diff origin/main...HEAD`.
+6. `unattended-waits.md` holds the four rules, the operator-order rule and the limit; every condition of the moved paragraph is still present in `queue-mode.md`.
+7. The PR body cites PR 14839, 14860, 14870 and 14706 as merged, without a closing keyword, and names two additions to the approved wording: the PR comment of rule 2 and the one-clause correction of the hold sentence.
 
 ## Domain Review
 
@@ -326,15 +368,15 @@ discoverability_test:
 ### Engineering
 
 **Status:** reviewed
-**Assessment:** The CTO ruled on seven technical points on 2026-12-29; they are recorded in `knowledge-base/project/specs/feat-one-shot-merge-queue-ahead-check/decision-challenges.md` and built into this plan. No user-facing surface, no regulated data, no infrastructure, no architectural decision: a reader of the existing ADRs on the merge queue is not misled, because queue behaviour does not change. The GDPR, IaC, ADR, encryption and task-design gates do not apply.
+**Assessment:** The CTO ruled on 15 technical points on 2026-12-29 (R1 to R7, then F1 to F7 and the re-enqueue budget after the plan review); they are recorded in `knowledge-base/project/specs/feat-one-shot-merge-queue-ahead-check/decision-challenges.md` and built into this plan. No user-facing surface, no regulated data, no infrastructure, no architectural decision: a reader of the existing ADRs on the merge queue is not misled, because queue behaviour does not change. The GDPR, IaC, ADR, encryption and task-design gates do not apply.
 
 ## Test Scenarios
 
-The Guard Contract rows are the scenarios. For the text, one read-through: two PRs, one agreed order, both sessions stop. Each PR must have a next step that needs no session, or the status message must have said that it has none.
+The Guard Contract rows are the scenarios. For the text, one read-through of each state, each with exactly one next step: before arming (clean, unknown, conflict with and without a ready fix); queued (the same, plus the re-enqueue already used); the entry ahead merges or drops out; an operator order before arming, after arming and after queueing; N closes unmerged; both sessions stop during an agreed order. In the last case each PR must have a next step that needs no session, or the operator must have been told.
 
 ## Risks and Mitigations
 
-- **A hit that is really the entry's own conflict with `main`.** A head that is far behind can conflict for that reason. The other PR is then removed instead of this one. The line prints `entry_state=`, and waiting is the default, so nothing is lost.
+- **A hit that is really the entry's own conflict with `main`.** A head that is far behind can conflict for that reason. The other PR is then removed instead of this one. Waiting is the default without a ready fix, and step 5 reads whether the other PR really merged, so nothing is lost.
 - **Added time.** One API call plus one fetch per missing head, twice per PR. If the caller cuts it off, the answer is unknown and arming continues.
 - **Shard-table conflicts.** This PR adds rows to tables that other PRs also change (PR 14839 and 14706 conflict in `scripts/suite-durations.tsv`). Regenerate instead of resolving by hand.
 - **Precedent.** The merge-tree call follows `resolve-regenerable-conflicts.sh`, and the read-only probe with one authoritative line follows `required-absent-startup-failure.sh`. Two differences are deliberate: quoted names instead of `-z`, since names are only printed, and exit codes that carry the verdict, since no poll fence consumes them.
@@ -343,4 +385,4 @@ The Guard Contract rows are the scenarios. For the text, one read-through: two P
 
 - List tests on the combined tree (proposal 02 step 3) wait for a separate decision on proposal 06. Proposal 05 is a separate later PR.
 - `drain-prs` and `product-roadmap` also arm PRs; the operator named ship and merge-pr as the callers.
-- Changing the poll fences, the ruleset or the queue settings.
+- Changing the poll fences, the ruleset, the queue settings or `hold-gate-eval.sh`.
