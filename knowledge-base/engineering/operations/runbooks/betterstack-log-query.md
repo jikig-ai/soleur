@@ -1914,22 +1914,33 @@ Soak/liveness read: `doppler run -p soleur -c prd_terraform -- bash scripts/bett
 (counts only). Zero lines for 24 h while web-egress sessions exist is an alert, not a quiet window; with the flag off (the default) zero
 lines is the expected state. The alerts themselves are tracked on #10195.
 
-## `op:"untrusted-gh-frame"` (gh Bash framing note, ADR-287 addendum 2026-11-08 / #11076)
+## `op:"untrusted-gh-frame"` (gh Bash framing note, ADR-287 addenda 2026-11-08 and 2026-12-28 / #11076, #10194)
 
 One WARN line per `gh` command the framing hook sees through the Bash tool, in sessions with web egress and the `untrusted-content-classify`
 flag on. The pino payload sits under `.message` in the stored row, with fields `op`, `source` (always `github`), `outcome`
 (`annotated`, `skipped`, `shape` or `error`), `verb` (a closed enum, absent when none was parsed), `stdoutLength`, `stderrLength` (each null
-when not measured: always on `skipped`, `shape` and `error`; `stderrLength` also for a bare-string or block-array response, where
-`stdoutLength` is the combined output), `persisted`, `fallback`, `workspaceIdHash`, `sessionIdHash`. Never the command, the output or any path. `annotated` means the
+when not measured: always on `skipped`, `shape`, `error` and any line with `failed: true`; `stderrLength` also for a bare-string or block-array response, where
+`stdoutLength` is the combined output), `persisted`, `fallback`, `subagent` (the call came from a subagent), `failed` (the command failed), `workspaceIdHash`,
+`sessionIdHash`. Never the command, the output, the error text or any path. `annotated` means the
 hook returned a note, not that the model saw it; `skipped` is a `gh` command with no read verb; `fallback: true` means the bounded scan decided.
 `fallback: true` can also mark a multi-line command that merely mentions `gh` in prose, or any command over 64 KiB; exclude those lines from
 the `annotated` denominator. A `shape` line is also logged when the Bash `command` is not a string. A `shape` or `error` line comes with a debounced Sentry event (ops `gh-frame-shape`, `gh-frame-error`) and means the hook did nothing for that call.
 
 Read: `doppler run -p soleur -c prd_terraform -- bash scripts/betterstack-query.sh --since 7d --grep untrusted-gh-frame` (counts only). With the flag
 off (the default) zero lines is the expected state. Zero lines while flag-on sessions run `gh` is NOT an all-clear: in web-egress sessions the
-sandbox is denied its gh credentials (see the ADR addendum, item 3), so `gh` calls there normally fail at auth and the expected `annotated`
-volume is near zero; a low count cannot tell "working" from "inert". The alerts are not provisioned; they are
+sandbox is denied its gh credentials (see the 2026-11-08 addendum, item 3), so `gh` calls there normally fail at sign-in and log `annotated` with
+`failed: true`. For a rate of annotated reads, count `annotated` lines where neither `failed` nor `fallback` is true: expect near zero, and a low
+count cannot tell "working" from "inert". Lines from builds before 2026-12-28 have no `failed` or `subagent` field. The alerts are not provisioned; they are
 tracked with #10195.
+
+## `op:"flag-unresolved"` (a read of `untrusted-content-classify` failed, ADR-287)
+
+A debounced Sentry event with its ERROR log line, when the whole read took over 2 seconds or threw; that read then counts as off. No such line is
+not an all-clear: a Flagsmith error answered within 2 seconds logs op `flagsmith.getIdentityFlags` (feature `feature-flags`) and uses the env mirror, and a failed role
+query logs op `role-read` and uses the prd segment. `cause` is an error class name: `UntrustedFlagTimeoutError` is a slow read, which includes an unreachable Flagsmith (look for op
+`flagsmith.getIdentityFlags` just after it); anything else is a fault. Read:
+`doppler run -p soleur -c prd_terraform -- bash scripts/betterstack-query.sh --since 7d --grep untrusted-content`, then keep the rows whose `op` is
+exactly `flag-unresolved`: a grep for that word alone also returns `unix-deny-flag-unresolved`, which is a different flag.
 
 ## `op:"untrusted-read-frame"` (chat attachment note, ADR-287 addendum 2026-12-27 / #11076)
 

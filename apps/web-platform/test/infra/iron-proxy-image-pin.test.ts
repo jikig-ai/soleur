@@ -174,7 +174,7 @@ describe("Guard 1 — iron-proxy pin shape and retention fit", () => {
 });
 
 type Step = { id?: string; name?: string; run?: string; if?: string; "continue-on-error"?: unknown; uses?: string; with?: Record<string, unknown>; shell?: string; env?: Record<string, string> };
-type Job = { if?: string; needs?: unknown; permissions?: unknown; steps?: Step[]; "continue-on-error"?: unknown; environment?: unknown };
+type Job = { if?: string; needs?: unknown; permissions?: unknown; steps?: Step[]; with?: Record<string, unknown>; "continue-on-error"?: unknown; environment?: unknown };
 
 const MIRROR_IF = "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.mode == 'mirror'";
 const JOBS = {
@@ -1549,8 +1549,8 @@ describe("Engine without the bearer library fails at setup with its own annotati
 describe("Engine refuses xtrace before any statement that could touch a credential (#7797)", () => {
   it("exits 78 under -x and under an inherited SHELLOPTS=xtrace, printing nothing on stdout", () => {
     const variants: [string, string[], NodeJS.ProcessEnv][] = [
-      ["bash -x", ["-x", ENGINE, "--mode", "print-pin"], process.env],
-      ["SHELLOPTS=xtrace", [ENGINE, "--mode", "print-pin"], { ...process.env, SHELLOPTS: "xtrace" }],
+      ["bash -x", ["-x", ENGINE, "--mode", "print-pin"], cleanEnv()],
+      ["SHELLOPTS=xtrace", [ENGINE, "--mode", "print-pin"], cleanEnv({ SHELLOPTS: "xtrace" })],
     ];
     for (const [label, args, env] of variants) {
       const r = spawnSync("bash", args, { encoding: "utf8", cwd: REPO_ROOT, env });
@@ -3293,29 +3293,30 @@ describe("Guard B1 — a recipe is complete and names what it builds (#14436)", 
   });
 
   // A git hook exports GIT_DIR, and it beats `git -C`: the build's fetch would write upstream's tag into that repository. The stub
-  // git stops the script at its first `git init` and says which repository variables were still set there.
+  // git prints every GIT_* variable that reaches a call, with its value, and stops the script at its checkout: only the three the
+  // script exports itself may be left. GIT_PLANTED is no real git variable, so a script that unsets a list of names cannot pass.
   it("the build script's own git never works in the caller's repository", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "gitdir-"));
     try {
       const bin = path.join(dir, "bin");
       mkdirSync(bin);
-      const realGit = spawnSync("bash", ["-c", "command -v git"], { encoding: "utf8", env: childEnv() }).stdout.trim();
-      expect(realGit).toMatch(/^\//);
       writeFileSync(path.join(bin, "docker"), `#!/usr/bin/env bash\necho 'Driver Options: image="${BK}"'\n`);
       writeFileSync(
         path.join(bin, "git"),
-        `#!/usr/bin/env bash\n[[ "$1" == init ]] || exec "${realGit}" "$@"\necho "INIT dir=\${GIT_DIR-unset} work=\${GIT_WORK_TREE-unset} index=\${GIT_INDEX_FILE-unset}" >&2\nexit 1\n`,
+        `#!/usr/bin/env bash\necho "GITENV $(env | grep '^GIT_' | LC_ALL=C sort | paste -sd' ' -)" >&2\n[[ " $* " != *" checkout "* ]]\n`,
       );
       for (const t of ["docker", "git"]) chmodSync(path.join(bin, t), 0o755);
       const caller = path.join(dir, "caller");
-      const r = spawnSync("bash", [BUILD_SCRIPT, "--recipe", entries[0].name.replace(/\.env$/, ""), "--out", path.join(dir, "out")], {
-        encoding: "utf8",
-        timeout: 15_000,
-        env: cleanEnv({ PATH: `${bin}:${process.env.PATH}`, GIT_DIR: caller, GIT_WORK_TREE: caller, GIT_INDEX_FILE: path.join(caller, "index") }),
-      });
-      expect(r.stderr).toMatch(/^INIT dir=unset work=unset index=unset$/m);
-      expect(r.stderr).toMatch(/stage=source git init failed/);
-      expect(existsSync(caller)).toBe(false);
+      const env = cleanEnv({ PATH: `${bin}:${process.env.PATH}`, GIT_DIR: caller, GIT_WORK_TREE: caller, GIT_INDEX_FILE: path.join(caller, "index"), GIT_COMMON_DIR: caller, GIT_CONFIG_GLOBAL: path.join(caller, "gitconfig"), GIT_PLANTED: "x" });
+      const tag = entries[0].name.replace(/\.env$/, "");
+      const r = spawnSync("bash", [BUILD_SCRIPT, "--recipe", tag, "--out", path.join(dir, "out")], { encoding: "utf8", timeout: 15_000, env });
+      const ours = "GITENV GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_TERMINAL_PROMPT=0";
+      expect(r.stderr.split("\n").filter((l) => l.startsWith("GITENV")), "init, fetch and checkout").toEqual([ours, ours, ours]);
+      expect(r.stderr).toMatch(/stage=source could not check out/);
+      // The merge-base calls send stderr to /dev/null, so only the clone is seen.
+      const up = spawnSync("bash", [BUILD_SCRIPT, "--check-upstream", tag], { encoding: "utf8", timeout: 15_000, env });
+      expect(up.stderr.split("\n").filter((l) => l.startsWith("GITENV")), "the clone of --check-upstream").toEqual([ours]);
+      expect(up.stdout).toContain("IRON_PROXY_UPSTREAM_OK");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -3638,7 +3639,9 @@ const injectorActions = (file: string) => (file === path.basename(WORKFLOW) ? MI
 // The release job reads the published, private image. No step but the fetch, the build and the two failure notices may
 // name the folder or the fetch step, no step may use another action, and the one upload holds only the release-outputs file.
 const RELEASE_ACTIONS = ["./.github/actions/cf-tunnel-registry-bridge", "./.github/actions/notify-ops-email", "actions/checkout", "actions/upload-artifact", "docker/build-push-action", "docker/login-action", "docker/setup-buildx-action", "dopplerhq/cli-action", "sigstore/cosign-installer"];
-// The build puts the binary into the application image, so its tags are read too.
+// The build puts the binary into the application image, so its tags are read too, and no step may have a `with.outputs`.
+// Not read here: a `run` line that pushes an image by itself, an input name in another letter case, a job that calls another
+// workflow, job outputs, and the default of the docker_image input.
 const RELEASE_TAGS = ["${{ inputs.docker_image }}:v${{ steps.version.outputs.next }}", "${{ inputs.docker_image }}:${{ github.sha }}", "${{ github.ref == 'refs/heads/main' && format('{0}:latest', inputs.docker_image) || '' }}"];
 const RELEASE_FETCH_STEPS = ["Fetch and verify the egress injector binary", "Build and push Docker image", "Email notification (release FAILED)", "Post to Slack (release BLOCKED)"];
 function releaseCopyProblems(text: string): string[] {
@@ -3650,6 +3653,7 @@ function releaseCopyProblems(text: string): string[] {
   return [
     ...used.filter((u) => !RELEASE_ACTIONS.includes(u.action)).map((u) => `${u.name}: ${u.action} is not a reviewed action`),
     ...tags.filter((l) => !RELEASE_TAGS.includes(l)).map((l) => `${l}: not a reviewed tag`),
+    ...steps.filter((s) => s.with?.outputs !== undefined).map((s) => `${s.name ?? "a step without a name"}: sets its own outputs, a second destination`),
     ...named.filter((n) => !RELEASE_FETCH_STEPS.includes(n)).map((n) => `${n}: names the fetched binary`),
     ...RELEASE_FETCH_STEPS.filter((n) => named.filter((m) => m === n).length !== 1).map((n) => `${n}: not found exactly once`),
     ...stored.filter((s) => s !== "Upload release outputs artifact: ${{ runner.temp }}/release-outputs/release-outputs.json").map((s) => `${s}: stored outside the job`),
@@ -3734,8 +3738,16 @@ describe("Guard B3 — no public copy of the injector, and no other job that can
     ]);
     expect(release({ name: "x", uses: "softprops/action-gh-release@x", with: { files: "${{ runner.temp }}/**" } })).toEqual(["x: softprops/action-gh-release is not a reviewed action"]);
     expect(release({ name: "x", with: { tags: `${RELEASE_TAGS[1]}\nghcr.io/jikig-ai/other:v1` } })).toEqual(["ghcr.io/jikig-ai/other:v1: not a reviewed tag"]);
-    const callers = files.flatMap((f) => [...f.text.matchAll(/^ +docker_image: "(.*)"$/gm)].map((m) => `${f.path} ${m[1]}`));
-    expect(callers).toEqual(["web-platform-release.yml ghcr.io/jikig-ai/soleur-web-platform"]);
+    expect(release({ name: "x", with: { outputs: "type=registry,name=ghcr.io/jikig-ai/other:v1" } })).toEqual(["x: sets its own outputs, a second destination"]);
+    // Read from the parsed file, so every YAML spelling of the value counts.
+    const images = (all: typeof files) =>
+      all.flatMap((f) => {
+        const jobs = Object.values((parseYaml(f.text) as Workflow | null)?.jobs ?? {});
+        return jobs.map((j) => j.with?.docker_image).filter((v) => v !== undefined).map((v) => `${f.path} ${v}`);
+      });
+    const reviewed = "web-platform-release.yml ghcr.io/jikig-ai/soleur-web-platform";
+    expect(images(files)).toEqual([reviewed]);
+    expect(images(other({ jobs: { a: { with: { docker_image: "ghcr.io/jikig-ai/other" } } } }))).toEqual([reviewed, "other.yml ghcr.io/jikig-ai/other"]);
     expect(release({ name: RELEASE_FETCH_STEPS[1], run: 'cp -R "$RUNNER_TEMP/egress-injector" .' })).toEqual([`${RELEASE_FETCH_STEPS[1]}: not found exactly once`]);
     expect(release({ name: "x", uses: "actions/upload-artifact@x", with: { path: "${{ runner.temp }}" } })).toEqual(["x: ${{ runner.temp }}: stored outside the job"]);
     expect(release({ name: "x", run: 'cat "$RUNNER_TEMP/egress-injector/iron-proxy" | base64' })).toEqual(["x: names the fetched binary"]);
