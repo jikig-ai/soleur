@@ -21,7 +21,7 @@ contended machine.
 
 1. The block in `ci.yml` goes above `concurrency:`. Above `jobs:` it would turn `ci-parked-hold.test.sh` red.
 2. Three workflows with recorded stalls are left out, because editing them starts Doppler reads.
-3. Guard 1 lives in the existing engine, with five rows instead of a second checker with eight.
+3. Guard 1 lives in the existing engine, with six rows instead of a second checker with eight.
 
 ## Overview
 
@@ -66,7 +66,7 @@ issue. Since 2026-12-20: `pr-quality-guards.yml` 2 (`quality-guards`, `skill-sec
 removed a PR from the queue. None found in `secret-scan.yml` or `vendor-pin-verify.yml`.
 
 **Time budget.** A success on the third attempt costs 2 x 60 s + 2 x 20 s = 160 s (2.7 min) more if the stalls start at once,
-and up to about 220 s if they start late. The last column uses 160 s; at 220 s `quality-guards` reaches 14.9 of 15 min.
+and more if they start late. The last column uses 160 s. Above 228 s a slow `quality-guards` run no longer fits.
 
 | Job (tightest first) | Limit | Longest recent success | With two stalls |
 |---|---|---|---|
@@ -151,7 +151,7 @@ The cause of the stall is not known, and this plan does not claim one. Layers, i
 5. `scripts/ci-push-dedupe.test.sh`: Guard 2.
 6. `scripts/probe-merge-group-coverage.sh`: Guard 1, a loop of about 15 lines before `if failures:`. This engine already
    parses every workflow and handles every `on:` form. Leave its OK line unchanged (the suite matches it by regex).
-7. `plugins/soleur/test/required-checks-merge-group-coverage.test.sh`: the five rows of Guard 1. Already registered and
+7. `plugins/soleur/test/required-checks-merge-group-coverage.test.sh`: the six rows of Guard 1. Already registered and
    census-listed, so no registration edit. Raise `EXPECTED_PASSES` (now 73) by the exact number of new assertions.
 8. `knowledge-base/engineering/architecture/decisions/ADR-270-merge-queue-with-advisory-codeql-and-post-merge-alert-gate.md`:
    one dated addendum.
@@ -268,7 +268,7 @@ discoverability_test:
 
 ## Architecture Decision (ADR/C4)
 
-- **ADR:** addendum to ADR-270, which owns queue removals (#12030 is a different cause: jobs waiting for a runner). No new ADR.
+- **ADR:** addendum to ADR-270, which owns queue removals and already records one checkout hang (addendum of 2026-11-03). No new ADR.
 - **C4 views:** no change. Checked in `model.c4`: GitHub is already modelled with its edges, and this adds no actor, system,
   store, access relation or count. CI's `c4-count-parity.test.sh` confirms the counts.
 
@@ -331,7 +331,7 @@ discoverability_test:
 - [ ] AC6. The PR body has `Closes #14911`, names the three uncovered contexts and the follow-up issue, and says the stall's
   cause is unknown.
 
-### Post-merge (`soleur:postmerge`, read-only)
+### Post-merge (read by hand once 20 runs exist, read-only)
 
 - [ ] AC7. In the first 20 `ci.yml` runs after the merge, no run has the retry line "Waiting N seconds before trying again" in
   the checkout of three or more jobs. A single one is a recovered stall; a cluster means healthy fetches are being ended,

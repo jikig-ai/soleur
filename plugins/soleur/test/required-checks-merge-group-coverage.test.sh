@@ -389,7 +389,7 @@ jobs:
 EOF
 }
 mutate b3
-row_red "B3: a new merge_group workflow checks out without the bound" "merge-group-coverage: zz-unbounded.yml: checkout without the stall bound"
+row_red "B3: a new merge_group workflow checks out without the bound" "merge-group-coverage: zz-unbounded.yml: checkout without the stall bound: workflow-level env must set the string(s) GIT_HTTP_LOW_SPEED_LIMIT=1000, GIT_HTTP_LOW_SPEED_TIME=60"
 b4() { sed -i 's/^jobs:$/env:\n  GIT_HTTP_LOW_SPEED_LIMIT: "1000"\n  GIT_HTTP_LOW_SPEED_TIME: "60"\njobs:/' "$SBX/.github/workflows/merge-queue-cla-synthetics.yml"; }
 mutate b4
 row_red "B4: an exempt workflow gains both variables" "merge-group-coverage: merge-queue-cla-synthetics.yml: stale checkout-bound exemption: it now sets both"

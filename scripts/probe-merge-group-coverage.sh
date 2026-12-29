@@ -30,7 +30,8 @@
 #
 # Checkout bound (#14911): every workflow that runs on merge_group and uses actions/checkout sets the
 # two GIT_HTTP_LOW_SPEED_* variables at workflow level, unless CHECKOUT_BOUND_EXEMPT names it. Not
-# examined: a `git fetch` in a `run:` step, and any workflow while the queue is off (see below).
+# examined: a `git fetch` in a `run:` step, a checkout inside a called workflow or a composite action,
+# and any workflow while the queue is off (see below).
 #
 # Rollback guard: when infra/github/ruleset-ci-required.tf carries NO `merge_queue` token outside
 # comments there is no queue and no merge_group producer is required (a rollback PR may re-add
@@ -503,7 +504,7 @@ for f, d in sorted(workflows.items()):
     if over:
         fail(f, "a job or step env overrides the workflow-level checkout bound, remove it: %s" % ", ".join(over))
 if "ci.yml" in workflows and "ci.yml" not in bound_examined:
-    fail("ci.yml", "its checkouts were not examined for the stall bound: this script no longer recognises them")
+    fail("ci.yml", "its checkouts were not examined for the stall bound: restore its merge_group trigger, or fix is_checkout in this script")
 
 if failures:
     print("merge-group-coverage=FAIL contexts=%d failures=%d" % (len(contexts), len(failures)))
