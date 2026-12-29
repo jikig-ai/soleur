@@ -21,6 +21,11 @@ vi.mock("@/server/approval/ops", async (orig) => ({
   reportApprovalOp: (...a: unknown[]) => reportOp(...a),
 }));
 
+// The real renderers behind spies: a row can make one of them throw, and the card must never be built for an inbox load.
+vi.mock("@/server/approval/render", { spy: true });
+
+import { renderApprovalInboxTitle, renderApprovalView } from "@/server/approval/render";
+import { readStoredApproval, type StoredApprovalRow } from "@/server/approval/view-model";
 import { APPROVAL_TITLE_MAX_CHARS, InboxItemRow } from "@/components/inbox/inbox-item-row";
 
 const STATIC_TITLE = "An action needs your approval";
@@ -41,6 +46,8 @@ const row = (over: Partial<InboxItemRowData> = {}): InboxItemRowData => ({
 beforeEach(() => {
   mockPush.mockClear();
   reportOp.mockClear();
+  vi.mocked(renderApprovalInboxTitle).mockClear();
+  vi.mocked(renderApprovalView).mockClear();
   global.fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ ok: true }) }) as unknown as typeof fetch;
 });
 afterEach(cleanup);
@@ -274,6 +281,77 @@ describe("enrichApprovalInboxRows (GET /api/inbox)", () => {
     if (process.env.INBOX_COST_REPORT) process.stderr.write(`INBOX_COST_MS=${Math.round(ms)}\n`);
     expect(out.filter((r) => r.title !== STATIC_TITLE)).toHaveLength(100);
     expect(ms).toBeLessThan(10_000);
+  });
+
+  // #13946 (CTO T22): the inbox shows a title, never a card, and a long page must not hold the server's one thread.
+  const nth = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+  const page = (n: number) => ({
+    rows: Array.from({ length: n }, (_, i) => row({ id: nth(1000 + i), title: `static ${i}`, source_ref: { approvalId: nth(i), conversationId: CONVERSATION_ID } })),
+    data: Array.from({ length: n }, (_, i) => stored({ id: nth(i) })),
+  });
+
+  it("an inbox load builds no card", async () => {
+    const { rows, data } = page(3);
+    const out = await enrichApprovalInboxRows(client(data).c, rows);
+    expect(out.every((r) => r.title.startsWith("Approval needed: "))).toBe(true);
+    expect(renderApprovalInboxTitle).toHaveBeenCalledTimes(3);
+    expect(renderApprovalView).not.toHaveBeenCalled();
+  });
+
+  it.each([["that verify", {}], ["that do not verify", { action_sha256: "0".repeat(64) }]])(
+    "other work gets a turn at least once every ten approval rows (rows %s), and the order is kept",
+    async (_n, over) => {
+      const { rows, data } = page(45);
+      const other = (i: number) => row({ id: nth(2000 + i), source: "system", source_ref: null, title: `system ${i}` });
+      const mixed = rows.flatMap((r, i) => (i % 3 === 0 ? [other(i), r] : [r]));
+      let done = 0;
+      const counted = data.map((d) => Object.defineProperty({ ...d, ...over }, "action_sha256", { enumerable: true, get: () => (done++, "action_sha256" in over ? over.action_sha256 : hash) }));
+      const { c } = client(counted);
+      const gaps: number[] = [];
+      let seen = 0;
+      let running = true;
+      const turn = () => {
+        gaps.push(done - seen);
+        seen = done;
+        if (running) setImmediate(turn);
+      };
+      setImmediate(turn);
+      const out = await enrichApprovalInboxRows(c, mixed);
+      running = false;
+      gaps.push(done - seen);
+      expect(done).toBe(45);
+      expect(Math.max(...gaps)).toBeLessThanOrEqual(10);
+      expect(out.map((r) => r.id)).toEqual(mixed.map((r) => r.id));
+    },
+  );
+
+  it("a title that cannot be built keeps the static title for that row only, and the load reports it once", async () => {
+    const { rows, data } = page(5);
+    const boom = new Error("synthetic title fault");
+    const real = vi.mocked(renderApprovalInboxTitle).getMockImplementation();
+    let call = 0;
+    vi.mocked(renderApprovalInboxTitle).mockImplementation(() => {
+      call += 1;
+      if (call === 2 || call === 4) throw boom;
+      return `title ${call}`;
+    });
+    try {
+      const out = await enrichApprovalInboxRows(client(data).c, rows);
+      expect(out.map((r) => r.title)).toEqual(["title 1", "static 1", "title 3", "static 3", "title 5"]);
+      expect(out.every((r) => r.approval?.status === "pending")).toBe(true);
+      expect(reportOp.mock.calls).toEqual([["inboxEnrichFailed", boom, {}]]);
+    } finally {
+      if (real) vi.mocked(renderApprovalInboxTitle).mockImplementation(real);
+      else vi.mocked(renderApprovalInboxTitle).mockReset();
+    }
+  });
+
+  it("the approval page's read still answers unverifiable (shape) when the card cannot be built", () => {
+    vi.mocked(renderApprovalView).mockImplementationOnce(() => {
+      throw new Error("synthetic card fault");
+    });
+    expect(readStoredApproval(stored() as unknown as StoredApprovalRow)).toEqual({ kind: "unverifiable", cause: "shape" });
+    expect(readStoredApproval(stored() as unknown as StoredApprovalRow).kind).toBe("ok");
   });
 
   it("asks only for the ids the rows point at (one batched read)", async () => {

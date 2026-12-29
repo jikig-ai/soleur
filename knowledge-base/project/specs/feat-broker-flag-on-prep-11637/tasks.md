@@ -45,11 +45,11 @@ One commit per phase. The plan holds the detail; the numbers match its steps. Br
 
 ## 4. Inbox cost (#13946, T22)
 
-- [ ] 4.1 Cost before the change, three runs
-- [ ] 4.2 Tests, red first
-- [ ] 4.3 `verifyStoredApproval`; the inbox uses it and gives way every ten approval rows
-- [ ] 4.4 Reader scan knows the new name
-- [ ] 4.5 Cost after the change, for the pull request text
+- [x] 4.1 Cost before the change, three runs
+- [x] 4.2 Tests, red first
+- [x] 4.3 `verifyStoredApproval`; the inbox uses it and gives way every ten approval rows
+- [x] 4.4 Reader scan knows the new name
+- [x] 4.5 Cost after the change, for the pull request text
 
 ## 5. Runbook: off after 72 hours without a scan (Q5)
 

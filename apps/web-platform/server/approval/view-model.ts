@@ -51,15 +51,15 @@ export interface StoredApprovalRowWithRequester extends StoredApprovalRow {
  */
 export type UnverifiableCause = "shape" | "tool-mismatch" | "hash-mismatch" | "key-unavailable" | "superseded";
 
-export type ApprovalRead =
-  | { kind: "ok"; action: CanonicalAction | VendCanonicalAction; view: ApprovalView }
-  | { kind: "removed" }
-  | { kind: "unverifiable"; cause: UnverifiableCause };
+type NotVerified = { kind: "removed" } | { kind: "unverifiable"; cause: UnverifiableCause };
+export type VerifiedApproval = { kind: "ok"; action: CanonicalAction | VendCanonicalAction } | NotVerified;
+export type ApprovalRead = { kind: "ok"; action: CanonicalAction | VendCanonicalAction; view: ApprovalView } | NotVerified;
 
 /** A name with a card: the eight tool-call names and the credential vend. */
 const hasCard = (t: unknown): boolean => typeof t === "string" && (isToolCallApprovalTool(t) || t === CREDENTIAL_VEND_TOOL);
 
-export function readStoredApproval(row: StoredApprovalRow): ApprovalRead {
+/** Every check of a stored row, without building its card: for a reader that shows a title only (the inbox, #13946). */
+export function verifyStoredApproval(row: StoredApprovalRow): VerifiedApproval {
   if (row.canonical_action === null || row.canonical_action === undefined) return { kind: "removed" };
   const c = row.canonical_action;
   // #11637 PR-3a: a credential-vend row is read like a tool-call row. `computeActionHash` refuses any vend action that is not
@@ -78,8 +78,19 @@ export function readStoredApproval(row: StoredApprovalRow): ApprovalRead {
     if (hash !== row.action_sha256) return { kind: "unverifiable", cause: "hash-mismatch" };
     // Pending only: an approved one keeps its page, because the Owner must still be able to revoke it.
     if (row.status === "pending" && isSupersededWorkflowAction(action)) return { kind: "unverifiable", cause: "superseded" };
-    return { kind: "ok", action, view: renderApprovalView(action) };
+    return { kind: "ok", action };
   } catch (e) {
     return { kind: "unverifiable", cause: e instanceof ApprovalCanonicalError && e.code === "key_unavailable" ? "key-unavailable" : "shape" };
+  }
+}
+
+/** The verified row with its card. A card that cannot be built is `shape`, so the page shows no Approve button and never throws. */
+export function readStoredApproval(row: StoredApprovalRow): ApprovalRead {
+  const read = verifyStoredApproval(row);
+  if (read.kind !== "ok") return read;
+  try {
+    return { ...read, view: renderApprovalView(read.action) };
+  } catch {
+    return { kind: "unverifiable", cause: "shape" };
   }
 }
