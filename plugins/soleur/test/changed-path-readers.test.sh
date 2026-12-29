@@ -1497,9 +1497,9 @@ ss_argv() { # prints the recorded argv, one per line, sorted (C locale)
   [ "${#a[@]}" -gt 0 ] && printf '%s\n' "${a[@]}" | LC_ALL=C sort
 }
 secret_scan_rows() {
-  # cdir: in the pattern of BOTH selection steps; losing it in either one fails here (#14892). Other directories of the patterns have no row.
+  # cdir: in the pattern of BOTH selection steps; losing it in either one fails here (#14892). `knowledge-base/project/learnings/` has its own row; the patterns' other directories have none.
   local d lbl got pdir='apps/web-platform/test/fixtures' sdir='tests/scripts/fixtures' cdir='apps/web-platform/test/credential-broker/fixtures'
-  # pull_request arm: three special fixture names + one control outside the patterns.
+  # pull_request arm: three files with four special characters (accent, quote, backslash, tab), one plain name in cdir, one control outside the patterns.
   lbl="secret-scan/pr/special-names"
   new_row || { fail "$lbl: setup"; return; }
   d="$ROW_DIR"
