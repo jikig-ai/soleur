@@ -17,7 +17,7 @@ import { Kind, OperationTypeNode, parse, print } from "graphql/language";
 import type { ArgumentNode, ConstValueNode, FieldNode, FragmentDefinitionNode, NameNode, OperationDefinitionNode, SelectionNode, SelectionSetNode, TypeNode, ValueNode } from "graphql/language";
 
 import { GITHUB_HOST } from "./egress-policy";
-import { GRAPHQL_KINDS, PLAIN_ARGUMENTS, ROOT_KIND, SCHEMA_TYPES, type GraphqlKind } from "./graphql-fields";
+import { GRAPHQL_KINDS, PLAIN_ARGUMENTS, ROOT_KIND, SCHEMA_TYPES, SEARCH_TYPE, type GraphqlKind } from "./graphql-fields";
 import { isPlainObject, onAllowlist } from "./request-checks";
 import type { GraphqlSubreason } from "./vend-audit-keys";
 
@@ -154,6 +154,7 @@ class Walk {
       }
       case "type": {
         const type = only("name");
+        if (type === SEARCH_TYPE) return refuse("graphql-search");
         if (typeof type !== "string" || !SCHEMA_TYPES.has(type)) return refuse("graphql-field");
         this.charge(4 * depth + type.length + 16);
         return write(name, [argumentNode("name", stringNode(type))]);

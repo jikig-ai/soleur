@@ -123,6 +123,9 @@ const NOT_ALERTED: { reason: string; subreason?: string }[] = [
   { reason: "consume-failed", subreason: "already_consumed" },
   { reason: "body-too-large", subreason: "body-over-card-cap" },
   { reason: "invalid-action", subreason: "body-not-showable" },
+  // #14892: gh asks for project cards by itself in `gh pr view` and `gh issue view`, so this refusal is ordinary.
+  { reason: "graphql-refused", subreason: "graphql-projects" },
+  { reason: "graphql-refused", subreason: "graphql-field" },
 ];
 
 describe("credential-vend-refused: the emitter", () => {

@@ -61,14 +61,14 @@ broker flag stays 0 in dev and prd. Rulings and draft texts: `plan-rulings.md` b
 - [ ] 4.8 Conformance rows and freeze entries
 - [ ] 4.9 Refusal texts, live prompt, copy deck; CPO, then copywriter
   From the last panel on PR 2 (#14908, 2026-12-29). None is live while the broker is off.
-  - [ ] 4.9.1 Percent codes for every `gh api` address, `tarball/<ref>` and `contents/<path>` too, with `?` as `%3F` (SEC-6, PAT-2)
-  - [ ] 4.9.2 Quote the three values of `lfs-get <oid> <size> <ext>` (SEC-5)
-  - [ ] 4.9.3 "names the Owner" must not match GitHub's "already exists for <owner>:<branch>" (ARCH-7, AP-1)
-  - [ ] 4.9.4 A second check that fails is not "no pull request is open" (AP-2)
-  - [ ] 4.9.5 Commit first, on a feature branch, before the look for new commits (UI-15, AP-3)
-  - [ ] 4.9.6 The test "every refusal names the Owner or Soleur" loops over `REFUSALS`: it reads 38 of 63 texts (TD-10, TS-5, PAT-4, CQ-10, SIMP-4, ARCH-8, AP-4)
+  - [x] 4.9.1 Percent codes for every `gh api` address, `tarball/<ref>` and `contents/<path>` too, with `?` as `%3F` (SEC-6, PAT-2)
+  - [x] 4.9.2 Quote the three values of `lfs-get <oid> <size> <ext>` (SEC-5)
+  - [x] 4.9.3 "names the Owner" must not match GitHub's "already exists for <owner>:<branch>" (ARCH-7, AP-1)
+  - [x] 4.9.4 A second check that fails is not "no pull request is open" (AP-2)
+  - [x] 4.9.5 Commit first, on a feature branch, before the look for new commits (UI-15, AP-3)
+  - [x] 4.9.6 The test "every refusal names the Owner or Soleur" loops over `REFUSALS`: it reads 38 of 63 texts (TD-10, TS-5, PAT-4, CQ-10, SIMP-4, ARCH-8, AP-4)
   - [ ] 4.9.7 Copy deck note for `977fa0afdb` and its sign-off; "every path is quoted" excludes `> <file>.tgz` (CQ-8, CQ-9, PAT-3)
-  - [ ] 4.9.8 `session-rows.ts`: move the comment "The file that holds a branch" to `branchFile` (CQ-11)
+  - [x] 4.9.8 `session-rows.ts`: move the comment "The file that holds a branch" to `branchFile` (CQ-11)
   - [ ] 4.9.9 (PR #14903, V-1) Correct `2026-12-29-my-probe-took-a-missing-field-for-a-hidden-one.md`, "Problem": in the first version a redirect and a wrong field name in the query were `inconclusive`, not hidden. Only a field missing from the answer and a target that does not exist passed.
   - [ ] 4.9.10 (CTO, 2026-12-29) `changed-path-readers.test.sh`, `secret_scan_rows`: one comment says "three" special names, there are four; another says other pattern directories have no row, but `knowledge-base/project/learnings/` has one. In `egress-chain-measure.yml`, "43 rows" is the count of 2026-12-28; there are 44 now.
 - [ ] 4.10 Rows `sdk-graphql-stub`, `sdk-graphql-refusals`, `pc-graphql-reads`; job permissions

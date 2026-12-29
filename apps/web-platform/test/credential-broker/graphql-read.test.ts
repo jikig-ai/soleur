@@ -16,6 +16,8 @@ interface Captured {
 }
 interface Fixture {
   captures: Record<string, { command: string; requests: Captured[] }>;
+  /** What gh sends for commands that the hook must refuse. */
+  refused: Record<string, { command: string; requests: Captured[] }>;
   jsonFields: Record<string, Record<string, { command: string; requests: Captured[] }>>;
 }
 const FIXTURE: Fixture = JSON.parse(readFileSync(path.join(__dirname, "fixtures/gh-queries.json"), "utf8"));
@@ -250,6 +252,18 @@ describe("the table is closed", () => {
   it("a field needs a selection exactly when it leads on", () => {
     expect(send({ query: own("pullRequest(number: 1)") })).toBe("graphql-field");
     expect(send({ query: own("pullRequest(number: 1) { number { x } }") })).toBe("graphql-field");
+  });
+
+  // gh asks for the kinds of search, or for the milestone, before it searches; the agent must get the text on filters for those too.
+  it("every query of a filtered list gets the text on filters, also the ones before the search", () => {
+    const { "issue-list-assignee-me": me, ...searches } = FIXTURE.refused;
+    expect(Object.keys(searches)).toHaveLength(6);
+    for (const [name, { requests }] of Object.entries(searches)) {
+      expect(requests.length, name).toBeGreaterThan(1);
+      for (const request of requests) expect(send(request), `${name}: ${request.query.slice(0, 60)}`).toBe("graphql-search");
+    }
+    // `@me`: gh asks who the login is, and puts the answer in a list that is allowed.
+    expect(me.requests.map((r) => send(r)).filter((r) => typeof r === "string")).toEqual(["graphql-field"]);
   });
 
   it("a search is refused with its own subreason", () => {
@@ -624,8 +638,8 @@ describe("the table itself", () => {
       for (const d of definitions) if (d.kind === "OperationDefinition") visit(d.selectionSet, ROOT_KIND, fragments);
     }
     const entries = [...GRAPHQL_KINDS].flatMap(([name, { fields, conditions }]) => [...[...fields.keys()].map((field) => `${name}.${field}`), ...[...conditions].filter(([, to]) => to !== name).map(([type]) => `${name}.... on ${type}`)]);
-    // `search` is there to be refused with its own text. No captured command sends it.
-    expect(entries.filter((entry) => !usedEntries.has(entry))).toEqual(["Query.search"]);
+    // These two are there to be refused with the text on filters. Only the refused commands send them.
+    expect(entries.filter((entry) => !usedEntries.has(entry))).toEqual(["Query.search", "Repository.milestone"]);
     expect([...PLAIN_ARGUMENTS].filter((name) => !usedArguments.has(name))).toEqual([]);
   });
 });

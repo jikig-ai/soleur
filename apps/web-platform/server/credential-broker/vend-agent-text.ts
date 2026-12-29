@@ -15,9 +15,9 @@
  * text; a push over the body cap has its own text.
  *
  * CPO P4-P7 (review of #13848 fix round 2, 2026-12-10): `approval-unavailable` / `hash-divergence` has its own text (it repeats
- * on every retry); one `graphql-refused` text covers reads and writes; `invalid-action` / `too-many-updates` has its own push
- * text; every text is printable ASCII (git's GET leg sends no charset). `{owner}/{repo}` in the GraphQL text is literal: gh
- * fills it in from the current repository.
+ * on every retry); `invalid-action` / `too-many-updates` has its own push text; every text is printable ASCII (git's GET leg
+ * sends no charset). `{owner}/{repo}` in a command is literal: gh fills it in from the current repository. #14892: each
+ * subreason of `graphql-refused` has its own text (`GRAPHQL_TEXT`).
  *
  * CPO P-a, P-b, P-c (#11637 PR-3b2, #13871; CTO G1-G3): `invalid-action` / `method-override` and `unclassified` pick a read or
  * a write text by `read` (method exactly GET or HEAD); `not-allowlisted` / `no-repository` has one text. PR-3e (CPO final table,
@@ -29,7 +29,7 @@
  * conversation. `host-spelling` names the four inject hosts, archive host included.
  */
 import { GITHUB_INJECT_HOSTS } from "./inject-hosts";
-import { VEND_CREATE_REFUSED_CODES, type VendReason } from "./vend-audit-keys";
+import { VEND_CREATE_REFUSED_CODES, type GraphqlSubreason, type VendReason } from "./vend-audit-keys";
 
 // Bound in tuple order (web, API, uploads, archive), the names egress-policy.ts uses; the sentence puts archive before
 // uploads, as the copy deck does. vend-agent-text.test.ts pins the exact sentence, so a reordered tuple fails there.
@@ -88,13 +88,54 @@ const OPEN_PR =
 /** After `OPEN_PR`, whose last sentence is an "if": a bare "Otherwise" would read as "if the Owner approves". */
 const NO_OTHER_CHANGE = "If you meant any other change, tell the user this change can't be made from here.";
 
+/** Comments over REST, on the Owner's card like a pull request (#14892). A session row runs it as spelled here. */
+export const COMMENT_COMMAND = "gh api -X POST repos/{owner}/{repo}/issues/<number>/comments -F body=@'<file>' --jq .html_url";
+const COMMENT = `To comment on an issue or a pull request, write the comment to a file with the Write tool, not with the shell, and run \`${COMMENT_COMMAND}\`. The Owner must approve that too.`;
+const OTHER_CHANGE = "For any other change, use a platform tool if one is in your tool list. Otherwise tell the user it can't be made from here.";
+/** For a read that may be part of a change, and for a change that could not be read as one. */
+const CHANGE_WAY_OUT = `If you meant to make a change, do not retry it. ${OPEN_PR} ${COMMENT} ${OTHER_CHANGE}`;
+
+/**
+ * The open items with one label; for another filter the text names the field that replaces `labels` (#14892). An address says whether
+ * the item is a pull request. No double quote in these texts: gh prints some refusals as a quoted string, with a backslash before each.
+ */
+export const LABEL_LIST_COMMAND =
+  "gh api --paginate -X GET repos/{owner}/{repo}/issues -f state=open -f labels='<label>' -f per_page=100 --jq '.[] | [.html_url, .title] | @tsv'";
+export const DRAFT_LIST_COMMAND =
+  "gh api --paginate -X GET repos/{owner}/{repo}/pulls -f state=open -f per_page=100 --jq '.[] | select(.draft) | [.number, .title] | @tsv'";
+
+/** One text per subreason of a refused GraphQL request (#14892; CPO). A subreason without a text does not compile. */
+const GRAPHQL_TEXT: Readonly<Record<GraphqlSubreason, (what: string) => string>> = Object.freeze({
+  "graphql-write": (what) =>
+    `Soleur refuses changes through GitHub's GraphQL API, which commands such as \`gh pr create\`, \`gh pr comment\` and \`gh issue create\` use. ${NOT_USED(what)} Do not retry it. ${OPEN_PR} ${COMMENT} ${OTHER_CHANGE}`,
+  "graphql-search": (what) =>
+    "This list uses GitHub's search through GraphQL, which Soleur refuses. `gh pr list` does so with `--search`, `--label`, `--draft`, `--author` or `--assignee`. `gh issue list` does so with `--search`, `--label`, `--milestone` or `--type`. " +
+    `${NOT_USED(what)} Do not retry it with these options. To filter by label, run \`${LABEL_LIST_COMMAND}\`. For another filter, replace \`-f labels='<label>'\` with \`-f creator='<login>'\`, \`-f assignee='<login>'\` or \`-f milestone=<number>\`. These commands list open items only; for closed ones too, write \`-f state=all\`. ` +
+    `For draft pull requests, run \`${DRAFT_LIST_COMMAND}\`. For words, list the open items without a filter and read the titles; words in descriptions and comments are not found that way. ` +
+    "A filtered list can leave items out. Tell the user which filter you used, and do not say the list shows everything.",
+  "graphql-repository": (what) =>
+    "This query names a GitHub repository that is not one of this conversation's own, or asks for too much about a linked item. For a linked item, only its number, title, address, state and repository can be read this way. " +
+    `${NOT_USED(what)} Do not retry it through GraphQL. To read another repository, use \`gh api repos/<owner>/<repo>/...\` or \`git clone\`. They read public repositories without a credential. If the answer is 401 or 404, tell the user the repository can't be reached from this conversation; do not say it does not exist.`,
+  "graphql-field": (what) =>
+    `This query asks for something Soleur does not allow through GraphQL. ${NOT_USED(what)} Do not retry it unchanged. If you chose fields with \`--json\`, leave out \`commits\`, \`closingIssuesReferences\`, \`closedByPullRequestsReferences\` and every field you do not need, and retry once. Do not say that a field you left out is empty. If you wrote \`@me\`, write the person's GitHub login instead and retry once; if you do not know it, ask the user. ` +
+    "Otherwise read the item with `gh api repos/{owner}/{repo}/pulls/<number>` or `gh api repos/{owner}/{repo}/issues/<number>`, or other information at its own `gh api repos/{owner}/{repo}/...` address. " +
+    CHANGE_WAY_OUT,
+  // gh prints an empty list for cards when the error has these first words, and goes on with the rest of the item (CTO ruling).
+  "graphql-projects": (what) =>
+    `Resource not accessible by this session: Soleur does not show GitHub project cards here. ${NOT_USED(what)} Do not retry it unchanged. Leave out \`projectItems\` and retry once. An empty list of cards does not mean there are none: tell the user that project cards can't be read from here.`,
+  "graphql-form": (what) =>
+    `Soleur could not check this GraphQL request: it is too large, or not in a form Soleur accepts. ${NOT_USED(what)} Do not retry it unchanged. To read this conversation's repositories, use \`gh api repos/{owner}/{repo}/...\` instead. If that does not give what you need, tell the user it can't be read from here. ${CHANGE_WAY_OUT}`,
+});
+const isGraphqlSubreason = (subreason: string | undefined): subreason is GraphqlSubreason => subreason !== undefined && Object.hasOwn(GRAPHQL_TEXT, subreason);
+
 /** For a read that `gh api` sent as a change, or with a body (CPO, review of PR #14745): neither gets the token or is sent on. */
 const READ_AGAIN = "If you meant to read, retry once with `gh api -X GET` and without a request body: leave out `--input`, and pass any fields with `-f`.";
 /** The end of the two waiting texts for a request (CPO AN-E3): a commit changes a push, not a request. */
 const REQUEST_UNCHANGED = "Do not change the request or any file it reads: any change needs a new approval.";
 
-/** The Git LFS download command (infra/lfs-get.sh; CTO O2): one file, by the two values in its pointer. */
-const LFS_GET = "/usr/local/lib/soleur/lfs-get <oid> <size> <ext>";
+/** The Git LFS download command (infra/lfs-get.sh; CTO O2): one file, by the two values in its pointer. They come from a file
+ *  that anyone may have written, so each value is in single quotes. */
+const LFS_GET = "/usr/local/lib/soleur/lfs-get '<oid>' '<size>' '<ext>'";
 
 /** CPO P1: the three settings read failures (`flag-off/read-failed`, `flag-off/fell-back`, `approval-unavailable/web-read-failed`). */
 const SETTINGS_READ_FAILED = (what: string) =>
@@ -125,8 +166,7 @@ export const VEND_AGENT_TEXT: Readonly<Record<VendReason, Text>> = Object.freeze
     }
     return `This kind of GitHub request can't use the Owner's GitHub access. ${NOT_USED(what)} Use a platform tool for this change if one is in your tool list; otherwise tell the user it can't be made from here.`;
   },
-  "graphql-refused": (_c, what) =>
-    `GitHub's GraphQL API can't be used with the Owner's GitHub access in this conversation, for reads or for writes, so commands such as \`gh pr create\`, \`gh pr view\`, \`gh pr list\`, \`gh issue view\` and \`gh repo clone\` are refused here. ${NOT_USED(what)} Do not retry through GraphQL. To read, use the REST API instead, for example \`gh api repos/{owner}/{repo}/pulls\`. To clone, use \`git clone\`. ${OPEN_PR}`,
+  "graphql-refused": (c, what) => GRAPHQL_TEXT[isGraphqlSubreason(c.subreason) ? c.subreason : "graphql-form"](what),
   "read-not-supported": (_c, what) =>
     `This read can't use the Owner's GitHub access through this path. ${NOT_USED(what)} Use a \`github_read_*\` or \`github_list_*\` tool if one is in your tool list; otherwise tell the user.`,
   unclassified: (c, what) =>
@@ -245,8 +285,8 @@ export const BROKER_LIVE_PROMPT_ADDENDUM =
   "publishing code changes is not available, that you can't open a pull request, that you should offer ready-to-paste " +
   "text instead of opening one, or that the user opens it on GitHub " +
   "after a push, or that the platform retries a refused `gh` command automatically. It also replaces any earlier " +
-  "example that uses `gh issue view` or `gh pr create` and any rule to pass `-R` to every `gh` command: " +
-  "`gh api` has no `-R`.\n" +
+  "instruction to use `gh pr create`, and any rule to pass `-R` to every `gh` command: `gh api` has no `-R`, and " +
+  "`gh repo` takes the name after the command.\n" +
   "- Reads of this conversation's repositories use the Owner's GitHub access and need no approval. Use `git " +
   "fetch`, `git clone` or `gh api`, which fills in `{owner}/{repo}` from the checkout you are in; elsewhere, write " +
   "the names:\n" +
@@ -268,37 +308,61 @@ export const BROKER_LIVE_PROMPT_ADDENDUM =
   "that repository's names in place of `{owner}/{repo}`. There, leave out `--paginate`, which can use up a " +
   "limit that all sessions share. You then get only the first page, so do not call the list complete. Nothing " +
   "can be changed there.\n" +
+  "- In an address you give to `gh api`, write `#`, `&`, `+`, `;`, `?`, `{` and `}` in the name of a branch, tag or file " +
+  "as `%23`, `%26`, `%2B`, `%3B`, `%3F`, `%7B` and `%7D`. This is for the address only, not for `-f` and `-F`. A file, branch or " +
+  "tag with `%` in its name can't be read by its address: use the checkout.\n" +
   "- To read with `-f` or `-F`, always add `-X GET`. Without it, `gh api` sends a change, which is refused or asks " +
   "the Owner for an approval.\n" +
   "- Every push needs the workspace Owner's approval. Use the `github_push_branch` tool if it is in your tool " +
   "list, otherwise `git push origin '<branch>'`. Push to a feature branch only, and never force-push.\n" +
-  "- To open a pull request, push the branch first, and push again if you have committed since the last push. `<base>` " +
+  "- To open a pull request, commit your changes on a feature branch, never on the default branch, and then push it. Push again if you " +
+  "have committed since the last push. `<base>` " +
   "is the branch the user wants the changes to go into, if they named one, or else the default branch: `" +
-  DEFAULT_BRANCH_COMMAND + "`. Before you push, if you can see locally that the branch has no commits that `origin/<base>` lacks, do not push: tell the " +
-  "user there is nothing to open, and stop. Make two checks before you ask the Owner for the pull request. In the commands of these two " +
-  "checks only, write `#`, `&`, `+`, `;`, `{` and `}` in a branch name as `%23`, `%26`, `%2B`, `%3B`, `%7B` and `%7D`. If a " +
-  "branch name contains `%`, the first check can't be made: tell the user, and ask before you go on. In the second check, " +
+  DEFAULT_BRANCH_COMMAND + "`. After you commit and before you push, if you can see locally that the branch has no commits that `origin/<base>` lacks, do not push: tell the " +
+  "user there is nothing to open, and stop. Make two checks before you ask the Owner for the pull request. Their addresses need the codes above; the command that opens the " +
+  "pull request does not. If a branch name contains `%`, the first check can't be made: tell the user, and ask before you go on. In the second check, " +
   "write `%` as `%25`.\n" +
   "  - New commits: `" + NEW_COMMITS_COMMAND + "` must print a number above 0. A 0 means there is nothing to open: tell " +
   "the user and stop. A 404 usually means GitHub does not have one of the two branches: push yours if you have not; " +
   "otherwise ask the user which branch the changes should go into.\n" +
   "  - Not open yet: `" + OPEN_PRS_COMMAND + "` prints the base and the address of each open pull request from this branch. " +
   "If one has your `<base>`, it is already open: give the address to the user and stop. If one has another base and the user " +
-  "did not name a base, give the address to the user and ask before you go on.\n" +
+  "did not name a base, give the address to the user and ask before you go on. A check that fails with an error has " +
+  "told you nothing: do not read it as no open pull request.\n" +
   "  Then write the description to a file with the Write tool, not with the shell. Put it outside `knowledge-base/` " +
   "and do not commit it. Run `" + OPEN_PR_COMMAND + "`. Add `-F draft=true` only if the user asked for a draft. Keep the " +
   "single quotes, and write an apostrophe inside them as `'\\''`. The push and the pull request each need their own approval " +
   "from the workspace Owner. The first run opens no pull request: it shows an approval card. Tell the user it is waiting for " +
   "the Owner, and stop. After the Owner approves, run the exact same command once more, and do not change the file " +
   "before that. When the command prints an address, the pull request is open: give the address to the user. If that run " +
-  "is refused and the output names the Owner or Soleur, it is a Soleur message: follow it. If GitHub itself rejects that run with an HTTP 4xx error, tell the user what GitHub said and stop: do not run it again until the cause is " +
+  "is refused and the output names the Owner or Soleur, it is a Soleur message: follow it. `A pull request already exists` comes " +
+  "from GitHub, whatever name follows it. If GitHub itself rejects that run with an HTTP 4xx error, tell the user what GitHub said and stop: do not run it again until the cause is " +
   "fixed and the user asks. If there is no answer, or an HTTP 5xx error, the pull request may be open: make the second check " +
-  "again. If that check prints no pull request into your `<base>`, tell the user and ask before you run the command again. If " +
+  "again. If that check fails, or prints no pull request into your `<base>`, tell the user and ask before you run the command again. If " +
   "the Owner denies it, tell the user, ask what they want instead, and wait for the answer.\n" +
   "- If a command is refused, follow the reason and next step in its output, if there is one. If it says an " +
   "approval card is waiting, tell the user and stop; retry the exact same command only after the Owner decides.\n" +
-  "- `gh` commands that use GitHub's GraphQL API, such as `gh pr create`, `gh pr view`, `gh pr list`, `gh issue " +
-  "view`, `gh issue list` and `gh repo clone`, are refused: read with `gh api` and clone with `git clone` instead.\n" +
+  "- These `gh` commands also read this conversation's repositories, without an approval: `gh pr list`, `gh pr view`, " +
+  "`gh pr checks`, `gh issue list`, `gh issue view`, `gh repo view` and `gh repo clone`. Outside a checkout, name the " +
+  "repository: add `-R <owner>/<repo>`, or for `gh repo` write `<owner>/<repo>` after the command. For any other repository " +
+  "these commands are refused: use `gh api` and `git clone` there.\n" +
+  "- `gh pr list` and `gh issue list` show only open items, and at most 30. They do not say when they leave items out. Add " +
+  "`-L <count>` for more items and `--state all` for closed ones. If you get as many items as the limit, there can be more: " +
+  "raise the limit, or tell the user the list can be incomplete. `gh pr view --json files` gives at most 100 files.\n" +
+  "- Some list filters are refused: `--search`, `--label`, `--draft`, `--author` and `--assignee` on `gh pr list`, and " +
+  "`--search`, `--label`, `--milestone` and `--type` on `gh issue list`. Use the `gh api` list of open issues and pull requests " +
+  "above, and add a filter such as `-f labels='<label>'`. Write the person's GitHub login, not `@me`; if you do not know it, ask the user. A filtered list can leave items out. Tell the user which filter " +
+  "you used, and do not say the list shows everything.\n" +
+  "- An issue or a pull request can link to items in other repositories, such as a parent issue or a sub-issue. You see " +
+  "only the number, title, address, state and repository of such an item. Some links can be missing, and the output does not " +
+  "show that. When you report links, tell the user some can be missing. If you see none, say you see none, not that there " +
+  "are none. In these commands Soleur leaves out sub-issue counts; a 0 or blank does not mean there are none. `--json closingIssuesReferences` and `--json closedByPullRequestsReferences` are refused, and the whole command fails: run it again without them. Tell the user these links can't be read here, not that there are none.\n" +
+  "- These commands do not show project cards. If they print no project or an empty `projectItems`, do not say there are none. On `gh pr list` and `gh issue list`, leave `projectItems` out: it is refused.\n" +
+  "- `--json id` on an issue or a pull request gives its address, not a GitHub node ID. `--json autoMergeRequest` leaves out " +
+  "the email address of the person who turned on auto-merge.\n" +
+  "- Changes through commands such as `gh pr create`, `gh pr comment`, `gh pr merge` and `gh issue create` are refused. To " +
+  "open a pull request, use the command above. To comment, write the comment to a file with the Write tool, not with the shell, and run `" + COMMENT_COMMAND + "`: " +
+  "it needs the Owner's approval in the same way. Keep that file outside `knowledge-base/` and do not commit it. If there is no answer, or an HTTP 5xx error, read the comments before you run it again.\n" +
   "- Searches and account-wide or organization lists run without a credential, so they leave out private items " +
   "or fail. Never tell the user that such an answer is complete, or that an empty one means there are none. To " +
   "search this conversation's repositories, filter the open issue list above, or use Grep in the checkout for " +

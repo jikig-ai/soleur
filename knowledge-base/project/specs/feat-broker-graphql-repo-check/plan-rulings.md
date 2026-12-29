@@ -576,3 +576,21 @@ wins and a real one is never masked. This changes "five" to six in the plan, the
 `consume-failed` and `flag-off` pairs, never `graphql-refused`, so this refusal does not alert. `reportVendRefusal` sends at most one event per
 reason and subreason in 10 minutes. Pin it: add `graphql-projects` and `graphql-field` to `NOT_ALERTED` in
 `sentry-credential-vend-refused-alert-op-contract.test.ts`.
+
+## CPO, 2026-12-29: the texts of PR 4
+
+**Not approved as a set at first; every change below is in the code.** Approved as written: `graphql-write`, `graphql-repository`, the opening sentence,
+percent codes, the seven commands, limits, `--json id`, the auto-merge email, refused changes, and the quoted `lfs-get`.
+
+1. **Blocker, fixed:** before each filtered list gh asks `__type(name: "SearchType")`, and `--milestone <number>` asks for `repository.milestone`. Both
+   were `graphql-field`; they are `graphql-search` now, still refused. The fixture's `refused` part holds these queries as gh sends them.
+2. `graphql-search` names `-f state=all`. `graphql-field` names the three fields to leave out and says what to do about `@me`. `graphql-projects` allows
+   one retry without `projectItems`. `graphql-form` ends like `graphql-field`, because a change over 16 KiB gets it.
+3. The prompt: "names the Owner or Soleur"; `@me`; an empty `projectItems`; a comment's file and a second look before a second comment; the refused
+   linked fields.
+4. **The three `--json` fields** `closingIssuesReferences`, `closedByPullRequestsReferences` and `templateRepository` stay refused (`graphql-field`):
+   confirmed, on condition that the sentence on linked items ships. `one-shot`, `plan`, `brainstorm` and `ship` read two of them; an issue to adapt
+   these skills blocks turning the flag on, not this merge.
+
+**After the ruling (session row `sdk-graphql-refusals`):** gh prints the refusal of a filtered list as a quoted string, with a backslash before each `"`.
+The label command therefore prints an item's address and title and has no double quote; the address says whether it is a pull request.

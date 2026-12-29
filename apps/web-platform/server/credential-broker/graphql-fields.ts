@@ -9,7 +9,7 @@
  * - No kind has an `email` field.
  */
 
-/** How a field is written, when it is not simply copied. `drop`: left out. `projects`: refused with its own text. */
+/** How a field is written, when it is not simply copied. `drop`: left out. `projects` and `search`: refused, each with its own text. */
 export type FieldRule = "repository" | "node" | "type" | "search" | "address" | "required" | "drop" | "projects";
 
 export interface GraphqlField {
@@ -30,6 +30,9 @@ export const PLAIN_ARGUMENTS: ReadonlySet<string> = new Set(["number", "first", 
 
 /** What `__type(name:)` may ask about: gh looks up which fields GitHub's schema has. */
 export const SCHEMA_TYPES: ReadonlySet<string> = new Set(["PullRequest", "StatusCheckRollupContextConnection", "WorkflowRun"]);
+
+/** gh asks which kinds of search there are before each filtered list, so the question is refused as the search itself is. */
+export const SEARCH_TYPE = "SearchType";
 
 interface KindShape {
   /** Fields without a selection, separated by blanks. */
@@ -88,6 +91,8 @@ export const GRAPHQL_KINDS: ReadonlyMap<string, GraphqlKind> = new Map([
       licenseInfo: "License",
       primaryLanguage: "Language",
     },
+    // Only `gh issue list --milestone <number>` asks for it, to search by the title.
+    rules: { milestone: { rule: "search" } },
   }),
   kind("IssueOrPullRequest", { plain: "__typename", on: { Issue: "Issue", PullRequest: "PullRequest" } }),
   kind("IssueConnection", { plain: "totalCount", to: { nodes: "Issue", pageInfo: "PageInfo" } }),
