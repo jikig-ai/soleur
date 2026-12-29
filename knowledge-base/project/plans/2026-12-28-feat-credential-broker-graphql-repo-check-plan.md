@@ -150,7 +150,7 @@ The rulings are in `knowledge-base/project/specs/feat-broker-graphql-repo-check/
 | Cloudflare adapter: refuse or forward the rewritten body | Forward it. The client's bytes still never leave, and the conformance rows then prove it on both adapters |
 | Reads on the stub, on real GitHub, or both | Real GitHub for each command once; the stub only for what real data cannot give reliably |
 | PR 1 before PR 3, because both edit the workflow (CTO) | Not needed: PR 3 removes its job before the merge, so it changes no workflow |
-| Number of subreasons: three, five or six | Five (CTO). The advice for `@me` and bare names goes into the `graphql-field` text |
+| Number of subreasons: three, five or six | Six: five (CTO), and `graphql-projects` since 2026-12-29 (CTO). The advice for `@me` and bare names goes into the `graphql-field` text |
 
 ### PR 1: gh from its release package
 
@@ -273,7 +273,7 @@ client's `Content-Length` when it replaces the body. On `/graphql`, any value of
 **Path rule.** `secretsPathRules` gains `POST /graphql` on the API host. It cannot name a repository, so the hook and the token's scope are the
 only two controls there. ADR-325 says so.
 
-**Refusals.** Reason `graphql-refused`, class `graphql`, five subreasons in a type that forces a text for each. A refusal without a subreason uses
+**Refusals.** Reason `graphql-refused`, class `graphql`, six subreasons in a type that forces a text for each. A refusal without a subreason uses
 the `graphql-form` text. Wording: the CPO's drafts.
 
 | Subreason | When | The text names |
@@ -320,7 +320,7 @@ Where this list and the text above differ, this list holds. Source: ADR-325 "Mea
    shown, never that there are none. Show this with gh 2.108.0.
 3. **Out of the table:** `closingIssuesReferences`, `closedByPullRequestsReferences` and `templateRepository`. The CPO confirms the loss of these
    three `--json` fields before PR 4 merges.
-4. **Kept but not measured:** `headRepository` (only id, name and owner), `parent` of a repository, and the requested team. The App run in #13946
+4. **Kept but not measured:** `headRepository` (only id, name, nameWithOwner and owner), `headRepositoryOwner` (id, login, name), `parent` of a repository, and the requested team. The App run in #13946
    measures them with an installation that covers the private repository and only the token narrowed, or they leave the table before the flag is on
    anywhere, dev included.
 5. **Property 8 has a third change:** with the broker off, PR 1 also redacts command output, job output and run-log errors with their terminal codes
@@ -449,7 +449,7 @@ discoverability_test:
   expected_output: "graphql-field"
 ```
 
-The five subreasons and two fault ops tell the causes apart in one event. No line holds query text, variables, names, ids or addresses.
+The six subreasons and two fault ops tell the causes apart in one event. No line holds query text, variables, names, ids or addresses.
 
 ## Architecture Decision (ADR/C4)
 

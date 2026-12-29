@@ -136,7 +136,12 @@ A read that is still refused writes the usual line, with `source: intercept`. No
 
 | reason / subreason | The read that gets it |
 |---|---|
-| `graphql-refused` | A GraphQL request, a query included. |
+| `graphql-refused` / `graphql-write` | A GraphQL mutation or subscription. |
+| `graphql-refused` / `graphql-search` | A GraphQL search. gh sends one for a filtered list, such as `gh pr list --label`. |
+| `graphql-refused` / `graphql-repository` | A GraphQL query on another repository, or one that follows a link of an own item too far. |
+| `graphql-refused` / `graphql-field` | A GraphQL query with a field, argument or id that `graphql-fields.ts` does not have. Many of these after a new gh version mean that its queries changed: run `test/infra/egress-chain/capture-gh-queries.sh`. |
+| `graphql-refused` / `graphql-form` | A GraphQL request that does not parse, is over a limit, has a directive or two operations, or is not a JSON POST to exactly `/graphql`. |
+| `graphql-refused` / `graphql-projects` | A GraphQL query with project cards. Expected: gh asks for them in some views, ignores the refusal and shows the rest. |
 | `not-allowlisted` / `outside-allowlist` | On another repository: push discovery (`class: push-discovery`), a git address in an unusual spelling, a Git LFS request (a download or listing locks), or a GET or HEAD that carries a body. On `uploads.github.com`: every read. |
 | `not-allowlisted` / `no-repository` | An address that names no repository the broker can read, when it is on `codeload.github.com` or `uploads.github.com`, is push discovery or a Git LFS address, or carries a body. Also `/event-subscriptions` on `api.github.com`: gh asks it by itself, so it needs no action. |
 | `unclassified` | On the session's repository: a read on any host that carries a body, a Git LFS request that is not a plain download (listing locks included), a git address in an unusual spelling, or an address on `codeload.github.com` or `uploads.github.com` that has no rule. |
