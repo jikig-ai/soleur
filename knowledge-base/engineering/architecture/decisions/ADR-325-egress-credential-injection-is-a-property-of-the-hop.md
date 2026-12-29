@@ -423,6 +423,7 @@ The broker keeps one approval per write. This amendment removes pushes that an a
 2. **The default branch comes from GitHub, once, at admission.** The dispatcher reads it after the B-1 seam and the scope check admitted the
    session, and the handshake carries it to the hook (`defaultBranch` of `ChannelSessionSchema`). With the flag off there is no such read.
 3. **Unknown means refused.** When the read fails, the session keeps its reads and every push is refused as `default-branch-unknown`. There is
-   no fallback to `main`: a wrong guess would leave the real default branch open. It is the only one of these refusals that sends an email.
+   no fallback to `main`: a wrong guess would leave the real default branch open. The same holds for a name the broker cannot use. It is the only
+   one of these refusals that sends an email.
 4. **Accepted:** a default branch renamed during a session stays writable, by an approved push, until the next admission.
 5. **Not covered:** the approved push tool (`github_push_branch`) and its own checks are unchanged.

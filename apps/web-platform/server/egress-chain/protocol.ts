@@ -18,7 +18,7 @@
  *   side before it emits) and `fault` (an `op` from `HOOK_FAULT_OPS`, never error text).
  * - `probe.ok`: the answer to the watchdog probe.
  *
- * Dispatcher -> hook: the one `handshake` (the session binding, the repository allowlist and stand-in it carries, the
+ * Dispatcher -> hook: the one `handshake` (the session binding, the repository allowlist, default branch and stand-in it carries, the
  * action-hash subkey and the router-credential verifier: memo items 2, 8 and 11, CLO L20), the watchdog `probe`, and one
  * reply per request (`<op>.res`, or `error.res` when the dispatcher-side call threw; `code` is an error class, never text).
  */
@@ -169,7 +169,7 @@ const createOutcome = z.union([
 ]);
 
 /**
- * The handshake's session. It is the one check of the stand-in and the repository ids (PR-3e, CTO N7, N8): `spawnEgressChain`
+ * The handshake's session. It is the one check of the stand-in and the repository ids, and limits the default branch's name (PR-3e, CTO N7, N8): `spawnEgressChain`
  * parses the session with it before it renders the injector's config from the same values, and the hook parses it on arrival.
  */
 export const ChannelSessionSchema = z.strictObject({

@@ -98,10 +98,16 @@ export function sessionRepoScope(connected: string | null | ReadonlyArray<string
 const DEFAULT_BRANCH_RE = /^[^\x00-\x20\x7f]{1,255}$/;
 
 /**
+ * Whether GitHub's answer is a default-branch name the broker can compare a push with (#14893). A name that starts with `refs/`
+ * is not: read as a full ref name, it would protect a branch nobody has and leave the real one open.
+ */
+export const isUsableDefaultBranch = (name: unknown): name is string =>
+  typeof name === "string" && DEFAULT_BRANCH_RE.test(name) && !name.startsWith("refs/");
+
+/**
  * The scope with its repository's default branch (#14893). A `name` that is no usable branch name is unknown, never a guess such
  * as `main`; so is any name for a scope of more than one repository, because one name can't stand for both.
  */
 export function withDefaultBranch(scope: SessionRepoScope, name: unknown): SessionRepoScope {
-  const usable = scope.repositories.length === 1 && typeof name === "string" && DEFAULT_BRANCH_RE.test(name);
-  return Object.freeze({ ...scope, defaultBranch: usable ? name : null });
+  return Object.freeze({ ...scope, defaultBranch: scope.repositories.length === 1 && isUsableDefaultBranch(name) ? name : null });
 }

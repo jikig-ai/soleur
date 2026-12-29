@@ -2829,10 +2829,20 @@ const EXPECTED_SA_ACCOUNTS = Array.from(
         await expect(read(987654, "acme/widgets")).resolves.toBe("Trunk+next");
         expect(mockGithubApiGet.mock.calls).toEqual([[987654, "/repos/acme/widgets", { signal: expect.any(AbortSignal) }]]);
       });
-      it.each<[string, () => unknown]>([
-        ["fails", () => mockGithubApiGet.mockRejectedValue(new Error("GET /repos/acme/widgets: 502"))],
-        ["answers no name", () => mockGithubApiGet.mockResolvedValue({})],
-      ])("a read that %s is null, never `main`, and is reported without the repository", async (_n, arrange) => {
+      // The CLO's condition: the report holds only these fields, never the repository or the name GitHub gave.
+      const READ_FAILED = { reason: "read-failed", errName: "GitHubApiError" };
+      const UNUSABLE = { reason: "unusable-answer" };
+      const apiError = (status: number) =>
+        Object.assign(new Error(`GET /repos/acme/widgets: ${status}`), { name: "GitHubApiError", statusCode: status });
+      it.each<[string, Record<string, unknown>, () => unknown]>([
+        ["fails with a 502", { ...READ_FAILED, status: 502 }, () => mockGithubApiGet.mockRejectedValue(apiError(502))],
+        ["fails with a 404", { ...READ_FAILED, status: 404 }, () => mockGithubApiGet.mockRejectedValue(apiError(404))],
+        ["fails with no status", { reason: "read-failed", errName: "TypeError" }, () => mockGithubApiGet.mockRejectedValue(new TypeError("acme"))],
+        ["answers no name", UNUSABLE, () => mockGithubApiGet.mockResolvedValue({})],
+        ["answers an empty name", UNUSABLE, () => mockGithubApiGet.mockResolvedValue({ default_branch: "" })],
+        ["answers a name with a space", UNUSABLE, () => mockGithubApiGet.mockResolvedValue({ default_branch: "acme trunk" })],
+        ["answers a full ref name", UNUSABLE, () => mockGithubApiGet.mockResolvedValue({ default_branch: "refs/heads/acme" })],
+      ])("a read that %s is null, never `main`, and is reported with its cause and the conversation only", async (_n, extra, arrange) => {
         const read = await reader();
         mockGithubApiGet.mockReset();
         arrange();
@@ -2842,6 +2852,7 @@ const EXPECTED_SA_ACCOUNTS = Array.from(
         const [err, ctx] = mockReportSilentFallback.mock.calls[0] as [unknown, Record<string, unknown>];
         expect(err).toBeNull();
         expect(ctx).toMatchObject({ feature: "cc-dispatcher", op: "broker-default-branch-resolve" });
+        expect(ctx.extra).toEqual({ conversationId: makeArgs().conversationId, ...extra });
         expect(JSON.stringify(ctx)).not.toContain("acme");
       });
       it("a read that never answers is null at the deadline, and is aborted", async () => {

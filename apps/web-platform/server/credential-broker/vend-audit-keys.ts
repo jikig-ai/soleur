@@ -93,9 +93,8 @@ export const VEND_INTERCEPT_SUBREASONS = [
   // Review of #13848 (CTO R6, security FR-S3): the session's credential stand-in is not a printable-ASCII string, so the
   // byte-level scan cannot vouch for it.
   "stand-in",
-  // Review of #13848 fix round 2 (obs N2, CPO P6): the three `invalid-action` push refusals told apart. More than one ref
-  // update (#14893; until then, more than 100); any push option (#14893; until then, `fast_forward`, F100); a receive-pack body
-  // the parser refused, or one with no ref update.
+  // Review of #13848 fix round 2 (obs N2, CPO P6): `invalid-action` push refusals told apart. More than one ref update; any push
+  // option (both #14893); a receive-pack body the parser refused, or one with no ref update.
   "too-many-updates",
   "push-option",
   "receive-pack",
@@ -114,6 +113,14 @@ export const VEND_INTERCEPT_SUBREASONS = [
   "delete",
   "default-branch-unknown",
 ] as const;
+/**
+ * Why a push is refused whatever is approved (#14893, Guard 4): what `pushRefusal` (`classify.ts`) answers, and the keys of the
+ * agent's texts for it (`REFUSED_PUSH`, `vend-agent-text.ts`), so a refusal with no text of its own does not compile.
+ */
+export type PushRefusal = Extract<
+  (typeof VEND_INTERCEPT_SUBREASONS)[number],
+  "default-branch-unknown" | "too-many-updates" | "delete" | "ref-outside-heads" | "default-branch" | "push-option"
+>;
 /** The vend create's refusals that mean the call itself was wrong, never the store: `binding-invalid` / `create-refused:<code>` (CTO F58). */
 export const VEND_CREATE_REFUSED_CODES = ["22023", "42501", "P0001"] as const;
 

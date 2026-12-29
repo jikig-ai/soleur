@@ -120,10 +120,8 @@ const session = (over: Record<string, unknown> = {}) => ({
   ...over,
 });
 
-/** For the rows that never reach an admission: a default-branch read there is a bug (#14893). */
-const noBranchRead = async (): Promise<string | null> => {
-  throw new Error("no default-branch read before an admission");
-};
+/** A default-branch reader for the rows that do not look at the branch (#14893). When it is read has its own row below. */
+const noBranchRead = async (): Promise<string | null> => null;
 
 beforeEach(() => {
   h.flag = { on: false, subreason: "off" };

@@ -1108,7 +1108,7 @@ describe("classifyRequest: git push (rows 9, 20, 22, 44)", () => {
     expect(gz).toEqual({ ...plain, decoded: enc(pushBody()) });
   });
 
-  // F100 refused only a `fast_forward` option; #14893 refuses every one: an option can skip a check or start something on the server.
+  // Every push option is refused (#14893): an option can skip a check or start something on the server.
   it.each(["ci.skip", "x=y", "fast_forward=yes", "FAST-FORWARD", "merge_request.create", "note with space"])("a push carrying the push option %j is refused", (opt) => {
     const out = post(enc(pushBody({ caps: "report-status push-options", options: [opt] })));
     // A push that parsed carries itself on the refusal, for the git reply's ref lines (CTO R1). An option with a space fails the
@@ -1208,15 +1208,15 @@ describe("classifyRequest: git push (rows 9, 20, 22, 44)", () => {
 describe("classifyRequest: the refs a push may never write (#14893, Guard 4)", () => {
   type Update = readonly [ref: string, neu?: string];
   const ZERO = "0".repeat(40);
-  const body = (updates: readonly Update[]) => {
+  const body = (updates: readonly Update[], option = false) => {
     const lines = updates.map(([ref, neu], i) => {
       const line = `${SHA("a")} ${neu ?? SHA("b")} ${ref}`;
-      return pkt(i === 0 ? `${line}\0report-status\n` : `${line}\n`);
+      return pkt(i === 0 ? `${line}\0report-status${option ? " push-options" : ""}\n` : `${line}\n`);
     });
-    return enc(`${lines.join("")}0000${updates.some(([, neu]) => neu !== ZERO) ? PACK : ""}`);
+    return enc(`${lines.join("")}0000${option ? `${pkt("ci.skip\n")}0000` : ""}${updates.some(([, neu]) => neu !== ZERO) ? PACK : ""}`);
   };
-  const push = (updates: readonly Update[], defaultBranch: string | null = TRUNK) =>
-    classify({ host: GITHUB_HOST, method: "POST", requestTarget: "/acme/widgets.git/git-receive-pack", body: body(updates) }, ALLOWED, [OWN_ID], defaultBranch);
+  const push = (updates: readonly Update[], defaultBranch: string | null = TRUNK, option = false) =>
+    classify({ host: GITHUB_HOST, method: "POST", requestTarget: "/acme/widgets.git/git-receive-pack", body: body(updates, option) }, ALLOWED, [OWN_ID], defaultBranch);
   const refusedAs = (subreason: string, refs: readonly string[]) => ({ ...deny("invalid-action", subreason), class: "git-push", push: { updates: refs.map((ref) => ({ ref })) } });
 
   it.each([
@@ -1250,6 +1250,20 @@ describe("classifyRequest: the refs a push may never write (#14893, Guard 4)", (
     expect(push([[ref, ZERO]])).toMatchObject(refusedAs("delete", [ref]));
   });
 
+  it("a delete with sha256 ids is delete", () => {
+    const line = `${"a".repeat(64)} ${"0".repeat(64)} refs/heads/feature\0report-status object-format=sha256\n`;
+    const r = classify({ host: GITHUB_HOST, method: "POST", requestTarget: "/acme/widgets.git/git-receive-pack", body: enc(`${pkt(line)}0000`) }, ALLOWED, [OWN_ID], TRUNK);
+    expect(r).toMatchObject(refusedAs("delete", ["refs/heads/feature"]));
+  });
+
+  // Stock git refuses these spellings; without the parser's check each would pass the byte comparison and get a card.
+  it.each(["refs/heads//main", "refs/heads/./main", "refs/heads/main/", "refs/heads/x/../main", "refs/heads/main.lock", "refs/heads/main."])(
+    "%s is no ref name, so the body is refused",
+    (ref) => {
+      expect(push([[ref]])).toEqual({ ...deny("invalid-action", "receive-pack"), class: "git-push" });
+    },
+  );
+
   // Row 1: a second update is refused whatever it names, so no check can look at the first one alone.
   it.each([
     ["two feature branches", ["refs/heads/a", "refs/heads/b"]],
@@ -1269,6 +1283,19 @@ describe("classifyRequest: the refs a push may never write (#14893, Guard 4)", (
   it.each([["refs/heads/feature"], ["refs/heads/main"], ["refs/tags/v1"]])("a push of %s with the default branch unknown is default-branch-unknown", (ref) => {
     expect(push([[ref]], null)).toMatchObject(refusedAs("default-branch-unknown", [ref]));
     expect(push([[ref]], "")).toMatchObject(refusedAs("default-branch-unknown", [ref]));
+  });
+
+  // A push that breaks two rules gets the reason that holds longest: an unknown default branch (the only one that emails) comes
+  // first, and the text for each of the others names a push that can work.
+  it.each<[string, readonly Update[], string | null, string, boolean]>([
+    ["unknown, two refs", [["refs/heads/a"], ["refs/heads/b"]], null, "default-branch-unknown", false],
+    ["unknown, a delete", [["refs/heads/a", ZERO]], null, "default-branch-unknown", false],
+    ["unknown, an option", [["refs/heads/a"]], null, "default-branch-unknown", true],
+    ["two refs, an option", [["refs/heads/a"], ["refs/heads/b"]], TRUNK, "too-many-updates", true],
+    ["the default branch, an option", [["refs/heads/trunk"]], TRUNK, "default-branch", true],
+    ["a tag, an option", [["refs/tags/v1"]], TRUNK, "ref-outside-heads", true],
+  ])("%s, so the first reason wins", (_n, updates, defaultBranch, subreason, option) => {
+    expect(push(updates, defaultBranch, option)).toMatchObject(refusedAs(subreason, updates.map(([ref]) => ref)));
   });
 
   it("with the default branch unknown, reads, push discovery and REST writes are unchanged", () => {

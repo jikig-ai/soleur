@@ -5,7 +5,7 @@
  * `node --max-old-space-size=128 infra/egress-hook.mjs --chain-dir <dir>`, detached, so it leads its own process group, with
  * `stdio[3] = "pipe"` as the channel.
  *
- * Order: read the handshake from fd 3 (session binding, allowlist, subkey, router-credential verifier); build the core's
+ * Order: read the handshake from fd 3 (session binding, allowlist, default branch, stand-in, subkey, router-credential verifier); build the core's
  * interceptor over channel-backed deps; serve `transform.v1.TransformService` over mTLS on `<dir>/hook.sock` (the per-session
  * server key and client root the dispatcher wrote there); then spawn the injector by the absolute constant
  * `/app/bin/egress-injector` into this process group, with an allowlisted environment that holds no proxy variable (Q6: a

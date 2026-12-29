@@ -563,6 +563,12 @@ describe("spawn order and outcome (R19)", () => {
     for (const secret of [arm.routerCredential, arm.upstreamCredential, TOKEN]) expect(wire).not.toContain(secret);
   });
 
+  it("an unknown default branch reaches the hook as null, never as a guess (#14893)", async () => {
+    await live(world, { session: { ...input(world).session, defaultBranch: null } });
+    const hs = world.hook.channel.fromDispatcher.find((m) => m.type === "handshake") as Extract<DispatcherMessage, { type: "handshake" }>;
+    expect(hs.session.defaultBranch).toBeNull();
+  });
+
   it("the arm line: distinct fresh credentials, tunnel_listen's loopback host:port, the P-d text (R18, R19, R22)", async () => {
     const { inp, dir } = await live();
     expect(inp.armForwarder).toHaveBeenCalledTimes(1);

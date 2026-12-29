@@ -37,7 +37,7 @@ import { isZeroCommitSha, vendRestTemplate } from "@/server/approval/canonical";
 import { decodeVendRestBody, parseVendRestBody, VEND_REST_BODY_CAP_BYTES } from "@/server/approval/vend-rest-body";
 import { parseReceivePackRequest, type ReceivePackRequest } from "./receive-pack";
 import type { GithubInjectHost } from "./inject-hosts";
-import type { VEND_INTERCEPT_SUBREASONS, VendReason } from "./vend-audit-keys";
+import type { PushRefusal, VEND_INTERCEPT_SUBREASONS, VendReason } from "./vend-audit-keys";
 import { VEND_BODY_CAP_BYTES } from "./vend-limits";
 
 type InterceptSubreason = (typeof VEND_INTERCEPT_SUBREASONS)[number];
@@ -302,11 +302,10 @@ const PROTECTED_BRANCHES: readonly string[] = Object.freeze(["main", "master"]);
 /**
  * Why a push with at least one ref update is refused whatever is approved, or null (#14893, Guard 4). The broker updates one
  * branch per push: never the default branch, `main` or `master`, never a ref outside `refs/heads/`, never a delete, never two
- * refs, never with a push option (an option can skip a check or start something on the server; F100 refused only
- * `fast_forward`). Names are compared byte for byte, as git does. An unknown default branch (`null`) refuses every push, because
+ * refs, never with a push option (an option can skip a check or start something on the server). Names are compared byte for byte, as git does. An unknown default branch (`null`) refuses every push, because
  * any branch could be the one. The count comes before the checks that read one update, so none of them can miss a second one.
  */
-function pushRefusal(push: ReceivePackRequest, defaultBranch: string | null): Deny["subreason"] | null {
+function pushRefusal(push: ReceivePackRequest, defaultBranch: string | null): PushRefusal | null {
   if (!defaultBranch) return "default-branch-unknown";
   if (push.updates.length !== 1) return "too-many-updates";
   const [{ ref, new: target }] = push.updates;
@@ -554,7 +553,7 @@ export function classifyRequest(input: ClassifyInput, repositories: readonly str
       const refused = (subreason: Deny["subreason"]): Deny => ({ ...deny(cls, "invalid-action", subreason), push: parsed.request });
       if (parsed.request.updates.length === 0) return refused("receive-pack");
       const refusal = pushRefusal(parsed.request, defaultBranch);
-      if (refusal) return refused(refusal);
+      if (refusal !== null) return refused(refusal);
       return { outcome: "write", class: "git-push", repository, push: parsed.request, ...(decoded ? { decoded } : {}) };
     }
     case "rest-write": {

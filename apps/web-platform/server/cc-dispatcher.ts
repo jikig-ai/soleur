@@ -243,6 +243,7 @@ import {
   BROKER_LIVE_PROMPT_ADDENDUM,
   brokerFlagReadsOff,
   createBrokerChannelDepsFactory,
+  isUsableDefaultBranch,
   readBrokerFlagForDispatch,
   resolveBrokerPosture,
   startBrokerChain,
@@ -376,6 +377,7 @@ import {
   assertCcApprovalSetWired,
   ccPushPreconditionVerdict,
   ccPushPromptAddendum,
+  failureExtra,
   readCcInstallationStrict,
   resolveCcGithubPushRegistration,
   withDeadline,
@@ -2443,9 +2445,10 @@ const HELD_LINE_STRICT_READ_TIMEOUT_MS = 2_000;
  * The repository's default branch for the credential broker (#14893), exactly as GitHub spells it; null when it could not be
  * read, and the broker then refuses every push of the session. Never a guess such as `main`: a wrong name would leave the real
  * default branch open. Not `createProtectedBranchResolver`, whose set is lowercased and takes a name from the workspace.
- * The report has only the failure's class: never the Error first (#8629), and no repository.
+ * The report has the failure's class, its HTTP status and the conversation, which the push refusal names too: never the Error first
+ * (#8629), and no repository or branch name. On a 403 `githubApiGet` also sends its own event, which holds the request path.
  */
-async function readBrokerDefaultBranch(installationId: number, repository: string): Promise<string | null> {
+async function readBrokerDefaultBranch(installationId: number, repository: string, conversationId: string): Promise<string | null> {
   const [owner, repo] = repository.split("/");
   const ac = new AbortController();
   let failure: unknown = null;
@@ -2456,14 +2459,14 @@ async function readBrokerDefaultBranch(installationId: number, repository: strin
       "broker default-branch read",
       () => ac.abort(),
     );
-    if (typeof name === "string" && name !== "") return name;
+    if (isUsableDefaultBranch(name)) return name;
   } catch (err) {
     failure = err;
   }
   reportSilentFallback(null, {
     feature: "cc-dispatcher",
     op: "broker-default-branch-resolve",
-    extra: { reason: failure === null ? "unusable-answer" : "read-failed", errName: failure instanceof Error ? failure.name : undefined },
+    extra: { conversationId, ...(failure === null ? { reason: "unusable-answer" } : { reason: "read-failed", ...failureExtra(failure) }) },
     message: "default branch not read for the credential broker; every push of this session is refused",
   });
   return null;
@@ -3297,7 +3300,7 @@ export const realSdkQueryFactory: QueryFactory = async (
     // from the flag read in the Promise.all above (every repo-lifecycle session) and the web-access grant; it reads
     // the default branch only for a session it admits (#14893). A posture other than `off` (flag on, or an unreadable read while the env mirror is 1) means the unscoped
     // session-env token is never minted: flag on with web access off is `web-off`, so the Owner turning web access off can
-    // no longer reopen the unscoped mint. At flag 0 the env is byte-identical to today; the one added cost is that read.
+    // no longer reopen the unscoped mint. At flag 0 the env is byte-identical to today; the one added cost is the flag read.
     const brokerPosture: BrokerPosture =
       // (`runRepoLifecycle` already implies a writable sandbox: the mode type has no read-only repo-lifecycle arm.)
       mode.runRepoLifecycle && brokerFlagRead !== null
@@ -3310,7 +3313,7 @@ export const realSdkQueryFactory: QueryFactory = async (
               installationId: effectiveInstallationId,
               repoNotConnected,
             },
-            { flag: brokerFlagRead, webEntitled: webEgressEntitled === true, readDefaultBranch: readBrokerDefaultBranch },
+            { flag: brokerFlagRead, webEntitled: webEgressEntitled === true, readDefaultBranch: (id, repository) => readBrokerDefaultBranch(id, repository, args.conversationId) },
           )
         : { kind: "off" };
     let ghToken: string | undefined;

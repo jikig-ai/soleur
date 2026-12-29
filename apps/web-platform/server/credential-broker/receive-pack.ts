@@ -93,6 +93,13 @@ function chomp(bytes: Uint8Array): string {
 }
 
 const PRINTABLE = /^[\x21-\x7e]+$/;
+/**
+ * git's `check_refname_format` for a printable ref: no component that is empty, starts with `.` or ends with `.lock`; no `..`,
+ * `@{`, trailing `.` or any of `~^:?*[\`. Stock git refuses these names, so without this check the Owner could be asked to approve
+ * a push that cannot succeed, and `refs/heads//main` would pass the byte comparison with `main` (#14893).
+ */
+const isGitRefName = (ref: string): boolean =>
+  !/[~^:?*[\\]|\.\.|@\{|\.$/.test(ref) && ref.split("/").every((c) => c !== "" && !c.startsWith(".") && !c.endsWith(".lock"));
 const OID_LEN: Record<ObjectFormat, number> = { sha1: 40, sha256: 64 };
 
 function objectFormatOf(capabilities: readonly string[]): ObjectFormat | null {
@@ -137,7 +144,7 @@ export function parseReceivePackRequest(body: Uint8Array): ReceivePackParse {
     const parts = line.split(" ");
     if (parts.length !== 3) return fail("command");
     const [old, neu, ref] = parts;
-    if (!COMMIT_SHA_RE.test(old) || !COMMIT_SHA_RE.test(neu) || !ref.startsWith("refs/") || ref.length <= 5 || ref.length > VEND_REF_MAX_BYTES || !PRINTABLE.test(ref)) return fail("command");
+    if (!COMMIT_SHA_RE.test(old) || !COMMIT_SHA_RE.test(neu) || !ref.startsWith("refs/") || ref.length <= 5 || ref.length > VEND_REF_MAX_BYTES || !PRINTABLE.test(ref) || !isGitRefName(ref)) return fail("command");
     raw.push({ old, new: neu, ref });
   }
 

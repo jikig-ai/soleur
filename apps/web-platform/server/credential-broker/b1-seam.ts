@@ -10,7 +10,7 @@
  *     bypasses, and fail-closed (`store-absent` / `store-unreadable`) when the stores are absent or unreadable.
  *   - `resolveBrokerPosture`, resolved once before the session-env mint block (R6): from the broker flag the dispatcher
  *     read in its cold-dispatch `Promise.all` (CTO R1, R3: every repo-lifecycle session, through `flag.ts`) and the
- *     web-access grant, then the seam, then the session's repository scope. A posture that is not `off` means the flag read
+ *     web-access grant, then the seam, the session's repository scope and its default branch. A posture that is not `off` means the flag read
  *     on, or was unreadable while the env mirror is 1, so the dispatcher skips the unscoped session-env mint whatever
  *     follows (F2, AC-L15).
  *   - `startBrokerChain`, the ONE production call of `spawnEgressChain` (Guard 12), behind a single-use admission that only
@@ -36,7 +36,7 @@
  * `verifyBrokerMirrorBootPosture`), `verifyBrokerMirrorBootPosture` (CPO P6-a / CTO-2 limb 1 boot-time mirror check),
  * `readBrokerFlagForDispatch` (the dispatcher's cold-dispatch flag leg; a throw is a failed read),
  * `brokerSpawnInput` (the pure spawn input `startBrokerChain` passes, exported for its identity pin), `B1_REFUSAL_CONDITIONS`
- * and `PRE_SPAWN_STEPS` (closed sets), the re-exported `BROKER_LIVE_PROMPT_ADDENDUM`, and `__sessionScopeOrRefuseForTests`:
+ * and `PRE_SPAWN_STEPS` (closed sets), the re-exported `BROKER_LIVE_PROMPT_ADDENDUM` and `isUsableDefaultBranch`, and `__sessionScopeOrRefuseForTests`:
  * a test seam only; it records the scope-empty tombstone and can dispose a live chain as `superseded`; its one production
  * caller is `resolveBrokerPosture`.
  */
@@ -65,6 +65,7 @@ import { BROKER_TOKEN_PERMISSIONS, sessionRepoScope, withDefaultBranch, type Ses
 // Review R-B: the live chain's prompt section is agent-facing broker copy and lives with the rest of it; re-exported here
 // because the dispatcher's one broker specifier is this module (dark-boundary).
 export { BROKER_LIVE_PROMPT_ADDENDUM } from "./vend-agent-text";
+export { isUsableDefaultBranch } from "./session-scope";
 export { B1_REFUSAL_CONDITIONS, type B1Decision, type B1RefusalCondition } from "./b1-store";
 export { createBrokerChannelDepsFactory, type CreateBrokerChannelDepsFactoryOptions } from "./channel-deps";
 

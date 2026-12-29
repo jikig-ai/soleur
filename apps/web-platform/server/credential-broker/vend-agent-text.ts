@@ -30,7 +30,7 @@
  * #14893 (CPO, 2026-12-29): each push the broker never makes has its own text (`REFUSED_PUSH`), and none offers an approval.
  */
 import { GITHUB_INJECT_HOSTS } from "./inject-hosts";
-import { VEND_CREATE_REFUSED_CODES, type VendReason } from "./vend-audit-keys";
+import { VEND_CREATE_REFUSED_CODES, type PushRefusal, type VendReason } from "./vend-audit-keys";
 
 // Bound in tuple order (web, API, uploads, archive), the names egress-policy.ts uses; the sentence puts archive before
 // uploads, as the copy deck does. vend-agent-text.test.ts pins the exact sentence, so a reordered tuple fails there.
@@ -103,14 +103,15 @@ const SETTINGS_READ_FAILED = (what: string) =>
 const isSettingsReadFailure = (c: VendAgentTextContext) => c.subreason === "read-failed" || c.subreason === "fell-back";
 
 /** The pushes the broker never makes, by subreason (#14893): no approval changes the answer, so no text offers a card for the same push. */
-const REFUSED_PUSH: Readonly<Record<string, string>> = Object.freeze({
+const REFUSED_PUSH: Readonly<Record<PushRefusal, string>> = Object.freeze({
   "too-many-updates": `This push updates more than one branch or tag, and a push from this conversation can update only one branch. ${NOT_USED("push")} Do not retry it with \`--tags\`, \`--all\` or \`--mirror\`. Push only the branch the user asked for: \`git push --no-follow-tags origin '<branch>'\`. If they asked for more than one branch, push each on its own and tell them that each push needs its own approval. If they asked for a tag or a delete, tell them that it can't be done from here.`,
-  "default-branch": `A push from this conversation can't update the repository's default branch, or a branch named \`main\` or \`master\`. ${NOT_USED("push")} Do not retry it: an approval does not change this. Tell the user, and push the commits to a feature branch instead: \`git push origin 'HEAD:refs/heads/<branch>'\`. ${OPEN_PR}`,
+  "default-branch": `A push from this conversation can't update the repository's default branch, or a branch named \`main\` or \`master\`. ${NOT_USED("push")} Do not retry it: an approval does not change this. Tell the user, and push the commits to a feature branch instead. ${PUSH} Otherwise run \`git push origin 'HEAD:refs/heads/<branch>'\`. ${OPEN_PR}`,
   "ref-outside-heads": `A push from this conversation can update only a branch, not a tag or any other ref. ${NOT_USED("push")} Do not retry it: an approval does not change this. If the user asked for a branch, push it with \`git push origin '<branch>'\`. Otherwise tell the user that it can't be done from here.`,
   delete: `A push from this conversation can't delete a branch or a tag. ${NOT_USED("push")} Do not retry it: an approval does not change this. Tell the user that it can't be deleted from here.`,
-  "default-branch-unknown": `Soleur could not read this repository's default branch when this session started, so it refuses every \`git push\` in this session. ${NOT_USED("push")} Do not retry it here: an approval does not change this. ${PUSH} Otherwise ask the user to start a new conversation, then retry there.`,
-  "push-option": `This push has a push option, from \`-o\`, \`--push-option\` or the git setting \`push.pushOption\`, and Soleur refuses every push option. ${NOT_USED("push")} If the user asked for the option, do not push without it: tell them that it can't be used from here, and ask what they want instead. Otherwise retry once without it: \`git -c push.pushOption= push origin '<branch>'\`.`,
+  "default-branch-unknown": `Soleur could not read this repository's default branch when this session started, so it refuses every \`git push\` in this session. ${NOT_USED("push")} Do not retry it here: an approval does not change this. ${PUSH} Otherwise ask the user to start a new conversation, then retry there. An approval the Owner gave in this conversation does not carry over to the new conversation.`,
+  "push-option": `This push has a push option, from \`-o\`, \`--push-option\` or the git setting \`push.pushOption\`, and Soleur refuses every push option. ${NOT_USED("push")} If the user asked for the option, do not push without it: tell them that it can't be used from here, and ask what they want instead. Otherwise retry once without it: \`git -c push.pushOption= push --no-follow-tags origin '<branch>'\`.`,
 });
+const isPushRefusal = (s: string): s is PushRefusal => Object.hasOwn(REFUSED_PUSH, s);
 
 export const VEND_AGENT_TEXT: Readonly<Record<VendReason, Text>> = Object.freeze({
   "flag-off": (c, what) =>
@@ -145,7 +146,7 @@ export const VEND_AGENT_TEXT: Readonly<Record<VendReason, Text>> = Object.freeze
       ? `Soleur has no rule for a GitHub read in this form, so it can't use the Owner's GitHub access. ${NOT_USED(what)} Do not retry it unchanged. If the request had a body, for example from \`--input\`, retry once without the body: use \`-X GET\`, and pass any fields with \`-f\`. If this was a request to list Git LFS locks, that can't be done from here: tell the user. Otherwise, look for the same information at another \`gh api repos/{owner}/{repo}/...\` address, read the checked-out repository with Grep or Read, or use a GitHub read tool such as \`github_read_pr\` if it is in your tool list.`
       : `Soleur could not tell what this GitHub request would change, so it can't use the Owner's GitHub access. ${NOT_USED(what)} Do not retry it unchanged. ${READ_AGAIN} If \`lfs-get\` gave this message, do not run it again: tell the user. For any other Git LFS request: uploads and lock changes are refused here, and to download a file of this conversation's repository, run \`${LFS_GET}\` with the oid and size from its pointer and the file's extension without the dot. ${PUSH} ${OPEN_PR} ${NO_OTHER_CHANGE}`,
   "invalid-action": (c, what) => {
-    if (c.subreason !== undefined && Object.hasOwn(REFUSED_PUSH, c.subreason)) return REFUSED_PUSH[c.subreason];
+    if (c.subreason !== undefined && isPushRefusal(c.subreason)) return REFUSED_PUSH[c.subreason];
     if (c.subreason === "method-override") {
       return c.read === true
         ? `This read has \`_method\` in the name of a query parameter, or a method-override header. Soleur refuses both because they can turn a read into a write. ${NOT_USED(what)} Do not retry it unchanged. Remove that parameter or header and retry once; if it is refused again, tell the user.`

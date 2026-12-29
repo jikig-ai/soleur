@@ -150,7 +150,7 @@ function pushBody(o: { options?: string[]; repo?: string; caps?: readonly string
     }),
   );
 }
-/** A one-ref push of `ref` (rows 56a-56i); `del`: the push deletes it. */
+/** A one-ref push of `ref`; `del`: the push deletes it. */
 const refPushBody = (ref: string, del = false): Uint8Array =>
   new Uint8Array(receivePackBody({ updates: [{ old: OLD, new: del ? ZERO_OID : PUSHED.oid, ref }], capabilities: DEFAULT_CAPS, pack: del ? null : PUSH_PACK }));
 const refPushAction = (ref: string, del = false): VendActionSpec => ({

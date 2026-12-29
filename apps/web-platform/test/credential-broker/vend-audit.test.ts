@@ -147,7 +147,7 @@ describe("the PR-3b1 widening of the closed sets", () => {
     "body-shape", "pending-no-id", "create-outcome", "exception",
     // Review of #13848 (CTO R4, R6): the create's conflict answered an approved row the lookup missed; a stand-in that is not ASCII.
     "hash-divergence", "stand-in",
-    // Review of #13848 fix round 2 (obs N2, CPO P6): the three `invalid-action` push refusals told apart.
+    // Review of #13848 fix round 2 (obs N2, CPO P6): `invalid-action` push refusals told apart (#14893 adds four more below).
     "too-many-updates", "push-option", "receive-pack",
     // #11637 PR-3b2 (#13871, CTO G1): a request naming no repository, told apart from outside-allowlist.
     "no-repository",
