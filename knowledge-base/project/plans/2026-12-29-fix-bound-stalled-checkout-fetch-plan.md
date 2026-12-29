@@ -211,7 +211,8 @@ gets its checkout that way today.
 | 2 | step-level `GIT_HTTP_LOW_SPEED_TIME` on one checkout step of `ci.yml` | RED |
 | 3 | new workflow with `on: [merge_group]` and a checkout, no env | RED |
 | 4 | an exempt workflow gains both variables | RED, stale exemption |
-| 5 | own dispatch: engine mutant whose checkout test matches nothing | RED: `ci.yml` exists but was not examined |
+| 5 | job-level `GIT_HTTP_LOW_SPEED_LIMIT` on one job of `ci.yml` | RED, names the variable and the job |
+| 6 | own dispatch: engine mutant whose checkout test matches nothing | RED: `ci.yml` exists but was not examined |
 
 The must-PASS input is the live tree: `secret-scan.yml` keeps other keys in the same `env:`. The suite's synthesized fixtures
 have no checkout, so they stay green. No exact workflow count is asserted: a ninth workflow that carries the bound must pass.
@@ -319,8 +320,8 @@ discoverability_test:
 
 ### Pre-merge (PR)
 
-- [x] AC1. `git diff --name-only origin/main...HEAD` lists only the eight files above plus this feature's plan and spec files.
-  Nothing under `apps/web-platform/infra`, `scripts/lib` or `scripts/test-all.sh`, and none of the four exempt workflows.
+- [x] AC1. `git diff --name-only origin/main...HEAD` lists only the eight files above, this feature's plan and spec files, its
+  learning, and one bullet in the plan skill. Nothing under `apps/web-platform/infra`, `scripts/lib` or `scripts/test-all.sh`, and none of the four exempt workflows.
 - [x] AC2. Guard 1 was red before Phase 3, naming the four workflows, and is green after it. All rows behave as in the matrix.
 - [ ] AC3. The required `test` check is green on the pushed head, which includes `scripts/ci-push-dedupe` and
   `scripts/ci-parked-hold`.
@@ -351,7 +352,7 @@ Covered by the two mutation matrices. No behavioural test of git: the exit was m
 
 - **Three samples for the server's silence.** Mitigation: 6x margin; no healthy checkout step in 2712 took over 69 s in
   total; AC7 watches for early ends.
-- **A stall that starts late in the fetch** adds the time already spent, up to about 30 s per attempt.
+- **A stall that starts late in the fetch** adds the time already spent in that attempt.
 - **Precedent.** `plugins/soleur/scripts/deploy-arm.sh` and `web-platform-release.yml` already use 1000 bytes/s with 20 s
   through `-c http.lowSpeed*` on small fetches. Neither runs under the new env.
 - **PreToolUse hook.** The workflow security reminder may block the first edit of a workflow file; repeat the edit.
