@@ -466,12 +466,12 @@ No other open code-review issue names an edited file.
 - [x] AC1. `bash tests/scripts/test-bastion-host-replace-gate.sh` ends in `PASS`, holds every row in Test Scenarios, and its `MIN_CASES` floor is raised to the measured count.
 - [x] AC2. Every matrix row marked S is a mutant in the suite and goes red for its own reason; every row marked R names a test row that asserts it directly.
 - [x] AC3. `bash tests/scripts/test-bastion-boot-verify.sh` and `bash scripts/sentry-events-dataset-pins.test.sh` pass.
-- [ ] AC4. `scripts/jump-flip-preflight` passes, locally or in CI's required `test` check on the pushed head.
+- [x] AC4. `scripts/jump-flip-preflight` passes, locally or in CI's required `test` check on the pushed head.
 - [x] AC5. `git grep -nE 'statsPeriod=48h|bastion_no_identity_48h' -- tests/scripts scripts knowledge-base/engineering/operations` returns only the F8-T1-M21 mutant (and `scripts/followthroughs/` and `lint-followthrough-varq-ban.test.sh`, which are other reads); no prose in the guard, the preflight header or the runbook's F8 and preflight tables still says 48 h for the connector id.
 - [x] AC6. `git diff --name-only origin/main...HEAD` lists no file under `apps/` or `.github/`, and not `scripts/tunnel-connector-census.sh`.
 - [x] AC7. Every guard, boot-verify and runbook text that tells the reader to power off a bastion the connector guard has not passed names the web-2 condition first. The errors printed after the guard passed are exempt.
 - [x] AC8. ADR-327 and ADR-289 carry the dated texts, and `c4-count-parity` is green.
-- [ ] AC9. The PR body says `Ref #13918` and holds no closing keyword for it.
+- [ ] AC9. The PR body says `Ref #13918` and holds no closing keyword for it. (Checked on the live PR after this file is archived.)
 
 ### Post-merge
 - [ ] AC10. One comment on #13918 lists what landed and what was left out. No dispatch and no apply belong to this PR. The next bastion dispatch is #12868's, with the owner's typed go on the exact command.

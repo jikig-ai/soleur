@@ -30,13 +30,17 @@ Rulings: `decision-challenges.md` beside this file. `Ref #13918`, never `Closes`
 
 ## 5. Checks
 - [x] 5.1 One at a time: gate suite (recorded 56 s; over 300 s at load 50), boot-verify (13 s), dataset pins (2 s), `shellcheck`, `c4-count-parity`
-- [ ] 5.2 `scripts/jump-flip-preflight` (last measured 509 s): once, in the background, after its last edit; or CI's required `test` check on the pushed head
+- [x] 5.2 `scripts/jump-flip-preflight` (last measured 509 s): once, in the background, after its last edit; or CI's required `test` check on the pushed head
 - [x] 5.3 The acceptance criteria greps (AC5 to AC7)
 
 ## 6. At ship (owner's typed go for every merge)
-- [ ] 6.1 PR body: `Ref #13918`, no closing keyword
+- [ ] 6.1 PR body: `Ref #13918`, no closing keyword  (checked on the live PR after this file is archived)
 - [ ] 6.2 One comment on #13918: what landed, the "Left out" list, the workflow texts due in #12868 PR 1, the three census page texts that say 48 h (`scheduled-inngest-health.yml` 2141, 2168, 2234)
-- [ ] 6.3 Carried into #12868 PR 1, which edits the same files, and named in the 6.2 comment (review of #14902, verification pass, all P3 wording):
+- [ ] 6.3 Carried into #12868 PR 1, which edits the same files, and named in the 6.2 comment (review of #14902: V-1 to V-3 from the verification pass, P3 wording; V-4 to V-7 from the final completeness check):
   - V-1: the runbook explains `?` in the guard's `run_at` line (an entry without one readable client_id, which may be the live connector listed again, so the refusal prints `run_at unread`); ADR-327 lists that refusal under "Accepted false refusals"
   - V-2: `_BBV_ADVICE` and its test drop "still" from "web-2's connector is still live"
   - V-3: "Restoring web-2's connector" gives the drain's full command (`cf-lb-overlay.yml`, `confirm=UPDATE-GA-LB-POOL`; it is in `cf-lb-a-record-gaplessness-verify.md`)
+  - V-4 (P2, before the replace): a web host replace passes on a 90-day exact match of the live id from the current bastion server; the circular remedy texts go. Design and tests: `cto-ruling-2026-12-28-review.md`, addendum 2026-12-29
+  - V-5 (before the replace): the two unreadable-census refusals offer the power-off only when every live entry shows a full id and each passes the check, else the owner
+  - V-6 (before the replace): after 25 h without a send, `IDENTITY STALE` and its row name the power-off section
+  - V-7 (before the replace): the 90-day check's control uses the oldest sent id, and `SHOWN` also needs that row to predate the live connector's `run_at`, unless proof 1 holds

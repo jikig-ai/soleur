@@ -137,3 +137,28 @@ Also replace the dead-connector residual: `A dead connector counts as live only 
 - **Live form:** one serving plus one pending reads the identity; `all_pending` on a bastion target reads lock and state, never an id.
 
 **Dissent:** none outstanding. These rulings amend my 2026-12-28 rows on Limits 2 and 5 and "Evidence before a bastion power-off".
+
+## Addendum 2026-12-29: the final completeness check (V-4 to V-7)
+
+The last check before the merge found no input that passes and should refuse. It found four gaps. The CTO agent ruled that
+all four go to #12868 PR 1, must be on main before the bastion replace, and do not hold the guard PR.
+
+**V-4, design.** State: two committed holders, the one live connector is the bastion's, web-2's is down, no bastion id in 72 h.
+Both replaces refuse `IDENTITY UNKNOWN`, and each remedy names the other.
+
+1. In `_bhrg_cg_judge`, only for a web target with one live connector, one full live id, no sent id in 72 h, two or more
+   committed holders and one current `soleur-bastion`: query 90 days for that exact live id with the current `host_id`.
+2. Filter stage, host_name, host_id and the full id again on the client side. One or more rows: pass, the live connector is the
+   bastion's. No rows: `IDENTITY UNKNOWN`, as today. A failed read or a missing column: `BASTION ID UNREAD`.
+3. Never use it for a bastion target, or when a different id was sent within 72 h.
+4. Replace the circular remedy "a bastion replace" in the message, the table row and "Restoring web-2's connector".
+5. Tests: match, no match, the old server's id, a failed read, a null column, a bastion target unchanged. Mutants: the host
+   filter dropped, zero rows accepted.
+
+It is safe because a match proves that the live connector runs on the bastion, so a web-2 replace cannot remove it. The CTO
+agent ran the query shape read-only and got 10 rows for the previous server's id; the guard's own token was not tried on it.
+
+**V-4, residual.** If the live id was never sent, or was last sent more than 90 days ago, every route refuses and the
+connector keeps serving. The runbook must say so: replace nothing, take it to the owner.
+
+**V-5, V-6, V-7.** The rulings are in the rows of `decision-challenges.md`.
