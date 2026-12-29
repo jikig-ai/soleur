@@ -210,13 +210,39 @@ describe("Stage-0 S2/S0 bundled conformance evaluator", () => {
     expect(res.s2_7.reasons).toContain("pre_k3s_ordering_not_verified");
     expect(res.s2_7.reasons).toContain("memory_high_not_max");
   });
+
+  it("fails S2-7 if S0-OC RSS envelope falls below 460.2 MiB peak / 309.4 MiB steady floor", () => {
+    const report = makePassingReport();
+    const vacuousRss: BundledConformanceReport = {
+      ...report,
+      s2PhaseB: {
+        ...report.s2PhaseB,
+        s0OcPeakRssMiB: 1,
+        s0OcSteadyRssMiB: 1,
+      },
+    };
+    const res = evaluateBundledConformanceReport(vacuousRss);
+    expect(res.s2_7.passed).toBe(false);
+    expect(res.s2_7.reasons.some((r) => r.startsWith("s0_oc_peak_below_envelope="))).toBe(true);
+    expect(res.s2_7.reasons.some((r) => r.startsWith("s0_oc_steady_below_envelope="))).toBe(true);
+    expect(res.overallPassed).toBe(false);
+  });
+
+  it("rejects swapped s0ArmA and s0ArmB arm identifiers at Zod schema validation", () => {
+    const report = makePassingReport();
+    const swapped = {
+      ...report,
+      s0ArmA: { ...report.s0ArmA, arm: "arm_b_k3s_agent_sandbox_gvisor" },
+      s0ArmB: { ...report.s0ArmB, arm: "arm_a_bespoke_runsc" },
+    } as unknown as BundledConformanceReport;
+    expect(() => evaluateBundledConformanceReport(swapped)).toThrow();
+  });
 });
 
 describe("uds-bridge.cjs streaming & CUT_SHORT TCP RST fidelity", () => {
-  it("streams SSE chunks over a real UDS socket and propagates CUT_SHORT reset as client error", async () => {
+  it("streams SSE chunks, propagates CUT_SHORT RST, releases upstream on mid-stream disconnect, returns 502 on down upstream, and closes cleanly under active connections", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "s0-uds-bridge-"));
     const sockPath = path.join(tmpDir, "model.sock");
-    // Dynamic import of CJS bridge inside same spike dir
     type BridgeFactory = (opts: { socketPath: string; listenPort?: number }) => {
       start: () => Promise<{ host: string; port: number }>;
       close: () => Promise<void>;
@@ -231,6 +257,12 @@ describe("uds-bridge.cjs streaming & CUT_SHORT TCP RST fidelity", () => {
       throw new Error("createUdsStreamingBridge export missing from uds-bridge.cjs");
     }
 
+    let midStreamUpstreamClosed = false;
+    let resolveMidStreamClosed: (() => void) | null = null;
+    const midStreamClosedPromise = new Promise<void>((r) => {
+      resolveMidStreamClosed = r;
+    });
+
     const upstream = http.createServer((req, res) => {
       if (req.url === "/cut-short") {
         res.writeHead(200, { "content-type": "text/event-stream" });
@@ -238,6 +270,20 @@ describe("uds-bridge.cjs streaming & CUT_SHORT TCP RST fidelity", () => {
         setTimeout(() => {
           res.socket?.destroy();
         }, 15);
+        return;
+      }
+      if (req.url === "/slow-stream") {
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.write("data: tick-0\n\n");
+        res.on("close", () => {
+          midStreamUpstreamClosed = true;
+          resolveMidStreamClosed?.();
+        });
+        return;
+      }
+      if (req.url === "/hold-open") {
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.write("data: open\n\n");
         return;
       }
       res.writeHead(200, { "content-type": "text/event-stream" });
@@ -251,9 +297,9 @@ describe("uds-bridge.cjs streaming & CUT_SHORT TCP RST fidelity", () => {
     const { host, port } = await bridge.start();
 
     try {
-      // 1. Clean SSE streaming turn
+      // 1. Clean SSE streaming turn (with explicit req error handler)
       const body = await new Promise<string>((resolve, reject) => {
-        http.get({ host, port, path: "/stream" }, (res) => {
+        const req = http.get({ host, port, path: "/stream" }, (res) => {
           let buf = "";
           res.on("data", (d) => {
             buf += String(d);
@@ -261,6 +307,7 @@ describe("uds-bridge.cjs streaming & CUT_SHORT TCP RST fidelity", () => {
           res.on("end", () => resolve(buf));
           res.on("error", reject);
         });
+        req.on("error", reject);
       });
       expect(body).toContain("data: delta-1");
       expect(body).toContain("data: delta-2");
@@ -276,8 +323,59 @@ describe("uds-bridge.cjs streaming & CUT_SHORT TCP RST fidelity", () => {
         req.on("error", () => resolve("aborted_or_reset"));
       });
       expect(cutShortOutcome).toBe("aborted_or_reset");
-    } finally {
+
+      // 3. Mid-stream GET client disconnect releases upstream request promptly
+      await new Promise<void>((resolve, reject) => {
+        const req = http.get({ host, port, path: "/slow-stream" }, (res) => {
+          res.once("data", () => {
+            req.destroy();
+            resolve();
+          });
+        });
+        req.on("error", (err) => {
+          if ((err as NodeJS.ErrnoException).code === "ECONNRESET") resolve();
+          else reject(err);
+        });
+      });
+      await Promise.race([
+        midStreamClosedPromise,
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error("upstream did not close after client disconnect")), 1500),
+        ),
+      ]);
+      expect(midStreamUpstreamClosed).toBe(true);
+
+      // 4. Bounded close() under active streaming connection
+      const activeReq = http.get({ host, port, path: "/hold-open" }, (res) => {
+        res.on("data", () => {});
+        res.on("error", () => {});
+      });
+      activeReq.on("error", () => {});
+      await new Promise((r) => setTimeout(r, 30));
+      const tClose = Date.now();
       await bridge.close();
+      expect(Date.now() - tClose).toBeLessThan(1500);
+      activeReq.destroy();
+
+      // 5. Upstream down returns HTTP 502
+      const deadBridge = createUdsStreamingBridge({
+        socketPath: path.join(tmpDir, "missing.sock"),
+        listenPort: 0,
+      });
+      const deadAddr = await deadBridge.start();
+      try {
+        const status = await new Promise<number>((resolve, reject) => {
+          const req = http.get({ host: deadAddr.host, port: deadAddr.port, path: "/stream" }, (res) => {
+            res.resume();
+            resolve(res.statusCode ?? 0);
+          });
+          req.on("error", reject);
+        });
+        expect(status).toBe(502);
+      } finally {
+        await deadBridge.close();
+      }
+    } finally {
       await new Promise<void>((resolve) => upstream.close(() => resolve()));
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

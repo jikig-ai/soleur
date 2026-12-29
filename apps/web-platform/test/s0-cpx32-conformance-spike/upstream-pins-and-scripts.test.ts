@@ -17,7 +17,9 @@ describe("Stage-0 upstream supply-chain pins and bundled scripts", () => {
     expect(entries.length).toBeGreaterThanOrEqual(6);
     for (const pin of entries) {
       expect(isValidPinnedSha256(pin.sha256)).toBe(true);
-      expect(pin.downloadUrl.startsWith("https://")).toBe(true);
+      const parsed = new URL(pin.downloadUrl);
+      expect(parsed.protocol).toBe("https:");
+      expect(parsed.hostname).toBe("github.com");
     }
     expect(isValidPinnedSha256("0".repeat(64))).toBe(false);
     expect(isValidPinnedSha256("a".repeat(64))).toBe(false);
@@ -27,11 +29,24 @@ describe("Stage-0 upstream supply-chain pins and bundled scripts", () => {
   it("keeps arm-b-k3s-setup.sh SHA-256 constants in exact sync with upstream-pins.ts and free of piped shell installs", () => {
     const setupPath = path.join(SPIKE_DIR, "arm-b-k3s-setup.sh");
     const setupSrc = fs.readFileSync(setupPath, "utf8");
-    expect(setupSrc).toContain(UPSTREAM_PINS.gvisorArchiveX86_64.sha256);
-    expect(setupSrc).toContain(UPSTREAM_PINS.runscBinaryX86_64.sha256);
-    expect(setupSrc).toContain(UPSTREAM_PINS.containerdShimRunscV1X86_64.sha256);
-    expect(setupSrc).toContain(UPSTREAM_PINS.k3sBinaryAmd64.sha256);
-    expect(setupSrc).toContain(UPSTREAM_PINS.agentSandboxManifestYaml.sha256);
+    expect(setupSrc).toMatch(
+      new RegExp(`^readonly GVISOR_ARCHIVE_SHA256="${UPSTREAM_PINS.gvisorArchiveX86_64.sha256}"$`, "m"),
+    );
+    expect(setupSrc).toMatch(
+      new RegExp(`^readonly RUNSC_SHA256="${UPSTREAM_PINS.runscBinaryX86_64.sha256}"$`, "m"),
+    );
+    expect(setupSrc).toMatch(
+      new RegExp(`^readonly SHIM_SHA256="${UPSTREAM_PINS.containerdShimRunscV1X86_64.sha256}"$`, "m"),
+    );
+    expect(setupSrc).toMatch(
+      new RegExp(`^readonly GVISOR_KERNEL_BIN_SHA256="${UPSTREAM_PINS.gvisorSentryX86_64.sha256}"$`, "m"),
+    );
+    expect(setupSrc).toMatch(
+      new RegExp(`^readonly K3S_SHA256="${UPSTREAM_PINS.k3sBinaryAmd64.sha256}"$`, "m"),
+    );
+    expect(setupSrc).toMatch(
+      new RegExp(`^readonly AGENT_SANDBOX_SHA256="${UPSTREAM_PINS.agentSandboxManifestYaml.sha256}"$`, "m"),
+    );
     expect(setupSrc).not.toMatch(/curl[^|]*\|\s*(?:ba)?sh/);
 
     // bash -n on both shell scripts

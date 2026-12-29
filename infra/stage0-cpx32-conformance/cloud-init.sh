@@ -13,9 +13,10 @@ case "$-" in
     exit 78
     ;;
 esac
+export LC_ALL=C
 umask 077
 
-unset SSLKEYLOGFILE CURL_CA_BUNDLE SSL_CERT_FILE SSL_CERT_DIR CURL_HOME HOSTALIASES LOCALDOMAIN RES_OPTIONS
+unset SSLKEYLOGFILE CURL_CA_BUNDLE SSL_CERT_FILE SSL_CERT_DIR CURL_HOME HOSTALIASES LOCALDOMAIN RES_OPTIONS TAR_OPTIONS
 unset HTTP_PROXY HTTPS_PROXY ALL_PROXY NO_PROXY http_proxy https_proxy all_proxy no_proxy
 
 BS_URL='${betterstack_ingest_url}'
@@ -28,6 +29,7 @@ readonly REPO_URL="https://github.com/jikig-ai/soleur.git"
 readonly WORK_ROOT="/var/lib/soleur-stage0"
 readonly REPO_DIR="$${WORK_ROOT}/repo"
 readonly REPORT_FILE="$${WORK_ROOT}/report.json"
+readonly REPORT_SHA_FILE="$${WORK_ROOT}/report.sha256"
 
 if [ "$${BS_URL}" != "$${BS_URL_PINNED}" ] || [[ ! "$${HOST_LABEL}" =~ ^soleur-stage0-cpx32-[0-9]{1,20}$ ]]; then
   echo "stage0-cpx32: refusing — ingest URL or host label violates pinned contract" >&2
@@ -43,13 +45,14 @@ if [[ ! "$${RUN_ID}" =~ ^[0-9]{1,20}$ ]] || [[ ! "$${REPO_SHA}" =~ ^[0-9a-f]{40}
 fi
 
 cleanup() {
-  for _f in /var/lib/cloud/instances/*/user-data* /var/lib/cloud/instances/*/scripts/*; do
+  for _f in /var/lib/cloud/instances/*/user-data* /var/lib/cloud/instances/*/scripts/* /var/lib/cloud/instances/*/obj.pkl /var/lib/cloud/instances/*/cloud-config.txt; do
     if [ -f "$${_f}" ]; then
       shred -u "$${_f}" 2>/dev/null || rm -f "$${_f}"
     fi
   done
 }
 trap cleanup EXIT
+cleanup
 
 emit() {
   local stage="$1" level="$2" detail="$3" payload="" http_code=""
@@ -74,7 +77,9 @@ import json, sys
 run_id, stage, host_name, path = sys.argv[1:5]
 with open(path, encoding="utf-8") as fh:
     body = json.load(fh)
-compact = json.dumps(body, separators=(",", ":"), sort_keys=True)
+if not isinstance(body, dict) or body.get("status") != "ok":
+    raise SystemExit(f"checkpoint {stage} status is not ok")
+compact = json.dumps(body, separators=(",", ":"), sort_keys=True, ensure_ascii=False)
 if len(compact) > 15000:
     raise SystemExit(f"checkpoint {stage} exceeds 15000 bytes ({len(compact)})")
 print(json.dumps({
@@ -124,29 +129,44 @@ fi
 
 STAGE_DIR="$${WORK_ROOT}/stages"
 mkdir -p "$${STAGE_DIR}"
-if ! node "$${RUNNER}" \
+EMITTED_STAGES=""
+EMIT_FAILED=0
+exec 3< <(node "$${RUNNER}" \
   --work-dir "$${WORK_ROOT}" \
   --stage-dir "$${STAGE_DIR}" \
   --report-out "$${REPORT_FILE}" \
+  --report-sha-out "$${REPORT_SHA_FILE}" \
+  --stage-events-stdout \
   --run-id "$${RUN_ID}" \
-  --repo-sha "$${REPO_SHA}"; then
+  --repo-sha "$${REPO_SHA}")
+RUNNER_PID=$!
+while IFS=$'\t' read -r _tag _sname _spath <&3; do
+  if [ "$${_tag}" != "STAGE_READY" ] || [ ! -f "$${_spath}" ]; then
+    continue
+  fi
+  if emit_checkpoint_json "$${_sname}" "$${_spath}"; then
+    EMITTED_STAGES="$${EMITTED_STAGES} $${_sname} "
+  else
+    emit checkpoint fatal "status=failed reason=emit_stage_failed_$${_sname}" || true
+    EMIT_FAILED=1
+  fi
+done
+exec 3<&-
+RUNNER_RC=0
+wait "$${RUNNER_PID}" || RUNNER_RC=$?
+if [ "$${RUNNER_RC}" -ne 0 ] || [ "$${EMIT_FAILED}" -ne 0 ]; then
   emit benchmark fatal "status=failed reason=bundled_runner_nonzero" || true
   exit 1
 fi
 
 for _stage_name in baseline arm_a_s2 s5_nftables s6_parity arm_b_k3s summary; do
-  _sf="$${STAGE_DIR}/$${_stage_name}.json"
-  if [ ! -f "$${_sf}" ]; then
+  if [[ "$${EMITTED_STAGES}" != *" $${_stage_name} "* ]]; then
     emit checkpoint fatal "status=failed reason=missing_stage_json_$${_stage_name}" || true
-    exit 1
-  fi
-  if ! emit_checkpoint_json "$${_stage_name}" "$${_sf}"; then
-    emit checkpoint fatal "status=failed reason=emit_stage_failed_$${_stage_name}" || true
     exit 1
   fi
 done
 
-REPORT_SHA256="$(sha256sum "$${REPORT_FILE}" | awk '{print $1}')"
+REPORT_SHA256="$(tr -d '\r\n' < "$${REPORT_SHA_FILE}" 2>/dev/null || true)"
 if [[ ! "$${REPORT_SHA256}" =~ ^[0-9a-f]{64}$ ]]; then
   emit complete fatal "status=failed reason=report_sha256_invalid" || true
   exit 1

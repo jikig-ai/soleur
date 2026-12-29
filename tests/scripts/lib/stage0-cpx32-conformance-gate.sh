@@ -61,16 +61,36 @@ usd = doc.get("worst_case_vat_incl_usd")
 if not isinstance(usd, (int, float)) or isinstance(usd, bool) or not math.isfinite(usd) or usd <= 0 or usd > 5.00:
     errors.append("spend_exceeds_5_usd_cap")
 
+run_id = doc.get("run_id")
+if not isinstance(run_id, str) or not re.fullmatch(r"[0-9]{1,20}", run_id):
+    errors.append("invalid_run_id")
+
 sha = doc.get("repo_commit_sha")
-if not isinstance(sha, str) or not re.match(r"^[0-9a-f]{40}$", sha):
+if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha):
     errors.append("invalid_repo_commit_sha")
 
 rsha = doc.get("report_sha256")
-if not isinstance(rsha, str) or not re.match(r"^[0-9a-f]{64}$", rsha):
+if not isinstance(rsha, str) or not re.fullmatch(r"[0-9a-f]{64}", rsha):
     errors.append("invalid_report_sha256")
+
+if doc.get("report_sha256_verified") is not True:
+    errors.append("report_sha256_not_verified")
 
 if doc.get("pre_k3s_ordering_verified") is not True:
     errors.append("pre_k3s_ordering_not_verified")
+
+summary = doc.get("summary")
+if not isinstance(summary, dict):
+    errors.append("missing_summary_object")
+else:
+    ev = summary.get("evaluation")
+    if not isinstance(ev, dict):
+        errors.append("missing_summary_evaluation")
+    else:
+        if ev.get("overallPassed") is not True:
+            errors.append("summary_evaluation_not_passed")
+        if ev.get("selectedArm") not in ("arm_a_bespoke_runsc", "arm_b_k3s_agent_sandbox_gvisor"):
+            errors.append("summary_invalid_selected_arm")
 
 stages = doc.get("stages")
 if not isinstance(stages, dict):

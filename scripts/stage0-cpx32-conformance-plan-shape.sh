@@ -47,21 +47,39 @@ if missing:
     print(f"HOLD reason=missing_required_files files={','.join(missing)}", file=sys.stderr)
     sys.exit(1)
 
-tf_text = "\n".join((root / f).read_text(encoding="utf-8") for f in ["main.tf", "conformance.tf", "variables.tf", "outputs.tf"])
+tf_json_files = sorted(p.name for p in root.glob("*.tf.json"))
+if tf_json_files:
+    print(f"HOLD reason=tf_json_forbidden files={','.join(tf_json_files)}", file=sys.stderr)
+    sys.exit(1)
+
+expected_tf_files = {"main.tf", "conformance.tf", "variables.tf", "outputs.tf"}
+actual_tf_files = {p.name for p in root.glob("*.tf")}
+if actual_tf_files != expected_tf_files:
+    print(f"HOLD reason=tf_file_set_mismatch files={','.join(sorted(actual_tf_files))}", file=sys.stderr)
+    sys.exit(1)
+
+def strip_hcl_comments(text):
+    out = []
+    for ln in text.splitlines():
+        out.append(re.sub(r'(?:#|//).*$', '', ln))
+    return "\n".join(out)
+
+tf_raw = "\n".join((root / f).read_text(encoding="utf-8") for f in sorted(expected_tf_files))
+tf_text = strip_hcl_comments(tf_raw)
 ci_text = (root / "cloud-init.sh").read_text(encoding="utf-8")
 
 errors = []
-if not re.search(r'bucket\s*=\s*"soleur-terraform-state"', tf_text):
+if not re.search(r'^\s*bucket\s*=\s*"soleur-terraform-state"', tf_text, re.M):
     errors.append("missing_r2_bucket")
-if not re.search(r'key\s*=\s*"stage0-cpx32-conformance/terraform\.tfstate"', tf_text):
+if not re.search(r'^\s*key\s*=\s*"stage0-cpx32-conformance/terraform\.tfstate"', tf_text, re.M):
     errors.append("missing_r2_key")
-if not re.search(r'conformance_prefix\s*=\s*"soleur-stage0-cpx32-"', tf_text):
+if not re.search(r'^\s*conformance_prefix\s*=\s*"soleur-stage0-cpx32-"', tf_text, re.M):
     errors.append("missing_conformance_prefix")
-if not re.search(r'nte_cap_usd\s*=\s*5\.00', tf_text):
+if not re.search(r'^\s*nte_cap_usd\s*=\s*5\.00\b', tf_text, re.M):
     errors.append("missing_nte_cap_usd")
-if not re.search(r'max_hours_cap\s*=\s*4', tf_text):
+if not re.search(r'^\s*max_hours_cap\s*=\s*4\b', tf_text, re.M):
     errors.append("missing_max_hours_cap")
-if not re.search(r'image\s*=\s*"ubuntu-26\.04"', tf_text):
+if not re.search(r'^\s*image\s*=\s*"ubuntu-26\.04"', tf_text, re.M):
     errors.append("missing_ubuntu_26_04_pin")
 
 managed_found = set(re.findall(r'^\s*resource\s+"([^"]+)"\s+"([^"]+)"', tf_text, re.M))
@@ -175,6 +193,13 @@ if isinstance(cfg, dict):
             rtype = res.get("type")
             if raddr not in CLOSED_CONFIG or CLOSED_CONFIG[raddr] != (rmode, rtype):
                 errors.append(f"unlisted configuration resource: {raddr} ({rmode}/{rtype})")
+            if res.get("provisioners"):
+                errors.append(f"configuration resource {raddr} declares forbidden provisioners")
+            if raddr == "hcloud_server.conformance" and isinstance(res.get("expressions"), dict):
+                fw_expr = res["expressions"].get("firewall_ids")
+                refs = fw_expr.get("references") if isinstance(fw_expr, dict) else None
+                if not isinstance(refs, list) or "hcloud_firewall.conformance.id" not in refs:
+                    errors.append("configuration: hcloud_server.conformance must reference hcloud_firewall.conformance.id")
 
 def is_nonempty_unknown(val):
     if val is True:
@@ -262,10 +287,20 @@ if mode == "create":
                 errors.append("apply: server network block forbidden (must stay off prod private net)")
             if after.get("placement_group_id") not in (None, 0) or is_nonempty_unknown(after_unknown.get("placement_group_id")):
                 errors.append("apply: server placement_group_id forbidden")
+            if after.get("delete_protection") is True or is_nonempty_unknown(after_unknown.get("delete_protection")):
+                errors.append("apply: server delete_protection must be false/unset on disposable host")
             pnet = after.get("public_net")
-            if isinstance(pnet, list) and pnet:
+            if not isinstance(pnet, list) or len(pnet) != 1 or not isinstance(pnet[0], dict) or is_nonempty_unknown(after_unknown.get("public_net")):
+                errors.append("apply: server must declare exactly one known public_net block")
+            else:
                 if pnet[0].get("ipv6_enabled") is not False:
                     errors.append("apply: server ipv6_enabled must be false")
+                if pnet[0].get("ipv4") is not None or pnet[0].get("ipv6") is not None:
+                    errors.append("apply: server must not attach managed primary_ip ipv4/ipv6")
+            fw_unknown = is_nonempty_unknown(after_unknown.get("firewall_ids"))
+            fw_ids = after.get("firewall_ids")
+            if not fw_unknown:
+                errors.append(f"apply: server firewall_ids must reference planned hcloud_firewall.conformance.id (got {fw_ids!r})")
 
     for req in ("hcloud_ssh_key.conformance", "hcloud_firewall.conformance", "hcloud_server.conformance"):
         if req not in by_addr:
@@ -279,8 +314,8 @@ elif mode == "destroy":
             before = change.get("before") if isinstance(change.get("before"), dict) else {}
             if addr.startswith("hcloud_"):
                 bname = before.get("name")
-                if bname is not None and (not isinstance(bname, str) or not bname.startswith(PREFIX)):
-                    errors.append(f"destroy: {addr} before.name {bname!r} lacks prefix {PREFIX!r}")
+                if not isinstance(bname, str) or not bname.startswith(PREFIX):
+                    errors.append(f"destroy: {addr} before.name {bname!r} missing or lacks prefix {PREFIX!r}")
                 if before.get("delete_protection") is True:
                     errors.append(f"destroy: {addr} carries delete_protection=true")
 

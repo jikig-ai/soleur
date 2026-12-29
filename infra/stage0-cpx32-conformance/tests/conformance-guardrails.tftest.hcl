@@ -36,8 +36,8 @@ run "default_plan_within_5_usd_nte_and_pinned" {
   }
 
   assert {
-    condition     = alltrue([for r in hcloud_firewall.conformance.rule : r.direction == "out"])
-    error_message = "Conformance firewall must carry outbound rules only (deny-all inbound)."
+    condition     = length(hcloud_firewall.conformance.rule) > 0 && alltrue([for r in hcloud_firewall.conformance.rule : r.direction == "out"])
+    error_message = "Conformance firewall must carry non-empty outbound rules only (deny-all inbound)."
   }
 }
 
@@ -152,5 +152,32 @@ run "reject_unsafe_betterstack_token_chars" {
 
   expect_failures = [
     var.betterstack_logs_token,
+  ]
+}
+
+run "reject_fractional_max_hours" {
+  command = plan
+
+  variables {
+    max_hours = 1.5
+  }
+
+  expect_failures = [
+    var.max_hours,
+  ]
+}
+
+run "reject_non_x86_architecture" {
+  command = plan
+
+  override_data {
+    target = data.hcloud_server_type.conformance
+    values = {
+      architecture = "arm"
+    }
+  }
+
+  expect_failures = [
+    hcloud_server.conformance,
   ]
 }

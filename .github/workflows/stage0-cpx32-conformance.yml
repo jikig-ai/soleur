@@ -211,8 +211,12 @@ jobs:
         run: |
           set -euo pipefail
           case "$-" in *x*) exit 78 ;; esac
-          SERVERS_JSON="$(curl --disable --noproxy '*' --proto =https -fsS -K - "https://api.hetzner.cloud/v1/servers?per_page=50" < <(printf 'header = "Authorization: Bearer %s"\n' "${HCLOUD_TOKEN}"))"
-          TYPES_JSON="$(curl --disable --noproxy '*' --proto =https -fsS -K - "https://api.hetzner.cloud/v1/server_types?name=cpx32" < <(printf 'header = "Authorization: Bearer %s"\n' "${HCLOUD_TOKEN}"))"
+          if [[ ! "${HCLOUD_TOKEN:-}" =~ ^[A-Za-z0-9._~+/=-]+$ ]]; then
+            echo "::error::stage0-cpx32-conformance: HCLOUD_TOKEN missing or contains invalid characters"
+            exit 1
+          fi
+          SERVERS_JSON="$(curl --disable --noproxy '*' --proto =https --proto-redir =https --max-time 30 -fsS -K - "https://api.hetzner.cloud/v1/servers?per_page=50" < <(printf 'header = "Authorization: Bearer %s"\n' "${HCLOUD_TOKEN}"))"
+          TYPES_JSON="$(curl --disable --noproxy '*' --proto =https --proto-redir =https --max-time 30 -fsS -K - "https://api.hetzner.cloud/v1/server_types?name=cpx32" < <(printf 'header = "Authorization: Bearer %s"\n' "${HCLOUD_TOKEN}"))"
           python3 - "$SERVERS_JSON" "$TYPES_JSON" <<'PY'
           import json, sys
           servers = json.loads(sys.argv[1]).get("servers") or []
@@ -247,12 +251,17 @@ jobs:
           PLAN_JSON="${RUNNER_TEMP}/stage0-apply.json"
           trap 'shred -u "${PLAN_BIN}" "${PLAN_JSON}" 2>/dev/null || rm -f "${PLAN_BIN}" "${PLAN_JSON}"' EXIT
           BS_TOKEN="$(doppler secrets get BETTERSTACK_LOGS_TOKEN --project soleur --config prd_terraform --plain)"
-          if [[ -z "${BS_TOKEN}" ]]; then
-            echo "::error::BETTERSTACK_LOGS_TOKEN empty in soleur/prd_terraform"
+          if [[ -z "${BS_TOKEN}" || ! "${BS_TOKEN}" =~ ^[A-Za-z0-9._~+/=-]+$ ]]; then
+            echo "::error::BETTERSTACK_LOGS_TOKEN empty or invalid in soleur/prd_terraform"
             exit 1
           fi
-          export TF_VAR_hcloud_token="${HCLOUD_TOKEN}"
-          export TF_VAR_betterstack_logs_token="${BS_TOKEN}"
+          printf '::add-mask::%s\n' "${BS_TOKEN}"
+          if [[ ! "${HCLOUD_TOKEN:-}" =~ ^[A-Za-z0-9._~+/=-]+$ ]]; then
+            echo "::error::HCLOUD_TOKEN empty or invalid"
+            exit 1
+          fi
+          export TF_VAR_hcloud_token="${HCLOUD_TOKEN:?}"
+          export TF_VAR_betterstack_logs_token="${BS_TOKEN:?}"
           terraform plan -input=false \
             -var="conformance_run_id=${RUN_ID}" \
             -var="repo_commit_sha=${REPO_SHA}" \
@@ -275,8 +284,12 @@ jobs:
           WORST_CASE_USD: ${{ steps.validate.outputs.worst_case_vat_incl_usd }}
         run: |
           set -euo pipefail
+          if [[ ! "${RUN_ID}" =~ ^[0-9]{1,20}$ || ! "${REPO_SHA}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::stage0-cpx32-conformance: invalid RUN_ID or REPO_SHA before ClickHouse query"
+            exit 1
+          fi
           HOST_LABEL="${CONFORMANCE_PREFIX}${RUN_ID}"
-          SQL="SELECT JSONExtractString(raw, 'message') AS msg FROM remote(\$BS_TABLE) WHERE dt >= now() - INTERVAL 120 MINUTE AND JSONExtractString(raw, 'host_name') = '${HOST_LABEL}' AND JSONExtractString(raw, 'message') LIKE 'SOLEUR_STAGE0_CPX32 run_id=${RUN_ID} %' ORDER BY dt DESC LIMIT 200 FORMAT JSONEachRow"
+          SQL="SELECT JSONExtractString(raw, 'message') AS msg FROM (SELECT dt, raw FROM remote(\$BS_TABLE) WHERE dt >= now() - INTERVAL 120 MINUTE AND JSONExtractString(raw, 'host_name') = '${HOST_LABEL}' AND JSONExtractString(raw, 'message') LIKE 'SOLEUR_STAGE0_CPX32 run_id=${RUN_ID} %' UNION ALL SELECT dt, raw FROM s3Cluster(primary, \$BS_TABLE_S3) WHERE _row_type = 1 AND dt >= now() - INTERVAL 120 MINUTE AND JSONExtractString(raw, 'host_name') = '${HOST_LABEL}' AND JSONExtractString(raw, 'message') LIKE 'SOLEUR_STAGE0_CPX32 run_id=${RUN_ID} %') ORDER BY dt DESC LIMIT 200 FORMAT JSONEachRow"
           DEADLINE=$(( $(date +%s) + 4500 ))
           CONSEC_ERR=0
           OUT_FILE="${RUNNER_TEMP}/stage0-poll.out"
@@ -303,22 +316,34 @@ jobs:
             fi
             CONSEC_ERR=0
             SCAN_RC=0
-            COMPLETE_LINE="$(python3 - "${OUT_FILE}" <<'PY'
-          import json, sys
-          lines = [l.strip() for l in open(sys.argv[1], encoding="utf-8") if l.strip()]
+            COMPLETE_LINE="$(python3 - "${OUT_FILE}" "${RUN_ID}" "${REPO_SHA}" <<'PY'
+          import json, re, sys
+          out_path, run_id, repo_sha = sys.argv[1:4]
+          lines = [l.strip() for l in open(out_path, encoding="utf-8") if l.strip()]
           msgs = []
           for l in lines:
               obj = json.loads(l)
               if isinstance(obj, dict) and isinstance(obj.get("msg"), str):
                   msgs.append(obj["msg"])
+          fail_re = re.compile(rf'^SOLEUR_STAGE0_CPX32 run_id={re.escape(run_id)} stage=[a-z0-9_]+ status=failed\b')
           for m in msgs:
-              if "stage=complete status=ok" in m:
-                  print(m)
-                  sys.exit(0)
-          for m in msgs:
-              if "status=failed" in m:
+              if fail_re.match(m):
                   print(m, file=sys.stderr)
                   sys.exit(2)
+          complete_re = re.compile(rf'^SOLEUR_STAGE0_CPX32 run_id={re.escape(run_id)} stage=complete status=ok repo_sha={re.escape(repo_sha)} report_sha256=([0-9a-f]{{64}})$')
+          stage_re = re.compile(rf'^SOLEUR_STAGE0_CPX32 run_id={re.escape(run_id)} stage=([a-z0-9_]+) status=ok json=(\{{.*\}})$')
+          complete_msg = None
+          seen_stages = set()
+          for m in msgs:
+              if complete_msg is None and complete_re.fullmatch(m):
+                  complete_msg = m
+              sm = stage_re.fullmatch(m)
+              if sm:
+                  seen_stages.add(sm.group(1))
+          required_stages = {"baseline", "arm_a_s2", "s5_nftables", "s6_parity", "arm_b_k3s", "summary"}
+          if complete_msg is not None and required_stages.issubset(seen_stages):
+              print(complete_msg)
+              sys.exit(0)
           sys.exit(3)
           PY
             )" || SCAN_RC=$?
@@ -334,38 +359,56 @@ jobs:
             sleep 30
           done
           if [[ -z "${COMPLETE_LINE}" ]]; then
-            echo "::error::stage0-cpx32-conformance: completion marker not observed within 75 minutes"
+            echo "::error::stage0-cpx32-conformance: completion marker + all 6 stages not observed within 75 minutes"
             exit 1
           fi
           python3 - "${OUT_FILE}" "${COMPLETE_LINE}" "${EVIDENCE_FILE}" "${RUN_ID}" "${REPO_SHA}" "${MAX_HOURS}" "${WORST_CASE_USD}" >> "$GITHUB_OUTPUT" <<'PY'
-          import json, re, sys
+          import hashlib, json, re, sys
           out_path, complete_line, ev_path, run_id, repo_sha, max_hours, worst_usd = sys.argv[1:8]
-          m_sha = re.search(r'report_sha256=([0-9a-f]{64})', complete_line)
+          complete_re = re.compile(rf'^SOLEUR_STAGE0_CPX32 run_id={re.escape(run_id)} stage=complete status=ok repo_sha={re.escape(repo_sha)} report_sha256=([0-9a-f]{{64}})$')
+          m_sha = complete_re.fullmatch(complete_line)
           if not m_sha:
-              raise SystemExit("missing valid report_sha256 in complete marker")
+              raise SystemExit("invalid anchored complete marker")
           report_sha256 = m_sha.group(1)
+          stage_re = re.compile(rf'^SOLEUR_STAGE0_CPX32 run_id={re.escape(run_id)} stage=([a-z0-9_]+) status=ok json=(\{{.*\}})$')
           stages = {}
           for raw_line in open(out_path, encoding="utf-8"):
               raw_line = raw_line.strip()
               if not raw_line:
                   continue
               msg = json.loads(raw_line).get("msg", "")
-              m = re.match(r'^SOLEUR_STAGE0_CPX32 run_id=[0-9]+ stage=([a-z0-9_]+) status=ok json=(\{.*\})$', msg)
-              if m and m.group(1) not in stages:
-                  stages[m.group(1)] = json.loads(m.group(2))
+              m = stage_re.fullmatch(msg)
+              if not m:
+                  continue
+              sname = m.group(1)
+              parsed = json.loads(m.group(2))
+              if sname in stages and stages[sname] != parsed:
+                  raise SystemExit(f"conflicting duplicate checkpoint for stage {sname}")
+              stages[sname] = parsed
+          required = ("baseline", "arm_a_s2", "s5_nftables", "s6_parity", "arm_b_k3s", "summary")
+          missing = [k for k in required if k not in stages]
+          if missing:
+              raise SystemExit(f"missing required stage checkpoints: {missing}")
+          canonical_map = {k: stages[k] for k in required}
+          recomputed = hashlib.sha256(
+              json.dumps(canonical_map, separators=(",", ":"), sort_keys=True, ensure_ascii=False).encode("utf-8")
+          ).hexdigest()
+          if recomputed != report_sha256:
+              raise SystemExit(f"report_sha256 mismatch: marker={report_sha256} recomputed={recomputed}")
           doc = {
               "schema": "soleur.stage0_cpx32_evidence.v1",
               "run_id": run_id,
               "repo_commit_sha": repo_sha,
               "report_sha256": report_sha256,
+              "report_sha256_verified": True,
               "server_type": "cpx32",
               "location": "hel1",
               "image": "ubuntu-26.04",
               "max_hours": int(max_hours),
               "worst_case_vat_incl_usd": float(worst_usd),
-              "pre_k3s_ordering_verified": bool(stages.get("summary", {}).get("pre_k3s_ordering_verified", False)),
-              "stages": {k: stages[k] for k in ("baseline", "arm_a_s2", "s5_nftables", "s6_parity", "arm_b_k3s") if k in stages},
-              "summary": stages.get("summary", {}),
+              "pre_k3s_ordering_verified": bool(stages["summary"].get("pre_k3s_ordering_verified", False)),
+              "stages": {k: stages[k] for k in ("baseline", "arm_a_s2", "s5_nftables", "s6_parity", "arm_b_k3s")},
+              "summary": stages["summary"],
           }
           with open(ev_path, "w", encoding="utf-8") as fh:
               json.dump(doc, fh, indent=2, sort_keys=True)
@@ -421,7 +464,7 @@ jobs:
           PLAN_BIN="${RUNNER_TEMP}/stage0-destroy.tfplan"
           PLAN_JSON="${RUNNER_TEMP}/stage0-destroy.json"
           trap 'shred -u "${PLAN_BIN}" "${PLAN_JSON}" 2>/dev/null || rm -f "${PLAN_BIN}" "${PLAN_JSON}"' EXIT
-          export TF_VAR_hcloud_token="${HCLOUD_TOKEN}"
+          export TF_VAR_hcloud_token="${HCLOUD_TOKEN:?}"
           terraform init -input=false -lockfile=readonly
           terraform plan -destroy -input=false \
             -var="conformance_run_id=${RUN_ID}" \
@@ -440,6 +483,10 @@ jobs:
         run: |
           set -euo pipefail
           case "$-" in *x*) exit 78 ;; esac
+          if [[ ! "${HCLOUD_TOKEN:-}" =~ ^[A-Za-z0-9._~+/=-]+$ ]]; then
+            echo "::error::stage0-cpx32-conformance: HCLOUD_TOKEN missing or invalid"
+            exit 1
+          fi
           python3 - "${CONFORMANCE_PREFIX}" <<'PY'
           import json, os, subprocess, sys
           prefix = sys.argv[1]
@@ -459,7 +506,7 @@ jobs:
                   sep = "&" if "?" in base_url else "?"
                   url = f"{base_url}{sep}page={page}"
                   proc = subprocess.run(
-                      ["curl", "--disable", "--noproxy", "*", "--proto", "=https", "-fsS", "-K", "-", url],
+                      ["curl", "--disable", "--noproxy", "*", "--proto", "=https", "--proto-redir", "=https", "--max-time", "30", "-fsS", "-K", "-", url],
                       input=f'header = "Authorization: Bearer {token}"\n',
                       capture_output=True,
                       text=True,
@@ -476,7 +523,10 @@ jobs:
                   next_page = meta.get("next_page")
                   if not next_page:
                       break
-                  page = int(next_page)
+                  next_page_int = int(next_page)
+                  if next_page_int <= page or page >= 100:
+                      raise SystemExit(f"::error::Hetzner pagination guard tripped on {key}: page={page} next_page={next_page_int}")
+                  page = next_page_int
           if survivors:
               print(f"::error::stage0-cpx32-conformance teardown left surviving resources: {survivors}", file=sys.stderr)
               sys.exit(1)
@@ -567,7 +617,7 @@ jobs:
           PLAN_BIN="${RUNNER_TEMP}/stage0-recovery-destroy.tfplan"
           PLAN_JSON="${RUNNER_TEMP}/stage0-recovery-destroy.json"
           trap 'shred -u "${PLAN_BIN}" "${PLAN_JSON}" 2>/dev/null || rm -f "${PLAN_BIN}" "${PLAN_JSON}"' EXIT
-          export TF_VAR_hcloud_token="${HCLOUD_TOKEN}"
+          export TF_VAR_hcloud_token="${HCLOUD_TOKEN:?}"
           terraform init -input=false -lockfile=readonly
           terraform plan -destroy -input=false \
             -var="conformance_run_id=${RUN_ID}" \
@@ -585,6 +635,10 @@ jobs:
         run: |
           set -euo pipefail
           case "$-" in *x*) exit 78 ;; esac
+          if [[ ! "${HCLOUD_TOKEN:-}" =~ ^[A-Za-z0-9._~+/=-]+$ ]]; then
+            echo "::error::stage0-cpx32-conformance: HCLOUD_TOKEN missing or invalid"
+            exit 1
+          fi
           python3 - "${CONFORMANCE_PREFIX}" <<'PY'
           import json, os, subprocess, sys
           prefix = sys.argv[1]
@@ -604,7 +658,7 @@ jobs:
                   sep = "&" if "?" in base_url else "?"
                   url = f"{base_url}{sep}page={page}"
                   proc = subprocess.run(
-                      ["curl", "--disable", "--noproxy", "*", "--proto", "=https", "-fsS", "-K", "-", url],
+                      ["curl", "--disable", "--noproxy", "*", "--proto", "=https", "--proto-redir", "=https", "--max-time", "30", "-fsS", "-K", "-", url],
                       input=f'header = "Authorization: Bearer {token}"\n',
                       capture_output=True,
                       text=True,
@@ -621,7 +675,10 @@ jobs:
                   next_page = meta.get("next_page")
                   if not next_page:
                       break
-                  page = int(next_page)
+                  next_page_int = int(next_page)
+                  if next_page_int <= page or page >= 100:
+                      raise SystemExit(f"::error::Hetzner pagination guard tripped on {key}: page={page} next_page={next_page_int}")
+                  page = next_page_int
           if survivors:
               print(f"::error::stage0-cpx32-conformance recovery left surviving resources: {survivors}", file=sys.stderr)
               sys.exit(1)

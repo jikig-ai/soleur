@@ -6569,6 +6569,7 @@ AFFECTED_TESTS_SCRIPTS_STAGE0_CPX32_CONFORMANCE_PLAN_SHAPE_PATHS=(
 AFFECTED_TESTS_SCRIPTS_STAGE0_CPX32_CONFORMANCE_WORKFLOW_PATHS=(
   ".github/workflows/stage0-cpx32-conformance.yml"
   "scripts/stage0-cpx32-conformance-plan-shape.sh"
+  "tests/scripts/lib/stage0-cpx32-conformance-gate.sh"
   "infra/stage0-cpx32-conformance/"
   "tests/scripts/test-stage0-cpx32-conformance-workflow.sh"
   "scripts/lib/test-affected-paths.sh"

@@ -106,8 +106,7 @@ export const S6ParityMetricsSchema = z.strictObject({
   lingeringResources: z.number().int().min(0),
 });
 
-export const S0ArmMetricsSchema = z.strictObject({
-  arm: z.enum(["arm_a_bespoke_runsc", "arm_b_k3s_agent_sandbox_gvisor"]),
+const S0ArmMetricsBaseShape = {
   bringupSeconds: z.number().finite().min(0),
   coldStartP95Ms: z.number().finite().positive(),
   coldStartMaxMs: z.number().finite().positive(),
@@ -128,6 +127,16 @@ export const S0ArmMetricsSchema = z.strictObject({
   luksCompatible: z.boolean(),
   monthlyComputeEur: z.number().finite().positive(),
   estimatedOpsHoursPerMonth: z.number().finite().min(0),
+};
+
+export const S0ArmAMetricsSchema = z.strictObject({
+  arm: z.literal("arm_a_bespoke_runsc"),
+  ...S0ArmMetricsBaseShape,
+});
+
+export const S0ArmBMetricsSchema = z.strictObject({
+  arm: z.literal("arm_b_k3s_agent_sandbox_gvisor"),
+  ...S0ArmMetricsBaseShape,
 });
 
 export const BundledConformanceReportSchema = z.strictObject({
@@ -138,12 +147,14 @@ export const BundledConformanceReportSchema = z.strictObject({
   s2PhaseB: S2PhaseBMetricsSchema,
   s5Nftables: S5NftablesMetricsSchema,
   s6Parity: S6ParityMetricsSchema,
-  s0ArmA: S0ArmMetricsSchema,
-  s0ArmB: S0ArmMetricsSchema,
+  s0ArmA: S0ArmAMetricsSchema,
+  s0ArmB: S0ArmBMetricsSchema,
 });
 
 export type BundledConformanceReport = z.infer<typeof BundledConformanceReportSchema>;
-export type S0ArmMetrics = z.infer<typeof S0ArmMetricsSchema>;
+export type S0ArmMetrics =
+  | z.infer<typeof S0ArmAMetricsSchema>
+  | z.infer<typeof S0ArmBMetricsSchema>;
 
 export interface GateResult {
   readonly id: string;
@@ -318,6 +329,14 @@ export function evaluateBundledConformanceReport(raw: unknown): BundledEvaluatio
   if (!s2.oom256mCleanKill) r27.push("oom_256m_not_clean");
   if (!s2.bindsToKillAllZeroSurvivingPids) r27.push("binds_to_kill_all_failed");
   if (s2.s0OcOomEvents > 0 || s2.s0OcSwapBytes > 0) r27.push("s0_oc_sizing_oom_or_swap");
+  if (s2.s0OcPeakRssMiB < S2_7_THRESHOLDS.s0OcPeakRssMiB) {
+    r27.push(`s0_oc_peak_below_envelope=${s2.s0OcPeakRssMiB}<${S2_7_THRESHOLDS.s0OcPeakRssMiB}`);
+  }
+  if (s2.s0OcSteadyRssMiB < S2_7_THRESHOLDS.s0OcSteadyRssMiB) {
+    r27.push(
+      `s0_oc_steady_below_envelope=${s2.s0OcSteadyRssMiB}<${S2_7_THRESHOLDS.s0OcSteadyRssMiB}`,
+    );
+  }
   if (1024 - s2.s0OcPeakRssMiB < S2_7_THRESHOLDS.s0OcMinHeadroomMiB) {
     r27.push("s0_oc_headroom_below_500MiB");
   }

@@ -62,12 +62,19 @@ else
 fi
 
 # 2. Structural isolation invariants (zero prod network/volume/placement/firewall-attachment/doppler/cloudflare/SSH)
+cases=$((cases + 1))
+if [[ -z "$(find "$DIR" -maxdepth 1 -name '*.tf.json' -print)" ]]; then
+  pass "Zero *.tf.json files in conformance root"
+else
+  fail "Forbidden *.tf.json file found in conformance root"
+fi
 check_absent_re "Zero forbidden prod network/volume/placement/firewall-attachment/doppler/cloudflare resources or data" \
   '^[[:space:]]*(resource|data)[[:space:]]+"(hcloud_server_network|hcloud_network|hcloud_network_subnet|hcloud_placement_group|hcloud_firewall_attachment|hcloud_volume|hcloud_volume_attachment|hcloud_primary_ip|doppler_|cloudflare_)' "$DIR"/*.tf
 check_absent_re "Zero doppler or cloudflare provider blocks" '^[[:space:]]*provider[[:space:]]+"(doppler|cloudflare)"' "$DIR"/*.tf
 check_absent_re "Zero inline network or placement_group_id or firewall apply_to blocks" '^[[:space:]]*(network[[:space:]]*\{|placement_group_id[[:space:]]*=|apply_to[[:space:]]*\{)' "$DIR"/*.tf
 check_absent_re "Zero provisioner blocks (zero SSH / remote-exec / local-exec)" '^[[:space:]]*provisioner[[:space:]]+"' "$DIR"/*.tf
 check_absent_re "Zero inbound firewall rules" '^[[:space:]]*direction[[:space:]]*=[[:space:]]*"in"' "$DIR"/*.tf
+check_absent_re "outputs.tf exports zero tokens, private keys, or secrets" 'token|private_key|secret' "$DIR/outputs.tf"
 check_absent_re "Zero production host/network/volume references" 'soleur-web-spread|soleur-web-platform([^a-z0-9-]|$)|soleur-web-2|soleur-private|10\.0\.1\.|workspaces_luks' "$DIR"/*.tf "$DIR"/cloud-init.sh
 
 # 3. Hardware parity, prefix, & hard budget cap invariants
@@ -76,7 +83,7 @@ check_re "NTE cap pinned to 5.00 USD" '^[[:space:]]*nte_cap_usd[[:space:]]*=[[:s
 check_re "max_hours_cap pinned to 4" '^[[:space:]]*max_hours_cap[[:space:]]*=[[:space:]]*4' "$DIR/main.tf"
 check_re "server image pinned to ubuntu-26.04" '^[[:space:]]*image[[:space:]]*=[[:space:]]*"ubuntu-26\.04"' "$DIR/conformance.tf"
 check_re "ipv6_enabled disabled on disposable host" '^[[:space:]]*ipv6_enabled[[:space:]]*=[[:space:]]*false' "$DIR/conformance.tf"
-check_re "Better Stack URL pinned to shared source 2457081" 'https://s2457081\.eu-fsn-3\.betterstackdata\.com/' "$DIR/variables.tf"
+check_re "Better Stack URL default pinned to shared source 2457081" '^[[:space:]]*default[[:space:]]*=[[:space:]]*"https://s2457081\.eu-fsn-3\.betterstackdata\.com/"' "$DIR/variables.tf"
 
 # 4. Exact hetznercloud/hcloud lockfile parity with apps/web-platform/infra/.terraform.lock.hcl
 cases=$((cases + 1))
@@ -110,11 +117,14 @@ else
   fail "cloud-init.sh size (${CLOUD_INIT_BYTES} bytes) outside (0, 8192)"
 fi
 
-check_re "cloud-init.sh carries xtrace-refusal preamble (exit 78)" 'exit 78' "$DIR/cloud-init.sh"
-check_re "cloud-init.sh passes Better Stack token via curl -K - stdin" '[[:space:]]-K -' "$DIR/cloud-init.sh"
-check_re "cloud-init.sh shreds cloud-init user-data/scripts on exit" 'shred -u' "$DIR/cloud-init.sh"
+check_re "cloud-init.sh inspects shell flags for xtrace" '^case "\$-" in$' "$DIR/cloud-init.sh"
+check_re "cloud-init.sh carries statement-anchored xtrace-refusal exit 78" '^[[:space:]]*exit 78$' "$DIR/cloud-init.sh"
+check_re "cloud-init.sh pins BS_URL_PINNED to source 2457081" '^readonly BS_URL_PINNED="https://s2457081\.eu-fsn-3\.betterstackdata\.com/"$' "$DIR/cloud-init.sh"
+check_re "cloud-init.sh passes Better Stack token via curl -K - stdin" '^[[:space:]]*-K -([[:space:]]|\\|$)' "$DIR/cloud-init.sh"
+check_re "cloud-init.sh shreds cloud-init user-data/scripts/obj.pkl on exit" '^[[:space:]]*shred -u ' "$DIR/cloud-init.sh"
 check_re "cloud-init.sh checks out pinned repo_commit_sha and verifies HEAD" 'git -C "\$\$\{REPO_DIR\}" rev-parse HEAD' "$DIR/cloud-init.sh"
 check_absent_re "cloud-init.sh has zero curl|sh patterns" 'curl[^|]*\|[[:space:]]*(ba)?sh' "$DIR/cloud-init.sh"
+check_absent_re "cloud-init.sh forbids set -x, --verbose, --insecure, and curl -k" 'set[[:space:]]+-[a-zA-Z]*x|--verbose|--insecure|curl[^[:cntrl:]]*[[:space:]]-k([[:space:]]|$)' "$DIR/cloud-init.sh"
 
 cases=$((cases + 1))
 if python3 - "$DIR/cloud-init.sh" <<'PY'
@@ -142,7 +152,7 @@ else
   fail "cloud-init.sh rendered template failed bash -n"
 fi
 
-MIN_CASES=25
+MIN_CASES=30
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf '[FATAL] case count %d below MIN_CASES %d\n' "$cases" "$MIN_CASES" >&2
   exit 1
