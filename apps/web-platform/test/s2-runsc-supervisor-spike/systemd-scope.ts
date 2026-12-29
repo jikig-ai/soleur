@@ -37,19 +37,20 @@ export interface SandboxCgroupCaps {
 }
 
 export interface SliceCgroupCaps {
-  readonly memoryHighBytes: number;
+  /** `null` omits `MemoryHigh` (`infinity` / cgroup v2 `memory.high=max`) per CTO Ruling T5 (amended A1). */
+  readonly memoryHighBytes: number | null;
   readonly memoryMaxBytes: number;
   readonly memorySwapMaxBytes: number;
   readonly tasksMax: number;
 }
 
 /**
- * CTO Rulings T2 & T5 (2026-12-29): Stage-1 co-located 4-vCPU / 8-GiB `cpx32` cgroup defaults.
- * Per-sandbox scopes omit `MemoryHigh` (`null` -> `infinity` / `memory.high=max`, CTO T5) so
- * un-reclaimable gVisor sentry allocations under `MemorySwapMax=0` fail fast via `OOMPolicy=stop`
- * rather than livelocking in `mem_cgroup_handle_over_high()`. Per CPO review, `1024M`/`256` are
- * Stage-1 co-located 8-GiB / enforcement-probe ceilings; Stage-2 dedicated hosts scale via
- * `computeStage2SliceCaps(hostRamBytes)`.
+ * CTO Rulings T2 & T5 (amended Option A1, 2026-12-29): Stage-1 co-located 4-vCPU / 8-GiB `cpx32`
+ * cgroup defaults. Both per-sandbox scopes AND `soleur-sandboxes.slice` omit `MemoryHigh`
+ * (`null` -> `infinity` / `memory.high=max`) so un-reclaimable gVisor sentry allocations under
+ * `MemorySwapMax=0` fail fast via `OOMPolicy=stop` rather than livelocking in
+ * `mem_cgroup_handle_over_high()`, paired with `S2SupervisorDaemon`'s fail-closed
+ * `maxActiveSessions=4` admission cap leaving 1,024 MiB headroom under `MemoryMax=5120M`.
  */
 export const S2_STAGE1_SANDBOX_CGROUP_DEFAULTS: SandboxCgroupCaps = {
   memoryHighBytes: null,
@@ -61,7 +62,7 @@ export const S2_STAGE1_SANDBOX_CGROUP_DEFAULTS: SandboxCgroupCaps = {
 };
 
 export const S2_STAGE1_SLICE_CGROUP_DEFAULTS: SliceCgroupCaps = {
-  memoryHighBytes: 4608 * 1024 * 1024,
+  memoryHighBytes: null,
   memoryMaxBytes: 5120 * 1024 * 1024,
   memorySwapMaxBytes: 0,
   tasksMax: 1024,
@@ -79,11 +80,10 @@ export const S2_FAST_OOM_PROBE_CAPS: SandboxCgroupCaps = {
 export function computeStage2SliceCaps(hostRamBytes: number): SliceCgroupCaps {
   const hostReserve = 2 * 1024 * 1024 * 1024;
   const usable = Math.max(hostRamBytes - hostReserve, 2 * 1024 * 1024 * 1024);
-  const memoryHighBytes = Math.floor((usable * 75) / 100);
   const memoryMaxBytes = Math.floor((usable * 85) / 100);
   const tasksMax = Math.max(1024, Math.floor(usable / (512 * 1024 * 1024)) * 256);
   return {
-    memoryHighBytes,
+    memoryHighBytes: null,
     memoryMaxBytes,
     memorySwapMaxBytes: 0,
     tasksMax,
@@ -107,18 +107,19 @@ export function buildSliceSetPropertyArgs(opts: {
     ...S2_STAGE1_SLICE_CGROUP_DEFAULTS,
     ...(opts.caps ?? {}),
   };
-  return [
+  const args: string[] = [
     ...buildSystemctlBaseArgs(opts.bus),
     "set-property",
     "--runtime",
     opts.slice,
     "MemoryAccounting=yes",
     "TasksAccounting=yes",
-    `MemoryHigh=${caps.memoryHighBytes}`,
+    `MemoryHigh=${caps.memoryHighBytes != null ? String(caps.memoryHighBytes) : "infinity"}`,
     `MemoryMax=${caps.memoryMaxBytes}`,
     `MemorySwapMax=${caps.memorySwapMaxBytes}`,
     `TasksMax=${caps.tasksMax}`,
   ];
+  return args;
 }
 
 /**
@@ -152,7 +153,7 @@ export function buildTransientScopeArgs(opts: {
     `--property=OOMPolicy=${caps.oomPolicy}`,
     `--property=CPUWeight=${caps.cpuWeight}`,
   ];
-  if (caps.memoryHighBytes !== null) {
+  if (caps.memoryHighBytes != null) {
     args.push(`--property=MemoryHigh=${caps.memoryHighBytes}`);
   }
   if (opts.bindsToService) {
@@ -198,6 +199,20 @@ export function parseCgroupEventsMap(content: string): Record<string, number> {
   return map;
 }
 
+function extractExecErrorFields(err: unknown): {
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly exitCode: number;
+} {
+  if (err !== null && typeof err === "object") {
+    const stdout = "stdout" in err && typeof err.stdout === "string" ? err.stdout : "";
+    const stderr = "stderr" in err && typeof err.stderr === "string" ? err.stderr : String(err);
+    const exitCode = "code" in err && typeof err.code === "number" ? err.code : 1;
+    return { stdout, stderr, exitCode };
+  }
+  return { stdout: "", stderr: String(err), exitCode: 1 };
+}
+
 async function runSystemctl(
   args: readonly string[],
   timeoutMs: number = DEFAULT_SYSTEMCTL_TIMEOUT_MS,
@@ -209,12 +224,7 @@ async function runSystemctl(
     });
     return { stdout: res.stdout, stderr: res.stderr, exitCode: 0 };
   } catch (err: unknown) {
-    const e = err as { stdout?: string; stderr?: string; code?: number | string };
-    return {
-      stdout: typeof e.stdout === "string" ? e.stdout : "",
-      stderr: typeof e.stderr === "string" ? e.stderr : String(err),
-      exitCode: typeof e.code === "number" ? e.code : 1,
-    };
+    return extractExecErrorFields(err);
   }
 }
 
@@ -308,6 +318,7 @@ export async function readScopeCgroupReadback(opts: {
   let cgroupMemoryMax: string | null = null;
   let cgroupMemorySwapMax: string | null = null;
   let cgroupMemorySwapCurrent = 0;
+  let swapCurrentParseOk = true;
   let cgroupPidsMax: string | null = null;
   let cgroupPidsPeak: number | null = null;
   let cgroupControllers: string[] = [];
@@ -318,7 +329,13 @@ export async function readScopeCgroupReadback(opts: {
     cgroupMemoryMax = await readTrimmedOrNull(path.posix.join(cgDir, "memory.max"));
     cgroupMemorySwapMax = await readTrimmedOrNull(path.posix.join(cgDir, "memory.swap.max"));
     const swapCurrRaw = await readTrimmedOrNull(path.posix.join(cgDir, "memory.swap.current"));
-    cgroupMemorySwapCurrent = swapCurrRaw ? Number.parseInt(swapCurrRaw, 10) || 0 : 0;
+    if (swapCurrRaw !== null) {
+      if (/^\d+$/.test(swapCurrRaw)) {
+        cgroupMemorySwapCurrent = Number.parseInt(swapCurrRaw, 10);
+      } else {
+        swapCurrentParseOk = false;
+      }
+    }
     cgroupPidsMax = await readTrimmedOrNull(path.posix.join(cgDir, "pids.max"));
     const pidsPeakRaw = await readTrimmedOrNull(path.posix.join(cgDir, "pids.peak"));
     if (pidsPeakRaw) {
@@ -334,16 +351,22 @@ export async function readScopeCgroupReadback(opts: {
     }
   }
 
+  const systemdSwapCapOk = kv.MemorySwapMax === String(opts.expectedCaps.memorySwapMaxBytes);
   const swapCapOk =
-    cgroupMemorySwapMax === String(opts.expectedCaps.memorySwapMaxBytes) ||
-    (!swapActiveOnHost && cgroupMemorySwapMax === null);
+    systemdSwapCapOk &&
+    (cgroupMemorySwapMax === String(opts.expectedCaps.memorySwapMaxBytes) ||
+      (!swapActiveOnHost && cgroupMemorySwapMax === null));
 
   const memHighOk =
-    opts.expectedCaps.memoryHighBytes === null
+    opts.expectedCaps.memoryHighBytes == null
       ? (kv.MemoryHigh === "infinity" || kv.MemoryHigh === "18446744073709551615") &&
         cgroupMemoryHigh === "max"
       : kv.MemoryHigh === String(opts.expectedCaps.memoryHighBytes) &&
         cgroupMemoryHigh === String(opts.expectedCaps.memoryHighBytes);
+
+  const unitSegmentMatches =
+    procCgroupPath !== null &&
+    (procCgroupPath === `/${opts.unitName}` || procCgroupPath.endsWith(`/${opts.unitName}`));
 
   const verified =
     kv.ActiveState === "active" &&
@@ -351,11 +374,11 @@ export async function readScopeCgroupReadback(opts: {
     memHighOk &&
     kv.MemoryMax === String(opts.expectedCaps.memoryMaxBytes) &&
     kv.TasksMax === String(opts.expectedCaps.tasksMax) &&
-    procCgroupPath !== null &&
-    procCgroupPath.includes(opts.unitName) &&
+    unitSegmentMatches &&
     cgroupMemoryMax === String(opts.expectedCaps.memoryMaxBytes) &&
     cgroupPidsMax === String(opts.expectedCaps.tasksMax) &&
     swapCapOk &&
+    swapCurrentParseOk &&
     cgroupMemorySwapCurrent === 0 &&
     cgroupControllers.includes("memory") &&
     cgroupControllers.includes("pids");
@@ -445,13 +468,20 @@ export async function readScopePostExitStatus(
     "MemoryPeak",
   ]);
   const kv = parseSystemctlKeyValues(res.stdout);
-  const memPeakNum = kv.MemoryPeak ? Number.parseInt(kv.MemoryPeak, 10) : Number.NaN;
+  const rawMemPeak = kv.MemoryPeak?.trim() ?? "";
+  const isUnsetPeak =
+    !rawMemPeak ||
+    rawMemPeak === "[not set]" ||
+    rawMemPeak === "infinity" ||
+    rawMemPeak === "18446744073709551615";
+  const memPeakNum =
+    !isUnsetPeak && /^\d+$/.test(rawMemPeak) ? Number.parseInt(rawMemPeak, 10) : Number.NaN;
   return {
     unitName,
     result: kv.Result ?? "",
     subState: kv.SubState ?? "",
     activeState: kv.ActiveState ?? "",
-    memoryPeakBytes: Number.isFinite(memPeakNum) ? memPeakNum : null,
+    memoryPeakBytes: Number.isSafeInteger(memPeakNum) ? memPeakNum : null,
   };
 }
 
@@ -472,9 +502,14 @@ export async function listActiveSandboxScopes(
     "--no-legend",
     "--no-pager",
   ]);
+  if (res.exitCode !== 0) {
+    throw new Error(
+      `systemctl list-units failed (bus=${bus}, exit=${res.exitCode}): ${res.stderr.trim()}`,
+    );
+  }
   const matches: string[] = [];
   for (const rawLine of res.stdout.split("\n")) {
-    const trimmed = rawLine.trim().replace(/^[●*]\s*/, "");
+    const trimmed = rawLine.trim().replace(/^[●*×]\s*/, "");
     if (!trimmed) continue;
     const unit = trimmed.split(/\s+/)[0];
     if (unit && unit.startsWith(unitPrefix) && unit.endsWith(".scope")) {
@@ -502,8 +537,16 @@ export interface SystrapRamSample {
   readonly processCount: number;
 }
 
-function parseProcStatusKb(content: string, key: string): number {
-  const match = content.match(new RegExp(`^${key}:\\s+(\\d+)\\s+kB`, "m"));
+const PROC_STATUS_KB_PATTERNS = {
+  RssAnon: /^RssAnon:\s+(\d+)\s+kB/m,
+  RssFile: /^RssFile:\s+(\d+)\s+kB/m,
+  RssShmem: /^RssShmem:\s+(\d+)\s+kB/m,
+} as const;
+
+type ProcStatusKbKey = keyof typeof PROC_STATUS_KB_PATTERNS;
+
+function parseProcStatusKb(content: string, key: ProcStatusKbKey): number {
+  const match = content.match(PROC_STATUS_KB_PATTERNS[key]);
   return match ? Number.parseInt(match[1], 10) * 1024 : 0;
 }
 
@@ -534,13 +577,35 @@ async function collectDescendantPids(rootPid: number): Promise<number[]> {
   return [...seen];
 }
 
+async function readScopeCgroupProcs(cgroupPath: string): Promise<number[] | null> {
+  const cgProcs = path.posix.join("/sys/fs/cgroup", cgroupPath.replace(/^\/+/, ""), "cgroup.procs");
+  const raw = await readTrimmedOrNull(cgProcs);
+  if (!raw) return null;
+  const pids: number[] = [];
+  for (const tok of raw.split(/\s+/)) {
+    const pid = Number.parseInt(tok, 10);
+    if (Number.isFinite(pid) && pid > 0) pids.push(pid);
+  }
+  return pids.length > 0 ? pids : null;
+}
+
 /**
- * Computes non-double-counted `systrap` RAM across a sandbox process tree:
- * `sum(RssAnon) + max(RssFile) + max(RssShmem)` (avoids double-counting shared
- * sentry/gofer ELF mappings and shared memory arenas).
+ * Computes non-double-counted `systrap` RAM across a sandbox scope/process tree:
+ * `sum(RssAnon) + max(RssFile) + max(RssShmem)` (prefers scope `cgroup.procs` so
+ * reparented/daemonized sentry/gofer processes are included; falls back to `/proc` tree walk).
  */
-export async function measureSystrapProcessTreeRamBytes(rootPid: number): Promise<SystrapRamSample> {
-  const pids = await collectDescendantPids(rootPid);
+export async function measureSystrapProcessTreeRamBytes(
+  rootPid: number,
+  cgroupPath?: string,
+): Promise<SystrapRamSample> {
+  let effectiveCg = cgroupPath;
+  if (!effectiveCg) {
+    const procCg = await readTrimmedOrNull(`/proc/${rootPid}/cgroup`);
+    effectiveCg = procCg ? (parseProcCgroupV2Path(procCg) ?? undefined) : undefined;
+  }
+  const pids =
+    (effectiveCg ? await readScopeCgroupProcs(effectiveCg) : null) ??
+    (await collectDescendantPids(rootPid));
   let rssAnonBytes = 0;
   let rssFileMax = 0;
   let rssShmemMax = 0;

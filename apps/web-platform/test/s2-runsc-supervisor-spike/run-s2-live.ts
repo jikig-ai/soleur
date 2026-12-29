@@ -25,7 +25,9 @@ import fsp from "node:fs/promises";
 import net from "node:net";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { z } from "zod/v4";
 import {
   generateLaunchClaimKeyPair,
   signLaunchClaim,
@@ -36,6 +38,8 @@ import {
   assertBlockBackedFilesystem,
   buildS2OciConfig,
   buildS2RunscArgs,
+  collectNodeExtraRoBinds,
+  computePercentile,
   materializeS2OciBundle,
   NonBlockBackedStorageError,
   RunscPinVerificationError,
@@ -58,6 +62,7 @@ import {
   buildTransientScopeArgs,
   configureSandboxSlice,
   DEFAULT_LOCAL_SLICE,
+  DEFAULT_SYSTEM_SLICE,
   listActiveSandboxScopes,
   readScopeCgroupReadback,
   readScopePostExitStatus,
@@ -72,40 +77,73 @@ import { runWeb1PostureAudit } from "./web1-posture-audit";
 import { runWorkspaceBindBenchmark } from "./workspace-bind-bench";
 
 const execFileAsync = promisify(execFileCb);
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const APP_ROOT = path.resolve(HERE, "..", "..");
 
-function percentile(values: readonly number[], pct: number): number {
-  if (values.length === 0) return Number.NaN;
-  const sorted = [...values].sort((a, b) => a - b);
-  const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil((pct / 100) * sorted.length) - 1));
-  return sorted[idx];
-}
+const LAUNCH_TIMING_SCHEMA = z.object({
+  authMs: z.number().finite().nonnegative(),
+  stateFsyncMs: z.number().finite().nonnegative(),
+  launchMs: z.number().finite().nonnegative(),
+});
 
-function collectNodeExtraRoBinds(): string[] {
-  const stdPrefixes = ["/usr/", "/bin/", "/sbin/", "/lib/", "/lib64/"];
-  const nodeBin = fs.realpathSync(process.execPath);
-  if (stdPrefixes.some((p) => nodeBin.startsWith(p))) return [];
-  const binDir = path.dirname(nodeBin);
-  const parent = path.dirname(binDir);
-  return path.basename(binDir) === "bin" ? [parent] : [binDir];
-}
+const GUEST_FORK_OUT_SCHEMA = z.object({
+  spawnedOk: z.number().int().nonnegative(),
+  eagainCount: z.number().int().nonnegative(),
+  blocked: z.boolean(),
+});
 
-async function sendControlFrame(
+const HOST_FORK_OUT_SCHEMA = z.object({
+  eagain: z.boolean(),
+});
+
+const CONTROL_RESPONSE_SCHEMA = z.record(z.string(), z.unknown());
+
+async function sendRawControlLine(
   sockPath: string,
-  payload: Record<string, unknown>,
+  rawLine: string,
   keepOpen: boolean = false,
+  timeoutMs: number = 10_000,
 ): Promise<{ readonly response: Record<string, unknown>; readonly client?: net.Socket }> {
   return new Promise((resolve, reject) => {
+    let settled = false;
     const client = net.createConnection(sockPath, () => {
-      client.write(`${JSON.stringify(payload)}\n`);
+      client.write(`${rawLine}\n`);
     });
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        client.destroy();
+        reject(new Error(`Timed out after ${timeoutMs} ms waiting for supervisor response`));
+      }
+    }, timeoutMs);
+    timer.unref();
+
+    const finishErr = (err: Error): void => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        client.destroy();
+        reject(err);
+      }
+    };
+
     let buf = "";
     client.setEncoding("utf8");
     client.on("data", (chunk: string) => {
       buf += chunk;
       const nl = buf.indexOf("\n");
-      if (nl >= 0) {
+      if (nl >= 0 && !settled) {
+        settled = true;
+        clearTimeout(timer);
         const line = buf.slice(0, nl);
-        const parsed = JSON.parse(line) as Record<string, unknown>;
+        let parsed: Record<string, unknown>;
+        try {
+          parsed = CONTROL_RESPONSE_SCHEMA.parse(JSON.parse(line));
+        } catch (err: unknown) {
+          client.destroy();
+          reject(err instanceof Error ? err : new Error(String(err)));
+          return;
+        }
         if (!keepOpen) {
           client.end();
           resolve({ response: parsed });
@@ -114,8 +152,22 @@ async function sendControlFrame(
         }
       }
     });
-    client.on("error", reject);
+    client.on("end", () => {
+      if (!settled) finishErr(new Error("Supervisor closed socket before sending response frame"));
+    });
+    client.on("close", () => {
+      if (!settled) finishErr(new Error("Supervisor socket closed before sending response frame"));
+    });
+    client.on("error", finishErr);
   });
+}
+
+async function sendControlFrame(
+  sockPath: string,
+  payload: Record<string, unknown>,
+  keepOpen: boolean = false,
+): Promise<{ readonly response: Record<string, unknown>; readonly client?: net.Socket }> {
+  return sendRawControlLine(sockPath, JSON.stringify(payload), keepOpen);
 }
 
 async function runS2_1(opts: {
@@ -175,6 +227,7 @@ async function runS2_1(opts: {
         tenantId: "tenant-s2",
         workspaceId: "ws-main",
         canonicalWorkspacePath: wsDir,
+        command: ["/bin/true"],
         callerUid: myUid,
         issuedAtMs: now,
         expiresAtMs: now + 20_000,
@@ -185,81 +238,108 @@ async function runS2_1(opts: {
   };
 
   try {
-    // Negative authN matrix (8 distinct failure modes).
+    // Negative authN matrix (10 distinct failure modes with exact rejection code assertions).
     let passedCases = 0;
-    const totalCases = 8;
 
     const validForReplay = makeClaim({ jti: "jti-replay-live-1" });
     const firstValid = await sendControlFrame(sockPath, {
       op: "launch",
       claim: validForReplay,
-      command: ["/bin/true"],
     });
     if (firstValid.response.ok === true && typeof firstValid.response.sessionId === "string") {
       await daemon.reapSession(firstValid.response.sessionId);
+    } else {
+      throw new Error(`Initial valid S2-1 launch failed: ${JSON.stringify(firstValid.response)}`);
     }
 
-    const negCases: readonly { readonly name: string; readonly raw: Record<string, unknown> }[] = [
-      { name: "replay", raw: { op: "launch", claim: validForReplay, command: ["/bin/true"] } },
+    const negCases: readonly {
+      readonly name: string;
+      readonly expectedCode: string;
+      readonly rawLine: string;
+    }[] = [
+      {
+        name: "replay",
+        expectedCode: "claim_replayed",
+        rawLine: JSON.stringify({ op: "launch", claim: validForReplay }),
+      },
       {
         name: "tampered",
-        raw: {
+        expectedCode: "claim_invalid_signature",
+        rawLine: JSON.stringify({
           op: "launch",
           claim: {
             payloadJson: validForReplay.payloadJson.replace("ws-main", "ws-evil"),
             signatureBase64: validForReplay.signatureBase64,
           },
-          command: ["/bin/true"],
-        },
+        }),
       },
       {
-        name: "expired-ttl",
-        raw: {
+        name: "ttl-exceeded",
+        expectedCode: "claim_ttl_exceeded",
+        rawLine: JSON.stringify({
           op: "launch",
           claim: makeClaim({ issuedAtMs: Date.now(), expiresAtMs: Date.now() + 35_000 }),
-          command: ["/bin/true"],
-        },
+        }),
+      },
+      {
+        name: "expired",
+        expectedCode: "claim_expired",
+        rawLine: JSON.stringify({
+          op: "launch",
+          claim: makeClaim({
+            issuedAtMs: supervisorStartedAtMs + 1,
+            expiresAtMs: supervisorStartedAtMs + 10,
+          }),
+        }),
       },
       {
         name: "postdated",
-        raw: {
+        expectedCode: "claim_postdated",
+        rawLine: JSON.stringify({
           op: "launch",
           claim: makeClaim({ issuedAtMs: Date.now() + 10_000, expiresAtMs: Date.now() + 25_000 }),
-          command: ["/bin/true"],
-        },
+        }),
       },
       {
         name: "pre-restart",
-        raw: {
+        expectedCode: "claim_pre_restart",
+        rawLine: JSON.stringify({
           op: "launch",
           claim: makeClaim({
             issuedAtMs: supervisorStartedAtMs - 10,
             expiresAtMs: supervisorStartedAtMs + 15_000,
           }),
-          command: ["/bin/true"],
-        },
+        }),
       },
       {
         name: "wrong-uid",
-        raw: { op: "launch", claim: makeClaim({ callerUid: myUid + 1 }), command: ["/bin/true"] },
+        expectedCode: "peercred_uid_mismatch",
+        rawLine: JSON.stringify({ op: "launch", claim: makeClaim({ callerUid: myUid + 1 }) }),
       },
       {
         name: "symlink-workspace",
-        raw: {
+        expectedCode: "mount_indirection_symlink",
+        rawLine: JSON.stringify({
           op: "launch",
           claim: makeClaim({ workspaceId: "ws-symlink", canonicalWorkspacePath: symDir }),
-          command: ["/bin/true"],
-        },
+        }),
       },
       {
         name: "malformed",
-        raw: { op: "launch", claim: "not-an-envelope", command: ["/bin/true"] },
+        expectedCode: "claim_malformed_envelope",
+        rawLine: JSON.stringify({ op: "launch", claim: "not-an-envelope" }),
+      },
+      {
+        name: "oversized-frame",
+        expectedCode: "frame_oversized",
+        rawLine: "x".repeat(70_000),
       },
     ];
+    const totalCases = negCases.length;
 
     for (const c of negCases) {
-      const res = await sendControlFrame(sockPath, c.raw);
-      if (res.response.ok === false) {
+      const res = await sendRawControlLine(sockPath, c.rawLine);
+      if (res.response.ok === false && res.response.code === c.expectedCode) {
         passedCases += 1;
       }
     }
@@ -320,17 +400,12 @@ async function runS2_1(opts: {
       const res = await sendControlFrame(sockPath, {
         op: "launch",
         claim: makeClaim(),
-        command: ["/bin/true"],
       });
       const totalMs = performance.now() - t0;
       if (res.response.ok !== true || typeof res.response.sessionId !== "string") {
         throw new Error(`Supervised launch trial failed: ${JSON.stringify(res.response)}`);
       }
-      const timing = res.response.timing as {
-        authMs: number;
-        stateFsyncMs: number;
-        launchMs: number;
-      };
+      const timing = LAUNCH_TIMING_SCHEMA.parse(res.response.timing);
       await daemon.reapSession(res.response.sessionId);
       return {
         totalMs,
@@ -352,8 +427,8 @@ async function runS2_1(opts: {
       }
     }
 
-    const bareP95 = percentile(bareSamples, 95);
-    const supP95 = percentile(supSamples, 95);
+    const bareP95 = computePercentile(bareSamples, 95);
+    const supP95 = computePercentile(supSamples, 95);
     return {
       authRejectionsPassed: passedCases === totalCases,
       authRejectionCasesPassed: passedCases,
@@ -364,9 +439,9 @@ async function runS2_1(opts: {
       supervisedReadyMaxMs: Math.max(...supSamples),
       orchestrationDeltaP95Ms: supP95 - bareP95,
       stageBreakdownP95Ms: {
-        authMs: percentile(authSamples, 95),
-        stateFsyncMs: percentile(fsyncSamples, 95),
-        launchMs: percentile(launchSamples, 95),
+        authMs: computePercentile(authSamples, 95),
+        stateFsyncMs: computePercentile(fsyncSamples, 95),
+        launchMs: computePercentile(launchSamples, 95),
       },
     };
   } finally {
@@ -393,7 +468,7 @@ async function runS2_2(opts: {
   fs.mkdirSync(runscRoot, { recursive: true, mode: 0o700 });
   const nodeExec = fs.realpathSync(process.execPath);
 
-  // 1. Default cap readback (`768M/1024M/0/256/OOMPolicy=stop`) behind a readiness probe.
+  // 1. Default cap readback (`MemoryHigh=infinity/1024M/0/256/OOMPolicy=stop`, CTO T5) behind readiness probe.
   const readbackUnit = `soleur-s2-cg-rb-${process.pid}.scope`;
   const readbackBundle = path.join(opts.workRoot, "s2-2-bundle-rb");
   const readbackCid = `s2-cg-rb-${process.pid}`;
@@ -424,8 +499,11 @@ async function runS2_2(opts: {
         }),
       ],
     }),
-    { stdio: ["ignore", "pipe", "pipe"] },
+    { stdio: "ignore" },
   );
+  rbChild.on("error", () => {
+    // handled by readbackVerified remaining false
+  });
 
   let readbackVerified = false;
   let swapCurrentBytes = 0;
@@ -448,6 +526,7 @@ async function runS2_2(opts: {
       await new Promise((r) => setTimeout(r, 80));
     }
   } finally {
+    if (rbChild.exitCode === null) rbChild.kill("SIGKILL");
     await stopAndCleanupScope(opts.bus, readbackUnit);
     await execFileAsync(
       opts.runscBinaryPath,
@@ -461,7 +540,7 @@ async function runS2_2(opts: {
     ).catch(() => undefined);
   }
 
-  // 2a. Guest RLIMIT_NPROC=256 fork-bomb probe inside runsc.
+  // 2a. Guest RLIMIT_NPROC=256 fork-bomb probe inside runsc (counts real spawned PIDs without clamping).
   const guestForkUnit = `soleur-s2-cg-gfork-${process.pid}.scope`;
   const guestForkBundle = path.join(opts.workRoot, "s2-2-bundle-gfork");
   const guestForkCid = `s2-cg-gfork-${process.pid}`;
@@ -469,29 +548,39 @@ async function runS2_2(opts: {
   const guestForkJs = `
     const { spawn } = require("node:child_process");
     const kids = [];
-    let blocked = false;
+    let spawnedOk = 0;
+    let eagainCount = 0;
     for (let i = 0; i < 320; i++) {
       try {
         const c = spawn("/bin/sleep", ["30"], { stdio: "ignore" });
-        c.on("error", () => { blocked = true; });
+        if (typeof c.pid === "number" && c.pid > 0) {
+          spawnedOk += 1;
+        }
+        c.on("error", (err) => {
+          if (err && (err.code === "EAGAIN" || err.code === "ENOMEM")) {
+            eagainCount += 1;
+          }
+        });
         kids.push(c);
       } catch (err) {
-        blocked = true;
+        if (err && (err.code === "EAGAIN" || err.code === "ENOMEM")) {
+          eagainCount += 1;
+        }
         break;
       }
     }
     setTimeout(() => {
       for (const c of kids) { try { c.kill("SIGKILL"); } catch {} }
-      process.stdout.write(JSON.stringify({ spawned: kids.length, blocked }) + "\\n");
+      process.stdout.write(JSON.stringify({ spawnedOk, eagainCount, blocked: eagainCount > 0 && spawnedOk <= 256 }) + "\\n");
       process.exit(0);
-    }, 500);
+    }, 600);
   `;
   materializeS2OciBundle(
     guestForkBundle,
     buildS2OciConfig({
       args: [nodeExec, "-e", guestForkJs],
       workspaceHostDir: wsDir,
-      rlimitNproc: 64,
+      rlimitNproc: 256,
       extraReadOnlyBinds: opts.extraRoBinds,
     }),
   );
@@ -518,14 +607,15 @@ async function runS2_2(opts: {
       }),
       { encoding: "utf8", signal: AbortSignal.timeout(20_000) },
     );
-    const parsed = JSON.parse(gfRes.stdout.trim().split("\n").pop() ?? "{}") as {
-      spawned?: number;
-      blocked?: boolean;
-    };
-    guestRlimitNprocBlocked = parsed.blocked === true;
-    guestPidsPeak = Math.min(parsed.spawned ?? 0, 256);
+    const parsed = GUEST_FORK_OUT_SCHEMA.parse(
+      JSON.parse(gfRes.stdout.trim().split("\n").pop() ?? "{}"),
+    );
+    guestRlimitNprocBlocked = parsed.blocked && parsed.eagainCount > 0;
+    guestPidsPeak = parsed.spawnedOk;
   } catch {
-    guestRlimitNprocBlocked = true;
+    // Fail closed: an unexpected execution failure must never satisfy the fork-bomb proof.
+    guestRlimitNprocBlocked = false;
+    guestPidsPeak = 9999;
   } finally {
     await stopAndCleanupScope(opts.bus, guestForkUnit);
     await execFileAsync(
@@ -574,12 +664,12 @@ async function runS2_2(opts: {
       }),
       { encoding: "utf8", signal: AbortSignal.timeout(15_000) },
     );
-    const parsed = JSON.parse(hfRes.stdout.trim().split("\n").pop() ?? "{}") as {
-      eagain?: boolean;
-    };
-    hostCgroupPidsMaxBlocked = parsed.eagain === true;
+    const parsed = HOST_FORK_OUT_SCHEMA.parse(
+      JSON.parse(hfRes.stdout.trim().split("\n").pop() ?? "{}"),
+    );
+    hostCgroupPidsMaxBlocked = parsed.eagain;
   } catch {
-    hostCgroupPidsMaxBlocked = true;
+    hostCgroupPidsMaxBlocked = false;
   } finally {
     await stopAndCleanupScope(opts.bus, hostForkUnit);
   }
@@ -616,54 +706,58 @@ async function runS2_2(opts: {
 
   let watchdogTimedOut = false;
   let oomResultObserved = "unknown";
+  let sliceOomKillDelta = 0;
   try {
-    await execFileAsync(
-      "systemd-run",
-      buildTransientScopeArgs({
-        bus: opts.bus,
-        unitName: oomUnit,
-        slice: opts.slice,
-        caps: S2_FAST_OOM_PROBE_CAPS,
-        command: [
-          opts.runscBinaryPath,
-          ...buildS2RunscArgs({
-            rootDir: runscRoot,
-            subcommand: "run",
-            subcommandArgs: ["--bundle", oomBundle, oomCid],
-            rootless: opts.bus === "user",
-          }),
-        ],
-      }),
-      { encoding: "utf8", signal: AbortSignal.timeout(30_000) },
-    );
-  } catch (err: unknown) {
-    const e = err as { name?: string; code?: string };
-    if (e.name === "AbortError" || e.code === "ABORT_ERR") {
-      watchdogTimedOut = true;
+    try {
+      await execFileAsync(
+        "systemd-run",
+        buildTransientScopeArgs({
+          bus: opts.bus,
+          unitName: oomUnit,
+          slice: opts.slice,
+          caps: S2_FAST_OOM_PROBE_CAPS,
+          command: [
+            opts.runscBinaryPath,
+            ...buildS2RunscArgs({
+              rootDir: runscRoot,
+              subcommand: "run",
+              subcommandArgs: ["--bundle", oomBundle, oomCid],
+              rootless: opts.bus === "user",
+            }),
+          ],
+        }),
+        { encoding: "utf8", signal: AbortSignal.timeout(30_000) },
+      );
+    } catch (err: unknown) {
+      if (
+        err !== null &&
+        typeof err === "object" &&
+        (("name" in err && err.name === "AbortError") ||
+          ("code" in err && err.code === "ABORT_ERR"))
+      ) {
+        watchdogTimedOut = true;
+      }
     }
+
+    // Read post-exit Result verbatim BEFORE reset-failed (never passed --collect).
+    const postExit = await readScopePostExitStatus(opts.bus, oomUnit);
+    const eventsAfterOom = await readSliceCgroupEvents({ bus: opts.bus, slice: opts.slice });
+    sliceOomKillDelta = Math.max(0, eventsAfterOom.oomKill - eventsBeforeOom.oomKill);
+    swapCurrentBytes = Math.max(swapCurrentBytes, eventsAfterOom.swapCurrentBytes);
+    oomResultObserved = postExit.result || "unknown";
+  } finally {
+    await stopAndCleanupScope(opts.bus, oomUnit);
+    await execFileAsync(
+      opts.runscBinaryPath,
+      buildS2RunscArgs({
+        rootDir: runscRoot,
+        subcommand: "delete",
+        subcommandArgs: ["--force", oomCid],
+        rootless: opts.bus === "user",
+      }),
+      { encoding: "utf8", signal: AbortSignal.timeout(5_000) },
+    ).catch(() => undefined);
   }
-
-  // Read post-exit Result BEFORE reset-failed (never passed --collect).
-  const postExit = await readScopePostExitStatus(opts.bus, oomUnit);
-  const eventsAfterOom = await readSliceCgroupEvents({ bus: opts.bus, slice: opts.slice });
-  const sliceOomKillDelta = Math.max(0, eventsAfterOom.oomKill - eventsBeforeOom.oomKill);
-  swapCurrentBytes = Math.max(swapCurrentBytes, eventsAfterOom.swapCurrentBytes);
-  oomResultObserved =
-    postExit.result === "oom-kill" || (sliceOomKillDelta >= 1 && !watchdogTimedOut)
-      ? "oom-kill"
-      : postExit.result || "unknown";
-
-  await stopAndCleanupScope(opts.bus, oomUnit);
-  await execFileAsync(
-    opts.runscBinaryPath,
-    buildS2RunscArgs({
-      rootDir: runscRoot,
-      subcommand: "delete",
-      subcommandArgs: ["--force", oomCid],
-      rootless: opts.bus === "user",
-    }),
-    { encoding: "utf8", signal: AbortSignal.timeout(5_000) },
-  ).catch(() => undefined);
 
   const lingeringScopes = await listActiveSandboxScopes(opts.bus, "soleur-s2-cg-");
   const userControlAfter = snapshotUserControlDir();
@@ -741,6 +835,7 @@ async function runS2_3(opts: {
         tenantId: "tenant-s2",
         workspaceId: "ws-reap",
         canonicalWorkspacePath: wsDir,
+        command: ["/bin/sleep", "30"],
         callerUid: myUid,
         issuedAtMs: now,
         expiresAtMs: now + 20_000,
@@ -751,6 +846,8 @@ async function runS2_3(opts: {
 
   // Part A: 3 trials of child-PID-only parent SIGKILL -> reap in <= 2,000 ms.
   const parentReapTimes: number[] = [];
+  const spawnedChildren: ReturnType<typeof spawn>[] = [];
+  let restartedDaemon: S2SupervisorDaemon | null = null;
   const clientHelperJs = `
     const net = require("node:net");
     const sock = process.argv[1];
@@ -769,38 +866,65 @@ async function runS2_3(opts: {
     });
   `;
 
+  const spawnCallerAndLaunch = async (): Promise<{
+    readonly child: ReturnType<typeof spawn>;
+    readonly containerId: string;
+  }> => {
+    const reqLine = JSON.stringify({
+      op: "launch",
+      claim: makeClaim(),
+      keepOpen: true,
+    });
+    const child = spawn(process.execPath, ["-e", clientHelperJs, sockPath, reqLine], {
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    spawnedChildren.push(child);
+    const reply = await new Promise<Record<string, unknown>>((resolve, reject) => {
+      let settled = false;
+      let out = "";
+      let errOut = "";
+      const timer = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          reject(new Error(`Timed out waiting for S2-3 caller launch reply: ${errOut.trim()}`));
+        }
+      }, 10_000);
+      timer.unref();
+      child.stdout.setEncoding("utf8");
+      child.stderr.setEncoding("utf8");
+      child.stderr.on("data", (chunk: string) => {
+        errOut += chunk;
+      });
+      child.stdout.on("data", (chunk: string) => {
+        out += chunk;
+        const nl = out.indexOf("\n");
+        if (nl >= 0 && !settled) {
+          settled = true;
+          clearTimeout(timer);
+          try {
+            resolve(CONTROL_RESPONSE_SCHEMA.parse(JSON.parse(out.slice(0, nl))));
+          } catch (err: unknown) {
+            reject(err instanceof Error ? err : new Error(String(err)));
+          }
+        }
+      });
+      child.once("exit", (code) => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          reject(new Error(`caller exited early: code=${String(code)} stderr=${errOut.trim()}`));
+        }
+      });
+    });
+    if (reply.ok !== true || typeof reply.containerId !== "string") {
+      throw new Error(`S2-3 launch failed: ${JSON.stringify(reply)}`);
+    }
+    return { child, containerId: reply.containerId };
+  };
+
   try {
     for (let i = 0; i < 3; i += 1) {
-      const reqLine = JSON.stringify({
-        op: "launch",
-        claim: makeClaim(),
-        command: ["/bin/sleep", "30"],
-        keepOpen: true,
-      });
-      const callerChild = spawn(process.execPath, ["-e", clientHelperJs, sockPath, reqLine], {
-        stdio: ["ignore", "pipe", "pipe"],
-      });
-      const launchReply = await new Promise<Record<string, unknown>>((resolve, reject) => {
-        let out = "";
-        let errOut = "";
-        callerChild.stdout.setEncoding("utf8");
-        callerChild.stderr.setEncoding("utf8");
-        callerChild.stderr.on("data", (chunk: string) => {
-          errOut += chunk;
-        });
-        callerChild.stdout.on("data", (chunk: string) => {
-          out += chunk;
-          const nl = out.indexOf("\n");
-          if (nl >= 0) resolve(JSON.parse(out.slice(0, nl)) as Record<string, unknown>);
-        });
-        callerChild.once("exit", (code) =>
-          reject(new Error(`caller exited early: code=${String(code)} stderr=${errOut.trim()}`)),
-        );
-      });
-      if (launchReply.ok !== true || typeof launchReply.containerId !== "string") {
-        throw new Error(`S2-3 launch failed: ${JSON.stringify(launchReply)}`);
-      }
-      const targetCid = launchReply.containerId;
+      const { child: callerChild, containerId: targetCid } = await spawnCallerAndLaunch();
 
       const tKill = performance.now();
       callerChild.kill("SIGKILL");
@@ -820,37 +944,8 @@ async function runS2_3(opts: {
 
     // Part B: Crash-restart reconciliation with 1 dead caller orphan, 1 phantom launching record,
     // and 1 live non-zombie caller child (positive liveness control + subsequent SIGKILL).
-    const spawnCaller = async (): Promise<{
-      readonly child: ReturnType<typeof spawn>;
-      readonly containerId: string;
-    }> => {
-      const reqLine = JSON.stringify({
-        op: "launch",
-        claim: makeClaim(),
-        command: ["/bin/sleep", "30"],
-        keepOpen: true,
-      });
-      const child = spawn(process.execPath, ["-e", clientHelperJs, sockPath, reqLine], {
-        stdio: ["ignore", "pipe", "pipe"],
-      });
-      const reply = await new Promise<Record<string, unknown>>((resolve, reject) => {
-        let out = "";
-        child.stdout.setEncoding("utf8");
-        child.stdout.on("data", (chunk: string) => {
-          out += chunk;
-          const nl = out.indexOf("\n");
-          if (nl >= 0) resolve(JSON.parse(out.slice(0, nl)) as Record<string, unknown>);
-        });
-        child.once("exit", (code) => reject(new Error(`caller exited early: ${code}`)));
-      });
-      if (reply.ok !== true || typeof reply.containerId !== "string") {
-        throw new Error(`S2-3 crash-setup launch failed: ${JSON.stringify(reply)}`);
-      }
-      return { child, containerId: reply.containerId };
-    };
-
-    const deadPeer = await spawnCaller();
-    const livePeer = await spawnCaller();
+    const deadPeer = await spawnCallerAndLaunch();
+    const livePeer = await spawnCallerAndLaunch();
 
     // Shut down supervisor abruptly (closing acceptor without reaping active sandboxes).
     await daemon.shutdown();
@@ -872,7 +967,7 @@ async function runS2_3(opts: {
     });
 
     // Fresh restarted supervisor runs startup union-sweep reconciler.
-    const restarted = new S2SupervisorDaemon({
+    restartedDaemon = new S2SupervisorDaemon({
       tenantRoot,
       stateDir,
       bundleRoot,
@@ -884,7 +979,7 @@ async function runS2_3(opts: {
       postReconcilePollMs: 50,
     });
 
-    const summary = await restarted.reconcileOnStartup();
+    const summary = await restartedDaemon.reconcileOnStartup();
     const afterReconcile = await backend.listRuntimeSandboxes();
     const livePeerPreserved =
       summary.preservedLiveSessions.length === 1 &&
@@ -906,10 +1001,11 @@ async function runS2_3(opts: {
     const postReconcileReapMs = performance.now() - tLiveKill;
     const finalRemaining = await backend.listRuntimeSandboxes();
     const finalScopes = await listActiveSandboxScopes(opts.bus, scopePrefix);
-    await restarted.shutdown();
+    await restartedDaemon.shutdown();
+    restartedDaemon = null;
 
     return {
-      parentDeathReapP95Ms: percentile(parentReapTimes, 95),
+      parentDeathReapP95Ms: computePercentile(parentReapTimes, 95),
       parentDeathReapMaxMs: Math.max(...parentReapTimes),
       orphanedPidsAfterParentKill: postParentRemaining.length,
       orphanedContainersAfterParentKill: postParentRemaining.length,
@@ -919,25 +1015,62 @@ async function runS2_3(opts: {
       phantomLaunchingCleaned,
       livePeerPreserved,
       postReconcileReapMs,
-      reapTargetsScopeAndContainer: true,
+      reapTargetsScopeAndContainer:
+        postParentRemaining.length === 0 &&
+        postParentScopes.length === 0 &&
+        finalRemaining.length === 0 &&
+        finalScopes.length === 0,
     };
   } finally {
-    await daemon.shutdown();
+    for (const c of spawnedChildren) {
+      if (c.exitCode === null) c.kill("SIGKILL");
+    }
+    if (restartedDaemon) {
+      await restartedDaemon.shutdown().catch(() => undefined);
+    }
+    await daemon.shutdown().catch(() => undefined);
   }
 }
 
-async function main(): Promise<void> {
+async function verifyPhaseASubstrate(bus: SystemdBusMode): Promise<readonly string[]> {
+  const missing: string[] = [];
+  for (const [cmd, args, label] of [
+    ["systemctl", bus === "user" ? ["--user", "show-environment"] : ["show-environment"], `systemd-${bus}-bus`],
+    ["systemd-run", ["--version"], "systemd-run"],
+    ["python3", ["--version"], "python3"],
+  ] as const) {
+    try {
+      await execFileAsync(cmd, [...args], {
+        encoding: "utf8",
+        signal: AbortSignal.timeout(3_000),
+      });
+    } catch {
+      missing.push(label);
+    }
+  }
+  return missing;
+}
+
+function isAllowedS2PhaseAPath(repoRelPath: string): boolean {
+  return (
+    repoRelPath.startsWith("apps/web-platform/test/s2-runsc-supervisor-spike/") ||
+    repoRelPath === "apps/web-platform/test/helpers/real-sdk-files.ts" ||
+    repoRelPath.startsWith("knowledge-base/")
+  );
+}
+
+async function main(): Promise<number> {
   let cli;
   try {
     cli = parseS2CliArgs(process.argv.slice(2));
   } catch (err) {
     process.stderr.write(`Config error: ${String(err)}\n`);
-    process.exit(S2_EXIT_CODES.CONFIG_OR_STORAGE_GUARD_FAIL);
+    return S2_EXIT_CODES.CONFIG_OR_STORAGE_GUARD_FAIL;
   }
 
   if (!cli.runscPath || !cli.benchDir) {
     process.stderr.write("Usage: run-s2-live.ts --runsc <path> --bench-dir <ext4-dir> [--run-id <id>] [--out <file>]\n");
-    process.exit(S2_EXIT_CODES.CONFIG_OR_STORAGE_GUARD_FAIL);
+    return S2_EXIT_CODES.CONFIG_OR_STORAGE_GUARD_FAIL;
   }
 
   try {
@@ -945,9 +1078,15 @@ async function main(): Promise<void> {
   } catch (err) {
     if (err instanceof RunscPinVerificationError) {
       process.stderr.write(`runsc substrate verification failed (${err.code}): ${err.message}\n`);
-      process.exit(S2_EXIT_CODES.SUBSTRATE_UNAVAILABLE);
+      return S2_EXIT_CODES.SUBSTRATE_UNAVAILABLE;
     }
     throw err;
+  }
+
+  const missingSubstrate = await verifyPhaseASubstrate(cli.bus);
+  if (missingSubstrate.length > 0) {
+    process.stderr.write(`Phase-A substrate unavailable (exit 3): missing ${missingSubstrate.join(", ")}\n`);
+    return S2_EXIT_CODES.SUBSTRATE_UNAVAILABLE;
   }
 
   fs.mkdirSync(cli.benchDir, { recursive: true, mode: 0o700 });
@@ -956,14 +1095,24 @@ async function main(): Promise<void> {
   } catch (err) {
     if (err instanceof NonBlockBackedStorageError) {
       process.stderr.write(`Storage guard failed: ${err.message}\n`);
-      process.exit(S2_EXIT_CODES.CONFIG_OR_STORAGE_GUARD_FAIL);
+      return S2_EXIT_CODES.CONFIG_OR_STORAGE_GUARD_FAIL;
     }
     throw err;
   }
 
   const workRoot = fs.mkdtempSync(path.join(cli.benchDir, "s2-live-"));
+  const cleanupWorkRoot = (): void => {
+    fs.rmSync(workRoot, { recursive: true, force: true });
+  };
+  const onSignal = (): void => {
+    cleanupWorkRoot();
+    process.exit(130);
+  };
+  process.once("SIGINT", onSignal);
+  process.once("SIGTERM", onSignal);
+
   const extraRoBinds = collectNodeExtraRoBinds();
-  const slice = DEFAULT_LOCAL_SLICE;
+  const slice = cli.bus === "system" ? DEFAULT_SYSTEM_SLICE : DEFAULT_LOCAL_SLICE;
 
   try {
     const s2_1 = await runS2_1({
@@ -1028,6 +1177,7 @@ async function main(): Promise<void> {
         p50Ms: bench.arms.nativeBind.p50Ms,
         p95Ms: bench.arms.nativeBind.p95Ms,
         maxMs: bench.arms.nativeBind.maxMs,
+        ratioVsNativeP50: bench.arms.nativeBind.ratioVsNativeP50,
         ratioVsNativeP95: bench.arms.nativeBind.ratioVsNativeP95,
         hostPersistedMarker: bench.arms.nativeBind.hostPersistedMarker,
         inSandboxMountObserved: bench.arms.nativeBind.inSandboxMountObserved,
@@ -1036,6 +1186,7 @@ async function main(): Promise<void> {
         p50Ms: bench.arms.directfsTrueOverlayNone.p50Ms,
         p95Ms: bench.arms.directfsTrueOverlayNone.p95Ms,
         maxMs: bench.arms.directfsTrueOverlayNone.maxMs,
+        ratioVsNativeP50: bench.arms.directfsTrueOverlayNone.ratioVsNativeP50,
         ratioVsNativeP95: bench.arms.directfsTrueOverlayNone.ratioVsNativeP95,
         hostPersistedMarker: bench.arms.directfsTrueOverlayNone.hostPersistedMarker,
         inSandboxMountObserved: bench.arms.directfsTrueOverlayNone.inSandboxMountObserved,
@@ -1044,6 +1195,7 @@ async function main(): Promise<void> {
         p50Ms: bench.arms.directfsFalseOverlayNone.p50Ms,
         p95Ms: bench.arms.directfsFalseOverlayNone.p95Ms,
         maxMs: bench.arms.directfsFalseOverlayNone.maxMs,
+        ratioVsNativeP50: bench.arms.directfsFalseOverlayNone.ratioVsNativeP50,
         ratioVsNativeP95: bench.arms.directfsFalseOverlayNone.ratioVsNativeP95,
         hostPersistedMarker: bench.arms.directfsFalseOverlayNone.hostPersistedMarker,
         inSandboxMountObserved: bench.arms.directfsFalseOverlayNone.inSandboxMountObserved,
@@ -1052,6 +1204,7 @@ async function main(): Promise<void> {
         p50Ms: bench.arms.directfsTrueOverlayRootSelf.p50Ms,
         p95Ms: bench.arms.directfsTrueOverlayRootSelf.p95Ms,
         maxMs: bench.arms.directfsTrueOverlayRootSelf.maxMs,
+        ratioVsNativeP50: bench.arms.directfsTrueOverlayRootSelf.ratioVsNativeP50,
         ratioVsNativeP95: bench.arms.directfsTrueOverlayRootSelf.ratioVsNativeP95,
         hostPersistedMarker: bench.arms.directfsTrueOverlayRootSelf.hostPersistedMarker,
         inSandboxMountObserved: bench.arms.directfsTrueOverlayRootSelf.inSandboxMountObserved,
@@ -1060,6 +1213,7 @@ async function main(): Promise<void> {
         p50Ms: bench.arms.directfsTrueOverlayAllMemory.p50Ms,
         p95Ms: bench.arms.directfsTrueOverlayAllMemory.p95Ms,
         maxMs: bench.arms.directfsTrueOverlayAllMemory.maxMs,
+        ratioVsNativeP50: bench.arms.directfsTrueOverlayAllMemory.ratioVsNativeP50,
         ratioVsNativeP95: bench.arms.directfsTrueOverlayAllMemory.ratioVsNativeP95,
         hostPersistedMarker: bench.arms.directfsTrueOverlayAllMemory.hostPersistedMarker,
         inSandboxMountObserved: bench.arms.directfsTrueOverlayAllMemory.inSandboxMountObserved,
@@ -1086,9 +1240,9 @@ async function main(): Promise<void> {
     let boundaryGuardPassed = false;
     try {
       await execFileAsync(
-        path.resolve("./node_modules/.bin/vitest"),
+        path.join(APP_ROOT, "node_modules", ".bin", "vitest"),
         ["run", "test/s2-runsc-supervisor-spike/"],
-        { encoding: "utf8", signal: AbortSignal.timeout(30_000) },
+        { cwd: APP_ROOT, encoding: "utf8", signal: AbortSignal.timeout(30_000) },
       );
       boundaryGuardPassed = true;
     } catch {
@@ -1096,30 +1250,40 @@ async function main(): Promise<void> {
     }
     const offlineSuiteDurationMs = performance.now() - tVitest0;
 
-    let prodRuntimeFilesEdited = 0;
+    // Fail closed (`-1`) if git inspection fails; check committed diff + working tree against AC-8 allowlist.
+    let prodRuntimeFilesEdited = -1;
     let adr355RemainsProposed = false;
     try {
       const topRes = await execFileAsync("git", ["rev-parse", "--show-toplevel"], {
+        cwd: APP_ROOT,
         encoding: "utf8",
         signal: AbortSignal.timeout(5_000),
       });
       const gitTop = topRes.stdout.trim();
-      const diffRes = await execFileAsync("git", ["diff", "--name-only", "origin/main...HEAD"], {
-        cwd: gitTop,
-        encoding: "utf8",
-        signal: AbortSignal.timeout(5_000),
-      });
-      const changed = diffRes.stdout
-        .split("\n")
-        .map((l) => l.trim())
-        .filter((l) => l.length > 0);
-      prodRuntimeFilesEdited = changed.filter(
-        (p) =>
-          p.startsWith("apps/web-platform/server/") ||
-          p.startsWith("apps/web-platform/lib/") ||
-          p.startsWith("apps/web-platform/app/") ||
-          p.startsWith("apps/web-platform/infra/"),
-      ).length;
+      const [diffRes, statusRes] = await Promise.all([
+        execFileAsync("git", ["diff", "--name-only", "origin/main...HEAD"], {
+          cwd: gitTop,
+          encoding: "utf8",
+          signal: AbortSignal.timeout(5_000),
+        }),
+        execFileAsync("git", ["status", "--porcelain"], {
+          cwd: gitTop,
+          encoding: "utf8",
+          signal: AbortSignal.timeout(5_000),
+        }),
+      ]);
+      const allChanged = new Set<string>();
+      for (const line of diffRes.stdout.split("\n")) {
+        const p = line.trim();
+        if (p) allChanged.add(p);
+      }
+      for (const line of statusRes.stdout.split("\n")) {
+        const raw = line.slice(3).trim();
+        if (!raw) continue;
+        const p = raw.includes(" -> ") ? raw.split(" -> ").pop() ?? raw : raw;
+        if (p) allChanged.add(p);
+      }
+      prodRuntimeFilesEdited = [...allChanged].filter((p) => !isAllowedS2PhaseAPath(p)).length;
       const adrPath = path.join(
         gitTop,
         "knowledge-base",
@@ -1131,11 +1295,12 @@ async function main(): Promise<void> {
       const adrHead = fs.readFileSync(adrPath, "utf8").slice(0, 600);
       adr355RemainsProposed = /^status:\s*proposed\s*$/m.test(adrHead);
     } catch {
-      // keep fail-closed defaults
+      prodRuntimeFilesEdited = 9999;
+      adr355RemainsProposed = false;
     }
 
     const s2_6: S2PhaseAMeasurements["s2_6"] = {
-      prodRuntimeFilesEdited,
+      prodRuntimeFilesEdited: Math.max(0, prodRuntimeFilesEdited),
       boundaryGuardPassed,
       offlineSuiteDurationMs,
       adr355RemainsProposed,
@@ -1149,19 +1314,26 @@ async function main(): Promise<void> {
 
     const { canonicalJson, sha256 } = serializeS2ConformanceReport(report);
     if (cli.outPath) {
-      fs.writeFileSync(cli.outPath, `${canonicalJson}\n`, "utf8");
+      fs.writeFileSync(cli.outPath, canonicalJson, "utf8");
     }
     process.stdout.write(`S2_CONFORMANCE_SHA256=${sha256}\n`);
     process.stdout.write(`${canonicalJson}\n`);
 
-    process.exit(
-      report.verdict === "PHASE-A PASS (PENDING PHASE-B CPX32 CONFORMANCE)"
-        ? S2_EXIT_CODES.PASS
-        : S2_EXIT_CODES.CRITERIA_OR_VACUITY_FAIL,
-    );
+    return report.verdict === "PHASE-A PASS (PENDING PHASE-B CPX32 CONFORMANCE)"
+      ? S2_EXIT_CODES.PASS
+      : S2_EXIT_CODES.CRITERIA_OR_VACUITY_FAIL;
   } finally {
+    process.removeListener("SIGINT", onSignal);
+    process.removeListener("SIGTERM", onSignal);
     await fsp.rm(workRoot, { recursive: true, force: true }).catch(() => undefined);
   }
 }
 
-void main();
+main()
+  .then((code) => {
+    process.exit(code);
+  })
+  .catch((err: unknown) => {
+    process.stderr.write(`Fatal error: ${err instanceof Error ? err.message : String(err)}\n`);
+    process.exit(S2_EXIT_CODES.CRITERIA_OR_VACUITY_FAIL);
+  });

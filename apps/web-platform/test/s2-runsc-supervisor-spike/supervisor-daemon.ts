@@ -11,7 +11,7 @@
  * Zero production imports, zero real credentials, zero host mutations.
  */
 import { execFile as execFileCb, spawn, type ChildProcess } from "node:child_process";
-import type crypto from "node:crypto";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
@@ -21,6 +21,7 @@ import { z } from "zod/v4";
 import {
   DEFAULT_JTI_REPLAY_CACHE_CAP,
   JtiReplayCache,
+  STRICT_IDENTIFIER_RE,
   validateBrokerSocketDir,
   validateTenantWorkspacePath,
   verifyAndConsumeLaunchClaim,
@@ -76,6 +77,7 @@ export interface SandboxHandle {
 export interface RuntimeSandboxListing {
   readonly containerId: string;
   readonly scopeUnit?: string;
+  readonly status?: "running" | "stopped" | "created" | "unknown";
 }
 
 /**
@@ -97,10 +99,19 @@ export interface DirectRunscBackendOptions {
   readonly slice?: string;
   readonly scopeUnitPrefix?: string;
   readonly rootless?: boolean;
+  readonly directfs?: boolean;
+  readonly overlay2?: Exclude<RunscOverlay2Mode, "all:memory">;
   readonly bindsToService?: string;
   readonly extraReadOnlyBinds?: readonly string[];
   readonly statfsTypeReader?: StatfsTypeReader;
 }
+
+const RUNSC_LIST_ENTRY_SCHEMA = z.object({
+  id: z.string().min(1),
+  status: z.string().optional(),
+});
+
+const RUNSC_LIST_JSON_SCHEMA = z.array(RUNSC_LIST_ENTRY_SCHEMA).nullable();
 
 /**
  * Direct pinned `runsc` (`--ignore-cgroups`) backend launched inside per-session
@@ -139,8 +150,8 @@ export class DirectRunscBackend implements SandboxRuntimeBackend {
       subcommand: "run",
       subcommandArgs: ["--bundle", spec.bundleDir, spec.containerId],
       rootless: this.opts.rootless ?? true,
-      directfs: spec.directfs ?? true,
-      overlay2: spec.overlay2 ?? "root:self",
+      directfs: spec.directfs ?? this.opts.directfs ?? true,
+      overlay2: spec.overlay2 ?? this.opts.overlay2 ?? "root:self",
       hostUds: "open",
     });
 
@@ -154,19 +165,29 @@ export class DirectRunscBackend implements SandboxRuntimeBackend {
     });
 
     const child = spawn("systemd-run", scopeArgs, {
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: "ignore",
       detached: true,
+    });
+    let spawnErr: Error | null = null;
+    child.on("error", (err) => {
+      spawnErr = err;
+    });
+    child.once("exit", () => {
+      this.children.delete(spec.containerId);
     });
     this.children.set(spec.containerId, child);
     child.unref();
 
     const hostPid = child.pid ?? 0;
     if (hostPid <= 0) {
-      throw new Error(`Failed to spawn systemd-run transient scope for ${spec.containerId}`);
+      this.children.delete(spec.containerId);
+      throw new Error(
+        `Failed to spawn systemd-run transient scope for ${spec.containerId}: ${spawnErr ? String(spawnErr) : "no pid"}`,
+      );
     }
 
-    // Wait briefly for runsc container state or early exit.
-    await this.waitForContainerReadyOrExit(spec.containerId, child, 4_000);
+    // Wait for runsc container state or clean early exit (fail closed on non-zero exit or timeout).
+    await this.waitForContainerReadyOrExit(spec.containerId, child, () => spawnErr, 4_000);
 
     return {
       sessionId: spec.sessionId,
@@ -179,11 +200,23 @@ export class DirectRunscBackend implements SandboxRuntimeBackend {
   private async waitForContainerReadyOrExit(
     containerId: string,
     child: ChildProcess,
+    getSpawnErr: () => Error | null,
     timeoutMs: number,
   ): Promise<void> {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
-      if (child.exitCode !== null) return;
+      const sErr = getSpawnErr();
+      if (sErr) {
+        throw new Error(`systemd-run spawn error for ${containerId}: ${sErr.message}`);
+      }
+      if (child.exitCode !== null || child.signalCode !== null) {
+        if (child.exitCode === 0 && child.signalCode === null) {
+          return;
+        }
+        throw new Error(
+          `Sandbox scope exited prematurely before ready (container=${containerId}, exitCode=${String(child.exitCode)}, signal=${String(child.signalCode)})`,
+        );
+      }
       try {
         const res = await execFileAsync(
           this.opts.runscBinaryPath,
@@ -203,15 +236,12 @@ export class DirectRunscBackend implements SandboxRuntimeBackend {
       }
       await new Promise((r) => setTimeout(r, 25));
     }
+    throw new Error(`Timed out after ${timeoutMs} ms waiting for runsc container ${containerId} readiness`);
   }
 
   async reap(handle: Pick<SandboxHandle, "containerId" | "scopeUnit">): Promise<void> {
     const child = this.children.get(handle.containerId);
     this.children.delete(handle.containerId);
-
-    if (handle.scopeUnit) {
-      await stopAndCleanupScope(this.opts.systemdBus, handle.scopeUnit);
-    }
 
     try {
       await execFileAsync(
@@ -243,25 +273,31 @@ export class DirectRunscBackend implements SandboxRuntimeBackend {
 
   async listRuntimeSandboxes(): Promise<readonly RuntimeSandboxListing[]> {
     const byId = new Map<string, RuntimeSandboxListing>();
-    try {
+    if (fs.existsSync(this.opts.runscRootDir)) {
       const res = await execFileAsync(
         this.opts.runscBinaryPath,
         buildS2RunscArgs({
           rootDir: this.opts.runscRootDir,
           subcommand: "list",
-          subcommandArgs: ["--quiet"],
+          subcommandArgs: ["--format", "json"],
           rootless: this.opts.rootless ?? true,
         }),
         { encoding: "utf8", signal: AbortSignal.timeout(5_000) },
       );
-      for (const rawLine of res.stdout.split("\n")) {
-        const cid = rawLine.trim();
-        if (cid) {
-          byId.set(cid, { containerId: cid });
+      const trimmed = res.stdout.trim();
+      if (trimmed.length > 0 && trimmed !== "null") {
+        const parsed = RUNSC_LIST_JSON_SCHEMA.safeParse(JSON.parse(trimmed));
+        if (!parsed.success) {
+          throw new Error(`Invalid JSON from runsc list --format json: ${parsed.error.message}`);
+        }
+        for (const item of parsed.data ?? []) {
+          const st =
+            item.status === "running" || item.status === "stopped" || item.status === "created"
+              ? item.status
+              : "unknown";
+          byId.set(item.id, { containerId: item.id, status: st });
         }
       }
-    } catch {
-      // empty root dir returns clean empty list
     }
 
     const activeScopes = await listActiveSandboxScopes(
@@ -274,6 +310,7 @@ export class DirectRunscBackend implements SandboxRuntimeBackend {
       byId.set(inferredCid, {
         containerId: existing?.containerId ?? inferredCid,
         scopeUnit,
+        status: existing?.status ?? "unknown",
       });
     }
 
@@ -290,10 +327,12 @@ export class DirectRunscBackend implements SandboxRuntimeBackend {
   }
 }
 
+const STRICT_SCOPE_UNIT_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}\.scope$/;
+
 export const SUPERVISOR_STATE_RECORD_SCHEMA = z.strictObject({
-  sessionId: z.string().min(1).max(128),
-  containerId: z.string().min(1).max(128),
-  scopeUnit: z.string().min(1).max(160),
+  sessionId: z.string().regex(STRICT_IDENTIFIER_RE),
+  containerId: z.string().regex(STRICT_IDENTIFIER_RE),
+  scopeUnit: z.string().regex(STRICT_SCOPE_UNIT_RE),
   callerPid: z.number().int().positive(),
   callerStarttime: z.string().min(1),
   callerCgroup: z.string(),
@@ -307,11 +346,11 @@ export type SupervisorStateRecord = z.infer<typeof SUPERVISOR_STATE_RECORD_SCHEM
 const LAUNCH_REQUEST_WIRE_SCHEMA = z.strictObject({
   op: z.literal("launch"),
   claim: z.unknown(),
-  command: z.array(z.string().min(1)).min(1).max(64),
+  command: z.array(z.string().min(1)).min(1).max(64).optional(),
   keepOpen: z.boolean().optional(),
-  directfs: z.boolean().optional(),
-  overlay2: z.enum(["none", "root:self", "all:memory"]).optional(),
 });
+
+export const DEFAULT_MAX_ACTIVE_SESSIONS = 4;
 
 export async function writeAtomicStateRecord(
   stateDir: string,
@@ -319,16 +358,33 @@ export async function writeAtomicStateRecord(
 ): Promise<void> {
   await fsp.mkdir(stateDir, { recursive: true, mode: 0o700 });
   const finalPath = path.join(stateDir, `${record.sessionId}.json`);
-  const tmpPath = path.join(stateDir, `.${record.sessionId}.${process.pid}.tmp`);
+  const nonce = crypto.randomBytes(6).toString("hex");
+  const tmpPath = path.join(stateDir, `.${record.sessionId}.${process.pid}.${nonce}.tmp`);
   const data = `${JSON.stringify(record)}\n`;
-  const fh = await fsp.open(tmpPath, "w", 0o600);
   try {
-    await fh.writeFile(data, "utf8");
-    await fh.sync();
-  } finally {
-    await fh.close();
+    const fh = await fsp.open(tmpPath, "w", 0o600);
+    try {
+      await fh.writeFile(data, "utf8");
+      await fh.sync();
+    } finally {
+      await fh.close();
+    }
+    await fsp.rename(tmpPath, finalPath);
+  } catch (err) {
+    await fsp.rm(tmpPath, { force: true }).catch(() => undefined);
+    throw err;
   }
-  await fsp.rename(tmpPath, finalPath);
+  // Directory fsync ensures the renamed directory entry is durable across power loss.
+  try {
+    const dirFh = await fsp.open(stateDir, fs.constants.O_RDONLY | fs.constants.O_DIRECTORY);
+    try {
+      await dirFh.sync();
+    } finally {
+      await dirFh.close();
+    }
+  } catch {
+    // Some virtual filesystems omit directory fsync; best-effort after file fsync + rename.
+  }
 }
 
 /**
@@ -364,6 +420,8 @@ export interface SupervisorDaemonOptions {
   readonly brokerSocketHostDir?: string;
   readonly scopeUnitPrefix?: string;
   readonly replayCacheCap?: number;
+  readonly maxActiveSessions?: number;
+  readonly expectedBootId?: string;
   readonly supervisorStartedAtMs?: number;
   readonly statfsTypeReader?: StatfsTypeReader;
   readonly isCallerAlive?: (pid: number, starttime: string) => Promise<boolean>;
@@ -397,12 +455,15 @@ export class S2SupervisorDaemon {
   private readonly opts: SupervisorDaemonOptions;
   private readonly allowedUidSet: Set<number>;
   private readonly replayCache: JtiReplayCache;
+  private readonly maxActiveSessions: number;
   private readonly supervisorStartedAtMs: number;
   private readonly scopeUnitPrefix: string;
   private readonly nowMs: () => number;
   private readonly isCallerAlive: (pid: number, starttime: string) => Promise<boolean>;
   private readonly activeSessions = new Map<string, SupervisorStateRecord>();
   private readonly connToSession = new Map<number, string>();
+  private readonly disconnectedConns = new Set<number>();
+  private readonly launchCancelRequested = new Set<string>();
   private readonly inFlightReaps = new Map<string, Promise<void>>();
   private readonly watchers = new Map<string, NodeJS.Timeout>();
   private server: PeercredSupervisorServer | null = null;
@@ -412,13 +473,24 @@ export class S2SupervisorDaemon {
     if (!Array.isArray(opts.allowedCallerUids) || opts.allowedCallerUids.length === 0) {
       throw new Error("allowedCallerUids must be non-empty (fail-closed)");
     }
+    const cap = opts.maxActiveSessions ?? DEFAULT_MAX_ACTIVE_SESSIONS;
+    if (!Number.isInteger(cap) || cap <= 0) {
+      throw new Error(`maxActiveSessions must be a positive integer (got ${cap})`);
+    }
     this.opts = opts;
     this.allowedUidSet = new Set<number>(opts.allowedCallerUids);
     this.replayCache = new JtiReplayCache(opts.replayCacheCap ?? DEFAULT_JTI_REPLAY_CACHE_CAP);
+    this.maxActiveSessions = cap;
     this.nowMs = opts.nowMs ?? Date.now;
     this.supervisorStartedAtMs = opts.supervisorStartedAtMs ?? this.nowMs();
     this.scopeUnitPrefix = opts.scopeUnitPrefix ?? "soleur-s2-sbx-";
     this.isCallerAlive = opts.isCallerAlive ?? defaultIsCallerProcessAlive;
+  }
+
+  private isBundleDirWithinRoot(bundleDir: string): boolean {
+    const resolvedRoot = path.resolve(this.opts.bundleRoot);
+    const resolvedDir = path.resolve(bundleDir);
+    return resolvedDir.startsWith(`${resolvedRoot}${path.sep}`);
   }
 
   /**
@@ -426,23 +498,36 @@ export class S2SupervisorDaemon {
    *   1. Verify allowlisted `SO_PEERCRED` UID
    *   2. Parse strict outer launch frame
    *   3. Verify domain-separated raw-byte Ed25519 launch claim & consume `jti` synchronously
-   *   4. Enforce `#9767` workspace bind-source indirection guard (workspace-root-only)
-   *   5. Validate optional supervisor-fixed `brokerSocketHostDir`
-   *   6. Persist durable atomic state record (`phase: "launching"`) BEFORE `backend.launch()`
-   *   7. Launch sandbox via `SandboxRuntimeBackend` and promote state to `"running"`
+   *   4. Enforce signed command binding & fail-closed `maxActiveSessions` admission cap (CTO T5/A1)
+   *   5. Enforce `#9767` workspace bind-source indirection guard (workspace-root-only)
+   *   6. Validate optional supervisor-fixed `brokerSocketHostDir`
+   *   7. Persist durable atomic state record (`phase: "launching"`) BEFORE `backend.launch()`
+   *   8. Launch sandbox via `SandboxRuntimeBackend`, re-check mid-launch disconnect/cancel, and promote state to `"running"`
    */
   async handleLaunchRequest(
     peer: PeerCredentials,
     rawLine: string,
     connId?: number,
   ): Promise<LaunchResponsePayload> {
+    const res = await this.handleLaunchRequestInternal(peer, rawLine, connId);
+    return res.response;
+  }
+
+  private async handleLaunchRequestInternal(
+    peer: PeerCredentials,
+    rawLine: string,
+    connId?: number,
+  ): Promise<{ readonly response: LaunchResponsePayload; readonly keepOpen: boolean }> {
     const t0 = performance.now();
 
     if (!this.allowedUidSet.has(peer.uid)) {
       return {
-        ok: false,
-        code: "peercred_uid_denied",
-        reason: `Peer uid=${peer.uid} is not allowlisted`,
+        response: {
+          ok: false,
+          code: "peercred_uid_denied",
+          reason: `Peer uid=${peer.uid} is not allowlisted`,
+        },
+        keepOpen: false,
       };
     }
 
@@ -450,30 +535,83 @@ export class S2SupervisorDaemon {
     try {
       rawObj = JSON.parse(rawLine);
     } catch {
-      return { ok: false, code: "malformed_json", reason: "Launch frame is not valid JSON" };
+      return {
+        response: { ok: false, code: "malformed_json", reason: "Launch frame is not valid JSON" },
+        keepOpen: false,
+      };
     }
 
     const reqParsed = LAUNCH_REQUEST_WIRE_SCHEMA.safeParse(rawObj);
     if (!reqParsed.success) {
       return {
-        ok: false,
-        code: "malformed_request",
-        reason: "Launch request failed strict schema validation",
+        response: {
+          ok: false,
+          code: "malformed_request",
+          reason: "Launch request failed strict schema validation",
+        },
+        keepOpen: false,
       };
     }
     const req = reqParsed.data;
+    const keepOpen = req.keepOpen === true;
 
     const claimRes = verifyAndConsumeLaunchClaim({
       envelope: req.claim,
       publicKey: this.opts.verifyPublicKey,
       peerUid: peer.uid,
       peerPid: peer.pid,
+      expectedBootId: this.opts.expectedBootId,
       supervisorStartedAtMs: this.supervisorStartedAtMs,
       replayCache: this.replayCache,
       nowMs: this.nowMs,
     });
     if (!claimRes.ok) {
-      return { ok: false, code: claimRes.code, reason: claimRes.reason };
+      return {
+        response: { ok: false, code: claimRes.code, reason: claimRes.reason },
+        keepOpen: false,
+      };
+    }
+
+    const signedCmd = claimRes.claim.command;
+    let resolvedCommand: readonly string[];
+    if (signedCmd) {
+      if (
+        req.command !== undefined &&
+        (req.command.length !== signedCmd.length ||
+          req.command.some((arg, i) => arg !== signedCmd[i]))
+      ) {
+        return {
+          response: {
+            ok: false,
+            code: "command_mismatch",
+            reason: "Wire command does not match Ed25519-signed claim command",
+          },
+          keepOpen: false,
+        };
+      }
+      resolvedCommand = signedCmd;
+    } else if (req.command && req.command.length > 0) {
+      resolvedCommand = req.command;
+    } else {
+      return {
+        response: {
+          ok: false,
+          code: "malformed_request",
+          reason: "Launch request must provide a non-empty command in signed claim or request",
+        },
+        keepOpen: false,
+      };
+    }
+
+    if (this.activeSessions.size >= this.maxActiveSessions) {
+      return {
+        response: {
+          ok: false,
+          code: "admission_cap_reached",
+          reason: `Active session cap (${this.maxActiveSessions}) reached (CTO T5/A1)`,
+        },
+        keepOpen: false,
+      };
     }
 
     const wsRes = validateTenantWorkspacePath({
@@ -485,14 +623,20 @@ export class S2SupervisorDaemon {
       statfsTypeReader: this.opts.statfsTypeReader,
     });
     if (!wsRes.ok) {
-      return { ok: false, code: wsRes.code, reason: wsRes.reason };
+      return {
+        response: { ok: false, code: wsRes.code, reason: wsRes.reason },
+        keepOpen: false,
+      };
     }
 
     let brokerDir: string | undefined;
     if (this.opts.brokerSocketHostDir) {
       const bRes = validateBrokerSocketDir(this.opts.brokerSocketHostDir, process.getuid?.() ?? 0);
       if (!bRes.ok) {
-        return { ok: false, code: "invalid_broker_dir", reason: bRes.reason };
+        return {
+          response: { ok: false, code: "invalid_broker_dir", reason: bRes.reason },
+          keepOpen: false,
+        };
       }
       brokerDir = bRes.canonicalPath;
     }
@@ -522,7 +666,7 @@ export class S2SupervisorDaemon {
     const tFsyncDone = performance.now();
 
     this.activeSessions.set(sessionId, launchingRecord);
-    if (connId !== undefined) {
+    if (connId !== undefined && keepOpen) {
       this.connToSession.set(connId, sessionId);
     }
 
@@ -534,11 +678,24 @@ export class S2SupervisorDaemon {
         bundleDir,
         workspaceHostRoot: wsRes.workspaceHostRoot,
         containerCwd: wsRes.containerCwd,
-        args: req.command,
+        args: resolvedCommand,
         brokerSocketHostDir: brokerDir,
-        directfs: req.directfs,
-        overlay2: req.overlay2,
       });
+
+      const callerGone =
+        this.launchCancelRequested.has(sessionId) ||
+        (connId !== undefined && keepOpen && this.disconnectedConns.has(connId));
+      if (callerGone) {
+        await this.reapSession(sessionId);
+        return {
+          response: {
+            ok: false,
+            code: "caller_disconnected",
+            reason: "Caller disconnected during sandbox launch; sandbox reaped",
+          },
+          keepOpen: false,
+        };
+      }
 
       const runningRecord: SupervisorStateRecord = {
         ...launchingRecord,
@@ -549,24 +706,38 @@ export class S2SupervisorDaemon {
       const tLaunchDone = performance.now();
 
       return {
-        ok: true,
-        sessionId,
-        containerId,
-        scopeUnit,
-        timing: {
-          authMs: tAuthDone - t0,
-          stateFsyncMs: tFsyncDone - tAuthDone,
-          launchMs: tLaunchDone - tFsyncDone,
-          totalMs: tLaunchDone - t0,
+        response: {
+          ok: true,
+          sessionId,
+          containerId,
+          scopeUnit,
+          timing: {
+            authMs: tAuthDone - t0,
+            stateFsyncMs: tFsyncDone - tAuthDone,
+            launchMs: tLaunchDone - tFsyncDone,
+            totalMs: tLaunchDone - t0,
+          },
         },
+        keepOpen,
       };
     } catch (err: unknown) {
       await this.reapSession(sessionId);
       return {
-        ok: false,
-        code: "launch_failed",
-        reason: err instanceof Error ? err.message : String(err),
+        response: {
+          ok: false,
+          code: "launch_failed",
+          reason: err instanceof Error ? err.message : String(err),
+        },
+        keepOpen: false,
       };
+    } finally {
+      this.launchCancelRequested.delete(sessionId);
+      if (connId !== undefined) {
+        this.disconnectedConns.delete(connId);
+        if (!keepOpen) {
+          this.connToSession.delete(connId);
+        }
+      }
     }
   }
 
@@ -597,12 +768,16 @@ export class S2SupervisorDaemon {
           containerId: record.containerId,
           scopeUnit: record.scopeUnit,
         });
-        await fsp.rm(record.bundleDir, { recursive: true, force: true }).catch(() => undefined);
+        if (this.isBundleDirWithinRoot(record.bundleDir)) {
+          await fsp.rm(record.bundleDir, { recursive: true, force: true }).catch(() => undefined);
+        }
         this.activeSessions.delete(sessionId);
       }
-      await fsp
-        .rm(path.join(this.opts.stateDir, `${sessionId}.json`), { force: true })
-        .catch(() => undefined);
+      if (STRICT_IDENTIFIER_RE.test(sessionId)) {
+        await fsp
+          .rm(path.join(this.opts.stateDir, `${sessionId}.json`), { force: true })
+          .catch(() => undefined);
+      }
     })().finally(() => {
       this.inFlightReaps.delete(sessionId);
     });
@@ -622,13 +797,21 @@ export class S2SupervisorDaemon {
   private attachPostReconcileLivenessWatcher(record: SupervisorStateRecord): void {
     this.clearWatcher(record.sessionId);
     const pollMs = this.opts.postReconcilePollMs ?? 100;
+    let checking = false;
     const timer = setInterval(() => {
-      void this.isCallerAlive(record.callerPid, record.callerStarttime).then((alive) => {
-        if (!alive) {
-          this.clearWatcher(record.sessionId);
-          void this.reapSession(record.sessionId);
-        }
-      });
+      if (checking) return;
+      checking = true;
+      void this.isCallerAlive(record.callerPid, record.callerStarttime)
+        .then(async (alive) => {
+          if (!alive) {
+            await this.reapSession(record.sessionId);
+            this.clearWatcher(record.sessionId);
+          }
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          checking = false;
+        });
     }, pollMs);
     timer.unref();
     this.watchers.set(record.sessionId, timer);
@@ -636,29 +819,43 @@ export class S2SupervisorDaemon {
 
   /**
    * Startup union-sweep reconciler:
-   *   - Parses persisted state files via `safeParse` (corrupt/truncated files after `SIGKILL`
-   *     are cleaned up without aborting reconciliation).
+   *   - Sweeps crash-orphaned `.*.tmp` files left by `SIGKILL`.
+   *   - Parses persisted state files via strict schema + filename/prefix/bundleRoot confinement
+   *     (corrupt/mismatched/duplicate files are unlinked by scanned path without aborting).
    *   - Unions persisted state with `backend.listRuntimeSandboxes()`.
-   *   - Reaps every phantom `launching` / `reaping` record, every untracked runtime orphan,
-   *     and every running record whose `(callerPid, callerStarttime)` is dead/zombie.
-   *   - Spares verified live non-zombie peers AND attaches an `.unref()`ed liveness watcher
-   *     so subsequent peer death still reaps in `<= 2,000 ms`.
+   *   - Reaps every phantom `launching` / `reaping` record, every untracked or stopped runtime
+   *     orphan, and every running record whose `(callerPid, callerStarttime)` is dead/zombie.
+   *   - Spares verified live non-zombie running peers (when `mode === "preserve-live"`) AND
+   *     attaches an `.unref()`ed liveness watcher so subsequent peer death reaps in `<= 2,000 ms`.
+   *   - Sweeps unreferenced bundle directories under `bundleRoot`.
    */
-  async reconcileOnStartup(): Promise<ReconcileSummary> {
+  async reconcileOnStartup(
+    mode: "preserve-live" | "reap-all" = "preserve-live",
+  ): Promise<ReconcileSummary> {
     const t0 = performance.now();
     await fsp.mkdir(this.opts.stateDir, { recursive: true, mode: 0o700 });
+    await fsp.mkdir(this.opts.bundleRoot, { recursive: true, mode: 0o700 });
 
     const persistedByContainer = new Map<string, SupervisorStateRecord>();
     let corruptStateFilesRemoved = 0;
 
     const entries = await fsp.readdir(this.opts.stateDir);
     for (const file of entries) {
-      if (!file.endsWith(".json")) continue;
       const fullPath = path.join(this.opts.stateDir, file);
+      if (file.startsWith(".") && file.endsWith(".tmp")) {
+        await fsp.rm(fullPath, { force: true }).catch(() => undefined);
+        continue;
+      }
+      if (!file.endsWith(".json")) continue;
       try {
         const raw = await fsp.readFile(fullPath, "utf8");
         const parsed = SUPERVISOR_STATE_RECORD_SCHEMA.safeParse(JSON.parse(raw));
-        if (!parsed.success) {
+        if (
+          !parsed.success ||
+          file !== `${parsed.data.sessionId}.json` ||
+          !this.isBundleDirWithinRoot(parsed.data.bundleDir) ||
+          persistedByContainer.has(parsed.data.containerId)
+        ) {
           corruptStateFilesRemoved += 1;
           await fsp.rm(fullPath, { force: true });
           continue;
@@ -683,6 +880,7 @@ export class S2SupervisorDaemon {
 
     const reapedContainers: string[] = [];
     const preservedLiveSessions: string[] = [];
+    const preservedBundleDirs = new Set<string>();
 
     for (const containerId of allContainerIds) {
       const rec = persistedByContainer.get(containerId);
@@ -697,19 +895,31 @@ export class S2SupervisorDaemon {
         continue;
       }
 
+      const runtimeIsLive = rt !== undefined && (rt.status === undefined || rt.status === "running");
       const canPreserve =
+        mode === "preserve-live" &&
         rec.phase === "running" &&
-        rt !== undefined &&
+        runtimeIsLive &&
         (await this.isCallerAlive(rec.callerPid, rec.callerStarttime));
 
       if (canPreserve) {
         this.activeSessions.set(rec.sessionId, rec);
         this.attachPostReconcileLivenessWatcher(rec);
         preservedLiveSessions.push(rec.sessionId);
+        preservedBundleDirs.add(path.resolve(rec.bundleDir));
       } else {
         this.activeSessions.set(rec.sessionId, rec);
         await this.reapSession(rec.sessionId);
         reapedContainers.push(containerId);
+      }
+    }
+
+    // Sweep unreferenced bundle directories under bundleRoot.
+    const bundleEntries = await fsp.readdir(this.opts.bundleRoot);
+    for (const entry of bundleEntries) {
+      const candidate = path.resolve(this.opts.bundleRoot, entry);
+      if (this.isBundleDirWithinRoot(candidate) && !preservedBundleDirs.has(candidate)) {
+        await fsp.rm(candidate, { recursive: true, force: true }).catch(() => undefined);
       }
     }
 
@@ -726,26 +936,20 @@ export class S2SupervisorDaemon {
       socketPath,
       allowedCallerUids: this.opts.allowedCallerUids,
       onRequest: async (ctx) => {
-        const res = await this.handleLaunchRequest(ctx.peer, ctx.rawLine, ctx.connId);
-        let keepOpen = false;
-        if (res.ok) {
-          try {
-            const parsed = JSON.parse(ctx.rawLine) as { keepOpen?: boolean };
-            keepOpen = parsed.keepOpen === true;
-          } catch {
-            keepOpen = false;
-          }
-        }
+        const res = await this.handleLaunchRequestInternal(ctx.peer, ctx.rawLine, ctx.connId);
+        const payload: Record<string, unknown> = { ...res.response };
         return {
-          response: res as unknown as Record<string, unknown>,
-          keepOpen,
+          response: payload,
+          keepOpen: res.keepOpen,
         };
       },
       onPeerDisconnect: (connId) => {
+        this.disconnectedConns.add(connId);
         const sessionId = this.connToSession.get(connId);
         this.connToSession.delete(connId);
         if (sessionId) {
-          void this.reapSession(sessionId);
+          this.launchCancelRequested.add(sessionId);
+          void this.reapSession(sessionId).catch(() => undefined);
         }
       },
     });

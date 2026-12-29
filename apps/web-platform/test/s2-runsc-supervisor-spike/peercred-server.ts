@@ -15,6 +15,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { z } from "zod/v4";
+import { assertSafeAncestorDirs } from "./launch-claim";
 
 export const MAX_CONTROL_FRAME_BYTES = 65_536;
 export const DEFAULT_MAX_CONNECTIONS = 64;
@@ -35,12 +36,22 @@ export interface PeerRequestContext {
   readonly rawLine: string;
 }
 
-export type PeerRequestHandlerResult =
-  | Record<string, unknown>
-  | {
-      readonly response: Record<string, unknown>;
-      readonly keepOpen: boolean;
-    };
+export interface PeerRequestEnvelopeResult {
+  readonly response: Record<string, unknown>;
+  readonly keepOpen: boolean;
+}
+
+export type PeerRequestHandlerResult = Record<string, unknown> | PeerRequestEnvelopeResult;
+
+function isPeerRequestEnvelopeResult(res: PeerRequestHandlerResult): res is PeerRequestEnvelopeResult {
+  return (
+    "response" in res &&
+    typeof res.response === "object" &&
+    res.response !== null &&
+    "keepOpen" in res &&
+    typeof res.keepOpen === "boolean"
+  );
+}
 
 export interface PeercredServerOptions {
   readonly socketPath: string;
@@ -233,10 +244,12 @@ def send_response(conn_id, payload_str, keep_open):
     if entry is None:
         return
     try:
-        entry["sock"].setblocking(True)
+        entry["sock"].settimeout(0.5)
         entry["sock"].sendall((payload_str + "\n").encode("utf-8"))
         entry["sock"].setblocking(False)
     except OSError:
+        if keep_open:
+            entry["watch_disconnect"] = True
         close_conn(conn_id, notify_disconnect=True, reason="write_failed")
         return
     if keep_open:
@@ -250,7 +263,14 @@ emit({"event": "ready", "pid": os.getpid(), "socketPath": SOCK_PATH})
 running = True
 try:
     while running:
-        events = sel.select(timeout=0.05)
+        now_pre = time.monotonic()
+        select_timeout = None
+        for entry in conns.values():
+            if entry["state"] == "reading_frame":
+                rem = max(0.01, READ_TIMEOUT_S - (now_pre - entry["accepted_at"]))
+                if select_timeout is None or rem < select_timeout:
+                    select_timeout = rem
+        events = sel.select(timeout=select_timeout)
         now = time.monotonic()
         for key, _mask in events:
             kind, cid = key.data
@@ -360,6 +380,7 @@ try:
                         close_conn(cid, notify_disconnect=False, reason="frame_invalid_utf8")
                         continue
                     entry["state"] = "awaiting_reply"
+                    entry["watch_disconnect"] = True
                     entry["buf"].clear()
                     pid, uid, gid, st1, cg = entry["cred"]
                     emit({
@@ -425,6 +446,10 @@ function assertSafeParentSocketDir(socketPath: string, crossUidGroupMode: boolea
       `Socket parent directory mode 0${perms.toString(8)} is too permissive (expected ${crossUidGroupMode ? "0750" : "0700"})`,
     );
   }
+  const ancestorCheck = assertSafeAncestorDirs(parentDir);
+  if (!ancestorCheck.ok) {
+    throw new Error(ancestorCheck.reason);
+  }
 }
 
 export async function startPeercredSupervisorServer(
@@ -441,9 +466,15 @@ export async function startPeercredSupervisorServer(
 
   assertSafeParentSocketDir(socketPath, crossUidGroupMode);
 
+  const childEnv: NodeJS.ProcessEnv = {
+    PATH: process.env.PATH ?? "/usr/bin:/bin",
+    NODE_ENV: process.env.NODE_ENV ?? "test",
+  };
+
   const child: ChildProcessWithoutNullStreams = spawn(
     "python3",
     [
+      "-I",
       "-u",
       "-c",
       PYTHON_PEERCRED_ACCEPTOR,
@@ -455,14 +486,16 @@ export async function startPeercredSupervisorServer(
     ],
     {
       stdio: ["pipe", "pipe", "pipe"],
-      env: {
-        PATH: process.env.PATH ?? "/usr/bin:/bin",
-        NODE_ENV: process.env.NODE_ENV ?? "test",
-      } as NodeJS.ProcessEnv,
+      env: childEnv,
     },
   );
 
+  child.stdin.on("error", () => {
+    // Ignore EPIPE when the python acceptor closes before a pending write flushes.
+  });
+
   let closing = false;
+  let closePromise: Promise<void> | null = null;
   let closed = false;
   let readyResolved = false;
   let stdoutBuf = "";
@@ -534,7 +567,7 @@ export async function startPeercredSupervisorServer(
             rawLine: evt.rawLine,
           })
           .then((res) => {
-            if ("response" in res && typeof res.keepOpen === "boolean") {
+            if (isPeerRequestEnvelopeResult(res)) {
               sendCommand({
                 op: "reply",
                 connId: evt.connId,
@@ -624,6 +657,7 @@ export async function startPeercredSupervisorServer(
             const err = new Error(`Malformed JSON from python3 acceptor: ${line.slice(0, 200)}`);
             failReady(err);
             opts.onFatalError?.(err);
+            child.kill("SIGKILL");
             return;
           }
           const parsed = PY_EVENT_SCHEMA.safeParse(rawObj);
@@ -631,6 +665,7 @@ export async function startPeercredSupervisorServer(
             const err = new Error(`Schema violation from python3 acceptor IPC: ${parsed.error.message}`);
             failReady(err);
             opts.onFatalError?.(err);
+            child.kill("SIGKILL");
             return;
           }
           handleParsedEvent(parsed.data, finishReady, failReady);
@@ -661,10 +696,10 @@ export async function startPeercredSupervisorServer(
     socketPath,
     acceptorPid,
     async close(): Promise<void> {
-      if (closing) return;
+      if (closePromise) return closePromise;
       closing = true;
       if (closed) return;
-      await new Promise<void>((resolve) => {
+      closePromise = new Promise<void>((resolve) => {
         const forceTimer = setTimeout(() => {
           if (!closed) child.kill("SIGKILL");
         }, 2_000);
@@ -680,6 +715,7 @@ export async function startPeercredSupervisorServer(
           // ignore
         }
       });
+      return closePromise;
     },
   };
 }

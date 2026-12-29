@@ -17,10 +17,13 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
+import { z } from "zod/v4";
 import {
   assertBlockBackedFilesystem,
   buildS2OciConfig,
   buildS2RunscArgs,
+  collectNodeExtraRoBinds,
+  computePercentile,
   materializeS2OciBundle,
   type RunscOverlay2Mode,
   type StatfsTypeReader,
@@ -35,7 +38,19 @@ import {
 const execFileAsync = promisify(execFileCb);
 
 export const S2_BENCH_FILE_COUNT = 1_050;
-export const S2_BENCH_ITERATIONS = 5;
+/** CTO Ruling Fork C (Option C1, 2026-12-29): raised from 5 to 7 (>= minIterations: 5). */
+export const S2_BENCH_ITERATIONS = 7;
+
+const TIMED_CLONE_OUT_SCHEMA = z.object({
+  elapsedMs: z.number().finite().nonnegative(),
+  mountsHasWorkspace: z.boolean(),
+  markerWritten: z.boolean().optional(),
+});
+
+const SIBLING_PROBE_OUT_SCHEMA = z.object({
+  absEnoent: z.boolean(),
+  relEnoent: z.boolean(),
+});
 
 export interface BenchArmResult {
   readonly arm:
@@ -49,6 +64,7 @@ export interface BenchArmResult {
   readonly p50Ms: number;
   readonly p95Ms: number;
   readonly maxMs: number;
+  readonly ratioVsNativeP50: number;
   readonly ratioVsNativeP95: number;
   readonly hostPersistedMarker: boolean;
   readonly inSandboxMountObserved: boolean;
@@ -68,25 +84,43 @@ export interface WorkspaceBindBenchSummary {
   };
 }
 
-function scrubGitEnv(extra?: Record<string, string>): NodeJS.ProcessEnv {
-  const clean: Record<string, string> = {};
+/**
+ * Builds a hermetic fixture git environment (`GIT_*` prefix sweep + `SSH_ASKPASS` scrub,
+ * enforceable `GIT_CEILING_DIRECTORIES`, `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`,
+ * `GIT_ATTR_NOSYSTEM=1`, isolated `XDG_CONFIG_HOME`, `GIT_TERMINAL_PROMPT=0`, and synthesized
+ * author/committer identity) without escaping the S2 quarantine boundary.
+ */
+function gitFixtureEnv(fixtureDir: string, extra?: Record<string, string>): NodeJS.ProcessEnv {
+  const abs = path.resolve(fixtureDir);
+  const physical = fs.existsSync(abs) ? fs.realpathSync(abs) : abs;
+  const ceiling = path.dirname(physical);
+  if (!ceiling.startsWith("/") || ceiling === "/" || ceiling.includes(":")) {
+    throw new Error(`gitFixtureEnv: unenforceable ceiling for ${fixtureDir}`);
+  }
+  const clean: NodeJS.ProcessEnv = {
+    NODE_ENV: process.env.NODE_ENV ?? "test",
+  };
   for (const [k, v] of Object.entries(process.env)) {
     if (v === undefined) continue;
-    if (k.startsWith("GIT_")) continue;
+    if (k.startsWith("GIT_") || k === "SSH_ASKPASS") continue;
     clean[k] = v;
   }
+  clean.GIT_CEILING_DIRECTORIES = ceiling;
   clean.GIT_CONFIG_GLOBAL = "/dev/null";
   clean.GIT_CONFIG_NOSYSTEM = "1";
+  clean.GIT_ATTR_NOSYSTEM = "1";
+  clean.XDG_CONFIG_HOME = path.join(physical, ".soleur-fixture-xdg");
   clean.GIT_TERMINAL_PROMPT = "0";
-  clean.NODE_ENV = process.env.NODE_ENV ?? "test";
-  return { ...clean, ...(extra ?? {}) } as NodeJS.ProcessEnv;
-}
-
-function percentile(values: readonly number[], pct: number): number {
-  if (values.length === 0) return Number.NaN;
-  const sorted = [...values].sort((a, b) => a - b);
-  const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil((pct / 100) * sorted.length) - 1));
-  return sorted[idx];
+  clean.GIT_AUTHOR_NAME = "S2 Bench";
+  clean.GIT_AUTHOR_EMAIL = "s2-bench@example.invalid";
+  clean.GIT_COMMITTER_NAME = "S2 Bench";
+  clean.GIT_COMMITTER_EMAIL = "s2-bench@example.invalid";
+  if (extra) {
+    for (const [k, v] of Object.entries(extra)) {
+      clean[k] = v;
+    }
+  }
+  return clean;
 }
 
 export function buildTimedExecScript(): string {
@@ -129,14 +163,19 @@ if (mode === "clone") {
   }
   process.stdout.write(JSON.stringify({ elapsedMs, mountsHasWorkspace, markerWritten }) + "\\n");
 } else if (mode === "sibling-probe") {
-  const siblingPath = process.argv[3];
-  let enoent = false;
-  try {
-    fs.readdirSync(siblingPath);
-  } catch (err) {
-    enoent = Boolean(err && err.code === "ENOENT");
-  }
-  process.stdout.write(JSON.stringify({ siblingPath, enoent }) + "\\n");
+  const siblingAbsPath = process.argv[3];
+  const siblingName = path.basename(siblingAbsPath);
+  const checkEnoent = (p) => {
+    try {
+      fs.readdirSync(p);
+      return false;
+    } catch (err) {
+      return Boolean(err && err.code === "ENOENT");
+    }
+  };
+  const absEnoent = checkEnoent(siblingAbsPath);
+  const relEnoent = checkEnoent(path.join("/workspace", "..", siblingName));
+  process.stdout.write(JSON.stringify({ absEnoent, relEnoent }) + "\\n");
 } else {
   process.exit(2);
 }
@@ -157,12 +196,7 @@ export async function createSyntheticBareRepoFixture(opts: {
   const bareRepoPath = path.join(opts.fixtureDir, "fixture.git");
   fs.mkdirSync(srcDir, { recursive: true, mode: 0o755 });
 
-  const env = scrubGitEnv({
-    GIT_AUTHOR_NAME: "S2 Bench",
-    GIT_AUTHOR_EMAIL: "s2-bench@example.com",
-    GIT_COMMITTER_NAME: "S2 Bench",
-    GIT_COMMITTER_EMAIL: "s2-bench@example.com",
-  });
+  const env = gitFixtureEnv(opts.fixtureDir);
 
   for (let i = 0; i < fileCount; i += 1) {
     const pkg = `pkg-${String(i % 25).padStart(2, "0")}`;
@@ -182,15 +216,6 @@ export async function createSyntheticBareRepoFixture(opts: {
   await execFileAsync("git", ["clone", "--quiet", "--bare", srcDir, bareRepoPath], { env });
   await fsp.rm(srcDir, { recursive: true, force: true });
   return { bareRepoPath, fileCount };
-}
-
-function collectNodeExtraRoBinds(): string[] {
-  const stdPrefixes = ["/usr/", "/bin/", "/sbin/", "/lib/", "/lib64/"];
-  const nodeBin = fs.realpathSync(process.execPath);
-  if (stdPrefixes.some((p) => nodeBin.startsWith(p))) return [];
-  const binDir = path.dirname(nodeBin);
-  const parent = path.dirname(binDir);
-  return path.basename(binDir) === "bin" ? [parent] : [binDir];
 }
 
 export async function runWorkspaceBindBenchmark(opts: {
@@ -307,7 +332,7 @@ export async function runWorkspaceBindBenchmark(opts: {
     }
   };
 
-  // 1. Sibling tenant workspace ENOENT probe inside sandbox.
+  // 1. Sibling tenant workspace ENOENT probe inside sandbox (checks both host abs path & /workspace/.. escape).
   const probeWs = path.join(workDir, "probe-ws");
   fs.mkdirSync(probeWs, { recursive: true });
   const probeOut = await runInRunsc({
@@ -315,21 +340,23 @@ export async function runWorkspaceBindBenchmark(opts: {
     directfs: true,
     overlay2: "root:self",
     workspaceHostDir: probeWs,
+    scoped: true,
     args: [nodeExec, "/s2-scripts/timed-exec.cjs", "sibling-probe", siblingDir],
   });
-  const probeJson = JSON.parse(probeOut.trim().split("\n").pop() ?? "{}") as { enoent?: boolean };
-  const siblingWorkspaceEnoent = probeJson.enoent === true;
+  const probeRawLine = probeOut.trim().split("\n").pop() ?? "{}";
+  const probeParsed = SIBLING_PROBE_OUT_SCHEMA.parse(JSON.parse(probeRawLine));
+  const siblingWorkspaceEnoent = probeParsed.absEnoent && probeParsed.relEnoent;
 
   // 2. Interleaved primary arms (native-bind, directfs=true/overlay=none, directfs=true/overlay=root:self)
   // across 1 untimed warmup + N timed iterations to eliminate host-load drift between arms.
   const nativeSamples: number[] = [];
-  let nativePersisted = false;
+  let nativeAllPersisted = true;
   const dfTrueNoneSamples: number[] = [];
-  let dfTrueNonePersisted = false;
-  let dfTrueNoneMountObserved = false;
+  let dfTrueNoneAllPersisted = true;
+  let dfTrueNoneAllMounts = true;
   const dfTrueRootSamples: number[] = [];
-  let dfTrueRootPersisted = false;
-  let dfTrueRootMountObserved = false;
+  let dfTrueRootAllPersisted = true;
+  let dfTrueRootAllMounts = true;
 
   const runOneRunscIter = async (cfg: {
     readonly tag: string;
@@ -344,13 +371,13 @@ export async function runWorkspaceBindBenchmark(opts: {
   }> => {
     const iterDir = path.join(workDir, `${cfg.tag}-${cfg.iter}`);
     fs.mkdirSync(iterDir, { recursive: true });
-    const markerName = cfg.iter === iterations - 1 ? "/workspace/persist.marker" : "";
+    const markerName = "/workspace/persist.marker";
     const out = await runInRunsc({
       tag: `${cfg.tag}-${cfg.iter}`,
       directfs: cfg.directfs,
       overlay2: cfg.overlay2,
       workspaceHostDir: iterDir,
-      scoped: cfg.scoped,
+      scoped: cfg.scoped ?? true,
       args: [
         nodeExec,
         "/s2-scripts/timed-exec.cjs",
@@ -360,11 +387,9 @@ export async function runWorkspaceBindBenchmark(opts: {
         markerName,
       ],
     });
-    const parsed = JSON.parse(out.trim().split("\n").pop() ?? "{}") as {
-      elapsedMs: number;
-      mountsHasWorkspace: boolean;
-    };
-    const hostPersisted = markerName ? fs.existsSync(path.join(iterDir, "persist.marker")) : false;
+    const rawLine = out.trim().split("\n").pop() ?? "{}";
+    const parsed = TIMED_CLONE_OUT_SCHEMA.parse(JSON.parse(rawLine));
+    const hostPersisted = fs.existsSync(path.join(iterDir, "persist.marker"));
     await fsp.rm(iterDir, { recursive: true, force: true });
     return {
       elapsedMs: parsed.elapsedMs,
@@ -377,17 +402,17 @@ export async function runWorkspaceBindBenchmark(opts: {
     const iterDir = path.join(workDir, `native-${i}`);
     fs.mkdirSync(iterDir, { recursive: true });
     const dest = path.join(iterDir, "clone");
-    const marker = i === iterations - 1 ? path.join(iterDir, "persist.marker") : "";
+    const marker = path.join(iterDir, "persist.marker");
     const out = await execFileAsync(
       nodeExec,
       [timedScriptHost, "clone", bareRepoPath, dest, marker],
-      { encoding: "utf8", env: scrubGitEnv(), signal: AbortSignal.timeout(60_000) },
+      { encoding: "utf8", env: gitFixtureEnv(iterDir), signal: AbortSignal.timeout(60_000) },
     );
-    const parsed = JSON.parse(out.stdout.trim().split("\n").pop() ?? "{}") as {
-      elapsedMs: number;
-    };
-    if (i >= 0) nativeSamples.push(parsed.elapsedMs);
-    if (marker) nativePersisted = fs.existsSync(marker);
+    const parsed = TIMED_CLONE_OUT_SCHEMA.parse(JSON.parse(out.stdout.trim().split("\n").pop() ?? "{}"));
+    if (i >= 0) {
+      nativeSamples.push(parsed.elapsedMs);
+      nativeAllPersisted = nativeAllPersisted && fs.existsSync(marker);
+    }
     await fsp.rm(iterDir, { recursive: true, force: true });
 
     const rNone = await runOneRunscIter({
@@ -395,59 +420,71 @@ export async function runWorkspaceBindBenchmark(opts: {
       iter: i,
       directfs: true,
       overlay2: "none",
+      scoped: true,
     });
-    if (rNone.mountsHasWorkspace) dfTrueNoneMountObserved = true;
-    if (i >= 0) dfTrueNoneSamples.push(rNone.elapsedMs);
-    if (i === iterations - 1) dfTrueNonePersisted = rNone.hostPersisted;
+    if (i >= 0) {
+      dfTrueNoneSamples.push(rNone.elapsedMs);
+      dfTrueNoneAllMounts = dfTrueNoneAllMounts && rNone.mountsHasWorkspace;
+      dfTrueNoneAllPersisted = dfTrueNoneAllPersisted && rNone.hostPersisted;
+    }
 
     const rRoot = await runOneRunscIter({
       tag: "df-true-ov-root",
       iter: i,
       directfs: true,
       overlay2: "root:self",
+      scoped: true,
     });
-    if (rRoot.mountsHasWorkspace) dfTrueRootMountObserved = true;
-    if (i >= 0) dfTrueRootSamples.push(rRoot.elapsedMs);
-    if (i === iterations - 1) dfTrueRootPersisted = rRoot.hostPersisted;
+    if (i >= 0) {
+      dfTrueRootSamples.push(rRoot.elapsedMs);
+      dfTrueRootAllMounts = dfTrueRootAllMounts && rRoot.mountsHasWorkspace;
+      dfTrueRootAllPersisted = dfTrueRootAllPersisted && rRoot.hostPersisted;
+    }
   }
 
-  const nativeP95 = percentile(nativeSamples, 95);
+  const nativeP50 = computePercentile(nativeSamples, 50);
+  const nativeP95 = computePercentile(nativeSamples, 95);
   const nativeBind: BenchArmResult = {
     arm: "native-bind",
     iterations,
     samplesMs: nativeSamples,
-    p50Ms: percentile(nativeSamples, 50),
+    p50Ms: nativeP50,
     p95Ms: nativeP95,
     maxMs: Math.max(...nativeSamples),
+    ratioVsNativeP50: 1.0,
     ratioVsNativeP95: 1.0,
-    hostPersistedMarker: nativePersisted,
+    hostPersistedMarker: nativeAllPersisted,
     inSandboxMountObserved: true,
   };
 
-  const dfTrueNoneP95 = percentile(dfTrueNoneSamples, 95);
+  const dfTrueNoneP50 = computePercentile(dfTrueNoneSamples, 50);
+  const dfTrueNoneP95 = computePercentile(dfTrueNoneSamples, 95);
   const directfsTrueOverlayNone: BenchArmResult = {
     arm: "runsc-directfs-true-overlay-none",
     iterations,
     samplesMs: dfTrueNoneSamples,
-    p50Ms: percentile(dfTrueNoneSamples, 50),
+    p50Ms: dfTrueNoneP50,
     p95Ms: dfTrueNoneP95,
     maxMs: Math.max(...dfTrueNoneSamples),
+    ratioVsNativeP50: nativeP50 > 0 ? dfTrueNoneP50 / nativeP50 : Number.POSITIVE_INFINITY,
     ratioVsNativeP95: nativeP95 > 0 ? dfTrueNoneP95 / nativeP95 : Number.POSITIVE_INFINITY,
-    hostPersistedMarker: dfTrueNonePersisted,
-    inSandboxMountObserved: dfTrueNoneMountObserved,
+    hostPersistedMarker: dfTrueNoneAllPersisted,
+    inSandboxMountObserved: dfTrueNoneAllMounts,
   };
 
-  const dfTrueRootP95 = percentile(dfTrueRootSamples, 95);
+  const dfTrueRootP50 = computePercentile(dfTrueRootSamples, 50);
+  const dfTrueRootP95 = computePercentile(dfTrueRootSamples, 95);
   const directfsTrueOverlayRootSelf: BenchArmResult = {
     arm: "runsc-directfs-true-overlay-root-self",
     iterations,
     samplesMs: dfTrueRootSamples,
-    p50Ms: percentile(dfTrueRootSamples, 50),
+    p50Ms: dfTrueRootP50,
     p95Ms: dfTrueRootP95,
     maxMs: Math.max(...dfTrueRootSamples),
+    ratioVsNativeP50: nativeP50 > 0 ? dfTrueRootP50 / nativeP50 : Number.POSITIVE_INFINITY,
     ratioVsNativeP95: nativeP95 > 0 ? dfTrueRootP95 / nativeP95 : Number.POSITIVE_INFINITY,
-    hostPersistedMarker: dfTrueRootPersisted,
-    inSandboxMountObserved: dfTrueRootMountObserved,
+    hostPersistedMarker: dfTrueRootAllPersisted,
+    inSandboxMountObserved: dfTrueRootAllMounts,
   };
 
   // Helper for comparison & informational arms (gofer + overlay2=all:memory).
@@ -459,8 +496,9 @@ export async function runWorkspaceBindBenchmark(opts: {
     readonly scoped?: boolean;
   }): Promise<BenchArmResult> => {
     const samples: number[] = [];
-    let hostPersistedMarker = false;
-    let inSandboxMountObserved = false;
+    let anyPersisted = false;
+    let allPersisted = true;
+    let allMounts = true;
 
     for (let i = -1; i < iterations; i += 1) {
       const r = await runOneRunscIter({
@@ -468,24 +506,29 @@ export async function runWorkspaceBindBenchmark(opts: {
         iter: i,
         directfs: armCfg.directfs,
         overlay2: armCfg.overlay2,
-        scoped: armCfg.scoped,
+        scoped: armCfg.scoped ?? true,
       });
-      if (r.mountsHasWorkspace) inSandboxMountObserved = true;
-      if (i >= 0) samples.push(r.elapsedMs);
-      if (i === iterations - 1) hostPersistedMarker = r.hostPersisted;
+      if (i >= 0) {
+        samples.push(r.elapsedMs);
+        allMounts = allMounts && r.mountsHasWorkspace;
+        anyPersisted = anyPersisted || r.hostPersisted;
+        allPersisted = allPersisted && r.hostPersisted;
+      }
     }
 
-    const p95 = percentile(samples, 95);
+    const p50 = computePercentile(samples, 50);
+    const p95 = computePercentile(samples, 95);
     return {
       arm: armCfg.arm,
       iterations,
       samplesMs: samples,
-      p50Ms: percentile(samples, 50),
+      p50Ms: p50,
       p95Ms: p95,
       maxMs: Math.max(...samples),
+      ratioVsNativeP50: nativeP50 > 0 ? p50 / nativeP50 : Number.POSITIVE_INFINITY,
       ratioVsNativeP95: nativeP95 > 0 ? p95 / nativeP95 : Number.POSITIVE_INFINITY,
-      hostPersistedMarker,
-      inSandboxMountObserved,
+      hostPersistedMarker: armCfg.overlay2 === "all:memory" ? anyPersisted : allPersisted,
+      inSandboxMountObserved: allMounts,
     };
   };
 
@@ -494,6 +537,7 @@ export async function runWorkspaceBindBenchmark(opts: {
     tag: "df-false-ov-none",
     directfs: false,
     overlay2: "none",
+    scoped: true,
   });
   const directfsTrueOverlayAllMemory = await runArm({
     arm: "runsc-directfs-true-overlay-all-memory",

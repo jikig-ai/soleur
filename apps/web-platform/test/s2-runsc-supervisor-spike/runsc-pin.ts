@@ -44,6 +44,7 @@ export interface RunscReleasePin {
   readonly publishedAtUtc: string;
   readonly cve202696812FixCommit: string;
   readonly binarySha256: Readonly<Partial<Record<SupportedRunscArch, string>>>;
+  readonly sentrySha256: Readonly<Partial<Record<SupportedRunscArch, string>>>;
   readonly assets: Readonly<Record<string, RunscReleaseAsset>>;
 }
 
@@ -53,6 +54,9 @@ export const RUNSC_PIN: RunscReleasePin = {
   cve202696812FixCommit: "573a9e73cf844f9196cbdf776d6a98836b5c0f5c",
   binarySha256: {
     x86_64: "06e29aac4d74d9f23d68b3c1c23a760e62b78446908b8d8ef3620130a026eeb4",
+  },
+  sentrySha256: {
+    x86_64: "8e3d3ab807d599577de5798770c0a954024896c68240589414819f4398faf0e7",
   },
   assets: {
     "x86_64:zstd": {
@@ -174,11 +178,11 @@ export function normalizeRunscArch(nodeArch: string): SupportedRunscArch {
 export function computeFileSha256(filePath: string): { readonly sha256: string; readonly mode: number } {
   let fd: number;
   try {
-    fd = fs.openSync(filePath, "r");
+    fd = fs.openSync(filePath, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
   } catch {
     throw new RunscPinVerificationError(
       "BINARY_UNREADABLE",
-      `Unable to open pinned file for SHA-256 verification: ${filePath}`,
+      `Unable to open non-symlink pinned file for SHA-256 verification: ${filePath}`,
     );
   }
   try {
@@ -247,14 +251,36 @@ export interface VerifiedRunscBinary {
   readonly pinVerified: true;
 }
 
+function assertNonWritableDirectory(dirPath: string, label: string): void {
+  let st: fs.Stats;
+  try {
+    st = fs.lstatSync(dirPath);
+  } catch {
+    throw new RunscPinVerificationError("BINARY_UNREADABLE", `Unable to lstat ${label}: ${dirPath}`);
+  }
+  if (st.isSymbolicLink() || !st.isDirectory()) {
+    throw new RunscPinVerificationError(
+      "BINARY_UNREADABLE",
+      `${label} must be a non-symlink directory: ${dirPath}`,
+    );
+  }
+  if ((st.mode & 0o022) !== 0) {
+    throw new RunscPinVerificationError(
+      "BINARY_WRITABLE",
+      `Refusing group/world-writable ${label} (mode=0${(st.mode & 0o777).toString(8)}): ${dirPath}`,
+    );
+  }
+}
+
 /**
- * Verifies pinned `runsc` binary digest, non-group/world-writable mode, optional
- * `gvisor-bin/gvisor_sentry` sibling presence, and `--version` tag BEFORE execution.
+ * Verifies pinned `runsc` binary digest, non-group/world-writable mode & parent dirs,
+ * `gvisor-bin/gvisor_sentry` sibling digest/mode/non-symlink integrity, and `--version` tag.
  */
 export function verifyInstalledRunscBinary(opts: {
   readonly binaryPath: string;
   readonly arch?: SupportedRunscArch;
   readonly expectedBinarySha256?: string;
+  readonly expectedSentrySha256?: string;
   readonly requireSentrySibling?: boolean;
   readonly skipExecVersionCheck?: boolean;
 }): VerifiedRunscBinary {
@@ -268,6 +294,9 @@ export function verifyInstalledRunscBinary(opts: {
     );
   }
 
+  const binDir = path.dirname(binaryPath);
+  assertNonWritableDirectory(binDir, "runsc parent directory");
+
   const { sha256: binarySha256, mode } = computeFileSha256(binaryPath);
   if ((mode & 0o022) !== 0) {
     throw new RunscPinVerificationError(
@@ -277,13 +306,34 @@ export function verifyInstalledRunscBinary(opts: {
   }
   assertSha256Match(binarySha256, expectedBinarySha, `runsc (${arch})`);
 
-  const sentryPath = path.join(path.dirname(binaryPath), "gvisor-bin", "gvisor_sentry");
-  const sentryExists = fs.existsSync(sentryPath);
-  if ((opts.requireSentrySibling ?? true) && !sentryExists) {
-    throw new RunscPinVerificationError(
-      "SENTRY_MISSING",
-      `Missing full-tarball sibling gvisor-bin/gvisor_sentry next to ${binaryPath}`,
-    );
+  const requireSentry = opts.requireSentrySibling ?? true;
+  const sentryDir = path.join(binDir, "gvisor-bin");
+  const sentryPath = path.join(sentryDir, "gvisor_sentry");
+  let sentrySiblingVerified = false;
+  if (requireSentry || fs.existsSync(sentryPath)) {
+    if (!fs.existsSync(sentryPath)) {
+      throw new RunscPinVerificationError(
+        "SENTRY_MISSING",
+        `Missing full-tarball sibling gvisor-bin/gvisor_sentry next to ${binaryPath}`,
+      );
+    }
+    assertNonWritableDirectory(sentryDir, "gvisor-bin directory");
+    const sentryInfo = computeFileSha256(sentryPath);
+    if ((sentryInfo.mode & 0o022) !== 0) {
+      throw new RunscPinVerificationError(
+        "BINARY_WRITABLE",
+        `Refusing group/world-writable gvisor_sentry (mode=0${(sentryInfo.mode & 0o777).toString(8)}): ${sentryPath}`,
+      );
+    }
+    const expectedSentrySha = opts.expectedSentrySha256 ?? RUNSC_PIN.sentrySha256[arch];
+    if (!expectedSentrySha) {
+      throw new RunscPinVerificationError(
+        "UNSUPPORTED_ARCH",
+        `No pinned gvisor_sentry SHA-256 for ${arch} (${RUNSC_PIN.releaseTag})`,
+      );
+    }
+    assertSha256Match(sentryInfo.sha256, expectedSentrySha, `gvisor_sentry (${arch})`);
+    sentrySiblingVerified = true;
   }
 
   let releaseTag = RUNSC_PIN.releaseTag;
@@ -307,7 +357,7 @@ export function verifyInstalledRunscBinary(opts: {
     binaryPath,
     binarySha256,
     releaseTag,
-    sentrySiblingVerified: sentryExists,
+    sentrySiblingVerified,
     pinVerified: true,
   };
 }
@@ -358,7 +408,7 @@ export interface OciConfig {
   readonly mounts: readonly OciMount[];
   readonly linux: {
     readonly devices: readonly OciDevice[];
-    readonly namespaces: readonly { readonly type: string }[];
+    readonly namespaces: readonly { readonly type: string; readonly path?: string }[];
   };
 }
 
@@ -423,20 +473,42 @@ export function validateOciConfigNoDevices(config: OciConfig): void {
     throw new OciConfigValidationError("all process.capabilities sets must be empty");
   }
 
-  const nsTypes = new Set((config.linux?.namespaces ?? []).map((ns) => ns.type));
+  const namespaces = config.linux?.namespaces ?? [];
+  for (const ns of namespaces) {
+    if ("path" in ns && ns.path !== undefined) {
+      throw new OciConfigValidationError(
+        `linux.namespaces entry (${ns.type}) must not join an external namespace path`,
+      );
+    }
+  }
+  const nsTypes = new Set(namespaces.map((ns) => ns.type));
   for (const required of REQUIRED_NAMESPACES) {
     if (!nsTypes.has(required)) {
       throw new OciConfigValidationError(`missing required linux namespace: ${required}`);
     }
   }
 
-  const nprocLimit = (config.process?.rlimits ?? []).find((r) => r.type === "RLIMIT_NPROC");
-  if (!nprocLimit || nprocLimit.hard <= 0 || nprocLimit.soft <= 0 || nprocLimit.hard > 1024) {
+  const nprocLimits = (config.process?.rlimits ?? []).filter((r) => r.type === "RLIMIT_NPROC");
+  if (nprocLimits.length !== 1) {
     throw new OciConfigValidationError(
-      "process.rlimits must set positive RLIMIT_NPROC <= 1024 (required for gVisor systrap guest fork limits)",
+      `process.rlimits must contain exactly one RLIMIT_NPROC entry (found ${nprocLimits.length})`,
+    );
+  }
+  const nprocLimit = nprocLimits[0];
+  if (
+    !Number.isInteger(nprocLimit.hard) ||
+    !Number.isInteger(nprocLimit.soft) ||
+    nprocLimit.soft <= 0 ||
+    nprocLimit.hard <= 0 ||
+    nprocLimit.soft > nprocLimit.hard ||
+    nprocLimit.hard > 1024
+  ) {
+    throw new OciConfigValidationError(
+      "process.rlimits RLIMIT_NPROC must be positive integers with soft <= hard <= 1024",
     );
   }
 
+  const seenDestinations = new Set<string>();
   let devTmpfsCount = 0;
   for (const mount of config.mounts ?? []) {
     const rawDest = mount.destination;
@@ -446,9 +518,16 @@ export function validateOciConfigNoDevices(config: OciConfig): void {
         `mount destination must be canonical non-root POSIX path: ${rawDest}`,
       );
     }
+    if (seenDestinations.has(destNorm)) {
+      throw new OciConfigValidationError(`duplicate mount destination is forbidden: ${destNorm}`);
+    }
+    seenDestinations.add(destNorm);
     const opts = mount.options ?? [];
     if (opts.includes("rbind")) {
       throw new OciConfigValidationError(`rbind mount option is forbidden (${destNorm})`);
+    }
+    if (opts.includes("suid") || !opts.includes("nosuid")) {
+      throw new OciConfigValidationError(`mount ${destNorm} must include nosuid and omit suid`);
     }
     const bind = isBindMount(mount);
     const rawSrc = mount.source;
@@ -477,6 +556,9 @@ export function validateOciConfigNoDevices(config: OciConfig): void {
     if (destNorm === "/dev") {
       if (mount.type !== "tmpfs" || bind) {
         throw new OciConfigValidationError(`/dev must be tmpfs (found ${mount.type})`);
+      }
+      if (opts.includes("exec") || !opts.includes("noexec")) {
+        throw new OciConfigValidationError("/dev tmpfs mount must include noexec and omit exec");
       }
       devTmpfsCount += 1;
       if (devTmpfsCount > 1) {
@@ -545,7 +627,7 @@ export function buildS2OciConfig(opts: BuildS2OciConfigOptions): OciConfig {
       destination: "/dev",
       type: "tmpfs",
       source: "tmpfs",
-      options: ["nosuid", "strictatime", "mode=755", "size=65536k"],
+      options: ["nosuid", "noexec", "strictatime", "mode=755", "size=65536k"],
     },
     {
       destination: "/sys",
@@ -721,29 +803,53 @@ export function buildS2RunscArgs(opts: BuildS2RunscArgsOptions): string[] {
   return args;
 }
 
-function assertNoDeviceNodesInTree(dirPath: string): void {
+function assertNoDeviceNodesOrSymlinksInTree(dirPath: string): void {
   if (!fs.existsSync(dirPath)) return;
   for (const entry of fs.readdirSync(dirPath)) {
     const full = path.join(dirPath, entry);
     const st = fs.lstatSync(full);
+    if (st.isSymbolicLink()) {
+      throw new OciConfigValidationError(`pre-existing symlink inside rootfs: ${full}`);
+    }
     if (st.isCharacterDevice() || st.isBlockDevice()) {
       throw new OciConfigValidationError(`pre-existing device node inside rootfs: ${full}`);
     }
     if (st.isDirectory()) {
-      assertNoDeviceNodesInTree(full);
+      assertNoDeviceNodesOrSymlinksInTree(full);
     }
   }
+}
+
+export function computePercentile(values: readonly number[], pct: number): number {
+  if (values.length === 0) return Number.NaN;
+  const sorted = [...values].sort((a, b) => a - b);
+  const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil((pct / 100) * sorted.length) - 1));
+  return sorted[idx];
+}
+
+export function collectNodeExtraRoBinds(): string[] {
+  const stdPrefixes = ["/usr/", "/bin/", "/sbin/", "/lib/", "/lib64/"];
+  const nodeBin = fs.realpathSync(process.execPath);
+  if (stdPrefixes.some((p) => nodeBin.startsWith(p))) return [];
+  const binDir = path.dirname(nodeBin);
+  const parent = path.dirname(binDir);
+  return path.basename(binDir) === "bin" ? [parent] : [binDir];
 }
 
 export function materializeS2OciBundle(bundleDir: string, config: OciConfig): string {
   validateOciConfigNoDevices(config);
   const rootfsDir = path.resolve(bundleDir, "rootfs");
   fs.mkdirSync(rootfsDir, { recursive: true });
-  assertNoDeviceNodesInTree(rootfsDir);
+  assertNoDeviceNodesOrSymlinksInTree(rootfsDir);
+
+  const materializedMounts: OciMount[] = [];
 
   for (const mount of config.mounts) {
     const relDest = mount.destination.replace(/^\/+/, "");
-    if (!relDest) continue;
+    if (!relDest) {
+      materializedMounts.push(mount);
+      continue;
+    }
     const targetPath = path.resolve(rootfsDir, relDest);
     const relCheck = path.relative(rootfsDir, targetPath);
     if (relCheck.startsWith("..") || path.isAbsolute(relCheck)) {
@@ -771,12 +877,20 @@ export function materializeS2OciBundle(bundleDir: string, config: OciConfig): st
         fs.mkdirSync(path.dirname(targetPath), { recursive: true });
         fs.writeFileSync(targetPath, "");
       }
+      materializedMounts.push({ ...mount, source: realSrc });
     } else {
       fs.mkdirSync(targetPath, { recursive: true });
+      materializedMounts.push(mount);
     }
   }
 
+  const materializedConfig: OciConfig = {
+    ...config,
+    mounts: materializedMounts,
+  };
+  validateOciConfigNoDevices(materializedConfig);
+
   const configPath = path.join(bundleDir, "config.json");
-  fs.writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`, "utf8");
+  fs.writeFileSync(configPath, `${JSON.stringify(materializedConfig, null, 2)}\n`, "utf8");
   return configPath;
 }

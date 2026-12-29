@@ -287,33 +287,11 @@ function runSpikeHygieneScan(
 
   const nonTestRoots = seedSpikeFiles.filter((f) => !f.endsWith(".test.ts"));
   const allToAudit = new Set<string>(seedSpikeFiles);
-  if (reader === memoizedDiskReader && !opts.extraSpikeFiles && !opts.spikeFilesOverride) {
-    const closure = importClosure(nonTestRoots, reader, { types: true });
-    for (const u of closure.unresolved) {
-      problems.push(`scan2-unresolved: ${u}`);
-    }
-    for (const f of closure.files) allToAudit.add(f);
-  } else {
-    const queue = [...nonTestRoots];
-    const visited = new Set<string>(nonTestRoots);
-    while (queue.length > 0) {
-      const f = queue.shift();
-      if (!f) continue;
-      const s = reader(f);
-      if (s === undefined) continue;
-      const parsed = getScan2Parsed(f, s);
-      for (const edge of parsed.edges) {
-        if (!edge.spec) continue;
-        const spec = decodeJsEscapes(edge.spec);
-        const resolved = resolveModuleFile(f, spec, reader);
-        if (resolved && !visited.has(resolved)) {
-          visited.add(resolved);
-          allToAudit.add(resolved);
-          queue.push(resolved);
-        }
-      }
-    }
+  const closure = importClosure(nonTestRoots, reader, { types: true });
+  for (const u of closure.unresolved) {
+    problems.push(`scan2-unresolved: ${u}`);
   }
+  for (const f of closure.files) allToAudit.add(f);
 
   for (const file of allToAudit) {
     const src = reader(file);
@@ -383,35 +361,55 @@ describe("S2 Guard 1 — Quarantine & Zero-Production-Leakage Boundary Guard", (
     expect(h.problems).toEqual([]);
   });
 
-  it("Mutation Row 1 (RED): catches relative, @/-alias, escaped-literal, and import.meta.glob prod leaks", () => {
-    const cases: readonly { readonly name: string; readonly code: string }[] = [
+  it("Mutation Row 1 (RED): catches relative, @/-alias, dynamic import(), non-S2 test leak, escaped-literal, and import.meta.glob prod leaks", () => {
+    const cases: readonly {
+      readonly file: string;
+      readonly code: string;
+      readonly expectedPrefix: string;
+    }[] = [
       {
-        name: "relative",
+        file: "server/__s2_mutation_relative.ts",
         code: `import { S2SupervisorDaemon } from "../test/s2-runsc-supervisor-spike/supervisor-daemon"; export const x = S2SupervisorDaemon;`,
+        expectedPrefix: "scan1-prod-leak:",
       },
       {
-        name: "alias",
+        file: "server/__s2_mutation_alias.ts",
         code: `import { S2SupervisorDaemon } from "@/test/s2-runsc-supervisor-spike/supervisor-daemon"; export const x = S2SupervisorDaemon;`,
+        expectedPrefix: "scan1-prod-leak:",
       },
       {
-        name: "escaped",
+        file: "server/__s2_mutation_dynamic.ts",
+        code: `export async function load() { return import("../test/s2-runsc-supervisor-spike/runsc-pin"); }`,
+        expectedPrefix: "scan1-prod-leak:",
+      },
+      {
+        file: "test/__s2_non_spike_leak.test.ts",
+        code: `import { RUNSC_PIN } from "./s2-runsc-supervisor-spike/runsc-pin"; export const p = RUNSC_PIN;`,
+        expectedPrefix: "scan1-prod-leak:",
+      },
+      {
+        file: "server/__s2_mutation_escaped.ts",
         code: `import { S2SupervisorDaemon } from "@/test/\\x732-runsc-supervisor-spike/supervisor-daemon"; export const x = S2SupervisorDaemon;`,
+        expectedPrefix: "scan1-prod-leak:",
       },
       {
-        name: "glob",
+        file: "server/__s2_mutation_glob.ts",
         code: `export const mods = import.meta.glob("../**/*.ts");`,
+        expectedPrefix: "scan1-prod-leak:",
       },
     ];
 
     for (const c of cases) {
-      const fakeProd = `server/__s2_mutation_${c.name}.ts`;
-      const reader = overlayMemoized({ [fakeProd]: c.code });
-      const res = runQuarantineScan(reader, { extraProdFiles: [fakeProd] });
-      expect(res.problems.length, `expected RED for mutation ${c.name}`).toBeGreaterThan(0);
+      const reader = overlayMemoized({ [c.file]: c.code });
+      const res = runQuarantineScan(reader, { extraProdFiles: [c.file] });
+      expect(
+        res.problems.some((p) => p.startsWith(c.expectedPrefix)),
+        `expected ${c.expectedPrefix} for ${c.file}, got ${JSON.stringify(res.problems)}`,
+      ).toBe(true);
     }
   });
 
-  it("Mutation Row 2 (RED): catches prod import, resolved sibling spike import, escaped evasive loader, and in-spike glob", () => {
+  it("Mutation Row 2 (RED): catches prod import, transitive escape, computed import, resolved sibling spike import, escaped evasive loader, and in-spike glob", () => {
     const siblingTarget = "test/other-spike/runsc-pin.ts";
     const cases: readonly {
       readonly file: string;
@@ -423,7 +421,22 @@ describe("S2 Guard 1 — Quarantine & Zero-Production-Leakage Boundary Guard", (
         overlayFiles: {
           [`${SPIKE_PREFIX}__mut_prod.ts`]: `import { resolveByok } from "@/server/byok-resolver"; export const x = resolveByok;`,
         },
-        expectedPrefix: "scan2-",
+        expectedPrefix: "scan2-forbidden-import:",
+      },
+      {
+        file: `${SPIKE_PREFIX}__mut_transitive_entry.ts`,
+        overlayFiles: {
+          [`${SPIKE_PREFIX}__mut_transitive_entry.ts`]: `import { helper } from "./__mut_transitive_hop"; export const x = helper;`,
+          [`${SPIKE_PREFIX}__mut_transitive_hop.ts`]: `import { resolveByok } from "@/server/byok-resolver"; export const helper = resolveByok;`,
+        },
+        expectedPrefix: "scan2-forbidden-import:",
+      },
+      {
+        file: `${SPIKE_PREFIX}__mut_computed.ts`,
+        overlayFiles: {
+          [`${SPIKE_PREFIX}__mut_computed.ts`]: `export async function load(p: string) { return import(p); }`,
+        },
+        expectedPrefix: "scan2-computed-import:",
       },
       {
         file: `${SPIKE_PREFIX}__mut_sibling.ts`,

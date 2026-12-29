@@ -1,20 +1,31 @@
 /**
- * Stage 0 Spike S2 (#9844, Epic #9842, ADR-355) — Phase-B Target-Host Hetzner
- * Cloud EU `cpx32` (`ubuntu-26.04`) Conformance Runner (`S2-7` & Mandatory CTO T5 `S2-8`).
+ * Stage 0 Spike S2 (#9844, Epic #9842, ADR-355) — Phase-B Substrate Preflight &
+ * Persistent UDS-Native Streaming-Bridge Conformance Probe (CTO Ruling T4 / Fork B Option B1).
  *
- * Shipped ready verbatim in PR 1 at `$0.00` (offline-tested); executed on a throwaway
- * `cpx32` ONLY in spend-authorized PR 2 (Operator Hold O1). Zero hardcoded user paths —
- * discovers the CLI binary via `--claude-bin` or `PATH` and exits `3` upfront if any
- * required substrate (`runsc`, `systemctl`, `socat`, CLI binary) is unavailable.
+ * Scope in PR 1 ($0.00):
+ *   - Verifies target-host substrate availability (`runsc` pinned SHA-256 + `gvisor_sentry`,
+ *     executable `claude` CLI binary on `PATH` or `--claude-bin`, executable `socat`, and live
+ *     `systemctl [--user] show-environment` bus connectivity), exiting `3` if absent.
+ *   - Executes the hermetic `uds-native` persistent pure-JS `.cjs` `node:http` streaming-bridge
+ *     probe (`direct.sock` vs. `model.sock`, 1 warmup + N interleaved turns, `sampleMemory: false`)
+ *     including a real `x-s2-cut-short-after` TCP `RST` fidelity check and broker swap assertion.
+ *   - Emits closed-schema, CLO C2-redacted canonical JSON (`s2.phase-b-bridge-probe.v1`) +
+ *     `S2_CONFORMANCE_SHA256=<hex>`, honoring `--out` and failing closed (`exit 1`) on breach.
+ *
+ * Full `S2-7` (`--bus=system` `BindsTo=` + `S1a-2/6/8`) and `S2-8` (`socat` vs. `uds-native`
+ * inside `runsc --network=none --host-uds=open`) live orchestration lands in spend-authorized PR 2
+ * alongside the zero-SSH Hetzner `cpx32` Terraform root and CI workflow (Operator Hold O1).
  *
  * Strictly quarantined under `apps/web-platform/test/s2-runsc-supervisor-spike/`.
  * Zero production imports, zero real credentials, zero host mutations.
  */
 import { execFile as execFileCb } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
+import { z } from "zod/v4";
 import {
   assertBlockBackedFilesystem,
   NonBlockBackedStorageError,
@@ -22,10 +33,14 @@ import {
   verifyInstalledRunscBinary,
 } from "./runsc-pin";
 import {
+  assertNoPiiOrSecretsRecursive,
   evaluatePhaseBResults,
   parseS2CliArgs,
+  S2_8_BRIDGE_ARM_SCHEMA,
   S2_EXIT_CODES,
   S2_PHASE_B_INPUT_SCHEMA,
+  S2_THRESHOLDS,
+  stringifyCanonicalJson,
   type S2PhaseBMeasurements,
 } from "./s2-evaluator";
 import {
@@ -34,10 +49,28 @@ import {
   startPersistentUdsBridge,
   startUdsModelBroker,
   summarizeStreamingArm,
+  verifyBridgeCutShortReset,
   type StreamingArmMeasurement,
 } from "./uds-streaming-bridge";
 
 const execFileAsync = promisify(execFileCb);
+
+export const S2_BRIDGE_PROBE_SCHEMA_VERSION = "s2.phase-b-bridge-probe.v1" as const;
+
+export const S2_BRIDGE_PROBE_REPORT_SCHEMA = z.strictObject({
+  schemaVersion: z.literal(S2_BRIDGE_PROBE_SCHEMA_VERSION),
+  runId: z.string().regex(/^[a-zA-Z0-9._-]{3,80}$/),
+  recordedAtUtc: z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/),
+  bus: z.enum(["user", "system"]),
+  bindsToService: z.string().min(1).max(128).nullable(),
+  claudeBinPresent: z.boolean(),
+  brokerSwapsVerified: z.boolean(),
+  passed: z.boolean(),
+  failureReasons: z.array(z.string().max(256)),
+  udsNativeArm: S2_8_BRIDGE_ARM_SCHEMA.extend({ bridgeKind: z.literal("uds-native") }),
+});
+
+export type S2BridgeProbeReport = z.infer<typeof S2_BRIDGE_PROBE_REPORT_SCHEMA>;
 
 export interface Cpx32SubstratePreflightResult {
   readonly ok: boolean;
@@ -45,18 +78,77 @@ export interface Cpx32SubstratePreflightResult {
   readonly resolvedClaudeBin: string | null;
 }
 
-export async function runCpx32SubstratePreflight(opts: {
-  readonly runscPath: string;
-  readonly claudeBin?: string;
-  readonly bus: "user" | "system";
-}): Promise<Cpx32SubstratePreflightResult> {
+export interface Cpx32PreflightDeps {
+  readonly verifyRunsc?: typeof verifyInstalledRunscBinary;
+  readonly checkExecutable?: (candidate: string) => boolean;
+  readonly resolveRealpath?: (candidate: string) => string;
+  readonly pathEnv?: string;
+  readonly checkSystemdBus?: (bus: "user" | "system") => Promise<boolean>;
+}
+
+function defaultIsExecutableFile(candidate: string): boolean {
+  try {
+    const st = fs.statSync(candidate);
+    if (!st.isFile()) return false;
+    fs.accessSync(candidate, fs.constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function findExecutableOnPath(
+  name: string,
+  pathEnv: string,
+  checkExecutable: (candidate: string) => boolean,
+): string | null {
+  for (const dir of pathEnv.split(path.delimiter)) {
+    if (!dir) continue;
+    const candidate = path.join(dir, name);
+    if (checkExecutable(candidate)) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+async function defaultCheckSystemdBus(bus: "user" | "system"): Promise<boolean> {
+  try {
+    await execFileAsync(
+      "systemctl",
+      bus === "user" ? ["--user", "show-environment"] : ["show-environment"],
+      {
+        encoding: "utf8",
+        signal: AbortSignal.timeout(3_000),
+      },
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function runCpx32SubstratePreflight(
+  opts: {
+    readonly runscPath: string;
+    readonly claudeBin?: string;
+    readonly bus: "user" | "system";
+  },
+  deps?: Cpx32PreflightDeps,
+): Promise<Cpx32SubstratePreflightResult> {
+  const verifyRunsc = deps?.verifyRunsc ?? verifyInstalledRunscBinary;
+  const checkExec = deps?.checkExecutable ?? defaultIsExecutableFile;
+  const realpathFn = deps?.resolveRealpath ?? ((p: string) => fs.realpathSync(p));
+  const pathEnv = deps?.pathEnv ?? process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin";
+  const checkSystemd = deps?.checkSystemdBus ?? defaultCheckSystemdBus;
+
   const missing: string[] = [];
 
   if (!opts.runscPath) {
     missing.push("runsc (--runsc required)");
   } else {
     try {
-      verifyInstalledRunscBinary({ binaryPath: opts.runscPath });
+      verifyRunsc({ binaryPath: opts.runscPath });
     } catch (err) {
       missing.push(
         err instanceof RunscPinVerificationError ? `runsc:${err.code}` : "runsc:unverified",
@@ -65,42 +157,36 @@ export async function runCpx32SubstratePreflight(opts: {
   }
 
   let resolvedClaudeBin: string | null = null;
-  if (opts.claudeBin && fs.existsSync(opts.claudeBin)) {
-    resolvedClaudeBin = fs.realpathSync(opts.claudeBin);
-  } else {
-    try {
-      const whichRes = await execFileAsync("which", ["claude"], {
-        encoding: "utf8",
-        signal: AbortSignal.timeout(3_000),
-      });
-      const candidate = whichRes.stdout.trim();
-      if (candidate && fs.existsSync(candidate)) {
-        resolvedClaudeBin = fs.realpathSync(candidate);
+  if (opts.claudeBin) {
+    if (checkExec(opts.claudeBin)) {
+      try {
+        resolvedClaudeBin = realpathFn(opts.claudeBin);
+      } catch {
+        resolvedClaudeBin = null;
       }
-    } catch {
-      // absent
+    }
+  } else {
+    const found = findExecutableOnPath("claude", pathEnv, checkExec);
+    if (found) {
+      try {
+        resolvedClaudeBin = realpathFn(found);
+      } catch {
+        resolvedClaudeBin = null;
+      }
     }
   }
   if (!resolvedClaudeBin) {
     missing.push("claude-cli");
   }
 
-  try {
-    await execFileAsync("which", ["socat"], {
-      encoding: "utf8",
-      signal: AbortSignal.timeout(3_000),
-    });
-  } catch {
+  const socatBin = findExecutableOnPath("socat", pathEnv, checkExec);
+  if (!socatBin) {
     missing.push("socat");
   }
 
-  try {
-    await execFileAsync("systemctl", opts.bus === "user" ? ["--user", "--version"] : ["--version"], {
-      encoding: "utf8",
-      signal: AbortSignal.timeout(3_000),
-    });
-  } catch {
-    missing.push("systemd");
+  const systemdOk = await checkSystemd(opts.bus);
+  if (!systemdOk) {
+    missing.push(`systemd-${opts.bus}-bus`);
   }
 
   return {
@@ -113,20 +199,26 @@ export async function runCpx32SubstratePreflight(opts: {
 /**
  * Executes the same-bridge streaming comparison (`direct.sock` vs. `model.sock`) using the
  * pure-JS `.cjs` persistent `node:http` UDS bridge (1 untimed warmup + `turns` interleaved turns,
- * `sampleMemory: false`, zero `python3` in data plane).
+ * `sampleMemory: false`, zero `python3` in data plane) plus a real `x-s2-cut-short-after`
+ * TCP `RST` fidelity probe and broker credential-swap verification.
  */
 export async function runPersistentBridgeStreamingProbe(opts: {
   readonly workDir: string;
   readonly turns?: number;
   readonly deltasPerTurn?: number;
   readonly chunkDelayMs?: number;
-}): Promise<StreamingArmMeasurement> {
+}): Promise<{
+  readonly measurement: StreamingArmMeasurement & { readonly bridgeKind: "uds-native" };
+  readonly brokerSwapsVerified: boolean;
+}> {
   const turns = opts.turns ?? 5;
   const deltasPerTurn = opts.deltasPerTurn ?? 50;
   const chunkDelayMs = opts.chunkDelayMs ?? 1;
   const placeholderKey = "s2-cpx32-placeholder-key";
   const decoyUpstreamKey = ["s2", "cpx32", "decoy", "key", "0001"].join("-");
 
+  fs.mkdirSync(opts.workDir, { recursive: true, mode: 0o700 });
+  fs.chmodSync(opts.workDir, 0o700);
   const directSock = path.join(opts.workDir, "direct.sock");
   const modelSock = path.join(opts.workDir, "model.sock");
 
@@ -173,15 +265,32 @@ export async function runPersistentBridgeStreamingProbe(opts: {
       }
     }
 
-    return summarizeStreamingArm({
+    const cutShort = await verifyBridgeCutShortReset({
+      baseUrl: modelBridge.baseUrl,
+      apiKey: placeholderKey,
+      cutShortAfter: 3,
+    });
+
+    // 1 warmup + `turns` timed + 1 cut-short request through modelBroker; upstream never sees placeholderKey.
+    const expectedSwaps = turns + 2;
+    const brokerSwapsVerified =
+      modelBroker.swapsPerformed() === expectedSwaps &&
+      upstream.observedApiKeys.every((k) => k === decoyUpstreamKey);
+
+    const summary = summarizeStreamingArm({
       bridgeKind: "uds-native",
       turnsCompleted: turns,
       expectedDeltasPerTurn: deltasPerTurn,
       directInterDeltaMs: directDeltas,
       brokeredInterDeltaMs: brokeredDeltas,
       totalObservedBrokeredDeltas: totalBrokeredCount,
-      cutShortResetVerified: true,
+      cutShortResetVerified: cutShort.verified,
     });
+
+    return {
+      measurement: { ...summary, bridgeKind: "uds-native" },
+      brokerSwapsVerified,
+    };
   } finally {
     await modelBridge.close();
     await directBridge.close();
@@ -189,6 +298,17 @@ export async function runPersistentBridgeStreamingProbe(opts: {
     await directBroker.close();
     await upstream.close();
   }
+}
+
+export function serializeBridgeProbeReport(report: S2BridgeProbeReport): {
+  readonly canonicalJson: string;
+  readonly sha256: string;
+} {
+  const parsed = S2_BRIDGE_PROBE_REPORT_SCHEMA.parse(report);
+  assertNoPiiOrSecretsRecursive(parsed, "$");
+  const canonicalJson = stringifyCanonicalJson(parsed);
+  const sha256 = createHash("sha256").update(canonicalJson, "utf8").digest("hex");
+  return { canonicalJson, sha256 };
 }
 
 export function buildPhaseBConformancePayload(input: S2PhaseBMeasurements): {
@@ -202,13 +322,13 @@ export function buildPhaseBConformancePayload(input: S2PhaseBMeasurements): {
   };
 }
 
-async function main(): Promise<void> {
+async function main(): Promise<number> {
   let cli;
   try {
     cli = parseS2CliArgs(process.argv.slice(2));
   } catch (err) {
     process.stderr.write(`Config error: ${String(err)}\n`);
-    process.exit(S2_EXIT_CODES.CONFIG_OR_STORAGE_GUARD_FAIL);
+    return S2_EXIT_CODES.CONFIG_OR_STORAGE_GUARD_FAIL;
   }
 
   const preflight = await runCpx32SubstratePreflight({
@@ -220,12 +340,12 @@ async function main(): Promise<void> {
     process.stderr.write(
       `cpx32 conformance substrate unavailable (exit 3): missing ${preflight.missing.join(", ")}\n`,
     );
-    process.exit(S2_EXIT_CODES.SUBSTRATE_UNAVAILABLE);
+    return S2_EXIT_CODES.SUBSTRATE_UNAVAILABLE;
   }
 
   if (!cli.benchDir) {
     process.stderr.write("Missing --bench-dir <block-backed-dir>\n");
-    process.exit(S2_EXIT_CODES.CONFIG_OR_STORAGE_GUARD_FAIL);
+    return S2_EXIT_CODES.CONFIG_OR_STORAGE_GUARD_FAIL;
   }
 
   fs.mkdirSync(cli.benchDir, { recursive: true, mode: 0o700 });
@@ -234,28 +354,83 @@ async function main(): Promise<void> {
   } catch (err) {
     if (err instanceof NonBlockBackedStorageError) {
       process.stderr.write(`Storage guard failed: ${err.message}\n`);
-      process.exit(S2_EXIT_CODES.CONFIG_OR_STORAGE_GUARD_FAIL);
+      return S2_EXIT_CODES.CONFIG_OR_STORAGE_GUARD_FAIL;
     }
     throw err;
   }
 
   const workRoot = fs.mkdtempSync(path.join(cli.benchDir, "s2-cpx32-"));
+  const cleanupWorkRoot = (): void => {
+    fs.rmSync(workRoot, { recursive: true, force: true });
+  };
+  const onSignal = (): void => {
+    cleanupWorkRoot();
+    process.exit(130);
+  };
+  process.once("SIGINT", onSignal);
+  process.once("SIGTERM", onSignal);
+
   try {
-    const udsNativeArm = await runPersistentBridgeStreamingProbe({ workDir: workRoot });
-    process.stdout.write(
-      `${JSON.stringify({
-        runId: cli.runId,
-        bus: cli.bus,
-        bindsToService: cli.bindsToService ?? null,
-        udsNativeArm,
-      })}\n`,
-    );
-    process.exit(S2_EXIT_CODES.PASS);
+    const { measurement, brokerSwapsVerified } = await runPersistentBridgeStreamingProbe({
+      workDir: workRoot,
+    });
+    const failureReasons: string[] = [];
+    if (!brokerSwapsVerified) failureReasons.push("broker credential swap verification failed");
+    if (measurement.droppedDeltas !== 0) {
+      failureReasons.push(`droppedDeltas=${measurement.droppedDeltas} != 0`);
+    }
+    if (!measurement.cutShortResetVerified) {
+      failureReasons.push("CUT_SHORT TCP RST fidelity not verified");
+    }
+    if (measurement.p50Ms > S2_THRESHOLDS.s2_8.maxP50Ms) {
+      failureReasons.push(`p50Ms=${measurement.p50Ms.toFixed(2)} > ${S2_THRESHOLDS.s2_8.maxP50Ms}`);
+    }
+    if (measurement.incP95Ms > S2_THRESHOLDS.s2_8.maxBrokerHopIncP95Ms) {
+      failureReasons.push(
+        `incP95Ms=${measurement.incP95Ms.toFixed(2)} > ${S2_THRESHOLDS.s2_8.maxBrokerHopIncP95Ms}`,
+      );
+    }
+    if (measurement.brokeredP95Ms > S2_THRESHOLDS.s2_8.maxTotalBrokeredP95Ms) {
+      failureReasons.push(
+        `brokeredP95Ms=${measurement.brokeredP95Ms.toFixed(2)} > ${S2_THRESHOLDS.s2_8.maxTotalBrokeredP95Ms}`,
+      );
+    }
+
+    const report: S2BridgeProbeReport = {
+      schemaVersion: S2_BRIDGE_PROBE_SCHEMA_VERSION,
+      runId: cli.runId,
+      recordedAtUtc: new Date().toISOString(),
+      bus: cli.bus,
+      bindsToService: cli.bindsToService ?? null,
+      claudeBinPresent: preflight.resolvedClaudeBin !== null,
+      brokerSwapsVerified,
+      passed: failureReasons.length === 0,
+      failureReasons,
+      udsNativeArm: measurement,
+    };
+
+    const { canonicalJson, sha256 } = serializeBridgeProbeReport(report);
+    if (cli.outPath) {
+      fs.writeFileSync(cli.outPath, canonicalJson, "utf8");
+    }
+    process.stdout.write(`S2_CONFORMANCE_SHA256=${sha256}\n`);
+    process.stdout.write(`${canonicalJson}\n`);
+
+    return report.passed ? S2_EXIT_CODES.PASS : S2_EXIT_CODES.CRITERIA_OR_VACUITY_FAIL;
   } finally {
+    process.removeListener("SIGINT", onSignal);
+    process.removeListener("SIGTERM", onSignal);
     await fsp.rm(workRoot, { recursive: true, force: true }).catch(() => undefined);
   }
 }
 
 if (process.argv[1] && path.basename(process.argv[1]) === "run-s2-cpx32-conformance.ts") {
-  void main();
+  main()
+    .then((code) => {
+      process.exit(code);
+    })
+    .catch((err: unknown) => {
+      process.stderr.write(`Fatal error: ${err instanceof Error ? err.message : String(err)}\n`);
+      process.exit(S2_EXIT_CODES.CRITERIA_OR_VACUITY_FAIL);
+    });
 }

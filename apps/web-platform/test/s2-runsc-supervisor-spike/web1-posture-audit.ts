@@ -36,9 +36,18 @@ export interface Web1PostureAuditResult {
   readonly failureReasons: readonly string[];
 }
 
+function stripHashComments(content: string): string {
+  return content
+    .split("\n")
+    .filter((line) => !line.trimStart().startsWith("#"))
+    .join("\n");
+}
+
 export function runWeb1PostureAudit(appRoot: string = APP_ROOT): Web1PostureAuditResult {
   const infraDir = path.join(appRoot, "infra");
   const tupleScript = path.join(infraDir, "lib", "docker-run-tuple.py");
+  const ciDeployPath = path.join(infraDir, "ci-deploy.sh");
+  const cloudInitPath = path.join(infraDir, "cloud-init.yml");
   const bootstrapPath = path.join(infraDir, "soleur-host-bootstrap.sh");
   const variablesPath = path.join(infraDir, "variables.tf");
 
@@ -73,25 +82,37 @@ export function runWeb1PostureAudit(appRoot: string = APP_ROOT): Web1PostureAudi
     );
   }
 
-  // Verify zero `--cap-add` tokens inside the checked tuple rendering scripts.
-  const tupleSource = fs.existsSync(tupleScript) ? fs.readFileSync(tupleScript, "utf8") : "";
-  const capAddMatches = tupleSource.match(/--cap-add\s+SYS_ADMIN/g) ?? [];
+  // Verify zero `--cap-add` tokens inside comment-stripped ci-deploy.sh and cloud-init.yml.
+  const ciDeploySrc = fs.existsSync(ciDeployPath)
+    ? stripHashComments(fs.readFileSync(ciDeployPath, "utf8"))
+    : "";
+  const cloudInitSrc = fs.existsSync(cloudInitPath)
+    ? stripHashComments(fs.readFileSync(cloudInitPath, "utf8"))
+    : "";
+  const capAddMatches = `${ciDeploySrc}\n${cloudInitSrc}`.match(/--cap-add(?:\s+|=)/g) ?? [];
   const capAddCountAcrossTuples = capAddMatches.length;
+  if (capAddCountAcrossTuples > 0) {
+    failureReasons.push(
+      `Found ${capAddCountAcrossTuples} unexpected --cap-add flag(s) in infra/ci-deploy.sh or infra/cloud-init.yml`,
+    );
+  }
 
   const bootstrapSrc = fs.existsSync(bootstrapPath)
-    ? fs.readFileSync(bootstrapPath, "utf8")
+    ? stripHashComments(fs.readFileSync(bootstrapPath, "utf8"))
     : "";
-  const bootstrapSeccompDelivered = bootstrapSrc.includes(
-    "/etc/docker/seccomp-profiles/soleur-bwrap.json",
-  );
-  const bootstrapAppArmorDelivered = bootstrapSrc.includes("/etc/apparmor.d/soleur-bwrap");
-  const bootstrapAppArmorParsedFailClosed = bootstrapSrc.includes(
-    "apparmor_parser -r /etc/apparmor.d/soleur-bwrap",
-  );
-  const bootstrapUsernsSysctlDelivered = bootstrapSrc.includes(
-    "/etc/sysctl.d/99-bwrap-userns.conf",
-  );
-  const bootstrapUsernsServiceEnabled = bootstrapSrc.includes("bwrap-userns-sysctl.service");
+  const bootstrapSeccompDelivered =
+    /install\b[^\n]*\/etc\/docker\/seccomp-profiles\/soleur-bwrap\.json/.test(bootstrapSrc);
+  const bootstrapAppArmorDelivered =
+    /install\b[^\n]*\/etc\/apparmor\.d\/soleur-bwrap/.test(bootstrapSrc);
+  const bootstrapAppArmorParsedFailClosed =
+    /^\s*apparmor_parser\s+-r\s+\/etc\/apparmor\.d\/soleur-bwrap\b/m.test(bootstrapSrc);
+  const bootstrapUsernsSysctlDelivered =
+    /install\b[^\n]*\/etc\/sysctl\.d\/99-bwrap-userns\.conf/.test(bootstrapSrc);
+  const bootstrapUsernsServiceInstalled = /\bbwrap-userns-sysctl\.service\b/.test(bootstrapSrc);
+  const cloudInitUsernsServiceEnabled =
+    /systemctl\s+enable\s+--now\s+bwrap-userns-sysctl\.service\b/.test(cloudInitSrc);
+  const bootstrapUsernsServiceEnabled =
+    bootstrapUsernsServiceInstalled && cloudInitUsernsServiceEnabled;
 
   if (!bootstrapSeccompDelivered) failureReasons.push("Missing seccomp-bwrap.json delivery in bootstrap");
   if (!bootstrapAppArmorDelivered) failureReasons.push("Missing apparmor-soleur-bwrap delivery in bootstrap");

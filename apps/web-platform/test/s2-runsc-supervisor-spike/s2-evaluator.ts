@@ -92,7 +92,7 @@ export const S2_2_MEASUREMENT_SCHEMA = z.strictObject({
   guestPidsPeak: z.number().int().nonnegative(),
   hostCgroupPidsMaxBlocked: z.boolean(),
   hostPidsMaxEventsDelta: z.number().int().nonnegative(),
-  oomResultObserved: z.string().min(1).max(64),
+  oomResultObserved: z.string().regex(/^[a-z0-9_-]{1,32}$/),
   sliceOomKillDelta: z.number().int().nonnegative(),
   swapCurrentBytes: z.number().int().nonnegative(),
   watchdogTimedOut: z.boolean(),
@@ -117,13 +117,14 @@ export const S2_4_ARM_SCHEMA = z.strictObject({
   p50Ms: FINITE_NONNEG,
   p95Ms: FINITE_NONNEG,
   maxMs: FINITE_NONNEG,
+  ratioVsNativeP50: FINITE_NONNEG,
   ratioVsNativeP95: FINITE_NONNEG,
   hostPersistedMarker: z.boolean(),
   inSandboxMountObserved: z.boolean(),
 });
 
 export const S2_4_MEASUREMENT_SCHEMA = z.strictObject({
-  fsName: z.string().min(1).max(32),
+  fsName: z.string().regex(/^[a-z0-9_]{1,32}$/),
   fsMagicHex: z.string().regex(/^0x[0-9a-f]+$/),
   statfsGuardRejectsTmpfs: z.boolean(),
   siblingWorkspaceEnoent: z.boolean(),
@@ -140,7 +141,7 @@ export const S2_4_MEASUREMENT_SCHEMA = z.strictObject({
 export const S2_5_MEASUREMENT_SCHEMA = z.strictObject({
   dockerTupleCheckPassed: z.boolean(),
   dockerTupleCount: z.number().int().nonnegative(),
-  dockerTuplePostureHash: z.string().min(1).max(64),
+  dockerTuplePostureHash: z.string().regex(/^[0-9a-f]{8,64}$/),
   capAddCountAcrossTuples: z.number().int().nonnegative(),
   bootstrapControlsDelivered: z.boolean(),
   web1Image: z.string().min(1).max(64),
@@ -186,8 +187,8 @@ export const S2_8_BRIDGE_ARM_SCHEMA = z.strictObject({
 });
 
 export const S2_8_MEASUREMENT_SCHEMA = z.strictObject({
-  socat: S2_8_BRIDGE_ARM_SCHEMA,
-  udsNative: S2_8_BRIDGE_ARM_SCHEMA,
+  socat: S2_8_BRIDGE_ARM_SCHEMA.extend({ bridgeKind: z.literal("socat") }),
+  udsNative: S2_8_BRIDGE_ARM_SCHEMA.extend({ bridgeKind: z.literal("uds-native") }),
 });
 
 export const S2_PHASE_A_INPUT_SCHEMA = z.strictObject({
@@ -222,21 +223,81 @@ export const S2_VERDICT_SCHEMA = z.enum([
 
 export type S2Verdict = z.infer<typeof S2_VERDICT_SCHEMA>;
 
-export const S2_CONFORMANCE_REPORT_SCHEMA = z.strictObject({
+const S2_REPORT_COMMON_FIELDS = {
   schemaVersion: z.literal(S2_SCHEMA_VERSION),
   runId: z.string().regex(/^[a-zA-Z0-9._-]{3,80}$/),
   recordedAtUtc: z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/),
-  phase: z.enum(["phase-a", "phase-a+b"]),
-  verdict: S2_VERDICT_SCHEMA,
   expectedFloor: z.number().int().min(S2_PHASE_A_EXPECTED_CHECK_FLOOR),
   evaluatedGates: z.number().int().nonnegative(),
   passedGates: z.number().int().nonnegative(),
   gates: z.array(S2_GATE_RESULT_SCHEMA),
-  selectedBridge: z.enum(["socat", "uds-native", "none"]).nullable(),
-  persistentBridgeMandatory: z.boolean(),
   phaseA: S2_PHASE_A_INPUT_SCHEMA,
-  phaseB: S2_PHASE_B_INPUT_SCHEMA.nullable(),
-});
+};
+
+export const S2_CONFORMANCE_REPORT_SCHEMA = z
+  .discriminatedUnion("phase", [
+    z.strictObject({
+      ...S2_REPORT_COMMON_FIELDS,
+      phase: z.literal("phase-a"),
+      verdict: z.enum(["PHASE-A PASS (PENDING PHASE-B CPX32 CONFORMANCE)", "FAIL"]),
+      selectedBridge: z.null(),
+      persistentBridgeMandatory: z.literal(false),
+      phaseB: z.null(),
+    }),
+    z.strictObject({
+      ...S2_REPORT_COMMON_FIELDS,
+      phase: z.literal("phase-a+b"),
+      verdict: z.enum(["PASS", "FAIL"]),
+      selectedBridge: z.enum(["socat", "uds-native", "none"]),
+      persistentBridgeMandatory: z.boolean(),
+      phaseB: S2_PHASE_B_INPUT_SCHEMA,
+    }),
+  ])
+  .superRefine((report, ctx) => {
+    const seen = new Set<string>();
+    for (const g of report.gates) {
+      if (seen.has(g.gate)) {
+        ctx.addIssue({
+          code: "custom",
+          message: `Duplicate gate entry: ${g.gate}`,
+        });
+      }
+      seen.add(g.gate);
+    }
+    if (report.evaluatedGates !== report.gates.length) {
+      ctx.addIssue({
+        code: "custom",
+        message: `evaluatedGates=${report.evaluatedGates} != gates.length=${report.gates.length}`,
+      });
+    }
+    const actualPassed = report.gates.filter((g) => g.passed).length;
+    if (report.passedGates !== actualPassed) {
+      ctx.addIssue({
+        code: "custom",
+        message: `passedGates=${report.passedGates} != actual passed count=${actualPassed}`,
+      });
+    }
+    const expectedPassVerdict =
+      report.phase === "phase-a"
+        ? "PHASE-A PASS (PENDING PHASE-B CPX32 CONFORMANCE)"
+        : "PASS";
+    if (report.phase === "phase-a+b" && report.expectedFloor < S2_FULL_EXPECTED_CHECK_FLOOR) {
+      ctx.addIssue({
+        code: "custom",
+        message: `phase-a+b requires expectedFloor >= ${S2_FULL_EXPECTED_CHECK_FLOOR}`,
+      });
+    }
+    const shouldPass =
+      report.evaluatedGates >= report.expectedFloor &&
+      report.passedGates === report.evaluatedGates;
+    const expectedVerdict = shouldPass ? expectedPassVerdict : "FAIL";
+    if (report.verdict !== expectedVerdict) {
+      ctx.addIssue({
+        code: "custom",
+        message: `verdict=${report.verdict} contradicts gate results (expected ${expectedVerdict})`,
+      });
+    }
+  });
 
 export type S2ConformanceReport = z.infer<typeof S2_CONFORMANCE_REPORT_SCHEMA>;
 export type S2GateResult = z.infer<typeof S2_GATE_RESULT_SCHEMA>;
@@ -356,6 +417,19 @@ export function evaluatePhaseAResults(rawInput: S2PhaseAMeasurements): readonly 
 
   // S2-4
   const r4: string[] = [];
+  const normFsMagic = input.s2_4.fsMagicHex.toLowerCase();
+  if (
+    input.s2_4.fsName === "tmpfs" ||
+    input.s2_4.fsName === "ramfs" ||
+    normFsMagic === "0x1021994" ||
+    normFsMagic === "0x01021994" ||
+    normFsMagic === "0x858458f6"
+  ) {
+    r4.push(`RAM-backed filesystem rejected for S2-4 (${input.s2_4.fsName} / ${input.s2_4.fsMagicHex})`);
+  }
+  if (!input.s2_4.nativeBind.hostPersistedMarker || !input.s2_4.nativeBind.inSandboxMountObserved) {
+    r4.push("nativeBind baseline failed hostPersistedMarker or mount check");
+  }
   if (!input.s2_4.statfsGuardRejectsTmpfs) r4.push("bigint statfs guard did not reject tmpfs");
   if (!input.s2_4.siblingWorkspaceEnoent) r4.push("sibling tenant workspace did not return ENOENT");
   if (!input.s2_4.bindIndirectionRejectedBeforeLaunch) {
@@ -554,21 +628,26 @@ export function evaluateS2Results(opts: {
   });
 }
 
-// Fail-closed CLO C2 PII / host-path / secret patterns.
+// Fail-closed CLO C2 PII / host-path / secret / log-injection patterns.
 const FORBIDDEN_VALUE_PATTERNS: readonly { readonly label: string; readonly re: RegExp }[] = [
+  { label: "control_or_line_sep", re: /[\u0000-\u001f\u007f\u2028\u2029]/ },
   { label: "linux_home_path", re: /\/home\/[^/\s]+/i },
   { label: "macos_users_path", re: /\/Users\/[^/\s]+/i },
   { label: "email_address", re: /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/i },
+  { label: "ipv4_address", re: /\b(?:\d{1,3}\.){3}\d{1,3}\b/ },
   { label: "jwt_token", re: /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/ },
   { label: "pem_block", re: /-----BEGIN [A-Z ]+-----/ },
   { label: "anthropic_key", re: /\bsk-ant-[A-Za-z0-9_-]+/i },
-  { label: "github_token", re: /\b(?:ghp|ghs|gho|ghu|github_pat)_[A-Za-z0-9_]+/ },
+  { label: "generic_sk_key", re: /\bsk-[A-Za-z0-9_-]{8,}/i },
+  { label: "github_token", re: /\b(?:ghp|ghs|gho|ghu|ghr|github_pat)_[A-Za-z0-9_]+/ },
+  { label: "doppler_token", re: /\bdp\.(?:st|pt|sa)\.[A-Za-z0-9._-]+/ },
+  { label: "aws_access_key", re: /\bAKIA[0-9A-Z]{16}\b/ },
   { label: "bearer_header", re: /\bBearer\s+\S+/i },
 ];
 
 const FORBIDDEN_KEY_RE = /(?:email|password|secret|token|stderr|stdout|hostname|username)/i;
 
-function assertNoPiiOrSecretsRecursive(value: unknown, pathTrail: string): void {
+export function assertNoPiiOrSecretsRecursive(value: unknown, pathTrail: string): void {
   if (typeof value === "string") {
     for (const pat of FORBIDDEN_VALUE_PATTERNS) {
       if (pat.re.test(value)) {
@@ -593,33 +672,38 @@ function assertNoPiiOrSecretsRecursive(value: unknown, pathTrail: string): void 
   }
 }
 
-function canonicalSortValue(value: unknown): unknown {
+/**
+ * Direct recursive canonical JSON stringifier with strict lexicographical key sorting
+ * (independent of ECMAScript array-index numeric property ordering).
+ */
+export function stringifyCanonicalJson(value: unknown): string {
+  if (value === null || typeof value !== "object") {
+    return JSON.stringify(value);
+  }
   if (Array.isArray(value)) {
-    return value.map(canonicalSortValue);
+    return `[${value.map((item) => stringifyCanonicalJson(item)).join(",")}]`;
   }
-  if (value !== null && typeof value === "object") {
-    const sorted: Record<string, unknown> = {};
-    for (const k of Object.keys(value as Record<string, unknown>).sort()) {
-      sorted[k] = canonicalSortValue((value as Record<string, unknown>)[k]);
-    }
-    return sorted;
-  }
-  return value;
+  const entries = Object.entries(value).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${stringifyCanonicalJson(v)}`).join(",")}}`;
 }
 
 /**
  * Guard 3 / CLO C2 fail-closed serializer:
- * Validates against `S2_CONFORMANCE_REPORT_SCHEMA` (`z.strictObject` rejects unknown keys),
- * recursively scans every key AND string value for PII/OS-paths/secrets, and returns
- * canonical sorted-key JSON alongside its external SHA-256 digest.
+ * Validates against `S2_CONFORMANCE_REPORT_SCHEMA` (`z.strictObject` + cross-field T3 checks),
+ * recursively scans every key AND string value for PII/OS-paths/secrets/control-chars,
+ * normalizes `gates` order, and returns canonical sorted-key JSON alongside its SHA-256 digest.
  */
 export function serializeS2ConformanceReport(report: unknown): {
   readonly canonicalJson: string;
   readonly sha256: string;
 } {
   const parsed = S2_CONFORMANCE_REPORT_SCHEMA.parse(report);
-  assertNoPiiOrSecretsRecursive(parsed, "$");
-  const canonicalJson = JSON.stringify(canonicalSortValue(parsed));
+  const normalized: S2ConformanceReport = {
+    ...parsed,
+    gates: [...parsed.gates].sort((a, b) => (a.gate < b.gate ? -1 : a.gate > b.gate ? 1 : 0)),
+  };
+  assertNoPiiOrSecretsRecursive(normalized, "$");
+  const canonicalJson = stringifyCanonicalJson(normalized);
   const sha256 = createHash("sha256").update(canonicalJson, "utf8").digest("hex");
   return { canonicalJson, sha256 };
 }
@@ -634,22 +718,50 @@ export interface ParsedS2CliArgs {
   readonly claudeBin?: string;
 }
 
+const ALLOWED_CLI_FLAGS = new Set<string>([
+  "runsc",
+  "bench-dir",
+  "run-id",
+  "out",
+  "bus",
+  "binds-to-service",
+  "claude-bin",
+]);
+
+const RUN_ID_RE = /^[a-zA-Z0-9._-]{3,80}$/;
+
 export function parseS2CliArgs(argv: readonly string[]): ParsedS2CliArgs {
   const map = new Map<string, string>();
   for (let i = 0; i < argv.length; i += 1) {
     const tok = argv[i];
-    if (!tok.startsWith("--")) continue;
+    if (!tok.startsWith("--")) {
+      throw new Error(`Unexpected positional CLI argument: ${tok}`);
+    }
     const eq = tok.indexOf("=");
+    let key: string;
+    let val: string;
     if (eq > 2) {
-      map.set(tok.slice(2, eq), tok.slice(eq + 1));
-    } else if (i + 1 < argv.length && !argv[i + 1].startsWith("--")) {
-      map.set(tok.slice(2), argv[i + 1]);
+      key = tok.slice(2, eq);
+      val = tok.slice(eq + 1);
+    } else {
+      key = tok.slice(2);
+      if (i + 1 >= argv.length || argv[i + 1].startsWith("--")) {
+        throw new Error(`CLI flag --${key} requires a value`);
+      }
+      val = argv[i + 1];
       i += 1;
     }
+    if (!ALLOWED_CLI_FLAGS.has(key)) {
+      throw new Error(`Unknown CLI flag: --${key}`);
+    }
+    map.set(key, val);
   }
   const runscPath = map.get("runsc") ?? "";
   const benchDir = map.get("bench-dir") ?? "";
   const runId = map.get("run-id") ?? `s2-run-${Date.now()}`;
+  if (!RUN_ID_RE.test(runId)) {
+    throw new Error(`Invalid --run-id value "${runId}" (must match ${RUN_ID_RE.source})`);
+  }
   const outPath = map.get("out");
   const rawBus = map.get("bus") ?? "user";
   if (rawBus !== "user" && rawBus !== "system") {

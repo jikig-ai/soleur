@@ -13,10 +13,54 @@
  * Zero production imports, zero real credentials, zero host mutations.
  */
 import { spawn, type ChildProcess } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
+import { assertSafeAncestorDirs } from "./launch-claim";
+import { computePercentile } from "./runsc-pin";
+
+const MAX_UNIX_SUN_PATH_BYTES = 100;
+let bridgeInstanceSeq = 0;
+
+const HOP_BY_HOP_HEADERS = new Set<string>([
+  "connection",
+  "keep-alive",
+  "proxy-authenticate",
+  "proxy-authorization",
+  "te",
+  "trailers",
+  "transfer-encoding",
+  "upgrade",
+]);
+
+function stripHopByHopHeaders(
+  incoming: http.IncomingHttpHeaders,
+): http.OutgoingHttpHeaders {
+  const out: http.OutgoingHttpHeaders = {};
+  const extraConnTokens = new Set<string>();
+  const connVal = incoming.connection;
+  if (typeof connVal === "string") {
+    for (const tok of connVal.split(",")) {
+      const clean = tok.trim().toLowerCase();
+      if (clean) extraConnTokens.add(clean);
+    }
+  }
+  for (const [k, v] of Object.entries(incoming)) {
+    const lower = k.toLowerCase();
+    if (HOP_BY_HOP_HEADERS.has(lower) || extraConnTokens.has(lower)) continue;
+    out[k] = v;
+  }
+  return out;
+}
+
+function timingSafeStringEqual(a: string, b: string): boolean {
+  const aBuf = Buffer.from(a, "utf8");
+  const bBuf = Buffer.from(b, "utf8");
+  if (aBuf.length !== bBuf.length) return false;
+  return crypto.timingSafeEqual(aBuf, bBuf);
+}
 
 /**
  * Emits a self-contained CommonJS (`node:http`) persistent UDS bridge suitable for
@@ -36,9 +80,20 @@ if (!socketPath || !readyPath) {
   process.exit(2);
 }
 
+const HOP_BY_HOP = new Set([
+  "connection",
+  "keep-alive",
+  "proxy-authenticate",
+  "proxy-authorization",
+  "te",
+  "trailers",
+  "transfer-encoding",
+  "upgrade",
+]);
+
 const agent = new http.Agent({
   keepAlive: true,
-  maxSockets: 8,
+  maxSockets: 64,
   keepAliveMsecs: 15000,
 });
 
@@ -46,11 +101,24 @@ const server = http.createServer((req, res) => {
   if (req.socket) {
     req.socket.setNoDelay(true);
   }
-  const headers = Object.assign({}, req.headers);
-  delete headers.host;
+  const headers = {};
+  const extraConn = new Set();
+  if (typeof req.headers.connection === "string") {
+    for (const tok of req.headers.connection.split(",")) {
+      const clean = tok.trim().toLowerCase();
+      if (clean) extraConn.add(clean);
+    }
+  }
+  for (const [k, v] of Object.entries(req.headers)) {
+    const lower = k.toLowerCase();
+    if (lower === "host" || HOP_BY_HOP.has(lower) || extraConn.has(lower)) continue;
+    headers[k] = v;
+  }
   headers.host = "localhost";
   headers.connection = "keep-alive";
 
+  let proxyResRef = null;
+  let finished = false;
   const proxyReq = http.request(
     {
       socketPath,
@@ -60,13 +128,19 @@ const server = http.createServer((req, res) => {
       agent,
     },
     (proxyRes) => {
+      proxyResRef = proxyRes;
       if (proxyRes.socket) {
         proxyRes.socket.setNoDelay(true);
       }
-      res.writeHead(proxyRes.statusCode || 502, proxyRes.headers);
+      const resHeaders = {};
+      for (const [k, v] of Object.entries(proxyRes.headers)) {
+        const lower = k.toLowerCase();
+        if (HOP_BY_HOP.has(lower)) continue;
+        resHeaders[k] = v;
+      }
+      res.writeHead(proxyRes.statusCode || 502, resHeaders);
       res.flushHeaders();
 
-      let finished = false;
       const failWithReset = () => {
         if (finished) return;
         finished = true;
@@ -78,8 +152,10 @@ const server = http.createServer((req, res) => {
       };
 
       proxyRes.on("data", (chunk) => {
-        if (!finished) {
-          res.write(chunk);
+        if (finished) return;
+        if (!res.write(chunk)) {
+          proxyRes.pause();
+          res.once("drain", () => proxyRes.resume());
         }
       });
       proxyRes.on("aborted", failWithReset);
@@ -102,7 +178,17 @@ const server = http.createServer((req, res) => {
     }
   );
 
+  res.on("close", () => {
+    if (!finished) {
+      finished = true;
+      proxyReq.destroy();
+      if (proxyResRef) proxyResRef.destroy();
+    }
+  });
+
   proxyReq.on("error", () => {
+    if (finished) return;
+    finished = true;
     if (!res.headersSent) {
       res.writeHead(502, { "content-type": "application/json" });
       res.end(JSON.stringify({ error: "uds_bridge_upstream_error" }));
@@ -127,6 +213,9 @@ server.listen(0, "127.0.0.1", () => {
 
 const shutdown = () => {
   agent.destroy();
+  if (typeof server.closeAllConnections === "function") {
+    server.closeAllConnections();
+  }
   server.close(() => process.exit(0));
 };
 process.on("SIGTERM", shutdown);
@@ -149,12 +238,19 @@ export async function startPersistentUdsBridge(opts: {
   readonly readyTimeoutMs?: number;
 }): Promise<RunningUdsBridge> {
   fs.mkdirSync(opts.workDir, { recursive: true, mode: 0o700 });
-  const scriptPath = path.join(opts.workDir, `s2-uds-bridge-${process.pid}-${Date.now()}.cjs`);
-  const readyPath = path.join(opts.workDir, `s2-uds-bridge-${process.pid}-${Date.now()}.ready`);
+  bridgeInstanceSeq += 1;
+  const nonce = `${process.pid}-${Date.now()}-${bridgeInstanceSeq}-${crypto.randomBytes(4).toString("hex")}`;
+  const scriptPath = path.join(opts.workDir, `s2-uds-bridge-${nonce}.cjs`);
+  const readyPath = path.join(opts.workDir, `s2-uds-bridge-${nonce}.ready`);
   fs.writeFileSync(scriptPath, buildInSandboxUdsBridgeScript(), { mode: 0o600 });
 
   const child: ChildProcess = spawn(process.execPath, [scriptPath, opts.socketPath, readyPath], {
-    stdio: ["ignore", "pipe", "pipe"],
+    stdio: ["ignore", "ignore", "pipe"],
+  });
+
+  let spawnErr: Error | null = null;
+  child.on("error", (err) => {
+    spawnErr = err;
   });
 
   let stderrTail = "";
@@ -167,24 +263,34 @@ export async function startPersistentUdsBridge(opts: {
   const deadline = Date.now() + timeoutMs;
   let port = 0;
 
-  while (Date.now() < deadline) {
-    if (child.exitCode !== null) {
-      throw new Error(`UDS bridge exited early (code=${child.exitCode}): ${stderrTail}`);
-    }
-    if (fs.existsSync(readyPath)) {
-      const raw = fs.readFileSync(readyPath, "utf8").trim();
-      const parsed = Number.parseInt(raw, 10);
-      if (Number.isFinite(parsed) && parsed > 0) {
-        port = parsed;
-        break;
+  try {
+    while (Date.now() < deadline) {
+      if (spawnErr) {
+        throw new Error(`UDS bridge spawn error: ${String(spawnErr)}`);
       }
+      if (child.exitCode !== null) {
+        throw new Error(`UDS bridge exited early (code=${child.exitCode}): ${stderrTail}`);
+      }
+      if (fs.existsSync(readyPath)) {
+        const raw = fs.readFileSync(readyPath, "utf8").trim();
+        const parsed = Number.parseInt(raw, 10);
+        if (Number.isFinite(parsed) && parsed > 0) {
+          port = parsed;
+          break;
+        }
+      }
+      await new Promise((r) => setTimeout(r, 15));
     }
-    await new Promise((r) => setTimeout(r, 15));
-  }
 
-  if (port <= 0) {
-    child.kill("SIGKILL");
-    throw new Error(`Timed out waiting for UDS bridge ready file after ${timeoutMs} ms: ${stderrTail}`);
+    if (port <= 0) {
+      child.kill("SIGKILL");
+      throw new Error(`Timed out waiting for UDS bridge ready file after ${timeoutMs} ms: ${stderrTail}`);
+    }
+  } catch (err) {
+    if (child.exitCode === null) child.kill("SIGKILL");
+    fs.rmSync(scriptPath, { force: true });
+    fs.rmSync(readyPath, { force: true });
+    throw err;
   }
 
   return {
@@ -240,8 +346,7 @@ export async function startHermeticAnthropicSseUpstream(opts?: {
       observedApiKeys.push(keyHeader);
     }
 
-    const chunks: Buffer[] = [];
-    req.on("data", (c: Buffer) => chunks.push(c));
+    req.resume();
     req.on("end", () => {
       if (req.method !== "POST" || req.url !== "/v1/messages") {
         res.writeHead(404, { "content-type": "application/json" });
@@ -332,6 +437,7 @@ export async function startHermeticAnthropicSseUpstream(opts?: {
     });
   });
 
+  server.keepAliveTimeout = 35_000;
   await new Promise<void>((resolve) => {
     server.listen(0, "127.0.0.1", () => resolve());
   });
@@ -343,6 +449,7 @@ export async function startHermeticAnthropicSseUpstream(opts?: {
     baseUrl: `http://127.0.0.1:${port}`,
     observedApiKeys,
     async close(): Promise<void> {
+      server.closeAllConnections?.();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     },
   };
@@ -352,6 +459,42 @@ export interface UdsModelBrokerHandle {
   readonly socketPath: string;
   readonly swapsPerformed: () => number;
   close(): Promise<void>;
+}
+
+function assertSafeBrokerSocketPath(socketPath: string): void {
+  const resolved = path.resolve(socketPath);
+  if (Buffer.byteLength(resolved, "utf8") >= MAX_UNIX_SUN_PATH_BYTES) {
+    throw new Error(`Broker socket path exceeds ${MAX_UNIX_SUN_PATH_BYTES}-byte sun_path limit: ${resolved}`);
+  }
+  const parentDir = path.dirname(resolved);
+  const st = fs.lstatSync(parentDir);
+  if (st.isSymbolicLink() || !st.isDirectory()) {
+    throw new Error(`Broker socket parent must be a non-symlink directory: ${parentDir}`);
+  }
+  const myUid = process.getuid?.() ?? 0;
+  if (st.uid !== myUid) {
+    throw new Error(`Broker socket parent uid=${st.uid} does not match process uid=${myUid}`);
+  }
+  const perms = st.mode & 0o777;
+  if ((perms & 0o077) !== 0) {
+    throw new Error(`Broker socket parent mode 0${perms.toString(8)} must be 0700`);
+  }
+  const anc = assertSafeAncestorDirs(parentDir);
+  if (!anc.ok) {
+    throw new Error(anc.reason);
+  }
+  try {
+    const existing = fs.lstatSync(resolved);
+    if (!existing.isSocket()) {
+      throw new Error(`Refusing to unlink non-socket path at broker socket location: ${resolved}`);
+    }
+    fs.unlinkSync(resolved);
+  } catch (err: unknown) {
+    if (err !== null && typeof err === "object" && "code" in err && err.code === "ENOENT") {
+      return;
+    }
+    throw err;
+  }
 }
 
 /**
@@ -365,41 +508,54 @@ export async function startUdsModelBroker(opts: {
   readonly injectedDecoyKey?: string;
 }): Promise<UdsModelBrokerHandle> {
   const upstreamUrl = new URL(opts.upstreamBaseUrl);
-  const agent = new http.Agent({ keepAlive: true, maxSockets: 8 });
+  const agent = new http.Agent({ keepAlive: true, maxSockets: 64 });
   let swaps = 0;
 
-  if (fs.existsSync(opts.socketPath)) {
-    fs.rmSync(opts.socketPath, { force: true });
-  }
+  assertSafeBrokerSocketPath(opts.socketPath);
 
   const server = http.createServer((req, res) => {
     if (req.socket) req.socket.setNoDelay(true);
-    const headers: http.OutgoingHttpHeaders = { ...req.headers };
+
+    if (req.method !== "POST" || req.url !== "/v1/messages") {
+      req.resume();
+      res.writeHead(404, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: "not_found" }));
+      return;
+    }
+
+    const headers = stripHopByHopHeaders(req.headers);
     delete headers.host;
     headers.host = upstreamUrl.host;
 
     if (opts.placeholderKey && opts.injectedDecoyKey) {
-      if (req.headers["x-api-key"] === opts.placeholderKey) {
-        headers["x-api-key"] = opts.injectedDecoyKey;
-        swaps += 1;
+      const incomingKey = req.headers["x-api-key"];
+      if (typeof incomingKey !== "string" || !timingSafeStringEqual(incomingKey, opts.placeholderKey)) {
+        req.resume();
+        res.writeHead(401, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: "unauthorized_placeholder_key" }));
+        return;
       }
+      headers["x-api-key"] = opts.injectedDecoyKey;
+      swaps += 1;
     }
 
+    let proxyResRef: http.IncomingMessage | null = null;
+    let finished = false;
     const proxyReq = http.request(
       {
         hostname: upstreamUrl.hostname,
-        port: Number(upstreamUrl.port),
+        port: upstreamUrl.port ? Number(upstreamUrl.port) : undefined,
         method: req.method,
         path: req.url,
         headers,
         agent,
       },
       (proxyRes) => {
+        proxyResRef = proxyRes;
         if (proxyRes.socket) proxyRes.socket.setNoDelay(true);
-        res.writeHead(proxyRes.statusCode ?? 502, proxyRes.headers);
+        res.writeHead(proxyRes.statusCode ?? 502, stripHopByHopHeaders(proxyRes.headers));
         res.flushHeaders();
 
-        let finished = false;
         const failReset = (): void => {
           if (finished) return;
           finished = true;
@@ -407,7 +563,11 @@ export async function startUdsModelBroker(opts: {
         };
 
         proxyRes.on("data", (chunk: Buffer) => {
-          if (!finished) res.write(chunk);
+          if (finished) return;
+          if (!res.write(chunk)) {
+            proxyRes.pause();
+            res.once("drain", () => proxyRes.resume());
+          }
         });
         proxyRes.on("aborted", failReset);
         proxyRes.on("error", failReset);
@@ -427,7 +587,17 @@ export async function startUdsModelBroker(opts: {
       },
     );
 
+    res.on("close", () => {
+      if (!finished) {
+        finished = true;
+        proxyReq.destroy();
+        proxyResRef?.destroy();
+      }
+    });
+
     proxyReq.on("error", () => {
+      if (finished) return;
+      finished = true;
       if (!res.headersSent) {
         res.writeHead(502, { "content-type": "application/json" });
         res.end(JSON.stringify({ error: "broker_upstream_error" }));
@@ -439,6 +609,7 @@ export async function startUdsModelBroker(opts: {
     req.pipe(proxyReq);
   });
 
+  server.keepAliveTimeout = 35_000;
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
     server.listen(opts.socketPath, () => {
@@ -452,6 +623,7 @@ export async function startUdsModelBroker(opts: {
     swapsPerformed: () => swaps,
     async close(): Promise<void> {
       agent.destroy();
+      server.closeAllConnections?.();
       await new Promise<void>((resolve) => server.close(() => resolve()));
       fs.rmSync(opts.socketPath, { force: true });
     },
@@ -471,13 +643,6 @@ export interface StreamingArmMeasurement {
   readonly cutShortResetVerified: boolean;
 }
 
-function computePercentile(values: readonly number[], pct: number): number {
-  if (values.length === 0) return Number.NaN;
-  const sorted = [...values].sort((a, b) => a - b);
-  const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil((pct / 100) * sorted.length) - 1));
-  return sorted[idx];
-}
-
 /**
  * Runs a single HTTP streaming turn against `baseUrl/v1/messages` and measures
  * per-delta inter-arrival intervals (`sampleMemory: false` — never polls `/proc` during stream).
@@ -493,11 +658,18 @@ export async function measureSingleStreamingTurn(opts: {
     let deltas = 0;
     let lastDeltaAt = performance.now();
     let lineBuf = "";
+    let settled = false;
+    const finishErr = (err: Error): void => {
+      if (!settled) {
+        settled = true;
+        reject(err);
+      }
+    };
 
     const req = http.request(
       {
         hostname: url.hostname,
-        port: Number(url.port),
+        port: url.port ? Number(url.port) : undefined,
         path: url.pathname,
         method: "POST",
         headers: {
@@ -507,7 +679,8 @@ export async function measureSingleStreamingTurn(opts: {
       },
       (res) => {
         if (res.statusCode !== 200) {
-          reject(new Error(`Unexpected HTTP ${res.statusCode} from streaming endpoint`));
+          res.resume();
+          finishErr(new Error(`Unexpected HTTP ${res.statusCode} from streaming endpoint`));
           return;
         }
         res.setEncoding("utf8");
@@ -528,13 +701,94 @@ export async function measureSingleStreamingTurn(opts: {
             nl = lineBuf.indexOf("\n");
           }
         });
-        res.on("error", reject);
-        res.on("end", () => resolve({ deltas, interDeltaMs }));
+        res.on("aborted", () => finishErr(new Error("Streaming response aborted mid-stream")));
+        res.on("error", finishErr);
+        res.on("end", () => {
+          if (!res.complete) {
+            finishErr(new Error("Streaming response ended incomplete"));
+            return;
+          }
+          if (!settled) {
+            settled = true;
+            resolve({ deltas, interDeltaMs });
+          }
+        });
       },
     );
 
-    req.on("error", reject);
+    req.on("error", finishErr);
     req.write(JSON.stringify({ model: "s2-mock", stream: true, expected: opts.expectedDeltas }));
+    req.end();
+  });
+}
+
+/**
+ * Executes a real `x-s2-cut-short-after` probe through the streaming bridge and verifies
+ * HTTP 200 + >= 1 delta observed before abrupt TCP reset (`aborted === true`, `cleanEnd === false`).
+ */
+export async function verifyBridgeCutShortReset(opts: {
+  readonly baseUrl: string;
+  readonly apiKey: string;
+  readonly cutShortAfter?: number;
+}): Promise<{
+  readonly statusCode: number;
+  readonly deltasObserved: number;
+  readonly aborted: boolean;
+  readonly cleanEnd: boolean;
+  readonly verified: boolean;
+}> {
+  const cutAfter = opts.cutShortAfter ?? 3;
+  return new Promise((resolve) => {
+    const url = new URL("/v1/messages", opts.baseUrl);
+    let settled = false;
+    let statusCode = 0;
+    let deltasObserved = 0;
+    let lineBuf = "";
+    const finish = (aborted: boolean, cleanEnd: boolean): void => {
+      if (!settled) {
+        settled = true;
+        resolve({
+          statusCode,
+          deltasObserved,
+          aborted,
+          cleanEnd,
+          verified: statusCode === 200 && deltasObserved >= 1 && aborted && !cleanEnd,
+        });
+      }
+    };
+    const req = http.request(
+      {
+        hostname: url.hostname,
+        port: url.port ? Number(url.port) : undefined,
+        path: url.pathname,
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-api-key": opts.apiKey,
+          "x-s2-cut-short-after": String(cutAfter),
+        },
+      },
+      (res) => {
+        statusCode = res.statusCode ?? 0;
+        res.setEncoding("utf8");
+        res.on("data", (chunk: string) => {
+          lineBuf += chunk;
+          let nl = lineBuf.indexOf("\n");
+          while (nl >= 0) {
+            if (lineBuf.slice(0, nl).trim() === "event: content_block_delta") {
+              deltasObserved += 1;
+            }
+            lineBuf = lineBuf.slice(nl + 1);
+            nl = lineBuf.indexOf("\n");
+          }
+        });
+        res.on("aborted", () => finish(true, false));
+        res.on("error", () => finish(true, false));
+        res.on("end", () => finish(!res.complete, res.complete));
+      },
+    );
+    req.on("error", () => finish(true, false));
+    req.write(JSON.stringify({ model: "s2-mock", stream: true }));
     req.end();
   });
 }

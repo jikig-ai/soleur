@@ -33,6 +33,8 @@ export const LAUNCH_CLAIM_PAYLOAD_SCHEMA = z.strictObject({
   workspaceId: z.string().regex(STRICT_IDENTIFIER_RE),
   canonicalWorkspacePath: z.string().min(2).max(4096),
   subrepoRelPath: z.string().min(1).max(512).optional(),
+  command: z.array(z.string().min(1)).min(1).max(64).optional(),
+  supervisorBootId: z.string().regex(STRICT_JTI_RE).optional(),
   callerUid: z.number().int().nonnegative(),
   callerPid: z.number().int().positive().optional(),
   issuedAtMs: z.number().int().nonnegative(),
@@ -59,6 +61,7 @@ export type LaunchClaimRejectionCode =
   | "claim_expired"
   | "claim_postdated"
   | "claim_pre_restart"
+  | "claim_boot_id_mismatch"
   | "peercred_uid_mismatch"
   | "peercred_pid_mismatch"
   | "claim_replayed"
@@ -99,10 +102,13 @@ export function signLaunchClaim(
 
 /**
  * Bounded, fail-closed single-use `jti` replay cache.
- * Never evicts unexpired `jti` entries; once full of live entries, returns `replay_cache_saturated`.
+ * Never evicts unexpired `jti` entries; tracks a monotonic high-water `maxSeenNowMs`
+ * so backward wall-clock steps cannot reopen pruned replay windows; once full of live
+ * entries, returns `replay_cache_saturated`.
  */
 export class JtiReplayCache {
   private readonly entries = new Map<string, number>();
+  private maxSeenNowMs = 0;
   readonly maxEntries: number;
 
   constructor(maxEntries: number = DEFAULT_JTI_REPLAY_CACHE_CAP) {
@@ -117,8 +123,12 @@ export class JtiReplayCache {
   }
 
   pruneExpired(nowMs: number): void {
+    if (!Number.isFinite(nowMs)) return;
+    if (nowMs > this.maxSeenNowMs) {
+      this.maxSeenNowMs = nowMs;
+    }
     for (const [jti, exp] of this.entries) {
-      if (exp < nowMs) {
+      if (exp < this.maxSeenNowMs) {
         this.entries.delete(jti);
       }
     }
@@ -128,8 +138,16 @@ export class JtiReplayCache {
     jti: string,
     expiresAtMs: number,
     nowMs: number,
-  ): { readonly ok: true } | { readonly ok: false; readonly code: "claim_replayed" | "replay_cache_saturated" } {
+  ):
+    | { readonly ok: true }
+    | { readonly ok: false; readonly code: "claim_replayed" | "replay_cache_saturated" | "claim_expired" } {
+    if (!Number.isFinite(expiresAtMs) || !Number.isFinite(nowMs)) {
+      return { ok: false, code: "claim_expired" };
+    }
     this.pruneExpired(nowMs);
+    if (expiresAtMs < this.maxSeenNowMs) {
+      return { ok: false, code: "claim_expired" };
+    }
     if (this.entries.has(jti)) {
       return { ok: false, code: "claim_replayed" };
     }
@@ -161,6 +179,7 @@ export interface VerifyLaunchClaimOptions {
   readonly peerUid: number;
   readonly peerPid?: number;
   readonly enforceCallerPid?: boolean;
+  readonly expectedBootId?: string;
   readonly supervisorStartedAtMs: number;
   readonly replayCache: JtiReplayCache;
   readonly nowMs?: () => number;
@@ -257,6 +276,16 @@ export function verifyAndConsumeLaunchClaim(opts: VerifyLaunchClaimOptions): Lau
       reason: "Claim issuedAtMs predates supervisorStartedAtMs (crash-restart replay floor)",
     };
   }
+  if (
+    opts.expectedBootId !== undefined &&
+    claim.supervisorBootId !== opts.expectedBootId
+  ) {
+    return {
+      ok: false,
+      code: "claim_boot_id_mismatch",
+      reason: "Claim supervisorBootId does not match active supervisor boot epoch",
+    };
+  }
   if (claim.issuedAtMs > now + MAX_LAUNCH_CLAIM_CLOCK_SKEW_MS) {
     return {
       ok: false,
@@ -278,14 +307,20 @@ export function verifyAndConsumeLaunchClaim(opts: VerifyLaunchClaimOptions): Lau
       reason: `SO_PEERCRED uid=${opts.peerUid} does not match signed callerUid=${claim.callerUid}`,
     };
   }
-  if (opts.enforceCallerPid && claim.callerPid !== undefined && opts.peerPid !== undefined) {
-    if (claim.callerPid !== opts.peerPid) {
+  if (claim.callerPid !== undefined) {
+    if (opts.peerPid === undefined || claim.callerPid !== opts.peerPid) {
       return {
         ok: false,
         code: "peercred_pid_mismatch",
-        reason: `SO_PEERCRED pid=${opts.peerPid} does not match signed callerPid=${claim.callerPid}`,
+        reason: `SO_PEERCRED pid=${String(opts.peerPid)} does not match signed callerPid=${claim.callerPid}`,
       };
     }
+  } else if (opts.enforceCallerPid) {
+    return {
+      ok: false,
+      code: "peercred_pid_mismatch",
+      reason: "Signed callerPid is required when enforceCallerPid is enabled",
+    };
   }
 
   // Synchronous consume before any async launch step eliminates concurrent replay races.
@@ -297,7 +332,9 @@ export function verifyAndConsumeLaunchClaim(opts: VerifyLaunchClaimOptions): Lau
       reason:
         consumeRes.code === "claim_replayed"
           ? `Launch claim jti=${claim.jti} has already been consumed`
-          : `Replay cache saturated at ${opts.replayCache.maxEntries} live entries`,
+          : consumeRes.code === "claim_expired"
+            ? "Launch claim expiresAtMs predates monotonic replay watermark"
+            : `Replay cache saturated at ${opts.replayCache.maxEntries} live entries`,
     };
   }
 
@@ -487,7 +524,16 @@ export function validateTenantWorkspacePath(opts: {
     if (!subWalk.ok) {
       return subWalk;
     }
-    const realSub = fs.realpathSync(subWalk.leafPath);
+    let realSub: string;
+    try {
+      realSub = fs.realpathSync(subWalk.leafPath);
+    } catch {
+      return {
+        ok: false,
+        code: "workspace_not_directory",
+        reason: "Unable to resolve canonical subrepoRelPath",
+      };
+    }
     if (realSub !== realWorkspace && !realSub.startsWith(`${realWorkspace}${path.sep}`)) {
       return {
         ok: false,
@@ -518,6 +564,30 @@ export function validateTenantWorkspacePath(opts: {
   }
 }
 
+export function assertSafeAncestorDirs(leafDir: string): { readonly ok: true } | { readonly ok: false; readonly reason: string } {
+  let cursor = path.dirname(path.resolve(leafDir));
+  for (;;) {
+    let st: fs.Stats;
+    try {
+      st = fs.lstatSync(cursor);
+    } catch {
+      return { ok: false, reason: `Ancestor directory cannot be inspected: ${cursor}` };
+    }
+    const perms = st.mode & 0o777;
+    const sticky = (st.mode & 0o1000) !== 0;
+    if ((perms & 0o002) !== 0 && !sticky) {
+      return {
+        ok: false,
+        reason: `Ancestor directory is world-writable without sticky bit (mode=0${perms.toString(8)}): ${cursor}`,
+      };
+    }
+    const parent = path.dirname(cursor);
+    if (parent === cursor) break;
+    cursor = parent;
+  }
+  return { ok: true };
+}
+
 export function validateBrokerSocketDir(
   brokerDir: string,
   expectedUid: number,
@@ -544,5 +614,15 @@ export function validateBrokerSocketDir(
       reason: `brokerSocketHostDir permissions 0${perms.toString(8)} must forbid group-write and all world bits`,
     };
   }
-  return { ok: true, canonicalPath: fs.realpathSync(brokerDir) };
+  const ancestorCheck = assertSafeAncestorDirs(brokerDir);
+  if (!ancestorCheck.ok) {
+    return ancestorCheck;
+  }
+  let canonicalPath: string;
+  try {
+    canonicalPath = fs.realpathSync(brokerDir);
+  } catch {
+    return { ok: false, reason: "brokerSocketHostDir cannot be resolved canonically" };
+  }
+  return { ok: true, canonicalPath };
 }

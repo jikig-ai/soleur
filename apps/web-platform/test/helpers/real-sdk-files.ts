@@ -26,7 +26,7 @@ export const REAL_SDK_FILES: Record<string, { class: Class; why?: string }> = {
   "test/model-relay-cli-traffic.test.ts": { class: "unshimmed", why: "watches where the CLI connects; the stub answers with text, so no Bash runs" },
   "test/gvisor-canary-spike/run-canary.ts": { class: "unshimmed", why: "a spike run by hand; its Bash calls, bare and inside runsc, get no bwrap" },
   "test/kata-canary-spike/run-canary.ts": { class: "unshimmed", why: "a spike run by hand; its Bash calls, bare and inside a microVM, get no bwrap" },
-  "test/s2-runsc-supervisor-spike/run-s2-cpx32-conformance.ts": { class: "unshimmed", why: "a spike run by hand; its cpx32 conformance probe checks for the CLI binary and runs inside runsc with --network=none against a local stub, with no bwrap" },
+  "test/s2-runsc-supervisor-spike/run-s2-cpx32-conformance.ts": { class: "no session", why: "checks for the claude CLI binary on PATH during Phase-B preflight without spawning a session" },
   "test/s3-credential-broker-spike/run-s3-live.ts": { class: "unshimmed", why: "a spike run by hand; its claude CLI turns run inside runsc with --network=none against a local stub, with no bwrap" },
   "test/infra/egress-chain/sdk-sandbox-driver.mts": { class: "unshimmed", why: "measures the egress chain, not the sandbox's masks" },
   "test/agent-auth-cli-contract.test.ts": { class: "unshimmed", why: "reads the CLI's answer to a refused login: no model turn, so no Bash runs" },
