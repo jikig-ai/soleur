@@ -391,11 +391,16 @@ export async function startHermeticAnthropicSseUpstream(opts?: {
       const sendNext = (): void => {
         if (res.destroyed) return;
         if (Number.isFinite(cutAfter) && sent >= cutAfter) {
-          if (req.socket && typeof req.socket.resetAndDestroy === "function") {
-            req.socket.resetAndDestroy();
-          } else {
-            req.socket?.destroy();
-          }
+          // Brief flush yield ensures HTTP 200 headers + initial SSE deltas reach the peer
+          // before TCP RST even when chunkDelayMs === 0.
+          setTimeout(() => {
+            if (res.destroyed) return;
+            if (req.socket && typeof req.socket.resetAndDestroy === "function") {
+              req.socket.resetAndDestroy();
+            } else {
+              req.socket?.destroy();
+            }
+          }, 15);
           return;
         }
         if (sent >= deltasPerTurn) {
@@ -479,7 +484,7 @@ function assertSafeBrokerSocketPath(socketPath: string): void {
   if ((perms & 0o077) !== 0) {
     throw new Error(`Broker socket parent mode 0${perms.toString(8)} must be 0700`);
   }
-  const anc = assertSafeAncestorDirs(parentDir);
+  const anc = assertSafeAncestorDirs(parentDir, myUid);
   if (!anc.ok) {
     throw new Error(anc.reason);
   }

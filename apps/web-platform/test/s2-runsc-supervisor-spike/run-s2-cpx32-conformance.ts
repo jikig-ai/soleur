@@ -222,27 +222,33 @@ export async function runPersistentBridgeStreamingProbe(opts: {
   const directSock = path.join(opts.workDir, "direct.sock");
   const modelSock = path.join(opts.workDir, "model.sock");
 
-  const upstream = await startHermeticAnthropicSseUpstream({ deltasPerTurn, chunkDelayMs });
-  const directBroker = await startUdsModelBroker({
-    socketPath: directSock,
-    upstreamBaseUrl: upstream.baseUrl,
-  });
-  const modelBroker = await startUdsModelBroker({
-    socketPath: modelSock,
-    upstreamBaseUrl: upstream.baseUrl,
-    placeholderKey,
-    injectedDecoyKey: decoyUpstreamKey,
-  });
-  const directBridge = await startPersistentUdsBridge({
-    socketPath: directSock,
-    workDir: opts.workDir,
-  });
-  const modelBridge = await startPersistentUdsBridge({
-    socketPath: modelSock,
-    workDir: opts.workDir,
-  });
+  let upstream: Awaited<ReturnType<typeof startHermeticAnthropicSseUpstream>> | null = null;
+  let directBroker: Awaited<ReturnType<typeof startUdsModelBroker>> | null = null;
+  let modelBroker: Awaited<ReturnType<typeof startUdsModelBroker>> | null = null;
+  let directBridge: Awaited<ReturnType<typeof startPersistentUdsBridge>> | null = null;
+  let modelBridge: Awaited<ReturnType<typeof startPersistentUdsBridge>> | null = null;
 
   try {
+    upstream = await startHermeticAnthropicSseUpstream({ deltasPerTurn, chunkDelayMs });
+    directBroker = await startUdsModelBroker({
+      socketPath: directSock,
+      upstreamBaseUrl: upstream.baseUrl,
+    });
+    modelBroker = await startUdsModelBroker({
+      socketPath: modelSock,
+      upstreamBaseUrl: upstream.baseUrl,
+      placeholderKey,
+      injectedDecoyKey: decoyUpstreamKey,
+    });
+    directBridge = await startPersistentUdsBridge({
+      socketPath: directSock,
+      workDir: opts.workDir,
+    });
+    modelBridge = await startPersistentUdsBridge({
+      socketPath: modelSock,
+      workDir: opts.workDir,
+    });
+
     const directDeltas: number[] = [];
     const brokeredDeltas: number[] = [];
     let totalBrokeredCount = 0;
@@ -292,11 +298,13 @@ export async function runPersistentBridgeStreamingProbe(opts: {
       brokerSwapsVerified,
     };
   } finally {
-    await modelBridge.close();
-    await directBridge.close();
-    await modelBroker.close();
-    await directBroker.close();
-    await upstream.close();
+    await Promise.allSettled([
+      modelBridge ? modelBridge.close() : Promise.resolve(),
+      directBridge ? directBridge.close() : Promise.resolve(),
+      modelBroker ? modelBroker.close() : Promise.resolve(),
+      directBroker ? directBroker.close() : Promise.resolve(),
+      upstream ? upstream.close() : Promise.resolve(),
+    ]);
   }
 }
 
@@ -360,12 +368,10 @@ async function main(): Promise<number> {
   }
 
   const workRoot = fs.mkdtempSync(path.join(cli.benchDir, "s2-cpx32-"));
-  const cleanupWorkRoot = (): void => {
-    fs.rmSync(workRoot, { recursive: true, force: true });
-  };
-  const onSignal = (): void => {
-    cleanupWorkRoot();
-    process.exit(130);
+  let signalExitCode: number | null = null;
+  const onSignal = (sig: NodeJS.Signals): void => {
+    signalExitCode = sig === "SIGTERM" ? 143 : 130;
+    process.exitCode = signalExitCode;
   };
   process.once("SIGINT", onSignal);
   process.once("SIGTERM", onSignal);
@@ -374,6 +380,9 @@ async function main(): Promise<number> {
     const { measurement, brokerSwapsVerified } = await runPersistentBridgeStreamingProbe({
       workDir: workRoot,
     });
+    if (signalExitCode !== null) {
+      return signalExitCode;
+    }
     const failureReasons: string[] = [];
     if (!brokerSwapsVerified) failureReasons.push("broker credential swap verification failed");
     if (measurement.droppedDeltas !== 0) {
@@ -425,12 +434,12 @@ async function main(): Promise<number> {
 }
 
 if (process.argv[1] && path.basename(process.argv[1]) === "run-s2-cpx32-conformance.ts") {
-  main()
+  void main()
     .then((code) => {
-      process.exit(code);
+      process.exitCode = code;
     })
     .catch((err: unknown) => {
       process.stderr.write(`Fatal error: ${err instanceof Error ? err.message : String(err)}\n`);
-      process.exit(S2_EXIT_CODES.CRITERIA_OR_VACUITY_FAIL);
+      process.exitCode = S2_EXIT_CODES.CRITERIA_OR_VACUITY_FAIL;
     });
 }

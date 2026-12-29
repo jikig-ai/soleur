@@ -564,7 +564,12 @@ export function validateTenantWorkspacePath(opts: {
   }
 }
 
-export function assertSafeAncestorDirs(leafDir: string): { readonly ok: true } | { readonly ok: false; readonly reason: string } {
+export function assertSafeAncestorDirs(
+  leafDir: string,
+  expectedUid?: number,
+): { readonly ok: true } | { readonly ok: false; readonly reason: string } {
+  const uid = expectedUid ?? (process.getuid?.() ?? 0);
+  const gid = process.getgid?.() ?? 0;
   let cursor = path.dirname(path.resolve(leafDir));
   for (;;) {
     let st: fs.Stats;
@@ -573,12 +578,31 @@ export function assertSafeAncestorDirs(leafDir: string): { readonly ok: true } |
     } catch {
       return { ok: false, reason: `Ancestor directory cannot be inspected: ${cursor}` };
     }
+    if (st.isSymbolicLink() || !st.isDirectory()) {
+      return {
+        ok: false,
+        reason: `Ancestor path must be a non-symlink directory: ${cursor}`,
+      };
+    }
+    if (st.uid !== 0 && st.uid !== uid) {
+      return {
+        ok: false,
+        reason: `Ancestor directory owner uid=${st.uid} is neither root nor expected uid=${uid}: ${cursor}`,
+      };
+    }
     const perms = st.mode & 0o777;
     const sticky = (st.mode & 0o1000) !== 0;
     if ((perms & 0o002) !== 0 && !sticky) {
       return {
         ok: false,
         reason: `Ancestor directory is world-writable without sticky bit (mode=0${perms.toString(8)}): ${cursor}`,
+      };
+    }
+    const ownedPrivateGroup = st.uid === uid && st.gid === gid;
+    if ((perms & 0o020) !== 0 && !sticky && !ownedPrivateGroup) {
+      return {
+        ok: false,
+        reason: `Ancestor directory is group-writable without sticky bit (mode=0${perms.toString(8)}): ${cursor}`,
       };
     }
     const parent = path.dirname(cursor);
@@ -614,7 +638,7 @@ export function validateBrokerSocketDir(
       reason: `brokerSocketHostDir permissions 0${perms.toString(8)} must forbid group-write and all world bits`,
     };
   }
-  const ancestorCheck = assertSafeAncestorDirs(brokerDir);
+  const ancestorCheck = assertSafeAncestorDirs(brokerDir, expectedUid);
   if (!ancestorCheck.ok) {
     return ancestorCheck;
   }

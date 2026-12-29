@@ -247,7 +247,8 @@ export async function isSwapActiveOnHost(): Promise<boolean> {
       .filter((l) => l.length > 0);
     return lines.length > 1;
   } catch {
-    return false;
+    // Fail closed: if /proc/swaps cannot be inspected, assume swap may be active.
+    return true;
   }
 }
 
@@ -335,6 +336,8 @@ export async function readScopeCgroupReadback(opts: {
       } else {
         swapCurrentParseOk = false;
       }
+    } else if (swapActiveOnHost) {
+      swapCurrentParseOk = false;
     }
     cgroupPidsMax = await readTrimmedOrNull(path.posix.join(cgDir, "pids.max"));
     const pidsPeakRaw = await readTrimmedOrNull(path.posix.join(cgDir, "pids.peak"));

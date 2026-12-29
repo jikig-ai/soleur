@@ -288,6 +288,7 @@ try:
                     cred = get_peer_cred(c)
                     if cred is None:
                         try:
+                            c.settimeout(0.2)
                             c.sendall(b'{"ok":false,"code":"peercred_unverified"}\n')
                         except OSError:
                             pass
@@ -446,7 +447,7 @@ function assertSafeParentSocketDir(socketPath: string, crossUidGroupMode: boolea
       `Socket parent directory mode 0${perms.toString(8)} is too permissive (expected ${crossUidGroupMode ? "0750" : "0700"})`,
     );
   }
-  const ancestorCheck = assertSafeAncestorDirs(parentDir);
+  const ancestorCheck = assertSafeAncestorDirs(parentDir, myUid);
   if (!ancestorCheck.ok) {
     throw new Error(ancestorCheck.reason);
   }

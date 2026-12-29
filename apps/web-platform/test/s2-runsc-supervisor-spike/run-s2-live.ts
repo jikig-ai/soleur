@@ -908,6 +908,13 @@ async function runS2_3(opts: {
           }
         }
       });
+      child.once("error", (err) => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          reject(err);
+        }
+      });
       child.once("exit", (code) => {
         if (!settled) {
           settled = true;
@@ -1101,12 +1108,10 @@ async function main(): Promise<number> {
   }
 
   const workRoot = fs.mkdtempSync(path.join(cli.benchDir, "s2-live-"));
-  const cleanupWorkRoot = (): void => {
-    fs.rmSync(workRoot, { recursive: true, force: true });
-  };
-  const onSignal = (): void => {
-    cleanupWorkRoot();
-    process.exit(130);
+  let signalExitCode: number | null = null;
+  const onSignal = (sig: NodeJS.Signals): void => {
+    signalExitCode = sig === "SIGTERM" ? 143 : 130;
+    process.exitCode = signalExitCode;
   };
   process.once("SIGINT", onSignal);
   process.once("SIGTERM", onSignal);
@@ -1122,6 +1127,7 @@ async function main(): Promise<number> {
       slice,
       extraRoBinds,
     });
+    if (signalExitCode !== null) return signalExitCode;
     const s2_2 = await runS2_2({
       runscBinaryPath: cli.runscPath,
       workRoot,
@@ -1129,6 +1135,7 @@ async function main(): Promise<number> {
       slice,
       extraRoBinds,
     });
+    if (signalExitCode !== null) return signalExitCode;
     const s2_3 = await runS2_3({
       runscBinaryPath: cli.runscPath,
       workRoot,
@@ -1136,6 +1143,7 @@ async function main(): Promise<number> {
       slice,
       extraRoBinds,
     });
+    if (signalExitCode !== null) return signalExitCode;
 
     const benchRoot = path.join(workRoot, "s2-4-bench");
     fs.mkdirSync(benchRoot, { recursive: true, mode: 0o755 });
@@ -1250,8 +1258,8 @@ async function main(): Promise<number> {
     }
     const offlineSuiteDurationMs = performance.now() - tVitest0;
 
-    // Fail closed (`-1`) if git inspection fails; check committed diff + working tree against AC-8 allowlist.
-    let prodRuntimeFilesEdited = -1;
+    // Fail closed (`9999`) if git inspection fails; check committed diff + working tree against AC-8 allowlist.
+    let prodRuntimeFilesEdited = 9999;
     let adr355RemainsProposed = false;
     try {
       const topRes = await execFileAsync("git", ["rev-parse", "--show-toplevel"], {
@@ -1280,8 +1288,14 @@ async function main(): Promise<number> {
       for (const line of statusRes.stdout.split("\n")) {
         const raw = line.slice(3).trim();
         if (!raw) continue;
-        const p = raw.includes(" -> ") ? raw.split(" -> ").pop() ?? raw : raw;
-        if (p) allChanged.add(p);
+        if (raw.includes(" -> ")) {
+          for (const part of raw.split(" -> ")) {
+            const trimmed = part.trim();
+            if (trimmed) allChanged.add(trimmed);
+          }
+        } else {
+          allChanged.add(raw);
+        }
       }
       prodRuntimeFilesEdited = [...allChanged].filter((p) => !isAllowedS2PhaseAPath(p)).length;
       const adrPath = path.join(
@@ -1300,7 +1314,7 @@ async function main(): Promise<number> {
     }
 
     const s2_6: S2PhaseAMeasurements["s2_6"] = {
-      prodRuntimeFilesEdited: Math.max(0, prodRuntimeFilesEdited),
+      prodRuntimeFilesEdited,
       boundaryGuardPassed,
       offlineSuiteDurationMs,
       adr355RemainsProposed,
@@ -1329,11 +1343,11 @@ async function main(): Promise<number> {
   }
 }
 
-main()
+void main()
   .then((code) => {
-    process.exit(code);
+    process.exitCode = code;
   })
   .catch((err: unknown) => {
     process.stderr.write(`Fatal error: ${err instanceof Error ? err.message : String(err)}\n`);
-    process.exit(S2_EXIT_CODES.CRITERIA_OR_VACUITY_FAIL);
+    process.exitCode = S2_EXIT_CODES.CRITERIA_OR_VACUITY_FAIL;
   });

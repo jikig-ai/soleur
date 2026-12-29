@@ -630,7 +630,6 @@ export function evaluateS2Results(opts: {
 
 // Fail-closed CLO C2 PII / host-path / secret / log-injection patterns.
 const FORBIDDEN_VALUE_PATTERNS: readonly { readonly label: string; readonly re: RegExp }[] = [
-  { label: "control_or_line_sep", re: /[\u0000-\u001f\u007f\u2028\u2029]/ },
   { label: "linux_home_path", re: /\/home\/[^/\s]+/i },
   { label: "macos_users_path", re: /\/Users\/[^/\s]+/i },
   { label: "email_address", re: /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/i },
@@ -647,8 +646,21 @@ const FORBIDDEN_VALUE_PATTERNS: readonly { readonly label: string; readonly re: 
 
 const FORBIDDEN_KEY_RE = /(?:email|password|secret|token|stderr|stdout|hostname|username)/i;
 
+function hasControlOrLineSep(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const c = value.charCodeAt(i);
+    if (c <= 0x1f || c === 0x7f || c === 0x2028 || c === 0x2029) return true;
+  }
+  return false;
+}
+
 export function assertNoPiiOrSecretsRecursive(value: unknown, pathTrail: string): void {
   if (typeof value === "string") {
+    if (hasControlOrLineSep(value)) {
+      throw new Error(
+        `CLO C2 redaction guard blocked forbidden value (control_or_line_sep) at ${pathTrail}`,
+      );
+    }
     for (const pat of FORBIDDEN_VALUE_PATTERNS) {
       if (pat.re.test(value)) {
         throw new Error(
@@ -672,18 +684,30 @@ export function assertNoPiiOrSecretsRecursive(value: unknown, pathTrail: string)
   }
 }
 
+function isNonJsonValue(value: unknown): boolean {
+  return value === undefined || typeof value === "function" || typeof value === "symbol";
+}
+
 /**
  * Direct recursive canonical JSON stringifier with strict lexicographical key sorting
  * (independent of ECMAScript array-index numeric property ordering).
+ * Omits non-JSON object properties (`undefined`/function/symbol) and maps non-JSON array
+ * elements to `null`, matching RFC 8259 / `JSON.stringify` semantics.
  */
 export function stringifyCanonicalJson(value: unknown): string {
   if (value === null || typeof value !== "object") {
-    return JSON.stringify(value);
+    const serialized = JSON.stringify(value);
+    if (serialized === undefined) {
+      throw new TypeError(`stringifyCanonicalJson: non-JSON root value (${typeof value})`);
+    }
+    return serialized;
   }
   if (Array.isArray(value)) {
-    return `[${value.map((item) => stringifyCanonicalJson(item)).join(",")}]`;
+    return `[${value.map((item) => (isNonJsonValue(item) ? "null" : stringifyCanonicalJson(item))).join(",")}]`;
   }
-  const entries = Object.entries(value).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  const entries = Object.entries(value)
+    .filter(([, v]) => !isNonJsonValue(v))
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
   return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${stringifyCanonicalJson(v)}`).join(",")}}`;
 }
 
@@ -742,17 +766,23 @@ export function parseS2CliArgs(argv: readonly string[]): ParsedS2CliArgs {
     let val: string;
     if (eq > 2) {
       key = tok.slice(2, eq);
+      if (!ALLOWED_CLI_FLAGS.has(key)) {
+        throw new Error(`Unknown CLI flag: --${key}`);
+      }
       val = tok.slice(eq + 1);
+      if (val.length === 0) {
+        throw new Error(`CLI flag --${key} requires a non-empty value`);
+      }
     } else {
       key = tok.slice(2);
-      if (i + 1 >= argv.length || argv[i + 1].startsWith("--")) {
+      if (!ALLOWED_CLI_FLAGS.has(key)) {
+        throw new Error(`Unknown CLI flag: --${key}`);
+      }
+      if (i + 1 >= argv.length || argv[i + 1].startsWith("--") || argv[i + 1].length === 0) {
         throw new Error(`CLI flag --${key} requires a value`);
       }
       val = argv[i + 1];
       i += 1;
-    }
-    if (!ALLOWED_CLI_FLAGS.has(key)) {
-      throw new Error(`Unknown CLI flag: --${key}`);
     }
     map.set(key, val);
   }

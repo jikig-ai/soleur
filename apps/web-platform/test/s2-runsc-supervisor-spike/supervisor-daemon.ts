@@ -462,6 +462,8 @@ export class S2SupervisorDaemon {
   private readonly isCallerAlive: (pid: number, starttime: string) => Promise<boolean>;
   private readonly activeSessions = new Map<string, SupervisorStateRecord>();
   private readonly connToSession = new Map<number, string>();
+  private readonly inFlightLaunches = new Set<string>();
+  private readonly inFlightLaunchConns = new Set<number>();
   private readonly disconnectedConns = new Set<number>();
   private readonly launchCancelRequested = new Set<string>();
   private readonly inFlightReaps = new Map<string, Promise<void>>();
@@ -519,62 +521,79 @@ export class S2SupervisorDaemon {
     connId?: number,
   ): Promise<{ readonly response: LaunchResponsePayload; readonly keepOpen: boolean }> {
     const t0 = performance.now();
-
-    if (!this.allowedUidSet.has(peer.uid)) {
-      return {
-        response: {
-          ok: false,
-          code: "peercred_uid_denied",
-          reason: `Peer uid=${peer.uid} is not allowlisted`,
-        },
-        keepOpen: false,
-      };
+    if (connId !== undefined) {
+      this.inFlightLaunchConns.add(connId);
     }
 
-    let rawObj: unknown;
+    let sessionId: string | null = null;
+    let launchPromoted = false;
+    let keepOpen = false;
+
     try {
-      rawObj = JSON.parse(rawLine);
-    } catch {
-      return {
-        response: { ok: false, code: "malformed_json", reason: "Launch frame is not valid JSON" },
-        keepOpen: false,
-      };
-    }
+      if (!this.allowedUidSet.has(peer.uid)) {
+        return {
+          response: {
+            ok: false,
+            code: "peercred_uid_denied",
+            reason: `Peer uid=${peer.uid} is not allowlisted`,
+          },
+          keepOpen: false,
+        };
+      }
 
-    const reqParsed = LAUNCH_REQUEST_WIRE_SCHEMA.safeParse(rawObj);
-    if (!reqParsed.success) {
-      return {
-        response: {
-          ok: false,
-          code: "malformed_request",
-          reason: "Launch request failed strict schema validation",
-        },
-        keepOpen: false,
-      };
-    }
-    const req = reqParsed.data;
-    const keepOpen = req.keepOpen === true;
+      let rawObj: unknown;
+      try {
+        rawObj = JSON.parse(rawLine);
+      } catch {
+        return {
+          response: { ok: false, code: "malformed_json", reason: "Launch frame is not valid JSON" },
+          keepOpen: false,
+        };
+      }
 
-    const claimRes = verifyAndConsumeLaunchClaim({
-      envelope: req.claim,
-      publicKey: this.opts.verifyPublicKey,
-      peerUid: peer.uid,
-      peerPid: peer.pid,
-      expectedBootId: this.opts.expectedBootId,
-      supervisorStartedAtMs: this.supervisorStartedAtMs,
-      replayCache: this.replayCache,
-      nowMs: this.nowMs,
-    });
-    if (!claimRes.ok) {
-      return {
-        response: { ok: false, code: claimRes.code, reason: claimRes.reason },
-        keepOpen: false,
-      };
-    }
+      const reqParsed = LAUNCH_REQUEST_WIRE_SCHEMA.safeParse(rawObj);
+      if (!reqParsed.success) {
+        return {
+          response: {
+            ok: false,
+            code: "malformed_request",
+            reason: "Launch request failed strict schema validation",
+          },
+          keepOpen: false,
+        };
+      }
+      const req = reqParsed.data;
+      keepOpen = req.keepOpen === true;
 
-    const signedCmd = claimRes.claim.command;
-    let resolvedCommand: readonly string[];
-    if (signedCmd) {
+      const claimRes = verifyAndConsumeLaunchClaim({
+        envelope: req.claim,
+        publicKey: this.opts.verifyPublicKey,
+        peerUid: peer.uid,
+        peerPid: peer.pid,
+        expectedBootId: this.opts.expectedBootId,
+        supervisorStartedAtMs: this.supervisorStartedAtMs,
+        replayCache: this.replayCache,
+        nowMs: this.nowMs,
+      });
+      if (!claimRes.ok) {
+        return {
+          response: { ok: false, code: claimRes.code, reason: claimRes.reason },
+          keepOpen: false,
+        };
+      }
+
+      // Fail closed: supervisor launch requests must always execute an Ed25519-signed command.
+      const signedCmd = claimRes.claim.command;
+      if (!signedCmd || signedCmd.length === 0) {
+        return {
+          response: {
+            ok: false,
+            code: "claim_missing_command",
+            reason: "Signed launch claim must include a non-empty command array",
+          },
+          keepOpen: false,
+        };
+      }
       if (
         req.command !== undefined &&
         (req.command.length !== signedCmd.length ||
@@ -589,152 +608,206 @@ export class S2SupervisorDaemon {
           keepOpen: false,
         };
       }
-      resolvedCommand = signedCmd;
-    } else if (req.command && req.command.length > 0) {
-      resolvedCommand = req.command;
-    } else {
-      return {
-        response: {
-          ok: false,
-          code: "malformed_request",
-          reason: "Launch request must provide a non-empty command in signed claim or request",
-        },
-        keepOpen: false,
-      };
-    }
+      const resolvedCommand = signedCmd;
 
-    if (this.activeSessions.size >= this.maxActiveSessions) {
-      return {
-        response: {
-          ok: false,
-          code: "admission_cap_reached",
-          reason: `Active session cap (${this.maxActiveSessions}) reached (CTO T5/A1)`,
-        },
-        keepOpen: false,
-      };
-    }
-
-    const wsRes = validateTenantWorkspacePath({
-      tenantRoot: this.opts.tenantRoot,
-      tenantId: claimRes.claim.tenantId,
-      workspaceId: claimRes.claim.workspaceId,
-      claimedCanonicalWorkspacePath: claimRes.claim.canonicalWorkspacePath,
-      subrepoRelPath: claimRes.claim.subrepoRelPath,
-      statfsTypeReader: this.opts.statfsTypeReader,
-    });
-    if (!wsRes.ok) {
-      return {
-        response: { ok: false, code: wsRes.code, reason: wsRes.reason },
-        keepOpen: false,
-      };
-    }
-
-    let brokerDir: string | undefined;
-    if (this.opts.brokerSocketHostDir) {
-      const bRes = validateBrokerSocketDir(this.opts.brokerSocketHostDir, process.getuid?.() ?? 0);
-      if (!bRes.ok) {
+      const wsRes = validateTenantWorkspacePath({
+        tenantRoot: this.opts.tenantRoot,
+        tenantId: claimRes.claim.tenantId,
+        workspaceId: claimRes.claim.workspaceId,
+        claimedCanonicalWorkspacePath: claimRes.claim.canonicalWorkspacePath,
+        subrepoRelPath: claimRes.claim.subrepoRelPath,
+        statfsTypeReader: this.opts.statfsTypeReader,
+      });
+      if (!wsRes.ok) {
         return {
-          response: { ok: false, code: "invalid_broker_dir", reason: bRes.reason },
+          response: { ok: false, code: wsRes.code, reason: wsRes.reason },
           keepOpen: false,
         };
       }
-      brokerDir = bRes.canonicalPath;
-    }
 
-    const tAuthDone = performance.now();
+      let brokerDir: string | undefined;
+      if (this.opts.brokerSocketHostDir) {
+        const bRes = validateBrokerSocketDir(
+          this.opts.brokerSocketHostDir,
+          process.getuid?.() ?? 0,
+        );
+        if (!bRes.ok) {
+          return {
+            response: { ok: false, code: "invalid_broker_dir", reason: bRes.reason },
+            keepOpen: false,
+          };
+        }
+        brokerDir = bRes.canonicalPath;
+      }
 
-    this.sessionSeq += 1;
-    const sessionId = `s${this.nowMs().toString(36)}-${process.pid}-${this.sessionSeq}`;
-    const containerId = `${this.scopeUnitPrefix}${sessionId}`;
-    const scopeUnit = `${containerId}.scope`;
-    const bundleDir = path.join(this.opts.bundleRoot, sessionId);
+      // Reserve the CTO T5/A1 admission slot SYNCHRONOUSLY before any await to eliminate
+      // concurrent burst TOCTOU bypasses across writeAtomicStateRecord fsyncs.
+      if (this.activeSessions.size >= this.maxActiveSessions) {
+        return {
+          response: {
+            ok: false,
+            code: "admission_cap_reached",
+            reason: `Active session cap (${this.maxActiveSessions}) reached (CTO T5/A1)`,
+          },
+          keepOpen: false,
+        };
+      }
 
-    const launchingRecord: SupervisorStateRecord = {
-      sessionId,
-      containerId,
-      scopeUnit,
-      callerPid: peer.pid,
-      callerStarttime: peer.starttimeTicks,
-      callerCgroup: peer.cgroupPath,
-      phase: "launching",
-      startedAtMs: this.nowMs(),
-      bundleDir,
-    };
+      const tAuthDone = performance.now();
 
-    // Write durable atomic state BEFORE creating bundle or calling backend.launch().
-    await writeAtomicStateRecord(this.opts.stateDir, launchingRecord);
-    const tFsyncDone = performance.now();
+      this.sessionSeq += 1;
+      const newSessionId = `s${this.nowMs().toString(36)}-${process.pid}-${this.sessionSeq}`;
+      sessionId = newSessionId;
+      const containerId = `${this.scopeUnitPrefix}${newSessionId}`;
+      const scopeUnit = `${containerId}.scope`;
+      const bundleDir = path.join(this.opts.bundleRoot, newSessionId);
 
-    this.activeSessions.set(sessionId, launchingRecord);
-    if (connId !== undefined && keepOpen) {
-      this.connToSession.set(connId, sessionId);
-    }
-
-    try {
-      await this.opts.backend.launch({
-        sessionId,
+      const launchingRecord: SupervisorStateRecord = {
+        sessionId: newSessionId,
         containerId,
         scopeUnit,
+        callerPid: peer.pid,
+        callerStarttime: peer.starttimeTicks,
+        callerCgroup: peer.cgroupPath,
+        phase: "launching",
+        startedAtMs: this.nowMs(),
         bundleDir,
-        workspaceHostRoot: wsRes.workspaceHostRoot,
-        containerCwd: wsRes.containerCwd,
-        args: resolvedCommand,
-        brokerSocketHostDir: brokerDir,
-      });
+      };
 
-      const callerGone =
-        this.launchCancelRequested.has(sessionId) ||
-        (connId !== undefined && keepOpen && this.disconnectedConns.has(connId));
-      if (callerGone) {
-        await this.reapSession(sessionId);
+      this.activeSessions.set(newSessionId, launchingRecord);
+      this.inFlightLaunches.add(newSessionId);
+      if (connId !== undefined) {
+        this.connToSession.set(connId, newSessionId);
+      }
+
+      const isCallerGone = (): boolean =>
+        this.launchCancelRequested.has(newSessionId) ||
+        (connId !== undefined && this.disconnectedConns.has(connId));
+
+      if (isCallerGone()) {
+        this.activeSessions.delete(newSessionId);
+        this.inFlightLaunches.delete(newSessionId);
         return {
           response: {
             ok: false,
             code: "caller_disconnected",
-            reason: "Caller disconnected during sandbox launch; sandbox reaped",
+            reason: "Caller disconnected before sandbox launch began",
           },
           keepOpen: false,
         };
       }
 
-      const runningRecord: SupervisorStateRecord = {
-        ...launchingRecord,
-        phase: "running",
-      };
-      await writeAtomicStateRecord(this.opts.stateDir, runningRecord);
-      this.activeSessions.set(sessionId, runningRecord);
-      const tLaunchDone = performance.now();
+      try {
+        // Write durable atomic state BEFORE creating bundle or calling backend.launch().
+        await writeAtomicStateRecord(this.opts.stateDir, launchingRecord);
+        const tFsyncDone = performance.now();
 
-      return {
-        response: {
-          ok: true,
-          sessionId,
+        if (isCallerGone()) {
+          this.inFlightLaunches.delete(newSessionId);
+          await this.reapSession(newSessionId, launchingRecord);
+          return {
+            response: {
+              ok: false,
+              code: "caller_disconnected",
+              reason: "Caller disconnected before backend.launch(); state cleaned",
+            },
+            keepOpen: false,
+          };
+        }
+
+        await this.opts.backend.launch({
+          sessionId: newSessionId,
           containerId,
           scopeUnit,
-          timing: {
-            authMs: tAuthDone - t0,
-            stateFsyncMs: tFsyncDone - tAuthDone,
-            launchMs: tLaunchDone - tFsyncDone,
-            totalMs: tLaunchDone - t0,
-          },
-        },
-        keepOpen,
-      };
-    } catch (err: unknown) {
-      await this.reapSession(sessionId);
-      return {
-        response: {
-          ok: false,
-          code: "launch_failed",
-          reason: err instanceof Error ? err.message : String(err),
-        },
-        keepOpen: false,
-      };
-    } finally {
-      this.launchCancelRequested.delete(sessionId);
-      if (connId !== undefined) {
-        this.disconnectedConns.delete(connId);
+          bundleDir,
+          workspaceHostRoot: wsRes.workspaceHostRoot,
+          containerCwd: wsRes.containerCwd,
+          args: resolvedCommand,
+          brokerSocketHostDir: brokerDir,
+        });
+
+        if (isCallerGone()) {
+          this.inFlightLaunches.delete(newSessionId);
+          await this.reapSession(newSessionId, launchingRecord);
+          return {
+            response: {
+              ok: false,
+              code: "caller_disconnected",
+              reason: "Caller disconnected during sandbox launch; sandbox reaped",
+            },
+            keepOpen: false,
+          };
+        }
+
+        const runningRecord: SupervisorStateRecord = {
+          ...launchingRecord,
+          phase: "running",
+        };
+        await writeAtomicStateRecord(this.opts.stateDir, runningRecord);
+
+        // Re-check disconnect AFTER promotion fsync so a disconnect during the write
+        // cannot be overwritten by setting activeSessions to runningRecord.
+        if (isCallerGone()) {
+          this.inFlightLaunches.delete(newSessionId);
+          await this.reapSession(newSessionId, runningRecord);
+          return {
+            response: {
+              ok: false,
+              code: "caller_disconnected",
+              reason: "Caller disconnected during state promotion; sandbox reaped",
+            },
+            keepOpen: false,
+          };
+        }
+
+        this.activeSessions.set(newSessionId, runningRecord);
+        this.inFlightLaunches.delete(newSessionId);
+        launchPromoted = true;
+
+        // Non-keepOpen sessions close the control socket immediately after reply; attach a
+        // caller-PID liveness watcher so caller exit still reaps and frees the admission slot.
         if (!keepOpen) {
+          this.attachPostReconcileLivenessWatcher(runningRecord);
+        }
+
+        const tLaunchDone = performance.now();
+
+        return {
+          response: {
+            ok: true,
+            sessionId: newSessionId,
+            containerId,
+            scopeUnit,
+            timing: {
+              authMs: tAuthDone - t0,
+              stateFsyncMs: tFsyncDone - tAuthDone,
+              launchMs: tLaunchDone - tFsyncDone,
+              totalMs: tLaunchDone - t0,
+            },
+          },
+          keepOpen,
+        };
+      } catch (err: unknown) {
+        this.inFlightLaunches.delete(newSessionId);
+        await this.reapSession(newSessionId, launchingRecord);
+        return {
+          response: {
+            ok: false,
+            code: "launch_failed",
+            reason: err instanceof Error ? err.message : String(err),
+          },
+          keepOpen: false,
+        };
+      }
+    } finally {
+      if (sessionId !== null) {
+        this.inFlightLaunches.delete(sessionId);
+        this.launchCancelRequested.delete(sessionId);
+      }
+      if (connId !== undefined) {
+        this.inFlightLaunchConns.delete(connId);
+        this.disconnectedConns.delete(connId);
+        if (!launchPromoted || !keepOpen) {
           this.connToSession.delete(connId);
         }
       }
@@ -745,7 +818,10 @@ export class S2SupervisorDaemon {
    * Per-session serialized reap via `inFlightReaps` map — eliminates concurrent
    * disconnect vs. reconciler races.
    */
-  async reapSession(sessionId: string): Promise<void> {
+  async reapSession(
+    sessionId: string,
+    fallbackRecord?: SupervisorStateRecord,
+  ): Promise<void> {
     const existing = this.inFlightReaps.get(sessionId);
     if (existing) {
       await existing;
@@ -754,7 +830,7 @@ export class S2SupervisorDaemon {
 
     const work = (async () => {
       this.clearWatcher(sessionId);
-      const record = this.activeSessions.get(sessionId);
+      const record = this.activeSessions.get(sessionId) ?? fallbackRecord;
       if (record) {
         try {
           await writeAtomicStateRecord(this.opts.stateDir, {
@@ -853,6 +929,8 @@ export class S2SupervisorDaemon {
         if (
           !parsed.success ||
           file !== `${parsed.data.sessionId}.json` ||
+          !parsed.data.containerId.startsWith(this.scopeUnitPrefix) ||
+          parsed.data.scopeUnit !== `${parsed.data.containerId}.scope` ||
           !this.isBundleDirWithinRoot(parsed.data.bundleDir) ||
           persistedByContainer.has(parsed.data.containerId)
         ) {
@@ -944,12 +1022,19 @@ export class S2SupervisorDaemon {
         };
       },
       onPeerDisconnect: (connId) => {
-        this.disconnectedConns.add(connId);
+        if (this.inFlightLaunchConns.has(connId)) {
+          this.disconnectedConns.add(connId);
+        }
         const sessionId = this.connToSession.get(connId);
         this.connToSession.delete(connId);
         if (sessionId) {
-          this.launchCancelRequested.add(sessionId);
-          void this.reapSession(sessionId).catch(() => undefined);
+          if (this.inFlightLaunches.has(sessionId)) {
+            // Launch/promotion still in flight: signal cancellation and let
+            // handleLaunchRequestInternal execute the single authoritative reap.
+            this.launchCancelRequested.add(sessionId);
+          } else {
+            void this.reapSession(sessionId).catch(() => undefined);
+          }
         }
       },
     });
@@ -960,6 +1045,11 @@ export class S2SupervisorDaemon {
     for (const sessionId of [...this.watchers.keys()]) {
       this.clearWatcher(sessionId);
     }
+    this.inFlightLaunches.clear();
+    this.inFlightLaunchConns.clear();
+    this.disconnectedConns.clear();
+    this.launchCancelRequested.clear();
+    this.connToSession.clear();
     if (this.server) {
       await this.server.close();
       this.server = null;

@@ -12,7 +12,9 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   buildS2OciConfig,
   buildS2RunscArgs,
+  collectNodeExtraRoBinds,
   EXT4_SUPER_MAGIC,
+  materializeS2OciBundle,
   validateOciConfigNoDevices,
   verifyInstalledRunscBinary,
 } from "./runsc-pin";
@@ -21,6 +23,7 @@ import {
   parseS2CliArgs,
   S2_EXIT_CODES,
   serializeS2ConformanceReport,
+  stringifyCanonicalJson,
   type S2PhaseAMeasurements,
   type S2PhaseBMeasurements,
 } from "./s2-evaluator";
@@ -575,9 +578,44 @@ describe("S2 Phase 3 — systemd-scope builders, runsc-pin guards, ADR-122 audit
     });
     expect(args.indexOf("--network=none")).toBeLessThan(args.indexOf("run"));
     expect(args.indexOf("--host-uds=open")).toBeLessThan(args.indexOf("run"));
+
+    // collectNodeExtraRoBinds refuses broad shared roots ($HOME, $HOME/.local, /opt) and returns only the binary.
+    expect(collectNodeExtraRoBinds("/home/alice/bin/node", "/home/alice")).toEqual([
+      "/home/alice/bin/node",
+    ]);
+    expect(collectNodeExtraRoBinds("/home/alice/.local/bin/node", "/home/alice")).toEqual([
+      "/home/alice/.local/bin/node",
+    ]);
+    expect(collectNodeExtraRoBinds("/opt/bin/node", "/home/alice")).toEqual(["/opt/bin/node"]);
+    expect(
+      collectNodeExtraRoBinds("/home/alice/.local/share/mise/installs/node/26.15.1/bin/node", "/home/alice"),
+    ).toEqual(["/home/alice/.local/share/mise/installs/node/26.15.1"]);
+
+    // materializeS2OciBundle fails closed on missing bind source and dangling symlink bind source.
+    const missingBundleDir = makeTempDir("s2-bundle-missing-");
+    const missingCfg = buildS2OciConfig({
+      args: ["/bin/true"],
+      workspaceHostDir: path.join(missingBundleDir, "does-not-exist"),
+      statfsTypeReader: () => EXT4_SUPER_MAGIC,
+      existingHostPathCheck: () => false,
+    });
+    expect(() => materializeS2OciBundle(missingBundleDir, missingCfg)).toThrow(
+      /bind source missing, dangling symlink, or unreadable/,
+    );
+    const danglingSrc = path.join(missingBundleDir, "dangling-ws");
+    fs.symlinkSync(path.join(missingBundleDir, "no-target"), danglingSrc);
+    const danglingCfg = buildS2OciConfig({
+      args: ["/bin/true"],
+      workspaceHostDir: danglingSrc,
+      statfsTypeReader: () => EXT4_SUPER_MAGIC,
+      existingHostPathCheck: () => false,
+    });
+    expect(() => materializeS2OciBundle(missingBundleDir, danglingCfg)).toThrow(
+      /bind source missing, dangling symlink, or unreadable/,
+    );
   });
 
-  it("audits real apps/web-platform/infra ADR-122 posture (posture=78e61dbd9b8a, 0 --cap-add) and fails on injected --cap-add fixture", () => {
+  it("audits real apps/web-platform/infra ADR-122 posture (posture=78e61dbd9b8a, 0 --cap-add) and fails on single-fault mutations from a passing fixture", () => {
     const audit = runWeb1PostureAudit();
     expect(audit.passed, audit.failureReasons.join("; ")).toBe(true);
     expect(audit.dockerTupleCheckPassed).toBe(true);
@@ -587,26 +625,69 @@ describe("S2 Phase 3 — systemd-scope builders, runsc-pin guards, ADR-122 audit
     expect(audit.web1Image).toBe("ubuntu-24.04");
     expect(audit.web2Image).toBe("ubuntu-26.04");
 
-    // Negative fixture: injected --cap-add in ci-deploy.sh fails posture audit.
-    const fakeApp = makeTempDir("s2-infra-neg-");
-    const fakeInfra = path.join(fakeApp, "infra");
-    fs.mkdirSync(path.join(fakeInfra, "lib"), { recursive: true });
+    // Passing synthetic baseline fixture, then mutate one fault at a time.
+    const makePassingFakeApp = (): string => {
+      const fakeApp = makeTempDir("s2-infra-base-");
+      const fakeInfra = path.join(fakeApp, "infra");
+      fs.mkdirSync(path.join(fakeInfra, "lib"), { recursive: true });
+      fs.writeFileSync(
+        path.join(fakeInfra, "lib", "docker-run-tuple.py"),
+        `print("docker-run-tuple:ok tuples=3 posture=${EXPECTED_DOCKER_TUPLE_POSTURE}")\n`,
+        "utf8",
+      );
+      fs.writeFileSync(path.join(fakeInfra, "ci-deploy.sh"), "docker run app\n", "utf8");
+      fs.writeFileSync(
+        path.join(fakeInfra, "cloud-init.yml"),
+        "systemctl enable --now bwrap-userns-sysctl.service\n",
+        "utf8",
+      );
+      fs.writeFileSync(
+        path.join(fakeInfra, "soleur-host-bootstrap.sh"),
+        [
+          "install -m 0644 seccomp.json /etc/docker/seccomp-profiles/soleur-bwrap.json",
+          "install -m 0644 apparmor.profile /etc/apparmor.d/soleur-bwrap",
+          "apparmor_parser -r /etc/apparmor.d/soleur-bwrap",
+          "install -m 0644 userns.conf /etc/sysctl.d/99-bwrap-userns.conf",
+          "install -m 0644 userns.service /etc/systemd/system/bwrap-userns-sysctl.service",
+          "",
+        ].join("\n"),
+        "utf8",
+      );
+      fs.writeFileSync(
+        path.join(fakeInfra, "variables.tf"),
+        'locals { servers = { "web-1" = { image = "ubuntu-24.04" }, "web-2" = { image = "ubuntu-26.04" } } }\n',
+        "utf8",
+      );
+      return fakeApp;
+    };
+
+    const baseApp = makePassingFakeApp();
+    const baseAudit = runWeb1PostureAudit(baseApp);
+    expect(baseAudit.passed, baseAudit.failureReasons.join("; ")).toBe(true);
+
+    // Fault 1: injected --cap-add in ci-deploy.sh.
+    const capApp = makePassingFakeApp();
+    fs.writeFileSync(path.join(capApp, "infra", "ci-deploy.sh"), "docker run --cap-add SYS_ADMIN app\n", "utf8");
+    const capAudit = runWeb1PostureAudit(capApp);
+    expect(capAudit.passed).toBe(false);
+    expect(capAudit.capAddCountAcrossTuples).toBe(1);
+    expect(capAudit.failureReasons.some((r) => r.includes("--cap-add"))).toBe(true);
+
+    // Fault 2: comment-only AppArmor line in soleur-host-bootstrap.sh.
+    const aaApp = makePassingFakeApp();
+    const origBoot = fs.readFileSync(path.join(aaApp, "infra", "soleur-host-bootstrap.sh"), "utf8");
     fs.writeFileSync(
-      path.join(fakeInfra, "lib", "docker-run-tuple.py"),
-      `print("docker-run-tuple:ok tuples=3 posture=${EXPECTED_DOCKER_TUPLE_POSTURE}")\n`,
+      path.join(aaApp, "infra", "soleur-host-bootstrap.sh"),
+      origBoot.replace("install -m 0644 apparmor.profile /etc/apparmor.d/soleur-bwrap", "# /etc/apparmor.d/soleur-bwrap"),
       "utf8",
     );
-    fs.writeFileSync(path.join(fakeInfra, "ci-deploy.sh"), "docker run --cap-add SYS_ADMIN app\n", "utf8");
-    fs.writeFileSync(path.join(fakeInfra, "cloud-init.yml"), "systemctl enable --now bwrap-userns-sysctl.service\n", "utf8");
-    fs.writeFileSync(path.join(fakeInfra, "soleur-host-bootstrap.sh"), "# comment only /etc/apparmor.d/soleur-bwrap\n", "utf8");
-    fs.writeFileSync(path.join(fakeInfra, "variables.tf"), "", "utf8");
-    const negAudit = runWeb1PostureAudit(fakeApp);
-    expect(negAudit.passed).toBe(false);
-    expect(negAudit.capAddCountAcrossTuples).toBe(1);
-    expect(negAudit.bootstrapAppArmorDelivered).toBe(false);
+    const aaAudit = runWeb1PostureAudit(aaApp);
+    expect(aaAudit.passed).toBe(false);
+    expect(aaAudit.bootstrapAppArmorDelivered).toBe(false);
+    expect(aaAudit.failureReasons.some((r) => r.includes("apparmor-soleur-bwrap"))).toBe(true);
   });
 
-  it("validates CLI args strictly, checks cpx32 preflight via DI, and runs real CUT_SHORT bridge probe + SHA-256", async () => {
+  it("validates CLI args strictly, handles undefined in stringifyCanonicalJson, checks cpx32 preflight via DI, and runs real CUT_SHORT bridge probe + SHA-256", async () => {
     const parsed = parseS2CliArgs([
       "--runsc=/opt/runsc",
       "--bench-dir",
@@ -622,7 +703,15 @@ describe("S2 Phase 3 — systemd-scope builders, runsc-pin guards, ADR-122 audit
     expect(S2_EXIT_CODES.SUBSTRATE_UNAVAILABLE).toBe(3);
 
     expect(() => parseS2CliArgs(["--unknown-flag=1"])).toThrow(/Unknown CLI flag/);
+    expect(() => parseS2CliArgs(["--bogus"])).toThrow(/Unknown CLI flag/);
+    expect(() => parseS2CliArgs(["--runsc="])).toThrow(/non-empty value/);
     expect(() => parseS2CliArgs(["--run-id=bad id with spaces"])).toThrow(/Invalid --run-id/);
+
+    // stringifyCanonicalJson omits undefined object keys, maps undefined array elements to null, and throws on root undefined.
+    expect(stringifyCanonicalJson({ b: 1, a: undefined, c: [1, undefined, 2] })).toBe(
+      '{"b":1,"c":[1,null,2]}',
+    );
+    expect(() => stringifyCanonicalJson(undefined)).toThrow(TypeError);
 
     // DI preflight positive control.
     const pfOk = await runCpx32SubstratePreflight(
@@ -645,14 +734,19 @@ describe("S2 Phase 3 — systemd-scope builders, runsc-pin guards, ADR-122 audit
     expect(pfOk.missing).toEqual([]);
     expect(pfOk.resolvedClaudeBin).toBe("/opt/claude");
 
-    // DI preflight missing substrate fails closed.
+    // DI preflight missing substrate fails closed (deterministic DI for all checks including socat).
     const pfFail = await runCpx32SubstratePreflight(
       { runscPath: "/nonexistent/runsc", claudeBin: "/nonexistent/claude", bus: "user" },
-      { checkSystemdBus: async () => false },
+      {
+        checkExecutable: () => false,
+        pathEnv: "/usr/bin",
+        checkSystemdBus: async () => false,
+      },
     );
     expect(pfFail.ok).toBe(false);
     expect(pfFail.missing.some((m) => m.startsWith("runsc:"))).toBe(true);
     expect(pfFail.missing).toContain("claude-cli");
+    expect(pfFail.missing).toContain("socat");
     expect(pfFail.missing).toContain("systemd-user-bus");
 
     // Real bridge probe + CUT_SHORT + canonical SHA-256 verification.

@@ -10,6 +10,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { z } from "zod/v4";
 import {
   assertBlockBackedFilesystem,
   buildS2OciConfig,
@@ -255,7 +256,20 @@ describe("S2 Phase 1 — Ed25519 Launch Claims & #9767 Bind-Source Hardening", (
     expect(missingPidWhenEnforced.ok).toBe(false);
     if (!missingPidWhenEnforced.ok) expect(missingPidWhenEnforced.code).toBe("peercred_pid_mismatch");
 
-    // Boot ID mismatch fails closed when expectedBootId is set.
+    // Positive control: matching callerPid with enforceCallerPid=true succeeds.
+    const pidMatchOk = verifyAndConsumeLaunchClaim({
+      envelope: pidEnv,
+      publicKey,
+      peerUid: 1001,
+      peerPid: 4242,
+      enforceCallerPid: true,
+      supervisorStartedAtMs,
+      replayCache,
+      nowMs: () => now,
+    });
+    expect(pidMatchOk.ok).toBe(true);
+
+    // Boot ID mismatch fails closed when expectedBootId is set; positive control succeeds.
     const bootMismatch = verifyAndConsumeLaunchClaim({
       envelope: signLaunchClaim(
         { ...basePayload, jti: "jti-boot-1", supervisorBootId: "boot-old" },
@@ -270,6 +284,20 @@ describe("S2 Phase 1 — Ed25519 Launch Claims & #9767 Bind-Source Hardening", (
     });
     expect(bootMismatch.ok).toBe(false);
     if (!bootMismatch.ok) expect(bootMismatch.code).toBe("claim_boot_id_mismatch");
+
+    const bootMatchOk = verifyAndConsumeLaunchClaim({
+      envelope: signLaunchClaim(
+        { ...basePayload, jti: "jti-boot-ok", supervisorBootId: "boot-new" },
+        privateKey,
+      ),
+      publicKey,
+      peerUid: 1001,
+      expectedBootId: "boot-new",
+      supervisorStartedAtMs,
+      replayCache,
+      nowMs: () => now,
+    });
+    expect(bootMatchOk.ok).toBe(true);
 
     // Monotonic JtiReplayCache blocks backward clock jump replay and non-finite expiresAtMs.
     const monoCache = new JtiReplayCache(4);
@@ -456,6 +484,8 @@ describe("S2 Phase 1 — Ed25519 Launch Claims & #9767 Bind-Source Hardening", (
       },
     });
 
+    const jsonObjSchema = z.record(z.string(), z.unknown());
+
     try {
       const sendOne = (line: string) =>
         new Promise<Record<string, unknown>>((resolve, reject) => {
@@ -469,7 +499,7 @@ describe("S2 Phase 1 — Ed25519 Launch Claims & #9767 Bind-Source Hardening", (
             const nl = buf.indexOf("\n");
             if (nl >= 0) {
               client.end();
-              resolve(JSON.parse(buf.slice(0, nl)) as Record<string, unknown>);
+              resolve(jsonObjSchema.parse(JSON.parse(buf.slice(0, nl))));
             }
           });
           client.on("error", reject);
@@ -490,7 +520,7 @@ describe("S2 Phase 1 — Ed25519 Launch Claims & #9767 Bind-Source Hardening", (
             const nl = buf.indexOf("\n");
             if (nl >= 0) {
               client.end();
-              resolve(JSON.parse(buf.slice(0, nl)) as Record<string, unknown>);
+              resolve(jsonObjSchema.parse(JSON.parse(buf.slice(0, nl))));
             }
           });
           client.on("error", reject);
@@ -571,7 +601,7 @@ describe("S2 Phase 1 — Ed25519 Launch Claims & #9767 Bind-Source Hardening", (
           const nl = buf.indexOf("\n");
           if (nl >= 0) {
             client.end();
-            resolve(JSON.parse(buf.slice(0, nl)) as Record<string, unknown>);
+            resolve(jsonObjSchema.parse(JSON.parse(buf.slice(0, nl))));
           }
         });
         client.on("error", reject);
@@ -692,6 +722,28 @@ describe("S2 Phase 2 — Guard 2 Chokepoint, Atomic State, & Union-Sweep Reconci
     expect(deniedUidRes.code).toBe("peercred_uid_denied");
     expect(fs.readdirSync(stateDir).length).toBe(0);
     expect(fs.readdirSync(bundleRoot).length).toBe(0);
+
+    // Unsigned wire command without signed claim.command fails closed.
+    const unsignedCmdClaim = signLaunchClaim(
+      {
+        protocolVersion: 1,
+        jti: "jti-missing-cmd",
+        tenantId: "t1",
+        workspaceId: "ws-good",
+        canonicalWorkspacePath: wsGood,
+        callerUid: 1001,
+        issuedAtMs: now,
+        expiresAtMs: now + 20_000,
+      },
+      privateKey,
+    );
+    const missingCmdRes = await daemon.handleLaunchRequest(
+      peer,
+      JSON.stringify({ op: "launch", claim: unsignedCmdClaim, command: ["/bin/true"] }),
+    );
+    expect(missingCmdRes.ok).toBe(false);
+    expect(missingCmdRes.code).toBe("claim_missing_command");
+    expect(backend.launched.length).toBe(0);
 
     // Unsigned wire command override rejected when claim signs a different command.
     const signedCmdClaim = signLaunchClaim(
@@ -816,12 +868,16 @@ describe("S2 Phase 2 — Guard 2 Chokepoint, Atomic State, & Union-Sweep Reconci
 
     // Invalid broker dir fails closed before state or bundle write.
     const badBrokerDir = path.join(root, "bad-broker");
+    const brokerStateDir = path.join(root, "state-broker");
+    const brokerBundleRoot = path.join(root, "bundles-broker");
+    fs.mkdirSync(brokerStateDir, { recursive: true });
+    fs.mkdirSync(brokerBundleRoot, { recursive: true });
     fs.mkdirSync(badBrokerDir, { mode: 0o777 });
     fs.chmodSync(badBrokerDir, 0o777);
     const brokerDaemon = new S2SupervisorDaemon({
       tenantRoot,
-      stateDir: path.join(root, "state-broker"),
-      bundleRoot: path.join(root, "bundles-broker"),
+      stateDir: brokerStateDir,
+      bundleRoot: brokerBundleRoot,
       allowedCallerUids: [1001],
       verifyPublicKey: publicKey,
       backend,
@@ -852,12 +908,80 @@ describe("S2 Phase 2 — Guard 2 Chokepoint, Atomic State, & Union-Sweep Reconci
     );
     expect(brokerRes.ok).toBe(false);
     expect(brokerRes.code).toBe("invalid_broker_dir");
+    expect(fs.readdirSync(brokerStateDir).length).toBe(0);
+    expect(fs.readdirSync(brokerBundleRoot).length).toBe(0);
 
     await brokerDaemon.shutdown();
     await daemon.shutdown();
   });
 
-  it("cancels and reaps mid-launch disconnect instead of promoting to running", async () => {
+  it("enforces maxActiveSessions synchronously under concurrent burst launches without TOCTOU overshoot", async () => {
+    const root = makeTempDir("s2-burst-cap-");
+    const tenantRoot = path.join(root, "tenants");
+    const wsGood = path.join(tenantRoot, "t1", "ws-good");
+    fs.mkdirSync(wsGood, { recursive: true });
+    const stateDir = path.join(root, "state");
+    const bundleRoot = path.join(root, "bundles");
+    fs.mkdirSync(stateDir, { recursive: true });
+    fs.mkdirSync(bundleRoot, { recursive: true });
+
+    const { privateKey, publicKey } = generateLaunchClaimKeyPair();
+    const backend = new FakeRuntimeBackend();
+    const now = 1_767_000_000_000;
+    const daemon = new S2SupervisorDaemon({
+      tenantRoot,
+      stateDir,
+      bundleRoot,
+      allowedCallerUids: [1001],
+      verifyPublicKey: publicKey,
+      backend,
+      maxActiveSessions: 2,
+      statfsTypeReader: () => EXT4_SUPER_MAGIC,
+      supervisorStartedAtMs: now - 1_000,
+      nowMs: () => now,
+    });
+    const peer = {
+      pid: process.pid,
+      uid: 1001,
+      gid: 1001,
+      starttimeTicks: "12345",
+      cgroupPath: "0::/user.slice",
+    };
+
+    try {
+      const results = await Promise.all(
+        Array.from({ length: 6 }, (_, idx) => {
+          const claim = signLaunchClaim(
+            {
+              protocolVersion: 1,
+              jti: `jti-burst-${idx}`,
+              tenantId: "t1",
+              workspaceId: "ws-good",
+              canonicalWorkspacePath: wsGood,
+              command: ["/bin/true"],
+              callerUid: 1001,
+              issuedAtMs: now,
+              expiresAtMs: now + 20_000,
+            },
+            privateKey,
+          );
+          return daemon.handleLaunchRequest(
+            peer,
+            JSON.stringify({ op: "launch", claim, keepOpen: true }),
+          );
+        }),
+      );
+      const okCount = results.filter((r) => r.ok).length;
+      const cappedCount = results.filter((r) => !r.ok && r.code === "admission_cap_reached").length;
+      expect(okCount).toBe(2);
+      expect(cappedCount).toBe(4);
+      expect(backend.launched.length).toBe(2);
+    } finally {
+      await daemon.shutdown();
+    }
+  });
+
+  it("cancels and reaps mid-launch disconnect instead of promoting to running (zero orphan bundle/container)", async () => {
     const root = makeTempDir("s2-midlaunch-");
     const tenantRoot = path.join(root, "tenants");
     const wsGood = path.join(tenantRoot, "t1", "ws-good");
@@ -873,18 +997,14 @@ describe("S2 Phase 2 — Guard 2 Chokepoint, Atomic State, & Union-Sweep Reconci
     const myUid = process.getuid?.() ?? 0;
     const { privateKey, publicKey } = generateLaunchClaimKeyPair();
     const backend = new FakeRuntimeBackend();
-    let releaseLaunch!: () => void;
-    let launchEntered!: () => void;
-    const launchEnteredP = new Promise<void>((r) => {
-      launchEntered = r;
-    });
+    const launchEntered = Promise.withResolvers<void>();
+    const releaseLaunch = Promise.withResolvers<void>();
     backend.onLaunchHook = async () => {
-      launchEntered();
-      await new Promise<void>((r) => {
-        releaseLaunch = r;
-      });
+      launchEntered.resolve();
+      await releaseLaunch.promise;
     };
 
+    const fixedNow = 1_767_000_000_000;
     const daemon = new S2SupervisorDaemon({
       tenantRoot,
       stateDir,
@@ -893,13 +1013,13 @@ describe("S2 Phase 2 — Guard 2 Chokepoint, Atomic State, & Union-Sweep Reconci
       verifyPublicKey: publicKey,
       backend,
       statfsTypeReader: () => EXT4_SUPER_MAGIC,
-      supervisorStartedAtMs: Date.now() - 1_000,
+      supervisorStartedAtMs: fixedNow - 1_000,
+      nowMs: () => fixedNow,
     });
     const sockPath = path.join(sockDir, "mid.sock");
     await daemon.listen(sockPath);
 
     try {
-      const now = Date.now();
       const claim = signLaunchClaim(
         {
           protocolVersion: 1,
@@ -909,34 +1029,47 @@ describe("S2 Phase 2 — Guard 2 Chokepoint, Atomic State, & Union-Sweep Reconci
           canonicalWorkspacePath: wsGood,
           command: ["/bin/sleep", "10"],
           callerUid: myUid,
-          issuedAtMs: now,
-          expiresAtMs: now + 20_000,
+          issuedAtMs: fixedNow,
+          expiresAtMs: fixedNow + 20_000,
         },
         privateKey,
       );
 
+      const clientClosed = Promise.withResolvers<void>();
       const client = net.createConnection(sockPath, () => {
         client.write(`${JSON.stringify({ op: "launch", claim, keepOpen: true })}\n`);
       });
-      await launchEnteredP;
+      client.once("close", () => clientClosed.resolve());
+      await launchEntered.promise;
       // Caller dies abruptly while backend.launch() is still in flight.
+      // Because inFlightLaunches defers reaping until backend.launch() settles,
+      // backend.reap() must NOT fire prematurely before releaseLaunch.resolve().
       client.destroy();
-      await new Promise((r) => setTimeout(r, 80));
-      releaseLaunch();
+      await clientClosed.promise;
+      await new Promise((r) => setTimeout(r, 100));
+      expect(backend.reaped.length).toBe(0);
+
+      releaseLaunch.resolve();
 
       const deadline = Date.now() + 2_000;
-      while ((backend.active.size > 0 || fs.readdirSync(stateDir).length > 0) && Date.now() < deadline) {
+      while (
+        (backend.active.size > 0 ||
+          fs.readdirSync(stateDir).length > 0 ||
+          fs.readdirSync(bundleRoot).length > 0) &&
+        Date.now() < deadline
+      ) {
         await new Promise((r) => setTimeout(r, 20));
       }
       expect(backend.active.size).toBe(0);
-      expect(backend.reaped.length).toBeGreaterThanOrEqual(1);
+      expect(backend.reaped.length).toBe(1);
       expect(fs.readdirSync(stateDir).length).toBe(0);
+      expect(fs.readdirSync(bundleRoot).length).toBe(0);
     } finally {
       await daemon.shutdown();
     }
   });
 
-  it("reconciles orphans, corrupt state files, and phantom launching records while preserving live peers and reaping them when liveness flips", async () => {
+  it("reconciles orphans, corrupt/out-of-prefix state files, and phantom launching records while preserving live peers and supporting reap-all", async () => {
     const root = makeTempDir("s2-reconcile-");
     const tenantRoot = path.join(root, "tenants");
     const stateDir = path.join(root, "state");
@@ -947,27 +1080,29 @@ describe("S2 Phase 2 — Guard 2 Chokepoint, Atomic State, & Union-Sweep Reconci
 
     const { publicKey } = generateLaunchClaimKeyPair();
     const backend = new FakeRuntimeBackend();
+    const prefix = "soleur-s2-sbx-";
 
     // Seed: (1) orphan running container whose caller is dead, (2) live peer container,
-    // (3) phantom "launching" record, (4) corrupt truncated JSON state file, (5) untracked runtime orphan.
-    backend.active.set("s2-dead-ctr", {
-      containerId: "s2-dead-ctr",
-      scopeUnit: "soleur-sandbox-dead.scope",
+    // (3) stopped runtime container, (4) untracked runtime orphan, (5) phantom "launching",
+    // (6) corrupt JSON, (7) mismatched filename, (8) out-of-prefix scopeUnit (must NOT reap).
+    backend.active.set(`${prefix}dead-ctr`, {
+      containerId: `${prefix}dead-ctr`,
+      scopeUnit: `${prefix}dead-ctr.scope`,
       status: "running",
     });
-    backend.active.set("s2-live-ctr", {
-      containerId: "s2-live-ctr",
-      scopeUnit: "soleur-sandbox-live.scope",
+    backend.active.set(`${prefix}live-ctr`, {
+      containerId: `${prefix}live-ctr`,
+      scopeUnit: `${prefix}live-ctr.scope`,
       status: "running",
     });
-    backend.active.set("s2-stopped-ctr", {
-      containerId: "s2-stopped-ctr",
-      scopeUnit: "soleur-sandbox-stopped.scope",
+    backend.active.set(`${prefix}stopped-ctr`, {
+      containerId: `${prefix}stopped-ctr`,
+      scopeUnit: `${prefix}stopped-ctr.scope`,
       status: "stopped",
     });
-    backend.active.set("s2-untracked-ctr", {
-      containerId: "s2-untracked-ctr",
-      scopeUnit: "soleur-sandbox-untracked.scope",
+    backend.active.set(`${prefix}untracked-ctr`, {
+      containerId: `${prefix}untracked-ctr`,
+      scopeUnit: `${prefix}untracked-ctr.scope`,
       status: "running",
     });
     fs.mkdirSync(path.join(bundleRoot, "orphan-bundle"), { recursive: true });
@@ -977,8 +1112,8 @@ describe("S2 Phase 2 — Guard 2 Chokepoint, Atomic State, & Union-Sweep Reconci
       path.join(stateDir, "dead.json"),
       JSON.stringify({
         sessionId: "dead",
-        containerId: "s2-dead-ctr",
-        scopeUnit: "soleur-sandbox-dead.scope",
+        containerId: `${prefix}dead-ctr`,
+        scopeUnit: `${prefix}dead-ctr.scope`,
         callerPid: 40001,
         callerStarttime: "111",
         callerCgroup: "0::/user.slice",
@@ -991,8 +1126,8 @@ describe("S2 Phase 2 — Guard 2 Chokepoint, Atomic State, & Union-Sweep Reconci
       path.join(stateDir, "live.json"),
       JSON.stringify({
         sessionId: "live",
-        containerId: "s2-live-ctr",
-        scopeUnit: "soleur-sandbox-live.scope",
+        containerId: `${prefix}live-ctr`,
+        scopeUnit: `${prefix}live-ctr.scope`,
         callerPid: 40002,
         callerStarttime: "222",
         callerCgroup: "0::/user.slice",
@@ -1005,8 +1140,8 @@ describe("S2 Phase 2 — Guard 2 Chokepoint, Atomic State, & Union-Sweep Reconci
       path.join(stateDir, "stopped.json"),
       JSON.stringify({
         sessionId: "stopped",
-        containerId: "s2-stopped-ctr",
-        scopeUnit: "soleur-sandbox-stopped.scope",
+        containerId: `${prefix}stopped-ctr`,
+        scopeUnit: `${prefix}stopped-ctr.scope`,
         callerPid: 40002,
         callerStarttime: "222",
         callerCgroup: "0::/user.slice",
@@ -1019,8 +1154,8 @@ describe("S2 Phase 2 — Guard 2 Chokepoint, Atomic State, & Union-Sweep Reconci
       path.join(stateDir, "phantom.json"),
       JSON.stringify({
         sessionId: "phantom",
-        containerId: "s2-phantom-ctr",
-        scopeUnit: "soleur-sandbox-phantom.scope",
+        containerId: `${prefix}phantom-ctr`,
+        scopeUnit: `${prefix}phantom-ctr.scope`,
         callerPid: 40003,
         callerStarttime: "333",
         callerCgroup: "0::/user.slice",
@@ -1034,14 +1169,28 @@ describe("S2 Phase 2 — Guard 2 Chokepoint, Atomic State, & Union-Sweep Reconci
       path.join(stateDir, "mismatched.json"),
       JSON.stringify({
         sessionId: "other-id",
-        containerId: "s2-other-ctr",
-        scopeUnit: "soleur-sandbox-other.scope",
+        containerId: `${prefix}other-ctr`,
+        scopeUnit: `${prefix}other-ctr.scope`,
         callerPid: 40002,
         callerStarttime: "222",
         callerCgroup: "0::/user.slice",
         phase: "running",
         startedAtMs: Date.now() - 5_000,
         bundleDir: path.join(bundleRoot, "other"),
+      }),
+    );
+    fs.writeFileSync(
+      path.join(stateDir, "foreign.json"),
+      JSON.stringify({
+        sessionId: "foreign",
+        containerId: "foreign-app-ctr",
+        scopeUnit: "foreign-app-ctr.scope",
+        callerPid: 40002,
+        callerStarttime: "222",
+        callerCgroup: "0::/user.slice",
+        phase: "running",
+        startedAtMs: Date.now() - 5_000,
+        bundleDir: path.join(bundleRoot, "foreign"),
       }),
     );
 
@@ -1053,31 +1202,60 @@ describe("S2 Phase 2 — Guard 2 Chokepoint, Atomic State, & Union-Sweep Reconci
       allowedCallerUids: [1001],
       verifyPublicKey: publicKey,
       backend,
+      scopeUnitPrefix: prefix,
       isCallerAlive: async (pid, starttime) =>
         pid === 40002 && starttime === "222" && livePeerAlive,
       postReconcilePollMs: 40,
     });
 
     const summary = await daemon.reconcileOnStartup();
-    expect(summary.corruptStateFilesRemoved).toBe(2);
+    expect(summary.corruptStateFilesRemoved).toBe(3);
     expect([...summary.reapedContainers].sort()).toEqual([
-      "s2-dead-ctr",
-      "s2-phantom-ctr",
-      "s2-stopped-ctr",
-      "s2-untracked-ctr",
+      `${prefix}dead-ctr`,
+      `${prefix}phantom-ctr`,
+      `${prefix}stopped-ctr`,
+      `${prefix}untracked-ctr`,
     ]);
+    expect(backend.reaped.some((r) => r.containerId === "foreign-app-ctr")).toBe(false);
     expect(summary.preservedLiveSessions).toEqual(["live"]);
-    expect(backend.active.has("s2-live-ctr")).toBe(true);
+    expect(backend.active.has(`${prefix}live-ctr`)).toBe(true);
     expect(fs.existsSync(path.join(stateDir, ".stale.1234.tmp"))).toBe(false);
     expect(fs.existsSync(path.join(bundleRoot, "orphan-bundle"))).toBe(false);
 
-    // Now simulate the spared live peer dying; the .unref() watcher must reap it promptly.
+    // Explicit reap-all mode reaps even live peers unconditionally.
+    const reapAllSummary = await daemon.reconcileOnStartup("reap-all");
+    expect(reapAllSummary.preservedLiveSessions).toEqual([]);
+    expect(reapAllSummary.reapedContainers).toContain(`${prefix}live-ctr`);
+    expect(backend.active.has(`${prefix}live-ctr`)).toBe(false);
+
+    // Verify preserve-live watcher still reaps when liveness flips on a fresh live session.
+    backend.active.set(`${prefix}watch-ctr`, {
+      containerId: `${prefix}watch-ctr`,
+      scopeUnit: `${prefix}watch-ctr.scope`,
+      status: "running",
+    });
+    fs.writeFileSync(
+      path.join(stateDir, "watch.json"),
+      JSON.stringify({
+        sessionId: "watch",
+        containerId: `${prefix}watch-ctr`,
+        scopeUnit: `${prefix}watch-ctr.scope`,
+        callerPid: 40002,
+        callerStarttime: "222",
+        callerCgroup: "0::/user.slice",
+        phase: "running",
+        startedAtMs: Date.now() - 5_000,
+        bundleDir: path.join(bundleRoot, "watch"),
+      }),
+    );
+    const watchSummary = await daemon.reconcileOnStartup("preserve-live");
+    expect(watchSummary.preservedLiveSessions).toEqual(["watch"]);
     livePeerAlive = false;
     const deadline = Date.now() + 1_500;
-    while (backend.active.has("s2-live-ctr") && Date.now() < deadline) {
+    while (backend.active.has(`${prefix}watch-ctr`) && Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, 25));
     }
-    expect(backend.active.has("s2-live-ctr")).toBe(false);
+    expect(backend.active.has(`${prefix}watch-ctr`)).toBe(false);
     await daemon.shutdown();
   });
 });

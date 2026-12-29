@@ -9,6 +9,7 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 
 /** Linux statfs(2) magic numbers as unsigned bigints (avoids 32-bit signed RAMFS overflow). */
@@ -827,13 +828,35 @@ export function computePercentile(values: readonly number[], pct: number): numbe
   return sorted[idx];
 }
 
-export function collectNodeExtraRoBinds(): string[] {
+export function collectNodeExtraRoBinds(
+  execPath: string = process.execPath,
+  homeDir: string = os.homedir(),
+): string[] {
   const stdPrefixes = ["/usr/", "/bin/", "/sbin/", "/lib/", "/lib64/"];
-  const nodeBin = fs.realpathSync(process.execPath);
+  let nodeBin: string;
+  try {
+    nodeBin = fs.realpathSync(execPath);
+  } catch {
+    nodeBin = path.resolve(execPath);
+  }
   if (stdPrefixes.some((p) => nodeBin.startsWith(p))) return [];
   const binDir = path.dirname(nodeBin);
   const parent = path.dirname(binDir);
-  return path.basename(binDir) === "bin" ? [parent] : [binDir];
+  const candidate = path.basename(binDir) === "bin" ? parent : binDir;
+  const resolvedHome = path.resolve(homeDir);
+  const broadRoots = new Set<string>([
+    "/",
+    "/opt",
+    "/home",
+    "/root",
+    "/var",
+    resolvedHome,
+    path.join(resolvedHome, ".local"),
+  ]);
+  if (broadRoots.has(path.resolve(candidate))) {
+    return [nodeBin];
+  }
+  return [candidate];
 }
 
 export function materializeS2OciBundle(bundleDir: string, config: OciConfig): string {
@@ -856,18 +879,28 @@ export function materializeS2OciBundle(bundleDir: string, config: OciConfig): st
       throw new OciConfigValidationError(`mount destination escapes rootfs: ${mount.destination}`);
     }
 
-    if (isBindMount(mount) && fs.existsSync(mount.source)) {
-      const lstat = fs.lstatSync(mount.source);
-      if (lstat.isCharacterDevice() || lstat.isBlockDevice()) {
-        throw new OciConfigValidationError(`bind source is a device node: ${mount.source}`);
+    if (isBindMount(mount)) {
+      let lstat: fs.Stats;
+      let realSrc: string;
+      let realStat: fs.Stats;
+      try {
+        lstat = fs.lstatSync(mount.source);
+        if (lstat.isCharacterDevice() || lstat.isBlockDevice()) {
+          throw new OciConfigValidationError(`bind source is a device node: ${mount.source}`);
+        }
+        realSrc = fs.realpathSync(mount.source);
+        realStat = fs.statSync(realSrc);
+      } catch (err) {
+        if (err instanceof OciConfigValidationError) throw err;
+        throw new OciConfigValidationError(
+          `bind source missing, dangling symlink, or unreadable: ${mount.source}`,
+        );
       }
-      const realSrc = fs.realpathSync(mount.source);
       if (isForbiddenHostSource(realSrc)) {
         throw new OciConfigValidationError(
           `resolved bind source targets forbidden host path: ${mount.source} -> ${realSrc}`,
         );
       }
-      const realStat = fs.statSync(realSrc);
       if (realStat.isCharacterDevice() || realStat.isBlockDevice()) {
         throw new OciConfigValidationError(`resolved bind source is a device node: ${realSrc}`);
       }
