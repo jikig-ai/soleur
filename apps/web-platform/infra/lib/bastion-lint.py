@@ -82,6 +82,15 @@ CF_UNIT = "/etc/systemd/system/soleur-cloudflared.service"
 EDGE_7844 = ["198.41.192.0/24", "198.41.200.0/24"]
 ORIGIN_RE = re.compile(r"^meta skuid %s ip daddr \. tcp dport \{ ([^}]*) \}$" % CF_USER)
 EDGE_RE = re.compile(r"^meta skuid %s ip daddr \{ ([^}]*) \} (tcp|udp) dport 7844$" % CF_USER)
+# (#14823, CTO T1) Conditional dynamic bootstrap set for TUN-11732 (api.cftunnel.com:443).
+CF_BOOTSTRAP_SET = "add set inet soleur_bastion soleur_egress_cf_bootstrap { type ipv4_addr; }"
+CF_BOOTSTRAP_MATCH = "meta skuid %s ip daddr @soleur_egress_cf_bootstrap tcp dport 443" % CF_USER
+CF_BOOTSTRAP_CONSUMER = "soleur-cloudflared.service"
+EGRESS_ENV = "/etc/soleur/bastion-egress.env"
+PINNED_BATCH_APPENDS = {
+    '[[ -z "$logs_ips" ]] || BATCH+="add element inet soleur_bastion soleur_egress_logs { ${logs_ips} }',
+    '[[ -z "$cf_ips" ]] || BATCH+="add element inet soleur_bastion soleur_egress_cf_bootstrap { ${cf_ips} }',
+}
 
 
 
@@ -230,7 +239,7 @@ def egress(render, tf_path, lock=None):
     if connector is None:
         bad.append("no single connector row can be derived (sources %s, bastion_private_ip %s): var.tunnel_connector_holders must name exactly one var.web_hosts key" % (sources, bip))
     jump_rows, ssh_inputs = [], []
-    origin_rows, origin_elems, edge_rows = [], [], []
+    origin_rows, origin_elems, edge_rows, cf_boot_rows = [], [], [], []
     base = files.get(BASELINE)
     script = files.get("/usr/local/sbin/bastion-egress.sh")
     apt_cfg = doc.get("apt") if isinstance(doc.get("apt"), dict) else {}
@@ -244,10 +253,50 @@ def egress(render, tf_path, lock=None):
     if script is None:
         bad.append("bastion-egress.sh is absent from the render")
         script = ""
-    stmts = [l.strip() for l in base.splitlines() if l.strip() and not l.strip().startswith("#")]
+    base_stmts = [l.strip() for l in base.splitlines() if l.strip() and not l.strip().startswith("#")]
+    # (#14823, CTO T1) Close static-element / inline-elements / statement-prefix smuggling in bastion-nftables.conf.
+    for s in base_stmts:
+        if re.search(r"\belements\s*=", s):
+            bad.append("bastion-nftables.conf carries inline elements = (forbidden; sets must be populated dynamically): %s" % s)
+        elif s == "flush ruleset" or re.match(r"^add (table|chain|set|rule) \S+ soleur_bastion\b", s):
+            pass
+        else:
+            bad.append("bastion-nftables.conf carries a forbidden statement (only flush ruleset and add table/chain/set/rule are permitted): %s" % s)
+    cf_set_decls = [s for s in base_stmts if s.startswith("add set ") and "soleur_egress_cf_bootstrap" in s]
+    exact_cf_sets = [s for s in base_stmts if s == CF_BOOTSTRAP_SET]
+    if CF_UNIT in files:
+        if len(cf_set_decls) != 1 or len(exact_cf_sets) != 1:
+            bad.append("soleur_egress_cf_bootstrap set declared %d time(s) (%d exact), expected exactly 1 [%s]" % (len(cf_set_decls), len(exact_cf_sets), CF_BOOTSTRAP_SET))
+    elif cf_set_decls:
+        bad.append("soleur_egress_cf_bootstrap set declared in a render that does not install %s" % CF_UNIT)
     # The script's batch rows: `add ...` lines inside the BATCH string.
-    stmts += [l.strip().replace('\\"', '"') for l in script.splitlines() if re.match(r'^\s*add (rule|set|element|chain|table) ', l)]
-    rules = [s for s in stmts if s.startswith("add rule ")]
+    script_stmts = [l.strip().replace('\\"', '"') for l in script.splitlines() if re.match(r'^\s*add (rule|set|element|chain|table) ', l)]
+    # (#14823, CTO T1) Close comment-stripped smuggling and unpinned BATCH+= appends in bastion-egress.sh.
+    if script:
+        sc_lines = [l for l in script.splitlines() if not l.lstrip().startswith("#")]
+        sc_body = "\n".join(sc_lines)
+        for rx, desc in ((re.compile(r"\b(insert|create|replace|delete|flush)\s+(rule|chain|table|set|element)\b"), "forbidden nft verb"),
+                         (re.compile(r"\belements\s*="), "inline elements =")):
+            if rx.search(sc_body):
+                bad.append("bastion-egress.sh carries %s outside comments" % desc)
+        top_add_n = sum(1 for l in sc_lines if re.match(r'^\s*add (rule|chain|table|set)\b', l))
+        any_add_n = len(re.findall(r"\badd\s+(rule|chain|table|set)\b", sc_body))
+        if any_add_n != top_add_n:
+            bad.append("bastion-egress.sh carries an unpinned add rule/chain/table/set outside top-level BATCH rows (%d total vs %d top-level)" % (any_add_n, top_add_n))
+        for l in sc_lines:
+            if "BATCH+=" in l and l.strip() not in PINNED_BATCH_APPENDS:
+                bad.append("bastion-egress.sh carries an unpinned BATCH+= line: %s" % l.strip())
+        nft_cmds = [l.strip() for l in sc_lines if re.search(r"(?<![\w/.-])nft(?![\w/.-])", l) and "command -v nft" not in l and not l.strip().startswith(("die ", "log "))]
+        for nc in nft_cmds:
+            if not re.match(r"^printf '%s' \"\$BATCH\" \| nft (-c )?-f - \|\| die ", nc):
+                bad.append("bastion-egress.sh invokes nft outside the canonical BATCH pipe: %s" % nc)
+        if len(nft_cmds) != 2:
+            bad.append("bastion-egress.sh carries %d nft invocations (expected 2: nft -c -f - and nft -f -)" % len(nft_cmds))
+    stmts = base_stmts + script_stmts
+    base_rules = [s for s in base_stmts if s.startswith("add rule ")]
+    script_rules = [s for s in script_stmts if s.startswith("add rule ")]
+    rules = base_rules + script_rules
+    base_rule_count = len(base_rules)
     if not rules:
         bad.append("0 rule rows checked")
     for s in rules:
@@ -333,7 +382,7 @@ def egress(render, tf_path, lock=None):
             if md_drop is not None and i < md_drop:
                 bad.append("output accept row on the wrong side of the metadata drop (only the root-only metadata accept may precede it, directly): %s" % s)
             continue
-        if re.search(r"\bdport 7844\b", match) or CF_USER in sk_names(match, "skuid"):
+        if re.search(r"\bdport 7844\b", match):
             em = EDGE_RE.match(match)
             if not em or CF_USER not in sk_names(match, "skuid"):
                 bad.append("a 7844 row (or a %s row) that is not exactly [meta skuid %s ip daddr { %s } tcp|udp dport 7844]: %s" % (CF_USER, CF_USER, ", ".join(EDGE_7844), s))
@@ -341,6 +390,16 @@ def egress(render, tf_path, lock=None):
                 bad.append("a 7844 row whose destination is not exactly the two tunnel /24s %s: %s" % (EDGE_7844, s))
             else:
                 edge_rows.append(em.group(2))
+            if md_drop is not None and i < md_drop:
+                bad.append("output accept row on the wrong side of the metadata drop (only the root-only metadata accept may precede it, directly): %s" % s)
+            continue
+        if "@soleur_egress_cf_bootstrap" in match or CF_USER in sk_names(match, "skuid"):
+            if i >= base_rule_count:
+                bad.append("cf-bootstrap rule must live in %s, never in bastion-egress.sh: %s" % (BASELINE, s))
+            elif match != CF_BOOTSTRAP_MATCH or m.group(1) != CF_BOOTSTRAP_CONSUMER:
+                bad.append("cf-bootstrap / %s row is not exactly [%s] citing %s: %s" % (CF_USER, CF_BOOTSTRAP_MATCH, CF_BOOTSTRAP_CONSUMER, s))
+            else:
+                cf_boot_rows.append(s)
             if md_drop is not None and i < md_drop:
                 bad.append("output accept row on the wrong side of the metadata drop (only the root-only metadata accept may precede it, directly): %s" % s)
             continue
@@ -385,8 +444,21 @@ def egress(render, tf_path, lock=None):
             bad.append("the uid-%s origin rows admit %s in %d row(s), not exactly bastion-connector-origins.lock %s in one row" % (CF_USER, sorted(origin_elems), len(origin_rows), sorted(want)))
         if sorted(edge_rows) != ["tcp", "udp"]:
             bad.append("the connector's 7844 rows are %s, not exactly one tcp and one udp 7844 row" % sorted(edge_rows))
-    elif origin_rows or edge_rows:
-        bad.append("connector rows (%d origin, %d 7844) in a render that does not install %s" % (len(origin_rows), len(edge_rows), CF_UNIT))
+        if len(cf_boot_rows) != 1:
+            bad.append("cf-bootstrap rule count is %d (expected 1 when %s is installed)" % (len(cf_boot_rows), CF_UNIT))
+    elif origin_rows or edge_rows or cf_boot_rows:
+        bad.append("connector rows (%d origin, %d 7844, %d cf-bootstrap) in a render that does not install %s" % (len(origin_rows), len(edge_rows), len(cf_boot_rows), CF_UNIT))
+    # (#14823, CTO T1) Strict bastion-egress.env parity for CF_BOOTSTRAP_HOST.
+    eg_env = files.get(EGRESS_ENV)
+    if eg_env is None:
+        bad.append("%s is absent from the render" % EGRESS_ENV)
+    else:
+        cf_env_lines = [l for l in eg_env.splitlines() if not l.lstrip().startswith("#") and "CF_BOOTSTRAP_HOST" in l]
+        if CF_UNIT in files:
+            if cf_env_lines != ["CF_BOOTSTRAP_HOST=api.cftunnel.com"]:
+                bad.append("%s CF_BOOTSTRAP_HOST lines are %r, expected ['CF_BOOTSTRAP_HOST=api.cftunnel.com']" % (EGRESS_ENV, cf_env_lines))
+        elif cf_env_lines:
+            bad.append("%s carries CF_BOOTSTRAP_HOST in a connector-off render: %r" % (EGRESS_ENV, cf_env_lines))
     # Resolver allowlist rows (between ALLOW=' and the closing quote).
     m = re.search(r"^ALLOW='\n(.*?)^'", script, re.M | re.S)
     if script and not m:
@@ -640,6 +712,9 @@ KM_ARM_CLOSE = '_emit "soleur-cloud-init boot stage" kernel_marker_first_post wa
 # (#12867 J-log) The jump login log's first-run arm, the same exemption on the same terms.
 JL_ARM_OPEN = "timeout 70 systemctl start bastion-jump-log.service || {"
 JL_ARM_CLOSE = '_emit "soleur-cloud-init boot stage" jump_log_first_post warning'
+# (#14823) The tunnel connector's start failure arm (captures SKIP-CF: from bastion-egress.service), same terms.
+CF_ARM_OPEN = "timeout 90 systemctl enable --now soleur-cloudflared.service bastion-connector-id.timer > $D 2>&1 || {"
+CF_ARM_CLOSE = '_emit "soleur-cloud-init boot stage" tunnel_connector_start warning'
 EW_TOKEN = re.compile(r"(?<![\w-])(journalctl|systemctl)(?![\w-])")
 EW_BOUNDED = re.compile(r"(?:^|\$\()timeout 10 (journalctl|systemctl)(?![\w-])")
 OPENERS = {"if", "case", "while", "until", "for", "{"}
@@ -701,10 +776,10 @@ def egresswhy(render):
             if inside and l == "}":
                 inside = False
                 continue
-            if l in (KM_ARM_OPEN, JL_ARM_OPEN):
+            if l in (KM_ARM_OPEN, JL_ARM_OPEN, CF_ARM_OPEN):
                 in_km = True
                 continue
-            if in_km and l.startswith((KM_ARM_CLOSE, JL_ARM_CLOSE)):
+            if in_km and l.startswith((KM_ARM_CLOSE, JL_ARM_CLOSE, CF_ARM_CLOSE)):
                 in_km = False
                 continue
             if inside:
