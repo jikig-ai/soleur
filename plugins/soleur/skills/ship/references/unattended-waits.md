@@ -1,0 +1,22 @@
+# Waits that must not need a running session
+
+Sessions stop: the computer sleeps or restarts, or the session ends. On 2026-12-29 auto-merge on PR 14839 stayed off for PR 14706, with an agreed limit of 03:00 UTC. Both sessions stopped at about 01:00, and nothing acted until 09:49.
+
+**Before any arm,** read whether an operator order or hold applies: `## Operator Holds` in the plan, and the latest hold comment on the PR written by this account (rule 1).
+
+1. **Merge order: first come, first merged.** Do not keep or switch auto-merge off for an agreed order while the other PR is not in the queue yet. The later PR redoes its part. For an agreed order, if the other PR is already queued, arming puts this one behind it, so there is nothing to hold off. An order agreed between sessions, or proposed by an agent, is not an operator's order.
+
+   **An order the operator sets wins.** Auto-merge on the PR that goes second stays off until the first PR, N, has merged, even when N is already queued, because N can drop out.
+   - If this PR is armed, disarm it. If it is queued, use step 2 of "Queued and projected to conflict with main" in merge-queue-dequeue.md and stop once it reads `disarmed`. Stop this session's Phase 7 poll first. If the PR cannot be taken out, tell the operator at once that it can still merge before N, and why; do not report the order as in force.
+   - Record the order once, as a hold with `Gate: pr-merged <N>` (format in operator-holds.md). While the plan is still at its live path: under `## Operator Holds` in the plan. After it is archived, or with no plan: in one PR comment. Never the same order in both, and never in the archived copy. A hold comment starts with the line `Merge-order hold:`; a rule 2 comment never does. A change or withdrawal is always a new hold comment, also when the order was recorded in the plan (`Merge-order hold: withdrawn`). The latest hold comment written by this account (`viewerDidAuthor` in `gh pr view <PR> --json comments`) replaces every earlier record, the plan's included.
+   - Without a `Delegation:` line the hold evaluator exits 3 for this hold, and it never sees a comment. In both cases check by hand: N is `MERGED`, and its merge commit is an ancestor of this branch's HEAD. After N merges, bring `main` into the branch first; expect a new CI run. When both are true, write `Done: <the hold> - checked: pr-merged <N>` in the PR body, leave the hold itself as it is, and go on to the arm check. Until then the hold stands.
+   - If N closes without merging, ask the operator for the new order. Auto-merge stays off until the answer is recorded.
+
+   This rule is about order only. Switching auto-merge off for a fix or another hold stays as written elsewhere.
+2. **If only a session can move the PR, say so in the status message**: what the PR waits for, until when, that nothing moves it if the session stops, and what the operator can type to resume. Post the same line as a PR comment, so that a restarted session can read it. No comment when the PR has a next step without a session. The comment is public: nothing internal in it.
+3. **Before promising the operator a watch**, ask for the computer to be kept awake for that period, or put the checks into a scheduled workflow. Without one of the two, do not promise it; name the period that will not be watched.
+4. **After a restart, first read which waits have expired**: that comment, the holds, promised watches, and one `sync-pr-behind.sh <PR> --queue-state` read (act on that one read; a second one can answer differently). Report the gap with its start and end times before anything else. Then the first match wins. `MERGED` or `CLOSED`: nothing is waiting; report it. An operator order or hold still stands: follow rule 1, also when the PR is armed or queued. `queued`, or `not_queued` and `armed`: start the Phase 7 poll again. `dequeued` with a `removal=` other than `manual`: "Recover" in merge-queue-dequeue.md. Everything else that reads `disarmed`, including `dequeued` with `removal=manual`: a session took it out; continue what the comment says, and if there is none, report it and do not arm again. A failed read is unknown.
+
+**Test:** each PR in the order has a next step that needs no session, or the operator was told that it has none.
+
+**Limit:** these rules would not have merged PR 14839 that night. Its CI run had also failed, for two unrelated reasons, and `main` conflicted by the morning.

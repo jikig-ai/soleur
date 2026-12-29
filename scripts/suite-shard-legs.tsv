@@ -1,7 +1,7 @@
 # suite-shard-legs.tsv — duration-aware shard assignment (ADR-240)
 # n=12
-# generated-from-run=local:r52299849565,r52311984019,r52312074518,r52321587612,r52324736747,r52330819835,r52336950594,r52342945983,r52350394752
-# generated-from-runs=local:r52299849565,r52311984019,r52312074518,r52321587612,r52324736747,r52330819835,r52336950594,r52342945983,r52350394752
+# generated-from-run=incremental
+# generated-from-runs=incremental
 # default-weight-ms=2188
 # generated-at=2026-12-29T18:26:40Z
 # generator=regenerate-shard-manifest.py v3
@@ -122,6 +122,7 @@ plugins/soleur/scripts/format-lint-gate.test.sh	8
 plugins/soleur/scripts/merge-effect-class.test.sh	12
 plugins/soleur/scripts/pipeline-tally.test.sh	4
 plugins/soleur/scripts/precommit-guard.test.sh	11
+plugins/soleur/scripts/queue-ahead-conflicts.test.sh	9
 plugins/soleur/scripts/required-set-report.test.sh	6
 plugins/soleur/scripts/resolve-regenerable-conflicts.test.sh	6
 plugins/soleur/scripts/retry-budget-ruling.test.sh	3

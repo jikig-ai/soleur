@@ -120,6 +120,7 @@ plugins/soleur/scripts/format-lint-gate.test.sh	15508	measured
 plugins/soleur/scripts/merge-effect-class.test.sh	12534	measured
 plugins/soleur/scripts/pipeline-tally.test.sh	15350	measured
 plugins/soleur/scripts/precommit-guard.test.sh	771	measured
+plugins/soleur/scripts/queue-ahead-conflicts.test.sh	2188	floor
 plugins/soleur/scripts/required-set-report.test.sh	5459	measured
 plugins/soleur/scripts/resolve-regenerable-conflicts.test.sh	25494	measured
 plugins/soleur/scripts/retry-budget-ruling.test.sh	3237	measured

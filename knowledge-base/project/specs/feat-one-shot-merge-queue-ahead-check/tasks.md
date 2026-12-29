@@ -9,27 +9,27 @@ CI is the gate: locally run only the one affected suite, syntax checks and the p
 
 ## Phase 1 — Test first
 
-- [ ] 1.1 Create `plugins/soleur/scripts/queue-ahead-conflicts.test.sh`: synthesized repositories with a bare origin and `refs/pull/<n>/head`, cleared `GIT_*`, private `TMPDIR`, a stub `gh` that runs the script's own `--jq` over raw JSON and refuses any other call
-- [ ] 1.2 Add every mutation row and every must-PASS row of the plan's Guard Contract; see the suite fail for the missing script
+- [x] 1.1 Create `plugins/soleur/scripts/queue-ahead-conflicts.test.sh`: synthesized repositories with a bare origin and `refs/pull/<n>/head`, cleared `GIT_*`, private `TMPDIR`, a stub `gh` that runs the script's own `--jq` over raw JSON and refuses any other call
+- [x] 1.2 Add every mutation row and every must-PASS row of the plan's Guard Contract; see the suite fail for the missing script
 
 ## Phase 2 — Script
 
-- [ ] 2.1 Create `plugins/soleur/scripts/queue-ahead-conflicts.sh` with both modes, the verdict table, the reason words and `--help`
-- [ ] 2.2 Suite green, `bash -n`, shellcheck through the polite wrapper
+- [x] 2.1 Create `plugins/soleur/scripts/queue-ahead-conflicts.sh` with both modes, the verdict table, the reason words and `--help`
+- [x] 2.2 Suite green, `bash -n`, shellcheck through the polite wrapper
 
 ## Phase 3 — Replay (local, not committed)
 
-- [ ] 3.1 Run the real script with a stub `gh` for the pairs of acceptance criterion 2; keep the output for the PR body
+- [x] 3.1 Run the real script with a stub `gh` for the pairs of acceptance criterion 2; keep the output for the PR body
 
 ## Phase 4 — Text
 
-- [ ] 4.1 `merge-queue-dequeue.md`: new section "Conflict with an entry ahead", the "Loaded from" sentence, one clause each in "Recover" steps 1 and 4
-- [ ] 4.2 Create `unattended-waits.md` (no plugin-root token, no relative link to a file that carries it)
-- [ ] 4.2b `operator-holds.md` section 1: one clause for the `Merge-order hold:` PR comment
-- [ ] 4.3 Move the "This complements the PreToolUse hook" paragraph from `ship/SKILL.md` to `queue-mode.md`; fix its link and both uses of "this loop"
-- [ ] 4.4 `ship/SKILL.md`: pointer, queued note, hold clause; at most 273905 bytes
-- [ ] 4.5 `merge-pr/SKILL.md`: pointer in 5.1, note in 5.2; fences untouched
-- [ ] 4.6 `git add` the suite, then `python3 scripts/regenerate-shard-manifest.py --incremental --write`
+- [x] 4.1 `merge-queue-dequeue.md`: new section "Conflict with an entry ahead", the "Loaded from" sentence, one clause each in "Recover" steps 1 and 4
+- [x] 4.2 Create `unattended-waits.md` (no plugin-root token, no relative link to a file that carries it)
+- [x] 4.2b `operator-holds.md` section 1: one clause for the `Merge-order hold:` PR comment
+- [x] 4.3 Move the "This complements the PreToolUse hook" paragraph from `ship/SKILL.md` to `queue-mode.md`; fix its link and both uses of "this loop"
+- [x] 4.4 `ship/SKILL.md`: pointer, queued note, hold clause; at most 273905 bytes
+- [x] 4.5 `merge-pr/SKILL.md`: pointer in 5.1, note in 5.2; fences untouched
+- [x] 4.6 `git add` the suite, then `python3 scripts/regenerate-shard-manifest.py --incremental --write`
 
 ## Phase 5 — Ready
 
