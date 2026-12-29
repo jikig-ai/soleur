@@ -71,14 +71,14 @@ One commit per phase. The plan holds the detail; the numbers match its steps. Br
 - [x] 7.3 Claim ledger row I7
 - [x] 7.4 The seven texts M1 to M7 from the rulings file, section "Markers for PR #14924" (memo, PA-43, LIA)
 - [x] 7.5 Hash check, the two legal suites, no `b11-v1` left in public documents
-- [ ] 7.6 After every rebase: compute the hashes again
+- [x] 7.6 After every rebase: compute the hashes again
 - [x] 7.7 The CLO agent reads the final diff of the legal files (approved at 855e10d42f, no corrections)
 
 ## 8. Before the merge
 
 - [ ] 8.1 Typecheck, the named suites, `--check-anchors`; CI's required `test` check on the pushed head
-- [ ] 8.2 Migration number and overlapping pull requests checked once more
-- [ ] 8.3 Pull request text: `Ref` for #11637, #13946, #13618; `Closes #13322`; inbox cost; the `TC_VERSION` assessment
+- [x] 8.2 Migration number and overlapping pull requests checked once more
+- [x] 8.3 Pull request text: `Ref` for #11637, #13946, #13618; `Closes #13322`; inbox cost; the `TC_VERSION` assessment
 
 ## 9. After the merge
 
