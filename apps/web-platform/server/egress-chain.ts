@@ -585,9 +585,9 @@ export interface SecretsPathRule {
 const REPOSITORY_NAME = /^[a-z0-9][a-z0-9_-]*\/(?!\.{1,2}$)[a-z0-9._-]+$/;
 
 /**
- * The paths a token may attach on (PR-3e, CTO E5): every route the core can inject, and nothing outside these repositories. It is
- * the second bound: the first is that only the hook's `inject` arm writes the stand-in. A new inject route needs its path
- * here, or it goes upstream with the stand-in in place of the token (the drift test in egress-chain.test.ts goes red first).
+ * The paths a token may attach on (PR-3e, CTO E5): every route the core can inject, and nothing outside these repositories but
+ * GraphQL's one address. It is the second bound: the first is that only the hook's `inject` arm writes the stand-in. A new
+ * inject route needs its path here, or it goes upstream with the stand-in in place of the token (the drift test in egress-chain.test.ts goes red first).
  *
  * @param repositories - the session's lowercase `owner/repo` allowlist
  * @param repositoryIds - the ids of those repositories (CTO E8), read only
@@ -600,6 +600,8 @@ export function secretsPathRules(repositories: readonly string[], repositoryIds:
   return [
     { host: API_HOST, methods: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"], paths: repositories.map((r) => `/repos/${r}/*`) },
     { host: API_HOST, methods: ["GET", "HEAD"], paths: repositoryIds.map((id) => `/repositories/${id}/*`) },
+    // #14892: this address names no repository, so for GraphQL the hook and the token's own scope are the only two controls.
+    { host: API_HOST, methods: ["POST"], paths: ["/graphql"] },
     { host: ARCHIVE_HOST, methods: ["GET", "HEAD"], paths: repositories.map((r) => `/${r}/*`) },
     {
       host: GIT_HOST,

@@ -359,11 +359,54 @@ describe("structuralRefusal (step 3: request-target, method-override, content-ty
 
 describe("classifyRequest: GraphQL and the allowlist (B-6, L-j, rows 5, 10, 17, 42)", () => {
   it.each([
-    ["POST", "/graphql", '{"query":"mutation { addComment(input:{}) { clientMutationId } }"}'],
-    ["POST", "/graphql", '{"query":"query { viewer { login } }"}'],
-    ["GET", "/graphql?query=%7Bviewer%7Blogin%7D%7D", ""],
-  ])("%s %s is graphql-refused", (method, requestTarget, body) => {
-    expect(classify({ method, requestTarget, headers: JSON_CT, body: enc(body) })).toEqual({ ...deny("graphql-refused"), class: "graphql" });
+    ["POST", "/graphql", '{"query":"mutation { addComment(input:{}) { clientMutationId } }"}', "graphql-write"],
+    ["POST", "/graphql", '{"query":"query { viewer { login } }"}', "graphql-field"],
+    ["GET", "/graphql?query=%7Bviewer%7Blogin%7D%7D", "", "graphql-form"],
+  ])("%s %s %s is graphql-refused / %s", (method, requestTarget, body, subreason) => {
+    expect(classify({ method, requestTarget, headers: JSON_CT, body: enc(body) })).toEqual({ ...deny("graphql-refused", subreason), class: "graphql" });
+  });
+
+  // #14892 PR 4: only this one request shape reaches the read check. gh sends the feature header with this value.
+  describe("a GraphQL read", () => {
+    const body = enc('{"query":"{ repository(owner: \\"acme\\", name: \\"widgets\\") { pullRequest(number: 1) { number } } }"}');
+    const send = (over: Partial<ClassifyInput>) => classify({ method: "POST", requestTarget: "/graphql", headers: JSON_CT, body, ...over });
+    const FORM = { ...deny("graphql-refused", "graphql-form"), class: "graphql" };
+
+    it.each<[string, Headers]>([
+      ["JSON", JSON_CT],
+      ["gh's own headers", [["Content-Type", "application/json; charset=utf-8"], ["GraphQL-Features", "merge_queue"]]],
+    ])("with %s injects the new text, never the client's", (_what, headers) => {
+      const c = send({ headers });
+      expect(c).toEqual({ outcome: "inject", class: "graphql", body: expect.any(Uint8Array) });
+      const text = Buffer.from((c as { body: Uint8Array }).body).toString("utf8");
+      expect(text).toContain("followRenames: false");
+      expect(text).not.toBe(Buffer.from(body).toString("utf8"));
+    });
+
+    it.each<[string, Partial<ClassifyInput>]>([
+      ["a GET", { method: "GET" }],
+      ["a PUT", { method: "PUT" }],
+      ["a method in small letters", { method: "post" }],
+      ["a query string", { requestTarget: "/graphql?x=1" }],
+      ["an empty query string", { requestTarget: "/graphql?" }],
+      ["a slash at the end", { requestTarget: "/graphql/" }],
+      ["another case", { requestTarget: "/GraphQL" }],
+      ["an escape", { requestTarget: "/%67raphql" }],
+      ["no content type", { headers: [] }],
+      ["another content type", { headers: [["Content-Type", "application/graphql"]] }],
+      ["two content types", { headers: [...JSON_CT, ...JSON_CT] }],
+      ["gzip", { headers: [...JSON_CT, ["Content-Encoding", "gzip"]], body: new Uint8Array(gzipSync(body)) }],
+      ["a content encoding that changes nothing", { headers: [...JSON_CT, ["Content-Encoding", "identity"]] }],
+      ["another feature", { headers: [...JSON_CT, ["GraphQL-Features", "sub_issues"]] }],
+      ["one feature more", { headers: [...JSON_CT, ["GraphQL-Features", "merge_queue,sub_issues"]] }],
+      ["the feature header twice, the second in another spelling", { headers: [...JSON_CT, ["GraphQL-Features", "merge_queue"], ["graphql_features", "issue_types"]] }],
+    ])("%s is graphql-form", (_what, over) => {
+      expect(send(over)).toEqual(FORM);
+    });
+
+    it("the session's repositories decide", () => {
+      expect(classify({ method: "POST", requestTarget: "/graphql", headers: JSON_CT, body }, ["acme/other"])).toEqual({ ...deny("graphql-refused", "graphql-repository"), class: "graphql" });
+    });
   });
 
   it.each([
@@ -591,7 +634,7 @@ describe("classifyRequest: forward", () => {
   });
 
   it.each(["GET", "HEAD", "POST"])("%s of GraphQL is refused in every spelling", (method) => {
-    for (const requestTarget of ["/graphql", "/GraphQL/?query=x", "/%67raphql", "/graph%51L?query=x"]) expect(classify({ method, requestTarget }), requestTarget).toEqual({ ...deny("graphql-refused"), class: "graphql" });
+    for (const requestTarget of ["/graphql", "/GraphQL/?query=x", "/%67raphql", "/graph%51L?query=x"]) expect(classify({ method, requestTarget }), requestTarget).toEqual({ ...deny("graphql-refused", "graphql-form"), class: "graphql" });
   });
 
   it("an own-repository path on codeload with no rule stays unclassified, and nothing on uploads forwards", () => {

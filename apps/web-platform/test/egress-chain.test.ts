@@ -56,7 +56,7 @@ vi.mock("@/server/github-app", () => {
 });
 
 import { VEND_REST_ENDPOINTS } from "@/server/approval/canonical";
-import { matchPolicy, parseRequestTarget, READ_RULES, RECEIVE_PACK_RULES, repositoryCaseTarget, type PolicyRule } from "@/server/credential-broker/egress-policy";
+import { GRAPHQL_TARGET, matchPolicy, parseRequestTarget, READ_RULES, RECEIVE_PACK_RULES, repositoryCaseTarget, type PolicyRule } from "@/server/credential-broker/egress-policy";
 import { BROKER_TOKEN_PERMISSIONS } from "@/server/credential-broker/session-scope";
 import { GITHUB_INJECT_HOSTS } from "@/server/credential-broker/inject-hosts";
 import { vendAgentText } from "@/server/credential-broker/vend-agent-text";
@@ -641,12 +641,13 @@ describe("the rendered injector config (AC-B26, Guard 6, R13, R18, F71)", () => 
     expect(secrets[0].replace).toEqual({ proxy_value: STAND_IN, match_headers: ["Authorization"] });
   });
 
-  it("the rendered rules name the session's own repository only, on three hosts", async () => {
+  it("the rendered rules name the session's own repository only, on three hosts, and GraphQL's one address", async () => {
     const cfg = load((await live()).dir);
     const git = ["/acme/widgets", "/acme/widgets.git"].flatMap((r) => [`${r}/info/refs`, `${r}/git-upload-pack`, `${r}/git-receive-pack`, `${r}/info/lfs/objects/batch`]);
     expect(secretsOf(cfg)[0].rules).toEqual([
       { host: "api.github.com", methods: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"], paths: ["/repos/acme/widgets/*"] },
       { host: "api.github.com", methods: ["GET", "HEAD"], paths: [`/repositories/${REPOSITORY_ID}/*`] },
+      { host: "api.github.com", methods: ["POST"], paths: ["/graphql"] },
       { host: "codeload.github.com", methods: ["GET", "HEAD"], paths: ["/acme/widgets/*"] },
       { host: "github.com", methods: ["GET", "POST"], paths: git },
     ]);
@@ -749,7 +750,9 @@ describe("secretsPathRules (PR-3e, CTO E5; Guard 2)", () => {
 
   it("every pattern names one of the session's repositories, and other repositories match nothing", () => {
     const rules = secretsPathRules(REPOS, IDS);
-    const patterns = rules.flatMap((r) => r.paths);
+    // #14892: GraphQL's address names no repository. It is one exact path, for one method on one host.
+    expect(rules.filter((r) => r.paths.some((p) => p.includes("graphql")))).toEqual([{ host: "api.github.com", methods: ["POST"], paths: [GRAPHQL_TARGET] }]);
+    const patterns = rules.flatMap((r) => r.paths).filter((p) => p !== GRAPHQL_TARGET);
     expect(patterns.filter((p) => p.startsWith("/repositories/"))).toEqual(IDS.map((id) => `/repositories/${id}/*`));
     for (const p of patterns.filter((x) => !x.startsWith("/repositories/"))) expect(REPOS.some((r) => new RegExp(`^(?:/repos)?/${r.replace(".", "\\.")}(?:\\.git)?/`).test(p)), p).toBe(true);
     expect(rules.every((r) => r.paths.length > 0)).toBe(true);
@@ -760,7 +763,8 @@ describe("secretsPathRules (PR-3e, CTO E5; Guard 2)", () => {
     for (const r of routes.filter((x) => x.route !== "repository-id")) {
       for (const other of ["acme/widgets-2", "acme2/widgets", "other/repo"]) expect(covers(rules, r.host, r.method, r.target.replace(r.repo, other)), other).toBe(false);
     }
-    for (const host of GITHUB_INJECT_HOSTS) for (const t of ["/", "/search/issues", "/user", "/acme", "/repos/acme", "/repositories"]) expect(covers(rules, host, "GET", t), `${host}${t}`).toBe(false);
+    for (const t of ["/graphql/", "/GraphQL", "/graphql/x", "/graphqlx"]) expect(covers(rules, "api.github.com", "POST", t), t).toBe(false);
+    for (const host of GITHUB_INJECT_HOSTS) for (const t of ["/", "/graphql", "/search/issues", "/user", "/acme", "/repos/acme", "/repositories"]) expect(covers(rules, host, "GET", t), `${host}${t}`).toBe(false);
   });
 
   it.each([

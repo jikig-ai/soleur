@@ -40,9 +40,13 @@ const ADMITTED_APP_FILES: readonly string[] = [
   "server/credential-broker/egress-policy.ts",
   "server/credential-broker/fast-forward.ts",
   "server/credential-broker/git-reply.ts",
+  // #14892 PR 4: the GraphQL read check, its field table, and the two checks it shares with classify.ts.
+  "server/credential-broker/graphql-fields.ts",
+  "server/credential-broker/graphql-read.ts",
   "server/credential-broker/inject-hosts.ts",
   "server/credential-broker/intercept.ts",
   "server/credential-broker/receive-pack.ts",
+  "server/credential-broker/request-checks.ts",
   "server/credential-broker/vend-agent-text.ts",
   "server/credential-broker/vend-audit-keys.ts",
   "server/credential-broker/vend-decision.ts",
@@ -60,7 +64,7 @@ const ADMITTED_APP_FILES: readonly string[] = [
   "server/egress-adapters/iron-proxy/types.ts",
   "server/egress-chain/protocol.ts",
 ];
-const ADMITTED_COUNT = 29;
+const ADMITTED_COUNT = 32;
 
 /** The packages the hook may inline (by package name). */
 const ADMITTED_PACKAGES: readonly string[] = [
@@ -76,6 +80,7 @@ const ADMITTED_PACKAGES: readonly string[] = [
   "@protobufjs/path",
   "@protobufjs/pool",
   "@protobufjs/utf8",
+  "graphql",
   "lodash.camelcase",
   "long",
   "protobufjs",

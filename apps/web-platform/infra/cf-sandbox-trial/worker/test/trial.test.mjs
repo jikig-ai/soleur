@@ -665,6 +665,18 @@ test("egress adapter enforces C1/C3/C5, HTTPS/port/userinfo guards, passthrough 
   assert.equal(seen[0].headers["idempotency-key"], undefined);
   assert.deepEqual(seen[0].body, payload);
 
+  // A GraphQL verdict brings its own body, which this trial does not send: refused, with nothing upstream (#14892).
+  const resGraphql = await handleInterceptedFetch({
+    request: new Request("https://api.github.com/graphql", { method: "POST", body: payload }),
+    session: { sessionId: "sess-a", tenantId: "tenant-a" },
+    injectHosts: TEST_INJECT_HOSTS,
+    decide: async () => ({ outcome: "inject", class: "graphql", body: payload }),
+    resolveCredential: async (s) => creds.get(s.sessionId),
+    upstreamFetch,
+  });
+  assert.equal(resGraphql.status, 403);
+  assert.equal(seen.length, 1);
+
   // Two-tenant isolation: session B never receives session A's credential.
   const reqB = new Request("https://api.github.com/repos/acme/widgets", { method: "GET" });
   const resB = await handleInterceptedFetch({

@@ -11,13 +11,16 @@ import { canonicalizeVendAction, computeActionHashWithKey } from "@/server/appro
 import type { LiveApproval } from "@/server/approval/service";
 import { CREDENTIAL_VEND_TOOL } from "@/server/approval/tools";
 import {
+  API_HOST,
   createInterceptor,
   GITHUB_HOST,
+  GRAPHQL_TARGET,
   internalReply,
   isGithubInjectHost,
   normalizeHost,
   repositoryCaseTarget,
   VEND_BODY_CAP_BYTES,
+  type BrokerVerdict,
   type InterceptDeps,
   type InterceptedRequest,
 } from "@/server/credential-broker/intercept";
@@ -93,6 +96,7 @@ describe("what an adapter imports from intercept.ts (F83)", () => {
   // PR-3e (CTO E6, E7): what an adapter needs to write the stand-in and the target of an `inject`.
   it("re-exports the git host's name and the one allowed spelling change of a target", () => {
     expect(GITHUB_HOST).toBe("github.com");
+    expect([API_HOST, GRAPHQL_TARGET]).toEqual(["api.github.com", "/graphql"]);
     expect(repositoryCaseTarget("api.github.com", "/repos/Acme/Widgets/pulls?A=B")).toBe("/repos/acme/widgets/pulls?A=B");
   });
 
@@ -881,5 +885,50 @@ describe("Guard 7: one revocation budget per request, and the worst-case decisio
     expect(times.consume).toBe(4 + VEND_CONSUME_DEADLINE_MS);
     expect(times.createVend).toBe(4 + VEND_CREATE_HOOK_DEADLINE_MS);
     expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+// #14892 PR 4. Guard 2, row 3: GraphQL and JSON each have their own escapes, so the client's bytes can hide what the new query says.
+describe("a GraphQL read", () => {
+  const graphql = (query: string): RequestSpec => {
+    const body = new TextEncoder().encode(JSON.stringify({ query }));
+    return {
+      method: "POST",
+      host: "api.github.com",
+      connectTarget: "api.github.com:443",
+      sni: "api.github.com",
+      requestTarget: "/graphql",
+      headers: [["Host", "api.github.com"], ["Authorization", `token ${STAND_IN}`], ["Content-Type", "application/json"], ["Content-Length", String(body.length)]],
+      body,
+      complete: true,
+    };
+  };
+  const branch = (literal: string) => `{ repository(owner: "acme", name: "widgets") { pullRequests(headRefName: "${literal}", first: 1) { nodes { number } } } }`;
+  const decide = async (spec: RequestSpec) => {
+    let verdict: BrokerVerdict | undefined;
+    const spy: typeof createInterceptor = (...args) => {
+      const real = createInterceptor(...args);
+      return { decide: async (req) => (verdict = await real.decide(req)) };
+    };
+    await coreHarness(spy).run({ steps: [{ do: "send", req: spec }] });
+    return verdict;
+  };
+
+  it("injects with the new body and no approval", async () => {
+    const verdict = await decide(graphql(branch("main")));
+    expect(verdict).toMatchObject({ outcome: "inject", class: "graphql", approvalId: null });
+    expect(Buffer.from((verdict as { body: Uint8Array }).body).toString("utf8")).toContain("followRenames: false");
+  });
+
+  it("the stand-in behind GraphQL escapes is found in the new body", async () => {
+    const hidden = [...STAND_IN].map((c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`).join("");
+    expect(JSON.stringify({ query: branch(hidden) })).not.toContain(STAND_IN);
+    expect(await decide(graphql(branch(hidden)))).toMatchObject({ outcome: "deny", reason: "invalid-action", subreason: "placeholder-position" });
+  });
+
+  it("another repository is refused, with nothing to forward", async () => {
+    const verdict = await decide(graphql(branch("main").replace("widgets", "other")));
+    expect(verdict).toMatchObject({ outcome: "deny", reason: "graphql-refused", subreason: "graphql-repository" });
+    expect(verdict).not.toHaveProperty("body");
   });
 });

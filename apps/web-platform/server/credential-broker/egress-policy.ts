@@ -6,13 +6,16 @@
  *
  * Pure: no I/O, no environment, no transport type. Host names come from `inject-hosts.ts` only; the REST write rules are
  * generated from `VEND_REST_ENDPOINTS` and matched with `isVendRestEndpoint` (`server/approval/canonical.ts`), never copied.
- * GraphQL has no rule: every GraphQL request is refused (B-6, F73).
+ * GraphQL has no rule: its address names no repository, so `graphql-read.ts` reads the query instead (B-6, F73; #14892).
  */
 import { isVendRestEndpoint, VEND_REST_ENDPOINTS } from "@/server/approval/canonical";
 import { GITHUB_INJECT_HOSTS, isGithubInjectHost, type GithubInjectHost } from "./inject-hosts";
 
 // By position in the tuple, whose order test/credential-broker/inject-hosts-consistency.test.ts pins; the literal types follow.
 export const [GITHUB_HOST, API_HOST, UPLOADS_HOST, ARCHIVE_HOST] = GITHUB_INJECT_HOSTS;
+
+/** The one spelling of GraphQL's address, on the API host, that a request may go on with (#14892). */
+export const GRAPHQL_TARGET = "/graphql";
 
 // ---------------------------------------------------------------------------------------------------------------------------
 // Host names (F90, conformance row 38)
@@ -201,7 +204,7 @@ export function resolveRepository(host: GithubInjectHost, segments: readonly str
 // The rules
 // ---------------------------------------------------------------------------------------------------------------------------
 
-/** A route the policy knows. `graphql` is refused; the others are classified by `classify.ts`. */
+/** A route the policy knows. `graphql` is read by `graphql-read.ts`; the others are classified by `classify.ts`. */
 export type PolicyRoute =
   | "rest-read"
   | "archive-read"

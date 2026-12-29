@@ -4,8 +4,9 @@
  * `intercept.ts` re-exports these types, so an adapter imports only `@/server/credential-broker/intercept`.
  *
  * Shape of one hop: an adapter turns its carrier's request into an `InterceptedRequest`, the core decides a `BrokerVerdict`,
- * and the adapter turns the verdict back into its own wire. No verdict carries a token, a header value to inject or a modified
- * body: the credential stays with the carrier, which attaches it only on `inject`.
+ * and the adapter turns the verdict back into its own wire. No verdict carries a token or a header value to inject: the
+ * credential stays with the carrier, which attaches it only on `inject`. Only an `inject` of class `graphql` carries a body
+ * (#14892): the query the core wrote, which goes on in place of the client's.
  *
  * What every adapter owes the core (the conformance table in `test/credential-broker/conformance/` is the executable half):
  *
@@ -13,11 +14,13 @@
  *   could not read the whole body. It reads at most `VEND_BODY_CAP_BYTES + 1` bytes; `complete: true` promises the bytes are
  *   the entire body.
  * - **Adapter obligation 2 - `body()` is memoized and its bytes are the forwarded bytes (F98).** Every call returns the same
- *   bytes, and the carrier forwards exactly those bytes upstream, never a re-read of the client stream. The request-target is
- *   forwarded exactly too, except that on `inject` the carrier may forward `repositoryCaseTarget` of it (PR-3e, CTO E6).
+ *   bytes, and the carrier forwards exactly those bytes upstream, never a re-read of the client stream. On an `inject` of class
+ *   `graphql` it forwards exactly the verdict's `body` instead, with that body's length, or refuses when it is empty (#14892).
+ *   The request-target is forwarded exactly too, except that on `inject` the carrier may forward `repositoryCaseTarget` of it
+ *   (PR-3e, CTO E6).
  * - **Adapter obligation 3 - the credential is attached only on `inject`, only to an inject host, only in the `Authorization`
  *   header (F95).** A `forward` and a `passthrough` go on with no credential and a refusal does not go on at all; nothing else
- *   in the request (another header, the request-target, the body) is ever substituted. A carrier that substitutes a placeholder writes the placeholder
+ *   in the request (another header, the request-target, the body) ever gets the credential. A carrier that substitutes a placeholder writes the placeholder
  *   itself, from its own session state, in place of whatever the client sent there (PR-3e, CTO E7).
  * - **Adapter obligation 4 - `stripHeaders` is removed.** On `inject` and on `forward` the carrier removes every request header whose name,
  *   lowercased with `_` read as `-` and trimmed, is in `stripHeaders`, before it forwards. A `forward` lists every header by
@@ -72,8 +75,11 @@ export interface InterceptSession {
   credentialStandIn?: string;
 }
 
-/** What an `inject` is for: an allowlisted read, the push discovery shapes (AC-L7), or a write spent from a consumed approval. */
-export type InjectClass = "read" | "push-discovery" | "git-push" | "rest";
+/**
+ * What an `inject` is for: an allowlisted read, the push discovery shapes (AC-L7), a write spent from a consumed approval, or a
+ * GraphQL read in the core's own words (#14892).
+ */
+export type InjectClass = "read" | "push-discovery" | "git-push" | "rest" | "graphql";
 
 /**
  * Rendered by the core; the adapter sends it as it is (status, `content-type`, body). JSON `{message, reason, approval_id?}` for
@@ -98,7 +104,9 @@ export type BrokerVerdict =
   | { outcome: "passthrough" }
   /** Send on without a credential (PR-3e, CTO E1): a read the session's token must not go with. */
   | { outcome: "forward"; stripHeaders: readonly string[] }
-  | { outcome: "inject"; class: InjectClass; approvalId: string | null; stripHeaders: readonly string[] }
+  | { outcome: "inject"; class: Exclude<InjectClass, "graphql">; approvalId: string | null; stripHeaders: readonly string[] }
+  /** `body` goes on in place of the client's (obligation 2). */
+  | { outcome: "inject"; class: "graphql"; approvalId: null; stripHeaders: readonly string[]; body: Uint8Array }
   | { outcome: "deny"; reason: BrokerDenyReason; subreason?: VendSubreason; reply: BrokerReply }
   | { outcome: "pending"; reason: "no-approval" | "pending"; approvalId: string; reply: BrokerReply };
 

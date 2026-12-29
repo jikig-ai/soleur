@@ -251,6 +251,8 @@ export async function handleInterceptedFetch({
   }
 
   // verdict.outcome === "inject"
+  // The core writes the body of a GraphQL read (#14892). This trial only sends the client's, so it refuses that class.
+  if (verdict.class === "graphql") return jsonError(403, "unsupported_class");
   const allowedHosts = Array.isArray(injectHosts)
     ? injectHosts.filter((h) => typeof h === "string" && h.trim() !== "").map((h) => h.trim().toLowerCase())
     : [];

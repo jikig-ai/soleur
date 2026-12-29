@@ -96,6 +96,56 @@ describe("Q1: the reply guard (only CONTINUE or REJECT is ever encoded)", () => 
     expect(faults).toEqual(["reply-guard"]);
   });
 
+  // #14892 PR 4, Guard 2: the last look before the reply is encoded.
+  describe("the body of a GraphQL read", () => {
+    const text = (s: string) => new TextEncoder().encode(s);
+    const NEW = text('{"query":"{ synthesized }"}');
+    const cont = (over: Partial<NonNullable<TransformRequestResponse["modified_request"]>> = {}): TransformRequestResponse => ({
+      action: TransformAction.TRANSFORM_ACTION_CONTINUE,
+      modified_request: { host: "api.github.com", url: "/graphql", headers: { Accept: { values: ["*/*"] } }, body: text('{"query":"{ synthesized }"}'), ...over },
+    });
+    const guard = (res: TransformRequestResponse, body: Uint8Array | null) => {
+      const faults: string[] = [];
+      return { res: guardRequestReply(res, inner(), "request", (op) => faults.push(op), body), faults };
+    };
+
+    it("passes when it is the verdict's, byte for byte", () => {
+      const res = cont();
+      expect(guard(res, NEW)).toEqual({ res, faults: [] });
+    });
+
+    it("a REST request passes without one", () => {
+      const res = cont({ url: "/repos/acme/widgets/pulls" });
+      expect(guard(res, null)).toEqual({ res, faults: [] });
+    });
+
+    it.each<[string, TransformRequestResponse, Uint8Array | null]>([
+      ["the client's bytes", cont({ body: text('{"query":"{ viewer { login } }"}') }), NEW],
+      ["one byte more", cont({ body: text('{"query":"{ synthesized }"} ') }), NEW],
+      ["no body", cont({ body: undefined }), NEW],
+      ["a GraphQL request without the verdict's body", cont(), null],
+      ["an empty verdict body", cont({ body: new Uint8Array(0) }), new Uint8Array(0)],
+      ["a verdict body on a REST address", cont({ url: "/repos/acme/widgets/pulls" }), NEW],
+      ["a verdict body on another spelling", cont({ url: "/graphql?" }), NEW],
+      ["a verdict body on another host", cont({ host: "github.com" }), NEW],
+    ])("%s -> REJECT internal and fault{op: reply-guard}", (_what, res, body) => {
+      const guarded = guard(res, body);
+      expect(isInternalReject(guarded.res)).toBe(true);
+      expect(guarded.faults).toEqual(["reply-guard"]);
+    });
+
+    it("the service hands the verdict's body to the guard", async () => {
+      const verdict: BrokerVerdict = { outcome: "inject", class: "graphql", approvalId: null, stripHeaders: [], body: NEW };
+      const { svc, faults } = service({}, async () => verdict);
+      const m = inner();
+      const res = await svc.transformRequest({ ...m, request: { ...m.request, url: "/graphql" } });
+      expect(res.modified_request?.body).toEqual(NEW);
+      // The same verdict on a REST address never goes on.
+      expect(isInternalReject(await svc.transformRequest(m))).toBe(true);
+      expect(faults).toEqual(["reply-guard"]);
+    });
+  });
+
   it("only the CONNECT the gate admitted may CONTINUE bare: a message that calls itself CONNECT is held to the same rule", () => {
     const bare: TransformRequestResponse = { action: TransformAction.TRANSFORM_ACTION_CONTINUE };
     const faults: string[] = [];

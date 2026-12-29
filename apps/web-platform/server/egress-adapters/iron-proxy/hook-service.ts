@@ -12,13 +12,15 @@
  *   `guardResponseReply` before it is encoded: an action other than CONTINUE (1) or REJECT (2) becomes REJECT with the core's
  *   internal reply and the fault `reply-guard`. So does a CONTINUE that would forward iron-proxy's own copy of the request
  *   (PR-3e, CTO E7): it forwards the request it holds when `modified_request` is absent, and that request's headers when the
- *   modified header map is empty (measured, Phase 1.5). Only the CONNECT the gate admitted may CONTINUE bare.
+ *   modified header map is empty (measured, Phase 1.5). Only the CONNECT the gate admitted may CONTINUE bare. And so does a
+ *   GraphQL request whose body is not, byte for byte, the one its verdict had (#14892): the credential stage has no rule for
+ *   what such a body asks for.
  */
-import type { Interceptor } from "@/server/credential-broker/intercept";
+import { API_HOST, GRAPHQL_TARGET, normalizeHost, type Interceptor } from "@/server/credential-broker/intercept";
 
 import { admitsConnect, isConnectRequest } from "./connect";
 import { carriesHeaders, handleTransformRequest, internalRejection, rejectWithFault, type HookFaultSink } from "./handler";
-import { TransformAction, type TransformRequestRequest, type TransformRequestResponse, type TransformResponseResponse } from "./types";
+import { TransformAction, type HttpRequest, type TransformRequestRequest, type TransformRequestResponse, type TransformResponseResponse } from "./types";
 
 /** What the hook knows at the moment a call arrives. */
 export interface HookServiceState {
@@ -41,14 +43,24 @@ const isForwardingSafe = (action: unknown): boolean =>
  */
 type RequestLeg = "admitted-connect" | "request";
 
+/** Whether a forwarded request has the body its verdict gave it: a GraphQL read exactly that one, any other request none. */
+function carriesVerdictBody(forwarded: HttpRequest | null | undefined, graphqlBody: Uint8Array | null): boolean {
+  const host = normalizeHost(forwarded?.host ?? "");
+  const graphql = host.kind === "inject" && host.host === API_HOST && forwarded?.url === GRAPHQL_TARGET;
+  if (!graphql || graphqlBody === null) return !graphql && graphqlBody === null;
+  return graphqlBody.length > 0 && Buffer.from(graphqlBody).equals(forwarded?.body ?? new Uint8Array(0));
+}
+
 /**
  * Q1 and PR-3e: what is encoded for TransformRequest is a REJECT, a CONTINUE that carries its own request with at least one
  * header value, or the bare CONTINUE of an admitted CONNECT. Anything else is REJECT with the internal reply.
+ *
+ * @param graphqlBody - the body of a `graphql` verdict; null for every other request
  */
-export function guardRequestReply(res: TransformRequestResponse | null | undefined, msg: TransformRequestRequest, leg: RequestLeg, fault: HookFaultSink): TransformRequestResponse {
+export function guardRequestReply(res: TransformRequestResponse | null | undefined, msg: TransformRequestRequest, leg: RequestLeg, fault: HookFaultSink, graphqlBody: Uint8Array | null = null): TransformRequestResponse {
   if (res != null && isForwardingSafe(res.action)) {
     const forwards = res.action === TransformAction.TRANSFORM_ACTION_CONTINUE;
-    if (!forwards || leg === "admitted-connect" || carriesHeaders(res.modified_request?.headers)) return res;
+    if (!forwards || leg === "admitted-connect" || (carriesHeaders(res.modified_request?.headers) && carriesVerdictBody(res.modified_request, graphqlBody))) return res;
   }
   return rejectWithFault(msg, fault, "reply-guard");
 }
@@ -81,6 +93,7 @@ export function createHookService(state: () => HookServiceState, fault: HookFaul
     async transformRequest(msg) {
       let res: TransformRequestResponse;
       let leg: RequestLeg = "request";
+      let graphqlBody: Uint8Array | null = null;
       try {
         const s = state();
         if (s.dead) res = internalRejection(msg);
@@ -92,11 +105,11 @@ export function createHookService(state: () => HookServiceState, fault: HookFaul
             res = rejectWithFault(msg, fault, "connect-refused");
           }
         } else if (s.interceptor === null || s.credentialStandIn === null) res = internalRejection(msg);
-        else res = await handleTransformRequest(s.interceptor, msg, s.credentialStandIn, fault);
+        else ({ res, graphqlBody } = await handleTransformRequest(s.interceptor, msg, s.credentialStandIn, fault));
       } catch {
         res = rejectWithFault(msg, fault, "handler-catch");
       }
-      return guardRequestReply(res, msg, leg, fault);
+      return guardRequestReply(res, msg, leg, fault, graphqlBody);
     },
     transformResponse() {
       return guardResponseReply(TRANSFORM_RESPONSE_CONTINUE, fault);
