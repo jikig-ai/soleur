@@ -154,7 +154,8 @@ branch, so that every push there goes through the scan.
 ### TR8: Limited tokens
 
 The new calls use tokens limited to the repository: `contents: write` for push and merge, `pull_requests: write` for opening a pull request,
-read-only for the checks. Today's carded push keeps its token (#14927).
+read-only for the checks, except where GitHub shows a repository setting only to a token with
+`contents: write`. Today's carded push keeps its token (#14927).
 
 ### TR9: Audit
 

@@ -56,7 +56,7 @@ provisional.
 **Property List.**
 
 - P1: in an eligible session, a push to the conversation's own branch needs no card.
-- P2: in a web conversation, the agent changes the default branch only through a merge the Owner approved.
+- P2: in a web conversation with the setting on, the agent changes the default branch only through a merge the Owner approved.
 - P3: no known secret format leaves in an uncarded push. Knowledge-base sync is a stated exception.
 - P4: an uncarded push cannot reach CI secrets without an Owner having been told.
 - P5: the Owner sees each uncarded push and can stop the next one.
@@ -147,7 +147,8 @@ a merge brings in a workflow file; whether push protection covers App pushes; wh
 
 1. **Gate.** `runApprovalGate` (`server/approval/gate-flow.ts`), after canonicalization and before `reserveSlot`, asks an optional
    `publish` dependency for a decision. Only `server/cc-dispatcher.ts` supplies it, and only when the broker posture is `admitted` and both
-   flags are on. Every decision has a closed reason; an error or a timeout means today's card and a Sentry event.
+   flags are on. Every decision has a closed reason; an error or a timeout means today's card and a Sentry event. The handler never relies on
+   the gate for a stop or pause: it reads the block itself (see "What restarts pushing").
 2. **Branch.** Soleur names one branch for each pull request, with a random suffix and no conversation id. If the agent names another
    branch while none is open, the tool answers once with Soleur's name. If the agent insists on its own name, today's card. A name is
    never rewritten silently.
@@ -158,18 +159,19 @@ a merge brings in a workflow file; whether push protection covers App pushes; wh
    row and the lease. Unreadable: refuse. Renamed repository: today's card. An open pull request with auto-merge armed: refuse, and say
    where to turn it off. A merged or closed pull request, or a branch that disappeared after our push, ends the row; the agent gets the
    next name and is told to start from the fresh default branch.
-5. **Ancestry.** The tip must be an ancestor of the commit. If not, refuse and tell the agent to fetch, merge the branch and push again.
-   This covers "Update branch" and edits made on GitHub. If the name exists on GitHub before our first push, choose a new name.
-6. **Copy, base, scan, CI check** inside `pushApproved` (`server/push-branch.ts`). The process-wide place is freed when the copy is
-   sealed, as today. At most 2 scans run per process; 60 s for the scanner, 120 s from sealing to authorize; past a limit, today's card.
+5. **Copy, ancestry, base, scan, CI check** inside `pushApproved` (`server/push-branch.ts`). In the copy, the tip must be an ancestor of the
+   commit. If not, refuse and tell the agent to fetch, merge the branch and push again. This covers "Update branch" and edits made on GitHub.
+   If the name exists on GitHub before our first push and no crashed push of ours explains it, choose a new name.
+6. **Limits.** The process-wide place is freed when the copy is sealed, as today. At most 2 scans run per process; 60 s for the scanner,
+   120 s from sealing to authorize; past a limit, today's card.
 7. **Repository check**, as today, and **visibility**, read from GitHub now. Anything but a clear "private" needs a publishing card that
    shows it.
 8. **Authorize.** `authorize_uncarded_push` re-checks Owner, setting, text version, grant, visibility, stop and pause, that the workspace
    has one member and the requester is an Owner, and inserts the event row as `started`.
 9. **Token**, limited to this repository and `contents: write`. No token with a write permission is requested before this step.
 10. **Push** with `--force-with-lease=refs/heads/<branch>:<tip>`, empty on the first push.
-11. **Settle** on every exit after authorize: `pushed`, `not_pushed`, `rejected` or `unknown`. The same transaction writes the
-    conversation line, once per event.
+11. **Settle** on every exit after authorize: `pushed`, `not_pushed`, `rejected` or `unknown`. One transaction updates the event only while
+    its outcome is still `started`, writes the conversation line once per event, and for `pushed` stores the commit on the branch's row.
 
 The expiry job settles rows still `started` after 15 minutes, as separate steps with their own limit and counters, so that they cannot
 turn the approval monitor red:
@@ -179,8 +181,11 @@ turn the approval monitor red:
 | The commit is in the branch, or in the pull request's head | `pushed` |
 | The branch exists without the commit | `not_pushed` |
 | Branch gone and pull request unknown, conversation deleted, or unreadable for 24 hours | `unknown`, final; only "unreadable" alerts |
+| A merge | The pull request's merged state on GitHub |
+| Opening a pull request | A pull request from this branch exists, or not |
 
-If the first push of a branch was cut off and the tip equals that row's own commit, the next push settles it and goes on.
+If the first push of a branch was cut off and the tip equals that event's own commit, the next push settles it and goes on. If the tip is
+another commit: today's card.
 
 ### Opening the pull request
 
@@ -200,21 +205,35 @@ error, and tells the agent to repeat the call once.
   approval matches; an approval for one pull request cannot open the next.
 - An approved "unknown" covers the same unknown. Soleur asks again only when it learns something wider.
 - A lost note costs one more round of checks. The checks always run again before a push.
+- One round collects every reason, so a scan limit plus a workflow change gives one card. A new reason gives a new card that names all.
+- The execution grant has a closed `origin`: `publish`, `card` or `card_after_note`. The reasons are part of the approval itself: the push
+  spec gains an optional closed list `unfinished_checks`, filled from the note; without it today's hash does not change. The card waives
+  "could not finish", never the check: the scan runs again, and a hit still stops the push, also one found before a limit. A lost note
+  leads to the same note and the approved card still matches. Without this, a push that needs today's card would ask forever.
 
 ### What restarts pushing
 
+The first matching row wins.
+
 | Situation | Result |
 |---|---|
-| Flag or setting off, the Owner who turned it on lost the role, or a second member | Today's cards |
+| Flag off, or setting turned off | Today's cards; the card names a secret found earlier |
+| Stop or pause, and a second member or the Owner who turned it on lost the role | Refuse. A current Owner is told: turn the setting off, or restore the condition |
+| A second member or that Owner lost the role, no stop or pause | Today's cards |
 | Requester removed, or repository changed | New conversation |
 | Public or unknown visibility, CI that can use secrets, a stop, a pause after a secret, or 7 days passed | Checks only, then a note, then one publishing card that names every active reason. Approval clears them all |
+
+**A stop or pause cannot be passed.** While the setting is on, the push and the pull request handlers read the block themselves, for every
+origin of the grant and every branch, from the conversation's latest row, ended or not. Unreadable means refuse, and with the flag on so does an unreadable setting. A pause survives turning the
+setting off and on again. The broker's refusals below also apply only while the setting is on.
 
 An ended grant is not a reason by itself: a private repository that needed no card gets a new branch and no card. A stop or pause that was
 not cleared moves to the next branch. The rules are one typed table that code and tests share.
 
 Stop, a pause and turning the setting off end every pending or approved publishing request in the same transaction, and consuming refuses a
 request made before the last block. A denied card is final until the user asks again. While stopped or paused only the publishing card is
-offered; if the content cannot be scanned, the push is refused and the file to remove is named.
+offered. If the content cannot be checked, the push is refused with the limit and the next step: remove the named file, fetch the default
+branch, split the push, or start a new conversation.
 
 ### What is scanned
 
@@ -251,12 +270,13 @@ failing or pending check run, a queue, or an unknown answer refuses with a typed
 | Conflict, or behind the base | Ask the agent to bring the branch up to date |
 | Draft, or auto-merge armed | What to change on GitHub |
 | Merge queue | Merge it on GitHub |
-| GitHub does not force a pull request on the target branch, force pushes are allowed there, the App may bypass the rules, "Allow auto-merge" is on, or this cannot be read | What to change on GitHub, or merge it there |
+| GitHub does not force a pull request on the target branch, force pushes or deletion are allowed there, the App may bypass the rules, "Allow auto-merge" is on, or this cannot be read | What to change on GitHub, or that the GitHub plan does not offer it; merge it there |
 | Permission missing | Accept the permission |
 | `UNKNOWN` | One more read after 10 s, then ask again shortly |
 | No check runs, 120 s after the branch's last settled push or the pull request's last update | A card that says "Soleur found no automatic tests for this version" |
 
-The approval binds repository, pull request, head, base, method and commit message; the execution binding carries the approval id and the
+The approval binds repository, pull request, head, base, method, commit message, card text version and what the card showed about checks
+(`passed` or `none found`). The rebase method is refused, because it leaves no merge commit; the execution binding carries the approval id and the
 approved base. The approval stores the hash of the card that was shown (`shown_action_sha256`, today only for credential rows). The merge
 commit gets a line `Soleur-Approval: <approval id>`, without a name or email. The call is GitHub's synchronous REST merge with `sha`. A 405 or 409 is final. After a timeout or a 5xx the tool never merges
 again: it reads the pull request once after 10 s and says "Merged" or "Soleur can't tell yet"; the expiry job settles it. A late approval
@@ -264,7 +284,8 @@ works as today: nothing merges until the agent is asked again.
 
 ### Writes to the default branch that this feature does not gate
 
-"In a web conversation, the agent changes the default branch only through a merge the Owner approved." To keep that true and honest:
+"In a web conversation with the setting on, the agent changes the default branch only through a merge the Owner approved." To keep that
+true and honest:
 
 | Path | Disposition |
 |---|---|
@@ -279,8 +300,8 @@ A test lists every GitHub write site with its disposition and turns red on a new
 
 | Table | Holds | Notes |
 |---|---|---|
-| `workspace_publish_setting` | one row per time an Owner turns the setting on: who, when, the version of the text they agreed to, who ended it and why | off with more than one member; Phase 8 accepts only rows that agreed to pushing without asking |
-| `conversation_publish` | one row per branch and pull request: repository, branch, last pushed commit, pull request number, block reason, grant (approval id, end date, approved visibility and workflows), end | at most one open row per conversation; deleted with it; the only place the branch name is stored |
+| `workspace_publish_setting` | one row per time an Owner turns the setting on: who, when, the version of the text they agreed to, who ended it and why | off with more than one member. Text 1 (Phase 7) says that Soleur still asks before each push; text 2 (Phase 8) says that it does not. Phase 8 accepts only text 2, so the Owner confirms again |
+| `conversation_publish` | one row per branch and pull request: repository, branch, last pushed commit, pull request number, block reason, grant (approval id, end date, approved visibility, and a hash of each approved workflow with its triggers and reasons), end | at most one open row per conversation; deleted with it; the only place the branch name is stored |
 | `agent_publish_event` | workspace, conversation, row id, requester, authority kind and approval id, visibility and card text version at approval, repository, action, commits, pull request number, scan verdict and version, stage and closed reason, outcome, times | push, pull request, merge, grant opened and ended, stop, pause, refusal and fallback to a card; for a merge also the approver, merge commit and check state as shown; no branch name, text, title, path or matched value |
 
 Clients have no table access; Owners read through functions. `conversation_id` and the row id in events have no foreign key. No column has
@@ -315,8 +336,20 @@ version (5 and 7); card texts and wireframes (3 and 7); the CLO's conditions (4,
   | `CLEAN`, `UNKNOWN` or an error | Add `statuses: read` to the App after a CLO check. An installation that has not accepted it gets no merge card and keeps today's cards, and is told why. Phase 8 then checks this too. |
 
 - 0.2 Read GraphQL `mergeQueue(branch)` and `isMergeQueueEnabled` with an App token on a repository whose queue uses classic protection. If
-  neither shows the queue, use the REST rules alone and treat a 405 as "merge this on GitHub". Read the branch rules, the bypass list and
-  the auto-merge setting with the customer App, for rulesets and classic protection, and note which plan a private repository needs.
+  neither shows the queue, use the REST rules alone and treat a 405 as "merge this on GitHub". Read the branch rules, the bypass
+  list and the auto-merge setting with the customer App and the exact token that the merge tool would use:
+
+  | Result | Decision |
+  |---|---|
+  | Classic protection is readable with `administration: read` | Use it |
+  | For rulesets, the rules are readable and GitHub answers `current_user_can_bypass: never` to an App token | Use that; any other answer, `pull_requests_only` or a missing field included, counts as unreadable |
+  | Rulesets cannot be judged | The card works with classic protection only. No new App permission in this feature |
+  | "Allow auto-merge" needs `contents: write` | A token for that read only, limited to the repository and kept on the server |
+
+  Each rule is judged alone: required pull request, no force push and no deletion must each come from classic protection without a bypass for
+  the App, or from an active ruleset that answers `never`. Repeat the test with the App of the trial workspace; `soleur-ai` has
+  `administration: write`, so it does not meet the CLO's "no admin rights".
+
 - 0.3 Push a workflow change with an App token; merge a pull request that contains one; push a branch that merged workflow changes from
   the default branch. Record all three answers.
 - 0.4 In a public throwaway repository: push a made-up secret with an App token and record how push protection answers. If it does not
@@ -327,6 +360,9 @@ version (5 and 7); card texts and wireframes (3 and 7); the CLO's conditions (4,
 
 - `server/credential-broker/classify.ts` refuses, card or not: `main`, `master`, refs outside `refs/heads/`, deletes, more than one
   update, every push option.
+- The classifier runs in the separate hook process, so the default branch crosses the admission handshake: read in `cc-dispatcher.ts`, carried
+  through `b1-seam.ts`, `intercept-contract.ts`, `intercept.ts` and `server/egress-chain/protocol.ts`. `session-scope.ts` stays pure and
+  import-free.
 - The session's scope carries the default branch, read once at admission. The classifier refuses it, and refuses every push when it is
   unknown. The fallback to `"main"` in `server/agent-runner.ts` is not used here.
 
@@ -334,7 +370,8 @@ version (5 and 7); card texts and wireframes (3 and 7); the CLO's conditions (4,
 
 - A separate builder for web conversations. The one that `server/agent-runner.ts` uses, and the shared spec in
   `server/approval/canonical.ts`, stay as they are.
-- `base` is required and must equal the stored default branch, so the gate and the handler compute the same key. The tool checks its
+- `base` is required and must equal the stored default branch, so the gate and the handler compute the same key. A wrong or missing base is
+  refused in `resolveServerDerived`, for the web runner only, before a card is shown. The tool checks its
   grant, returns an open pull request from the same branch, and shows today's card.
 - `gitWithInstallationAuth` and the sealed push gain an optional `scope` (repository and permissions). Only the new, flagged calls pass
   it. Class `http_422` gets its own text.
@@ -378,13 +415,19 @@ version (5 and 7); card texts and wireframes (3 and 7); the CLO's conditions (4,
   The CTO owns the rules, reviews them every 90 days and at each release; the config holds the date and the probe fails after 120 days.
 - `server/push-ci-exposure.ts` reads the pushed tree and the default branch. A match is a workflow that can use a secret, identity token,
   write token or self-hosted runner, a job with `environment:`, a reusable workflow, missing `permissions`, or a file it cannot read.
+- **One CI job** in `ci.yml`, part of the required `test` result, runs the scanner tests in the built runtime image; CI builds only the
+  `builder` and `cli-tools` stages today. The job always starts and decides in a step: it builds when the image, the lock file, the scanner,
+  the push code, `server/publish/` or the job itself changes, or when the changed files cannot be read. It fails if a test is skipped or
+  bubblewrap cannot run. No condition on the job itself, because a skipped required check stalls the queue. Measure the build time without
+  the registry cache first.
 - **Replay** over at least 300 past merges of our own repositories, the trial repository included: hits per rule, limits reached, time.
   Only counts are kept. Each flagged value is sorted into real or false on the machine that ran it. A real one is replaced the same day.
 
 ### Phase 6: Setting and Stop (flag `uncarded-push`, off; both controls hidden)
 
 - `workspace_publish_setting` and `conversation_publish`, their functions, export and erasure.
-- Workspace setting with a confirmation (frame 07). It cannot be turned on with more than one member, and counts as on only while the
+- Workspace setting with a confirmation (frame 07). Before the Owner confirms, it says whether this repository can get a merge card and, if
+  not, whether a GitHub setting or the GitHub plan is the reason. Pushing without a card still works there, and merging happens on GitHub. It cannot be turned on with more than one member, and counts as on only while the
   Owner who turned it on is still an Owner; the page says why if not. Turning it off is the workspace stop. The row is absent while the
   flag is off, and the server refuses to turn it on before Phase 7.
 - Stop for the conversation. `edit_c4_diagram` is off while the setting is on.
@@ -396,10 +439,13 @@ version (5 and 7); card texts and wireframes (3 and 7); the CLO's conditions (4,
   "push stopped" message (frame 06), the conversation line (frame 05), and one transaction for settling and the line.
 - Any approved push to the open branch records its commit, so that a carded first push does not card the next ones.
 - The broker refuses a push to the open branch and names the push tool instead. While the conversation is paused it refuses every push and
-  pull request. It reads the state on the server, before a card and before consuming; unreadable means refuse.
+  pull request. Both checks sit in the dispatcher's answers in `channel-deps.ts`: in `createVend`, before a card, and in `consume`, which
+  loads the approval by id to learn its ref and kind, within the existing 3 s and before the spend, so that a refusal spends nothing.
+  Unreadable means refuse. The refusal has its own closed reason. Accepted: a pause that lands between that read and the spend.
 - A file under `.github/workflows` counts as changed only if it differs from the base and from the tip. If Phase 0.3 shows that GitHub
   refuses such pushes: refuse before any card, tell the agent to push the rest, and give the user the change to make on GitHub. Otherwise,
   and always for `.github/actions`, today's card.
+- The CI job of Phase 5 also runs the integration test.
 - One integration test with a real Postgres, a real git remote and the scanner from the built image, including a process killed after the
   push.
 - **Live test** in the trial workspace, on the production deployment, with the broker on (its token needs the customer App, which dev does
@@ -421,25 +467,25 @@ take 214 first.
 |---|---|
 | 0 | `knowledge-base/engineering/architecture/decisions/ADR-360-uncarded-publishing-to-a-server-named-branch.md` |
 | 2 | `server/web-pull-request-tool.ts`, `test/web-pull-request-tool.test.ts` |
-| 3 | `server/github-merge-state.ts`, `server/github-merge.ts`, `components/chat/merge-approval-card.tsx`, `supabase/migrations/214_approval_request_merge.sql` with its down file and `supabase/verify/214_approval_request_merge.sql`, `test/github-merge-state.test.ts`, `test/github-merge.test.ts`, `test/approval/merge-card.test.tsx` |
-| 4 | `supabase/migrations/215_agent_publish_event.sql` with its down file and `supabase/verify/215_agent_publish_event.sql`, `server/publish/records.ts`, `server/publish/settle.ts`, `server/publish/ops.ts`, `scripts/probe-publish-ops.sh`, `test/publish-records.tenant-isolation.test.ts`, `test/publish-settle.test.ts`, `test/server/account-delete-publish-records.test.ts`, `knowledge-base/engineering/operations/runbooks/uncarded-publishing.md` |
+| 3 | the CLO's ruling on C3 in `knowledge-base/legal/audits/`, `server/github-merge-state.ts`, `server/github-merge.ts`, `components/chat/merge-approval-card.tsx`, `supabase/migrations/214_approval_request_merge.sql` with its down file and `supabase/verify/214_approval_request_merge.sql`, `test/github-merge-state.test.ts`, `test/github-merge.test.ts`, `test/approval/merge-card.test.tsx` |
+| 4 | the CLO review file in `knowledge-base/legal/audits/`, `supabase/migrations/215_agent_publish_event.sql` with its down file and `supabase/verify/215_agent_publish_event.sql`, `server/publish/records.ts`, `server/publish/settle.ts`, `server/publish/ops.ts`, `scripts/probe-publish-ops.sh`, `test/publish-records.tenant-isolation.test.ts`, `test/publish-settle.test.ts`, `test/server/account-delete-publish-records.test.ts`, `knowledge-base/engineering/operations/runbooks/uncarded-publishing.md` |
 | 5 | `server/push-new-objects.ts`, `server/push-secret-scan.ts`, `server/push-secret-scan.toml`, `server/push-ci-exposure.ts`, `scripts/replay-push-scan.ts`, `test/push-new-objects.test.ts`, `test/push-secret-scan.test.ts`, `test/push-secret-scan-rules.test.ts`, `test/push-ci-exposure.test.ts`, `test/dockerfile-gitleaks-install.test.ts` |
 | 6 | `supabase/migrations/216_publish_setting_and_branch.sql` with its down file and `supabase/verify/216_publish_setting_and_branch.sql`, `server/publish/setting.ts`, `server/publish/branch.ts`, `app/api/workspace/publish-setting/route.ts`, `app/api/conversations/[id]/publish-stop/route.ts`, `components/settings/publish-setting-toggle.tsx`, `test/publish-setting.test.ts`, `test/publish-branch.test.ts` |
-| 7 | `supabase/migrations/217_push_line_and_publish_approval.sql` with its down file and `supabase/verify/217_push_line_and_publish_approval.sql`, `server/publish/restart-rules.ts`, `server/publish/card-notes.ts`, `components/chat/publish-approval-card.tsx`, `components/chat/push-line.tsx`, `components/chat/push-stopped-message.tsx`, `test/publish-restart-rules.test.ts`, `test/publish-push-order.test.ts`, `test/publish-push.integration.test.ts`, `test/push-line.test.tsx`, `test/push-stopped-message.test.tsx` |
+| 7 | `supabase/migrations/217_push_line_and_publish_approval.sql` (also `authorize_uncarded_push`) with its down file and `supabase/verify/217_push_line_and_publish_approval.sql`, `server/publish/restart-rules.ts`, `server/publish/card-notes.ts`, `components/chat/publish-approval-card.tsx`, `components/chat/push-line.tsx`, `components/chat/push-stopped-message.tsx`, `test/publish-restart-rules.test.ts`, `test/publish-push-order.test.ts`, `test/publish-push.integration.test.ts`, `test/push-line.test.tsx`, `test/push-stopped-message.test.tsx` |
 | 8 | `server/publish/decision.ts`, `test/publish-decision.test.ts` |
 
 ## Files to Edit
 
 | Phase | Files |
 |---|---|
-| 1 | `server/credential-broker/classify.ts`, `server/credential-broker/session-scope.ts`, `server/credential-broker/vend-agent-text.ts`, `test/credential-broker/classify.test.ts`, `test/credential-broker/receive-pack.test.ts`, `test/approval-guard1-mutation.test.sh` |
-| 2 | `server/git-auth.ts`, `server/github-app.ts`, `server/push-branch.ts`, `server/cc-github-push.ts`, `server/cc-dispatcher.ts`, `lib/feature-flags/server.ts`, `.env.example`, `plugins/soleur/skills/flag-set-role/scripts/flip.sh`, `test/git-auth-hardened-env.test.ts`, `test/github-app-token-scope.test.ts`, `test/cc-github-push.test.ts`, `test/approval/runner-census.test.ts`, `test/approval/tools-census.test.ts`, `test/approval/canonical-schema-drift.test.ts`, `test/cc-github-read-permission.test.ts` |
-| 3 | `server/approval/tools.ts`, `server/approval/canonical.ts`, `server/approval/render.ts`, `server/approval/gate.ts`, `server/approval/gate-flow.ts`, `server/approval/grants.ts`, `server/approval/card-frame.ts`, `server/tool-tiers.ts`, `server/tool-labels.ts`, `server/cc-github-push.ts`, `server/cc-dispatcher.ts`, `lib/types.ts`, `lib/ws-zod-schemas.ts`, `lib/approval-copy.ts`, `components/chat/approval-request-card.tsx`, `components/approvals/approval-landing.tsx`, `test/helpers/expected-tool-tiers.ts`, `test/approval/fixtures.ts`, `test/approval/canonical.test.ts`, `test/approval/grants.test.ts`, `test/approval/gate-flow.test.ts`, `test/approval/tools-census.test.ts`, `test/approval/runner-census.test.ts`, `test/approval/canonical-schema-drift.test.ts`, `test/cc-dispatcher-real-factory.test.ts`, `test/census-git-push-sites.test.ts` |
-| 4 | `server/github-merge.ts`, `server/inngest/functions/cron-approval-expiry.ts`, `server/dsar-export-allowlist.ts`, `server/dsar-export.ts`, `server/account-delete.ts`, `infra/mu1-cleanup-guard.mjs`, `infra/sentry/issue-alerts.tf`, `infra/sentry/alert-reference.json`, `supabase/verify/174_api_data_grants_snapshot.sql`, `test/rls-fuzz/table-grants.ts`, `test/rls-fuzz/targets.ts`, `test/rls-fuzz/rpc-cases.ts`, `test/helpers/tenant-isolation-teardown.ts`, `knowledge-base/legal/article-30-register.md`, `knowledge-base/legal/compliance-posture.md` |
-| 5 | `Dockerfile`, `knowledge-base/engineering/operations/secret-scanning.md` |
-| 6 | `server/c4-concierge-tools.ts`, `server/resolve-c4-eligible.ts`, `server/cc-dispatcher.ts`, `app/(dashboard)/dashboard/settings/scope-grants/page.tsx`, `lib/feature-flags/server.ts`, `.env.example`, `plugins/soleur/skills/flag-set-role/scripts/flip.sh`, and the seven export, erasure and isolation files of Phase 4 |
-| 7 | `server/push-branch.ts`, `server/approved-push-runs.ts`, `server/approved-push-store.ts`, `server/approval/gate-flow.ts`, `server/approval/gate-types.ts`, `server/approval/gate.ts`, `server/approval/grants.ts`, `server/approval/tools.ts`, `server/approval/canonical.ts`, `server/approval/render.ts`, `server/approval/service.ts`, `server/approval/view-model.ts`, `server/approval/reattach.ts`, `server/web-pull-request-tool.ts`, `server/github-tools.ts`, `server/cc-github-push.ts`, `server/cc-dispatcher.ts`, `server/credential-broker/vend-create.ts`, `server/credential-broker/vend-decision.ts`, `server/publish/settle.ts`, `server/inngest/functions/cron-approval-expiry.ts`, `server/api-messages.ts`, `server/ws-handler.ts`, `server/stream-replay-buffer.ts`, `lib/ws-client.ts`, `lib/ws-zod-schemas.ts`, `lib/chat-state-machine.ts`, `lib/types.ts`, `lib/approval-copy.ts`, `components/chat/chat-surface.tsx`, `test/chat-message-exhaustiveness.test-d.ts` |
-| 8 | `server/approval/gate-flow.ts`, `server/cc-dispatcher.ts`, `server/github-tools.ts`, `lib/web-egress-disclosure.ts`, `lib/approval-copy.ts`, the three ADRs and the C4 files named below |
+| 1 | `server/credential-broker/classify.ts`, `server/credential-broker/session-scope.ts`, `server/credential-broker/vend-agent-text.ts`, `server/credential-broker/vend-audit-keys.ts`, `server/credential-broker/b1-seam.ts`, `server/credential-broker/intercept-contract.ts`, `server/credential-broker/intercept.ts`, `server/egress-chain/protocol.ts`, `server/cc-dispatcher.ts`, `test/credential-broker/session-scope.test.ts`, `test/credential-broker/b1-seam.test.ts`, `test/credential-broker/intercept-contract.test.ts`, `test/credential-broker/intercept.test.ts`, `test/credential-broker/conformance/cases.ts`, `test/egress-chain/protocol.test.ts`, `test/credential-broker/classify.test.ts`, `test/credential-broker/receive-pack.test.ts`, `test/approval-guard1-mutation.test.sh` |
+| 2 | `server/approval/gate.ts`, `server/git-auth.ts`, `server/github-app.ts`, `server/push-branch.ts`, `server/cc-github-push.ts`, `server/cc-dispatcher.ts`, `lib/feature-flags/server.ts`, `.env.example`, `plugins/soleur/skills/flag-set-role/scripts/flip.sh`, `test/git-auth-hardened-env.test.ts`, `test/github-app-token-scope.test.ts`, `test/cc-github-push.test.ts`, `test/approval/runner-census.test.ts`, `test/approval/tools-census.test.ts`, `test/approval/canonical-schema-drift.test.ts`, `test/cc-github-read-permission.test.ts` |
+| 3 | `server/approval/tools.ts`, `server/approval/canonical.ts`, `server/approval/render.ts`, `server/approval/gate.ts`, `server/approval/gate-flow.ts`, `server/approval/grants.ts`, `server/approval/card-frame.ts`, `server/tool-tiers.ts`, `server/tool-labels.ts`, `server/cc-github-push.ts`, `server/cc-dispatcher.ts`, `lib/types.ts`, `lib/ws-zod-schemas.ts`, `lib/approval-copy.ts`, `components/chat/approval-request-card.tsx`, `components/approvals/approval-landing.tsx`, `test/helpers/expected-tool-tiers.ts`, `test/approval/fixtures.ts`, `test/approval/canonical.test.ts`, `test/approval/grants.test.ts`, `test/approval/gate-flow.test.ts`, `test/approval/tools-census.test.ts`, `test/approval/runner-census.test.ts`, `test/approval/canonical-schema-drift.test.ts`, `test/cc-dispatcher-real-factory.test.ts`, `test/census-git-push-sites.test.ts`, `knowledge-base/legal/article-30-register.md`, `knowledge-base/engineering/architecture/decisions/ADR-309-*.md`, `knowledge-base/engineering/architecture/diagrams/model.c4` |
+| 4 | `server/github-merge.ts`, `server/inngest/functions/cron-approval-expiry.ts`, `server/dsar-export-allowlist.ts`, `server/dsar-export.ts`, `server/account-delete.ts`, `infra/mu1-cleanup-guard.mjs`, `infra/sentry/issue-alerts.tf`, `infra/sentry/alert-reference.json`, `supabase/verify/174_api_data_grants_snapshot.sql`, `test/rls-fuzz/table-grants.ts`, `test/rls-fuzz/targets.ts`, `test/rls-fuzz/rpc-cases.ts`, `test/helpers/tenant-isolation-teardown.ts`, `knowledge-base/legal/article-30-register.md`, `knowledge-base/legal/compliance-posture.md`, `scripts/encryption-posture-ledger.json` (repository root), and `model.c4` and `views.c4` |
+| 5 | `Dockerfile`, `.github/workflows/ci.yml`, `scripts/ci-push-dedupe.test.sh`, `knowledge-base/engineering/operations/secret-scanning.md` |
+| 6 | `server/c4-concierge-tools.ts`, `server/resolve-c4-eligible.ts`, `server/cc-dispatcher.ts`, `app/(dashboard)/dashboard/settings/scope-grants/page.tsx`, `lib/feature-flags/server.ts`, `.env.example`, `plugins/soleur/skills/flag-set-role/scripts/flip.sh`, `server/inngest/functions/cron-approval-expiry.ts`, `model.c4`, and the export, erasure and isolation files of Phase 4 |
+| 7 | `server/push-branch.ts`, `server/approved-push-runs.ts`, `server/approved-push-store.ts`, `server/approval/gate-flow.ts`, `server/approval/gate-types.ts`, `server/approval/gate.ts`, `server/approval/grants.ts`, `server/approval/tools.ts`, `server/approval/canonical.ts`, `server/approval/render.ts`, `server/approval/service.ts`, `server/approval/view-model.ts`, `server/approval/reattach.ts`, `server/web-pull-request-tool.ts`, `server/github-tools.ts`, `server/cc-github-push.ts`, `server/cc-dispatcher.ts`, `server/credential-broker/channel-deps.ts`, `server/credential-broker/vend-create.ts`, `server/credential-broker/vend-audit-keys.ts`, `server/credential-broker/vend-agent-text.ts`, `server/egress-chain/protocol.ts`, `server/publish/records.ts`, `server/publish/settle.ts`, `server/inngest/functions/cron-approval-expiry.ts`, `server/api-messages.ts`, `server/ws-handler.ts`, `server/stream-replay-buffer.ts`, `lib/ws-client.ts`, `lib/ws-zod-schemas.ts`, `lib/chat-state-machine.ts`, `lib/types.ts`, `lib/approval-copy.ts`, `components/chat/chat-surface.tsx`, `test/chat-message-exhaustiveness.test-d.ts`, `test/credential-broker/channel-deps.test.ts`, `test/egress-chain/protocol.test.ts`, `.github/workflows/ci.yml`, `knowledge-base/legal/article-30-register.md`, `ADR-309`, `model.c4` |
+| 8 | `server/approval/gate-flow.ts`, `server/cc-dispatcher.ts`, `server/github-tools.ts`, `lib/web-egress-disclosure.ts`, `lib/approval-copy.ts`, ADR-311, ADR-325, ADR-360 and the engine-to-GitHub relationship in `model.c4` |
 
 ## Open Code-Review Overlap
 
@@ -460,6 +506,8 @@ The file lists grew after that search. Repeat it in the "Before each phase" chec
 - **If this leaks, the user's data and credentials are exposed via:** an uncarded push of customer data or a secret to a public
   repository (Guard 2); a changed test that sends CI secrets out (Guard 5); or a preview that a hosting service publishes from a branch
   push, also for a private repository. The scan does not look for personal data or private text.
+- **If the approval lock fails, the user's product changes without them:** a fault in Soleur could release a change to a partner's production
+  without their approval, and no review on GitHub would catch it (Guard 3, "The first partner approves on our card").
 - **Brand-survival threshold:** single-user incident
 - **Threshold decision (challengeable):** one public push of one customer's secret cannot be taken back, so one user is enough.
 
@@ -481,8 +529,8 @@ CPO sign-off is required before `soleur:work` starts. `soleur:engineering:review
 
 | For | Needed |
 |---|---|
-| Phase 7's live test, in one Jikigai workspace | Phases 1 to 7 merged and #12668 closed. The credential broker on there (#11637), for at least an hour, so older tokens have expired. A private repository named by the Owner, one member only (enforced in code), no merge queue, and a note of whether a hosting service is connected. The legal items above. The replay run on that repository, every flagged value sorted into real or false, and the figure shown to the Owner. Final card texts approved by the copywriter and the CLO. Stop tested on the live host. |
-| The trial | The live test passed and Phase 8 merged. The Phase 0 measurement repeated with the customer App. The trial counts as evidence for the first partner only if its repository has the GitHub settings below and uses the customer App. |
+| Phase 7's live test, in one Jikigai workspace | Phases 1 to 7 merged and #12668 closed. The credential broker on there (#11637), for at least an hour, so older tokens have expired. A private repository named by the Owner, one member only (enforced in code), no merge queue, the GitHub settings that the merge card needs (a pull request required, force pushes and deletion blocked, "Allow auto-merge" off, no bypass for the App), and a note of whether a hosting service is connected. The legal items above. The replay run on that repository, every flagged value sorted into real or false, and the figure shown to the Owner. Final card texts approved by the copywriter and the CLO. Stop tested on the live host. |
+| The trial | The live test passed and Phase 8 merged. The Phase 0 measurement repeated with the customer App. The trial counts as evidence for the first partner only if production deploys only from the default branch and required checks are pinned as below, and it uses the customer App. |
 | A customer | The trial decided. The full DPIA and counsel's answer to Q-1 of the 2026-11-18 memo. Live policies, terms and their mirrors, with one sentence on the default-branch writes. A secret scan on both default-branch writes (#14926). An export that includes the approver's own decisions. The approval-queue screening and interest assessment. An `Auto` grant for the named action class. At most 1 in 20 merged pull requests with a false alarm, over at least 300 merges. All 5 founders who read a merge card and a publishing card can say what goes live and that nobody reviewed it. Production deploys only from the default branch. The page changes below. A public-repository trial before any customer uses a public repository. |
 | The first partner, who approves on the merge card | All of the customer row, and the next section. |
 | A workspace with more than one member | The open limb of #14596 closed. A list for the Owner of the conversations that can push, with Stop (the CLO's ruling L6 says what it may show). A notice to the requester when a late approval comes. |
@@ -499,6 +547,8 @@ conditions (`knowledge-base/legal/audits/`, dated file in Phase 3):
   can merge or release. At onboarding, a direct push, a force push and a file write with the App's token are each refused by GitHub.
 - **On paper:** new §2.2 of the partner agreement; counsel's answers on the evidence clause and on liability, or the Owner's written
   acceptance of that risk. Q-1 cannot be waived.
+- **The partner's GitHub plan** is asked in the readiness assessment, with who pays for an upgrade. What a partner uses if they are ready
+  before the card is, is open; the CPO recommends approving on GitHub until then.
 - **Built here:** the check of the GitHub rules, the approval line in the merge commit, and the proof fields (Phases 3 and 4). The rest is
   tracked in #14928.
 
@@ -506,7 +556,7 @@ conditions (`knowledge-base/legal/audits/`, dated file in Phase 3):
 
 - **Setting:** "If a hosting service is connected to a repository, each push may publish a preview of the work, even when the repository is
   private. Soleur does not check for this. Check the settings of your hosting service first. Look for 'preview' or 'branch' deployments, or
-  ask your agent where to find them." It also says that some repositories must be merged on GitHub.
+  ask your agent where to find them." It also says whether this repository can get a merge card (wording: CLO and copywriter, Phase 6).
 - **Setting, default branch:** "This setting covers your agent's work branches. Separately, Soleur saves your knowledge-base files to your
   main branch. If that branch is protected, the files go into a pull request instead. Soleur does this today, without asking and without
   checking these files for passwords or keys. This setting and Stop do not change that."
@@ -551,7 +601,7 @@ conditions (`knowledge-base/legal/audits/`, dated file in Phase 3):
 | Cards per merged pull request, merge card included | median at most 1, or 2 with a publishing card. There is no figure from before to compare with |
 | Merged pull requests with one or more false secret alarms | at most 1 in 20, measured by the replay over at least 300 merges; a condition for customers, not for the trial. Every hit in the trial is looked at, and none may leave turning the setting off as the only way on |
 | Pushes that fall back to a card | at most 1 in 10, with the reason recorded |
-| Merges refused although GitHub would allow them | at most 1 in 10 |
+| Merges refused although GitHub would allow them (missing GitHub rules not counted) | at most 1 in 10 |
 | Time from card to approval; approved merges later undone; grants that reach 7 days; most pushes in one pull request | recorded, no threshold yet |
 
 The figures are the CPO's proposals, not measurements. A first replay flagged 24 of 400 merges of this repository (6.0%), most in test files
@@ -576,7 +626,8 @@ Flags are off in dev and production. `infra/sentry/alert-reference.json` and the
 
 ### Vendor-tier reality check
 
-No new vendor and no paid tier for Soleur. A partner may need a paid GitHub plan for branch rules on a private repository (not confirmed).
+No new vendor and no paid tier for Soleur. GitHub offers protected branches and rulesets on private repositories only from the Pro or Team
+plan upwards, so a founder on the free plan needs an upgrade to get a merge card.
 
 ## Observability
 
@@ -642,7 +693,7 @@ Already modelled: the Owner (`founder`), GitHub (`github`), `approvalStore`, and
 - a database `publishStore` for the three tables (Phases 4 and 6), with edges from `webapp` and `engine`;
 - `approvalStore`: "eight gated agent tools" becomes stale in Phase 3, and "single-use" needs the publishing exception in Phase 7;
 - the `engine` to GitHub relationship: uncarded pushes and approved merges;
-- the alert count, checked by `plugins/soleur/test/c4-count-parity.test.sh`.
+- the alert count. `plugins/soleur/test/c4-count-parity.test.sh` does not check it, so compare it by hand.
 
 ### Sequencing
 
@@ -689,7 +740,7 @@ rows 2 and 5, Guard 4 row 4.
 
 ### Guard 1 — No push without scan and authorize
 
-**Property.** Every push without its own approval has a clean scan of that commit and a `started` row before a token is requested.
+**Property.** Every push without its own approval has a clean scan of that commit and a `started` row before a write token is requested.
 
 **Assembly.** `putPublishGrant` is the only way in; `pushApproved` is the only code that pushes with such a grant. Both `putGrant` and
 `putPublishGrant` are chokepoints, and every handler that calls `checkGrant` is in scope.
@@ -714,8 +765,14 @@ rows 2 and 5, Guard 4 row 4.
 | 12 | Treat an unreadable or changed visibility as private | RED |
 | 13 | Accept a setting row that agreed to an older text version | RED |
 | 14 | Push while an open pull request from this branch has auto-merge armed, or that list is unreadable | RED |
-| 15 | Must pass: a second push after a merge from main, or after "Update branch" | GREEN |
-| 16 | Must pass: a lost note still ends in a card | GREEN |
+| 15 | Take the block from the open row only, so that a pause disappears after a merge | RED |
+| 16 | Skip the block check for another branch, or after a gate error | RED |
+| 17 | Let `card_after_note` pass a check that the approval does not name, a hit on the second run, or a pause | RED |
+| 18 | Settle a row that is no longer `started` | RED |
+| 19 | Show two cards in turn for two reasons found in one round | RED |
+| 20 | Must pass: a push whose scan hits a limit goes out after one card | GREEN |
+| 21 | Must pass: a second push after a merge from main, or after "Update branch" | GREEN |
+| 22 | Must pass: a lost note still ends in a card, and still matches an approved one | GREEN |
 
 ### Guard 2 — The scan sees everything new
 
@@ -758,7 +815,7 @@ closed elsewhere: the shell token (#12668), the broker's endpoint list, and Guar
 | # | Mutation | Expected |
 |---|---|---|
 | 1 | Drop `sha` from the call | RED |
-| 2 | Move the second state read to before the approval is consumed | RED |
+| 2 | Remove the second state read, just before the call | RED |
 | 3 | Accept `UNSTABLE`, `UNKNOWN` or `BLOCKED` | RED |
 | 4 | Treat a GraphQL reply with `errors` as "no queue" | RED |
 | 5 | Add a second merge call after a 405 or a timeout | RED |
@@ -768,7 +825,11 @@ closed elsewhere: the shell token (#12668), the broker's endpoint list, and Guar
 | 9 | Ignore a second member | RED |
 | 10 | Treat missing or unreadable GitHub rules as present | RED |
 | 11 | Add a GitHub write call without a disposition in the census | RED |
-| 12 | Must pass: a clean pull request with no check runs, 120 s old | GREEN |
+| 12 | Ignore that the App may bypass the rules | RED |
+| 13 | Ignore that force pushes, deletion or auto-merge are allowed | RED |
+| 14 | Register the merge tool when the posture is not `admitted` | RED |
+| 15 | Merge without the approval line in the merge commit | RED |
+| 16 | Must pass: a clean pull request with no check runs, 120 s old | GREEN |
 
 ### Guard 4 — The broker never writes these refs
 
@@ -776,7 +837,7 @@ closed elsewhere: the shell token (#12668), the broker's endpoint list, and Guar
 more than one ref, or deletes one.
 
 **Assembly.** The `receive-pack` arm of `classify.ts`, which every broker push passes before an approval is read. For the open branch, from
-Phase 7: one read on the server in `vend-create.ts` and one before consume in `vend-decision.ts`.
+Phase 7: the dispatcher's `createVend` and `consume` answers in `channel-deps.ts`.
 
 **Threat model.** Deliberate evasion. Accepted: a default branch renamed during a session, until the next admission.
 
@@ -835,8 +896,8 @@ workflow runs.
 ## Risks
 
 - If Phase 0 shows that merge state hides commit statuses, some customers must accept a new App permission before they get a merge card.
-- A merge card needs GitHub rules that force a pull request. On a private repository these may need a paid GitHub plan, so some
-  workspaces will merge on GitHub.
+- A merge card needs GitHub rules that force a pull request. GitHub's free plan does not offer them on private repositories, which many early
+  founders may use. They get fewer push cards and merge on GitHub; the setting says so before they turn it on.
 - With the partner's approval in Soleur, a fault in Soleur is no longer caught by a review on GitHub. GitHub still insists on a pull request.
 - Two new systems, the broker and this feature, are tried close together. The broker goes on before Phase 7's live test, so a fault can be
   placed while every push still shows a card.
@@ -861,13 +922,15 @@ workflow runs.
   the setting.
 - **A late check needs a card:** nothing is pushed, the repeated call raises the right card, and a restart in between changes nothing.
 - **Stop, then a late approval of an older card:** the approval opens nothing.
+- **Pause, then another branch, a merge of the first pull request, or the broker:** each push and new pull request is refused.
+- **Pause, then a commit that cannot be checked:** one test for each reason; each message names the limit and the next step.
 - **"Update branch" or a hand edit on GitHub, then a push:** works after the agent merges the branch; a tip that is not an ancestor is refused.
 - **A carded first push, then an uncarded one:** the second needs no card.
 - **A pull request opened by hand from the branch, with auto-merge armed:** the push is refused.
 - **Second task and undo in the same conversation:** each gets a new branch and pull request, and a new publishing card where one was
   needed before. A private repository that needed no card gets none.
 - **Each row of the restart table, and each combination of the two flags, the setting and the broker posture:** one test.
-- **Second member joins:** the next push gets today's card and the merge tool refuses.
+- **Second member joins:** the next push gets today's card, or is refused while stopped or paused; the merge tool refuses.
 - **Edited `shallow` file, forged `origin/<default>`:** a card or a refusal, never an uncarded push.
 - **Owner demoted between the gate and authorize:** no token is requested.
 - **Process stops after the push:** the expiry job settles the row; if it was the first push of the branch, the next push settles it.
@@ -894,7 +957,8 @@ Component tests are `.test.tsx` under `test/`. Type check: `cd apps/web-platform
 
 **Status:** reviewed
 **Assessment:** Three CTO rulings (F1 to F6 and G1 to G12 on 2026-12-28, H1 to H15 on 2026-12-29), each checked against the code. The third
-follows a plan review by seven reviewers and wins where they differ: no record-only phase, three tables, one restart rule, no cap on
+follows a plan review by seven reviewers and wins where they differ. A second architecture check of the rewritten plan closed 13 of 17
+findings and led to the fixes in this version. The third ruling: no record-only phase, three tables, one restart rule, no cap on
 pushes, eight pull requests.
 
 ### Legal
@@ -925,9 +989,10 @@ switched-off phases by itself, hence the release-note rule.
 
 #### Findings
 
-- CPO sign-off confirmed on 2026-12-29 for building with the flags off: conditions B1 and B3 to B8 are met in the plan, and B2 was decided
-  otherwise by the Owner. Switching on still depends on the rows of "Before turning it on". The sign-off was given before the CTO's third
-  ruling; the CPO then confirmed the false-alarm limit for the plan without record-only.
+- "CPO sign-off renewed on 2026-12-29 for the plan at 95871ea26c, for building with the flags off, on condition that A1 to A5 are in the plan
+  before Phase 3 starts; switching on for the live test, the trial, a customer or the first partner still depends on its own row of 'Before
+  turning it on'." A1 to A5 are in this version: the setting says whether a merge card is possible, the live test's GitHub settings, the
+  partner's GitHub plan, the harm of a failed approval lock, and the documented plan limits.
 - The flow analysis found 17 gaps in the first version and 15 in the second. The CTO closed them; the ones that need more than one member
   are conditions for lifting that rule.
 - The Owner approved the wireframes in `knowledge-base/product/design/approvals/merge-and-publish-approval.pen`. A third pass brings the
@@ -949,7 +1014,8 @@ switched-off phases by itself, hence the release-note rule.
 | 2026-12-29 | Order, after a conflict with the broker work | One trial at the end: build after #12668, the broker on just before the first live test, cards counted once |
 
 Still to decide: which private repository is used (before Phase 7's live test); a go-ahead for the throwaway repositories of Phase 0, one of
-them public; whether to ask counsel about evidence and liability or accept that risk in writing (before the first partner).
+them public; whether to ask counsel about evidence and liability or accept that risk in writing, and what a partner uses if they are ready before the card
+is (both before the first partner).
 
 ## Scope Check
 
@@ -1005,7 +1071,7 @@ them public; whether to ask counsel about evidence and liability or accept that 
 ### Split Assessment
 
 - Subsystems touched: 3 — `apps/web-platform`, `plugins/soleur`, `knowledge-base`
-- Planned files: about 140 | Estimated changed lines: 18,000 to 25,000 (the CTO's extrapolation from five recent approval pull requests)
+- Planned files: about 158 | Estimated changed lines: 18,000 to 25,000 (the CTO's extrapolation from five recent approval pull requests)
 - Thresholds: >= 4 subsystem roots OR > 25 planned files OR > 800 estimated lines
 - Recommendation: split — one pull request for each of Phases 1 to 8, plus the measuring task
 
@@ -1022,6 +1088,7 @@ them public; whether to ask counsel about evidence and liability or accept that 
 - [ ] Phase 3: the census test turns red when a GitHub write call without a disposition is added.
 - [ ] Phase 4: export, erasure and retention tests cover the event table; the Article 30 entry is in the same diff.
 - [ ] Phase 5: a planted secret is found in an earlier commit, in a merge, across a window boundary, in a file name and in a commit message.
+- [ ] Phase 5: the scanner tests run in the built image in CI, and the job fails if they are skipped.
 - [ ] Phase 5: the replay note over at least 300 merges is committed, with counts per rule and no path or value.
 - [ ] Phase 6: export and erasure tests cover both tables; the setting cannot be turned on with two members.
 - [ ] Phase 7: no write token is requested when the scan, the CI check or authorize refuses; each such push has a settled row that names its
