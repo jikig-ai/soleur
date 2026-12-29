@@ -1098,9 +1098,9 @@ span to the NEXT registered mark.
     lost its runner. Two earlier nine-run windows did not land: `d07c3142f6` was refused on five unlisted suites,
     which were made faster together with 13 others, and `e4960b94e5` was accepted but voided when review fixes
     edited priced suites.
-  - **Light.** 897 suites, all measured, total 15147.0 s (main's table: 16005.5 s). Predicted legs 1 to 12:
-    1280.7, 1245.9, 1263.1, 1247.2, 1239.0, 1286.4, 1293.0, 1286.0, 1239.9, 1238.1, 1238.3 and 1289.3 s. Spread
-    **54.9 s**; 100 rows sit on another leg than on main. Main's assignment at these same prices has a slowest
+  - **Light.** 899 suites, 897 measured and 2 at the floor, total 15151.4 s (main's table: 16008.9 s). Predicted
+    legs 1 to 12: 1293.2, 1244.2, 1257.0, 1242.8, 1241.8, 1291.0, 1260.9, 1292.2, 1239.2, 1241.1, 1263.3 and
+    1284.6 s. Spread **54.0 s**; 60 rows sit on another leg than on main. Main's assignment at these same prices has a slowest
     leg of 1788 s and a spread of 963 s, so moving the rows alone cuts the slowest light leg by 28%. That is a
     model of the assignment, not a measurement of main before this PR; the saving from the faster suites comes
     on top.
@@ -1111,9 +1111,15 @@ span to the NEXT registered mark.
     `r2-state-move` 28.2 s → 99.6 s (3.5x, for 2.15x the assertions) and `lint-encryption-posture` 24.1 s →
     43.4 s (1.8x, for 1.19x). `pre-push-ratchet-lane` priced at 130.9 s (1.21x) and was not refused.
   - **Priced before main's last edits.** Main edited these suites after `345b057ac2`, so they keep the price of
-    that commit: `jump-flip-preflight` (heavy), `context-sanitize`, `operator-script`, `seat-liveness`, `break-glass-git-data-refusal`,
-    `destroy-guard-counter-web-platform`, `git-data-host-replace-gate` and `infra-privileged-tier-census`. Main
-    added no suite, so no row is at the floor.
+    that commit. Heavy: `jump-flip-preflight` and `battery-tag-authorship-mutations`. Light: `context-sanitize`,
+    `infra-validation-detect`, `npm-publish-oidc`, `operator-script`, `r2-p4-fence`, `r2-state-move`,
+    `scheduled-egress-injector-watch`, `seat-liveness`, `battery-tag-authorship`, `guard-vacuity-floor`,
+    `lint-encryption-posture`, `test-all-affected-{a,b,c,d}`, `tunnel-connector-census`, `bastion-host-replace-gate`,
+    `break-glass-git-data-refusal`, `destroy-guard-counter-web-platform`, `git-data-host-replace-gate`,
+    `infra-privileged-tier-census` and `jump-holder-gate`. Main added two suites, `web1-luks-rehearsal-plan-shape` and
+    `web1-luks-rehearsal-workflow`; both are at the 2.2 s floor until a later re-price measures them.
+  - **Regenerated once before landing.** #14872 changed the light tables while this PR was in the merge queue. The
+    tables above come from main's tables and the same nine runs (runbook step 6); no price was edited by hand.
   - **Caps.** `test-all-infra-coverage-notice` prices at 208.1 s against the 600 s cap.
     `registry-gate-mutation-battery` prices at 189.6 s, so its 961 s exemption row is gone (#11679). No
     cap, bound or timeout was raised.
