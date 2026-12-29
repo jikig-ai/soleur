@@ -71,7 +71,8 @@
 # pass included — `gate seats <panel-size>` before dispatch). `agent_rounds` =
 # orchestration dispatches (one-shot child skills, drain items, resolver
 # fan-outs). `fix_rounds` = fix/retry iterations. `ci_cycles` = CI runs the run
-# itself drove (each push to the PR head). `ci_wall_s` = measured CI wall-clock
+# itself drove (each push to the PR head, except the backup pushes of
+# push-after-commit.sh, which it does not wait on). `ci_wall_s` = measured CI wall-clock
 # seconds (#11775) — summed over the driven runs whose timing was readable; a
 # caller with no measurement posts NOTHING, so the count is a floor and count 0
 # means "never measured", which the render surfaces print as

@@ -750,6 +750,15 @@ if [[ "${1:-}" == "exec" && "$*" == *"PQC_PEER_KEX_PEER="* ]]; then
   fi
   exit "${MOCK_PQC_PEER_KEX_RC:-0}"
 fi
+if [[ "${1:-}" == "exec" && "$*" == *"PQC_INNGEST_KEX_PROBE=1"* ]]; then
+  printf '%s\n' "$*" | tr '\n' ' ' | sed 's/ $//' >> "${MOCK_PQC_INNGEST_KEX_LOG:-/dev/null}"
+  if [[ -n "${MOCK_PQC_INNGEST_KEX_OUT+x}" ]]; then
+    printf '%s' "$MOCK_PQC_INNGEST_KEX_OUT"
+  else
+    printf 'TLSv1.3 X25519MLKEM768 ok\n'
+  fi
+  exit "${MOCK_PQC_INNGEST_KEX_RC:-0}"
+fi
 
 # #9871 canary DIAG bundle. The bundle is ONE `docker exec ... /bin/sh -c <script> soleur-canary-diag`;
 # the trailing literal is `$0` inside the script and is the token this arm keys on. It sits BEFORE the

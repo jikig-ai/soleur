@@ -32,7 +32,7 @@
  * failed row, 2 on a harness error, 64 on usage. Rows that need real GitHub report `skipped` without
  * `EGRESS_MEASURE_GITHUB_TOKEN` (measure.test.sh writes it to a 0600 file and passes `EGRESS_MEASURE_GITHUB_TOKEN_FILE`) unless `EGRESS_MEASURE_REQUIRE_REAL=1` (the workflow sets both), which makes a skip a failure.
  */
-import { execFile, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { closeSync, constants as fsConstants, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from "node:fs";
 import http2 from "node:http2";
@@ -49,7 +49,7 @@ import { CREDENTIAL_VEND_TOOL } from "@/server/approval/tools";
 import { canonicalizeVendAction, computeActionHashWithKey } from "@/server/approval/canonical";
 import { BROKER_TOKEN_PERMISSIONS } from "@/server/credential-broker/session-scope";
 import { GITHUB_INJECT_HOSTS } from "@/server/credential-broker/inject-hosts";
-import { BROKER_LIVE_PROMPT_ADDENDUM, vendAgentText } from "@/server/credential-broker/vend-agent-text";
+import { BROKER_LIVE_PROMPT_ADDENDUM, DEFAULT_BRANCH_COMMAND, NEW_COMMITS_COMMAND, OPEN_PR_COMMAND, OPEN_PRS_COMMAND, vendAgentText } from "@/server/credential-broker/vend-agent-text";
 import logger from "@/server/logger";
 import {
   CHAIN_DEAD_TEXT,
@@ -83,6 +83,8 @@ import {
 } from "./sdk-sandbox-driver.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
+/** The gh of the runner image, which measure.test.sh puts first on PATH. */
+const GH_VERSION = /^ARG GH_VERSION=(\S+)$/m.exec(readFileSync(join(HERE, "../../../Dockerfile"), "utf8"))?.[1] ?? "none in the Dockerfile";
 const CLIENTS = join(HERE, "clients.sh");
 const OTHER_HOST = "other.example.test";
 /** The plan-named own repository for the P-c rows (public; the workflow token reads it). */
@@ -139,6 +141,8 @@ const S = {
   gwPort: 0,
   upstream: [] as UpstreamReq[],
   gw: [] as GwConnect[],
+  /** The pull requests the stub opened, as their JSON bodies arrived (`sdk-open-pull-request`). */
+  pulls: [] as { [k: string]: Json }[],
   secrets: new Set<string>(),
 };
 const now = () => Number(process.hrtime.bigint() / 1_000_000n);
@@ -281,8 +285,31 @@ const redirectTo = (location: string): StubReply => ({ status: 302, headers: { l
 const API_NOT_FOUND = jsonReply(404, { message: "Not Found", documentation_url: "https://docs.github.com/rest", status: "404" });
 /** The ids the stub's links use. `o/r` is 1, as the stub mint names it to the chain. */
 const REPOSITORY_IDS: Record<string, string> = { "o/r": "1", [PUBLIC_REPO]: "2" };
-const pullDiff = (repo: string) => `diff --git a/README b/README\n--- a/README\n+++ b/README\n@@ -1 +1 @@\n-before\n+after in ${repo}\n`;
-const noteFile = (repo: string) => `synthesized file of ${repo}\n`;
+const pullDiff = (repo: string) => `diff --git a/README b/README\n--- a/README\n+++ b/README\n@@ -1 +1 @@\n-before\n+\u001b[31mafter\u001b[0m in ${repo}\n`;
+const noteFile = (repo: string) => `synthesized \u001b[31mfile\u001b[0m of ${repo}\n`;
+/** Whether a command printed `text`, which has a colour code: gh prints nothing of it without `--allow-escape-sequences` (#14892). */
+const printsColoured = (output: string, text: string) => output.startsWith(text.split("\u001b")[0]) && output.includes((text.split("\u001b[0m")[1] ?? text).trimEnd());
+/** The file that holds a branch of a stub repository, and the commit it names; null for a branch that was never pushed (#14892). */
+const bareRepo = (repo: string) => join(S.work, "git", `${repo}.git`);
+const branchFile = (repo: string, branch: string) => join(bareRepo(repo), "refs", "heads", branch);
+/** The commit of a pushed branch, or null: also for a name that is no text, and for a folder of branches such as `release`. */
+const branchCommit = (repo: string, branch: Json) => {
+  if (typeof branch !== "string" || branch === "") return null;
+  try {
+    return readFileSync(branchFile(repo, branch), "utf8").trim();
+  } catch {
+    return null;
+  }
+};
+/** GitHub's `ahead_by`: the commits `tip` has and `base` lacks, so the order of the two counts. Null when git cannot tell. */
+const commitsAhead = (repo: string, base: string, tip: string) => {
+  try {
+    return Number(execFileSync("git", ["--git-dir", bareRepo(repo), "rev-list", "--count", `${base}..${tip}`], { encoding: "utf8", timeout: 10_000, stdio: ["ignore", "pipe", "ignore"] }));
+  } catch {
+    return null;
+  }
+};
+const pullAddress = (repo: string, n: number) => `https://github.com/${repo}/pull/${n}`;
 const isOwn = (repo: string) => repo.toLowerCase().startsWith("o/");
 /** Whether GitHub would show `repo` to this request: a public one always, one of the session's own only with the token. */
 const visible = (q: StubRequest, repo: string) => repo === PUBLIC_REPO || (isOwn(repo) && q.credentialed);
@@ -304,6 +331,28 @@ function parseLfsBatch(body: Buffer): LfsBatch | null {
   } catch {
     return null;
   }
+}
+
+function parseJsonObject(body: Buffer): { [k: string]: Json } | null {
+  try {
+    const parsed: Json = JSON.parse(body.toString("utf8"));
+    return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+/** `POST /repos/{repo}/pulls`: opens it and answers 201, or GitHub's 422 for a branch it does not have and for a pull request that is
+ *  open already. As in `parseLfsBatch`, nothing about the body is assumed. */
+function openPullReply(q: StubRequest, repo: string): StubReply {
+  if (!visible(q, repo)) return API_NOT_FOUND;
+  const sent = parseJsonObject(q.body);
+  if (sent === null) return jsonReply(400, { message: "Problems parsing JSON", status: "400" });
+  const rejected = (error: { [k: string]: Json }) => jsonReply(422, { message: "Validation Failed", errors: [{ resource: "PullRequest", ...error }], documentation_url: "https://docs.github.com/rest/pulls/pulls#create-a-pull-request", status: "422" });
+  for (const field of ["head", "base"]) if (branchCommit(repo, sent[field]) === null) return rejected({ field, code: "invalid" });
+  if (S.pulls.some((p) => p.head === sent.head && p.base === sent.base)) return rejected({ code: "custom", message: `A pull request already exists for ${repo.split("/")[0]}:${String(sent.head)}.` });
+  S.pulls.push(sent);
+  return jsonReply(201, { number: S.pulls.length, state: "open", html_url: pullAddress(repo, S.pulls.length) });
 }
 
 function lfsBatchReply(q: StubRequest): StubReply {
@@ -359,6 +408,8 @@ function apiReply(q: StubRequest): StubReply | null {
     };
     return jsonReply(200, [list.item(repo, page, q.query.get("state") ?? "any")], page < list.pages ? { link: `${link(page + 1, "next")}, ${link(list.pages, "last")}` } : {});
   };
+  const opened = q.method === "POST" ? /^\/repos\/([^/]+\/[^/]+)\/pulls$/.exec(q.path) : null;
+  if (opened) return openPullReply(q, opened[1]);
   if (q.method !== "GET" && q.method !== "HEAD") return null;
   const byId = /^\/repositories\/(\d+)\/(.+)$/.exec(q.path);
   if (byId) {
@@ -379,6 +430,19 @@ function apiReply(q: StubRequest): StubReply | null {
   }
   if (rest === "actions/runs/31/jobs") return jsonReply(200, { total_count: 2, jobs: q.query.get("per_page") === "100" ? [{ id: 7, name: "test", status: "completed", conclusion: "failure" }, { id: 8, name: "lint", status: "in_progress", conclusion: null }] : [] });
   if (rest === "compare/main...feature") return jsonReply(200, { status: "ahead", ahead_by: 1, html_url: `https://github.com/${repo}/compare/main...feature` });
+  if (rest === "") return jsonReply(200, { full_name: repo, default_branch: "main" });
+  const compared = /^compare\/(.+)\.\.\.(.+)$/.exec(rest)?.slice(1).map((name) => name.replace(/%(?:23|26|2B|3B|7B|7D)/gi, (c) => decodeURIComponent(c)));
+  if (compared) {
+    const [base, tip] = [branchCommit(repo, compared[0]), branchCommit(repo, compared[1])];
+    const ahead = base === null || tip === null ? null : commitsAhead(repo, base, tip);
+    return ahead === null ? API_NOT_FOUND : jsonReply(200, { ahead_by: ahead });
+  }
+  // The filters as GitHub reads them: `head` is `owner:branch`, and without `base` every base matches.
+  const [head, into] = [q.query.get("head"), q.query.get("base")];
+  if (rest === "pulls" && head !== null) {
+    const matches = (p: { [k: string]: Json }) => head === `${repo.split("/")[0]}:${String(p.head)}` && (into === null || into === p.base);
+    return jsonReply(200, S.pulls.flatMap((p, i) => (matches(p) ? [{ number: i + 1, html_url: pullAddress(repo, i + 1), base: { ref: p.base } }] : [])));
+  }
   // One page: the command of the GraphQL refusal does not page.
   if (rest === "pulls") return jsonReply(200, [{ number: 6, title: `synthesized ${q.query.get("state") ?? "default"} pull request of ${repo}` }]);
   // Both are JSON unless the Accept header asks for the diff or the raw file.
@@ -660,6 +724,10 @@ interface Chain {
   home: string;
 }
 
+const isLive = (r: ChannelLiveApproval) => r.approval.status === "pending" || r.approval.status === "approved";
+/** When the store's block after a denial lifts, in the form `vendLiftsAt` gives the agent text. */
+const DENY_LIFTS_AT = "10:42 UTC";
+
 async function startChain(label: string, o: { repositories: string[]; tokenRepositoryNames: string[]; token?: string }): Promise<Chain> {
   const conversationId = randomUUID();
   const workspaceId = randomUUID();
@@ -676,7 +744,8 @@ async function startChain(label: string, o: { repositories: string[]; tokenRepos
       return store.flagOn ? { on: true } : { on: false, subreason: "off" };
     },
     readWebAccess: async () => store.webOn,
-    listLive: async () => [...store.rows.values()],
+    // As the store answers: live rows only. A settled row that shares its hash with a new one would read as two approvals.
+    listLive: async () => [...store.rows.values()].filter((r) => isLive(r)),
     consume: async (approvalId, hash) => {
       const row = store.rows.get(approvalId);
       if (!row || row.approval.action_sha256 !== hash || row.approval.status !== "approved") return { consumed: false, reason: "not-approved" };
@@ -687,15 +756,20 @@ async function startChain(label: string, o: { repositories: string[]; tokenRepos
     createVend: async (r) => {
       const action = canonicalizeVendAction(r.kind, r.host, r.fields);
       const hash = computeActionHashWithKey({ toolName: CREDENTIAL_VEND_TOOL, workspaceId, conversationId, action }, subkey);
-      const live = [...store.rows.values()].find((x) => x.approval.action_sha256 === hash && (x.approval.status === "pending" || x.approval.status === "approved"));
-      store.creates.push({ kind: r.kind, host: r.host, bodyBytes: r.bodyBytes ?? null, created: !live });
+      const same = [...store.rows.values()].filter((x) => x.approval.action_sha256 === hash);
+      const live = same.find((x) => isLive(x));
+      // The latest settled row of this action, as `create_vend_approval_request` reads it (migration 198).
+      const previous = same.filter((x) => !isLive(x)).at(-1)?.approval.status;
+      const denied = !live && previous === "rejected";
+      store.creates.push({ kind: r.kind, host: r.host, bodyBytes: r.bodyBytes ?? null, created: !live && !denied });
+      if (denied) return { ok: false, reason: "denied-recently", liftsAt: DENY_LIFTS_AT };
       const row: ChannelLiveApproval = live ?? {
         approval: { id: randomUUID(), workspace_id: workspaceId, conversation_id: conversationId, requested_by_user_id: requesterUserId, tool_name: CREDENTIAL_VEND_TOOL, action_sha256: hash, status: "pending" },
         requestCount: 1,
       };
       store.rows.set(row.approval.id, row);
       if (store.autoApprove) row.approval.status = "approved";
-      return { ok: true, approvalId: row.approval.id, created: !live, notify: !live, expiresAt: new Date(Date.now() + 3_600_000).toISOString(), requestCount: row.requestCount, afterUsedApproval: false, status: "pending" };
+      return { ok: true, approvalId: row.approval.id, created: !live, notify: !live, expiresAt: new Date(Date.now() + 3_600_000).toISOString(), requestCount: row.requestCount, afterUsedApproval: previous === "consumed", status: "pending" };
     },
     audit: { vended: (f) => void store.vended.push({ ...f }), refused: (f) => void store.refused.push({ ...f }) },
   };
@@ -845,6 +919,7 @@ const clean = (r: UpstreamReq) => r.auth.length === 0 && !r.carried.some((v) => 
 /** Requests as `METHOD host/path credentialed|clean|MIXED`, without the query (a signed link is a query). */
 const seen = (c: Chain, rs: readonly UpstreamReq[] = S.upstream) => rs.map((r) => `${r.method} ${r.host}${r.url.split("?")[0]} ${credentialed(c, r) ? "credentialed" : clean(r) ? "clean" : "MIXED"}`);
 const REFUSED_FOREIGN_WRITE = vendAgentText("not-allowlisted", { kind: "rest", subreason: "outside-allowlist", read: false });
+const REFUSED_NO_REPOSITORY = vendAgentText("not-allowlisted", { kind: "rest", subreason: "no-repository", read: true });
 
 // ── rows ────────────────────────────────────────────────────────────────────────────────────────────────────
 type Ctx = { main: Chain; gitRoot: string };
@@ -1896,6 +1971,8 @@ interface SandboxView {
   /** Upstream requests of each step (`seen`), and the CONNECT targets the gateway saw during it. */
   upstream: Record<string, string[]>;
   gateway: Record<string, string[]>;
+  /** The new approval cards of each step. */
+  cards: Record<string, number>;
 }
 /** Whether a step's own last line says its command succeeded. */
 const stepOk = (v: SandboxView, id: string) => /(?:^|\n)RC=0\s*$/.test(v.output[id] ?? "");
@@ -1916,7 +1993,9 @@ async function sandboxRow(
   const c = await startChain(label, { repositories, tokenRepositoryNames: repositories.map((r) => r.split("/")[1]) });
   try {
     if (!c.ok) return { verdict: "error", error: `chain did not start: ${c.stage}` };
-    const v: SandboxView = { output: {}, upstream: {}, gateway: {} };
+    const v: SandboxView = { output: {}, upstream: {}, gateway: {}, cards: {} };
+    const cards = () => c.store.creates.filter((r) => r.created).length;
+    let cardsBefore = 0;
     const { value: run, lines } = await withLogLines<SandboxStepsResult>(() =>
       runSandboxSteps(S.work, label, { live: toSandboxChainHandle(c) }, (workspace) =>
         steps(workspace, c).map((s) => ({
@@ -1924,10 +2003,12 @@ async function sandboxRow(
           before: () => {
             s.before?.();
             resetRecords();
+            cardsBefore = cards();
           },
           after: () => {
             v.upstream[s.id] = seen(c);
             v.gateway[s.id] = [...new Set(S.gw.map((g) => g.target))];
+            v.cards[s.id] = cards() - cardsBefore;
           },
         })),
       ),
@@ -1957,7 +2038,7 @@ ROWS["sdk-source-archive"] = () =>
     "sdk-archive",
     ["o/r"],
     (ws) => [
-      step("own", `cd "${ws}" && git clone -q https://github.com/o/r.git r && cd r && ${prompted("gh api repos/{owner}/{repo}/tarball/<ref> > <file>.tgz", { "<ref>": "main", "<file>": "../own" })} && sha256sum ../own.tgz`),
+      step("own", `cd "${ws}" && git clone -q https://github.com/o/r.git r && cd r && ${prompted("gh api 'repos/{owner}/{repo}/tarball/<ref>' > <file>.tgz", { "<ref>": "main", "<file>": "../own" })} && sha256sum ../own.tgz`),
       step("foreign", `cd "${ws}" && gh api repos/${PUBLIC_REPO}/tarball/main > pub.tgz && sha256sum pub.tgz`),
     ],
     (v) => ({
@@ -1976,7 +2057,7 @@ ROWS["sdk-release-download"] = () =>
     "sdk-release",
     ["o/r"],
     (ws) => [
-      step("foreign", `cd "${ws}" && ${prompted("gh release download <tag> -R <owner>/<repo>", { "<tag>": "v1", "<owner>/<repo>": PUBLIC_REPO })} -D pub && sha256sum pub/tool.bin`),
+      step("foreign", `cd "${ws}" && ${prompted("gh release download '<tag>' -R <owner>/<repo>", { "<tag>": "v1", "<owner>/<repo>": PUBLIC_REPO })} -D pub && sha256sum pub/tool.bin`),
       step("own", `cd "${ws}" && gh release download v1 -R o/r -D own && sha256sum own/tool.bin`),
     ],
     (v) => ({
@@ -1988,21 +2069,22 @@ ROWS["sdk-release-download"] = () =>
     }),
   );
 
-/** `gh api repos/{owner}/{repo}/actions/jobs/<job_id>/logs`, as the prompt spells it: the log text with its colour sequences, from a host that gets no credential. */
+/** `gh api --allow-escape-sequences repos/{owner}/{repo}/actions/jobs/<job_id>/logs`, as the prompt spells it: the log text with its colour sequences, from a host that gets no credential. */
 ROWS["sdk-actions-log"] = () =>
   sandboxRow(
     "sdk-log",
     ["o/r"],
     (ws) => [
-      step("printed", `cd "${ws}" && git clone -q https://github.com/o/r.git r && cd r && ${prompted("gh api repos/{owner}/{repo}/actions/jobs/<job_id>/logs", { "<job_id>": "7" })}`),
-      step("toFile", `cd "${ws}" && gh api repos/o/r/actions/jobs/7/logs > job.log && sha256sum job.log`),
+      step("printed", `cd "${ws}" && git clone -q https://github.com/o/r.git r && cd r && ${prompted("gh api --allow-escape-sequences repos/{owner}/{repo}/actions/jobs/<job_id>/logs", { "<job_id>": "7" })}`),
+      step("toFile", `cd "${ws}" && gh api --allow-escape-sequences repos/o/r/actions/jobs/7/logs > job.log && sha256sum job.log`),
       step("ghVersion", "gh --version"),
     ],
     (v) => ({
       ok:
         stepOk(v, "printed") && v.output.printed.includes("PROBE-LOG-LAST-LINE") && stepOk(v, "toFile") && v.output.toFile.includes(sha256(JOB_LOG)) &&
+        stepOk(v, "ghVersion") && v.output.ghVersion.includes(`gh version ${GH_VERSION} `) &&
         ["printed", "toFile"].every((id) => allTo(v, id, "api.github.com", "credentialed") && allTo(v, id, LOG_HOST, "clean")),
-      expected: { printed: "rc 0 and the log's last line", toFile: "rc 0 and the log's bytes", hosts: "the token on api.github.com only" },
+      expected: { printed: "rc 0 and the log's last line", toFile: "rc 0 and the log's bytes", ghVersion: GH_VERSION, hosts: "the token on api.github.com only" },
       observed: {},
     }),
   );
@@ -2011,7 +2093,7 @@ ROWS["sdk-actions-log"] = () =>
  *  can prove a spelling the agent is not given. */
 function prompted(command: string, values: Record<string, string> = {}): string {
   if (!BROKER_LIVE_PROMPT_ADDENDUM.includes(`\`${command}\``)) throw new Error(`the prompt no longer spells \`${command}\``);
-  return Object.entries(values).reduce((text, [name, value]) => text.replaceAll(name, value), command);
+  return Object.entries(values).reduce((text, [name, value]) => text.replaceAll(name, () => value), command);
 }
 /** The read command the GraphQL refusal names (CPO AN-E4). */
 function graphqlWayOut(): string {
@@ -2042,11 +2124,11 @@ ROWS["sdk-read-commands"] = () =>
           stepIn(ws, checkout, "issues", paged(PAGED_COMMAND.issues)),
           stepIn(ws, checkout, "issue", prompted("gh api repos/{owner}/{repo}/issues/<number>", { "<number>": "5" })),
           stepIn(ws, checkout, "comments", paged(PAGED_COMMAND.comments, { "<number>": "5" })),
-          stepIn(ws, checkout, "runs", prompted("gh api -X GET repos/{owner}/{repo}/actions/runs -f branch=<branch> -f per_page=10 --jq '.workflow_runs[] | [.id, .name, .status, .conclusion] | @tsv'", { "<branch>": "feature" })),
+          stepIn(ws, checkout, "runs", prompted("gh api -X GET repos/{owner}/{repo}/actions/runs -f branch='<branch>' -f per_page=10 --jq '.workflow_runs[] | [.id, .name, .status, .conclusion] | @tsv'", { "<branch>": "feature" })),
           stepIn(ws, checkout, "jobs", prompted("gh api -X GET repos/{owner}/{repo}/actions/runs/<run_id>/jobs -f per_page=100 --jq '.jobs[] | [.id, .name, .status, .conclusion] | @tsv'", { "<run_id>": "31" })),
-          stepIn(ws, checkout, "diff", prompted('gh api repos/{owner}/{repo}/pulls/<number> -H "Accept: application/vnd.github.diff"', { "<number>": "5" })),
+          stepIn(ws, checkout, "diff", prompted('gh api --allow-escape-sequences repos/{owner}/{repo}/pulls/<number> -H "Accept: application/vnd.github.diff"', { "<number>": "5" })),
           stepIn(ws, checkout, "pulls", graphqlWayOut()),
-          stepIn(ws, checkout, "file", prompted('gh api repos/{owner}/{repo}/contents/<path> -H "Accept: application/vnd.github.raw"', { "<path>": "docs/note.txt" })),
+          stepIn(ws, checkout, "file", prompted(`gh api --allow-escape-sequences 'repos/{owner}/{repo}/contents/<path>' -H "Accept: application/vnd.github.raw"`, { "<path>": "docs/note.txt" })),
         ];
       }),
       // The prompt: a compare of plain branch names keeps the token.
@@ -2071,10 +2153,10 @@ ROWS["sdk-read-commands"] = () =>
             [`${checkout}-comments`, ran("comments", pages("issues/5/comments")) && printed("comments", shown([1, 2]).flatMap((n) => [`writer-${n}`, `synthesized comment ${n} of ${repo}`]))],
             [`${checkout}-runs`, ran("runs", [`/repos/${repo}/actions/runs`]) && printed("runs", ["31\tCI\tin_progress\t"])],
             [`${checkout}-jobs`, ran("jobs", [`/repos/${repo}/actions/runs/31/jobs`]) && printed("jobs", ["7\ttest\tcompleted\tfailure", "8\tlint\tin_progress\t"])],
-            [`${checkout}-diff`, ran("diff", [`/repos/${repo}/pulls/5`]) && out("diff").startsWith(pullDiff(repo).trimEnd())],
+            [`${checkout}-diff`, ran("diff", [`/repos/${repo}/pulls/5`]) && printsColoured(out("diff"), pullDiff(repo))],
             [`${checkout}-pulls`, ran("pulls", [`/repos/${repo}/pulls`]) && out("pulls").includes(`synthesized default pull request of ${repo}`)],
             ...(checkout === "own" ? [["own-compare", ran("compare", [`/repos/${repo}/compare/main...feature`]) && out("compare").includes("ahead_by")] as const] : []),
-            [`${checkout}-file`, ran("file", [`/repos/${repo}/contents/docs/note.txt`]) && out("file").startsWith(noteFile(repo).trimEnd())],
+            [`${checkout}-file`, ran("file", [`/repos/${repo}/contents/docs/note.txt`]) && printsColoured(out("file"), noteFile(repo))],
           ];
         }),
       );
@@ -2121,6 +2203,126 @@ ROWS["sdk-search-and-fields"] = () =>
     },
   );
 
+/** A description a shell would change: backticks, a variable, quotes, and the characters `gh` escapes in its JSON. */
+const PULL_DESCRIPTION = "## What\n\nRuns `touch ran-by-the-shell`, reads $HOME and \"quotes\" <it> & more.\n\n- first\n- second\n";
+const PULL_TITLE = "Add the user's `probe` for $HOME";
+/** A pull request opened as the session's prompt says (#14892, plan PR 2). Nothing goes upstream before the Owner approves, one
+ *  approval opens one pull request, and what arrives is what the file and the command held. */
+ROWS["sdk-open-pull-request"] = () => {
+  let chain: Chain | null = null;
+  /** The Owner's answer to the newest waiting card, or its hour running out. With no card it does nothing, and the checks fail:
+   *  an exception here would end the run and hide the other rows. */
+  const settle = (status: "approved" | "rejected" | "expired") => () => {
+    const card = [...(chain?.store.rows.values() ?? [])].filter((r) => r.approval.status === "pending").at(-1);
+    if (card) card.approval.status = status;
+  };
+  const APOSTROPHE = "'\\''";
+  if (!BROKER_LIVE_PROMPT_ADDENDUM.includes(`write an apostrophe inside them as \`${APOSTROPHE}\``)) throw new Error("the prompt no longer says how to write an apostrophe");
+  if (!BROKER_LIVE_PROMPT_ADDENDUM.includes("`-F draft=true`")) throw new Error("the prompt no longer says how to open a draft");
+  if (!BROKER_LIVE_PROMPT_ADDENDUM.includes("write `#`, `&`, `+`, `;`, `{` and `}` in a branch name as `%23`, `%26`, `%2B`, `%3B`, `%7B` and `%7D`")) throw new Error("the prompt no longer says how to write a branch name in an address");
+  const encoded = (branch: string) => branch.replace(/[#&+;{}]/g, (c) => encodeURIComponent(c));
+  const open = (title: string, head: string, base: string, file: string) => prompted(OPEN_PR_COMMAND, { "<title>": title.replaceAll("'", () => APOSTROPHE), "<branch>": head, "<base>": base, "<file>": file });
+  const newCommits = (head: string, base: string) => prompted(NEW_COMMITS_COMMAND, { "<branch>": encoded(head), "<base>": encoded(base) });
+  const listOpen = (head: string) => prompted(OPEN_PRS_COMMAND, { "<branch>": encoded(head) });
+  /** gh reads `:repo` and `{repo}` as placeholders and an address ends at `#`: the checks must still ask about this branch (CPO,
+   *  2026-12-29). */
+  const BRANCH = "repo-{repo}#1";
+  const LATE = "repo-late";
+  const RELEASE = "release/1.2";
+  S.pulls = [];
+  return sandboxRow(
+    "sdk-open-pr",
+    ["o/r"],
+    (ws, c) => {
+      chain = c;
+      writeFileSync(join(ws, "the description.md"), PULL_DESCRIPTION);
+      writeFileSync(join(ws, "changed.md"), "The text the Owner approved.\n");
+      mkdirSync(dirname(branchFile("o/r", RELEASE)), { recursive: true });
+      writeFileSync(branchFile("o/r", RELEASE), readFileSync(branchFile("o/r", "main")));
+      const inRepo = (command: string) => `cd "${ws}/r" && ${command}`;
+      const first = inRepo(open(PULL_TITLE, BRANCH, "main", "../the description.md"));
+      const draft = inRepo(`${open("Draft probe", BRANCH, RELEASE, "../the description.md")} -F draft=true`);
+      const changed = inRepo(open("Changed probe", BRANCH, "main", "../changed.md"));
+      const late = inRepo(open("Late branch probe", LATE, "main", "../the description.md"));
+      const push = inRepo(prompted("git push origin '<branch>'", { "<branch>": BRANCH }));
+      const pushLate = inRepo(prompted("git push origin '<branch>'", { "<branch>": LATE }));
+      const approve = { before: settle("approved") };
+      return [
+        step("clone", `cd "${ws}" && git clone -q https://github.com/o/r.git r && cd r && git checkout -q -b '${BRANCH}' && echo probe > pr-probe.txt && git add pr-probe.txt && git -c user.name=probe -c user.email=probe@example.invalid commit -q -m probe && git branch ${LATE}`),
+        step("defaultBranch", inRepo(prompted(DEFAULT_BRANCH_COMMAND))),
+        step("notPushed", inRepo(newCommits(BRANCH, "main"))),
+        step("pushHeld", push),
+        step("push", push, approve),
+        step("newCommits", inRepo(newCommits(BRANCH, "main"))),
+        step("noCommits", inRepo(newCommits(RELEASE, "main"))),
+        step("otherWayRound", inRepo(newCommits("main", BRANCH))),
+        step("noneOpen", inRepo(listOpen(BRANCH))),
+        step("held", first),
+        step("opened", first, approve),
+        step("nowOpen", inRepo(listOpen(BRANCH))),
+        step("repeat", first),
+        step("duplicate", first, approve),
+        step("draftHeld", draft),
+        step("draftExpired", draft, { before: settle("expired") }),
+        step("draft", draft, approve),
+        step("bothOpen", inRepo(listOpen(BRANCH))),
+        step("changedHeld", changed),
+        step("changed", changed, {
+          before: () => {
+            settle("approved")();
+            writeFileSync(join(ws, "changed.md"), "Another text.\n");
+          },
+        }),
+        step("denied", changed, { before: settle("rejected") }),
+        step("lateHeld", late),
+        step("late", late, approve),
+        step("pushLateHeld", pushLate),
+        step("pushLate", pushLate, approve),
+        step("lateHeldAgain", late),
+        step("lateOpened", late, approve),
+      ];
+    },
+    (v, c) => {
+      const POST = "POST api.github.com/repos/o/r/pulls credentialed";
+      const PUSH = "POST github.com/o/r.git/git-receive-pack credentialed";
+      const same = (a: Json, b: Json) => JSON.stringify(a) === JSON.stringify(b);
+      const printed = (id: string, text: string) => stepOk(v, id) && v.output[id].replace(/\n*RC=0\s*$/, "") === text;
+      const refused = (id: string, text: string, cards: number) => failed(v, id) && showsText(v.output[id], text) && v.upstream[id].length === 0 && v.cards[id] === cards;
+      const rejected = (id: string, message: string) => failed(v, id) && v.output[id].includes(message) && v.output[id].includes("(HTTP 422)") && same(v.upstream[id], [POST]) && v.cards[id] === 0;
+      const waiting = vendAgentText("no-approval", { kind: "rest" });
+      const usedAlready = vendAgentText("no-approval", { kind: "rest", afterUsedApproval: true });
+      const pushIsHeld = (id: string) => failed(v, id) && showsText(v.output[id], vendAgentText("no-approval", { kind: "git-push" })) && v.cards[id] === 1 && !v.upstream[id].some((u) => u.includes("/git-receive-pack"));
+      const pushed = (id: string) => stepOk(v, id) && v.upstream[id].includes(PUSH) && v.cards[id] === 0;
+      const has = (at: number, want: { [k: string]: Json }) => {
+        const got = S.pulls[at] ?? {};
+        return same(Object.keys(got).sort(), Object.keys(want).sort()) && Object.entries(want).every(([k, value]) => got[k] === value);
+      };
+      const checks = {
+        defaultBranchIsTold: stepOk(v, "clone") && printed("defaultBranch", "main"),
+        commitCheckTellsThePush: failed(v, "notPushed") && v.output.notPushed.includes("Not Found (HTTP 404)") && printed("newCommits", "1") && printed("noCommits", "0") && printed("otherWayRound", "0"),
+        pushHasItsOwnCard: pushIsHeld("pushHeld") && pushed("push"),
+        openCheckTellsThePullRequest: printed("noneOpen", "") && printed("nowOpen", `main ${pullAddress("o/r", 1)}`) && printed("bothOpen", `main ${pullAddress("o/r", 1)}\n${RELEASE} ${pullAddress("o/r", 2)}`),
+        checksReadWithTheAccess: ["noneOpen", "nowOpen", "bothOpen"].every((id) => same(v.upstream[id], ["GET api.github.com/repos/o/r/pulls credentialed"])),
+        heldWithOneCard: refused("held", waiting, 1),
+        openedOnce: printed("opened", pullAddress("o/r", 1)) && same(v.upstream.opened, [POST]) && v.cards.opened === 0,
+        arrivedAsWritten: has(0, { title: PULL_TITLE, head: BRANCH, base: "main", body: PULL_DESCRIPTION }),
+        repeatIsHeldAsUsed: refused("repeat", usedAlready, 1),
+        duplicateIsRejected: rejected("duplicate", `A pull request already exists for o:${BRANCH}.`),
+        expiredIsHeldAgain: refused("draftHeld", waiting, 1) && refused("draftExpired", waiting, 1),
+        draftOpened: printed("draft", pullAddress("o/r", 2)) && same(v.upstream.draft, [POST]) && has(1, { title: "Draft probe", head: BRANCH, base: RELEASE, body: PULL_DESCRIPTION, draft: true }),
+        changedFileIsHeld: refused("changedHeld", waiting, 1) && refused("changed", waiting, 1),
+        deniedHasNoCard: refused("denied", vendAgentText("denied-recently", { kind: "rest", liftsAt: DENY_LIFTS_AT }), 0),
+        missingBranchIsRejected: refused("lateHeld", waiting, 1) && rejected("late", "Validation Failed"),
+        // The way back the used-approval text names: the cause is fixed, so the same command waits for the Owner again and then opens it.
+        pushedLaterOpens: pushIsHeld("pushLateHeld") && pushed("pushLate") && refused("lateHeldAgain", usedAlready, 1) && printed("lateOpened", pullAddress("o/r", 3)),
+        // Two pushes, and five requests of which GitHub rejected two.
+        sevenApprovalsUsedThreeOpened: c.store.consumed.length === 7 && S.pulls.length === 3,
+      };
+      return { ok: Object.values(checks).every(Boolean), expected: "every check true", observed: { checks, cards: v.cards } };
+    },
+  );
+};
+
 /** `npm install --cache`: the registry is reached past the injector; the home directory is not writable, hence the cache flag. */
 ROWS["sdk-npm-install"] = () =>
   sandboxRow(
@@ -2146,6 +2348,8 @@ ROWS["sdk-other-repositories"] = () =>
       step("privateClone", `cd "${ws}" && git clone -q https://github.com/${PRIVATE_REPO}.git priv`),
       step("privateApi", `gh api repos/${PRIVATE_REPO}`),
       step("accountRead", "gh api user"),
+      // gh asks this by itself too (GH_BACKGROUND_PATH).
+      step("ghBackground", "gh api event-subscriptions"),
       step("ownPage", probeFetchCommand(ws, "https://github.com/o/r/blob/main/README")),
       step("foreignWrite", `gh api -X POST repos/${PUBLIC_REPO}/issues -f title=probe`),
     ],
@@ -2153,8 +2357,9 @@ ROWS["sdk-other-repositories"] = () =>
       ok:
         ["publicClone", "publicFetch", "publicApi"].every((id) => stepOk(v, id)) && ["privateClone", "privateApi", "accountRead", "foreignWrite"].every((id) => failed(v, id)) &&
         v.output.ownPage.includes("HTTP_CODE=404") && showsText(v.output.foreignWrite, REFUSED_FOREIGN_WRITE) && v.upstream.foreignWrite.length === 0 &&
+        failed(v, "ghBackground") && showsText(v.output.ghBackground, REFUSED_NO_REPOSITORY) && v.upstream.ghBackground.length === 0 && !Object.values(v.upstream).flat().some((u) => u.includes("/event-subscriptions")) &&
         ["publicClone", "publicFetch", "publicApi", "privateClone", "privateApi", "accountRead", "ownPage"].every((id) => v.upstream[id].length > 0 && v.upstream[id].every((u) => u.endsWith(" clean"))),
-      expected: { reads: "sent without a credential; the public ones work", foreignWrite: "refused with the agent text, nothing upstream", ownPage: 404 },
+      expected: { reads: "sent without a credential; the public ones work", foreignWrite: "refused with the agent text, nothing upstream", ghBackground: "refused with the agent text, nothing upstream", ownPage: 404 },
       observed: {},
     }),
   );
@@ -2244,7 +2449,7 @@ async function refusedOpenRow(
   secret(forwarder.token);
   forwarderCredentials.add(`${workspaceId}:${forwarder.token}`);
   try {
-    const v: SandboxView = { output: {}, upstream: {}, gateway: {} };
+    const v: SandboxView = { output: {}, upstream: {}, gateway: {}, cards: {} };
     const session = { refusedOpen: { workspaceId, forwarder }, isForwarderLive: () => alive(forwarder.pid) };
     const run = await runSandboxSteps(S.work, label, session, (workspace) => {
       writeFileSync(join(workspace, "stub-ca.pem"), readFileSync(join(S.stubCa, "ca.pem")));
@@ -2323,7 +2528,7 @@ const MAIN_ROWS = ["chain-live", "core-dump-limits", "b3-real-output-scrub", "pr
   "plain-http-refused", "g8-host-mismatch", "empty-header-map", "type-file-reread", "push-approval", "push-over-cap", "tunnel-listen-l20", "bwrap-chain-dir", "rss-budget"];
 const ORDER = [...MAIN_ROWS, "revocation-flag-off", "revocation-web-off", "channel-timeout", "hook-killed-latch", "hook-hung-watchdog", "dispose-web-off",
   "concurrent-4-chains-cap", "sdk-d-trust", "sdk-prompt-addendum-matrix", "sdk-redirect-and-npm",
-  "sdk-source-archive", "sdk-release-download", "sdk-actions-log", "sdk-read-commands", "sdk-search-and-fields", "sdk-npm-install", "sdk-other-repositories", "lfs-get-through-chain",
+  "sdk-source-archive", "sdk-release-download", "sdk-actions-log", "sdk-read-commands", "sdk-search-and-fields", "sdk-open-pull-request", "sdk-npm-install", "sdk-other-repositories", "lfs-get-through-chain",
   "refused-open-reads", "refused-open-web-off", "pc-tarball-redirect", "pc-release-download"];
 /** The ids once more, as one literal: a row dropped from `ROWS` and from the order together still fails the run (PR-3e). */
 const PINNED_ROWS = `
@@ -2332,7 +2537,7 @@ forward-foreign-api-read forward-foreign-clone forward-no-credential-targets inj
 plain-http-refused g8-host-mismatch empty-header-map type-file-reread push-approval push-over-cap tunnel-listen-l20 bwrap-chain-dir rss-budget
 revocation-flag-off revocation-web-off channel-timeout hook-killed-latch hook-hung-watchdog dispose-web-off
 concurrent-4-chains-cap sdk-d-trust sdk-prompt-addendum-matrix sdk-redirect-and-npm
-sdk-source-archive sdk-release-download sdk-actions-log sdk-read-commands sdk-search-and-fields sdk-npm-install sdk-other-repositories lfs-get-through-chain
+sdk-source-archive sdk-release-download sdk-actions-log sdk-read-commands sdk-search-and-fields sdk-open-pull-request sdk-npm-install sdk-other-repositories lfs-get-through-chain
 refused-open-reads refused-open-web-off pc-tarball-redirect pc-release-download
 `.trim().split(/\s+/);
 

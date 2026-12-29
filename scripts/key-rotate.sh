@@ -577,7 +577,14 @@ kk_chk_lower_run() { # refuse-only: an earlier key-rotate.yml run still queued o
   local st n
   for st in queued waiting pending requested in_progress; do
     n="$(kk_runs_count "$KK_OWN_WORKFLOW" "$st" "${GITHUB_RUN_ID:-0}")" || { KR_CHECK_TOKEN=run_list_unreadable; KR_CHECK_DETAIL="cannot list ${KK_OWN_WORKFLOW} runs"; return 1; }
-    [[ "$n" == 0 ]] || { KR_CHECK_TOKEN=run_in_flight; KR_CHECK_DETAIL="an earlier ${KK_OWN_WORKFLOW} run (a plan or a rotate dispatch) is still ${st}"; return 1; }
+    [[ "$n" == 0 ]] || {
+      local ids
+      ids="$(gh run list --repo "${GITHUB_REPOSITORY:-}" --workflow "$KK_OWN_WORKFLOW" --status "$st" --limit 50 --json databaseId 2>/dev/null \
+        | jq -r --argjson me "${GITHUB_RUN_ID:-0}" '[.[] | select(.databaseId != $me and (.databaseId < $me or $me == 0)) | .databaseId] | join(",")' 2>/dev/null)" || ids=""
+      KR_CHECK_TOKEN=run_in_flight
+      KR_CHECK_DETAIL="an earlier ${KK_OWN_WORKFLOW} run (a plan or a rotate dispatch) is still ${st} (blocking_run_ids=${ids:-unknown})"
+      return 1
+    }
   done
 }
 
@@ -1173,7 +1180,7 @@ kk_redeploy_verdict() { # the last step: exports a verdict on EVERY path
 # loser's transient vector/lock_contention frame is then OVERWRITTEN by the still-running deploy's terminal frame, so
 # kk_vector_green can never see a fresh vector/success for it and the leg times out into rotated_redeploy_failed with
 # nothing actually wrong. The gate polls the merged status until EVERY roster slot is terminal (a numeric exit_code
-# >= 0 whose reason is neither running nor lock_contention — a lock_contention frame is terminal for the loser but
+# >= 0 whose reason is neither running nor lock_contention nor flush_count_running (#12870) — such a frame is terminal for the loser but
 # proves the lock is still held by another invocation), then the settled read doubles as the per-host baseline and the
 # restart is dispatched. One mid-window re-dispatch is kept as a residual: a peer that still lost the first fan-out is
 # caught by the second (the peer arm is an idempotent try-restart).
@@ -1223,14 +1230,14 @@ kk_vector_slot_rows() {
 }
 
 # kk_vector_settled <status-file>: every roster ip's slot is terminal — a numeric exit_code >= 0 with a reason that is
-# neither running nor lock_contention. A peer error slot ({"error":...}) has no exit_code and is not settled.
+# neither running nor a refused lock (lock_contention, flush_count_running). A peer error slot ({"error":...}) has no exit_code and is not settled.
 kk_vector_settled() {
   local f="$1" ip
   for ip in ${WEB_HOST_PRIVATE_IPS//,/ }; do
     jq -e --arg ip "$ip" '
       (if (.peers // {} | has($ip)) then .peers[$ip] else . end) as $s
       | (($s.exit_code | type) == "number" and $s.exit_code >= 0)
-        and (($s.reason // "") != "running" and ($s.reason // "") != "lock_contention")' \
+        and (($s.reason // "") != "running" and ($s.reason // "") != "lock_contention" and ($s.reason // "") != "flush_count_running")' \
       "$f" >/dev/null 2>&1 || return 1
   done
   return 0

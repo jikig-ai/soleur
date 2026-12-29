@@ -811,12 +811,11 @@ t_proxy_tls_flip_create_is_not_a_retirement() {
   fi
 }
 
-# T47c (#12167, ADR-118 §3.D): after the flip, a roster change (a host added to or
-# removed from var.web_hosts) re-derives the cert SANs, which is `RequiresReplace`:
-# delete+create on the cert and an in-place update on the Doppler copy. That is an
-# ordinary ackable delete (rdel=1, rc=1 without [ack-destroy], rc=0 with it) and NEVER a
-# host_creates halt, so the cert rotation is loud on the per-merge plan without being
-# un-passable. The key stays untouched (it has no dependency on var.web_hosts).
+# T47c (#12167, ADR-118 §3.D; superseded for live proxy-tls.tf by #13778 prevent_destroy +
+# 3-PR _next rotation in proxy-tls-rotation.md): historical fixture test proving that a
+# tls_self_signed_cert replace (delete+create on the cert, in-place update on Doppler) is
+# classified by the destroy-guard counter as an ordinary ackable delete (rdel=1, rc=1
+# without [ack-destroy], rc=0 with it) and NEVER a host_creates halt. The key stays untouched.
 t_proxy_tls_roster_change_cert_replace_is_ackable() {
   local fx="$FIXTURES/tfplan-proxy-tls-roster-change-cert-replace.json"
   local bare ack hc

@@ -1,7 +1,7 @@
 # suite-durations.tsv — aggregated per-suite durations (ADR-240 amd.)
 # group=light
 # generated-from-runs=local:49216741884,49206999248,49201971520,49195417995,49188793201
-# default-weight-ms=1734
+# default-weight-ms=1729
 # generated-at=2026-12-14T09:50:41Z
 # generator=regenerate-shard-manifest.py v3
 # growth-acked=7f7af42fe44528dc6feeb4a4733b0760e0e10062e3143e3a8af8609982870bbf
@@ -341,6 +341,7 @@ plugins/soleur/test/pr-fanout-ledger.test.sh	40969	measured
 plugins/soleur/test/pr-overlap-preflight.test.sh	97805	measured
 plugins/soleur/test/preflight-check10-suite-integrity.test.sh	29355	measured
 plugins/soleur/test/proc.test.sh	2819	measured
+plugins/soleur/test/push-after-commit.test.sh	1734	floor
 plugins/soleur/test/r2-cla-evidence-move.test.sh	237105	estimate
 plugins/soleur/test/r2-luks-header-move.test.sh	1740	floor
 plugins/soleur/test/r2-mint-receive.test.sh	1746	floor
@@ -565,7 +566,7 @@ scripts/inngest-probe-heartbeat-feeder	12385	measured
 scripts/inngest-provision-unit-8562	769	measured
 scripts/inngest-restart-age-gate	55	measured
 scripts/inngest-restart-poll-classify	137	measured
-scripts/inngest-tls-soak-10136	7937	measured
+scripts/inngest-stunnel-pqc-13778	1734	floor
 scripts/inngest-write-token-revisit-12738	736	measured
 scripts/inngest-zot-boot-7462	300	measured
 scripts/inngest-zot-client-authz-6500	632	measured
@@ -888,6 +889,7 @@ tests/scripts/weakness-miner	7386	measured
 tests/scripts/web-host-birth-gate	1905	measured
 tests/scripts/web-host-replace-gate	6236	measured
 tests/scripts/web-platform-plan-time-data	991	measured
+tests/scripts/web-worktree-flush-workflow	1729	floor
 tests/scripts/web1-ac2-wire-proof	1723	floor
 tests/scripts/web1-host-quiesce-workflow	1723	floor
 tests/scripts/web1-host-replace-workflow	1723	floor

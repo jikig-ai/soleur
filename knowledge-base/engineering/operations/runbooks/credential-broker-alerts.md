@@ -138,7 +138,7 @@ A read that is still refused writes the usual line, with `source: intercept`. No
 |---|---|
 | `graphql-refused` | A GraphQL request, a query included. |
 | `not-allowlisted` / `outside-allowlist` | On another repository: push discovery (`class: push-discovery`), a git address in an unusual spelling, a Git LFS request (a download or listing locks), or a GET or HEAD that carries a body. On `uploads.github.com`: every read. |
-| `not-allowlisted` / `no-repository` | An address that names no repository the broker can read, when it is on `codeload.github.com` or `uploads.github.com`, is push discovery or a Git LFS address, or carries a body. |
+| `not-allowlisted` / `no-repository` | An address that names no repository the broker can read, when it is on `codeload.github.com` or `uploads.github.com`, is push discovery or a Git LFS address, or carries a body. Also `/event-subscriptions` on `api.github.com`: gh asks it by itself, so it needs no action. |
 | `unclassified` | On the session's repository: a read on any host that carries a body, a Git LFS request that is not a plain download (listing locks included), a git address in an unusual spelling, or an address on `codeload.github.com` or `uploads.github.com` that has no rule. |
 | `invalid-action` / `method-override` | A GET or HEAD with a method-override header, or with `_method` or the name of such a header in a parameter's name. In a value it no longer refuses. |
 | `invalid-action` / `framing` | A request that asks for a protocol upgrade, or whose length headers disagree with its body. |

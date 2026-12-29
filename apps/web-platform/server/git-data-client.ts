@@ -52,7 +52,8 @@ import {
   resolveGitDataHostKeyPin,
 } from "@/server/git-data-replication";
 import { assertSafeWorktreeId, resolveWorktreeId } from "@/server/worktree-write-lease";
-import { GIT_DATA_MAX_DIFFERING_REFS, RESCUE_BRANCH_PREFIX } from "@/server/git-data-rescue";
+import { GIT_DATA_MAX_DIFFERING_REFS, isFirstSessionStoreMiss, RESCUE_BRANCH_PREFIX } from "@/server/git-data-rescue";
+import { parseFlushListing, STORE_WORKTREES_PATTERN, type StoreListing } from "@/server/git-data-flush-refs";
 import { classifyGitDataUnavailable, reportGitDataUnavailable } from "@/server/git-data-availability";
 import { classifyGitDataPinFault } from "@/server/git-data-pin-fault";
 import { gitErrorFacts, gitErrorName } from "@/server/git-error-facts";
@@ -576,4 +577,43 @@ export async function fetchWorkspaceForExport(params: {
     { cwd: destDir, timeout: EXPORT_FETCH_TIMEOUT_MS, signal },
   );
   return { status: "fetched" };
+}
+
+const STORE_LISTING_TIMEOUT_MS = 60_000;
+
+/**
+ * Every ref the store holds for one workspace, read fresh, for the unflushed-work count (ADR-358). It acts for the host and not
+ * for a user, so there is no membership check: names and shas only, nothing is fetched, and the caller logs neither.
+ * `absent` is the store's own answer that it has no such repository. Any other failure is `failed`, and never an empty listing;
+ * it is retried once, unless the pinned host identity is at fault. It is reported without the `pin_fault` tag, which pages: the
+ * boot and push paths own that page.
+ */
+export async function listGitDataStore(workspaceId: string): Promise<StoreListing> {
+  const failed = (cause: string, reason: "store_unreadable" | "store_pin_fault" = "store_unreadable"): StoreListing => {
+    // MESSAGE PATH, path-free (#8629): the transport's error embeds the store URL, which names the workspace.
+    reportSilentFallback(null, {
+      feature: "git-data-client",
+      op: "worktree-flush-store-listing",
+      message: "git-data store listing failed",
+      extra: { reason, cause },
+    });
+    return { kind: "failed", reason };
+  };
+  if (!isGitDataStoreEnabled()) return failed("store_disabled");
+  const remoteUrl = gitDataRemoteUrl(workspaceId);
+  const transportKey = readGitDataKeyEnv("GIT_TRANSPORT_SSH_PRIVATE_KEY");
+  if (!transportKey) return failed("transport_key_absent");
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const out = await gitWithPrivateKeyAuth(["ls-remote", remoteUrl, STORE_WORKTREES_PATTERN], transportKey, resolveGitDataHostKeyPin(), {
+        timeout: STORE_LISTING_TIMEOUT_MS,
+      });
+      return { kind: "listed", refs: parseFlushListing(out.toString("utf8")) };
+    } catch (err) {
+      if (isFirstSessionStoreMiss(err)) return { kind: "absent" };
+      const pinFault = classifyGitDataPinFault(err, "git");
+      if (pinFault !== null) return failed(pinFault, "store_pin_fault");
+      if (attempt === 2) return failed(classifyGitDataUnavailable(err, "git") ?? gitErrorName(err));
+    }
+  }
 }

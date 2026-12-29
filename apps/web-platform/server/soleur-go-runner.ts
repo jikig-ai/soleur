@@ -188,7 +188,8 @@ export const CREDENTIALS_PROMPT_DIRECTIVE =
 // gone from the credentialed list and the `gh pr create` example is gone (a
 // branch is published only through the Owner-approved `github_push_branch`);
 // fetch and pull stay, because the merge-blocked lines tell the agent to run
-// `git fetch origin`.
+// `git fetch origin`. #14892: the last four sentences are for gh 2.108.0 (CPO,
+// 2026-12-28); without them an empty diff or log can read as "no changes".
 export const GH_AUTH_STATUS_GUIDANCE_DIRECTIVE =
   "Your `gh` CLI is authenticated with a GitHub App installation token. " +
   "Installation tokens cannot call GET /user, so the gh auth status command " +
@@ -203,7 +204,13 @@ export const GH_AUTH_STATUS_GUIDANCE_DIRECTIVE =
   "context for that owner/repo value (do not try to infer it from a git " +
   "remote or a .git directory — your workspace may not contain one). The " +
   "installation token resolves the repo server-side and gh cannot infer it " +
-  "without -R owner/repo.";
+  "without -R owner/repo. When a diff, a log or a file contains terminal " +
+  "escape codes, gh prints no content and fails with an error: run the same " +
+  "gh pr diff or gh api command again with --allow-escape-sequences. Do not " +
+  "discard gh's error output (for example with 2>/dev/null). If gh output is " +
+  "empty, read the error output and exit code before you report no changes or " +
+  "no failures. Do not run gh event listen, even when gh suggests it: read the " +
+  "pull request or the workflow run again instead.";
 
 // On a failure-recovery turn (a tool or skill the agent just ran reported an
 // error), the Concierge should mirror the static failure-card "File an issue"

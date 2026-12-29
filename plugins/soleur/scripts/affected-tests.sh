@@ -94,8 +94,8 @@
 #                           armed=1 state=…`. Lib: content-trigger.sh
 #
 # Base-ref order (adapter arm only — a delegated runner resolves its own):
-# --base > @{upstream} > origin/HEAD > origin/main >
-# origin/master > merge-base over every remote-tracking ref (newest wins).
+# --base > @{upstream} > origin/HEAD > origin/main > origin/master > merge-base over every
+# remote-tracking ref (newest wins). Never the branch's own remote copy, <any remote>/<branch>.
 # Changed set = committed-vs-base ∪ staged ∪ unstaged ∪ untracked. A shallow
 # clone gets ONE bounded deepen, then rc 4 reason=no-base-ref — never a silent
 # full, never a silent empty.
@@ -661,7 +661,12 @@ BASE=""
 BASE_SRC=""
 affected_resolve_base() {
   if [[ -n "$ARG_BASE" ]]; then BASE="$ARG_BASE"; BASE_SRC="--base"; return 0; fi
-  if git rev-parse --verify --quiet '@{upstream}' >/dev/null 2>&1; then
+  # The branch's own remote copy is not a base: once the branch is pushed it holds the very commits
+  # under test, and the changed set would read empty.
+  local own up
+  own="$(git symbolic-ref -q HEAD 2>/dev/null || true)"; own="${own#refs/heads/}"
+  up="$(git rev-parse --symbolic-full-name '@{upstream}' 2>/dev/null || true)"; up="${up#refs/remotes/}"
+  if git rev-parse --verify --quiet '@{upstream}' >/dev/null 2>&1 && [[ "${up#*/}" != "$own" ]]; then
     BASE='@{upstream}'; BASE_SRC="upstream"; return 0
   fi
   if git rev-parse --verify --quiet 'origin/HEAD' >/dev/null 2>&1; then
@@ -673,15 +678,21 @@ affected_resolve_base() {
       BASE="$b"; BASE_SRC="$b"; return 0
     fi
   done
-  # merge-base fallback: newest fork point over every remote-tracking ref.
-  local best="" best_ts=0 ref mb ts
+  # merge-base fallback: newest fork point over every remote-tracking ref. A ref that contains HEAD
+  # (a pushed child branch) holds the commits under test too: it counts only when nothing else does.
+  local best="" best_ts=0 ref mb ts head at_head=""
+  head="$(git rev-parse --verify --quiet HEAD 2>/dev/null || true)"
   while IFS= read -r ref; do
-    mb="$(git merge-base HEAD "$ref" 2>/dev/null || true)"
+    ref="${ref#refs/remotes/}"
+    [[ "${ref#*/}" != "$own" ]] || continue
+    mb="$(git merge-base HEAD "refs/remotes/$ref" 2>/dev/null || true)"
     [[ -n "$mb" ]] || continue
+    if [[ "$mb" == "$head" ]]; then at_head="$mb"; continue; fi
     ts="$(git show -s --format=%ct "$mb" 2>/dev/null || true)"
     [[ "$ts" =~ ^[0-9]+$ ]] || ts=0
     if (( ts >= best_ts )); then best="$mb"; best_ts=$ts; fi
   done < <(git for-each-ref --format='%(refname)' refs/remotes 2>/dev/null | head -n 50)
+  best="${best:-$at_head}"
   if [[ -n "$best" ]]; then BASE="$best"; BASE_SRC="merge-base"; return 0; fi
   return 1
 }
