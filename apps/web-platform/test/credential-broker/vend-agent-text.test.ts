@@ -140,9 +140,10 @@ describe("the copy deck's Agent rows, byte for byte (CPO P1)", () => {
       .split("\n")
       .filter((l) => l.startsWith("| Agent | "))
       .map((l) => {
+        // A `|` inside a table cell is written `\|` in Markdown, also inside code.
         const m = /^\| Agent \| (.+?) \| (.+) \|$/.exec(l);
         if (!m) throw new Error(`unparsed deck row: ${l}`);
-        return [m[1], m[2]] as const;
+        return [m[1], m[2].replaceAll("\\|", "|")] as const;
       }),
   );
   const PR3E_REPLACED = [

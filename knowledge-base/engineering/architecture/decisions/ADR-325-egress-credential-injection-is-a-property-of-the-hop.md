@@ -424,7 +424,7 @@ second run, review made the script stricter about missing fields and unknown err
 ## Amendment — 2026-12-29 (#14892, PR #14894): GraphQL reads are checked and rewritten
 
 Takes effect on the merge of PR #14894. Appended; the text above is edited only by the markers dated 2026-12-29. Rulings:
-`plan-rulings.md` in `knowledge-base/project/specs/feat-broker-graphql-repo-check/` (CTO, CLO, CPO). This amendment describes the code at merge.
+`plan-rulings.md` in the archived spec directory `feat-broker-graphql-repo-check` (CTO, CLO, CPO). This amendment describes the code at merge.
 Production holds it only from the first flag-on: the broker stays off, and status stays `adopting`. #14942 (Soleur's own skills read linked pull
 requests, which the hook refuses) must close before any flag-on.
 
