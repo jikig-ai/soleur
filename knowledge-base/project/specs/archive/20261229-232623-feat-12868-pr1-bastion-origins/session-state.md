@@ -30,3 +30,7 @@
   connector check reads both from the new host's own events.
 - The Sentry rule has never fired: its contract test compares names and shape only.
 - The runbook's V-7 check ran against stubs, not against live Sentry.
+
+## Operator Constraints
+
+- ci-is-the-gate: CI is the gate for the full battery only; the pre-ready checks, the ratchet lane and its selected workflow-consumer suites still run.

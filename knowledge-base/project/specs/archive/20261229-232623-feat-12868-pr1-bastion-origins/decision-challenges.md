@@ -2,10 +2,10 @@
 
 Two technical forks, sent to the CTO agent on 2026-12-29 (binding; it read the code only, no live state).
 
-| # | Fork | Class | Ruling |
-|---|---|---|---|
-| 1 | How the replace route proves the new connector | technical | Ruled by CTO agent, 2026-12-29: a check of its own after READY, below |
-| 2 | Whether the start-rule alert pages | technical | Ruled by CTO agent, 2026-12-29: it pages (`issue_owners` with `ActiveMembers`), below |
+| Item | Class | Ruling |
+|---|---|---|
+| 1: How the replace route proves the new connector | technical | Ruled by CTO agent, 2026-12-29: a check of its own after READY, below |
+| 2: Whether the start-rule alert pages | technical | Ruled by CTO agent, 2026-12-29: it pages (`issue_owners` with `ActiveMembers`), below |
 
 ## Fork 1: the connector check on the replace route
 
@@ -40,9 +40,15 @@ not depend on this rule.
 
 ## Review rulings (2026-12-29, on the full review panel's three dissents)
 
-| # | Dissent | Class | Ruling |
-|---|---|---|---|
-| 3 | Fork 2's trigger: Sentry refuses `event_frequency_count` on every create (#13559) | technical | Ruled by CTO agent, 2026-12-29: amended to `trigger_conditions = []`; an empty group always fires, so the stage filter is the only scope and `frequency_minutes = 65` throttles it |
-| 4 | The connector may start without the registry, against ADR-114 I1 | technical | Ruled by CTO agent, 2026-12-29: upheld. Requiring it would keep a working `deploy.` connector off through a registry outage. ADR-114 I1 is amended, ADR-327 has the residual, the runbook has the case "only the bastion cannot reach it" |
-| 5 | V-4's texts said a bastion replace does not help | technical | Ruled by CTO agent, 2026-12-29: amended. They name the bastion rehearsal, which passes when the bastion is off or newer than the live connector; with no bastion server the guard says so (`absent`, web targets only) and claims no Sentry read |
-| 6 | The verification seat found two wrong runbook remedies and an id sender that could outlast its unit's 60 s start limit | technical | Ruled by CTO agent, 2026-12-29: fix all four findings in one commit, then the full panel again. The sender's wait is bounded to 20 s (about 57 s with two sends): the script is baked into `user_data`, so a later fix would need another replace. Dissent, kept: a refused local port now gets about 10 s of retries, not 20 |
+| Item | Class | Ruling |
+|---|---|---|
+| 3: Fork 2's trigger: Sentry refuses `event_frequency_count` on every create (#13559) | technical | Ruled by CTO agent, 2026-12-29: amended to `trigger_conditions = []`; an empty group always fires, so the stage filter is the only scope and `frequency_minutes = 65` throttles it |
+| 4: The connector may start without the registry, against ADR-114 I1 | technical | Ruled by CTO agent, 2026-12-29: upheld. Requiring it would keep a working `deploy.` connector off whenever the registry is unreachable. ADR-114 I1 is amended, ADR-327 has the residual, the runbook has the case "only the bastion cannot reach it" |
+| 5: V-4's texts said a bastion replace does not help | technical | Ruled by CTO agent, 2026-12-29: amended. They name the bastion rehearsal, which passes when the bastion is off or newer than the live connector; with no bastion server the guard says so (`absent`, web targets only) and claims no Sentry read |
+| 6: The verification seat found two wrong runbook remedies and an id sender that could outlast its unit's 60 s start limit | technical | Ruled by CTO agent, 2026-12-29: fix all four findings in one commit, then the full panel again. The sender's wait is bounded to 20 s (about 57 s with two sends): the script is baked into `user_data`, so a later fix would need another replace. Dissent, kept: a refused local port now gets about 10 s of retries, not 20 |
+
+## Ship ruling (2026-12-29)
+
+| Item | Class | Ruling |
+|---|---|---|
+| 7: The step plan's probe reads a hostname that PR 2 creates, so preflight Check 10 cannot pass here | technical | Ruled by CTO agent, 2026-12-29: leave the plan path out of the PR body, record Check 10 as skipped with the hand-run result (curl exit 6), and say so in the body. PR 2's probe stays as it is and must pass after that PR's apply. Dissent, kept: a skip is quieter than a declared waiver, so the PR body and the ship summary must both name it |
