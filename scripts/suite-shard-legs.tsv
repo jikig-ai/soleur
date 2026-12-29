@@ -2,7 +2,7 @@
 # n=12
 # generated-from-run=incremental
 # generated-from-runs=incremental
-# default-weight-ms=1734
+# default-weight-ms=1729
 # generated-at=2026-12-14T09:50:41Z
 # generator=regenerate-shard-manifest.py v3
 # regen: python3 scripts/regenerate-shard-manifest.py --incremental --write   # suite added/removed; --runs 5 --write rebalances
@@ -513,6 +513,7 @@ scripts/followthrough-varq-ban	3
 scripts/followthrough-varq-ban-live	10
 scripts/followthroughs/archive-kb-staged-rename-9136	12
 scripts/followthroughs/ci-push-dedupe-soak-9512	12
+scripts/followthroughs/claude-5-6-watch-14844	1
 scripts/followthroughs/debug-probe-residue-budget-13882	5
 scripts/followthroughs/discord-blog-webhook-fallback	4
 scripts/followthroughs/dispatch-recovery-sweeper-11211	9
@@ -890,6 +891,7 @@ tests/scripts/weakness-miner	7
 tests/scripts/web-host-birth-gate	6
 tests/scripts/web-host-replace-gate	11
 tests/scripts/web-platform-plan-time-data	2
+tests/scripts/web-worktree-flush-workflow	1
 tests/scripts/web1-ac2-wire-proof	8
 tests/scripts/web1-host-quiesce-workflow	8
 tests/scripts/web1-host-replace-workflow	8

@@ -48,6 +48,7 @@ import {
   type SpawnLifecycle,
 } from "@/server/spawn-dead-letter";
 import { sanitizeToolNameForLog } from "@/lib/tool-name-sanitize";
+import { warnSilentFallback } from "@/server/observability";
 import { runWithByokLease, type ByokLeaseError } from "@/server/byok-lease";
 import { isAnthropicCreditExhausted } from "@/server/anthropic-credit";
 import { recordByokUseAndCheckCap } from "@/server/byok-cap-rpc";
@@ -57,7 +58,6 @@ import { notifyOfflineUser, isCostBreakerReason } from "@/server/notifications";
 import { ACTION_CLASSES, type ActionClass } from "@/server/scope-grants/action-class-map";
 import {
   LEADER_MAX_TURNS,
-  LEADER_MAX_TOKENS,
   PER_SPAWN_COST_CEILING_CENTS,
   SONNET_MODEL,
   HAIKU_MODEL,
@@ -68,6 +68,10 @@ import {
   LEADER_PROMPTS,
   isKnownLeaderActionClass,
 } from "@/server/inngest/leader-prompts";
+import {
+  buildLeaderTurnRequest,
+  type LeaderPromptPin,
+} from "@/server/inngest/leader-prompts/turn-request";
 
 // UUIDv5 namespace for the per-spawn conversationId (AC6). LOAD-BEARING —
 // regenerating this constant silently shifts every in-flight loop's
@@ -96,19 +100,19 @@ function uuidv5(name: string, namespace: string): string {
 }
 
 // Per-model unit pricing in USD per token. Cache-read tokens bill at 10% of
-// input (5% on Sonnet 5.5 and Opus 5.5); cache-creation tokens at 125% of input FOR THE 5-MINUTE TTL used at
-// the call site below — the 1-hour TTL bills at 200% instead. The code prices
+// input (5% on Sonnet and Opus 5.5 and 5.6); cache-creation tokens at 125% of input FOR THE 5-MINUTE TTL used by
+// buildLeaderTurnRequest — the 1-hour TTL bills at 200% instead. The code prices
 // the combined `usage.cache_creation_input_tokens` at the 5m rate (the SDK also
 // returns a per-TTL split in `usage.cache_creation.ephemeral_{5m,1h}_input_tokens`,
 // which is not read here), so if any call here ever passes
 // `cache_control: { ttl: "1h" }` this row silently under-attributes cache writes
-// by 37.5% with the pricing pin still green. (Checked: neither marker at the
-// call site — the system block's nor the top-level request field's — passes a
+// by 37.5% with the pricing pin still green. (Checked: neither marker in
+// that builder — the system block's nor the top-level request field's — passes a
 // `ttl`, so the 5m default applies; the Guard 1 exact-shape test in
 // agent-on-spawn-requested-leader-loop.test.ts pins that.)
 // Verified against https://platform.claude.com/docs/en/about-claude/pricing.md
 // on 2026-07-24; sonnet row re-verified 2026-09-29 at the Sonnet 5.5 launch;
-// both rows re-verified 2026-10-08 at the Haiku 5.5 launch.
+// both rows re-verified 2026-10-08 at the Haiku 5.5 launch; sonnet row 2026-12-28 at the move to 5.6.
 //
 // VERIFY EACH ROW AGAINST ITS KEY, not against the previous row. The haiku
 // entry carried Haiku *3.5*'s retired table ($0.80/$4/$0.08/$1) under the
@@ -171,7 +175,8 @@ interface ModelPricing extends PricingCard {
 // through `MODEL_PRICING[…]`, so opus never reaches this lookup.
 // The `Partial<>` typing keeps the miss arm type-meaningful, not comment-guarded.
 export const MODEL_PRICING: Partial<Record<string, ModelPricing>> = {
-  // Claude Sonnet 5.5: $2 input / $10 output / $0.10 cache-read / $2.50 5m cache-write.
+  // Claude Sonnet 5.6: $2 input / $10 output / $0.10 cache-read / $2.50 5m cache-write.
+  // The pricing page lists the same four prices for Sonnet 5.5 (read 2026-12-28).
   // Input, output and cache-write carried over unchanged from Sonnet 5 at the 5.5
   // launch (2026-09-28; verified 2026-09-29 against
   // https://platform.claude.com/docs/en/about-claude/pricing.md and the launch
@@ -299,6 +304,8 @@ interface ReversalHandle {
   issueNumber?: number;
   labelName?: string;
   branchRef?: string;
+  /** The run's installation: the undo route may be called from a workspace with another one. */
+  installationId?: number;
 }
 
 interface ToolUseBlock {
@@ -324,6 +331,8 @@ interface TurnRejection {
   kind: "turn_rejection";
   rejected: NonNullable<ReturnType<typeof classifyLiveRejection>>;
   status: number | null;
+  // The model the request named. Absent on a rejection memoized before this field.
+  model?: string;
   message: string;
   stack: string;
 }
@@ -336,6 +345,7 @@ function isTurnRejection(
 
 interface AnthropicTurnResult {
   id: string;
+  model?: string;
   stop_reason: "end_turn" | "tool_use" | "max_tokens" | string;
   content: AnthropicContentBlock[];
   usage: {
@@ -397,6 +407,7 @@ export async function agentOnSpawnRequestedHandler({
   } catch (err) {
     return persistFailure(step, {
       actionSendId,
+      reversalHandles: [],
       reason: "github_installation_unauthorized",
       err,
       founderId,
@@ -428,6 +439,7 @@ export async function agentOnSpawnRequestedHandler({
   if (!leaderModule || disabledClasses.includes(actionClass)) {
     return persistFailure(step, {
       actionSendId,
+      reversalHandles: [],
       reason: "leader_class_disabled",
       err: new Error(
         leaderModule
@@ -442,35 +454,52 @@ export async function agentOnSpawnRequestedHandler({
     });
   }
 
+  // Pin the prompt for the whole run: a deploy between two turns must not change
+  // the system prompt, the tools or the first message, because the API checks
+  // them against the thinking blocks it returned earlier (ADR-042 §I4). Build
+  // nothing it covers outside this step. Model and effort stay live: that check
+  // ignores them, and a model fix should reach a run in flight. A run older than
+  // this step records its pin on the next replay.
+  const pin = await step.run(
+    "pin-leader-prompt",
+    async (): Promise<LeaderPromptPin> => {
+      // For kb_drift shapes that carry no GitHub target, owner/repo/number are
+      // omitted: the template assembles a synthetic context from sourceRef alone.
+      const parsed = tryParseSourceRef(sourceRef);
+      return {
+        systemPrompt: leaderModule.systemPrompt,
+        tools: leaderModule.tools,
+        promptVersion: leaderModule.promptVersion,
+        userPrompt: leaderModule.userPromptTemplate({
+          actionClass: actionClass as LeaderActionClass,
+          sourceRef,
+          owner: parsed?.owner,
+          repo: parsed?.repo,
+          number: parsed?.number,
+        }),
+      };
+    },
+  );
+
   // Mint conversationId deterministically (AC6) — stable across replays
   // and reproducible from `actionSendId`. Not persisted.
   const conversationId = uuidv5(actionSendId, CONVERSATION_NAMESPACE);
   const leaderId = `agent.spawn.requested:${actionClass}`;
 
-  // Parse the source ref into (owner, repo, number) when applicable. For
-  // kb_drift shapes that carry no GitHub target, omit — the leader
-  // prompt assembles a synthetic context from sourceRef alone.
-  const parsed = tryParseSourceRef(sourceRef);
-  const userPrompt = leaderModule.userPromptTemplate({
-    actionClass: actionClass as LeaderActionClass,
-    sourceRef,
-    owner: parsed?.owner,
-    repo: parsed?.repo,
-    number: parsed?.number,
-  });
-
   // Initial messages array — the assistant turn appends per loop iteration.
-  const messages: Array<{
-    role: "user" | "assistant";
-    content: string | AnthropicContentBlock[] | ToolResult[];
-  }> = [{ role: "user", content: userPrompt }];
+  const messages: Anthropic.MessageParam[] = [
+    { role: "user", content: pin.userPrompt },
+  ];
 
   // Tool surface allowlist (AC8) — per-class enumerated. Out-of-allowlist
   // tool calls short-circuit with `failure_reason = "leader_tool_invalid"`.
-  const allowedTools = new Set(leaderModule.tools.map((t) => t.name));
+  const allowedTools = new Set(pin.tools.map((t) => t.name));
 
   // Per-spawn reversal handles ledger (AC9 — multi-artifact array).
   const reversalHandles: ReversalHandle[] = [];
+  // For reports about a turn that was answered: a deploy can change the live
+  // model between that answer and the report.
+  let answeredBy: string = leaderModule.model;
 
   // Spawn-entry pause gate (feat-l5-runaway-guard PR-A, P0-A). Before the
   // turn loop — and therefore before ANY Anthropic call or audit_byok_use
@@ -509,6 +538,7 @@ export async function agentOnSpawnRequestedHandler({
     // without SSH, cq-silent-fallback-must-mirror-to-sentry).
     return persistFailure(step, {
       actionSendId,
+      reversalHandles,
       reason: "run_paused",
       err,
       founderId,
@@ -525,6 +555,7 @@ export async function agentOnSpawnRequestedHandler({
     // blocked spawn would be a notification storm from the guard itself.
     return persistFailure(step, {
       actionSendId,
+      reversalHandles,
       reason: "run_paused",
       err: new Error("spawn refused: founder account is paused"),
       founderId,
@@ -589,6 +620,7 @@ export async function agentOnSpawnRequestedHandler({
       // Anthropic call) is preserved — only the reason/copy differs.
       return persistFailure(step, {
         actionSendId,
+        reversalHandles,
         reason: "cap_check_unavailable",
         err,
         founderId,
@@ -596,6 +628,7 @@ export async function agentOnSpawnRequestedHandler({
         actionClass,
         sourceRef,
         logger,
+        extra: { turn: n, model: leaderModule.model },
         notify: {
           whichWindow: "cap-1h",
           cumulativeCents: null,
@@ -606,6 +639,7 @@ export async function agentOnSpawnRequestedHandler({
     if (capResult.killTripped) {
       return persistFailure(step, {
         actionSendId,
+        reversalHandles,
         reason: "byok_cap_exceeded",
         err: new Error("BYOK cap kill-trip"),
         founderId,
@@ -613,6 +647,7 @@ export async function agentOnSpawnRequestedHandler({
         actionClass,
         sourceRef,
         logger,
+        extra: { turn: n, model: leaderModule.model },
         notify: {
           whichWindow: "cap-1h",
           cumulativeCents: capResult.cumulativeCents,
@@ -668,6 +703,7 @@ export async function agentOnSpawnRequestedHandler({
     if (cumulativeCents >= PER_SPAWN_COST_CEILING_CENTS) {
       return persistFailure(step, {
         actionSendId,
+        reversalHandles,
         reason: "cost_ceiling_exceeded",
         err: new Error(
           `per-spawn cost ceiling reached at turn ${n} (${cumulativeCents}¢)`,
@@ -677,6 +713,7 @@ export async function agentOnSpawnRequestedHandler({
         actionClass,
         sourceRef,
         logger,
+        extra: { turn: n, model: leaderModule.model },
         notify: {
           whichWindow: "spawn",
           cumulativeCents,
@@ -704,6 +741,7 @@ export async function agentOnSpawnRequestedHandler({
     if (cancelled) {
       return persistFailure(step, {
         actionSendId,
+        reversalHandles,
         reason: "cancelled_by_operator",
         err: new Error("operator clicked Stop"),
         founderId,
@@ -722,7 +760,7 @@ export async function agentOnSpawnRequestedHandler({
         current_turn_started_at: new Date().toISOString(),
       };
       if (n === 1) {
-        patch.prompt_version = leaderModule.promptVersion;
+        patch.prompt_version = pin.promptVersion;
       }
       const { error } = await sb
         .from("action_sends")
@@ -752,31 +790,14 @@ export async function agentOnSpawnRequestedHandler({
               // api_key row; an oauth_token cannot authenticate the REST API.
               const apiKey = await lease.getRestApiKey();
               const client = new Anthropic({ apiKey });
-              sdkResult = (await client.messages.create({
-                model: leaderModule.model,
-                max_tokens: LEADER_MAX_TOKENS,
-                // Automatic caching: the API places this breakpoint on the last
-                // cacheable block and advances it every turn, so calls 2..N read
-                // the conversation so far from cache. It uses 1 of the request's
-                // 4 breakpoint slots. 5-minute default TTL on purpose;
-                // MODEL_PRICING's cache-write rate assumes it.
-                cache_control: { type: "ephemeral" },
-                system: [
-                  {
-                    type: "text",
-                    text: leaderModule.systemPrompt,
-                    // The single explicit marker. Tools render before system, so
-                    // it covers the tool definitions too; it is inert until
-                    // tools + system exceed the model's minimum cacheable length.
-                    // Do NOT add per-tool markers: with this marker and the
-                    // automatic one, 3 or more tools exceed the 4-breakpoint
-                    // cap and the request 400s.
-                    cache_control: { type: "ephemeral" },
-                  },
-                ],
-                tools: leaderModule.tools as never,
-                messages: messages as never,
-              })) as unknown as AnthropicTurnResult;
+              sdkResult = (await client.messages.create(
+                buildLeaderTurnRequest(
+                  pin,
+                  leaderModule.model,
+                  leaderModule.effort,
+                  messages,
+                ),
+              )) as unknown as AnthropicTurnResult;
             } catch (err) {
               // A deterministic failure is RETURNED, not thrown: Inngest
               // memoizes a returned value and never retries it, while a thrown
@@ -790,6 +811,7 @@ export async function agentOnSpawnRequestedHandler({
                 kind: "turn_rejection",
                 rejected,
                 status: typeof status === "number" ? status : null,
+                model: leaderModule.model,
                 message: String((err as Error).message),
                 stack: (err as Error).stack ?? "",
               };
@@ -834,6 +856,7 @@ export async function agentOnSpawnRequestedHandler({
       const reason = classifyAnthropicOrLeaseError(err);
       return persistFailure(step, {
         actionSendId,
+        reversalHandles,
         reason,
         err,
         founderId,
@@ -847,6 +870,7 @@ export async function agentOnSpawnRequestedHandler({
     if (isTurnRejection(stepResult)) {
       return persistFailure(step, {
         actionSendId,
+        reversalHandles,
         reason: stepResult.rejected,
         // Rebuilt so Sentry gets the SDK's own message and stack.
         err: Object.assign(new Error(stepResult.message), {
@@ -857,10 +881,11 @@ export async function agentOnSpawnRequestedHandler({
         actionClass,
         sourceRef,
         logger,
-        extra: { status: stepResult.status, turn: n, model: leaderModule.model },
+        extra: { status: stepResult.status, turn: n, model: stepResult.model ?? leaderModule.model },
       });
     }
     const turnResult: AnthropicTurnResult = stepResult;
+    answeredBy = turnResult.model ?? leaderModule.model;
 
     // Handle stop_reason. Only end_turn and tool_use continue; any other stop
     // is terminal here. Falling through would append an assistant message with
@@ -871,6 +896,7 @@ export async function agentOnSpawnRequestedHandler({
     ) {
       return persistFailure(step, {
         actionSendId,
+        reversalHandles,
         reason:
           turnResult.stop_reason === "refusal"
             ? "leader_refused"
@@ -881,11 +907,16 @@ export async function agentOnSpawnRequestedHandler({
         actionClass,
         sourceRef,
         logger,
-        // A refusal names its category (cyber | bio | frontier_llm | general_harms),
-        // allowlisted by the shared helper: never model- or user-authored text. The Haiku
+        // A refusal names its category (KNOWN_REFUSAL_CATEGORIES), allowlisted by
+        // the shared helper: never model- or user-authored text. The Haiku
         // docs document no server-side fallback (not live-probed), so the dead letter is
         // the place this refusal becomes visible.
-        extra: { turn: n, model: leaderModule.model, ...refusalCategoryExtra(turnResult) },
+        extra: {
+          turn: n,
+          model: answeredBy,
+          stop_reason: safeStopReason(turnResult.stop_reason),
+          ...refusalCategoryExtra(turnResult),
+        },
       });
     }
 
@@ -899,6 +930,7 @@ export async function agentOnSpawnRequestedHandler({
           const tool = sanitizeToolNameForLog(tu.name);
           return persistFailure(step, {
             actionSendId,
+            reversalHandles,
             reason: "leader_tool_invalid",
             err: new Error(`tool ${tool} not in allowlist for ${actionClass}`),
             founderId,
@@ -906,7 +938,7 @@ export async function agentOnSpawnRequestedHandler({
             actionClass,
             sourceRef,
             logger,
-            extra: { turn: n, model: leaderModule.model, tool },
+            extra: { turn: n, model: answeredBy, tool },
           });
         }
         toolUseBlocks.push(tu);
@@ -917,7 +949,26 @@ export async function agentOnSpawnRequestedHandler({
     const toolResults: ToolResult[] = [];
     for (let i = 0; i < toolUseBlocks.length; i++) {
       const tu = toolUseBlocks[i];
-      const result = await step.run(`turn-${n}-tool-${i}`, async () => {
+      const result = await step.run(`turn-${n}-tool-${i}`, async (): Promise<ToolExecResult> => {
+        // The pin can hold a tool that a later deploy took away from this class,
+        // and executeTool serves every class, so ask the live module too.
+        if (!leaderModule.tools.some((t) => t.name === tu.name)) {
+          warnSilentFallback(null, {
+            feature: "spawn-agent",
+            op: "leader-tool-withdrawn",
+            message: "agent-on-spawn: the model called a tool that a deploy removed during the run",
+            tags: { tool: sanitizeToolNameForLog(tu.name) },
+          });
+          const left = leaderModule.tools.map((t) => t.name).filter((name) => allowedTools.has(name));
+          return {
+            content: JSON.stringify({
+              error:
+                `tool ${tu.name} was removed during this run and will not come back. Do not call it again. ` +
+                `Still available: ${left.join(", ") || "none"}`,
+            }),
+            isError: true,
+          };
+        }
         return executeTool(
           installationId,
           founderId,
@@ -931,9 +982,8 @@ export async function agentOnSpawnRequestedHandler({
         content: result.content,
         is_error: result.isError,
       });
-      if (result.handle) {
-        reversalHandles.push(result.handle);
-      }
+      const made = result.handles ?? (result.handle ? [result.handle] : []);
+      reversalHandles.push(...made.map((handle) => ({ ...handle, installationId })));
     }
 
     // Loop control: end_turn → write artifact + ack. tool_use → next turn.
@@ -960,6 +1010,7 @@ export async function agentOnSpawnRequestedHandler({
       } catch (err) {
         return persistFailure(step, {
           actionSendId,
+          reversalHandles,
           reason: "acknowledgment_persist_failed",
           err,
           founderId,
@@ -975,7 +1026,8 @@ export async function agentOnSpawnRequestedHandler({
     // tool_use → append assistant content + tool_result blocks for next turn.
     messages.push({
       role: "assistant",
-      content: turnResult.content,
+      // The response's own blocks, sent back as they came.
+      content: turnResult.content as Anthropic.ContentBlockParam[],
     });
     if (toolResults.length > 0) {
       messages.push({
@@ -988,6 +1040,7 @@ export async function agentOnSpawnRequestedHandler({
   // Loop exhausted without end_turn → max-turns failure.
   return persistFailure(step, {
     actionSendId,
+    reversalHandles,
     reason: "leader_max_turns_exceeded",
     err: new Error(`leader loop exhausted ${LEADER_MAX_TURNS} turns`),
     founderId,
@@ -995,6 +1048,7 @@ export async function agentOnSpawnRequestedHandler({
     actionClass,
     sourceRef,
     logger,
+    extra: { model: answeredBy },
     notify: {
       // A turn-count halt carries no trustworthy dollar figure.
       whichWindow: "spawn",
@@ -1010,6 +1064,8 @@ interface ToolExecResult {
   content: string;
   isError: boolean;
   handle?: ReversalHandle;
+  /** For a tool that leaves several things to undo, or none. */
+  handles?: ReversalHandle[];
 }
 
 async function executeTool(
@@ -1100,21 +1156,28 @@ async function executeTool(
           issue_number: number;
           labels: string[];
         };
-        const { data } = (await octokit.request(
-          "POST /repos/{owner}/{repo}/issues/{issue_number}/labels",
-          { owner, repo, issue_number, labels },
-        )) as { data: { name: string }[] };
-        return {
-          content: JSON.stringify({ added: data.map((l) => l.name) }),
-          isError: false,
-          handle: {
-            kind: "issue_label",
-            owner,
-            repo,
-            issueNumber: issue_number,
-            labelName: labels[0],
-          },
-        };
+        // Undo must leave a label that was there before, so read first. Labels ignore case.
+        const { data: issue } = (await octokit.request(
+          "GET /repos/{owner}/{repo}/issues/{issue_number}",
+          { owner, repo, issue_number },
+        )) as { data: { labels?: (string | { name?: string })[] } };
+        const seen = new Set(
+          (issue.labels ?? []).map((l) => (typeof l === "string" ? l : (l.name ?? "")).toLowerCase()),
+        );
+        const handles = labels
+          .filter((name) => !seen.has(name.toLowerCase()) && seen.add(name.toLowerCase()))
+          .map((labelName): ReversalHandle => ({ kind: "issue_label", owner, repo, issueNumber: issue_number, labelName }));
+        try {
+          const { data } = (await octokit.request(
+            "POST /repos/{owner}/{repo}/issues/{issue_number}/labels",
+            { owner, repo, issue_number, labels },
+          )) as { data: { name: string }[] };
+          return { content: JSON.stringify({ added: data.map((l) => l.name) }), isError: false, handles };
+        } catch (err) {
+          // Without a clear no, GitHub may have added them, and a second try would then read them as there before.
+          const status = (err as { status?: number } | null)?.status ?? 0;
+          return { ...toolError(err), ...(status >= 400 && status < 500 ? {} : { handles }) };
+        }
       }
       case "createBranch": {
         const { owner, repo, branch_name, sha } = input as {
@@ -1173,13 +1236,14 @@ async function executeTool(
         };
     }
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    const status = (err as { status?: number } | null)?.status;
-    return {
-      content: JSON.stringify({ error: message, status }),
-      isError: true,
-    };
+    return toolError(err);
   }
+}
+
+function toolError(err: unknown): ToolExecResult {
+  const message = err instanceof Error ? err.message : String(err);
+  const status = (err as { status?: number } | null)?.status;
+  return { content: JSON.stringify({ error: message, status }), isError: true };
 }
 
 function deriveArtifactUrl(handle: ReversalHandle): string {
@@ -1311,6 +1375,8 @@ async function persistFailure(
   step: HandlerArgs["step"],
   args: {
     actionSendId: string;
+    /** What the run already wrote to GitHub. Undo needs it, also when the run failed. */
+    reversalHandles: readonly ReversalHandle[];
     reason: FailureReason;
     err: unknown;
     founderId: string;
@@ -1332,7 +1398,7 @@ async function persistFailure(
     extra?: Record<string, unknown>;
   },
 ): Promise<{ acknowledged: false; failureReason: string }> {
-  const { actionSendId, reason, err } = args;
+  const { actionSendId, reversalHandles, reason, err } = args;
 
   // Single notification site (AC3), BEFORE the action_sends UPDATE. Wrapped in
   // its OWN memoized step.run so Inngest fires it EXACTLY ONCE across function
@@ -1363,7 +1429,12 @@ async function persistFailure(
       const sb = getServiceClient();
       const { error } = await sb
         .from("action_sends")
-        .update({ failure_reason: reason })
+        .update({
+          failure_reason: reason,
+          ...(reversalHandles.length > 0
+            ? { reversal_handles: reversalHandles, artifact_url: deriveArtifactUrl(reversalHandles[0]) }
+            : {}),
+        })
         .eq("id", actionSendId);
       if (error) {
         throw error;
@@ -1404,7 +1475,7 @@ async function persistFailure(
 // --- Lifecycle settle (#8803) ---
 //
 // A run the handler never finished leaves no terminal state: a retry-exhausted
-// throw (five steps have no try/catch, and a synchronous throw lands here too),
+// throw (six steps have no try/catch, and a synchronous throw lands here too),
 // the `finish` timeout, or an Inngest-level cancel. The Today card would stay on
 // "Working" and nobody would be paged. Inngest reports these through two
 // DIFFERENT signals, measured on v1.45.1 and v1.53.0 (#12787):

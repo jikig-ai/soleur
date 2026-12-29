@@ -660,6 +660,11 @@ PW="$(grep -c '^::error::pwned' <<<"$OUT" || true)"; BODYLEN="$(grep -o 'body: .
 D="$(fresh deploy-busy)"; run_script "$D" "$BODY" flip IDLE_FRAME="{\"exit_code\":-1,\"reason\":\"running\",\"tag\":\"v1.2.3\",\"start_ts\":999999990}"
 [[ "$RC" != 0 && "$(dispatched "$D")" == 0 ]] && ok "B12 a deploy already running blocks the flip before any dispatch" || bad "B12 rc=$RC dispatched=$(dispatched "$D")"
 
+for r in flush_count_running lock_contention; do
+  D="$(fresh "lock-$r")"; run_script "$D" "$BODY" flip IDLE_FRAME="{\"exit_code\":1,\"reason\":\"$r\",\"tag\":\"v1.2.3\",\"start_ts\":999999990}"
+  [[ "$RC" != 0 && "$(dispatched "$D")" == 0 && "$OUT" == *"reason=$r"* ]] && ok "B12e a refused loser ($r) means that the lock is held: no flip" || bad "B12e $r rc=$RC dispatched=$(dispatched "$D")"
+done
+
 D="$(fresh apply-busy)"; echo 1 > "$D/state/busy"; run_script "$D" "$BODY" flip
 [[ "$RC" != 0 && "$(dispatched "$D")" == 0 ]] && ok "B13 an apply in flight blocks the flip before any dispatch" || bad "B13 rc=$RC dispatched=$(dispatched "$D")"
 
@@ -870,7 +875,7 @@ RL_HTTP="$( source "$BODY"; FLIP_T0=1760000000; flip_read_line 'state=http_defau
 [[ "$RL_HTTP" != *"canary_ok"* && "$RL_HTTP" == *"class=resolved"* ]] && ok "A-readline-2 a flag-off verdict's closing sentence never asks for a canary_ok row" || bad "A-readline-2 http sentence" "$RL_HTTP"
 
 printf '\n=== %d passed, %d failed ===\n' "$PASS" "$FAIL"
-FLOOR=192
+FLOOR=194
 if (( PASS + FAIL < FLOOR )); then
   printf 'FAIL ANTI-VACUITY: %d assertions ran, floor is %d\n' $((PASS + FAIL)) "$FLOOR" >&2
   exit 1

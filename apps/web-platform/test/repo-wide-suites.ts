@@ -196,6 +196,7 @@ export const REPO_WIDE_SUITES: readonly string[] = [
   "test/worktree-enter-sandbox.test.ts",
   "test/worktree-tools.test.ts",
   "test/worktree-id-validation.test.ts",
+  "test/worktree-snapshot-real-git.test.ts",
   "test/ws-context-validation.test.ts",
   "test/ws-resume-by-context-path.test.ts",
   "test/host-git-consumers-real-git.test.ts",

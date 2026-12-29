@@ -3,7 +3,7 @@
 run_health_dir: .soleur/runs/feat-one-shot-13221-faster-suite-selection-20261223T192048Z
 
 ## Plan Phase
-- Plan file: knowledge-base/project/plans/2026-12-23-perf-affected-prepass-cpu-cost-plan.md
+- Plan file: knowledge-base/project/plans/archive/20261224-222836-2026-12-23-perf-affected-prepass-cpu-cost-plan.md
 - Status: complete
 
 ### Errors

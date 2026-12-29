@@ -1347,7 +1347,7 @@ write_files:
       # guard reads the tag from it. Deleting it would break the bump bot and disarm the guard;
       # pulling it would be the retired GHCR leg. On a zot hit IREF is re-pointed at the zot ref,
       # and every consumer below follows IREF.
-      IREF=ghcr.io/jikig-ai/soleur-inngest-bootstrap:v1.1.77@sha256:dc55e2190c1b7726e8a2eb5d7ea66f9836775fe1d909113ef7224e44bdd4d05a
+      IREF=ghcr.io/jikig-ai/soleur-inngest-bootstrap:v1.1.78@sha256:796fe3673d49cc73455c928ab3bf79c8ab9c3502adcef4589df56119d3c162af
       # --- #7462 (ADR-096): resolve the effective ref ONCE, from zot ----------------------------
       # THE DEFECT THIS CLOSED. Every other pull site in the fleet was flipped to prefer the
       # self-hosted zot registry in the ADR-096 Phase-3 dark launch; this one was missed. ADR-096
@@ -1397,7 +1397,7 @@ write_files:
       # mirror_only=true` is picked up by the NEXT attempt on the same host, without a replace.
       set +e
       if [ -n "$ZOT_EP" ]; then
-        ZIREF="$ZOT_EP/jikig-ai/soleur-inngest-bootstrap:v1.1.77@sha256:dc55e2190c1b7726e8a2eb5d7ea66f9836775fe1d909113ef7224e44bdd4d05a"
+        ZIREF="$ZOT_EP/jikig-ai/soleur-inngest-bootstrap:v1.1.78@sha256:796fe3673d49cc73455c928ab3bf79c8ab9c3502adcef4589df56119d3c162af"
         last_stage=pre-zot-pull
         /usr/local/bin/inngest-boot-phone-home.sh pre-zot-pull "$ZIREF"
         install -m 600 /dev/null /var/log/inngest-zot-pull.log

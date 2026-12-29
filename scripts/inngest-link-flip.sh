@@ -156,12 +156,17 @@ flip_webhook() {
 # mutex. The ci-deploy flock is the real serializer; this only keeps the lease from burning in a queue. (It cannot see a
 # cron in flight: see the CRON-QUIET WINDOW paragraph of the header.)
 flip_guard_idle() {
-  local f="${RUNNER_TEMP:-/tmp}/flip-status.json" code exit_code start now busy st n
+  local f="${RUNNER_TEMP:-/tmp}/flip-status.json" code exit_code start reason now busy st n
   code="$(flip_webhook GET "$FLIP_STATUS_URL" "" "$f")"
   if [[ "$code" == 200 ]] && jq -e . "$f" >/dev/null 2>&1; then
     exit_code="$(jq -r '.exit_code // -99' "$f")"; start="$(jq -r '.start_ts // 0' "$f")"; now="$(flip_now)"
     if [[ "$exit_code" == -1 && "$start" =~ ^[0-9]+$ && $((now - start)) -lt $FLIP_IN_FLIGHT_CEILING_S ]]; then
       flip_err "a deploy is already running (elapsed $((now - start))s); not starting a flip behind it."; return 1
+    fi
+    # A refused loser overwrote the one status slot: the run that holds the lock is still live, or was when this was written.
+    reason="$(jq -r '.reason // ""' "$f")"
+    if [[ "$reason" == flush_count_running || "$reason" == lock_contention ]] && [[ "$start" =~ ^[0-9]+$ && $((now - start)) -lt $FLIP_IN_FLIGHT_CEILING_S ]]; then
+      flip_err "another run holds the deploy lock (reason=${reason}, reported $((now - start))s ago); not starting a flip behind it."; return 1
     fi
   else
     flip_err "cannot read /hooks/deploy-status (HTTP ${code}); refusing to flip blind."; return 1
@@ -366,7 +371,7 @@ flip_cmd_flip() {
 }
 
 # `off` is the release valve for a fail-closed fleet, so it takes NO idle guard: deploy contention is handled by
-# track.sh (lock_contention is non-terminal) and by the Tier-B job's own concurrency group. It is idempotent: an
+# track.sh (lock_contention is non-terminal; flush_count_running ends it, dispatch again) and by the Tier-B job's own concurrency group. It is idempotent: an
 # already-absent flag is a green apply job, and the redeploy follows either way.
 flip_cmd_off() {
   flip_load_bearer; flip_require_peers

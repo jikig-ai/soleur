@@ -84,6 +84,7 @@ export const knowledgeKbDrift: LeaderPromptModule = {
   },
   tools: TOOLS,
   model: HAIKU_MODEL,
+  effort: null,
   maxTurns: LEADER_MAX_TURNS,
   maxTokens: LEADER_MAX_TOKENS,
   promptVersion: "v1.0.0",
