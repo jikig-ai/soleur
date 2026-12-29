@@ -153,7 +153,7 @@ const FLAG_UNREADABLE_DEBOUNCE_KEY = "broker-posture";
 /**
  * CTO R2 (amended by CTO fr2 R2): an unreadable broker flag read, reported once per process per mirror value per subreason per
  * `MIRROR_DEBOUNCE_MS` window, with no workspace or conversation id. Mirror 1: error level (either subreason), and the posture
- * calls it only for a session it refuses (#13946 P-1), so the event always means a lost credential. Mirror 0: a warn
+ * calls it only for a session it refuses (#13946 P-1); the boot check calls it at server start. Mirror 0: a warn
  * for `read-failed` only. The mirror value is in the fingerprint, the debounce class and the tags (`mirror`, `subreason`, both
  * closed sets), so a mirror-0 warning never joins or holds back a mirror-1 outage, and an alert can filter on `mirror:1`.
  * Never throws.

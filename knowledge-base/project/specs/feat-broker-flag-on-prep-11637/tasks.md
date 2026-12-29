@@ -59,10 +59,10 @@ One commit per phase. The plan holds the detail; the numbers match its steps. Br
 
 ## 6. Decision records
 
-- [ ] 6.1 ADR-309 addendum
-- [ ] 6.2 ADR-309 in-text correction of the ruling ranges
-- [ ] 6.3 ADR-325 amendment and three in-text markers
-- [ ] 6.4 Three C4 labels; regenerate the model; `c4-count-parity.test.sh`
+- [x] 6.1 ADR-309 addendum
+- [x] 6.2 ADR-309 in-text correction of the ruling ranges
+- [x] 6.3 ADR-325 amendment and three in-text markers
+- [x] 6.4 Three C4 labels; regenerate the model; `c4-count-parity.test.sh`
 
 ## 7. Legal texts (CLO rulings of 2026-12-29)
 
