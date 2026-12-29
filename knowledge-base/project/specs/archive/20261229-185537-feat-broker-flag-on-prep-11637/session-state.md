@@ -101,3 +101,12 @@ One fresh seat over a58e4d9906..63739d32b9: 0 P1, 0 P2, 5 P3, all wording. The s
 - The plan's scenarios are prose without browser or API steps, so no automated QA ran. The seven test files behind them pass on 027dfea09d (492 tests); the real-database cases pass in CI (`rls-fuzz` on 168b2be9d3, no test or SQL change since).
 - AC1 to AC7 and AC9 to AC16 checked on that head. AC8 waits for the three battery arms, which CI runs once the pull request is ready.
 - Live read: `credential-broker` off, no segment override, 0 in both Doppler configs.
+
+## Ship phase (2026-12-29)
+
+- Preflight on 006c5c2314: no FAIL. Migration 214 adds no column or table; dev and production use different databases; the plan's check command passed in the sandbox; no founder-stated check exists.
+- CLO attestation of PR #14924: discharged, with three conditions. The pointers in three earlier audits are in. Green CI and the flag at 0 are checked at the merge.
+- Completeness opinion: complete for its scope, three notes, no code change.
+  - A workspace removed from the list before its flag goes off gets today's session without an error event while the flag cannot be read. That is the ruled behaviour (P-1); the switch-off order in ADR-325 (flag off, confirmed, then delist) prevents it.
+  - A title that throws and a failed read share one Sentry op. Tell them apart by the extra field `cause` when the AC19 counts are read.
+  - The branch is one commit behind main, without a conflict; the merge queue builds on main.
