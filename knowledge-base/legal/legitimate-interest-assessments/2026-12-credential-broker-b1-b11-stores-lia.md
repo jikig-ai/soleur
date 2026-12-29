@@ -67,6 +67,8 @@ We evaluated less intrusive alternatives and rejected each where it failed to ac
 - `credential_broker_b11_notices`: `user_id` + `workspace_id` + `notice_version` token + `recorded_at` + `member_left_at` only (zero notice prose, zero IP, zero user agent).
 - Zero DB reads occur when `credential-broker` flag or workspace web access is off (Gate A-1).
 
+  > **Superseded 2026-12-29 (#11637; takes effect on the merge of PR #14924), as to "Zero DB reads occur when `credential-broker` flag or workspace web access is off (Gate A-1)" and, in section 3 (v), "0 DB reads while flag or web access is off":** the store is also read, whether or not web access is on, when the flag read fails or falls back while the mirror reads 1. The check then receives the workspace id, the requesting user's id and the repository of a session in any workspace, customers included. It writes nothing, and its only effect for a workspace that is not listed is that the session keeps its usual GitHub access. **Outcome unchanged.** No trigger in section 7 fires: no such workspace or user is proposed for admission. Ruled by CLO agent, 2026-12-29.
+
 **Conclusion on necessity:** The two minimal UUID-keyed stores with version-token-only notice tracking and automated retention bounds are strictly necessary and the least intrusive means to enforce Gates B-1 and B-11.
 
 ---

@@ -1,6 +1,8 @@
 ---
-last_updated: 2026-12-27
+last_updated: 2026-12-29
 ---
+
+<!-- 2026-12-29: #13946 (Ref #11637; takes effect on the merge of the pull request that carries it) — Privacy Policy 4.19, GDPR Policy 3.21 and DPD 2.3(am), canonical and mirror, no longer name a version of the internal notice; they read `b11-v1` before. Narrow Gate A-4 exception (CLO ruling L2, 2026-12-29): removal of the token only, no statement about credential brokering. This discharges the duty in memo section 17 item 8 and section 18 item 11, and extends it to the Privacy Policy. TC_VERSION and "Last Updated" unchanged; LEGAL_DOC_SHAS re-pinned. No new data, purpose, recipient or transfer. -->
 
 <!-- 2026-12-26: #11637 PR-3e (Ref #13946; PR #14745 — conditioned on merge; void if unmerged; dark: FLAG_CREDENTIAL_BROKER=0 in dev and prd, zero Flagsmith overrides, PA-43 tables empty) — DPIA re-screen memo section 18 and markers under section 2, Q-1, gate B-10, R3, R6, section 15 items 2, 4, 8, 10 and 11, section 16 item 4 and section 17 item 8: requests forwarded to GitHub without a credential, wider credentialed reads, uncredentialed file and package hosts, direct GitHub access without a token from Soleur for refused sessions, the scrubbed injector line now carrying its declared host, status and method and logged at warn for status 401 on an inject host (no new field), residuals R7, R8 and R9. The B-11 internal notice becomes `b11-v3`, because a merged version is not edited, and includes the fork-network condition of PR #14634. PA-43 changes in the version token only, and the LIA gains a re-read note (its section 9) with an unchanged outcome. No `docs/legal/*`, mirror, `LEGAL_DOC_SHAS`, `TC_VERSION`, toggle-copy or DPA change. No new sub-processor or transfer. Internal CLO-agent ruling; draft material for counsel review, not legal advice. -->
 

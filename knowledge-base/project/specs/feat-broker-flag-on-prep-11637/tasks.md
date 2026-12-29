@@ -66,11 +66,11 @@ One commit per phase. The plan holds the detail; the numbers match its steps. Br
 
 ## 7. Legal texts (CLO rulings of 2026-12-29)
 
-- [ ] 7.1 Register: PA-44 with `#14930`, and two Vendor Mapping additions
-- [ ] 7.2 Five replacements in three documents and three mirrors; three hashes; the compliance-posture note
-- [ ] 7.3 Claim ledger row I7
-- [ ] 7.4 The seven texts M1 to M7 from the rulings file, section "Markers for PR #14924" (memo, PA-43, LIA)
-- [ ] 7.5 Hash check, the two legal suites, no `b11-v1` left in public documents
+- [x] 7.1 Register: PA-44 with `#14930`, and two Vendor Mapping additions
+- [x] 7.2 Five replacements in three documents and three mirrors; three hashes; the compliance-posture note
+- [x] 7.3 Claim ledger row I7
+- [x] 7.4 The seven texts M1 to M7 from the rulings file, section "Markers for PR #14924" (memo, PA-43, LIA)
+- [x] 7.5 Hash check, the two legal suites, no `b11-v1` left in public documents
 - [ ] 7.6 After every rebase: compute the hashes again
 - [ ] 7.7 The CLO agent reads the final diff of the legal files
 
