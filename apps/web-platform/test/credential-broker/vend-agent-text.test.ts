@@ -688,7 +688,7 @@ describe("PR-3e: the agent prompt sections, and rules for every text", () => {
   });
 
   it("every name in a push command is in single quotes: a branch may be called `fix$(pwd)`", () => {
-    const pushes = ALL.flatMap((t) => [...t.matchAll(/`git (?:-c \S+ )?push ((?:--?[a-z-]+ )*origin [^`]*)`/g)].map((m) => m[1]));
+    const pushes = ALL.flatMap((t) => [...t.matchAll(/`git (?:-c \S+ )?push ((?:-[a-z-]+ )*origin [^`]*)`/g)].map((m) => m[1]));
     expect(pushes.length).toBeGreaterThan(4);
     for (const p of pushes) expect(p.replace(/'[^']*'/g, "")).not.toContain("<");
     // `push.followTags` would add a tag, and the push would be refused as `too-many-updates`.
