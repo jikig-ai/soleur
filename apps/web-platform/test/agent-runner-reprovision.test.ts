@@ -24,9 +24,7 @@ process.env.NEXT_PUBLIC_SUPABASE_URL ??= "https://test.supabase.co";
 process.env.NEXT_PUBLIC_APP_URL ??= "https://app.soleur.ai";
 // Real folders are made and removed below: one root per run, so that two checkouts never share it.
 const ROOT = vi.hoisted(() => {
-  // eslint-disable-next-line @typescript-eslint/no-require-imports -- hoisted above the imports
   const { mkdtempSync } = require("node:fs") as typeof import("node:fs");
-  // eslint-disable-next-line @typescript-eslint/no-require-imports -- hoisted above the imports
   const { tmpdir } = require("node:os") as typeof import("node:os");
   return (process.env.WORKSPACES_ROOT = mkdtempSync(`${tmpdir()}/soleur-leader-reprovision-`));
 });
@@ -222,7 +220,6 @@ vi.mock("../server/workspace-disconnect-record", () => ({ readRepoDisconnectedAt
 import { lstatSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import * as Sentry from "@sentry/nextjs";
 import { sendUserMessage, startAgentSession } from "../server/agent-runner";
-import { SessionAbortError } from "../server/abort-classifier";
 import {
   abortAllSessionsForWorkspace,
   abortAllUserSessions,
