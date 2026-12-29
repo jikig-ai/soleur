@@ -71,8 +71,10 @@ This keeps the migration history linear and auditable.
 ## Approval-request migrations (180, 189, 198, 199)
 
 The approval queue (ADR-309) is `180_approval_request.sql`, extended by
-`189_approval_request_credential_vend.sql`, `198_approval_request_vend_surfaces.sql`
-and `199_approval_request_anonymise_count.sql`. Each has a hand-run `.down.sql`.
+`189_approval_request_credential_vend.sql`, `198_approval_request_vend_surfaces.sql`,
+`199_approval_request_anonymise_count.sql` and
+`214_approval_request_vend_used_before.sql`. Each has a hand-run `.down.sql`.
+The heading keeps its four numbers: applied up files cite it word for word.
 This section is the one place that gives their order; the down headers and
 ADR-309 point here.
 
@@ -84,8 +86,8 @@ below exist only to revert the feature fully.
 
 **Order.** Merge the PR that reverts the app code and deletes the matching
 verify files; once its release has passed verify-migrations, hand-run the downs
-in reverse order from the newest applied, stopping at the target (199, 198,
-189, 180), keep every ledger row, and reload the PostgREST schema cache. The
+in reverse order from the newest applied, stopping at the target (214, 199,
+198, 189, 180), keep every ledger row, and reload the PostgREST schema cache. The
 revert PR also deletes or edits every test that reads a verify file it
 deletes (`git grep -l 'verify/<n>'` under `apps/web-platform/test/`).
 
@@ -111,11 +113,12 @@ doppler run -p soleur -c prd_terraform --only-secrets SUPABASE_ACCESS_TOKEN -- d
 
 Every down sets a 5 s `lock_timeout`. A lock timeout rolls back the
 transaction it hits and `ON_ERROR_STOP` stops the file, so re-running the file
-is safe. The 199 and 198 downs are one transaction each, the 189 down is one
+is safe. The 214, 199 and 198 downs are one transaction each, the 189 down is one
 `DO` block, and the 180 down is two transactions (see its row).
 
 | Down | What it refuses or drops | Verify files the revert PR deletes | Safe stop after it | Notes |
 |---|---|---|---|---|
+| 214 | Refuses while `create_vend_approval_request` does not exist (198's down has already run). Restores 198's function: its answer no longer carries `used_before`. No data effect. | `verify/214_approval_request_vend_used_before.sql`; also delete or edit `test/supabase-migrations/214-approval-request-vend-used-before.test.ts`, which asserts verify/214, and the `used_before` cases of `test/rls-fuzz/approval-request-vend-surfaces.integration.test.ts` | Yes | Preferred rollback: a forward migration that restores 198's body, as for 199. The signature is unchanged and the app falls back to `previous_status` when the key is absent, so the app needs no change in either order. |
 | 199 | Restores 180's `anonymise_approval_request` (it counts a deleted personal-workspace row twice again). No data effect. | `verify/199_approval_request_anonymise_count.sql`; also delete or edit `test/supabase-migrations/199-approval-request-anonymise-count.test.ts`, which asserts verify/199 | Yes | Preferred rollback: a forward migration at the next free ordinal that restores 180's body, so every environment built from the repo matches production; hand-running this down is the fallback. The signature is unchanged, so the app needs no change, and if verify-migrations fails after 199's migrate step committed, production safely runs the new function under the old app while that fix ships. |
 | 198 | Refuses while any `approval_request` row carries the credential vend tool name. Drops `shown_action_sha256` and `notify_sent_at` from EVERY row, vend or not. | `verify/198_approval_request_vend_surfaces.sql` (keep `verify/180`) | Yes | Revert the app first: an app that sends `p_shown_action_sha256` fails against the two-argument `decide_approval`. The 198 header describes the 198-alone case. Vend rows are audit records that no down deletes, so while one remains the chain stops at 199 (only the erasure of a memberless personal workspace, or the cascade of a workspace delete, removes them). |
 | 189 | Refuses while any vend row exists. | `verify/189_approval_request_credential_vend.sql` | Yes | If it refuses after the 198 down has succeeded, stop at 198: that state is consistent. |
@@ -125,7 +128,7 @@ is safe. The 199 and 198 downs are one transaction each, the 189 down is one
 a copy of personal data that later erasures never reach, so:
 
 1. Take one only when a restore is really planned, and take it before the
-   FIRST down of the chain (199): by the 180 down, the 198 down has already
+   first down (214): by the 180 down, the 198 down has already
    dropped two columns. It covers `approval_request` and the
    `approval_required` inbox rows. Encrypt at write time, so plaintext never
    touches disk (`<owner-recipient>` is the owner's `age` public key):
@@ -146,9 +149,9 @@ a copy of personal data that later erasures never reach, so:
    named owner: the engineer running the downs.
 3. Delete it within 30 days, or on restore, whichever comes first.
 4. To restore, first re-create the schema the snapshot was taken from,
-   outside any transaction of yours: re-apply 180, 189, 198 and 199 (the
-   snapshot holds 198's columns, and 199 restores the distinct-count
-   anonymise). Their ledger rows stayed, so the runner skips them: hand-run
+   outside any transaction of yours: re-apply 180, 189, 198, 199 and 214 (the
+   snapshot holds 198's columns, 199 restores the distinct-count anonymise,
+   and 214 restores `used_before`). Their ledger rows stayed, so the runner skips them: hand-run
    each up file, in that order, from the checkout of the PR that re-lands the
    feature, before it merges, with the run recipe's psql line plus
    `--single-transaction` (the ups carry no `BEGIN` of their own). Prefix the

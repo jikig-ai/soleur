@@ -661,10 +661,11 @@ class WorldImpl implements World {
   }
 
   /**
-   * The in-memory `create_vend_approval_request` (mig 198), as far as the vend create reads it (review of #13848 fix round 2,
+   * The in-memory `create_vend_approval_request` (mig 198, now 214), as far as the vend create reads it (review of #13848 fix round 2,
    * data P3-3, each read against 198_approval_request_vend_surfaces.sql): an overdue live row of the action is expired first;
    * a created row expires after 3600 s; deny stickiness runs from `COALESCE(revoked_at, decided_at)`; the caps count only
-   * unexpired pending rows; and both branches answer `previous_status`, the newest settled row of the action.
+   * unexpired pending rows; and both branches answer `previous_status`, the newest settled row of the action, and `used_before`
+   * (mig 214), whether any row of the action was consumed.
    */
   private async rpc(fn: string, args: Record<string, unknown>): Promise<RpcResult> {
     if (fn !== "create_vend_approval_request") return { data: null, error: { message: "unknown function", code: "42883" } };
@@ -675,7 +676,7 @@ class WorldImpl implements World {
     if (this.spec.createVend === "mismatched-row") {
       // A row of another action, never stored (CTO F54): the create must refuse it, not report it as this request's.
       const other = this.build(approvalId(99), conversationId, args.p_requested_by as string, sha256Hex("conformance-another-action"), null, "pending", this.now + 3_600_000, null);
-      return { data: { approval: other, created: true, request_count: 1, notify: true, expires_at: other.expires_at, previous_status: null }, error: null };
+      return { data: { approval: other, created: true, request_count: 1, notify: true, expires_at: other.expires_at, previous_status: null, used_before: false }, error: null };
     }
     const same = (r: ApprovalRow) => r.conversation_id === conversationId && r.action_sha256 === hash;
     const isLive = (r: ApprovalRow) => r.status === "pending" || r.status === "approved";
@@ -688,10 +689,11 @@ class WorldImpl implements World {
     }
     // The newest settled request for this exact action (`status NOT IN ('pending', 'approved')`), on both branches.
     const previousStatus = (): string | null => this.rows.filter((r) => same(r) && !isLive(r)).at(-1)?.status ?? null;
+    const usedBefore = (): boolean => this.rows.some((r) => same(r) && r.tool_name === CREDENTIAL_VEND_TOOL && r.status === "consumed");
     const live = this.rows.find((r) => same(r) && isLive(r));
     if (live) {
       return {
-        data: { approval: { ...live }, created: false, request_count: this.requestCount(conversationId, hash), notify: false, expires_at: live.expires_at, previous_status: previousStatus() },
+        data: { approval: { ...live }, created: false, request_count: this.requestCount(conversationId, hash), notify: false, expires_at: live.expires_at, previous_status: previousStatus(), used_before: usedBefore() },
         error: null,
       };
     }
@@ -727,6 +729,7 @@ class WorldImpl implements World {
         notify: true,
         expires_at: row.expires_at,
         previous_status: previous,
+        used_before: usedBefore(),
       },
       error: null,
     };

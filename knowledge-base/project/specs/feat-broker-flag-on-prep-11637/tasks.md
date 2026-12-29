@@ -12,20 +12,20 @@ One commit per phase. The plan holds the detail; the numbers match its steps. Br
 
 ## 0. Before the first change
 
-- [ ] 0.1 `npm ci` in `apps/web-platform` (this worktree has no `node_modules`)
-- [ ] 0.2 Read the plan's "Sharp Edges" and the list of files other sessions hold
+- [x] 0.1 `npm ci` in `apps/web-platform` (this worktree has no `node_modules`)
+- [x] 0.2 Read the plan's "Sharp Edges" and the list of files other sessions hold
 
 ## 1. A used approval stays remembered (#13618, note 2)
 
-- [ ] 1.1 Probe the migration number again: main, every origin ref, every worktree, dev's `_schema_migrations`
-- [ ] 1.2 Migration test and edit list, red first
-- [ ] 1.3 Migration 214
-- [ ] 1.4 Down file (refuses when the function is gone) and verify file
-- [ ] 1.5 `service.ts` and `vend-create.ts`
-- [ ] 1.6 Unit tests (the signature check reads 214) and the conformance world
-- [ ] 1.7 Integration test on the real database; raise the floor in `rls-authz-fuzz.yml`
-- [ ] 1.8 `migration-rollback.md`, the comments of three older downs, and `dev-ledger-parity.test.sh`
-- [ ] 1.9 Before the first push with 214: SQL review, and 1.7 green on a throwaway database (the up file is frozen after dev has applied it)
+- [x] 1.1 Probe the migration number again: main, every origin ref, every worktree, dev's `_schema_migrations`
+- [x] 1.2 Migration test and edit list, red first
+- [x] 1.3 Migration 214
+- [x] 1.4 Down file (refuses when the function is gone) and verify file
+- [x] 1.5 `service.ts` and `vend-create.ts`
+- [x] 1.6 Unit tests (the signature check reads 214) and the conformance world
+- [x] 1.7 Integration test on the real database; raise the floor in `rls-authz-fuzz.yml`
+- [x] 1.8 `migration-rollback.md`, the comments of three older downs, and `dev-ledger-parity.test.sh`
+- [x] 1.9 Before the first push with 214: SQL review, and 1.7 green on a throwaway database (the up file is frozen after dev has applied it)
 
 ## 2. The battery: six body rules (#13946, T16) and five rows for phase 1
 

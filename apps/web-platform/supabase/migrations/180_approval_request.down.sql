@@ -25,7 +25,7 @@ BEGIN;
 
 SET LOCAL lock_timeout = '5s';
 
--- Refuse before the first DROP. The newer downs run first (199, 198, 189, then this one): 198's
+-- Refuse before the first DROP. The newer downs run first (214, 199, 198, 189, then this one): 198's
 -- create_vend_approval_request (any signature) would otherwise survive the table it writes to, and 198's three-argument
 -- decide_approval is not one of the signatures dropped below. A source outside the three this CHECK lineage knows means
 -- something else writes the inbox: the narrower CHECK could never validate, so tx2 would fail on every re-run.
