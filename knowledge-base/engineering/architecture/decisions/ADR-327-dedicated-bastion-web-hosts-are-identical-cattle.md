@@ -938,8 +938,9 @@ Ruled by CTO agent, 2026-12-29 (the plan's start rule, and the two forks in the 
 - **Origins for every web host.** The bastion's connector may reach the `:9443` of every key in `var.web_hosts`, not web-1's
   alone, so a per-host `deploy-<key>.` rule can name any of them. The list still never reads the jump holder.
 - **The start rule.** Before, every origin had to answer or the connector stayed off, so a web host being replaced could keep the
-  bastion's connector off. Now it starts when the origin behind `deploy.` (`DEPLOY_ORIGIN`) answers and verifies; any other
-  origin may be down. An origin that answers with a wrong certificate still keeps it off.
+  bastion's connector off. Now it starts when every origin on the address of `deploy.`'s host answers (`DEPLOY_ORIGIN` and the
+  same host's `:22`) and `DEPLOY_ORIGIN` verifies; an origin on another address may be down. An origin that answers with a wrong
+  certificate still keeps it off. Only the `:9443` origins are verified over TLS; `ssh.` and `registry.` are dialled over TCP.
 - **The boot records it once.** `tunnel_origin_probe` (info) when every origin answered, `tunnel_connector_degraded` (warning)
   when one was missing.
 - **A Sentry rule pages on the five warning stages.** "bastion tunnel connector: start warning" emails `issue_owners` with
@@ -950,7 +951,16 @@ Ruled by CTO agent, 2026-12-29 (the plan's start rule, and the two forks in the 
   run this check.
 - **A web host replace asks one more question** when the bastion has no id in 72 h: did the current bastion server send the live
   id within 90 days? If it did, the live connector is the bastion's and the replace may pass; if not, it still refuses (V-4).
-- **Accepted residual.** The bastion does not probe again until its next boot. An origin that breaks later shows as failed
-  requests to that host, not as an event of the bastion.
+- **Messages that ordered a power-off now ask for its checks first (V-1 to V-3).** The bastion routes said "Power it off in the
+  Hetzner console now" after a failed power-off. They now point to the checks in the runbook. With fewer than two readable ids
+  the guard no longer offers the power-off at all, because its check needs the full id of every live entry (V-5).
+- **Accepted residuals.**
+  - The bastion does not probe again until its next replace (the probe runs once per server, not at a reboot). An origin that
+    breaks later shows as failed requests to that host, not as an event of the bastion.
+  - If only the bastion cannot reach the registry, `registry.` requests that land on it fail and can block a release. The
+    replace guard counts connectors, not origins, so it would still pass a web-2 replace.
+  - The boot events are on the public web-platform DSN. A forged probe record can hide a lost `tunnel_connector_degraded` from
+    the route's check, and a forged warning can page or turn a run red. Neither can prove a connector that does not run: its
+    id comes from the infra-only identity project.
 
-No C4 change: the bastion already reached the web hosts, and the route already read Sentry.
+C4: the connector edge in `model.c4` names the origins and the start rule. No element or relation is new.

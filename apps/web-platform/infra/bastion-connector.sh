@@ -51,7 +51,7 @@ case "${1:-} $#" in
     for _ in 1 2 3 4 5 6 7 8 9 10; do j=$(curl -fsS -m 3 http://127.0.0.1:20241/diag/tunnel 2>/dev/null) && break; sleep 2; done
     c=$(printf '%s' "${j:-}" | grep -oE '"connectorID": ?"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}"' | head -1 | grep -oE '[0-9a-f-]{36}')
     [[ -n "$c" ]] || { send SENTRY_DSN tunnel_connector_id warning why=no_id; echo why=no_id; exit 1; }
-    send SENTRY_ID_DSN tunnel_connector info "connector_id=$c" || exit 1
+    send SENTRY_ID_DSN tunnel_connector info "connector_id=$c" || { send SENTRY_DSN tunnel_connector_id warning why=id_send_failed; echo why=id_send_failed; exit 1; }
     echo "connector_id=$c" ;;
   *) echo 'usage: bastion-connector.sh install <ver> <sha256> | probe | id' >&2; exit 64 ;;
 esac

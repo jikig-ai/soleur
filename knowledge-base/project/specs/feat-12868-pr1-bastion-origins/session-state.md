@@ -3,8 +3,11 @@
 ## Where it stands (2026-12-29)
 
 - PR #14943, draft, branch `feat-12868-pr1-bastion-origins`. The build is complete (`tasks.md` sections 1 to 4).
-- Next: the review, then compound and ship up to a ready PR.
-- #14925 was an open draft, not on `main`. If it is still not there when this PR is ready, this PR and its replace go first and
+- The full review panel (11 seats, reviewed commit `2e7a73b15a`) has reported. Its two P1s were the Sentry trigger that Sentry
+  refuses and the template key list in `terraform-target-parity.test.ts`. The three dissents were ruled by the CTO agent
+  (`decision-challenges.md`). Next: the fix round, compound, then ship up to a ready PR.
+- The live bastion is server `183056769` (replaced 2026-12-26, read from its daily ids on 2026-12-29). Read it again before a dispatch.
+- #14925 was open and out of draft, not on `main`. If it is still not there when this PR is ready, this PR and its replace go first and
   #14925 waits until after that replace. If it lands first, merge `origin/main` here and re-base the assertion floors in
   `bastion.test.sh`, `bastion-connector.test.sh` and `bastion-runcmd-rehearsal.test.sh`.
 
@@ -20,5 +23,5 @@
 
 - The live cloudflared `tunnel run` under the new egress rows, and web-2's `:9443` dialled from the bastion. The replace run's
   connector check reads both from the new host's own events.
-- The Sentry rule has never fired: its contract test compares names only.
+- The Sentry rule has never fired: its contract test compares names and shape only.
 - The runbook's V-7 check ran against stubs, not against live Sentry.

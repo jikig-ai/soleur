@@ -1458,7 +1458,7 @@ cancel_rows() { # <prefix> <ws> <pre-ids expression>: the cancel step records th
     && logged "curl POST https://api.hetzner.cloud/v1/servers/222/actions/poweroff auth=yes" && logged "gh issue create"; v "$p-verify-f8-pass-powers-off" $?
 }
 cancel_lines() { # <prefix>: the summary prints one distinct line per cancel verdict; REFUSED is not FAILED; an unknown one is UNKNOWN
-  local p="$1" r=0 lines="" rl="" cg="" fl="" ul=""
+  local p="$1" r=0 lines="" rl="" cg="" fl="" ul="" l=""
   local sctx=(@steps.plan.outcome=success @steps.apply.outcome=cancelled @steps.verify.outcome=skipped @job.status=cancelled)
   for r in powered_off absent old_untouched refused_no_preids refused_connector_guard failed; do
     run_step summary "$WS" "${sctx[@]}" "@steps.cancel_poweroff.outputs.result=$r"
@@ -1481,6 +1481,8 @@ cancel_lines() { # <prefix>: the summary prints one distinct line per cancel ver
   ul="$(po_line)"
   [[ "$ul" == *"UNKNOWN verdict"* ]] && ! grep -qxF -- "$ul" <<<"$lines"
   v "$p-summary-unknown-cancel-verdict" $? "(line '$ul')"
+  r=0; for l in "$fl" "$ul"; do [[ "$l" == *"may be running.** Power it off only after the checks in bastion-host.md 'Powering the bastion off to pass the guard'." ]] || r=1; done
+  v "$p-summary-cancel-poweroff-names-the-checks" "$r" "(failed '$fl' unknown '$ul')"
   grep -qF '::warning::apply was cancelled mid-flight' "$OUT"
   v "$p-summary-cancelled-warning" $?
 }
@@ -1927,7 +1929,7 @@ n_ok="$(grep -c '^OK ' <<<"$CONTROL")"; n_red="$(grep -c '^RED ' <<<"$CONTROL")"
   || die "CONTROL the unmutated workflows are GREEN: ok=${n_ok} red=${n_red} lines=${n_all}; first RED: $(grep -m1 '^RED ' <<<"$CONTROL" | head -c 400)"
 dups="$(sed -E 's/^(OK|RED) ([^ ]+).*/\2/' <<<"$CONTROL" | sort | uniq -d | tr '\n' ' ')"
 [[ -z "$dups" ]] || die "CONTROL check ids printed more than once: ${dups}"
-MIN_CHECKS=343  # #12868 PR 1: 326 -> 343, S3-if-connector, S9-step-timeouts-closed, three B rows and twelve D rows of the connector check; #13915: 310 -> 326 (+4 cancel F8 + 4 verify F8 + 2 summary refused_connector_guard + 2 cancel-text + 2 cancel-comment + 2 success/cancelled F8 refusal rows across replace/create); #13894 ruling E: 308 -> 310, A-f8plan-before-bound and A-f8plan-refusal-stops; #12867 C-a: 305 -> 308, P-f8-after-dr1-before-c2, P-f8-recovery-pin-passed, P-f8-refusal-stops; fix round 4 (#12867 J-a): 303 -> 305, A-bound-before-apply and A-bound-refusal-stops; measured 2026-12-08 (#12867 J-a review D1: 304 -> 303, Q-r10-refusal deleted with the TOCTOU R10 re-check); 2026-12-07 (#12867 J-a: 296 -> 304, the DR-1/R10/C2 plan and TOCTOU rows and S9-R6; 2026-11-30 #12942): the literal number of control checks (never derived from the output)
+MIN_CHECKS=345  # #12868 PR 1: 326 -> 345, the two cancel power-off texts, S3-if-connector, S9-step-timeouts-closed, three B rows and twelve D rows of the connector check; #13915: 310 -> 326 (+4 cancel F8 + 4 verify F8 + 2 summary refused_connector_guard + 2 cancel-text + 2 cancel-comment + 2 success/cancelled F8 refusal rows across replace/create); #13894 ruling E: 308 -> 310, A-f8plan-before-bound and A-f8plan-refusal-stops; #12867 C-a: 305 -> 308, P-f8-after-dr1-before-c2, P-f8-recovery-pin-passed, P-f8-refusal-stops; fix round 4 (#12867 J-a): 303 -> 305, A-bound-before-apply and A-bound-refusal-stops; measured 2026-12-08 (#12867 J-a review D1: 304 -> 303, Q-r10-refusal deleted with the TOCTOU R10 re-check); 2026-12-07 (#12867 J-a: 296 -> 304, the DR-1/R10/C2 plan and TOCTOU rows and S9-R6; 2026-11-30 #12942): the literal number of control checks (never derived from the output)
 [[ "$n_all" -eq "$MIN_CHECKS" ]] || die "CONTROL the control printed ${n_all} checks, want exactly ${MIN_CHECKS}"
 echo "the unmutated control is GREEN (${n_ok} checks, each id once)"
 echo "checks"
@@ -2254,11 +2256,12 @@ mut "the connector check placed before the pin record" replace S S2-order "$O"'a
 mut "the connector step given the whole job" replace S S9-step-timeouts-closed "$O"'once("        timeout-minutes: 5\n", "        timeout-minutes: 60\n")'
 mut "the connector check status dropped" replace B B-connector-returns-its-rc "$O"'once("\"${SERVER_ID:-}\" \"${PRE_IDS:-}\"\n", "\"${SERVER_ID:-}\" \"${PRE_IDS:-}\" || true\n")'
 mut "an unproven connector leaves the summary green" replace D D-connector-cancelled-none-red "$O"'once("if [[ -n \"${cn_bad}\" ]]; then echo", "if false; then echo")'
+mut "the cancel summary drops the checks before a power-off" replace D D-summary-cancel-poweroff-names-the-checks "$O"'once("**power-off FAILED after a cancel \u2014 the replacement may be running.** Power it off only after the checks in", "**power-off FAILED after a cancel \u2014 the replacement may be running.** Power it off now; see")'
 mut "a skipped connector check taken as none expected" replace D D-connector-skipped-none-red "$O"'once("success/not_a_holder) cn=", "success/not_a_holder|skipped/) cn=")'
 mut "create: summary success/* drops the refused_connector_guard guard (#13915)" create X X-red-success-cancelled-f8-refusal "$O"'once("if [[ \"${CANCEL_POWEROFF}\" == refused_connector_guard ]]; then", "if false; then")'
 equiv "A6 the TOCTOU servers-read refusal exit 1 -> true" "_bbv_servers_doc removes the document on a failed read (rm -f), so the jq --slurpfile that follows fails under set -e: the step still exits non-zero after the TOCTOU re-read FAILED line" \
   Q Q-servers-read-failure "$O"'once("TOCTOU re-read FAILED ${why#*FAILED }. Nothing applied.\"\n            exit 1", "TOCTOU re-read FAILED ${why#*FAILED }. Nothing applied.\"\n            true")'
-MIN_MUT=292  # the literal number of mut + equiv rows above (#12868 PR 1: 286 -> 292, the connector check; #13915: 282 -> 286, cancel_poweroff F8 alert + summary success/* guard mutants on replace/create; #13894 ruling E: 280 -> 282, the two F8 plan-guard mutants; #12867 C-a: 278 -> 280, the two F8 mutants; fix round 4: 276 -> 278, the two C2-bound mutants; #12867 J-a: 272 -> 277; review D1: 277 -> 276, the TOCTOU R10 mutant)
+MIN_MUT=293  # the literal number of mut + equiv rows above (#12868 PR 1: 286 -> 293, the connector check and the cancel power-off text; #13915: 282 -> 286, cancel_poweroff F8 alert + summary success/* guard mutants on replace/create; #13894 ruling E: 280 -> 282, the two F8 plan-guard mutants; #12867 C-a: 278 -> 280, the two F8 mutants; fix round 4: 276 -> 278, the two C2-bound mutants; #12867 J-a: 272 -> 277; review D1: 277 -> 276, the TOCTOU R10 mutant)
 [[ "$MUT_N" -eq "$MIN_MUT" ]] || die "CONTROL ${MUT_N} mutation rows ran, want exactly ${MIN_MUT}"
 
 # ── Suite-helper mutants (ADR-193): a mutated COPY of this suite must still go red ──────────────

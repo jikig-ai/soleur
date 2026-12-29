@@ -684,7 +684,7 @@ cgrow "F8-22 the web route's pin must be '-' (a pin there is a mis-wired call)" 
 # The committed holders count (the 6th argument): the inert pass holds only at 1 [ruling B].
 # F8-23 is not redundant with F8-1: it is the only cgrow refusal at holders 2, and r_f823 is the only row that kills G4-M2.
 cgrow "F8-23 C-b merged (holders 2), one live connector, no bastion id, web-2 replace: refuses [G4 mutation 2]" RED "IDENTITY UNKNOWN" web-2 - 200 "$C_W" none 2 -
-r_f823s() { say "F8-23 the refusal does not send the reader to a bastion replace, which refuses on the same evidence (V-4)" "$("$CG_FN" web-2 - 200 "$C_W" none 2 - 2>&1)" "IDENTITY UNKNOWN" "no bastion id in 72 h" "in 90 days" "next daily send" "replace nothing" "take it to the owner" "'Restoring web-2's connector'" '!Bring the bastion' '!apply_target=bastion'; }
+r_f823s() { say "F8-23 the refusal waits for the send, then names the bastion rehearsal that can pass (V-4)" "$("$CG_FN" web-2 - 200 "$C_W" none 2 - 2>&1)" "IDENTITY UNKNOWN" "(client_id ${CID_W:0:8}), no bastion id in 72 h" "in 90 days" "next daily send" "apply_target=bastion-host-replace, plan_only=true" "off or was created after the live connector started" "replace nothing" "'When every route refuses'" '!server_id=none'; }
 r_f823s
 cgrow "F8-26 zero live, the bastion id unread, web-2 replace: passes (the census page's recovery) [ruling 1]" PASS "0 live" web-2 - 200 "$C_0" unread
 cgrow "F8-27 zero live, the bastion id unread, pinned bastion replace: passes [ruling 1]" PASS "0 live" bastion "$PIN" 200 "$C_0" unread
@@ -839,7 +839,11 @@ r_f8l29
 r_f8l30() { CG_BODY="$C_X1" CG_EXPECTED=2 CG_SID="$PIN" CG_SENT="$CID_B $T_BEFORE" CG_EVER=seen cglive "F8-L30 web route, another id was sent within 72 h: the 90-day question is not asked, refuses" 1 "$SOLE" "census|expected|sid web-2 -|sent $PIN" web-2 -; }
 r_f8l30
 CG_BODY="$C_NOID1" CG_EXPECTED=2 CG_SID="$PIN" CG_EVER=seen cglive "F8-L31 web route, the live connector shows no full id: the 90-day question is not asked, refuses" 1 "IDENTITY UNREADABLE" "census|expected|sid web-2 -|sent $PIN" web-2 -
-CG_BODY="$C_B" CG_EXPECTED=2 CG_SID=none CG_EVER=seen cglive "F8-L32 web route, no soleur-bastion exists: nothing is asked of Sentry, refuses" 1 "IDENTITY UNKNOWN" "census|expected|sid web-2 -" web-2 -
+r_f8l32() { CG_BODY="$C_B" CG_EXPECTED=2 CG_SID=none CG_EVER=seen cglive "F8-L32 web route, no soleur-bastion exists: nothing is asked of Sentry, refuses and says so" 1 "no soleur-bastion server exists" "census|expected|sid web-2 -" web-2 -; }
+r_f8l32
+say "F8-L32 the refusal names the recovery rehearsal and claims no read it did not make" "$("$CG_FN" web-2 - 200 "$C_W" none 2 - absent 2>&1)" "IDENTITY UNKNOWN" "expected_bastion_server_id=none and plan_only=true" "two connectors" '!72 h' '!90 days' '!daily send'
+r_f8l32m() { cgrow "F8-L32 absent is a web target's word only: refuses for a bastion target" RED "argument malformed" bastion "$PIN" 200 "$C_W" none 2 - absent; }
+r_f8l32m
 CG_BODY="$C_B" CG_EXPECTED=2 CG_SID="$PIN" CG_SENT_RC=1 CG_SENT=unread CG_EVER=seen cglive "F8-L33 web route, the 72 h read fails: the 90-day question is not asked, refuses" 1 "BASTION ID UNREAD" "census|expected|sid web-2 -|sent $PIN" web-2 -
 
 # The census must not be older than the id (#13918 review): a bastion connector that restarts between the two reads sends
@@ -1132,6 +1136,8 @@ cgmrow "G4-M43 the 90-day question asked for a bastion target (V-4)" '"$bid" == 
 cgmrow "G4-M44 the 90-day question asked although another id was sent (V-4)" '"$bid" == none && "$target" != bastion &&' '"$target" != bastion &&' r_f8l30
 cgmrow "G4-M45 a failed 90-day read taken as never sent (V-4)" '          *) bid=unread ;;' '          *) ;;' r_f8l28
 cgmrow "G4-M46 a sent id ignored (V-4)" '          seen) ' '          mutant) ' r_f8l26
+cgmrow "G4-M49 a missing bastion server reported as unsent ids (V-4)" 'bid=none st=absent' 'bid=none' r_f8l32
+cgmrow "G4-M50 absent accepted for a bastion target" '"$st" == absent && "$target" != bastion ]]' '"$st" == absent ]]' r_f8l32m
 cgmrow "G4-M47 the power-off offered without a full live id (V-5)" '[[ "$k" -ge 1 ]] || wayout=""' ':' r_f849id
 cgmrow "G4-M3 refuse at zero live (the zero-live row F8-6)" \
   '    echo "${g}: PASS — 0 live connectors: the tunnel is already dark, and this replace removes none."' \
@@ -2029,7 +2035,7 @@ if h1_ok "$(h1_replay "$GATE_FN")"; then
 fi
 
 echo
-MIN_CASES=524  # measured 2026-12-29 (#12868 PR 1, #13918 V-4 to V-6): 492 -> 524, F8-R17, R18, L26 to L33, G4-M40 to M48 and the message rows; (review of #14902): 450 -> 492, F8-55 to F8-70, L24, L25, P22, G4-M25 to M39, less three duplicate rows; 2026-12-28 (#13918 limits 1 to 6): 383 -> 450, F8-37 to F8-54, L17 to L23, R13, R16, G4-M9 to M24 and their controls; 2026-12-27 (#13918 review): 367 -> 383, F8-L13, F8-L13-M1, F8-L14..L16, F8-T1-M10..M20; (#13918 items 1, 2, 7, 8b): 339 -> 367, F8-T1 and its 9 mutants, F8-T2 and its 3, F8-N1..N4 (7 rows) and 7 mutants, F8-R12, less F8-24 (the same call as F8-9); #13894 review round 2: 313 -> 339, F8-P1..P21 and F8-X1..X5 (ruling E, the plan guard and the executed rows); 300 -> 313, F8-I1..I5, the identity control and 7 identity mutations (ruling A); #13894 review: 280 -> 300, F8-O1 x3, F8-26..34, L9-L12, R11, G4-M6..M8; #12867 C-a: 223 -> 280, the F8 / Guard 4 rows (F8-1..25, L1-L8, R1-R10, G4-M1/M2/M3/M5, F8-H1, S1-S6, E1-E3); measured 2026-12-08 (#12867 J-a review D1: 233 -> 223, R10-4/R10-6, R10-T1..T6 and M50/M51 deleted); 2026-12-07 (#12867 J-a: 211 -> 233, the R10, TOCTOU re-check and DR-1 rows and M50/M51; 2026-11-29 #13113: 195 -> 211, the Guard 2 heartbeat rows and M44-M49; 2026-11-28 H3; round 3: 193, the live-binding rows and M28-M43; review: 121 -> 136, the Guard 2 grep rows moved to the workflow suite, Q-R1/Q-R2/B5/B6 rows and mutations added; round 2: 144, the before.firewall_id rows and M26/M27)
+MIN_CASES=528  # measured 2026-12-29 (#12868 PR 1, #13918 V-4 to V-6): 492 -> 528, F8-R17, R18, L26 to L33, G4-M40 to M50 and the message rows; (review of #14902): 450 -> 492, F8-55 to F8-70, L24, L25, P22, G4-M25 to M39, less three duplicate rows; 2026-12-28 (#13918 limits 1 to 6): 383 -> 450, F8-37 to F8-54, L17 to L23, R13, R16, G4-M9 to M24 and their controls; 2026-12-27 (#13918 review): 367 -> 383, F8-L13, F8-L13-M1, F8-L14..L16, F8-T1-M10..M20; (#13918 items 1, 2, 7, 8b): 339 -> 367, F8-T1 and its 9 mutants, F8-T2 and its 3, F8-N1..N4 (7 rows) and 7 mutants, F8-R12, less F8-24 (the same call as F8-9); #13894 review round 2: 313 -> 339, F8-P1..P21 and F8-X1..X5 (ruling E, the plan guard and the executed rows); 300 -> 313, F8-I1..I5, the identity control and 7 identity mutations (ruling A); #13894 review: 280 -> 300, F8-O1 x3, F8-26..34, L9-L12, R11, G4-M6..M8; #12867 C-a: 223 -> 280, the F8 / Guard 4 rows (F8-1..25, L1-L8, R1-R10, G4-M1/M2/M3/M5, F8-H1, S1-S6, E1-E3); measured 2026-12-08 (#12867 J-a review D1: 233 -> 223, R10-4/R10-6, R10-T1..T6 and M50/M51 deleted); 2026-12-07 (#12867 J-a: 211 -> 233, the R10, TOCTOU re-check and DR-1 rows and M50/M51; 2026-11-29 #13113: 195 -> 211, the Guard 2 heartbeat rows and M44-M49; 2026-11-28 H3; round 3: 193, the live-binding rows and M28-M43; review: 121 -> 136, the Guard 2 grep rows moved to the workflow suite, Q-R1/Q-R2/B5/B6 rows and mutations added; round 2: 144, the before.firewall_id rows and M26/M27)
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'test-bastion-host-replace-gate: FAIL (only %d assertions ran; floor %d)\n' "$cases" "$MIN_CASES" >&2
   exit 1

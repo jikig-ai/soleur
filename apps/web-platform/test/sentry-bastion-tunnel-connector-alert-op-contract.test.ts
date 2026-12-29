@@ -44,13 +44,14 @@ const codeLines = (text: string): string =>
     .filter((l) => !/^\s*(#|\/\/)/.test(l))
     .join("\n");
 
-/** Every connector stage the two sources emit, with its level: `_emit "<msg>" <stage> <level>` and `send <DSN> <stage> <level>`. */
+/** Every connector stage the two sources emit, with its level: `_emit "<msg>" <stage> <level>` and `send <DSN> <stage> <level>`,
+ * the stage bare or quoted. bastion-connector.sh sends connector stages only, so there a stage of any other form counts too. */
 export function emittedStages(...sources: string[]): Array<{ stage: string; level: string }> {
   const out: Array<{ stage: string; level: string }> = [];
   for (const src of sources) {
     const code = codeLines(src);
-    for (const m of code.matchAll(/\b_emit\s+"[^"]*"\s+(tunnel_\w+)\s+(\w+)/g)) out.push({ stage: m[1], level: m[2] });
-    for (const m of code.matchAll(/\bsend\s+\w+\s+(tunnel_\w+)\s+(\w+)/g)) out.push({ stage: m[1], level: m[2] });
+    for (const m of code.matchAll(/\b_emit\s+"[^"]*"\s+"?(tunnel_\w+)"?\s+(\w+)/g)) out.push({ stage: m[1], level: m[2] });
+    for (const m of code.matchAll(/\bsend\s+[A-Z]\w*\s+"?([^\s"]+)"?\s+(\w+)/g)) out.push({ stage: m[1], level: m[2] });
   }
   return out;
 }
@@ -79,10 +80,9 @@ export function ruleProblems(hcl: string, all = hcl): string[] {
   if (!/email\s*=\s*\{\s*target_type\s*=\s*"issue_owners"\s*,\s*fallthrough_type\s*=\s*"ActiveMembers"\s*\}/.test(block)) {
     bad.push("email must be issue_owners + ActiveMembers");
   }
-  if (!/event_frequency_count\s*=\s*\{\s*interval\s*=\s*"1h"\s*,\s*value\s*=\s*0\s*\}/.test(block)) {
-    bad.push("trigger must be event_frequency_count 1h value 0");
-  }
-  if (/first_seen_event/.test(block)) bad.push("first_seen_event never fires twice for the shared boot-stage issue");
+  // Sentry refuses event_frequency_count as a trigger (HTTP 400, #13559), and first_seen_event fires once for the one
+  // issue all boot stages share. An empty list fires on every event the filter matches.
+  if (!/^\s*trigger_conditions\s*=\s*\[\s*\]\s*$/m.test(block)) bad.push("trigger_conditions must be empty");
   if (!/^\s*monitor_ids\s*=\s*\[data\.sentry_project_issue_stream_monitor\.web_platform\.id\]/m.test(block)) bad.push("monitor_ids");
   if (!/ignore_changes\s*=\s*\[environment\]/.test(block)) bad.push("ignore_changes must be [environment]");
   const freq = Number(block.match(/^\s*frequency_minutes\s*=\s*(\d+)/m)?.[1]);
@@ -136,7 +136,7 @@ describe("bastion tunnel connector: emitters and rule agree", () => {
       enabled: true,
       frequency: Number((ruleBlock(issueAlerts) as string).match(/frequency_minutes = (\d+)/)?.[1]),
       name: NAME,
-      triggerConditions: [{ comparison: { interval: "1h", value: 0 }, type: "event_frequency_count" }],
+      triggerConditions: [],
       triggerLogicType: "single",
     });
   });
@@ -161,8 +161,8 @@ describe("mutation rows: each broken copy goes red", () => {
     ["the healthy probe record added", ",tunnel_connector_degraded", ",tunnel_connector_degraded,tunnel_origin_probe"],
     ["nobody is paged", '"ActiveMembers"', '"NoOne"'],
     ["the rule is off", "= true", "= false"],
-    ["the threshold is raised", "value = 0", "value = 1"],
-    ["first-seen trigger", 'event_frequency_count = { interval = "1h", value = 0 }', "first_seen_event = {}"],
+    ["the trigger Sentry refuses", "trigger_conditions = []", 'trigger_conditions = [{ event_frequency_count = { interval = "1h", value = 0 } }]'],
+    ["a first-seen trigger", "trigger_conditions = []", "trigger_conditions = [{ first_seen_event = {} }]"],
     ["a day between mails", "= 65", "= 1439"],
   ])("%s", (_label, from, to) => {
     expect(broken(from, to).length).toBeGreaterThan(0);
@@ -176,6 +176,8 @@ describe("mutation rows: each broken copy goes red", () => {
   it("a new warning stage in either emitter is found, and a commented-out one is not", () => {
     expect(warningStages(`x || _emit "soleur-cloud-init boot stage" tunnel_connector_new warning`)).toEqual(["tunnel_connector_new"]);
     expect(warningStages("send SENTRY_DSN tunnel_connector_other error why=x")).toEqual(["tunnel_connector_other"]);
+    expect(warningStages(`_emit "x" "tunnel_connector_new" warning`)).toEqual(["tunnel_connector_new"]);
+    expect(warningStages('send SENTRY_DSN "$STAGE" warning why=x')).toEqual(["$STAGE"]);
     expect(warningStages("# send SENTRY_DSN tunnel_connector_other error why=x")).toEqual([]);
   });
 });

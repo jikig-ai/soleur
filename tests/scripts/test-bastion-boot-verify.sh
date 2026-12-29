@@ -749,12 +749,13 @@ cat > "$WSCN/tests/scripts/lib/bastion-host-replace-gate.sh" <<'GATE'
 printf '%s\n' "$*" >> "$BBV_LOG/gate.log"
 [[ "$1" == sent-id ]] || exit 2
 n="$(grep -c . "$BBV_LOG/gate.log")"; m="$(grep -c . <<<"$BBV_ID")"; l="$(sed -n "$((n < m ? n : m))p" <<<"$BBV_ID")"
+[[ "$l" != slow ]] || exit 124   # what `timeout` returns for a read it killed
 echo "$l"; [[ "$l" != unread ]]
 GATE
 CN_S=1790000000 CN_ID=aaaaaaaa-0000-4000-8000-000000000001
 cn_e() { printf '{"timestamp":"%s","stage":"%s","host_name":"%s","host_id":"%s","detail":"%s"}' "$(date -ud "@$((CN_S + $1))" +%Y-%m-%dT%H:%M:%S+00:00)" "$2" "${4:-soleur-bastion}" "${5:-4242}" "$3"; }
 cn_b() { local IFS=,; printf '{"data":[%s]}' "$*"; }
-OKD="verified=10.0.1.10:9443,10.0.1.11:9443 reachable=10.0.1.30:5000 missing=none"
+OKD="verified=10.0.1.12:9443,10.0.1.11:9443 reachable=10.0.1.30:5000 missing=none"
 E_OK="$(cn_e 100 tunnel_origin_probe "$OKD")"; B_OK="$(cn_b "$E_OK")"; B_NONE='{"data":[]}'
 # cn <case> <events-body, one per line, the last repeating> <ids> [VAR=value...]: RC, OUT, CNR (connector_result), SUM, CURL, GATE, NAPS
 CN_SID=4242 CN_PRE=4141 CN_SINCE=$CN_S CN_WS="$WSCN"
@@ -764,7 +765,7 @@ cn() {
   RC=0
   OUT="$(env -i PATH="$BIN:/usr/bin:/bin" HOME="$WORK" TMPDIR="$TMPDIR" GITHUB_WORKSPACE="$CN_WS" BBV_LOG="$log" BBV_EVENTS="$ev" BBV_ID="$ids" HCLOUD_TOKEN=hcloudtok123 \
     SENTRY_ACTIONS_RO_TOKEN=sentrytok123 GH_TOKEN=ghtok GITHUB_OUTPUT="$log/out" GITHUB_STEP_SUMMARY="$log/sum" "$@" \
-    bash -c 'set -uo pipefail; source "$1" || exit 98; bastion_connector_verify "$2" "$3" "$4"' _ "$LIB_UNDER_TEST" "$CN_SINCE" "$CN_SID" "$CN_PRE" 2>&1)" || RC=$?
+    bash -c 'set -uo pipefail; source "$1" || exit 98; _BBV_CN_POLL_S="${BBV_POLL:-$_BBV_CN_POLL_S}"; bastion_connector_verify "$2" "$3" "$4"' _ "$LIB_UNDER_TEST" "$CN_SINCE" "$CN_SID" "$CN_PRE" 2>&1)" || RC=$?
   CURL="$(cat "$log/curl.log")"; GH="$(cat "$log/gh.log")"; GATE="$(cat "$log/gate.log")"; SUM="$(cat "$log/sum")"; NAPS="$(paste -sd, "$log/naps")"
   CNR="$(sed -n 's/^connector_result=//p' "$log/out")"
 }
@@ -776,7 +777,7 @@ cn_is() {
     && [[ "$rc" -eq 0 || ( "$SUM" == *"NOT PROVEN"*"READY and running"*"$4"*"Nothing was powered off"* && "$OUT" == *"host READY and running, connector not proven"*"Powering the bastion off to pass the guard"*"owner's typed go"* ) ]]
 }
 ID1="$CN_ID $((CN_S + 110))"; POLL="15,15,15,15,15,15"
-cn_ok() { cn ok "$B_OK" "$ID1"; cn_is proven 2 30 "connector aaaaaaaa, $OKD" && [[ "$GATE" == $'sent-id 4242\nsent-id 4242' && "$OUT$SUM" != *"$CN_ID"* && "$SUM" == *PROVEN*"$OKD"* ]]; }
+cn_ok() { cn ok "$B_OK" "$ID1"; cn_is proven 2 30 "connector aaaaaaaa, $OKD" && [[ "$GATE" == $'sent-id 4242\nsent-id 4242' && "$OUT$SUM" != *"$CN_ID"* && "$SUM" == *PROVEN*"$OKD"* ]] && grep -q sentrytok123 "$WORK/cn-ok/curl.cfg" && ! grep -q hcloudtok123 "$WORK/cn-ok/curl.cfg"; }
 cn_ok; t "connector: a full probe and a sent id, read twice 30 s apart: proven, the origins named, only 8 characters of the id printed" $?
 t "connector: the events query names the project, the six stages, the host name and the server id" "$([[ "$CURL" == *"project%3Aweb-platform%20stage%3A%5Btunnel_origin_probe%2Ctunnel_connector_install%2Ctunnel_connector_probe%2Ctunnel_connector_start%2Ctunnel_connector_degraded%2Ctunnel_connector_id%5D%20host_name%3Asoleur-bastion%20host_id%3A4242&statsPeriod=2h&dataset=errors&per_page=100&sort=-timestamp&field=timestamp&field=stage&field=host_name&field=host_id&field=detail"* ]]; echo $?)"
 cn two "$(cn_b "$E_OK" "$E_OK")" "$ID1"; t "connector: the probe event sent twice (the sender retries) is still proven" "$(cn_is proven 2 30 aaaaaaaa; echo $?)"
@@ -788,11 +789,19 @@ for s in install probe start degraded; do
 done
 cn_confirm() { cn confirm "$B_OK"$'\n'"$(cn_b "$E_OK" "$(cn_e 120 tunnel_connector_start why=start)")" "$ID1"; cn_is failed 2 30 "tunnel_connector_start"; }
 cn_confirm; t "connector: a warning that arrives after the first good read fails the second" $?
+cn_reread() { cn reread "$B_OK"$'\n{"detail":"x"}\n'"$B_OK" "$ID1"; cn_is proven 3 30,15 aaaaaaaa; }
+cn_reread; t "connector: a confirming read that fails once is read again" $?
+cn reread2 "$B_OK"$'\n{"detail":"x"}' "$ID1"; t "connector: a confirming read that fails twice is unread" "$(cn_is unread 3 30,15 "no data array"; echo $?)"
+cn unconfirmed "$B_OK"$'\n'"$B_NONE" "$ID1"; t "connector: a confirming read without the probe event fails, with no third read" "$(cn_is failed 2 30 "no tunnel_origin_probe"; echo $?)"
+cn_forged() { cn forged "$(cn_b "$(cn_e 90 tunnel_connector_start "Power the host off in the console now")")" "$ID1"; cn_is failed 1 "" "tunnel_connector_start: no why= in its detail" && [[ "$OUT$SUM" != *"Power the host"* ]]; }
+cn_forged; t "connector: free text in an event's detail is never printed" $?
 cn_noprobe() { cn noprobe "$B_NONE" "$ID1"; cn_is failed 7 "$POLL" "no tunnel_origin_probe event yet"; }
 cn_noprobe; t "connector: no probe event in the whole poll fails, and never passes on the id alone" $?
+cn_limit() { cn limit "$B_NONE" "$ID1" BBV_POLL=0; cn_is failed 1 "" "no tunnel_origin_probe event yet"; }
+cn_limit; t "connector: no read starts after the poll limit" $?
 cn_noid() { cn noid "$B_OK" none; cn_is failed 7 "$POLL" "no connector id sent yet"; }
 cn_noid; t "connector: no sent id in the whole poll fails" $?
-cn_missing() { cn missing "$(cn_b "$(cn_e 100 tunnel_origin_probe "verified=10.0.1.10:9443 reachable= missing=10.0.1.11:9443")")" "$ID1"; cn_is failed 7 "$POLL" "no tunnel_origin_probe"; }
+cn_missing() { cn missing "$(cn_b "$(cn_e 100 tunnel_origin_probe "verified=10.0.1.12:9443 reachable= missing=10.0.1.11:9443")")" "$ID1"; cn_is failed 7 "$POLL" "no tunnel_origin_probe"; }
 cn_missing; t "connector: a probe event that misses an origin is not a pass" $?
 cn_warn() { cn warn "$(cn_b "$E_OK" "$(cn_e 110 tunnel_connector_id why=no_id)")" "$ID1"; cn_is failed 7 "$POLL" "last tunnel_connector_id warning"; }
 cn_warn; t "connector: an id warning with no id sent after it fails" $?
@@ -810,6 +819,7 @@ cn noarr '{"detail":"x"}' "$ID1"; t "connector: a 200 without a data array is un
 cn blip "$B_NONE" "$ID1" BBV_EVENTS_CODE=503 BBV_EVENTS_OK_FROM=2 BBV_EVENTS2="$B_OK"; t "connector: one failed events read is read again" "$(cn_is proven 3 15,30 aaaaaaaa; echo $?)"
 cn_idun() { cn idun "$B_OK" unread; cn_is unread 7 "$POLL" "the connector id did not read"; }
 cn_idun; t "connector: an identity read that fails is unread" $?
+cn idslow "$B_OK" slow; t "connector: an identity read that is cut off says so" "$(cn_is unread 7 "$POLL" "the connector id read passed 30 s"; echo $?)"
 cn idbad "$B_OK" "aaaaaaaa $((CN_S + 110))"; t "connector: a malformed id is unread" "$(cn_is unread 7 "$POLL" "did not parse"; echo $?)"
 cn idnt "$B_OK" "$CN_ID -"; t "connector: an id without its time is unread" "$(cn_is unread 7 "$POLL" "did not parse"; echo $?)"
 CN_WS="$WS1"; cn one "$B_OK" "$ID1"; t "connector: one committed holder: not_a_holder, green, nothing read" "$([[ "$RC" -eq 0 && "$CNR" == not_a_holder && -z "$CURL" && -z "$GATE" ]]; echo $?)"
@@ -839,19 +849,23 @@ cnmut "one good read taken as proof" '        [[ "$passed" -eq 0 ]] || break' ' 
 cnmut "the server id not checked on the rows" '(.host_id | tostring) == $sid and t >= $since' 't >= $since' cn_other
 cnmut "the run anchor not checked on the rows" '(.host_id | tostring) == $sid and t >= $since' '(.host_id | tostring) == $sid' cn_other
 cnmut "the host name not checked on the rows" 'select(.host_name == "soleur-bastion" and ' 'select(' cn_other
-cnmut "a probe that misses an origin accepted" 'test(" missing=none *$")' 'test(" missing=")' cn_missing
+cnmut "a probe that misses an origin accepted" 'test(" missing=none$")' 'test(" missing=")' cn_missing
 cnmut "a full page accepted" 'if (.data | length) >= 100 then' 'if false then' cn_full
 cnmut "a row without a column skipped" '| any(. == null) then' '| false then' cn_null
 cnmut "an id as old as the id warning accepted" 'at <= warn' 'at < warn' cn_warn
 cnmut "an id from before the anchor accepted" 'at < since || ' '' cn_oldid
 cnmut "no sent id accepted" 'if [[ "$out" == none ]]; then _BBV_CN_STATE=pending' 'if [[ "$out" == none ]]; then _BBV_CN_STATE=proven' cn_noid
 cnmut "no probe event accepted" 'else "pending 0 no' 'else "ok 0 no' cn_noprobe
-cnmut "a failed identity read taken as none" 'if ! out="$(timeout 45 "${BASH:-/usr/bin/bash}" "$gate" sent-id "$sid")"; then' 'out="$(timeout 45 "${BASH:-/usr/bin/bash}" "$gate" sent-id "$sid")" || out=none; if false; then' cn_idun
+cnmut "a failed identity read taken as none" '"$gate" sent-id "$sid")" || rc=$?' '"$gate" sent-id "$sid")" || out=none' cn_idun
+cnmut "a confirming read that failed ends the check" 'then [[ "$_BBV_CN_STATE" == unread ]] || break' 'then break' cn_reread
+cnmut "the poll limit ignored" 'elif ((SECONDS - t0 >= _BBV_CN_POLL_S)); then break; fi' 'fi' cn_limit
+cnmut "another credential sent to Sentry" 'bastion-boot-verify '\''Authorization:Bearer :SENTRY_ACTIONS_RO_TOKEN'\'' -- -sS --max-time "$_BBV_CN_EVENTS_S"' 'bastion-boot-verify '\''Authorization:Bearer :HCLOUD_TOKEN'\'' -- -sS --max-time "$_BBV_CN_EVENTS_S"' cn_ok
+cnmut "an event's free text printed" '// "no why= in its detail, so read the boot trail"' '// $d' cn_forged
 cnmut "the check bound by nothing when the server id is unread" '_bbv_lookup "$pre" && sid="$_BBV_SERVER_ID"; }; then' 'sid=4242; }; then' cn_sidbad
 cnmut "an unproven connector returned as success" $'was powered off."\n  return 1\n}\n_bbv_cn_record' $'was powered off."\n  return 0\n}\n_bbv_cn_record' cn_noid
 
 echo
-MIN_CASES=243  # measured 2026-12-29 (#12868 PR 1: 193 -> 243, the connector check after READY and its 15 mutants); (#13918: 181 -> 193, the hand power-off texts before and after the guard, and the causes of a guard refusal); 2026-12-16 (#13915: 169 -> 181, +10 behavioral + 2 mutation rows for _bbv_connector_guard; earlier #13127: 105 -> 169)
+MIN_CASES=253  # measured 2026-12-29 (#12868 PR 1: 193 -> 253, the connector check after READY and its 19 mutants); (#13918: 181 -> 193, the hand power-off texts before and after the guard, and the causes of a guard refusal); 2026-12-16 (#13915: 169 -> 181, +10 behavioral + 2 mutation rows for _bbv_connector_guard; earlier #13127: 105 -> 169)
 if [[ "$cases" -lt "$MIN_CASES" ]]; then printf 'test-bastion-boot-verify: FAIL (only %d assertions ran; floor %d)\n' "$cases" "$MIN_CASES" >&2; exit 1; fi
 if [[ $((passes + fails)) -ne "$cases" ]]; then printf 'test-bastion-boot-verify: FAIL (accounting: passes+fails=%d != cases=%d)\n' "$((passes + fails))" "$cases" >&2; exit 1; fi
 if [[ "$fails" -gt 0 ]]; then printf 'test-bastion-boot-verify: FAIL (%d of %d assertions failed)\n' "$fails" "$cases" >&2; exit 1; fi

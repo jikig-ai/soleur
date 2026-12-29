@@ -1786,17 +1786,6 @@
 "id": "12q4x3ff6xxxs",
 "title": "Durable queue + run-state"
 },
-"12s8qxnveec80": {
-"technology": "cloudflared (outbound QUIC/HTTP2 udp+tcp/7844, TUNNEL_POST_QUANTUM=true)",
-"source": {
-"model": "platform.infra.bastion"
-},
-"target": {
-"model": "platform.infra.tunnel"
-},
-"id": "12s8qxnveec80",
-"title": "Second cloudflared connector for the management-plane tunnel (#12867 C-b, ADR-327 addendum 2026-12-07; var.tunnel_connector_holders = [\"web-2\", \"bastion\"], live since C-b's activation replace on 2026-12-17 (ADR-327 connector addendum, Activation record)): pinned cloudflared .deb (sha256-verified before egress lock), soleur-cloudflared.service runs as user cloudflared with Environment=TUNNEL_POST_QUANTUM=true (PostQuantumStrict) and token via EnvironmentFile=/etc/soleur/bastion-tunnel.env (0640 root:cloudflared, defer: true); probes the three holder-free nft origins (deploy. 10.0.1.10:9443 TLS 1.3 against pinned /etc/soleur/webhook-tls-ca.pem, registry. 10.0.1.30:5000, ssh. drain 10.0.1.10:22) before starting (while runtime ssh. to 10.0.1.70:22 traverses loopback lo + authorized_keys.d/soleur-jump from=\"10.0.1.70\") and emits its /diag/tunnel connector_id to Sentry bastion-identity on start and daily for F8 replace-guard attribution"
-},
 "12uked7poqden": {
 "technology": "HTTPS (npm) + CLI",
 "source": {
@@ -4510,6 +4499,17 @@
 },
 "id": "olj1xtpe9msz",
 "title": "Ships journald + host_metrics via Vector (arch derived from var.inngest_server_type: cpx22, amd64, by default; cax* is arm64) to Logs source 2457081 (the journald includes, on a host created from an image cut after PR #10975, the TLS terminator unit soleur-inngest-tls.service through the fail-open drop-list filter inngest_terminator_filter, which omits only three healthy-request line shapes). SECOND DELIVERY CHANNEL on this edge (the curl-direct phone-home): while Vector is down, inngest-boot-phone-home.sh POSTs an envelope {message, marker, stage, detail, host, dt (self-attested), shipper=cloud-init-phone-home} to the SAME source 2457081 independent of Vector — e.g. the probe's stage=inngest-server-probe-vector-down row, which carries the identical field row in `detail`; since #11526 the wrong-volume alert's predicate reads BOTH channels (journald leg OR shipper+stage envelope leg) -- SINCE #8054 the inngest-cutover-flip heartbeat on this edge (one JSON STRING per 30 s FSM tick via logger -t, on EVERY flag including terminal ones, carrying the journald _BOOT_ID envelope; Vector ships the message as a STRING and it is Better Stack's ingest-side parse that yields the .message.{flag,reason,guard,exit_code,start_ts} object the consumer selects on) is a SAFETY-CRITICAL INPUT to cutover-inngest.yml op=execute step 2.0 (E13 of inngest_execute_registry_gate: the newest same-boot heartbeat within 15 min is the freshness bridge that lets a <=90-min-old dark probe row authorize the pre-flight). A producer-side change to the FSM's emit shape (the flag key, pinned by inngest-cutover-flip.test.sh), the timer cadence, or the vector.toml allowlist for that tag is a change to the cutover's own gate, and a warehouse-side change to the ingest parse surfaces there as fsm_unreadable — read the github -> betterstack edge for the consumer. Also on this edge once delivered (#9927 item 2, ADR-282 addendum 2026-10-26; merged but inert on the host until the owner delivers the signed bundle that carries it, #11266): the plain-text (never JSON) marker SOLEUR_INNGEST_LUKS_KEY_PROBE verdict=<ok|fail_passphrase|fail_header|fail_key_absent|indeterminate> rc=<n> at=<step>, emitted (daily while healthy, hourly while not ok) by a bounded function inside inngest-cutover-flip.sh under the same tag plus a curl-direct phone-home copy; since #11527 the key-probe paging alert's predicate reads BOTH emitters (journald tag inngest-cutover-flip OR shipper=cloud-init-phone-home + stage=luks-key-probe envelope leg, fail-loud detail='' arm) per the ADR-218 dual-channel convention; verdict=fail_ pages and indeterminate never pages on its own (a dead-man absence alert is a planned follow-up, not shipped with this change). It asserts only that the key the host holds opens a keyslot of the header at probe time. Separately, this edge does NOT carry the user-serving application container's pino stream, which reaches the same source over the `hetzner -> betterstack` Vector edge instead; the two multiplex into one source and are distinguished only by host_name, so do not read this edge as accounting for the source's user-data-bearing content; token in soleur-inngest/prd (ADR-100 Phase-1 caveat resolved, #6197). Source 2457081 is NOT isolated to this node — the web hosts ship to the SAME source (see the hetzner edge), and the two are told apart only by the per-host host_name discriminator, which web-1 POISONED until 2026-09-19: web-1 wore this node's host_name=soleur-inngest-prd until its recreate cleared the stale label (#6616), and no longer does. The dedicated node's telemetry host (auto OS hostname) is soleur-inngest, which equals its hcloud_server.inngest name (inngest-host.tf) — NOT soleur-inngest-server-prd, which is a Better Stack heartbeat monitor name (inngest.tf), never a telemetry value. host_metrics rows on this edge are the bare Vector metric and carry the host in tags.host, not host_name (#9372: confirmed 2026-10-06 for the web hosts; this node runs the same vector.toml). ALSO on this edge once delivered (#12007, ADR-322 addendum 2026-11-08; the dedicated node receives the emitter only through the digest-pinned bootstrap OCI image, so the pin bump is the delivery event, held in #12386; the carrier per host class is the delivery matrix in the host-kernel section of runbooks/workspaces-luks-cutover-6604.md): the plain-text marker `SOLEUR_HOST_KERNEL v=1` (kernel, uptime, reboot-required and security-update fields), printed every 6 hours and once per boot by host-kernel-marker.sh under the fixed SyslogIdentifier host-kernel-marker through this same Vector path; identity is the Vector-stamped host_name plus the exact SYSLOG_IDENTIFIER plus _SYSTEMD_UNIT host-kernel-marker.service (a local process can forge the identifier, not the unit), never a self-declared host= (a journald-path row whose message contains host= is rejected), and the vector.toml allowlist must carry the tag or the row never ships. Until a first row lands this host is `unknown` in the cve-exposure skill, which is the honest rollout state"
+},
+"p29ty7c1honh": {
+"technology": "cloudflared (outbound QUIC/HTTP2 udp+tcp/7844, TUNNEL_POST_QUANTUM=true)",
+"source": {
+"model": "platform.infra.bastion"
+},
+"target": {
+"model": "platform.infra.tunnel"
+},
+"id": "p29ty7c1honh",
+"title": "Second cloudflared connector for the management-plane tunnel (#12867 C-b, ADR-327 addendum 2026-12-07; var.tunnel_connector_holders = [\"web-2\", \"bastion\"], live since C-b's activation replace on 2026-12-17 (ADR-327 connector addendum, Activation record)): pinned cloudflared .deb (sha256-verified before egress lock), soleur-cloudflared.service runs as user cloudflared with Environment=TUNNEL_POST_QUANTUM=true (PostQuantumStrict) and token via EnvironmentFile=/etc/soleur/bastion-tunnel.env (0640 root:cloudflared, defer: true); probes the holder-free nft origins (every web host's :9443 over TLS 1.3 against pinned /etc/soleur/webhook-tls-ca.pem, registry. 10.0.1.30:5000, ssh. drain 10.0.1.10:22) before starting, and since #12868 PR 1 starts when all origins on the deploy. host answer and every reachable :9443 verifies, with a warning for another host that is down (while runtime ssh. to 10.0.1.70:22 traverses loopback lo + authorized_keys.d/soleur-jump from=\"10.0.1.70\") and emits its /diag/tunnel connector_id to Sentry bastion-identity on start and daily for F8 replace-guard attribution"
 },
 "po6drxqu1thp": {
 "technology": "Sync fsync JSONL",
@@ -26251,7 +26251,7 @@
 },
 "parent": "platform.infra",
 "relations": [
-"12s8qxnveec80"
+"p29ty7c1honh"
 ],
 "color": "gray",
 "line": "dashed",

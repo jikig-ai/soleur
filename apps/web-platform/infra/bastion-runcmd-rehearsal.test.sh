@@ -126,9 +126,10 @@ JF_DENIED=10.0.1.30                                    # a private address outsi
 CONN_SH="$DIR/bastion-connector.sh"
 ORIGINS_LOCK="$DIR/bastion-connector-origins.lock"
 ORIGIN_ELEMS="$(grep -vE '^[[:space:]]*(#|$)' "$ORIGINS_LOCK" | sed 's/:/ . /' | paste -sd, - | sed 's/,/, /g')"
-# (#12868 PR 1) web-1's var.web_hosts address on :9443, as local.bastion_deploy_origin derives it.
-DEPLOY_ORIGIN="$(sed -nE 's/^    "web-1" = \{.*private_ip = "([0-9.]+)".*/\1:9443/p' "$DIR/variables.tf")"
-case "$DEPLOY_ORIGIN" in *.*.*.*:9443) : ;; *) printf 'HARNESS: web-1 private_ip not read from variables.tf\n' >&2; exit 2 ;; esac
+# (#12868 PR 1) The host tunnel.tf's deploy. origin names, at its var.web_hosts address on :9443 (local.bastion_deploy_origin).
+DEPLOY_KEY="$(sed -nE 's/^  tunnel_origin_deploy +=.*\["(web-[0-9]+)"\]\.private_ip\}:9443"$/\1/p' "$DIR/tunnel.tf")"
+DEPLOY_ORIGIN="$(K="${DEPLOY_KEY:-none}" awk 'index($0, "    \"" ENVIRON["K"] "\" = {") == 1 && match($0, /private_ip = "[0-9.]+"/) { print substr($0, RSTART + 14, RLENGTH - 15) ":9443" }' "$DIR/variables.tf")"
+case "$DEPLOY_ORIGIN" in *.*.*.*:9443) : ;; *) printf 'HARNESS: the deploy. origin not read from tunnel.tf and variables.tf\n' >&2; exit 2 ;; esac
 CONN_TOKEN="BrhTunnelTok3n-synthesized-0000"   # synthesized; never a live value
 # C1's unroutable addresses (a prohibit route each, checked on boot): the release host's pin and every origin.
 C1_GITHUB_IP=192.0.2.1

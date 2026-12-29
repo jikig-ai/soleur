@@ -351,7 +351,8 @@ bastion_replace_next_dispatch() {
 #     none (or no soleur-bastion exists), `unread` when the Hetzner or Sentry read failed, `-` when not read. expected
 #     is the committed holders count (tunnel-connector-holders.lock); sent-epoch is that event's time, or `-`.
 #     server-state is Hetzner's word on the pinned bastion server: `off`, its creation time as an epoch, or `-` when it
-#     was not read or did not read (the default, so a caller that passes none gets the refusing side).
+#     was not read or did not read (the default, so a caller that passes none gets the refusing side). For a web target it is
+#     `absent` when Hetzner lists no soleur-bastion: the refusal then names the recovery replace and claims no Sentry read.
 #     (#13894 review, CTO rulings 2026-12-10.)
 #     - Recovery (bastion, pin none) is exempt: no bastion is live, so it holds no connector. Nothing else is.
 #     - An unreadable census REFUSES. Zero live connectors PASSES and two or more PASS (a replace then never removes
@@ -491,8 +492,8 @@ bastion_connector_guard() {
   fi
   if [[ "$bid" != none && "$bid" != unread && "$bid" != - && ! "$bid" =~ $_BHRG_UUID_RE ]] \
      || ! [[ "$expected" == - || "$expected" =~ ^[1-9][0-9]{0,3}$ ]] || ! [[ "$bt" == - || "$bt" =~ ^[1-9][0-9]{0,11}$ ]] \
-     || ! [[ "$st" == - || "$st" == off || "$st" =~ ^[1-9][0-9]{0,11}$ ]]; then
-    _bhrg_cg_abort "$g" "argument malformed: the bastion id is a lowercase UUID, none, unread or -; expected is a count or -; the sent time an epoch or -; the server state off, an epoch or -."
+     || ! [[ "$st" == - || "$st" == off || "$st" =~ ^[1-9][0-9]{0,11}$ || "$st" == absent && "$target" != bastion ]]; then
+    _bhrg_cg_abort "$g" "argument malformed: the bastion id is a lowercase UUID, none, unread or -; expected is a count or -; the sent time an epoch or -; the server state off, an epoch or -, or absent for a web target."
     return 1
   fi
   if ! declare -F classify_connector_census >/dev/null || ! declare -F census_live_client_ids >/dev/null; then
@@ -568,7 +569,11 @@ bastion_connector_guard() {
       _bhrg_cg_abort "$g" "IDENTITY UNKNOWN: ${expected} committed holders, one live connector (client_id ${live:0:8}) and no bastion id in 72 h, so it may be the bastion's own with its id sends lost. It is provably another host's only if it started before this server was created: created ${st/#-/unread}, run_at ${ra}. ${reread}Bring a second connector live, or wait for the bastion's next daily send (bastion-connector-id.timer), then re-dispatch.${wayout}"
       return 1
     fi
-    _bhrg_cg_abort "$g" "IDENTITY UNKNOWN: ${expected} committed holders, one live connector (client_id ${live:0:8}) no bastion id in 72 h, and no send of the live id by this bastion server in 90 days, so the live one is ${target}'s by elimination and the only one (or the bastion's, with its id sends lost). Wait for the bastion's next daily send (bastion-connector-id.timer), then re-dispatch: it names the bastion's connector. If none comes, replace nothing, because the live connector keeps serving, and take it to the owner (bastion-host.md 'Restoring web-2's connector')."
+    if [[ "$st" == absent ]]; then
+      _bhrg_cg_abort "$g" "IDENTITY UNKNOWN: ${expected} committed holders, one live connector (client_id ${live:0:8}) and no soleur-bastion server exists, so the live one is taken to be ${target}'s and the only one. Rehearse a bastion replace with expected_bastion_server_id=none and plan_only=true (apply_target=bastion-host-replace); re-dispatch this one once the census shows two connectors."
+      return 1
+    fi
+    _bhrg_cg_abort "$g" "IDENTITY UNKNOWN: ${expected} committed holders, one live connector (client_id ${live:0:8}), no bastion id in 72 h, and no send of the live id by this bastion server in 90 days, so the live one is ${target}'s by elimination and the only one (or the bastion's, with its id sends lost). Wait for the bastion's next daily send (bastion-connector-id.timer), then re-dispatch: it names the bastion's connector. If none comes, rehearse a bastion replace (apply_target=bastion-host-replace, plan_only=true): this guard passes it when the bastion is off or was created after the live connector started. If it refuses too, replace nothing: bastion-host.md 'When every route refuses'."
     return 1
   fi
   if [[ "$target" != bastion ]]; then
@@ -754,7 +759,7 @@ _bhrg_cg_judge() {
   if [[ "$n" == 1 && "$st" != off ]]; then
     sid="$(_bhrg_cg_bastion_sid "$target" "$pin")" || rc=$?
     if [[ "$rc" -ne 0 ]]; then bid=unread
-    elif [[ "$sid" == none ]]; then bid=none
+    elif [[ "$sid" == none ]]; then bid=none st=absent   # a web target only: the bastion route's id is its pin
     else
       sent="$(_bhrg_cg_sent_id "$sid")" || sent=unread
       read -r bid bt <<<"$sent"; bt="${bt:--}"

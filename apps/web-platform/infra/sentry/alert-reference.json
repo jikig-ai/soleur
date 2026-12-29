@@ -756,15 +756,7 @@
     "enabled": true,
     "frequency": 65,
     "name": "bastion tunnel connector: start warning",
-    "triggerConditions": [
-      {
-        "comparison": {
-          "interval": "1h",
-          "value": 0
-        },
-        "type": "event_frequency_count"
-      }
-    ],
+    "triggerConditions": [],
     "triggerLogicType": "single"
   },
   "beta-apply-failure": {

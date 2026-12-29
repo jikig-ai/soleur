@@ -33,7 +33,15 @@ READY says nothing about the connector: the probe and the unit start warn withou
 ## Fork 2: the start-rule alert
 
 Exactly five stages: `tunnel_connector_install`, `_probe`, `_start`, `_id`, `_degraded`; never `tunnel_connector` or
-`tunnel_origin_probe`. `event_frequency_count` with value 0 over 1 h, never `first_seen_event` (all boot stages share one issue
-group). A `frequency_minutes` no other rule uses. Reason: a boot-stage warning is sent once, and nothing else names the origin.
+`tunnel_origin_probe`. An empty trigger list (amended by the review ruling below; the first ruling said `event_frequency_count`,
+which Sentry refuses), never `first_seen_event` (all boot stages share one issue group). A `frequency_minutes` no other rule uses. Reason: a boot-stage warning is sent once, and nothing else names the origin.
 Dissent, kept: the web-platform DSN is public, so a forged event can page or use up the throttle window; the route check does
 not depend on this rule.
+
+## Review rulings (2026-12-29, on the full review panel's three dissents)
+
+| # | Dissent | Class | Ruling |
+|---|---|---|---|
+| 3 | Fork 2's trigger: Sentry refuses `event_frequency_count` on every create (#13559) | technical | Ruled by CTO agent, 2026-12-29: amended to `trigger_conditions = []`; an empty group always fires, so the stage filter is the only scope and `frequency_minutes = 65` throttles it |
+| 4 | The connector may start without the registry, against ADR-114 I1 | technical | Ruled by CTO agent, 2026-12-29: upheld. Requiring it would keep a working `deploy.` connector off through a registry outage. ADR-114 I1 is amended, ADR-327 has the residual, the runbook has the case "only the bastion cannot reach it" |
+| 5 | V-4's texts said a bastion replace does not help | technical | Ruled by CTO agent, 2026-12-29: amended. They name the bastion rehearsal, which passes when the bastion is off or newer than the live connector; with no bastion server the guard says so (`absent`, web targets only) and claims no Sentry read |

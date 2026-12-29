@@ -262,9 +262,11 @@ JUMP_SET="$(printf '%s' "$JUMP_TARGETS" | sed 's/ /, /g')"
 # JSON {a, t, s} built from fixed sha256 digests, never a live value) so the stored-size line is a real measure.
 ORIGIN_ELEMS="$(grep -vE '^[[:space:]]*(#|$)' "$ORIGINS_LOCK" | sed 's/:/ . /' | paste -sd, - | sed 's/,/, /g')"
 [[ "$ORIGIN_ELEMS" =~ ^[0-9.]+\ \.\ [0-9]+(,\ [0-9.]+\ \.\ [0-9]+)*$ ]] || harness "bastion-connector-origins.lock is unreadable"
-# (#12868 PR 1) local.bastion_deploy_origin: web-1's var.web_hosts address on :9443, read there, never written here.
-DEPLOY_ORIGIN="$(sed -nE 's/^    "web-1" = \{.*private_ip = "([0-9.]+)".*/\1:9443/p' "$DIR/variables.tf")"
-[[ "$DEPLOY_ORIGIN" =~ ^[0-9.]+:9443$ ]] || harness "web-1 private_ip not read from variables.tf"
+# (#12868 PR 1) local.bastion_deploy_origin: the host tunnel.tf's deploy. origin names, at its var.web_hosts address on :9443.
+DEPLOY_KEY="$(sed -nE 's/^  tunnel_origin_deploy +=.*\["(web-[0-9]+)"\]\.private_ip\}:9443"$/\1/p' "$DIR/tunnel.tf")"
+DEPLOY_ORIGIN="$(K="${DEPLOY_KEY:-none}" awk 'index($0, "    \"" ENVIRON["K"] "\" = {") == 1 && match($0, /private_ip = "[0-9.]+"/) { print substr($0, RSTART + 14, RLENGTH - 15) ":9443" }' "$DIR/variables.tf")"
+export DEPLOY_KEY
+[[ "$DEPLOY_ORIGIN" =~ ^[0-9.]+:9443$ ]] || harness "the deploy. origin not read from tunnel.tf and variables.tf"
 FIXTURE_TUNNEL_TOKEN="$(python3 -c 'import base64, hashlib, json; h = lambda s: hashlib.sha256(s.encode()).hexdigest(); print(base64.b64encode(json.dumps({"a": h("fixture-a")[:32], "t": "%s-%s-%s-%s-%s" % (lambda x: (x[:8], x[8:12], x[12:16], x[16:20], x[20:32]))(h("fixture-t")), "s": base64.b64encode(bytes.fromhex(h("fixture-s"))).decode()}, separators=(",", ":")).encode()).decode())')"
 # (#13782 D4) A synthesized stand-in for the webhook TLS trust anchor (a P-256 leaf, IP SAN, as webhook-tls.tf mints):
 # the connector-on render's CA input, and the size the BUDGET row measures.
@@ -2880,7 +2882,7 @@ one(r'^\s*bastion_tunnel_token_env_b64\s*=\s*local\.bastion_tunnel_connector \? 
 one(r'^\s*bastion_connector_sh\s*=\s*file\("\$\{path\.module\}/bastion-connector\.sh"\)\s*$', "the connector script value (raw)")
 one(r'^\s*bastion_connector_origin_elems\s*=\s*join\(", ", \[for o in local\.bastion_connector_origins : replace\(o, ":", " \. "\)\]\)\s*$', "the origin elements value")
 one(r'^\s*bastion_deploy_origin\s*=\s*local\.bastion_deploy_origin\s*$', "the deploy target value")
-one(r'^\s*bastion_deploy_origin\s*=\s*join\("", \[for k, h in var\.web_hosts : "\$\{h\.private_ip\}:9443" if k == "web-1"\]\)\s*$', "the deploy target local")
+one(r'^\s*bastion_deploy_origin\s*=\s*join\("", \[for k, h in var\.web_hosts : "\$\{h\.private_ip\}:9443" if k == "%s"\]\)\s*$' % __import__("os").environ["DEPLOY_KEY"], "the deploy target local")
 one(r'^\s*bastion_betterstack_ingest_host\s*=\s*regex\("\^https://\(\[a-z0-9\.-\]\+\)/\$", local\.bastion_betterstack_ingest_url\)\[0\]\s*$', "the Logs host local")
 # (#13414, CTO ruling A) The raw-script precondition: its whole condition text exactly once, and its path map is
 # exactly SCRIPTS under /usr/local/sbin (whitespace-collapsed, so terraform fmt's alignment does not matter).

@@ -309,10 +309,11 @@ FAKE_DIAG="" ENV_FILE="$WORK/bad.env" run "$SUT" id
 row "id: no id and a non-https SENTRY_DSN sends no warning anywhere (never to the identity DSN), rc 1" eval '[[ $RC -eq 1 && "$OUT" == why=no_id && ! -s "$FAKE_SENT" && ! -s "$FAKE_SENT_ID" ]] && [[ $(calls curl) -eq 10 ]]'
 printf 'SENTRY_DSN=https://pubkey123@o1.ingest.de.sentry.io/4242\n' > "$WORK/noid.env"
 FAKE_DIAG="$DIAG_OK" ENV_FILE="$WORK/noid.env" run "$SUT" id
-row "id: no SENTRY_ID_DSN sends nothing (never falls back to the public web DSN), rc 1" eval '[[ $RC -eq 1 && ! -s "$FAKE_SENT" && ! -s "$FAKE_SENT_ID" ]] && [[ $(calls curl) -eq 1 ]]'
+send_failed() { [[ $RC -eq 1 && "$OUT" == why=id_send_failed && ! -s "$FAKE_SENT_ID" && $(calls curl) -eq 2 ]] && grep -q '"level":"warning","tags":{"stage":"tunnel_connector_id".*"detail":"why=id_send_failed"' "$FAKE_SENT" && ! grep -qF "$UUID" "$FAKE_SENT"; }
+row "id: no SENTRY_ID_DSN sends the warning why=id_send_failed on the web DSN, never the id, rc 1" send_failed
 printf 'SENTRY_DSN=https://pubkey123@o1.ingest.de.sentry.io/4242\nSENTRY_ID_DSN=http://idkey456@o1.ingest.de.sentry.io/5151\n' > "$WORK/badid.env"
 FAKE_DIAG="$DIAG_OK" ENV_FILE="$WORK/badid.env" run "$SUT" id
-row "id: a non-https SENTRY_ID_DSN sends nothing, rc 1" eval '[[ $RC -eq 1 && ! -s "$FAKE_SENT" && ! -s "$FAKE_SENT_ID" ]] && [[ $(calls curl) -eq 1 ]]'
+row "id: a non-https SENTRY_ID_DSN sends the same warning, never the id, rc 1" send_failed
 
 echo "USAGE"
 run "$SUT"
