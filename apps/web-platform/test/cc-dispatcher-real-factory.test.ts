@@ -833,7 +833,7 @@ describe("realSdkQueryFactory — cc-soleur-go SDK binding", () => {
     it("a row stuck in cloning with no setup running does not protect it", async () => {
       mockGetCurrentRepoUrl.mockResolvedValue("https://github.com/acme/widget");
       mockGetCurrentRepoStatus.mockResolvedValue({ repoStatus: "cloning", repoError: null });
-      await realSdkQueryFactory(makeArgs()).catch(() => undefined);
+      await Promise.resolve(realSdkQueryFactory(makeArgs())).catch(() => undefined);
       expect(vi.mocked(ensureWorkspaceDirExists)).toHaveBeenCalled();
       expect(existsSync(copy)).toBe(false);
     });

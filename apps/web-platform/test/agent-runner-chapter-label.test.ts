@@ -151,6 +151,11 @@ vi.mock("@/lib/feature-flags/server", async (importOriginal) => ({
   // This mock replaces the one in setup-node.ts, so it repeats its default: new sessions are allowed.
   readNewAgentSessionsPausedDetailed: async () => ({ status: "authoritative" as const, paused: false }),
 }));
+// The real helper reads /tmp/test-workspace, where suites that run in parallel create a vision file between two turns.
+vi.mock("../server/vision-helpers", () => ({
+  tryCreateVision: vi.fn().mockResolvedValue(undefined),
+  buildVisionEnhancementPrompt: vi.fn().mockResolvedValue(null),
+}));
 vi.mock("../server/leader-document-resolver", () => ({
   resolveLeaderDocumentContext: resolveLeaderDocumentContextSpy,
 }));
