@@ -76,6 +76,6 @@ broker flag stays 0 in dev and prd. Rulings and draft texts: `plan-rulings.md` b
 - [x] 4.12 Mutation rows of Guards 1 and 2
 - [x] 4.13 ADR-325 amendment, C4 texts and generated model, runbook row
 - [x] 4.14 Every legal record in the CLO's table; `b11-v4`
-- [ ] 4.15 Review with the user-impact reviewer, QA
+- [x] 4.15 Review with the user-impact reviewer, QA
 - [ ] 4.16 CLO attestation on the final head, with the `later_review` pointers in the PR-3b1, PR-3b2, PR-3c and PR-3e attestations
 - [ ] 4.17 Ship with `Closes #14892`; comments on #13946 and #9853
