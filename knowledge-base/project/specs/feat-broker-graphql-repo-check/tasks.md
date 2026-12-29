@@ -69,6 +69,8 @@ broker flag stays 0 in dev and prd. Rulings and draft texts: `plan-rulings.md` b
   - [ ] 4.9.6 The test "every refusal names the Owner or Soleur" loops over `REFUSALS`: it reads 38 of 63 texts (TD-10, TS-5, PAT-4, CQ-10, SIMP-4, ARCH-8, AP-4)
   - [ ] 4.9.7 Copy deck note for `977fa0afdb` and its sign-off; "every path is quoted" excludes `> <file>.tgz` (CQ-8, CQ-9, PAT-3)
   - [ ] 4.9.8 `session-rows.ts`: move the comment "The file that holds a branch" to `branchFile` (CQ-11)
+  - [ ] 4.9.9 (PR #14903, V-1) Correct `2026-12-29-my-probe-took-a-missing-field-for-a-hidden-one.md`, "Problem": in the first version a redirect and a wrong field name in the query were `inconclusive`, not hidden. Only a field missing from the answer and a target that does not exist passed.
+  - [ ] 4.9.10 (CTO, 2026-12-29) `changed-path-readers.test.sh`, `secret_scan_rows`: one comment says "three" special names, there are four; another says other pattern directories have no row, but `knowledge-base/project/learnings/` has one. In `egress-chain-measure.yml`, "43 rows" is the count of 2026-12-28; there are 44 now.
 - [ ] 4.10 Rows `sdk-graphql-stub`, `sdk-graphql-refusals`, `pc-graphql-reads`; job permissions
 - [ ] 4.11 `rss-budget` again with the whole table
 - [ ] 4.12 Mutation rows of Guards 1 and 2
