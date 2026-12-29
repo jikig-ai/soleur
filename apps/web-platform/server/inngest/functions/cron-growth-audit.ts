@@ -72,7 +72,7 @@ export { KILL_ESCALATION_MS } from "./_cron-claude-eval-substrate";
 // --allowedTools consumes the prompt as a tool name without the end-of-
 // options marker). The prompt is the SOLE positional argument after `--`.
 //
-// NOTE: claude-opus-5-5 model for deep multi-step growth audit.
+// NOTE: claude-opus-5-6 model for deep multi-step growth audit.
 //
 // #4993 — headless /soleur:* skill resolution (fleet fix mirroring #4987 /
 // PR #4989): the substrate's `--plugin-dir <read-only root>` (`loadPlugin: true`, #12824) registers the plugin under
@@ -379,6 +379,7 @@ export async function cronGrowthAuditHandler({
         resolveOutputAwareOk({
           spawnOk: spawnResult!.ok,
           pluginReseeded: spawnResult!.pluginReseeded,
+          unfinishedStop: spawnResult!.unfinishedStop,
           label: SENTRY_MONITOR_SLUG,
           runStartedAt,
           cronName: "cron-growth-audit",

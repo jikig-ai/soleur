@@ -33,6 +33,7 @@ vi.mock("@/server/observability", () => ({
 }));
 
 import { selectChapter } from "@/server/pdf-chapter-router";
+import * as f from "./helpers/chat-turn-frames";
 
 const sampleOutline: ChapterIndex[] = [
   { title: "Introduction", startPage: 1, endPage: 12, depth: 0 },
@@ -71,6 +72,77 @@ function fakeQuery(args: {
     },
   };
 }
+
+// #14551: the measured frames. With a finite input the SDK throws after an error result; the last row covers one that does not.
+describe("selectChapter: a routing turn that did not end normally", () => {
+  beforeEach(() => {
+    mockQuery.mockReset();
+    reportSilentFallbackSpy.mockReset();
+  });
+  const route = (frames: unknown[], echo?: string) => {
+    mockQuery.mockReturnValue({
+      async *[Symbol.asyncIterator]() {
+        yield* frames;
+        if (echo !== undefined) throw f.errorResultEcho(echo);
+      },
+    });
+    return selectChapter({
+      labelAsData: false,
+      question: "Which one?",
+      outline: sampleOutline,
+      conversationCostState: { totalCostUsd: 0, perConvCap: 100 },
+    });
+  };
+
+  it.each([
+    ["refused", [f.refusalNotice(), f.refusedResult()], f.VENDOR_REFUSAL_TEXT],
+    ["cut", [f.answer("1"), f.cutNotice(), f.cutResult()], f.VENDOR_CUT_TEXT],
+    ["errored", f.apiError(529), f.API_ERRORS[529].text],
+    ["rejected", f.apiError(400), f.VENDOR_400_TEXT],
+    ["refused", [f.refusalNotice(), f.refusedResult()], undefined],
+  ] as const)("%s: the caller learns the outcome, and nothing is reported here", async (outcome, frames, echo) => {
+    const result = await route([f.init(), ...frames], echo);
+    expect(result).toMatchObject({ kind: "router-error", stopped: { outcome, failed: true } });
+    expect(reportSilentFallbackSpy).not.toHaveBeenCalled();
+  });
+
+  it("a reply that a retry replaced does not count: 1, then 2, is chapter 2", async () => {
+    const result = await route([
+      f.init(),
+      f.namedAnswer("1", "1"),
+      f.retryInstruction("msg-1"),
+      f.namedAnswer("2", "2"),
+      f.result(),
+    ]);
+    expect(result).toMatchObject({ kind: "selected", chapterIndex: 1 });
+  });
+
+  // This turn runs on Soleur's own key, so the founder's account has nothing to do with it.
+  it.each([
+    ["usage_limit", f.usageLimit(), f.USAGE_LIMIT_TEXT, "API Error: 400 (the usage limit of Soleur's own key)"],
+    ["billing", f.outOfCredit(), f.CREDIT_TEXT, "API Error: 402 (the billing of Soleur's own key)"],
+    ["sign_in", f.signInFailure(), f.SIGN_IN_TEXT, "API Error: 401 (Soleur's own key was not accepted)"],
+  ] as const)("%s of Soleur's own account: an ordinary failure without the vendor's text", async (ownAccount, frames, text, reason) => {
+    for (const echo of [text, undefined]) {
+      const result = await route([f.init(), f.answer("1"), ...frames], echo);
+      expect(result).toMatchObject({ kind: "router-error", reason, ownAccount, stopped: { outcome: "errored", account: null } });
+      expect(JSON.stringify(result)).not.toContain(text);
+    }
+    expect(reportSilentFallbackSpy).not.toHaveBeenCalled();
+  });
+
+  it("an error after an account stop that is not the echo is still reported", async () => {
+    mockQuery.mockReturnValue({
+      async *[Symbol.asyncIterator]() {
+        yield* [f.init(), ...f.usageLimit()];
+        throw new Error("socket hang up");
+      },
+    });
+    const result = await selectChapter({ labelAsData: false, question: "Which one?", outline: sampleOutline, conversationCostState: { totalCostUsd: 0, perConvCap: 100 } });
+    expect(result).toMatchObject({ kind: "router-error", reason: "socket hang up" });
+    expect(reportSilentFallbackSpy).toHaveBeenCalledTimes(1);
+  });
+});
 
 describe("selectChapter", () => {
   beforeEach(() => {
@@ -203,7 +275,68 @@ describe("selectChapter", () => {
       | { options?: { model?: string } }
       | undefined;
     // Pin Sonnet 4.6 — DO NOT inherit runner's model (may be Opus on KB chats).
-    expect(callArgs?.options?.model).toBe("claude-sonnet-5-5");
+    expect(callArgs?.options?.model).toBe("claude-sonnet-5-6");
+  });
+
+  // #14551 — a comparison run passes another model, and must see which model really answered.
+  it("uses the caller's model when one is given", async () => {
+    mockQuery.mockReturnValue(fakeQuery({ text: "1", totalCostUsd: 0.001 }));
+    await selectChapter({
+      labelAsData: false,
+      question: "anything",
+      outline: sampleOutline,
+      conversationCostState: { totalCostUsd: 0, perConvCap: 0.5 },
+      model: "claude-candidate",
+    });
+    expect(mockQuery.mock.calls[0]?.[0]?.options?.model).toBe("claude-candidate");
+  });
+
+  describe("servedModel", () => {
+    const assistant = (text: string, model?: string) => ({
+      type: "assistant",
+      message: { role: "assistant", model, content: [{ type: "text", text }] },
+    });
+    const run = (messages: unknown[], thrown?: Error) => {
+      mockQuery.mockReturnValue({
+        async *[Symbol.asyncIterator]() {
+          yield* messages;
+          if (thrown) throw thrown;
+          yield { type: "result", subtype: "success", total_cost_usd: 0.001, usage: {}, session_id: "s" };
+        },
+      });
+      return selectChapter({
+        labelAsData: false,
+        question: "anything",
+        outline: sampleOutline,
+        conversationCostState: { totalCostUsd: 0, perConvCap: 0.5 },
+      });
+    };
+
+    it.each([
+      ["selected", "3"],
+      ["selected", "Deployment"],
+      ["ambiguous", "AMBIGUOUS"],
+      ["ambiguous", "no idea at all, sorry about that"],
+      ["router-error", ""],
+    ])("%s (%j) carries the model that answered", async (kind, text) => {
+      expect(await run([assistant(text, "claude-answered")])).toMatchObject({ kind, servedModel: "claude-answered" });
+    });
+
+    it("is the fallback model when the CLI fell back, and never the CLI's own <synthetic>", async () => {
+      const r = await run([assistant("", "claude-asked"), assistant("3", "claude-fallback"), assistant("", "<synthetic>")]);
+      expect(r).toMatchObject({ kind: "selected", servedModel: "claude-fallback" });
+    });
+
+    it("survives a throw after the answer", async () => {
+      expect(await run([assistant("3", "claude-answered")], new Error("boom"))).toMatchObject({
+        kind: "router-error",
+        servedModel: "claude-answered",
+      });
+    });
+
+    it("is absent when no message named a model", async () => {
+      expect(await run([assistant("3")])).not.toHaveProperty("servedModel");
+    });
   });
 
   // This call passes no `env`/`sandbox`, so the CLI inherits the server

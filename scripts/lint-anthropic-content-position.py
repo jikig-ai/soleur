@@ -2,7 +2,7 @@
 """Refuse a reader that selects an Anthropic content block by POSITION (#8392).
 
 A model swap changes response block ORDERING: the Sonnet 5 line has run adaptive
-thinking by default since #5849 (the line is now `claude-sonnet-5-5`), so the
+thinking by default since #5849 (the line is now `claude-sonnet-5-6`), so the
 first block is a thinking block and the text follows it. Every reader that
 indexed a fixed position silently returned ""
 for ten weeks while the model answer was billed and discarded.

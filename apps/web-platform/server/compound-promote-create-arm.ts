@@ -41,6 +41,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
 import type { Octokit } from "@octokit/core";
+import { unfinishedTurn } from "@/server/anthropic-stop-report";
 import { reportSilentFallback } from "@/server/observability";
 import { REPO_OWNER, REPO_NAME, postAnthropicMessage } from "@/server/inngest/functions/_cron-shared";
 import { safeCommitAndPr } from "@/server/inngest/functions/_cron-safe-commit";
@@ -167,27 +168,28 @@ function refusal(cls: CreateRefusalClass, detail: string, numbers?: Record<strin
  * Mirror ONE refusal to Sentry (cq-silent-fallback-must-mirror-to-sentry). MESSAGE path (err = null) with TAGS, on
  * purpose: on the Error path the pino mirror captures the same Error first and the tagged capture is dropped
  * (#8629). `class` and `detail` are closed tokens built from constants; `numbers` are bare integers or scores; the
- * optional `extra` carries only closed tokens (a cause token, a signal name, tool names from a closed set).
+ * optional `extra` carries only closed tokens (a cause token, a signal name, tool names from a closed set); the optional
+ * `tags` are the stop tags of an unfinished model answer.
  */
-export function mirrorCreateRefusal(r: CreateRefusal, extra?: Record<string, unknown>): void {
+export function mirrorCreateRefusal(r: CreateRefusal, extra?: Record<string, unknown>, tags?: Record<string, string>): void {
   reportSilentFallback(null, {
     feature: CREATE_ARM_FEATURE,
     op: CREATE_REFUSED_OP,
     message: `create refused: ${r.class} (${r.detail})`,
-    tags: { class: r.class },
+    tags: { ...tags, class: r.class },
     extra: { class: r.class, detail: r.detail, ...(r.numbers ?? {}), ...(extra ?? {}) },
   });
 }
 
 /** Mirror a refusal that was built elsewhere (the pure module, a gate) and return it. */
-function mirrored(r: CreateRefusal, extra?: Record<string, unknown>): CreateRefusal {
-  mirrorCreateRefusal(r, extra);
+function mirrored(r: CreateRefusal, extra?: Record<string, unknown>, tags?: Record<string, string>): CreateRefusal {
+  mirrorCreateRefusal(r, extra, tags);
   return r;
 }
 
 /** Build AND mirror a refusal. */
-function fail(cls: CreateRefusalClass, detail: string, o: { numbers?: Record<string, number>; extra?: Record<string, unknown> } = {}): CreateRefusal {
-  return mirrored(refusal(cls, detail, o.numbers), o.extra);
+function fail(cls: CreateRefusalClass, detail: string, o: { numbers?: Record<string, number>; extra?: Record<string, unknown>; tags?: Record<string, string> } = {}): CreateRefusal {
+  return mirrored(refusal(cls, detail, o.numbers), o.extra, o.tags);
 }
 
 const CAUSE_CODES: ReadonlySet<string> = new Set([
@@ -450,29 +452,28 @@ async function proposeOffered(a: CreateProposeArgs, selected: Extract<Selected, 
 
   if (!a.apiKey) return fail("model-invalid", "no-api-key");
   const post = a.post ?? postAnthropicMessage;
-  let text: string;
-  let stopReason: string | undefined;
+  let res: Awaited<ReturnType<typeof postAnthropicMessage>>;
   try {
     // ONE call, no retry. Bounded exactly like the existing `input: patterns` call (same helper, same
     // `markerSource`), with its own output cap and an AbortSignal timeout.
-    const res = await post({
+    res = await post({
       apiKey: a.apiKey,
       model: EXECUTION_MODEL,
       maxTokens: prepared.maxTokens,
       timeoutMs: CREATE_MODEL_TIMEOUT_MS,
       messages: [{ role: "user", content: prepared.prompt }],
-      outputConfig: { format: { type: "json_schema", schema: CREATE_OUTPUT_SCHEMA } },
+      outputConfig: { effort: "medium", format: { type: "json_schema", schema: CREATE_OUTPUT_SCHEMA } },
       markerSource: CREATE_ARM_FEATURE,
       markerRunId: a.runId,
     });
-    text = res.text;
-    stopReason = res.stopReason;
   } catch (err) {
     return fail("model-invalid", "transport", { extra: { cause: causeToken(err) } });
   }
-  if (stopReason === "max_tokens") return fail("model-invalid", "max-tokens");
-  if (!text) return fail("model-invalid", "empty");
-  const raw = parseCreateModelText(text);
+  const unfinished = unfinishedTurn({ stopReason: res.stopReason, category: res.refusalCategory, model: EXECUTION_MODEL });
+  if (unfinished?.stop === "max_tokens") return fail("model-invalid", "max-tokens", { tags: unfinished.tags });
+  if (unfinished) return fail("model-invalid", "unfinished", { tags: unfinished.tags });
+  if (!res.text) return fail("model-invalid", "empty");
+  const raw = parseCreateModelText(res.text);
   if (raw === undefined) return fail("model-invalid", "not-json");
 
   const verdict = checkCreate(raw, {
