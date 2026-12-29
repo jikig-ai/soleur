@@ -67,7 +67,7 @@ const CHANGES: Readonly<Record<string, Change>> = Object.freeze({ ...PR14747_CHA
 
 /** The rows PR-3e adds: they have no earlier verdict. */
 const NEW_ROWS: readonly string[] = [
-  ...["40f", "40g", "40h"],
+  ...["13b", "40f", "40g", "40h"],
   ...["55a", "55b", "55c", "55d", "55e", "55f", "55g", "55h", "55i", "55j", "55k", "55l"],
   ...["55m", "55n", "55o", "55p", "55q", "55r", "55s", "55t", "55u", "55v", "55w", "55x"],
   ...["51a", "51b", "51c", "51d", "51e", "51f", "52a", "52b", "52c"],

@@ -13,7 +13,7 @@
 -- After a production down: keep 189_*.sql and its _schema_migrations row (a migration on main cannot be deleted, and
 -- deleting the row re-applies 189 on the next release). In one PR, remove verify/189 and revert the rest of the code;
 -- merge that PR first, then run this file (the other order makes the next release fail verify/189).
--- The full order of the approval downs (214, 199, 198, 189, 180) and the run recipe: apps/web-platform/docs/migration-rollback.md,
+-- The full order of the approval downs and the run recipe: apps/web-platform/docs/migration-rollback.md,
 -- section "Approval-request migrations (180, 189, 198, 199)".
 
 DO $$

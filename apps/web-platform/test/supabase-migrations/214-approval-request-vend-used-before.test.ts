@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { collapseSql, flat, topLevelTxControl } from "../helpers/sql-lex";
 import { VEND_USED_BEFORE_EDITS } from "./214-body-edits";
@@ -13,11 +13,10 @@ import { applyEdits, seg } from "./body-edit-helpers";
 
 const MIG = path.join(__dirname, "../../supabase/migrations");
 const NAME = "214_approval_request_vend_used_before";
-const readIf = (f: string): string => (existsSync(f) ? readFileSync(f, "utf8") : "");
 const m198 = readFileSync(path.join(MIG, "198_approval_request_vend_surfaces.sql"), "utf8");
-const up = readIf(path.join(MIG, `${NAME}.sql`));
-const down = readIf(path.join(MIG, `${NAME}.down.sql`));
-const verify = readIf(path.join(__dirname, `../../supabase/verify/${NAME}.sql`));
+const up = readFileSync(path.join(MIG, `${NAME}.sql`), "utf8");
+const down = readFileSync(path.join(MIG, `${NAME}.down.sql`), "utf8");
+const verify = readFileSync(path.join(__dirname, `../../supabase/verify/${NAME}.sql`), "utf8");
 
 const SIG = "public.create_vend_approval_request(uuid, uuid, uuid, text, jsonb)";
 const CREATE = "CREATE FUNCTION public.create_vend_approval_request(";
@@ -26,25 +25,9 @@ const END = `GRANT EXECUTE ON FUNCTION ${SIG}\n  TO service_role;`;
 const before = seg(m198, CREATE, END);
 const after = seg(up, REPLACE, END);
 const ROLLBACK_HEADING = "Approval-request migrations (180, 189, 198, 199)";
-/** verify/214's one ordered LIKE: the four conditions of the EXISTS, its close, then at once the key in the answer (SQL source). */
-const ORDERED_LIKE =
-  "'%v_used := EXISTS (%conversation_id = p_conversation_id%action_sha256 = p_action_sha256%tool_name = ''mcp__soleur_platform__credential_vend''%status = ''consumed''_  );__  RETURN jsonb_build_object(%''used_before'', v_used);%'";
 /** A definition of the function in any spelling, over collapsed, comment-stripped SQL. */
 const DEFINES_VEND = /CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+(?:"?public"?\.)?"?create_vend_approval_request"?\s*\(/i;
-/** A LIKE pattern (no escapes) as an anchored regex over the whole text: `%` any run, `_` any one character. */
-function likeRe(pat: string): RegExp {
-  const esc = (c: string): string => c.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp(`^${[...pat].map((c) => (c === "%" ? "[\\s\\S]*" : c === "_" ? "[\\s\\S]" : esc(c))).join("")}$`);
-}
 const functionsDefined = (sql: string): string[] => [...flat(sql).matchAll(/CREATE (?:OR REPLACE )?FUNCTION ([\w.]+)\s*\(/g)].map((m) => m[1]);
-
-describe("214: files exist", () => {
-  it("ships the up, the down and the verify sentinel of 214", () => {
-    expect(up).not.toBe("");
-    expect(down).not.toBe("");
-    expect(verify).not.toBe("");
-  });
-});
 
 describe("214: create_vend_approval_request is 198's plus exactly the reviewed edits", () => {
   it("applying the edit list to 198's function gives 214's byte-for-byte", () => {
@@ -120,30 +103,33 @@ describe("214 down: restores 198's body in one transaction", () => {
 });
 
 describe("verify/214", () => {
-  const v = flat(verify);
+  /** The piece of the live body that the row looks for. */
+  const fragment = verify.split("$frag$")[1] ?? "";
 
-  it("two rows: the function exists, and one ordered LIKE over the live prosrc reads 0 only when it matches", () => {
-    expect(v.split("THEN 0 ELSE 1 END::int").length - 1).toBe(2);
-    expect(v).toContain(`CASE WHEN to_regprocedure('${SIG}') IS NOT NULL THEN 0 ELSE 1 END::int AS bad`);
+  it("one row: the live function's body holds the fragment in one piece", () => {
+    const v = flat(verify.replace(fragment, ""));
     // Through the closing THEN 0 ELSE 1: an `OR true` or another function's prosrc cannot satisfy the row.
-    expect(v).toContain(`CASE WHEN (SELECT prosrc LIKE ${ORDERED_LIKE} FROM pg_proc WHERE oid = to_regprocedure('${SIG}')) THEN 0 ELSE 1 END::int`);
-    expect(v.split("prosrc LIKE").length - 1).toBe(1);
-    expect(v).not.toContain("::regprocedure");
+    expect(v).toContain(`CASE WHEN (SELECT position($frag$$frag$ IN prosrc) > 0 FROM pg_proc WHERE oid = to_regprocedure('${SIG}')) THEN 0 ELSE 1 END::int AS bad;`);
+    expect(v.split("SELECT").length - 1).toBe(2);
   });
 
-  it("the ordered LIKE matches 214's body and not 198's", () => {
-    const body = (fn: string): string => fn.split("AS $$")[1]?.split("$$;")[0] ?? "";
-    const pattern = likeRe(ORDERED_LIKE.slice(1, -1).replaceAll("''", "'"));
-    expect(body(after)).not.toBe("");
-    expect(body(before)).not.toBe("");
-    expect(body(after)).toMatch(pattern);
-    expect(body(before)).not.toMatch(pattern);
-    // A widened condition or a later assignment keeps every fragment, so the pattern must also pin what stands between them.
-    const never = body(after).replace("AND status = 'consumed'", "AND status = 'consumed' AND false");
-    const reset = body(after).replace("  RETURN jsonb_build_object(", "  v_used := false;\n  RETURN jsonb_build_object(");
-    for (const wrong of [never, reset]) {
-      expect(wrong).not.toBe(body(after));
-      expect(wrong).not.toMatch(pattern);
-    }
+  it("the fragment is all that 214 adds to the answer: it is in 214's body and not in 198's", () => {
+    expect(fragment.trim().startsWith("v_used := EXISTS (")).toBe(true);
+    expect(fragment.trim().endsWith("'used_before', v_used);")).toBe(true);
+    expect(after.split(fragment)).toHaveLength(2);
+    expect(before).not.toContain(fragment);
+  });
+
+  it.each([
+    ["a condition added last", "AND status = 'consumed'", "AND status = 'consumed' AND false"],
+    ["a condition added between two", "       AND tool_name =", "       AND created_at > now()\n       AND tool_name ="],
+    ["an OR for an AND", "AND status = 'consumed'", "OR status = 'consumed'"],
+    ["a condition commented out", "AND action_sha256 = p_action_sha256\n       AND tool_name", "-- AND action_sha256 = p_action_sha256\n       AND tool_name"],
+    ["a later assignment", "  RETURN jsonb_build_object(", "  v_used := false;\n  RETURN jsonb_build_object("],
+  ])("a live body with %s is bad", (_n, from, to) => {
+    // The conditions also stand in other statements of the function, so the edit is made in the fragment.
+    const wrong = after.replace(fragment, () => fragment.replace(from, () => to));
+    expect(wrong).not.toBe(after);
+    expect(wrong).not.toContain(fragment);
   });
 });

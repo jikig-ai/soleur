@@ -500,6 +500,18 @@ describe.skipIf(!ENABLED)("migration 198: credential vend approval surfaces (loc
     });
   });
 
+  test("a used request of another tool with the same hash does not count as a used vend (mig 214)", async () => {
+    await scenario(async (t, c) => {
+      const tool = (await createTool(t, c, { hash: H1 })).approval;
+      await decide(t, c.owner, tool.id, "approve");
+      await as(t, "service_role", null, async () => {
+        await t`select public.consume_approval(${tool.id}::uuid, ${H1}::text, ${c.convs[0]}::uuid)`;
+      });
+      expect((await row(t, tool.id)).status).toBe("consumed");
+      expect((await createVend(t, c, { hash: H1 })).used_before).toBe(false);
+    });
+  });
+
   test("a live card (created: false) answers used_before too (mig 214)", async () => {
     await scenario(async (t, c) => {
       expect((await createVend(t, c, { hash: H2 })).used_before).toBe(false);
