@@ -36,3 +36,7 @@ Rulings: `decision-challenges.md` beside this file. `Ref #13918`, never `Closes`
 ## 6. At ship (owner's typed go for every merge)
 - [ ] 6.1 PR body: `Ref #13918`, no closing keyword
 - [ ] 6.2 One comment on #13918: what landed, the "Left out" list, the workflow texts due in #12868 PR 1, the three census page texts that say 48 h (`scheduled-inngest-health.yml` 2141, 2168, 2234)
+- [ ] 6.3 Carried into #12868 PR 1, which edits the same files, and named in the 6.2 comment (review of #14902, verification pass, all P3 wording):
+  - V-1: the runbook explains `?` in the guard's `run_at` line (an entry without one readable client_id, which may be the live connector listed again, so the refusal prints `run_at unread`); ADR-327 lists that refusal under "Accepted false refusals"
+  - V-2: `_BBV_ADVICE` and its test drop "still" from "web-2's connector is still live"
+  - V-3: "Restoring web-2's connector" gives the drain's full command (`cf-lb-overlay.yml`, `confirm=UPDATE-GA-LB-POOL`; it is in `cf-lb-a-record-gaplessness-verify.md`)
