@@ -127,6 +127,7 @@ describe("Q1: the reply guard (only CONTINUE or REJECT is ever encoded)", () => 
       ["the same with a query in the address", cont({ url: "/graphql?x=1" }), null],
       ["the same in another spelling", cont({ url: "/%67raphQL/" }), null],
       ["the same with an escaped blank after the word", cont({ url: "/graphql%20" }), null],
+      ["the same on another spelling of the host", cont({ host: "api.github.com:0443" }), null],
       ["the same at an address that can't be read", cont({ url: "//graphql" }), null],
       ["an empty verdict body", cont({ body: new Uint8Array(0) }), new Uint8Array(0)],
       ["a verdict body on a REST address", cont({ url: "/repos/acme/widgets/pulls" }), NEW],
