@@ -413,11 +413,12 @@ describe("limits", () => {
     expect(send({ query: bomb(20, "number") })).toBe("graphql-form");
   });
 
+  // Nothing of them is written, so only the count can refuse. 100 uses stay under the token limit.
   it("arguments of a field that is left out count too", () => {
     const args = Array.from({ length: 200 }, (_, i) => `a${i}: 1`).join(" ");
     const times = (n: number) => `${own("issue(number: 1) { ...many }")} fragment many on Issue { ${"...one ".repeat(n)} } fragment one on Issue { subIssuesSummary(${args}) { total } title }`;
     expect(send({ query: times(1) })).toBeTypeOf("object");
-    expect(send({ query: times(200) })).toBe("graphql-form");
+    expect(send({ query: times(100) })).toBe("graphql-form");
   });
 
   // Guard 1, row 14. Under 2,000 selections, so only the size can refuse it.
