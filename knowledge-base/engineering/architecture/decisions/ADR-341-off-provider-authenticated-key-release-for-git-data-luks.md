@@ -266,7 +266,7 @@ Closes the E2 write-capable-preflight residual (`#13822`; CTO rulings `T1`–`T3
 
 ## Amendment 2026-12-28: preflight reads no remote state (#14331)
 
-Ref #14331. CTO rulings F1 and R1 of 2026-12-28, in `knowledge-base/project/specs/feat-one-shot-14331-inngest-tokens-out-of-state/decision-challenges.md`.
+Ref #14331. CTO rulings F1 and R1 of 2026-12-28, in `knowledge-base/project/specs/archive/20261229-112706-feat-one-shot-14331-inngest-tokens-out-of-state/decision-challenges.md`.
 
 - **Why.** #14331 takes the shared state bucket away from the Tier-A pair in `soleur/prd_terraform`, because a branch can read that pair. A later slice of that issue, O3, is planned to revoke the old pair. `preflight` was one of its readers.
 - **Decision (F1).** `preflight` calls neither Doppler nor R2 for its state step. `preflightStateCreds()` is deleted. The step reads two local files, `state.etag` and `state.etag.pending`. If the pending file exists, the step is `refused` and names the file. Otherwise it is `skipped`, with the reason "live state not checked; deploy checks it", `pinned` and `pinnedEtag`. A pin file that cannot be read stops the step as before.

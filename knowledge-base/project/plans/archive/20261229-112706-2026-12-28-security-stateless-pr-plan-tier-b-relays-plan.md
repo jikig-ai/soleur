@@ -41,7 +41,7 @@ This PR moves, rotates and destroys nothing, so it needs no typed go. **It does 
 `apply-web-platform-infra.yml` watches `apps/web-platform/infra/**`. The expected result is 0 added, 0 changed,
 0 destroyed. See [What the merge starts](#what-the-merge-starts).
 
-Design: `knowledge-base/project/specs/feat-one-shot-14331-inngest-tokens-out-of-state/cto-ruling-2026-12-28.md`.
+Design: `knowledge-base/project/specs/archive/20261229-112706-feat-one-shot-14331-inngest-tokens-out-of-state/cto-ruling-2026-12-28.md`.
 Decisions of this slice: `decision-challenges.md` in the same folder.
 
 Spec lacks valid lane: defaulted to cross-domain (TR2 fail-closed).

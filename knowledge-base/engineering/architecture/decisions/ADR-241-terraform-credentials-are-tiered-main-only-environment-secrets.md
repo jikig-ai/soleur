@@ -1837,7 +1837,7 @@ Appended; no status changes. The one edit above is a dated marker on the delete 
 
 ### 2026-12-28 (#14331, PR A): the PR plan reads no state, and both Inngest relays read it with the Tier-B pair
 
-Appended; no status and no decision in this ADR changes, and **R2 stays open**. The design is the CTO ruling in `knowledge-base/project/specs/feat-one-shot-14331-inngest-tokens-out-of-state/cto-ruling-2026-12-28.md`.
+Appended; no status and no decision in this ADR changes, and **R2 stays open**. The design is the CTO ruling in `knowledge-base/project/specs/archive/20261229-112706-feat-one-shot-14331-inngest-tokens-out-of-state/cto-ruling-2026-12-28.md`.
 
 - **The PR plan.** The `plan` job of `infra-validation.yml` runs `scripts/pr-stateless-plan.sh`. It plans the PR base and the PR head, each against an
   empty local backend with `-refresh=false`, and posts the addresses added, the addresses removed and the names of changed attributes. It
