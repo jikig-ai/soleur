@@ -37,7 +37,9 @@ const SPIKE_DIR = "test/s6-redteam-isolation-spike";
 const SPIKE_PREFIX = `${SPIKE_DIR}/`;
 const SELF_GUARD_FILE = `${SPIKE_PREFIX}boundary-guard.test.ts`;
 const T11_TEST_FILE = `${SPIKE_PREFIX}claim-and-replay.test.ts`;
+const REPO_ATTACKS_FILE = `${SPIKE_PREFIX}repo-attacks.ts`;
 const SOURCE_SCAN_HELPER = "test/approval/source-scan.ts";
+const GIT_FIXTURE_ENV_HELPER = "test/helpers/git-fixture-env.ts";
 const T11_REPLAY_BUFFER_SUBJECT = "server/stream-replay-buffer.ts";
 
 const MIN_PROD_FILES_FLOOR = 50;
@@ -278,8 +280,21 @@ function runSpikeHygieneScan(
   const allToAudit = new Set<string>(seedSpikeFiles);
   if (reader === memoizedDiskReader && !opts.extraSpikeFiles && !opts.spikeFilesOverride) {
     const closure = importClosure(nonTestRoots, reader, { types: true });
-    for (const u of closure.unresolved) problems.push(`scan2-unresolved: ${u}`);
-    for (const f of closure.files) allToAudit.add(f);
+    for (const u of closure.unresolved) {
+      // `test/helpers/git-fixture-env.ts` is the sole allowlisted app-local test helper for
+      // `repo-attacks.ts` (Guard 5 fixture-env adoption); its single re-export edge leaves APP_ROOT.
+      if (
+        u.startsWith(`${GIT_FIXTURE_ENV_HELPER}: unresolved `) &&
+        u.endsWith("/plugins/soleur/test/lib/git-fixture-env")
+      ) {
+        continue;
+      }
+      problems.push(`scan2-unresolved: ${u}`);
+    }
+    for (const f of closure.files) {
+      if (f === GIT_FIXTURE_ENV_HELPER) continue;
+      allToAudit.add(f);
+    }
   } else {
     const queue = [...nonTestRoots];
     const visited = new Set<string>(nonTestRoots);
@@ -293,7 +308,7 @@ function runSpikeHygieneScan(
         if (!edge.spec) continue;
         const spec = decodeJsEscapes(edge.spec);
         const resolved = resolveModuleFile(f, spec, reader);
-        if (resolved && !visited.has(resolved)) {
+        if (resolved && resolved !== GIT_FIXTURE_ENV_HELPER && !visited.has(resolved)) {
           visited.add(resolved);
           allToAudit.add(resolved);
           queue.push(resolved);
@@ -349,6 +364,7 @@ function runSpikeHygieneScan(
       }
       if (file === SELF_GUARD_FILE && resolved === SOURCE_SCAN_HELPER) continue;
       if (file === T11_TEST_FILE && resolved === T11_REPLAY_BUFFER_SUBJECT) continue;
+      if (file === REPO_ATTACKS_FILE && resolved === GIT_FIXTURE_ENV_HELPER) continue;
       problems.push(`scan2-forbidden-import: ${file} imports ${spec} -> ${resolved}`);
     }
   }

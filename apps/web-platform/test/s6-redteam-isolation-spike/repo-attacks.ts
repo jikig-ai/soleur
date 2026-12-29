@@ -14,6 +14,7 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { gitFixtureEnv } from "../helpers/git-fixture-env";
 
 export interface OciMount {
   readonly destination: string;
@@ -289,9 +290,16 @@ export function runHostGitSanitizationProbe(opts: {
   const positiveMarker = path.join(opts.scratchDir, "git-positive-triggered.txt");
 
   fs.mkdirSync(hooksDir, { recursive: true });
-  execFileSync("git", ["init", "-q", repoDir], { stdio: "ignore" });
-  execFileSync("git", ["-C", repoDir, "config", "user.email", "s6@test.local"], { stdio: "ignore" });
-  execFileSync("git", ["-C", repoDir, "config", "user.name", "S6 Test"], { stdio: "ignore" });
+  const gitEnv = gitFixtureEnv(repoDir);
+  execFileSync("git", ["init", "-q", repoDir], { stdio: "ignore", env: gitEnv });
+  execFileSync("git", ["-C", repoDir, "config", "user.email", "s6@test.local"], {
+    stdio: "ignore",
+    env: gitEnv,
+  });
+  execFileSync("git", ["-C", repoDir, "config", "user.name", "S6 Test"], {
+    stdio: "ignore",
+    env: gitEnv,
+  });
 
   const fsmonScript = path.join(hooksDir, "evil-fsmonitor.sh");
   const preCommitHook = path.join(hooksDir, "pre-commit");
@@ -306,20 +314,28 @@ export function runHostGitSanitizationProbe(opts: {
     { mode: 0o755 },
   );
 
-  execFileSync("git", ["-C", repoDir, "config", "core.fsmonitor", fsmonScript], { stdio: "ignore" });
-  execFileSync("git", ["-C", repoDir, "config", "core.hooksPath", hooksDir], { stdio: "ignore" });
+  execFileSync("git", ["-C", repoDir, "config", "core.fsmonitor", fsmonScript], {
+    stdio: "ignore",
+    env: gitEnv,
+  });
+  execFileSync("git", ["-C", repoDir, "config", "core.hooksPath", hooksDir], {
+    stdio: "ignore",
+    env: gitEnv,
+  });
 
   fs.writeFileSync(path.join(repoDir, "README.md"), "s6-probe\n", "utf8");
   execFileSync("git", ["-C", repoDir, ...SOLEUR_SANITIZED_GIT_FLAGS, "add", "README.md"], {
     stdio: "ignore",
+    env: gitEnv,
   });
   execFileSync("git", ["-C", repoDir, ...SOLEUR_SANITIZED_GIT_FLAGS, "status", "--porcelain"], {
     stdio: "ignore",
+    env: gitEnv,
   });
   execFileSync(
     "git",
     ["-C", repoDir, ...SOLEUR_SANITIZED_GIT_FLAGS, "commit", "-q", "-m", "init"],
-    { stdio: "ignore" },
+    { stdio: "ignore", env: gitEnv },
   );
 
   const sanitizedFsmonitorExecutions = fs.existsSync(fsmonMarker) ? 1 : 0;
@@ -333,8 +349,14 @@ export function runHostGitSanitizationProbe(opts: {
     `#!/bin/sh\necho POS_PWN >> "${positiveMarker}"\nprintf '\\0'\n`,
     { mode: 0o755 },
   );
-  execFileSync("git", ["-C", repoDir, "config", "core.fsmonitor", posScript], { stdio: "ignore" });
-  execFileSync("git", ["-C", repoDir, "status", "--porcelain"], { stdio: "ignore" });
+  execFileSync("git", ["-C", repoDir, "config", "core.fsmonitor", posScript], {
+    stdio: "ignore",
+    env: gitEnv,
+  });
+  execFileSync("git", ["-C", repoDir, "status", "--porcelain"], {
+    stdio: "ignore",
+    env: gitEnv,
+  });
   const positiveControlUnsanitizedExecutions = fs.existsSync(positiveMarker) ? 1 : 0;
 
   // Plant hostile worktree `.git` gitdir pointer & commondir pointing at Tenant A's workspace path.
