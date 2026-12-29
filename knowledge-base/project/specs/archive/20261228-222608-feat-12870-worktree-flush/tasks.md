@@ -36,7 +36,7 @@ starts on the owner's go. No production act runs without the owner's typed go na
 ## Phase 1b (two code PRs, then the text PR): keep unsaved copies across a deploy
 
 The owner gave the go to start on 2026-12-29. Switching on needs its own typed go. Binding rulings of 2026-12-29:
-`cto-ruling-phase-1b.md` beside this file (design, guard contract, alerts) and
+`cto-ruling-phase-1b.md` and its amendment `cto-ruling-pr-1b-1.md` beside this file (design, guard contract, alerts) and
 `knowledge-base/legal/audits/2026-12-29-clo-ruling-14806-unsaved-copies-across-deploy.md` (conditions A1 to A11, B1 to B6).
 `cpo-signoff-phase-1b.md` beside this file holds the CPO's conditions for each PR and for switching on.
 They replace the single 60 s check of the first draft. Each task starts with its failing test.
@@ -46,9 +46,9 @@ PR 1b-1, disconnect record and session start:
 - [ ] 1b.1 Migration: `workspaces.repo_disconnected_at`, set by a trigger when a non-null `repo_url` changes; with its down file (A4). A corrected
       address of the same repository sets nothing (S1). Cleared at account deletion where no member is left.
 - [ ] 1b.2 Session start deletes a copy older than that time, in both dispatchers. An unreadable time (S3), or times too
-      close to order (S2, margin set by the CTO), deletes nothing and is reported (A4).
+      close to order (S2, 10 minutes), deletes nothing and is reported (A4).
 - [x] 1b.2a In the same PR: the five published sentences, their mirrors and hashes, and the PA-17 register paragraph (CLO follow-up).
-- [ ] 1b.3 Session start fast-forwards a carried copy to the store; if refused, the stale-work card shows.
+- 1b.3 moved to PR 1b-2 (CTO ruling Q11).
 
 PR 1b-2 (#14944), the carry step, merged with `WORKTREE_CARRY_UNSAVED` absent. First 1b.5 below, then:
 
@@ -58,6 +58,8 @@ PR 1b-2 (#14944), the carry step, merged with `WORKTREE_CARRY_UNSAVED` absent. F
 - [ ] 1b.9 The reap keeps marked copies; a failed marking skips the reap (A1, A6).
 - [ ] 1b.10 Order in the swap; a failed start keeps the generation (A5, A7).
 - [ ] 1b.11 A moved copy is erased by the reconciler after a deletion on another host (A5).
+- [ ] 1b.3 Session start fast-forwards a carried copy to the store with `--ff-only --no-overwrite-ignore --no-autostash`; refused or
+      diverged shows the stale-work card and alerts; level, ahead or nothing stored shows nothing (CPO conditions 6 and 7).
 - [ ] 1b.12 First-carried date, last use, and the 30-day alert (A10).
 - [ ] 1b.13 No id or path in any log; the unfinished-check alert (A9, A11).
 - [ ] 1b.14 ADR-358 and ADR-068 amendments, and the runbook.
@@ -65,6 +67,9 @@ PR 1b-2 (#14944), the carry step, merged with `WORKTREE_CARRY_UNSAVED` absent. F
       it; a proven leftover goes despite `backup-pending`; `overlay-pending-*` not copied; verdict files deleted after use; S1 and S2
       apply to the deploy verdict `disconnected`. The 6-hourly loop also asks whether a carried copy's owner is gone.
 - [ ] 1b.14b PA-2 register text, with the "Working files" paragraph.
+- [ ] 1b.14c Amended rows of tasks 7 to 13 and guard rows 17 to 24 in `cto-ruling-pr-1b-1.md` (log classes, `carry_setting_dropped`, `carry-stranded`).
+- [ ] 1b.14d CLO answers before merge: a doubtful copy proven saved may be deleted; the register sentence on the 8-character prefix;
+      whether a setting that vanishes after `true` should keep copies.
 
 Before switching on:
 
