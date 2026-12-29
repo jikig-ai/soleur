@@ -638,7 +638,7 @@ const FORBIDDEN_VALUE_PATTERNS: readonly { readonly label: string; readonly re: 
   { label: "pem_block", re: /-----BEGIN [A-Z ]+-----/ },
   { label: "anthropic_key", re: /\bsk-ant-[A-Za-z0-9_-]+/i },
   { label: "generic_sk_key", re: /\bsk-[A-Za-z0-9_-]{8,}/i },
-  { label: "github_token", re: /\b(?:ghp|ghs|gho|ghu|ghr|github_pat)_[A-Za-z0-9_]+/ },
+  { label: "github_token", re: /\b(?:ghp|ghs|gho|ghu|ghr|github_pat)_[A-Za-z0-9._~+/=-]+/ },
   { label: "doppler_token", re: /\bdp\.(?:st|pt|sa)\.[A-Za-z0-9._-]+/ },
   { label: "aws_access_key", re: /\bAKIA[0-9A-Z]{16}\b/ },
   { label: "bearer_header", re: /\bBearer\s+\S+/i },
