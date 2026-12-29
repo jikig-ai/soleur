@@ -128,9 +128,9 @@ OUTER_COMMON_EXCLUDES=(
   ':(exclude)knowledge-base/engineering/architecture/decisions/ADR-079*'
   ':(exclude)knowledge-base/engineering/operations/runbooks/canary-probe-set.md'
   ':(exclude)apps/web-platform/infra/ci-deploy.test.sh' ':(exclude)apps/web-platform/infra/cat-deploy-state.test.sh'
-  # The ci-deploy suites source fragments; the retirement tokens sit in 02 and 08 (the state-file section, cut from 03 by #13062).
+  # The ci-deploy suites source fragments; the retirement tokens sit in 08 and 16 (cut from 03 and 02 by #13062).
   ':(exclude)apps/web-platform/infra/ci-deploy-test-01-bootstrap-and-mocks.sh'
-  ':(exclude)apps/web-platform/infra/ci-deploy-test-02-core-deploy-canary.sh'
+  ':(exclude)apps/web-platform/infra/ci-deploy-test-16-container-run-and-isolation.sh'
   ':(exclude)apps/web-platform/infra/ci-deploy-test-08-deploy-state.sh'
   ':(exclude)apps/web-platform/infra/ci-deploy-test-04-replica-restart-pull-policy.sh'
   ':(exclude)apps/web-platform/infra/ci-deploy-test-05-retry-login-credential-hygiene.sh'

@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # ci-deploy.sh suite: Guard 7 (GitHub App key overlay), the rows that decide who gets the key.
-# One of eight; ci-deploy.test.sh is the index of the family.
+# ci-deploy.test.sh is the index of the family.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Exactly the counted rows the fragments below print; fragment 13 checks it.

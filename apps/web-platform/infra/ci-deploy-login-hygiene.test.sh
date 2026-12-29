@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # ci-deploy.sh suite: pull retry, registry login and credential hygiene.
-# One of eight; ci-deploy.test.sh is the index of the family.
+# ci-deploy.test.sh is the index of the family.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Exactly the counted rows the fragments below print; fragment 13 checks it.

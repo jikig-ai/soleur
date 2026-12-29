@@ -193,13 +193,13 @@ FUNC_DEF = re.compile(r'^\s*(?:function\s+)?(\w+)\s*\(\)\s*\{|^\s*function\s+(\w
 # (`local d; d=$(mktemp -d); trap 'rm -rf "$d"' RETURN`).
 TRAP_EXIT = re.compile(r'(?:^|;)\s*trap\s+.*\b(?:EXIT|RETURN)\b')
 
-# ADR-324: ci-deploy.test.sh is an executable driver that sources seven sibling
-# fragments in one shell. Rule (c) is deliberately file-level in the monolith, so
-# preserving that judgment across the mechanical split means reading the fragments
-# as the driver's one logical shell input. Since #13062 the driver is one of eight
-# suites; each sources fragment 01, which holds the one top-level EXIT trap, so the
-# driver still stands for all of them. This is narrow on purpose: it is not a
-# general `source` resolver, and it applies only to the exact fragment layout.
+# ADR-324, #13062: ci-deploy.test.sh is one of the family's executable drivers, which each
+# source ci-deploy-test-NN fragments in one shell. Rule (c) is deliberately file-level
+# in a monolith, so preserving that judgment across the mechanical split means reading
+# the fragments as the driver's one logical shell input. Every driver sources fragment
+# 01, which holds the one top-level EXIT trap, so this driver stands for all of them.
+# This is narrow on purpose: it is not a general `source` resolver, and it applies
+# only to the exact fragment layout.
 CIDEP_DRIVER_REL = "apps/web-platform/infra/ci-deploy.test.sh"
 CIDEP_FRAGMENT_RE = re.compile(r"^apps/web-platform/infra/ci-deploy-test-[^/]+\.sh$")
 CIDEP_SOURCE_RE = re.compile(r'^\s*(?:source|\.)\s+"\$SCRIPT_DIR/(ci-deploy-test-[^/]+\.sh)"\s*$')

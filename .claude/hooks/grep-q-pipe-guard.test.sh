@@ -2650,7 +2650,7 @@ pj_trim() { local __t="${!1}"; __t="${__t#"${__t%%[![:space:]]*}"}"; __t="${__t%
 PJ_UNIQ_SH="$(printf '%s\n' "$PJ_ALL" | LC_ALL=C awk '{ b = $0; sub(/^.*\//, "", b); bc[b]++; bp[b] = $0 } END { for (b in bc) if (bc[b] == 1 && bp[b] ~ /\.sh$/) print bp[b] }')"
 # pj_sourced <test file> -> the tracked .sh files it sources, one hop, by that unique basename, comment lines skipped, the file itself excluded. The derivation
 # (`src` in PJ_AWK) reads the same statements, and pj_check_rows reads the stubs of the sourced files as well as the test file's own.
-# For the ci-deploy family index it returns every ci-deploy-test fragment, sourced or not (#13062): eight suites share the fragments, and the
+# For the ci-deploy family index it returns every ci-deploy-test fragment, sourced or not (#13062): the family's suites share the fragments, and the
 # derivation charges them all to that one name (CIDEP_FRAGOWN), so its rows must see the stubs of every fragment. Each fragment is printed once.
 pj_sourced() {
   LC_ALL=C awk -v self="$1" 'NR == FNR { b = $0; sub(/^.*\//, "", b); bu[b] = $0
@@ -3561,7 +3561,7 @@ ps_priv=no; [[ "$ps_lin" == *PATTERN* ]] && ps_priv=yes
 # of checks (the pin's own line included); comment lines are excluded, so rewording a comment can neither hide a deletion nor trip the pin,
 # and the append is counted only where an `||` or `&&` operator immediately precedes it, so a bare tail with no operator cannot stand in for
 # a deleted check (a decoy that fabricates a whole `|| sweep_probe_fail+=(` line is an edit of the probe itself, which review reads).
-SWEEP_PROBE_CHECKS=83
+SWEEP_PROBE_CHECKS=84
 probe_checks=$(grep -cE '(\|\||&&)[[:space:]]+sweep_probe_fail\+=\(' <<<"$_code" || true)
 [[ "$probe_checks" == "$SWEEP_PROBE_CHECKS" ]] \
   || sweep_probe_fail+=("probe-count: this probe carries ${probe_checks:-<err>} checks, pinned at $SWEEP_PROBE_CHECKS — a deleted check cannot fail, so restore it or, if you ADDED one, raise SWEEP_PROBE_CHECKS")

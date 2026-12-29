@@ -86,7 +86,7 @@ during SSR). Client-only throws are caught by Layer 3.
 3. **What `ok` does NOT prove:** the probe is code inside the image under test, so its verdict is
    key acceptance for an image whose provenance is already established (the cosign verify pinned to
    a `refs/heads/main` run, ADR-241 D10). Never read `probe=ok` as provenance evidence.
-4. **Failure-mode tests:** Guard 7 in `ci-deploy-key-overlay-decision.test.sh` and `ci-deploy-key-overlay-refusal.test.sh` (`MOCK_GAK_PROBE_OUT` / `MOCK_GAK_PROBE_RC`)
+4. **Failure-mode tests:** Guard 7 in the three `ci-deploy-key-overlay-*.test.sh` suites (`MOCK_GAK_PROBE_OUT` / `MOCK_GAK_PROBE_RC`)
    and `apps/web-platform/test/github-app-key-probe.test.ts`.
 5. **Preflight Check 7:** not bumped — it gates the authenticated-surface probes, and this probe
    does not render a route. Read the outcome with no SSH (the status script needs the deploy-status
