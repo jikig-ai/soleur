@@ -422,7 +422,7 @@ version (5 and 7); card texts and wireframes (3 and 7); the CLO's conditions (4,
   block, record that and use the text in our learnings ("GH013: Push cannot contain secrets").
 - 0.5 Write the new ADR as `proposed`, with the measurements (last).
 - 0.6 Can a workflow merge by itself? In the private throwaway repository, under the partner's GitHub rules (pull request required, no
-  required approval): (1) a pull request job with `contents: write` merges its own pull request; (2) the same with only
+  required approval; a result of yes for (2) adds that right to the "can merge" class): (1) a pull request job with `contents: write` merges its own pull request; (2) the same with only
   `pull-requests: write`; (3) the job pushes to the default branch; (4) a job with `actions: write` starts another workflow; (5) the customer
   App reads the default token permission. If GitHub blocks 1, 3 and 4, the "can merge" class of Phase 5 is dropped.
 
@@ -553,7 +553,7 @@ version (5 and 7); card texts and wireframes (3 and 7); the CLO's conditions (4,
 ### Phase 8: Without a card
 
 - The gate may skip the card for a decision that Phase 7 already makes. Failure texts depend on the grant's origin.
-- The setting page offers text 2, and nothing is preselected. Until an Owner confirms it, the checks go on and every push
+- The setting page offers text 2, and nothing is preselected. It says that a repository where a workflow can merge keeps a card for every push. Until an Owner confirms it, the checks go on and every push
   keeps its card. Confirming ends every pending or approved "Allow pushes" request and every open grant in one transaction, because they were
   given while Soleur said that it still asks.
 - If Phase 0.1 led to `statuses: read`, an installation that has not accepted it keeps today's cards.
@@ -653,6 +653,11 @@ conditions (`knowledge-base/legal/audits/`, dated file in Phase 3):
   acceptance of that risk. Q-1 cannot be waived.
 - **The partner's GitHub plan** is asked in the readiness assessment, with who pays for an upgrade. What a partner uses if they are ready
   before the card is, is open; the CPO recommends approving on GitHub until then.
+- **CI and outside services** (added by the CLO after the security review; these block the first partner, not building or the trial): workflow
+  permissions read-only by default, and Actions may not approve pull requests; keys that can merge or release only in the `production`
+  environment, limited to the production branch; the hand check repeated when a workflow with a secret is new or changed; Soleur tells the
+  founder promptly, and records it, if a change reaches the production branch without an approval in Soleur or the founder's own merge; and a
+  paragraph in §2.2 of the agreement. If Phase 0.6 shows that GitHub blocks these merges, the first and third become advice.
 - **Built here:** the check of the GitHub rules, the approval line in the merge commit, and the proof fields (Phases 3 and 4). The rest is
   tracked in #14928.
 
@@ -662,7 +667,7 @@ Newer texts, and the ones for Phase 7 and the second confirmation, are in `knowl
 the two differ, that file wins. "This does not merge anything" is not used any more, because a workflow might. The copywriter and the CLO approve the final wording before the live test.
 
 - **Setting:** "If a hosting service is connected to a repository, each push may publish a preview of the work, even when the repository is
-  private. Soleur does not check for this. Check the settings of your hosting service first. Look for 'preview' or 'branch' deployments, or
+  private. That service may run the pushed code with its own passwords and keys. Soleur can't reliably tell whether one is connected. Check the settings of your hosting service first. Look for 'preview' or 'branch' deployments, or
   ask your agent where to find them." It also says whether this repository can get a merge card (wording: CLO and copywriter, Phase 6).
 - **Setting, default branch:** "This setting covers your agent's work branches. Separately, Soleur saves your knowledge-base files to your
   main branch. If that branch is protected, the files go into a pull request instead. Soleur does this today, without asking and without
@@ -675,7 +680,7 @@ the two differ, that file wins. "This does not merge anything" is not used any m
   names, and the pull request's title and description. You will not see each push before it goes out. Do not approve if this work may
   contain customer data."
 - **Publishing card, private:** "People and apps with access to this repository can read what is pushed. If a hosting service is connected
-  to it, that service may also publish a preview that other people can open. Soleur does not check for this."
+  to it, that service may also publish a preview that other people can open. Soleur can't reliably tell whether one is connected."
 - **After a hit, Owners only:** "If you are sure it is not a secret, you can turn off 'Let agents push without asking'. This applies to the
   whole workspace: Soleur then asks you before each push in every conversation, and no longer checks pushes for passwords or keys."
   Members see "Ask a workspace Owner." Not shown for a block by GitHub's push protection.

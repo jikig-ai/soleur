@@ -199,20 +199,34 @@ If several apply, list them all in one message, so the founder goes to GitHub on
 - **Phase 7 live test:** the other Phase 7 texts in section 2, and sections 3, 5 and 6.
 - **Phase 8:** the second confirmation, ending Phase 7 approvals, and the CTO's answer on unconfirmed Owners.
 
-## 9. Added after the CTO's security ruling (drafts, not yet checked by the CLO)
+## 9. Added after the CTO's security ruling (checked by the CLO on 2026-12-29)
 
 "This does not merge anything" is replaced everywhere by "Soleur will not merge without asking you", because a workflow in the repository might
 merge.
 
-| Place | Draft |
+| Place | Text |
 |---|---|
-| "Allow pushes" card, a workflow can use secrets | "These workflows run your agent's code and can use passwords and keys. They could also release it." |
-| Push card, a workflow can merge | "Soleur asks before each push here, because the workflow {name} can change or merge code by itself. To need fewer cards, give it read-only access: `permissions: contents: read`." |
-| Merge card, a workflow can merge | "The workflow {name} in this repository can also merge without this card." |
-| Setting, hosting service | "That service may run the pushed code with its own passwords and keys." |
-| "Allow pushes" card, config file of an outside service | "The file {name} suggests that another service builds this repository. It may run your agent's code with its own passwords and keys." |
-| Merge card, nothing ran | "This repository has automatic workflows, but none ran for this version." |
-| Merge card, skip marker from GitHub | "The latest commit asks GitHub to skip automatic tests." |
-| Merge card, another name | "Some commits carry another person's name. Soleur did not check who wrote them." |
+| "Allow pushes" card, a workflow can use secrets | "These workflows run your agent's code and can use passwords and keys. Depending on what those open, they could also merge or release your agent's work without asking you." |
+| Push card, a workflow can merge | "Soleur asks before each push here, because the workflow {name} can change or merge code without asking you. This push may start it. If {name} does not need that right, ask your agent how to give it read-only access (`permissions: contents: read`)." If the right could not be read: "… because Soleur can't tell whether the workflow {name} can change or merge code without asking you." |
+| Merge card, a workflow can merge | "The workflow {name} in this repository can also merge changes without your approval in Soleur." If the right could not be read: "may be able to merge". |
+| Setting, hosting service, directly after the sentence about previews | "That service may run the pushed code with its own passwords and keys." |
+| "Allow pushes" card, config file of an outside service | "The file {name} suggests that another service builds this repository. It may run your agent's code with its own passwords and keys, and may publish the result." |
+| Merge card, nothing ran | "This repository has automatic workflows, but none ran for this version." The last sentence of 02A stays below it. |
+| Merge card, skip marker from GitHub | "The latest commit asks GitHub to skip automatic tests, so they may not have run." |
+| Merge card, another name | "Some commits carry a name other than Soleur Agent. Soleur did not check who wrote them." |
 | Refused, skip marker | "Nothing was pushed. The commit message asks GitHub to skip automatic tests. Ask your agent to remove that and push again." |
-| Refused, public or unknown repository, check not finished | "Nothing was pushed. Soleur could not finish checking this work, and anyone may be able to read this repository." Then one of: "Ask your agent to split it into smaller pushes." / "Add {file} on GitHub yourself, on the branch {branch}." / "Ask your agent to fetch the main branch and try again." / "Try again in a few minutes." |
+| Refused, check not finished, public | "Nothing was pushed. Soleur could not finish checking this work, and anyone can read this repository." |
+| Refused, check not finished, unknown visibility | "Nothing was pushed. Soleur could not finish checking this work, and anyone may be able to read this repository." |
+| … too large | "Ask your agent to split it into smaller pushes." |
+| … a file that cannot be read | "Ask your agent to leave {file} out and push the rest. If you are sure the file holds no passwords, keys or customer data, you can add it on GitHub yourself, on the branch {branch}." |
+| … base not confirmed | "Ask your agent to fetch the main branch and try again." |
+| … timeout | "Try again in a few minutes." |
+
+**Older texts that change with these:**
+
+- In the setting and on the "Allow pushes" card for a private repository, "Soleur does not check for this" becomes "Soleur can't reliably tell
+  whether one is connected."
+- 07B, "What Soleur refuses", gains: "In a public repository, or one Soleur can't identify as private, a push it could not finish checking."
+- Phase 8, "What still asks you", gains: "Every push, in a repository where an automatic step on GitHub (a workflow) can change or merge code by
+  itself." If Soleur already knows of one, before the button: "In {repo}, every push will still ask you, because the workflow {name} can change or
+  merge code by itself."
