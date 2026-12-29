@@ -676,6 +676,19 @@ test("egress adapter enforces C1/C3/C5, HTTPS/port/userinfo guards, passthrough 
   });
   assert.equal(resGraphql.status, 403);
   assert.equal(seen.length, 1);
+  // The deciding service need not name a class, so the address refuses too, in any spelling.
+  for (const target of ["/graphql", "/graphql?x=1", "/%67raphQL/", "//graphql", "/%zz"]) {
+    const res = await handleInterceptedFetch({
+      request: new Request(`https://api.github.com${target}`, { method: "POST", body: payload }),
+      session: { sessionId: "sess-a", tenantId: "tenant-a" },
+      injectHosts: TEST_INJECT_HOSTS,
+      decide: async () => ({ outcome: "inject" }),
+      resolveCredential: async (s) => creds.get(s.sessionId),
+      upstreamFetch,
+    });
+    assert.equal(res.status, 403, target);
+    assert.equal(seen.length, 1, target);
+  }
 
   // Two-tenant isolation: session B never receives session A's credential.
   const reqB = new Request("https://api.github.com/repos/acme/widgets", { method: "GET" });

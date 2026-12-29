@@ -7,8 +7,8 @@
  * - `id` of an own issue or pull request becomes its `url`, under the same response name.
  * - `node(id:)` becomes `resource(url:)`. gh got the address in place of the id, so it sends that back.
  * - `isRequired(pullRequestId:)` becomes `isRequired(pullRequestNumber:)`, with the number of the `node` it is under.
- * - Three fields are left out: `autoMergeRequest.authorEmail`, and `totalCount` of `subIssues` and `subIssuesSummary`, in which
- *   GitHub counts private items.
+ * - Three fields are left out: `autoMergeRequest.authorEmail`, `subIssues.totalCount` and the whole of `subIssuesSummary`. GitHub
+ *   counts private items in the last two.
  * - Fragments are written where they are used. Unused variables and `operationName` are dropped.
  *
  * Pure and synchronous. A refusal is one subreason: no text of the query, a name, an address or a parser error leaves this module.
@@ -16,7 +16,7 @@
 import { Kind, OperationTypeNode, parse, print } from "graphql/language";
 import type { ArgumentNode, ConstValueNode, FieldNode, FragmentDefinitionNode, NameNode, OperationDefinitionNode, SelectionNode, SelectionSetNode, TypeNode, ValueNode } from "graphql/language";
 
-import { GITHUB_HOST } from "./egress-policy";
+import { GITHUB_HOST, OWNER_NAME, REPO_NAME } from "./egress-policy";
 import { GRAPHQL_KINDS, PLAIN_ARGUMENTS, ROOT_KIND, SCHEMA_TYPES, SEARCH_TYPE, type GraphqlKind } from "./graphql-fields";
 import { isPlainObject, onAllowlist } from "./request-checks";
 import type { GraphqlSubreason } from "./vend-audit-keys";
@@ -25,13 +25,13 @@ export type GraphqlRead = { ok: true; body: Uint8Array } | { ok: false; subreaso
 
 export const GRAPHQL_MAX_BODY_BYTES = 16 * 1024;
 export const GRAPHQL_MAX_TOKENS = 1000;
-/** Selection sets inside each other, those of fragments included. */
+/** Selection sets inside each other, those of fragments included; and lists and objects inside each other in a variable. */
 export const GRAPHQL_MAX_DEPTH = 24;
-/** Fields and fragments, each counted every time a fragment writes it. */
+/** Fields and fragments, each counted every time a fragment writes it. Today the output limit is reached first. */
 export const GRAPHQL_MAX_SELECTIONS = 2000;
-/** The new query as JSON text. */
+/** The new body. Its selections are counted before they are written, the rest of it afterwards. */
 export const GRAPHQL_MAX_OUTPUT_BYTES = 64 * 1024;
-const MAX_PAGE = 100;
+export const GRAPHQL_MAX_PAGE = 100;
 
 class Refused extends Error {
   constructor(readonly subreason: GraphqlSubreason) {
@@ -42,11 +42,20 @@ const refuse = (subreason: GraphqlSubreason): never => {
   throw new Refused(subreason);
 };
 
-/** ASCII only, and checked before any change of case: U+212A lower-cases to "k" (CTO ruling 2). */
-const OWNER = "[A-Za-z0-9][A-Za-z0-9-]{0,38}";
-const REPO = "(?!\\.{1,2}(?:/|$))[A-Za-z0-9._-]{1,100}";
-const REPOSITORY = new RegExp(`^${OWNER}/${REPO}$`);
-const ITEM_PATH = new RegExp(`^(${OWNER}/${REPO})/(issues|pull)/([1-9][0-9]{0,9})$`);
+/** Runs a step that fails only on the client's text: no UTF-8, no JSON, no GraphQL, or nested too deep to read. */
+function clientText<T>(step: () => T): T {
+  try {
+    return step();
+  } catch {
+    return refuse("graphql-form");
+  }
+}
+/** Whether lists and objects are more than `levels` deep in a value. */
+const deeperThan = (levels: number, value: unknown): boolean => typeof value === "object" && value !== null && (levels === 0 || Object.values(value).some((inner) => deeperThan(levels - 1, inner)));
+
+/** Checked before any change of case: U+212A lower-cases to "k" (CTO ruling 2). */
+const REPOSITORY = new RegExp(`^${OWNER_NAME}/${REPO_NAME}$`);
+const ITEM_PATH = new RegExp(`^(${OWNER_NAME}/${REPO_NAME})/(issues|pull)/([1-9][0-9]{0,9})$`);
 const SITE = `https://${GITHUB_HOST}/`;
 
 const nameNode = (value: string): NameNode => ({ kind: Kind.NAME, value });
@@ -74,7 +83,10 @@ class Walk {
     private readonly defaults: ReadonlyMap<string, ConstValueNode | undefined>,
   ) {}
 
-  /** Counts text before it is written. A character of a string takes at most 7 bytes, as `\u0001` does inside JSON. */
+  /**
+   * Counts text before it is written. The fixed numbers stand for the indents, brackets and quotes that `print` and JSON put around
+   * a name. A character of a string takes at most 7 bytes, as `\u0001` does inside JSON.
+   */
   charge(bytes: number): void {
     this.size += bytes;
     if (this.size > GRAPHQL_MAX_OUTPUT_BYTES) refuse("graphql-form");
@@ -115,6 +127,8 @@ class Walk {
     if (entry === undefined) return refuse(kind.linked ? "graphql-repository" : "graphql-field");
     const sent = new Map<string, ValueNode>();
     for (const argument of node.arguments ?? []) {
+      // Here, so that those of a field that is left out count as well.
+      this.charge(4 * depth + argument.name.value.length + 8);
       if (sent.has(argument.name.value)) refuse("graphql-form");
       sent.set(argument.name.value, argument.value);
     }
@@ -138,7 +152,7 @@ class Walk {
 
     switch (entry.rule) {
       case undefined:
-        return write(name, this.plainArguments(sent, depth));
+        return write(name, this.plainArguments(sent));
       case "repository": {
         const owner = this.resolve(sent.get("owner"));
         const repo = this.resolve(sent.get("name"));
@@ -181,14 +195,13 @@ class Walk {
     }
   }
 
-  private plainArguments(sent: ReadonlyMap<string, ValueNode>, depth: number): ArgumentNode[] {
+  private plainArguments(sent: ReadonlyMap<string, ValueNode>): ArgumentNode[] {
     return [...sent].map(([name, value]) => {
       if (!PLAIN_ARGUMENTS.has(name)) return refuse("graphql-field");
       if (name === "first" || name === "last") {
         const count = this.resolve(value);
-        if (typeof count !== "number" || !Number.isInteger(count) || count < 1 || count > MAX_PAGE) refuse("graphql-form");
+        if (typeof count !== "number" || !Number.isInteger(count) || count < 1 || count > GRAPHQL_MAX_PAGE) refuse("graphql-form");
       }
-      this.charge(4 * depth + name.length + 8);
       return argumentNode(name, this.copy(value));
     });
   }
@@ -208,22 +221,14 @@ class Walk {
   }
 
   /** A new node with the same value. Only here does a variable count as used. */
-  private copy(node: ValueNode): ValueNode {
+  copy(node: ValueNode): ValueNode {
+    this.charge(8);
     switch (node.kind) {
       case Kind.VARIABLE:
         if (!this.defaults.has(node.name.value)) refuse("graphql-form");
         this.used.add(node.name.value);
-        this.charge(node.name.value.length + 4);
+        this.charge(node.name.value.length);
         return { kind: Kind.VARIABLE, name: nameNode(node.name.value) };
-      default:
-        return this.copyConst(node, (inner) => this.copy(inner));
-    }
-  }
-
-  /** `each` writes what is inside a list or an object. */
-  copyConst<T extends ValueNode>(node: Exclude<ValueNode, { kind: Kind.VARIABLE }>, each: (inner: ValueNode) => T): ValueNode {
-    this.charge(8);
-    switch (node.kind) {
       case Kind.STRING:
         this.charge(7 * node.value.length);
         return stringNode(node.value);
@@ -237,13 +242,13 @@ class Walk {
       case Kind.NULL:
         return { kind: Kind.NULL };
       case Kind.LIST:
-        return { kind: Kind.LIST, values: node.values.map(each) };
+        return { kind: Kind.LIST, values: node.values.map((inner) => this.copy(inner)) };
       case Kind.OBJECT:
         return {
           kind: Kind.OBJECT,
           fields: node.fields.map((field) => {
             this.charge(field.name.value.length + 4);
-            return { kind: Kind.OBJECT_FIELD, name: nameNode(field.name.value), value: each(field.value) };
+            return { kind: Kind.OBJECT_FIELD, name: nameNode(field.name.value), value: this.copy(field.value) };
           }),
         };
     }
@@ -280,7 +285,7 @@ function copyType(node: TypeNode): TypeNode {
 function readEnvelope(bytes: Uint8Array): { query: string; variables: Record<string, unknown>; operationName: string | null } {
   if (bytes.length > GRAPHQL_MAX_BODY_BYTES) return refuse("graphql-form");
   // A byte-order mark is kept, and is then no JSON.
-  const envelope: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes));
+  const envelope: unknown = clientText(() => JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes)));
   if (!isPlainObject(envelope) || !Object.keys(envelope).every((key) => ["query", "variables", "operationName"].includes(key))) return refuse("graphql-form");
   const { query, variables = null, operationName = null } = envelope;
   if (typeof query !== "string" || (variables !== null && !isPlainObject(variables)) || (operationName !== null && typeof operationName !== "string")) return refuse("graphql-form");
@@ -289,7 +294,7 @@ function readEnvelope(bytes: Uint8Array): { query: string; variables: Record<str
 
 function rewrite(bytes: Uint8Array, repositories: readonly string[]): Uint8Array {
   const { query, variables, operationName } = readEnvelope(bytes);
-  const document = parse(query, { noLocation: true, maxTokens: GRAPHQL_MAX_TOKENS });
+  const document = clientText(() => parse(query, { noLocation: true, maxTokens: GRAPHQL_MAX_TOKENS }));
   const fragments = new Map<string, FragmentDefinitionNode>();
   const operations: OperationDefinitionNode[] = [];
   for (const definition of document.definitions) {
@@ -311,7 +316,6 @@ function rewrite(bytes: Uint8Array, repositories: readonly string[]): Uint8Array
   const selectionSet = walk.selectionSet(operation.selectionSet, root, 1, null);
   if (walk.projects) return refuse("graphql-projects");
 
-  const constant = (node: ConstValueNode): ConstValueNode => walk.copyConst(node, (inner) => constant(inner as ConstValueNode)) as ConstValueNode;
   const newQuery = print({
     kind: Kind.OPERATION_DEFINITION,
     operation: OperationTypeNode.QUERY,
@@ -322,12 +326,15 @@ function rewrite(bytes: Uint8Array, repositories: readonly string[]): Uint8Array
         kind: Kind.VARIABLE_DEFINITION,
         variable: { kind: Kind.VARIABLE, name: nameNode(d.variable.name.value) },
         type: copyType(d.type),
-        ...(d.defaultValue ? { defaultValue: constant(d.defaultValue) } : {}),
+        // safe: the parser refuses a variable inside a default.
+        ...(d.defaultValue ? { defaultValue: walk.copy(d.defaultValue) as ConstValueNode } : {}),
       })),
     selectionSet,
   });
   const values = Object.fromEntries(Object.entries(variables).filter(([name]) => walk.used.has(name)));
-  return new TextEncoder().encode(JSON.stringify({ query: newQuery, ...(Object.keys(values).length > 0 ? { variables: values } : {}) }));
+  if (Object.values(values).some((value) => deeperThan(GRAPHQL_MAX_DEPTH, value))) return refuse("graphql-form");
+  const body = new TextEncoder().encode(JSON.stringify({ query: newQuery, ...(Object.keys(values).length > 0 ? { variables: values } : {}) }));
+  return body.length > GRAPHQL_MAX_OUTPUT_BYTES ? refuse("graphql-form") : body;
 }
 
 /**
@@ -335,12 +342,13 @@ function rewrite(bytes: Uint8Array, repositories: readonly string[]): Uint8Array
  *
  * @param bytes - the whole body as the client sent it
  * @param repositories - the session's repositories, as `owner/repo`
+ * @throws a fault of this module: the interceptor refuses it as `internal`, which alerts. It never means a bad query.
  */
 export function rewriteGraphqlRead(bytes: Uint8Array, repositories: readonly string[]): GraphqlRead {
   try {
     return { ok: true, body: rewrite(bytes, repositories) };
   } catch (error) {
-    // Everything else that throws here is the client's text: no UTF-8, no JSON, no GraphQL, or nested too deep to read.
-    return { ok: false, subreason: error instanceof Refused ? error.subreason : "graphql-form" };
+    if (error instanceof Refused) return { ok: false, subreason: error.subreason };
+    throw error;
   }
 }

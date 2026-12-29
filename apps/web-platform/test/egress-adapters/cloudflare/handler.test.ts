@@ -177,6 +177,17 @@ describe("Cloudflare outbound HTTPS adapter", () => {
     });
   });
 
+  it.each(["/graphql", "/graphql?x=1", "/%67raphQL/", "//graphql"])("the client's own body never goes to %s (#14892)", async (target) => {
+    const faults: string[] = [];
+    const decision = await handleCloudflareOutboundRequest(
+      { decide: async (): Promise<BrokerVerdict> => ({ outcome: "inject", class: "rest", approvalId: null, stripHeaders: [] }) },
+      { request: new Request(`https://api.github.com${target}`, { method: "POST", body: '{"query":"{ viewer { login } }"}' }), sni: "api.github.com" },
+      (op) => faults.push(op),
+    );
+    expect(decision.action).toBe("reject");
+    expect(faults).toEqual(["unsafe-inject"]);
+  });
+
   it("fails closed with unsafe-inject on non-HTTPS, userinfo URLs, or incomplete over-cap bodies", async () => {
     const injectInterceptor = {
       async decide(): Promise<BrokerVerdict> {

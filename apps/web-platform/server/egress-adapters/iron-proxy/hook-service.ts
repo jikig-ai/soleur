@@ -16,7 +16,7 @@
  *   GraphQL request whose body is not, byte for byte, the one its verdict had (#14892): the credential stage has no rule for
  *   what such a body asks for.
  */
-import { API_HOST, GRAPHQL_TARGET, normalizeHost, type Interceptor } from "@/server/credential-broker/intercept";
+import { API_HOST, GRAPHQL_TARGET, mayBeGraphql, normalizeHost, type Interceptor } from "@/server/credential-broker/intercept";
 
 import { admitsConnect, isConnectRequest } from "./connect";
 import { carriesHeaders, handleTransformRequest, internalRejection, rejectWithFault, type HookFaultSink } from "./handler";
@@ -45,10 +45,10 @@ type RequestLeg = "admitted-connect" | "request";
 
 /** Whether a forwarded request has the body its verdict gave it: a GraphQL read exactly that one, any other request none. */
 function carriesVerdictBody(forwarded: HttpRequest | null | undefined, graphqlBody: Uint8Array | null): boolean {
-  const host = normalizeHost(forwarded?.host ?? "");
-  const graphql = host.kind === "inject" && host.host === API_HOST && forwarded?.url === GRAPHQL_TARGET;
-  if (!graphql || graphqlBody === null) return !graphql && graphqlBody === null;
-  return graphqlBody.length > 0 && Buffer.from(graphqlBody).equals(forwarded?.body ?? new Uint8Array(0));
+  const bound = normalizeHost(forwarded?.host ?? "");
+  const host = bound.kind === "inject" ? bound.host : "";
+  if (graphqlBody === null) return !mayBeGraphql(host, forwarded?.url ?? "");
+  return host === API_HOST && forwarded?.url === GRAPHQL_TARGET && graphqlBody.length > 0 && Buffer.from(graphqlBody).equals(forwarded.body ?? new Uint8Array(0));
 }
 
 /**

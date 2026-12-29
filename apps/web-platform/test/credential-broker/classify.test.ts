@@ -782,7 +782,7 @@ describe("classifyRequest: reads (rows 1, 24, 37, 43)", () => {
     const atCap = uploadPost([["Content-Encoding", "gzip"]], new Uint8Array(gzipSync(over.subarray(0, VEND_BODY_CAP_BYTES))));
     expect(atCap).toMatchObject({ outcome: "inject", class: "read", repository: "acme/widgets" });
     // The decoded bytes, compared as bytes (a deep compare of 3 MiB is too slow).
-    const decoded = atCap.outcome === "inject" ? atCap.decoded : undefined;
+    const decoded = atCap.outcome === "inject" && atCap.class === "read" ? atCap.decoded : undefined;
     expect(decoded !== undefined && Buffer.from(decoded).equals(over.subarray(0, VEND_BODY_CAP_BYTES))).toBe(true);
   });
 

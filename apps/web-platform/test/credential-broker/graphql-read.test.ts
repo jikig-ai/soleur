@@ -7,8 +7,8 @@ import { parse, print } from "graphql/language";
 import type { FragmentDefinitionNode, SelectionSetNode } from "graphql/language";
 import { describe, expect, it } from "vitest";
 
-import { GRAPHQL_KINDS, PLAIN_ARGUMENTS, ROOT_KIND } from "@/server/credential-broker/graphql-fields";
-import { GRAPHQL_MAX_TOKENS, rewriteGraphqlRead } from "@/server/credential-broker/graphql-read";
+import { GRAPHQL_KINDS, PLAIN_ARGUMENTS, ROOT_KIND, SCHEMA_TYPES } from "@/server/credential-broker/graphql-fields";
+import { GRAPHQL_MAX_OUTPUT_BYTES, GRAPHQL_MAX_TOKENS, rewriteGraphqlRead } from "@/server/credential-broker/graphql-read";
 
 interface Captured {
   query: string;
@@ -150,6 +150,10 @@ describe("addresses in place of ids", () => {
   it("the response name is the alias, or `node`", () => {
     expect(passed(node(PULL))).toBe(`{ node: resource(url: "${PULL}") { ... on PullRequest { number } } }`);
     expect(passed({ query: `{ x: node(id: "${PULL}") { ... on PullRequest { number } } }` })).toBe(`{ x: resource(url: "${PULL}") { ... on PullRequest { number } } }`);
+  });
+
+  it("an issue's address stays one", () => {
+    expect(passed({ query: `{ node(id: "${ISSUE}") { ... on Issue { number } } }` })).toBe(`{ node: resource(url: "${ISSUE}") { ... on Issue { number } } }`);
   });
 
   it("the client's spelling of the names is kept", () => {
@@ -345,12 +349,24 @@ describe("the form of a request", () => {
     expect(send({ query })).toBe("graphql-write");
   });
 
+  it("the arguments of a list go on as they came", () => {
+    const inner = "issues(first: 30, orderBy: {field: CREATED_AT, direction: DESC}, filterBy: {assignee: $a, states: OPEN}) { totalCount }";
+    expect(send({ query: `query($a: String) ${own(inner)}`, variables: { a: "x" } })).toEqual({ query: flat(`query ($a: String) ${ownOut(inner)}`), variables: { a: "x" } });
+  });
+
   it("an unused variable is dropped with its value; a used one keeps its type and its default", () => {
     const query = `query($a: Int! = 7, $b: String, $list: [PullRequestState!]! = [OPEN, MERGED]) ${own("pullRequest(number: $a) { number } pullRequests(states: $list, first: 1) { nodes { number } }")}`;
     expect(send({ query, variables: { b: "x", c: "y" } })).toEqual({
       query: `query ($a: Int! = 7, $list: [PullRequestState!]! = [OPEN, MERGED]) ${ownOut("pullRequest(number: $a) { number } pullRequests(states: $list, first: 1) { nodes { number } }")}`,
     });
     expect(send({ query, variables: { a: 3, b: "x" } })).toMatchObject({ variables: { a: 3 } });
+  });
+});
+
+describe("a fault of ours", () => {
+  it("is not the client's: it leaves as it is, and the interceptor refuses it as `internal`", () => {
+    const query = own("pullRequest(number: 1) { number }");
+    expect(() => rewriteGraphqlRead(bytes({ query }), [undefined as unknown as string])).toThrow(TypeError);
   });
 });
 
@@ -367,25 +383,41 @@ describe("limits", () => {
   });
 
   it("more than 1,000 tokens are refused", () => {
-    expect(send({ query: own(`pullRequest(number: 1) { ${"number ".repeat(900)} }`) })).toBeTypeOf("object");
-    expect(send({ query: own(`pullRequest(number: 1) { ${"number ".repeat(1000)} }`) })).toBe("graphql-form");
+    // 21 tokens around the fields.
+    expect(send({ query: own(`pullRequest(number: 1) { ${"number ".repeat(979)} }`) })).toBeTypeOf("object");
+    expect(send({ query: own(`pullRequest(number: 1) { ${"number ".repeat(980)} }`) })).toBe("graphql-form");
   });
 
   it("more than 24 levels are refused", () => {
     const deep = (levels: number) => own(`pullRequest(number: 1) { ${"... { ".repeat(levels)} number ${"} ".repeat(levels)} }`);
-    expect(send({ query: deep(20) })).toBeTypeOf("object");
-    expect(send({ query: deep(25) })).toBe("graphql-form");
+    // Three levels are the query, the repository and the pull request.
+    expect(send({ query: deep(21) })).toBeTypeOf("object");
+    expect(send({ query: deep(22) })).toBe("graphql-form");
+  });
+
+  it("more than 24 lists inside each other in a used variable are refused; one that is not used is not read", () => {
+    const nested = (query: string, levels: number) => `{"query":${JSON.stringify(query)},"variables":{"n":${"[".repeat(levels)}${"]".repeat(levels)}}}`;
+    const used = `query($n: Int!) ${own("pullRequest(number: $n) { number }")}`;
+    expect(send(nested(used, 24))).toBeTypeOf("object");
+    for (const levels of [25, 7000]) expect(send(nested(used, levels)), String(levels)).toBe("graphql-form");
+    expect(send(nested(good, 7000))).toBeTypeOf("object");
   });
 
   // Each fragment uses the next one twice, so a short text stands for a very long one.
   const bomb = (levels: number, leaf: string) =>
     `${own("pullRequest(number: 1) { ...f0 }")} ${Array.from({ length: levels }, (_, i) => `fragment f${i} on PullRequest { ...f${i + 1} ...f${i + 1} }`).join(" ")} fragment f${levels} on PullRequest { ${leaf} }`;
 
-  it("a fragment bomb is refused by what it would write, at once", () => {
+  // Written out, the second one has a million fields: the test ends only because the walk stops early.
+  it("a fragment bomb is refused by what it would write", () => {
     expect(send({ query: bomb(4, "number") })).toBeTypeOf("object");
-    const started = performance.now();
     expect(send({ query: bomb(20, "number") })).toBe("graphql-form");
-    expect(performance.now() - started).toBeLessThan(500);
+  });
+
+  it("arguments of a field that is left out count too", () => {
+    const args = Array.from({ length: 200 }, (_, i) => `a${i}: 1`).join(" ");
+    const times = (n: number) => `${own("issue(number: 1) { ...many }")} fragment many on Issue { ${"...one ".repeat(n)} } fragment one on Issue { subIssuesSummary(${args}) { total } title }`;
+    expect(send({ query: times(1) })).toBeTypeOf("object");
+    expect(send({ query: times(200) })).toBe("graphql-form");
   });
 
   // Guard 1, row 14. Under 2,000 selections, so only the size can refuse it.
@@ -395,13 +427,27 @@ describe("limits", () => {
     expect(send({ query: bomb(7, `${alias}: number`) })).toBe("graphql-form");
   });
 
-  it("the size that is counted is never less than the size that is written", () => {
-    // Text that grows twice: once in the query, once more in the JSON around it.
-    const value = JSON.stringify("\u0001\"\\".repeat(700));
-    const query = `${own("...r")} fragment r on Repository { ${Array.from({ length: 12 }, (_, i) => `p${i}: pullRequests(headRefName: ${value}, first: 1) { nodes { number } }`).join(" ")} }`;
-    const read = rewriteGraphqlRead(bytes({ query: query.slice(0, 16_000) === query ? query : "{" }), OWN);
-    if (read.ok) expect(read.body.length).toBeLessThanOrEqual(64 * 1024 + 16 * 1024);
-    else expect(read.subreason).toBe("graphql-form");
+  // A short fragment is used 1 to 400 times. What is counted too low would let a body over the limit through.
+  const OTHER = `${"o".repeat(39)}/${"r".repeat(100)}`;
+  const [owner, name] = OTHER.split("/");
+  it.each([
+    ["text that grows twice, in the query and in the JSON around it", `repository(owner: "example-owner", name: "example-repo") { pullRequests(headRefName: ${JSON.stringify("\u0001".repeat(300))}, first: 1) { totalCount } }`],
+    ["a repository's names", `repository(owner: "${owner}", name: "${name}") { id }`],
+    ["the address of an item", `node(id: "https://github.com/${OTHER}/pull/1") { ... on PullRequest { number } }`],
+  ])("the size that is counted is never less than the size that is written: %s", (_what, costly) => {
+    const sizes = Array.from({ length: 400 }, (_, i) => rewriteGraphqlRead(bytes({ query: `{ ${"...f ".repeat(i + 1)} } fragment f on Query { ${costly} }` }), [...OWN, OTHER])).map((read) => (read.ok ? read.body.length : read.subreason));
+    const written = sizes.filter((size) => typeof size === "number");
+    expect(Math.max(...written)).toBeGreaterThan(20_000);
+    expect(Math.max(...written)).toBeLessThanOrEqual(GRAPHQL_MAX_OUTPUT_BYTES);
+    expect(sizes.at(-1)).toBe("graphql-form");
+  });
+
+  // JSON writes 1e20 with 21 digits, so the variables alone can outgrow the limit.
+  it("the variables count too", () => {
+    const query = `query($o: IssueOrder) ${own("issues(first: 1, orderBy: $o) { totalCount }")}`;
+    const numbers = (count: number) => `{"query":${JSON.stringify(query)},"variables":{"o":[${Array(count).fill("1e20").join()}]}}`;
+    expect(send(numbers(2800))).toBeTypeOf("object");
+    expect(send(numbers(3100))).toBe("graphql-form");
   });
 
   it.each(["first", "last"])("`%s` is a whole number from 1 to 100, wherever it comes from", (name) => {
@@ -420,6 +466,16 @@ const jsonFields = Object.entries(FIXTURE.jsonFields).flatMap(([command, fields]
 const asksForCards = (request: Captured) => /\bprojectItems\b/.test(request.query);
 
 describe("every query the pinned gh sends for the commands of the prompt", () => {
+  it("the fixture has every form of every command", () => {
+    expect(commands.map(([name]) => name).join(" ")).toBe(
+      "issue-list issue-list-all issue-list-assignee issue-list-author issue-list-many issue-list-repo-flag issue-view-comments issue-view-many " +
+        "issue-view-number issue-view-repo-flag issue-view-url pr-checkout-branch pr-checkout-number pr-checkout-repo-flag pr-checkout-url pr-checks-branch " +
+        "pr-checks-current-branch pr-checks-many pr-checks-number pr-checks-repo-flag pr-checks-url pr-create pr-create-repo-flag pr-diff-branch pr-diff-number " +
+        "pr-diff-repo-flag pr-diff-url pr-list pr-list-all pr-list-base pr-list-head pr-list-many pr-list-repo-flag pr-view-branch pr-view-comments " +
+        "pr-view-current-branch pr-view-many pr-view-number pr-view-repo-flag pr-view-url repo-clone-name repo-clone-url repo-view repo-view-name repo-view-url",
+    );
+  });
+
   it.each(commands)("%s", (_name, { requests }) => {
     expect(requests.length).toBeGreaterThan(0);
     for (const request of requests) {
@@ -469,6 +525,7 @@ describe("`--json`", () => {
   });
 
   it.each(jsonFields)("$command --json $field", ({ command, field, requests }) => {
+    expect(requests.length).toBeGreaterThan(0);
     const refusals = requests.map((request) => send(request)).filter((read) => typeof read === "string");
     expect([...new Set(refusals)]).toEqual([REFUSED_JSON[command]?.[field]].filter(Boolean));
   });
@@ -550,6 +607,17 @@ describe("linked items", () => {
     expect(send({ query: `query ${own("issue(number: 1) { parent { ...f } }")} ${fragment}` })).toBe("graphql-repository");
   });
 
+  it("another type of item in place of a linked one is refused as one", () => {
+    expect(send({ query: own("issue(number: 1) { parent { ... on PullRequest { number } } }") })).toBe("graphql-repository");
+  });
+
+  // CLO part 3, point d.
+  it("the owner of the repository a pull request comes from gives id, login and name", () => {
+    const head = (inner: string) => own(`pullRequest(number: 1) { headRepositoryOwner { ${inner} } }`);
+    expect(passed({ query: head("id login ... on User { name }") })).toBe(ownOut("pullRequest(number: 1) { headRepositoryOwner { id login ... on User { name } } }"));
+    for (const inner of ["... on User { databaseId }", "... on User { id }", "name", "url", "... on Organization { name }"]) expect(send({ query: head(inner) }), inner).toBe("graphql-repository");
+  });
+
   it("a repository that an own one points to gives no more than gh asks for", () => {
     for (const field of ["description", "issues(first: 1) { nodes { title } }", "pullRequest(number: 1) { title }", "owner { login }", "parent { id }"]) {
       expect(send({ query: own(`pullRequest(number: 1) { headRepository { ${field} } }`) }), field).toBe("graphql-repository");
@@ -598,6 +666,15 @@ describe("the table itself", () => {
     const open = reached.filter((to) => to !== undefined && !GRAPHQL_KINDS.get(to)?.linked);
     expect([...new Set(open)]).toEqual(["Ref"]);
     expect([...(GRAPHQL_KINDS.get("Ref")?.fields.keys() ?? [])]).toEqual(["name"]);
+  });
+
+  it("only these lead to all that is given of a person", () => {
+    const links = [...GRAPHQL_KINDS].flatMap(([name, { fields, conditions }]) => [...[...fields].map(([field, { to }]) => [field, to]), ...[...conditions].map(([type, to]) => [`... on ${type}`, to])].filter(([, to]) => to === "User" && name !== "User").map(([by]) => `${name}.${by}`));
+    expect(links.sort()).toEqual(["Actor.... on User", "RequestedReviewer.... on User", "UserConnection.nodes"]);
+  });
+
+  it("`__type` answers about three types", () => {
+    expect([...SCHEMA_TYPES]).toEqual(["PullRequest", "StatusCheckRollupContextConnection", "WorkflowRun"]);
   });
 
   // Guard 1, row 15.

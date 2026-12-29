@@ -5,7 +5,8 @@
  * them uses.
  *
  * - An own kind is reached only from an own repository or from the address of an own issue or pull request.
- * - A `linked` kind is an item or a repository that an own item points to, also when it is an own one. Nothing leads on from it.
+ * - A `linked` kind is what an own item points to: an item, a repository or its owner, also when it is an own one. It leads only to
+ *   other linked kinds, and to the name of a branch.
  * - No kind has an `email` field.
  */
 
@@ -135,7 +136,7 @@ export const GRAPHQL_KINDS: ReadonlyMap<string, GraphqlKind> = new Map([
       mergedBy: "Actor",
       autoMergeRequest: "AutoMergeRequest",
       headRepository: "Repository:head",
-      headRepositoryOwner: "RepositoryOwner",
+      headRepositoryOwner: "RepositoryOwner:head",
     },
     rules: { id: { rule: "address" }, projectItems: { rule: "projects" } },
   }),
@@ -147,6 +148,9 @@ export const GRAPHQL_KINDS: ReadonlyMap<string, GraphqlKind> = new Map([
   kind("IssueConnection:subIssues", { linked: true, to: { nodes: "Issue:linked" }, rules: { totalCount: { rule: "drop" } } }),
   kind("Repository:linked", { linked: true, plain: "nameWithOwner" }),
   kind("Repository:head", { linked: true, plain: "id name nameWithOwner" }),
+  // The CLO allowed these three fields and no other: nobody measured what GitHub gives here for a hidden repository.
+  kind("RepositoryOwner:head", { linked: true, plain: "id login", on: { User: "User:head" } }),
+  kind("User:head", { linked: true, plain: "name" }),
   // `gh repo clone` of a fork asks for the settings of its parent.
   kind("Repository:parent", {
     linked: true,
@@ -157,7 +161,7 @@ export const GRAPHQL_KINDS: ReadonlyMap<string, GraphqlKind> = new Map([
 
   // ── people ──
   kind("Actor", { plain: "login", on: { User: "User" } }),
-  kind("RepositoryOwner", { plain: "id login", on: { User: "User" } }),
+  kind("RepositoryOwner", { plain: "id login" }),
   kind("User", { plain: "id databaseId login name" }),
   kind("UserConnection", { plain: "totalCount", to: { nodes: "User" } }),
   kind("ReviewRequestConnection", { to: { nodes: "ReviewRequest" } }),
@@ -192,7 +196,7 @@ export const GRAPHQL_KINDS: ReadonlyMap<string, GraphqlKind> = new Map([
   }),
   kind("PullRequestChangedFileConnection", { to: { nodes: "PullRequestChangedFile" } }),
   kind("PullRequestChangedFile", { plain: "path additions deletions changeType" }),
-  // `authorEmail` is a person's address, and gh never prints it.
+  // `authorEmail` is a person's address, so it is left out.
   kind("AutoMergeRequest", { plain: "commitBody commitHeadline mergeMethod enabledAt", to: { enabledBy: "Actor" }, rules: { authorEmail: { rule: "drop" } } }),
   kind("Commit:oid", { plain: "oid" }),
 

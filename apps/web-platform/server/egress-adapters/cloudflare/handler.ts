@@ -16,6 +16,7 @@ import {
   API_HOST,
   GRAPHQL_TARGET,
   internalReply,
+  mayBeGraphql,
   normalizeHeaderName,
   VEND_BODY_CAP_BYTES,
   type BrokerReply,
@@ -135,7 +136,7 @@ export async function handleCloudflareOutboundRequest(
           return { action: "reject", outcome: "deny", response: cloudflareReplyToResponse(internalReply(rawFieldsOf(input))) };
         }
         const graphql = verdict.class === "graphql";
-        if (graphql !== (input.request.url === GRAPHQL_URL) || (graphql && verdict.body.byteLength === 0)) {
+        if (graphql ? input.request.url !== GRAPHQL_URL || verdict.body.byteLength === 0 : mayBeGraphql(req.host, req.requestTarget)) {
           reportFault(fault, "unsafe-inject");
           return { action: "reject", outcome: "deny", response: cloudflareReplyToResponse(internalReply(rawFieldsOf(input))) };
         }

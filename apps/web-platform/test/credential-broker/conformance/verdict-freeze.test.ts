@@ -79,7 +79,7 @@ const NEW_ROWS: readonly string[] = [
   ...["51a", "51b", "51c", "51d", "51e", "51f", "52a", "52b", "52c"],
   ...["53a", "53b", "53c", "53d", "53e", "53f", "53g", "53h", "53i", "53j", "53k"],
   ...["23d", "54a", "54b", "54c", "54d", "54e", "54f"],
-  ...["56a", "56b", "56c", "56d", "56e", "56f", "56g"],
+  ...["56a", "56b", "56c", "56d", "56e", "56f", "56g", "56h"],
 ];
 
 const tuple = (o: ConformanceRow["expected"][number]): FrozenVerdict => [

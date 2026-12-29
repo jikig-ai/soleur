@@ -1,4 +1,4 @@
-/** Checks that `classify.ts` and `graphql-read.ts` share. A leaf: `classify.ts` imports `graphql-read.ts`, so neither can hold them. */
+/** Checks that `classify.ts` and `graphql-read.ts` share. `classify.ts` cannot hold them: it imports `graphql-read.ts`. */
 
 export const isPlainObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 

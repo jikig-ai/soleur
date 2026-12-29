@@ -9,6 +9,7 @@ import {
   VEND_RPC_CODES,
   safeVendFields,
   vendRefusalFingerprint,
+  VEND_GRAPHQL_SUBREASONS,
 } from "@/server/credential-broker/vend-audit-keys";
 import { stripComments } from "./approval/source-scan";
 import {
@@ -123,9 +124,8 @@ const NOT_ALERTED: { reason: string; subreason?: string }[] = [
   { reason: "consume-failed", subreason: "already_consumed" },
   { reason: "body-too-large", subreason: "body-over-card-cap" },
   { reason: "invalid-action", subreason: "body-not-showable" },
-  // #14892: gh asks for project cards by itself in `gh pr view` and `gh issue view`, so this refusal is ordinary.
-  { reason: "graphql-refused", subreason: "graphql-projects" },
-  { reason: "graphql-refused", subreason: "graphql-field" },
+  // #14892: what a client may ask for by mistake, or gh by itself: it asks for project cards in `gh pr view` and `gh issue view`.
+  ...VEND_GRAPHQL_SUBREASONS.map((subreason) => ({ reason: "graphql-refused", subreason })),
 ];
 
 describe("credential-vend-refused: the emitter", () => {

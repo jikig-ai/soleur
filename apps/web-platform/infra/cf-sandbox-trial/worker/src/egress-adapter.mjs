@@ -160,6 +160,15 @@ function normalizeHeaderName(name) {
   return String(name).trim().toLowerCase().replaceAll("_", "-");
 }
 
+/** Whether a path starts at GraphQL, in any spelling. One that cannot be decoded counts as one. */
+function isGraphqlPath(pathname) {
+  try {
+    return decodeURIComponent(pathname.split("/").find((segment) => segment !== "") ?? "").toLowerCase() === "graphql";
+  } catch {
+    return true;
+  }
+}
+
 function renderDenyReply(verdict) {
   const fallback = new Response(JSON.stringify({ reason: verdict.reason ?? verdict.outcome }), {
     status: 403,
@@ -251,8 +260,9 @@ export async function handleInterceptedFetch({
   }
 
   // verdict.outcome === "inject"
-  // The core writes the body of a GraphQL read (#14892). This trial only sends the client's, so it refuses that class.
-  if (verdict.class === "graphql") return jsonError(403, "unsupported_class");
+  // The core writes the body of a GraphQL read (#14892). This trial only sends the client's, so it refuses that class, and
+  // GraphQL's address too: the deciding service need not name a class.
+  if (verdict.class === "graphql" || (host === "api.github.com" && isGraphqlPath(url.pathname))) return jsonError(403, "unsupported_class");
   const allowedHosts = Array.isArray(injectHosts)
     ? injectHosts.filter((h) => typeof h === "string" && h.trim() !== "").map((h) => h.trim().toLowerCase())
     : [];

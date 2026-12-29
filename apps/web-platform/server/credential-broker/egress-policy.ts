@@ -174,9 +174,11 @@ export function parseRequestTarget(raw: string): RequestTarget | null {
 // Repository resolution (CLO L-j)
 // ---------------------------------------------------------------------------------------------------------------------------
 
-/** The shapes of `vendRepository` in canonical.ts: a GitHub owner, and a repository name that is never `.` or `..`. */
-const OWNER = /^[a-z0-9](?:[a-z0-9-]{0,38})$/;
-const REPO = /^(?!\.{1,2}$)[a-z0-9._-]{1,100}$/;
+/** The shapes of `vendRepository` in canonical.ts, in either case: a GitHub owner, and a repository name that is never `.` or `..`. ASCII only. */
+export const OWNER_NAME = "[A-Za-z0-9][A-Za-z0-9-]{0,38}";
+export const REPO_NAME = "(?!\\.{1,2}(?:/|$))[A-Za-z0-9._-]{1,100}";
+const OWNER = new RegExp(`^${OWNER_NAME}$`);
+const REPO = new RegExp(`^${REPO_NAME}$`);
 
 /** Where `{owner}/{repo}` sits in each host's paths: after `/repos` on the API hosts, first on the git and archive hosts. */
 const REPO_PREFIX: Readonly<Record<GithubInjectHost, readonly string[]>> = Object.freeze({
@@ -326,11 +328,23 @@ export function repositoryCaseTarget(host: GithubInjectHost, requestTarget: stri
   return repositoryCasePath(host, target.segments) + requestTarget.slice(target.path.length);
 }
 
+const isGraphqlPath = (target: RequestTarget): boolean => decodePercent(target.segments[0] ?? "").toLowerCase() === "graphql";
+
+/**
+ * Whether a request can reach GraphQL, whatever the core said of it: the adapters ask before they send a client's own body with the
+ * credential (#14892). On the API host an address that cannot be read counts as one.
+ */
+export function mayBeGraphql(host: string, requestTarget: string): boolean {
+  if (host !== API_HOST) return false;
+  const target = parseRequestTarget(requestTarget);
+  return target === null || isGraphqlPath(target);
+}
+
 /** A repository id as GitHub writes it: at most 16 digits, so every id the session can hold (a safe integer) fits. */
 const REPOSITORY_ID = /^[1-9][0-9]{0,15}$/;
 
 export function matchPolicy(host: GithubInjectHost, method: string, target: RequestTarget): PolicyMatch {
-  if (host === API_HOST && decodePercent(target.segments[0] ?? "").toLowerCase() === "graphql") return { route: "graphql" };
+  if (host === API_HOST && isGraphqlPath(target)) return { route: "graphql" };
   const [collection, id, ...idTail] = target.segments;
   if (host === API_HOST && collection === "repositories" && id !== undefined && REPOSITORY_ID.test(id)) {
     return { route: "repository-id", id, crossRepository: isCrossRepositoryCompare(idTail) };

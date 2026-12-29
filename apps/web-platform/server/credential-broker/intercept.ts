@@ -66,7 +66,7 @@ import {
   structuralRefusal,
   type Classification,
 } from "./classify";
-import { API_HOST, GITHUB_HOST, GRAPHQL_TARGET, hexValue, matchPolicy, normalizeHost, parseRequestTarget, repositoryCaseTarget, UPLOADS_HOST } from "./egress-policy";
+import { API_HOST, GITHUB_HOST, GRAPHQL_TARGET, hexValue, matchPolicy, mayBeGraphql, normalizeHost, parseRequestTarget, repositoryCaseTarget, UPLOADS_HOST } from "./egress-policy";
 import { cacheWholePush, indexPackCommits, packFastForward, walkBudget, type PackCommitIndex, type ServerFastForward } from "./fast-forward";
 import { receivePackReply, uploadPackReply, type PushReplyShape } from "./git-reply";
 import type { GithubInjectHost } from "./inject-hosts";
@@ -111,7 +111,7 @@ export type {
 export { normalizeHeaderName } from "./classify";
 export { normalizeHost } from "./egress-policy";
 // #14892: what an adapter needs to tell a GraphQL read, the one request whose body the core writes.
-export { API_HOST, GITHUB_HOST, GRAPHQL_TARGET, repositoryCaseTarget };
+export { API_HOST, GITHUB_HOST, GRAPHQL_TARGET, mayBeGraphql, repositoryCaseTarget };
 export { isGithubInjectHost } from "./inject-hosts";
 export { VEND_BODY_CAP_BYTES } from "./vend-limits";
 // PR-3b2 (#11637, CTO G13): the hook's channel deps rethrow a dispatcher-side list failure as this error, with its code, so the

@@ -1347,6 +1347,9 @@ const ROWS: ConformanceRow[] = [
   row("56g", "the stand-in behind GraphQL escapes, seen only in the core's query", [], one(graphql(`{ repository(owner: "acme", name: "widgets") { pullRequests(first: 1, headRefName: "${escaped(STAND_IN)}") { nodes { number } } } }`)), [
     deny("invalid-action", "placeholder-position", { rpc: GATE }),
   ]),
+  row("56h", "identity headers beside a GraphQL read", [], one({ ...graphql(ownPull("number")), headers: [...graphql(ownPull("number")).headers, ["Cookie", "a=b"], ["X-GitHub-OTP", "1"], ["Idempotency-Key", "k"]] }), [
+    { ...graphqlRead(OWN_PULL_SENT), stripped: ["cookie", "idempotency-key", "x-github-otp"] },
+  ]),
 ];
 
 export const CASES: readonly ConformanceRow[] = Object.freeze(ROWS);
