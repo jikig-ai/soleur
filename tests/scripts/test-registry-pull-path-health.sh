@@ -52,6 +52,8 @@ pass() { passes=$((passes + 1)); printf '  ok   %s\n' "$1"; }
 fail() {
   fails=$((fails + 1))
   printf '  FAIL %s\n' "$1"; printf '       rc=%s\n' "${2:-?}"; printf '       out=%s\n' "${3:-}"
+  # The mutation battery reads only this suite's exit code, and one FAIL already decides it: stop there.
+  if [[ "${REGISTRY_SUITE_STOP_ON_FIRST_FAIL:-}" == 1 ]]; then exit 1; fi
 }
 
 WP="jikig-ai/soleur-web-platform"

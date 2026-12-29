@@ -29,7 +29,7 @@ trap 'rm -rf "$TMP"' EXIT INT TERM HUP
 PASS=0
 FAIL=0
 # Anti-vacuity floor. Raise deliberately when adding fixtures.
-MIN_ASSERTIONS="${ERREXIT_LINT_MIN_ASSERTIONS:-38}"
+MIN_ASSERTIONS="${ERREXIT_LINT_MIN_ASSERTIONS:-40}"
 
 pass() { echo "  PASS: $1"; PASS=$((PASS + 1)); }
 fail() {
@@ -632,6 +632,30 @@ if [[ "$live_rc" == "0" ]]; then
   pass "H4 the live tree has zero findings"
 else
   fail "H4 the live tree has zero findings" "rc=0" "rc=$live_rc; $(printf '%s' "$live" | tr '\n' ' ')"
+fi
+
+# --- the YAML loader --------------------------------------------------------
+
+# L1 -- a TAB after a key. libyaml reads it, so the body behind it must be judged like any other; PyYAML's own
+# loader refuses the file (rc 2). Either way the defect in it never passes.
+r="$(mkfix tabkey)"
+printf 'name: fx\non:\tpush\njobs:\n  j:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          do_thing --now\n          rc=$?\n' > "$r/.github/workflows/fx.yml"
+run_lint "$r"
+if python3 -c 'import yaml; yaml.CSafeLoader' 2>/dev/null; then l1_want=1; else l1_want=2; fi
+if [[ "$LINT_RC" == "$l1_want" ]] && { [[ "$l1_want" == 2 ]] || grep -qE ':8:' "$TMP/out.txt"; }; then
+  pass "L1 a workflow with a TAB after a key is judged (libyaml) or refused (no libyaml), never clean"
+else
+  fail "L1 a workflow with a TAB after a key is judged or refused" "rc=$l1_want" "rc=$LINT_RC; $(tr '\n' ' ' < "$TMP/out.txt")"
+fi
+
+# L2 -- nesting too deep to walk is a parse error (2), not findings (1) and not a traceback.
+r="$(mkfix deep)"
+python3 -c 'print("jobs: " + "[" * 5000 + "]" * 5000)' > "$r/.github/workflows/fx.yml"
+run_lint "$r"
+if [[ "$LINT_RC" == 2 ]] && grep -q 'could not parse as YAML' "$TMP/out.txt" && ! grep -q Traceback "$TMP/out.txt"; then
+  pass "L2 a workflow nested too deep to walk is refused with rc 2"
+else
+  fail "L2 a workflow nested too deep to walk is refused with rc 2" "rc=2" "rc=$LINT_RC; $(head -c 300 "$TMP/out.txt" | tr '\n' ' ')"
 fi
 
 # --- verdict ----------------------------------------------------------------

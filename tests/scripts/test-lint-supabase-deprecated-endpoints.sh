@@ -108,7 +108,7 @@ run_guard() {
     bash "$script" "$@" >"$OUT" 2>&1
   RC=$?
 }
-out_has() { [[ "$(grep -cE -- "$1" "$OUT" || true)" -gt 0 ]]; }
+out_has() { grep -qE -- "$1" "$OUT"; }
 out_count() { grep -cE -- "$1" "$OUT" || true; }
 
 write_hw() { printf '%s  # fixture baseline\n' "$2" > "$1" || setup_die "write_hw $1 failed"; }
@@ -131,9 +131,12 @@ _ADV='advisors/security'
 _LOGS='analytics/endpoints/logs.all'
 _EVIL='${SUPABASE_API_HOST:-https://evil.example.com}'
 _SOFT='${SUPABASE_API_HOST:-https://api.supabase.com}'
-fixture() {
-  sed -e "s#@HOST@#${_HOST}#g" -e "s#@SEG@#${_SEG}#g" -e "s#@ADV@#${_ADV}#g" \
-      -e "s#@LOGS@#${_LOGS}#g" -e "s#@EVIL@#${_EVIL}#g" -e "s#@SOFT@#${_SOFT}#g"
+fixture() {   # expands in the shell: no process per fixture file
+  local b
+  IFS= read -r -d '' b || true
+  b="${b//@HOST@/$_HOST}"; b="${b//@SEG@/$_SEG}"; b="${b//@ADV@/$_ADV}"
+  b="${b//@LOGS@/$_LOGS}"; b="${b//@EVIL@/$_EVIL}"; b="${b//@SOFT@/$_SOFT}"
+  printf '%s' "$b"
 }
 
 echo "=== lint-supabase-deprecated-endpoints.sh ==="
