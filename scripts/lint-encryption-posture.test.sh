@@ -635,6 +635,87 @@ else
   pass "TS-15 companion: workspaces_luks row must not independently FAIL"
 fi
 
+# TS-15b (Doppler-free disposable LUKS rehearsal): random_password explicitly wired into
+# templatefile(..., luks_passphrase = random_password.<name>.result) passes; an unrelated
+# random_password without that templatefile binding still fails closed.
+REPO_TS15B="$TMPDIR_TEST/ts15b"
+write_file "$REPO_TS15B/infra/rehearsal/rehearsal.tf" <<'EOF'
+resource "random_password" "web1_rehearsal_luks" {
+  length  = 48
+  special = false
+}
+resource "hcloud_volume" "web1_rehearsal_luks" {
+  name   = "soleur-web1-luks-rehearsal-1-luks"
+  format = null
+}
+locals {
+  ud = templatefile("${path.module}/cloud-init-seed.sh", {
+    luks_passphrase = random_password.web1_rehearsal_luks.result
+  })
+}
+resource "hcloud_volume_attachment" "web1_rehearsal_luks" {
+  volume_id = hcloud_volume.web1_rehearsal_luks.id
+  server_id = hcloud_server.rehearsal[0].id
+}
+EOF
+write_file "$REPO_TS15B/apps/web-platform/infra/workspaces-cutover.sh" <<'EOF'
+#!/usr/bin/env bash
+cryptsetup luksFormat --type luks2 --cipher aes-xts-plain64 --key-size 512 --key-file - "$DEV"
+cryptsetup luksOpen --key-file - "$DEV" workspaces
+MAPPER=/dev/mapper/workspaces
+MOUNT=/mnt/data
+EOF
+LEDGER_TS15B="$TMPDIR_TEST/ts15b-ledger.json"
+write_file "$LEDGER_TS15B" <<'EOF'
+{
+  "schema_version": 1,
+  "store_classes": { "hcloud_volume": { "kind": "guest-luks-volume", "mechanisms": ["luks"] } },
+  "non_store_types": ["hcloud_volume_attachment", "random_password"],
+  "non_iac_stores": [],
+  "stores": [
+    {
+      "store": "hcloud_volume.web1_rehearsal_luks",
+      "kind": "guest-luks-volume",
+      "device_binding": {
+        "volume": "hcloud_volume.web1_rehearsal_luks",
+        "attachment": "hcloud_volume_attachment.web1_rehearsal_luks",
+        "mapper": "workspaces"
+      },
+      "at_rest": {
+        "mechanism": "luks",
+        "evidence": "infra/rehearsal/rehearsal.tf",
+        "defends_against": "seized rehearsal volume",
+        "does_not_defend": "live unlocked rehearsal host",
+        "disclosed_as": "not-publicly-claimed",
+        "live_verification": "unavailable:rehearsal not yet run"
+      }
+    }
+  ],
+  "connections": []
+}
+EOF
+run_case_reports "TS-15b Doppler-free rehearsal random_password+templatefile luks_passphrase binding -> PASS" 0 \
+  "encryption-posture:" \
+  --repo-sweep --repo-root "$REPO_TS15B" --ledger "$LEDGER_TS15B" --today "$TODAY"
+
+REPO_TS15C="$TMPDIR_TEST/ts15c"
+cp -R "$REPO_TS15B" "$REPO_TS15C"
+write_file "$REPO_TS15C/infra/rehearsal/rehearsal.tf" <<'EOF'
+resource "random_password" "unrelated_secret" {
+  length = 32
+}
+resource "hcloud_volume" "web1_rehearsal_luks" {
+  name = "soleur-web1-luks-rehearsal-1-luks"
+}
+resource "hcloud_volume_attachment" "web1_rehearsal_luks" {
+  volume_id = hcloud_volume.web1_rehearsal_luks.id
+  server_id = hcloud_server.rehearsal[0].id
+}
+EOF
+run_case_reports "TS-15c unrelated random_password without doppler_secret or luks_passphrase templatefile -> FAIL" 1 \
+  "citation belongs to a different volume" \
+  --repo-sweep --repo-root "$REPO_TS15C" --ledger "$LEDGER_TS15B" --today "$TODAY"
+
 # ---------------------------------------------------------------------------
 # TS-16: plaintext-exception with expires_on in the PAST -> FAIL expired
 # ---------------------------------------------------------------------------
@@ -4692,7 +4773,7 @@ fi
 # ---------------------------------------------------------------------------
 # Minimum-cardinality guard (an empty/short run must not GREEN).
 # ---------------------------------------------------------------------------
-MIN_CASES=468  # measured TOTAL at the round-3 head (TD-10; was 394 before CA-44..48 and the MB-L25 arms); raise with every added case (slack is attack budget)
+MIN_CASES=470  # measured TOTAL after TS-15b/TS-15c Doppler-free rehearsal binding cases (was 468); raise with every added case (slack is attack budget)
 echo
 echo "PASS=$PASS FAIL=$FAIL TOTAL=$TOTAL"
 if [[ "$TOTAL" -lt "$MIN_CASES" ]]; then

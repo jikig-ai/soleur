@@ -63,10 +63,31 @@ verdict() { printf 'NPM_OIDC_VERDICT=%s\n' "$1"; }
 annotate() { printf '::error title=npm trusted publisher::%s\n' "$1"; }
 RUNBOOK_NOTE="Runbook: $RUNBOOK"
 
+JOB_NAME="jobs.publish"
+if (( $# > 1 )); then
+  verdict registry-error
+  say detail "too many arguments; closed allowlist is @soleur/opencode or @soleur/dsh"
+  annotate "Unsupported arguments passed to npm-oidc-diagnose.sh. $RUNBOOK_NOTE"
+  exit 0
+fi
+case "${1:-}" in
+  ""|"@soleur/opencode") ;;
+  "@soleur/dsh")
+    PACKAGE="@soleur/dsh"
+    JOB_NAME="jobs.publish-dsh"
+    ;;
+  *)
+    verdict registry-error
+    say detail "unsupported package argument; closed allowlist is @soleur/opencode or @soleur/dsh"
+    annotate "Unsupported package argument passed to npm-oidc-diagnose.sh. $RUNBOOK_NOTE"
+    exit 0
+    ;;
+esac
+
 if [[ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" || -z "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ]]; then
   verdict id-token-missing
   say detail "ACTIONS_ID_TOKEN_REQUEST_URL/TOKEN not set: the job lacks id-token: write"
-  annotate "The job has no OIDC id-token; check jobs.publish.permissions id-token: write."
+  annotate "The job has no OIDC id-token; check ${JOB_NAME}.permissions id-token: write."
   exit 0
 fi
 

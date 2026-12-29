@@ -140,6 +140,40 @@ Inputs (Stage 1 preview / Stage 2 verify):
   reason: "Ref #14081 replacement gate verification (<phase>/<gate_mode>)"
 ```
 
+### 3.5 Gate G1 Layer 2 — `.github/workflows/web1-luks-rehearsal.yml` (`infra/web1-luks-rehearsal/`)
+
+- **Scope & Isolation:** Standalone disposable Hetzner LUKS2 rehearsal Terraform root at `infra/web1-luks-rehearsal/` (disjoint R2 state key `web1-luks-rehearsal/terraform.tfstate`, `.pr-plan-skip`, lockfile-pinned `hetznercloud/hcloud` `1.63.0` matching production verbatim). Zero `apps/web-platform/infra/**` or `apply-web-platform-infra.yml` edits, zero production private network (`10.0.1.0/24`), zero `doppler_config` under `soleur/prd`, zero SSH, and zero references to `hcloud_volume.workspaces_luks`.
+- **Financial & Wall-Clock Guardrails:** Enforces the CFO-approved (`2026-12-27`) `EUR 10.00` NTE VAT-inclusive cap and `72h` hard ceiling (`cpx22` or `cpx32` in `hel1` only) in Terraform `validation`/`check`/`lifecycle.precondition` blocks and workflow input validation. Merging the harness authorizes `$0.00` spend and zero live dispatches.
+- **Modes (AP-024):**
+  - `mode=preview`: zero `environment:`, zero `secrets.*`; grades inputs, NTE ceiling, `main.test.sh`, `terraform fmt -check`, `terraform validate`, and `terraform test` (`VERDICT=PASS|HOLD`).
+  - `mode=rehearse`: reviewer-gated `environment: web-platform-infra-apply`, `refs/heads/main`, `run_attempt == 1`, `confirm == "REHEARSE-WEB1-LUKS"`, fail-closed `scripts/web1-luks-rehearsal-plan-shape.sh` on all three saved JSON plans (`seed`, `detach`, `adopt`), off-box Better Stack ClickHouse verification of all five Layer 2 invariants (no automount, `crypto_LUKS` preserved, byte-identical LUKS2 UUID & header SHA-256, `<300s` attach, primary-mapper sentinel readback), redacted artifact upload, and `if: always()` `teardown` + read-only Hetzner zero-orphan readback.
+  - `mode=teardown_only`: recovery destroy + read-only Hetzner zero-orphan readback.
+- **Supplemental Research Boundary & Pre-F Parity:** Different-ID disposable evidence is supplemental provider research ONLY (nonreusable for exact-tuple production AC2) and must be paired with the offline pre-F read-only volume metadata parity grader (`tests/scripts/lib/web1-luks-rehearsal-gate.sh` `web1_luks_rehearsal_grade_pref_volume_parity`).
+- **Dispatch shape (HOLD — requires separate verbatim per-command operator authorization):**
+
+```text
+Workflow: .github/workflows/web1-luks-rehearsal.yml
+Inputs (Stage 1 preview — credential-free offline grade):
+  mode: preview
+  server_type: cpx22 | cpx32
+  max_hours: "4"
+  reason: "Ref #14081 Gate G1 Layer 2 disposable LUKS rehearsal preview"
+
+Inputs (Stage 2 rehearse — CFO EUR 10.00 NTE / 72h cap; verbatim operator go required):
+  mode: rehearse
+  confirm: REHEARSE-WEB1-LUKS
+  server_type: cpx22 | cpx32
+  max_hours: "4"
+  reason: "Ref #14081 Gate G1 Layer 2 disposable LUKS rehearsal"
+
+Inputs (Recovery teardown_only):
+  mode: teardown_only
+  confirm: REHEARSE-WEB1-LUKS
+  server_type: cpx22
+  max_hours: "4"
+  reason: "Ref #14081 Gate G1 Layer 2 disposable LUKS rehearsal teardown"
+```
+
 ---
 
 ## 4. Remaining Blocking Gates Before Any Live Cloud or Production Mutation
@@ -148,7 +182,7 @@ Every item below remains **OPEN / HOLD** and MUST be resolved before requesting 
 
 | # | Blocking Gate | Owner | Current Status | Discharge Requirement |
 |---|---|---|---|---|
-| G1 | **AC2 two-layer provider proof** (`hcloud_volume_attachment.workspaces_luks` `automount=false` wire + live server-side proof) | Engineering (CTO) + Operator (G5) | **PARTIAL — LAYER 1 VERIFIED / LAYER 2 HOLD** | Per CTO Ruling 2026-12-27 Item 2, AC2 requires two mandatory non-production-mutating layers: **(1) Layer 1 COMPLETE:** deterministic lockfile-pinned `hetznercloud/hcloud` `v1.63.0` loopback `HCLOUD_ENDPOINT` wire-capture proof (`scripts/web1-ac2-hcloud-wire-proof.py`, pure-Python unit/mutation suite `tests/scripts/test-web1-ac2-wire-proof.sh`, and Terraform-equipped live capture suite `tests/scripts/live-web1-ac2-wire-proof.sh` in `infra-validation.yml`) confirming `automount=false` emits `{"server":<id>}` with `"automount"` omitted, negative mutant `automount=true` emits `{"server":<id>,"automount":true}`, and attachment destroy emits `POST /actions/detach` with zero volume deletes; **(2) Layer 2 HOLD (under G5):** CFO-approved (`EUR 10.00` NTE / 72h cap) disposable Hetzner LUKS rehearsal on a fresh volume (never touching `hcloud_volume.workspaces_luks`) proving live Hetzner server-side no-automount/no-format/header-preservation/`<300s` attach/primary-mapper boot, paired with pre-F read-only volume metadata parity check |
+| G1 | **AC2 two-layer provider proof** (`hcloud_volume_attachment.workspaces_luks` `automount=false` wire + live server-side proof) | Engineering (CTO) + Operator (G5) | **PARTIAL — LAYER 1 VERIFIED / LAYER 2 HARNESS LANDED (EXECUTION HOLD)** | Per CTO Ruling 2026-12-27 Item 2 and 2026-12-28 Items 1–2, AC2 requires two mandatory non-production-mutating layers: **(1) Layer 1 COMPLETE:** deterministic lockfile-pinned `hetznercloud/hcloud` `v1.63.0` loopback `HCLOUD_ENDPOINT` wire-capture proof (`scripts/web1-ac2-hcloud-wire-proof.py`, pure-Python unit/mutation suite `tests/scripts/test-web1-ac2-wire-proof.sh`, and Terraform-equipped live capture suite `tests/scripts/live-web1-ac2-wire-proof.sh` in `infra-validation.yml`) confirming `automount=false` emits `{"server":<id>}` with `"automount"` omitted, negative mutant `automount=true` emits `{"server":<id>,"automount":true}`, and attachment destroy emits `POST /actions/detach` with zero volume deletes; **(2) Layer 2 HARNESS LANDED / EXECUTION HOLD (under G5):** non-mutating disposable Hetzner LUKS rehearsal Terraform root (`infra/web1-luks-rehearsal/`), manual-only AP-024 workflow (`.github/workflows/web1-luks-rehearsal.yml`), fail-closed plan-shape guard (`scripts/web1-luks-rehearsal-plan-shape.sh`), and pre-F read-only volume metadata parity verifier (`tests/scripts/lib/web1-luks-rehearsal-gate.sh`) landed at `$0.00` spend; live `mode=rehearse` dispatch under the CFO-approved (`EUR 10.00` NTE / 72h cap) remains strictly HOLD pending separate verbatim per-command operator authorization and Gate G6 same-day CLO review |
 | G2 | **Tested GDPR Art. 32 personal-data restore** | Operations / Founder | **HOLD** | Mandatory tested restore evidence before live replacement (zero risk-acceptance waiver per 2026-12-22 operator ruling) |
 | G3 | **`soleur-web-platform` `fetch_rc=93` investigation** | Engineering (CTO) | **DISCHARGED (2026-12-27)** | Root-caused via read-only ClickHouse + Doppler checks as a `2026-12-25` transient `systemd-resolved` restart latch on a verified-healthy `:9443` terminator using the valid shared `webhook-tls-web-read` token; CTO Ruling Item 1 discharged G3 (fresh `web-1` boot clears `/run/soleur-webhook-tls/fetch.rc`) and deferred `_doppler_get` retry + `After=systemd-resolved.service` hardening to `#14797` so `apply-web-platform-infra.yml` does not fire during HOLD |
 | G4 | **Replacement gate verification workflow & live actuation** (`web1-host-replace.yml` + Q4/R live actuation) | Engineering (CTO) | **READ-ONLY VERIFICATION LANDED / LIVE ACTUATION HOLD** | Per CTO Ruling 2026-12-27 Item 3, PR-1 (`#14798`) landed AC2 Layer 1 wire proof + G3 discharge, and PR-2 landed manual-only AP-024 `.github/workflows/web1-host-replace.yml` (`preview` + read-only `verify`, zero `secrets.*`, read-only verification only) and remaining replacement-lifecycle manifest allowlists (`APEX_UPDATE`, `DEPLOY_FAILBACK`, `FINAL_RELEASE`, `UNPAUSE`; `LISTENER_HANDOFF` remains fail-closed). Live Tier-B actuation + live `HCLOUD_TOKEN` stock preflight remain HOLD until G1 Layer 2, G2, G5, and G6 are discharged |
