@@ -616,7 +616,7 @@ export async function exportSqlTable(
     results.push({ table: "agent_engine_events", spec: DSAR_TABLE_ALLOWLIST.agent_engine_events, rows });
   }
 
-  // -- agent_engine_attempts (migration 165, joined through owned run) --
+  // -- agent_engine_attempts (migration 215, joined through owned run) --
   {
     const { data, error, status, statusText } = await service
       .from("agent_engine_attempts")
@@ -628,7 +628,7 @@ export async function exportSqlTable(
     results.push({ table: "agent_engine_attempts", spec: DSAR_TABLE_ALLOWLIST.agent_engine_attempts, rows });
   }
 
-  // -- agent_engine_recovery_checkpoints (migration 165, joined via run) --
+  // -- agent_engine_recovery_checkpoints (migration 215, joined via run) --
   {
     const { data, error, status, statusText } = await service
       .from("agent_engine_recovery_checkpoints")
@@ -643,7 +643,7 @@ export async function exportSqlTable(
     results.push({ table: "agent_engine_recovery_checkpoints", spec: DSAR_TABLE_ALLOWLIST.agent_engine_recovery_checkpoints, rows });
   }
 
-  // -- Codex history-transfer acknowledgments (migration 171) ----------
+  // -- Codex history-transfer acknowledgments (migration 221) ----------
   {
     const { data, error, status, statusText } = await service
       .from("codex_history_transfer_acknowledgments")

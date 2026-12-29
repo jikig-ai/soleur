@@ -2,6 +2,14 @@
 -- The proof ID also identifies the durable receipt for retries by that
 -- subject, workspace and session. Email intake has no admission RPC here.
 
+DO $$
+BEGIN
+  IF to_regclass('public.dsar_export_jobs') IS NULL
+     OR to_regclass('public.workspaces') IS NULL THEN
+    RAISE EXCEPTION 'DSAR notice admission requires public.dsar_export_jobs and public.workspaces';
+  END IF;
+END $$;
+
 ALTER TABLE public.dsar_export_jobs
   ADD COLUMN notice_snapshot_required boolean NOT NULL DEFAULT false,
   -- Download reissue can change owner_session_id. A digest retains the

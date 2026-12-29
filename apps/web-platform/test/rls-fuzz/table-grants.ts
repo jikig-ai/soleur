@@ -196,9 +196,9 @@ export function exposed(
  * sentinel to carry a reason; this map requires the same, keyed by relname.
  */
 const INTERNAL: Record<string, string> = {
-  codex_history_transfer_notice_issuances: "migration 175: private one-use notice ledger; direct access revoked for all API roles, with access through scoped SECURITY DEFINER functions",
-  dsar_export_proofs: "migration 191: private step-up proofs issued and redeemed through service-only RPCs",
-  dsar_notice_snapshots: "migration 191: private receipt-time projection read by job and active claim through a service-only RPC",
+  codex_history_transfer_notice_issuances: "migration 225: private one-use notice ledger; direct access revoked for all API roles, with access through scoped SECURITY DEFINER functions",
+  dsar_export_proofs: "migration 227: private step-up proofs issued and redeemed through service-only RPCs",
+  dsar_notice_snapshots: "migration 227: private receipt-time projection read by job and active claim through a service-only RPC",
   // Migration 182 (#8211): the git-data erasure ledger and its counter. RLS on with no policy; every api role is
   // revoked and the tables are reached only through service_role-only SECURITY DEFINER RPCs (the `soleur:no-data-api:`
   // sentinels in the migration carry the same reasons).
@@ -275,13 +275,13 @@ const OVERRIDES: Record<string, RegistryEntry> = {
       created_at: ["SELECT"], updated_at: ["SELECT"], terminal_at: ["SELECT"],
       accepted_at: ["SELECT"],
     } },
-    provenance: "192_codex_dsar_column_grants.sql: DSAR worker reads status/timestamps only; attempt_key stays behind the service RPC boundary",
+    provenance: "228_codex_dsar_column_grants.sql: DSAR worker reads status/timestamps only; attempt_key stays behind the service RPC boundary",
   }),
   agent_engine_recovery_checkpoints: exposed({}, {
     columns: { service_role: { run_id: ["SELECT"], updated_at: ["SELECT"] } },
-    provenance: "192_codex_dsar_column_grants.sql: DSAR worker reads checkpoint metadata only; native checkpoint payload stays behind the service RPC boundary",
+    provenance: "228_codex_dsar_column_grants.sql: DSAR worker reads checkpoint metadata only; native checkpoint payload stays behind the service RPC boundary",
   }),
-  "codex_history_transfer_acknowledgments": exposed({ service_role: ["SELECT"] }, { provenance: "migration 171: service_role SELECT only; direct writes remain revoked and use scoped SECURITY DEFINER functions" }),
+  "codex_history_transfer_acknowledgments": exposed({ service_role: ["SELECT"] }, { provenance: "migration 221: service_role SELECT only; direct writes remain revoked and use scoped SECURITY DEFINER functions" }),
   // Migration 180 (#4672): durable approval requests. Owner SELECT through RLS is the one api surface (the approvals
   // landing page reads the row as the signed-in Owner); every write is a SECURITY DEFINER approval RPC and
   // service_role holds NO table privilege at all (it reaches the table only through the RPCs). Created after the 174 snapshot.
@@ -313,7 +313,7 @@ const OVERRIDES: Record<string, RegistryEntry> = {
   "api_keys": exposed({ authenticated: ["SELECT"], service_role: ["DELETE","INSERT","MAINTAIN","REFERENCES","SELECT","TRIGGER","TRUNCATE","UPDATE"] }, { provenance: "migration 178 (#11193): authenticated reads it via tenant/cookie clients (byok-lease, codex-credential-provider, agent-runner, /api/services); all writes are service-client" }),
   "audit_byok_use": exposed({ authenticated: ["SELECT"], service_role: ["DELETE","INSERT","MAINTAIN","REFERENCES","SELECT","TRIGGER","TRUNCATE","UPDATE"] }, { provenance: "migration 178 (#11193): authenticated reads it via cookie client (dashboard/audit, today-cost route); writes via SECURITY DEFINER RPCs need no base-table grant" }),
   "audit_github_token_use": exposed({ authenticated: ["SELECT"], service_role: ["DELETE","INSERT","MAINTAIN","REFERENCES","SELECT","TRIGGER","TRUNCATE","UPDATE"] }, { provenance: "migration 178 (#11193): authenticated reads it via cookie client (dashboard/audit/github); writes via record_github_token_use definer RPC" }),
-  "dsar_export_jobs": exposed({ authenticated: ["SELECT"], service_role: ["DELETE","MAINTAIN","REFERENCES","SELECT","TRIGGER","UPDATE"] }, { provenance: "migration 178 (#11193): authenticated reads its own jobs; migration 191 (#11170) requires the admission RPC for inserts; migration 194 (#11170) revokes TRUNCATE" }),
+  "dsar_export_jobs": exposed({ authenticated: ["SELECT"], service_role: ["DELETE","MAINTAIN","REFERENCES","SELECT","TRIGGER","UPDATE"] }, { provenance: "migration 178 (#11193): authenticated reads its own jobs; migration 227 (#11170) requires the admission RPC for inserts; migration 230 (#11170) revokes TRUNCATE" }),
   "flag_flip_audit": exposed({ service_role: ["DELETE","INSERT","MAINTAIN","REFERENCES","SELECT","TRIGGER","TRUNCATE","UPDATE"] }, { provenance: "migration 178 (#11193): no anon/authenticated call site exists; writes via audit_flag_flip definer RPC; service_role-only per the 175 convention" }),
   "users": exposed(
     { authenticated: ["SELECT"], service_role: ["DELETE","INSERT","MAINTAIN","REFERENCES","SELECT","TRIGGER","TRUNCATE","UPDATE"] },

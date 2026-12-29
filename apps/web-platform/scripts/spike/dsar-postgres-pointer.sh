@@ -19,7 +19,7 @@ CREATE ROLE anon;
 CREATE ROLE authenticated;
 CREATE ROLE service_role;
 SQL
-  cat ../../supabase/migrations/041_dsar_export_jobs.sql ../../supabase/migrations/190_dsar_export_claim_recovery.sql || exit 2
+  cat ../../supabase/migrations/041_dsar_export_jobs.sql ../../supabase/migrations/226_dsar_export_claim_recovery.sql || exit 2
   cat <<'SQL'
 ALTER TABLE public.dsar_export_jobs ADD COLUMN workspace_id uuid NOT NULL;
 GRANT INSERT ON public.dsar_export_jobs TO service_role;
@@ -33,7 +33,7 @@ CREATE TABLE public.codex_history_transfer_notice_issuances (
   workspace_member_created_at timestamptz, nonce_hash text, delivered_at timestamptz, issued_at timestamptz
 );
 SQL
-  cat ../../supabase/migrations/191_dsar_notice_admission.sql || exit 2
+  cat ../../supabase/migrations/227_dsar_notice_admission.sql || exit 2
   if [[ "${1:-candidate}" == candidate ]]; then cat dsar-postgres-pointer.sql || exit 2; fi
   cat dsar-postgres-pointer.test.sql || exit 2
 } | timeout --kill-after=5 55 docker run --pull=never --rm --network none --user postgres --interactive \

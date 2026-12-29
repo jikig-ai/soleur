@@ -112,7 +112,7 @@ class Lifecycle:
             CREATE ROLE anon;
             CREATE ROLE authenticated;
             CREATE ROLE service_role BYPASSRLS;
-        """ + (MIGRATIONS / "041_dsar_export_jobs.sql").read_text() + (MIGRATIONS / "190_dsar_export_claim_recovery.sql").read_text() + """
+        """ + (MIGRATIONS / "041_dsar_export_jobs.sql").read_text() + (MIGRATIONS / "226_dsar_export_claim_recovery.sql").read_text() + """
             ALTER TABLE public.dsar_export_jobs ADD COLUMN workspace_id uuid NOT NULL;
             GRANT INSERT ON public.dsar_export_jobs TO service_role;
             CREATE TABLE public.workspaces (id uuid PRIMARY KEY);
@@ -127,11 +127,11 @@ class Lifecycle:
               workspace_member_created_at timestamptz, nonce_hash text, delivered_at timestamptz, issued_at timestamptz
             );
         """ + (MIGRATIONS / "160_dsar_export_audit_pii_cascade_null_carveout.sql").read_text()
-            + (MIGRATIONS / "191_dsar_notice_admission.sql").read_text()
-            + (MIGRATIONS / "193_dsar_notice_snapshot_bigint.sql").read_text()
+            + (MIGRATIONS / "227_dsar_notice_admission.sql").read_text()
+            + (MIGRATIONS / "229_dsar_notice_snapshot_bigint.sql").read_text()
             + (HERE / "dsar-postgres-pointer.sql").read_text()
             + "GRANT SELECT, UPDATE, DELETE, TRUNCATE ON public.dsar_export_jobs TO service_role;"
-            + (MIGRATIONS / "194_dsar_legacy_rollout_fence.sql").read_text())
+            + (MIGRATIONS / "230_dsar_legacy_rollout_fence.sql").read_text())
         self.query(f"""
             INSERT INTO auth.users VALUES ({uid(SUBJECT)}), ({uid(OTHER)});
             INSERT INTO public.workspaces VALUES ({uid(WORKSPACE)}), ({uid(TEAM)});

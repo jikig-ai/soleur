@@ -22,9 +22,16 @@ refused and left for manual handling).
   `--single-transaction`, so a failed migration rolls back automatically and
   leaves no partial state.
 
-## Codex migration 167: retain the schema when reverting code
+## Retain the schema when reverting Codex code
 
-`167_codex_auth_mode_rebind.sql` is forward-only. Its historical paired down file
+Migration 214 separates OpenCode projection keys (`opencode_attempt_id`,
+text) from lifecycle references (`attempt_id`, UUID). Keep this migration
+and its ledger row even if the upgrade stops before 217. After 214, the
+historical down for 210 targets the lifecycle column and cannot restore
+the old projection schema. Never run it to reverse this change. Preserve
+both keys and use a reviewed forward correction.
+
+`217_codex_auth_mode_rebind.sql` is forward-only. Its historical paired down file
 is **unsupported**: it drops both `workspace_engine_settings.codex_auth_mode`
 (the owner's separate Codex mode choice) and `agent_engine_attempts.accepted_at`
 (the evidence that an admitted turn may finish after a mode switch). Reapplying
@@ -39,14 +46,13 @@ the retained schema and generation fencing. If no such build is verified,
 keep execution disabled and ship a forward correction. The production migrate
 job calls `scripts/run-migrations.sh`, which skips down files; the deployment
 rollback does not reverse database migrations. Shared-dev reconciliation refuses
-legacy names 145 and 165 and the current migration 167, including with
-`--allow-later-rows`; the read-only scanner classifies all three down-file names as
-forward-only.
+the legacy names 145, 165 and 167, the current migration 217 and the key
+separation in 214, even with `--allow-later-rows`.
 
 Before applying renamed migrations, the runner matches missing filenames
 to current files by slug.
-For example, the former 143 attempt migration now occupies 165 and both
-166 and 167 use the auth-mode rebind slug. If a legacy ledger row exists
+For example, the former 143 attempt migration now occupies 215 and both
+216 and 217 use the auth-mode rebind slug. If a legacy ledger row exists
 while its renamed counterpart is absent, the runner stops before applying any
 member of the renamed chain and reports the exact mapping. It does not treat the
 renamed file as already applied. Reconcile a ledger only after reviewed schema
@@ -54,18 +60,17 @@ inspection and explicit authorization. This guard is not evidence that a
 mapping or database write has occurred.
 
 The reconciliation restriction also protects the entire retained ledger,
-whether the auth-mode migration is recorded under legacy names 145 or 165 or
-the current name 167.
-Migration 138's down removes `workspace_engine_settings`, and migration 165's
-down removes `agent_engine_attempts`. Either would erase migration 167's fields
-without selecting 167 itself for discard. While any protected auth-mode rebind row
+including auth-mode migrations recorded under 145, 165, 167 or 217.
+Migration 138's down removes `workspace_engine_settings`, and migration 215's
+down removes `agent_engine_attempts`. Either would erase migration 217's fields
+without selecting 217 itself for discard. While any protected auth-mode rebind row
 remains applied, the writer
 therefore refuses **every eligible paired down**, regardless of ledger age,
 migration ownership, advisory classification or `--allow-later-rows`. This
 conservative restriction also blocks non-destructive and unrelated downs:
 the advisory scanner strips executable dollar-quoted bodies and cannot prove
 that a down preserves the protected fields. Unrelated ledger-only cleanup
-remains available because it executes no down body; 167's own ledger row always
+remains available because it executes no down body; 217's own ledger row always
 remains protected. Use forward corrections instead of paired-down shared-dev
 reconciliation while the protected schema remains. Direct ancestor downs are
 equally unsupported.
@@ -74,7 +79,7 @@ The read-only refusal classification is available without database credentials:
 
 ```bash
 bash apps/web-platform/scripts/dev-ledger-reconcile.sh --scan-down \
-  apps/web-platform/supabase/migrations/167_codex_auth_mode_rebind.down.sql
+  apps/web-platform/supabase/migrations/217_codex_auth_mode_rebind.down.sql
 ```
 
 Its output includes `codex-forward-only`. This is an enforced refusal in the
@@ -87,7 +92,7 @@ preserve tenant isolation, erasure, retention and admission semantics; this PR
 does not create a new backup store or claim snapshot restoration exists.
 
 First production apply is also guarded in the runner's migration transaction.
-Before executing migration 167, the runner acquires a bounded exclusive lock on
+Before executing migration 217, the runner acquires a bounded exclusive lock on
 `workspace_engine_settings` and refuses unsupported Codex `default_auth_mode`
 values before the unchanged body or its ledger insert runs. The lock stays held
 through the constrained backfill. A separate aggregate count, even zero, is
@@ -118,7 +123,7 @@ WHERE codex_auth_mode IS NULL
 -- Post-apply: expected 1; also compare content_sha with the release blob SHA.
 SELECT count(*) AS applied_rows
 FROM public._schema_migrations
-WHERE filename = '167_codex_auth_mode_rebind.sql';
+WHERE filename = '217_codex_auth_mode_rebind.sql';
 
 -- Post-apply: expected 1 admission-evidence column.
 SELECT count(*) AS admission_columns
@@ -131,7 +136,7 @@ WHERE table_schema = 'public' AND table_name = 'agent_engine_attempts'
 
 When a successfully applied migration must be reversed:
 
-This generic procedure does not authorize the unsupported Codex migration 167
+This generic procedure does not authorize the unsupported Codex migration 217
 downgrade described above.
 
 ### 1. Identify the migration to reverse

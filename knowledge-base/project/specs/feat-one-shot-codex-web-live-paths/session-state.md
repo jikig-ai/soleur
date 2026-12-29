@@ -5829,3 +5829,38 @@
 - Before resuming: renumber the migrations. Main now holds other files at 174
   and 175 and ends at 213, so 190 to 194 are behind it as well.
 - Hosted OpenAI login is still blocked by the legal audit of 2026-10-21.
+
+### Recovery resumed on 2026-12-30
+
+- The owner requested conflict resolution and a push to the existing PR
+  branch. Keep #9051 draft with auto-merge off. Use `[skip ci]` on the
+  pushed head while the shared database write restriction remains in
+  force. A normal PR synchronization can apply unmerged migrations to
+  shared dev. No companion PR or shared database change was authorized.
+- Merged main at `3a229af71b` through migration 213. Resolved five Git
+  conflicts. The chat and WebSocket suites passed 257 tests and the
+  preflight discovery suite passed 179 tests.
+- Reproduced both historical schema conflicts with synthetic data.
+  Migration 214 moves the text projection key to `opencode_attempt_id`.
+  The UUID lifecycle foreign key keeps `attempt_id`. The branch's
+  165–175 files move to 215–225 without changing their SQL. Proposals
+  190–194 move to 226–230. Proposal 227 adds prerequisite checks for
+  workspaces and export jobs. Source references in the DPA template
+  changed with the file names. No terms changed in this correction.
+- Both orders passed `bash apps/web-platform/scripts/spike/agent-engine-attempt-scope.sh`
+  in disposable network-isolated PostgreSQL with synthetic prerequisites
+  and a stub scheduler. This checks selected SQL through 230, historical
+  rows, replay, grants, cascade scope and loss of the projection index.
+  It does not establish parity with any hosted database.
+- The ledger suite passed 312 synthetic cases, the runner passed eight
+  Python cases and 107 focused Vitest checks passed. The access-control
+  checker passed 28 assertions and 46 mutation cases. Retaining historical
+  trigger targets lets the checker detect an unsupported quoted table drop
+  even after that table disappears from the final inventory.
+- Keep the legacy ledger refusal in place (#14440). Never infer a mapping
+  solely from a matching slug. Recheck main and obtain authorized ledger
+  evidence before shared apply or merge. Preserve both migration 214 and
+  the auth-mode records during rollback. The source qualification gaps
+  for provider bounds, contracting capacity and mailbox preservation
+  still prevent hosted qualification. Full CI, review, QA, preflight,
+  ship and postmerge remain outstanding.

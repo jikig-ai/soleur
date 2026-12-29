@@ -200,9 +200,9 @@ SHAPE_IV = {  # TOM 4 shape (iv): RLS enabled, ZERO policies, Customer Data
     "tenant_deploy_audit", "denied_jti", "mint_rate_window", "runtime_mint_intent",
     "agent_engine_attempts", "agent_engine_recovery_checkpoints",
     "pending_checkout_sessions",  # user-keyed checkout claim marker (migration 144)
-    "codex_history_transfer_acknowledgments",  # member-scoped ack ledger, RPC-only (migration 149)
-    "dsar_export_proofs", "dsar_notice_snapshots",  # RPC-only web proof and account projection (migration 191)
-    "codex_history_transfer_notice_issuances",  # member-linked issuance metadata, zero policies and RPC-only (migration 175)
+    "codex_history_transfer_acknowledgments",  # member-scoped ack ledger, RPC-only (migration 221)
+    "dsar_export_proofs", "dsar_notice_snapshots",  # RPC-only web proof and account projection (migration 227)
+    "codex_history_transfer_notice_issuances",  # member-linked issuance metadata, zero policies and RPC-only (migration 225)
     "workspace_egress_audit_rollup",  # per-workspace egress audit rollup, dark until PR2 (migration 162, ADR-288)
     "git_data_erasure_pending",  # workspace-id-keyed pending git-data erasure ledger (migration 182, #8211)
     "legal_reauth_event",  # single-use email-code challenge keyed on a user uuid and web session id (migration 184, #12011)
@@ -542,11 +542,15 @@ worm_trig_op = re.compile(
     r'|(DROP\s+TRIGGER)\s+(?:IF\s+EXISTS\s+)?"?([a-z_][a-z0-9_]*)"?\s+ON\s+(?:public\.)?"?([a-z_][a-z0-9_]*)"?(?:\s+(?:CASCADE|RESTRICT))?\s*;)',
     re.I | re.S)
 live_worm_triggers = {}
+worm_objects = set(worm_fns)
 for m in MIGRATIONS:
     for mo in worm_trig_op.finditer(BODY[m]):
         if mo.group(1):
             tr_name, tr_tab, tr_fn = mo.group(2).lower(), mo.group(3).lower(), mo.group(4).lower()
             if tr_fn in worm_fns:
+                # Unsupported DDL can remove a table from the final inventory.
+                # Retain its identity for the independent trigger replay below.
+                worm_objects.add(tr_tab)
                 live_worm_triggers[(tr_tab, tr_name)] = tr_fn
             else:
                 live_worm_triggers.pop((tr_tab, tr_name), None)
@@ -643,7 +647,6 @@ for migration in MIGRATIONS:
             identifiers = set(re.findall(r'"([^"]+)"|\b([a-z_][a-z0-9_]*)\b',
                                          statement_ddl, re.I))
             referenced = {part.lower() for pair in identifiers for part in pair if part}
-            worm_objects = {name.lower() for name in worm_tables | worm_fns}
             if referenced & worm_objects:
                 unmodeled_worm_ddl.append((os.path.basename(migration), statement_ddl))
     for _, kind, name, table, function, events, covers_all_updates in sorted(trigger_events):
