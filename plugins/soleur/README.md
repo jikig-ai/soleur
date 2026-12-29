@@ -57,6 +57,12 @@ directory self-ignores in git and nothing leaves your machine). Opt out with
 `SOLEUR_DISABLE_DECISION_LOG=1`. See
 [ADR-254](../../knowledge-base/engineering/architecture/decisions/ADR-254-tester-owned-local-decision-log.md).
 
+**Commits are pushed as they are made:** `soleur:work` pushes each commit on a feature branch to
+`origin` at once, so a long build does not exist only on your machine. In your repository that can
+start CI runs, previews and notifications; `SOLEUR_DISABLE_WORK_PUSH=1` turns it off.
+Anyone who can read the repository sees the work in progress. Without a secret-scan setup, commits go
+out unchecked, except that new files such as `.env` are refused.
+
 **Codex** follows the latest tested skills and hooks through one marketplace.
 For an existing installation, use the [migration guide](https://github.com/jikig-ai/soleur/blob/main/knowledge-base/engineering/codex-onboarding.md#migrate-an-existing-installation).
 

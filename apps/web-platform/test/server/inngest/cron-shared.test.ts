@@ -72,6 +72,7 @@ import {
   artifactCommittedSince,
   ensureScheduledAuditIssue,
   finalizeOutputAwareHeartbeat,
+  formatTailForIssue,
   formatTailForSentry,
   getAnthropicAdminReport,
   isRealScheduledDigest,
@@ -1569,6 +1570,12 @@ describe("formatTailForSentry (multi-secret scrub + slice)", () => {
     expect(out).toBeDefined();
     expect(out).not.toContain(SYNTH_SK_ANT);
     expect(out).not.toContain(SYNTH_GHS);
+  });
+
+  it("strips a token behind a colour code, in Sentry and in the issue (#14892)", () => {
+    const tail = `\u001b[31m${SYNTH_GHS}\u001b[0m failed`;
+    expect(formatTailForSentry(tail)).toBe("[redacted-key] failed");
+    expect(formatTailForIssue(tail)).toBe("[redacted-key] failed");
   });
 
   it("strips bare standalone Supabase secret tokens (sbp_ / sb_secret_) (review #5680)", () => {

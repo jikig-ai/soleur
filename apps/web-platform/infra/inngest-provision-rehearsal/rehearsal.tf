@@ -92,7 +92,7 @@ locals {
     # 32 KiB cap), reading the shared repo files one level up. A render missing these
     # fails templatefile outright, so they must stay in parity with inngest-host.tf's
     # map.
-    infra_config_install_text = file("${path.module}/../infra-config-install.sh")
+    infra_config_install_text = file("${path.module}/../inngest-config-install.sh")
     cosign_trusted_root_text  = file("${path.module}/../cosign-trusted-root.json")
   }), local.inngest_rationale_strip, "")
   rehearsal_user_data_b64gz = base64gzip(local.rehearsal_user_data_plain)

@@ -86,6 +86,7 @@ describe("selectChapter", () => {
     mockQuery.mockReturnValue(fakeQuery({ text: "3", totalCostUsd: 0.01 }));
 
     const result = await selectChapter({
+      labelAsData: false,
       question: "What does chapter on auth cover?",
       outline: sampleOutline,
       conversationCostState: { totalCostUsd: 0.05, perConvCap: 0.5 },
@@ -103,6 +104,7 @@ describe("selectChapter", () => {
     );
 
     const result = await selectChapter({
+      labelAsData: false,
       question: "Tell me about the system",
       outline: sampleOutline,
       conversationCostState: { totalCostUsd: 0, perConvCap: 0.5 },
@@ -117,6 +119,7 @@ describe("selectChapter", () => {
     mockQuery.mockReturnValue(fakeQuery({ text: "2", totalCostUsd: 0.06 }));
 
     const result = await selectChapter({
+      labelAsData: false,
       question: "Anything in chapter 2",
       outline: sampleOutline,
       // 0.46 + 0.06 = 0.52 > 0.5
@@ -142,6 +145,7 @@ describe("selectChapter", () => {
     );
 
     const result = await selectChapter({
+      labelAsData: false,
       question: "How does login work?",
       outline: sampleOutline,
       conversationCostState: { totalCostUsd: 0, perConvCap: 0.5 },
@@ -161,6 +165,7 @@ describe("selectChapter", () => {
     );
 
     const result = await selectChapter({
+      labelAsData: false,
       question: "What is the meaning of life",
       outline: sampleOutline,
       conversationCostState: { totalCostUsd: 0, perConvCap: 0.5 },
@@ -174,6 +179,7 @@ describe("selectChapter", () => {
     mockQuery.mockReturnValue(fakeQuery({ text: "999", totalCostUsd: 0.005 }));
 
     const result = await selectChapter({
+      labelAsData: false,
       question: "What's in chapter 999",
       outline: sampleOutline,
       conversationCostState: { totalCostUsd: 0, perConvCap: 0.5 },
@@ -186,6 +192,7 @@ describe("selectChapter", () => {
     mockQuery.mockReturnValue(fakeQuery({ text: "1", totalCostUsd: 0.001 }));
 
     await selectChapter({
+      labelAsData: false,
       question: "anything",
       outline: sampleOutline,
       conversationCostState: { totalCostUsd: 0, perConvCap: 0.5 },
@@ -206,6 +213,7 @@ describe("selectChapter", () => {
     mockQuery.mockReturnValue(fakeQuery({ text: "1", totalCostUsd: 0.001 }));
 
     await selectChapter({
+      labelAsData: false,
       question: "anything",
       outline: sampleOutline,
       conversationCostState: { totalCostUsd: 0, perConvCap: 0.5 },
@@ -227,6 +235,7 @@ describe("selectChapter", () => {
     });
 
     const result = await selectChapter({
+      labelAsData: false,
       question: "anything",
       outline: sampleOutline,
       conversationCostState: { totalCostUsd: 0, perConvCap: 0.5 },
@@ -259,6 +268,7 @@ describe("selectChapter", () => {
     });
 
     const result = await selectChapter({
+      labelAsData: false,
       question: "anything",
       outline: sampleOutline,
       conversationCostState: { totalCostUsd: 0, perConvCap: 0.5 },
@@ -292,6 +302,7 @@ describe("selectChapter", () => {
     ];
 
     await selectChapter({
+      labelAsData: false,
       question: "anything",
       outline: poisoned,
       conversationCostState: { totalCostUsd: 0, perConvCap: 0.5 },
@@ -310,6 +321,7 @@ describe("selectChapter", () => {
     mockQuery.mockReturnValue(fakeQuery({ text: "1", totalCostUsd: 0.001 }));
 
     await selectChapter({
+      labelAsData: false,
       question: "What does chapter 1 say?",
       outline: sampleOutline,
       conversationCostState: { totalCostUsd: 0, perConvCap: 0.5 },

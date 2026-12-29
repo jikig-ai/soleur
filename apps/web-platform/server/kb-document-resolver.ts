@@ -43,6 +43,8 @@ export interface DocumentExtractMeta {
   numPages?: number;
   chapters?: ChapterIndex[];
   fullExtractedText?: string;
+  /** Label the outline and chapter text as data in the prompt (#10194). Set by the dispatcher from the flag, never by the resolver. */
+  labelAsData?: boolean;
 }
 
 /** Per-conversation cap on inlined document body. Mirrors the legacy

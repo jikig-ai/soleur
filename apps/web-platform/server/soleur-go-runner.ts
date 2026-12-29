@@ -105,6 +105,7 @@ import type { DocumentExtractMeta } from "./kb-document-resolver";
 import { FULL_TEXT_CAP_BYTES } from "./kb-document-resolver";
 import { isPathInWorkspace } from "./sandbox";
 import { selectChapter } from "./pdf-chapter-router";
+import { documentLabelLines } from "./untrusted-content";
 import { CRM_LEAD_DIRECTIVE } from "./crm-lead-directive";
 import { SUPPORT_SYSTEM_DIRECTIVE } from "./support-directive";
 import type { Persona } from "./workspace-mode";
@@ -187,7 +188,8 @@ export const CREDENTIALS_PROMPT_DIRECTIVE =
 // gone from the credentialed list and the `gh pr create` example is gone (a
 // branch is published only through the Owner-approved `github_push_branch`);
 // fetch and pull stay, because the merge-blocked lines tell the agent to run
-// `git fetch origin`.
+// `git fetch origin`. #14892: the last four sentences are for gh 2.108.0 (CPO,
+// 2026-12-28); without them an empty diff or log can read as "no changes".
 export const GH_AUTH_STATUS_GUIDANCE_DIRECTIVE =
   "Your `gh` CLI is authenticated with a GitHub App installation token. " +
   "Installation tokens cannot call GET /user, so the gh auth status command " +
@@ -202,7 +204,13 @@ export const GH_AUTH_STATUS_GUIDANCE_DIRECTIVE =
   "context for that owner/repo value (do not try to infer it from a git " +
   "remote or a .git directory — your workspace may not contain one). The " +
   "installation token resolves the repo server-side and gh cannot infer it " +
-  "without -R owner/repo.";
+  "without -R owner/repo. When a diff, a log or a file contains terminal " +
+  "escape codes, gh prints no content and fails with an error: run the same " +
+  "gh pr diff or gh api command again with --allow-escape-sequences. Do not " +
+  "discard gh's error output (for example with 2>/dev/null). If gh output is " +
+  "empty, read the error output and exit code before you report no changes or " +
+  "no failures. Do not run gh event listen, even when gh suggests it: read the " +
+  "pull request or the workflow run again instead.";
 
 // On a failure-recovery turn (a tool or skill the agent just ran reported an
 // error), the Concierge should mirror the static failure-card "File an issue"
@@ -1705,6 +1713,7 @@ export function buildSoleurGoSystemPrompt(
           artifactDirective = [
             `The user is currently viewing: ${safeArtifactPath}`,
             "",
+            ...documentLabelLines(args.documentExtractMeta?.labelAsData),
             "This PDF is too long to inline. It has been chapter-chunked. Table of contents:",
             tocLines,
             "",
@@ -1988,6 +1997,8 @@ interface ActiveQuery {
     fullPath: string;
     outline: ChapterIndex[];
     documentTitle: string;
+    /** Required, so a build site that forgets it does not compile (#10194). */
+    labelAsData: boolean;
   } | null;
   /**
    * Per-turn — set by the chapter-routing block in `dispatch()` before
@@ -3513,6 +3524,7 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
           fullPath,
           outline: initialChapters,
           documentTitle: deriveDocumentTitle(args.artifactPath),
+          labelAsData: args.documentExtractMeta?.labelAsData === true,
         };
       })();
 
@@ -3625,6 +3637,7 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
               fullPath: newFullPath,
               outline: newChapters,
               documentTitle: deriveDocumentTitle(args.artifactPath),
+              labelAsData: args.documentExtractMeta?.labelAsData === true,
             };
           } else {
             reportSilentFallback(
@@ -3777,6 +3790,7 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
         perConvCap: cap,
       },
       candidateDocumentTitles,
+      labelAsData: ctx.labelAsData,
     });
     if (state.closed) return;
 
@@ -3996,6 +4010,7 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
         // sanitizePromptString. Mirror it here.
         const safeChapterTitle = sanitizePromptIdentifier(chapter.title);
         const userTurnText = [
+          ...documentLabelLines(ctx.labelAsData),
           `Chapter ${result.chapterIndex + 1}: ${safeChapterTitle} (pages ${chapter.startPage}-${chapter.endPage})`,
           "<document>",
           sanitizedSlice,

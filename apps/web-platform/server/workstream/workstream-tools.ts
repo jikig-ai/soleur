@@ -22,6 +22,7 @@ import {
   updateWorkstreamIssueFields,
   updateWorkstreamIssueTitle,
 } from "@/server/workstream/mutate-workstream-issue";
+import { resolveUntrustedContentFlags } from "@/server/resolve-untrusted-content-flags";
 import { untrustedRowsResponse } from "@/server/untrusted-content";
 
 interface BuildWorkstreamToolsOpts {
@@ -43,13 +44,20 @@ function textResponse(payload: unknown, isError = false): ToolTextResponse {
 }
 
 /** Shared fail-loud wrapper: a write that throws returns isError with a stable
- *  code (never a silent success), mirroring the route's 502 posture. */
+ *  code (never a silent success), mirroring the route's 502 posture. A saved
+ *  write returns the issue, whose title and description can be third-party
+ *  GitHub text, so with the flag on it carries the same label as the list tool
+ *  (#10194, ADR-287). */
 async function writeResult(
+  userId: string,
   fn: () => Promise<unknown>,
 ): Promise<ToolTextResponse> {
+  // Started before the write so the two overlap: in a flag-service outage the read can take up to 2 s. The
+  // resolver reports its own faults and resolves to off; the catch keeps a failed write from leaving a rejection behind.
+  const flags = resolveUntrustedContentFlags(userId).catch(() => ({ classify: false }));
+  let issue: unknown;
   try {
-    const issue = await fn();
-    return textResponse({ issue });
+    issue = await fn();
   } catch (err) {
     return textResponse(
       {
@@ -59,6 +67,12 @@ async function writeResult(
       true,
     );
   }
+  // Outside the write's try: the write is saved, and reporting it as failed
+  // could make the agent repeat it.
+  const { classify } = await flags;
+  return classify
+    ? untrustedRowsResponse("github", { issue })
+    : textResponse({ issue });
 }
 
 // The 7 board columns as an agent-facing status enum (mirrors WorkstreamStatus).
@@ -164,7 +178,7 @@ export function buildWorkstreamTools(opts: BuildWorkstreamToolsOpts) {
           ),
         },
         async (input) =>
-          writeResult(() =>
+          writeResult(userId, () =>
             createWorkstreamIssue(userId, {
               title: input.title,
               ...(input.body !== undefined ? { body: input.body } : {}),
@@ -186,7 +200,7 @@ export function buildWorkstreamTools(opts: BuildWorkstreamToolsOpts) {
           ),
         },
         async (input) =>
-          writeResult(() =>
+          writeResult(userId, () =>
             setWorkstreamIssueStatus(
               userId,
               input.number,
@@ -203,7 +217,7 @@ export function buildWorkstreamTools(opts: BuildWorkstreamToolsOpts) {
           title: z.string().describe("New title (required, non-empty)."),
         },
         async (input) =>
-          writeResult(() =>
+          writeResult(userId, () =>
             updateWorkstreamIssueTitle(userId, input.number, input.title),
           ),
       ),
@@ -243,7 +257,7 @@ export function buildWorkstreamTools(opts: BuildWorkstreamToolsOpts) {
           if (input.labels !== undefined) fields.labels = input.labels;
           if (input.assignees !== undefined) fields.assignees = input.assignees;
           if (input.milestone !== undefined) fields.milestone = input.milestone;
-          return writeResult(() =>
+          return writeResult(userId, () =>
             updateWorkstreamIssueFields(userId, input.number, fields),
           );
         },
@@ -265,7 +279,7 @@ export function buildWorkstreamTools(opts: BuildWorkstreamToolsOpts) {
             .describe("Reopen the issue instead of closing it."),
         },
         async (input) =>
-          writeResult(() =>
+          writeResult(userId, () =>
             input.reopen
               ? reopenWorkstreamIssue(userId, input.number)
               : setWorkstreamIssueStatus(
