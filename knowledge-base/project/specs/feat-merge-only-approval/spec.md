@@ -24,7 +24,7 @@ change in view.
 - An agent pushes to its conversation's branch and opens its pull request without a card per step.
 - An agent cannot merge without the Owner's approval of that exact pull request and commit.
 - The Owner sees every uncarded push and can stop them.
-- With the feature off, nothing changes.
+- With the feature off, nothing changes. The broker refusals (TR7) are the exception: they have no flag.
 
 ## Non-Goals
 
@@ -51,7 +51,7 @@ any other branch gets today's card.
 A public repository, one whose visibility is unknown, or one whose CI can use secrets needs a card once per pull request. It comes only
 after a clean check. The title is "Let this conversation send work to its own branch on GitHub" ("… in a public GitHub repository" if it
 is public), the button "Allow pushes". The card shows the repository, branch, end date, CI workflows and how to withdraw, says that the
-Owner will not see each push before it goes out, and that it does not merge anything. For a public repository it also says that anyone can
+Owner will not see each push before it goes out, and that Soleur will not merge without asking. For a public repository it also says that anyone can
 read what is pushed, commit messages, file names and the pull request's text included, and not to approve if the work may contain customer
 data. If visibility is unknown, it says so and asks the Owner to treat the repository as public. It covers one branch and one pull request;
 a later one in the same conversation asks again.
@@ -86,6 +86,8 @@ A scan hit, a block by GitHub's push protection, a merge queue, a moved branch o
 not happen and what to do.
 A secret is never shown.
 
+Texts: `knowledge-base/project/specs/feat-merge-only-approval/texts.md`.
+
 ## Technical Requirements
 
 ### TR1: Eligibility
@@ -118,7 +120,7 @@ Runs on every new object, commit messages and file names included, and on the pu
 minted. "New" excludes only commits that GitHub confirms are in the default branch, and the branch's live tip on GitHub.
 Whole objects are scanned, not diffs. Fails closed. The scan record stores only the verdict and scanner version.
 
-Too much new content, an archive or a compressed file gives today's card instead. A value is not a new hit if the same rule flags it in the
+Too much new content, an archive or a compressed file gives today's card instead in a private repository, and a refusal in a public or unknown one. A value is not a new hit if the same rule flags it in the
 old version of the same path in the default branch. Settings, ignore files and inline waivers in the repository have no effect.
 
 After a hit, the conversation message and the tool result may name the file, as plain text, only when the path itself passes the
@@ -133,16 +135,18 @@ requests of the conversation are refused, through the broker too.
 ### TR5: CI check
 
 Reads the pushed commit's tree and the default branch for workflows that can use a secret, identity token, write token or
-self-hosted runner. A job with an environment, a reusable workflow, missing permissions and a file that cannot be read count as a match. Runs at each push and at pull request open. Changes under
+self-hosted runner. A job with an environment, a reusable workflow, missing permissions and a file that cannot be read count as a match. Runs at each push and at pull request open. A workflow that can merge or push by itself keeps today's card for every push. A known config file of an outside build service needs the
+publishing card. Changes under
 `.github/workflows` or `.github/actions` are not pushed without a card. The App has no `workflows` permission, so GitHub may refuse them
 even with one: measure it, and offer no card that cannot work.
 
 ### TR6: Merge tool
 
-Platform tool only. Sends `sha`. Binds repository, pull request, head, base, method and commit message. Re-reads the pull
+Platform tool only. Sends `sha`. Binds repository, pull request, head, base (name and commit) and method. The server writes the merge message; none of it comes from the agent. Re-reads the pull
 request just before merging; refuses a draft, closed, fork, retargeted or moved one. Merges only when GitHub's merge state is clean and no
 check run is failing or pending. An unknown state, or an unknown merge queue, refuses. GitHub must force a pull request on the target
-branch, without a bypass for the App and with auto-merge off; missing or unreadable rules refuse. The merge commit names the approval id. A new push voids a pending merge card. No
+branch and block force pushes and deletion there, without a bypass for the App and with auto-merge off; missing or unreadable rules refuse. The
+tool exists only in a session whose broker posture is `admitted`. The merge commit names the approval id. A new push voids a pending merge card. No
 fallback merge of any kind. An unclear answer is resolved by reading the pull request again.
 
 ### TR7: Broker refusals
@@ -182,14 +186,14 @@ pointers.
 ### TR12: Proof before the card goes
 
 The scanner is replayed over at least 300 past merges, reported per rule. Then every push in one Jikigai workspace runs the real order of
-steps while it still shows a card. Only after that live test may a push skip the card.
+steps while it still shows a card. Only after that live test, and only after the Owner has confirmed the new setting text, may a push skip the card. Until then the checks go on.
 
 ## Gates
 
 | Before | Needed |
 |---|---|
 | Starting to build | #12668 closed. The measuring task and the broker refusals (TR7) may start now |
-| The live test | The broker on in that workspace (#11637); replay done; legal records in place; a named private repository; one member |
+| The live test | The broker on in that workspace (#11637, after #14883 and #14892); replay done; legal records in place; a named private repository without third-party data; one member |
 | The trial | The live test passed. Cards are counted once, here, without a pass mark |
 | Turning on for a customer | All of the above; the trial decided; at most 1 in 20 merged pull requests with a false alarm; both default-branch writes scanned (#14926); the full DPIA and counsel's answer to Q-1; live texts and mirrors; terms version; overdue screening and interest assessment; opt-in through an `Auto` grant for a named action class |
 | The first partner, who approves on the merge card | All of the above; the conditions that replace C3 (#14928) |

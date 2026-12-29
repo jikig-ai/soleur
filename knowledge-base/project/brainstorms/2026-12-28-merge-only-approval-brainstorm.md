@@ -10,6 +10,9 @@ brand_survival_threshold: single-user incident
 
 # Merge-only approval
 
+> Some decisions here were changed on 2026-12-29, for example one publishing card per pull request instead of per conversation, and no cap on
+> pushes. The plan's "Owner Decisions" table is current: `knowledge-base/project/plans/2026-12-28-feat-merge-only-approval-plan.md`.
+
 ## What We're Building
 
 An agent in a web conversation pushes to a branch that Soleur names, and opens its pull request, without an approval card each
