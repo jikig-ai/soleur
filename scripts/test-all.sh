@@ -452,6 +452,8 @@ RUNNER EDITS (a diff touching scripts/test-all.sh or scripts/lib/test-affected-p
   takes the bounded selection instead: the run prints AFFECTED_RUNNER_IN_SCOPE
   reason=registration-only and AFFECTED_SUMMARY ... fallback=none. Any other line, in
   either file, keeps the fallback.
+  reason=extraction-failed is another cause of the same fallback: a command failed while the
+  selection was derived, and the line [affected] <file or label>: on stderr says what to do.
   Preview what any diff selects, running nothing:
       bash scripts/test-all.sh --print-selection
   Scope an edit you have judged safe (selects on the INDEX only, so stage the new
@@ -1244,13 +1246,13 @@ fi
 # reaches `_diff_edge_hit` OUTSIDE the `_AFF_LIB_OK` gate for hand-placed
 # `^glob:` relevance entries.
 _AFF_GLOB_LIB="$(dirname "${BASH_SOURCE[0]}")/lib/affected-glob.sh"
-unset -f _affected_glob_split 2>/dev/null || true   # an exported function must not stand in for an absent lib
+unset -f _affected_glob_split _affected_split 2>/dev/null || true   # an exported function must not stand in for an absent lib
 if [[ -f "$_AFF_GLOB_LIB" ]]; then
   # shellcheck source=scripts/lib/affected-glob.sh
   source "$_AFF_GLOB_LIB" || true
 fi
 if declare -p ALWAYS_ON_SUITES >/dev/null 2>&1 \
-   && declare -F _affected_glob_split >/dev/null 2>&1; then
+   && declare -F _affected_glob_split _affected_split >/dev/null 2>&1; then
   _AFF_LIB_OK=1
 fi
 
@@ -1635,7 +1637,7 @@ export -n TEST_TIMING_LOG
 # construction and contends on nothing the full-battery measurement cares about;
 # `TEST_GROUP=affected` is its compat alias (#8621) and reaches this guard with
 # _AFFECTED already armed. When the `--affected` axis DEGRADES
-# to full (undecidable diff, missing index, runner-changed), the degraded run is
+# to full (undecidable diff, missing index, runner-changed, extraction-failed), the degraded run is
 # re-refused post-derivation at the sibling arm — this early site cannot see that
 # verdict yet because `_diff_names` does not exist this high in the file.
 if (( _ENUMERATE == 0 && _AFFECTED == 0 )) && [[ "${SOLEUR_SUBAGENT:-}" == "1" && "${SOLEUR_ALLOW_FULL_GATE:-}" != "1" ]]; then
@@ -3040,18 +3042,21 @@ _diff_edge_hit() {
       # `^glob:` entries in relevance arrays — defense-in-depth for that channel.
       # Fail-WIDE guard (CTO ruling, #10198): `_diff_touches` reaches this arm
       # OUTSIDE the `_AFF_LIB_OK` gate for hand-placed `^glob:` relevance
-      # entries, so a missing classifier must match, never rc-127 into a silent
+      # entries, so a missing classifier or split helper must match, never rc-127 into a silent
       # narrow under `set -euo pipefail`.
-      declare -F _affected_glob_split >/dev/null || return 0
+      declare -F _affected_glob_split _affected_split >/dev/null || return 0
       local _g="${e#glob:}" _line
       _affected_glob_split "$_g"
       case "$_AGS_CLASS" in
         dir)
           # Cheap head pre-check — no line under the head means no line can match.
           [[ "$_n" == *"${_NL}${_AGS_HEAD}"* ]] || return 1
-          while IFS= read -r _line; do
-            [[ -n "$_line" && "$_line" == "$_AGS_HEAD"* && "$_line" == $_g ]] && return 0
-          done <<< "$_DEH_N"
+          # No here-string: bash writes a long one to a temp file, and with no space for it the loop would read nothing and
+          # the path would count as "not touched".
+          _affected_split "$_DEH_N" "$_NL"
+          for _line in ${_ASL[@]+"${_ASL[@]}"}; do
+            [[ "$_line" == "$_AGS_HEAD"* && "$_line" == $_g ]] && return 0
+          done
           return 1
           ;;
         root)
@@ -3060,9 +3065,10 @@ _diff_edge_hit() {
           # narrowing, not a belt. An empty head degenerates the pre-check to
           # always-true — keep it conditional on a non-empty head.
           [[ -z "$_AGS_HEAD" || "$_n" == *"${_NL}${_AGS_HEAD}"* ]] || return 1
-          while IFS= read -r _line; do
-            [[ -n "$_line" && "$_line" != */* && "$_line" == $_g ]] && return 0
-          done <<< "$_DEH_N"
+          _affected_split "$_DEH_N" "$_NL"
+          for _line in ${_ASL[@]+"${_ASL[@]}"}; do
+            [[ "$_line" != */* && "$_line" == $_g ]] && return 0
+          done
           return 1
           ;;
         # `literal|malformed|*)` — the `*)` is piped, never space-led: the
@@ -3592,6 +3598,28 @@ _AC_CLASS=""
 # to the rest of the runner process; nothing after this line uses `&` in a replacement. Keep it at column 0,
 # directly below the declaration above (scripts/test-affected-derive.test.sh extracts from `_AC_CLASS=""`).
 shopt -u patsub_replacement 2>/dev/null || true
+# A command that feeds the derive and fails is NOT "no match" (#14651, ADR-242 decision 3): its file would lose edges and the
+# selection would narrow. Every such command ends in `|| _affected_feed_broken`; the first failure stays here as
+# "<status> <file or label>" and nothing clears it. The selection walk and _affected_emit_receipt read it after each classify, and
+# _adc_store stores no record once it is set.
+_AFF_FEED_BROKEN=""
+_affected_feed_broken() { # <file or label> <status>
+  if [[ -z "$_AFF_FEED_BROKEN" ]]; then
+    local LC_ALL=C _n
+    _n="${1//[!A-Za-z0-9_.\/:-]/?}"   # the name is printed on a line that machines split at tabs
+    _AFF_FEED_BROKEN="$2 ${_n:0:200}"
+  fi
+  return 0
+}
+_affected_feed_rc() { # <status of the first command> [<status of each later one>...]
+  # 1 is grep's "no match". Among several failures the LAST names the cause: when sed or sort stops early, the grep in front of it
+  # dies of SIGPIPE.
+  local _s _bad=0
+  if (( $1 > 1 )); then _bad="$1"; fi
+  shift
+  for _s in ${1+"$@"}; do if (( _s != 0 )); then _bad="$_s"; fi; done
+  return "$_bad"
+}
 _AC_EDGES=()
 # Membership shadow of `_AC_EDGES` (newline-bracketed: `\n^a\n^b\n`): "already present?" is one string test, not
 # an array scan. The array stays the ordered store; every assignment site goes through
@@ -3831,8 +3859,9 @@ _affected_normpath() {
     case "$_NP" in *../*|*/..) ;; *) break ;; esac
     case "$_NP" in
       *[![:ascii:]]*|*$'\n'*)
-        # sed decides here: what `[^/]` matches in a non-ASCII byte depends on the locale.
-        _NP="$(printf '%s' "$_NP" | sed -e 's|^\./||' -e 's|/\./|/|g' -e 's|[^/][^/]*/\.\./||g' -e 's|[^/][^/]*/\.\.$||')"
+        # sed decides here, in the C locale: in a UTF-8 one its `[^/]` does not match an invalid byte, and the segment would stay.
+        _NP="$(printf '%s' "$_NP" | LC_ALL=C sed -e 's|^\./||' -e 's|/\./|/|g' -e 's|[^/][^/]*/\.\./||g' -e 's|[^/][^/]*/\.\.$||')" \
+          || { _affected_feed_broken "${_f:-unknown}" "$?"; break; }
         continue
         ;;
     esac
@@ -3890,6 +3919,10 @@ _affected_edge_token() {
   # or `2>&1` there (the unwalked-SUT learning, 2026-11-02); any other spelling falls to the greedy arm.
   if (( _ET_NOD1 == 0 )) && [[ "$_p" == *'$(cd'* ]] && [[ "$_p" =~ \$\(cd[[:space:]]+\"?([^\"\&\)]+)\"?([[:space:]]+2[>](/dev/null|&1))?[[:space:]]*\&\&[[:space:]]*pwd([[:space:]]+-P)?\) ]]; then
     local _cdm="${BASH_REMATCH[0]}" _cdt="${BASH_REMATCH[1]}"
+    # An unquoted target comes with what stands between it and the `&&`: blanks and at most one redirect. The strip below must
+    # know each redirect that the regex above accepts (`2>&1` cannot be in the capture, which stops at `&`): change both together.
+    _cdt="${_cdt%"${_cdt##*[![:space:]]}"}"
+    if [[ "$_cdt" == *[[:space:]]'2>/dev/null' ]]; then _cdt="${_cdt%2>/dev/null}"; _cdt="${_cdt%"${_cdt##*[![:space:]]}"}"; fi
     # Only a FULLY resolved target is normalised: `cd "$REPO_ROOT/.." && pwd` (a variable rebuilt from a
     # variable) cannot be resolved here, and normpath would collapse its `$REPO_ROOT/..` to `.`, a path that
     # is not what the file means. Such a token keeps the greedy fallback below, exactly as before.
@@ -3935,7 +3968,7 @@ _affected_edge_token() {
     if _affected_probe e "$_p"; then
       _affected_buf_add "$_p" 1
     elif [[ "$_p" != */* && "$_p" == *.* ]] && [[ "$_p" =~ ^[a-zA-Z0-9_]+(\.[a-zA-Z0-9_]+)+$ ]]; then
-      _p="$(printf '%s' "$_p" | tr '.' '/').py"
+      _p="${_p//.//}.py"
       _affected_buf_add "$_p"
     fi
   fi
@@ -4066,9 +4099,8 @@ _affected_file_edges() {
         _ADC_REC_PROBES+=("${_FE_PROBESETS[$_ci]}")
       fi
       local _ce
-      while IFS= read -r _ce; do
-        _affected_add_edge "$_ce"
-      done <<< "${_FE_EDGES[$_ci]}"
+      _affected_split "${_FE_EDGES[$_ci]}" $'\n'
+      for _ce in ${_ASL[@]+"${_ASL[@]}"}; do _affected_add_edge "$_ce"; done
       return 0
     fi
   done
@@ -4108,9 +4140,14 @@ _affected_file_edges_uncached() {
   # One sed pass per FILE, not per line — the same -e chain, applied to the
   # stream. At ~440 registrations each fanning out through helpers, per-line
   # subshell+sed pairs were the pre-pass's dominant fork cost.
-  while IFS= read -r _p; do
-    _affected_edge_token "$_p"
-  done < <(grep -hE '(^|[[:space:]])(source|\.)[[:space:]]+|from[[:space:]]+["'"'"']|require\(|import[[:space:]]+["'"'"']|import\(|load[[:space:]]+|^[[:space:]]*(import|from)[[:space:]]+[a-zA-Z0-9_.]' "$_f" 2>/dev/null | sed -E \
+  # The same shape for all four passes: the output is captured, so the status of every stage is read before a line of it is used,
+  # and the split needs no temp file. The outer redirect hides grep's own messages. `-a`: without it GNU grep stops printing
+  # lines when it finds a NUL byte (it looks ahead of the first line) and, in a UTF-8 locale, skips a matching line with an invalid byte.
+  # `LC_ALL=C` for the same reason: in a UTF-8 locale neither `.` in sed nor `[^[:space:]]` in grep matches such a byte. In the C
+  # locale a Unicode blank (U+3000) is no blank: one behind a load word, or right before or behind an invocation word, can cost
+  # the line its edges.
+  local _feed
+  { _feed="$(grep -ahE '(^|[[:space:]])(source|\.)[[:space:]]+|from[[:space:]]+["'"'"']|require\(|import[[:space:]]+["'"'"']|import\(|load[[:space:]]+|^[[:space:]]*(import|from)[[:space:]]+[a-zA-Z0-9_.]' "$_f" | LC_ALL=C sed -E \
       -e "s/^.*(source|\.)[[:space:]]+['\"]?(\\\$\\(dirname[^)]*\\)[^'\"[:space:]]*).*/\2/" \
       -e "s/^.*(source|\.)[[:space:]]+['\"]?([^'\"[:space:]]+).*/\2/" \
       -e "s/^.*from[[:space:]]+['\"]([^'\"]+).*/\1/" \
@@ -4118,7 +4155,10 @@ _affected_file_edges_uncached() {
       -e "s/^.*(require|import)\\(['\"]([^'\"]+).*/\2/" \
       -e "s/^.*load[[:space:]]+['\"]([^'\"]+).*/\1/" \
       -e "s|^[[:space:]]*from[[:space:]]+([a-zA-Z0-9_.]+)[[:space:]]+import[[:space:]].*|\1|" \
-      -e "s|^[[:space:]]*import[[:space:]]+([a-zA-Z0-9_.]+).*|\1|")
+      -e "s|^[[:space:]]*import[[:space:]]+([a-zA-Z0-9_.]+).*|\1|"
+      _affected_feed_rc "${PIPESTATUS[@]}")" || _affected_feed_broken "$_f" "$?"; } 2>/dev/null
+  _affected_split "$_feed" $'\n'
+  for _p in ${_ASL[@]+"${_ASL[@]}"}; do _affected_edge_token "$_p"; done
   # A5 (#9307, ADR-242 decision 18): the runner and its index are closure LEAVES for text
   # mentions. Real LOAD edges stay: pass 1 above, and the `source`/`.` lines of pass 2 below
   # (which resolve variables, so `source "$_AFF_LIB"` is followed). What a leaf loses is the
@@ -4136,14 +4176,17 @@ _affected_file_edges_uncached() {
   # substitute against that map. Unresolvable vars die at the -e filter.
   local -a _vn=() _vv=()
   local _vl _an _av
-  while IFS= read -r _vl; do
+  { _feed="$(grep -ahE '^[[:space:]]*(export[[:space:]]+)?(declare[[:space:]]+-[a-zA-Z]+[[:space:]]+)?[A-Za-z_][A-Za-z0-9_]*=' "$_f"; _affected_feed_rc "$?")" || _affected_feed_broken "$_f" "$?"; } 2>/dev/null
+  _affected_split "$_feed" $'\n'
+  for _vl in ${_ASL[@]+"${_ASL[@]}"}; do
     # A plain line (ASCII, only blanks before the name) is split with string operations, which cost less than two regex
-    # matches per line. The grep below has already proved the shape `<blanks>NAME=`, so the text before the
-    # first `=` IS the name, and the value follows the same two rules as the regexes: up to the LAST quote on the
+    # matches per line. The grep above has already proved the shape `<blanks>NAME=`, so the text before the
+    # first `=` IS the name (checked again: a grep that passes other lines on must not mint a name), and the value follows the same two rules as the regexes: up to the LAST quote on the
     # line, else up to the first blank or quote and not empty. Anything else (`export`, `declare`, a non-ASCII byte: `.`
     # refuses an invalid one, if grep let it through) falls to the regexes, which stay the definition of the answer.
     _an="${_vl#"${_vl%%[![:space:]]*}"}"; _an="${_an%%=*}"
     case "$_vl" in *[![:ascii:]]*) _an=" " ;; esac
+    case "$_an" in ''|[!A-Za-z_]*|*[!A-Za-z0-9_]*) _an=" " ;; esac
     if [[ "$_an" != *[[:space:]]* ]]; then
       _av="${_vl#*=}"
       case "$_av" in
@@ -4165,7 +4208,7 @@ _affected_file_edges_uncached() {
       _vn+=("${BASH_REMATCH[2]}")
       _vv+=("${BASH_REMATCH[3]}")
     fi
-  done < <(grep -hE '^[[:space:]]*(export[[:space:]]+)?(declare[[:space:]]+-[a-zA-Z]+[[:space:]]+)?[A-Za-z_][A-Za-z0-9_]*=' "$_f" 2>/dev/null)
+  done
   # Index the map for _affected_resolve_vars. Last to first, so the FIRST definition of a name wins, as in a scan. It must stay in this
   # function: a helper's locals would be gone when it returned. A name with a non-ASCII letter (some locales match one
   # in `[A-Za-z_]`) is no identifier and would abort the `local`; the resolver matches in the C locale and never asks for it.
@@ -4182,10 +4225,12 @@ _affected_file_edges_uncached() {
   local _l _tok _inv_words='source|\.|bash|sh|python3?|node|bun'
   # A leaf follows only the words that load code (`source`, `.`), including through a variable.
   (( _is_leaf )) && _inv_words='source|\.'
-  while IFS= read -r _l; do
+  { _feed="$(LC_ALL=C grep -ahE "(^|[[:space:](&|;])(${_inv_words})[[:space:]]+[\"']?[^[:space:]]" "$_f"; _affected_feed_rc "$?")" || _affected_feed_broken "$_f" "$?"; } 2>/dev/null
+  _affected_split "$_feed" $'\n'
+  for _l in ${_ASL[@]+"${_ASL[@]}"}; do
     _affected_resolve_vars "$_l"; _l="$_RV"
     # Every file resolves `$(dirname "${BASH_SOURCE[0]}")/` on the whole LINE before it is split into words: the
-    # value of `_X="$(dirname "${BASH_SOURCE[0]}")/lib/x.sh"` carries a space, so `read -ra` below would cut
+    # value of `_X="$(dirname "${BASH_SOURCE[0]}")/lib/x.sh"` carries a space, so the split below would cut
     # it in two and the lib the file really sources through `source "$_X"` would never become an edge. It only ever
     # WIDENS (a token that could never resolve becomes one that can), so it is NOT gated on `_is_leaf`: gating it
     # left the same loss in the 11 tracked hooks that use the idiom. A non-leaf file resolves only the form that is
@@ -4200,20 +4245,19 @@ _affected_file_edges_uncached() {
       _l="${_l//\$\(dirname \"\$\{BASH_SOURCE\[0\]\}\"\)\//$_fdir/}"
       _l="${_l//\$\(dirname \"\$0\"\)\//$_fdir/}"
     fi
-    # `read -ra`, never `for tok in $_l`: a bare expansion would glob `*`-shaped
+    # The split helper, never `for tok in $_l`: a bare expansion would glob `*`-shaped
     # tokens (`find . -name "*.sh"`) against cwd into spurious edges. The
     # `/`-or-`$` early-out keeps the per-token substitution chain off the ~95%
     # of argv that are flags, numbers and keywords.
-    local -a _toks=()
     # Split on both spaces and tabs (#14159): space-only IFS left tab-separated literals
     # intact as single tokens, poisoning _ADC_REC_BAD=1 in _affected_probe and preventing
     # scripts/lint-orphan-test-suites from ever caching across runs.
-    IFS=$' \t' read -ra _toks <<< "$_l"
-    for _tok in ${_toks[@]+"${_toks[@]}"}; do
+    _affected_split "$_l" $' \t'
+    for _tok in ${_ASL[@]+"${_ASL[@]}"}; do
       [[ "$_tok" == */* || "$_tok" == *\$* ]] || continue
       _affected_edge_token "$_tok"
     done
-  done < <(grep -hE "(^|[[:space:](&|;])(${_inv_words})[[:space:]]+[\"']?[^[:space:]]" "$_f" 2>/dev/null)
+  done
   # A leaf stops here: pass 3 (and the invocation words above) are the text that merely NAMES files.
   # Its `source`/`.` lines, including the ones that go through a variable (`source "$_AFF_LIB"`), were
   # followed above: those are the runner's real dependencies.
@@ -4222,10 +4266,12 @@ _affected_file_edges_uncached() {
   # positions deep, a heredoc payload, or a redirected operand no invocation
   # grep can see. Substitution resolves the vars pass 2 already collected;
   # tokens still carrying an unresolvable `$` die at the -e filter.
-  while IFS= read -r _p; do
+  { _feed="$(grep -aohE '\$[A-Za-z_{][A-Za-z0-9_}]*(/[A-Za-z0-9_.$}{-]+)+' "$_f" | sort -u; _affected_feed_rc "${PIPESTATUS[@]}")" || _affected_feed_broken "$_f" "$?"; } 2>/dev/null
+  _affected_split "$_feed" $'\n'
+  for _p in ${_ASL[@]+"${_ASL[@]}"}; do
     _affected_resolve_vars "$_p"; _p="$_RV"
     _affected_edge_token "$_p"
-  done < <(grep -ohE '\$[A-Za-z_{][A-Za-z0-9_}]*(/[A-Za-z0-9_.$}{-]+)+' "$_f" 2>/dev/null | sort -u)
+  done
 }
 
 # A runner SUBCOMMAND is not an operand (#9307): the word `test` in `bun test <file>` would
@@ -4284,7 +4330,7 @@ _affected_derive() {
         # which only lands when the literal did not.
         _affected_add_edge "$_tok"
         if ! _affected_probe e "$_tok" && [[ "$_tok" =~ ^[a-zA-Z0-9_]+(\.[a-zA-Z0-9_]+)+$ ]]; then
-          local _mod; _mod="$(printf '%s' "$_tok" | tr '.' '/')"
+          local _mod; _mod="${_tok//.//}"
           _affected_add_edge "$_mod"
           _affected_add_edge "$_mod.py"
           _affected_add_edge "$_mod.sh"
@@ -4413,7 +4459,7 @@ _affected_classify() {
     # census linter applies (uppercase, non-alnum to _, leading _ stripped): the
     # two must compute the same name for the same label or a declared array is
     # invisible to exactly one of them.
-    _u="$(printf '%s' "$_label" | tr 'a-z' 'A-Z')"
+    _u="$(printf '%s' "$_label" | tr 'a-z' 'A-Z')" || _affected_feed_broken "label:$_label" "$?"
     _u="${_u//[!A-Z0-9]/_}"
     _u="${_u#_}"
     _arr="AFFECTED_${_u}_PATHS"
@@ -4457,12 +4503,34 @@ _affected_classify() {
   return 0
 }
 
+_affected_feed_advice() { # sets _AFA (what happened, what to do) and _AFA_STAGED (what to do with the commit) from the mark
+  local _st="${_AFF_FEED_BROKEN%% *}"
+  if (( _st > 128 && _st <= 192 )); then
+    _AFA="killed by signal $(( _st - 128 )); run the same command again, once. If it repeats, the machine is probably short of memory: wait for the other runs."
+    _AFA_STAGED="nothing is wrong with the commit; stop this run and commit again"
+  else
+    # Not called permanent: a shortage of memory can also end as status 2 (grep) or 127 (a tool that cannot load its libraries).
+    _AFA="could not be read or processed (status $_st); run the same command once more. If the same status and file come back, it is a real fault, and every run selects the full battery until it is fixed: check that file or label, that grep, sed, sort and tr work, free memory, and space in the temp directory."
+    _AFA_STAGED="stop this run and commit again, once; if the same status and file come back, fix that first"
+  fi
+}
 # Print-mode receipt. Emitted from the enumerate arm of run_suite so the census
 # linter — and the mutation battery's arms — read the same classification the
 # executing chokepoint would apply, without a second code path that could drift.
 _affected_emit_receipt() {
   local _label="$1"; shift
+  # The caller (scripts/lint-orphan-test-suites.sh) keeps only stdout, shows its `ERROR:` lines, and prints its own advice to
+  # restore the flag above them: so the line says that this advice does not apply.
+  if ! declare -F _affected_split >/dev/null; then
+    echo "ERROR: affected derive failed: _affected_split is not defined"
+    exit 2
+  fi
   _affected_classify "$_label" "$@"
+  if [[ -n "$_AFF_FEED_BROKEN" ]]; then
+    _affected_feed_advice
+    echo "ERROR: affected derive failed: status ${_AFF_FEED_BROKEN%% *} while reading ${_AFF_FEED_BROKEN#* }; the --print-affected-set flag is present and no classification is wrong; $_AFA"
+    exit 2
+  fi
   printf 'AFFECTED_CLASS\t%s\t%s\n' "$_label" "$_AC_CLASS"
 }
 
@@ -4477,15 +4545,13 @@ _affected_declined=0
 _relevance_declined=0
 
 # Answers "does the diff touch a local infra trigger?" from scripts/lib/infra-triggers.sh.
-# Fail-safe in both directions it can fail: an unreadable list, or a grep that errors (rc 2),
-# answers "hit", so the runner is selected rather than declined.
+# Fail-safe: an unreadable list answers "hit", so the runner is selected rather than declined. The
+# test is a string match in the shell: a here-string that cannot be written reads as "no match" (#14651).
 _infra_trigger_hit() {
-  local _ith_i _ith_rc
+  local _ith_i
   (( _INFRA_TRIG_OK == 1 )) || return 0
   for (( _ith_i=0; _ith_i<${#SOLEUR_INFRA_TRIGGER_PATHS[@]}; _ith_i++ )); do
-    _ith_rc=0
-    grep -qF -- "${SOLEUR_INFRA_TRIGGER_PATHS[$_ith_i]}" <<<"$_diff_names" || _ith_rc=$?
-    (( _ith_rc == 1 )) || return 0
+    if [[ "$_diff_names" == *"${SOLEUR_INFRA_TRIGGER_PATHS[$_ith_i]}"* ]]; then return 0; fi
   done
   return 1
 }
@@ -4662,8 +4728,8 @@ if (( _AFFECTED == 1 && _ENUMERATE == 0 )) && [[ "$TEST_GROUP" == "all" ]]; then
   # CI) are a policy verdict, not membership — `CI=1 --affected` would report
   # runner-changed on a diff containing no such path.
   _aff_runner_in_diff=0
-  if grep -qF 'scripts/test-all.sh' <<<"$_diff_names" \
-    || grep -qF 'scripts/lib/test-affected-paths.sh' <<<"$_diff_names"; then
+  if [[ "$_diff_names" == *'scripts/test-all.sh'* \
+    || "$_diff_names" == *'scripts/lib/test-affected-paths.sh'* ]]; then
     _aff_runner_in_diff=1
   fi
   # Registration-only classification (ADR-242 decision 20). Computed only when it can matter:
@@ -4722,7 +4788,7 @@ if (( _AFFECTED == 1 && _ENUMERATE == 0 )) && [[ "$TEST_GROUP" == "all" ]]; then
     # above still precedes it, so a gutted-but-parseable index refuses first.
     if [[ "${_AFF_SCOPE:-branch}" == "staged" ]] && (( _aff_runner_in_diff == 1 )); then
       printf 'AFFECTED_RUNNER_IN_SCOPE\treason=runner-changed\n'
-      echo "[affected] staged diff contains a runner/index path — bounded selection via self-edges + always-on battery (no full-corpus fallback under --affected-scope=staged)." >&2
+      echo "[affected] staged diff contains a runner/index path — bounded selection via self-edges + always-on battery (this scope runs the full battery only when the selection cannot be trusted)." >&2
     fi
     # The INFRA_IN_DIFF receipt precedes any served body: a cache hit prints the
     # stored AFFECTED_* rows right here, and the body format admits no other line.
@@ -4781,6 +4847,17 @@ if (( _AFFECTED == 1 && _ENUMERATE == 0 )) && [[ "$TEST_GROUP" == "all" ]]; then
             else
               _affected_classify "${_aff_fields[1]}" ${_aff_fields[@]+"${_aff_fields[@]:2}"}
             fi
+            if [[ -n "$_AFF_FEED_BROKEN" ]]; then
+              _aff_fallback="extraction-failed"
+              _affected_feed_advice
+              echo "[affected] ${_AFF_FEED_BROKEN#* }: $_AFA" >&2
+              if [[ "${_AFF_SCOPE:-branch}" == "staged" ]]; then
+                echo "[affected] If a commit hook started this run: $_AFA_STAGED" >&2
+              elif (( _PRINT_SELECTION == 0 )); then
+                echo "[affected] If this run goes on as the full battery, let it finish, or stop it before you run the command again." >&2
+              fi
+              break
+            fi
             _aff_cls[$_aff_ordinal]="$_AC_CLASS"
             if (( _PRINT_SELECTION == 1 )); then
               _aff_ej=""
@@ -4810,6 +4887,9 @@ if (( _AFFECTED == 1 && _ENUMERATE == 0 )) && [[ "$TEST_GROUP" == "all" ]]; then
       fi
       printf 'AFFECTED_DERIVE_CACHE\tstate=%s\thits=%d\tmisses=%d\tderived=%d\n' \
         "$_adc_state" "${_ADC_HITS:-0}" "${_ADC_MISSES:-0}" "${_ADC_DERIVED:-0}" >&2
+      # A walk that stopped has no selection to check: skip everything that reads one, leave _aff_ready at 0 and let the
+      # fallback block below select the full battery. (The body keeps its indentation.)
+      if [[ -z "$_aff_fallback" ]]; then
       if (( _aff_selected == 0 )); then
         # The EFFECTIVE selected set, not the derived one: a run whose whole
         # reachable selection is empty would exit green having executed
@@ -4893,12 +4973,18 @@ if (( _AFFECTED == 1 && _ENUMERATE == 0 )) && [[ "$TEST_GROUP" == "all" ]]; then
         # `skipped` in the epilogue, not as selection declines.
         echo "[affected] MODE=affected selected=${_aff_selected} not-affected=$(( _aff_cmd_records - _aff_selected )) of ${_aff_cmd_records} runnable registrations" >&2
       fi
+      fi
     fi
     rm -f "$_aff_enum_err"
     fi
   fi
   if [[ -n "$_aff_fallback" ]]; then
-    printf 'AFFECTED_FALLBACK\treason=%s\n' "$_aff_fallback"
+    if [[ "$_aff_fallback" == "extraction-failed" ]]; then
+      # The cause goes on stdout too: several readers drop stderr.
+      printf 'AFFECTED_FALLBACK\treason=%s\tstatus=%s\tat=%s\n' "$_aff_fallback" "${_AFF_FEED_BROKEN%% *}" "${_AFF_FEED_BROKEN#* }"
+    else
+      printf 'AFFECTED_FALLBACK\treason=%s\n' "$_aff_fallback"
+    fi
     [[ "$_aff_fallback" == "runner-changed" ]] && _aff_runner_banner
     # Degraded is NOT `--full`: `_FULL_GATE` stays 0, so `not_in_diff`
     # relevance declines still apply — the banner must not claim otherwise.
@@ -5127,7 +5213,7 @@ tc_capacity_line >&2
 # ordering guard stops identifying any statement at all.
 # Degraded-full re-check (#8322). The early SOLEUR_SUBAGENT arm exempts affected
 # runs, but an affected run that DEGRADED to full above (undecidable diff,
-# missing index, runner-changed, force-all) IS a full-gate run for contention
+# missing index, runner-changed, extraction-failed, force-all) IS a full-gate run for contention
 # purposes — so the refusal is re-evaluated HERE, post-derivation, where
 # `_aff_fallback` now carries the verdict. Fires before tc_acquire like the
 # primary arm, and for the same reason: a refused run must cost nothing.
@@ -5142,6 +5228,11 @@ if (( _AFFECTED == 1 && _ENUMERATE == 0 )) && [[ -n "$_aff_fallback" \
   echo "" >&2
   echo "If you are the lead and this IS the sanctioned gate run, override explicitly:" >&2
   echo "    SOLEUR_ALLOW_FULL_GATE=1 bash scripts/test-all.sh --full" >&2
+  # Said last, because the last line is what gets followed: a broken read usually clears, and then the selection is back.
+  if [[ "$_aff_fallback" == "extraction-failed" ]]; then
+    echo "" >&2
+    echo "For reason=extraction-failed, do this first, before either of the above: ${_AFF_FEED_BROKEN#* }: $_AFA" >&2
+  fi
   exit 4
 fi
 
