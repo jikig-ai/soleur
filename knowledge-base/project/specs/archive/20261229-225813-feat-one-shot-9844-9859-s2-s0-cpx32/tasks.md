@@ -1,6 +1,6 @@
 # Tasks — `feat-one-shot-9844-9859-s2-s0-cpx32`
 
-Plan: [2026-12-29-feat-stage0-cpx32-s2-s0-conformance-plan.md](../../plans/2026-12-29-feat-stage0-cpx32-s2-s0-conformance-plan.md)
+Plan: [2026-12-29-feat-stage0-cpx32-s2-s0-conformance-plan.md](../../../plans/2026-12-29-feat-stage0-cpx32-s2-s0-conformance-plan.md)
 Decision Challenges: [decision-challenges.md](./decision-challenges.md)
 Refs: `#9844`, `#9859`, `#9842`, `#9854`, `#9773`, `#14404`, `#14941` (keep ALL OPEN — NEVER `Closes`)
 
