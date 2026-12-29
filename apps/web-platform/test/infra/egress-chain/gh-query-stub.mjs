@@ -9,7 +9,7 @@ const [socket, requests] = process.argv.slice(2);
 const REPO = "https://github.com/example-owner/example-repo";
 const DATE = "2026-01-02T03:04:05Z";
 const LEAVES = {
-  databaseId: 1, additions: 1, deletions: 1, changedFiles: 1, totalCount: 1, total: 1, completed: 1,
+  databaseId: 1, issueCount: 1, additions: 1, deletions: 1, changedFiles: 1, totalCount: 1, total: 1, completed: 1,
   percentCompleted: 100, count: 1, checkRunCount: 1, statusContextCount: 1, size: 1, forkCount: 1, stargazerCount: 1,
   diskUsage: 1, viewerCanAdminister: false, viewerHasStarred: false, usesCustomOpenGraphImage: false, closed: false,
   maintainerCanModify: true, mergeCommitAllowed: true, squashMergeAllowed: true, rebaseMergeAllowed: true,
@@ -52,7 +52,8 @@ function answer(selectionSet, ctx, typeName) {
 }
 
 function value(field, selectionSet, ctx) {
-  // The three fields that gh looks for on github.com.
+  // What gh looks for on github.com: three fields, and a kind of search.
+  if (field === "__type" && selectionSet.selections.some((node) => node.name?.value === "enumValues")) return { enumValues: [{ name: "ISSUE_ADVANCED" }] };
   if (field === "__type") return { fields: ["isInMergeQueue", "checkRunCount", "event"].map((name) => ({ name })) };
   if (field === "pageInfo") return { hasNextPage: ctx.more, endCursor: "synthetic-cursor" };
   if (field === "defaultBranchRef") return { name: "main" };

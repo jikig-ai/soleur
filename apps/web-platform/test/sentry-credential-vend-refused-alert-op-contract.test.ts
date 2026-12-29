@@ -9,6 +9,7 @@ import {
   VEND_RPC_CODES,
   safeVendFields,
   vendRefusalFingerprint,
+  VEND_GRAPHQL_SUBREASONS,
 } from "@/server/credential-broker/vend-audit-keys";
 import { stripComments } from "./approval/source-scan";
 import {
@@ -136,6 +137,8 @@ const NOT_ALERTED: { reason: string; subreason?: string }[] = [
   { reason: "invalid-action" },
   // #14893: a push the broker never makes is the system working; only an unknown default branch emails.
   ...["default-branch", "ref-outside-heads", "delete", "too-many-updates", "push-option", "receive-pack"].map((subreason) => ({ reason: "invalid-action", subreason })),
+  // #14892: what a client may ask for by mistake, or gh by itself: it asks for project cards in `gh pr view` and `gh issue view`.
+  ...VEND_GRAPHQL_SUBREASONS.map((subreason) => ({ reason: "graphql-refused", subreason })),
 ];
 
 describe("credential-vend-refused: the emitter", () => {

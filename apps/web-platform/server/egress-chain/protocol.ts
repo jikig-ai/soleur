@@ -109,6 +109,7 @@ export const CHANNEL_SUBREASONS = Object.freeze([
   ...(["host-mismatch", "host-spelling", "method-override", "content-type", "encoding", "outside-allowlist", "flag-off", "web-off", "placeholder-position", "framing", "request-target"] as const),
   ...(["web-read-failed", "body-shape", "pending-no-id", "create-outcome", "exception", "hash-divergence", "stand-in", "too-many-updates", "push-option", "receive-pack", "no-repository", "body-over-card-cap", "body-not-showable"] as const),
   ...(["default-branch", "ref-outside-heads", "delete", "default-branch-unknown"] as const),
+  ...(["graphql-write", "graphql-search", "graphql-repository", "graphql-projects", "graphql-field", "graphql-form"] as const),
   ...RPC_CODES.flatMap((c) => [`list-failed:${c}` as const, `rpc_error:${c}` as const]),
 ] as const satisfies readonly CreateSubreason[]);
 

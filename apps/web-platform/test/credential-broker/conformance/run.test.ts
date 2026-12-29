@@ -385,9 +385,9 @@ describe("the table and its registry (Guard 9)", () => {
     expect(CORE_ONLY).toEqual([`subreason ${observed.subreason}`]);
   });
 
-  it("the reason census reds when a row family goes (rows 39a-39l and 55m hold placeholder-position alone)", () => {
-    const without = CASES.filter((r) => !/^(39[a-l]|55m)$/.test(r.id));
-    expect(CASES.length - without.length).toBe(13);
+  it("the reason census reds when a row family goes (rows 39a-39l, 55m and 56g hold placeholder-position alone)", () => {
+    const without = CASES.filter((r) => !/^(39[a-l]|55m|56g)$/.test(r.id));
+    expect(CASES.length - without.length).toBe(14);
     expect(tableUncovered(coreEmitted(diskReader), without)).toEqual(["subreason placeholder-position"]);
     // ...and when the core grows a literal no row expects.
     const file = "server/credential-broker/classify.ts";

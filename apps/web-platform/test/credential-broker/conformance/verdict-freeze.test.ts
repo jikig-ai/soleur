@@ -72,9 +72,15 @@ const PR14893_CHANGES: Readonly<Record<string, Change>> = Object.freeze({
   "22e": { from: waiting(1), to: refused("invalid-action", "push-option") },
 });
 
-const CHANGES: Readonly<Record<string, Change>> = Object.freeze({ ...PR14747_CHANGES, ...PR3E_CHANGES, ...PR14893_CHANGES });
+/** #14892 PR 4: GraphQL is read, so a refusal says why. Both rows stay refused. */
+const PR14894_CHANGES: Readonly<Record<string, Change>> = Object.freeze({
+  "5": { from: refused("graphql-refused", null), to: refused("graphql-refused", "graphql-write") },
+  "17": { from: refused("graphql-refused", null), to: refused("graphql-refused", "graphql-field") },
+});
 
-/** The rows PR-3e and #14893 add: they have no earlier verdict. */
+const CHANGES: Readonly<Record<string, Change>> = Object.freeze({ ...PR14747_CHANGES, ...PR3E_CHANGES, ...PR14893_CHANGES, ...PR14894_CHANGES });
+
+/** The rows PR-3e, PR #14894 (56a on) and #14893 (57a on) add: they have no earlier verdict. */
 const NEW_ROWS: readonly string[] = [
   ...["40f", "40g", "40h"],
   ...["55a", "55b", "55c", "55d", "55e", "55f", "55g", "55h", "55i", "55j", "55k", "55l"],
@@ -83,6 +89,7 @@ const NEW_ROWS: readonly string[] = [
   ...["53a", "53b", "53c", "53d", "53e", "53f", "53g", "53h", "53i", "53j", "53k"],
   ...["23d", "54a", "54b", "54c", "54d", "54e", "54f"],
   ...["56a", "56b", "56c", "56d", "56e", "56f", "56g", "56h"],
+  ...["57a", "57b", "57c", "57d", "57e", "57f", "57g", "57h"],
 ];
 
 const tuple = (o: ConformanceRow["expected"][number]): FrozenVerdict => [
@@ -137,11 +144,12 @@ describe("every changed conformance verdict is listed (CLO L1, L13; PR-3e Guard 
     expect(drift(CASES)).toEqual([]);
   });
 
-  it("a change PR #14747 lists is still a refusal for the same reason: only the subreason moves", () => {
+  it("a change PR #14747 or PR #14894 lists is still a refusal for the same reason: only the subreason moves", () => {
     const rest = (v: FrozenVerdict) => v.filter((_, i) => i !== 2);
     // An id in both lists would take the PR-3e entry in `CHANGES`, and this test would read the other one.
-    expect(Object.keys(PR14747_CHANGES).filter((id) => id in PR3E_CHANGES)).toEqual([]);
-    for (const [id, { from, to }] of Object.entries(PR14747_CHANGES)) {
+    const lists = [PR14747_CHANGES, PR3E_CHANGES, PR14894_CHANGES].flatMap((changes) => Object.keys(changes));
+    expect(new Set(lists).size).toBe(lists.length);
+    for (const [id, { from, to }] of [...Object.entries(PR14747_CHANGES), ...Object.entries(PR14894_CHANGES)]) {
       expect(from.map((v) => v[0]), id).toEqual(from.map(() => "deny"));
       expect(to.map(rest), id).toEqual(from.map(rest));
     }

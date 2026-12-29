@@ -828,7 +828,7 @@
 },
 "technology": "iron-proxy v0.56.0 binary baked into the app image at /app/bin/egress-injector (pinned digest, cosign-verified and sha256-checked at release build, re-checked in the Dockerfile); spawned by the hook into its process group",
 "description": {
-"txt": "Terminates TLS only for the four GitHub inject hosts, with the session's name-constrained CA, on a tunnel listener bound to 127.0.0.1. Transforms run grpc -> allowlist -> secrets: the hook decides each request (and the synthetic CONNECT) before a credential exists; the secrets stage swaps the session's stand-in, which only the hook's inject verdict writes into Authorization, for the session's scoped installation token (mode-0600 file in the tmpfs chain dir, read once, never refreshed), and only on the path rules of the session's repositories; a forward verdict sends a read on without a credential (#11637 PR-3e, ADR-325 amendment 2026-12-26); max_request_body_bytes is the vend body cap plus one. Its upstream is the session's forwarder only, carrying the per-chain upstream-only credential. Its output is scrubbed of paths, queries and bodies before journald (verified end-to-end against real iron-proxy output in PR-3c Gate B-3 item 13(a), with RLIMIT_CORE=0 and zero heap/diagnostic flags per item 13(b)). Holds the session CA key, the token, the upstream-only credential and the hook client key; never the router-only credential or its verifier"
+"txt": "Terminates TLS only for the four GitHub inject hosts, with the session's name-constrained CA, on a tunnel listener bound to 127.0.0.1. Transforms run grpc -> allowlist -> secrets: the hook decides each request (and the synthetic CONNECT) before a credential exists; the secrets stage swaps the session's stand-in, which only the hook's inject verdict writes into Authorization, for the session's scoped installation token (mode-0600 file in the tmpfs chain dir, read once, never refreshed), and only on the path rules of the session's repositories and on POST /graphql, which names none (#14892); for a GraphQL read it sends the body that the hook wrote; a forward verdict sends a read on without a credential (#11637 PR-3e, ADR-325 amendment 2026-12-26); max_request_body_bytes is the vend body cap plus one. Its upstream is the session's forwarder only, carrying the per-chain upstream-only credential. Its output is scrubbed of paths, queries and bodies before journald (verified end-to-end against real iron-proxy output in PR-3c Gate B-3 item 13(a), with RLIMIT_CORE=0 and zero heap/diagnostic flags per item 13(b)). Holds the session CA key, the token, the upstream-only credential and the hook client key; never the router-only credential or its verifier"
 },
 "title": "Per-Session iron-proxy Injector",
 "kind": "component",
@@ -841,7 +841,7 @@
 },
 "technology": "Node bundle infra/egress-hook.mjs (--max-old-space-size=128), process-group leader, allowlisted env (PATH only); gRPC transform.v1 server over mTLS on a per-session unix socket",
 "description": {
-"txt": "The only interception point running the broker core (createInterceptor through the iron-proxy adapter, ADR-325 amendment 2026-12-09). Admits a tunnel only when the synthetic CONNECT carries exactly one Proxy-Authorization whose SHA-256 equals the chain's router-credential verifier (constant-time), else an explicit REJECT. Every core dependency is a request over its fd-3 socketpair to the dispatcher's production channelDepsFactory (server/credential-broker/channel-deps.ts, #11637 PR-3c; closed set, anything else ends the chain; concurrent in-flight requests capped at MAX_CHANNEL_IN_FLIGHT_REQUESTS=64 with immediate too_many_requests rejection without killing the chain; createVend carries the exact body text of a REST write, at most 64 KiB, and nothing returns it (#13872); it emits the Owner approval card via server/approval/vend-card-emit.ts from the exact hashed canonical object). Holds only the derived action-hash subkey and its mTLS server key, beside the verifier (memo section 15 item 2); no service-role key, pepper, Flagsmith key or token. Watched by the dispatcher's socketpair probe; its death or a missed probe ends the chain (token revoked, group killed, dir removed; Sentry egress-chain-dead)"
+"txt": "The only interception point running the broker core (createInterceptor through the iron-proxy adapter, ADR-325 amendment 2026-12-09). Admits a tunnel only when the synthetic CONNECT carries exactly one Proxy-Authorization whose SHA-256 equals the chain's router-credential verifier (constant-time), else an explicit REJECT. Checks a GraphQL query against a closed field table and the session's repositories, and answers with a query of its own, the only one sent on; GraphQL writes are refused (#14892, ADR-325 amendment 2026-12-29). Every core dependency is a request over its fd-3 socketpair to the dispatcher's production channelDepsFactory (server/credential-broker/channel-deps.ts, #11637 PR-3c; closed set, anything else ends the chain; concurrent in-flight requests capped at MAX_CHANNEL_IN_FLIGHT_REQUESTS=64 with immediate too_many_requests rejection without killing the chain; createVend carries the exact body text of a REST write, at most 64 KiB, and nothing returns it (#13872); it emits the Owner approval card via server/approval/vend-card-emit.ts from the exact hashed canonical object). Holds only the derived action-hash subkey and its mTLS server key, beside the verifier (memo section 15 item 2); no service-role key, pepper, Flagsmith key or token. Watched by the dispatcher's socketpair probe; its death or a missed probe ends the chain (token revoked, group killed, dir removed; Sentry egress-chain-dead)"
 },
 "title": "Per-Session Transform Hook",
 "kind": "component",
@@ -39696,7 +39696,7 @@
 {
 "id": "step-02_target",
 "cx": 173,
-"cy": 421,
+"cy": 420,
 "height": 24,
 "type": "target",
 "position": "right"
@@ -39704,7 +39704,7 @@
 {
 "id": "step-03_source",
 "cx": 173,
-"cy": 538,
+"cy": 536,
 "height": 40,
 "type": "source",
 "position": "right"
@@ -39712,7 +39712,7 @@
 {
 "id": "step-08_target",
 "cx": 173,
-"cy": 999,
+"cy": 998,
 "height": 24,
 "type": "target",
 "position": "right"
@@ -39720,7 +39720,7 @@
 {
 "id": "step-09_source",
 "cx": 173,
-"cy": 1150,
+"cy": 1148,
 "height": 40,
 "type": "source",
 "position": "right"
@@ -39728,7 +39728,7 @@
 {
 "id": "step-10_source",
 "cx": 173,
-"cy": 1301,
+"cy": 1298,
 "height": 40,
 "type": "source",
 "position": "right"
@@ -39736,7 +39736,7 @@
 {
 "id": "step-11_source",
 "cx": 173,
-"cy": 1452,
+"cy": 1448,
 "height": 40,
 "type": "source",
 "position": "right"
@@ -39761,7 +39761,7 @@
 {
 "id": "step-02_source",
 "cx": 178,
-"cy": 421,
+"cy": 420,
 "height": 40,
 "type": "source",
 "position": "left"
@@ -39778,7 +39778,7 @@
 {
 "id": "step-03_target",
 "cx": 177,
-"cy": 538,
+"cy": 536,
 "height": 24,
 "type": "target",
 "position": "left"
@@ -39786,7 +39786,7 @@
 {
 "id": "step-15_target",
 "cx": 177,
-"cy": 1878,
+"cy": 1874,
 "height": 24,
 "type": "target",
 "position": "right"
@@ -39803,7 +39803,7 @@
 {
 "id": "step-04_source",
 "cx": 160,
-"cy": 671,
+"cy": 670,
 "height": 40,
 "type": "source",
 "position": "right"
@@ -39820,7 +39820,7 @@
 {
 "id": "step-04_target",
 "cx": 299,
-"cy": 671,
+"cy": 670,
 "height": 24,
 "type": "target",
 "position": "left"
@@ -39828,7 +39828,7 @@
 {
 "id": "step-05_source",
 "cx": 299,
-"cy": 693,
+"cy": 692,
 "height": 40,
 "type": "source",
 "position": "right"
@@ -39836,7 +39836,7 @@
 {
 "id": "step-13_target",
 "cx": 299,
-"cy": 1577,
+"cy": 1572,
 "height": 24,
 "type": "target",
 "position": "right"
@@ -39844,7 +39844,7 @@
 {
 "id": "step-14_source",
 "cx": 299,
-"cy": 1745,
+"cy": 1740,
 "height": 40,
 "type": "source",
 "position": "right"
@@ -39861,7 +39861,7 @@
 {
 "id": "step-05_target",
 "cx": 183,
-"cy": 693,
+"cy": 692,
 "height": 24,
 "type": "target",
 "position": "left"
@@ -39869,7 +39869,7 @@
 {
 "id": "step-06_source",
 "cx": 183,
-"cy": 715,
+"cy": 714,
 "height": 40,
 "type": "source",
 "position": "right"
@@ -39877,7 +39877,7 @@
 {
 "id": "step-07_source",
 "cx": 183,
-"cy": 866,
+"cy": 864,
 "height": 40,
 "type": "source",
 "position": "right"
@@ -39885,7 +39885,7 @@
 {
 "id": "step-12_target",
 "cx": 183,
-"cy": 1555,
+"cy": 1550,
 "height": 24,
 "type": "target",
 "position": "right"
@@ -39893,7 +39893,7 @@
 {
 "id": "step-13_source",
 "cx": 183,
-"cy": 1577,
+"cy": 1572,
 "height": 40,
 "type": "source",
 "position": "left"
@@ -39910,7 +39910,7 @@
 {
 "id": "step-06_target",
 "cx": 185,
-"cy": 715,
+"cy": 714,
 "height": 24,
 "type": "target",
 "position": "left"
@@ -39918,7 +39918,7 @@
 {
 "id": "step-07_target",
 "cx": 185,
-"cy": 866,
+"cy": 864,
 "height": 24,
 "type": "target",
 "position": "left"
@@ -39926,7 +39926,7 @@
 {
 "id": "step-08_source",
 "cx": 185,
-"cy": 999,
+"cy": 998,
 "height": 40,
 "type": "source",
 "position": "left"
@@ -39934,7 +39934,7 @@
 {
 "id": "step-11_target",
 "cx": 185,
-"cy": 1452,
+"cy": 1448,
 "height": 24,
 "type": "target",
 "position": "left"
@@ -39942,7 +39942,7 @@
 {
 "id": "step-12_source",
 "cx": 185,
-"cy": 1555,
+"cy": 1550,
 "height": 40,
 "type": "source",
 "position": "left"
@@ -39959,7 +39959,7 @@
 {
 "id": "step-09_target",
 "cx": 166,
-"cy": 1160,
+"cy": 1158,
 "height": 24,
 "type": "target",
 "position": "left"
@@ -39976,7 +39976,7 @@
 {
 "id": "step-10_target",
 "cx": 162,
-"cy": 1301,
+"cy": 1298,
 "height": 24,
 "type": "target",
 "position": "left"
@@ -39993,7 +39993,7 @@
 {
 "id": "step-14_target",
 "cx": 175,
-"cy": 1745,
+"cy": 1740,
 "height": 24,
 "type": "target",
 "position": "left"
@@ -40001,7 +40001,7 @@
 {
 "id": "step-15_source",
 "cx": 175,
-"cy": 1878,
+"cy": 1874,
 "height": 40,
 "type": "source",
 "position": "left"
@@ -40017,7 +40017,7 @@
 "targetHandle": "step-01_target",
 "labelBBox": {
 "width": 322,
-"height": 77
+"height": 76
 }
 },
 {
@@ -40026,7 +40026,7 @@
 "targetHandle": "step-02_target",
 "labelBBox": {
 "width": 272,
-"height": 43
+"height": 42
 }
 },
 {
@@ -40035,7 +40035,7 @@
 "targetHandle": "step-03_target",
 "labelBBox": {
 "width": 282,
-"height": 59
+"height": 60
 }
 },
 {
@@ -40062,7 +40062,7 @@
 "targetHandle": "step-06_target",
 "labelBBox": {
 "width": 314,
-"height": 77
+"height": 76
 }
 },
 {
@@ -40071,7 +40071,7 @@
 "targetHandle": "step-07_target",
 "labelBBox": {
 "width": 314,
-"height": 59
+"height": 60
 }
 },
 {
@@ -40080,7 +40080,7 @@
 "targetHandle": "step-08_target",
 "labelBBox": {
 "width": 288,
-"height": 77
+"height": 76
 }
 },
 {
@@ -40089,7 +40089,7 @@
 "targetHandle": "step-09_target",
 "labelBBox": {
 "width": 282,
-"height": 77
+"height": 76
 }
 },
 {
@@ -40098,7 +40098,7 @@
 "targetHandle": "step-10_target",
 "labelBBox": {
 "width": 299,
-"height": 77
+"height": 76
 }
 },
 {
@@ -40107,7 +40107,7 @@
 "targetHandle": "step-11_target",
 "labelBBox": {
 "width": 290,
-"height": 29
+"height": 28
 }
 },
 {
@@ -40115,8 +40115,8 @@
 "sourceHandle": "step-12_source",
 "targetHandle": "step-12_target",
 "labelBBox": {
-"width": 279,
-"height": 77
+"width": 287,
+"height": 94
 }
 },
 {
@@ -40124,7 +40124,7 @@
 "sourceHandle": "step-13_source",
 "targetHandle": "step-13_target",
 "labelBBox": {
-"width": 326,
+"width": 304,
 "height": 94
 }
 },
@@ -40134,7 +40134,7 @@
 "targetHandle": "step-14_target",
 "labelBBox": {
 "width": 297,
-"height": 59
+"height": 60
 }
 },
 {
@@ -40153,14 +40153,14 @@
 "x": 0,
 "y": 0,
 "width": 4433,
-"height": 1957
+"height": 1953
 }
 },
 "bounds": {
 "x": 0,
 "y": 0,
-"width": 4365,
-"height": 1677
+"width": 4374,
+"height": 1693
 },
 "nodes": [
 {
@@ -40232,14 +40232,14 @@
 "technology": "PostgreSQL",
 "kind": "database",
 "x": 471,
-"y": 1148,
+"y": 1165,
 "width": 356,
 "height": 180,
 "labelBBox": {
 "x": 18,
 "y": 46,
 "width": 321,
-"height": 85
+"height": 84
 }
 },
 {
@@ -40269,7 +40269,7 @@
 "notation": "System",
 "kind": "system",
 "x": 1521,
-"y": 1148,
+"y": 1165,
 "width": 353,
 "height": 180,
 "labelBBox": {
@@ -40376,7 +40376,7 @@
 "size": "md"
 },
 "description": {
-"txt": "Terminates TLS only for the four GitHub inject hosts, with the session's name-constrained CA, on a tunnel listener bound to 127.0.0.1. Transforms run grpc -> allowlist -> secrets: the hook decides each request (and the synthetic CONNECT) before a credential exists; the secrets stage swaps the session's stand-in, which only the hook's inject verdict writes into Authorization, for the session's scoped installation token (mode-0600 file in the tmpfs chain dir, read once, never refreshed), and only on the path rules of the session's repositories; a forward verdict sends a read on without a credential (#11637 PR-3e, ADR-325 amendment 2026-12-26); max_request_body_bytes is the vend body cap plus one. Its upstream is the session's forwarder only, carrying the per-chain upstream-only credential. Its output is scrubbed of paths, queries and bodies before journald (verified end-to-end against real iron-proxy output in PR-3c Gate B-3 item 13(a), with RLIMIT_CORE=0 and zero heap/diagnostic flags per item 13(b)). Holds the session CA key, the token, the upstream-only credential and the hook client key; never the router-only credential or its verifier"
+"txt": "Terminates TLS only for the four GitHub inject hosts, with the session's name-constrained CA, on a tunnel listener bound to 127.0.0.1. Transforms run grpc -> allowlist -> secrets: the hook decides each request (and the synthetic CONNECT) before a credential exists; the secrets stage swaps the session's stand-in, which only the hook's inject verdict writes into Authorization, for the session's scoped installation token (mode-0600 file in the tmpfs chain dir, read once, never refreshed), and only on the path rules of the session's repositories and on POST /graphql, which names none (#14892); for a GraphQL read it sends the body that the hook wrote; a forward verdict sends a read on without a credential (#11637 PR-3e, ADR-325 amendment 2026-12-26); max_request_body_bytes is the vend body cap plus one. Its upstream is the session's forwarder only, carrying the per-chain upstream-only credential. Its output is scrubbed of paths, queries and bodies before journald (verified end-to-end against real iron-proxy output in PR-3c Gate B-3 item 13(a), with RLIMIT_CORE=0 and zero heap/diagnostic flags per item 13(b)). Holds the session CA key, the token, the upstream-only credential and the hook client key; never the router-only credential or its verifier"
 },
 "tags": [],
 "notation": "Component",
@@ -40416,21 +40416,21 @@
 "size": "md"
 },
 "description": {
-"txt": "The only interception point running the broker core (createInterceptor through the iron-proxy adapter, ADR-325 amendment 2026-12-09). Admits a tunnel only when the synthetic CONNECT carries exactly one Proxy-Authorization whose SHA-256 equals the chain's router-credential verifier (constant-time), else an explicit REJECT. Every core dependency is a request over its fd-3 socketpair to the dispatcher's production channelDepsFactory (server/credential-broker/channel-deps.ts, #11637 PR-3c; closed set, anything else ends the chain; concurrent in-flight requests capped at MAX_CHANNEL_IN_FLIGHT_REQUESTS=64 with immediate too_many_requests rejection without killing the chain; createVend carries the exact body text of a REST write, at most 64 KiB, and nothing returns it (#13872); it emits the Owner approval card via server/approval/vend-card-emit.ts from the exact hashed canonical object). Holds only the derived action-hash subkey and its mTLS server key, beside the verifier (memo section 15 item 2); no service-role key, pepper, Flagsmith key or token. Watched by the dispatcher's socketpair probe; its death or a missed probe ends the chain (token revoked, group killed, dir removed; Sentry egress-chain-dead)"
+"txt": "The only interception point running the broker core (createInterceptor through the iron-proxy adapter, ADR-325 amendment 2026-12-09). Admits a tunnel only when the synthetic CONNECT carries exactly one Proxy-Authorization whose SHA-256 equals the chain's router-credential verifier (constant-time), else an explicit REJECT. Checks a GraphQL query against a closed field table and the session's repositories, and answers with a query of its own, the only one sent on; GraphQL writes are refused (#14892, ADR-325 amendment 2026-12-29). Every core dependency is a request over its fd-3 socketpair to the dispatcher's production channelDepsFactory (server/credential-broker/channel-deps.ts, #11637 PR-3c; closed set, anything else ends the chain; concurrent in-flight requests capped at MAX_CHANNEL_IN_FLIGHT_REQUESTS=64 with immediate too_many_requests rejection without killing the chain; createVend carries the exact body text of a REST write, at most 64 KiB, and nothing returns it (#13872); it emits the Owner approval card via server/approval/vend-card-emit.ts from the exact hashed canonical object). Holds only the derived action-hash subkey and its mTLS server key, beside the verifier (memo section 15 item 2); no service-role key, pepper, Flagsmith key or token. Watched by the dispatcher's socketpair probe; its death or a missed probe ends the chain (token revoked, group killed, dir removed; Sentry egress-chain-dead)"
 },
 "tags": [],
 "notation": "Component",
 "technology": "Node bundle infra/egress-hook.mjs (--max-old-space-size=128), process-group leader, allowlisted env (PATH only); gRPC transform.v1 server over mTLS on a per-session unix socket",
 "kind": "component",
 "x": 3183,
-"y": 1148,
+"y": 1165,
 "width": 370,
 "height": 180,
 "labelBBox": {
 "x": 38,
 "y": 19,
 "width": 294,
-"height": 139
+"height": 138
 }
 },
 {
@@ -40458,14 +40458,14 @@
 "technology": "Supabase (approval_request, mig 180)",
 "kind": "database",
 "x": 1985,
-"y": 1138,
+"y": 1155,
 "width": 331,
 "height": 200,
 "labelBBox": {
 "x": 18,
 "y": 29,
 "width": 296,
-"height": 139
+"height": 138
 }
 },
 {
@@ -40493,14 +40493,14 @@
 "technology": "React, Next.js",
 "kind": "container",
 "x": 1087,
-"y": 1148,
+"y": 1165,
 "width": 324,
 "height": 180,
 "labelBBox": {
 "x": 22,
 "y": 46,
 "width": 280,
-"height": 85
+"height": 84
 }
 },
 {
@@ -40530,12 +40530,12 @@
 "technology": "Squid CONNECT-only on dedicated docker bridge soleur-egress0 (172.31.100.2:8443)",
 "kind": "container",
 "x": 0,
-"y": 1497,
+"y": 1513,
 "width": 350,
 "height": 180,
 "labelBBox": {
 "x": 18,
-"y": 19,
+"y": 20,
 "width": 314,
 "height": 138
 }
@@ -40546,7 +40546,7 @@
 "id": "step-01",
 "source": "platform.webapp.api",
 "target": "platform.infra.supabase",
-"label": "Cold dispatch (flag & web access ON): \ncheck_credential_broker_b1_admission RPC \n(B-1 workspace/personnel/repo allowlists \n+ B-11 notice b11-v3)",
+"label": "Cold dispatch (flag & web access ON): \ncheck_credential_broker_b1_admission RPC \n(B-1 workspace/personnel/repo allowlists \n+ B-11 notice b11-v4)",
 "points": [
 [
 1555,
@@ -40565,23 +40565,23 @@
 998
 ],
 [
-437,
-1043
+433,
+1048
 ],
 [
-470,
-1097
+472,
+1109
 ],
 [
-517,
-1142
+523,
+1159
 ]
 ],
 "labelBBox": {
 "x": 486,
-"y": 1002,
+"y": 1011,
 "width": 306,
-"height": 69
+"height": 68
 },
 "parent": null,
 "relations": [
@@ -40603,38 +40603,38 @@
 "points": [
 [
 1545,
-870
+867
 ],
 [
-1399,
-890
+1397,
+886
 ],
 [
-1192,
-929
+1185,
+924
 ],
 [
-1022,
+1013,
 998
 ],
 [
-929,
-1036
+917,
+1040
 ],
 [
-834,
-1098
+821,
+1108
 ],
 [
-763,
-1148
+752,
+1164
 ]
 ],
 "labelBBox": {
-"x": 1031,
-"y": 1019,
+"x": 1022,
+"y": 1028,
 "width": 256,
-"height": 35
+"height": 34
 },
 "dir": "back",
 "parent": null,
@@ -40668,23 +40668,23 @@
 998
 ],
 [
-1702,
-1044
-],
-[
-1700,
-1094
+1701,
+1050
 ],
 [
 1699,
-1137
+1107
+],
+[
+1698,
+1154
 ]
 ],
 "labelBBox": {
 "x": 1715,
-"y": 1011,
+"y": 1019,
 "width": 266,
-"height": 51
+"height": 52
 },
 "parent": null,
 "relations": [
@@ -40798,39 +40798,51 @@
 "label": "Synthetic CONNECT: the hook checks the \nrouter-credential verifier",
 "points": [
 [
-2551,
-938
+2546,
+937
 ],
 [
-2493,
-979
+2525,
+955
 ],
 [
-2453,
-1029
+2507,
+975
 ],
 [
 2494,
-1078
+998
+],
+[
+2473,
+1036
+],
+[
+2467,
+1062
+],
+[
+2494,
+1094
 ],
 [
 2579,
-1179
+1196
 ],
 [
 2942,
-1216
+1233
 ],
 [
 3173,
-1229
+1246
 ]
 ],
 "labelBBox": {
 "x": 2503,
-"y": 1002,
+"y": 1011,
 "width": 298,
-"height": 69
+"height": 68
 },
 "parent": null,
 "relations": [
@@ -40850,39 +40862,39 @@
 "label": "The decrypted request",
 "points": [
 [
-2786,
+2790,
 938
 ],
 [
-2820,
-985
+2833,
+999
 ],
 [
-2867,
-1041
+2889,
+1072
 ],
 [
 2920,
-1078
+1094
 ],
 [
 2995,
-1130
+1148
 ],
 [
 3090,
-1167
+1186
 ],
 [
 3173,
-1192
+1210
 ]
 ],
 "labelBBox": {
 "x": 2929,
-"y": 1011,
+"y": 1019,
 "width": 298,
-"height": 51
+"height": 52
 },
 "parent": null,
 "relations": [
@@ -40918,35 +40930,35 @@
 938
 ],
 [
-2660,
-955
+2576,
+947
 ],
 [
-3114,
-902
+3185,
+949
 ],
 [
 3254,
 998
 ],
 [
-3304,
-1033
+3309,
+1037
 ],
 [
-3333,
-1095
+3337,
+1107
 ],
 [
-3349,
-1148
+3352,
+1165
 ]
 ],
 "labelBBox": {
-"x": 3327,
-"y": 1002,
+"x": 3336,
+"y": 1011,
 "width": 272,
-"height": 69
+"height": 68
 },
 "dir": "back",
 "parent": null,
@@ -40968,38 +40980,38 @@
 "points": [
 [
 1901,
-923
+922
 ],
 [
 1939,
-944
+943
 ],
 [
 1977,
-969
+968
 ],
 [
 2008,
 998
 ],
 [
-2046,
-1035
+2050,
+1039
 ],
 [
-2078,
-1083
+2083,
+1095
 ],
 [
-2102,
-1127
+2107,
+1144
 ]
 ],
 "labelBBox": {
-"x": 2079,
-"y": 1002,
+"x": 2089,
+"y": 1011,
 "width": 266,
-"height": 69
+"height": 68
 },
 "parent": null,
 "relations": [],
@@ -41016,39 +41028,39 @@
 "label": "On pending createVend: emit Owner WS \napproval_request card \n(vend-card-emit.ts, agentWaiting: \nfalse); on consume: live consumed status",
 "points": [
 [
-1556,
-896
+1555,
+895
 ],
 [
 1494,
-920
+919
 ],
 [
-1428,
-953
+1427,
+952
 ],
 [
 1377,
 998
 ],
 [
-1336,
-1036
+1332,
+1041
 ],
 [
-1305,
-1091
+1300,
+1103
 ],
 [
-1284,
-1139
+1280,
+1155
 ]
 ],
 "labelBBox": {
 "x": 1386,
-"y": 1002,
+"y": 1011,
 "width": 283,
-"height": 69
+"height": 68
 },
 "parent": null,
 "relations": [],
@@ -41081,35 +41093,35 @@
 938
 ],
 [
-2554,
+2555,
 944
 ],
 [
-3587,
+3594,
 952
 ],
 [
-3630,
+3638,
 998
 ],
 [
-3679,
-1050
+3691,
+1054
 ],
 [
-3630,
-1104
+3636,
+1114
 ],
 [
 3562,
-1147
+1161
 ]
 ],
 "labelBBox": {
-"x": 3659,
-"y": 1025,
+"x": 3668,
+"y": 1034,
 "width": 274,
-"height": 21
+"height": 20
 },
 "parent": null,
 "relations": [],
@@ -41123,7 +41135,7 @@
 "id": "step-12",
 "source": "platform.webapp.egressHook",
 "target": "platform.webapp.egressInjector",
-"label": "Verdict: CONTINUE with a rewritten \nrequest (inject: the stand-in in \nAuthorization; forward: no credential) \nor REJECT (refusal text)",
+"label": "Verdict: CONTINUE with a rewritten \nrequest (inject: the stand-in in \nAuthorization, and for a GraphQL read \nthe hook's own query; forward: no \ncredential) or REJECT (refusal text)",
 "points": [
 [
 2923,
@@ -41142,23 +41154,23 @@
 998
 ],
 [
-4208,
-1168
+4209,
+1170
 ],
 [
 3805,
-1217
+1226
 ],
 [
 3553,
-1231
+1245
 ]
 ],
 "labelBBox": {
-"x": 4098,
+"x": 4099,
 "y": 1002,
-"width": 263,
-"height": 69
+"width": 271,
+"height": 86
 },
 "dir": "back",
 "parent": null,
@@ -41173,7 +41185,7 @@
 "id": "step-13",
 "source": "platform.webapp.egressInjector",
 "target": "platform.webapp.egressForwarder",
-"label": "Stand-in swapped for the token on the \nsession's own paths, inject only; \nupstream CONNECT with the upstream-only \ncredential",
+"label": "Stand-in swapped for the token on the \nsession's own paths and POST /graphql, \ninject only; upstream CONNECT with the \nupstream-only credential",
 "points": [
 [
 2550,
@@ -41207,7 +41219,7 @@
 "labelBBox": {
 "x": 2685,
 "y": 606,
-"width": 310,
+"width": 288,
 "height": 86
 },
 "dir": "back",
@@ -41229,39 +41241,39 @@
 "label": "CONNECT tunnel",
 "points": [
 [
-2043,
+2044,
 482
 ],
 [
 1497,
-543
+542
 ],
 [
-372,
+371,
 700
 ],
 [
-138,
+137,
 998
 ],
 [
-28,
-1139
+24,
+1144
 ],
 [
-85,
-1360
+84,
+1374
 ],
 [
 133,
-1487
+1504
 ]
 ],
 "labelBBox": {
-"x": 147,
-"y": 1011,
+"x": 146,
+"y": 1019,
 "width": 281,
-"height": 51
+"height": 52
 },
 "parent": null,
 "relations": [
@@ -41282,36 +41294,36 @@
 "points": [
 [
 1512,
-1322
+1339
 ],
 [
 1497,
-1328
+1345
 ],
 [
 1481,
-1333
+1350
 ],
 [
 1466,
-1338
+1355
 ],
 [
 1076,
-1457
+1474
 ],
 [
 601,
-1531
+1547
 ],
 [
 350,
-1564
+1581
 ]
 ],
 "labelBBox": {
 "x": 1233,
-"y": 1404,
+"y": 1421,
 "width": 273,
 "height": 21
 },

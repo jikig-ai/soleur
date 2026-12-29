@@ -62,7 +62,7 @@ export interface CanonicalAction {
   fields: { [k: string]: CanonicalValue };
 }
 
-/** The two vend kinds that have a canonical schema (#11637). graphql and reads are refused upstream and have none. */
+/** The two vend kinds that have a canonical schema (#11637). graphql and reads never get an approval, so they have none. */
 export type VendKind = "git-push" | "rest";
 
 /**

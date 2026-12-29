@@ -155,6 +155,8 @@ describe("the PR-3b1 widening of the closed sets", () => {
     "body-not-showable",
     // #14893: the refs a broker push may never write.
     "default-branch", "ref-outside-heads", "delete", "default-branch-unknown",
+    // #14892 PR 4: why a GraphQL request was refused.
+    "graphql-write", "graphql-search", "graphql-repository", "graphql-projects", "graphql-field", "graphql-form",
   ];
 
   it("exports exactly the interceptor's subreasons", () => {
@@ -295,10 +297,14 @@ describe("one emitter", () => {
       "flag.ts",
       // Review of #13848 (CTO R1): the git-protocol reply encoder, a pure leaf.
       "git-reply.ts",
+      // #14892 PR 4: the GraphQL read check, its field table, and the two checks it shares with classify.ts.
+      "graphql-fields.ts",
+      "graphql-read.ts",
       "inject-hosts.ts",
       "intercept-contract.ts",
       "intercept.ts",
       "receive-pack.ts",
+      "request-checks.ts",
       "session-scope.ts",
       "vend-agent-text.ts",
       "vend-audit-keys.ts",
