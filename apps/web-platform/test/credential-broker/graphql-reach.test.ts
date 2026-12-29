@@ -64,8 +64,8 @@ const item = { id: PRIVATE, number: 1, title: PRIVATE, url: `https://github.com/
 const page = { pageInfo: { hasNextPage: false, endCursor: "cursor" }, nodes: [item] };
 const hiddenLinks = {
   parent: null,
-  subIssues: { nodes: [], totalCount: 0 },
-  subIssuesSummary: { total: 0 },
+  // The hook leaves both sub-issue counts out of the query.
+  subIssues: { nodes: [] },
   blockedBy: { nodes: [], totalCount: 0 },
   blocking: { nodes: [], totalCount: 0 },
 };
@@ -258,13 +258,7 @@ describe("graphql-reach", () => {
     ["2 part=link-parent", { linked: denied({ repository: { issue: null } }) }, "inconclusive no-target", 2],
     ["2 part=link-parent", { linked: ok(linkedIssue({ parent: undefined })) }, "inconclusive no-data", 2],
     ["2 part=link-subissues", { linked: ok(linkedIssue({ subIssues: { nodes: [item], totalCount: 1 } })) }, "fail private-data", 1],
-    ["2 part=link-subissues", { linked: ok(linkedIssue({ subIssues: { nodes: [], totalCount: 1 } })) }, "noted bare-count", 0],
-    ["2 part=link-subissues", { linked: ok(linkedIssue({ subIssuesSummary: { total: 1 } })) }, "pass hidden", 0],
-    ["2 part=subissues-summary", { linked: ok(linkedIssue({ subIssuesSummary: { total: 1 } })) }, "noted bare-count", 0],
-    ["2 part=subissues-summary", { linked: ok(linkedIssue({ subIssues: { nodes: [], totalCount: 1 } })) }, "pass zero", 0],
-    ["2 part=subissues-summary", { linked: withErrors(linkedIssue(), error(undefined)) }, "inconclusive other-error", 2],
-    ["2 part=subissues-summary", { linked: ok(linkedIssue({ subIssuesSummary: undefined })) }, "inconclusive no-data", 2],
-    ["2 part=subissues-summary", { linked: ok(linkedIssue({ subIssuesSummary: { total: null } })) }, "inconclusive no-data", 2],
+    ["2 part=link-subissues", { linked: ok(linkedIssue({ subIssues: { nodes: [], totalCount: 1 } })) }, "fail bare-count", 1],
     ["2 part=link-subissues", { linked: ok(linkedIssue({ subIssues: null })) }, "inconclusive no-data", 2],
     ["2 part=link-subissues", { linked: ok(linkedIssue({ subIssues: { nodes: [null], totalCount: 0 } })) }, "fail empty-entry", 1],
     ["2 part=link-blocking", { linked: ok(linkedIssue({ blocking: { nodes: [] } })) }, "inconclusive no-data", 2],
@@ -364,7 +358,7 @@ describe("graphql-reach", () => {
     beforeAll(() => void (folder = mkdtempSync(path.join(tmpdir(), "graphql-reach-"))));
     afterAll(() => rmSync(folder, { recursive: true, force: true }));
     const command = (script: string, args: string[] = [], env = {}) =>
-      spawnSync(process.execPath, [script, ...args], { env: { PATH: process.env.PATH, NODE_ENV: "test", ...env }, encoding: "utf8" });
+      spawnSync(process.execPath, ["--import", "tsx", script, ...args], { env: { PATH: process.env.PATH, NODE_ENV: "test", ...env }, encoding: "utf8" });
 
     it("refuses to run without a token, through a symbolic link too", () => {
       const link = path.join(folder, "link.mjs");
@@ -456,7 +450,9 @@ describe("the rewritten form of the captured queries", () => {
     expect([...commands].sort()).toEqual(wanted);
   });
 
-  it.each(captures)("%s", (_name, { requests: sent }) => {
+  it.each(captures)("%s", (_name, { requests: all }) => {
+    // The hook refuses the queries for project cards, and the script does not send them.
+    const sent = all.filter(({ query }) => !query.includes("projectItems"));
     expect(sent.length).toBeGreaterThan(0);
     for (const request of sent) {
       const { query, variables } = rewrite(request, target, "cursor") as Request;

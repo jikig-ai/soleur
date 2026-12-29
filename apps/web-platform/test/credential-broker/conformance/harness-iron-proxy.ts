@@ -197,7 +197,7 @@ function ironProxyCarrier(world: World): Carrier {
       const recorder: Pick<Interceptor, "decide"> = { decide: async (req) => (seen.verdict = await interceptor.decide(req)) };
       // Absent or malformed only in the rows whose session the core refuses (21b, 21c), so no inject arm reads it there.
       const standIn = world.session.credentialStandIn ?? "";
-      const res = answerOverWire(await handleTransformRequest(recorder, msg, standIn));
+      const res = answerOverWire((await handleTransformRequest(recorder, msg, standIn)).res);
       const verdict = seen.verdict;
 
       if (res.action === TransformAction.TRANSFORM_ACTION_CONTINUE) {
