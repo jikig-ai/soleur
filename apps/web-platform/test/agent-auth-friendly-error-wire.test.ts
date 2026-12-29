@@ -220,8 +220,10 @@ describe("cc runner — friendly CLI auth-failure reply (#11086)", () => {
 
     // The failing turn's Query is NOT closed at the result (a queued message is never dropped)...
     expect(mock.closeSpy).not.toHaveBeenCalled();
-    // ...but the next dispatch tears it down and builds a cold one.
+    // ...but the next dispatch tears it down and builds a cold one. It is not warm until then, so ws-handler sends the document.
+    expect(runner.hasWarmQuery?.("conv-auth")).toBe(false);
     await runner.dispatch(dispatchArgs(events));
+    expect(runner.hasWarmQuery?.("conv-auth")).toBe(true);
     expect(calls.n).toBe(2);
     expect(mock.closeSpy).toHaveBeenCalledTimes(1);
     // The eviction carries the `auth-failed` reason: the dispatcher keeps the worktree lease held for the immediate re-acquire

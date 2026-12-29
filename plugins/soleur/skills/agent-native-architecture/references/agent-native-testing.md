@@ -501,7 +501,7 @@ Agent tests cost API tokens. Strategies to manage:
 ```typescript
 // Use smaller models for basic tests
 const testConfig = {
-  model: process.env.CI ? "claude-haiku-5-5" : "claude-opus-5-5",
+  model: process.env.CI ? "claude-haiku-5-5" : "claude-opus-5-6",
   maxTokens: 500,  // Limit output length
 };
 
