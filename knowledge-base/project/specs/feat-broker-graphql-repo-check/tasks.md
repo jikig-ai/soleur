@@ -21,7 +21,7 @@ broker flag stays 0 in dev and prd. Rulings and draft texts: `plan-rulings.md` b
 - [x] 1.6 Hook refuses `GET /event-subscriptions` (`classify.ts`); session row; CLO rules on the extra audit lines
 - [x] 1.7 Bring over the two learnings of 2026-12-28 (`d2c56e4be4` and the one on query limits) and the checklist line (`6a189bf398`)
 - [x] 1.8 CPO approves the prompt text
-- [ ] 1.9 Guard 3 mutation rows, review, ship with `Ref #14892`
+- [x] 1.9 Guard 3 mutation rows, review, ship with `Ref #14892`
 - [ ] 1.10 After the deploy: does the daily image scan recognise this gh package?
 
 ## PR 2: pull requests over REST (new branch from main, merged after PR 1)
@@ -60,6 +60,15 @@ broker flag stays 0 in dev and prd. Rulings and draft texts: `plan-rulings.md` b
 - [ ] 4.7 The whole table in `graphql-fields.ts` and `graphql-read.ts`
 - [ ] 4.8 Conformance rows and freeze entries
 - [ ] 4.9 Refusal texts, live prompt, copy deck; CPO, then copywriter
+  From the last panel on PR 2 (#14908, 2026-12-29). None is live while the broker is off.
+  - [ ] 4.9.1 Percent codes for every `gh api` address, `tarball/<ref>` and `contents/<path>` too, with `?` as `%3F` (SEC-6, PAT-2)
+  - [ ] 4.9.2 Quote the three values of `lfs-get <oid> <size> <ext>` (SEC-5)
+  - [ ] 4.9.3 "names the Owner" must not match GitHub's "already exists for <owner>:<branch>" (ARCH-7, AP-1)
+  - [ ] 4.9.4 A second check that fails is not "no pull request is open" (AP-2)
+  - [ ] 4.9.5 Commit first, on a feature branch, before the look for new commits (UI-15, AP-3)
+  - [ ] 4.9.6 The test "every refusal names the Owner or Soleur" loops over `REFUSALS`: it reads 38 of 63 texts (TD-10, TS-5, PAT-4, CQ-10, SIMP-4, ARCH-8, AP-4)
+  - [ ] 4.9.7 Copy deck note for `977fa0afdb` and its sign-off; "every path is quoted" excludes `> <file>.tgz` (CQ-8, CQ-9, PAT-3)
+  - [ ] 4.9.8 `session-rows.ts`: move the comment "The file that holds a branch" to `branchFile` (CQ-11)
 - [ ] 4.10 Rows `sdk-graphql-stub`, `sdk-graphql-refusals`, `pc-graphql-reads`; job permissions
 - [ ] 4.11 `rss-budget` again with the whole table
 - [ ] 4.12 Mutation rows of Guards 1 and 2
