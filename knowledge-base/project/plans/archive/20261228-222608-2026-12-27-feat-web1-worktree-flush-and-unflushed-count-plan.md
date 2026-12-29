@@ -404,7 +404,7 @@ This bar covers `run`. The everyday deploy sweep of PR 4 does not wait for step 
   and no request or legal hold is open. Otherwise one recorded re-capture with notice is allowed.
 - web-1 stays on the erasure roster until a read-back shows its volume is gone. No done row is written for
   it by hand. The ledger supports this without a code change (CTO).
-- Drafted wording: `knowledge-base/project/specs/feat-12870-worktree-flush/clo-wording.md`.
+- Drafted wording: `knowledge-base/project/specs/archive/20261228-222608-feat-12870-worktree-flush/clo-wording.md`.
 
 ## Notices (CPO, CLO)
 
@@ -787,7 +787,7 @@ tasks:
 
 **Status:** reviewed
 **Assessment:** CLO agent, 2026-12-27. The count may proceed. Any production snapshot is blocked until the
-Preconditions hold. Drafted wording: `knowledge-base/project/specs/feat-12870-worktree-flush/clo-wording.md`.
+Preconditions hold. Drafted wording: `knowledge-base/project/specs/archive/20261228-222608-feat-12870-worktree-flush/clo-wording.md`.
 
 ### Product/UX Gate
 

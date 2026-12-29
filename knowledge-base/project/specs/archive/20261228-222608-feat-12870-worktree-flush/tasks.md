@@ -1,6 +1,6 @@
 # Tasks: flush web-1's unsaved work and count what is left (#12870)
 
-Derived from `knowledge-base/project/plans/2026-12-27-feat-web1-worktree-flush-and-unflushed-count-plan.md`,
+Derived from `knowledge-base/project/plans/archive/20261228-222608-2026-12-27-feat-web1-worktree-flush-and-unflushed-count-plan.md`,
 which holds the rulings, guards and acceptance criteria. Plan only: each phase is one pull request and
 starts on the owner's go. No production act runs without the owner's typed go naming the exact command.
 
