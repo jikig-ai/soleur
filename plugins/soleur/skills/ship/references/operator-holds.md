@@ -13,7 +13,7 @@ compaction and was never present when `soleur:ship` is invoked standalone (entry
 "no hold in context" is then indistinguishable from "no hold was given" — the reports-clean-because-it-could-not-look shape
 this gate exists to end. If the plan file is unreachable, say so and stop; never read its absence as an all-clear.
 A merge order the operator sets after the plan was archived, or without a plan, is recorded as a `Merge-order hold:` PR
-comment instead, and the latest such comment replaces the plan's record ([unattended-waits.md](./unattended-waits.md), rule 1).
+comment instead, and the latest such comment replaces the archived plan's record ([unattended-waits.md](./unattended-waits.md), rule 1).
 
 Format (the `Gate:` grammar is defined once, in
 [standing-delegation.md](${CLAUDE_PLUGIN_ROOT}/skills/brainstorm-techniques/references/standing-delegation.md) section 3):

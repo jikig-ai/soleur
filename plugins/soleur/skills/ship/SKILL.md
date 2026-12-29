@@ -2183,11 +2183,11 @@ K=$(bash "${CLAUDE_PLUGIN_ROOT}/scripts/ci-head-verdict.sh" ready-count PR_NUMBE
   && bash "${CLAUDE_PLUGIN_ROOT}/scripts/ci-head-verdict.sh" wait-ready-run PR_NUMBER --before-count "$K"
 ```
 
-**Queue-ahead check, in its own Bash call before the arm check and again at the first `[ship.phase7.queued]` after it:** `bash "${CLAUDE_PLUGIN_ROOT}/scripts/queue-ahead-conflicts.sh" PR_NUMBER`. Unless its last line says `clean` or `no-queue`: [merge-queue-dequeue.md](${CLAUDE_PLUGIN_ROOT}/skills/ship/references/merge-queue-dequeue.md) ("Conflict with an entry ahead"). Before ANY arm or disarm (read holds first), a promised watch, or after a restart: [unattended-waits.md](./references/unattended-waits.md).
-
 **Arm only through the arm check** in [review-evidence-comment.md](${CLAUDE_PLUGIN_ROOT}/skills/review/references/review-evidence-comment.md#arm-check) (also gate text, domain seats): run its first statement, then the lock block below, in one Bash call; on `ARM_CHECK refused`, do what that file says next.
 
 Arm through the arm check ONLY on exit 0; on exit 4 report "not readied", else "readied but unarmed", with its last output line; follow [ready-run-wait.md](${CLAUDE_PLUGIN_ROOT}/skills/ship/references/ready-run-wait.md) (no undo after a failed `ready-count`). A non-draft PR goes straight to the arm.
+
+**Queue-ahead check, in its own Bash call before the arm check and again at the first `[ship.phase7.queued]` after it:** `bash "${CLAUDE_PLUGIN_ROOT}/scripts/queue-ahead-conflicts.sh" PR_NUMBER`. Unless its last line says `clean` or `no-queue`: [merge-queue-dequeue.md](${CLAUDE_PLUGIN_ROOT}/skills/ship/references/merge-queue-dequeue.md) ("Conflict with an entry ahead"). Before ANY arm or disarm (read holds first), a promised watch, or after a restart: [unattended-waits.md](./references/unattended-waits.md).
 
 If `bash "${CLAUDE_PLUGIN_ROOT}/scripts/changed-paths.sh" --match '^\.github/(workflows|actions)/' origin/main...HEAD` does not exit 42 (42 = no match), tell the operator in chat now: auto-merge is queued and polled as usual, but this PR has no agent `--admin` fallback (`UNTRUSTED-CI`), so if a BEHIND livelock sets in they will be asked to merge it. See [settle-then-admin-merge.md](${CLAUDE_PLUGIN_ROOT}/skills/ship/references/settle-then-admin-merge.md). **Why:** #8611.
 

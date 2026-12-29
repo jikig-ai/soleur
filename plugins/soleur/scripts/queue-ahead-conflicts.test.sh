@@ -47,9 +47,11 @@ cat > "$ROOT/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 d="$(cd "$(dirname "$0")/.." && pwd)"
 refuse() { printf '%s\n' "$*" >> "$d/refused"; exit 64; }
+[[ -z "${GH_REPO:-}" ]] || refuse "GH_REPO=$GH_REPO"
 [[ $# -eq 12 && "$1 $2" == "api graphql" && "$3 $4" == "-F owner={owner}" && "$5 $6" == "-F name={repo}" \
    && "$7" == -F && "$8" == "number=$(cat "$d/pr")" && "$9" == -f && "${10}" == query=* && "${11}" == --jq ]] || refuse argv "$@"
-for field in baseRefName headRefOid 'mergeQueueEntry{position}' 'entries(first:100)' totalCount 'pageInfo{hasNextPage}' estimatedTimeToMerge; do
+for field in baseRefName headRefOid 'mergeQueueEntry{position}' 'entries(first:100)' totalCount 'pageInfo{hasNextPage}' \
+    'nodes{position estimatedTimeToMerge pullRequest{number headRefOid}}'; do
   [[ "${10}" == *"$field"* ]] || refuse "query without $field" "$@"
 done
 # A failing read prints a complete, clean-looking answer first: only its exit code says that it failed.
@@ -115,11 +117,27 @@ WEIRD=$'we\nird\033[31m\303\251'
 at "$M0"; put "$WEIRD" left; put a.txt one w1 three; P26="$(commit weird-own)"; pull 26 "$P26"
 at "$M0"; put "$WEIRD" right; put a.txt one w2 three; E27="$(commit weird-entry)"; pull 27 "$E27"
 g checkout -q --orphan alone; g rm -rfq .; put z.txt z; E31="$(commit unrelated)"; pull 31 "$E31"
+# a release branch off main; main's M2 is what the PR 40 and the entry 41 are stacked on when the base is rel/1
+g push -q "$ORIGIN" "$M0:refs/heads/rel/1"
+at "$M2"; put r40.txt x; P40="$(commit on-main-own)"; pull 40 "$P40"
+at "$M2"; put r41.txt y; E41="$(commit on-main-entry)"; pull 41 "$E41"
+# own PR 42 conflicts with main (c.txt); entry 43 only contains main's change and touches another file
+at "$M1"; put c.txt one own three; P42="$(commit conflicts-with-main)"; pull 42 "$P42"
+at "$M2"; put r43.txt y; E43="$(commit only-contains-main)"; pull 43 "$E43"
+# one file renamed two ways: a conflict only while rename detection is on
+at "$M0"; g mv b.txt b-own.txt; P44="$(commit renamed-one-way)"; pull 44 "$P44"
+at "$M0"; g mv b.txt b-entry.txt; E45="$(commit renamed-another-way)"; pull 45 "$E45"
+# the base branch says that dir2/lock cannot be merged; both sides change different lines of it
+at "$M0"; put dir2/lock 1 2 3 4 5 6 7 8 9; put .gitattributes 'lock -merge' 'a.txt merge=union'; NM="$(commit no-merge)"
+g push -q "$ORIGIN" "$NM:refs/heads/rel/nm"
+put dir2/lock own 2 3 4 5 6 7 8 9; P46="$(commit lock-own)"; pull 46 "$P46"
+at "$NM"; put dir2/lock 1 2 3 4 5 6 7 8 entry; E47="$(commit lock-entry)"; pull 47 "$E47"
 GONE=0123456789abcdef0123456789abcdef01234567   # no such object anywhere
 # candidates for --head: they exist in the clone only, never on origin
 at "$P10"; put e.txt e; C_OK="$(commit fix-clean)"
 at "$P10"; put b.txt one fix three; C_B="$(commit fix-touching-b)"
 at "$P10"; put c.txt one fix three; C_C="$(commit fix-touching-c)"
+at "$P10"; g merge -q --no-ff -m merges-the-entry "$E12"; C_ST="$(g rev-parse HEAD)"
 at "$M1"; put e.txt e; C_OFF="$(commit not-on-top-of-own)"
 
 # ── the runner ──
@@ -158,18 +176,18 @@ _rc=0; _o="$(g merge-tree --write-tree "$P10" "$GONE" 2>/dev/null)" || _rc=$?
 # ── entries ahead ──
 clone; api "$P10" null "11:1:$E11:600"
 row "conflict, eta given" 10 1 "conflict ahead=#11 eta_min=10 files=a.txt
-$Q state=conflict pr=10 listed=1 checked=1"
+$Q state=conflict pr=10 listed=2 checked=2"
 clone; api "$P10" null "12:1:$E12:601"
 ! git -C "$C" cat-file -e "$E12" 2>/dev/null; chk $? "CONTROL the entry head is not in the clone before the run" ""
 row "G8 clean pair prints only the last line; the head is fetched from the remote" 10 0 "$Q state=clean pr=10 listed=1 checked=1"
 clone; api "$P10" null "12:1:$E12:0" "11:2:$E11:601"
 row "G3 clean first, conflict second; not queued means every entry counts; eta rounds up" 10 1 "conflict ahead=#11 eta_min=11 files=a.txt
-$Q state=conflict pr=10 listed=2 checked=2"
+$Q state=conflict pr=10 listed=3 checked=3"
 clone; api "$P10" 2 "12:1:$E12:60" "10:2:$P10:120" "11:3:$E11:180"
 row "G5 the only conflict is behind a queued PR" 10 0 "$Q state=clean pr=10 listed=1 checked=1"
 clone; api "$P10" 3 "11:1:$E11:null" "12:2:$E12:60" "10:3:$P10:120"
 row "queued behind a conflict, null estimate" 10 1 "conflict ahead=#11 eta_min=unknown files=a.txt
-$Q state=conflict pr=10 listed=2 checked=2"
+$Q state=conflict pr=10 listed=3 checked=3"
 clone; api "$P10" 1 "10:1:$P10:60" "11:2:$E11:60"
 row "first in the queue: nothing is ahead" 10 0 "$Q state=clean pr=10 listed=0 checked=0"
 clone; api "$P10" null
@@ -178,12 +196,56 @@ clone; QUEUE=no; api "$P10" null
 row "a repository without a merge queue" 10 0 "$Q state=no-queue pr=10 listed=0 checked=0"
 clone; api "$P25" null "24:1:$E24:60"
 row "a conflict without a file name" 25 1 "conflict ahead=#24 eta_min=1 files=-
-$Q state=conflict pr=25 listed=1 checked=1"
+$Q state=conflict pr=25 listed=2 checked=2"
 clone; api "$P26" null "27:1:$E27:60"
 row "two files, one with control characters in its name, stay on one line" 26 1 'conflict ahead=#27 eta_min=1 files=a.txt, "we\nird\033[31m\303\251"
-'"$Q state=conflict pr=26 listed=1 checked=1"
+'"$Q state=conflict pr=26 listed=2 checked=2"
+
+clone; api "$P10" 10 "11:9:$E11:60" "10:10:$P10:60"
+row "positions compare as numbers: 9 is ahead of 10" 10 1 "conflict ahead=#11 eta_min=1 files=a.txt
+$Q state=conflict pr=10 listed=2 checked=2"
+clone; api "$P10" 1 "10:1:$P10:60" "11:1:$E11:60"
+row "an entry with the PR's own position is compared, not dropped" 10 1 "conflict ahead=#11 eta_min=1 files=a.txt
+$Q state=conflict pr=10 listed=2 checked=2"
+clone; api "$P42" null "43:1:$E43:60"
+row "a PR that conflicts with the base is told so, not only that an entry conflicts" 42 1 "conflict ahead=#43 eta_min=1 files=c.txt
+conflict base=main files=c.txt
+$Q state=conflict pr=42 listed=2 checked=2"
+
+# ── the caller's git settings do not decide: each of these makes a plain merge-tree in the clone read clean ──
+HIT="conflict ahead=#11 eta_min=1 files=a.txt
+$Q state=conflict pr=10 listed=2 checked=2"
+plain() {  # plain <own> <entry>: the control, the same pair judged with the clone's own settings
+  git -C "$C" fetch -q --no-write-fetch-head origin "refs/pull/$1/head" "refs/pull/$2/head"
+  git -C "$C" merge-tree --write-tree "$3" "$4" >/dev/null 2>&1; chk $? "CONTROL $5: a plain merge-tree reads clean" ""
+}
+clone; api "$P10" null "11:1:$E11:60"; git -C "$C" config merge.default union; plain 10 11 "$P10" "$E11" "merge.default=union"
+row "merge.default=union" 10 1 "$HIT"
+clone; api "$P10" null "11:1:$E11:60"; git -C "$C" config merge.mine.driver "touch $ROOT/driver-ran"
+mkdir -p "$C/.git/info"; printf 'a.txt merge=mine\n' > "$C/.git/info/attributes"; plain 10 11 "$P10" "$E11" "a local merge driver"; rm -f "$ROOT/driver-ran"
+row "a merge driver selected by .git/info/attributes" 10 1 "$HIT"
+[[ ! -e "$ROOT/driver-ran" ]]; chk $? "the caller's merge driver was not run" ""
+clone; api "$P10" null "11:1:$E11:60"; printf 'a.txt merge=union\n' > "$C/.gitattributes"; plain 10 11 "$P10" "$E11" "merge=union in the working tree"
+row "merge=union in the working tree" 10 1 "$HIT"
+clone; api "$P44" null "45:1:$E45:60"; git -C "$C" config merge.renames false
+row "rename detection switched off" 44 1 "$(git -C "$W" merge-tree --write-tree --name-only --no-messages "$E45" "$P44" | sed 1d | paste -sd, | sed 's/,/, /g; s/^/conflict ahead=#45 eta_min=1 files=/')
+$Q state=conflict pr=44 listed=2 checked=2"
+clone; api "$P10" null "11:1:$E11:60"; git -C "$C" fetch -q --no-write-fetch-head origin refs/pull/11/head; git -C "$C" replace "$E11" "$M0"
+row "a replace ref for the entry head" 10 1 "$HIT"
+clone; BASE=rel/nm; api "$P10" null "11:1:$E11:60"
+row "a merge=union line on the base branch does not hide a conflict" 10 1 "$HIT"
+clone; BASE=rel/nm; api "$P46" null "47:1:$E47:60"
+g merge-tree --write-tree "$P46" "$E47" >/dev/null 2>&1; [[ $? -le 1 ]]; chk $? "CONTROL the lock pair is mergeable input" ""
+row "a file that the base branch marks -merge conflicts, although its lines do not" 46 1 "conflict ahead=#47 eta_min=1 files=dir2/lock
+$Q state=conflict pr=46 listed=2 checked=2"
 
 # ── unknown, never clean ──
+clone; BASE=rel/1; api "$P40" null "41:1:$E41:60"
+row "a pair that is stacked for its own base branch, though not for main" 40 2 "unknown ahead=#41 reason=stacked
+$Q state=unknown pr=40 listed=1 checked=0"
+ROWN=$((ROWN + 1)); C="$ROOT/clone$ROWN"; git clone -q --depth 1 "file://$ORIGIN" "$C"; api "$P10" null "12:1:$E12:60"
+row "a shallow clone" 10 2 "unknown ahead=#12 reason=unreadable
+$Q state=unknown pr=10 listed=1 checked=0"
 clone; api "$P10" null "30:1:$GONE:60"
 row "G1 an entry head that cannot be fetched" 10 2 "unknown ahead=#30 reason=unreadable
 $Q state=unknown pr=10 listed=1 checked=0"
@@ -199,7 +261,7 @@ $Q state=unknown pr=10 listed=2 checked=1"
 clone; api "$P10" null "30:1:$GONE:60" "11:2:$E11:60"
 row "G7 a conflict wins over an unknown, and the unknown is not counted as checked" 10 1 "unknown ahead=#30 reason=unreadable
 conflict ahead=#11 eta_min=1 files=a.txt
-$Q state=conflict pr=10 listed=2 checked=1"
+$Q state=conflict pr=10 listed=3 checked=2"
 clone; api "$P20" null "21:1:$E21:60"
 row "G6 a stacked pair" 20 2 "unknown ahead=#21 reason=stacked
 $Q state=unknown pr=20 listed=1 checked=0"
@@ -227,16 +289,36 @@ clone; api "$P10" null "12:1:$E12:\"soon\""
 row "an estimate that is not a number" 10 2 "$(wu 10 parse)"
 clone; BASE='--upload-pack=x'; api "$P10" null "12:1:$E12:60"
 row "a branch name that looks like an option" 10 2 "$(wu 10 parse)"
-for json in '{"data":{"repository":{"pullRequest":null}}}' '{"data":{"repository":{"pullRequest":{"state":"OPEN","baseRefName":"main","headRefOid":"'"$P10"'"}}}}'; do
+clone; QUEUE=no; api "$P10" 1
+row "a queue position without a queue" 10 2 "$(wu 10 parse)"
+for json in '{"data":{"repository":{"pullRequest":null}}}' '{"data":{"repository":{"pullRequest":{"state":"OPEN","baseRefName":"main","headRefOid":"'"$P10"'","mergeQueueEntry":null}}}}' '{"data":{"repository":{"pullRequest":{"state":"OPEN","baseRefName":"main","headRefOid":"'"$P10"'"}}}}'; do
   clone; printf '%s\n' "$json" > "$ROOT/api.json"
   row "an answer without the queue fields" 10 2 "$(wu 10 parse)"
 done
 clone; BASE=gone; api "$P10" null "12:1:$E12:60"
 row "a base branch that cannot be fetched" 10 2 "$(wu 10 base-fetch)"
+clone; git -C "$C" update-ref refs/remotes/origin/main "$M0"; cand "$C_C"; git -C "$ORIGIN" update-ref -d refs/heads/main "$M2"
+api "$P10" null; row "a base that is gone from origin is not replaced by the old tracking ref" 10 2 "$(wu 10 base-fetch)" --head "$C_C"
+git -C "$ORIGIN" update-ref refs/heads/main "$M2"
+clone; git -C "$C" fetch -q --no-write-fetch-head origin refs/pull/12/head; api "$E12" null "13:1:$E13:60"   # the wrong head is a local object
+row "origin's pull ref is not the head the API named: another repository, or just pushed" 10 2 "$(wu 10 head)"
+clone; git -C "$C" remote set-url origin "$ROOT/no-such-repository"; api "$P10" null "12:1:$E12:60"
+row "an origin that cannot be read" 10 2 "$(wu 10 origin)"
+# a stalled connection: ssh never answers; the stub timeout keeps the script's argv and shortens only the limit
+mkdir -p "$ROOT/slow"
+printf '#!/usr/bin/env bash\n[[ "$1 $2 $3" == "-k 2 60" ]] || exit 64\nshift 3; exec "%s" -k 1 2 "$@"\n' "$(command -v timeout)" > "$ROOT/slow/timeout"
+printf '#!/usr/bin/env bash\nexec sleep 30\n' > "$ROOT/slow/ssh"; chmod +x "$ROOT/slow/timeout" "$ROOT/slow/ssh"
+clone; git -C "$C" remote set-url origin ssh://stalled.invalid/x; api "$P10" null "12:1:$E12:60"
+ENVV=(PATH="$ROOT/slow:$ROOT/bin:$PATH" GIT_SSH_COMMAND="$ROOT/slow/ssh"); t0=$SECONDS
+row "a stalled connection is ended by the limit" 10 2 "$(wu 10 origin)"
+(( SECONDS - t0 < 25 )); chk $? "the stalled row ended before the connection did" "$((SECONDS - t0)) s"
+clone; api "$P10" null "12:1:$E12:60"; ENVV=(TMPDIR=/nonexistent)
+row "no place for the isolated repository" 10 2 "$(wu 10 temp)"
 clone; api "$GONE" null "12:1:$E12:60"
 row "a PR head that cannot be read" 10 2 "$(wu 10 head)"
 clone; api "$P10" null
 row "an argument that is not a number" x10 2 "$(wu - usage)"
+row "a leading zero" 010 2 "$(wu - usage)"
 row "no argument" "" 2 "$(wu - usage)"
 row "an unknown option" 10 2 "$(wu 10 usage)" --heads "$C_OK"
 row "--head without a value" 10 2 "$(wu 10 usage)" --head
@@ -257,6 +339,9 @@ clone; cand "$C_C"; api "$P10" null
 git -C "$C" config remote.origin.fetch '+refs/heads/other:refs/remotes/origin/other'; git -C "$C" update-ref refs/remotes/origin/main "$M1"
 row "G11 a clone whose refspec leaves the base out, with an old base" 10 1 "conflict base=main files=c.txt
 $Q state=conflict pr=10 listed=1 checked=1" --head "$C_C"
+clone; cand "$C_ST"; api "$P10" null "12:1:$E12:60"
+row "--head, a fix that merged the entry's branch is stacked, not clean" 10 2 "unknown ahead=#12 reason=stacked
+$Q state=unknown pr=10 listed=2 checked=1" --head "$C_ST"
 clone; cand "$C_OFF"; api "$P10" null "12:1:$E12:60"
 row "G10 --head that is not on top of the PR head" 10 2 "$(wu 10 head)" --head "$C_OFF"
 clone; api "$P10" null "12:1:$E12:60"
@@ -267,7 +352,7 @@ snap() {
   git -C "$C" for-each-ref | grep -v 'refs/remotes/origin/main$'; git -C "$C" rev-parse HEAD; git -C "$C" symbolic-ref HEAD
   cksum < "$C/.git/index"; cksum < "$C/.git/FETCH_HEAD"; cksum < "$C/.git/config"; git -C "$C" --no-optional-locks status --porcelain; cat "$C/a.txt"
 }
-clone; assert_fixture_dir "$C"
+clone; assert_fixture_dir "$C"; git -C "$ORIGIN" tag seen-by-a-fetch "$M2"
 git -C "$C" fetch -q "$W" "$C_OK"; printf 'dirty\n' > "$C/a.txt"; printf 'staged\n' > "$C/st.txt"; git -C "$C" add st.txt
 api "$P10" null "11:1:$E11:60" "12:2:$E12:60"; before="$(snap)"
 row "read-only run" 10 1 "conflict ahead=#11 eta_min=1 files=a.txt
@@ -275,14 +360,16 @@ $Q state=conflict pr=10 listed=3 checked=3" --head "$C_OK"
 [[ -n "$before" && "$(snap)" == "$before" ]]; chk $? "refs, HEAD, index, FETCH_HEAD, config and working tree are unchanged" "before=[$before] after=[$(snap)]"
 clone; api "$P10" null "11:1:$E11:60"; ENVV=(GIT_DIR=/nonexistent GIT_INDEX_FILE=/nonexistent/index)
 row "an inherited GIT_DIR does not redirect the reads" 10 1 "conflict ahead=#11 eta_min=1 files=a.txt
-$Q state=conflict pr=10 listed=1 checked=1"
+$Q state=conflict pr=10 listed=2 checked=2"
+clone; api "$P10" null "12:1:$E12:60"; ENVV=(GH_REPO=someone/else)
+row "an inherited GH_REPO does not reach gh" 10 0 "$Q state=clean pr=10 listed=1 checked=1"
 _o="$(bash "$SUT" --help)"; _rc=$?
 [[ "$_rc" -eq 0 && "$_o" == *"$Q state="* ]]; chk $? "--help prints the output contract, exit 0" "rc=$_rc"
 
 # ── totals and the assertion floor ──
 echo ""
 echo "cases_run=$CASES_RUN passes=$passes fails=$fails"
-_min_cases=139
+_min_cases=211
 if [[ "$CASES_RUN" -lt "$_min_cases" ]]; then
   printf '[FATAL] assertion floor: only %s case(s) ran, floor is %s\n' "$CASES_RUN" "$_min_cases" >&2; exit 1
 fi
