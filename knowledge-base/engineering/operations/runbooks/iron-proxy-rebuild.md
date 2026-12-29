@@ -88,14 +88,15 @@ has completed. The 24-hour rule for a finding stands beside this one, and the ea
   is expected here. The run counts as completed once a person has read the finding and recorded the reading on #13946. Until then the 72
   hours of the previous completed scan go on. After that they run from the start of this run, not from the reading. If the
   reading shows a critical finding with a fix, the 24 hours run from the start of the first run that showed it, not from the reading. If
-  they are over, the broker goes off at once.
+  they are over, the broker goes off at once. The 7 days of a fixable high or unknown finding have the same start.
 - **A finding starts the 24 hours** even in a run that is not completed.
 - **Live digest:** the watcher prints no digest. Compare the digest in `apps/web-platform/infra/iron-proxy-image.provenance.md` at the run's
   `headSha` with the one at the deployed commit (`build_sha` from `https://app.soleur.ai/health`). They must be equal.
 - **New pin:** while the flag is on, no pin goes live, an undo included, without a completed scan of its own digest from the day of the
   merge, run on the branch (section 4, step 2). Its 72 hours start at that scan, not at the deploy. The scan must be completed
-  and read 0 fixable critical, high and unknown and 0 open advisories. `fix_state_unknown` does not pass. If the previous digest does not
-  pass, turn the flag off first, then undo.
+  and read 0 fixable critical, high and unknown and 0 open advisories. If the previous digest does not pass, turn the flag off first,
+  then undo. A scan that reads `fix_state_unknown` does not pass, with the flag on or off; only a written CTO ruling on that finding
+  lifts this.
 
 #### The commands that turn it off
 

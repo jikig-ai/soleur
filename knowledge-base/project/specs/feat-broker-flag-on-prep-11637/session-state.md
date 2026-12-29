@@ -61,7 +61,7 @@ Not counted above: one CTO spawn for the audit rulings and two CTO rounds inside
 | ARCH-3, ARCH-4, ARCH-5, CQ-5, PAT-5, SIMP-8 | ADR and diagram text overstated, unmarked or cut | architecture-strategist, code-quality-analyst, pattern-recognition-specialist, code-simplicity-reviewer | c21b8faa22 |
 | CQ-6, NX-1, UI-6, SIMP-1, SIMP-4, SIMP-5, PAT-4 | comments and tests around the inbox and the posture | code-quality-analyst, general-purpose, code-simplicity-reviewer, pattern-recognition-specialist | c21b8faa22 |
 | DM-1, DM-2, SIMP-2, SIMP-3, SIMP-6 | test cases for used_before, repeated assertions | data-migration-expert, code-simplicity-reviewer | 7c5780b209 |
-| AN-1, AN-3, AN-4, UI-3, UI-5, DI-4 | what the agent is told after a use, a denial or a refusal | agent-native-reviewer, user-impact-reviewer, data-integrity-guardian | third pull request (its text files); limit stated in ADR-309 |
+| AN-1 to AN-4, UI-3, UI-5, DI-4 | what the agent is told after a use, a denial or a refusal | agent-native-reviewer, user-impact-reviewer, data-integrity-guardian | third pull request (its text files); limit stated in ADR-309 |
 | CQ-3, PAT-2, PAT-3, PAT-6, UI-7, ST-4 | stale comments in files left to the third pull request | code-quality-analyst, pattern-recognition-specialist, user-impact-reviewer | third pull request |
 | ST-5 | the sharding runbook does not say how to move an arm boundary | structural-enumeration | this commit |
 | ST-6 | a user's own stored `GITHUB_TOKEN` stays in a flag-on session | structural-enumeration | third pull request, as a question for the CTO agent; older than this pull request |
@@ -81,6 +81,10 @@ class=sibling shapes round=1 class-fix=landed run-time-binding=no — the workfl
 | STF-1, STF-3, TD-4 | the battery step check does not see the shape of the step | structural-enumeration, test-design-reviewer | fix round 1 |
 | CQ-9, CQ-10, ARCH-8, UI-9, STF-2, SEC-2, DV-8 | gaps in the scan rule and the switch-on order | code-quality-analyst, architecture-strategist, user-impact-reviewer, structural-enumeration, security-sentinel, deployment-verification-agent | fix round 1; commands in the third pull request |
 | AN-5 to AN-7, FP-1, TS-F1, CQ-11 to CQ-13, DI-6, DV-7, DV-9, PATF-2, PATF-3, LEGAL-8 to LEGAL-10, UI-10 | wording and records | several | fix round 1, or the list below |
+
+### Verification pass
+
+One fresh seat over a58e4d9906..63739d32b9: 0 P1, 0 P2, 5 P3, all wording. The seat stopped early (a guard refused one bundled search), so the same seat finishes over the text with those five corrections.
 
 ### For the third pull request (added by the review)
 - Migration with the early return in `check_credential_broker_b1_admission` (CTO ruling), live before the flip script runs. Keep the list check in the deciding statement and what verify/203 requires; compare scan counters with a listed workspace as control; add a verify file; never run its down while the mirror is 1

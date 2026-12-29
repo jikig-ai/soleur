@@ -189,7 +189,7 @@ matrix_ok "$MON_WF" && pass "main-health-monitor.yml matrix.battery carries all 
 # string in place, and then rows run in no arm while each arm accounts only for the range it got.
 # The step's keys and the job's `defaults`, `env` and `continue-on-error` are pinned too: `shell: bash -n {0}` or an `if:` would run no row.
 # Threat model: an accidental edit. Not covered: scripts/lib/rows-range.sh and the inside of the battery (their own tests), earlier
-# steps of the job, ci.yml's job-level `if:`, and the workflow-level `env` of the monitor.
+# steps of the job, a job-level `if:`, and a workflow-level `env`.
 # $1 = workflow file, $2 = "1" to plant that line after `args=()`, "2" to plant a `shell:` (the mutants). Exit 0 iff every entry gets
 # exactly its own argv; 4 = a wrong argv, 5 = another shape of the step or the job.
 step_argv_ok() {
