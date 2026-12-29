@@ -1206,11 +1206,11 @@ describe("classifyRequest: git push (rows 9, 20, 22, 44)", () => {
 // #14893, Guard 4: no broker push updates the default branch, `main`, `master` or a ref outside `refs/heads/`, deletes a ref, or
 // updates more than one. Every push passes this arm before an approval is read, so the refusal holds with a card approved.
 describe("classifyRequest: the refs a push may never write (#14893, Guard 4)", () => {
-  type Update = readonly [ref: string, neu?: string];
+  type Update = readonly [ref: string, neu?: string, old?: string];
   const ZERO = "0".repeat(40);
   const body = (updates: readonly Update[], option = false) => {
-    const lines = updates.map(([ref, neu], i) => {
-      const line = `${SHA("a")} ${neu ?? SHA("b")} ${ref}`;
+    const lines = updates.map(([ref, neu, old], i) => {
+      const line = `${old ?? SHA("a")} ${neu ?? SHA("b")} ${ref}`;
       return pkt(i === 0 ? `${line}\0report-status${option ? " push-options" : ""}\n` : `${line}\n`);
     });
     return enc(`${lines.join("")}0000${option ? `${pkt("ci.skip\n")}0000` : ""}${updates.some(([, neu]) => neu !== ZERO) ? PACK : ""}`);
@@ -1248,6 +1248,33 @@ describe("classifyRequest: the refs a push may never write (#14893, Guard 4)", (
 
   it.each(["refs/heads/feature", "refs/heads/trunk", "refs/tags/v1"])("a delete of %s is delete", (ref) => {
     expect(push([[ref, ZERO]])).toMatchObject(refusedAs("delete", [ref]));
+  });
+
+  // The session's code picks the encoding, so a gzip body gets the same refusals.
+  it.each<[string, readonly Update[], string | null, boolean]>([
+    ["default-branch", [["refs/heads/trunk"]], TRUNK, false],
+    ["default-branch", [["refs/heads/main"]], TRUNK, false],
+    ["ref-outside-heads", [["refs/tags/v1"]], TRUNK, false],
+    ["delete", [["refs/heads/feature", ZERO]], TRUNK, false],
+    ["too-many-updates", [["refs/heads/a"], ["refs/heads/b"]], TRUNK, false],
+    ["push-option", [["refs/heads/feature"]], TRUNK, true],
+    ["default-branch-unknown", [["refs/heads/feature"]], null, false],
+  ])("a gzip push is %s too (%j)", (subreason, updates, defaultBranch, option) => {
+    const r = classify(
+      { host: GITHUB_HOST, method: "POST", requestTarget: "/acme/widgets.git/git-receive-pack", headers: [["Content-Encoding", "gzip"]], body: new Uint8Array(gzipSync(body(updates, option))) },
+      ALLOWED,
+      [OWN_ID],
+      defaultBranch,
+    );
+    expect(r).toMatchObject(refusedAs(subreason, updates.map(([ref]) => ref)));
+  });
+
+  // An all-zero old id creates the ref: a new `main` or tag is refused like an update of one.
+  it.each([
+    ["refs/heads/main", "default-branch"],
+    ["refs/tags/v1", "ref-outside-heads"],
+  ])("a push that creates %s is %s", (ref, subreason) => {
+    expect(push([[ref, SHA("b"), ZERO]])).toMatchObject(refusedAs(subreason, [ref]));
   });
 
   it("a delete with sha256 ids is delete", () => {
@@ -1289,8 +1316,8 @@ describe("classifyRequest: the refs a push may never write (#14893, Guard 4)", (
     expect(push([[ref]], "")).toMatchObject(refusedAs("default-branch-unknown", [ref]));
   });
 
-  // A push that breaks two rules gets the reason that holds longest: an unknown default branch (the only one that emails) comes
-  // first, and the text for each of the others names a push that can work.
+  // A push that breaks two rules gets the first reason `pushRefusal` checks. An unknown default branch comes first, because it is
+  // the only one that emails.
   it.each<[string, readonly Update[], string | null, string, boolean]>([
     ["unknown, two refs", [["refs/heads/a"], ["refs/heads/b"]], null, "default-branch-unknown", false],
     ["unknown, a delete", [["refs/heads/a", ZERO]], null, "default-branch-unknown", false],

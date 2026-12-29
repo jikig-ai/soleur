@@ -193,7 +193,7 @@ const GZIP_CE: [string, string] = ["Content-Encoding", "gzip"];
 
 /**
  * Row 9c's plain push: pending with this hash. Pinned as a literal, not recomputed, so a change to what the push hashes (the
- * capabilities, the server-side fast_forward) turns the row red. Until #14893 row 22e held this pin, with a push option.
+ * capabilities, the server-side fast_forward) turns the row red.
  */
 export const PINNED_PLAIN_PUSH_HASH = "9a25ab6938e8398bcc097f1cccf5ea450741f2a3de37a6f8f9e0fd2fef346f8e";
 
@@ -433,7 +433,7 @@ const ROWS: ConformanceRow[] = [
     // [Fix round 2, obs N2, CPO P6] Its own subreason and agent text.
     deny("invalid-action", "too-many-updates", { host: GH, kind: "git-push", rpc: GATE, git: PUSH_UNPARSED }),
   ]),
-  // #14893 (Guard 4 row 1): one push updates one ref. Until then this row was pending, with only the one-ref push approved.
+  // #14893 (Guard 4 row 1): one push updates one ref, so an approval of the one-ref push does not matter.
   row("9e", "a two-ref push, with it and the one-ref push approved", [], one(pushReq(twoRefPushBody()), { rows: [{ status: "approved", action: pushAction() }, { status: "approved", action: twoRefPushAction() }] }), [
     deny("invalid-action", "too-many-updates", { host: GH, kind: "git-push", rpc: GATE, git: { leg: "receive-pack", refs: TWO_REFS } }),
   ]),
@@ -610,7 +610,7 @@ const ROWS: ConformanceRow[] = [
       deny("invalid-action", "push-option", { host: GH, kind: "git-push", rpc: GATE, git: PUSH_GIT }),
     ]),
   ),
-  // #14893: until then only a `fast_forward` option was refused, and this row was pending with the option hashed.
+  // #14893: every push option is refused, with an approval of the same push present.
   row("22e", "the same push without a fast_forward option, approved", [], one(pushReq(pushBody({ options: ["ci.skip"] })), { rows: [{ status: "approved", action: pushAction(["ci.skip"]) }] }), [
     deny("invalid-action", "push-option", { host: GH, kind: "git-push", rpc: GATE, git: PUSH_GIT }),
   ]),

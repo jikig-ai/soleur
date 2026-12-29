@@ -225,8 +225,8 @@ export interface BrokerPostureReads {
   /** The workspace's web-access grant as the same dispatch read it (`resolveWebEgress`; false on a failed read). */
   webEntitled: boolean;
   /**
-   * The repository's default branch from GitHub, or null when it could not be read (#14893). Called once, and only after the seam
-   * and the scope admitted the session, so a session without the broker makes no such read.
+   * The repository's default branch from GitHub, or null when it could not be read or used (#14893). Called once, and only after
+   * the seam and the scope admitted the session, so a session without the broker makes no such read.
    */
   readDefaultBranch: (installationId: number, repository: string) => Promise<string | null>;
 }

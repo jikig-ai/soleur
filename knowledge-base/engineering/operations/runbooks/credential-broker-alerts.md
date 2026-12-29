@@ -112,7 +112,7 @@ These Sentry events tell why a REST card was not shown, or was shown without its
 | (b1) | `consume-failed` / `rpc_error`, `rpc_error:<code>` | The consume RPC failed. The approval may or may not have been spent. The agent was refused, and if the row was spent the Owner approves again. | Read the code with the table below. |
 | (b2) | `consume-failed` / `unknown` | The consume answered a reason the broker does not know: the database function and `server/approval/service.ts` disagree. | A migration/deploy skew. Check that the latest migration reached prd and that the deployed release is the expected one. |
 | (c) | `flag-off` / `read-failed` | The read of the `credential-broker` flag failed: the Flagsmith read threw, or the hook's flag re-read over the session channel did not answer within its deadline (a slow or stalled dispatcher). The broker treated the flag as off (fail closed). | Check the shared Flagsmith reader's own Sentry issue from the same window (it reports every flag read failure) and Flagsmith's status. With no Flagsmith issue, search Better Stack for `op:channel-dep-timeout` for the session: it is logged when the dispatcher took longer than the hook's own deadline for that request (`deadline_ms` 3000 for list and consume, 5000 for flag, web access and create; the first per type per chain, later ones counted in `dep_timeouts` on the chain's end line). The hook can refuse earlier, when the shared 4.5 s revocation budget runs out first. That refusal leaves no line; then read host_metrics for the window. `fell-back` (answered from the env mirror) is not paged. |
-| (d) | `invalid-action` / `default-branch-unknown` | GitHub did not give the repository's default branch when the session started, so the broker refuses every push of that session (#14893). Reads still work. | See "A default branch that was not read" below. |
+| (d) | `invalid-action` / `default-branch-unknown` | The repository's default branch could not be read or used when the session started, so the broker refuses every push of that session (#14893). Reads still work. | See "A default branch that was not read" below. |
 
 RPC codes (`VEND_RPC_CODES`; any other code is dropped and the subreason is the bare token):
 
@@ -144,9 +144,10 @@ doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 2
 - `reason: unusable-answer`: GitHub answered with no name, or with one the broker does not accept (over 255 characters, with a space or control
   character, or starting with `refs/`). A new conversation does not help. Open an issue.
 - `reason: read-failed` with a `status`: GitHub's answer to the read.
-- `reason: read-failed` without a `status`: no answer in 3 s, a network error, or a failure before the read. `errName` says which class of
-  error it was. These log lines of the same time say more, if there are any: `401 on installation token`, `Failed to generate installation
-  token` (with `status`) and `Customer installation binding refused` (with `state`).
+- `reason: read-failed` without a `status`: no usable answer in 3 s (none at all, or a 5xx each time), a network error, or a failure before
+  the read. `errName` says which class of error it was. These log lines of the same time say more, if there are any: `GitHub API fetch
+  failed — retrying`, `401 on installation token` and `Failed to generate installation token` (with `status`). `Customer installation
+  binding refused` (with `state`) is written once for each installation and process, so it can be older than the report.
 
 ### Refused pushes
 

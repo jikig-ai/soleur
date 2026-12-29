@@ -180,7 +180,8 @@ export const ChannelSessionSchema = z.strictObject({
     .min(1)
     .max(64)
     .refine((ids) => new Set(ids).size === ids.length),
-  // #14893: as GitHub spells it, or null when it could not be read, which refuses every push. The limit is `withDefaultBranch`'s.
+  // #14893: as GitHub spells it, or null when it could not be read or used, which refuses every push.
+  // `withDefaultBranch`, the only source, is stricter: it also makes a name that starts with `refs/` null.
   defaultBranch: z.string().max(255).regex(/^[^\x00-\x20\x7f]+$/).nullable(),
   // Printable ASCII, no space: the core's byte scan can find it, and the injector's substitution is a plain text match.
   credentialStandIn: z.string().max(256).regex(/^[\x21-\x7e]+$/),

@@ -48,6 +48,14 @@ describe("handshake", () => {
     reply({ v, type: "probe", id: 42 });
     expect(sent).toEqual([{ v, type: "probe.ok", id: 42 }]);
   });
+  // Null must arrive as null: any name in its place would let a push to the real default branch reach the Owner (#14893, Guard 4).
+  it("an unknown default branch stays null", async () => {
+    const { ch, reply } = harness();
+    const unread = { ...HANDSHAKE, session: { ...HANDSHAKE.session, defaultBranch: null } };
+    reply(unread);
+    expect(await ch.handshake).toEqual(unread);
+  });
+
   it("a second handshake fails the channel (only one binding per hook)", async () => {
     const { ch, reply, failedCalls } = harness();
     reply(HANDSHAKE);

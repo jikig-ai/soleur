@@ -372,6 +372,9 @@ describe("fix round 2 texts (CPO P4, P5, P6)", () => {
     // `push.followTags` would add the tags again, and a dropped option is the user's to give up.
     expect(texts[0]).toContain("`git push --no-follow-tags origin '<branch>'`");
     expect(texts[5]).toMatch(/If the user asked for the option, do not push without it/);
+    // The same push again, never a command of its own: `origin '<branch>'` would name a local branch that may not exist.
+    expect(texts[5]).toContain("add `-c push.pushOption=` right before `push`");
+    expect(texts[5]).not.toContain("<branch>");
   });
 
   it("every other invalid-action push keeps the generic text", () => {
@@ -686,8 +689,10 @@ describe("PR-3e: the agent prompt sections, and rules for every text", () => {
 
   it("every name in a push command is in single quotes: a branch may be called `fix$(pwd)`", () => {
     const pushes = ALL.flatMap((t) => [...t.matchAll(/`git (?:-c \S+ )?push ((?:--?[a-z-]+ )*origin [^`]*)`/g)].map((m) => m[1]));
-    expect(pushes.length).toBeGreaterThan(5);
+    expect(pushes.length).toBeGreaterThan(4);
     for (const p of pushes) expect(p.replace(/'[^']*'/g, "")).not.toContain("<");
+    // `push.followTags` would add a tag, and the push would be refused as `too-many-updates`.
+    for (const p of pushes) expect(p).toMatch(/^--no-follow-tags origin /);
   });
 
   // Soleur's refusals reach `gh` as HTTP 403 as well: the prompt tells the agent to know them by these two names.
