@@ -32,3 +32,8 @@ Not counted above: one CTO spawn for the audit rulings and two CTO rounds inside
 - constraint: Never touch PR #9051 or its worktrees.
 - constraint: PRs #14803 and #14811 stay postponed.
 - constraint: Three other sessions own part of this. Do not redo their work or touch their branches; follow them on GitHub and message them if something overlaps.
+
+## Work Phase
+- Status: complete (plan phases 1 to 7), head after this commit
+- Local affected gate: rc 6, budget of 2,400 s expired after 146 suites with no recorded red; NOT a pass. CI on 855e10d42f: 66 checks pass; `test` is red by design on a draft (`draft: full battery owed at ready`).
+- CLO read of the legal diff: approved at 855e10d42f

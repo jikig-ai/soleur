@@ -72,7 +72,7 @@ One commit per phase. The plan holds the detail; the numbers match its steps. Br
 - [x] 7.4 The seven texts M1 to M7 from the rulings file, section "Markers for PR #14924" (memo, PA-43, LIA)
 - [x] 7.5 Hash check, the two legal suites, no `b11-v1` left in public documents
 - [ ] 7.6 After every rebase: compute the hashes again
-- [ ] 7.7 The CLO agent reads the final diff of the legal files
+- [x] 7.7 The CLO agent reads the final diff of the legal files (approved at 855e10d42f, no corrections)
 
 ## 8. Before the merge
 

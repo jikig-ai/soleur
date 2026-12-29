@@ -232,3 +232,26 @@ M7. Section 2, under the bullet "Zero DB reads occur when…", with a blank line
 - The enrolment order must be in the enrolment runbook before the first flag-on.
 
 **Ruling.** Ruled by CLO agent, 2026-12-29: PR #14924 carries the three memo markers, the three PA-43 texts and the one LIA marker above, with no frontmatter key, no new section and no new notice version - the change narrows a refusal, admits no one to the broker, stores nothing new and adds no recipient, but the store is now also read with web access off and for customers' sessions, so the "zero DB reads" and "zero external users" sentences must not stand unmarked. Dissent: the LIA says it does not assess any non-Jikigai data subject, so a stricter reader would want a separate assessment of the customer lookup, or a call that sends only the workspace id, before the mirror is set to 1.
+
+## Final read and re-screens, 2026-12-29 (table L4, rows 1 and 4)
+
+A third report of the CLO agent, shortened. Internal draft position; no outside counsel. The two owed texts are pasted as they stand.
+
+- **Row 1, PR #14924:** Ruled by CLO agent, 2026-12-29: the legal files are approved at head 855e10d42f - they match the rulings and the code. Dissent: the separate customer-lookup assessment noted with M1 to M7 stays unwritten.
+- **Row 4, PR #14908 (head a74b22ba20):** Ruled by CLO agent, 2026-12-29: it may merge as it stands; both texts below follow by row 7, before the first notice row and the trial - it adds no recipient, credential or log field. Dissent: a strict reader of "No request body … is persisted outside the closed set" would want the memo text in #14908.
+- **Row 4, PR #14903 (head 88c66da601):** Ruled by CLO agent, 2026-12-29: it may merge without a marker - it measures and enables nothing. Its App-token run (#13946) must pass before any flag-on, dev included; add it to row 8. Dissent: none.
+- **PR #14894:** allows GraphQL reads, so the notice's "Refuse … including GraphQL" and memo section 18 item 1 become false. It needs a re-screen before it merges, and carries its own markers and notice version.
+
+Owed by row 7, memo section 17, after item 1, blank line before and after:
+
+```markdown
+   > **Clarified 2026-12-29 (#14892; takes effect on the merge of PR #14908, and describes production only from the first flag-on), as to "One copy is stored":** this means the approval record. To open a pull request, the agent is told to write the description to a file first. That file is not part of the approval record, and the 30-day removal does not reach it.
+```
+
+Owed by row 7, the final notice (a new version, never an edit of `b11-v3`), section 1.2 item 2, end of the "REST write" bullet:
+
+```markdown
+To open a pull request, your agent first writes the description to a file. That file is not part of this record, and the 30-day removal below does not reach it.
+```
+
+Not verified by the CLO agent: the live flag values, CI on the three heads, the run logs behind #14903, and where the description file is stored and for how long.
