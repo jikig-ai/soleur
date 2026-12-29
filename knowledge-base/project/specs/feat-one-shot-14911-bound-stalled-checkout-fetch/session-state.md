@@ -32,6 +32,8 @@ run_health_dir: .soleur/runs/feat-one-shot-14911-bound-stalled-checkout-fetch-20
 - constraint: Post Review-Evidence in the machine format. Review seats run no gh, doppler or ssh.
 - constraint: Technical forks go to soleur:engineering:cto, not to the operator.
 - constraint: Do not touch the branch or worktree feat-one-shot-14478-full-shard-reprice, nor the branch or worktree of PR #14833.
+<!-- lint-infra-ignore start: #14911, a quoted operator constraint (ask before pushing), not a step to run -->
 - constraint: If the diff would touch apps/web-platform/infra, ask the operator before pushing.
+<!-- lint-infra-ignore end -->
 - constraint: No terraform apply, no plan against real state, no Hetzner resources, no Doppler secret reads without an explicit per-command go.
 - ci-is-the-gate: the machine is contended, so rely on CI for the full battery and keep local runs light
