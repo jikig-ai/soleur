@@ -485,3 +485,8 @@ apps/web-platform/server/opencode-offboarding.ts
 # performs zero tenant/binding DB writes (proven by Guard 1 AST scan in test/recheck-repo-bindings.test.ts)
 # and emits aggregate counts only (zero workspace IDs, user IDs, GitHub logins, or repo URLs).
 apps/web-platform/server/inngest/functions/cron-repo-binding-recheck.ts
+
+# 2026-12-29 (#14806, cto-ruling-pr-1b-1.md Q7) — PERMANENT: the one reader of `workspaces.repo_disconnected_at`
+# (migration 215), which members cannot select. One primary-key read of that single column, for the membership-verified
+# workspace id of the session being started. Reports carry an 8-hex hash prefix, never the id.
+apps/web-platform/server/workspace-disconnect-record.ts

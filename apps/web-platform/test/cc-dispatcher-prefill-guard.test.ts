@@ -159,6 +159,9 @@ vi.mock("@/server/current-repo-url", () => {
     })),
   };
 });
+vi.mock("@/server/workspace-disconnect-record", () => ({
+  readRepoDisconnectedAt: async () => ({ ok: true, atMs: null }),
+}));
 vi.mock("@/server/ensure-workspace-repo", () => ({
   ensureWorkspaceRepoCloned: vi.fn(async () => undefined),
   ensureWorkspaceDirExists: vi.fn(async () => undefined),

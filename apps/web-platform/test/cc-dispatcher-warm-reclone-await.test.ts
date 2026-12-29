@@ -112,6 +112,9 @@ import {
   WORKSPACE_RECLAIMED_MESSAGE,
   WORKFLOW_END_USER_MESSAGES,
 } from "@/server/cc-workflow-end-messages";
+import { QUIET_WINDOW_MESSAGE } from "@/server/quiet-window";
+import { REPO_CLONING_MSG, RepoNotReadyError } from "@/server/repo-readiness";
+import { WORKSPACE_OLD_COPY_MSG, WorkspaceNotReadyError } from "@/server/workspace-not-ready";
 import { __resetMirrorP0DedupForTests } from "@/server/observability";
 import type { WSMessage } from "@/lib/types";
 
@@ -305,6 +308,66 @@ describe("dispatchSoleurGo — warm-dispatch reclone await (#5715)", () => {
         (ctx as { op?: string })?.op === "reprovision-on-dispatch-await",
     );
     expect(awaitMirror).toBeDefined();
+  });
+
+  // #14806 (cto-ruling-pr-1b-1.md Q5): only the awaited warm call may run the stale-copy step.
+  it("S6: the warm call names its conversation; the unawaited cold call never does", async () => {
+    for (const hasActiveQuery of [true, false]) {
+      __setCcRunnerForTests(makeStubRunner({ hasActiveQuery }));
+      await dispatchSoleurGo({
+        persona: "command_center",
+        ...BASE_ARGS,
+        conversationId: "conv-s6",
+        sendToClient: vi.fn().mockReturnValue(true),
+      });
+    }
+    const [warm, cold] = vi.mocked(reprovisionWorkspaceOnDispatch).mock.calls;
+    expect(warm[2]).toEqual({ warmTurnOf: "conv-s6" });
+    expect(cold[2]).toBeUndefined();
+  });
+
+  it("S7: paused while the copy is a leftover → the pause message, NO dispatch", async () => {
+    const stubRunner = makeStubRunner({ hasActiveQuery: true });
+    __setCcRunnerForTests(stubRunner);
+    vi.mocked(reprovisionWorkspaceOnDispatch).mockImplementationOnce(async (_u, observe) => {
+      if (observe) observe.staleCopy = "refused";
+      return "ok";
+    });
+    const sendToClient = vi.fn().mockReturnValue(true);
+    await dispatchSoleurGo({ persona: "command_center", ...BASE_ARGS, conversationId: "conv-s7", sendToClient });
+    expect(stubRunner.dispatch).not.toHaveBeenCalled();
+    expect(errorMessages(sendToClient)).toEqual([QUIET_WINDOW_MESSAGE]);
+  });
+
+  it("S8: the leftover was replaced → the turn is dispatched (it starts cold)", async () => {
+    const stubRunner = makeStubRunner({ hasActiveQuery: true });
+    __setCcRunnerForTests(stubRunner);
+    vi.mocked(reprovisionWorkspaceOnDispatch).mockImplementationOnce(async (_u, observe) => {
+      if (observe) observe.staleCopy = "replaced";
+      return "ok";
+    });
+    await dispatchSoleurGo({
+      persona: "command_center",
+      ...BASE_ARGS,
+      conversationId: "conv-s8",
+      sendToClient: vi.fn().mockReturnValue(true),
+    });
+    expect(stubRunner.dispatch).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["the old copy could not be deleted", new WorkspaceNotReadyError({ kind: "old-copy" }), WORKSPACE_OLD_COPY_MSG],
+    ["a setup is running", new RepoNotReadyError("cloning", REPO_CLONING_MSG), REPO_CLONING_MSG],
+  ])("S9: %s → its own message once, NO dispatch, no second report", async (_n, err, message) => {
+    const stubRunner = makeStubRunner({ hasActiveQuery: true });
+    __setCcRunnerForTests(stubRunner);
+    vi.mocked(reprovisionWorkspaceOnDispatch).mockRejectedValueOnce(err);
+    const sendToClient = vi.fn().mockReturnValue(true);
+    await dispatchSoleurGo({ persona: "command_center", ...BASE_ARGS, conversationId: "conv-s9", sendToClient });
+    expect(stubRunner.dispatch).not.toHaveBeenCalled();
+    expect(errorMessages(sendToClient)).toEqual([message]);
+    // The harness has reports of its own; none may carry this error.
+    expect(mockReportSilentFallback.mock.calls.filter(([reported]) => reported === err)).toEqual([]);
   });
 
   // S5 (AC10): warm + reclone "failed" → honest reclaim message + NO dispatch

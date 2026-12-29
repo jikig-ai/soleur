@@ -87,7 +87,9 @@ import { buildWorkstreamTools } from "./workstream/workstream-tools";
 import { buildWorkspaceSettingsTools } from "./workspace-settings-tools";
 import { buildCrmTools } from "./crm/crm-tools";
 import { getCurrentRepoUrl, getCurrentRepoStatus } from "./current-repo-url";
-import { evaluateRepoReadiness, type RepoReadiness } from "./repo-readiness";
+import { evaluateRepoReadiness, RepoNotReadyError, type RepoReadiness } from "./repo-readiness";
+import { replaceStaleWorkspaceCopy } from "./stale-workspace-copy";
+import { WorkspaceNotReadyError } from "./workspace-not-ready";
 import {
   assertActiveWorkspaceBound,
   isInstallationNotBoundSessionError,
@@ -295,6 +297,7 @@ import {
   getSession,
   forEachSessionForConversation,
   hasLiveAgentLoop,
+  sessionKey,
 } from "./agent-session-registry";
 import { classifyAbortReason, SessionAbortError } from "./abort-classifier";
 import { newAgentSessionsRefused, QUIET_WINDOW_MESSAGE, trackSessionStart } from "./quiet-window";
@@ -1076,6 +1079,8 @@ async function startAgentSessionInner(
   // enabled, released in the finally. `null` while the lease path is gated off
   // (the dominant prod state today) or before acquire.
   let worktreeLeaseHandle: WorktreeLeaseHandle | null = null;
+  // #14806: ends this session's registration in its workspace's working copy. Set by the stale-copy step below.
+  let leaveWorkspaceTree: (() => void) | null = null;
 
   // Guards for stream_end idempotency across success, exception, and abort
   // paths. Before #2843, stream_end only fired inside the `result` branch —
@@ -1225,6 +1230,21 @@ async function startAgentSessionInner(
     // copy — same trust boundary as cc-dispatcher (this legacy startAgentSession
     // factory is the one #6115 missed). See the connected-repo-shadows learning.
     const pluginPath = getPluginPath();
+
+    // #14806 — a copy left over from a repository that was disconnected or replaced is deleted, never opened. Before the
+    // folder is ensured (it must exist again afterwards) and before the lease, which guards writes between hosts and is not
+    // needed to delete a local folder. The abort kind is the one repo/disconnect uses for the sessions in the deleted copy.
+    leaveWorkspaceTree = (
+      await replaceStaleWorkspaceCopy({
+        workspaceId: activeWorkspaceId,
+        workspacePath,
+        feature: "agent-runner",
+        enter: {
+          key: `leader:${sessionKey(userId, conversationId, leaderId)}`,
+          stop: () => controller.abort(new SessionAbortError("workspace_membership_revoked")),
+        },
+      })
+    ).leave;
 
     // Unconditional pre-sandbox workspace-dir guarantee (feat-one-shot-warm-
     // reprovision-ensure-dir-presandbox). The leader's bwrap sandbox binds
@@ -3028,6 +3048,25 @@ are the requirements to implement.`;
         log.error({ err: statusErr, conversationId }, "Failed to mark conversation as failed");
       });
       await releaseSlot(userId, conversationId);
+    } else if (err instanceof RepoNotReadyError || err instanceof WorkspaceNotReadyError) {
+      // #14806 — the stale-copy step stopped this session (a setup is running, or the old copy could not be deleted yet).
+      // Expected and retryable; the step has reported what needs a report. WARN without `err` is not a second event.
+      log.warn(
+        {
+          feature: "agent-runner",
+          op: "workspace-not-ready-gate",
+          kind: err instanceof RepoNotReadyError ? err.code : err.state.kind,
+          userIdHash: hashUserId(userId),
+          conversationId,
+          leaderId,
+        },
+        "workspace not ready: refused session",
+      );
+      sendToClient(userId, { type: "error", message: err.message });
+      await updateConversationStatusIfActive(userId, conversationId, "failed").catch((statusErr) => {
+        log.error({ err: statusErr, conversationId }, "Failed to mark conversation as failed");
+      });
+      await releaseSlot(userId, conversationId);
     } else if (
       resumeSessionId &&
       err instanceof Error &&
@@ -3167,6 +3206,7 @@ are the requirements to implement.`;
     // set whenever the lease was acquired; the `?.` keeps the gated-off/null case
     // a no-op.
     await (worktreeLeaseHandle as WorktreeLeaseHandle | null)?.release();
+    (leaveWorkspaceTree as (() => void) | null)?.();
 
     unregisterSession(userId, conversationId, leaderId);
   }

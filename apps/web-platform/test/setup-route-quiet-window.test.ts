@@ -115,7 +115,7 @@ import {
   inFlightStartCount,
   __resetQuietWindowCountersForTests,
 } from "@/server/quiet-window";
-import { runExclusiveReap } from "@/server/workspace-reap-guard";
+import { isWorkspaceBeingProvisioned, runExclusiveReap } from "@/server/workspace-reap-guard";
 import { WorkspaceReapInProgressError } from "@/server/workspace-reap-error";
 import * as SentryMod from "@sentry/nextjs";
 import { reportSilentFallback } from "@/server/observability";
@@ -341,5 +341,43 @@ describe("POST /api/repo/setup — quiet-window kill-switch & background start t
     await vi.waitFor(() => expect(inFlightStartCount()).toBe(0));
     release();
     await reaping;
+  });
+
+  // #14806 (cto-ruling-pr-1b-1.md Q3): the hold that keeps a session start on this host from deleting the new copy.
+  describe("the setup hold", () => {
+    const post = () => POST(makeRequest({ repoUrl: "https://github.com/synthetic-org/synthetic-repo" }));
+    const held = () => isWorkspaceBeingProvisioned("user-1");
+
+    test("taken before the row changes, kept while the clone and the sync run, then released", async () => {
+      let heldAtFlip: boolean | undefined;
+      mockWriteRepoCloningFlipToWorkspace.mockImplementation(async () => {
+        heldAtFlip = held();
+        return { data: { id: "user-1" }, error: null };
+      });
+      let resolveClone!: (path: string) => void;
+      let resolveSync!: (outcome: string) => void;
+      mockProvisionWorkspaceWithRepo.mockImplementation(() => new Promise<string>((r) => (resolveClone = r)));
+      mockTriggerHeadlessSync.mockImplementation(() => new Promise<string>((r) => (resolveSync = r)));
+      expect((await post()).status).toBe(200);
+      expect(heldAtFlip).toBe(true);
+      expect(held()).toBe(true);
+      resolveClone("/workspaces/user-1");
+      await vi.waitFor(() => expect(mockTriggerHeadlessSync).toHaveBeenCalledTimes(1));
+      expect(held()).toBe(true);
+      resolveSync("started");
+      await vi.waitFor(() => expect(held()).toBe(false));
+    });
+
+    test.each([
+      ["the lock is taken", () => mockWriteRepoCloningFlipToWorkspace.mockResolvedValue({ data: null, error: null })],
+      ["the write fails", () => mockWriteRepoCloningFlipToWorkspace.mockResolvedValue({ data: null, error: new Error("db") })],
+      ["the write throws", () => mockWriteRepoCloningFlipToWorkspace.mockRejectedValue(new Error("db"))],
+      ["the clone fails", () => mockProvisionWorkspaceWithRepo.mockRejectedValue(new Error("clone"))],
+    ])("released when %s", async (_n, arrange) => {
+      arrange();
+      await post().catch(() => undefined);
+      expect(mockWriteRepoCloningFlipToWorkspace).toHaveBeenCalled();
+      await vi.waitFor(() => expect(held()).toBe(false));
+    });
   });
 });

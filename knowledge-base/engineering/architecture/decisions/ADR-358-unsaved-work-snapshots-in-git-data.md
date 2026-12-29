@@ -61,6 +61,20 @@ git-data's `pre-receive` fence accepts a push only under `refs/soleur/worktrees/
    base, nothing would be overwritten and the last session was on that host. Otherwise the user is asked.
 5. **Snapshots expire after 30 days**, with a warning at least 7 days before.
 
+### A copy that outlived its repository (2026-12-29, #14806)
+
+A disconnect deletes the copy on the host that handles it, and another host may still have one. Migration 215 records when a
+workspace's repository was disconnected or replaced, in `workspaces.repo_disconnected_at`. A session start in either dispatcher, and
+every warm Concierge turn, compares the folder's creation time with it (`server/stale-workspace-copy.ts`):
+
+- Older by more than ten minutes: the sessions that work in the copy are stopped, then it is deleted.
+- Closer than that, or unreadable: nothing is deleted, a warning goes to Sentry, and the session continues.
+- A session that does not stop within 5 s, or a deletion that fails: the old copy is not opened, and the new session stops with a
+  message.
+
+The trigger compares the repository, not the text, so a corrected address deletes nothing. A host whose clock is more than ten minutes
+behind breaks the comparison; it cannot get a GitHub token either, so it cannot make a clone. The rulings are in `knowledge-base/project/specs/archive/20261228-222608-feat-12870-worktree-flush/cto-ruling-pr-1b-1.md`.
+
 ## What the count does not see
 
 A copy is read piece by piece. The count therefore looks at every entry before and after the read (name, inode, change time, size; not the

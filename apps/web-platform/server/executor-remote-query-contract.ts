@@ -51,6 +51,7 @@ export const REMOTE_QUERY_CLOSE_REASONS = Object.freeze([
   "stale-resume",
   "auth-failed",
   "workspace-recloned",
+  "workspace-stale",
   "installation-not-bound",
 ] as const);
 

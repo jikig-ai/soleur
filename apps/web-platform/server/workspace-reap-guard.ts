@@ -14,6 +14,7 @@ const REAP_GUARD_KEY = Symbol.for("soleur.workspaceReapGuard");
 interface ReapGuardState {
   inFlight: Map<string, Promise<void>>;
   liveChildren: Map<string, number>;
+  provisioning?: Map<string, number>;
 }
 const _g = globalThis as typeof globalThis & { [REAP_GUARD_KEY]?: ReapGuardState };
 const _state: ReapGuardState = (_g[REAP_GUARD_KEY] ??= {
@@ -25,6 +26,8 @@ const _state: ReapGuardState = (_g[REAP_GUARD_KEY] ??= {
 });
 const inFlight = _state.inFlight;
 const liveChildren = _state.liveChildren;
+/** Repository setups running on this host, counted per workspace id (#14806, {@link beginWorkspaceProvision}). */
+const provisioning = (_state.provisioning ??= new Map<string, number>());
 
 /** A child that never exits cannot wedge an id forever: the hold is dropped after this. */
 export const REAP_CHILD_HOLD_CEILING_MS = 10 * 60_000;
@@ -40,6 +43,29 @@ export function isWorkspaceBeingReaped(id: string): boolean {
 /** Throws {@link WorkspaceReapInProgressError} while `id` is being reaped. */
 export function assertWorkspaceNotBeingReaped(id: string): void {
   if (isWorkspaceBeingReaped(id)) throw new WorkspaceReapInProgressError();
+}
+
+/**
+ * #14806 (CTO ruling Q3) — the reverse of the reap check: a repository setup holds its workspace id from before it changes
+ * the row until its background clone has settled, so a session start on this host does not delete the copy it is writing.
+ * Take it in the same tick as the setup's own {@link isWorkspaceBeingReaped} check. Returns the release (idempotent).
+ */
+export function beginWorkspaceProvision(id: string): () => void {
+  const k = key(id);
+  provisioning.set(k, (provisioning.get(k) ?? 0) + 1);
+  let done = false;
+  return () => {
+    if (done) return;
+    done = true;
+    const n = (provisioning.get(k) ?? 1) - 1;
+    if (n <= 0) provisioning.delete(k);
+    else provisioning.set(k, n);
+  };
+}
+
+/** True while a repository setup for `id` runs on this host. */
+export function isWorkspaceBeingProvisioned(id: string): boolean {
+  return (provisioning.get(key(id)) ?? 0) > 0;
 }
 
 /**
@@ -89,4 +115,5 @@ export function runExclusiveReap(id: string, reap: () => Promise<void>): Promise
 export function __resetReapGuardForTests(): void {
   inFlight.clear();
   liveChildren.clear();
+  provisioning.clear();
 }

@@ -3,7 +3,7 @@ import * as Sentry from "@sentry/nextjs";
 import { createClient, createServiceClient } from "@/lib/supabase/server";
 import { validateOrigin, rejectCsrf } from "@/lib/auth/validate-origin";
 import { provisionWorkspaceWithRepo } from "@/server/workspace";
-import { isWorkspaceBeingReaped } from "@/server/workspace-reap-guard";
+import { beginWorkspaceProvision, isWorkspaceBeingReaped } from "@/server/workspace-reap-guard";
 import { WorkspaceReapInProgressError } from "@/server/workspace-reap-error";
 import { scanProjectHealth } from "@/server/project-scanner";
 import { normalizeRepoUrl } from "@/lib/repo-url";
@@ -75,6 +75,8 @@ export async function POST(request: Request) {
   // `triggerHeadlessSync` settles (`.finally()`).
   const releaseStart = trackSessionStart();
   let handedOffToBackground = false;
+  // #14806: set below, before the row changes, and released together with `releaseStart`.
+  let releaseProvision = (): void => {};
   try {
     const quietWindow = await quietWindowRefusal("repo-setup", user.id);
     if (quietWindow) return quietWindow;
@@ -273,6 +275,10 @@ export async function POST(request: Request) {
         { status: 409, headers: { "Retry-After": "5" } },
       );
     }
+
+    // #14806: from here until the background clone settles, a session starting on this host must not delete the copy this
+    // setup writes. Same tick as the check above.
+    releaseProvision = beginWorkspaceProvision(activeWorkspaceId);
 
     const cloningAt = new Date().toISOString();
     let flip: { data: { id: string } | null; error: unknown };
@@ -495,12 +501,16 @@ export async function POST(request: Request) {
         });
       })
       .finally(() => {
+        releaseProvision();
         releaseStart();
       });
     handedOffToBackground = true;
 
     return NextResponse.json({ status: "cloning" });
   } finally {
-    if (!handedOffToBackground) releaseStart();
+    if (!handedOffToBackground) {
+      releaseProvision();
+      releaseStart();
+    }
   }
 }

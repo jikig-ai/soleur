@@ -1322,6 +1322,7 @@ export type CloseQueryReason =
   | "stale-resume"
   | "auth-failed"
   | "workspace-recloned"
+  | "workspace-stale"
   | "installation-not-bound";
 
 export interface SoleurGoRunnerDeps {

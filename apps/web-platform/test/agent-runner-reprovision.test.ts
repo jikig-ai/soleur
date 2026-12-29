@@ -18,7 +18,7 @@
 // RED on origin/main: the leader never imports/calls `ensureWorkspaceRepoCloned`
 // → the recovery assertion fails.
 
-import { vi, describe, test, expect, beforeEach } from "vitest";
+import { vi, describe, test, expect, beforeEach, afterEach } from "vitest";
 
 process.env.NEXT_PUBLIC_SUPABASE_URL ??= "https://test.supabase.co";
 process.env.NEXT_PUBLIC_APP_URL ??= "https://app.soleur.ai";
@@ -155,6 +155,8 @@ vi.mock("../server/observability", () => ({
   reportSilentFallback: vi.fn(),
   reportSilentFallbackWarning: vi.fn(),
   warnSilentFallback: vi.fn(),
+  mirrorWarnWithDebounce: vi.fn(),
+  hashUserId: (s: string) => `hash-${s}`,
 }));
 vi.mock("../server/vision-helpers", () => ({
   tryCreateVision: vi.fn().mockResolvedValue(undefined),
@@ -175,7 +177,16 @@ vi.mock("../server/cc-effective-installation", () => ({
   resolveEffectiveInstallationId: mockResolveEffectiveInstallationId,
 }));
 
+const mockReadDisconnectedAt = vi.hoisted(() => vi.fn());
+vi.mock("../server/workspace-disconnect-record", () => ({ readRepoDisconnectedAt: mockReadDisconnectedAt }));
+
+import { lstatSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import * as Sentry from "@sentry/nextjs";
 import { startAgentSession } from "../server/agent-runner";
+import { sendToClient } from "../server/ws-handler";
+import { REPO_CLONING_MSG } from "../server/repo-readiness";
+import { beginWorkspaceProvision } from "../server/workspace-reap-guard";
+import { __resetWorkspaceTreeSessionsForTests, workspaceTreeSessions } from "../server/workspace-tree-sessions";
 import { createApiKeysMock, createQueryMock } from "./helpers/agent-runner-mocks";
 
 const MEMBER_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -260,6 +271,7 @@ beforeEach(() => {
   mockExistsSync.mockReturnValue(true);
   mockEnsureWorkspaceRepoCloned.mockResolvedValue("ok");
   mockEnsureWorkspaceDirExists.mockResolvedValue(undefined);
+  mockReadDisconnectedAt.mockResolvedValue({ ok: true, atMs: null });
   mockResolveInstallationId.mockResolvedValue(INSTALL);
   mockGetCurrentRepoUrl.mockResolvedValue(REPO);
   // Effective-install promotion pass-through by default (stored === owner).
@@ -357,5 +369,93 @@ describe("agent-runner leader — deterministic workspace re-provision on reconn
       startAgentSession(MEMBER_ID, "conv-1", "cpo"),
     ).resolves.not.toThrow();
     expect(mockEnsureWorkspaceRepoCloned).toHaveBeenCalledTimes(1);
+  });
+});
+
+// #14806 (PR 1b-1) — a copy older than the workspace's last repository disconnect is deleted at session start, never opened.
+describe("agent-runner leader — a leftover copy", () => {
+  const present = (): boolean => {
+    try {
+      return lstatSync(ACTIVE_DIR).isDirectory();
+    } catch {
+      return false;
+    }
+  };
+  const makeLeftover = (): void => {
+    mkdirSync(ACTIVE_DIR, { recursive: true });
+    writeFileSync(`${ACTIVE_DIR}/old-repo.txt`, "unsaved");
+    mockReadDisconnectedAt.mockResolvedValue({ ok: true, atMs: lstatSync(ACTIVE_DIR).birthtimeMs + 11 * 60_000 });
+  };
+  /** A query that runs until its session is aborted. */
+  const untilAborted = () =>
+    mockQuery.mockImplementationOnce(({ options }: { options: { abortController: AbortController } }) => ({
+      async *[Symbol.asyncIterator]() {
+        yield { type: "system", subtype: "init", session_id: "sess-old" };
+        const { signal } = options.abortController;
+        await new Promise<void>((r) => (signal.aborted ? r() : signal.addEventListener("abort", () => r())));
+        throw signal.reason;
+      },
+      next: vi.fn(),
+      return: vi.fn(),
+      throw: vi.fn(),
+    }));
+
+  beforeEach(() => {
+    setupSupabaseMock();
+    createQueryMock(mockQuery);
+    __resetWorkspaceTreeSessionsForTests();
+  });
+  afterEach(() => rmSync(ROOT, { recursive: true, force: true }));
+
+  test.each([
+    ["the connected repository", REPO, INSTALL],
+    ["another repository", "https://github.com/acme/other", INSTALL],
+    ["no repository", null, null],
+  ])("is gone before the folder is ensured, with %s connected", async (_n, repo, install) => {
+    makeLeftover();
+    mockGetCurrentRepoUrl.mockResolvedValue(repo);
+    mockResolveInstallationId.mockResolvedValue(install);
+    let atEnsure: boolean | undefined;
+    mockEnsureWorkspaceDirExists.mockImplementation(async () => void (atEnsure = present()));
+
+    await startAgentSession(MEMBER_ID, "conv-1", "cpo");
+
+    expect(mockReadDisconnectedAt).toHaveBeenCalledWith(ACTIVE_WS_ID);
+    expect(atEnsure).toBe(false);
+    expect(mockQuery).toHaveBeenCalledTimes(1);
+    // The session has ended, so it is no longer registered in the copy.
+    expect(workspaceTreeSessions(ACTIVE_WS_ID)).toEqual([]);
+  });
+
+  test("the session that works in it is stopped first; the one that starts is not", async () => {
+    mkdirSync(ACTIVE_DIR, { recursive: true });
+    untilAborted();
+    const older = startAgentSession(MEMBER_ID, "conv-old", "cpo");
+    await vi.waitFor(() => expect(mockQuery).toHaveBeenCalledTimes(1));
+    expect(workspaceTreeSessions(ACTIVE_WS_ID)).toHaveLength(1);
+    const oldSignal = mockQuery.mock.calls[0][0].options.abortController.signal as AbortSignal;
+
+    makeLeftover();
+    await startAgentSession(MEMBER_ID, "conv-new", "cpo");
+    await older;
+
+    expect(oldSignal.aborted).toBe(true);
+    expect((oldSignal.reason as { kind?: string }).kind).toBe("workspace_membership_revoked");
+    expect(mockQuery).toHaveBeenCalledTimes(2);
+    expect((mockQuery.mock.calls[1][0].options.abortController.signal as AbortSignal).aborted).toBe(false);
+    expect(workspaceTreeSessions(ACTIVE_WS_ID)).toEqual([]);
+  });
+
+  test("stays while a repository setup runs: the session stops with that message and nothing is reported", async () => {
+    makeLeftover();
+    const release = beginWorkspaceProvision(ACTIVE_WS_ID);
+    await startAgentSession(MEMBER_ID, "conv-1", "cpo");
+    release();
+
+    expect(present()).toBe(true);
+    expect(mockQuery).not.toHaveBeenCalled();
+    expect(vi.mocked(sendToClient)).toHaveBeenCalledWith(MEMBER_ID, { type: "error", message: REPO_CLONING_MSG });
+    expect(vi.mocked(Sentry.captureException)).not.toHaveBeenCalled();
+    expect(workspaceTreeSessions(ACTIVE_WS_ID)).toEqual([]);
   });
 });

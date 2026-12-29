@@ -19,6 +19,10 @@
 export const WORKSPACE_DB_ERROR_MSG =
   "Temporary problem reaching your workspace — try again in a moment.";
 
+/** #14806: files of a disconnected repository are still at the workspace's path, and the old copy must not be opened. */
+export const WORKSPACE_OLD_COPY_MSG =
+  "Your workspace is still removing files from a repository you disconnected. Try again in a moment.";
+
 /**
  * Copy for a member whose dispatch resolved to a solo workspace with no project
  * connected (incl. the `resetFromClaim` reset case). NO reconnect CTA — the
@@ -38,6 +42,8 @@ export function noRepoSwitchMsg(teamName?: string): string {
  * Discriminated not-ready state surfaced at the dispatch boundary.
  *   - `db-error` → transient membership-probe fault (from
  *     `resolveActiveWorkspace` `{ok:false}`); retryable, no structural CTA.
+ *   - `old-copy` → a leftover copy could not be deleted yet (server/stale-workspace-copy.ts,
+ *     which has already reported it); retryable, no structural CTA.
  *   - `no-repo-switch` → a member reset to an empty solo workspace; the client
  *     renders a workspace-switcher affordance. `targetTeamId` is the discarded
  *     `resetFromClaim` claim, carried on the WS frame for the switcher (the
@@ -45,6 +51,7 @@ export function noRepoSwitchMsg(teamName?: string): string {
  */
 export type WorkspaceNotReadyState =
   | { kind: "db-error" }
+  | { kind: "old-copy" }
   | { kind: "no-repo-switch"; targetTeamId: string; teamName?: string };
 
 /**
@@ -61,7 +68,9 @@ export class WorkspaceNotReadyError extends Error {
     super(
       state.kind === "db-error"
         ? WORKSPACE_DB_ERROR_MSG
-        : noRepoSwitchMsg(state.teamName),
+        : state.kind === "old-copy"
+          ? WORKSPACE_OLD_COPY_MSG
+          : noRepoSwitchMsg(state.teamName),
     );
     this.name = "WorkspaceNotReadyError";
   }

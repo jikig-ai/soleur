@@ -43,9 +43,9 @@ They replace the single 60 s check of the first draft. Each task starts with its
 
 PR 1b-1, disconnect record and session start:
 
-- [ ] 1b.1 Migration: `workspaces.repo_disconnected_at`, set by a trigger when a non-null `repo_url` changes; with its down file (A4). A corrected
+- [x] 1b.1 Migration: `workspaces.repo_disconnected_at`, set by a trigger when a non-null `repo_url` changes; with its down file (A4). A corrected
       address of the same repository sets nothing (S1). Cleared at account deletion where no member is left.
-- [ ] 1b.2 Session start deletes a copy older than that time, in both dispatchers. An unreadable time (S3), or times too
+- [x] 1b.2 Session start deletes a copy older than that time, in both dispatchers. An unreadable time (S3), or times too
       close to order (S2, 10 minutes), deletes nothing and is reported (A4).
 - [x] 1b.2a In the same PR: the five published sentences, their mirrors and hashes, and the PA-17 register paragraph (CLO follow-up).
 - 1b.3 moved to PR 1b-2 (CTO ruling Q11).

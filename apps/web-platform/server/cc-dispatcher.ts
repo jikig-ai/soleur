@@ -211,7 +211,9 @@ import {
 // ADR-044 PR-1 — dispatch-boundary not-ready states (transient db-error +
 // member-reset-to-empty-solo switcher). Distinct from RepoNotReadyError
 // (cloning/error). repo-readiness.ts stays a pure repo_status predicate.
+import { replaceStaleWorkspaceCopy } from "./stale-workspace-copy";
 import { WorkspaceNotReadyError } from "./workspace-not-ready";
+import { ccTreeSessionKey } from "./workspace-tree-sessions";
 import {
   reportRepoResolverDivergence,
   reportAgentReadinessSelfStop,
@@ -1968,6 +1970,23 @@ function registerCcWorktreeLease(
   });
 }
 
+/** #14806: how each Concierge session leaves its workspace's working copy (`workspace-tree-sessions.ts`). */
+const _ccTreeLeaves = new Map<string, () => void>();
+
+function registerCcTreeLeave(userId: string, conversationId: string, leave: () => void): void {
+  const key = ccTreeSessionKey(userId, conversationId);
+  _ccTreeLeaves.get(key)?.();
+  _ccTreeLeaves.set(key, leave);
+}
+
+/** Takes the conversation's leave function out of the map, so that a later session of it is never affected. */
+function takeCcTreeLeave(userId: string, conversationId: string): () => void {
+  const key = ccTreeSessionKey(userId, conversationId);
+  const leave = _ccTreeLeaves.get(key);
+  _ccTreeLeaves.delete(key);
+  return leave ?? (() => {});
+}
+
 /** Release + drop the conversation's lease WITHOUT replicating. Used by the
  *  factory-throw cleanup (F1) — a startup throw means no session ran, so there is
  *  nothing to replicate. No-op when none is held. Never throws. */
@@ -1996,6 +2015,8 @@ const CLOSE_LEASE_POLICY: Record<CloseQueryReason, CloseLeasePolicy> = {
   "stale-resume": { skipRelease: true, skipReplicate: false },
   "auth-failed": { skipRelease: true, skipReplicate: false },
   "workspace-recloned": { skipRelease: true, skipReplicate: true },
+  // #14806: the copy belongs to a repository that was disconnected, so its state must not be saved again.
+  "workspace-stale": { skipRelease: false, skipReplicate: true },
   "installation-not-bound": { skipRelease: false, skipReplicate: true },
 };
 
@@ -2340,18 +2361,18 @@ export function handleCcCloseQuery({
   // mirrored to Sentry inside). No-op when the lease path was gated off / already
   // released. The push-options ride the git-data push ONLY (never the in-sandbox
   // agent's GitHub origin push).
-  void replicateAndReleaseCcWorktreeLease(
-    userId,
-    conversationId,
-    reason ? CLOSE_LEASE_POLICY[reason] : DEFAULT_CLOSE_LEASE_POLICY,
-  );
-  if (reason === "disconnected") {
-    void checkpointInflightWorkForConversation(
+  // #14806: the session leaves its working copy only after the last of these has read or written it.
+  const leaveTree = takeCcTreeLeave(userId, conversationId);
+  void Promise.allSettled([
+    replicateAndReleaseCcWorktreeLease(
       userId,
       conversationId,
-      "cc-resolve-workspace-path",
-    );
-  }
+      reason ? CLOSE_LEASE_POLICY[reason] : DEFAULT_CLOSE_LEASE_POLICY,
+    ),
+    reason === "disconnected"
+      ? checkpointInflightWorkForConversation(userId, conversationId, "cc-resolve-workspace-path")
+      : undefined,
+  ]).then(leaveTree);
   // #12704 D39(a): the cc runner never runs syncPull/syncPush, so the held-files count is refreshed here, fire-and-forget after
   // the user-visible end (`refreshHeldCount` never throws and is single-flight per workspace). The dynamic import keeps the
   // git modules off the dispatcher's load path; a failed import is a warning, never a throw from the close hook.
@@ -2526,9 +2547,17 @@ async function readCcMergeBlockedReason(
  * `feature: "agent-sandbox"` for Sentry tag-filtering parity with the
  * legacy runner. All three DB fetches run in parallel.
  */
-export const realSdkQueryFactory: QueryFactory = async (
-  args: QueryFactoryArgs,
-): Promise<Query> => {
+export const realSdkQueryFactory: QueryFactory = async (args) => {
+  try {
+    return await buildRealSdkQuery(args);
+  } catch (err) {
+    // #14806: a session that did not start is no longer in its working copy. The close hook never runs for it.
+    takeCcTreeLeave(args.userId, args.conversationId)();
+    throw err;
+  }
+};
+
+const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
   // Before the key lease, the worktree lease and the egress processes, so a refused session starts none of them.
   assertShimEnforced();
   requireModelRelay();
@@ -2897,6 +2926,17 @@ export const realSdkQueryFactory: QueryFactory = async (
     // ADR-113 — support runs at the plugin docs root (agentWorkspacePath), not the
     // user's workspace, so it does NOT need the workspace dir ensured/created.
     if (mode.runRepoLifecycle) {
+      // #14806 — first, a copy left over from a repository that was disconnected or replaced is deleted, never opened.
+      const { leave } = await replaceStaleWorkspaceCopy({
+        workspaceId: activeWorkspaceId,
+        workspacePath,
+        feature: "cc-dispatcher",
+        enter: {
+          key: ccTreeSessionKey(args.userId, args.conversationId),
+          stop: (own) => closeCcConversation(args.conversationId, own ? "workspace-recloned" : "workspace-stale"),
+        },
+      });
+      registerCcTreeLeave(args.userId, args.conversationId, leave);
       await ensureWorkspaceDirExists(workspacePath, {
         feature: "cc-dispatcher",
         userId: args.userId,
@@ -4774,7 +4814,8 @@ registerLiveLoopProbe(hasActiveCcQuery);
  * completed conversation — `closeConversation` itself no-ops on a missing
  * entry). `reason === "disconnected"` threads to the close hook and triggers
  * the in-flight checkpoint; `"workspace-recloned"` (#13891, CTO D7) keeps the
- * worktree lease held for the cold dispatch that follows in the same turn.
+ * worktree lease held for the cold dispatch that follows in the same turn;
+ * `"workspace-stale"` (#14806) releases it and saves nothing.
  */
 export function closeCcConversation(
   conversationId: string,
@@ -5813,7 +5854,17 @@ async function dispatchSoleurGoInner(
     // `runner.dispatch` try below) so it can NEVER reject out of dispatch.
     const reprovisionObserved: ReprovisionObserver = {};
     try {
-      reprovisionOutcome = await reprovisionWorkspaceOnDispatch(userId, reprovisionObserved);
+      reprovisionOutcome = await reprovisionWorkspaceOnDispatch(userId, reprovisionObserved, {
+        warmTurnOf: conversationId,
+      });
+      if (reprovisionObserved.staleCopy === "refused") {
+        log.warn(
+          { feature: "quiet-window", op: "refuse-new-session", surface: "cc-dispatcher-stale-copy", userIdHash: hashUserId(userId) },
+          "quiet-window: refused a turn that would replace a leftover copy (new-sessions-paused)",
+        );
+        sendToClient(userId, { type: "error", message: QUIET_WINDOW_MESSAGE });
+        return;
+      }
       if (reprovisionOutcome === "failed") {
         // Definitively unrecoverable: the recovery ran and lost. Surface the
         // honest reclaim copy and do NOT spawn the agent into a known-`.git`-less
@@ -5826,6 +5877,21 @@ async function dispatchSoleurGoInner(
         return;
       }
     } catch (err) {
+      if (err instanceof RepoNotReadyError || err instanceof WorkspaceNotReadyError) {
+        // #14806 — the old copy is still there, so the turn must not run. The shared boundary sends the message. The Query
+        // may already be closed with its lease kept for a cold start that now does not follow: drop that record.
+        await reportDispatchSoleurGoError(err, {
+          userId,
+          conversationId,
+          sendToClient,
+          sessionId,
+          onSessionIdPersisted,
+          mirrorOp: "stale-copy-warm-turn",
+          revertOp: "stale-copy-warm-turn-revert",
+        });
+        if (!hasWarmCcQuery(conversationId)) await releaseCcWorktreeLease(userId, conversationId);
+        return;
+      }
       // Fail-safe: reprovisionWorkspaceOnDispatch is already fail-soft (returns
       // "ok" on a resolver error) and `isValidGitWorkTree` swallows fs errors
       // internally (never throws on EACCES/ELOOP); this catches an unexpected
@@ -6955,6 +7021,7 @@ export function __setCcRunnerForTests(stub: SoleurGoRunner): void {
 // Exported for test cleanup only. Double-underscore + explicit suffix
 // signals the contract: do not call from production code paths.
 export function __resetDispatcherForTests(): void {
+  _ccTreeLeaves.clear();
   if (_reaperInterval) {
     clearInterval(_reaperInterval);
     _reaperInterval = null;

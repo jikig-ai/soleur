@@ -13,7 +13,7 @@
 // lives in a sibling file (`cc-dispatcher-bash-gate.test.ts`).
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -303,6 +303,8 @@ vi.mock("@/server/current-repo-url", () => ({
   readCurrentRepoUrlResult: mockReadCurrentRepoUrlResult,
   getCurrentRepoStatus: mockGetCurrentRepoStatus,
 }));
+const mockReadDisconnectedAt = vi.hoisted(() => vi.fn());
+vi.mock("@/server/workspace-disconnect-record", () => ({ readRepoDisconnectedAt: mockReadDisconnectedAt }));
 vi.mock("@/server/ensure-workspace-repo", () => ({
   ensureWorkspaceRepoCloned: mockEnsureWorkspaceRepoCloned,
   // Unconditional pre-sandbox dir guarantee — no-op here (these tests assert
@@ -586,9 +588,13 @@ import {
   __setCcRunnerForTests,
   getCcRegisteredApprovalTools,
   getCcRegisteredReadTools,
+  handleCcCloseQuery,
   realSdkQueryFactory,
   reResolveWarmWebEgress,
 } from "@/server/cc-dispatcher";
+import { ensureWorkspaceDirExists } from "@/server/ensure-workspace-repo";
+import { beginWorkspaceProvision } from "@/server/workspace-reap-guard";
+import { __resetWorkspaceTreeSessionsForTests, workspaceTreeSessions } from "@/server/workspace-tree-sessions";
 import { ccPushPromptAddendum } from "@/server/cc-github-push";
 import { CHAIN_REFUSED_STAGES, egressChainStatus } from "@/server/egress-chain";
 import { BROKER_LIVE_PROMPT_ADDENDUM } from "@/server/credential-broker/vend-agent-text";
@@ -776,6 +782,101 @@ describe("realSdkQueryFactory — cc-soleur-go SDK binding", () => {
       `${WORKSPACE_PATH}/.askpass-fixed-test.sh`,
     );
     setupSupabaseMockReturning(WORKSPACE_PATH);
+    mockReadDisconnectedAt.mockResolvedValue({ ok: true, atMs: null });
+  });
+
+  // -------------------------------------------------------------------------
+  // #14806 (PR 1b-1) — a copy older than the workspace's last repository disconnect is deleted at a cold start.
+  // -------------------------------------------------------------------------
+  describe("a leftover copy", () => {
+    const WS = "55555555-5555-4555-8555-555555555555";
+    let root: string;
+    let copy: string;
+    const saved = { ws: process.env.WORKSPACES_ROOT, wt: process.env.WORKTREE_ROOT };
+    const ids = (): string[] => workspaceTreeSessions(WS).map((e) => e.key);
+    beforeEach(() => {
+      __resetDispatcherForTests();
+      __resetWorkspaceTreeSessionsForTests();
+      root = mkdtempSync(join(tmpdir(), "soleur-cc-leftover-"));
+      process.env.WORKSPACES_ROOT = root;
+      delete process.env.WORKTREE_ROOT;
+      copy = join(root, WS);
+      mkdirSync(copy);
+      writeFileSync(join(copy, "old-repo.txt"), "unsaved");
+      mockReadDisconnectedAt.mockResolvedValue({ ok: true, atMs: lstatSync(copy).birthtimeMs + 11 * 60_000 });
+      mockResolveActiveWorkspace.mockResolvedValue({ ok: true, workspaceId: WS });
+      setupSupabaseMockReturning(copy);
+    });
+    afterEach(() => {
+      vi.mocked(ensureWorkspaceDirExists).mockImplementation(async () => undefined);
+      rmSync(root, { recursive: true, force: true });
+      for (const [k, v] of [["WORKSPACES_ROOT", saved.ws], ["WORKTREE_ROOT", saved.wt]] as const) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    });
+
+    it.each([["a repository", "https://github.com/acme/widget"], ["no repository", null]])(
+      "is gone before the folder is ensured, with %s connected",
+      async (_n, repo) => {
+        mockGetCurrentRepoUrl.mockResolvedValue(repo);
+        let atEnsure: boolean | undefined;
+        vi.mocked(ensureWorkspaceDirExists).mockImplementation(async () => void (atEnsure = existsSync(copy)));
+        await realSdkQueryFactory(makeArgs());
+        expect(mockReadDisconnectedAt).toHaveBeenCalledWith(WS);
+        expect(atEnsure).toBe(false);
+        expect(mockQuery).toHaveBeenCalledTimes(1);
+        expect(ids()).toEqual(["cc:user-1:conv-1"]);
+      },
+    );
+
+    it("a row stuck in cloning with no setup running does not protect it", async () => {
+      mockGetCurrentRepoUrl.mockResolvedValue("https://github.com/acme/widget");
+      mockGetCurrentRepoStatus.mockResolvedValue({ repoStatus: "cloning", repoError: null });
+      await realSdkQueryFactory(makeArgs()).catch(() => undefined);
+      expect(vi.mocked(ensureWorkspaceDirExists)).toHaveBeenCalled();
+      expect(existsSync(copy)).toBe(false);
+    });
+
+    it("a support session neither reads the record nor touches the copy", async () => {
+      await realSdkQueryFactory(makeArgs({ persona: "support" }));
+      expect(mockReadDisconnectedAt).not.toHaveBeenCalled();
+      expect(existsSync(copy)).toBe(true);
+      expect(ids()).toEqual([]);
+    });
+
+    it("an older Concierge session is closed as workspace-stale, the conversation's own as workspace-recloned", async () => {
+      mockReadDisconnectedAt.mockResolvedValue({ ok: true, atMs: null });
+      const closeConversation = vi.fn((conversationId: string, reason?: "workspace-stale" | "workspace-recloned") =>
+        handleCcCloseQuery({ conversationId, userId: "user-1", reason }),
+      );
+      // biome-ignore lint/suspicious/noExplicitAny: minimal runner stub
+      __setCcRunnerForTests({ closeConversation } as any);
+      await realSdkQueryFactory(makeArgs({ conversationId: "conv-old" }));
+      for (const s of workspaceTreeSessions(WS)) s.stop(false);
+      await vi.waitFor(() => expect(ids()).toEqual([]));
+      await realSdkQueryFactory(makeArgs({ conversationId: "conv-old" }));
+      for (const s of workspaceTreeSessions(WS)) s.stop(true);
+      await vi.waitFor(() => expect(ids()).toEqual([]));
+      expect(closeConversation.mock.calls).toEqual([["conv-old", "workspace-stale"], ["conv-old", "workspace-recloned"]]);
+    });
+
+    it("a start that fails after the step is no longer registered", async () => {
+      vi.mocked(ensureWorkspaceDirExists).mockImplementation(async () => {
+        expect(ids()).toEqual(["cc:user-1:conv-1"]);
+        throw new Error("no folder");
+      });
+      await expect(realSdkQueryFactory(makeArgs())).rejects.toThrow("no folder");
+      expect(ids()).toEqual([]);
+    });
+
+    it("stays while a repository setup runs, and the start is refused with that state", async () => {
+      const release = beginWorkspaceProvision(WS);
+      await expect(realSdkQueryFactory(makeArgs())).rejects.toMatchObject({ name: "RepoNotReadyError", code: "cloning" });
+      release();
+      expect(existsSync(copy)).toBe(true);
+      expect(mockQuery).not.toHaveBeenCalled();
+    });
   });
 
   // -------------------------------------------------------------------------
