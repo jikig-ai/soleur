@@ -689,6 +689,15 @@ query_is_sensitive() {
   grep -iEq "$SENSITIVE_QUERY_REGEX" <<<"$q"
 }
 
+# prime_query: the tokens and learnings-only ranking of ONE query, which kbsearch_rank (tier 2) and
+# grep_rank both need. The Phase 3 loop primes each query once; any other caller primes on demand.
+PRIMED_QUERY=""; PRIMED_TOKENS=""; PRIMED_RANKED=""
+prime_query() {
+  PRIMED_QUERY="$1"
+  PRIMED_TOKENS=$(extract_keywords "$1" 3) || true
+  PRIMED_RANKED=$(rank_paths_by_token_overlap_corpus "$PRIMED_TOKENS" learnings-only) || true
+}
+
 # kbsearch_rank: two-tier (INDEX.md title-match + corpus content-match) with
 # token-overlap scoring. Tier-1 scoped to /learnings/ paths and capped at 8;
 # tier-2 scoped to learnings-only and capped at 12. Total bounded by tier
@@ -707,20 +716,20 @@ kbsearch_rank() {
   local query="$1" source_path="$2" synced_paths_json="$3"
   if [[ -z "$query" ]]; then echo ""; return; fi
   local tokens tier1 tier2 combined
-  tokens=$(extract_keywords "$query" 3)
+  [[ "$query" == "$PRIMED_QUERY" ]] || prime_query "$query"
+  tokens="$PRIMED_TOKENS"
   if [[ -z "$tokens" ]]; then echo ""; return; fi
   # Tier 1: INDEX.md hits anchored to knowledge-base/project/learnings/ so a
   # future path like `sessions/learnings-retrospective/` cannot leak through.
   tier1=$(rank_indexmd_by_token_overlap "$tokens" \
-    | awk '$0 ~ "(^|/)knowledge-base/project/learnings/"' \
-    | awk 'NR <= 8')
-  tier2=$(rank_paths_by_token_overlap_corpus "$tokens" learnings-only | awk 'NR <= 12')
+    | awk '$0 ~ "(^|/)knowledge-base/project/learnings/" && ++n <= 8')
+  tier2=$(awk 'NR <= 12' <<< "$PRIMED_RANKED")
   combined=$({ printf '%s\n' "$tier1"; printf '%s\n' "$tier2"; } \
     | awk 'NF && !seen[$0]++')
 
   # stage-2-paraphrase-union-v1: adaptive paraphrase pre-pass.
   local baseline_count
-  baseline_count=$(printf '%s\n' "$combined" | awk 'NF' | wc -l | tr -d ' ')
+  baseline_count=$(awk 'NF { n++ } END { print n + 0 }' <<< "$combined")
   if (( baseline_count < 5 )) \
     && [[ "${NO_PARAPHRASE:-0}" != "1" ]] \
     && [[ -n "${ANTHROPIC_API_KEY:-}" ]] \
@@ -774,11 +783,9 @@ kbsearch_rank() {
 grep_rank() {
   local query="$1" source_path="$2" synced_paths_json="$3"
   if [[ -z "$query" ]]; then echo ""; return; fi
-  local tokens results
-  tokens=$(extract_keywords "$query" 3)
-  if [[ -z "$tokens" ]]; then echo ""; return; fi
-  results=$(rank_paths_by_token_overlap_corpus "$tokens" learnings-only)
-  rank_paths_min_rank "$results" "$source_path" "$synced_paths_json"
+  [[ "$query" == "$PRIMED_QUERY" ]] || prime_query "$query"
+  if [[ -z "$PRIMED_TOKENS" ]]; then echo ""; return; fi
+  rank_paths_min_rank "$PRIMED_RANKED" "$source_path" "$synced_paths_json"
 }
 
 # Hardcoded fixture-seed paths (Plan §3, fixture self-check).
@@ -2077,14 +2084,13 @@ while IFS= read -r line; do
     intensity="${intensity_pair%%:*}"
     query="${intensity_pair#*:}"
     if [[ "$query" == "(API_ERROR)" ]]; then query=""; fi
+    prime_query "$query"
     rk_kb="$(kbsearch_rank "$query" "$rel" "$st_json")"
     rk_grep="$(grep_rank "$query" "$rel" "$st_json")"
     [[ "$rk_kb" =~ ^[0-9]+$ ]] && rk_kb_arg="$rk_kb" || rk_kb_arg="null"
     [[ "$rk_grep" =~ ^[0-9]+$ ]] && rk_grep_arg="$rk_grep" || rk_grep_arg="null"
-    jq -nc --arg path "$rel" --arg intensity "$intensity" --arg retriever "kbsearch" --argjson rank "$rk_kb_arg" \
-      '{path:$path,intensity:$intensity,retriever:$retriever,rank:$rank}' >> "$RANKS_NDJSON"
-    jq -nc --arg path "$rel" --arg intensity "$intensity" --arg retriever "grep"     --argjson rank "$rk_grep_arg" \
-      '{path:$path,intensity:$intensity,retriever:$retriever,rank:$rank}' >> "$RANKS_NDJSON"
+    jq -nc --arg path "$rel" --arg intensity "$intensity" --argjson kb "$rk_kb_arg" --argjson grep "$rk_grep_arg" \
+      '{path:$path,intensity:$intensity} + ({retriever:"kbsearch",rank:$kb}, {retriever:"grep",rank:$grep})' >> "$RANKS_NDJSON"
   done
   if (( i % 50 == 0 )); then
     echo "  lookup progress: $i/$SAMPLED_QUERY_COUNT"

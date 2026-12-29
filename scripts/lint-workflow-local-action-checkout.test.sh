@@ -269,6 +269,17 @@ else
   fail "8e a binary file did not produce the documented parse-error code: rc=$RC: $(head -1 "$TMP/err")"
 fi
 
+# libyaml reads a TAB after a key, PyYAML's own loader refuses it: judged (1) or refused (2), never clean.
+reset
+printf 'name: tab\non:\tpush\njobs:\n  j:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: ./.github/actions/x\n' > "$TMP/wf/tabkey.yml"
+run_lint
+if python3 -c 'import yaml; yaml.CSafeLoader' 2>/dev/null; then want=1; else want=2; fi
+if [[ "$RC" -eq "$want" ]] && grep -q 'tabkey.yml' "$TMP/err"; then
+  pass "8c2 a workflow with a TAB after a key is judged (libyaml) or refused (no libyaml), never clean"
+else
+  fail "8c2 a TAB after a key: rc=$RC, want $want: $(head -1 "$TMP/err")"
+fi
+
 reset
 printf 'name: nojobs\non: push\n' > "$TMP/wf/nojobs.yml"
 run_lint
@@ -1677,7 +1688,7 @@ fi
 # mutant slice BACKWARD only over contiguous simple assignments, so a threshold computed further
 # up does not bind and the floor is scored "not constructible" — counted as UNCOVERED by ADR-193
 # rather than as passing. `scripts/` is a COVERED directory, so this must bind from the start.
-FAIL_FLOOR_MIN=125
+FAIL_FLOOR_MIN=126
 TOTAL=$((PASS + FAIL))
 if [[ "$TOTAL" -lt "$FAIL_FLOOR_MIN" ]]; then
   echo "  FATAL: anti-vacuity — ran $TOTAL assertions, expected >= $FAIL_FLOOR_MIN. Fix the extraction, do not lower the floor." >&2
