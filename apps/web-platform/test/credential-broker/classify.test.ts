@@ -1257,12 +1257,16 @@ describe("classifyRequest: the refs a push may never write (#14893, Guard 4)", (
   });
 
   // Stock git refuses these spellings; without the parser's check each would pass the byte comparison and get a card.
-  it.each(["refs/heads//main", "refs/heads/./main", "refs/heads/main/", "refs/heads/x/../main", "refs/heads/main.lock", "refs/heads/main."])(
+  it.each(["refs/heads//main", "refs/heads/./main", "refs/heads/main/", "refs/heads/x/../main", "refs/heads/main.lock", "refs/heads/a.lock/b", "refs/heads/main.", "refs/heads/a..b", "refs/heads/a@{b", ...[..."~^:?*[\\"].map((c) => `refs/heads/a${c}b`)])(
     "%s is no ref name, so the body is refused",
     (ref) => {
       expect(push([[ref]])).toEqual({ ...deny("invalid-action", "receive-pack"), class: "git-push" });
     },
   );
+
+  it.each(["a@b", "a{b", "a.b", "a.locks", "feat/#1-x"])("a branch named %s is a valid ref name and a write", (name) => {
+    expect(push([[`refs/heads/${name}`]])).toMatchObject({ outcome: "write", class: "git-push" });
+  });
 
   // Row 1: a second update is refused whatever it names, so no check can look at the first one alone.
   it.each([

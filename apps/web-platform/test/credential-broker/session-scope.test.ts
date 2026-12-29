@@ -209,7 +209,7 @@ describe("the scope's default branch (#14893)", () => {
     expect(scope.defaultBranch).toBeNull();
   });
 
-  it.each(["trunk", "main", "Release", "release/2026.1", "feature+x", "d\u00e9veloppement", "b".repeat(255)])("%j is carried as GitHub spells it", (name) => {
+  it.each(["trunk", "main", "Release", "release/2026.1", "feature+x", "refs-cleanup", "d\u00e9veloppement", "b".repeat(255)])("%j is carried as GitHub spells it", (name) => {
     const out = withDefaultBranch(scope, name);
     expect(out).toEqual({ ...scope, defaultBranch: name });
     expect(Object.isFrozen(out)).toBe(true);
@@ -217,7 +217,7 @@ describe("the scope's default branch (#14893)", () => {
     expect(out.permissions).toBe(BROKER_TOKEN_PERMISSIONS);
   });
 
-  it.each([[null], [undefined], [""], [42], [{}], ["a b"], ["a\nb"], ["a\u0000"], ["trunk\n"], ["b".repeat(256)]])("%j is unknown", (name) => {
+  it.each([[null], [undefined], [""], [42], [{}], ["a b"], ["a\nb"], ["a\u0000"], ["trunk\n"], ["b".repeat(256)], ["refs/heads/trunk"], ["refs/tags/v1"]])("%j is unknown", (name) => {
     expect(withDefaultBranch(scope, name).defaultBranch).toBeNull();
   });
 

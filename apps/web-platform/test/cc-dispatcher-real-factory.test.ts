@@ -2862,12 +2862,15 @@ const EXPECTED_SA_ACCOUNTS = Array.from(
           signal = (a[2] as { signal: AbortSignal }).signal;
           return new Promise(() => {});
         });
+        mockReportSilentFallback.mockClear();
         vi.useFakeTimers();
         try {
           const p = read(987654, "acme/widgets");
           await vi.advanceTimersByTimeAsync(3_000);
           await expect(p).resolves.toBeNull();
           expect(signal!.aborted).toBe(true);
+          const extra = { conversationId: makeArgs().conversationId, reason: "read-failed", errName: "DeadlineExceededError" };
+          expect(mockReportSilentFallback.mock.calls).toEqual([[null, expect.objectContaining({ op: "broker-default-branch-resolve", extra })]]);
         } finally {
           vi.useRealTimers();
         }

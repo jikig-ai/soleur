@@ -112,7 +112,7 @@ These Sentry events tell why a REST card was not shown, or was shown without its
 | (b1) | `consume-failed` / `rpc_error`, `rpc_error:<code>` | The consume RPC failed. The approval may or may not have been spent. The agent was refused, and if the row was spent the Owner approves again. | Read the code with the table below. |
 | (b2) | `consume-failed` / `unknown` | The consume answered a reason the broker does not know: the database function and `server/approval/service.ts` disagree. | A migration/deploy skew. Check that the latest migration reached prd and that the deployed release is the expected one. |
 | (c) | `flag-off` / `read-failed` | The read of the `credential-broker` flag failed: the Flagsmith read threw, or the hook's flag re-read over the session channel did not answer within its deadline (a slow or stalled dispatcher). The broker treated the flag as off (fail closed). | Check the shared Flagsmith reader's own Sentry issue from the same window (it reports every flag read failure) and Flagsmith's status. With no Flagsmith issue, search Better Stack for `op:channel-dep-timeout` for the session: it is logged when the dispatcher took longer than the hook's own deadline for that request (`deadline_ms` 3000 for list and consume, 5000 for flag, web access and create; the first per type per chain, later ones counted in `dep_timeouts` on the chain's end line). The hook can refuse earlier, when the shared 4.5 s revocation budget runs out first. That refusal leaves no line; then read host_metrics for the window. `fell-back` (answered from the env mirror) is not paged. |
-| (d) | `invalid-action` / `default-branch-unknown` | GitHub did not give the repository's default branch when the session started, so the broker refuses every push of that session (#14893). Reads still work. | Find the event `feature:cc-dispatcher`, `op:broker-default-branch-resolve` whose `extra.conversationId` equals this event's `extra.session`. It is from the START of the session, which can be an hour or more before this email. `extra.reason` `unusable-answer`: GitHub answered with no name, or with one the broker does not accept (over 255 characters, with a space, or starting with `refs/`), so open an issue. `read-failed`: read `extra.status`. 404 or 401: the GitHub App may have lost access to the repository, and a new conversation fails the same way until the connection is renewed. 403: lost access or a rate limit; the `feature:github-api`, `op:handle-403` event of the same time holds GitHub's message. 429 or 5xx, or no status with `errName` `DeadlineExceededError` (no answer in 3 s; a lasting 5xx shows this way too, because the retries use up the time): check GitHub's status; a new conversation reads the branch again. |
+| (d) | `invalid-action` / `default-branch-unknown` | GitHub did not give the repository's default branch when the session started, so the broker refuses every push of that session (#14893). Reads still work. | See "A default branch that was not read" below. |
 
 RPC codes (`VEND_RPC_CODES`; any other code is dropped and the subreason is the bare token):
 
@@ -127,6 +127,25 @@ RPC codes (`VEND_RPC_CODES`; any other code is dropped and the subreason is the 
 | `PGRST000`-`PGRST003` | PostgREST could not reach the database or its connection pool timed out |
 | `PGRST301`, `PGRST303` | the JWT PostgREST received was rejected |
 | `bad_payload` | the RPC answered a body the broker could not parse |
+
+### A default branch that was not read
+
+For group (d). The cause is in the report `op: broker-default-branch-resolve` (`readBrokerDefaultBranch` in `server/cc-dispatcher.ts`), sent
+at the START of the session, which can be an hour or more before the email. Take `extra.session` from the email's event; it equals the
+report's `conversationId`, which is no Sentry tag, so search Better Stack:
+
+```bash
+doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 24h --grep '<extra.session>'
+```
+
+| `reason`, `errName`, `status` | Cause | Next step |
+|---|---|---|
+| `unusable-answer` | GitHub answered with no name, or with one the broker does not accept (over 255 characters, with a space, or starting with `refs/`). | Open an issue. |
+| `read-failed`, `status` 401 or 404 | The GitHub App may have lost access to the repository. | A new conversation fails the same way until the workspace renews its GitHub connection. |
+| `read-failed`, `status` 403 | Lost access, or a rate limit. | The log line `GitHub API 403` of the same time holds GitHub's message (`githubMessage`). |
+| `read-failed`, `status` 429 or 5xx | GitHub. | Check GitHub's status. A new conversation reads the branch again. |
+| `read-failed`, `DeadlineExceededError`, no `status` | No answer in 3 s. A lasting 5xx shows this way too, because the retries use up the time. | If there are log lines with `401 on installation token` at that time, GitHub rejects the App's key, which is not an outage. Otherwise check GitHub's status. |
+| `read-failed`, another `errName`, no `status` | The App's token could not be minted, or the network failed. | Find the log line `Failed to generate installation token` of the same time. Its `status` 403 or 404: the App was suspended or removed. 5xx: GitHub. No such line: the network. |
 
 ### Refused pushes
 

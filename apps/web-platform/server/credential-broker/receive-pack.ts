@@ -16,7 +16,7 @@
  * Stricter than git (the plan's "stricter than git requires; real clients send lowercase"): the pkt-line length is exactly four
  * LOWERCASE hex digits; `0001`-`0004` (v2 delimiters and an empty line) are refused; a `push-cert` section is refused (a
  * signed push is out of scope, and its commands would live inside the certificate); every command field, option and
- * capability is printable ASCII (no space); a ref is at most `VEND_REF_MAX_BYTES`, and there are at most
+ * capability is printable ASCII (no space); a ref is a name git allows, of at most `VEND_REF_MAX_BYTES`, and there are at most
  * `VEND_PUSH_MAX_OPTIONS` options of at most `VEND_PUSH_OPTION_MAX_BYTES` each; nothing may follow a delete-only command list. A bare `0000` is a valid request with zero
  * updates (the AC-L7 discovery probe shape); deciding what it means is the classifier's. The pack is checked only for its
  * header here; `fast-forward.ts` reads its objects. Push options are returned as sent: this module does not interpret any
