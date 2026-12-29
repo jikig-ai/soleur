@@ -1336,6 +1336,7 @@ states are in `plugins/soleur/skills/ship/references/queue-mode.md`, which owns 
 **Residuals.**
 
 - **TLS handshake.** The two variables do not cover a stalled handshake. In a local test curl ended that one after 300 s, and the retry then starts. One such stall fits a usual run of the required jobs with a limit of 10 minutes or more. It does not fit a slow `quality-guards` run or `oracle-review-required` (5 min).
+- **Tests see the variables too.** A script that refuses unknown `GIT_*` variables fails in CI and passes locally, where they are unset. `operator-agent-runnable.test.sh` strips them for the scripts it drives; to reproduce CI locally, export both.
 - **Fetches without a retry.** The variables also reach the `git fetch` commands in `run:` steps, and nothing retries those. For example, a stall in `rule-body-lint` (`ci.yml`) or in `scripts/check-backstop-revision.sh` (`pr-quality-guards.yml`) still turns a required check red, after 60 s instead of at the job limit.
 - **`cla-evidence.yml`** is required on the PR and has no bound. The guard does not examine it, because it has no `merge_group` trigger. Tracked in #14929.
 
