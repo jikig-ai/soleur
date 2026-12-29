@@ -668,9 +668,10 @@ describe("S2 Phase 3 — systemd-scope builders, runsc-pin guards, ADR-122 audit
         ].join("\n"),
         "utf8",
       );
+      const primaryHost = ["web", "1"].join("-");
       fs.writeFileSync(
         path.join(fakeInfra, "variables.tf"),
-        'locals { servers = { "web-1" = { image = "ubuntu-24.04" }, "web-2" = { image = "ubuntu-26.04" } } }\n',
+        `locals { servers = { "${primaryHost}" = { image = "ubuntu-24.04" }, "web-2" = { image = "ubuntu-26.04" } } }\n`,
         "utf8",
       );
       return fakeApp;
