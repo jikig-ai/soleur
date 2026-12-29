@@ -15,8 +15,7 @@
  * text; a push over the body cap has its own text.
  *
  * CPO P4-P7 (review of #13848 fix round 2, 2026-12-10): `approval-unavailable` / `hash-divergence` has its own text (it repeats
- * on every retry); one `graphql-refused` text covers reads and writes; `invalid-action` / `too-many-updates` has its own push
- * text; every text is printable ASCII (git's GET leg sends no charset). `{owner}/{repo}` in the GraphQL text is literal: gh
+ * on every retry); one `graphql-refused` text covers reads and writes; every text is printable ASCII (git's GET leg sends no charset). `{owner}/{repo}` in the GraphQL text is literal: gh
  * fills it in from the current repository.
  *
  * CPO P-a, P-b, P-c (#11637 PR-3b2, #13871; CTO G1-G3): `invalid-action` / `method-override` and `unclassified` pick a read or
@@ -27,6 +26,8 @@
  * CPO review P2, P8-P10 (#11637 PR-3b2, 2026-12-11): every tool is named "if it is in your tool list" and no
  * `create_pull_request` tool is named. An approval covers a retry only if it was not used yet, and never carries over to a new
  * conversation. `host-spelling` names the four inject hosts, archive host included.
+ *
+ * #14893 (CPO, 2026-12-29): each push the broker never makes has its own text (`REFUSED_PUSH`), and none offers an approval.
  */
 import { GITHUB_INJECT_HOSTS } from "./inject-hosts";
 import { VEND_CREATE_REFUSED_CODES, type VendReason } from "./vend-audit-keys";
@@ -101,6 +102,16 @@ const SETTINGS_READ_FAILED = (what: string) =>
   `Soleur could not read this workspace's GitHub access settings just now. ${NOT_USED(what)} Retry the same command once in a minute; if it fails again, tell the user.`;
 const isSettingsReadFailure = (c: VendAgentTextContext) => c.subreason === "read-failed" || c.subreason === "fell-back";
 
+/** The pushes the broker never makes, by subreason (#14893): no approval changes the answer, so no text offers a card for the same push. */
+const REFUSED_PUSH: Readonly<Record<string, string>> = Object.freeze({
+  "too-many-updates": `This push updates more than one branch or tag, and a push from this conversation can update only one branch. ${NOT_USED("push")} Do not retry it with \`--tags\`, \`--all\` or \`--mirror\`. Push only the branch the user asked for: \`git push --no-follow-tags origin '<branch>'\`. If they asked for more than one branch, push each on its own and tell them that each push needs its own approval. If they asked for a tag or a delete, tell them that it can't be done from here.`,
+  "default-branch": `A push from this conversation can't update the repository's default branch, or a branch named \`main\` or \`master\`. ${NOT_USED("push")} Do not retry it: an approval does not change this. Tell the user, and push the commits to a feature branch instead: \`git push origin 'HEAD:refs/heads/<branch>'\`. ${OPEN_PR}`,
+  "ref-outside-heads": `A push from this conversation can update only a branch, not a tag or any other ref. ${NOT_USED("push")} Do not retry it: an approval does not change this. If the user asked for a branch, push it with \`git push origin '<branch>'\`. Otherwise tell the user that it can't be done from here.`,
+  delete: `A push from this conversation can't delete a branch or a tag. ${NOT_USED("push")} Do not retry it: an approval does not change this. Tell the user that it can't be deleted from here.`,
+  "default-branch-unknown": `Soleur could not read this repository's default branch when this session started, so it refuses every \`git push\` in this session. ${NOT_USED("push")} Do not retry it here: an approval does not change this. ${PUSH} Otherwise ask the user to start a new conversation, then retry there.`,
+  "push-option": `This push has a push option, from \`-o\`, \`--push-option\` or the git setting \`push.pushOption\`, and Soleur refuses every push option. ${NOT_USED("push")} If the user asked for the option, do not push without it: tell them that it can't be used from here, and ask what they want instead. Otherwise retry once without it: \`git -c push.pushOption= push origin '<branch>'\`.`,
+});
+
 export const VEND_AGENT_TEXT: Readonly<Record<VendReason, Text>> = Object.freeze({
   "flag-off": (c, what) =>
     isSettingsReadFailure(c)
@@ -134,9 +145,7 @@ export const VEND_AGENT_TEXT: Readonly<Record<VendReason, Text>> = Object.freeze
       ? `Soleur has no rule for a GitHub read in this form, so it can't use the Owner's GitHub access. ${NOT_USED(what)} Do not retry it unchanged. If the request had a body, for example from \`--input\`, retry once without the body: use \`-X GET\`, and pass any fields with \`-f\`. If this was a request to list Git LFS locks, that can't be done from here: tell the user. Otherwise, look for the same information at another \`gh api repos/{owner}/{repo}/...\` address, read the checked-out repository with Grep or Read, or use a GitHub read tool such as \`github_read_pr\` if it is in your tool list.`
       : `Soleur could not tell what this GitHub request would change, so it can't use the Owner's GitHub access. ${NOT_USED(what)} Do not retry it unchanged. ${READ_AGAIN} If \`lfs-get\` gave this message, do not run it again: tell the user. For any other Git LFS request: uploads and lock changes are refused here, and to download a file of this conversation's repository, run \`${LFS_GET}\` with the oid and size from its pointer and the file's extension without the dot. ${PUSH} ${OPEN_PR} ${NO_OTHER_CHANGE}`,
   "invalid-action": (c, what) => {
-    if (c.subreason === "too-many-updates") {
-      return "This push updates more than 100 refs at once, the most one approval can cover. The Owner's GitHub access was not used for this push. Do not retry it with `--tags`, `--all` or `--mirror`. Push only the branches and tags the user asked for, at most 100 refs per push, for example `git push origin '<branch>'` or `git push origin '<tag1>' '<tag2>'`, and tell the user each push needs its own approval.";
-    }
+    if (c.subreason !== undefined && Object.hasOwn(REFUSED_PUSH, c.subreason)) return REFUSED_PUSH[c.subreason];
     if (c.subreason === "method-override") {
       return c.read === true
         ? `This read has \`_method\` in the name of a query parameter, or a method-override header. Soleur refuses both because they can turn a read into a write. ${NOT_USED(what)} Do not retry it unchanged. Remove that parameter or header and retry once; if it is refused again, tell the user.`
@@ -271,7 +280,7 @@ export const BROKER_LIVE_PROMPT_ADDENDUM =
   "- To read with `-f` or `-F`, always add `-X GET`. Without it, `gh api` sends a change, which is refused or asks " +
   "the Owner for an approval.\n" +
   "- Every push needs the workspace Owner's approval. Use the `github_push_branch` tool if it is in your tool " +
-  "list, otherwise `git push origin '<branch>'`. Push to a feature branch only, and never force-push.\n" +
+  "list, otherwise `git push origin '<branch>'`. Push one feature branch at a time, and never force-push. Soleur refuses a push to the default branch or to a branch named `main` or `master`, a push of a tag, a delete, and any push option, even with an approval. If the user asks for one of these, tell them that it can't be done from here.\n" +
   "- To open a pull request, push the branch first, and push again if you have committed since the last push. `<base>` " +
   "is the branch the user wants the changes to go into, if they named one, or else the default branch: `" +
   DEFAULT_BRANCH_COMMAND + "`. Before you push, if you can see locally that the branch has no commits that `origin/<base>` lacks, do not push: tell the " +

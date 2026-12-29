@@ -395,6 +395,7 @@ function input(world: World, over: Partial<EgressChainSpawnInput> = {}): EgressC
         requesterUserId: "00000004-0000-4000-8000-000000000004",
       },
       repositories: ["acme/widgets"],
+      defaultBranch: "trunk",
       credentialStandIn: STAND_IN,
     },
     subkey: Buffer.alloc(32, 7),

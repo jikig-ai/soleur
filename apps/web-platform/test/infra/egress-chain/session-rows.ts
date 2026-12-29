@@ -785,7 +785,7 @@ async function startChain(label: string, o: { repositories: string[]; tokenRepos
       repositories: o.repositories,
       tokenRepositoryNames: o.tokenRepositoryNames,
       permissions: BROKER_TOKEN_PERMISSIONS,
-      session: { binding: { sessionId, workspaceId, conversationId, requesterUserId }, repositories: o.repositories, credentialStandIn: standIn },
+      session: { binding: { sessionId, workspaceId, conversationId, requesterUserId }, repositories: o.repositories, defaultBranch: "main", credentialStandIn: standIn },
       subkey,
       forwarderPort: forwarder.port,
       // The production arm, wrapped only to keep the arm's fields for the CLO L20 rows (they dial tunnel_listen directly).

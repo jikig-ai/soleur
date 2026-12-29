@@ -556,7 +556,7 @@ export const createInterceptor: CreateInterceptor = (deps: InterceptDeps, sessio
     if (gated) return gated;
 
     // Step 5.
-    const c = classifyRequest({ method: st.method, host, requestTarget: req.requestTarget, headers: req.headers, body: bytes }, repositories, session.repositoryIds);
+    const c = classifyRequest({ method: st.method, host, requestTarget: req.requestTarget, headers: req.headers, body: bytes }, repositories, session.repositoryIds, session.defaultBranch);
     st.cls = c.class;
     if (c.outcome === "deny") {
       if (c.push) st.push = pushReplyShape(c.push);

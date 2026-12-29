@@ -108,6 +108,7 @@ export const CHANNEL_SUBREASONS = Object.freeze([
   ...(["22023", "42501", "P0001"] as const).map((c) => `create-refused:${c}` as const),
   ...(["host-mismatch", "host-spelling", "method-override", "content-type", "encoding", "outside-allowlist", "flag-off", "web-off", "placeholder-position", "framing", "request-target"] as const),
   ...(["web-read-failed", "body-shape", "pending-no-id", "create-outcome", "exception", "hash-divergence", "stand-in", "too-many-updates", "push-option", "receive-pack", "no-repository", "body-over-card-cap", "body-not-showable"] as const),
+  ...(["default-branch", "ref-outside-heads", "delete", "default-branch-unknown"] as const),
   ...RPC_CODES.flatMap((c) => [`list-failed:${c}` as const, `rpc_error:${c}` as const]),
 ] as const satisfies readonly CreateSubreason[]);
 
@@ -179,6 +180,8 @@ export const ChannelSessionSchema = z.strictObject({
     .min(1)
     .max(64)
     .refine((ids) => new Set(ids).size === ids.length),
+  // #14893: as GitHub spells it, or null when it could not be read, which refuses every push. The limit is `withDefaultBranch`'s.
+  defaultBranch: z.string().max(255).regex(/^[^\x00-\x20\x7f]+$/).nullable(),
   // Printable ASCII, no space: the core's byte scan can find it, and the injector's substitution is a plain text match.
   credentialStandIn: z.string().max(256).regex(/^[\x21-\x7e]+$/),
 });

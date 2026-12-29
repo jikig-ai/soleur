@@ -93,9 +93,9 @@ export const VEND_INTERCEPT_SUBREASONS = [
   // Review of #13848 (CTO R6, security FR-S3): the session's credential stand-in is not a printable-ASCII string, so the
   // byte-level scan cannot vouch for it.
   "stand-in",
-  // Review of #13848 fix round 2 (obs N2, CPO P6): the three `invalid-action` push refusals told apart. More ref updates than
-  // one approval covers (its own agent text); an agent-supplied `fast_forward` push option (F100); a receive-pack body the
-  // parser refused, or one with no ref update.
+  // Review of #13848 fix round 2 (obs N2, CPO P6): the three `invalid-action` push refusals told apart. More than one ref
+  // update (#14893; until then, more than 100); any push option (#14893; until then, `fast_forward`, F100); a receive-pack body
+  // the parser refused, or one with no ref update.
   "too-many-updates",
   "push-option",
   "receive-pack",
@@ -107,6 +107,12 @@ export const VEND_INTERCEPT_SUBREASONS = [
   // UTF-8 JSON object of the endpoint's known members (`invalid-action`). Neither carries any part or the size of the body.
   "body-over-card-cap",
   "body-not-showable",
+  // #14893: the refs a broker push may never write, whatever is approved: the default branch, `main` or `master`; a ref outside
+  // `refs/heads/`; a delete; and any ref at all while the session's default branch is unknown (the only one that emails).
+  "default-branch",
+  "ref-outside-heads",
+  "delete",
+  "default-branch-unknown",
 ] as const;
 /** The vend create's refusals that mean the call itself was wrong, never the store: `binding-invalid` / `create-refused:<code>` (CTO F58). */
 export const VEND_CREATE_REFUSED_CODES = ["22023", "42501", "P0001"] as const;

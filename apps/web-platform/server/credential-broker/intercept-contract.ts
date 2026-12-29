@@ -68,6 +68,8 @@ export interface InterceptSession {
   repositories: readonly string[];
   /** GitHub's numeric ids of those repositories, from the mint's reply (PR-3e, CTO E8, N7): page 2 of a list names the id. */
   repositoryIds: readonly number[];
+  /** The repository's default branch as GitHub spells it, read once at admission (#14893). Null: unknown, so every push is refused. */
+  defaultBranch: string | null;
   /** The non-secret placeholder a substituting carrier injects against (F95). Refused anywhere but the one `Authorization` header. */
   credentialStandIn?: string;
 }

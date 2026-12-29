@@ -1,6 +1,7 @@
 // #11637 (#13871; CLO L1, L13; PR-3e Guard 3): no conformance row's verdict moves unless `CHANGES` (`PR14747_CHANGES` and
 // `PR3E_CHANGES`) lists its old and its new verdict. The frozen tables hold every row main had: 87db69acd1 (the PR-3b1 merge),
 // ce197d96cf (the rows added since) and the three rows of PR #14747.
+// `PR14893_CHANGES` (#14893) turns two waiting pushes into refusals, never the other way.
 // `run.test.ts` holds both harnesses to `cases.ts`; this file holds `cases.ts` to the frozen tables. The CLO reads `PR3E_CHANGES`
 // row by row in the PR-3e attestation: each entry is a read that was refused and now goes on, without the token but for `TO_INJECT`.
 // #13872 (CLO L10, 2026-12-26) changed two inputs and one subreason (row 7a), never an outcome or a reason: row 19 is now a valid
@@ -63,9 +64,17 @@ const PR3E_CHANGES: Readonly<Record<string, Change>> = Object.freeze({
   "49k": { from: refused("unclassified", null), to: FORWARDED },
 });
 
-const CHANGES: Readonly<Record<string, Change>> = Object.freeze({ ...PR14747_CHANGES, ...PR3E_CHANGES });
+/** A push waiting for the Owner's card number `n`. */
+const waiting = (n: number): readonly FrozenVerdict[] => [["pending", "no-approval", null, null, `aaaaaaaa-0000-4000-8000-00000000000${n}`, false, false, 1, 0]];
+/** #14893, phase 1: two pushes an approval could cover, of two refs and with a push option, are refused whatever is approved. */
+const PR14893_CHANGES: Readonly<Record<string, Change>> = Object.freeze({
+  "9e": { from: waiting(2), to: refused("invalid-action", "too-many-updates") },
+  "22e": { from: waiting(1), to: refused("invalid-action", "push-option") },
+});
 
-/** The rows PR-3e adds: they have no earlier verdict. */
+const CHANGES: Readonly<Record<string, Change>> = Object.freeze({ ...PR14747_CHANGES, ...PR3E_CHANGES, ...PR14893_CHANGES });
+
+/** The rows PR-3e and #14893 add: they have no earlier verdict. */
 const NEW_ROWS: readonly string[] = [
   ...["40f", "40g", "40h"],
   ...["55a", "55b", "55c", "55d", "55e", "55f", "55g", "55h", "55i", "55j", "55k", "55l"],
@@ -73,6 +82,7 @@ const NEW_ROWS: readonly string[] = [
   ...["51a", "51b", "51c", "51d", "51e", "51f", "52a", "52b", "52c"],
   ...["53a", "53b", "53c", "53d", "53e", "53f", "53g", "53h", "53i", "53j", "53k"],
   ...["23d", "54a", "54b", "54c", "54d", "54e", "54f"],
+  ...["56a", "56b", "56c", "56d", "56e", "56f", "56g", "56h"],
 ];
 
 const tuple = (o: ConformanceRow["expected"][number]): FrozenVerdict => [
@@ -141,6 +151,14 @@ describe("every changed conformance verdict is listed (CLO L1, L13; PR-3e Guard 
     for (const [id, { from, to }] of Object.entries(PR3E_CHANGES)) {
       expect(from.map((v) => v[0]), id).toEqual(from.map(() => "deny"));
       expect(to.map((v) => [v[0], v[5]]), id).toEqual(to.map(() => (TO_INJECT.includes(id) ? ["inject", true] : ["forward", false])));
+    }
+  });
+
+  it("a change #14893 lists only ever turns a waiting push into a refusal, with no credential and no card", () => {
+    expect(Object.keys(PR14893_CHANGES).filter((id) => id in PR3E_CHANGES || id in PR14747_CHANGES)).toEqual([]);
+    for (const [id, { from, to }] of Object.entries(PR14893_CHANGES)) {
+      expect(from.map((v) => v[0]), id).toEqual(["pending"]);
+      expect(to.map((v) => [v[0], ...v.slice(5)]), id).toEqual([["deny", false, false, 0, 0]]);
     }
   });
 

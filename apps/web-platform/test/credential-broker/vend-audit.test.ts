@@ -153,6 +153,8 @@ describe("the PR-3b1 widening of the closed sets", () => {
     "no-repository",
     "body-over-card-cap",
     "body-not-showable",
+    // #14893: the refs a broker push may never write.
+    "default-branch", "ref-outside-heads", "delete", "default-branch-unknown",
   ];
 
   it("exports exactly the interceptor's subreasons", () => {

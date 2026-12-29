@@ -31,12 +31,13 @@ import {
 //
 // The refusal event (server/credential-broker/vend-audit.ts `reportVendRefusal`) carries exactly two tags, `reason` and
 // `subreason` (CLO B-4: no feature, no op, no id), and a fingerprint per (reason, subreason). One `sentry_alert` routes
-// the alerted pairs through four disjoint `all` groups:
+// the alerted pairs through five disjoint `all` groups:
 //   (a)  reason in approval-unavailable,internal
 //   (b1) reason = consume-failed, subreason in the list GENERATED from VEND_RPC_CODES (bare `rpc_error` plus
 //        `rpc_error:<code>` per code: `withCode` keeps a code only from that closed set)
 //   (b2) reason = consume-failed, subreason = unknown
 //   (c)  reason = flag-off, subreason = read-failed
+//   (d)  reason = invalid-action, subreason = default-branch-unknown (#14893: it stops every push of the session)
 // The expected groups are derived here from the code's own sets, never restated in a second constant, so adding a code
 // to VEND_RPC_CODES without the .tf red-lights this suite (Guard 3 row 2). Each row of the Guard 3 mutation matrix is a
 // negative control below, and each must go RED.
@@ -49,7 +50,7 @@ const ALERTED_REASONS_A = ["approval-unavailable", "internal"] as const;
 
 const rpcErrorList = (codes: readonly string[]): string => ["rpc_error", ...codes.map((c) => `rpc_error:${c}`)].join(",");
 
-/** The four G9 groups, from the code's sets. */
+/** The four G9 groups, from the code's sets, and the default-branch one (#14893). */
 function expectedGroups(codes: readonly string[] = VEND_RPC_CODES): Group[] {
   const email = ["email:issue_owners:ActiveMembers"];
   return [
@@ -75,6 +76,14 @@ function expectedGroups(codes: readonly string[] = VEND_RPC_CODES): Group[] {
       conditions: [
         { key: "reason", match: "eq", value: "flag-off" },
         { key: "subreason", match: "eq", value: "read-failed" },
+      ],
+      actions: email,
+    },
+    {
+      logic: "all",
+      conditions: [
+        { key: "reason", match: "eq", value: "invalid-action" },
+        { key: "subreason", match: "eq", value: "default-branch-unknown" },
       ],
       actions: email,
     },
@@ -106,6 +115,7 @@ const ALERTED: { reason: string; subreason?: string }[] = [
   ...rpcErrorList(VEND_RPC_CODES).split(",").map((subreason) => ({ reason: "consume-failed", subreason })),
   { reason: "consume-failed", subreason: "unknown" },
   { reason: "flag-off", subreason: "read-failed" },
+  { reason: "invalid-action", subreason: "default-branch-unknown" },
 ];
 /** Refusals that are the system working (AC-A28: never a page), including `no-row`-class answers. */
 const NOT_ALERTED: { reason: string; subreason?: string }[] = [
@@ -123,6 +133,9 @@ const NOT_ALERTED: { reason: string; subreason?: string }[] = [
   { reason: "consume-failed", subreason: "already_consumed" },
   { reason: "body-too-large", subreason: "body-over-card-cap" },
   { reason: "invalid-action", subreason: "body-not-showable" },
+  { reason: "invalid-action" },
+  // #14893: a push the broker never makes is the system working; only an unknown default branch emails.
+  ...["default-branch", "ref-outside-heads", "delete", "too-many-updates", "push-option", "receive-pack"].map((subreason) => ({ reason: "invalid-action", subreason })),
 ];
 
 describe("credential-vend-refused: the emitter", () => {
@@ -150,7 +163,7 @@ describe("credential-vend-refused: the emitter", () => {
 
   it("every value the rule filters on survives the emitter's validator unchanged (a typo'd value is a dark page)", () => {
     const rule = parseRule(tf, RULE_LABEL);
-    expect(rule?.groups.length).toBe(4);
+    expect(rule?.groups.length).toBe(5);
     for (const g of rule?.groups ?? [])
       for (const c of g.conditions) {
         expect(["reason", "subreason"]).toContain(c.key);
@@ -166,7 +179,7 @@ describe("credential-vend-refused: the emitter", () => {
       readdirSync(join(APP_ROOT, dir), { withFileTypes: true }).flatMap((e) =>
         e.isDirectory() ? walk(`${dir}/${e.name}`) : /\.tsx?$/.test(e.name) ? [`${dir}/${e.name}`] : [],
       );
-    const alerted = new Set<string>([...ALERTED_REASONS_A, "consume-failed", "flag-off"]);
+    const alerted = new Set<string>([...ALERTED_REASONS_A, "consume-failed", "flag-off", "invalid-action"]);
     const files = [...walk("server"), ...walk("app"), ...walk("lib")].filter((f) => !f.startsWith("server/credential-broker/"));
     expect(files.length).toBeGreaterThan(100);
     const hits: string[] = [];
@@ -179,7 +192,7 @@ describe("credential-vend-refused: the emitter", () => {
 });
 
 describe("credential-vend-refused: the rule (Guard 3)", () => {
-  it("is one compliant rule: G9's four groups, (b1) generated from VEND_RPC_CODES, empty trigger group, frequency 52", () => {
+  it("is one compliant rule: G9's four groups and the default-branch one, (b1) generated from VEND_RPC_CODES, empty trigger group, frequency 52", () => {
     expect(vendRuleViolations(tf)).toEqual([]);
   });
 
@@ -234,9 +247,9 @@ describe("credential-vend-refused: Guard 3 mutation matrix (each must go RED)", 
   });
 
   it("4. groups (b1) and (b2) merged into one `any` group (disjointness)", () => {
-    const [a, b1, b2, c] = expectedGroups();
+    const [a, b1, b2, c, d] = expectedGroups();
     const merged: Group = { logic: "any", conditions: [...b1.conditions, b2.conditions[1]], actions: b1.actions };
-    expect(vendRuleViolations(renderRule(RULE_LABEL, { name: RULE_NAME, frequency: FREQUENCY, groups: [a, merged, c] }))).not.toEqual([]);
+    expect(vendRuleViolations(renderRule(RULE_LABEL, { name: RULE_NAME, frequency: FREQUENCY, groups: [a, merged, c, d] }))).not.toEqual([]);
   });
 
   it("5. the parser pointed at an empty .tf parses zero rules and fails, not passes", () => {
@@ -247,5 +260,11 @@ describe("credential-vend-refused: Guard 3 mutation matrix (each must go RED)", 
   it("6. a lifecycle-only trigger group (an open issue swallows the second event)", () => {
     const lifecycle = renderRule(RULE_LABEL, { name: RULE_NAME, frequency: FREQUENCY, triggers: LIFECYCLE_ONLY_TRIGGERS, groups: expectedGroups() });
     expect(vendRuleViolations(lifecycle)).toEqual(["trigger_conditions [ { first_seen_event = {} }, { reappeared_event = {} }, { regression_event = {} }, ] != []"]);
+  });
+
+  it("7. group (d) without its subreason (every refused push would email)", () => {
+    const [a, b1, b2, c, d] = expectedGroups();
+    const wide: Group = { ...d, conditions: [d.conditions[0]] };
+    expect(vendRuleViolations(renderRule(RULE_LABEL, { name: RULE_NAME, frequency: FREQUENCY, groups: [a, b1, b2, c, wide] }))).not.toEqual([]);
   });
 });

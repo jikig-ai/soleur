@@ -11,7 +11,6 @@ import {
   decodeGzipMember,
   FORWARD_STRIPPED_HEADERS,
   headerValues,
-  isFastForwardPushOption,
   isMethodOverrideQuery,
   METHOD_OVERRIDE_HEADERS,
   normalizeHeaderName,
@@ -21,7 +20,6 @@ import {
 import { API_HOST, ARCHIVE_HOST, decodePercent, GITHUB_HOST, INVISIBLE_CHARS, UPLOADS_HOST } from "@/server/credential-broker/egress-policy";
 import { legacyDecodePercent } from "./legacy-decode-percent";
 import type { CarrierCapabilities } from "@/server/credential-broker/intercept-contract";
-import { VEND_PUSH_MAX_UPDATES } from "@/server/approval/canonical";
 import { VEND_REASONS } from "@/server/credential-broker/vend-audit-keys";
 import { VEND_BODY_CAP_BYTES } from "@/server/credential-broker/vend-limits";
 
@@ -55,7 +53,10 @@ const req = (over: Partial<ClassifyInput>): ClassifyInput => ({
   ...over,
 });
 const OWN_ID = 4242;
-const classify = (over: Partial<ClassifyInput>, repositories: readonly string[] = ALLOWED, ids: readonly number[] = [OWN_ID]) => classifyRequest(req(over), repositories, ids);
+/** The session's default branch. Not `main`, so a check of the names `main` and `master` alone reds (#14893, Guard 4 row 5). */
+const TRUNK = "trunk";
+const classify = (over: Partial<ClassifyInput>, repositories: readonly string[] = ALLOWED, ids: readonly number[] = [OWN_ID], defaultBranch: string | null = TRUNK) =>
+  classifyRequest(req(over), repositories, ids, defaultBranch);
 const FORWARD = { outcome: "forward", class: "read" };
 const deny = (reason: string, subreason?: string) => (subreason ? { outcome: "deny", reason, subreason } : { outcome: "deny", reason });
 
@@ -1107,81 +1108,18 @@ describe("classifyRequest: git push (rows 9, 20, 22, 44)", () => {
     expect(gz).toEqual({ ...plain, decoded: enc(pushBody()) });
   });
 
-  it("push options are read when negotiated and reported as sent", () => {
-    const r = post(enc(pushBody({ caps: "report-status push-options", options: ["ci.skip", "forward=yes", "x=fast_forward"] })));
-    expect(r).toMatchObject({
-      class: "git-push",
-      push: { pushOptions: ["ci.skip", "forward=yes", "x=fast_forward"], capabilities: ["report-status", "push-options"], pack: enc(PACK) },
-    });
+  // F100 refused only a `fast_forward` option; #14893 refuses every one: an option can skip a check or start something on the server.
+  it.each(["ci.skip", "x=y", "fast_forward=yes", "FAST-FORWARD", "merge_request.create", "note with space"])("a push carrying the push option %j is refused", (opt) => {
+    const out = post(enc(pushBody({ caps: "report-status push-options", options: [opt] })));
+    // A push that parsed carries itself on the refusal, for the git reply's ref lines (CTO R1). An option with a space fails the
+    // parser (push options are printable ASCII with no space), so that one carries none and is `receive-pack` (obs N2).
+    const parses = !opt.includes(" ");
+    expect(out).toMatchObject({ ...deny("invalid-action", parses ? "push-option" : "receive-pack"), class: "git-push" });
+    expect(out.outcome === "deny" ? out.push?.pushOptions : null).toEqual(parses ? [opt] : undefined);
   });
 
-  it.each([
-    ["fast_forward=yes"],
-    ["fast_forward=no"],
-    ["FAST-FORWARD=yes"],
-    ["fast_forward"],
-    ["Fast-Forward="],
-    [" fast_forward =yes"],
-    // Review of #13848 (security S2): near-miss spellings of the name carry the same agent-chosen claim.
-    ["fast_forward:yes"],
-    ["fastforward=yes"],
-    ["fast.forward=yes"],
-    ["fast_forward_verified=yes"],
-    ["server-fast-forward=yes"],
-    ["Fast Forward=yes"],
-  ])(
-    "a push carrying the push option %j is invalid-action (F100)",
-    (opt) => {
-      // A push that parsed carries itself on the refusal, for the git reply's ref lines (CTO R1); an option with a space
-      // fails the parser (push options are printable ASCII with no space), so that one carries none.
-      const out = post(enc(pushBody({ caps: "report-status push-options", options: ["ci.skip", opt] })));
-      // obs N2: an agent fast_forward option is `push-option`; a body the parser refuses is `receive-pack`.
-      expect(out).toMatchObject({ ...deny("invalid-action", opt.includes(" ") ? "receive-pack" : "push-option"), class: "git-push" });
-      expect(out.outcome === "deny" ? out.push?.pushOptions : null).toEqual(opt.includes(" ") ? undefined : ["ci.skip", opt]);
-    },
-  );
-
-  it("isFastForwardPushOption reads the name before `=` with every non-alphanumeric removed, lowercased, and refuses any name containing `fastforward` (F100, review #13848 S2)", () => {
-    for (const o of [
-      "fast_forward",
-      "fast_forward=yes",
-      "FAST_FORWARD=unknown",
-      "fast-forward=no",
-      "Fast-Forward",
-      "fast_forward:yes",
-      "fastforward=yes",
-      "fast.forward=yes",
-      "fast_forwarded",
-      "fast_forward.x=1",
-      "fast_forward_verified=yes",
-      "server-fast-forward=yes",
-      "x.fast/forward",
-    ]) {
-      expect(isFastForwardPushOption(o), o).toBe(true);
-    }
-    for (const o of ["ci.skip", "x=fast_forward", "ff=yes", "forward=yes", "fast=forward", "merge_request.create"]) expect(isFastForwardPushOption(o), o).toBe(false);
-  });
-
-  it("more than 100 ref updates is invalid-action, before any walk; exactly 100 is a write (review #13848 perf P1)", () => {
-    const many = (n: number) => {
-      let s = "";
-      for (let i = 0; i < n; i++) {
-        const line = `${SHA("a")} ${SHA("b")} refs/heads/feat-${i}`;
-        s += pkt(i === 0 ? `${line}\0report-status\n` : `${line}\n`);
-      }
-      return enc(`${s}0000${PACK}`);
-    };
-    const refused = post(many(101));
-    // obs N2, CPO P6: its own subreason, so the agent is told to push fewer refs, not "a form an approval can't cover".
-    expect(refused).toMatchObject({ ...deny("invalid-action", "too-many-updates"), class: "git-push" });
-    expect(refused.outcome === "deny" ? refused.push?.updates.length : null).toBe(101);
-    expect(post(many(100))).toMatchObject({ outcome: "write", class: "git-push" });
-    expect(VEND_PUSH_MAX_UPDATES).toBe(100);
-  });
-
-  it("several updates are all parsed", () => {
-    const r = post(enc(pushBody({ updates: 3 })));
-    expect(r).toMatchObject({ push: { updates: [{ ref: "refs/heads/feat-0" }, { ref: "refs/heads/feat-1" }, { ref: "refs/heads/feat-2" }] } });
+  it("push options negotiated with none sent are a write", () => {
+    expect(post(enc(pushBody({ caps: "report-status push-options", options: [] })))).toMatchObject({ outcome: "write", push: { pushOptions: [] } });
   });
 
   it.each([
@@ -1262,6 +1200,89 @@ describe("classifyRequest: git push (rows 9, 20, 22, 44)", () => {
     ["push options unterminated", () => pkt(`${SHA("a")} ${SHA("b")} refs/heads/x\0push-options\n`) + "0000" + pkt("opt\n")],
   ])("a receive-pack body with %s is invalid-action", (_n, make) => {
     expect(post(enc(make()))).toEqual({ ...deny("invalid-action", "receive-pack"), class: "git-push" });
+  });
+});
+
+// #14893, Guard 4: no broker push updates the default branch, `main`, `master` or a ref outside `refs/heads/`, deletes a ref, or
+// updates more than one. Every push passes this arm before an approval is read, so the refusal holds with a card approved.
+describe("classifyRequest: the refs a push may never write (#14893, Guard 4)", () => {
+  type Update = readonly [ref: string, neu?: string];
+  const ZERO = "0".repeat(40);
+  const body = (updates: readonly Update[]) => {
+    const lines = updates.map(([ref, neu], i) => {
+      const line = `${SHA("a")} ${neu ?? SHA("b")} ${ref}`;
+      return pkt(i === 0 ? `${line}\0report-status\n` : `${line}\n`);
+    });
+    return enc(`${lines.join("")}0000${updates.some(([, neu]) => neu !== ZERO) ? PACK : ""}`);
+  };
+  const push = (updates: readonly Update[], defaultBranch: string | null = TRUNK) =>
+    classify({ host: GITHUB_HOST, method: "POST", requestTarget: "/acme/widgets.git/git-receive-pack", body: body(updates) }, ALLOWED, [OWN_ID], defaultBranch);
+  const refusedAs = (subreason: string, refs: readonly string[]) => ({ ...deny("invalid-action", subreason), class: "git-push", push: { updates: refs.map((ref) => ({ ref })) } });
+
+  it.each([
+    ["the default branch", "refs/heads/trunk", TRUNK],
+    ["a default branch with a slash", "refs/heads/release/next", "release/next"],
+    ["main, when it is not the default branch", "refs/heads/main", TRUNK],
+    ["master, when it is not the default branch", "refs/heads/master", TRUNK],
+    ["main, when it is", "refs/heads/main", "main"],
+  ])("%s is default-branch", (_n, ref, defaultBranch) => {
+    expect(push([[ref]], defaultBranch)).toMatchObject(refusedAs("default-branch", [ref]));
+  });
+
+  // Row 2 and row 7: git compares ref names byte for byte, so only the exact name is the default branch.
+  it.each(["main-menu", "main/menu", "Main", "MASTER", "trunk-2", "trunk/x", "Trunk", "x/trunk", "x/main", "runk", "feature"])("a branch named %s is a write", (name) => {
+    expect(push([[`refs/heads/${name}`]])).toMatchObject({ outcome: "write", class: "git-push" });
+  });
+
+  it("a branch that differs from the default branch only by letter case is a write, either way", () => {
+    expect(push([["refs/heads/release"]], "Release")).toMatchObject({ outcome: "write" });
+    expect(push([["refs/heads/Release"]], "Release")).toMatchObject(refusedAs("default-branch", ["refs/heads/Release"]));
+  });
+
+  it.each(["refs/tags/v1", "refs/tags/main", "refs/pull/1/head", "refs/notes/commits", "refs/headsx/feature", "refs/Heads/feature", "refs/heads", "refs/remotes/origin/feature"])(
+    "%s is ref-outside-heads",
+    (ref) => {
+      expect(push([[ref]])).toMatchObject(refusedAs("ref-outside-heads", [ref]));
+    },
+  );
+
+  it.each(["refs/heads/feature", "refs/heads/trunk", "refs/tags/v1"])("a delete of %s is delete", (ref) => {
+    expect(push([[ref, ZERO]])).toMatchObject(refusedAs("delete", [ref]));
+  });
+
+  // Row 1: a second update is refused whatever it names, so no check can look at the first one alone.
+  it.each([
+    ["two feature branches", ["refs/heads/a", "refs/heads/b"]],
+    ["a feature branch, then the default branch", ["refs/heads/a", "refs/heads/trunk"]],
+    ["a feature branch, then a tag", ["refs/heads/a", "refs/tags/v1"]],
+    ["the same branch twice", ["refs/heads/a", "refs/heads/a"]],
+  ])("%s is too-many-updates", (_n, refs) => {
+    expect(push(refs.map((r) => [r] as const))).toMatchObject(refusedAs("too-many-updates", refs));
+  });
+
+  it("101 updates are too-many-updates too, with every one parsed", () => {
+    const refs = Array.from({ length: 101 }, (_, i) => `refs/heads/b${i}`);
+    expect(push(refs.map((r) => [r] as const))).toMatchObject(refusedAs("too-many-updates", refs));
+  });
+
+  // Row 3: with the default branch unknown, any push could be to it.
+  it.each([["refs/heads/feature"], ["refs/heads/main"], ["refs/tags/v1"]])("a push of %s with the default branch unknown is default-branch-unknown", (ref) => {
+    expect(push([[ref]], null)).toMatchObject(refusedAs("default-branch-unknown", [ref]));
+    expect(push([[ref]], "")).toMatchObject(refusedAs("default-branch-unknown", [ref]));
+  });
+
+  it("with the default branch unknown, reads, push discovery and REST writes are unchanged", () => {
+    const with_ = (over: Partial<ClassifyInput>, d: string | null) => classify(over, ALLOWED, [OWN_ID], d);
+    const requests: Partial<ClassifyInput>[] = [
+      { host: GITHUB_HOST, requestTarget: "/acme/widgets.git/info/refs?service=git-receive-pack" },
+      { host: GITHUB_HOST, method: "POST", requestTarget: "/acme/widgets.git/git-receive-pack", body: enc("0000") },
+      { requestTarget: "/repos/acme/widgets/issues" },
+      { method: "POST", requestTarget: "/repos/acme/widgets/issues/7/comments", headers: JSON_CT, body: enc('{"body":"hello"}') },
+    ];
+    for (const r of requests) {
+      expect(with_(r, null), r.requestTarget).toEqual(with_(r, TRUNK));
+      expect(with_(r, null).outcome, r.requestTarget).not.toBe("deny");
+    }
   });
 });
 

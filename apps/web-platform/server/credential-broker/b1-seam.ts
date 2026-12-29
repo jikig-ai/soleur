@@ -60,7 +60,7 @@ import { B11_NOTICE_VERSION } from "./b1-notice-version";
 import { readB1Admission, type B1Decision, type B1RefusalCondition } from "./b1-store";
 import { credentialBrokerMirrorOn, resolveCredentialBrokerFlag, type BrokerFlag } from "./flag";
 import { GITHUB_INJECT_HOSTS } from "./inject-hosts";
-import { BROKER_TOKEN_PERMISSIONS, sessionRepoScope, type SessionRepoScope } from "./session-scope";
+import { BROKER_TOKEN_PERMISSIONS, sessionRepoScope, withDefaultBranch, type SessionRepoScope } from "./session-scope";
 
 // Review R-B: the live chain's prompt section is agent-facing broker copy and lives with the rest of it; re-exported here
 // because the dispatcher's one broker specifier is this module (dark-boundary).
@@ -217,17 +217,23 @@ export async function readBrokerFlagForDispatch(workspaceId: string): Promise<Br
   }
 }
 
-/** What the dispatcher read for the posture in its cold-dispatch `Promise.all` (CTO R1, R3): the posture makes no read itself. */
+/** What the dispatcher read for the posture in its cold-dispatch `Promise.all` (CTO R1, R3), and one read the posture asks it for. */
 export interface BrokerPostureReads {
   /** `resolveCredentialBrokerFlag` for the session's workspace, read once for every repo-lifecycle session. */
   flag: BrokerFlag;
   /** The workspace's web-access grant as the same dispatch read it (`resolveWebEgress`; false on a failed read). */
   webEntitled: boolean;
+  /**
+   * The repository's default branch from GitHub, or null when it could not be read (#14893). Called once, and only after the seam
+   * and the scope admitted the session, so a session without the broker makes no such read.
+   */
+  readDefaultBranch: (installationId: number, repository: string) => Promise<string | null>;
 }
 
 /**
  * The broker posture of a cold dispatch (R6; CTO R1 amending fork 4). The caller passes it the flag read and the web-access
- * grant for every repo-lifecycle, writable session; it reads nothing itself and never throws. It is `off` only when the flag
+ * grant for every repo-lifecycle, writable session; its own reads are the seam's and, once admitted, the default branch's. It
+ * never throws. It is `off` only when the flag
  * reads definitively off, or when an unreadable read meets the env mirror at 0 (today's posture). Otherwise no unscoped
  * session-env token is minted (F2, AC-L15):
  *   - flag on, web access off (or its read failed): `web-off`;
@@ -258,7 +264,9 @@ export async function resolveBrokerPosture(s: BrokerSessionInput, reads: BrokerP
     if (!decision.admit) return refused(s.conversationId, "b1-refused", { workspaceId: s.workspaceId, condition: decision.condition });
     const r = sessionScopeOrRefuse(s);
     if ("kind" in r) return r;
-    const admission: BrokerAdmission = Object.freeze({ ...s, installationId: r.installationId, scope: r.scope });
+    // A failed read is an unknown default branch, not a refused chain: the session keeps its reads, and its pushes are refused.
+    const defaultBranch = await reads.readDefaultBranch(r.installationId, r.scope.repositories[0]).catch(() => null);
+    const admission: BrokerAdmission = Object.freeze({ ...s, installationId: r.installationId, scope: withDefaultBranch(r.scope, defaultBranch) });
     admissions.add(admission);
     return { kind: "admitted", admission };
   } catch {
@@ -348,7 +356,7 @@ export function brokerSpawnInput(admission: BrokerAdmission, p: BrokerSpawnParts
     repositories: admission.scope.repositories,
     tokenRepositoryNames: admission.scope.tokenRepositoryNames,
     permissions: BROKER_TOKEN_PERMISSIONS,
-    session: { binding: p.binding, repositories: [...admission.scope.repositories], credentialStandIn: p.brokerPlaceholder },
+    session: { binding: p.binding, repositories: [...admission.scope.repositories], defaultBranch: admission.scope.defaultBranch, credentialStandIn: p.brokerPlaceholder },
     subkey: p.subkey,
     forwarderPort: p.forwarderPort,
     armForwarder: p.armForwarder,

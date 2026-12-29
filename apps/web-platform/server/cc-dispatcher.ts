@@ -258,7 +258,7 @@ import { resolveSandboxUnixDeny } from "./resolve-sandbox-unix-deny";
 import { sessionHasEgress } from "./agent-env";
 import { sandboxPostureOf, usesUnixDenyArtifact } from "./agent-sandbox-seccomp";
 import { parseConnectedRepo } from "./github-repo-parse";
-import { createProtectedBranchResolver } from "./resolve-protected-branches";
+import { createProtectedBranchResolver, defaultFetchDefaultBranch, RESOLVE_TIMEOUT_MS } from "./resolve-protected-branches";
 import { endApprovedPushRuns } from "./approved-push-runs";
 import { checkConnectedRepo, sharedConnectedRepoCheck } from "./connected-repo-revalidate";
 import { emitDebugEvent } from "./debug-event";
@@ -2440,6 +2440,36 @@ export function crmLeadPermissionToolNames(crmLead: boolean): string[] {
 const HELD_LINE_STRICT_READ_TIMEOUT_MS = 2_000;
 
 /**
+ * The repository's default branch for the credential broker (#14893), exactly as GitHub spells it; null when it could not be
+ * read, and the broker then refuses every push of the session. Never a guess such as `main`: a wrong name would leave the real
+ * default branch open. Not `createProtectedBranchResolver`, whose set is lowercased and takes a name from the workspace.
+ * The report has only the failure's class: never the Error first (#8629), and no repository.
+ */
+async function readBrokerDefaultBranch(installationId: number, repository: string): Promise<string | null> {
+  const [owner, repo] = repository.split("/");
+  const ac = new AbortController();
+  let failure: unknown = null;
+  try {
+    const name: unknown = await withDeadline(
+      () => defaultFetchDefaultBranch(installationId, owner, repo, ac.signal),
+      RESOLVE_TIMEOUT_MS,
+      "broker default-branch read",
+      () => ac.abort(),
+    );
+    if (typeof name === "string" && name !== "") return name;
+  } catch (err) {
+    failure = err;
+  }
+  reportSilentFallback(null, {
+    feature: "cc-dispatcher",
+    op: "broker-default-branch-resolve",
+    extra: { reason: failure === null ? "unusable-answer" : "read-failed", errName: failure instanceof Error ? failure.name : undefined },
+    message: "default branch not read for the credential broker; every push of this session is refused",
+  });
+  return null;
+}
+
+/**
  * The reads the held line can find degraded. No `repo`: a degraded repo-URL read always has a null url, and the held line is
  * built only for a non-null `repoUrl` (D41(d)), so a repo arm could never be seen (verify P3-12). The registrar keeps its own
  * `degradedReads: "repo"` input for other callers.
@@ -3264,8 +3294,8 @@ export const realSdkQueryFactory: QueryFactory = async (
     // issue's literal invariant — a read-only dispatch must never mint a
     // write-capable credential even if a future caller reaches here with one.
     // #11637 PR-3b2 Phase 6 (R6, F2, AC-L15; CTO fork 4 as amended by CTO R1): the broker posture, resolved BEFORE the mint,
-    // from the flag read in the Promise.all above (every repo-lifecycle session) and the web-access grant; it makes no read of
-    // its own. A posture other than `off` (flag on, or an unreadable read while the env mirror is 1) means the unscoped
+    // from the flag read in the Promise.all above (every repo-lifecycle session) and the web-access grant; it reads
+    // the default branch only for a session it admits (#14893). A posture other than `off` (flag on, or an unreadable read while the env mirror is 1) means the unscoped
     // session-env token is never minted: flag on with web access off is `web-off`, so the Owner turning web access off can
     // no longer reopen the unscoped mint. At flag 0 the env is byte-identical to today; the one added cost is that read.
     const brokerPosture: BrokerPosture =
@@ -3280,7 +3310,7 @@ export const realSdkQueryFactory: QueryFactory = async (
               installationId: effectiveInstallationId,
               repoNotConnected,
             },
-            { flag: brokerFlagRead, webEntitled: webEgressEntitled === true },
+            { flag: brokerFlagRead, webEntitled: webEgressEntitled === true, readDefaultBranch: readBrokerDefaultBranch },
           )
         : { kind: "off" };
     let ghToken: string | undefined;

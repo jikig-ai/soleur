@@ -76,6 +76,7 @@ const SESSION = {
   },
   repositories: ["acme/widgets"],
   repositoryIds: [4242],
+  defaultBranch: "trunk",
 };
 
 beforeAll(async () => {
@@ -146,20 +147,20 @@ async function gitOutput(args: string[], cwd: string): Promise<string[]> {
     .filter((l) => /^(remote: |! \[remote rejected\]|fatal: )/.test(l));
 }
 
-/** The decoder's reading of the last reply, with the ref spelled as git spells a `HEAD:refs/heads/main` push. */
+/** The decoder's reading of the last reply, with the ref spelled as git spells a `HEAD:refs/heads/feature` push. */
 function decodedLast(): string[] {
   const r = lastReply;
   if (r === null || !isGitResultType(r.contentType) || typeof r.body === "string") throw new Error(`not a git reply: ${JSON.stringify(r)}`);
-  return gitShows(r.contentType, r.body).map((l) => l.replace("! [remote rejected] refs/heads/main (", "! [remote rejected] HEAD -> main ("));
+  return gitShows(r.contentType, r.body).map((l) => l.replace("! [remote rejected] refs/heads/feature (", "! [remote rejected] HEAD -> feature ("));
 }
 
 describe("real git reads the core's git-protocol replies (CTO R1)", () => {
   it("a push that needs an approval: the pending text as `remote:` and the ref rejected with a short reason", async () => {
     flag = { on: true };
     lastReply = null;
-    const shown = await gitOutput(["push", base, "HEAD:refs/heads/main"], WORK);
+    const shown = await gitOutput(["push", base, "HEAD:refs/heads/feature"], WORK);
     const text = vendAgentText("no-approval", { kind: "git-push" });
-    expect(shown).toEqual([`remote: ${text}`, "! [remote rejected] HEAD -> main (waiting for the workspace Owner's approval)"]);
+    expect(shown).toEqual([`remote: ${text}`, "! [remote rejected] HEAD -> feature (waiting for the workspace Owner's approval)"]);
     expect(lastReply).toMatchObject({ status: 200, contentType: "application/x-git-receive-pack-result" });
     expect(decodedLast()).toEqual(shown);
   }, 30_000);
@@ -167,7 +168,7 @@ describe("real git reads the core's git-protocol replies (CTO R1)", () => {
   it("a push refused before its body is parsed (the flag is off): the text on side-band 3", async () => {
     flag = { on: false, subreason: "off" };
     lastReply = null;
-    const shown = await gitOutput(["push", base, "HEAD:refs/heads/main"], WORK);
+    const shown = await gitOutput(["push", base, "HEAD:refs/heads/feature"], WORK);
     const text = vendAgentText("flag-off", { kind: "git-push", subreason: "off" });
     expect(shown[0]).toBe(`remote: ${text}`);
     expect(shown).toContain("fatal: the remote end hung up unexpectedly");
@@ -188,7 +189,7 @@ describe("real git reads the core's git-protocol replies (CTO R1)", () => {
     for (const p of uploadPackPosts) {
       const ct = p.headers.filter(([n]) => n.toLowerCase() === "content-type").map(([, v]) => v);
       expect(ct).toEqual(["application/x-git-upload-pack-request"]);
-      expect(classifyRequest({ method: "POST", host: GITHUB_HOST, requestTarget: p.url, headers: p.headers, body: p.body }, ["acme/widgets"], [4242])).toMatchObject({
+      expect(classifyRequest({ method: "POST", host: GITHUB_HOST, requestTarget: p.url, headers: p.headers, body: p.body }, ["acme/widgets"], [4242], "trunk")).toMatchObject({
         outcome: "inject",
         class: "read",
       });
