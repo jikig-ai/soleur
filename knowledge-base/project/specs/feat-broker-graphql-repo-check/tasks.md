@@ -58,7 +58,7 @@ broker flag stays 0 in dev and prd. Rulings and draft texts: `plan-rulings.md` b
 - [x] 4.5 That command on real GitHub, and `rss-budget` with the burst and the fragment bomb; fix the limits
 - [x] 4.6 Failing tests: each construct, each refusal, table census, every `--json` field, token headroom
 - [x] 4.7 The whole table in `graphql-fields.ts` and `graphql-read.ts`
-- [ ] 4.8 Conformance rows and freeze entries
+- [x] 4.8 Conformance rows and freeze entries
 - [x] 4.9 Refusal texts, live prompt, copy deck; CPO, then copywriter
   From the last panel on PR 2 (#14908, 2026-12-29). None is live while the broker is off.
   - [x] 4.9.1 Percent codes for every `gh api` address, `tarball/<ref>` and `contents/<path>` too, with `?` as `%3F` (SEC-6, PAT-2)
@@ -74,8 +74,8 @@ broker flag stays 0 in dev and prd. Rulings and draft texts: `plan-rulings.md` b
 - [x] 4.10 Rows `sdk-graphql-stub`, `sdk-graphql-refusals`, `pc-graphql-reads`; job permissions
 - [x] 4.11 `rss-budget` again with the whole table
 - [x] 4.12 Mutation rows of Guards 1 and 2
-- [ ] 4.13 ADR-325 amendment, C4 texts and generated model, runbook row
-- [ ] 4.14 Every legal record in the CLO's table; `b11-v4`
+- [x] 4.13 ADR-325 amendment, C4 texts and generated model, runbook row
+- [x] 4.14 Every legal record in the CLO's table; `b11-v4`
 - [ ] 4.15 Review with the user-impact reviewer, QA
-- [ ] 4.16 CLO attestation on the final head
+- [ ] 4.16 CLO attestation on the final head, with the `later_review` pointers in the PR-3b1, PR-3b2, PR-3c and PR-3e attestations
 - [ ] 4.17 Ship with `Closes #14892`; comments on #13946 and #9853
