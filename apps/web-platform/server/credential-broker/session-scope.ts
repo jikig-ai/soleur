@@ -95,7 +95,7 @@ export function sessionRepoScope(connected: string | null | ReadonlyArray<string
 
 // 1 to 255 characters with no space or control character: the limit the handshake checks (`ChannelSessionSchema`). Letter case
 // and every other character are kept, because git compares ref names byte for byte.
-const DEFAULT_BRANCH_RE = /^[^\x00-\x20\x7f]{1,255}$/;
+const DEFAULT_BRANCH_RE = /^[!-~\u0080-\uffff]{1,255}$/;
 
 /**
  * Whether GitHub's answer is a default-branch name the broker can compare a push with (#14893). A name that starts with `refs/`
