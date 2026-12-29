@@ -50,8 +50,8 @@ broker flag stays 0 in dev and prd. Rulings and draft texts: `plan-rulings.md` b
 
 ## PR 4: checked and rewritten reads (this branch, #14894)
 
-- [ ] 4.0 Read "Changes to PR 4 after the token test and the reviews" in the plan; the CLO confirms the closed list of rewrites
-- [ ] 4.1 Merge main (with PRs 1 and 3)
+- [x] 4.0 Read "Changes to PR 4 after the token test and the reviews" in the plan; the CLO confirms the closed list of rewrites
+- [x] 4.1 Merge main (with PRs 1 and 3)
 - [ ] 4.2 `gh pr checks` end to end, tests first: rewriter, `request-checks.ts`, verdict union, classifier, interceptor, stand-in scan
 - [ ] 4.3 `handler.ts`, `guardRequestReply`, Cloudflare adapter, sandbox-trial adapter
 - [ ] 4.4 Path rule and its copy; bundle admission; Guard 8 package list; MIT notice; subreasons on both sides in one commit

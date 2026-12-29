@@ -501,3 +501,67 @@ Two plan texts become false and must change:
 - **PR 3** still changes ADR-325 only. Its measured outcome adds the transfer result, the link results and the `projectItems` result.
 
 Questions 2 (linked items, `totalCount` included) and 5 (PR 2) are unchanged, and so are the further findings.
+
+## CLO, part 3 (2026-12-29): the closed list of rewrites is confirmed
+
+Asked before the code of PR 4, as part 1 item 1d requires. The list below replaces 1d and is closed again. Internal CLO-agent sign-off on draft
+material, not external legal advice.
+
+#### The list
+
+| Item | Ruling |
+|---|---|
+| 1. `followRenames: false` | **Confirmed** on the root `repository`. The literals keep the client's spelling. |
+| 2. `id: url` | **Amended:** only `id` directly on an own issue or pull request. Ids of comments, reviews, labels, people and linked items stay GitHub's own. No record may say that no GitHub id passes. |
+| 3. `resource(url:)` | **Amended:** the response name is the client's alias, or `node` if there is none. The address is a literal. |
+| 4. `pullRequestNumber` | **Amended:** the enclosing `node` must be a `/pull/` address. The number is a literal from that checked address. Without such a `node`, or if the two differ, refuse as `graphql-field`. |
+| 5. `authorEmail` | **Confirmed**, only under `autoMergeRequest`. An `email` field anywhere else is refused, not left out. |
+| 6. Sub-issue counts | **Amended:** leave out `totalCount` directly under `subIssues`, and the whole field `subIssuesSummary`, on own issues, under any alias or fragment. The agent text becomes: "In these commands Soleur leaves out sub-issue counts; a 0 or blank does not mean there are none." |
+| 7. Unused variables | **Amended:** drop both the definition and the value. A variable that is still used keeps its type and its default. |
+| 8. New document | **Amended**, below. |
+
+The text of item 6 changes because GitHub's REST answer for an issue also has `sub_issues_summary` and `issue_dependencies_summary`, and the
+`graphql-field` text sends the agent there.
+
+Item 8, exact wording:
+
+- Fragments are expanded in place, and no fragment definition is sent.
+- Written as literals: `owner`, `name`, the address, the pull request number and the type name in `__type(name:)`. If a checked value comes from a
+  variable's default, the default is what gets checked.
+- The envelope holds `query` and `variables`, and nothing else. `variables` may be empty or absent.
+- `operationName` is accepted if it is absent, null or equal to the name of the one operation. Otherwise refuse as `graphql-form`. It is never
+  forwarded.
+- If leaving out a field empties any selection set, inline fragments included, refuse the whole request as `graphql-field`. Never add a field to
+  fill it.
+- The operation name, aliases, variable names, and unchecked arguments and variable values may stay the client's.
+
+#### Points a to d
+
+- **a. Confirmed.** The counts of `blockedBy` and `blocking` stay. If the App run in #13946 shows a count above 0 for a hidden item, both are left
+  out in the same way as item 6, before any flag-on. That is approved now. The agent text and section 19 then name them too.
+- **b. Confirmed, with an addition.** `projectItems` is refused wherever it appears, so it is not on this list. The refusal also raises a Sentry
+  warning, at most one per reason and subreason in 10 minutes; section 19 and the notice count it too. A session row must show that the injector
+  logs a refusal at warn before section 19 says so. If its text gets its own subreason, section 19 names that value under B-4.
+- **c. Confirmed.** `closingIssuesReferences`, `closedByPullRequestsReferences` and `templateRepository` are out of the table. A query that asks for
+  one is refused as `graphql-field`, not trimmed. The CPO's confirmation is due before the merge.
+- **d. Amended.** `headRepository` gives `id`, `name`, `nameWithOwner` and owner. **`headRepositoryOwner` was missing** from the plan, ADR-325 and
+  #13946: gh asks for it by default in `gh pr list`, `view`, `checks` and `checkout`. It may stay with `id`, `login` and `name` only, as "not
+  measured". #13946 measures it with the other three, or it leaves the table before any flag-on, dev included.
+
+#### Conditions on the code
+
+1. Only items 5 and 6 are left out silently. Everything else outside the table is refused.
+2. Tests must fail when: a field from item 5 or 6 is forwarded, also under an alias or in a fragment; an emptied selection set is sent; a different
+   `operationName` passes; a variable's default is lost, or is used unchecked; `isRequired` takes a number from another address.
+3. `headRepositoryOwner` goes into the plan, the ADR-325 amendment and #13946 in PR 4.
+4. The attestation on the final head compares `rewriteGraphqlRead` and the field table with this list. Any further rewrite, omission or added field
+   comes back to the CLO first.
+
+#### Section 19 of the DPIA memo, the sentence on the list
+
+> Before a GraphQL read is sent with the credential, the hook writes a new query and changes only this: it adds `followRenames: false`; writes checked
+> names, addresses, pull request numbers and type names as literals; replaces `id` on an own issue or pull request by its address, `node(id:)` by
+> `resource(url:)` and `pullRequestId` by `pullRequestNumber`; leaves out `autoMergeRequest.authorEmail`, `subIssues.totalCount` and
+> `subIssuesSummary`; expands fragments; and drops unused variables and `operationName`. Client-chosen names and other argument and variable values can
+> still pass, the omissions apply to GraphQL only (GitHub's REST answer for an issue still holds a sub-issue count), and a request that an omission
+> would leave with an empty selection is refused.
