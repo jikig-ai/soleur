@@ -906,9 +906,10 @@ mkws() { # <dir> <real|stubbv|broken> [holders=1]: a fake GITHUB_WORKSPACE
   printf 'tunnel_connector_holders %s\n' "$holders" > "$ws/apps/web-platform/infra/tunnel-connector-holders.lock"
   case "$2" in
     real) ln -s "$REPO/scripts/lib/bastion-boot-verify.sh" "$ws/scripts/lib/bastion-boot-verify.sh" ;;
-    stubbv) printf '%s\n' 'bastion_boot_verify() { printf "boot_verify %s: %s\n" "$#" "$*" >> "$STUB_LOG"; return "${STUB_BV_RC:-0}"; }' \
-      '_bbv_poweroff() { printf "poweroff %s\n" "$*" >> "$STUB_LOG"; _BBV_POWEROFF=powered_off; }' \
-      'bastion_connector_verify() { printf "connector_verify %s: %s\n" "$#" "$*" >> "$STUB_LOG"; [[ -z "${STUB_CN-proven}" ]] || echo "connector_result=${STUB_CN-proven}" >> "$GITHUB_OUTPUT"; return "${STUB_CN_RC:-0}"; }' \
+    stubbv) printf '%s\n' '_sl() { printf "%s\n" "$*" >> "$STUB_LOG"; }' \
+      'bastion_boot_verify() { _sl "boot_verify $#: $*"; return "${STUB_BV_RC:-0}"; }' \
+      '_bbv_poweroff() { _sl "poweroff $*"; _BBV_POWEROFF=powered_off; }' \
+      'bastion_connector_verify() { _sl "connector_verify $#: $*"; [[ -z "${STUB_CN-proven}" ]] || echo "connector_result=${STUB_CN-proven}" >> "$GITHUB_OUTPUT"; return "${STUB_CN_RC:-0}"; }' \
       > "$ws/scripts/lib/bastion-boot-verify.sh" ;;
     broken) printf '%s\n' 'return 1' > "$ws/scripts/lib/bastion-boot-verify.sh" ;;
   esac
@@ -2006,7 +2007,7 @@ mut "a -destroy flag on the plan" replace S S4-no-mutating-verb "$O"'once("terra
 mut "E2 CRED_SOURCE bound to the literal tier_b" replace T T-legacy-refused "$O"'once("CRED_SOURCE: ${{ steps.creds.outputs.source }}", "CRED_SOURCE: tier_b")'
 mut "E1 CONFIRM_RAW bound to the literal REPLACE-bastion" replace V V-confirm-refused "$O"'once("CONFIRM_RAW: ${{ inputs.confirm }}", "CONFIRM_RAW: REPLACE-bastion")'
 mut "E6 EXPECTED_ID_RAW bound to none" replace V V-pin-refused-abc "$O"'once("EXPECTED_ID_RAW: ${{ inputs.expected_bastion_server_id }}", "EXPECTED_ID_RAW: none")'
-mut "E3 BOOT_TRAIL_SINCE bound to 1" replace B B-verify-passes-four-args-and-its-rc "$O"'once("BOOT_TRAIL_SINCE: ${{ steps.boot_anchor.outputs.epoch }}", "BOOT_TRAIL_SINCE: \"1\"")'
+mut "E3 BOOT_TRAIL_SINCE bound to 1" replace B B-verify-passes-four-args-and-its-rc "$O"'once("APPLY_OUTCOME: ${{ steps.apply.outcome }}\n          BOOT_TRAIL_SINCE: ${{ steps.boot_anchor.outputs.epoch }}", "APPLY_OUTCOME: ${{ steps.apply.outcome }}\n          BOOT_TRAIL_SINCE: \"1\"")'
 mut "E4 the anchor stamps epoch=1" replace L L-anchor-is-now "$O"'once("epoch=$(date -u +%s)", "epoch=1")'
 mut "E5 the verify APPLY_OUTCOME bound to success" replace B B-verify-passes-four-args-and-its-rc "$O"'once("APPLY_OUTCOME: ${{ steps.apply.outcome }}\n          BOOT_TRAIL_SINCE", "APPLY_OUTCOME: success\n          BOOT_TRAIL_SINCE")'
 mut "the plan EXPECTED_ID bound to the literal 111" replace P P-recovery-arm-plans-no-replace "$O"'once("EXPECTED_ID: ${{ inputs.expected_bastion_server_id }}\n        run: |\n          set +e", "EXPECTED_ID: \"111\"\n        run: |\n          set +e")'
@@ -2027,7 +2028,7 @@ mut "Y6b the same step's runner.temp path" replace S S8-no-runner-temp-expressio
 mut "E8 the cleanup deletes another path" replace L L-cleanup-deletes-plan-dir "$O"'once("rm -rf -- \"${PLAN_DIR}\"", "rm -rf -- \"${PLAN_DIR}.x\"")'
 mut "the cleanup deletes all of RUNNER_TEMP" replace L L-cleanup-exact "$O"'once("rm -rf -- \"${PLAN_DIR}\"", "rm -rf -- \"${RUNNER_TEMP:?}\"")'
 # The round-1 P3s: summary red exits, the cancel source failure, the token mask, the fakes' selectors.
-mut "E10 the summary's success/* red exit dropped" replace D D-red-success-unverified "$O"'once("read the runbook\"; exit 1 ;;", "read the runbook\" ;;")'
+mut "E10 the summary's success/* red exit dropped" replace D D-red-success-unverified "$O"'once("to pass the guard'"'"'\"; exit 1 ;;", "to pass the guard'"'"'\" ;;")'
 mut "E10b the unrecognised-pair red exit dropped" replace D D-red-unrecognised-pair "$O"'once("do not treat this run as verified\"; exit 1 ;;", "do not treat this run as verified\" ;;")'
 mut "E11 the empty-outcome red exit dropped" replace D D-red-empty-outcome "$O"'once("Treat any soleur-bastion as UNVERIFIED.\"\n            exit 1", "Treat any soleur-bastion as UNVERIFIED.\"\n            true")'
 mut "E32 the replace cancel's source failure records powered_off" replace C C-cancel-source-failure-records-failed "$O"'once("echo \"result=failed\" >> \"$GITHUB_OUTPUT\"", "echo \"result=powered_off\" >> \"$GITHUB_OUTPUT\"")'
@@ -2162,7 +2163,7 @@ mut "create: the numeric-id refusal dropped" create X X-preids-not-integer "$O"'
 mut "create: verify loses its PRE_IDS binding" create S S10-create-preids-env "$O"'once("          PRE_IDS: ${{ steps.preids.outputs.pre_ids }}\n          SENTRY_ACTIONS_RO_TOKEN", "          PRE_IDS: none\n          SENTRY_ACTIONS_RO_TOKEN")'
 mut "create: the same, executed" create X X-preids-feeds-verify-111 "$O"'once("          PRE_IDS: ${{ steps.preids.outputs.pre_ids }}\n          SENTRY_ACTIONS_RO_TOKEN", "          PRE_IDS: none\n          SENTRY_ACTIONS_RO_TOKEN")'
 mut "create: cancel loses its PRE_IDS binding" create X X-preids-feeds-cancel-111 "$O"'once("          PRE_IDS: ${{ steps.preids.outputs.pre_ids }}\n        run: |", "          PRE_IDS: none\n        run: |")'
-mut "create: the success/* red exit dropped" create X X-red-success-unverified "$O"'once("read the runbook\"; exit 1 ;;", "read the runbook\" ;;")'
+mut "create: the success/* red exit dropped" create X X-red-success-unverified "$O"'once("to pass the guard'"'"'\"; exit 1 ;;", "to pass the guard'"'"'\" ;;")'
 mut "create: the unrecognised-pair red exit dropped" create X X-red-unrecognised-pair "$O"'once("do not treat this run as verified\"; exit 1 ;;", "do not treat this run as verified\" ;;")'
 mut "create: the empty-outcome red exit dropped" create X X-red-empty-outcome "$O"'once("Treat any soleur-bastion as UNVERIFIED.\"\n            exit 1", "Treat any soleur-bastion as UNVERIFIED.\"\n            true")'
 mut "the summary's working-directory is back" replace LM LM-steps-run "$O"'once("        if: always()\n        env:\n          DOPPLER_TOKEN", "        if: always()\n        working-directory: ${{ env.INFRA_DIR }}\n        env:\n          DOPPLER_TOKEN")'
