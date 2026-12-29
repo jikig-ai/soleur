@@ -61,7 +61,9 @@ BASTION_LOGS_INGEST_HOST="$(sed -n 's/^BASTION_LOGS_INGEST_HOST=//p' "$ENV_FILE"
 cf_host=""
 cf_count=0
 cf_line=""
-tr -d '\0' < "$ENV_FILE" | cmp -s - "$ENV_FILE" || die "failed reading or NUL byte in $ENV_FILE"
+env_n="$(wc -c < "$ENV_FILE")" || die "failed reading $ENV_FILE"
+env_clean_n="$(tr -d '\0' < "$ENV_FILE" | wc -c)" || die "failed reading $ENV_FILE"
+[[ "$env_n" -eq "$env_clean_n" ]] || die "invalid NUL byte in $ENV_FILE"
 while IFS= read -r line || [[ -n "$line" ]]; do
   [[ "$line" =~ ^[[:space:]]*# ]] && continue
   if [[ "$line" == *CF_BOOTSTRAP_HOST* ]]; then
