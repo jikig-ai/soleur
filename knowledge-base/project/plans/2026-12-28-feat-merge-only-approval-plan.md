@@ -265,7 +265,8 @@ not cleared moves to the next branch. The rules are one typed table that code an
 Stop, a pause and turning the setting off end every pending or approved publishing request in the same transaction (`expired`, and its inbox item
 becomes information only), and consuming refuses a request that does not name the current block version. A denied card is final until the user asks again. While stopped or paused only the publishing card is
 offered. If the content cannot be checked, the push is refused with the limit and the next step: remove the named file, fetch the default
-branch, split the push, or start a new conversation.
+branch or split the push. Only the Owner is told that a new conversation is the last way out, with a warning after a secret, because a pause does
+not carry over; the agent never gets it as an instruction.
 
 ### What is scanned
 

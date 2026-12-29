@@ -231,28 +231,43 @@ merge.
   itself." If Soleur already knows of one, before the button: "In {repo}, every push will still ask you, because the workflow {name} can change or
   merge code by itself."
 
-## 10. Cases the fourth wireframe pass found without a text (drafts, not yet checked by the CLO)
+## 10. Cases the fourth wireframe pass found without a text (checked by the CLO on 2026-12-29)
 
-| Case | Draft |
+| Case | Text |
 |---|---|
 | Merge: the pull request is a draft | "Pull request #{n} is still marked as a draft, so GitHub won't merge it. Nothing was merged. Mark it as ready for review on GitHub, then ask me again." |
 | Merge: auto-merge is switched on for the pull request | "Auto-merge is on for pull request #{n}, so GitHub could merge it without your approval in Soleur. Nothing was merged by Soleur. Turn auto-merge off on the pull request, then ask me again." |
 | Push: the same | "Nothing was pushed. Auto-merge is on for pull request #{n}, so GitHub could merge this push without your approval in Soleur. Turn auto-merge off on the pull request, then ask your agent to push again." |
 | Merge: state still unknown after the second read | "GitHub has not said yet whether pull request #{n} can be merged. Nothing was merged. Ask me again in a few minutes." |
 | Merge: rules can't be read (note 7) | "Soleur can't read GitHub's rules for {main}, so it can't show you a merge card. Nothing was merged. Open the pull request on GitHub and merge it there." |
-| Push card, private repository, check not finished | "Soleur could not finish checking this push for passwords and keys. Look at the change before you approve." Then the reason: "It is too large." / "It contains a file that Soleur can't read: {file}." / "Soleur could not compare it with the main branch." / "The check took too long." |
-| Push card after the setting was turned off | "Soleur stopped an earlier push in this conversation, because it may have contained a secret ({category}). Soleur no longer checks pushes. Look at the change before you approve." |
-| Private repository, stopped or paused, check not finished | "Nothing was pushed. Pushes from this conversation are stopped, and they can start again only after a finished check. Soleur could not finish it." Then one of the ways out of section 9. If none helps: "Or start a new conversation." |
+| Push card, private repository, check not finished | "Soleur could not finish checking this push for passwords and keys. {reason} If you approve, it goes to GitHub without a finished check. Look at the change first." Reasons: "It is too large." / "It contains a file that Soleur can't read. Your agent's message says which one." / "Soleur could not compare it with the main branch." / "The check took too long." |
+| Push card after the setting was turned off | "Soleur stopped an earlier push in this conversation, because it may have contained a secret ({category}). This push may still contain it. Soleur no longer checks pushes for passwords or keys. Look at the change before you approve." |
+| … GitHub blocked it | "GitHub blocked an earlier push in this conversation, because it may have contained a secret. This push may still contain it, and GitHub may block it again. Soleur no longer checks pushes for passwords or keys. Look at the change before you approve." |
+| … public, or unknown visibility | Add "Anyone can read what is pushed." or "Anyone may be able to read what is pushed." |
+| Private repository, stopped, check not finished | "Nothing was pushed. Pushes from this conversation are stopped. They can start again only after a finished check and your approval on a card. Soleur could not finish the check." Then one of the ways out of section 9. If none helps: "Or start a new conversation. The stop applies only to this one." |
+| Private repository, paused after a secret, check not finished | "Nothing was pushed. Pushes from this conversation are paused, because an earlier push may have contained a secret. They can start again only after a finished check and your approval on a card. Soleur could not finish the check." Then one of the ways out. If none helps: "Or start a new conversation. The pause does not carry over to it, so first make sure the secret is out of this work. If it is real, make a new one at the service it belongs to and turn the old one off." |
 | A commit contains `Soleur-Approval:` | "Nothing was pushed. A commit message contains 'Soleur-Approval:', which only Soleur may write. Ask your agent to remove it and push again." |
 | Merge card, file list cut short | "This pull request changes more files than GitHub lists for Soleur. The notes about what it touches may be incomplete." |
-| Merge card, pull request opened elsewhere | "This pull request was not opened by Soleur in this conversation. Soleur did not check all of its work for passwords or keys." |
-| Phase 7 setting, when it is on | "Soleur checks each push and still asks you before it goes out. Turning this off ends the checks. Your agent keeps asking you before each push." |
+| Merge card, pull request opened elsewhere | "This pull request was not opened in this conversation. Soleur may not have checked all of its work for passwords or keys." |
+| Phase 7 setting, when it is on | "Soleur checks each push from your agent for known kinds of passwords and keys, and still asks you before it goes out. Turning this off ends the checks. Your agent keeps asking you before each push." |
+
+**Rules for these texts:**
+
+- `{file}` appears only in the conversation message, and only if the path passes the test of spec TR4. Otherwise write "a file in this work". It
+  never goes on a card, because the approval record would keep it. Workflow names and the fixed names of config files may stay on cards.
+- `{category}` is one of the spec's fixed categories. It is kept with the conversation's pause, not in the event row.
+- The way out "start a new conversation" is shown to the Owner and is not given to the agent as an instruction.
 
 **Changes to texts above:**
 
 - **Several GitHub settings at once:** the auto-merge step becomes "Turn off 'Allow auto-merge' in the repository's settings on GitHub."
-- **Section 1, setting must change:** "Soleur can't show a merge card yet, because of its settings on GitHub. {sentences} Until this is changed, you merge on GitHub yourself. Pushing
-  works either way."
-- **"Allow pushes" card, workflows with secrets:** the heading "Code your agent writes will run in these workflows and could read their secrets." stays. The
-  section 9 line shortens to "Depending on what those secrets open, a workflow could also merge or release your agent's work without asking you."
-- **Same card in Phase 7, row "Covers":** "Checked pushes to this branch from this conversation, and opening one pull request from it into {main}. Each push still asks you."
+- **Section 1, setting must change:** "Soleur can't show a merge card yet, because of this repository's settings on GitHub. {sentences} Until this
+  is changed, you merge on GitHub yourself. Pushing works either way."
+- **"Allow pushes" card, workflows with secrets:** the heading "Code your agent writes will run in these workflows and could read their secrets."
+  stays. The section 9 line becomes "Depending on what these workflows can reach, they could also merge or release your agent's work without
+  asking you."
+- **Same card in Phase 7, row "Covers":** "Pushes to this branch from this conversation, once Soleur has checked them, and opening one pull
+  request from it into {main}. Soleur still asks you before each push and before the pull request opens."
+
+**What blocks what:** the merge messages, the cut-short list and the settings items belong to Phase 3, the section 1 change to Phase 6, and the
+rest to the Phase 7 live test.
