@@ -568,7 +568,8 @@ export function assertSafeAncestorDirs(
   leafDir: string,
   expectedUid?: number,
 ): { readonly ok: true } | { readonly ok: false; readonly reason: string } {
-  const uid = expectedUid ?? (process.getuid?.() ?? 0);
+  const callerUid = process.getuid?.() ?? 0;
+  const uid = expectedUid ?? callerUid;
   const gid = process.getgid?.() ?? 0;
   let cursor = path.dirname(path.resolve(leafDir));
   for (;;) {
@@ -598,7 +599,7 @@ export function assertSafeAncestorDirs(
         reason: `Ancestor directory is world-writable without sticky bit (mode=0${perms.toString(8)}): ${cursor}`,
       };
     }
-    const ownedPrivateGroup = st.uid === uid && st.gid === gid;
+    const ownedPrivateGroup = uid === callerUid && st.uid === uid && st.gid === gid;
     if ((perms & 0o020) !== 0 && !sticky && !ownedPrivateGroup) {
       return {
         ok: false,

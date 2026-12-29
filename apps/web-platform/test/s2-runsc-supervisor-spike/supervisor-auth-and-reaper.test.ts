@@ -20,6 +20,7 @@ import {
   validateOciConfigNoDevices,
 } from "./runsc-pin";
 import {
+  assertSafeAncestorDirs,
   generateLaunchClaimKeyPair,
   JtiReplayCache,
   signLaunchClaim,
@@ -703,6 +704,7 @@ describe("S2 Phase 2 — Guard 2 Chokepoint, Atomic State, & Union-Sweep Reconci
       statfsTypeReader: () => EXT4_SUPER_MAGIC,
       supervisorStartedAtMs: now - 1_000,
       nowMs: () => now,
+      isCallerAlive: async () => true,
     });
 
     const peer = {
@@ -712,6 +714,9 @@ describe("S2 Phase 2 — Guard 2 Chokepoint, Atomic State, & Union-Sweep Reconci
       starttimeTicks: "12345",
       cgroupPath: "0::/user.slice",
     };
+
+    let brokerDaemon: S2SupervisorDaemon | null = null;
+    try {
 
     // Denied UID fails before claim verification, state write, or bundle write.
     const deniedUidRes = await daemon.handleLaunchRequest(
@@ -874,7 +879,7 @@ describe("S2 Phase 2 — Guard 2 Chokepoint, Atomic State, & Union-Sweep Reconci
     fs.mkdirSync(brokerBundleRoot, { recursive: true });
     fs.mkdirSync(badBrokerDir, { mode: 0o777 });
     fs.chmodSync(badBrokerDir, 0o777);
-    const brokerDaemon = new S2SupervisorDaemon({
+    brokerDaemon = new S2SupervisorDaemon({
       tenantRoot,
       stateDir: brokerStateDir,
       bundleRoot: brokerBundleRoot,
@@ -885,6 +890,7 @@ describe("S2 Phase 2 — Guard 2 Chokepoint, Atomic State, & Union-Sweep Reconci
       statfsTypeReader: () => EXT4_SUPER_MAGIC,
       supervisorStartedAtMs: now - 1_000,
       nowMs: () => now,
+      isCallerAlive: async () => true,
     });
     const brokerRes = await brokerDaemon.handleLaunchRequest(
       peer,
@@ -911,8 +917,96 @@ describe("S2 Phase 2 — Guard 2 Chokepoint, Atomic State, & Union-Sweep Reconci
     expect(fs.readdirSync(brokerStateDir).length).toBe(0);
     expect(fs.readdirSync(brokerBundleRoot).length).toBe(0);
 
-    await brokerDaemon.shutdown();
-    await daemon.shutdown();
+    // assertSafeAncestorDirs rejects symlink and world-writable non-sticky ancestors.
+    const symAnc = path.join(root, "sym-anc");
+    fs.symlinkSync(wsGood, symAnc);
+    expect(assertSafeAncestorDirs(path.join(symAnc, "child")).ok).toBe(false);
+    const wwAnc = path.join(root, "ww-anc");
+    fs.mkdirSync(wwAnc, { mode: 0o777 });
+    fs.chmodSync(wwAnc, 0o777);
+    expect(assertSafeAncestorDirs(path.join(wwAnc, "child")).ok).toBe(false);
+    } finally {
+      if (brokerDaemon) await brokerDaemon.shutdown();
+      await daemon.shutdown();
+    }
+  });
+
+  it("reaps keepOpen:false sessions via liveness watcher on caller exit and frees maxActiveSessions slot", async () => {
+    const root = makeTempDir("s2-keepopen-false-");
+    const tenantRoot = path.join(root, "tenants");
+    const wsGood = path.join(tenantRoot, "t1", "ws-good");
+    fs.mkdirSync(wsGood, { recursive: true });
+    const stateDir = path.join(root, "state");
+    const bundleRoot = path.join(root, "bundles");
+    fs.mkdirSync(stateDir, { recursive: true });
+    fs.mkdirSync(bundleRoot, { recursive: true });
+
+    const { privateKey, publicKey } = generateLaunchClaimKeyPair();
+    const backend = new FakeRuntimeBackend();
+    const now = 1_767_000_000_000;
+    let callerAlive = true;
+    const daemon = new S2SupervisorDaemon({
+      tenantRoot,
+      stateDir,
+      bundleRoot,
+      allowedCallerUids: [1001],
+      verifyPublicKey: publicKey,
+      backend,
+      maxActiveSessions: 1,
+      statfsTypeReader: () => EXT4_SUPER_MAGIC,
+      supervisorStartedAtMs: now - 1_000,
+      nowMs: () => now,
+      isCallerAlive: async () => callerAlive,
+      postReconcilePollMs: 25,
+    });
+    const peer = {
+      pid: process.pid,
+      uid: 1001,
+      gid: 1001,
+      starttimeTicks: "12345",
+      cgroupPath: "0::/user.slice",
+    };
+
+    try {
+      const makeReq = (jti: string): string =>
+        JSON.stringify({
+          op: "launch",
+          claim: signLaunchClaim(
+            {
+              protocolVersion: 1,
+              jti,
+              tenantId: "t1",
+              workspaceId: "ws-good",
+              canonicalWorkspacePath: wsGood,
+              command: ["/bin/true"],
+              callerUid: 1001,
+              issuedAtMs: now,
+              expiresAtMs: now + 20_000,
+            },
+            privateKey,
+          ),
+        });
+
+      const first = await daemon.handleLaunchRequest(peer, makeReq("jti-kf-1"));
+      expect(first.ok).toBe(true);
+      const blocked = await daemon.handleLaunchRequest(peer, makeReq("jti-kf-2"));
+      expect(blocked.ok).toBe(false);
+      expect(blocked.code).toBe("admission_cap_reached");
+
+      // Flip caller liveness -> watcher reaps and frees the single admission slot.
+      callerAlive = false;
+      const deadline = Date.now() + 1_500;
+      while (backend.active.size > 0 && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      expect(backend.active.size).toBe(0);
+
+      callerAlive = true;
+      const second = await daemon.handleLaunchRequest(peer, makeReq("jti-kf-3"));
+      expect(second.ok).toBe(true);
+    } finally {
+      await daemon.shutdown();
+    }
   });
 
   it("enforces maxActiveSessions synchronously under concurrent burst launches without TOCTOU overshoot", async () => {
@@ -1005,6 +1099,7 @@ describe("S2 Phase 2 — Guard 2 Chokepoint, Atomic State, & Union-Sweep Reconci
     };
 
     const fixedNow = 1_767_000_000_000;
+    const disconnectObserved = Promise.withResolvers<void>();
     const daemon = new S2SupervisorDaemon({
       tenantRoot,
       stateDir,
@@ -1015,6 +1110,7 @@ describe("S2 Phase 2 — Guard 2 Chokepoint, Atomic State, & Union-Sweep Reconci
       statfsTypeReader: () => EXT4_SUPER_MAGIC,
       supervisorStartedAtMs: fixedNow - 1_000,
       nowMs: () => fixedNow,
+      onDisconnectObserved: () => disconnectObserved.resolve(),
     });
     const sockPath = path.join(sockDir, "mid.sock");
     await daemon.listen(sockPath);
@@ -1035,19 +1131,22 @@ describe("S2 Phase 2 — Guard 2 Chokepoint, Atomic State, & Union-Sweep Reconci
         privateKey,
       );
 
-      const clientClosed = Promise.withResolvers<void>();
       const client = net.createConnection(sockPath, () => {
         client.write(`${JSON.stringify({ op: "launch", claim, keepOpen: true })}\n`);
       });
-      client.once("close", () => clientClosed.resolve());
       await launchEntered.promise;
       // Caller dies abruptly while backend.launch() is still in flight.
-      // Because inFlightLaunches defers reaping until backend.launch() settles,
-      // backend.reap() must NOT fire prematurely before releaseLaunch.resolve().
+      // Wait deterministically for daemon-side onPeerDisconnect receipt (zero fixed sleep):
+      // inFlightLaunches must defer reaping until backend.launch() settles, and persisted
+      // state must stay at phase="launching" (never promoted to "running").
       client.destroy();
-      await clientClosed.promise;
-      await new Promise((r) => setTimeout(r, 100));
+      await disconnectObserved.promise;
       expect(backend.reaped.length).toBe(0);
+      const stateFilesBeforeRelease = fs.readdirSync(stateDir).filter((f) => f.endsWith(".json"));
+      expect(stateFilesBeforeRelease.length).toBe(1);
+      expect(fs.readFileSync(path.join(stateDir, stateFilesBeforeRelease[0]), "utf8")).toContain(
+        '"phase":"launching"',
+      );
 
       releaseLaunch.resolve();
 
@@ -1065,6 +1164,7 @@ describe("S2 Phase 2 — Guard 2 Chokepoint, Atomic State, & Union-Sweep Reconci
       expect(fs.readdirSync(stateDir).length).toBe(0);
       expect(fs.readdirSync(bundleRoot).length).toBe(0);
     } finally {
+      releaseLaunch.resolve();
       await daemon.shutdown();
     }
   });
@@ -1193,6 +1293,20 @@ describe("S2 Phase 2 — Guard 2 Chokepoint, Atomic State, & Union-Sweep Reconci
         bundleDir: path.join(bundleRoot, "foreign"),
       }),
     );
+    fs.writeFileSync(
+      path.join(stateDir, "spoof.json"),
+      JSON.stringify({
+        sessionId: "spoof",
+        containerId: `${prefix}spoof-ctr`,
+        scopeUnit: "unrelated.scope",
+        callerPid: 40002,
+        callerStarttime: "222",
+        callerCgroup: "0::/user.slice",
+        phase: "running",
+        startedAtMs: Date.now() - 5_000,
+        bundleDir: path.join(bundleRoot, "spoof"),
+      }),
+    );
 
     let livePeerAlive = true;
     const daemon = new S2SupervisorDaemon({
@@ -1209,7 +1323,7 @@ describe("S2 Phase 2 — Guard 2 Chokepoint, Atomic State, & Union-Sweep Reconci
     });
 
     const summary = await daemon.reconcileOnStartup();
-    expect(summary.corruptStateFilesRemoved).toBe(3);
+    expect(summary.corruptStateFilesRemoved).toBe(4);
     expect([...summary.reapedContainers].sort()).toEqual([
       `${prefix}dead-ctr`,
       `${prefix}phantom-ctr`,
@@ -1217,6 +1331,7 @@ describe("S2 Phase 2 — Guard 2 Chokepoint, Atomic State, & Union-Sweep Reconci
       `${prefix}untracked-ctr`,
     ]);
     expect(backend.reaped.some((r) => r.containerId === "foreign-app-ctr")).toBe(false);
+    expect(backend.reaped.some((r) => r.scopeUnit === "unrelated.scope")).toBe(false);
     expect(summary.preservedLiveSessions).toEqual(["live"]);
     expect(backend.active.has(`${prefix}live-ctr`)).toBe(true);
     expect(fs.existsSync(path.join(stateDir, ".stale.1234.tmp"))).toBe(false);

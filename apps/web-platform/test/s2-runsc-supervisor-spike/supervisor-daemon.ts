@@ -427,6 +427,7 @@ export interface SupervisorDaemonOptions {
   readonly isCallerAlive?: (pid: number, starttime: string) => Promise<boolean>;
   readonly postReconcilePollMs?: number;
   readonly nowMs?: () => number;
+  readonly onDisconnectObserved?: (connId: number) => void;
 }
 
 export interface LaunchResponsePayload {
@@ -469,6 +470,7 @@ export class S2SupervisorDaemon {
   private readonly inFlightReaps = new Map<string, Promise<void>>();
   private readonly watchers = new Map<string, NodeJS.Timeout>();
   private server: PeercredSupervisorServer | null = null;
+  private shuttingDown = false;
   private sessionSeq = 0;
 
   constructor(opts: SupervisorDaemonOptions) {
@@ -530,6 +532,17 @@ export class S2SupervisorDaemon {
     let keepOpen = false;
 
     try {
+      if (this.shuttingDown) {
+        return {
+          response: {
+            ok: false,
+            code: "daemon_shutting_down",
+            reason: "Supervisor daemon is shutting down",
+          },
+          keepOpen: false,
+        };
+      }
+
       if (!this.allowedUidSet.has(peer.uid)) {
         return {
           response: {
@@ -681,6 +694,7 @@ export class S2SupervisorDaemon {
       }
 
       const isCallerGone = (): boolean =>
+        this.shuttingDown ||
         this.launchCancelRequested.has(newSessionId) ||
         (connId !== undefined && this.disconnectedConns.has(connId));
 
@@ -697,99 +711,75 @@ export class S2SupervisorDaemon {
         };
       }
 
+      let tFsyncDone = tAuthDone;
+      let cancelledRecord: SupervisorStateRecord | null = null;
+
       try {
         // Write durable atomic state BEFORE creating bundle or calling backend.launch().
         await writeAtomicStateRecord(this.opts.stateDir, launchingRecord);
-        const tFsyncDone = performance.now();
+        tFsyncDone = performance.now();
 
         if (isCallerGone()) {
-          this.inFlightLaunches.delete(newSessionId);
-          await this.reapSession(newSessionId, launchingRecord);
-          return {
-            response: {
-              ok: false,
-              code: "caller_disconnected",
-              reason: "Caller disconnected before backend.launch(); state cleaned",
-            },
-            keepOpen: false,
-          };
-        }
-
-        await this.opts.backend.launch({
-          sessionId: newSessionId,
-          containerId,
-          scopeUnit,
-          bundleDir,
-          workspaceHostRoot: wsRes.workspaceHostRoot,
-          containerCwd: wsRes.containerCwd,
-          args: resolvedCommand,
-          brokerSocketHostDir: brokerDir,
-        });
-
-        if (isCallerGone()) {
-          this.inFlightLaunches.delete(newSessionId);
-          await this.reapSession(newSessionId, launchingRecord);
-          return {
-            response: {
-              ok: false,
-              code: "caller_disconnected",
-              reason: "Caller disconnected during sandbox launch; sandbox reaped",
-            },
-            keepOpen: false,
-          };
-        }
-
-        const runningRecord: SupervisorStateRecord = {
-          ...launchingRecord,
-          phase: "running",
-        };
-        await writeAtomicStateRecord(this.opts.stateDir, runningRecord);
-
-        // Re-check disconnect AFTER promotion fsync so a disconnect during the write
-        // cannot be overwritten by setting activeSessions to runningRecord.
-        if (isCallerGone()) {
-          this.inFlightLaunches.delete(newSessionId);
-          await this.reapSession(newSessionId, runningRecord);
-          return {
-            response: {
-              ok: false,
-              code: "caller_disconnected",
-              reason: "Caller disconnected during state promotion; sandbox reaped",
-            },
-            keepOpen: false,
-          };
-        }
-
-        this.activeSessions.set(newSessionId, runningRecord);
-        this.inFlightLaunches.delete(newSessionId);
-        launchPromoted = true;
-
-        // Non-keepOpen sessions close the control socket immediately after reply; attach a
-        // caller-PID liveness watcher so caller exit still reaps and frees the admission slot.
-        if (!keepOpen) {
-          this.attachPostReconcileLivenessWatcher(runningRecord);
-        }
-
-        const tLaunchDone = performance.now();
-
-        return {
-          response: {
-            ok: true,
+          cancelledRecord = launchingRecord;
+        } else {
+          await this.opts.backend.launch({
             sessionId: newSessionId,
             containerId,
             scopeUnit,
-            timing: {
-              authMs: tAuthDone - t0,
-              stateFsyncMs: tFsyncDone - tAuthDone,
-              launchMs: tLaunchDone - tFsyncDone,
-              totalMs: tLaunchDone - t0,
-            },
-          },
-          keepOpen,
-        };
+            bundleDir,
+            workspaceHostRoot: wsRes.workspaceHostRoot,
+            containerCwd: wsRes.containerCwd,
+            args: resolvedCommand,
+            brokerSocketHostDir: brokerDir,
+          });
+
+          if (isCallerGone()) {
+            cancelledRecord = launchingRecord;
+          } else {
+            const runningRecord: SupervisorStateRecord = {
+              ...launchingRecord,
+              phase: "running",
+            };
+            await writeAtomicStateRecord(this.opts.stateDir, runningRecord);
+
+            // Re-check disconnect/shutdown AFTER promotion fsync so a disconnect during
+            // the write cannot be overwritten by setting activeSessions to runningRecord.
+            if (isCallerGone()) {
+              cancelledRecord = runningRecord;
+            } else {
+              this.activeSessions.set(newSessionId, runningRecord);
+              this.inFlightLaunches.delete(newSessionId);
+              launchPromoted = true;
+
+              // Non-keepOpen sessions close the control socket immediately after reply; attach a
+              // caller-PID liveness watcher so caller exit still reaps and frees the admission slot.
+              if (!keepOpen && !this.shuttingDown) {
+                this.attachPostReconcileLivenessWatcher(runningRecord);
+              }
+
+              const tLaunchDone = performance.now();
+
+              return {
+                response: {
+                  ok: true,
+                  sessionId: newSessionId,
+                  containerId,
+                  scopeUnit,
+                  timing: {
+                    authMs: tAuthDone - t0,
+                    stateFsyncMs: tFsyncDone - tAuthDone,
+                    launchMs: tLaunchDone - tFsyncDone,
+                    totalMs: tLaunchDone - t0,
+                  },
+                },
+                keepOpen,
+              };
+            }
+          }
+        }
       } catch (err: unknown) {
         this.inFlightLaunches.delete(newSessionId);
-        await this.reapSession(newSessionId, launchingRecord);
+        await this.reapSession(newSessionId, launchingRecord).catch(() => undefined);
         return {
           response: {
             ok: false,
@@ -799,10 +789,25 @@ export class S2SupervisorDaemon {
           keepOpen: false,
         };
       }
+
+      // Isolated post-try cancellation reap: never triggers catch/double-reap or misclassifies as launch_failed.
+      this.inFlightLaunches.delete(newSessionId);
+      await this.reapSession(newSessionId, cancelledRecord ?? launchingRecord).catch(() => undefined);
+      return {
+        response: {
+          ok: false,
+          code: "caller_disconnected",
+          reason: "Caller disconnected or daemon shutting down during sandbox launch; sandbox reaped",
+        },
+        keepOpen: false,
+      };
     } finally {
       if (sessionId !== null) {
         this.inFlightLaunches.delete(sessionId);
         this.launchCancelRequested.delete(sessionId);
+        if (!launchPromoted) {
+          this.activeSessions.delete(sessionId);
+        }
       }
       if (connId !== undefined) {
         this.inFlightLaunchConns.delete(connId);
@@ -831,28 +836,31 @@ export class S2SupervisorDaemon {
     const work = (async () => {
       this.clearWatcher(sessionId);
       const record = this.activeSessions.get(sessionId) ?? fallbackRecord;
-      if (record) {
-        try {
-          await writeAtomicStateRecord(this.opts.stateDir, {
-            ...record,
-            phase: "reaping",
+      try {
+        if (record) {
+          try {
+            await writeAtomicStateRecord(this.opts.stateDir, {
+              ...record,
+              phase: "reaping",
+            });
+          } catch {
+            // ignore if state dir already cleaned
+          }
+          await this.opts.backend.reap({
+            containerId: record.containerId,
+            scopeUnit: record.scopeUnit,
           });
-        } catch {
-          // ignore if state dir already cleaned
         }
-        await this.opts.backend.reap({
-          containerId: record.containerId,
-          scopeUnit: record.scopeUnit,
-        });
-        if (this.isBundleDirWithinRoot(record.bundleDir)) {
+      } finally {
+        if (record && this.isBundleDirWithinRoot(record.bundleDir)) {
           await fsp.rm(record.bundleDir, { recursive: true, force: true }).catch(() => undefined);
         }
         this.activeSessions.delete(sessionId);
-      }
-      if (STRICT_IDENTIFIER_RE.test(sessionId)) {
-        await fsp
-          .rm(path.join(this.opts.stateDir, `${sessionId}.json`), { force: true })
-          .catch(() => undefined);
+        if (STRICT_IDENTIFIER_RE.test(sessionId)) {
+          await fsp
+            .rm(path.join(this.opts.stateDir, `${sessionId}.json`), { force: true })
+            .catch(() => undefined);
+        }
       }
     })().finally(() => {
       this.inFlightReaps.delete(sessionId);
@@ -871,6 +879,7 @@ export class S2SupervisorDaemon {
   }
 
   private attachPostReconcileLivenessWatcher(record: SupervisorStateRecord): void {
+    if (this.shuttingDown) return;
     this.clearWatcher(record.sessionId);
     const pollMs = this.opts.postReconcilePollMs ?? 100;
     let checking = false;
@@ -1036,23 +1045,26 @@ export class S2SupervisorDaemon {
             void this.reapSession(sessionId).catch(() => undefined);
           }
         }
+        this.opts.onDisconnectObserved?.(connId);
       },
     });
     return this.server;
   }
 
   async shutdown(): Promise<void> {
-    for (const sessionId of [...this.watchers.keys()]) {
-      this.clearWatcher(sessionId);
+    this.shuttingDown = true;
+    for (const sessionId of this.inFlightLaunches) {
+      this.launchCancelRequested.add(sessionId);
     }
-    this.inFlightLaunches.clear();
-    this.inFlightLaunchConns.clear();
-    this.disconnectedConns.clear();
-    this.launchCancelRequested.clear();
-    this.connToSession.clear();
     if (this.server) {
       await this.server.close();
       this.server = null;
     }
+    for (const sessionId of [...this.watchers.keys()]) {
+      this.clearWatcher(sessionId);
+    }
+    this.inFlightLaunchConns.clear();
+    this.disconnectedConns.clear();
+    this.connToSession.clear();
   }
 }

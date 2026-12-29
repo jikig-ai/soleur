@@ -703,7 +703,7 @@ export function stringifyCanonicalJson(value: unknown): string {
     return serialized;
   }
   if (Array.isArray(value)) {
-    return `[${value.map((item) => (isNonJsonValue(item) ? "null" : stringifyCanonicalJson(item))).join(",")}]`;
+    return `[${Array.from(value, (item) => (isNonJsonValue(item) ? "null" : stringifyCanonicalJson(item))).join(",")}]`;
   }
   const entries = Object.entries(value)
     .filter(([, v]) => !isNonJsonValue(v))

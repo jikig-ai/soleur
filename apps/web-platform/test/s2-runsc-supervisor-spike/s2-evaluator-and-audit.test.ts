@@ -591,6 +591,20 @@ describe("S2 Phase 3 — systemd-scope builders, runsc-pin guards, ADR-122 audit
       collectNodeExtraRoBinds("/home/alice/.local/share/mise/installs/node/26.15.1/bin/node", "/home/alice"),
     ).toEqual(["/home/alice/.local/share/mise/installs/node/26.15.1"]);
 
+    // materializeS2OciBundle positive control: real workspace succeeds and writes canonicalized bind source.
+    const okBundleDir = makeTempDir("s2-bundle-ok-");
+    const okWorkspace = path.join(makeTempDir("s2-bundle-ws-"), "ws1");
+    fs.mkdirSync(okWorkspace, { recursive: true });
+    const okCfg = buildS2OciConfig({
+      args: ["/bin/true"],
+      workspaceHostDir: okWorkspace,
+      statfsTypeReader: () => EXT4_SUPER_MAGIC,
+      existingHostPathCheck: () => false,
+    });
+    const configPath = materializeS2OciBundle(okBundleDir, okCfg);
+    expect(fs.existsSync(configPath)).toBe(true);
+    expect(fs.readFileSync(configPath, "utf8")).toContain(fs.realpathSync(okWorkspace));
+
     // materializeS2OciBundle fails closed on missing bind source and dangling symlink bind source.
     const missingBundleDir = makeTempDir("s2-bundle-missing-");
     const missingCfg = buildS2OciConfig({
@@ -602,15 +616,16 @@ describe("S2 Phase 3 — systemd-scope builders, runsc-pin guards, ADR-122 audit
     expect(() => materializeS2OciBundle(missingBundleDir, missingCfg)).toThrow(
       /bind source missing, dangling symlink, or unreadable/,
     );
-    const danglingSrc = path.join(missingBundleDir, "dangling-ws");
-    fs.symlinkSync(path.join(missingBundleDir, "no-target"), danglingSrc);
+    const danglingBundleDir = makeTempDir("s2-bundle-dangling-");
+    const danglingSrc = path.join(danglingBundleDir, "dangling-ws");
+    fs.symlinkSync(path.join(danglingBundleDir, "no-target"), danglingSrc);
     const danglingCfg = buildS2OciConfig({
       args: ["/bin/true"],
       workspaceHostDir: danglingSrc,
       statfsTypeReader: () => EXT4_SUPER_MAGIC,
       existingHostPathCheck: () => false,
     });
-    expect(() => materializeS2OciBundle(missingBundleDir, danglingCfg)).toThrow(
+    expect(() => materializeS2OciBundle(danglingBundleDir, danglingCfg)).toThrow(
       /bind source missing, dangling symlink, or unreadable/,
     );
   });
@@ -707,9 +722,12 @@ describe("S2 Phase 3 — systemd-scope builders, runsc-pin guards, ADR-122 audit
     expect(() => parseS2CliArgs(["--runsc="])).toThrow(/non-empty value/);
     expect(() => parseS2CliArgs(["--run-id=bad id with spaces"])).toThrow(/Invalid --run-id/);
 
-    // stringifyCanonicalJson omits undefined object keys, maps undefined array elements to null, and throws on root undefined.
-    expect(stringifyCanonicalJson({ b: 1, a: undefined, c: [1, undefined, 2] })).toBe(
-      '{"b":1,"c":[1,null,2]}',
+    // stringifyCanonicalJson omits undefined object keys, maps undefined/sparse array elements to null, and throws on root undefined.
+    const sparse = new Array<number | undefined>(3);
+    sparse[0] = 1;
+    sparse[2] = 3;
+    expect(stringifyCanonicalJson({ b: 1, a: undefined, c: [1, undefined, 2], s: sparse })).toBe(
+      '{"b":1,"c":[1,null,2],"s":[1,null,3]}',
     );
     expect(() => stringifyCanonicalJson(undefined)).toThrow(TypeError);
 

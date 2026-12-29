@@ -1154,6 +1154,7 @@ async function main(): Promise<number> {
       slice,
       rootless: cli.bus === "user",
     });
+    if (signalExitCode !== null) return signalExitCode;
 
     // Verify #9767 pre-launch symlink & tmpfs rejection directly.
     let statfsGuardRejectsTmpfs = false;
@@ -1257,6 +1258,7 @@ async function main(): Promise<number> {
       boundaryGuardPassed = false;
     }
     const offlineSuiteDurationMs = performance.now() - tVitest0;
+    if (signalExitCode !== null) return signalExitCode;
 
     // Fail closed (`9999`) if git inspection fails; check committed diff + working tree against AC-8 allowlist.
     let prodRuntimeFilesEdited = 9999;
@@ -1327,6 +1329,7 @@ async function main(): Promise<number> {
     });
 
     const { canonicalJson, sha256 } = serializeS2ConformanceReport(report);
+    if (signalExitCode !== null) return signalExitCode;
     if (cli.outPath) {
       fs.writeFileSync(cli.outPath, canonicalJson, "utf8");
     }
@@ -1345,9 +1348,13 @@ async function main(): Promise<number> {
 
 void main()
   .then((code) => {
-    process.exitCode = code;
+    if (process.exitCode === undefined) {
+      process.exitCode = code;
+    }
   })
   .catch((err: unknown) => {
     process.stderr.write(`Fatal error: ${err instanceof Error ? err.message : String(err)}\n`);
-    process.exitCode = S2_EXIT_CODES.CRITERIA_OR_VACUITY_FAIL;
+    if (process.exitCode === undefined) {
+      process.exitCode = S2_EXIT_CODES.CRITERIA_OR_VACUITY_FAIL;
+    }
   });

@@ -419,6 +419,9 @@ async function main(): Promise<number> {
     };
 
     const { canonicalJson, sha256 } = serializeBridgeProbeReport(report);
+    if (signalExitCode !== null) {
+      return signalExitCode;
+    }
     if (cli.outPath) {
       fs.writeFileSync(cli.outPath, canonicalJson, "utf8");
     }
@@ -436,10 +439,14 @@ async function main(): Promise<number> {
 if (process.argv[1] && path.basename(process.argv[1]) === "run-s2-cpx32-conformance.ts") {
   void main()
     .then((code) => {
-      process.exitCode = code;
+      if (process.exitCode === undefined) {
+        process.exitCode = code;
+      }
     })
     .catch((err: unknown) => {
       process.stderr.write(`Fatal error: ${err instanceof Error ? err.message : String(err)}\n`);
-      process.exitCode = S2_EXIT_CODES.CRITERIA_OR_VACUITY_FAIL;
+      if (process.exitCode === undefined) {
+        process.exitCode = S2_EXIT_CODES.CRITERIA_OR_VACUITY_FAIL;
+      }
     });
 }
