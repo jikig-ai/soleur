@@ -109,7 +109,29 @@ From PR-3a0 of #11637 (CTO rulings F22 and F36-F50 in
 here by PR-3. Dependency review and the AP-012 record:
 `knowledge-base/engineering/audits/2026-12-01-iron-proxy-dependency-review.md`.
 
-## A-5 record (PR-3b2 of #11637; CLO L4)
+## Publishing record of the current pin (#14436; CLO condition M2)
+
+Read on 2026-12-29 from the GitHub Actions API and the job logs. Both runs are
+`.github/workflows/iron-proxy-image-mirror.yml` by `workflow_dispatch` on `main`. The owner's typed go named the
+digest before the first one, and the owner approved its waiting job.
+
+| Item | mirror [52495373986](https://github.com/jikig-ai/soleur/actions/runs/52495373986) | verify-candidate [52559541572](https://github.com/jikig-ai/soleur/actions/runs/52559541572) |
+|---|---|---|
+| jobs | `approve`, `publish-ghcr`, `sign-ghcr`, `mirror-zot` success; `rehearse`, `verify` skipped | `verify` success; the others skipped |
+| head SHA | `614dd778500d2455fe104c55bcb6cd2b665fbbea` | `31f3b304600ec3bf42c59f5b04fff0558075f162` |
+| created / completed (UTC) | 2026-12-29 09:53:31 / 10:03:27 | 2026-12-29 16:05:21 / 16:06:27 |
+| digest at GHCR and at zot | the pin digest at both, `children=ok platforms=1 attestations=0` | same |
+| binary sha256 | the one in "Injector binary" below, built in the run from the recipe (`digest=checked`) | not read by this mode |
+| signature | `pair=jikig-ai/soleur` at both; signature tag digest `sha256:c26873bd4df883d98d7d2b8c58ccff4094bec5d07fc047838730248c89051b85`, copied to zot before the image | `pair=jikig-ai/soleur` at both; the tag digest is not re-read |
+| `DONE` line | `mode=mirror-zot targets=2 signed=2 unsigned_refused=0` | `mode=verify-candidate targets=2 signed=2 unsigned_refused=0` |
+| scan | `total=0` | not run by this mode |
+| GHCR visibility | `private` before the push and after it | `private` |
+
+- **Gap:** 6 h 01 min from the end of the first run to the start of the second. M2 asks for at least three hours.
+- **zot was not rebuilt in between or since (read 2026-12-29):** the two `apply-web-platform-infra.yml` runs created since
+  10:00Z that day (52526693917 and 52554348045) skipped every registry replace, recut, restore and migrate job.
+
+## A-5 record of the previous pin (PR-3b2 of #11637; CLO L4)
 
 The signed mirror and the verify runs of record. Read on 2026-12-10 from the GitHub Actions API
 (`gh api repos/jikig-ai/soleur/actions/runs/<id>` and `.../jobs`) and the run logs (`gh run view <id> --log`).
