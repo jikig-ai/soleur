@@ -795,6 +795,11 @@ cat > "$PAR_SCR/cph/silent.sh" <<'EOF'
 exit 1
 EOF
 chmod 755 "$PAR_SCR/cph/bin/systemctl" "$PAR_SCR/cph/bin/systemd-sysctl"
+cat > "$PAR_SCR/cph/prelude.sh" <<'EOF'
+set -euo pipefail
+HOST_ID=h-1
+_sentry_emit() { printf '%s\n' "$1" >> "$REC"; }
+EOF
 cph_run() { # <bootstrap> <script> <live value>  -- prints "<events>|<message>|<level>|<stage>|<line>|<host>|<next ran>"
   local block vars out
   vars="$(grep -oE 'CPH_[A-Z_]+' "$CPH" | sort -u | tr '\n' ' ')"
@@ -803,8 +808,7 @@ cph_run() { # <bootstrap> <script> <live value>  -- prints "<events>|<message>|<
   # Bounded by the blank line that ends the block, so a mutant can never run the rest of the bootstrap.
   block="$(awk '/^# Stop the kernel handing crash dumps/ { f=1 } f && /^$/ { exit } f { print }' "$1")"
   [[ "$(grep -cF /usr/local/bin/core-pattern-harden.sh <<<"$block")" -eq 1 ]] || { echo refused-path; return; }
-  # shellcheck disable=SC2016
-  { printf 'set -euo pipefail\nHOST_ID=h-1\n_sentry_emit() { printf "%%s\\n" "$1" >> "$REC"; }\n'
+  { cat "$PAR_SCR/cph/prelude.sh"
     printf '%s\n' "${block//\/usr\/local\/bin\/core-pattern-harden.sh/bash $2}"
     printf 'echo NEXT\n'; } > "$PAR_SCR/cph/run.sh"
   : > "$PAR_SCR/cph/rec"
