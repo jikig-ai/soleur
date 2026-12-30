@@ -1240,6 +1240,35 @@ ROWS["injector-rss"] = async (binary, certs) => {
   }
 };
 
+/** What the injector does when one of its four ports is taken: the dispatcher tries a second time only on this exact end (#14436). */
+ROWS["listen-port-taken"] = async (binary, certs) => {
+  /** @param {string | null} held the config key of the port another process listens on, or null for the control */
+  const start = async (held) => {
+    const squatter = net.createServer((s) => s.destroy());
+    if (held !== null) await new Promise((resolve, reject) => { squatter.once("error", reject); squatter.listen(0, "127.0.0.1", resolve); });
+    const port = held === null ? null : squatter.address().port;
+    const began = Date.now();
+    const inj = await startInjector(binary, certs, { noWait: true, ...(held === null ? {} : { [held]: held === "tunnelListen" ? `127.0.0.1:${port}` : port }) });
+    try {
+      const exited = inj.exited();
+      const bindErrors = [...new Set([...inj.logText().matchAll(/listen tcp 127\.0\.0\.1:(\d+): bind: address already in use/g)].map((m) => Number(m[1])))];
+      return { exited, exitMs: exited ? Date.now() - began : null, bindErrorNamesThePort: port !== null && bindErrors.length === 1 && bindErrors[0] === port, bindErrors: bindErrors.length };
+    } finally {
+      await inj.stop();
+      if (held !== null) await new Promise((resolve) => squatter.close(resolve));
+    }
+  };
+  const observed = {};
+  for (const held of ["tunnelListen", "httpPort", "httpsPort", "metricsPort"]) observed[held] = await start(held);
+  const control = await start(null);
+  const clean = Object.values(observed).every((o) => o.exited?.code === 0 && o.exited.signal === null && o.bindErrorNamesThePort);
+  return {
+    verdict: clean && control.exited === null && control.bindErrors === 0 ? "pass" : "fail",
+    expected: { eachPort: { exited: { code: 0, signal: null }, bindErrorNamesThePort: true }, control: "no exit and no bind error" },
+    observed: { ...observed, control },
+  };
+};
+
 ROWS["bwrap-dev-shm"] = async () => {
   // R9 / AC-L6 premise: the SDK's sandbox (claude-agent-sdk-linux-x64 0.3.321) builds bwrap with its filesystem binds
   // FIRST and `--dev /dev` AFTER them, which mounts a fresh /dev over every earlier bind. Reproduces that order, with
@@ -1467,14 +1496,14 @@ ROWS["require-tls-plain-http"] = async (binary, certs) => {
 const ORDER = ["tunnel-listen-unix-socket", "control-continue-injects", "unspecified-empty", "grpc-internal", "grpc-unavailable", "grpc-deadline-exceeded",
   "mid-call-reset", "mtls-failure", "oversize-reply", "never-answering-hook", "transform-error-status", "reject-status-0", "modified-request-header-drop",
   "body-cap-plus-one", "host-header", "connect-shape", "measured-uris", "large-response", "secrets-file-reread", "forwarder-sees-no-credential", "upstream-proxy-credential", "sni-before-tls",
-  "injector-rss", "injector-audit-log", "bwrap-dev-shm",
+  "injector-rss", "listen-port-taken", "injector-audit-log", "bwrap-dev-shm",
   "replace-own-paths", "replace-other-paths", "replace-forward-carries-nothing", "replace-empty-paths", "replace-host-spelling", "upgrade-relay", "require-tls-plain-http"];
 /** The ids once more, as one literal: a row dropped from `ROWS` and from the order together still fails the run (PR-3e). */
 const PINNED_ROWS = `
 tunnel-listen-unix-socket control-continue-injects unspecified-empty grpc-internal grpc-unavailable grpc-deadline-exceeded
 mid-call-reset mtls-failure oversize-reply never-answering-hook transform-error-status reject-status-0 modified-request-header-drop
 body-cap-plus-one host-header connect-shape measured-uris large-response secrets-file-reread forwarder-sees-no-credential upstream-proxy-credential sni-before-tls
-injector-rss injector-audit-log bwrap-dev-shm
+injector-rss listen-port-taken injector-audit-log bwrap-dev-shm
 replace-own-paths replace-other-paths replace-forward-carries-nothing replace-empty-paths replace-host-spelling upgrade-relay require-tls-plain-http
 `.trim().split(/\s+/);
 
