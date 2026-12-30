@@ -428,7 +428,7 @@ describe("dispatchSoleurGo — warm re-clone with a storage marker starts cold (
   const idleState = { awaitingUser: false, parkedUserMessage: null, capPromptId: null, turnHardCap: null, unanswered: new Map() };
   it.each([
     ["awaitingUser", { awaitingUser: true }],
-    ["parkedUserMessage", { parkedUserMessage: { text: "parked", chapterRouted: false } }],
+    ["parkedUserMessage", { parkedUserMessage: { text: "parked", arrival: 1 } }],
     ["capPromptId", { capPromptId: "prompt-1" }],
     ["turnHardCap", { turnHardCap: setTimeout(() => {}, 0) }],
     ["a message whose chapter is being picked", { unanswered: new Map([["m-1", "routing"]]) }],

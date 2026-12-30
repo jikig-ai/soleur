@@ -99,7 +99,7 @@ The client's `chat` frame carries only the text and attachments (`chatSchema`, a
 | Switches to another PDF | The panel closes on navigation; the other path has its own conversation and Query | The cached outline is never used for another document |
 | A second message before the first Query is registered | Resolved a second time, so the document fields are present | As today: same path keeps the chapters; another path or no chapters clears them |
 | A second message while the first message is being routed | The Query is registered, so nothing is resolved. The start-up barrier holds the message back until the first is sent | Treated as a follow-up |
-| The file is deleted or renamed while the Query is live | Found out only when the file is read | On another chapter: the existing "was deleted" text, once; that message is not delivered, the cache is cleared and the next one is. On the same chapter: no read, the message goes on |
+| The file is deleted or renamed while the Query is live | Found out only when the file is read | On another chapter: the existing "was deleted" text, once; that message is not delivered. The chapters are kept, so later messages go on with a note while the file is missing, and get chapter text again when it is back. On the same chapter: no read, the message goes on |
 | The file is replaced under the same name | Not known to the runner | Page ranges come from the old outline until the Query ends (about 10 minutes idle). Already so by design, and more visible now. Accepted |
 | The active workspace changes while the Query is live | The Query keeps the workspace it was built in | The chapter comes from that same workspace, as the rest of the session does |
 | Membership of the workspace ends while the Query is live | The same controls apply as to any message in a live conversation | This change adds none and removes none |
@@ -255,11 +255,27 @@ The dollar figures are list prices times an assumed chapter size and are labelle
 - Routing spend per conversation in production: it is not written to a row.
 - The effect of the label (ADR-287, "Not measured"). The flag stays off.
 
+## Changes made at review (2026-12-30)
+
+The 13 review seats found no P1. Their common cause: follow-ups now wait for a chapter, so what was read before that wait must be read again after it. Added
+to Phase 2, each with a test that fails without it (F9 to F20):
+
+- The cap, a closed conversation and "the agent has this chapter" are checked again after picking and after reading.
+- At the cap the newest message is held. The founder is told which one was not sent.
+- Picking a chapter for a follow-up stops after 20 seconds, and for at most three messages at once; the message then goes on without one.
+- Every follow-up without chapter text carries a fixed note: none attached, could not be loaded (chapter and pages), or already sent.
+- A deleted PDF ends the founder's turn, and the chapters are kept in case the file comes back.
+- The chapter label is on every text that starts the bubble, and replaces one that the model wrote. A compaction takes it off an answer whose text may be gone.
+- Error reports no longer contain the path of the file. Reading the PDF gives way to other conversations after each page. The picker sees 4,096 characters of the question, not 256.
+
 ## Files to Edit
 
 - `apps/web-platform/server/soleur-go-runner.ts`
 - `apps/web-platform/server/ws-handler.ts` (comment only)
-- `apps/web-platform/server/pdf-chapter-router.ts` (comments only)
+- `apps/web-platform/server/pdf-chapter-router.ts` (time limit, cost field, length of the question, comments)
+- `apps/web-platform/server/pdf-text-extract.ts` (one pause per page)
+- `apps/web-platform/server/chat-turn-stop.ts` (label ahead of a text that starts the bubble)
+- the tests of these three, and `apps/web-platform/test/ws-handler-cc-session-id-wiring.test.ts`
 - `apps/web-platform/test/soleur-go-runner-chapter-chunked.test.ts`
 - `apps/web-platform/test/cc-second-message-wire.test.ts`
 - `apps/web-platform/test/untrusted-document-label.test.ts` (its file-read mock moves to `@/server/kb-open`)
@@ -283,6 +299,9 @@ would make that case ordinary. It also makes the "which chapter?" case rarer.
   PDF replaced under the same name (wrong pages under a confident chapter label), and a same-chapter message that was queued when the session was compacted.
 - **If this leaks, the user's data is exposed via:** a chapter of one document reaching a conversation about another. The cache lives in one
   Query, which belongs to one conversation, one document path and one workspace; the read stays inside that workspace's knowledge base.
+- **If this costs more than expected, the founder's money is spent via:** chapter text on their own API key. Ten new chapters of 35 pages are about $1 to $1.50 while the
+  cache is warm, and up to about $4.80 when every pause is over five minutes. The $2 cap holds the next message and asks first. It is checked again after
+  a chapter was picked and after it was read, so an answer that ends meanwhile cannot let a chapter through above the cap.
 - **Brand-survival threshold:** single-user incident
 - **Threshold decision (challengeable):** one wrong answer about a contract or manuscript is enough to lose a founder's trust; the earlier plan for this feature used the same tier.
 
@@ -378,7 +397,9 @@ No page, component or copy is added or changed, so there is no Product/UX gate a
 
 - **A chapter that cannot be extracted.** The follow-up goes on with a note, so the answer rests on the table of contents and the session, as today. The first message keeps the fixed text.
 - **A PDF replaced under the same name** while the Query is live: page ranges come from the old outline until the Query ends.
-- **A message queued when a compaction or a failure happens** goes without a resend, under its chapter label. The next one sends the text again.
+- **A message queued when a compaction or a failure happens** goes without a resend. It loses its chapter label unless the text came with it. The next one sends the text again.
+- **The system prompt still says that a chapter is attached to each message** ("already inlined above"). Each follow-up without chapter text therefore carries a note that says
+  what it has. The wording itself is left alone (CTO ruling: a new wording needs a comparison).
 - **The agent may write a chapter prefix by itself** on a follow-up without chapter text, because the system prompt asks for one. So it does today. Look at this in QA.
 - **Size.** Items 4 and 5 widen a small fix, because the fix makes both faults reachable in ordinary use. If the shared map proves larger than expected, the label part of item 4 stays and
   the settling part can go back to #14878 (CTO ruling).
@@ -473,7 +494,7 @@ Local runs: at most two of these files at a time. Everything else is CI's.
 - Use the `messageId` that is already in `state.unanswered`; a new id would leave the message in the "routing" stage and then drop it from the list.
 - Check `state.closed` before any push after an `await`.
 - `chapterChunkedContext` can be cleared while a routing call runs. Work on the captured `ctx`, and write `lastSentIndex` to that object.
-- Two quick follow-ups on one new chapter can both send its text. That is waste, not an error; do not add a lock for it.
+- Two quick follow-ups on one new chapter: whether the agent has the text is asked again just before it is sent, so it is sent once. There is no lock.
 - One result can answer several messages. The prefix then names the chapter of the oldest one, once; today it names the newest. How the CLI merges or orders overlapping messages
   was not measured, so look at one overlap in QA.
 - A wrong order of `sentChapters` shows only when messages overlap, so F4 must drive both orders.

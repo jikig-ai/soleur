@@ -14,8 +14,8 @@
 //                      message without a chapter (#14871).
 //   - `cost-cap-hit` — adding the routing-turn cost to
 //                      `state.totalCostUsd` would cross `perConvCap`.
-//                      Caller emits the existing `cost_ceiling`
-//                      directive and does not fire the answer turn.
+//                      The Concierge holds the message and asks the
+//                      founder to raise the cap; no answer turn fires.
 //   - `router-error` — SDK threw, returned an empty stream, or otherwise
 //                      failed to produce an assistant reply. Mirrored
 //                      to Sentry via `reportSilentFallback` per
@@ -23,16 +23,19 @@
 //                      With `stopped` (#14551) the model refused or cut
 //                      the turn, or the API failed it: the caller, which
 //                      knows its conversation, reports that instead.
+//                      Also after `timeoutMs`, when the caller set it.
 //
 // Per plan §Sharp Edges, the model is PINNED (`PDF_ROUTING_MODEL`) — even
 // if the parent runner switches to Opus-1M for KB chats. Routing-turn
 // cost is reported via `routingCostUsd` so the caller can charge the
 // session cost ledger BEFORE deciding whether to fire the answer turn.
 //
-// Whose key: the routing turn runs with the server's own environment, so
-// with Soleur's API key, not the founder's. Its cost still counts towards
-// the conversation's total and cap. In the Concierge it runs once for each
-// message of a conversation about a chapter-chunked PDF.
+// Whose key: the routing turn runs with the server's own environment (`env`
+// below), so with Soleur's API key, not the founder's. A key lease around the
+// call does not change that: nothing here reads the leased key. The cost still
+// counts towards the conversation's total and cap. In the Concierge it runs
+// for each message of a conversation about a chapter-chunked PDF, except one
+// that is held at the cap, and again for one that is released after a raise.
 
 import { randomUUID } from "node:crypto";
 
@@ -48,6 +51,7 @@ import { createChatTurnTracker, isErrorResultEcho, stoppedTurnCopy, type ChatTur
 import { applyModelRelay } from "./model-relay";
 import { reportSilentFallback } from "./observability";
 import type { ChapterIndex } from "./pdf-text-extract";
+import { safeSliceUtf16, stripControlAndSeparatorChars } from "./prompt-injection-wrap";
 import { sanitizePromptIdentifier } from "./soleur-go-runner";
 import { documentLabelLines } from "./untrusted-content";
 
@@ -82,6 +86,8 @@ export interface SelectChapterArgs {
   candidateDocumentTitles?: string[];
   /** The model for the routing turn. Default: `PDF_ROUTING_MODEL`. */
   model?: string;
+  /** Give up after this time, with `router-error`. For a caller that can go on without a chapter. Default: no limit. */
+  timeoutMs?: number;
   /** Label the table of contents as data (#10194). The caller has read the flag. Required, so a caller that forgets it does not compile. */
   labelAsData: boolean;
 }
@@ -118,7 +124,8 @@ export type SelectChapterResult =
       candidateTitles: string[];
       routingCostUsd: number;
     } & ServedModel)
-  | { kind: "cost-cap-hit"; cap: number; totalCostUsd: number }
+  /** `totalCostUsd`: the caller's total when it asked, plus `routingCostUsd`. */
+  | { kind: "cost-cap-hit"; cap: number; totalCostUsd: number; routingCostUsd: number }
   /**
    * `stopped`: how the routing turn ended, when it was refused, cut or failed. `ownAccount`: it failed because of SOLEUR's
    * account with Anthropic, whose key this turn uses, so nothing about it may be shown as the founder's.
@@ -198,6 +205,11 @@ export async function selectChapter(
   // (closed at :1991) via the selectChapter call-graph at
   // agent-runner.ts:1402. No BYOK lease is opened here; no separate
   // audit row is written. Plan rev-2026-05-16 §Files to Edit row 5.
+  const abort = new AbortController();
+  const timer =
+    args.timeoutMs === undefined
+      ? undefined
+      : setTimeout(() => abort.abort(new Error("the routing turn took too long")), args.timeoutMs);
   try {
     const env = { ...process.env };
     applyModelRelay(env);
@@ -217,6 +229,7 @@ export async function selectChapter(
         settingSources: [],
         allowedTools: [],
         maxTurns: 1,
+        abortController: abort,
       },
     });
 
@@ -256,6 +269,8 @@ export async function selectChapter(
       routingCostUsd,
       ...served,
     };
+  } finally {
+    clearTimeout(timer);
   }
 
   // The SDK threw nothing after the error result.
@@ -267,6 +282,7 @@ export async function selectChapter(
       kind: "cost-cap-hit",
       cap: conversationCostState.perConvCap,
       totalCostUsd: projectedTotal,
+      routingCostUsd,
     };
   }
 
@@ -376,9 +392,12 @@ function buildRouterUserMessage(question: string): string {
   // turns) cannot break out of the routing user message into the
   // routing-turn instruction stream. The matching `<user-input>`
   // preamble is in the system prompt above.
-  const safeQuestion = sanitizePromptIdentifier(question)
-    .replaceAll("</user-input>", "<\\/user-input>")
-    .slice(0, MAX_QUESTION_BYTES);
+  // Not `sanitizePromptIdentifier`: it keeps 256 characters, and a longer
+  // question often names its chapter after that.
+  const safeQuestion = safeSliceUtf16(
+    stripControlAndSeparatorChars(question).replace(/[\n\t]+/g, " "),
+    MAX_QUESTION_BYTES,
+  ).replaceAll("</user-input>", "<\\/user-input>");
   return `<user-input>${safeQuestion}</user-input>\n\nWhich chapter number best answers the question above?`;
 }
 
