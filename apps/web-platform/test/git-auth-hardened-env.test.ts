@@ -702,7 +702,7 @@ describe("gitWithInstallationAuth, sealed form", () => {
 
   test("the token request gets a signal in this form, and none in the others", async () => {
     await call();
-    expect((mint.mock.calls[0] as unknown[])[1]).toMatchObject({ signal: expect.any(AbortSignal) });
+    expect((mint.mock.calls[0] as unknown[])[1]).toEqual({ signal: expect.any(AbortSignal) });
     mint.mockClear();
     const root = join(base, "h", ".soleur-push", "run-x");
     mkdirSync(root, { recursive: true });
