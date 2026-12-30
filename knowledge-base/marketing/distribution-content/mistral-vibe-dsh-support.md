@@ -35,8 +35,8 @@ Soleur is an independent project and is not affiliated with or endorsed by Mistr
 
 ## X/Twitter Thread
 
-**Tweet 1 (Hook) -- 276 chars:**
-Soleur now runs on Mistral Vibe (@MistralVibe) and DSH (@deepseek_ai, Developer Preview).
+**Tweet 1 (Hook) -- 274 chars:**
+Soleur now runs on Mistral Vibe (@MistralAI) and DSH (@deepseek_ai, Developer Preview).
 
 The self-hosted plugin -- free, source-available under BSL 1.1 -- adds two more coding harnesses. Same 70 agents and 114 skills on each. Your repo, your knowledge base, your model bill.
 
