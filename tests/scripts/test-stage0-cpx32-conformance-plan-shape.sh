@@ -193,6 +193,7 @@ write_mut("no-fw-ids", lambda d: (d["resource_changes"][4]["change"]["after"].up
 write_mut("no-public-net", lambda d: d["resource_changes"][4]["change"]["after"].update({"public_net": []}))
 write_mut("delete-prot", lambda d: d["resource_changes"][4]["change"]["after"].update({"delete_protection": True}))
 write_mut("fw-after-unknown-bool", lambda d: d["resource_changes"][3]["change"].update({"after_unknown": True}))
+write_mut("tls-after-not-dict", lambda d: d["resource_changes"][1]["change"].update({"after": []}))
 write_mut("rc-non-str-addr", lambda d: d["resource_changes"].append({"address": ["hcloud_server.conformance"], "mode": "managed", "type": "hcloud_server", "change": {"actions": ["create"], "after": {}}}))
 write_mut("pg-bool-false", lambda d: d["resource_changes"][4]["change"]["after"].update({"placement_group_id": False}))
 
@@ -283,6 +284,14 @@ destroy_cfg_empty_expressions["configuration"]["root_module"]["resources"][3]["e
 bad_destroy_cfg_null = copy.deepcopy(valid_destroy)
 bad_destroy_cfg_null["configuration"] = None
 (tmp / "destroy-cfg-null.json").write_text(json.dumps(bad_destroy_cfg_null), encoding="utf-8")
+
+bad_destroy_cfg_null_res = copy.deepcopy(valid_destroy)
+bad_destroy_cfg_null_res["configuration"] = {"root_module": {"resources": None}}
+(tmp / "destroy-cfg-null-resources.json").write_text(json.dumps(bad_destroy_cfg_null_res), encoding="utf-8")
+
+bad_destroy_before_null = copy.deepcopy(valid_destroy)
+bad_destroy_before_null["resource_changes"][0]["change"]["before"] = None
+(tmp / "destroy-before-null.json").write_text(json.dumps(bad_destroy_before_null), encoding="utf-8")
 
 bad_destroy_cfg_bad_expr = copy.deepcopy(destroy_with_config)
 bad_destroy_cfg_bad_expr["configuration"]["root_module"]["resources"][3]["expressions"] = None
@@ -396,6 +405,7 @@ run_plan_case "apply rejects empty/non-planned firewall_ids" "apply-no-fw-ids.js
 run_plan_case "apply rejects missing public_net block" "apply-no-public-net.json" "create" 1 "server must declare exactly one public_net block"
 run_plan_case "apply rejects delete_protection=true on create" "apply-delete-prot.json" "create" 1 "delete_protection must be false/unset"
 run_plan_case "apply rejects non-object change.after_unknown on firewall" "apply-fw-after-unknown-bool.json" "create" 1 "change.after_unknown must be an object"
+run_plan_case "apply rejects non-object change.after on tls_private_key" "apply-tls-after-not-dict.json" "create" 1 "change.after must be an object"
 run_plan_case "apply rejects non-string address in resource_changes" "apply-rc-non-str-addr.json" "create" 1 "malformed resource_changes address"
 run_plan_case "apply rejects boolean False placement_group_id" "apply-pg-bool-false.json" "create" 1 "server placement_group_id forbidden"
 run_plan_case "apply rejects after_unknown.public_net=True" "apply-pnet-unk-true.json" "create" 1 "after_unknown.public_net contains disallowed unknown fields or shape"
@@ -442,6 +452,8 @@ run_plan_case "valid destroy plan passes (configuration.root_module omits resour
 run_plan_case "valid destroy plan passes (configuration omits server expressions)" "destroy-cfg-omitted-expressions.json" "destroy" 0
 run_plan_case "valid destroy plan passes (configuration has empty server expressions)" "destroy-cfg-empty-expressions.json" "destroy" 0
 run_plan_case "destroy rejects explicit null configuration" "destroy-cfg-null.json" "destroy" 1 "configuration must be an object"
+run_plan_case "destroy rejects explicit null configuration.root_module.resources" "destroy-cfg-null-resources.json" "destroy" 1 "root_module.resources must be an array"
+run_plan_case "destroy rejects null change.before on delete" "destroy-before-null.json" "destroy" 1 "change.before must be an object"
 run_plan_case "destroy rejects null server expressions in configuration" "destroy-cfg-bad-expressions.json" "destroy" 1 "hcloud_server.conformance expressions must be an object"
 run_plan_case "destroy rejects configuration provisioners" "destroy-cfg-provisioner.json" "destroy" 1 "declares forbidden provisioners"
 run_plan_case "destroy rejects delete_protection=true" "destroy-protected.json" "destroy" 1 "carries delete_protection=true"
@@ -474,7 +486,7 @@ run_ev_case "evidence rejects report_sha256_verified=false" "evidence-sha-unveri
 run_ev_case "evidence rejects missing summary.evaluation" "evidence-missing-eval.json" 1
 run_ev_case "evidence rejects non-standard JSON NaN" "evidence-nan.json" 1
 
-MIN_CASES=84
+MIN_CASES=87
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf '[FATAL] case count %d below MIN_CASES %d\n' "$cases" "$MIN_CASES" >&2
   exit 1
