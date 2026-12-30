@@ -16,6 +16,12 @@ lane: cross-domain
 
 Spec lacks valid lane: — defaulted to cross-domain (TR2 fail-closed).
 
+> **Update 2026-12-30 (#13062): twelve suites, 894 rows.** The first CI run (52629698212) put four of the eight parts over
+> the 180 s bar, so each was cut once more under ruling P4: `ci-deploy-container-run` (fragment 16) from `ci-deploy`,
+> `ci-deploy-sdk-smoke-ledger` (14 and 15) from `ci-deploy-sdk-smoke`, `ci-deploy-key-overlay-lifecycle` (17) from
+> `ci-deploy-key-overlay-refusal`, and `ci-deploy-ghcr-retirement` (06) from `ci-deploy-relay-hostkey`. The sections below
+> describe the eight-suite design; the Acceptance Criteria carry the new counts.
+
 ## Enhancement Summary
 
 **Deepened on:** 2026-12-29. **Reviewers:** architecture-strategist, code-simplicity-reviewer, test-design-reviewer,
@@ -675,24 +681,25 @@ CTO ruled on every technical fork: `knowledge-base/project/specs/feat-one-shot-1
 
 ### Pre-merge
 
-- [ ] AC1. `bash apps/web-platform/infra/run-registered-suites.sh --enumerate` shows the eight family suites, and `git ls-files -s` gives mode
+- [ ] AC1. `bash apps/web-platform/infra/run-registered-suites.sh --enumerate` shows the twelve family suites, and `git ls-files -s` gives mode
       100755 for each.
 - [ ] AC2. The ordered diff of each rebuilt old fragment equals the expected hunks written in Phase 1, against the main
       commit that is the merge base of the final head.
-- [ ] AC3. Row names: `diff row-names-before.txt after.txt` prints exactly one added line, the second 7.13.
-- [ ] AC4. Row counts: the eight parts report 140, 97, 127, 131, 105, 50, 81 and 162, sum 893, 0 failed, in CI.
+- [ ] AC3. Row names: `diff row-names-before.txt after.txt` prints exactly two added lines, both row 7.13.
+- [ ] AC4. Row counts: the twelve parts report 83, 57, 53, 44, 127, 131, 105, 50, 31, 51, 59 and 103 (order of the family index),
+      sum 894, 0 failed, in CI.
 - [ ] AC5. Over every Infra Validation run of the final split that uploaded times, at least three, no family part is over
       180 s and none ended with `rc=124`.
 - [ ] AC6. In one monitor dry run on the branch, every part finishes inside 360 s.
 - [ ] AC7. `ci-deploy.test.sh` has no entry in `_SUITE_BOUNDS`, in `suite-bounds-baseline.tsv` or in
       `suite-weight-exemptions.tsv`, and no other bound changed; `suite-bounds-ratchet.test.sh` and
       `test-all-corpus-weight-budget.test.sh` are green in CI.
-- [ ] AC8. Against main, the infra tables differ only in the eight family rows, and each table has all eight; `scripts/suite-durations.tsv` and
+- [ ] AC8. Against main, the infra tables differ only in the twelve family rows, and each table has all twelve; `scripts/suite-durations.tsv` and
       `scripts/suite-shard-legs.tsv` do not differ.
 - [ ] AC9. `.claude/hooks/grep-q-pipe-guard.test.sh` is green in CI. Its diff is the resolver function and its probe
       rows; the `drains | 3` pin is unchanged, and `PJ_TRIPLES` equals the value derived on the final merge base.
 - [ ] AC10. Every row of both mutation matrices gives the expected verdict on the stand-in directory.
-- [ ] AC11. Row 7.13 prints 12 both-site rows in suite 6 and 31 in suite 7.
+- [ ] AC11. Row 7.13 prints 12 both-site rows in the decision suite, and the refusal and lifecycle suites together print 31.
 - [ ] AC12. `apps/web-platform/infra/ci-deploy.sh` and `soleur-host-bootstrap.sh` are not in the diff.
 - [ ] AC13. The order with PR 14866 is applied and the open-PR list is re-checked just before auto-merge is armed.
 
