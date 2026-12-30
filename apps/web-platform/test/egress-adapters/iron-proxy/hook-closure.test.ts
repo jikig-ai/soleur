@@ -308,6 +308,7 @@ describe("boot: the built hook bundle", () => {
           },
           repositories: ["acme/widgets"],
           repositoryIds: [4242],
+          defaultBranch: "trunk",
           credentialStandIn: "soleur-stand-in-synthesized",
         },
         subkey: Buffer.alloc(32, 1).toString("base64"),

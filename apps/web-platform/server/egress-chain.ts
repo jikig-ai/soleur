@@ -223,7 +223,7 @@ export interface EgressChainSpawnInput {
   tokenRepositoryNames: readonly string[];
   /** `BROKER_TOKEN_PERMISSIONS`. */
   permissions: Readonly<Record<string, "read" | "write">>;
-  /** The handshake's session (binding, allowlist, stand-in). The repository ids come from the mint's reply, never the caller. */
+  /** The handshake's session (binding, allowlist, default branch, stand-in). The repository ids come from the mint's reply, never the caller. */
   session: Omit<ChannelSession, "repositoryIds">;
   /** The 32-byte action-hash subkey (`deriveApprovalHashKey`, memo item 2 (a)). */
   subkey: Buffer;

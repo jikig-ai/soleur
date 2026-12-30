@@ -229,6 +229,7 @@ describe("decide() never rejects", () => {
     },
     repositories: ["acme/widgets"],
     repositoryIds: [4242],
+    defaultBranch: "trunk",
   };
   const request = (body: InterceptedRequest["body"]): InterceptedRequest => ({
     method: "GET",
@@ -399,7 +400,7 @@ const BINDING = {
   conversationId: "22222222-2222-4222-8222-222222222222",
   requesterUserId: "33333333-3333-4333-8333-333333333333",
 };
-const SESSION = { binding: BINDING, repositories: ["acme/widgets"], repositoryIds: [4242] };
+const SESSION = { binding: BINDING, repositories: ["acme/widgets"], repositoryIds: [4242], defaultBranch: "trunk" };
 const CAPS = { connect: false, sni: false, duplicateHeaders: false };
 const KEY = Buffer.alloc(32, 1);
 
@@ -443,22 +444,20 @@ function pushOf(updates: Array<{ old: string; new: string; ref: string }>, pack:
 
 const ffOf = (p: VendCreateRequest): unknown[] => (p.fields as { updates: Array<{ fast_forward?: unknown }> }).updates.map((u) => u.fast_forward);
 
-describe("one push's walks share one parent-edge budget (review #13848 perf P1)", () => {
-  it("100 updates whose walks need ~195k edges in all: the first walks answer, the ones past the budget are unknown", async () => {
-    const { oids, objects } = chain(OLD, 2000);
-    const tip = oids[1999];
-    const updates = oids.slice(0, 100).map((old, i) => ({ old, new: tip, ref: `refs/heads/b${i}` }));
-    const { d, created } = writeDeps();
-    const v = await createInterceptor(d, SESSION, CAPS).decide(asRequest(pushOf(updates, buildPack(objects))));
-    expect(v).toMatchObject({ outcome: "pending", reason: "no-approval" });
-    const ff = ffOf(created[0]);
-    expect(ff[0]).toBe("yes");
-    expect(ff[99]).toBe("unknown");
-    // Each walk costs 1,999 - i edges; 100k is spent part way through the list.
-    const yes = ff.filter((f) => f === "yes").length;
-    expect(yes).toBeGreaterThan(40);
-    expect(yes).toBeLessThan(60);
-  }, 30_000);
+// #14893: one push updates one ref, so many refs can't make one request walk its pack many times (review #13848 perf P1). The
+// shared budget itself is pinned in fast-forward.test.ts.
+describe("a push of more than one ref is refused before any walk, approval read or create", () => {
+  it.each([2, 100])("%i updates", async (count) => {
+    const { oids, objects } = chain(OLD, 200);
+    const updates = oids.slice(0, count).map((old, i) => ({ old, new: oids[199], ref: `refs/heads/b${i}` }));
+    const { d, created, refused } = writeDeps();
+    const listLive = vi.fn(d.listLive);
+    const v = await createInterceptor({ ...d, listLive }, SESSION, CAPS).decide(asRequest(pushOf(updates, buildPack(objects))));
+    expect(v).toMatchObject({ outcome: "deny", reason: "invalid-action", subreason: "too-many-updates" });
+    expect(listLive).not.toHaveBeenCalled();
+    expect(created).toEqual([]);
+    expect(refused.mock.calls.map((c) => c[0])).toMatchObject([{ source: "intercept", reason: "invalid-action", subreason: "too-many-updates" }]);
+  });
 });
 
 describe("the fast_forward cache (AC-B21; review #13848 userimpact F-UI-4, perf P3, data P3)", () => {
