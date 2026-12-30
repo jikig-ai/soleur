@@ -1767,6 +1767,9 @@ export async function dispatchSoleurGoForConversation(
   // and reused across turns (streaming-input mode). Resolving on warm
   // turns wastes a Supabase RTT + 2 realpathSync + a 50KB readFile per
   // turn for bytes that never reach the LLM.
+  // The runner reads a message without `artifactPath` as "nothing was
+  // resolved", not as "the document is gone": it keeps a long PDF's
+  // chapters and picks one for this message too (#14871).
   // Bind the resolver's return shape directly so new fields
   // (`documentExtractError` etc.) flow through the spread at line 851
   // without a parallel literal type that drifts silently.

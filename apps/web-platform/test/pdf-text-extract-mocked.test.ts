@@ -9,6 +9,7 @@
 //   - extractPdfMetadata > timeout (#3429) — when `getDocument` exceeds
 //     METADATA_READ_TIMEOUT_MS, the function returns the timeout shape
 //     and calls `loadingTask.destroy()` once to release the worker.
+//   - extractPdfText lets other work run between pages (#14871).
 //
 // Note: `lazy_import_failed` direct coverage (#3438) lives in
 // `pdf-text-extract.test.ts` using the `vi.doMock` + `vi.resetModules`
@@ -29,6 +30,7 @@ vi.mock("pdfjs-dist/legacy/build/pdf.mjs", () => ({
 
 import {
   extractPdfMetadata,
+  extractPdfText,
   METADATA_READ_TIMEOUT_MS,
 } from "@/server/pdf-text-extract";
 
@@ -69,4 +71,30 @@ describe("extractPdfMetadata timeout (#3429)", () => {
       expect(destroySpy).toHaveBeenCalledTimes(1);
     },
   );
+});
+
+describe("extractPdfText and the event loop (#14871)", () => {
+  it("lets other work run between the pages of a chapter", async () => {
+    const order: string[] = [];
+    getDocumentSpy.mockImplementation(() => ({
+      destroy: destroySpy,
+      promise: Promise.resolve({
+        numPages: 3,
+        destroy: async () => {},
+        cleanup: async () => {},
+        getPage: async (n: number) => {
+          order.push(`page ${n}`);
+          setImmediate(() => order.push(`other work ${n}`));
+          return { getTextContent: async () => ({ items: [{ str: `text ${n}` }] }), cleanup: () => {} };
+        },
+      }),
+    }));
+    const result = await extractPdfText(Buffer.from("%PDF-1.4\nfake-but-pdfjs-mocked"), 1_000, {
+      featureTag: "concierge",
+      startPage: 1,
+      endPage: 3,
+    });
+    expect(result).toMatchObject({ text: "text 1 \ntext 2 \ntext 3 " });
+    expect(order).toEqual([1, 2, 3].flatMap((n) => [`page ${n}`, `other work ${n}`]));
+  });
 });
