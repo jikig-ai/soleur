@@ -70,17 +70,20 @@ locals {
   # rows of the bastion's output chain. HOLDER-FREE: it never reads local.jump_holder or local.jump_holder_private_ip,
   # so a jump move never changes the bastion's rows and never needs a bastion replace. The ssh. row is web-1's address
   # (the drain target), not the holder's; with the bastion holding the jump, ssh. reaches its own sshd through loopback,
-  # which iif/oif "lo" accept already admit. The two web-1 rows exist only while web-1 is a var.web_hosts key (the
-  # filters yield nothing once it leaves; Step 7, #12871, moves deploy. and the drain target off web-1 first). The
-  # deploy. row reads var.web_hosts, not local.tunnel_origin_deploy, because that local fails to evaluate once web-1
-  # leaves the map. The ports are tunnel.tf's literals: deploy. is the stunnel4 TLS 1.3 terminator on :9443 since #13782
+  # which iif/oif "lo" accept already admit. That row exists only while web-1 is a var.web_hosts key (the filter yields
+  # nothing once it leaves; Step 7, #12871, moves deploy. and the drain target off web-1 first). (#12868 PR 1) Every
+  # var.web_hosts key's :9443 is a row, so a per-host deploy hostname needs no second bastion replace. The ports are tunnel.tf's literals: deploy. is the stunnel4 TLS 1.3 terminator on :9443 since #13782
   # (D4), never webhook.service's :9000. bastion-connector-origins.lock records the value;
   # tests/bastion-jump-locals.tftest.hcl and bastion-origins-holder-swap.test.sh hold the two equal.
   bastion_connector_origins = sort(concat(
     [for k, ip in local.jump_role_private_ips : "${ip}:22" if k == "web-1"],
-    [for k, h in var.web_hosts : "${h.private_ip}:9443" if k == "web-1"],
+    [for h in values(var.web_hosts) : "${h.private_ip}:9443"],
     [local.registry_endpoint],
   ))
+  # (#12868 PR 1) The deploy. target the probe's start rule protects. It reads var.web_hosts, not local.tunnel_origin_deploy,
+  # because that local fails to evaluate once web-1 leaves the map; "" then, which the probe refuses (why=no_deploy_origin).
+  # tests/bastion-jump-locals.tftest.hcl holds it equal to local.tunnel_origin_deploy.
+  bastion_deploy_origin = join("", [for k, h in var.web_hosts : "${h.private_ip}:9443" if k == "web-1"])
   # Joined here, not inside the precondition message: a quote nested in an interpolation inside an
   # hcloud block is refused by scripts/host-tcp-exposure.test.sh (its quote pairing would drift).
   bastion_jump_targets_text = join(", ", local.bastion_jump_targets)
@@ -126,6 +129,7 @@ locals {
     bastion_tunnel_token_env_b64   = local.bastion_tunnel_connector ? base64encode("TUNNEL_TOKEN=${cloudflare_zero_trust_tunnel_cloudflared.web.tunnel_token}\n") : ""
     bastion_connector_sh           = file("${path.module}/bastion-connector.sh")
     bastion_connector_origin_elems = join(", ", [for o in local.bastion_connector_origins : replace(o, ":", " . ")])
+    bastion_deploy_origin          = local.bastion_deploy_origin
     # (#13782 D4/D10) The webhook TLS trust anchor (the leaf certificate, public) for the connector's deploy. origin
     # (ca_pool), base64 so no PEM newline reaches the cloud-config. "" while off: bastion-cloud-init.yml reads it
     # only inside `%{ if bastion_tunnel_connector ~}`, the same convention as the token and DSN variables.
