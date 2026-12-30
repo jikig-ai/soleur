@@ -777,11 +777,14 @@ for r in "${REAL[@]}"; do
   mkdir -p "$(dirname "$T/$r")"
   cp -- "$REPO_ROOT/$r" "$T/$r"
 done
-expect_pass "row 23 control: copies of the four real setup-buildx files" 4
+# egress-chain-measure.yml has three steps: runner-build, premise-probe and session-rows each build the injector (#14436).
+expect_pass "row 23 control: copies of the four real setup-buildx files" 6
 before=$(wc -l < "$T/.github/workflows/egress-chain-measure.yml")
 kept=""
+dropped=0
 while IFS= read -r l || [[ -n "$l" ]]; do
-  [[ "$l" =~ ^[[:space:]]*driver-opts: ]] && continue
+  # The first of its three pins only: one bad step among good ones must be enough.
+  if [[ $dropped -eq 0 && "$l" =~ ^[[:space:]]*driver-opts: ]]; then dropped=1; continue; fi
   kept+="$l"$'\n'
 done < "$T/.github/workflows/egress-chain-measure.yml"
 printf '%s' "$kept" > "$T/.github/workflows/egress-chain-measure.yml"

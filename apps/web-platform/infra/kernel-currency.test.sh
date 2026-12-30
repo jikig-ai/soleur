@@ -107,15 +107,30 @@ PRE_POLL_S=660
 # deadline, the grace window, a late iteration on each, and its three server-side origin_query reads).
 WORST=$((D + G + 2 * (SL + CM) + 3 * RQ))
 ok "budget: create worst case ($((PRE_POLL_S + WORST)) s) fits timeout-minutes $TC" "$([[ $((PRE_POLL_S + WORST)) -le $((TC * 60)) ]]; echo $?)"
-ok "budget: replace worst case ($((PRE_POLL_S + 60 + WORST)) s) fits timeout-minutes $TR" "$([[ $((PRE_POLL_S + 60 + WORST)) -le $((TR * 60)) ]]; echo $?)"
+# The connector guard runs twice before the apply (plan step and stock step), four reads of about 80 s at most each: the
+# census, the Hetzner server, the 72 h id and (#13918 V-4) the 90-day id.
+WORST_W=$((PRE_POLL_S + 60 + 2 * 4 * 80 + WORST))
+ok "budget: replace worst case ($WORST_W s) fits timeout-minutes $TR" "$(if [[ "$WORST_W" -le $((TR * 60)) ]]; then echo 0; else echo 1; fi)"
 # Bastion (#12866): no digest or image pull, so the web create's PRE_POLL_S is an upper bound for
 # init + plan + stock + apply; +60 s for the power-off lookup, the poweroff call and the #12879
 # comment, all of which run INSIDE the verify step and must finish before the job is killed.
 WORST_B=$((DS + G + 2 * (SL + CM) + 3 * RQ))
 ok "budget: bastion strict deadline ($DS s) is at least the web deadline ($D s)" "$([[ "$DS" -ge "$D" ]]; echo $?)"
 ok "budget: bastion birth worst case ($((PRE_POLL_S + 60 + WORST_B)) s) fits timeout-minutes $TB" "$([[ $((PRE_POLL_S + 60 + WORST_B)) -le $((TB * 60)) ]]; echo $?)"
-# Bastion replace (#12879): the birth's budget plus 60 s for the destroy that precedes the create.
-ok "budget: bastion replace worst case ($((PRE_POLL_S + 60 + 60 + WORST_B)) s) fits timeout-minutes $TBR" "$(if [[ $((PRE_POLL_S + 60 + 60 + WORST_B)) -le $((TBR * 60)) ]]; then echo 0; else echo 1; fi)"
+# Bastion replace (#12879): the birth's budget plus 60 s for the destroy that precedes the create, plus the connector
+# check after READY (#12868 PR 1), whose own timeout-minutes bounds it, plus the two connector-guard runs before the
+# apply: a bastion target makes three reads of about 80 s at most (census, Hetzner server, 72 h id).
+CNM=$(awk '/^        id: connector$/{f=1;next} f&&/^      - name:/{exit} f&&/^        timeout-minutes: [0-9]+$/{print $2; exit}' "$BRWF")
+[[ "$CNM" =~ ^[0-9]+$ ]] || harness "budget operand CNM unreadable ('$CNM')"
+WORST_R=$((PRE_POLL_S + 60 + 60 + 2 * 3 * 80 + WORST_B + CNM * 60))
+ok "budget: bastion replace worst case ($WORST_R s, $CNM min of it the connector check) fits timeout-minutes $TBR" "$(if [[ "$WORST_R" -le $((TBR * 60)) ]]; then echo 0; else echo 1; fi)"
+# The check's own worst case (its header): reads until the poll limit, a gap and a read, the settle and a read, a gap and a read.
+CNL="$DIR/../../../scripts/lib/bastion-boot-verify.sh"
+read -r CP CGAP CSET < <(sed -nE 's/^_BBV_CN_POLL_S=([0-9]+) _BBV_CN_TRIES=[0-9]+ _BBV_CN_GAP_S=([0-9]+) _BBV_CN_SETTLE_S=([0-9]+)$/\1 \2 \3/p' "$CNL")
+read -r CEV CID < <(sed -nE 's/^_BBV_CN_EVENTS_S=([0-9]+) _BBV_CN_ID_S=([0-9]+)$/\1 \2/p' "$CNL")
+for v in CP CGAP CSET CEV CID; do [[ "${!v}" =~ ^[0-9]+$ ]] || harness "budget operand $v unreadable ('${!v}')"; done
+CNW=$((CP + CGAP + CSET + CGAP + 3 * (CEV + CID)))
+ok "budget: the connector check's worst case ($CNW s) ends before its step's $CNM min" "$(if [[ "$CNW" -lt $((CNM * 60)) ]]; then echo 0; else echo 1; fi)"
 ok "budget: the replace job's timeout is the birth's plus one destroy minute ($TB + 1 = $TBR)" "$(if [[ "$TBR" -eq $((TB + 1)) ]]; then echo 0; else echo 1; fi)"
 
 # ── Raw-template structural rows ───────────────────────────────────────────────────────────────
@@ -470,7 +485,7 @@ mut_row "marker not written" case_reboot "$W_REBOOT" ': > $M' ':'
 
 echo
 # #12659: re-measured; 40 ran on a floor of 36 before
-MIN_CASES=67
+MIN_CASES=68
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'kernel-currency: FAIL (only %d assertions ran; floor %d - the suite may have been truncated)\n' "$cases" "$MIN_CASES" >&2
   exit 1
