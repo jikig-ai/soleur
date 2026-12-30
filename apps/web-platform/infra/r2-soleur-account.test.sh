@@ -190,14 +190,14 @@ p_bucket_shape() {
   echo 1
 }
 
-# G2 — exactly four resources, all cloudflare_r2_bucket, and no other top-level construct. Consumers
+# G2 — exactly the resources of BUCKETS (four), all cloudflare_r2_bucket, and no other top-level construct. Consumers
 # (doppler_secret, outputs, locals) belong in their group's own file at cutover, never in this one.
 p_exact_set() {
   local code
   code="$(strip_comments "$1")"
   unterminated "$code" && { echo 0; return; }
-  [ "$(printf '%s\n' "$code" | grep -Ec '^[[:space:]]*resource[[:space:]]')" = "4" ] || { echo 0; return; }
-  [ "$(printf '%s\n' "$code" | grep -Ec '^[[:space:]]*resource[[:space:]]+"cloudflare_r2_bucket"')" = "4" ] || { echo 0; return; }
+  [ "$(printf '%s\n' "$code" | grep -Ec '^[[:space:]]*resource[[:space:]]')" = "${#BUCKETS[@]}" ] || { echo 0; return; }
+  [ "$(printf '%s\n' "$code" | grep -Ec '^[[:space:]]*resource[[:space:]]+"cloudflare_r2_bucket"')" = "${#BUCKETS[@]}" ] || { echo 0; return; }
   if grep -Eq '^[[:space:]]*(variable|output|module|data|locals|provider|terraform|import|moved|removed|check)[[:space:]]*[{"]' <<<"$code"; then echo 0; return; fi
   echo 1
 }

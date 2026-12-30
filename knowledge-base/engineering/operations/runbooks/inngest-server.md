@@ -278,7 +278,7 @@ Find the case first, from the lines that the `gh run view` command in step 3 pri
   Run the relay's `verify` stage to tell them apart. `tierb_copy=unequal`: the copy is stale, do repair 1.
   `tierb_copy=equal` and the rehearsal fails again: the token is dead, do repair 2. Do not rotate on the exit code
   alone: rotating a live token kills the copy that was working. If `verify` refuses before it prints `tierb_copy=`,
-  follow its refusal text; for `d1_list_at_limit`, see step 1 of the outage repair order. If `verify` or
+  follow its refusal text. If `verify` or
   `relay-tierb-secret` gives the same refusal again after you did what its text says: stop, keep the token, and escalate
   to the owner. `d1_list_at_limit` has its own exit: step 1 of the outage repair order.
 
@@ -1852,7 +1852,7 @@ delete is not swallowed). Then it applies the saved plan, and a separate step ve
 otherwise: present). A final step, on `failure()` or `cancelled()`, **restores the key to its PRIOR state if the apply did not succeed**;
 if the apply did succeed and a later check failed, the key stays. A cancel mid-apply can leave `prd` applied while the key is restored:
 re-check `prd`, and `action=off` is the idempotent rollback. The source key is what every **untargeted** plan reads: the drift
-detector and a full untargeted apply (since 2026-12-28 the PR plan reads no source key, #14331). The reason it must exist: measured 2026-10-19 with a names-only listing,
+detector and a full untargeted apply (the PR plan reads no source key since #14866). The reason it must exist: measured 2026-10-19 with a names-only listing,
 `prd_terraform` (170 names) does **not** carry `REGISTRY_PUSH_ACCESS_TOKEN_ID` / `_SECRET`, which Terraform writes into `prd`, so a *new*
 `prd` key is not inherited by `prd_terraform` (see also `tunnel.tf` ~276-281, ADR-164 and `scheduled-terraform-drift.yml`; older notes
 that say the branch config inherits `prd` predate this measurement and, at most, hold for keys that existed when the branch was made).
@@ -2088,7 +2088,7 @@ Built and merged but NOT delivered to any host until the owner-gated A1-class `a
   | Server destroyed, boot-token delete failed (Doppler error) or the apply interrupted or cancelled after the server destroy | boot token `-/+`, server `create` | Neither dispatch (`inngest-host` aborts `doppler_touched`; `inngest-host-replace` aborts `server_not_replaced`). Run the owner-run token apply, then follow the row below | Owner-run only |
   | Token(s) partly created (boot absent or flip absent), server absent | token `create`, server `create` | Dispatch `inngest-host` | Owner go |
   | Both tokens in state (`no-op`), server absent (stock, cap or Hetzner error) | server `create` | Dispatch `inngest-host` (`inngest-host-replace` refuses with `server_not_replaced`) | Owner go |
-  | Host exists, and the flip token is revoked or rejected, or the write guard refused a flip-token value | tokens `no-op` | Owner-run flip rotation, then `inngest-host-replace` straight away. Re-dispatching alone re-embeds the dead key. A host that never armed for ANY OTHER cause is not fixed by rotation: remove that cause, then take the first row | Owner-run, then owner go |
+  | Host exists, and the flip token is revoked or rejected, or the write guard refused a flip-token value | tokens `no-op` | Held, the rotation too, by the one-replace hold at the start of "Before any replace, rehearse", unless its exception applies. Then: owner-run flip rotation, then `inngest-host-replace` straight away. Re-dispatching alone re-embeds the dead key. A host that never armed for ANY OTHER cause is not fixed by rotation: remove that cause, then take the first row | Owner-run, then owner go |
   | Pending replace, host lost out of band | boot token `-/+` | The same owner-run token apply, then `inngest-host` | Owner-run, then owner go |
   | Flag `aborted` after an `unexpected-exit` (step 7 above) | tokens `no-op`, host present | No dispatch and no owner-run route known: STOP and escalate to the CTO (a replace does not obviously help, UNVERIFIED) | CTO call |
 
@@ -2115,7 +2115,7 @@ Built and merged but NOT delivered to any host until the owner-gated A1-class `a
       -replace=doppler_service_token.inngest_flip -target=doppler_service_token.inngest_flip
   ```
 
-- **Owner-only, production-mutating routes** (CTO N4; no dispatch exists for them, `ci-ssh-token-replace` is the precedent for building one):
+- **Owner-only, production-mutating routes** (CTO N4; no dispatch exists for them, `ci-ssh-token-replace` is the precedent for building one). The one-replace hold at the start of "Before any replace, rehearse" covers routes 1 to 3, the rotation included:
   1. Rotating the flip token alone: first do "Before any replace, rehearse" below, before the rotation (a hold found later leaves a dead flip token). Then the owner-run flip rotation above, then the gated host replace straight away. The `inngest_host_replace` dispatch re-embeds the EXISTING flip key unchanged.
   2. Recovering from a revoked flip token: the same route (re-dispatching the replace alone re-embeds the dead key). Unverified on a live host: a revoked token fails `doppler run` before the script starts, so there is no FSM marker and a mid-FSM rollback is dead. The `op=resume` liveness gate does not catch it (nor did the retired `op=arm` one; they count the unit's tagged error rows as audible); after `done` it is unalarmed (follow-up #11820).
   3. Recovering from a guard refusal (signals: an `inngest-doppler-write-REFUSED` row and no `provision-unit-armed` row): the same route; re-dispatching alone repeats the refusal. The guard message names neither token, so if the refusal repeats after the flip rotation, rotate BOTH: add `-replace=doppler_service_token.inngest -target=doppler_service_token.inngest` to the flip rotation command, then the gated replace.
@@ -2376,7 +2376,7 @@ The certificate is valid for 10 years with no rotation cron (`early_renewal_hour
 2. **PR 2 — Switch `soleur-inngest/prd` leaf pair to `*_next` & roll `soleur-inngest`:**
    - Repoint `doppler_secret.inngest_tls_key` and `doppler_secret.inngest_tls_cert` (`soleur-inngest/prd`) to `tls_private_key.inngest_link_next` and `tls_self_signed_cert.inngest_link_next`.
    - Merge PR 2 (per-merge CI updates both Doppler secrets in place).
-   - Deliver the new leaf to `soleur-inngest` via the sole no-SSH CI delivery path: rehearse with `gh workflow run apply-web-platform-infra.yml --ref main -f apply_target=inngest-host-replace -f confirm=REPLACE-INNGEST-HOST -f plan_only=true`, execute the approved `inngest-host-replace` dispatch (`-f expected_inngest_server_id=<live_id>`), then dispatch and approve `cutover-inngest.yml -f op=resume` (5–10 min scheduler window; zero active Claude crons and zero in-flight user workflows).
+   - Deliver the new leaf to `soleur-inngest` via the sole no-SSH CI delivery path. First do "Before any replace, rehearse" below: it holds this replace until the work of #14331 is done. Then rehearse with `gh workflow run apply-web-platform-infra.yml --ref main -f apply_target=inngest-host-replace -f confirm=REPLACE-INNGEST-HOST -f plan_only=true`, execute the approved `inngest-host-replace` dispatch (`-f expected_inngest_server_id=<live_id>`), then dispatch and approve `cutover-inngest.yml -f op=resume` (5–10 min scheduler window; zero active Claude crons and zero in-flight user workflows).
    - Confirm via Better Stack `tls-health` (`served_sha256 == cert_sha256` matching the `*_next` SHA-256, `tls_proto=TLSv1.3 tls_kex=X25519MLKEM768`, `tls_8443_packets > 0`), and run a post-resume `web-platform-release.yml` deploy so `ci-deploy.sh` emits fresh post-replace `pqc_inngest_kex_probe` (`result=ok`) rows on both `soleur-web-platform` and `soleur-web-2`.
 3. **PR 3a / PR 3b — Collapse CA overlap & retire old state-only key/cert without orphaning:**
    - **PR 3a:** Collapse `doppler_secret.inngest_tls_ca` (`soleur/prd`) to the single `*_next` cert (`base64encode(tls_self_signed_cert.inngest_link_next.cert_pem)`), remove the old `resource "tls_private_key" "inngest_link"` and `resource "tls_self_signed_cert" "inngest_link"` blocks, and add `removed { from = tls_private_key.inngest_link; lifecycle { destroy = false } }` and `removed { from = tls_self_signed_cert.inngest_link; lifecycle { destroy = false } }` (strictly for state-only `tls_*` resources — NEVER on `doppler_secret`) while **retaining** the old `-target=` entries in `apply-web-platform-infra.yml` so Terraform plans and applies the `forget`. Merge and deploy web hosts; verify single-cert convergence via Better Stack (`pqc_inngest_kex_probe ... result=ok` on both web hosts). For a compromised key, verify zero peers still trust the old fingerprint before closing the incident.
@@ -2987,10 +2987,7 @@ typo-guard, not authorization. The birth takes none. The `infra-privileged` envi
 (`apps/web-platform/infra/infra-privileged-environment.tf`), so nothing waits for an approval after the dispatch: the
 owner's go comes before it. First do "Before any replace, rehearse" below: look for the hold issue, then rehearse to get the server id.
 
-**One replace serves #14331, #14370 and #13778 (ruling Y6).** Do not dispatch it before every item of section 4 of
-`knowledge-base/project/specs/archive/20261229-112706-feat-one-shot-14331-inngest-tokens-out-of-state/cto-ruling-2026-12-28.md`
-is done. Exception: a lost host, an outage that needs a replace, or evidence that a host token was used; then ask the owner at
-once. `plan_only` rehearsals are not held by this ruling; each still needs the owner's go for its exact command.
+A CTO ruling holds this dispatch: read the start of "Before any replace, rehearse" first.
 
 The dispatch:
 
@@ -3091,15 +3088,27 @@ The carrier comment in `inngest-bootstrap.sh` (it said the server "polls the co-
 
 Why these exist: ADR-100 addendum 2026-12-08. This section is the operator recipe.
 
-**Before any replace, rehearse.** First check that no open issue has a title that starts with "Inngest host replace on
-hold". The lookup is read-only and needs no go:
+**Before any replace, rehearse.** One replace serves #14331, #14370 and #13778 (ruling Y6, in `decision-challenges.md` of
+`knowledge-base/project/specs/archive/20261229-112706-feat-one-shot-14331-inngest-tokens-out-of-state/`). Do not dispatch
+`inngest-host-replace` before every item of section 4 of `cto-ruling-2026-12-28.md` in that folder is done.
+
+- The hold covers the rotation of the flip token or the boot token too: never replace either host token alone.
+  `inngest_flip_read` is another token; its repair is not held.
+- Exception: an outage that needs a replace, or evidence that a host token was used. Then ask the owner at once.
+- A lost host is not a replace: ask the owner at once, then follow the state to dispatch matrix, which ends in
+  `apply_target=inngest-host`. This ruling does not hold that.
+- `plan_only` rehearsals are not held by this ruling; each still needs the owner's go for its exact command.
+
+Then check that no open issue has a title that starts with "Inngest host replace on hold". The lookup is read-only and needs
+no go:
 
 ```bash
 gh issue list --repo jikig-ai/soleur --state open --limit 20000 --json number,title --jq '[.[] | select(.title | startswith("Inngest host replace on hold"))]'
 ```
 
-Only exit code 0 with `[]` is clean; anything else is a stop. If such an issue is open, escalate to the owner: the replace can
-destroy the last working volume key (`inngest-luks-cutover-6894.md`, "Before any host replace after a restore from state").
+Only exit code 0 with `[]` is clean; anything else is a stop. If such an issue is open, read its reason and escalate to the
+owner. One issue carries the ruling above until section 4 is done. Any other one can mean that the replace would destroy the
+last working volume key (`inngest-luks-cutover-6894.md`, "Before any host replace after a restore from state").
 The rehearsal does not check this.
 
 The rehearsal is read-only (it stops before any apply) and is the only place the

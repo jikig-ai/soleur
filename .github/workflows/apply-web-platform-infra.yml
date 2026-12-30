@@ -5910,7 +5910,7 @@ jobs:
   # TF_VAR_inngest_link_tls `env` AFTER `doppler run`, empty for `off`) and gates ONLY doppler_secret.inngest_link_tls, then
   # writes the SOURCE KEY INNGEST_LINK_TLS in soleur/prd_terraform IMMEDIATELY BEFORE the apply, so every failure before that
   # point leaves key and prd secret consistent; a failed or cancelled apply restores the key to its PRIOR state (reconcile
-  # step). The key is what every UNTARGETED plan reads (the drift detector, a full untargeted apply; since 2026-12-28 the PR plan reads no source key, #14331): MEASURED
+  # step). The key is what every UNTARGETED plan reads (the drift detector, a full untargeted apply): MEASURED
   # 2026-10-19 (names listing), prd_terraform does NOT carry a Terraform-written prd key created after the branch
   # (REGISTRY_PUSH_ACCESS_TOKEN_ID/_SECRET are in prd, not in prd_terraform; tunnel.tf:276-281, ADR-164), so without the key
   # those plans see var "" and propose to DESTROY the live flag. The resource is NOT in the per-merge -target list (a merge
