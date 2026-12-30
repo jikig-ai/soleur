@@ -267,8 +267,8 @@ jobs:
     #       (deadline_i + poll_interval + (3 + rollback_attempts) × curl_max_time)
     #       → 2820 ≥ (200+440+200+440+200+300+300+30) + 8 × 85 = 2110 + 680 = 2790      ✓ slack 30 s
     #   (2) job_timeout − arm_step_timeout ≥ max(pre-gate) + D13 pickup wait + bridge step cap + post-gate budget
-    #       → 3720 − 2820 = 900 ≥ 165 + 125 + 360 + 210 = 860                   ✓ slack 40 s
-    #   (2026-12-30, PR #14987: the pre-gate maximum was re-measured at 143 s, plus 22 s for the new web-2 provisioner.
+    #       → 3720 − 2820 = 900 ≥ 180 + 125 + 360 + 210 = 875                   ✓ slack 25 s
+    #   (2026-12-30, PR #14987: the pre-gate maximum was re-measured at 158 s, plus 22 s for the new web-2 provisioner.
     #    61 -> 62 min; rationale addendum dated 2026-12-30.)
     #   (2026-12-13, #14073 / #13782 D13: the tunnel verify now waits 60 s for the connector to pick up a config push, then
     #    makes 3 deploy-status reads 10 s apart, each --max-time 15: 60 + 2 × 10 + 3 × 15 = 125 s before the ARM step,

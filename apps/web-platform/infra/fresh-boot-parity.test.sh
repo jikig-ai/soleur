@@ -752,33 +752,57 @@ mut_ddir() { # <name> <which: prov|boot> <sed-expr>
 mut_ddir "the provisioner's detail dir default drifted" prov 's#(DETAIL_DIR=.*)/run/soleur-stage-detail\.d#\1/run/soleur-stage-detail2.d#'
 mut_ddir "ONE emitter's detail dir default drifted" boot '0,/DDIR="\$\{SOLEUR_STAGE_DETAIL_DIR:-\/run\/soleur-stage-detail\.d\}"/s##DDIR="${SOLEUR_STAGE_DETAIL_DIR:-/run/soleur-stage-detail2.d}"#'
 
-# ── 22. core-pattern-harden.sh (#13946 Gate B-3): both twins run it bare, and the bootstrap reports it without stopping the boot ──
+# ── 22. core-pattern-harden.sh (#13946 Gate B-3): both twins run it with a time limit, and the bootstrap reports it without stopping the boot ──
 CPH="$DIR/core-pattern-harden.sh"
-cph_twins_bad() { # <server.tf>  -- 0 only if each twin runs the script as its LAST command, unswallowed, and re-fires on its bytes
-  local name body
-  for name in core_pattern_harden core_pattern_harden_web2; do
-    body="$(awk -v n="$name" '$0 == "resource \"terraform_data\" \"" n "\" {" { f=1 } f { print } f && /^}$/ { exit }' "$1")"
-    [[ "$(grep -A1 -xF '      "timeout 120 /usr/local/bin/core-pattern-harden.sh",' <<<"$body" | tail -n 1)" == "    ]" ]] || { echo 1; return; }
-    grep -qxF '      "set -e",' <<<"$body" || { echo 1; return; }
-    # shellcheck disable=SC2016
-    grep -qxF '      file("${path.module}/core-pattern-harden.sh"),' <<<"$body" || { echo 1; return; }
-    # Attributes that would skip the run or ignore its exit status.
-    ! grep -qE '^[[:space:]]*(on_failure|when|count|for_each)[[:space:]]*=' <<<"$body" || { echo 1; return; }
+cph_twin_want() { # <resource name> <web-N>  -- the whole block; comments and `connection` (web-host-provisioner-parity.test.sh) are left out
+  sed -e "s/@NAME@/$1/" -e "s/@HOST@/$2/" <<'EOF'
+resource "terraform_data" "@NAME@" {
+  triggers_replace = {
+    config_hash = sha256(join(",", [
+      file("${path.module}/core-pattern-harden.sh"),
+    ]))
+    server_id = hcloud_server.web["@HOST@"].id
+  }
+  provisioner "file" {
+    source      = "${path.module}/core-pattern-harden.sh"
+    destination = "/usr/local/bin/core-pattern-harden.sh"
+  }
+  provisioner "remote-exec" {
+    inline = [
+      "set -e",
+      "chown root:root /usr/local/bin/core-pattern-harden.sh",
+      "chmod 0755 /usr/local/bin/core-pattern-harden.sh",
+      "timeout -k 10 120 /usr/local/bin/core-pattern-harden.sh",
+    ]
+  }
+}
+EOF
+}
+cph_twins_bad() { # <server.tf>  -- 0 only if each twin IS the wanted block. A list of bad attributes would stay open.
+  local pair body
+  for pair in core_pattern_harden:web-1 core_pattern_harden_web2:web-2; do
+    body="$(awk -v n="${pair%%:*}" '$0 == "resource \"terraform_data\" \"" n "\" {" { f=1 }
+      f && /^  connection \{$/ { skip=1 } f && !skip && !/^[[:space:]]*(#|$)/ { print } skip && /^  \}$/ { skip=0 } f && /^}$/ { exit }' "$1")"
+    [[ "$body" == "$(cph_twin_want "${pair%%:*}" "${pair#*:}")" ]] || { echo 1; return; }
   done
   echo 0
 }
-if [[ "$(cph_twins_bad "$SRV")" == 0 ]]; then ok "22a: both running-host twins always run core-pattern-harden.sh, bounded and unswallowed, and re-fire on its hash"; else no "22a: a core_pattern_harden twin skips the script, swallows its exit status, or does not re-fire on its bytes"; fi
-for twin in 1 2; do
-  awk -v want="$twin" '/^      "timeout 120 \/usr\/local\/bin\/core-pattern-harden.sh",$/ { if (++n == want) sub(/\.sh"/, ".sh || true\"") } { print }' "$SRV" > "$PAR_SCR/cph.tf"
-  if cmp -s "$SRV" "$PAR_SCR/cph.tf"; then no "22a mutation: twin $twin — did not land"
-  elif [[ "$(cph_twins_bad "$PAR_SCR/cph.tf")" == 1 ]]; then ok "22a mutation: '|| true' on twin $twin is caught"; else no "22a mutation: '|| true' on twin $twin SURVIVED"; fi
-done
-for cph_attr in 'on_failure = continue' 'when = destroy' 'count = 0'; do
-  awk -v a="$cph_attr" '{ print } /^resource "terraform_data" "core_pattern_harden_web2" \{$/ { f=1 }
-    f && (a ~ /^count/ || /^  provisioner "remote-exec" \{$/) { print "    " a; f=0 }' "$SRV" > "$PAR_SCR/cph.tf"
-  if cmp -s "$SRV" "$PAR_SCR/cph.tf"; then no "22a mutation: '$cph_attr' — did not land"
-  elif [[ "$(cph_twins_bad "$PAR_SCR/cph.tf")" == 1 ]]; then ok "22a mutation: '$cph_attr' is caught"; else no "22a mutation: '$cph_attr' SURVIVED"; fi
-done
+if [[ "$(cph_twins_bad "$SRV")" == 0 ]]; then ok "22a: both running-host twins deliver core-pattern-harden.sh, run it bounded and unswallowed, and re-fire on its hash"; else no "22a: a core_pattern_harden twin differs from the wanted block"; fi
+mut_twin() { # <twin> <name> <sed-expr>
+  sed -E "/^resource \"terraform_data\" \"$1\" \{\$/,/^\}\$/ $3" "$SRV" > "$PAR_SCR/cph.tf"
+  if cmp -s "$SRV" "$PAR_SCR/cph.tf"; then no "22a mutation: $2 — did not land"
+  elif [[ "$(cph_twins_bad "$PAR_SCR/cph.tf")" == 1 ]]; then ok "22a mutation: $2 is caught"; else no "22a mutation: $2 SURVIVED"; fi
+}
+mut_twin core_pattern_harden "'|| true' on twin 1" 's/^(      "timeout .*\.sh)",$/\1 || true",/'
+mut_twin core_pattern_harden_web2 "'|| true' on twin 2" 's/^(      "timeout .*\.sh)",$/\1 || true",/'
+mut_twin core_pattern_harden_web2 "'on_failure = continue'" 's/^  provisioner "remote-exec" \{$/&\n    on_failure = continue/'
+mut_twin core_pattern_harden_web2 "'when = destroy'" 's/^  provisioner "remote-exec" \{$/&\n    when = destroy/'
+mut_twin core_pattern_harden_web2 "'count = 0'" 's/^  triggers_replace = \{$/  count = 0\n&/'
+mut_twin core_pattern_harden_web2 "another file delivered" 's#^(    source +=).*#\1 "${path.module}/disk-monitor.sh"#'
+mut_twin core_pattern_harden_web2 "the file provisioner removed" '{/^  provisioner "file" \{$/,/^  \}$/d}'
+mut_twin core_pattern_harden_web2 "an early exit 0" 's/^      "set -e",$/&\n      "[ -d \/run\/systemd\/system ] || exit 0",/'
+mut_twin core_pattern_harden_web2 "the trigger ignored" 's/^  triggers_replace = \{$/  lifecycle { ignore_changes = [triggers_replace] }\n&/'
+mut_twin core_pattern_harden_web2 "the trigger moved to input" 's/^  triggers_replace = \{$/  input = {/'
 
 # The bootstrap block is EXECUTED, not matched. core_pattern belongs to the whole kernel, so the run is refused
 # unless the script's override list is the one redirected here and systemctl is the stub.
@@ -821,7 +845,7 @@ cph_run() { # <bootstrap> <script> <live value>  -- prints "<events>|<message>|<
   # Bounded by the blank line that ends the block, so a mutant can never run the rest of the bootstrap.
   block="$(awk '/^# Stop the kernel handing crash dumps/ { f=1 } f && /^$/ { exit } f { print }' "$1")"
   [[ "$(grep -cF /usr/local/bin/core-pattern-harden.sh <<<"$block")" -eq 1 ]] || { echo refused-path; return; }
-  [[ "$(grep -cF 'CPH_LINE=$(timeout 30 /usr/local/bin/core-pattern-harden.sh)' <<<"$block")" -eq 1 ]] || { echo unbounded; return; }
+  [[ "$(grep -cF 'CPH_LINE=$(timeout -k 10 30 /usr/local/bin/core-pattern-harden.sh)' <<<"$block")" -eq 1 ]] || { echo unbounded; return; }
   { cat "$PAR_SCR/cph/prelude.sh"
     printf '%s\n' "${block//\/usr\/local\/bin\/core-pattern-harden.sh/bash $2}"
     printf 'echo NEXT\n'; } > "$PAR_SCR/cph/run.sh"
@@ -852,11 +876,11 @@ mut_cph "the call no longer guarded by if" 's/^if ! (CPH_LINE=.*); then$/\1; if 
 mut_cph "the arms inverted" 's/^if ! CPH_LINE=/if CPH_LINE=/'
 mut_cph "the event dropped" '/^_sentry_emit .*core_pattern_harden/d'
 mut_cph "the levels swapped" 's/CPH_LEVEL=warning/CPH_LEVEL=@/; s/CPH_LEVEL=info/CPH_LEVEL=warning/; s/CPH_LEVEL=@/CPH_LEVEL=info/'
-mut_cph "the time limit dropped" 's/timeout 30 (\/usr\/local\/bin\/core-pattern-harden)/\1/'
+mut_cph "the time limit dropped" 's/timeout -k 10 30 (\/usr\/local\/bin\/core-pattern-harden)/\1/'
 mut_cph "one message for both arms" 's/CPH_RESULT=failed/CPH_RESULT=ok/'
 
 # ── Anti-vacuity: an exact assertion count (deleting sections 14-22 leaves a lower one) ──
-EXPECTED_ASSERTIONS=274  # 258 + 16 (#13946 §22: 22a and its five mutations, 22b-22e, six bootstrap mutations); 258 = 256 + 2 (13d file-before-exec pin: file-blocks-moved-below-exec mutation on each installer); 256 = 251 + 5 (#12007 fix round: 13d order pin and own-key server_id pin, five mutations: unguarded first run, reload after enable, start before reload, two cross-wired server_id); 225 + 26 for #12007 (measured: the three host-kernel-marker files join the PROBE sections 7/8/9, plus the 13d enable/.dockerignore/installer pins and eight mutations); before that 199 + 26 for the #10078 env-file conditioning pins: §12b = 5 units x 5 arms (extract / set-identity / unprefixed / no-reset-lines / SKIP-VS-FAIL comment) + 1 mutation control
+EXPECTED_ASSERTIONS=279  # 258 + 21 (#13946 §22: 22a and its ten mutations, 22b-22e, six bootstrap mutations); 258 = 256 + 2 (13d file-before-exec pin: file-blocks-moved-below-exec mutation on each installer); 256 = 251 + 5 (#12007 fix round: 13d order pin and own-key server_id pin, five mutations: unguarded first run, reload after enable, start before reload, two cross-wired server_id); 225 + 26 for #12007 (measured: the three host-kernel-marker files join the PROBE sections 7/8/9, plus the 13d enable/.dockerignore/installer pins and eight mutations); before that 199 + 26 for the #10078 env-file conditioning pins: §12b = 5 units x 5 arms (extract / set-identity / unprefixed / no-reset-lines / SKIP-VS-FAIL comment) + 1 mutation control
 if [[ "$((pass + fail))" -ne "$EXPECTED_ASSERTIONS" ]]; then no "floor: ran $((pass + fail)) assertions, expected exactly $EXPECTED_ASSERTIONS (a section was deleted or added without moving the floor)"; fi
 
 echo "=== fresh-boot-parity: $pass passed, $fail failed ==="

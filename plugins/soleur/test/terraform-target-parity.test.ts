@@ -9340,8 +9340,8 @@ function scriptConst(scriptText: string, name: string): number {
  *
  * It used to be `const P95_PRE_GATE_S = 111` with nothing cross-checking it, and it failed OPEN: a
  * larger true value makes the guard more permissive. It also was not a p95 — it was the maximum of
- * six samples, mislabelled. Re-measured over the 42 most recent merge applies that reached the ARM
- * step (8–111 s; nearest-rank p95 at n = 42 is 81 s), and the ladder deliberately uses the MAX.
+ * six samples, mislabelled. The ladder deliberately uses the MAX, and the measurement log holds every
+ * reading and what each one leaves out.
  * The value is read from the measurement log's machine-readable pin, so the two cannot drift. The log is
  * append-only, so the LAST pin of a name counts.
  */
@@ -9503,7 +9503,7 @@ const VERIFY_TUNNEL_SCRIPT = resolve(INFRA_DIR, "scripts/verify-tunnel-ingress-o
  * - recursion (the probe calling itself), a loop with no loop keyword;
  * - a `max-time` line in the `--config -` stream, which overrides the command-line ceiling;
  * - anything the probe body calls by another name (a helper function or a command that waits).
- * The pre-D13 waits are inside the measured pre-gate maximum (the 111 s measurement), not this term.
+ * The pre-D13 waits are inside the measured pre-gate maximum (the last pin of measurements.md), not this term.
  */
 function d13PickupWaitS(scriptText: string): number {
   const code = scriptText.split("\n").filter((l) => !/^\s*#/.test(l)).join("\n");
@@ -9926,7 +9926,7 @@ describe("Guard 2 mutation battery (#7587)", () => {
     expect(ladderViolations(59 * 60, STEP_S, REAL_DEADLINES, { ...T, maxPreGateS: 111, d13S: 0 })).toEqual([]);
   });
 
-  test("D13 parse RED: a longer pickup wait or a fourth read in the SCRIPT reds the shipped job, and a missing term fails closed", () => {
+  test("D13 parse RED: a longer pickup wait in the SCRIPT reds the shipped job, a fourth read raises the term, and a missing term fails closed", () => {
     const longer = VERIFY_SRC.replace(/^(\s*)sleep 60$/m, "$1sleep 120");
     expect(longer).not.toBe(VERIFY_SRC);
     expect(d13PickupWaitS(longer)).toBe(T.d13S + 60);
@@ -10188,7 +10188,7 @@ describe("Guard 2 mutation battery (#7587)", () => {
   test("H6 RED: an unpinned pre-gate measurement fails closed rather than defaulting", () => {
     // The old `const P95_PRE_GATE_S = 111` failed OPEN: a larger true value made the guard more
     // permissive and nothing cross-checked it against the measurement log.
-    expect(pinnedFromMeasurements("MAX_PRE_GATE_S")).toBe(165);
+    expect(pinnedFromMeasurements("MAX_PRE_GATE_S")).toBe(180);
     expect(() => pinnedFromMeasurements("NO_SUCH_PIN")).toThrow(/no LADDER-PIN/);
   });
 });

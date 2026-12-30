@@ -620,14 +620,16 @@ alert propagates into whatever the operator does next.
 
 ## Addendum — 2026-12-30 (PR #14987): the pre-gate maximum, measured again
 
-The 111 s in §0.3 no longer holds. Over 23 recent merge applies the largest pre-gate time was **143 s** (run
-52424095099). Pre-gate time here is (ARM step start − job start) − bridge step − `Verify tunnel ingress origins` step,
-because the ladder prices those two steps on their own.
+The 111 s in §0.3 no longer holds. Over 25 recent merge applies the largest pre-gate time was **158 s** (run
+52424095099: 253 s from job start to ARM step start). Pre-gate time here is (ARM step start − job start) − bridge step −
+80 s. The 80 s are the fixed waits of `Verify tunnel ingress origins` (60 + 2 × 10), which the ladder prices as its D13
+term; subtract them only when that wait ran. The rest of that step (12 to 17 s in these runs) stays in the figure.
 
 PR #14987 adds two provisioners before the ARM step (`core_pattern_harden` and its web-2 twin). They overlap, and a web-2
-provisioner took 22 s in the same run. The pin is 143 + 22 = 165 s: a bound, not a forecast. Measure again when a run is
-above it.
+provisioner took 22 s in the same run. The pin is 158 + 22 = 180 s: a measured maximum with an allowance, not a worst
+case. Two things are outside it: that step's retries before its first 200 (up to 99 s), and a twin that hangs until its
+limit (up to 130 s). Measure again when a run is above the pin; the job's budget holds up to 205 s.
 
-<!-- LADDER-PIN: MAX_PRE_GATE_S=165 -->
+<!-- LADDER-PIN: MAX_PRE_GATE_S=180 -->
 
 The guard reads the last pin of a name, so §0.3 stays as written.

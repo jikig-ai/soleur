@@ -766,7 +766,7 @@ else
   mut_out=$(bash -c 'set -euo pipefail; source "$1"; web1_hostkey_derive_provisioner_census "$2"' _ \
     "$TMPD/mut_cnt.sh" "$INFRA_DIR" 2>&1) || mut_rc=$?
   if [[ "$mut_rc" -ne 0 && "$mut_out" == *"provisioner_census_count_mismatch"* ]]; then
-    pass "HKG-MUT2: cmp-verified mutant flipping expected web-1 count to 27 caught on live HCL census"
+    pass "HKG-MUT2: cmp-verified mutant flipping expected web-1 count to 28 caught on live HCL census"
   else
     fail "HKG-MUT2: count mutant was not caught (rc=$mut_rc out='$mut_out')"
   fi

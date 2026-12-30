@@ -137,17 +137,17 @@ Tests redirect every fixed path through variables whose defaults are the real pa
 
 ### Phase 2: delivery (P1, P3)
 
-- **Running hosts:** `terraform_data.core_pattern_harden` (web-1) and `terraform_data.core_pattern_harden_web2`, shaped like `nonlocal_bind_sysctl` and its twin. The trigger is the script's hash plus the server id. The remote commands only set owner and mode and run the script. The web-2 twin has `%RAND%` in `script_path`, a 10 minute timeout, web-2's pinned host key and no credential.
+- **Running hosts:** `terraform_data.core_pattern_harden` (web-1) and `terraform_data.core_pattern_harden_web2`, shaped like `nonlocal_bind_sysctl` and its twin. The trigger is the script's hash plus the server id. The remote commands only set owner and mode and run the script under `timeout -k 10 120` (CTO R17). The web-2 twin has `%RAND%` in `script_path`, a 10 minute timeout, web-2's pinned host key and no credential.
 - **Both addresses** join the SSH stage's target list in `apply-web-platform-infra.yml`.
 - **Fresh hosts:** add the script to `host_script_files`, the Dockerfile copy list and `.dockerignore`, and to the 0755 install loop in `soleur-host-bootstrap.sh`. No `cloud-init.yml` bytes change.
-- **Fresh-host call:** right after the bwrap sysctl install, inside `if ! ...; then`, so a failure cannot stop the boot. Keep only the script's last line and only the characters `a-zA-Z0-9_= `, because any other output would break the JSON and the event would vanish silently. Send `no_output` if there is none. Success sends `core_pattern_harden ok` at level `info`; failure sends `core_pattern_harden failed` at `warning`. The two messages differ so Sentry does not group them. Both carry the tags `stage=core_pattern_harden`, the line and `host_id`.
+- **Fresh-host call:** right after the bwrap sysctl install, inside `if ! ...; then`, so a failure cannot stop the boot. Keep only the script's last line and only the characters `a-zA-Z0-9_= `, because any other output would break the JSON and the event would vanish silently. Send `no_output` if there is none. Success sends `core_pattern_harden ok` at level `info`; failure sends `core_pattern_harden failed` at `warning`. The two messages differ so Sentry does not group them. Both carry the tags `stage=core_pattern_harden`, `action` (`ok` or `failed`), `detail` (the line), `host_name` and `host_id`. The call runs under `timeout -k 10 30` (CTO R23).
 - Update the running-web-2 delivery census comment and the parity floors and lists.
 - Update the exact census in `tests/scripts/lib/web1-hostkey-gate.sh`, which pins 28 web-1 and 10 web-2 SSH resources. It becomes 29 and 11, in its test fixtures and labels too. Without this CI goes red and the live host-key capture stops.
 - Do **not** add the pair to the plan listing in `cloudflare-account-migration.md`. That list says which resources a later dispatch must find pending, and these two will already be applied.
 
 ### Phase 3: the deploy log (P1 read-back, P4)
 
-- **`core_dump_posture_probe`:** a leading `@` now also gives `core_pattern_piped=true`. A comment says the field covers sockets.
+- **`core_dump_posture_probe`:** a leading `@` now also gives `core_pattern_piped=true`. `status=ok` needs both limits at 0 and exactly `/nonexistent/core` (CTO R14).
 - **New `container_memory_probe`** in `ci-deploy.sh`. One reading of the outgoing production container, straight after the canary is removed and before `prepare_worktrees_gen_dir prod`:
 
 ```text
@@ -214,11 +214,12 @@ Green CI, review, then stop. The pull request body carries both environment read
 1. Wait for both apply runs. Success means the **step** `Terraform apply (SSH-provisioned resources, over the bridge)` concluded `success`, not only the run: without the SSH token that step is skipped and the run is still green.
 
 ```bash
+# apply-web-platform-infra.yml; for apply-deploy-pipeline-fix.yml the step is named "Terraform apply"
 gh run view <run id> --json jobs --jq '.jobs[].steps[]|select(.name=="Terraform apply (SSH-provisioned resources, over the bridge)")|.conclusion'
 gh run view <run id> --log | grep 'core_pattern_harden status='   # two rows, one per host; fewer means not measured
 ```
 
-   Also record P for that run on #13946: (ARM step start - job start) - bridge step - "Verify tunnel ingress origins" step. Pin it again if P is above 165 s; the job's time budget holds up to 205 s (CTO R19).
+   Also record P for that run on #13946: (ARM step start - job start) - bridge step - 80 s of fixed waits in "Verify tunnel ingress origins" (only if that wait ran). Pin it again if P is above 180 s; the job's time budget holds up to 205 s (CTO R19).
 2. Take the first release deploy that **starts after both applies finished**. The merge's own deploy may run first and still print the old value. If none follows, wait for the next release; do not start one for this.
 3. Read both lines, one row per host, dated after step 2's deploy started:
 
@@ -233,7 +234,7 @@ done
 ```
 
    Any `QUERY FAILED` or `MISSING` line means the check has not passed. The core-dump line must read `status=ok` with `core_pattern_piped=false` on both hosts. The memory line must appear on both. A field reading `unknown` fails AC15; a `warn` from a breached bound is a finding to report, not a failure.
-4. Comment on #13946: the read-back; each host's `crash_files` and `crash_kib` from the apply log; the baseline memory numbers; R16(b) still open; and the rule that from the moment the flag first reads 1, a host without a current `core_dump_posture_probe status=ok` must not run brokered sessions; the query of step 3, because the plan gets archived; and that an alert on the fresh-host event must match `stage` and `action=failed` together. Tick its "Later PR" and "PR 3" lines. If a crash count is not 0, or reads `unknown`, tell the owner what was found. Nothing deletes those dumps for certain (CTO R22), and deleting them is a separate act that needs its own go.
+4. Comment on #13946: the read-back; each host's `crash_files` and `crash_kib` from the apply log; the baseline memory numbers; R16(b) still open; and the rule that from the moment the flag first reads 1, a host without a current `core_dump_posture_probe status=ok` must not run brokered sessions; the query of step 3, because the plan gets archived; and that an alert on the fresh-host event must match `stage` and `action=failed` together. Tick its "Later PR" and "PR 3" lines. Tell the owner the crash count of each host in every case, 0 and `unknown` included. Nothing deletes those dumps for certain (CTO R22), and deleting them is a separate act that needs its own go.
 5. Send the four legal files named in Phase 5 to the CLO agent, and mark the ADR-325 amendment as in force.
 
 No follow-through is enrolled: the sweeper closes its issue on success, and #13946 must stay open.
@@ -247,7 +248,7 @@ No follow-through is enrolled: the sweeper closes its issue on success, and #139
 | The script failed on one host | The other host keeps its new setting. Read `reason=` in the log, record on #13946 which host passed, and fix it in one pull request. Every infra run stays red until then |
 | The setting must be undone | See Rollback |
 
-**Rollback.** Do not revert first: a revert leaves the drop-in and the mask on the hosts and removes the resources that could undo them. Ship a forward change to the script instead: remove the drop-in, run `systemd-sysctl --prefix=kernel.core_pattern`, write a named default if the value is still `/nonexistent/core`, unmask apport, start it where it is installed, and read the value back. It is undone when the value is that default or the pipe apport sets. Cases C15 to C18 pin the current behaviour and change in the same pull request, and `core_dump_posture_probe status=warn` is then expected. The changed script hash makes both twins run it. Remove the resources in a later pull request, after both hosts read back. The probe changes can be reverted normally. The undo reopens Gate B-3, so the broker must be off first.
+**Rollback.** Do not revert first: a revert leaves the drop-in and the mask on the hosts and removes the resources that could undo them. Ship a forward change to the script instead: remove the drop-in, run `/usr/lib/systemd/systemd-sysctl --prefix=kernel.core_pattern`, write a named default if the value is still `/nonexistent/core`, unmask apport, start it where it is installed, and read the value back. It is undone when the value is that default or the pipe apport sets. Cases C15 to C18 and section 22 of `fresh-boot-parity.test.sh` pin the current behaviour and change in the same pull request, and `core_dump_posture_probe status=warn` is then expected. The changed script hash makes both twins run it. Remove the resources in a later pull request, after both hosts read back. The probe changes can be reverted normally. The undo reopens Gate B-3, so the broker must be off first.
 
 ## Files to Create
 
@@ -265,7 +266,7 @@ Host and deploy:
 - `.github/workflows/apply-web-platform-infra.yml`
 - `.github/workflows/web1-hostkey-capture.yml` (the count in one step name and a comment)
 
-Tests (`terraform-target-parity.test.ts` needs no edit: its floor is a minimum and its coverage check finds the pair by itself):
+Tests (`terraform-target-parity.test.ts` finds the pair by itself; it changed only for the time budget and the SSH floor, CTO R19):
 
 - `apps/web-platform/infra/ci-deploy-broker-probes.test.sh`
 - `apps/web-platform/infra/fresh-boot-parity.test.sh`
@@ -318,7 +319,7 @@ Running hosts: the SSH stage of the push apply. No replace, no restart, no downt
 | `apply-deploy-pipeline-fix.yml` | push, `ci-deploy.sh` and `server.tf` among its paths | Delivers the new `ci-deploy.sh`. Its header says the merge is the human authorization |
 | `web-platform-release.yml` | push, `apps/web-platform/**`, then `workflow_run` after CI | Builds and deploys the app to both hosts |
 
-The plugin test edits also match `version-bump-and-release.yml` (a plugin release) and `codex-marketplace.yml`, and the infra edits match `infra-validation.yml`. None of those three touches the web hosts.
+The plugin test and skill edits also match `version-bump-and-release.yml` (a plugin release) and `codex-marketplace.yml`, and the infra edits match `infra-validation.yml`. None of those three touches the web hosts.
 
 The two apply workflows share one concurrency group with five other workflows, and GitHub keeps only one waiting run per group. The release does not wait for them.
 
@@ -349,14 +350,14 @@ error_reporting:
 
 failure_modes:
   - mode: "a running host keeps or regains a pipe or socket pattern"
-    detection: "core_dump_posture_probe status=warn core_pattern_piped=true from that host's own deploy"
+    detection: "core_dump_posture_probe status=warn from that host's own deploy; core_pattern_piped=true is a pipe or socket, and false with both limits 0 is a plain path that is not ours"
     alert_route: "none automatic; the read-back after the merge and the check before the flag first reads 1"
   - mode: "the script fails on a running host"
     detection: "non-zero exit in the SSH stage; reason names the failing step"
     alert_route: "failed workflow run on main"
   - mode: "the script fails on a fresh host"
-    detection: "Sentry warning emitted from the host during bootstrap, with the reason word"
-    alert_route: "Sentry issue core_pattern_harden failed, no paging rule; read before the flag first reads 1 with: doppler run -p soleur -c prd -- scripts/sentry-issue.sh --host-events <host_name> --stage core_pattern_harden --stats-period 90d (no row = not measured)"
+    detection: "Sentry warning emitted from the host during bootstrap, with the reason word; a run cut by the time limit (exit 124 or 137) gives reason=unexpected or no_output"
+    alert_route: "Sentry issue core_pattern_harden failed, no paging rule; read before the flag first reads 1 with: doppler run -p soleur -c prd -- scripts/sentry-issue.sh --host-events <host_name> --stage core_pattern_harden --start <server created, UTC> --end <now> (no row newer than the server = not measured)"
   - mode: "the memory reading is missing or partial"
     detection: "status=warn, and read= separates a missing container, a docker error, a dead exec and one absent file from a real breach (read=ok)"
     alert_route: "none automatic; read after each deploy that matters"
@@ -485,7 +486,7 @@ The `systemd-sysctl` stub accepts only `--prefix=kernel.core_pattern` and applie
 
 **Property.** Only a real top-level attribute counts as a route or an unrouted entry.
 
-**Assembly.** `attributeValue` is the one reader of both attributes, fed by the shared `stripHclComments`.
+**Assembly.** `attributeValue` reads both attributes, fed by the shared `stripHclComments`.
 
 **Threat model.** Accidental drift. Heredoc bodies are accepted: neither file uses them for these attributes.
 
@@ -504,7 +505,7 @@ The route decoy and the unrouted-map decoy use two different undeclared labels, 
 
 **If this lands broken, the user experiences:** nothing in the likely cases. The worst case leaves the old version serving: a probe that escapes its containment and skips the swap. Later fixes then wait until it is repaired.
 
-**If this leaks, the user's data is exposed via:** a crash dump of a process that held a live credential or conversation text, written to the host's disk by the dump program. This change stops new dumps. The script deletes nothing. Existing dumps stay on disk. Upstream apport removes files in `/var/crash` after about 7 days and in its coredump folder after 3; that was not verified on our hosts, so do not rely on it. The count is a snapshot at apply time. The new lines carry only fixed words and numbers.
+**If this leaks, the user's data is exposed via:** a crash dump of a process that held a live credential or conversation text, written to the host's disk by the dump program. This change stops new dumps on the web hosts only; the other hosts are tracked in #15007. The script deletes nothing. Existing dumps stay on disk. Upstream apport removes files in `/var/crash` after about 7 days and in its coredump folder after 3; that was not verified on our hosts, so do not rely on it. The count is a snapshot at apply time. The new lines carry only fixed words and numbers.
 
 **Brand-survival threshold:** single-user incident
 
@@ -515,7 +516,7 @@ Other ways this can go wrong, none of which users should notice:
 - One host gets the setting and the other does not. The failed one keeps piping dumps, and every infra run stays red until it is fixed.
 - A fresh host fails the script and boots anyway. It keeps piping dumps and sends one Sentry warning.
 - A web host created between the merge and the new image refuses to start the app, because its scripts do not match the image yet. This was so for every new baked script before. Do not create or replace a web host in that window.
-- The memory probe stalls the swap. Its two docker calls end after 8 seconds each, and the old version serves meanwhile.
+- The memory probe stalls the swap. Its two docker calls are told to stop after 8 seconds each, and the old version serves meanwhile.
 - A pattern that drifts between deploys goes unseen until the next one.
 
 ## Operator Holds
@@ -524,7 +525,7 @@ Other ways this can go wrong, none of which users should notice:
 
 **What to tell the owner:**
 
-> Merging changes both live servers within minutes, without another question. They stop saving new crash dumps, which can contain credentials or conversation text. Dumps already on the servers are not deleted; I will tell you how many there are. The merge also releases the app as usual. Users should notice nothing, and the broker stays off. The cost is less evidence after a crash. Reverting the merge does not undo the server setting; that needs a small follow-up change. If the run that changes the servers is cut short, I will come back for a second go. If you say no, nothing changes and dumps continue as today.
+> Merging changes both live web servers within minutes, without another question. They stop saving new crash dumps, which can contain credentials or conversation text. Dumps already on the servers are not deleted; I will tell you how many there are, or that I could not count them. Our other servers are not covered yet; that is tracked in #15007. The merge also releases the app and a new plugin version as usual. Users should notice nothing, and the broker stays off. The cost is less evidence after a crash. Reverting the merge does not undo the server setting; that needs a small follow-up change. If the run that changes the servers fails or is cut short, one or both may be unchanged; I will tell you and come back for a second go. If you say no, nothing changes and dumps continue as today.
 
 **The exact action to ask for:**
 
@@ -584,7 +585,7 @@ The go covers what the merge starts by itself: both applies, the app release and
 - [ ] **AC1** `core-pattern-harden.sh` passes its cases, each comparing the whole line: apport present; apport absent; a later pipe drop-in (exit 1); an existing `/nonexistent` (exit 1, nothing written); a death between steps (one `reason=unexpected` line); two dump files in different folders with a size; all folders absent; and an unreadable one. No output holds a raw pattern or a file name.
 - [ ] **AC2** `terraform_data.core_pattern_harden` and `core_pattern_harden_web2` exist, trigger on the script's hash and the server id, and are both in the SSH stage's target list. `terraform validate` passes.
 - [ ] **AC3** The baked set is 77 files, the fresh-host call cannot stop the boot, and it emits on success and on failure. `git diff --quiet origin/main...HEAD -- apps/web-platform/infra/cloud-init.yml` exits 0.
-- [ ] **AC4** `core_dump_posture_probe` prints `core_pattern_piped=true` for patterns starting with `|`, `@` and `@@`, and `false` for `/nonexistent/core`.
+- [ ] **AC4** `core_dump_posture_probe` prints `core_pattern_piped=true` for patterns starting with `|`, `@` and `@@`, and `false` for `/nonexistent/core`; `status=ok` only for exactly that value with both limits at 0.
 - [ ] **AC5** `container_memory_probe` prints the ruled line. Four table-driven cases compare whole lines, with a docker stub that runs the received `grep` on a fixture folder: (A) all good, at both bounds, with decoys beside `oom_kill` and `inactive_file`; (B) one change each from A, being one byte over, one kB under, 2 OOM kills and 1 restart; (C) one source lost each, covering every `read` word and showing that one absent file blanks only its own field; (D) trace text, a 19-digit value, odd `StartedAt` values and a failing `logger`. Guard 2 row 7 passes.
 - [ ] **AC6** Every RED row of Guards 1 to 4 was run once by hand and seen red, or is a mutation case in its suite.
 - [ ] **AC7** `git grep fr_s2_probe` finds nothing outside `knowledge-base/project`, and `session-state.md` and the pull request body hold both environment reads from the day of the commit.

@@ -14,7 +14,7 @@
 #   - C7: core_dump_posture_probe warn posture (1048576 unlimited + piped core_pattern -> status=warn, raw text redacted)
 #   - C8: core_dump_posture_probe zero limits + piped core_pattern -> status=warn (second-member discrimination)
 #   - C9: core_dump_posture_probe docker exec timeout/missing file -> unknown + ADR-323 metachar/64-hex sanitization
-#   - C10: Static call-site invariants in web-platform) arm + redefinition/second-call/unbounded-exec/|| true mutations
+#   - C10: Static call-site invariants in web-platform) arm + redefinition/second-call/unbounded docker/wrapped call/|| true mutations
 #   - C11: core_dump_posture_probe isolated soft-only 0 + hard unlimited -> status=warn (kills dropping hard==0)
 #   - C12: core_dump_posture_probe isolated hard-only 0 + soft 1024 -> status=warn (kills dropping soft==0)
 #   - C13: core_dump_posture_probe fail-open when logger exits non-zero under set -euo pipefail
@@ -23,7 +23,7 @@
 #   - C16: core-pattern-harden.sh failure rows, whole line, one per reason word
 #   - C17: core-pattern-harden.sh default paths are the literal real ones
 #   - C18: core-pattern-harden.sh mutants, each RED on a named row
-#   - C19: core_dump_posture_probe reports `@` and `@@` (socket) handlers as piped
+#   - C19: core_dump_posture_probe is ok only for our exact pattern; `|`, `@` and `@@` read as piped
 #   - C20 to C23: container_memory_probe tables, whole line (both bounds / one breach each / one source lost each / odd text)
 #   - C24: container_memory_probe containment under set -euo pipefail, with `|| true` alone as the failing control
 #   - C25: container_memory_probe call site, bounded docker calls, 8 mutants
@@ -244,7 +244,7 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# Case 6: core_dump_posture_probe — clean posture (0 0 + core_pattern=core) + strict docker argv
+# Case 6: core_dump_posture_probe — clean posture (0 0 + our pattern) + strict docker argv
 # ---------------------------------------------------------------------------
 CASES=$((CASES + 1))
 D6="$(make_stub_env c6)"
@@ -385,8 +385,8 @@ check_call_sites() { # <script_path>
   core_docker_exec_total="$(grep -cE 'docker[[:space:]]+exec[[:space:]]' <<<"$core_live" || true)"
   core_docker_exec_bounded="$(grep -cE 'timeout ([1-9]|1[0-5]) docker exec ' <<<"$core_live" || true)"
   [[ "$core_docker_exec_total" -ge 1 && "$core_docker_exec_total" -eq "$core_docker_exec_bounded" ]] || return 1
-  # Any other docker verb is unbounded by definition, so every docker command must be a counted exec.
-  [[ "$(grep -oE '(^|[^[:alnum:]_./-])docker[[:space:]]+[a-z]' <<<"$core_live" | wc -l)" -eq "$core_docker_exec_bounded" ]] || return 1
+  # Every docker command must be a counted exec: another verb, a global flag or a full path is refused.
+  [[ "$(grep -oE '(^|[^[:alnum:]_.-])docker[[:space:]]+[-a-z]' <<<"$core_live" | wc -l)" -eq "$core_docker_exec_bounded" ]] || return 1
   # Its live neighbours are the two PQC probes at the same indent, so no `if` can wrap the call alone.
   [[ "$(grep -vE '^[0-9]+:[[:space:]]*(#|$)' <<<"$arm" | cut -d: -f2- | grep -xF -B1 -A1 '        core_dump_posture_probe || true')" \
     == $'        pqc_runtime_probe || true\n        core_dump_posture_probe || true\n        pqc_inngest_kex_probe || true' ]] || return 1
@@ -426,7 +426,7 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# Case 11: core_dump_posture_probe — isolated soft=0, hard=unlimited + core -> status=warn
+# Case 11: core_dump_posture_probe — isolated soft=0, hard=unlimited + our pattern -> status=warn
 # ---------------------------------------------------------------------------
 CASES=$((CASES + 1))
 D11="$(make_stub_env c11)"
@@ -450,7 +450,7 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# Case 12: core_dump_posture_probe — isolated soft=1024, hard=0 + core -> status=warn
+# Case 12: core_dump_posture_probe — isolated soft=1024, hard=0 + our pattern -> status=warn
 # ---------------------------------------------------------------------------
 CASES=$((CASES + 1))
 D12="$(make_stub_env c12)"
@@ -591,6 +591,8 @@ harden_row() { # <script> <row>
   local script="$1" row="$2" d rel rc=0 out calls want_rc=0 want_line want_calls dropin_want=yes
   local -a env_pairs=()
   HARDEN_N=$((HARDEN_N + 1))
+  # A caller inside $(...) loses the counter, so its folder could meet a used one: take the next free number.
+  while [[ -e "$WORK/harden-$HARDEN_N-$row" ]]; do HARDEN_N=$((HARDEN_N + 1)); done
   d="$(make_harden_env "harden-$HARDEN_N-$row")" || return 1
   rel="${d#"$WORK/"}"
   local all="$SHOW_CALL"$'\n'"$STOP_CALL"$'\n'"$MASK_CALL"$'\n'"$APPLY_CALL"
@@ -741,10 +743,11 @@ fi
 # failure, and so is a mutant that stays green on the row named for it.
 CASES=$((CASES + 1))
 D18="$(make_stub_env c18)"
-c18_bad=""
+c18_bad="" c18_n=1 # apply_first below
 [[ -s "$HARDEN_SCRIPT" ]] || c18_bad+="script-missing "
 harden_mutant() { # <name> <row> <sed expression...>
   local name="$1" row="$2"; shift 2
+  c18_n=$((c18_n + 1))
   sed -E "$@" "$HARDEN_SCRIPT" > "$D18/$name.sh" 2>/dev/null
   if cmp -s "$HARDEN_SCRIPT" "$D18/$name.sh"; then c18_bad+="$name:no-op "; return; fi
   bash -n "$D18/$name.sh" 2>/dev/null || { c18_bad+="$name:syntax "; return; }
@@ -777,6 +780,7 @@ if cmp -s "$HARDEN_SCRIPT" "$D18/apply_first.sh" || ! bash -n "$D18/apply_first.
 elif harden_row "$D18/apply_first.sh" present 2>/dev/null; then
   c18_bad+="apply_first:survived "
 fi
+[[ "$c18_n" -eq 12 ]] || c18_bad+="ran $c18_n of 12 mutants "
 if [[ -z "$c18_bad" ]]; then
   pass "C18: all 12 core-pattern-harden.sh mutants are RED on their named row"
 else
@@ -794,8 +798,9 @@ cat > "$D19/bin/docker" <<'EOF'
 printf 'Max core file size        0                    0                    bytes\n'
 EOF
 chmod 755 "$D19/bin/docker"
-c19_bad=""
+c19_bad="" c19_n=0
 while IFS=' ' read -r c19_want_status c19_want_piped c19_pattern; do
+  c19_n=$((c19_n + 1))
   printf '%s\n' "$c19_pattern" > "$D19/core_pattern"
   c19_out="$(run_probe_harness "$D19" 'core_dump_posture_probe' CORE_PATTERN_PATH="$D19/core_pattern" STUB_LOG="$D19/j.log" 2>&1)" || c19_bad+="rc "
   [[ "$c19_out" == "core_dump_posture_probe status=$c19_want_status core_limit_soft=0 core_limit_hard=0 core_pattern_piped=$c19_want_piped" ]] \
@@ -811,6 +816,7 @@ EOF
 printf '%s\n' "$OUR_PATTERN" > "$D19/core_pattern"
 c19_out="$(run_probe_harness "$D19" 'core_dump_posture_probe' CORE_PATTERN_PATH="$D19/core_pattern" STUB_LOG="$D19/j.log" 2>&1)" || c19_bad+="rc "
 [[ "$c19_out" == "core_dump_posture_probe status=ok core_limit_soft=0 core_limit_hard=0 core_pattern_piped=false" ]] || c19_bad+="[ours -> $c19_out] "
+[[ "$c19_n" -eq 6 ]] || c19_bad+="ran $c19_n of 6 rows "
 if [[ -z "$c19_bad" ]]; then
   pass "C19: core_dump_posture_probe is ok only for the exact pattern core-pattern-harden.sh sets, and reports a pipe or socket as piped"
 else
@@ -1009,15 +1015,16 @@ check_memory_call_site() { # <script>
   [[ "$(sed -n "$((at - 1))p" <<<"$live")" == '      { docker rm soleur-web-platform-canary 2>/dev/null || true; }' ]] || return 1
   [[ "$(sed -n "$((at + 1))p" <<<"$live")" == '      if ! prepare_worktrees_gen_dir prod "$PROD_WORKTREE_GEN"; then' ]] || return 1
   body="$(extract_fn "$script" container_memory_probe | grep -vE '^[[:space:]]*#')" || return 1
-  total="$(grep -oE '(^|[^[:alnum:]_./-])docker[[:space:]]+[a-z]' <<<"$body" | wc -l)"
+  total="$(grep -oE '(^|[^[:alnum:]_.-])docker[[:space:]]+[-a-z]' <<<"$body" | wc -l)"
   bounded="$(grep -oE 'timeout 8 docker (exec|inspect) ' <<<"$body" | wc -l)"
   [[ "$total" -eq 2 && "$bounded" -eq 2 ]]
 }
 CASES=$((CASES + 1))
 D25="$(make_stub_env c25)"
-c25_bad=""
+c25_bad="" c25_n=0
 check_memory_call_site "$DEPLOY_SCRIPT" || c25_bad+="real-red "
-mem_mutant() { # <name>  -- the mutant is on stdin
+mem_mutant() { # <name>  -- the mutant is on stdin; never call it at the end of a pipe, whose subshell would lose c25_bad
+  c25_n=$((c25_n + 1))
   cat > "$D25/$1.sh"
   if cmp -s "$DEPLOY_SCRIPT" "$D25/$1.sh"; then c25_bad+="$1:no-op "
   elif check_memory_call_site "$D25/$1.sh" 2>/dev/null; then c25_bad+="$1:survived "; fi
@@ -1026,18 +1033,19 @@ C25_AT="$(grep -nxF '      ( container_memory_probe ) || true' "$DEPLOY_SCRIPT" 
 C25_RM="$(awk -v at="${C25_AT:-0}" 'NR < at && /docker rm soleur-web-platform-canary/ { n=NR } END { print n+0 }' "$DEPLOY_SCRIPT")"
 C25_IF="$(awk -v at="${C25_AT:-0}" 'NR > at && /if ! prepare_worktrees_gen_dir prod/ { print NR; exit }' "$DEPLOY_SCRIPT")"
 if [[ -n "$C25_AT" && "$C25_RM" -gt 0 && -n "$C25_IF" ]]; then
-  sed 's/^      ( container_memory_probe ) || true$/      ( container_memory_probe )/' "$DEPLOY_SCRIPT" | mem_mutant no_or_true
-  sed 's/^      ( container_memory_probe ) || true$/      container_memory_probe || true/' "$DEPLOY_SCRIPT" | mem_mutant no_subshell
-  awk -v at="$C25_AT" -v rm="$C25_RM" 'NR == rm { print "      ( container_memory_probe ) || true" } NR != at { print }' "$DEPLOY_SCRIPT" | mem_mutant one_up
-  awk -v at="$C25_AT" -v ifl="$C25_IF" 'NR != at { print } NR == ifl { print "      ( container_memory_probe ) || true" }' "$DEPLOY_SCRIPT" | mem_mutant one_down
-  sed "${C25_AT}p" "$DEPLOY_SCRIPT" | mem_mutant second_call
-  { cat "$DEPLOY_SCRIPT"; printf '\ncontainer_memory_probe() {\n  return 0\n}\n'; } | mem_mutant redefined
+  mem_mutant no_or_true < <(sed 's/^      ( container_memory_probe ) || true$/      ( container_memory_probe )/' "$DEPLOY_SCRIPT")
+  mem_mutant no_subshell < <(sed 's/^      ( container_memory_probe ) || true$/      container_memory_probe || true/' "$DEPLOY_SCRIPT")
+  mem_mutant one_up < <(awk -v at="$C25_AT" -v rm="$C25_RM" 'NR == rm { print "      ( container_memory_probe ) || true" } NR != at { print }' "$DEPLOY_SCRIPT")
+  mem_mutant one_down < <(awk -v at="$C25_AT" -v ifl="$C25_IF" 'NR != at { print } NR == ifl { print "      ( container_memory_probe ) || true" }' "$DEPLOY_SCRIPT")
+  mem_mutant second_call < <(sed "${C25_AT}p" "$DEPLOY_SCRIPT")
+  mem_mutant redefined < <({ cat "$DEPLOY_SCRIPT"; printf '\ncontainer_memory_probe() {\n  return 0\n}\n'; })
   for verb in inspect exec; do
-    awk -v verb="$verb" '/^container_memory_probe\(\)/ { f=1 } f && index($0, "timeout 8 docker " verb " ") { sub("timeout 8 docker " verb, "docker " verb) } f && /^}$/ { f=0 } { print }' "$DEPLOY_SCRIPT" | mem_mutant "unbounded_$verb"
+    mem_mutant "unbounded_$verb" < <(awk -v verb="$verb" '/^container_memory_probe\(\)/ { f=1 } f && index($0, "timeout 8 docker " verb " ") { sub("timeout 8 docker " verb, "docker " verb) } f && /^}$/ { f=0 } { print }' "$DEPLOY_SCRIPT")
   done
 else
   c25_bad+="anchors-missing "
 fi
+[[ "$c25_n" -eq 8 ]] || c25_bad+="ran $c25_n of 8 mutants "
 if [[ -z "$c25_bad" ]]; then
   pass "C25: container_memory_probe is called once, contained, between canary removal and prod preparation, with both docker calls bounded (8 mutants RED)"
 else

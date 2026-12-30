@@ -21,9 +21,9 @@
  * Strip `#`, `//`, and `/* *\/` HCL comments while respecting double-quoted
  * strings (backslash escapes included); newlines are preserved so line
  * structure survives. A newline ends a string: an unbalanced quote (heredoc
- * prose) must not hide the comments below it. The limit: after a multi-line
- * `${...}`, a `#` or `//` before the closing quote is read as a comment. No
- * tracked .tf file has that shape.
+ * prose) must not hide the comments below it. The limit: on the line that
+ * closes a multi-line `${...}`, a `#` or `//` before the closing quote is cut as
+ * a comment, and a comment after it is kept. No tracked .tf file has that shape.
  *
  * Lifted from seo-config-rules.test.ts (#8364 review): the pin suites'
  * assertions are all regexes over extracted text, so a commented-out

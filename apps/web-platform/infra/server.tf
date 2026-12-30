@@ -3345,7 +3345,7 @@ resource "terraform_data" "core_pattern_harden" {
       "set -e",
       "chown root:root /usr/local/bin/core-pattern-harden.sh",
       "chmod 0755 /usr/local/bin/core-pattern-harden.sh",
-      "timeout 120 /usr/local/bin/core-pattern-harden.sh",
+      "timeout -k 10 120 /usr/local/bin/core-pattern-harden.sh",
     ]
   }
 }
@@ -3384,7 +3384,7 @@ resource "terraform_data" "core_pattern_harden_web2" {
       "set -e",
       "chown root:root /usr/local/bin/core-pattern-harden.sh",
       "chmod 0755 /usr/local/bin/core-pattern-harden.sh",
-      "timeout 120 /usr/local/bin/core-pattern-harden.sh",
+      "timeout -k 10 120 /usr/local/bin/core-pattern-harden.sh",
     ]
   }
 }
@@ -3551,8 +3551,8 @@ resource "terraform_data" "egress_gateway_web2" {
     # #8706 rule: %RAND% in script_path — a collision with an earlier provisioner run's
     # copied script body would replay STALE commands under a fresh hash.
     script_path = "/root/tf-egress-gateway-web2-%RAND%.sh"
-    # web-2's SSH route is slow (~70s per dial — 4 file uploads alone burn ~4m40s
-    # before remote-exec + docker pull start; the 2026-10-11 apply died at 5m03s).
+    # web-2's SSH route was slow on 2026-10-11 (~70s per dial): the 4 file uploads alone took
+    # ~4m40s before remote-exec + docker pull started, and that apply died at 5m03s.
     timeout = "15m"
   }
 
