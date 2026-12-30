@@ -2,7 +2,7 @@
 
 - **Branch:** `feat-one-shot-9864-s9-warm-pool-luks-attach`
 - **Issue:** `#9864` (Epic `#9842`, Tracking ADR `#9854` OPEN, `ADR-355` `status: proposed`)
-- **Plan:** [2026-12-30-feat-s9-warm-pool-luks-workspace-attach-plan.md](../../plans/2026-12-30-feat-s9-warm-pool-luks-workspace-attach-plan.md)
+- **Plan:** [2026-12-30-feat-s9-warm-pool-luks-workspace-attach-plan.md](../../../plans/2026-12-30-feat-s9-warm-pool-luks-workspace-attach-plan.md)
 - **Decision Challenges:** [decision-challenges.md](./decision-challenges.md)
 - **Spend Cap:** `$0.00` (local dm-crypt `ext4` `/data` + cached pinned `runsc` `release-20261226.0` + existing CI runners)
 
