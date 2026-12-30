@@ -853,7 +853,7 @@ export async function runPromptAddendumMatrixBattery(workDir: string, chain: San
 
   // Every agent text is taken from its exported source: the wording changes without this file.
   const pendingGuidanceNeedle = vendAgentText("no-approval", { kind: "git-push" }).slice(0, 80);
-  const graphqlText = vendAgentText("graphql-refused", { kind: "rest" });
+  const graphqlText = vendAgentText("graphql-refused", { kind: "rest", subreason: "graphql-write" });
   const outsideWriteText = vendAgentText("not-allowlisted", { kind: "rest", subreason: "outside-allowlist", read: false });
 
   let approvalsDuringReads = 0;
@@ -957,7 +957,7 @@ export async function runPromptAddendumMatrixBattery(workDir: string, chain: San
       input: {
         command: [
           "set +e",
-          `out=$(gh pr list -R o/r 2>&1); rc=$?`,
+          `out=$(gh pr create -R o/r --title probe --body probe --head feature --base main 2>&1); rc=$?`,
           `printf 'RC=%s\\n%s\\n' "$rc" "$out" | tee "${gqlOutFile}"`,
           "exit 0",
         ].join("; "),
@@ -1097,7 +1097,8 @@ export async function runPromptAddendumMatrixBattery(workDir: string, chain: San
       gqlRc !== null &&
       gqlRc !== 0 &&
       hasGraphqlGuidance &&
-      graphqlUpstream === 0 &&
+      // gh reads the repository and the open pull requests of the branch first; the change itself never leaves.
+      graphqlUpstream === 2 &&
       otherRepoReadRc === 0 &&
       otherRepoReadUpstream === 1 &&
       otherRepoReadCarrying === 0 &&

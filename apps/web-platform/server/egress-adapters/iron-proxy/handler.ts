@@ -7,7 +7,9 @@
  *   and this arm is the only place that does it. The request loses the client's own `Authorization` (every spelling) and the
  *   headers in `stripHeaders`, and gets one `Authorization` built from hook state, never from the request. Its target is
  *   `repositoryCaseTarget`, the one spelling the path rules match. Its body is the very bytes `body()` returned, so what is
- *   forwarded is what was hashed, approved and scanned (obligations 2 and 4).
+ *   forwarded is what was hashed, approved and scanned (obligations 2 and 4). For class `graphql` it is the verdict's body
+ *   (#14892), which also goes back beside the reply so that `guardRequestReply` can compare the two. An empty one is refused:
+ *   iron-proxy would keep the client's.
  * - `forward` -> CONTINUE with `modified_request` (PR-3e, CTO E4): the headers in `stripHeaders` removed, nothing added, target
  *   and body as sent. A request left without any header value is refused (`header-strip-empty`): the injector would keep its own
  *   copy of the headers.
@@ -87,6 +89,14 @@ export function rejectWithFault(msg: TransformRequestRequest, fault: HookFaultSi
   return internalRejection(msg);
 }
 
+/** The answer, and for a GraphQL read that goes on the body its verdict had (#14892); null for every other answer. */
+export interface HandledRequest {
+  res: TransformRequestResponse;
+  graphqlBody: Uint8Array | null;
+}
+
+const answered = (res: TransformRequestResponse): HandledRequest => ({ res, graphqlBody: null });
+
 /** The header the secrets stage reads. Its rule matches Go's canonical key, so the case is part of the contract. */
 const AUTHORIZATION = "Authorization";
 
@@ -126,7 +136,7 @@ export async function handleTransformRequest(
   msg: TransformRequestRequest,
   credentialStandIn: string,
   fault: HookFaultSink = noFault,
-): Promise<TransformRequestResponse> {
+): Promise<HandledRequest> {
   try {
     const req = fromTransformRequest(msg);
     const verdict = await interceptor.decide(req);
@@ -134,41 +144,46 @@ export async function handleTransformRequest(
       case "inject": {
         const bound = normalizeHost(req.host);
         // The core injects on a bound inject host only; this keeps the stand-in off any other host if that ever changes.
-        if (bound.kind !== "inject") return rejectWithFault(msg, fault, "reply-guard");
+        if (bound.kind !== "inject") return answered(rejectWithFault(msg, fault, "reply-guard"));
+        const graphqlBody = verdict.class === "graphql" ? verdict.body : null;
+        if (graphqlBody?.length === 0) return answered(rejectWithFault(msg, fault, "reply-guard"));
         const headers = withoutHeaders(msg.request?.headers, [...verdict.stripHeaders, AUTHORIZATION]);
         headers[AUTHORIZATION] = { values: [standInAuthorization(bound.host, credentialStandIn)] };
-        const { bytes } = await req.body();
+        const body = graphqlBody ?? (await req.body()).bytes;
         return {
-          action: TransformAction.TRANSFORM_ACTION_CONTINUE,
-          modified_request: rewritten(msg.request ?? {}, { url: repositoryCaseTarget(bound.host, req.requestTarget), headers, body: bytes }),
+          res: {
+            action: TransformAction.TRANSFORM_ACTION_CONTINUE,
+            modified_request: rewritten(msg.request ?? {}, { url: repositoryCaseTarget(bound.host, req.requestTarget), headers, body }),
+          },
+          graphqlBody,
         };
       }
       case "forward": {
         const headers = withoutHeaders(msg.request?.headers, verdict.stripHeaders);
         // A header map without a value makes iron-proxy keep the headers it holds, the client's Authorization among them (CTO Q2).
         if (!carriesHeaders(headers)) {
-          return rejectWithFault(msg, fault, "header-strip-empty");
+          return answered(rejectWithFault(msg, fault, "header-strip-empty"));
         }
         const { bytes } = await req.body();
-        return {
+        return answered({
           action: TransformAction.TRANSFORM_ACTION_CONTINUE,
           modified_request: rewritten(msg.request ?? {}, { url: req.requestTarget, headers, body: bytes }),
-        };
+        });
       }
       case "deny":
       case "pending":
-        return reject(verdict.reply);
+        return answered(reject(verdict.reply));
       case "passthrough":
         // The router sends a non-inject tunnel past the injector, so one that arrives here is a fault, never forwarded.
-        return rejectWithFault(msg, fault, "reply-guard");
+        return answered(rejectWithFault(msg, fault, "reply-guard"));
       default:
         // Exhaustive at build time; a value outside the type is still refused at run time.
         verdict satisfies never;
-        return rejectWithFault(msg, fault, "reply-guard");
+        return answered(rejectWithFault(msg, fault, "reply-guard"));
     }
   } catch {
     // F103 (PR-3b2): the hook has no Sentry (AC-L3); the fault notice crosses the channel and the dispatcher reports it
     // (cq-silent-fallback-must-mirror-to-sentry). No error text crosses: only the op.
-    return rejectWithFault(msg, fault, "handler-catch");
+    return answered(rejectWithFault(msg, fault, "handler-catch"));
   }
 }

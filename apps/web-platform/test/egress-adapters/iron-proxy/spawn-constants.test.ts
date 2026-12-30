@@ -46,7 +46,7 @@ describe("the hook's spawn constants", () => {
   it("the hook is spawned through the shared PRLIMIT_BIN with --core=0 before node (CTO R2), and the path is spelled once", () => {
     expect(PRLIMIT_BIN).toBe("/usr/bin/prlimit");
     expect(CHAIN).toMatch(/import \{ PRLIMIT_BIN \} from "\.\/prlimit-bin";/);
-    expect(CHAIN).toMatch(/io\.spawn\(PRLIMIT_BIN, \["--core=0", "--", io\.nodePath\(\), `--max-old-space-size=\$\{HOOK_MAX_OLD_SPACE_MB\}`, rt\.hookPath, HOOK_CHAIN_DIR_FLAG, rt\.dir\]/);
+    expect(CHAIN).toMatch(/io\.spawn\(PRLIMIT_BIN, \["--core=0", "--", io\.nodePath\(\), `--max-old-space-size=\$\{HOOK_MAX_OLD_SPACE_MB\}`, `--max-semi-space-size=\$\{HOOK_MAX_SEMI_SPACE_MB\}`, rt\.hookPath, HOOK_CHAIN_DIR_FLAG, rt\.dir\]/);
     expect(CHAIN).not.toContain("/usr/bin/prlimit");
     const c4 = stripComments(readFileSync(join(APP, "server", "c4-render.ts"), "utf8"), "c4-render.ts");
     expect(c4).not.toContain('"/usr/bin/prlimit"');
