@@ -14,14 +14,17 @@ import { gunzipSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ActiveContainerRegistry,
+  buildCandidate1CsiStructuralMatrix,
   buildPhaseShiftedCanaryForms,
   buildSyntheticTgz,
   createSyntheticBareRepo,
   createSyntheticBunFixture,
+  S9_DEFAULT_HOST_PARITY_CAVEATS,
   scanSurfaceMapForCanaries,
   startLocalUdsMockSseServer,
   writeInSandboxPreClaimScannerScript,
 } from "./attach-candidates-bench";
+import { CANDIDATE_1_CSI_MATRIX_SCHEMA, S9_EVALUATION_INPUT_SCHEMA } from "./s9-evaluator";
 import {
   auditLingeringResources,
   classifyQuarantineChangedPaths,
@@ -607,5 +610,19 @@ describe("S9 runsc-pin, bench, and live-runner helpers", () => {
 
     expect(signalExitCode("SIGINT")).toBe(130);
     expect(signalExitCode("SIGTERM")).toBe(143);
+  });
+
+  it("validates S9_DEFAULT_HOST_PARITY_CAVEATS and Candidate 1 structural matrix against strict evaluator schemas", () => {
+    const parsedCaveats =
+      S9_EVALUATION_INPUT_SCHEMA.shape.hostParityDisclosure.shape.caveats.parse([
+        ...S9_DEFAULT_HOST_PARITY_CAVEATS,
+      ]);
+    expect(parsedCaveats.length).toBeGreaterThanOrEqual(2);
+    for (const caveat of parsedCaveats) {
+      expect(caveat.length).toBeLessThanOrEqual(240);
+    }
+
+    const parsedC1 = CANDIDATE_1_CSI_MATRIX_SCHEMA.parse(buildCandidate1CsiStructuralMatrix());
+    expect(parsedC1.disqualifiers.length).toBeGreaterThanOrEqual(4);
   });
 });

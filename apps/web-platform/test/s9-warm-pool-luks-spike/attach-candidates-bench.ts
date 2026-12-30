@@ -552,6 +552,13 @@ export async function startLocalUdsMockSseServer(
 
 // --- Candidate 1 Structural Feasibility Matrix (CTO Ruling T2) ---
 
+export const S9_DEFAULT_HOST_PARITY_CAVEATS: readonly string[] = [
+  "Local developer CPU and NVMe dm-crypt ext4 differ from Hetzner Cloud cpx32 shared 4 vCPU / LUKS volume (parity re-verification gated by requires_cpx32_verification).",
+  "Bundled S0/S2 cpx32 conformance does not yet run bun 1.5.0 or gitWorkingTreeCycle, which require uncontended local or extended cpx32 verification per CTO T5.",
+  "Candidate 4 git-data sync-in is measured against a local dm-crypt ext4 bare repository as a zero-RTT lower bound before remote SSH RTT and git-data host GIT_DATA_MAX_CONCURRENT=2 queueing.",
+  "Candidate 1 CSI/hot-attach is evaluated structurally (structural_disqualifier_unrun_cloud_csi) at $0.00 using primary-source Hetzner/Kubernetes/gVisor constraints without fabricated CSI timers.",
+];
+
 export function buildCandidate1CsiStructuralMatrix(): S9EvaluationInput["s9_4"]["candidate1Csi"] {
   return {
     status: "structural_disqualifier_unrun_cloud_csi",
@@ -2211,11 +2218,7 @@ export async function runS9LiveBenchmarks(
         hostClass: "local-linux-dmcrypt-ext4",
         targetClass: "cpx32",
         novelHostCapability: false,
-        caveats: [
-          "Local developer CPU and NVMe dm-crypt ext4 differ from Hetzner Cloud cpx32 shared 4 vCPU / LUKS volume; bundled S0/S2 cpx32 conformance does not run bun 1.5.0 or gitWorkingTreeCycle, which require uncontended or extended cpx32 verification per CTO T5.",
-          "Candidate 4 git-data sync-in is measured against a local dm-crypt ext4 bare repository as a zero-RTT lower bound before remote SSH RTT and git-data host GIT_DATA_MAX_CONCURRENT=2 queueing.",
-          "Candidate 1 CSI/hot-attach is evaluated structurally (structural_disqualifier_unrun_cloud_csi) at $0.00 using primary-source Hetzner/Kubernetes/gVisor constraints without fabricated CSI timers.",
-        ],
+        caveats: [...S9_DEFAULT_HOST_PARITY_CAVEATS],
       },
       s9_1: {
         runscReleaseTag: opts.verifiedRunsc.releaseTag,
