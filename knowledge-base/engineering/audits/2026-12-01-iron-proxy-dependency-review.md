@@ -96,6 +96,60 @@ still hold the pin.
 - 90 days with no release;
 - a GHSA touching the grpc transform, allowlist, secrets, tunnel or TLS code.
 
+## Re-review for the re-pin, 2026-12-28 (#14436)
+
+Takes effect on the merge of the re-pin pull request; void if it does not merge. The pin moves to our own build `v0.65.0-soleur.1`, so the
+first re-review trigger fires.
+
+**What we now depend on.** Upstream commit `aa1d2c01e931209b533f764acf0dc306b1143f90`, three commits after v0.65.0, unmodified, under
+Apache-2.0. The image has one platform (`linux/amd64`), no build attestation, and the distroless base named in the recipe. The bus factor was not
+measured again; the last reading is 1. The CTO's acceptance stays for dark adoption only: the review is still repeated before the flag leaves dark.
+
+**Linked Go modules.** The module list was read from the built binary (`go version -m`, sha256 of the binary checked against the pin), and each
+licence from the licence files of the module at that version. 87 modules are linked; every one has a licence file, and none is under GPL, LGPL or
+AGPL.
+
+| Licence | Modules | Which |
+|---|---|---|
+| Apache-2.0 | 35 | `cloud.google.com/go/compute/metadata` v0.9.0; `github.com/aws/aws-sdk-go-v2` v1.49.1; `github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream` v1.7.30; `github.com/aws/aws-sdk-go-v2/config` v1.33.30; `github.com/aws/aws-sdk-go-v2/credentials` v1.21.11; `github.com/aws/aws-sdk-go-v2/feature/ec2/imds` v1.20.13; `github.com/aws/aws-sdk-go-v2/internal/configsources` v1.5.16; `github.com/aws/aws-sdk-go-v2/internal/endpoints/v2` v2.8.16; `github.com/aws/aws-sdk-go-v2/internal/v4a` v1.5.16; `github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding` v1.13.28; `github.com/aws/aws-sdk-go-v2/service/internal/checksum` v1.11.17; `github.com/aws/aws-sdk-go-v2/service/internal/presigned-url` v1.14.16; `github.com/aws/aws-sdk-go-v2/service/internal/s3shared` v1.20.16; `github.com/aws/aws-sdk-go-v2/service/s3` v1.118.1; `github.com/aws/aws-sdk-go-v2/service/secretsmanager` v1.52.1; `github.com/aws/aws-sdk-go-v2/service/signin` v1.15.0; `github.com/aws/aws-sdk-go-v2/service/ssm` v1.85.1; `github.com/aws/aws-sdk-go-v2/service/sso` v1.40.0; `github.com/aws/aws-sdk-go-v2/service/ssooidc` v1.45.0; `github.com/aws/aws-sdk-go-v2/service/sts` v1.56.1; `github.com/aws/smithy-go` v1.29.0; `github.com/dylibso/observe-sdk/go` v0.0.0-20240828172851-9145d8ad07e1; `github.com/go-jose/go-jose/v4` v4.1.6; `github.com/go-logr/logr` v1.4.4; `github.com/go-logr/stdr` v1.2.2; `github.com/opentracing/opentracing-go` v1.2.0; `github.com/tetratelabs/wabin` v0.0.0-20230304001439-f6f874872834; `github.com/tetratelabs/wazero` v1.12.0; `github.com/uber/jaeger-client-go` v2.30.0+incompatible; `github.com/uber/jaeger-lib` v2.4.1+incompatible; `go.opentelemetry.io/auto/sdk` v1.2.1; `go.opentelemetry.io/proto/otlp` v1.11.0; `google.golang.org/genproto/googleapis/api` v0.0.0-20260928230214-8a89bd6388cc; `google.golang.org/genproto/googleapis/rpc` v0.0.0-20260928230214-8a89bd6388cc; `google.golang.org/grpc` v1.85.0 |
+| MIT | 17 | `github.com/1Password/connect-sdk-go` v1.5.3; `github.com/cenkalti/backoff/v4` v4.3.0; `github.com/cenkalti/backoff/v5` v5.0.3; `github.com/cespare/xxhash/v2` v2.3.0; `github.com/gobwas/glob` v0.2.3; `github.com/gobwas/httphead` v0.1.0; `github.com/gobwas/ws` v1.6.0; `github.com/ironsh/onepassword-sdk-go` v0.0.0-20260430210150-17395b1aedb5; `github.com/jackc/pgpassfile` v1.0.0; `github.com/jackc/pgservicefile` v0.0.0-20240606120523-5a60cdf6a761; `github.com/jackc/pgx/v5` v5.11.0; `github.com/klauspost/cpuid/v2` v2.0.12; `github.com/mitchellh/mapstructure` v1.5.0; `github.com/ryanuber/go-glob` v1.0.0; `github.com/wasilibs/go-pgquery` v0.0.0-20261124022233-3939604ca45d; `github.com/wasilibs/wazero-helpers` v0.0.0-20250123031827-cd30c44769bb; `go.uber.org/atomic` v1.9.0 |
+| BSD-3-Clause | 12 | `github.com/extism/go-sdk` v1.7.1; `github.com/google/uuid` v1.6.0; `github.com/grpc-ecosystem/grpc-gateway/v2` v2.30.0; `github.com/ianlancetaylor/demangle` v0.0.0-20251118225945-96ee0021ea0f; `github.com/miekg/dns` v1.1.72; `golang.org/x/crypto` v0.62.0; `golang.org/x/net` v0.65.0; `golang.org/x/oauth2` v0.38.0; `golang.org/x/sys` v0.51.0; `golang.org/x/text` v0.45.0; `golang.org/x/time` v0.12.0; `google.golang.org/protobuf` v1.36.12 |
+| MPL-2.0 | 11 | `github.com/hashicorp/errwrap` v1.1.0; `github.com/hashicorp/go-cleanhttp` v0.5.2; `github.com/hashicorp/go-multierror` v1.1.1; `github.com/hashicorp/go-retryablehttp` v0.7.8; `github.com/hashicorp/go-rootcerts` v1.0.2; `github.com/hashicorp/go-secure-stdlib/parseutil` v0.2.0; `github.com/hashicorp/go-secure-stdlib/strutil` v0.1.2; `github.com/hashicorp/go-sockaddr` v1.0.7; `github.com/hashicorp/golang-lru/v2` v2.0.7; `github.com/hashicorp/hcl` v1.0.1-vault-7; `github.com/hashicorp/vault/api` v1.23.0 |
+| Apache-2.0, with parts under BSD-3-Clause | 8 | `go.opentelemetry.io/otel` v1.47.0; `go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploggrpc` v0.23.0; `go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploghttp` v0.23.0; `go.opentelemetry.io/otel/log` v1.47.0; `go.opentelemetry.io/otel/metric` v1.47.0; `go.opentelemetry.io/otel/sdk` v1.47.0; `go.opentelemetry.io/otel/sdk/log` v1.47.0; `go.opentelemetry.io/otel/trace` v1.47.0 |
+| Apache-2.0, with parts under MIT | 1 | `gopkg.in/yaml.v3` v3.0.1 |
+| BSD-2-Clause | 1 | `github.com/pkg/errors` v0.9.1 |
+| BSD-3-Clause, with PostgreSQL parts under the PostgreSQL licence | 1 | `github.com/pganalyze/pg_query_go/v6` v6.2.5 |
+| CC0-1.0 | 1 | `github.com/zeebo/blake3` v0.2.4 |
+
+Upstream replaces `github.com/1password/onepassword-sdk-go` v0.4.0 with `github.com/ironsh/onepassword-sdk-go`; the table names what is linked.
+The table reads the licence file at the root of each module. Linked parts with a licence file of their own:
+
+- BSD-3-Clause: `internal/sync/singleflight` in `aws-sdk-go-v2` and in `smithy-go`, the `stdlib` JSON package in `smithy-go`, `json` in `go-jose/v4`,
+  and `simplelru` in `golang-lru/v2` (`LICENSE_list`).
+- PostgreSQL licence: the parser code in `go-pgquery` (`internal/cparser/COPYRIGHT`), from which `libpg_query.so` is built.
+
+The Go 1.27.5 standard library (BSD-3-Clause) is linked too and is no row of a module list.
+
+The MIT notices and the PostgreSQL notice are in `knowledge-base/legal/notices/injector-linked-modules-mit.md`.
+
+**Changed behaviour from v0.56.0.** Read from upstream's release notes and source, and listed in part 5 of
+`knowledge-base/project/plans/archive/20261227-192300-2026-12-27-feat-iron-proxy-self-build-and-repin-plan.md`. Three changes reach a session and have no
+measured row, so they are noted on #13946 for flag-on: a tunnel with no client bytes for 5 seconds, or a TLS handshake longer than that, is
+closed; a path with a dot segment behind a backslash or before a `;` gets the injector's own 400 before the hook, as v0.56.0 already did for the plain form, and the injector now writes its own log line for each such 400; and a response with trailers now announces them and loses its
+`Content-Length`. Both versions forward trailers; the plan's row on them says that a session row covers this, and none does.
+
+**Prebuilt WebAssembly inside three modules.** We compile their Go code, not these files, and the module checksum covers them:
+
+- `core.wasm` in `github.com/ironsh/onepassword-sdk-go` (9,496,396 bytes, sha256 `ee73572134c6cda202703cfa41c9c9223180bd7affba88f749261ea277657099`):
+  1Password's own core. The module ships no source for it. Its licence file is MIT, but the third-party contents of the file are
+  not known, so that licence does not settle them.
+- `extism-runtime.wasm` in `github.com/extism/go-sdk` (BSD-3-Clause), the runtime that loads it.
+- `libpg_query.so` and `memory.wasm` in `github.com/wasilibs/go-pgquery` (MIT, with a notice for pganalyze's BSD-3-Clause code): the PostgreSQL
+  query parser. The first is WebAssembly in spite of its name.
+
+Our configuration uses neither the 1Password source nor the PostgreSQL proxy. A vulnerability inside one of these files would not show in the scan of
+Go modules.
+
 ## AP-012 new-vendor checklist
 
 Ruled by CLO agent, 2026-12-01 (the operator keeps an optional veto); items 2 and 6 corrected by
@@ -116,7 +170,7 @@ Three conditions hold every N/A answer below:
 | # | Item | Answer |
 |---|---|---|
 | 1 | Expense ledger | N/A: zero cost, no account, no contract. Storage is under the existing Hetzner Volume (registry, 60 GB) and GitHub rows; operations decides any ledger change. |
-| 2 | DPA | N/A: no new processor. GHCR is used under the existing GitHub terms, zot under the existing Hetzner AVV. The image holds no personal data of our users. Its amd64 build attestation (SLSA provenance layer `sha256:cc74434ef425fdd7e38bf6a430b50e947976720e98132931ad83347c2988b962`, measured 2026-12-01; the arm64 attestation was not read) carries the upstream release actor's GitHub login and id, and the pusher's and head-commit author's names and email addresses, as upstream published them on Docker Hub. The mirror keeps them unchanged because the digest must stay the pin. We make no other use of them. **Superseded on the merge of the re-pin pull request (#14436), as to the attestation data in the pinned image:** the self-built index carries no build attestation, so it holds none of the upstream names and email addresses. The v0.56.0 copies still hold them. Deleting them from GHCR and zot is an owner decision that has not been made. The owner is asked once the new pin is proven and v0.56.0 is no longer needed for rollback, and before any flag-on in production. Until the owner decides, we do not delete them; zot's own retention may still drop its copy. Tracked in #13322. |
+| 2 | DPA | N/A: no new processor. GHCR is used under the existing GitHub terms, zot under the existing Hetzner AVV. The image holds no personal data of our users. Its amd64 build attestation (SLSA provenance layer `sha256:cc74434ef425fdd7e38bf6a430b50e947976720e98132931ad83347c2988b962`, measured 2026-12-01; the arm64 attestation was not read) carries the upstream release actor's GitHub login and id, and the pusher's and head-commit author's names and email addresses, as upstream published them on Docker Hub. The mirror keeps them unchanged because the digest must stay the pin. We make no other use of them. **Superseded on the merge of the re-pin pull request (#14436), as to the attestation data in the pinned image:** the self-built index carries no build attestation, so it holds none of the upstream names and email addresses. The v0.56.0 copies still hold them. Deleting them from GHCR and zot is an owner decision that has not been made. The owner is asked once the new pin is proven and v0.56.0 is no longer needed for rollback, and before any flag-on in production. Until the owner decides, we do not delete them; zot's own retention may still drop its copy. Tracked in #14829, item 3. |
 | 3 | Privacy Policy | N/A: no new recipient, category, basis or activity. |
 | 4 | Data Protection Disclosure 4.2 | N/A: as item 3. |
 | 5 | GDPR Policy 2.2, 3.x, 4.2, 6 and 10 | N/A: as item 3. B-8 owns the register amendment at flag-on. |
@@ -227,6 +281,7 @@ The single list. ADR-325's amendment and the DPIA memo's section 14 point here.
 2. Production configuration references the image by the pinned digest from zot, never by tag and
    never from Docker Hub.
    > **Addendum 2026-12-10 (PR-3b2, CTO R17, CLO L13):** the injector binary reaches production only inside the app image, which deploys from zot as before. Before `docker build`, the release workflow pulls the image by the pinned digest from the private GHCR mirror with `crane pull`. It then runs `cosign verify --offline` with the pinned identities, issuer and trusted root (`apps/web-platform/infra/iron-proxy-cosign.env`) and checks the binary's sha256 against the committed constant; the Dockerfile checks it again. GHCR is accepted as the build source because it holds the same signed index as zot under the same identity check. Any failure fails the build, with no fallback to a tag or to Docker Hub. The CI measurement's test mode pulls Docker Hub by the same digest without cosign and checks the same sha256. It is not production configuration, and the release workflow cannot select it.
+   > **Superseded on the merge of the re-pin pull request (#14436), as to the test mode:** it rebuilds the binary from the pin's recipe and checks the same sha256. Nothing reads iron-proxy from Docker Hub any more.
 3. The CLO re-screen of section 13 item 5 of the DPIA memo confirms gate A-5 against that run.
 4. Gate B-9 is measured (no connection except through the forwarder; fail closed with the hook
    down), and this file's AP-012 answers are re-confirmed against it.
