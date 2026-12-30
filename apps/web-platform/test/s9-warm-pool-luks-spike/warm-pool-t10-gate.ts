@@ -28,7 +28,7 @@ export const DEFAULT_JTI_REPLAY_CACHE_CAP = 10_000;
  * rejects `".."` anywhere and rejects trailing `"."`.
  */
 export const STRICT_IDENTIFIER_RE = /^(?!.*\.\.)[a-zA-Z0-9](?:[a-zA-Z0-9._-]{0,62}[a-zA-Z0-9_-])?$/;
-const STRICT_JTI_RE = /^[a-zA-Z0-9._-]{4,128}$/;
+const STRICT_JTI_RE = /^(?!.*\.\.)[a-zA-Z0-9][a-zA-Z0-9._-]{3,127}$/;
 const STRICT_BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 
 export function isValidStrictIdentifier(value: string): boolean {
@@ -39,7 +39,7 @@ export const ATTACH_CLAIM_PAYLOAD_SCHEMA = z.strictObject({
   protocolVersion: z.literal(1),
   jti: z.string().regex(STRICT_JTI_RE),
   sessionId: z.string().regex(STRICT_JTI_RE),
-  slotId: z.string().regex(STRICT_JTI_RE).optional(),
+  slotId: z.string().regex(STRICT_JTI_RE),
   supervisorBootId: z.string().regex(STRICT_JTI_RE),
   tenantId: z.string().regex(STRICT_IDENTIFIER_RE),
   workspaceId: z.string().regex(STRICT_IDENTIFIER_RE),
@@ -86,7 +86,8 @@ export type AttachRejectionCode =
   | "slot_recycle_forbidden"
   | "git_data_non_member"
   | "git_data_membership_indeterminate"
-  | "stale_lease_gen";
+  | "stale_lease_gen"
+  | "git_data_ref_namespace_violation";
 
 export function generateAttachClaimKeyPair(): {
   readonly privateKey: crypto.KeyObject;
@@ -103,9 +104,9 @@ export function signAttachClaim(
   payload: AttachClaimPayload,
   privateKey: crypto.KeyObject,
 ): AttachClaimEnvelope {
-  if (privateKey.asymmetricKeyType !== "ed25519") {
+  if (privateKey.type !== "private" || privateKey.asymmetricKeyType !== "ed25519") {
     throw new Error(
-      `signAttachClaim requires an ed25519 private key (got ${privateKey.asymmetricKeyType ?? "none"})`,
+      `signAttachClaim requires an ed25519 private key (got type=${privateKey.type} alg=${privateKey.asymmetricKeyType ?? "none"})`,
     );
   }
   const parsed = ATTACH_CLAIM_PAYLOAD_SCHEMA.parse(payload);
@@ -219,26 +220,25 @@ export type VerifyAttachClaimResult =
 export function verifyAndConsumeAttachClaim(
   opts: VerifyAttachClaimOptions,
 ): VerifyAttachClaimResult {
-  if (opts.publicKey.asymmetricKeyType !== "ed25519") {
+  if (opts.publicKey.type !== "public" || opts.publicKey.asymmetricKeyType !== "ed25519") {
     return {
       ok: false,
       code: "claim_invalid_key_type",
-      reason: `Expected ed25519 verify key (got ${opts.publicKey.asymmetricKeyType ?? "none"})`,
+      reason: `Expected ed25519 public verify key (got type=${opts.publicKey.type} alg=${opts.publicKey.asymmetricKeyType ?? "none"})`,
     };
   }
-  if (
-    opts.envelope !== null &&
-    typeof opts.envelope === "object" &&
-    "payloadJson" in opts.envelope &&
-    typeof (opts.envelope as { payloadJson: unknown }).payloadJson === "string" &&
-    Buffer.byteLength((opts.envelope as { payloadJson: string }).payloadJson, "utf8") >
-      MAX_ATTACH_CLAIM_BYTES
-  ) {
-    return {
-      ok: false,
-      code: "claim_oversized",
-      reason: `Attach claim payload exceeds ${MAX_ATTACH_CLAIM_BYTES} bytes`,
-    };
+  if (opts.envelope !== null && typeof opts.envelope === "object") {
+    const rawPayload = Reflect.get(opts.envelope, "payloadJson");
+    if (
+      typeof rawPayload === "string" &&
+      Buffer.byteLength(rawPayload, "utf8") > MAX_ATTACH_CLAIM_BYTES
+    ) {
+      return {
+        ok: false,
+        code: "claim_oversized",
+        reason: `Attach claim payload exceeds ${MAX_ATTACH_CLAIM_BYTES} bytes`,
+      };
+    }
   }
 
   const envParsed = ATTACH_CLAIM_ENVELOPE_SCHEMA.safeParse(opts.envelope);
@@ -250,13 +250,6 @@ export function verifyAndConsumeAttachClaim(
     };
   }
   const { payloadJson, signatureBase64 } = envParsed.data;
-  if (Buffer.byteLength(payloadJson, "utf8") > MAX_ATTACH_CLAIM_BYTES) {
-    return {
-      ok: false,
-      code: "claim_oversized",
-      reason: `Attach claim payload exceeds ${MAX_ATTACH_CLAIM_BYTES} bytes`,
-    };
-  }
 
   const sigBuf = decodeStrictEd25519Signature(signatureBase64);
   if (sigBuf === null) {
@@ -359,9 +352,34 @@ export function verifyAndConsumeAttachClaim(
   return { ok: true, claim, rawEnvelope: envParsed.data };
 }
 
+function buildSecretEncodingNeedles(rawValue: string): string[] {
+  if (rawValue.length === 0) return [];
+  const buf = Buffer.from(rawValue, "utf8");
+  const out = new Set<string>([
+    rawValue,
+    buf.toString("base64"),
+    buf.toString("base64url"),
+    buf.toString("hex"),
+    buf.toString("hex").toUpperCase(),
+  ]);
+  const urlEnc = encodeURIComponent(rawValue);
+  if (urlEnc.length > 0) out.add(urlEnc);
+  // If rawValue is base64 (e.g. Ed25519 signature), also include its base64url & decoded-hex variants.
+  if (STRICT_BASE64_RE.test(rawValue) && rawValue.length % 4 === 0) {
+    const decoded = Buffer.from(rawValue, "base64");
+    if (decoded.length >= 16) {
+      out.add(decoded.toString("base64url"));
+      out.add(decoded.toString("hex"));
+      out.add(decoded.toString("hex").toUpperCase());
+    }
+  }
+  return [...out].filter((s) => s.length >= 4);
+}
+
 /**
  * Threat T2 guard: confirms signed claim signatures, raw claim envelopes, or `jti`
- * secrets never leak into container `argv` or `env`.
+ * secrets (in raw, base64/base64url, hex, or URL-encoded forms) never leak into
+ * container `argv` or `env`.
  */
 export function verifyNoClaimSecretInArgvOrEnv(
   envelope: AttachClaimEnvelope,
@@ -369,9 +387,11 @@ export function verifyNoClaimSecretInArgvOrEnv(
   argv: readonly string[],
   env: readonly string[],
 ): { readonly ok: true } | { readonly ok: false; readonly code: "claim_secret_in_argv_or_env"; readonly reason: string } {
-  const needles = [envelope.signatureBase64, envelope.payloadJson, jti].filter(
-    (s) => s.length > 0,
-  );
+  const needles = [
+    ...buildSecretEncodingNeedles(envelope.signatureBase64),
+    ...buildSecretEncodingNeedles(envelope.payloadJson),
+    ...buildSecretEncodingNeedles(jti),
+  ];
   for (const token of argv) {
     for (const needle of needles) {
       if (token.includes(needle)) {
@@ -450,40 +470,53 @@ export function assertPreLeaseSnapshotMatches(
 }
 
 /**
- * Verifies every ancestor directory from `/` down to `targetDir` is non-group/world-writable
- * (except sticky `/tmp`-style `0o1000` dirs) and not owned by an unexpected UID.
+ * Verifies every directory from `/` down to `targetDir` is non-symlink, non-group/world-writable
+ * (intermediate ancestors may carry sticky `0o1000` like `/tmp`; leaf directory may NEVER be
+ * group/world-writable even with sticky), and owned by `0` (root) or `expectedOwnerUid` on
+ * intermediate ancestors and strictly `expectedOwnerUid` on the leaf when supplied.
  */
 export function assertSafeAncestorDirs(targetDir: string, expectedOwnerUid?: number): void {
   const resolved = path.resolve(targetDir);
   const parts = resolved.split(path.sep).filter((p) => p.length > 0);
   let cursor: string = path.sep;
-  for (const part of parts) {
-    cursor = path.join(cursor, part);
-    const st = fs.lstatSync(cursor);
-    if (st.isSymbolicLink()) {
-      throw new Error(`unsafe_ancestor_dir: symlink ancestor at ${cursor}`);
+
+  const inspectDir = (dirPath: string, isLeaf: boolean): void => {
+    const st = fs.lstatSync(dirPath);
+    if (st.isSymbolicLink() || !st.isDirectory()) {
+      throw new Error(`unsafe_ancestor_dir: symlink or non-directory ancestor at ${dirPath}`);
     }
     const isSticky = (st.mode & 0o1000) !== 0;
     const groupOrWorldWritable = (st.mode & 0o022) !== 0;
-    if (groupOrWorldWritable && !isSticky) {
+    if (groupOrWorldWritable && (isLeaf || !isSticky)) {
       throw new Error(
-        `unsafe_ancestor_dir: group/world-writable ancestor (mode=0${(st.mode & 0o777).toString(8)}) at ${cursor}`,
+        `unsafe_ancestor_dir: group/world-writable ${isLeaf ? "leaf" : "ancestor"} (mode=0${(st.mode & 0o777).toString(8)}) at ${dirPath}`,
       );
     }
-  }
-  if (expectedOwnerUid !== undefined) {
-    const leaf = fs.lstatSync(resolved);
-    if (leaf.uid !== expectedOwnerUid) {
-      throw new Error(
-        `unsafe_ancestor_dir: owner UID ${leaf.uid} does not match expected ${expectedOwnerUid} at ${resolved}`,
-      );
+    if (expectedOwnerUid !== undefined) {
+      if (isLeaf) {
+        if (st.uid !== expectedOwnerUid) {
+          throw new Error(
+            `unsafe_ancestor_dir: leaf owner UID ${st.uid} does not match expected ${expectedOwnerUid} at ${dirPath}`,
+          );
+        }
+      } else if (st.uid !== 0 && st.uid !== expectedOwnerUid) {
+        throw new Error(
+          `unsafe_ancestor_dir: intermediate ancestor UID ${st.uid} is neither root nor ${expectedOwnerUid} at ${dirPath}`,
+        );
+      }
     }
+  };
+
+  inspectDir(path.sep, parts.length === 0);
+  for (let i = 0; i < parts.length; i += 1) {
+    cursor = path.join(cursor, parts[i]);
+    inspectDir(cursor, i === parts.length - 1);
   }
 }
 
 /**
- * Validates a host UDS broker directory is a non-symlink directory with mode `0700`
- * (no group/world bits) and safe ancestor directories.
+ * Validates a host UDS broker directory is a non-symlink directory with strict mode `0700`
+ * (zero group/world bits and zero setuid/setgid/sticky special bits) and safe canonical ancestors.
  */
 export function validateBrokerSocketDir(socketDir: string, expectedOwnerUid?: number): string {
   const resolved = path.resolve(socketDir);
@@ -491,13 +524,14 @@ export function validateBrokerSocketDir(socketDir: string, expectedOwnerUid?: nu
   if (st.isSymbolicLink() || !st.isDirectory()) {
     throw new Error(`unsafe_ancestor_dir: broker socket dir must be a non-symlink directory`);
   }
-  if ((st.mode & 0o077) !== 0) {
+  if ((st.mode & 0o7077) !== 0) {
     throw new Error(
-      `unsafe_ancestor_dir: broker socket dir must be mode 0700 (got 0${(st.mode & 0o777).toString(8)})`,
+      `unsafe_ancestor_dir: broker socket dir must be mode 0700 without special bits (got 0${(st.mode & 0o7777).toString(8)})`,
     );
   }
-  assertSafeAncestorDirs(resolved, expectedOwnerUid);
-  return fs.realpathSync(resolved);
+  const realDir = fs.realpathSync(resolved);
+  assertSafeAncestorDirs(realDir, expectedOwnerUid);
+  return realDir;
 }
 
 export interface ValidateTenantWorkspacePathOptions {
@@ -539,8 +573,12 @@ export function validateTenantWorkspacePath(
 
   let realTenantRoot: string;
   try {
-    assertSafeAncestorDirs(opts.tenantRoot, opts.expectedOwnerUid);
+    const rootLinkStat = fs.lstatSync(path.resolve(opts.tenantRoot));
+    if (rootLinkStat.isSymbolicLink() || !rootLinkStat.isDirectory()) {
+      throw new Error("unsafe_ancestor_dir: tenantRoot must be a non-symlink directory");
+    }
     realTenantRoot = fs.realpathSync(opts.tenantRoot);
+    assertSafeAncestorDirs(realTenantRoot, opts.expectedOwnerUid);
   } catch (err) {
     return {
       ok: false,
@@ -575,6 +613,20 @@ export function validateTenantWorkspacePath(
         ok: false,
         code: "workspace_root_mismatch",
         reason: "Tenant workspace path component is not a directory",
+      };
+    }
+    if ((st.mode & 0o022) !== 0) {
+      return {
+        ok: false,
+        code: "unsafe_ancestor_dir",
+        reason: `Tenant workspace segment is group/world-writable (mode=0${(st.mode & 0o777).toString(8)})`,
+      };
+    }
+    if (opts.expectedOwnerUid !== undefined && st.uid !== opts.expectedOwnerUid) {
+      return {
+        ok: false,
+        code: "unsafe_ancestor_dir",
+        reason: `Tenant workspace segment UID ${st.uid} does not match expected ${opts.expectedOwnerUid}`,
       };
     }
   }
@@ -756,6 +808,10 @@ export class AttachCoordinator {
       throw new Error(`slot_not_found: ${slotId}`);
     }
     rec.state = "REAPED";
+    rec.boundTenantId = null;
+    rec.boundWorkspaceId = null;
+    rec.boundSessionId = null;
+    rec.boundCanonicalPath = null;
     return { ...rec };
   }
 
@@ -787,21 +843,28 @@ export class AttachCoordinator {
         events,
       };
     }
-    if (slot.state === "REAPED") {
-      return {
-        ok: false,
-        code: "slot_recycle_forbidden",
-        reason: `Slot ${req.slotId} is REAPED and cannot be re-attached`,
-        events,
-      };
-    }
-    if (slot.state !== "PARKED") {
-      return {
-        ok: false,
-        code: "slot_already_claimed",
-        reason: `Slot ${req.slotId} is already in state ${slot.state}`,
-        events,
-      };
+    switch (slot.state) {
+      case "PARKED":
+        break;
+      case "REAPED":
+        return {
+          ok: false,
+          code: "slot_recycle_forbidden",
+          reason: `Slot ${req.slotId} is REAPED and cannot be re-attached`,
+          events,
+        };
+      case "CLAIMING":
+      case "BOUND":
+        return {
+          ok: false,
+          code: "slot_already_claimed",
+          reason: `Slot ${req.slotId} is already in state ${slot.state}`,
+          events,
+        };
+      default: {
+        const exhaustive: never = slot.state;
+        throw new Error(`Unhandled slot state: ${String(exhaustive)}`);
+      }
     }
 
     events.push("verify_claim");
@@ -819,7 +882,7 @@ export class AttachCoordinator {
     }
     const { claim, rawEnvelope } = claimRes;
 
-    if (claim.slotId !== undefined && claim.slotId !== req.slotId) {
+    if (claim.slotId !== req.slotId) {
       return {
         ok: false,
         code: "slot_id_mismatch",
@@ -868,6 +931,15 @@ export class AttachCoordinator {
         claim,
         canonicalWorkspacePath: pathRes.canonicalWorkspacePath,
       });
+      if (slot.state !== "CLAIMING") {
+        // Re-entrant reapSlot during executeAttach must never resurrect a REAPED slot.
+        return {
+          ok: false,
+          code: "slot_recycle_forbidden",
+          reason: `Slot ${req.slotId} transitioned out of CLAIMING (${slot.state}) during executeAttach`,
+          events,
+        };
+      }
       slot.state = "BOUND";
       slot.boundTenantId = claim.tenantId;
       slot.boundWorkspaceId = claim.workspaceId;
@@ -882,8 +954,7 @@ export class AttachCoordinator {
         events,
       };
     } catch (err) {
-      slot.state = "REAPED";
-      events.push("transition_reaped");
+      this.reapSlot(req.slotId);
       throw err;
     }
   }
@@ -957,46 +1028,86 @@ export function authorizeGitDataFetch(
       reason: "Membership probe threw; failing closed as indeterminate",
     };
   }
-  if (verdict === "member") {
-    return { ok: true };
+  switch (verdict) {
+    case "member":
+      return { ok: true };
+    case "non-member":
+      return {
+        ok: false,
+        code: "git_data_non_member",
+        reason: "User is not a member of the requested workspace",
+      };
+    case "indeterminate":
+      return {
+        ok: false,
+        code: "git_data_membership_indeterminate",
+        reason: "Workspace membership could not be determined; failing closed",
+      };
+    default: {
+      const exhaustive: never = verdict;
+      throw new Error(`Unhandled membership verdict: ${String(exhaustive)}`);
+    }
   }
-  if (verdict === "non-member") {
-    return {
-      ok: false,
-      code: "git_data_non_member",
-      reason: "User is not a member of the requested workspace",
-    };
-  }
-  return {
-    ok: false,
-    code: "git_data_membership_indeterminate",
-    reason: "Workspace membership could not be determined; failing closed",
-  };
 }
 
 /**
- * Strict monotonic CAS lease-generation fence for Candidate 4 `git-data` sync-back
- * (mirrors `apps/web-platform/infra/git-data-pre-receive.sh`): rejects non-safe-integers,
- * `< storedMax`, AND duplicate `=== storedMax` generations as `stale_lease_gen`.
+ * Monotonic CAS lease-generation fence for Candidate 4 `git-data` sync-back,
+ * matching `apps/web-platform/infra/git-data-pre-receive.sh` (`ADR-068` §3):
+ * - Rejects non-safe-integers, `leaseGen <= 0`, `storedMax < 0`, and strictly stale
+ *   `leaseGen < storedMax` (`stale_lease_gen`).
+ * - Accepts `leaseGen === storedMax` as an idempotent same-lease retry (atomic
+ *   `acquire_worktree_lease` guarantees one writer per generation).
+ * - Optionally enforces D0 ref namespace ownership (`refs/soleur/worktrees/<worktreeId>/*`)
+ *   when `refName` and `worktreeId` are provided.
  */
 export function verifyGitDataPushFence(
   leaseGen: number,
   storedMax: number,
+  namespaceCheck?: { readonly worktreeId: string; readonly refName: string },
 ):
-  | { readonly ok: true; readonly nextStoredMax: number }
-  | { readonly ok: false; readonly code: "stale_lease_gen"; readonly reason: string } {
+  | {
+      readonly ok: true;
+      readonly nextStoredMax: number;
+      readonly idempotentRetry: boolean;
+    }
+  | {
+      readonly ok: false;
+      readonly code: "stale_lease_gen" | "git_data_ref_namespace_violation";
+      readonly reason: string;
+    } {
+  if (namespaceCheck) {
+    if (!isValidStrictIdentifier(namespaceCheck.worktreeId)) {
+      return {
+        ok: false,
+        code: "git_data_ref_namespace_violation",
+        reason: `Invalid worktreeId '${namespaceCheck.worktreeId}' for D0 ref namespace check`,
+      };
+    }
+    const requiredPrefix = `refs/soleur/worktrees/${namespaceCheck.worktreeId}/`;
+    if (!namespaceCheck.refName.startsWith(requiredPrefix)) {
+      return {
+        ok: false,
+        code: "git_data_ref_namespace_violation",
+        reason: `Ref '${namespaceCheck.refName}' outside required D0 namespace ${requiredPrefix}`,
+      };
+    }
+  }
   if (
     !Number.isSafeInteger(leaseGen) ||
     !Number.isSafeInteger(storedMax) ||
     leaseGen <= 0 ||
     storedMax < 0 ||
-    leaseGen <= storedMax
+    leaseGen < storedMax
   ) {
     return {
       ok: false,
       code: "stale_lease_gen",
-      reason: `Rejected non-monotonic lease-gen (${String(leaseGen)} <= storedMax ${String(storedMax)})`,
+      reason: `Rejected stale or invalid lease-gen (${String(leaseGen)} < storedMax ${String(storedMax)})`,
     };
   }
-  return { ok: true, nextStoredMax: leaseGen };
+  return {
+    ok: true,
+    nextStoredMax: Math.max(storedMax, leaseGen),
+    idempotentRetry: leaseGen === storedMax,
+  };
 }

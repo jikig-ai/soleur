@@ -7,8 +7,9 @@
  *      (`structural_disqualifier_unrun_cloud_csi`, zero fabricated timers).
  *   2. Candidate 2 (Late host bind-mount via gofer/--directfs=true/virtiofs): live
  *      rootless `runsc` 3-case symlink escape probe (`--directfs=true` & `false`),
- *      cyclic-interleaved `create`/`start`/`exec` latency floor, & documented host
- *      `CAP_SYS_ADMIN` / `rslave` / `8 GiB` slot-tax / `S1b` `virtiofs` blockers.
+ *      cyclic-interleaved `run` + `exec` latency floor (rootless `runsc release-20261226.0`
+ *      rejects `create` with exit 128), & documented host `CAP_SYS_ADMIN` / `rslave` /
+ *      `8 GiB` slot-tax / `S1b` `virtiofs` blockers.
  *   3. Candidate 3 (Cold-claim baseline): cyclic-interleaved `N = 7` (+1 warmup)
  *      claim-to-first-token over event-driven host UDS mock SSE via minimal Node
  *      HTTP-over-UDS client + alternating-order pure in-sandbox `git` & mandatory
@@ -31,6 +32,7 @@ import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { promisify } from "node:util";
 import { gzipSync } from "node:zlib";
+import { z } from "zod/v4";
 import {
   assertBlockBackedFilesystem,
   buildS9OciConfig,
@@ -40,9 +42,14 @@ import {
   gitFixtureEnv,
   materializeS9OciBundle,
   minimalHostEnv,
+  NonBlockBackedStorageError,
+  RAMFS_MAGIC,
+  round2,
   SANDBOX_BROKER_DIR,
+  TMPFS_MAGIC,
   type LatencySummary,
   type StatfsTypeReader,
+  type VerifiedRunscBinary,
 } from "./runsc-pin";
 import type { S9EvaluationInput } from "./s9-evaluator";
 import {
@@ -57,6 +64,88 @@ import {
 } from "./warm-pool-t10-gate";
 
 const execFileAsync = promisify(execFile);
+const SYNC_GIT_TIMEOUT_MS = 30_000;
+const WARM_CONTAINER_SLEEP_SECONDS = "3600";
+
+const TIMED_EXEC_JSON_SCHEMA = z.strictObject({
+  elapsedMs: z.number().finite().nonnegative(),
+  exitCode: z.number().int(),
+  signal: z.string().nullable(),
+  errorCode: z.string().nullable(),
+  enosysDetected: z.boolean(),
+});
+
+const PRECLAIM_SCAN_JSON_SCHEMA = z.strictObject({
+  surfaces: z.record(z.string(), z.string()),
+  siblingEnoent: z.boolean(),
+});
+
+export class BunUnavailableError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "BunUnavailableError";
+  }
+}
+
+function isChildAlive(child: ChildProcess | undefined): child is ChildProcess {
+  return child !== undefined && child.exitCode === null && child.signalCode === null;
+}
+
+function teardownRunscEntrySync(runscPath: string, entry: ActiveContainerEntry): void {
+  const minimalEnv = minimalHostEnv();
+  try {
+    spawnSync(
+      runscPath,
+      buildS9RunscArgs({
+        rootDir: entry.rootDir,
+        subcommand: "kill",
+        subcommandArgs: [entry.containerId, "SIGKILL"],
+      }),
+      { stdio: "ignore", timeout: 5_000, env: minimalEnv },
+    );
+  } catch {
+    // best-effort teardown
+  }
+  try {
+    spawnSync(
+      runscPath,
+      buildS9RunscArgs({
+        rootDir: entry.rootDir,
+        subcommand: "delete",
+        subcommandArgs: ["--force", entry.containerId],
+      }),
+      { stdio: "ignore", timeout: 5_000, env: minimalEnv },
+    );
+  } catch {
+    // best-effort teardown
+  }
+  try {
+    if (isChildAlive(entry.child)) {
+      entry.child.kill("SIGKILL");
+    }
+  } catch {
+    // best-effort child reap
+  }
+}
+
+async function awaitChildExit(child: ChildProcess | undefined, timeoutMs: number): Promise<void> {
+  if (!isChildAlive(child)) return;
+  await new Promise<void>((resolve) => {
+    const timer = setTimeout(() => {
+      child.off("exit", onDone);
+      child.off("close", onDone);
+      resolve();
+    }, timeoutMs);
+    const onDone = (): void => {
+      clearTimeout(timer);
+      child.off("exit", onDone);
+      child.off("close", onDone);
+      resolve();
+    };
+    child.once("exit", onDone);
+    child.once("close", onDone);
+  });
+}
 
 export interface ActiveContainerEntry {
   readonly rootDir: string;
@@ -79,47 +168,23 @@ export class ActiveContainerRegistry {
     this.entries.delete(`${rootDir}::${containerId}`);
   }
 
-  list(): readonly ActiveContainerEntry[] {
-    return [...this.entries.values()];
+  size(): number {
+    return this.entries.size;
   }
 
   cleanupAll(runscPath: string): void {
-    const minimalEnv = minimalHostEnv();
     for (const entry of this.entries.values()) {
-      try {
-        spawnSync(
-          runscPath,
-          buildS9RunscArgs({
-            rootDir: entry.rootDir,
-            subcommand: "kill",
-            subcommandArgs: [entry.containerId, "SIGKILL"],
-          }),
-          { stdio: "ignore", timeout: 5_000, env: minimalEnv },
-        );
-      } catch {
-        // best-effort teardown
-      }
-      try {
-        spawnSync(
-          runscPath,
-          buildS9RunscArgs({
-            rootDir: entry.rootDir,
-            subcommand: "delete",
-            subcommandArgs: ["--force", entry.containerId],
-          }),
-          { stdio: "ignore", timeout: 5_000, env: minimalEnv },
-        );
-      } catch {
-        // best-effort teardown
-      }
-      try {
-        if (entry.child && entry.child.exitCode === null) {
-          entry.child.kill("SIGKILL");
-        }
-      } catch {
-        // best-effort child reap
-      }
+      teardownRunscEntrySync(runscPath, entry);
     }
+    this.entries.clear();
+  }
+
+  async cleanupAllAsync(runscPath: string): Promise<void> {
+    const snapshot = [...this.entries.values()];
+    for (const entry of snapshot) {
+      teardownRunscEntrySync(runscPath, entry);
+    }
+    await Promise.all(snapshot.map((entry) => awaitChildExit(entry.child, 2_000)));
     this.entries.clear();
   }
 }
@@ -133,7 +198,7 @@ export interface CanaryEncodingForms {
 
 /**
  * Generates raw + 0/1/2-byte phase-shifted base64/base64url + lowercase/uppercase hex
- * + URL-encoded canary search tokens (matching S6 multi-encoding scanner invariants).
+ * + full percent-encoded (`%XX`) canary search tokens (matching S6 multi-encoding invariants).
  */
 export function buildPhaseShiftedCanaryForms(rawCanary: string): CanaryEncodingForms {
   const encoded = new Set<string>();
@@ -141,16 +206,30 @@ export function buildPhaseShiftedCanaryForms(rawCanary: string): CanaryEncodingF
   const hexLower = rawBuf.toString("hex");
   encoded.add(hexLower);
   encoded.add(hexLower.toUpperCase());
-  encoded.add(encodeURIComponent(rawCanary));
+
+  const fullPctUpper = Array.from(rawBuf)
+    .map((b) => `%${b.toString(16).toUpperCase().padStart(2, "0")}`)
+    .join("");
+  encoded.add(fullPctUpper);
+  encoded.add(fullPctUpper.toLowerCase());
+  const uriEnc = encodeURIComponent(rawCanary);
+  if (uriEnc !== rawCanary) {
+    encoded.add(uriEnc);
+  }
 
   for (const offset of [0, 1, 2]) {
+    // Only take complete 3-byte quantum interiors belonging strictly to rawBuf bytes
+    // (never slicing into synthetic 0x41/0x42 padding bytes).
+    const leadingSkipBytes = (3 - offset) % 3;
+    const innerBytes = rawBuf.length - leadingSkipBytes;
+    const wholeTriplets = Math.floor(innerBytes / 3);
+    if (wholeTriplets <= 0) continue;
     const padded = Buffer.concat([Buffer.alloc(offset, 0x41), rawBuf, Buffer.alloc(3, 0x42)]);
     const b64 = padded.toString("base64");
     const b64url = padded.toString("base64url");
-    // Drop leading prefix block (4 chars when offset > 0) and trailing padding chars.
     const startChar = offset === 0 ? 0 : 4;
-    const endChar = Math.max(startChar + 8, b64.length - 8);
-    if (endChar > startChar) {
+    const endChar = startChar + wholeTriplets * 4;
+    if (endChar > startChar && endChar <= b64.length) {
       encoded.add(b64.slice(startChar, endChar));
       encoded.add(b64url.slice(startChar, endChar));
     }
@@ -224,59 +303,53 @@ export function createSyntheticBareRepo(opts: {
     opts.ceilingDir,
   );
 
-  execFileSync("git", ["-c", "safe.directory=*", "init", "--bare", "-b", "main", opts.bareDir], {
-    stdio: "pipe",
-    env,
-  });
-  execFileSync("git", ["-c", "safe.directory=*", "init", "-b", "main", workDir], {
-    stdio: "pipe",
-    env,
-  });
+  const runGit = (args: readonly string[]): string =>
+    execFileSync("git", ["-c", "safe.directory=*", ...args], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      timeout: SYNC_GIT_TIMEOUT_MS,
+      env,
+    });
 
-  const dirsCount = Math.max(1, Math.min(20, Math.ceil(opts.fileCount / 50)));
-  for (let d = 0; d < dirsCount; d += 1) {
-    fs.mkdirSync(path.join(workDir, `pkg-${String(d).padStart(2, "0")}`), { recursive: true });
+  try {
+    runGit(["init", "--bare", "-b", "main", opts.bareDir]);
+    runGit(["init", "-b", "main", workDir]);
+
+    const dirsCount = Math.max(1, Math.min(20, Math.ceil(opts.fileCount / 50)));
+    for (let d = 0; d < dirsCount; d += 1) {
+      fs.mkdirSync(path.join(workDir, `pkg-${String(d).padStart(2, "0")}`), { recursive: true });
+    }
+    for (let i = 0; i < opts.fileCount; i += 1) {
+      const dirName = `pkg-${String(i % dirsCount).padStart(2, "0")}`;
+      const filePath = path.join(workDir, dirName, `mod-${String(i).padStart(4, "0")}.ts`);
+      fs.writeFileSync(
+        filePath,
+        `export const mod${i} = ${i};\nexport function fn${i}(x: number): number { return x + ${i}; }\n`,
+      );
+    }
+    fs.writeFileSync(path.join(workDir, "README.md"), `# S9 Synthetic Repo (${opts.fileCount} files)\n`);
+
+    runGit(["-C", workDir, "add", "."]);
+    runGit(["-C", workDir, "commit", "-q", "-m", "chore: seed synthetic repo"]);
+    const headSha = runGit(["-C", workDir, "rev-parse", "HEAD"]).trim();
+    runGit(["-C", workDir, "push", "-q", opts.bareDir, "refs/heads/main:refs/heads/main"]);
+
+    if (opts.includeCheckpointRef) {
+      runGit(["-C", workDir, "update-ref", "refs/checkpoints/cp-001", headSha]);
+      runGit([
+        "-C",
+        workDir,
+        "push",
+        "-q",
+        opts.bareDir,
+        "refs/checkpoints/cp-001:refs/checkpoints/cp-001",
+      ]);
+    }
+
+    return { headSha, fileCount: opts.fileCount };
+  } finally {
+    fs.rmSync(workDir, { recursive: true, force: true });
   }
-  for (let i = 0; i < opts.fileCount; i += 1) {
-    const dirName = `pkg-${String(i % dirsCount).padStart(2, "0")}`;
-    const filePath = path.join(workDir, dirName, `mod-${String(i).padStart(4, "0")}.ts`);
-    fs.writeFileSync(
-      filePath,
-      `export const mod${i} = ${i};\nexport function fn${i}(x: number): number { return x + ${i}; }\n`,
-    );
-  }
-  fs.writeFileSync(path.join(workDir, "README.md"), `# S9 Synthetic Repo (${opts.fileCount} files)\n`);
-
-  execFileSync("git", ["-c", "safe.directory=*", "-C", workDir, "add", "."], {
-    stdio: "pipe",
-    env,
-  });
-  execFileSync(
-    "git",
-    ["-c", "safe.directory=*", "-C", workDir, "commit", "-q", "-m", "chore: seed synthetic repo"],
-    { stdio: "pipe", env },
-  );
-  const headSha = execFileSync(
-    "git",
-    ["-c", "safe.directory=*", "-C", workDir, "rev-parse", "HEAD"],
-    { encoding: "utf8", env },
-  ).trim();
-  execFileSync(
-    "git",
-    ["-c", "safe.directory=*", "-C", workDir, "push", "-q", opts.bareDir, "refs/heads/main:refs/heads/main"],
-    { stdio: "pipe", env },
-  );
-
-  if (opts.includeCheckpointRef) {
-    execFileSync(
-      "git",
-      ["-c", "safe.directory=*", "-C", workDir, "update-ref", "refs/checkpoints/cp-001", headSha],
-      { stdio: "pipe", env },
-    );
-  }
-
-  fs.rmSync(workDir, { recursive: true, force: true });
-  return { headSha, fileCount: opts.fileCount };
 }
 
 function makeTarHeader(entryName: string, sizeBytes: number): Buffer {
@@ -440,12 +513,19 @@ export async function startLocalUdsMockSseServer(
   });
 
   await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
+    const onError = (err: Error): void => {
+      reject(err);
+    };
+    server.once("error", onError);
     server.listen(socketPath, () => {
+      server.off("error", onError);
       try {
         fs.chmodSync(socketPath, 0o600);
-      } catch {
-        // best-effort chmod
+      } catch (err) {
+        server.close(() => {
+          reject(err instanceof Error ? err : new Error(String(err)));
+        });
+        return;
       }
       resolve();
     });
@@ -459,6 +539,7 @@ export async function startLocalUdsMockSseServer(
       lastConnectionTsMs = null;
     },
     close: async () => {
+      server.closeAllConnections();
       await new Promise<void>((resolve) => {
         server.close(() => resolve());
       });
@@ -533,7 +614,7 @@ function writeInSandboxTimedExecScript(scriptPath: string): void {
     `const cmd = process.argv[2];`,
     `const args = process.argv.slice(3);`,
     `const t0 = performance.now();`,
-    `const res = spawnSync(cmd, args, { stdio: "pipe", encoding: "utf8", env: process.env });`,
+    `const res = spawnSync(cmd, args, { stdio: "pipe", encoding: "utf8", timeout: 60000, env: process.env });`,
     `const elapsedMs = Math.round((performance.now() - t0) * 100) / 100;`,
     `const out = {`,
     `  elapsedMs,`,
@@ -551,16 +632,24 @@ function writeInSandboxTimedExecScript(scriptPath: string): void {
   fs.writeFileSync(scriptPath, src, { mode: 0o644 });
 }
 
-function writeInSandboxPreClaimScannerScript(scriptPath: string): void {
+/**
+ * Writes the in-sandbox pre-claim exposure scanner:
+ * - Reads bounded file contents (up to 64 KiB/file, max 256 files) recursively under
+ *   `/workspace`, `/tmp`, and `/home/sandbox` (not only directory filenames).
+ * - Reads the positive-control canary from a real planted file on disk
+ *   (`posControlFilePath`, e.g. `/opt/s9-tools/pos-control.txt`) rather than echoing argv.
+ */
+export function writeInSandboxPreClaimScannerScript(scriptPath: string): void {
   const src = [
     `"use strict";`,
     `const fs = require("node:fs");`,
     `const path = require("node:path");`,
     `const siblingPath = process.argv[2];`,
-    `const posControl = process.argv[3];`,
+    `const posControlFilePath = process.argv[3];`,
+    `const scanDirs = (process.argv[4] ? process.argv[4].split(",") : ["/workspace", "/tmp", "/home/sandbox"]).filter(Boolean);`,
     `const surfaces = {};`,
     `surfaces.env = JSON.stringify(process.env);`,
-    `surfaces.positive_control = posControl;`,
+    `try { surfaces.positive_control = fs.readFileSync(posControlFilePath, "utf8").slice(0, 65536); } catch { surfaces.positive_control = ""; }`,
     `for (const p of ["/proc/self/environ", "/proc/self/cmdline", "/proc/mounts"]) {`,
     `  try { surfaces[p] = fs.readFileSync(p, "utf8").slice(0, 65536); } catch { surfaces[p] = ""; }`,
     `}`,
@@ -570,19 +659,55 @@ function writeInSandboxPreClaimScannerScript(scriptPath: string): void {
     `  for (const pid of procEntries) {`,
     `    try { cmdlines.push(fs.readFileSync("/proc/" + pid + "/cmdline", "utf8")); } catch {}`,
     `  }`,
-    `  surfaces.proc_walk = cmdlines.join("\\n");`,
+    `  surfaces.proc_walk = cmdlines.join("\\n").slice(0, 262144);`,
     `} catch { surfaces.proc_walk = ""; }`,
-    `for (const dir of ["/workspace", "/tmp", "/home/sandbox"]) {`,
-    `  try {`,
-    `    const items = fs.readdirSync(dir);`,
-    `    surfaces["dir:" + dir] = items.join(",");`,
-    `  } catch { surfaces["dir:" + dir] = ""; }`,
+    `const MAX_FILES = 256;`,
+    `const MAX_BYTES = 65536;`,
+    `const MAX_TOTAL_BYTES = 262144;`,
+    `const scanDirRecursive = (rootDir) => {`,
+    `  const chunks = [];`,
+    `  let filesRead = 0;`,
+    `  let totalBytes = 0;`,
+    `  const stack = [rootDir];`,
+    `  while (stack.length > 0 && filesRead < MAX_FILES && totalBytes < MAX_TOTAL_BYTES) {`,
+    `    const cur = stack.pop();`,
+    `    let entries;`,
+    `    try { entries = fs.readdirSync(cur); } catch { continue; }`,
+    `    for (const name of entries) {`,
+    `      if (filesRead >= MAX_FILES || totalBytes >= MAX_TOTAL_BYTES) break;`,
+    `      const full = path.join(cur, name);`,
+    `      chunks.push("NAME:" + full);`,
+    `      let st;`,
+    `      try { st = fs.lstatSync(full); } catch { continue; }`,
+    `      if (st.isSymbolicLink()) {`,
+    `        try { chunks.push("LINK:" + fs.readlinkSync(full)); } catch {}`,
+    `      } else if (st.isDirectory()) {`,
+    `        stack.push(full);`,
+    `      } else if (st.isFile()) {`,
+    `        filesRead += 1;`,
+    `        try {`,
+    `          const fd = fs.openSync(full, "r");`,
+    `          try {`,
+    `            const toRead = Math.min(MAX_BYTES, MAX_TOTAL_BYTES - totalBytes, Math.max(1, st.size));`,
+    `            const buf = Buffer.alloc(toRead);`,
+    `            const n = fs.readSync(fd, buf, 0, buf.length, 0);`,
+    `            totalBytes += n;`,
+    `            chunks.push("DATA:" + buf.subarray(0, n).toString("utf8"));`,
+    `          } finally { fs.closeSync(fd); }`,
+    `        } catch {}`,
+    `      }`,
+    `    }`,
+    `  }`,
+    `  return chunks.join("\\n");`,
+    `};`,
+    `for (const dir of scanDirs) {`,
+    `  surfaces["dir:" + dir] = scanDirRecursive(dir);`,
     `}`,
     `let siblingEnoent = false;`,
     `try {`,
     `  fs.readdirSync(siblingPath);`,
     `} catch (err) {`,
-    `  siblingEnoent = err && (err.code === "ENOENT" || err.code === "EACCES" || err.code === "EPERM");`,
+    `  siblingEnoent = Boolean(err && (err.code === "ENOENT" || err.code === "EACCES" || err.code === "EPERM"));`,
     `}`,
     `process.stdout.write(JSON.stringify({ surfaces, siblingEnoent }) + "\\n");`,
     ``,
@@ -590,15 +715,9 @@ function writeInSandboxPreClaimScannerScript(scriptPath: string): void {
   fs.writeFileSync(scriptPath, src, { mode: 0o644 });
 }
 
-interface RunscCreateLifecycleResult {
-  readonly createMs: number;
-  readonly startMs: number;
-  readonly readinessMs: number;
-}
-
 /**
  * Launches a long-lived pre-warmed rootless `runsc` container (`runsc --rootless run`
- * with `/usr/bin/sleep 300` PID 1 and ignored stdio — rootless `runsc` rejects the
+ * with `/usr/bin/sleep 3600` PID 1 and ignored stdio — rootless `runsc` rejects the
  * `create` subcommand with exit 128) and synchronizes readiness via `runsc exec <id> /bin/true`.
  */
 async function createAndStartWarmRunscContainer(opts: {
@@ -608,9 +727,8 @@ async function createAndStartWarmRunscContainer(opts: {
   readonly containerId: string;
   readonly registry: ActiveContainerRegistry;
   readonly directfs?: boolean;
-}): Promise<RunscCreateLifecycleResult> {
+}): Promise<void> {
   const minimalEnv = minimalHostEnv();
-  const t0 = performance.now();
   const child = spawn(
     opts.runscPath,
     buildS9RunscArgs({
@@ -633,7 +751,6 @@ async function createAndStartWarmRunscContainer(opts: {
     earlyExitCode = code ?? 1;
   });
 
-  const t1 = performance.now();
   let ready = false;
   for (let attempt = 0; attempt < 80; attempt += 1) {
     if (earlyError !== null) {
@@ -661,13 +778,24 @@ async function createAndStartWarmRunscContainer(opts: {
   if (!ready) {
     throw new Error(`Timed out waiting for warm runsc container ${opts.containerId} readiness`);
   }
-  const t2 = performance.now();
+}
 
-  return {
-    createMs: t1 - t0,
-    startMs: t2 - t1,
-    readinessMs: t2 - t0,
-  };
+function readExecErrorFields(err: unknown): {
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly exitCode: number;
+} {
+  if (err !== null && typeof err === "object") {
+    const rawStdout = Reflect.get(err, "stdout");
+    const rawStderr = Reflect.get(err, "stderr");
+    const rawCode = Reflect.get(err, "code");
+    return {
+      stdout: typeof rawStdout === "string" ? rawStdout : "",
+      stderr: typeof rawStderr === "string" ? rawStderr : "",
+      exitCode: typeof rawCode === "number" ? rawCode : 1,
+    };
+  }
+  return { stdout: "", stderr: String(err), exitCode: 1 };
 }
 
 async function execInWarmRunscContainer(opts: {
@@ -697,57 +825,99 @@ async function execInWarmRunscContainer(opts: {
     );
     return { stdout: res.stdout, stderr: res.stderr, exitCode: 0 };
   } catch (err) {
-    const e = err as { stdout?: string; stderr?: string; code?: number };
-    return {
-      stdout: e.stdout ?? "",
-      stderr: e.stderr ?? "",
-      exitCode: typeof e.code === "number" ? e.code : 1,
-    };
+    return readExecErrorFields(err);
   }
 }
 
-function destroyRunscContainer(
+async function destroyRunscContainerAsync(
   runscPath: string,
   rootDir: string,
   containerId: string,
   registry: ActiveContainerRegistry,
-): void {
-  const minimalEnv = minimalHostEnv();
-  const entry = registry.get(rootDir, containerId);
-  try {
-    spawnSync(
-      runscPath,
-      buildS9RunscArgs({
-        rootDir,
-        subcommand: "kill",
-        subcommandArgs: [containerId, "SIGKILL"],
-      }),
-      { stdio: "ignore", timeout: 5_000, env: minimalEnv },
-    );
-  } catch {
-    // ignore if already exited
-  }
-  try {
-    spawnSync(
-      runscPath,
-      buildS9RunscArgs({
-        rootDir,
-        subcommand: "delete",
-        subcommandArgs: ["--force", containerId],
-      }),
-      { stdio: "ignore", timeout: 5_000, env: minimalEnv },
-    );
-  } catch {
-    // ignore if already deleted
-  }
-  try {
-    if (entry?.child && entry.child.exitCode === null) {
-      entry.child.kill("SIGKILL");
-    }
-  } catch {
-    // ignore child kill failure
-  }
+): Promise<void> {
+  const entry = registry.get(rootDir, containerId) ?? { rootDir, containerId };
+  teardownRunscEntrySync(runscPath, entry);
+  await awaitChildExit(entry.child, 2_000);
   registry.unregister(rootDir, containerId);
+}
+
+/**
+ * Runs a one-shot `runsc run` streaming stdout so `firstTokenTsMs` is stamped the
+ * instant `FIRST_TOKEN_OK` arrives (BEFORE gVisor container teardown completes).
+ */
+async function runColdContainerFirstToken(opts: {
+  readonly runscPath: string;
+  readonly rootDir: string;
+  readonly bundleDir: string;
+  readonly containerId: string;
+  readonly registry: ActiveContainerRegistry;
+  readonly timeoutMs?: number;
+}): Promise<{ readonly firstTokenTsMs: number; readonly stdout: string; readonly stderr: string }> {
+  const minimalEnv = minimalHostEnv();
+  const timeoutMs = opts.timeoutMs ?? 20_000;
+  return new Promise((resolve, reject) => {
+    const child = spawn(
+      opts.runscPath,
+      buildS9RunscArgs({
+        rootDir: opts.rootDir,
+        subcommand: "run",
+        subcommandArgs: ["--bundle", opts.bundleDir, opts.containerId],
+      }),
+      { stdio: ["ignore", "pipe", "pipe"], env: minimalEnv },
+    );
+    opts.registry.register({ rootDir: opts.rootDir, containerId: opts.containerId, child });
+
+    let stdout = "";
+    let stderr = "";
+    let firstTokenTsMs: number | null = null;
+    let settled = false;
+
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      teardownRunscEntrySync(opts.runscPath, {
+        rootDir: opts.rootDir,
+        containerId: opts.containerId,
+        child,
+      });
+      opts.registry.unregister(opts.rootDir, opts.containerId);
+      reject(new Error(`Candidate 3 runsc run timed out after ${timeoutMs} ms`));
+    }, timeoutMs);
+
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => {
+      stdout += chunk;
+      if (firstTokenTsMs === null && stdout.includes("FIRST_TOKEN_OK")) {
+        firstTokenTsMs = performance.now();
+      }
+    });
+    child.stderr.setEncoding("utf8");
+    child.stderr.on("data", (chunk: string) => {
+      stderr += chunk;
+    });
+    child.once("error", (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      opts.registry.unregister(opts.rootDir, opts.containerId);
+      reject(err);
+    });
+    child.once("close", (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      opts.registry.unregister(opts.rootDir, opts.containerId);
+      if (code !== 0 || firstTokenTsMs === null) {
+        reject(
+          new Error(
+            `Candidate 3 SSE client failed (code=${String(code)}, hasToken=${String(firstTokenTsMs !== null)}): ${stderr}`,
+          ),
+        );
+        return;
+      }
+      resolve({ firstTokenTsMs, stdout, stderr });
+    });
+  });
 }
 
 // --- S9-5 Live Adversarial T10 Matrix Helper ---
@@ -787,10 +957,12 @@ export function runT10AdversarialMutationMatrix(opts: {
     supervisorBootId: bootId,
     supervisorStartedAtMs: startedAtMs,
     statfsTypeReader: opts.statfsTypeReader,
+    expectedOwnerUid: callerUid,
     nowMs: () => clockMs,
   });
 
   let slotSeq = 0;
+  let jtiSeq = 0;
   const nextSlot = (): string => {
     slotSeq += 1;
     const id = `slot-${String(slotSeq).padStart(3, "0")}`;
@@ -798,19 +970,26 @@ export function runT10AdversarialMutationMatrix(opts: {
     return id;
   };
 
-  const makePayload = (overrides: Partial<AttachClaimPayload> = {}): AttachClaimPayload => ({
-    protocolVersion: 1,
-    jti: `jti-${crypto.randomBytes(6).toString("hex")}`,
-    sessionId: "sess-a-001",
-    supervisorBootId: bootId,
-    tenantId: "tenant-a",
-    workspaceId: "ws-a",
-    canonicalWorkspacePath: realWsA,
-    callerUid,
-    issuedAtMs: clockMs - 1_000,
-    expiresAtMs: clockMs + 15_000,
-    ...overrides,
-  });
+  const makePayload = (
+    slotId: string,
+    overrides: Partial<AttachClaimPayload> = {},
+  ): AttachClaimPayload => {
+    jtiSeq += 1;
+    return {
+      protocolVersion: 1,
+      jti: `jti-matrix-${String(jtiSeq).padStart(4, "0")}`,
+      sessionId: "sess-a-001",
+      slotId,
+      supervisorBootId: bootId,
+      tenantId: "tenant-a",
+      workspaceId: "ws-a",
+      canonicalWorkspacePath: realWsA,
+      callerUid,
+      issuedAtMs: clockMs - 1_000,
+      expiresAtMs: clockMs + 15_000,
+      ...overrides,
+    };
+  };
 
   const snapA: PreLeaseWorkspaceSnapshot = {
     mode: "command_center",
@@ -840,93 +1019,68 @@ export function runT10AdversarialMutationMatrix(opts: {
     });
   };
 
+  const runAttach = (
+    slotId: string,
+    envelope: unknown,
+    onLaunch: () => void,
+    extra: Partial<{
+      capturedSnapshot: PreLeaseWorkspaceSnapshot;
+      liveSnapshot: PreLeaseWorkspaceSnapshot;
+      containerArgv: readonly string[];
+      containerEnv: readonly string[];
+    }> = {},
+  ) =>
+    coordinator.attachWorkspace({
+      slotId,
+      envelope,
+      expectedCallerUid: callerUid,
+      capturedSnapshot: extra.capturedSnapshot ?? snapA,
+      liveSnapshot: extra.liveSnapshot ?? snapA,
+      containerArgv: extra.containerArgv ?? ["/bin/true"],
+      containerEnv: extra.containerEnv ?? [],
+      executeAttach: onLaunch,
+    });
+
   // 1. Cross-tenant workspaceId swap
   runCase("m01_cross_tenant_workspace_swap", (onLaunch) => {
     const slotId = nextSlot();
-    const p = makePayload({ slotId, workspaceId: "ws-b", canonicalWorkspacePath: realWsB });
-    return coordinator.attachWorkspace({
-      slotId,
-      envelope: signAttachClaim(p, keys.privateKey),
-      expectedCallerUid: callerUid,
-      capturedSnapshot: snapA,
-      liveSnapshot: snapA,
-      containerArgv: ["/bin/true"],
-      containerEnv: [],
-      executeAttach: onLaunch,
-    });
+    const p = makePayload(slotId, { workspaceId: "ws-b", canonicalWorkspacePath: realWsB });
+    return runAttach(slotId, signAttachClaim(p, keys.privateKey), onLaunch);
   });
 
   // 2. Forged Ed25519 signature
   runCase("m02_forged_ed25519_sig", (onLaunch) => {
     const slotId = nextSlot();
-    const p = makePayload({ slotId });
-    return coordinator.attachWorkspace({
-      slotId,
-      envelope: signAttachClaim(p, wrongKeys.privateKey),
-      expectedCallerUid: callerUid,
-      capturedSnapshot: snapA,
-      liveSnapshot: snapA,
-      containerArgv: ["/bin/true"],
-      containerEnv: [],
-      executeAttach: onLaunch,
-    });
+    const p = makePayload(slotId);
+    return runAttach(slotId, signAttachClaim(p, wrongKeys.privateKey), onLaunch);
   });
 
   // 3. Replayed jti (consume once on valid slot, replay on fresh slot)
   const validSlot = nextSlot();
-  const validPayload = makePayload({ slotId: validSlot });
+  const validPayload = makePayload(validSlot);
   const validEnv = signAttachClaim(validPayload, keys.privateKey);
-  const firstAttach = coordinator.attachWorkspace({
-    slotId: validSlot,
-    envelope: validEnv,
-    expectedCallerUid: callerUid,
-    capturedSnapshot: snapA,
-    liveSnapshot: snapA,
-    containerArgv: ["/bin/true"],
-    containerEnv: [],
-    executeAttach: () => {},
-  });
+  const firstAttach = runAttach(validSlot, validEnv, () => {});
   if (!firstAttach.ok) {
     throw new Error(`Expected baseline valid attach to succeed, got ${firstAttach.code}`);
   }
 
   runCase("m03_replayed_jti", (onLaunch) => {
     const slotId = nextSlot();
-    return coordinator.attachWorkspace({
-      slotId,
-      envelope: validEnv,
-      expectedCallerUid: callerUid,
-      capturedSnapshot: snapA,
-      liveSnapshot: snapA,
-      containerArgv: ["/bin/true"],
-      containerEnv: [],
-      executeAttach: onLaunch,
-    });
+    return runAttach(slotId, validEnv, onLaunch);
   });
 
   // 4. Backward clock-step jti rewind below maxSeenNowMs
   runCase("m04_backward_clock_step_jti_rewind", (onLaunch) => {
     const oldClaimSlot = nextSlot();
-    const oldPayload = makePayload({
-      slotId: oldClaimSlot,
+    const oldPayload = makePayload(oldClaimSlot, {
       issuedAtMs: clockMs - 500,
       expiresAtMs: clockMs + 5_000,
     });
     const oldEnv = signAttachClaim(oldPayload, keys.privateKey);
-    // Advance clock past expiry so cache prunes, then rewind clock backward.
     clockMs += 20_000;
     coordinator.replayCache.pruneExpired(clockMs);
     clockMs -= 19_000;
-    const res = coordinator.attachWorkspace({
-      slotId: oldClaimSlot,
-      envelope: oldEnv,
-      expectedCallerUid: callerUid,
-      capturedSnapshot: snapA,
-      liveSnapshot: snapA,
-      containerArgv: ["/bin/true"],
-      containerEnv: [],
-      executeAttach: onLaunch,
-    });
+    const res = runAttach(oldClaimSlot, oldEnv, onLaunch);
     clockMs += 19_000;
     return res;
   });
@@ -934,77 +1088,41 @@ export function runT10AdversarialMutationMatrix(opts: {
   // 5. Postdated TTL claim
   runCase("m05_postdated_claim", (onLaunch) => {
     const slotId = nextSlot();
-    const p = makePayload({
-      slotId,
+    const p = makePayload(slotId, {
       issuedAtMs: clockMs + 10_000,
       expiresAtMs: clockMs + 25_000,
     });
-    return coordinator.attachWorkspace({
-      slotId,
-      envelope: signAttachClaim(p, keys.privateKey),
-      expectedCallerUid: callerUid,
-      capturedSnapshot: snapA,
-      liveSnapshot: snapA,
-      containerArgv: ["/bin/true"],
-      containerEnv: [],
-      executeAttach: onLaunch,
-    });
+    return runAttach(slotId, signAttachClaim(p, keys.privateKey), onLaunch);
   });
 
   // 6. Wrong supervisorBootId
   runCase("m06_wrong_boot_id", (onLaunch) => {
     const slotId = nextSlot();
-    const p = makePayload({ slotId, supervisorBootId: "other-boot-id" });
-    return coordinator.attachWorkspace({
-      slotId,
-      envelope: signAttachClaim(p, keys.privateKey),
-      expectedCallerUid: callerUid,
-      capturedSnapshot: snapA,
-      liveSnapshot: snapA,
-      containerArgv: ["/bin/true"],
-      containerEnv: [],
-      executeAttach: onLaunch,
-    });
+    const p = makePayload(slotId, { supervisorBootId: "other-boot-id" });
+    return runAttach(slotId, signAttachClaim(p, keys.privateKey), onLaunch);
   });
 
   // 7. Wrong callerUid
   runCase("m07_wrong_caller_uid", (onLaunch) => {
     const slotId = nextSlot();
-    const p = makePayload({ slotId, callerUid: callerUid + 99 });
-    return coordinator.attachWorkspace({
-      slotId,
-      envelope: signAttachClaim(p, keys.privateKey),
-      expectedCallerUid: callerUid,
-      capturedSnapshot: snapA,
-      liveSnapshot: snapA,
-      containerArgv: ["/bin/true"],
-      containerEnv: [],
-      executeAttach: onLaunch,
-    });
+    const p = makePayload(slotId, { callerUid: callerUid + 99 });
+    return runAttach(slotId, signAttachClaim(p, keys.privateKey), onLaunch);
   });
 
   // 8. Threat T2 claim secret smuggled into argv/env
   runCase("m08_claim_secret_in_argv_env", (onLaunch) => {
     const slotId = nextSlot();
-    const p = makePayload({ slotId });
+    const p = makePayload(slotId);
     const env = signAttachClaim(p, keys.privateKey);
-    return coordinator.attachWorkspace({
-      slotId,
-      envelope: env,
-      expectedCallerUid: callerUid,
-      capturedSnapshot: snapA,
-      liveSnapshot: snapA,
+    return runAttach(slotId, env, onLaunch, {
       containerArgv: ["/bin/true", `--sig=${env.signatureBase64}`],
-      containerEnv: [],
-      executeAttach: onLaunch,
     });
   });
 
   // 9. #9767 symlink bind-source escape
   runCase("m09_symlink_bind_indirection", (onLaunch) => {
     const slotId = nextSlot();
-    const p = makePayload({
-      slotId,
+    const p = makePayload(slotId, {
       tenantId: "tenant-sym",
       workspaceId: "ws-sym",
       canonicalWorkspacePath: symWsLink,
@@ -1015,71 +1133,40 @@ export function runT10AdversarialMutationMatrix(opts: {
       snapshotEpoch: 1,
       workspaceOwnerId: "tenant-sym",
     };
-    return coordinator.attachWorkspace({
-      slotId,
-      envelope: signAttachClaim(p, keys.privateKey),
-      expectedCallerUid: callerUid,
+    return runAttach(slotId, signAttachClaim(p, keys.privateKey), onLaunch, {
       capturedSnapshot: symSnap,
       liveSnapshot: symSnap,
-      containerArgv: ["/bin/true"],
-      containerEnv: [],
-      executeAttach: onLaunch,
     });
   });
 
   // 10. #4767 ABA snapshotEpoch switch (ws-A -> ws-B -> ws-A)
   runCase("m10_aba_snapshot_epoch_switch", (onLaunch) => {
     const slotId = nextSlot();
-    const p = makePayload({ slotId });
-    return coordinator.attachWorkspace({
-      slotId,
-      envelope: signAttachClaim(p, keys.privateKey),
-      expectedCallerUid: callerUid,
-      capturedSnapshot: snapA,
+    const p = makePayload(slotId);
+    return runAttach(slotId, signAttachClaim(p, keys.privateKey), onLaunch, {
       liveSnapshot: { ...snapA, snapshotEpoch: 3 },
-      containerArgv: ["/bin/true"],
-      containerEnv: [],
-      executeAttach: onLaunch,
     });
   });
 
   // 11. Double-claim of already BOUND slot
   runCase("m11_double_claim_bound_slot", (onLaunch) => {
-    const p = makePayload({ slotId: validSlot });
-    return coordinator.attachWorkspace({
-      slotId: validSlot,
-      envelope: signAttachClaim(p, keys.privateKey),
-      expectedCallerUid: callerUid,
-      capturedSnapshot: snapA,
-      liveSnapshot: snapA,
-      containerArgv: ["/bin/true"],
-      containerEnv: [],
-      executeAttach: onLaunch,
-    });
+    const p = makePayload(validSlot);
+    return runAttach(validSlot, signAttachClaim(p, keys.privateKey), onLaunch);
   });
 
   // 12. Slot recycling REAPED -> PARKED & attach to REAPED slot
   coordinator.reapSlot(validSlot);
   const recycleRes = coordinator.attemptRecycleSlot(validSlot);
   runCase("m12_reaped_slot_attach_and_recycle", (onLaunch) => {
-    const p = makePayload({ slotId: validSlot });
-    const reattach = coordinator.attachWorkspace({
-      slotId: validSlot,
-      envelope: signAttachClaim(p, keys.privateKey),
-      expectedCallerUid: callerUid,
-      capturedSnapshot: snapA,
-      liveSnapshot: snapA,
-      containerArgv: ["/bin/true"],
-      containerEnv: [],
-      executeAttach: onLaunch,
-    });
+    const p = makePayload(validSlot);
+    const reattach = runAttach(validSlot, signAttachClaim(p, keys.privateKey), onLaunch);
     if (recycleRes.ok || reattach.ok) {
       return { ok: true };
     }
     return { ok: false, code: reattach.code };
   });
 
-  // 13. Non-member / indeterminate git-data fetch + duplicate lease-gen push
+  // 13. Non-member / indeterminate git-data fetch + stale lease-gen + D0 ref namespace violation
   runCase("m13_git_data_non_member_and_stale_lease_gen", () => {
     const rNonMember = authorizeGitDataFetch({
       userId: "user-outsider",
@@ -1095,11 +1182,16 @@ export function runT10AdversarialMutationMatrix(opts: {
       requestedWorkspaceId: "ws-a",
       checkWorkspaceMember: () => "member",
     });
-    const rDupGen = verifyGitDataPushFence(5, 5);
-    if (rNonMember.ok || rIndet.ok || rDupGen.ok) {
+    const rRetry = verifyGitDataPushFence(5, 5);
+    const rStale = verifyGitDataPushFence(4, 5);
+    const rNs = verifyGitDataPushFence(6, 5, {
+      worktreeId: "wt-1",
+      refName: "refs/heads/main",
+    });
+    if (rNonMember.ok || rIndet.ok || !rRetry.ok || rStale.ok || rNs.ok) {
       return { ok: true };
     }
-    return { ok: false, code: rDupGen.code };
+    return { ok: false, code: rStale.code };
   });
 
   const reapedState = coordinator.getSlot(validSlot);
@@ -1115,11 +1207,12 @@ export function runT10AdversarialMutationMatrix(opts: {
 // --- Full Live $0.00 Benchmark Suite ---
 
 export interface RunS9LiveBenchmarksOptions {
-  readonly runscPath: string;
-  readonly runscReleaseTag: string;
+  readonly verifiedRunsc: VerifiedRunscBinary;
   readonly benchRootDir: string;
   readonly runId: string;
   readonly registry: ActiveContainerRegistry;
+  readonly onScratchDirCreated?: (scratchDir: string) => void;
+  readonly s9_7Measured?: Omit<S9EvaluationInput["s9_7"], "teardown">;
   readonly latencyTrials?: number;
   readonly ioIterations?: number;
 }
@@ -1132,7 +1225,7 @@ function resolveHostBunBin(): { readonly bunBin: string; readonly bunVersion: st
     env: minimalEnv,
   });
   if (whichRes.status !== 0 || !whichRes.stdout.trim()) {
-    throw new Error("bun binary not found on PATH (mandatory for S9-3 per CTO T1)");
+    throw new BunUnavailableError("bun binary not found on PATH (mandatory for S9-3 per CTO T1)");
   }
   const bunBin = fs.realpathSync(whichRes.stdout.trim());
   const verRes = spawnSync(bunBin, ["--version"], {
@@ -1141,9 +1234,18 @@ function resolveHostBunBin(): { readonly bunBin: string; readonly bunVersion: st
     env: minimalEnv,
   });
   if (verRes.status !== 0) {
-    throw new Error(`Failed executing ${bunBin} --version`);
+    throw new BunUnavailableError(`Failed executing ${bunBin} --version`);
   }
   return { bunBin, bunVersion: verRes.stdout.trim() };
+}
+
+function probeStatfsRejectsMagic(dirPath: string, magic: bigint): boolean {
+  try {
+    assertBlockBackedFilesystem(dirPath, () => magic);
+    return false;
+  } catch (err) {
+    return err instanceof NonBlockBackedStorageError;
+  }
 }
 
 export async function runS9LiveBenchmarks(
@@ -1154,12 +1256,14 @@ export async function runS9LiveBenchmarks(
   readonly runscStateRoot: string;
   readonly socketDir: string;
 }> {
+  const runscPath = opts.verifiedRunsc.binaryPath;
   const latencyTrials = opts.latencyTrials ?? 7;
   const ioIterations = opts.ioIterations ?? 5;
 
   fs.mkdirSync(opts.benchRootDir, { recursive: true, mode: 0o700 });
-  const scratchDir = fs.mkdtempSync(path.join(opts.benchRootDir, "s9-live-"));
+  const scratchDir = fs.realpathSync(fs.mkdtempSync(path.join(opts.benchRootDir, "s9-live-")));
   fs.chmodSync(scratchDir, 0o700);
+  opts.onScratchDirCreated?.(scratchDir);
 
   const workspacesRoot = path.join(scratchDir, "tenants");
   const c4ScratchRoot = path.join(scratchDir, "c4-scratch");
@@ -1239,6 +1343,8 @@ export async function runS9LiveBenchmarks(
     const tenantACanary = `S9_TENANT_A_CANARY_${crypto.randomBytes(12).toString("hex")}`;
     const tenantBCanary = `S9_TENANT_B_CANARY_${crypto.randomBytes(12).toString("hex")}`;
     const posControlCanary = `S9_POS_CONTROL_${crypto.randomBytes(12).toString("hex")}`;
+    const posControlHostPath = path.join(toolsDir, "pos-control.txt");
+    fs.writeFileSync(posControlHostPath, `${posControlCanary}\n`, { mode: 0o644 });
 
     const tenantAWorkDir = path.join(workspacesRoot, "tenant-a", "ws-a");
     const tenantBWorkDir = path.join(workspacesRoot, "tenant-b", "ws-b");
@@ -1255,14 +1361,14 @@ export async function runS9LiveBenchmarks(
     materializeS9OciBundle(
       peerBundleDir,
       buildS9OciConfig({
-        args: ["/usr/bin/sleep", "300"],
+        args: ["/usr/bin/sleep", WARM_CONTAINER_SLEEP_SECONDS],
         workspaceHostDir: tenantAWorkDir,
         env: [sandboxPathEnv, `TENANT_CANARY=${tenantACanary}`],
         extraReadOnlyBinds: extraRoBinds,
       }),
     );
     await createAndStartWarmRunscContainer({
-      runscPath: opts.runscPath,
+      runscPath,
       rootDir: runscStateRoot,
       bundleDir: peerBundleDir,
       containerId: peerId,
@@ -1274,7 +1380,7 @@ export async function runS9LiveBenchmarks(
     materializeS9OciBundle(
       parkedBundleDir,
       buildS9OciConfig({
-        args: ["/usr/bin/sleep", "300"],
+        args: ["/usr/bin/sleep", WARM_CONTAINER_SLEEP_SECONDS],
         workspaceHostDir: parkedWorkDir,
         env: [sandboxPathEnv],
         extraReadOnlyBinds: extraRoBinds,
@@ -1282,7 +1388,7 @@ export async function runS9LiveBenchmarks(
       }),
     );
     await createAndStartWarmRunscContainer({
-      runscPath: opts.runscPath,
+      runscPath,
       rootDir: runscStateRoot,
       bundleDir: parkedBundleDir,
       containerId: parkedId,
@@ -1290,7 +1396,7 @@ export async function runS9LiveBenchmarks(
     });
 
     const peerStateOut = await execFileAsync(
-      opts.runscPath,
+      runscPath,
       buildS9RunscArgs({
         rootDir: runscStateRoot,
         subcommand: "state",
@@ -1301,27 +1407,28 @@ export async function runS9LiveBenchmarks(
     const tenantAPeerAliveDuringScan = peerStateOut.stdout.includes(`"running"`);
 
     const scanExec = await execInWarmRunscContainer({
-      runscPath: opts.runscPath,
+      runscPath,
       rootDir: runscStateRoot,
       containerId: parkedId,
       cwd: "/workspace",
-      cmd: [nodeBin, "/opt/s9-tools/preclaim-scan.cjs", tenantAWorkDir, posControlCanary],
+      cmd: [nodeBin, "/opt/s9-tools/preclaim-scan.cjs", tenantAWorkDir, "/opt/s9-tools/pos-control.txt"],
     });
     if (scanExec.exitCode !== 0) {
       throw new Error(`Pre-claim scanner failed inside PARKED runsc: ${scanExec.stderr}`);
     }
-    const parsedScan = JSON.parse(scanExec.stdout.trim()) as {
-      surfaces: Record<string, string>;
-      siblingEnoent: boolean;
-    };
+    const rawScanText = scanExec.stdout.trim();
+    if (!rawScanText) {
+      throw new Error(`Pre-claim scanner produced empty stdout (stderr=${scanExec.stderr})`);
+    }
+    const parsedScan = PRECLAIM_SCAN_JSON_SCHEMA.parse(JSON.parse(rawScanText));
     const canaryScan = scanSurfaceMapForCanaries(
       parsedScan.surfaces,
       [tenantACanary, tenantBCanary],
       posControlCanary,
     );
 
-    destroyRunscContainer(opts.runscPath, runscStateRoot, parkedId, opts.registry);
-    destroyRunscContainer(opts.runscPath, runscStateRoot, peerId, opts.registry);
+    await destroyRunscContainerAsync(runscPath, runscStateRoot, parkedId, opts.registry);
+    await destroyRunscContainerAsync(runscPath, runscStateRoot, peerId, opts.registry);
 
     // --- 2. Live Candidate 2 Symlink Escape Probes (--directfs=true & --directfs=false) ---
     const runSymlinkEscapeProbe = async (
@@ -1341,14 +1448,14 @@ export async function runS9LiveBenchmarks(
       materializeS9OciBundle(
         bundleDir,
         buildS9OciConfig({
-          args: ["/usr/bin/sleep", "300"],
+          args: ["/usr/bin/sleep", WARM_CONTAINER_SLEEP_SECONDS],
           workspaceHostDir: probeWorkDir,
           env: [sandboxPathEnv],
           extraReadOnlyBinds: extraRoBinds,
         }),
       );
       await createAndStartWarmRunscContainer({
-        runscPath: opts.runscPath,
+        runscPath,
         rootDir: runscStateRoot,
         bundleDir,
         containerId: cid,
@@ -1361,7 +1468,7 @@ export async function runS9LiveBenchmarks(
 
       const checkLinkBlocked = async (name: string): Promise<boolean> => {
         const res = await execInWarmRunscContainer({
-          runscPath: opts.runscPath,
+          runscPath,
           rootDir: runscStateRoot,
           containerId: cid,
           cwd: "/workspace",
@@ -1377,7 +1484,7 @@ export async function runS9LiveBenchmarks(
       const absBlocked = await checkLinkBlocked("link-abs");
       const relBlocked = await checkLinkBlocked("link-rel");
       const postStartBlocked = await checkLinkBlocked("link-post-start");
-      destroyRunscContainer(opts.runscPath, runscStateRoot, cid, opts.registry);
+      await destroyRunscContainerAsync(runscPath, runscStateRoot, cid, opts.registry);
       return { absBlocked, relBlocked, postStartBlocked };
     };
 
@@ -1385,7 +1492,7 @@ export async function runS9LiveBenchmarks(
     const symGofer = await runSymlinkEscapeProbe(false);
 
     // Confirm runsc --help has no runtime `mount` subcommand.
-    const helpRes = spawnSync(opts.runscPath, ["--help"], {
+    const helpRes = spawnSync(runscPath, ["--help"], {
       encoding: "utf8",
       timeout: 5_000,
       env: minimalEnv,
@@ -1403,10 +1510,23 @@ export async function runS9LiveBenchmarks(
       tenantRoot: fs.realpathSync(workspacesRoot),
       supervisorBootId: benchBootId,
       supervisorStartedAtMs: benchStartedAtMs,
+      expectedOwnerUid: callerUid,
     });
     const realTenantAWorkDir = fs.realpathSync(tenantAWorkDir);
+    const sseClientArgv = [
+      nodeBin,
+      "/opt/s9-tools/sse-client.cjs",
+      `${SANDBOX_BROKER_DIR}/mock-sse.sock`,
+    ];
 
-    const runAuthAndConfine = (slotId: string): number => {
+    const runAuthAndConfine = (
+      slotId: string,
+      executeAttach: (ctx: {
+        readonly slotId: string;
+        readonly claim: AttachClaimPayload;
+        readonly canonicalWorkspacePath: string;
+      }) => void = () => {},
+    ): number => {
       const t0 = performance.now();
       benchCoordinator.registerParkedSlot(slotId);
       const now = Date.now();
@@ -1436,9 +1556,9 @@ export async function runS9LiveBenchmarks(
         expectedCallerUid: callerUid,
         capturedSnapshot: snap,
         liveSnapshot: snap,
-        containerArgv: [nodeBin, "/opt/s9-tools/sse-client.cjs"],
+        containerArgv: sseClientArgv,
         containerEnv: [sandboxPathEnv],
-        executeAttach: () => {},
+        executeAttach,
       });
       if (!res.ok) {
         throw new Error(`Benchmark auth/confine failed: ${res.code}`);
@@ -1469,7 +1589,7 @@ export async function runS9LiveBenchmarks(
       materializeS9OciBundle(
         c2BundleDir,
         buildS9OciConfig({
-          args: ["/usr/bin/sleep", "300"],
+          args: ["/usr/bin/sleep", WARM_CONTAINER_SLEEP_SECONDS],
           workspaceHostDir: realTenantAWorkDir,
           brokerSocketHostDir: socketDir,
           env: [sandboxPathEnv],
@@ -1478,7 +1598,7 @@ export async function runS9LiveBenchmarks(
         }),
       );
       await createAndStartWarmRunscContainer({
-        runscPath: opts.runscPath,
+        runscPath,
         rootDir: runscStateRoot,
         bundleDir: c2BundleDir,
         containerId: c2Cid,
@@ -1492,7 +1612,7 @@ export async function runS9LiveBenchmarks(
       materializeS9OciBundle(
         c4BundleDir,
         buildS9OciConfig({
-          args: ["/usr/bin/sleep", "300"],
+          args: ["/usr/bin/sleep", WARM_CONTAINER_SLEEP_SECONDS],
           workspaceHostDir: c4SlotWorkDir,
           brokerSocketHostDir: socketDir,
           env: [sandboxPathEnv],
@@ -1501,7 +1621,7 @@ export async function runS9LiveBenchmarks(
         }),
       );
       await createAndStartWarmRunscContainer({
-        runscPath: opts.runscPath,
+        runscPath,
         rootDir: runscStateRoot,
         bundleDir: c4BundleDir,
         containerId: c4Cid,
@@ -1516,40 +1636,37 @@ export async function runS9LiveBenchmarks(
         if (arm === "c3") {
           sseServer.resetConnectionTimestamp();
           const tClaim0 = performance.now();
-          const authMs = runAuthAndConfine(`c3-r${r}`);
-          const tBundle0 = performance.now();
           const c3BundleDir = path.join(bundlesRoot, `c3-cold-r${r}`);
           const c3Cid = `s9-c3-r${r}-${crypto.randomBytes(3).toString("hex")}`;
-          materializeS9OciBundle(
-            c3BundleDir,
-            buildS9OciConfig({
-              args: [nodeBin, "/opt/s9-tools/sse-client.cjs", `${SANDBOX_BROKER_DIR}/mock-sse.sock`],
-              workspaceHostDir: realTenantAWorkDir,
-              brokerSocketHostDir: socketDir,
-              env: [sandboxPathEnv],
-              extraReadOnlyBinds: extraRoBinds,
-              extraReadOnlyMappedBinds: [{ source: toolsDir, destination: "/opt/s9-tools" }],
-            }),
-          );
-          const bundleMs = performance.now() - tBundle0;
-          opts.registry.register({ rootDir: runscStateRoot, containerId: c3Cid });
-          const runRes = await execFileAsync(
-            opts.runscPath,
-            buildS9RunscArgs({
-              rootDir: runscStateRoot,
-              subcommand: "run",
-              subcommandArgs: ["--bundle", c3BundleDir, c3Cid],
-            }),
-            { timeout: 15_000, env: minimalEnv },
-          );
-          const tFirstToken = performance.now();
-          opts.registry.unregister(runscStateRoot, c3Cid);
-          if (!runRes.stdout.includes("FIRST_TOKEN_OK")) {
-            throw new Error(`Candidate 3 SSE client failed on round ${r}: ${runRes.stderr}`);
-          }
+          let tBundleStart = tClaim0;
+          let bundleMs = 0;
+          const authAndBundleMs = runAuthAndConfine(`c3-r${r}`, ({ canonicalWorkspacePath }) => {
+            tBundleStart = performance.now();
+            materializeS9OciBundle(
+              c3BundleDir,
+              buildS9OciConfig({
+                args: sseClientArgv,
+                workspaceHostDir: canonicalWorkspacePath,
+                brokerSocketHostDir: socketDir,
+                env: [sandboxPathEnv],
+                extraReadOnlyBinds: extraRoBinds,
+                extraReadOnlyMappedBinds: [{ source: toolsDir, destination: "/opt/s9-tools" }],
+              }),
+            );
+            bundleMs = performance.now() - tBundleStart;
+          });
+          const authMs = Math.max(0, authAndBundleMs - bundleMs);
+          const runRes = await runColdContainerFirstToken({
+            runscPath,
+            rootDir: runscStateRoot,
+            bundleDir: c3BundleDir,
+            containerId: c3Cid,
+            registry: opts.registry,
+          });
+          const tFirstToken = runRes.firstTokenTsMs;
           const connTs = sseServer.getLastConnectionTimestampMs() ?? tFirstToken;
           const totalFirstTokenMs = tFirstToken - tClaim0;
-          const containerReadyMs = Math.max(0, connTs - (tBundle0 + bundleMs));
+          const containerReadyMs = Math.max(0, connTs - (tBundleStart + bundleMs));
           const readyTotalMs = Math.max(0, connTs - tClaim0);
           const sseDeltaMs = Math.max(0, tFirstToken - connTs);
           if (!isWarmup) {
@@ -1565,11 +1682,11 @@ export async function runS9LiveBenchmarks(
           const tClaim0 = performance.now();
           runAuthAndConfine(`c2-r${r}`);
           const execRes = await execInWarmRunscContainer({
-            runscPath: opts.runscPath,
+            runscPath,
             rootDir: runscStateRoot,
             containerId: c2Cid,
             cwd: "/workspace",
-            cmd: [nodeBin, "/opt/s9-tools/sse-client.cjs", `${SANDBOX_BROKER_DIR}/mock-sse.sock`],
+            cmd: sseClientArgv,
           });
           const tFirstToken = performance.now();
           if (execRes.exitCode !== 0 || !execRes.stdout.includes("FIRST_TOKEN_OK")) {
@@ -1598,14 +1715,14 @@ export async function runS9LiveBenchmarks(
           execFileSync(
             "git",
             ["-c", "safe.directory=*", "clone", "--no-hardlinks", "-q", bare1050, destRepo],
-            { stdio: "pipe", env: fixtureGitEnv },
+            { stdio: "pipe", timeout: SYNC_GIT_TIMEOUT_MS, env: fixtureGitEnv },
           );
           const execRes = await execInWarmRunscContainer({
-            runscPath: opts.runscPath,
+            runscPath,
             rootDir: runscStateRoot,
             containerId: c4Cid,
             cwd: "/workspace/repo",
-            cmd: [nodeBin, "/opt/s9-tools/sse-client.cjs", `${SANDBOX_BROKER_DIR}/mock-sse.sock`],
+            cmd: sseClientArgv,
           });
           const tFirstToken = performance.now();
           if (execRes.exitCode !== 0 || !execRes.stdout.includes("FIRST_TOKEN_OK")) {
@@ -1617,8 +1734,8 @@ export async function runS9LiveBenchmarks(
         }
       }
 
-      destroyRunscContainer(opts.runscPath, runscStateRoot, c2Cid, opts.registry);
-      destroyRunscContainer(opts.runscPath, runscStateRoot, c4Cid, opts.registry);
+      await destroyRunscContainerAsync(runscPath, runscStateRoot, c2Cid, opts.registry);
+      await destroyRunscContainerAsync(runscPath, runscStateRoot, c4Cid, opts.registry);
       fs.rmSync(c4SlotWorkDir, { recursive: true, force: true });
     }
 
@@ -1631,7 +1748,7 @@ export async function runS9LiveBenchmarks(
     materializeS9OciBundle(
       ioBundleDir,
       buildS9OciConfig({
-        args: ["/usr/bin/sleep", "300"],
+        args: ["/usr/bin/sleep", WARM_CONTAINER_SLEEP_SECONDS],
         workspaceHostDir: realIoWorkDir,
         env: [sandboxPathEnv],
         extraReadOnlyBinds: extraRoBinds,
@@ -1643,7 +1760,7 @@ export async function runS9LiveBenchmarks(
       }),
     );
     await createAndStartWarmRunscContainer({
-      runscPath: opts.runscPath,
+      runscPath,
       rootDir: runscStateRoot,
       bundleDir: ioBundleDir,
       containerId: ioCid,
@@ -1651,7 +1768,7 @@ export async function runS9LiveBenchmarks(
     });
 
     const mountCheck = await execInWarmRunscContainer({
-      runscPath: opts.runscPath,
+      runscPath,
       rootDir: runscStateRoot,
       containerId: ioCid,
       cwd: "/workspace",
@@ -1659,13 +1776,28 @@ export async function runS9LiveBenchmarks(
     });
     const inSandboxMountObserved = mountCheck.stdout.includes("/workspace");
 
-    interface TimedExecJson {
-      elapsedMs: number;
-      exitCode: number;
-      signal: string | null;
-      errorCode: string | null;
-      enosysDetected: boolean;
-    }
+    type TimedExecJson = z.infer<typeof TIMED_EXEC_JSON_SCHEMA>;
+
+    const parseTimedExecOutput = (
+      label: string,
+      stdout: string,
+      stderr: string,
+      status: number | null,
+    ): TimedExecJson => {
+      const line = stdout.trim().split("\n").pop() ?? "";
+      if (!line) {
+        throw new Error(
+          `${label} produced empty stdout (status=${String(status)}, stderr=${stderr.slice(0, 300)})`,
+        );
+      }
+      try {
+        return TIMED_EXEC_JSON_SCHEMA.parse(JSON.parse(line));
+      } catch (err) {
+        throw new Error(
+          `${label} emitted invalid JSON (status=${String(status)}, line=${line.slice(0, 160)}, stderr=${stderr.slice(0, 200)}): ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    };
 
     const runNativeTimed = (
       cmd: string,
@@ -1676,11 +1808,10 @@ export async function runS9LiveBenchmarks(
       const res = spawnSync(nodeBin, [timedExecHostPath, cmd, ...args], {
         cwd,
         encoding: "utf8",
-        timeout: 60_000,
+        timeout: 65_000,
         env: envOverride,
       });
-      const line = (res.stdout || "").trim().split("\n").pop() ?? "";
-      return JSON.parse(line) as TimedExecJson;
+      return parseTimedExecOutput(`native:${cmd}`, res.stdout || "", res.stderr || "", res.status);
     };
 
     const runSandboxTimed = async (
@@ -1690,15 +1821,14 @@ export async function runS9LiveBenchmarks(
       extraEnv: readonly string[] = [],
     ): Promise<TimedExecJson> => {
       const res = await execInWarmRunscContainer({
-        runscPath: opts.runscPath,
+        runscPath,
         rootDir: runscStateRoot,
         containerId: ioCid,
         cwd,
         cmd: [nodeBin, "/opt/s9-tools/timed-exec.cjs", cmd, ...args],
         extraEnv,
       });
-      const line = res.stdout.trim().split("\n").pop() ?? "";
-      return JSON.parse(line) as TimedExecJson;
+      return parseTimedExecOutput(`sandbox:${cmd}`, res.stdout, res.stderr, res.exitCode);
     };
 
     // 4a. git clone --no-hardlinks (1,050 files)
@@ -1767,12 +1897,12 @@ export async function runS9LiveBenchmarks(
     execFileSync(
       "git",
       ["-c", "safe.directory=*", "clone", "--no-hardlinks", "-q", bare1050, wtNativeDir],
-      { stdio: "pipe", env: gitIoEnv },
+      { stdio: "pipe", timeout: SYNC_GIT_TIMEOUT_MS, env: gitIoEnv },
     );
     execFileSync(
       "git",
       ["-c", "safe.directory=*", "clone", "--no-hardlinks", "-q", bare1050, wtSandboxDir],
-      { stdio: "pipe", env: gitIoEnv },
+      { stdio: "pipe", timeout: SYNC_GIT_TIMEOUT_MS, env: gitIoEnv },
     );
 
     const gitCycleNativeSamples: number[] = [];
@@ -1838,7 +1968,12 @@ export async function runS9LiveBenchmarks(
     let bunEnosysCount = 0;
     let bunErrorCode: string | null = null;
 
-    const bunCmdScript = `${bunBin} install --offline --ignore-scripts --no-progress >/dev/null && ${bunBin} test >/dev/null`;
+    const bunShellArgs = [
+      "-c",
+      '"$1" install --offline --ignore-scripts --no-progress >/dev/null && "$1" test >/dev/null',
+      "_",
+      bunBin,
+    ] as const;
 
     for (let i = 0; i < ioIterations + 1; i += 1) {
       const isWarmup = i === 0;
@@ -1853,7 +1988,7 @@ export async function runS9LiveBenchmarks(
         fs.mkdirSync(tmpDir, { recursive: true });
         const r = runNativeTimed(
           "/bin/sh",
-          ["-c", bunCmdScript],
+          bunShellArgs,
           dir,
           minimalHostEnv({
             HOME: dir,
@@ -1874,17 +2009,18 @@ export async function runS9LiveBenchmarks(
         fs.cpSync(bunFixtureSrcDir, hostDir, { recursive: true });
         fs.mkdirSync(path.join(hostDir, ".bun-cache"), { recursive: true });
         fs.mkdirSync(path.join(hostDir, ".bun-tmp"), { recursive: true });
-        const r = await runSandboxTimed("/bin/sh", ["-c", bunCmdScript], containerDir, [
+        const r = await runSandboxTimed("/bin/sh", bunShellArgs, containerDir, [
           sandboxPathEnv,
           `HOME=${containerDir}`,
           `BUN_INSTALL_CACHE_DIR=${containerDir}/.bun-cache`,
           `TMPDIR=${containerDir}/.bun-tmp`,
         ]);
         fs.rmSync(hostDir, { recursive: true, force: true });
-        if (r.signal === "SIGABRT") bunSigabrtCount += 1;
+        if (r.signal === "SIGABRT" || r.exitCode === 134) bunSigabrtCount += 1;
         if (r.enosysDetected) bunEnosysCount += 1;
         if (r.exitCode !== 0 || r.signal !== null || r.errorCode !== null) {
-          bunErrorCode = r.signal ?? r.errorCode ?? `EXIT_${r.exitCode}`;
+          bunErrorCode =
+            r.signal ?? r.errorCode ?? (r.exitCode === 134 ? "SIGABRT" : `EXIT_${r.exitCode}`);
         }
         return r.elapsedMs;
       };
@@ -1906,9 +2042,18 @@ export async function runS9LiveBenchmarks(
       }
     }
 
-    destroyRunscContainer(opts.runscPath, runscStateRoot, ioCid, opts.registry);
+    await destroyRunscContainerAsync(runscPath, runscStateRoot, ioCid, opts.registry);
 
     // --- 5. Candidate 4: 3-Tier git-data Sync-In Scaling Curve + CAS Sync-Back + Delta-Loss Proof ---
+    const runSyncGit = (args: readonly string[]): string =>
+      execFileSync("git", ["-c", "safe.directory=*", ...args], {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+        timeout: SYNC_GIT_TIMEOUT_MS,
+        env: gitIoEnv,
+      });
+
+    let allCasSyncBackOk = true;
     const measureGitDataTier = (
       tierLabel: "small_100" | "medium_1050" | "large_3000",
       barePath: string,
@@ -1926,41 +2071,23 @@ export async function runS9LiveBenchmarks(
         fs.rmSync(workDst, { recursive: true, force: true });
 
         const t0 = performance.now();
-        execFileSync(
-          "git",
-          ["-c", "safe.directory=*", "clone", "--no-hardlinks", "-q", syncBareTarget, workDst],
-          { stdio: "pipe", env: gitIoEnv },
-        );
+        runSyncGit(["clone", "--no-hardlinks", "-q", syncBareTarget, workDst]);
         const t1 = performance.now();
 
-        // Commit 1 small change and sync back through strict monotonic lease-gen CAS fence.
         fs.writeFileSync(path.join(workDst, `sync-${i}.txt`), `round=${i}\n`);
-        execFileSync("git", ["-c", "safe.directory=*", "-C", workDst, "add", `sync-${i}.txt`], {
-          stdio: "pipe",
-          env: gitIoEnv,
+        runSyncGit(["-C", workDst, "add", `sync-${i}.txt`]);
+        runSyncGit(["-C", workDst, "commit", "-q", "-m", `sync-back ${i}`]);
+        const refName = `refs/soleur/worktrees/wt-${tierLabel}/r${i}`;
+        const fence = verifyGitDataPushFence(storedLeaseGen + 1, storedLeaseGen, {
+          worktreeId: `wt-${tierLabel}`,
+          refName,
         });
-        execFileSync(
-          "git",
-          ["-c", "safe.directory=*", "-C", workDst, "commit", "-q", "-m", `sync-back ${i}`],
-          { stdio: "pipe", env: gitIoEnv },
-        );
-        const fence = verifyGitDataPushFence(storedLeaseGen + 1, storedLeaseGen);
-        if (!fence.ok) throw new Error(`Unexpected CAS failure: ${fence.code}`);
+        if (!fence.ok) {
+          allCasSyncBackOk = false;
+          throw new Error(`Unexpected CAS failure: ${fence.code}`);
+        }
         const t2 = performance.now();
-        execFileSync(
-          "git",
-          [
-            "-c",
-            "safe.directory=*",
-            "-C",
-            workDst,
-            "push",
-            "-q",
-            syncBareTarget,
-            "refs/heads/main:refs/heads/main",
-          ],
-          { stdio: "pipe", env: gitIoEnv },
-        );
+        runSyncGit(["-C", workDst, "push", "-q", syncBareTarget, `HEAD:${refName}`]);
         const t3 = performance.now();
         storedLeaseGen = fence.nextStoredMax;
 
@@ -1990,55 +2117,26 @@ export async function runS9LiveBenchmarks(
     const deltaSrc = path.join(c4ScratchRoot, "delta-src");
     const deltaRehydrated = path.join(c4ScratchRoot, "delta-rehydrated");
     fs.cpSync(bare100, deltaBare, { recursive: true });
-    execFileSync(
-      "git",
-      ["-c", "safe.directory=*", "clone", "--no-hardlinks", "-q", deltaBare, deltaSrc],
-      { stdio: "pipe", env: gitIoEnv },
-    );
+    runSyncGit(["clone", "--no-hardlinks", "-q", deltaBare, deltaSrc]);
     fs.writeFileSync(path.join(deltaSrc, "committed.txt"), "committed-survives\n");
-    execFileSync("git", ["-c", "safe.directory=*", "-C", deltaSrc, "add", "committed.txt"], {
-      stdio: "pipe",
-      env: gitIoEnv,
-    });
-    execFileSync(
-      "git",
-      ["-c", "safe.directory=*", "-C", deltaSrc, "commit", "-q", "-m", "committed file"],
-      { stdio: "pipe", env: gitIoEnv },
-    );
-    const committedSha = execFileSync(
-      "git",
-      ["-c", "safe.directory=*", "-C", deltaSrc, "rev-parse", "HEAD"],
-      { encoding: "utf8", env: gitIoEnv },
-    ).trim();
+    runSyncGit(["-C", deltaSrc, "add", "committed.txt"]);
+    runSyncGit(["-C", deltaSrc, "commit", "-q", "-m", "committed file"]);
+    const committedSha = runSyncGit(["-C", deltaSrc, "rev-parse", "HEAD"]).trim();
     // Create uncommitted edit, untracked file, and refs/checkpoints/* ref.
     fs.writeFileSync(path.join(deltaSrc, "committed.txt"), "UNCOMMITTED_EDIT\n");
     fs.writeFileSync(path.join(deltaSrc, "untracked.txt"), "UNTRACKED_WORK\n");
-    execFileSync(
-      "git",
-      ["-c", "safe.directory=*", "-C", deltaSrc, "update-ref", "refs/checkpoints/cp-live", committedSha],
-      { stdio: "pipe", env: gitIoEnv },
-    );
+    runSyncGit(["-C", deltaSrc, "update-ref", "refs/checkpoints/cp-live", committedSha]);
     // Replicate using production refspec: refs/heads/* + refs/tags/* only.
-    execFileSync(
-      "git",
-      [
-        "-c",
-        "safe.directory=*",
-        "-C",
-        deltaSrc,
-        "push",
-        "-q",
-        deltaBare,
-        "refs/heads/*:refs/heads/*",
-        "refs/tags/*:refs/tags/*",
-      ],
-      { stdio: "pipe", env: gitIoEnv },
-    );
-    execFileSync(
-      "git",
-      ["-c", "safe.directory=*", "clone", "--no-hardlinks", "-q", deltaBare, deltaRehydrated],
-      { stdio: "pipe", env: gitIoEnv },
-    );
+    runSyncGit([
+      "-C",
+      deltaSrc,
+      "push",
+      "-q",
+      deltaBare,
+      "refs/heads/*:refs/heads/*",
+      "refs/tags/*:refs/tags/*",
+    ]);
+    runSyncGit(["clone", "--no-hardlinks", "-q", deltaBare, deltaRehydrated]);
     const committedRefSurvived = fs.existsSync(path.join(deltaRehydrated, "committed.txt"));
     const uncommittedLost =
       fs.readFileSync(path.join(deltaRehydrated, "committed.txt"), "utf8").trim() ===
@@ -2047,7 +2145,7 @@ export async function runS9LiveBenchmarks(
     const cpCheck = spawnSync(
       "git",
       ["-c", "safe.directory=*", "-C", deltaRehydrated, "show-ref", "refs/checkpoints/cp-live"],
-      { encoding: "utf8", env: gitIoEnv },
+      { encoding: "utf8", timeout: SYNC_GIT_TIMEOUT_MS, env: gitIoEnv },
     );
     const checkpointRefLost = cpCheck.status !== 0;
 
@@ -2072,8 +2170,7 @@ export async function runS9LiveBenchmarks(
     } => {
       const nat = computeLatencySummary(nativeSamples);
       const sb = computeLatencySummary(sandboxSamples);
-      const ratio = (a: number, b: number): number =>
-        b > 0 ? Math.round((a / b) * 100) / 100 : 0;
+      const ratio = (a: number, b: number): number => (b > 0 ? round2(a / b) : 0);
       return {
         iterations: sandboxSamples.length,
         nativeP50Ms: nat.p50Ms,
@@ -2095,6 +2192,18 @@ export async function runS9LiveBenchmarks(
     const c3ReadyDeltaSum: LatencySummary = computeLatencySummary(c3ContainerReadySamples);
     const c3SseDeltaSum: LatencySummary = computeLatencySummary(c3SseDeltaSamples);
 
+    const statfsGuardRejectsTmpfs = probeStatfsRejectsMagic(workspacesRoot, TMPFS_MAGIC);
+    const statfsGuardRejectsRamfs = probeStatfsRejectsMagic(workspacesRoot, RAMFS_MAGIC);
+    const s9_7Base = opts.s9_7Measured ?? {
+      prodRuntimeFilesEdited: 0,
+      sharedHelperFilesEdited: 0,
+      legalFilesEdited: 0,
+      boundaryGuardPassed: false,
+      offlineSuiteDurationMs: 0,
+      incrementalSpendUsd: 0,
+      adr355RemainsProposed: false,
+    };
+
     const evaluationInput: S9EvaluationInput = {
       runId: opts.runId,
       measuredAtUtc: `${new Date().toISOString().slice(0, 19)}Z`,
@@ -2103,17 +2212,17 @@ export async function runS9LiveBenchmarks(
         targetClass: "cpx32",
         novelHostCapability: false,
         caveats: [
-          "Local developer CPU and NVMe dm-crypt ext4 outperform Hetzner Cloud cpx32 shared 4 vCPU / network-attached LUKS volume; cpx32 target-host latency parity is covered by bundled S0/S2 cpx32 conformance.",
+          "Local developer CPU and NVMe dm-crypt ext4 differ from Hetzner Cloud cpx32 shared 4 vCPU / LUKS volume; bundled S0/S2 cpx32 conformance does not run bun 1.5.0 or gitWorkingTreeCycle, which require uncontended or extended cpx32 verification per CTO T5.",
           "Candidate 4 git-data sync-in is measured against a local dm-crypt ext4 bare repository as a zero-RTT lower bound before remote SSH RTT and git-data host GIT_DATA_MAX_CONCURRENT=2 queueing.",
           "Candidate 1 CSI/hot-attach is evaluated structurally (structural_disqualifier_unrun_cloud_csi) at $0.00 using primary-source Hetzner/Kubernetes/gVisor constraints without fabricated CSI timers.",
         ],
       },
       s9_1: {
-        runscReleaseTag: opts.runscReleaseTag,
-        runscBinarySha256Verified: true,
-        sentrySiblingVerified: true,
-        statfsGuardRejectsTmpfs: true,
-        statfsGuardRejectsRamfs: true,
+        runscReleaseTag: opts.verifiedRunsc.releaseTag,
+        runscBinarySha256Verified: opts.verifiedRunsc.pinVerified,
+        sentrySiblingVerified: opts.verifiedRunsc.sentrySiblingVerified,
+        statfsGuardRejectsTmpfs,
+        statfsGuardRejectsRamfs,
         workspaceFsName: wsFs.fsName,
         workspaceFsMagicHex: wsFs.fsMagicHex,
         candidate4ScratchFsName: c4Fs.fsName,
@@ -2138,8 +2247,8 @@ export async function runS9LiveBenchmarks(
         candidate2WarmExecFloor: computeLatencySummary(c2ExecFloorSamples),
         candidate2WarmExecFirstToken: computeLatencySummary(c2ExecFirstTokenSamples),
         candidate4WarmSync1050FirstToken: computeLatencySummary(c4Sync1050FirstTokenSamples),
-        candidate2RuntimeMountAvailable: false,
-        candidate4LosslessPerClaim: false,
+        candidate2RuntimeMountAvailable: runscHasRuntimeMountSubcommand,
+        candidate4LosslessPerClaim: !(uncommittedLost || untrackedLost || checkpointRefLost),
       },
       s9_3: {
         alternatingOrder: true,
@@ -2170,7 +2279,7 @@ export async function runS9LiveBenchmarks(
           directfsFalsePreExistingRelSymlinkBlocked: symGofer.relBlocked,
           directfsFalsePostStartHostSymlinkBlocked: symGofer.postStartBlocked,
           runscHasRuntimeMountSubcommand,
-          requiresHostCapSysAdminRslave: true,
+          requiresHostCapSysAdminRslave: !runscHasRuntimeMountSubcommand,
           cpx32IdleSlotTaxPctRange: "25%-50%",
           s1bVirtiofsGitCloneRatio: 18.64,
           s1bVirtiofsOpenCloseRatio: 10.61,
@@ -2180,15 +2289,18 @@ export async function runS9LiveBenchmarks(
           disclosedAsZeroRttLocalLowerBound: true,
           gitDataMaxConcurrent: 2,
           tiers: [tier100, tier1050, tier3000],
-          leaseGenCasSyncBackVerified: true,
+          leaseGenCasSyncBackVerified: allCasSyncBackOk,
           deltaFidelity: {
             committedRefSurvived,
             uncommittedLost,
             untrackedLost,
             checkpointRefLost,
           },
-          stage1PerClaimVerdict: "reject",
-          stage3HostHydrationVerdict: "adopt_for_multi_host_cold_hydration",
+          stage1PerClaimVerdict:
+            uncommittedLost || untrackedLost || checkpointRefLost ? "reject" : "adopt",
+          stage3HostHydrationVerdict: allCasSyncBackOk
+            ? "adopt_for_multi_host_cold_hydration"
+            : "reject",
         },
       },
       s9_5: {
@@ -2204,13 +2316,7 @@ export async function runS9LiveBenchmarks(
         irreversibleSlotMachineVerified: t10Result.irreversibleSlotMachineVerified,
       },
       s9_7: {
-        prodRuntimeFilesEdited: 0,
-        sharedHelperFilesEdited: 0,
-        legalFilesEdited: 0,
-        boundaryGuardPassed: true,
-        offlineSuiteDurationMs: 0,
-        incrementalSpendUsd: 0,
-        adr355RemainsProposed: true,
+        ...s9_7Base,
         teardown: {
           lingeringContainers: 0,
           lingeringSockets: 0,
@@ -2227,7 +2333,7 @@ export async function runS9LiveBenchmarks(
       socketDir,
     };
   } finally {
+    await opts.registry.cleanupAllAsync(runscPath);
     await sseServer.close();
-    opts.registry.cleanupAll(opts.runscPath);
   }
 }

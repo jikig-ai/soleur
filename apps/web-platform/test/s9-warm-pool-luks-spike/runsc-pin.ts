@@ -17,15 +17,31 @@ import path from "node:path";
 /** Linux statfs(2) magic numbers as unsigned bigints (avoids 32-bit signed RAMFS overflow). */
 export const TMPFS_MAGIC = 0x01021994n;
 export const RAMFS_MAGIC = 0x858458f6n;
+export const OVERLAYFS_SUPER_MAGIC = 0x794c7630n;
+export const HUGETLBFS_MAGIC = 0x958458f6n;
+export const FUSE_SUPER_MAGIC = 0x65735546n;
 export const EXT4_SUPER_MAGIC = 0xef53n;
 export const BTRFS_SUPER_MAGIC = 0x9123683en;
 export const XFS_SUPER_MAGIC = 0x58465342n;
 
-const RAM_BACKED_FS_MAGICS = new Set<bigint>([TMPFS_MAGIC, RAMFS_MAGIC]);
+/**
+ * Non-block-backed or overlay/virtual filesystems banned for tenant workspaces
+ * and scratch volumes under `#13173` / `ADR-119`.
+ */
+const NON_BLOCK_BACKED_FS_MAGICS = new Set<bigint>([
+  TMPFS_MAGIC,
+  RAMFS_MAGIC,
+  OVERLAYFS_SUPER_MAGIC,
+  HUGETLBFS_MAGIC,
+  FUSE_SUPER_MAGIC,
+]);
 
 const KNOWN_FS_NAMES = new Map<bigint, string>([
   [TMPFS_MAGIC, "tmpfs"],
   [RAMFS_MAGIC, "ramfs"],
+  [OVERLAYFS_SUPER_MAGIC, "overlayfs"],
+  [HUGETLBFS_MAGIC, "hugetlbfs"],
+  [FUSE_SUPER_MAGIC, "fuse"],
   [EXT4_SUPER_MAGIC, "ext4"],
   [BTRFS_SUPER_MAGIC, "btrfs"],
   [XFS_SUPER_MAGIC, "xfs"],
@@ -110,8 +126,8 @@ export function defaultStatfsTypeReader(dirPath: string): bigint {
 }
 
 /**
- * Fail-closed `bigint` statfs guard rejecting `TMPFS_MAGIC` (`0x01021994n`) and
- * `RAMFS_MAGIC` (`0x858458f6n`) without signed 32-bit overflow.
+ * Fail-closed `bigint` statfs guard rejecting `tmpfs`, `ramfs`, `overlayfs`,
+ * `hugetlbfs`, and `fuse` without signed 32-bit overflow.
  */
 export function assertBlockBackedFilesystem(
   dirPath: string,
@@ -119,7 +135,7 @@ export function assertBlockBackedFilesystem(
 ): { readonly fsMagic: bigint; readonly fsMagicHex: string; readonly fsName: string } {
   const resolved = path.resolve(dirPath);
   const fsMagic = statfsTypeReader(resolved);
-  if (fsMagic <= 0n || RAM_BACKED_FS_MAGICS.has(fsMagic)) {
+  if (fsMagic <= 0n || NON_BLOCK_BACKED_FS_MAGICS.has(fsMagic)) {
     throw new NonBlockBackedStorageError(resolved, fsMagic);
   }
   return {
@@ -141,6 +157,7 @@ export function normalizeRunscArch(nodeArch: string): SupportedRunscArch {
 export function computeFileSha256(filePath: string): {
   readonly sha256: string;
   readonly mode: number;
+  readonly uid: number;
 } {
   let fd: number;
   try {
@@ -166,7 +183,7 @@ export function computeFileSha256(filePath: string): {
       if (n <= 0) break;
       hash.update(chunk.subarray(0, n));
     }
-    return { sha256: hash.digest("hex"), mode: st.mode };
+    return { sha256: hash.digest("hex"), mode: st.mode, uid: st.uid };
   } catch (err) {
     if (err instanceof RunscPinVerificationError) throw err;
     throw new RunscPinVerificationError(
@@ -218,39 +235,68 @@ export interface VerifiedRunscBinary {
   readonly pinVerified: true;
 }
 
-function assertNonWritableDirectory(dirPath: string, label: string): void {
-  let st: fs.Stats;
-  try {
-    st = fs.lstatSync(dirPath);
-  } catch {
-    throw new RunscPinVerificationError(
-      "BINARY_UNREADABLE",
-      `Unable to lstat ${label}: ${dirPath}`,
-    );
-  }
-  if (st.isSymbolicLink() || !st.isDirectory()) {
-    throw new RunscPinVerificationError(
-      "BINARY_UNREADABLE",
-      `${label} must be a non-symlink directory: ${dirPath}`,
-    );
-  }
-  if ((st.mode & 0o022) !== 0) {
-    throw new RunscPinVerificationError(
-      "BINARY_WRITABLE",
-      `Refusing group/world-writable ${label} (mode=0${(st.mode & 0o777).toString(8)}): ${dirPath}`,
-    );
+function isAllowedPinOwnerUid(uid: number, allowedUid: number | undefined): boolean {
+  return uid === 0 || (allowedUid !== undefined && uid === allowedUid);
+}
+
+function assertNonWritableDirectoryChain(
+  dirPath: string,
+  label: string,
+  allowedUid: number | undefined,
+): void {
+  const resolved = path.resolve(dirPath);
+  const parts = resolved.split(path.sep).filter((p) => p.length > 0);
+  let cursor: string = path.sep;
+
+  const checkDir = (p: string, isLeaf: boolean): void => {
+    let st: fs.Stats;
+    try {
+      st = fs.lstatSync(p);
+    } catch {
+      throw new RunscPinVerificationError(
+        "BINARY_UNREADABLE",
+        `Unable to lstat ${label} ancestor: ${p}`,
+      );
+    }
+    if (st.isSymbolicLink() || !st.isDirectory()) {
+      throw new RunscPinVerificationError(
+        "BINARY_UNREADABLE",
+        `${label} path component must be a non-symlink directory: ${p}`,
+      );
+    }
+    const isSticky = (st.mode & 0o1000) !== 0;
+    const writable = (st.mode & 0o022) !== 0;
+    if (writable && (isLeaf || !isSticky)) {
+      throw new RunscPinVerificationError(
+        "BINARY_WRITABLE",
+        `Refusing group/world-writable ${label} directory (mode=0${(st.mode & 0o777).toString(8)}): ${p}`,
+      );
+    }
+    if (!isAllowedPinOwnerUid(st.uid, allowedUid)) {
+      throw new RunscPinVerificationError(
+        "BINARY_WRITABLE",
+        `Refusing ${label} directory owned by unexpected UID ${st.uid}: ${p}`,
+      );
+    }
+  };
+
+  checkDir(path.sep, parts.length === 0);
+  for (let i = 0; i < parts.length; i += 1) {
+    cursor = path.join(cursor, parts[i]);
+    checkDir(cursor, i === parts.length - 1);
   }
 }
 
 /**
- * Verifies pinned `runsc` binary digest, non-group/world-writable mode & parent dirs,
- * `gvisor-bin/gvisor_sentry` sibling digest/mode/non-symlink integrity, and `--version` tag.
+ * Verifies pinned `runsc` binary digest, non-group/world-writable mode & full ancestor chain,
+ * UID ownership, `gvisor-bin/gvisor_sentry` sibling digest/mode/non-symlink integrity, and `--version` tag.
  */
 export function verifyInstalledRunscBinary(opts: {
   readonly binaryPath: string;
   readonly arch?: SupportedRunscArch;
   readonly expectedBinarySha256?: string;
   readonly expectedSentrySha256?: string;
+  readonly expectedOwnerUid?: number;
   readonly requireSentrySibling?: boolean;
   readonly skipExecVersionCheck?: boolean;
 }): VerifiedRunscBinary {
@@ -264,14 +310,21 @@ export function verifyInstalledRunscBinary(opts: {
     );
   }
 
+  const allowedUid = opts.expectedOwnerUid ?? process.getuid?.();
   const binDir = path.dirname(binaryPath);
-  assertNonWritableDirectory(binDir, "runsc parent directory");
+  assertNonWritableDirectoryChain(binDir, "runsc parent", allowedUid);
 
-  const { sha256: binarySha256, mode } = computeFileSha256(binaryPath);
+  const { sha256: binarySha256, mode, uid: binaryUid } = computeFileSha256(binaryPath);
   if ((mode & 0o022) !== 0) {
     throw new RunscPinVerificationError(
       "BINARY_WRITABLE",
       `Refusing group/world-writable runsc binary (mode=0${(mode & 0o777).toString(8)}): ${binaryPath}`,
+    );
+  }
+  if (!isAllowedPinOwnerUid(binaryUid, allowedUid)) {
+    throw new RunscPinVerificationError(
+      "BINARY_WRITABLE",
+      `Refusing runsc binary owned by unexpected UID ${binaryUid}: ${binaryPath}`,
     );
   }
   assertSha256Match(binarySha256, expectedBinarySha, `runsc (${arch})`);
@@ -288,12 +341,18 @@ export function verifyInstalledRunscBinary(opts: {
         `Missing full-tarball sibling gvisor-bin/gvisor_sentry next to ${binaryPath}`,
       );
     }
-    assertNonWritableDirectory(sentryDir, "gvisor-bin directory");
+    assertNonWritableDirectoryChain(sentryDir, "gvisor-bin", allowedUid);
     const sentryInfo = computeFileSha256(sentryPath);
     if ((sentryInfo.mode & 0o022) !== 0) {
       throw new RunscPinVerificationError(
         "BINARY_WRITABLE",
         `Refusing group/world-writable gvisor_sentry (mode=0${(sentryInfo.mode & 0o777).toString(8)}): ${sentryPath}`,
+      );
+    }
+    if (!isAllowedPinOwnerUid(sentryInfo.uid, allowedUid)) {
+      throw new RunscPinVerificationError(
+        "BINARY_WRITABLE",
+        `Refusing gvisor_sentry owned by unexpected UID ${sentryInfo.uid}: ${sentryPath}`,
       );
     }
     const expectedSentrySha = opts.expectedSentrySha256 ?? RUNSC_PIN.sentrySha256[arch];
@@ -417,11 +476,23 @@ function isCanonicalNonRootPosixPath(rawPath: string): boolean {
   return norm === rawPath && !rawPath.split("/").includes("..");
 }
 
+const ALLOWED_OCI_MOUNT_TYPES = new Set<string>(["proc", "tmpfs", "sysfs", "bind"]);
+const FORBIDDEN_MOUNT_PROPAGATION_OPTS = new Set<string>([
+  "rbind",
+  "rslave",
+  "slave",
+  "rshared",
+  "shared",
+  "runbindable",
+  "unbindable",
+]);
+
 /**
  * Pure structural validator: enforces empty `linux.devices`, `noNewPrivileges`,
  * empty capabilities, `root.readonly`, required namespaces (`pid`/`ipc`/`uts`/`mount`/`network`),
- * `RLIMIT_NPROC <= 1024`, zero `"rbind"` mounts, zero host `/`/`/dev`/`/proc`/`/sys` binds,
- * and `nodev` on all non-`/dev` mounts.
+ * `RLIMIT_NPROC <= 1024`, allowlisted mount types (`proc`/`tmpfs`/`sysfs`/`bind`),
+ * read-only `sysfs`, zero `"rbind"` or mount-propagation flags (`rslave`/`shared`),
+ * zero host `/`/`/dev`/`/proc`/`/sys` binds, and `nodev` on all non-`/dev` mounts.
  */
 export function validateOciConfigNoDevices(config: OciConfig): void {
   if (!Array.isArray(config.linux?.devices) || config.linux.devices.length > 0) {
@@ -483,7 +554,6 @@ export function validateOciConfigNoDevices(config: OciConfig): void {
   }
 
   const seenDestinations = new Set<string>();
-  let devTmpfsCount = 0;
   for (const mount of config.mounts ?? []) {
     const rawDest = mount.destination;
     const destNorm = path.posix.normalize(rawDest);
@@ -496,9 +566,22 @@ export function validateOciConfigNoDevices(config: OciConfig): void {
       throw new OciConfigValidationError(`duplicate mount destination is forbidden: ${destNorm}`);
     }
     seenDestinations.add(destNorm);
+
+    if (!ALLOWED_OCI_MOUNT_TYPES.has(mount.type)) {
+      throw new OciConfigValidationError(
+        `disallowed OCI mount type '${mount.type}' at ${destNorm}`,
+      );
+    }
     const opts = mount.options ?? [];
-    if (opts.includes("rbind")) {
-      throw new OciConfigValidationError(`rbind mount option is forbidden (${destNorm})`);
+    for (const opt of opts) {
+      if (FORBIDDEN_MOUNT_PROPAGATION_OPTS.has(opt)) {
+        throw new OciConfigValidationError(
+          `forbidden mount option '${opt}' at ${destNorm}`,
+        );
+      }
+    }
+    if (mount.type === "sysfs" && (!opts.includes("ro") || opts.includes("rw"))) {
+      throw new OciConfigValidationError(`sysfs mount ${destNorm} must be read-only`);
     }
     if (opts.includes("suid") || !opts.includes("nosuid")) {
       throw new OciConfigValidationError(`mount ${destNorm} must include nosuid and omit suid`);
@@ -511,9 +594,6 @@ export function validateOciConfigNoDevices(config: OciConfig): void {
       throw new OciConfigValidationError(
         `bind mount source must be canonical non-root POSIX path: ${rawSrc}`,
       );
-    }
-    if (mount.type === "devtmpfs") {
-      throw new OciConfigValidationError(`devtmpfs mount is forbidden (${destNorm})`);
     }
     if (destNorm === "/dev/cuse" || srcNorm === "/dev/cuse") {
       throw new OciConfigValidationError(`/dev/cuse mount is forbidden (${srcNorm} -> ${destNorm})`);
@@ -533,10 +613,6 @@ export function validateOciConfigNoDevices(config: OciConfig): void {
       }
       if (opts.includes("exec") || !opts.includes("noexec")) {
         throw new OciConfigValidationError("/dev tmpfs mount must include noexec and omit exec");
-      }
-      devTmpfsCount += 1;
-      if (devTmpfsCount > 1) {
-        throw new OciConfigValidationError("duplicate /dev mount is forbidden");
       }
     } else if (opts.includes("dev") || !opts.includes("nodev")) {
       throw new OciConfigValidationError(
@@ -618,13 +694,13 @@ export function buildS9OciConfig(opts: BuildS9OciConfigOptions): OciConfig {
       destination: containerTmpDir,
       type: "tmpfs",
       source: "tmpfs",
-      options: ["nosuid", "nodev", "mode=1777", "size=524288k"],
+      options: ["nosuid", "noexec", "nodev", "mode=1777", "size=524288k"],
     },
     {
       destination: "/home/sandbox",
       type: "tmpfs",
       source: "tmpfs",
-      options: ["nosuid", "nodev", "mode=755", "size=262144k"],
+      options: ["nosuid", "noexec", "nodev", "mode=755", "size=262144k"],
     },
   ];
 
@@ -746,10 +822,9 @@ export function buildS9OciConfig(opts: BuildS9OciConfigOptions): OciConfig {
   return config;
 }
 
-export type RunscOverlay2Mode = "none" | "root:self" | "all:memory";
+export type RunscOverlay2Mode = "none" | "root:self";
 export type S9RunscSubcommand =
   | "run"
-  | "create"
   | "start"
   | "exec"
   | "delete"
@@ -761,7 +836,7 @@ export interface BuildS9RunscArgsOptions {
   readonly rootDir: string;
   readonly subcommand: S9RunscSubcommand;
   readonly subcommandArgs?: readonly string[];
-  readonly rootless?: boolean;
+  readonly rootless?: true;
   readonly directfs?: boolean;
   readonly overlay2?: RunscOverlay2Mode;
   readonly hostUds?: "open" | "none";
@@ -769,18 +844,33 @@ export interface BuildS9RunscArgsOptions {
 
 /**
  * Builds `runsc` CLI args with all global flags placed BEFORE the subcommand.
+ * Enforces rootless mode and forbids `--overlay2=all:memory` (`#13173`/`ADR-119`)
+ * and rootless `create` (unsupported in `release-20261226.0`, exits 128).
  * Lifecycle/control subcommands (`start`, `exec`, `delete`, `kill`, `list`, `state`)
- * omit creation-only flags (`--directfs`, `--overlay2`, `--network`, `--host-uds`)
- * while preserving `--root` and `--rootless` where appropriate.
+ * omit creation-only flags (`--directfs`, `--overlay2`, `--network`, `--host-uds`).
  */
 export function buildS9RunscArgs(opts: BuildS9RunscArgsOptions): string[] {
   const hostUds = opts.hostUds ?? "open";
   const directfs = opts.directfs ?? true;
-  const overlay2 = opts.overlay2 ?? "root:self";
-  const rootless = opts.rootless ?? true;
+  const overlay2: string = opts.overlay2 ?? "root:self";
+  const rootless: boolean = opts.rootless ?? true;
+
+  if (!rootless) {
+    throw new OciConfigValidationError("S9 forbids non-rootless runsc execution");
+  }
+  if ((opts.subcommand as string) === "create") {
+    throw new OciConfigValidationError(
+      "runsc --rootless rejects 'create' (exit 128); use 'run' + 'exec' instead",
+    );
+  }
+  if (overlay2 !== "none" && overlay2 !== "root:self") {
+    throw new OciConfigValidationError(
+      `S9 forbids --overlay2=${overlay2} (#13173/ADR-119 ban on RAM-backed overlayfs)`,
+    );
+  }
 
   const args: string[] = [`--root=${path.resolve(opts.rootDir)}`];
-  if (opts.subcommand === "run" || opts.subcommand === "create") {
+  if (opts.subcommand === "run") {
     args.push(
       "--platform=systrap",
       "--ignore-cgroups",
@@ -790,10 +880,7 @@ export function buildS9RunscArgs(opts: BuildS9RunscArgsOptions): string[] {
       `--overlay2=${overlay2}`,
     );
   }
-  if (rootless) {
-    args.push("--rootless");
-  }
-  args.push(opts.subcommand, ...(opts.subcommandArgs ?? []));
+  args.push("--rootless", opts.subcommand, ...(opts.subcommandArgs ?? []));
   return args;
 }
 
@@ -839,10 +926,14 @@ export function collectBinaryExtraRoBinds(
     "/run",
     "/home",
     "/root",
+    "/tmp",
     "/var",
+    "/var/tmp",
     "/var/lib",
     resolvedHome,
     realHome,
+    path.join(resolvedHome, ".bun"),
+    path.join(realHome, ".bun"),
     path.join(resolvedHome, ".local"),
     path.join(realHome, ".local"),
     path.join(resolvedHome, ".local", "share"),
@@ -876,9 +967,14 @@ export function collectBinaryExtraRoBinds(
 
 /**
  * Materializes an OCI bundle (`rootfs/` + `config.json`) after verifying no pre-existing
- * symlinks or device nodes exist in `rootfs/` and re-validating resolved bind sources.
+ * symlinks or device nodes exist in `rootfs/`, rejecting symlinks on writable (`rw`) or
+ * broker bind mounts, and re-validating resolved bind sources and block-backed storage.
  */
-export function materializeS9OciBundle(bundleDir: string, config: OciConfig): string {
+export function materializeS9OciBundle(
+  bundleDir: string,
+  config: OciConfig,
+  statfsTypeReader: StatfsTypeReader = defaultStatfsTypeReader,
+): string {
   validateOciConfigNoDevices(config);
   const rootfsDir = path.resolve(bundleDir, "rootfs");
   fs.mkdirSync(rootfsDir, { recursive: true });
@@ -899,20 +995,32 @@ export function materializeS9OciBundle(bundleDir: string, config: OciConfig): st
     }
 
     if (isBindMount(mount)) {
+      const mountOpts = mount.options ?? [];
+      const isRw = mountOpts.includes("rw") || !mountOpts.includes("ro");
+      const isBrokerMount = mount.destination === SANDBOX_BROKER_DIR;
+      let linkStat: fs.Stats;
       let realSrc: string;
       let realStat: fs.Stats;
       try {
-        fs.lstatSync(mount.source);
+        linkStat = fs.lstatSync(mount.source);
         realSrc = fs.realpathSync(mount.source);
         realStat = fs.statSync(realSrc);
       } catch {
         throw new OciConfigValidationError(`bind mount source unreadable: ${mount.source}`);
+      }
+      if ((isRw || isBrokerMount) && linkStat.isSymbolicLink()) {
+        throw new OciConfigValidationError(
+          `symlink forbidden on writable/broker bind mount source: ${mount.source}`,
+        );
       }
       if (realStat.isCharacterDevice() || realStat.isBlockDevice()) {
         throw new OciConfigValidationError(`bind mount source is a device node: ${realSrc}`);
       }
       if (isForbiddenHostSource(realSrc)) {
         throw new OciConfigValidationError(`resolved bind source is forbidden: ${realSrc}`);
+      }
+      if (isRw) {
+        assertBlockBackedFilesystem(realSrc, statfsTypeReader);
       }
       if (realStat.isDirectory()) {
         fs.mkdirSync(targetPath, { recursive: true });
@@ -955,23 +1063,21 @@ export function minimalHostEnv(
 }
 
 /**
- * Self-contained sanitized environment for fixture `git` spawns: strips every ambient
- * `GIT_*` variable and `SSH_ASKPASS` so host worktree `GIT_DIR` / hooks never bleed in,
+ * Self-contained allowlist environment for fixture `git` spawns: passes only minimal
+ * host variables (`NODE_ENV`, `PATH`, `LANG`, `LC_ALL`, `TZ`, `TERM`) so ambient
+ * `GIT_*`, `SSH_*`, `LD_PRELOAD`, or API credentials never bleed into `git` subprocesses,
  * and sets `GIT_CEILING_DIRECTORIES` to `ceilingDir` when supplied.
  */
 export function gitFixtureEnv(
   extra: Readonly<Record<string, string>> = {},
   ceilingDir?: string,
 ): NodeJS.ProcessEnv {
-  const clean: NodeJS.ProcessEnv = {
-    NODE_ENV: process.env.NODE_ENV ?? "test",
-  };
-  for (const [k, v] of Object.entries(process.env)) {
-    if (v === undefined) continue;
-    if (k.startsWith("GIT_") || k === "SSH_ASKPASS" || k === "SSH_ASKPASS_REQUIRE") {
-      continue;
+  const clean: NodeJS.ProcessEnv = minimalHostEnv();
+  for (const key of ["LANG", "LC_ALL", "TZ", "TERM"] as const) {
+    const val = process.env[key];
+    if (val !== undefined) {
+      clean[key] = val;
     }
-    clean[k] = v;
   }
   clean.GIT_TERMINAL_PROMPT = "0";
   clean.GIT_CONFIG_NOSYSTEM = "1";
@@ -985,6 +1091,10 @@ export function gitFixtureEnv(
   return clean;
 }
 
+export function round2(n: number): number {
+  return Math.round(n * 100) / 100;
+}
+
 export interface LatencySummary {
   readonly count: number;
   readonly minMs: number;
@@ -995,6 +1105,9 @@ export interface LatencySummary {
 }
 
 export function computePercentile(values: readonly number[], pct: number): number {
+  if (!Number.isFinite(pct) || pct < 0 || pct > 100) {
+    throw new RangeError(`Percentile must be a finite number in [0, 100] (got ${String(pct)})`);
+  }
   if (values.length === 0) return Number.NaN;
   const sorted = [...values].sort((a, b) => a - b);
   const idx = Math.min(
@@ -1015,7 +1128,6 @@ export function computeLatencySummary(values: readonly number[]): LatencySummary
   }
   const sorted = [...values].sort((a, b) => a - b);
   const sum = sorted.reduce((acc, n) => acc + n, 0);
-  const round2 = (n: number): number => Math.round(n * 100) / 100;
   return {
     count: sorted.length,
     minMs: round2(sorted[0]),

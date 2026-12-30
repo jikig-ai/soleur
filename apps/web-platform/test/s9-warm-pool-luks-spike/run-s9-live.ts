@@ -12,8 +12,11 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { performance } from "node:perf_hooks";
+import { fileURLToPath } from "node:url";
 import {
   ActiveContainerRegistry,
+  BunUnavailableError,
   runS9LiveBenchmarks,
 } from "./attach-candidates-bench";
 import {
@@ -21,41 +24,61 @@ import {
   buildS9RunscArgs,
   minimalHostEnv,
   NonBlockBackedStorageError,
+  round2,
   RunscPinVerificationError,
   verifyInstalledRunscBinary,
 } from "./runsc-pin";
 import {
   evaluateS9Results,
   parseS9CliArgs,
+  S9_CLI_USAGE,
   S9_EXIT_CODES,
+  S9CliHelpSignal,
   serializeS9Report,
   type S9EvaluationInput,
 } from "./s9-evaluator";
 
-function auditLingeringResources(opts: {
+export interface AuditLingeringOptions {
   readonly runscPath: string;
   readonly runscStateRoot: string;
   readonly scratchDir: string;
   readonly socketDir: string;
-}): S9EvaluationInput["s9_7"]["teardown"] {
+  readonly checkProc?: boolean;
+  readonly listRunner?: (
+    runscPath: string,
+    args: readonly string[],
+  ) => { readonly status: number | null; readonly stdout: string; readonly error?: Error };
+}
+
+/**
+ * Fail-closed lingering resource audit:
+ * - Any `runsc list --quiet` non-zero exit or spawn error counts as `>= 1` lingering container.
+ * - Any `/proc` read error on Linux (when `checkProc` is true) counts as `1` lingering PID.
+ */
+export function auditLingeringResources(
+  opts: AuditLingeringOptions,
+): S9EvaluationInput["s9_7"]["teardown"] {
   const minimalEnv = minimalHostEnv();
 
   let lingeringContainers = 0;
   if (fs.existsSync(opts.runscStateRoot)) {
-    const listRes = spawnSync(
-      opts.runscPath,
-      buildS9RunscArgs({
-        rootDir: opts.runscStateRoot,
-        subcommand: "list",
-        subcommandArgs: ["--quiet"],
-      }),
-      { encoding: "utf8", timeout: 5_000, env: minimalEnv },
-    );
+    const args = buildS9RunscArgs({
+      rootDir: opts.runscStateRoot,
+      subcommand: "list",
+      subcommandArgs: ["--quiet"],
+    });
+    const listRes = opts.listRunner
+      ? opts.listRunner(opts.runscPath, args)
+      : spawnSync(opts.runscPath, args, { encoding: "utf8", timeout: 5_000, env: minimalEnv });
     const lines = (listRes.stdout || "")
       .split("\n")
       .map((s) => s.trim())
       .filter((s) => s.length > 0);
-    lingeringContainers = lines.length;
+    if (listRes.error || listRes.status !== 0) {
+      lingeringContainers = Math.max(1, lines.length);
+    } else {
+      lingeringContainers = lines.length;
+    }
   }
 
   let lingeringSockets = 0;
@@ -70,21 +93,25 @@ function auditLingeringResources(opts: {
   const lingeringScratchDirs = fs.existsSync(opts.scratchDir) ? 1 : 0;
 
   let lingeringPids = 0;
-  try {
-    const procEntries = fs.readdirSync("/proc").filter((e) => /^\d+$/.test(e));
-    for (const pidStr of procEntries) {
-      if (Number(pidStr) === process.pid) continue;
+  if (opts.checkProc) {
+    if (process.platform === "linux") {
       try {
-        const cmdline = fs.readFileSync(`/proc/${pidStr}/cmdline`, "utf8");
-        if (cmdline.includes(opts.scratchDir)) {
-          lingeringPids += 1;
+        const procEntries = fs.readdirSync("/proc").filter((e) => /^\d+$/.test(e));
+        for (const pidStr of procEntries) {
+          if (Number(pidStr) === process.pid) continue;
+          try {
+            const cmdline = fs.readFileSync(`/proc/${pidStr}/cmdline`, "utf8");
+            if (cmdline.includes(opts.scratchDir)) {
+              lingeringPids += 1;
+            }
+          } catch {
+            // process exited between readdir and readFile
+          }
         }
       } catch {
-        // process exited during walk
+        lingeringPids = 1;
       }
     }
-  } catch {
-    // non-Linux fallback
   }
 
   return {
@@ -95,11 +122,102 @@ function auditLingeringResources(opts: {
   };
 }
 
+/**
+ * Measures live `S9-7` quarantine & offline CI metrics (git diff categories,
+ * `ADR-355` `status: proposed` frontmatter, and real timed Vitest execution of
+ * `test/s9-warm-pool-luks-spike/`).
+ */
+export function measureS9QuarantineMetrics(
+  appRoot: string,
+): Omit<S9EvaluationInput["s9_7"], "teardown"> {
+  const repoRoot = path.resolve(appRoot, "..", "..");
+  const minimalEnv = minimalHostEnv();
+
+  // Check ADR-355 frontmatter status: proposed
+  let adr355RemainsProposed = false;
+  const adrPath = path.join(
+    repoRoot,
+    "knowledge-base/engineering/architecture/decisions/ADR-355-tenant-sandboxed-executor-topology.md",
+  );
+  if (fs.existsSync(adrPath)) {
+    const head = fs.readFileSync(adrPath, "utf8").slice(0, 1024);
+    adr355RemainsProposed = /^status:\s*proposed\s*$/m.test(head);
+  }
+
+  // Classify origin/main...HEAD changed files if git is available
+  let prodRuntimeFilesEdited = 0;
+  let sharedHelperFilesEdited = 0;
+  let legalFilesEdited = 0;
+  const diffRes = spawnSync("git", ["diff", "--name-only", "origin/main...HEAD"], {
+    cwd: repoRoot,
+    encoding: "utf8",
+    timeout: 10_000,
+    env: minimalEnv,
+  });
+  if (diffRes.status === 0) {
+    const changed = (diffRes.stdout || "")
+      .split("\n")
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0);
+    for (const file of changed) {
+      if (
+        /^apps\/web-platform\/(app|components|hooks|lib|server|infra)\//.test(file) ||
+        /^apps\/web-platform\/proxy\.ts$/.test(file)
+      ) {
+        prodRuntimeFilesEdited += 1;
+      } else if (/^apps\/web-platform\/test\/(helpers|approval)\//.test(file)) {
+        sharedHelperFilesEdited += 1;
+      } else if (/^(docs\/legal|knowledge-base\/legal|plugins\/soleur\/docs\/pages\/legal)\//.test(file)) {
+        legalFilesEdited += 1;
+      }
+    }
+  }
+
+  // Run and time the offline S9 Vitest suite (including boundary-guard.test.ts)
+  const vitestBin = path.join(appRoot, "node_modules", ".bin", "vitest");
+  const t0 = performance.now();
+  const vitestRes = spawnSync(
+    vitestBin,
+    ["run", "test/s9-warm-pool-luks-spike/", "--maxWorkers=1"],
+    {
+      cwd: appRoot,
+      encoding: "utf8",
+      timeout: 60_000,
+      env: minimalHostEnv({
+        NO_UPDATE_NOTIFIER: "1",
+        npm_config_update_notifier: "false",
+      }),
+    },
+  );
+  const offlineSuiteDurationMs = round2(performance.now() - t0);
+  const boundaryGuardPassed = vitestRes.status === 0;
+
+  return {
+    prodRuntimeFilesEdited,
+    sharedHelperFilesEdited,
+    legalFilesEdited,
+    boundaryGuardPassed,
+    offlineSuiteDurationMs,
+    incrementalSpendUsd: 0,
+    adr355RemainsProposed,
+  };
+}
+
+export function signalExitCode(sig: NodeJS.Signals): number {
+  if (sig === "SIGINT") return 130;
+  if (sig === "SIGTERM") return 143;
+  return 128;
+}
+
 async function main(): Promise<void> {
   let cliArgs: ReturnType<typeof parseS9CliArgs>;
   try {
     cliArgs = parseS9CliArgs(process.argv.slice(2));
   } catch (err) {
+    if (err instanceof S9CliHelpSignal) {
+      process.stdout.write(`${S9_CLI_USAGE}\n`);
+      process.exit(S9_EXIT_CODES.PASS);
+    }
     process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);
     process.exit(S9_EXIT_CODES.CONFIG_OR_STORAGE_GUARD_FAIL);
   }
@@ -115,16 +233,24 @@ async function main(): Promise<void> {
     throw err;
   }
 
+  let canonicalBenchDir: string;
   try {
     fs.mkdirSync(cliArgs.benchDir, { recursive: true, mode: 0o700 });
-    assertBlockBackedFilesystem(cliArgs.benchDir);
+    canonicalBenchDir = fs.realpathSync(cliArgs.benchDir);
+    assertBlockBackedFilesystem(canonicalBenchDir);
   } catch (err) {
     if (err instanceof NonBlockBackedStorageError) {
       process.stderr.write(`STORAGE_GUARD_ERROR: ${err.message}\n`);
       process.exit(S9_EXIT_CODES.CONFIG_OR_STORAGE_GUARD_FAIL);
     }
-    throw err;
+    process.stderr.write(
+      `BENCH_DIR_ERROR: ${err instanceof Error ? err.message : String(err)}\n`,
+    );
+    process.exit(S9_EXIT_CODES.CONFIG_OR_STORAGE_GUARD_FAIL);
   }
+
+  const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+  const s9_7Measured = measureS9QuarantineMetrics(appRoot);
 
   const registry = new ActiveContainerRegistry();
   let scratchDirToClean: string | null = null;
@@ -135,7 +261,7 @@ async function main(): Promise<void> {
       fs.rmSync(scratchDirToClean, { recursive: true, force: true });
     }
     process.stderr.write(`S9_SIGNAL_CLEANUP signal=${sig}\n`);
-    process.exit(128);
+    process.exit(signalExitCode(sig));
   };
   process.once("SIGINT", onSignal);
   process.once("SIGTERM", onSignal);
@@ -143,15 +269,27 @@ async function main(): Promise<void> {
   let runResult: Awaited<ReturnType<typeof runS9LiveBenchmarks>>;
   try {
     runResult = await runS9LiveBenchmarks({
-      runscPath: verifiedRunsc.binaryPath,
-      runscReleaseTag: verifiedRunsc.releaseTag,
-      benchRootDir: path.resolve(cliArgs.benchDir),
+      verifiedRunsc,
+      benchRootDir: canonicalBenchDir,
       runId: cliArgs.runId,
       registry,
+      s9_7Measured,
+      onScratchDirCreated: (dir) => {
+        scratchDirToClean = dir;
+      },
     });
-    scratchDirToClean = runResult.scratchDir;
+  } catch (err) {
+    await registry.cleanupAllAsync(verifiedRunsc.binaryPath);
+    if (scratchDirToClean && fs.existsSync(scratchDirToClean)) {
+      fs.rmSync(scratchDirToClean, { recursive: true, force: true });
+    }
+    if (err instanceof BunUnavailableError) {
+      process.stderr.write(`BUN_SUBSTRATE_ERROR: ${err.message}\n`);
+      process.exit(S9_EXIT_CODES.SUBSTRATE_UNAVAILABLE);
+    }
+    throw err;
   } finally {
-    registry.cleanupAll(verifiedRunsc.binaryPath);
+    await registry.cleanupAllAsync(verifiedRunsc.binaryPath);
   }
 
   // Audit lingering runsc containers and UDS sockets BEFORE deleting scratchDir,
@@ -161,15 +299,18 @@ async function main(): Promise<void> {
     runscStateRoot: runResult.runscStateRoot,
     scratchDir: runResult.scratchDir,
     socketDir: runResult.socketDir,
+    checkProc: false,
   });
   if (fs.existsSync(runResult.scratchDir)) {
     fs.rmSync(runResult.scratchDir, { recursive: true, force: true });
   }
+  scratchDirToClean = null;
   const postDeleteAudit = auditLingeringResources({
     runscPath: verifiedRunsc.binaryPath,
     runscStateRoot: runResult.runscStateRoot,
     scratchDir: runResult.scratchDir,
     socketDir: runResult.socketDir,
+    checkProc: true,
   });
   const teardownAudit: S9EvaluationInput["s9_7"]["teardown"] = {
     lingeringContainers: preDeleteAudit.lingeringContainers,
@@ -190,8 +331,12 @@ async function main(): Promise<void> {
   const { canonicalJson, sha256 } = serializeS9Report(report);
 
   if (cliArgs.outPath) {
-    fs.mkdirSync(path.dirname(path.resolve(cliArgs.outPath)), { recursive: true });
-    fs.writeFileSync(cliArgs.outPath, canonicalJson, { mode: 0o600 });
+    const resolvedOut = path.resolve(cliArgs.outPath);
+    fs.mkdirSync(path.dirname(resolvedOut), { recursive: true });
+    if (fs.existsSync(resolvedOut) && fs.lstatSync(resolvedOut).isSymbolicLink()) {
+      throw new Error(`Refusing to overwrite symlink --out path: ${resolvedOut}`);
+    }
+    fs.writeFileSync(resolvedOut, canonicalJson, { mode: 0o600 });
   }
   process.stdout.write(canonicalJson);
   process.stderr.write(
@@ -203,7 +348,13 @@ async function main(): Promise<void> {
   );
 }
 
-main().catch((err) => {
-  process.stderr.write(`S9_FATAL: ${err instanceof Error ? err.message : String(err)}\n`);
-  process.exit(S9_EXIT_CODES.CRITERIA_OR_VACUITY_FAIL);
-});
+const isDirectEntry =
+  process.argv[1] !== undefined &&
+  path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+
+if (isDirectEntry) {
+  main().catch((err) => {
+    process.stderr.write(`S9_FATAL: ${err instanceof Error ? err.message : String(err)}\n`);
+    process.exit(S9_EXIT_CODES.CRITERIA_OR_VACUITY_FAIL);
+  });
+}

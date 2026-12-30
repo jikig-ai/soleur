@@ -2,17 +2,23 @@
  * Stage 0 Spike S9 (#9864, Epic #9842, ADR-355) — Guard 1: Quarantine & Zero-Production-Leakage
  * Boundary Guard.
  *
+ * Threat model: accidental regression (catches ordinary static/dynamic/escaped/glob imports
+ * and accidental host-name/privileged-command regressions; deliberate adversarial obfuscation
+ * such as runtime string construction via `Function`/`eval`/split substrings is bounded by
+ * `EVASIVE_LOADER_RE` + code review and stated as a residual for non-AST dynamic codegen).
+ *
  * Reuses `apps/web-platform/test/approval/source-scan.ts` wrapped in a local `memoizedDiskReader`.
  * Enforces:
  *   - Scan 1 (Quarantine): Zero files in `PRODUCTION_TREES`, `PRODUCTION_FILES`, `proxy.ts`, or
  *     non-S9 `test/` suites import `test/s9-warm-pool-luks-spike/`.
- *   - Scan 2 (Spike dependency hygiene): Dynamically enumerates `codeTree(APP_ROOT, SPIKE_DIR)`
- *     and walks its transitive `importClosure(..., { types: true })`. Zero S9 modules import
+ *   - Scan 2 (Spike dependency & host hygiene): Dynamically enumerates `codeTree(APP_ROOT, SPIKE_DIR)`
+ *     and walks its transitive `importClosure(..., { types: true, stopAt })`. Zero S9 modules import
  *     `server/`, `lib/`, sibling spike directories, or non-allowlisted external packages; zero
- *     runtime S9 files import `*.test.ts` (`scan2-runtime-imports-test`); `test/approval/source-scan.ts`
- *     is permitted strictly in `boundary-guard.test.ts`.
- *   - Anti-vacuity floors (`MIN_PROD_FILES_FLOOR = 50`, `MIN_SPIKE_FILES_FLOOR = 8`).
- *   - Full 5-row Mutation Matrix (4 RED + 1 non-canonical must-PASS).
+ *     runtime S9 files import `*.test.ts`/`*.spec.ts` (`scan2-runtime-imports-test`);
+ *     `test/approval/source-scan.ts` is permitted strictly in `boundary-guard.test.ts`; zero
+ *     runtime S9 files embed `web-1` host literals or invoke `sudo`/privileged mount/LUKS tools.
+ *   - Anti-vacuity floors (`MIN_PROD_FILES_FLOOR = 50`, `MIN_SPIKE_FILES_FLOOR = 9`).
+ *   - Full 5-row Mutation Matrix (4 RED pinning exact problem codes + 1 non-canonical must-PASS).
  */
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -38,7 +44,9 @@ const SELF_GUARD_FILE = `${SPIKE_PREFIX}boundary-guard.test.ts`;
 const SOURCE_SCAN_HELPER = "test/approval/source-scan.ts";
 
 const MIN_PROD_FILES_FLOOR = 50;
-const MIN_SPIKE_FILES_FLOOR = 8;
+const MIN_SPIKE_FILES_FLOOR = 9;
+
+const TEST_FILE_RE = /\.(?:test|spec)\.tsx?$/;
 
 const SPIKE_ALLOWED_RUNTIME_PACKAGES = new Set<string>([
   "node:child_process",
@@ -64,11 +72,17 @@ const EVASIVE_LOADER_RE =
 const IMPORT_META_GLOB_RE =
   /\bimport\b[\s\S]{0,80}\.\s*meta\b[\s\S]{0,80}(?:\.\s*glob(?:Eager)?\b|\[\s*["'`]glob(?:Eager)?["'`])/;
 
+/** Accidental-regression guards for S9 runtime files (Guard 2 `web-1` + Guard 3 no-`sudo`/host-mount). */
+const FORBIDDEN_HOST_LITERAL_RE = /["'`]web-1["'`]/;
+const FORBIDDEN_PRIVILEGED_OP_RE =
+  /\b(?:execFileSync|execFile|spawnSync|spawn|execSync|exec)\s*\(\s*["'`](?:sudo|mount|umount|losetup|cryptsetup|nsenter)["'`]/;
+
 const scan1FileCache = new Map<string, { src: string; problems: string[] }>();
 const scan2FileCache = new Map<
   string,
   {
     readonly src: string;
+    readonly stripped: string;
     readonly hasEvasive: boolean;
     readonly edges: ReturnType<typeof moduleEdges>;
   }
@@ -211,6 +225,7 @@ function auditFileForSpikeLeak(file: string, src: string): string[] {
 }
 
 function getScan2Parsed(file: string, src: string): {
+  readonly stripped: string;
   readonly hasEvasive: boolean;
   readonly edges: ReturnType<typeof moduleEdges>;
 } {
@@ -222,7 +237,7 @@ function getScan2Parsed(file: string, src: string): {
   const strippedDecoded = decodeJsEscapes(stripped);
   const hasEvasive = EVASIVE_LOADER_RE.test(strippedDecoded);
   const edges = moduleEdges(src, file);
-  const entry = { src, hasEvasive, edges };
+  const entry = { src, stripped, hasEvasive, edges };
   scan2FileCache.set(file, entry);
   return entry;
 }
@@ -282,9 +297,14 @@ function runSpikeHygieneScan(
   const problems: string[] = [];
   let checkedCount = 0;
 
-  const nonTestRoots = seedSpikeFiles.filter((f) => !f.endsWith(".test.ts"));
+  const nonTestRoots = seedSpikeFiles.filter((f) => !TEST_FILE_RE.test(f));
   const allToAudit = new Set<string>(seedSpikeFiles);
-  const closure = importClosure(nonTestRoots, reader, { types: true });
+  // Stop closure immediately on any escaped file outside SPIKE_PREFIX so forbidden
+  // @/server/* imports fail fast without crawling the entire Next.js server graph.
+  const closure = importClosure(nonTestRoots, reader, {
+    types: true,
+    stopAt: (f) => !f.startsWith(SPIKE_PREFIX),
+  });
   for (const u of closure.unresolved) {
     problems.push(`scan2-unresolved: ${u}`);
   }
@@ -294,7 +314,7 @@ function runSpikeHygieneScan(
     const src = reader(file);
     if (src === undefined) continue;
     checkedCount += 1;
-    const isTestFile = file.endsWith(".test.ts");
+    const isTestFile = TEST_FILE_RE.test(file);
     const isSelfGuard = file === SELF_GUARD_FILE;
 
     if (!file.startsWith(SPIKE_PREFIX)) {
@@ -305,6 +325,14 @@ function runSpikeHygieneScan(
     const parsed = getScan2Parsed(file, src);
     if (!isSelfGuard && parsed.hasEvasive) {
       problems.push(`scan2-evasive-loader: ${file}`);
+    }
+    if (!isTestFile) {
+      if (FORBIDDEN_HOST_LITERAL_RE.test(parsed.stripped)) {
+        problems.push(`scan2-forbidden-host-literal: ${file}`);
+      }
+      if (FORBIDDEN_PRIVILEGED_OP_RE.test(parsed.stripped)) {
+        problems.push(`scan2-forbidden-privileged-op: ${file}`);
+      }
     }
 
     for (const edge of parsed.edges) {
@@ -332,7 +360,7 @@ function runSpikeHygieneScan(
         continue;
       }
       if (resolved.startsWith(SPIKE_PREFIX)) {
-        if (!isTestFile && resolved.endsWith(".test.ts")) {
+        if (!isTestFile && TEST_FILE_RE.test(resolved)) {
           problems.push(`scan2-runtime-imports-test: ${file} imports ${resolved}`);
         }
         continue;
@@ -359,59 +387,129 @@ describe("S9 Guard 1: Quarantine & Zero-Production-Leakage Boundary Guard", () =
     expect(res.problems).toEqual([]);
   });
 
-  it("Scan 2 (on disk): all S9 spike files pass dependency hygiene above floor >= 8", () => {
+  it("Scan 2 (on disk): all 9 S9 spike files pass dependency and host/privilege hygiene", () => {
     const res = runSpikeHygieneScan(memoizedDiskReader);
-    expect(res.checkedCount).toBeGreaterThanOrEqual(MIN_SPIKE_FILES_FLOOR);
+    expect(res.checkedCount).toBe(MIN_SPIKE_FILES_FLOOR);
     expect(res.problems).toEqual([]);
   });
 
-  it("Mutation Row 1 (RED): rejects static, @/-alias, dynamic import(), escaped-literal, and import.meta.glob prod/test leaks into S9", () => {
+  it("Mutation Row 1 (RED): rejects static, @/-alias, dynamic import(), escaped-literal, parent-dir import.meta.glob, computed, and evasive prod leaks with exact problem codes", () => {
     const prodLeak = "server/synthetic-s9-leak.ts";
     const proxyLeak = "proxy.ts";
-    const cases: Array<Record<string, string>> = [
-      { [prodLeak]: `import { AttachCoordinator } from "../test/s9-warm-pool-luks-spike/warm-pool-t10-gate";\nexport const x = AttachCoordinator;` },
-      { [prodLeak]: `import { AttachCoordinator } from "@/test/s9-warm-pool-luks-spike/warm-pool-t10-gate";\nexport const x = AttachCoordinator;` },
-      { [prodLeak]: `export async function f() { return import("../test/s9-warm-pool-luks-spike/runsc-pin"); }` },
-      { [prodLeak]: `export async function f() { return import("../test/s9\\x2dwarm-pool-luks-spike/runsc-pin"); }` },
-      { [proxyLeak]: `export const g = import.meta.glob("./test/s9-warm-pool-luks-spike/*.ts");` },
+    const cases: Array<{ files: Record<string, string>; expectedPrefix: string }> = [
+      {
+        files: {
+          [prodLeak]: `import { AttachCoordinator } from "../test/s9-warm-pool-luks-spike/warm-pool-t10-gate";\nexport const x = AttachCoordinator;`,
+        },
+        expectedPrefix: "scan1-prod-leak:",
+      },
+      {
+        files: {
+          [prodLeak]: `import { AttachCoordinator } from "@/test/s9-warm-pool-luks-spike/warm-pool-t10-gate";\nexport const x = AttachCoordinator;`,
+        },
+        expectedPrefix: "scan1-prod-leak:",
+      },
+      {
+        files: {
+          [prodLeak]: `export async function f() { return import("../test/s9-warm-pool-luks-spike/runsc-pin"); }`,
+        },
+        expectedPrefix: "scan1-prod-leak:",
+      },
+      {
+        files: {
+          [prodLeak]: `export async function f() { return import("../test/s9\\x2dwarm-pool-luks-spike/runsc-pin"); }`,
+        },
+        expectedPrefix: "scan1-prod-leak:",
+      },
+      {
+        // Broad parent glob exercises pointsIntoSpike's isGlob prefix-containment branch (no literal spike slug).
+        files: {
+          [proxyLeak]: `export const g = import.meta.glob("./test/**/*.ts");`,
+        },
+        expectedPrefix: "scan1-prod-leak:",
+      },
+      {
+        files: {
+          [prodLeak]: `const target = "../test/s9-warm-pool-luks-spike/runsc-pin";\nexport const f = () => import(target);`,
+        },
+        expectedPrefix: "scan1-computed-prod-leak:",
+      },
+      {
+        files: {
+          [prodLeak]: `const target = "s9-warm-pool-luks-spike";\nexport const m = process.getBuiltinModule(target);`,
+        },
+        expectedPrefix: "scan1-evasive-prod-leak:",
+      },
     ];
-    for (const files of cases) {
-      const reader = overlayMemoized(files);
-      const extraProdFiles = Object.keys(files).filter((k) => k !== proxyLeak);
+    for (const c of cases) {
+      const reader = overlayMemoized(c.files);
+      const extraProdFiles = Object.keys(c.files).filter((k) => k !== proxyLeak);
       const res = runQuarantineScan(reader, { extraProdFiles });
-      expect(res.problems.length).toBeGreaterThan(0);
+      expect(
+        res.problems.some((p) => p.startsWith(c.expectedPrefix)),
+        `Expected ${c.expectedPrefix}, got ${JSON.stringify(res.problems)}`,
+      ).toBe(true);
     }
   });
 
-  it("Mutation Row 2 (RED): rejects S9 importing @/server/*, sibling spike, runtime importing *.test.ts, non-guard importing source-scan.ts, or evasive loader", () => {
+  it("Mutation Row 2 (RED): rejects S9 importing @/server/*, existing sibling spike, runtime importing *.test.ts, non-guard importing source-scan.ts, evasive loader, web-1 literal, and sudo exec with exact codes", () => {
     const badRuntime = `${SPIKE_PREFIX}bad-runtime.ts`;
     const badTest = `${SPIKE_PREFIX}bad-other.test.ts`;
-    const cases: Array<{ files: Record<string, string>; extra: string[] }> = [
+    const existingSibling = "test/other-spike/runsc-pin.ts";
+    const cases: Array<{
+      files: Record<string, string>;
+      extra: string[];
+      expectedPrefix: string;
+    }> = [
       {
         files: { [badRuntime]: `import { x } from "@/server/byok-resolver";\nexport const y = x;` },
         extra: [badRuntime],
+        expectedPrefix: "scan2-forbidden-import:",
       },
       {
-        files: { [badRuntime]: `import { x } from "../other-spike/runsc-pin";\nexport const y = x;` },
+        // Plant real sibling target in overlay so resolution succeeds and triggers scan2-forbidden-import (not unresolved).
+        files: {
+          [existingSibling]: `export const x = 1;`,
+          [badRuntime]: `import { x } from "../other-spike/runsc-pin";\nexport const y = x;`,
+        },
         extra: [badRuntime],
+        expectedPrefix: "scan2-forbidden-import:",
       },
       {
         files: { [badRuntime]: `import "./warm-pool-t10-gate.test";\nexport const y = 1;` },
         extra: [badRuntime],
+        expectedPrefix: "scan2-runtime-imports-test:",
       },
       {
         files: { [badTest]: `import { diskReader } from "../approval/source-scan";\nexport const y = diskReader;` },
         extra: [badTest],
+        expectedPrefix: "scan2-forbidden-import:",
       },
       {
         files: { [badRuntime]: `export const m = process.getBuiltinModule("node:module");` },
         extra: [badRuntime],
+        expectedPrefix: "scan2-evasive-loader:",
+      },
+      {
+        files: { [badRuntime]: `export const host = "web-1";` },
+        extra: [badRuntime],
+        expectedPrefix: "scan2-forbidden-host-literal:",
+      },
+      {
+        files: {
+          [badRuntime]: `import { execFileSync } from "node:child_process";\nexport const r = () => execFileSync("sudo", ["mount"]);`,
+        },
+        extra: [badRuntime],
+        expectedPrefix: "scan2-forbidden-privileged-op:",
       },
     ];
     for (const c of cases) {
       const reader = overlayMemoized(c.files);
       const res = runSpikeHygieneScan(reader, { extraSpikeFiles: c.extra });
-      expect(res.problems.length).toBeGreaterThan(0);
+      expect(
+        res.problems.some((p) => p.startsWith(c.expectedPrefix)),
+        `Expected ${c.expectedPrefix}, got ${JSON.stringify(res.problems)}`,
+      ).toBe(true);
     }
   });
 
@@ -424,17 +522,24 @@ describe("S9 Guard 1: Quarantine & Zero-Production-Leakage Boundary Guard", () =
     );
   });
 
-  it("Mutation Row 4 (RED): rejects minSpikeFloorOverride above disk count and unresolved specifiers / forbidden packages", () => {
+  it("Mutation Row 4 (RED): rejects minSpikeFloorOverride above disk count, forbidden external packages, and unresolved relative specifiers", () => {
     expect(() =>
       runSpikeHygieneScan(memoizedDiskReader, { minSpikeFloorOverride: 999 }),
     ).toThrow(/vacuity failure/);
 
     const badPkg = `${SPIKE_PREFIX}bad-pkg.ts`;
-    const res = runSpikeHygieneScan(
+    const pkgRes = runSpikeHygieneScan(
       overlayMemoized({ [badPkg]: `import chalk from "chalk";\nexport const c = chalk;` }),
       { extraSpikeFiles: [badPkg] },
     );
-    expect(res.problems.some((p) => p.startsWith("scan2-forbidden-package:"))).toBe(true);
+    expect(pkgRes.problems.some((p) => p.startsWith("scan2-forbidden-package:"))).toBe(true);
+
+    const badUnresolved = `${SPIKE_PREFIX}bad-unresolved.ts`;
+    const unresRes = runSpikeHygieneScan(
+      overlayMemoized({ [badUnresolved]: `import { missing } from "./does-not-exist-in-s9";\nexport const m = missing;` }),
+      { extraSpikeFiles: [badUnresolved] },
+    );
+    expect(unresRes.problems.some((p) => p.startsWith("scan2-unresolved-spec:"))).toBe(true);
   });
 
   it("Mutation Row 5 (non-canonical must-PASS): compliant extra S9 helper with node:zlib + zod/v4 and comment-only server mention pass cleanly", () => {

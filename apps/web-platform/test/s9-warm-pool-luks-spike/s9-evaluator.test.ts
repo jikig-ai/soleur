@@ -12,8 +12,10 @@ import {
   parseS9CliArgs,
   S9_EXPECTED_CHECK_FLOOR,
   S9_REPORT_SCHEMA,
+  S9CliHelpSignal,
   S9RedactionError,
   serializeS9Report,
+  stringifyCanonicalJson,
   type S9EvaluationInput,
 } from "./s9-evaluator";
 
@@ -230,6 +232,8 @@ describe("S9 evaluator & Guard 3 mutation matrix", () => {
       "candidate_4_git_data_host_hydration_plus_cold_claim",
     );
     expect(report.warmPoolEvaluation.warmPoolJustifiedForStage1).toBe(false);
+    expect(report.warmPoolEvaluation.candidate2MeetsCpoC1UxBar).toBe(false);
+    expect(report.warmPoolEvaluation.candidate4MeetsCpoC1UxBar).toBe(false);
     expect(report.tightMarginChecks).toEqual([]);
     expect(report.requires_cpx32_verification).toBe(false);
 
@@ -241,59 +245,141 @@ describe("S9 evaluator & Guard 3 mutation matrix", () => {
     expect(ser1.canonicalJson).toContain(`"git-data-host"`);
   });
 
-  it("Guard 3 Row 1 (RED): CTO T1 strict AND conjunction rejects or-only warm-pool savings (200 ms / 33% OR 320 ms / 22.9%)", () => {
-    // Case A: 200 ms (33.3% relative -> passes >= 25%, fails >= 300 ms)
+  it("Guard 3 Row 1 (RED & positive arms): CTO T1 strict AND conjunction rejects or-only savings and adopts warm pool when BOTH >=300ms AND >=25% hold, tracking CPO C1 >=1000ms", () => {
+    // Or-only A: 200 ms (33.3% relative -> fails >= 300 ms)
     const inputA = makeCleanInput();
     inputA.s9_2.candidate3ColdClaimToFirstToken.p95Ms = 600;
     inputA.s9_2.candidate2WarmExecFirstToken.p95Ms = 400;
     inputA.s9_2.candidate2RuntimeMountAvailable = true;
     inputA.s9_4.candidate2LateBind.requiresHostCapSysAdminRslave = false;
     const reportA = evaluateS9Results(inputA);
-    expect(reportA.warmPoolEvaluation.candidate2FloorSavingsMs).toBe(200);
-    expect(reportA.warmPoolEvaluation.candidate2FloorSavingsPct).toBeCloseTo(33.33, 1);
     expect(reportA.warmPoolEvaluation.candidate2MeetsCtoT1Hurdle).toBe(false);
-    expect(reportA.recommendedStage1Mechanism).toBe("candidate_3_cold_claim_direct_luks_bind");
+    expect(reportA.warmPoolEvaluation.candidate2MeetsCpoC1UxBar).toBe(false);
+    expect(reportA.recommendedStage1Mechanism).toBe("none_blocked_security_or_io"); // S9-4 fails when requiresHostCapSysAdminRslave is false
 
-    // Case B: 320 ms (22.86% relative -> passes >= 300 ms, fails >= 25%)
+    // Or-only B: 320 ms (22.86% relative -> fails >= 25%)
     const inputB = makeCleanInput();
     inputB.s9_2.candidate3ColdClaimToFirstToken.p95Ms = 1400;
     inputB.s9_2.candidate2WarmExecFirstToken.p95Ms = 1080;
-    inputB.s9_2.candidate2RuntimeMountAvailable = true;
-    inputB.s9_4.candidate2LateBind.requiresHostCapSysAdminRslave = false;
     const reportB = evaluateS9Results(inputB);
     expect(reportB.warmPoolEvaluation.candidate2FloorSavingsMs).toBe(320);
     expect(reportB.warmPoolEvaluation.candidate2FloorSavingsPct).toBeCloseTo(22.86, 1);
     expect(reportB.warmPoolEvaluation.candidate2MeetsCtoT1Hurdle).toBe(false);
     expect(reportB.recommendedStage1Mechanism).toBe("candidate_3_cold_claim_direct_luks_bind");
+
+    // Positive arm: Candidate 4 lossless & clears BOTH >=300ms AND >=25% AND CPO C1 >=1000ms
+    const inputC4Win = makeCleanInput();
+    inputC4Win.s9_2.candidate3ColdClaimToFirstToken.p95Ms = 1500;
+    inputC4Win.s9_2.candidate3ColdClaimToFirstToken.maxMs = 1600;
+    inputC4Win.s9_2.candidate4WarmSync1050FirstToken.p95Ms = 400;
+    inputC4Win.s9_2.candidate4LosslessPerClaim = true;
+    const reportC4Win = evaluateS9Results(inputC4Win);
+    expect(reportC4Win.verdict).toBe("PASS");
+    expect(reportC4Win.warmPoolEvaluation.candidate4Sync1050SavingsMs).toBe(1100);
+    expect(reportC4Win.warmPoolEvaluation.candidate4MeetsCtoT1Hurdle).toBe(true);
+    expect(reportC4Win.warmPoolEvaluation.candidate4MeetsCpoC1UxBar).toBe(true);
+    expect(reportC4Win.warmPoolEvaluation.warmPoolJustifiedForStage1).toBe(true);
+    expect(reportC4Win.recommendedStage1Mechanism).toBe("candidate_4_warm_pool_git_data_sync_in");
+
+    // Candidate 2 CPO C1 flag flips true at >= 1000 ms savings even when runtime mount is unavailable
+    const inputC2Cpo = makeCleanInput();
+    inputC2Cpo.s9_2.candidate3ColdClaimToFirstToken.p95Ms = 1400;
+    inputC2Cpo.s9_2.candidate3ColdClaimToFirstToken.maxMs = 1500;
+    inputC2Cpo.s9_2.candidate2WarmExecFirstToken.p95Ms = 350;
+    const reportC2Cpo = evaluateS9Results(inputC2Cpo);
+    expect(reportC2Cpo.warmPoolEvaluation.candidate2MeetsCtoT1Hurdle).toBe(true);
+    expect(reportC2Cpo.warmPoolEvaluation.candidate2MeetsCpoC1UxBar).toBe(true);
+    expect(reportC2Cpo.recommendedStage1Mechanism).toBe("candidate_3_cold_claim_direct_luks_bind");
   });
 
-  it("Guard 3 Row 2 (RED): rejects missing gate, duplicate gateId, forged PASS verdict (superRefine), vacuous positiveControlFound=false, and bun SIGABRT", () => {
+  it("pins every individual gate failure (S9-1, S9-2, S9-3, S9-4, S9-5, S9-7) and Stage-3 fallback", () => {
+    // S9-1 failure (overlayfs or wrong release tag) blocks Stage 1 AND Stage 3
+    const failS91 = makeCleanInput();
+    failS91.s9_1.workspaceFsName = "overlayfs";
+    const r1 = evaluateS9Results(failS91);
+    expect(r1.verdict).toBe("FAIL");
+    expect(r1.gates.find((g) => g.gateId === "S9-1")?.passed).toBe(false);
+    expect(r1.gates.find((g) => g.gateId === "S9-6")?.passed).toBe(false);
+    expect(r1.recommendedStage1Mechanism).toBe("none_blocked_security_or_io");
+    expect(r1.recommendedStage3HydrationMechanism).toBe("candidate_3_cold_claim_local_luks_only");
+
+    // S9-2 failure (too few trials) blocks Stage 1
+    const failS92 = makeCleanInput();
+    failS92.s9_2.trials = 3;
+    const r2 = evaluateS9Results(failS92);
+    expect(r2.gates.find((g) => g.gateId === "S9-2")?.passed).toBe(false);
+    expect(r2.recommendedStage1Mechanism).toBe("none_blocked_security_or_io");
+
+    // S9-4 failure (symlink probe unblocked) blocks Stage 1
+    const failS94 = makeCleanInput();
+    failS94.s9_4.candidate2LateBind.directfsTruePostStartHostSymlinkBlocked = false;
+    const r4 = evaluateS9Results(failS94);
+    expect(r4.gates.find((g) => g.gateId === "S9-4")?.passed).toBe(false);
+    expect(r4.recommendedStage1Mechanism).toBe("none_blocked_security_or_io");
+
+    // Stage-3 fallback when leaseGenCasSyncBackVerified=false
+    const failStage3 = makeCleanInput();
+    failStage3.s9_4.candidate4GitData.leaseGenCasSyncBackVerified = false;
+    const rS3 = evaluateS9Results(failStage3);
+    expect(rS3.recommendedStage3HydrationMechanism).toBe("candidate_3_cold_claim_local_luks_only");
+
+    // S9-7 failure (lingering container or offline duration >= 15s) fails verdict
+    const failS97 = makeCleanInput();
+    failS97.s9_7.teardown.lingeringContainers = 1;
+    const r7 = evaluateS9Results(failS97);
+    expect(r7.verdict).toBe("FAIL");
+    expect(r7.gates.find((g) => g.gateId === "S9-7")?.passed).toBe(false);
+  });
+
+  it("Guard 3 Row 2 (RED): superRefine rejects missing/empty/duplicate gates, mismatched runId, unblocked Stage-1 on failing gate, vacuous positiveControlFound, and bun SIGABRT", () => {
     const clean = evaluateS9Results(makeCleanInput());
 
-    // Omit 1 gate below floor
-    const missingGate = {
-      ...clean,
-      gates: clean.gates.slice(0, 6),
-      evaluatedGates: 6,
-      passedGates: 6,
-    };
-    expect(() => S9_REPORT_SCHEMA.parse(missingGate)).toThrow();
+    // Empty gates on FAIL must be rejected (no vacuity bypass)
+    expect(() =>
+      S9_REPORT_SCHEMA.parse({
+        ...clean,
+        verdict: "FAIL",
+        gates: [],
+        evaluatedGates: 0,
+        passedGates: 0,
+      }),
+    ).toThrow(/required gates/);
 
     // Duplicate gateId
-    const dupGate = {
-      ...clean,
-      gates: [...clean.gates.slice(0, 6), clean.gates[0]],
-    };
-    expect(() => S9_REPORT_SCHEMA.parse(dupGate)).toThrow(/Duplicate gateId/);
+    expect(() =>
+      S9_REPORT_SCHEMA.parse({
+        ...clean,
+        gates: [...clean.gates.slice(0, 6), clean.gates[0]],
+      }),
+    ).toThrow(/Duplicate gateId/);
 
     // Forged verdict PASS with 1 failing gate
-    const forgedPass = {
-      ...clean,
-      gates: clean.gates.map((g, i) => (i === 0 ? { ...g, passed: false } : g)),
-      passedGates: 6,
-      verdict: "PASS" as const,
-    };
-    expect(() => S9_REPORT_SCHEMA.parse(forgedPass)).toThrow();
+    expect(() =>
+      S9_REPORT_SCHEMA.parse({
+        ...clean,
+        gates: clean.gates.map((g, i) => (i === 0 ? { ...g, passed: false } : g)),
+        passedGates: 6,
+        verdict: "PASS",
+      }),
+    ).toThrow();
+
+    // Non-blocked Stage-1 when S9-3 failed must be rejected by superRefine
+    expect(() =>
+      S9_REPORT_SCHEMA.parse({
+        ...clean,
+        verdict: "FAIL",
+        passedGates: 6,
+        gates: clean.gates.map((g) => (g.gateId === "S9-3" ? { ...g, passed: false } : g)),
+      }),
+    ).toThrow(/fail closed/);
+
+    // Mismatched top-level runId
+    expect(() =>
+      S9_REPORT_SCHEMA.parse({
+        ...clean,
+        runId: "different-run-id",
+      }),
+    ).toThrow(/runId/);
 
     // Vacuous positiveControlFound=false fails S9-5
     const vacuous = makeCleanInput();
@@ -311,7 +397,7 @@ describe("S9 evaluator & Guard 3 mutation matrix", () => {
     expect(bunReport.gates.find((g) => g.gateId === "S9-3")?.passed).toBe(false);
   });
 
-  it("Guard 3 Row 3 (RED): S9-5 mutation failure blocks Stage 1; <20% tight margin OR novelHostCapability forces requires_cpx32_verification=true", () => {
+  it("Guard 3 Row 3 (RED): breached ceilings, tight <20% margins (including maxMs), and novelHostCapability force requires_cpx32_verification=true", () => {
     const s95Fail = makeCleanInput();
     s95Fail.s9_5.adversarialMutations[11] = {
       ...s95Fail.s9_5.adversarialMutations[11],
@@ -323,13 +409,21 @@ describe("S9 evaluator & Guard 3 mutation matrix", () => {
     expect(rFail.verdict).toBe("FAIL");
     expect(rFail.recommendedStage1Mechanism).toBe("none_blocked_security_or_io");
 
-    // Tight margin (< 20% headroom on S9-2 coldFirstTokenP95Ms: 1700 > 0.80 * 2000)
-    const tight = makeCleanInput();
-    tight.s9_2.candidate3ColdClaimToFirstToken.p95Ms = 1700;
-    const rTight = evaluateS9Results(tight);
-    expect(rTight.verdict).toBe("PASS");
-    expect(rTight.tightMarginChecks).toContain("s9_2_cold_first_token_p95_ms");
-    expect(rTight.requires_cpx32_verification).toBe(true);
+    // Breached S9-3 ceiling MUST still flag tightMarginChecks & requires_cpx32_verification=true
+    const breached = makeCleanInput();
+    breached.s9_3.bunOfflineInstallAndTest.ratioVsNativeP95 = 8.07;
+    const rBreached = evaluateS9Results(breached);
+    expect(rBreached.verdict).toBe("FAIL");
+    expect(rBreached.tightMarginChecks).toContain("s9_3_bun_io_ratio_p95");
+    expect(rBreached.requires_cpx32_verification).toBe(true);
+
+    // Tight S9-2 maxMs margin (> 0.80 * 3000 = 2400)
+    const tightMax = makeCleanInput();
+    tightMax.s9_2.candidate3ColdReady.maxMs = 2500;
+    const rTightMax = evaluateS9Results(tightMax);
+    expect(rTightMax.verdict).toBe("PASS");
+    expect(rTightMax.tightMarginChecks).toContain("s9_2_cold_ready_max_ms");
+    expect(rTightMax.requires_cpx32_verification).toBe(true);
 
     // Novel host capability forces requires_cpx32_verification=true even with generous margins
     const novel = makeCleanInput();
@@ -340,42 +434,64 @@ describe("S9 evaluator & Guard 3 mutation matrix", () => {
     expect(rNovel.requires_cpx32_verification).toBe(true);
   });
 
-  it("Guard 3 Row 4 (RED): CLO C2 serializer rejects unknown keys, rawStderr, authToken, /home paths, IPv4 literals, emails, secrets, and control chars", () => {
+  it("Guard 3 Row 4 (RED): CLO C2 serializer rejects forbidden keys (incl. firstTokenSecret/access_token/clientSecret/stdout), value-level emails, host paths, IPv4/IPv6, secrets, U+2028, and cycles", () => {
     const clean = evaluateS9Results(makeCleanInput());
 
-    expect(() => serializeS9Report({ ...clean, rawStderr: "boom" })).toThrow(S9RedactionError);
-    expect(() => serializeS9Report({ ...clean, authToken: "decoy" })).toThrow(S9RedactionError);
-    expect(() => serializeS9Report({ ...clean, operatorEmail: "a@example.com" })).toThrow(
-      S9RedactionError,
-    );
+    // Forbidden keys (including exact-allowlist check blocking firstTokenSecret!)
+    for (const badKey of [
+      "rawStderr",
+      "authToken",
+      "access_token",
+      "clientSecret",
+      "firstTokenSecret",
+      "stdout",
+      "hostname",
+    ]) {
+      expect(
+        () => serializeS9Report({ ...clean, [badKey]: "decoy" }),
+        `Expected key ${badKey} to be rejected`,
+      ).toThrow(S9RedactionError);
+    }
 
-    const withHomePath = structuredClone(clean);
-    withHomePath.measurements.hostParityDisclosure.caveats[0] = "Measured under /home/alice/repo";
-    expect(() => serializeS9Report(withHomePath)).toThrow(S9RedactionError);
+    // Value-level checks inside schema-legal caveat strings (never shadowed by key regex)
+    const badValues = [
+      "Contact alice@example.com for details",
+      "Measured under /home/alice/repo",
+      "Measured under /root/secret",
+      "Measured under /data/tmp/bench",
+      "Replicated to 10.0.1.20 bare store",
+      "Replicated to 2001:db8::1 bare store",
+      "Token sk-ant-api03-1234567890abcdef leaked",
+      "Token github_pat_1234567890abcdef leaked",
+      "Token dp.st.prd.1234567890abcdef leaked",
+      "Key AKIAIOSFODNN7EXAMPLE leaked",
+      "Header Bearer abcdef1234567890 leaked",
+      "Ansi escape \u001b[31mred",
+      "Unicode line sep \u2028injected",
+    ];
+    for (const badVal of badValues) {
+      const mutated = structuredClone(clean);
+      mutated.measurements.hostParityDisclosure.caveats[0] = badVal;
+      expect(
+        () => serializeS9Report(mutated),
+        `Expected value '${badVal}' to be rejected`,
+      ).toThrow(S9RedactionError);
+    }
 
-    const withIpv4 = structuredClone(clean);
-    withIpv4.measurements.hostParityDisclosure.caveats[0] = "Replicated to 10.0.1.20 bare store";
-    expect(() => serializeS9Report(withIpv4)).toThrow(S9RedactionError);
-
-    const withSecret = structuredClone(clean);
-    withSecret.measurements.hostParityDisclosure.caveats[0] =
-      "Token sk-ant-api03-1234567890abcdef leaked";
-    expect(() => serializeS9Report(withSecret)).toThrow(S9RedactionError);
-
-    const withCtrl = structuredClone(clean);
-    withCtrl.measurements.hostParityDisclosure.caveats[0] = `Ansi escape \u001b[31mred`;
-    expect(() => serializeS9Report(withCtrl)).toThrow(S9RedactionError);
+    // Cycle & non-plain object guards in stringifyCanonicalJson
+    const cyclic: Record<string, unknown> = {};
+    cyclic.self = cyclic;
+    expect(() => stringifyCanonicalJson(cyclic)).toThrow(S9RedactionError);
+    expect(() => stringifyCanonicalJson({ when: new Date() })).toThrow(S9RedactionError);
   });
 
-  it("parses CLI arguments and fails closed on missing required flags", () => {
+  it("parses CLI arguments (--flag value, --flag=value, --help) and fails closed on invalid or missing flags", () => {
     expect(
       parseS9CliArgs([
         "--runsc",
         "/opt/runsc",
-        "--bench-dir",
-        "/data/tmp/s9",
-        "--run-id",
-        "s9-check",
+        "--bench-dir=/data/tmp/s9",
+        "--run-id=s9-check",
         "--out",
         "/data/tmp/out.json",
       ]),
@@ -385,8 +501,13 @@ describe("S9 evaluator & Guard 3 mutation matrix", () => {
       runId: "s9-check",
       outPath: "/data/tmp/out.json",
     });
+    expect(() => parseS9CliArgs(["--help"])).toThrow(S9CliHelpSignal);
     expect(() => parseS9CliArgs(["--bench-dir", "/data/tmp/s9"])).toThrow(/--runsc/);
     expect(() => parseS9CliArgs(["--runsc", "/opt/runsc"])).toThrow(/--bench-dir/);
+    expect(() => parseS9CliArgs(["--runsc", "--bench-dir", "/tmp"])).toThrow(/Missing value/);
+    expect(() =>
+      parseS9CliArgs(["--runsc", "/opt/runsc", "--bench-dir", "/data/s9", "--run-id", "bad/id"]),
+    ).toThrow(/Invalid --run-id/);
     expect(() => parseS9CliArgs(["--unknown"])).toThrow(/Unknown/);
   });
 });
