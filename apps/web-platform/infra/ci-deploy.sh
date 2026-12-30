@@ -4760,7 +4760,7 @@ reap_worktrees_generations() {
       -e "REAP_MODE=$mode" \
       -e "TARGET_GEN=$target_gen" \
       -e "CARRY_ID=$carry_id" \
-      "$VERIFIED_REF" -c 'set -eu; case "$TARGET_GEN" in ""|*/*|*..*) exit 2;; esac; nl=$(printf "\nx"); nl=${nl%x}; isin() { case "$nl$1$nl" in *"$nl$2$nl"*) return 0;; esac; return 1; }; low() { printf "%s" "$1" | tr "[:upper:]" "[:lower:]"; }; ers=""; tomb() { if [ -z "$ers" ]; then return 1; fi; h=$(printf "%s" "$(low "$1")" | sha256sum | cut -c1-64); case "$h" in *[!0-9a-f]*|"") return 1;; esac; isin "$ers" "$h" || return 1; if [ -n "$CARRY_ID" ] && [ ! -L "$pm" ] && [ -e "$pm/$(low "$1")/carry-pending-live-$CARRY_ID" ]; then return 1; fi; return 0; }; fl=0; del() { if rm -rf -- "$1"; then return 0; fi; fl=$((fl + 1)); why=delete_failed; return 1; }; keep() { k=$((k + 1)); kept="$kept${kept:+,}$base:$why"; }; before=$(df -B1 --output=used /worktrees-root 2>/dev/null | tail -n 1 | tr -d "[:space:]"); case "$before" in ""|*[!0-9]*) before=0;; esac; c=0; k=0; pr=0; kept=""; if [ "$REAP_MODE" = single ]; then p="/worktrees-root/$TARGET_GEN"; if [ -e "$p" ] || [ -L "$p" ]; then base=$TARGET_GEN; if del "$p"; then c=1; else keep; fi; fi; elif [ "$REAP_MODE" = except ]; then bt=""; tg=""; nw=""; ae=""; for g in /worktrees-root/*; do gb=$(basename "$g"); case "$gb" in first-boot|canary-*|prod-*) ;; *) continue;; esac; te="$g/worktrees/.soleur-markers/.erased"; if [ -L "$g" ] || [ -L "$g/worktrees" ] || [ -L "$g/worktrees/.soleur-markers" ] || [ -L "$te" ] || [ ! -d "$te" ]; then continue; fi; if ! ls -A -- "$te" >/dev/null 2>&1; then fl=$((fl + 1)); bt="$bt$nl$gb"; continue; fi; for t in "$te"/*; do n=$(basename "$t"); case "$n" in *[!0-9a-f]*) continue;; esac; if [ "${#n}" -eq 64 ]; then ers="$ers$nl$n"; isin "$tg" "$gb" || tg="$tg$nl$gb"; fi; done; done; if [ -n "$ers" ]; then a="/worktrees-root/$TARGET_GEN/worktrees"; ae="$a/.soleur-markers/.erased"; wf=0; if [ -L "/worktrees-root/$TARGET_GEN" ] || [ -L "$a" ] || [ ! -d "$a" ]; then wf=1; else for x in "$a/.soleur-markers" "$ae"; do if [ -L "$x" ]; then wf=1; break; fi; [ -d "$x" ] || { ( umask 077; mkdir -- "$x" ) && chown -h 1001:1001 "$x"; } || { wf=1; break; }; done; fi; if [ "$wf" = 0 ]; then if [ -L "$ae" ] || [ ! -d "$ae" ]; then wf=1; else for h in $ers; do [ -e "$ae/$h" ] || [ -L "$ae/$h" ] || { ( umask 077; set -C; : > "$ae/$h" ) && chown -h 1001:1001 "$ae/$h" && nw="$nw$nl$h"; } || wf=1; done; fi; fi; if [ "$wf" = 1 ]; then fl=$((fl + 1)); bt="$bt$tg"; fi; fi; for d in /worktrees-root/*; do [ -e "$d" ] || [ -L "$d" ] || continue; base=$(basename "$d"); [ "$base" = "$TARGET_GEN" ] && continue; case "$base" in first-boot|canary-*|prod-*) ;; *) continue;; esac; if [ -L "$d" ]; then if del "$d"; then c=$((c + 1)); else keep; fi; continue; fi; wt="$d/worktrees"; pm="$wt/.soleur-markers"; why=""; wl=""; dl=""; km=""; err=0; if [ -L "$wt" ]; then why=probe_failed; elif [ -e "$wt" ]; then if [ ! -d "$wt" ]; then why=probe_failed; elif ! wl=$(ls -A -- "$wt" 2>/dev/null); then why=probe_failed; elif [ -L "$pm" ]; then why=probe_failed; elif [ -e "$pm" ]; then if [ ! -d "$pm" ] || ! ls -A -- "$pm" >/dev/null 2>&1; then why=probe_failed; else why=scan; fi; elif isin "$wl" .soleur-markers; then why=probe_failed; fi; elif ! dl=$(ls -A -- "$d" 2>/dev/null) || isin "$dl" worktrees; then why=probe_failed; fi; if isin "$bt" "$base"; then why=probe_failed; fi; if [ "$why" = scan ]; then for e in "$pm"/* "$pm"/.[!.]* "$pm"/..?*; do n=$(basename "$e"); if [ ! -e "$e" ] && [ ! -L "$e" ]; then case "$e" in "$pm/*"|"$pm/.[!.]*"|"$pm/..?*") continue;; esac; km="$km$nl$n"; err=1; continue; fi; if [ "$n" = .erased ] || tomb "$n"; then continue; fi; if [ -L "$e" ] || [ ! -d "$e" ]; then km="$km$nl$n"; err=1; elif hits=$(find "$e" -mindepth 1 -maxdepth 1 -name "backup-pending-*" 2>/dev/null); then if [ -n "$hits" ] || { [ -n "$CARRY_ID" ] && { [ -e "$e/carry-pending-$CARRY_ID" ] || [ -e "$e/carry-pending-live-$CARRY_ID" ]; }; }; then km="$km$nl$n"; fi; else km="$km$nl$n"; err=1; fi; done; if [ -z "$km" ]; then why=""; elif [ "$err" = 1 ]; then why=ws_probe_failed; else why=marked; fi; fi; if [ -z "$why" ]; then if del "$d"; then c=$((c + 1)); else keep; fi; continue; fi; if [ "$why" = probe_failed ]; then st=0; if [ ! -L "$wt" ] && [ -d "$wt" ] && ls -A -- "$wt" >/dev/null 2>&1; then for e in "$wt"/* "$wt"/.[!.]* "$wt"/..?*; do [ -e "$e" ] || [ -L "$e" ] || continue; n=$(basename "$e"); if [ "$n" = .soleur-markers ]; then continue; fi; case "$n" in .dsar-export-*|.soleur-push) ;; *) tomb "$n" || continue;; esac; if del "$e"; then pr=$((pr + 1)); else st=1; break; fi; done; if [ "$st" = 0 ] && [ ! -L "$pm" ] && [ -d "$pm" ]; then if ls -A -- "$pm" >/dev/null 2>&1; then for e in "$pm"/* "$pm"/.[!.]* "$pm"/..?*; do [ -e "$e" ] || [ -L "$e" ] || continue; tomb "$(basename "$e")" || continue; if del "$e"; then pr=$((pr + 1)); else st=1; break; fi; done; else fl=$((fl + 1)); fi; elif [ "$st" = 0 ] && [ ! -e "$pm" ] && [ ! -L "$pm" ] && isin "$wl" .soleur-markers; then fl=$((fl + 1)); fi; elif [ ! -L "$wt" ] && { [ -d "$wt" ] || isin "$dl" worktrees; }; then fl=$((fl + 1)); fi; if [ "$st" = 0 ]; then if ls -A -- "$d" >/dev/null 2>&1; then for e in "$d"/* "$d"/.[!.]* "$d"/..?*; do [ -e "$e" ] || [ -L "$e" ] || continue; if [ "$e" = "$wt" ]; then continue; fi; if del "$e"; then pr=$((pr + 1)); else break; fi; done; else fl=$((fl + 1)); fi; fi; else st=0; if ! ls -A -- "$d" >/dev/null 2>&1; then fl=$((fl + 1)); st=1; fi; if [ "$st" = 0 ]; then for e in "$d"/* "$d"/.[!.]* "$d"/..?*; do [ -e "$e" ] || [ -L "$e" ] || continue; if [ "$e" = "$wt" ]; then continue; fi; if del "$e"; then pr=$((pr + 1)); else st=1; break; fi; done; fi; if [ "$st" = 0 ]; then for e in "$wt"/* "$wt"/.[!.]* "$wt"/..?*; do [ -e "$e" ] || [ -L "$e" ] || continue; n=$(basename "$e"); if [ "$n" = .soleur-markers ]; then continue; fi; case "$n" in .dsar-export-*|.soleur-push) ;; *) if ! tomb "$n" && { [ -L "$e" ] || isin "$km" "$(low "$n")"; }; then continue; fi;; esac; if del "$e"; then pr=$((pr + 1)); else st=1; break; fi; done; fi; if [ "$st" = 0 ]; then for e in "$pm"/* "$pm"/.[!.]* "$pm"/..?*; do [ -e "$e" ] || [ -L "$e" ] || continue; if isin "$km" "$(basename "$e")"; then continue; fi; if del "$e"; then pr=$((pr + 1)); else break; fi; done; fi; fi; keep; done; if [ "$fl" -eq 0 ]; then for h in $nw; do rm -f -- "$ae/$h" || fl=$((fl + 1)); done; fi; else exit 3; fi; if [ "$c" -gt 0 ] || [ "$pr" -gt 0 ]; then after=$(df -B1 --output=used /worktrees-root 2>/dev/null | tail -n 1 | tr -d "[:space:]"); case "$after" in ""|*[!0-9]*) after=0;; esac; if [ "$before" -gt "$after" ]; then b=$((before - after)); else b=0; fi; else b=0; fi; printf "reaped_count=%s freed_bytes=%s retained_count=%s pruned_count=%s delete_failed_count=%s retained=%s\n" "$c" "$b" "$k" "$pr" "$fl" "$kept"' 200>&-
+      "$VERIFIED_REF" -c 'set -eu; case "$TARGET_GEN" in ""|*/*|*..*) exit 2;; esac; nl=$(printf "\nx"); nl=${nl%x}; isin() { case "$nl$1$nl" in *"$nl$2$nl"*) return 0;; esac; return 1; }; low() { printf "%s" "$1" | tr "[:upper:]" "[:lower:]"; }; ers=""; tomb() { if [ -z "$ers" ]; then return 1; fi; h=$(printf "%s" "$(low "$1")" | sha256sum | cut -c1-64); case "$h" in *[!0-9a-f]*|"") return 1;; esac; isin "$ers" "$h" || return 1; if [ -n "$CARRY_ID" ] && [ ! -L "$pm" ] && isin "$(ls -A -- "$pm/$(low "$1")" 2>/dev/null)" "carry-pending-live-$CARRY_ID"; then return 1; fi; return 0; }; fl=0; del() { if rm -rf -- "$1"; then return 0; fi; fl=$((fl + 1)); why=delete_failed; return 1; }; keep() { k=$((k + 1)); kept="$kept${kept:+,}$base:$why"; }; before=$(df -B1 --output=used /worktrees-root 2>/dev/null | tail -n 1 | tr -d "[:space:]"); case "$before" in ""|*[!0-9]*) before=0;; esac; c=0; k=0; pr=0; kept=""; if [ "$REAP_MODE" = single ]; then p="/worktrees-root/$TARGET_GEN"; if [ -e "$p" ] || [ -L "$p" ]; then base=$TARGET_GEN; if del "$p"; then c=1; else keep; fi; fi; elif [ "$REAP_MODE" = except ]; then bt=""; tg=""; nw=""; ae=""; for g in /worktrees-root/*; do gb=$(basename "$g"); case "$gb" in first-boot|canary-*|prod-*) ;; *) continue;; esac; te="$g/worktrees/.soleur-markers/.erased"; if [ -L "$g" ] || [ -L "$g/worktrees" ] || [ -L "$g/worktrees/.soleur-markers" ] || [ -L "$te" ] || [ ! -d "$te" ]; then continue; fi; if ! ls -A -- "$te" >/dev/null 2>&1; then fl=$((fl + 1)); bt="$bt$nl$gb"; continue; fi; for t in "$te"/*; do n=$(basename "$t"); case "$n" in *[!0-9a-f]*) continue;; esac; if [ "${#n}" -eq 64 ]; then ers="$ers$nl$n"; isin "$tg" "$gb" || tg="$tg$nl$gb"; fi; done; done; if [ -n "$ers" ]; then a="/worktrees-root/$TARGET_GEN/worktrees"; ae="$a/.soleur-markers/.erased"; wf=0; if [ -L "/worktrees-root/$TARGET_GEN" ] || [ -L "$a" ] || [ ! -d "$a" ]; then wf=1; else for x in "$a/.soleur-markers" "$ae"; do if [ -L "$x" ]; then wf=1; break; fi; [ -d "$x" ] || { ( umask 077; mkdir -- "$x" ) && chown -h 1001:1001 "$x"; } || { wf=1; break; }; done; fi; if [ "$wf" = 0 ]; then if [ -L "$ae" ] || [ ! -d "$ae" ]; then wf=1; else for h in $ers; do [ -e "$ae/$h" ] || [ -L "$ae/$h" ] || { ( umask 077; set -C; : > "$ae/$h" ) && chown -h 1001:1001 "$ae/$h" && nw="$nw$nl$h"; } || wf=1; done; fi; fi; if [ "$wf" = 1 ]; then fl=$((fl + 1)); bt="$bt$tg"; fi; fi; for d in /worktrees-root/*; do [ -e "$d" ] || [ -L "$d" ] || continue; base=$(basename "$d"); [ "$base" = "$TARGET_GEN" ] && continue; case "$base" in first-boot|canary-*|prod-*) ;; *) continue;; esac; if [ -L "$d" ]; then if del "$d"; then c=$((c + 1)); else keep; fi; continue; fi; wt="$d/worktrees"; pm="$wt/.soleur-markers"; why=""; wl=""; dl=""; km=""; err=0; if [ -L "$wt" ]; then why=probe_failed; elif [ -e "$wt" ]; then if [ ! -d "$wt" ]; then why=probe_failed; elif ! wl=$(ls -A -- "$wt" 2>/dev/null); then why=probe_failed; elif [ -L "$pm" ]; then why=probe_failed; elif [ -e "$pm" ]; then if [ ! -d "$pm" ] || ! ls -A -- "$pm" >/dev/null 2>&1; then why=probe_failed; else why=scan; fi; elif isin "$wl" .soleur-markers; then why=probe_failed; fi; elif ! dl=$(ls -A -- "$d" 2>/dev/null) || isin "$dl" worktrees; then why=probe_failed; fi; if isin "$bt" "$base"; then why=probe_failed; fi; if [ "$why" = scan ]; then for e in "$pm"/* "$pm"/.[!.]* "$pm"/..?*; do n=$(basename "$e"); if [ ! -e "$e" ] && [ ! -L "$e" ]; then case "$e" in "$pm/*"|"$pm/.[!.]*"|"$pm/..?*") continue;; esac; km="$km$nl$n"; err=1; continue; fi; if [ "$n" = .erased ] || tomb "$n"; then continue; fi; if [ -L "$e" ] || [ ! -d "$e" ]; then km="$km$nl$n"; err=1; elif hits=$(find "$e" -mindepth 1 -maxdepth 1 \( -name "backup-pending-*" -o -name "carry-pending-${CARRY_ID:-none}" -o -name "carry-pending-live-${CARRY_ID:-none}" \) 2>/dev/null); then if [ -n "$hits" ]; then km="$km$nl$n"; fi; else km="$km$nl$n"; err=1; fi; done; if [ -z "$km" ]; then why=""; elif [ "$err" = 1 ]; then why=ws_probe_failed; else why=marked; fi; fi; if [ -z "$why" ]; then if del "$d"; then c=$((c + 1)); else keep; fi; continue; fi; if [ "$why" = probe_failed ]; then st=0; if [ ! -L "$wt" ] && [ -d "$wt" ] && ls -A -- "$wt" >/dev/null 2>&1; then for e in "$wt"/* "$wt"/.[!.]* "$wt"/..?*; do [ -e "$e" ] || [ -L "$e" ] || continue; n=$(basename "$e"); if [ "$n" = .soleur-markers ]; then continue; fi; case "$n" in .dsar-export-*|.soleur-push) ;; *) tomb "$n" || continue;; esac; if del "$e"; then pr=$((pr + 1)); else st=1; break; fi; done; if [ "$st" = 0 ] && [ ! -L "$pm" ] && [ -d "$pm" ]; then if ls -A -- "$pm" >/dev/null 2>&1; then for e in "$pm"/* "$pm"/.[!.]* "$pm"/..?*; do [ -e "$e" ] || [ -L "$e" ] || continue; tomb "$(basename "$e")" || continue; if del "$e"; then pr=$((pr + 1)); else st=1; break; fi; done; else fl=$((fl + 1)); fi; elif [ "$st" = 0 ] && [ ! -e "$pm" ] && [ ! -L "$pm" ] && isin "$wl" .soleur-markers; then fl=$((fl + 1)); fi; elif [ ! -L "$wt" ] && { [ -d "$wt" ] || isin "$dl" worktrees; }; then fl=$((fl + 1)); fi; if [ "$st" = 0 ]; then if ls -A -- "$d" >/dev/null 2>&1; then for e in "$d"/* "$d"/.[!.]* "$d"/..?*; do [ -e "$e" ] || [ -L "$e" ] || continue; if [ "$e" = "$wt" ]; then continue; fi; if del "$e"; then pr=$((pr + 1)); else break; fi; done; else fl=$((fl + 1)); fi; fi; else st=0; if ! ls -A -- "$d" >/dev/null 2>&1; then fl=$((fl + 1)); st=1; fi; if [ "$st" = 0 ]; then for e in "$d"/* "$d"/.[!.]* "$d"/..?*; do [ -e "$e" ] || [ -L "$e" ] || continue; if [ "$e" = "$wt" ]; then continue; fi; if del "$e"; then pr=$((pr + 1)); else st=1; break; fi; done; fi; if [ "$st" = 0 ]; then for e in "$wt"/* "$wt"/.[!.]* "$wt"/..?*; do [ -e "$e" ] || [ -L "$e" ] || continue; n=$(basename "$e"); if [ "$n" = .soleur-markers ]; then continue; fi; case "$n" in .dsar-export-*|.soleur-push) ;; *) if ! tomb "$n" && { [ -L "$e" ] || isin "$km" "$(low "$n")"; }; then continue; fi;; esac; if del "$e"; then pr=$((pr + 1)); else st=1; break; fi; done; fi; if [ "$st" = 0 ]; then for e in "$pm"/* "$pm"/.[!.]* "$pm"/..?*; do [ -e "$e" ] || [ -L "$e" ] || continue; if isin "$km" "$(basename "$e")"; then continue; fi; if del "$e"; then pr=$((pr + 1)); else break; fi; done; fi; fi; keep; done; if [ "$fl" -eq 0 ]; then for h in $nw; do rm -f -- "$ae/$h" || fl=$((fl + 1)); done; fi; else exit 3; fi; if [ "$c" -gt 0 ] || [ "$pr" -gt 0 ]; then after=$(df -B1 --output=used /worktrees-root 2>/dev/null | tail -n 1 | tr -d "[:space:]"); case "$after" in ""|*[!0-9]*) after=0;; esac; if [ "$before" -gt "$after" ]; then b=$((before - after)); else b=0; fi; else b=0; fi; printf "reaped_count=%s freed_bytes=%s retained_count=%s pruned_count=%s delete_failed_count=%s retained=%s\n" "$c" "$b" "$k" "$pr" "$fl" "$kept"' 200>&-
   )" || rc=$?
   if (( rc != 0 )); then
     logger -t "$LOG_TAG" "WORKTREES_REAP_WARN: reap exited non-zero mode=${mode} target=${target_gen} rc=${rc}" || true
@@ -4970,8 +4970,8 @@ flush_live_mounts() {
 
 # --- Carrying unsaved workspace copies over a deploy (#14806, ADR-358) ----------------------------------------
 # A deploy gives the app a new, empty generation, and the reap then deletes the older ones. With WORKTREE_CARRY_UNSAVED=true it
-# deletes an older copy only when that copy is proven saved, erased, or left over from a repository disconnect. Every other copy moves
-# into the new generation while no app runs. The steps, in the order of the swap:
+# deletes an older copy only when that copy is proven saved, erased, or left over from a repository disconnect. Every other copy
+# is kept: it moves into the new generation while no app runs, or it stays marked where it is. The steps, in the order of the swap:
 #   carry_prepare  the old app still serves: read the setting, and get one verdict per copy (server/worktree-carry.ts)
 #   carry_over     no app runs: look again at the copies that count as saved, mark what has to stay, then move it
 #   carry_report   the new app has started, or failed to: the log line, and the alerts that had to wait
@@ -4982,7 +4982,7 @@ flush_live_mounts() {
 # The setting comes from the deploy's env file:
 #   absent, false   as before this existed
 #   true            carry
-#   report          the same looks and a count of what would move, but nothing is written, and the reap deletes as before
+#   report          the same looks and a count of what would move, but no copy or marker is written, and the reap deletes as before
 #   anything else   no verdicts and no move (mode=keep): the reap keeps every copy that is not of an erased workspace, with an alert
 # Once a host has run with `true`, a record file says so, and only an exact `false` lets a deploy delete as before. Absent and `report` are then
 # handled like `anything else`, because a lost setting is a fault and not a decision to delete (CLO addendum 4, answer 3).
@@ -4993,7 +4993,7 @@ readonly CARRY_CHECK_MAX_SECS="${CARRY_CHECK_MAX_SECS:-240}"
 readonly CARRY_RECHECK_SECS=10
 readonly CARRY_MOVE_SECS=20
 # The helper looks at its own limit only between two copies. The second limit, in the container, ends a command that hangs: every mark comes
-# before the first move, so that is safe at any point. The third, on the host, is for a container that does not end; the second look has one too.
+# before the first move, so that is safe at any point. The third, on the host, is for a container that does not end; the check and the second look have one too.
 readonly CARRY_MOVE_STOP_SECS="${CARRY_MOVE_STOP_SECS:-23}"
 readonly CARRY_MOVE_HARD_SECS="${CARRY_MOVE_HARD_SECS:-30}"
 CARRY_MODE=off
@@ -5152,7 +5152,8 @@ for b in $order; do
     pending=0; if has "$pends" "$n"; then pending=1; fi
     # Only a verdict of this deploy shows that the owner is there; without one, a tombstone decides.
     case "$c" in
-      saved) saved=$((saved + 1)); continue ;;
+      # The reap keeps a copy with backup-pending whatever its verdict.
+      saved) if [ "$pending" = 1 ]; then backup=$((backup + 1)); else saved=$((saved + 1)); fi; continue ;;
       gone|disconnected)
         if [ "$c" = gone ]; then gone=$((gone + 1)); else disconnected=$((disconnected + 1)); fi
         # Nobody will save what is left, and the marker would keep it for good.
@@ -5218,7 +5219,8 @@ for x in $moves; do
     if ! has "$stays" "$n"; then rm -f -- "$nm/carry-stranded" || true; fi
   else
     failed=$((failed + 1))
-    rm -f -- "$nm"/carried-* "$nm/last-session" 2>/dev/null || true
+    # Not when only the look after the rename failed: the copy that moved needs its date.
+    if [ -e "$src" ] || [ -L "$src" ]; then rm -f -- "$nm"/carried-* "$nm/last-session" 2>/dev/null || true; fi
   fi
 done
 echo "CARRY_COUNTS saved=$saved moved=$moved failed=$failed conflict=$conflict kept=$kept gone=$gone disconnected=$disconnected backup_pending=$backup unproven=$unproven edits=$edits no_entry=$noentry unread=$unread"
@@ -5241,14 +5243,18 @@ carry_setting() {
 
 # carry_recorded: this host has run with `true`. A folder that cannot be read counts as yes.
 carry_recorded() {
+  local names=""
   if [[ -e "$CARRY_RECORD" || -L "$CARRY_RECORD" ]]; then return 0; fi
   if [[ ! -e "$FLUSH_SCRATCH_ROOT" && ! -L "$FLUSH_SCRATCH_ROOT" ]]; then return 1; fi
-  if ls -A "$FLUSH_SCRATCH_ROOT" >/dev/null 2>&1; then return 1; fi
-  return 0
+  names="$(ls -A "$FLUSH_SCRATCH_ROOT" 2>/dev/null)" || return 0
+  grep -qx carry-on <<<"$names"
 }
 
 # carry_alert_later <reason> <level> <detail>: a Sentry post can take 10 s, and nobody is served while the copies move.
-carry_alert_later() { CARRY_ALERTS+=("$1|$2|$3"); }
+carry_alert_later() {
+  logger -t "$LOG_TAG" "WORKTREES_CARRY_ALERT: reason=$1 level=$2 $3" || true
+  CARRY_ALERTS+=("$1|$2|$3")
+}
 carry_alerts_flush() {
   local entry="" rest=""
   for entry in ${CARRY_ALERTS[@]+"${CARRY_ALERTS[@]}"}; do
@@ -5269,11 +5275,11 @@ carry_clean() {
   rm -f ${CARRY_ENV_FILE:+"$CARRY_ENV_FILE"} ${CARRY_ERR_FILE:+"$CARRY_ERR_FILE"}
   CARRY_ENV_FILE="" CARRY_ERR_FILE=""
   if [[ ! -e "$CARRY_DIR" && ! -L "$CARRY_DIR" ]]; then return 0; fi
-  docker rm -f soleur-worktree-carry-check soleur-worktree-carry-recheck soleur-worktree-carry >/dev/null 2>&1 || true
+  timeout -k 2 10 docker rm -f soleur-worktree-carry-check soleur-worktree-carry-recheck soleur-worktree-carry >/dev/null 2>&1 || true
   rm -rf "${CARRY_DIR:?}" 2>/dev/null || true
   if [[ -e "$CARRY_DIR" && -n "${VERIFIED_REF:-}" ]] && carry_on_luks "$FLUSH_SCRATCH_ROOT"; then
-    docker rm -f soleur-worktree-carry-clean >/dev/null 2>&1 || true
-    docker run --rm --name soleur-worktree-carry-clean --network=none --log-driver none --cap-drop ALL --cap-add DAC_OVERRIDE --security-opt no-new-privileges -u 0 --entrypoint /bin/sh \
+    timeout -k 2 10 docker rm -f soleur-worktree-carry-clean >/dev/null 2>&1 || true
+    timeout -k 2 20 docker run --rm --name soleur-worktree-carry-clean --network=none --log-driver none --cap-drop ALL --cap-add DAC_OVERRIDE --security-opt no-new-privileges -u 0 --entrypoint /bin/sh \
       --mount "type=bind,src=$FLUSH_SCRATCH_ROOT,dst=/flush" \
       "$VERIFIED_REF" -c 'rm -rf /flush/carry' >/dev/null 2>&1 200>&- || true
   fi
@@ -5292,17 +5298,17 @@ carry_word() {
     124:*) echo timed_out ;;
     137:*) echo killed ;;
     125:*) echo container_refused ;;
-    *) echo executor_failed ;;
+    *) echo "executor_failed_$1" ;;
   esac
 }
 
 # carry_check_generation <generation> <seconds>: writes this generation's verdicts, prints how it ended
 carry_check_generation() {
-  local gen="$1" secs="$2" out="" rc=0
-  docker rm -f soleur-worktree-carry-check >/dev/null 2>&1 || true
+  local gen="$1" secs="$2" hard="$(($2 + 20))" out="" rc=0
+  timeout -k 2 10 docker rm -f soleur-worktree-carry-check >/dev/null 2>&1 || true
   # Single physical line -c script required for docker-run-tuple.py closed-world tokenization.
   out="$(
-    docker run --rm --name soleur-worktree-carry-check --log-driver none --memory 1536m --memory-swap 1536m \
+    timeout -k 5 "$hard" docker run --rm --name soleur-worktree-carry-check --log-driver none --memory 1536m --memory-swap 1536m \
       --cpu-shares 256 --pids-limit 256 --cap-drop ALL --security-opt no-new-privileges --ulimit core=0 --tmpfs /tmp:rw,nosuid,nodev,size=256m -u 1001 --entrypoint /bin/sh \
       --mount "type=bind,src=${WORKTREE_HOST_ROOT%/}/$gen/worktrees,dst=/var/lib/soleur/worktrees,readonly" \
       --mount "type=bind,src=$CARRY_DIR/scratch,dst=/scratch" \
@@ -5354,7 +5360,7 @@ carry_generations() {
 
 # carry_prepare: runs while the old app still serves, so it may take minutes. Always returns 0.
 carry_prepare() {
-  local start="$SECONDS" recorded=0 budget=0 deadline=0 gen="" word="" src="" unfinished=0 reasons="" listing_ok=1
+  local start="$SECONDS" recorded=0 budget=0 deadline=0 gen="" word="" src="" unfinished=0 reasons="" listing_ok=1 folder_ok=1
   CARRY_SETTING="$(carry_setting "$ENV_FILE")"
   if carry_recorded; then recorded=1; fi
   case "$CARRY_SETTING" in
@@ -5381,18 +5387,21 @@ carry_prepare() {
 
   # Without the folder, the id or the mount there is no helper later, so nothing is marked and the reap does not run.
   if ! validate_worktree_host_root || ! carry_on_luks "$(dirname "$FLUSH_SCRATCH_ROOT")" || [[ -L "$FLUSH_SCRATCH_ROOT" ]] \
-    || ! mkdir -p "$CARRY_DIR/scratch" "$CARRY_DIR/verdicts" || ! chmod 0700 "$FLUSH_SCRATCH_ROOT" "$CARRY_DIR" \
+    || ! mkdir -p "$FLUSH_SCRATCH_ROOT" || ! chmod 0700 "$FLUSH_SCRATCH_ROOT" || ! carry_on_luks "$FLUSH_SCRATCH_ROOT"; then
+    folder_ok=0
+  fi
+  # Before everything else on the volume, which can fail. Without the record a later deploy could take a lost setting for one that was never on.
+  if [[ "$CARRY_MODE" == true ]] && (( folder_ok == 1 )) && ! { [[ ! -L "$CARRY_RECORD" ]] && touch -- "$CARRY_RECORD"; } 2>/dev/null; then
+    CARRY_MODE=keep
+    worktrees_luks_emit carry_setting_invalid error "host=$HOST_KEY cause=record"
+  fi
+  if (( folder_ok == 0 )) || ! mkdir -p "$CARRY_DIR/scratch" "$CARRY_DIR/verdicts" || ! chmod 0700 "$CARRY_DIR" \
     || ! chmod 0777 "$CARRY_DIR/scratch" "$CARRY_DIR/verdicts" || ! carry_on_luks "$CARRY_DIR"; then
     worktrees_luks_emit carry_check_unfinished error "host=$HOST_KEY cause=no_folder"
     CARRY_CHECK=unfinished
     return 0
   fi
   CARRY_ID="$(od -An -N16 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n' || true)"
-  # Before the first mark. Without the record a later deploy could take a lost setting for one that was never on.
-  if [[ "$CARRY_MODE" == true ]] && ! { [[ ! -L "$CARRY_RECORD" ]] && touch -- "$CARRY_RECORD"; } 2>/dev/null; then
-    CARRY_MODE=keep
-    worktrees_luks_emit carry_setting_invalid error "host=$HOST_KEY cause=record"
-  fi
   if [[ "$CARRY_MODE" == keep ]]; then return 0; fi
 
   src="$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/var/lib/soleur/worktrees"}}{{.Source}}{{end}}{{end}}' soleur-web-platform 2>/dev/null || true)"
@@ -5481,8 +5490,8 @@ carry_over() {
 carry_report() {
   if [[ "$CARRY_MODE" == off ]]; then return 0; fi
   if (( CARRY_REAP == 0 )); then carry_alert_later carry_reap_skipped error "host=$HOST_KEY generation=$PROD_WORKTREE_GEN"; fi
-  local mounted=known
-  if [[ "$CARRY_MOUNTED" == all ]]; then mounted=unknown; fi
+  local mounted="$CARRY_MOUNTED"
+  if [[ "$mounted" == all ]]; then mounted=unknown; fi
   logger -t "$LOG_TAG" "WORKTREES_CARRY: mode=$CARRY_MODE host=$HOST_KEY check=$CARRY_CHECK mounted=$mounted ${CARRY_COUNTS:-counts=unknown} precheck_s=$CARRY_PRECHECK_S outage_s=$CARRY_OUTAGE_S" || true
   carry_alerts_flush
   return 0
@@ -7307,7 +7316,7 @@ case "$COMPONENT" in
     # Replacing the trap entirely would lose the "unhandled" reason capture.
     # shellcheck disable=SC2064
     # ${_gak_tmp}: the overlay's merge temp file (the shared block names it there while it exists).
-    trap 'rc=$?; rm -f "$ENV_FILE" ${_gak_tmp:+"$_gak_tmp"}; if [ "$rc" -ne 0 ] && [ ! -f "${STATE_FILE}.final" ]; then write_state "$rc" "unhandled"; fi; rm -f "${STATE_FILE}.final"; carry_clean; carry_alerts_flush' EXIT
+    trap 'rc=$?; rm -f "$ENV_FILE" ${_gak_tmp:+"$_gak_tmp"}; if [ "$rc" -ne 0 ] && [ ! -f "${STATE_FILE}.final" ]; then write_state "$rc" "unhandled"; fi; rm -f "${STATE_FILE}.final"; carry_alerts_flush; carry_clean' EXIT
 
     # #8609 (plan §3.2): overlay the isolated GitHub App key in THIS shell — resolve_env_file runs
     # in a $(…) subshell, so nothing it set would reach deploy state. After the trap above, so the

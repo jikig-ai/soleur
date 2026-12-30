@@ -120,10 +120,13 @@ the log line and the alerts are in the runbook
   since the check, the verdict does not fit, and the copy moves.
 - **Few rights.** The container that moves runs as root with three capabilities, `CHOWN`, `DAC_OVERRIDE` and `FOWNER`; the one that removes the verdict
   folder has `DAC_OVERRIDE` only.
-- **Nothing here fails a deploy.** The check gets at most 240 s and costs no outage. Every Docker call of this step during the outage has a limit on the
+- **Nothing here fails a deploy.** The check gets at most 240 s and costs no outage. Every Docker call that runs a container or removes one in this step has a limit on the
   host. Together at most about 55 s, reached only if Docker hangs; normally about 35 s at most, plus container starts. `outage_s` in the log line
   measures it.
-- **A lost setting is a fault, not a decision to delete.** Once a host has run with `true`, only an exact `false` deletes as before.
+- **A lost setting is a fault, not a decision to delete.** Once a host has run with `true`, only an exact `false` deletes as before. A record file on the
+  volume says so. It is written before anything else, so only a volume that is not there or cannot be written leaves a host without it; such a host then deletes as
+  before when the setting is removed. An invalid value writes no record: after a typo, `report` would otherwise be impossible without a deleting `false`.
+- **An alert of the outage is logged at once** and sent to Sentry when the app runs again, or when the script ends.
 - **No time limit, but a review.** A carried copy keeps the date of its first carry over later moves, and a session start in an existing copy records
   its date (not one of support). After 30 days without one, the app alerts (`server/carried-copy-review.ts`). The same 6-hourly pass erases a carried copy whose
   owner is gone.
@@ -135,6 +138,13 @@ Only a fresh clone fetches the saved work today. #15006 brings existing copies u
 
 Accepted: work that a user adds to a leftover copy between the check and the stop of the old app is deleted with it. That needs a session that
 kept the leftover open after two failed reads, and carrying the copy would not give the work back: the next session start deletes it.
+
+Accepted: a workspace that is erased between its verdict and the stop of the old app still counts as one with an owner. Its copy in an older generation then moves, and the
+app's review erases it at its start; or it stays, until the next deploy whose check finishes. That is a window of a few minutes. Comparing the time of the tombstone
+with that of the verdict file would not close it: the verdicts are appended one by one, so the file is usually the newer one.
+
+Accepted: after a host replacement whose first deploy did not finish this step, or did not know which generation the app used, the next one goes by name, and an older copy can
+show as the current one. Nothing is deleted. The runbook holds deploys for that case.
 
 A copy with a `backup-pending` marker is not moved, as before. A copy that could not be moved is not shown to its user, and it is
 never merged with a copy that a later session makes; it stays, and the alert repeats. All of `<generation>/claude` is still lost at a redeploy.

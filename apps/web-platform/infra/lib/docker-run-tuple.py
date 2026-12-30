@@ -343,10 +343,12 @@ FLAGS = {"-d", "--init"}
 VALUE_OPTS = {"--name", "--log-driver", "--restart", "--memory", "--memory-swap", "--security-opt", "--tmpfs",
               "--ulimit", "--env-file", "--add-host", "-e", "--env", "-v", "-p"}
 
-# The one command that has to stand before an exempt run, word for word: both run while no app does, so the host has to end them (#14806).
+# The one command that has to stand before an exempt run, word for word: a container of this step that hangs must not hold the deploy (#14806).
 EXEMPT_RUN_PREFIX = {
     ("ci-deploy.sh", "soleur-worktree-carry"): ["timeout", "-k", "2", '"$CARRY_MOVE_HARD_SECS"'],
     ("ci-deploy.sh", "soleur-worktree-carry-recheck"): ["timeout", "-k", "2", '"$hard"'],
+    ("ci-deploy.sh", "soleur-worktree-carry-check"): ["timeout", "-k", "5", '"$hard"'],
+    ("ci-deploy.sh", "soleur-worktree-carry-clean"): ["timeout", "-k", "2", "20"],
 }
 
 NAME_RE = re.compile(r"--name(?:=|\s+)[\"']?soleur-web-platform")

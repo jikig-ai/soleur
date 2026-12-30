@@ -238,6 +238,20 @@ describe("a review that cannot finish", () => {
     expect(identity).toHaveBeenCalledTimes(1);
   });
 
+  it("a pass that still runs is not joined by a second one, and does not look again once it is stopped", async () => {
+    vi.useFakeTimers();
+    carry(A, "carried-20261220T000000Z");
+    let answer: (read: { value: boolean; answered: boolean }) => void = () => {};
+    const paused = vi.fn(() => new Promise<{ value: boolean; answered: boolean }>((resolve) => { answer = resolve; }));
+    const { stop } = startCarriedCopyReview(deps({ paused }));
+    await vi.advanceTimersByTimeAsync(12 * HOURS);
+    expect(paused).toHaveBeenCalledTimes(1);
+    stop();
+    answer({ value: false, answered: false });
+    await vi.advanceTimersByTimeAsync(12 * HOURS);
+    expect(paused).toHaveBeenCalledTimes(1);
+  });
+
   it("a pass that finishes in between starts the count again", async () => {
     vi.useFakeTimers();
     carry(A, "carried-20261220T000000Z");

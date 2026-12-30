@@ -171,7 +171,7 @@ describe("the host script and the check agree", () => {
       .replace(/(move live )\(\?:([^)]+)\)/, (_all, head: string, classes: string) => classes.split("|").map((c) => head + c).join("|"))
       .split("|")
       .map((form) => form.replace(/\[.*$/, ""));
-    const arms = [...only(host, /\n {2}case "\$l" in\n([\s\S]*?)\n {2}esac\n/g).matchAll(/^ {4}"\$2 ([a-z -]+)"\*?\)/gm)].map((m) => m[1]);
+    const arms = [...only(host, /\n {2}case "\$l" in\n([\s\S]*?)\n {2}esac\n/g).matchAll(/^ {4}"\$2 ([a-z -]+)"\??\*?\)/gm)].map((m) => m[1]);
     expect([...arms, "move unproven"].sort()).toEqual(forms.sort());
   });
 

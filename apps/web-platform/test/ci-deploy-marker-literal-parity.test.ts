@@ -96,8 +96,9 @@ function carryDrift(src: string): string[] {
     ["helper", helper, `mark=${CARRY_PENDING_MARKER_PREFIX.slice(0, -1)} `],
     ["helper", helper, `mark=${CARRY_PENDING_LIVE_MARKER_PREFIX.slice(0, -1)} `],
     ["helper", helper, `"$m/$mark-$CARRY_ID"`],
-    ["reap", reap, `/${CARRY_PENDING_MARKER_PREFIX}$CARRY_ID"`],
-    ["reap", reap, `/${CARRY_PENDING_LIVE_MARKER_PREFIX}$CARRY_ID"`],
+    ["reap", reap, `-name "${CARRY_PENDING_MARKER_PREFIX}\${CARRY_ID:-none}"`],
+    ["reap", reap, `-name "${CARRY_PENDING_LIVE_MARKER_PREFIX}\${CARRY_ID:-none}"`],
+    ["reap", reap, `"${CARRY_PENDING_LIVE_MARKER_PREFIX}$CARRY_ID"`],
   ];
   return needs.filter(([, text, want]) => !text.includes(want)).map(([where, , want]) => `${where}: ${want}`);
 }

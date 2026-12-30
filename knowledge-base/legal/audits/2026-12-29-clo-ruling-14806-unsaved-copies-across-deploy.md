@@ -555,6 +555,8 @@ No check runs in this state, so saved copies are kept too. "Unsaved copies kept"
 
 - **A1 and R1** now apply only to a host without the record. A host that never ran `true` still behaves exactly as today.
 - **B5:** the emergency stop is now removing the setting, which destroys nothing.
+
+  **Superseded 2026-12-30 (#14806):** true only on a host with the record file. On any other host, removing the setting deletes the kept copies at the next redeploy, see Addendum 8.
 - **B8** stands: an older `ci-deploy.sh` ignores the record and deletes.
 - **Guard row 24** gains a mutation: absent after `true` deletes a copy → RED.
 
@@ -576,6 +578,8 @@ No check runs in this state, so saved copies are kept too. "Unsaved copies kept"
 **Where parts A and B go:** `knowledge-base/legal/article-30-register.md`, at the end of Processing Activity 2. They follow the 2026-12-26 amendment on the approved push (#14597, PR #14725), which ends "the log line or the end event gains an identifier.]". They come before the `---` above "## Processing Activity 3 — Subscription & Billing". This replaces "after the 2026-12-11 amendment" in my first ruling. Use the merge date if it is later.
 
 **Parts A and B**
+
+**Superseded 2026-12-30 (#14806):** the second amendment in the block below ("saved work loaded into an existing working copy", part B) is not in the register. It left PR #14944 and goes to #15006, see Addendum 5. Part A, and part C further below, apply only as changed by the later addenda.
 
 ```text
 >
@@ -720,3 +724,36 @@ the code they describe, needs another read.
 > so no later redeploy moves it, unless the application has used its generation again)
 
 Confirmed the same day in a sixth read: the word `mounted=known` or `mounted=unknown` in the host's log line needs no change of part C.
+
+**Superseded 2026-12-30 (#14806):** `mounted` now holds the name of the storage generation, or `unknown`. Part C is changed, see Addendum 8.
+
+## Addendum 8, 2026-12-30: after the last panel
+
+By the CLO agent, a seventh read on 2026-12-30, on the code of CTO rulings C24 to C31 (`cto-ruling-pr-1b-2-panel.md`). Written down by the lead. It supersedes the matching quotes in
+the addenda before it.
+
+### Decisions
+
+1. **M1 is met** with the replacements below in the register exactly as written. They are, since 2026-12-30.
+2. **Only a host with the record file has run with `true`.** On another host, a corrected or removed value deletes the kept copies at the next redeploy. The published text describes
+   that today, so the record is not required for an invalid value.
+3. **An erasure between the check and the stop of the old app** is accepted as a residual. The copy has to be deleted within one month of the deletion request.
+4. **An invalid value does not keep the copies of an erased workspace.** The register sentence on it stands.
+5. **The sentence for section 5.3(a) of the Data Protection Disclosure** and its date, 2027-01-12, also go into issue #15006.
+6. Another read is needed for any other change to part A or part C, or to the code they describe.
+
+### The replacements in part A
+
+> and deletes a copy proven saved and unchanged since, except one with a `backup-pending` marker.
+
+> An empty record file on the same volume, which names no workspace, shows that the host has run with `true`. In this amendment, a host has run with `true` only while that file is there; if that cannot be read, it counts as there. On any other host, the next redeploy with an absent setting, `report` or `false` deletes the copies that had been kept because of the setting, except those with a `backup-pending` marker, as the 2026-12-11 amendment describes.
+
+> On a host that has run with `true`, and while the setting is not `false`, it stays until
+
+> also a `backup-pending` one unless the check proved it saved, at its start
+
+> If its workspace is erased, the first later redeploy that can delete it does so. A workspace that is erased after a redeploy has checked its copy, and before the application stops, still counts in that redeploy as one with an owner. Its copy in an earlier generation is then moved and erased by the application's review, normally at its start, or it stays until the next redeploy with `true` whose check finishes. Either way it has to be deleted within one month of the deletion request.
+
+### The replacement in part C
+
+> Whenever the carry step is not off, the host logs one line of counts per redeploy, which also names the storage generation that the stopped application used, if known. Each alert that the host sends for this step is logged as well, with no more than the alert holds (PA-2 amendment, (d)/(e)); one found while no application runs is logged at once and again when it is sent. None of these lines holds a workspace id, path or hash.
