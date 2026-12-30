@@ -23,8 +23,8 @@ name is live:
 | "a body over the cap: no upstream request" | a smaller, older cap for GraphQL gives the same result |
 | "a row for such a server name" | no expected result; a refused CONNECT or an untrusted CA looks the same |
 
-The second round found one more: the row ran in the probe, whose stand-in hook has its own list of removed headers, so it never read the
-production list.
+The second round found one more: the row did not say where it runs. In the probe, the stand-in hook has its own list of removed headers, so the row would
+never read the production list.
 
 ## Solution
 
@@ -43,13 +43,13 @@ Go's rule was read from the source of the version in use, not from memory:
 A sentence that tells a later agent which test to write is a guard that has not been built yet. Ask of it what you would ask of a test: *name the run
 in which this row is green and the defect is live.* If you can name one, the row lacks a condition or a control.
 
-A second one: the bullet that says which release to take went through four wordings, because each named an end state ("by the deadline") instead of an
+A second one: the bullet that says which release to take needed three rewrites, because the earlier wordings named an end state ("by the deadline") instead of an
 order of attempts. "Start at once, try these three in order, take the first that passes both checks, ask when all fail" has no gap between the states.
 
 ## Session errors
 
 - **Prescribed rows that could pass with the defect live.** Recovery: conditions and controls added after two review rounds. **Prevention:** the question
-  above, asked before the review. `plan-sharp-edges.md` already asks for a positive control on every negative row of a planned fixture.
+  above, asked before the review. `plan-sharp-edges.md` asked for a control only on race and size fixtures; it now has a line for prescribed rows too.
 - **A start trigger that named no usable release in two reachable states, then steps that could not be done in order.** Recovery: CTO rulings and a
   ordered list of attempts. **Prevention:** walk each trigger as a state machine (finding fixed by the toolchain, by a release, only on main, by nothing).
 - **An edit script stopped on its own wrong assertion after it had written the first of two files.** Recovery: the second edit was run alone.
