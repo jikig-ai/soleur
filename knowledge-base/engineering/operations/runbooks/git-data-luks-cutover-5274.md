@@ -2715,7 +2715,9 @@ Each step reads one named signal; none relies on a signal a later step re-fires.
 
 1. **The page.** Sentry alert `git-data-unavailable` (rule `sentry_alert.git_data_unavailable`, ops
    `git-data-unavailable` and `git-data-store-tip-rescued`, tags `reason`, `phase`, `user_id_hash`) emails the
-   operator. `reason` is one of `store_offline`, `store_frozen`, `host_unreachable`, `other`. If the host-side
+   operator. `reason` is one of `store_offline`, `store_frozen`, `host_unreachable`, `other`; or, with the store up,
+   `copy_behind` or `copy_diverged`, which are no outage: see
+   [unsaved-copies-at-a-redeploy.md](unsaved-copies-at-a-redeploy.md#a-session-start-that-could-not-load-the-saved-work). If the host-side
    `stage:luks_reopen` fatal also fired, work the table above in parallel. The page's message is static; `reason` and
    `phase` are tags, so each op has ONE Sentry issue for the whole outage: read the reasons from the tag values, not
    from separate issues.

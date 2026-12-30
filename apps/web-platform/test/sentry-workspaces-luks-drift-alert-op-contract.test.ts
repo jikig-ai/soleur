@@ -6,13 +6,14 @@ import { describe, it, expect } from "vitest";
 // Cross-artifact contract test (#13365 PR-3b).
 //
 // The `workspaces-luks-drift` Sentry issue-alert pages on LUKS at-rest drift
-// across ALL THREE emit paths:
+// and on carried working copies (#14806), across ALL FOUR emit paths:
 //   1. server/readiness.ts — in-container prod readiness drift mirror
 //      (reportSilentFallback(null, { feature: "workspaces-luks", op: "workspaces-luks-drift", ... }))
 //   2. infra/ci-deploy.sh — host-side deploy findmnt/prep/canary gate
 //      (`worktrees_luks_emit`)
 //   3. infra/workspaces-luks-emit.sh — daily luks-monitor / cutover canary
 //      direct-curl envelope (`workspaces_luks_emit`)
+//   4. server/carried-copy-review.ts — the 6-hourly review of carried working copies
 //
 // The Terraform rule `sentry_alert.workspaces_luks_drift` (and its daily drift
 // reference in `alert-reference.json`) filters with `logic_type = "all"` on
@@ -41,6 +42,7 @@ const rootTf = readdirSync(join(root, "infra/sentry"))
   .join("\n");
 const readiness = stripJs(read("server/readiness.ts"));
 const ciDeploy = stripHashComments(read("infra/ci-deploy.sh"));
+const carriedReview = stripJs(read("server/carried-copy-review.ts"));
 const luksEmitSh = stripHashComments(read("infra/workspaces-luks-emit.sh"));
 const reference = JSON.parse(read("infra/sentry/alert-reference.json")) as Record<string, any>;
 
@@ -210,6 +212,10 @@ describe("workspaces-luks-drift alert op/feature contract (#13365)", () => {
 
     const shEmit = extractLuksEmitSh(luksEmitSh);
     expect(shEmit).toEqual({ feature: FEATURE_TAG, op: ALERT_OP });
+
+    // It gets the reporter injected, so the call has another name there.
+    const reviewCalls = carriedReview.replaceAll("deps.report(", "reportSilentFallback(");
+    expect(extractReadinessLuksEmits(reviewCalls)).toEqual([{ firstArgNull: true, feature: FEATURE_TAG, op: ALERT_OP }]);
   });
 
   it("frequency_minutes is unique across EVERY .tf file in infra/sentry/ (Sentry POST-time dedup)", () => {

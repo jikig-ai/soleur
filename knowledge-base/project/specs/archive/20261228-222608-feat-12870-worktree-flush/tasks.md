@@ -52,24 +52,24 @@ PR 1b-1, disconnect record and session start:
 
 PR 1b-2 (#14944), the carry step, merged with `WORKTREE_CARRY_UNSAVED` absent. First 1b.5 below, then:
 
-- [ ] 1b.6 Dirty tree, deploy, tree gone: kept as the "off" case. The setting's parser table (A1).
-- [ ] 1b.7 `worktree-carry.ts`: one verdict per copy in a file, pre-check and recheck, no per-copy log row (A3, A4, A9, A11).
-- [ ] 1b.8 The root helper: tombstones, marks, moves (A2, A3, A6, A8).
-- [ ] 1b.9 The reap keeps marked copies; a failed marking skips the reap (A1, A6).
-- [ ] 1b.10 Order in the swap; a failed start keeps the generation (A5, A7).
-- [ ] 1b.11 A moved copy is erased by the reconciler after a deletion on another host (A5).
-- [ ] 1b.3 Session start fast-forwards a carried copy to the store with `--ff-only --no-overwrite-ignore --no-autostash`; refused or
+- [x] 1b.6 Dirty tree, deploy, tree gone: kept as the "off" case. The setting's parser table (A1).
+- [x] 1b.7 `worktree-carry.ts`: one verdict per copy in a file, pre-check and recheck, no per-copy log row (A3, A4, A9, A11).
+- [x] 1b.8 The root helper: tombstones, marks, moves (A2, A3, A6, A8).
+- [x] 1b.9 The reap keeps marked copies; a failed marking skips the reap (A1, A6).
+- [x] 1b.10 Order in the swap; a failed start keeps the generation (A5, A7).
+- [x] 1b.11 A moved copy is erased by the reconciler after a deletion on another host (A5).
+- [x] 1b.3 Session start fast-forwards a carried copy to the store with `--ff-only --no-overwrite-ignore --no-autostash`; refused or
       diverged shows the stale-work card and alerts; level, ahead or nothing stored shows nothing (CPO conditions 6 and 7).
-- [ ] 1b.12 First-carried date, last use, and the 30-day alert (A10).
-- [ ] 1b.13 No id or path in any log; the unfinished-check alert (A9, A11).
-- [ ] 1b.14 ADR-358 and ADR-068 amendments, and the runbook.
-- [ ] 1b.14a The five changes of the CLO follow-up (section 4 of the audit's addendum): `carry-pending*` counts only in the deploy that wrote
+- [x] 1b.12 First-carried date, last use, and the 30-day alert (A10).
+- [x] 1b.13 No id or path in any log; the unfinished-check alert (A9, A11).
+- [x] 1b.14 ADR-358 and ADR-068 amendments, and the runbook.
+- [x] 1b.14a The five changes of the CLO follow-up (section 4 of the audit's addendum): `carry-pending*` counts only in the deploy that wrote
       it; a proven leftover goes despite `backup-pending`; `overlay-pending-*` not copied; verdict files deleted after use; S1 and S2
       apply to the deploy verdict `disconnected`. The 6-hourly loop also asks whether a carried copy's owner is gone.
-- [ ] 1b.14b PA-2 register text, with the "Working files" paragraph.
-- [ ] 1b.14c Amended rows of tasks 7 to 13 and guard rows 17 to 24 in `cto-ruling-pr-1b-1.md` (log classes, `carry_setting_dropped`, `carry-stranded`).
-- [ ] 1b.14d CLO answers before merge: a doubtful copy proven saved may be deleted; the register sentence on the 8-character prefix;
-      whether a setting that vanishes after `true` should keep copies.
+- [x] 1b.14b PA-2 register text, with the "Working files" paragraph.
+- [x] 1b.14c Amended rows of tasks 7 to 13 and guard rows 17 to 24 in `cto-ruling-pr-1b-1.md` (log classes, `carry_setting_dropped`, `carry-stranded`).
+- [x] 1b.14d CLO answers before merge: a doubtful copy proven saved may be deleted; the register sentence on the 8-character prefix;
+      whether a setting that vanishes after `true` should keep copies. Answered in the audit's Addendum 4.
 
 Before switching on:
 
@@ -87,7 +87,7 @@ Housekeeping, its own PR at any time (1b.4 and the rest of the P3 list on #12870
       d. `flush_count_next UNFLUSHED`: put the sentence about the deploy before the command; its full stop sticks to the last search term.
          `executor_absent`: "the next routine release brings it".
       e. `op=rollback`, flip state `rollback`: the stop is not confirmed, so "NO scheduler does" is not certain. Goes with #14694.
-- [ ] 1b.5 `walkCopy`: except `objects` only directly below a git directory; today a branch named `HEAD` beside `objects/x` hides a change
+- [x] 1b.5 `walkCopy`: except `objects` only directly below a git directory; today a branch named `HEAD` beside `objects/x` hides a change
       of that branch during the read.
 
 ## Phase 2 (PR 2): writer and data export

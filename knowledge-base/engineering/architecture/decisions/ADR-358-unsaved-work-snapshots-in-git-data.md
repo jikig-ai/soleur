@@ -15,6 +15,9 @@ related:
 > **What is live (2026-12-27).** Only the count (#12870, PR 1): decisions 1 and 2. Nothing writes a snapshot or a receipt yet, so
 > today the count can only find copies that are clean or unsaved. Decisions 3 to 5 are settled and not built. The status becomes
 > `accepted` when a snapshot taken on one web host has been restored on another in a rehearsal.
+>
+> **2026-12-30 (#14806).** Carrying unsaved copies over a redeploy is built and switched off (`WORKTREE_CARRY_UNSAVED` is absent). Live
+> from the same change: a session start brings an existing copy up to the saved work and records its date.
 
 ## Context
 
@@ -91,6 +94,42 @@ Outside this rule, and tracked: the separate clone that repository setup makes i
 copy without starting a session (#14950). The rulings are `cto-ruling-pr-1b-1.md` and `cto-ruling-pr-1b-1-review.md` in
 `knowledge-base/project/specs/archive/20261228-222608-feat-12870-worktree-flush/`.
 
+### Unsaved copies are carried over a redeploy (2026-12-30, #14806)
+
+This ends the loss at a planned redeploy without waiting for snapshots. The setting `WORKTREE_CARRY_UNSAVED` switches it on. Its values,
+the log line and the alerts are in the runbook
+[unsaved-copies-at-a-redeploy.md](../../operations/runbooks/unsaved-copies-at-a-redeploy.md).
+
+- **Move what is not proven saved.** While the old app still serves, a container of the new image gives each older copy a verdict, with the
+  count's definition of unsaved and without writing to it (`server/worktree-carry.ts`). After the old app has stopped, a second look at file
+  metadata has to confirm the copies that count as saved. A copy without a verdict, or changed in between, is treated as unsaved.
+- **Move, never copy.** It is a rename inside one mount of the encrypted volume, into the generation that the new app mounts. The folder keeps its
+  creation time, so the rule for a copy that outlived its repository still holds. An existing folder is never replaced.
+- **Mark first, then move.** Every copy that must not be deleted gets a marker with this deploy's random id before the first move, and the
+  clean-up keeps a marked copy. If not every mark could be written, nothing is deleted. So a stop at any point leaves each copy moved
+  or marked. A later deploy ignores the marks.
+- **Erased stays erased.** For a copy without a verdict, a tombstone in any generation decides that it goes. Only this deploy's own answer
+  that the owner exists outweighs one.
+- **Nothing here fails a deploy.** The check gets at most 240 s and costs no outage. What runs while no app does gets about 30 s, and
+  `outage_s` in the log line measures it.
+- **A lost setting is a fault, not a decision to delete.** Once a host has run with `true`, only an exact `false` deletes as before.
+- **No time limit, but a review.** A carried copy keeps the date of its first carry over later moves, and every session start in a copy records
+  its date. After 30 days without one, the app alerts (`server/carried-copy-review.ts`). The same 6-hourly pass erases a carried copy whose
+  owner is gone.
+- **What leaves the host** is counts, closed words, and 8 characters of a keyed hash in the app's alerts. The verdict files name workspaces;
+  they exist only during the step, and their containers have no log driver.
+
+**A session start brings an existing copy up to the saved work** (`server/store-catch-up.ts`), whatever the setting is. Two hosts serve users,
+so a copy can be older than work saved from the other host, and a carried copy stays in use for longer. The step only fast-forwards. It
+refuses when an edited, staged, untracked or git-ignored file is in the way, and when the histories have diverged. The user then sees
+the existing stale-work card.
+
+Accepted: a copy with a `backup-pending` marker is not moved, as before. A copy that could not be moved is not shown to its user, and it is
+never merged with a copy that a later session makes; it stays, and the alert repeats. All of `<generation>/claude` is still lost at a redeploy.
+
+The rulings are `cto-ruling-phase-1b.md` and its two amendments, in the folder named above, and
+`knowledge-base/legal/audits/2026-12-29-clo-ruling-14806-unsaved-copies-across-deploy.md`.
+
 ## What the count does not see
 
 A copy is read piece by piece. The count therefore looks at every entry before and after the read (name, inode, change time, size; not the
@@ -154,7 +193,7 @@ work.
 
 **A deploy or a release has a price here.** It starts a new generation and deletes every older one without a marker, with the unsaved work in
 it (#14806), and the next count then reads less without anything having been saved. The rows below that ask for one mean the next
-routine deploy, never an extra one, until #14806 is fixed.
+routine deploy, never an extra one, until `WORKTREE_CARRY_UNSAVED` is `true` on that host.
 
 | Cause | What it asks for |
 |---|---|
@@ -189,4 +228,7 @@ routine deploy, never an extra one, until #14806 is fixed.
 | Counting inside the running app | It sees only its own generation |
 | An internal HTTP route | It is answered by whichever host the request reaches |
 | A database ledger of snapshots | The time is in the ref name; a second record could disagree with the store |
+| Copying a folder into the new generation instead of renaming it | Needs free space and time without an app, and gives the folder a new creation time |
+| Keeping older generations and moving nothing | The work would be kept, but its user could not reach it |
+| Failing the deploy when a copy cannot be moved | A security fix must not wait for one workspace |
 | Snapshotting at session end or shutdown | The deploy sweep covers it; a host crash between deploys can still lose work, as ADR-068 accepts |

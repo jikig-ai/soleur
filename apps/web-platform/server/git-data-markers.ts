@@ -14,7 +14,8 @@
 // workspace's working copy, the only copy of its unsaved work, only when it finds that marker (CTO D1,
 // CLO ruling of 2026-12-11). So the replication writes it on every failure unless the user is a DEFINITE
 // non-member (an indeterminate membership answer writes it: review A8, CLO F2), and nothing but a
-// successful save, erasure or workspace reap removes it.
+// successful save, erasure or workspace reap removes it, or a redeploy that finds the copy left over from a
+// repository disconnect (#14806).
 //
 // WHERE: `<raw WORKTREE_ROOT>/.soleur-markers/<workspaceId lowercased>/<kind>-<keyed hash of the
 // worktree id>`. Outside every workspace tree, so neither the agent nor a teammate's agent can write,

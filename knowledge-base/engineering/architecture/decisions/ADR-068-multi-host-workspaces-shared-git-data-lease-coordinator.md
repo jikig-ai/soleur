@@ -1790,3 +1790,15 @@ Two statements above stay true today and will change with later pull requests of
   the fence accepts, and a DSAR export will then have to include them.
 - Uncommitted work is lost on an unplanned crash (Phase 4b). Snapshots at a deploy will not change that: a crash between two deploys
   can still lose it. What they end is the loss at a *planned* deploy, which this ADR never accepted (#14806).
+
+## Addendum — 2026-12-30 (#14806): a redeploy can carry working copies over, and a session start catches up with the store
+
+Two statements above change. ADR-358, "Unsaved copies are carried over a redeploy", has the design.
+
+- **Reaping** (addendum of 2026-12-07). With `WORKTREE_CARRY_UNSAVED=true`, `except <prod_gen>` runs after the copies that are not proven
+  saved have moved into the new generation, and it keeps those marked in that deploy. If a mark could not be written, it does not
+  run. If the new container does not start, the new generation is kept, because it can hold the only copy. While the setting is absent,
+  that addendum stands unchanged.
+- **Loading the saved work.** Until now, only a fresh clone fetched the user's saved work from the store. With the store on, a session
+  start in an existing copy now fetches it too, and fast-forwards the copy to it or shows the stale-work card. It writes only
+  `refs/remotes/git-data/*` and the checked-out branch, and fetches no tags.

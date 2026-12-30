@@ -218,8 +218,11 @@ A later `leftover-deleted` line for the same hash and host means that it is solv
 **Ending the refusals with a deploy.** This works only for `root: worktree` while `GIT_DATA_STORE_ENABLED` is true: each deploy starts
 that host with an empty folder. With `root: workspaces` (every copy while the store is off) a deploy ends nothing.
 
-- It also deletes other users' unsaved copies that have no `backup-pending` marker, and a release restarts both hosts, so the loss is on
-  both. Follow "After RF6, before a rollback or any deploy while the flag is true" in
+- With `WORKTREE_CARRY_UNSAVED=true` (absent on 2026-12-30), the deploy moves other users' unsaved copies and deletes the leftover. If its
+  check did not finish (`carry_check_unfinished`), the leftover can move too, and the refusals go on. See
+  [unsaved-copies-at-a-redeploy.md](unsaved-copies-at-a-redeploy.md).
+- Without that setting, it also deletes other users' unsaved copies that have no `backup-pending` marker, and a release restarts both hosts,
+  so the loss is on both. Follow "After RF6, before a rollback or any deploy while the flag is true" in
   [git-data-luks-cutover-5274.md](git-data-luks-cutover-5274.md): a fresh reading, and the owner's typed "deploy and accept the loss of
   N sessions". An unknown N goes to the CTO.
 - Only a completed deploy of that host counts. One that stops before the swap changes nothing.
