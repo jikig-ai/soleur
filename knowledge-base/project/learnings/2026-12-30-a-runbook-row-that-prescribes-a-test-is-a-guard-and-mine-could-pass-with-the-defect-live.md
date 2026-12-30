@@ -49,7 +49,7 @@ order of attempts. "Start at once, try these three in order, take the first that
 ## Session errors
 
 - **Prescribed rows that could pass with the defect live.** Recovery: conditions and controls added after two review rounds. **Prevention:** the question
-  above, asked before the review. `plan-sharp-edges.md` asked for a control only on race and size fixtures; it now has a line for prescribed rows too.
+  above, asked before the review. `plan-sharp-edges.md` asked for controls in specific cases, none for a prescribed future row; it now has a line for that.
 - **A start trigger that named no usable release in two reachable states, then steps that could not be done in order.** Recovery: CTO rulings and a
   ordered list of attempts. **Prevention:** walk each trigger as a state machine (finding fixed by the toolchain, by a release, only on main, by nothing).
 - **An edit script stopped on its own wrong assertion after it had written the first of two files.** Recovery: the second edit was run alone.
