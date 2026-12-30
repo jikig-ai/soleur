@@ -1943,9 +1943,9 @@ interface ChapterChunkedContext {
   lastSentIndex: number | null;
   /** The last read found no file, and the founder was told. */
   fileMissing: boolean;
-  /** SHA-256 of the PDF at the first read. The outline has the page numbers of that version only. */
+  /** SHA-256 of the PDF at the runner's first read. The outline is from the resolver's read, a little before: a change between the two is not seen. */
   digest: string | null;
-  /** The file is not that version any more: no chapter can be taken from it. */
+  /** Later bytes were others, or the file was gone before the first read: the outline may not fit, so no chapter is taken any more. */
   replaced: boolean;
 }
 
@@ -2153,10 +2153,13 @@ const NO_CHAPTER_NOTE =
   "[Note from Soleur: no chapter text is attached to this message. Use what you already have. If the answer needs a chapter whose text " +
   "you were not given, say so and ask the user to ask about that chapter on its own. Do not try to open the PDF: your tools cannot read " +
   "it. Use the `[Answering from chapter ...]` prefix only for a chapter whose text you were given.]";
+const PDF_MISSING_NOTE =
+  "[Note from Soleur: the PDF is not available any more, so no chapter text is attached to this message. If the answer needs a chapter " +
+  "whose text you were not given, say so and ask the user to put the same file back. Do not try to open the PDF: your tools cannot read it.]";
 const PDF_REPLACED_NOTE =
-  "[Note from Soleur: the PDF was replaced by another version during this conversation, so no chapter text is attached to this message or " +
-  "to later ones. What you were given is from the old version. Say so if it matters for the answer, and that a new conversation will use " +
-  "the new version. Do not try to open the PDF: your tools cannot read it.]";
+  "[Note from Soleur: the PDF was deleted or replaced during this conversation, so no chapter text is attached to this message or to later " +
+  "ones. Any chapter text that you have is from the earlier file. Say so if it matters for the answer, and that a new conversation will use " +
+  "the file as it is now. Do not try to open the PDF: your tools cannot read it.]";
 const chapterUnavailableNote = (displayNumber: number, { startPage, endPage }: ChapterIndex) =>
   `[Note from Soleur: this message was matched to chapter ${displayNumber} (pages ${startPage}-${endPage}), but its text could not be loaded, ` +
   "so it is not attached. Do not name that chapter as your source. If the answer needs that text, say that it could not be loaded. Do not " +
@@ -3172,8 +3175,6 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
       });
     }
     const overCap = atCostCap(state);
-    // The messages that are left are having their chapter picked, and will all be held at the cap: no later turn writes the status.
-    const allHeld = overCap && ![...state.unanswered.values()].includes("sent");
     const authFailure = state.pendingAuthFrame !== null;
     // A completed answer that crosses the cap waits for the founder too: the prompt below asks them.
     const status = chatTurnEndStatus(turnEnd) ?? (overCap ? "waiting_for_user" : null);
@@ -3185,9 +3186,9 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
       state.events.onTextTurnEnd?.({
         authFailure,
         ...(turnEnd.failed ? { failed: true } : {}),
-        ...(status !== null && !authFailure && (!waiting || allHeld) ? { status } : {}),
+        ...(status !== null && !authFailure && !waiting ? { status } : {}),
         ...(chatTurnStopped(turnEnd) ? { stopped: true } : {}),
-        ...(replaced && !allHeld ? { replaced } : {}),
+        ...(replaced ? { replaced } : {}),
       });
     } catch (err) {
       reportSilentFallback(err, {
@@ -4036,7 +4037,7 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
     const readPdf = async (): Promise<Buffer> => {
       const buffer = await readKbFile(ctx.kbRoot, path.relative(ctx.kbRoot, ctx.fullPath));
       const digest = createHash("sha256").update(buffer).digest("hex");
-      ctx.replaced ||= digest !== (ctx.digest ?? digest);
+      ctx.replaced ||= ctx.digest === null ? ctx.fileMissing : digest !== ctx.digest;
       ctx.digest ??= digest;
       ctx.fileMissing = false;
       return buffer;
@@ -4054,11 +4055,23 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
       }
       return passOn();
     }
-    // No pick is paid for while there is no file to take the chapter from. Known and reported already, so not again.
+    // No pick is paid for while there is no file to take the chapter from. That it is gone was reported when it was found.
     if (ctx.fileMissing) {
-      const back = await readPdf().then(() => true, () => false);
+      const failure = await readPdf().then(
+        () => null,
+        (err: NodeJS.ErrnoException) => err.code ?? "unknown",
+      );
       if (closedMeanwhile()) return;
-      if (!back) return passOn();
+      if (failure !== null) {
+        if (failure !== "ENOENT") {
+          reportSilentFallback(new Error(`chapter read failed: ${failure}`), {
+            feature: "soleur-go-runner",
+            op: "chapter-readfile-other",
+            extra: reportExtra,
+          });
+        }
+        return passOn(PDF_MISSING_NOTE);
+      }
     }
     if (ctx.replaced) return passOn(PDF_REPLACED_NOTE);
 

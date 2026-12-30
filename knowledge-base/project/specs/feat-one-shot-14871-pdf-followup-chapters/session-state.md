@@ -45,3 +45,8 @@ soleur:plan, soleur:deepen-plan, soleur:engineering:cto, soleur:product:cpo, typ
 - 12 of 12 seats returned, no P1. All findings fixed with tests, except three that only matter once #14980 is fixed; those are noted there.
 - One dissent, on the plan's accepted risk "a PDF replaced under the same name": the seat's fix was taken, so no ruling is open.
 - Remaining: attest the round, one verification pass, qa, compound, ship.
+
+## Verification pass (2026-12-30)
+
+- One seat, no P1, one P2, four P3. All fixed or, for the status of a held message, taken back to today's behaviour and noted on #14843.
+- `fix-round-cap: escalate escalations=0 cap=2 source=tally shas= post_cap=0`: a fix after the verification pass, so the full panel reads the whole fix diff.
