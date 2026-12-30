@@ -38,9 +38,7 @@ kb_tls_deploy() {
   KB_STOPRM=""
   d="$(mktemp -d)"
   ca_b64=""
-  if [[ "${IL_CERT_OK:-0}" -eq 1 && -n "${IL_GOOD_B64:-}" ]]; then
-    ca_b64="$IL_GOOD_B64"
-  elif command -v openssl >/dev/null 2>&1 \
+  if command -v openssl >/dev/null 2>&1 \
      && openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout "$d/k.pem" -out "$d/good.pem" -days 30 -subj /CN=kb-il-test \
           -addext subjectAltName=IP:10.0.1.40 -addext basicConstraints=critical,CA:FALSE -addext extendedKeyUsage=serverAuth >/dev/null 2>&1; then
     ca_b64="$(base64 < "$d/good.pem" 2>/dev/null | tr -d '\r\n' || true)"

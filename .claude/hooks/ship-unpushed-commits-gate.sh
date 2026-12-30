@@ -540,11 +540,17 @@ command_merge_lexed() {
       # as an x word by the shell lexer. Brace text in command position, or in
       # a gh/pr invocation, is therefore a merge candidate whenever the raw
       # shape carries the merge evidence; the strict arm rejects it. A command
-      # named exactly `{` or `}` is the shell reserved word of a group or a
-      # function body, never an expansion, and the group's contents are lexed
-      # as their own commands (#14127).
+      # named exactly `}` is the shell reserved word that closes a group or a
+      # function body, never an expansion: the contents of `{ ...; }` and of
+      # `name() { ...; }` are lexed as their own commands (#14127). The lexer
+      # does not split `function NAME {` or `coproc NAME {`: the first command
+      # of the body sits in that same record, where the by-name arms above do
+      # not see it, so those two forms stay candidates.
       if (( brace_seen == 1 )); then
-        if [[ "$first" != "{" && "$first" != "}" && ( "$first" == *"{"* || "$first" == *"}"* || "$first" == *"*"* || "$first" == *"?"* || "$first" == *"["* ) ]] \
+        if [[ "$base" == function || "$base" == coproc ]] && (( merge_evidence == 1 )); then
+          return 0
+        fi
+        if [[ "$first" != "}" && ( "$first" == *"{"* || "$first" == *"}"* || "$first" == *"*"* || "$first" == *"?"* || "$first" == *"["* ) ]] \
           || { (( gh_seen == 1 )) && [[ "$cmd" == *gh*pr*\{* ]]; } \
           || { (( gh_seen == 1 && ( merge_evidence == 1 ) )); } \
           || { (( embedded_ok == 1 && ( merge_evidence == 1 ) )); }; then

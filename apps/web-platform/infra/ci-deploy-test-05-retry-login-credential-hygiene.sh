@@ -1799,6 +1799,7 @@ assert_marker_field "credential file readable"   present "" cred_file present
 if [[ "$(id -u)" -eq 0 ]]; then
   echo "  SKIP: credential file unreadable — running as root, [ -r ] cannot fail on mode 000."
   echo "        Re-run as non-root to cover it: bash apps/web-platform/infra/ci-deploy-login-hygiene.test.sh"
+  CI_DEPLOY_ROOT_SKIPS=$((CI_DEPLOY_ROOT_SKIPS + 1))
 else
   assert_marker_field "credential file unreadable" unreadable "" cred_file unreadable
 fi
@@ -2070,6 +2071,9 @@ if [[ "$(id -u)" -ne 0 ]]; then
   fi
   chmod -R u+rwx "$GCFG_A" 2>/dev/null || true
   rm -rf "$GCFG_A"
+else
+  echo "  SKIP: T-1b-4 an unsearchable grandparent (running as root, which searches any directory)"
+  CI_DEPLOY_ROOT_SKIPS=$((CI_DEPLOY_ROOT_SKIPS + 1))
 fi
 
 # T-1b-5: DISTINCT fixtures per slot, so a label wired to the wrong path cannot pass (the matrix

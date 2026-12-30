@@ -1280,6 +1280,9 @@ if [[ "$(id -u)" -ne 0 ]]; then
   fi
   chmod -R u+rwx "$T1A_DIR" 2>/dev/null || true
   rm -rf "$T1A_DIR"
+else
+  echo "  SKIP: T-1a-5c a valid dir with the wrong content (running as root, which can rewrite it)"
+  CI_DEPLOY_ROOT_SKIPS=$((CI_DEPLOY_ROOT_SKIPS + 1))
 fi
 
 # T-1a-7: the verify `docker run` is the ONE $COSIGN_IMAGE site, and it carries `--quiet` (the cold

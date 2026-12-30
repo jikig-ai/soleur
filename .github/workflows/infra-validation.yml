@@ -70,6 +70,8 @@ on:
       # (#10065) The same suite replays the C4 render argv and the outer-wrap spawn constants run under the masks, and the
       # vendored SDK builds the tail it replays; a lockfile bump or an edit to either spawn path must run it.
       - "apps/web-platform/package-lock.json"
+      # Row 7.w of ci-deploy-key-overlay-lifecycle.test.sh reads it.
+      - "apps/web-platform/.dockerignore"
       - "apps/web-platform/server/c4-render.ts"
       - "apps/web-platform/server/agent-outer-wrap.ts"
       # (#10445) sandbox-alerts.test.sh reads the needles the agent Bash denial alert pages on from the mirror emitter

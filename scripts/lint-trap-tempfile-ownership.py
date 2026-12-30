@@ -193,36 +193,17 @@ FUNC_DEF = re.compile(r'^\s*(?:function\s+)?(\w+)\s*\(\)\s*\{|^\s*function\s+(\w
 # (`local d; d=$(mktemp -d); trap 'rm -rf "$d"' RETURN`).
 TRAP_EXIT = re.compile(r'(?:^|;)\s*trap\s+.*\b(?:EXIT|RETURN)\b')
 
-# ADR-324, #13062: ci-deploy.test.sh is one of the family's executable drivers, which each
-# source ci-deploy-test-NN fragments in one shell. Rule (c) is deliberately file-level
-# in a monolith, so preserving that judgment across the mechanical split means reading
-# the fragments as the driver's one logical shell input. Every driver sources fragment
-# 01, which holds the one top-level EXIT trap, so this driver stands for all of them.
-# This is narrow on purpose: it is not a general `source` resolver, and it applies
-# only to the exact fragment layout.
-CIDEP_DRIVER_REL = "apps/web-platform/infra/ci-deploy.test.sh"
+# The ci-deploy test fragments are sourced, never run alone, and every ci-deploy suite sources
+# fragment 01 first (the family's footer checks it). Its EXIT trap owns what the others allocate.
+CIDEP_BOOT_REL = "apps/web-platform/infra/ci-deploy-test-01-bootstrap-and-mocks.sh"
 CIDEP_FRAGMENT_RE = re.compile(r"^apps/web-platform/infra/ci-deploy-test-[^/]+\.sh$")
-CIDEP_SOURCE_RE = re.compile(r'^\s*(?:source|\.)\s+"\$SCRIPT_DIR/(ci-deploy-test-[^/]+\.sh)"\s*$')
 
 
 def ci_deploy_logical_lines(rel: str, own_lines: list[str], read_text) -> list[str]:
-    """Lines visible to rule (c)'s monolith-equivalent ownership judgment."""
-    if not CIDEP_FRAGMENT_RE.fullmatch(rel):
+    """Lines visible to rule (c)'s ownership judgment: fragment 01, then the file's own."""
+    if rel == CIDEP_BOOT_REL or not CIDEP_FRAGMENT_RE.fullmatch(rel):
         return own_lines
-    driver = read_text(CIDEP_DRIVER_REL)
-    names = []
-    for line in driver.splitlines():
-        m = CIDEP_SOURCE_RE.match(line)
-        if m:
-            names.append(m.group(1))
-    if not names:
-        return own_lines
-    out: list[str] = []
-    prefix = "apps/web-platform/infra/"
-    for name in names:
-        frag_rel = prefix + name
-        out.extend(own_lines if frag_rel == rel else read_text(frag_rel).splitlines())
-    return out or own_lines
+    return read_text(CIDEP_BOOT_REL).splitlines() + own_lines
 
 
 def has_owning_trap(lines: list[str]) -> bool:

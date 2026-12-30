@@ -143,7 +143,7 @@
 #                   git-data-runcmd-rehearsal, git-data-rung2-rehearsal,
 #                   workspaces-luks-g4-mutation
 #   cloud-init  1   cloud-init-inngest-bootstrap
-#   jq          9   canary-bundle-claim-check, the ci-deploy family,
+#   jq          9   canary-bundle-claim-check, the ci-deploy family (counted once),
 #                   cosign-trusted-root-staleness, doppler-download-error-channel,
 #                   git-data-root-key, inngest, registry-boot-guard, zot-log-shipper,
 #                   workspaces-luks-t2-rehearsal

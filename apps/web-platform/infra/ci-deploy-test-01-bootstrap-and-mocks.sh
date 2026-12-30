@@ -11,9 +11,14 @@ PASS=0
 FAIL=0
 TOTAL=0
 # Both reset here, never inherited: an exported value could lower the row count that fragment 13 expects (TD-9), or stand in
-# for its count check. Fragment 06 raises the first; fragment 13 sets the second as its last act and the EXIT trap reads it.
+# for its count check. A row skipped as root raises the first; fragment 13 sets the second as its last act and the EXIT trap reads it.
 CI_DEPLOY_ROOT_SKIPS=0
 CI_DEPLOY_FOOTER_TOTAL=
+# What the trap removes. Empty until allocated below, so an inherited value is never deleted.
+DEPLOY_DOCKER_CONFIG_DIR='' INNGEST_LINK_TEST_DIR='' MOCK_SLEEP_CAP_MARKER='' CANARY_PROBE_TMPDIR=''
+# Installed before anything that can exit: only fragment 13 turns a FAIL row into a red exit, so a zero exit that did not pass
+# its count check is refused here. One line on purpose: scripts/lint-trap-tempfile-ownership.py reads traps by line.
+trap '_cid_rc=$?; rm -f "$MOCK_SLEEP_CAP_MARKER"; for _cid_d in "$DEPLOY_DOCKER_CONFIG_DIR" "$INNGEST_LINK_TEST_DIR" "$CANARY_PROBE_TMPDIR"; do [[ -z "$_cid_d" ]] || rm -rf "${_cid_d:?}"; done; if [[ "$_cid_rc" -eq 0 && "$CI_DEPLOY_FOOTER_TOTAL" != "$TOTAL" ]]; then echo "FAIL: the suite ended without the shared footer, or rows ran after it"; _cid_rc=1; fi; exit "$_cid_rc"' EXIT
 
 # Hardened PATH for all test subshells.
 # Excludes ~/.local/bin (where real doppler lives) so missing mocks fail loudly
@@ -57,7 +62,7 @@ export SOLEUR_WEBHOOK_TLS_CA_FILE
 # #10934: the unified curl mock answers the https self-gate (`*8443/health*`) from the SAME measured profile table and `-w` printer the
 # resolver suite uses (test-fixtures/curl-w-profiles.sh), selected by MOCK_IL_SELFGATE_PROFILE (default ok200). An unknown profile or
 # write-out variable exits 99 and drops the sentinel; a closing row asserts it was never dropped. The scratch dir is the one above
-# (removed by the EXIT trap below): no new mktemp.
+# (removed by the EXIT trap above): no new mktemp.
 CURLW_FIXTURE="$SCRIPT_DIR/test-fixtures/curl-w-profiles.sh"
 CURL_W_SENTINEL="$INNGEST_LINK_TEST_DIR/curlw.sentinel"
 # an ambient override of the profile file would be sourced by the curl mock of every deploy in this suite
@@ -74,8 +79,8 @@ unset CURL_W_PROFILES_FILE
 # NAMED, countable failure" that the cap claims to provide.
 MOCK_SLEEP_CAP_MARKER="$(mktemp -t ci-deploy-sleep-cap.XXXXXXXX)"
 export MOCK_SLEEP_CAP_MARKER
-# The footer removes this on the normal path, ~5100 lines below; the trap covers every `set -e`
-# abort in between, so a failing run cannot leak the file into the shared /tmp tmpfs (#6734).
+# The footer removes this on the normal path; the EXIT trap above covers every `set -e` abort in
+# between, so a failing run cannot leak the file into the shared /tmp tmpfs (#6734).
 # #10453 review (A11): the canary probe scratch files (ci-deploy.sh CANARY_PROBE_TMPDIR) and the SDK Bash smoke ledger default to
 # fixed paths (/tmp/canary-*, /mnt/data/...). Sibling runs of this suite, or a deploy next to one, then read each other's
 # files, which is what made the canary-health rows flake under load. Every deploy this suite runs gets a private dir; rows that
@@ -84,9 +89,6 @@ CANARY_PROBE_TMPDIR="$(mktemp -d)"   # split from export so SC2155 doesn't mask 
 export CANARY_PROBE_TMPDIR
 SDK_BASH_SMOKE_STATE_FILE="$CANARY_PROBE_TMPDIR/sdk-bash-smoke.json"
 export SDK_BASH_SMOKE_STATE_FILE
-# Only fragment 13 turns a FAIL row into a red exit, so a zero exit that did not pass its count check is refused here.
-# One line on purpose: scripts/lint-trap-tempfile-ownership.py reads traps by line.
-trap '_cid_rc=$?; rm -f "$MOCK_SLEEP_CAP_MARKER"; rm -rf "$INNGEST_LINK_TEST_DIR" "${CANARY_PROBE_TMPDIR:?}"; if [[ "$_cid_rc" -eq 0 && "$CI_DEPLOY_FOOTER_TOTAL" != "$TOTAL" ]]; then echo "FAIL: the suite ended without the shared footer, or rows ran after it"; _cid_rc=1; fi; exit "$_cid_rc"' EXIT
 
 # --- Mock factories ---------------------------------------------------------
 # All specialized mocks are driven by env vars. Tests set MOCK_DOCKER_MODE /
@@ -2364,7 +2366,7 @@ assert_state_contains() {
   rm -rf "$state_dir"
 }
 
-# base64 of `canaryuser-7f3a:canarytok-9c1e`, a synthesized user and token (#8036 1b rows in 05, 1c rows in 06).
+# base64 of `canaryuser-7f3a:canarytok-9c1e`, a synthesized user and token (#8036 1b and 1c rows, in 05 and 06).
 GCFG_AUTH_CANARY="Y2FuYXJ5dXNlci03ZjNhOmNhbmFyeXRvay05YzFl"
 
 echo "=== ci-deploy.sh tests ==="

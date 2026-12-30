@@ -1,5 +1,5 @@
 ---
-title: "fix(ci): split ci-deploy.test.sh into eight independently runnable registered suites"
+title: "fix(ci): split ci-deploy.test.sh into sixteen independently runnable registered suites"
 date: 2026-12-29
 slug: fix-split-ci-deploy-test-suite
 branch: feat-one-shot-13062-split-ci-deploy-suite
@@ -26,7 +26,13 @@ Spec lacks valid lane: — defaulted to cross-domain (TR2 fail-closed).
 > 180 s (state-file 221 s, key-overlay-refusal 181 s) and relay-hostkey close to it (166 s). Cut again under P4:
 > `ci-deploy-sandbox-diag` (fragments 18 and 19) and `ci-deploy-kernel-denial` (18 and 20) from `ci-deploy-state-file`,
 > `ci-deploy-key-overlay-refusal-edges` (21) from `ci-deploy-key-overlay-refusal`, and `ci-deploy-kb-probe` (22) from
-> `ci-deploy-relay-hostkey`.
+> `ci-deploy-relay-hostkey`. Four of the sixteen sit on leg 1 (kb-probe, kernel-denial, refusal-edges, sandbox-diag) and twelve on
+> leg 2, so the "Expected effect" table below, which leaves leg 1 unchanged, is the forecast of the eight-suite design.
+>
+> **Third update 2026-12-30 (review of PR 14957).** The CTO amended P3b and P3c: the EXIT trap is the first act of fragment 01, the
+> footer checks the whole family structure and not only orphans, and all four rows that a root run skips are counted. Guards 1
+> and 2 below carry the added rows. Beyond the moved bytes, the fix also changed fragments 02 and 05 (skip arms), 09 (a repeated
+> row id is a FAIL) and 22 (a dead branch removed), and it cut the change log of the old single count out of fragment 13.
 
 ## Enhancement Summary
 
@@ -386,7 +392,7 @@ diff row-names-before.txt after.txt   # exactly one line: "> PASS: 7.13 dispatch
 
 ### Phase 5: prices and order
 
-1. Set the eight rows in a fresh scratch seed to the median of the Phase 4 green runs, class `estimate`, and run the
+1. Set the sixteen rows in a fresh scratch seed to the median of the Phase 4 green runs, class `estimate`, and run the
    same command. Replace the rows; do not append a second copy.
 2. List the open and queued PRs that edit the tables and apply the order rule:
 
@@ -416,7 +422,7 @@ diff row-names-before.txt after.txt   # exactly one line: "> PASS: 7.13 dispatch
 
 1. Comment before and after numbers on #11556: suite times, leg walls, bound headroom, and that
    `workspaces-boot-unlock.test.sh` now sets the longest leg.
-2. Comment on #11679: the next full infra regen (`--group infra --runs 5 --write`) prices the eight `estimate`
+2. Comment on #11679: the next full infra regen (`--group infra --runs 5 --write`) prices the sixteen `estimate`
    rows once five main runs carry them.
 
 ## Files to Create
@@ -572,8 +578,12 @@ early `exit 0`. Accepted residual: a later fragment that replaces the EXIT trap 
 | 11 | a counted row placed after the footer line | RED, from the trap |
 | 12 | an early top-level `exit 0` in a fragment, before or after its first row | RED, from the trap |
 | 13 | `CI_DEPLOY_FOOTER_TOTAL` exported by the caller, footer line removed | RED, because 01 resets it |
+| 14 | a root skip reported by a run that is not root; three skips as root | RED |
+| 15 | an `exit 0` above the first `source` line of an entrypoint | that suite is green, every other suite RED and names it |
+| 16 | an `exit 0` in fragment 01 after its trap line | RED in every suite, from the trap |
+| 17 | a declared count of 0 | RED, not an allowed line |
 
-**Harness rows.** Must pass: a part with a different, correct count; a root run of suite 8 with one reported skip;
+**Harness rows.** Must pass: a part with a different, correct count; a root run with one reported skip; an inherited `CANARY_PROBE_TMPDIR` that the trap leaves alone;
 a comment after the footer line. An `exit 3` in a fragment stays 3.
 Must fail, to show that the harness can see a dead guard: the footer reduced to its last line gives wrong verdicts on
 rows 1 to 9 and on Guard 2; the trap check removed gives wrong verdicts on rows 10 to 13.
@@ -581,11 +591,12 @@ rows 1 to 9 and on Guard 2; the trap check removed gives wrong verdicts on rows 
 **Anchor.** The eight counts can be edited in the same diff as the rows. What stands outside that diff is
 `row-names-before.txt`, taken from two runs of main before this change, compared by name and not by number.
 
-### Guard 2 — no orphan fragment
+### Guard 2 — the family structure (first ruled as "no orphan fragment", amended 2026-12-30)
 
-**Property.** Every numbered ci-deploy fragment in the directory is sourced by at least one registered suite.
+**Property.** Every ci-deploy fragment in the directory is sourced by a suite; every suite holds only the listed entrypoint lines
+and sources 01, exactly the fragments of its index row, then 13; index and suites match in both directions.
 
-**Assembly.** The file glob `ci-deploy-test-[0-9][0-9]-*.sh`, against exact whole-line `source` statements in
+**Assembly.** The file glob `ci-deploy-test-*.sh`, against exact whole-line `source` statements in
 `ci-deploy*.test.sh`. A file of that glob that is executable by the runner is registered by presence (ADR-252).
 
 **Threat model.** accidental drift: a fragment added or an entrypoint removed without its counterpart. Accepted
@@ -599,7 +610,11 @@ residual: deleting a fragment together with its only entrypoint, which is visibl
 | 2 | an entrypoint deleted | RED in the seven others, names its fragments |
 | 3 | a `source` line turned into a comment | RED, the match is the whole line |
 | 4 | first fragment compliant, second orphaned | RED, names the second (the loop does not stop early) |
-| 5 | the glob matches nothing (directory variable wrong) | RED: the unmatched pattern itself is reported |
+| 5 | the glob matches nothing (directory variable wrong) | RED: the index cannot be read |
+| 6 | an orphan named `05b-` or `100-` | RED in all parts |
+| 7 | a suite missing from the index, or listed with another fragment | RED in all parts |
+| 8 | an index row whose suite is gone | RED in all parts |
+| 9 | a sibling suite lost its footer line | RED, names it |
 
 **Harness rows.** Must pass: a fragment sourced by two entrypoints (01 and 13 are). Must fail: rows 1 to 5 when the
 loop body is emptied, which the harness must report.
@@ -620,7 +635,7 @@ CTO ruled on every technical fork: `knowledge-base/project/specs/feat-one-shot-1
 - Given a fragment that nobody sources, when any part runs, then it exits 1 and names the fragment.
 - Given a slow runner at twice the p50, when the family runs, then every part finishes inside 360 s.
 - Given PR 14866 merges first, when this branch takes main's tables and re-runs the generator command, then only the
-  eight family rows differ from main.
+  sixteen family rows differ from main.
 
 ## Sharp Edges
 

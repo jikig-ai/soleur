@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# ci-deploy.sh suite: the kernel denial row of that bundle.
+# ci-deploy.sh suite: the kernel denial row of the diagnosis bundle of a failed sandbox probe.
 # ci-deploy.test.sh is the index of the family.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

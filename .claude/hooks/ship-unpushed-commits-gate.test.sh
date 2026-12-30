@@ -1561,11 +1561,13 @@ _t_brace_group() {
 t49_brace_group_without_merge_pass() {
   # shellcheck disable=SC2016 # the commands are literal fixture text
   _t_brace_group assert_pass "T49 brace group without a merge" \
-    '{ ls; }' 'f() { ls; }; f' '[ -n "$x" ] && { echo a; exit 1; }'
+    '{ ls; }' 'f() { ls; }; f' '[ -n "$x" ] && { echo a; exit 1; }' 'function f { ls; }; f' 'coproc C { ls; }'
 }
 t50_brace_group_with_merge_deny() {
   _t_brace_group assert_deny "T50 brace group holding a merge" \
-    '{ gh pr merge 5 --auto; }' 'f() { gh pr merge 5; }; f' '{gh,pr,merge,1}' '{gh,} pr merge 5 --squash --auto'
+    '{ gh pr merge 5 --auto; }' 'f() { gh pr merge 5; }; f' '{gh,pr,merge,1}' '{gh,} pr merge 5 --squash --auto' \
+    'function f { watch "gh pr merge 5"; }; f' 'function f { trap "gh pr merge 5" EXIT; }; f' \
+    'coproc C { trap "gh pr merge 5" EXIT; }'
 }
 
 # --- T48: definite lexer-bound failure cannot hide quoted merge words → DENY --
@@ -2104,8 +2106,8 @@ for _case in t1_unpushed_commits_deny \
   CASES=$((CASES + 1))
 done
 EXPECTED_CASES=75
-if [[ "$CASES" -lt "$EXPECTED_CASES" ]]; then
-  printf 'FATAL: ran %s cases, expected at least %s\n' "$CASES" "$EXPECTED_CASES" >&2
+if [[ "$CASES" -ne "$EXPECTED_CASES" ]]; then
+  printf 'FATAL: ran %s cases, expected exactly %s\n' "$CASES" "$EXPECTED_CASES" >&2
   exit 1
 fi
 

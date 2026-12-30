@@ -28,3 +28,30 @@ soleur:plan, soleur:plan-review, soleur:deepen-plan, soleur:engineering:cto
 - constraint: Technical forks go to the CTO agent, not to me. Do not use an admin merge.
 - constraint: After each merge, comment the before and after numbers on 11556.
 - ci-is-the-gate: This machine is often overloaded - heavy suites run in CI, only light guards run here.
+
+## Review Phase (panel on ceb78ee93b, 13 of 13 seats, 2026-12-30)
+
+P1 0, P2 4, P3 about 45 before dedup. Structural cause: the footer's checks started and ended inside one suite (SEC-1 is separate).
+
+| Findings | Sev | Disposition |
+|---|---|---|
+| SEC-1 hook allowed merges in `function NAME {` / `coproc NAME {` bodies; TD-4 untested `{` half | P2 | fixed: both forms stay candidates, `{` exemption dropped, T49/T50 rows |
+| STR-1 orphan glob; TD-1 exit before the trap; A1, STR-3, S4 index unchecked; AN-3 message | P2 | fixed: trap first, one structure check (CTO, P3b amended) |
+| AN-1 ledger rows after ship; AN-2, CQ-8 | P2 | fixed in one-shot/SKILL.md and run-health-schema.md |
+| A2, CQ-4 uncounted root skips | P3 | fixed (CTO, P3c amended) |
+| S1 footer change log; S2, PAT-1 trap lint; TD-2 repeated row id; TD-3, A3, SEC-3 dead branch; TD-5 soak exclusions; TD-6 case floor; A4 docker dir | P3 | fixed |
+| AN-4, AN-5, PAT-2, S7 index text; PAT-3, S5; PAT-4; PAT-6, CQ-7; TS-1; GH-3; CQ-1, CQ-2; AN-6, S8; STR-4; CQ-5, CQ-6, GH-4, PERF-2 | P3 | fixed (text, one workflow path) |
+| STR-2 a new row that never runs, a swap | P3 | stated in the footer; the old floor had the same gap |
+| S6 numbers in prose | P3 | the footer's copies are gone; the plan's are dated |
+| SEC-2 control row D8 only in the sandbox-diag suite | P3 | no change: both suites run in every run, the family still has it |
+| CQ-3 empty reply with rc 0 | P3 | no change: `gh --jq` with interpolation always prints; older than the PR |
+| SEC-4 two fixture directories outside the trap | P3 | no change: older than the PR, only leaks on an aborted run |
+| S3, S9 shorter guard code | P3 | no change: same behaviour, a rewrite would need new mutation evidence |
+| PERF-1 margin on a 2.5x slower runner | P3 | no change: worst of three runs 128 s, bar 180 s, bound 360 s |
+| PERF-3, PERF-4 fixed waits, a repeated baseline | P3 | no change: rows stay verbatim (P2b) |
+| GH-1, GH-2, PAT-5 | P3 | checked, no defect: row (f) is in 06, the caller in 15 declares the local |
+
+Class ledger, round 1:
+- SEC-1: class=hand-written lexer round=1 class-fix=not run-time-binding=no (no real shell can judge a command before it runs). Property: a brace group is exempt only when its contents are lexed as their own records. Structural path (split both forms in `shell-argv.pl`) not taken: other hooks share that lexer. Chosen: records headed by `function` or `coproc` lose the exemption. Residual: the forms that the hook already allowed without braces.
+- STR-1, TD-1, A1: class=stand-in reader round=1 class-fix=landed (closed grammar for entrypoints, one check over the directory in place of one per shape) run-time-binding=yes, the EXIT trap. feeders=mutation battery (40 verdicts), all sixteen suites in CI.
+- AN-1: class=none (prose order) round=1 class-fix=n/a run-time-binding=n/a

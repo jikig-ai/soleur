@@ -573,6 +573,8 @@ _gak_row_core() {
 gak_row() {
   local id="$1" label="$2"
   TOTAL=$((TOTAL + 1))
+  # A repeated id would overwrite the first entry, and row 7.13 would then read one row where two ran.
+  [[ -z "${GAK_ROW_DECL[$id]+x}" ]] || { FAIL=$((FAIL + 1)); echo "  FAIL: $id $label — this row id is already used"; return 0; }
   GAK_ROW_DECL[$id]="$4"
   if _gak_row_core "$3" "$4" "$5" "$6" "${7:-}"; then
     GAK_ROW_RED[$id]="$GAK_ROW_VERDICTS"
@@ -595,7 +597,7 @@ gak_must_pass() {
 GAK_BOTH="ci boot"
 
 # The refusal rows, one per class given. Two suites share the classes: fragment 11 runs the first GAK_HIJACK_CUT, fragment 21 the
-# others, so a class added to the list always runs in one of them.
+# others, so a class added to the list always runs in one of them. A new class adds one row, to the refusal-edges suite only.
 # shellcheck disable=SC2034  # read by fragments 11 and 21
 GAK_HIJACK_CUT=14
 gak_hijack_rows() {  # <class line>...
