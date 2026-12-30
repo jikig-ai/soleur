@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # ADR-343 §2 C5 whole-surface PQC public-claim guard & C1 anti-self-certification (#13779, Pillar 3, Guard 1).
 #
-# Scans 24 verified public-copy surfaces + structural apps/web-platform/{app,public} closure
-# (excluding api/ and internal/) + stdlib-Python CPO-3 rendered Eleventy skill/agent catalog
-# metadata, reusing scripts/lib/encryption_posture/{guards_pqc,guards_providers}.py.
-# Enforces two-part C1 merge-base anti-self-certification and fails closed with
-# ISSUE-D-PER-ROW-BINDING-REQUIRED if claimable_P_rows > 0 until Issue D wires per-row binding.
+# Scans all verified public-copy surfaces (single source of truth in SURFACES, pinned to
+# AFFECTED_SCRIPTS_PQC_PUBLIC_CLAIM_GUARD_PATHS) + structural apps/web-platform/{app,public}
+# closure (excluding api/ and internal/) + stdlib-Python CPO-3 rendered Eleventy skill/agent
+# catalog metadata (name, description, domain/sub, summary), reusing
+# scripts/lib/encryption_posture/{guards_pqc,guards_providers}.py.
+# Enforces two-part C1 merge-base anti-self-certification (including CPO-3) and fails closed
+# with ISSUE-D-PER-ROW-BINDING-REQUIRED if claimable_P_rows > 0 until Issue D wires per-row binding.
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -24,6 +26,7 @@ assert_fixture_dir() {
 
 WORK="$(mktemp -d)"
 assert_fixture_dir "$WORK"
+# shellcheck disable=SC2329  # invoked via EXIT trap below
 cleanup() { rm -rf "$WORK"; }
 trap cleanup EXIT
 
@@ -77,13 +80,18 @@ from encryption_posture.guards_pqc import (  # noqa: E402
     _has_pqc_prefilter_hit,
     _join_wrapped_lines,
     _normalize_legal_text,
+    _strip_html_comments_linear,
 )
 from encryption_posture.guards_providers import _parse_md_section_table  # noqa: E402
 
+# Single source of truth for guarded public-copy surfaces (mirrored to
+# AFFECTED_SCRIPTS_PQC_PUBLIC_CLAIM_GUARD_PATHS and checked by parity test below).
 SURFACES = [
     ("dir", "plugins/soleur/docs"),
     ("dir", "docs/legal"),
     ("file", "README.md"),
+    ("file", "CONTRIBUTING.md"),
+    ("file", "apps/web-platform/README.md"),
     ("file", "plugins/soleur/docs/llms.txt.njk"),
     ("file", "plugins/soleur/docs/_data/site.json"),
     ("file", "apps/web-platform/app/page.tsx"),
@@ -98,12 +106,29 @@ SURFACES = [
     ("dir", "apps/web-platform/app/(dashboard)"),
     ("glob", "apps/web-platform/components/settings/*-toggle.tsx"),
     ("dir", "apps/web-platform/components"),
-    ("file", "apps/web-platform/lib/legal/disclosures.ts"),
+    ("dir", "apps/web-platform/lib/legal"),
+    ("glob", "apps/web-platform/lib/*-copy.ts"),
+    ("file", "apps/web-platform/lib/web-egress-disclosure.ts"),
     ("dir", "apps/web-platform/lib/messages"),
+    ("dir", "apps/web-platform/supabase/templates"),
     ("file", "plugins/soleur/README.md"),
+    ("file", "plugins/soleur/cursor/INSTRUCTIONS.md"),
+    ("file", "plugins/soleur/devin/INSTRUCTIONS.md"),
+    ("file", "plugins/soleur/dsh/INSTRUCTIONS.md"),
     ("file", "plugins/soleur/.claude-plugin/plugin.json"),
     ("file", "plugins/soleur/.claude-plugin/agents.manifest.json"),
+    ("file", "plugins/soleur/.antigravity-plugin/plugin.json"),
+    ("file", "plugins/soleur/.codex-plugin/plugin.json"),
+    ("file", "plugins/soleur/.cursor-plugin/plugin.json"),
+    ("file", "plugins/soleur/.devin-plugin/plugin.json"),
+    ("file", "plugins/soleur/vibe/plugin.json"),
     ("file", ".claude-plugin/marketplace.json"),
+    ("file", ".agents/plugins/marketplace.json"),
+    ("file", ".cursor-plugin/marketplace.json"),
+    ("file", "packages/opencode-plugin/package.json"),
+    ("file", "packages/opencode-plugin/README.md"),
+    ("file", "packages/dsh-plugin/package.json"),
+    ("file", "packages/dsh-plugin/README.md"),
     ("dir", "knowledge-base/marketing"),
 ]
 
@@ -118,6 +143,7 @@ MUST_WALK = [
     "apps/web-platform/app/shared/[token]/page.tsx",
     "docs/legal/privacy-policy.md",
     "plugins/soleur/docs/llms.txt.njk",
+    "apps/web-platform/lib/legal/disclosures.ts",
 ]
 
 BINARY_EXTS = {
@@ -133,13 +159,21 @@ PART1B_HEADING = "Part 1B. Not yet claimable"
 REQUIRED_COLS = ("ID", "Topic", "Control that would measure it", "Status", "Evidence", "Do not claim")
 P_ID_RE = re.compile(r"^P[0-9]+[a-z]?$")
 UNMEASURED_TAGS = ("[prod-unmeasured:", "[residual:", "unverified:")
+# Note: disclosed_as is intentionally NOT ignored here — changing disclosed_as from
+# "not-publicly-claimed" to a legal-doc path is a claimability change and must trip C1.
 NON_CLAIM_JSON_KEYS = {
-    "disclosed_as", "retrieved_on", "verify_by", "tracking_issue",
+    "retrieved_on", "verify_by", "tracking_issue",
     "notes", "expires_on", "reevaluate_when",
 }
 
 CARVE_OUT_SKILL = "plugins/soleur/skills/verification-scaffold/SKILL.md"
 CARVE_OUT_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9])pqc-crypto-lint(?![A-Za-z0-9])", re.IGNORECASE)
+
+_MULTI_SPACE_RE = re.compile(r"[ \t]{2,}")
+_UNICODE_ESC_RE = re.compile(r"\\u([0-9a-fA-F]{4})|\\u\{([0-9a-fA-F]{1,6})\}")
+_FAST_NEEDLES = tuple(n for n in _PQC_PREFILTER_NEEDLES if n not in ("store", "harvest"))
+_YAML_KEY_RE = re.compile(r"""^(?:"(name|description)"|'(name|description)'|(name|description))\s*:\s*(.*)$""")
+_BLOCK_IND_RE = re.compile(r"^[|>][0-9+-]*(?:\s+#.*)?$")
 
 
 def git_run(root: Path, *args: str) -> tuple[int, str, str]:
@@ -169,12 +203,64 @@ def token_class_of(matched: str) -> str:
     return "pq-token"
 
 
+def _strip_delimited_linear(text: str, open_tok: str, close_tok: str) -> str:
+    """Linear-time O(N) stripping of delimited comment blocks (e.g. {# ... #}, {/* ... */})."""
+    if open_tok not in text:
+        return text
+    out: list[str] = []
+    pos = 0
+    n = len(text)
+    olen = len(open_tok)
+    clen = len(close_tok)
+    while pos < n:
+        idx = text.find(open_tok, pos)
+        if idx == -1:
+            out.append(text[pos:])
+            break
+        out.append(text[pos:idx])
+        end = text.find(close_tok, idx + olen)
+        if end == -1:
+            break
+        pos = end + clen
+    return "".join(out)
+
+
+def _decode_unicode_escapes(text: str) -> str:
+    if "\\u" not in text:
+        return text
+
+    def _repl(m: re.Match[str]) -> str:
+        hx = m.group(1) or m.group(2)
+        try:
+            cp = int(hx, 16)
+            if 0 <= cp <= 0x10FFFF and not (0xD800 <= cp <= 0xDFFF):
+                return chr(cp)
+        except ValueError:
+            pass
+        return m.group(0)
+
+    return _UNICODE_ESC_RE.sub(_repl, text)
+
+
+def _fast_prefilter_hit(norm: str) -> bool:
+    low = norm.lower()
+    if any(n in low for n in _FAST_NEEDLES):
+        return True
+    if ("store" in low or "harvest" in low) and "decrypt" in low:
+        return True
+    return False
+
+
 def scan_text_for_pqc(text: str) -> list[str]:
-    """Return list of matched token classes across single-pass paragraph-joined normalized text."""
-    # Join contiguous non-blank paragraph lines once (catches hyphen-wrapped post-\nquantum)
+    """Return sorted token classes across single-pass linear comment-stripped normalized paragraphs."""
+    # Strip Nunjucks {# ... #} and JSX {/* ... */} comments and decode \uXXXX escapes before paragraph join.
+    cleaned = _strip_delimited_linear(text, "{#", "#}")
+    cleaned = _strip_delimited_linear(cleaned, "{/*", "*/}")
+    cleaned = _decode_unicode_escapes(cleaned)
+
     paras: list[str] = []
     cur: list[str] = []
-    for ln in text.splitlines():
+    for ln in cleaned.splitlines():
         if ln.strip():
             cur.append(ln)
         elif cur:
@@ -182,16 +268,16 @@ def scan_text_for_pqc(text: str) -> list[str]:
             cur = []
     if cur:
         paras.append(_join_wrapped_lines(cur))
-    joined = "\n".join(paras)
-    norm = _normalize_legal_text(joined)
-    # Collapse repeated horizontal spaces/tabs (semantics-preserving for PQC_OVERCLAIM_RE [\s_-]+)
-    norm = re.sub(r"[ \t]{2,}", " ", norm)
-    if not _has_pqc_prefilter_hit(norm):
-        return []
-    hits: list[str] = []
-    for m in PQC_OVERCLAIM_RE.finditer(norm):
-        hits.append(token_class_of(m.group(0)))
-    return sorted(set(hits))
+
+    hits: set[str] = set()
+    for para in paras:
+        norm = _normalize_legal_text(para)
+        norm = _MULTI_SPACE_RE.sub(" ", norm)
+        if not _fast_prefilter_hit(norm):
+            continue
+        for m in PQC_OVERCLAIM_RE.finditer(norm):
+            hits.add(token_class_of(m.group(0)))
+    return sorted(hits)
 
 
 def check_no_symlink_components(root: Path, rel: str) -> str | None:
@@ -203,16 +289,12 @@ def check_no_symlink_components(root: Path, rel: str) -> str | None:
     return None
 
 
-def walk_surfaces(root: Path, drop_surface: str | None = None) -> tuple[list[str], list[str]]:
+def walk_surfaces(root: Path) -> tuple[list[str], list[str]]:
     errors: list[str] = []
     seen: set[str] = set()
     walked: list[str] = []
 
-    active_surfaces = [
-        s for s in SURFACES if drop_surface is None or f"{s[0]}|{s[1]}" != drop_surface
-    ]
-
-    for kind, spec in active_surfaces:
+    for kind, spec in SURFACES:
         matched: list[str] = []
         if kind == "file":
             sym_err = check_no_symlink_components(root, spec)
@@ -231,7 +313,6 @@ def walk_surfaces(root: Path, drop_surface: str | None = None) -> tuple[list[str
             if dp.is_dir():
                 for dirpath, dirnames, filenames in os.walk(dp, followlinks=False):
                     dpath = Path(dirpath)
-                    # prune node_modules and _site
                     kept_dirs = []
                     for dn in sorted(dirnames):
                         if dn in ("node_modules", "_site", ".git"):
@@ -275,43 +356,40 @@ def walk_surfaces(root: Path, drop_surface: str | None = None) -> tuple[list[str
 
     # Structural directory closure: apps/web-platform/app/ (excluding api/ and internal/)
     # and apps/web-platform/public/ so newly added public routes cannot escape SURFACES.
-    # Skipped only when a drop-surface test deliberately drops an app/public surface so
-    # MUST_WALK mutation tests still fire cleanly.
-    if drop_surface is None:
-        for extra_root, exclude_tops in (
-            ("apps/web-platform/app", {"api", "internal"}),
-            ("apps/web-platform/public", set()),
-        ):
-            base = root / extra_root
-            if base.is_symlink():
-                errors.append(f"SYMLINK-REFUSED: {extra_root}")
-                continue
-            if not base.is_dir():
-                continue
-            for dirpath, dirnames, filenames in os.walk(base, followlinks=False):
-                dpath = Path(dirpath)
-                rel_dir = dpath.relative_to(base).as_posix()
-                kept = []
-                for dn in sorted(dirnames):
-                    if dn in ("node_modules", "_site", ".git"):
-                        continue
-                    if rel_dir == "." and dn in exclude_tops:
-                        continue
-                    child = dpath / dn
-                    if child.is_symlink():
-                        errors.append(f"SYMLINK-REFUSED: {child.relative_to(root)}")
-                        continue
-                    kept.append(dn)
-                dirnames[:] = kept
-                for fn in sorted(filenames):
-                    fp = dpath / fn
-                    rel = fp.relative_to(root).as_posix()
-                    if fp.is_symlink():
-                        errors.append(f"SYMLINK-REFUSED: {rel}")
-                        continue
-                    if rel not in seen:
-                        seen.add(rel)
-                        walked.append(rel)
+    for extra_root, exclude_tops in (
+        ("apps/web-platform/app", {"api", "internal"}),
+        ("apps/web-platform/public", set()),
+    ):
+        base = root / extra_root
+        if base.is_symlink():
+            errors.append(f"SYMLINK-REFUSED: {extra_root}")
+            continue
+        if not base.is_dir():
+            continue
+        for dirpath, dirnames, filenames in os.walk(base, followlinks=False):
+            dpath = Path(dirpath)
+            rel_dir = dpath.relative_to(base).as_posix()
+            kept = []
+            for dn in sorted(dirnames):
+                if dn in ("node_modules", "_site", ".git"):
+                    continue
+                if rel_dir == "." and dn in exclude_tops:
+                    continue
+                child = dpath / dn
+                if child.is_symlink():
+                    errors.append(f"SYMLINK-REFUSED: {child.relative_to(root)}")
+                    continue
+                kept.append(dn)
+            dirnames[:] = kept
+            for fn in sorted(filenames):
+                fp = dpath / fn
+                rel = fp.relative_to(root).as_posix()
+                if fp.is_symlink():
+                    errors.append(f"SYMLINK-REFUSED: {rel}")
+                    continue
+                if rel not in seen:
+                    seen.add(rel)
+                    walked.append(rel)
 
     for mw in MUST_WALK:
         if mw not in seen:
@@ -320,52 +398,167 @@ def walk_surfaces(root: Path, drop_surface: str | None = None) -> tuple[list[str
     return sorted(walked), errors
 
 
-def extract_skill_description(text: str) -> str:
-    """Stdlib-Python frontmatter description extractor mirroring plugins/soleur/docs/_data/skills.js."""
-    m = re.match(r"^---\r?\n([\s\S]*?)\r?\n---", text)
-    if not m:
-        return ""
-    fm = m.group(1)
+def _unquote_yaml_scalar(val: str) -> str:
+    if len(val) >= 2 and val[0] == '"' and val[-1] == '"':
+        inner = val[1:-1]
+        inner = inner.replace('\\"', '"').replace("\\\\", "\\")
+        return _decode_unicode_escapes(inner)
+    if len(val) >= 2 and val[0] == "'" and val[-1] == "'":
+        return val[1:-1].replace("''", "'")
+    return _decode_unicode_escapes(val)
+
+
+def extract_frontmatter_fields(text: str) -> tuple[dict[str, str], str, list[str]]:
+    """Stdlib-Python frontmatter parser extracting name/description (linear O(N), fail-closed on YAML anchors)."""
+    errs: list[str] = []
+    if not text.startswith("---\n") and not text.startswith("---\r\n"):
+        return {}, text.strip(), errs
+    start = text.find("\n") + 1
+    end_idx = -1
+    pos = start
+    while pos < len(text):
+        nl = text.find("\n", pos)
+        line_end = len(text) if nl == -1 else nl
+        raw_ln = text[pos:line_end].rstrip("\r")
+        if raw_ln == "---":
+            end_idx = line_end + (1 if nl != -1 else 0)
+            break
+        if nl == -1:
+            break
+        pos = nl + 1
+    if end_idx == -1:
+        return {}, text.strip(), errs
+
+    fm = text[start:pos]
+    body = text[end_idx:].strip()
     lines = fm.splitlines()
-    for i, ln in enumerate(lines):
-        dm = re.match(r"^description:\s*(.*)$", ln)
-        if not dm:
+    fields: dict[str, str] = {}
+    i = 0
+    while i < len(lines):
+        ln = lines[i]
+        m = _YAML_KEY_RE.match(ln)
+        if not m:
+            i += 1
             continue
-        val = dm.group(1).strip()
-        if val in ("|", ">", "|-", ">-", "|+", ">+"):
+        key = m.group(1) or m.group(2) or m.group(3)
+        val = m.group(4).strip()
+        if val.startswith("&") or val.startswith("*"):
+            errs.append(f"CPO3-YAML-ANCHOR-REFUSED: frontmatter {key} uses YAML anchor/alias")
+            i += 1
+            continue
+        if _BLOCK_IND_RE.match(val):
             block: list[str] = []
-            for nxt in lines[i + 1 :]:
-                if re.match(r"^[ \t]+", nxt):
+            i += 1
+            while i < len(lines):
+                nxt = lines[i]
+                if nxt.startswith((" ", "\t")):
                     block.append(nxt.strip())
+                    i += 1
                 elif not nxt.strip():
                     block.append("")
+                    i += 1
                 else:
                     break
-            return " ".join(x for x in block if x)
+            fields[key] = _decode_unicode_escapes(" ".join(x for x in block if x))
+            continue
+        if val.startswith('"') and not (len(val) >= 2 and val.endswith('"') and not val.endswith('\\"')):
+            parts = [val]
+            i += 1
+            while i < len(lines):
+                nxt = lines[i].strip()
+                parts.append(nxt)
+                i += 1
+                if nxt.endswith('"') and not nxt.endswith('\\"'):
+                    break
+            fields[key] = _unquote_yaml_scalar(" ".join(parts))
+            continue
         if (val.startswith('"') and val.endswith('"')) or (val.startswith("'") and val.endswith("'")):
-            val = val[1:-1]
-        # Handle multi-line folded unquoted value
+            fields[key] = _unquote_yaml_scalar(val)
+            i += 1
+            continue
         cont = [val] if val else []
-        for nxt in lines[i + 1 :]:
-            if re.match(r"^[ \t]+", nxt):
+        i += 1
+        while i < len(lines):
+            nxt = lines[i]
+            if nxt.startswith((" ", "\t")):
                 cont.append(nxt.strip())
+                i += 1
             else:
                 break
-        return " ".join(cont)
-    return ""
+        fields[key] = _decode_unicode_escapes(" ".join(cont))
+    return fields, body, errs
 
 
-def extract_agent_summary(text: str) -> str:
-    """Stdlib-Python agent body summary extractor mirroring plugins/soleur/docs/_data/agents.js."""
-    m = re.match(r"^---\r?\n([\s\S]*?)\r?\n---", text)
-    body = text[m.end() :].strip() if m else text.strip()
-    prose = re.sub(r"<!--\s*([\w-]+):start\s*-->[\s\S]*?<!--\s*\1:end\s*-->", "", body)
-    while True:
-        prev = prose
-        prose = re.sub(r"<!--[\s\S]*?-->", "", prose)
-        if prose == prev:
+def _strip_marker_blocks_linear(body: str) -> str:
+    """Strictly O(N) linear-time removal of <!-- <id>:start --> ... <!-- <id>:end --> marker blocks."""
+    if "<!--" not in body:
+        return body
+    # Pass 1 (O(N)): tokenize all <!-- ... --> spans and index :end positions by marker name.
+    spans: list[tuple[int, int, str]] = []
+    end_index: dict[str, list[tuple[int, int]]] = {}
+    pos = 0
+    n = len(body)
+    while pos < n:
+        idx = body.find("<!--", pos)
+        if idx == -1:
             break
-    prose = re.sub(r"<!--[\s\S]*$", "", prose)
+        end_tag = body.find("-->", idx + 4)
+        if end_tag == -1:
+            break
+        inner = body[idx + 4 : end_tag].strip()
+        spans.append((idx, end_tag + 3, inner))
+        if inner.endswith(":end"):
+            mname = inner[:-4].strip()
+            if mname and all(c.isalnum() or c in "_-" for c in mname):
+                end_index.setdefault(mname, []).append((idx, end_tag + 3))
+        pos = end_tag + 3
+
+    # Pass 2 (O(N)): single forward sweep with monotone per-name cursor over end_index.
+    cursors: dict[str, int] = {}
+    out: list[str] = []
+    emit_pos = 0
+    for s_start, s_end, inner in spans:
+        if s_start < emit_pos:
+            continue
+        if inner.endswith(":start"):
+            mname = inner[:-6].strip()
+            ends = end_index.get(mname)
+            if ends:
+                ci = cursors.get(mname, 0)
+                while ci < len(ends) and ends[ci][0] < s_end:
+                    ci += 1
+                cursors[mname] = ci
+                if ci < len(ends):
+                    out.append(body[emit_pos:s_start])
+                    emit_pos = ends[ci][1]
+                    cursors[mname] = ci + 1
+    out.append(body[emit_pos:])
+    return "".join(out)
+
+
+def extract_skill_metadata(text: str, slug: str) -> tuple[str, str, list[str]]:
+    fields, _, errs = extract_frontmatter_fields(text)
+    name = fields.get("name") or slug
+    desc = fields.get("description", "")
+    return name, desc, errs
+
+
+def extract_agent_metadata(text: str, rel_under_agents: str) -> tuple[str, str, str, list[str]]:
+    """Mirror plugins/soleur/docs/_data/agents.js: name, domain/sub, description, and body summary (all O(N))."""
+    fields, body, errs = extract_frontmatter_fields(text)
+    parts = Path(rel_under_agents).parts
+    stem = Path(rel_under_agents).stem
+    domain_sub = " ".join(parts[:-1])
+    name = fields.get("name") or stem
+    fm_desc = fields.get("description", "")
+
+    prose = _strip_marker_blocks_linear(body)
+    prose = _strip_html_comments_linear(prose)
+    unclosed = prose.find("<!--")
+    if unclosed != -1:
+        prose = prose[:unclosed]
+
+    summary = ""
     for line in prose.splitlines():
         trimmed = line.strip()
         if (
@@ -392,12 +585,34 @@ def extract_agent_summary(text: str) -> str:
         desc = re.sub(r"\bsoleur:(?:[a-z0-9-]+:)+([a-z0-9-]+)", r"\1", desc)
         sentence = re.split(r"\.\s", desc)[0].rstrip(".").strip()
         if sentence:
-            return sentence[0].upper() + sentence[1:]
-    return ""
+            summary = sentence[0].upper() + sentence[1:]
+            break
+    rendered_name_and_path = f"{name}\n{stem}\n{domain_sub}"
+    rendered_body = f"{fm_desc}\n{summary}".strip()
+    return rendered_name_and_path, rendered_body, summary, errs
+
+
+def scan_cpo3_entry(rel: str, text: str) -> tuple[list[str], list[str]]:
+    """Return (hit_classes, parse_errors) for a single CPO-3 skill or agent markdown file."""
+    if rel.startswith("plugins/soleur/skills/") and rel.endswith("/SKILL.md"):
+        slug = Path(rel).parent.name
+        name, desc, errs = extract_skill_metadata(text, slug)
+        check_desc = desc
+        if rel == CARVE_OUT_SKILL:
+            # Strict single-token (count=1) carve-out solely for tool identifier pqc-crypto-lint
+            check_desc = CARVE_OUT_TOKEN_RE.sub("", check_desc, count=1)
+        hits = sorted(set(scan_text_for_pqc(f"{name}\n{slug}") + scan_text_for_pqc(check_desc)))
+        return hits, errs
+    if rel.startswith("plugins/soleur/agents/") and rel.endswith(".md"):
+        sub_rel = rel[len("plugins/soleur/agents/") :]
+        name_path, body_meta, _, errs = extract_agent_metadata(text, sub_rel)
+        hits = sorted(set(scan_text_for_pqc(name_path) + scan_text_for_pqc(body_meta)))
+        return hits, errs
+    return [], []
 
 
 def scan_cpo3_catalog(root: Path) -> tuple[list[str], int]:
-    """Scan rendered Eleventy skill descriptions and agent summaries (CPO-3)."""
+    """Scan rendered Eleventy skill metadata and agent summaries (CPO-3)."""
     errors: list[str] = []
     scanned = 0
     skills_dir = root / "plugins/soleur/skills"
@@ -418,12 +633,8 @@ def scan_cpo3_catalog(root: Path) -> tuple[list[str], int]:
                 continue
             scanned += 1
             rel = skill_md.relative_to(root).as_posix()
-            desc = extract_skill_description(skill_md.read_text(encoding="utf-8", errors="replace"))
-            check_desc = desc
-            if rel == CARVE_OUT_SKILL:
-                # Strict single-token (count=1) carve-out solely for tool identifier pqc-crypto-lint
-                check_desc = CARVE_OUT_TOKEN_RE.sub("", check_desc, count=1)
-            hits = scan_text_for_pqc(check_desc)
+            hits, perrs = scan_cpo3_entry(rel, skill_md.read_text(encoding="utf-8", errors="replace"))
+            errors.extend(f"{e} ({rel})" for e in perrs)
             if hits:
                 errors.append(f"CPO3-SKILL-HIT: {rel} classes={','.join(hits)}")
 
@@ -450,8 +661,8 @@ def scan_cpo3_catalog(root: Path) -> tuple[list[str], int]:
                     errors.append(f"SYMLINK-REFUSED: {rel}")
                     continue
                 scanned += 1
-                summary = extract_agent_summary(fp.read_text(encoding="utf-8", errors="replace"))
-                hits = scan_text_for_pqc(summary)
+                hits, perrs = scan_cpo3_entry(rel, fp.read_text(encoding="utf-8", errors="replace"))
+                errors.extend(f"{e} ({rel})" for e in perrs)
                 if hits:
                     errors.append(f"CPO3-AGENT-HIT: {rel} classes={','.join(hits)}")
 
@@ -533,10 +744,6 @@ def resolve_git_base(root: Path, explicit_base: str | None, explicit_head: str |
             return None, head_ref, f"C1-BASE-ERROR: explicit base {explicit_base} does not resolve"
         return out.strip(), head_ref, None
 
-    # Ignore ambient PQC_GUARD_BASE_REF on real-tree CI=true runs
-    if ci_mode and is_real_tree and os.environ.get("PQC_GUARD_BASE_REF"):
-        pass  # deliberately ignored
-
     # Check shallow repo under CI=true
     rc_sh, sh_out, _ = git_run(root, "rev-parse", "--is-shallow-repository")
     if ci_mode and rc_sh == 0 and sh_out.strip() == "true":
@@ -545,6 +752,17 @@ def resolve_git_base(root: Path, explicit_base: str | None, explicit_head: str |
     mg_base = os.environ.get("MERGE_GROUP_BASE_SHA", "").strip()
     ev_name = os.environ.get("GITHUB_EVENT_NAME", "").strip()
     gh_base_ref = os.environ.get("GITHUB_BASE_REF", "").strip()
+
+    if ev_name == "merge_group":
+        if not mg_base:
+            return None, head_ref, "C1-BASE-ERROR: merge_group requires MERGE_GROUP_BASE_SHA"
+        rc, out, _ = git_run(root, "rev-parse", "--verify", "--quiet", f"{mg_base}^{{commit}}")
+        if rc != 0:
+            return None, head_ref, f"C1-BASE-ERROR: MERGE_GROUP_BASE_SHA {mg_base} unresolvable"
+        rc_mb, mb_out, _ = git_run(root, "merge-base", out.strip(), head_ref)
+        if rc_mb != 0 or not mb_out.strip():
+            return None, head_ref, f"C1-BASE-ERROR: no merge-base for MERGE_GROUP_BASE_SHA {mg_base}"
+        return mb_out.strip(), head_ref, None
 
     if mg_base:
         rc, out, _ = git_run(root, "rev-parse", "--verify", "--quiet", f"{mg_base}^{{commit}}")
@@ -555,16 +773,14 @@ def resolve_git_base(root: Path, explicit_base: str | None, explicit_head: str |
             return None, head_ref, f"C1-BASE-ERROR: no merge-base for MERGE_GROUP_BASE_SHA {mg_base}"
         return mb_out.strip(), head_ref, None
 
-    # Check if HEAD is a 2-parent merge commit under pull_request
-    rc_p2, _, _ = git_run(root, "rev-parse", "--verify", "--quiet", f"{head_ref}^2")
-    if ev_name == "pull_request" and rc_p2 == 0:
-        rc_p1, p1_out, _ = git_run(root, "rev-parse", "--verify", "--quiet", f"{head_ref}^1")
-        if rc_p1 != 0:
-            return None, head_ref, "C1-BASE-ERROR: cannot resolve HEAD^1"
-        return p1_out.strip(), head_ref, None
-
-    if ev_name == "pull_request" and gh_base_ref:
+    if gh_base_ref:
         ref = f"origin/{gh_base_ref}"
+        rc_v, _, _ = git_run(root, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}")
+        if rc_v != 0:
+            # Attempt a targeted fetch only if origin remote exists
+            rc_rem, _, _ = git_run(root, "remote", "get-url", "origin")
+            if rc_rem == 0:
+                git_run(root, "fetch", "--no-tags", "--quiet", "origin", f"refs/heads/{gh_base_ref}:refs/remotes/origin/{gh_base_ref}")
         rc_mb, mb_out, _ = git_run(root, "merge-base", ref, head_ref)
         if rc_mb != 0 or not mb_out.strip():
             return None, head_ref, f"C1-BASE-ERROR: cannot resolve merge-base for {ref}"
@@ -585,55 +801,80 @@ def resolve_git_base(root: Path, explicit_base: str | None, explicit_head: str |
         if rc_mb == 0 and mb_out.strip():
             return mb_out.strip(), head_ref, None
 
-    if ci_mode:
-        return None, head_ref, "C1-BASE-ERROR: unable to resolve base ref under CI=true"
     return None, head_ref, "C1-BASE-ERROR: unable to resolve base ref"
 
 
-def check_c1(root: Path, base_sha: str, head_ref: str, walked_files: list[str]) -> list[str]:
+def _read_at_head(root: Path, head_ref: str, rel: str) -> tuple[bool, str, str | None]:
+    if head_ref == "HEAD":
+        sym_err = check_no_symlink_components(root, rel)
+        if sym_err:
+            return False, "", sym_err
+        fp = root / rel
+        if not fp.is_file():
+            return False, "", None
+        return True, fp.read_text(encoding="utf-8", errors="replace"), None
+    rc, out, _ = git_run(root, "show", f"{head_ref}:{rel}")
+    if rc != 0:
+        return False, "", None
+    return True, out, None
+
+
+def _changed_paths(root: Path, base_sha: str, head_ref: str) -> set[str]:
+    changed: set[str] = set()
+    if head_ref == "HEAD":
+        rc, out, _ = git_run(root, "diff", "--name-only", "-z", base_sha)
+        if rc == 0 and out:
+            changed.update(p for p in out.split("\0") if p)
+        rc_u, u_out, _ = git_run(root, "ls-files", "--others", "--exclude-standard", "-z")
+        if rc_u == 0 and u_out:
+            changed.update(p for p in u_out.split("\0") if p)
+    else:
+        rc, out, _ = git_run(root, "diff", "--name-only", "-z", base_sha, head_ref)
+        if rc == 0 and out:
+            changed.update(p for p in out.split("\0") if p)
+    return changed
+
+
+def check_c1(
+    root: Path,
+    base_sha: str,
+    head_ref: str,
+    walked_files: list[str],
+    base_p: dict[str, dict[str, str]],
+    head_p: dict[str, dict[str, str]],
+    scan_cache: dict[str, list[str]],
+) -> list[str]:
     errors: list[str] = []
 
-    # Part 1a: check public-security-claim-ledger.md for P* row additions/upgrades
-    rc_b, base_ledger, _ = git_run(root, "show", f"{base_sha}:{LEDGER_REL}")
-    head_ledger_path = root / LEDGER_REL
-    if head_ref == "HEAD" and head_ledger_path.is_file():
-        head_ledger = head_ledger_path.read_text(encoding="utf-8", errors="replace")
-    else:
-        rc_h, head_ledger, _ = git_run(root, "show", f"{head_ref}:{LEDGER_REL}")
-        if rc_h != 0:
-            head_ledger = ""
-
+    # Part 1a: check public-security-claim-ledger.md for P* row additions/upgrades/evidence edits
     ledger_upgraded = False
-    if rc_b == 0 and head_ledger:
-        base_p, _, base_errs = parse_p_ledger(base_ledger)
-        head_p, _, _ = parse_p_ledger(head_ledger)
-        if base_errs:
-            errors.extend(base_errs)
-        for pid, hrow in head_p.items():
-            if pid not in base_p:
-                ledger_upgraded = True
-                break
-            brow = base_p[pid]
-            if brow["dnc"] != "no" and hrow["dnc"] == "no":
-                ledger_upgraded = True
-                break
-            if brow["status"] != "measured" and hrow["status"] == "measured":
-                ledger_upgraded = True
-                break
-            if brow["part"] == "1B" and hrow["part"] == "1A":
-                ledger_upgraded = True
-                break
+    for pid, hrow in head_p.items():
+        if pid not in base_p:
+            ledger_upgraded = True
+            break
+        brow = base_p[pid]
+        if brow["dnc"] != "no" and hrow["dnc"] == "no":
+            ledger_upgraded = True
+            break
+        if brow["status"] != "measured" and hrow["status"] == "measured":
+            ledger_upgraded = True
+            break
+        if brow["part"] == "1B" and hrow["part"] == "1A":
+            ledger_upgraded = True
+            break
+        if brow["evidence"] != hrow["evidence"]:
+            ledger_upgraded = True
+            break
 
     # Part 1b: check scripts/encryption-posture-ledger.json parsed claimability projection
     posture_upgraded = False
     rc_pb, base_posture_raw, _ = git_run(root, "show", f"{base_sha}:{POSTURE_REL}")
-    head_posture_path = root / POSTURE_REL
-    if head_ref == "HEAD" and head_posture_path.is_file():
-        head_posture_raw = head_posture_path.read_text(encoding="utf-8", errors="replace")
-        rc_ph = 0
-    else:
-        rc_ph, head_posture_raw, _ = git_run(root, "show", f"{head_ref}:{POSTURE_REL}")
-    if rc_pb == 0 and rc_ph == 0:
+    ok_ph, head_posture_raw, ph_sym = _read_at_head(root, head_ref, POSTURE_REL)
+    if ph_sym:
+        errors.append(ph_sym)
+    elif not ok_ph:
+        errors.append(f"POSTURE-HEAD-MISSING: {POSTURE_REL} missing at {head_ref}")
+    elif rc_pb == 0:
         try:
             b_proj = strip_non_claim_json_fields(json.loads(base_posture_raw))
             h_proj = strip_non_claim_json_fields(json.loads(head_posture_raw))
@@ -642,17 +883,24 @@ def check_c1(root: Path, base_sha: str, head_ref: str, walked_files: list[str]) 
         except json.JSONDecodeError as exc:
             errors.append(f"C1-POSTURE-JSON-INVALID: {exc}")
 
-    # Part 2: whole-file normalized PQC hit diff across walked_files
+    # Part 2: check changed/untracked walked surfaces + CPO-3 skills/agents against base_sha
     new_public_hits: list[str] = []
     if ledger_upgraded or posture_upgraded:
-        for rel in walked_files:
+        changed = _changed_paths(root, base_sha, head_ref)
+        walked_set = set(walked_files)
+        for rel in sorted(changed & walked_set):
             if Path(rel).suffix.lower() in BINARY_EXTS:
                 continue
-            fp = root / rel
-            if not fp.is_file() or fp.is_symlink():
+            ok_h, head_txt, sym_err = _read_at_head(root, head_ref, rel)
+            if sym_err:
+                errors.append(sym_err)
                 continue
-            head_txt = fp.read_text(encoding="utf-8", errors="replace")
-            head_hits = scan_text_for_pqc(head_txt)
+            if not ok_h:
+                continue
+            head_hits = scan_cache.get(rel)
+            if head_hits is None:
+                head_hits = scan_text_for_pqc(head_txt)
+                scan_cache[rel] = head_hits
             if not head_hits:
                 continue
             rc_f, base_txt, _ = git_run(root, "show", f"{base_sha}:{rel}")
@@ -660,6 +908,27 @@ def check_c1(root: Path, base_sha: str, head_ref: str, walked_files: list[str]) 
             if set(head_hits) - set(base_hits) or (rc_f != 0 and head_hits) or (
                 _normalize_legal_text(head_txt) != _normalize_legal_text(base_txt) and head_hits
             ):
+                new_public_hits.append(f"{rel}({','.join(head_hits)})")
+
+        # Also cover CPO-3 rendered skill/agent catalog entries in C1
+        for rel in sorted(changed):
+            is_skill = rel.startswith("plugins/soleur/skills/") and rel.endswith("/SKILL.md")
+            is_agent = rel.startswith("plugins/soleur/agents/") and rel.endswith(".md")
+            if not (is_skill or is_agent):
+                continue
+            ok_h, head_txt, sym_err = _read_at_head(root, head_ref, rel)
+            if sym_err:
+                errors.append(sym_err)
+                continue
+            if not ok_h:
+                continue
+            head_hits, perrs = scan_cpo3_entry(rel, head_txt)
+            errors.extend(f"{e} ({rel})" for e in perrs)
+            if not head_hits:
+                continue
+            rc_f, base_txt, _ = git_run(root, "show", f"{base_sha}:{rel}")
+            base_hits = scan_cpo3_entry(rel, base_txt)[0] if rc_f == 0 else []
+            if set(head_hits) - set(base_hits) or (rc_f != 0 and head_hits) or (head_txt != base_txt and head_hits):
                 new_public_hits.append(f"{rel}({','.join(head_hits)})")
 
         if new_public_hits:
@@ -675,20 +944,29 @@ def check_c1(root: Path, base_sha: str, head_ref: str, walked_files: list[str]) 
     return errors
 
 
+def _measure_cpu_ms(fn, text: str) -> float:
+    t0 = time.process_time()
+    fn(text)
+    return (time.process_time() - t0) * 1000.0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("real_root")
     parser.add_argument("--root", required=True)
-    parser.add_argument("--mode", choices=["full", "file", "c1", "cpo3", "prefilter", "redos"], required=True)
+    parser.add_argument("--mode", choices=["full", "file", "c1", "cpo3", "prefilter", "redos", "pathspecs"], required=True)
     parser.add_argument("--file")
     parser.add_argument("--base")
     parser.add_argument("--head")
-    parser.add_argument("--drop-surface")
-    parser.add_argument("--ledger-override")
     parser.add_argument("--real-tree", action="store_true")
     parser.add_argument("--skip-c1", action="store_true")
     parser.add_argument("--skip-cpo3", action="store_true")
     args = parser.parse_args()
+
+    if args.mode == "pathspecs":
+        for _, spec in SURFACES:
+            print(spec)
+        return 0
 
     root = Path(args.root).resolve()
 
@@ -703,7 +981,7 @@ def main() -> int:
         missed = []
         for s in samples:
             norm = _normalize_legal_text(s)
-            if not _has_pqc_prefilter_hit(norm) or not PQC_OVERCLAIM_RE.search(norm):
+            if not _has_pqc_prefilter_hit(norm) or not _fast_prefilter_hit(norm) or not PQC_OVERCLAIM_RE.search(norm):
                 missed.append(s)
         if missed:
             print(f"PREFILTER-MISSED: {missed}")
@@ -712,17 +990,27 @@ def main() -> int:
         return 0
 
     if args.mode == "redos":
-        # >=50 KB adversarial repeated-token input (nested spaces, dashes, unclosed comment openers)
-        # Measure CPU time (process_time) so shared-runner OS scheduling jitter never flakes,
-        # while any super-linear / catastrophic backtracking still exceeds the 50 ms CPU budget.
-        adv = ("post-" + " " * 200 + "quantum-not " + "<!--" * 20 + "----" * 20 + "\n") * 140
-        t0 = time.process_time()
-        _ = scan_text_for_pqc(adv)
-        dt_ms = (time.process_time() - t0) * 1000.0
-        print(f"REDOS-CPU-MS={dt_ms:.2f} LEN={len(adv)}")
-        if dt_ms >= 50.0:
-            print(f"REDOS-SLOW: {dt_ms:.2f}ms >= 50ms")
-            return 1
+        # Warm up and verify linear scaling t(2N)/max(t(N), 2.0) < 3.5 AND < 500ms CPU cap
+        # across scan_text_for_pqc, extract_agent_metadata, and extract_frontmatter_fields.
+        unit_scan = "post-" + " " * 120 + "quantum-not " + "<!--" * 10 + "{#" * 10 + "----" * 10 + "\n"
+        unit_agent = "<!-- foo:start -->" + "x" * 80 + "<!-- " * 20 + "-->\n"
+        unit_skill = "  " + "word " * 40 + "\n"
+        checks = [
+            ("scan_text", scan_text_for_pqc, unit_scan * 150, unit_scan * 300),
+            ("agent_summary", lambda s: extract_agent_metadata("---\nname: a\n---\n" + s, "eng/a.md"), unit_agent * 200, unit_agent * 400),
+            ("skill_fm", lambda s: extract_skill_metadata("---\nname: s\ndescription: |\n" + s + "---\n", "s"), unit_skill * 200, unit_skill * 400),
+        ]
+        report = []
+        for label, fn, s1, s2 in checks:
+            fn(s1[:2000])  # warm-up
+            t1 = _measure_cpu_ms(fn, s1)
+            t2 = _measure_cpu_ms(fn, s2)
+            ratio = t2 / max(t1, 2.0)
+            report.append(f"{label}:t1={t1:.2f}ms,t2={t2:.2f}ms,ratio={ratio:.2f}")
+            if t2 >= 500.0 or ratio >= 3.5:
+                print(f"REDOS-SLOW: {label} t1={t1:.2f}ms t2={t2:.2f}ms ratio={ratio:.2f}")
+                return 1
+        print("REDOS-OK " + " ".join(report))
         return 0
 
     if args.mode == "file":
@@ -753,41 +1041,39 @@ def main() -> int:
 
     # full or c1 mode
     errors: list[str] = []
-    walked, walk_errs = walk_surfaces(root, drop_surface=args.drop_surface)
+    walked, walk_errs = walk_surfaces(root)
     errors.extend(walk_errs)
+    scan_cache: dict[str, list[str]] = {}
 
-    # Ledger evaluation
-    base_sha: str | None = None
-    head_ref = args.head or "HEAD"
-    if args.ledger_override:
-        ltxt = Path(args.ledger_override).read_text(encoding="utf-8", errors="replace")
-        _, claimable, lerrs = parse_p_ledger(ltxt)
-        errors.extend(lerrs)
-        if claimable > 0:
-            errors.append(f"ISSUE-D-PER-ROW-BINDING-REQUIRED: {claimable} claimable P* row(s) found")
-    elif not args.skip_c1:
+    if not args.skip_c1:
         base_sha, head_ref, base_err = resolve_git_base(root, args.base, args.head, args.real_tree)
         if base_err:
             errors.append(base_err)
         else:
             rc_bl, bl_txt, _ = git_run(root, "show", f"{base_sha}:{LEDGER_REL}")
+            base_p: dict[str, dict[str, str]] = {}
+            head_p: dict[str, dict[str, str]] = {}
             if rc_bl != 0:
                 errors.append(f"LEDGER-BASE-UNREADABLE: {base_sha}:{LEDGER_REL}")
             else:
-                _, claimable, lerrs = parse_p_ledger(bl_txt)
+                base_p, claimable, lerrs = parse_p_ledger(bl_txt)
                 errors.extend(lerrs)
                 if claimable > 0:
                     errors.append(f"ISSUE-D-PER-ROW-BINDING-REQUIRED: {claimable} claimable P* row(s) at base {base_sha}")
 
-            # Also validate HEAD ledger is well-formed
-            head_lpath = root / LEDGER_REL
-            if head_lpath.is_file():
-                _, head_claimable, hlerrs = parse_p_ledger(head_lpath.read_text(encoding="utf-8", errors="replace"))
+            ok_hl, hl_txt, hl_sym = _read_at_head(root, head_ref, LEDGER_REL)
+            if hl_sym:
+                errors.append(hl_sym)
+            elif not ok_hl:
+                errors.append(f"LEDGER-HEAD-MISSING: {LEDGER_REL} missing at {head_ref}")
+            else:
+                head_p, head_claimable, hlerrs = parse_p_ledger(hl_txt)
                 errors.extend(hlerrs)
                 if head_claimable > 0 and args.mode == "full":
                     errors.append(f"ISSUE-D-PER-ROW-BINDING-REQUIRED: {head_claimable} claimable P* row(s) at HEAD")
 
-            errors.extend(check_c1(root, base_sha, head_ref, walked))
+            if rc_bl == 0 and ok_hl:
+                errors.extend(check_c1(root, base_sha, head_ref, walked, base_p, head_p, scan_cache))
 
     # Whole-surface scan (when mode == full)
     if args.mode == "full":
@@ -797,7 +1083,10 @@ def main() -> int:
             fp = root / rel
             if not fp.is_file() or fp.is_symlink():
                 continue
-            hits = scan_text_for_pqc(fp.read_text(encoding="utf-8", errors="replace"))
+            hits = scan_cache.get(rel)
+            if hits is None:
+                hits = scan_text_for_pqc(fp.read_text(encoding="utf-8", errors="replace"))
+                scan_cache[rel] = hits
             if hits:
                 errors.append(f"PQC-CLAIM-HIT: {rel} classes={','.join(hits)}")
         if not args.skip_cpo3:
@@ -821,38 +1110,74 @@ PYEOF
 echo "=== pqc-public-claim-guard.test.sh ==="
 
 # --------------------------------------------------------------------------------------------------
-# 1. REAL TREE GUARD: 24 public surfaces + structural app/public closure + CPO-3 + C1
+# 1. REAL TREE GUARD: all SURFACES + structural app/public closure + CPO-3 + C1 + affected parity
 # --------------------------------------------------------------------------------------------------
 CASES=$((CASES + 1))
 rc=0
 out="$(python3 "$GUARD_PY" "$REAL_ROOT" --root "$REAL_ROOT" --mode full --real-tree 2>&1)" || rc=$?
 if [[ "$rc" -eq 0 ]]; then
-  ok "real tree: all 24 public surfaces, structural routes, CPO-3 catalog, and C1 merge-base clean"
+  ok "real tree: all public surfaces, structural routes, CPO-3 catalog, and C1 merge-base clean"
 else
   bad "real tree: guard failed" "$out"
 fi
 
-# Anti-vacuity floor: GUARD_FILES >= tracked count across the 24 surfaces
-TRACKED_N="$(cd "$REAL_ROOT" && git ls-files -z -- \
-  plugins/soleur/docs docs/legal README.md plugins/soleur/docs/llms.txt.njk plugins/soleur/docs/_data/site.json \
-  apps/web-platform/app/page.tsx apps/web-platform/app/layout.tsx apps/web-platform/app/manifest.ts \
-  apps/web-platform/app/error.tsx apps/web-platform/app/global-error.tsx apps/web-platform/app/shared \
-  apps/web-platform/public/offline.html 'apps/web-platform/app/(auth)' 'apps/web-platform/app/(public)' \
-  'apps/web-platform/app/(dashboard)' 'apps/web-platform/components/settings/*-toggle.tsx' \
-  apps/web-platform/components apps/web-platform/lib/legal/disclosures.ts apps/web-platform/lib/messages \
-  plugins/soleur/README.md plugins/soleur/.claude-plugin/plugin.json \
-  plugins/soleur/.claude-plugin/agents.manifest.json .claude-plugin/marketplace.json \
-  knowledge-base/marketing | tr -cd '\0' | wc -c | tr -d ' ')"
+# Single-source SURFACES pathspecs for anti-vacuity & AFFECTED_*_PATHS parity
+mapfile -t SURFACE_PATHSPECS < <(python3 "$GUARD_PY" "$REAL_ROOT" --root "$REAL_ROOT" --mode pathspecs)
+TRACKED_N="$(cd "$REAL_ROOT" && git ls-files -z -- "${SURFACE_PATHSPECS[@]}" | tr -cd '\0' | wc -c | tr -d ' ')"
 GUARD_FILES="$(sed -n 's/^GUARD_FILES=\([0-9]*\).*/\1/p' <<<"$out" | head -n 1)"
 CASES=$((CASES + 1))
-if [[ -n "$GUARD_FILES" && "$GUARD_FILES" -ge "$TRACKED_N" && "$GUARD_FILES" -gt 24 ]]; then
-  ok "real tree anti-vacuity: walked $GUARD_FILES files (>= $TRACKED_N tracked across 24 surfaces)"
+if [[ -n "$GUARD_FILES" && "$GUARD_FILES" -ge "$TRACKED_N" && "$GUARD_FILES" -gt "${#SURFACE_PATHSPECS[@]}" ]]; then
+  ok "real tree anti-vacuity: walked $GUARD_FILES files (>= $TRACKED_N tracked across ${#SURFACE_PATHSPECS[@]} surfaces)"
 else
   bad "real tree anti-vacuity failed" "GUARD_FILES=${GUARD_FILES:-empty} TRACKED_N=$TRACKED_N"
 fi
 
+# Parity: every SURFACES entry must be covered by AFFECTED_SCRIPTS_PQC_PUBLIC_CLAIM_GUARD_PATHS
+CASES=$((CASES + 1))
+rc=0
+parity_out="$(python3 - "$REAL_ROOT" "${SURFACE_PATHSPECS[@]}" <<'PY'
+import fnmatch, re, sys
+from pathlib import Path
+root = Path(sys.argv[1])
+specs = sys.argv[2:]
+text = (root / "scripts/lib/test-affected-paths.sh").read_text(encoding="utf-8")
+m = re.search(r"AFFECTED_SCRIPTS_PQC_PUBLIC_CLAIM_GUARD_PATHS=\((.*?)\n\)", text, re.S)
+if not m:
+    print("AFFECTED_SCRIPTS_PQC_PUBLIC_CLAIM_GUARD_PATHS missing")
+    sys.exit(1)
+entries = re.findall(r'"([^"]+)"', m.group(1))
+missing = []
+for spec in specs:
+    covered = False
+    for e in entries:
+        if e.startswith("glob:"):
+            pat = e[5:]
+            if spec == pat or fnmatch.fnmatch(spec, pat):
+                covered = True
+                break
+        elif e.endswith("/"):
+            if spec == e.rstrip("/") or spec.startswith(e):
+                covered = True
+                break
+        else:
+            if spec == e:
+                covered = True
+                break
+    if not covered:
+        missing.append(spec)
+if missing:
+    print("UNCOVERED-SURFACES:", ", ".join(missing))
+    sys.exit(1)
+PY
+)" || rc=$?
+if [[ "$rc" -eq 0 ]]; then
+  ok "surface parity: every SURFACES pathspec is covered by AFFECTED_SCRIPTS_PQC_PUBLIC_CLAIM_GUARD_PATHS"
+else
+  bad "surface parity drift detected" "$parity_out"
+fi
+
 # --------------------------------------------------------------------------------------------------
-# 2. Prefilter parity & ReDoS bound (< 50 ms on 50 KB adversarial input)
+# 2. Prefilter parity & linear ReDoS bound across all 3 parsers
 # --------------------------------------------------------------------------------------------------
 CASES=$((CASES + 1))
 rc=0
@@ -862,10 +1187,10 @@ if [[ "$rc" -eq 0 ]]; then ok "prefilter parity: every PQC_OVERCLAIM_RE spelling
 CASES=$((CASES + 1))
 rc=0
 out="$(python3 "$GUARD_PY" "$REAL_ROOT" --root "$REAL_ROOT" --mode redos 2>&1)" || rc=$?
-if [[ "$rc" -eq 0 ]]; then ok "ReDoS bound: 50 KB adversarial input completed in < 50 ms ($out)"; else bad "ReDoS bound exceeded" "$out"; fi
+if [[ "$rc" -eq 0 ]]; then ok "ReDoS scaling bound: linear CPU scaling across all 3 parsers ($out)"; else bad "ReDoS bound exceeded" "$out"; fi
 
 # --------------------------------------------------------------------------------------------------
-# 3. Single-file fast-path shape, obfuscation, stray-byte, and must-PASS variants
+# 3. Single-file fast-path shape, obfuscation, syntactic evasion, stray bytes, and must-PASS
 # --------------------------------------------------------------------------------------------------
 SINGLE="$WORK/single"
 assert_fixture_dir "$SINGLE"
@@ -883,6 +1208,9 @@ for spec in \
   'html-comment|We ship post-<!--
 multi-line
 -->quantum encryption.' \
+  'nunjucks-comment|We ship post-{# hidden #}quantum encryption.' \
+  'jsx-comment|<div>post-{/* comment */}quantum</div>' \
+  'unicode-escape|const s = "post-\u0071uantum";' \
   'nbsp-emphasis|We use **post**&nbsp;quantum and _ML-KEM_ today.' \
   'unicode-dash|Uses post‑quantum key exchange.' \
   'cross-line-wrap|Uses post-
@@ -897,7 +1225,7 @@ later threats.'; do
   CASES=$((CASES + 1))
   rc=0
   out="$(python3 "$GUARD_PY" "$REAL_ROOT" --root "$SINGLE" --mode file --file sample.md 2>&1)" || rc=$?
-  if [[ "$rc" -eq 1 ]]; then
+  if [[ "$rc" -eq 1 ]] && grep -qF "PQC-CLAIM-HIT" <<<"$out"; then
     ok "must-trip [$label] is RED"
   else
     bad "must-trip [$label] must be RED" "rc=$rc $out"
@@ -909,7 +1237,7 @@ printf '\xff\xfe binary header\npost-quantum protected\n' > "$SINGLE/stray.txt"
 CASES=$((CASES + 1))
 rc=0
 out="$(python3 "$GUARD_PY" "$REAL_ROOT" --root "$SINGLE" --mode file --file stray.txt 2>&1)" || rc=$?
-if [[ "$rc" -eq 1 ]]; then ok "must-trip: stray non-UTF-8 bytes file is scanned and RED"; else bad "stray bytes must be RED" "rc=$rc $out"; fi
+if [[ "$rc" -eq 1 ]] && grep -qF "PQC-CLAIM-HIT" <<<"$out"; then ok "must-trip: stray non-UTF-8 bytes file is scanned and RED"; else bad "stray bytes must be RED" "rc=$rc $out"; fi
 
 # Non-canonical must-PASS variants (classical TLS / AES-256 / neutral copy)
 for spec in \
@@ -926,37 +1254,128 @@ for spec in \
 done
 
 # --------------------------------------------------------------------------------------------------
-# 4. Compact full-surface copy: boundary surfaces, unclassified route, zero-file, MUST_WALK, symlink
+# 4. Compact synthetic temp git repo covering EVERY SURFACES + MUST_WALK + CPO-3 + ledgers (~45 files)
 # --------------------------------------------------------------------------------------------------
-COPY="$WORK/copy"
-assert_fixture_dir "$COPY"
-mkdir -p "$COPY"
-( cd "$REAL_ROOT" && git ls-files -z -- \
-  plugins/soleur/docs docs/legal README.md plugins/soleur/docs/llms.txt.njk plugins/soleur/docs/_data/site.json \
-  apps/web-platform/app/page.tsx apps/web-platform/app/layout.tsx apps/web-platform/app/manifest.ts \
-  apps/web-platform/app/error.tsx apps/web-platform/app/global-error.tsx apps/web-platform/app/shared \
-  apps/web-platform/public/offline.html 'apps/web-platform/app/(auth)' 'apps/web-platform/app/(public)' \
-  'apps/web-platform/app/(dashboard)' 'apps/web-platform/components/settings/*-toggle.tsx' \
-  apps/web-platform/components apps/web-platform/lib/legal/disclosures.ts apps/web-platform/lib/messages \
-  plugins/soleur/README.md plugins/soleur/.claude-plugin/plugin.json \
-  plugins/soleur/.claude-plugin/agents.manifest.json .claude-plugin/marketplace.json \
-  knowledge-base/marketing | xargs -0 cp --parents -t "$COPY" )
+SYN_REPO="$WORK/syn-repo"
+assert_fixture_dir "$SYN_REPO"
+python3 - "$SYN_REPO" "$REAL_ROOT" <<'PY'
+import sys
+from pathlib import Path
 
-# Unmodified copy control
+syn = Path(sys.argv[1])
+real = Path(sys.argv[2])
+
+files = {
+    "plugins/soleur/docs/index.njk": "<h1>Soleur Docs</h1>\n",
+    "plugins/soleur/docs/llms.txt.njk": "# Soleur\nStandard TLS 1.3.\n",
+    "plugins/soleur/docs/_data/site.json": '{"name":"Soleur"}\n',
+    "docs/legal/privacy-policy.md": "# Privacy Policy\nStandard TLS 1.3.\n",
+    "README.md": "# Soleur\nAutomated engineering workflows.\n",
+    "CONTRIBUTING.md": "# Contributing\nFollow standard guidelines.\n",
+    "apps/web-platform/README.md": "# Web Platform\nNext.js application.\n",
+    "apps/web-platform/app/page.tsx": "export default function Page(){ return <main>Hello</main>; }\n",
+    "apps/web-platform/app/layout.tsx": "export default function Layout({children}:{children:any}){ return children; }\n",
+    "apps/web-platform/app/manifest.ts": "export default function manifest(){ return { name: 'Soleur' }; }\n",
+    "apps/web-platform/app/error.tsx": "export default function Err(){ return <div/>; }\n",
+    "apps/web-platform/app/global-error.tsx": "export default function GErr(){ return <div/>; }\n",
+    "apps/web-platform/app/shared/[token]/page.tsx": "export default function Shared(){ return <div/>; }\n",
+    "apps/web-platform/public/offline.html": "<html><body>Offline</body></html>\n",
+    "apps/web-platform/app/(auth)/login/page.tsx": "export default function Login(){ return <div/>; }\n",
+    "apps/web-platform/app/(public)/pricing/page.tsx": "export default function Pricing(){ return <div/>; }\n",
+    "apps/web-platform/app/(dashboard)/page.tsx": "export default function Dash(){ return <div/>; }\n",
+    "apps/web-platform/components/settings/web-egress-toggle.tsx": "export function Toggle(){ return <button/>; }\n",
+    "apps/web-platform/lib/legal/disclosures.ts": "export const DISCLOSURE = 'TLS 1.3';\n",
+    "apps/web-platform/lib/legal/account-deletion-copy.ts": "export const COPY = 'Delete account';\n",
+    "apps/web-platform/lib/approval-copy.ts": "export const APPROVAL = 'Approve';\n",
+    "apps/web-platform/lib/web-egress-disclosure.ts": "export const EGRESS = 'Opt-in';\n",
+    "apps/web-platform/lib/messages/copy.ts": "export const MSG = 'Hello';\n",
+    "apps/web-platform/supabase/templates/confirm.html": "<p>Confirm your email</p>\n",
+    "plugins/soleur/README.md": "# Soleur Plugin\n",
+    "plugins/soleur/cursor/INSTRUCTIONS.md": "# Cursor instructions\n",
+    "plugins/soleur/devin/INSTRUCTIONS.md": "# Devin instructions\n",
+    "plugins/soleur/dsh/INSTRUCTIONS.md": "# DSH instructions\n",
+    "plugins/soleur/.claude-plugin/plugin.json": '{"name":"soleur"}\n',
+    "plugins/soleur/.claude-plugin/agents.manifest.json": '{"agents":[]}\n',
+    "plugins/soleur/.antigravity-plugin/plugin.json": '{"name":"soleur"}\n',
+    "plugins/soleur/.codex-plugin/plugin.json": '{"name":"soleur"}\n',
+    "plugins/soleur/.cursor-plugin/plugin.json": '{"name":"soleur"}\n',
+    "plugins/soleur/.devin-plugin/plugin.json": '{"name":"soleur"}\n',
+    "plugins/soleur/vibe/plugin.json": '{"name":"soleur"}\n',
+    ".claude-plugin/marketplace.json": '{"plugins":[]}\n',
+    ".agents/plugins/marketplace.json": '{"plugins":[]}\n',
+    ".cursor-plugin/marketplace.json": '{"plugins":[]}\n',
+    "packages/opencode-plugin/package.json": '{"name":"opencode-plugin"}\n',
+    "packages/opencode-plugin/README.md": "# OpenCode plugin\n",
+    "packages/dsh-plugin/package.json": '{"name":"dsh-plugin"}\n',
+    "packages/dsh-plugin/README.md": "# DSH plugin\n",
+    "knowledge-base/marketing/post.md": "# Announcement\nStandard workflows.\n",
+    "plugins/soleur/skills/other-skill/SKILL.md": "---\nname: other-skill\ndescription: Clean helper skill for formatting.\n---\n# Body\n",
+    "plugins/soleur/agents/engineering/demo-agent.md": "---\nname: demo-agent\n---\nReviews architecture decisions for reliability.\n",
+    "knowledge-base/legal/public-security-claim-ledger.md": (
+        "# Public security claim ledger\n\n"
+        "## Part 1A. Rows with a measured basis\n\n"
+        "| ID | Topic | Control that would measure it | Status | Evidence | Do not claim |\n"
+        "|---|---|---|---|---|---|\n"
+        "| P2 | Edge TLS | Probe | measured | owning ADR status: \"accepted\"; host class: production-image; [prod-unmeasured: pending] | yes |\n\n"
+        "## Part 1B. Not yet claimable\n\n"
+        "| ID | Topic | Control that would measure it | Status | Evidence | Do not claim |\n"
+        "|---|---|---|---|---|---|\n"
+        "| P5 | Private link | Probe | dark | unverified: held | yes |\n"
+    ),
+    "scripts/encryption-posture-ledger.json": (
+        '{\n'
+        '  "connections": [\n'
+        '    {\n'
+        '      "id": "c1",\n'
+        '      "in_transit": {\n'
+        '        "pqc_kex": "classical-exception",\n'
+        '        "disclosed_as": "not-publicly-claimed",\n'
+        '        "tracking_issue": "#14964"\n'
+        '      }\n'
+        '    }\n'
+        '  ],\n'
+        '  "providers": [\n'
+        '    {\n'
+        '      "name": "Cloudflare",\n'
+        '      "retrieved_on": "2026-12-09",\n'
+        '      "notes": "initial"\n'
+        '    }\n'
+        '  ]\n'
+        '}\n'
+    ),
+}
+for rel, content in files.items():
+    p = syn / rel
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(content, encoding="utf-8")
+
+vs = syn / "plugins/soleur/skills/verification-scaffold/SKILL.md"
+vs.parent.mkdir(parents=True, exist_ok=True)
+vs.write_text((real / "plugins/soleur/skills/verification-scaffold/SKILL.md").read_text(encoding="utf-8"), encoding="utf-8")
+PY
+
+git -C "$SYN_REPO" init -q -b main
+git -C "$SYN_REPO" config user.email "test@example.com"
+git -C "$SYN_REPO" config user.name "Test User"
+git -C "$SYN_REPO" add -A
+git -C "$SYN_REPO" commit -q -m "base"
+BASE_SHA="$(git -C "$SYN_REPO" rev-parse HEAD)"
+git -C "$SYN_REPO" update-ref refs/remotes/origin/main "$BASE_SHA"
+
+# Unmodified compact synthetic repo control (full mode including CPO-3 + C1)
 CASES=$((CASES + 1))
 rc=0
-out="$(python3 "$GUARD_PY" "$REAL_ROOT" --root "$COPY" --mode full --skip-c1 --skip-cpo3 2>&1)" || rc=$?
-if [[ "$rc" -eq 0 ]]; then ok "copy control: unmodified 24 surfaces clean"; else bad "copy control failed" "$out"; fi
+out="$(python3 "$GUARD_PY" "$REAL_ROOT" --root "$SYN_REPO" --mode full 2>&1)" || rc=$?
+if [[ "$rc" -eq 0 ]]; then ok "synthetic control: clean full-surface repo passes"; else bad "synthetic control failed" "$out"; fi
 
-# Boundary surface injections (first, middle, 24th, and SVG)
-MKT_FILE="$(cd "$COPY" && find knowledge-base/marketing -type f -name '*.md' | head -n 1)"
-for target in README.md plugins/soleur/docs/llms.txt.njk apps/web-platform/app/page.tsx "$MKT_FILE"; do
-  cp -p "$COPY/$target" "$WORK/orig.bak"
-  printf '\nWe are post-quantum protected.\n' >> "$COPY/$target"
+# Boundary surface injections (first, middle, copy module, sibling manifest, marketing)
+for target in README.md plugins/soleur/docs/llms.txt.njk apps/web-platform/lib/approval-copy.ts .cursor-plugin/marketplace.json knowledge-base/marketing/post.md; do
+  cp -p "$SYN_REPO/$target" "$WORK/orig.bak"
+  printf '\nWe are post-quantum protected.\n' >> "$SYN_REPO/$target"
   CASES=$((CASES + 1))
   rc=0
-  out="$(python3 "$GUARD_PY" "$REAL_ROOT" --root "$COPY" --mode full --skip-c1 --skip-cpo3 2>&1)" || rc=$?
-  cp -p "$WORK/orig.bak" "$COPY/$target"
+  out="$(python3 "$GUARD_PY" "$REAL_ROOT" --root "$SYN_REPO" --mode full --skip-c1 --skip-cpo3 2>&1)" || rc=$?
+  cp -p "$WORK/orig.bak" "$SYN_REPO/$target"
   if [[ "$rc" -eq 1 ]] && grep -qF "$target" <<<"$out"; then
     ok "surface mutation [$target] is RED and names path"
   else
@@ -964,24 +1383,24 @@ for target in README.md plugins/soleur/docs/llms.txt.njk apps/web-platform/app/p
   fi
 done
 
-# Unclassified new route under apps/web-platform/app/ (structural closure) + SVG retention
-mkdir -p "$COPY/apps/web-platform/app/trust"
-printf 'export default function Trust(){ return <div>ML-KEM protected</div>; }\n' > "$COPY/apps/web-platform/app/trust/page.tsx"
+# Structural closure: unclassified new route under apps/web-platform/app/ + SVG retention
+mkdir -p "$SYN_REPO/apps/web-platform/app/trust"
+printf 'export default function Trust(){ return <div>ML-KEM protected</div>; }\n' > "$SYN_REPO/apps/web-platform/app/trust/page.tsx"
 CASES=$((CASES + 1))
 rc=0
-out="$(python3 "$GUARD_PY" "$REAL_ROOT" --root "$COPY" --mode full --skip-c1 --skip-cpo3 2>&1)" || rc=$?
-rm -rf "$COPY/apps/web-platform/app/trust"
+out="$(python3 "$GUARD_PY" "$REAL_ROOT" --root "$SYN_REPO" --mode full --skip-c1 --skip-cpo3 2>&1)" || rc=$?
+rm -rf "$SYN_REPO/apps/web-platform/app/trust"
 if [[ "$rc" -eq 1 ]] && grep -qF "apps/web-platform/app/trust/page.tsx" <<<"$out"; then
   ok "structural closure: unclassified new route apps/web-platform/app/trust/page.tsx is caught"
 else
   bad "structural closure missed new route" "rc=$rc $out"
 fi
 
-printf '<svg><text>Post-quantum secured</text></svg>\n' > "$COPY/apps/web-platform/public/badge.svg"
+printf '<svg><text>Post-quantum secured</text></svg>\n' > "$SYN_REPO/apps/web-platform/public/badge.svg"
 CASES=$((CASES + 1))
 rc=0
-out="$(python3 "$GUARD_PY" "$REAL_ROOT" --root "$COPY" --mode full --skip-c1 --skip-cpo3 2>&1)" || rc=$?
-rm -f "$COPY/apps/web-platform/public/badge.svg"
+out="$(python3 "$GUARD_PY" "$REAL_ROOT" --root "$SYN_REPO" --mode full --skip-c1 --skip-cpo3 2>&1)" || rc=$?
+rm -f "$SYN_REPO/apps/web-platform/public/badge.svg"
 if [[ "$rc" -eq 1 ]] && grep -qF "badge.svg" <<<"$out"; then
   ok "SVG retention: PQC text inside .svg is caught"
 else
@@ -989,35 +1408,47 @@ else
 fi
 
 # Neutral new marketing file must PASS
-printf '# Launch note\nStandard TLS 1.3 and AES-256-GCM.\n' > "$COPY/knowledge-base/marketing/neutral-test.md"
+printf '# Launch note\nStandard TLS 1.3 and AES-256-GCM.\n' > "$SYN_REPO/knowledge-base/marketing/neutral-test.md"
 CASES=$((CASES + 1))
 rc=0
-out="$(python3 "$GUARD_PY" "$REAL_ROOT" --root "$COPY" --mode full --skip-c1 --skip-cpo3 2>&1)" || rc=$?
-rm -f "$COPY/knowledge-base/marketing/neutral-test.md"
+out="$(python3 "$GUARD_PY" "$REAL_ROOT" --root "$SYN_REPO" --mode full --skip-c1 --skip-cpo3 2>&1)" || rc=$?
+rm -f "$SYN_REPO/knowledge-base/marketing/neutral-test.md"
 if [[ "$rc" -eq 0 ]]; then ok "must-pass: neutral marketing markdown exits 0"; else bad "neutral marketing file failed" "$out"; fi
 
-# Missing surface / emptied dir / dropped MUST_WALK / real symlink
-mv "$COPY/README.md" "$WORK/README.moved"
+# Missing surface / missing real MUST_WALK file / real symlink (zero test seams)
+mv "$SYN_REPO/README.md" "$WORK/README.moved"
 CASES=$((CASES + 1))
 rc=0
-out="$(python3 "$GUARD_PY" "$REAL_ROOT" --root "$COPY" --mode full --skip-c1 --skip-cpo3 2>&1)" || rc=$?
-mv "$WORK/README.moved" "$COPY/README.md"
-if [[ "$rc" -eq 1 ]] && grep -qF "ZERO-FILES-SURFACE" <<<"$out"; then ok "vacuity: missing file surface is RED"; else bad "missing surface must be RED" "rc=$rc $out"; fi
+out="$(python3 "$GUARD_PY" "$REAL_ROOT" --root "$SYN_REPO" --mode full --skip-c1 --skip-cpo3 2>&1)" || rc=$?
+mv "$WORK/README.moved" "$SYN_REPO/README.md"
+if [[ "$rc" -eq 1 ]] && grep -qF "ZERO-FILES-SURFACE" <<<"$out" && grep -qF "MUST-WALK-MISSING: README.md" <<<"$out"; then
+  ok "vacuity: missing README.md trips both ZERO-FILES-SURFACE and MUST-WALK-MISSING"
+else
+  bad "missing README.md must trip vacuity checks" "rc=$rc $out"
+fi
 
+mv "$SYN_REPO/docs/legal/privacy-policy.md" "$WORK/pp.moved"
+printf '# Other legal doc\nNeutral text.\n' > "$SYN_REPO/docs/legal/other.md"
 CASES=$((CASES + 1))
 rc=0
-out="$(python3 "$GUARD_PY" "$REAL_ROOT" --root "$COPY" --mode full --skip-c1 --skip-cpo3 --drop-surface 'file|apps/web-platform/app/page.tsx' 2>&1)" || rc=$?
-if [[ "$rc" -eq 1 ]] && grep -qF "MUST-WALK-MISSING: apps/web-platform/app/page.tsx" <<<"$out"; then ok "vacuity: dropping MUST_WALK surface is RED"; else bad "dropped MUST_WALK must be RED" "rc=$rc $out"; fi
+out="$(python3 "$GUARD_PY" "$REAL_ROOT" --root "$SYN_REPO" --mode full --skip-c1 --skip-cpo3 2>&1)" || rc=$?
+rm -f "$SYN_REPO/docs/legal/other.md"
+mv "$WORK/pp.moved" "$SYN_REPO/docs/legal/privacy-policy.md"
+if [[ "$rc" -eq 1 ]] && grep -qF "MUST-WALK-MISSING: docs/legal/privacy-policy.md" <<<"$out"; then
+  ok "vacuity: removing real MUST_WALK file docs/legal/privacy-policy.md fails closed without seams"
+else
+  bad "removing MUST_WALK file must fail closed" "rc=$rc $out"
+fi
 
-ln -s "$COPY/README.md" "$COPY/knowledge-base/marketing/evil-link.md"
+ln -s "$SYN_REPO/README.md" "$SYN_REPO/knowledge-base/marketing/evil-link.md"
 CASES=$((CASES + 1))
 rc=0
-out="$(python3 "$GUARD_PY" "$REAL_ROOT" --root "$COPY" --mode full --skip-c1 --skip-cpo3 2>&1)" || rc=$?
-rm -f "$COPY/knowledge-base/marketing/evil-link.md"
+out="$(python3 "$GUARD_PY" "$REAL_ROOT" --root "$SYN_REPO" --mode full --skip-c1 --skip-cpo3 2>&1)" || rc=$?
+rm -f "$SYN_REPO/knowledge-base/marketing/evil-link.md"
 if [[ "$rc" -eq 1 ]] && grep -qF "SYMLINK-REFUSED" <<<"$out"; then ok "symlink refusal: real symlink in surface is RED"; else bad "symlink must be RED" "rc=$rc $out"; fi
 
 # --------------------------------------------------------------------------------------------------
-# 5. CPO-3 catalog escape-hatch & agent-summary mutations
+# 5. CPO-3 catalog mutations (description, skill name:, agent name:, block scalar, YAML anchor)
 # --------------------------------------------------------------------------------------------------
 CPO_COPY="$WORK/cpo-copy"
 assert_fixture_dir "$CPO_COPY"
@@ -1056,98 +1487,64 @@ printf -- '---\nname: demo-agent\n---\nVerifies post-quantum ML-KEM protection a
 CASES=$((CASES + 1))
 rc=0
 out="$(python3 "$GUARD_PY" "$REAL_ROOT" --root "$CPO_COPY" --mode cpo3 2>&1)" || rc=$?
+printf -- '---\nname: demo-agent\n---\nReviews architecture decisions for reliability.\n' > "$CPO_COPY/plugins/soleur/agents/engineering/demo-agent.md"
 if [[ "$rc" -eq 1 ]] && grep -qF "CPO3-AGENT-HIT" <<<"$out"; then ok "CPO-3 mutation (c): PQC claim in agent summary is RED"; else bad "CPO-3 mutation (c) failed" "rc=$rc $out"; fi
 
-# --------------------------------------------------------------------------------------------------
-# 6. Ledger fail-closed mutations (malformed table, Part 1B no, unmeasured no, ISSUE-D-PER-ROW-BINDING-REQUIRED)
-# --------------------------------------------------------------------------------------------------
-LEDGER_DIR="$WORK/ledgers"
-assert_fixture_dir "$LEDGER_DIR"
-mkdir -p "$LEDGER_DIR"
-
-printf '# Broken\nNo Part 1A table here.\n' > "$LEDGER_DIR/malformed.md"
+# (d) PQC token in skill frontmatter name: + block scalar |2 -> RED
+printf -- '---\n"name": "post-quantum-audit"\n"description": |2\n  Clean helper.\n---\n# Body\n' > "$CPO_COPY/plugins/soleur/skills/other-skill/SKILL.md"
 CASES=$((CASES + 1))
 rc=0
-out="$(python3 "$GUARD_PY" "$REAL_ROOT" --root "$COPY" --mode full --skip-cpo3 --ledger-override "$LEDGER_DIR/malformed.md" 2>&1)" || rc=$?
-if [[ "$rc" -eq 1 ]] && grep -qF "LEDGER-MALFORMED" <<<"$out"; then ok "ledger mutation: malformed table fails closed"; else bad "malformed table must fail" "rc=$rc $out"; fi
+out="$(python3 "$GUARD_PY" "$REAL_ROOT" --root "$CPO_COPY" --mode cpo3 2>&1)" || rc=$?
+printf -- '---\nname: other-skill\ndescription: Clean helper skill for formatting.\n---\n# Body\n' > "$CPO_COPY/plugins/soleur/skills/other-skill/SKILL.md"
+if [[ "$rc" -eq 1 ]] && grep -qF "CPO3-SKILL-HIT" <<<"$out"; then ok "CPO-3 mutation (d): PQC token in quoted skill name: is RED"; else bad "CPO-3 mutation (d) failed" "rc=$rc $out"; fi
 
-cat > "$LEDGER_DIR/unmeasured-no.md" <<'EOF'
+# (e) PQC token in agent frontmatter name: -> RED
+printf -- '---\nname: ml-kem-reviewer\n---\nReviews architecture decisions.\n' > "$CPO_COPY/plugins/soleur/agents/engineering/demo-agent.md"
+CASES=$((CASES + 1))
+rc=0
+out="$(python3 "$GUARD_PY" "$REAL_ROOT" --root "$CPO_COPY" --mode cpo3 2>&1)" || rc=$?
+printf -- '---\nname: demo-agent\n---\nReviews architecture decisions for reliability.\n' > "$CPO_COPY/plugins/soleur/agents/engineering/demo-agent.md"
+if [[ "$rc" -eq 1 ]] && grep -qF "CPO3-AGENT-HIT" <<<"$out"; then ok "CPO-3 mutation (e): PQC token in agent frontmatter name: is RED"; else bad "CPO-3 mutation (e) failed" "rc=$rc $out"; fi
+
+# --------------------------------------------------------------------------------------------------
+# 6. Ledger fail-closed mutations via real commits in SYN_REPO (zero --ledger-override seam)
+# --------------------------------------------------------------------------------------------------
+run_ledger_branch_check() {
+  local br="$1" expected_tok="$2" label="$3"
+  CASES=$((CASES + 1))
+  rc=0
+  out="$(python3 "$GUARD_PY" "$REAL_ROOT" --root "$SYN_REPO" --mode full --skip-cpo3 --base "$BASE_SHA" --head HEAD 2>&1)" || rc=$?
+  if [[ "$rc" -eq 1 ]] && grep -qF "$expected_tok" <<<"$out"; then
+    ok "$label"
+  else
+    bad "$label" "rc=$rc $out"
+  fi
+}
+
+git -C "$SYN_REPO" checkout -q -B led-malformed "$BASE_SHA"
+printf '# Broken\nNo Part 1A table here.\n' > "$SYN_REPO/knowledge-base/legal/public-security-claim-ledger.md"
+git -C "$SYN_REPO" commit -q -am "malformed"
+run_ledger_branch_check led-malformed "LEDGER-MALFORMED" "ledger commit mutation: malformed table fails closed"
+
+git -C "$SYN_REPO" checkout -q -B led-unmeasured-no "$BASE_SHA"
+sed -i 's/| yes |/| no |/' "$SYN_REPO/knowledge-base/legal/public-security-claim-ledger.md"
+git -C "$SYN_REPO" commit -q -am "unmeasured-no"
+run_ledger_branch_check led-unmeasured-no "LEDGER-INVALID-CLAIMABLE-ROW" "ledger commit mutation: Part 1A [prod-unmeasured:] marked no fails closed"
+
+git -C "$SYN_REPO" checkout -q -B led-part1b-no "$BASE_SHA"
+sed -i 's/| unverified: held | yes |/| unverified: held | no |/' "$SYN_REPO/knowledge-base/legal/public-security-claim-ledger.md"
+git -C "$SYN_REPO" commit -q -am "part1b-no"
+run_ledger_branch_check led-part1b-no "LEDGER-PART1B-CLAIM-FORBIDDEN" "ledger commit mutation: Part 1B marked no fails closed"
+
+git -C "$SYN_REPO" checkout -q -B led-claimable "$BASE_SHA"
+cat > "$SYN_REPO/knowledge-base/legal/public-security-claim-ledger.md" <<'EOF'
 # Public security claim ledger
 
 ## Part 1A. Rows with a measured basis
 
 | ID | Topic | Control that would measure it | Status | Evidence | Do not claim |
 |---|---|---|---|---|---|
-| P1 | Example | Control | measured | owning ADR status: "accepted"; host class: production-image; [prod-unmeasured: x] | yes |
-| P2 | Example 2 | Control | measured | owning ADR status: "accepted"; host class: production-image; [prod-unmeasured: not run] | no |
-
-## Part 1B. Not yet claimable
-
-| ID | Topic | Control that would measure it | Status | Evidence | Do not claim |
-|---|---|---|---|---|---|
-| P5 | Future | Control | advisory | unverified: pending | yes |
-EOF
-CASES=$((CASES + 1))
-rc=0
-out="$(python3 "$GUARD_PY" "$REAL_ROOT" --root "$COPY" --mode full --skip-cpo3 --ledger-override "$LEDGER_DIR/unmeasured-no.md" 2>&1)" || rc=$?
-if [[ "$rc" -eq 1 ]] && grep -qF "LEDGER-INVALID-CLAIMABLE-ROW" <<<"$out"; then ok "ledger mutation: Part 1A [prod-unmeasured:] marked no fails closed"; else bad "unmeasured-no must fail" "rc=$rc $out"; fi
-
-cat > "$LEDGER_DIR/part1b-no.md" <<'EOF'
-# Public security claim ledger
-
-## Part 1A. Rows with a measured basis
-
-| ID | Topic | Control that would measure it | Status | Evidence | Do not claim |
-|---|---|---|---|---|---|
-| P1 | Example | Control | measured | owning ADR status: "accepted"; host class: production-image; [prod-unmeasured: x] | yes |
-
-## Part 1B. Not yet claimable
-
-| ID | Topic | Control that would measure it | Status | Evidence | Do not claim |
-|---|---|---|---|---|---|
-| P5 | Future | Control | advisory | unverified: pending | no |
-EOF
-CASES=$((CASES + 1))
-rc=0
-out="$(python3 "$GUARD_PY" "$REAL_ROOT" --root "$COPY" --mode full --skip-cpo3 --ledger-override "$LEDGER_DIR/part1b-no.md" 2>&1)" || rc=$?
-if [[ "$rc" -eq 1 ]] && grep -qF "LEDGER-PART1B-CLAIM-FORBIDDEN" <<<"$out"; then ok "ledger mutation: Part 1B marked no fails closed"; else bad "part1b-no must fail" "rc=$rc $out"; fi
-
-cat > "$LEDGER_DIR/claimable-p1.md" <<'EOF'
-# Public security claim ledger
-
-## Part 1A. Rows with a measured basis
-
-| ID | Topic | Control that would measure it | Status | Evidence | Do not claim |
-|---|---|---|---|---|---|
-| P1 | Example | Control | measured | owning ADR status: "accepted"; host class: production-image; measured-commit: abcdef1 | no |
-
-## Part 1B. Not yet claimable
-
-| ID | Topic | Control that would measure it | Status | Evidence | Do not claim |
-|---|---|---|---|---|---|
-| P5 | Future | Control | advisory | unverified: pending | yes |
-EOF
-CASES=$((CASES + 1))
-rc=0
-out="$(python3 "$GUARD_PY" "$REAL_ROOT" --root "$COPY" --mode full --skip-cpo3 --ledger-override "$LEDGER_DIR/claimable-p1.md" 2>&1)" || rc=$?
-if [[ "$rc" -eq 1 ]] && grep -qF "ISSUE-D-PER-ROW-BINDING-REQUIRED" <<<"$out"; then ok "ledger mutation: claimable_P_rows > 0 fails closed with ISSUE-D-PER-ROW-BINDING-REQUIRED"; else bad "claimable_P_rows > 0 must fail closed" "rc=$rc $out"; fi
-
-# --------------------------------------------------------------------------------------------------
-# 7. C1 anti-self-certification & CI topology tests in isolated temp git repo
-# --------------------------------------------------------------------------------------------------
-GIT_REPO="$WORK/c1-repo"
-assert_fixture_dir "$GIT_REPO"
-mkdir -p "$GIT_REPO"
-cp -a "$COPY/." "$GIT_REPO/"
-mkdir -p "$(dirname "$GIT_REPO/knowledge-base/legal/public-security-claim-ledger.md")" "$GIT_REPO/scripts"
-cat > "$GIT_REPO/knowledge-base/legal/public-security-claim-ledger.md" <<'EOF'
-# Public security claim ledger
-
-## Part 1A. Rows with a measured basis
-
-| ID | Topic | Control that would measure it | Status | Evidence | Do not claim |
-|---|---|---|---|---|---|
-| P2 | Edge TLS | Probe | measured | owning ADR status: "accepted"; host class: production-image; [prod-unmeasured: pending] | yes |
+| P2 | Edge TLS | Probe | measured | owning ADR status: "accepted"; host class: production-image; measured-commit: abcdef1 | no |
 
 ## Part 1B. Not yet claimable
 
@@ -1155,162 +1552,206 @@ cat > "$GIT_REPO/knowledge-base/legal/public-security-claim-ledger.md" <<'EOF'
 |---|---|---|---|---|---|
 | P5 | Private link | Probe | dark | unverified: held | yes |
 EOF
-cat > "$GIT_REPO/scripts/encryption-posture-ledger.json" <<'EOF'
-{
-  "connections": [
-    {
-      "id": "c1",
-      "in_transit": {
-        "pqc_kex": "classical-exception",
-        "disclosed_as": "not-publicly-claimed",
-        "tracking_issue": "#14964"
-      }
-    }
-  ],
-  "providers": [
-    {
-      "name": "Cloudflare",
-      "retrieved_on": "2026-12-09",
-      "notes": "initial"
-    }
-  ]
-}
-EOF
+git -C "$SYN_REPO" commit -q -am "claimable-p2"
+run_ledger_branch_check led-claimable "ISSUE-D-PER-ROW-BINDING-REQUIRED" "ledger commit mutation: claimable_P_rows > 0 fails closed with ISSUE-D-PER-ROW-BINDING-REQUIRED"
 
-git -C "$GIT_REPO" init -q -b main
-git -C "$GIT_REPO" config user.email "test@example.com"
-git -C "$GIT_REPO" config user.name "Test User"
-git -C "$GIT_REPO" add -A
-git -C "$GIT_REPO" commit -q -m "base"
-BASE_SHA="$(git -C "$GIT_REPO" rev-parse HEAD)"
-git -C "$GIT_REPO" update-ref refs/remotes/origin/main "$BASE_SHA"
+# Deleted ledger at HEAD must fail closed (LEDGER-HEAD-MISSING)
+git -C "$SYN_REPO" checkout -q -B led-deleted "$BASE_SHA"
+rm -f "$SYN_REPO/knowledge-base/legal/public-security-claim-ledger.md"
+git -C "$SYN_REPO" commit -q -am "deleted-ledger"
+run_ledger_branch_check led-deleted "LEDGER-HEAD-MISSING" "ledger commit mutation: deleted ledger at HEAD fails closed"
 
+# --------------------------------------------------------------------------------------------------
+# 7. C1 anti-self-certification & CI topology tests in SYN_REPO
+# --------------------------------------------------------------------------------------------------
 # (7a) Same-PR ledger P2 yes->no + wrapped PQC claim in README.md -> C1-SELF-CERT
-git -C "$GIT_REPO" checkout -q -b pr-self-cert
-sed -i 's/| yes |/| no |/' "$GIT_REPO/knowledge-base/legal/public-security-claim-ledger.md"
-printf '\nWe use post-\nquantum TLS.\n' >> "$GIT_REPO/README.md"
-git -C "$GIT_REPO" commit -q -am "self-cert"
+git -C "$SYN_REPO" checkout -q -B pr-self-cert "$BASE_SHA"
+sed -i 's/| yes |/| no |/' "$SYN_REPO/knowledge-base/legal/public-security-claim-ledger.md"
+printf '\nWe use post-\nquantum TLS.\n' >> "$SYN_REPO/README.md"
+git -C "$SYN_REPO" commit -q -am "self-cert"
 CASES=$((CASES + 1))
 rc=0
-out="$(python3 "$GUARD_PY" "$REAL_ROOT" --root "$GIT_REPO" --mode c1 --base "$BASE_SHA" --head HEAD 2>&1)" || rc=$?
+out="$(python3 "$GUARD_PY" "$REAL_ROOT" --root "$SYN_REPO" --mode c1 --base "$BASE_SHA" --head HEAD 2>&1)" || rc=$?
 if [[ "$rc" -eq 1 ]] && grep -qF "C1-SELF-CERT" <<<"$out"; then
-  ok "C1 temp-repo (7a): same-PR P* upgrade + wrapped README PQC claim emits C1-SELF-CERT"
+  ok "C1 (7a): same-PR P* upgrade + wrapped README PQC claim emits C1-SELF-CERT"
 else
   bad "C1 (7a) must emit C1-SELF-CERT" "rc=$rc $out"
 fi
 
-# (7b) Same-PR encryption-posture-ledger.json pqc_kex upgrade + README PQC claim -> C1-SELF-CERT
-git -C "$GIT_REPO" checkout -q -B pr-posture-cert "$BASE_SHA"
-sed -i 's/"classical-exception"/"hybrid-mlkem"/' "$GIT_REPO/scripts/encryption-posture-ledger.json"
-printf '\nX25519MLKEM768 enabled.\n' >> "$GIT_REPO/README.md"
-git -C "$GIT_REPO" commit -q -am "posture-self-cert"
+# (7a2) Same-PR ledger evidence edit + CPO-3 skill description PQC claim -> C1-SELF-CERT
+git -C "$SYN_REPO" checkout -q -B pr-cpo3-cert "$BASE_SHA"
+sed -i 's/\[prod-unmeasured: pending\]/[prod-unmeasured: updated]/' "$SYN_REPO/knowledge-base/legal/public-security-claim-ledger.md"
+sed -i 's/Clean helper skill/Post-quantum ML-KEM helper skill/' "$SYN_REPO/plugins/soleur/skills/other-skill/SKILL.md"
+git -C "$SYN_REPO" commit -q -am "cpo3-self-cert"
 CASES=$((CASES + 1))
 rc=0
-out="$(python3 "$GUARD_PY" "$REAL_ROOT" --root "$GIT_REPO" --mode c1 --base "$BASE_SHA" --head HEAD 2>&1)" || rc=$?
+out="$(python3 "$GUARD_PY" "$REAL_ROOT" --root "$SYN_REPO" --mode c1 --base "$BASE_SHA" --head HEAD 2>&1)" || rc=$?
+if [[ "$rc" -eq 1 ]] && grep -qF "C1-SELF-CERT" <<<"$out" && grep -qF "other-skill/SKILL.md" <<<"$out"; then
+  ok "C1 (7a2): same-PR ledger evidence edit + CPO-3 skill PQC claim emits C1-SELF-CERT"
+else
+  bad "C1 (7a2) must emit C1-SELF-CERT for CPO-3 skill" "rc=$rc $out"
+fi
+
+# (7b) Same-PR encryption-posture-ledger.json pqc_kex upgrade + README PQC claim -> C1-SELF-CERT
+git -C "$SYN_REPO" checkout -q -B pr-posture-cert "$BASE_SHA"
+sed -i 's/"classical-exception"/"hybrid-mlkem"/' "$SYN_REPO/scripts/encryption-posture-ledger.json"
+printf '\nX25519MLKEM768 enabled.\n' >> "$SYN_REPO/README.md"
+git -C "$SYN_REPO" commit -q -am "posture-self-cert"
+CASES=$((CASES + 1))
+rc=0
+out="$(python3 "$GUARD_PY" "$REAL_ROOT" --root "$SYN_REPO" --mode c1 --base "$BASE_SHA" --head HEAD 2>&1)" || rc=$?
 if [[ "$rc" -eq 1 ]] && grep -qF "C1-SELF-CERT" <<<"$out"; then
-  ok "C1 temp-repo (7b): same-PR encryption-posture pqc_kex upgrade + README PQC claim emits C1-SELF-CERT"
+  ok "C1 (7b): same-PR encryption-posture pqc_kex upgrade + README PQC claim emits C1-SELF-CERT"
 else
   bad "C1 (7b) must emit C1-SELF-CERT" "rc=$rc $out"
 fi
 
-# (7c) Benign metadata-only edit in encryption-posture-ledger.json (disclosed_as/retrieved_on/tracking_issue/notes) -> PASS
-git -C "$GIT_REPO" checkout -q -B pr-benign "$BASE_SHA"
-sed -i 's/"2026-12-09"/"2026-12-29"/; s/"initial"/"updated"/; s/"#14964"/"#14965"/' "$GIT_REPO/scripts/encryption-posture-ledger.json"
-git -C "$GIT_REPO" commit -q -am "benign-metadata"
+# (7b2) Same-PR encryption-posture-ledger.json disclosed_as upgrade + README PQC claim -> C1-SELF-CERT
+git -C "$SYN_REPO" checkout -q -B pr-disclosed-as "$BASE_SHA"
+sed -i 's/"not-publicly-claimed"/"docs\/legal\/privacy-policy.md"/' "$SYN_REPO/scripts/encryption-posture-ledger.json"
+printf '\nX25519MLKEM768 enabled.\n' >> "$SYN_REPO/README.md"
+git -C "$SYN_REPO" commit -q -am "disclosed-as-self-cert"
 CASES=$((CASES + 1))
 rc=0
-out="$(python3 "$GUARD_PY" "$REAL_ROOT" --root "$GIT_REPO" --mode c1 --base "$BASE_SHA" --head HEAD 2>&1)" || rc=$?
-if [[ "$rc" -eq 0 ]]; then
-  ok "C1 temp-repo (7c): benign metadata edit (retrieved_on/notes/tracking_issue) passes"
+out="$(python3 "$GUARD_PY" "$REAL_ROOT" --root "$SYN_REPO" --mode c1 --base "$BASE_SHA" --head HEAD 2>&1)" || rc=$?
+if [[ "$rc" -eq 1 ]] && grep -qF "C1-SELF-CERT" <<<"$out"; then
+  ok "C1 (7b2): same-PR disclosed_as upgrade + README PQC claim emits C1-SELF-CERT"
 else
-  bad "C1 (7c) benign edit must pass" "rc=$rc $out"
+  bad "C1 (7b2) must emit C1-SELF-CERT" "rc=$rc $out"
 fi
 
-# (7d) CI topologies: non-merge pull_request, MERGE_GROUP_BASE_SHA, 2-parent merge commit HEAD^2, push-to-main
+# (7c) Non-vacuous benign metadata-only edit (retrieved_on/notes/tracking_issue) paired WITH
+# a README PQC claim under --mode c1 must NOT emit C1-SELF-CERT (contrasted with 7b/7b2)
+git -C "$SYN_REPO" checkout -q -B pr-benign "$BASE_SHA"
+sed -i 's/"2026-12-09"/"2026-12-29"/; s/"initial"/"updated"/; s/"#14964"/"#14965"/' "$SYN_REPO/scripts/encryption-posture-ledger.json"
+printf '\nX25519MLKEM768 note.\n' >> "$SYN_REPO/README.md"
+git -C "$SYN_REPO" commit -q -am "benign-metadata-with-readme"
+CASES=$((CASES + 1))
+rc=0
+out="$(python3 "$GUARD_PY" "$REAL_ROOT" --root "$SYN_REPO" --mode c1 --base "$BASE_SHA" --head HEAD 2>&1)" || rc=$?
+if [[ "$rc" -eq 0 ]]; then
+  ok "C1 (7c): benign metadata edit (retrieved_on/notes/tracking_issue) does NOT trigger C1-SELF-CERT"
+else
+  bad "C1 (7c) benign metadata edit must not trigger C1-SELF-CERT" "rc=$rc $out"
+fi
+
+# (7d) RED + GREEN CI topologies: non-merge pull_request, MERGE_GROUP_BASE_SHA, 2-parent merge commit, push-to-main
+git -C "$SYN_REPO" checkout -q pr-self-cert
 CASES=$((CASES + 1))
 rc=0
 out="$(env CI=true GITHUB_EVENT_NAME=pull_request GITHUB_BASE_REF=main MERGE_GROUP_BASE_SHA="" \
-  python3 "$GUARD_PY" "$REAL_ROOT" --root "$GIT_REPO" --mode c1 2>&1)" || rc=$?
-if [[ "$rc" -eq 0 ]]; then ok "C1 topology: non-merge pull_request passes on clean PR"; else bad "non-merge pull_request failed" "rc=$rc $out"; fi
+  python3 "$GUARD_PY" "$REAL_ROOT" --root "$SYN_REPO" --mode c1 2>&1)" || rc=$?
+if [[ "$rc" -eq 1 ]] && grep -qF "C1-SELF-CERT" <<<"$out"; then ok "C1 topology (RED): non-merge pull_request catches C1-SELF-CERT"; else bad "non-merge pull_request must catch C1-SELF-CERT" "rc=$rc $out"; fi
 
 CASES=$((CASES + 1))
 rc=0
 out="$(env CI=true GITHUB_EVENT_NAME=merge_group MERGE_GROUP_BASE_SHA="$BASE_SHA" \
-  python3 "$GUARD_PY" "$REAL_ROOT" --root "$GIT_REPO" --mode c1 2>&1)" || rc=$?
-if [[ "$rc" -eq 0 ]]; then ok "C1 topology: MERGE_GROUP_BASE_SHA passes on clean PR"; else bad "MERGE_GROUP_BASE_SHA failed" "rc=$rc $out"; fi
+  python3 "$GUARD_PY" "$REAL_ROOT" --root "$SYN_REPO" --mode c1 2>&1)" || rc=$?
+if [[ "$rc" -eq 1 ]] && grep -qF "C1-SELF-CERT" <<<"$out"; then ok "C1 topology (RED): MERGE_GROUP_BASE_SHA catches C1-SELF-CERT"; else bad "MERGE_GROUP_BASE_SHA must catch C1-SELF-CERT" "rc=$rc $out"; fi
 
-# 2-parent merge commit (HEAD^1=main, HEAD^2=pr-self-cert) must catch C1-SELF-CERT
-git -C "$GIT_REPO" checkout -q main
-printf '\nNeutral main line.\n' >> "$GIT_REPO/README.md"
-git -C "$GIT_REPO" commit -q -am "main-advance"
-git -C "$GIT_REPO" merge -q --no-ff -X theirs pr-self-cert -m "merge pr-self-cert"
+CASES=$((CASES + 1))
+rc=0
+out="$(env CI=true GITHUB_EVENT_NAME=push MERGE_GROUP_BASE_SHA="" GITHUB_BASE_REF="" \
+  python3 "$GUARD_PY" "$REAL_ROOT" --root "$SYN_REPO" --mode c1 2>&1)" || rc=$?
+if [[ "$rc" -eq 1 ]] && grep -qF "C1-SELF-CERT" <<<"$out"; then ok "C1 topology (RED): push-to-main catches C1-SELF-CERT"; else bad "push-to-main must catch C1-SELF-CERT" "rc=$rc $out"; fi
+
+# 2-parent merge commit (HEAD^1=main, HEAD^2=pr-self-cert) must catch C1-SELF-CERT via merge-base(origin/main, HEAD)
+git -C "$SYN_REPO" checkout -q main
+printf '\nNeutral main line.\n' >> "$SYN_REPO/README.md"
+git -C "$SYN_REPO" commit -q -am "main-advance"
+git -C "$SYN_REPO" update-ref refs/remotes/origin/main "$(git -C "$SYN_REPO" rev-parse HEAD)"
+git -C "$SYN_REPO" merge -q --no-ff -X theirs pr-self-cert -m "merge pr-self-cert"
 CASES=$((CASES + 1))
 rc=0
 out="$(env CI=true GITHUB_EVENT_NAME=pull_request GITHUB_BASE_REF=main MERGE_GROUP_BASE_SHA="" \
-  python3 "$GUARD_PY" "$REAL_ROOT" --root "$GIT_REPO" --mode c1 2>&1)" || rc=$?
+  python3 "$GUARD_PY" "$REAL_ROOT" --root "$SYN_REPO" --mode c1 2>&1)" || rc=$?
 if [[ "$rc" -eq 1 ]] && grep -qF "C1-SELF-CERT" <<<"$out"; then
-  ok "C1 topology: 2-parent merge commit (HEAD^2) catches C1-SELF-CERT"
+  ok "C1 topology (RED): 2-parent merge commit catches C1-SELF-CERT"
 else
   bad "2-parent merge commit must catch C1-SELF-CERT" "rc=$rc $out"
 fi
 
-# push-to-main topology on clean commit
-git -C "$GIT_REPO" checkout -q -B main-clean "$BASE_SHA"
-printf '\nNeutral push line.\n' >> "$GIT_REPO/README.md"
-git -C "$GIT_REPO" commit -q -am "clean-push"
+# Clean push-to-main topology passes
+git -C "$SYN_REPO" checkout -q -B main-clean "$BASE_SHA"
+printf '\nNeutral push line.\n' >> "$SYN_REPO/README.md"
+git -C "$SYN_REPO" commit -q -am "clean-push"
 CASES=$((CASES + 1))
 rc=0
-out="$(env CI=true GITHUB_EVENT_NAME=push MERGE_GROUP_BASE_SHA="" \
-  python3 "$GUARD_PY" "$REAL_ROOT" --root "$GIT_REPO" --mode c1 2>&1)" || rc=$?
-if [[ "$rc" -eq 0 ]]; then ok "C1 topology: push-to-main passes on clean commit"; else bad "push-to-main failed" "rc=$rc $out"; fi
+out="$(env CI=true GITHUB_EVENT_NAME=push MERGE_GROUP_BASE_SHA="" GITHUB_BASE_REF="" \
+  python3 "$GUARD_PY" "$REAL_ROOT" --root "$SYN_REPO" --mode c1 2>&1)" || rc=$?
+if [[ "$rc" -eq 0 ]]; then ok "C1 topology (GREEN): push-to-main passes on clean commit"; else bad "push-to-main clean commit failed" "rc=$rc $out"; fi
 
-# Fail-closed under CI=true when base is unresolvable
+# Fail-closed under CI=true when merge_group has empty or unresolvable MERGE_GROUP_BASE_SHA
+CASES=$((CASES + 1))
+rc=0
+out="$(env CI=true GITHUB_EVENT_NAME=merge_group MERGE_GROUP_BASE_SHA="" \
+  python3 "$GUARD_PY" "$REAL_ROOT" --root "$SYN_REPO" --mode c1 2>&1)" || rc=$?
+if [[ "$rc" -eq 1 ]] && grep -qF "C1-BASE-ERROR" <<<"$out"; then
+  ok "C1 fail-closed: empty MERGE_GROUP_BASE_SHA on merge_group exits 1"
+else
+  bad "empty MERGE_GROUP_BASE_SHA on merge_group must exit 1" "rc=$rc $out"
+fi
+
 CASES=$((CASES + 1))
 rc=0
 out="$(env CI=true GITHUB_EVENT_NAME=merge_group MERGE_GROUP_BASE_SHA="0000000000000000000000000000000000000000" \
-  python3 "$GUARD_PY" "$REAL_ROOT" --root "$GIT_REPO" --mode c1 2>&1)" || rc=$?
+  python3 "$GUARD_PY" "$REAL_ROOT" --root "$SYN_REPO" --mode c1 2>&1)" || rc=$?
 if [[ "$rc" -eq 1 ]] && grep -qF "C1-BASE-ERROR" <<<"$out"; then
   ok "C1 fail-closed: unresolvable MERGE_GROUP_BASE_SHA under CI=true exits 1"
 else
   bad "unresolvable base under CI=true must exit 1" "rc=$rc $out"
 fi
 
-# Ambient PQC_GUARD_BASE_REF ignored on real-tree CI=true
+# Explicit --base override refused on --real-tree under CI=true
 CASES=$((CASES + 1))
 rc=0
-out="$(env CI=true PQC_GUARD_BASE_REF="0000000000000000000000000000000000000000" GITHUB_EVENT_NAME="" MERGE_GROUP_BASE_SHA="" \
-  python3 "$GUARD_PY" "$REAL_ROOT" --root "$REAL_ROOT" --mode c1 --real-tree 2>&1)" || rc=$?
-if [[ "$rc" -eq 0 ]]; then
-  ok "C1 hardening: ambient PQC_GUARD_BASE_REF is ignored on real-tree CI=true"
+out="$(env CI=true GITHUB_EVENT_NAME="" MERGE_GROUP_BASE_SHA="" \
+  python3 "$GUARD_PY" "$REAL_ROOT" --root "$SYN_REPO" --mode c1 --real-tree --base "$BASE_SHA" 2>&1)" || rc=$?
+if [[ "$rc" -eq 1 ]] && grep -qF "explicit base override forbidden" <<<"$out"; then
+  ok "C1 hardening: --real-tree --base is refused under CI=true"
 else
-  bad "ambient PQC_GUARD_BASE_REF should be ignored on real-tree CI=true" "rc=$rc $out"
+  bad "--real-tree --base must be refused under CI=true" "rc=$rc $out"
 fi
 
 # --------------------------------------------------------------------------------------------------
-# 8. Compact 5-line stub checks (exit 0, exit 1, diff-canonical stubs all fail harness expectations)
+# 8. Harness discrimination: real guard passes; always-0, always-1, and diff-canonical stubs all fail
 # --------------------------------------------------------------------------------------------------
 STUB_DIR="$WORK/stubs"
 assert_fixture_dir "$STUB_DIR"
 mkdir -p "$STUB_DIR"
+printf 'We are post-quantum protected.\n' > "$STUB_DIR/bad.md"
+printf 'All traffic uses TLS 1.3.\n' > "$STUB_DIR/clean-a.md"
+printf 'Automated engineering workflows with AES-256-GCM.\n' > "$STUB_DIR/clean-b.md"
+
+cat > "$STUB_DIR/real-guard.sh" <<EOF
+#!/usr/bin/env bash
+python3 "$GUARD_PY" "$REAL_ROOT" --root "$STUB_DIR" --mode file --file "\$(basename "\$1")" >/dev/null 2>&1
+EOF
 printf '#!/usr/bin/env bash\nexit 0\n' > "$STUB_DIR/always0.sh"
 printf '#!/usr/bin/env bash\nexit 1\n' > "$STUB_DIR/always1.sh"
-printf '#!/usr/bin/env bash\ndiff -q "$1" "$2" >/dev/null\n' > "$STUB_DIR/diffonly.sh"
+printf '#!/usr/bin/env bash\ndiff -q "%s/clean-a.md" "\$1" >/dev/null 2>&1\n' "$STUB_DIR" > "$STUB_DIR/diffonly.sh"
 chmod 755 "$STUB_DIR"/*.sh
 
-CASES=$((CASES + 1))
-if bash "$STUB_DIR/always0.sh" "$SINGLE/sample.md" && ! bash "$STUB_DIR/always1.sh" "$SINGLE/clean.md"; then
-  ok "stub discrimination: always-0 fails red-case and always-1 fails clean-case"
-else
-  bad "stub discrimination failed"
-fi
+harness_eval() {
+  local cmd="$1"
+  ! bash "$cmd" "$STUB_DIR/bad.md" && bash "$cmd" "$STUB_DIR/clean-a.md" && bash "$cmd" "$STUB_DIR/clean-b.md"
+}
 
 CASES=$((CASES + 1))
-printf 'Neutral TLS 1.3 variant.\n' > "$SINGLE/alt-clean.md"
-if ! bash "$STUB_DIR/diffonly.sh" "$SINGLE/clean.md" "$SINGLE/alt-clean.md"; then
-  ok "stub discrimination: diff-canonical stub falsely rejects non-canonical must-PASS variant"
+if harness_eval "$STUB_DIR/real-guard.sh"; then
+  ok "harness discrimination: real guard passes must-trip + both non-canonical must-pass cases"
 else
-  bad "diff-canonical stub check failed"
+  bad "harness discrimination: real guard failed evaluation"
 fi
+
+for stub in always0.sh always1.sh diffonly.sh; do
+  CASES=$((CASES + 1))
+  if ! harness_eval "$STUB_DIR/$stub"; then
+    ok "harness discrimination: $stub fails harness evaluation"
+  else
+    bad "harness discrimination: $stub unexpectedly passed harness"
+  fi
+done
 
 # --- Summary & anti-vacuity floor -----------------------------------------------------------------
 printf '\npqc-public-claim-guard.test.sh: pass=%d fail=%d cases=%d\n' "$PASS" "$FAIL" "$CASES"
@@ -1318,7 +1759,7 @@ if [[ $((PASS + FAIL)) -ne "$CASES" ]]; then
   printf 'CONSERVATION MISMATCH: pass(%d) + fail(%d) != cases(%d)\n' "$PASS" "$FAIL" "$CASES" >&2
   exit 1
 fi
-MIN_CASES=51
+MIN_CASES=65
 if [[ "$CASES" -lt "$MIN_CASES" ]]; then
   printf 'FLOOR TRIPPED: only %d cases ran, expected at least %d\n' "$CASES" "$MIN_CASES" >&2
   exit 1

@@ -6595,11 +6595,11 @@ if want_scripts; then
   # REQUIRED_RUNNERS.
   #
   # check-tc-document-sha.sh is deliberately NOT registered here, and an earlier revision of
-  # this block that did register it was wrong twice over. (a) It reintroduces #5780: that
-  # script's TC_VERSION-bump bypass needs the step-scoped GITHUB_BASE_REF /
-  # MERGE_GROUP_BASE_SHA that ci.yml gives the `tc-document-sha-guard` member step of `guards-ruleset` and NOT this one
-  # (`test-scripts` passes only GITHUB_TOKEN), so on the merge queue a legitimate stale-SHA +
-  # TC_VERSION-bump PR would go green on its own required context and red here. (b) Its stated
+  # this block that did register it was wrong twice over. (a) It risks reintroducing #5780 if
+  # a runner omits the step-scoped GITHUB_BASE_REF / MERGE_GROUP_BASE_SHA env (as `test-scripts`
+  # historically did before #13779 wired `MERGE_GROUP_BASE_SHA` into `test-scripts` for
+  # `scripts/pqc-public-claim-guard`), while `tc-document-sha-guard` already runs unconditionally
+  # inside `guards-ruleset`. (b) Its stated
   # rationale -- catching a normaliser weakening that "silently re-bases every drift
   # measurement" -- was measured false: weakening collapse() leaves that script green, because
   # it only detects ASYMMETRIC damage between the two normalisers. The engine pin in
