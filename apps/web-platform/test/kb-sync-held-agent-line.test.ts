@@ -20,6 +20,7 @@ vi.mock("@/server/observability", async (importOriginal) => ({
 import {
   buildKbSyncHeldAgentLine,
   buildKbSyncMergeBlockedAgentLine,
+  buildPushToolMissingAgentLine,
   heldAgentLineLogFields,
   heldLineRouteFromRegistration,
   KB_SYNC_HELD_READ_TIMEOUT_MS,
@@ -40,6 +41,15 @@ function line(over: Partial<KbSyncHeldLineInput> = {}): string {
   if (out === null) throw new Error("expected a line");
   return out;
 }
+/** Every route a session without the push tool can have. */
+const UNREGISTERED = ["not-registered", "web-access-off", "transient", "reconnect"] as const;
+const missing = (route: HeldLineRoute): string => buildPushToolMissingAgentLine(route) ?? "";
+/** The way out of a missing-tool line, from "the workspace Owner" to its end: the held line must say the same. */
+const remedyOf = (route: HeldLineRoute): string => {
+  const [text] = /the workspace Owner .*$/.exec(missing(route)) ?? [];
+  if (text === undefined) throw new Error("expected a remedy");
+  return text;
+};
 const merge = (r: unknown, defaultBranch?: string | null) =>
   buildKbSyncMergeBlockedAgentLine(r as KbPullHeldReason | null, defaultBranch);
 
@@ -88,7 +98,7 @@ describe("buildKbSyncHeldAgentLine: the D29(6) content contract", () => {
   });
 
   it("V7: never 'Nothing is lost' (false once Disconnect deletes the workspace)", () => {
-    for (const route of ["registered", "not-registered", "transient", "reconnect"] as const) {
+    for (const route of ["registered", ...UNREGISTERED] as const) {
       for (const n of [1, 2]) expect(line({ route, heldFiles: n })).not.toMatch(/Nothing is lost/i);
     }
   });
@@ -132,8 +142,8 @@ describe("buildKbSyncHeldAgentLine: the D29(6) content contract", () => {
 });
 
 describe("buildKbSyncHeldAgentLine: the route variants (W3, D29(5), V6(3), D40(3), D41(g))", () => {
-  it("registered: publish through github_push_branch to a new feature branch, the Owner approves, then a merge on GitHub", () => {
-    expect(line()).toMatch(/To publish them, commit them and push them to a new feature branch with `github_push_branch` \(the workspace Owner approves the push\); they stop being counted only once a pull request for that branch is merged into the main branch on GitHub\./);
+  it("registered: commit, create the LOCAL branch at that commit, push it with github_push_branch, the Owner approves, then a merge on GitHub", () => {
+    expect(line()).toMatch(/To publish them, commit them, create a new feature branch at that commit with `git branch <name> <commit>`, then push that branch with `github_push_branch` \(the workspace Owner approves the push\); they stop being counted only once a pull request for that branch is merged into the main branch on GitHub\./);
   });
   it("D41(g) cc: the user opens the pull request on GitHub (cc has no PR tool)", () => {
     const t = line({ runner: "cc" });
@@ -145,7 +155,7 @@ describe("buildKbSyncHeldAgentLine: the route variants (W3, D29(5), V6(3), D40(3
     expect(t).toMatch(/After the push, you can open the pull request with `create_pull_request`, which the workspace Owner approves\./);
   });
   it("the PR-opener sentence is part of the registered variant only", () => {
-    for (const route of ["not-registered", "transient", "reconnect"] as const) {
+    for (const route of UNREGISTERED) {
       for (const runner of ["cc", "legacy"] as const) {
         const t = line({ route, runner });
         expect(t).not.toMatch(/After the push/);
@@ -164,12 +174,19 @@ describe("buildKbSyncHeldAgentLine: the route variants (W3, D29(5), V6(3), D40(3
     expect(t).not.toContain("not available for this workspace");
     expect(t).not.toContain("github_push_branch");
   });
-  it("D40(3) reconnect: the GitHub connection must be renewed by the Owner in Settings; never 'not available for this workspace', never 'a new session'", () => {
+  it("D40(3) reconnect: the repository's name and the app's access are for the Owner to check; never 'not available for this workspace', never 'a new session'", () => {
     const t = line({ route: "reconnect" });
-    expect(t).toMatch(/Publishing them needs the GitHub connection to be renewed, so this session cannot push a branch: do not run `git push`\. If the user asks, tell them to ask the workspace Owner to reconnect GitHub in Settings\./);
+    expect(t).toMatch(/GitHub did not accept the Soleur app's access to the repository, so this session cannot push a branch and you cannot publish them: do not run `git push`\./);
+    expect(t).toContain(remedyOf("reconnect"));
     expect(t).not.toContain("not available for this workspace");
-    expect(t).not.toContain("new session");
+    expect(t).not.toMatch(/new (session|conversation)/);
     expect(t).not.toContain("github_push_branch");
+  });
+  it("web access off (#12668): the reason, and the same way out as the missing-tool line", () => {
+    const t = line({ route: "web-access-off" });
+    expect(t).toMatch(/This session has no tool to push a branch, because Agent web access is off for this workspace, so you cannot publish them: do not run `git push`\./);
+    expect(t).toContain(remedyOf("web-access-off"));
+    expect(t).not.toContain("not available for this workspace");
   });
 
   it("full text, registered, cc (recovered unknown, default branch known)", () => {
@@ -179,7 +196,7 @@ describe("buildKbSyncHeldAgentLine: the route variants (W3, D29(5), V6(3), D40(3
       To list them, run \`git diff --name-only origin/trunk...HEAD -- . ':(exclude)knowledge-base/'\` (\`origin/trunk\` is as of the last update from GitHub, so the list can differ slightly from the count).
       Some of these changes may be only on a local branch named \`soleur/recovered-kb-sync-<time>\` or \`soleur-store-tip-<id>\`, where an earlier sync or a workspace move set them aside; list those branches with \`git branch --list 'soleur/recovered-kb-sync-*' 'soleur-store-tip-*'\`. To publish work from such a branch, check that branch out first (never while a push approval is pending).
       Before you push them again, check with \`github_list_pull_requests\` (when it is in your tool list) whether a pull request for them is already open, so the same work is not pushed twice.
-      To publish them, commit them and push them to a new feature branch with \`github_push_branch\` (the workspace Owner approves the push); they stop being counted only once a pull request for that branch is merged into the main branch on GitHub. After the push, the user opens the pull request for that branch on GitHub.
+      To publish them, commit them, create a new feature branch at that commit with \`git branch <name> <commit>\`, then push that branch with \`github_push_branch\` (the workspace Owner approves the push); they stop being counted only once a pull request for that branch is merged into the main branch on GitHub. After the push, the user opens the pull request for that branch on GitHub.
       Bring this up when it matters to what the user asks, in plain words."
     `);
   });
@@ -204,7 +221,7 @@ describe("heldLineRouteFromRegistration (the variant comes from the SAME registr
     registered: "registered",
     "support-persona": "not-registered",
     "no-repo-or-installation": "not-registered",
-    "not-entitled": "not-registered",
+    "not-entitled": "web-access-off",
     "flag-off": "not-registered",
     "flag-error": "transient",
     "precondition-error": "transient",
@@ -231,6 +248,45 @@ describe("heldLineRouteFromRegistration (the variant comes from the SAME registr
     const src = readFileSync(join(__dirname, "..", "server", "kb-sync-held-agent-line.ts"), "utf8");
     expect(src).toMatch(/Record<CcPushRegistrationReason, HeldLineRoute>/);
     expect(src).not.toMatch(/TRANSIENT_REGISTRATION_REASONS/);
+  });
+});
+
+describe("buildPushToolMissingAgentLine (#12668): one line per reason when github_push_branch is not in the session", () => {
+  it("null when the tool is registered", () => {
+    expect(buildPushToolMissingAgentLine("registered")).toBeNull();
+  });
+  it.each(UNREGISTERED)("%s: own heading, no `git push`, said before work that needs a push, and no tool name the session cannot call", (route) => {
+    const t = missing(route);
+    expect(t).toMatch(/^## This session cannot push a branch\n/);
+    expect(t).toMatch(/Do not run `git push`: it cannot push from this workspace\. Tell the user so before you start work that needs a push\./);
+    expect(t).not.toContain("github_push_branch");
+  });
+  it("the four texts, in full", () => {
+    expect(UNREGISTERED.map((r) => missing(r).split("\n").slice(1).join(" "))).toMatchInlineSnapshot(`
+      [
+        "Do not run \`git push\`: it cannot push from this workspace. Tell the user so before you start work that needs a push. Pushing a branch is not available for this workspace. Tell the user that a new conversation will not change that.",
+        "Do not run \`git push\`: it cannot push from this workspace. Tell the user so before you start work that needs a push. Agent web access is off for this workspace, and pushing a branch needs it. Tell the user that the workspace Owner can turn on Agent web access in Settings and approve the push from a new conversation. With it on, \`gh\` in the shell stops working and private repositories cannot be read.",
+        "Do not run \`git push\`: it cannot push from this workspace. Tell the user so before you start work that needs a push. Whether this session may push a branch could not be checked right now. Tell the user that a push may work in a new conversation.",
+        "Do not run \`git push\`: it cannot push from this workspace. Tell the user so before you start work that needs a push. GitHub did not accept the Soleur app's access to the connected repository. Tell the user that the workspace Owner should check the repository's name, and the Soleur app's access to it, on GitHub. Offer the work as a patch first. Do not suggest to disconnect and reconnect GitHub in Settings without saying that disconnecting deletes this workspace, including unpushed branches and uncommitted files.",
+      ]
+    `);
+  });
+  it("AC7: Disconnect is never suggested without the loss it causes, and a patch is offered first", () => {
+    for (const route of UNREGISTERED) {
+      for (const t of [missing(route), line({ route })]) {
+        for (const p of t.split("\n").filter((l) => /disconnect/i.test(l))) expect(p, route).toMatch(/deletes (this|the) workspace, including/);
+      }
+    }
+    const t = missing("reconnect");
+    expect(t).toMatch(/deletes this workspace, including unpushed branches and uncommitted files/);
+    expect(t.indexOf("as a patch")).toBeGreaterThan(-1);
+    expect(t.indexOf("as a patch")).toBeLessThan(t.indexOf("disconnect"));
+  });
+  it("only a transient or a web-access reason points to a new conversation; a lasting one says that it will not help", () => {
+    expect(missing("transient")).toMatch(/may work in a new conversation/);
+    expect(missing("web-access-off")).toMatch(/from a new conversation/);
+    expect(missing("not-registered")).toMatch(/a new conversation will not change that/);
+    expect(missing("reconnect")).not.toMatch(/new conversation/);
   });
 });
 
@@ -402,24 +458,25 @@ describe("grep row: the held line, ccPushPromptAddendum, the push tool descripti
   };
   const toolDescription = descOf("github_push_branch");
   const prDescription = descOf("create_pull_request");
-  const variants = (["registered", "not-registered", "transient", "reconnect"] as const).flatMap((route) =>
+  const variants = (["registered", ...UNREGISTERED] as const).flatMap((route) =>
     (["cc", "legacy"] as const).flatMap((runner) => [
       line({ route, runner }),
       line({ route, runner, heldFiles: 1, onRecovered: 0 }),
       line({ route, runner, onRecovered: 3, defaultBranch: "trunk" }),
     ]),
   );
+  const missingLines = UNREGISTERED.map(missing);
   const merges = (["merge_conflict", "unresolved_merge", "autostash_conflict", "untracked_collision", "merge_conflict_precheck"] as const).map(
     (r) => merge(r, "trunk") as string,
   );
 
   it("the push tool and create_pull_request descriptions were found (the grep row is not vacuous)", () => {
-    expect(toolDescription).toMatch(/^Push the current workspace HEAD to a feature branch on the remote\./);
+    expect(toolDescription).toMatch(/^Push the commit of the local branch you name to a feature branch on the remote\./);
     expect(prDescription).toMatch(/^Create a pull request on the user's connected GitHub repository\./);
   });
 
   it("no agent string says 'not on GitHub' (V6, D23) or 'Nothing is lost' (V7)", () => {
-    for (const t of [...variants, ...merges, addendum, ccGithubReadPromptAddendum("off"), toolDescription, GH_AUTH_STATUS_GUIDANCE_DIRECTIVE, src("server/kb-sync-held-agent-line.ts")]) {
+    for (const t of [...variants, ...missingLines, ...merges, addendum, ccGithubReadPromptAddendum("off"), toolDescription, GH_AUTH_STATUS_GUIDANCE_DIRECTIVE, src("server/kb-sync-held-agent-line.ts")]) {
       expect(t).not.toMatch(/not on GitHub/i);
       expect(t).not.toMatch(/Nothing is lost/i);
     }
@@ -438,6 +495,11 @@ describe("grep row: the held line, ccPushPromptAddendum, the push tool descripti
     expect(reg).not.toMatch(/push (them|it) to (the )?main/i);
   });
 
+  it("#12668: the tool description says to create the local branch first and what is pushed without an approval queue", () => {
+    expect(toolDescription).toMatch(/Create that local branch first, at the commit you want pushed \(git branch <name> <commit>\)/);
+    expect(toolDescription).toMatch(/no approval queue, the workspace HEAD is pushed instead/);
+  });
+
   it("route agreement: the registered line says the Owner approves, as the addendum and the tool description do", () => {
     expect(line()).toMatch(/the workspace Owner approves the push/);
     expect(addendum).toMatch(/after the workspace Owner approves it/);
@@ -447,7 +509,7 @@ describe("grep row: the held line, ccPushPromptAddendum, the push tool descripti
   it("route agreement: no variant and not the cc baseline contradicts the addendum's ban on `git push` (none tells the agent to run it)", () => {
     expect(addendum).toMatch(/do not run `git push` in Bash/);
     expect(GH_AUTH_STATUS_GUIDANCE_DIRECTIVE).toMatch(/never run `git push`/);
-    for (const t of [...variants, ...merges, GH_AUTH_STATUS_GUIDANCE_DIRECTIVE]) {
+    for (const t of [...variants, ...missingLines, ...merges, GH_AUTH_STATUS_GUIDANCE_DIRECTIVE]) {
       expect(t).not.toMatch(/(?<!(?:not|never) )run `git push`/);
       expect(t).not.toMatch(/\bpush\b[^.]*credentialed/i);
     }
@@ -473,11 +535,11 @@ describe("grep row: the held line, ccPushPromptAddendum, the push tool descripti
   });
 
   it("route agreement: only the registered variant names the push tool (an unregistered session is never told about a tool it cannot call)", () => {
-    for (const route of ["not-registered", "transient", "reconnect"] as const) expect(line({ route })).not.toContain("github_push_branch");
+    for (const route of UNREGISTERED) expect(line({ route })).not.toContain("github_push_branch");
   });
 
   it("checkout and commit agreement: the set-aside clause and every commit instruction keep the addendum's 'not while an approval is pending' (D41(f))", () => {
-    expect(addendum).toMatch(/do not change HEAD \(no commit, checkout or reset\) while an approval is pending/);
+    expect(addendum).toMatch(/Do not move that branch \(no commit, reset or rebase on it\) while an approval is pending/);
     expect(line()).toMatch(/never while a push approval is pending/);
     for (const t of merges) {
       for (const m of t.matchAll(/(?<!not )run `git commit`[^.]*/g)) expect(m[0]).toMatch(/\(not while a push approval is pending\)$/);

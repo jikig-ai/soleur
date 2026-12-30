@@ -3,9 +3,8 @@
  * the gate to the tool handler that executes it.
  *
  * Why: the approval binds identifiers (and, for a push or a workflow start, the commit), but four handlers re-resolve something
- * at execution (`github_push_branch` pushes the workspace HEAD, `github_trigger_workflow` names a branch or tag that can move,
- * `workspace_set_autonomous` and `kb_share_create` resolve the active
- * workspace). The tool zod strips extra keys and an SDK tool handler gets no reliable `tool_use_id`, so a pinned value
+ * at execution (`github_push_branch` and `github_trigger_workflow` name a branch or tag that can move,
+ * `workspace_set_autonomous` and `kb_share_create` resolve the active workspace). The tool zod strips extra keys and an SDK tool handler gets no reliable `tool_use_id`, so a pinned value
  * cannot ride in the tool input without letting the model supply it. This object is created once per `startAgentSession` call in
  * `agent-runner.ts` (per leader, per user message), and once per Query (`realSdkQueryFactory`) in `cc-dispatcher.ts` (ADR-309
  * Addendum), and shared BY CLOSURE between `createApprovalGateDeps` (writer) and the tool builders (readers). No

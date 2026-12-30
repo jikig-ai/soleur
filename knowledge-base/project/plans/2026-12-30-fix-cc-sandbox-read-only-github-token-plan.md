@@ -445,7 +445,7 @@ Records:
 
 ### ADR
 
-- **Amend ADR-309** (dated addendum, status unchanged): the shell's token has read permissions only and is limited to the connected repository. GitHub refuses its pushes, pull requests, merges and workflow starts, which closes the "Third residual (open, cc only)". New residual: GitHub accepts a new issue on a public repository from any installation token (#PUB). `create_issue` is not an Owner-approved tool, so the Owner-only rule is not affected. It replaces item 10 (the Bash lane) and "the push is of the workspace HEAD commit": the approved push now binds the named branch's commit.
+- **Amend ADR-309** (dated addendum, status unchanged): the shell's token has read permissions only and is limited to the connected repository. GitHub refuses its pushes, pull requests, merges and workflow starts, which closes the "Third residual (open, cc only)". New residual: GitHub accepts a new issue on a public repository from any installation token (#15000). `create_issue` is not an Owner-approved tool, so the Owner-only rule is not affected. It replaces item 10 (the Bash lane) and "the push is of the workspace HEAD commit": the approved push now binds the named branch's commit.
   Only with part B does it also replace registration condition 1(c) and the forwarder dependency in items 8(a) and 12, and record the owner's decision on item 11.
   Rejected alternatives: more command patterns, withholding from members only, the uncached scoped mint, a runtime flag.
 - **Amend ADR-050** (short addendum, host-git arm): non-push server git uses `contents: read`; a filter or merge driver running as the server's user stays open, with the new issue's number.
@@ -645,9 +645,9 @@ The first table under Research Insights lists how a credential could reach the s
 - `edit_c4_diagram`: flag-gated, server-side, limited to one directory. Unchanged.
 - The credential broker: off. Unchanged.
 - A planted git filter or merge driver running as the server's user, and workspace git config during the legacy Owner-approved push: open, in the new issue. In the CLO's words: "The server's own read token covers every repository of the installation. A git filter planted in the workspace
-  could run as the server's user, use that token to read them, and reach whatever else that user can. The isolated git directory proposed in #NNNN is meant to close this; until it ships and
+  could run as the server's user, use that token to read them, and reach whatever else that user can. The isolated git directory proposed in #14999 is meant to close this; until it ships and
   is tested, the route is open."
-- A new issue on a public repository, with the shell's own token: open, in its own issue (#PUB). No permission choice prevents it. It can publish content from a private repository, and it can start workflows
+- A new issue on a public repository, with the shell's own token: open, in its own issue (#15000). No permission choice prevents it. It can publish content from a private repository, and it can start workflows
   that listen for issues. Measured on a public repository of the installation, also with a token for another one. Public repositories outside the installation are not measured; assume they are reachable.
 
 ## GDPR and legal
@@ -706,7 +706,7 @@ Each is filed as a GitHub issue in Phase 6.
 - **Breach-register determination** for the past write token: the CLO agent's own issue, opened before the merge, decided by 2027-01-13.
 - **#13946**: comment that broker notice `b11-v4` describes the old failed-start wording, to fix before any broker flag-on.
 
-**The shell's token can open issues on public repositories (#PUB).** Fix direction: the credential broker, so no GitHub token is in the sandbox. First steps: measure a public repository of ours outside
+**The shell's token can open issues on public repositories (#15000).** Fix direction: the credential broker, so no GitHub token is in the sandbox. First steps: measure a public repository of ours outside
 the installation, and the other actions GitHub may open to readers (reactions, discussions, reviews). If a repository outside the installation is reachable, the CLO rules on Terms 3a.2 and 3a.7.
 Labels `type/security`, priority p2. Re-evaluate: before any broker flag-on, or at the first report of an unwanted issue.
 

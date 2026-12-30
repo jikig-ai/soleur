@@ -328,7 +328,7 @@ echo "== sentry organization events dataset pins =="
 manifest_rows > "$WORK/manifest.rows"
 eval_manifest "$WORK/manifest.rows"
 
-check_true "manifest contains exactly the 21 post-rebase census rows" test "$em_rows" -eq 21
+check_true "manifest contains exactly the 22 post-rebase census rows" test "$em_rows" -eq 22
 check_true "manifest subjects and affected-runner edges are in exact parity" parity_exact_files "$WORK/manifest.rows" "$REPO_ROOT/scripts/lib/test-affected-paths.sh"
 check_true "a scanner traceback or crash is never accepted as a mutation rejection" scanner_crash_is_not_a_rejection
 
@@ -3013,7 +3013,7 @@ check_true "an env-overridable regional constructor requires its assembled-URL p
 
 # FLOORS AND CONSERVATION (ADR-193): reported with printf + exit, never through the helpers they
 # back-stop. MIN_CASES is a literal; raise it in the SAME edit that adds a row.
-MIN_CASES=304
+MIN_CASES=305
 if (( cases < MIN_CASES )); then
   printf 'FATAL: only %d cases ran, floor is %d (a gutted manifest reports green)\n' "$cases" "$MIN_CASES" >&2
   exit 1

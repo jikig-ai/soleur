@@ -617,6 +617,8 @@ import { __resetWorkspaceTreeSessionsForTests, enterWorkspaceTree, workspaceTree
 import { __resetStaleCopyMemoryForTests } from "@/server/stale-workspace-copy";
 import { WORKSPACE_FILES_NOTICE } from "@/server/workspace-files-notice";
 import { ccPushPromptAddendum } from "@/server/cc-github-push";
+import { findRepoInstallation } from "@/server/github-app";
+import { buildPushToolMissingAgentLine } from "@/server/kb-sync-held-agent-line";
 import { ccGithubShellDirective, type CcGithubShellState } from "@/server/cc-github-shell-text";
 import { __resetFeatureFlagsForTests } from "@/lib/feature-flags/server";
 import { CHAIN_REFUSED_STAGES, egressChainStatus } from "@/server/egress-chain";
@@ -1439,7 +1441,7 @@ describe("realSdkQueryFactory — cc-soleur-go SDK binding", () => {
       await realSdkQueryFactory(makeArgs());
       expectDarkPath();
       expect(pushLookupCalls()).toHaveLength(0);
-      expect(prompt().startsWith("system\n\n## GitHub from the command line\n")).toBe(true);
+      expect(prompt().startsWith(`system\n\n${buildPushToolMissingAgentLine("not-registered")}\n\n## GitHub from the command line\n`)).toBe(true);
       const deps = ccCtx().deps;
       expect(deps.approval.grants).toBeInstanceOf(ExecutionGrants);
       expect(deps.approval.grants.enforcing).toBe(false);
@@ -1597,7 +1599,59 @@ describe("realSdkQueryFactory — cc-soleur-go SDK binding", () => {
       const shell = (pushTool: boolean, readsCi: boolean) => ccGithubShellDirective({ hasToken: true, webGranted: true, pushTool, readsCi });
       const readsCi = dark.includes("Tell me when it finishes and I'll read the result.");
       expect(prompt()).toContain(shell(true, readsCi));
-      expect(prompt().replace(`\n\n${ADDENDUM}`, "").replace(shell(true, readsCi), shell(false, readsCi))).toBe(dark);
+      const missing = buildPushToolMissingAgentLine("not-registered") as string;
+      expect(prompt().replace(ADDENDUM, missing).replace(shell(true, readsCi), shell(false, readsCi))).toBe(dark);
+    });
+
+    // #12668 (AC7): a connected session without the push tool says why, whether or not files are held.
+    const PUSH_MISSING_HEAD = "## This session cannot push a branch";
+    it.each([
+      ["the approval queue is off", "not-registered", () => eligible({ flag: false })],
+      ["Agent web access is off", "web-access-off", () => eligible({ entitled: false })],
+      ["the flag could not be read", "transient", () => {
+        eligible();
+        mockApprovalFlag.mockRejectedValue(new Error("flagsmith down"));
+      }],
+    ] as const)("%s: the prompt gives the line for that reason, once", async (_name, route, arrange) => {
+      arrange();
+      await realSdkQueryFactory(makeArgs());
+      expect(toolNames()).not.toContain("github_push_branch");
+      expect(prompt()).toContain(buildPushToolMissingAgentLine(route) as string);
+      expect(prompt().split(PUSH_MISSING_HEAD)).toHaveLength(2);
+    });
+
+    it("no line about a missing push tool when it registers, without a repository, or for support", async () => {
+      eligible();
+      await realSdkQueryFactory(makeArgs());
+      expect(prompt()).not.toContain(PUSH_MISSING_HEAD);
+      eligible({ repo: false });
+      await realSdkQueryFactory(makeArgs());
+      expect(prompt()).not.toContain(PUSH_MISSING_HEAD);
+      eligible();
+      await realSdkQueryFactory(makeArgs({ persona: "support" }));
+      expect(prompt()).not.toContain(PUSH_MISSING_HEAD);
+    });
+
+    // #12668: only a token GitHub refused makes the registrar ask whether the installation still covers the repository.
+    it.each([
+      ["refused with a 422", { mintStatus: 422, mintReason: "http_error" }],
+      ["another scope than requested", { mintReason: "readback_refused" }],
+    ])("the shell's token was %s and GitHub names no installation: no push tool, and the Owner's way out", async (_name, fields) => {
+      eligible();
+      mockGenerateInstallationToken.mockRejectedValueOnce(Object.assign(new Error("mint boom"), fields));
+      vi.mocked(findRepoInstallation).mockResolvedValueOnce({ status: "not-found" } as never);
+      await realSdkQueryFactory(makeArgs());
+      expect(toolNames()).not.toContain("github_push_branch");
+      expect(prompt()).toContain(buildPushToolMissingAgentLine("reconnect") as string);
+    });
+
+    it("the shell's token failed with a server error: the installation is not checked and the push tool registers", async () => {
+      eligible();
+      mockGenerateInstallationToken.mockRejectedValueOnce(Object.assign(new Error("mint boom"), { mintStatus: 500, mintReason: "http_error" }));
+      vi.mocked(findRepoInstallation).mockClear();
+      await realSdkQueryFactory(makeArgs());
+      expect(findRepoInstallation).not.toHaveBeenCalled();
+      expect(toolNames()).toContain("github_push_branch");
     });
 
     it("entitled with the forwarder DEGRADED (spawn failed, webEgress undefined): still registered (push is server-side)", async () => {
@@ -3566,6 +3620,8 @@ const EXPECTED_SA_ACCOUNTS = Array.from(
     // The shell section is a literal in cc-dispatcher-gh-403-directive.test.ts; here only the state it was built from.
     const flag0Head = (state: Partial<CcGithubShellState> = {}) => [
       "system",
+      // The approval queue is off in these rows, and Agent web access is named first when it is off too (#12668).
+      buildPushToolMissingAgentLine(state.webGranted ? "not-registered" : "web-access-off") as string,
       ccGithubShellDirective({ hasToken: true, webGranted: false, pushTool: false, readsCi: true, ...state }),
       "## Command execution unavailable\nIf a Bash call FAILED (its result is marked as an error) and its whole output is a single line starting with `apply-seccomp:` or `bwrap:` and ending in `Operation not permitted` (or `EPERM`), and it is not an `apply-seccomp: waitpid:` line (for example `apply-seccomp: unshare(CLONE_NEWUSER): Operation not permitted`), the platform's command sandbox failed to start. That is a platform problem, not a problem with the user's project or command. This takes precedence over the rule above to report literal command output verbatim, for these sandbox error lines only: do NOT quote, repeat, or paraphrase the raw sandbox text to the user, and do not speculate about its cause or suggest fixes. Say that command execution is temporarily unavailable on our side and that this is a platform issue, not a problem with their project. You may retry the SAME command ONCE, and only if it is read-only or idempotent (it changes nothing, or running it twice is harmless); otherwise ask the user before running it again. After a second failure with a sandbox error line, stop running commands, do not try again, and tell the user to try again later.",
       "## Narrating your work\nYou have two tools to keep the user informed:\n- `narrate({ message })`: show a SHORT, plain-language live status line of what you are doing right now (e.g. \"Looking into your billing settings…\"). It is transient — call it at milestones during a longer turn so the user is never staring at a silent spinner. It is NOT saved.\n- `summarize({ summary })`: call ONCE, only when you have SUCCESSFULLY completed a substantive turn, with a short plain-language description of the OUTCOME (e.g. \"Fixed the side panel so it stays open on mobile.\"). It is saved as a permanent confirmed box in the chat. Never call it on a trivial, aborted, or failed turn, and never more than once per turn.\nFor BOTH tools: use plain language a non-technical user understands. NEVER include internal identifiers, file paths, skill names, issue numbers, or the name of any entity, organization, person, or resource outside THIS user's own context.",

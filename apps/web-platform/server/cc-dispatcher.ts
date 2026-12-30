@@ -423,6 +423,7 @@ import {
 import {
   buildKbSyncHeldAgentLine,
   buildKbSyncMergeBlockedAgentLine,
+  buildPushToolMissingAgentLine,
   heldAgentLineLogFields,
   heldLineRouteFromRegistration,
   kbSyncMergeBlockedReasonOf,
@@ -3519,16 +3520,15 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
   // #12714 — the push registration result the held-files line takes its variant from; undefined = never attempted (no repo
   // or installation), "threw" = the registration catch below.
   let heldLineRegistration: CcPushRegistration | "threw" | undefined;
-  // #12704 D41(d): the cc held line is built only for a connected, ready repo (the Settings card's own condition), and only with
-  // a renderable stored count; D40(2): only then are the degraded precondition reads classified (lazy, never on other dispatches).
+  // #12668: with a connected, ready repo (the Settings card's own condition) the agent is told why the push tool is missing, so the
+  // degraded precondition reads are classified there (D40(2)). #12704 D41(d): the held line also needs a renderable stored count.
+  const pushLineEligible = mode.runRepoLifecycle && repoUrl !== null && repoReadinessRow.repoStatus === "ready";
   const heldLineEligible =
-    mode.runRepoLifecycle &&
-    repoUrl !== null &&
-    repoReadinessRow.repoStatus === "ready" &&
+    pushLineEligible &&
     kbSyncHeld !== null &&
     isRenderableHeldCount(kbSyncHeld.heldFiles) &&
     kbSyncHeld.checkedAt !== null;
-  const heldLineDegradedReads: readonly HeldLineDegradedRead[] = heldLineEligible
+  const heldLineDegradedReads: readonly HeldLineDegradedRead[] = pushLineEligible
     ? await classifyHeldLineDegradedReads({
         userId: args.userId,
         workspaceId: activeWorkspaceId,
@@ -3671,6 +3671,8 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
             checkConnectedRepo({ userId: args.userId, workspaceId: activeWorkspaceId, owner, repo, installationId }),
           // D40(2): a precondition that read "no" only because the read failed gives the transient precondition-error.
           degradedReads: heldLineDegradedReads,
+          // #12668: GitHub refused the shell's own token, so the registrar first asks whether the installation still covers the repo.
+          shellMintRefused,
         });
         // A violation throws into the catch below (empty set, reported), before anything is assigned or published.
         assertCcApprovalSetWired(pushRegistration.tools, pushRegistration.toolNames);
@@ -3942,10 +3944,14 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
   // No registration attempted (no repo or installation in this dispatch): the route still comes from the ONE shared verdict
   // (D40(5)), so a degraded repo or installation read is "not available right now", never the lasting no-route sentence.
   const heldLineSource: { registered: boolean; reason: CcPushRegistrationReason } | "threw" | undefined =
-    heldLineRegistration === undefined && heldLineEligible
+    heldLineRegistration === undefined && pushLineEligible
       ? { registered: false, reason: heldLineUnattemptedReason(connectedOwner !== "" && connectedRepo !== "", effectiveInstallationId, webEgressEntitled === true, heldLineDegradedReads) }
       : heldLineRegistration;
   const heldLineRoute = heldLineRouteFromRegistration(heldLineSource);
+  const pushToolMissingLine = pushLineEligible ? buildPushToolMissingAgentLine(heldLineRoute) : null;
+  if (pushToolMissingLine) {
+    effectiveSystemPrompt += `\n\n${pushToolMissingLine}`;
+  }
   // simplicity F13: a registration's `defaultBranch` is already null unless it registered (`CcPushRegistration`).
   const heldLineDefaultBranch = typeof heldLineRegistration === "object" ? heldLineRegistration.defaultBranch : null;
   const heldLine =

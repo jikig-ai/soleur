@@ -25,5 +25,11 @@ describe("product text about GitHub writes (#12668)", () => {
     const t = text(path);
     expect(t.match(/gives you a link to open the (?:GitHub )?pull request/g)).toHaveLength(links);
     expect(t).not.toMatch(/opens a (?:GitHub )?PR|you approve the PR|PR you approve/);
+    // A push needs Agent web access and the Owner, so the link is never promised without the branch.
+    expect(t).not.toMatch(/tests(?: the routine)?, then gives you a link|prepares the change and gives you a link/);
+  });
+
+  it("the draft tab says what happens to a draft when nothing can be pushed", () => {
+    expect(text("components/routines/routines-surface.tsx")).toContain("If it is off, the draft stays in this workspace.");
   });
 });

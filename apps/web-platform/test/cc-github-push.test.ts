@@ -7,6 +7,7 @@
  * branch lookup hold; every false precondition has its own machine reason; the lookup (a network round trip) never runs on
  * the dark path; the flag is read with the SAME identity as the gate; the returned tool set is exactly the one FQN.
  */
+import { generateKeyPairSync } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const h = vi.hoisted(() => ({
@@ -60,6 +61,7 @@ import {
   assertCcApprovalSetWired,
   CC_GRANT_WIRED_APPROVAL_TOOLS,
   CC_PUSH_FLAG_TIMEOUT_MS,
+  CC_PUSH_INSTALLATION_CHECK_TIMEOUT_MS,
   CC_PUSH_ROUTE_TIMEOUT_MS,
   ccPushPreconditionVerdict,
   ccPushPromptAddendum,
@@ -69,13 +71,14 @@ import {
   type ResolveCcGithubPushArgs,
 } from "@/server/cc-github-push";
 import { ExecutionGrants } from "@/server/approval/grants";
+import { DOGFOOD_ACCOUNT_IDS, _resetCustomerBindingStateForTesting } from "@/server/github/customer-bindings";
 import { RESOLVE_TIMEOUT_MS } from "@/server/resolve-protected-branches";
 
 const FQN = "mcp__soleur_platform__github_push_branch";
 const USER = "00000000-0000-4000-8000-0000000000aa";
 const WS = "00000000-0000-4000-8000-0000000000bb";
 
-type Seams = Pick<ResolveCcGithubPushArgs, "readFlag" | "lookupDefaultBranch" | "buildTool">;
+type Seams = Pick<ResolveCcGithubPushArgs, "readFlag" | "lookupDefaultBranch" | "findInstallation" | "buildTool">;
 
 /** Flagsmith answered on / off (not a fallback). */
 const ON = { value: true, fellBack: false } as const;
@@ -344,6 +347,94 @@ describe("degraded precondition reads (D40(2)): never registered, and the reason
   });
 });
 
+describe("after the shell's mint was refused, one installation check decides (#12668): no push offer that cannot succeed", () => {
+  const found = (over: Record<string, unknown> = {}) => ({
+    status: "found",
+    installationId: 4242,
+    suspended: false,
+    account: { login: "example-org", type: "Organization" },
+    ...over,
+  });
+  const seam = (answer: () => Promise<unknown>) => vi.fn(answer) as unknown as NonNullable<Seams["findInstallation"]> & ReturnType<typeof vi.fn>;
+
+  it("no refused mint (the default): the check never runs and the tool registers", async () => {
+    const findInstallation = seam(async () => ({ status: "not-found" }));
+    for (const over of [{}, { shellMintRefused: false }]) {
+      expect((await resolveCcGithubPushRegistration(make(over, { findInstallation }).args)).reason).toBe("registered");
+    }
+    expect(findInstallation).not.toHaveBeenCalled();
+  });
+
+  it("a refused mint and the SAME installation still covering the repository: one call for that repository, then the tool registers", async () => {
+    const findInstallation = seam(async () => found());
+    const { args } = make({ shellMintRefused: true }, { findInstallation });
+    expect((await resolveCcGithubPushRegistration(args)).reason).toBe("registered");
+    expect(findInstallation).toHaveBeenCalledTimes(1);
+    expect(findInstallation.mock.calls[0]).toEqual(["customer", { owner: "example-org", repo: "example-repo", signal: expect.any(AbortSignal) }]);
+    expect(h.reportSilentFallback).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["not-found (also a renamed repository)", async () => ({ status: "not-found" }), "installation-unauthorized", "not_found"],
+    ["a different installation", async () => found({ installationId: 4243 }), "installation-unauthorized", "other_installation"],
+    ["a suspended installation", async () => found({ suspended: true }), "installation-unauthorized", "suspended"],
+    ["indeterminate", async () => ({ status: "indeterminate" }), "precondition-error", "indeterminate"],
+    ["a throw", async () => { throw new Error("lookup of example-org/example-repo failed"); }, "precondition-error", "indeterminate"],
+    ["an answer of no known shape", async () => null, "precondition-error", "indeterminate"],
+  ])("%s: not registered, reported once with a closed cause and no repository name; no lookup, no builder", async (_n, answer, reason, cause) => {
+    const { args, lookupDefaultBranch, buildTool } = make({ shellMintRefused: true }, { findInstallation: seam(answer) });
+    expect(await resolveCcGithubPushRegistration(args)).toEqual({ registered: false, reason, tools: [], toolNames: [], defaultBranch: null });
+    expect(lookupDefaultBranch).not.toHaveBeenCalled();
+    expect(buildTool).not.toHaveBeenCalled();
+    expect(h.reportSilentFallback).toHaveBeenCalledTimes(1);
+    const [err, opts] = h.reportSilentFallback.mock.calls[0];
+    expect(err).toBeNull();
+    expect(opts).toMatchObject({ feature: "cc-dispatcher", op: "cc-push-installation-check", tags: { cause } });
+    expect(JSON.stringify(opts)).not.toMatch(/example-(org|repo)/);
+    expect(h.infoSilentFallback).not.toHaveBeenCalled();
+  });
+
+  it("is bounded: a check that never settles is aborted and transient, and the bound outlasts the 3 s a 404 is retried for", async () => {
+    vi.useFakeTimers();
+    let signal: AbortSignal | undefined;
+    const findInstallation = vi.fn((_k: string, a: { signal?: AbortSignal }) => {
+      signal = a.signal;
+      return new Promise<never>(() => {});
+    }) as unknown as Seams["findInstallation"];
+    const p = resolveCcGithubPushRegistration(make({ shellMintRefused: true }, { findInstallation }).args);
+    await vi.advanceTimersByTimeAsync(CC_PUSH_INSTALLATION_CHECK_TIMEOUT_MS - 1);
+    expect(signal?.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(2);
+    expect((await p).reason).toBe("precondition-error");
+    expect(signal?.aborted).toBe(true);
+    expect(h.reportSilentFallback.mock.calls[0][1]).toMatchObject({ op: "cc-push-installation-check", tags: { cause: "timeout" } });
+    expect(CC_PUSH_INSTALLATION_CHECK_TIMEOUT_MS).toBeGreaterThan(5_000);
+  });
+
+  it("runs only when every cheap check and the flag hold", async () => {
+    const findInstallation = seam(async () => ({ status: "not-found" }));
+    for (const [over, seams] of [
+      [{ persona: "support" }, {}],
+      [{ webEgressEntitled: false }, {}],
+      [{ installationId: null }, {}],
+      [{}, { readFlag: vi.fn(async () => OFF) }],
+    ] as Array<[Partial<ResolveCcGithubPushArgs>, Seams]>) {
+      expect((await resolveCcGithubPushRegistration(make({ ...over, shellMintRefused: true }, { ...seams, findInstallation }).args)).registered).toBe(false);
+    }
+    expect(findInstallation).not.toHaveBeenCalled();
+  });
+
+  it("the production default is findRepoInstallation", async () => {
+    const spy = vi.spyOn(await import("@/server/github-app"), "findRepoInstallation").mockResolvedValue({ status: "not-found" });
+    try {
+      expect((await resolveCcGithubPushRegistration(make({ shellMintRefused: true }).args)).reason).toBe("installation-unauthorized");
+      expect(spy).toHaveBeenCalledTimes(1);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});
+
 describe("the production flag path (no readFlag override)", () => {
   const prod = (over: Partial<ResolveCcGithubPushArgs> = {}) => {
     const { args, lookupDefaultBranch, buildTool } = make(over);
@@ -438,6 +529,34 @@ describe("the default branch is looked up fail-closed, only after every other pr
       expect(JSON.stringify(h.reportSilentFallback.mock.calls[0][1])).not.toContain("example-repo");
     },
   );
+
+  it("#12668 (AC3): GitHub refuses the App itself (401 on the mint) during the lookup -> default-branch-unresolved, never 'reconnect'", async () => {
+    // The error is the one the real mint throws, not a copy of its shape. It is caught first and thrown by the lookup: the
+    // mint's own retries last as long as the lookup's deadline, which would give the same reason for another cause.
+    const { privateKey } = generateKeyPairSync("rsa", {
+      modulusLength: 2048,
+      privateKeyEncoding: { type: "pkcs8", format: "pem" },
+      publicKeyEncoding: { type: "spki", format: "pem" },
+    });
+    vi.stubEnv("CUSTOMER_GITHUB_APP_ID", "424242");
+    vi.stubEnv("CUSTOMER_GITHUB_APP_PRIVATE_KEY", privateKey);
+    vi.stubGlobal("fetch", vi.fn(async (url: string | URL) =>
+      String(url).endsWith("/access_tokens")
+        ? new Response(JSON.stringify({ message: "Bad credentials" }), { status: 401 })
+        : new Response(JSON.stringify({ id: 4242, account: { id: DOGFOOD_ACCOUNT_IDS[0], login: "synthetic", type: "Organization" }, suspended_at: null }), { status: 200 })));
+    try {
+      const { generateInstallationToken } = await import("@/server/github-app");
+      _resetCustomerBindingStateForTesting();
+      const mintError: unknown = await generateInstallationToken("customer", 4242).then(() => null, (e: unknown) => e);
+      expect(mintError).toMatchObject({ mintStatus: 401, mintReason: "http_error" });
+      const { args, buildTool } = make({}, { lookupDefaultBranch: vi.fn(async () => { throw mintError; }) });
+      expect((await resolveCcGithubPushRegistration(args)).reason).toBe("default-branch-unresolved");
+      expect(buildTool).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
+  });
 
   it("lookup never settles -> bounded by the 3 s resolve timeout, signal aborted, not registered", async () => {
     vi.useFakeTimers();
@@ -558,15 +677,26 @@ describe("the prompt addendum (ccPushPromptAddendum)", () => {
   // One anchored phrase per obligation (not bare tokens): each fails alone when its instruction is weakened or inverted.
   it.each([
     ["names the tool as the only way to push, and not Bash", /`github_push_branch` tool is the only way to push a branch from this workspace; do not run `git push` in Bash/],
-    ["says the push waits for the workspace Owner's approval", /pushes the workspace HEAD commit after the workspace Owner approves it/],
+    ["says the push waits for the workspace Owner's approval", /pushes the commit of the local branch you name after the workspace Owner approves it/],
+    ["#12668: a branch committed in a worktree counts", /also when that branch was committed in a worktree/],
     ["feature branch only", /Push to a feature branch only\./],
     ["never main, master or the default branch (named)", /NEVER push to main, master or trunk:/],
     ["a protected-branch refusal spends the Owner's approval", /a refusal for a protected branch still spends the Owner's approval/],
     ["never set force", /Never set force\./],
-    ["commit first", /Commit your work first/],
-    ["do not change HEAD while an approval is pending", /do not change HEAD \(no commit, checkout or reset\) while an approval is pending/],
+    ["commit what belongs to the task first", /Before you ask, commit what belongs to the task/],
+    ["#12668: the branch must be the commit that was worked on", /check that the branch and the HEAD of the directory you worked in are the same commit/],
+    ["#12668: the chat names the commit, because the card does not", /write the commit subject and the changed paths in the chat, because the approval card does not show them/],
+    ["do not move the branch while an approval is pending", /Do not move that branch \(no commit, reset or rebase on it\) while an approval is pending/],
     ["pending or denied: tell the user plainly that nothing was pushed and why", /If the result says the approval is pending or was denied, tell the user in plain words that nothing was pushed and why/],
     ["follow the retry or no-retry instruction in the result, do not paste it raw", /follow the retry or no-retry instruction inside the result; do not paste the raw result/],
+    ["#12668: pending: 24 hours, and approving alone pushes nothing", /the Owner has 24 hours, that approving does not push by itself, and that they should come back to this conversation and say so/],
+    ["#12668: after the approval, repeat the same call", /Then repeat the call with the same arguments\./],
+    ["#12668: pushed commits are never rewritten", /Never rebase, amend or squash commits that are already pushed\./],
+    ["#12668: conflicts are merged, then pushed again", /To resolve conflicts, merge the base branch, commit and ask for a new push\./],
+    ["#12668: an old base branch is named", /If `git fetch` does not work, say that the local base branch may be old before you merge it\./],
+    ["#12668: after a push, the compare link with a title and text", /https:\/\/github\.com\/<owner>\/<repo>\/compare\/trunk\.\.\.<branch> with a title and text to paste/],
+    ["#12668: an open pull request is updated, not opened again", /If a pull request is already open for the branch, say that it was updated instead\./],
+    ["#12668: ask when pull requests cannot be read", /If this session cannot read pull requests, ask the user whether one is open\./],
     ["never claim a push unless the result says so", /Never claim a push happened unless the result says it was pushed\./],
   ])("%s", (_n, re) => {
     expect(text).toMatch(re);
@@ -577,17 +707,19 @@ describe("the prompt addendum (ccPushPromptAddendum)", () => {
   it("the full text is pinned (an added exception or sentence is a failure, not a pass)", () => {
     expect(text).toMatchInlineSnapshot(`
       "## Pushing a branch
-      The \`github_push_branch\` tool is the only way to push a branch from this workspace; do not run \`git push\` in Bash. It pushes the workspace HEAD commit after the workspace Owner approves it.
+      The \`github_push_branch\` tool is the only way to push a branch from this workspace; do not run \`git push\` in Bash. It pushes the commit of the local branch you name after the workspace Owner approves it, also when that branch was committed in a worktree.
       Push to a feature branch only. NEVER push to main, master or trunk: a refusal for a protected branch still spends the Owner's approval. Never set force.
-      Commit your work first, and do not change HEAD (no commit, checkout or reset) while an approval is pending: the Owner approves one specific commit.
-      If the result says the approval is pending or was denied, tell the user in plain words that nothing was pushed and why, and follow the retry or no-retry instruction inside the result; do not paste the raw result.
+      Before you ask, commit what belongs to the task, check that the branch and the HEAD of the directory you worked in are the same commit, and write the commit subject and the changed paths in the chat, because the approval card does not show them. Do not move that branch (no commit, reset or rebase on it) while an approval is pending: the Owner approves one specific commit.
+      If the result says the approval is pending or was denied, tell the user in plain words that nothing was pushed and why, and follow the retry or no-retry instruction inside the result; do not paste the raw result. If it is pending, also say that the Owner has 24 hours, that approving does not push by itself, and that they should come back to this conversation and say so. Then repeat the call with the same arguments.
+      Never rebase, amend or squash commits that are already pushed. To resolve conflicts, merge the base branch, commit and ask for a new push. If \`git fetch\` does not work, say that the local base branch may be old before you merge it.
+      After a push, give the link https://github.com/<owner>/<repo>/compare/trunk...<branch> with a title and text to paste. If a pull request is already open for the branch, say that it was updated instead. If this session cannot read pull requests, ask the user whether one is open.
       Never claim a push happened unless the result says it was pushed."
     `);
   });
 
   it("starts with its own heading and is short enough to stay an addendum", () => {
     expect(text.startsWith("## Pushing a branch\n")).toBe(true);
-    expect(text.length).toBeLessThan(1400);
+    expect(text.length).toBeLessThan(2400);
   });
 
   it("names the repo's own default branch, whatever it is, and refuses an unsafe name", () => {

@@ -17,6 +17,9 @@
  *      OFF splits (D40(1)): `flag-off` when Flagsmith answered off, `flag-error` when the read failed or fell back;
  *   5. the repo's default branch, looked up with a bounded request. A lookup failure means NOT registered, never a "main"
  *      fallback, so the tool can never be advertised while unable to protect the default branch.
+ *   6. only when the shell's own token was refused in this session (`shellMintRefused`, #12668): GitHub still names this
+ *      installation for this repository. The push needs a token of the same installation, so an offer without that check would
+ *      spend the Owner's approval on a push that cannot work. It runs after the flag read and before 5.
  *
  * With any condition false the cc tool set, `platformToolNames` and the published registered set are byte-identical to a
  * build that never heard of this module. The checks run cheapest first: persona, repo and entitlement cost nothing, the flag
@@ -31,7 +34,7 @@
  * Settings predicate below (D40(5), arch F9), so a precondition added to one cannot silently miss the other. A read the
  * dispatcher could not complete (`degradedReads`) is not a definite "off": it never registers, and its reason is the
  * transient `precondition-error` (D40(2)). A default-branch lookup answered 401/403/404 means the installation lost access:
- * `installation-unauthorized` (D40(3)), whose agent line asks for GitHub to be reconnected; a rate-limited 403 is the transient
+ * `installation-unauthorized` (D40(3)), whose agent line asks the Owner to check it on GitHub; a rate-limited 403 is the transient
  * `default-branch-unresolved` instead (P3-11).
  *
  * The tool is built with `requireGrant: true` and the SAME `ExecutionGrants` object the gate writes to, so a call that
@@ -51,6 +54,7 @@ import { readApprovalQueueFlagDetailed, type ApprovalFlagIdentity, type Approval
 import type { HeldRouteState } from "@/lib/kb-sync-held-copy";
 import type { ExecutionGrants } from "./approval/grants";
 import type { ConnectedRepoCheck } from "./connected-repo-revalidate";
+import type { findRepoInstallation } from "./github-app";
 import type { ApprovedPushToolOpts } from "./github-tools";
 import { infoSilentFallback, mirrorWarnWithDebounce, reportSilentFallback } from "./observability";
 import {
@@ -99,10 +103,13 @@ export function assertCcApprovalSetWired(tools: readonly { name: string }[], too
 /** Upper bound of the flag read: a never-settling seam cannot hang Query construction. */
 export const CC_PUSH_FLAG_TIMEOUT_MS = 2_000;
 
+/** Upper bound of the installation check: above the 3 s for which `findRepoInstallation` retries a 404, or no "not found" could arrive. */
+export const CC_PUSH_INSTALLATION_CHECK_TIMEOUT_MS = 8_000;
+
 /**
  * Machine reasons: one per way the tool can be absent. The reason is returned to the caller; only `registered` emits the
  * `cc-push-registration` outcome event. Every failure reason is already reported once by its own op-tagged mirror
- * (`cc-push-flag-resolve`, the flag module's debounced read failure, the dispatcher's degraded-read mirrors,
+ * (`cc-push-flag-resolve`, `cc-push-installation-check`, the flag module's debounced read failure, the dispatcher's degraded-read mirrors,
  * `cc-push-default-branch-resolve`, `cc-push-default-branch-unsafe`), and the normal dark states are silent. Every consumer
  * maps this union through an exhaustive `Record`, so a new reason fails the compile (pattern P3-6).
  */
@@ -185,6 +192,12 @@ export interface ResolveCcGithubPushArgs {
    * `false`/`null` above is not a definite "off". Absent or empty: every value above is definite.
    */
   degradedReads?: readonly ("repo" | "installation" | "entitlement")[];
+  /**
+   * #12668: GitHub refused this session's shell token for the connected repository, with a 422 or with a token of another scope
+   * (`mintReason: "readback_refused"`). Default false. True costs one `findRepoInstallation` call, which decides whether the push
+   * tool can work at all. Any other mint failure (5xx, network) stays false: it says nothing about the repository.
+   */
+  shellMintRefused?: boolean;
   /** The ONE per-Query grants object, shared with the gate deps. REQUIRED: a forgotten wiring is a compile error. */
   grants: ExecutionGrants;
   /** The conversation the push belongs to: Stop and a session end reach a preparing push through it (#14597). */
@@ -195,6 +208,8 @@ export interface ResolveCcGithubPushArgs {
   readFlag?: (identity: ApprovalFlagIdentity) => Promise<ApprovalFlagRead>;
   /** Test seam; defaults to the GitHub API `default_branch` read with the installation token. */
   lookupDefaultBranch?: (installationId: number, owner: string, repo: string, signal: AbortSignal) => Promise<unknown>;
+  /** Test seam; defaults to `findRepoInstallation` (lazy import: it loads the GitHub App client). */
+  findInstallation?: typeof findRepoInstallation;
   /** Test seam; defaults to the real `buildGithubPushBranchTool` (lazy import). */
   buildTool?: (opts: ApprovedPushToolOpts) => { name: string };
 }
@@ -211,12 +226,21 @@ export function ccPushPromptAddendum(defaultBranch: string): string {
   return (
     "## Pushing a branch\n" +
     "The `github_push_branch` tool is the only way to push a branch from this workspace; do not run `git push` in Bash. " +
-    "It pushes the workspace HEAD commit after the workspace Owner approves it.\n" +
+    "It pushes the commit of the local branch you name after the workspace Owner approves it, also when that branch was committed in a worktree.\n" +
     `Push to a feature branch only. NEVER push to main, master or ${defaultBranch}: a refusal for a protected branch still spends the Owner's approval. ` +
     "Never set force.\n" +
-    "Commit your work first, and do not change HEAD (no commit, checkout or reset) while an approval is pending: the Owner approves one specific commit.\n" +
+    "Before you ask, commit what belongs to the task, check that the branch and the HEAD of the directory you worked in are the same commit, " +
+    "and write the commit subject and the changed paths in the chat, because the approval card does not show them. " +
+    "Do not move that branch (no commit, reset or rebase on it) while an approval is pending: the Owner approves one specific commit.\n" +
     "If the result says the approval is pending or was denied, tell the user in plain words that nothing was pushed and why, " +
-    "and follow the retry or no-retry instruction inside the result; do not paste the raw result.\n" +
+    "and follow the retry or no-retry instruction inside the result; do not paste the raw result. " +
+    "If it is pending, also say that the Owner has 24 hours, that approving does not push by itself, and that they should come back to this " +
+    "conversation and say so. Then repeat the call with the same arguments.\n" +
+    "Never rebase, amend or squash commits that are already pushed. To resolve conflicts, merge the base branch, commit and ask for a new push. " +
+    "If `git fetch` does not work, say that the local base branch may be old before you merge it.\n" +
+    `After a push, give the link https://github.com/<owner>/<repo>/compare/${defaultBranch}...<branch> with a title and text to paste. ` +
+    "If a pull request is already open for the branch, say that it was updated instead. " +
+    "If this session cannot read pull requests, ask the user whether one is open.\n" +
     "Never claim a push happened unless the result says it was pushed."
   );
 }
@@ -283,6 +307,34 @@ function isRateLimitedLookupFailure(err: unknown): boolean {
   const remaining = e?.response?.headers?.["x-ratelimit-remaining"];
   if (remaining === "0" || remaining === 0) return true;
   return typeof e?.message === "string" && RATE_LIMIT_MESSAGE_RE.test(e.message.slice(0, 2000));
+}
+
+/** Why the installation check did not confirm the repository. */
+type InstallationProblem = "not_found" | "other_installation" | "suspended" | "indeterminate" | "timeout";
+
+/**
+ * #12668: does GitHub still name this installation for this repository? `null` = yes. A renamed repository is `not_found`: the
+ * stored name is stale.
+ */
+async function checkInstallation(
+  find: typeof findRepoInstallation,
+  args: { installationId: number; owner: string; repo: string },
+): Promise<InstallationProblem | null> {
+  const ac = new AbortController();
+  try {
+    const found = await withDeadline(
+      () => find("customer", { owner: args.owner, repo: args.repo, signal: ac.signal }),
+      CC_PUSH_INSTALLATION_CHECK_TIMEOUT_MS,
+      "installation check",
+      () => ac.abort(),
+    );
+    if (found.status === "not-found") return "not_found";
+    if (found.status !== "found") return "indeterminate";
+    if (found.installationId !== args.installationId) return "other_installation";
+    return found.suspended ? "suspended" : null;
+  } catch (err) {
+    return err instanceof DeadlineExceededError ? "timeout" : "indeterminate";
+  }
 }
 
 export async function resolveCcGithubPushRegistration(args: ResolveCcGithubPushArgs): Promise<CcPushRegistration> {
@@ -360,6 +412,22 @@ export async function resolveCcGithubPushRegistration(args: ResolveCcGithubPushA
   flagEnabled = ccPushPreconditionVerdict({ ...cheapChecks, flag: flagCheck }) === null;
   if (flagCheck === "unknown") return done("flag-error");
   if (!flagEnabled) return done("flag-off");
+
+  if (args.shellMintRefused === true) {
+    const find = args.findInstallation ?? (await import("./github-app")).findRepoInstallation;
+    const problem = await checkInstallation(find, { installationId: args.installationId as number, owner: args.owner, repo: args.repo });
+    if (problem !== null) {
+      // null first and no repository name (see `failureExtra`): the closed cause is the whole finding.
+      reportSilentFallback(null, {
+        feature: "cc-dispatcher",
+        op: "cc-push-installation-check",
+        tags: { cause: problem },
+        extra: { userId: args.userId, cause: problem },
+        message: "the GitHub installation could not be confirmed for the connected repository; github_push_branch not registered",
+      });
+      return done(problem === "indeterminate" || problem === "timeout" ? "precondition-error" : "installation-unauthorized");
+    }
+  }
 
   let value: unknown;
   try {

@@ -48,6 +48,9 @@ The owner decided the direction on 2026-12-28 (read-only token, merges included,
 
 Fill in `#NNNN` with the git-filter residual issue and `#PUB` with the public-issue residual issue. Insert only; edit no existing text.
 
+Filed 2026-12-30: `#NNNN` is #14999, `#PUB` is #15000 and `#CARD` is #15001. The CLO agent replaced two passages of L3b on 2026-12-30 (limb (iii), last clause, and limb (iv)), because the push tool
+is also withheld when GitHub refused the shell's token and an approved push now sends the named branch's commit. The register holds the final text; the L3b below is the draft it came from.
+
 **L3a.** PA-2, directly under the 2026-11-10 (#12197) marker:
 
 > **Superseded 2026-12-30 (#12668; fires on the merge of the PR that closes #12668, void if unmerged), as to "Its sandboxed commands then keep the credentials a toggle-off session has, which can include a GitHub token that can push" in the marker above:** from the deploy of that merge, the GitHub credential given to those commands carries read permissions only, for the connected repository only, and can no longer push. It can still open a new issue on a public repository. See the 2026-12-30 amendment at the end of this Activity.

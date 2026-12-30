@@ -203,7 +203,9 @@ export function buildGithubPushBranchTool(opts: BuildGithubPushBranchToolOpts): 
   const { installationId, owner, repo, defaultBranch, workspacePath, grants, requireGrant } = opts;
   return tool(
     "github_push_branch",
-    "Push the current workspace HEAD to a feature branch on the remote. " +
+    "Push the commit of the local branch you name to a feature branch on the remote. " +
+      "Create that local branch first, at the commit you want pushed (git branch <name> <commit>); it may be checked out in a git worktree. " +
+      "If this workspace has no approval queue, the workspace HEAD is pushed instead, so have that branch checked out. " +
       "Requires the workspace Owner's approval. Force-push and push to " +
       "main/master are blocked unconditionally.",
     {

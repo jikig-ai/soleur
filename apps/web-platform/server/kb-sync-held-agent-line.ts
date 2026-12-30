@@ -40,13 +40,14 @@ import type { KbSyncPullBlocked } from "./workspace-repo-mirror";
 /**
  * Which publish route the session has (W3, D29(5), D40(3)):
  * - `registered`: `github_push_branch` is in this session's tool list;
- * - `not-registered`: it is not, for a lasting reason (flag off, not entitled, no repo or installation, support persona);
+ * - `not-registered`: it is not, for a lasting reason (flag off, no repo or installation, support persona);
+ * - `web-access-off`: it is not, because the workspace has no Agent web access, which the Owner can turn on (#12668);
  * - `transient`: whether it could be registered was not established this time (a flag read error or fallback, a degraded
  *   precondition read, a default-branch lookup failure, a registration that threw): "not available right now", never the
  *   no-route sentence on a blip (V6(3));
- * - `reconnect`: the installation no longer reaches the repo, so the GitHub connection must be renewed (D40(3)).
+ * - `reconnect`: the installation no longer reaches the repo, so the Owner must check it on GitHub (D40(3), #12668).
  */
-export type HeldLineRoute = "registered" | "not-registered" | "transient" | "reconnect";
+export type HeldLineRoute = "registered" | "not-registered" | "web-access-off" | "transient" | "reconnect";
 
 /** The runner the line is built for: who opens the pull request differs (D41(g)). */
 export type HeldLineRunner = "cc" | "legacy";
@@ -56,7 +57,7 @@ const ROUTE_OF_REASON: Readonly<Record<CcPushRegistrationReason, HeldLineRoute>>
   registered: "registered",
   "support-persona": "not-registered",
   "no-repo-or-installation": "not-registered",
-  "not-entitled": "not-registered",
+  "not-entitled": "web-access-off",
   "flag-off": "not-registered",
   "flag-error": "transient",
   "precondition-error": "transient",
@@ -78,6 +79,42 @@ export function heldLineRouteFromRegistration(
   const route = ROUTE_OF_REASON[registration.reason] ?? "not-registered";
   if (route === "registered" && !registration.registered) return "not-registered";
   return route;
+}
+
+/** The way out when web access is off, with its cost: the one wording of the held line and the missing-tool line. */
+const WEB_ACCESS_REMEDY =
+  "the workspace Owner can turn on Agent web access in Settings and approve the push from a new conversation. With it on, `gh` " +
+  "in the shell stops working and private repositories cannot be read.";
+
+/**
+ * The way out when the installation does not reach the repository, shared the same way. Disconnect deletes the workspace, so it is
+ * never suggested without that (#12668).
+ */
+const RECONNECT_REMEDY =
+  "the workspace Owner should check the repository's name, and the Soleur app's access to it, on GitHub. Offer the work as a patch " +
+  "first. Do not suggest to disconnect and reconnect GitHub in Settings without saying that disconnecting deletes this workspace, " +
+  "including unpushed branches and uncommitted files.";
+
+const PUSH_TOOL_MISSING: Readonly<Record<Exclude<HeldLineRoute, "registered">, string>> = {
+  transient:
+    "Whether this session may push a branch could not be checked right now. Tell the user that a push may work in a new conversation.",
+  "not-registered":
+    "Pushing a branch is not available for this workspace. Tell the user that a new conversation will not change that.",
+  "web-access-off": `Agent web access is off for this workspace, and pushing a branch needs it. Tell the user that ${WEB_ACCESS_REMEDY}`,
+  reconnect: `GitHub did not accept the Soleur app's access to the connected repository. Tell the user that ${RECONNECT_REMEDY}`,
+};
+
+/**
+ * #12668: why the session has no push tool and what the user can do, one text per route; null when the tool is there. For a
+ * session with a connected repository, whether or not files are held.
+ */
+export function buildPushToolMissingAgentLine(route: HeldLineRoute): string | null {
+  if (route === "registered") return null;
+  return [
+    "## This session cannot push a branch",
+    "Do not run `git push`: it cannot push from this workspace. Tell the user so before you start work that needs a push.",
+    PUSH_TOOL_MISSING[route],
+  ].join("\n");
 }
 
 export interface KbSyncHeldLineInput {
@@ -164,8 +201,8 @@ export function buildKbSyncHeldAgentLine(input: KbSyncHeldLineInput): string | n
   switch (input.route) {
     case "registered":
       lines.push(
-        `To publish ${them}, commit ${them} and push ${them} to a new feature branch with \`github_push_branch\` (the workspace ` +
-          `Owner approves the push); ${they} ${one ? "stops" : "stop"} being counted only once a pull request for that branch is ` +
+        `To publish ${them}, commit ${them}, create a new feature branch at that commit with \`git branch <name> <commit>\`, ` +
+          `then push that branch with \`github_push_branch\` (the workspace Owner approves the push); ${they} ${one ? "stops" : "stop"} being counted only once a pull request for that branch is ` +
           "merged into the main branch on GitHub. " +
           (input.runner === "cc"
             // True with the credential broker off. The chain is not started yet when this line is built, so a live broker session
@@ -182,8 +219,14 @@ export function buildKbSyncHeldAgentLine(input: KbSyncHeldLineInput): string | n
       break;
     case "reconnect":
       lines.push(
-        `Publishing ${them} needs the GitHub connection to be renewed, so this session cannot push a branch: do not run ` +
-          "`git push`. If the user asks, tell them to ask the workspace Owner to reconnect GitHub in Settings.",
+        "GitHub did not accept the Soleur app's access to the repository, so this session cannot push a branch and you cannot " +
+          `publish ${them}: do not run \`git push\`. If the user asks, say that ${RECONNECT_REMEDY}`,
+      );
+      break;
+    case "web-access-off":
+      lines.push(
+        "This session has no tool to push a branch, because Agent web access is off for this workspace, so you cannot publish " +
+          `${them}: do not run \`git push\`. If the user asks, say that ${WEB_ACCESS_REMEDY}`,
       );
       break;
     case "not-registered":

@@ -497,7 +497,7 @@ vi.mock("@/server/github/customer-bindings", async (importOriginal) => ({
 
 import { __resetDispatcherForTests, dispatchSoleurGo, handleCcCloseQuery, realSdkQueryFactory } from "@/server/cc-dispatcher";
 import { ccPushPromptAddendum } from "@/server/cc-github-push";
-import { buildKbSyncHeldAgentLine, buildKbSyncMergeBlockedAgentLine } from "@/server/kb-sync-held-agent-line";
+import { buildKbSyncHeldAgentLine, buildKbSyncMergeBlockedAgentLine, buildPushToolMissingAgentLine } from "@/server/kb-sync-held-agent-line";
 import { C4_PROMPT_ADDENDUM } from "@/server/c4-concierge-tools";
 
 // Helper: build a fake Query that the SDK mock returns.
@@ -731,12 +731,14 @@ describe("cc held-files agent line (#12714)", () => {
       expect(prompt()).toContain(`${C4_PROMPT_ADDENDUM}\n\n${ccPushPromptAddendum("trunk")}\n\n${expected()}`);
     });
 
-    it("next to c4PromptAddendum without the push tool: c4, then the held line", async () => {
+    it("next to c4PromptAddendum without the push tool: c4, why there is none, then the held line", async () => {
       eligible({ flag: false });
       mockResolveC4FlagEnabled.mockResolvedValue(true);
       held("user-1", 2);
       await realSdkQueryFactory(makeArgs());
-      expect(prompt()).toContain(`${C4_PROMPT_ADDENDUM}\n\n${expected({ route: "not-registered", defaultBranch: null })}`);
+      expect(prompt()).toContain(
+        `${C4_PROMPT_ADDENDUM}\n\n${buildPushToolMissingAgentLine("not-registered")}\n\n${expected({ route: "not-registered", defaultBranch: null })}`,
+      );
     });
 
     it("flag off (not registered): the not-registered variant, which never names github_push_branch", async () => {
@@ -791,7 +793,7 @@ describe("cc held-files agent line (#12714)", () => {
     it.each([
       ["the strict read says entitled (the fail-closed read hid a blip)", () => mockResolveWebEgressStrict.mockResolvedValue(true), "transient"],
       ["the strict read throws", () => mockResolveWebEgressStrict.mockRejectedValue(new Error("rpc down")), "transient"],
-      ["the strict read agrees: not entitled", () => mockResolveWebEgressStrict.mockResolvedValue(false), "not-registered"],
+      ["the strict read agrees: not entitled", () => mockResolveWebEgressStrict.mockResolvedValue(false), "web-access-off"],
     ] as const)("D40(2): entitlement false and %s -> %s", async (_n, strict, route) => {
       eligible();
       mockResolveWebEgress.mockResolvedValue(false);
@@ -820,8 +822,17 @@ describe("cc held-files agent line (#12714)", () => {
       expect(src.slice(start, src.indexOf("\n}\n", start))).not.toMatch(/repoDegraded|push\("repo"\)/);
     });
 
-    it("D40(2) lazy: with no renderable count, no strict re-read runs", async () => {
+    it("#12668: with a connected repository and no held files, the strict re-read still decides why the push tool is missing", async () => {
       eligible();
+      mockResolveWebEgress.mockResolvedValue(false);
+      mockResolveWebEgressStrict.mockResolvedValue(true);
+      await realSdkQueryFactory(makeArgs());
+      expect(prompt()).toContain(buildPushToolMissingAgentLine("transient") as string);
+      expect(prompt()).not.toContain(HELD_HEADING);
+    });
+
+    it("D40(2) lazy: with no repository connected, no strict re-read runs", async () => {
+      eligible({ repo: false });
       mockResolveWebEgress.mockResolvedValue(false);
       await realSdkQueryFactory(makeArgs());
       expect(mockResolveWebEgressStrict).not.toHaveBeenCalled();
