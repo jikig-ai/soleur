@@ -12,7 +12,7 @@ assert_fixture_dir() {
     "") printf 'FATAL: fixture dir is EMPTY; git -C "" would operate on %s\n' "$PWD" >&2; exit 2 ;;
     */../*|*/..) printf 'FATAL: fixture dir %s contains ..; refusing\n' "$1" >&2; exit 2 ;;
     /proc/*|/sys/*|/dev/*) printf 'FATAL: fixture dir %s is a synthetic-fs path; refusing\n' "$1" >&2; exit 2 ;;
-    /|//|/.) printf 'FATAL: fixture dir resolves to the filesystem root; refusing\n' "$1" >&2; exit 2 ;;
+    /|//|/.) printf 'FATAL: fixture dir resolves to the filesystem root; refusing\n' >&2; exit 2 ;;
     /*) : ;;
     *)  printf 'FATAL: fixture dir %s is RELATIVE; refusing\n' "$1" >&2; exit 2 ;;
   esac
@@ -139,6 +139,7 @@ mint_sha512_tsr() {
 # Helper: build a synthetic monthly manifest.jsonl
 make_manifest() {
   local ym="$1" out_f="$2" extra="${3:-alpha}"
+  assert_fixture_dir "$out_f"
   printf '{"manifest_yyyy_mm":"%s","schema_version":"1.0"}\n{"key":"signatures/%s.json","etag":"\\"deadbeef\\"","size":42,"last_modified":"%s-01T00:00:00Z"}\n' \
     "$ym" "$extra" "$ym" > "$out_f"
 }

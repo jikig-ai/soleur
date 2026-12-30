@@ -27,6 +27,17 @@ die() {
   exit "$rc"
 }
 
+assert_fixture_dir() {
+  case "${1-}" in
+    "") printf 'FATAL: fixture dir is EMPTY; git -C "" would operate on %s\n' "$PWD" >&2; exit 2 ;;
+    */../*|*/..) printf 'FATAL: fixture dir %s contains ..; refusing\n' "$1" >&2; exit 2 ;;
+    /proc/*|/sys/*|/dev/*) printf 'FATAL: fixture dir %s is a synthetic-fs path; refusing\n' "$1" >&2; exit 2 ;;
+    /|//|/.) printf 'FATAL: fixture dir resolves to the filesystem root; refusing\n' >&2; exit 2 ;;
+    /*) : ;;
+    *)  printf 'FATAL: fixture dir %s is RELATIVE; refusing\n' "$1" >&2; exit 2 ;;
+  esac
+}
+
 usage() {
   cat <<'EOF'
 Usage:
@@ -220,13 +231,14 @@ cmd_build() {
   if [[ "${#anchored_months[@]}" -gt 0 ]]; then
     local sorted_months
     sorted_months="$(printf '%s\n' "${anchored_months[@]}" | LC_ALL=C sort)"
-    local m
+    local m cmp_m
     while IFS= read -r m; do
       [[ -n "$m" ]] || continue
-      if [[ "$m" > "$ym" ]]; then
+      cmp_m="$(awk -v a="$m" -v b="$ym" 'BEGIN { if (a > b) print "gt"; else if (a < b) print "lt"; else print "eq" }')"
+      if [[ "$cmp_m" == "gt" ]]; then
         die 1 "refusing prior-month overwrite for ${ym}: later anchored month ${m} already exists"
       fi
-      if [[ "$m" < "$ym" ]]; then
+      if [[ "$cmp_m" == "lt" ]]; then
         prev_ym="$m"
       fi
     done <<<"$sorted_months"
@@ -251,8 +263,13 @@ cmd_build() {
   local out_dir
   out_dir="$(dirname "$out_path")"
   mkdir -p "$out_dir"
+  out_dir="$(cd "$out_dir" && pwd)"
+  assert_fixture_dir "$out_dir"
+  out_path="${out_dir}/$(basename "$out_path")"
+  assert_fixture_dir "$out_path"
   local tmp_out
   tmp_out="$(mktemp "${out_dir}/.chain-anchor.XXXXXX")"
+  assert_fixture_dir "$tmp_out"
   trap 'rm -f "${tmp_out:-}"' RETURN
 
   if [[ "$prev_ym_tok" == "null" ]]; then
@@ -468,8 +485,13 @@ cmd_re_timestamp_pq() {
   local out_dir
   out_dir="$(dirname "$out_tsr")"
   mkdir -p "$out_dir"
+  out_dir="$(cd "$out_dir" && pwd)"
+  assert_fixture_dir "$out_dir"
+  out_tsr="${out_dir}/$(basename "$out_tsr")"
+  assert_fixture_dir "$out_tsr"
   local tmp_dir tmp_tsq tmp_tsr
   tmp_dir="$(mktemp -d "${out_dir}/.pq-tsr.XXXXXX")"
+  assert_fixture_dir "$tmp_dir"
   tmp_tsq="${tmp_dir}/request.tsq"
   tmp_tsr="${tmp_dir}/response.tsr"
   trap 'rm -rf "${tmp_dir:-}"' RETURN
