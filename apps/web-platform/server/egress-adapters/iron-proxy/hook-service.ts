@@ -14,9 +14,10 @@
  *   (PR-3e, CTO E7): it forwards the request it holds when `modified_request` is absent, and that request's headers when the
  *   modified header map is empty (measured, Phase 1.5). Only the CONNECT the gate admitted may CONTINUE bare. And so does a
  *   GraphQL request whose body is not, byte for byte, the one its verdict had (#14892): the credential stage has no rule for
- *   what such a body asks for.
+ *   what such a body asks for. And so does any other request whose body is not the one that came, and every request whose body
+ *   is over the cap (#14436): v0.67.0 of the injector sends the unread rest of a body on when the reply carries none.
  */
-import { API_HOST, GRAPHQL_TARGET, mayBeGraphql, normalizeHost, type Interceptor } from "@/server/credential-broker/intercept";
+import { API_HOST, GRAPHQL_TARGET, mayBeGraphql, normalizeHost, VEND_BODY_CAP_BYTES, type Interceptor } from "@/server/credential-broker/intercept";
 
 import { admitsConnect, isConnectRequest } from "./connect";
 import { carriesHeaders, handleTransformRequest, internalRejection, rejectWithFault, type HookFaultSink } from "./handler";
@@ -43,23 +44,27 @@ const isForwardingSafe = (action: unknown): boolean =>
  */
 type RequestLeg = "admitted-connect" | "request";
 
-/** Whether a forwarded request has the body its verdict gave it: a GraphQL read exactly that one, any other request none. */
-function carriesVerdictBody(forwarded: HttpRequest | null | undefined, graphqlBody: Uint8Array | null): boolean {
-  if (graphqlBody === null) return !mayBeGraphql(forwarded?.host ?? "", forwarded?.url ?? "");
+const bodyOf = (request: HttpRequest | null | undefined): Uint8Array => request?.body ?? new Uint8Array(0);
+
+/** Whether a request goes on with the body it may have: a GraphQL read with its verdict's, any other with exactly the one that came. */
+function carriesRightBody(came: HttpRequest | null | undefined, forwarded: HttpRequest | null | undefined, graphqlBody: Uint8Array | null): boolean {
+  // The hook never saw the rest of a longer body, so its reply cannot stand for the whole.
+  if (bodyOf(came).length > VEND_BODY_CAP_BYTES) return false;
+  if (graphqlBody === null) return !mayBeGraphql(forwarded?.host ?? "", forwarded?.url ?? "") && Buffer.from(bodyOf(came)).equals(bodyOf(forwarded));
   const host = normalizeHost(forwarded?.host ?? "");
-  return host.kind === "inject" && host.host === API_HOST && forwarded?.url === GRAPHQL_TARGET && graphqlBody.length > 0 && Buffer.from(graphqlBody).equals(forwarded.body ?? new Uint8Array(0));
+  return host.kind === "inject" && host.host === API_HOST && forwarded?.url === GRAPHQL_TARGET && graphqlBody.length > 0 && Buffer.from(graphqlBody).equals(bodyOf(forwarded));
 }
 
 /**
  * Q1 and PR-3e: what is encoded for TransformRequest is a REJECT, a CONTINUE that carries its own request with at least one
- * header value, or the bare CONTINUE of an admitted CONNECT. Anything else is REJECT with the internal reply.
+ * header value and the right body, or the bare CONTINUE of an admitted CONNECT. Anything else is REJECT with the internal reply.
  *
  * @param graphqlBody - the body of a `graphql` verdict; null for every other request
  */
 export function guardRequestReply(res: TransformRequestResponse | null | undefined, msg: TransformRequestRequest, leg: RequestLeg, fault: HookFaultSink, graphqlBody: Uint8Array | null = null): TransformRequestResponse {
   if (res != null && isForwardingSafe(res.action)) {
     const forwards = res.action === TransformAction.TRANSFORM_ACTION_CONTINUE;
-    if (!forwards || leg === "admitted-connect" || (carriesHeaders(res.modified_request?.headers) && carriesVerdictBody(res.modified_request, graphqlBody))) return res;
+    if (!forwards || leg === "admitted-connect" || (carriesHeaders(res.modified_request?.headers) && carriesRightBody(msg.request, res.modified_request, graphqlBody))) return res;
   }
   return rejectWithFault(msg, fault, "reply-guard");
 }

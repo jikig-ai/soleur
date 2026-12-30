@@ -75,7 +75,7 @@ describe("Q1: the reply guard (only CONTINUE or REJECT is ever encoded)", () => 
 
   it("must-PASS: CONTINUE and REJECT pass unchanged, with no fault", () => {
     const faults: string[] = [];
-    const cont: TransformRequestResponse = { action: TransformAction.TRANSFORM_ACTION_CONTINUE, modified_request: { headers: { Accept: { values: ["*/*"] } } } };
+    const cont: TransformRequestResponse = { action: TransformAction.TRANSFORM_ACTION_CONTINUE, modified_request: { headers: { Accept: { values: ["*/*"] } }, body: inner().request!.body } };
     const rej = { action: TransformAction.TRANSFORM_ACTION_REJECT, response: { status_code: 403 } } as TransformRequestResponse;
     expect(guardRequestReply(cont, inner(), "request", (op) => faults.push(op))).toBe(cont);
     expect(guardRequestReply(rej, inner(), "request", (op) => faults.push(op))).toBe(rej);
@@ -106,7 +106,10 @@ describe("Q1: the reply guard (only CONTINUE or REJECT is ever encoded)", () => 
     });
     const guard = (res: TransformRequestResponse, body: Uint8Array | null) => {
       const faults: string[] = [];
-      return { res: guardRequestReply(res, inner(), "request", (op) => faults.push(op), body), faults };
+      // Without a verdict's body the reply repeats what came in, so only the address can make these rows red.
+      const m = inner();
+      const msg = body === null ? { ...m, request: { ...m.request, body: res.modified_request?.body } } : m;
+      return { res: guardRequestReply(res, msg, "request", (op) => faults.push(op), body), faults };
     };
 
     it("passes when it is the verdict's, byte for byte", () => {
@@ -114,7 +117,7 @@ describe("Q1: the reply guard (only CONTINUE or REJECT is ever encoded)", () => 
       expect(guard(res, NEW)).toEqual({ res, faults: [] });
     });
 
-    it("a REST request passes without one", () => {
+    it("a REST request passes with the body it came with", () => {
       const res = cont({ url: "/repos/acme/widgets/pulls" });
       expect(guard(res, null)).toEqual({ res, faults: [] });
     });
@@ -147,6 +150,51 @@ describe("Q1: the reply guard (only CONTINUE or REJECT is ever encoded)", () => 
       expect(res.modified_request?.body).toEqual(NEW);
       // The same verdict on a REST address never goes on.
       expect(isInternalReject(await svc.transformRequest(m))).toBe(true);
+      expect(faults).toEqual(["reply-guard"]);
+    });
+  });
+
+  // #14436 (CTO ruling 4, third round): the injector sends the unread rest of a long body when a reply carries none, so what goes on
+  // is what the hook read, and never a body over the cap.
+  describe("the body of any other request", () => {
+    const bytes = (n: number, fill = 0x61) => new Uint8Array(n).fill(fill);
+    const guard = (came: Uint8Array | undefined, goes: Uint8Array | undefined, graphqlBody: Uint8Array | null = null) => {
+      const faults: string[] = [];
+      const m = inner();
+      const res: TransformRequestResponse = {
+        action: TransformAction.TRANSFORM_ACTION_CONTINUE,
+        modified_request: { host: "api.github.com", url: graphqlBody ? "/graphql" : "/repos/acme/widgets/pulls", headers: { Accept: { values: ["*/*"] } }, body: goes },
+      };
+      return { passed: guardRequestReply(res, { ...m, request: { ...m.request, body: came } }, "request", (op) => faults.push(op), graphqlBody) === res, faults };
+    };
+
+    it.each<[string, Uint8Array | undefined, Uint8Array | undefined]>([
+      ["the same bytes", bytes(10), bytes(10)],
+      ["exactly the cap", bytes(VEND_BODY_CAP_BYTES), bytes(VEND_BODY_CAP_BYTES)],
+      ["empty and empty", bytes(0), bytes(0)],
+      ["empty and missing", bytes(0), undefined],
+      ["missing and empty", undefined, bytes(0)],
+    ])("passes: %s", (_n, came, goes) => {
+      expect(guard(came, goes)).toEqual({ passed: true, faults: [] });
+    });
+
+    it.each<[string, Uint8Array | undefined, Uint8Array | undefined, Uint8Array | null]>([
+      ["a reply without the body", bytes(10), undefined, null],
+      ["a reply with an empty one", bytes(10), bytes(0), null],
+      ["a reply cut by one byte", bytes(10), bytes(9), null],
+      ["other bytes of the same length", bytes(10), bytes(10, 0x62), null],
+      ["a body where none came", bytes(0), bytes(1), null],
+      ["one byte over the cap, repeated whole", bytes(VEND_BODY_CAP_BYTES + 1), bytes(VEND_BODY_CAP_BYTES + 1), null],
+      ["one byte over the cap, under a GraphQL verdict", bytes(VEND_BODY_CAP_BYTES + 1), bytes(10), bytes(10)],
+    ])("%s -> REJECT internal and fault{op: reply-guard}", (_n, came, goes, graphqlBody) => {
+      expect(guard(came, goes, graphqlBody)).toEqual({ passed: false, faults: ["reply-guard"] });
+    });
+
+    it("the service holds every reply to it, whatever the core said", async () => {
+      const { svc, faults } = service();
+      const m = inner();
+      const res = await svc.transformRequest({ ...m, request: { ...m.request, body: bytes(VEND_BODY_CAP_BYTES + 1) } });
+      expect(isInternalReject(res)).toBe(true);
       expect(faults).toEqual(["reply-guard"]);
     });
   });

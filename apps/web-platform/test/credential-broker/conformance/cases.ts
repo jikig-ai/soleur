@@ -655,6 +655,8 @@ const ROWS: ConformanceRow[] = [
   row("23d", "inject read carrying another identity beside the token: each is dropped, in any spelling", [],
     one(apiRead({ headers: [["PROXY-Authorization", "Basic eA=="], ["Cookie", "user_session=x"], ["X_GitHub_OTP", "123456"], ["X-Kept", "1"]] })),
     [readInject({ stripped: ["cookie", "proxy-authorization", "x-github-otp"] })]),
+  // Go's client sends a request again on a broken connection when it carries either name, so one approval could write twice (#14436).
+  row("23e", "inject read carrying X-Idempotency-Key in mixed case, beside Idempotency-Key", [], one(apiRead({ headers: [["X-iDempotency-KEY", "conformance-key-1"], ["Idempotency-Key", "conformance-key-2"]] })), [readInject({ stripped: ["idempotency-key", "x-idempotency-key"] })]),
 
   // --- Upload-pack reads ------------------------------------------------------------------------------------------------------
   ...(() => {
@@ -1258,10 +1260,10 @@ const ROWS: ConformanceRow[] = [
     one(
       apiRead({
         target: "/repos/other/repo/issues",
-        headers: [["PROXY-Authorization", "Basic eA=="], ["Cookie", "user_session=x"], ["X_GitHub_OTP", "123456"], ["idempotency_key", "conformance-key-1"], ["X-Kept", "1"]],
+        headers: [["PROXY-Authorization", "Basic eA=="], ["Cookie", "user_session=x"], ["X_GitHub_OTP", "123456"], ["idempotency_key", "conformance-key-1"], ["X_Idempotency_Key", "conformance-key-2"], ["X-Kept", "1"]],
       }),
     ),
-    [forwarded({ stripped: ["authorization", "cookie", "idempotency-key", "proxy-authorization", "x-github-otp"] })],
+    [forwarded({ stripped: ["authorization", "cookie", "idempotency-key", "proxy-authorization", "x-github-otp", "x-idempotency-key"] })],
   ),
   ...(() => {
     const want = new Uint8Array(Buffer.concat([pkt(`want ${PUSHED.oid} multi_ack_detailed side-band-64k\n`), FLUSH, pkt("done\n")]));
@@ -1381,8 +1383,8 @@ const ROWS: ConformanceRow[] = [
   row("56g", "the stand-in behind GraphQL escapes, seen only in the core's query", [], one(graphql(`{ repository(owner: "acme", name: "widgets") { pullRequests(first: 1, headRefName: "${escaped(STAND_IN)}") { nodes { number } } } }`)), [
     deny("invalid-action", "placeholder-position", { rpc: GATE }),
   ]),
-  row("56h", "identity headers beside a GraphQL read", [], one({ ...graphql(ownPull("number")), headers: [...graphql(ownPull("number")).headers, ["Cookie", "a=b"], ["X-GitHub-OTP", "1"], ["Idempotency-Key", "k"]] }), [
-    { ...graphqlRead(OWN_PULL_SENT), stripped: ["cookie", "idempotency-key", "x-github-otp"] },
+  row("56h", "identity headers beside a GraphQL read", [], one({ ...graphql(ownPull("number")), headers: [...graphql(ownPull("number")).headers, ["Cookie", "a=b"], ["X-GitHub-OTP", "1"], ["Idempotency-Key", "k"], ["X-Idempotency-Key", "k"]] }), [
+    { ...graphqlRead(OWN_PULL_SENT), stripped: ["cookie", "idempotency-key", "x-github-otp", "x-idempotency-key"] },
   ]),
 ];
 
