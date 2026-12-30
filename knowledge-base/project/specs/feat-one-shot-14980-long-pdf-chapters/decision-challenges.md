@@ -1,6 +1,6 @@
 # Decisions: #14980, long PDFs in the hosted chat
 
-Technical forks were ruled by the CTO agent on 2026-12-30, in one spawn with two follow-ups (T3; T13 to T21 after the reviews). Legal points were ruled by the CLO agent the same day. The evidence is in the plan. T13 to T21 replace earlier rows where they differ: the pick's key in T2 and T10, the re-cut in T2, the opt-in for a cut range in T3, the visit limit in T4, and the latch in T9.
+Technical forks were ruled by the CTO agent on 2026-12-30, in one spawn with two follow-ups (T3; T13 to T21 after the reviews). Legal points were ruled by the CLO agent the same day. The evidence is in the plan. The planner had listed the change of who pays for the pick as technical only; it was put to the operator as M1 before any code was written. T13 to T21 replace earlier rows where they differ: the pick's key in T2 and T10, the re-cut in T2, the opt-in for a cut range in T3, the visit limit in T4, and the latch in T9.
 
 ## Decision Classes
 
@@ -28,8 +28,9 @@ Technical forks were ruled by the CTO agent on 2026-12-30, in one spawn with two
 | T20 deleted file | technical | Ruled by CTO agent, 2026-12-30: pass every message on with the missing note - the opening pages are still in the prompt |
 | T21 simpler parts | technical | Ruled by CTO agent, 2026-12-30: no switch for a cut range, no visit counter, no second cut, no outline branch in the leader resolver; the agent names only page ranges - it cannot see page breaks |
 | T22 a stray entry in the table of contents | technical | Planner's choice inside ruling T4, not put to the CTO again: drop the one entry that does not fit. The reviewer's "longest rising run" was tried on the eleven books and lost the chapters of the Dietary Guidelines |
-| L1 disclosures for the pick | technical | Ruled by CLO agent, 2026-12-30: no merge while the pick runs on Soleur's key; the mechanism of T13 and T14 is confirmed; no notice, policy or register changes in this PR |
-| L2 book for the measurement | technical | Ruled by CLO agent, 2026-12-30: not Pro Git (non-commercial licence); IRS Publication 17 - this also replaces the CTO's suggestion in T12 |
-| L3 Article 30 register | technical | Ruled by CLO agent, 2026-12-30: own issue, not blocking: "Article 30 register PA-2(d) does not name Anthropic as recipient of hosted-chat content sent under the founder's or a delegated key, and PA-2(e) says 'No transfer of message bodies or attachment bytes'; correct both cells and check the published notices for the same gap." |
+| L1 disclosures for the pick | operator (legal-risk) | Ruled by CLO agent, 2026-12-30: no merge while the pick runs on Soleur's key; the mechanism of T13 and T14 is confirmed; no notice, policy or register changes in this PR |
+| L2 book for the measurement | operator (legal-risk) | Ruled by CLO agent, 2026-12-30: not Pro Git (non-commercial licence); IRS Publication 17 - this also replaces the CTO's suggestion in T12 |
+| L3 Article 30 register | operator (legal-risk) | Ruled by CLO agent, 2026-12-30: own issue, not blocking: "Article 30 register PA-2(d) does not name Anthropic as recipient of hosted-chat content sent under the founder's or a delegated key, and PA-2(e) says 'No transfer of message bodies or attachment bytes'; correct both cells and check the published notices for the same gap." |
+| M1 founders pay for the pick (see T13, L1) | operator (money) | Operator, 2026-12-30: "Founder's key, in this PR". Authorises: the call that picks a chapter runs on the founder's or delegated key, about $0.003 to $0.02 a message, and is added to the scope of #14980. No stored key, secret or setting is changed |
 | P1 wording of the label | taste | CPO: `[Pages given for this answer: "<title>", PDF pages a-b]`, not "Answering from" - the server knows what it attached, not what the answer used |
 | P2 waiting time on follow-ups | taste | CPO: the progress sign may come in a later PR if the median pick and read on follow-ups is at most 10 s; otherwise it joins this one |
