@@ -61,3 +61,10 @@ soleur:plan, soleur:deepen-plan, soleur:engineering:cto
   linked `ready-run-wait.md` with a relative path. The fix comes after the escalated panel, so it owes a second one (`fix-round-cap: escalate
   escalations=1 cap=2 source=tally shas=23b73b21a8 post_cap=0`). As that panel runs anyway, the 11 P3 points carried to #15012 are fixed in the same
   commit; only the `rs_vo=` read stays there. New rows V20c and V32: green on both fences, red on the broken fence that each one is for.
+- On 5544c68da0: poll suite whole 4089 pass, 0 fail; every repo guard green (token sweep, repo scan, grep-q, vitest pair, trio census, tag authorship,
+  skill budget, kb consumers).
+- Second escalated panel 11/11 on 5544c68da0: 0 P1, 0 open P2, 11 P3, all text. `fix-round-cap: capped escalations=2 cap=2 source=tally
+  shas=9f03954840,23b73b21a8 post_cap=0`, so they are filed in #15012 and not fixed here. The history seat graded one P2 (`queue-mode.md`: "a tick whose verdict could not
+  be read neither counts nor resets" beside "a failed read is an idle tick"); regraded P3, because the first clause is about the scan's verdict and
+  the second about the wait's own ask, which is what the fence does; the seat names P3 for that reading. One P3 is a step back made by 5544c68da0:
+  the strict-question rule in `queue-mode.md` now asks for the verdict, but the expiry pushes in the same tick, so the verdict describes the new head.
