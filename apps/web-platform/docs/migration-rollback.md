@@ -208,6 +208,38 @@ a copy of personal data that later erasures never reach, so:
    Sentry through `reportSilentFallback`, so erasures between the revert
    release and the 180 down are not skipped and real failures still abort.
 
+## Credential-broker list check (216)
+
+`216_credential_broker_b1_admission_list_first.sql` makes
+`check_credential_broker_b1_admission` answer for a workspace that is not on
+the internal-test list before any member, personnel or notice row is read. It
+replaces that one function; no table, row or answer changes, and the app needs
+no change in either order.
+
+**When not to reverse it.** The header of the `.down.sql` gives the rule on the
+mirror `FLAG_CREDENTIAL_BROKER`. It holds for both ways below.
+
+**Preferred: a forward migration** at the next free ordinal that restores 203's
+body, so every environment built from the repo matches production. Its pull
+request also:
+
+- deletes `verify/216_credential_broker_b1_admission_list_first.sql` and its
+  entry in `paths:` of `.github/workflows/rls-authz-fuzz.yml`;
+- deletes `216-credential-broker-b1-admission-list-first.test.ts` and
+  `216-body-edits.ts` in `test/supabase-migrations/`;
+- in `test/rls-fuzz/credential-broker-b1-b11.integration.test.ts`, deletes the
+  case for an unlisted workspace and the case that runs 216's down, reduces the
+  case that runs both verify files to verify/203, and lowers that file's floor
+  in `rls-authz-fuzz.yml` from 24 to 22.
+
+**Fallback: run the down by hand.** Use the `psql` line under "How to run a
+down" in the section above, then read
+`verify/203_credential_broker_b1_admission_stable_cte.sql`: every row must read
+0. verify/216 reads `bad=1` from then on, by design, so a release whose
+verify-migrations job runs stops there. Follow with the forward migration
+above. Until it lands all tests stay as they are, because the test database
+still applies 216.
+
 ## Emergency Deploy Blocking
 
 If a bad migration reaches production and you need to stop further deploys

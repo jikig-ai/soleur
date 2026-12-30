@@ -5,8 +5,8 @@
 -- body from its FIRST character through the start of 203's statement, so no other read fits in front of the check. The
 -- function is resolved with to_regprocedure, so a missing function reads bad=1, never an ERROR. Definer rights, search_path
 -- and grants stay with verify/202 and verify/203 (CREATE OR REPLACE keeps the oid). Run it against production right before
--- the broker flip script: the release skips its verify-migrations job (#9471). A rollback PR that runs the 216 down deletes
--- this file (apps/web-platform/docs/migration-rollback.md, section "Credential-broker list check (216)").
+-- the broker flip script: the release skips its verify-migrations job (#9471). The pull request of a forward migration that
+-- reverses 216 deletes this file (apps/web-platform/docs/migration-rollback.md, section "Credential-broker list check (216)").
 
 SELECT 'b1_admission_is_stable' AS check_name,
        CASE WHEN (SELECT provolatile = 's' FROM pg_proc
