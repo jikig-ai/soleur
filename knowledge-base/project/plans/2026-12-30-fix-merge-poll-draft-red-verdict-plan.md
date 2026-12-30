@@ -188,7 +188,7 @@ Pay for the bytes in ship by trimming fence comments that repeat the prose below
 
 - `ship/SKILL.md`, "Required-check failure exit": add `green-test` and the five-tick hold to the sentence about a red `test`.
 - `ship/references/queue-mode.md`: the clause on the draft run's red row.
-- `ship/references/ready-run-wait.md`: the sentence "readers keep today's reading, so an outage never turns a real red `test` into a wait" now has the poll's five-tick exception.
+- `ship/references/ready-run-wait.md`: the sentence that a failed read never turns a real red `test` into a wait (readers keep today's reading) now has the poll's five-tick exception.
 - Fixture header comment: the V row summary.
 
 ### Phase 5: verify

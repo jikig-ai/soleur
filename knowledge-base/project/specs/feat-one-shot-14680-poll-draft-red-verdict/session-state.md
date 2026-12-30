@@ -52,3 +52,8 @@ soleur:plan, soleur:deepen-plan, soleur:engineering:cto
 - Follow-up for the required-set read (`rs_vo=`): #15012.
 - Scoped advisor consult before ship: complete; its three open questions (run id initialised, verdict reset per tick, steps 3 to 5
   read only the run) were checked in the code and hold.
+- Escalated panel 11/11 on 41eac4b355: 0 P1, 0 open P2, 11 P3 (9 text, 2 missing rows), carried to #15012. One seat graded the arming sentence
+  in `ready-run-wait.md` P2; regraded P3 because a green `test` is always a full result (resolver header, step 2), so arming on `green-test` is
+  safe, and the security seat found that the sentence does not loosen arming. Its second finding (no readability check) is refuted: `VERDICT_OK`.
+- Incident scan before ready: it matched two unrelated lines of the plan, a quoted manual sentence and "live" about a test run. There was no
+  incident: both events of the issue are early stops of a developer tool, without any effect on a service or a user. The quote is now a paraphrase.

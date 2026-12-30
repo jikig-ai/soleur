@@ -32,7 +32,7 @@ The plan holds the row table, the rulings and the mutation matrix. This list is 
 
 ## 4. Verify
 
-- [ ] 4.1 (poll suite green in shards, 4057 verdicts, 0 fail; resolver row and mutants green; one full run of each still owed) Poll fixture suite (174 s) and resolver suite (371 s), each under `systemd-run --user --scope -p CPUQuota=200% -p MemoryMax=4G`.
+- [x] 4.1 (whole runs: poll suite 4057 pass, 0 fail; resolver suite 261 of 262, the one failure was the M40 anchor, fixed and red on V26 on its own since) Poll fixture suite (174 s) and resolver suite (371 s), each under `systemd-run --user --scope -p CPUQuota=200% -p MemoryMax=4G`.
 - [x] 4.2 `lint-skill-body-budget.py --base origin/main`, `shellcheck`, `lint-guard-contract.py`.
 - [ ] 4.3 At ship time: the affected gate and the ratchet lane with load below 16; CI's required `test` check on the pushed head.
-- [ ] 4.4 PR body: `Closes #14680`; the scope row on the required-set dwell surfaced, with its follow-up issue if it stays out.
+- [x] 4.4 PR body: `Closes #14680`; the scope row on the required-set dwell surfaced, with its follow-up issue if it stays out.
