@@ -5032,7 +5032,7 @@ state() {
   if [ -L "$1" ]; then return 0; fi
   if [ -d "$1" ]; then if ls -A -- "$1" >/dev/null 2>&1; then s=ok; fi; return 0; fi
   if [ -e "$1" ]; then return 0; fi
-  if l=$(ls -A -- "${1%/*}" 2>/dev/null) && ! printf "%s\n" "$l" | grep -qxF -- "${1##*/}"; then s=none; fi
+  if l=$(ls -A -- "${1%/*}" 2>/dev/null) && ! printf "%s\n" "$l" | grep -cxF -- "${1##*/}" >/dev/null; then s=none; fi
 }
 folder() { if [ -L "$1" ]; then return 1; fi; [ -d "$1" ] || { mkdir -- "$1" && chown -h 1001:1001 "$1"; }; }
 file() { ( set -C; : > "$1" ) 2>/dev/null && chown -h 1001:1001 "$1"; }
