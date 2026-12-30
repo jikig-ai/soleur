@@ -69,6 +69,10 @@
 #                  shim bodies carry real write verbs the scanner cannot resolve to an
 #                  absolute root.
 #
+#   2026-12-30   #13946 row move (source edit, not detector): the new production script
+#                  core-pattern-harden.sh +2 — its drop-in write and rename, rooted at
+#                  `${CPH_SYSCTL_DIR:-/etc/sysctl.d}`, an override only its tests set.
+#
 #   isolated, against the shipped scanner:
 #     `-t` re-treated as a destination flag          +858 rows
 #     prefix recursion disabled                      +136 rows
@@ -211,6 +215,7 @@
 1	apps/web-platform/infra/cloud-init-inngest-zot-pull-mutation.test.sh
 7	apps/web-platform/infra/container-restart-monitor.sh
 11	apps/web-platform/infra/container-restart-monitor.test.sh
+2	apps/web-platform/infra/core-pattern-harden.sh
 1	apps/web-platform/infra/cron-egress-enforce-probe.sh
 12	apps/web-platform/infra/cron-egress-firewall.test.sh
 1	apps/web-platform/infra/cron-egress-nftables.test.sh
