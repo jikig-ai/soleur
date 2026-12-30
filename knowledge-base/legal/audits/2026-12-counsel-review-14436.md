@@ -19,6 +19,7 @@ post_merge_conditions:
   - "P1 - The Actions cache entries whose key starts with egress-injector-test- are deleted right after the merge, and the deletion is recorded on #14436."
   - "P2 - Items 1 and 2 of #14828 are on main before the owner is asked for the first mode=mirror run, and before any write to the GHCR package by hand."
 re_evaluation_triggers: "1. The re-pin pull request of #14436 (new pin, module licences, MIT notices, the dated addendum to the PR-3e audit). OR 2. A public copy of the image or the binary: a package that reads public, an Actions artifact, an Actions cache entry or a release asset, other than the entries P1 deletes. OR 3. A commit after the head read that changes a licence or legal statement in the records of section 2, or the text of transform.proto below its header. This file and the pointers of C1 and C2 are excepted. OR 4. FLAG_CREDENTIAL_BROKER set to anything but 0, or any Flagsmith override of credential-broker. OR 5. First arms-length account, EEA-out deployment or regulated-industry scope (external counsel)."
+later_review: "knowledge-base/legal/audits/2026-12-counsel-review-14436-repin.md (2026-12-28, PR #14883 (#14436): triggers 1 and 3 above fire on the merge of that PR and are answered there, conditionally until its pre-merge conditions are met)"
 ---
 
 # Counsel review audit - #14436 (PR #14790): CLO Counsel Review Attestation

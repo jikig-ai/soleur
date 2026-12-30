@@ -1,5 +1,6 @@
-// Vendored verbatim from github.com/paradigmxyz/iron-proxy proto/transform/v1/transform.proto at v0.56.0
-// (commit 3d96ce8dd2ca093051b75ccb0c9e5e1db52d1c04), Apache-2.0 (originally measured in the ADR-325 spike,
+// Vendored verbatim from github.com/paradigmxyz/iron-proxy proto/transform/v1/transform.proto at commit
+// aa1d2c01e931209b533f764acf0dc306b1143f90 (three commits after v0.65.0), the commit our image is built from
+// (infra/iron-proxy-build/v0.65.0-soleur.1.env, #14436), Apache-2.0 (originally measured in the ADR-325 spike,
 // retired in #13946; #11637 PR-3b1, CTO F91). Embedded as text in the hook bundle (./main.ts parses it) and read
 // by tests: types.test.ts asserts the field names of ./types.ts against it, and the conformance harness encodes
 // and decodes through it. Re-vendor when the pinned image digest changes; types.test.ts pins this file via

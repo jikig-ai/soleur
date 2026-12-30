@@ -40,6 +40,7 @@ import net from "node:net";
 import { dirname, join } from "node:path";
 import tls from "node:tls";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 import { gunzipSync, gzipSync } from "node:zlib";
 
 import pino from "pino";
@@ -1363,6 +1364,85 @@ ROWS["upgrade-pipelined"] = async ({ main: c }) => {
     JSON.stringify(control.statuses) === "[200,403]" && JSON.stringify(control.upstream) === JSON.stringify([`GET api.github.com/repos/${PUBLIC_REPO} clean`]) &&
     Object.values(upgrades).every((o) => o.statuses.length > 0 && o.statuses.every((status) => status === 403) && o.upstream.length === 0);
   return { verdict: verdict(ok), expected: { control: "200 then 403, one request upstream", upgrades: "every answer the hook's 403, zero requests upstream" }, observed };
+};
+
+/** Sends `head` to `port` and, once that is answered 200, `payload` as it is: no TLS. `head: null` sends the payload alone. */
+function plainHttp(port: number, head: string | null, payload: string): Promise<{ connect: number | null; statuses: number[] }> {
+  return new Promise((resolve, reject) => {
+    const sock = net.connect(port, "127.0.0.1");
+    let connect: number | null = null;
+    let text = "";
+    const done = () => {
+      clearTimeout(timer);
+      sock.destroy();
+      resolve({ connect, statuses: [...text.matchAll(/HTTP\/1\.1 (\d{3}) /g)].map((m) => Number(m[1])) });
+    };
+    const send = () => {
+      sock.on("data", (d: Buffer) => (text += d.toString("latin1")));
+      sock.on("close", done);
+      sock.resume();
+      sock.write(payload);
+    };
+    // Armed before anything is sent: a CONNECT that is never answered ends here too, with `connect` null.
+    const timer = setTimeout(done, 5_000);
+    // A reset after the answer keeps what was read: `close` follows and resolves with it.
+    sock.on("error", (e) => {
+      if (text === "") reject(e);
+    });
+    if (head === null) return void send();
+    sock.write(head);
+    readHead(sock).then(({ head: answer }) => {
+      connect = Number(/^HTTP\/1\.[01] (\d{3})/.exec(answer)?.[1] ?? 0);
+      if (connect === 200) send();
+      else done();
+    }, reject);
+  });
+}
+
+/** A plain-HTTP request to an inject host is refused before the token exists for it: not through the forwarder, not on the
+ *  injector's own tunnel listener with the router's credential, with or without a CONNECT (#14436). `gatewayDials` and `upstream`
+ *  count the forwarder's path only. The injector would dial a plain-HTTP upstream directly, past the forwarder, which this row
+ *  cannot see: the probe row `require-tls-plain-http` counts those dials and finds none after a hook's refusal of the
+ *  second form below. Two layers refuse it. Inside a CONNECT to :443 the injector reads a `Host` without a port as port 80 and answers 400 itself. With `:443`
+ *  in the `Host` that check passes and the hook answers 403: there is no server name, which the core reads as `host-mismatch`.
+ *  Without a CONNECT only the hook refuses. The control is the same read inside TLS. */
+ROWS["plain-http-refused"] = async ({ main: c }) => {
+  const arm = c.arm;
+  if (!arm) return { verdict: "error", error: "no arm captured" };
+  const basic = (u: string) => `Basic ${Buffer.from(u, "utf8").toString("base64")}`;
+  const connect = (auth: string) => `CONNECT api.github.com:443 HTTP/1.1\r\nHost: api.github.com:443\r\nProxy-Authorization: ${auth}\r\n\r\n`;
+  const read = (target: string, extra = "", host = "api.github.com") => `GET ${target} HTTP/1.1\r\nHost: ${host}\r\nUser-Agent: probe\r\nAuthorization: token ${c.standIn}\r\nConnection: close\r\n${extra}\r\n`;
+  const tunnelListen = Number(arm.tunnelPath.split(":")[1]);
+  const session = basic(`${c.workspaceId}:${c.forwarder.token}`);
+  const router = basic(`router:${arm.routerCredential}`);
+  resetRecords();
+  const control = { statuses: await pipelined(c, "api.github.com", read("/repos/o/r")), upstream: seen(c) };
+  const ported = read("/repos/o/r", "", "api.github.com:443");
+  const cases = {
+    throughForwarder: () => plainHttp(c.forwarder.port, connect(session), read("/repos/o/r")),
+    throughForwarderPorted: () => plainHttp(c.forwarder.port, connect(session), ported),
+    onTunnelListen: () => plainHttp(tunnelListen, connect(router), read("/repos/o/r")),
+    onTunnelListenPorted: () => plainHttp(tunnelListen, connect(router), ported),
+    absoluteForm: () => plainHttp(tunnelListen, null, read("http://api.github.com/repos/o/r", `Proxy-Authorization: ${router}\r\n`)),
+  };
+  const observed: Record<string, { connect: number | null; statuses: number[]; vended: number; refused: string[]; gatewayDials: number; upstream: number }> = {};
+  for (const [name, send] of Object.entries(cases)) {
+    resetRecords();
+    resetStore(c);
+    const r = await send();
+    observed[name] = { ...r, vended: c.store.vended.length, refused: c.store.refused.map((f) => f.subreason ?? ""), gatewayDials: S.gw.length, upstream: S.upstream.length };
+  }
+  const nothing = { vended: 0, gatewayDials: 0, upstream: 0 };
+  const byInjector = { connect: 200, statuses: [400], refused: [], ...nothing };
+  const byHook = { connect: 200, statuses: [403], refused: ["host-mismatch"], ...nothing };
+  const expected = {
+    control: { statuses: [200], upstream: ["GET api.github.com/repos/o/r credentialed"] },
+    throughForwarder: byInjector, throughForwarderPorted: byHook,
+    onTunnelListen: byInjector, onTunnelListenPorted: byHook,
+    absoluteForm: { ...byHook, connect: null },
+  };
+  const all = { control, ...observed };
+  return { verdict: verdict(isDeepStrictEqual(all, expected)), expected, observed: all };
 };
 
 /** AC-B23 / G8 (CTO Q5): `Host: github.com` inside an api.github.com tunnel: the injector's 400, no request reaches the core. */
@@ -2758,7 +2838,7 @@ async function packNpmPackage(): Promise<Buffer> {
 
 const MAIN_ROWS = ["chain-live", "core-dump-limits", "b3-real-output-scrub", "process-env-argv", "read-vends-c15", "f95-stand-in-position", "off-allowlist-refused",
   "forward-foreign-api-read", "forward-foreign-clone", "forward-no-credential-targets", "inject-both-formats", "own-list-pagination", "upgrade-pipelined",
-  "g8-host-mismatch", "empty-header-map", "type-file-reread", "push-approval", "push-over-cap", "tunnel-listen-l20", "bwrap-chain-dir", "rss-budget"];
+  "plain-http-refused", "g8-host-mismatch", "empty-header-map", "type-file-reread", "push-approval", "push-over-cap", "tunnel-listen-l20", "bwrap-chain-dir", "rss-budget"];
 const ORDER = [...MAIN_ROWS, "revocation-flag-off", "revocation-web-off", "channel-timeout", "hook-killed-latch", "hook-hung-watchdog", "dispose-web-off",
   "concurrent-4-chains-cap", "sdk-d-trust", "sdk-prompt-addendum-matrix", "sdk-redirect-and-npm",
   "sdk-source-archive", "sdk-release-download", "sdk-actions-log", "sdk-read-commands", "sdk-search-and-fields", "sdk-graphql-stub", "sdk-graphql-refusals", "sdk-open-pull-request", "sdk-npm-install", "sdk-other-repositories", "lfs-get-through-chain",
@@ -2767,7 +2847,7 @@ const ORDER = [...MAIN_ROWS, "revocation-flag-off", "revocation-web-off", "chann
 const PINNED_ROWS = `
 chain-live core-dump-limits b3-real-output-scrub process-env-argv read-vends-c15 f95-stand-in-position off-allowlist-refused
 forward-foreign-api-read forward-foreign-clone forward-no-credential-targets inject-both-formats own-list-pagination upgrade-pipelined
-g8-host-mismatch empty-header-map type-file-reread push-approval push-over-cap tunnel-listen-l20 bwrap-chain-dir rss-budget
+plain-http-refused g8-host-mismatch empty-header-map type-file-reread push-approval push-over-cap tunnel-listen-l20 bwrap-chain-dir rss-budget
 revocation-flag-off revocation-web-off channel-timeout hook-killed-latch hook-hung-watchdog dispose-web-off
 concurrent-4-chains-cap sdk-d-trust sdk-prompt-addendum-matrix sdk-redirect-and-npm
 sdk-source-archive sdk-release-download sdk-actions-log sdk-read-commands sdk-search-and-fields sdk-graphql-stub sdk-graphql-refusals sdk-open-pull-request sdk-npm-install sdk-other-repositories lfs-get-through-chain

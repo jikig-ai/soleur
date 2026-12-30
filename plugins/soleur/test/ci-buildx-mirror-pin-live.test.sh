@@ -17,8 +17,8 @@
 #   - clause 5: every tracked text file containing `buildx` or `builder` (git grep -lI), since
 #     BX_CREATE_RE, even split across a trailing backslash, cannot match a file without one of them.
 # Fails when it finds no setup-buildx step (the checker's step-total floor) and prints `<N> setup-buildx
-# steps checked`. Today's population: 4 steps (ci.yml, reusable-release.yml, build-inngest-config-bundle.yml,
-# egress-chain-measure.yml).
+# steps checked`. Today's population: ci.yml, reusable-release.yml, build-inngest-config-bundle.yml,
+# egress-chain-measure.yml (three steps) and the injector image's mirror workflow.
 # CONSERVATION. N must EQUAL an independent grep count: non-comment lines holding `setup-buildx-action@`
 # across the clause 1-4 files, so a step the checker's step parser misses (e.g. a folded `uses: >-`)
 # cannot drop out of the census silently. It and the assertion floor report via printf + exit 1, never
