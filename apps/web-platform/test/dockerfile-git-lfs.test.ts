@@ -142,7 +142,7 @@ describe("runner image ships git-lfs 3.6.1 off PATH", () => {
   // Three files name the same path and the same prefix, in three languages: a change in one leaves every download refused.
   it("the agent's texts, the image and the broker agree on the command's path and the stand-in's prefix", () => {
     const destination = instructions.find((l) => l.startsWith("COPY ") && l.includes("infra/lfs-get.sh"))?.split(" ").at(-1);
-    expect(BROKER_LIVE_PROMPT_ADDENDUM).toContain(`\`${destination} <oid> <size> <ext>\``);
+    expect(BROKER_LIVE_PROMPT_ADDENDUM).toContain(`\`${destination} '<oid>' '<size>' '<ext>'\``);
     const prefix = /case \$\{GIT_INSTALLATION_TOKEN:-\} in (\S+)\*\) ;;/.exec(readFileSync(path.join(APP, "infra/lfs-get.sh"), "utf8"))?.[1];
     expect(readFileSync(path.join(APP, "server/credential-broker/b1-seam.ts"), "utf8")).toContain(`\`${prefix}\${randomBytes(16)`);
   });

@@ -1278,6 +1278,40 @@ export async function notifyTaskCompleted(opts: {
   });
 }
 
+/**
+ * A hosted chat turn that was refused, cut, capped or failed (#14551): one inbox item and the usual nudge, for the founder who
+ * ran it and does not have the conversation open. The chat itself shows the text to one who does. Title by the CPO, 2026-12-28.
+ * `turnId` is unique to the turn, so a repeated call adds nothing.
+ */
+export async function notifyTaskStopped(opts: {
+  userId: string;
+  conversationId: string;
+  workspaceId: string;
+  turnId: string;
+}): Promise<void> {
+  try {
+    if (isConversationViewed(opts.userId, opts.conversationId)) return;
+  } catch (err) {
+    reportSilentFallback(err, {
+      feature: "inbox",
+      op: "task-stopped-viewing-check-failed",
+      message: "isConversationViewed threw; notifying anyway",
+      extra: { conversationId: opts.conversationId },
+    });
+  }
+  const path = `/dashboard/chat/${opts.conversationId}`;
+  await notifyInboxItem({
+    workspaceId: opts.workspaceId,
+    userId: opts.userId,
+    severity: "info",
+    source: "system",
+    title: "Soleur stopped before finishing your request",
+    sourceRef: { path },
+    dedupKey: `task-stopped:${opts.userId}:${opts.turnId}`,
+    deepLinkPath: path,
+  });
+}
+
 // ---------------------------------------------------------------------------
 // DSAR export notifications (Phase 4 of feat-dsar-art15-export-endpoint
 // #3637, plan rev-2 C2 fold of dsar-email.ts).

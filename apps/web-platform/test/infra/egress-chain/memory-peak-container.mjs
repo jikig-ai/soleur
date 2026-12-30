@@ -516,8 +516,8 @@ async function spawnRealChain(index, infra) {
     const usePrlimit = existsSync(PRLIMIT_BIN);
     const spawnCmd = usePrlimit ? PRLIMIT_BIN : process.execPath;
     const spawnArgs = usePrlimit
-      ? ["--core=0", "--", process.execPath, "--max-old-space-size=128", EGRESS_HOOK_PATH, "--chain-dir", chainDir]
-      : ["--max-old-space-size=128", EGRESS_HOOK_PATH, "--chain-dir", chainDir];
+      ? ["--core=0", "--", process.execPath, "--max-old-space-size=128", "--max-semi-space-size=4", EGRESS_HOOK_PATH, "--chain-dir", chainDir]
+      : ["--max-old-space-size=128", "--max-semi-space-size=4", EGRESS_HOOK_PATH, "--chain-dir", chainDir];
     hook = spawn(spawnCmd, spawnArgs, {
       detached: true,
       env: { PATH: "/usr/local/bin:/usr/bin:/bin" },
@@ -574,6 +574,7 @@ async function spawnRealChain(index, infra) {
           binding: { sessionId, workspaceId, conversationId, requesterUserId },
           repositories: ["o/r"],
           repositoryIds: [1],
+          defaultBranch: "main",
           credentialStandIn: standIn,
         },
         subkey: subkey.toString("base64"),

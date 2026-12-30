@@ -92,13 +92,16 @@ echo "=== token-drift workflow consumer ==="
 # Selecting the step and asserting inside ITS OWN parsed field is the shape the sibling
 # detector suite's W10 adopted for the same reason. A comment cannot survive yaml.safe_load,
 # and a missing step is a hard failure rather than a silent zero-match.
+#
+# LOADER. Every parse of the workflow here takes CSafeLoader when libyaml is present and the pure-python
+# SafeLoader otherwise. Same document either way; the C one takes about 0.01 s instead of 0.4 s per parse.
 step_get() {
   python3 - "$WF" "$1" "$2" <<'PYF'
 import sys, yaml
 wf, sel, path = sys.argv[1], sys.argv[2], sys.argv[3]
 kind, want = sel.split(":", 1)
 step = None
-for job in yaml.safe_load(open(wf))["jobs"].values():
+for job in yaml.load(open(wf), Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))["jobs"].values():
     for st in job.get("steps", []) or []:
         if kind == "id" and st.get("id") == want:
             step = st
@@ -150,7 +153,7 @@ flatten_body() { tr '\n' ' ' <<<"$(strip_comments "$1")" | tr -s ' '; }
 all_step_ifs() {
   python3 - "$WF" <<'PYA'
 import sys, yaml
-for job in yaml.safe_load(open(sys.argv[1]))["jobs"].values():
+for job in yaml.load(open(sys.argv[1]), Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))["jobs"].values():
     for st in job.get("steps", []) or []:
         v = st.get("if")
         if v is not None:
@@ -185,7 +188,7 @@ python3 - "$WF" "$TMP/stub" <<'PYS'
 import sys, yaml
 wf, out = sys.argv[1], sys.argv[2]
 body = None
-for job in yaml.safe_load(open(wf))["jobs"].values():
+for job in yaml.load(open(wf), Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))["jobs"].values():
     for st in job.get("steps", []) or []:
         if st.get("id") == "token_drift":
             body = st.get("run")
@@ -1929,7 +1932,7 @@ def build(wf, row, field, payload):
 
 if __name__ == "__main__":
     mode, path = sys.argv[1], sys.argv[2]
-    wf = yaml.safe_load(open(path))
+    wf = yaml.load(open(path), Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
     if mode == "scan":
         recs, n = scan(wf)
         for k, who in recs:
@@ -2010,7 +2013,7 @@ else
 fi
 
 echo "R3b: the scan's population includes every unit of the sole-copy-protection-check job (#9927 item 9)"
-_sc_want=$(python3 -c 'import sys,yaml; j=yaml.safe_load(open(sys.argv[1]))["jobs"].get("sole-copy-protection-check") or {}; print(1+len(j.get("steps") or []) if j else 0)' "$WF") || _sc_want=0
+_sc_want=$(python3 -c 'import sys,yaml; j=yaml.load(open(sys.argv[1]), Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))["jobs"].get("sole-copy-protection-check") or {}; print(1+len(j.get("steps") or []) if j else 0)' "$WF") || _sc_want=0
 _sc_units=$(cut -f2 <<<"$(grep '^unit' <<<"$R_REAL")" | grep -c '^sole-copy-protection-check/') || _sc_units=0
 _r3b=1
 (( _sc_want >= 10 )) || { _r3b=0; echo "    the job has ${_sc_want} units, expected the job-level unit plus at least 9 steps"; }
@@ -2031,7 +2034,7 @@ _head="Reclaiming survivors that state forgot"
 printf '#### Reclaiming survivors that state forgot\nsee "### Reclaiming survivors that state forgot" in prose\n' > "$TMP/rb-neg.md"
 printf '### Reclaiming survivors that state forgot (x)\n' > "$TMP/rb-pos.md"
 if runbook_heading_ok "$_rb" && runbook_heading_ok "$TMP/rb-pos.md" && ! runbook_heading_ok "$TMP/rb-neg.md" \
-   && python3 -c 'import re,sys,yaml; w=yaml.safe_load(open(sys.argv[1])); c=[re.sub(r"[\"\\\\]\s*\n\s*echo [\"]"," ",str(s.get("run",""))).count(sys.argv[2]) for j in w["jobs"].values() for s in j.get("steps",[]) or [] if str(s.get("name","")).startswith("File an issue for orphaned rehearsal hosts")]; sys.exit(0 if len(c)>=2 and min(c)>=1 else 1)' "$WF" "$_head"; then
+   && python3 -c 'import re,sys,yaml; w=yaml.load(open(sys.argv[1]), Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader)); c=[re.sub(r"[\"\\\\]\s*\n\s*echo [\"]"," ",str(s.get("run",""))).count(sys.argv[2]) for j in w["jobs"].values() for s in j.get("steps",[]) or [] if str(s.get("name","")).startswith("File an issue for orphaned rehearsal hosts")]; sys.exit(0 if len(c)>=2 and min(c)>=1 else 1)' "$WF" "$_head"; then
   pass "each filer body names the runbook section, the section exists as a real heading, and a demoted or prose-only mention does not satisfy the check"
 else
   fail "a filer body no longer names '${_head}', the runbook heading was renamed or demoted, or the heading check cannot reject a prose-only mention — the issue would point at nothing"
@@ -2896,7 +2899,7 @@ ROWS = [
 
 if __name__ == "__main__":
     mode, path = sys.argv[1], sys.argv[2]
-    wf = yaml.safe_load(open(path))
+    wf = yaml.load(open(path), Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
     TF_TEXT = open(os.environ["R10_TF"]).read() if os.environ.get("R10_TF") else ""
     if mode in ("r7", "r8", "r10", "r11"):
         v = {"r7": r7, "r8": r8, "r10": r10, "r11": r11}[mode](wf)
@@ -2989,7 +2992,7 @@ R9_DIR="$TMP/r9"
 mkdir -p "$R9_DIR/bin"
 python3 - "$WF" "$R9_DIR" <<'PYD'
 import sys, yaml, os
-wf = yaml.safe_load(open(sys.argv[1]))
+wf = yaml.load(open(sys.argv[1]), Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
 for job in ("rung2-rehearsal-orphan-sweep", "inngest-rehearsal-orphan-sweep"):
     st = next(s for s in wf["jobs"][job]["steps"] if s.get("id") == "sweep")
     open(os.path.join(sys.argv[2], job + ".sh"), "w").write(st["run"])
@@ -3351,7 +3354,7 @@ SHIM
 chmod +x "$R9_DIR/bin/gh"
 python3 - "$WF" "$R9_DIR" <<'PYD'
 import sys, yaml, os
-wf = yaml.safe_load(open(sys.argv[1]))
+wf = yaml.load(open(sys.argv[1]), Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
 for job in ("rung2-rehearsal-orphan-sweep", "inngest-rehearsal-orphan-sweep"):
     st = next(s for s in wf["jobs"][job]["steps"] if str(s.get("name", "")).startswith("File an issue for orphaned rehearsal hosts"))
     open(os.path.join(sys.argv[2], job + ".filer.sh"), "w").write(st["run"].replace("/tmp/orphan-body", "${RUNNER_TEMP}/orphan-body"))
@@ -3403,7 +3406,7 @@ python3 - "$WF" "$TMP/ssh_stub.body" <<'PYS'
 import sys, yaml
 wf, out = sys.argv[1], sys.argv[2]
 body = None
-for job in yaml.safe_load(open(wf))["jobs"].values():
+for job in yaml.load(open(wf), Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))["jobs"].values():
     for st in job.get("steps", []) or []:
         if st.get("id") == "ssh_token_drift":
             body = st.get("run")

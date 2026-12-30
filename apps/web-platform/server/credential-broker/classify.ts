@@ -9,7 +9,7 @@
  *                                  `intercept.ts`'s
  *   step 5    `classifyRequest`    GraphQL, the allowlist, the per-host templates, AC-B14, the class-keyed encoding check
  *                                  (F97, F104), AC-L7 discovery, the receive-pack body through `receive-pack.ts` (F101) and the
- *                                  `fast_forward` push-option refusal (F100)
+ *                                  refs a push may never write (`pushRefusal`, #14893)
  *
  * A read is a request matching a read template: a `GET` or `HEAD` one, the upload-pack `POST` of a fetch, or the Git LFS batch
  * `POST` of a download. A request matching
@@ -26,6 +26,7 @@ import {
   ARCHIVE_HOST,
   decodePercent,
   GITHUB_HOST,
+  GRAPHQL_TARGET,
   INVISIBLE_CHARS,
   matchPolicy,
   normalizeHost,
@@ -33,11 +34,13 @@ import {
   type PolicyRoute,
   type RequestTarget,
 } from "./egress-policy";
-import { VEND_PUSH_MAX_UPDATES, vendRestTemplate } from "@/server/approval/canonical";
+import { isZeroCommitSha, vendRestTemplate } from "@/server/approval/canonical";
 import { decodeVendRestBody, parseVendRestBody, VEND_REST_BODY_CAP_BYTES } from "@/server/approval/vend-rest-body";
+import { rewriteGraphqlRead } from "./graphql-read";
 import { parseReceivePackRequest, type ReceivePackRequest } from "./receive-pack";
+import { isPlainObject, onAllowlist } from "./request-checks";
 import type { GithubInjectHost } from "./inject-hosts";
-import type { VEND_INTERCEPT_SUBREASONS, VendReason } from "./vend-audit-keys";
+import type { GraphqlSubreason, PushRefusal, VEND_INTERCEPT_SUBREASONS, VendReason } from "./vend-audit-keys";
 import { VEND_BODY_CAP_BYTES } from "./vend-limits";
 
 type InterceptSubreason = (typeof VEND_INTERCEPT_SUBREASONS)[number];
@@ -197,7 +200,7 @@ export function structuralRefusal(req: Pick<InterceptedRequest, "method" | "requ
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------
-// Bodies: gzip and the receive-pack push options (F97, F100, F101, rows 9, 20, 22, 44)
+// Bodies: gzip (F97, rows 9, 20, 44)
 // ---------------------------------------------------------------------------------------------------------------------------
 
 /** A view (never a copy-typed Buffer), so a decoded and an identity body compare equal. */
@@ -239,20 +242,6 @@ export function decodeGzipMember(body: Uint8Array, limit: number): { ok: true; b
   return { ok: true, bytes: view(out.buffer) };
 }
 
-/**
- * Whether a push option names `fast_forward` (F100): the name is the text before the first `=` (the whole option when bare),
- * with every character but an ASCII letter or digit removed and lowercased; any name containing `fastforward` is refused
- * (`fast_forward:yes`, `fast.forward`, `server-fast-forward`, `fast_forward_verified`: review of #13848, security S2). Any
- * value, or none. `fast_forward` is computed by the server from the pack (`fast-forward.ts`, F86) and shown on the card; an
- * agent-supplied option spelled like it would put a second, agent-chosen fast-forward claim on the card, so the push is
- * refused rather than hashed or stripped.
- */
-export function isFastForwardPushOption(option: string): boolean {
-  const eq = option.indexOf("=");
-  const name = (eq === -1 ? option : option.slice(0, eq)).replace(/[^A-Za-z0-9]/g, "").toLowerCase();
-  return name.includes("fastforward");
-}
-
 // ---------------------------------------------------------------------------------------------------------------------------
 // Step 5: classification
 // ---------------------------------------------------------------------------------------------------------------------------
@@ -287,13 +276,15 @@ export type Classification =
    * `repository` is absent on a read by the repository's id (PR-3e, CTO N7): the session holds ids without names.
    */
   | { outcome: "inject"; class: "read" | "push-discovery"; repository?: string; decoded?: Uint8Array }
+  /** A GraphQL read (#14892): `body` is the query that `graphql-read.ts` wrote, and the only one that may go on. */
+  | { outcome: "inject"; class: "graphql"; body: Uint8Array }
   /** Send on without a credential (PR-3e, CTO E1): a read the session's token must not go with. `decoded` as for `inject`. */
   | { outcome: "forward"; class: "read"; decoded?: Uint8Array }
   /** A REST write for `decideVend` / `createVend`: kind `rest`, these fields, `bodyBytes` for the create's cap check. */
   | { outcome: "write"; class: "rest"; repository: string; fields: RestFields; bodyBytes: number }
   /**
    * A git push for `decideVend` / `createVend` (method POST, kind `git-push`), parsed by `receive-pack.ts`'s
-   * `parseReceivePackRequest`, the one parser (F101), with at least one update and no `fast_forward` push option (F100). The
+   * `parseReceivePackRequest`, the one parser (F101), with exactly one update that `pushRefusal` lets through (#14893). The
    * interceptor builds the fields from `push` and `fast-forward.ts` (F86): `{repository, updates (+ fast_forward),
    * capabilities, push_options}`. `decoded`: a gzip body's decoded bytes (CTO R6, as for an upload-pack read).
    */
@@ -302,12 +293,34 @@ export type Classification =
       outcome: "deny";
       class: AuditClass;
       reason: Extract<VendReason, "graphql-refused" | "not-allowlisted" | "unclassified" | "invalid-action" | "body-too-large">;
-      subreason?: Extract<InterceptSubreason, "outside-allowlist" | "no-repository" | "content-type" | "encoding" | "request-target" | "too-many-updates" | "push-option" | "receive-pack" | "body-over-card-cap" | "body-not-showable">;
+      subreason?: Extract<InterceptSubreason, "outside-allowlist" | "no-repository" | "content-type" | "encoding" | "request-target" | "too-many-updates" | "push-option" | "receive-pack" | "body-over-card-cap" | "body-not-showable" | "default-branch" | "ref-outside-heads" | "delete" | "default-branch-unknown" | GraphqlSubreason>;
       /** A receive-pack body that parsed and is refused anyway: its ref names go in the git reply's `ng` lines (CTO R1). */
       push?: ReceivePackRequest;
     };
 
 type Deny = Extract<Classification, { outcome: "deny" }>;
+
+const BRANCH_PREFIX = "refs/heads/";
+/** Refused whatever the default branch is: a repository that renamed its default branch often still deploys from the old one. */
+const PROTECTED_BRANCHES: readonly string[] = Object.freeze(["main", "master"]);
+
+/**
+ * Why a push with at least one ref update is refused whatever is approved, or null (#14893, Guard 4). The broker updates one
+ * branch per push: never the default branch, `main` or `master`, never a ref outside `refs/heads/`, never a delete, never two
+ * refs, never with a push option (an option can skip a check or start something on the server). Names are compared byte for byte, as git does. An unknown default branch (`null`) refuses every push, because
+ * any branch could be the one. The count comes before the checks that read one update, so none of them can miss a second one.
+ */
+function pushRefusal(push: ReceivePackRequest, defaultBranch: string | null): PushRefusal | null {
+  if (!defaultBranch) return "default-branch-unknown";
+  if (push.updates.length !== 1) return "too-many-updates";
+  const [{ ref, new: target }] = push.updates;
+  if (isZeroCommitSha(target)) return "delete";
+  if (!ref.startsWith(BRANCH_PREFIX)) return "ref-outside-heads";
+  const branch = ref.slice(BRANCH_PREFIX.length);
+  if (branch === defaultBranch || PROTECTED_BRANCHES.includes(branch)) return "default-branch";
+  return push.pushOptions.length > 0 ? "push-option" : null;
+}
+
 const deny = (cls: AuditClass, reason: Deny["reason"], subreason?: Deny["subreason"]): Deny =>
   subreason ? { outcome: "deny", class: cls, reason, subreason } : { outcome: "deny", class: cls, reason };
 
@@ -355,7 +368,6 @@ function isLfsContentType(headers: Headers): boolean {
 const LFS_BATCH_KEYS: readonly string[] = ["operation", "transfers", "ref", "objects", "hash_algo"];
 const LFS_BATCH_MAX_OBJECTS = 1000;
 
-const isPlainObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const hasOnly = (o: Record<string, unknown>, keys: readonly string[]): boolean => Object.keys(o).every((k) => keys.includes(k));
 
 /** One object of a batch: a lowercase sha256 and a size, nothing else. */
@@ -384,10 +396,6 @@ function isLfsDownloadBatch(body: Uint8Array): boolean {
 
 const FLUSH = [0x30, 0x30, 0x30, 0x30]; // "0000"
 const isFlushOnly = (b: Uint8Array): boolean => b.length === 4 && FLUSH.every((c, i) => b[i] === c);
-
-function onAllowlist(repository: string, repositories: readonly string[]): boolean {
-  return repositories.some((r) => r.toLowerCase() === repository);
-}
 
 /** A gzip body that did not decode within the cap (F104: one rule for the upload-pack POST and a push). */
 const gzipFailure = (tooLarge: boolean, cls: AuditClass): Deny => (tooLarge ? deny(cls, "body-too-large") : deny(cls, "invalid-action", "encoding"));
@@ -472,8 +480,24 @@ function readUploadPack(input: ClassifyInput): Deny | { outcome: "ok"; decoded?:
 }
 
 /**
+ * GraphQL (#14892). The rewriter reads the bytes as they came, so only the one form of request it knows gets that far: gh's own,
+ * with no other schema feature switched on than the one gh asks for.
+ */
+function readGraphql(input: ClassifyInput, repositories: readonly string[]): Classification {
+  const { headers } = input;
+  const known =
+    input.method === "POST" &&
+    input.requestTarget === GRAPHQL_TARGET &&
+    isJsonContentType(headers) &&
+    headerValues(headers, "content-encoding").length === 0 &&
+    headerValues(headers, "graphql-features").every((v) => v === "merge_queue");
+  const read = known ? rewriteGraphqlRead(input.body, repositories) : ({ ok: false, subreason: "graphql-form" } as const);
+  return read.ok ? { outcome: "inject", class: "graphql", body: read.body } : deny("graphql", "graphql-refused", read.subreason);
+}
+
+/**
  * Classifies one request on a bound inject host against the session's repositories, by name (`InterceptSession.repositories`)
- * or by id (`repositoryIds`). Order: request-target; GraphQL (`graphql-refused`, B-6); the repository, before any approval read
+ * or by id (`repositoryIds`). Order: request-target; GraphQL (`readGraphql`, B-6); the repository, before any approval read
  * (L-j); the route and its body and header checks. A read outside the session's repositories, an own compare that names another
  * one and an own github.com read with no rule go on without the credential (PR-3e, CTO E1 to E3). What does not is refused:
  * `no-repository` when the bytes name none (#13871), `outside-allowlist` when it is off the allowlist, else `unclassified`.
@@ -481,13 +505,14 @@ function readUploadPack(input: ClassifyInput): Deny | { outcome: "ok"; decoded?:
  * upload-pack POST and a push, identity or one single-member `gzip` decoded within `VEND_BODY_CAP_BYTES`, once, here. The
  * decoded bytes are returned (`decoded`) and the interceptor's stand-in check reads them after the gate and before any
  * approval read or inject (review of #13848, CTO R6), so no body is inflated twice and every gzip body that injects or is
- * written is one that check read. No other encoding reaches an inject or a write.
+ * written is one that check read. No other encoding reaches an inject or a write. `defaultBranch` is the repository's, or null
+ * when unknown (`pushRefusal`, #14893); only a push reads it.
  */
-export function classifyRequest(input: ClassifyInput, repositories: readonly string[], repositoryIds: readonly number[]): Classification {
+export function classifyRequest(input: ClassifyInput, repositories: readonly string[], repositoryIds: readonly number[], defaultBranch: string | null): Classification {
   const target: RequestTarget | null = parseRequestTarget(input.requestTarget);
   if (target === null) return deny("unknown", "invalid-action", "request-target");
   const match = matchPolicy(input.host, input.method, target);
-  if (match.route === "graphql") return deny("graphql", "graphql-refused");
+  if (match.route === "graphql") return readGraphql(input, repositories);
   const noRepository = deny("unknown", "not-allowlisted", "no-repository");
   // PR-3e (CTO E2): a path on the archive host without a repository is no address GitHub serves.
   if (match.route === "unresolved") return input.host === ARCHIVE_HOST ? noRepository : forwardOr(noRepository, input, target);
@@ -536,16 +561,15 @@ export function classifyRequest(input: ClassifyInput, repositories: readonly str
         decoded = d.bytes;
       }
       // The one parser (F101): any parse failure or a body with no ref update (a gzipped `0000`) is invalid-action /
-      // `receive-pack`; more ref updates than the canonical push action admits (review of #13848, perf P1: before any walk or
-      // approval read) is `too-many-updates`, the one with its own agent text (CPO P6). Each cause its own subreason (obs N2).
+      // `receive-pack`; what `pushRefusal` names is refused here, before any walk or approval read (review of #13848, perf P1), so
+      // no approval releases it. Each cause its own subreason (obs N2).
       // A body that parsed carries its request on the refusal, for the git reply's ref lines (CTO R1).
       const parsed = parseReceivePackRequest(decoded ?? input.body);
       if (!parsed.ok) return deny(cls, "invalid-action", "receive-pack");
       const refused = (subreason: Deny["subreason"]): Deny => ({ ...deny(cls, "invalid-action", subreason), push: parsed.request });
       if (parsed.request.updates.length === 0) return refused("receive-pack");
-      if (parsed.request.updates.length > VEND_PUSH_MAX_UPDATES) return refused("too-many-updates");
-      // F100: an agent-supplied fast_forward push option is refused, never hashed as sent, dropped or stripped.
-      if (parsed.request.pushOptions.some(isFastForwardPushOption)) return refused("push-option");
+      const refusal = pushRefusal(parsed.request, defaultBranch);
+      if (refusal !== null) return refused(refusal);
       return { outcome: "write", class: "git-push", repository, push: parsed.request, ...(decoded ? { decoded } : {}) };
     }
     case "rest-write": {

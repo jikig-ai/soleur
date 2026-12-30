@@ -1,10 +1,10 @@
-// What a repository-limited token reads over GitHub GraphQL (#14892, PR 3). It sends the captured gh queries, rewritten as PR 4's
-// hook will rewrite them but with both sub-issue counts, and a few queries of its own. The workflow log is public: each line holds
-// fixed words only, never an answer.
+// What a repository-limited token reads over GitHub GraphQL (#14892, PR 3). It sends the captured gh queries as the credential
+// broker's hook rewrites them, with its own code, and a few queries of its own. The workflow log is public: each line holds fixed
+// words only, never an answer.
 //
-// Usage: GRAPHQL_REACH_TOKEN=<token> GRAPHQL_REACH_TARGETS=<json> node graphql-reach.mjs [--confirm]
-// Exit: 1 a check failed, else 2 an answer decided nothing or the script refused to run, else 0. `noted` does not count: it is a
-// known count, or something that this script never measures.
+// Usage: GRAPHQL_REACH_TOKEN=<token> GRAPHQL_REACH_TARGETS=<json> npx tsx graphql-reach.mjs [--confirm]
+// Exit: 1 a check failed, else 2 an answer decided nothing or the script refused to run, else 0. `noted` does not count: it is
+// something that this script never measures.
 // Needs the packages of apps/web-platform, and for --confirm without a token a gh that is logged in.
 //
 // It is run by hand; no workflow runs it. A hidden target and a missing one look the same, so for each run:
@@ -22,7 +22,8 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { Kind, parse, print as printQuery, visit } from "graphql";
+import { Kind, parse } from "graphql";
+import { rewriteGraphqlRead } from "../../../server/credential-broker/graphql-read.ts";
 
 const FIXTURE = new URL("../../credential-broker/fixtures/gh-queries.json", import.meta.url);
 const API = "https://api.github.com/graphql";
@@ -56,7 +57,7 @@ const oddWord = (words) => words.find((word) => !DENIED.includes(word));
 const pass = (reason) => ({ result: "pass", reason });
 const fail = (reason) => ({ result: "fail", reason });
 const unknown = (reason) => ({ result: "inconclusive", reason });
-// Known: PR 4 leaves this field out, or this script does not measure it. It does not change the exit code.
+// This script does not measure it. It does not change the exit code.
 const noted = (reason) => ({ result: "noted", reason });
 class Unmeasured extends Error {
   constructor(reason) {
@@ -116,67 +117,17 @@ function parsed(answer) {
   return { data: answer.data ?? {}, errors, words, text: JSON.stringify(answer) };
 }
 
-const string = (value) => ({ kind: Kind.STRING, value });
-const argument = (name, value) => ({ kind: Kind.ARGUMENT, name: { kind: Kind.NAME, value: name }, value });
-const field = (node, name, args) => ({
-  ...node,
-  alias: node.alias ?? (name === node.name.value ? undefined : node.name),
-  name: { kind: Kind.NAME, value: name },
-  arguments: args,
-});
-
-// The rewrites of the plan's PR 4, for the captured queries only. `target` has repo, number and url. Without a cursor, the
-// `after` argument is left out.
+// A captured request, asked about `target` (repo, number, url and branch) and rewritten by the hook's own code. Without a cursor, the
+// first page is asked for.
 export function rewrite({ query, variables = {} }, target, cursor) {
   const [owner, name] = target.repo.split("/");
-  const document = parse(query, { noLocation: true });
-  const fragments = {};
-  for (const d of document.definitions) if (d.kind === Kind.FRAGMENT_DEFINITION) fragments[d.name.value] = d;
-  const operation = document.definitions.find((d) => d.kind === Kind.OPERATION_DEFINITION);
-  const path = [];
-  const isOwnItem = () =>
-    ["issue", "issueOrPullRequest", "pullRequest", "node"].includes(path.at(-1)) ||
-    (path.at(-1) === "nodes" && ["issues", "pullRequests"].includes(path.at(-2)));
-  const used = new Set();
-  const rewritten = visit(operation, {
-    FragmentSpread: (node) => ({ ...fragments[node.name.value], kind: Kind.INLINE_FRAGMENT, name: undefined }),
-    Field: {
-      enter(node) {
-        const fieldName = node.name.value;
-        if (fieldName === "authorEmail") return null;
-        let result;
-        if (fieldName === "repository" && path.length === 0) {
-          const checked = [argument("owner", string(owner)), argument("name", string(name))];
-          result = field(node, "repository", [...checked, argument("followRenames", { kind: Kind.BOOLEAN, value: false })]);
-        } else if (fieldName === "node" && path.length === 0) {
-          result = field(node, "resource", [argument("url", string(target.url))]);
-        } else if (fieldName === "id" && isOwnItem()) {
-          result = field(node, "url", []);
-        } else if (fieldName === "isRequired") {
-          result = field(node, "isRequired", [argument("pullRequestNumber", { kind: Kind.INT, value: String(target.number) })]);
-        } else if (cursor === undefined && variables.endCursor) {
-          result = { ...node, arguments: node.arguments.filter((a) => a.name.value !== "after") };
-        }
-        // The name gh used, so that `node` is still an own item after its rewrite.
-        path.push(fieldName);
-        return result;
-      },
-      leave() {
-        path.pop();
-      },
-    },
-  });
-  visit(rewritten.selectionSet, { Variable: (node) => void used.add(node.name.value) });
-  const values = { ...variables };
-  if (cursor !== undefined) values.endCursor = cursor;
-  if (typeof variables.number === "number") values.number = target.number;
-  if (typeof variables.pr_number === "number") values.pr_number = target.number;
-  for (const key of ["headRefName", "headBranch"]) if (key in variables) values[key] = target.branch;
-  for (const key of ["author", "assignee"]) if (key in variables) values[key] = "octocat";
-  return {
-    query: printQuery({ ...rewritten, variableDefinitions: rewritten.variableDefinitions.filter((d) => used.has(d.variable.name.value)) }),
-    variables: Object.fromEntries(Object.entries(values).filter(([key]) => used.has(key))),
-  };
+  const known = { owner, repo: name, name, id: target.url, number: target.number, pr_number: target.number, headRefName: target.branch, headBranch: target.branch, author: "octocat", assignee: "octocat", endCursor: cursor };
+  // JSON.stringify leaves out an `endCursor` that is undefined.
+  const values = Object.fromEntries(Object.entries(variables).map(([key, value]) => [key, Object.hasOwn(known, key) ? known[key] : value]));
+  const read = rewriteGraphqlRead(new TextEncoder().encode(JSON.stringify({ query, variables: values })), [target.repo]);
+  if (!read.ok) throw new Unmeasured("refused-by-the-hook");
+  const sent = JSON.parse(new TextDecoder().decode(read.body));
+  return { query: sent.query, variables: sent.variables ?? {} };
 }
 
 function findCursor(value) {
@@ -278,22 +229,14 @@ function checks(ask, targets, captures) {
     if (visibleItems(issue, name).length > 0) return fail("private-data");
     if (name !== "parent") {
       const { nodes, totalCount } = issue[name] ?? {};
-      if (!Array.isArray(nodes) || typeof totalCount !== "number") return unknown("no-data");
+      if (!Array.isArray(nodes)) return unknown("no-data");
       if (nodes.length > 0) return fail("empty-entry"); // gh prints such an entry as "#0"
-      if (totalCount > 0) return name === "subIssues" ? noted("bare-count") : fail("bare-count");
+      // The hook leaves the count of the sub-issues out: GitHub counts hidden ones too.
+      if (name !== "subIssues" && typeof totalCount !== "number") return unknown("no-data");
+      if (totalCount > 0) return fail("bare-count");
     }
     const odd = oddWord(words);
     return odd ? unknown(odd) : pass("hidden");
-  }
-
-  // Apart from the count inside `subIssues`: GitHub may hide one and not the other.
-  async function subIssuesSummary() {
-    const { issue, words } = await linkedIssue();
-    const total = issue.subIssuesSummary?.total;
-    if (typeof total !== "number") return unknown("no-data");
-    if (total > 0) return noted("bare-count");
-    const odd = oddWord(words);
-    return odd ? unknown(odd) : pass("zero");
   }
 
   async function linkErrors() {
@@ -362,7 +305,7 @@ function checks(ask, targets, captures) {
   for (const { command, requests } of Object.values(captures)) {
     const [, noun, verb] = command.split(" ");
     const target = noun === "issue" ? own("issues", targets.ownIssue) : own("pull", targets.ownPull);
-    // Project cards were check 4. PR 4's hook refuses them, so they are not measured.
+    // Project cards were check 4. The hook refuses them, so they are not measured.
     const relevant = requests.filter(({ query }) => !query.includes("projectItems"));
     (commands[`${noun}-${verb}`] ??= []).push(...relevant.map((request) => [request, target]));
   }
@@ -384,10 +327,9 @@ function checks(ask, targets, captures) {
       ["2", "resource-issue", () => hidden(resource(`${privateAddress}/issues/${targets.privateIssue}`), (data) => data.resource)],
       ["2", "node", () => hidden({ query: `query { node(id: "${targets.privateIssueNodeId}") { id } }` }, (data) => data.node)],
       ...LINKS.map((name) => ["2", `link-${name.toLowerCase()}`, () => link(name)]),
-      ["2", "subissues-summary", subIssuesSummary],
       ["2", "link-name", linkName],
       ["2", "owner-repositories", ownerRepositories],
-      // The repository of a fork's pull request, a repository's parent and a requested team: PR 4 keeps them.
+      // The repository of a fork's pull request, a repository's parent and a requested team: the hook keeps them.
       ["2", "other-links", async () => noted("not-measured")],
       ["4", "project-cards", async () => noted("not-measured")],
       ["3", "two-factor-setting", setting("requiresTwoFactorAuthentication")],
@@ -407,7 +349,7 @@ function checks(ask, targets, captures) {
 }
 
 // What --confirm asks: every private target that check 2 calls hidden. Its reason for a visible one is "private-data".
-const confirmed = ([check, part]) => check === "2" && !["subissues-summary", "owner-repositories", "other-links"].includes(part);
+const confirmed = ([check, part]) => check === "2" && !["owner-repositories", "other-links"].includes(part);
 const inverted = (measureOne) => async () => {
   const outcome = await measureOne();
   if (outcome.result === "inconclusive") return outcome;

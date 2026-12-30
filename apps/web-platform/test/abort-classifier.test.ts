@@ -15,6 +15,7 @@ const ALL_KINDS: AbortKind[] = [
   "account_deleted",
   "server_shutdown",
   "workspace_membership_revoked",
+  "workspace_stale",
 ];
 
 describe("classifyAbortReason — isDisconnected discriminant (#5275)", () => {

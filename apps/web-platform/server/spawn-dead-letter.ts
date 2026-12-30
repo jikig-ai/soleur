@@ -5,7 +5,8 @@
 // (see COVERAGE). `sentry_alert.spawn_agent_dead_letter`
 // (infra/sentry/issue-alerts.tf) emails the operator for the reasons
 // `PAGES_OPERATOR` (lib/failure-reason.ts) marks `true`, filtering on the
-// `feature`, `op` and `reason` tags this module sets.
+// `feature`, `op` and `reason` tags this module sets. `stop_reason`, `category` and
+// `model` are tags for searching only; no filter reads them.
 //
 // COVERAGE (#8803, #8839): three paths report here. (1) `persistFailure`, for
 // every failure the handler itself catches — no lifecycle suffix. (2) The
@@ -52,6 +53,8 @@
 import * as Sentry from "@sentry/nextjs";
 
 import { PAGES_OPERATOR, type FailureReason } from "@/lib/failure-reason";
+import { refusalCategory, safeStopReason } from "@/server/anthropic-stop-report";
+import { LEADER_PROMPTS } from "@/server/inngest/leader-prompts";
 import logger from "@/server/logger";
 import { reportSilentFallback, warnSilentFallback } from "@/server/observability";
 
@@ -138,6 +141,25 @@ function toReportExtra(
   return out;
 }
 
+/** Read from the registry, so a class moved to another model needs no edit here. */
+const LEADER_MODELS: ReadonlySet<unknown> = new Set(
+  Object.values(LEADER_PROMPTS).map((m) => m.model),
+);
+
+/**
+ * The `stop_reason`, `category` and `model` that `extra` carries, as tags: Sentry cannot
+ * search `extra`. Closed lists only; anything else becomes a fixed word.
+ */
+function turnTags(extra: Record<string, unknown> | undefined): Record<string, string> {
+  const { stop_reason: stopReason, category, model } = extra ?? {};
+  const tags: Record<string, string> = {};
+  if (stopReason !== undefined) tags.stop_reason = safeStopReason(stopReason);
+  const safeCategory = refusalCategory("refusal", { category });
+  if (safeCategory !== null) tags.category = safeCategory;
+  if (model !== undefined) tags.model = LEADER_MODELS.has(model) ? String(model) : "unknown";
+  return tags;
+}
+
 /**
  * Report a leader-loop dead-letter. Paged reasons are `error` events; the rest
  * are `warning` events, so they neither match the paging rule nor become
@@ -154,13 +176,15 @@ export function reportSpawnDeadLetter(args: {
   extra?: Record<string, unknown>;
 }): void {
   const { reason, actionClass, lifecycle } = args;
+  let tags: Record<string, string> = { reason };
   try {
+    tags = { ...turnTags(args.extra), reason };
     const emit = PAGES_OPERATOR[reason] ? reportSilentFallback : warnSilentFallback;
     emit(toMessagePathError(args.err), {
       feature: SPAWN_DEAD_LETTER_FEATURE,
       op: SPAWN_DEAD_LETTER_OP,
       message: spawnDeadLetterMessage(reason, actionClass, lifecycle),
-      tags: { reason },
+      tags,
       extra: toReportExtra(args.extra, reason, actionClass, lifecycle),
     });
   } catch (caught) {
@@ -177,7 +201,7 @@ export function reportSpawnDeadLetter(args: {
     try {
       Sentry.captureMessage(message, {
         level: "error",
-        tags: { feature: SPAWN_DEAD_LETTER_FEATURE, op: SPAWN_DEAD_LETTER_OP, reason },
+        tags: { ...tags, feature: SPAWN_DEAD_LETTER_FEATURE, op: SPAWN_DEAD_LETTER_OP },
         extra: { actionClass },
       });
     } catch {

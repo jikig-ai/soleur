@@ -1,6 +1,6 @@
 # Tasks: cheaper affected-suite selection pre-pass (#13221)
 
-Plan: `knowledge-base/project/plans/2026-12-23-perf-affected-prepass-cpu-cost-plan.md`
+Plan: `knowledge-base/project/plans/archive/20261224-222836-2026-12-23-perf-affected-prepass-cpu-cost-plan.md`
 Lane: cross-domain (no spec.md on this branch, fail-closed default)
 
 Load rules: one capped command at a time (`systemd-run --user --scope -q -p MemoryMax=1500M -p CPUQuota=100% -p MemorySwapMax=0 timeout …`). Never start the

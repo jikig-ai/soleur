@@ -485,8 +485,9 @@ export function renderApprovalView(action: CanonicalAction | VendCanonicalAction
 }
 
 // ---------------------------------------------------------------------------
-// Inbox row text (wireframe 06). Built from the same canonical object, so the row cannot name an action the card does
-// not show. Plain text only: the inbox row renders it as a React text node.
+// Inbox row text (wireframe 06). Built from the same canonical object as the card. The inbox does not build the card,
+// so that a named action also has one rests on `verifyStoredApproval` (view-model.ts): the hash of every stored action and the
+// exact shape of a vend action. Plain text only: the inbox row renders it as a React text node.
 // ---------------------------------------------------------------------------
 
 export type ApprovalInboxState = "pending" | "approved" | "rejected" | "revoked" | "consumed" | "expired" | "expired_after_approval";

@@ -21,6 +21,7 @@ const ROW_IDS = [
   "11a", "11b", "11c", "11d", "11e", "11f", "11g", "11h", "11i", "11j",
   "12a", "12b", "12c", "12d", "12e", "12f", "12g", "12h", "12i", "12j", "12k",
   "13",
+  "13b",
   "14", "14b",
   "15",
   "16a", "16b", "16c", "16d", "16e", "16f", "16g", "16h", "16i",
@@ -64,6 +65,8 @@ const ROW_IDS = [
   "54a", "54b", "54c", "54d", "54e", "54f",
   "55a", "55b", "55c", "55d", "55e", "55f", "55g", "55h", "55i", "55j", "55k", "55l",
   "55m", "55n", "55o", "55p", "55q", "55r", "55s", "55t", "55u", "55v", "55w", "55x",
+  "56a", "56b", "56c", "56d", "56e", "56f", "56g", "56h",
+  "57a", "57b", "57c", "57d", "57e", "57f", "57g", "57h",
 ] as const;
 
 /** Row order: the number, then the letter suffix ("9a" < "9e" < "10a"). */
@@ -88,6 +91,13 @@ describe("the conformance table's row ids (testdesign F3)", () => {
 
   it("hold the operator's seven and the latch-race family", () => {
     for (const id of [...OPERATOR_ROW_IDS, "41a", "41b", "41c", "41d", "41e", "41f"]) expect(ids, id).toContain(id);
+  });
+
+  // #14892, Guard 2 row 5: a run without a GraphQL read that goes on would prove nothing about its body.
+  it("hold GraphQL reads that are sent on, with what GitHub gets", () => {
+    const sent = CASES.flatMap((row) => row.expected).filter((o) => o.class === "graphql");
+    expect(sent.length).toBeGreaterThanOrEqual(2);
+    for (const o of sent) expect(o).toMatchObject({ outcome: "inject", credentialAttached: true, upstreamBodySha256: expect.stringMatching(/^[0-9a-f]{64}$/) });
   });
 
   it("control: the comparison sees one row removed", () => {

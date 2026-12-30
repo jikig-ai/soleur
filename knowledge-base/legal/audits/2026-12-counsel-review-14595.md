@@ -14,6 +14,7 @@ disposition: "DISCHARGED for the merge of PR #14681 only, on condition C1. No li
 pre_merge_conditions:
   - "C1: before the merge, the posture insert gets the replacement text of section 3."
 re_evaluation_triggers: "1. A commit after the reviewed head, other than C1, that changes the workflow card text, workflow-ref.ts, trigger-workflow.ts, the workflow handler in github-tools.ts or server/approval/, if it adds a stored, logged or reported field, changes a text that a user or an agent reads, or starts a run where this version refuses. OR 2. An app-only rollback past this change while the queue is on. OR 3. The outcome of #14695. OR 4. Any edit to Privacy Policy 4.15, GDPR Policy 3.17, Data Protection Disclosure 2.3(ah) or register entry PA-38. OR 5. First arms-length account, EEA-out deployment or regulated-industry scope (external counsel). The triggers of the earlier records stay in force."
+later_review: "knowledge-base/legal/audits/2026-12-counsel-review-11637-pr14924.md (2026-12-29, PR #14924 (#11637): trigger 1 above, on the merge of that PR, for two reported fields, a fixed cause and a number of rows, in the inbox report; answered there)"
 ---
 
 # Counsel review audit — PR #14681 (#14595): a workflow approval covers a commit

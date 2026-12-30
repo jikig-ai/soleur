@@ -13,7 +13,7 @@ import { hasPackHeader, type ObjectFormat } from "./receive-pack";
  * a deltified commit (its type and parents are not read: OFS_DELTA and REF_DELTA objects are skipped, so a path through
  * one ends), a malformed, truncated or corrupt pack (the trailer checksum is verified), an inflate error, a pack of more
  * objects than `FF_MAX_PACK_OBJECTS`, or a walk or inflation past its bound. The parent edges one request's walks may follow
- * are bounded together (`WalkBudget`, review of #13848 perf P1): up to 100 updates each walking the same pack share it. `"no"` is never returned: proving a force-push needs history the pack does not carry, and the
+ * are bounded together (`WalkBudget`, review of #13848 perf P1); since #14893 a push that gets here has one update. `"no"` is never returned: proving a force-push needs history the pack does not carry, and the
  * ruling forbids reading it (F86 dropped `compareCommits`: no network read, no repository read, no fs).
  *
  * The oids are computed here (node:crypto, `<type> <size>\0<content>`), never taken from the pack, so a commit the walk

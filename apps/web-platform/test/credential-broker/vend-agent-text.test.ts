@@ -8,8 +8,8 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { VEND_REASONS, VEND_RPC_CODES, VEND_SUBREASONS, safeVendFields, type VendReason } from "@/server/credential-broker/vend-audit-keys";
-import { BROKER_LIVE_PROMPT_ADDENDUM, DEFAULT_BRANCH_COMMAND, NEW_COMMITS_COMMAND, OPEN_PR_COMMAND, OPEN_PRS_COMMAND, VEND_AGENT_TEXT, vendAgentText, vendCreateRefusalReason, type VendAgentTextContext } from "@/server/credential-broker/vend-agent-text";
+import { VEND_GRAPHQL_SUBREASONS, VEND_REASONS, VEND_RPC_CODES, VEND_SUBREASONS, safeVendFields, type VendReason } from "@/server/credential-broker/vend-audit-keys";
+import { BROKER_LIVE_PROMPT_ADDENDUM, COMMENT_COMMAND, DEFAULT_BRANCH_COMMAND, DRAFT_LIST_COMMAND, LABEL_LIST_COMMAND, MILESTONES_COMMAND, NEW_COMMITS_COMMAND, OPEN_PR_COMMAND, OPEN_PRS_COMMAND, PUBLIC_SEARCH_COMMAND, VEND_AGENT_TEXT, vendAgentText, vendCreateRefusalReason, type VendAgentTextContext } from "@/server/credential-broker/vend-agent-text";
 import { EGRESS_CHAIN_NOTICES, EGRESS_CHAIN_PROMPT_SECTIONS } from "@/server/egress-chain-notice-hook";
 import { buildKbSyncHeldAgentLine } from "@/server/kb-sync-held-agent-line";
 import { isBashCommandBlocked } from "@/server/permission-callback";
@@ -21,11 +21,14 @@ import { stripComments } from "../approval/source-scan";
 // branch" (CPO review P2's open-a-pull-request sentence) names a branch the user already pushed, not this request's outcome.
 const OUTCOME_WORDS = /(?<!can't be )\bsent\b|\b(executed|delivered|succeeded)\b|(?<!can't be )(?<!the )\bpushed\b|\bran\b(?! nothing\b)/i;
 /** infra/lfs-get.sh at its place in the image (CTO O2). */
-const LFS_GET = "/usr/local/lib/soleur/lfs-get <oid> <size> <ext>";
+const LFS_GET = "/usr/local/lib/soleur/lfs-get '<oid>' '<size>' '<ext>'";
 const SIGNED = "copywriter signed off 2026-12-26";
 /** The way out for a pull request (#14892; signed in the copy deck, 2026-12-29), written out once: every text must carry exactly this. */
 const OPEN_PR =
   "To open a pull request, push the branch first. If your instructions have the section `GitHub access in this session`, make its two checks next and follow its rules for `<base>` and apostrophes. Then write the description to a file with the Write tool, not with the shell, and run `gh api -X POST repos/{owner}/{repo}/pulls -f title='<title>' -f head='<branch>' -f base='<base>' -F body=@'<file>' --jq .html_url`. The workspace Owner must approve it. If the Owner denies it, tell the user, ask what they want instead, and wait for the answer.";
+/** The way out for a comment (#14892), written out once like `OPEN_PR`. */
+const COMMENT =
+  "To comment on an issue or a pull request, write the comment to a file with the Write tool, not with the shell, and run `gh api -X POST repos/{owner}/{repo}/issues/<number>/comments -F body=@'<file>' --jq .html_url`. The Owner must approve that too.";
 const DECK_PATH = resolve(__dirname, "../../../../knowledge-base/product/design/approvals/credential-vend-copy-deck.md");
 
 describe("VEND_REASONS widening (AC-A20)", () => {
@@ -101,7 +104,7 @@ describe("agent text map (AC-A6 exhaustiveness)", () => {
       for (const c of [{}, { kind: "rest" }] as const) expect(vendAgentText(reason, c)).toMatch(/Do not change the request or any file it reads: any change needs a new approval\.$/);
       expect(vendAgentText(reason, { kind: "git-push" })).toMatch(/Do not amend, rebase or add commits: /);
     }
-    expect(vendAgentText("graphql-refused", {})).toContain(OPEN_PR);
+    expect(vendAgentText("graphql-refused", { subreason: "graphql-write" })).toContain(OPEN_PR);
     expect(vendAgentText("flag-off", {})).toContain("For a push, use the `github_push_branch` platform tool if it is in your tool list.");
   });
 
@@ -139,7 +142,9 @@ describe("the copy deck's Agent rows, byte for byte (CPO P1)", () => {
       .map((l) => {
         const m = /^\| Agent \| (.+?) \| (.+) \|$/.exec(l);
         if (!m) throw new Error(`unparsed deck row: ${l}`);
-        return [m[1], m[2]] as const;
+        // A `|` inside a table cell is written `\|` in Markdown, also inside code: a bare one ends the cell.
+        if (/(?<!\\)\|/.test(m[2])) throw new Error(`unescaped pipe in deck row: ${m[1]}`);
+        return [m[1], m[2].replaceAll("\\|", "|")] as const;
       }),
   );
   const PR3E_REPLACED = [
@@ -151,6 +156,8 @@ describe("the copy deck's Agent rows, byte for byte (CPO P1)", () => {
     "unclassified, read (CPO P-c, 2026-12-10; route sentences conditional on Phase 10 CI rows)",
     "unclassified, write (CPO P-c, 2026-12-10, LFS sentence 2026-12-11; replaces the code-only text)",
   ];
+  /** Replaced when GraphQL reads began to work (#14892). */
+  const PR4_REPLACED = ["graphql-refused (#14892, 2026-12-28)", "unclassified, write (#14892, 2026-12-28)", "invalid-action, method-override, write (#14892, 2026-12-28)"];
   /** [deck label, reason, context, which kinds the row covers]. */
   const PRODUCED: ReadonlyArray<[string, VendReason, VendAgentTextContext, ReadonlyArray<"push" | "request">]> = [
     ["no-approval, push", "no-approval", {}, ["push"]],
@@ -168,8 +175,10 @@ describe("the copy deck's Agent rows, byte for byte (CPO P1)", () => {
     ["session-restart-required", "session-restart-required", { subreason: "flag-off" }, ["push", "request"]],
     ["session-restart-required", "session-restart-required", { subreason: "web-off" }, ["push", "request"]],
     ["session-restart-required", "session-restart-required", { subreason: "web-off", webAccessSeenOn: true }, ["push", "request"]],
-    // CPO P5: the reads-and-writes text; the deck keeps the old row marked superseded (listed below).
-    ["graphql-refused (#14892, 2026-12-28)", "graphql-refused", {}, ["push", "request"]],
+    // #14892: one text per subreason; the deck keeps the older rows, marked superseded (listed below).
+    ...VEND_GRAPHQL_SUBREASONS.map((subreason): [string, VendReason, VendAgentTextContext, ReadonlyArray<"push" | "request">] => [`graphql-refused, ${subreason} (#14892, 2026-12-29)`, "graphql-refused", { subreason }, ["push", "request"]]),
+    // A refusal without a known subreason.
+    ["graphql-refused, graphql-form (#14892, 2026-12-29)", "graphql-refused", {}, ["request"]],
     ["body-too-large", "body-too-large", {}, ["request"]],
     ["internal", "internal", {}, ["push", "request"]],
     // PR-3e: a read of another repository is forwarded, so the two texts are a push and everything else.
@@ -200,13 +209,21 @@ describe("the copy deck's Agent rows, byte for byte (CPO P1)", () => {
     ["body-too-large, body-over-card-cap (#13872, 2026-12-26)", "body-too-large", { subreason: "body-over-card-cap" }, ["request"]],
     ["invalid-action, body-not-showable (#13872, 2026-12-26)", "invalid-action", { subreason: "body-not-showable" }, ["request"]],
     ["approval-unavailable, hash-divergence (CPO P4)", "approval-unavailable", { subreason: "hash-divergence" }, ["push", "request"]],
-    ["invalid-action, too-many-updates (push; CPO P6)", "invalid-action", { subreason: "too-many-updates" }, ["push"]],
+    // #14893: the pushes the broker never makes. Each is a push, whatever kind the caller names.
+    ...(["too-many-updates", "default-branch", "ref-outside-heads", "delete", "default-branch-unknown", "push-option"] as const).map(
+      (subreason): [string, VendReason, VendAgentTextContext, ReadonlyArray<"push" | "request">] => [
+        `invalid-action, ${subreason} (push; #14893, 2026-12-29)`,
+        "invalid-action",
+        { subreason },
+        ["push"],
+      ],
+    ),
     // CPO P-d (#11637 PR-3b2): the dead chain's 503 body; the deck keeps the old row marked superseded (listed below).
     [`chain-dead (${SIGNED})`, "chain-dead", {}, ["push", "request"]],
     // #13871 (CTO G1-G3; CPO P-a..P-c, 2026-12-10, revised 2026-12-11): `read` is method exactly GET or HEAD.
     [`invalid-action, method-override, read (${SIGNED})`, "invalid-action", { subreason: "method-override", read: true }, ["push", "request"]],
-    ["invalid-action, method-override, write (#14892, 2026-12-28)", "invalid-action", { subreason: "method-override", read: false }, ["push", "request"]],
-    ["invalid-action, method-override, write (#14892, 2026-12-28)", "invalid-action", { subreason: "method-override" }, ["push", "request"]],
+    ["invalid-action, method-override, write (#14892, 2026-12-29)", "invalid-action", { subreason: "method-override", read: false }, ["push", "request"]],
+    ["invalid-action, method-override, write (#14892, 2026-12-29)", "invalid-action", { subreason: "method-override" }, ["push", "request"]],
     [`not-allowlisted, no-repository (${SIGNED})`, "not-allowlisted", { subreason: "no-repository" }, ["push", "request"]],
     [`not-allowlisted, no-repository (${SIGNED})`, "not-allowlisted", { subreason: "no-repository", read: true }, ["push", "request"]],
     [
@@ -216,13 +233,13 @@ describe("the copy deck's Agent rows, byte for byte (CPO P1)", () => {
       ["push", "request"],
     ],
     [
-      "unclassified, write (#14892, 2026-12-28)",
+      "unclassified, write (#14892, 2026-12-29)",
       "unclassified",
       { read: false },
       ["push", "request"],
     ],
     [
-      "unclassified, write (#14892, 2026-12-28)",
+      "unclassified, write (#14892, 2026-12-29)",
       "unclassified",
       {},
       ["push", "request"],
@@ -243,6 +260,9 @@ describe("the copy deck's Agent rows, byte for byte (CPO P1)", () => {
     "cap, per-requester limit (AP432; deferred migration, PR-4 precondition)",
     "chain-dead",
     "graphql-refused",
+    // Replaced by #14893 (2026-12-29), marked superseded below.
+    "invalid-action, too-many-updates (push; CPO P6)",
+    ...PR4_REPLACED,
     // Replaced by PR-3e (2026-12-26); each is marked superseded by the row after it.
     ...PR3E_REPLACED,
   ];
@@ -262,8 +282,16 @@ describe("the copy deck's Agent rows, byte for byte (CPO P1)", () => {
     for (const l of NOT_PRODUCED) expect(agentRows.has(l), l).toBe(true);
   });
 
+  it("invalid-action, too-many-updates (push; CPO P6) is marked superseded by #14893", () => {
+    expect(agentRows.get("invalid-action, too-many-updates (push; CPO P6)")).toMatch(/ Superseded by #14893 \(2026-12-29\): see the next row\.$/);
+  });
+
   it.each(PR3E_REPLACED)("%s is marked superseded by PR-3e", (label) => {
     expect(agentRows.get(label)).toMatch(/ Superseded by PR-3e \(2026-12-26\)(?:, whose text was replaced by #14892 \(2026-12-28\))?: see the next row\.$/);
+  });
+
+  it.each(PR4_REPLACED)("%s is marked superseded", (label) => {
+    expect(agentRows.get(label)).toMatch(/ Superseded by #14892 \(2026-12-29\): see the next rows?\.$/);
   });
 
   it("the pre-P-d chain-dead row is marked superseded by the CPO P-d row", () => {
@@ -336,22 +364,52 @@ describe("fix round 2 texts (CPO P4, P5, P6)", () => {
     expect(vendAgentText("approval-unavailable", { kind: "git-push" })).toMatch(/did not answer in time/);
   });
 
-  it("graphql-refused names a read way out and a write way out, with `{owner}/{repo}` literal", () => {
-    const t = vendAgentText("graphql-refused", { kind: "rest" });
-    expect(t).toContain("for reads or for writes");
-    expect(t).toContain("`gh api repos/{owner}/{repo}/pulls`");
-    // CPO review P2 (2026-12-11): no `create_pull_request` tool is named. #14892: the agent opens it over REST.
-    expect(t.endsWith(` ${OPEN_PR}`)).toBe(true);
-    expect(t).not.toContain("create_pull_request");
-    expect(t).not.toContain("$");
+  // #14892: the texts themselves are compared with the deck above; here, what each one must tell.
+  it("graphql-refused: each subreason has its own text, and an unknown one gets the text of a request that could not be checked", () => {
+    const text = (subreason?: string) => vendAgentText("graphql-refused", { kind: "rest", subreason });
+    expect(new Set(VEND_GRAPHQL_SUBREASONS.map(text)).size).toBe(VEND_GRAPHQL_SUBREASONS.length);
+    for (const unknown of [undefined, "", "constructor", "toString", "__proto__", "web-off"]) expect(text(unknown), String(unknown)).toBe(text("graphql-form"));
+    // A write command may read a refused field before its change, and a change can be too large to read, so these texts name the way to a pull request and a comment.
+    for (const subreason of ["graphql-write", "graphql-field", "graphql-form"]) {
+      expect(text(subreason)).toContain(OPEN_PR);
+      expect(text(subreason)).toContain(`\`${COMMENT_COMMAND}\``);
+    }
+    for (const c of [LABEL_LIST_COMMAND, DRAFT_LIST_COMMAND, MILESTONES_COMMAND, PUBLIC_SEARCH_COMMAND]) expect(text("graphql-search")).toContain(`\`${c}\``);
+    expect(BROKER_LIVE_PROMPT_ADDENDUM).toContain(`\`${MILESTONES_COMMAND}\``);
+    // No REST address for some of what GraphQL has: a 404 there must not become "there is none".
+    expect(text("graphql-field")).toContain("tell the user it can't be read from here, not that there is none.");
+    // gh prints some of these texts as a quoted string: a command with `"` or a backslash would reach the agent changed.
+    for (const subreason of VEND_GRAPHQL_SUBREASONS) expect(text(subreason), subreason).not.toMatch(/["\\]/);
+    for (const s of VEND_GRAPHQL_SUBREASONS) expect(text(s)).not.toContain("create_pull_request");
   });
 
-  it("invalid-action / too-many-updates has its own text; every other invalid-action keeps the generic one", () => {
-    const over = vendAgentText("invalid-action", { kind: "git-push", subreason: "too-many-updates" });
-    expect(over).toMatch(/^This push updates more than 100 refs at once/);
-    expect(over).toContain("at most 100 refs per push");
+  // gh drops the project cards and goes on when GitHub's error has these words, and it reads no other refusal that way (CTO).
+  it("only the text on project cards has the words that make gh go on", () => {
+    const having = VEND_REASONS.flatMap((reason) => [undefined, ...VEND_SUBREASONS].filter((subreason) => /Resource not accessible by/i.test(vendAgentText(reason, { kind: "rest", subreason }))).map((s) => `${reason}/${s}`));
+    expect(having).toEqual(["graphql-refused/graphql-projects"]);
+    expect(vendAgentText("graphql-refused", { subreason: "graphql-projects" })).toMatch(/^Resource not accessible by this session: Soleur /);
+  });
+
+  it("a push the broker never makes says so, offers no approval for it and does not blame the Owner (#14893)", () => {
+    const texts = ["too-many-updates", "default-branch", "ref-outside-heads", "delete", "default-branch-unknown", "push-option"].map((subreason) =>
+      vendAgentText("invalid-action", { kind: "git-push", subreason }),
+    );
+    expect(new Set(texts).size).toBe(6);
+    for (const t of texts) {
+      expect(t).toContain("The Owner's GitHub access was not used for this push.");
+      expect(t).not.toMatch(/card is|after the Owner decides|100/);
+    }
+    // `push.followTags` would add the tags again, and a dropped option is the user's to give up.
+    expect(texts[0]).toContain("`git push --no-follow-tags origin '<branch>'`");
+    expect(texts[5]).toMatch(/If the user asked for the option, do not push without it/);
+    // The same push again, never a command of its own: `origin '<branch>'` would name a local branch that may not exist.
+    expect(texts[5]).toContain("add `-c push.pushOption=` right before `push`");
+    expect(texts[5]).not.toContain("<branch>");
+  });
+
+  it("every other invalid-action push keeps the generic text", () => {
     const generic = vendAgentText("invalid-action", { kind: "git-push" });
-    for (const subreason of ["push-option", "receive-pack", "encoding", "framing"]) {
+    for (const subreason of ["receive-pack", "encoding", "framing"]) {
       expect(vendAgentText("invalid-action", { kind: "git-push", subreason })).toBe(generic);
     }
   });
@@ -439,7 +497,7 @@ describe("review rulings (CPO P2, P8, P9, P10)", () => {
     expect(vendAgentText("not-allowlisted", {})).toMatch(/Use a platform tool for this change if one is in your tool list; otherwise tell the user it can't be made from here\.$/);
     expect(vendAgentText("read-not-supported", {})).toMatch(/Use a `github_read_\*` or `github_list_\*` tool if one is in your tool list; otherwise tell the user\.$/);
     // Not "Otherwise": after `OPEN_PR` that would read as "if the Owner approves".
-    const changeEnd = `${PUSH} ${OPEN_PR} If you meant any other change, tell the user this change can't be made from here.`;
+    const changeEnd = `${PUSH} ${OPEN_PR} ${COMMENT} If you meant any other change, tell the user this change can't be made from here.`;
     expect(vendAgentText("unclassified", { read: false }).endsWith(changeEnd)).toBe(true);
     expect(vendAgentText("invalid-action", { subreason: "method-override", read: false }).endsWith(changeEnd)).toBe(true);
     expect(vendAgentText("approval-unavailable", { subreason: "hash-divergence" })).toMatch(new RegExp(`${escape(PUSH)}$`));
@@ -526,7 +584,7 @@ describe("PR-3e: the agent prompt sections, and rules for every text", () => {
   const ALL: string[] = [...SECTIONS.map(([, t]) => t), ...Object.values(EGRESS_CHAIN_NOTICES), ...REFUSALS];
 
   it("the refusal texts are all there: a new text raises this number on purpose", () => {
-    expect(REFUSALS.size).toBe(63);
+    expect(REFUSALS.size).toBe(78);
   });
 
   it("each section equals its block in the deck, and the deck has no other", () => {
@@ -544,18 +602,22 @@ describe("PR-3e: the agent prompt sections, and rules for every text", () => {
     for (const c of spans) expect(isBashCommandBlocked(c), c).toBe(false);
   });
 
-  // The broker refuses GraphQL, which these commands use: a text may name one only to say so.
-  it("a `gh` command that needs GraphQL is named only as refused or replaced", () => {
-    const GRAPHQL = /`gh (pr|issue|project|status|repo (view|clone|list))\b/;
-    let named = 0;
+  // #14892: seven `gh` commands read through GraphQL. A text offers those and no other, and never offers one that changes something.
+  it("a `gh` command that needs GraphQL is offered only if it is one of the seven that work", () => {
+    const GRAPHQL = /`gh ((?:pr|issue|project|status) ?[a-z-]*|repo (?:view|clone|list|create|edit|fork))\b/g;
+    const ALLOWED = ["pr list", "pr view", "pr checks", "issue list", "issue view", "repo view", "repo clone"];
+    const offered = new Set<string>();
     for (const t of ALL) {
       for (const sentence of t.split(/(?<=[.:]) |\n/)) {
-        if (!GRAPHQL.test(sentence)) continue;
-        named += 1;
-        expect(sentence, sentence).toMatch(/\brefused\b|GraphQL|replaces any earlier/);
+        for (const [, command] of sentence.matchAll(GRAPHQL)) {
+          if (ALLOWED.includes(command)) offered.add(command);
+          else expect(sentence, sentence).toMatch(/\brefused?\b|GraphQL|replaces any earlier/);
+        }
       }
     }
-    expect(named).toBeGreaterThanOrEqual(3);
+    expect([...offered].sort()).toEqual([...ALLOWED].sort());
+    const works = /^- These `gh` commands also read this conversation's repositories, .*$/m.exec(BROKER_LIVE_PROMPT_ADDENDUM)?.[0] ?? "";
+    for (const c of ALLOWED) expect(works).toContain(`\`gh ${c}\``);
   });
 
   it("no text names a blocked downloader or npm, calls the access read-only, or says a repository does not exist", () => {
@@ -580,10 +642,9 @@ describe("PR-3e: the agent prompt sections, and rules for every text", () => {
     expect(vendAgentText("chain-dead", {})).toContain("Public repositories can't be reached either.");
   });
 
-  it("the live section carries the seven Git LFS points (CPO Q11, CTO O2) and the GraphQL commands", () => {
+  it("the live section carries the seven Git LFS points (CPO Q11, CTO O2) ", () => {
     const t = BROKER_LIVE_PROMPT_ADDENDUM;
     for (const s of [`\`${LFS_GET}\``, "`version https://git-lfs`", "delete that copy", "100 MB", "Without an answer, do not download", "`git lfs install`, `git lfs pull` or `git lfs smudge`", "Uploads, lock changes and listing locks are refused with a Soleur message"]) expect(t).toContain(s);
-    for (const c of ["gh pr create", "gh pr view", "gh pr list", "gh issue view", "gh issue list", "gh repo clone"]) expect(t).toContain(`\`${c}\``);
     expect(t).toContain("public repositories included");
   });
 
@@ -612,8 +673,8 @@ describe("PR-3e: the agent prompt sections, and rules for every text", () => {
   it("one command opens a pull request, the same in every text, and the card can show what it sends", () => {
     expect(OPEN_PR).toContain(`\`${OPEN_PR_COMMAND}\``);
     const naming = ALL.filter((t) => t.includes("repos/{owner}/{repo}/pulls -f title"));
-    // The prompt, and three refusals, each for a push and for a request.
-    expect(naming.length).toBe(7);
+    // The prompt, five refusals, each for a push and for a request, and the push to the default branch (#14893).
+    expect(naming.length).toBe(12);
     for (const t of naming) expect(t).toContain(`\`${OPEN_PR_COMMAND}\``);
     for (const t of ALL) expect(t).not.toContain("tell the user to open it on GitHub");
     const [method, path] = [/ -X (\S+)/.exec(OPEN_PR_COMMAND)?.[1], / (repos\/\S+)/.exec(OPEN_PR_COMMAND)?.[1]];
@@ -634,8 +695,10 @@ describe("PR-3e: the agent prompt sections, and rules for every text", () => {
     // The rules that protect an approval. An edit of the text and the deck together would pass the comparison with the deck.
     for (const rule of [
       "`<base>` is the branch the user wants the changes to go into, if they named one, or else the default branch: ",
-      "Before you push, if you can see locally that the branch has no commits that `origin/<base>` lacks, do not push:",
-      "In the commands of these two checks only, write `#`, `&`, `+`, `;`, `{` and `}` in a branch name as `%23`, `%26`, `%2B`, `%3B`, `%7B` and `%7D`.",
+      "commit your changes on a feature branch, never on the default branch, and then push it.",
+      "After you commit and before you push, if you can see locally that the branch has no commits that `origin/<base>` lacks, do not push:",
+      "Their addresses need the codes above; the command that opens the pull request does not.",
+      "If this check fails with an error, it has told you nothing: do not read that as no open pull request.",
       "must print a number above 0. A 0 means there is nothing to open: tell the user and stop.",
       "If one has your `<base>`, it is already open: give the address to the user and stop.",
       "If one has another base and the user did not name a base, give the address to the user and ask before you go on.",
@@ -644,12 +707,35 @@ describe("PR-3e: the agent prompt sections, and rules for every text", () => {
       "The first run opens no pull request: it shows an approval card.",
       "Tell the user it is waiting for the Owner, and stop.",
       "After the Owner approves, run the exact same command once more, and do not change the file before that.",
-      "If that run is refused and the output names the Owner or Soleur, it is a Soleur message: follow it.",
+      "If that run is refused and the output names the Owner or Soleur, it is a Soleur message: follow it. `A pull request already exists` comes from GitHub, whatever name follows it.",
       "If GitHub itself rejects that run with an HTTP 4xx error, tell the user what GitHub said and stop: do not run it again until the cause is fixed and the user asks.",
       "If there is no answer, or an HTTP 5xx error, the pull request may be open: make the second check again.",
-      "If that check prints no pull request into your `<base>`, tell the user and ask before you run the command again.",
+      "If that check fails, or prints no pull request into your `<base>`, tell the user and ask before you run the command again.",
       "If the Owner denies it, tell the user, ask what they want instead, and wait for the answer.",
     ]) expect(bullet).toContain(rule);
+  });
+
+  // The hook refuses `;` and `%25` in a path, an address ends at `#` and `?`, and gh fills in `{repo}`. The codes come before their first use.
+  it("the live section gives the percent codes for every address, before the pull request bullet", () => {
+    const codes = "- In an address you give to `gh api`, write `#`, `&`, `+`, `;`, `?`, `{` and `}` in the name of a branch, tag or file as `%23`, `%26`, `%2B`, `%3B`, `%3F`, `%7B` and `%7D`.";
+    expect([..."#&+;?{}"].map(encodeURIComponent)).toEqual(["%23", "%26", "%2B", "%3B", "%3F", "%7B", "%7D"]);
+    const at = BROKER_LIVE_PROMPT_ADDENDUM.indexOf(codes);
+    expect(at).toBeGreaterThan(0);
+    expect(BROKER_LIVE_PROMPT_ADDENDUM.indexOf("- To open a pull request, ")).toBeGreaterThan(at);
+  });
+
+  // #14892: an answer that is right and incomplete. Each of these is something the hook, gh or GitHub leaves out without a word.
+  it("the live section says what the seven commands leave out", () => {
+    for (const rule of [
+      "show only open items, and at most 30. They do not say when they leave items out.",
+      "`gh pr view --json files` gives at most 100 files.",
+      "A filtered list can leave items out. Tell the user which filter you used, and do not say the list shows everything.",
+      "If you see none, say you see none, not that there are none.",
+      "In these commands Soleur leaves out sub-issue counts; a 0 or blank does not mean there are none. `--json closingIssuesReferences` and `--json closedByPullRequestsReferences` are refused, and the whole command fails: run it again without them. Tell the user these links can't be read here, not that there are none.",
+      "These commands do not show project cards. If they print no project or an empty `projectItems`, do not say there are none. On `gh pr list` and `gh issue list`, leave `projectItems` out: it is refused.",
+      "`--json id` on an issue or a pull request gives its address, not a GitHub node ID.",
+      "leaves out the email address of the person who turned on auto-merge.",
+    ]) expect(BROKER_LIVE_PROMPT_ADDENDUM).toContain(rule);
   });
 
   // The session row proves these against a stub; here a swap of the two branches, or a second filter, is seen without it.
@@ -660,24 +746,22 @@ describe("PR-3e: the agent prompt sections, and rules for every text", () => {
   });
 
   it("every name in a push command is in single quotes: a branch may be called `fix$(pwd)`", () => {
-    const pushes = ALL.flatMap((t) => [...t.matchAll(/`git push origin ([^`]*)`/g)].map((m) => m[1]));
-    expect(pushes.length).toBeGreaterThan(3);
+    const pushes = ALL.flatMap((t) => [...t.matchAll(/`git (?:-c \S+ )?push ((?:-[a-z-]+ )*origin [^`]*)`/g)].map((m) => m[1]));
+    expect(pushes.length).toBeGreaterThan(4);
     for (const p of pushes) expect(p.replace(/'[^']*'/g, "")).not.toContain("<");
+    // `push.followTags` would add a tag, and the push would be refused as `too-many-updates`.
+    for (const p of pushes) expect(p).toMatch(/^--no-follow-tags origin /);
   });
 
   // Soleur's refusals reach `gh` as HTTP 403 as well: the prompt tells the agent to know them by these two names.
   it("every refusal names the Owner or Soleur", () => {
-    for (const reason of Object.keys(VEND_AGENT_TEXT) as (keyof typeof VEND_AGENT_TEXT)[]) {
-      for (const kind of ["git-push", "rest"] as const) {
-        for (const afterUsedApproval of [false, true]) expect(vendAgentText(reason, { kind, afterUsedApproval })).toMatch(/\bOwner\b|\bSoleur\b/);
-      }
-    }
+    for (const text of REFUSALS) expect(text).toMatch(/\bOwner\b|\bSoleur\b/);
   });
 
   it("no command puts a colon before a value: gh reads `:owner`, `:repo` and `:branch` as placeholders", () => {
     for (const text of ALL) expect(text).not.toMatch(/:<[a-z]+>/);
-    // Every value of the three commands is inside single quotes: `$(...)` is valid in a branch name.
-    for (const c of [NEW_COMMITS_COMMAND, OPEN_PRS_COMMAND, OPEN_PR_COMMAND]) expect(c.replace(/'[^']*'/g, "")).not.toContain("<");
+    // Every value of these commands is inside single quotes: `$(...)` is valid in a branch name.
+    for (const c of [NEW_COMMITS_COMMAND, OPEN_PRS_COMMAND, OPEN_PR_COMMAND, LABEL_LIST_COMMAND, DRAFT_LIST_COMMAND, PUBLIC_SEARCH_COMMAND, LFS_GET, COMMENT_COMMAND.replace("<number>", "")]) expect(c.replace(/'[^']*'/g, "")).not.toContain("<");
   });
 
   it("the live section replaces what earlier sections say about opening a pull request", () => {
@@ -686,7 +770,7 @@ describe("PR-3e: the agent prompt sections, and rules for every text", () => {
     expect(held).toContain("After the push, the user opens the pull request for that branch on GitHub.");
     const opening = BROKER_LIVE_PROMPT_ADDENDUM.split("\n")[1];
     expect(opening).toMatch(/This replaces any earlier statement that .*that you can't open a pull request, that you should offer ready-to-paste text instead of opening one, or that the user opens it on GitHub after a push, or that/);
-    expect(opening).toContain("any earlier example that uses `gh issue view` or `gh pr create`");
+    expect(opening).toContain("any earlier instruction to use `gh pr create`");
   });
 
   it("no-approval after a used approval: both kinds are told of the new card first, because a repeat always files one", () => {

@@ -47,13 +47,17 @@ CANARY="CANARY-BODY-7f3a9c"
 
 STUBDIR="$ROOT/bin"; mkdir -p "$STUBDIR"
 cat > "$STUBDIR/curl" <<'STUB'
-#!/usr/bin/env bash
+#!/bin/bash
 # PATH stub for curl. Records argv (one arg per line), the stdin config, the -d payload, any TLS-subverting env; answers per URL.
 # STRICT about argv: a request that lacks any of the pinned flags (--disable, --noproxy '*', -sS, --max-time 30,
 # -w '%{http_code}', --config -, -o <file>) is REFUSED (exit 64, nothing on stdout, one line in $STUB_REFUSE, which the
 # suite asserts empty), so a probe that drops one of them cannot pass by the stub quietly answering anyway.
 { for a in "$@"; do printf '%s\n' "$a"; done; echo '---CALL---'; } >> "$STUB_ARGV"
-env | grep -E '^(SSLKEYLOGFILE|CURL_CA_BUNDLE|SSL_CERT_FILE|SSL_CERT_DIR|CURL_HOME|HOSTALIASES|LOCALDOMAIN|RES_OPTIONS)=' >> "$STUB_TLS" || true
+# Builtins only (this stub runs about 200 times per inner suite, hence also no `env` in its first line): bash exports every variable it inherited, so a set
+# variable is one that reached curl.
+for v in SSLKEYLOGFILE CURL_CA_BUNDLE SSL_CERT_FILE SSL_CERT_DIR CURL_HOME HOSTALIASES LOCALDOMAIN RES_OPTIONS; do
+  if [ -n "${!v+x}" ]; then printf '%s=%s\n' "$v" "${!v}"; fi
+done >> "$STUB_TLS"
 args=("$@"); url=""; out=""; data=""; hascfg=0; pinned=0
 for ((i = 0; i < ${#args[@]}; i++)); do
   case "${args[$i]}" in
@@ -71,7 +75,7 @@ if [ "$pinned" != 5 ] || [ "$hascfg" != 1 ] || [ -z "$out" ] || [ -z "$url" ]; t
   printf 'refused: pinned=%s/5 config=%s out=%s url=%s\n' "$pinned" "$hascfg" "${out:+set}" "${url:+set}" >> "$STUB_REFUSE"
   exit 64
 fi
-cfg=""; [ "$hascfg" = 1 ] && cfg="$(cat)"
+cfg=""; [ "$hascfg" = 1 ] && cfg="$(</dev/stdin)"
 printf '%s\t%s\n' "$url" "$cfg" >> "$STUB_CFG"
 case "$url" in
   *sentry.io*inngest-replay-stale*) kind=stale;    code="${STUB_STALE_CODE:-200}"; bodyf="${STUB_STALE_BODY:-}" ;;
@@ -83,7 +87,8 @@ case "${STUB_FAIL:-}" in
   all|"$kind") printf '000'; exit 7 ;;
   sentry) case "$kind" in enq|stale) printf '000'; exit 7 ;; esac ;;
 esac
-[ -n "$out" ] && { [ -n "$bodyf" ] && [ -f "$bodyf" ] && cat "$bodyf" > "$out" || : > "$out"; }
+body=""; if [ -n "$bodyf" ] && [ -f "$bodyf" ]; then IFS= read -r -d '' body < "$bodyf" || true; fi  # the whole file, byte for byte
+printf '%s' "$body" > "$out"
 printf '%s' "$code"
 STUB
 chmod +x "$STUBDIR/curl"
@@ -93,7 +98,7 @@ OUT=""; RC=0
 # run: env knobs ST / SB (tokens; unset = default, empty = empty), NOWV (NOW_EPOCH), ENQ_BODY / STALE_BODY / SB_BODY (file paths), codes, FAILKIND
 run() {
   RC=0
-  rm -f "$ROOT/argv" "$ROOT/cfg" "$ROOT/data" "$ROOT/tls"; : > "$ROOT/argv"; : > "$ROOT/cfg"; : > "$ROOT/tls"
+  : > "$ROOT/argv"; : > "$ROOT/cfg"; : > "$ROOT/data"; : > "$ROOT/tls"
   OUT="$(env -i PATH="$STUBDIR:$PATH" HOME="$ROOT" TMPDIR="$ROOT" NOW_EPOCH="${NOWV-$NOW}" STUB_REFUSE="$ROOT/refused" \
     STUB_ARGV="$ROOT/argv" STUB_CFG="$ROOT/cfg" STUB_DATA="$ROOT/data" STUB_TLS="$ROOT/tls" \
     STUB_ENQ_BODY="${ENQ_BODY:-}" STUB_ENQ_CODE="${ENQ_CODE:-200}" \

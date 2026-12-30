@@ -11,13 +11,16 @@ import { canonicalizeVendAction, computeActionHashWithKey } from "@/server/appro
 import type { LiveApproval } from "@/server/approval/service";
 import { CREDENTIAL_VEND_TOOL } from "@/server/approval/tools";
 import {
+  API_HOST,
   createInterceptor,
   GITHUB_HOST,
+  GRAPHQL_TARGET,
   internalReply,
   isGithubInjectHost,
   normalizeHost,
   repositoryCaseTarget,
   VEND_BODY_CAP_BYTES,
+  type BrokerVerdict,
   type InterceptDeps,
   type InterceptedRequest,
 } from "@/server/credential-broker/intercept";
@@ -93,6 +96,7 @@ describe("what an adapter imports from intercept.ts (F83)", () => {
   // PR-3e (CTO E6, E7): what an adapter needs to write the stand-in and the target of an `inject`.
   it("re-exports the git host's name and the one allowed spelling change of a target", () => {
     expect(GITHUB_HOST).toBe("github.com");
+    expect([API_HOST, GRAPHQL_TARGET]).toEqual(["api.github.com", "/graphql"]);
     expect(repositoryCaseTarget("api.github.com", "/repos/Acme/Widgets/pulls?A=B")).toBe("/repos/acme/widgets/pulls?A=B");
   });
 
@@ -225,6 +229,7 @@ describe("decide() never rejects", () => {
     },
     repositories: ["acme/widgets"],
     repositoryIds: [4242],
+    defaultBranch: "trunk",
   };
   const request = (body: InterceptedRequest["body"]): InterceptedRequest => ({
     method: "GET",
@@ -255,6 +260,16 @@ describe("decide() never rejects", () => {
     expect(v).toMatchObject({ outcome: "deny", reason: "internal", subreason: "exception" });
     expect(d.refused).toHaveBeenCalledTimes(1);
     expect(d.refused.mock.calls[0][0]).toMatchObject({ source: "intercept", reason: "internal", subreason: "exception" });
+  });
+
+  // #14892: a list no session can have makes the rewriter throw. That is not a bad query, and it alerts.
+  it("a fault inside the GraphQL rewriter is internal/exception, audited once", async () => {
+    const d = deps();
+    const query = { ...request(async () => ({ bytes: new TextEncoder().encode('{"query":"{ repository(owner: \\"acme\\", name: \\"widgets\\") { id } }"}'), complete: true })), method: "POST", requestTarget: GRAPHQL_TARGET };
+    const v = await createInterceptor(d, { ...session, repositories: [undefined as unknown as string] }, { connect: false, sni: false, duplicateHeaders: false }).decide({ ...query, headers: [...query.headers, ["Content-Type", "application/json"]] });
+    expect(v).toMatchObject({ outcome: "deny", reason: "internal", subreason: "exception" });
+    expect(d.refused).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(d.refused.mock.calls)).not.toContain("widgets");
   });
 
   it("a failing audit sink changes nothing", async () => {
@@ -385,7 +400,7 @@ const BINDING = {
   conversationId: "22222222-2222-4222-8222-222222222222",
   requesterUserId: "33333333-3333-4333-8333-333333333333",
 };
-const SESSION = { binding: BINDING, repositories: ["acme/widgets"], repositoryIds: [4242] };
+const SESSION = { binding: BINDING, repositories: ["acme/widgets"], repositoryIds: [4242], defaultBranch: "trunk" };
 const CAPS = { connect: false, sni: false, duplicateHeaders: false };
 const KEY = Buffer.alloc(32, 1);
 
@@ -429,22 +444,20 @@ function pushOf(updates: Array<{ old: string; new: string; ref: string }>, pack:
 
 const ffOf = (p: VendCreateRequest): unknown[] => (p.fields as { updates: Array<{ fast_forward?: unknown }> }).updates.map((u) => u.fast_forward);
 
-describe("one push's walks share one parent-edge budget (review #13848 perf P1)", () => {
-  it("100 updates whose walks need ~195k edges in all: the first walks answer, the ones past the budget are unknown", async () => {
-    const { oids, objects } = chain(OLD, 2000);
-    const tip = oids[1999];
-    const updates = oids.slice(0, 100).map((old, i) => ({ old, new: tip, ref: `refs/heads/b${i}` }));
-    const { d, created } = writeDeps();
-    const v = await createInterceptor(d, SESSION, CAPS).decide(asRequest(pushOf(updates, buildPack(objects))));
-    expect(v).toMatchObject({ outcome: "pending", reason: "no-approval" });
-    const ff = ffOf(created[0]);
-    expect(ff[0]).toBe("yes");
-    expect(ff[99]).toBe("unknown");
-    // Each walk costs 1,999 - i edges; 100k is spent part way through the list.
-    const yes = ff.filter((f) => f === "yes").length;
-    expect(yes).toBeGreaterThan(40);
-    expect(yes).toBeLessThan(60);
-  }, 30_000);
+// #14893: one push updates one ref, so many refs can't make one request walk its pack many times (review #13848 perf P1). The
+// shared budget itself is pinned in fast-forward.test.ts.
+describe("a push of more than one ref is refused before any walk, approval read or create", () => {
+  it.each([2, 100])("%i updates", async (count) => {
+    const { oids, objects } = chain(OLD, 200);
+    const updates = oids.slice(0, count).map((old, i) => ({ old, new: oids[199], ref: `refs/heads/b${i}` }));
+    const { d, created, refused } = writeDeps();
+    const listLive = vi.fn(d.listLive);
+    const v = await createInterceptor({ ...d, listLive }, SESSION, CAPS).decide(asRequest(pushOf(updates, buildPack(objects))));
+    expect(v).toMatchObject({ outcome: "deny", reason: "invalid-action", subreason: "too-many-updates" });
+    expect(listLive).not.toHaveBeenCalled();
+    expect(created).toEqual([]);
+    expect(refused.mock.calls.map((c) => c[0])).toMatchObject([{ source: "intercept", reason: "invalid-action", subreason: "too-many-updates" }]);
+  });
 });
 
 describe("the fast_forward cache (AC-B21; review #13848 userimpact F-UI-4, perf P3, data P3)", () => {
@@ -881,5 +894,50 @@ describe("Guard 7: one revocation budget per request, and the worst-case decisio
     expect(times.consume).toBe(4 + VEND_CONSUME_DEADLINE_MS);
     expect(times.createVend).toBe(4 + VEND_CREATE_HOOK_DEADLINE_MS);
     expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+// #14892 PR 4. Guard 2, row 3: GraphQL and JSON each have their own escapes, so the client's bytes can hide what the new query says.
+describe("a GraphQL read", () => {
+  const graphql = (query: string): RequestSpec => {
+    const body = new TextEncoder().encode(JSON.stringify({ query }));
+    return {
+      method: "POST",
+      host: "api.github.com",
+      connectTarget: "api.github.com:443",
+      sni: "api.github.com",
+      requestTarget: "/graphql",
+      headers: [["Host", "api.github.com"], ["Authorization", `token ${STAND_IN}`], ["Content-Type", "application/json"], ["Content-Length", String(body.length)]],
+      body,
+      complete: true,
+    };
+  };
+  const branch = (literal: string) => `{ repository(owner: "acme", name: "widgets") { pullRequests(headRefName: "${literal}", first: 1) { nodes { number } } } }`;
+  const decide = async (spec: RequestSpec) => {
+    let verdict: BrokerVerdict | undefined;
+    const spy: typeof createInterceptor = (...args) => {
+      const real = createInterceptor(...args);
+      return { decide: async (req) => (verdict = await real.decide(req)) };
+    };
+    await coreHarness(spy).run({ steps: [{ do: "send", req: spec }] });
+    return verdict;
+  };
+
+  it("injects with the new body and no approval", async () => {
+    const verdict = await decide(graphql(branch("main")));
+    expect(verdict).toMatchObject({ outcome: "inject", class: "graphql", approvalId: null });
+    expect(Buffer.from((verdict as { body: Uint8Array }).body).toString("utf8")).toContain("followRenames: false");
+  });
+
+  it("the stand-in behind GraphQL escapes is found in the new body", async () => {
+    const hidden = [...STAND_IN].map((c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`).join("");
+    expect(JSON.stringify({ query: branch(hidden) })).not.toContain(STAND_IN);
+    expect(await decide(graphql(branch(hidden)))).toMatchObject({ outcome: "deny", reason: "invalid-action", subreason: "placeholder-position" });
+  });
+
+  it("another repository is refused, with nothing to forward", async () => {
+    const verdict = await decide(graphql(branch("main").replace("widgets", "other")));
+    expect(verdict).toMatchObject({ outcome: "deny", reason: "graphql-refused", subreason: "graphql-repository" });
+    expect(verdict).not.toHaveProperty("body");
   });
 });

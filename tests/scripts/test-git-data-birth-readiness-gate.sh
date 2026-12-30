@@ -214,10 +214,16 @@ pass() { passes=$((passes + 1)); printf '  ok   %s\n' "$1"; }
 # The ledger length is asserted against the counter too: deleting just the append leaves an
 # accurate FAIL line printed and rc=0 (measured on the sibling suite).
 FAILURES=()
+_PROBING=""   # set while a *_self_test drives fail() on purpose; its records are unwound
 fail() {
   FAILURES+=("$1")
   fails=$((fails + 1))
   printf '  FAIL %s\n' "$1"; printf '       rc=%s\n' "${2:-?}"; printf '       out=%s\n' "${3:-}"
+  # A harness mutant (mutate_suite) needs one failure: stop there. A self-test's deliberate failure does not count.
+  if [[ -n "${SOLEUR_RUNG2_SUITE_MUTANT:-}" && "$BASH_SUBSHELL" -eq 0 && -z "${_PROBING:-}" ]]; then
+    printf '\n=== %d passed, %d failed ===\n\n' "$passes" "$fails"
+    exit 1
+  fi
 }
 
 # shellcheck source=/dev/null
@@ -499,6 +505,7 @@ _r2_commit_alone() {  # $1 = file inside a fixture repository
 # the only provenance shape the rehearsal gate's ARM 1 releases. The template, module and
 # payloads are in c1; no evidence is.
 git -C "$R2" init -q -b main || _a_setup_fail "git init failed in $R2"
+git -C "$R2" config maintenance.auto false   # rows copy this repository: no background git in it
 _g_commit "$R2" "c1: template, module, payloads"
 
 # Compute the expected hash exactly the way the gate does, so the fixture tracks the gate's
@@ -944,15 +951,15 @@ mutate_r2() {
   fi
 }
 
-# mutate_suite <label> <sed_expr> <expect_fails>
-#   HARNESS ROW: mutates THIS SUITE, not the gate, and asserts the mutant reports at least
-#   <expect_fails> failures. Every guard below owes one — row (a) of the Guard Contract's
+# mutate_suite <label> <sed_expr> <start of the row that must fail>
+#   HARNESS ROW: mutates THIS SUITE, not the gate, and asserts the mutant fails at that row
+#   (another row's failure does not count; a mutant stops at its first one, see fail()). Every guard below owes one — row (a) of the Guard Contract's
 #   mutation matrix is "neuter the harness", and no helper did that: `mutate_r2`/`mutate_g`
 #   can only edit $GATE. Without it a stub that answers every question identically, or an
 #   assertion helper that always takes the pass branch, is indistinguishable from a healthy
 #   run (the #7275 shape).
 mutate_suite() {
-  local label="$1" sed_expr="$2" expect_fails="${3:-1}"
+  local label="$1" sed_expr="$2" row="$3"
   local mutated out rc got
   # RECURSION BREAKER, and it PASSES rather than returning silently. A mutant that simply
   # skipped these rows would run fewer assertions than the floor, red for THAT reason, and
@@ -972,13 +979,13 @@ mutate_suite() {
   # SOLEUR_RUNG2_SUITE_MUTANT breaks the recursion: the mutant must not re-enter this battery.
   out="$(SOLEUR_RUNG2_SUITE_MUTANT=1 SOLEUR_SUITE_ROOT_OVERRIDE="$ROOT" bash "$mutated" 2>&1)"; rc=$?
   got="$(printf '%s\n' "$out" | sed -n 's/^=== [0-9]* passed, \([0-9]*\) failed ===$/\1/p' | tail -1)"
-  if [[ -n "$got" && "$got" -ge "$expect_fails" ]]; then
-    pass "$label (harness row: the mutant reports ${got} failure(s), floor ${expect_fails})"
+  if [[ -n "$got" && "$got" -ge 1 && $'\n'"$out" == *$'\n'"  FAIL $row"* ]]; then
+    pass "$label (harness row: the mutant reports ${got} failure(s), at $row)"
   else
     # REPORT THE MUTANT'S OWN TAIL. Without it a mutant that ABORTED (rc 2, no summary line)
     # is indistinguishable from one that ran green, and the row's message asserts the second —
     # which is a confident wrong diagnosis, the class this suite exists to remove.
-    fail "$label — the mutated SUITE did not red; the assertion it guards is vacuous" "$rc" "reported failures='${got:-none}'; mutant tail: $(printf '%s\n' "$out" | tail -4 | tr '\n' ' ')"
+    fail "$label — the mutated SUITE did not red at '$row'; the assertion it guards is vacuous" "$rc" "reported failures='${got:-none}'; mutant tail: $(printf '%s\n' "$out" | tail -4 | tr '\n' ' ')"
   fi
 }
 
@@ -1498,10 +1505,12 @@ _am_self_test() {
   # reject. Costs one extra gate call (~1s) on a path that runs once.
   local _probe_out _probe_rc
   _probe_out="$(git_data_authorization_map_gate "$_d/cloud-init-git-data.yml" 2>&1)"; _probe_rc=$?
+  _PROBING=1
   _am "selftest-must-pass" 0 "pairwise-distinct" "$_d" >/dev/null 2>&1
   local _after_pass="$passes"
   _am "selftest-must-fail" 99 "a needle that cannot appear anywhere" "$_d" >/dev/null 2>&1
   local _after_fail="$fails"
+  _PROBING=""
   passes="$_p"; fails="$_f"; FAILURES=("${FAILURES[@]:0:$_n}")
   if [[ "$_after_pass" -ne $((_p + 1)) ]]; then
     printf '  FAIL _am SELF-TEST: the accept branch did not record a pass — every _am arm is vacuous.\n'
@@ -2163,6 +2172,7 @@ _er_self_test() {
   local _k
   for _k in "${!_FAM[@]}"; do _FAM_SAVE[$_k]="${_FAM[$_k]}"; done
 
+  _PROBING=1
   _FAM[__selftest]=1
   # Output is suppressed: this drives fail() deliberately, and a FAIL line in the transcript
   # that the unwind then erases from the counters is a transcript that disagrees with itself.
@@ -2172,6 +2182,7 @@ _er_self_test() {
   local _p2=$passes _f2=$fails _l2=${#FAILURES[@]}
 
   # Unwind.
+  _PROBING=""
   passes=$_p0; fails=$_f0
   while [[ "${#FAILURES[@]}" -gt "$_l0" ]]; do unset "FAILURES[$(( ${#FAILURES[@]} - 1 ))]"; done
   FAILURES=("${FAILURES[@]+"${FAILURES[@]}"}")
@@ -3236,13 +3247,16 @@ mutate_r2 "M3c: neutering the raw-'#' check releases on a reason the strip inven
 # the pass branch, is indistinguishable from a healthy run. These are the only rows that
 # can see that.
 mutate_suite "M0a: a stub that answers 200-with-evidence for EVERY id reds this suite" \
-  's|^\[\[ -f "\$body" \]\] \|\| exit 7$|[[ -f "$body" ]] \|\| { printf "{\\\\"id\\\\":1}\\\\n200\\\\n"; exit 0; }|' 1
+  's|^\[\[ -f "\$body" \]\] \|\| exit 7$|[[ -f "$body" ]] \|\| { printf "{\\\\"id\\\\":1}\\\\n200\\\\n"; exit 0; }|' \
+  "R1:"
 
 mutate_suite "M0b: a _stub_run that ignores its conclusion= key reds this suite" \
-  's|^      conclusion=\*)  conclusion="\${kv#\*=}" ;;$|      conclusion=*)  : ;;|' 1
+  's|^      conclusion=\*)  conclusion="\${kv#\*=}" ;;$|      conclusion=*)  : ;;|' \
+  "R12:"
 
 mutate_suite "M0c: an evidence writer that ignores the Sentry verdict argument reds this suite" \
-  's|"\$2" "\$3" "\$4" "\${5:-none}" "\${6-CLEAN}" > "\$1"|"$2" "$3" "$4" "${5:-none}" "CLEAN" > "$1"|' 1
+  's|"\$2" "\$3" "\$4" "\${5:-none}" "\${6-CLEAN}" > "\$1"|"$2" "$3" "$4" "${5:-none}" "CLEAN" > "$1"|' \
+  "S2:"
 
 # ── (#11194, ADR-239 Amendment 2026-10-28) Guard 4 — the plaintext-id interlock ───────────────────
 #
@@ -3281,8 +3295,10 @@ _il_chk() {
 # observation is reported through an ordinary row, so the M0d harness row below sees it go red.
 _il_chk_self_test() {
   local _p0=$passes _f0=$fails _l0=${#FAILURES[@]} _f1 _l1
+  _PROBING=1
   _il_chk "__selftest" 0 "PASS" "$_il_dir/selftest-bad.tf" >/dev/null 2>&1
   _f1=$fails; _l1=${#FAILURES[@]}
+  _PROBING=""
   passes=$_p0; fails=$_f0
   while [[ "${#FAILURES[@]}" -gt "$_l0" ]]; do unset "FAILURES[$(( ${#FAILURES[@]} - 1 ))]"; done
   FAILURES=("${FAILURES[@]+"${FAILURES[@]}"}")
@@ -3455,7 +3471,8 @@ MUTATE_G_NEEDLE="PASS" mutate_g "IM11: counting braces on the string-blanked cop
 # M0d — harness row: mutate THIS SUITE's _il_chk to `if true`. Without the ILS self-test no IL* row can
 # see it (every call would pass). The mutant must report at least one failure.
 mutate_suite "M0d: an _il_chk whose condition is 'if true' reds this suite (ILS is the probe)" \
-  's|^  if \[\[ "\$rc" -eq "\$want" \&\& "\$out" == \*"\$needle"\* \]\] \&\& { \[\[ -z "\$forbid" \]\] .*; then$|  if true; then|' 1
+  's|^  if \[\[ "\$rc" -eq "\$want" \&\& "\$out" == \*"\$needle"\* \]\] \&\& { \[\[ -z "\$forbid" \]\] .*; then$|  if true; then|' \
+  "ILS "
 
 # ── (B-2) Guard 6: the fileexists-guarded absent payload, and the moved liveness/keyward files ──
 #

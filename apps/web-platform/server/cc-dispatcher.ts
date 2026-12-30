@@ -68,6 +68,7 @@ import { persistAndDownloadAttachments } from "./attachment-pipeline";
  * map flows through automatically.
  */
 const CONVERSATION_STATUS_VALUES = new Set(Object.keys(STATUS_LABELS));
+import { type ChatTurnEndStatus, withStoppedTurnCopy } from "./chat-turn-stop";
 import {
   createSoleurGoRunner,
   type SoleurGoRunner,
@@ -211,7 +212,11 @@ import {
 // ADR-044 PR-1 — dispatch-boundary not-ready states (transient db-error +
 // member-reset-to-empty-solo switcher). Distinct from RepoNotReadyError
 // (cloning/error). repo-readiness.ts stays a pure repo_status predicate.
-import { WorkspaceNotReadyError } from "./workspace-not-ready";
+import { type CcWarmTurn, replaceStaleCopyBeforeAttachments, replaceStaleWorkspaceCopy } from "./stale-workspace-copy";
+import { workspaceFilesNotice } from "./workspace-files-notice";
+import { WORKSPACE_CHANGED_STOP_COPY, WorkspaceNotReadyError } from "./workspace-not-ready";
+import { isConversationViewed } from "./session-registry";
+import { ccTreeSessionKey } from "./workspace-tree-sessions";
 import {
   reportRepoResolverDivergence,
   reportAgentReadinessSelfStop,
@@ -243,6 +248,7 @@ import {
   BROKER_LIVE_PROMPT_ADDENDUM,
   brokerFlagReadsOff,
   createBrokerChannelDepsFactory,
+  isUsableDefaultBranch,
   readBrokerFlagForDispatch,
   resolveBrokerPosture,
   startBrokerChain,
@@ -258,7 +264,7 @@ import { resolveSandboxUnixDeny } from "./resolve-sandbox-unix-deny";
 import { sessionHasEgress } from "./agent-env";
 import { sandboxPostureOf, usesUnixDenyArtifact } from "./agent-sandbox-seccomp";
 import { parseConnectedRepo } from "./github-repo-parse";
-import { createProtectedBranchResolver } from "./resolve-protected-branches";
+import { createProtectedBranchResolver, defaultFetchDefaultBranch, RESOLVE_TIMEOUT_MS } from "./resolve-protected-branches";
 import { endApprovedPushRuns } from "./approved-push-runs";
 import { checkConnectedRepo, sharedConnectedRepoCheck } from "./connected-repo-revalidate";
 import { emitDebugEvent } from "./debug-event";
@@ -333,7 +339,7 @@ import {
 } from "./permission-callback";
 import { abortableReviewGate, type AgentSession } from "./review-gate";
 import { sendToClient as defaultSendToClient } from "./ws-handler";
-import { notifyOfflineUser, notifyTaskCompleted } from "./notifications";
+import { notifyOfflineUser, notifyTaskCompleted, notifyTaskStopped } from "./notifications";
 import { createChildLogger } from "./logger";
 import { requireModelRelay } from "./model-relay";
 
@@ -376,6 +382,7 @@ import {
   assertCcApprovalSetWired,
   ccPushPreconditionVerdict,
   ccPushPromptAddendum,
+  failureExtra,
   readCcInstallationStrict,
   resolveCcGithubPushRegistration,
   withDeadline,
@@ -517,6 +524,8 @@ const TOOL_ORPHAN_PENDING_TTL_MS = 30 * 60 * 1_000;
 let _dispatchGenSeq = 0;
 const dispatchGeneration = new Map<string, number>();
 const _toolOrphanResetPending = new Map<string, number>();
+/** #14551: status writes of turns that ended, still on their way: the next turn's `active` must land after them. */
+const _turnEndStatusWrites = new Map<string, Promise<void>>();
 
 function setFifoCapped<V>(map: Map<string, V>, key: string, value: V): void {
   map.delete(key);
@@ -1200,6 +1209,7 @@ function buildRow(
   conversationId: string,
   workspaceId: string,
   leaderId: string = CC_ROUTER_LEADER_ID,
+  id: string = randomUUID(),
 ): Record<string, unknown> {
   // #3603 W4 — gated single-read site for `CC_PERSIST_USAGE`. The hot-path
   // env read is intentional: enables runtime rollback flip without a
@@ -1213,7 +1223,7 @@ function buildRow(
     flagOn && mode.usage ? { cost_usd: mode.usage.costUsd } : null;
 
   const row: Record<string, unknown> = {
-    id: randomUUID(),
+    id,
     conversation_id: conversationId,
     // mig 059: messages.workspace_id NOT NULL + member-keyed INSERT RLS.
     // Derived from the parent conversation by the caller; see saveAssistantMessage.
@@ -1968,6 +1978,45 @@ function registerCcWorktreeLease(
   });
 }
 
+/**
+ * #14806: one Concierge session's place in its workspace's working copy (`workspace-tree-sessions.ts`). One object per
+ * start, not per conversation: a session that has closed can still be saving when the same conversation starts again.
+ */
+interface CcTreePlace {
+  /** Set in the tick the session closes. Its `stop` then does nothing, so that it cannot cancel the conversation's next start. */
+  closing: boolean;
+  /** The workspace the session was started for. The user can switch while it stays open. */
+  readonly workspaceId: string;
+  leave: () => void;
+}
+const _ccTreePlaces = new Map<string, CcTreePlace>();
+
+export function registerCcTreePlace(userId: string, conversationId: string, place: CcTreePlace): void {
+  const key = ccTreeSessionKey(userId, conversationId);
+  const earlier = _ccTreePlaces.get(key);
+  if (earlier) {
+    earlier.closing = true;
+    earlier.leave();
+  }
+  _ccTreePlaces.set(key, place);
+}
+
+/** Exported for tests, like `registerCcTreePlace`. */
+export function ccWarmTurn(userId: string, conversationId: string, conversationWorkspaceId: string): CcWarmTurn {
+  const sessionWorkspaceId = _ccTreePlaces.get(ccTreeSessionKey(userId, conversationId))?.workspaceId;
+  return { conversationId, sessionWorkspaceId, conversationWorkspaceId };
+}
+
+/** Takes the conversation's place out of the map and marks it as closing. The caller leaves after the last write. */
+function takeCcTreePlace(userId: string, conversationId: string): () => void {
+  const key = ccTreeSessionKey(userId, conversationId);
+  const place = _ccTreePlaces.get(key);
+  _ccTreePlaces.delete(key);
+  if (!place) return () => {};
+  place.closing = true;
+  return () => place.leave();
+}
+
 /** Release + drop the conversation's lease WITHOUT replicating. Used by the
  *  factory-throw cleanup (F1) — a startup throw means no session ran, so there is
  *  nothing to replicate. No-op when none is held. Never throws. */
@@ -1996,6 +2045,8 @@ const CLOSE_LEASE_POLICY: Record<CloseQueryReason, CloseLeasePolicy> = {
   "stale-resume": { skipRelease: true, skipReplicate: false },
   "auth-failed": { skipRelease: true, skipReplicate: false },
   "workspace-recloned": { skipRelease: true, skipReplicate: true },
+  // #14806: the copy belongs to a repository that was disconnected, so its state must not be saved again.
+  "workspace-stale": { skipRelease: false, skipReplicate: true },
   "installation-not-bound": { skipRelease: false, skipReplicate: true },
 };
 
@@ -2340,22 +2391,24 @@ export function handleCcCloseQuery({
   // mirrored to Sentry inside). No-op when the lease path was gated off / already
   // released. The push-options ride the git-data push ONLY (never the in-sandbox
   // agent's GitHub origin push).
-  void replicateAndReleaseCcWorktreeLease(
-    userId,
-    conversationId,
-    reason ? CLOSE_LEASE_POLICY[reason] : DEFAULT_CLOSE_LEASE_POLICY,
-  );
-  if (reason === "disconnected") {
-    void checkpointInflightWorkForConversation(
+  // #14806: the session leaves its working copy only after the last of these has read or written it.
+  const leaveTree = takeCcTreePlace(userId, conversationId);
+  void Promise.allSettled([
+    replicateAndReleaseCcWorktreeLease(
       userId,
       conversationId,
-      "cc-resolve-workspace-path",
-    );
-  }
+      reason ? CLOSE_LEASE_POLICY[reason] : DEFAULT_CLOSE_LEASE_POLICY,
+    ),
+    reason === "disconnected"
+      ? checkpointInflightWorkForConversation(userId, conversationId, "cc-resolve-workspace-path")
+      : undefined,
+  ]).then(leaveTree);
   // #12704 D39(a): the cc runner never runs syncPull/syncPush, so the held-files count is refreshed here, fire-and-forget after
   // the user-visible end (`refreshHeldCount` never throws and is single-flight per workspace). The dynamic import keeps the
   // git modules off the dispatcher's load path; a failed import is a warning, never a throw from the close hook.
-  if (heldRefresh) {
+  // Not for a copy that is being deleted (#14806). An open session has dropped its entry in `stop`; a start that is stopped while
+  // it is still being built sets the entry after that, so the reason is checked too.
+  if (heldRefresh && reason !== "workspace-stale") {
     void import("./kb-sync-held-refresh")
       .then((m) => m.refreshHeldCount({ ...heldRefresh, userId }))
       .catch((err: unknown) => {
@@ -2438,6 +2491,37 @@ export function crmLeadPermissionToolNames(crmLead: boolean): string[] {
 
 /** Upper bound of each strict re-read that classifies a degraded precondition for the held line (D40(2)). */
 const HELD_LINE_STRICT_READ_TIMEOUT_MS = 2_000;
+
+/**
+ * The repository's default branch for the credential broker (#14893), exactly as GitHub spells it; null when it could not be
+ * read, and the broker then refuses every push of the session. Never a guess such as `main`: a wrong name would leave the real
+ * default branch open. Not `createProtectedBranchResolver`, whose set is lowercased and takes a name from the workspace.
+ * The report has the failure's class, its HTTP status and the conversation, which the push refusal names too: never the Error first
+ * (#8629), and no repository or branch name. On a 403 `githubApiGet` also sends its own event, which holds the request path.
+ */
+async function readBrokerDefaultBranch(installationId: number, repository: string, conversationId: string): Promise<string | null> {
+  const [owner, repo] = repository.split("/");
+  const ac = new AbortController();
+  let failure: unknown = null;
+  try {
+    const name: unknown = await withDeadline(
+      () => defaultFetchDefaultBranch(installationId, owner, repo, ac.signal),
+      RESOLVE_TIMEOUT_MS,
+      "broker default-branch read",
+      () => ac.abort(),
+    );
+    if (isUsableDefaultBranch(name)) return name;
+  } catch (err) {
+    failure = err;
+  }
+  reportSilentFallback(null, {
+    feature: "cc-dispatcher",
+    op: "broker-default-branch-resolve",
+    extra: { conversationId, ...(failure === null ? { reason: "unusable-answer" } : { reason: "read-failed", ...failureExtra(failure) }) },
+    message: "default branch not read for the credential broker; every push of this session is refused",
+  });
+  return null;
+}
 
 /**
  * The reads the held line can find degraded. No `repo`: a degraded repo-URL read always has a null url, and the held line is
@@ -2526,9 +2610,17 @@ async function readCcMergeBlockedReason(
  * `feature: "agent-sandbox"` for Sentry tag-filtering parity with the
  * legacy runner. All three DB fetches run in parallel.
  */
-export const realSdkQueryFactory: QueryFactory = async (
-  args: QueryFactoryArgs,
-): Promise<Query> => {
+export const realSdkQueryFactory: QueryFactory = async (args) => {
+  try {
+    return await buildRealSdkQuery(args);
+  } catch (err) {
+    // #14806: a session that did not start is no longer in its working copy. The close hook never runs for it.
+    takeCcTreePlace(args.userId, args.conversationId)();
+    throw err;
+  }
+};
+
+const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
   // Before the key lease, the worktree lease and the egress processes, so a refused session starts none of them.
   assertShimEnforced();
   requireModelRelay();
@@ -2648,7 +2740,7 @@ export const realSdkQueryFactory: QueryFactory = async (
       repoUrlResult,
       repoReadinessRow,
       webEgressEntitled,
-      kbSyncHeld,
+      storedKbSyncHeld,
       coldStartHistoryResult,
       brokerFlagRead,
     ] =
@@ -2896,7 +2988,30 @@ export const realSdkQueryFactory: QueryFactory = async (
     // below) rather than building a doomed sandbox.
     // ADR-113 — support runs at the plugin docs root (agentWorkspacePath), not the
     // user's workspace, so it does NOT need the workspace dir ensured/created.
+    let repoDisconnectedAtMs: number | null = null;
+    let kbSyncHeld = storedKbSyncHeld;
     if (mode.runRepoLifecycle) {
+      // #14806 — first, a copy left over from a repository that was disconnected or replaced is deleted, never opened.
+      const place: CcTreePlace = { closing: false, workspaceId: activeWorkspaceId, leave: () => {} };
+      const copy = await replaceStaleWorkspaceCopy({
+        workspaceId: activeWorkspaceId,
+        workspacePath,
+        feature: "cc-dispatcher",
+        enter: {
+          key: ccTreeSessionKey(args.userId, args.conversationId),
+          stop: (own) => {
+            if (place.closing) return;
+            // Its count of held files would come from the folder that is being deleted.
+            _ccHeldRefreshContext.delete(makeAckPostureKey(args.userId, args.conversationId));
+            closeCcConversation(args.conversationId, own ? "workspace-recloned" : "workspace-stale");
+          },
+        },
+      });
+      place.leave = copy.leave;
+      // The stored count can describe the copy that was just deleted.
+      if (copy.outcome === "replaced") kbSyncHeld = null;
+      repoDisconnectedAtMs = copy.disconnectedAtMs;
+      registerCcTreePlace(args.userId, args.conversationId, place);
       await ensureWorkspaceDirExists(workspacePath, {
         feature: "cc-dispatcher",
         userId: args.userId,
@@ -3264,10 +3379,11 @@ export const realSdkQueryFactory: QueryFactory = async (
     // issue's literal invariant — a read-only dispatch must never mint a
     // write-capable credential even if a future caller reaches here with one.
     // #11637 PR-3b2 Phase 6 (R6, F2, AC-L15; CTO fork 4 as amended by CTO R1): the broker posture, resolved BEFORE the mint,
-    // from the flag read in the Promise.all above (every repo-lifecycle session) and the web-access grant; it makes no read of
-    // its own. A posture other than `off` (flag on, or an unreadable read while the env mirror is 1) means the unscoped
-    // session-env token is never minted: flag on with web access off is `web-off`, so the Owner turning web access off can
-    // no longer reopen the unscoped mint. At flag 0 the env is byte-identical to today; the one added cost is that read.
+    // from the flag read in the Promise.all above (every repo-lifecycle session) and the web-access grant; its own reads are
+    // the B-1 store's and, only for a session it admits, the default branch's (#14893). A posture other than `off` (flag on, or
+    // an unreadable read while the env mirror is 1, unless the store says the workspace is not listed: #13946 P-1) means the
+    // unscoped session-env token is never minted: flag on with web access off is `web-off`, so the Owner turning web access off
+    // can no longer reopen the unscoped mint. At flag 0 the env is byte-identical to today; the one added cost is the flag read.
     const brokerPosture: BrokerPosture =
       // (`runRepoLifecycle` already implies a writable sandbox: the mode type has no read-only repo-lifecycle arm.)
       mode.runRepoLifecycle && brokerFlagRead !== null
@@ -3280,7 +3396,7 @@ export const realSdkQueryFactory: QueryFactory = async (
               installationId: effectiveInstallationId,
               repoNotConnected,
             },
-            { flag: brokerFlagRead, webEntitled: webEgressEntitled === true },
+            { flag: brokerFlagRead, webEntitled: webEgressEntitled === true, readDefaultBranch: (id, repository) => readBrokerDefaultBranch(id, repository, args.conversationId) },
           )
         : { kind: "off" };
     let ghToken: string | undefined;
@@ -3832,6 +3948,14 @@ export const realSdkQueryFactory: QueryFactory = async (
   if (storageDirective && mode.runRepoLifecycle) {
     effectiveSystemPrompt += `\n\n${storageDirective}`;
   }
+  // #14806 — the files may not be the ones this conversation worked with. Stays null for support.
+  const filesNotice = await workspaceFilesNotice({
+    tenant: dispatchTenant,
+    conversationId: args.conversationId,
+    disconnectedAtMs: repoDisconnectedAtMs,
+    feature: "cc-dispatcher",
+  });
+  if (filesNotice) effectiveSystemPrompt += `\n\n${filesNotice}`;
   // feat-reasoning-chat-boxes (#5370) — narrate/summarize are always registered,
   // so the directive is appended unconditionally (mirrors GH_403's "always-on").
   effectiveSystemPrompt += `\n\n${NARRATION_PROMPT_DIRECTIVE}`;
@@ -4774,7 +4898,8 @@ registerLiveLoopProbe(hasActiveCcQuery);
  * completed conversation — `closeConversation` itself no-ops on a missing
  * entry). `reason === "disconnected"` threads to the close hook and triggers
  * the in-flight checkpoint; `"workspace-recloned"` (#13891, CTO D7) keeps the
- * worktree lease held for the cold dispatch that follows in the same turn.
+ * worktree lease held for the cold dispatch that follows in the same turn;
+ * `"workspace-stale"` (#14806) releases it and saves nothing.
  */
 export function closeCcConversation(
   conversationId: string,
@@ -5067,6 +5192,25 @@ async function clearCcSessionId(args: {
   }
 }
 
+/** #14806 — a warm turn that would replace a leftover copy while new sessions are paused. Nothing was touched. */
+function refuseStaleCopyTurn(userId: string, sendToClient: (userId: string, message: WSMessage) => boolean): void {
+  log.warn(
+    { feature: "quiet-window", op: "refuse-new-session", surface: "cc-dispatcher-stale-copy", userIdHash: hashUserId(userId) },
+    "quiet-window: refused a turn that would replace a leftover copy (new-sessions-paused)",
+  );
+  sendToClient(userId, { type: "error", message: QUIET_WINDOW_MESSAGE });
+}
+
+/**
+ * #14806 — a warm turn that replaced a leftover copy has closed its Query and kept the lease record for its own cold start. Call
+ * it when that start does not follow. It drops the record only: the handle is detached, so the row is not freed and expires by
+ * itself within 240 s (cto-ruling-pr-1b-1-review.md, "Fix round 2", 4). No-op while the Query is still open, and while the
+ * conversation's next message is already starting one: that start has taken the lease over.
+ */
+async function dropKeptCcLease(userId: string, conversationId: string): Promise<void> {
+  if (!hasActiveCcQuery(conversationId)) await releaseCcWorktreeLease(userId, conversationId);
+}
+
 /**
  * Shared dispatch-failure boundary — the classification + revert + mirror +
  * client-frame contract every `runner.dispatch` failure funnels through.
@@ -5166,8 +5310,10 @@ async function reportDispatchSoleurGoError(
     // ADR-044 PR-1 — transient db-error or member-reset-to-empty-solo. Benign
     // dispatch block, NOT an incident: skip the Sentry mirror (the divergence
     // breadcrumb already fired, deduped). Info breadcrumb keeps the rate
-    // observable without paging.
-    log.info(
+    // observable without paging. The two refusals of the leftover-copy step
+    // (#14806) are WARN, so that an unanswered message leaves the host.
+    const level = err.state.kind === "old-copy" || err.state.kind === "changed-elsewhere" ? "warn" : "info";
+    log[level](
       {
         feature: "cc-dispatcher",
         op: "workspace-not-ready-gate",
@@ -5283,17 +5429,17 @@ async function reportDispatchSoleurGoError(
   } else if (err instanceof WorkspaceNotReadyError) {
     // ADR-044 PR-1 (FR2) — db-error → transient copy, NO errorCode (no CTA: a
     // transient fault must not tell the user to take a structural action).
-    // no-repo-switch → `workspace_switch_required` + `switchToWorkspaceId` so
+    // no-repo-switch and changed-elsewhere → `workspace_switch_required` + `switchToWorkspaceId` so
     // the client renders the workspace-switcher affordance (carrying the
     // discarded claim id). MUST sit ABOVE the generic `else` so a benign block
     // does not nuke a resumable session.
     ctx.sendToClient(ctx.userId, {
       type: "error",
       message: err.message,
-      ...(err.state.kind === "no-repo-switch"
+      ...(err.state.kind === "no-repo-switch" || err.state.kind === "changed-elsewhere"
         ? {
             errorCode: "workspace_switch_required" as const,
-            switchToWorkspaceId: err.state.targetTeamId,
+            switchToWorkspaceId: err.state.kind === "changed-elsewhere" ? err.state.workspaceId : err.state.targetTeamId,
           }
         : {}),
     });
@@ -5632,18 +5778,49 @@ async function dispatchSoleurGoInner(
   // defense-in-depth.
   let userMessage = rawUserMessage;
   if (attachments && attachments.length > 0) {
-    const { attachmentContext } = await persistAndDownloadAttachments({
-      supabase: tenant,
-      userId,
-      conversationId,
-      messageId,
-      attachments,
-    });
-    if (attachmentContext) {
-      userMessage = `${rawUserMessage}\n\n${attachmentContext}`;
-    } else if (!rawUserMessage.trim()) {
-      // Attachments-only turn where every download failed: nothing to send.
-      throw new Error(ERR_ATTACHMENT_NOT_FOUND);
+    const wasWarm = hasWarmCcQuery(conversationId);
+    if (resolveWorkspaceMode(args.persona).runRepoLifecycle) {
+      // #14806 — a leftover copy goes before the files arrive in it, not after.
+      try {
+        const outcome = await replaceStaleCopyBeforeAttachments({
+          userId,
+          tenant,
+          feature: "cc-dispatcher",
+          warm: wasWarm ? ccWarmTurn(userId, conversationId, conversationWorkspaceId) : undefined,
+        });
+        if (outcome === "refused") return refuseStaleCopyTurn(userId, sendToClient);
+      } catch (err) {
+        if (!(err instanceof RepoNotReadyError || err instanceof WorkspaceNotReadyError)) throw err;
+        await reportDispatchSoleurGoError(err, {
+          userId,
+          conversationId,
+          sendToClient,
+          sessionId,
+          onSessionIdPersisted,
+          mirrorOp: "stale-copy-attachments",
+          revertOp: "stale-copy-attachments-revert",
+        });
+        if (wasWarm) await dropKeptCcLease(userId, conversationId);
+        return;
+      }
+    }
+    try {
+      const { attachmentContext } = await persistAndDownloadAttachments({
+        supabase: tenant,
+        userId,
+        conversationId,
+        messageId,
+        attachments,
+      });
+      if (attachmentContext) {
+        userMessage = `${rawUserMessage}\n\n${attachmentContext}`;
+      } else if (!rawUserMessage.trim()) {
+        // Attachments-only turn where every download failed: nothing to send.
+        throw new Error(ERR_ATTACHMENT_NOT_FOUND);
+      }
+    } catch (err) {
+      if (wasWarm) await dropKeptCcLease(userId, conversationId);
+      throw err;
     }
   }
 
@@ -5813,7 +5990,13 @@ async function dispatchSoleurGoInner(
     // `runner.dispatch` try below) so it can NEVER reject out of dispatch.
     const reprovisionObserved: ReprovisionObserver = {};
     try {
-      reprovisionOutcome = await reprovisionWorkspaceOnDispatch(userId, reprovisionObserved);
+      reprovisionOutcome = await reprovisionWorkspaceOnDispatch(userId, reprovisionObserved, {
+        warmTurn: ccWarmTurn(userId, conversationId, conversationWorkspaceId),
+      });
+      if (reprovisionObserved.staleCopy === "refused") {
+        refuseStaleCopyTurn(userId, sendToClient);
+        return;
+      }
       if (reprovisionOutcome === "failed") {
         // Definitively unrecoverable: the recovery ran and lost. Surface the
         // honest reclaim copy and do NOT spawn the agent into a known-`.git`-less
@@ -5826,6 +6009,20 @@ async function dispatchSoleurGoInner(
         return;
       }
     } catch (err) {
+      if (err instanceof RepoNotReadyError || err instanceof WorkspaceNotReadyError) {
+        // #14806 — the old copy is still there, so the turn must not run. The shared boundary sends the message.
+        await reportDispatchSoleurGoError(err, {
+          userId,
+          conversationId,
+          sendToClient,
+          sessionId,
+          onSessionIdPersisted,
+          mirrorOp: "stale-copy-warm-turn",
+          revertOp: "stale-copy-warm-turn-revert",
+        });
+        await dropKeptCcLease(userId, conversationId);
+        return;
+      }
       // Fail-safe: reprovisionWorkspaceOnDispatch is already fail-soft (returns
       // "ok" on a resolver error) and `isValidGitWorkTree` swallows fs errors
       // internally (never throws on EACCES/ELOOP); this catches an unexpected
@@ -5973,6 +6170,7 @@ async function dispatchSoleurGoInner(
   async function saveAssistantMessage(
     mode: PersistMode,
     text: string,
+    id?: string,
   ): Promise<void> {
     // #3603 W1 — Cross-tenant write-boundary sentinel. Post-migration 059,
     // RLS on `messages` requires `workspace_id` to be a workspace the caller
@@ -5993,7 +6191,7 @@ async function dispatchSoleurGoInner(
     // future caller can't silently produce an empty assistant row.
     if (!text) return;
 
-    const row = buildRow(mode, text, conversationId, conversationWorkspaceId, args.crmLead ? "cro" : undefined);
+    const row = buildRow(mode, text, conversationId, conversationWorkspaceId, args.crmLead ? "cro" : undefined, id);
     // PR-C §2.11 (#3244): tenant-scoped assistant-row INSERT. Reuses
     // the `tenant` minted at function entry (above the user-row INSERT) and
     // the `conversationWorkspaceId` read once there (mig 059 member-keyed RLS).
@@ -6011,7 +6209,31 @@ async function dispatchSoleurGoInner(
   const TOOL_PROGRESS_DEBOUNCE_MS = 5_000;
   const toolProgressLastSentAt = new Map<string, number>();
 
+  /**
+   * #14551: the conversation's status after a turn that stopped. Only over an active row, and only while this dispatch is the
+   * newest: a newer turn has set the row active for itself.
+   */
+  function writeTurnEndStatus(status: ChatTurnEndStatus): void {
+    if (args.persona === "support" || dispatchGeneration.get(conversationId) !== myGen) return;
+    const write = updateConversationFor(
+      userId,
+      conversationId,
+      { status },
+      { feature: "cc-dispatcher", op: "turn-end-status", onlyIfStatusIn: ["active"], expectMatch: false, deadline: true },
+    )
+      .then(
+        () => {},
+        // updateConversationFor has already mirrored a real error.
+        () => {},
+      )
+      .finally(() => {
+        if (_turnEndStatusWrites.get(conversationId) === write) _turnEndStatusWrites.delete(conversationId);
+      });
+    _turnEndStatusWrites.set(conversationId, write);
+  }
+
   const events: DispatchEvents = {
+    onTextSoFar: (text) => state.setText(text),
     onText: (text) => {
       // #3603 W8 — replace, not append. Mirrors chat-state-machine REPLACE
       // semantic so persisted content matches the UI's live render.
@@ -6357,11 +6579,15 @@ async function dispatchSoleurGoInner(
       // turn N's snapshot.
       const consumed = state.consumeForComplete();
       if (consumed === null) return;
+      const assistantMessageId = randomUUID();
       // Fire-and-forget — user already saw the streamed text; helper mirrors on failure.
       void saveAssistantMessage(
         { kind: "complete", usage: consumed.usage },
         consumed.text,
+        assistantMessageId,
       );
+      const endStatus = turn?.authFailure ? "failed" : turn?.status;
+      if (endStatus && !turn?.replaced) writeTurnEndStatus(endStatus);
       // task_completed inbox nudge (feat-severity-ranked-inbox #6007) — the
       // cc-soleur-go turn-boundary analog of the legacy startAgentSession emit
       // (arch review P1: this is the DOMINANT production path since #3270). Only
@@ -6372,8 +6598,9 @@ async function dispatchSoleurGoInner(
       // mirrors :3712). Shared helper so the two lineages cannot drift. Guarded
       // on workspacePath: an unresolved workspace can't attribute a workspace-
       // grain row, so skip the nudge rather than emit an unscoped one.
-      // #11086 — a turn that ended in a terminal sign-in failure is not a completion: no "finished" push or inbox card.
-      if (workspacePath && !turn?.authFailure) {
+      // #11086, #14551 — a turn that ended in a terminal sign-in failure, an error, a refusal or a cut answer is not a
+      // completion: no "finished" push or inbox card.
+      if (workspacePath && !turn?.authFailure && !turn?.failed) {
         void notifyTaskCompleted({
           userId,
           conversationId,
@@ -6386,6 +6613,21 @@ async function dispatchSoleurGoInner(
           // ring-stamps (ADR-059) and `delivered` means "OPEN chat socket,"
           // never "SSE enqueue succeeded."
           emit: defaultSendToClient,
+        });
+      } else if (
+        workspacePath &&
+        turn?.stopped &&
+        !turn.replaced &&
+        // `replaced` does not see a message that still waits for this dispatch to start.
+        dispatchGeneration.get(conversationId) === myGen &&
+        args.persona !== "support"
+      ) {
+        // The inbox item for a founder who has left the conversation. The id of the saved answer names the turn.
+        void notifyTaskStopped({
+          userId,
+          conversationId,
+          workspaceId: path.basename(workspacePath),
+          turnId: assistantMessageId,
         });
       }
       // Per-turn boundary → terminal stream event for the cc_router bubble.
@@ -6409,6 +6651,18 @@ async function dispatchSoleurGoInner(
       // bubble; its surface keeps the friendly bubble only (the Settings recovery card is a Command Center affordance).
       if (args.persona === "support") return;
       sendToClient(userId, frame);
+    },
+    onStoppedByWorkspaceChange: (textSoFar) => {
+      // The reason is part of the saved answer, so it is also there after a reload.
+      state.setText(withStoppedTurnCopy(textSoFar, WORKSPACE_CHANGED_STOP_COPY));
+      const outcome = state.consumeForAbort();
+      if (outcome.kind !== "text") return;
+      void saveAssistantMessage({ kind: "aborted", usage: outcome.usage }, outcome.text);
+      writeTurnEndStatus("failed");
+      // These frames name no conversation, and another session's start can cause this while the user reads a different one.
+      if (!isConversationViewed(userId, conversationId)) return;
+      sendToClient(userId, { type: "stream", content: outcome.text, partial: true, leaderId: CC_ROUTER_LEADER_ID });
+      sendToClient(userId, { type: "stream_end", leaderId: CC_ROUTER_LEADER_ID });
     },
     onWorkflowDetected: (_workflow) => {
       // Stage 3 emits a dedicated `workflow_started` WS event; for now
@@ -6516,10 +6770,10 @@ async function dispatchSoleurGoInner(
     },
     onResult: (result) => {
       // #3603 W4 — capture per-turn cost telemetry for attachment to the
-      // assistant row that `onTextTurnEnd` writes. `totalCostUsd` is a
-      // per-turn delta (`soleur-go-runner.ts` `handleResultMessage` —
-      // `delta = msg.total_cost_usd ?? 0`), not a cumulative running total,
-      // so the value is safe to attach verbatim. The `turnIndex` tag pins
+      // assistant row that `onTextTurnEnd` writes. `totalCostUsd` is booked
+      // as a per-turn delta, but the SDK reports the running total of its
+      // session, so every turn after the first is over-counted (measured, see
+      // `ClaudeCostMarker.cost_usd`). The `turnIndex` tag pins
       // capture to the active turn so a stale callback arriving after the
       // bump cannot misattribute to a later row.
       state.captureUsage(state.currentTurnIndex(), result.totalCostUsd);
@@ -6564,16 +6818,8 @@ async function dispatchSoleurGoInner(
         conversationId,
         CC_ROUTER_LEADER_ID,
         userId,
-        result,
-        // Cost-attribution marker (plan Phase 1). The cc-soleur-go onResult
-        // callback contract (soleur-go-runner) forwards only the accumulated
-        // `{ totalCostUsd, usage }` — the SDKResultMessage's `modelUsage` is
-        // available one layer up but is not threaded through this callback, so
-        // the marker rides `model: null` here. Attribution gap (not an SDK
-        // limitation): the Phase-3 Admin per-model report is the authoritative
-        // per-model reconciliation; threading the model through the onResult
-        // payload is a tracked follow-up.
-        { source: "cc-soleur-go", model: null },
+        { totalCostUsd: result.totalCostUsd, usage: result.usage },
+        { source: "cc-soleur-go", model: result.model },
         leaseDelegationCtx,
       );
     },
@@ -6774,6 +7020,7 @@ async function dispatchSoleurGoInner(
   // session keeps the slot heartbeat fresh, so `find_stuck_active_…` would
   // never reap such a row). `expectMatch: false`: a mid-setup-deleted row is
   // silent-success; real errors still mirror inside the wrapper.
+  await _turnEndStatusWrites.get(conversationId);
   await updateConversationFor(
     userId,
     conversationId,
@@ -6945,6 +7192,10 @@ export function __registerCcWorktreeLeaseForTests(
   );
 }
 
+export function __ccWorktreeLeaseHeldForTests(userId: string, conversationId: string): boolean {
+  return _ccWorktreeLeases.has(makeWorktreeLeaseKey(userId, conversationId));
+}
+
 export function __setCcRunnerForTests(stub: SoleurGoRunner): void {
   _runner = stub;
   // Mark sendToClient sentinel so getSoleurGoRunner's identity check
@@ -6955,6 +7206,7 @@ export function __setCcRunnerForTests(stub: SoleurGoRunner): void {
 // Exported for test cleanup only. Double-underscore + explicit suffix
 // signals the contract: do not call from production code paths.
 export function __resetDispatcherForTests(): void {
+  _ccTreePlaces.clear();
   if (_reaperInterval) {
     clearInterval(_reaperInterval);
     _reaperInterval = null;

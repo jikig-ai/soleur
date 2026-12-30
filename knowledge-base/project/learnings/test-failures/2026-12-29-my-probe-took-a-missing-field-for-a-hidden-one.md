@@ -16,9 +16,9 @@ tags:
 ## Problem
 
 `graphql-reach.mjs` asks GitHub what a repository-limited token can read of a private repository. The good answer is "nothing".
-The first version called a private thing hidden when its value was not there. A field that my query forgot, a target that does not
-exist, a redirect and a wrong field name all give "not there" too. The first run on GitHub was therefore spent without deciding
-the gate, and a second one was needed.
+The first version called a private thing hidden when its value was not there. A field that is missing from the answer and a target
+that does not exist give "not there" too, so both passed. (A redirect and a wrong field name in the query were `inconclusive` from
+the start.) The first run on GitHub was therefore spent without deciding the gate, and a second one was needed.
 
 ## Solution
 

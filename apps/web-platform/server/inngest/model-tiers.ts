@@ -10,14 +10,14 @@
 // Two workload classes:
 //   EXECUTION_MODEL (sonnet) — the execution-class crons that do bounded,
 //     well-scoped automation (bug-fixer, triage, content, digests, etc.).
-//   AUDIT_MODEL (opus-5-5)   — the deep-audit crons that need stronger
+//   AUDIT_MODEL (opus-5-6)   — the deep-audit crons that need stronger
 //     multi-step reasoning (agent-native-audit, architecture-diagram-sync,
 //     competitive-analysis, growth-audit, legal-audit, ux-audit).
 //
 // Audit effort (#8603): the audit tier also pins reasoning effort. The pinned
-// CLI's bundled row for claude-opus-5-5 carries `default_effort: "medium"`
+// CLI's bundled row for claude-opus-5-6 carries `default_effort: "medium"`
 // (Opus 5's was high), so leaving effort unset silently lowered audit depth at
-// the 5 → 5.5 swap. AUDIT_EFFORT = "high" restores it. The audit crons pass
+// the 5 → 5.5 swap. AUDIT_EFFORT = "high" restores it. 5.6 keeps both defaults (measured on 2.1.354). The audit crons pass
 // model and effort together by spreading AUDIT_CLI_ARGS — never by naming
 // AUDIT_MODEL / AUDIT_EFFORT directly (model-tiers.test.ts Guard 1). Execution
 // crons deliberately pass no `--effort` and stay on the CLI default (ADR-053
@@ -36,7 +36,7 @@
 // digest.ts` self-identifies as never-downgrade-shaped; its sonnet pin is
 // preserved via EXECUTION_MODEL and its rationale comment stays in place.
 //
-// Alias convention: `claude-sonnet-5-5`, `claude-opus-5-5` and (since 2026-10-08)
+// Alias convention: `claude-sonnet-5-6`, `claude-opus-5-6` and (since 2026-10-08)
 // `claude-haiku-5-5` (imported transitively via constants) are all aliases
 // (alias == dated, no separate dated ID). The earlier mixed convention, where
 // haiku was the dated 2025-10-01 form of the 4.5 model, ended with the Haiku 5.5
@@ -56,11 +56,11 @@ import { SONNET_MODEL } from "./leader-prompts/constants";
 /** Execution-class crons run on sonnet. Imported, not re-declared (FR3 — no second SSOT). */
 export const EXECUTION_MODEL = SONNET_MODEL;
 
-/** Deep-audit crons run on opus-5-5. Pinned exactly; re-tiering is out of scope (ADR-053). */
-export const AUDIT_MODEL = "claude-opus-5-5" as const;
+/** Deep-audit crons run on opus-5-6. Pinned exactly; re-tiering is out of scope (ADR-053). */
+export const AUDIT_MODEL = "claude-opus-5-6" as const;
 
 /**
- * Reasoning effort for the audit tier. The CLI default for claude-opus-5-5 is
+ * Reasoning effort for the audit tier. The CLI default for claude-opus-5-6 is
  * `medium`; the audit crons are the deep multi-step judgment workloads that
  * justify the opus tier, so they run at `high`. Re-decide at each model launch
  * against the new row's `default_effort` (model-launch-review SKILL.md row 3).

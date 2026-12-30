@@ -19,7 +19,7 @@
 // GHA predecessor had NO Sentry check-in (it ran on GHA's runner pool).
 //
 // SHAPE DIFF vs cron-roadmap-review.ts:
-//   - --model claude-sonnet-5-5 (same).
+//   - --model claude-sonnet-5-6 (same).
 //   - --max-turns 40 (same).
 //   - --allowedTools Bash,Read,Write,Edit,Glob,Grep,WebSearch (adds
 //     WebSearch for SEO keyword research; no WebFetch needed).
@@ -107,7 +107,7 @@ export { KILL_ESCALATION_MS } from "./_cron-claude-eval-substrate";
 // options marker). The prompt is the SOLE positional argument after `--`.
 //
 // Mirrors .github/workflows/scheduled-growth-execution.yml `claude_args`:
-//   --model claude-sonnet-5-5
+//   --model claude-sonnet-5-6
 //   --max-turns 40
 //   --allowedTools Bash,Read,Write,Edit,Glob,Grep,WebSearch
 const CLAUDE_CODE_FLAGS = [
@@ -421,6 +421,7 @@ export async function cronGrowthExecutionHandler({
         resolveOutputAwareOk({
           spawnOk: spawnResult!.ok,
           pluginReseeded: spawnResult!.pluginReseeded,
+          unfinishedStop: spawnResult!.unfinishedStop,
           label: SENTRY_MONITOR_SLUG,
           runStartedAt,
           cronName: "cron-growth-execution",

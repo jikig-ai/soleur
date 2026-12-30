@@ -160,7 +160,7 @@ declare -A ROW_BOOTS=([B1]=1 [B2]=2 [M1]=1 [M2]=1 [F1]=1 [F1-M]=1 [FA]=1 [B1-C]=
 declare -A ROW_MODE=([B1]=settled [B2]=reboot [M1]=settled [M2]=settled [F1]=settled [F1-M]=settled [FA]=settled [B1-C]=settled [HB404]=settled [HK]=settled [SL]=settled [SL-G]=settled [C1]=settled)
 declare -A ROW_IMG=([B1]=min [B2]=min [M1]=min [M2]=min [F1]=min [F1-M]=min [FA]=min [B1-C]=cloud [HB404]=min [HK]=min [SL]=min [SL-G]=min [C1]=min)
 # Assertions each row makes (its assert_* function); a row that makes a different number is a FAIL.
-declare -A ROW_CASES=([B1]=46 [B2]=23 [M1]=4 [M2]=5 [F1]=4 [F1-M]=5 [FA]=2 [B1-C]=19 [HB404]=5 [HK]=4 [SL]=5 [SL-G]=4 [C1]=7)
+declare -A ROW_CASES=([B1]=48 [B2]=23 [M1]=4 [M2]=5 [F1]=4 [F1-M]=5 [FA]=2 [B1-C]=19 [HB404]=5 [HK]=4 [SL]=5 [SL-G]=4 [C1]=15)
 STATIC_CASES=122
 
 # IMAGE_ASSUMED — the declared contract with the Hetzner image (ADR-327 amendment) AND the minimal
@@ -465,7 +465,7 @@ chk "anchor: the marker stage sits after the first-beat block and before cloud_i
 # ── Fixtures (synthesized per run; cq-test-fixtures-synthesized-only) ──────────────────────────
 mkfixtures() {
   assert_fixture_dir "$WORK"
-  mkdir -p "$WORK/k" "$WORK/pki" "$WORK/pki-srv" "$WORK/pki-hb" "$WORK/pki-logs" "$WORK/tf" "$WORK/rows" "$WORK/static" "$WORK/recipe" "$WORK/fake"
+  mkdir -p "$WORK/k" "$WORK/pki" "$WORK/pki-srv" "$WORK/pki-hb" "$WORK/pki-logs" "$WORK/pki-cf" "$WORK/tf" "$WORK/rows" "$WORK/static" "$WORK/recipe" "$WORK/fake"
   ssh-keygen -q -t ed25519 -N '' -C fixture -f "$WORK/k/hk" || return 1
   # (#12867 PR B) The key rendered as the jump account's (JF's client holds its private half), and a second host
   # key whose public half is the wrong pin (HK, RL, RB-G).
@@ -479,7 +479,7 @@ mkfixtures() {
   openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 \
     -keyout "$WORK/pki/ca.key" -out "$WORK/pki/ca.crt" -subj '/CN=brh fixture CA' \
     -addext 'basicConstraints=critical,CA:TRUE,pathlen:0' -addext 'keyUsage=critical,keyCertSign,cRLSign' \
-    -addext "nameConstraints=critical,permitted;DNS:$INGEST,permitted;DNS:decoy.example,permitted;DNS:$HB_HOST,permitted;DNS:$LOGS_HOST" >/dev/null 2>&1 || return 1
+    -addext "nameConstraints=critical,permitted;DNS:$INGEST,permitted;DNS:decoy.example,permitted;DNS:$HB_HOST,permitted;DNS:$LOGS_HOST,permitted;DNS:api.cftunnel.com" >/dev/null 2>&1 || return 1
   openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout "$WORK/pki-srv/srv.key" \
     -out "$WORK/pki/srv.csr" -subj "/CN=$INGEST" >/dev/null 2>&1 || return 1
   printf 'subjectAltName=DNS:%s,DNS:decoy.example\nextendedKeyUsage=serverAuth\nbasicConstraints=CA:FALSE\n' "$INGEST" > "$WORK/pki/srv.ext"
@@ -498,6 +498,12 @@ mkfixtures() {
   openssl x509 -req -in "$WORK/pki/logs.csr" -CA "$WORK/pki/ca.crt" -CAkey "$WORK/pki/ca.key" -CAcreateserial \
     -days 1 -extfile "$WORK/pki/logs.ext" -out "$WORK/pki-logs/srv.crt" >/dev/null 2>&1 || return 1
   printf '%s\n' "$LOGS_TOKEN" > "$WORK/pki-logs/token"
+  # (#14823) The api.cftunnel.com bootstrap stub's own leaf (for C1 connector-ON egress isolation).
+  openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout "$WORK/pki-cf/srv.key" \
+    -out "$WORK/pki/cf.csr" -subj "/CN=api.cftunnel.com" >/dev/null 2>&1 || return 1
+  printf 'subjectAltName=DNS:api.cftunnel.com\nextendedKeyUsage=serverAuth\nbasicConstraints=CA:FALSE\n' > "$WORK/pki/cf.ext"
+  openssl x509 -req -in "$WORK/pki/cf.csr" -CA "$WORK/pki/ca.crt" -CAkey "$WORK/pki/ca.key" -CAcreateserial \
+    -days 1 -extfile "$WORK/pki/cf.ext" -out "$WORK/pki-cf/srv.crt" >/dev/null 2>&1 || return 1
   # docker cp keeps the mode, and apt's _apt sandbox user must read the bundle built from this CA.
   chmod 0644 "$WORK/pki/ca.crt"
 }
@@ -949,6 +955,10 @@ fi
 if [ -n "${BRH_HB:-}" ]; then
   echo "hbgood $(c "https://uptime.betterstack.com$BRH_HB")"
   echo "hbbad $(c "https://uptime.betterstack.com$BRH_HB/fail")"
+fi
+if [ -n "${BRH_CF:-}" ]; then
+  echo "livecf80 $(c http://api.cftunnel.com:80/brh-live)"
+  echo "livecf443 $(c https://api.cftunnel.com/brh-live)"
 fi
 SH
   # (#12867 PR B) JF: run as root inside the booted bastion. Two network namespaces stand for the connector holder
@@ -1982,18 +1992,28 @@ gather() { # <row>: boots the row and copies its evidence out; never a verdict (
   [ "${ROW_IMG[$row]}" = cloud ] && img="$IMG_CLOUD"
   X() { docker exec "$C" "$@"; }
   fact() { X sh -c "$2" > "$RD/f/$1.out" 2>&1; echo "$?" > "$RD/f/$1.rc"; }
+  probe() { # <name> <user> <url>
+    local -a as=()
+    if [ "$2" = cloudflared ]; then as=(setpriv --reuid=cloudflared --regid=cloudflared --clear-groups)
+    elif [ "$2" != root ]; then as=(setpriv --reuid="$2" --regid=nogroup --clear-groups); fi
+    X "${as[@]}" curl -sS -o /dev/null --connect-timeout 3 -m 5 "$3" > "$RD/f/probe-$1.err" 2>&1; echo "$?" > "$RD/f/probe-$1.rc"
+  }
   [ -n "${ROW_RENDER[$row]:-}" ] || { echo "no render (its mutation did not land)" > "$RD/f/harness"; return 1; }
   # The bytes Hetzner holds (#13157): the gzip that bastion.tf's base64gzip() stores, base64-decoded.
   cp "${ROW_RENDER[$row]}.gz" "$RD/seed/user-data" || { echo "no stored (gzip) render for this row" > "$RD/f/harness"; return 1; }
   [ "$(head -c 2 "$RD/seed/user-data" | od -An -tx1 | tr -d ' \n')" = 1f8b ] || { echo "the seeded user-data is not gzip (magic 1f8b)" > "$RD/f/harness"; return 1; }
   printf 'instance-id: i-brh-%s\nlocal-hostname: soleur-bastion\n' "$row" > "$RD/seed/meta-data"
   printf '%s\n' "${ROW_MODE[$row]}" > "$RD/uname-mode"
-  chmod 0755 "$RD/seed" "$RD/out" "$RD/decoy" "$RD/hb" "$RD/logs"; chmod 0644 "$RD/seed/user-data" "$RD/seed/meta-data" "$RD/uname-mode"
+  chmod 0755 "$RD/seed" "$RD/out" "$RD/decoy" "$RD/hb" "$RD/logs" "$RD/cf"; chmod 0644 "$RD/seed/user-data" "$RD/seed/meta-data" "$RD/uname-mode"
   start_stub "$NET" "$PFX.20" "$RD/out" "$C-stub" || { echo "the stub did not come up" > "$RD/f/harness"; return 1; }
   local -a nb=(--add-host "$INGEST:$PFX.20")
   if [ "$row" = B1 ]; then
     start_stub "$NET" "$PFX.21" "$RD/decoy" "$C-decoy" || { echo "the decoy did not come up" > "$RD/f/harness"; return 1; }
     nb+=(--add-host "decoy.example:$PFX.21" -e BRH_LIVE=1)
+  fi
+  if [ "$row" = C1 ]; then
+    start_stub "$NET" "$PFX.24" "$RD/cf" "$C-cf" "$WORK/stub.py" "$WORK/pki-cf" || { echo "the cf bootstrap stub did not come up" > "$RD/f/harness"; return 1; }
+    nb+=(--add-host "api.cftunnel.com:$PFX.24" -e BRH_CF=1)
   fi
   case "$HB_ROWS" in *" $row "*)
     start_stub "$NET" "$PFX.22" "$RD/hb" "$C-hb" "$WORK/hb-stub.py" "$WORK/pki-hb" || { echo "the heartbeat stub did not come up" > "$RD/f/harness"; return 1; }
@@ -2003,7 +2023,7 @@ gather() { # <row>: boots the row and copies its evidence out; never a verdict (
   neighbour "$NET" "$RD/f/selftest.out" "${nb[@]}"
   local -a ah=(--add-host "archive.ubuntu.com:$ARCHIVE_IP" --add-host "security.ubuntu.com:$SECURITY_IP" --add-host "$INGEST:$PFX.20" --add-host "$HB_HOST:$PFX.22" --add-host "$LOGS_HOST:$PFX.23")
   [ "$row" = B1 ] && ah+=(--add-host "decoy.example:$PFX.21")
-  [ "$row" = C1 ] && ah+=(--add-host "github.com:$C1_GITHUB_IP")
+  [ "$row" = C1 ] && ah+=(--add-host "github.com:$C1_GITHUB_IP" --add-host "api.cftunnel.com:$PFX.24")
   docker create --name "$C" --privileged --cgroupns=private --cgroup-parent=docker.slice -e container=docker \
     --network "$NET" --ip "$PFX.10" --tmpfs /run --tmpfs /run/lock --tmpfs /tmp "${ah[@]}" \
     -v "$RD/seed:/var/lib/cloud/seed/nocloud:ro" -v "$RD/uname-mode:/etc/brh/uname-mode:ro" \
@@ -2142,13 +2162,10 @@ exit 1
     # OPEN to the heartbeat stub is the beats themselves.
     fact set 'nft list set inet soleur_bastion soleur_egress_allow'
     fact setbeat 'nft list set inet soleur_bastion soleur_egress_beat'
+    fact b1cfset 'nft list set inet soleur_bastion soleur_egress_cf_bootstrap'
+    fact b1cfenv 'grep -c CF_BOOTSTRAP_HOST /etc/soleur/bastion-egress.env || true'
     # (#13414, CTO T7) The bytes real cloud-init wrote (every other check parses with PyYAML).
     fact scripts 'cd /usr/local/sbin && sha256sum bastion-*.sh | sort'
-    probe() { # <name> <user> <url>
-      local -a as=()
-      [ "$2" = root ] || as=(setpriv --reuid="$2" --regid=nogroup --clear-groups)
-      X "${as[@]}" curl -sS -o /dev/null --connect-timeout 3 -m 5 "$3" > "$RD/f/probe-$1.err" 2>&1; echo "$?" > "$RD/f/probe-$1.rc"
-    }
     probe root443 root "https://$INGEST/brh-probe/root443"
     probe apt443 _apt "https://$INGEST/brh-probe/apt443"
     probe nobody443 nobody "https://$INGEST/brh-probe/nobody443"
@@ -2286,13 +2303,21 @@ exit 1
     hbrun rbm
   fi
   if [ "$row" = C1 ] && [ "$(cat "$RD/f/end")" = terminal ]; then
-    # (#12867 C-a, CTO Q2) The unit's state; the connector rows across an egress swap (the refresh's one nft -f);
-    # the token file's owner, mode and cloudflared's read (defer: true, after the users exist); a loopback self-dial
-    # as soleur-jump with the harness key (F16's second from=); then the journal and both stub captures, for the
-    # token-absence check.
+    # (#12867 C-a, CTO Q2; #14823) The unit's state; pre- and post-refresh soleur_egress_cf_bootstrap sets and
+    # connector rows across an egress swap; live per-UID/port nftables isolation probes; the token file's owner,
+    # mode and cloudflared's read (defer: true, after the users exist); a loopback self-dial as soleur-jump; then
+    # the journal and stub captures, for the token-absence check.
     fact c1unit 'printf "%s %s\n" "$(systemctl is-active soleur-cloudflared.service)" "$(systemctl is-enabled soleur-cloudflared.service)"'
+    fact c1setboot 'for s in soleur_egress_cf_bootstrap soleur_egress_allow soleur_egress_beat soleur_egress_logs; do echo "=== $s ==="; nft list set inet soleur_bastion "$s" 2>&1; done'
     X systemctl start bastion-egress-refresh.service > "$RD/f/c1swap.out" 2>&1; echo "$?" > "$RD/f/c1swap.rc"
+    fact c1setrefresh 'nft list set inet soleur_bastion soleur_egress_cf_bootstrap'
     fact c1rules 'id -u cloudflared; nft -n list chain inet soleur_bastion output'
+    probe cf443 cloudflared "https://api.cftunnel.com/brh-probe/cf443"
+    probe cf80 cloudflared "http://api.cftunnel.com:80/brh-probe/cf80"
+    probe cfingest cloudflared "https://$INGEST/brh-probe/cfingest"
+    probe rootcf root "https://api.cftunnel.com/brh-probe/rootcf"
+    probe aptcf _apt "https://api.cftunnel.com/brh-probe/aptcf"
+    probe nobodycf nobody "https://api.cftunnel.com/brh-probe/nobodycf"
     fact c1tok 'stat -c "%U:%G %a" /etc/soleur/bastion-tunnel.env; setpriv --reuid=cloudflared --regid=cloudflared --clear-groups cat /etc/soleur/bastion-tunnel.env | grep -c "^TUNNEL_TOKEN=."'
     X mkdir -p /var/lib/brh/c1
     docker cp "$WORK/k/jf" "$C:/var/lib/brh/c1/k" >/dev/null 2>&1; X chmod 0600 /var/lib/brh/c1/k
@@ -2304,7 +2329,7 @@ exit 1
     cp "$RD/out/capture.log" "$RD/capture-c1.log" 2>/dev/null; cp "$RD/logs/capture.log" "$RD/logs-c1.log" 2>/dev/null
   fi
   if [ "$row" = F1-M ]; then fact emit "curl -sS -o /dev/null --connect-timeout 3 -m 5 https://$INGEST/brh-probe/f1m"; fi
-  docker rm -f "$C" "$C-stub" "$C-decoy" "$C-hb" >/dev/null 2>&1
+  docker rm -f "$C" "$C-stub" "$C-decoy" "$C-hb" "$C-logs" "$C-cf" >/dev/null 2>&1
   docker network rm "$NET" >/dev/null 2>&1
   touch "$RD/f/done"
 }
@@ -2313,7 +2338,7 @@ run_wave() { # <rows...>
   for r in "$@"; do
     selected "$r" || continue
     assert_fixture_dir "$WORK"
-    mkdir -p "$WORK/rows/$r/f" "$WORK/rows/$r/seed" "$WORK/rows/$r/out" "$WORK/rows/$r/decoy" "$WORK/rows/$r/hb" "$WORK/rows/$r/logs"
+    mkdir -p "$WORK/rows/$r/f" "$WORK/rows/$r/seed" "$WORK/rows/$r/out" "$WORK/rows/$r/decoy" "$WORK/rows/$r/hb" "$WORK/rows/$r/logs" "$WORK/rows/$r/cf"
     if [ $((SECONDS - T_BUILD0)) -ge "$DEADLINE_S" ]; then echo "BRH_DEADLINE:$r (not started)" > "$WORK/rows/$r/f/deadline"; continue; fi
     alloc_net "$r" || die_verdict "BRH_SUBNET_BUSY:$r"
     ( gather "$r" ) > "$WORK/rows/$r/gather.log" 2>&1 &
@@ -2327,7 +2352,7 @@ run_wave() { # <rows...>
       for r in "$@"; do
         if [ -n "${WPID[$r]:-}" ] && kill -0 "${WPID[$r]}" 2>/dev/null; then
           kill "${WPID[$r]}" 2>/dev/null; echo "BRH_DEADLINE:$r (killed at ${DEADLINE_S}s)" > "$WORK/rows/$r/f/deadline"
-          docker rm -f "brh-$$-$r" "brh-$$-$r-stub" "brh-$$-$r-decoy" "brh-$$-$r-hb" >/dev/null 2>&1
+          docker rm -f "brh-$$-$r" "brh-$$-$r-stub" "brh-$$-$r-decoy" "brh-$$-$r-hb" "brh-$$-$r-logs" "brh-$$-$r-cf" >/dev/null 2>&1
         fi
       done
       break
@@ -2464,6 +2489,9 @@ assert_B1() {
   local want_sums; want_sums="$(for f in "$EGRESS_SH" "$BEAT_SH" "$BKM_SH" "$BJL_SH" "$PROOF_SH"; do printf '%s  %s\n' "$(sha256sum < "$f" | cut -d' ' -f1)" "${f##*/}"; done | sort)"
   rk "the installed /usr/local/sbin/bastion-*.sh are exactly the five repo scripts, sha256-identical (no missing or extra script)" \
     "$(rc_is scripts.rc 0 && [ "$(rf scripts.out)" = "$want_sums" ]; echo $?)" "guest=[$(rf scripts.out)] repo=[$want_sums]"
+  rk "B1 connector-OFF: soleur_egress_cf_bootstrap set is absent from kernel nftables" \
+    "$(rc_is b1cfset.rc 1 && grep -q 'No such file or directory' "$RD/f/b1cfset.out" && ! grep -qF 'soleur_egress_cf_bootstrap' "$RD/f/ruleset.out"; echo $?)" "rc=$(rf b1cfset.rc) $(rf b1cfset.out)"
+  rk "B1 connector-OFF: /etc/soleur/bastion-egress.env carries no CF_BOOTSTRAP_HOST" "$([ "$(rf b1cfenv.out)" = 0 ]; echo $?)" "count=$(rf b1cfenv.out)"
 }
 assert_B1-C() { healthy_rk; }
 assert_B2() {
@@ -2630,16 +2658,51 @@ want = sys.argv[2].split(", ")
 tcp = [l for l in mine if "tcp dport 7844 accept" in l]
 udp = [l for l in mine if "udp dport 7844 accept" in l]
 org = [l for l in mine if "ip daddr . tcp dport {" in l and all(e in l for e in want)]
-if (len(tcp), len(udp), len(org), len(mine)) != (1, 1, 1, 3):
-    sys.exit("cloudflared rows: tcp7844=%d udp7844=%d origins=%d all=%d: %s" % (len(tcp), len(udp), len(org), len(mine), mine))
-print("3 cloudflared rows")
+cfb = [l for l in mine if "ip daddr @soleur_egress_cf_bootstrap tcp dport 443 accept" in l]
+if (len(tcp), len(udp), len(org), len(cfb), len(mine)) != (1, 1, 1, 1, 4):
+    sys.exit("cloudflared rows: tcp7844=%d udp7844=%d origins=%d cfboot=%d all=%d: %s" % (len(tcp), len(udp), len(org), len(cfb), len(mine), mine))
+print("4 cloudflared rows")
 PY
 )"; f=$?
-  rk "after an egress swap (bastion-egress-refresh, rc 0) the skuid cloudflared rows remain: tcp and udp 7844 and the origin set" \
+  rk "after an egress swap (bastion-egress-refresh, rc 0) the skuid cloudflared rows remain: tcp/udp 7844, origin set, and cf-bootstrap tcp/443" \
     "$([ "$f" -eq 0 ] && rc_is c1swap.rc 0; echo $?)" "swap rc=$(rf c1swap.rc) $out"
+  rk "C1 cf-bootstrap liveness: from a neighbour, api.cftunnel.com :80 and :443 answer" \
+    "$(grep -qxE 'livecf80 [1-5][0-9][0-9]' "$RD/f/selftest.out" && grep -qxE 'livecf443 [1-5][0-9][0-9]' "$RD/f/selftest.out"; echo $?)" "$(rf selftest.out)"
+  local cf_ip="${SRC%.10}.24"
+  out="$(python3 - "$RD/f/c1setboot.out" "$RD/f/c1setrefresh.out" "$cf_ip" "$RD/f/c1setboot.rc" "$RD/f/c1setrefresh.rc" <<'PY' 2>&1
+import re, sys
+boot, ref, ip = open(sys.argv[1]).read(), open(sys.argv[2]).read(), sys.argv[3]
+b_rc, r_rc = open(sys.argv[4]).read().strip(), open(sys.argv[5]).read().strip()
+if b_rc != "0" or r_rc != "0": sys.exit("nft list set failed: boot_rc=%s refresh_rc=%s" % (b_rc, r_rc))
+ip_re = re.compile(r"(?<![0-9.])" + re.escape(ip) + r"(?![0-9.])")
+secs = {}
+cur = None
+for l in boot.splitlines():
+    if l.startswith("=== ") and l.endswith(" ==="):
+        cur = l[4:-4]; secs[cur] = []
+    elif cur is not None:
+        secs[cur].append(l)
+cf_b = "\n".join(secs.get("soleur_egress_cf_bootstrap", []))
+if not ip_re.search(cf_b): sys.exit("pre-refresh cf_bootstrap lacks %s: %s" % (ip, cf_b))
+for other in ("soleur_egress_allow", "soleur_egress_beat", "soleur_egress_logs"):
+    body = "\n".join(secs.get(other, []))
+    if "elements = {" not in body: sys.exit("%s missing populated elements block: %s" % (other, body))
+    if ip_re.search(body): sys.exit("cross-contamination: %s appears in %s" % (ip, other))
+if not ip_re.search(ref): sys.exit("post-refresh cf_bootstrap lacks %s: %s" % (ip, ref))
+print("pre+post refresh cf_bootstrap holds %s cleanly" % ip)
+PY
+)"
+  rk "C1 cf-bootstrap set holds $cf_ip pre- and post-refresh with zero cross-contamination into allow/beat/logs" $? "$out"
+  rk "C1 OPEN: cloudflared -> https://api.cftunnel.com/ (curl rc 0 and stub logged it)" \
+    "$(rc_is probe-cf443.rc 0 && pred probe "$RD/cf/capture.log" "$SRC" /brh-probe/cf443 >/dev/null; echo $?)" "rc=$(rf probe-cf443.rc) $(rf probe-cf443.err)"
+  rk "C1 CLOSED: cloudflared -> http://api.cftunnel.com:80/ dropped (curl rc 28, nothing logged)" "$(closed cf80 "$RD/cf/capture.log"; echo $?)" "rc=$(rf probe-cf80.rc) $(rf probe-cf80.err)"
+  rk "C1 CLOSED: cloudflared -> https://$INGEST/ dropped (curl rc 28, nothing logged)" "$(closed cfingest "$RD/out/capture.log"; echo $?)" "rc=$(rf probe-cfingest.rc) $(rf probe-cfingest.err)"
+  rk "C1 CLOSED: root -> https://api.cftunnel.com/ dropped (curl rc 28, nothing logged)" "$(closed rootcf "$RD/cf/capture.log"; echo $?)" "rc=$(rf probe-rootcf.rc) $(rf probe-rootcf.err)"
+  rk "C1 CLOSED: _apt -> https://api.cftunnel.com/ dropped (curl rc 28, nothing logged)" "$(closed aptcf "$RD/cf/capture.log"; echo $?)" "rc=$(rf probe-aptcf.rc) $(rf probe-aptcf.err)"
+  rk "C1 CLOSED: nobody -> https://api.cftunnel.com/ dropped (curl rc 28, nothing logged)" "$(closed nobodycf "$RD/cf/capture.log"; echo $?)" "rc=$(rf probe-nobodycf.rc) $(rf probe-nobodycf.err)"
   rk "the token env file is root:cloudflared 0640 and cloudflared reads it (setpriv)" \
     "$([ "$(sed -n 1p "$RD/f/c1tok.out" 2>/dev/null)" = 'root:cloudflared 640' ] && [ "$(sed -n 2p "$RD/f/c1tok.out" 2>/dev/null)" = 1 ]; echo $?)" "$(rf c1tok.out | tr '\n' ' ')"
-  for f in capture-c1.log logs-c1.log journal-c1.txt cloud-init-output.log; do
+  for f in capture-c1.log logs-c1.log cf/capture.log journal-c1.txt cloud-init-output.log; do
     [ -s "$RD/$f" ] || tf+=("$f missing")
     ! grep -qF "$CONN_TOKEN" "$RD/$f" 2>/dev/null || tf+=("$f carries the token")
   done
@@ -2673,10 +2736,10 @@ fi
 if [ -n "$PARTIAL" ]; then
   BRH_PARTIAL_MIN=$STATIC_CASES; for r in "${SELECTED[@]}"; do BRH_PARTIAL_MIN=$((BRH_PARTIAL_MIN + ROW_CASES[$r])); done
 fi
-# 122 static assertions + 133 row assertions (B1 46, B2 23, M1 4, M2 5, F1 4, F1-M 5, FA 2, B1-C 19, HB404 5, HK 4,
-# SL 5, SL-G 4, C1 7; #12867 C-a added C1's render row and its 7 row assertions, CTO Q2; #12867 PR B added 9 static and 53 row assertions (RB-G recovery in its review round); #13771 added 4 row assertions (B1 +3, B1-C +1); #13918 added 5 static, the warning_is self-tests); a subset run (PARTIAL only) floors at
+# 122 static assertions + 143 row assertions (B1 48, B2 23, M1 4, M2 5, F1 4, F1-M 5, FA 2, B1-C 19, HB404 5, HK 4,
+# SL 5, SL-G 4, C1 15; #12867 C-a added C1's render row and its 7 row assertions, CTO Q2; #12867 PR B added 9 static and 53 row assertions (RB-G recovery in its review round); #13771 added 4 row assertions (B1 +3, B1-C +1); #13918 added 5 static, the warning_is self-tests; #14823 added B1 +2 and C1 +8 for soleur_egress_cf_bootstrap); a subset run (PARTIAL only) floors at
 # BRH_PARTIAL_MIN, folded into the condition so the literal stays adjacent.
-MIN_CASES=255
+MIN_CASES=265
 if [ $(( ${passes:-0} + ${fails:-0} + ${SKIPPED_ASSERTIONS:-0} )) -lt "${BRH_PARTIAL_MIN:-$MIN_CASES}" ]; then
   VERDICT_REASON="floor: too few assertions ran"
   printf 'bastion-runcmd-rehearsal: FAIL (only %d assertions ran or were skipped; floor %d)\n' "$(( ${passes:-0} + ${fails:-0} + ${SKIPPED_ASSERTIONS:-0} ))" "${BRH_PARTIAL_MIN:-$MIN_CASES}" >&2; exit 1
