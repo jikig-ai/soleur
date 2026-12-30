@@ -3,7 +3,7 @@
 Branch `feat-one-shot-14331-pr-b-pr-readable-bucket`, draft PR #14986. Written during planning, 2026-12-30.
 The binding design is `cto-ruling-2026-12-28.md` in
 `knowledge-base/project/specs/archive/20261229-112706-feat-one-shot-14331-inngest-tokens-out-of-state/`, with the rulings of PR A beside it. The rows
-below add to it. Only F4 changes words of the PR B list.
+below add to it. Only F4 and F7 change words of the PR B list.
 
 ## Decision Classes
 
@@ -15,3 +15,5 @@ below add to it. Only F4 changes words of the PR B list.
 | F4 Refusal texts (AN-15, Z1) | technical | Ruled by CTO agent, 2026-12-30: one helper for all four refusals, one way out per verdict, paths relative to the root. The base sentence becomes "The head was not checked. If this pull request removes this from the file, merging it clears the refusal." - the base is checked first and the script stops, so an unconditional "merging clears it" is false when the head has the same shape. |
 | F5 Stale "three buckets" texts in `variables.tf` | technical | Ruled by CTO agent, 2026-12-30: no edit; both are listed on #14331 for the next PR that edits the file anyway - its path wakes `registry-host-replace-dispatch.yml`. The comment in `main.tf` and the header of `r2-soleur-account.tf` are corrected here. |
 | F6 Records | technical | Ruled by CTO agent, 2026-12-30: a dated entry in ADR-320, one clause in `model.c4` ("both Terraform state buckets in use"), the generated JSON and a ledger row; no ADR-241 entry, because no credential, tier or reader changes. Every claim is dated "from the merge of PR #14986". |
+| F7 Refusal text, amends F4 | technical | Ruled by CTO agent, 2026-12-30: the base text is "The head was not checked. This check is not required, so it does not block the merge. If this pull request removes this from the file, merging it clears the refusal. If it does not, repair it here or in another pull request. When the repair is on main, update this branch; a re-run compares the old commits." - an author who does not touch the file, and one who fixed it and still sees red, each get a next step. The way-out rows of the plan are ruled with it. A comment beside the text says that it is false once `plan` is a required check. |
+| F8 Drift reading and merge queue | technical | Ruled by CTO agent, 2026-12-30: the condition of the brief stays, with no relaxation; the reading is taken right before enqueueing and held until the merge, for both workflows that write the web-platform state, and the nine known changes match by address and action - loosening it is the operator's decision. The alternative (accept a newer green push apply whose log plans none of the listed addresses) shows targeted addresses only, so a new one outside the targets would stay unseen; it is offered to the operator only after two lost windows in a row. |
