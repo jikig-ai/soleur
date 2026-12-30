@@ -192,6 +192,9 @@ write_mut("provisioner", lambda d: d["configuration"]["root_module"]["resources"
 write_mut("no-fw-ids", lambda d: (d["resource_changes"][4]["change"]["after"].update({"firewall_ids": []}), d["resource_changes"][4]["change"]["after_unknown"].update({"firewall_ids": False})))
 write_mut("no-public-net", lambda d: d["resource_changes"][4]["change"]["after"].update({"public_net": []}))
 write_mut("delete-prot", lambda d: d["resource_changes"][4]["change"]["after"].update({"delete_protection": True}))
+write_mut("fw-after-unknown-bool", lambda d: d["resource_changes"][3]["change"].update({"after_unknown": True}))
+write_mut("rc-non-str-addr", lambda d: d["resource_changes"].append({"address": ["hcloud_server.conformance"], "mode": "managed", "type": "hcloud_server", "change": {"actions": ["create"], "after": {}}}))
+write_mut("pg-bool-false", lambda d: d["resource_changes"][4]["change"]["after"].update({"placement_group_id": False}))
 
 # Negative after_unknown.public_net mutants
 write_mut("pnet-unk-true", lambda d: d["resource_changes"][4]["change"]["after_unknown"].update({"public_net": True}))
@@ -205,9 +208,11 @@ write_mut("pnet-unk-extra-true", lambda d: d["resource_changes"][4]["change"]["a
 write_mut("pnet-unk-extra-false", lambda d: d["resource_changes"][4]["change"]["after_unknown"].update({"public_net": [{"extra_attr": False}]}))
 write_mut("pnet-unk-nested", lambda d: d["resource_changes"][4]["change"]["after_unknown"].update({"public_net": [{"ipv4": {"nested": True}}]}))
 write_mut("pnet-unk-int", lambda d: d["resource_changes"][4]["change"]["after_unknown"].update({"public_net": [{"ipv4": 1}]}))
+write_mut("pnet-unk-zero", lambda d: d["resource_changes"][4]["change"]["after_unknown"].update({"public_net": [{"ipv4_enabled": 0}]}))
 write_mut("pnet-unk-str", lambda d: d["resource_changes"][4]["change"]["after_unknown"].update({"public_net": [{"ipv4": "true"}]}))
 
 # Negative after.public_net[0] mutants
+write_mut("pnet-two-blocks", lambda d: d["resource_changes"][4]["change"]["after"]["public_net"].append({"ipv4_enabled": True, "ipv6_enabled": False}))
 write_mut("pnet-ipv4-disabled", lambda d: d["resource_changes"][4]["change"]["after"]["public_net"][0].update({"ipv4_enabled": False}))
 write_mut("pnet-ipv4-int", lambda d: d["resource_changes"][4]["change"]["after"]["public_net"][0].update({"ipv4_enabled": 1}))
 write_mut("pnet-ipv6-enabled", lambda d: d["resource_changes"][4]["change"]["after"]["public_net"][0].update({"ipv6_enabled": True}))
@@ -221,10 +226,17 @@ write_mut("cfg-smuggle-ipv6", lambda d: d["configuration"]["root_module"]["resou
 write_mut("cfg-pnet-extra-key", lambda d: d["configuration"]["root_module"]["resources"][3]["expressions"]["public_net"][0].update({"extra": {"constant_value": True}}))
 write_mut("cfg-pnet-non-dict-val", lambda d: d["configuration"]["root_module"]["resources"][3]["expressions"]["public_net"][0].update({"ipv4_enabled": True}))
 write_mut("cfg-pnet-two-blocks", lambda d: d["configuration"]["root_module"]["resources"][3]["expressions"]["public_net"].append({"ipv4_enabled": {"constant_value": True}, "ipv6_enabled": {"constant_value": False}}))
+write_mut("cfg-pnet-empty-list", lambda d: d["configuration"]["root_module"]["resources"][3]["expressions"].update({"public_net": []}))
+write_mut("cfg-pnet-non-dict-elem", lambda d: d["configuration"]["root_module"]["resources"][3]["expressions"].update({"public_net": [True]}))
 write_mut("cfg-pnet-missing", lambda d: d["configuration"]["root_module"]["resources"][3]["expressions"].pop("public_net"))
 write_mut("cfg-missing-server", lambda d: d["configuration"]["root_module"]["resources"].pop(3))
 write_mut("cfg-dup-server", lambda d: d["configuration"]["root_module"]["resources"].append(copy.deepcopy(d["configuration"]["root_module"]["resources"][3])))
 write_mut("cfg-resources-not-list", lambda d: d["configuration"]["root_module"].update({"resources": {}}))
+write_mut("cfg-not-dict", lambda d: d.update({"configuration": []}))
+write_mut("cfg-missing-root-module", lambda d: d.update({"configuration": {}}))
+write_mut("cfg-server-missing-expressions", lambda d: d["configuration"]["root_module"]["resources"][3].pop("expressions"))
+write_mut("cfg-server-non-dict-expressions", lambda d: d["configuration"]["root_module"]["resources"][3].update({"expressions": []}))
+write_mut("cfg-non-str-address", lambda d: d["configuration"]["root_module"]["resources"].append({"address": ["x"], "mode": "managed", "type": "hcloud_server"}))
 write_mut("cfg-omitted", lambda d: d.pop("configuration"))
 
 valid_destroy = {
@@ -249,6 +261,36 @@ valid_destroy = {
 destroy_with_config = copy.deepcopy(valid_destroy)
 destroy_with_config["configuration"] = copy.deepcopy(valid_apply["configuration"])
 (tmp / "destroy-with-config.json").write_text(json.dumps(destroy_with_config), encoding="utf-8")
+
+destroy_empty_with_config = {
+    "format_version": "1.2",
+    "configuration": copy.deepcopy(valid_apply["configuration"]),
+}
+(tmp / "destroy-empty-with-config.json").write_text(json.dumps(destroy_empty_with_config), encoding="utf-8")
+
+destroy_cfg_omitted_resources = copy.deepcopy(valid_destroy)
+destroy_cfg_omitted_resources["configuration"] = {"root_module": {}}
+(tmp / "destroy-cfg-omitted-resources.json").write_text(json.dumps(destroy_cfg_omitted_resources), encoding="utf-8")
+
+destroy_cfg_omitted_expressions = copy.deepcopy(destroy_with_config)
+destroy_cfg_omitted_expressions["configuration"]["root_module"]["resources"][3].pop("expressions")
+(tmp / "destroy-cfg-omitted-expressions.json").write_text(json.dumps(destroy_cfg_omitted_expressions), encoding="utf-8")
+
+destroy_cfg_empty_expressions = copy.deepcopy(destroy_with_config)
+destroy_cfg_empty_expressions["configuration"]["root_module"]["resources"][3]["expressions"] = {}
+(tmp / "destroy-cfg-empty-expressions.json").write_text(json.dumps(destroy_cfg_empty_expressions), encoding="utf-8")
+
+bad_destroy_cfg_null = copy.deepcopy(valid_destroy)
+bad_destroy_cfg_null["configuration"] = None
+(tmp / "destroy-cfg-null.json").write_text(json.dumps(bad_destroy_cfg_null), encoding="utf-8")
+
+bad_destroy_cfg_bad_expr = copy.deepcopy(destroy_with_config)
+bad_destroy_cfg_bad_expr["configuration"]["root_module"]["resources"][3]["expressions"] = None
+(tmp / "destroy-cfg-bad-expressions.json").write_text(json.dumps(bad_destroy_cfg_bad_expr), encoding="utf-8")
+
+bad_destroy_cfg_prov = copy.deepcopy(destroy_with_config)
+bad_destroy_cfg_prov["configuration"]["root_module"]["resources"][3]["provisioners"] = [{"type": "local-exec"}]
+(tmp / "destroy-cfg-provisioner.json").write_text(json.dumps(bad_destroy_cfg_prov), encoding="utf-8")
 
 bad_destroy_prot = copy.deepcopy(valid_destroy)
 bad_destroy_prot["resource_changes"][0]["change"]["before"]["delete_protection"] = True
@@ -309,14 +351,30 @@ write_ev("missing-eval", lambda d: d["summary"].pop("evaluation"))
 PY
 
 run_plan_case() {
-  local label="$1" file="$2" mode="$3" want_rc="$4"
+  local label="$1" file="$2" mode="$3" want_rc="$4" want_substr="${5:-}"
   cases=$((cases + 1))
-  local rc=0
-  bash "${PLAN_GUARD}" "${TMP_DIR}/${file}" "${mode}" >/dev/null 2>&1 || rc=$?
-  if [[ "$rc" -eq "$want_rc" ]]; then
-    pass "$label"
+  local out="" rc=0
+  out="$(bash "${PLAN_GUARD}" "${TMP_DIR}/${file}" "${mode}" 2>&1)" || rc=$?
+  if [[ "$rc" -ne "$want_rc" ]]; then
+    fail "$label (got rc=${rc}, want ${want_rc}; out=${out})"
+    return
+  fi
+  if [[ "$want_rc" -eq 0 ]]; then
+    if [[ "$out" == *"PASS mode=${mode} "* ]]; then
+      pass "$label"
+    else
+      fail "$label (missing PASS mode=${mode} marker; out=${out})"
+    fi
   else
-    fail "$label (got rc=${rc}, want ${want_rc})"
+    if [[ "$out" == *"Traceback (most recent call last):"* ]]; then
+      fail "$label (unexpected Python traceback; out=${out})"
+    elif [[ "$out" != *"::error::stage0-cpx32-conformance-plan-shape:"* ]]; then
+      fail "$label (missing structured ::error:: diagnostic; out=${out})"
+    elif [[ -n "$want_substr" && "$out" != *"$want_substr"* ]]; then
+      fail "$label (expected diagnostic substring '${want_substr}'; out=${out})"
+    else
+      pass "$label"
+    fi
   fi
 }
 
@@ -325,51 +383,70 @@ run_plan_case "apply passes with explicit null ipv4/ipv6 and empty after_unknown
 run_plan_case "apply passes with omitted after_unknown.public_net" "apply-pnet-omitted-unknown.json" "create" 0
 run_plan_case "apply passes with explicit false ipv4_enabled/ipv6_enabled in after_unknown" "apply-pnet-explicit-false-unknown.json" "create" 0
 run_plan_case "apply passes with single computed ipv4 in after_unknown.public_net" "apply-pnet-single-ipv4-unknown.json" "create" 0
-run_plan_case "apply rejects inbound firewall rule" "apply-inbound-fw.json" "create" 1
-run_plan_case "apply rejects non-cpx32 server_type" "apply-wrong-type.json" "create" 1
-run_plan_case "apply rejects non-hel1 location" "apply-wrong-loc.json" "create" 1
-run_plan_case "apply rejects non-ubuntu-26.04 image" "apply-wrong-img.json" "create" 1
-run_plan_case "apply rejects private network block" "apply-priv-net.json" "create" 1
-run_plan_case "apply rejects unlisted hcloud_volume" "apply-unlisted-vol.json" "create" 1
-run_plan_case "apply rejects importing action" "apply-importing.json" "create" 1
-run_plan_case "apply rejects empty resource_changes" "apply-empty.json" "create" 1
-run_plan_case "apply rejects configuration provisioner smuggling" "apply-provisioner.json" "create" 1
-run_plan_case "apply rejects empty/non-planned firewall_ids" "apply-no-fw-ids.json" "create" 1
-run_plan_case "apply rejects missing public_net block" "apply-no-public-net.json" "create" 1
-run_plan_case "apply rejects delete_protection=true on create" "apply-delete-prot.json" "create" 1
-run_plan_case "apply rejects after_unknown.public_net=True" "apply-pnet-unk-true.json" "create" 1
-run_plan_case "apply rejects after_unknown.public_net=False" "apply-pnet-unk-false.json" "create" 1
-run_plan_case "apply rejects empty after_unknown.public_net list" "apply-pnet-unk-empty-list.json" "create" 1
-run_plan_case "apply rejects multi-block after_unknown.public_net" "apply-pnet-unk-two-blocks.json" "create" 1
-run_plan_case "apply rejects non-dict element in after_unknown.public_net" "apply-pnet-unk-list-true.json" "create" 1
-run_plan_case "apply rejects unknown ipv4_enabled in after_unknown.public_net" "apply-pnet-unk-ipv4-enabled.json" "create" 1
-run_plan_case "apply rejects unknown ipv6_enabled in after_unknown.public_net" "apply-pnet-unk-ipv6-enabled.json" "create" 1
-run_plan_case "apply rejects unexpected True key in after_unknown.public_net" "apply-pnet-unk-extra-true.json" "create" 1
-run_plan_case "apply rejects unexpected False key in after_unknown.public_net" "apply-pnet-unk-extra-false.json" "create" 1
-run_plan_case "apply rejects nested dict in after_unknown.public_net" "apply-pnet-unk-nested.json" "create" 1
-run_plan_case "apply rejects integer 1 in after_unknown.public_net" "apply-pnet-unk-int.json" "create" 1
-run_plan_case "apply rejects string value in after_unknown.public_net" "apply-pnet-unk-str.json" "create" 1
-run_plan_case "apply rejects after.public_net ipv4_enabled=False" "apply-pnet-ipv4-disabled.json" "create" 1
-run_plan_case "apply rejects after.public_net ipv4_enabled=1" "apply-pnet-ipv4-int.json" "create" 1
-run_plan_case "apply rejects after.public_net ipv6_enabled=True" "apply-pnet-ipv6-enabled.json" "create" 1
-run_plan_case "apply rejects after.public_net ipv6_enabled=0" "apply-pnet-ipv6-int.json" "create" 1
-run_plan_case "apply rejects static managed primary_ip ipv4" "apply-pnet-static-ipv4.json" "create" 1
-run_plan_case "apply rejects static managed primary_ip ipv6" "apply-pnet-static-ipv6.json" "create" 1
-run_plan_case "apply rejects computed primary_ip ipv4 smuggling in configuration" "apply-cfg-smuggle-ipv4.json" "create" 1
-run_plan_case "apply rejects computed primary_ip ipv6 smuggling in configuration" "apply-cfg-smuggle-ipv6.json" "create" 1
-run_plan_case "apply rejects unexpected key in configuration expressions.public_net" "apply-cfg-pnet-extra-key.json" "create" 1
-run_plan_case "apply rejects non-dict expression value in configuration expressions.public_net" "apply-cfg-pnet-non-dict-val.json" "create" 1
-run_plan_case "apply rejects multi-block configuration expressions.public_net" "apply-cfg-pnet-two-blocks.json" "create" 1
-run_plan_case "apply rejects missing configuration expressions.public_net" "apply-cfg-pnet-missing.json" "create" 1
-run_plan_case "apply rejects missing hcloud_server.conformance in configuration" "apply-cfg-missing-server.json" "create" 1
-run_plan_case "apply rejects duplicate hcloud_server.conformance in configuration" "apply-cfg-dup-server.json" "create" 1
-run_plan_case "apply rejects non-list configuration.root_module.resources" "apply-cfg-resources-not-list.json" "create" 1
-run_plan_case "apply rejects omitted top-level configuration on create" "apply-cfg-omitted.json" "create" 1
+run_plan_case "apply rejects inbound firewall rule" "apply-inbound-fw.json" "create" 1 "must have direction='out'"
+run_plan_case "apply rejects non-cpx32 server_type" "apply-wrong-type.json" "create" 1 "server_type must be 'cpx32'"
+run_plan_case "apply rejects non-hel1 location" "apply-wrong-loc.json" "create" 1 "location must be 'hel1'"
+run_plan_case "apply rejects non-ubuntu-26.04 image" "apply-wrong-img.json" "create" 1 "image must be 'ubuntu-26.04'"
+run_plan_case "apply rejects private network block" "apply-priv-net.json" "create" 1 "server network block forbidden"
+run_plan_case "apply rejects unlisted hcloud_volume" "apply-unlisted-vol.json" "create" 1 "unlisted managed resource: hcloud_volume.extra"
+run_plan_case "apply rejects importing action" "apply-importing.json" "create" 1 "import action forbidden"
+run_plan_case "apply rejects empty resource_changes" "apply-empty.json" "create" 1 "create plan contains zero managed resources"
+run_plan_case "apply rejects configuration provisioner smuggling" "apply-provisioner.json" "create" 1 "declares forbidden provisioners"
+run_plan_case "apply rejects empty/non-planned firewall_ids" "apply-no-fw-ids.json" "create" 1 "server firewall_ids must reference planned"
+run_plan_case "apply rejects missing public_net block" "apply-no-public-net.json" "create" 1 "server must declare exactly one public_net block"
+run_plan_case "apply rejects delete_protection=true on create" "apply-delete-prot.json" "create" 1 "delete_protection must be false/unset"
+run_plan_case "apply rejects non-object change.after_unknown on firewall" "apply-fw-after-unknown-bool.json" "create" 1 "change.after_unknown must be an object"
+run_plan_case "apply rejects non-string address in resource_changes" "apply-rc-non-str-addr.json" "create" 1 "malformed resource_changes address"
+run_plan_case "apply rejects boolean False placement_group_id" "apply-pg-bool-false.json" "create" 1 "server placement_group_id forbidden"
+run_plan_case "apply rejects after_unknown.public_net=True" "apply-pnet-unk-true.json" "create" 1 "after_unknown.public_net contains disallowed unknown fields or shape"
+run_plan_case "apply rejects after_unknown.public_net=False" "apply-pnet-unk-false.json" "create" 1 "after_unknown.public_net contains disallowed unknown fields or shape"
+run_plan_case "apply rejects empty after_unknown.public_net list" "apply-pnet-unk-empty-list.json" "create" 1 "after_unknown.public_net contains disallowed unknown fields or shape"
+run_plan_case "apply rejects multi-block after_unknown.public_net" "apply-pnet-unk-two-blocks.json" "create" 1 "after_unknown.public_net contains disallowed unknown fields or shape"
+run_plan_case "apply rejects non-dict element in after_unknown.public_net" "apply-pnet-unk-list-true.json" "create" 1 "after_unknown.public_net contains disallowed unknown fields or shape"
+run_plan_case "apply rejects unknown ipv4_enabled in after_unknown.public_net" "apply-pnet-unk-ipv4-enabled.json" "create" 1 "after_unknown.public_net contains disallowed unknown fields or shape"
+run_plan_case "apply rejects unknown ipv6_enabled in after_unknown.public_net" "apply-pnet-unk-ipv6-enabled.json" "create" 1 "after_unknown.public_net contains disallowed unknown fields or shape"
+run_plan_case "apply rejects unexpected True key in after_unknown.public_net" "apply-pnet-unk-extra-true.json" "create" 1 "after_unknown.public_net contains disallowed unknown fields or shape"
+run_plan_case "apply rejects unexpected False key in after_unknown.public_net" "apply-pnet-unk-extra-false.json" "create" 1 "after_unknown.public_net contains disallowed unknown fields or shape"
+run_plan_case "apply rejects nested dict in after_unknown.public_net" "apply-pnet-unk-nested.json" "create" 1 "after_unknown.public_net contains disallowed unknown fields or shape"
+run_plan_case "apply rejects integer 1 in after_unknown.public_net" "apply-pnet-unk-int.json" "create" 1 "after_unknown.public_net contains disallowed unknown fields or shape"
+run_plan_case "apply rejects integer 0 in after_unknown.public_net" "apply-pnet-unk-zero.json" "create" 1 "after_unknown.public_net contains disallowed unknown fields or shape"
+run_plan_case "apply rejects string value in after_unknown.public_net" "apply-pnet-unk-str.json" "create" 1 "after_unknown.public_net contains disallowed unknown fields or shape"
+run_plan_case "apply rejects multi-block after.public_net" "apply-pnet-two-blocks.json" "create" 1 "server must declare exactly one public_net block"
+run_plan_case "apply rejects after.public_net ipv4_enabled=False" "apply-pnet-ipv4-disabled.json" "create" 1 "server ipv4_enabled must be true"
+run_plan_case "apply rejects after.public_net ipv4_enabled=1" "apply-pnet-ipv4-int.json" "create" 1 "server ipv4_enabled must be true"
+run_plan_case "apply rejects after.public_net ipv6_enabled=True" "apply-pnet-ipv6-enabled.json" "create" 1 "server ipv6_enabled must be false"
+run_plan_case "apply rejects after.public_net ipv6_enabled=0" "apply-pnet-ipv6-int.json" "create" 1 "server ipv6_enabled must be false"
+run_plan_case "apply rejects static managed primary_ip ipv4" "apply-pnet-static-ipv4.json" "create" 1 "must not attach managed primary_ip ipv4/ipv6"
+run_plan_case "apply rejects static managed primary_ip ipv6" "apply-pnet-static-ipv6.json" "create" 1 "must not attach managed primary_ip ipv4/ipv6"
+run_plan_case "apply rejects computed primary_ip ipv4 smuggling in configuration" "apply-cfg-smuggle-ipv4.json" "create" 1 "declares disallowed expressions ['ipv4']"
+run_plan_case "apply rejects computed primary_ip ipv6 smuggling in configuration" "apply-cfg-smuggle-ipv6.json" "create" 1 "declares disallowed expressions ['ipv6']"
+run_plan_case "apply rejects unexpected key in configuration expressions.public_net" "apply-cfg-pnet-extra-key.json" "create" 1 "declares disallowed expressions ['extra']"
+run_plan_case "apply rejects non-dict expression value in configuration expressions.public_net" "apply-cfg-pnet-non-dict-val.json" "create" 1 "public_net.ipv4_enabled expression must be an object"
+run_plan_case "apply rejects multi-block configuration expressions.public_net" "apply-cfg-pnet-two-blocks.json" "create" 1 "exactly one static public_net expression block"
+run_plan_case "apply rejects empty-list configuration expressions.public_net" "apply-cfg-pnet-empty-list.json" "create" 1 "exactly one static public_net expression block"
+run_plan_case "apply rejects non-dict element in configuration expressions.public_net" "apply-cfg-pnet-non-dict-elem.json" "create" 1 "exactly one static public_net expression block"
+run_plan_case "apply rejects missing configuration expressions.public_net" "apply-cfg-pnet-missing.json" "create" 1 "exactly one static public_net expression block"
+run_plan_case "apply rejects missing hcloud_server.conformance in configuration" "apply-cfg-missing-server.json" "create" 1 "hcloud_server.conformance missing from root_module.resources"
+run_plan_case "apply rejects duplicate hcloud_server.conformance in configuration" "apply-cfg-dup-server.json" "create" 1 "duplicate resource entry hcloud_server.conformance"
+run_plan_case "apply rejects non-list configuration.root_module.resources" "apply-cfg-resources-not-list.json" "create" 1 "root_module.resources must be an array"
+run_plan_case "apply rejects non-dict configuration" "apply-cfg-not-dict.json" "create" 1 "configuration must be an object"
+run_plan_case "apply rejects missing configuration.root_module" "apply-cfg-missing-root-module.json" "create" 1 "root_module must be an object"
+run_plan_case "apply rejects missing expressions on hcloud_server.conformance" "apply-cfg-server-missing-expressions.json" "create" 1 "hcloud_server.conformance expressions must be an object"
+run_plan_case "apply rejects non-dict expressions on hcloud_server.conformance" "apply-cfg-server-non-dict-expressions.json" "create" 1 "hcloud_server.conformance expressions must be an object"
+run_plan_case "apply rejects non-string address in configuration.root_module.resources" "apply-cfg-non-str-address.json" "create" 1 "malformed configuration resource address"
+run_plan_case "apply rejects omitted top-level configuration on create" "apply-cfg-omitted.json" "create" 1 "missing configuration object on create plan"
 run_plan_case "valid destroy plan passes (omitted configuration)" "destroy-valid.json" "destroy" 0
 run_plan_case "valid destroy plan passes (with real configuration)" "destroy-with-config.json" "destroy" 0
-run_plan_case "destroy rejects delete_protection=true" "destroy-protected.json" "destroy" 1
-run_plan_case "destroy rejects production server prefix" "destroy-prod-prefix.json" "destroy" 1
-run_plan_case "destroy rejects missing before.name" "destroy-missing-name.json" "destroy" 1
+run_plan_case "valid destroy plan passes (empty resource_changes with real configuration)" "destroy-empty-with-config.json" "destroy" 0
+run_plan_case "valid destroy plan passes (configuration.root_module omits resources)" "destroy-cfg-omitted-resources.json" "destroy" 0
+run_plan_case "valid destroy plan passes (configuration omits server expressions)" "destroy-cfg-omitted-expressions.json" "destroy" 0
+run_plan_case "valid destroy plan passes (configuration has empty server expressions)" "destroy-cfg-empty-expressions.json" "destroy" 0
+run_plan_case "destroy rejects explicit null configuration" "destroy-cfg-null.json" "destroy" 1 "configuration must be an object"
+run_plan_case "destroy rejects null server expressions in configuration" "destroy-cfg-bad-expressions.json" "destroy" 1 "hcloud_server.conformance expressions must be an object"
+run_plan_case "destroy rejects configuration provisioners" "destroy-cfg-provisioner.json" "destroy" 1 "declares forbidden provisioners"
+run_plan_case "destroy rejects delete_protection=true" "destroy-protected.json" "destroy" 1 "carries delete_protection=true"
+run_plan_case "destroy rejects production server prefix" "destroy-prod-prefix.json" "destroy" 1 "missing or lacks prefix"
+run_plan_case "destroy rejects missing before.name" "destroy-missing-name.json" "destroy" 1 "missing or lacks prefix"
 
 run_ev_case() {
   local label="$1" file="$2" want_rc="$3"
@@ -397,7 +474,7 @@ run_ev_case "evidence rejects report_sha256_verified=false" "evidence-sha-unveri
 run_ev_case "evidence rejects missing summary.evaluation" "evidence-missing-eval.json" 1
 run_ev_case "evidence rejects non-standard JSON NaN" "evidence-nan.json" 1
 
-MIN_CASES=65
+MIN_CASES=84
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf '[FATAL] case count %d below MIN_CASES %d\n' "$cases" "$MIN_CASES" >&2
   exit 1
