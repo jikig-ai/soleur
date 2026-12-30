@@ -182,7 +182,7 @@
 # cutover-inngest-workflow +3 and sweep-followthroughs +5 live-count drift; neither is caused by the ci-deploy split.
 #
 # 2026-12-29 (#13062, ci-deploy suite split): the ci-deploy fragments go from 34 rows to 33, in nine files where there were six. Moved bytes, plus new
-# assert_fixture_dir calls where a fragment writes or deletes under a root that another one binds (03, 12, 15, 17).
+# assert_fixture_dir calls where a fragment writes or deletes under a root that another one binds (03, 12, 15, 17, 19, 20).
 #
 # 2026-12-01 (#4206 / #12525, PR #13281): scripts/learning-retrieval-bench.sh shrinks 9 -> 8
 # after adding assert_fixture_dir "$OUTPUT_DIR" immediately before Phase 5 mkdir -p / mv "$JSON_TMP" "$JSON_OUT_FILE"
@@ -208,11 +208,11 @@
 1	apps/web-platform/infra/ci-deploy-test-02-core-deploy-canary.sh
 3	apps/web-platform/infra/ci-deploy-test-04-replica-restart-pull-policy.sh
 15	apps/web-platform/infra/ci-deploy-test-07-relay-hostkey-footer.sh
-1	apps/web-platform/infra/ci-deploy-test-08-deploy-state.sh
 1	apps/web-platform/infra/ci-deploy-test-10-key-overlay-decision-rows.sh
 1	apps/web-platform/infra/ci-deploy-test-14-sdk-bash-smoke-setup.sh
 5	apps/web-platform/infra/ci-deploy-test-16-container-run-and-isolation.sh
 1	apps/web-platform/infra/ci-deploy-test-17-key-overlay-lifecycle-rows.sh
+1	apps/web-platform/infra/ci-deploy-test-19-sandbox-diag-rows.sh
 1	apps/web-platform/infra/cloud-init-inngest-bootstrap.test.sh
 1	apps/web-platform/infra/cloud-init-inngest-zot-pull-mutation.test.sh
 7	apps/web-platform/infra/container-restart-monitor.sh

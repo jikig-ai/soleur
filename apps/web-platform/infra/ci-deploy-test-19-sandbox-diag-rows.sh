@@ -235,4 +235,5 @@ diag_check "#9871 D9c control: a gutted script does NOT satisfy the D9 check (so
 unset D9_BODY D9_SCRIPT D9_SH D9_BASH D9_GUT D9_PROC
 unset -f d9_names
 unset D6_BROKEN D1_N D1_BAD D1_RB D1_FD D1_BASE_RB
+assert_fixture_dir "$DIAGD" # set by fragment 18
 rm -rf "$DIAGD"; unset DIAGD

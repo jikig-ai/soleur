@@ -319,4 +319,5 @@ unset -f d10k_counts; unset SJ SD KJ KD
 unset D10H_LINE D10_ROW D10_VAL D10_TOTAL D10_HITS D10_MPROC D10_FIELDS D10_DENY_MOUNT D10_DENY_OPEN D10_HINT_J D10_HINT_D
 unset -f d10_row d10_val d10_verdict_ok d10c d10g_flags
 unset D1_BASE_RB
+assert_fixture_dir "$DIAGD" # set by fragment 18
 rm -rf "$DIAGD"; unset DIAGD

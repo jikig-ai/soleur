@@ -149,4 +149,3 @@ if [[ "$TOTAL" -ne "$_cid_want" || $((PASS + FAIL)) -ne "$TOTAL" ]]; then
 fi
 [[ "$FAIL" -eq 0 ]] || exit 1
 CI_DEPLOY_FOOTER_TOTAL=$TOTAL # read by the EXIT trap of fragment 01
-exit 1 # TEMPORARY (#13062): makes CI upload the complete logs once; removed in the next commit
