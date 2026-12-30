@@ -10,17 +10,17 @@ Run single test files only, from `apps/web-platform`: `./node_modules/.bin/vites
 - [ ] 1.2 `test/concierge-long-pdf-real-resolver.test.ts`: S1 to S6, S10 (real leader resolver, with a table of contents)
 - [ ] 1.3 Same file: S7 to S9, real resolver output into the real runner
 - [ ] 1.4 Check that S1, S2, S4 and S7 fail on the unchanged code, for the reason named in the plan
-- [ ] 1.5 `test/chapter-pick.test.ts`: S22 to S24, failing
+- [x] 1.5 `test/chapter-pick.test.ts`: S22 to S24, failing
 
 ## 2. The pick on the founder's key (first commit of the change)
 
-- [ ] 2.1 `selectChapter`: required `credential`, reduced environment, `persistSession: false`, tokens and model in the result
-- [ ] 2.2 `server/chapter-pick.ts`: lease, pick, one usage row; the booking has its own `try`
-- [ ] 2.3 Wire it in `getSoleurGoRunner`; pass the credential in `agent-runner.ts`
-- [ ] 2.4 Remove `ownAccount`; an account stop is reported once, by the answer turn; reword the fixed reasons, keep their status numbers
-- [ ] 2.5 `scripts/model-compare.ts` passes its key; the rehearsal starts the relay with the local stand-in; run one rehearsal
-- [ ] 2.5a Log lines of `byok-resolver.ts`: user ids hashed or not shipped
-- [ ] 2.6 Tests that list call sites: lease wiring, SDK query sites, seccomp selector, relay wiring, audit sweep; wiring test S25
+- [x] 2.1 `selectChapter`: required `credential`, reduced environment, `persistSession: false`, tokens and model in the result
+- [x] 2.2 `server/chapter-pick.ts`: lease, pick, one usage row; the booking has its own `try`
+- [x] 2.3 Wire it in `getSoleurGoRunner`; pass the credential in `agent-runner.ts`
+- [x] 2.4 Remove `ownAccount`; an account stop is reported once, by the answer turn; reword the fixed reasons, keep their status numbers
+- [x] 2.5 `scripts/model-compare.ts` passes its key; the rehearsal starts the relay with the local stand-in; run one rehearsal
+- [x] 2.5a Log lines of `byok-resolver.ts`: user ids hashed or not shipped
+- [x] 2.6 Tests that list call sites: lease wiring, SDK query sites, seccomp selector, relay wiring, audit sweep; wiring test S25
 
 ## 3. Reading
 

@@ -59,10 +59,6 @@ const {
   reportSilentFallbackSpy: vi.fn(),
 }));
 
-vi.mock("@/server/pdf-chapter-router", () => ({
-  selectChapter: selectChapterSpy,
-}));
-
 // The spy gets the absolute path of the file that is read, and then the folder that the reader must not leave.
 vi.mock("@/server/kb-open", () => ({
   readKbFile: (kbRoot: string, relativePath: string) => readFileSpy(join(kbRoot, relativePath), kbRoot),
@@ -181,7 +177,7 @@ describe("soleur-go-runner chapter-chunked dispatch (Phase 3.B)", () => {
 
     const mock = createMockQuery();
     const factory: QueryFactory = () => mock.query;
-    const runner = createSoleurGoRunner({ queryFactory: factory, now: () => 0 });
+    const runner = createSoleurGoRunner({ pickChapter: selectChapterSpy, queryFactory: factory, now: () => 0 });
     const events = makeEvents();
 
     await runner.dispatch(baseDispatchArgs("c-route", "Tell me about architecture", events));
@@ -219,7 +215,7 @@ describe("soleur-go-runner chapter-chunked dispatch (Phase 3.B)", () => {
     });
     const mock = createMockQuery();
     const factory: QueryFactory = () => mock.query;
-    const runner = createSoleurGoRunner({ queryFactory: factory, now: () => 0 });
+    const runner = createSoleurGoRunner({ pickChapter: selectChapterSpy, queryFactory: factory, now: () => 0 });
     const events = makeEvents();
     await runner.dispatch(baseDispatchArgs("c-ambig", "What chapter covers it?", events));
     await flushMicrotasks(12);
@@ -240,7 +236,7 @@ describe("soleur-go-runner chapter-chunked dispatch (Phase 3.B)", () => {
 
     const mock = createMockQuery();
     const factory: QueryFactory = () => mock.query;
-    const runner = createSoleurGoRunner({ queryFactory: factory, now: () => 0 });
+    const runner = createSoleurGoRunner({ pickChapter: selectChapterSpy, queryFactory: factory, now: () => 0 });
     const events = makeEvents();
     await runner.dispatch(baseDispatchArgs("c-slice", "Summarize chapter 1", events));
     await flushMicrotasks(12);
@@ -263,7 +259,7 @@ describe("soleur-go-runner chapter-chunked dispatch (Phase 3.B)", () => {
     });
     const mock = createMockQuery();
     const factory: QueryFactory = () => mock.query;
-    const runner = createSoleurGoRunner({ queryFactory: factory, now: () => 0 });
+    const runner = createSoleurGoRunner({ pickChapter: selectChapterSpy, queryFactory: factory, now: () => 0 });
     const events = makeEvents();
     await runner.dispatch(baseDispatchArgs("c-cap", "Anything", events));
     await flushMicrotasks(12);
@@ -287,7 +283,7 @@ describe("soleur-go-runner chapter-chunked dispatch (Phase 3.B)", () => {
     });
     const mock = createMockQuery();
     const factory: QueryFactory = () => mock.query;
-    const runner = createSoleurGoRunner({ queryFactory: factory, now: () => 0 });
+    const runner = createSoleurGoRunner({ pickChapter: selectChapterSpy, queryFactory: factory, now: () => 0 });
     const events = makeEvents();
     await runner.dispatch(baseDispatchArgs("c-err", "go", events));
     await flushMicrotasks(12);
@@ -314,7 +310,7 @@ describe("soleur-go-runner chapter-chunked dispatch (Phase 3.B)", () => {
     });
     const mock = createMockQuery();
     const factory: QueryFactory = () => mock.query;
-    const runner = createSoleurGoRunner({ queryFactory: factory, now: () => 0 });
+    const runner = createSoleurGoRunner({ pickChapter: selectChapterSpy, queryFactory: factory, now: () => 0 });
     const turnEnds: unknown[] = [];
     const events = { ...makeEvents(), onTextTurnEnd: (t: unknown) => void turnEnds.push(t) };
     await runner.dispatch(baseDispatchArgs("c-refused", "go", events));
@@ -331,19 +327,18 @@ describe("soleur-go-runner chapter-chunked dispatch (Phase 3.B)", () => {
     expect(JSON.stringify(reportSilentFallbackSpy.mock.calls)).not.toContain("API Error");
   });
 
-  // #14551: the routing turn runs on Soleur's own key, and that account stopped it.
-  const ownAccountStop = (ownAccount: "billing" | "usage_limit" | "sign_in") => ({
+  /** The API failed the routing turn. */
+  const stoppedPick = {
     kind: "router-error",
-    reason: "API Error: 402 (fixed text)",
+    reason: "API Error: 529",
     routingCostUsd: 0,
-    ownAccount,
     stopped: { outcome: "errored", account: null, failed: true, model: "claude-sonnet-4-6", stopReason: "stop_sequence", category: null, fellBack: false, apiStatus: null, vendorText: null },
-  });
+  };
   async function routeOnce(result: unknown, extra: { sessionId?: string } = {}) {
     selectChapterSpy.mockResolvedValueOnce(result);
     const mock = createMockQuery();
     const factory = vi.fn(() => mock.query);
-    const runner = createSoleurGoRunner({ queryFactory: factory, now: () => 0 });
+    const runner = createSoleurGoRunner({ pickChapter: selectChapterSpy, queryFactory: factory, now: () => 0 });
     const order: unknown[] = [];
     const events = {
       ...makeEvents(),
@@ -355,21 +350,47 @@ describe("soleur-go-runner chapter-chunked dispatch (Phase 3.B)", () => {
     return { runner, factory, events, order };
   }
 
-  it.each(["billing", "usage_limit", "sign_in"] as const)(
-    "Case 6c: %s of Soleur's own account is a failure of ours, never a message about the founder's account",
-    async (account) => {
-      const { events, order } = await routeOnce(ownAccountStop(account));
-      expect(events._ended).toEqual([]);
-      expect(events._text).toEqual([stoppedTurnCopy("errored")]);
-      expect(order).toEqual([{ authFailure: false, failed: true, status: "failed", stopped: true }]);
-      const [, report] = warnSilentFallbackSpy.mock.calls[0];
-      expect(warnSilentFallbackSpy).toHaveBeenCalledTimes(1);
-      expect(report).toMatchObject({ tags: { outcome: "errored", api_status: "other", routing: "true" }, extra: { ownAccount: account } });
-    },
-  );
+  it("Case 6c: when the founder's account stopped the pick, the message goes on, and the answer turn tells and reports it", async () => {
+    const { events, order } = await routeOnce({
+      kind: "router-error",
+      reason: "API Error: 402 (the billing of the account)",
+      routingCostUsd: 0,
+      answerReports: true,
+    });
+    expect([events._ended, events._text, order]).toEqual([[], [], []]);
+    expect(warnSilentFallbackSpy).not.toHaveBeenCalled();
+    expect(reportSilentFallbackSpy).not.toHaveBeenCalled();
+  });
+
+  it("Case 6c-2: the pick gets the user and the conversation of the message, and can ask whether that is still open", async () => {
+    const { runner } = await routeOnce({ kind: "selected", chapterIndex: 0, routingCostUsd: 0 });
+    const [args] = selectChapterSpy.mock.calls[0];
+    const { userId, conversationId } = baseDispatchArgs("c-account", "go", makeEvents());
+    expect(args).toMatchObject({ userId, conversationId, question: "go" });
+    expect(args.isOpen()).toBe(true);
+    runner.closeConversation("c-account");
+    expect(args.isOpen()).toBe(false);
+  });
+
+  it("Case 6c-3: a runner without the pick reports it and passes the message on", async () => {
+    const mock = createMockQuery();
+    const sent: unknown[] = [];
+    const queryFactory: QueryFactory = ({ prompt }) => {
+      void (async () => {
+        for await (const m of prompt) sent.push(m.message.content);
+      })();
+      return mock.query;
+    };
+    const events = makeEvents();
+    await createSoleurGoRunner({ queryFactory, now: () => 0 }).dispatch(baseDispatchArgs("c-no-pick", "go", events));
+    await flushMicrotasks(12);
+    expect(events._ended).toEqual([]);
+    expect(JSON.stringify(sent)).toContain("go");
+    expect(reportSilentFallbackSpy.mock.calls.map((c) => c[1].op)).toEqual(["chapter-pick-missing"]);
+  });
 
   it("Case 6d: after a stopped routing turn the conversation goes on in the same Query", async () => {
-    const { runner, factory } = await routeOnce(ownAccountStop("billing"));
+    const { runner, factory } = await routeOnce(stoppedPick);
     selectChapterSpy.mockResolvedValueOnce({ kind: "ambiguous", routingCostUsd: 0 });
     await runner.dispatch(baseDispatchArgs("c-account", "again", makeEvents()));
     await flushMicrotasks(12);
@@ -386,7 +407,7 @@ describe("soleur-go-runner chapter-chunked dispatch (Phase 3.B)", () => {
       })();
       return mock.query;
     };
-    const runner = createSoleurGoRunner({ queryFactory: factory, now: clock, wallClockTriggerMs: 90_000 });
+    const runner = createSoleurGoRunner({ pickChapter: selectChapterSpy, queryFactory: factory, now: clock, wallClockTriggerMs: 90_000 });
     readFileSpy.mockResolvedValue(Buffer.from("pdf"));
     extractPdfTextSpy.mockResolvedValue({ text: "chapter text", truncated: false, pageCount: 12 });
     // Only a Query that is already running takes a second message while the first is being routed.
@@ -416,7 +437,7 @@ describe("soleur-go-runner chapter-chunked dispatch (Phase 3.B)", () => {
   it("Case 6e: a routing turn that stops after the next message was sent ends on its own events, as replaced", async () => {
     const t = await runningConversation();
     const [one, two] = [t.ask("one"), t.ask("two")];
-    await one.route(ownAccountStop("billing"));
+    await one.route(stoppedPick);
     expect(one.text).toEqual([stoppedTurnCopy("errored")]);
     expect(one.ends).toEqual([{ ...failedTurn, replaced: true }]);
     expect([two.text, two.ends, two.ended]).toEqual([[], [], []]);
@@ -441,7 +462,7 @@ describe("soleur-go-runner chapter-chunked dispatch (Phase 3.B)", () => {
     t.mock.emit(makeAssistant("Half an answer"));
     await flushMicrotasks(20);
     const two = t.ask("two");
-    await two.route(ownAccountStop("billing"));
+    await two.route(stoppedPick);
     expect(two.ends).toEqual([failedTurn]);
     expect(two.text).toEqual([stoppedTurnCopy("errored"), one.text.at(-1)]);
     expect(two.text.at(-1)).toContain("Half an answer");
@@ -491,7 +512,7 @@ describe("soleur-go-runner chapter-chunked dispatch (Phase 3.B)", () => {
     await two.route({ kind: "ambiguous", routingCostUsd: 0 });
     expect(two.text).toEqual([expect.stringContaining("which chapter")]);
     expect(four.text).toEqual([expect.stringContaining("Half an answer")]);
-    await three.route(ownAccountStop("billing"));
+    await three.route(stoppedPick);
     expect(three.text).toEqual([stoppedTurnCopy("errored")]);
     expect(three.ends).toEqual([{ ...failedTurn, replaced: true }]);
     expect(four.text).toHaveLength(2);
@@ -503,7 +524,7 @@ describe("soleur-go-runner chapter-chunked dispatch (Phase 3.B)", () => {
     await two.route(chapter);
     await t.refuse(0);
     expect(two.ends).toEqual([failedTurn]);
-    await one.route(ownAccountStop("billing"));
+    await one.route(stoppedPick);
     expect(one.ends).toEqual([{ ...failedTurn, status: "failed" }]);
   });
 
@@ -523,7 +544,7 @@ describe("soleur-go-runner chapter-chunked dispatch (Phase 3.B)", () => {
       t.mock.emit(sharedMakeAssistant({ content: [{ type: "tool_use", id: "t1", name: "Read", input: {} }] }));
       await flushMicrotasks(20);
       const two = t.ask("two");
-      await two.route(ownAccountStop("billing"));
+      await two.route(stoppedPick);
       vi.advanceTimersByTime(90_001);
       await flushMicrotasks(20);
       expect(two.ended.map((e) => e.status)).toEqual(["runner_runaway"]);
@@ -547,7 +568,7 @@ describe("soleur-go-runner chapter-chunked dispatch (Phase 3.B)", () => {
     });
     const mock = createMockQuery();
     const factory: QueryFactory = () => mock.query;
-    const runner = createSoleurGoRunner({ queryFactory: factory, now: () => 0 });
+    const runner = createSoleurGoRunner({ pickChapter: selectChapterSpy, queryFactory: factory, now: () => 0 });
     const events = makeEvents();
     await runner.dispatch(baseDispatchArgs("c-rotate", "Tell me about ch1", events));
     await flushMicrotasks(12);
@@ -614,7 +635,7 @@ describe("soleur-go-runner chapter-chunked dispatch (Phase 3.B)", () => {
     });
     const mock = createMockQuery();
     const factory: QueryFactory = () => mock.query;
-    const runner = createSoleurGoRunner({ queryFactory: factory, now: () => 0 });
+    const runner = createSoleurGoRunner({ pickChapter: selectChapterSpy, queryFactory: factory, now: () => 0 });
     const events = makeEvents();
     await runner.dispatch(baseDispatchArgs("c-rotate-empty", "q1", events));
     await flushMicrotasks(12);
@@ -664,7 +685,7 @@ describe("soleur-go-runner chapter-chunked dispatch (Phase 3.B)", () => {
       })();
       return mock.query;
     };
-    const runner = createSoleurGoRunner({ queryFactory: factory, now: () => 0 });
+    const runner = createSoleurGoRunner({ pickChapter: selectChapterSpy, queryFactory: factory, now: () => 0 });
     const events = makeEvents();
     await runner.dispatch(baseDispatchArgs("c-cache", "What's in chapter 1?", events));
     await flushMicrotasks(20);
@@ -691,7 +712,7 @@ describe("soleur-go-runner chapter-chunked dispatch (Phase 3.B)", () => {
     // cap copy without refund.
     const mock = createMockQuery();
     const factory: QueryFactory = () => mock.query;
-    const runner = createSoleurGoRunner({ queryFactory: factory, now: () => 0 });
+    const runner = createSoleurGoRunner({ pickChapter: selectChapterSpy, queryFactory: factory, now: () => 0 });
     const events = makeEvents();
 
     for (let i = 0; i < 3; i++) {
@@ -730,7 +751,7 @@ describe("soleur-go-runner chapter-chunked dispatch (Phase 3.B)", () => {
     });
     const mock = createMockQuery();
     const factory: QueryFactory = () => mock.query;
-    const runner = createSoleurGoRunner({ queryFactory: factory, now: () => 0 });
+    const runner = createSoleurGoRunner({ pickChapter: selectChapterSpy, queryFactory: factory, now: () => 0 });
     const events = makeEvents();
     await runner.dispatch(baseDispatchArgs("c-single", "How does auth work?", events));
     await flushMicrotasks(12);
@@ -780,7 +801,7 @@ describe("soleur-go-runner chapter-chunked dispatch (Phase 3.B)", () => {
       })();
       return mock.query;
     };
-    const runner = createSoleurGoRunner({ queryFactory: factory, now: () => 0 });
+    const runner = createSoleurGoRunner({ pickChapter: selectChapterSpy, queryFactory: factory, now: () => 0 });
     const events = makeEvents();
 
     // Turn 1: ambiguous routing turn does NOT call pushStructuredUserMessage;
@@ -858,7 +879,7 @@ describe("soleur-go-runner chapter-chunked dispatch (Phase 3.B)", () => {
       })();
       return staleStream;
     };
-    const runner = createSoleurGoRunner({ queryFactory: factory, now: () => 0 });
+    const runner = createSoleurGoRunner({ pickChapter: selectChapterSpy, queryFactory: factory, now: () => 0 });
     const events = makeEvents();
 
     let sawActiveInStaleResume: boolean | null = null;
@@ -969,7 +990,7 @@ describe("follow-ups on a chapter-chunked PDF, as production sends them (#14871)
       })();
       return mock.query;
     };
-    const runner = createSoleurGoRunner({ queryFactory, now: () => 0, ...deps });
+    const runner = createSoleurGoRunner({ pickChapter: selectChapterSpy, queryFactory, now: () => 0, ...deps });
     let warm = false;
     const replies = new Map<string, Promise<unknown>>();
     /** `withDocument`: a message that was sent while the first one was still starting has the document on it, too. */

@@ -1,0 +1,98 @@
+// Picks the chapter of a long PDF for one Concierge message, on the founder's key (#14980).
+//
+// The pick has its own lease because the lease of the answer covers only the start of the answer's session, and a pick runs
+// for each message. The runner (`soleur-go-runner.ts`) gets this function as a dependency and never sees the key.
+//
+// Every way out gives a result: the caller sends the message on without a part of the document when there is no pick.
+
+import { CC_ROUTER_LEADER_ID } from "@/lib/cc-router-id";
+
+import { ConversationAuthModeError } from "./auth-mode-error";
+import { ByokLeaseError } from "./byok-lease";
+import { ByokDelegationError, resolveKeyOwnerThenLease } from "./byok-resolver";
+import { persistTurnCost } from "./cost-writer";
+import { makeConversationAuthModeResolver } from "./engine-binding-auth-mode";
+import { reportSilentFallback } from "./observability";
+import { selectChapter, type SelectChapterArgs, type SelectChapterResult } from "./pdf-chapter-router";
+
+export interface PickChapterArgs extends Omit<SelectChapterArgs, "credential" | "tenantKey"> {
+  userId: string;
+  conversationId: string;
+  /** False when the conversation was closed meanwhile: then nothing is paid for. */
+  isOpen: () => boolean;
+}
+
+/** The runner's dependency, see `SoleurGoRunnerDeps`. */
+export type PickChapter = (args: PickChapterArgs) => Promise<SelectChapterResult>;
+
+const notPicked = (reason: string): SelectChapterResult => ({ kind: "router-error", reason, routingCostUsd: 0 });
+
+/** Class name and closed values only: a lease error can carry a user id, so neither the error nor its message is passed on. */
+function leaseFailure(err: unknown): string {
+  const parts = [err instanceof Error ? err.name : "unknown"];
+  if (err instanceof ByokLeaseError) {
+    parts.push(err.cause);
+    if (err.reason !== undefined) parts.push(err.reason);
+  } else if (err instanceof ByokDelegationError || err instanceof ConversationAuthModeError) {
+    parts.push(err.reason);
+  }
+  return `no key for the pick: ${parts.join(" ")}`;
+}
+
+export const pickChapterOnFounderKey: PickChapter = async ({ userId, conversationId, isOpen, timeoutMs, ...args }) => {
+  const startedAt = Date.now();
+  let tooLate = false;
+  let picking = false;
+
+  const pick = resolveKeyOwnerThenLease(
+    userId,
+    userId,
+    async (lease) => {
+      const credential = await lease.getAgentCredential();
+      if (tooLate || !isOpen()) return notPicked("the conversation was closed or the time was up before the pick");
+      picking = true;
+      const result = await selectChapter({
+        ...args,
+        credential,
+        tenantKey: userId,
+        ...(timeoutMs === undefined ? {} : { timeoutMs: Math.max(1, timeoutMs - (Date.now() - startedAt)) }),
+      });
+      if (result.used !== undefined) {
+        const { totalCostUsd, usage, model } = result.used;
+        try {
+          persistTurnCost(
+            userId,
+            conversationId,
+            CC_ROUTER_LEADER_ID,
+            userId,
+            { totalCostUsd, usage },
+            { source: "chapter-pick", model },
+            lease.delegationId === undefined
+              ? undefined
+              : { delegationId: lease.delegationId, callerUserId: lease.workspaceContextUserId },
+          );
+        } catch (err) {
+          reportSilentFallback(err, { feature: "chapter-pick", op: "persistTurnCost", extra: { conversationId } });
+        }
+      }
+      return result;
+    },
+    { resolveAuthMode: makeConversationAuthModeResolver(userId, conversationId) },
+  ).catch((err: unknown) => notPicked(leaseFailure(err)));
+  if (timeoutMs === undefined) return pick;
+
+  // `selectChapter` keeps its own time. This limit is for the opening of the lease.
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const leaseLimit = new Promise<SelectChapterResult>((resolve) => {
+    timer = setTimeout(() => {
+      if (picking) return;
+      tooLate = true;
+      resolve(notPicked("opening the key took too long"));
+    }, timeoutMs);
+  });
+  try {
+    return await Promise.race([pick, leaseLimit]);
+  } finally {
+    clearTimeout(timer);
+  }
+};

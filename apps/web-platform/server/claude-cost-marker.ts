@@ -36,6 +36,7 @@ const log = pino({ base: { component: "claude-cost" } });
 export type ClaudeCostSource =
   | "agent-runner"
   | "cc-soleur-go"
+  | "chapter-pick"
   | "leader-loop"
   | `cron:${string}`;
 
@@ -57,6 +58,8 @@ export type CaptureStatus =
 // tag of its `chat-turn-stop` event. The token fields cover that turn. `cost_usd` does NOT: the SDK reports the running total
 // of its session, also across a resume (measured on agent-sdk 0.3.354), so never sum it; the maximum per `id` is the cost of
 // the conversation, as long as it stayed on one SDK session.
+// `chapter-pick` (#14980) is not a chat turn: one marker for each pick of a chapter that reached a result, in a session of its
+// own, so there `cost_usd` is the cost of that pick and may be summed.
 export interface ClaudeCostMarker {
   source: ClaudeCostSource;
   model: string | null;

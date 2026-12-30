@@ -2162,6 +2162,8 @@ are the requirements to implement.`;
     if (leaderChapterRouting !== null && userMessage) {
       const routing = leaderChapterRouting;
       const result = await selectChapter({
+        credential,
+        tenantKey: activeWorkspaceId,
         question: userMessage,
         outline: routing.outline,
         conversationCostState: {
@@ -2286,9 +2288,10 @@ are the requirements to implement.`;
           also: {
             routing: true,
             ...(result.stopped.fellBack ? { fellBack: true } : {}),
-            ...(result.ownAccount ? { ownAccount: result.ownAccount } : {}),
           },
         });
+      } else if (result.kind === "router-error" && result.answerReports) {
+        // The founder's account is the reason. The answer turn meets the same problem and reports it.
       } else if (result.kind === "router-error") {
         reportSilentFallback(new Error(`chapter-router: ${result.reason}`), {
           feature: "agent-runner",

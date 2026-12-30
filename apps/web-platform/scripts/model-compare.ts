@@ -44,6 +44,7 @@ import type { LeaderEffort } from "../server/inngest/leader-prompts/constants";
 import { buildLeaderTurnRequest, type LeaderPromptPin } from "../server/inngest/leader-prompts/turn-request";
 import { buildNarrationTools, NARRATE_TOOL_FQN, SUMMARIZE_TOOL_FQN } from "../server/narrate-tool";
 import { selectChapter, type SelectChapterResult } from "../server/pdf-chapter-router";
+import { startModelRelay } from "../server/model-relay";
 import { createCanUseTool, type CanUseToolContext } from "../server/permission-callback";
 import { buildAllowedTools } from "../server/tool-tiers";
 import { resolveWorkspaceMode } from "../server/workspace-mode";
@@ -53,6 +54,7 @@ import * as lib from "./lib/model-compare-lib";
 const REPO_ROOT = resolve(import.meta.dirname, "..", "..", "..");
 const MEASURED_PATHS = ["apps/web-platform/server", "apps/web-platform/scripts"];
 const CELL_TIMEOUT_MS = 15 * 60_000;
+const REHEARSAL_RETRIES = 1;
 
 class Refusal extends Error {
   override name = "Refusal";
@@ -115,14 +117,16 @@ function resolvePaths(): void {
   if (insideRepo(detailDir)) refuse("--detail must be outside the repository");
 }
 
-function assertRehearsal(): void {
+async function assertRehearsal(): Promise<void> {
   const url = URL.parse(process.env.ANTHROPIC_BASE_URL ?? "");
   if (url?.protocol !== "http:" || url.hostname !== "127.0.0.1") refuse("a rehearsal needs ANTHROPIC_BASE_URL on http://127.0.0.1");
   if (redirectsSet.some((name) => name !== "ANTHROPIC_BASE_URL")) refuse(`a rehearsal does not run with ${redirectsSet.join(", ")}`);
   if (!/^rehearsal-[a-z0-9-]{1,40}$/.test(apiKey)) refuse("a rehearsal needs a dummy key of the form rehearsal-<word>");
   if (insideRepo(ledgerPath)) refuse("a rehearsal ledger must be outside the repository");
   // By default the CLI tries a 429 or a 5xx for about three minutes.
-  process.env.CLAUDE_CODE_MAX_RETRIES = "1";
+  process.env.CLAUDE_CODE_MAX_RETRIES = String(REHEARSAL_RETRIES);
+  // The chapter router builds its own environment, without the mock's address. Without this relay it would call the vendor.
+  await startModelRelay({ upstream: url?.origin });
 }
 
 function assertPaid(ledger: lib.Ledger): void {
@@ -294,6 +298,9 @@ async function chatQuery(
 function routeChapter(permit: lib.Permit, model: string): Promise<SelectChapterResult> {
   permit.spend();
   return selectChapter({
+    credential: { value: apiKey, scheme: "api_key" },
+    tenantKey: "model-compare",
+    ...(args.rehearse ? { maxRetries: REHEARSAL_RETRIES } : {}),
     question: fx.ROUTING.question,
     outline: [...fx.ROUTING.outline],
     conversationCostState: { totalCostUsd: 0, perConvCap: 100 },
@@ -828,7 +835,7 @@ async function main(): Promise<number> {
   const from = args.from ?? refuse("--from is required");
   const to = args.to ?? refuse("--to is required");
   lib.assertDistinctModels(from, to);
-  if (args.rehearse) assertRehearsal();
+  if (args.rehearse) await assertRehearsal();
   if (args.init) {
     if (!args.rehearse && !insideRepo(ledgerPath)) refuse("the ledger must be inside the repository, so that it can be committed");
     if (!args.rehearse && measuredFilesAreDirty()) refuse(`commit the code first: uncommitted changes under ${MEASURED_PATHS.join(" or ")}`);

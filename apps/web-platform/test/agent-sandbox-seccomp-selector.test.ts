@@ -390,8 +390,9 @@ describe("call-site census", () => {
       "scripts/sandbox-canary.mjs",
       "server/agent-runner-query-options.ts",
       "server/opencode-sandbox.ts",
+      "server/pdf-chapter-router.ts",
     ]);
-    expect(f.length).toBe(4); // floor: an empty grep must not pass
+    expect(f.length).toBe(5); // floor: an empty grep must not pass
   });
   it("buildAgentQueryOptions is called from the two runners, the dev probes and the model comparison", () => {
     const lines = grep("\\bbuildAgentQueryOptions\\(", ["server", "scripts"]);
@@ -439,7 +440,7 @@ describe("SDK query() spawn-site census (A6a)", () => {
   // Spawn sites that build their OWN env, each with the reason that is acceptable.
   const OWN_ENV_JUSTIFIED: Record<string, string> = {
     "scripts/plugin-root-sandbox-propagation-probe.mjs": "dev probe: env from buildAgentEnv (base artifact), no tenant, no egress",
-    "server/pdf-chapter-router.ts": "the server env plus the model relay address; `tools: []`, so no command and no sandbox to select a filter for",
+    "server/pdf-chapter-router.ts": "env from buildAgentEnv plus the model relay address; `tools: []`, so no command and no sandbox to select a filter for",
   };
 
   // Balanced-brace extraction of the object literal that follows `name(`; strings are skipped.

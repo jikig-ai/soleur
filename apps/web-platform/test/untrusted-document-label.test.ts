@@ -28,10 +28,16 @@ vi.mock("@/server/observability", () => ({
 }));
 
 import { createSoleurGoRunner, type DispatchEvents, type QueryFactory } from "@/server/soleur-go-runner";
+import type { PickChapter } from "@/server/chapter-pick";
+import { selectChapter } from "@/server/pdf-chapter-router";
 import type { ConversationRouting } from "@/server/conversation-routing";
 import { sanitizeDocumentBody } from "@/server/sanitize-document";
 import { UNTRUSTED_PREAMBLES } from "@/server/untrusted-content";
 import { createMockQueryLean, flushMicrotasks, makeAssistant, makeResult } from "./helpers/soleur-go-fixtures";
+
+/** The real router, without the lease. */
+const pickChapter: PickChapter = (args) =>
+  selectChapter({ ...args, credential: { value: "founder-credential", scheme: "api_key" }, tenantKey: "u1" });
 
 const WS_PATH = "/workspaces/u1";
 const CHAPTERS = [
@@ -122,7 +128,7 @@ function harness() {
     })();
     return mock.query;
   };
-  return { runner: createSoleurGoRunner({ queryFactory: factory, now: () => 0 }), mock, systemPrompts, pushed };
+  return { runner: createSoleurGoRunner({ queryFactory: factory, pickChapter, now: () => 0 }), mock, systemPrompts, pushed };
 }
 
 const routingPrompts = () =>

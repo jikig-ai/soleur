@@ -32,8 +32,8 @@ const SITES: Record<string, { control: string; anchor: RegExp }> = {
     anchor: /\bbuildAgentQueryOptions\(/,
   },
   [path.join("server", "pdf-chapter-router.ts")]: {
-    control: "single routing turn with no built-in tool and no settings (gets the server env, so nothing may run), through the model relay",
-    anchor: /\bapplyModelRelay\(env\);[\s\S]*\benv,[\s\S]*\btools:\s*\[\]/,
+    control: "single routing turn with no built-in tool and no settings (gets the reduced agent env with the founder's credential), through the model relay",
+    anchor: /\bconst env = buildAgentEnv\(args\.credential,[\s\S]*\bapplyModelRelay\(env\);[\s\S]*\benv,[\s\S]*\btools:\s*\[\]/,
   },
 };
 

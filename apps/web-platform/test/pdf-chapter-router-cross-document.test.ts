@@ -30,6 +30,9 @@ vi.mock("@/server/observability", () => ({
 
 import { selectChapter } from "@/server/pdf-chapter-router";
 
+/** The founder's credential, as the callers pass it. */
+const KEY = { credential: { value: "founder-credential", scheme: "api_key" }, tenantKey: "user-1" } as const;
+
 const sampleOutline: ChapterIndex[] = [
   { title: "Introduction", startPage: 1, endPage: 12, depth: 0 },
   { title: "Architecture overview", startPage: 13, endPage: 47, depth: 0 },
@@ -68,6 +71,7 @@ describe("selectChapter — KD-6 cross-document (forward-looking guards)", () =>
     // The question text names neither, so the router short-circuits
     // BEFORE paying a routing turn (`routingCostUsd: 0`).
     const result = await selectChapter({
+      ...KEY,
       labelAsData: false,
       question: "How does authentication work?",
       outline: sampleOutline,
@@ -98,6 +102,7 @@ describe("selectChapter — KD-6 cross-document (forward-looking guards)", () =>
       fakeQuery({ text: "2", totalCostUsd: 0.001 }),
     );
     const result = await selectChapter({
+      ...KEY,
       labelAsData: false,
       question:
         "In Designing-Data-Intensive-Apps, how is architecture overview structured?",
@@ -118,6 +123,7 @@ describe("selectChapter — KD-6 cross-document (forward-looking guards)", () =>
       fakeQuery({ text: "1", totalCostUsd: 0.001 }),
     );
     const result = await selectChapter({
+      ...KEY,
       labelAsData: false,
       question: "What's in the introduction?",
       outline: sampleOutline,
@@ -136,6 +142,7 @@ describe("selectChapter — KD-6 cross-document (forward-looking guards)", () =>
       fakeQuery({ text: "3", totalCostUsd: 0.001 }),
     );
     const result = await selectChapter({
+      ...KEY,
       labelAsData: false,
       question: "How is the database designed?",
       outline: sampleOutline,

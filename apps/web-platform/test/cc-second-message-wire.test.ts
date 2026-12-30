@@ -12,7 +12,6 @@ const { mockMessagesInsert, mockFetchUserWorkspacePath, selectChapterSpy, extrac
   selectChapterSpy: vi.fn(),
 }));
 
-vi.mock("@/server/pdf-chapter-router", () => ({ selectChapter: selectChapterSpy }));
 vi.mock("@/server/pdf-text-extract", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/server/pdf-text-extract")>()),
   extractPdfText: extractPdfTextSpy,
@@ -66,7 +65,7 @@ async function conversation(withChapters: boolean, documentOn: "every message" |
     })();
     return mock.query;
   };
-  __setCcRunnerForTests(createSoleurGoRunner({ queryFactory, now: () => 0 }));
+  __setCcRunnerForTests(createSoleurGoRunner({ pickChapter: selectChapterSpy, queryFactory, now: () => 0 }));
   let chat: ChatState = {
     messages: [],
     activeStreams: new Map(),

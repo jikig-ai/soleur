@@ -256,6 +256,8 @@ describe("agent-runner leader chapter-chunked dispatch (Phase 3.B)", () => {
     expect(selectChapterSpy.mock.calls[0]![0].question).toBe(
       "Tell me about the architecture",
     );
+    // The pick signs in with the leased credential, as the answer does (#14980).
+    expect(selectChapterSpy.mock.calls[0]![0].credential).toEqual({ value: "sk-test-key", scheme: "api_key" });
 
     // The SDK query receives the rewritten prompt with the chapter
     // slice inlined.

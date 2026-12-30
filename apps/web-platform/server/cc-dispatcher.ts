@@ -288,6 +288,7 @@ import {
 } from "./agent-auth-user-message";
 // BYOK Delegations PR-A (#4232): see note at agent-runner.ts.
 import { resolveKeyOwnerThenLease } from "./byok-resolver";
+import { pickChapterOnFounderKey } from "./chapter-pick";
 import {
   getFreshTenantClient,
   RuntimeAuthError,
@@ -4983,6 +4984,7 @@ export function getSoleurGoRunner(
   // never throws into runner construction.
   _runner = createSoleurGoRunner({
     queryFactory: realSdkQueryFactory,
+    pickChapter: pickChapterOnFounderKey,
     pendingPrompts: getPendingPromptRegistry(),
     emitInteractivePrompt: (userId, event) => {
       // Stage 2 emits the feature-local shape. Stage 3 extends WSMessage

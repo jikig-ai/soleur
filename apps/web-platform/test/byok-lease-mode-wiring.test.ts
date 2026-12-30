@@ -24,6 +24,7 @@ describe("Agent-SDK call sites hand the lease a binding-backed mode resolver", (
   it.each([
     ["agent-runner.ts", "resolveAuthMode: makeConversationAuthModeResolver(userId, conversationId)"],
     ["cc-dispatcher.ts", "resolveAuthMode: makeConversationAuthModeResolver(args.userId, args.conversationId)"],
+    ["chapter-pick.ts", "resolveAuthMode: makeConversationAuthModeResolver(userId, conversationId)"],
   ])("%s passes the conversation resolver, with (user, conversation) in that order, exactly once", (file, call) => {
     expect(count(src(file), call)).toBe(1);
     expect(count(src(file), "resolveAuthMode: makeConversationAuthModeResolver(")).toBe(1);
@@ -35,6 +36,7 @@ describe("Agent-SDK call sites hand the lease a binding-backed mode resolver", (
     const sites: Array<[string, number, number, number]> = [
       ["agent-runner.ts", 2, 1, 1],
       ["cc-dispatcher.ts", 1, 1, 0],
+      ["chapter-pick.ts", 1, 1, 0],
       ["inngest/functions/cfo-on-payment-failed.ts", 1, 0, 1],
       ["inngest/functions/github-on-event.ts", 1, 0, 1],
     ];

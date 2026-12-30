@@ -17,7 +17,7 @@ const GATED_ANCHORS: Record<string, RegExp> = {
 
 // Non-repo model calls are explicit exceptions, not silent omissions. Email
 // triage summarizes operator mail, not a connected workspace. PDF routing is
-// the plan-named no-cwd/no-tools turn reached after agent-runner's gate.
+// the plan-named no-cwd/no-tools turn of a session that has passed its gate.
 const NON_REPO_LLM_ANCHORS: Record<string, RegExp> = {
   "server/email-triage/summarize.ts": /export async function summarizeEmail\(/,
   "server/pdf-chapter-router.ts": /tools:\s*\[\]/,

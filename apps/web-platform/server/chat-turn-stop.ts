@@ -350,7 +350,7 @@ export function reportChatTurnStop(args: {
   apiStatus?: ChatTurnApiStatus | null;
   vendorText?: string | null;
   /** Other things that were true of the same turn, which gets no second event. */
-  also?: Readonly<{ capped?: boolean; fellBack?: boolean; /** The turn that picks a chapter of a large PDF. */ routing?: boolean; /** What stopped it at Soleur's own account. */ ownAccount?: ChatTurnAccountStop }>;
+  also?: Readonly<{ capped?: boolean; fellBack?: boolean; /** The turn that picks a chapter of a large PDF. */ routing?: boolean }>;
 }): void {
   const { outcome, category, model, vendorText } = args;
   const { routing, ...also } = args.also ?? {};

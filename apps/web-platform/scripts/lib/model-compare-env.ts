@@ -2,7 +2,7 @@
  * #14551: the first import of scripts/model-compare.ts, so it runs before any server module reads the environment.
  *
  * It keeps a short list of variables and drops the rest: a developer's shell (or the Claude Code session that starts this)
- * can carry an effort level, a proxy or a second credential, and the chapter router hands its whole environment to the CLI.
+ * can carry an effort level, a proxy or a second credential, and some of it reaches the CLI.
  */
 const KEEP = new Set([
   "PATH", "HOME", "LANG", "LC_ALL", "TERM", "USER", "SHELL", "TMPDIR", "NODE_ENV",
@@ -17,6 +17,6 @@ export const redirectsSet: readonly string[] = Object.keys(process.env).filter((
 for (const name of Object.keys(process.env)) if (!KEEP.has(name)) delete process.env[name];
 // The server modules log to stdout, where this script prints one line per cell.
 process.env.LOG_LEVEL = "silent";
-// The chapter router passes this environment on. The CLI names each session with a call of its own, and a slow one is billed
-// after the result, where nobody books it. The chat options switch it off already.
+// The CLI names each session with a call of its own, and a slow one is billed after the result, where nobody books it. The
+// environment of the chat and of the chapter router switches it off already; this is for a call that gets this one.
 process.env.CLAUDE_CODE_DISABLE_TERMINAL_TITLE = "1";

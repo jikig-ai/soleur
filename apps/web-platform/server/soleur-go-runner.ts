@@ -115,7 +115,8 @@ import { extractPdfText } from "./pdf-text-extract";
 import type { DocumentExtractMeta } from "./kb-document-resolver";
 import { FULL_TEXT_CAP_BYTES } from "./kb-document-resolver";
 import { isPathInWorkspace } from "./sandbox";
-import { selectChapter } from "./pdf-chapter-router";
+import type { PickChapter } from "./chapter-pick";
+import type { SelectChapterResult } from "./pdf-chapter-router";
 import { documentLabelLines } from "./untrusted-content";
 import { CRM_LEAD_DIRECTIVE } from "./crm-lead-directive";
 import { SUPPORT_SYSTEM_DIRECTIVE } from "./support-directive";
@@ -1368,6 +1369,11 @@ export type CloseQueryReason =
 
 export interface SoleurGoRunnerDeps {
   queryFactory: QueryFactory;
+  /**
+   * Picks the chapter of a long PDF for one message, on the founder's key (`chapter-pick.ts`, #14980). Without it each message
+   * goes on without a chapter, and that is reported.
+   */
+  pickChapter?: PickChapter;
   now?: () => number;
   idleReapMs?: number;
   wallClockTriggerMs?: number;
@@ -4087,11 +4093,21 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
     }
     if (ctx.replaced) return passOn();
 
+    const { pickChapter } = deps;
+    if (pickChapter === undefined) {
+      reportSilentFallback(new Error("the runner was built without `pickChapter`"), {
+        feature: "soleur-go-runner",
+        op: "chapter-pick-missing",
+        extra: reportExtra,
+      });
+      return passOn();
+    }
+
     // KD-6 forward-looking guard. Today `multiPdfChapterChunked` is
     // structurally false (cc-dispatcher passes a single
     // documentExtractMeta per turn); when a future multi-PDF resolver
     // upgrade lands, this list is populated from sibling
-    // chapterChunkedContext records and passed to `selectChapter` so
+    // chapterChunkedContext records and passed to the pick so
     // the router can return `ambiguous-which-document`.
     const candidateDocumentTitles = state.multiPdfChapterChunked
       ? [ctx.documentTitle]
@@ -4105,7 +4121,10 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
       : Number.POSITIVE_INFINITY;
     // The next message can arrive while the routing turn runs, and re-arms `state.events` for itself.
     const events = state.events;
-    const result = await selectChapter({
+    const result: SelectChapterResult = await pickChapter({
+      userId: state.userId,
+      conversationId: state.conversationId,
+      isOpen: () => !state.closed,
       question: userMessage,
       outline: ctx.outline,
       conversationCostState: {
@@ -4133,14 +4152,18 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
       case "router-error": {
         // #14551: the routing turn was refused, cut or failed at the API: it ends like any other turn that stopped, and the
         // conversation goes on.
-        const { stopped, ownAccount } = result;
+        const { stopped } = result;
+        if (result.answerReports) {
+          state.totalCostUsd += result.routingCostUsd;
+          return passOn();
+        }
         if (stopped) {
           state.totalCostUsd += result.routingCostUsd;
           reportChatTurnStop({
             ...stopped,
             runner: "cc-soleur-go",
             conversationId: state.conversationId,
-            also: { routing: true, ...(stopped.fellBack ? { fellBack: true } : {}), ...(ownAccount ? { ownAccount } : {}) },
+            also: { routing: true, ...(stopped.fellBack ? { fellBack: true } : {}) },
           });
           if (followUp) return passOn();
           const { waiting, replaced } = settleMessages(state, [messageId]);

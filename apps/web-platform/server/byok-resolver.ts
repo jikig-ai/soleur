@@ -18,10 +18,10 @@
 //   `callerUserId` MUST be derived from authenticated session/JWT
 //   context, NEVER from request body/params. Passing user-controlled
 //   input here would let an attacker name an arbitrary user as caller
-//   and harvest delegations targeted at that user. The 5 prod call
+//   and harvest delegations targeted at that user. The 6 prod call
 //   sites (agent-runner.ts startAgentSession + routing lease, cc-dispatcher.ts
-//   realSdkQueryFactory, cfo-on-payment-failed.ts, github-on-event.ts) pass
-//   `args.userId` which IS server-derived; the PR body enumerates the
+//   realSdkQueryFactory, chapter-pick.ts, cfo-on-payment-failed.ts,
+//   github-on-event.ts) pass `args.userId` which IS server-derived; the PR body enumerates the
 //   provenance of `callerUserId` at every call site. Future call sites
 //   MUST preserve this invariant.
 
@@ -184,7 +184,8 @@ export async function resolveKeyOwnerThenLease<T>(
   try {
     workspaceId = await resolveCurrentWorkspaceId(workspaceContextUserId, supabase);
   } catch (err) {
-    log.warn({ err, workspaceContextUserId }, "byok-resolver: workspace lookup failed; falling back to direct lease");
+    // The logger hashes the field `userId`, and no other (ADR-029).
+    log.warn({ err, userId: workspaceContextUserId }, "byok-resolver: workspace lookup failed; falling back to direct lease");
     return run(callerUserId);
   }
 
@@ -204,7 +205,8 @@ export async function resolveKeyOwnerThenLease<T>(
 
   if (error) {
     log.warn(
-      { err: error, callerUserId, workspaceId },
+      // Without the workspace id, which is the user id for a founder who works alone.
+      { err: error, userId: callerUserId },
       "byok-resolver: resolve_byok_key_owner failed; falling back to direct lease",
     );
     return run(callerUserId);
