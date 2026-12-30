@@ -364,8 +364,8 @@ run_case "rows exist but no ci-deploy marker -> TRANSIENT (2), never PASS" 2 "TR
 # guard-vacuity-floor builds its mutant from the `if` plus the CONTIGUOUS simple assignments over
 # it, and a constant declared further up would be unbound in that slice and die under `set -u`,
 # scoring as a construction failure instead of as the floor firing.
-# Sits EXACTLY on the suite's count, raised in the same edit that settled it — the sibling
-# CI_DEPLOY_ASSERT_FLOOR pays the same price. A floor one below the count is not headroom, it is
+# Sits EXACTLY on the suite's count, raised in the same edit that settled it — the
+# ci-deploy suites go further and pin an exact count (CI_DEPLOY_EXPECTED_ROWS). A floor one below the count is not headroom, it is
 # how many assertions can be deleted before the one guard that detects truncation notices.
 # CODE SIDE. The pins above fix the PROSE; these assert the grader still does what it says.
 # Trailing comments are stripped too: `if [[ "$dauth" == "none" ]]; then ... # was: && "$dhelper"`

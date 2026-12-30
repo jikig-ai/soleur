@@ -1540,6 +1540,40 @@ t47_orchestrated_lexer_indirection_deny() {
   done
 }
 
+# --- T49/T50 (#14127): `{` and `}` are shell reserved words, not brace expansions. A group or function body that holds no merge
+# passes on a branch with an unpushed commit; one that does hold a merge is still denied, because its contents are lexed as their own commands.
+_t_brace_group() {
+  local verdict="$1" label="$2" cmd tmp work origin incidents payload out exit_code; shift 2
+  for cmd in "$@"; do
+    exit_code=0
+    tmp=$(mktemp -d -p "$SUITE_TMP")
+    read -r work origin incidents < <(make_synced_branch "$tmp" "feat-brace-group")
+    assert_fixture_dir "$work"
+    echo "fix" > "$work/fix.txt"
+    git -C "$work" add fix.txt
+    git -C "$work" commit -q -m "unpushed fix"
+    payload=$(make_payload "$work" "$cmd")
+    out=$(printf '%s' "$payload" | INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+    "$verdict" "$label [$cmd]" "$incidents" "$out" "$exit_code"
+    rm -rf "$tmp"
+  done
+}
+t49_brace_group_without_merge_pass() {
+  # shellcheck disable=SC2016 # the commands are literal fixture text
+  _t_brace_group assert_pass "T49 brace group without a merge" \
+    '{ ls; }' 'f() { ls; }; f' '[ -n "$x" ] && { echo a; exit 1; }' 'function f { ls; }; f' 'coproc C { ls; }' \
+    'if { ls; } then ls; fi' 'time -p { ls; }' 'for ((i=0;i<1;i++)) { ls; }' \
+    "gh pr view 5 --json mergeable | tr -d '}'" 'gh pr view 5 --json mergeStateStatus | cut -d "{" -f2'
+}
+t50_brace_group_with_merge_deny() {
+  _t_brace_group assert_deny "T50 brace group holding a merge" \
+    '{ gh pr merge 5 --auto; }' 'f() { gh pr merge 5; }; f' '{gh,pr,merge,1}' '{gh,} pr merge 5 --squash --auto' \
+    'function f { watch "gh pr merge 5"; }; f' 'function f { trap "gh pr merge 5" EXIT; }; f' \
+    'coproc C { trap "gh pr merge 5" EXIT; }' 'if { :; } then watch "gh pr merge 5"; fi' \
+    'time -p { watch "gh pr merge 5"; }' 'for ((i=0;i<1;i++)) { watch "gh pr merge 5"; }' \
+    $'time -p { watch "gh pr mer\\\nge 5"; }'
+}
+
 # --- T48: definite lexer-bound failure cannot hide quoted merge words → DENY --
 t48_orchestrated_lexer_bound_deny() {
   local tmp work origin incidents payload out exit_code=0 deep i
@@ -2049,6 +2083,8 @@ for _case in t1_unpushed_commits_deny \
              t46_orchestrated_missing_upstream_deny \
              t47_orchestrated_lexer_indirection_deny \
              t48_orchestrated_lexer_bound_deny \
+             t49_brace_group_without_merge_pass \
+             t50_brace_group_with_merge_deny \
              t_merged_1_definite_deny \
              t_merged_1b_definite_unpushed_deny \
              t_merged_1c_lexer_definite_deny \
@@ -2073,9 +2109,9 @@ for _case in t1_unpushed_commits_deny \
   "$_case"
   CASES=$((CASES + 1))
 done
-EXPECTED_CASES=73
-if [[ "$CASES" -lt "$EXPECTED_CASES" ]]; then
-  printf 'FATAL: ran %s cases, expected at least %s\n' "$CASES" "$EXPECTED_CASES" >&2
+EXPECTED_CASES=75
+if [[ "$CASES" -ne "$EXPECTED_CASES" ]]; then
+  printf 'FATAL: ran %s cases, expected exactly %s\n' "$CASES" "$EXPECTED_CASES" >&2
   exit 1
 fi
 

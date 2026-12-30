@@ -4,7 +4,7 @@
 # (H9 in cloud-scheduled-tasks.md runbook).
 # The verify poll window (MAX_POLLS x POLL_INTERVAL) must exceed ci-deploy.sh's
 # verify_inngest_health worst case (incl. the unit's TimeoutStopSec hung-stop
-# that can precede the verify) — drift-guarded by ci-deploy.test.sh (#5145).
+# that can precede the verify) — drift-guarded by ci-deploy-replica-restart.test.sh (#5145).
 # Verify now gates on /health (process liveness); the cron-plan check is
 # ADVISORY — a standalone inngest restart de-plans crons until they re-arm async
 # via a web-platform redeploy (re-registration) or the cron health check
@@ -107,7 +107,7 @@ jobs:
           # server's cron health check, #5159). (health 10 + cron 10) x (3s sleep
           # + 5s curl) = 160s; + TimeoutStopSec=180 hung-stop that can precede
           # the verify + 60s margin = 400s required. 120 x 5s = 600s > 400s
-          # (~200s headroom). Drift-guarded by ci-deploy.test.sh — retune both
+          # (~200s headroom). Drift-guarded by ci-deploy-replica-restart.test.sh — retune both
           # sides together.
           MAX_POLLS=120
           POLL_INTERVAL=5
