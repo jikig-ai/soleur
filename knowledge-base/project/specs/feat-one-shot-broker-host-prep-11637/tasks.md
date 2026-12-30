@@ -49,8 +49,8 @@ One commit per phase. The plan holds the detail. The broker stays off: no flag, 
 ## 6. Close out
 
 - [ ] 6.1 Targeted suites from the plan's "Test Scenarios"; CI's required `test` check on the pushed head for the rest
-- [ ] 6.2 Review and fixes
-- [ ] 6.3 Pull request body: both environment reads, `Ref #11637`, `Ref #13946`, `Closes #14393`, the held act
+- [x] 6.2 Review and fixes
+- [x] 6.3 Pull request body: both environment reads, `Ref #11637`, `Ref #13946`, `Closes #14393`, the held act
 - [ ] 6.4 Stop. Ask the owner with the text and commands in "Operator Holds"
 
 ## 7. After the owner's go
