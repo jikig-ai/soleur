@@ -6,7 +6,7 @@
 - Status: complete
 - Plan artifact: complete (selector=branch)
 - run_health_dir: .soleur/runs/feat-one-shot-14331-pr-b-pr-readable-bucket-20261230T093509Z
-- cto_spawns=1 (rulings F1 to F8, during planning)
+- cto_spawns=2 (F1 to F8 during planning, F9 to F14 during the review)
 
 run_health_dir: .soleur/runs/feat-one-shot-14331-pr-b-pr-readable-bucket-20261230T093509Z
 
@@ -26,6 +26,35 @@ run_health_dir: .soleur/runs/feat-one-shot-14331-pr-b-pr-readable-bucket-2026123
 ### Components Invoked
 
 - soleur:plan, soleur:deepen-plan, and the agents listed in the plan's Enhancement Summary
+
+## Review Phase
+
+- Panel: 14 seats on `c9d5aa455e`, all returned. No P1. Tier `single-user incident`, class code, no design risk. Both scan gates `ok`.
+- Differences from the plan, found while building: `state-after-no-newline` stands in a module, because the import strip already ends top-level files with a newline; and
+  `G2.14-code-unlisted` needed a new expected list.
+
+### Findings and what became of them
+
+| Finding (seats) | Level | Result |
+|---|---|---|
+| Seven mutants run, never graded (test design, simplicity) | P2 | fixed: seven `red` rows, and a row that names any ungraded mutant |
+| Y6 hold missing from the section every replace route reads (user impact, agent-native, pattern) | P2 | fixed, F13; hold issue #15009 opened |
+| "No secret may enter it" is not the rule (architecture) | P2 | fixed, F12 |
+| Destroy-marker bullet forbids what two checks demand (agent-native, architecture) | P2 | fixed, F13 |
+| Drift bullet names one stack's issue (agent-native) | P2 | fixed, F13 |
+| "False on main tests the wrong thing" is untrue for a change (agent-native, simplicity) | P2 | fixed in the skill text and in the learning |
+| Links, late override file, `*/` in an import block (security, structure, code quality) | P3 | fixed, F9 and F10 |
+| Census spellings, escaped JSON key, other data sources, modules outside `modules/` (security, structure) | P3 | accepted, F9; listed for PR C |
+| Refusals without file, root or full way out; write error blamed on the author (code quality, agent-native) | P3 | fixed |
+| Version check keeps `TF_CLI_ARGS` (structure) | P3 | fixed, F11 |
+| `lk.2` passes when its scan does not run; bucket count written twice (test design) | P3 | fixed |
+| Rollback text, bucket without state, AC 12 evidence, comparison miss (data integrity, user impact) | P3 | fixed in the bucket file and the plan, F14 |
+| Redundant case and file, repeated texts, dates (simplicity, history) | P3 | fixed |
+| Two `find` walks into one (simplicity) | P3 | not done: the paths would become glob patterns of a directory name that the caller gives |
+| Nested `sentry` root would be refused for a description string (code quality) | P3 | note for #14331; not in the matrix |
+| `inngest-key-rotate.sh` and `doppler-read.sh tfapply` keep `TF_CLI_ARGS*`; stale claims in `infra-privileged-environment.tf` and ADR-241 (pattern) | P3 | outside this PR; listed on #14331 (AC 14) |
+| Relays inherit `TF_CLI_CONFIG_FILE` and similar names (security) | P3 | accepted in the plan (Guard 4) |
+| Old weights in `suite-durations.tsv` (performance) | P3 | older than this PR; no change |
 
 ## Operator Constraints
 

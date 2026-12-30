@@ -368,6 +368,9 @@ Two open issues name files of this plan. Both are acknowledged, not folded in.
 - #13854 (pin every graded apply line and workflow-level keys for host-creating jobs) names `apply-web-platform-infra.yml`. We add one target line and correct one comment there.
 - #7098 (audit `run:` bodies without `-e`) names the same workflow. No `run:` logic changes.
 
+**Changed by the review (rulings F9 to F14 in `decision-challenges.md`).** The Y6 text moved to the start of "Before any replace, rehearse" and covers the token rotation; a lost host is no longer an exception. Skill edit 1 became a part of the
+bullet above it: a criterion for the change must fail on `main`, one for something the PR must not disturb must hold there. Skill edit 2 counts only a marker on a line of its own and says what to do when it is wanted, or already pushed.
+
 ## User-Brand Impact
 
 - **If this lands broken, the user experiences:** a production apply that changes more than the bucket could restart a host and cut off users' sessions. A relay that cannot read
@@ -376,6 +379,7 @@ Two open issues name files of this plan. Both are acknowledged, not folded in.
 - **If this leaks, the user's data is exposed via:** a Terraform state that a pull request can read. The new bucket is empty and has no key pair of its own, so this PR exposes nothing.
   One credential reaches it from the first moment, `CF_API_TOKEN_R2_SOLEUR`, as it does its three siblings; no pull-request job holds it.
   The old pair can still read the shared state until step O3; that is unchanged.
+- **If the comparison misses a shape,** a reviewer reads a plan comment that leaves out a change, and merges an infrastructure change that can restart a user's host. The shapes known to pass are listed in Guards 1 and 2; the apply workflow's own plan and gates still run after the merge.
 - **Brand-survival threshold:** `single-user incident`
 - **Threshold decision (challengeable):** the PR starts a production apply and edits two scripts that handle a key pair with write access to state, so `aggregate pattern` would be too
   weak, although nothing here moves a secret.
@@ -488,13 +492,13 @@ No new connection: Terraform already talks to the Cloudflare API with this token
 
 ### Guard 1 — the comparison reads no unknown state and no unstripped import
 
-**Property.** A side is planned only if the one remote state that its code can read is `data "terraform_remote_state" "sentry"` of the root, which the script overrides with an empty one, and only if no import block is left.
+**Property.** A side is planned only if the one remote state that its code can read is `data "terraform_remote_state" "sentry"` of the root, which the script overrides with an empty one, and only if no import block is left. This holds for the code that the walk reads and the spellings that it knows; the accepted ones are listed under the threat model (ruling F9).
 
 **Assembly.** One chokepoint: `prepare_side`, called by `plan_side` for base and head before `init`. It walks every `.tf` and `.tf.json` file at the top level of the root and at any depth under `modules/`, one
-file at a time. Local modules elsewhere are reported by Guard 2, so the two together cover every local file that Terraform loads.
+file at a time. A link anywhere on the side is refused. Local modules elsewhere are reported by Guard 2 when their `source` has the usual spelling.
 
-**Threat model.** Accidental drift, not evasion: whoever can push a branch can edit the workflow. The job holds no state credential, so a miss gives a red plan, not a leak. Accepted: a label spelled with string escapes, and a module
-from a registry or a git address.
+**Threat model.** Accidental drift, not evasion: whoever can push a branch can edit the workflow. The job holds no state credential, so a miss gives a red plan, not a leak. Accepted (F9, listed on #14331): a label or a JSON key spelled with string escapes, a module
+from a registry or a git address, and another data source that reads a state (`http`, `external`). PR C reads `.terraform/modules/modules.json` after `init` and refuses a module outside `modules/`.
 
 **Mutation matrix:**
 
@@ -504,22 +508,27 @@ from a registry or a git address.
 | 2 | text before the declaration on its line is ignored again | RED (`state-after-comment`) |
 | 3 | a comment line is dropped although it holds `*/` | RED (`state-after-comment-end`) |
 | 4 | the files are joined before the check | RED (`state-after-no-newline`: the last line of the first file is a `#` comment without a newline, so a joined line would be dropped as a comment) |
-| 5 | the walk stops at the top level, so a second member under `modules/` is not read | RED (`module-state`, `module-json-state`, `module-import`) |
+| 5 | the walk stops at the top level, so a second member under `modules/` is not read | RED (`module-json-state`; also `state-after-no-newline`, `module-import`) |
 | 6 | the `sentry` form is accepted in a module | RED (`module-sentry`) |
 | 7 | the byte order mark test is removed | RED (`byte-order-mark`) |
 | 8 | the guard's own walk points at a folder that does not exist, so it checks 0 files | RED (`second-state` gives `head_unplanned` in place of `undeclared_state_read`) |
 | 9 | the base sentence is printed for the head, or not for the base | RED (`json-import`, `base-json-import`) |
+| 11 | a link is not refused | RED (`override-link`: the script writes through the link) |
+| 12 | the `sentry` form is accepted in an override file | RED (`override-state`) |
+| 13 | a `*/` on a line of an import block is not refused | RED (`import-in-comment`: a resource leaves the code and the plan is green) |
+| 14 | a mutant is registered and no row reads it | RED (the row "every mutant is graded by a row") |
 | 10 | must PASS: the `sentry` block, a reference to it (also at the end of a line), and a comment line that names it, in one root | PASS (`main`) |
 
 ### Guard 2 — the census of reads that leave a planned root
 
-**Property.** Every file that a planned root reads from outside its folder is on the script's `OUTSIDE` list, and every form that the census cannot follow is reported.
+**Property.** Every file that a planned root reads from outside its folder is on the script's `OUTSIDE` list, and the forms named in the comment of `outside_reads` that the census cannot follow are reported. It reads common spellings, not HCL (ruling F9).
 
 **Assembly.** `outside_reads()` in `pr-stateless-plan.test.sh`: the roots under `apps/*/infra` and `infra/*` that have a `.tf` or a `.tf.json` file, without a sentinel, except `infra/rundevoo-run`, which the suite leaves out by name (PR C replaces that with a `.pr-plan-skip`). For each, the files of the top level and of
 `modules/`, and a walk of the whole folder for links. A `source` resolves from its file. Any other bare `../` string resolves from the root, as Terraform does. A local source that does not end up under the root's
 `modules/` is reported. The walk skips `.terraform`, which a local `init` fills with links.
 
-**Threat model.** Accidental drift. Accepted: an absolute path, and a read made by a script inside the root.
+**Threat model.** Accidental drift. Accepted: an absolute path, a read made by a script inside the root, and the spellings that the comment of `outside_reads` lists.
+A file outside the root that is not on the list does not exist when Terraform plans, so a miss ends in a red plan, unless `fileexists()` or `try()` hides it; then the plan changes and nothing says so.
 
 **Mutation matrix:**
 
@@ -552,9 +561,9 @@ from a registry or a git address.
 
 ### Guard 4 — Terraform in the relays starts from a clean environment
 
-**Property.** When a relay or its printed `init` line starts Terraform, no `TF_CLI_ARGS*` variable that `init` or `output` reads is set.
+**Property.** When a relay or its printed `init` line starts Terraform, no `TF_CLI_ARGS*` variable that `init`, `output` or `version` reads is set.
 
-**Assembly.** Two lists per relay, `TF_INIT_FIX` and `tf_output_value`. The `doppler` stub compares both, element by element, with one pinned list. The `terraform` stub refuses a call when one of the named variables is set.
+**Assembly.** Two lists per relay, `TF_INIT_FIX` and `tf_output_value`, and the version check of the flip-read relay (the other relay has none). The `doppler` stub compares both, element by element, with one pinned list. The `terraform` stub refuses a call when one of the named variables is set.
 
 **Threat model.** Accidental: a value in a Doppler config or in the caller's shell. Accepted, as in PR A: `AWS_CONFIG_FILE`, `AWS_SHARED_CREDENTIALS_FILE`, `AWS_ENDPOINT_URL*`, `TF_CLI_CONFIG_FILE`.
 
@@ -564,6 +573,7 @@ from a registry or a git address.
 |---|---|---|
 | 1 | `-u TF_CLI_ARGS_init` is removed from `TF_INIT_FIX` in one relay | RED (the printed-init row: pf.7 in the write-token suite, pf.8b in the flip-read suite) |
 | 2 | it is removed from `tf_output_value` only, the second member | RED (the "zero unmodelled stub calls" row) |
+| 4 | the version check of the flip-read relay keeps `TF_CLI_ARGS` | RED (pf.7b) |
 | 3 | the suite's own `want` list loses the name | RED (the `doppler` stub refuses the call) |
 
 ## Operator limits that stay in force
@@ -707,8 +717,15 @@ a text of this PR. Before the merge there is nothing to roll back.
 
 ### After the merge
 
-- [ ] AC 12. None of the workflows under "Not started" ran for the merge commit's push. If `mint-inngest-bootstrap-tag.yml` did, its result is `noop`. The `deploy` and `live-verify` jobs of `web-platform-release.yml` are green.
+- [ ] AC 12. None of the workflows under "Not started" ran for the merge commit's push. If `mint-inngest-bootstrap-tag.yml` did, its result is `noop`. The `deploy` job of `web-platform-release.yml` is green with its health check. `live-verify` is green too, but it does not run its harness for this diff (no file matches its trigger paths), so it proves nothing here.
+  - The deploy is red: read its log, and follow `soleur:postmerge`. The app content is unchanged, so the cause is not in this diff. Do not revert (see Rollback).
 - [ ] AC 13. The log of the push apply says "1 added, 0 changed, 0 destroyed" in the first stage, names `cloudflare_r2_bucket.terraform_state_pr_readable_soleur` as the created resource, and says 0/0/0 in the SSH stage. Otherwise:
   - The run is red, or was cancelled in its concurrency group: follow "Re-running" in `apply-web-platform-infra-red-run.md`. Do not press Re-run and do not revert. If a later push apply on `main` created the bucket, read that run instead.
+  - The log shows that the create ran and the state was not saved, or that the name already exists: repeat the read of AC 10. If the bucket is there and not in state (ruling F14):
+    - Stop. Do not re-run, and do not delete the bucket.
+    - Open a fix PR with one `import` block in `r2-soleur-account.tf` for `cloudflare_r2_bucket.terraform_state_pr_readable_soleur`. In the same PR, `p_exact_set` allows exactly that block. Check the import id format in the docs of provider 4.52.7 first.
+    - Merge it only on the operator's typed go that names the PR, under "Re-running".
+    - The log must say 1 imported, 0 added, 0 changed, 0 destroyed. A second PR then removes the block and restores the guard.
+    - Deleting the empty bucket is the fallback, on its own typed go, if the import plans a replace.
   - The run is green with other counts: stop, run nothing else, and report each address on #14331.
-- [ ] AC 14. A comment on #14331 links both runs, lists the stale texts found here ("three buckets" in `variables.tf`; the list of untargeted plans in `infra-credential-tiers-8209.md` and `inngest-tls.tf`), repeats what is left (lists 1, 3 and 4), and names the next step, O1, which waits for the operator's typed go.
+- [ ] AC 14. A comment on #14331 links both runs, lists the stale texts found here ("three buckets" in `variables.tf`; the list of untargeted plans in `infra-credential-tiers-8209.md` and `inngest-tls.tf`), repeats what is left (lists 1, 3 and 4), lists the residuals of ruling F9 for PR C and the findings of the review that are outside this PR, and names the next step, O1, which waits for the operator's typed go.
