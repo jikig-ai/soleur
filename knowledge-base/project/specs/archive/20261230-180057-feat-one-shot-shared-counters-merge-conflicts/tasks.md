@@ -3,7 +3,7 @@ lane: cross-domain
 ---
 # Tasks: shared counters
 
-Plan: `knowledge-base/project/plans/2026-12-30-fix-shared-counters-merge-conflicts-plan.md`
+Plan: `knowledge-base/project/plans/archive/20261230-180057-2026-12-30-fix-shared-counters-merge-conflicts-plan.md`
 
 ## 0. Before the first edit
 

@@ -36,7 +36,7 @@ Two pull requests that have nothing in common still conflict when both must edit
 2. Three exact totals become one count per section, next to the section: the bearer sweep, the producer-join pin, and the declared-probes baseline.
 3. The three small points of #14976 are carried along and close it.
 
-Source: retrospective proposal 05 (operator approved parts 1 and 2 on 2026-12-29; part 3 dropped). Technical forks were ruled by the CTO agent on 2026-12-30, see `knowledge-base/project/specs/feat-one-shot-shared-counters-merge-conflicts/decision-challenges.md`.
+Source: retrospective proposal 05 (operator approved parts 1 and 2 on 2026-12-29; part 3 dropped). Technical forks were ruled by the CTO agent on 2026-12-30, see `knowledge-base/project/specs/archive/20261230-180057-feat-one-shot-shared-counters-merge-conflicts/decision-challenges.md`.
 
 ## Research Insights
 
