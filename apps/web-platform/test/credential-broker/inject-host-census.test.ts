@@ -43,6 +43,10 @@ const ALLOWLIST: Readonly<Record<string, { hosts: readonly string[]; why: string
     hosts: ["api.github.com", "github.com"],
     why: "ENTITLED_EGRESS_DOMAINS, the sandbox network allowlist for the agent's own egress (pre-broker); it grants reachability, never a credential",
   },
+  "infra/cf-sandbox-trial/worker/src/egress-adapter.mjs": {
+    hosts: ["api.github.com"],
+    why: "the trial's refusal of GraphQL's address (#14892): it takes a request away from the credential and gives it to none",
+  },
   "server/inngest/functions/_predicate-validator.ts": {
     hosts: ["api.github.com"],
     why: "ALLOWED_PREDICATE_HOSTS, the SSRF allowlist for scheduled predicate checks; unrelated to credential injection",

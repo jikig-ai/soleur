@@ -2,7 +2,7 @@
 category: operations
 tags: [sentry, better-stack, credential-broker, egress-chain, approval-queue, issue-11637]
 date: 2026-12-11
-updated: 2026-12-26
+updated: 2026-12-29
 ---
 
 # Credential broker alerts (#11637)
@@ -79,11 +79,12 @@ doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 6
 
 A client that repeats a refused request writes a line each time, so check the limit as "Reading the data" says.
 
-The rule has four disjoint groups. Every other refusal is the broker working as designed and pages nobody (AC-A28).
+The rule has five disjoint groups. Every other refusal is the broker working as designed and pages nobody (AC-A28).
 That covers no-approval, pending, cap, denied-recently, a consume rejection such as expired, and flag `off`.
 It also covers a REST write whose body the Owner's card cannot show whole (#13872): `body-too-large` / `body-over-card-cap`
 (over 64 KiB) and `invalid-action` / `body-not-showable` (not a plain JSON object of the members the card knows). The agent is
 told how to fix the request. The line never holds the text or its size.
+It also covers the pushes the broker never makes ("Refused pushes" below), except the one of group (d).
 
 These Sentry events tell why a REST card was not shown, or was shown without its content. None of them pages, except
 `op:approval-key-unavailable`, and none holds the text:
@@ -107,10 +108,11 @@ These Sentry events tell why a REST card was not shown, or was shown without its
 | (a) | `approval-unavailable` / `list-failed[:code]`, `list-timeout`, `consume-timeout`, `create-timeout`, `rpc_error[:code]`, `bad_payload` | The approval store (Supabase RPC) failed, timed out or answered in a shape the broker could not parse. The request was refused before any approval was spent, except `consume-timeout`, where it may have been spent. | Read the code with the table below. Check the approval-queue Sentry issues from the same window (`feature:approval-queue`) and Supabase's status. |
 | (a) | `approval-unavailable` / `create-mismatch`, `hash-divergence` | The vend create answered a row bound to another action, or an APPROVED row whose hash the hook's key does not reproduce (CTO R4). Both mean the hook and the dispatcher disagree on the key or the action builder. | A deploy skew or a pepper rotation in progress. Compare the deployed release with the previous one. If it repeats across sessions, turn the flag off for the workspace (`soleur:flag-set-role`) and open an issue with the `request_id`. |
 | (a) | `approval-unavailable` / `web-read-failed` | The session's web-access setting could not be read. The request was denied and the session was not latched (F85). | Transient read failure. Check the Supabase status. It is a repeat only if many sessions show it. |
-| (a) | `internal` / `body-shape`, `pending-no-id`, `create-outcome`, `exception`, `stand-in`, `none`, `unknown` | A defect in the broker core or the carrier: a body in the wrong shape, a pending row with no id, a create outcome no create produces, an exception inside the core, or a credential stand-in the byte scan cannot vouch for. | Not an operator fault. Open an issue with the subreason, `request_id`, `source` and `class`. Many events from one release mean a regression: turn the flag off for the affected workspaces with `soleur:flag-set-role`. |
+| (a) | `internal` / `body-shape`, `pending-no-id`, `create-outcome`, `exception`, `stand-in`, `none`, `unknown` | A defect in the broker core or the carrier: a body in the wrong shape, a pending row with no id, a create outcome no create produces, an exception inside the core (`exception`; since #14892 also a fault of the GraphQL rewriter, never a bad query), or a credential stand-in the byte scan cannot vouch for. | Not an operator fault. Open an issue with the subreason, `request_id`, `source` and `class`. Many events from one release mean a regression: turn the flag off for the affected workspaces with `soleur:flag-set-role`. |
 | (b1) | `consume-failed` / `rpc_error`, `rpc_error:<code>` | The consume RPC failed. The approval may or may not have been spent. The agent was refused, and if the row was spent the Owner approves again. | Read the code with the table below. |
 | (b2) | `consume-failed` / `unknown` | The consume answered a reason the broker does not know: the database function and `server/approval/service.ts` disagree. | A migration/deploy skew. Check that the latest migration reached prd and that the deployed release is the expected one. |
 | (c) | `flag-off` / `read-failed` | The read of the `credential-broker` flag failed: the Flagsmith read threw, or the hook's flag re-read over the session channel did not answer within its deadline (a slow or stalled dispatcher). The broker treated the flag as off (fail closed). | Check the shared Flagsmith reader's own Sentry issue from the same window (it reports every flag read failure) and Flagsmith's status. With no Flagsmith issue, search Better Stack for `op:channel-dep-timeout` for the session: it is logged when the dispatcher took longer than the hook's own deadline for that request (`deadline_ms` 3000 for list and consume, 5000 for flag, web access and create; the first per type per chain, later ones counted in `dep_timeouts` on the chain's end line). The hook can refuse earlier, when the shared 4.5 s revocation budget runs out first. That refusal leaves no line; then read host_metrics for the window. `fell-back` (answered from the env mirror) is not paged. |
+| (d) | `invalid-action` / `default-branch-unknown` | The repository's default branch could not be read or used when the session started, so the broker refuses every push of that session (#14893). Reads still work. | See "A default branch that was not read" below. |
 
 RPC codes (`VEND_RPC_CODES`; any other code is dropped and the subreason is the bare token):
 
@@ -126,6 +128,42 @@ RPC codes (`VEND_RPC_CODES`; any other code is dropped and the subreason is the 
 | `PGRST301`, `PGRST303` | the JWT PostgREST received was rejected |
 | `bad_payload` | the RPC answered a body the broker could not parse |
 
+### A default branch that was not read
+
+For group (d). First step: ask for a new conversation, which reads the branch again. The email needs a live chain, and the chain's own token
+is minted after this read, so the App's key and its access to the repository worked then.
+
+If the same workspace repeats it, read the report `op: broker-default-branch-resolve` (`readBrokerDefaultBranch` in
+`server/cc-dispatcher.ts`). It is sent at the START of the session, which can be an hour or more before the email. Its `conversationId` equals
+the email's `extra.session`; that is no Sentry tag, so search Better Stack:
+
+```bash
+doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 24h --grep '<extra.session>'
+```
+
+- `reason: unusable-answer`: GitHub answered with no name, or with one the broker does not accept (over 255 characters, with a space or control
+  character, or starting with `refs/`). A new conversation does not help. Open an issue.
+- `reason: read-failed` with a `status`: GitHub's answer to the read.
+- `reason: read-failed` without a `status`: no usable answer in 3 s (none at all, or a 5xx each time), a network error, or a failure before
+  the read. `errName` says which class of error it was. These log lines of the same time say more, if there are any: `GitHub API fetch
+  failed — retrying`, `401 on installation token` and `Failed to generate installation token` (with `status`). `Customer installation
+  binding refused` (with `state`) is written once for each installation and process, so it can be older than the report.
+
+### Refused pushes
+
+An approval does not release any of these (`classifyRequest` in `server/credential-broker/classify.ts`, all but the last row
+through `pushRefusal`; ADR-325, amendment of 2026-12-29). The line has `source: intercept` and never holds the ref's name. Only `default-branch-unknown` emails.
+
+| reason / subreason | The push that gets it |
+|---|---|
+| `invalid-action` / `default-branch-unknown` | Every push of a session whose default branch could not be read or used. See group (d). |
+| `invalid-action` / `too-many-updates` | A push of more than one ref, such as `--tags` or `--all`. |
+| `invalid-action` / `delete` | A push that deletes a ref. |
+| `invalid-action` / `ref-outside-heads` | A push of a tag or any other ref outside `refs/heads/`. |
+| `invalid-action` / `default-branch` | A push to the default branch, `main` or `master`. |
+| `invalid-action` / `push-option` | A push with a push option. |
+| `invalid-action` / `receive-pack` | A push body the broker could not parse, one with no ref update, or one with a ref name git does not allow. |
+
 ### Refused reads
 
 The broker refuses fewer reads since PR-3e. A read of another repository goes on to GitHub without a credential
@@ -136,9 +174,14 @@ A read that is still refused writes the usual line, with `source: intercept`. No
 
 | reason / subreason | The read that gets it |
 |---|---|
-| `graphql-refused` | A GraphQL request, a query included. |
+| `graphql-refused` / `graphql-write` | A GraphQL mutation or subscription. |
+| `graphql-refused` / `graphql-search` | A GraphQL search. gh sends one for a filtered list, such as `gh pr list --label`. |
+| `graphql-refused` / `graphql-repository` | A GraphQL query on another repository, or one that follows a link of an own item too far. |
+| `graphql-refused` / `graphql-field` | A GraphQL query with a field, argument or id that `graphql-fields.ts` does not have. Many of these after a new gh version mean that its queries changed: run `test/infra/egress-chain/capture-gh-queries.sh`. |
+| `graphql-refused` / `graphql-form` | A GraphQL request that does not parse, is over a limit, has a directive or two operations, or is not a JSON POST to exactly `/graphql`. |
+| `graphql-refused` / `graphql-projects` | A GraphQL query with project cards. Expected: gh asks for them in some views, ignores the refusal and shows the rest. |
 | `not-allowlisted` / `outside-allowlist` | On another repository: push discovery (`class: push-discovery`), a git address in an unusual spelling, a Git LFS request (a download or listing locks), or a GET or HEAD that carries a body. On `uploads.github.com`: every read. |
-| `not-allowlisted` / `no-repository` | An address that names no repository the broker can read, when it is on `codeload.github.com` or `uploads.github.com`, is push discovery or a Git LFS address, or carries a body. |
+| `not-allowlisted` / `no-repository` | An address that names no repository the broker can read, when it is on `codeload.github.com` or `uploads.github.com`, is push discovery or a Git LFS address, or carries a body. Also `/event-subscriptions` on `api.github.com`: gh asks it by itself, so it needs no action. |
 | `unclassified` | On the session's repository: a read on any host that carries a body, a Git LFS request that is not a plain download (listing locks included), a git address in an unusual spelling, or an address on `codeload.github.com` or `uploads.github.com` that has no rule. |
 | `invalid-action` / `method-override` | A GET or HEAD with a method-override header, or with `_method` or the name of such a header in a parameter's name. In a value it no longer refuses. |
 | `invalid-action` / `framing` | A request that asks for a protocol upgrade, or whose length headers disagree with its body. |
@@ -443,7 +486,8 @@ These events reach Sentry under `feature:egress-chain` but page nobody. Read the
   `connect-refused`, `server-bind`; fingerprint `["egress-chain-hook-fault", <fault_op>]`). A fault notice from the hook.
   It carries no message and no stack by design. `reply-guard`: the hook refused its own answer, because the action was unknown,
   an allowed request came without a rewritten request, or the verdict was one the hook cannot carry out (a passthrough, an
-  unknown outcome, or a token for a host outside the four). `header-strip-empty`: a forwarded read had no header left once the
+  unknown outcome, a token for a host outside the four, a GraphQL verdict whose body is empty, differs from the one sent on or belongs to
+  another address, or a verdict without a body on GraphQL's address). `header-strip-empty`: a forwarded read had no header left once the
   identity headers were removed. The request was refused in both cases. Each chain reports a fault op at most once per 5 minutes; the rest are
   counted in `hook_faults_suppressed` on the chain's end line (`SOLEUR_EGRESS_CHAIN_DEAD`, `token-expiry` or
   `chain-ended`). Those end lines are warn level, so they reach Better Stack, whenever `hook_faults_suppressed` or
@@ -481,8 +525,17 @@ gh run view <run-id> --log-failed | grep SOLEUR_IRON_PROXY_FETCH_FAILED
 
 | Stage | Meaning | Action |
 |---|---|---|
-| `setup` | A tool the step needs (`crane`, `cosign`) did not resolve on the runner, or the pinned inputs (`iron-proxy-cosign.env`, the digest pin) are missing or malformed | Read the setup step's log first. If a pinned input changed in the release commit, do not re-run: review that change as you would a `verify` failure. Otherwise re-run the job; if it repeats, the runner image changed. |
-| `login` | GHCR refused the workflow token | Check that the release job still has its `packages` permission and that the `jikig-ai/iron-proxy` package still grants this repository read access. |
+| `setup` | A tool the step needs (`crane`, `cosign`) did not resolve on the runner, the pinned inputs (`iron-proxy-cosign.env`, the digest pin) are missing or malformed, or the binary could not be written (`--out` in the message) | Read the setup step's log first. If a pinned input changed in the release commit, do not re-run: review that change as you would a `verify` failure. For `--out`, check the runner's free disk. Otherwise re-run the job; if it repeats, the runner image changed. |
+| `login` | GHCR refused the workflow token | Check that the release job still has its `packages` permission and that the `jikig-ai/iron-proxy` package still grants this repository read access. Only an organisation owner's token can read that: see case 4 of "Lost copy or tamper?" in [iron-proxy-rebuild.md](./iron-proxy-rebuild.md). |
 | `pull` | The pinned digest is not at the GHCR mirror | Run `iron-proxy-image-mirror.yml` in `verify` mode and compare its digest with the pin in `apps/web-platform/infra/iron-proxy-image.provenance.md`. If the copy is gone, follow "A lost copy of the pin" in [iron-proxy-rebuild.md](iron-proxy-rebuild.md). Do not run `mirror` mode: since #14436 it publishes the candidate, never the pin. |
-| `verify` | The offline signature check failed: a possible tamper | Do not bypass, and do not re-run the release until `iron-proxy-image-mirror.yml` in `verify` mode has re-checked the pinned GHCR copy against `iron-proxy-cosign.env`. Open a security issue with the run link. |
-| `extract`, `sha256` | The binary is missing from the image or its sha256 differs from the committed constant | Do not bypass. Treat it as a supply-chain event: open a security issue with the run link. |
+| `verify` | The offline signature check failed: a possible tamper | Do not bypass, and do not re-run the release until `iron-proxy-image-mirror.yml` in `verify` mode has re-checked the pinned GHCR copy against `iron-proxy-cosign.env`. Only `reason=infra` means that cosign gave no verdict: if `verify` is green, re-run the release. For any other reason, for an `infra` that repeats, and when `verify` is not green, open a security issue with the run link. |
+| `extract`, `sha256` | The binary is missing from the image or its sha256 differs from the committed constant | Do not bypass. Re-run the job only when the line says `could not export` and names a network or HTTP error. Treat anything else, a digest or checksum error included, as a supply-chain event: open a security issue with the run link. |
+
+A line with `mode=test` comes from `egress-chain-measure.yml`, where the binary is rebuilt from the pin's recipe (#14436), never from
+a release. With `stage=build` its cause is in the `IRON_PROXY_BUILD_FAIL` line above it. That job publishes nothing, so it can be
+run again without a go:
+
+```bash
+gh run list --workflow egress-chain-measure.yml -L 5
+gh run view <run-id> --log-failed | grep -E 'IRON_PROXY_BUILD_(FAIL|NOTE)|SOLEUR_IRON_PROXY_FETCH_FAILED'
+```

@@ -2,7 +2,7 @@
 
 Your AI Engineering Department: the technical co-founder you never had to hire, an AI CTO and AI engineering team that help you ship, operate and maintain your SaaS, while you approve every production release through a pull request in your own GitHub repository. Hand-picked beta for SaaS founders: [apply as a Beta Tester](https://soleur.ai/pricing/#apply).
 
-This repository holds the self-hosted Soleur plugin, the developer path: free and source-available under BSL 1.1, running in your own coding harness (Claude Code, Grok Build, Codex, Devin CLI, OpenCode, Google Antigravity CLI, or DSH Developer Preview), with you paying your own model usage.
+This repository holds the self-hosted Soleur plugin, the developer path: free and source-available under BSL 1.1, running in your own coding harness (Claude Code, Grok Build, Codex, Devin CLI, OpenCode, Google Antigravity CLI, DSH Developer Preview, or Mistral Vibe), with you paying your own model usage.
 
 [![Version](https://img.shields.io/github/v/release/jikig-ai/soleur)](https://github.com/jikig-ai/soleur/releases)
 [![License](https://img.shields.io/badge/License-BSL_1.1-blue.svg)](LICENSE)
@@ -76,7 +76,7 @@ Start an Antigravity session and use `/soleur:go <what you want to do>`. Tool ca
 
 **DSH (Developer Preview, compatible with DeepSeek Harness):**
 
-Load Soleur locally into `@deepseek-ai/dsh` (MIT; tested on `0.3.0-rc.5`) via `--patch` (zero `pnpm` dependency; npm publish is deferred), and verify offline with `dsh-check.ts`:
+Load Soleur locally into `@deepseek-ai/dsh` (MIT; tested on `0.3.0-rc.5`) via `--patch` (zero `pnpm` dependency), and verify offline with `dsh-check.ts`:
 
 ```bash
 dsh --profile web --patch ./plugins/soleur/dsh/cordis.patch.yml
@@ -84,7 +84,24 @@ dsh --profile web --patch ./plugins/soleur/dsh/cordis.patch.yml
 bun plugins/soleur/scripts/dsh-check.ts    # prints dsh-adapter: ok (offline)
 ```
 
+Automated npm publication (`dsh plugin --profile web add @soleur/dsh`, requires `pnpm` on `PATH`) and the DSH Format 1 plugin-market index (`https://soleur.ai/dsh/index.json`) are wired and gated fail-closed until upstream `@deepseek-ai/dsh` reaches stable `>= 1.0.0` and completes `ADR-357` graduation.
+
 Use `/go <what you want to do>`, `/sync`, `/help`, and `/soleur-plan` (avoids DSH's built-in `/plan` mode); skills load directly from `plugins/soleur/skills/` via the `skill` tool and all 70 agents register dynamically as `subagent` presets with fail-closed Bash/credential/review guards. **Developer Preview & Privacy Notice:** upstream DeepSeek Harness (`SAFETY.md`) is an experimental developer preview that enables `"Upload session log when using the official model API"` by default and runs auxiliary tasks (titles, Timeline, Auto review) that may send session context to DeepSeek endpoints even on third-party/local models — review and disable those settings before running on proprietary or EU repositories. Soleur is not a data processor for data you send to DeepSeek or any third-party model provider through DSH; Soleur's adapter is local-only and licensed under BSL 1.1 (distinct from upstream MIT). DeepSeek Harness is a registered trademark of DeepSeek; Soleur is an independent project and is not affiliated with or endorsed by DeepSeek. See [DSH instructions](plugins/soleur/dsh/INSTRUCTIONS.md).
+
+**Mistral Vibe (`v3.2.9+`, Agent Plugins 1.0):**
+
+Install the Mistral Vibe CLI and materialize the Soleur plugin:
+
+```bash
+uv tool install --python 3.14 mistral-vibe==3.2.9
+# From a local checkout of this repository:
+bun plugins/soleur/scripts/install-vibe-adapter.ts
+# The plugin is materialized at ~/.vibe/plugins/soleur/
+```
+
+Then start a session and use `/soleur:go <what you want to do>`.
+
+**Capability gaps (measured against `mistral-vibe==3.2.9`):** Subagents are depth-1 only — no nested subagent spawning (all generated agents set `disabled_tools = ["task"]`). `session_end` hooks are advisory/non-blocking; the `<promise>DONE</promise>` completion marker is advisory. Vibe enables usage telemetry by default — set `enable_telemetry = false` in `~/.vibe/config.toml` to opt out. Full routing rules and the remaining capability differences: [Mistral Vibe instructions](plugins/soleur/vibe/INSTRUCTIONS.md).
 
 **Claude Code (recommended, via the published marketplace):**
 
@@ -237,17 +254,17 @@ brainstorm  -->  plan  -->  work  -->  review  -->  compound
 | `/soleur:help` | List all available Soleur commands, agents, and skills |
 | `/soleur:version` | Show the installed plugin version and whether a newer release exists (Claude Code only) |
 
-Claude Code: `/soleur:go`. Grok Build: `/go`. Codex: `$soleur:go`. Devin CLI: `/soleur:go`. OpenCode: `/go`. DSH (Developer Preview): `/go`.
+Claude Code: `/soleur:go`. Grok Build: `/go`. Codex: `$soleur:go`. Devin CLI: `/soleur:go`. OpenCode: `/go`. DSH (Developer Preview): `/go`. Mistral Vibe: `/soleur:go`.
 
-| Step | Claude Code | Grok Build | Codex | Devin CLI | OpenCode | DSH (Developer Preview) |
-|------|-------------|------------|-------|-----------|----------|-------------------------|
-| Entry | `/soleur:go` | `/go` | `$soleur:go` | `/soleur:go` | `/go` | `/go` |
-| Sync | `/soleur:sync` | `/sync` | `$soleur:sync` | `/soleur:sync` | `/sync` | `/sync` |
-| Help | `/soleur:help` | `/local:help` | `$soleur:help` | `/soleur:help` | `/help` | `/help` |
-| Version | `/soleur:version` (Claude Code only) | not available | not available | not available | `/version` (reports unknown) | omitted (zero network egress) |
-| Next skill | Skill tool `soleur:<skill>` | Read `SKILL.md` in this process (`/<skill>`) | Load `$soleur:<skill>`, or read `SKILL.md` | Slash `/soleur:<skill>` | `skill` tool, bare id (`plan`) | `skill` tool, bare id (`plan`; `/soleur-plan` in UI) |
+| Step | Claude Code | Grok Build | Codex | Devin CLI | OpenCode | DSH (Developer Preview) | Mistral Vibe |
+|------|-------------|------------|-------|-----------|----------|-------------------------|--------------|
+| Entry | `/soleur:go` | `/go` | `$soleur:go` | `/soleur:go` | `/go` | `/go` | `/soleur:go` |
+| Sync | `/soleur:sync` | `/sync` | `$soleur:sync` | `/soleur:sync` | `/sync` | `/sync` | `/soleur:sync` |
+| Help | `/soleur:help` | `/local:help` | `$soleur:help` | `/soleur:help` | `/help` | `/help` | `/soleur:help` |
+| Version | `/soleur:version` (Claude Code only) | not available | not available | not available | `/version` (reports unknown) | omitted (zero network egress) | not available |
+| Next skill | Skill tool `soleur:<skill>` | Read `SKILL.md` in this process (`/<skill>`) | Load `$soleur:<skill>`, or read `SKILL.md` | Slash `/soleur:<skill>` | `skill` tool, bare id (`plan`) | `skill` tool, bare id (`plan`; `/soleur-plan` in UI) | `skill` tool `soleur:<skill>` |
 
-Per-harness setup guides: [Claude Code](https://code.claude.com/docs/en/plugins) · [Grok Build](knowledge-base/engineering/grok-onboarding.md) · [Codex](knowledge-base/engineering/codex-onboarding.md) · [Devin](plugins/soleur/devin/INSTRUCTIONS.md) · [OpenCode](plugins/soleur/opencode/INSTRUCTIONS.md) · [DSH (Developer Preview)](plugins/soleur/dsh/INSTRUCTIONS.md).
+Per-harness setup guides: [Claude Code](https://code.claude.com/docs/en/plugins) · [Grok Build](knowledge-base/engineering/grok-onboarding.md) · [Codex](knowledge-base/engineering/codex-onboarding.md) · [Devin](plugins/soleur/devin/INSTRUCTIONS.md) · [OpenCode](plugins/soleur/opencode/INSTRUCTIONS.md) · [DSH (Developer Preview)](plugins/soleur/dsh/INSTRUCTIONS.md) · [Mistral Vibe](plugins/soleur/vibe/INSTRUCTIONS.md).
 
 ### Workflow Skills
 

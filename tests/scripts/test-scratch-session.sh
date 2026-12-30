@@ -227,6 +227,36 @@ cases=$((cases + 1)); mkdir -p "$FAKE_TMP/fixture-owned"; bash -c "
 grep -q 'pid=' "$FAKE_TMP/fixture-owned/.soleur-owned" \
   && pass "mark_owned writes harness-pid marker" || fail "mark_owned marker missing pid"
 
+# An old bash (#14651, macOS ships 3.2): begin returns 1 with one note and the caller goes on. `unset BASHPID` takes away what
+# 3.2 lacks; the version rows run a copy of the lib that reads a pretended version, because the real one is read-only.
+cases=$((cases + 1)); out="$(bash -c "
+  set -euo pipefail; source '$LIB'; unset BASHPID
+  rc=0; soleur_scratch_session_begin '$FAKE_TMP' || rc=\$?
+  echo \"AFTER rc=\$rc\"
+" 2>/dev/null)" || true
+[[ "$out" == "AFTER rc=1" ]] \
+  && pass "begin without BASHPID returns 1 and the caller goes on" || fail "begin without BASHPID: '$out'"
+cases=$((cases + 1)); out="$(bash -c "
+  set -euo pipefail; source '$LIB'; unset BASHPID
+  ( rc=0; soleur_scratch_session_begin '$FAKE_TMP' || rc=\$?; echo \"SUB rc=\$rc\" )
+" 2>/dev/null)" || true
+[[ "$out" == "SUB rc=1" ]] \
+  && pass "begin without BASHPID in a subshell returns 1" || fail "begin without BASHPID in a subshell: '$out'"
+# old_bash <major> <minor> [setup]: status and stderr of begin in a copy of the lib that believes this version.
+old_bash() {
+  local _copy="$TESTROOT/scratch-root-$1-$2.sh" _in='_maj="${BASH_VERSINFO[0]}" _min="${BASH_VERSINFO[1]}"'
+  [[ "$(grep -cF "$_in" "$LIB")" == 1 ]] || { echo "version input not found exactly once"; return 0; }
+  OB_IN="$_in" OB_NEW="_maj=$1 _min=$2" python3 -c 'import os,sys; s=open(sys.argv[1]).read(); open(sys.argv[2],"w").write(s.replace(os.environ["OB_IN"], os.environ["OB_NEW"]))' "$LIB" "$_copy"
+  bash -c "set -euo pipefail; source '$_copy'; ${3:-:}; rc=0; soleur_scratch_session_begin '$FAKE_TMP' || rc=\$?; echo \"rc=\$rc\"; [[ -z \"\${SOLEUR_SCRATCH_SESSION_ROOT:-}\" ]] || rm -rf -- \"\$SOLEUR_SCRATCH_SESSION_ROOT\"" 2>&1 || true
+}
+cases=$((cases + 1)); out="$(old_bash 3 2 'unset BASHPID')"
+[[ "$out" == *"needs bash 4.2 or later"*"rc=1" && "$(wc -l <<<"$out" | tr -d ' ')" == 2 ]] \
+  && pass "begin on bash 3.2 returns 1 with one note about the version" || fail "begin on bash 3.2: '$out'"
+cases=$((cases + 1)); out="$(old_bash 4 1)"
+[[ "$out" == *"needs bash 4.2 or later"*"rc=1" ]] && pass "begin on bash 4.1 refuses" || fail "begin on bash 4.1: '$out'"
+cases=$((cases + 1)); out="$(old_bash 4 2)"
+[[ "$out" == "rc=0" ]] && pass "begin on bash 4.2 allocates" || fail "begin on bash 4.2: '$out'"
+
 # --- Arm 2: Reaper 3 — dead vs live, per base ---------------------------------------
 reset_fixtures
 DEAD=424242; LIVE=434343; mkdir -p "$FAKE_PROC/$LIVE"
@@ -693,8 +723,8 @@ cases=$((cases + 1)); [[ ! -s "$CUT_OFF" ]] \
   && pass "no sweep was cut off at its 60 s limit" || fail "sweeps cut off, called from: $(tr '\n' ';' < "$CUT_OFF")"
 
 # --- Conservation ----------------------------------------------------------------------
-MIN_ASSERTIONS_NODISK=62    # measured with SCRATCH_TEST_NO_DISK=1 (the unconditional assertions)
-MIN_ASSERTIONS_DISK=78        # measured with a disk-class base: the disk-class block adds the rest
+MIN_ASSERTIONS_NODISK=67    # measured with SCRATCH_TEST_NO_DISK=1 (the unconditional assertions)
+MIN_ASSERTIONS_DISK=83        # measured with a disk-class base: the disk-class block adds the rest
 MIN_ASSERTIONS="$MIN_ASSERTIONS_NODISK"; [[ -n "$DISK_BASE" ]] && MIN_ASSERTIONS="$MIN_ASSERTIONS_DISK"
 # anti-vacuity floor — a truncated run can't pass at 0/0; set to the FULL current count so a deleted
 # assertion is a failure, not slack.

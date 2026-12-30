@@ -166,6 +166,7 @@ direct|scripts/followthroughs/ac10-workspace-reconcile-sentry-4246.sh|/organizat
 direct|scripts/followthroughs/ac8-founder-ambiguous-soak-5673.sh|/organizations/${ORG}/events/?dataset=errors&query=${QUERY_ENC}&start=${START}&end=${END}&per_page=10&field=title&field=timestamp&field=level|1
 direct|scripts/followthroughs/accounted-beacon-live-6462.sh|/organizations/${ORG}/events/?dataset=errors&query=${enc}&start=${START}&end=${END}&per_page=100&field=title&field=timestamp|1
 builder|scripts/followthroughs/anthropic-admin-key-6297.sh|errors|
+direct|scripts/followthroughs/claude-5-6-watch-14844.sh|/organizations/jikigai-eu/events/?dataset=errors&query=${query_enc}&start=${START_ISO}&end=${END_ISO}&per_page=100&field=${tag}&field=timestamp&sort=-timestamp|1
 direct|scripts/followthroughs/cron-machinery-soak-9272.sh|/organizations/${ORG}/events/?dataset=errors&query=${QUERY_ENC}&statsPeriod=${WINDOW_DAYS}d&per_page=10&field=title&field=timestamp&sort=-timestamp|1
 direct|scripts/followthroughs/discord-blog-webhook-fallback.sh|/organizations/${ORG}/events/?dataset=errors&query=${QUERY_ENC}&statsPeriod=30d&per_page=10&field=title&field=timestamp&sort=-timestamp|1
 direct|scripts/followthroughs/egress-enforce-probe-11361.sh|/organizations/${SENTRY_ORG}/events/?dataset=errors&query=project%3A${SENTRY_PROJECT}%20stage%3Aegress_enforce_probe&statsPeriod=14d&per_page=50&field=timestamp&field=stage&field=host_name&sort=-timestamp|1
@@ -178,7 +179,7 @@ direct|scripts/followthroughs/zot-soak-6122.sh|/organizations/${ORG}/events/?dat
 spans|scripts/followthroughs/cwv-field-rum-9178.sh|/organizations/${ORG}/events/?dataset=spans&query=${QUERY_ENC}&start=${START}&end=${END}&per_page=100&field=transaction&field=timestamp&field=transaction.op&field=measurements.lcp&field=measurements.fcp&field=measurements.cls&field=measurements.inp&field=measurements.ttfb&field=release&field=user.email&field=user.ip&field=user.id&sort=-timestamp|1
 spans|scripts/followthroughs/dashboard-cold-tiers-8978.sh|/organizations/${ORG}/events/?dataset=spans&query=${QUERY_ENC}&statsPeriod=24h&per_page=10&field=transaction&field=timestamp&field=span.duration&sort=-timestamp|1
 control|scripts/followthroughs/dispatch-recovery-sweeper-11211.sh|/organizations/jikigai-eu/events/?query=feature%3Aspawn-agent|2
-control|tests/scripts/lib/bastion-host-replace-gate.sh|/organizations/jikigai-eu/events/?query=${enc}&statsPeriod=48h&dataset=errors&per_page=100&sort=-timestamp&field=timestamp&field=stage&field=host_name&field=host_id&field=detail|1
+control|tests/scripts/lib/bastion-host-replace-gate.sh|/organizations/jikigai-eu/events/?query=${enc}${2}&dataset=errors&per_page=100&sort=-timestamp&field=timestamp&field=stage&field=host_name&field=host_id&field=detail|1
 ROWS
 }
 
@@ -326,7 +327,7 @@ echo "== sentry organization events dataset pins =="
 manifest_rows > "$WORK/manifest.rows"
 eval_manifest "$WORK/manifest.rows"
 
-check_true "manifest contains exactly the 20 post-rebase census rows" test "$em_rows" -eq 20
+check_true "manifest contains exactly the 21 post-rebase census rows" test "$em_rows" -eq 21
 check_true "manifest subjects and affected-runner edges are in exact parity" parity_exact_files "$WORK/manifest.rows" "$REPO_ROOT/scripts/lib/test-affected-paths.sh"
 check_true "a scanner traceback or crash is never accepted as a mutation rejection" scanner_crash_is_not_a_rejection
 
@@ -3011,7 +3012,7 @@ check_true "an env-overridable regional constructor requires its assembled-URL p
 
 # FLOORS AND CONSERVATION (ADR-193): reported with printf + exit, never through the helpers they
 # back-stop. MIN_CASES is a literal; raise it in the SAME edit that adds a row.
-MIN_CASES=303
+MIN_CASES=304
 if (( cases < MIN_CASES )); then
   printf 'FATAL: only %d cases ran, floor is %d (a gutted manifest reports green)\n' "$cases" "$MIN_CASES" >&2
   exit 1

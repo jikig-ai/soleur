@@ -68,6 +68,7 @@ describe("selectChapter — KD-6 cross-document (forward-looking guards)", () =>
     // The question text names neither, so the router short-circuits
     // BEFORE paying a routing turn (`routingCostUsd: 0`).
     const result = await selectChapter({
+      labelAsData: false,
       question: "How does authentication work?",
       outline: sampleOutline,
       conversationCostState: { totalCostUsd: 0.05, perConvCap: 0.5 },
@@ -97,6 +98,7 @@ describe("selectChapter — KD-6 cross-document (forward-looking guards)", () =>
       fakeQuery({ text: "2", totalCostUsd: 0.001 }),
     );
     const result = await selectChapter({
+      labelAsData: false,
       question:
         "In Designing-Data-Intensive-Apps, how is architecture overview structured?",
       outline: sampleOutline,
@@ -116,6 +118,7 @@ describe("selectChapter — KD-6 cross-document (forward-looking guards)", () =>
       fakeQuery({ text: "1", totalCostUsd: 0.001 }),
     );
     const result = await selectChapter({
+      labelAsData: false,
       question: "What's in the introduction?",
       outline: sampleOutline,
       conversationCostState: { totalCostUsd: 0.05, perConvCap: 0.5 },
@@ -133,6 +136,7 @@ describe("selectChapter — KD-6 cross-document (forward-looking guards)", () =>
       fakeQuery({ text: "3", totalCostUsd: 0.001 }),
     );
     const result = await selectChapter({
+      labelAsData: false,
       question: "How is the database designed?",
       outline: sampleOutline,
       conversationCostState: { totalCostUsd: 0.05, perConvCap: 0.5 },

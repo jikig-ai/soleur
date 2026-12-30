@@ -193,7 +193,8 @@ export async function createVendApprovalRequestForDispatch(
         notify: out.notify,
         expiresAt: out.expiresAt,
         requestCount: out.requestCount,
-        afterUsedApproval: out.previousStatus === "consumed",
+        // `used_before` (mig 214) sees past a later card that expired or was denied; a database before 214 does not answer it.
+        afterUsedApproval: out.usedBefore ?? out.previousStatus === "consumed",
         status: out.approval.status,
       },
       canonicalAction: action,

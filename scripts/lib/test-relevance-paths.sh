@@ -245,11 +245,13 @@ LINT_ORPHAN_BATTERY_PATHS=(
   ".github/workflows/secret-scan.yml"
   ".github/workflows/shard-balance-watch.yml"
   ".github/workflows/shell-launch-smoke.yml"
+  ".github/workflows/stage0-cpx32-conformance.yml"
   ".github/workflows/validate-vector-config.yml"
   ".github/workflows/vendor-pin-verify.yml"
   ".github/workflows/wallclock-p90-watch.yml"
   ".github/workflows/web-host-escrow-diagnose.yml"
   ".github/workflows/web-platform-release.yml"
+  ".github/workflows/web1-luks-rehearsal.yml"
   ".github/workflows/workspaces-luks-cutover.yml"
   ".github/workflows/workspaces-luks-verify.yml"
   # --- end consumed-workflows enumeration ---

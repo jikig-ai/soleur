@@ -8,9 +8,13 @@
 // fail-closed forward errors (no CA, untrusted CA), and receiver admission
 // (peer allowlist, marker requirement, emit-to-shared-server transport).
 
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer as createHttpServer, type Server as HttpServer } from "node:http";
 import { createServer as createHttpsServer, request as httpsRequest } from "node:https";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { connect as tlsConnect } from "node:tls";
 import {
   brotliCompressSync,
@@ -1090,6 +1094,61 @@ describe("startInngestExecReceiver", () => {
       });
     } finally {
       await closeAll(keepAliveUpstream);
+    }
+  });
+
+  it("forwardStepCall fails closed on empty ca array before dialing and accepts 2-element readonly string[] multi-CA overlap (#13778)", async () => {
+    let serverHits = 0;
+    const upstream = createHttpsServer(
+      { key: tls.KEY, cert: tls.CERT, minVersion: "TLSv1.3" },
+      (_req, res) => {
+        serverHits += 1;
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end('{"multiCa":true}');
+      },
+    );
+    await new Promise<void>((r) => upstream.listen(0, "127.0.0.1", r));
+    const port = (upstream.address() as AddressInfo).port;
+    try {
+      // Non-vacuous empty-CA refusal against the live TLS server: must reject with the explicit
+      // no-PROXY_TLS_CERT error BEFORE opening any socket (zero hits on live upstream).
+      await expect(
+        forwardStepCall(
+          new Request("https://app.soleur.ai/api/inngest?fnId=empty-ca", { method: "POST", body: "{}" }),
+          { ca: [], target: `https://127.0.0.1:${port}/api/inngest` },
+        ),
+      ).rejects.toThrow(/no PROXY_TLS_CERT/);
+      expect(serverHits).toBe(0);
+
+      // Non-vacuous 2-element frozen readonly string[] overlap: unrelated distinct-CN cert in slot 0,
+      // live upstream cert in slot 1 (proves all elements are copied, not truncated to ca[0], and uses
+      // distinct Subject DN so OpenSSL X509_STORE resolves both self-signed certs).
+      const otherDir = mkdtempSync(join(tmpdir(), "relay-test-other-"));
+      try {
+        execFileSync(
+          "openssl",
+          [
+            "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
+            "-keyout", join(otherDir, "k.pem"), "-out", join(otherDir, "c.pem"), "-days", "1",
+            "-subj", "/CN=relay-test-other", "-addext", "basicConstraints=critical,CA:FALSE",
+            "-addext", "subjectAltName=IP:127.0.0.1",
+          ],
+          { stdio: "ignore" },
+        );
+        const unrelatedCert = readFileSync(join(otherDir, "c.pem"), "utf8");
+        const frozenCas: readonly string[] = Object.freeze([unrelatedCert, tls.CERT]);
+        const res = await forwardStepCall(
+          new Request("https://app.soleur.ai/api/inngest?fnId=multi-ca", { method: "POST", body: "{}" }),
+          { ca: frozenCas, target: `https://127.0.0.1:${port}/api/inngest` },
+        );
+        expect(res.status).toBe(200);
+        expect(await res.text()).toBe('{"multiCa":true}');
+        expect(serverHits).toBe(1);
+      } finally {
+        rmSync(otherDir, { recursive: true, force: true });
+      }
+    } finally {
+      await closeAll(upstream);
     }
   });
 });

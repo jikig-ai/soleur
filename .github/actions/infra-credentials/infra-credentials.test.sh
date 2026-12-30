@@ -2583,7 +2583,8 @@ PY
 p_s4() { # <shell-launch-smoke.yml> — PR-only, secretless, plant -> one fixture -> plain-bash control
   python3 -I - "$1" <<'PY'
 import glob, json, os, re, sys, yaml
-doc = yaml.safe_load(open(sys.argv[1]))
+_yload = lambda f: yaml.load(f, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
+doc = _yload(open(sys.argv[1]))
 bad = []
 # PyYAML reads the bare key `on` as boolean True.
 on = doc.get("on", doc.get(True))
@@ -2638,7 +2639,7 @@ labels = set()
 # copy under $WORK, where no workflow sits beside it and the label set would read empty (a vacuous red).
 for wf in sorted(glob.glob(os.path.join(os.environ["SMOKE_WF_DIR"], "*.yml")) + glob.glob(os.path.join(os.environ["SMOKE_WF_DIR"], "*.yaml"))):
     try:
-        wd = yaml.safe_load(open(wf)) or {}
+        wd = _yload(open(wf)) or {}
     except Exception:
         continue
     for _jn, j in (wd.get("jobs") or {}).items():
@@ -3513,7 +3514,7 @@ for j in (doc.get("jobs") or {}).values():
             body = st["run"]
 if body is None:
     print("EXTRACTION FOUND NO SITE B STEP", file=sys.stderr); sys.exit(3)
-for marker in ("PLAN_ACTIONS_CREDENTIAL", "TF_VAR_hcloud_token", "TF_VAR_doppler_token_tf", "pr_plan_hcloud_readonly_absent"):
+for marker in ("TF_VAR_github_plan_actions_credential", "TF_VAR_hcloud_token", "TF_VAR_doppler_token_tf", "pr_plan_hcloud_readonly_absent"):
     if marker not in body:
         print(f"SITE B EXTRACTION LOST A DEFINING CONSTRUCT: {marker!r}", file=sys.stderr); sys.exit(3)
 open(sys.argv[2], "w").write(body)
@@ -3546,7 +3547,7 @@ run_siteb() { # <ro> <rw> [script]
   SB_RC=0
   env -i PATH="$WORK/binb:$(dirname "$REAL_OPENSSL"):/usr/bin:/bin" HOME="$SB_DIR" \
     STUB_CALLS="$SB_DIR/calls" SB_RO="$1" SB_RW="$2" \
-    PLAN_ACTIONS_CREDENTIAL="gha-plan-credential-synth" DOPPLER_TOKEN="dp.st.SB-FIXTURE" \
+    DOPPLER_TOKEN="dp.st.SB-FIXTURE" \
     DOPPLER_PROJECT=soleur DOPPLER_CONFIG=prd_terraform GITHUB_ENV="$SB_DIR/github_env" \
     bash --noprofile --norc -eo pipefail "$script" > "$SB_DIR/stdout" 2> "$SB_DIR/stderr" || SB_RC=$?
 }

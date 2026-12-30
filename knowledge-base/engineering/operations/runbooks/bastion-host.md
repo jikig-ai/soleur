@@ -9,7 +9,7 @@ ADR-327 addenda of 2026-11-18, 2026-11-28, 2026-11-29 and 2026-11-30; this page 
 - **Resource list:** `tests/scripts/lib/bastion-resources.txt`. The job `-target`s exactly this list, and the birth gate admits nothing else.
 - **Cost:** EUR 9.99 per month (cpx12 plus its primary IPv4). The owner chose cpx12 on 2026-12-02 when cx23 sold out in every EU location (#13113); it was EUR 5.99 on cx23. The cpx12 price applies from D3, the replace that creates it.
 - **State:** born 2026-11-28 (run 46196464336, verdict=ready). Never dispatch a second birth while it exists. If a plan wants to create it again, stop and take it to the owner ("Per-merge `host_creates` HALT" below). The one exception is the replace route's recovery arm, after a replace whose destroy landed ("Recovering a failed replace" below).
-- **Roles:** the second tunnel connector since 2026-12-17 (server `181384015`; "The tunnel connector" below), the jump login log, the kernel marker and the heartbeat (each live from its own ADR-327 Status or armed date). It is the jump holder: J-d (#14397) returned `local.jump_holder` in `tunnel.tf` to `bastion` after the J-c standby drain #14272 (way back: "Returning the jump to web-1" below). sshd listens on tcp/22 for the `soleur-jump` account only ("sshd" below). Egress is DNS to the Hetzner resolvers, DHCP requests for `systemd-network`, NTP for `systemd-timesync`, the metadata endpoint for root, tcp/443 to the apt mirrors and Sentry ingest for root and `_apt`, tcp/443 to `uptime.betterstack.com` for root only, and, on a host born from the #13157 template, tcp/443 to the bastion's Logs ingest host for root only (an optional row: a bad lookup of it empties that set and skips the kernel marker; "Kernel marker" below). The baseline drops everything else except `soleur-jump`'s tcp/22 to the jump set ("sshd" below) and the connector egress ("The tunnel connector" below); the allowed Better Stack addresses are shared edges (ADR-327 addendum 2026-11-29), so this is not an exfiltration boundary. Every template's sshd refuses root login and every forwarding but TCP. Whether its heartbeat (#13113) pages is live state ("Heartbeat" below).
+- **Roles:** the second tunnel connector since 2026-12-17 (first on server `181384015`; the last replace was on 2026-12-26, so take the current id from the Hetzner read or a refused rehearsal, never from this page; "The tunnel connector" below), the jump login log, the kernel marker and the heartbeat (each live from its own ADR-327 Status or armed date). It is not the jump holder: the standby drain #14398 (2026-12-26) set `local.jump_holder` in `tunnel.tf` back to `web-1`; read that line before you rely on this one ("Returning the jump to web-1" below). sshd listens on tcp/22 for the `soleur-jump` account only ("sshd" below). Egress is DNS to the Hetzner resolvers, DHCP requests for `systemd-network`, NTP for `systemd-timesync`, the metadata endpoint for root, tcp/443 to the apt mirrors and Sentry ingest for root and `_apt`, tcp/443 to `uptime.betterstack.com` for root only, and, on a host born from the #13157 template, tcp/443 to the bastion's Logs ingest host for root only (an optional row: a bad lookup of it empties that set and skips the kernel marker; "Kernel marker" below). The baseline drops everything else except `soleur-jump`'s tcp/22 to the jump set ("sshd" below) and the connector egress ("The tunnel connector" below); the allowed Better Stack addresses are shared edges (ADR-327 addendum 2026-11-29), so this is not an exfiltration boundary. Every template's sshd refuses root login and every forwarding but TCP. Whether its heartbeat (#13113) pages is live state ("Heartbeat" below).
 
 ## Birth
 
@@ -55,7 +55,7 @@ On a birth that created no server, boot-verify's recovery line re-dispatches the
 
 The exit from a powered-off bastion is the replace route. Read the trail first. If the stage points at `bastion-cloud-init.yml`, the template fix ships in a PR before the replace. Boot-verify's own recovery line prints the exact `bastion-host-replace` dispatch with the server's id.
 
-If boot-verify could not power the server off (its `::error::` line says so) — **unless the verdict is `refused_connector_guard`** (in which case leave `soleur-bastion` running so `deploy.`, `ssh.` and `registry.` stay online, restore `web-2`'s connector first per "The replace guard (F8)" below, and only then replace; #13915) — the agent powers it off through the Hetzner API, using the same lookup by name and the same `poweroff` action as `scripts/lib/bastion-boot-verify.sh`. If no token is reachable, the owner uses the console. Either way, record it on the `action-required` issue this run filed (match the run URL: every such issue has the same title). If a search by the run URL finds none (a run cancelled before the filing files none), file one with the run URL and label `action-required`. Close it when handled.
+If boot-verify could not power the server off (its `::error::` line says so) — **unless the verdict is `refused_connector_guard`** (in which case leave `soleur-bastion` running so `deploy.`, `ssh.` and `registry.` stay online, restore `web-2`'s connector first per "The replace guard (F8)" below, and only then replace; #13915) — the connector guard may not have judged the server, so do not power it off at once. First identify this run's server: the `soleur-bastion` whose id is not in the pre-apply set. That set is in the run's log: `pre-apply soleur-bastion ids: <ids>` in a birth (step "Record the pre-apply soleur-bastion ids"), `(pre-apply ids: <ids>)` in a replace (the TOCTOU re-pin step). Then confirm that `web-2`'s connector is live ("Powering the bastion off to pass the guard" below). When the line says that the guard did not refuse the server in this run, only that second check and the server's status are left to read, because the guard's reading is only as fresh as the run. Only then the agent, on the owner's typed go, powers that server off through the Hetzner API, using the same lookup by name and the same `poweroff` action as `scripts/lib/bastion-boot-verify.sh`. If no token is reachable, the owner uses the console. If either check fails, leave the server running and restore a second connector first. In every case, record it on the `action-required` issue this run filed (match the run URL: every such issue has the same title). If a search by the run URL finds none (a run cancelled before the filing files none), file one with the run URL and label `action-required`. Close it when handled.
 
 **DNS.** The baseline output chain admits DNS only to the Hetzner resolvers (185.12.64.1 and 185.12.64.2). If the host is handed other resolvers, the egress script's lookups fail and the boot dies at stage `egress_load`. The error trap flushes the ruleset before it reports, so `fresh_boot_not_ready_egress_load` reaches Sentry carrying the failing reason line as its `detail` tag (the `[bastion-egress] FAIL:` line or a line containing nft's `: Error:`, or `why=no_reason_line nft=<Result> egress=<Result> st=<status> last=<line>` when there is none, with `unread` for a read that timed out), and boot-verify powers the host off. A lookup that answers with a private or link-local address fails the same way. The fix is a `bastion-cloud-init.yml` edit, then the replace.
 
@@ -92,7 +92,8 @@ The replace destroys `soleur-bastion` and creates it again from the same templat
    - The tie is checked against the commit the run was dispatched at. A merge to `main` AFTER the dispatch does not stop the run, however long it waits for its approval: approve promptly, or cancel and rehearse again.
    - The TOCTOU step re-reads the API and the bastion firewall just before the apply. If the server's id, name, role label, status or private network changed since the plan, or the firewall's live `applied_to` holds a label selector or a server other than the pin, it aborts and nothing is applied.
    - The heartbeat monitor stays armed through the replace (D1 of #13157). If the new host is not beating about 9 minutes (60 s period + 480 s grace) after the destroy, the owner gets one email; it resolves itself once the beats resume. The replace of 2026-12-04 (run 47296484060) took 3 minutes from the apply's start to READY. Say so in the go request for this step.
-   - A green run means the gated plan applied and the new server reported `fresh_boot_ready` after the run's anchor. The summary prints the new server id, the host key fingerprint and the private IP.
+   - A green run means the gated plan applied, the new server reported `fresh_boot_ready` after the run's anchor and, with two or more committed connector holders, its tunnel connector was proven (#12868). The summary prints the new server id, the host key fingerprint, the private IP and the connector line.
+   - A red run that says `host READY and running, connector not proven` replaced the host: only the connector is open. Nothing was powered off and no issue was filed. Leave the bastion running; do not replace it again before the cause is known. The step's line names what it read: `failed` is a warning stage, an origin in `missing=`, or an event or id that did not come (its stages and `why=` values are in "The tunnel connector" below); `unread` is a read that failed, so read the census and the bastion's boot trail again. The connector is settled when this server's sent id is live in the census and its probe event says `missing=none`. After an `_install`, `_probe` or `_degraded` warning this server cannot reach that, because the probe runs once per server: fix the cause, and the next replace settles it. The latest id one server sent in the last 72 h, read-only: `doppler run --no-fallback --only-secrets SENTRY_ISSUE_RO_TOKEN -p soleur -c prd_terraform -- bash -c 'SENTRY_ACTIONS_RO_TOKEN=$SENTRY_ISSUE_RO_TOKEN bash tests/scripts/lib/bastion-host-replace-gate.sh sent-id <server id>'` prints `<connector id> <epoch>` (`-` when the time did not read), `none` (none in 72 h, not "never") or `unread`. A result of `none` in the summary's connector line means that the step ended without a verdict (its 5 minutes ran out, or it was cancelled): read the same two sources.
 4. **Delivery read (kernel marker).** About 5 minutes after the run reported READY, run the host-state read of "Kernel marker" below. Done is a `bastion` row reading `fresh` with `kernel_state=observed`, `age_hours=0`, and an `uptime_s` no larger than the seconds since the replace run's `createdAt` (read time minus `createdAt`), with the read taken within 24 hours of the run. Anchor to `createdAt`, not READY: the new host boots before READY, so a READY anchor false-negatives an early read on the correct host. The destroyed host's rows carry an uptime from its own earlier boot, so they still fail inside that window. Anything else: read the `kernel_marker_first_post` stage of this boot (read 3 of "Triage of a page") and the row's meaning in "Kernel marker".
 5. **Delivery read (sshd), on a replace that puts the #12867 PR B template live.** The trail first: read 3 of "Triage of a page" with `--stage ssh_hostkey`, then `--stage ssh_listen`, then `--stage fresh_boot_ready`, each over the run's window. Done is one event each, in that order, after the run's anchor; `fresh_boot_ready`'s `detail` is `ssh_at_first_bootcmd=socket=<a>/<e> service=<a>/<e>` (its meaning: "sshd" below). Then the monitor, twice: `apps/web-platform/infra/arm-heartbeats.sh --status` at READY + 480 s or later and again 60 s or more after that. Done is `paused=false status=up` both times. The status form prints no server id: the reading is the new host's because the old host's last beat was before the destroy, and 480 s + its 60 s period puts any surviving `up` past the grace. Last, record whether Better Stack kept a `/fail` body: if an incident with a `response_content` exists from this replace (an expected missed-beat page has none), note `body retained: yes`; otherwise `body retained: unmeasured` on #12867. That answer is what read 1 below rests on.
 
@@ -129,7 +130,7 @@ After a failure, the run summary prints a `next dispatch` line. After a passed `
 - **The gate aborts with `LIVE BINDING`.** The bastion firewall is bound to a server other than the pin, to a second server, or by a label selector (on the recovery arm, to anything at all). Applying would strip the deny-all firewall from whatever it binds. Nothing is applied. Stop and take it to the owner.
 - **State holds the server but the API shows none.** The summary says `none applies` and prints no command. Stop and take it to the owner.
 - **Two or more `soleur-bastion` servers exist.** Every route refuses to guess. Stop and inspect the Hetzner project with the owner.
-- **Cancelled mid-run.** If the apply was reached and verify did not pass, the cancel step powers off the replacement (never a pre-apply server), except when the F8 connector guard refuses (`refused_connector_guard`, #13915) — in which case the host is left running and an `action-required` issue is filed; restore `web-2`'s connector before replacing. Read the summary's power-off line before any re-dispatch.
+- **Cancelled mid-run.** If the apply was reached and verify did not pass, the cancel step powers off the replacement (never a pre-apply server), except when the F8 connector guard refuses (`refused_connector_guard`, #13915) — in which case the host is left running and an `action-required` issue is filed. Its connector may be the sole live one, or the census, an identity or a file the guard needs did not read: the guard's line says which. Fix the read, or restore `web-2`'s connector, before replacing. The guard's reads can outlast the 5 minutes GitHub gives a cancelled run: then the server is still running and the summary has no power-off result and no issue was filed. Treat it as not powered off. Read the summary's power-off line before any re-dispatch.
 - **The API shows a server but state holds none.** The summary prints no command, and every pin is refused. Stop and take it to the owner (#13117). If the host key and the firewall are still in state, the key is not lost: this is an apply cut off before its state write, not the "Lost state" section above. Boot-verify reads no state, so a replace command in the run log's recovery line does not apply here.
 - **Lost state with a live server, or a key rotation.** Both are refused: #13117 and #13116 (see the sections above).
 - **The rehearsal stays red and no server is live.** There is no bypass. Any fault that names an apt stage, a pull or a setup step (`FIXTURE_APT_CAUSE`, `BRH_SKIP_CEILING`, `BRH_SKIP_ON_GATE_EVENT`, `BRH_APT_MIRROR_INCONSISTENT`, `BRH_BOOT_CAP` with a `stage=apt_*`, `fixture image build`, checkout, setup-terraform) is most likely the archive, Docker Hub or the runner: wait, then dispatch a new `plan_only` run. Three exceptions the archive cannot cause, all harness or template faults: a red row `M2` (it dies with tcp/80 closed, without the archive); `fixture image build` with rc 94 (the https check refused the build's apt config); and `fixture image build` with rc 100 whose tail says `Certificate verification failed`. Open a PR for the harness or the template only if it repeats or names something else. A merge changes the commit, so rehearse again and copy the new `@<sha>`. Never dispatch the birth route.
@@ -226,7 +227,7 @@ Three read-only reads. Run them in a clean shell. Each runs with only its read-o
    '
    ```
 
-3. **The boot trail.** `doppler run --no-fallback --only-secrets SENTRY_ISSUE_RO_TOKEN -p soleur -c prd -- scripts/sentry-issue.sh --host-events soleur-bastion --stage <stage> --start <start> --end <end>` (UTC, `YYYY-MM-DDTHH:MM:SS`, no `Z`). Stages: `runcmd_start`, `kernel_reboot`, `egress_load`, `heartbeat_first_beat`, `cloud_init_complete`, `fresh_boot_ready`, `fresh_boot_not_ready_<stage>`, on a host born from the #13157 template `kernel_marker_timer` (fatal) and `kernel_marker_first_post` (a warning, so read it by name), and on a host born from the #12867 PR B template `ssh_hostkey` and `ssh_listen` (info, so read them by name). Without `--stage` the reader returns fatal events only. The stages run on cloud-init's first boot, so a later reboot leaves no event: no new row is not evidence that the host did not reboot (the actions and metrics above are).
+3. **The boot trail.** `doppler run --no-fallback --only-secrets SENTRY_ISSUE_RO_TOKEN -p soleur -c prd -- scripts/sentry-issue.sh --host-events soleur-bastion --stage <stage> --start <start> --end <end>` (UTC, `YYYY-MM-DDTHH:MM:SS`, no `Z`). Stages: `runcmd_start`, `kernel_reboot`, `egress_load`, `heartbeat_first_beat`, `cloud_init_complete`, `fresh_boot_ready`, `fresh_boot_not_ready_<stage>`, on a host born from the #13157 template `kernel_marker_timer` (fatal) and `kernel_marker_first_post` (a warning, so read it by name), and on a host born from the #12867 PR B template `ssh_hostkey` and `ssh_listen` (info, so read them by name), and the `tunnel_*` stages of "The tunnel connector" (read them by name too). The reader filters by host name, not by server: set `--start` to the current server's `created` (read 2) to leave out its predecessor's events. Without `--stage` the reader returns fatal events only. The stages run on cloud-init's first boot, so a later reboot leaves no event: no new row is not evidence that the host did not reboot (the actions and metrics above are).
 
 **No server, or two.** None: a replace whose destroy landed, or a removed server; go to "Recovering a failed replace". Two: stop and take it to the owner.
 
@@ -408,7 +409,8 @@ Design and rulings: the ADR-327 addendum of 2026-12-07 (J-a). This section holds
 below comes from a run's log or summary, a gate run from a session that can read `prd_terraform`, or the Cloudflare API.
 
 **What it is.** `local.jump_holder` in `apps/web-platform/infra/tunnel.tf` names the host that CI's `ssh.` ingress
-lands on: a `var.web_hosts` key or `bastion`. It is `bastion` since J-d (#14397). It is a local, not a variable, so only a merged
+lands on: a `var.web_hosts` key or `bastion`. It is `web-1` since #14398 (2026-12-26); read the line in `tunnel.tf` before you
+rely on this. It is a local, not a variable, so only a merged
 edit of that line moves it; there is no `TF_VAR_` override (CTO ruling 2026-12-08, D2). A value that is not a role-map
 key fails every plan at `local.jump_role_private_ips[local.jump_holder]`. Each merge that changes it needs the owner's
 typed go.
@@ -429,7 +431,7 @@ typed go.
   `prd_terraform` and the tunnel ids from `terraform output` of an initialised `apps/web-platform/infra`. A failed read
   is `live-unreadable`, never `clear`.
 - In a run: every bridge caller logs `jump_up attempt=<n> reason=<ok|hostkey_mismatch|kex_closed|unreachable> holder=<h> kex=<alg|unknown>`.
-  Done is `reason=ok` with `holder=` the committed holder (`bastion` since J-d). `jump_hostkey_mismatch` means `ssh.`
+  Done is `reason=ok` with `holder=` the committed holder (the `jump_holder` line in `tunnel.tf`). `jump_hostkey_mismatch` means `ssh.`
   lands on a host other than the holder: stop, do not re-dispatch, and treat it as a possible breach (ADR-237,
   [breach-access-log-investigation.md](breach-access-log-investigation.md)) until a cause below is confirmed.
   - The bridge reads the holder from its own checkout, so a run (or a re-run) of a commit from before the last holder
@@ -649,6 +651,11 @@ by "Returning the jump to web-1" below.
 
 ### Returning the jump to web-1 (the standby drain)
 
+**State since 2026-12-26: this return is done.** #14398 is merged and the holder is `web-1`. The next flip to the bastion needs a
+new standby PR first; its number then replaces #14398 in the text and commands below. Keep a branch name that
+`DRAIN_BRANCH_RE` in `scripts/jump-drain-keeper.sh` matches, or change that line in the same PR: the keeper reports any other name
+as a missing standby.
+
 While the holder is the bastion, one open, non-draft PR stands ready to set `local.jump_holder` back to `web-1`: J-e,
 #14398, branch `feat-12867-jump-e-drain`. `jump-drain-keeper.yml` finds it by that branch name. A red keeper means the
 standby needs repair; it is not a reason to merge it.
@@ -800,29 +807,78 @@ bastion. C-b sets `["web-2", "bastion"]`; the bastion starts its connector only 
 
 **Boot stages when the bastion is a holder.** `cloudflared_install` (before the egress filter loads: pinned `.deb`,
 sha256 check), `tunnel_origin_probe` (each origin dialled as the `cloudflared` user) and `tunnel_connector` (the unit
-`soleur-cloudflared.service` started). These are shell stage names: a pass sends no event. A failure sends one warning,
-`tunnel_connector_install`, `tunnel_connector_probe` or `tunnel_connector_start`, leaves the unit stopped and disabled,
-and does not make the boot not-ready. The bastion then runs no connector and the census reads `under_expected`.
+`soleur-cloudflared.service` started, reaching `api.cftunnel.com:443` via the conditional `@soleur_egress_cf_bootstrap`
+set refreshed by `bastion-egress.sh` before opening port `7844`, #14823). These are shell stage names: only the probe's pass sends an event (the start rule below). A failure sends one warning,
+`tunnel_connector_install`, `tunnel_connector_probe` or `tunnel_connector_start` (whose detail carries `soleur-cloudflared.service` status plus `skip_cf=` from `bastion-egress.service`/`bastion-egress-refresh.service` if `api.cftunnel.com` resolution was skipped), and does not make the boot not-ready. After
+an install or a probe warning the unit is stopped and disabled. After a start warning it is enabled and may still come up:
+systemd retries it. While it is down the census reads `under_expected`.
+
+**The start rule (#12868).** The connector starts only when the origin behind `deploy.` (`DEPLOY_ORIGIN` in
+`/etc/soleur/bastion-connector.env`, web-1's `:9443` today) answers and its TLS handshake verifies. Every other origin on that
+host's address (web-1's `:22`, for `ssh.`) must answer too. An origin on another address may be down: a web host that is being
+replaced, or the registry, must not keep the bastion's connector off. Every reachable `:9443` must verify; a `:22` or `:5000`
+origin is only dialled over TCP. A passing probe sends one event before the unit starts, with the detail `verified=<a,b> reachable=<a,b> missing=<a,b|none>`:
+
+- info, stage `tunnel_origin_probe`: every origin answered (`missing=none`).
+- warning, stage `tunnel_connector_degraded`: the connector starts, but the origins after `missing=` were down.
+  - First read whether the origin itself is up, from its own signal: for `10.0.1.30:5000` the heartbeats
+    `soleur-registry-prd` (the registry reading itself) and `soleur-web-zot-consumer-web-2` (web-2 reading it over the private
+    network), each read with the `--status` command under "Heartbeat" and its name. Both up: the registry is up. One up and one down:
+    "A zot heartbeat paged" in `betterstack-log-query.md`.
+    For a web host's `:9443`: that host's `SOLEUR_WEBHOOK_TLS_HEALTH` rows. A green `registry-zot-inventory.yml`
+    run also proves the registry is up. A red one proves nothing: it dials through the same tunnel and can land on the bastion.
+  - The origin itself was down: bring that host back. No bastion replace is needed for traffic, because cloudflared dials an
+    origin at each request.
+  - The origin is healthy and only the bastion cannot reach it: do not replace web-2, because that leaves only the connector
+    that cannot reach it. Merge nothing but the fix, and know that a fix under `apps/web-platform/` starts a release itself.
+    Then replace the bastion if its rendered config was the cause, and re-run a blocked release with `gh run rerun <run id> --failed`.
+  - The bastion does not probe again until its next replace: the probe runs once per server, and a reboot starts the unit
+    without it. #12868 PR 2 needs a boot whose record says `missing=none`, so a degraded replace has to be repeated before it.
+
+The Sentry rule "bastion tunnel connector: start warning" emails on the five warning stages (`tunnel_connector_install`,
+`_probe`, `_start`, `_id` and `_degraded`). Its mail opens the one issue that all boot stages share: resolve that issue, never
+archive it, because an archived issue mails nobody. Read the event itself with read 3 of "Triage of a page" and
+`--stage <stage>`. A boot sends its event once and it can be lost (`_id` repeats at every start and daily): with no event for
+a boot, the replace run's connector line and the census decide.
+
+- `tunnel_connector_install`: `why=fetch` (the GitHub release did not download), `why=sha256` (the file is not the pinned one:
+  compare the version and hash with the release) or `why=dpkg`. After `fetch` or `dpkg` a new replace tries again.
+- `tunnel_connector_start`: the unit did not start at the first try. Read the census: a connector that came up later is there.
+  If the census does not list it after 10 minutes, take the event's detail to the owner; the web host's connector serves alone.
+- `tunnel_connector_id`: the id did not reach us; the connector may well be live, and the census decides that. `why=no_id`: the
+  local port gave no readable id. `why=id_send_failed`: the id was read and its send was not confirmed. The next start or daily
+  send tries again. A replace run that saw this warning after the id ends not proven. If it repeats daily, act by its cause:
+  - `why=no_id`: the identity DSN is not involved. Read the census, then take the event to the owner.
+  - `why=id_send_failed`: no HTTP 200 came back, so the id may or may not be stored (the `sent-id` command under "Replacing the
+    bastion" reads it). The likely causes of a daily repeat are a revoked key or a rate limit of the `bastion-identity` project;
+    no reader in this repository shows either, so take it to the owner. Replace the bastion only if the DSN baked into it
+    (`bastion_identity_dsn` in `bastion.tf`) must change.
 
 The `tunnel_connector_probe` warning's `detail` tag carries the probe's `why=` (`bastion-connector.sh probe`, #13782 D4):
 
+- `why=not_installed`: no `cloudflared` binary; the `tunnel_connector_install` event of the same boot says why.
+- `why=no_origins`: the nft file has no connector origin row. Check `bastion_connector_origins` in `bastion.tf`, then replace
+  the bastion.
 - `why=no_ca`: `/etc/soleur/webhook-tls-ca.pem` is missing or unreadable, so the render did not write the `deploy.`
   trust anchor (`bastion_webhook_tls_ca_b64` in `bastion.tf`). Check that `bastion` is in `var.tunnel_connector_holders`,
   then replace the bastion. The file is written only at boot.
 - `why=bad_ca`: the anchor is not exactly one certificate, does not parse, is a CA certificate, or expires within a
   day. It comes from `tls_self_signed_cert.webhook_tls` (`webhook-tls.tf`). Fix that certificate, then replace the bastion.
 - `why=tls_unverified <ip>:9443`: a TLS 1.3 handshake to that origin, run as the `cloudflared` user and verified against
-  the anchor, failed after TCP connected. web-1's `:9443` terminator is down, refuses TLS 1.3, or serves another certificate. Read web-1's health rows
-  first (`betterstack-log-query.md`, "Querying `SOLEUR_WEBHOOK_TLS_HEALTH`"). If web-1 is healthy, the bastion's anchor
-  is stale: replace the bastion to render the current one.
-- `why=no_tls_origin`: the probe found bastion origins, but none on `:9443`. It ran no TLS handshake, so it refuses to
-  start the connector. Check that the nft origin set (`bastion_connector_origins` in `bastion.tf`) and
+  the anchor, failed after TCP connected. That web host's `:9443` terminator refuses TLS 1.3 or serves another certificate. Read that host's health rows
+  first (`betterstack-log-query.md`, "Querying `SOLEUR_WEBHOOK_TLS_HEALTH`", with that host's `host_name`). If it is not healthy, repair
+  it first by that runbook, which decides by `fetch_rc` ("When `fetch_rc` is 93 or 94", else "No-SSH reinstall") and forbids a
+  reinstall in some cases. A bastion replace before that fails on the same origin. If it is healthy, the bastion's anchor is stale: replace the bastion to render the current one.
+- `why=no_deploy_origin`: `DEPLOY_ORIGIN` is empty, is not a `:9443` address, or is not in the nft origin set. Nothing was
+  dialled. Check that `bastion_deploy_origin` and `bastion_connector_origins` in `bastion.tf` and
   `bastion-connector-origins.lock` match the deploy origin in `tunnel.tf` (`web-1:9443`), then replace the bastion.
+- `why=unreachable <origins>`: an origin on the address of `deploy.`'s host (web-1's `:9443` or `:22`) did not accept TCP. The list names every origin that was down, so
+  the others in it did not stop the connector on their own. Bring web-1 back, then replace the bastion.
 
 **Which connector is the bastion's.** The bastion sends its connector id (event stage `tunnel_connector`, detail
 `connector_id=<id>`) on every cloudflared start and once a day, to the infra-only Sentry identity project whose DSN no
-client bundle carries (anyone holding the public web-platform DSN could forge an event there). A failed id read sends
-the warning `tunnel_connector_id`. The id changes on every start, so always read the latest one. A live connector whose
+client bundle carries (anyone holding the public web-platform DSN could forge an event there). A failed id read or
+send sends the warning `tunnel_connector_id`. The id changes on every start, so always read the latest one. A live connector whose
 `conns[].client_id` equals it is the bastion's; the other live one is the web host's.
 
 **Reading the census.** The `connector_census` job of `scheduled-inngest-health.yml` (every 15 minutes) logs
@@ -855,6 +911,9 @@ activation replace, and the census keeps one issue open until then. At any other
 bastion's latest sent id to see which holder's connector is missing. Do not rotate the tunnel token as a first step.
 
 **The drain.** There is no watchdog. To take the bastion out of the connector set, revert C-b and run a bastion replace.
+Just before that replace the census must list two distinct live ids, one of them the bastion's latest sent id. Otherwise stop
+and restore web-2's connector: with the lock at 1 a lone bastion connector reads as `ok`, so nothing pages and the guard
+passes a bastion replace that has no sent id.
 Before that replace, wait for in-flight deploy dispatches and `cf-tunnel-registry-bridge` callers to end
 (`gh run list --status in_progress` for `iron-proxy-image-mirror.yml`, `infra-validation.yml`, `reusable-release.yml`,
 `registry-zot-inventory.yml`, `build-inngest-config-bundle.yml`, `build-inngest-bootstrap-image.yml` and
@@ -867,16 +926,123 @@ naming the verdict. Rehearse with `plan_only=true` (the guard runs in the plan s
 
 | Verdict | Meaning | Remedy |
 |---|---|---|
-| `CENSUS UNREADABLE` | The tunnel's connections did not read (the cause line names CF token, tunnel ids or HTTP) | Fix that read, re-dispatch |
+| `CENSUS UNREADABLE` | The tunnel's connections did not read (the cause line names CF token, tunnel ids or HTTP) | A cause that the line says curl retries: wait, re-dispatch. HTTP 401 or 403: the Cloudflare token is wrong or lacks scope, fix it. Otherwise fix that read, re-dispatch |
+| `CENSUS UNREADABLE: a listed entry has no conns array` | Fewer than two other connectors are live, and whether that entry is live is unknown | Re-dispatch. If it repeats, bring a second connector live, or, for a bastion replace only and only when every live entry shows a full `client_id`, "Powering the bastion off to pass the guard" below, with its check run for each of those ids. Otherwise take it to the owner |
+| `CENSUS UNREADABLE: two or more live entries but fewer than two readable client_ids` | They may be one connector listed twice | Re-dispatch. If it repeats, take it to the owner: the power-off's check needs the full id of every live entry |
+| `CENSUS UNREADABLE: every listed connector is disconnected` | Cloudflare still lists connectors that were cut (`is_pending_reconnect`). That is not zero connectors | Wait 10 minutes, re-dispatch. If it repeats, take it to the owner |
 | `HOLDERS LOCK UNREADABLE` | `tunnel-connector-holders.lock` has no single count line | Fix the lock on `main` |
-| `BASTION ID UNREAD` | One live connector, and the Hetzner server read or the identity-project read failed (the cause line names which; `servers_2` means two `soleur-bastion` servers: "Lost state" above, take it to the owner) | Fix that read, re-dispatch |
+| `BASTION ID UNREAD` | One live connector, and the Hetzner server read or the identity-project read failed (the cause line names which; `servers_2` means two `soleur-bastion` servers: "Lost state" above, take it to the owner) | `sent_after_census`: nothing to fix, re-dispatch. `columns_missing`: re-dispatch, and if it repeats take it to the owner. `page_full`: 100 or more ids in 72 h, so the bastion's connector is most likely restarting in a loop; "Powering the bastion off to pass the guard" below. Any other cause: fix that read, re-dispatch |
 | `IDENTITY UNREADABLE` | One live connector without one readable `client_id` | Re-dispatch once the census lists it |
-| `IDENTITY UNKNOWN` | Two or more committed holders, one live connector, no bastion id in 48 h: the live one is the target's | Bring the bastion's connector up (a bastion replace, `plan_only` first) |
-| `IDENTITY STALE` | The bastion's last sent id is not live, and the live connector started after that send | Wait for the bastion's daily send, or for the census to show a second connector |
+| `IDENTITY UNKNOWN`, bastion replace | Two or more committed holders, one live connector, no bastion id in 72 h, and the connector did not provably start before this server was created (the line prints `created` and `run_at`): it may be the bastion's own, with its sends lost | With `created unread`, first re-dispatch: `cause=hetzner_read` is a failed Hetzner read, fix it; `cause=server_unreadable` is an answer without that server, its status or its creation time, and if it repeats take it to the owner. Then bring a second connector live, or wait for the bastion's daily send; else "Powering the bastion off to pass the guard" below |
+| `IDENTITY UNKNOWN`, web host replace | Two or more committed holders, one live connector, no bastion id in 72 h, and the current bastion server did not send the live id in 90 days: the live one is the web host's by elimination | First read why no id came: the current bastion server's `tunnel_connector_install`, `_probe`, `_start` and `_id` warnings, and fix the cause they name ("The tunnel connector" above has the remedy for each; no warning proves nothing). Otherwise wait for the bastion's next daily send, then re-dispatch: it names the bastion's connector. If none comes, rehearse a bastion replace (`plan_only=true`): the guard passes it when the bastion is off or was created after the live connector started. Then the real replace; each dispatch needs the owner's typed go. Re-dispatch the web host once the census shows two connectors. If it refuses too, "When every route refuses" below |
+| `IDENTITY UNKNOWN ... no soleur-bastion server exists` | A web host replace with two or more committed holders and one live connector, which is taken to be the web host's | Rehearse a bastion replace with `expected_bastion_server_id=none` and `plan_only=true` ("Replacing the bastion" above), then the real replace; each dispatch needs the owner's typed go. Re-dispatch the web host once the census shows two connectors |
+| `IDENTITY STALE` | The bastion's last sent id is not live, and the live connector did not start more than 120 s before that send (or a start time did not read) | Wait for the bastion's daily send, or for the census to show a second connector. No send within 25 h: the bastion or its sends are down, and waiting longer does not help: "Powering the bastion off to pass the guard" below, with its proofs. Once its last id is 72 h old the verdict becomes `IDENTITY UNKNOWN`; follow that row |
 | `SOLE LIVE CONNECTOR` | The target's connector is the only live one | Bring the other holder's connector up first (the refusal names the dispatch) |
 
+The guard's `target=... live=...` line: `live` counts distinct connectors (`unknown`: the ABORT line says why). `serving` and
+`pending` count listed entries, live and cut; an entry without conns is in neither. `unmarked` counts the conns that carry no
+`is_pending_reconnect` mark: above 0, Cloudflare may no longer send the mark, and a cut connector would then read as live.
+
+The guard's `run_at` line gives each listed entry as `<first 8 characters of the id>=<start>`. A `?` in the place of the id is
+an entry without one readable `client_id`. It may be the live connector listed a second time, with a later start, so the guard
+does not trust the start it did read: the refusal then prints `run_at unread`. Re-dispatch once the census shows an id for it.
+
 After any of these refusals the run summary's "next dispatch" line repeats the refused replace: do not copy it until
-the remedy holds. Design: the ADR-327 addendum and `tests/scripts/lib/bastion-host-replace-gate.sh`'s F8 header.
+the remedy holds.
+
+**Restoring web-2's connector.** There is no route that restarts it: a new web-2 brings a new connector. This destroys an app
+host, so follow `web-host-replace.md`, not this paragraph alone. If web-2 serves, drain it first: otherwise every live agent
+session on it stops and uncommitted work on it is lost. The drain (`cf-lb-a-record-gaplessness-verify.md` has its details):
+
+```bash
+gh workflow run cf-lb-overlay.yml --ref main -f arm=ga-pool-update -f mode=drain -f confirm=UPDATE-GA-LB-POOL -f reason='<why>'
+```
+
+After the replace, do its "After replacing web-2" section in the same session, also at weight 0: the old address can go to
+another Hetzner customer. Each dispatch needs the owner's typed go. The rehearsal:
+
+```bash
+gh workflow run apply-web-platform-infra.yml -f apply_target=web-host-replace -f web_host_key=web-2 \
+  -f confirm=REPLACE-web-2 -f image_tag=<vX.Y.Z> -f reason='<why>' -f plan_only=true
+```
+
+The real run is the same command with `-f plan_only=false`; with `true` it changes nothing. The same guard judges it: it passes
+when no connector is live, or when the bastion's is proven to be the one that is. The proof is the bastion's latest sent id,
+or, with no id in 72 h, that the current bastion server sent exactly the live id within 90 days. It is itself refused at
+`IDENTITY UNKNOWN`, `IDENTITY UNREADABLE`, `BASTION ID UNREAD`, `HOLDERS LOCK UNREADABLE`, `SOLE LIVE CONNECTOR` for web-2 and
+every `CENSUS UNREADABLE`; there, clear that verdict's cause first.
+
+**When every route refuses.** The bastion is on, its id sends fail, the live id was never sent or was last sent more than 90
+days ago, the bastion replace rehearsal refused too, and neither proof of the power-off below holds. The same goes for a web
+host replace whose `BASTION ID UNREAD` (`page_full`) or `IDENTITY UNREADABLE` does not clear while neither proof holds. The
+connector keeps serving: replace nothing, and power nothing off without the owner's go. The owner may accept the trial under
+"When neither proof can hold" below, but not on `IDENTITY UNREADABLE`: the trial's check needs the live connector's full
+`client_id`, so power nothing off until the census lists it.
+Take it to the owner, with the reason the id sends fail (the `bastion_no_identity_72h` row below).
+
+Design: the ADR-327 addendum and `tests/scripts/lib/bastion-host-replace-gate.sh`'s F8 header.
+
+**Powering the bastion off to pass the guard.** A bastion replace passes when Hetzner reports the pinned server `off`,
+whatever the ids say, because an off server runs no connector. The power-off is a production act: it needs the owner's typed
+go on the exact command. If the bastion's connector is the only live one, it takes `deploy.`, `ssh.` and `registry.` down.
+So the live connector must be shown to be web-2's first. One of these two proofs must hold:
+
+1. It started before the bastion server existed: its `run_at` or `opened_at` is earlier than the server's Hetzner `created`.
+   The refused run's log prints `run_at` and `created` as epoch seconds (`date -ud @<n>` converts them). `opened_at` is
+   RFC 3339, from `doppler run -p soleur -c prd_terraform -- plugins/soleur/scripts/cloudflare-readonly.sh tunnel-connections`.
+   If the log says `created unread`, read 2 of "Triage of a page" prints it.
+2. Its full `client_id` is in the logs of two `connector_census` runs at least 24 h apart ("Reading the census" above), and
+   in both the bastion's latest sent id (the check below lists them with their times) was a different id that was also live. The runs are 15 minutes apart, so list enough
+   of them: `gh run list -w scheduled-inngest-health.yml --limit 150 --json databaseId,createdAt`.
+
+And all of these must hold:
+
+- No `soleur-bastion` sent the live id in 90 days. This read-only check must print `SHOWN`; any other output is not an answer. It
+  first lists the newest 100 sent ids (time, server id, connector id) for proof 2. Its second argument is the live connector's
+  start in epoch seconds (the refused run's `run_at`, or `date -ud <opened_at> +%s`), or the word `proof1` when proof 1 above
+  holds. The control is the OLDEST sent id the 90 days still hold: with no send from before the live connector started, "never
+  sent" would only mean that the record begins too late. `scripts/sentry-issue.sh` cannot read these events: it is pinned to
+  the web-platform project.
+
+  ```bash
+  doppler run --no-fallback --only-secrets SENTRY_ISSUE_RO_TOKEN -p soleur -c prd_terraform -- bash -c '
+    set -o pipefail
+    source scripts/lib/bearer-curl.sh
+    ev() { bc_curl bastion-sent-ids "Authorization:Bearer :SENTRY_ISSUE_RO_TOKEN" -- -sS --fail-with-body --max-time 20 \
+      "https://de.sentry.io/api/0/organizations/jikigai-eu/events/?query=project%3Abastion-identity%20stage%3Atunnel_connector%20host_name%3Asoleur-bastion$1&statsPeriod=90d&dataset=errors&per_page=$2&sort=$3&field=timestamp&field=stage&field=host_name&field=host_id&field=detail"; }
+    live=$1; [[ "$live" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]] || { echo "not a full id"; exit 1; }
+    start=$2; [[ "$start" =~ ^([1-9][0-9]{9}|proof1)$ ]] || { echo "the second argument is the start in epoch seconds, or proof1"; exit 1; }
+    ev "" 100 -timestamp | jq -er ".data | arrays | .[] | [.timestamp, .host_id, .detail] | @tsv" || { echo "no sent id read: NOT SHOWN"; exit 1; }
+    old=$(ev "" 1 timestamp | jq -er ".data[0] | [.timestamp, (.detail | capture(\"connector_id=(?<i>[0-9a-f-]{36})\").i)] | @tsv") && t=$(date -ud "${old%%$(printf "\t")*}" +%s) || { echo "no oldest sent id: NOT SHOWN"; exit 1; }
+    known=${old##*$(printf "\t")}
+    c=$(ev "%20detail%3A%22*$known*%22" 100 -timestamp | jq -er ".data | arrays | length") && n=$(ev "%20detail%3A%22*$live*%22" 100 -timestamp | jq -er ".data | arrays | length") || { echo "a read failed: NOT SHOWN"; exit 1; }
+    echo "control rows=$c live rows=$n oldest send=$t live start=$start"
+    [[ "$start" == proof1 ]] || ((t < start)) || { echo "the record begins after the live connector started: NOT SHOWN"; exit 1; }
+    if ((c > 0 && n == 0)); then echo SHOWN; else echo "NOT SHOWN"; exit 1; fi' _ <live client_id> <its start in epoch seconds | proof1>
+  ```
+
+- Just before the power-off, `doppler run -p soleur -c prd_terraform -- plugins/soleur/scripts/cloudflare-readonly.sh tunnel-connections` still lists that id, and a `canary-status.yml` run on `main` concludes `success` with a line beginning `sandbox_canary={`.
+- The jump is on web-1 ("The jump holder" above), and no deploy or registry run is in flight ("The drain" above).
+
+**One go, before anything is sent.** The owner's typed go names the power-off, the power-on (repeated until it prints `success`) and the `canary-status.yml` dispatches before the power-off, after it and after a power-on. The power-on then waits for nobody. The command, with `poweroff` or `poweron` and the server id:
+
+```bash
+doppler run --no-fallback --only-secrets HCLOUD_TOKEN -p soleur -c prd_terraform -- bash -c '
+  source scripts/lib/bastion-boot-verify.sh || exit 1
+  api() { _bbv_call "$1" "https://api.hetzner.cloud/v1/$2" | head -n -1; }
+  [[ "$(api GET "servers/$2" | jq -r .server.name)" == soleur-bastion ]] || { echo "not soleur-bastion, or unread: nothing sent"; exit 1; }
+  a=$(api POST "servers/$2/actions/$1" | jq -er .action.id) || { echo "$1: no action id, state unknown"; exit 1; }
+  for _ in {1..20}; do s=$(api GET "actions/$a" | jq -r .action.status); [[ "$s" == success || "$s" == error ]] && break; sleep 3; done
+  echo "$1 $2: $s"; [[ "$s" == success ]]' _ poweroff <server id>
+```
+
+**After it.** When it prints `success`, dispatch `canary-status.yml` at once. A `success` run with the `sandbox_canary={` line proves that another connector serves: go on to the replace. A listed id proves nothing, because Cloudflare lists a cut connector for several minutes. Power on at once if the power-off was sent but did not print `success`, if the id is gone from `tunnel-connections`, if that run ends any other way, or if there is no success 5 minutes after the power-off was sent.
+
+**After a power-on.** Its `success` means that Hetzner started the server, not that the tunnel is back. If it prints anything else, send it again; after three tries the owner powers the server on in the Hetzner console. Then dispatch `canary-status.yml` until one run is a `success` with the `sandbox_canary={` line: until then `deploy.`, `ssh.` and `registry.` may be dark. How long the boot takes is not measured. No such run 10 minutes after the power-on: take it to the owner at once.
+
+**When neither proof can hold** (web-2's connector restarted after the bastion died): the owner may accept a trial. Every condition in the list above still holds, and the live id is not the bastion's latest sent id. The go request says: "If this connector is the bastion's, `deploy.`, `ssh.` and `registry.` stop for about 5 minutes plus the bastion's boot." The steps are the same. If the trial ends in a power-on, do not repeat it: take it to the owner.
+
+If any condition is missing, do not power the bastion off. Never restart it to get the evidence. Take the check's output to the owner, with the reason its id sends fail (the `bastion_no_identity_72h` row below). `live rows` above 0 means that a bastion sent the live id: the live connector is then the bastion's, and web-2's is the one to restore. `no sent id read`, `no oldest sent id`, `the record begins after` or `control rows=0` proves nothing either way.
 
 **The preflight census (`jump-flip-preflight.sh`, two holders).** With committed holders {bastion, web-2}, the
 `connector_census` item of `--act jb2-merge` attributes both live connectors: the bastion's by its latest identity event
@@ -894,11 +1060,11 @@ line below makes the verdict `STOP`. Run the preflight again after the remedy; n
 | `SENTRY_ISSUE_RO_TOKEN not in the environment` | unverified | The identity read has no credential | Run under the header's `doppler run --only-secrets` line, which names it; if it is set there, Doppler `prd_terraform` lacks it: hold for the owner |
 | `identity reader refused` | unverified | xtrace or allexport was on after the guard lib loaded | Run without `-x`; if it repeats, the guard lib turned on allexport: take it to the owner |
 | `identity reader unavailable` | unverified | `tests/scripts/lib/bastion-host-replace-gate.sh` or its `_bhrg_cg_sent_id` is missing in the checkout | Update the checkout to `main` |
-| `bastion identity read failed cause=<word>` | unverified | The Sentry read failed | `http_000`: no egress to Sentry; on a host that needs a proxy, run from a host with direct egress (the reader strips proxy settings). `http_401` / `http_403`: the token is invalid or lacks scope: hold for the owner. `page_full`: 100 or more identity events in 48 h, so the bastion's connector is restarting repeatedly: read the two `--stage` rows below, then take it to the owner. `SENTRY_ACTIONS_RO_TOKEN_unbound`, `bearer_curl_unloaded`, `mktemp_failed`, `server_id_malformed`, `event_projection_failed`, another `http_<code>` or `unknown`: run again; if it repeats, hold for the owner |
+| `bastion identity read failed cause=<word>` | unverified | The Sentry read failed | `http_000`: no egress to Sentry; on a host that needs a proxy, run from a host with direct egress (the reader strips proxy settings). `http_401` / `http_403`: the token is invalid or lacks scope: hold for the owner. `page_full`: 100 or more identity events in 72 h, so the bastion's connector is restarting repeatedly: read the four stages of the `bastion_no_identity_72h` row, then take it to the owner. `columns_missing`: a returned event lacks a column: run again; if it repeats, hold for the owner. `SENTRY_ACTIONS_RO_TOKEN_unbound`, `bearer_curl_unloaded`, `mktemp_failed`, `server_id_malformed`, `event_projection_failed`, another `http_<code>` or `unknown`: run again; if it repeats, hold for the owner |
 | `identity reader output malformed` / `bastion identity event time unreadable` | unverified | The reader's answer did not parse | Run again; if it repeats, the guard lib changed: take it to the owner |
-| `bastion_no_identity_48h` | bad | The bastion sent no connector id in 48 h | `scripts/sentry-issue.sh --host-events soleur-bastion --stage tunnel_connector_start` and `--stage tunnel_connector_id`; a warning row names the failure; no row: take it to the owner |
-| `bastion_identity_stale` | bad | A live connector started after the bastion's last send | The later connector may be the web host's after a restart, with the bastion's connector down: first read the two `--stage` rows below (a warning row: take it to the owner). No warning row: wait for the bastion's daily send (up to 25 h), then run again |
-| `bastion_sent_id_not_live` | bad | The bastion's latest id is not live, and no live connector started after it | The bastion's connector is down: read the same two `--stage` rows, then take it to the owner |
+| `bastion_no_identity_72h` | bad | The bastion sent no connector id in 72 h | `scripts/sentry-issue.sh --host-events soleur-bastion --stage <stage>` for `tunnel_connector_install`, `_probe`, `_start` and `_id`; a warning row names the failure; no row: take it to the owner |
+| `bastion_identity_stale` | bad | A live connector started after the bastion's last send | The later connector may be the web host's after a restart, with the bastion's connector down: first read the four stages of the `bastion_no_identity_72h` row (a warning row: take it to the owner). No warning row: wait for the bastion's daily send (up to 25 h), then run again |
+| `bastion_sent_id_not_live` | bad | The bastion's latest id is not live, and no live connector started after it | The bastion's connector is down: read the same four stages, then take it to the owner |
 
 An `ok` line prints `bastion=<id8>` and `web2_by_elimination=<id8>` with both `opened_at` times. The second id is
 assumed, not proven: a foreign connector holding the tunnel token, or a second bastion connector, would read the same

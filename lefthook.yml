@@ -81,6 +81,9 @@ pre-commit:
       priority: 4
       glob:
         - "apps/web-platform/test/fixtures/**"
+        # Dual-glob for the same reason as the next pair.
+        - "apps/web-platform/test/credential-broker/fixtures/**"
+        - "apps/web-platform/test/credential-broker/fixtures/*"
         # tests/scripts/fixtures/** was covered by NEITHER this glob nor the CI
         # selector until 2026-08-27. The nine supabase-logs fixtures added there model
         # a PRODUCTION log endpoint on a project under an active GDPR determination, in

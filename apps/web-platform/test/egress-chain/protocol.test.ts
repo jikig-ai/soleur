@@ -37,7 +37,7 @@ const VERIFIER = "a".repeat(64);
 const HANDSHAKE = {
   v,
   type: "handshake",
-  session: { binding: { sessionId: U(1), workspaceId: U(2), conversationId: U(3), requesterUserId: U(4) }, repositories: ["acme/widgets"], repositoryIds: [4242], credentialStandIn: "soleur-broker-placeholder" },
+  session: { binding: { sessionId: U(1), workspaceId: U(2), conversationId: U(3), requesterUserId: U(4) }, repositories: ["acme/widgets"], repositoryIds: [4242], defaultBranch: "trunk", credentialStandIn: "soleur-broker-placeholder" },
   subkey: SUBKEY,
   routerVerifier: VERIFIER,
 } as const;
@@ -162,6 +162,23 @@ describe("the handshake session's stand-in and repository ids", () => {
     ["a string", ["7"]],
   ])("repositoryIds %s -> refused", (_n, repositoryIds) => {
     expect(refuses({ repositoryIds })).toBe(true);
+  });
+
+  // #14893: null is "unknown" and crosses as such; a missing one is a schema miss, never read as unknown or as `main`.
+  it.each([["trunk"], ["release/2026.1"], ["feature+x"], ["b".repeat(255)], [null]])("defaultBranch %j -> accepted, and unchanged", (defaultBranch) => {
+    expect(accepts({ defaultBranch })).toBe(true);
+    expect(ChannelSessionSchema.parse(withSession({ defaultBranch })).defaultBranch).toBe(defaultBranch);
+  });
+  it.each([
+    ["missing", undefined],
+    ["empty", ""],
+    ["with a space", "a b"],
+    ["a trailing newline", "trunk\n"],
+    ["with a NUL", "a\u0000"],
+    ["over 255 characters", "b".repeat(256)],
+    ["a number", 7],
+  ])("defaultBranch %s -> refused", (_n, defaultBranch) => {
+    expect(refuses({ defaultBranch })).toBe(true);
   });
 
   it.each([

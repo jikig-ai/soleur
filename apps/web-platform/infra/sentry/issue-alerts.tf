@@ -1,10 +1,10 @@
 # Sentry alerting for the web-platform project.
 #
 # THE COUNT, read from this file and never restated from memory (#11637 PR-3d1):
-# 74 `sentry_alert` resources here and 0 `sentry_issue_alert`
-#   grep -cE '^resource +"sentry_alert"' issue-alerts.tf        -> 74
+# 75 `sentry_alert` resources here and 0 `sentry_issue_alert`
+#   grep -cE '^resource +"sentry_alert"' issue-alerts.tf        -> 75
 #   grep -cE '^resource +"sentry_issue_alert"' issue-alerts.tf  -> 0
-# The root holds 75 (cron-monitor-alerts.tf has one more); README.md's opening
+# The root holds 76 (cron-monitor-alerts.tf has one more); README.md's opening
 # rule-count sentence states the root count and test/sentry-git-data-pin-fault-alert-op-contract.test.ts
 # pins it. The rest of this header is the history of the "28 + 2" count it
 # used to state, kept as a dated record and superseded by the two greps above.
@@ -703,7 +703,8 @@ resource "sentry_alert" "art17_erasure_incomplete" {
 # erasure. `deleteWorkspace` reaps WORKSPACES_ROOT/<id> and WORKTREE_ROOT/<id>; a root it cannot
 # remove (or a tree only MOVED ASIDE to `<id>.orphaned-<ts>`) is mirrored as op=workspace-tree-
 # erasure by account-delete (feature=account-delete) AND repo/disconnect (feature=repo-disconnect)
-# while the caller still succeeds, so the filter is the OP ALONE. Triggers/actions copy the rule
+# while the caller still succeeds, and by a session start that could not delete a leftover copy
+# (feature=stale-copy-after-disconnect, #14806; that session can be refused), so the filter is the OP ALONE. Triggers/actions copy the rule
 # above (re-pages per event). Distinct `frequency_minutes = 38` avoids Sentry POST-time
 # exact-duplicate dedup (taken: 5,10-37,60-63,120,240,1440-1442; keyed on action shape +
 # frequency, NOT conditions). Contract: test/sentry-git-data-pin-fault-alert-op-contract.test.ts.
@@ -3757,13 +3758,15 @@ resource "sentry_alert" "beta_apply_failure" {
 # credential-vend-refused: `reportVendRefusal` (server/credential-broker/vend-audit.ts), the warning event
 # "credential-vend refused". By CLO B-4 it carries exactly two tags, `reason` and `subreason`, and no feature/op, so
 # the groups filter on those two alone (the op-contract test censuses the server tree for another emitter tagging an
-# alerted reason literal). Fingerprint ["credential-vend-refused", reason, subreason or "none"]. Four disjoint groups:
+# alerted reason literal). Fingerprint ["credential-vend-refused", reason, subreason or "none"]. Five disjoint groups:
 #   (a)  reason in approval-unavailable,internal
 #   (b1) consume-failed with subreason in the `rpc_error` list GENERATED from VEND_RPC_CODES (bare `rpc_error` plus
 #        `rpc_error:<code>` per code; the op-contract test derives it from the code and fails on any difference)
 #   (b2) consume-failed with subreason unknown
 #   (c)  flag-off with subreason read-failed (the flag read failed and was treated as off)
-# Every other refusal (no-approval, pending, cap, denied-recently, a consume rejection such as expired) is the system
+#   (d)  invalid-action with subreason default-branch-unknown (#14893: every push of that session is refused)
+# Every other refusal (no-approval, pending, cap, denied-recently, a consume rejection such as expired, a push to a ref the
+# broker never writes) is the system
 # working and pages nobody (AC-A28). The emitter also debounces one event per (reason, subreason) per 10 minutes per
 # process, under this rule's 52-minute per-issue throttle. Contract: test/sentry-credential-vend-refused-alert-op-contract.test.ts.
 resource "sentry_alert" "credential_vend_refused" {
@@ -3810,6 +3813,16 @@ resource "sentry_alert" "credential_vend_refused" {
       conditions = [
         { tagged_event = { key = "reason", match = "eq", value = "flag-off" } },
         { tagged_event = { key = "subreason", match = "eq", value = "read-failed" } },
+      ]
+      actions = [
+        { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
+      ]
+    },
+    {
+      logic_type = "all"
+      conditions = [
+        { tagged_event = { key = "reason", match = "eq", value = "invalid-action" } },
+        { tagged_event = { key = "subreason", match = "eq", value = "default-branch-unknown" } },
       ]
       actions = [
         { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
@@ -4114,3 +4127,35 @@ resource "sentry_alert" "repo_binding_recheck" {
   }
 }
 
+# bastion_tunnel_connector_warning (#12868 PR 1): the bastion's cloudflared connector did not start, started without a
+# web host it should reach, or has no connector id. The boot goes on, so the host reads READY and nothing else reports it.
+# These five stages are failure-only, so every matching event may page (an empty trigger; Sentry refuses
+# event_frequency_count there, README "Trigger conditions Sentry accepts"). NEVER list `tunnel_connector` or
+# `tunnel_origin_probe`: both are info events of a healthy boot. It pages (ActiveMembers) because deploys and SSH use this
+# tunnel (CTO ruling 2026-12-29). frequency_minutes 65 is used by no other rule
+# (sentry-bastion-tunnel-connector-alert-op-contract.test.ts checks it).
+resource "sentry_alert" "bastion_tunnel_connector_warning" {
+  organization      = var.sentry_org
+  name              = "bastion tunnel connector: start warning"
+  enabled           = true
+  frequency_minutes = 65
+  monitor_ids       = [data.sentry_project_issue_stream_monitor.web_platform.id]
+
+  trigger_conditions = []
+
+  action_filters = [
+    {
+      logic_type = "any-short"
+      conditions = [
+        { tagged_event = { key = "stage", match = "in", value = "tunnel_connector_install,tunnel_connector_probe,tunnel_connector_start,tunnel_connector_id,tunnel_connector_degraded" } },
+      ]
+      actions = [
+        { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
+      ]
+    },
+  ]
+
+  lifecycle {
+    ignore_changes = [environment]
+  }
+}

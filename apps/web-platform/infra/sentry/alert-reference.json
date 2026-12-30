@@ -726,6 +726,39 @@
     ],
     "triggerLogicType": "single"
   },
+  "bastion tunnel connector: start warning": {
+    "actionFilters": [
+      {
+        "actions": [
+          {
+            "fallthroughType": "ActiveMembers",
+            "targetIdentifier": null,
+            "targetType": "issue_owners",
+            "type": "email"
+          }
+        ],
+        "conditions": [
+          {
+            "comparison": {
+              "key": "stage",
+              "match": "in",
+              "value": "tunnel_connector_install,tunnel_connector_probe,tunnel_connector_start,tunnel_connector_id,tunnel_connector_degraded"
+            },
+            "type": "tagged_event"
+          }
+        ],
+        "logicType": "any-short"
+      }
+    ],
+    "detectorIds": [
+      "1213799"
+    ],
+    "enabled": true,
+    "frequency": 65,
+    "name": "bastion tunnel connector: start warning",
+    "triggerConditions": [],
+    "triggerLogicType": "single"
+  },
   "beta-apply-failure": {
     "actionFilters": [
       {
@@ -1120,6 +1153,35 @@
               "key": "subreason",
               "match": "eq",
               "value": "read-failed"
+            },
+            "type": "tagged_event"
+          }
+        ],
+        "logicType": "all"
+      },
+      {
+        "actions": [
+          {
+            "fallthroughType": "ActiveMembers",
+            "targetIdentifier": null,
+            "targetType": "issue_owners",
+            "type": "email"
+          }
+        ],
+        "conditions": [
+          {
+            "comparison": {
+              "key": "reason",
+              "match": "eq",
+              "value": "invalid-action"
+            },
+            "type": "tagged_event"
+          },
+          {
+            "comparison": {
+              "key": "subreason",
+              "match": "eq",
+              "value": "default-branch-unknown"
             },
             "type": "tagged_event"
           }

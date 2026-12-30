@@ -1040,7 +1040,7 @@ fi
 # slices back through adjacent assignments only, so an `if` rebinding it would leave it unbound.
 EXPECTED_OK=$(( ${GUARD3_ONLY:-0} == 1 ? 86 : 88 ))
 if [[ "$pass" -lt "$EXPECTED_OK" ]]; then
-  printf 'anti-vacuity: %s assertions passed, expected %s\n' "$pass" "$EXPECTED_OK"
+  printf 'anti-vacuity: %s assertions passed, expected %s\n' "$pass" "$EXPECTED_OK" >&2
   exit 1
 fi
 printf '%s passed, 0 failed\n' "$pass"

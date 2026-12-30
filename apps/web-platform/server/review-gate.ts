@@ -14,6 +14,13 @@ export interface AgentSession {
   abort: AbortController;
   reviewGateResolvers: Map<string, ReviewGateEntry>;
   sessionId: string | null;
+  /** #14551: the place of its founder's message among all of them. A session that aborts this one takes it over. */
+  turnOrder?: number;
+  /**
+   * #14806: its working copy is being deleted, so its finished work is neither pushed nor saved to the store. Set by its
+   * registered stop, and not read from the abort's reason: a controller keeps its first one, and this can come second.
+   */
+  copyIsGoing?: boolean;
 }
 
 export const REVIEW_GATE_TIMEOUT_MS = 5 * 60 * 1_000; // 5 minutes

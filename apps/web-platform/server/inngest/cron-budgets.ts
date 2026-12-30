@@ -8,7 +8,7 @@
 //
 // Rule: cap = ceil(max(3 × median single-session cost, 1.25 × largest observed, $2)), from the
 // SOLEUR_CLAUDE_COST markers' own `cost_usd` over 2026-08-24..09-23, one session per run, with
-// Opus 5 sessions re-priced to Opus 5.5 (AUDIT_MODEL). A single sample is not data (it is often a
+// Opus 5 sessions re-priced to Opus 5.5 (AUDIT_MODEL then; Opus 5.6 costs the same per token). A single sample is not data (it is often a
 // run cut short by credit exhaustion), so n=1 sites and sites with no funded run take a tier
 // default: $15 audit tier (the ledger records ~$3–12 per ux-audit run and growth-audit's own data
 // gives $16), $5 execution tier. The per-site table and the worst-case-day arithmetic live in

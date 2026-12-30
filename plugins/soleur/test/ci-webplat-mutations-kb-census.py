@@ -521,6 +521,13 @@ def adjudicated_host_escape_literal(path: Path, line: str) -> bool:
         return True
     if rel.endswith("test/cc-dispatcher-real-factory.test.ts") and 'denyReadExtra: ["/app/shared/knowledge-base"]' in line:
         return True
+    # Request targets on github.com, handed to the pure classifier (#14893). None is opened as a file.
+    if rel.endswith("test/credential-broker/classify.test.ts") and line.strip() in {
+        '["an own page", GITHUB_HOST, "/acme/widgets/blob/main/README.md", "unclassified", undefined],',
+        '"/o/r/blob/main/docs/info/refs%20old.md",',
+        '"/acme/widgets/blob/main/info/refs%20notes.md",',
+    }:
+        return True
     return False
 
 
@@ -591,6 +598,9 @@ def scan_closure(files: set[Path]) -> list[str]:
                     or "process.env.GIT_DIR = saved" in line
                     or "\"/other/.git\"" in line
                     or line.strip().startswith("test(\"hardened: server GIT_DIR")
+                    # buildSnapshotGitEnv (#12870): a scratch git directory the server creates and that may not overlap the work
+                    # tree. No battery calls it; it is in the import closure only because it sits next to the hardened push env.
+                    or (str(rel).endswith("server/git-hardened-env.ts") and stripped == "env.GIT_DIR = gitDir;")
                 )
                 if not fixture_git_dir:
                     findings.append(f"{rel}:{index + 1}: repository escape construct requires adjudication: {stripped[:160]}")

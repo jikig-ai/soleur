@@ -250,7 +250,7 @@ export async function withDeadline<T>(fn: () => Promise<T>, ms: number, what: st
  * captures a passed Error first and Sentry then drops the tagged second capture (#8629), and a GitHub API error's message embeds
  * `/repos/<owner>/<repo>`.
  */
-function failureExtra(err: unknown): { errName?: string; status?: number } {
+export function failureExtra(err: unknown): { errName?: string; status?: number } {
   const status = (err as { statusCode?: unknown; status?: unknown } | null)?.statusCode ?? (err as { status?: unknown } | null)?.status;
   return {
     errName: err instanceof Error ? err.name : undefined,

@@ -72,6 +72,7 @@ Canonical Soleur prose names Claude Code tools. Every tool referenced across Sol
 
 ## Local Installation & Verification
 
-- **Without `pnpm` (`--patch`, recommended for local checkouts):** `dsh --profile web --patch <repo>/plugins/soleur/dsh/cordis.patch.yml` (or `--profile headless`).
-- **Local workspace bundle (`packages/dsh-plugin/`):** `dsh --profile web --patch <repo>/packages/dsh-plugin/cordis.patch.yml` (npm publication is deferred to `#14822`).
-- **Offline check:** `bun plugins/soleur/scripts/dsh-check.ts` (prints `dsh-adapter: ok` on exit 0; zero outbound network calls).
+- **Without `pnpm` (`--patch`, active today for local checkouts):** `dsh --profile web --patch <repo>/plugins/soleur/dsh/cordis.patch.yml` (or `--profile headless`).
+- **Local workspace bundle (`packages/dsh-plugin/`):** `dsh --profile web --patch <repo>/packages/dsh-plugin/cordis.patch.yml`.
+- **npm & DSH plugin-market install (gated on `@deepseek-ai/dsh >= 1.0.0`):** Once upstream `@deepseek-ai/dsh` reaches stable `>= 1.0.0` and `@soleur/dsh` is published via OIDC (`ADR-357`, `ADR-310`), install via `dsh plugin --profile web add @soleur/dsh` (requires `pnpm` on `PATH`) or subscribe to the zero-redirect Format 1 market index at `https://soleur.ai/dsh/index.json`.
+- **Offline verification & local tarball staging:** `bun plugins/soleur/scripts/dsh-check.ts` (prints `dsh-adapter: ok` on exit 0; zero outbound network calls), `node plugins/soleur/scripts/dsh-release-gate.ts --check-version 0.4.0-rc.1`, and `node plugins/soleur/scripts/sync-dsh-package.ts --clean` to clean locally staged `packages/dsh-plugin/dist/`.

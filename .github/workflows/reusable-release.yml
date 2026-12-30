@@ -665,8 +665,8 @@ jobs:
       # `SOLEUR_IRON_PROXY_FETCH_FAILED stage=<stage>` and writing `fetch_failed_stage`, which the failure email and
       # the Slack BLOCKED message name (a `verify` failure is labelled a possible tamper). crane is installed here,
       # pinned and sha256-checked, into this step's own PATH (the zot mirror step installs its own later).
-      # The script's test mode (Docker Hub) belongs to egress-chain-measure.yml only; iron-proxy-image-pin.test.ts
-      # reds if this workflow selects it or names Docker Hub.
+      # The script's test mode (a rebuild from the recipe) belongs to egress-chain-measure.yml only;
+      # iron-proxy-image-pin.test.ts reds if this workflow selects it or names Docker Hub.
       - name: Fetch and verify the egress injector binary
         id: iron_proxy_fetch
         if: steps.version.outputs.next != '' && inputs.docker_image != ''
@@ -1029,8 +1029,8 @@ jobs:
           # prd-scoped token the verify-doppler-secrets required check already uses (doppler run
           # -c prd). Available here via the caller's `secrets: inherit`.
           doppler-token: ${{ secrets.DOPPLER_TOKEN_PRD }}
-          cloudflared-version: "2026.12.0"
-          cloudflared-sha256: "55a73f40dfac9bee4a3bde83d8e8ff9364ba35816c4921adca949dc4fb9ba3ef"
+          cloudflared-version: "2026.12.2"
+          cloudflared-sha256: "758796d8fdea3c095a6899865e50a7a80b99d12d63a6e0e881ac14dcb1da51c2"
           # The `|| 'unmeasured'` is LOAD-BEARING and is not made redundant by the
           # composite's own `default:`. A composite input default applies when the input is
           # OMITTED, not when it is passed as an explicitly-empty string — and

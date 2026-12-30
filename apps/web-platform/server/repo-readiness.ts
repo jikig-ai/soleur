@@ -25,7 +25,7 @@ import { parseErrorPayload, sanitizeGitStderr } from "@/server/git-auth";
 /** Exact copy shown while the repo is cloning. Imported by both the gate and
  *  its test so the string never drifts. */
 export const REPO_CLONING_MSG =
-  "Your repository is still being set up — it'll be ready in a moment.";
+  "Your repository is still being set up — it'll be ready in a moment. Send your message again then.";
 
 /** Build the error-state message. Reason is already sanitized at rest; this
  *  only frames it with the reconnect CTA. */

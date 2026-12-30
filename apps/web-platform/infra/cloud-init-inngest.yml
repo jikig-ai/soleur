@@ -425,15 +425,17 @@ write_files:
       syslog = no
       setuid = stunnel4
       setgid = stunnel4
-      sslVersionMin = TLSv1.2
-      ciphers = ECDHE+AESGCM:ECDHE+CHACHA20
-      options = NO_TICKET
-      renegotiation = no
       [inngest]
       accept = ${inngest_private_ip}:8443
       connect = 127.0.0.1:8288
       cert = /run/soleur-inngest-tls/cert.pem
       key = /run/soleur-inngest-tls/key.pem
+      sslVersionMin = TLSv1.3
+      curves = X25519MLKEM768:X25519:prime256v1
+      ciphersuites = TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256
+      options = NO_TICKET
+      options = CIPHER_SERVER_PREFERENCE
+      renegotiation = no
     permissions: '0644'
 
   - path: /usr/local/bin/soleur-inngest-tls
@@ -467,10 +469,12 @@ write_files:
       b=$(ss -ltnH 'sport = :8443' | awk '{print $4}')
       l=0; [ "$b" ] && l=1
       cs=$(fp 2>/dev/null < $d/cert.pem)
-      sv=$(echo | timeout 8 openssl s_client -connect ${inngest_private_ip}:8443 2>/dev/null | fp)
+      sc=$(echo | timeout 8 openssl s_client -connect ${inngest_private_ip}:8443 2>/dev/null)
+      sv=; [ "$sc" ] && sv=$(printf '%s\n' "$sc" | fp 2>/dev/null)
+      read -r tp tk < <(printf '%s\n' "$sc" | LC_ALL=C awk '/^-----END CERTIFICATE-----$/{p=1;next}/Verify return code:/{exit}!p{next}!a&&/^ *Protocol *:/{sub(/.*: */,"");sub(/ .*/,"");a=$0}!a&&/^New, TLSv1\.[23],/{a=$2;sub(/,$/,"",a)}!g&&/^ *Negotiated TLS1\.3 group:/{sub(/.*: */,"");g=$0}!k&&/^ *(Peer|Server) Temp Key:/{sub(/.*: */,"");k=$0}END{k=g?g:k;sub(/^ECDH, */,"",k);sub(/, *[0-9]+ *bits.*/,"",k);gsub(/[^A-Za-z0-9._-]/,"",a);gsub(/[^A-Za-z0-9._-]/,"",k);print(a?substr(a,1,32):"unknown"),(k?substr(k,1,32):"unknown")}')
       nd=$(( ($(date -d "$(openssl x509 -noout -enddate < $d/cert.pem | cut -d= -f2)" +%s) - $(date +%s)) / 86400 ))
       ch=$(nft list chain inet soleur_inngest input)
-      /usr/local/bin/inngest-boot-phone-home.sh tls-health "unit=$st nrestarts=$nr fetch_rc=$rc bind=$b listener=$l served_sha256=$sv cert_sha256=$cs notafter_days=$nd legacy_8288_packets=$(cn legacy_8288) tls_8443_packets=$(cn tls_8443) nft8443_sha256=$(echo "$ch" | grep 8443 | sha256sum | cut -c1-64) nft_rules=$(echo "$ch" | grep -cE '^[[:space:]]+(iif|tcp)') boot_id=$(cut -c1-8 /proc/sys/kernel/random/boot_id)"
+      /usr/local/bin/inngest-boot-phone-home.sh tls-health "unit=$st nrestarts=$nr fetch_rc=$rc bind=$b listener=$l served_sha256=$sv cert_sha256=$cs notafter_days=$nd legacy_8288_packets=$(cn legacy_8288) tls_8443_packets=$(cn tls_8443) nft8443_sha256=$(echo "$ch" | grep 8443 | sha256sum | cut -c1-64) nft_rules=$(echo "$ch" | grep -cE '^[[:space:]]+(iif|tcp)') boot_id=$(cut -c1-8 /proc/sys/kernel/random/boot_id) tls_proto=$tp tls_kex=$tk"
       r=
       [ $l = 1 ] || r=listener_down
       [ $nd -ge 90 ] || r="$r cert_expiring"
@@ -1343,7 +1347,7 @@ write_files:
       # guard reads the tag from it. Deleting it would break the bump bot and disarm the guard;
       # pulling it would be the retired GHCR leg. On a zot hit IREF is re-pointed at the zot ref,
       # and every consumer below follows IREF.
-      IREF=ghcr.io/jikig-ai/soleur-inngest-bootstrap:v1.1.77@sha256:dc55e2190c1b7726e8a2eb5d7ea66f9836775fe1d909113ef7224e44bdd4d05a
+      IREF=ghcr.io/jikig-ai/soleur-inngest-bootstrap:v1.1.78@sha256:796fe3673d49cc73455c928ab3bf79c8ab9c3502adcef4589df56119d3c162af
       # --- #7462 (ADR-096): resolve the effective ref ONCE, from zot ----------------------------
       # THE DEFECT THIS CLOSED. Every other pull site in the fleet was flipped to prefer the
       # self-hosted zot registry in the ADR-096 Phase-3 dark launch; this one was missed. ADR-096
@@ -1393,7 +1397,7 @@ write_files:
       # mirror_only=true` is picked up by the NEXT attempt on the same host, without a replace.
       set +e
       if [ -n "$ZOT_EP" ]; then
-        ZIREF="$ZOT_EP/jikig-ai/soleur-inngest-bootstrap:v1.1.77@sha256:dc55e2190c1b7726e8a2eb5d7ea66f9836775fe1d909113ef7224e44bdd4d05a"
+        ZIREF="$ZOT_EP/jikig-ai/soleur-inngest-bootstrap:v1.1.78@sha256:796fe3673d49cc73455c928ab3bf79c8ab9c3502adcef4589df56119d3c162af"
         last_stage=pre-zot-pull
         /usr/local/bin/inngest-boot-phone-home.sh pre-zot-pull "$ZIREF"
         install -m 600 /dev/null /var/log/inngest-zot-pull.log
@@ -1908,7 +1912,7 @@ write_files:
             REFRESH_IDENTITY_REGEXP REFRESH_INSTALL_CMD REFRESH_LOGGER_CMD \
             REFRESH_NOOP_THROTTLE_S REFRESH_PHONE_HOME_CMD REFRESH_PULL_TIMEOUT_S \
             REFRESH_STATE_DIR REFRESH_TRUSTED_ROOT REFRESH_VERIFY_TIMEOUT_S \
-            REFRESH_ZOT_ENV_FILE; do
+            REFRESH_ZOT_ENV_FILE TEST_DESTDIR; do
           if [ -n "$${!_seam+x}" ]; then _seams_present=$((_seams_present + 1)); fi
           unset "$_seam"
         done

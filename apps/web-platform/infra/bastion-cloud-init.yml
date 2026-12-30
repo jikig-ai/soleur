@@ -196,6 +196,8 @@ write_files:
       add rule inet soleur_bastion output meta skuid cloudflared ip daddr { 198.41.192.0/24, 198.41.200.0/24 } tcp dport 7844 accept comment "soleur-egress: soleur-cloudflared.service"
       add rule inet soleur_bastion output meta skuid cloudflared ip daddr { 198.41.192.0/24, 198.41.200.0/24 } udp dport 7844 accept comment "soleur-egress: soleur-cloudflared.service"
       add rule inet soleur_bastion output meta skuid cloudflared ip daddr . tcp dport { ${bastion_connector_origin_elems} } accept comment "soleur-egress: soleur-cloudflared.service"
+      add set inet soleur_bastion soleur_egress_cf_bootstrap { type ipv4_addr; }
+      add rule inet soleur_bastion output meta skuid cloudflared ip daddr @soleur_egress_cf_bootstrap tcp dport 443 accept comment "soleur-egress: soleur-cloudflared.service"
 %{ endif ~}
     owner: root:root
     permissions: '0644'
@@ -203,6 +205,9 @@ write_files:
     content: |
       SENTRY_INGEST_HOST=${sentry_ingest_host}
       BASTION_LOGS_INGEST_HOST=${bastion_betterstack_ingest_host}
+%{ if bastion_tunnel_connector ~}
+      CF_BOOTSTRAP_HOST=api.cftunnel.com
+%{ endif ~}
     owner: root:root
     permissions: '0644'
 %{ if !bastion_tunnel_connector ~}
@@ -515,6 +520,7 @@ write_files:
     content: |
       SENTRY_DSN=${sentry_dsn}
       SENTRY_ID_DSN=${bastion_identity_dsn}
+      DEPLOY_ORIGIN=${bastion_deploy_origin}
     owner: root:root
     permissions: '0600'
   - path: /usr/local/sbin/bastion-connector.sh
@@ -652,7 +658,7 @@ runcmd:
   # (#12867 C-a, F4) cloud-init.yml's pinned .deb pair, before egress_load; a failure is a warning, never fatal.
   - |
     STAGE=cloudflared_install
-    /usr/local/sbin/bastion-connector.sh install 2026.12.0 463f9762f77350d19cccfa2e8a518f7d69465af9532ef68427c6d1f740c5417d > $D 2>&1 || _emit "soleur-cloud-init boot stage" tunnel_connector_install warning
+    /usr/local/sbin/bastion-connector.sh install 2026.12.2 a260a36f2ca67f64f71c8cdfda0e1c7a5c8bc32c6da0bb186f4a3e4481a11ac9 > $D 2>&1 || _emit "soleur-cloud-init boot stage" tunnel_connector_install warning
     rm -f $D
 %{ endif ~}
 %{ if !bastion_tunnel_connector ~}
@@ -757,11 +763,21 @@ runcmd:
       rm -f $D
     }
 %{ if bastion_tunnel_connector ~}
-    # (#12867 C-a, F6) Each origin as the cloudflared uid, then the unit; a failure warns and leaves it stopped.
+    # (#12867 C-a, F6) Each origin as the cloudflared uid, then the unit; a failed probe warns and leaves it stopped.
+    # (#12868) A pass is recorded once: which origins verified, answered or are missing.
     STAGE=tunnel_origin_probe
     if /usr/local/sbin/bastion-connector.sh probe > $D 2>&1; then
+      if grep -q ' missing=none$' $D; then _emit "soleur-cloud-init boot stage" tunnel_origin_probe info
+      else _emit "soleur-cloud-init boot stage" tunnel_connector_degraded warning; fi
       STAGE=tunnel_connector
-      timeout 90 systemctl enable --now soleur-cloudflared.service bastion-connector-id.timer > $D 2>&1 || _emit "soleur-cloud-init boot stage" tunnel_connector_start warning
+      timeout 90 systemctl enable --now soleur-cloudflared.service bastion-connector-id.timer > $D 2>&1 || {
+        timeout 10 systemctl show -p Result -p ExecMainStatus soleur-cloudflared.service 2>&1 | tr '\n' ' ' > $D || :
+        timeout 10 journalctl --sync 2>/dev/null || :
+        _cf_j=$(timeout 10 journalctl -b -u bastion-egress.service -u bastion-egress-refresh.service --no-pager -o cat 2>/dev/null) && _cf_s=$(printf '%s\n' "$_cf_j" | grep -E '^\[bastion-egress\] SKIP-CF: ' | tail -1 | sed 's/^\[bastion-egress\] SKIP-CF: //' | tr -d '\n' | head -c 100) || _cf_s=unread
+        [ -n "$_cf_s" ] || _cf_s=none
+        printf ' skip_cf=%s' "$_cf_s" >> $D || :
+        _emit "soleur-cloud-init boot stage" tunnel_connector_start warning
+      }
     else
       _emit "soleur-cloud-init boot stage" tunnel_connector_probe warning
     fi

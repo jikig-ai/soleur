@@ -493,7 +493,9 @@ locals {
     # and the payload's own comment-strip removes the installer's ~16 kB of `#` lines
     # before gzip (the b64 fallback's whole benefit, without the b64 tax). Var values
     # are substituted literally — templatefile never re-scans them for `${`/`%{`.
-    infra_config_install_text = file("${path.module}/infra-config-install.sh")
+    # #13430 / #13778 (CTO T3-Amended Option B1): host-scoped installer carrying only the
+    # 4 dedicated-host refresh-set members (zero web-host DEST_SPEC coupling).
+    infra_config_install_text = file("${path.module}/inngest-config-install.sh")
     cosign_trusted_root_text  = file("${path.module}/cosign-trusted-root.json")
   }), local.inngest_rationale_strip, "")
 
@@ -564,7 +566,9 @@ resource "hcloud_server" "inngest" {
     #      6,040 B against terraform's 12,588 B for git-data, i.e. ~2x off;
     #   2. it evaluates inside `terraform plan`, which EVERY path that can destroy this host
     #      traverses: the `workflow_dispatch` apply targets that plan the resource, and the
-    #      unscoped drift plan in infra-validation.yml. A failed precondition aborts the plan
+    #      untargeted plan in scheduled-terraform-drift.yml (the PR plan in infra-validation.yml is
+    #      cold since #14331 and always defers this check; the `inngest-userdata-budget` job measures
+    #      the size on a PR). A failed precondition aborts the plan
     #      BEFORE the destroy is executed — WHEN EVERY INPUT IS KNOWN AT PLAN TIME. When a token
     #      `.key` feeding `user_data` is unknown at plan time (a Doppler service token that is
     #      being created or replaced in the same plan, as on the first replace after the flip-token

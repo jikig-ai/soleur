@@ -40,7 +40,7 @@ const ENGINE = path.join(REPO_ROOT, "scripts/iron-proxy-image-mirror.sh");
 const WORKFLOW = path.join(REPO_ROOT, ".github/workflows/iron-proxy-image-mirror.yml");
 const ZOT_CLOUD_INIT = path.join(REPO_ROOT, "apps/web-platform/infra/cloud-init-registry.yml");
 
-const PIN_FIELDS = ["digest", "upstream_repo", "mirror_repo", "mirror_tag", "candidate"] as const;
+const PIN_FIELDS = ["digest", "mirror_repo", "mirror_tag", "candidate"] as const;
 type Pin = Record<(typeof PIN_FIELDS)[number], string>;
 
 function read(file: string): string {
@@ -140,8 +140,7 @@ describe("Guard 1 — iron-proxy pin shape and retention fit", () => {
     expect(pin.digest).toMatch(/^sha256:[0-9a-f]{64}$/);
   });
 
-  it("repos are well formed", () => {
-    expect(pin.upstream_repo).toMatch(/^docker\.io\/[a-z0-9._-]+\/[a-z0-9._-]+$/);
+  it("the mirror repository is well formed", () => {
     expect(pin.mirror_repo).toMatch(/^jikig-ai\/[a-z0-9._-]+$/);
   });
 
@@ -156,8 +155,7 @@ describe("Guard 1 — iron-proxy pin shape and retention fit", () => {
   });
 
   it("the engine parses the same pin as this test", () => {
-    // The engine reads every row but upstream_repo, which only names where the measured image came from.
-    expect(enginePrintPin()).toEqual(Object.fromEntries(Object.entries(pin).filter(([k]) => k !== "upstream_repo")));
+    expect(enginePrintPin()).toEqual(pin);
   });
 
   it("the engine refuses any argument shape other than --mode <known> with its usage exit", () => {
@@ -174,7 +172,7 @@ describe("Guard 1 — iron-proxy pin shape and retention fit", () => {
 });
 
 type Step = { id?: string; name?: string; run?: string; if?: string; "continue-on-error"?: unknown; uses?: string; with?: Record<string, unknown>; shell?: string; env?: Record<string, string> };
-type Job = { if?: string; needs?: unknown; permissions?: unknown; steps?: Step[]; "continue-on-error"?: unknown; environment?: unknown };
+type Job = { if?: string; needs?: unknown; permissions?: unknown; steps?: Step[]; with?: Record<string, unknown>; "continue-on-error"?: unknown; environment?: unknown };
 
 const MIRROR_IF = "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.mode == 'mirror'";
 const JOBS = {
@@ -456,8 +454,8 @@ const bridge = (extra: Record<string, unknown> = {}): StepSpec => ({
   key: BRIDGE,
   with: {
     "doppler-token": "${{ secrets.DOPPLER_TOKEN_PRD }}",
-    "cloudflared-version": "2026.12.0",
-    "cloudflared-sha256": "55a73f40dfac9bee4a3bde83d8e8ff9364ba35816c4921adca949dc4fb9ba3ef",
+    "cloudflared-version": "2026.12.2",
+    "cloudflared-sha256": "758796d8fdea3c095a6899865e50a7a80b99d12d63a6e0e881ac14dcb1da51c2",
     ...extra,
   },
 });
@@ -1549,8 +1547,8 @@ describe("Engine without the bearer library fails at setup with its own annotati
 describe("Engine refuses xtrace before any statement that could touch a credential (#7797)", () => {
   it("exits 78 under -x and under an inherited SHELLOPTS=xtrace, printing nothing on stdout", () => {
     const variants: [string, string[], NodeJS.ProcessEnv][] = [
-      ["bash -x", ["-x", ENGINE, "--mode", "print-pin"], process.env],
-      ["SHELLOPTS=xtrace", [ENGINE, "--mode", "print-pin"], { ...process.env, SHELLOPTS: "xtrace" }],
+      ["bash -x", ["-x", ENGINE, "--mode", "print-pin"], cleanEnv()],
+      ["SHELLOPTS=xtrace", [ENGINE, "--mode", "print-pin"], cleanEnv({ SHELLOPTS: "xtrace" })],
     ];
     for (const [label, args, env] of variants) {
       const r = spawnSync("bash", args, { encoding: "utf8", cwd: REPO_ROOT, env });
@@ -2355,16 +2353,18 @@ describe("Guard 3 — A-5 scope: only reviewed files name the image or its diges
     }
   });
 
-  it("among production files, only the fetch script names the digest, and only it and the Dockerfile name the binary sha256 (Guard 5)", () => {
-    const hex = parsePin(read(SIDECAR)).digest.slice("sha256:".length);
+  it("among production files, only the fetch script and the pin's recipe name the digest, and only they and the Dockerfile name the binary sha256 (Guard 5)", () => {
+    const pin = parsePin(read(SIDECAR));
+    const hex = pin.digest.slice("sha256:".length);
+    const recipe = `apps/web-platform/infra/iron-proxy-build/${pin.mirror_tag}.env`;
     const GUARD5_PRODUCTION = new RegExp(`${PRODUCTION.source}|^scripts/`);
     const prod = (needle: string) => {
       const r = spawnSync("git", ["grep", "-lIFi", needle], { encoding: "utf8", cwd: REPO_ROOT, env: childEnv() });
       expect([0, 1]).toContain(r.status);
       return r.stdout.split("\n").filter(Boolean).filter((f) => GUARD5_PRODUCTION.test(f) && !/\.test\.(sh|ts)$/.test(f) && f !== "apps/web-platform/infra/iron-proxy-image.provenance.md");
     };
-    expect(prod(hex).sort()).toEqual(["apps/web-platform/infra/fetch-iron-proxy-binary.sh"]);
-    expect(prod(binarySha()).sort()).toEqual(["apps/web-platform/Dockerfile", "apps/web-platform/infra/fetch-iron-proxy-binary.sh"]);
+    expect(prod(hex).sort()).toEqual(["apps/web-platform/infra/fetch-iron-proxy-binary.sh", recipe]);
+    expect(prod(binarySha()).sort()).toEqual(["apps/web-platform/Dockerfile", "apps/web-platform/infra/fetch-iron-proxy-binary.sh", recipe]);
   }, 60_000);
 
   it("under server/, only the eight iron-proxy adapter source files are admitted, by exact path", () => {
@@ -2451,21 +2451,28 @@ describe("Guard 3 — A-5 scope: only reviewed files name the image or its diges
     expect(reviewed.filter((f) => !hits.includes(f)), "stale allowlist entries").toEqual([]);
     // Measured near the 16 s default under heavy machine load (git grep over the tree / 127 spawns).
   }, 60_000);
+
+  // `git grep -I` skips binary files, and a tracked copy of the binary is a public one (CLO ruling L3).
+  // A renamed or packed copy is not seen.
+  it("no tracked file has the name the build and the fetch give the binary", () => {
+    const r = spawnSync("git", ["ls-files", "-z"], { encoding: "utf8", cwd: REPO_ROOT, env: childEnv(), maxBuffer: 64 * 1024 * 1024 });
+    const files = r.stdout.split("\0").filter(Boolean);
+    expect([r.status, files.includes(path.relative(REPO_ROOT, FETCH))], r.stderr).toEqual([0, true]);
+    expect(files.filter((f) => ["iron-proxy", "egress-injector"].includes(path.posix.basename(f)))).toEqual([]);
+  });
 });
 
-// The image every probe and session row last passed on, and the run that shows it (CTO, 2026-12-26: PR-3e of #11637 is proven on
-// the pinned version only). The test compares the literals; it cannot read the run, so whoever re-pins reads its conclusion.
+// The image every probe and session row passed on, and a run that shows it, on head 55ca83fc4f (CTO, 2026-12-26: PR-3e of #11637
+// is proven on the pinned version only). The test compares the digest; it cannot read the run, so whoever re-pins reads its conclusion.
 const MEASURED = {
-  upstreamRepo: "docker.io/ironsh/iron-proxy",
-  digest: "sha256:727da0cc35a6d73ed2913a38d56c4b9b4476c075149492e4fbf75552e83361ff",
-  run: "https://github.com/jikig-ai/soleur/actions/runs/52037938849",
+  digest: "sha256:cb10f1e952dfcf602a14f051fc3b49506d57eb05ba4395f5956e77851b099eec",
+  run: "https://github.com/jikig-ai/soleur/actions/runs/52574143962",
 } as const;
 
 describe("Guard 4 — the measured digest equals the production pin", () => {
   it("the production pin is the image the probe and session rows ran on", () => {
     const pin = parsePin(read(SIDECAR));
-    const remedy = `re-pin: run every probe and session row on this binary (egress-chain-measure.yml), then update digest and run id (last run: ${MEASURED.run})`;
-    expect(pin.upstream_repo, remedy).toBe(MEASURED.upstreamRepo);
+    const remedy = `re-pin: run every probe and session row on this binary (egress-chain-measure.yml), then update digest and run id (measured in: ${MEASURED.run})`;
     expect(pin.digest, remedy).toBe(MEASURED.digest);
   });
 
@@ -2490,7 +2497,7 @@ describe("Guard 4 — the measured digest equals the production pin", () => {
 // release` pulls the pinned index BY DIGEST from the private GHCR mirror, verifies its signature offline with the
 // identities in `iron-proxy-cosign.env`, extracts the linux/amd64 binary and checks its sha256 against a committed
 // constant; the Dockerfile checks the sha256 again. The measure workflow runs the same script in test mode
-// (docker.io, same digest, no cosign, same sha256). Under the CTO's 2026-12-10 AC-L8 ruling the injector's restore
+// (a rebuild from the pin's recipe, no cosign, same sha256; #14436). Under the CTO's 2026-12-10 AC-L8 ruling the injector's restore
 // path IS this release fetch, so "restore refuses an unsigned or wrongly signed index" is pinned on the script.
 // ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -2498,9 +2505,10 @@ const FETCH = path.join(REPO_ROOT, "apps/web-platform/infra/fetch-iron-proxy-bin
 const DOCKERFILE = path.join(REPO_ROOT, "apps/web-platform/Dockerfile");
 const RELEASE_WF = path.join(REPO_ROOT, ".github/workflows/reusable-release.yml");
 const MEASURE_WF = path.join(REPO_ROOT, ".github/workflows/egress-chain-measure.yml");
-const FETCH_STAGES = ["setup", "login", "pull", "verify", "extract", "sha256"] as const;
+const FETCH_STAGES = ["setup", "login", "pull", "verify", "extract", "build", "sha256"] as const;
 const BINARY_SHA_LINE = /^IRON_PROXY_BINARY_SHA256="([0-9a-f]{64})"$/;
 const DIGEST_LINE = /^IRON_PROXY_DIGEST="(sha256:[0-9a-f]{64})"$/;
+const RECIPE_LINE = /^IRON_PROXY_RECIPE="([^"]*)"$/;
 
 function fetchConst(re: RegExp): string {
   const hits = read(FETCH).split("\n").map((l) => re.exec(l)).filter((m): m is RegExpExecArray => m !== null);
@@ -2568,6 +2576,7 @@ printf 'cosign %s\\n' "$*" >> "$STUB_CALLS"
 case "\${STUB_COSIGN:-signer}" in
   unsigned) echo "Error: no signatures found" >&2; exit 10 ;;
   infra) echo "Error: GET https://ghcr.io/v2/: connection reset by peer" >&2; exit 1 ;;
+  othersigner) echo "${COSIGN_OTHER_SIGNER_LINE}" >&2; exit 1 ;;
 esac
 [[ "$1" == verify ]] || exit 9; shift
 id="" iss="" repo="" ref="" offline=0 root=""
@@ -2589,7 +2598,19 @@ echo "Error: no matching attestations: failed to verify certificate identity: no
 exit 1
 `;
 
+// Test mode's builder: records how it was called and leaves the fixture binary where the real script does. "fail" stops as the
+// real one does.
+const STUB_BUILD = `#!/usr/bin/env bash
+printf 'build %s\\n' "$*" >> "$STUB_CALLS"
+[[ "\${STUB_BUILD_MODE:-ok}" != fail ]] || { echo "::error::IRON_PROXY_BUILD_FAIL stage=build stub" >&2; exit 1; }
+[[ $# -eq 4 && "$1" == --recipe && "$3" == --out && ! -e "$4" ]] || exit 64
+mkdir -p "$4"
+tar -xOf "$STUB_TAR" usr/local/bin/iron-proxy > "$4/iron-proxy"
+echo "IRON_PROXY_BUILD_DONE stub"
+`;
+
 function runFetch(opts: {
+  mode?: "release" | "test";
   args?: string[];
   env?: Record<string, string>;
   index?: string;
@@ -2597,6 +2618,10 @@ function runFetch(opts: {
   envFile?: (text: string) => string;
   script?: (text: string) => string;
   outPreexisting?: boolean;
+  /** Puts a file where --out's parent directory should be. */
+  outBlocked?: boolean;
+  /** The copy into --out fails. */
+  installFails?: boolean;
 } = {}): FetchRun {
   const dir = mkdtempSync(path.join(tmpdir(), "iron-fetch-"));
   try {
@@ -2614,6 +2639,8 @@ function runFetch(opts: {
     const envText = read(COSIGN_ENV);
     writeFileSync(path.join(infra, "iron-proxy-cosign.env"), opts.envFile ? opts.envFile(envText) : envText);
     writeFileSync(path.join(infra, "cosign-trusted-root.json"), "{}\n");
+    mkdirSync(path.join(dir, "repo/scripts"));
+    writeFileSync(path.join(dir, "repo/scripts/iron-proxy-build.sh"), STUB_BUILD);
     // The fixture image filesystem: only the binary path, as a file or a symlink.
     const fs = path.join(dir, "fs/usr/local/bin");
     mkdirSync(fs, { recursive: true });
@@ -2629,7 +2656,9 @@ function runFetch(opts: {
     writeFileSync(path.join(bin, "cosign"), STUB_COSIGN);
     chmodSync(path.join(bin, "crane"), 0o755);
     chmodSync(path.join(bin, "cosign"), 0o755);
-    const out = path.join(dir, "out");
+    if (opts.installFails) writeFileSync(path.join(bin, "install"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    const out = opts.outBlocked ? path.join(dir, "blocked", "out") : path.join(dir, "out");
+    if (opts.outBlocked) writeFileSync(path.join(dir, "blocked"), "x");
     if (opts.outPreexisting) {
       mkdirSync(out);
       writeFileSync(path.join(out, "stale"), "x");
@@ -2639,7 +2668,7 @@ function runFetch(opts: {
     writeFileSync(`${calls}.stdin`, "");
     const ghOutput = path.join(dir, "gh-output");
     writeFileSync(ghOutput, "");
-    const r = spawnSync("bash", [path.join(infra, "fetch-iron-proxy-binary.sh"), ...(opts.args ?? ["--mode", "release", "--out", out])], {
+    const r = spawnSync("bash", [path.join(infra, "fetch-iron-proxy-binary.sh"), ...(opts.args ?? ["--mode", opts.mode ?? "release", "--out", out])], {
       encoding: "utf8",
       cwd: dir,
       timeout: 50_000,
@@ -2684,6 +2713,8 @@ describe("Guard 5 — the fetch script's pins (R17)", () => {
   it("names the provenance digest once and a 64-hex binary sha256 once, both equal to the provenance record", () => {
     const pin = parsePin(read(SIDECAR));
     expect(fetchConst(DIGEST_LINE)).toBe(pin.digest);
+    // Test mode rebuilds this recipe, so it must be the pin's (Guard B1 row 8 ties that recipe to the digest and the sha256).
+    expect(fetchConst(RECIPE_LINE)).toBe(pin.mirror_tag);
     expect(binarySha()).toMatch(/^[0-9a-f]{64}$/);
     // The provenance records the sha256 and how it was derived (CLO L13).
     const rows = read(SIDECAR).split("\n").filter((l) => /^\|\s*binary_sha256\s*\|/.test(l));
@@ -2691,13 +2722,17 @@ describe("Guard 5 — the fetch script's pins (R17)", () => {
     expect(rows[0]).toContain(`\`${binarySha()}\``);
   });
 
-  it("pulls the GHCR mirror in release mode and Docker Hub only in test mode, each repository named once and only by digest", () => {
+  it("the licence notices name the binary they were read from, so a re-pin makes them again (CLO, #14436)", () => {
+    // Upstream's image, the rollback target, needs none of ours.
+    if (OWN_TAG.test(parsePin(read(SIDECAR)).mirror_tag)) expect(read(path.join(REPO_ROOT, "knowledge-base/legal/notices/injector-linked-modules-mit.md"))).toContain(`\`${binarySha()}\``);
+  });
+
+  it("reads the GHCR mirror only, named once and only by digest, and never Docker Hub (#14436)", () => {
     const pin = parsePin(read(SIDECAR));
     const lines = read(FETCH).split("\n");
     expect(lines.filter((l) => l === `IRON_PROXY_GHCR_REPO="ghcr.io/${pin.mirror_repo}"`).length).toBe(1);
-    expect(lines.filter((l) => l === `IRON_PROXY_TEST_REPO="${pin.upstream_repo}"`).length).toBe(1);
     const code = lines.filter((l) => !/^\s*#/.test(l)).join("\n");
-    expect(code.match(/docker\.io/g)?.length, "docker.io named once (the test-mode constant)").toBe(1);
+    expect(namesDockerHub(code), "Docker Hub").toBe(false);
     expect(code.match(/ghcr\.io\/jikig-ai/g)?.length, "the GHCR mirror named once").toBe(1);
     // Never a tag: every registry reference the script builds is <repo>@<digest>.
     expect(code).not.toMatch(/iron-proxy:[A-Za-z0-9]|_REPO\}?:/);
@@ -2751,6 +2786,15 @@ describe("AC-B22 / AC-L8 — the fetch script, release mode, against stub crane 
     expect(r.rc).toBe(1);
     expect(r.stderr).toMatch(failLine("verify"));
     expect(r.stderr).toMatch(/reason=identity_mismatch/);
+    expect(r.out).toEqual([]);
+  });
+
+  it("a signature that exists but does not verify is named as such, and is not retried as a transient answer", () => {
+    const r = runFetch({ env: { STUB_COSIGN: "othersigner" } });
+    expect(r.rc).toBe(1);
+    expect(r.stderr).toMatch(failLine("verify"));
+    expect(r.stderr).toMatch(/possible tamper.*reason=not_verified/);
+    expect(r.calls.filter((c) => c.startsWith("cosign ")).length).toBe(2);
     expect(r.out).toEqual([]);
   });
 
@@ -2858,17 +2902,30 @@ describe("AC-B22 / AC-L8 — the fetch script, release mode, against stub crane 
   });
 });
 
-describe("AC-B22 — the fetch script, test mode (the measure workflow's Docker Hub source)", () => {
-  it("pulls Docker Hub by the same digest anonymously, runs no cosign, and applies the same sha256 check", () => {
-    const r = runFetch({ args: ["--mode", "test", "--out", "OUT"], script: (s) => s, env: { GITHUB_TOKEN: "" } });
-    // --out is relative to the run's cwd here.
+describe("AC-B22 — the fetch script, test mode (the measure workflow's rebuild from the recipe, #14436)", () => {
+  const test = (opts: Parameters<typeof runFetch>[0] = {}) => runFetch({ mode: "test", ...opts, env: { GITHUB_TOKEN: "", ...opts?.env } });
+  const tag = fetchConst(RECIPE_LINE);
+
+  it("builds the pin's recipe once, reads no registry, runs no cosign and writes only the binary, 0755", () => {
+    const r = test();
     expect(r.rc, r.stderr).toBe(0);
-    expect(r.calls.some((c) => c.startsWith("cosign ") || c.startsWith("crane auth"))).toBe(false);
-    expect(r.calls.find((c) => c.startsWith("crane manifest"))).toMatch(/^crane manifest docker\.io\/ironsh\/iron-proxy@sha256:[0-9a-f]{64}$/);
-    expect(r.stdout).toMatch(/^IRON_PROXY_FETCH_OK mode=test source=docker\.io\/ironsh\/iron-proxy@sha256:/m);
-    const bad = runFetch({ args: ["--mode", "test", "--out", "OUT"], binary: "another synthesized binary\n" });
-    expect(bad.rc).toBe(1);
-    expect(bad.stderr).toMatch(failLine("sha256"));
+    expect(r.calls).toEqual([expect.stringMatching(new RegExp(`^build --recipe ${reEscape(tag)} --out /\\S+$`))]);
+    expect([r.out, r.binary, r.mode, r.output]).toEqual([["iron-proxy"], FIXTURE_BINARY, 0o755, ""]);
+    // The builder's own lines go to stderr: stdout holds the one contract line.
+    expect(r.stdout).toBe(`IRON_PROXY_FETCH_OK mode=test source=recipe:${tag} platform=linux/amd64 sha256=${sha256Of(FIXTURE_BINARY)}\n`);
+  });
+
+  it.each<[string, Parameters<typeof runFetch>[0], string]>([
+    ["other bytes than the committed constant", { binary: "another synthesized binary\n" }, "sha256"],
+    ["a build that fails", { env: { STUB_BUILD_MODE: "fail" } }, "build"],
+    ["an --out that cannot be created", { outBlocked: true }, "setup"],
+    ["an --out that cannot be written", { installFails: true }, "setup"],
+  ])("refuses %s, writes nothing and falls back to no registry", (_label, opts, stage) => {
+    const r = test(opts);
+    expect(r.rc).toBe(1);
+    expect(r.stderr).toMatch(new RegExp(`^::error::SOLEUR_IRON_PROXY_FETCH_FAILED stage=${stage} mode=test `, "m"));
+    expect([r.out, r.output]).toEqual([[], `fetch_failed_stage=${stage}\n`]);
+    expect(r.calls.filter((c) => !c.startsWith("build "))).toEqual([]);
   });
 });
 
@@ -2901,8 +2958,12 @@ function dockerfileBakeProblems(text: string, sha: string): string[] {
   const at = want.map((w) => lines.indexOf(w));
   const runnerAt = lines.findIndex((l) => /^FROM cli-tools AS runner$/.test(l));
   if (!(at[0] < at[1] && at[1] < at[2] && at[2] < at[3] && at[3] < runnerAt && runnerAt < at[4])) problems.push("bake stages out of order");
-  if (lines.filter((l) => /--from=egress-injector\b/.test(l)).length !== 2) problems.push("another COPY reads the injector context or stage");
-  if (lines.filter((l) => /egress-injector-verified/.test(l) && /^COPY /.test(l)).length !== 1) problems.push("another COPY reads the verified stage");
+  // Any other line that names the binary, its stages or its directory could copy it elsewhere or write over it. After the bake
+  // no one-line COPY or ADD may write to /app or /app/bin as a folder either. Not seen: a wildcard, a variable, a folder a RUN
+  // writes, and a COPY split over lines. The measure workflow's runner-build compares the baked bytes.
+  for (const l of lines.slice(lines.indexOf(want[4]) + 1)) if (/^(COPY|ADD)\b.*\s(\.\/?|(\.\/)?bin\/?|\/app\/?)$/.test(l)) problems.push(`a later copy into the injector's folder or its parent: ${l}`);
+  if (lines.filter((l) => /^FROM\b/i.test(l)).at(-1) !== "FROM cli-tools AS runner") problems.push("runner is not the last stage, the one the release builds");
+  for (const l of lines) if (!l.startsWith("#") && /egress-injector|\/app\/bin\b/.test(l) && !want.includes(l)) problems.push(`another line names the injector: ${l}`);
   if (lines.some((l) => /^(ARG|ENV)\b.*(egress[-_]injector|iron[-_]?proxy|\/app\/bin)/i.test(l))) problems.push("an ARG or ENV names the injector");
   if (lines.some((l) => /docker\.io|ghcr\.io\/jikig-ai\/iron|iron-proxy@sha256/.test(l))) problems.push("the Dockerfile names an iron-proxy registry reference");
   return problems;
@@ -2919,7 +2980,13 @@ describe("Guard 5 / AC-L9 — the Dockerfile bake and the constant spawn path", 
     ["copy the binary to a PATH directory", (t: string) => t.replace("/out/egress-injector /app/bin/egress-injector", "/out/egress-injector /usr/local/bin/egress-injector")],
     ["an ENV override of the spawn path", (t: string) => t.replace(/^FROM cli-tools AS runner$/m, "FROM cli-tools AS runner\nENV EGRESS_INJECTOR_PATH=/tmp/x")],
     ["a writable binary", (t: string) => t.replace("--chown=0:0 --chmod=0755 /out/egress-injector", "--chown=1001:1001 --chmod=0755 /out/egress-injector")],
-    ["the Alpine userland copied", (t: string) => t.replace(/^FROM cli-tools AS runner$/m, "FROM cli-tools AS runner\nCOPY --from=egress-injector / /opt/iron")],
+    ["the rest of the image copied", (t: string) => t.replace(/^FROM cli-tools AS runner$/m, "FROM cli-tools AS runner\nCOPY --from=egress-injector / /opt/iron")],
+    ["a later COPY over the baked binary", (t: string) => `${t}\nCOPY --from=builder /app/other /app/bin/egress-injector\n`],
+    ["a later RUN over the baked binary", (t: string) => `${t}\nRUN cp /tmp/x /app/bin/egress-injector\n`],
+    ["a later COPY of a folder over the baked binary's", (t: string) => `${t}\nCOPY --from=builder /app/tools/ ./bin/\n`],
+    ["a later COPY over the whole app folder", (t: string) => `${t}\nCOPY --from=builder /app/other ./\n`],
+    ["a stage after runner", (t: string) => `${t}\nFROM cli-tools AS other\n`],
+    ["a write after the sha256 check", (t: string) => t.replace(/^(RUN echo ".*" \| sha256sum -c - && chmod 0755 \/out\/egress-injector)$/m, "$1\nRUN cp /tmp/x /out/egress-injector")],
     ["a registry fallback for the context", (t: string) => t.replace(/^FROM scratch AS egress-injector$/m, "FROM docker.io/ironsh/iron-proxy@sha256:x AS egress-injector")],
     ["the deps base reverts to Docker Hub", (t: string) => t.replace(/^FROM mirror\.gcr\.io\/library\/(node:\S+) AS deps$/m, "FROM $1 AS deps")],
   ])("reds when the Dockerfile mutant does: %s", (_label, mutate) => {
@@ -2988,6 +3055,10 @@ function releaseProblems(text: string): string[] {
   if (f.env?.CRANE_VERSION !== "v0.20.2" || f.env?.CRANE_SHA256 !== "c14340087103ba9dadf61d45acd20675490fd0ccbd56ac7901fc1b502137f44b") problems.push("crane pin differs from the mirror workflow's");
   const ctx = (steps[build]?.with as Record<string, unknown> | undefined)?.["build-contexts"];
   if (typeof ctx !== "string" || ctx.trim() !== "egress-injector=${{ steps.iron_proxy_fetch.outputs.dir }}") problems.push("the build does not take the fetched directory as the egress-injector context");
+  // The guard above reads apps/web-platform/Dockerfile and requires runner to be its last stage. Actions reads input names in any case.
+  const inputs = Object.fromEntries(Object.entries(steps[build]?.with ?? {}).map(([k, v]) => [k.toLowerCase(), v]));
+  for (const key of ["file", "target"]) if (inputs[key] !== undefined) problems.push(`the release build sets ${key}`);
+  if (inputs.context !== "${{ inputs.docker_context }}") problems.push("the release build reads another folder");
   const code = text.split("\n").filter((l) => !/^\s*#/.test(l)).join("\n");
   if (namesDockerHub(code)) problems.push("the release workflow names docker.io");
   if (/--mode[ =]+test\b|mode test\b/.test(code)) problems.push("the release workflow can select test mode");
@@ -3001,12 +3072,18 @@ function releaseProblems(text: string): string[] {
 describe("AC-B22 / AC-B32 / Guard 5 — the release workflow fetch step (R17, R22)", () => {
   it("runs the fetch once, in release mode, between the GHCR login and the build, and names no Docker Hub reference", () => {
     expect(releaseProblems(read(RELEASE_WF))).toEqual([]);
+    const caller = parseYaml(read(path.join(REPO_ROOT, ".github/workflows/web-platform-release.yml"))) as Workflow;
+    expect(Object.values(caller.jobs).flatMap((j) => (j.with?.docker_context === undefined ? [] : [j.with.docker_context]))).toEqual([path.posix.dirname(path.relative(REPO_ROOT, DOCKERFILE))]);
   });
 
   it.each([
     ["select the test mode", (t: string) => t.replace("--mode release --out", "--mode test --out")],
     ["name docker.io", (t: string) => t.replace("--mode release --out", "--mode release --source docker.io --out")],
     ["drop the build context", (t: string) => t.replace(/^ *build-contexts: \|\n *egress-injector=.*\n/m, "")],
+    ["build another Dockerfile", (t: string) => t.replace("          context: ${{ inputs.docker_context }}\n", "$&          file: apps/web-platform/Other.Dockerfile\n")],
+    ["build another Dockerfile, in another letter case", (t: string) => t.replace("          context: ${{ inputs.docker_context }}\n", "$&          File: apps/web-platform/Other.Dockerfile\n")],
+    ["build another folder", (t: string) => t.replace("          context: ${{ inputs.docker_context }}\n", "          context: apps/other\n")],
+    ["build another target", (t: string) => t.replace("          context: ${{ inputs.docker_context }}\n", "$&          target: builder\n")],
     ["leave the cosign installer after the build", (t: string) => t.replace("uses: sigstore/cosign-installer@", "uses: sigstore/cosign-installer-moved@")],
   ])("reds when the release workflow mutant does: %s", (_label, mutate) => {
     const text = read(RELEASE_WF);
@@ -3017,7 +3094,7 @@ describe("AC-B22 / AC-B32 / Guard 5 — the release workflow fetch step (R17, R2
 });
 
 describe("R17 / AC-R17-preflight — the measure workflow's first slice", () => {
-  const wf = () => parseYaml(read(MEASURE_WF)) as { on: Record<string, unknown>; permissions: Record<string, string>; jobs: Record<string, { if?: string; permissions?: Record<string, string>; steps: WfStep[] }> };
+  const wf = () => parseYaml(read(MEASURE_WF)) as { on: Record<string, unknown>; permissions: Record<string, string>; jobs: Record<string, { if?: string; permissions?: Record<string, string>; "timeout-minutes"?: number; steps: WfStep[] }> };
 
   it("triggers on pull_request (never pull_request_target) and dispatch, with read-only contents", () => {
     const w = wf();
@@ -3038,6 +3115,28 @@ describe("R17 / AC-R17-preflight — the measure workflow's first slice", () => 
     expect(w.push).toBe(false);
     expect(String(w["build-contexts"]).trim()).toBe("egress-injector=${{ steps.iron_proxy_fetch.outputs.dir }}");
     expect(steps.some((s) => /\/app\/bin\/egress-injector/.test(s.run ?? ""))).toBe(true);
+  });
+
+  // The rebuild needs a builder. Its BuildKit is the mirror workflow's, not the pin recipe's: a published recipe is never edited,
+  // so a BuildKit rotation must stay green here. The build then compares the binary's sha256 only, not the index digest.
+  // The build stops itself after about 30 minutes; each job must outlive it and its own steps.
+  it.each([["runner-build", 75], ["premise-probe", 60], ["session-rows", 60]] as const)("%s sets up the shared BuildKit before its one test-mode fetch, with no credential in that step, and has at least %i minutes", (name, minutes) => {
+    const job = wf().jobs[name];
+    const at = (re: RegExp) => job.steps.flatMap((s, i) => (re.test(`${s.uses ?? ""}\n${s.run ?? ""}`) ? [i] : []));
+    const [fetch, buildx] = [at(/fetch-iron-proxy-binary\.sh/), at(/docker\/setup-buildx-action@/)];
+    expect([fetch.length, buildx.length]).toEqual([1, 1]);
+    expect(buildx[0]).toBeLessThan(fetch[0]);
+    expect(job.steps[buildx[0]].with?.["driver-opts"]).toBe(`image=${workflowBuildkit(read(WORKFLOW))}`);
+    expect(job.steps[fetch[0]].env).toBeUndefined();
+    expect(job["timeout-minutes"]).toBeGreaterThanOrEqual(minutes);
+  });
+
+  it("names neither Docker Hub nor upstream's image, which has no registry host in its short form (#14436)", () => {
+    // The raw text: in JSON a name at the start of a line is glued to the `n` of its line break.
+    const code = read(MEASURE_WF).split("\n").filter((l) => !/^\s*#/.test(l)).join("\n");
+    expect(code).toContain("fetch-iron-proxy-binary.sh");
+    expect(namesDockerHub(code)).toBe(false);
+    expect(code).not.toMatch(/ironsh\/|docker:\/\//);
   });
 
   it("runs the release-mode fetch in a same-repo pull_request job with packages: read (AC-R17-preflight)", () => {
@@ -3293,29 +3392,30 @@ describe("Guard B1 — a recipe is complete and names what it builds (#14436)", 
   });
 
   // A git hook exports GIT_DIR, and it beats `git -C`: the build's fetch would write upstream's tag into that repository. The stub
-  // git stops the script at its first `git init` and says which repository variables were still set there.
+  // git prints every GIT_* variable that reaches a call, with its value, and stops the script at its checkout: only the three the
+  // script exports itself may be left. GIT_PLANTED is no real git variable, so a script that unsets a list of names cannot pass.
   it("the build script's own git never works in the caller's repository", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "gitdir-"));
     try {
       const bin = path.join(dir, "bin");
       mkdirSync(bin);
-      const realGit = spawnSync("bash", ["-c", "command -v git"], { encoding: "utf8", env: childEnv() }).stdout.trim();
-      expect(realGit).toMatch(/^\//);
       writeFileSync(path.join(bin, "docker"), `#!/usr/bin/env bash\necho 'Driver Options: image="${BK}"'\n`);
       writeFileSync(
         path.join(bin, "git"),
-        `#!/usr/bin/env bash\n[[ "$1" == init ]] || exec "${realGit}" "$@"\necho "INIT dir=\${GIT_DIR-unset} work=\${GIT_WORK_TREE-unset} index=\${GIT_INDEX_FILE-unset}" >&2\nexit 1\n`,
+        `#!/usr/bin/env bash\necho "GITENV $(env | grep '^GIT_' | LC_ALL=C sort | paste -sd' ' -)" >&2\n[[ " $* " != *" checkout "* ]]\n`,
       );
       for (const t of ["docker", "git"]) chmodSync(path.join(bin, t), 0o755);
       const caller = path.join(dir, "caller");
-      const r = spawnSync("bash", [BUILD_SCRIPT, "--recipe", entries[0].name.replace(/\.env$/, ""), "--out", path.join(dir, "out")], {
-        encoding: "utf8",
-        timeout: 15_000,
-        env: cleanEnv({ PATH: `${bin}:${process.env.PATH}`, GIT_DIR: caller, GIT_WORK_TREE: caller, GIT_INDEX_FILE: path.join(caller, "index") }),
-      });
-      expect(r.stderr).toMatch(/^INIT dir=unset work=unset index=unset$/m);
-      expect(r.stderr).toMatch(/stage=source git init failed/);
-      expect(existsSync(caller)).toBe(false);
+      const env = cleanEnv({ PATH: `${bin}:${process.env.PATH}`, GIT_DIR: caller, GIT_WORK_TREE: caller, GIT_INDEX_FILE: path.join(caller, "index"), GIT_COMMON_DIR: caller, GIT_CONFIG_GLOBAL: path.join(caller, "gitconfig"), GIT_PLANTED: "x" });
+      const tag = entries[0].name.replace(/\.env$/, "");
+      const r = spawnSync("bash", [BUILD_SCRIPT, "--recipe", tag, "--out", path.join(dir, "out")], { encoding: "utf8", timeout: 15_000, env });
+      const ours = "GITENV GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_TERMINAL_PROMPT=0";
+      expect(r.stderr.split("\n").filter((l) => l.startsWith("GITENV")), "init, fetch and checkout").toEqual([ours, ours, ours]);
+      expect(r.stderr).toMatch(/stage=source could not check out/);
+      // The merge-base calls send stderr to /dev/null, so only the clone is seen.
+      const up = spawnSync("bash", [BUILD_SCRIPT, "--check-upstream", tag], { encoding: "utf8", timeout: 15_000, env });
+      expect(up.stderr.split("\n").filter((l) => l.startsWith("GITENV")), "the clone of --check-upstream").toEqual([ours]);
+      expect(up.stdout).toContain("IRON_PROXY_UPSTREAM_OK");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -3638,19 +3738,25 @@ const injectorActions = (file: string) => (file === path.basename(WORKFLOW) ? MI
 // The release job reads the published, private image. No step but the fetch, the build and the two failure notices may
 // name the folder or the fetch step, no step may use another action, and the one upload holds only the release-outputs file.
 const RELEASE_ACTIONS = ["./.github/actions/cf-tunnel-registry-bridge", "./.github/actions/notify-ops-email", "actions/checkout", "actions/upload-artifact", "docker/build-push-action", "docker/login-action", "docker/setup-buildx-action", "dopplerhq/cli-action", "sigstore/cosign-installer"];
-// The build puts the binary into the application image, so its tags are read too.
+// The build puts the binary into the application image, so its tags are read too, and no step may have a `with.outputs`.
+// Not read here: a `run` line that pushes an image by itself, an input name in another letter case, a job that calls another
+// workflow, job outputs, and the default of the docker_image input.
 const RELEASE_TAGS = ["${{ inputs.docker_image }}:v${{ steps.version.outputs.next }}", "${{ inputs.docker_image }}:${{ github.sha }}", "${{ github.ref == 'refs/heads/main' && format('{0}:latest', inputs.docker_image) || '' }}"];
 const RELEASE_FETCH_STEPS = ["Fetch and verify the egress injector binary", "Build and push Docker image", "Email notification (release FAILED)", "Post to Slack (release BLOCKED)"];
+// Each of these scripts leaves a copy of the binary in the job that runs it.
+const INJECTOR_SCRIPTS = /iron-proxy-build\.sh|fetch-iron-proxy-binary\.sh|egress-chain\/measure\.test\.sh/;
 function releaseCopyProblems(text: string): string[] {
   const steps = Object.values((parseYaml(text) as Workflow).jobs).flatMap((j) => j.steps ?? []);
-  const named = steps.filter((s) => /egress-injector|iron_proxy_fetch/.test(JSON.stringify(s))).map((s) => s.name ?? "a step without a name");
+  const named = steps.filter((s) => INJECTOR_SCRIPTS.test(JSON.stringify(s)) || /egress-injector|iron_proxy_fetch/.test(JSON.stringify(s))).map((s) => s.name ?? "a step without a name");
   const used = steps.flatMap((s) => (s.uses ? [{ name: s.name, action: s.uses.replace(/@.*$/, "").toLowerCase(), path: String(s.with?.path) }] : []));
   const tags = steps.flatMap((s) => String(s.with?.tags ?? "").split("\n").map((l) => l.trim()).filter((l) => l !== ""));
   const stored = used.filter((u) => u.action === "actions/upload-artifact").map((u) => `${u.name}: ${u.path}`);
   return [
     ...used.filter((u) => !RELEASE_ACTIONS.includes(u.action)).map((u) => `${u.name}: ${u.action} is not a reviewed action`),
     ...tags.filter((l) => !RELEASE_TAGS.includes(l)).map((l) => `${l}: not a reviewed tag`),
-    ...named.filter((n) => !RELEASE_FETCH_STEPS.includes(n)).map((n) => `${n}: names the fetched binary`),
+    ...steps.filter((s) => s.with?.outputs !== undefined).map((s) => `${s.name ?? "a step without a name"}: sets its own outputs, a second destination`),
+    ...steps.filter((s) => ![undefined, "type=inline"].includes(s.with?.["cache-to"] as string | undefined)).map((s) => `${s.name ?? "a step without a name"}: writes a build cache`),
+    ...named.filter((n) => !RELEASE_FETCH_STEPS.includes(n)).map((n) => `${n}: names the binary or a script that gets it`),
     ...RELEASE_FETCH_STEPS.filter((n) => named.filter((m) => m === n).length !== 1).map((n) => `${n}: not found exactly once`),
     ...stored.filter((s) => s !== "Upload release outputs artifact: ${{ runner.temp }}/release-outputs/release-outputs.json").map((s) => `${s}: stored outside the job`),
   ];
@@ -3660,9 +3766,10 @@ function publicCopyProblems(files: { path: string; text: string }[]): string[] {
   let judged = 0;
   for (const f of files) {
     const jobs = Object.values((parseYaml(f.text) as Workflow | null)?.jobs ?? {});
-    // Any spelling of the test fetch counts: only the literal release form, whose job reads the published image, does not.
-    const code = JSON.stringify(jobs).replaceAll("fetch-iron-proxy-binary.sh --mode release ", "");
-    if (!/iron-proxy-build\.sh|fetch-iron-proxy-binary\.sh|egress-chain\/measure\.test\.sh/.test(code)) continue;
+    // The release has its own checker (releaseCopyProblems, same scripts); every other workflow that builds or fetches the binary is judged here.
+    if (f.path === "reusable-release.yml") continue;
+    const code = JSON.stringify(jobs);
+    if (!INJECTOR_SCRIPTS.test(code)) continue;
     judged++;
     for (const job of jobs) {
       const called = (job as { uses?: string }).uses;
@@ -3730,15 +3837,27 @@ describe("Guard B3 — no public copy of the injector, and no other job that can
     const release = (step?: Step) => releaseCopyProblems((step ? withStep("reusable-release.yml", "release", step) : files).find((f) => f.path === "reusable-release.yml")!.text);
     expect(release()).toEqual([]);
     expect(release({ name: "x", uses: "actions/cache@x", with: { path: "${{ runner.temp }}/egress-injector", key: "k" } })).toEqual([
-      "x: actions/cache is not a reviewed action", "x: names the fetched binary",
+      "x: actions/cache is not a reviewed action", "x: names the binary or a script that gets it",
     ]);
     expect(release({ name: "x", uses: "softprops/action-gh-release@x", with: { files: "${{ runner.temp }}/**" } })).toEqual(["x: softprops/action-gh-release is not a reviewed action"]);
     expect(release({ name: "x", with: { tags: `${RELEASE_TAGS[1]}\nghcr.io/jikig-ai/other:v1` } })).toEqual(["ghcr.io/jikig-ai/other:v1: not a reviewed tag"]);
-    const callers = files.flatMap((f) => [...f.text.matchAll(/^ +docker_image: "(.*)"$/gm)].map((m) => `${f.path} ${m[1]}`));
-    expect(callers).toEqual(["web-platform-release.yml ghcr.io/jikig-ai/soleur-web-platform"]);
+    expect(release({ name: "x", with: { outputs: "type=registry,name=ghcr.io/jikig-ai/other:v1" } })).toEqual(["x: sets its own outputs, a second destination"]);
+    // Read from the parsed file, so every YAML spelling of the value counts.
+    const images = (all: typeof files) =>
+      all.flatMap((f) => {
+        const jobs = Object.values((parseYaml(f.text) as Workflow | null)?.jobs ?? {});
+        return jobs.map((j) => j.with?.docker_image).filter((v) => v !== undefined).map((v) => `${f.path} ${v}`);
+      });
+    const reviewed = "web-platform-release.yml ghcr.io/jikig-ai/soleur-web-platform";
+    expect(images(files)).toEqual([reviewed]);
+    expect(images(other({ jobs: { a: { with: { docker_image: "ghcr.io/jikig-ai/other" } } } }))).toEqual([reviewed, "other.yml ghcr.io/jikig-ai/other"]);
     expect(release({ name: RELEASE_FETCH_STEPS[1], run: 'cp -R "$RUNNER_TEMP/egress-injector" .' })).toEqual([`${RELEASE_FETCH_STEPS[1]}: not found exactly once`]);
     expect(release({ name: "x", uses: "actions/upload-artifact@x", with: { path: "${{ runner.temp }}" } })).toEqual(["x: ${{ runner.temp }}: stored outside the job"]);
-    expect(release({ name: "x", run: 'cat "$RUNNER_TEMP/egress-injector/iron-proxy" | base64' })).toEqual(["x: names the fetched binary"]);
+    expect(release({ name: "x", run: 'cat "$RUNNER_TEMP/egress-injector/iron-proxy" | base64' })).toEqual(["x: names the binary or a script that gets it"]);
+    for (const run of ["bash scripts/iron-proxy-build.sh --recipe a --out b && docker buildx build --push b", "bash apps/web-platform/infra/fetch-iron-proxy-binary.sh --mode release --out b"]) {
+      expect(release({ name: "x", run }), run).toEqual(["x: names the binary or a script that gets it"]);
+    }
+    expect(release({ name: "x", with: { "cache-to": "type=registry,ref=ghcr.io/jikig-ai/other" } })).toEqual(["x: writes a build cache"]);
     expect(releaseCopyProblems("jobs: {}")).toHaveLength(RELEASE_FETCH_STEPS.length);
   });
   it("the local actions of these jobs run no action but the Doppler CLI", () => {
@@ -3749,6 +3868,10 @@ describe("Guard B3 — no public copy of the injector, and no other job that can
   it("Docker Hub's name is found as a default value and as a mirror host, and not inside another word", () => {
     for (const v of ["docker.io/x", 'REG="${X:-docker.io}"', 'REG="${X-docker.io}"', "https://registry-1.docker.io/v2/"]) expect(namesDockerHub(v), v).toBe(true);
     for (const v of ["vnd.docker.image", "mydocker.io", "docker.iox"]) expect(namesDockerHub(v), v).toBe(false);
+  });
+  it("a release-mode fetch in another workflow is judged too", () => {
+    const steps = [{ run: 'bash apps/web-platform/infra/fetch-iron-proxy-binary.sh --mode release --out "$RUNNER_TEMP/x"' }, { uses: "actions/cache@x", with: { path: "x", key: "k" } }];
+    expect(publicCopyProblems(other({ jobs: { a: { steps } } }))).toEqual(["other.yml: actions/cache is not a reviewed action"]);
   });
   it("setup-node's npm cache passes", () => {
     expect(publicCopyProblems(withStep(measure, "runner-build", { uses: "actions/setup-node@x", with: { cache: "npm" } }))).toEqual([]);
@@ -3935,7 +4058,7 @@ describe("Guard B4 — a tag never changes its bytes, and verify means the pin (
       const [T, D] = ["v9.9.9-soleur.1", `sha256:${"d".repeat(64)}`];
       const recipe = path.join(infra, "iron-proxy-build", `${T}.env`);
       const sidecar = path.join(infra, "iron-proxy-image.provenance.md");
-      const row = (c: string) => `| digest | \`${PIN.digest}\` |\n| upstream_repo | \`docker.io/a/b\` |\n| mirror_repo | \`jikig-ai/x\` |\n| mirror_tag | \`v0.56.0\` |\n| candidate | \`${c}\` |\n`;
+      const row = (c: string) => `| digest | \`${PIN.digest}\` |\n| mirror_repo | \`jikig-ai/x\` |\n| mirror_tag | \`v0.56.0\` |\n| candidate | \`${c}\` |\n`;
       const img = (c: string) => `r.example/i:1@sha256:${c.repeat(64)}`;
       const recipeText = `SOURCE_REPO=https://github.com/a/b\nSOURCE_COMMIT=${"a".repeat(40)}\nSOURCE_EPOCH=1797652321\nBASE_TAG=v9.9.9\nBASE_TAG_COMMIT=${"b".repeat(40)}\nGO_IMAGE=${img("1")}\nBASE_IMAGE=${img("2")}\nBUILDKIT_IMAGE=${img("3")}\nBINARY_SHA256=${"c".repeat(64)}\nINDEX_DIGEST=${D}\n`;
       mkdirSync(path.join(dir, "scripts/lib"), { recursive: true });

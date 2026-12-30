@@ -74,7 +74,7 @@ bash "${CLAUDE_PLUGIN_ROOT}/scripts/run-health-emit.sh" --run-dir "$RUN_DIR" --p
 
 Use the step id as `--phase` (`1-2`, `3`, `4`, `5`, `5.5`, `6`, `7`, `8`). On every return path after step 0d, including abort and budget-capped, seal once before returning. Do not pass `--phase` on the seal.
 
-Before sealing, resolve `RUN_DIR`. `cleanup-merged` moves a merged worktree's `.soleur/runs/*` to the shared root `$(_session_state_root)/runs/` (`<git-common-dir>/soleur-session-state/runs`) before it removes the worktree (#13384), so the worktree copy can be gone by the time the seal runs:
+Before every row written after step 7's ship returns, and before sealing, resolve `RUN_DIR`. `cleanup-merged` moves a merged worktree's `.soleur/runs/*` to the shared root `$(_session_state_root)/runs/` (`<git-common-dir>/soleur-session-state/runs`) before it removes the worktree (#13384), so the worktree copy can be gone by then, and a row written to the old path would start a second, empty ledger there:
 
 ```bash
 # resolve-run-dir (#13384): the worktree copy may have been relocated to the shared root.
@@ -85,7 +85,7 @@ if [[ ! -d "$RUN_DIR" ]]; then
 fi
 ```
 
-On `RUN_HEALTH_LEDGER_MISSING`, do not seal (the helper would start a fresh ledger in an empty directory). Report the line in the run summary instead. The lookup is by the exact run name: trailing `/` characters are dropped, and a `RUN_DIR` whose last component is empty, `.` or `..` names no run, so it reports `RUN_HEALTH_LEDGER_MISSING` instead of resolving to the shared root itself. A copy moved as `<name>-dup-<N>` (a name already taken at the shared root) is not guessed at. Set `RUN_HEALTH_STATUS` to `completed` only when the completion promise is true, to `budget-capped` on a tally stop, and to `failed` on every other return.
+On `RUN_HEALTH_LEDGER_MISSING`, write no row and do not seal (the helper would start a fresh ledger in an empty directory). Report the line in the run summary instead. The lookup is by the exact run name: trailing `/` characters are dropped, and a `RUN_DIR` whose last component is empty, `.` or `..` names no run, so it reports `RUN_HEALTH_LEDGER_MISSING` instead of resolving to the shared root itself. A copy moved as `<name>-dup-<N>` (a name already taken at the shared root) is not guessed at. Set `RUN_HEALTH_STATUS` to `completed` only when the completion promise is true, to `budget-capped` on a tally stop, and to `failed` on every other return.
 
 ```bash
 SESSION_STATE="knowledge-base/project/specs/<branch>/session-state.md"

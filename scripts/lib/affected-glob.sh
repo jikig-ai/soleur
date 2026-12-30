@@ -1,5 +1,6 @@
 # shellcheck shell=bash
-# affected-glob.sh — `_affected_glob_split`, the single bash shape classifier for
+# affected-glob.sh — `_affected_split` (cut text into words without a file; at the end) and
+# `_affected_glob_split`, the single bash shape classifier for
 # `glob:` declared-edge payloads (#10198; the helper extraction deferred from #9813
 # to "the next grammar touch" — this issue is that touch).
 #
@@ -100,4 +101,18 @@ _affected_glob_split() { # <payload> — classify the text AFTER `glob:`
       esac
       ;;
   esac
+}
+
+# `_affected_split <text> <separators>`: the non-empty pieces of <text> in the array _ASL (#14651). It replaces
+# `while read … done <<< "$text"` where a loop that reads nothing would be taken for an answer: bash writes a long
+# here-string to a temp file, and with no space for it the loop body never runs. Nothing here needs a file or a process.
+# Globbing is off while the text is split, and stays off if the caller had it off. A `for` list is expanded once, so
+# a loop over _ASL may call this function again. Bash 3.2-safe.
+_affected_split() { # <text> <separators>
+  local IFS="$2" _asl_f=0
+  case "$-" in *f*) _asl_f=1 ;; esac
+  set -f
+  # shellcheck disable=SC2206 # splitting is the point; globbing is off
+  _ASL=($1)
+  if (( _asl_f == 0 )); then set +f; fi
 }

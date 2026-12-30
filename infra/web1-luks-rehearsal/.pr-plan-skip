@@ -1,0 +1,9 @@
+This root is excluded from the infra-validation `plan` matrix (Ref #14081, Gate G1 Layer 2).
+
+infra/web1-luks-rehearsal/ is a disposable Hetzner LUKS rehearsal root dispatched
+exclusively via manual reviewer-gated .github/workflows/web1-luks-rehearsal.yml
+under the CFO EUR 10.00 NTE / 72h cap and active production HOLD. PR CI must never
+issue live R2 or Hetzner API plan calls against this root.
+
+`validate` (`terraform fmt -check`, `terraform validate`, `terraform test`,
+`validate-infra-templates.sh`, and `main.test.sh`) still runs on every change.

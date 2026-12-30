@@ -84,8 +84,8 @@ const REPO_ROOT = resolve(import.meta.dir, "../../..");
 // Exactly `grep -cE '^\s*test\(' plugins/soleur/test/terraform-target-parity.test.ts` (the final describe counts the
 // same pattern). Re-derive with that command and edit this constant in the same change as any added or removed test.
 // Only the latest step is kept here (git log has the rest): semgrep skips a file over 1,000,000 bytes.
-// 595 -> 597 (git-data volume protection, #14762, +2): GDV-1 and GDV-2 (hcloud_volume.git_data_luks carries both protections and the per-merge apply delivers them). Exact: grep -cE '^\s*test\(' = 597.
-const TEST_FLOOR = 597;
+// 597 -> 596 (#14331, net -1): the pins of the infra-validation plan job moved to pr-stateless-plan.test.sh and to TS18 of infra-validation-detect.test.sh. Exact: grep -cE '^\s*test\(' = 596.
+const TEST_FLOOR = 596;
 const INFRA_DIR = resolve(REPO_ROOT, "apps/web-platform/infra");
 const WEB_PLATFORM_WORKFLOW = resolve(
   REPO_ROOT,
@@ -1968,9 +1968,11 @@ describe("terraform stream key-material redaction (#11294, every workflow)", () 
     expect(steps.length, "terraform steps found").toBeGreaterThanOrEqual(55);
     const filesSeen = new Set(steps.map((s) => s.file.split("/").pop()));
     for (const f of [
-      "apply-web-platform-infra.yml", "apply-deploy-pipeline-fix.yml", "scheduled-terraform-drift.yml", "infra-validation.yml",
+      "apply-web-platform-infra.yml", "apply-deploy-pipeline-fix.yml", "scheduled-terraform-drift.yml",
       "inngest-provision-rehearsal.yml", "git-data-rung2-rehearsal.yml", "apply-sentry-infra.yml", "apply-github-infra.yml", "apply-git-data-root-key.yml",
     ]) expect(filesSeen.has(f), `${f} contributes terraform steps`).toBe(true);
+    // infra-validation.yml is not in that list (#14331): its `plan` job runs terraform only inside scripts/pr-stateless-plan.sh,
+    // which this step census does not read. Guard 1 (G1.8) in apps/web-platform/infra/pr-stateless-plan.test.sh covers its comment.
     const redacting = steps.filter(hasRedactor);
     expect(redacting.length, "redacting steps").toBeGreaterThanOrEqual(44);
     // Roots that print key material (the sweep requires redaction there) vs. proven-clean roots (it does not).
@@ -2040,10 +2042,7 @@ describe("terraform stream key-material redaction (#11294, every workflow)", () 
     expect(existsSync(resolve(REPO_ROOT, REDACT_LIB))).toBe(true);
   });
 
-  test("variable-captured plans (PR comment, post-apply drift) are redacted before the value leaves the step", () => {
-    const prComment = steps.find((s) => s.file.endsWith("infra-validation.yml") && s.job === "plan") as TfStep;
-    expect(prComment.code).toMatch(/PLAN_OUTPUT=\$\(printf '%s' "\$PLAN_OUTPUT" \| tf_redact_random_ids\)/);
-    expect(prComment.code.indexOf("tf_redact_random_ids)")).toBeLessThan(prComment.code.indexOf("GITHUB_OUTPUT"));
+  test("the variable-captured post-apply drift plan is redacted before the value leaves the step", () => {
     const post = steps.find((s) => s.file.endsWith("apply-deploy-pipeline-fix.yml") && /^Post-apply full-root drift plan/.test(s.name)) as TfStep;
     expect(post.code).toMatch(/PLAN_OUTPUT=\$\(printf '%s' "\$PLAN_OUTPUT" \| tf_redact_random_ids\)/);
   });
@@ -2104,10 +2103,10 @@ describe("terraform stream key-material redaction (#11294, every workflow)", () 
     expect(writers.filter((w) => !/\|\s*tf_redact_random_ids\b[^>]*>/.test(w))).toEqual([]);
   });
 
-  test("a sticky PR comment that interpolates a step's plan output is fed by a redacting step", () => {
-    const fed: string[] = [];
-    for (const [file, text] of Object.entries(files)) {
-      const doc = parseYaml(text) as TfDoc;
+  /** Comment messages that interpolate `steps.<id>.outputs.plan` from a step that does not redact. */
+  function unredactedCommentFeeds(docs: Array<[string, TfDoc]>): string[] {
+    const v: string[] = [];
+    for (const [file, doc] of docs) {
       for (const [job, def] of Object.entries(doc?.jobs ?? {})) {
         const stepsOfJob = def?.steps ?? [];
         for (const st of stepsOfJob) {
@@ -2115,14 +2114,20 @@ describe("terraform stream key-material redaction (#11294, every workflow)", () 
           for (const m of msg.matchAll(/steps\.([A-Za-z0-9_-]+)\.outputs\.plan\b/g)) {
             const prod = stepsOfJob.find((p) => p.id === m[1]);
             const run = typeof prod?.run === "string" ? prod.run : "";
-            if (!(new RegExp(`\\|\\s*${REDACT_FN}\\b`).test(run) && run.includes(REDACT_LIB))) fed.push(`${file}#${job}: steps.${m[1]}.outputs.plan is not redacted`);
-            else fed.push(`ok:${file}#${job}`);
+            if (!(new RegExp(`\\|\\s*${REDACT_FN}\\b`).test(run) && run.includes(REDACT_LIB))) v.push(`${file}#${job}: steps.${m[1]}.outputs.plan is not redacted`);
           }
         }
       }
     }
-    expect(fed.length, "the PR plan comment exists").toBeGreaterThanOrEqual(1);
-    expect(fed.filter((x) => !x.startsWith("ok:"))).toEqual([]);
+    return v;
+  }
+
+  test("a sticky PR comment that interpolates a step's plan output is fed by a redacting step", () => {
+    expect(unredactedCommentFeeds(Object.entries(files).map(([f, text]) => [f, parseYaml(text) as TfDoc]))).toEqual([]);
+    // No live workflow interpolates plan output any more (#14331), so the predicate is proven on synthesized documents.
+    const doc = (run: string): Array<[string, TfDoc]> => [["x.yml", { jobs: { plan: { steps: [{ id: "p", run }, { with: { message: "${{ steps.p.outputs.plan }}" } }] } } }]];
+    expect(unredactedCommentFeeds(doc("terraform plan -no-color"))).toEqual(["x.yml#plan: steps.p.outputs.plan is not redacted"]);
+    expect(unredactedCommentFeeds(doc(`source ${REDACT_LIB}\nterraform plan -no-color | ${REDACT_FN}`))).toEqual([]);
   });
 
   test("mutation: a summary/issue sink fed from unredacted terraform text is reported", () => {
@@ -3577,7 +3582,8 @@ describe("host-key pinning: per-PR list, merge-time probe, pin redeploy (#7226)"
       })
       .sort();
     // Exact: one planner is invisible to this YAML census and listed by hand —
-    // infra-validation.yml (its matrix is computed at runtime from a changed-files job). The
+    // infra-validation.yml (its matrix is computed at runtime from a changed-files job, and its plan runs
+    // in scripts/pr-stateless-plan.sh through a `terraform "$@"` wrapper, residual 6 below). The
     // #12931 migration workflow, which planned through a repo script, was the other until it was
     // deleted with the migration machinery. Every other entry must be found, and nothing else may be.
     const HAND_LISTED = ["infra-validation.yml"];
@@ -5172,11 +5178,13 @@ const G2_DESTROY_FLAG = /(?<![\w-])-destroy(?![\w-])/;
  * them is an exemption. `[ \t]*` (never `\s*`) keeps the scan linear: `\s*` with /m crosses newlines and goes quadratic
  * on a whitespace-only input.
  */
+const G2_DISPOSABLE_ROOTS = new Set(["infra/stage0-cpx32-conformance"]);
 function g2IsSubRoot(step: string): boolean {
   const m = /^[ \t]*(?:-[ \t]+)?working-directory:[ \t]*(.*)$/m.exec(step); // greedy then trim: a lazy `(.*?)[ \t]*$` is quadratic on a long whitespace run
   if (!m) return false;
   const v = m[1].replace(/^(["'])(.*)\1$/, "$2").trim();
   if (/^\$\{\{\s*env\.REHEARSAL_DIR\s*\}\}$/.test(v)) return true;
+  if (G2_DISPOSABLE_ROOTS.has(posix.normalize(v))) return true;
   const root = "apps/web-platform/infra/";
   const i = v.indexOf(root);
   if (i < 0) return false;
@@ -5961,6 +5969,9 @@ describe("inngest dispatch surfaces after the backstop retirement (#8285 PR B)",
       ["apps/web-platform/infra/sub", true],
       ["apps/web-platform/infra/./sub", true],
       ["${{ env.REHEARSAL_DIR }}", true],
+      ["infra/stage0-cpx32-conformance", true],
+      ["infra/stage0-cpx32-conformance/..", false],
+      ["infra/other", false],
       ["apps/other/infra/sub", false],
     ] as const) {
       expect(g2IsSubRoot(`        working-directory: ${dir}`), `working-directory: ${dir}`).toBe(want);
@@ -7568,17 +7579,6 @@ describe("#8754 PR-B standing tail converges on the per-merge saved plan", () =>
     // A `-var`/TF_VAR_ override in a workflow would flip the gate without touching variables.tf.
     expect(writeSurface).not.toMatch(/\bhost_proxy_tls_enabled\b/);
     expect(writeSurface).not.toMatch(/-var[= ]+['"]?inngest_config_digest=|TF_VAR_inngest_config_digest/);
-  });
-
-  test("the infra-validation plan job can read deployment policies, and gains no write scope", () => {
-    const iv = parseYaml(readFileSync(resolve(REPO_ROOT, ".github/workflows/infra-validation.yml"), "utf8")) as {
-      jobs: Record<string, { permissions?: Record<string, string> }>;
-    };
-    const perms = iv.jobs.plan?.permissions ?? {};
-    expect(perms.actions).toBe("read");
-    expect(perms.contents).toBe("read");
-    const writes = Object.entries(perms).filter(([, v]) => v === "write").map(([k]) => k);
-    expect(writes).toEqual(["pull-requests"]);
   });
 });
 
@@ -12320,7 +12320,7 @@ describe("bastion: one resource list, pinned to the birth job and the exclusions
 // arriving through `${{ vars.* }}` or TF_CLI_ARGS, one in any other workflow (in MAIN_ROOT_TF_WORKFLOWS or not), one pulled in by another target's
 // closure, or a second bake outside bastion.tf. The host_creates HALT is the runtime backstop for the host.
 const BASTION_HB = "betteruptime_heartbeat.bastion";
-// (#13414) bastion.tf's templatefile map keys, exactly (bastion.test.sh tpl_inputs renders the same 24; the proof script
+// (#13414) bastion.tf's templatefile map keys, exactly (bastion.test.sh tpl_inputs renders the same 25; the proof script
 // and the jump inputs are #12867 PR B's, bastion_jump_log_sh is J-log's, bastion_webhook_tls_ca_b64 is #13782's).
 const BASTION_TPL_KEYS = [
   "host_name", "sentry_dsn", "sentry_ingest_host", "private_ip", "host_ssh_ed25519_private_key", "host_ssh_ed25519_public_key",
@@ -12329,6 +12329,8 @@ const BASTION_TPL_KEYS = [
   "jump_authorized_key",
   // (#12867 C-a) The connector's four inputs: the flag, the gated token line, the raw script and the origin elements.
   "bastion_tunnel_connector", "bastion_tunnel_token_env_b64", "bastion_connector_sh", "bastion_connector_origin_elems",
+  // (#12868 PR 1) The one origin the connector's start depends on ("" while off).
+  "bastion_deploy_origin",
   // (#13782 D4) The deploy. origin's trust anchor, base64 ("" while off).
   "bastion_webhook_tls_ca_b64",
   // (#13894 ruling A) The id sender's identity-project DSN ("" while off).

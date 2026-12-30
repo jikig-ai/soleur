@@ -6,9 +6,9 @@
 #   2026-07-12  Declared (#6372) for the no-SSH writes of `op=arm` in cutover-inngest.yml, and published as the repo
 #               secret DOPPLER_TOKEN_INNGEST_ARM (#6375). The post-mortem of 2026-09-03 dates the token itself 2026-07-24.
 #   2026-11-16  `op=rollback` and `op=resume`, its last users, moved to `inngest_cutover_write` below (#12735).
-#   2026-12-26  The idle export of the secret was deleted (#14686), then both blocks left config (#14722). The merge
-#               apply of #14722 destroys them; the proof is the record on #12158. Until that apply has logged
-#               2 destroyed, the token is live.
+#   2026-12-26  The idle export of the secret was deleted (#14686), then both blocks left config (#14722).
+#   2026-12-27  The merge apply of #14722 destroyed both (run 52041368175, 2 destroyed; record on #12158). #14793 then
+#               removed their -target lines and the token's follow-through probe (#12229).
 # Do not declare it again: inngest-host-replace-preflight.test.sh refuses its Terraform, secret and Doppler names.
 #
 # Blast radius: `access = "read/write"` on `soleur-inngest/prd` ONLY. This project is ISOLATED: a separate
@@ -98,7 +98,7 @@ resource "github_repository_environment_deployment_policy" "inngest_cutover_main
 # distinct from "inngest-cutover-arm" per D1c. The gain over the arm token was DELIVERY ONLY:
 # this key is never published as a github_actions_secret, so it surfaces ONLY as the sensitive
 # output below, and the staged relay script
-# knowledge-base/project/specs/archive/20261113-090857-feat-one-shot-9927-d2-2-new-write-path/relay-inngest-write-token.sh
+# apps/web-platform/infra/scripts/relay-inngest-write-token.sh
 # copies it over stdin into the `inngest-cutover` GitHub ENVIRONMENT secret
 # DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE — a main-only, required-reviewer-gated environment. The
 # rollback and resume ops consume that environment secret (cutover-inngest.yml), narrowing
@@ -124,8 +124,7 @@ resource "github_repository_environment_deployment_policy" "inngest_cutover_main
 # apply-web-platform-infra.yml until the destroy is proven, then an owner-gated destroy (or `doppler configs tokens revoke`) plus
 # `gh secret delete DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE --env inngest-cutover` — record date
 # and evidence on #12158. Revisit coverage: follow-through tracker #12738 and
-# scripts/followthroughs/inngest-write-token-revisit-12738.sh (the arm-token probe keeps
-# watching only the arm token).
+# scripts/followthroughs/inngest-write-token-revisit-12738.sh, which watches this token only.
 resource "doppler_service_token" "inngest_cutover_write" {
   project = doppler_project.inngest.name         # by-reference (builds the dep edge; NOT a bare string literal)
   config  = doppler_environment.inngest_prd.slug # by-reference (NOT "prd")

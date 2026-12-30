@@ -106,12 +106,12 @@ cd <worktree-path> && bash "${CLAUDE_PLUGIN_ROOT}/skills/git-worktree/scripts/wo
 
 If this fails (no network, or "No commits between main and <branch>"), warn and continue; `soleur:ship` creates the PR once implementation commits exist.
 
-**This push pins the branch's base.** `soleur:work` Phase 0.5 may rebase onto a fresher `origin/main` before the first real commit, so the first `git push` is rejected non-fast-forward. Confirm the remote holds ONLY this init commit (`git log --oneline origin/main..origin/<branch>` prints one line) and push with `--force-with-lease=<branch>:<init-sha>` (#8050).
+**This push pins the branch's base.** `soleur:work` merges a fresher `origin/main`, so a later push is a fast-forward. Only if a rebase onto `origin/main` came before the first real commit is the first `git push` rejected non-fast-forward. Confirm the remote holds ONLY this init commit (`git log --oneline origin/main..origin/<branch>` prints one line) and push with `--force-with-lease=<branch>:<init-sha>` (#8050).
 
 **Step 0d: Initialize the tally.** In the worktree: `bash "${CLAUDE_PLUGIN_ROOT}/scripts/pipeline-tally.sh" init` (each parsed `--max-*`), `bash "${CLAUDE_PLUGIN_ROOT}/scripts/pipeline-tally.sh" gate agent_rounds`, `bash "${CLAUDE_PLUGIN_ROOT}/scripts/pipeline-tally.sh" incr agent_rounds` — `STOP` on the gate → budget-capped exit. When the operator named no `--max-escalations`, the `init` also passes `--max-escalations 2` (the ratchet keeps a higher armed cap), so the cap is armed and shown.
 
 <!-- run-health-emit:start -->
-**Run health & retrospective.** After step 0d and on every return path, read [run-health-schema.md](${CLAUDE_PLUGIN_ROOT}/skills/one-shot/references/run-health-schema.md) and run its `bash "${CLAUDE_PLUGIN_ROOT}/scripts/run-health-emit.sh"` lines (including `--seal`), then invoke `soleur:session-retrospective-compound` on the sealed `$RUN_DIR`.
+**Run health & retrospective.** Read [run-health-schema.md](${CLAUDE_PLUGIN_ROOT}/skills/one-shot/references/run-health-schema.md) after step 0d. Run its `bash "${CLAUDE_PLUGIN_ROOT}/scripts/run-health-emit.sh"` line with `--status started` when each of steps `1-2`, `3`, `4`, `5`, `5.5`, `6`, `7` and `8` begins. When a step ends (`0d` too), run it again with `completed`, `failed` or `budget-capped` and without `--prompt-file`. After step 7's ship returns, resolve `RUN_DIR` as the schema says before each row: ship moves the ledger. After a compaction, resolve `RUN_DIR` the same way and read `$RUN_DIR/run_health.json`: the row whose status is `started` is the current step; if there is none, the next step has not begun. On every return path run the `--seal` line, then invoke `soleur:session-retrospective-compound` on the sealed `$RUN_DIR`.
 <!-- run-health-emit:end -->
 
 **Steps 1-2: Plan + Deepen (Isolated Subagent)**

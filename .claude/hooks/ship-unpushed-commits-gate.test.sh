@@ -62,7 +62,7 @@ command -v git >/dev/null 2>&1 || { echo "UNRESOLVED: git missing — this suite
 init_git_repo() {
   local dir="$1"
   assert_fixture_dir "$dir"
-  git -C "$dir" init -q
+  git -C "$dir" init -q; git -C "$dir" config maintenance.auto false  # no background git in a checksummed template
   git -C "$dir" symbolic-ref HEAD refs/heads/main
   git -C "$dir" config user.email test@test.local
   git -C "$dir" config user.name "Test User"
@@ -70,13 +70,13 @@ init_git_repo() {
 }
 
 # Build a work-tree cloned from a fresh bare origin, on a feature branch
-# tracking origin/<branch>. Echoes "$work $origin $incidents" to stdout.
-make_synced_branch() {
+# tracking origin/<branch>, under <tmp>.
+_build_synced_branch() {
   local tmp="$1" branch="$2"
   local work="$tmp/work" origin="$tmp/origin.git" incidents="$tmp/incidents"
   assert_fixture_dir "$tmp"
   mkdir -p "$work" "$incidents"
-  git init -q --bare "$origin"
+  git init -q --bare "$origin"; git -C "$origin" config receive.autogc false  # nor after a push into it
   init_git_repo "$work"
   echo "base" > "$work/file.txt"
   git -C "$work" add file.txt
@@ -89,10 +89,41 @@ make_synced_branch() {
   git -C "$work" commit -q -m "feature work"
   # Push so origin/<branch> exists and tracking is current.
   git -C "$work" push -qu origin "$branch"
+}
+
+# Give <tmp> its own synced branch. Echoes "$work $origin $incidents" to stdout.
+# The build costs about 15 git commands, and the table cases ask for the same branch once per row, so the
+# last build is kept in $tpl, which no case ever sees: every row gets a private copy, whose origin URL (the
+# only absolute path in it) is pointed at its own bare repo. `branch` is written last, so a build that died
+# half way is never copied. Kept in files because every caller runs this in a subshell.
+# A row that writes to the template would change every later row: _tpl_check notes that in $SUITE_TMP/tpl-changed
+# (before a rebuild and at the end of the suite), and the suite then fails.
+_tpl_sum() { ( cd "$1/tree" && { find . -printf '%P %m %y %l\n'; find . -type f -exec cksum {} +; } | LC_ALL=C sort ) | cksum; }
+_tpl_check() { [[ ! -f "$1/branch" || "$(_tpl_sum "$1")" == "$(<"$1/sum")" ]] || : > "$SUITE_TMP/tpl-changed"; }
+make_synced_branch() {
+  local tmp="$1" branch="$2" tpl="$SUITE_TMP/synced-template"
+  local work="$tmp/work" origin="$tmp/origin.git" incidents="$tmp/incidents"
+  assert_fixture_dir "$tmp"
+  assert_fixture_dir "$tpl"
+  if [[ ! -f "$tpl/branch" || "$(<"$tpl/branch")" != "$branch" ]]; then
+    _tpl_check "$tpl"
+    rm -rf "$tpl"
+    mkdir -p "$tpl/tree"
+    _build_synced_branch "$tpl/tree" "$branch"
+    rm -f "$tpl/tree/work/.git/hooks/"*.sample "$tpl/tree/origin.git/hooks/"*.sample  # inert; 28 files a copy
+    _tpl_sum "$tpl" > "$tpl/sum"
+    printf '%s\n' "$branch" > "$tpl/branch"
+  fi
+  cp -a "$tpl/tree/." "$tmp/"
+  git -C "$work" remote set-url origin "$origin"
   echo "$work $origin $incidents"
 }
 
 
+# The canonical graph depends on <hints_json> alone, so node runs again only when that value changes, not
+# on every call. The caller's shell holds the key and hash; the bytes are in $SUITE_TMP/approved-graph.json.
+_GRAPH_HINTS=""
+_GRAPH_HASH=""
 write_orchestrated_authority() {
   local work="$1" branch="$2" hints_json="$3"
   local state="$work/.git/soleur-session-state/feature-orchestrator/run-test"
@@ -102,8 +133,17 @@ write_orchestrated_authority() {
   cat > "$state/candidate-graph.json" <<JSON
 {"schema_version":1,"origin":{"design_path":"test/design.md","design_sha256":"175d5be0fedfc5eda4816b64eafc4607265eef1daae98755e5f4364f55a8ce2f","parent_issue":null},"nodes":[{"id":"x","title":"x","scope":"x","exclusions":[],"depends_on":[],"file_hints":$hints_json,"acceptance":["x"],"shared_resources":[]}]}
 JSON
-  node "$REPO_ROOT/plugins/soleur/skills/feature-orchestrator/scripts/feature-orchestrator.mjs" canonicalize --graph "$state/candidate-graph.json" --out "$state/approved-graph.json" >/dev/null
-  graph_hash=$(sha256sum "$state/approved-graph.json" | awk '{print $1}')
+  if [[ -z "$_GRAPH_HASH" || "$_GRAPH_HINTS" != "$hints_json" ]]; then
+    _GRAPH_HASH=""
+    node "$REPO_ROOT/plugins/soleur/skills/feature-orchestrator/scripts/feature-orchestrator.mjs" canonicalize --graph "$state/candidate-graph.json" --out "$SUITE_TMP/approved-graph.json" >/dev/null
+    _GRAPH_HASH=$(sha256sum "$SUITE_TMP/approved-graph.json" | awk '{print $1}')
+    _GRAPH_HINTS="$hints_json"
+  fi
+  local approved="$state/approved-graph.json"
+  assert_fixture_dir "$approved"
+  [[ "$(sha256sum < "$SUITE_TMP/approved-graph.json")" == "$_GRAPH_HASH "* ]] || : > "$SUITE_TMP/tpl-changed"
+  cp "$SUITE_TMP/approved-graph.json" "$approved"
+  graph_hash="$_GRAPH_HASH"
   cat > "$state/journal.json" <<JSON
 {"schema_version":1,"run_id":"run-test","graph_hash":"$graph_hash","graph_path":"$state/approved-graph.json","nodes":{"x":{"id":"x","state":"active","branch":"$branch","dispatch_id":"fixture-dispatch","dispatch_envelope_sha256":"$envelope_hash"}},"ledger":{"active_slots_reserved":1,"approved_dispatch_count":1},"reconciliation_events":[],"terminal_receipts":[]}
 JSON
@@ -143,9 +183,10 @@ assert_deny() {
     echo "FAIL: $name (no incidents jsonl at $jsonl; exit=$exit_code decision=$decision)"
     FAIL=$((FAIL + 1)); TOTAL=$((TOTAL + 1)); return
   fi
-  count=$(wc -l < "$jsonl" | tr -d ' ')
-  seen_rule=$(jq -r '.rule_id' < "$jsonl" | head -1)
-  seen_event=$(jq -r '.event_type' < "$jsonl" | head -1)
+  count=$(wc -l < "$jsonl")
+  count="${count//[[:space:]]/}"  # BSD wc pads
+  # One jq for both fields of the first row, then builtins: this runs once per deny row.
+  { read -r seen_rule; read -r seen_event; } < <(jq -r '.rule_id, .event_type' < "$jsonl") || true
   if [[ "$exit_code" -eq 0 && "$decision" == "deny" && "$count" == "1" \
         && "$seen_rule" == "wg-ship-push-before-merge" && "$seen_event" == "deny" ]]; then
     echo "PASS: $name"
@@ -1499,6 +1540,40 @@ t47_orchestrated_lexer_indirection_deny() {
   done
 }
 
+# --- T49/T50 (#14127): `{` and `}` are shell reserved words, not brace expansions. A group or function body that holds no merge
+# passes on a branch with an unpushed commit; one that does hold a merge is still denied, because its contents are lexed as their own commands.
+_t_brace_group() {
+  local verdict="$1" label="$2" cmd tmp work origin incidents payload out exit_code; shift 2
+  for cmd in "$@"; do
+    exit_code=0
+    tmp=$(mktemp -d -p "$SUITE_TMP")
+    read -r work origin incidents < <(make_synced_branch "$tmp" "feat-brace-group")
+    assert_fixture_dir "$work"
+    echo "fix" > "$work/fix.txt"
+    git -C "$work" add fix.txt
+    git -C "$work" commit -q -m "unpushed fix"
+    payload=$(make_payload "$work" "$cmd")
+    out=$(printf '%s' "$payload" | INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+    "$verdict" "$label [$cmd]" "$incidents" "$out" "$exit_code"
+    rm -rf "$tmp"
+  done
+}
+t49_brace_group_without_merge_pass() {
+  # shellcheck disable=SC2016 # the commands are literal fixture text
+  _t_brace_group assert_pass "T49 brace group without a merge" \
+    '{ ls; }' 'f() { ls; }; f' '[ -n "$x" ] && { echo a; exit 1; }' 'function f { ls; }; f' 'coproc C { ls; }' \
+    'if { ls; } then ls; fi' 'time -p { ls; }' 'for ((i=0;i<1;i++)) { ls; }' \
+    "gh pr view 5 --json mergeable | tr -d '}'" 'gh pr view 5 --json mergeStateStatus | cut -d "{" -f2'
+}
+t50_brace_group_with_merge_deny() {
+  _t_brace_group assert_deny "T50 brace group holding a merge" \
+    '{ gh pr merge 5 --auto; }' 'f() { gh pr merge 5; }; f' '{gh,pr,merge,1}' '{gh,} pr merge 5 --squash --auto' \
+    'function f { watch "gh pr merge 5"; }; f' 'function f { trap "gh pr merge 5" EXIT; }; f' \
+    'coproc C { trap "gh pr merge 5" EXIT; }' 'if { :; } then watch "gh pr merge 5"; fi' \
+    'time -p { watch "gh pr merge 5"; }' 'for ((i=0;i<1;i++)) { watch "gh pr merge 5"; }' \
+    $'time -p { watch "gh pr mer\\\nge 5"; }'
+}
+
 # --- T48: definite lexer-bound failure cannot hide quoted merge words → DENY --
 t48_orchestrated_lexer_bound_deny() {
   local tmp work origin incidents payload out exit_code=0 deep i
@@ -2008,6 +2083,8 @@ for _case in t1_unpushed_commits_deny \
              t46_orchestrated_missing_upstream_deny \
              t47_orchestrated_lexer_indirection_deny \
              t48_orchestrated_lexer_bound_deny \
+             t49_brace_group_without_merge_pass \
+             t50_brace_group_with_merge_deny \
              t_merged_1_definite_deny \
              t_merged_1b_definite_unpushed_deny \
              t_merged_1c_lexer_definite_deny \
@@ -2032,9 +2109,15 @@ for _case in t1_unpushed_commits_deny \
   "$_case"
   CASES=$((CASES + 1))
 done
-EXPECTED_CASES=73
-if [[ "$CASES" -lt "$EXPECTED_CASES" ]]; then
-  printf 'FATAL: ran %s cases, expected at least %s\n' "$CASES" "$EXPECTED_CASES" >&2
+EXPECTED_CASES=75
+if [[ "$CASES" -ne "$EXPECTED_CASES" ]]; then
+  printf 'FATAL: ran %s cases, expected exactly %s\n' "$CASES" "$EXPECTED_CASES" >&2
+  exit 1
+fi
+
+_tpl_check "$SUITE_TMP/synced-template"
+if [[ -e "$SUITE_TMP/tpl-changed" ]]; then
+  printf 'FATAL: a shared fixture (the branch template or the approved graph) changed during the run: a case wrote outside its own copy\n' >&2
   exit 1
 fi
 

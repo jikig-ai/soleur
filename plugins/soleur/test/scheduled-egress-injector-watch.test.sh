@@ -537,13 +537,14 @@ readonly CVE_ALL_ERROR="cve_critical=error cve_high=error cve_medium=error cve_l
 CASE_A="${TMP_ROOT}/case-a"
 setup_fixture_env "$CASE_A"
 # This case reads the real Pin table, so it takes the release tag from there too.
+# Upstream never releases our own `-soleur.N` tags, so the fixture's latest release is the upstream base.
 # shellcheck disable=SC2016  # the backticks are Markdown, not a command
 REAL_TAG="$(sed -nE 's/^\|[[:space:]]*mirror_tag[[:space:]]*\|[[:space:]]*`([^`]*)`.*$/\1/p' "$PROVENANCE")"
 # shellcheck disable=SC2016  # the backticks are Markdown, not a command
 REAL_DIGEST="$(sed -nE 's/^\|[[:space:]]*digest[[:space:]]*\|[[:space:]]*`(sha256:[0-9a-f]{64})`.*$/\1/p' "$PROVENANCE")"
 # shellcheck disable=SC2016  # the backticks are Markdown, not a command
 REAL_REVIEWED="$(sed -nE 's/^\|[[:space:]]*upstream_reviewed[[:space:]]*\|[[:space:]]*`([^`]*)`.*$/\1/p' "$PROVENANCE")"
-printf '{"tag_name":"%s","published_at":"2026-12-12T00:00:00Z"}\n' "$REAL_TAG" > "${CASE_A}/fixtures/release.body"
+printf '{"tag_name":"%s","published_at":"2026-12-12T00:00:00Z"}\n' "${REAL_TAG%-soleur.*}" > "${CASE_A}/fixtures/release.body"
 printf '[{"tag_name":"%s","published_at":"2026-01-01T00:00:00Z","draft":false,"prerelease":false}]\n' "$REAL_REVIEWED" > "${CASE_A}/fixtures/releases-1.body"
 run_watch_case "$CASE_A" "$PROVENANCE"
 RC_A="$WATCH_RC"
@@ -1175,9 +1176,14 @@ cp -R "$REPO_ROOT/apps/web-platform/infra/iron-proxy-build" "${CHECKED_TREE}/app
 sed -i -E "s|^INDEX_DIGEST=.*|INDEX_DIGEST=${LAYOUT_INDEX}|" "${CHECKED_TREE}/apps/web-platform/infra/iron-proxy-build/${CANDIDATE}.env"
 BUILD_SCRIPT="${CHECKED_TREE}/scripts/iron-proxy-build.sh" \
   build_scan_case checked 0 "IRON_PROXY_SCAN_DONE tag=${CANDIDATE//./\\.} index=${LAYOUT_INDEX} digest=checked ${SCAN_ZERO} go_modules=1 system_packages=1"
-build_scan_case gating 1 "${SCAN_FAIL}gating total=5 critical=2 high=3 medium=0 .*" grype.json "$(cat "${PLANTED}/scan-split.json")"
+build_scan_case gating 1 "${SCAN_FAIL}gating total=5 critical=2 high=3 medium=0 low=0 negligible=0 unknown=0 fixable_critical=2 fixable_high=2 fixable_unknown=0 unclassified=0 gating_binary=2 gating_userland=2 go_modules=1 system_packages=1" grype.json "$(cat "${PLANTED}/scan-split.json")"
+build_scan_case medium 0 "IRON_PROXY_SCAN_DONE tag=${CANDIDATE//./\\.} index=${LAYOUT_INDEX} digest=not_checked total=3 critical=0 high=0 medium=2 low=0 negligible=1 unknown=0 fixable_critical=0 fixable_high=0 fixable_unknown=0 unclassified=0 gating_binary=0 gating_userland=0 go_modules=1 system_packages=1" grype.json "$(cat "${PLANTED}/scan-medium.json")"
 build_scan_case deb 1 "${SCAN_FAIL}gating total=1 .* gating_binary=0 gating_userland=1 .*" grype.json "$(cat "${PLANTED}/scan-deb.json")"
-build_scan_case unclassified 1 "${SCAN_FAIL}unclassified_rows total=1 .*" grype.json "$(cat "${PLANTED}/scan-unclassified.json")"
+build_scan_case unclassified 1 "${SCAN_FAIL}unclassified_rows total=1 .* unclassified=1 gating_binary=error gating_userland=error go_modules=1 system_packages=1" grype.json "$(cat "${PLANTED}/scan-unclassified.json")"
+# A real count in the split is no better: the fixable critical stays in its own count, and the split still reads error.
+build_scan_case placement 1 "${SCAN_FAIL}unclassified_rows,gating total=5 critical=1 high=0 medium=0 low=4 negligible=0 unknown=0 fixable_critical=1 fixable_high=0 fixable_unknown=0 unclassified=4 gating_binary=error gating_userland=error go_modules=1 system_packages=1" grype.json "$(cat "${PLANTED}/scan-placement.json")"
+# The two rules together: a hidden finding turns every 0 to error, and the split reads error as well, not its count.
+build_scan_case placement-ignored 1 "${SCAN_FAIL}unclassified_rows,ignored_findings,gating total=5 critical=1 high=error .* gating_binary=error gating_userland=error .*" grype.json "$(jq -c '.ignoredMatches = [{}]' "${PLANTED}/scan-placement.json")"
 build_scan_case no-distro 1 "${SCAN_FAIL}refused distro_unknown" grype.json "$(cat "${PLANTED}/scan-distro-missing.json")"
 build_scan_case ignored 1 "${SCAN_FAIL}ignored_findings ${SCAN_ZERO//=0/=error} go_modules=1 system_packages=1" grype.json "$(cat "${PLANTED}/scan-ignored.json")"
 build_scan_case alert 1 "${SCAN_FAIL}system_alert ${SCAN_ZERO//=0/=error} go_modules=1 system_packages=1" grype.json "$(cat "${PLANTED}/scan-alert.json")"
@@ -1435,5 +1441,7 @@ fi
 # 277 -> 491: the scanner canary, the package listing, the -soleur.N tag, the release review and the Grype pin (#14436).
 # 491 -> 642: the scanner's settings, unknown fix states, hidden findings, the unreviewed count and the build's refusals (#14436).
 # 642 -> 700: the scanner's own alert, Go's own library in the canary, a marked prerelease and more build refusals (#14436).
-MIN_TESTS=700
+# 700 -> 709: the build's scan with a fixable finding next to rows in no known place, alone and with a hidden finding, and with
+# findings that do not gate (#14828).
+MIN_TESTS=709
 print_results "$MIN_TESTS"

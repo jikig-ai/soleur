@@ -1,0 +1,892 @@
+PASS: #10045 D10k1: the grant is exercised FIRST — exactly one sudo journalctl attempt, none denied, the only journalctl run is the privileged exec (zero unprivileged reads), dmesg stays skipped — and the stream reads src=journal j=ok
+PASS: #10045 D10k2: grant present + journal silent-empty reads j=empty (not ok), the dmesg rung proceeds and is never elevated (zero dmesg in the sudo log)
+PASS: #10045 D10k3/gnu: grant absent (denial on stderr, rc 1, journalctl never exec'd) + permission-denied unprivileged rungs reads the pre-grant src=none j=noaccess d=noaccess — the sole journalctl run was the unprivileged fallback
+PASS: #10045 D10k3/rs: grant absent (denial on stderr, rc 1, journalctl never exec'd) + permission-denied unprivileged rungs reads the pre-grant src=none j=noaccess d=noaccess — the sole journalctl run was the unprivileged fallback
+PASS: #10045 D10k4/gnu: grant denied but the unprivileged journal is readable: the fallback still reaches src=journal j=ok — the denial is an arm selector, not a verdict
+PASS: #10045 D10k4/rs: grant denied but the unprivileged journal is readable: the fallback still reaches src=journal j=ok — the denial is an arm selector, not a verdict
+PASS: #10045 D10k5: sudo accepted the argv but journalctl-under-root exits rc 1 with no lines and no hint — j=error and NO unprivileged re-run (denial-vs-tool-failure discrimination)
+PASS: #10045 D10k6: an accepted run's  warning is stripped before counting — silent-empty still reads j=empty (the warning is not a journal line), dmesg proceeds unprivileged
+PASS: #10045 D10k7: a  warning plus a silent journalctl-under-root failure does NOT masquerade as a denial — j=error and zero unprivileged re-runs (the phrase requirement kills the warning-only fallback edge)
+PASS: #10454 D6d: the outer-wrap canary is retired - no --replay-outer exec, no outer-wrap verdict line, no bundle; the faithful verdict WAS processed (positive control)
+PASS: #10454 D6f: ci-deploy.sh has no run_outer_wrap_canary, OUTER_WRAP_CANARY, OUTER_LEDGER_ALIAS or --replay-outer reference
+PASS: #6129 default mode blocks a signature failure, no retry (exit=1 attempts=1 reason=cosign_verify_failed)
+PASS: #6129 persistent verifier pull failure blocks after 2 attempts (exit=1 attempts=2 reason=cosign_verify_failed)
+PASS: #6129 transient verifier pull failure retried once, deploy proceeds (exit=0 attempts=2 reason=ok)
+PASS: #6129 unknown mode value (ENFORCE) fails closed (exit=1 attempts=1 reason=cosign_verify_failed)
+PASS: #8016 _cred_err_tail fails CLOSED on a mid-pipeline tool death
+PASS: #8016 _cred_err_tail preserves a dotted filename
+PASS: #8016 _cred_err_tail preserves a host:port
+PASS: #8016 _cred_err_tail preserves a shared-object path
+PASS: #8016 _cred_err_tail preserves an image digest
+PASS: #8016 _cred_err_tail preserves an underscore ident
+PASS: #8016 _cred_err_tail redacts a Doppler personal token
+PASS: #8016 _cred_err_tail redacts a Doppler service token
+PASS: #8016 _cred_err_tail redacts a GitHub OAuth token
+PASS: #8016 _cred_err_tail redacts a GitHub PAT
+PASS: #8016 _cred_err_tail redacts a Slack bot token
+PASS: #8016 _cred_err_tail redacts a Stripe TEST key
+PASS: #8016 _cred_err_tail redacts a Stripe publishable key
+PASS: #8016 _cred_err_tail redacts a Stripe-shaped live key
+PASS: #8016 _cred_err_tail redacts a Supabase service key
+PASS: #8016 _cred_err_tail redacts a three-segment JWT
+PASS: #8016 _cred_err_tail redacts a webhook signing secret
+PASS: #8016 instrument control: assert_blocking_probe_line can still FAIL
+PASS: #8016 pass-with-chatter: no rollback, probe output re-emitted AND carried on the OK line
+PASS: #8016 probe scenario knobs did not leak to file scope
+PASS: #8016 purity: no secret-shaped token, CR, or bare quote reaches any sink
+PASS: #8016 silent: rc=137 with zero output renders the <empty> sentinel
+PASS: #8016 slow probe: ms reflects real elapsed time (>=1000)
+PASS: #8016 spoken: rc + message ride the rollback line
+PASS: #8016 truncation: err_chars is pre-sanitization AND the TAIL is what survives
+PASS: #8016 value-arm PRESERVES a short value like NODE_ENV=production
+PASS: #8016 value-arm PRESERVES an 11-char value just below the floor (no diagnostic shredding)
+PASS: #8016 value-arm consumes a composite secret before a shorter public substring of it
+PASS: #8016 value-arm redacts a bare-hex secret no shape rule can match
+PASS: #8016 value-arm redacts a hyphenated vendor key (sk-ant-, misses rule 2)
+PASS: #8016 value-arm redacts a value AT the 12-char floor
+PASS: #8016 value-arm redacts an env value straddling the 200-char tail boundary
+PASS: #8016 value-arm redacts the LAST entry of an env file with no trailing newline
+PASS: #8016 value-arm renders a key containing & literally in the marker
+PASS: #9860 D10a: kdeny is emitted exactly once, between kernel and done, in shape, begins src=, and the MOCK readers (not the runner's own journalctl/dmesg) answered
+PASS: #9860 D10b: a realistic AppArmor mount denial in a READABLE stream reads j=ok (the line says DENIED, which must not read as unreadable), counts hits=1 mproc=1, and the fields are a closed key set: no name, comm, pid, srcname or timestamp
+PASS: #9860 D10c (a complain-mode ALLOWED record (type 1400) is not a denial: it must not count as a hit): the ladder reports it and the deploy verdict is unchanged
+PASS: #9860 D10c (a complain-mode ALLOWED record whose free text contains 'type=1326 audit(' is still not a hit): the ladder reports it and the deploy verdict is unchanged
+PASS: #9860 D10c (a flood of 12000 two-byte lines is capped at total=9999 so the counts can never grow the status head): the ladder reports it and the deploy verdict is unchanged
+PASS: #9860 D10c (a journal that exits non-zero AFTER printing an anchored denial still reports the denial (the line is a real record)): the ladder reports it and the deploy verdict is unchanged
+PASS: #9860 D10c (a journal that fails (rc 1) with NO hint and NO lines reads error, not empty, and the dmesg rung answers): the ladder reports it and the deploy verdict is unchanged
+PASS: #9860 D10c (a journal that prints error text and exits non-zero reads error (not ok), and the dmesg rung is still tried): the ladder reports it and the deploy verdict is unchanged
+PASS: #9860 D10c (a mount denial for a NON-procfs filesystem is a hit but not a procfs-mount denial): the ladder reports it and the deploy verdict is unchanged
+PASS: #9860 D10c (a mount denial whose fstype has an UNBALANCED quote is a hit but not a procfs-mount denial, and the fstype field is dropped): the ladder reports it and the deploy verdict is unchanged
+PASS: #9860 D10c (a printk line that merely ECHOES tenant text carrying the markers is not an audit record: no hit, no fields): the ladder reports it and the deploy verdict is unchanged
+PASS: #9860 D10c (a seccomp audit record (type 1326) counts as a hit, with only its allowlisted syscall field): the ladder reports it and the deploy verdict is unchanged
+PASS: #9860 D10c (a tenant-chosen fstype that is not a short token is dropped from the fields (the rest of the record still reads)): the ladder reports it and the deploy verdict is unchanged
+PASS: #9860 D10c (an audit-looking line that is not at the start of the record (prefixed text) is not a hit either): the ladder reports it and the deploy verdict is unchanged
+PASS: #9860 D10c (an older mount denial beats a NEWER non-mount denial for the fields (the procfs-mount record is the evidence asked for)): the ladder reports it and the deploy verdict is unchanged
+PASS: #9860 D10c (an unrelated profile denial is a hit but NOT a procfs-mount denial, and the tenant file name stays out): the ladder reports it and the deploy verdict is unchanged
+PASS: #9860 D10c (both binaries absent (rc 127)): the ladder reports it and the deploy verdict is unchanged
+PASS: #9860 D10c (both rungs hint-only, the hint text arriving on STDERR as the real tools print it): the ladder reports it and the deploy verdict is unchanged
+PASS: #9860 D10c (journal SILENT-EMPTY (rc 0, no hint, no lines: the systemd 261 shape), dmesg answers): the ladder reports it and the deploy verdict is unchanged
+PASS: #9860 D10c (journal hint-only, dmesg answers): the ladder reports it and the deploy verdict is unchanged
+PASS: #9860 D10c (journal silent-empty and dmesg refused): the ladder reports it and the deploy verdict is unchanged
+PASS: #9860 D10c (journalctl's own '-- No entries --' banner is not a kernel line: the journal reads empty, not ok): the ladder reports it and the deploy verdict is unchanged
+PASS: #9860 D10c (readable, nothing denied): the ladder reports it and the deploy verdict is unchanged
+PASS: #9860 D10c (two mount denials: both count, and the reported fields come from the NEWEST): the ladder reports it and the deploy verdict is unchanged
+PASS: #9860 D10c (two non-mount denials: both count, mproc stays 0, and the fields come from the NEWEST): the ladder reports it and the deploy verdict is unchanged
+PASS: #9860 D10d2: the row states the hang: src=none j=timeout d=timeout
+PASS: #9860 D10d: both kernel rungs hanging are each cut at 3 s and change nothing else (exit, reason, rollback line, teardown order, wall time)
+PASS: #9860 D10e2: the final denial still counts (newest lines are kept, not the oldest) and the stream was cut to the 64 KiB cap
+PASS: #9860 D10e3: a 4 MB dmesg stream is cut to its newest 400 lines: src=dmesg total=400 and the final denial still counts
+PASS: #9860 D10e4: when the newest 400 dmesg lines exceed the 64 KiB cap the cut keeps the NEWEST (the final denial still counts) rather than the oldest
+PASS: #9860 D10e: a 4 MB journal stream ending in ONE denial is bounded and changes nothing else
+PASS: #9860 D10f control: the same line with a benign info value arrives verbatim (so the REDACTED assertion above measures the scrub, not an extraction that drops the field)
+PASS: #9860 D10f: credential shapes inside the kernel line's extracted fields reach neither the journald capture nor the deploy stdout, and REDACTED is on the kdeny row itself (the fixture arrived and was scrubbed)
+PASS: #9860 D10g control: the census predicate flags a sudo'd read OUTSIDE the pinned grant, a drifted grant argv, a sudo'd dmesg, a follow flag inside the granted argv, a second read smuggled onto the pinned line, a trailing argv drift, a -w read, a /var/log read and an unbounded dmesg, and passes BOTH compliant shapes
+PASS: #9860 D10g2: kdeny is emitted from exactly one _canary_diag_emit call, through the single scrubbing emitter, and kdeny is not in the in-container allowlist
+PASS: #9860 D10g3: the kdeny field-key allowlist is exactly the documented closed set, spelled identically in the runbook
+PASS: #9860 D10g: the region has exactly three kernel reads, each bounded by timeout -k 1 3 — the pinned privileged journal attempt (#10045), the unprivileged journal fallback and dmesg; the privileged argv is the KDENY_KERNEL_STREAM grant verbatim with 2>&1 capture and newest-first bounds; the unprivileged journal carries -n 400 --since=-5min --no-pager -o cat newest-first; dmesg takes tail -n 400 BEFORE head -c 65536; no sudo beyond the pinned argv, /var/log, audit log, -f/-w/--follow
+PASS: #9860 D10h2: the extracted fields are cut at exactly 130 characters (the worst case 61 + 130 stays under the 200-char tail)
+PASS: #9860 D10h: with 3-digit counts (every repeated denial counted: hits == total >= 100, mproc within one of it because head -c cuts the OLDEST line mid-record) and every field at its longest the row still begins src= (the 200-char tail does not eat the status head) and never exceeds 200 characters
+PASS: #9860 D11: the real script's sdk_noproc argv is sdk_probe's argv minus exactly the ' --proc /proc' pair (so it carries --unshare-user --unshare-pid and no --proc), prints its own rc, and the script runs five timeout-5 probes
+PASS: #9871 D1a: a failed blocking probe still rolls back (exit 1, reason=canary_sandbox_failed)
+PASS: #9871 D1b: exactly one diag exec is made (the log is non-empty first: no vacuous pass)
+PASS: #9871 D1c: the DIAG sections are exactly the eleven in-container names, then host, hostsec, kernel, kdeny, done, in order
+PASS: #9871 D1d: every DIAG line is shaped section=<name> val="..." with the free text last and quote-bounded
+PASS: #9871 D1e: the bundle is emitted AFTER the DEPLOY_ROLLBACK line
+PASS: #9871 D1f: the bundle runs BEFORE the canary is stopped and removed
+PASS: #9871 D1g: the host row carries cap-add, cap-drop, privileged and the AppArmor profile; hostsec carries the AppArmor entry and a cut seccomp entry, not the inlined profile
+PASS: #9871 D1h: the diag exec targets exactly the canary container and carries no --privileged/-u/--user/-e/--env before the shell
+PASS: #9871 D1i: the bundle ends with a done row carrying the exec's exit status and line count
+PASS: #9871 D2 (chatter): a passing probe makes no diag exec and emits no DIAG line, and the deploy did not roll back
+PASS: #9871 D2 (clean): a passing probe makes no diag exec and emits no DIAG line, and the deploy did not roll back
+PASS: #9871 D2c: a canary /health failure rolls back without a diag exec or DIAG line
+PASS: #9871 D3a: a failing diag exec (rc=1) leaves exit code, state reason, rollback line and teardown unchanged
+PASS: #9871 D3b: a hanging diag exec is cut at CANARY_DIAG_TIMEOUT and changes nothing else
+PASS: #9871 D3c2: a 4 MB diag output yields at most 16 in-container DIAG lines (plus host, hostsec, kernel, kdeny, done)
+PASS: #9871 D3c3: 40 in-container lines are capped at exactly 16 rows and the done row reports lines=16 capped=1
+PASS: #9871 D3c: a 4 MB diag output is bounded and changes nothing else
+PASS: #9871 D3d: journald failing for the DIAG lines leaves exit code, state reason, rollback line and teardown unchanged
+PASS: #9871 D3e: a non-numeric CANARY_DIAG_TIMEOUT falls back to the default and changes nothing else
+PASS: #9871 D3f: a hung host-side docker inspect is cut at 3 s and changes nothing else
+PASS: #9871 D3g: a hung docker version is cut at 3 s and changes nothing else
+PASS: #9871 D3h: the done row tells a timed-out exec (exec_rc=124) from a failing one (exec_rc=1) from a clean one
+PASS: #9871 D4a: no credential-shaped fixture reaches the journald capture or the deploy stdout
+PASS: #9871 D4b: the scrub left a REDACTED marker (it ran, rather than the fixtures never arriving)
+PASS: #9871 D4c: a doubled-quote injection in a section value cannot break the line shape
+PASS: #9871 D4d: a token cut mid-way by the 8192-byte read leaves none of its secret part on either sink
+PASS: #9871 D4e: a path, a library name, a sha256 digest and a host:port survive the scrub verbatim
+PASS: #9871 D4f control: with the env file unarmed the bare value is NOT redacted (so the armed row below is a real measurement)
+PASS: #9871 D4f: with the value in the deploy env file it reaches neither the journald capture nor the deploy stdout
+PASS: #9871 D4g: forged host/hostsec/kernel/kdeny/done first words, a prefix of an allowed name and an exec error line all become section=raw; the real emitter rows stay unique
+PASS: #9871 D5a: the census region is found and holds the three functions and the script (positive control)
+PASS: #9871 D5b: the bundle never dumps the environment (no bare env, environ, cmdline, export -p, declare, .Config.Env), printenv names exactly BUILD_SHA and BUILD_VERSION, and it never sets shell options
+PASS: #9871 D5c: the marker is emitted from exactly one logger call (inside _canary_diag_emit, which scrubs first)
+PASS: #9871 D5d: all three call sites (legacy, faithful, sdk_smoke) exist and each ends in '|| true' (a diag failure can never abort the deploy)
+PASS: #9871 D5e: every docker call in the bundle is bounded (3 host-side timeout-3 calls, exec under timeout -k 3) and the exec read is capped at 8192 bytes
+PASS: #9871 D5f: CANARY_DIAG_TIMEOUT is length-bounded and clamped to 60 s with a 30 s fallback (no 64-bit wraparound), and the container shell reads its OWN /proc/$$/status, not the sed child's
+PASS: #9871 D6a: a faithful sandbox_broken verdict (legacy probe green) emits the bundle once with trigger=faithful and does not roll back
+PASS: #9871 D6b: a faithful ok verdict emits no bundle
+PASS: #9871 D6c: a faithful canary_infra_error verdict emits no bundle (no exec into a container that may not exist)
+PASS: #9871 D6e: the faithful bundle is emitted after the Sentry page, not before it
+PASS: #9871 D8 instrument control: the DIAG line-shape regex accepts a good line and rejects two malformed ones
+PASS: #9871 D9a: the real container script, run under sh, prints exactly the eleven pinned sections, each well-formed
+PASS: #9871 D9b: the real container script, run under bash, prints exactly the eleven pinned sections
+PASS: #9871 D9c control: a gutted script does NOT satisfy the D9 check (so D9a/D9b can fail)
+PASS: #9871 D9d: the real script's sdk_probe carries the SDK flags and its proc row reports NoNewPrivs and Seccomp
+PASS: /hooks/deploy passes SOLEUR_DEPLOY_PEERS (fan-out trigger)
+PASS: /hooks/deploy-peer does NOT pass SOLEUR_DEPLOY_PEERS (loop-prevented)
+PASS: 401 stale htpasswd (H3 — the live defect) → login_class=authn_rejected http=401
+PASS: 504 from an interposed proxy (NOT a client-side timeout) → login_class=server_error http=504
+PASS: 7.0 precondition — one '--project soleur-github-app --config prd' call made with the app token, on both sites
+PASS: 7.0m the isolated fetch runs under the ambient prd token instead of the app token
+PASS: 7.1 overlay appends the isolated line but keeps the prd line
+PASS: 7.10 a 200 for another App (probe verdict rejected) is parsed as ok
+PASS: 7.11 the probe runs in soleur-web-platform instead of the canary
+PASS: 7.11b the probe moved after promotion (docker order)
+PASS: 7.12 the probe exits 1 with no verdict and is treated as 'script absent'
+PASS: 7.12-boot boot: no verdict with rc 1 is reported as probe_absent
+PASS: 7.13 dispatch — each of the N both-site rows produced a RED verdict on ci AND boot; a row missing its boot half reads RED
+PASS: 7.14 token present, image unverified (bare tag): the signed-image gate is neutered
+PASS: 7.14b WARN-mode cosign FAILURE (digest ref, rc 3) is treated as verified
+PASS: 7.14c the digest-shape gate accepts any non-empty ref again (a matching tag ref gets the key)
+PASS: 7.15-all the refusal is neutered outright
+PASS: 7.15-bare a bare NAME line (docker copies the CLI's own value) is not refused
+PASS: 7.15-exc-git the app's GIT_DATA_* exception is dropped: the live prd names refuse every deploy
+PASS: 7.15-exc-node the NODE_ENV exception is dropped: a legitimate prd NODE_ENV refuses every deploy
+PASS: 7.15-ws a leading-blank NAME= line is not refused
+PASS: 7.15/bash prd carries BASH_ENV and its class BASH_[A-Za-z0-9_]* is dropped from the refusal
+PASS: 7.15/curl prd carries CURL_CA_BUNDLE and its class CURL_[A-Za-z0-9_]* is dropped from the refusal
+PASS: 7.15/env prd carries ENV and its class ENV is dropped from the refusal
+PASS: 7.15/git prd carries GIT_CONFIG_COUNT and its class GIT_[A-Za-z0-9_]* is dropped from the refusal
+PASS: 7.15/glibc prd carries GLIBC_TUNABLES and its class GLIBC_[A-Za-z0-9_]* is dropped from the refusal
+PASS: 7.15/home prd carries HOME and its class HOME is dropped from the refusal
+PASS: 7.15/ld prd carries LD_AUDIT and its class LD_[A-Za-z0-9_]* is dropped from the refusal
+PASS: 7.15/node prd carries NODE_PATH and the NODE_* class is dropped from the refusal
+PASS: 7.15/node_extra_ca prd carries NODE_EXTRA_CA_CERTS and the NODE_* class is dropped from the refusal
+PASS: 7.15/node_options prd carries NODE_OPTIONS and the NODE_* class is dropped from the refusal
+PASS: 7.15/node_tls_reject prd carries NODE_TLS_REJECT_UNAUTHORIZED and the NODE_* class is dropped from the refusal
+PASS: 7.15/npm_lc prd carries npm_config_userconfig and its class npm_config_[A-Za-z0-9_]* is dropped from the refusal
+PASS: 7.15/npm_uc prd carries NPM_CONFIG_PREFIX and its class NPM_CONFIG_[A-Za-z0-9_]* is dropped from the refusal
+PASS: 7.15/openssl prd carries OPENSSL_CONF and its class OPENSSL_[A-Za-z0-9_]* is dropped from the refusal
+PASS: 7.15/path prd carries PATH and its class PATH is dropped from the refusal
+PASS: 7.15/perl prd carries PERL5OPT and the PERL* class is dropped from the refusal
+PASS: 7.15/proxy_lc prd carries https_proxy and its class [A-Za-z0-9_]*_proxy is dropped from the refusal
+PASS: 7.15/proxy_uc prd carries HTTPS_PROXY and its class [A-Za-z0-9_]*_PROXY is dropped from the refusal
+PASS: 7.15/python prd carries PYTHONPATH and its class PYTHON[A-Za-z0-9_]* is dropped from the refusal
+PASS: 7.15/shell prd carries SHELL and its class SHELL is dropped from the refusal
+PASS: 7.15/ssl prd carries SSL_CERT_FILE and its class SSL_[A-Za-z0-9_]* is dropped from the refusal
+PASS: 7.15/tmpdir prd carries TMPDIR and its class TMPDIR is dropped from the refusal
+PASS: 7.16 the probe runs WITHOUT env -i/absolute node: a prd-planted node answers ok for a rejected key
+PASS: 7.1b prd holds the key line twice and the overlay drops only the first
+PASS: 7.1c the overlay keeps only the key lines of the prd env (the container loses DATABASE_URL & co)
+PASS: 7.2b overlay fetches --project soleur instead of soleur-github-app
+PASS: 7.2d the one-key-line rule dropped: an isolated body with NO key line strips the prd key
+PASS: 7.3 token present, isolated fetch fails, prd holds no key: the presence check is neutered
+PASS: 7.4 the key is EVICTED_SEE_ADR_241 and the presence check accepts it
+PASS: 7.5 overlay MOVED before the prd download (late call removed)
+PASS: 7.5b boot: the overlay runs after the first docker run
+PASS: 7.6 the boot block differs from the ci-deploy block by one byte
+PASS: 7.6-control the sentinel-bounded overlay block is byte-identical in both files; each file defines its own emitter
+PASS: 7.6b sentinel markers removed from BOTH files (7.6 would compare empty to empty)
+PASS: 7.6b-dup sentinel markers duplicated in one file
+PASS: 7.6c the boot file lacks its own definition of the emitter the shared block calls
+PASS: 7.6c-ci ci-deploy.sh lacks its own definition of the emitter the shared block calls
+PASS: 7.6d every emitter CALL commented out, its text kept (a comment naming the emitter must not satisfy 7.6)
+PASS: 7.7 the app read token is written into the container env-file
+PASS: 7.7b the app read token is exported into the process env the docker CLI sees
+PASS: 7.7c the app read token is handed to the canary on the probe exec's argv
+PASS: 7.7d the key is passed on the HOST docker exec argv (-e) instead of read in-container
+PASS: 7.7e the app read token lands in the overlay's log/Sentry detail
+PASS: 7.7f the app read token lands in the detail base64-encoded
+PASS: 7.7g boot: the read token is exported to the helper's children (systemd-run, soleur-boot-emit)
+PASS: 7.8 overlay moved inside resolve_env_file (subshell)
+PASS: 7.9 probe says rejected (401) and the canary promotes anyway
+PASS: 7.9-boot boot: probe says rejected and the check reports ok
+PASS: 7.9r the probe's rejected sub-reason is dropped (ci state/Sentry detail)
+PASS: 7.9r-boot boot: the probe's rejected sub-reason is dropped from the detail
+PASS: 7.a1 ci: probe_absent (no probe in a NEW image) is silent again (info: no Sentry)
+PASS: 7.b1 the workflow-REF pin is dropped: a branch run calling reusable-release.yml@main gets the key
+PASS: 7.b2 the workflow-REPOSITORY pin is dropped: a fork run calling this repo's reusable workflow gets the key
+PASS: 7.b3 the tag arm is back and the ref pin is gone: a pushed v* tag's release gets the key
+PASS: 7.b4 the key identity is pinned literally (dual-org main-only SAN, workflow ref + 2-repo array + 2-org allowlist); 4 mutants RED
+PASS: 7.b5 soleur-ai/soleur signed image on refs/heads/main verifies rc=0 under enforce (legacy + Cosign v3.1.1 stderr, #13471)
+PASS: 7.b6 runtime ALLOWED_IMAGE_ORGS loop accepts jikig-ai + soleur-ai and rejects foreign org/image with image_mismatch (#13471)
+PASS: 7.c1 boot: no verified-digest record, and the Terraform-pinned image gets the key anyway
+PASS: 7.c1/boot CUSTOMER_GITHUB_APP_ID present overlays CUSTOMER_GITHUB_APP_PRIVATE_KEY from soleur-github-app/prd (with exact app token, overwriting any prd decoy) without disturbing ops key (ADR-350)
+PASS: 7.c1/ci CUSTOMER_GITHUB_APP_ID present overlays CUSTOMER_GITHUB_APP_PRIVATE_KEY from soleur-github-app/prd (with exact app token, overwriting any prd decoy) without disturbing ops key (ADR-350)
+PASS: 7.c2 boot: the record names ANOTHER digest, and the image gets the key anyway
+PASS: 7.c2/boot customer key Doppler failure emits customer_fetch_failed (no stderr leak), strips any prd decoy, and keeps ops key intact (ADR-350)
+PASS: 7.c2/ci customer key Doppler failure emits customer_fetch_failed (no stderr leak), strips any prd decoy, and keeps ops key intact (ADR-350)
+PASS: 7.c3 ci: the verified digest is not recorded for the boot path
+PASS: 7.c3/boot unprovisioned host makes 0 customer Doppler calls and strips any soleur/prd-planted customer key (ADR-350)
+PASS: 7.c3/ci unprovisioned host makes 0 customer Doppler calls and strips any soleur/prd-planted customer key (ADR-350)
+PASS: 7.c4 ci: an UNVERIFIED (WARN fail-open) digest is recorded as verified
+PASS: 7.e1 the local-cache arm hands the key to the never-re-verified running image
+PASS: 7.e2 GITHUB_APP_KEY_REF has one non-empty source, the rc-0 arm of this run's verify; 2 mutants RED
+PASS: 7.f1 boot: a probe-ok on the PRD key with no token is reported as github_app_key_ok
+PASS: 7.f1b boot: a probe-ok after a FAILED isolated fetch is reported as github_app_key_ok
+PASS: 7.f1c boot: a probe-ok on an UNVERIFIED image (no record) is reported as github_app_key_ok
+PASS: 7.f1d boot: no_token is collapsed into ok_fallback (every pre-R3 boot pages)
+PASS: 7.f1e boot: a failed fetch is collapsed into ok_no_token (a real fallback stops paging)
+PASS: 7.f1f boot: the isolated key is reported as a fallback
+PASS: 7.l1 boot: the systemd-run launch of the check is a no-op (nothing is ever emitted)
+PASS: 7.l2 boot: the unit name is fixed again (a leftover unit swallows the launch)
+PASS: 7.l3 boot: a failed launch emits nothing
+PASS: 7.m1 a failed merge does not abort (deploy continues / boot starts the container)
+PASS: 7.m2 the merge rewrites the env-file IN PLACE (a failed rename can no longer be detected)
+PASS: 7.p1 token absent, prd key, probe ok → promotes on prd, source=prd fetch=no_token, no Sentry; boot reports ok_no_token (info) (PASS on: ci boot)
+PASS: 7.p2 token present, both projects keyed, escaped-\n PEM, probe ok → the isolated key alone, prd env intact, promotes (PASS on: ci boot)
+PASS: 7.p3 probe transport (5xx/429/403+rate-limit/timeout) → promotes with a Sentry warning (PASS on: ci boot)
+PASS: 7.p4 probe script genuinely absent (rc 127, older image) → promotes, at warning on both sites (PASS on: ci boot)
+PASS: 7.p5 isolated fetch fails, or answers 0 / 2 key lines → prd key, fetch=failed, Sentry error, no Doppler stderr (PASS on: ci boot)
+PASS: 7.p5/appempty isolated-body control (PASS on: ci boot)
+PASS: 7.p5/flaky isolated-body control (PASS on: ci boot)
+PASS: 7.p6 unverified image (bare tag) keeps the isolated key away (PASS on: ci boot)
+PASS: 7.p6/cache no key for a WARN-fail-open / non-main / fork / local-cache image (PASS on: ci)
+PASS: 7.p6/cosignfail no key for a WARN-fail-open / non-main / fork / local-cache image (PASS on: ci)
+PASS: 7.p6/norec boot: no key without a matching verified-digest record (PASS on: boot)
+PASS: 7.p6/recmismatch boot: no key without a matching verified-digest record (PASS on: boot)
+PASS: 7.p6/sigbranch no key for a WARN-fail-open / non-main / fork / local-cache image (PASS on: ci)
+PASS: 7.p6/sigfork no key for a WARN-fail-open / non-main / fork / local-cache image (PASS on: ci)
+PASS: 7.p6/sigtag no key for a WARN-fail-open / non-main / fork / local-cache image (PASS on: ci)
+PASS: 7.p6/tagref boot: no key without a matching verified-digest record (PASS on: boot)
+PASS: 7.p7 refusals hold: missing/evicted key, rejected verdict (+reason), no verdict, hijack classes, merge failure (PASS on: ci boot)
+PASS: 7.p7/evicted refusal control (PASS on: ci boot)
+PASS: 7.p7/hijack_node_options refusal control (PASS on: ci boot)
+PASS: 7.p7/mergefail refusal control (PASS on: ci boot)
+PASS: 7.p7/noverdict refusal control (PASS on: ci boot)
+PASS: 7.p7/planted refusal control (PASS on: ci boot)
+PASS: 7.p7/rejected refusal control (PASS on: ci boot)
+PASS: 7.p8 boot: a launch failure is reported synchronously as exec_failed (PASS on: boot)
+PASS: 7.p9 an abort before the overlay writes no inherited key fields (PASS on: ci)
+PASS: 7.r1 the isolated fetch is a single attempt again (a transient Doppler error costs the key)
+PASS: 7.s1 write_state enum-checks the key fields (a JSON-breaking value is written as 'invalid'); the unchecked mutant is RED
+PASS: 7.s2 inherited GITHUB_APP_KEY_* values reach deploy state (the top-of-script reset is gone)
+PASS: 7.s3 write_state writes inngest_link_selfgate_phase as a closed enum (request as request, a JSON-breaking value as 'invalid', empty as ABSENT); the unchecked mutant is RED
+PASS: 7.s4 the phase helper's token set equals write_state's enum set; a dropped token (x4), a typo and an extra token are each RED
+PASS: 7.s5 write_state writes every phase token as itself, an out-of-enum value as 'invalid' and an empty value as ABSENT; a dropped token (x4) and a typo are each RED
+PASS: 7.st row machinery — a harmless mutant and an empty site list FAIL a row; a known killer PASSes
+PASS: 7.w the probe the hosts exec is the probe the image bakes (Dockerfile COPY, .dockerignore, both host paths); 3 mutants RED
+PASS: AC3 single auth-denied regex, called with a VARIABLE (content, never a path), recovery_stage threaded to pull_failure_event
+PASS: AC6 token via --password-stdin inside the shared capture helper, reached only through it; recovery payload jq -n --arg, no raw stderr
+PASS: B′ cosign run (--network host + config/trusted-root :ro mounts + --offline --trusted-root) and SENTRY set before verify (#6005)
+PASS: CWI-1 the vitest exec reaches the canary once with the pinned argv
+PASS: CWI-10 an rc-0 run with no nonzero-passed marker records vacuous_green, not pass
+PASS: CWI-10b an ANSI-colored pass summary still reads pass, not vacuous_green
+PASS: CWI-11a a red verdict's reason carries the vitest FAIL line from stdout
+PASS: CWI-11b with no FAIL-shaped stdout the reason falls back to docker's first stderr line
+PASS: CWI-12 the host-side timeout wraps the probe's docker exec (static source pin)
+PASS: CWI-2 the probe runs between the faithful canary and the prod swap
+PASS: CWI-3 pass records verdict=pass, starts the soak (consecutive_pass=1, first_pass_at set), logs WORKSPACE_ISOLATION, pages nothing
+PASS: CWI-4 a vitest FAIL still exits 0 (report-only) and records workspace_isolation_failed
+PASS: CWI-5 a failed verdict pages Sentry (op=workspace-isolation), logs WORKSPACE_ISOLATION_FAIL, and the page text says report-only/NOT-rolled-back
+PASS: CWI-6 rc 127 (vitest absent) records canary_infra_error and pages nothing
+PASS: CWI-7 rc 124 (host timeout) records workspace_isolation_timeout and pages
+PASS: CWI-8 the soak accumulator increments on pass, HOLDS on canary_infra_error, resets on a red verdict
+PASS: CWI-9 an aliased WORKSPACE_ISOLATION_STATE_FILE skips the probe (no exec, warn logged)
+PASS: CWI-9b the foreign writer's verdict into the aliased file carries its own ledger stamp
+PASS: DEPLOY_SCRIPT_SHA is the sha256 of the executed script bytes
+PASS: DNS failure → login_class=transport
+PASS: ENFORCE cosign verify FAIL blocks the deploy (reason=cosign_verify_failed — gate is load-bearing)
+PASS: F1 an image built as 0.9.9 served for v1.0.0 → image_stale_version, no app container, error event freshness_result=version_mismatch (#6428)
+PASS: F10 two BUILD_VERSION entries (1.0.0 then 0.9.9) → image_version_unverifiable, no app container, error event freshness_result=version_ambiguous (#6428)
+PASS: F11 a control-character BUILD_VERSION aborts and is displayed only in its bounded form (#6428)
+PASS: F12 an empty BUILD_VERSION= line → image_version_unverifiable, no app container, error event freshness_result=version_absent (#6428)
+PASS: F13 WARN tag-fallback VERIFIED_REF with an image built as 0.9.9 → image_stale_version, no app container, error event freshness_result=version_mismatch (#6428)
+PASS: F2 a self-consistent image deploys with the unchanged canary trace and logs IMAGE_FRESHNESS: ok, no freshness event (#6428)
+PASS: F3a image with no BUILD_VERSION → image_version_unverifiable, no app container, error event freshness_result=version_absent (#6428)
+PASS: F3b image built as dev → image_version_unverifiable, no app container, error event freshness_result=version_absent (#6428)
+PASS: F3c docker inspect of the verified ref fails → image_version_unverifiable, no app container, error event freshness_result=inspect_failed (#6428)
+PASS: F4 the freshness check inspects the verified digest (10.0.1.30:5000/jikig-ai/soleur-web-platform@sha256:0000000000000000000000000000000000000000000000000000000000000000), exactly once (#6428)
+PASS: F5a local-cache rescue whose running image was built as 0.9.9 → image_stale_version, no app container, error event freshness_result=version_mismatch (#6428)
+PASS: F5b a same-version local-cache reload of a matching running image reloads, inspecting the running image ID (#6428)
+PASS: F7 BUILD_VERSION=10.20.30 for v10.20.30 deploys (#6428)
+PASS: F8a BUILD_VERSION 1.0.00 for v1.0.0 (prefix) → image_stale_version, no app container, error event freshness_result=version_mismatch (#6428)
+PASS: F8b BUILD_VERSION 11.0.0 for v1.0.0 (suffix) → image_stale_version, no app container, error event freshness_result=version_mismatch (#6428)
+PASS: F9a decoy X_BUILD_VERSION=1.0.0 before BUILD_VERSION=0.9.9 → image_stale_version, no app container, error event freshness_result=version_mismatch (#6428)
+PASS: F9b decoy X_BUILD_VERSION=1.0.0 and no BUILD_VERSION → image_version_unverifiable, no app container, error event freshness_result=version_absent (#6428)
+PASS: G1 does not flag the comment input
+PASS: G1 does not flag the host input
+PASS: G1 does not flag the run input
+PASS: G1 flags docker -H <host> container exec
+PASS: G1 flags the equivalent --pdeathsig form
+PASS: G1 flags the flag on a backslash-continuation line
+PASS: G1 real tree: 118 infra scripts, no docker-exec bwrap statement arms PDEATHSIG
+PASS: G1 reports both violating statements (does not stop at the first)
+PASS: G2 fail mode: probe argv is exactly the pinned argv (no PDEATHSIG arm, capability tokens intact)
+PASS: G2 trace mode: probe argv is exactly the pinned argv (no PDEATHSIG arm, capability tokens intact)
+PASS: GHCR_DENY: NXDOMAIN (getent exit 2) under set -euo pipefail -> ghcr_blocked=unknown, deploy continues (rc 0 == baseline 0, 34 later lines)
+PASS: GHCR_DENY: a hanging getent is bounded by timeout 5 -> ghcr_blocked=unknown, rc unchanged (Ns)
+PASS: GHCR_DENY: a routable address -> ghcr_blocked=0
+PASS: GHCR_DENY: sinkhole-only -> exactly one 'GHCR_DENY ghcr_blocked=1', right after the one DEPLOY_SCRIPT_SHA
+PASS: GHCR_DOCKER_CONFIG derived from exported DOCKER_CONFIG; no --config path override (login-write == cosign-mount by construction)
+PASS: Guard 2 set identity: exactly one $COSIGN_IMAGE docker site, carrying the anonymous-config prefix; fail-open is logged (#8036 1a)
+PASS: H2 zot-only deploy config: the verify still sees the empty anonymous config (#8036 1a)
+PASS: HK-0 all seven functions extracted
+PASS: HK-1 soleur-web-platform maps to web-1
+PASS: HK-10 a dead endpoint is tried 3 times, then rc 1
+PASS: HK-11 verified running web-2, new web-2 continues
+PASS: HK-12 verified running web-2, new empty aborts (key_lost)
+PASS: HK-13 verified running web-2, new web-3 aborts (key_change)
+PASS: HK-14 no running container, new empty continues (first rollout)
+PASS: HK-15 a running container carrying no key, new web-2 continues
+PASS: HK-16 a running EMPTY key does not pin (first-rollout canary shape)
+PASS: HK-17 the LAST SOLEUR_HOST_KEY entry is read as the running key
+PASS: HK-18 one logger line, and one resolved / fallback / abort call each
+PASS: HK-19 prod docker run injects -e SOLEUR_HOST_KEY="$HOST_KEY"
+PASS: HK-2 soleur-web-2 maps to web-2
+PASS: HK-20 canary docker run injects an EMPTY -e SOLEUR_HOST_KEY= (T10)
+PASS: HK-21 the sticky check runs before the canary docker run
+PASS: HK-22 HOST_KEY is resolved once at top level and made readonly
+PASS: HK-23 an answered empty body is final: one attempt, rc 2
+PASS: HK-24 a verified-key host deploying with no key aborts before any traced docker call
+PASS: HK-24b the key_lost abort line carries running= and cause=
+PASS: HK-25 control: the same deploy on an unkeyed running container proceeds, and is traced
+PASS: HK-26 every resolve rc maps to its closed reason token, and an unplanned rc to unknown
+PASS: HK-27 a stray env-file-only key that does not verify here never locks deploys out
+PASS: HK-28 a running key the app rejected (not in its roster) does not pin
+PASS: HK-29 a docker error other than no-such-container aborts (inspect_failed), never reads as no container
+PASS: HK-3 surrounding whitespace is stripped
+PASS: HK-30 the docker stub saw only the modeled inspect argv
+PASS: HK-31 a docker CLI warning on stderr of a SUCCESSFUL inspect is not parsed (still continues)
+PASS: HK-32 a lower-case 'no such object' still reads as no container
+PASS: HK-33 a null Config.Env is no running key, not a jq error
+PASS: HK-34 every sticky rc maps to its closed abort token
+PASS: HK-35 the next-env check runs once, after the env-file scrub and before the canary docker run
+PASS: HK-36 a key_unverifiable abort logs its line and writes its state
+PASS: HK-37 an unverifiable next env aborts key_unverifiable before the canary or prod is started
+PASS: HK-38 control: with the roster entry the same deploy starts the canary
+PASS: HK-39 resolve_host_key's one curl is --disable --noproxy '*' with no proxy re-opener
+PASS: HK-4 soleur-web-1 is never web-1's name (rc 3 name_reserved)
+PASS: HK-5 an unmapped name (rc 2 name_unmapped)
+PASS: HK-6 an empty body (rc 2 name_unmapped)
+PASS: HK-7 a malformed key soleur-Web_2 (rc 4 key_malformed)
+PASS: HK-8 an unreachable URL (rc 1 metadata_unreachable)
+PASS: HK-9 the metadata read is retried up to 3 times
+PASS: HKV-0 the shared verification table is readable and non-trivial
+PASS: HKV-1 verified web-2
+PASS: HKV-10 roster not JSON
+PASS: HKV-11 roster is an array
+PASS: HKV-12 roster value not a string
+PASS: HKV-13 an instance-id key is not in the roster
+PASS: HKV-14 prototype-shaped key never verifies
+PASS: HKV-15 a 31-char key (the regex's upper bound) verifies
+PASS: HKV-16 a 32-char key is malformed even when the roster maps it
+PASS: HKV-17 a key starting with a digit is malformed
+PASS: HKV-18 a trailing U+0085 is not trimmed (JS trim keeps it), so the key is malformed
+PASS: HKV-19 a leading U+FEFF is trimmed (JS trim strips it)
+PASS: HKV-2 key and IP are trimmed
+PASS: HKV-20 a roster with a NaN value is rejected whole (JSON.parse)
+PASS: HKV-21 a roster with a leading-zero number is rejected whole (JSON.parse)
+PASS: HKV-22 non-string values elsewhere in the roster are dropped, not fatal
+PASS: HKV-23 a roster with a trailing comma is rejected whole (JSON.parse and fromjson both refuse it)
+PASS: HKV-3 T1 collision: web-3 claimed on web-2's IP
+PASS: HKV-4 key absent
+PASS: HKV-5 empty key
+PASS: HKV-6 malformed key
+PASS: HKV-7 empty private IP (late NIC)
+PASS: HKV-8 0.0.0.0 is not a private IP
+PASS: HKV-9 roster absent
+PASS: IMAGE_VERIFY_MODE default is 'enforce' and an unknown value fails closed (#6129)
+PASS: KB-1 passing probe (verdict=ok): promotes, preserves soak-query prefix, runs smoke
+PASS: KB-2 blocking failure (empty, rc=1): canary_kb_semantic_probe_failed, canary-only teardown, smoke skipped
+PASS: KB-2 blocking failure (failjson, rc=1): canary_kb_semantic_probe_failed, canary-only teardown, smoke skipped
+PASS: KB-2 blocking failure (rc2, rc=2): canary_kb_semantic_probe_failed, canary-only teardown, smoke skipped
+PASS: KB-3 probe_absent (pre_rc=1): non-blocking rollback safety, node exec skipped
+PASS: KB-3 probe_absent (pre_rc=124): non-blocking rollback safety, node exec skipped
+PASS: KB-4 #4941 infra exit code rc=124: verdict=infra_error, non-blocking, promotes cleanly
+PASS: KB-4 #4941 infra exit code rc=125: verdict=infra_error, non-blocking, promotes cleanly
+PASS: KB-4 #4941 infra exit code rc=126: verdict=infra_error, non-blocking, promotes cleanly
+PASS: KB-4 #4941 infra exit code rc=127: verdict=infra_error, non-blocking, promotes cleanly
+PASS: KB-4 #4941 infra exit code rc=137: verdict=infra_error, non-blocking, promotes cleanly
+PASS: KB-4 #4941 infra exit code rc=143: verdict=infra_error, non-blocking, promotes cleanly
+PASS: KB-5 runtime ordering: inngest_link_canary (8) < kb-semantic-canary-probe (9) < sdk-bash-probe (11)
+PASS: KB-6 upstream gate failure short-circuit: inngest_link failure skips kb-semantic probe and preserves reason
+PASS: KB-7 Node 22 ExperimentalWarning 2-line stderr on rc=0: collapses to single line and preserves full JSON payload
+PASS: KB-8 static source & isolation pins (single blocking call, ordering, canary-only, env -i, 200>&-, timeout)
+PASS: KB-9 guard mutation self-checks (fail return 1->0, dropping 137, probe_absent return 0->1 all produce exact inverse)
+PASS: L2 lease written + retained on swap failure (TTL backstop, not cleared)
+PASS: NX-1 the next env verifies the running key: continue
+PASS: NX-2 a late NIC (PROXY_BIND empty) aborts key_unverifiable
+PASS: NX-3 a roster that lost the key aborts
+PASS: NX-4 a roster JSON.parse rejects aborts
+PASS: NX-5 no verified running key: never blocks (first rollout, late NIC included)
+PASS: NX-6 a stray env-file SOLEUR_HOST_KEY / SOLEUR_HOST_PRIVATE_IP is overridden by the prod -e values
+PASS: NX-7 comment, blank and non-assignment lines in the env-file are ignored
+PASS: NX-8 the synthesized env never reaches any output (prd secrets)
+PASS: NX-9 the synthesized key/IP tokens equal the prod run's -e lines
+PASS: PE-1 prod publishes 10.0.1.20:8443:8443 and :8445:8445 (the real address, not the 210.0.1.5 decoy listed first), binds 0.0.0.0, SOLEUR_PROXY_PORT=8443, SOLEUR_HOST_PRIVATE_IP=10.0.1.20; canary: no 8443/8445, literal empty SOLEUR_PROXY_BIND and SOLEUR_HOST_PRIVATE_IP
+PASS: PE-10 the in-container node probe maps a peer to ok / denied / refused (non-101, closed port) / tls (untrusted cert, no pinned cert) / timeout against local TLS fixtures; a pinned cert in the collapsed one-line env form (literal backslash-n, LF or CRLF) still pins (ok) and a collapsed untrusted cert is still tls
+PASS: PE-11 comment-stripped script: one loopback-fallback publish each for :8443 and :8445, one literal 0.0.0.0 bind (prod), one literal empty bind (canary), the host IP never handed to the container as its bind; SOLEUR_HOST_PRIVATE_IP is "$PROXY_BIND" on prod, literal empty on canary, never a literal IP
+PASS: PE-12 publish IP is the private address only when 'sysctl -n net.ipv4.ip_nonlocal_bind' is exactly 1 (0, empty, 2, '1 ', non-numeric, or a failed read -> 127.0.0.1 plus one 'relay_publish degraded=nonlocal_bind_unset' line); read before the prod run; deploy ok in every case
+PASS: PE-2 no private address (only a 210.0.1.5 decoy) -> prod publishes 127.0.0.1:8443:8443 and :8445:8445, never 0.0.0.0 or an unqualified port, and SOLEUR_HOST_PRIVATE_IP stays empty
+PASS: PE-3 resolve_proxy_bind: anchored on 'inet 10.0.1.x/' (210.0.1.5 and 110.0.1.7 never resolve, a decoy listed first loses to the real address, override verbatim); the old unanchored grep resolves 10.0.1.5 from 210.0.1.5
+PASS: PE-4 docker run canary < docker rm canary < docker run prod (the canary is gone before the prod publish)
+PASS: PE-5 two-peer roster minus self: one bounded docker exec per peer AFTER the prod run, journal 'relay_peer_probe peer=<ip> result=ok', no cert/key text on any argv, deploy ok
+PASS: PE-6 closed grammar: the five result tokens pass as themselves; noise/injection/non-zero rc/timeout -> 'skipped=exec_failed' with none of the output; the deploy state stays ok
+PASS: PE-7 skips are named (no_bind / no_roster / no_peers) with no exec; a roster value that is not a 10.0.1.x address is never dialled or logged, and a duplicate peer is dialled once
+PASS: PE-8 a failed canary or a failed prod start runs no peer probe (it only follows a successful prod swap)
+PASS: PE-9 relay_peer_probe is timeout-bounded, called best-effort after the prod swap and before 'Deploy succeeded', and every journal line is in the closed relay_peer_probe grammar
+PASS: PLUGIN_SEED_PROBE emits before the find -delete inside the seed container script
+PASS: PM-1 a passing check: ONE exec into the canary (never prod) checks manifest, seed sentinel and non-writable root/hooks, logs PLUGIN_MOUNT_OK, the deploy promotes
+PASS: PM-2 check rc=11: no promotion (canary_plugin_mount_untrusted), canary torn down, old container untouched
+PASS: PM-2 check rc=12: no promotion (canary_plugin_mount_untrusted), canary torn down, old container untouched
+PASS: PM-2 check rc=13: no promotion (canary_plugin_mount_untrusted), canary torn down, old container untouched
+PASS: PM-3 the captured check script exits 11 (no manifest), 12 (no seed sentinel), 13 (writable), 0 (complete, read-only): got 11 12 13 0
+PASS: SBS-10 the nonce is fresh per run (two runs, two different 32-hex values)
+PASS: SBS-11 an aliased SDK_BASH_SMOKE_STATE_FILE skips the smoke (no exec, warning logged, nothing written, deploy continues)
+PASS: SBS-12a the host-side timeout wraps the probe's docker exec in SOURCE (SDK_BASH_SMOKE_TIMEOUT, default 150, above the probe's 120 s internal cap)
+PASS: SBS-12a2 the PRE-exec is capped by its OWN SDK_BASH_SMOKE_PREEXEC_TIMEOUT (default 20) in SOURCE, not by the 150 s probe cap
+PASS: SBS-12b the call site is exactly one 'run_sdk_bash_smoke || true' (no verdict may abort a deploy under set -e)
+PASS: SBS-12c the smoke never targets the live prod container: every docker exec in run_sdk_bash_smoke names $ctr (the canary) and nothing else
+PASS: SBS-12d the smoke function never calls final_write_state, exit, or rollback (no verdict changes the deploy outcome)
+PASS: SBS-12e the call site is after the GitHub App key gate, directly inside its own CANARY_HEALTHY check
+PASS: SBS-12f SDK_BASH_DISPATCHED is printed by the probe beside state.dispatched = true and read by the 124 arm in the shared verdict lib the smoke calls (parity)
+PASS: SBS-13a the gate is one readonly constant, 0 or 1, with no environment override; the disarmed and the armed copy differ in that line only
+PASS: SBS-13b/bypass_ledger_write_failed disarmed: the deploy swaps and the row says gate_armed=0 would_block=1
+PASS: SBS-13b/bypass_other_fields disarmed: the deploy swaps and the row says gate_armed=0 would_block=1
+PASS: SBS-13b/infra_error disarmed: the deploy swaps and the row says gate_armed=0 would_block=0
+PASS: SBS-13b/infra_error_naming_the_reason disarmed: the deploy swaps and the row says gate_armed=0 would_block=0
+PASS: SBS-13b/other_failure disarmed: the deploy swaps and the row says gate_armed=0 would_block=0
+PASS: SBS-13b/pass disarmed: the deploy swaps and the row says gate_armed=0 would_block=0
+PASS: SBS-13b/shim_bypassed disarmed: the deploy swaps and the row says gate_armed=0 would_block=1
+PASS: SBS-13c/bypass_ledger_write_failed armed: no swap, exit 1, DEPLOY_ROLLBACK reason=canary_shim_bypassed, and the page says the deploy was blocked
+PASS: SBS-13c/bypass_other_fields armed: no swap, exit 1, DEPLOY_ROLLBACK reason=canary_shim_bypassed, and the page says the deploy was blocked
+PASS: SBS-13c/infra_error armed: this verdict does not block; the deploy swaps
+PASS: SBS-13c/infra_error_naming_the_reason armed: this verdict does not block; the deploy swaps
+PASS: SBS-13c/other_failure armed: this verdict does not block; the deploy swaps
+PASS: SBS-13c/pass armed: this verdict does not block; the deploy swaps
+PASS: SBS-13c/shim_bypassed armed: no swap, exit 1, DEPLOY_ROLLBACK reason=canary_shim_bypassed, and the page says the deploy was blocked
+PASS: SBS-13d armed: a second deploy of the same bypassing image is blocked too
+PASS: SBS-13e armed: the next good image swaps although the ledger still holds the bypass
+PASS: SBS-13f armed with an aliased ledger: the smoke is skipped, no row is written, and the script neither aborts nor blocks
+PASS: SBS-1a the probe is exec'd once in the canary under env -i with the pinned allowlist, decoy key, real HOME and a 32-hex nonce (no -u, no -e)
+PASS: SBS-1b a green smoke records verdict=pass, coverage, the soak accumulators and the ledger stamp in one record; one SDK_BASH_SMOKE row; no page
+PASS: SBS-1c the smoke runs after the faithful canary and before the prod swap
+PASS: SBS-1c2 the smoke's first exec comes AFTER the GitHub App key gate's exec (the smoke can no longer fail that gate)
+PASS: SBS-1d only the CANARY container is exec'd for the smoke (the live prod container, present in the mock, is never exec'd with the probe or the presence/HOME pre-exec), and the smoke makes exactly TWO execs: the one capped pre-exec and the probe
+PASS: SBS-1e no -u, -e or --env-file reaches the probe exec (the envelope is env -i only)
+PASS: SBS-2a a failed smoke exits 0 (no rollback), the deploy still swaps, and the verdict is recorded with the soak reset
+PASS: SBS-2b the page is ONE journald row: SANDBOX_CANARY_FAIL: verdict=sandbox_broken reason=sdk_bash_smoke_failed: <detail> ... (op=sandbox-canary;
+PASS: SBS-2c the Sentry event is posted with op=sandbox-canary and verdict=sandbox_broken, level error
+PASS: SBS-2d the bounded DIAG bundle follows the page (every row carries trigger=sdk_smoke)
+PASS: SBS-2e disarmed: a bypassed shim is recorded as sdk_bash_smoke_failed with both fields, resets the soak, and the deploy still swaps
+PASS: SBS-2e/precondition the ledger holds one green before the bypass
+PASS: SBS-2f a bypassed shim pages with exactly one row in the alert's shape
+PASS: SBS-3a docker exec rc 124 AFTER SDK_BASH_DISPATCHED is sdk_bash_smoke_failed host_timeout_150s, pages once, deploy continues
+PASS: SBS-3b docker exec rc 124 BEFORE any SDK_BASH_DISPATCHED is smoke_infra_error host_timeout_before_dispatch: no page, no Sentry event, deploy continues
+PASS: SBS-3c rc 124 with output but WITHOUT the dispatched marker is still before-dispatch (a stray result line is not the marker)
+PASS: SBS-3d the dispatched marker does not disturb the result parse: marker line + a pass line (rc 0) is a pass
+PASS: SBS-3e rc 137 (SIGKILL: the OOM killer) AFTER SDK_BASH_DISPATCHED is smoke_infra_error probe_killed_rc_137: no page, no Sentry event, deploy continues
+PASS: SBS-3e2 rc 143 (SIGTERM) AFTER SDK_BASH_DISPATCHED is smoke_infra_error probe_killed_rc_143, no page
+PASS: SBS-3e3 rc 137 with a STRAY substring xSDK_BASH_DISPATCHEDx (not the marker line) is smoke_infra_error probe_rc_137, not the killed mapping and not a page
+PASS: SBS-3e4 any OTHER non-zero rc after the marker (rc 2) stays sdk_bash_smoke_failed probe_rc_2_after_dispatch and pages once
+PASS: SBS-3f the same rc 137 WITHOUT the marker stays smoke_infra_error probe_rc_137: no page, no Sentry event
+PASS: SBS-3g a non-zero rc after the marker is never a pass, even when a pass-shaped result line is also in the output
+PASS: SBS-4/125 docker exec rc 125 is smoke_infra_error docker_exec_rc_125 carrying docker's first stderr line; no page, no Sentry event, deploy continues
+PASS: SBS-4/126 docker exec rc 126 is smoke_infra_error docker_exec_rc_126 carrying docker's first stderr line; no page, no Sentry event, deploy continues
+PASS: SBS-4/127 docker exec rc 127 is smoke_infra_error docker_exec_rc_127 carrying docker's first stderr line; no page, no Sentry event, deploy continues
+PASS: SBS-4/no-line rc 0 without a SDK_BASH_RESULT line is smoke_infra_error no_result_line (never a pass)
+PASS: SBS-4/probe-crash a probe that crashed (rc 1, no result line) is smoke_infra_error probe_rc_1, not a Bash verdict
+PASS: SBS-4/unknown-verdict a verdict outside the three known values is smoke_infra_error, not a pass or a page
+PASS: SBS-5a new script + old image: probe_absent, no probe exec, no page, deploy continues
+PASS: SBS-5b prod container present, canary absent: the smoke records probe_absent with docker's cause and never execs the live prod container
+PASS: SBS-5c an unresolvable container HOME is smoke_infra_error container_home_unresolved (the probe is not exec'd with a guessed HOME)
+PASS: SBS-5d no usable /dev/urandom nonce is smoke_infra_error nonce_unavailable (the probe is not exec'd with a weak nonce), no page, deploy continues
+PASS: SBS-5e a rejected GitHub App key refuses promotion and the smoke does not run (no probe exec, no ledger), the key gate's exec did run
+PASS: SBS-5f rc 66 from the pre-exec is smoke_infra_error with the bare reason probe_absent (no cause to append), a single pre-exec, no probe exec
+PASS: SBS-5g the host cap firing in the pre-exec is smoke_infra_error host_timeout_before_dispatch, never failed and never a page; the probe is not exec'd
+PASS: SBS-5h an env value straddling the 120-char cut of docker's cause never reaches the ledger, journald or Sentry (scrub first, then cut)
+PASS: SBS-5i/1 pre-exec rc 1 is smoke_infra_error preflight_rc_1 with docker's first stderr line (NOT probe_absent); no page, the probe is not exec'd
+PASS: SBS-5i/125 pre-exec rc 125 is smoke_infra_error preflight_rc_125 with docker's first stderr line (NOT probe_absent); no page, the probe is not exec'd
+PASS: SBS-5i/126 pre-exec rc 126 is smoke_infra_error preflight_rc_126 with docker's first stderr line (NOT probe_absent); no page, the probe is not exec'd
+PASS: SBS-5i/127 pre-exec rc 127 is smoke_infra_error preflight_rc_127 with docker's first stderr line (NOT probe_absent); no page, the probe is not exec'd
+PASS: SBS-5i/66 pre-exec rc 66 (via the generic rc mock) is the one probe_absent answer
+PASS: SBS-5j a hanging pre-exec is killed by SDK_BASH_SMOKE_PREEXEC_TIMEOUT (1 s): smoke_infra_error host_timeout_before_dispatch: preflight, in well under the probe cap, no probe exec
+PASS: SBS-5k lib absent: smoke_infra_error verdict_lib_absent in the ledger and the SDK_BASH_SMOKE row, no page, deploy continues (no rollback)
+PASS: SBS-5k/mutant mutation: a lib-absent branch that reports a pass is caught by SBS-5k (the predicate is false for it)
+PASS: SBS-5l ci-deploy.sh has no environment override of the lib path: the lib is found only next to the script or in /usr/local/bin
+PASS: SBS-6a a replay_only pass after two greens HOLDS the counter (smoke_infra_error coverage_replay_only, consecutive_pass stays 2, first_pass_at unchanged)
+PASS: SBS-6b a pass line with NO coverage field is also a hold (consecutive_pass stays 2), and the infra counter keeps counting (2)
+PASS: SBS-6c a green after the holds resumes the soak (consecutive_pass 3, first_pass_at unchanged) and resets the infra counter
+PASS: SBS-6d four passes from before the shim evidence do not count: the next pass is the first of a new soak
+PASS: SBS-7a no stale warning at 1 or 2 consecutive infra errors; the third emits SDK_BASH_SMOKE_STALE and a Sentry event at level warning
+PASS: SBS-7b the stale warning is never the page: no SANDBOX_CANARY_FAIL row, no level-error event
+PASS: SBS-7c a verdict after the infra errors resets consecutive_infra_error to 0 and starts the soak at 1
+PASS: SBS-8a an unwritable ledger reports smoke_infra_error ledger_write_failed (never a pass), writes no file, logs the failure, and the deploy continues
+PASS: SBS-8b a ledger write failure does NOT silence a real failure: the page row is still emitted
+PASS: SBS-8c the atomic write is a single write_sandbox_canary_state call carrying the extra-JSON argument (no second patch of the ledger)
+PASS: SBS-8d a failed ledger write emits ONE SDK_BASH_SMOKE_STALE row (consecutive_infra_error=1 last_reason=ledger_write_failed) and one warning-level Sentry event
+PASS: SBS-8d2 the ledger-write stale row and its Sentry message say the ledger write failed (consecutive_infra_error not advanced), not that the check is blind
+PASS: SBS-8e a failed write after two recorded infra errors reports consecutive_infra_error=3 with reason ledger_write_failed, exactly once (no double emit)
+PASS: SBS-8f a sdk_bash_smoke_failed verdict whose write failed removes the stale record (no leftover consecutive_pass), still pages, deploy continues
+PASS: SBS-8f/precondition the prior ledger holds consecutive_pass 2 before the failing write (positive control for the rows below)
+PASS: SBS-8f2 a failed verdict whose write failed also raises ONE SDK_BASH_SMOKE_STALE row (ledger_write_failed, counter 1), so the lost write is not silent
+PASS: SBS-8f3 a failed verdict whose write failed does NOT delete a record stamped by another ledger
+PASS: SBS-8f4 a failed verdict whose write failed does NOT delete a record that is not older than this run (checked_at >= t0: it landed)
+PASS: SBS-8g control: an infra verdict whose write failed leaves the previous record untouched (the removal is scoped to a failed verdict)
+PASS: SBS-8h the ledger stamp has one spelling in ci-deploy.sh (the readonly variable) and equals cat-deploy-state.sh's literal at both of its uses
+PASS: SBS-9 a credential-shaped token in the reason is redacted before the ledger, the journald page and the Sentry event
+PASS: T-14081-a fan-out with the CA absent returns 1, logs 'webhook TLS CA unavailable', never calls curl and never reads the secret
+PASS: T-14081-b fan-out with the CA symlink returns 1, logs 'webhook TLS CA unavailable', never calls curl and never reads the secret
+PASS: T-14081-c fan-out with the CA directory returns 1, logs 'webhook TLS CA unavailable', never calls curl and never reads the secret
+PASS: T-14081-d fan-out with the CA mode-000 returns 1, logs 'webhook TLS CA unavailable', never calls curl and never reads the secret
+PASS: T-14081-e fan-out with a self-only peer list is a silent no-op (rc 0, no log line, no curl, no secret read) even with no CA and no hooks.json
+PASS: T-14081-f fan-out classifies a status-less failure: curl rc 35/51/58/59/60/66/77/83/90/91 log class=tls_error and rc 56/28/7/6 log class=unreachable, each with its curl_rc, and return 1
+PASS: T-14081-g1 fan-out HTTP 403 with curl rc 0 returns 1 and logs 'FANOUT: peer 10.9.9.9 NOT accepted (HTTP 403 curl_rc=0 class=http) — deploy-status will surface per-host state'
+PASS: T-14081-g2 fan-out HTTP 502 with curl rc 56 returns 1 and logs 'FANOUT: peer 10.9.9.9 NOT accepted (HTTP 502 curl_rc=56 class=http) — deploy-status will surface per-host state'
+PASS: T-14081-g3 fan-out HTTP 202 with curl rc 28 returns 0 and logs 'FANOUT: peer 10.9.9.9 accepted deploy (HTTP 202) via=https:9443'
+PASS: T-14081-h dial-site census over 11 files (hook ids from hooks.json.tmpl, any depth): each of the 3 allowlisted https dials exactly once, no http:// hook dial, no curl -k/--insecure, no other :9000/:9443 dial; must-fire control fired
+PASS: T-14081-i fan-out with SOLEUR_WEBHOOK_TLS_CA_FILE unset uses the installer's CA path (/etc/soleur/webhook-tls-ca.pem, absent here): refuses before the secret read and names it
+PASS: T-1a-1 verify run gets an absolute, existing, non-deploy DOCKER_CONFIG holding exactly the anonymous config with DOCKER_AUTH_CONFIG unset (#8036 1a)
+PASS: T-1a-3 neither the deploy-config ghcr.io canary nor a DOCKER_AUTH_CONFIG canary is visible to the verifier-image pull (#8036 1a)
+PASS: T-1a-4 anonymous verifier config dir removed after the verify-fail (enforce default) arm; deploy config untouched (#8036 1a)
+PASS: T-1a-4 anonymous verifier config dir removed after the verify-fail arm; deploy config untouched (#8036 1a)
+PASS: T-1a-4 anonymous verifier config dir removed after the verify-ok arm; deploy config untouched (#8036 1a)
+PASS: T-1a-5 content check fails → logged fail-open (anon_config=unavailable via logger only), verify still runs, deploy exits 0 (#8036 1a)
+PASS: T-1a-5 mktemp failure → fallback dir recreated (pre-seeded auth wiped), not $DOCKER_CONFIG, anonymous config, removed after (#8036 1a)
+PASS: T-1a-5c a valid dir with the WRONG content is refused (logged unavailable), never handed to the pull (#8036 1a)
+PASS: T-1a-6 VERIFIED_REF is exactly the repo digest on the ok / verify-fail / fallback / fail-open arms — no new stdout (#8036 1a); verify-fail alone returns 3 (#8609)
+PASS: T-1a-7 the one verify docker run carries --quiet and closes FD 200 (#8036 1a, #5062)
+PASS: T-1b-1 [absent] marker tokens exact, one line, deploy exits 0 (#8036 1b)
+PASS: T-1b-1 [credhelper] marker tokens exact, one line, deploy exits 0 (#8036 1b)
+PASS: T-1b-1 [credsstore] marker tokens exact, one line, deploy exits 0 (#8036 1b)
+PASS: T-1b-1 [inline] marker tokens exact, one line, deploy exits 0 (#8036 1b)
+PASS: T-1b-1 [noghcr] marker tokens exact, one line, deploy exits 0 (#8036 1b)
+PASS: T-1b-1 [unparseable] marker tokens exact, one line, deploy exits 0 (#8036 1b)
+PASS: T-1b-1 [unreadable] marker tokens exact, one line, deploy exits 0 (#8036 1b)
+PASS: T-1b-1 [unsearchable] marker tokens exact, one line, deploy exits 0 (#8036 1b)
+PASS: T-1b-2 no auth / decoded user / token / helper / username canary reaches journald or stdout/stderr; marker reads the fixture (#8036 1b)
+PASS: T-1b-3 exactly one SOLEUR_DEPLOY_GHCR_CONFIG line on the doppler-unavailable path (#8036 1b)
+PASS: T-1b-3 exactly one SOLEUR_DEPLOY_GHCR_CONFIG line on the sweep-declined path, carrying a swept=na_* refusal token (#8036 1c)
+PASS: T-1b-4 an unsearchable GRANDPARENT reads unreadable, never absent (#8036 1b)
+PASS: T-1b-5 each slot's tokens come from ITS path (deploy inline, home credsStore, root credHelper) (#8036 1b)
+PASS: T-1c-1 ci-deploy.sh presents no ghcr.io credential: 0 _docker_login_capture ghcr.io sites, 0 refetch_ghcr_and_relogin defs, 0 registry_pull_event ghcr-fallback sites (#8036 1c)
+PASS: T-1c-10 the FR-C1 breadcrumb survives, reports the FINAL attempt's stderr, and no longer claims a GHCR fallback (#8036 1c)
+PASS: T-1c-11 a zot miss on a same-version reload still reaches the local-cache tier, with no GHCR pull in between (#8036 1c / #6512)
+PASS: T-1c-12 zot exhausted with no local-cache candidate ends image_pull_failed, with zero GHCR pulls (#8036 1c)
+PASS: T-1c-13 on the zot arm every pull and every pull-path emitter names the zot ref, none names a ghcr.io ref (#8036 1c)
+PASS: T-1c-14 the breadcrumb is one line, carries reason=, and is bounded to the stderr TAIL (#8036 1c / FR-C1)
+PASS: T-1c-15 a new-version deploy whose zot pull fails hard-fails rather than serving the older running image (#8036 1c / #6512)
+PASS: T-1c-16 zero doppler reads of GHCR_READ_USER/GHCR_READ_TOKEN, and all three SENTRY_* prefetches survive (#8036 1c / AC-N1)
+PASS: T-1c-17 a deploy performs ZERO ghcr.io logins and at least one zot login (#8036 1c)
+PASS: T-1c-18 a zot-dark deploy still performs ZERO ghcr.io logins (#8036 1c)
+PASS: T-1c-19 no emitted line claims a GHCR path or a second registry, over 11 emitted line(s) (#8036 1c)
+PASS: T-1c-2 sweep removes the deploy config's ghcr.io auth, leaves the zot entry equal as JSON, leaves the (unsweepable) home config byte-identical, and is a no-op on the second deploy (#8036 1c)
+PASS: T-1c-20 all 2 terminal pull failure(s) carry a named zot_gate_status on journald (#8036 1c)
+PASS: T-1c-4 marker reads swept=yes + deploy_ghcr_auth=none on the dirty deploy and swept=no on the clean one (#8036 1c)
+PASS: T-1c-5 the SENTRY_* prefetch still runs and precedes the zot gate's first Doppler read (#8036 1c / #7095)
+PASS: T-1c-6 zot-dark is terminal: zero ghcr.io pulls, image_pull_failed, deploy aborts with the old container live (#8036 1c)
+PASS: T-1c-7 the transient retry fires on the zot arm (3 zot pulls, 0 ghcr) and transient_recovered names the zot ref (#8036 1c / #6525)
+PASS: T-1c-7b an EMPTY PULL_TRANSIENT_RETRY_SLEEPS still disables the retry on the zot arm (exactly one pull) (#8036 1c / #6525)
+PASS: T-1c-8 the swept deploy config keeps mode 0600 and its owning uid (#8036 1c)
+PASS: T-1c-9 with the sweep neutered the ghcr.io auth survives and the marker reads inline — T-1c-2 and T-1c-4 are driveable RED (#8036 1c)
+PASS: T-8037-1 cosign runs as the config owner and DOCKER_CONFIG points at the mounted deploy config (#8037)
+PASS: T-8714-1 COSIGN_IMAGE is off ghcr.io and pinned to the unchanged v3.1.1 digest (#8714 5.3b-iii)
+PASS: T-8714-2 a verifier pull failure (DNS/429/5xx/TLS/i-o/reset/timeout/deadline/dial) is cosign_absent; overlapping identity/signature errors stay wrong_identity; non-pull daemon errors stay verify_failed
+PASS: T-9294-1 fan-out under an `or` of two or three matches, behind a non-HMAC matcher that carries a secret, and nested under an `and`, signs with the FIRST HMAC match's secret (byte-identical to the independent oracle, different from the second secret's signature) and forwards once, ignoring a decoy hook's secret and any secret outside the trigger-rule
+PASS: T-9294-2 fan-out fails closed under the `or` shapes: an empty, null, absent or non-string first HMAC secret (the second is NOT used as a fallback), no HMAC match under the rule, and no deploy-peer rule each return 1, log FANOUT and never call curl
+PASS: T-9294-3 fan_out_to_peers reads the secret of the first payload-hmac-sha256 match under the deploy-peer trigger-rule (one comment-stripped site) and no longer reads a bare .match.secret
+PASS: T-9795-1 fan-out: one curl whose WHOLE argv equals the pinned list (no forbidden token: -k/-sk/--insecure, --proxy/-x, -L/--location, --capath, --tlsv1.2, --proto =all; --proto/--proto-redir/--tlsv1.3/--cacert exactly once) to https://<peer>:9443/hooks/deploy-peer with --proto/--proto-redir =https, --tlsv1.3 and --cacert <pinned CA> (no -k/--insecure, no :9000), the JSON body and content type, no signature or 64-hex run in argv, --config - present, transport confined (--disable --noproxy), and the accepted line ends via=https:9443
+PASS: T-9795-2 fan-out: the stdin config is exactly the HMAC-SHA256 of the payload under the hook secret
+PASS: T-9799-1 fan-out: 33 (11 secrets x 3 commands) signatures are 64-hex and byte-identical to openssl dgst -sha256 -hmac, incl. 63/64/65/200-byte, shell-hostile, space-padded, non-ASCII and multi-line keys
+PASS: T-9799-2 fan-out: the hook secret appears on no argv (curl, python3, openssl), in no log line and not in curl's stdin config; openssl is never invoked; python3 runs once as -I -c
+PASS: T-9799-3 fan-out: the key is in the python3 call's environment as HMAC_KEY, and the secret is in NO variable of curl's environment under any name
+PASS: T-9799-4 fan-out fails closed: empty secret, the string null, python3 unavailable (127), a non-hex signature, 64 hex plus a trailing line, 63 hex and 65 hex each return 1, log a FANOUT line and never call curl
+PASS: T-9799-5 ci-deploy.sh has no openssl dgst/mac signing site, one per-command HMAC_KEY python3 signer, and HMAC_KEY is never exported
+PASS: T-9799-6 fan-out under set -euo pipefail with python3 absent: the failure is LOGGED and returned (not a silent abort of the deploy script), and curl is never called
+PASS: T-LEASE-ORDER lease written (L34) before drain loop (L42) — start-race closed
+PASS: T-PARITY lease basename agrees across bash + TS ('.deploy-lease')
+PASS: T-WALLCLOCK IN_FLIGHT_CEILING_S 4800s − CRON_DRAIN_TIMEOUT 4200s ≥ 300s overhead
+PASS: T-ZOT-2 a failed zot pull attempts NO ghcr.io pull -- the atomic fallback is retired (#8036 1c)
+PASS: T-ZOT-3 zot dark is terminal -- zero pulls of any registry, image_pull_failed, old container live (#8036 1c)
+PASS: T1 drain waited for in-flight cron (counter→0), no timeout, lease cleared on success
+PASS: T2 drain timeout sets cron_drain_timed_out=true and does not fail the deploy
+PASS: T3 no-cron deploy: zero-wait drain (0s), no timeout
+PASS: T6 canary torn down before the drain loop in the swap branch (memory-dwell fix)
+PASS: T7 cron_in_flight is pool-agnostic (pgrep -f claude) with its own probe timeout
+PASS: T9 CRON_DRAIN_TIMEOUT default 4200s ≥ max per-function ceiling 70min (Ns)
+PASS: WARN cosign verify FAIL does not block the deploy (#5933 Item 4)
+PASS: WARN inspect_failed (no RepoDigest) does not block the deploy (#5933 Item 4)
+PASS: a boundary-straddling token is fully redacted — redaction provably precedes truncation
+PASS: a host that last resolved https and now resolves http emits https_to_http (warning) without failing the deploy
+PASS: a real duplicate INNGEST_BASE_URL still fails the canary: check=inspect cause=url_count with the counts, reason canary_inngest_link_inspect_failed, only the canary started
+PASS: a snapshot bound to another Doppler project fails the deploy (reason=inngest_link_scope_mismatch), no docker run
+PASS: absent credential file is a no-op under set -e (does not abort the deploy)
+PASS: all 1 hatch call site(s) emit from ( … ) || true — a telemetry failure cannot abort a deploy
+PASS: all 12 transient shapes matched; all 7 auth/manifest shapes rejected
+PASS: all 6 errno arms fire with their own token; 16 kw TOKENS closed + lowercase; 6 INFERRED errno LITERALS lowercase (Sharp Edge #1); every arm literal outside [A-Za-z0-9_] (AC4) and readable by the alphabet check
+PASS: arbitrary image rejected
+PASS: backtick injection in tag rejected
+PASS: bad tag writes reason=tag_malformed (reason=tag_malformed exit_code=1 script_exit=1)
+PASS: bare 401 shape with no status: prefix → login_class=authn_rejected
+PASS: both-fail + running image present → reused local image (rc=0), local-cache level=warning, cosign_reused_local_reload
+PASS: bwrap canary failure triggers rollback
+PASS: bwrap canary sandbox check runs during deploy
+PASS: bwrap sandbox failure writes reason=canary_sandbox_failed
+PASS: canary /dashboard 5xx writes reason=canary_dashboard_5xx (reason=canary_dashboard_5xx exit_code=1 script_exit=1)
+PASS: canary /login 5xx writes reason=canary_login_failed (reason=canary_login_failed exit_code=1 script_exit=1)
+PASS: canary Layer 3 JWT-claims failure writes reason=canary_layer3_jwt_claims (reason=canary_layer3_jwt_claims exit_code=1 script_exit=1)
+PASS: canary container run crash writes reason=unhandled (reason=unhandled exit_code=1 script_exit=1)
+PASS: canary crash cleans up env file
+PASS: canary crash on start: no health check, old untouched
+PASS: canary error-boundary marker in body writes reason=canary_error_boundary (reason=canary_error_boundary exit_code=1 script_exit=1)
+PASS: canary failure: rollback preserves old container
+PASS: canary health failure writes reason=canary_health_failed (reason=canary_health_failed exit_code=1 script_exit=1)
+PASS: canary success: correct docker trace order
+PASS: case inngest writes success_degraded_durability on a degraded 0-exit deploy (#5547 AC5b)
+PASS: ci-deploy.sh has 'set -m' and the canonical TERM/INT trap installed
+PASS: ci-deploy.sh stages inngest-redis.{conf,service} + inngest-redis-bootstrap.sh to /tmp (#5547 Gap 1 / AC1)
+PASS: command substitution in tag rejected
+PASS: connection closed mid-flight → login_class=transport
+PASS: cosign trust anchor unchanged (pinned v3.1.1 SHA + offline trusted-root + identity regexp) — Phase 4 continuity
+PASS: cred-store EACCES (H-A/H-C — NOT a network fault) → login_class=cred_store
+PASS: credential file absent (cred_file=absent)
+PASS: credential file is PARSED not sourced — $(...) and backticks stay literal, token overrides, stray keys ignored
+PASS: credential file readable (cred_file=present)
+PASS: credential file unreadable (cred_file=unreadable)
+PASS: credential-path rewrite reaches the shipped literal (6 sites)
+PASS: cron-plan loop owns its pinned budget (cron_max_attempts=10 drives the second loop; both probes --max-time 5) — #5145
+PASS: default schedule (unset ⇒ 2 4) retries — exactly 3 zot pulls (1+2), backoff durations exactly '2 4', transient_exhausted (kills the empty-default regression)
+PASS: deploy and deploy-peer carry distinct SOLEUR_DEPLOY_HOOK_ID values
+PASS: deploy inngest _ <tag> refuses a disabled_unattributed unit → inngest_disabled_unattributed_deploy_refused, no DOCKER_TRACE:pull
+PASS: deploy inngest _ <tag> refuses a quiesced unit → inngest_quiesced_deploy_refused, no DOCKER_TRACE:pull
+PASS: deploy inngest restart latest rejected as image_mismatch (reason=image_mismatch exit_code=1 script_exit=1)
+PASS: deploy inngest success path gates on verify_inngest_health (#4652 AC3 wiring)
+PASS: docker config relocated off ProtectHome (/mnt/data default; DOCKER_CONFIG assigned exactly once; no /home/deploy)
+PASS: docker inspect failing: check=inspect cause=inspect_failed with zero counts, no cause=none
+PASS: docker pull fail writes reason=image_pull_failed (#6005) (reason=image_pull_failed exit_code=1 script_exit=1)
+PASS: docker pull failure: no canary started
+PASS: doppler download failure exits with error
+PASS: doppler error message included in output
+PASS: doppler fetch failure -> image_pull_failed, cause named cred_read_failed (#8036 1c)
+PASS: doppler success deploys successfully
+PASS: doppler token absent (doppler_token=absent)
+PASS: doppler token present (doppler_token=present)
+PASS: empty command rejected
+PASS: empty command writes reason=command_missing (reason=command_missing exit_code=1 script_exit=1)
+PASS: empty override disables the retry — exactly 1 zot pull (no retry), still classified network
+PASS: enable fails closed when enable fails (inngest_enable_failed) (reason=inngest_enable_failed exit_code=1 script_exit=1)
+PASS: enable fails closed when serving is unverified (inngest_reenable_unverified) (reason=inngest_reenable_unverified exit_code=1 script_exit=1)
+PASS: enable fails closed when start fails (inngest_start_failed) (reason=inngest_start_failed exit_code=1 script_exit=1)
+PASS: enable fails closed when the unit is not enabled afterward (reason=inngest_reenable_unverified exit_code=1 script_exit=1)
+PASS: enable failure after the retire: inngest_enable_failed with the marker already removed
+PASS: enable inngest succeeds (enable + start + verify serving+enabled) (reason=enabled exit_code=0 script_exit=0)
+PASS: enable is idempotent on an already-enabled unit (reason=enabled exit_code=0 script_exit=0)
+PASS: enable retires the capture and removes the marker BEFORE enable/start (logged)
+PASS: enable web-platform rejected (component_not_enableable) (reason=component_not_enableable exit_code=1 script_exit=1)
+PASS: enable with no capture/marker logs capture=none marker_removed=false
+PASS: err tail ≤200B, control-stripped, dp.st.-redacted — and populated (200B)
+PASS: errno_chars=22 for both live datums (stderr_chars 96 AND 97) — invariant under the uint32 suffix, no echo
+PASS: exhausted — rc=1, 3 zot pulls (1+2 retries), failure tagged network/transient_exhausted, no recovery
+PASS: fanout_peers ABSENT on a no-peers run (the deploy-peer-received shape)
+PASS: fanout_peers ABSENT when every peer filtered to self
+PASS: fanout_peers drops self (127.0.0.1) and blank entries
+PASS: fanout_peers persisted for a fan-out deploy (reason ok on a 202 accept)
+PASS: five fields rejected (extra arg)
+PASS: flag absent + hostile snapshot CA: the deploy succeeds and nothing is installed or even validated
+PASS: flag absent: canary + prod get INNGEST_BASE_URL=http://10.0.1.40:8288, NODE_EXTRA_CA_CERTS and the :ro CA volume; placeholder + http link env written
+PASS: flag absent: canary layer 5 does not run, both runs keep INNGEST_BASE_URL=http://10.0.1.40:8288 once, the snapshot CA is NOT installed (empty placeholder)
+PASS: flag off + canary fails: the previously pinned CA is still at the bind-source path (the live https container's restart keeps its trust anchor)
+PASS: flag off + scrub cannot write: the error is logged and the deploy continues with the env-file unchanged
+PASS: flag off + successful deploy: the stale pinned CA is replaced by the empty placeholder after the production container started
+PASS: flag on + a failing in-container check: deploy fails before the swap, the event names check=health cause=ECONNREFUSED
+PASS: flag on + a healthy listener with a short -w line (rc 0, code 200): the gate passes, both containers start, and the deploy state has no inngest_link_selfgate_phase key
+PASS: flag on + keyCertSign CA: refused (reason=inngest_link_ca_invalid why=ca), no container started
+PASS: flag on + negative control accepted: deploy fails (reason=canary_inngest_link_failed), only the canary was started, last-scheme not recorded, event carries check=negative_control cause=accepted
+PASS: flag on + scrub cannot write: aborts (reason=inngest_env_scrub_failed, stage=write), no container started, last-scheme not recorded
+PASS: flag on + the incident signature (TLS verified, rc 56): deploy fails (reason=inngest_link_selfgate_failed), no docker run, the event reads phase=request tcp=3 tls=3 verify=0, and the deploy state carries inngest_link_selfgate_phase=request
+PASS: flag on + unusable CA: exit non-zero, reason=inngest_link_ca_invalid, no docker run (the old container keeps serving)
+PASS: flag on + valid CA: canary AND prod run with INNGEST_BASE_URL=https://10.0.1.40:8443 exactly once (not clobbered), canary layer 5 passed, CA installed, last-scheme=https
+PASS: flock contention writes reason=lock_contention (reason=lock_contention exit_code=1 script_exit=1)
+PASS: flock rejects concurrent deploy
+PASS: ghcr.io absent from cron-egress-allowlist.txt (ADR-087 — no container allowlist widening) (#6005)
+PASS: happy path writes reason=ok (reason=ok exit_code=0 script_exit=0)
+PASS: harness self-test — row_verdict / assert_state_contains / assert_exit_contains each REJECT a must-fail input (and row_verdict accepts a must-pass one)
+PASS: hatch fired on the unclassified path; neither sink carries the canary or the secret
+PASS: hook id reported when passed (hook=deploy-peer)
+PASS: hook id unset when unpassed (hook=unset)
+PASS: host :443 held by something else: refused (host_443_in_use) after the plugin seed, before the canary starts or the old container stops
+PASS: initial running state has populated tag/component (tag=v1.0.0 component=web-platform)
+PASS: inngest (non-web) both-fail reached the pull (reason=image_pull_failed) → tier does NOT fire (web-only guard), no local-cache event
+PASS: inngest deploy routes through docker pull (trace mode)
+PASS: inngest-server start-writer inventory matches the per-file pins (18 lines across 9 files) (Guard 2 #6c)
+PASS: inngest-wiped-volume-verify.sh keeps its shape-only quiesced_refused gate ahead of its start (contract §3)
+PASS: inngest: wrong image rejected
+PASS: inngest_quiesce_state() is byte-identical across 3 definitions: ci-deploy.sh inngest-inventory.sh inngest-rearm-reminders.sh (contract §2)
+PASS: inngest_quiesce_state: ActiveEnterTimestamp AFTER marker epoch (void) → disabled_unattributed
+PASS: inngest_quiesce_state: ActiveEnterTimestamp BEFORE marker epoch → quiesced
+PASS: inngest_quiesce_state: ActiveEnterTimestamp n/a (after a reboot — not void) → quiesced
+PASS: inngest_quiesce_state: activating+disabled → not_quiesced
+PASS: inngest_quiesce_state: active+disabled + valid marker → not_quiesced
+PASS: inngest_quiesce_state: after a failed enable (inactive+disabled, the row's marker path retired) → disabled_unattributed
+PASS: inngest_quiesce_state: failed+disabled + valid marker → quiesced
+PASS: inngest_quiesce_state: inactive+disabled + valid marker → quiesced
+PASS: inngest_quiesce_state: inactive+disabled, no marker → disabled_unattributed
+PASS: inngest_quiesce_state: inactive+enabled + valid marker → not_quiesced
+PASS: inngest_quiesce_state: inactive+not-found → not_quiesced
+PASS: inngest_quiesce_state: inactive+static → not_quiesced
+PASS: inngest_quiesce_state: marker epoch 8 digits → disabled_unattributed
+PASS: inngest_quiesce_state: marker epoch is a string → disabled_unattributed
+PASS: inngest_quiesce_state: marker not JSON → disabled_unattributed
+PASS: inngest_quiesce_state: marker v=2 → disabled_unattributed
+PASS: insecure-registries gap → login_class=tls_mismatch
+PASS: invocation cap fired on the 3rd sleep past a cap of 2 and named itself exactly once in a channel the call site's >/dev/null cannot swallow
+PASS: journald carries the enum; raw stderr absent from the whole sink
+PASS: latest tag rejected
+PASS: layered canary: /dashboard 5xx → rollback (no swap)
+PASS: layered canary: /dashboard renders error.tsx sentinel in body → rollback
+PASS: layered canary: /login 5xx → rollback (no swap)
+PASS: layered canary: /login returns empty body → rollback
+PASS: layered canary: Layer 3 JWT-claims check fails → rollback
+PASS: layered canary: the logger mock received the Layer 3 failure output on stdin (drained first)
+PASS: leftover soleur-web-platform aborts deploy with ADR-027 message (no prod docker-run after abort)
+PASS: literal 403 → authz_denied, never authn_rejected
+PASS: long-running docker children close FD-200 lock (200>&-) — #5062 guard
+PASS: low disk space rejects deploy
+PASS: low disk writes reason=insufficient_disk_space (reason=insufficient_disk_space exit_code=1 script_exit=1)
+PASS: malformed command writes reason=command_malformed (reason=command_malformed exit_code=1 script_exit=1)
+PASS: manifest → 1 zot pull (no retry), manifest_unknown, empty recovery_stage
+PASS: marker carries no credential bytes
+PASS: missing doppler binary -> image_pull_failed, cause named no_doppler_binary (#8036 1c)
+PASS: neither emitter body contains any expansion but ${1:-} — incapable of echoing, whatever the verb
+PASS: network-shaped read failure → loud per-secret markers, the prelude does NOT abort, and the run reaches the gate (#7095 fail-open, narrowed by #8036 1c)
+PASS: new-version deploy (running image is an older version) → tier does NOT fire, hard image_pull_failed (no stale-bits rollback)
+PASS: newline injection rejected
+PASS: no Sentry POST is attempted with SENTRY_* unset (the beacon is inert here, as documented)
+PASS: no fallback to /mnt/data/.env
+PASS: no host-side docker cp/create/-delete/.seed-complete remnant survives on soleur-plugin-seed (#8743)
+PASS: no token + no URL → pre-provisioning; never mislabelled a read failure
+PASS: non-zero exit WITH partial stdout (empty=0) → SOLEUR_DEPLOY_CRED_FAIL rc=1 empty=0 + gate says NOT pre-provisioning
+PASS: non-zero exit with stderr → SOLEUR_DEPLOY_CRED_FAIL rc=1 empty=1 + gate says NOT pre-provisioning
+PASS: nothing on :443: the deploy proceeds
+PASS: op=quiesce-web poll window (600s) covers host quiesce worst case (475s) — #6178 drift guard
+PASS: pipe injection in tag rejected
+PASS: private NIC not up (#6415 class) → login_class=transport
+PASS: prod+canary docker run carry --memory/--memory-swap/--init from named caps; both set --max-old-space-size below the cap (#5417 AC1/AC3)
+PASS: production start failure after canary success
+PASS: production start failure writes reason=production_start_failed (reason=production_start_failed exit_code=1 script_exit=1)
+PASS: pull_failure_event threads --arg h "${HOST_ID:-}" into tags.host_id (#6396)
+PASS: quiesce (active) captures BEFORE disable+stop and writes the marker {v,epoch,boot_id,host_id,run_id,capture_sha256==sha256(capture),capture_count}
+PASS: quiesce capture is bounded (QUIESCE_CAPTURE_TIMEOUT) → quiesce_capture_failed, nothing stopped
+PASS: quiesce capture stderr with postgresql://h/db is scrubbed before journald
+PASS: quiesce fails closed when /health is down but the unit is still active (reason=inngest_still_serving exit_code=1 script_exit=1)
+PASS: quiesce fails closed when inngest still serves (inngest_still_serving) (reason=inngest_still_serving exit_code=1 script_exit=1)
+PASS: quiesce fails closed when the capture fails (quiesce_capture_failed) and stops NOTHING
+PASS: quiesce fails closed when the unit stays enabled (inngest_still_enabled)
+PASS: quiesce inngest re-dispatch on a quiesced unit succeeds (not-serving + not-enabled + marker)
+PASS: quiesce of a static (no-[Install]) unit verifies not-serving but ends quiesced_shape_unrecognized
+PASS: quiesce on activating+disabled (not_quiesced) → quiesce_capture_unavailable, no capture/disable/stop
+PASS: quiesce on an absent unit (not-found + inactive) succeeds with no capture and no marker
+PASS: quiesce on deactivating+enabled (not_quiesced) → quiesce_capture_unavailable, no capture/disable/stop
+PASS: quiesce on failed+enabled (not_quiesced) → quiesce_capture_unavailable, no capture/disable/stop
+PASS: quiesce on inactive+disabled (disabled_unattributed) → quiesce_capture_unavailable, no capture/disable/stop
+PASS: quiesce on inactive+enabled (not_quiesced) → quiesce_capture_unavailable, no capture/disable/stop
+PASS: quiesce on inactive+static (not_quiesced) → quiesce_capture_unavailable, no capture/disable/stop
+PASS: quiesce proceeds on an empty capture (captured:0, marker capture_count=0)
+PASS: quiesce re-dispatch on a quiesced unit: no capture, marker untouched (epoch unchanged) → quiesced
+PASS: quiesce refuses a capture that persisted no file (quiesce_capture_failed, nothing stopped)
+PASS: quiesce tolerates an already-stopped unit on re-dispatch (stop non-zero)
+PASS: quiesce verify is PESSIMISTIC (a serve on probe 2 blocks quiesced) — reason=inngest_still_serving
+PASS: quiesce web-platform rejected (component_not_quiescible) (reason=component_not_quiescible exit_code=1 script_exit=1)
+PASS: quiesce: marker write failure → quiesce_marker_write_failed, no disable/stop
+PASS: rc=0 + empty stdout (the unmeasured shape) → SOLEUR_DEPLOY_CRED_FAIL rc=0 empty=1 + gate says NOT pre-provisioning
+PASS: rc=127 (docker absent) rides the line with no stderr to classify
+PASS: resolve_env_file's doppler-absent and token-absent arms are present and fail-closed (source guard; unreachable through a full deploy since #8036 1c)
+PASS: restart handler stays pure (no enable/disable folded in) — #6178 regression guard
+PASS: restart inngest health failure (reason=inngest_health_failed exit_code=1 script_exit=1)
+PASS: restart inngest succeeds (reason=success exit_code=0 script_exit=0)
+PASS: restart inngest succeeds when cron plan de-planned (advisory, #5159) (reason=success exit_code=0 script_exit=0)
+PASS: restart inngest systemctl failure (reason=inngest_restart_failed exit_code=1 script_exit=1)
+PASS: restart of an inert component rejected (component_not_restartable) (reason=component_not_restartable exit_code=1 script_exit=1)
+PASS: restart proceeds on an ACTIVE disabled unit → success
+PASS: restart proceeds on is-enabled=enabled + inactive (not the quiesced shape) → success
+PASS: restart proceeds on is-enabled=enabled-runtime + inactive (not the quiesced shape) → success
+PASS: restart proceeds on is-enabled=masked + inactive (not the quiesced shape) → success
+PASS: restart proceeds on is-enabled=not-found + inactive (not the quiesced shape) → success
+PASS: restart proceeds on is-enabled=static + inactive (not the quiesced shape) → success
+PASS: restart refuses a disabled unit with NO marker → inngest_disabled_unattributed_restart_refused (distinct reason), no restart verb
+PASS: restart refuses a failed+disabled unit (the post-SIGKILL quiesce shape) and logs unit=failed
+PASS: restart refuses a quiesced unit (inactive+disabled+marker) → inngest_quiesced_restart_refused, no restart verb
+PASS: restart vector fans out to peers AFTER local restart+verify (VERIFY → FANOUT → SUCCESS ordering)
+PASS: restart vector skips the inngest quiesce refusal (quiesced inngest shape + marker → arm still runs)
+PASS: restart vector succeeds on an active unit — exact try-restart argv in the sudo log, component=vector frame
+PASS: restart vector: a non-accepted peer fan-out → vector_peer_fanout_unaccepted
+PASS: restart vector: active but timestamp not advanced → vector_restart_unverified
+PASS: restart vector: exit-0-but-inactive (try-restart no-op) → vector_restart_unverified
+PASS: restart vector: sudo/try-restart rc≠0 → vector_restart_failed (verify never reached)
+PASS: restart web-platform rejected (reason=component_not_restartable exit_code=1 script_exit=1)
+PASS: restart workflow client window (600s) covers verify worst case (400s) — #5145 drift guard
+PASS: restart-purity guard captured a non-empty block containing 'systemctl restart' (awk range not vacuous)
+PASS: restart: a marker older than the unit's ActiveEnterTimestamp is void → inngest_disabled_unattributed_restart_refused
+PASS: running image absent → hard image_pull_failed (unchanged), no local-cache event
+PASS: script_sha is a 12-char truncated digest
+PASS: seed is one container-side docker run: --rm --name soleur-plugin-seed -u 0 --entrypoint /bin/sh, -v <mount>:/plugin-mount, -e SEED_TAG, verified-digest ref, probe→clear→cp -a→sentinel argv (#8743)
+PASS: seed run failure aborts with plugin_seed_copy_failed and never reaches the canary (#8743)
+PASS: semicolon injection in tag rejected
+PASS: seq mock still collapses loops to one iteration, and ci-deploy.sh has no absolute-path sleep
+PASS: single _pull_result_is_transient definition; pull_failure_event calls the shared predicate (no inline network regex)
+PASS: single word rejected
+PASS: sleep mock installs by DEFAULT, is suppressed by MOCK_SLEEP_REAL=1, and is reinstated when MOCK_SLEEP_LOG requests recording
+PASS: snapshot NODE_EXTRA_CA_CERTS: refused by the overlay (github_app_key_env_hijack), no container started
+PASS: snapshot pins INNGEST_BASE_URL (flag off): scrubbed (env_scrubbed removed=1), canary and prod each carry exactly one INNGEST_BASE_URL and one NODE_EXTRA_CA_CERTS in their effective env
+PASS: snapshot pins INNGEST_BASE_URL (flag on): scrubbed (env_scrubbed removed=1), canary and prod each carry exactly one INNGEST_BASE_URL and one NODE_EXTRA_CA_CERTS in their effective env
+PASS: snapshot without DOPPLER_PROJECT/CONFIG lines + flag absent: the deploy proceeds on http with a scope_unverified warning
+PASS: socket blocked (permission denied is NOT authz) → login_class=transport
+PASS: ss unavailable: fails CLOSED (host_443_check_unavailable), canary never started, old container untouched
+PASS: stale sentinel cleared; new run's explicit reason is preserved
+PASS: start-writer inventory regexes match the flag-bearing forms and reject stop/is-enabled/-probe units (positive control)
+PASS: stderr classified to the enum; raw stderr absent from the payload
+PASS: stderr_chars=606 — the true length, past the 400 truncation edge
+PASS: stdout_chars=605 — a real length; a boolean or a truncation would be <=1 or 400
+PASS: successful deploy cleans up env file
+PASS: suffix injection rejected
+PASS: tag with extra suffix rejected
+PASS: tag without v prefix rejected
+PASS: the Sentry POST DOES fire when the DSN components are present
+PASS: the doppler stderr tail rides the marker (it is no longer discarded)
+PASS: the journald marker fires with SENTRY_* absent (the credential-independent carrier)
+PASS: the marker's parenthetical is reason-accurate (not 'configured but inactive')
+PASS: the prelude names every unreadable SENTRY_* secret, and reads no GHCR secret at all (#8036 1c)
+PASS: the running prod container already owns :443 (docker port succeeds): a redeploy proceeds
+PASS: the shared curl profile printer refused no profile or write-out variable in this suite
+PASS: the shipped block reads /etc/default/soleur-doppler-token (path literal pinned)
+PASS: the three unclassified states emit three DISTINCT payloads
+PASS: three fields rejected
+PASS: tls_mismatch stays out of the authn_rejected bucket
+PASS: tok ∈ SUT-derived closed set (9 members); kw ∈ ^([a-z]+,)*$ — 433 inputs across BOTH emitters
+PASS: transient (rc!=0) retried exactly twice (2); healthy read once (1); rc=0-empty NOT retried (1)
+PASS: transient recovered — 2 zot pulls (blip+retry), transient_recovered event, no failure event
+PASS: transient→manifest tail — 2 pulls, manifest_unknown, empty recovery_stage (discriminator not polluted)
+PASS: transport failure → login_class=transport
+PASS: trap writes exit_code=124 reason=timeout, repro exits 124, no orphan children
+PASS: two fields rejected
+PASS: unknown action rejected
+PASS: unknown action writes reason=action_unknown (reason=action_unknown exit_code=1 script_exit=1)
+PASS: unknown component rejected
+PASS: unknown component writes reason=component_unknown (reason=component_unknown exit_code=1 script_exit=1)
+PASS: unrecognized stderr → login_class=unclassified
+PASS: unsafe PLUGIN_MOUNT_DIR refuses the seed with plugin_seed_mount_unsafe before any docker run (#8743)
+PASS: unset DOPPLER_TOKEN -> image_pull_failed, cause named no_doppler_token (#8036 1c)
+PASS: unverifiable scope + flag absent + last-scheme=https: the deploy fails closed (inngest_link_scope_mismatch), no container started, last-scheme untouched
+PASS: userns sysctl drift detector present and non-blocking
+PASS: verify_inngest_health emits degraded advisory + redis-not-active FAIL, keys on --postgres-max-open-conns sentinel, no dead --redis-uri-absent branch (#5547 AC5 / #5560)
+PASS: web-platform deploy succeeds
+PASS: web-platform deploy with inngest down on a disabled_unattributed unit → no restart hint
+PASS: web-platform deploy with inngest down on a not_quiesced unit → restart hint
+PASS: web-platform deploy with inngest down on a quiesced unit → no restart hint
+PASS: web-platform: docker run has --tmpfs /tmp:size=256m without noexec
+PASS: web-platform: docker run has -e CRON_WORKSPACE_ROOT=/workspaces
+PASS: web-platform: docker run has -e SOLEUR_HOST_ID on both canary and prod
+PASS: web-platform: docker run has apparmor=soleur-bwrap
+PASS: web-platform: prod docker run mounts the egress-tokens dir and sets SOLEUR_EGRESS_REAPER=1
+PASS: web-platform: prune runs before pull
+PASS: workspaces-cutover.sh keeps its shape-only disabled guards on the reconcile start and the dead-man start (contract §3)
+PASS: write_state self-IP filter is shape-identical to fan_out_to_peers' (probe ×2, *" <var> "* member test in each)
+PASS: wrong image writes reason=image_mismatch (reason=image_mismatch exit_code=1 script_exit=1)
+PASS: zot 5xx (OOM/restart window) → login_class=server_error http=500
+PASS: zot OOM/restart mid-connection → login_class=transport
+PASS: zot serves → tier never reached, no local-cache event (rc=0)
+PASS: zot-arm log carries reason=<bounded, newline-collapsed stderr tail> on ONE line
+PASS: zot-primary pulls the zot ref + cosign --allow-insecure-registry + unchanged trust root/identity (Edge B, Phase 4)
+PASS: zot-served topology (ZOT_ACTIVE both-fail) → rescued via running image ID (post-pull reason: ok)
+PASS: zot_gate_degraded_event threads --arg h "${HOST_ID:-}" into tags.host_id

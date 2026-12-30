@@ -55,6 +55,9 @@
 #           egress lint (its uid-cloudflared origin rows equal bastion-connector-origins.lock as a set, every 7844
 #           row binds uid cloudflared and the two tunnel /24s), the sshd lint (CONNECTOR_STAGE_ORDER, the
 #           second from= line) and the egress/sshd mutation rows; its stored size is printed against the cap.
+#           (#13918) The real probe, run on that render's nftables baseline, dials exactly the origins lock; the
+#           connector unit keeps its four sandboxing directives; and the tftest's holders-lock expression, lifted from
+#           tests/bastion-jump-locals.tftest.hcl, reads a number only from a lock with one well-formed data line.
 #
 # INSTRUMENT. bastion-cloud-init.yml is a templatefile() source, so every EGRESS/HOSTKEY/BUDGET row
 # renders it through `terraform console` (rows can arrive through template variables). Mutation rows
@@ -82,6 +85,8 @@ PROOF_SH="$DIR/bastion-hostkey-proof.sh"
 JUMP_LOCK="$DIR/bastion-jump-inputs.lock"
 ORIGINS_LOCK="$DIR/bastion-connector-origins.lock"
 CONN_SH="$DIR/bastion-connector.sh"
+HOLDERS_LOCK="$DIR/tunnel-connector-holders.lock"
+JUMP_TFTEST="$DIR/tests/bastion-jump-locals.tftest.hcl"
 
 cases=0
 passes=0
@@ -98,7 +103,7 @@ passes=0
 fails=0
 
 harness() { printf 'HARNESS: %s\n' "$1" >&2; exit 2; }
-for f in "$TPL" "$EGRESS_SH" "$BEAT_SH" "$BKM_SH" "$TF" "$WEB_TPL" "$LINT" "$PROOF_SH" "$JUMP_LOCK" "$ORIGINS_LOCK" "$CONN_SH"; do [[ -s "$f" ]] || harness "missing $f"; done
+for f in "$TPL" "$EGRESS_SH" "$BEAT_SH" "$BKM_SH" "$TF" "$WEB_TPL" "$LINT" "$PROOF_SH" "$JUMP_LOCK" "$ORIGINS_LOCK" "$CONN_SH" "$HOLDERS_LOCK" "$JUMP_TFTEST"; do [[ -s "$f" ]] || harness "missing $f"; done
 command -v python3 >/dev/null 2>&1 || harness "python3 is required"
 python3 -c 'import yaml' 2>/dev/null || harness "PyYAML is required"
 WORK="$(mktemp -d "${TMPDIR}/bastion.XXXXXXXX")" || harness "mktemp failed"
@@ -257,6 +262,11 @@ JUMP_SET="$(printf '%s' "$JUMP_TARGETS" | sed 's/ /, /g')"
 # JSON {a, t, s} built from fixed sha256 digests, never a live value) so the stored-size line is a real measure.
 ORIGIN_ELEMS="$(grep -vE '^[[:space:]]*(#|$)' "$ORIGINS_LOCK" | sed 's/:/ . /' | paste -sd, - | sed 's/,/, /g')"
 [[ "$ORIGIN_ELEMS" =~ ^[0-9.]+\ \.\ [0-9]+(,\ [0-9.]+\ \.\ [0-9]+)*$ ]] || harness "bastion-connector-origins.lock is unreadable"
+# (#12868 PR 1) local.bastion_deploy_origin: the host tunnel.tf's deploy. origin names, at its var.web_hosts address on :9443.
+DEPLOY_KEY="$(sed -nE 's/^  tunnel_origin_deploy +=.*\["(web-[0-9]+)"\]\.private_ip\}:9443"$/\1/p' "$DIR/tunnel.tf")"
+DEPLOY_ORIGIN="$(K="${DEPLOY_KEY:-none}" awk 'index($0, "    \"" ENVIRON["K"] "\" = {") == 1 && match($0, /private_ip = "[0-9.]+"/) { print substr($0, RSTART + 14, RLENGTH - 15) ":9443" }' "$DIR/variables.tf")"
+export DEPLOY_KEY
+[[ "$DEPLOY_ORIGIN" =~ ^[0-9.]+:9443$ ]] || harness "the deploy. origin not read from tunnel.tf and variables.tf"
 FIXTURE_TUNNEL_TOKEN="$(python3 -c 'import base64, hashlib, json; h = lambda s: hashlib.sha256(s.encode()).hexdigest(); print(base64.b64encode(json.dumps({"a": h("fixture-a")[:32], "t": "%s-%s-%s-%s-%s" % (lambda x: (x[:8], x[8:12], x[12:16], x[16:20], x[20:32]))(h("fixture-t")), "s": base64.b64encode(bytes.fromhex(h("fixture-s"))).decode()}, separators=(",", ":")).encode()).decode())')"
 # (#13782 D4) A synthesized stand-in for the webhook TLS trust anchor (a P-256 leaf, IP SAN, as webhook-tls.tf mints):
 # the connector-on render's CA input, and the size the BUDGET row measures.
@@ -270,9 +280,9 @@ tpl_inputs() { # <egress-script> <private-key> <public-key>
   local tok='""' ca='""'
   [[ "${CONN:-false}" != true ]] || tok="base64encode(\"TUNNEL_TOKEN=$FIXTURE_TUNNEL_TOKEN\\n\")"
   [[ "${CONN:-false}" != true ]] || ca="filebase64(\"$WORK/wtls-ca.pem\")"
-  printf '{ host_name="soleur-bastion", sentry_dsn="%s", sentry_ingest_host="o1.ingest.de.sentry.io", private_ip="10.0.1.70", host_ssh_ed25519_private_key=file("%s"), host_ssh_ed25519_public_key=trimspace(file("%s")), bastion_egress_sh=file("%s"), bastion_heartbeat_env_b64=base64encode("HEARTBEAT_URL=%s\\n"), bastion_heartbeat_sh=file("%s"), bastion_kernel_marker_sh=file("%s"), bastion_kernel_marker_env_b64=base64encode("LOGS_TOKEN=%s\\nLOGS_INGEST_URL=https://%s/\\n"), bastion_betterstack_ingest_host="%s", bastion_jump_log_sh=file("%s"), bastion_hostkey_proof_sh=file("%s"), bastion_permitopen="%s", bastion_jump_set="%s", ssh_source_ip="%s", jump_authorized_key=trimspace(file("%s")), bastion_tunnel_connector=%s, bastion_tunnel_token_env_b64=%s, bastion_connector_sh=file("%s"), bastion_connector_origin_elems="%s", bastion_webhook_tls_ca_b64=%s, bastion_identity_dsn="%s" }' \
+  printf '{ host_name="soleur-bastion", sentry_dsn="%s", sentry_ingest_host="o1.ingest.de.sentry.io", private_ip="10.0.1.70", host_ssh_ed25519_private_key=file("%s"), host_ssh_ed25519_public_key=trimspace(file("%s")), bastion_egress_sh=file("%s"), bastion_heartbeat_env_b64=base64encode("HEARTBEAT_URL=%s\\n"), bastion_heartbeat_sh=file("%s"), bastion_kernel_marker_sh=file("%s"), bastion_kernel_marker_env_b64=base64encode("LOGS_TOKEN=%s\\nLOGS_INGEST_URL=https://%s/\\n"), bastion_betterstack_ingest_host="%s", bastion_jump_log_sh=file("%s"), bastion_hostkey_proof_sh=file("%s"), bastion_permitopen="%s", bastion_jump_set="%s", ssh_source_ip="%s", jump_authorized_key=trimspace(file("%s")), bastion_tunnel_connector=%s, bastion_tunnel_token_env_b64=%s, bastion_connector_sh=file("%s"), bastion_connector_origin_elems="%s", bastion_deploy_origin="%s", bastion_webhook_tls_ca_b64=%s, bastion_identity_dsn="%s" }' \
     "$DSN" "$2" "$3" "$1" "$BEAT_URL" "$BEAT_SH" "$BKM_SH" "$LOGS_TOKEN" "$LOGS_HOST" "$LOGS_HOST" "$BJL_SH" "$PROOF_SH" "$JUMP_PERMITOPEN" "$JUMP_SET" "$SSH_SOURCE_IP" "$JUMP_PUB" \
-    "${CONN:-false}" "$tok" "$CONN_SH" "$ORIGIN_ELEMS" "$ca" "$([[ "${CONN:-false}" != true ]] || printf 'https://fixtureidkey0@o1.ingest.de.sentry.io/222')"
+    "${CONN:-false}" "$tok" "$CONN_SH" "$ORIGIN_ELEMS" "$DEPLOY_ORIGIN" "$ca" "$([[ "${CONN:-false}" != true ]] || printf 'https://fixtureidkey0@o1.ingest.de.sentry.io/222')"
 }
 
 # ── SCRIPT BYTES (#13414, no terraform) ─────────────────────────────────────────────────────
@@ -418,7 +428,9 @@ WANT = sorted(["indent(4, host_ssh_ed25519_private_key)", "host_ssh_ed25519_publ
                # (#13782 D4) the deploy. origin's trust anchor (base64), inside the connector block only.
                "bastion_webhook_tls_ca_b64",
                # (#13894 ruling A) the id sender's identity-project DSN, inside the connector block only.
-               "bastion_identity_dsn"])
+               "bastion_identity_dsn",
+               # (#12868 PR 1) the deploy. target of the probe's start rule, inside the connector block only.
+               "bastion_deploy_origin"])
 got = sorted(re.findall(r"(?<!\$)\$\{([^}]*)\}", t))
 if got != WANT: sys.exit("template expressions: extra %r, missing %r" % ([e for e in got if e not in WANT or got.count(e) > WANT.count(e)], [e for e in WANT if e not in got]))
 keys = sorted(k for k in re.findall(r"([a-z0-9_]+)=", sys.argv[2].split("{", 1)[1]) if not k.startswith(("HEARTBEAT_URL", "LOGS_")))
@@ -603,7 +615,48 @@ egress_row "G4: the jump account is not created by the render (system: false)" R
 ' "names user soleur-jump, which is not in IMAGE_ASSUMED_USERS"
 egress_row "G4-H: the jump set in another order" PASS tpl '{ ${bastion_jump_set} } tcp dport 22 accept' "{ $(printf '%s\n' $JUMP_TARGETS | sort -r | paste -sd, - | sed 's/,/, /g') } tcp dport 22 accept"
 egress_row "J2-H: the log row's jump set in another order" PASS tpl '{ ${bastion_jump_set} } tcp dport 22 ct state new' "{ $(printf '%s\n' $JUMP_TARGETS | sort -r | paste -sd, - | sed 's/,/, /g') } tcp dport 22 ct state new"
-EG_RED_N=64
+egress_row "CF-1: static add element in bastion-nftables.conf" RED tpl "$NTP_ROW" "$(add_row 'add element inet soleur_bastion soleur_egress_allow { 104.18.0.109 }')" "forbidden statement"
+egress_row "CF-2: inline elements = in bastion-nftables.conf" RED tpl "$NTP_ROW" "$(add_row 'add set inet soleur_bastion soleur_egress_bad { type ipv4_addr; elements = { 104.18.0.109 }; }')" "elements ="
+egress_row "CF-3: insert rule in bastion-nftables.conf" RED tpl "$NTP_ROW" "$(add_row 'insert rule inet soleur_bastion output tcp dport 80 accept comment "soleur-egress: cloud-init"')" "forbidden statement"
+egress_row "CF-4: unpinned add rule outside top-level BATCH in bastion-egress.sh" RED sh '[[ -z "$logs_ips" ]] || BATCH+="add element inet soleur_bastion soleur_egress_logs { ${logs_ips} }' '[[ -z "$logs_ips" ]] || BATCH+="add element inet soleur_bastion soleur_egress_logs { ${logs_ips} }
+"
+echo "add rule inet soleur_bastion output tcp dport 80 accept" >/dev/null # decoy' "unpinned add rule/chain/table/set"
+egress_row "CF-5: forbidden nft verb insert rule in bastion-egress.sh" RED sh '[[ -z "$logs_ips" ]] || BATCH+="add element inet soleur_bastion soleur_egress_logs { ${logs_ips} }' '[[ -z "$logs_ips" ]] || BATCH+="add element inet soleur_bastion soleur_egress_logs { ${logs_ips} }
+"
+_x="insert rule inet soleur_bastion output tcp dport 80 accept"' "forbidden nft verb"
+egress_row "CF-6: BATCH+= unpinned add element to soleur_egress_allow in bastion-egress.sh" RED sh '[[ -z "$logs_ips" ]] || BATCH+="add element inet soleur_bastion soleur_egress_logs { ${logs_ips} }' '[[ -z "$logs_ips" ]] || BATCH+="add element inet soleur_bastion soleur_egress_logs { ${logs_ips} }
+"
+BATCH+="add element inet soleur_bastion soleur_egress_allow { 10.0.1.20 }
+"' "unpinned BATCH+="
+egress_row "CF-7: CF_BOOTSTRAP_HOST present in connector-off bastion-egress.env" RED tpl '      BASTION_LOGS_INGEST_HOST=${bastion_betterstack_ingest_host}' '      BASTION_LOGS_INGEST_HOST=${bastion_betterstack_ingest_host}
+      CF_BOOTSTRAP_HOST=api.cftunnel.com' "CF_BOOTSTRAP_HOST"
+egress_row "CF-8: semicolon-chained statement in bastion-nftables.conf" RED tpl '      add table inet soleur_bastion' '      add table inet soleur_bastion; add rule inet soleur_bastion output tcp dport 80 accept' "semicolon-chained"
+egress_row "CF-9: extra chain in bastion-nftables.conf" RED tpl "$NTP_ROW" "$(add_row 'add chain inet soleur_bastion out2 { type filter hook output priority -1; policy accept; }')" "forbidden statement"
+egress_row "CF-10: static public IP output rule outside DNS/connector in bastion-nftables.conf" RED tpl "$NTP_ROW" "$(add_row 'add rule inet soleur_bastion output ip daddr 104.16.0.0/13 tcp dport 443 accept comment "soleur-egress: cloud-init"')" "static literal destination"
+egress_row "CF-11: non-cloudflared @set output rule in bastion-nftables.conf" RED tpl "$NTP_ROW" "$(add_row 'add rule inet soleur_bastion output meta skuid root ip daddr @soleur_egress_allow tcp dport 80 accept comment "soleur-egress: cloud-init"')" "unpinned @set"
+egress_row "CF-12: BATCH reassignment smuggling in bastion-egress.sh" RED sh '[[ -z "$logs_ips" ]] || BATCH+="add element inet soleur_bastion soleur_egress_logs { ${logs_ips} }' '[[ -z "$logs_ips" ]] || BATCH+="add element inet soleur_bastion soleur_egress_logs { ${logs_ips} }
+"
+BATCH="${BATCH}add element inet soleur_bastion soleur_egress_allow { 10.0.1.20 }"' "unexpected BATCH= assignments"
+egress_row "CF-13: inline elements = in bastion-egress.sh" RED sh 'add set inet soleur_bastion soleur_egress_logs { type ipv4_addr; }' 'add set inet soleur_bastion soleur_egress_logs { type ipv4_addr; elements = { 10.0.1.20 }; }' "inline elements ="
+egress_row "CF-14: direct /usr/sbin/nft invocation in bastion-egress.sh" RED sh 'printf '\''%s'\'' "$BATCH" | nft -f - || die "nft -f failed"' 'printf '\''%s'\'' "$BATCH" | nft -f - || die "nft -f failed"
+/usr/sbin/nft add element inet soleur_bastion soleur_egress_allow { 10.0.1.20 }' "invokes nft outside the canonical BATCH pipe"
+egress_row "CF-15: soleur_egress_cf_bootstrap set declared in connector-off render" RED tpl "$NTP_ROW" "$(add_row 'add set inet soleur_bastion soleur_egress_cf_bootstrap { type ipv4_addr; }')" "does not install /etc/systemd/system/soleur-cloudflared.service"
+egress_row "CF-16: tab-after-keyword add rule smuggling in bastion-egress.sh" RED sh 'add rule inet soleur_bastion output ip daddr @soleur_egress_logs tcp dport 443 meta skuid root accept comment \"soleur-egress: bastion-kernel-marker.service\"' 'add rule inet soleur_bastion output ip daddr @soleur_egress_logs tcp dport 443 meta skuid root accept comment \"soleur-egress: bastion-kernel-marker.service\"
+add rule	inet soleur_bastion output tcp dport 80 accept' "no soleur-egress citation"
+egress_row "CF-17: direct nft invocation in runcmd" RED tpl '    nft list set inet soleur_bastion soleur_egress_allow >/dev/null' '    nft list set inet soleur_bastion soleur_egress_allow >/dev/null
+    nft add rule inet soleur_bastion output tcp dport 80 accept' "invokes nft or touches /etc/soleur/bastion-nftables.conf outside the pinned lines"
+egress_row "CF-18: inline rule inside add chain block in bastion-nftables.conf" RED tpl 'add chain inet soleur_bastion output { type filter hook output priority 0; policy drop; }' 'add chain inet soleur_bastion output { type filter hook output priority 0; policy drop; tcp dport 80 accept; }' "forbidden statement"
+egress_row "CF-19: ALLOW+= smuggling in bastion-egress.sh" RED sh 'ips=""
+beat_ips=""' 'ALLOW+="evil.example.com soleur-egress: cloud-init"
+ips=""
+beat_ips=""' "unexpected ALLOW assignments"
+egress_row "CF-20: inline table block inside BATCH literal in bastion-egress.sh" RED sh 'add rule inet soleur_bastion output ip daddr @soleur_egress_logs tcp dport 443 meta skuid root accept comment \"soleur-egress: bastion-kernel-marker.service\"' 'add rule inet soleur_bastion output ip daddr @soleur_egress_logs tcp dport 443 meta skuid root accept comment \"soleur-egress: bastion-kernel-marker.service\"
+add table inet soleur_bastion { chain output { tcp dport 80 accept; }; }' "BATCH literal drifts"
+egress_row "CF-21: nft=%s comment decoy beside direct nft call in runcmd" RED tpl '    nft list set inet soleur_bastion soleur_egress_allow >/dev/null' '    nft list set inet soleur_bastion soleur_egress_allow >/dev/null
+    nft add rule inet soleur_bastion output tcp dport 80 accept # nft=%s' "invokes nft or touches /etc/soleur/bastion-nftables.conf outside the pinned lines"
+egress_row "CF-H: a comment mentioning add rule in bastion-egress.sh is allowed" PASS sh 'ENV_FILE=' '# note: add rule inet soleur_bastion output accept is never emitted here
+ENV_FILE='
+EG_RED_N=85
 egress_row "H2: a cited row with reordered match fields and extra spaces" PASS tpl "$NTP_ROW" 'add rule inet soleur_bastion output   meta skuid systemd-timesync   udp   dport 123    accept   comment "soleur-egress: systemd-timesyncd"'
 h1="$(passes=0; fails=0; for r in "${EG_RED[@]}"; do check x RED true "${r%%|*}" "${r#*|}" >/dev/null; done; printf '%s %s' "$passes" "$fails")"
 cases=$((cases + 1))
@@ -629,9 +682,12 @@ f = {w["path"]: w for w in doc["write_files"]}
 base = f["/etc/soleur/bastion-nftables.conf"]["content"]
 sh = f["/usr/local/sbin/bastion-egress.sh"]["content"]
 rows = [l.replace('\\"', '"') for l in sh.splitlines() if re.match(r"^add (set|element|rule) ", l)]
-# (#13157) The Logs element line is appended conditionally (`|| BATCH+="add element ...`); parse it too.
-rows += [m.group(1).replace('\\"', '"') for m in (re.search(r'BATCH\+="(add element [^"]*)$', l) for l in sh.splitlines()) if m]
-assert any("soleur_egress_logs { ${logs_ips} }" in r for r in rows), "the Logs element line was not extracted"
+# (#13157, #14823) Extract conditional BATCH+= rows for connector-OFF nft -c: exclude soleur_egress_cf_bootstrap
+# (declared only in the connector-ON baseline; connector-ON full-batch nft -c is validated in the connector section).
+cond_rows = [m.group(1).replace('\\"', '"') for m in (re.search(r'BATCH\+="(add element [^"]*)$', l) for l in sh.splitlines()) if m]
+off_cond = [r for r in cond_rows if "soleur_egress_cf_bootstrap" not in r]
+assert len(off_cond) == 1 and "soleur_egress_logs { ${logs_ips} }" in off_cond[0], "expected exactly 1 OFF conditional element line (soleur_egress_logs), got %r" % off_cond
+rows += off_cond
 rows = [r.replace("${ips}", "192.0.2.10, 192.0.2.11").replace("${beat_ips}", "192.0.2.12").replace("${logs_ips}", "192.0.2.13") for r in rows]
 # nft resolves `meta skuid <name>` against THIS host's passwd at parse time; a user the bastion has
 # (Ubuntu's _apt) may be absent here (a non-Debian dev box), so only absent names become root.
@@ -675,8 +731,12 @@ cat > "$WORK/egbin/getent" <<'STUB'
 [ "$1" = ahostsv4 ] || exit 2
 case "$2" in
   "$EG_FAIL_HOST") exit 2 ;;
+  "$EG_TIMEOUT_HOST") exit 124 ;;
   "$EG_PRIV_HOST") echo "10.0.1.20 STREAM $2" ;;
-  "$EG_ODD_HOST") printf '%s STREAM %s\n' "$EG_ODD_ANSWER" "$2" ;;
+  "$EG_ODD_HOST") for a in $EG_ODD_ANSWER; do printf '%s STREAM %s\n%s DGRAM\n%s RAW\n' "$a" "$2" "$a" "$a"; done ;;
+  api.cftunnel.com)
+    if [ "${EG_CF_FORBID:-0}" = 1 ]; then echo "$2" >> "$EG_CF_HIT"; exit 99; fi
+    for a in ${EG_CF_ANSWERS:-104.18.1.109 104.18.0.109}; do printf '%s STREAM %s\n%s DGRAM\n%s RAW\n' "$a" "$2" "$a" "$a"; done ;;
   archive.ubuntu.com) echo "192.0.2.1 STREAM archive.ubuntu.com" ;;
   security.ubuntu.com) echo "192.0.2.2 STREAM security.ubuntu.com" ;;
   o1.ingest.de.sentry.io) echo "192.0.2.3 STREAM o1.ingest.de.sentry.io" ;;
@@ -706,8 +766,9 @@ run_egress() { # <script> <fail-host> [private-answer-host] -> sets EG_RC and EG
   # The script's stamp path is a constant (no env seam on a write); the run uses a copy pointed at $EG_STAMP.
   sed "s|^STAMP=/run/bastion-egress.ok\$|STAMP=$EG_STAMP|" "$1" > "$WORK/eg-run.sh"
   grep -qxF "STAMP=$EG_STAMP" "$WORK/eg-run.sh" || { EG_RC=99; EG_LOG="the stamp path did not land"; return; }
-  env -i PATH="${EG_PATH:+$EG_PATH:}$WORK/egbin:/usr/bin:/bin" EG_FAIL_HOST="$2" EG_PRIV_HOST="${3:-none}" EG_NFT_LOG="$WORK/nft.log" \
+  env -i PATH="${EG_PATH:+$EG_PATH:}$WORK/egbin:/usr/bin:/bin" EG_FAIL_HOST="$2" EG_TIMEOUT_HOST="${EG_TIMEOUT_HOST:-none}" EG_PRIV_HOST="${3:-none}" EG_NFT_LOG="$WORK/nft.log" \
     EG_ODD_HOST="${EG_ODD_HOST:-none}" EG_ODD_ANSWER="${EG_ODD_ANSWER:-}" \
+    EG_CF_FORBID="${EG_CF_FORBID:-0}" EG_CF_HIT="$WORK/cf.hit" EG_CF_ANSWERS="${EG_CF_ANSWERS:-104.18.1.109 104.18.0.109}" \
     EG_FAIL_LOAD="$EG_FAIL_LOAD" BASTION_EGRESS_STAMP="$EG_STAMP" BASTION_EGRESS_ENV="$EG_ENV" BASTION_EGRESS_BASELINE="$WORK/eg-base.nft" \
     bash "$WORK/eg-run.sh" > "$WORK/eg.out" 2>&1 || EG_RC=$?
   EG_LOG="$(cat "$WORK/nft.log")"
@@ -715,10 +776,14 @@ run_egress() { # <script> <fail-host> [private-answer-host] -> sets EG_RC and EG
 # The whole batch, exactly: the baseline, three sets, their element lines, three rules, nothing else. Checked,
 # then loaded, once each. So an extra rule, element, port or user is red here whatever its spelling. The
 # logs element line is absent when the optional Logs row was skipped (eg_want's second argument "skip").
-eg_want() { # <allow addresses> [skip]
+# Optional third argument supplies the comma-separated cf-bootstrap element list (connector-ON).
+eg_want() { # <allow addresses> [skip|keep] [cf-bootstrap addresses]
   local logs_el="
 add element inet soleur_bastion soleur_egress_logs { 192.0.2.6, 192.0.2.7 }"
   [[ "${2:-}" != skip ]] || logs_el=""
+  local cf_el=""
+  [[ -z "${3:-}" ]] || cf_el="
+add element inet soleur_bastion soleur_egress_cf_bootstrap { $3 }"
   local b="include \"$WORK/eg-base.nft\"
 add set inet soleur_bastion soleur_egress_allow { type ipv4_addr; }
 add element inet soleur_bastion soleur_egress_allow { $1 }
@@ -727,7 +792,7 @@ add element inet soleur_bastion soleur_egress_beat { 192.0.2.4, 192.0.2.5 }
 add rule inet soleur_bastion output ip daddr @soleur_egress_allow tcp dport 443 meta skuid { root, _apt } accept comment \"soleur-egress: bastion-egress.service\"
 add rule inet soleur_bastion output ip daddr @soleur_egress_beat tcp dport 443 meta skuid root accept comment \"soleur-egress: bastion-heartbeat.service\"
 add set inet soleur_bastion soleur_egress_logs { type ipv4_addr; }
-add rule inet soleur_bastion output ip daddr @soleur_egress_logs tcp dport 443 meta skuid root accept comment \"soleur-egress: bastion-kernel-marker.service\"$logs_el"
+add rule inet soleur_bastion output ip daddr @soleur_egress_logs tcp dport 443 meta skuid root accept comment \"soleur-egress: bastion-kernel-marker.service\"$logs_el$cf_el"
   printf 'ARGV -c -f - STAMP=\n%s\n\nARGV -f - STAMP=\n%s' "$b" "$b"
 }
 EG_ALLOWED="192.0.2.1, 192.0.2.2, 192.0.2.3"
@@ -833,6 +898,97 @@ else
   rm -f "$EG_STAMP"; EG_ODD_HOST="$LOGS_HOST" EG_ODD_ANSWER=10.0.0.5 run_egress "$WORK/eg-odd.sh" none
   if [[ "$EG_RC" -ne 0 || "$EG_LOG" == *10.0.0.5* ]]; then pass "egress 27 mutant: without the optional answer check a private Logs answer dies or is admitted (caught)"
   else fail "egress 27 mutant: the optional answer check is NOT load-bearing" "$EG_LOG"; fi
+fi
+
+# (#14823, CTO T1/T2) Optional conditional CF_BOOTSTRAP_HOST (api.cftunnel.com -> soleur_egress_cf_bootstrap).
+rm -f "$EG_STAMP" "$WORK/cf.hit"
+EG_CF_FORBID=1 run_egress "$EGRESS_SH" none
+cases=$((cases + 1))
+if [[ "$EG_RC" -eq 0 && ! -s "$WORK/cf.hit" && "$EG_LOG" == "$(eg_want "$EG_ALLOWED")" && "$(cat "$WORK/eg.out")" != *"cf-bootstrap"* ]]; then
+  pass "egress 28 (cf-bootstrap OFF): absent CF_BOOTSTRAP_HOST never queries api.cftunnel.com and leaves batch + OK line unchanged"
+else fail "egress 28 (cf-bootstrap OFF): rc=$EG_RC hit=$(cat "$WORK/cf.hit" 2>/dev/null)" "$(cat "$WORK/eg.out") $EG_LOG"; fi
+
+printf 'SENTRY_INGEST_HOST=o1.ingest.de.sentry.io\nBASTION_LOGS_INGEST_HOST=%s\nCF_BOOTSTRAP_HOST=api.cftunnel.com\n' "$LOGS_HOST" > "$WORK/eg-cf.env"
+rm -f "$EG_STAMP"
+EG_ENV="$WORK/eg-cf.env" EG_CF_ANSWERS="104.18.1.109 104.18.0.109 104.18.0.109" run_egress "$EGRESS_SH" none
+EG_ENV="$WORK/eg.env"
+cases=$((cases + 1))
+if [[ "$EG_RC" -eq 0 && "$EG_LOG" == "$(eg_want "$EG_ALLOWED" keep "104.18.0.109, 104.18.1.109")" && "$(cat "$WORK/eg.out")" == *"logs 192.0.2.6, 192.0.2.7 on tcp/443; cf-bootstrap 104.18.0.109, 104.18.1.109"* && -s "$EG_STAMP" ]]; then
+  pass "egress 28 (cf-bootstrap ON): shuffled multi-IPv4 answers dedupe/sort into soleur_egress_cf_bootstrap with real newline and zero cross-contamination"
+else fail "egress 28 (cf-bootstrap ON): rc=$EG_RC" "$(cat "$WORK/eg.out") $EG_LOG"; fi
+
+# Must-PASS non-canonical: boundary public IPv4 controls + commented/blank lines in bastion-egress.env.
+printf '# CF_BOOTSTRAP_HOST=evil.example.com\n\nSENTRY_INGEST_HOST=o1.ingest.de.sentry.io\nBASTION_LOGS_INGEST_HOST=%s\nCF_BOOTSTRAP_HOST=api.cftunnel.com\n' "$LOGS_HOST" > "$WORK/eg-cf-comment.env"
+rm -f "$EG_STAMP"
+EG_ENV="$WORK/eg-cf-comment.env" EG_CF_ANSWERS="223.255.255.255 100.63.255.255 104.18.0.109 100.128.0.1" run_egress "$EGRESS_SH" none
+EG_ENV="$WORK/eg.env"
+cases=$((cases + 1))
+if [[ "$EG_RC" -eq 0 && "$EG_LOG" == "$(eg_want "$EG_ALLOWED" keep "100.128.0.1, 100.63.255.255, 104.18.0.109, 223.255.255.255")" ]]; then
+  pass "egress 28 (cf-bootstrap boundary must-PASS): 104.18.0.109, 100.63.255.255, 100.128.0.1, 223.255.255.255 and commented/blank env lines pass"
+else fail "egress 28 (cf-bootstrap boundary must-PASS): rc=$EG_RC" "$(cat "$WORK/eg.out") $EG_LOG"; fi
+
+# Config syntax, injection & multiplicity rejection: must die before nft.
+cf_bad_env() { # <label> <extra env text> <expected stderr substring>
+  printf 'SENTRY_INGEST_HOST=o1.ingest.de.sentry.io\nBASTION_LOGS_INGEST_HOST=%s\n%s\n' "$LOGS_HOST" "$2" > "$WORK/eg-cf-bad.env"
+  rm -f "$EG_STAMP"
+  EG_ENV="$WORK/eg-cf-bad.env" run_egress "$EGRESS_SH" none
+  EG_ENV="$WORK/eg.env"
+  local out; out="$(cat "$WORK/eg.out")"
+  cases=$((cases + 1))
+  if [[ "$EG_RC" -eq 1 && -z "$EG_LOG" && "$out" == *"$3"* ]]; then pass "egress 28 (bad env): $1 dies before nft ($3)"
+  else fail "egress 28 (bad env): $1 (rc=$EG_RC, want '$3')" "$out $EG_LOG"; fi
+}
+cf_bad_env "wrong host evil.example.com" "CF_BOOTSTRAP_HOST=evil.example.com" "invalid CF_BOOTSTRAP_HOST"
+cf_bad_env "suffix-spoofed api.cftunnel.com.evil.com" "CF_BOOTSTRAP_HOST=api.cftunnel.com.evil.com" "invalid CF_BOOTSTRAP_HOST"
+cf_bad_env "empty CF_BOOTSTRAP_HOST=" "CF_BOOTSTRAP_HOST=" "invalid CF_BOOTSTRAP_HOST"
+cf_bad_env "duplicate CF_BOOTSTRAP_HOST lines" $'CF_BOOTSTRAP_HOST=api.cftunnel.com\nCF_BOOTSTRAP_HOST=api.cftunnel.com' "duplicate CF_BOOTSTRAP_HOST"
+cf_bad_env "leading whitespace before CF_BOOTSTRAP_HOST" " CF_BOOTSTRAP_HOST=api.cftunnel.com" "invalid CF_BOOTSTRAP_HOST"
+cf_bad_env "trailing whitespace after api.cftunnel.com" "CF_BOOTSTRAP_HOST=api.cftunnel.com " "invalid CF_BOOTSTRAP_HOST"
+cf_bad_env "quoted value" 'CF_BOOTSTRAP_HOST="api.cftunnel.com"' "invalid CF_BOOTSTRAP_HOST"
+cf_bad_env "export prefix" "export CF_BOOTSTRAP_HOST=api.cftunnel.com" "invalid CF_BOOTSTRAP_HOST"
+cf_bad_env "trailing inline comment" "CF_BOOTSTRAP_HOST=api.cftunnel.com # comment" "invalid CF_BOOTSTRAP_HOST"
+# NUL byte in $ENV_FILE must fail closed rather than silently disabling CF_BOOTSTRAP_HOST.
+printf 'SENTRY_INGEST_HOST=o1.ingest.de.sentry.io\nBASTION_LOGS_INGEST_HOST=%s\n\0\nCF_BOOTSTRAP_HOST=evil.example.com\n' "$LOGS_HOST" > "$WORK/eg-cf-nul.env"
+rm -f "$EG_STAMP"
+EG_ENV="$WORK/eg-cf-nul.env" run_egress "$EGRESS_SH" none
+EG_ENV="$WORK/eg.env"
+cases=$((cases + 1))
+if [[ "$EG_RC" -eq 1 && -z "$EG_LOG" && "$(cat "$WORK/eg.out")" == *"NUL byte"* ]]; then
+  pass "egress 28 (bad env): NUL byte in bastion-egress.env dies before nft"
+else fail "egress 28 (bad env): NUL byte (rc=$EG_RC)" "$(cat "$WORK/eg.out") $EG_LOG"; fi
+
+# Optional SKIP-CF: DNS failure, timeout, and every bad_answer class (including mixed valid-first-then-poisoned).
+cf_skip_case() { # <label> <fail-host> <timeout-host> <odd-answer>
+  rm -f "$EG_STAMP"
+  EG_ENV="$WORK/eg-cf.env" EG_TIMEOUT_HOST="$3" EG_ODD_HOST="${4:+api.cftunnel.com}" EG_ODD_ANSWER="$4" run_egress "$EGRESS_SH" "$2"
+  EG_ENV="$WORK/eg.env"
+  local out; out="$(cat "$WORK/eg.out")"
+  cases=$((cases + 1))
+  if [[ "$EG_RC" -eq 0 && "$EG_LOG" == "$(eg_want "$EG_ALLOWED")" && "$EG_LOG" != *"soleur_egress_cf_bootstrap"* && -s "$EG_STAMP" \
+     && "$out" == *"[bastion-egress] SKIP-CF: api.cftunnel.com"* \
+     && ( -z "$4" || "$out" == *"the lookup returned "* ) \
+     && ! "$out" =~ \[bastion-egress\]\ SKIP:\  \
+     && "$out" == *"logs 192.0.2.6, 192.0.2.7 on tcp/443; cf-bootstrap skipped"* ]]; then
+    pass "egress 28 (SKIP-CF): $1 skips all-or-nothing without SKIP: collision, loads mandatory sets, writes stamp, exits 0"
+  else fail "egress 28 (SKIP-CF): $1 (rc=$EG_RC)" "$out $EG_LOG"; fi
+}
+cf_skip_case "NXDOMAIN" "api.cftunnel.com" "none" ""
+cf_skip_case "instant exit-124 timeout" "none" "api.cftunnel.com" ""
+for bad_ip in 10.0.1.20 169.254.169.254 127.0.0.1 0.0.0.0 100.64.0.5 100.127.255.255 192.0.0.1 192.88.99.1 224.0.0.1 240.0.0.1 255.255.255.255 010.0.1.20 198.51.010.1 198.51.100.256 not-an-ip; do
+  cf_skip_case "bad_answer $bad_ip" "none" "none" "$bad_ip"
+done
+cf_skip_case "mixed valid-first-then-poisoned (198.51.100.8 10.0.1.20)" "none" "none" "198.51.100.8 10.0.1.20"
+
+# Mutant: dropping public_answers on CF_BOOTSTRAP_HOST admits the poisoned private IP into soleur_egress_cf_bootstrap.
+mutate "$EGRESS_SH" "$WORK/eg-cf-nopub.sh" 'elif ! public_answers "$got"; then' 'elif false; then' > "$WORK/m.out"
+cases=$((cases + 1))
+if [[ ! -s "$WORK/eg-cf-nopub.sh" ]]; then fail "egress 28 mutant: CF public_answers check (did not land)" "$(cat "$WORK/m.out")"
+else
+  rm -f "$EG_STAMP"
+  EG_ENV="$WORK/eg-cf.env" EG_ODD_HOST="api.cftunnel.com" EG_ODD_ANSWER="198.51.100.8 10.0.1.20" run_egress "$WORK/eg-cf-nopub.sh" none
+  EG_ENV="$WORK/eg.env"
+  if [[ "$EG_LOG" == *"10.0.1.20"* ]]; then pass "egress 28 mutant: without public_answers on CF_BOOTSTRAP_HOST a poisoned IP enters the set (caught)"
+  else fail "egress 28 mutant: without public_answers on CF_BOOTSTRAP_HOST (rc=$EG_RC)" "$EG_LOG"; fi
 fi
 
 # Row 24: the stamp (#13113). Written after a successful load, in /proc/uptime seconds; a failed lookup
@@ -2335,6 +2491,50 @@ off_ok() {
   render "$1" "$2" "$n.off.raw"; render "$n.strip.yml" "$2" "$n.strip.raw"
   cmp -s "$n.off.raw" "$n.strip.raw" || { echo "off render differs from the stripped template's render: $(diff "$n.strip.raw" "$n.off.raw" | head -4 | tr '\n' ' ')"; return 1; }
   ! grep -nE "$CONN_ART" "$n.off.raw" > "$n.art" || { echo "off render names a connector artifact: $(head -2 "$n.art" | tr '\n' ' ')"; return 1; }
+  CONN_ART="$CONN_ART" python3 - "$n.off.raw" <<'PY' || return 1
+import base64, os, re, sys, yaml
+L = open(sys.argv[1]).read().splitlines()
+body = "\n".join(L[1:-1] if L and L[0].startswith("<<") else L)
+doc = yaml.safe_load(body)
+rx = re.compile(r"CF_BOOTSTRAP_HOST|soleur_egress_cf_bootstrap|api\.cftunnel\.com", re.I)
+conn_rx = re.compile(os.environ["CONN_ART"])
+# 1) Raw text scan (including YAML comments) outside the /usr/local/sbin/bastion-egress.sh content block.
+raw_lines = body.splitlines()
+in_egress = False
+for i, ln in enumerate(raw_lines):
+    if ln.strip() == "- path: /usr/local/sbin/bastion-egress.sh":
+        in_egress = True
+        continue
+    if in_egress and re.match(r"^\s{4}(?:owner|permissions|encoding|defer):|^\s{2}- path: |^[a-zA-Z_]", ln):
+        in_egress = False
+    if not in_egress and rx.search(ln):
+        sys.exit("off render leaks cf-bootstrap in raw text line %d: %s" % (i + 1, ln.strip()))
+# 2) Decoded recursive YAML walk (catches encoding: b64 write_files for both cf-bootstrap and CONN_ART, plus non-write_files keys).
+def walk(obj, loc):
+    if isinstance(obj, dict):
+        if obj.get("path") == "/usr/local/sbin/bastion-egress.sh":
+            for k, v in obj.items():
+                if k != "content":
+                    walk(v, f"{loc}.{k}")
+            return
+        if obj.get("encoding") in ("b64", "base64") and isinstance(obj.get("content"), str):
+            try:
+                dec = base64.b64decode(obj["content"]).decode("utf-8", "replace")
+            except Exception:
+                dec = obj["content"]
+            if rx.search(dec):
+                sys.exit("off render leaks cf-bootstrap in b64 %s" % obj.get("path", loc))
+            if conn_rx.search(dec):
+                sys.exit("off render leaks connector artifact in b64 %s" % obj.get("path", loc))
+        for k, v in obj.items():
+            walk(v, f"{loc}.{k}")
+    elif isinstance(obj, list):
+        for idx, item in enumerate(obj):
+            walk(item, f"{loc}[{idx}]")
+    elif rx.search(str(obj)):
+        sys.exit("off render leaks cf-bootstrap in %s" % loc)
+walk(doc, "doc")
+PY
 }
 # blocks_ok <template>: the strip removed as many blocks as the template carries, and it carries some.
 blocks_ok() { local c; c="$(strip_blocks "$1" "$WORK/g1.floor.yml")" || return 2; read -r s p <<<"$c"; [[ "$s" -eq "$p" && "$p" -ge 1 ]] || { echo "blocks stripped $s != blocks present $p (or none present)"; return 1; }; }
@@ -2351,6 +2551,28 @@ else cases=$((cases + 1)); fail "guard 1 mutant 1 (did not land)" "$(cat "$WORK/
 if mutate "$EGRESS_SH" "$WORK/g1m2.sh" 'add rule inet soleur_bastion output ip daddr @soleur_egress_beat' 'add rule inet soleur_bastion output meta skuid cloudflared ip daddr { 198.41.192.0/24 } tcp dport 7844 accept
 add rule inet soleur_bastion output ip daddr @soleur_egress_beat' > "$WORK/g1m.out"; then EXPECT="connector artifact" check "guard 1 mutant 2a: a connector line in an existing raw script (bastion-egress.sh)" RED off_ok "$TPL" "$WORK/g1m2.sh"
 else cases=$((cases + 1)); fail "guard 1 mutant 2a (did not land)" "$(cat "$WORK/g1m.out")"; fi
+if mutate "$TPL" "$WORK/g1m_cfenv.yml" '      BASTION_LOGS_INGEST_HOST=${bastion_betterstack_ingest_host}
+%{ if bastion_tunnel_connector ~}
+      CF_BOOTSTRAP_HOST=api.cftunnel.com
+%{ endif ~}' '      BASTION_LOGS_INGEST_HOST=${bastion_betterstack_ingest_host}
+      CF_BOOTSTRAP_HOST=api.cftunnel.com' > "$WORK/g1m.out"; then EXPECT="leaks cf-bootstrap" check "guard 1 mutant: CF_BOOTSTRAP_HOST moved outside connector block" RED off_ok "$WORK/g1m_cfenv.yml" "$EGRESS_SH"
+else cases=$((cases + 1)); fail "guard 1 mutant: CF_BOOTSTRAP_HOST outside connector block (did not land)" "$(cat "$WORK/g1m.out")"; fi
+if mutate "$TPL" "$WORK/g1m_cfset.yml" '      add set inet soleur_bastion soleur_egress_cf_bootstrap { type ipv4_addr; }
+      add rule inet soleur_bastion output meta skuid cloudflared ip daddr @soleur_egress_cf_bootstrap tcp dport 443 accept comment "soleur-egress: soleur-cloudflared.service"
+%{ endif ~}' '      add rule inet soleur_bastion output meta skuid cloudflared ip daddr @soleur_egress_cf_bootstrap tcp dport 443 accept comment "soleur-egress: soleur-cloudflared.service"
+%{ endif ~}
+      add set inet soleur_bastion soleur_egress_cf_bootstrap { type ipv4_addr; }' > "$WORK/g1m.out"; then EXPECT="leaks cf-bootstrap" check "guard 1 mutant: soleur_egress_cf_bootstrap set moved outside connector block" RED off_ok "$WORK/g1m_cfset.yml" "$EGRESS_SH"
+else cases=$((cases + 1)); fail "guard 1 mutant: soleur_egress_cf_bootstrap set outside connector block (did not land)" "$(cat "$WORK/g1m.out")"; fi
+if mutate "$TPL" "$WORK/g1m_cfrule.yml" '      add rule inet soleur_bastion output meta skuid cloudflared ip daddr @soleur_egress_cf_bootstrap tcp dport 443 accept comment "soleur-egress: soleur-cloudflared.service"
+%{ endif ~}' '%{ endif ~}
+      add rule inet soleur_bastion output meta skuid cloudflared ip daddr @soleur_egress_cf_bootstrap tcp dport 443 accept comment "soleur-egress: soleur-cloudflared.service"' > "$WORK/g1m.out"; then EXPECT="connector artifact" check "guard 1 mutant: cf-bootstrap rule moved outside connector block" RED off_ok "$WORK/g1m_cfrule.yml" "$EGRESS_SH"
+else cases=$((cases + 1)); fail "guard 1 mutant: cf-bootstrap rule outside connector block (did not land)" "$(cat "$WORK/g1m.out")"; fi
+if mutate "$TPL" "$WORK/g1m_cfcase.yml" '    STAGE=ssh_listen' '    getent ahostsv4 API.CFTUNNEL.COM >/dev/null 2>&1 || :
+    STAGE=ssh_listen' > "$WORK/g1m.out"; then EXPECT="leaks cf-bootstrap" check "guard 1 mutant: case-folded API.CFTUNNEL.COM in connector-off runcmd" RED off_ok "$WORK/g1m_cfcase.yml" "$EGRESS_SH"
+else cases=$((cases + 1)); fail "guard 1 mutant: case-folded API.CFTUNNEL.COM (did not land)" "$(cat "$WORK/g1m.out")"; fi
+if mutate "$TPL" "$WORK/g1m_cfcmt.yml" '    # (#12867 PR B) Arm, then bring sshd up through its gate' '    # note: CF_BOOTSTRAP_HOST=api.cftunnel.com
+    # (#12867 PR B) Arm, then bring sshd up through its gate' > "$WORK/g1m.out"; then EXPECT="leaks cf-bootstrap" check "guard 1 mutant: YAML comment leaking CF_BOOTSTRAP_HOST in connector-off" RED off_ok "$WORK/g1m_cfcmt.yml" "$EGRESS_SH"
+else cases=$((cases + 1)); fail "guard 1 mutant: YAML comment leaking CF_BOOTSTRAP_HOST (did not land)" "$(cat "$WORK/g1m.out")"; fi
 STRIP_RX='^%\{ if never ~\}\n.*?^%\{ endif ~\}\n' EXPECT="blocks stripped 0" check "guard 1 mutant 5: the strip removes zero blocks while the template carries some" RED blocks_ok "$TPL"
 # Exactly one templatefile() in the module renders bastion-cloud-init.yml, and it is the local user_data reads.
 tf_sweep() { python3 - "$DIR" <<'PY'
@@ -2384,8 +2606,49 @@ CONN=true render "$TPL" "$EGRESS_SH" "$WORK/on.raw"
 check "connector on: the egress lint passes (origin rows == the lock, 7844 rows exact)" PASS python3 "$LINT" egress "$WORK/on.raw" "$TF" "$ORIGINS_LOCK"
 check "connector on: the sshd lint passes (CONNECTOR_STAGE_ORDER, the loopback from= line)" PASS python3 "$LINT" sshd "$WORK/on.raw" "$TF"
 check "connector on: the emitter lint passes" PASS python3 "$LINT" emitter "$WORK/on.raw"
+check "connector on: the egresswhy lint passes (including tunnel_connector_start bounded SKIP-CF read)" PASS python3 "$LINT" egresswhy "$WORK/on.raw"
+# (#14823) Pin the tunnel_connector_start failure arm (mirroring km_reads): overwrites $D with compact unit status,
+# queries both bastion-egress.service and bastion-egress-refresh.service with timeout 10 + fail-open dash syntax,
+# filters strictly on SKIP-CF: (zero SKIP: crosstalk), caps at 100 B, and keeps egresswhy bounded/closed.
+cf_reads() { python3 - "$1" > "$WORK/cfreads.out" 2>&1 <<'PY2'
+import sys
+src = "\n".join(l for l in open(sys.argv[1]).read().splitlines() if not l.lstrip().startswith("#"))
+a = src.index("timeout 90 systemctl enable --now soleur-cloudflared.service bastion-connector-id.timer > $D 2>&1 || {")
+b = src.index('_emit "soleur-cloud-init boot stage" tunnel_connector_start warning', a)
+arm = [l.strip() for l in src[a:b].splitlines()[1:]]
+want = [
+  "timeout 10 systemctl show -p Result -p ExecMainStatus soleur-cloudflared.service 2>&1 | tr '\\n' ' ' > $D || :",
+  "timeout 10 journalctl --sync 2>/dev/null || :",
+  "_cf_j=$(timeout 10 journalctl -b -u bastion-egress.service -u bastion-egress-refresh.service --no-pager -o cat 2>/dev/null) && _cf_s=$(printf '%s\\n' \"$_cf_j\" | grep -E '^\\[bastion-egress\\] SKIP-CF: ' | tail -1 | sed 's/^\\[bastion-egress\\] SKIP-CF: //' | tr -d '\\n' | head -c 100) || _cf_s=unread",
+  "[ -n \"$_cf_s\" ] || _cf_s=none",
+  "printf ' skip_cf=%s' \"$_cf_s\" >> $D || :",
+  "",
+]
+assert arm == want, "the connector-start arm reads %r" % arm
+PY2
+}
+cases=$((cases + 1))
+if cf_reads "$TPL"; then pass "connector on: tunnel_connector_start warning arm reads SKIP-CF fail-open, bounded, within \$D budget"
+else fail "connector on: tunnel_connector_start SKIP-CF reads" "$(cat "$WORK/cfreads.out")"; fi
+cf_reads_mut() { # <label> <from> <to>
+  cases=$((cases + 1))
+  if ! mutate "$TPL" "$WORK/cfreads.yml" "$2" "$3" > "$WORK/m.out"; then fail "connector on mutant: $1 (did not land)" "$(cat "$WORK/m.out")"; return; fi
+  if cf_reads "$WORK/cfreads.yml"; then fail "connector on mutant: $1 is NOT caught"; else pass "connector on mutant: $1 is caught"; fi
+}
+cf_reads_mut "SKIP-CF read loses its fail-open" ' || _cf_s=unread' ''
+cf_reads_mut "SKIP-CF read is uncapped" '| head -c 100) || _cf_s=unread' ') || _cf_s=unread'
+cf_reads_mut "SKIP-CF grep regresses to SKIP: (crosstalk)" "grep -E '^\\[bastion-egress\\] SKIP-CF: '" "grep -E '^\\[bastion-egress\\] SKIP: '"
+cf_reads_mut "systemctl show overwrite of \$D removed" "timeout 10 systemctl show -p Result -p ExecMainStatus soleur-cloudflared.service 2>&1 | tr '\\n' ' ' > \$D || :" ": skipped"
+if mutate "$TPL" "$WORK/ew_cf1.yml" '_cf_j=$(timeout 10 journalctl' '_cf_j=$(journalctl' > "$WORK/m.out"; then
+  CONN=true render "$WORK/ew_cf1.yml" "$EGRESS_SH" "$WORK/ew_cf1.raw"
+  EXPECT="an unbounded journalctl in a first-post arm" check "connector on egresswhy mutant: CF_ARM journalctl loses timeout 10" RED python3 "$LINT" egresswhy "$WORK/ew_cf1.raw"
+else cases=$((cases + 1)); fail "connector on egresswhy mutant: CF_ARM timeout 10 (did not land)" "$(cat "$WORK/m.out")"; fi
+if mutate "$TPL" "$WORK/ew_cf2.yml" '_emit "soleur-cloud-init boot stage" tunnel_connector_start warning' '_emit "soleur-cloud-init boot stage" tunnel_connector_other warning' > "$WORK/m.out"; then
+  CONN=true render "$WORK/ew_cf2.yml" "$EGRESS_SH" "$WORK/ew_cf2.raw"
+  EXPECT="unclosed first-post / connector-start failure arm" check "connector on egresswhy mutant: unclosed CF_ARM fails closed" RED python3 "$LINT" egresswhy "$WORK/ew_cf2.raw"
+else cases=$((cases + 1)); fail "connector on egresswhy mutant: unclosed CF_ARM (did not land)" "$(cat "$WORK/m.out")"; fi
 tok_ok() { FIXTURE_TUNNEL_TOKEN="$FIXTURE_TUNNEL_TOKEN" python3 - "$1" <<'PY'
-import base64, os, sys, yaml
+import base64, os, re, sys, yaml
 raw = open(sys.argv[1]).read(); tok = os.environ["FIXTURE_TUNNEL_TOKEN"]
 L = raw.splitlines(); body = "\n".join(L[1:-1] if L and L[0].startswith("<<") else L)
 doc = yaml.safe_load(body)
@@ -2398,7 +2661,7 @@ assert tok not in body, "the token appears in clear in the render"
 assert body.count(w["content"]) == 1, "the token's base64 appears outside its file"
 u = [x for x in doc["write_files"] if x["path"] == "/etc/systemd/system/soleur-cloudflared.service"]
 assert len(u) == 1 and "EnvironmentFile=/etc/soleur/bastion-tunnel.env\n" in u[0]["content"] and "--token" not in u[0]["content"], "the unit does not read the token from its EnvironmentFile"
-for k in ("User=cloudflared", "--no-autoupdate", "--grace-period 30s", "TimeoutStopSec=45", "Restart=on-failure", "RestartSec=10", "StartLimitIntervalSec=0", "RestartSteps=5\n", "RestartMaxDelaySec=10min\n", "ExecStartPost=-+/usr/local/sbin/bastion-connector.sh id"):
+for k in ("User=cloudflared", "--no-autoupdate", "--grace-period 30s", "TimeoutStartSec=60\n", "TimeoutStopSec=45", "Restart=on-failure", "RestartSec=10", "StartLimitIntervalSec=0", "RestartSteps=5\n", "RestartMaxDelaySec=10min\n", "ExecStartPost=-+/usr/local/sbin/bastion-connector.sh id"):
     assert k in u[0]["content"], "the unit lacks %s" % k
 sec = ""
 svc_lines = []
@@ -2410,9 +2673,141 @@ for raw_l in u[0]["content"].splitlines():
         svc_lines.append(s)
 assert "Environment=TUNNEL_POST_QUANTUM=true" in svc_lines, "soleur-cloudflared.service [Service] lacks exact Environment=TUNNEL_POST_QUANTUM=true"
 assert not any("TUNNEL_POST_QUANTUM=false" in l for l in u[0]["content"].splitlines()), "soleur-cloudflared.service overrides TUNNEL_POST_QUANTUM=false"
+# (#13918 item 6a) The sandboxing the unit has: each key exactly once in [Service] with exactly this value (systemd
+# takes the last of two), and no drop-in directory systemd reads for this unit (its own, the soleur- prefix's, or the
+# service type's) written by the render. Accepted: ExecStartPost=-+ runs outside the sandbox by design.
+kv = [tuple(x.strip() for x in l.split("=", 1)) for l in svc_lines if "=" in l and l[0] not in "#;"]
+for k, v in (("NoNewPrivileges", "yes"), ("ProtectSystem", "strict"), ("ProtectHome", "yes"), ("PrivateTmp", "yes"), ("TimeoutStartSec", "60")):  # 60: the bound of the id sender (#12868)
+    got = [b for a, b in kv if a == k]
+    assert got == [v], "soleur-cloudflared.service [Service] %s is %s, want exactly one %s" % (k, got, v)
+drop = [x["path"] for x in doc["write_files"] if re.search(r"/(soleur-cloudflared\.service|soleur-\.service|service)\.d/", x["path"])]
+assert not drop, "a drop-in overrides soleur-cloudflared.service: %s" % drop
+# What would undo those four while they stay in place (systemd.service(5), systemd.exec(5)): a + prefix runs the daemon
+# outside the sandbox and a ! prefix as root, a second User= wins, ReadWritePaths= and BindPaths= reopen
+# ProtectSystem=strict, a line continuation swallows the next directive, and another copy of the unit or a boot command
+# edits what systemd loads.
+es = [b for a, b in kv if a == "ExecStart"]
+assert len(es) == 1 and es[0].startswith("/usr/bin/cloudflared "), "soleur-cloudflared.service ExecStart is %s, want exactly one /usr/bin/cloudflared line with no prefix" % es
+us = [b for a, b in kv if a == "User"]
+assert us == ["cloudflared"], "soleur-cloudflared.service User is %s, want exactly one cloudflared" % us
+opened = ["%s=%s" % p for p in kv if p[0] in ("ReadWritePaths", "ReadWriteDirectories", "BindPaths")]
+assert not opened, "soleur-cloudflared.service reopens ProtectSystem=strict: %s" % opened
+assert not any(l.endswith("\\") for l in u[0]["content"].splitlines()), "soleur-cloudflared.service has a line continuation, which can swallow a directive"
+units = [x["path"] for x in doc["write_files"] if x["path"].rsplit("/", 1)[-1] == "soleur-cloudflared.service"]
+assert units == ["/etc/systemd/system/soleur-cloudflared.service"], "soleur-cloudflared.service is written at %s" % units
+cmds = [l.strip() for c in (doc.get("bootcmd") or []) + (doc.get("runcmd") or []) for l in (c if isinstance(c, str) else " ".join(map(str, c))).splitlines()]
+# A state read must end in `|| :`: without it a unit that is not running would end the boot script (set -e).
+state = lambda l: re.fullmatch(r"(?:timeout [0-9]+ )?systemctl (?:show|status|is-active|is-enabled) [\w.@=, -]+(?: 2>&1 \| tr '\\n' ' ' > \$D)? \|\| :", l)
+named = [l for l in cmds if not l.startswith("#") and re.search(r"soleur-cloudflared|/systemd/", l) and not state(l)]
+assert len(named) == 1 and re.fullmatch(r'timeout [1-9][0-9]+ systemctl enable --now (?:[\w@][\w.@-]*\.(?:service|timer) )+> \$D 2>&1 \|\| (?:_emit "[^"$`]*" \w+ warning|\{)', named[0]) and "soleur-cloudflared.service" in named[0].split(), \
+    "want exactly one boot command naming the connector unit or a systemd directory, the enable line with units only and nothing appended; got %s" % named
+if named[0].endswith("|| {"):
+    idx = cmds.index(named[0])
+    arm = []
+    closed = False
+    for nxt in cmds[idx + 1:]:
+        if nxt.startswith("#") or not nxt:
+            continue
+        if nxt == "}":
+            closed = True
+            break
+        arm.append(nxt)
+    assert closed and arm and re.fullmatch(r'_emit "[^"$`]*" \w+ warning', arm[-1]) and not any(re.search(r"\bexit\b", a) for a in arm), \
+        "connector enable failure arm must be a closed warning-only block (no exit): %s" % arm
 PY
 }
-check "connector on: the token rides only its b64 env file (root:cloudflared 0640, defer), never argv" PASS tok_ok "$WORK/on.raw"
+check "connector on: the token rides only its b64 env file (root:cloudflared 0640, defer), never argv; the unit keeps its sandboxing" PASS tok_ok "$WORK/on.raw"
+if mutate "$WORK/on.raw" "$WORK/on_fatal.raw" '_emit "soleur-cloud-init boot stage" tunnel_connector_start warning' 'exit 1
+        _emit "soleur-cloud-init boot stage" tunnel_connector_start warning' > "$WORK/m.out"; then
+  EXPECT="closed warning-only block" check "connector on mutant: fatal exit 1 inside tunnel_connector_start arm is caught by tok_ok" RED tok_ok "$WORK/on_fatal.raw"
+else cases=$((cases + 1)); fail "connector on mutant: fatal exit 1 in CF_ARM (did not land)" "$(cat "$WORK/m.out")"; fi
+# (#13918 Guard 5) Mutants of that unit in the rendered text. Other units carry the same directive lines, so the edit is
+# confined to this unit's entry: its path line up to the next entry, where the anchor must occur exactly once.
+unit_row() { # <label> <want> <expected> <from> <to>
+  local n="$WORK/un$((cases + 1)).raw"
+  if ! python3 - "$WORK/on.raw" "$n" "$4" "$5" > "$n.out" 2>&1 <<'PY'
+import sys
+src, dst, a, b = sys.argv[1:]
+t = open(src).read()
+head = "  - path: /etc/systemd/system/soleur-cloudflared.service\n"
+if t.count(head) != 1: sys.exit("mutation did not land (%d unit entries)" % t.count(head))
+i = t.index(head); j = t.index("\n  - path: ", i + len(head)) + 1
+u = t[i:j]
+if u.count(a) != 1: sys.exit("mutation did not land (%d occurrences of the anchor in the unit)" % u.count(a))
+open(dst, "w").write(t[:i] + u.replace(a, b) + t[j:])
+PY
+  then cases=$((cases + 1)); fail "connector unit: $1 (did not land)" "$(cat "$n.out")"; return; fi
+  if cmp -s "$WORK/on.raw" "$n"; then cases=$((cases + 1)); fail "connector unit: $1 (did not land: the copy is unchanged)"; return; fi
+  EXPECT="$3" check "connector unit: $1" "$2" tok_ok "$n"
+}
+for d in "NoNewPrivileges yes no" "ProtectSystem strict full" "ProtectHome yes read-only" "PrivateTmp yes no"; do
+  read -r dk dv dw <<<"$d"
+  unit_row "guard 5 mutant 1: $dk removed" RED "[Service] $dk is [], want exactly one $dv" "      $dk=$dv
+" ''
+  unit_row "guard 5 mutant 2: $dk weakened to $dw" RED "[Service] $dk is ['$dw'], want exactly one $dv" "      $dk=$dv
+" "      $dk=$dw
+"
+  unit_row "guard 5 mutant 3: $dk overridden by a later $dk=$dw" RED "[Service] $dk is ['$dv', '$dw'], want exactly one $dv" "      [Install]
+" "      $dk=$dw
+      [Install]
+"
+done
+unit_row "guard 5 mutant 4: ProtectSystem moved to [Unit]" RED "[Service] ProtectSystem is [], want exactly one strict" "      ProtectSystem=strict
+      ProtectHome=yes
+      PrivateTmp=yes
+" "      ProtectHome=yes
+      PrivateTmp=yes
+      [Unit]
+      ProtectSystem=strict
+"
+UNIT_HEAD='  - path: /etc/systemd/system/soleur-cloudflared.service
+'
+for d in soleur-cloudflared.service.d soleur-.service.d service.d; do
+  unit_row "guard 5 mutant 5: a drop-in under $d/" RED "a drop-in overrides soleur-cloudflared.service: ['/etc/systemd/system/$d/10-x.conf']" "$UNIT_HEAD" "  - path: /etc/systemd/system/$d/10-x.conf
+    content: |
+      [Service]
+      ProtectSystem=false
+$UNIT_HEAD"
+done
+unit_row "guard 5 mutant 6: ExecStart with a + prefix" RED "want exactly one /usr/bin/cloudflared line with no prefix" "      ExecStart=/usr/bin/cloudflared" "      ExecStart=+/usr/bin/cloudflared"
+unit_row "guard 5 mutant 7: a second User=root" RED "User is ['cloudflared', 'root'], want exactly one cloudflared" "      PrivateTmp=yes
+" "      PrivateTmp=yes
+      User=root
+"
+unit_row "guard 5 mutant 8: ReadWritePaths=/" RED "reopens ProtectSystem=strict: ['ReadWritePaths=/']" "      PrivateTmp=yes
+" "      PrivateTmp=yes
+      ReadWritePaths=/
+"
+unit_row "guard 5 mutant 9: a line continuation above NoNewPrivileges" RED "has a line continuation" "      NoNewPrivileges=yes
+" "      SyslogIdentifier=soleur-cloudflared \\
+      NoNewPrivileges=yes
+"
+unit_row "guard 5 mutant 10: a second copy of the unit in a directory systemd reads first" RED "is written at ['/etc/systemd/system.control/soleur-cloudflared.service'," "$UNIT_HEAD" "  - path: /etc/systemd/system.control/soleur-cloudflared.service
+    content: |
+      [Service]
+      ProtectSystem=false
+$UNIT_HEAD"
+ENABLE_LINE="      timeout 90 systemctl enable --now soleur-cloudflared.service"
+for c in "sed -i /NoNewPrivileges/d /etc/systemd/system/soleur-cloudflared.service" "printf '[Service]\nPrivateTmp=no\n' > /run/systemd/system/service.d/x.conf" "systemctl is-active soleur-cloudflared.service"; do
+  if mutate "$WORK/on.raw" "$WORK/bootcmd.raw" "$ENABLE_LINE" "      $c
+$ENABLE_LINE" > "$WORK/m.out"; then
+    EXPECT="want exactly one boot command naming the connector unit" check "connector unit: guard 5 mutant 11: a boot command: ${c%% *}" RED tok_ok "$WORK/bootcmd.raw"
+  else cases=$((cases + 1)); fail "connector unit: guard 5 mutant 11: ${c%% *} (did not land)" "$(cat "$WORK/m.out")"; fi
+done
+if mutate "$WORK/on.raw" "$WORK/bootcmd.raw" "$ENABLE_LINE" "$ENABLE_LINE ; sed -i /NoNewPrivileges/d /etc/systemd/system/soleur-cloudflared.service ;" > "$WORK/m.out"; then
+  EXPECT="want exactly one boot command naming the connector unit" check "connector unit: guard 5 mutant 12: an edit appended to the enable line" RED tok_ok "$WORK/bootcmd.raw"
+else cases=$((cases + 1)); fail "connector unit: guard 5 mutant 12 (did not land)" "$(cat "$WORK/m.out")"; fi
+if mutate "$WORK/on.raw" "$WORK/bootcmd.raw" "$ENABLE_LINE" "$ENABLE_LINE --runtime" > "$WORK/m.out"; then
+  EXPECT="want exactly one boot command naming the connector unit" check "connector unit: guard 5 mutant 13: --runtime on the enable line (lost at the next reboot)" RED tok_ok "$WORK/bootcmd.raw"
+else cases=$((cases + 1)); fail "connector unit: guard 5 mutant 13 (did not land)" "$(cat "$WORK/m.out")"; fi
+if mutate "$WORK/on.raw" "$WORK/bootcmd.raw" "$ENABLE_LINE" "      timeout 10 systemctl show -p Result soleur-cloudflared.service 2>&1 | tr '\n' ' ' > \$D || :
+$ENABLE_LINE" > "$WORK/m.out"; then
+  check "connector unit: guard 5 must-PASS: a boot command that only reads the unit's state" PASS tok_ok "$WORK/bootcmd.raw"
+else cases=$((cases + 1)); fail "connector unit: guard 5 must-PASS state read (did not land)" "$(cat "$WORK/m.out")"; fi
+unit_row "guard 5 must-PASS: a new unrelated directive in [Service]" PASS "" "      PrivateTmp=yes
+" "      PrivateTmp=yes
+      LimitNOFILE=65536
+"
 # (#13782 D4/D10) The deploy. origin's trust anchor: one b64 entry, root:root 0644, not deferred, decoding to the
 # input PEM, written before the token file so the probe (runcmd) and cloudflared find it on first start.
 ca_ok() { python3 - "$1" "$WORK/wtls-ca.pem" <<'PY'
@@ -2454,13 +2849,41 @@ cn_row "guard 3 mutant 4: a 7844 /24 widened to a /16" RED "$R7844" 'meta skuid 
 cn_row "guard 3 mutant 5: a compliant origin row, then a duplicate with a wider port range" RED "$ORIGIN_ROW" "$ORIGIN_ROW"' comment "soleur-egress: soleur-cloudflared.service"
       add rule inet soleur_bastion output meta skuid cloudflared ip daddr . tcp dport { 10.0.1.12 . 22-9000 } accept' "not exactly bastion-connector-origins.lock"
 cn_row "the udp 7844 row removed" RED 'meta skuid cloudflared ip daddr { 198.41.192.0/24, 198.41.200.0/24 } udp dport 7844 accept' 'meta skuid cloudflared ip daddr { 198.41.192.0/24, 198.41.200.0/24 } tcp dport 7844 accept' "7844 row"
+CF_BOOT_SET='add set inet soleur_bastion soleur_egress_cf_bootstrap { type ipv4_addr; }'
+CF_BOOT_RULE='add rule inet soleur_bastion output meta skuid cloudflared ip daddr @soleur_egress_cf_bootstrap tcp dport 443 accept comment "soleur-egress: soleur-cloudflared.service"'
+cn_row "cf-bootstrap mutant: wrong uid (root)" RED "$CF_BOOT_RULE" 'add rule inet soleur_bastion output meta skuid root ip daddr @soleur_egress_cf_bootstrap tcp dport 443 accept comment "soleur-egress: soleur-cloudflared.service"' "cf-bootstrap / cloudflared row is not exactly"
+cn_row "cf-bootstrap mutant: wrong uid (_apt)" RED "$CF_BOOT_RULE" 'add rule inet soleur_bastion output meta skuid _apt ip daddr @soleur_egress_cf_bootstrap tcp dport 443 accept comment "soleur-egress: soleur-cloudflared.service"' "cf-bootstrap / cloudflared row is not exactly"
+cn_row "cf-bootstrap mutant: uid set { cloudflared, root }" RED "$CF_BOOT_RULE" 'add rule inet soleur_bastion output meta skuid { cloudflared, root } ip daddr @soleur_egress_cf_bootstrap tcp dport 443 accept comment "soleur-egress: soleur-cloudflared.service"' "cf-bootstrap / cloudflared row is not exactly"
+cn_row "cf-bootstrap mutant: second non-cloudflared rule targeting @soleur_egress_cf_bootstrap" RED "$CF_BOOT_RULE" "$CF_BOOT_RULE"'
+      add rule inet soleur_bastion output meta skuid _apt ip daddr @soleur_egress_cf_bootstrap tcp dport 443 accept comment "soleur-egress: soleur-cloudflared.service"' "cf-bootstrap / cloudflared row is not exactly"
+cn_row "cf-bootstrap mutant: wrong port tcp/80" RED "$CF_BOOT_RULE" 'add rule inet soleur_bastion output meta skuid cloudflared ip daddr @soleur_egress_cf_bootstrap tcp dport 80 accept comment "soleur-egress: soleur-cloudflared.service"' "cf-bootstrap / cloudflared row is not exactly"
+cn_row "cf-bootstrap mutant: wrong proto udp/443" RED "$CF_BOOT_RULE" 'add rule inet soleur_bastion output meta skuid cloudflared ip daddr @soleur_egress_cf_bootstrap udp dport 443 accept comment "soleur-egress: soleur-cloudflared.service"' "cf-bootstrap / cloudflared row is not exactly"
+cn_row "cf-bootstrap mutant: port set { 80, 443 }" RED "$CF_BOOT_RULE" 'add rule inet soleur_bastion output meta skuid cloudflared ip daddr @soleur_egress_cf_bootstrap tcp dport { 80, 443 } accept comment "soleur-egress: soleur-cloudflared.service"' "cf-bootstrap / cloudflared row is not exactly"
+cn_row "cf-bootstrap mutant: wrong set @soleur_egress_allow" RED "$CF_BOOT_RULE" 'add rule inet soleur_bastion output meta skuid cloudflared ip daddr @soleur_egress_allow tcp dport 443 accept comment "soleur-egress: soleur-cloudflared.service"' "cf-bootstrap / cloudflared row is not exactly"
+cn_row "cf-bootstrap mutant: static IP 104.18.0.109" RED "$CF_BOOT_RULE" 'add rule inet soleur_bastion output meta skuid cloudflared ip daddr 104.18.0.109 tcp dport 443 accept comment "soleur-egress: soleur-cloudflared.service"' "cf-bootstrap / cloudflared row is not exactly"
+cn_row "cf-bootstrap mutant: static CIDR 104.16.0.0/13" RED "$CF_BOOT_RULE" 'add rule inet soleur_bastion output meta skuid cloudflared ip daddr 104.16.0.0/13 tcp dport 443 accept comment "soleur-egress: soleur-cloudflared.service"' "cf-bootstrap / cloudflared row is not exactly"
+cn_row "cf-bootstrap mutant: meta skuid{ cloudflared } spacing evasion" RED "$CF_BOOT_RULE" 'add rule inet soleur_bastion output meta skuid{ cloudflared } ip daddr 104.18.0.109 tcp dport 443 accept comment "soleur-egress: soleur-cloudflared.service"' "cf-bootstrap / cloudflared row is not exactly"
+cn_row "cf-bootstrap mutant: wrong consumer comment (cloud-init)" RED "$CF_BOOT_RULE" 'add rule inet soleur_bastion output meta skuid cloudflared ip daddr @soleur_egress_cf_bootstrap tcp dport 443 accept comment "soleur-egress: cloud-init"' "cf-bootstrap / cloudflared row is not exactly"
+cn_row "cf-bootstrap mutant: rule placed above metadata drop" RED '      add rule inet soleur_bastion output ip daddr 169.254.169.254 drop' "      $CF_BOOT_RULE
+      add rule inet soleur_bastion output ip daddr 169.254.169.254 drop" "wrong side of the metadata drop"
+cn_row "cf-bootstrap mutant: set declaration removed (0 sets)" RED "      $CF_BOOT_SET
+" '' "soleur_egress_cf_bootstrap"
+cn_row "cf-bootstrap mutant: set declared twice (2 sets)" RED "      $CF_BOOT_SET" "      $CF_BOOT_SET
+      $CF_BOOT_SET" "soleur_egress_cf_bootstrap"
+cn_row "cf-bootstrap mutant: static inline elements = in set" RED "$CF_BOOT_SET" 'add set inet soleur_bastion soleur_egress_cf_bootstrap { type ipv4_addr; elements = { 104.18.0.109 }; }' "elements ="
+cn_row "cf-bootstrap mutant: missing CF_BOOTSTRAP_HOST in connector-on env" RED '      CF_BOOTSTRAP_HOST=api.cftunnel.com
+' '' "CF_BOOTSTRAP_HOST"
+cn_row "cf-bootstrap mutant: wrong CF_BOOTSTRAP_HOST in connector-on env" RED '      CF_BOOTSTRAP_HOST=api.cftunnel.com' '      CF_BOOTSTRAP_HOST=evil.example.com' "CF_BOOTSTRAP_HOST"
+if mutate "$EGRESS_SH" "$WORK/eg_cf_in_sh.sh" 'add rule inet soleur_bastion output ip daddr @soleur_egress_logs tcp dport 443 meta skuid root accept comment \"soleur-egress: bastion-kernel-marker.service\"' 'add rule inet soleur_bastion output ip daddr @soleur_egress_logs tcp dport 443 meta skuid root accept comment \"soleur-egress: bastion-kernel-marker.service\"
+add rule inet soleur_bastion output meta skuid cloudflared ip daddr @soleur_egress_cf_bootstrap tcp dport 443 accept comment \"soleur-egress: soleur-cloudflared.service\"' > "$WORK/m.out"; then
+  CONN=true render "$TPL" "$WORK/eg_cf_in_sh.sh" "$WORK/on_cf_in_sh.raw"
+  EXPECT="never in bastion-egress.sh" check "connector: cf-bootstrap rule placed in bastion-egress.sh is rejected" RED python3 "$LINT" egress "$WORK/on_cf_in_sh.raw" "$TF" "$ORIGINS_LOCK"
+else cases=$((cases + 1)); fail "connector: cf-bootstrap rule in bastion-egress.sh (did not land)" "$(cat "$WORK/m.out")"; fi
 # Must-PASS (Guard 3 harness row): web-1 absent from var.web_hosts, the lock and the rows both drop its two rows.
 grep -E '^\s*#' "$ORIGINS_LOCK" > "$WORK/noweb1.lock"; grep -vE '^\s*(#|$)' "$ORIGINS_LOCK" | grep -v '^10\.0\.1\.10:' >> "$WORK/noweb1.lock"
 JI1="$WORK/noweb1"; mkdir -p "$JI1"; cp "$DIR/git-data.tf" "$JI1/"
 WEB1_LINE="$(grep -E '^    "web-1" = \{' "$DIR/variables.tf")"
-# web-1's address, read from its var.web_hosts entry rather than written here (the web-hosts-generic ratchet).
-WEB1_IP="$(printf '%s\n' "$WEB1_LINE" | sed -nE 's/.*private_ip = "([0-9.]+)".*/\1/p')"
-[[ -n "$WEB1_IP" ]] || { printf 'FATAL: web-1 private_ip not read from variables.tf\n' >&2; exit 1; }
+WEB1_IP="${DEPLOY_ORIGIN%:*}"
 if mutate "$DIR/variables.tf" "$JI1/variables.tf" "$WEB1_LINE
 " '' > "$WORK/nw.out"; then
   (
@@ -2474,6 +2897,181 @@ if mutate "$DIR/variables.tf" "$JI1/variables.tf" "$WEB1_LINE
   BASTION_LINT_INFRA="$JI1" check "connector: web-1 absent, the lock and the rows both drop web-1 (must pass)" PASS python3 "$LINT" egress "$WORK/noweb1.raw" "$TF" "$WORK/noweb1.lock"
   EXPECT="not exactly bastion-connector-origins.lock" check "connector: the web-1-free lock against rows that still carry web-1" RED python3 "$LINT" egress "$WORK/on.raw" "$TF" "$WORK/noweb1.lock"
 else cases=$((cases + 2)); fail "connector: web-1 absent (did not land)" "$(cat "$WORK/nw.out")"; fail "connector: web-1-free lock (did not land)"; fi
+# (#13918 item 3, Guard 3) The probe dials exactly the origins lock: the real bastion-connector.sh probe, through its
+# BCN_TEST seam, over the nftables baseline of a connector-on render. The template input ORIGIN_ELEMS is itself read from
+# the lock, so these rows prove the template's row and the probe's parsing of it; the lock against bastion.tf is the
+# tftest's connector_origins_equal_the_lock. bastion-runcmd-rehearsal.test.sh C1 reads the same list on a real boot.
+# The setpriv fake models the probe's two argvs and records each; any other argv is recorded as refused and exits 64
+# (the probe reports that as an unreachable or unverified origin, so probe_ok reads the record, not only the probe's words).
+# (#12868 PR 1) The env file is the render's own, so DEPLOY_ORIGIN reaches the probe as the host reads it.
+PB="$WORK/pb"; mkdir -p "$PB/bin"
+printf 'i-fixture-42\n' > "$PB/iid"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$PB/bin/cloudflared"
+cat > "$PB/bin/setpriv" <<'SH'
+#!/usr/bin/env bash
+if [[ $# -eq 9 && "$1 $2 $3 $4 $5 $6 $7" == "--reuid=cloudflared --regid=cloudflared --clear-groups timeout 5 bash -c" && "$8" == ': < "/dev/tcp/${0%:*}/${0#*:}"' ]]; then
+  printf 'dial %s\n' "$9" >> "$PB_LOG"; exit 0
+fi
+if [[ $# -eq 16 && "$1 $2 $3 $4 $5 $6 $7 $8 $9" == "--reuid=cloudflared --regid=cloudflared --clear-groups timeout 10 openssl s_client -tls1_3 -connect" \
+      && "${11} ${13} ${14} ${15}" == "-CAfile -partial_chain -verify_return_error -verify_ip" ]]; then
+  printf 'tls %s %s %s\n' "${10}" "${12}" "${16}" >> "$PB_LOG"; exit 0
+fi
+printf 'refused %s\n' "$*" >> "$PB_LOG"; exit 64
+SH
+chmod +x "$PB/bin/cloudflared" "$PB/bin/setpriv"
+# probe_ok <render> <connector script> <origins lock>
+probe_ok() {
+  local n="$PB/r$((cases + 1))" out rc want_dial want_tls want_out got_dial got_tls
+  want_dial="$(grep -vE '^[[:space:]]*(#|$)' "$3")"
+  [[ -n "$want_dial" ]] || { echo "the origins lock has no data line"; return 1; }
+  want_tls="$(grep ':9443$' <<<"$want_dial" | while IFS= read -r t; do printf '%s %s %s\n' "$t" "$WORK/wtls-ca.pem" "${t%:*}"; done)"
+  [[ -n "$want_tls" ]] || { echo "the origins lock has no :9443 line"; return 1; }
+  want_out="verified=$(grep ':9443$' <<<"$want_dial" | paste -sd,) reachable=$(grep -v ':9443$' <<<"$want_dial" | paste -sd,) missing=none"
+  python3 - "$1" "$n.nft" "$n.env" 2> "$n.err" <<'PY' || { echo "the render's nftables or connector env entry was not read: $(tail -n 1 "$n.err")"; return 2; }
+import sys, yaml
+L = open(sys.argv[1]).read().splitlines()
+doc = yaml.safe_load("\n".join(L[1:-1] if L and L[0].startswith("<<") else L))
+for path, out in (("/etc/soleur/bastion-nftables.conf", sys.argv[2]), ("/etc/soleur/bastion-connector.env", sys.argv[3])):
+    b = [w["content"] for w in doc["write_files"] if w["path"] == path]
+    if len(b) != 1: sys.exit("%d %s entries" % (len(b), path))
+    open(out, "w").write(b[0])
+PY
+  : > "$n.log" || return 2
+  out="$(PB_LOG="$n.log" BCN_TEST=1 BCN_BIN="$PB/bin" BCN_NFT="$n.nft" BCN_CA="$WORK/wtls-ca.pem" BCN_ENV="$n.env" BCN_IID="$PB/iid" bash "$2" probe 2>&1)"; rc=$?
+  ! grep -q '^refused ' "$n.log" || { echo "setpriv refused an unmodelled argv (exit 64): $(grep -m1 '^refused ' "$n.log") (probe rc=$rc: $out)"; return 1; }
+  got_dial="$(sed -n 's/^dial //p' "$n.log")"; got_tls="$(sed -n 's/^tls //p' "$n.log")"
+  [[ "$rc" -eq 0 && "$out" == verified=* ]] || { echo "the probe did not pass: rc=$rc out=$out dialled: ${got_dial//$'\n'/ }"; return 1; }
+  [[ "$got_dial" == "$want_dial" ]] || { echo "the probe passed but dialled: ${got_dial//$'\n'/ } (the lock: ${want_dial//$'\n'/ })"; return 1; }
+  [[ "$got_tls" == "$want_tls" ]] || { echo "the probe passed but handshook: ${got_tls//$'\n'/ | } (want: ${want_tls//$'\n'/ | })"; return 1; }
+  [[ "$out" == "$want_out" ]] || { echo "the probe's record is [$out], want [$want_out]"; return 1; }
+}
+check "connector on: the probe dials exactly the origins lock" PASS probe_ok "$WORK/on.raw" "$CONN_SH" "$ORIGINS_LOCK"
+# probe_mut <label> <expected> <render> <script> <lock>: a RED row whose one mutated input must differ from the real one.
+probe_mut() {
+  if cmp -s "$3" "$WORK/on.raw" && cmp -s "$4" "$CONN_SH" && cmp -s "$5" "$ORIGINS_LOCK"; then cases=$((cases + 1)); fail "connector probe: $1 (did not land: every input is the real one)"; return; fi
+  EXPECT="$2" check "connector probe: $1" RED probe_ok "$3" "$4" "$5"
+}
+# 1: bastion.tf's join(", ") without the space. The egress lint reads the elements either way and passes this render.
+( ORIGIN_ELEMS="${ORIGIN_ELEMS//, /,}"; CONN=true render "$TPL" "$EGRESS_SH" "$PB/m1.raw" ) || harness "guard 3 mutant 1 did not render"
+probe_mut "guard 3 mutant 1: the origin elements joined with no space" "the probe did not pass: rc=1 out=why=no_deploy_origin" "$PB/m1.raw" "$CONN_SH" "$ORIGINS_LOCK"
+# 2: the origin row split in two, the last element in the second rule (the probe reads the first match). The first
+# rule keeps the :9443 origin, so the probe itself is satisfied.
+[[ "${ORIGIN_ELEMS%, *}" == *" . 9443"* ]] || harness "guard 3 mutant 2 needs a :9443 origin before the last element of the lock"
+if mutate "$TPL" "$PB/m2.yml" "$ORIGIN_ROW" "meta skuid cloudflared ip daddr . tcp dport { ${ORIGIN_ELEMS%, *} } accept comment \"soleur-egress: soleur-cloudflared.service\"
+      add rule inet soleur_bastion output meta skuid cloudflared ip daddr . tcp dport { ${ORIGIN_ELEMS##*, } } accept" > "$PB/m.out"; then
+  CONN=true render "$PB/m2.yml" "$EGRESS_SH" "$PB/m2.raw"
+  probe_mut "guard 3 mutant 2: the origin row split into two rules" "the probe passed but dialled:" "$PB/m2.raw" "$CONN_SH" "$ORIGINS_LOCK"
+else cases=$((cases + 1)); fail "connector probe: guard 3 mutant 2 (did not land)" "$(cat "$PB/m.out")"; fi
+probe_script_mut() { # <label> <expected> <from> <to>: an edit to a copy of bastion-connector.sh
+  local s="$PB/s$((cases + 1)).sh"
+  if ! mutate "$CONN_SH" "$s" "$3" "$4" > "$PB/m.out" || ! bash -n "$s" 2>> "$PB/m.out"; then cases=$((cases + 1)); fail "connector probe: $1 (did not land)" "$(cat "$PB/m.out")"; return; fi
+  probe_mut "$1" "$2" "$WORK/on.raw" "$s" "$ORIGINS_LOCK"
+}
+probe_script_mut "guard 3 mutant 3: the probe's separator rewrite made non-global" "the probe did not pass: rc=1 out=why=no_deploy_origin" 's/ \. /:/g' 's/ \. /:/'
+probe_script_mut "guard 3 mutant 3b: the handshake verifies another address" "the probe passed but handshook:" '-verify_ip "${t%:*}"' '-verify_ip 127.0.0.1'
+# 4: the two floors, each named by probe_ok itself (the probe has its own refusals for an empty row and no :9443).
+grep -E '^[[:space:]]*(#|$)' "$ORIGINS_LOCK" > "$PB/nodata.lock"
+probe_mut "guard 3 mutant 4a: a lock with no data line" "the origins lock has no data line" "$WORK/on.raw" "$CONN_SH" "$PB/nodata.lock"
+grep -v ':9443$' "$ORIGINS_LOCK" > "$PB/no9443.lock"
+probe_mut "guard 3 mutant 4b: a lock with no :9443 line" "the origins lock has no :9443 line" "$WORK/on.raw" "$CONN_SH" "$PB/no9443.lock"
+probe_script_mut "guard 3 mutant 5: setpriv called with an unmodelled argv" "setpriv refused an unmodelled argv (exit 64): refused --reuid=cloudflared --regid=cloudflared --clear-groups timeout 6 bash" 'timeout 5 bash -c' 'timeout 6 bash -c'
+# (#12868 PR 1) The target the render hands the probe: a render without it, or with another host's, is caught.
+if mutate "$TPL" "$PB/m6.yml" '      DEPLOY_ORIGIN=${bastion_deploy_origin}
+' '' > "$PB/m.out"; then
+  CONN=true render "$PB/m6.yml" "$EGRESS_SH" "$PB/m6.raw"
+  probe_mut "the env file without DEPLOY_ORIGIN" "the probe did not pass: rc=1 out=why=no_deploy_origin" "$PB/m6.raw" "$CONN_SH" "$ORIGINS_LOCK"
+else cases=$((cases + 1)); fail "connector probe: the env file without DEPLOY_ORIGIN (did not land)" "$(cat "$PB/m.out")"; fi
+# (#12868 PR 1) The boot block around the probe, lifted from the on render and run with a fake probe, _emit and systemctl:
+# one record per boot, sent before the unit starts. arm_ok <render> prints the first case that differs.
+arm_ok() {
+  local n="$PB/a$((cases + 1))" c line rc want got
+  python3 - "$1" "$n.blk" 2> "$n.err" <<'PY' || { echo "the probe block was not read: $(tail -n 1 "$n.err")"; return 2; }
+import sys, yaml
+L = open(sys.argv[1]).read().splitlines()
+doc = yaml.safe_load("\n".join(L[1:-1] if L and L[0].startswith("<<") else L))
+r = [x for x in doc["runcmd"] if isinstance(x, str) and "STAGE=tunnel_origin_probe" in x]
+if len(r) != 1: sys.exit("%d runcmd items with the probe stage" % len(r))
+a = r[0].index("STAGE=tunnel_origin_probe"); b = r[0].index("STAGE=ssh_listen", a)
+open(sys.argv[2], "w").write(r[0][a:b].replace("/usr/local/sbin/bastion-connector.sh", "fake_connector"))
+PY
+  for c in "0|verified=a:9443,b:9443 reachable=a:22,r:5000 missing=none|emit tunnel_origin_probe info;systemctl;" \
+           "0|verified=a:9443 reachable=a:22,r:5000 missing=b:9443|emit tunnel_connector_degraded warning;systemctl;" \
+           "1|why=unreachable a:9443|emit tunnel_connector_probe warning;"; do
+    IFS='|' read -r rc line want <<<"$c"
+    got="$(D="$n.d" RC="$rc" LINE="$line" bash -euc '
+      fake_connector() { [ "$*" = probe ] || exit 64; echo "$LINE"; return "$RC"; }
+      _emit() { printf "emit %s %s" "$2" "$3"; [ "$(cat "$D")" = "$LINE" ] && printf ";" || printf "[detail lost];"; }
+      timeout() { shift; "$@"; }
+      systemctl() { printf "systemctl;" >&3; }
+      exec 3>&1; . "$1"; [ ! -e "$D" ] || printf "detail left behind;"' _ "$n.blk" 2>&1)"
+    [[ "$got" == "$want" ]] || { echo "probe rc=$rc [$line]: got [$got], want [$want]"; return 1; }
+  done
+}
+check "connector on: a pass is recorded once before the start (degraded when an origin is missing); a refusal starts nothing" PASS arm_ok "$WORK/on.raw"
+arm_mut() { # <label> <expected> <from> <to>
+  local n="$PB/am$((cases + 1))"
+  mutate "$TPL" "$n.yml" "$3" "$4" > "$n.out" || { cases=$((cases + 1)); fail "connector record: $1 (did not land)" "$(cat "$n.out")"; return; }
+  CONN=true render "$n.yml" "$EGRESS_SH" "$n.raw"
+  EXPECT="$2" check "connector record: $1" RED arm_ok "$n.raw"
+}
+arm_mut "a missing origin recorded as healthy" "want [emit tunnel_connector_degraded warning;systemctl;]" "if grep -q ' missing=none\$' \$D; then" "if grep -q ' missing=' \$D; then"
+arm_mut "the degraded record sent as info" "want [emit tunnel_connector_degraded warning;systemctl;]" "tunnel_connector_degraded warning" "tunnel_connector_degraded info"
+arm_mut "the record dropped" "want [emit tunnel_origin_probe info;systemctl;]" "      if grep -q ' missing=none\$' \$D; then _emit \"soleur-cloud-init boot stage\" tunnel_origin_probe info
+      else _emit \"soleur-cloud-init boot stage\" tunnel_connector_degraded warning; fi
+" ""
+# The fake itself: a near miss of each modelled argv exits 64 and is recorded as refused, never as a dial or handshake.
+: > "$PB/self.log"
+PB_LOG="$PB/self.log" "$PB/bin/setpriv" --reuid=cloudflared --regid=cloudflared --clear-groups timeout 5 bash -c 'true' x:22; PB_A=$?
+PB_LOG="$PB/self.log" "$PB/bin/setpriv" --reuid=cloudflared --regid=cloudflared --clear-groups timeout 10 openssl s_client -tls1_2 -connect x:9443 -CAfile c -partial_chain -verify_return_error -verify_ip x; PB_B=$?
+cases=$((cases + 1))
+if [[ "$PB_A $PB_B" == "64 64" && "$(grep -c '^refused ' "$PB/self.log")" -eq 2 && "$(wc -l < "$PB/self.log")" -eq 2 ]]; then pass "connector probe: the setpriv fake refuses a near miss of each argv with exit 64"
+else fail "connector probe: the setpriv fake (rc $PB_A $PB_B)" "$(cat "$PB/self.log")"; fi
+
+# (#13918 item 5, Guard 4) The tftest reads tunnel-connector-holders.lock as strictly as connector_holders_expected does.
+# holders_expr lifts the left side of the holders_count_equals_the_lock condition from the tftest, so the expression
+# evaluated here is the one CI runs; anything but one run, one condition and one file() of the lock exits 2.
+holders_expr() { python3 - "$1" <<'PY'
+import re, sys
+def die(m): print("holders_expr: " + m, file=sys.stderr); sys.exit(2)
+runs = re.findall(r'^run "holders_count_equals_the_lock" \{\n(.*?)^\}', open(sys.argv[1]).read(), re.M | re.S)
+if len(runs) != 1: die("%d holders_count_equals_the_lock runs" % len(runs))
+e = re.findall(r"^\s*condition\s*=\s*(\S.*) == length\(var\.tunnel_connector_holders\)$", runs[0], re.M)
+if len(e) != 1: die("%d conditions comparing to length(var.tunnel_connector_holders)" % len(e))
+if e[0].count('file("tunnel-connector-holders.lock")') != 1: die("the expression does not read the lock once: " + e[0])
+print(e[0])
+PY
+}
+HOLDERS_EXPR="$(holders_expr "$JUMP_TFTEST")" || harness "the holders-lock expression was not found in $JUMP_TFTEST"
+[[ -n "$HOLDERS_EXPR" ]] || harness "the holders-lock expression is empty"
+# The committed count, so a PR that changes it changes the lock only. The expression must read the same number.
+HOLDERS_N="$(sed -nE 's/^tunnel_connector_holders ([1-9][0-9]*)$/\1/p' "$HOLDERS_LOCK")"
+[[ "$HOLDERS_N" =~ ^[0-9]+$ ]] || harness "$HOLDERS_LOCK does not hold exactly one 'tunnel_connector_holders <n>' line"
+# holders_row <label> <want: a number, or the text of terraform's error> <lock>: the lifted expression over that lock.
+holders_row() {
+  local out rc err="$WORK/hl.err" from='file("tunnel-connector-holders.lock")' to="file(\"$3\")"
+  cases=$((cases + 1))
+  printf '%s\n' "${HOLDERS_EXPR/"$from"/"$to"}" > "$WORK/hl.in"
+  out="$(terraform -chdir="$WORK/tf" console < "$WORK/hl.in" 2> "$err")"; rc=$?
+  if [[ "$2" =~ ^[0-9]+$ && "$rc" -eq 0 && "$out" == "$2" ]] || [[ ! "$2" =~ ^[0-9]+$ && "$rc" -ne 0 && "$(cat "$err")" == *"$2"* ]]; then pass "holders lock: $1"
+  else fail "holders lock: $1 (want ${2}, rc=$rc)" "$out $(cat "$err")"; fi
+}
+holders_row "the real lock, comments included, reads its committed count" "$HOLDERS_N" "$HOLDERS_LOCK"
+hl_ctl="$(passes=0; fails=0; cases=0; holders_row x "pattern did not match" "$HOLDERS_LOCK" >/dev/null; holders_row x "$((HOLDERS_N + 1))" "$HOLDERS_LOCK" >/dev/null; printf "tunnel_connector_holders 0%s\n" "$HOLDERS_N" > "$WORK/hl.ctl"; holders_row x "NO-SUCH-ERROR" "$WORK/hl.ctl" >/dev/null; echo "$passes $fails")"
+[[ "$hl_ctl" == "0 3" ]] || harness "holders_row accepted a wrong number, a missing error or another error text (passes/fails=$hl_ctl)"
+holders_mut() { # <label> <expected error> <the data line's replacement>
+  if ! mutate "$HOLDERS_LOCK" "$WORK/hl.lock" $'\n'"tunnel_connector_holders $HOLDERS_N"$'\n' "$3" > "$WORK/m.out" || cmp -s "$HOLDERS_LOCK" "$WORK/hl.lock"; then cases=$((cases + 1)); fail "holders lock: $1 (did not land)" "$(cat "$WORK/m.out")"; return; fi
+  holders_row "$1" "$2" "$WORK/hl.lock"
+}
+holders_mut "guard 4 mutant 1: the value 02 is an error" "pattern did not match" $'\n'"tunnel_connector_holders 0$HOLDERS_N"$'\n'
+holders_mut "guard 4 mutant 2: the data line duplicated is an error" "must be a list, set, or tuple" $'\n'"tunnel_connector_holders $HOLDERS_N"$'\n'"tunnel_connector_holders $HOLDERS_N"$'\n'
+holders_mut "guard 4 mutant 3: a junk line after the data line is an error" "must be a list, set, or tuple" $'\n'"tunnel_connector_holders $HOLDERS_N"$'\njunk\n'
+# 4: an expression that is not found exits 2, which is the harness error above, never a skip.
+cases=$((cases + 1))
+if mutate "$JUMP_TFTEST" "$WORK/hl.tftest.hcl" 'run "holders_count_equals_the_lock" {' 'run "holders_count_renamed" {' > "$WORK/m.out"; then
+  hl_out="$(holders_expr "$WORK/hl.tftest.hcl" 2>&1)"; hl_rc=$?
+  if [[ "$hl_rc" -eq 2 && "$hl_out" == "holders_expr: 0 holders_count_equals_the_lock runs" ]]; then pass "holders lock: guard 4 mutant 4: a tftest without the run is a harness error (exit 2), not a skip"
+  else fail "holders lock: guard 4 mutant 4 (rc=$hl_rc)" "$hl_out"; fi
+else fail "holders lock: guard 4 mutant 4 (did not land)" "$(cat "$WORK/m.out")"; fi
 # sshd on the on render: the connector stage order and the loopback key line.
 sn_row() { # <label> <from> <to> <expected>
   local n="$WORK/sn$((cases + 1))"
@@ -2488,18 +3086,31 @@ sn_row "cloudflared_install moved after egress_load (stage renamed out of order)
 sn_row "the loopback key line names another source" 'from="${private_ip}",restrict' 'from="10.0.1.12",restrict' "authorized_keys.d/soleur-jump"
 h1="$(passes=0; fails=0; for r in "${CN_RED[@]}"; do check x RED true "${r%%|*}" "${r#*|}" >/dev/null; done; printf '%s %s' "$passes" "$fails")"
 cases=$((cases + 1))
-if [[ "${#CN_RED[@]}" -eq 6 && "$h1" == "0 6" ]]; then pass "connector H1: all 6 egress RED rows fail against a lint replaced by true"; else fail "connector H1: rows=${#CN_RED[@]} neutered=$h1"; fi
-# The connector-on baseline parses under nft -c (the concatenated origin set, the 7844 rows), with the image's
-# missing users mapped to root as row 7 does; counted with row 7's pair under NFT_RAN.
+if [[ "${#CN_RED[@]}" -eq 24 && "$h1" == "0 24" ]]; then pass "connector H1: all 24 egress RED rows fail against a lint replaced by true"; else fail "connector H1: rows=${#CN_RED[@]} neutered=$h1"; fi
+# The connector-on baseline AND full populated batch parse under nft -c (and tampered connector-OFF fails closed).
 if [[ "$NFT_RAN" -eq 1 ]]; then
-  python3 - "$WORK/on.raw" "$WORK/on.nft" <<'PY' || harness "could not extract the connector-on ruleset"
+  python3 - "$WORK/on.raw" "$WORK" <<'PY' || harness "could not extract the connector-on ruleset"
 import re, sys, yaml
 L = open(sys.argv[1]).read().splitlines()
 doc = yaml.safe_load("\n".join(L[1:-1] if L and L[0].startswith("<<") else L))
-b = [w for w in doc["write_files"] if w["path"] == "/etc/soleur/bastion-nftables.conf"][0]["content"]
-open(sys.argv[2], "w").write(re.sub(r"(?<![\w-])(cloudflared|soleur-jump|systemd-timesync|systemd-network|_apt)(?![\w-])(?= )", "root", b))
+f = {w["path"]: w["content"] for w in doc["write_files"]}
+fix = lambda t: re.sub(r"(?<![\w-])(cloudflared|soleur-jump|systemd-timesync|systemd-network|_apt)(?![\w-])(?= )", "root", t)
+b = fix(f["/etc/soleur/bastion-nftables.conf"])
+sh = f["/usr/local/sbin/bastion-egress.sh"]
+rows = [l.replace('\\"', '"') for l in sh.splitlines() if re.match(r"^add (set|element|rule) ", l)]
+rows += [m.group(1).replace('\\"', '"') for m in (re.search(r'BATCH\+="(add element [^"]*)$', l) for l in sh.splitlines()) if m]
+assert any("soleur_egress_cf_bootstrap { ${cf_ips} }" in r for r in rows), "cf-bootstrap element line was not extracted"
+rows = [fix(r.replace("${ips}", "192.0.2.10, 192.0.2.11").replace("${beat_ips}", "192.0.2.12").replace("${logs_ips}", "192.0.2.13").replace("${cf_ips}", "198.51.100.11, 198.51.100.12")) for r in rows]
+open(sys.argv[2] + "/on.nft", "w").write(b)
+open(sys.argv[2] + "/on-full.nft", "w").write('include "%s/on.nft"\n' % sys.argv[2] + "\n".join(rows) + "\n")
+open(sys.argv[2] + "/off-tamper.nft", "w").write('include "%s/base.nft"\nadd element inet soleur_bastion soleur_egress_cf_bootstrap { 198.51.100.11 }\n' % sys.argv[2])
 PY
-  cases=$((cases + 1)); if nftc "$WORK/on.nft"; then pass "connector on: the rendered baseline parses under nft -c"; else fail "connector on: the rendered baseline does not parse" "$($NFT_CHECK -c -f "$WORK/on.nft" 2>&1 | head -3)"; fi
+  cases=$((cases + 1)); if nftc "$WORK/on.nft"; then pass "connector on: the rendered baseline (empty cf-bootstrap set) parses under nft -c"; else fail "connector on: the rendered baseline does not parse" "$($NFT_CHECK -c -f "$WORK/on.nft" 2>&1 | head -3)"; fi
+  cases=$((cases + 1)); if nftc "$WORK/on-full.nft"; then pass "connector on: the full populated batch (with soleur_egress_cf_bootstrap elements) parses under nft -c"; else fail "connector on: the full populated batch does not parse" "$($NFT_CHECK -c -f "$WORK/on-full.nft" 2>&1 | head -3)"; fi
+  sed 's/tcp dport 443 accept/tcp dport 443 acept/' "$WORK/on.nft" > "$WORK/on-bad.nft"
+  sed "s#$WORK/on.nft#$WORK/on-bad.nft#" "$WORK/on-full.nft" > "$WORK/on-full-bad.nft"
+  cases=$((cases + 1)); if cmp -s "$WORK/on.nft" "$WORK/on-bad.nft"; then fail "connector on: syntax mutation did not land"; elif nftc "$WORK/on-full-bad.nft"; then fail "connector on: syntax error in cf-bootstrap rule NOT caught"; else pass "connector on: syntax error in cf-bootstrap rule is caught"; fi
+  cases=$((cases + 1)); if nftc "$WORK/off-tamper.nft"; then fail "connector off tamper: adding cf-bootstrap element to OFF baseline unexpectedly parsed"; else pass "connector off tamper: adding cf-bootstrap element to OFF baseline fails nft -c (fail-closed)"; fi
 fi
 # The connector-on stored size, printed (C-b's flip is refused by bastion.tf's cap precondition while it exceeds).
 CONN=true render_stored "$TPL" "$EGRESS_SH" "$WORK/on.stored.raw"
@@ -2581,6 +3192,8 @@ one(r'^\s*bastion_tunnel_connector\s*=\s*local\.bastion_tunnel_connector\s*$', "
 one(r'^\s*bastion_tunnel_token_env_b64\s*=\s*local\.bastion_tunnel_connector \? base64encode\("TUNNEL_TOKEN=\$\{cloudflare_zero_trust_tunnel_cloudflared\.web\.tunnel_token\}\\n"\) : ""\s*$', "the token env value")
 one(r'^\s*bastion_connector_sh\s*=\s*file\("\$\{path\.module\}/bastion-connector\.sh"\)\s*$', "the connector script value (raw)")
 one(r'^\s*bastion_connector_origin_elems\s*=\s*join\(", ", \[for o in local\.bastion_connector_origins : replace\(o, ":", " \. "\)\]\)\s*$', "the origin elements value")
+one(r'^\s*bastion_deploy_origin\s*=\s*local\.bastion_deploy_origin\s*$', "the deploy target value")
+one(r'^\s*bastion_deploy_origin\s*=\s*join\("", \[for k, h in var\.web_hosts : "\$\{h\.private_ip\}:9443" if k == "%s"\]\)\s*$' % __import__("os").environ["DEPLOY_KEY"], "the deploy target local")
 one(r'^\s*bastion_betterstack_ingest_host\s*=\s*regex\("\^https://\(\[a-z0-9\.-\]\+\)/\$", local\.bastion_betterstack_ingest_url\)\[0\]\s*$', "the Logs host local")
 # (#13414, CTO ruling A) The raw-script precondition: its whole condition text exactly once, and its path map is
 # exactly SCRIPTS under /usr/local/sbin (whitespace-collapsed, so terraform fmt's alignment does not matter).
@@ -2724,9 +3337,14 @@ echo
 # prose-block mutants (P1-P4). +2 (#13782 D4): the connector-on webhook TLS trust-anchor row and its deferred mutant. +2 (#13782 review F5): the rehearsal render-key parity row and its mutant.
 # +7 (#12867 J-b2 R11/U7): live freeze check, bastion+drifted lock RED, co-updated lock+vars RED, mutated ci_ssh RED, non-bastion lock/ci_ssh inert PASS, unreadable holder RED.
 # +2 (#10582 G1b PR-C review): R11 ci_ssh_pubkey index-flip RED + /* ... */ comment-wrapped decoy RED.
+# +42 (#13918): 28 connector-unit sandboxing rows (12 per-directive mutants, the [Unit] move, three drop-in paths, ten
+# that undo the four in place, two must-PASS), 9 probe/lock parity rows and 5 holders-lock expression rows.
+# +5 (#12868 PR 1): the env file without DEPLOY_ORIGIN, and the boot block's record row with its three mutants.
+# +87 (#14823 + review hardening): 22 EG_RED/CF-H smuggling rows, 32 egress 28 dynamic/boundary/NUL/bad_answer/SKIP-CF rows,
+# 5 Guard 1 connector-off leak mutants, 9 connector-on egresswhy/cf_reads/tok_ok rows, 19 CN_RED/sh cf-bootstrap rows, plus +3*NFT_RAN connector-on/tamper nft -c rows.
 # NFT_RAN is re-bound here so the floor block stands alone (guard-vacuity-floor mutates only this block).
 NFT_RAN="${NFT_RAN:-0}"
-MIN_CASES=$((474 + 3 * NFT_RAN))
+MIN_CASES=$((608 + 6 * NFT_RAN))
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'bastion: FAIL (only %d assertions ran; floor %d)\n' "$cases" "$MIN_CASES" >&2; exit 1
 fi

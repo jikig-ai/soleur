@@ -206,6 +206,10 @@ vi.mock("@/server/permission-callback", () => ({
   createCanUseTool: vi.fn(() => async () => ({ behavior: "allow" })),
 }));
 
+// #14806: no disconnect is recorded, so the leftover step finds nothing to do.
+vi.mock("@/server/workspace-disconnect-record", () => ({
+  readRepoDisconnectedAt: vi.fn(async () => ({ ok: true, atMs: null })),
+}));
 vi.mock("@/server/observability", () => ({
   reportSilentFallback: mockReportSilentFallback,
   warnSilentFallback: vi.fn(),
@@ -386,7 +390,7 @@ const GOLDEN = {
 /** Every variable the session env carries beyond the ambient allowlist: a new TLS, CA or git-config variable is an edit here. */
 const SESSION_KEYS = [
   "ANTHROPIC_API_KEY", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS", "CLAUDE_CODE_TMPDIR", "CLAUDE_PLUGIN_ROOT", "DISABLE_AUTOUPDATER",
-  "DISABLE_TELEMETRY", "GIT_CONFIG_COUNT", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_KEY_0", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_VALUE_0",
+  "DISABLE_TELEMETRY", "GH_TELEMETRY", "GIT_CONFIG_COUNT", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_KEY_0", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_VALUE_0",
   "LAUNCH_CHECK_HEADLESS", "SOLEUR_DISABLE_DESTRUCTIVE_GUARD", "SOLEUR_DISABLE_OPERATOR_STAGE_APPROVAL_HOOK",
   "SOLEUR_DISABLE_REVIEW_SEAT_GUARD", "SOLEUR_DISABLE_UNKEPT_PROMISE_HOOK",
 ];
@@ -476,7 +480,7 @@ describe("A-1: the SDK proxy variables with the broker code present", () => {
     expect(hooks.PostToolUseFailure.map((e) => e.hooks.length)).toEqual([1]);
   });
 
-  // CTO R1 (D1): an unreadable read while the env mirror is 1 never falls back to the unscoped mint.
+  // CTO R1 (D1): an unreadable read while the env mirror is 1 never falls back to the unscoped mint, unless the store says that the workspace is not listed (P-1).
   it.each(["fell back, mirror 1", "read throws"] as const)("entitled, broker flag %s with the mirror at 1: refused flag-unreadable, no mint, the notice hook rides", async (path) => {
     h.brokerFlag = FLAG[path];
     h.installationId = 4242;

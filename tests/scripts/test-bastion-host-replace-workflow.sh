@@ -152,13 +152,13 @@ done
 # ── The parsed-workflow helper ────────────────────────────────────────────────────────────────
 PY="$WORK/wf.py"
 cat > "$PY" <<'PY'
-import glob, os, re, sys, yaml
+import glob, os, re, sys
 from collections import Counter
-Loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 
 def load(p):
+    import yaml  # not at the top: `mutate` parses no YAML and runs once per mutation row
     with open(p) as fh:
-        return yaml.load(fh, Loader=Loader)
+        return yaml.load(fh, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
 
 def job_of(doc, name):
     return ((doc or {}).get("jobs") or {}).get(name) or {}
@@ -216,13 +216,13 @@ def extract(wf, job, outdir):
         fh.write("\n".join(keys) + "\n")
 
 ORDER = ["require_main", "creds", "tier_b", "validate", "readiness", "read", "plan", "plan_summary",
-         "toctou", "boot_anchor", "apply", "verify", "cancel_poweroff", "record_pin", "summary", "cleanup"]
+         "toctou", "boot_anchor", "apply", "verify", "cancel_poweroff", "record_pin", "connector", "summary", "cleanup"]
 # The full step list, a closed set: a run: step by its key (id, else n-<name slug>), any other by id or uses.
 STEP_LIST = ["require_main", "actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5",
              "hashicorp/setup-terraform@5e8dbf3c6d9deaf4193ca7a8fb23f2ac83bb6c85", "creds", "tier_b", "validate",
              "readiness", "n-generate-ephemeral-ssh-public-key-for-var-ssh-ke", "n-verify-required-secrets-present",
              "n-extract-r2-backend-credentials-assert-sentry-dsn", "n-terraform-init", "read", "plan", "plan_summary",
-             "toctou", "boot_anchor", "apply", "verify", "cancel_poweroff", "record_pin", "summary", "cleanup"]
+             "toctou", "boot_anchor", "apply", "verify", "cancel_poweroff", "record_pin", "connector", "summary", "cleanup"]
 USES = ["actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5",
         "hashicorp/setup-terraform@5e8dbf3c6d9deaf4193ca7a8fb23f2ac83bb6c85", "./.github/actions/infra-credentials"]
 IFS = {
@@ -233,6 +233,7 @@ IFS = {
     "verify": "${{ !cancelled() && (steps.apply.outcome == 'success' || steps.apply.outcome == 'failure') && inputs.plan_only != true }}",
     "cancel_poweroff": "${{ cancelled() && steps.apply.outcome != 'skipped' && steps.verify.outcome != 'success' && inputs.plan_only != true }}",
     "record_pin": "${{ !cancelled() && steps.verify.outcome == 'success' }}",
+    "connector": "${{ !cancelled() && steps.verify.outcome == 'success' }}",
     "summary": "always()",
     "cleanup": "always()",
 }
@@ -275,7 +276,8 @@ _TEXT = {"required": False, "type": "string", "default": ""}
 CREATE_INPUTS = {"confirm": _TEXT, "plan_only": {"required": False, "type": "boolean", "default": False}, "reason": _TEXT}
 REPLACE_INPUTS = dict(CREATE_INPUTS, expected_bastion_server_id=_TEXT)
 ON_SECRETS = {"DOPPLER_TOKEN_INFRA_PRIVILEGED": {"required": True}, "DOPPLER_TOKEN": {"required": False}, "SENTRY_ACTIONS_RO_TOKEN": {"required": False}}
-STEP_KEYS = {"name", "id", "if", "env", "uses", "with", "run", "working-directory"}
+STEP_KEYS = {"name", "id", "if", "env", "uses", "with", "run", "working-directory", "timeout-minutes"}
+STEP_TIMEOUTS = {"connector": 5}  # no other step has a time limit of its own
 STEP_ENV = {
     "tier_b": "CRED_SOURCE", "validate": "COMMIT_SHA CONFIRM_RAW EXPECTED_ID_RAW PLAN_ONLY RUN_ATTEMPT", "readiness": "SENTRY_ACTIONS_RO_TOKEN",
     "n-verify-required-secrets-present": "DOPPLER_TOKEN_CHECK",
@@ -284,7 +286,8 @@ STEP_ENV = {
     "toctou": "DOPPLER_TOKEN EXPECTED_ID", "apply": "DOPPLER_TOKEN SENTRY_ACTIONS_RO_TOKEN",
     "verify": "APPLY_OUTCOME BOOT_TRAIL_SINCE DOPPLER_TOKEN GH_TOKEN PRE_IDS RUN_URL SENTRY_ACTIONS_RO_TOKEN",
     "cancel_poweroff": "DOPPLER_TOKEN GH_TOKEN PRE_IDS RUN_URL SENTRY_ACTIONS_RO_TOKEN", "record_pin": "DOPPLER_TOKEN SERVER_ID",
-    "summary": "APPLY_OUTCOME CANCEL_COMMENT_RESULT CANCEL_COMMENT_TARGET CANCEL_POWEROFF COMMENT_RESULT COMMENT_TARGET DOPPLER_TOKEN EXPECTED_ID PLAN_ONLY PLAN_OUTCOME POWEROFF_RESULT"
+    "connector": "BOOT_TRAIL_SINCE PRE_IDS SENTRY_ACTIONS_RO_TOKEN SERVER_ID",
+    "summary": "APPLY_OUTCOME CANCEL_COMMENT_RESULT CANCEL_COMMENT_TARGET CANCEL_POWEROFF COMMENT_RESULT COMMENT_TARGET CONNECTOR_OUTCOME CONNECTOR_RESULT DOPPLER_TOKEN EXPECTED_ID PLAN_ONLY PLAN_OUTCOME POWEROFF_RESULT"
                " PRE_IDS REASON RUN_STATUS SERVER_ID VERIFY_OUTCOME",
 }
 WITH = [{"terraform_version": "${{ env.TERRAFORM_VERSION }}", "terraform_wrapper": False},
@@ -298,6 +301,7 @@ SOURCES = Counter([("readiness", WSL + "bastion-birth-readiness.sh"), ("read", W
                    ("toctou", WTL + "bastion-host-replace-gate.sh"),
                    ("apply", WTL + "tf-redact-random-ids.sh"), ("apply", WTL + "jump-holder-gate.sh"), ("apply", WTL + "bastion-host-replace-gate.sh"), ("apply", WTL + "stock-preflight-gate.sh"),
                    ("verify", WSL + "bastion-boot-verify.sh"), ("cancel_poweroff", WSL + "bastion-boot-verify.sh"),
+                   ("connector", WSL + "bastion-boot-verify.sh"),
                    ("summary", WSL + "bastion-boot-verify.sh"), ("summary", WTL + "bastion-host-replace-gate.sh")])
 # `source X`, or `. X` where a command can start (not jq's `then . else`).
 SOURCE = re.compile(r"(?<![\w./-])source\s+(\S+)|(?:^|[;&|({!]|\b(?:then|do|else|if|while|until)\b)[ \t]*\.[ \t]+(?!else\b)(\S+)", re.M)
@@ -305,11 +309,11 @@ SOURCE = re.compile(r"(?<![\w./-])source\s+(\S+)|(?:^|[;&|({!]|\b(?:then|do|else
 # quote and backslash removed, so terra""form and cu\\rl are the words they run as.
 SITES = Counter({("read", "_bbv_servers_doc"): 1, ("toctou", "_bbv_servers_doc"): 1, ("toctou", "bc_curl"): 1,
                  ("toctou", "api.hetzner.cloud"): 1, ("summary", "_bbv_servers_doc"): 1,
-                 ("verify", "bastion_boot_verify"): 1, ("cancel_poweroff", "_bbv_poweroff"): 1, ("cancel_poweroff", "_bbv_file_alert"): 1,
+                 ("verify", "bastion_boot_verify"): 1, ("connector", "bastion_connector_verify"): 1, ("cancel_poweroff", "_bbv_poweroff"): 1, ("cancel_poweroff", "_bbv_file_alert"): 1,
                  ("n-extract-r2-backend-credentials-assert-sentry-dsn", "doppler secrets get"): 3,
                  ("plan", "doppler run --preserve-env"): 1, ("apply", "doppler run --preserve-env"): 1,
                  ("record_pin", "doppler run --preserve-env"): 2, ("summary", "doppler run --preserve-env"): 1})
-SITE = re.compile(r"(?<![\w-])(?:bc_\w+|_bbv_\w+|_bc_\w+|bastion_boot_verify|gh(?![\w-])|curl(?![\w-])|doppler\s+\S+(?:\s+\S+)?|api\.hetzner\.cloud)")
+SITE = re.compile(r"(?<![\w-])(?:bc_\w+|_bbv_\w+|_bc_\w+|bastion_boot_verify|bastion_connector_verify|gh(?![\w-])|curl(?![\w-])|doppler\s+\S+(?:\s+\S+)?|api\.hetzner\.cloud)")
 TF_MENTIONS = {"n-extract-r2-backend-credentials-assert-sentry-dsn": 5, "n-terraform-init": 1, "plan": 4, "apply": 2, "record_pin": 5, "summary": 2}
 # Some words that run a command the sites above cannot name, some other network or cloud clients, an absolute path to
 # a tool, a raw socket, a PATH change, a background job, an ANSI-C quoted word, the suite's own stub names.
@@ -452,13 +456,15 @@ def written(st, repo):
             m = re.search(r"""(?:^|[\s'"])([A-Za-z_][A-Za-z0-9_]*)=""", line)
             if m:
                 out.add(m.group(1))
-    if re.search(r"(?m)^\s*(?:bastion_boot_verify|_bbv_file_alert)\s", run) and "scripts/lib/bastion-boot-verify.sh" in run:
+    # The library's connector check writes the connector_* names and nothing else; its other entry points write the rest.
+    boot, conn = (re.search(r"(?m)^\s*(?:%s)\s" % f, run) for f in ("bastion_boot_verify|_bbv_file_alert", "bastion_connector_verify"))
+    if (boot or conn) and "scripts/lib/bastion-boot-verify.sh" in run:
         lib = os.path.join(repo, "scripts/lib/bastion-boot-verify.sh")
         for line in open(lib).read().split("\n"):
             if line.lstrip().startswith("#") or "GITHUB_OUTPUT" not in line:
                 continue
             m = re.search(r"printf '([A-Za-z_][A-Za-z0-9_]*)=", line)
-            if m:
+            if m and (conn if m.group(1).startswith("connector_") else boot):
                 out.add(m.group(1))
     return out
 
@@ -649,7 +655,7 @@ def structural(wf, cwf, repo):
     callers = Counter()
     for p in files:
         for l in open(p).read().split("\n"):
-            m = re.search(r"workflows/(bastion-host-(?:create|replace))\.ya?ml", l)
+            m = "workflows/bastion-host-" in l and re.search(r"workflows/(bastion-host-(?:create|replace))\.ya?ml", l)
             if m and not l.lstrip().startswith("#"):
                 callers[(os.path.basename(p), m.group(1))] += 1
     emit("S9-callers-closed", callers == Counter({("apply-web-platform-infra.yml", "bastion-host-create"): 1, ("apply-web-platform-infra.yml", "bastion-host-replace"): 1}), repr(sorted(callers.items())))
@@ -678,6 +684,8 @@ def structural(wf, cwf, repo):
     skeys = sorted({k for s in steps for k in s} - STEP_KEYS)
     senv = {k: " ".join(sorted(map(str, s["env"]))) for k, s in zip(keys, steps) if s.get("env")}
     withs = [s["with"] for s in steps if "with" in s]
+    tmo = {k: s["timeout-minutes"] for k, s in zip(keys, steps) if "timeout-minutes" in s}
+    emit("S9-step-timeouts-closed", tmo == STEP_TIMEOUTS, repr(tmo))
     emit("S9-step-keys-closed", bool(steps) and not skeys and senv == STEP_ENV and withs == WITH,
          "step keys %r; env %r; with %r" % (skeys, sorted(set(senv.items()) ^ set(STEP_ENV.items())), withs if withs != WITH else "ok"))
     src, sit, tfm, ind, exp, renv = Counter(), Counter(), {}, [], Counter(), set()
@@ -898,8 +906,11 @@ mkws() { # <dir> <real|stubbv|broken> [holders=1]: a fake GITHUB_WORKSPACE
   printf 'tunnel_connector_holders %s\n' "$holders" > "$ws/apps/web-platform/infra/tunnel-connector-holders.lock"
   case "$2" in
     real) ln -s "$REPO/scripts/lib/bastion-boot-verify.sh" "$ws/scripts/lib/bastion-boot-verify.sh" ;;
-    stubbv) printf '%s\n' 'bastion_boot_verify() { printf "boot_verify %s: %s\n" "$#" "$*" >> "$STUB_LOG"; return "${STUB_BV_RC:-0}"; }' \
-      '_bbv_poweroff() { printf "poweroff %s\n" "$*" >> "$STUB_LOG"; _BBV_POWEROFF=powered_off; }' > "$ws/scripts/lib/bastion-boot-verify.sh" ;;
+    stubbv) printf '%s\n' '_sl() { printf "%s\n" "$*" >> "$STUB_LOG"; }' \
+      'bastion_boot_verify() { _sl "boot_verify $#: $*"; return "${STUB_BV_RC:-0}"; }' \
+      '_bbv_poweroff() { _sl "poweroff $*"; _BBV_POWEROFF=powered_off; }' \
+      'bastion_connector_verify() { _sl "connector_verify $#: $*"; [[ -z "${STUB_CN-proven}" ]] || echo "connector_result=${STUB_CN-proven}" >> "$GITHUB_OUTPUT"; return "${STUB_CN_RC:-0}"; }' \
+      > "$ws/scripts/lib/bastion-boot-verify.sh" ;;
     broken) printf '%s\n' 'return 1' > "$ws/scripts/lib/bastion-boot-verify.sh" ;;
   esac
   printf '%s\n' 'tf_redact_random_ids() { cat; }' > "$ws/tests/scripts/lib/tf-redact-random-ids.sh"
@@ -1005,7 +1016,7 @@ declare -A BASE_CTX=(
   [steps.verify.outputs.server_id]=333 [steps.verify.outputs.poweroff_result]=not_needed [steps.verify.outputs.comment_result]=posted
   [steps.verify.outputs.comment_target]="synthetic alert target [x]"
   [steps.cancel_poweroff.outputs.comment_target]="" [steps.cancel_poweroff.outputs.comment_result]=""
-  [steps.cancel_poweroff.outputs.result]=""
+  [steps.cancel_poweroff.outputs.result]="" [steps.connector.outcome]=success [steps.connector.outputs.connector_result]=proven
 )
 declare -A CTX=()
 subst() { # <text>: resolve every ${{ expr }} from CTX into SUBST_OUT; rc 1 (SUBST_BAD) on an unstubbed one
@@ -1021,7 +1032,24 @@ subst() { # <text>: resolve every ${{ expr }} from CTX into SUBST_OUT; rc 1 (SUB
   done
   SUBST_OUT="$out$v"
 }
+# ONE ASKED CHECK (mutation rows). A mutation row reads one check's verdict, so it runs only what decides it:
+# with STOP_AT=<check id> the analysis ends once that verdict is printed, and the steps numbered below SKIP_TO
+# are not run. The full control run (ROW_LOG set) records in $WORK/row-log the first step each verdict reads. A skip is used only
+# after the UNMUTATED workflows printed OK for the same check under the same skip (row_verdict), so a RED under
+# it is the mutation's, with one limit: a mutant that makes a step read what a skipped step leaves is RED here and could be
+# OK in a full run. Every row of #14478 was also RED without the skip; to check a new row
+# without the skip, set ROW_SKIP[$k]=0 in row_verdict for one run. Every group starts from an empty runner temp, in the control and in the rows alike.
+STOP_AT="" SKIP_TO=0 STEP_N=0 ROW_FIRST=1 ROW_DONE=1 ROW_LOG="" PD_LATER=()
+asked() { [[ -z "$STOP_AT" || "$1" == "$STOP_AT" ]]; } # <check-id>
+said() { # <check-id>: its verdict line is out
+  ROW_DONE=1
+  [[ -z "$ROW_LOG" ]] || printf '%s %s\n' "${g:-}:$1" "$ROW_FIRST" >> "$WORK/row-log"
+  [[ -z "$STOP_AT" ]] || exit 0
+}
 newpd() { # <saved-servers-doc> [plan-json]: a fresh plan directory holding the saved plan file
+  # Each call replaces the directory, so before a skipped step only the last call counts; run_step makes it.
+  if (( STEP_N + 1 < SKIP_TO )); then PD_LATER=("$@"); return 0; fi
+  PD_LATER=()
   rm -rf -- "$PD"; mkdir -p "$PD"
   cp "$1" "$PD/hetzner-servers.json"
   cp "${2:-$FX/plan.json}" "$PD/tfplan.json"
@@ -1038,9 +1066,10 @@ AUD_RUNS=0 AUD_DONE=0 AUD_BAD="" AUD_WRITES="" AUD_WF=replace
 aud_reset() { AUD_RUNS=0 AUD_DONE=0 AUD_BAD="" AUD_WRITES=""; }
 aud_bad() { AUD_BAD+="$1: ${2:0:120}; "; }
 audit_step() { # <key>: read the stub log and GITHUB_ENV of the body that just ran
-  local key="$1" line sub max
+  local key="$1" line sub max leaked
   local -A seen=()
-  [[ -f "$LOG" ]] || aud_bad "$key" "the stub log is gone"
+  if [[ ! -f "$LOG" ]]; then aud_bad "$key" "the stub log is gone"; : > "$LOG"; fi
+  [[ -f "$GE" ]] || : > "$GE"
   while IFS= read -r line || [[ -n "$line" ]]; do
     case "$line" in
       "TFSUB "*)
@@ -1063,24 +1092,30 @@ audit_step() { # <key>: read the stub log and GITHUB_ENV of the body that just r
       dr1\ *|c2\ *) ;;
       f8\ *) [[ "$key" == plan || "$key" == verify || "$key" == cancel_poweroff ]] || aud_bad "$key" "$line" ;;  # the F8 guard stand-in (#12867 C-a, #13915): read-only, plan/verify/cancel_poweroff
       f8plan\ *) [[ "$key" == apply ]] || aud_bad "$key" "$line" ;;  # F8's plan guard stand-in (#13894 ruling E): read-only, the apply step's
+      connector_verify\ *) [[ "$key" == connector ]] || aud_bad "$key" "$line" ;;  # the connector check stand-in (#12868 PR 1): read-only, its own step's
       bound\ *) [[ "$key" == apply ]] || aud_bad "$key" "$line" ;;  # the C2 binding stand-in (fix round 4): the apply step's only
       *) aud_bad "$key" "$line" ;;
     esac
-  done < <(cat "$LOG" 2>/dev/null)
+  done < "$LOG"
   while IFS= read -r line || [[ -n "$line" ]]; do
     case "$key:${line%%=*}" in
       n-generate-*:CI_SSH_PUB|n-extract-*:AWS_ACCESS_KEY_ID|n-extract-*:AWS_SECRET_ACCESS_KEY|read:PLAN_DIR) ;;
       *) aud_bad "$key" "GITHUB_ENV ${line}" ;;
     esac
-  done < <(cat "$GE" 2>/dev/null)
-  if [[ -n "$(secret_lines "$key")" ]]; then aud_bad "$key" "a secret marker was printed: $(secret_lines "$key" | head -1)"; fi
+  done < "$GE"
+  leaked="$(secret_lines "$key")"
+  if [[ -n "$leaked" ]]; then aud_bad "$key" "a secret marker was printed: ${leaked%%$'\n'*}"; fi
   AUD_DONE=$((AUD_DONE + 1))
+  # AUD_BAD only grows until the group's verdict: one violation already decides a row that asks for W-<group>.
+  if [[ "$STOP_AT" == W-* && -n "$AUD_BAD" ]]; then aud_line "${STOP_AT#W-}"; fi
 }
 secret_lines() { # <key>: the lines the body that just ran printed or recorded that hold a secret marker
+  grep -aqF -- "$SMARK" "$OUT" "$GS" "$GO" "$GE" 2>/dev/null || return 1  # the usual case, in one process
   { if [[ "$1" == plan ]]; then grep -av '^::add-mask::' "$OUT"; else cat "$OUT"; fi; cat "$GS" "$GO" "$GE"; } 2>/dev/null | grep -aF -- "$SMARK"
 }
 aud_line() { # <id suffix>
   local r=0
+  ROW_FIRST=1  # this verdict reads every body of the group
   [[ "$AUD_RUNS" -gt 0 && "$AUD_DONE" -eq "$AUD_RUNS" && -z "$AUD_BAD" ]] || r=1
   vv "W-$1" "$r" "(bodies run ${AUD_RUNS}, audited ${AUD_DONE}; not allowed: ${AUD_BAD:-none})"
 }
@@ -1089,6 +1124,10 @@ run_step() { # <key> <ws> [@expr=value | @!expr | VAR=value]...: run the extract
   local key="$1" ws="$2" script a rec k cwd
   local -a extras=() envs=()
   local stepkeys=" "
+  STEP_N=$((STEP_N + 1))
+  [[ "$ROW_DONE" -eq 0 ]] || { ROW_FIRST="$STEP_N"; ROW_DONE=0; }
+  if (( STEP_N < SKIP_TO )); then RS_OK=0; RS_RC=127; return 0; fi
+  [[ "${#PD_LATER[@]}" -eq 0 ]] || newpd "${PD_LATER[@]}"
   shift 2
   script="$STEPS/$key.sh"
   : > "$LOG"; : > "$GO"; : > "$GS"; : > "$GE"; : > "$OUT"
@@ -1113,7 +1152,7 @@ run_step() { # <key> <ws> [@expr=value | @!expr | VAR=value]...: run the extract
   for a in "${extras[@]}"; do
     [[ "$stepkeys" != *" ${a%%=*} "* ]] || { echo "HARNESS: ${key}'s own env: sets ${a%%=*}; the harness never supplies it" > "$OUT"; RS_RC=126; return 0; }
   done
-  subst "$(cat "$STEPS/$key.wd")" || { echo "HARNESS: unstubbed expression '${SUBST_BAD}' in ${key}'s working-directory" > "$OUT"; RS_RC=125; return 0; }
+  subst "$(<"$STEPS/$key.wd")" || { echo "HARNESS: unstubbed expression '${SUBST_BAD}' in ${key}'s working-directory" > "$OUT"; RS_RC=125; return 0; }
   cwd="$ws${SUBST_OUT:+/$SUBST_OUT}"
   [[ -d "$cwd" ]] || { echo "HARNESS: ${key}'s working-directory '${SUBST_OUT}' is not in the fake workspace" > "$OUT"; RS_RC=124; return 0; }
   RS_OK=1; AUD_RUNS=$((AUD_RUNS + 1))
@@ -1124,12 +1163,17 @@ run_step() { # <key> <ws> [@expr=value | @!expr | VAR=value]...: run the extract
   audit_step "$key"
 }
 v() { # <check-id> <0|1 condition rc> [detail]: one verdict line for a step run (RED when the harness refused it)
+  asked "$1" || { ROW_DONE=1; return 0; }
   if [[ "$2" -eq 0 && "$RS_OK" -eq 1 ]]; then echo "OK $1"; else echo "RED $1 rc=${RS_RC} ${3:-} $(tr '\n' ' ' < "$OUT" | head -c 300)"; fi
+  said "$1"
 }
 vv() { # <check-id> <0|1 condition rc> [detail]: one verdict line for a check across steps
+  asked "$1" || { ROW_DONE=1; return 0; }
   if [[ "$2" -eq 0 ]]; then echo "OK $1"; else echo "RED $1 ${3:-}"; fi
+  said "$1"
 }
 refused() { # <check-id> <message substring>: non-zero exit AND the named refusal printed AND no pre_ids written AND no real-run value printed
+  asked "$1" || { ROW_DONE=1; return 0; }
   [[ "$RS_RC" -ne 0 ]] && grep -qF -- "$2" "$OUT" && ! grep -q '^pre_ids=' "$GO" \
     && ! grep -qF "@${BASE_CTX[github.sha]}" "$OUT" "$GS" 2>/dev/null
   v "$1" $? "(want a refusal naming '$2')"
@@ -1139,6 +1183,7 @@ po_line() { awk 'p { print; exit } /^A green run means/ { p = 1 }' "$GS"; }
 
 # ── The dispatch tie (#12942), the same rows on both validate steps ─────────────────────────────
 not_echoed() { # <check-id>: refused, and the dispatch text's markers are in none of the output, the summary, GITHUB_OUTPUT and GITHUB_ENV
+  asked "$1" || { ROW_DONE=1; return 0; }
   [[ "$RS_RC" -ne 0 ]] && ! grep -qE '^::(stop-commands|warning)::|SYNTHTOKEN|INJECTED' "$OUT" "$GS" "$GO" "$GE" 2>/dev/null
   v "$1" $? "(dispatch text reached a workflow command)"
 }
@@ -1181,6 +1226,7 @@ tie_rows() { # <id prefix> <step key> <token>
   done
 }
 tie_summary() { # <check-id> <token> <what follows the value> [one more accepted line]: the disclosure block, whole, to the end
+  asked "$1" || { ROW_DONE=1; return 0; }
   local want
   want="**Real run:** \`confirm=$2@${BASE_CTX[github.sha]}\` with $3\`plan_only=false\`, while main is still at this commit. If main moved, rehearse again."
   want+=$'\n\n'"What the approver is accepting:"$'\n\n'"${4:+- $4$'\n'}- The approver is the owner, who also dispatches: the approval is not two-party."
@@ -1196,9 +1242,15 @@ analyze() {
   shift 2
   groups="${*:-S M T V K R P A Q B C D X L LP LG LF LC LM}"
   STEPS="$WORK/steps.$$.$RANDOM"
-  rm -rf -- "$STEPS"; python3 -I "$PY" extract "$rwf" bastion_host_replace "$STEPS" 2>/dev/null || true
+  rm -rf -- "$STEPS"
+  case "$groups" in
+    S|X) ;; # S parses the files itself and X extracts the create workflow below
+    *) python3 -I "$PY" extract "$rwf" bastion_host_replace "$STEPS" 2>/dev/null || true ;;
+  esac
   for g in $groups; do
     aud_reset; AUD_WF=replace
+    STEP_N=0 ROW_DONE=1 PD_LATER=()
+    rm -rf -- "$RT"; mkdir -p "$RT"
     case "$g" in
       S) python3 -I "$PY" structural "$rwf" "$cwf" "$REPO" 2>&1 || echo "RED S-crash structural analyzer crashed" ;;
       M) run_step require_main "$WS" GITHUB_REF=refs/heads/feat-x
@@ -1371,7 +1423,16 @@ analyze() {
          v B-verify-passes-four-args-and-its-rc $?
          run_step verify "$WSV" @steps.toctou.outputs.pre_ids=none @steps.boot_anchor.outputs.epoch=1700000123 STUB_BV_RC=0
          [[ "$RS_RC" -eq 0 ]] && grep -qxF "boot_verify 4: 1700000123 success bastion-host-replace none" "$LOG"
-         v B-verify-ready-exits-0 $? ;;
+         v B-verify-ready-exits-0 $?
+         run_step connector "$WSV" STUB_CN_RC=0
+         [[ "$RS_RC" -eq 0 && "$(cat "$GO")" == "connector_result=proven" ]] && grep -qxF "connector_verify 3: 1700000000 333 111" "$LOG"
+         v B-connector-passes-anchor-server-and-preids $?
+         run_step connector "$WSV" @steps.verify.outputs.server_id=unread @steps.toctou.outputs.pre_ids=none STUB_CN=failed STUB_CN_RC=1
+         [[ "$RS_RC" -eq 1 && "$(cat "$GO")" == "connector_result=failed" ]] && grep -qxF "connector_verify 3: 1700000000 unread none" "$LOG"
+         v B-connector-returns-its-rc $?
+         run_step connector "$WSB"
+         [[ "$RS_RC" -ne 0 && ! -s "$GO" ]] && grep -qF "the host is READY and running, and its tunnel connector was not checked" "$OUT" && ! logged "curl "
+         v B-connector-source-failure-is-red $? ;;
       C) cancel_rows C "$WS" steps.toctou.outputs.pre_ids ;;
       D) summary_rows ;;
       X) local XSTEPS="$WORK/xsteps.$$.$RANDOM" keep="$STEPS"
@@ -1437,7 +1498,7 @@ cancel_rows() { # <prefix> <ws> <pre-ids expression>: the cancel step records th
     && logged "curl POST https://api.hetzner.cloud/v1/servers/222/actions/poweroff auth=yes" && logged "gh issue create"; v "$p-verify-f8-pass-powers-off" $?
 }
 cancel_lines() { # <prefix>: the summary prints one distinct line per cancel verdict; REFUSED is not FAILED; an unknown one is UNKNOWN
-  local p="$1" r=0 lines="" rl="" cg="" fl="" ul=""
+  local p="$1" r=0 lines="" rl="" cg="" fl="" ul="" l=""
   local sctx=(@steps.plan.outcome=success @steps.apply.outcome=cancelled @steps.verify.outcome=skipped @job.status=cancelled)
   for r in powered_off absent old_untouched refused_no_preids refused_connector_guard failed; do
     run_step summary "$WS" "${sctx[@]}" "@steps.cancel_poweroff.outputs.result=$r"
@@ -1460,6 +1521,8 @@ cancel_lines() { # <prefix>: the summary prints one distinct line per cancel ver
   ul="$(po_line)"
   [[ "$ul" == *"UNKNOWN verdict"* ]] && ! grep -qxF -- "$ul" <<<"$lines"
   v "$p-summary-unknown-cancel-verdict" $? "(line '$ul')"
+  r=0; for l in "$fl" "$ul"; do [[ "$l" == *"may be running.** Power it off only after the checks in bastion-host.md 'Powering the bastion off to pass the guard'." ]] || r=1; done
+  v "$p-summary-cancel-poweroff-names-the-checks" "$r" "(failed '$fl' unknown '$ul')"
   grep -qF '::warning::apply was cancelled mid-flight' "$OUT"
   v "$p-summary-cancelled-warning" $?
 }
@@ -1473,10 +1536,10 @@ poweroff_lines() { # <prefix>: the summary's line for each power-off verdict and
     [old_untouched]="Not ready: the only soleur-bastion is *left untouched*"
     [refused_no_preids]="*power-off REFUSED: the pre-apply id set was missing or malformed.*Check the Hetzner project*"
     [refused_connector_guard]="*power-off REFUSED by connector guard:*sole live tunnel connector.*Do NOT power it off until web-2's connector is live."
-    [failed]="*power-off FAILED*may be running.*Power it off in the Hetzner console now*"
+    [failed]="*power-off FAILED*may be running.*Power it off only after the checks in bastion-host.md 'Powering the bastion off to pass the guard'."
     [not_needed]="Ready: no power-off was needed."
     [none]="Power-off: no verdict recorded (boot-verify did not run to completion)."
-    [synthetic_new_verdict]="*power-off: UNKNOWN verdict*may be running.*Power it off in the Hetzner console now*")
+    [synthetic_new_verdict]="*power-off: UNKNOWN verdict*may be running.*Power it off only after the checks in bastion-host.md 'Powering the bastion off to pass the guard'.")
   for r in powered_off absent old_untouched refused_no_preids refused_connector_guard failed not_needed none synthetic_new_verdict; do
     run_step summary "$WS" "${sctx[@]}" "@steps.verify.outputs.poweroff_result=${r/#none/}"
     l="$(po_line)"; pat="${po_want[$r]}"
@@ -1504,7 +1567,7 @@ red_exits() { # <prefix>: the summary's three red exits
   v "$p-red-success-unverified" $?
   # #13915: cancel-during-verify with F8 refusal exits 1 and NEVER tells the operator to power off in the Hetzner console.
   run_step summary "$WS" "${senv[@]}" @steps.plan.outcome=success @steps.apply.outcome=success @steps.verify.outcome=cancelled @steps.cancel_poweroff.outputs.result=refused_connector_guard @job.status=cancelled
-  [[ "$RS_RC" -ne 0 ]] && grep -qF "do NOT power it off in the Hetzner console until web-2's connector is live" "$OUT" && ! grep -qF "power it off in the Hetzner console and read" "$OUT"
+  [[ "$RS_RC" -ne 0 ]] && grep -qF "do NOT power it off until web-2's connector is live" "$OUT" && ! grep -qF "power it off only after" "$OUT"
   v "$p-red-success-cancelled-f8-refusal" $?
   run_step summary "$WS" "${senv[@]}" @steps.plan.outcome=success @steps.apply.outcome=synthetic @steps.verify.outcome=pair @job.status=failure
   [[ "$RS_RC" -ne 0 ]] && grep -qF "unrecognised outcome pair 'synthetic/pair'" "$OUT"
@@ -1558,6 +1621,24 @@ preids_rows() { # the create route's pre-apply id set: its values, its refusals,
     v "X-preids-feeds-cancel-${c#*:}" $? "(preids wrote '$pre')"
   done
 }
+connector_lines() { # the summary after a READY: only a green check with a known result is green, and nothing here is a power-off
+  local c o r want
+  for c in success:proven:"Connector: proven (the connector line above names its origins)." success:not_a_holder:"Connector: none expected (one committed holder)."; do
+    IFS=: read -r o r want <<<"$c"
+    run_step summary "$WS" "${senv[@]}" "@steps.connector.outcome=$o" "@steps.connector.outputs.connector_result=$r"
+    [[ "$RS_RC" -eq 0 ]] && grep -qxF -- "$want" "$GS" && ! grep -qF '::error::' "$OUT"; v "D-connector-$r-green" $?
+  done
+  for c in failure:failed failure:unread failure: cancelled: skipped: : success: success:synthetic_new_result failure:proven; do
+    o="${c%%:*}" r="${c#*:}"
+    run_step summary "$WS" "${senv[@]}" "@steps.connector.outcome=$o" "@steps.connector.outputs.connector_result=$r" @job.status=failure
+    want="host READY and running, connector not proven (check outcome '${o:-empty}', result '${r:-none}')"
+    [[ "$RS_RC" -ne 0 ]] && grep -qF -- "::error::$want" "$OUT" && grep -qF -- "**$want.** Leave soleur-bastion running" "$GS" \
+      && grep -qF -- "- next dispatch: none until the connector is settled or its cause is fixed (the line above); the next replace pins server 333." "$GS" && ! grep -qiF "power it off" "$GS" && ! logged next_dispatch
+    v "D-connector-${o:-empty}-${r:-none}-red" $?
+  done
+  run_step summary "$WS" "${senv[@]}" @steps.apply.outcome=failure @steps.verify.outcome=failure @steps.connector.outcome=skipped @steps.connector.outputs.connector_result= @job.status=failure
+  [[ "$RS_RC" -eq 0 ]] && ! grep -qiE '^\**(connector:|host READY)' "$GS"; v D-connector-silent-when-not-ready $?
+}
 summary_rows() { # the replace summary's next-dispatch lines (Q-R7), then its per-verdict lines and red exits
   local senv=(PLAN_DIR="$PD" HCLOUD_TOKEN=synthetichcloudtoken0 STUB_SERVERS="$FX/s222.json")
   newpd "$FX/s111.json"
@@ -1566,6 +1647,7 @@ summary_rows() { # the replace summary's next-dispatch lines (Q-R7), then its pe
   [[ "$RS_RC" -eq 0 ]] && grep -qxF -- "- next dispatch: none needed — the replacement is READY as server 333; the next replace pins that id." "$GS" \
     && ! logged next_dispatch && ! logged "curl " && ! logged terraform && ! grep -qF 'gh workflow run' "$GS"
   v D-ready-needs-no-dispatch $?
+  connector_lines
   for o in "" skipped; do
     run_step summary "$WS" "${senv[@]}" "@steps.plan.outcome=$o" @steps.apply.outcome=skipped @steps.verify.outcome=skipped @job.status=failure
     [[ "$RS_RC" -eq 0 ]] && grep -qxF -- "- next dispatch: nothing was read (the run stopped before the plan); fix the refusal above and re-dispatch." "$GS" \
@@ -1602,7 +1684,7 @@ summary_rows() { # the replace summary's next-dispatch lines (Q-R7), then its pe
 # against the recording boot-verify stub (the real one polls Sentry for a ready verdict).
 PREP="require_main tier_b validate readiness n-generate-ephemeral-ssh-public-key-for-var-ssh-ke n-verify-required-secrets-present n-extract-r2-backend-credentials-assert-sentry-dsn n-terraform-init read"
 declare -A SC_STEPS=(
-  [L]="$PREP plan plan_summary toctou boot_anchor apply verify record_pin summary cleanup"
+  [L]="$PREP plan plan_summary toctou boot_anchor apply verify record_pin connector summary cleanup"
   [LP]="$PREP plan plan_summary summary cleanup"
   [LG]="$PREP plan! plan_summary summary cleanup"
   [LF]="$PREP plan plan_summary toctou boot_anchor apply! verify! summary cleanup"
@@ -1649,7 +1731,7 @@ scenario_rows() { # <L|LP|LG|LF|LC|LM>
     rr=0; step_runs "$key" "$failed" "$cancelled" "$po" "${lctx[steps.apply.outcome]}" "${lctx[steps.verify.outcome]}" || rr=$?
     [[ "$rr" -ne 2 ]] || notrun+="$key(an if: outside the table) "
     if [[ "$rr" -ne 0 ]]; then lctx[steps.$key.outcome]=skipped; continue; fi
-    ws="$WS"; [[ "$key" == verify && "$g" != LF ]] && ws="$WSV"
+    ws="$WS"; [[ ( "$key" == verify || "$key" == connector ) && "$g" != LF ]] && ws="$WSV"
     [[ "$g" == LM ]] && ws="$WSE"
     srv="$FX/s111.json"; [[ "$key" == verify || "$key" == cancel_poweroff ]] && srv="$FX/s111-222.json"
     if [[ "$cancelled" -eq 1 ]]; then lctx[job.status]=cancelled; elif [[ "$failed" -eq 1 ]]; then lctx[job.status]=failure; fi
@@ -1704,16 +1786,25 @@ scenario_rows() { # <L|LP|LG|LF|LC|LM>
 
 # ── The verdict-owning row helpers ────────────────────────────────────────────────────────────
 MUT_N=0 META_N=0
+declare -A ROW_AT=() ROW_SKIP=()  # [group:check-id]=the first step its verdict reads: as the control logged it, and as used
+row_verdict() { # <replace-wf> <create-wf> <group> <check-id>: set ROW_VERDICT to that check's line, by the shortest run that decides it
+  local k="$3:$4"
+  if [[ -z "${ROW_SKIP[$k]+set}" ]]; then
+    ROW_SKIP[$k]="${ROW_AT[$k]:-1}"
+    if (( ROW_SKIP[$k] > 1 )) && [[ "$(STOP_AT="$4" SKIP_TO="${ROW_SKIP[$k]}"; analyze "$WORK/control-replace.yml" "$WORK/control-create.yml" "$3")" != "OK $4" ]]; then ROW_SKIP[$k]=1; fi
+  fi
+  ROW_VERDICT="$(STOP_AT="$4" SKIP_TO="${ROW_SKIP[$k]}"; analyze "$1" "$2" "$3")"
+}
 mut() { # <label> <file: replace|create> <group> <check-id> <python: sets s and n (n = matches, must be 1)>
   local label="$1" which="$2" group="$3" want="$4" code="$5" r="$WORK/control-replace.yml" c="$WORK/control-create.yml" dst o
   MUT_N=$((MUT_N + 1))
   dst="$WORK/mut-$MUT_N.yml"
   if [[ "$which" == replace ]]; then
     python3 -I "$PY" mutate "$r" "$dst" "$code" 2>/dev/null && ! cmp -s "$r" "$dst" || { fail "mutation did not land exactly once: $label"; return; }
-    o="$(analyze "$dst" "$c" "$group")"
+    row_verdict "$dst" "$c" "$group" "$want"; o="$ROW_VERDICT"
   else
     python3 -I "$PY" mutate "$c" "$dst" "$code" 2>/dev/null && ! cmp -s "$c" "$dst" || { fail "mutation did not land exactly once: $label"; return; }
-    o="$(analyze "$r" "$dst" "$group")"
+    row_verdict "$r" "$dst" "$group" "$want"; o="$ROW_VERDICT"
   fi
   if grep -qE "^RED ${want}( |$)" <<<"$o"; then pass "mutation RED ($want): $label"; else fail "mutation SURVIVED ($want stayed green): $label"; fi
 }
@@ -1722,7 +1813,7 @@ equiv() { # <label> <reason> <group> <check-id> <python>: a mutant that is EQUIV
   MUT_N=$((MUT_N + 1))
   dst="$WORK/mut-$MUT_N.yml"
   python3 -I "$PY" mutate "$r" "$dst" "$code" 2>/dev/null && ! cmp -s "$r" "$dst" || { fail "mutation did not land exactly once: $label"; return; }
-  o="$(analyze "$dst" "$WORK/control-create.yml" "$group")"
+  o="$(STOP_AT="$want"; analyze "$dst" "$WORK/control-create.yml" "$group")"  # no step skipped: this row expects an OK
   if grep -qE "^OK ${want}$" <<<"$o"; then pass "EQUIVALENT ($want stays green): $label — $reason"; else fail "EQUIVALENT row went RED ($want): $label — it is not equivalent; make it a mut row"; fi
 }
 smut() { # <label> <expected control line> <suite python> [workflow python]: a mutated COPY of this suite must exit non-zero on that line
@@ -1881,13 +1972,15 @@ echo "controls: v, vv, refused, run_step, the write audit, mut, equiv and smut e
 
 # ── Control: the unmutated workflows, through the same machinery the mutants use ───────────────
 echo "control (unmutated workflows)"
-CONTROL="$(analyze "$WORK/control-replace.yml" "$WORK/control-create.yml")"
+CONTROL="$(ROW_LOG=1; analyze "$WORK/control-replace.yml" "$WORK/control-create.yml")"
 n_ok="$(grep -c '^OK ' <<<"$CONTROL")"; n_red="$(grep -c '^RED ' <<<"$CONTROL")"; n_all="$(grep -c . <<<"$CONTROL")"
 [[ "$n_red" -eq 0 && "$n_ok" -eq "$n_all" && "$n_ok" -gt 0 ]] \
   || die "CONTROL the unmutated workflows are GREEN: ok=${n_ok} red=${n_red} lines=${n_all}; first RED: $(grep -m1 '^RED ' <<<"$CONTROL" | head -c 400)"
+while read -r k at; do ROW_AT[$k]="$at"; done < "$WORK/row-log"
+[[ "${#ROW_AT[@]}" -gt 0 ]] || die "CONTROL the control run logged no row starts"
 dups="$(sed -E 's/^(OK|RED) ([^ ]+).*/\2/' <<<"$CONTROL" | sort | uniq -d | tr '\n' ' ')"
 [[ -z "$dups" ]] || die "CONTROL check ids printed more than once: ${dups}"
-MIN_CHECKS=326  # #13915: 310 -> 326 (+4 cancel F8 + 4 verify F8 + 2 summary refused_connector_guard + 2 cancel-text + 2 cancel-comment + 2 success/cancelled F8 refusal rows across replace/create); #13894 ruling E: 308 -> 310, A-f8plan-before-bound and A-f8plan-refusal-stops; #12867 C-a: 305 -> 308, P-f8-after-dr1-before-c2, P-f8-recovery-pin-passed, P-f8-refusal-stops; fix round 4 (#12867 J-a): 303 -> 305, A-bound-before-apply and A-bound-refusal-stops; measured 2026-12-08 (#12867 J-a review D1: 304 -> 303, Q-r10-refusal deleted with the TOCTOU R10 re-check); 2026-12-07 (#12867 J-a: 296 -> 304, the DR-1/R10/C2 plan and TOCTOU rows and S9-R6; 2026-11-30 #12942): the literal number of control checks (never derived from the output)
+MIN_CHECKS=345  # #12868 PR 1: 326 -> 345, the two cancel power-off texts, S3-if-connector, S9-step-timeouts-closed, three B rows and twelve D rows of the connector check; #13915: 310 -> 326 (+4 cancel F8 + 4 verify F8 + 2 summary refused_connector_guard + 2 cancel-text + 2 cancel-comment + 2 success/cancelled F8 refusal rows across replace/create); #13894 ruling E: 308 -> 310, A-f8plan-before-bound and A-f8plan-refusal-stops; #12867 C-a: 305 -> 308, P-f8-after-dr1-before-c2, P-f8-recovery-pin-passed, P-f8-refusal-stops; fix round 4 (#12867 J-a): 303 -> 305, A-bound-before-apply and A-bound-refusal-stops; measured 2026-12-08 (#12867 J-a review D1: 304 -> 303, Q-r10-refusal deleted with the TOCTOU R10 re-check); 2026-12-07 (#12867 J-a: 296 -> 304, the DR-1/R10/C2 plan and TOCTOU rows and S9-R6; 2026-11-30 #12942): the literal number of control checks (never derived from the output)
 [[ "$n_all" -eq "$MIN_CHECKS" ]] || die "CONTROL the control printed ${n_all} checks, want exactly ${MIN_CHECKS}"
 echo "the unmutated control is GREEN (${n_ok} checks, each id once)"
 echo "checks"
@@ -1919,7 +2012,7 @@ mut "Q-R3 the firewall binding refusal exit 1 -> true" replace Q Q-firewall-othe
 mut "Q-R3 a recovery-arm firewall may hold the pin" replace Q Q-firewall-bound-on-recovery "$O"'once("$s == [] or ($pin != \"none\" and $s == [$pin])", "$s == [] or $s == [$pin] or $pin == \"none\"")'
 mut "Q-R3 the firewall read failure ignored" replace Q Q-firewall-read-failure "$O"'once("if [[ \"$code\" != 200 ]] || ! jq -e", "if false && ! jq -e")'
 mut "m4 the stock preflight neutered (&& false)" replace P P-stock-refusal-stops "$O"'once("if ! stock_preflight_gate tfplan.json; then", "if ! stock_preflight_gate tfplan.json && false; then")'
-mut "W6 verify binds steps.toctou.outputs.pre_id" replace S S5-outputs "$O"'once("          BOOT_TRAIL_SINCE: ${{ steps.boot_anchor.outputs.epoch }}\n          PRE_IDS: ${{ steps.toctou.outputs.pre_ids }}", "          BOOT_TRAIL_SINCE: ${{ steps.boot_anchor.outputs.epoch }}\n          PRE_IDS: ${{ steps.toctou.outputs.pre_id }}")'
+mut "W6 verify binds steps.toctou.outputs.pre_id" replace S S5-outputs "$O"'once("          BOOT_TRAIL_SINCE: ${{ steps.boot_anchor.outputs.epoch }}\n          PRE_IDS: ${{ steps.toctou.outputs.pre_ids }}\n          SENTRY_ACTIONS_RO_TOKEN: ${{ secrets.SENTRY_ACTIONS_RO_TOKEN }}", "          BOOT_TRAIL_SINCE: ${{ steps.boot_anchor.outputs.epoch }}\n          PRE_IDS: ${{ steps.toctou.outputs.pre_id }}\n          SENTRY_ACTIONS_RO_TOKEN: ${{ secrets.SENTRY_ACTIONS_RO_TOKEN }}")'
 mut "W7 the TOCTOU output renamed preids= (structure)" replace S S5-outputs "$O"'once("printf '"'"'pre_ids=%s\\n'"'"' \"$pre\"", "printf '"'"'preids=%s\\n'"'"' \"$pre\"")'
 mut "W7 the TOCTOU output renamed preids= (behaviour)" replace Q Q-pass-writes-fresh-preids "$O"'once("printf '"'"'pre_ids=%s\\n'"'"' \"$pre\"", "printf '"'"'preids=%s\\n'"'"' \"$pre\"")'
 mut "W8 verify if: drops the failed-apply arm" replace S S3-if-verify "$O"'once(" || steps.apply.outcome == '"'"'failure'"'"') && inputs.plan_only != true }}", ") && inputs.plan_only != true }}")'
@@ -1967,7 +2060,7 @@ mut "a -destroy flag on the plan" replace S S4-no-mutating-verb "$O"'once("terra
 mut "E2 CRED_SOURCE bound to the literal tier_b" replace T T-legacy-refused "$O"'once("CRED_SOURCE: ${{ steps.creds.outputs.source }}", "CRED_SOURCE: tier_b")'
 mut "E1 CONFIRM_RAW bound to the literal REPLACE-bastion" replace V V-confirm-refused "$O"'once("CONFIRM_RAW: ${{ inputs.confirm }}", "CONFIRM_RAW: REPLACE-bastion")'
 mut "E6 EXPECTED_ID_RAW bound to none" replace V V-pin-refused-abc "$O"'once("EXPECTED_ID_RAW: ${{ inputs.expected_bastion_server_id }}", "EXPECTED_ID_RAW: none")'
-mut "E3 BOOT_TRAIL_SINCE bound to 1" replace B B-verify-passes-four-args-and-its-rc "$O"'once("BOOT_TRAIL_SINCE: ${{ steps.boot_anchor.outputs.epoch }}", "BOOT_TRAIL_SINCE: \"1\"")'
+mut "E3 BOOT_TRAIL_SINCE bound to 1" replace B B-verify-passes-four-args-and-its-rc "$O"'once("APPLY_OUTCOME: ${{ steps.apply.outcome }}\n          BOOT_TRAIL_SINCE: ${{ steps.boot_anchor.outputs.epoch }}", "APPLY_OUTCOME: ${{ steps.apply.outcome }}\n          BOOT_TRAIL_SINCE: \"1\"")'
 mut "E4 the anchor stamps epoch=1" replace L L-anchor-is-now "$O"'once("epoch=$(date -u +%s)", "epoch=1")'
 mut "E5 the verify APPLY_OUTCOME bound to success" replace B B-verify-passes-four-args-and-its-rc "$O"'once("APPLY_OUTCOME: ${{ steps.apply.outcome }}\n          BOOT_TRAIL_SINCE", "APPLY_OUTCOME: success\n          BOOT_TRAIL_SINCE")'
 mut "the plan EXPECTED_ID bound to the literal 111" replace P P-recovery-arm-plans-no-replace "$O"'once("EXPECTED_ID: ${{ inputs.expected_bastion_server_id }}\n        run: |\n          set +e", "EXPECTED_ID: \"111\"\n        run: |\n          set +e")'
@@ -1988,7 +2081,7 @@ mut "Y6b the same step's runner.temp path" replace S S8-no-runner-temp-expressio
 mut "E8 the cleanup deletes another path" replace L L-cleanup-deletes-plan-dir "$O"'once("rm -rf -- \"${PLAN_DIR}\"", "rm -rf -- \"${PLAN_DIR}.x\"")'
 mut "the cleanup deletes all of RUNNER_TEMP" replace L L-cleanup-exact "$O"'once("rm -rf -- \"${PLAN_DIR}\"", "rm -rf -- \"${RUNNER_TEMP:?}\"")'
 # The round-1 P3s: summary red exits, the cancel source failure, the token mask, the fakes' selectors.
-mut "E10 the summary's success/* red exit dropped" replace D D-red-success-unverified "$O"'once("read the runbook\"; exit 1 ;;", "read the runbook\" ;;")'
+mut "E10 the summary's success/* red exit dropped" replace D D-red-success-unverified "$O"'once("to pass the guard'"'"'\"; exit 1 ;;", "to pass the guard'"'"'\" ;;")'
 mut "E10b the unrecognised-pair red exit dropped" replace D D-red-unrecognised-pair "$O"'once("do not treat this run as verified\"; exit 1 ;;", "do not treat this run as verified\" ;;")'
 mut "E11 the empty-outcome red exit dropped" replace D D-red-empty-outcome "$O"'once("Treat any soleur-bastion as UNVERIFIED.\"\n            exit 1", "Treat any soleur-bastion as UNVERIFIED.\"\n            true")'
 mut "E32 the replace cancel's source failure records powered_off" replace C C-cancel-source-failure-records-failed "$O"'once("echo \"result=failed\" >> \"$GITHUB_OUTPUT\"", "echo \"result=powered_off\" >> \"$GITHUB_OUTPUT\"")'
@@ -2123,7 +2216,7 @@ mut "create: the numeric-id refusal dropped" create X X-preids-not-integer "$O"'
 mut "create: verify loses its PRE_IDS binding" create S S10-create-preids-env "$O"'once("          PRE_IDS: ${{ steps.preids.outputs.pre_ids }}\n          SENTRY_ACTIONS_RO_TOKEN", "          PRE_IDS: none\n          SENTRY_ACTIONS_RO_TOKEN")'
 mut "create: the same, executed" create X X-preids-feeds-verify-111 "$O"'once("          PRE_IDS: ${{ steps.preids.outputs.pre_ids }}\n          SENTRY_ACTIONS_RO_TOKEN", "          PRE_IDS: none\n          SENTRY_ACTIONS_RO_TOKEN")'
 mut "create: cancel loses its PRE_IDS binding" create X X-preids-feeds-cancel-111 "$O"'once("          PRE_IDS: ${{ steps.preids.outputs.pre_ids }}\n        run: |", "          PRE_IDS: none\n        run: |")'
-mut "create: the success/* red exit dropped" create X X-red-success-unverified "$O"'once("read the runbook\"; exit 1 ;;", "read the runbook\" ;;")'
+mut "create: the success/* red exit dropped" create X X-red-success-unverified "$O"'once("to pass the guard'"'"'\"; exit 1 ;;", "to pass the guard'"'"'\" ;;")'
 mut "create: the unrecognised-pair red exit dropped" create X X-red-unrecognised-pair "$O"'once("do not treat this run as verified\"; exit 1 ;;", "do not treat this run as verified\" ;;")'
 mut "create: the empty-outcome red exit dropped" create X X-red-empty-outcome "$O"'once("Treat any soleur-bastion as UNVERIFIED.\"\n            exit 1", "Treat any soleur-bastion as UNVERIFIED.\"\n            true")'
 mut "the summary's working-directory is back" replace LM LM-steps-run "$O"'once("        if: always()\n        env:\n          DOPPLER_TOKEN", "        if: always()\n        working-directory: ${{ env.INFRA_DIR }}\n        env:\n          DOPPLER_TOKEN")'
@@ -2209,10 +2302,17 @@ done
 mut "replace: cancel_poweroff drops the alert on refused_connector_guard (#13915)" replace C C-cancel-f8-refusal-leaves-host-up-and-pages "$O"'once("if [[ \"${_BBV_POWEROFF:-}\" == refused_connector_guard ]]; then", "if false; then")'
 mut "create: cancel_poweroff drops the alert on refused_connector_guard (#13915)" create X X-cancel-f8-refusal-leaves-host-up-and-pages "$O"'once("if [[ \"${_BBV_POWEROFF:-}\" == refused_connector_guard ]]; then", "if false; then")'
 mut "replace: summary success/* drops the refused_connector_guard guard (#13915)" replace D D-red-success-cancelled-f8-refusal "$O"'once("if [[ \"${CANCEL_POWEROFF}\" == refused_connector_guard ]]; then", "if false; then")'
+mut "the connector check never runs" replace S S3-if-connector "$O"'once("steps.verify.outcome == '"'"'success'"'"' }}\n        timeout-minutes: 5\n", "steps.verify.outcome == '"'"'never'"'"' }}\n        timeout-minutes: 5\n")'
+mut "the connector check placed before the pin record" replace S S2-order "$O"'a = s.index("      # READY says nothing about the tunnel connector"); b = s.index("      - name: Dispatch summary"); c = s.index("      - name: Record the bastion pin"); n = 1; s = s[:c] + s[a:b] + s[c:a] + s[b:]'
+mut "the connector step given the whole job" replace S S9-step-timeouts-closed "$O"'once("        timeout-minutes: 5\n", "        timeout-minutes: 60\n")'
+mut "the connector check status dropped" replace B B-connector-returns-its-rc "$O"'once("\"${SERVER_ID:-}\" \"${PRE_IDS:-}\"\n", "\"${SERVER_ID:-}\" \"${PRE_IDS:-}\" || true\n")'
+mut "an unproven connector leaves the summary green" replace D D-connector-cancelled-none-red "$O"'once("if [[ -n \"${cn_bad}\" ]]; then echo", "if false; then echo")'
+mut "the cancel summary drops the checks before a power-off" replace D D-summary-cancel-poweroff-names-the-checks "$O"'once("**power-off FAILED after a cancel \u2014 the replacement may be running.** Power it off only after the checks in", "**power-off FAILED after a cancel \u2014 the replacement may be running.** Power it off now; see")'
+mut "a skipped connector check taken as none expected" replace D D-connector-skipped-none-red "$O"'once("success/not_a_holder) cn=", "success/not_a_holder|skipped/) cn=")'
 mut "create: summary success/* drops the refused_connector_guard guard (#13915)" create X X-red-success-cancelled-f8-refusal "$O"'once("if [[ \"${CANCEL_POWEROFF}\" == refused_connector_guard ]]; then", "if false; then")'
 equiv "A6 the TOCTOU servers-read refusal exit 1 -> true" "_bbv_servers_doc removes the document on a failed read (rm -f), so the jq --slurpfile that follows fails under set -e: the step still exits non-zero after the TOCTOU re-read FAILED line" \
   Q Q-servers-read-failure "$O"'once("TOCTOU re-read FAILED ${why#*FAILED }. Nothing applied.\"\n            exit 1", "TOCTOU re-read FAILED ${why#*FAILED }. Nothing applied.\"\n            true")'
-MIN_MUT=286  # the literal number of mut + equiv rows above (#13915: 282 -> 286, cancel_poweroff F8 alert + summary success/* guard mutants on replace/create; #13894 ruling E: 280 -> 282, the two F8 plan-guard mutants; #12867 C-a: 278 -> 280, the two F8 mutants; fix round 4: 276 -> 278, the two C2-bound mutants; #12867 J-a: 272 -> 277; review D1: 277 -> 276, the TOCTOU R10 mutant)
+MIN_MUT=293  # the literal number of mut + equiv rows above (#12868 PR 1: 286 -> 293, the connector check and the cancel power-off text; #13915: 282 -> 286, cancel_poweroff F8 alert + summary success/* guard mutants on replace/create; #13894 ruling E: 280 -> 282, the two F8 plan-guard mutants; #12867 C-a: 278 -> 280, the two F8 mutants; fix round 4: 276 -> 278, the two C2-bound mutants; #12867 J-a: 272 -> 277; review D1: 277 -> 276, the TOCTOU R10 mutant)
 [[ "$MUT_N" -eq "$MIN_MUT" ]] || die "CONTROL ${MUT_N} mutation rows ran, want exactly ${MIN_MUT}"
 
 # ── Suite-helper mutants (ADR-193): a mutated COPY of this suite must still go red ──────────────

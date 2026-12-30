@@ -127,7 +127,8 @@ interface SecretEntry {
  * The injector's `secrets` transform over what `renderInjectorConfig` writes for a session: an entry applies when a rule's host,
  * method and DECODED path match. `replace` swaps the stand-in for the token in the named headers, by the exact canonical key,
  * looking inside a `Basic` value; an `inject` entry would add the header to every matching request, so a config that went back
- * to it is seen attaching a credential to a request that holds no stand-in.
+ * to it is seen attaching a credential to a request that holds no stand-in. `require_tls` is not modelled: every request here
+ * counts as inside TLS, and the probe row `require-tls-plain-http` measures the key on the real binary.
  */
 export function injectorSecrets(session: { repositories: readonly string[]; repositoryIds: readonly number[]; credentialStandIn: string }): (req: ForwardedRequest) => ForwardedRequest {
   const ports = { tunnelPort: 1, httpPort: 2, httpsPort: 3, metricsPort: 4, forwarderPort: 5 };
@@ -197,7 +198,7 @@ function ironProxyCarrier(world: World): Carrier {
       const recorder: Pick<Interceptor, "decide"> = { decide: async (req) => (seen.verdict = await interceptor.decide(req)) };
       // Absent or malformed only in the rows whose session the core refuses (21b, 21c), so no inject arm reads it there.
       const standIn = world.session.credentialStandIn ?? "";
-      const res = answerOverWire(await handleTransformRequest(recorder, msg, standIn));
+      const res = answerOverWire((await handleTransformRequest(recorder, msg, standIn)).res);
       const verdict = seen.verdict;
 
       if (res.action === TransformAction.TRANSFORM_ACTION_CONTINUE) {

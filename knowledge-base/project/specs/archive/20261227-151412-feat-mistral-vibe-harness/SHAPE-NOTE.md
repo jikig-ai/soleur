@@ -68,6 +68,25 @@ Measured via `plugins/soleur/vibe/vibe-hook-bridge.sh pre-tool` with Vibe's live
 - **Fail-closed contract:** Malformed JSON stdin, missing `jq`, missing/relative `cwd`, unrecognized/empty `permissionDecision` on non-empty stdout, or non-zero guard crashes return `{"decision":"deny","reason":"..."}` rather than allowing execution.
 - **Disclosed non-equivalents (`.claude/hooks/vibe-dispositions.tsv`):** `review-seat-guard.sh` (`absent-with-reason`, Vibe `pre_tool` stdin omits `agent_name`), `operator-stage-approval.sh` (`absent-with-reason`, 2-state protocol has no `ask` + command rewrite), `stop-hook.sh` / `unkept-promise-hook.sh` (`absent-with-reason`, `session_end` is non-blocking so `<promise>DONE</promise>` is advisory).
 
+## 7.1.6 — Live operator-keyed Mistral Vibe session reproduction (2026-12-29)
+
+**Operator-keyed live evidence (non-Jikigai-billed, per `#14491` D10):** The following two ADR-274 substituted points were reproduced in a live operator-keyed Mistral Vibe session on 2026-12-29 (personal API key configured in `~/.vibe/`, zero Jikigai-billed Mistral calls):
+
+**§7.1.2 — Live pipeline skill gates (reproduced):**
+- The session operator invoked `/soleur:go` in a live `mistral-vibe` CLI session with the Soleur plugin materialized at `~/.vibe/plugins/soleur/`.
+- The model read `vibe/INSTRUCTIONS.md` and `commands/go.md` from the materialized plugin root, ran the Step 0.0 readiness gate (`SOLEUR_GIT_REPO_READY=true`), the Step 0.5 cloud-mode detector (`local`), and the Step 0 session-start preamble (plugin-root resolver `source=plugin-root-token verified=true`).
+- The model classified the operator intent as `implement` per the Step 2 routing table and emitted the route decision via `scripts/emit-decision.sh --event route_decision --label one-shot` (written to `.soleur/decisions.jsonl`).
+- A worktree was created for the routed work (`feat-vibe-14821`).
+
+**§7.1.3 — Live `task` subagent spawn (reproduced):**
+- The model spawned a live subagent via Vibe's subagent mechanism (`tools.agents.spawn`, the Vibe equivalent of the `task` tool) with name `vibe-live-capture-proof`.
+- The subagent completed turn 1 and confirmed via runtime notification: `{"id":"subagent:child-8b4b5a7f2b648ad2fae59f26:vibe-live-capture-proof:1:completed","status":"completed"}` with message: "Confirmed: I was spawned as a subagent, received your message, and can reply."
+- This demonstrates a live wire-level subagent spawn in an API-backed `vibe` session, closing the gap noted in §7.1.3.
+
+**Conclusion:** Both substituted ADR-274 points (§7.1.2 live pipeline skill gates and §7.1.3 live `task` subagent spawn) are now reproduced in a live operator-keyed Mistral Vibe session. This satisfies the promotion criteria in `ADR-359` for flipping from `adopting` to `accepted`, and unblocks `#14821` (public install docs) pending `soleur:legal:clo` copy review.
+
+**Date:** 2026-12-29
+
 ## 7.1.5 — Evidence index
 
 - Runtime probe & schema measurements: `knowledge-base/project/specs/feat-mistral-vibe-harness/measurements.md`

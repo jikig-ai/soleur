@@ -312,7 +312,7 @@ records, errors, inline_n = [], [], 0
 for f in files:
     try:
         text = open(f).read()
-        d = yaml.safe_load(text)
+        d = yaml.load(text, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
     except Exception as e:  # an unparseable workflow is a finding, never a skip
         errors.append("%s: %s" % (f, type(e).__name__))
         continue

@@ -211,8 +211,8 @@ env:
   # documentation or AI output per the 2026-03-21 server-provisioning learning,
   # Session Error #4; re-verified at /work time). Kept byte-identical to
   # apply-deploy-pipeline-fix.yml's pins so both bridges install the same binary.
-  CLOUDFLARED_VERSION: "2026.12.0"
-  CLOUDFLARED_SHA256: "55a73f40dfac9bee4a3bde83d8e8ff9364ba35816c4921adca949dc4fb9ba3ef"
+  CLOUDFLARED_VERSION: "2026.12.2"
+  CLOUDFLARED_SHA256: "758796d8fdea3c095a6899865e50a7a80b99d12d63a6e0e881ac14dcb1da51c2"
 
 jobs:
   preflight:
@@ -3535,8 +3535,8 @@ jobs:
           # and `secrets: inherit` does not apply because this is not a reusable-workflow call.
           doppler-token: ${{ secrets.DOPPLER_TOKEN_PRD }}
           # Kept in step with reusable-release.yml's invocation; both are SHA-pinned.
-          cloudflared-version: "2026.12.0"
-          cloudflared-sha256: "55a73f40dfac9bee4a3bde83d8e8ff9364ba35816c4921adca949dc4fb9ba3ef"
+          cloudflared-version: "2026.12.2"
+          cloudflared-sha256: "758796d8fdea3c095a6899865e50a7a80b99d12d63a6e0e881ac14dcb1da51c2"
 
       - name: Restore production's pinned image set from GHCR
         # NO `continue-on-error`. This is the step that ends the empty-store window; a
@@ -4923,8 +4923,8 @@ jobs:
       # GHCR is a PRIVATE package; the digest resolve below authenticates with
       # GITHUB_TOKEN + this scope. Anonymous `imagetools inspect` 401s.
       packages: read
-    # Budget = web_host_create's + one destroy minute (kernel-currency.test.sh checks it).
-    timeout-minutes: 40
+    # Budget = web_host_create's + one destroy minute + two connector-guard runs (kernel-currency.test.sh checks it).
+    timeout-minutes: 50
     env:
       IMAGE_REPO: "ghcr.io/jikig-ai/soleur-web-platform"
     steps:
@@ -5244,7 +5244,7 @@ jobs:
           fi
           # F8 Guard 4: rationale runbook §F8 connector guards.
           if ! bash "${GITHUB_WORKSPACE}/tests/scripts/lib/bastion-host-replace-gate.sh" connector-guard "${WEB_HOST_KEY}" -; then
-            echo "::error::web-host-replace F8 ABORTED: replacing ${WEB_HOST_KEY} would take down the only live tunnel connector, or a read it needs failed (the ABORT line above names which). Nothing has been destroyed."
+            echo "::error::web-host-replace F8 ABORTED: replacing ${WEB_HOST_KEY} would take down the only live tunnel connector, or the live one may be ${WEB_HOST_KEY}'s own, or a read it needs failed (the ABORT line above names which). Nothing has been destroyed."
             exit 1
           fi
           echo "replace gate + stock preflight PASSED for ${WEB_HOST_KEY}. Plan summary:"

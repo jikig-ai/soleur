@@ -10,22 +10,24 @@
 #            reach real GitHub with EGRESS_MEASURE_GITHUB_TOKEN (the workflow's own token; never printed).
 #
 # Usage: measure.test.sh [--suite premise|session] [--rows <a,b,...>] [--binary <path>] [--out <results.json>] [--summary-out <summary.md>]
-#   --binary  the injector binary (default: $IRON_PROXY_BIN, else fetched here with
-#             apps/web-platform/infra/fetch-iron-proxy-binary.sh --mode test, which needs crane on PATH)
+#   --binary  the injector binary (default: $IRON_PROXY_BIN, else rebuilt here from the
+#             pin's recipe with apps/web-platform/infra/fetch-iron-proxy-binary.sh --mode test, which needs docker
+#             with a buildx docker-container builder, and no credential-named variable set: with
+#             EGRESS_MEASURE_GITHUB_TOKEN set, pass a binary built before)
 #   --rows    a subset of the suite's rows (default: all)
 #   --out     where to write the JSON results (default: printed)
 # The binary must hash to the fetch script's committed constant: the probe measures the bytes the release bakes.
 # Needs: node >= 18, git, gh, curl, openssl, bwrap (one row each suite). The session suite also needs the app's
-# node_modules (tsx, esbuild) and root (or passwordless sudo) to install the binary at /app/bin/egress-injector, git-lfs
+# node_modules (tsx, esbuild), dpkg-deb and root (or passwordless sudo) to install the binary at /app/bin/egress-injector, git-lfs
 # (downloaded and sha256-checked, or $EGRESS_MEASURE_LFS_TARBALL) and infra/lfs-get.sh at /usr/local/lib/soleur (removed on exit), and a
 # throwaway stub CA into the system trust store (the injector's Go TLS trusts the system roots only; removed on exit).
 # Limits of a session run cut short (deadline or kill): the harness's cleanup is skipped, so
 # /dev/shm/soleur-egress-chain (0700) can keep a chain's token and CA key until reboot. No later run removes it:
-# delete it by hand when no local server uses it. Ctrl-C does not reach the harness: this script waits for it
-# (up to about 520 s); to stop sooner, send TERM to the outer `timeout`.
-# Exit: the suite's (0 every row matches its recorded expectation, 1 a row differs, 2 harness error), 64 usage. The session
-# suite also exits 124 or 137 when its harness reached the deadline or was killed (the seconds= field tells which), and
-# 143 when `timeout` was sent TERM.
+# delete it by hand when no local server uses it.
+# Either suite: Ctrl-C does not reach the harness, and this script waits for it (up to about 520 s); to stop sooner, send TERM to the outer `timeout`.
+# Exit: the suite's (0 every row matches its recorded expectation, 1 a row differs, 2 harness error), 64 usage. Either
+# suite also exits 124 or 137 when its harness reached the deadline or was killed (the seconds= field tells which); the
+# last *_START line names the row. Either suite exits 143 when `timeout` was sent TERM.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -104,16 +106,17 @@ if [[ "$SUITE" == "session" ]]; then
   # The gh the runner image pins, not the host's: what the rows show about `gh` is what a session's own gh does.
   gh_version="$(sed -n 's/^ARG GH_VERSION=\([0-9.]*\)$/\1/p' "$WP/Dockerfile")"
   [[ "$gh_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "EGRESS_CHAIN_MEASURE_FAIL row=setup cannot read GH_VERSION from the Dockerfile" >&2; exit 2; }
-  gh_name="gh_${gh_version}_linux_amd64"
+  gh_sha256="$(sed -n 's/^ARG GH_DEB_SHA256=\([0-9a-f]\{64\}\)$/\1/p' "$WP/Dockerfile")"
+  [[ "$gh_sha256" =~ ^[0-9a-f]{64}$ ]] || { echo "EGRESS_CHAIN_MEASURE_FAIL row=setup cannot read GH_DEB_SHA256 from the Dockerfile" >&2; exit 2; }
+  gh_deb="gh_${gh_version}_linux_amd64.deb"
+  command -v dpkg-deb >/dev/null || { echo "EGRESS_CHAIN_MEASURE_FAIL row=setup missing tool: dpkg-deb" >&2; exit 2; }
   mkdir -m 0755 "$WORK/gh"
-  for file in "$gh_name.tar.gz" "gh_${gh_version}_checksums.txt"; do
-    curl --proto '=https' -fsSL --retry 3 --retry-all-errors -m 120 -o "$WORK/gh/$file" "https://github.com/cli/cli/releases/download/v${gh_version}/$file" \
-      || { echo "EGRESS_CHAIN_MEASURE_FAIL row=setup cannot download $file" >&2; exit 2; }
-  done
-  (cd "$WORK/gh" && grep -E "^[0-9a-f]{64}  $gh_name\.tar\.gz\$" "gh_${gh_version}_checksums.txt" | sha256sum -c - >/dev/null) \
-    || { echo "EGRESS_CHAIN_MEASURE_FAIL row=setup the gh tarball does not match the release's checksum" >&2; exit 2; }
-  tar -xzf "$WORK/gh/$gh_name.tar.gz" -C "$WORK/gh" --strip-components=2 "$gh_name/bin/gh"
-  export PATH="$WORK/gh:$PATH"
+  curl --proto '=https' -fsSL --retry 5 --retry-all-errors -m 120 -o "$WORK/gh/$gh_deb" "https://github.com/cli/cli/releases/download/v${gh_version}/$gh_deb" \
+    || { echo "EGRESS_CHAIN_MEASURE_FAIL row=setup cannot download $gh_deb" >&2; exit 2; }
+  echo "$gh_sha256  $WORK/gh/$gh_deb" | sha256sum -c - >/dev/null \
+    || { echo "EGRESS_CHAIN_MEASURE_FAIL row=setup $gh_deb does not match the Dockerfile's sha256" >&2; exit 2; }
+  dpkg-deb -x "$WORK/gh/$gh_deb" "$WORK/gh/package" || { echo "EGRESS_CHAIN_MEASURE_FAIL row=setup cannot unpack $gh_deb" >&2; exit 2; }
+  export PATH="$WORK/gh/package/usr/bin:$PATH"
   # The constant spawn path (the hook spawns nothing else): the same bytes, root-owned 0755, as the runner image bakes them.
   inst="/app/bin/egress-injector"
   if [[ ! -f "$inst" ]] || [[ "$(sha256sum "$inst" | cut -d' ' -f1)" != "$want" ]]; then
@@ -191,6 +194,7 @@ args=(--binary "$BINARY" --work "$WORK/probe")
 [[ -n "$OUT" ]] && args+=(--out "$OUT")
 # A clean environment: no inherited proxy, git-location or credential variable reaches the probe or its children.
 rc=0
-env -i PATH="$PATH" HOME="$WORK/probe-home" TMPDIR="${TMPDIR:-/tmp}" EGRESS_MEASURE_REQUIRE_REAL="${EGRESS_MEASURE_REQUIRE_REAL:-}" node "$HERE/premise-probe.mjs" "${args[@]}" || rc=$?
-echo "EGRESS_CHAIN_MEASURE row=premise-probe rc=$rc"
+SECONDS=0
+timeout -k 10 480 env -i PATH="$PATH" HOME="$WORK/probe-home" TMPDIR="${TMPDIR:-/tmp}" EGRESS_MEASURE_REQUIRE_REAL="${EGRESS_MEASURE_REQUIRE_REAL:-}" node "$HERE/premise-probe.mjs" "${args[@]}" || rc=$?
+echo "EGRESS_CHAIN_MEASURE row=premise-probe rc=$rc seconds=$SECONDS"
 exit "$rc"

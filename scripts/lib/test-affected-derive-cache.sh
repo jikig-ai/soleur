@@ -35,7 +35,8 @@
 # extraction harness carries them; _affected_file_edges also appends a memo slice, and sets _ADC_REC_BAD when the entry it replays was extracted without recording. The
 # probe list is append-only: an element is one probe, a memo slice of many (newline-separated), or the
 # one-field marker `unrecordable` for an operand no record can hold. _adc_store splits, checks and
-# deduplicates the list once; the marker fails its three-field check, so the record is refused.
+# deduplicates the list once; the marker fails its three-field check, so the record is refused. A failed
+# command is a separate mark, the runner's _AFF_FEED_BROKEN: once it is set, _adc_store writes nothing.
 #
 # Bash 3.2-safe: no declare -A/declare -n; eval-by-name for array indirection; no sha256sum/date -d/
 # readlink -f — `git hash-object` is already a runner dependency.
@@ -137,15 +138,19 @@ _adc_init() {
     # _wt_missing_die) don't flush on edit — receipt mode never caches and the liveness check only
     # ever exits.
     local _s1 _s2 _span
-    _s1="$(awk '/^_AC_CLASS=""$/ && !s {s=1} s {print} s && /^_affected_derive\(\) \{/ {d=1} d && /^\}$/ {exit}' "$_ADC_ROOT/scripts/test-all.sh" 2>/dev/null)"
-    _s2="$(awk '/^_affected_classify\(\) \{/ {s=1} s {print} s && /^\}$/ {exit}' "$_ADC_ROOT/scripts/test-all.sh" 2>/dev/null)"
+    _s1="$(awk '/^_AC_CLASS=""$/ && !s {s=1} s {print} s && /^_affected_derive\(\) \{/ {d=1} d && /^\}$/ {exit}' "$_ADC_ROOT/scripts/test-all.sh" 2>/dev/null)" || _s1=""
+    _s2="$(awk '/^_affected_classify\(\) \{/ {s=1} s {print} s && /^\}$/ {exit}' "$_ADC_ROOT/scripts/test-all.sh" 2>/dev/null)" || _s2=""
     if [[ -n "$_s1" && -n "$_s2" ]]; then
       _span="$_s1$_s2"
     else
-      _span="$(cat "$_ADC_ROOT/scripts/test-all.sh" 2>/dev/null)"
+      _span="$(cat "$_ADC_ROOT/scripts/test-all.sh" 2>/dev/null)" || _span=""
     fi
     local _libfiles=( "${_ADC_CODEFILES[@]:1}" )
-    _h="$( { printf '%s\n' "$_span"; cat "${_libfiles[@]/#/$_ADC_ROOT/}" 2>/dev/null; } | _adc_git hash-object --stdin )" || _h=""
+    # A key made of a part of the code would serve records that other code wrote: a tool that dies here turns the cache off.
+    if [[ -n "$_span" ]]; then
+      _h="$( set -o pipefail
+        { printf '%s\n' "$_span" && cat "${_libfiles[@]/#/$_ADC_ROOT/}" 2>/dev/null; } | _adc_git hash-object --stdin )" || _h=""
+    fi
   fi
   if [[ -z "$_h" ]]; then
     _adc_note "derive-code hash unavailable — cache off"
@@ -157,8 +162,16 @@ _adc_init() {
   # the full locale set (LC_ALL/COLLATE/CTYPE/MESSAGES/LANG reach `=~` classes and `sort -u`), and
   # glob/case shell options (noglob/nullglob/nocasematch/... change what the expansion arms and
   # [[ == ]] matches produce). An unkeyed env channel would let a record replay under different
-  # derive semantics with nothing to catch it.
-  _ADC_ENVFP="${BASH_VERSION}|${BASH_COMPAT-}|${LC_ALL:-}|${LC_COLLATE:-}|${LC_CTYPE:-}|${LC_MESSAGES:-}|${LANG:-}|$-|$(shopt -p nocasematch nullglob failglob dotglob nocaseglob 2>/dev/null | tr '\n' ',')|${IFS}"
+  # derive semantics with nothing to catch it. The options are read without a second tool, and an empty answer turns the cache off
+  # (`shopt -p` returns 1 when one of them is off, so its status says nothing).
+  local _opts _nl=$'\n'
+  _opts="$(shopt -p nocasematch nullglob failglob dotglob nocaseglob 2>/dev/null)" || true
+  if [[ -z "$_opts" ]]; then
+    _adc_note "shell options unreadable — cache off"
+    return 1
+  fi
+  _opts="${_opts//$_nl/,}"
+  _ADC_ENVFP="${BASH_VERSION}|${BASH_COMPAT-}|${LC_ALL:-}|${LC_COLLATE:-}|${LC_CTYPE:-}|${LC_MESSAGES:-}|${LANG:-}|$-|${_opts}|${IFS}"
   _ADC_READY=1
   return 0
 }
@@ -269,6 +282,9 @@ _adc_store() { # <label> <key>
   local _p _i
   # Marked bad while recording (see _affected_probe and _affected_file_edges in the runner): refuse.
   if (( ${_ADC_REC_BAD:-0} == 1 )); then return 0; fi
+  # A command that feeds the derive failed in this process (_affected_feed_broken in the runner). The per-file memo may hold the
+  # incomplete edges, so no suite from here on is stored. Nothing clears the mark.
+  if [[ -n "${_AFF_FEED_BROKEN-}" ]]; then return 0; fi
   # A path carrying a tab or newline would misparse on read — refuse the whole record rather than
   # write a subset (an under-recorded input set would serve a stale hit later). Symlinked reads
   # need no special case: hash-object follows the link and hashes the target's bytes, so a
@@ -289,6 +305,8 @@ _adc_store() { # <label> <key>
         k in rc { if (rc[k] != $2) exit 1; next }
         { rc[k] = $2; print "probe\t" $0 }'
     } 2>/dev/null )" || return 0
+    # A list that is not empty prints at least one line. Without a free descriptor bash returns status 0 and no text here.
+    if [[ -z "$_plines" ]]; then return 0; fi
   fi
   # Writability first, once per process: hashing below is wasted work when the dir won't take
   # the file, and mkdir+chmod per record is ~1200 hoisted forks across a cold pass.
@@ -317,27 +335,19 @@ _adc_store() { # <label> <key>
     _rh=( $_rhashes )
     (( ${#_rh[@]} == ${#_ADC_REC_READS[@]} )) || return 0
   fi
-  {
-    printf 'schema\t%s\n' "$_ADC_SCHEMA"
-    printf 'worktree\t%s\n' "$_ADC_ROOT"
-    printf 'cwd\t%s\n' "$PWD"
-    printf 'label\t%s\n' "$_label"
-    printf 'class\t%s\n' "$_AC_CLASS"
-    printf 'suite_file\t%s\n' "${_AC_SUITE_FILE:--}"
-    for _p in ${_AC_EDGES[@]+"${_AC_EDGES[@]}"}; do
-      printf 'edge\t%s\n' "$_p"
-    done
-    for (( _i=0; _i<${#_rh[@]}; _i++ )); do
-      printf 'read\t%s\t%s\n' "${_ADC_REC_READS[$_i]}" "${_rh[$_i]}"
-    done
-    [[ -z "$_plines" ]] || printf '%s\n' "$_plines"
-  } > "$_tmp" 2>/dev/null || { rm -f "$_tmp"; _adc_note "record write failed"; return 0; }
   # Integrity trailer: cksum over the body (everything before the sum line), then end. The read
   # side recomputes over the same bytes; a mismatch is a structural reject, never a partial serve.
-  local _sum
-  _sum="$(cksum < "$_tmp" 2>/dev/null)" || _sum=""
-  if [[ -z "$_sum" ]]; then rm -f "$_tmp"; return 0; fi
-  printf 'sum\t%s\nend\n' "$_sum" >> "$_tmp" 2>/dev/null || { rm -f "$_tmp"; _adc_note "record write failed"; return 0; }
+  # The sum is taken from the text in memory, never from the file: a sum of the file would certify what
+  # a full disk left of it (#14651). One write, one status.
+  local _body="" _sum _t=$'\t' _n=$'\n'
+  _body+="schema${_t}${_ADC_SCHEMA}${_n}worktree${_t}${_ADC_ROOT}${_n}cwd${_t}${PWD}${_n}label${_t}${_label}${_n}"
+  _body+="class${_t}${_AC_CLASS}${_n}suite_file${_t}${_AC_SUITE_FILE:--}${_n}"
+  for _p in ${_AC_EDGES[@]+"${_AC_EDGES[@]}"}; do _body+="edge${_t}${_p}${_n}"; done
+  for (( _i=0; _i<${#_rh[@]}; _i++ )); do _body+="read${_t}${_ADC_REC_READS[$_i]}${_t}${_rh[$_i]}${_n}"; done
+  if [[ -n "$_plines" ]]; then _body+="${_plines}${_n}"; fi
+  _sum="$(printf '%s' "$_body" | cksum 2>/dev/null)" || _sum=""
+  if [[ -z "$_sum" ]]; then return 0; fi
+  printf '%ssum\t%s\nend\n' "$_body" "$_sum" > "$_tmp" 2>/dev/null || { rm -f "$_tmp"; _adc_note "record write failed"; return 0; }
   chmod 600 "$_tmp" 2>/dev/null || true
   mv "$_tmp" "$_rec" 2>/dev/null || { rm -f "$_tmp"; _adc_note "record commit failed"; return 0; }
   # Bounded churn, once per process: sweep the schema root (old vN/ dirs too, so a schema bump

@@ -475,14 +475,14 @@ Use the cheapest model that achieves the outcome:
 ```swift
 enum ModelTier {
     case fast      // claude-haiku-5-5: ~$0.10/1M input, $0.50/1M output
-    case balanced  // claude-sonnet-5-5: ~$2/1M input, $10/1M output
-    case powerful  // claude-opus-5-5: ~$4/1M input, $20/1M output
+    case balanced  // claude-sonnet-5-6: ~$2/1M input, $10/1M output
+    case powerful  // claude-opus-5-6: ~$4/1M input, $20/1M output
 
     var modelId: String {
         switch self {
         case .fast: return "claude-haiku-5-5"
-        case .balanced: return "claude-sonnet-5-5"
-        case .powerful: return "claude-opus-5-5"
+        case .balanced: return "claude-sonnet-5-6"
+        case .powerful: return "claude-opus-5-6"
         }
     }
 }

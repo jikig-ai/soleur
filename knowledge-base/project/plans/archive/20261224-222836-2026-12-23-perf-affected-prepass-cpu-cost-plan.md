@@ -231,7 +231,7 @@ discoverability_test:
 - `scripts/affected-prepass-bench.sh`: one comment. Its re-runnable recipe runs both sides in one worktree, so the second can replay the first one's
   records. Prefix the command with `SOLEUR_AFFECTED_DERIVE_CACHE=0`, and add no new path to the comment, because file text can mint edges.
 - `knowledge-base/engineering/architecture/decisions/ADR-242-the-local-gate-defaults-to-affected-suites-and-always-on-ratchets.md`: amendment.
-- `knowledge-base/project/specs/feat-one-shot-13221-faster-suite-selection/measurements.md` (created before the first measurement): run identifiers, counts and hashes.
+- `knowledge-base/project/specs/archive/20261224-222836-feat-one-shot-13221-faster-suite-selection/measurements.md` (created before the first measurement): run identifiers, counts and hashes.
 
 Not edited: `scripts/lib/test-affected-paths.sh` (open PR #14592 touches it; its comment on the bench contract stays as it is),
 `scripts/suite-durations.tsv` (its generator owns it) and `scripts/pre-push-ratchet-lane.sh`.

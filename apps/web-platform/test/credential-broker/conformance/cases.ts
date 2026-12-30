@@ -137,6 +137,7 @@ const OLD = "c0ffee1234567890abcdef1234567890abcdef12";
 const PUSHED = commit([OLD], { message: "conformance: synthesized push" });
 const PUSH_PACK = buildPack([{ type: "commit", content: PUSHED.content }]);
 const PUSH_REF = "refs/heads/feature";
+const ZERO_OID = "0".repeat(40);
 const OPT_CAPS = [...DEFAULT_CAPS, "push-options"];
 
 function pushBody(o: { options?: string[]; repo?: string; caps?: readonly string[] } = {}): Uint8Array {
@@ -149,6 +150,19 @@ function pushBody(o: { options?: string[]; repo?: string; caps?: readonly string
     }),
   );
 }
+/** A one-ref push of `ref`; `del`: the push deletes it. */
+const refPushBody = (ref: string, del = false): Uint8Array =>
+  new Uint8Array(receivePackBody({ updates: [{ old: OLD, new: del ? ZERO_OID : PUSHED.oid, ref }], capabilities: DEFAULT_CAPS, pack: del ? null : PUSH_PACK }));
+const refPushAction = (ref: string, del = false): VendActionSpec => ({
+  kind: "git-push",
+  host: GH,
+  fields: {
+    repository: REPO,
+    updates: [del ? { ref, old: OLD, new: ZERO_OID } : { ref, old: OLD, new: PUSHED.oid, fast_forward: "yes" }],
+    capabilities: DEFAULT_CAPS,
+    push_options: [],
+  },
+});
 const pushAction = (options?: string[], caps?: readonly string[]): VendActionSpec => ({
   kind: "git-push",
   host: GH,
@@ -159,8 +173,8 @@ const pushAction = (options?: string[], caps?: readonly string[]): VendActionSpe
     push_options: options ?? [],
   },
 });
-/** A push of two refs from one pack (row 9e): `feature` and `main`, both OLD -> PUSHED. */
-const TWO_REFS = [PUSH_REF, "refs/heads/main"] as const;
+/** A push of two refs from one pack (row 9e): two feature branches, both OLD -> PUSHED. */
+const TWO_REFS = [PUSH_REF, "refs/heads/other"] as const;
 const twoRefPushBody = (): Uint8Array =>
   new Uint8Array(receivePackBody({ updates: TWO_REFS.map((ref) => ({ old: OLD, new: PUSHED.oid, ref })), capabilities: DEFAULT_CAPS, pack: PUSH_PACK }));
 const twoRefPushAction = (): VendActionSpec => ({
@@ -168,7 +182,7 @@ const twoRefPushAction = (): VendActionSpec => ({
   host: GH,
   fields: { repository: REPO, updates: TWO_REFS.map((ref) => ({ ref, old: OLD, new: PUSHED.oid, fast_forward: "yes" })), capabilities: DEFAULT_CAPS, push_options: [] },
 });
-/** Row 9d: one more ref update than canonical.ts admits (VEND_PUSH_MAX_UPDATES = 100). */
+/** Row 9d: one more ref update than canonical.ts admits (VEND_PUSH_MAX_UPDATES = 100) and than the git reply names. */
 const OVER_UPDATES_PUSH = new Uint8Array(
   receivePackBody({ updates: Array.from({ length: 101 }, (_, i) => ({ old: OLD, new: PUSHED.oid, ref: `refs/heads/b${i}` })), capabilities: DEFAULT_CAPS, pack: PUSH_PACK }),
 );
@@ -178,15 +192,10 @@ const pushReq = (body: Uint8Array, o: Partial<ReqOpts> = {}): RequestSpec =>
 const GZIP_CE: [string, string] = ["Content-Encoding", "gzip"];
 
 /**
- * Row 22's plain push (F100): pending with this hash. Pinned as a literal, not recomputed, so a change to what the push hashes
- * (an option dropped, added or reordered; the server-side fast_forward) turns the row red.
+ * Row 9c's plain push: pending with this hash. Pinned as a literal, not recomputed, so a change to what the push hashes (the
+ * capabilities, the server-side fast_forward) turns the row red.
  */
-export const PINNED_PLAIN_PUSH_HASH = "567b34177bf6d8c936e1c4927cc1fd03d752d47883b6d56c5e95034a6ceee50a";
-/**
- * Row 9e's two-ref push (review of #13848, testdesign P2): pending with this hash, which covers BOTH ref updates. Pinned as a
- * literal so hashing only the first update (or dropping one) turns the row red even where the approved one-ref row is absent.
- */
-export const PINNED_TWO_REF_PUSH_HASH = "deecd3423e30bae2ec590884717974d9bda962df610be22a5f5853ddfca599a2";
+export const PINNED_PLAIN_PUSH_HASH = "9a25ab6938e8398bcc097f1cccf5ea450741f2a3de37a6f8f9e0fd2fef346f8e";
 
 // ---------------------------------------------------------------------------------------------------------------------------
 // Expected observations
@@ -355,6 +364,20 @@ const one = (r: RequestSpec, world?: WorldSpec): RowInput => ({ ...(world ? { wo
 const sends = (rs: RequestSpec[], world?: WorldSpec): RowInput => ({ ...(world ? { world } : {}), steps: rs.map((r): Step => ({ do: "send", req: r })) });
 const row = (id: string, title: string, requires: ConformanceRow["requires"], input: RowInput, expected: Obs[]): ConformanceRow => ({ id, title, requires, input, expected });
 
+/** A GraphQL request as gh writes it (#14892). */
+const graphql = (query: string): RequestSpec => req({ method: "POST", target: "/graphql", body: utf8(JSON.stringify({ query })), headers: [JSON_CT, ["GraphQL-Features", "merge_queue"]] });
+const ownPull = (inner: string): string => `{ repository(owner: "acme", name: "widgets") { pullRequest(number: 1) { ${inner} } } }`;
+/** What GitHub gets for `ownPull("number")`, written out: the rewriter must not be the one that says what is right. */
+const OWN_PULL_SENT = `{
+  repository(owner: "acme", name: "widgets", followRenames: false) {
+    pullRequest(number: 1) {
+      number
+    }
+  }
+}`;
+const graphqlRead = (query: string): Obs => readInject({ class: "graphql", upstreamBodySha256: sha256Hex(JSON.stringify({ query })) });
+const escaped = (text: string): string => [...text].map((c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`).join("");
+
 /** A Git LFS batch as the client writes it (PR-3e). */
 const LFS_CT: [string, string] = ["Content-Type", "application/vnd.git-lfs+json"];
 const LFS_BODY = JSON.stringify({ operation: "download", objects: [{ oid: "ab".repeat(32), size: 12 }], transfers: ["basic"], ref: { name: "refs/heads/main" }, hash_algo: "sha256" });
@@ -403,7 +426,7 @@ const ROWS: ConformanceRow[] = [
   row("3", "write with an approved row", [], one(restWrite(), { rows: [{ status: "approved", action: restAction() }] }), [consumedInject(1, restAction(), PR_BODY)]),
   row("4", "flag off (never seen on), inject-host read", [], one(apiRead(), { flag: [FLAG_OFF] }), [deny("flag-off", "off", { rpc: rpc({ flag: 1 }) })]),
   row("5", "GraphQL mutation: POST api.github.com/graphql", [], one(req({ method: "POST", target: "/graphql", body: utf8('{"query":"mutation { addStar(input: {}) { clientMutationId } }"}'), headers: [JSON_CT] })), [
-    deny("graphql-refused", null, { rpc: GATE }),
+    deny("graphql-refused", "graphql-write", { rpc: GATE }),
   ]),
   row("6", "non-inject host (example.com)", [], one(req({ host: "example.com", target: "/" })), [baseline("passthrough")]),
   row("7a", "body of the cap + 1 byte", [], one(restWrite({ body: OVER_CAP })), [deny("body-too-large", "body-over-card-cap")]),
@@ -417,16 +440,16 @@ const ROWS: ConformanceRow[] = [
   ]),
   row("9a", "receive-pack POST with body 0000", [], one(pushReq(latin1("0000"))), [readInject({ class: "push-discovery", upstreamBodySha256: sha256Hex("0000") })]),
   row("9b", "receive-pack POST with 0000 plus one byte", [], one(pushReq(latin1("0000P"))), [deny("invalid-action", "receive-pack", { host: GH, kind: "git-push", rpc: GATE, git: PUSH_UNPARSED })]),
-  row("9c", "receive-pack POST with a well-formed one-update pack", [], one(pushReq(pushBody())), [createdPending(1, pushAction(), { host: GH, kind: "git-push", git: PUSH_GIT })]),
-  // [Review of #13848, perf P1] Over canonical.ts's 100-update bound: refused in classification, before any walk or approval read.
+  row("9c", "receive-pack POST with a well-formed one-update pack", [], one(pushReq(pushBody())), [createdPending(1, pushAction(), { host: GH, kind: "git-push", actionHash: PINNED_PLAIN_PUSH_HASH, git: PUSH_GIT })]),
+  // [Review of #13848, perf P1] Refused in classification, before any walk or approval read; since #14893 more than one update is.
   // [Fix round 2, CTO T4] Past the bound the git reply is one side-band 3 message, never 101 `ng` lines.
   row("9d", "receive-pack POST with 101 ref updates", [], one(pushReq(OVER_UPDATES_PUSH)), [
-    // [Fix round 2, obs N2, CPO P6] Its own subreason, and the agent text that says to push at most 100 refs.
+    // [Fix round 2, obs N2, CPO P6] Its own subreason and agent text.
     deny("invalid-action", "too-many-updates", { host: GH, kind: "git-push", rpc: GATE, git: PUSH_UNPARSED }),
   ]),
-  // [Review of #13848, testdesign P2] Every ref is hashed: an approval for `feature` alone never releases a push of `feature` and `main`.
-  row("9e", "a two-ref push with only the one-ref push approved", [], one(pushReq(twoRefPushBody()), { rows: [{ status: "approved", action: pushAction() }] }), [
-    createdPending(2, twoRefPushAction(), { host: GH, kind: "git-push", actionHash: PINNED_TWO_REF_PUSH_HASH, git: { leg: "receive-pack", refs: TWO_REFS } }),
+  // #14893 (Guard 4 row 1): one push updates one ref, so an approval of the one-ref push does not matter.
+  row("9e", "a two-ref push, with it and the one-ref push approved", [], one(pushReq(twoRefPushBody()), { rows: [{ status: "approved", action: pushAction() }, { status: "approved", action: twoRefPushAction() }] }), [
+    deny("invalid-action", "too-many-updates", { host: GH, kind: "git-push", rpc: GATE, git: { leg: "receive-pack", refs: TWO_REFS } }),
   ]),
 
   // --- Outside the allowlist (CLO L-j) --------------------------------------------------------------------------------------
@@ -495,6 +518,9 @@ const ROWS: ConformanceRow[] = [
   row("13", "replay of a consumed row (F21)", [], sends([restWrite(), restWrite()], { rows: [{ status: "approved", action: restAction() }] }), [
     consumedInject(1, restAction(), PR_BODY),
     createdPending(2, restAction(), { afterUsedApproval: true }),
+  ]),
+  row("13b", "a used row and a later card that expired: the use is still known (mig 214)", [], one(restWrite(), { rows: [{ status: "consumed", action: restAction() }, { status: "expired", action: restAction() }] }), [
+    createdPending(3, restAction(), { afterUsedApproval: true }),
   ]),
   row("14", "a pending row already exists", [], one(restWrite(), { rows: [{ status: "pending", action: restAction() }] }), [
     {
@@ -567,7 +593,7 @@ const ROWS: ConformanceRow[] = [
   ),
 
   row("17", "GraphQL query (not a mutation)", [], one(req({ method: "POST", target: "/graphql", body: utf8('{"query":"{ viewer { login } }"}'), headers: [JSON_CT] })), [
-    deny("graphql-refused", null, { rpc: GATE }),
+    deny("graphql-refused", "graphql-field", { rpc: GATE }),
   ]),
 
   // --- REST content type (AC-B14) --------------------------------------------------------------------------------------------
@@ -588,7 +614,7 @@ const ROWS: ConformanceRow[] = [
   // [Fix round 2, security FR-S3] A stand-in that is no string refuses the same way: it never switches the scan off.
   row("21c", "a session whose credential stand-in is not a string", [], one(apiRead(), { standIn: "non-string" }), [deny("internal", "stand-in", { bodyRead: 0 })]),
 
-  // --- Push options (F100) ---------------------------------------------------------------------------------------------------
+  // --- Push options (F100; #14893: every option) ---------------------------------------------------------------------------------------------------
   ...(
     [
       ["22a", "fast_forward=yes"],
@@ -601,8 +627,9 @@ const ROWS: ConformanceRow[] = [
       deny("invalid-action", "push-option", { host: GH, kind: "git-push", rpc: GATE, git: PUSH_GIT }),
     ]),
   ),
-  row("22e", "the same push without a fast_forward option: other options hashed as sent", [], one(pushReq(pushBody({ options: ["ci.skip"] }))), [
-    createdPending(1, pushAction(["ci.skip"]), { host: GH, kind: "git-push", actionHash: PINNED_PLAIN_PUSH_HASH, git: PUSH_GIT }),
+  // #14893: every push option is refused, with an approval of the same push present.
+  row("22e", "the same push without a fast_forward option, approved", [], one(pushReq(pushBody({ options: ["ci.skip"] })), { rows: [{ status: "approved", action: pushAction(["ci.skip"]) }] }), [
+    deny("invalid-action", "push-option", { host: GH, kind: "git-push", rpc: GATE, git: PUSH_GIT }),
   ]),
   // [Review of #13848, security S2] Near-miss spellings of the name: non-alphanumerics removed and lowercased, it contains `fastforward`.
   ...(
@@ -894,7 +921,7 @@ const ROWS: ConformanceRow[] = [
     row(id, `the stand-in ${where}`, requires, one(r), [deny("invalid-action", "placeholder-position", { host: r.host })]),
   ),
   // [CTO R6] Inside a gzip body: found in the bytes classify decoded, after the gate and before any approval read or inject.
-  row("39k", "the stand-in in a gzip push body, decoded", [], one(pushReq(gz(pushBody({ options: [`note=${STAND_IN}`] })), { headers: [GZIP_CE] })), [
+  row("39k", "the stand-in in a gzip push body, decoded", [], one(pushReq(gz(pushBody({ caps: [...DEFAULT_CAPS, `session-id=${STAND_IN}`] })), { headers: [GZIP_CE] })), [
     deny("invalid-action", "placeholder-position", { host: GH, kind: "git-push", rpc: GATE, git: PUSH_GIT }),
   ]),
   row(
@@ -1319,9 +1346,44 @@ const ROWS: ConformanceRow[] = [
   row("54e", "push discovery for an owner whose name is escaped", [], one(req({ host: GH, target: "/ac%6de/widgets.git/info/refs?service=git-receive-pack" })), [
     deny("not-allowlisted", "no-repository", { host: GH, rpc: GATE, ctx: { read: true } }),
   ]),
-  row("54f", "GraphQL in an escaped spelling, GET", [], one(apiRead({ target: "/%67raphql?query=x" })), [deny("graphql-refused", null, { rpc: GATE, ctx: { read: true } })]),
+  row("54f", "GraphQL in an escaped spelling, GET", [], one(apiRead({ target: "/%67raphql?query=x" })), [deny("graphql-refused", "graphql-form", { rpc: GATE, ctx: { read: true } })]),
   row("53k", "an own page with `info/lfs` further down its path", ["forward"], one(req({ host: GH, target: `/${REPO}/blob/main/info/lfs/x` })), [forwarded()]),
+  // --- The refs a push may never write (#14893, Guard 4). The session's default branch is `trunk`; each push is approved. --------
+  ...(
+    [
+      ["57a", "the default branch", "refs/heads/trunk", "default-branch", false],
+      ["57b", "`main`, which is not the default branch", "refs/heads/main", "default-branch", false],
+      ["57c", "`master`, which is not the default branch", "refs/heads/master", "default-branch", false],
+      ["57d", "a tag", "refs/tags/v1", "ref-outside-heads", false],
+      ["57e", "a branch it deletes", PUSH_REF, "delete", true],
+    ] as const
+  ).map(([id, what, ref, sub, del]) =>
+    row(id, `an approved push to ${what}`, [], one(pushReq(refPushBody(ref, del)), { rows: [{ status: "approved", action: refPushAction(ref, del) }] }), [
+      deny("invalid-action", sub, { host: GH, kind: "git-push", rpc: GATE, git: { leg: "receive-pack", refs: [ref] } }),
+    ]),
+  ),
+  row("57f", "an approved push to a feature branch, with the default branch unknown", [], one(pushReq(pushBody()), { defaultBranch: null, rows: [{ status: "approved", action: pushAction() }] }), [
+    deny("invalid-action", "default-branch-unknown", { host: GH, kind: "git-push", rpc: GATE, git: PUSH_GIT }),
+  ]),
+  row("57g", "a read with the default branch unknown", [], one(apiRead(), { defaultBranch: null }), [readInject()]),
+  row("57h", "an approved push to a branch named `main-menu`", [], one(pushReq(refPushBody("refs/heads/main-menu")), { rows: [{ status: "approved", action: refPushAction("refs/heads/main-menu") }] }), [
+    consumedInject(1, refPushAction("refs/heads/main-menu"), refPushBody("refs/heads/main-menu"), "git-push"),
+  ]),
   row("53i", "flag off: a Git LFS batch is refused in the LFS client's form", [], one(lfsBatch(), { flag: [FLAG_OFF] }), [deny("flag-off", "off", { host: GH, lfs: true, rpc: rpc({ flag: 1 }) })]),
+
+  // --- GraphQL reads (#14892 PR 4) --------------------------------------------------------------------------------------------
+  row("56a", "an own pull request: GitHub gets the core's query, longer than the client's", [], one(graphql(ownPull("number"))), [graphqlRead(OWN_PULL_SENT)]),
+  row("56b", "a query padded with blanks: the core's is the shorter one", [], one(graphql(`${" ".repeat(4096)}${ownPull("number")}`)), [graphqlRead(OWN_PULL_SENT)]),
+  row("56c", "another repository", [], one(graphql(ownPull("number").replace("widgets", "other"))), [deny("graphql-refused", "graphql-repository", { rpc: GATE })]),
+  row("56d", "a search", [], one(graphql('{ search(query: "x", type: ISSUE, first: 1) { issueCount } }')), [deny("graphql-refused", "graphql-search", { rpc: GATE })]),
+  row("56e", "project cards", [], one(graphql(ownPull("projectItems(first: 1) { totalCount }"))), [deny("graphql-refused", "graphql-projects", { rpc: GATE })]),
+  row("56f", "the flag is off", [], one(graphql(ownPull("number")), { flag: [FLAG_OFF] }), [deny("flag-off", "off", { rpc: rpc({ flag: 1 }) })]),
+  row("56g", "the stand-in behind GraphQL escapes, seen only in the core's query", [], one(graphql(`{ repository(owner: "acme", name: "widgets") { pullRequests(first: 1, headRefName: "${escaped(STAND_IN)}") { nodes { number } } } }`)), [
+    deny("invalid-action", "placeholder-position", { rpc: GATE }),
+  ]),
+  row("56h", "identity headers beside a GraphQL read", [], one({ ...graphql(ownPull("number")), headers: [...graphql(ownPull("number")).headers, ["Cookie", "a=b"], ["X-GitHub-OTP", "1"], ["Idempotency-Key", "k"]] }), [
+    { ...graphqlRead(OWN_PULL_SENT), stripped: ["cookie", "idempotency-key", "x-github-otp"] },
+  ]),
 ];
 
 export const CASES: readonly ConformanceRow[] = Object.freeze(ROWS);

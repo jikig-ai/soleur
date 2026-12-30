@@ -64,6 +64,7 @@ The test in `plugins/soleur/test/reusable-release-caller-permissions.test.sh` (s
   reused for as long as the lines above them do not change. The gha cache evicted them after 7 days idle, so
   OS and security updates refreshed more often than a registry cache will; a base-image digest bump or an
   edit above those lines refreshes them.
+  > **Superseded 2026-12-28 (#14892; takes effect on the merge of PR #14898), as to "the gh apt repo":** gh comes from its own release package, in a layer at the same place. The rule is unchanged.
 - `provenance: false` ends new build-arg-bearing attestations (#7389: `SENTRY_AUTH_TOKEN` is a build-arg and
   the default on a public repository is `mode=max`). It does not retract attestations already published, and
   whether the token needs rotating is a decision outside this ADR. Nothing in the repository consumes

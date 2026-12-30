@@ -86,7 +86,7 @@ REF = re.compile(r"secrets\s*\.\s*" + NAME + r"(?![A-Za-z0-9_])", re.I)
 def mentions(text):
     return NAME in text or bool(REF.search(text))
 KNOWN_INHERIT = {("version-bump-and-release.yml", "release"), ("web-platform-release.yml", "release")}
-class _G3StrLoader(yaml.SafeLoader):
+class _G3StrLoader(getattr(yaml, "CSafeLoader", yaml.SafeLoader)):
     pass
 _G3StrLoader.yaml_implicit_resolvers = {
     ch: [(tag, rx) for tag, rx in rs if tag != "tag:yaml.org,2002:bool"]

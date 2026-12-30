@@ -40,9 +40,11 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { query } from "@anthropic-ai/claude-agent-sdk";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { AGENT_DEFAULT_MODEL, PDF_ROUTING_MODEL } from "@/server/agent-model-defaults";
+import { RESUME_INSTRUCTION } from "@/server/chat-turn-stop";
 import { HAIKU_MODEL } from "@/server/inngest/leader-prompts/constants";
 import {
   AUDIT_CLI_ARGS,
@@ -845,8 +847,8 @@ describe("AUTOFIX_PAIRS shared parser — synthetic rows", () => {
     }
   });
 
-  it("the distinct-target floor is separate from the pair floor: 11 pairs onto 3 targets reds only the target floor", () => {
-    const pairs = Array.from({ length: 11 }, (_, i) => [`claude-old-${i}`, `claude-new-${i % 3}`] as const);
+  it("the distinct-target floor is separate from the pair floor: enough pairs onto 3 targets reds only the target floor", () => {
+    const pairs = Array.from({ length: MIN_AUTOFIX_PAIRS }, (_, i) => [`claude-old-${i}`, `claude-new-${i % 3}`] as const);
     const msg = failureOf(() => assertPairFloors(pairs));
     expect(msg).toMatch(/AUTOFIX_PAIRS_TARGET_FLOOR 3 distinct/);
     expect(msg).not.toMatch(/AUTOFIX_PAIRS_FLOOR /);
@@ -1062,6 +1064,77 @@ describe("installed binaries vs the package.json pins — stale-install messagin
     await expect(installedBinaries(nm, PINS)).rejects.toThrow(/PIN_INSTALL_SKEW claude-code installed 2\.1\.311, pinned 2\.1\.354/);
     rmSync(join(nm, "@anthropic-ai", "claude-code-linux-x64"), { recursive: true });
     await expect(installedBinaries(nm, PINS)).rejects.toThrow(/BINARY_MISSING: @anthropic-ai\/claude-code-linux-x64/);
+  });
+});
+
+/** What server/chat-turn-stop.ts reads from the CLI's messages (#14551). The SDK's types do not name all of it. */
+const CHAT_TURN_VOCABULARY = [
+  RESUME_INSTRUCTION,
+  "refusal_retry",
+  "refused_message_id",
+  "api_error_params",
+  "supersedes",
+  "retracted_message_uuids",
+  "model_refusal_fallback",
+];
+
+/** The needles that a file does not hold, read in chunks that overlap. */
+async function missingFrom(path: string, needles: readonly string[], highWaterMark = 1 << 20): Promise<string[]> {
+  const missing = new Set(needles);
+  const overlap = Math.max(...needles.map((n) => Buffer.byteLength(n))) - 1;
+  let tail: Buffer = Buffer.alloc(0);
+  for await (const chunk of createReadStream(path, { highWaterMark })) {
+    const seen = Buffer.concat([tail, chunk as Buffer]);
+    for (const needle of missing) if (seen.includes(needle)) missing.delete(needle);
+    tail = seen.subarray(Math.max(0, seen.length - overlap));
+  }
+  return [...missing];
+}
+
+describe("what the chat runners read from the CLI (#14551)", () => {
+  it("harness: a needle across two chunks is found, and an absent one is named", async () => {
+    const file = join(tmp("vocabulary-"), "bin");
+    writeFileSync(file, `xxxx${RESUME_INSTRUCTION}yy`);
+    expect(await missingFrom(file, [RESUME_INSTRUCTION, "refusal_retry"], 10)).toEqual(["refusal_retry"]);
+  });
+
+  describe.skipIf(shouldSkipRealBinaryRows(process.platform, process.arch, process.env.CI))("the installed binaries", () => {
+    it("still hold every field and sentence that the tracker relies on", async () => {
+      for (const { label, path } of await installedBinaries()) {
+        expect(await missingFrom(path, CHAT_TURN_VOCABULARY), `${label}: re-measure test/helpers/chat-turn-frames.ts`).toEqual([]);
+      }
+    }, 60_000);
+
+    // The text of a capped turn tells the founder to send a new message, so a resumed session must not start over its limit.
+    it("a session that spent its maxBudgetUsd runs the next message", async () => {
+      const stub = await startAnthropicStub("true", {
+        usage: (n) => ({ input_tokens: 10, output_tokens: n === 1 ? 100_000 : 10 }),
+      });
+      const home = tmp("budget-home-");
+      const env = { ...cliEnv(home), ANTHROPIC_API_KEY: "dummy", ANTHROPIC_BASE_URL: `http://127.0.0.1:${stub.port}` };
+      const send = async (prompt: string, resume?: string) => {
+        let end = { subtype: "", cost: 0, session: "" };
+        try {
+          const options = { cwd: home, env, model: AGENT_DEFAULT_MODEL, tools: [], settingSources: [], maxBudgetUsd: 0.5, resume };
+          for await (const m of query({ prompt, options })) {
+            if (m.type === "result") end = { subtype: m.subtype, cost: m.total_cost_usd, session: m.session_id };
+          }
+        } catch (err) {
+          if (end.subtype !== "error_max_budget_usd") throw err;
+        }
+        return end;
+      };
+      try {
+        const first = await send("one");
+        expect(first.subtype).toBe("error_max_budget_usd");
+        const next = await send("two", first.session);
+        expect(next).toMatchObject({ subtype: "success", session: first.session });
+        // The total goes on from the first message, so it is over the limit; only this message's part counts.
+        expect(next.cost).toBeGreaterThan(0.5);
+      } finally {
+        await stub.close();
+      }
+    }, 90_000);
   });
 });
 

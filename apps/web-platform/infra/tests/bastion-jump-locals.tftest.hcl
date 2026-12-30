@@ -199,14 +199,29 @@ run "connector_origins_equal_the_lock" {
   }
 }
 
+# (#12868 PR 1) The probe's start rule protects the origin the tunnel's deploy. route dials, and that origin is a row.
+run "deploy_origin_equals_the_tunnel_route" {
+  command = plan
+  plan_options {
+    target = [cloudflare_zero_trust_tunnel_cloudflared_config.web, hcloud_server.bastion]
+  }
+  assert {
+    condition     = "https://${local.bastion_deploy_origin}" == local.tunnel_origin_deploy && contains(local.bastion_connector_origins, local.bastion_deploy_origin)
+    error_message = "local.bastion_deploy_origin must be local.tunnel_origin_deploy without its scheme, and one of local.bastion_connector_origins (#12868)."
+  }
+}
+
 # (F7) The census's expected count is the committed holder set's size.
+# (#13918) Read as strictly as connector_holders_expected reads it: one data line (comments and blanks dropped), n from 1
+# to 9999 with no leading zero; a second data line fails one(). bastion.test.sh lifts this left side and runs it on
+# malformed locks.
 run "holders_count_equals_the_lock" {
   command = plan
   plan_options {
     target = [hcloud_server.bastion]
   }
   assert {
-    condition     = tonumber(regex("(?m)^tunnel_connector_holders ([0-9]+)$", file("tunnel-connector-holders.lock"))[0]) == length(var.tunnel_connector_holders)
+    condition     = tonumber(regex("^tunnel_connector_holders ([1-9][0-9]{0,3})$", one([for l in split("\n", file("tunnel-connector-holders.lock")) : l if can(regex("^\\s*[^#\\s]", l))]))[0]) == length(var.tunnel_connector_holders)
     error_message = "tunnel-connector-holders.lock's tunnel_connector_holders <n> must equal length(var.tunnel_connector_holders)."
   }
 }
@@ -233,8 +248,12 @@ run "jump_locals_follow_a_third_web_host" {
     error_message = "The ssh source must follow the holder set's web-host member."
   }
   assert {
-    condition     = length(local.bastion_connector_origins) == 1
-    error_message = "With no web-1 key, the two web-1 origin rows drop and only the registry row stays."
+    condition     = jsonencode(local.bastion_connector_origins) == jsonencode(["10.0.1.13:9443", "10.0.1.14:9443", "10.0.1.15:9443", local.registry_endpoint])
+    error_message = "Every web host's :9443 must be an origin (#12868); with no web-1 key, web-1's :22 row drops."
+  }
+  assert {
+    condition     = local.bastion_deploy_origin == ""
+    error_message = "With no web-1 key the probe's deploy target must be empty (the probe then refuses), never an evaluation error."
   }
 }
 

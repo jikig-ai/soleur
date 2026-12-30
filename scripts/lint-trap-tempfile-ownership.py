@@ -193,34 +193,18 @@ FUNC_DEF = re.compile(r'^\s*(?:function\s+)?(\w+)\s*\(\)\s*\{|^\s*function\s+(\w
 # (`local d; d=$(mktemp -d); trap 'rm -rf "$d"' RETURN`).
 TRAP_EXIT = re.compile(r'(?:^|;)\s*trap\s+.*\b(?:EXIT|RETURN)\b')
 
-# ADR-324: ci-deploy.test.sh is an executable driver that sources seven sibling
-# fragments in one shell. Rule (c) is deliberately file-level in the monolith, so
-# preserving that judgment across the mechanical split means reading the fragments
-# as the driver's one logical shell input. This is narrow on purpose: it is not a
-# general `source` resolver, and it applies only to the exact fragment layout.
-CIDEP_DRIVER_REL = "apps/web-platform/infra/ci-deploy.test.sh"
+# The ci-deploy test fragments are sourced, never run alone, and every ci-deploy suite sources
+# fragment 01 first (the family's footer checks it). Rule (c) accepts its EXIT trap for all of them;
+# the trap itself removes only what 01 allocates.
+CIDEP_BOOT_REL = "apps/web-platform/infra/ci-deploy-test-01-bootstrap-and-mocks.sh"
 CIDEP_FRAGMENT_RE = re.compile(r"^apps/web-platform/infra/ci-deploy-test-[^/]+\.sh$")
-CIDEP_SOURCE_RE = re.compile(r'^\s*(?:source|\.)\s+"\$SCRIPT_DIR/(ci-deploy-test-[^/]+\.sh)"\s*$')
 
 
 def ci_deploy_logical_lines(rel: str, own_lines: list[str], read_text) -> list[str]:
-    """Lines visible to rule (c)'s monolith-equivalent ownership judgment."""
-    if not CIDEP_FRAGMENT_RE.fullmatch(rel):
+    """Lines visible to rule (c)'s ownership judgment: fragment 01, then the file's own."""
+    if rel == CIDEP_BOOT_REL or not CIDEP_FRAGMENT_RE.fullmatch(rel):
         return own_lines
-    driver = read_text(CIDEP_DRIVER_REL)
-    names = []
-    for line in driver.splitlines():
-        m = CIDEP_SOURCE_RE.match(line)
-        if m:
-            names.append(m.group(1))
-    if not names:
-        return own_lines
-    out: list[str] = []
-    prefix = "apps/web-platform/infra/"
-    for name in names:
-        frag_rel = prefix + name
-        out.extend(own_lines if frag_rel == rel else read_text(frag_rel).splitlines())
-    return out or own_lines
+    return read_text(CIDEP_BOOT_REL).splitlines() + own_lines
 
 
 def has_owning_trap(lines: list[str]) -> bool:
@@ -340,26 +324,16 @@ def strip_literals(line: str) -> str:
     return "".join(out)
 
 
+CODE_BEFORE_COMMENT = re.compile(r'''(?:[^'"#]+|'[^']*'?|"[^"]*"?)*''')
+
+
 def strip_comment(line: str) -> str:
     """Drop a trailing `#` comment. Crude but sufficient: we only need to keep a
     marker in a comment from being read as code, and we never parse strings that
     legitimately contain `#` for these two rules."""
-    out = []
-    quote = None
-    for ch in line:
-        if quote:
-            out.append(ch)
-            if ch == quote:
-                quote = None
-            continue
-        if ch in "'\"":
-            quote = ch
-            out.append(ch)
-            continue
-        if ch == "#":
-            break
-        out.append(ch)
-    return "".join(out)
+    # The full scan calls this about three million times, so it is one regex and not a
+    # character loop. An unterminated quote runs to the end of the line.
+    return line if "#" not in line else CODE_BEFORE_COMMENT.match(line).group()
 
 
 def find_functions(lines: list[str]) -> dict[str, tuple[int, int]]:
@@ -426,7 +400,7 @@ def trap_owned_arrays(lines: list[str]) -> set[str]:
         owned.update(re.findall(r'\$\{?(\w+)\}?', code))
 
     for ln in lines:
-        code = strip_comment(ln)
+        code = strip_comment(ln) if "trap" in ln else ""
         if not TRAP_EXIT.search(code):
             continue
         harvest(code)
@@ -487,8 +461,13 @@ def declared_local(lines: list[str], start: int, end: int, name: str) -> bool:
 def check_rule_a(path: Path, lines: list[str]) -> list[str]:
     """Helper appends to a TRAP-OWNED array AND is invoked via command substitution."""
     problems: list[str] = []
+    # A sound prefilter: ARRAY_APPEND cannot match without `+=(`, and no append means no finding.
+    if not any("+=(" in ln for ln in lines):
+        return problems
     funcs = find_functions(lines)
     owned = trap_owned_arrays(lines)
+    if not owned:
+        return problems
     for name, (start, end) in funcs.items():
         appends: list[tuple[int, str]] = []
         for k in range(start, min(end + 1, len(lines))):
@@ -604,7 +583,7 @@ def check_rule_c(path: Path, lines: list[str], line_scoped: bool = True) -> list
     base is empty and every rule (c) positive-arm assertion silently stops firing. A
     gate whose own tests expire on merge is worse than no gate.
     """
-    mk_lines = [k for k, ln in enumerate(lines) if MKTEMP.search(strip_literals(strip_comment(ln)))]
+    mk_lines = [k for k, ln in enumerate(lines) if "mktemp" in ln and MKTEMP.search(strip_literals(strip_comment(ln)))]
     if not mk_lines:
         return []
     if has_owning_trap(lines):
