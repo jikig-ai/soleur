@@ -15,6 +15,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ActiveContainerRegistry,
   buildCandidate1CsiStructuralMatrix,
+  buildDefaultHostParityDisclosure,
   buildPhaseShiftedCanaryForms,
   buildSyntheticTgz,
   createSyntheticBareRepo,
@@ -24,7 +25,12 @@ import {
   startLocalUdsMockSseServer,
   writeInSandboxPreClaimScannerScript,
 } from "./attach-candidates-bench";
-import { CANDIDATE_1_CSI_MATRIX_SCHEMA, S9_EVALUATION_INPUT_SCHEMA } from "./s9-evaluator";
+import {
+  CANDIDATE_1_CSI_MATRIX_SCHEMA,
+  S9_EVALUATION_INPUT_SCHEMA,
+  S9ReportRedactionError,
+  serializeS9Report,
+} from "./s9-evaluator";
 import {
   auditLingeringResources,
   classifyQuarantineChangedPaths,
@@ -612,17 +618,53 @@ describe("S9 runsc-pin, bench, and live-runner helpers", () => {
     expect(signalExitCode("SIGTERM")).toBe(143);
   });
 
-  it("validates S9_DEFAULT_HOST_PARITY_CAVEATS and Candidate 1 structural matrix against strict evaluator schemas", () => {
-    const parsedCaveats =
-      S9_EVALUATION_INPUT_SCHEMA.shape.hostParityDisclosure.shape.caveats.parse([
-        ...S9_DEFAULT_HOST_PARITY_CAVEATS,
-      ]);
-    expect(parsedCaveats.length).toBeGreaterThanOrEqual(2);
-    for (const caveat of parsedCaveats) {
-      expect(caveat.length).toBeLessThanOrEqual(240);
-    }
+  it("validates default host-parity disclosure and Candidate 1 structural matrix against strict schema, CLO C2 redaction, negative controls, and wiring", () => {
+    const disclosure = buildDefaultHostParityDisclosure();
+    const parsedDisclosure =
+      S9_EVALUATION_INPUT_SCHEMA.shape.hostParityDisclosure.parse(disclosure);
+    expect(parsedDisclosure.caveats).toEqual([...S9_DEFAULT_HOST_PARITY_CAVEATS]);
 
-    const parsedC1 = CANDIDATE_1_CSI_MATRIX_SCHEMA.parse(buildCandidate1CsiStructuralMatrix());
-    expect(parsedC1.disqualifiers.length).toBeGreaterThanOrEqual(4);
+    const c1Matrix = buildCandidate1CsiStructuralMatrix();
+    const parsedC1 = CANDIDATE_1_CSI_MATRIX_SCHEMA.parse(c1Matrix);
+
+    // CLO C2 redaction check: default caveats & C1 matrix must serialize with zero PII/host-path hits.
+    const serialized = serializeS9Report({
+      hostParityDisclosure: parsedDisclosure,
+      candidate1Csi: parsedC1,
+    });
+    expect(serialized.sha256).toMatch(/^[0-9a-f]{64}$/);
+
+    // Negative controls: >240-char caveat, >200-char C1 disqualifier, and host-path caveat must fail.
+    expect(() =>
+      S9_EVALUATION_INPUT_SCHEMA.shape.hostParityDisclosure.parse({
+        ...disclosure,
+        caveats: ["x".repeat(241), ...disclosure.caveats.slice(1)],
+      }),
+    ).toThrow(/<=240/);
+    expect(() =>
+      CANDIDATE_1_CSI_MATRIX_SCHEMA.parse({
+        ...c1Matrix,
+        disqualifiers: ["x".repeat(201), ...c1Matrix.disqualifiers.slice(1)],
+      }),
+    ).toThrow(/<=200/);
+    expect(() =>
+      serializeS9Report({
+        hostParityDisclosure: {
+          ...disclosure,
+          caveats: [
+            "Leaked /home/alice/.cache/soleur/runsc host path in caveat.",
+            ...disclosure.caveats.slice(1),
+          ],
+        },
+      }),
+    ).toThrow(S9ReportRedactionError);
+
+    // Source-wiring pin: runS9LiveBenchmarks must call buildDefaultHostParityDisclosure()
+    // rather than inlining raw caveats that bypass this regression test.
+    const benchSrc = fs
+      .readFileSync(path.join(__dirname, "attach-candidates-bench.ts"), "utf8")
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .replace(/^\s*\/\/.*$/gm, "");
+    expect(benchSrc).toMatch(/^\s*hostParityDisclosure:\s*buildDefaultHostParityDisclosure\(\),$/m);
   });
 });

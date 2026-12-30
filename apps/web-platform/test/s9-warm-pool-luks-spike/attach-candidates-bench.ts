@@ -550,7 +550,7 @@ export async function startLocalUdsMockSseServer(
   };
 }
 
-// --- Candidate 1 Structural Feasibility Matrix (CTO Ruling T2) ---
+// --- Default Host-Parity Disclosure (CTO Ruling T4/T5) ---
 
 export const S9_DEFAULT_HOST_PARITY_CAVEATS: readonly string[] = [
   "Local developer CPU and NVMe dm-crypt ext4 differ from Hetzner Cloud cpx32 shared 4 vCPU / LUKS volume (parity re-verification gated by requires_cpx32_verification).",
@@ -558,6 +558,17 @@ export const S9_DEFAULT_HOST_PARITY_CAVEATS: readonly string[] = [
   "Candidate 4 git-data sync-in is measured against a local dm-crypt ext4 bare repository as a zero-RTT lower bound before remote SSH RTT and git-data host GIT_DATA_MAX_CONCURRENT=2 queueing.",
   "Candidate 1 CSI/hot-attach is evaluated structurally (structural_disqualifier_unrun_cloud_csi) at $0.00 using primary-source Hetzner/Kubernetes/gVisor constraints without fabricated CSI timers.",
 ];
+
+export function buildDefaultHostParityDisclosure(): S9EvaluationInput["hostParityDisclosure"] {
+  return {
+    hostClass: "local-linux-dmcrypt-ext4",
+    targetClass: "cpx32",
+    novelHostCapability: false,
+    caveats: [...S9_DEFAULT_HOST_PARITY_CAVEATS],
+  };
+}
+
+// --- Candidate 1 Structural Feasibility Matrix (CTO Ruling T2) ---
 
 export function buildCandidate1CsiStructuralMatrix(): S9EvaluationInput["s9_4"]["candidate1Csi"] {
   return {
@@ -2214,12 +2225,7 @@ export async function runS9LiveBenchmarks(
     const evaluationInput: S9EvaluationInput = {
       runId: opts.runId,
       measuredAtUtc: `${new Date().toISOString().slice(0, 19)}Z`,
-      hostParityDisclosure: {
-        hostClass: "local-linux-dmcrypt-ext4",
-        targetClass: "cpx32",
-        novelHostCapability: false,
-        caveats: [...S9_DEFAULT_HOST_PARITY_CAVEATS],
-      },
+      hostParityDisclosure: buildDefaultHostParityDisclosure(),
       s9_1: {
         runscReleaseTag: opts.verifiedRunsc.releaseTag,
         runscBinarySha256Verified: opts.verifiedRunsc.pinVerified,
