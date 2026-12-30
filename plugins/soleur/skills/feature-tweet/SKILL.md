@@ -80,9 +80,11 @@ Follow `knowledge-base/marketing/brand-guide.md` → `### X/Twitter` and its
 `#### Ship Tweets (feature-launch)` sub-section. Hard rules:
 
 - **X shape:** single tweet (hook only) OR a numbered thread of **at most 3**
-  tweets. Tweet 1 = the hook (no prefix, no "thread" announcement). Tweets 2–3
+  content tweets. Tweet 1 = the hook (no prefix, no "thread" announcement). Tweets 2–3
   are prefixed `2/`, `3/` on a fresh line (the canonical numbered format the
-  publisher's `extract_tweets` parses).
+  publisher's `extract_tweets` parses). A counsel-required disclosure or
+  disclaimer tweet may follow beyond the content cap (prefixed `4/` or as the
+  unprefixed final tweet) — legal review outranks the shape cap.
 - **X limit: 280 characters per tweet**, enforced during generation, not trimmed
   after.
 - **Bluesky shape + limit:** a **single post**, **300 characters total** for the
@@ -102,7 +104,7 @@ Follow `knowledge-base/marketing/brand-guide.md` → `### X/Twitter` and its
     omitted.
 - Present-tense "just shipped X" framing; lead the build-in-public peer voice,
   land one concrete buyer benefit. General register (plain language).
-- **Official handles and links (mandatory sweep):** Before drafting, list every public tool, platform, company, or product the shipped feature references by name, and verify each one's official website URL and social handle via web search or the entity's official site — never guess. Tag every verified handle in the hook tweet / primary post (a dedicated product account beats the parent company account when both are verified), so the referenced party is notified and can repost — a missing tag is a lost repost. Do not tag competitor handles in comparison posts. If a handle cannot be verified, include the official URL only. If the feature references no external entity, state "no referenced entities" when presenting the draft, so the sweep is provably done rather than skipped. See the brand guide's `### X/Twitter` and `### Bluesky` channel notes for the full policy.
+- **Official handles and links (mandatory sweep):** Before drafting, list every public tool, platform, company, or product the shipped feature references by name, and verify each one's official website URL and social handle via web search or the entity's official site — never guess. Tag every verified handle in every variant that names the entity — hook tweet / primary post included (a dedicated product account beats the parent company account when both are verified), so the referenced party is notified and can repost — a missing tag is a lost repost. Do not tag competitor handles in comparison posts. If a handle cannot be verified, include the official URL only. If the feature references no external entity, state "no referenced entities" when presenting the draft, so the sweep is provably done rather than skipped. See the brand guide's `### X/Twitter` and `### Bluesky` channel notes for the full policy.
 
 ## Step 5 — Write the draft file
 

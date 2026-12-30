@@ -133,7 +133,7 @@ If a channel notes section is missing for a platform, generate content using onl
 
 ### Phase 4.5: Referenced-Entity Handle Sweep (mandatory)
 
-Before generating any variant, sweep the source material for every public tool, platform, company, or product named by name, and verify each one's official presence. This phase is mandatory even when the source names a single entity — a missing tag is a lost repost, and retrofitting tags only after an explicit operator request (the Mistral Vibe + DSH announcement, PR #14959) is the failure class this phase exists to prevent.
+Before generating any variant, sweep the source material for every public tool, platform, company, or product named by name, and verify each one's official presence. This phase is mandatory even when the source names a single entity — a missing tag is a lost repost, and retrofitting tags only after an explicit operator request (the Mistral Vibe + DSH announcement, PR #14993) is the failure class this phase exists to prevent.
 
 1. List every named entity from the source (blog post, release notes, docs, PR body).
 2. For each entity, verify the official website URL and social handle via web search or the entity's official site — never guess a handle. Record entity -> URL -> handle -> verification source.

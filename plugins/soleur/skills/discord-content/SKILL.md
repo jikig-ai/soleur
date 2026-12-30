@@ -53,7 +53,8 @@ Read the brand guide sections that inform content generation:
 
 1. Read `## Voice` -- apply brand voice, tone, do's and don'ts
 2. Read `## Channel Notes > ### Discord` -- apply Discord-specific guidelines (if the section exists)
-3. Sweep the topic and source material for every public tool, platform, company, or product named by name (mandatory referenced-entity handle sweep). Verify each entity's official website URL and social handle via web search or the entity's official site — never guess. A dedicated product account beats the parent company account when both are verified. If a handle cannot be verified, use the official URL only; never tag competitor handles in comparison posts.
+
+Then run the mandatory referenced-entity handle sweep (a verification step, not a brand-guide read): sweep the topic and source material for every public tool, platform, company, or product named by name. Verify each entity's official website URL and social handle via web search or the entity's official site — never guess. A dedicated product account beats the parent company account when both are verified. If a handle cannot be verified, use the official URL only; never tag competitor handles in comparison posts.
 
 Generate a draft post that:
 
