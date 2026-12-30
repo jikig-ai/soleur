@@ -1,24 +1,84 @@
 // Static assembly checks for Guard 1 (mutation 3): exactly one call site for
 // derivePassphrase, and only the /v1/release handler returns derived bytes.
 import { describe, expect, test } from "bun:test";
-import { lstatSync, readdirSync, readFileSync } from "node:fs";
+import { closeSync, constants, openSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 const WORKER_DIR = join(import.meta.dir, "..");
 const INFRA_DIR = join(WORKER_DIR, "..", "infra");
 const SRC = join(WORKER_DIR, "src");
 const readNoSymlink = (p) => {
-  if (lstatSync(p).isSymbolicLink()) throw new Error(`refusing symlink in static check: ${p}`);
-  return readFileSync(p, "utf8");
+  const fd = openSync(p, constants.O_RDONLY | constants.O_NOFOLLOW);
+  try {
+    return readFileSync(fd, "utf8");
+  } finally {
+    closeSync(fd);
+  }
 };
 const files = readdirSync(SRC).filter((f) => f.endsWith(".js"));
-// Strip comments so prose cannot satisfy or trip an assertion.
-const strip = (s) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'`])\/\/.*$/gm, "$1");
-const stripTf = (s) =>
-  s
-    .replace(/\/\*[\s\S]*?\*\//g, "")
-    .replace(/(^|[^:"'`])\/\/.*$/gm, "$1")
-    .replace(/(^|\s)#.*$/gm, "$1");
+// String-aware comment stripper so prose cannot satisfy or trip an assertion,
+// and a `/*` inside a string literal cannot swallow subsequent real code.
+const stripComments = (s, hashComments = false) => {
+  let out = "";
+  let i = 0;
+  const n = s.length;
+  while (i < n) {
+    const ch = s[i];
+    if (ch === '"' || ch === "'" || ch === "`") {
+      const q = ch;
+      out += ch;
+      i += 1;
+      while (i < n) {
+        const c = s[i];
+        out += c;
+        i += 1;
+        if (c === "\\" && i < n) {
+          out += s[i];
+          i += 1;
+          continue;
+        }
+        if (c === q) break;
+      }
+      continue;
+    }
+    if (ch === "/" && s[i + 1] === "*") {
+      i += 2;
+      while (i < n && !(s[i] === "*" && s[i + 1] === "/")) {
+        if (s[i] === "\n") out += "\n";
+        i += 1;
+      }
+      i += 2;
+      continue;
+    }
+    if (ch === "/" && s[i + 1] === "/") {
+      while (i < n && s[i] !== "\n") i += 1;
+      continue;
+    }
+    if (hashComments && ch === "#") {
+      while (i < n && s[i] !== "\n") i += 1;
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
+};
+const strip = (s) => stripComments(s, false);
+const stripTf = (s) => stripComments(s, true);
+const walkInfraConfigs = (dir) => {
+  const found = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name === ".terraform" || entry.name === "node_modules") continue;
+    const full = join(dir, entry.name);
+    if (entry.isSymbolicLink()) throw new Error(`refusing symlink in static check: ${full}`);
+    if (entry.isDirectory()) {
+      found.push(...walkInfraConfigs(full));
+    } else if (/\.(?:tf|tf\.json|tfvars|tfvars\.json)$/.test(entry.name)) {
+      found.push(full);
+    }
+  }
+  return found;
+};
 const src = Object.fromEntries(files.map((f) => [f, strip(readNoSymlink(join(SRC, f)))]));
 
 describe("static assembly", () => {
@@ -66,13 +126,19 @@ describe("static assembly", () => {
       const val = pkg[field];
       expect(val === undefined || Object.keys(val).length === 0).toBe(true);
     }
-    const importRe = /\b(?:import|export)\b[^;\n]*?\bfrom\s*["']([^"']+)["']|\bimport\s*\(\s*["']([^"']+)["']\s*\)/g;
+    // Matches static ES import/export ... from (including multi-line), side-effect import "...",
+    // dynamic import("..."), and CommonJS require("...").
+    const importRe =
+      /(?:^|[;\n])\s*(?:import|export)\s+(?:[^;]*?\bfrom\s*)?["']([^"']+)["']|\b(?:import|require)\s*\(\s*["']([^"']+)["']\s*\)/g;
+    let importCount = 0;
     for (const [f, s] of Object.entries(src)) {
       for (const m of s.matchAll(importRe)) {
         const spec = m[1] ?? m[2];
+        importCount += 1;
         expect(`${f}:${spec}`).toStartWith(`${f}:./`);
       }
     }
+    expect(importCount).toBeGreaterThanOrEqual(4);
   });
 
   test("ADR-341 draft Web Crypto flag ban: zero webcrypto_modern_algorithms or compatibility_flags in worker/infra (#13779)", () => {
@@ -88,11 +154,11 @@ describe("static assembly", () => {
         expect(`${entry}:${bannedRe.test(body)}`).toBe(`${entry}:false`);
       }
     }
-    const tfFiles = readdirSync(INFRA_DIR).filter((f) => f.endsWith(".tf"));
-    expect(tfFiles.length).toBeGreaterThan(0);
-    for (const f of tfFiles) {
-      const body = stripTf(readNoSymlink(join(INFRA_DIR, f)));
-      expect(`${f}:${bannedRe.test(body)}`).toBe(`${f}:false`);
+    const infraFiles = walkInfraConfigs(INFRA_DIR);
+    expect(infraFiles.length).toBeGreaterThan(0);
+    for (const full of infraFiles) {
+      const body = stripTf(readNoSymlink(full));
+      expect(`${full}:${bannedRe.test(body)}`).toBe(`${full}:false`);
     }
   });
 });

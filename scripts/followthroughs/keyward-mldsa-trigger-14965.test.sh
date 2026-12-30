@@ -18,6 +18,7 @@ assert_fixture_dir() {
 
 WORK="$(mktemp -d)"
 assert_fixture_dir "$WORK"
+# shellcheck disable=SC2329  # invoked via EXIT trap below
 cleanup() { rm -rf "$WORK"; }
 trap cleanup EXIT
 
@@ -84,17 +85,27 @@ for needle in "ACTION REQUIRED" "ADR-341" "2027-06-30" "webcrypto_modern_algorit
   esac
 done
 
-# Mutation check: flipping exit 5 -> exit 0 in a temp copy must not equal 5
+# AP-025 xtrace refusal
+CASES=$((CASES + 1))
+xrc=0
+bash -x "$SUT" >/dev/null 2>&1 || xrc=$?
+if [[ "$xrc" -eq 78 ]]; then
+  pass "AP-025: probe refuses bash -x with exit 78"
+else
+  fail "AP-025: probe must exit 78 under bash -x" "got xrc=$xrc"
+fi
+
+# Mutation check: flipping exit 5 -> exit 0 in a temp copy must differ and exit 0 (not 5)
 MUT="$WORK/mut-probe.sh"
 sed 's/^exit 5$/exit 0/' "$SUT" > "$MUT"
 chmod 755 "$MUT"
 mut_rc=0
 bash "$MUT" >/dev/null 2>&1 || mut_rc=$?
 CASES=$((CASES + 1))
-if [[ "$mut_rc" -ne 5 ]]; then
+if ! cmp -s "$SUT" "$MUT" && [[ "$mut_rc" -eq 0 ]]; then
   pass "mutation: flipping exit 5 to exit 0 is caught (mut_rc=$mut_rc)"
 else
-  fail "mutation: exit-0 mutant unexpectedly returned 5"
+  fail "mutation: exit-0 mutant failed check" "mut_rc=$mut_rc"
 fi
 
 printf '\nkeyward-mldsa-trigger-14965.test.sh: pass=%d fail=%d cases=%d\n' "$PASS" "$FAIL" "$CASES"
@@ -102,7 +113,7 @@ if [[ $((PASS + FAIL)) -ne "$CASES" ]]; then
   printf 'CONSERVATION MISMATCH: pass(%d) + fail(%d) != cases(%d)\n' "$PASS" "$FAIL" "$CASES" >&2
   exit 1
 fi
-MIN_CASES=9
+MIN_CASES=10
 if [[ "$CASES" -lt "$MIN_CASES" ]]; then
   printf 'FLOOR TRIPPED: only %d cases ran, expected at least %d\n' "$CASES" "$MIN_CASES" >&2
   exit 1
