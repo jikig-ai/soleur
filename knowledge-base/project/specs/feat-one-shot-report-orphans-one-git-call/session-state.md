@@ -53,7 +53,7 @@
 
 ### Fix round 1 (3ba17e662f, 7 of 7 seats)
 
-0 P1, 1 P2, 11 P3 raw; dedup: 12 raw -> 8 unique.
+0 P1, 1 P2, 12 P3 raw; dedup: 13 raw -> 8 unique.
 class=several readers round=1 class-fix=landed run-time-binding=yes: T5e read the index while the runner reads HEAD; both now read HEAD.
 
 | raw finding | canonical defect key | reporting seat(s) | planned fix commit |
@@ -66,3 +66,10 @@ class=several readers round=1 class-fix=landed run-time-binding=yes: T5e read th
 | CQA-5 | mutant row 2; temp file named in the plan | code-quality-analyst | second review fix commit |
 | A1, P3-1, P3-2 | plan and gate-header wording | architecture-strategist, git-history-analyzer | second review fix commit |
 | PR-5 (pre-existing) | `infra-validation.yml` comment says `git ls-files` | pattern-recognition-specialist | wontfix here: a comment in a workflow this PR does not touch |
+
+### Verification pass (eae7c8ab27, one seat)
+
+0 P1, 0 P2, 2 P3. Both fix commits close their findings. 16 variants for the 11 mutant rows each turned the named row red.
+
+- V-1 (P3), wontfix: the `find` stand-in ignores its arguments, so a wrong path or name pattern in the scan's `find` call passes the rows. This PR does not change that call.
+- V-2 (P3), corrected above: the raw count of fix round 1.
