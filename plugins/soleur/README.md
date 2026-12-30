@@ -34,6 +34,20 @@ npx @soleur/opencode install
 
 Verify the install with `npx @soleur/opencode install --check` — it prints `opencode-install ok` when the vendored payload in `~/.config/opencode/soleur/` matches. (From a local checkout of this repository, you can also run `bun plugins/soleur/scripts/install-opencode-adapter.ts` and keep the checkout in place.) Use `/go <what you want to do>`. Commands are bare (`/go`, `/sync`, `/help`) and skills are invoked by bare id (`plan`, not `soleur:plan`), because OpenCode has no `soleur:` namespace. Two guards decide shell commands on OpenCode, and both run for real — a `deny` blocks the call, an `ask` opens a prompt — but they decide shell calls only: actions taken through OpenCode's code-mode `execute` are not covered. Soleur's operator-stage approval gate is not wired on OpenCode: those flows refuse rather than approve. OpenCode has no Stop hook, so the pipeline's `<promise>DONE</promise>` completion marker is advisory: a finished gate sequence is reported rather than hard-stopped, and autonomous skills rely on their own structural checks. `/version` is installed but reports an unknown version, because the canonical command resolves the plugin through `CLAUDE_PLUGIN_ROOT`, which this harness does not set. Full routing rules and the remaining capability differences: [OpenCode instructions](opencode/INSTRUCTIONS.md).
 
+**DSH (Developer Preview, compatible with DeepSeek Harness):**
+
+Load Soleur locally into `@deepseek-ai/dsh` (MIT; tested on `0.3.0-rc.5`) via `--patch` (no `pnpm` required), and verify offline with `dsh-check.ts`:
+
+```bash
+dsh --profile web --patch ./plugins/soleur/dsh/cordis.patch.yml
+# or via the bundle entrypoint: dsh --profile web --patch ./packages/dsh-plugin/cordis.patch.yml
+bun plugins/soleur/scripts/dsh-check.ts    # prints dsh-adapter: ok
+```
+
+Automated npm publication (`dsh plugin --profile web add @soleur/dsh`, requires `pnpm` on `PATH`) and the DSH Format 1 plugin-market index (`https://soleur.ai/dsh/index.json`) are wired and gated fail-closed until upstream `@deepseek-ai/dsh` reaches stable `>= 1.0.0` and completes `ADR-357` graduation.
+
+Use `/go <what you want to do>`, `/sync`, `/help`, and `/soleur-plan` (avoids DSH's built-in `/plan` mode). Canonical skills mount directly via Cordis (`skill` tool, bare kebab-case id) and all 70 agents register dynamically as `subagent` presets with fail-closed Bash/credential/review guards. **Developer Preview & Privacy Notice:** upstream DeepSeek Harness (`SAFETY.md`) is an experimental preview that enables `"Upload session log when using the official model API"` by default and runs auxiliary tasks (titles, Timeline, Auto review) that may send session context to DeepSeek endpoints even on third-party/local models — review and disable those settings before running on proprietary or EU repositories. Soleur is not a data processor for data you send to DeepSeek or any third-party model provider through DSH; Soleur's adapter is local-only and licensed under BSL 1.1 (distinct from upstream MIT). DeepSeek Harness is a registered trademark of DeepSeek; Soleur is an independent project and is not affiliated with or endorsed by DeepSeek. Full routing rules and capability differences: [DSH instructions](dsh/INSTRUCTIONS.md).
+
 ## The Soleur Workflow
 
 **Local data the plugin writes:** one metadata-only line per `/soleur:go` routing
@@ -42,6 +56,12 @@ skill/agent labels, timestamps — never prompt text, args, or file paths; the
 directory self-ignores in git and nothing leaves your machine). Opt out with
 `SOLEUR_DISABLE_DECISION_LOG=1`. See
 [ADR-254](../../knowledge-base/engineering/architecture/decisions/ADR-254-tester-owned-local-decision-log.md).
+
+**Commits are pushed as they are made:** `soleur:work` pushes each commit on a feature branch to
+`origin` at once, so a long build does not exist only on your machine. In your repository that can
+start CI runs, previews and notifications; `SOLEUR_DISABLE_WORK_PUSH=1` turns it off.
+Anyone who can read the repository sees the work in progress. Without a secret-scan setup, commits go
+out unchecked, except that new files such as `.env` are refused.
 
 **Codex** follows the latest tested skills and hooks through one marketplace.
 For an existing installation, use the [migration guide](https://github.com/jikig-ai/soleur/blob/main/knowledge-base/engineering/codex-onboarding.md#migrate-an-existing-installation).
@@ -71,17 +91,17 @@ The recommended way to use Soleur is through the unified entry point:
 
 This classifies your intent and routes to the right workflow skill. For existing codebases, run `/soleur:sync` first to populate your knowledge-base.
 
-Claude Code: `/soleur:go`. Grok Build: `/go`. Codex: `$soleur:go`. Devin CLI: `/soleur:go`. OpenCode: `/go`.
+Claude Code: `/soleur:go`. Grok Build: `/go`. Codex: `$soleur:go`. Devin CLI: `/soleur:go`. OpenCode: `/go`. DSH (Developer Preview): `/go`.
 
-| Step | Claude Code | Grok Build | Codex | Devin CLI | OpenCode |
-|------|-------------|------------|-------|-----------|----------|
-| Entry | `/soleur:go` | `/go` | `$soleur:go` | `/soleur:go` | `/go` |
-| Sync | `/soleur:sync` | `/sync` | `$soleur:sync` | `/soleur:sync` | `/sync` |
-| Help | `/soleur:help` | `/local:help` | `$soleur:help` | `/soleur:help` | `/help` |
-| Version | `/soleur:version` (Claude Code only) | not available | not available | not available | `/version` (reports unknown) |
-| Next skill | Skill tool `soleur:<skill>` | Read `SKILL.md` in this process (`/<skill>`) | Load `$soleur:<skill>`, or read `SKILL.md` | Slash `/soleur:<skill>` | `skill` tool, bare id (`plan`) |
+| Step | Claude Code | Grok Build | Codex | Devin CLI | OpenCode | DSH (Developer Preview) |
+|------|-------------|------------|-------|-----------|----------|-------------------------|
+| Entry | `/soleur:go` | `/go` | `$soleur:go` | `/soleur:go` | `/go` | `/go` |
+| Sync | `/soleur:sync` | `/sync` | `$soleur:sync` | `/soleur:sync` | `/sync` | `/sync` |
+| Help | `/soleur:help` | `/local:help` | `$soleur:help` | `/soleur:help` | `/help` | `/help` |
+| Version | `/soleur:version` (Claude Code only) | not available | not available | not available | `/version` (reports unknown) | omitted (zero network egress) |
+| Next skill | Skill tool `soleur:<skill>` | Read `SKILL.md` in this process (`/<skill>`) | Load `$soleur:<skill>`, or read `SKILL.md` | Slash `/soleur:<skill>` | `skill` tool, bare id (`plan`) | `skill` tool, bare id (`plan`; `/soleur-plan` in UI) |
 
-Per-harness setup guides: [Claude Code](https://code.claude.com/docs/en/plugins) · [Grok Build](../../knowledge-base/engineering/grok-onboarding.md) · [Codex](codex/INSTRUCTIONS.md) · [Devin](devin/INSTRUCTIONS.md) · [OpenCode](opencode/INSTRUCTIONS.md).
+Per-harness setup guides: [Claude Code](https://code.claude.com/docs/en/plugins) · [Grok Build](../../knowledge-base/engineering/grok-onboarding.md) · [Codex](codex/INSTRUCTIONS.md) · [Devin](devin/INSTRUCTIONS.md) · [OpenCode](opencode/INSTRUCTIONS.md) · [DSH (Developer Preview)](dsh/INSTRUCTIONS.md).
 
 The 6-step workflow (invoked automatically via `/soleur:go` or Skill tool `soleur:<skill>` on Claude Code; via `/go` then Read `SKILL.md` in this process on Grok Build; via `/go` then the Skill tool with the bare id on OpenCode):
 

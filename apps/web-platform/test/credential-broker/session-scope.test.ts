@@ -4,7 +4,8 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { BROKER_TOKEN_PERMISSIONS, sessionRepoScope } from "@/server/credential-broker/session-scope";
+import { BROKER_TOKEN_PERMISSIONS, sessionRepoScope, withDefaultBranch } from "@/server/credential-broker/session-scope";
+import { restVend } from "../helpers/vend-rest-fixture";
 
 describe("sessionRepoScope", () => {
   it("null (no session) is null; a connected repo is its lowercase owner/repo", () => {
@@ -102,7 +103,7 @@ describe("sessionRepoScope", () => {
     const { canonicalizeVendAction } = await import("@/server/approval/canonical");
     const scope = sessionRepoScope(["https://github.com/Acme/Widgets.js", "https://github.com/x/y_z.-"]);
     for (const repository of scope!.repositories) {
-      expect(() => canonicalizeVendAction("rest", "api.github.com", { method: "POST", repository, path: `/repos/${repository}/pulls`, query: "", body_sha256: "0".repeat(64) })).not.toThrow();
+      expect(() => canonicalizeVendAction("rest", "api.github.com", restVend({ endpoint: "pull-request", repository }).fields)).not.toThrow();
     }
   });
 });
@@ -114,6 +115,7 @@ describe("the token half of the scope (PR-3b2)", () => {
       repositories: ["acme/widgets", "acme/gadgets"],
       tokenRepositoryNames: ["widgets", "gadgets"],
       permissions: BROKER_TOKEN_PERMISSIONS,
+      defaultBranch: null,
     });
   });
 
@@ -196,5 +198,31 @@ describe("source guarantees (Guard 8)", () => {
     const src = readFileSync(join(__dirname, "../../server/credential-broker/session-scope.ts"), "utf8");
     expect(src).not.toMatch(/^\s*import\s/m);
     expect(src).not.toMatch(/process\.env|require\(|import\(/);
+  });
+});
+
+// #14893: the scope carries the default branch, which the classifier refuses. Unknown (null) refuses every push.
+describe("the scope's default branch (#14893)", () => {
+  const scope = sessionRepoScope("https://github.com/acme/widgets")!;
+
+  it("is unknown until it was read", () => {
+    expect(scope.defaultBranch).toBeNull();
+  });
+
+  it.each(["trunk", "main", "Release", "release/2026.1", "feature+x", "refs-cleanup", "d\u00e9veloppement", "b".repeat(255)])("%j is carried as GitHub spells it", (name) => {
+    const out = withDefaultBranch(scope, name);
+    expect(out).toEqual({ ...scope, defaultBranch: name });
+    expect(Object.isFrozen(out)).toBe(true);
+    expect(out.repositories).toBe(scope.repositories);
+    expect(out.permissions).toBe(BROKER_TOKEN_PERMISSIONS);
+  });
+
+  it.each([[null], [undefined], [""], [42], [{}], ["a b"], ["a\nb"], ["a\u0000"], ["trunk\n"], ["b".repeat(256)], ["refs/heads/trunk"], ["refs/tags/v1"]])("%j is unknown", (name) => {
+    expect(withDefaultBranch(scope, name).defaultBranch).toBeNull();
+  });
+
+  it("is unknown for a scope of more than one repository: one name cannot stand for both", () => {
+    const two = sessionRepoScope(["https://github.com/acme/widgets", "https://github.com/acme/gadgets"])!;
+    expect(withDefaultBranch(two, "trunk").defaultBranch).toBeNull();
   });
 });

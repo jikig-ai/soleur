@@ -21,6 +21,7 @@ packages:
   - e2fsprogs # resize2fs — grow the ext4 fs to fill the 60 GB volume (#6240/#6247). The packages: stage
     # is NON-FATAL (failures logged, boot continues), so a runcmd dpkg-guard re-ensures it below.
   - cryptsetup # #6895 — guest-side LUKS-at-rest for the raw registry store volume (luksFormat/luksOpen).
+  - cron # #13777 — explicit pin for /etc/cron.d/* jobs (heartbeat, log-shipper, nic-guard, escrow) across Ubuntu LTS bumps.
 
 groups:
   - docker
@@ -36,6 +37,7 @@ write_files:
       PermitRootLogin prohibit-password
       ClientAliveInterval 300
       ClientAliveCountMax 2
+      KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521
     owner: root:root
     permissions: '0644'
 
@@ -611,8 +613,8 @@ write_files:
       # only comparison with evidentiary value is host-htpasswd vs the CURRENT token, which is
       # exactly this. `htpasswd -vi` verifies a password against the file and emits only a fixed
       # status line ("Password for user X correct." / "password verification failed") — the token
-      # is NEVER printed; verified on ubuntu:24.04 (the shipped host image): exit 0 = match,
-      # exit 3 = mismatch. Output is discarded regardless; a BOOLEAN is all that crosses the
+      # is NEVER printed; verified on ubuntu:24.04 (prior host image; re-verified on ubuntu:26.04 in
+      # htpasswd-stdin.test.sh): exit 0 = match, exit 3 = mismatch. Output is discarded regardless; a BOOLEAN is all that crosses the
       # boundary. apache2-utils is already in `packages:` (:18), so htpasswd is on the host.
       # Both tokens are in the env: the cron wraps this under `doppler run --project
       # soleur-registry --config prd`, whose isolated config holds exactly these three secrets.
@@ -629,8 +631,8 @@ write_files:
       # command failure. That would be a probe that kills the telemetry line it rides on — and
       # since this heartbeat's ABSENCE is itself an alarm, it would page "host down" when only
       # the probe broke. The guards are therefore preconditions, never post-hoc corrections.
-      # Gate on the EXIT CODE, not on zero-vs-nonzero. Measured on ubuntu:24.04 (the shipped
-      # host image): 0 = match, 3 = password mismatch, 6 = user absent from the file, 1 = file
+      # Gate on the EXIT CODE, not on zero-vs-nonzero. Measured on ubuntu:24.04 (prior host image;
+      # re-verified on ubuntu:26.04 in htpasswd-stdin.test.sh): 0 = match, 3 = password mismatch, 6 = user absent from the file, 1 = file
       # unreadable, 127 = htpasswd itself missing. ONLY 3 is a real divergence. Collapsing
       # every non-zero into `false` would report a confident "the credential diverged" when a
       # cloud-init edit renamed the htpasswd user (rc=6) — sending the operator to rotate a
@@ -2015,6 +2017,7 @@ write_files:
       After=network-online.target
       Wants=network-online.target
       Before=docker.service cron.service
+      Before=var-lib-zot.mount
 
       [Service]
       Type=oneshot
@@ -2389,8 +2392,9 @@ write_files:
     permissions: '0644'
 
 runcmd:
-  # Apply SSH hardening immediately.
-  - systemctl restart sshd
+  # Validate and apply SSH hardening immediately (ensure /run/sshd exists, verify config with sshd -t,
+  # and restart canonical ssh.service rather than sshd.service).
+  - mkdir -p /run/sshd && /usr/sbin/sshd -t && systemctl restart ssh
 
   # (#8714 5.3b-iii) ghcr.io NAME-RESOLUTION DENY, FIRST, before anything on this host fetches. Nothing
   # here needs ghcr.io any more (zot boots from the pinned release asset below), and this entry is
@@ -2463,24 +2467,50 @@ runcmd:
     set -uo pipefail
     DEV=/dev/disk/by-id/scsi-0HC_Volume_${registry_volume_id}
     [ -n "$REGISTRY_LUKS_KEY" ] || { echo "[zot] FATAL: REGISTRY_LUKS_KEY empty — refusing unencrypted registry mount" >&2; exit 1; }
-    # Device-wait: the volume attach can land AFTER cloud-init's disk stage (~30 x 2s).
-    for i in $(seq 1 30); do [ -b "$DEV" ] && break; sleep 2; done
+    # Device-wait: the volume attach can land AFTER cloud-init's disk stage (~30 x 2s); require
+    # non-zero size + udevadm settle so a half-attached node cannot fool blkid (#10138/#13777).
+    for i in $(seq 1 30); do [ -b "$DEV" ] && [ "$(blockdev --getsize64 "$DEV" 2>/dev/null || echo 0)" -gt 0 ] && break; sleep 2; done
+    udevadm settle --timeout=10 2>/dev/null || true
     RESIZE_OK=false; BLK_GB=0; DF_BEFORE=0; DF_AFTER=0
-    if [ ! -b "$DEV" ]; then
+    if [ ! -b "$DEV" ] || [ "$(blockdev --getsize64 "$DEV" 2>/dev/null || echo 0)" -le 0 ]; then
       echo "[zot] SOLEUR_ZOT_DISK resize_ok=false reason=device-absent dev=$DEV — volume node never appeared after 60s; refusing to luksFormat/mount a missing device" >&2
     else
       # D1/Option B — blkid TYPE discriminator on the RAW device (replaces the old lsblk ^part
-      # ext4-on-raw invariant). Only "" (fresh) or crypto_LUKS (already-LUKS) are admitted; any
-      # other TYPE FATALs (a plaintext volume must be RECUT, not wiped — ADR-096 footgun).
-      TYPE=$(blkid -o value -s TYPE "$DEV" 2>/dev/null || true)
+      # ext4-on-raw invariant). Only "" (blkid rc=2 AND !cryptsetup isLuks) or crypto_LUKS (rc=0)
+      # are admitted; any unexpected blkid rc or non-LUKS TYPE FATALs (a plaintext volume must be
+      # RECUT, not wiped — ADR-096 footgun).
+      _bk_rc=0; TYPE=$(blkid -o value -s TYPE "$DEV" 2>/dev/null) || _bk_rc=$?
+      [ "$_bk_rc" -eq 0 ] || [ "$_bk_rc" -eq 2 ] || { echo "[zot] SOLEUR_ZOT_DISK resize_ok=false reason=blkid-probe-failed dev=$DEV rc=$_bk_rc — refusing to luksFormat on unreadable device" >&2; exit 1; }
+      _luks_created_now=0
       case "$TYPE" in
-        "")          printf '%s' "$REGISTRY_LUKS_KEY" | cryptsetup luksFormat --batch-mode --type luks2 --cipher aes-xts-plain64 --key-size 512 --key-file - "$DEV" ;;
+        "")
+          [ "$_bk_rc" -eq 2 ] || { echo "[zot] SOLEUR_ZOT_DISK resize_ok=false reason=blkid-empty-rc0 dev=$DEV rc=$_bk_rc — refusing to luksFormat when blkid returned rc=0 with empty TYPE" >&2; exit 1; }
+          _il_rc=0; cryptsetup isLuks "$DEV" 2>/dev/null || _il_rc=$?
+          [ "$_il_rc" -eq 1 ] || { echo "[zot] SOLEUR_ZOT_DISK resize_ok=false reason=blkid-isLuks-mismatch dev=$DEV isluks_rc=$_il_rc — refusing to luksFormat unless cryptsetup isLuks confirms rc=1" >&2; exit 1; }
+          if ! printf '%s' "$REGISTRY_LUKS_KEY" | cryptsetup luksFormat --batch-mode --type luks2 --cipher aes-xts-plain64 --key-size 512 --key-file - "$DEV"
+          then
+            echo "[zot] SOLEUR_ZOT_DISK resize_ok=false reason=luksFormat-failed dev=$DEV" >&2; exit 1
+          fi
+          _luks_created_now=1
+          ;;
         crypto_LUKS) : ;; # already LUKS — skip format (idempotent re-provision), luksOpen below
         *)           echo "[zot] SOLEUR_ZOT_DISK resize_ok=false reason=refusing-non-luks-device dev=$DEV TYPE=$TYPE — expected empty (fresh raw) or crypto_LUKS; a plaintext volume must be recut, not wiped (ADR-096)" >&2; exit 1 ;;
       esac
-      # Open the mapper if closed, then lay/reuse the ext4 fs INSIDE it.
-      [ -e /dev/mapper/registry ] || printf '%s' "$REGISTRY_LUKS_KEY" | cryptsetup luksOpen --key-file - "$DEV" registry
-      blkid /dev/mapper/registry >/dev/null 2>&1 || mkfs.ext4 -q /dev/mapper/registry
+      # Open the mapper if closed, then lay/reuse the ext4 fs INSIDE it (never mkfs over an existing LUKS volume).
+      if [ ! -e /dev/mapper/registry ]; then
+        if ! printf '%s' "$REGISTRY_LUKS_KEY" | cryptsetup luksOpen --key-file - "$DEV" registry
+        then
+          echo "[zot] SOLEUR_ZOT_DISK resize_ok=false reason=luksOpen-failed dev=$DEV" >&2; exit 1
+        fi
+      fi
+      _mk_rc=0; blkid /dev/mapper/registry >/dev/null 2>&1 || _mk_rc=$?
+      if [ "$_mk_rc" -eq 0 ]; then
+        : # existing filesystem inside mapper
+      elif [ "$_mk_rc" -eq 2 ] && [ "$_luks_created_now" -eq 1 ]; then
+        mkfs.ext4 -q /dev/mapper/registry || { echo "[zot] SOLEUR_ZOT_DISK resize_ok=false reason=mkfs-failed dev=/dev/mapper/registry" >&2; exit 1; }
+      else
+        echo "[zot] SOLEUR_ZOT_DISK resize_ok=false reason=refusing-mkfs-on-existing-luks dev=/dev/mapper/registry blkid_rc=$_mk_rc created=$_luks_created_now — refusing to format over preserved LUKS container" >&2; exit 1
+      fi
       dpkg -s e2fsprogs >/dev/null 2>&1 || apt-get install -y e2fsprogs || echo "[zot] WARN: e2fsprogs install failed — resize2fs may be missing" >&2
       mountpoint -q /var/lib/zot || mount /dev/mapper/registry /var/lib/zot || echo "[zot] WARN: mount /dev/mapper/registry /var/lib/zot failed (may already be mounted)" >&2
       DF_BEFORE=$(df -B1G --output=size /var/lib/zot 2>/dev/null | tail -1 | tr -dc '0-9'); [ -n "$DF_BEFORE" ] || DF_BEFORE=0

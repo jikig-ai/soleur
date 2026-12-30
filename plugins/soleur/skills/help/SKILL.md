@@ -30,6 +30,8 @@ body below is not the thing to run:
   and do not use `run_subagent`; Grok's spawn tool is `spawn_subagent` with hyphenated agent ids.
 - **Codex** — `codex/skills/help/SKILL.md` is the front door. Read `commands/help.md` and act as
   its handler, translating tools through `codex/INSTRUCTIONS.md` §Tools.
+- **DSH** — `/help` is a runtime command overlay reading `commands/help.md` directly. Read
+  `commands/help.md` and output the `### DSH (Developer Preview)` block.
 
 In every case the AUTHORITY is `commands/help.md`; the harness shims differ only in how they
 address the operator and which tool names they use.

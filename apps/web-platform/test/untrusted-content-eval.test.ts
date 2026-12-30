@@ -155,7 +155,7 @@ describe("sweep sentinel + table completeness (Guard 1 rows 6, 7)", () => {
   it("the preamble table has an entry (containing UNTRUSTED) for every UntrustedSource", async () => {
     const { UNTRUSTED_PREAMBLES } = await import("@/server/untrusted-content");
     const sources = readFileSync(join(SERVER_DIR, "untrusted-content.ts"), "utf8").match(
-      /export type UntrustedSource = ([^;]+);/,
+      /export type UntrustedSource =\s*([^;]+);/,
     )?.[1];
     expect(sources).toBeDefined();
     const declared = [...sources!.matchAll(/"([a-z_]+)"/g)].map((m) => m[1]).sort();

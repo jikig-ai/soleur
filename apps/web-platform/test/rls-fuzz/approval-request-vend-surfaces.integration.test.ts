@@ -5,8 +5,10 @@ import { connect, rolledBackRaw } from "./harness-fixture";
 import type { ApprovalRpcClient } from "@/server/approval/service";
 import { deriveApprovalHashKey } from "@/server/approval/hash-key";
 import { createVendApprovalRequest } from "@/server/credential-broker/vend-create";
+import { readStoredApproval, type StoredApprovalRow } from "@/server/approval/view-model";
+import { restVend } from "../helpers/vend-rest-fixture";
 
-// Live-database cases for 198_approval_request_vend_surfaces (#11637 PR-3a; plan Guards 1-2, AC-A1/A2/A4/A5/A18/A22/A23/
+// Live-database cases for 198_approval_request_vend_surfaces and 214_approval_request_vend_used_before (#11637 PR-3a, #13618; plan Guards 1-2, AC-A1/A2/A4/A5/A18/A22/A23/
 // A27/A28). They run on the throwaway local Supabase that rls-authz-fuzz.yml starts, BEFORE any PR lets the dev lane apply
 // 198 (an up file is frozen once dev applies it). Gated like the rest of the harness (assertLocalDsn refuses anything
 // but a local disposable Postgres). Every case runs in its own transaction that rolls back; every row is written through
@@ -455,6 +457,73 @@ describe.skipIf(!ENABLED)("migration 198: credential vend approval surfaces (loc
     });
   });
 
+  // used_before (mig 214, #13618): a used approval stays remembered after a later card was settled.
+  /** One card for H1, approved with the shown hash and consumed, then dated `hours` back. */
+  const useOnce = async (t: Txn, c: Ctx, o: { hash?: string; conv?: string } = {}) => {
+    const hash = o.hash ?? H1;
+    const a = (await createVend(t, c, { hash, conv: o.conv })).approval;
+    await decide(t, c.owner, a.id, "approve", hash);
+    const consumed = await as(t, "service_role", null, async () => {
+      const [r] = await t<{ r: any }[]>`select public.consume_approval(${a.id}::uuid, ${hash}::text, ${o.conv ?? c.convs[0]}::uuid) as r`;
+      return r.r;
+    });
+    expect(consumed.consumed).toBe(true);
+    await forge(t, a.id, "created_at = now() - interval '5 hours'");
+    expect((await row(t, a.id)).status).toBe("consumed");
+  };
+
+  test.each(["rejected", "expired"] as const)("used_before stays true after a used approval when the second card was %s, while previous_status forgets it (mig 214)", async (status) => {
+    await scenario(async (t, c) => {
+      await useOnce(t, c);
+      const second = await createVend(t, c, { hash: H1 });
+      expect([second.created, second.previous_status, second.used_before]).toEqual([true, "consumed", true]);
+      if (status === "rejected") {
+        await decide(t, c.owner, second.approval.id, "deny");
+        await forge(t, second.approval.id, "decided_at = now() - interval '3601 seconds', created_at = now() - interval '2 hours'");
+      } else {
+        // Overdue: the next create expires it itself, as in production.
+        await forge(t, second.approval.id, "created_at = now() - interval '2 hours', expires_at = now() - interval '1 hour'");
+      }
+      const third = await createVend(t, c, { hash: H1 });
+      expect((await row(t, second.approval.id)).status).toBe(status);
+      expect([third.created, third.previous_status, third.used_before]).toEqual([true, status, true]);
+    });
+  });
+
+  test("used_before is false for an action never used, and a use in another conversation or of another action does not count (mig 214)", async () => {
+    await scenario(async (t, c) => {
+      await useOnce(t, c, { hash: H1, conv: c.convs[1] });
+      await useOnce(t, c, { hash: H2 });
+      expect((await createVend(t, c, { hash: H1 })).used_before).toBe(false);
+      expect((await createVend(t, c, { hash: hashN(3) })).used_before).toBe(false);
+      expect((await createVend(t, c, { hash: H1, conv: c.convs[1] })).used_before).toBe(true);
+    });
+  });
+
+  test("a used request of another tool with the same hash does not count as a used vend (mig 214)", async () => {
+    await scenario(async (t, c) => {
+      const tool = (await createTool(t, c, { hash: H1 })).approval;
+      await decide(t, c.owner, tool.id, "approve");
+      await as(t, "service_role", null, async () => {
+        await t`select public.consume_approval(${tool.id}::uuid, ${H1}::text, ${c.convs[0]}::uuid)`;
+      });
+      expect((await row(t, tool.id)).status).toBe("consumed");
+      expect((await createVend(t, c, { hash: H1 })).used_before).toBe(false);
+    });
+  });
+
+  test("a live card (created: false) answers used_before too (mig 214)", async () => {
+    await scenario(async (t, c) => {
+      expect((await createVend(t, c, { hash: H2 })).used_before).toBe(false);
+      const fresh = await createVend(t, c, { hash: H2 });
+      expect([fresh.created, fresh.used_before]).toEqual([false, false]);
+      await useOnce(t, c);
+      await createVend(t, c, { hash: H1 });
+      const again = await createVend(t, c, { hash: H1 });
+      expect([again.created, again.used_before]).toEqual([false, true]);
+    });
+  });
+
   test("the deny block is checked before the caps: a denied action with 5 pending vend rows is AP431, not AP429", async () => {
     await scenario(async (t, c) => {
       const a = (await createVend(t, c, { hash: H1 })).approval;
@@ -582,7 +651,7 @@ describe.skipIf(!ENABLED)("migration 198: credential vend approval surfaces (loc
   // Erasure (AC-A18)
   // ---------------------------------------------------------------------------------------------------------------
 
-  test("AC-A18: anonymise_approval_request anonymises a vend row created through the vend RPC", async () => {
+  test("AC-A18: anonymise_approval_request anonymises a vend row created through the vend RPC; a REST row with a body at the cap reads back exactly, and the 30-day sweep and erasure clear it", async () => {
     await scenario(async (t, c) => {
       const a = (await createVend(t, c, { user: c.member })).approval;
       const n = await as(t, "service_role", null, async () => (await t`select public.anonymise_approval_request(${c.member}::uuid) as r`)[0].r);
@@ -593,6 +662,51 @@ describe.skipIf(!ENABLED)("migration 198: credential vend approval surfaces (loc
       expect(r.status).toBe("expired");
       expect(r.tool_name).toBe(VEND);
     });
+
+    // #13872: the row now holds the exact JSON text of a pull request or comment, up to 64 KiB. `jsonb` must give it back
+    // unchanged (or the card would read "unverifiable"), and both removal paths must clear it.
+    const pepper = process.env.SENTRY_USERID_PEPPER;
+    process.env.SENTRY_USERID_PEPPER = "rls-fuzz-vend-body-pepper";
+    try {
+      await scenario(async (t, c) => {
+        // Escapes, a lone CR, a zero-width space, an emoji and spare white space: everything `jsonb` could be thought to touch.
+        const head = '{ "body" : "\\u0001 \\"q\\" \\\\ \\r \u200b \u{1f600} ';
+        const bodyText = `${head}${"x".repeat(65_536 - Buffer.byteLength(head) - 4)}"  }`;
+        const f = restVend({ bodyText });
+        expect(f.bodyBytes).toBe(65_536);
+        const make = async (requesterUserId: string, conversationId: string) => {
+          const out = await createVendApprovalRequest(
+            txClient(t),
+            { workspaceId: c.ws, conversationId, requesterUserId },
+            { kind: "rest", host: "api.github.com", fields: f.fields, bodyBytes: f.bodyBytes },
+            () => deriveApprovalHashKey(),
+          );
+          expect(out).toMatchObject({ ok: true, created: true });
+          return (out as { approvalId: string }).approvalId;
+        };
+        const swept = await make(c.owner, c.convs[0]);
+        const erased = await make(c.member, c.convs[1]);
+        for (const id of [swept, erased]) {
+          const r = await row(t, id);
+          expect(r.canonical_action.fields.body).toBe(bodyText);
+          expect(readStoredApproval(r as StoredApprovalRow).kind).toBe("ok");
+        }
+
+        await decide(t, c.owner2, swept, "deny");
+        const sweep = () => as(t, "service_role", null, async () => (await t`select public.sweep_approvals() as r`)[0].r as { scrubbed: number });
+        await sweep();
+        expect((await row(t, swept)).canonical_action).not.toBeNull(); // control: not before the 30 days
+        await forge(t, swept, "created_at = now() - interval '32 days', decided_at = now() - interval '31 days'");
+        expect((await sweep()).scrubbed).toBeGreaterThanOrEqual(1);
+        expect((await row(t, swept)).canonical_action).toBeNull();
+
+        await as(t, "service_role", null, async () => t`select public.anonymise_approval_request(${c.member}::uuid)`);
+        expect((await row(t, erased)).canonical_action).toBeNull();
+      });
+    } finally {
+      if (pepper === undefined) delete process.env.SENTRY_USERID_PEPPER;
+      else process.env.SENTRY_USERID_PEPPER = pepper;
+    }
   });
 
   // ---------------------------------------------------------------------------------------------------------------

@@ -778,7 +778,9 @@ which is exactly when you most want to know.
 > **Dispatch gating (#11194, ADR-239 Amendment 2026-10-28).** This job, `git_data_host_create` and the rotate selector no longer `-target` the retired plaintext volume and attachment, and their gates no longer demand them; a create, update, delete or forget on either address is refused as out-of-scope (a `no-op` or `read` is not a change). Each runs a plaintext-id interlock before it plans and refuses while `git-data.tf` passes a non-empty `git_data_volume_id` to `module "git_data_userdata"` (that literal names the plaintext device destroyed on 2026-10-27); under `plan_only` this job reports the verdict without blocking and stops before any apply, and `git_data_host_create` ignores `plan_only` and always blocks. The verdict is echoed to the step log and carried inside the `::warning::` / `::error::` annotation (an annotation has no "verdict above"); the remedy text there is generic because the function aborts for several reasons (usually: set `git_data_volume_id` to `""` via #11449). The rung-2 evidence gate holds this job too (stale since #11342, and `plan_only` also holds there), so the interlock reaching PASS releases nothing by itself. Release sequence, the drift issue and the unrehearsed empty-id boot (#10296): the banner of `git-data-birth.md`.
 
 Selected by `-f apply_target=git-data-host-replace` (#6242, ADR-103). git-data.tf +
-git-data-luks.tf + network.tf resources are OPERATOR_APPLIED_EXCLUSIONS (ADR-068) —
+git-data-luks.tf + network.tf resources are OPERATOR_APPLIED_EXCLUSIONS (ADR-068; exceptions that ride the
+per-merge apply: `hcloud_primary_ip.git_data_v4`, `hcloud_volume.git_data_luks` for updates only, and the two git-data
+heartbeats with their URL secrets) —
 deliberately NOT in the per-PR `-target=` allow-list, and the per-PR path bridges over SSH
 to the EXISTING web host so it cannot reprovision the git-data host at all. Before this job
 git-data had ZERO non-SSH reprovision path (a standing hr-prod-host-config-change-immutable-
@@ -1772,7 +1774,8 @@ Every saved-plan apply step in this workflow runs
 reads nothing unless the plan deletes a bastion or web server. Its sent-id read (`conns[].client_id`
 matched against the infra-only `bastion-identity` Sentry project) needs `SENTRY_ACTIONS_RO_TOKEN`, so
 the steps that run it carry that secret; a step without it fails closed when a delete is planned while
-exactly one connector is live.
+exactly one connector is live. For a bastion delete it also reads that server's state from Hetzner
+(`HCLOUD_TOKEN`; #13918): without that token the state is unread, which only ever refuses.
 
 The web-host replace job also runs Guard 4 (`connector-guard "${WEB_HOST_KEY}" -`) as a command, not
 sourced: see the library's `bastion_connector_guard_live` header (`HCLOUD_TOKEN` is exported in that

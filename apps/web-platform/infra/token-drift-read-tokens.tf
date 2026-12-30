@@ -99,8 +99,8 @@
 # distinct typo-guard token, a required reason, a concurrency mutex and a publish-channel check
 # BEFORE the irreversible apply. Nothing equivalent exists for these tokens, so rotating one today
 # means an operator running Terraform locally with `DOPPLER_TOKEN_TF` in hand. That is an operator
-# step, and it is the status quo for all eight sibling `doppler_service_token`s in this root
-# (`git_data`, `registry`, `kb_drift`, `inngest`, `inngest_arm_write`, …). Two of them,
+# step, and it is the status quo for the sibling `doppler_service_token`s in this root
+# (`git_data`, `registry`, `kb_drift`, `inngest`, …). Two of them,
 # `workspaces_luks` and `web_probes`, now document a rename route instead (a
 # ForceNew `name` change with create_before_destroy, merged with `[ack-destroy]`; a third,
 # `ghcr_minter`, did until #8714 task 5.4 destroyed it); the rest
@@ -158,7 +158,7 @@
 #
 # PUBLICATION. `DOPPLER_TOKEN_DRIFT_MAP` is a REPOSITORY-level Actions secret, not because that is
 # preferred but because the Terraform GitHub App cannot write ENVIRONMENT-scoped secrets (403; see
-# `doppler_token_inngest_arm`'s comment for the precedent). Every sibling `github_actions_secret`
+# "THE 403 PRECEDENT" in inngest-arm-write-token.tf). Every sibling `github_actions_secret`
 # in this root is repo-scoped for the same reason. `CODEOWNERS` pins MERGES under `.github/workflows/`
 # to the operator, but that does not gate BRANCH runs: a repository writer can push a branch workflow
 # that binds this repo-level secret and reads the whole map. That is an ACCEPTED RESIDUAL here;

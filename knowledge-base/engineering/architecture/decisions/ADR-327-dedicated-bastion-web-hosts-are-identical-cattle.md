@@ -28,8 +28,10 @@ replaceable. The CTO ruled on this on 2026-11-10, and the ruling is binding:
   IP list) are computed from the map, and hand-kept copies are pinned to the derived value by test.
 - **No SSH-delivered config to web hosts.** Config arrives only via the baked image and cloud-init.
 - **Deploys and Inngest.** One `deploy-<key>.` hostname per web host through the bastion's connector.
-  Inngest reaches the web hosts through a private Hetzner load balancer (ADR-100 Decision 1's "private
-  VIP when active-active-N").
+  As decided on 2026-11-10, Inngest was to reach the web hosts through a private Hetzner load balancer
+  (ADR-100 Decision 1's "private VIP when active-active-N").
+  > **Amended 2026-12-27 (#12868):** the private load balancer is dropped, and Inngest reaches the web hosts through the public serve URL.
+  > Either tunnel connector may serve a hostname, not only the bastion's. See the addendum of that date.
 - **Retirement.** New hosts take new keys (`web-3`), never a reused `web-1`. Before web-1 is destroyed,
   every dirty worktree is flushed to git-data, and a read-only count of unflushed worktrees must read zero.
 
@@ -49,9 +51,10 @@ recreate.
   route bounds that risk.
 - Until PR 7, web-1 literals remain. `web-hosts-generic.test.sh` ratchets their count down from the
   2026-11-10 measurement to zero.
-- The bastion (about €4–5 per month) and the private load balancer (about €5–6 per month) are new
-  recurring costs. The owner approved both on 2026-11-10. They are recorded in the ledger in the PRs
-  that create them.
+- As decided on 2026-11-10, the bastion (about €4–5 per month) and the private load balancer (about €5–6
+  per month) were to be new recurring costs. The owner approved both that day. Each is recorded in the
+  ledger in the PR that creates it.
+  > **Amended 2026-12-27 (#12868):** only the bastion is a recurring cost. The load balancer is not built, so it has no ledger row.
 
 ## Addendum — 2026-11-18 (#12866, step 2a)
 
@@ -867,3 +870,71 @@ service token trio into `soleur-ssh-bridge/prd`) supersedes Track B (`apps/web-p
   `.github/workflows/apply-ci-ssh-key-root.yml`, `apps/web-platform/infra/ci-ssh-key-root.test.sh`, and remaining registry
   rows, and closes `#13786` and `#14105`. `prevent_destroy = true` on `cloudflare_zero_trust_access_application.ssh` in `tunnel.tf`
   stays.
+
+## Addendum — 2026-12-27 (#12868, step 4) — the private load balancer is dropped; per-host hostnames stay
+
+The CTO agent ruled on 2026-12-27 that the private Hetzner load balancer should not be built, and the owner
+decided the same day to drop it. The rest of the "Deploys and Inngest" bullet stands: one `deploy-<key>.`
+hostname per web host. The tunnel has two connectors, on web-2 and the bastion, and either may answer for any
+hostname, so both must reach every web host.
+
+- **Why.** ADR-100's amendment of 2026-11-13 (#10538) had already superseded the private VIP: `--sdk-url` is
+  the public `https://app.soleur.ai/api/inngest`. That URL is the registration poll only. Step calls follow
+  the serve origin (`serveOrigin`) through the Cloudflare load balancer, so a private one would carry almost no traffic.
+- **Cost.** Hetzner listed its smallest load balancer (LB11) at EUR 7.49 per month excluding VAT on 2026-12-27,
+  above the EUR 5-6 approved on 2026-11-10. Nothing was bought, so there is no expense row.
+- **"No Inngest path names web-1" moves to step 7 (#12871).** The pinned step execution
+  (`server/inngest/exec-placement.ts`) follows the ADR-119 workspaces volume, and the Inngest operations hooks
+  behind `deploy.` act on web-1's own units. The census lists each path.
+- **Order against step 3 (#12867).** The bastion must admit every web host's `:9443` before a per-host ingress
+  rule may name it, and that list is baked into its `user_data`. That change and its replace go before the last
+  move of `local.jump_holder` to `bastion`, while web-1 holds the jump, which saves one drain and re-flip.
+- **`deploy.` stays on web-1 until step 7.** Config push and the Inngest operations hooks use it.
+- **What would reopen the load balancer.** A measured Inngest step outage caused by the Cloudflare path.
+
+The plan is `knowledge-base/project/plans/archive/20261227-125544-2026-12-27-infra-per-host-deploy-hostnames-plan.md`.
+
+## Addendum — 2026-12-28 (#13918) — a bastion replace with no sent id needs proof
+
+Ruled by CTO agent, 2026-12-28. This amends "No replace takes the last connector" in the 2026-12-07 connector addendum. It is
+live at merge. The mechanics are in the F8 header of `tests/scripts/lib/bastion-host-replace-gate.sh`.
+
+- **No id is no evidence.** Until now, with two committed holders, one live connector and no bastion id, a bastion replace
+  passed: the bastion was taken to run no connector. Lost sends look the same. It now passes only when Hetzner reports the
+  bastion server off, or when the live connector started before that server was created.
+- **An off server runs no connector.** A bastion replace then passes even when a census entry has no `conns` array. A failed
+  census read still refuses.
+- **Connectors are counted by distinct id.** One connector listed twice is one. An entry without a `conns` array, or two live
+  entries that do not show two readable ids, leave the census unreadable unless two other connectors are live.
+- **A cut connector is not live.** Cloudflare lists it for several minutes with `is_pending_reconnect`. When every listed
+  connector is marked so, the replace refuses: that is not zero connectors.
+- **A known id needs a margin.** A live connector that is not the bastion's sent id passes only when it started more than
+  120 s before that send. The sent time is Sentry's receipt time, so a send still in flight across a restart arrives late.
+- **The window is 72 h**, was 48 h. The id is sent daily, up to an hour late, so one lost send leaves it at most 49 h old. Two
+  in a row leave it up to 73 h old, so it can read as none for up to an hour before the next send; three in a row do not fit.
+- **Rejected: a plain refusal whenever there is no id.** A bastion whose sends are broken could then never be replaced, and
+  the replace is what repairs it. The two proofs leave a way out that a reader can check.
+- **Accepted residuals.** A dead connector counts as live only while Cloudflare lists it without `is_pending_reconnect` (an
+  earlier bastion's included), and then as another host's when its id is not the sent one. A connector that stops between the
+  guard's reads and the apply is not seen.
+  `run_at` and the server's creation time are compared without a margin, and a sender that waits above about 100 s outlasts
+  the 120 s. The hand power-off runs outside the guard, on written proofs, the owner's go and a deploy dial. With one
+  committed holder, a bastion replace with no id still passes unproven, so the drain has a precondition: just before that
+  replace, the census lists two distinct live ids, one of them the bastion's latest sent id (`bastion-host.md`, "The drain").
+- **Accepted false refusals.** web-2's connector restarted after the bastion was created, and the bastion has no id in 72 h.
+  The runbook's power-off opens it when the live id was seen beside the bastion's 24 h apart; otherwise only by an
+  owner-accepted trial, judged by a deploy dial with the power-on approved beforehand. Also: a web host replace refuses on
+  an entry without conns even when the one readable live connector is the bastion's.
+
+No C4 change: the guard already read Cloudflare, Hetzner and Sentry.
+
+## Addendum — 2026-12-29 (#14823) — conditional `api.cftunnel.com:443` bootstrap egress for `skuid cloudflared` (`TUN-11732`)
+
+Upstream `cloudflare/cloudflared >= 2026.12.2` (`4ca60cac`, `TUN-11732`) makes `TUNNEL_POST_QUANTUM=true` unconditionally dial `GET https://api.cftunnel.com/v1/root-ca` and `POST https://api.cftunnel.com/v1/bootstrap` on TCP/443 before opening port `7844`, with no opt-out flag. CTO agent rulings T1–T5 (2026-12-29) established the bastion egress design and `2026.12.2` rollout posture:
+
+- **Option A-baseline-rule (T1):** When `bastion_tunnel_connector = true`, `/etc/soleur/bastion-nftables.conf` statically declares `add set inet soleur_bastion soleur_egress_cf_bootstrap { type ipv4_addr; }` and `add rule inet soleur_bastion output meta skuid cloudflared ip daddr @soleur_egress_cf_bootstrap tcp dport 443 accept comment "soleur-egress: soleur-cloudflared.service"` strictly after the `169.254.169.254 drop` row, and `/etc/soleur/bastion-egress.env` writes `CF_BOOTSTRAP_HOST=api.cftunnel.com`. When `bastion_tunnel_connector = false`, none of those lines are rendered (preserving Guard 1 `CONN_ART` and zero `bastion.tf` edits). `bastion-egress.sh` remains free of connector tokens and `add rule` emissions for bootstrap; it validates `CF_BOOTSTRAP_HOST=api.cftunnel.com` strictly whole-line (comment-stripped, rejecting duplicates/whitespace/quotes/`export`/other hostnames before `nft`), resolves public IPv4 via its shared `resolve_v4()` helper, and appends `add element inet soleur_bastion soleur_egress_cf_bootstrap { ${cf_ips} }` to the atomic `nft -f` batch. `bastion-lint.py` enforces statement-prefix whitelisting, bans static `add element` / inline `elements =`, bans comment-stripped `add|insert|replace|create|delete|flush` smuggling in `bastion-egress.sh`, pins exact `BATCH+=` forms, and validates `@soleur_egress_cf_bootstrap` / `CF_BOOTSTRAP_HOST` parity on both renders.
+- **Optional all-or-nothing `SKIP-CF:` semantics outside `ALLOW='...'` (T2):** `CF_BOOTSTRAP_HOST` is intentionally evaluated outside `ALLOW='...'` so `ALLOW` keeps exactly one optional row (`bastion-kernel-marker.service`). On runtime DNS empty, timeout, or any `bad_answer` (non-IPv4, `>255`, leading zero, private/loopback/link-local, RFC 6598, multicast, or reserved), `bastion-egress.sh` admits zero elements, logs `[bastion-egress] SKIP-CF: api.cftunnel.com` (distinct prefix preventing crosstalk with `kernel_marker_first_post`'s `^\[bastion-egress\] SKIP:` grep), loads mandatory sets, writes `/run/bastion-egress.ok`, and exits `0`. At boot, a `tunnel_connector_start` failure surfaces the last `SKIP-CF:` line into Sentry `web-platform` detail. On a 5-minute refresh during a transient `api.cftunnel.com` DNS outage, `soleur_egress_cf_bootstrap` empties until the next clean refresh; established `7844` tunnel connections are unaffected (`ct state established,related` + `7844` rules remain intact) and `soleur-cloudflared.service` (`Restart=on-failure`, `StartLimitIntervalSec=0`) self-heals automatically.
+- **Accepted shared-CDN SNI residual (T3):** `api.cftunnel.com` resolves to shared Cloudflare Anycast VIPs (`104.18.0.109` / `104.18.1.109`, AS13335, TTL 300 s) that serve other Cloudflare-proxied domains by SNI. This residual is scoped exclusively to `meta skuid cloudflared` (`User=cloudflared`, `NoNewPrivileges=yes`, `ProtectSystem=strict`, `ProtectHome=yes`, `PrivateTmp=yes`), which already holds `TUNNEL_TOKEN` and port `7844` and cannot access SSH host keys, jump logs, or `169.254.169.254`. Additional unrehearsed systemd directives for `soleur-cloudflared.service` are tracked in `#14931` rather than bundled without real-binary C1 rehearsal.
+- **Rejected alternatives:** Static pinned IPs (`104.18.0.109` / `104.18.1.109`) break on unannounced VIP rotation; static `/13` CIDR (`104.16.0.0/13`) opens 524,288 IPs and still breaks on range moves; generic env-driven dynamic `add rule` synthesis widens nft rule-injection surface; mandatory DNS lookup turns a Cloudflare DNS blip into a fatal `egress_load` brick.
+- **Measured `user_data` byte budgets (post-edit `bastion.test.sh` `BUDGET`, 2026-12-29):** Connector-ON stored (`base64gzip`) `~29,952 B` (±8 B ephemeral fixture-key gzip variance) vs `32,768 B` Hetzner cap (`~2,816 B` headroom); Connector-OFF raw `79,431 B`, stored (`base64gzip`) `31,980 B` vs `32,768 B` cap (`788 B` headroom).
+- **Ordered live rollout (T4):** Merging `#14823` executes zero VM/cloud-init mutations; live rollout follows the `2026-12-01` owner-only replace rules and the `2026-12-07` connector addendum ("No replace takes the last connector") in `#14932` (`bastion-host-replace` FIRST verified via `scripts/tunnel-connector-census.sh` `count=2`, `version_verdict=versions_ok`, `pqc_verdict=pq_strict`, `client_version=2026.12.2`, then `web-host-replace` on `web-2` + SSH host-key pin re-capture PR).

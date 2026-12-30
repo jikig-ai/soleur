@@ -73,7 +73,7 @@ If the script exits non-zero and its output contains `NO_GIT_REPOSITORY`, the wo
 
 **Stale orphan branch from a prior aborted run: do NOT hand-clean, do NOT strand.** `create` auto-heals a stale EMPTY remote branch (`origin/feat-one-shot-<same-name>` with 0 commits ahead of main and no live PR), logging `auto-healed stale empty remote branch`; never ask the operator to `git push origin --delete` by hand. A branch with real commits or a live PR is NOT auto-deleted (see Step 0a.5).
 
-Then `cd` into the worktree path printed by the script. Parallel agents on the same repo cause silent merge conflicts when both work on main.
+Then `cd` into the worktree path printed by the script. Exit code 75 is not a failure: do the steps it prints, then work in the directory `EnterWorktree` printed. Parallel agents on the same repo cause silent merge conflicts when both work on main.
 
 **Session hold.** When the brief carries an `Operator-authorizes:` merge hold, record it right after that `cd`, keyed on the branch that now exists (never at pipeline start, before the branch exists). In this repository `.claude/hooks/pre-merge-rebase.sh` then refuses a merge or ready of that branch until the owner's latest message starts with `go` and holds nothing but the exact command (for an arm or ready, the whole block ship runs, shown fenced); elsewhere the record is advisory (ADR-342). A non-zero exit is shown and the merge stays held; postmerge clears the record once the PR reads MERGED. Pass the line through a quoted heredoc, never inside double quotes: hold lines quote commands in backticks, which bash would run:
 
@@ -106,7 +106,7 @@ cd <worktree-path> && bash "${CLAUDE_PLUGIN_ROOT}/skills/git-worktree/scripts/wo
 
 If this fails (no network, or "No commits between main and <branch>"), warn and continue; `soleur:ship` creates the PR once implementation commits exist.
 
-**This push pins the branch's base.** `soleur:work` Phase 0.5 may rebase onto a fresher `origin/main` before the first real commit, so the first `git push` is rejected non-fast-forward. Confirm the remote holds ONLY this init commit (`git log --oneline origin/main..origin/<branch>` prints one line) and push with `--force-with-lease=<branch>:<init-sha>` (#8050).
+**This push pins the branch's base.** `soleur:work` merges a fresher `origin/main`, so a later push is a fast-forward. Only if a rebase onto `origin/main` came before the first real commit is the first `git push` rejected non-fast-forward. Confirm the remote holds ONLY this init commit (`git log --oneline origin/main..origin/<branch>` prints one line) and push with `--force-with-lease=<branch>:<init-sha>` (#8050).
 
 **Step 0d: Initialize the tally.** In the worktree: `bash "${CLAUDE_PLUGIN_ROOT}/scripts/pipeline-tally.sh" init` (each parsed `--max-*`), `bash "${CLAUDE_PLUGIN_ROOT}/scripts/pipeline-tally.sh" gate agent_rounds`, `bash "${CLAUDE_PLUGIN_ROOT}/scripts/pipeline-tally.sh" incr agent_rounds` — `STOP` on the gate → budget-capped exit. When the operator named no `--max-escalations`, the `init` also passes `--max-escalations 2` (the ratchet keeps a higher armed cap), so the cap is armed and shown.
 

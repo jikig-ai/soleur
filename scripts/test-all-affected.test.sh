@@ -526,7 +526,7 @@ _receipts=$(awk -F'\t' '$1=="AFFECTED_CLASS"' <<<"$_print_out" | wc -l | tr -d '
 if [[ "$rc" == "0" ]] && (( _receipts == $(runnable_n "$RUNNER") )); then
   pass "d: print-affected-set emits ${_receipts} receipts (== $(runnable_n "$RUNNER") runnable)"
 else
-  fail "d: print rc=$rc receipts=${_receipts} runnable=$(runnable_n "$RUNNER")"
+  fail "d: print rc=$rc receipts=${_receipts} runnable=$(runnable_n "$RUNNER") errors=[$(grep '^ERROR:' <<<"$_print_out" | head -3 || true)]"
 fi
 
 fi
@@ -3219,7 +3219,7 @@ _q4_sel=$(sed -E 's/.*selected=([0-9]+) .*/\1/' <<<"$_q4_sum")
 if grep -qF 'fallback=none' <<<"$_q4_sum" && [[ "$_q4_sel" =~ ^[0-9]+$ ]] && (( _q4_sel >= 100 )); then
   pass "q4: real corpus, --paths=README.md: ${_q4_sum#AFFECTED_SUMMARY }"
 else
-  fail "q4: summary='${_q4_sum}'"
+  fail "q4: summary='${_q4_sum}' fallback=[$(grep '^AFFECTED_FALLBACK' <<<"$_q4" | head -3 || true)]"
 fi
 
 # f2: scripts/test-affected-kb-consumers was demoted to edge-selection by #9763 (ADR-242 decision 19's
@@ -3661,22 +3661,23 @@ else
 fi
 
 # The receipt carries the minted edge verbatim (real index, print arm). The
-# family is nine since #11648: the five tg walkers, repo-write-boundary.test.sh (#9969),
+# family is ten since #13918: the five tg walkers, repo-write-boundary.test.sh (#9969),
 # the trio-baseline census (declared array carries the same ^glob:knowledge-base/**.sh edge —
 # it scans the CODE files under the knowledge base, never its prose), plus
 # grep-q-pipe-guard.test.sh and lint-gh-argv-arg-live, whose #11648 demotion edge sets each
 # carry ^glob:knowledge-base/**.sh (the guard sweeps kb code files; the linter os.walks every
-# tracked .sh). All nine decline a kb .md line, so each row lands here with selected=0.
+# tracked .sh), and the tunnel-connector census (#13918: its caller row greps every tracked
+# .sh for a new caller). All ten decline a kb .md line, so each row lands here with selected=0.
 # The probe and needle are COMPOSED — a literal `knowledge-base/<path>` here is a
 # fixture the kb-consumers oracle would otherwise charge to this suite as a read.
 cases=$((cases + 1))
 _tg_rcpt_n=$(cd "$REPO_ROOT" && env -u CI -u TEST_GROUP SOLEUR_DISABLE_SESSION_STATE=1 timeout 600 \
   bash "$RUNNER" --print-selection --paths="knowledge""-base/project/specs/foo.md" all 2>/dev/null \
   | awk -F'\t' '$1=="AFFECTED_SELECTED" && index($5, "^glob:knowledge" "-base/**.sh") && $3=="0" {n++} END{print n+0}')
-if [[ "$_tg_rcpt_n" == "9" ]]; then
-  pass "tg6: the nine kb-.sh glob: walkers' kb-.md AFFECTED_SELECTED rows carry the ^glob: edge, selected=0"
+if [[ "$_tg_rcpt_n" == "10" ]]; then
+  pass "tg6: the ten kb-.sh glob: walkers' kb-.md AFFECTED_SELECTED rows carry the ^glob: edge, selected=0"
 else
-  fail "tg6: ^glob: sel=0 rows: ${_tg_rcpt_n} (want 9)"
+  fail "tg6: ^glob: sel=0 rows: ${_tg_rcpt_n} (want 10)"
 fi
 
 fi

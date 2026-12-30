@@ -86,7 +86,14 @@ export const GIT_CARRIER_ENV_PIN: Readonly<Record<string, string>> = Object.free
   GIT_CONFIG_VALUE_0: "explicit",
 });
 
+/**
+ * At most 20 subagents at once per session or scheduled run. CLI 2.1.354 raised its own default from 20 to 32 or 64, which one
+ * host shared by several sessions cannot carry (#14551).
+ */
+export const SUBAGENT_LIMIT_ENV = Object.freeze({ CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS: "20" });
+
 const AGENT_ENV_OVERRIDES = Object.freeze({
+  ...SUBAGENT_LIMIT_ENV,
   DISABLE_AUTOUPDATER: "1",
   DISABLE_TELEMETRY: "1",
   CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
@@ -119,6 +126,8 @@ const AGENT_ENV_OVERRIDES = Object.freeze({
   // not a mechanical gate (a Bash call can set the variable inline; no hosted Bash deny is added for it, ADR-314 L9). With it a hosted session may scan,
   // render --dry-run and preview, and a hosted `render` that writes the report is refused too (headless-write-refused).
   LAUNCH_CHECK_HEADLESS: "1",
+  // gh sends usage data to GitHub unless this is false; DISABLE_TELEMETRY above is not read by gh (#14892).
+  GH_TELEMETRY: "false",
 } as const);
 
 // Defense-in-depth: only env var names from PROVIDER_CONFIG (excluding

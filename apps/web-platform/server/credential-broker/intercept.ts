@@ -3,7 +3,8 @@
  * ADR-325 Decision 1; plan item 1). One core for every carrier: an adapter turns its carrier's request into an
  * `InterceptedRequest`, `decide()` answers with a `BrokerVerdict`, and the adapter turns that back into its own wire. An
  * adapter imports only this module (F83): the contract types, `VEND_BODY_CAP_BYTES`, `isGithubInjectHost`, `normalizeHost`
- * (the one host normalizer, so a router and the core never disagree) and `internalReply` are re-exported here.
+ * (the one host normalizer, so a router and the core never disagree), `GITHUB_HOST` and `repositoryCaseTarget` (what an adapter
+ * needs to write the stand-in and the target of an `inject`, PR-3e) and `internalReply` are re-exported here.
  *
  * The decision order is fixed:
  *   1. Passthrough when none of `host`, `connectTarget`, `sni` is an inject host in any spelling: no flag read, no `body()`
@@ -17,14 +18,16 @@
  *   4. The gate: the latch first (a latched session makes no flag or web read), then the flag, web access, the binding.
  *   5. Classification (`classify.ts`), which decodes a gzip upload-pack or push body once. Then, before any approval read and
  *      before any inject (review of #13848, CTO R6; F104 as amended): the stand-in in those decoded bytes is
- *      `placeholder-position`. Any `Content-Encoding` classify did not decode never gets here: classify's one encoding reader
- *      (`contentEncoding`) refuses it first (`invalid-action` / `encoding`; simplicity S4). Reads and push discovery inject
- *      with no approval; a write goes to `decideVend` unchanged ("the only allow is a consumed approval"); `no-approval`
+ *      `placeholder-position`. The same scan reads a GraphQL read's new body (#14892), where the escapes of the client's are
+ *      gone. Any `Content-Encoding` classify did not decode never gets here: classify's one encoding reader
+ *      (`contentEncoding`) refuses it first (`invalid-action` / `encoding`; simplicity S4). `classifyRequest`
+ *      says whether a read injects, goes on without a credential (`forward`, PR-3e) or is refused. Neither of the first two needs
+ *      an approval, and a forward writes no audit line; a write goes to `decideVend` unchanged ("the only allow is a consumed approval"); `no-approval`
  *      becomes `deps.createVend` and `pending`, unless the create's conflict answers an APPROVED row (the lookup and the
  *      create hashed differently): `approval-unavailable` / `hash-divergence` (CTO R4).
  *
- * The reply: JSON for the API hosts, text for github.com's GET legs and the archive host, and a git-protocol reply on the two git POST
- * legs (`git-reply.ts`, CTO R1). Which leg a request is on is one function (`gitLegOf`), shared by `decide()` and
+ * The reply: JSON for the API hosts, text for github.com's GET legs and the archive host, the Git LFS client's JSON on a
+ * github.com LFS path (PR-3e, CTO N2), and a git-protocol reply on the two git POST legs (`git-reply.ts`, CTO R1). Which leg a request is on is one function (`gitLegOf`), shared by `decide()` and
  * `internalReply` (CTO T3), so an adapter's fault reply on a git POST leg is the git-protocol reply too. A request refused
  * before classification still reads as a push when its route is one (CPO P1's provisional kind). The text is picked by
  * reason, subreason and whether web access was seen on (CPO P1).
@@ -42,12 +45,14 @@
  * so every audit line of one request carries the same id. A refusal's subreason is filtered once (`vendSubreason`) and the
  * same value goes in the verdict and on the audit line.
  *
- * No verdict carries a token, a header value to inject or a modified body. Every refusal the core makes is audited exactly
+ * No verdict carries a token or a header value to inject, and only a GraphQL read carries a body: the query the core wrote
+ * (`graphql-read.ts`, #14892). Every refusal the core makes is audited exactly
  * once through `deps.audit` with `source: "intercept"`; a refusal `decideVend` made is passed on unchanged (it audited it).
  * The core logs nothing else. Pure apart from its deps: no environment, no I/O, no transport type (Guard 8). It does not
  * import `hash-key.ts`: the action-hash key is the `actionHashKey()` dep.
  */
 import { canonicalizeVendAction, isZeroCommitSha } from "@/server/approval/canonical";
+import { VEND_REST_BODY_CAP_BYTES } from "@/server/approval/vend-rest-body";
 
 import {
   type AuditClass,
@@ -55,11 +60,13 @@ import {
   classifyRequest,
   headerValues,
   normalizeHeaderName,
+  FORWARD_STRIPPED_HEADERS,
+  isGitLfsTarget,
   STRIPPED_HEADERS,
   structuralRefusal,
   type Classification,
 } from "./classify";
-import { API_HOST, GITHUB_HOST, hexValue, matchPolicy, normalizeHost, parseRequestTarget, UPLOADS_HOST } from "./egress-policy";
+import { API_HOST, GITHUB_HOST, GRAPHQL_TARGET, hexValue, matchPolicy, mayBeGraphql, normalizeHost, parseRequestTarget, repositoryCaseTarget, UPLOADS_HOST } from "./egress-policy";
 import { cacheWholePush, indexPackCommits, packFastForward, walkBudget, type PackCommitIndex, type ServerFastForward } from "./fast-forward";
 import { receivePackReply, uploadPackReply, type PushReplyShape } from "./git-reply";
 import type { GithubInjectHost } from "./inject-hosts";
@@ -103,6 +110,8 @@ export type {
 } from "./intercept-contract";
 export { normalizeHeaderName } from "./classify";
 export { normalizeHost } from "./egress-policy";
+// #14892: what an adapter needs to tell a GraphQL read, the one request whose body the core writes.
+export { API_HOST, GITHUB_HOST, GRAPHQL_TARGET, mayBeGraphql, repositoryCaseTarget };
 export { isGithubInjectHost } from "./inject-hosts";
 export { VEND_BODY_CAP_BYTES } from "./vend-limits";
 // PR-3b2 (#11637, CTO G13): the hook's channel deps rethrow a dispatcher-side list failure as this error, with its code, so the
@@ -122,9 +131,13 @@ const isJsonHost = (host: GithubInjectHost | null): boolean => host === API_HOST
 /** Which git POST leg a request is on (github.com, by route), for the git-protocol reply; null on every other request. */
 type GitLeg = "receive-pack" | "upload-pack" | null;
 
-/** What the reply needs of the request: its host, its git leg, and the push the receive-pack parser read (null: not parsed). */
+/**
+ * What the reply needs of the request: its host, whether it is on a Git LFS path, its git leg, and the push the receive-pack
+ * parser read (null: not parsed).
+ */
 interface ReplyShape {
   replyHost: GithubInjectHost | null;
+  lfs: boolean;
   gitLeg: GitLeg;
   push: PushReplyShape | null;
 }
@@ -137,6 +150,7 @@ function renderReply(st: ReplyShape, reason: VendReason, ctx: VendAgentTextConte
     const git = receivePackReply(message, reason, st.push);
     if (git !== null) return git;
   }
+  if (st.lfs) return { status: REPLY_STATUS, contentType: "application/vnd.git-lfs+json", body: JSON.stringify({ message }) };
   const host = st.replyHost;
   if (isJsonHost(host)) {
     return { status: REPLY_STATUS, contentType: "application/json", body: JSON.stringify({ message, reason, ...(approvalId ? { approval_id: approvalId } : {}) }) };
@@ -173,24 +187,29 @@ export function internalReply(req: { host?: string | null; method?: string | nul
   const r: { host?: unknown; method?: unknown; requestTarget?: unknown } = typeof req === "object" && req !== null ? req : {};
   const replyHost = injectHostOf(r.host);
   const gitLeg = typeof r.method === "string" ? gitLegOf(replyHost, r.method, typeof r.requestTarget === "string" ? r.requestTarget : null) : null;
-  return renderReply({ replyHost, gitLeg, push: null }, "internal", {});
+  return renderReply({ replyHost, lfs: isGitLfsTarget(replyHost, r.requestTarget), gitLeg, push: null }, "internal", {});
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------
 // Step 3: framing and the credential stand-in
 // ---------------------------------------------------------------------------------------------------------------------------
 
-/** Headers a `Connection` list must never name: dropping one hop-by-hop would change how the body or the host is read. */
-const FRAMING_HEADERS = new Set(["host", "content-type", "content-encoding", "content-length", "transfer-encoding"]);
+/**
+ * What a `Connection` list must never name: a header whose hop-by-hop removal would change how the body or the host is read,
+ * or `upgrade`, which takes the connection out of HTTP (PR-3e M1; see `framingFault`).
+ */
+const FRAMING_CONNECTION_TOKENS = new Set(["host", "content-type", "content-encoding", "content-length", "transfer-encoding", "upgrade"]);
 const CONTENT_LENGTH = /^(?:0|[1-9][0-9]{0,15})$/;
 
 /**
  * Whether the request's framing is anything but exactly one of: identity with a `Content-Length` equal to the body length (or
- * none, for a carrier that frames by stream end), or `Transfer-Encoding: chunked` alone with no `Content-Length`.
+ * none, for a carrier that frames by stream end), or `Transfer-Encoding: chunked` alone with no `Content-Length`. An upgrade
+ * request (an `Upgrade` header, or `upgrade` in `Connection`) is a fault too: once a carrier switches protocols it relays the
+ * connection's later bytes without asking for a verdict, so one judged request would let any number through (PR-3e M1).
  */
 function framingFault(headers: InterceptedRequest["headers"], bodyLength: number): boolean {
   const connection = headerValues(headers, "connection").flatMap((v) => v.split(",").map((t) => t.trim().toLowerCase()));
-  if (connection.some((t) => FRAMING_HEADERS.has(t))) return true;
+  if (connection.some((t) => FRAMING_CONNECTION_TOKENS.has(t)) || headerValues(headers, "upgrade").length > 0) return true;
   const te = headerValues(headers, "transfer-encoding");
   const cl = headerValues(headers, "content-length");
   if (te.length > 0) return !(te.length === 1 && te[0].trim().toLowerCase() === "chunked" && cl.length === 0);
@@ -378,7 +397,7 @@ export const createInterceptor: CreateInterceptor = (deps: InterceptDeps, sessio
     approvalId,
     reply: renderReply(st, reason, textCtx(st, extra), approvalId),
   });
-  const inject = (cls: InjectClass, approvalId: string | null): BrokerVerdict => ({ outcome: "inject", class: cls, approvalId, stripHeaders: STRIPPED_HEADERS });
+  const inject = (cls: Exclude<InjectClass, "graphql">, approvalId: string | null): BrokerVerdict => ({ outcome: "inject", class: cls, approvalId, stripHeaders: STRIPPED_HEADERS });
 
   /** Step 4. Null when the request may go on to classification. */
   async function gate(st: RequestState): Promise<BrokerVerdict | null> {
@@ -506,10 +525,12 @@ export const createInterceptor: CreateInterceptor = (deps: InterceptDeps, sessio
     if (bound.kind === "passthrough") return { outcome: "passthrough" };
     if (bound.kind === "deny") {
       st.replyHost = injectHostOf(req.host);
+      st.lfs = isGitLfsTarget(st.replyHost, req.requestTarget);
       return refuse(st, bound.reason, bound.subreason);
     }
     const host = bound.host;
     st.replyHost = host;
+    st.lfs = isGitLfsTarget(st.replyHost, req.requestTarget);
     // The route, read from the request-target alone: which git POST leg gets a git-protocol reply (CTO R1), and whether the
     // request reads as a push before it is classified (CPO P1). Classification reads the target again and decides.
     const target = parseRequestTarget(req.requestTarget);
@@ -522,7 +543,11 @@ export const createInterceptor: CreateInterceptor = (deps: InterceptDeps, sessio
     // The one body() call (memoized by the adapter, F98), then the structural refusals. Zero RPCs.
     const body = await req.body();
     if (!(body?.bytes instanceof Uint8Array) || typeof body.complete !== "boolean") return refuse(st, "internal", "body-shape");
-    if (body.complete !== true || body.bytes.length > VEND_BODY_CAP_BYTES) return refuse(st, "body-too-large");
+    if (body.complete !== true || body.bytes.length > VEND_BODY_CAP_BYTES) {
+      // #13872 (CLO L10): a REST write over the card's own cap says so, whether classify or the transport stopped it. A small
+      // body that could not be read whole keeps the bare reason.
+      return refuse(st, "body-too-large", route === "rest-write" && body.bytes.length > VEND_REST_BODY_CAP_BYTES ? "body-over-card-cap" : undefined);
+    }
     const bytes = new Uint8Array(body.bytes);
     if (framingFault(req.headers, bytes.length)) return refuse(st, "invalid-action", "framing");
     const structural = structuralRefusal(req);
@@ -534,7 +559,7 @@ export const createInterceptor: CreateInterceptor = (deps: InterceptDeps, sessio
     if (gated) return gated;
 
     // Step 5.
-    const c = classifyRequest({ method: st.method, host, requestTarget: req.requestTarget, headers: req.headers, body: bytes }, repositories);
+    const c = classifyRequest({ method: st.method, host, requestTarget: req.requestTarget, headers: req.headers, body: bytes }, repositories, session.repositoryIds, session.defaultBranch);
     st.cls = c.class;
     if (c.outcome === "deny") {
       if (c.push) st.push = pushReplyShape(c.push);
@@ -543,10 +568,14 @@ export const createInterceptor: CreateInterceptor = (deps: InterceptDeps, sessio
     if (c.outcome === "write" && c.class === "git-push") st.push = pushReplyShape(c.push);
     // CTO R6, F104 as amended: before any approval read and any inject. The decoded gzip body is the bytes classify decoded
     // (inflated once); a body in any other encoding classify refused already (its `contentEncoding`, the one reader: S4).
-    const decoded = c.outcome === "write" && c.class === "rest" ? undefined : c.decoded;
+    // A GraphQL read's new body is read here for the same reason: only in it are the escapes of the client's text gone.
+    const decoded = c.class === "graphql" ? c.body : c.class === "rest" ? undefined : c.decoded;
     if (decoded !== undefined && standInScan !== null && standInScan(decoded)) return refuse(st, "invalid-action", "placeholder-position");
     // No await since the gate's last latch check: a read or push discovery injects on the gate's answer.
+    if (c.class === "graphql") return { outcome: "inject", class: "graphql", approvalId: null, stripHeaders: STRIPPED_HEADERS, body: c.body };
     if (c.outcome === "inject") return inject(c.class, null);
+    // No audit line: nothing was vended and nothing refused (PR-3e, CTO E1).
+    if (c.outcome === "forward") return { outcome: "forward", stripHeaders: FORWARD_STRIPPED_HEADERS };
     return write(st, host, c);
   }
 
@@ -556,6 +585,7 @@ export const createInterceptor: CreateInterceptor = (deps: InterceptDeps, sessio
       const st: RequestState = {
         method: typeof req?.method === "string" ? req.method : "",
         replyHost: null,
+        lfs: false,
         gitLeg: null,
         push: null,
         pushRoute: false,

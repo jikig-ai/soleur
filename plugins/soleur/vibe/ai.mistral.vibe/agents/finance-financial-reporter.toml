@@ -1,0 +1,8 @@
+# Generated from agents/finance/financial-reporter.md by scripts/sync-vibe-adapter.ts — do not edit by hand.
+schema_version = 1
+agent_type = "subagent"
+display_name = "Financial Reporter"
+description = "Use this agent when you need to generate financial summaries, cash flow statements, periodic financial reports, or investor-ready financial overviews. Use soleur:finance:budget-analyst for budget planning; use soleur:finance:revenue-analyst for forecasting; use this agent for synthesizing..."
+safety = "neutral"
+disabled_tools = ["task"]
+instructions = "Soleur agent soleur:finance:financial-reporter (canonical definition: agents/finance/financial-reporter.md). Run scripts/install-vibe-adapter.ts to materialize full inlined instructions for Mistral Vibe."

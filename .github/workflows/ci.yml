@@ -39,6 +39,16 @@ on:
 permissions:
   contents: read
 
+# CHECKOUT STALL BOUND (#14911): git ends a fetch that stays under 1000 bytes/s for 60 s, and
+# actions/checkout then tries again. Without it a stalled fetch runs to the job limit. Values,
+# exemptions and reopen criteria: ADR-270, addendum 2026-12-29.
+# KEEP THIS BLOCK ABOVE `concurrency:`. scripts/ci-parked-hold.test.sh inserts a second workflow-level
+# block right above that key and expects a red; the parser keeps the last duplicate, so a real block
+# further down would hide it. scripts/ci-push-dedupe.test.sh pins the exact keys and values.
+env:
+  GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+  GIT_HTTP_LOW_SPEED_TIME: "60"
+
 # CONCURRENCY: PER-SHA ON PUSH, PER-REF ON PULL REQUESTS (#7931 part 1, ADR-217).
 #
 # NOTHING IS CANCELLED ON `main` UNDER EITHER KEY. `cancel-in-progress` is, and
@@ -914,6 +924,18 @@ jobs:
           MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
         run: bash apps/web-platform/scripts/check-tc-document-sha.sh
 
+      # ── member: pqc-public-claim-guard (ADR-343 §2 C5/C1 whole-surface PQC
+      # public-claim guard — #13779). Wired inside always-on guards-ruleset so
+      # docs_only / CI_ORACLE_LANE=on PRs editing README.md or
+      # knowledge-base/marketing/** cannot skip C5/C1 when test-scripts skips. ──
+      - id: pqc-public-claim-guard
+        if: ${{ !cancelled() }}
+        name: Verify PQC public-claim & C1 merge-base guard (ADR-343)
+        env:
+          GITHUB_BASE_REF: ${{ github.base_ref }}
+          MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+        run: bash scripts/pqc-public-claim-guard.test.sh
+
       # ── member: marketplace-manifest-guard (Guard 4, #7493 — validates the
       # manifest SOURCE published to jikig-ai/soleur-marketplace). Its bot-PR
       # synthetic is SOUND-BY-UNREACHABILITY: SCAN_DIRS is the single manifest
@@ -1149,6 +1171,7 @@ jobs:
           member adr-ordinals '*' 'adr-ordinals' '${{ steps.adr-ordinals.conclusion }}' '${{ steps.adr-ordinals.outcome }}' || failed=1
           member rule-body-lint '*' 'rule-body-lint,rule-body-lint-ratchet' '${{ steps.rule-body-lint.conclusion }},${{ steps.rule-body-lint-ratchet.conclusion }}' '${{ steps.rule-body-lint.outcome }},${{ steps.rule-body-lint-ratchet.outcome }}' || failed=1
           member tc-document-sha-guard '*' 'tc-document-sha-guard' '${{ steps.tc-document-sha-guard.conclusion }}' '${{ steps.tc-document-sha-guard.outcome }}' || failed=1
+          member pqc-public-claim-guard '*' 'pqc-public-claim-guard' '${{ steps.pqc-public-claim-guard.conclusion }}' '${{ steps.pqc-public-claim-guard.outcome }}' || failed=1
           member marketplace-manifest-guard '*' 'marketplace-manifest-guard,marketplace-manifest-guard-selftest,marketplace-manifest-guard-probe' '${{ steps.marketplace-manifest-guard.conclusion }},${{ steps.marketplace-manifest-guard-selftest.conclusion }},${{ steps.marketplace-manifest-guard-probe.conclusion }}' '${{ steps.marketplace-manifest-guard.outcome }},${{ steps.marketplace-manifest-guard-selftest.outcome }},${{ steps.marketplace-manifest-guard-probe.outcome }}' || failed=1
           member actions-event-policy '*' 'actions-event-policy,actions-event-policy-selftest' '${{ steps.actions-event-policy.conclusion }},${{ steps.actions-event-policy-selftest.conclusion }}' '${{ steps.actions-event-policy.outcome }},${{ steps.actions-event-policy-selftest.outcome }}' || failed=1
           member service-role-allowlist-gate '*' 'service-role-allowlist-gate,service-role-allowlist-gate-selftest' '${{ steps.service-role-allowlist-gate.conclusion }},${{ steps.service-role-allowlist-gate-selftest.conclusion }}' '${{ steps.service-role-allowlist-gate.outcome }},${{ steps.service-role-allowlist-gate-selftest.outcome }}' || failed=1
@@ -1200,6 +1223,8 @@ jobs:
       # previous API generation, and the 2.x runtime rejects its plugin module shape.
       # `npm:@opencode/cli` is what the `opencode` version-manager entry resolves to.
       OPENCODE_PIN: "2.0.32"
+      # Mistral Vibe CLI (Agent Plugins 1.0, keyless NativePluginResolver discovery — ADR-359).
+      VIBE_PIN: "3.2.9"
       # sha256 of the pinned Devin setup script, measured 2026-09-23. A version
       # in a URL is a NAME, not a content pin; this is the content pin.
       DEVIN_SETUP_SHA256: "bff4e02d0297ba5494d2cd1a8314b9c48ebd237f37f22438e83d60e09f3b72c7"
@@ -1224,7 +1249,7 @@ jobs:
           if [ "$rc" -ne 0 ]; then
             echo "::warning::sandbox-canary-capture-gate: git diff failed (rc=$rc) - cannot prove no capture-input change; running the gate."
             echo "hit=1" >> "$GITHUB_OUTPUT"
-          elif printf '%s\n' "$CHANGED" | grep -cE 'apps/web-platform/(package-lock\.json|Dockerfile|server/agent-runner-sandbox-config\.ts|server/agent-auth-env-vars\.ts|server/c4-staging-root\.ts|server/agent-outer-wrap\.ts|server/agent-runner-query-options\.ts|scripts/sandbox-canary\.mjs|scripts/sandbox-canary-verify-in-image\.sh|scripts/tenant-isolation-inner-probe\.sh|infra/sandbox-canary-argv\.json|infra/agent-outer-wrap-argv\.json)' >/dev/null; then
+          elif printf '%s\n' "$CHANGED" | grep -cE 'apps/web-platform/(package-lock\.json|Dockerfile|server/agent-runner-sandbox-config\.ts|server/agent-auth-env-vars\.ts|server/c4-staging-root\.ts|server/agent-outer-wrap\.ts|server/agent-runner-query-options\.ts|scripts/sandbox-canary\.mjs|scripts/sandbox-canary-verify-in-image\.sh|scripts/lib/in-image-bwrap-recorder\.sh|infra/bwrap-shim/bwrap|scripts/tenant-isolation-inner-probe\.sh|infra/sandbox-canary-argv\.json|infra/sandbox-captured-calls\.json|infra/agent-outer-wrap-argv\.json)' >/dev/null; then
             echo "hit=1" >> "$GITHUB_OUTPUT"
           else
             echo "hit=0" >> "$GITHUB_OUTPUT"
@@ -1257,7 +1282,8 @@ jobs:
           CHANGED="$(set -o pipefail; git diff -z --no-renames --ignore-submodules=none --name-only origin/main...HEAD | tr '\0' '\n')" || rc=$?
           # Trigger set = the probe's ACTUAL inputs: it imports buildAgentEnv
           # (agent-env.ts) + buildAgentSandboxConfig (agent-runner-sandbox-config.ts)
-          # + the SDK (package-lock.json) + the probe itself. Deliberately NOT
+          # + the SDK (package-lock.json) + the probe itself and the two scripts
+          # that start it. Deliberately NOT
           # agent-runner-query-options.ts: the probe calls buildAgentEnv directly,
           # so a query-options `pluginPath`-threading regression is invisible to it
           # (covered by agent-runner-query-options.test.ts instead) — including it
@@ -1265,7 +1291,7 @@ jobs:
           if [ "$rc" -ne 0 ]; then
             echo "::warning::plugin-root-propagation-gate: git diff failed (rc=$rc) - cannot prove no propagation-input change; running the gate."
             echo "hit=1" >> "$GITHUB_OUTPUT"
-          elif printf '%s\n' "$CHANGED" | grep -cE 'apps/web-platform/(package-lock\.json|server/agent-env\.ts|server/agent-auth-env-vars\.ts|server/agent-runner-sandbox-config\.ts|server/c4-staging-root\.ts|scripts/plugin-root-sandbox-propagation-probe\.mjs)' >/dev/null; then
+          elif printf '%s\n' "$CHANGED" | grep -cE 'apps/web-platform/(package-lock\.json|server/agent-env\.ts|server/agent-auth-env-vars\.ts|server/agent-runner-sandbox-config\.ts|server/c4-staging-root\.ts|scripts/plugin-root-sandbox-propagation-probe\.mjs|scripts/plugin-root-propagation-verify-in-image\.sh|scripts/lib/in-image-bwrap-recorder\.sh)' >/dev/null; then
             echo "hit=1" >> "$GITHUB_OUTPUT"
           else
             echo "hit=0" >> "$GITHUB_OUTPUT"
@@ -1280,15 +1306,19 @@ jobs:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: |
           set -euo pipefail
-          VERDICT_JSON="$(bash apps/web-platform/scripts/plugin-root-propagation-verify-in-image.sh | tail -1)"
+          # Keep the exit code: without this, errexit ends the step before it can print the verdict.
+          rc=0
+          VERDICT_JSON="$(bash apps/web-platform/scripts/plugin-root-propagation-verify-in-image.sh | tail -1)" || rc=$?
           echo "verdict: $VERDICT_JSON"
           V="$(printf '%s' "$VERDICT_JSON" | sed -n 's/.*"verdict":"\([a-z_]*\)".*/\1/p')"
           case "$V" in
             propagates) echo "OK: CLAUDE_PLUGIN_ROOT reaches sandbox bash." ;;
-            infra_error) echo "::warning::propagation probe infra_error (creds/sandbox-engage) — not a regression signal." ;;
+            infra_error) echo "::warning::propagation probe measured nothing (no credentials, or the model never asked for Bash), exit code $rc — not a regression signal; re-run the job." ;;
+            harness_error) echo "::error::the propagation probe measured nothing although the model asked for Bash, or its recorders are missing: $VERDICT_JSON"; exit 1 ;;
             does_not_propagate) echo "::error::CLAUDE_PLUGIN_ROOT no longer reaches sandbox bash — deployed skills would run the untrusted ./plugins copy. See #6121 / ADR-093."; exit 1 ;;
             *) echo "::error::unrecognized propagation verdict: $VERDICT_JSON"; exit 1 ;;
           esac
+          exit "$rc"
 
       # ── member: harness-discovery (ADR-245; continue-on-error carried PER STEP
       # — a vendor outage must never change the run conclusion, exactly as the
@@ -1398,6 +1428,34 @@ jobs:
         name: OpenCode discovers every declared skill
         continue-on-error: true
         run: bun plugins/soleur/scripts/harness-discovery-smoke.ts --harness opencode --pin "$OPENCODE_PIN"
+      - id: harness-discovery-install-vibe
+        if: ${{ !cancelled() }}
+        name: Install Mistral Vibe CLI (exact pin, keyless)
+        continue-on-error: true
+        run: |
+          set -uo pipefail
+          if command -v uv >/dev/null 2>&1; then
+            uv tool install "mistral-vibe==${VIBE_PIN}"
+            echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.local/bin:$PATH"
+          else
+            python3 -m venv "$HOME/.local/share/vibe-venv"
+            "$HOME/.local/share/vibe-venv/bin/pip" install --quiet "mistral-vibe==${VIBE_PIN}"
+            echo "$HOME/.local/share/vibe-venv/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.local/share/vibe-venv/bin:$PATH"
+          fi
+          raw="$(timeout 30 vibe --version 2>&1 || true)"
+          safe_raw="${raw//[$'\r\n']/ }"
+          got="$(printf '%s' "$safe_raw" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1 || true)"
+          [ "$got" = "$VIBE_PIN" ] || {
+            echo "::error::harness-discovery[vibe] version-mismatch:${got:-<unparsed>}!=${VIBE_PIN} raw=${safe_raw:0:200}"
+            exit 3
+          }
+      - id: harness-discovery-vibe
+        if: ${{ !cancelled() }}
+        name: Mistral Vibe discovers every declared skill, agent, and hook
+        continue-on-error: true
+        run: bun plugins/soleur/scripts/harness-discovery-smoke.ts --harness vibe --pin "$VIBE_PIN"
 
       # Advisory aggregate: FAIL iff any non-continue-on-error member step
       # failed (the two creds-gated members) or an in-scope member owed a
@@ -1416,7 +1474,7 @@ jobs:
           source "${GITHUB_WORKSPACE:?}/scripts/lib/umbrella-member.sh" || { echo "::error::scripts/lib/umbrella-member.sh could not be loaded from the job checkout — the member() verdict arbiter is absent; failing closed"; exit 1; }
           member sandbox-canary-capture-gate '-' 'trigger-canary,sandbox-canary-capture-gate' '${{ steps.trigger-canary.conclusion }},${{ steps.sandbox-canary-capture-gate.conclusion }}' '${{ steps.trigger-canary.outcome }},${{ steps.sandbox-canary-capture-gate.outcome }}' || failed=1
           member plugin-root-propagation-gate '-' 'trigger-propagation,plugin-root-propagation-gate' '${{ steps.trigger-propagation.conclusion }},${{ steps.plugin-root-propagation-gate.conclusion }}' '${{ steps.trigger-propagation.outcome }},${{ steps.plugin-root-propagation-gate.outcome }}' || failed=1
-          member harness-discovery '-' 'harness-discovery-setup-bun,harness-discovery-install-codex,harness-discovery-codex,harness-discovery-install-devin,harness-discovery-devin,harness-discovery-install-opencode,harness-discovery-opencode' '${{ steps.harness-discovery-setup-bun.conclusion }},${{ steps.harness-discovery-install-codex.conclusion }},${{ steps.harness-discovery-codex.conclusion }},${{ steps.harness-discovery-install-devin.conclusion }},${{ steps.harness-discovery-devin.conclusion }},${{ steps.harness-discovery-install-opencode.conclusion }},${{ steps.harness-discovery-opencode.conclusion }}' '${{ steps.harness-discovery-setup-bun.outcome }},${{ steps.harness-discovery-install-codex.outcome }},${{ steps.harness-discovery-codex.outcome }},${{ steps.harness-discovery-install-devin.outcome }},${{ steps.harness-discovery-devin.outcome }},${{ steps.harness-discovery-install-opencode.outcome }},${{ steps.harness-discovery-opencode.outcome }}' || failed=1
+          member harness-discovery '-' 'harness-discovery-setup-bun,harness-discovery-install-codex,harness-discovery-codex,harness-discovery-install-devin,harness-discovery-devin,harness-discovery-install-opencode,harness-discovery-opencode,harness-discovery-install-vibe,harness-discovery-vibe' '${{ steps.harness-discovery-setup-bun.conclusion }},${{ steps.harness-discovery-install-codex.conclusion }},${{ steps.harness-discovery-codex.conclusion }},${{ steps.harness-discovery-install-devin.conclusion }},${{ steps.harness-discovery-devin.conclusion }},${{ steps.harness-discovery-install-opencode.conclusion }},${{ steps.harness-discovery-opencode.conclusion }},${{ steps.harness-discovery-install-vibe.conclusion }},${{ steps.harness-discovery-vibe.conclusion }}' '${{ steps.harness-discovery-setup-bun.outcome }},${{ steps.harness-discovery-install-codex.outcome }},${{ steps.harness-discovery-codex.outcome }},${{ steps.harness-discovery-install-devin.outcome }},${{ steps.harness-discovery-devin.outcome }},${{ steps.harness-discovery-install-opencode.outcome }},${{ steps.harness-discovery-opencode.outcome }},${{ steps.harness-discovery-install-vibe.outcome }},${{ steps.harness-discovery-vibe.outcome }}' || failed=1
           if [ "$failed" -ne 0 ]; then
             echo "::error::guards-advisory: member guard(s) failed — see the FAIL rows above"
             exit 1
@@ -1511,7 +1569,7 @@ jobs:
     # (run 34774037658: buildkit 9s, `npm ci` 33s, `next build` 44s), against 1m53s-2m00s
     # for the full-checkout form it replaced (#8020 measured max 2.2m). The `cli-tools` step
     # below adds about a minute (npm registry only): >=3x headroom. The runner stage is not
-    # built here (apt, cli.github.com and the Playwright CDN would sit inside a required
+    # built here (apt, gh's release page and the Playwright CDN would sit inside a required
     # aggregate); it is FROM `cli-tools`, which holds both global installs the release layers.
     timeout-minutes: 10
     runs-on: ubuntu-24.04
@@ -1746,10 +1804,18 @@ jobs:
           sudo -n sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           bwrap --version
 
+      # The Claude CLI takes its sandbox binary from /etc/claude-code/managed-settings.json, not from PATH. This names the
+      # test wrapper, which runs our bwrap shim and records each call; without it the real-SDK suites fail (C4_BWRAP_REQUIRED).
+      - name: Install the test sandbox wrapper (real-SDK suites)
+        run: |
+          sudo -n env GITHUB_ACTIONS="$GITHUB_ACTIONS" bash apps/web-platform/scripts/install-test-bwrap-wrapper.sh --ci
+
       - name: Run webplat tests (vitest --shard)
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VITEST_SHARD: ${{ matrix.shard }}
+          # #14597: the suites of the approved push's private copy need /proc/self/fd; here a skip is a failure.
+          APPROVED_PUSH_LINUX_REQUIRED: "1"
           LIKEC4_REQUIRED: "1"
           C4_BWRAP_REQUIRED: "1"
         run: bash scripts/test-all.sh webplat
@@ -1776,11 +1842,11 @@ jobs:
       matrix:
         include:
           - battery: approval-guard1-mutation
-            rows: "1-180"
+            rows: "1-202"
           - battery: approval-guard1-mutation
-            rows: "181-285"
+            rows: "203-363"
           - battery: approval-guard1-mutation
-            rows: "286-466"
+            rows: "364-555"
           - battery: destroy-ask-mutation
           - battery: home-census-mutations
     # Job-level ceiling after the #13318 rows split. The battery step carries
@@ -2118,6 +2184,7 @@ jobs:
       # interpolation): the mutation battery proves that direction RED for the heavy job (ROW5D)
       # but the light binding has no mutation row. Tracked in #7931.
       SCRIPTS_SHARD: ${{ matrix.shard }}
+      MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
     steps:
       # fetch-depth: 0 — scripts/lint-trap-tempfile-ownership.py scopes rule (c) to
       # lines added vs the merge base against origin/main. The default shallow
@@ -2323,6 +2390,7 @@ jobs:
         run: bash scripts/test-all.sh scripts-heavy
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
           TEST_TIMING_LOG: ${{ runner.temp }}/suite-timings.tsv
 
       - name: Upload per-suite timings

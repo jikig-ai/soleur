@@ -1,0 +1,8 @@
+# Generated from agents/support/ticket-triage.md by scripts/sync-vibe-adapter.ts — do not edit by hand.
+schema_version = 1
+agent_type = "subagent"
+display_name = "Ticket Triage"
+description = "Classifies and routes GitHub issues by severity and domain. Assigns priority (P1/P2/P3) and routes to the correct domain via gh CLI. Use the triage skill for triaging internal code review findings into the CLI todo system."
+safety = "neutral"
+disabled_tools = ["task"]
+instructions = "Soleur agent soleur:support:ticket-triage (canonical definition: agents/support/ticket-triage.md). Run scripts/install-vibe-adapter.ts to materialize full inlined instructions for Mistral Vibe."

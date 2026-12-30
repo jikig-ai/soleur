@@ -30,6 +30,8 @@
 import type { AgentSession } from "./review-gate";
 import { SessionAbortError, type AbortKind } from "./abort-classifier";
 import { reportSilentFallback } from "./observability";
+import { endApprovedPushRuns, type ApprovedPushEndedBy } from "./approved-push-runs";
+import { leaderTreeSessions } from "./workspace-tree-sessions";
 
 // Anchor process-local maps on globalThis via Symbol.for so the custom server
 // bundle (`dist/server/index.cjs`) and Next.js App Router bundle (`.next/server/**`)
@@ -200,6 +202,13 @@ export function forEachSessionForConversation(
   }
 }
 
+/** True while a session of the conversation runs that nothing has aborted yet. An aborted one is on its way out. */
+export function hasRunningSessionForConversation(userId: string, conversationId: string): boolean {
+  let running = false;
+  forEachSessionForConversation(userId, conversationId, (_key, session) => (running ||= !session.abort.signal.aborted));
+  return running;
+}
+
 // ---------------------------------------------------------------------------
 // Cross-lineage live-loop predicate (#9270 review P1)
 // ---------------------------------------------------------------------------
@@ -310,8 +319,9 @@ export function abortSession(
   return aborted;
 }
 
-/** Abort every session for a user. Called during account deletion. */
+/** Abort every session for a user. Called during account deletion. Also ends the user's approved pushes that have not started. */
 export function abortAllUserSessions(userId: string): void {
+  endApprovedPushRuns({ userId }, { endedBy: "account_erased" });
   const prefix = `${userId}:`;
   for (const [key, session] of activeSessions) {
     if (key.startsWith(prefix)) {
@@ -444,6 +454,8 @@ export function abortAllWorkspaceMemberSessions(
   workspaceId: string,
   userId: string,
 ): void {
+  // Before the early return: a run is matched on user AND workspace, whatever the user's connection is bound to by now (#14597).
+  endApprovedPushRuns({ userId, workspaceId }, { endedBy: "member_change" });
   if (userWorkspaces.get(userId) !== workspaceId) return;
   const prefix = `${userId}:`;
   for (const [key, session] of activeSessions) {
@@ -467,13 +479,21 @@ export function abortAllWorkspaceMemberSessions(
  * sibling function's binding semantics. Reuses the `workspace_membership_revoked`
  * abort kind (the client-observable effect — an interrupted turn — is identical).
  */
-export function abortAllSessionsForWorkspace(workspaceId: string): void {
+export function abortAllSessionsForWorkspace(
+  workspaceId: string,
+  endedBy: Extract<ApprovedPushEndedBy, "repo_disconnected" | "workspace_erased">,
+): void {
+  endApprovedPushRuns({ workspaceId }, { endedBy });
   for (const [key, session] of activeSessions) {
     const sessionUserId = key.split(":")[0];
     if (userWorkspaces.get(sessionUserId) === workspaceId) {
       session.abort.abort(new SessionAbortError("workspace_membership_revoked"));
     }
   }
+  // #14806: the loop goes by where the user is connected now. This goes by where a session works: only those must not push or
+  // save the copy that is about to go, and it also finds one whose user has switched away. After the loop, so that a session
+  // which the loop reached keeps its reason.
+  for (const s of leaderTreeSessions(workspaceId)) s.stop(false);
 }
 
 /** True while ANY registered session exists for `userId` (legacy lineage). */
@@ -485,12 +505,12 @@ export function hasRegisteredSessionForUser(userId: string): boolean {
   return false;
 }
 
-/** True while ANY registered session is bound to `workspaceId` (any member). */
+/** True while ANY registered session is bound to `workspaceId` (any member), or a leader's session works in its copy. */
 export function hasRegisteredSessionForWorkspace(workspaceId: string): boolean {
   for (const key of activeSessions.keys()) {
     if (userWorkspaces.get(key.split(":")[0]) === workspaceId) return true;
   }
-  return false;
+  return leaderTreeSessions(workspaceId).length > 0;
 }
 
 export const SESSION_DRAIN_MAX_MS = 5_000;
@@ -510,9 +530,9 @@ export const SESSION_DRAIN_MAX_CEILING_MS = 30_000;
  * bound elapsed with sessions still registered, and the caller proceeds anyway
  * after logging a hashed breadcrumb.
  *
- * Scope: the legacy `activeSessions` lineage only (the cc-soleur-go lineage is
- * not enumerable by user or workspace; see the `abortSession` note on the
- * dual-lineage trap).
+ * Scope: leader sessions only. The workspace wait also covers those that `activeSessions`
+ * no longer holds (`leaderTreeSessions`). Concierge sessions are in neither (#14951; see the
+ * `abortSession` note on the dual-lineage trap).
  */
 export async function waitForSessionsToDeregister(
   isLive: () => boolean,

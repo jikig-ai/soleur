@@ -379,7 +379,8 @@ discord-blog-webhook-fallback|scripts/followthroughs/discord-blog-webhook-fallba
 dispatch-recovery-sweeper-11211|scripts/followthroughs/dispatch-recovery-sweeper-11211.test.sh
 egress-gw-probe-silent-12180|scripts/followthroughs/egress-gw-probe-silent-12180.test.sh
 sentry-uptime-billing-12911|scripts/followthroughs/sentry-uptime-billing-12911.test.sh
-kb-semantic-oom-soak-13311|scripts/followthroughs/kb-semantic-oom-soak-13311.test.sh'
+kb-semantic-oom-soak-13311|scripts/followthroughs/kb-semantic-oom-soak-13311.test.sh
+claude-5-6-watch-14844|scripts/followthroughs/claude-5-6-watch-14844.test.sh'
 
 # HMAC (S2-C): the probes that carry the deploy-webhook triple (X-Signature-256 + the Cloudflare Access pair) on the stdin
 # config channel: name | kind | hosts | min_calls | body | owning test. Only `delegated` rows remain, so the hosts, min_calls and
@@ -700,8 +701,13 @@ case "${1:-} ${2:-} ${3:-}" in
   *) exit 1 ;;
 esac
 VT_TERRAFORM
-sed -i "1s|.*|#!${BASH_BIN}|" "$VT_STUBS/doppler" "$VT_STUBS/terraform"
-chmod +x "$VT_STUBS/doppler" "$VT_STUBS/terraform"
+cat > "$VT_STUBS/sleep" <<'VT_SLEEP'
+#!/usr/bin/env bash
+# The script waits 60 s for the D13 pickup and 10 s between its post-pickup reads (#14073). Record the wait, do not serve it.
+printf '%s\n' "$*" >> "${SHIM_DIR:?}/sleeps"
+VT_SLEEP
+sed -i "1s|.*|#!${BASH_BIN}|" "$VT_STUBS/doppler" "$VT_STUBS/terraform" "$VT_STUBS/sleep"
+chmod +x "$VT_STUBS/doppler" "$VT_STUBS/terraform" "$VT_STUBS/sleep"
 vt_run() { # <rowname> <script> [env...] -- runs under the stub set; CF token defaults to the fixture
   local name="$1" script="$2"; shift 2
   # #9294 G1: the webhook trio is the caller's env (the Tier-B loader step), not a doppler read; the VT_CF_ACCESS_* knobs override it.
@@ -734,6 +740,7 @@ v_bad=""
 for v_n in 2 3 4 5; do [[ "$(vt_stdin v1-ok "$v_n")" == "$v_want2" ]] || v_bad+=" call${v_n}-stdin"; done
 for needle in "$FIXTURE_TOKEN" cfid0001 cfsecret0001 "$v_hmac" webhook-secret-0001; do vt_argv_has v1-ok "$needle" && v_bad+=" argv-has-credential"; done
 for f in "$ROWS"/v1-ok/shim/calls/*.injected; do [[ -s "$f" ]] && v_bad+=" injected"; done
+[[ "$(paste -sd' ' "$ROWS/v1-ok/shim/sleeps" 2>/dev/null)" == "60 10 10" ]] || v_bad+=" waits"
 [[ ! -e "$ROWS/v1-ok/shim/unexpected" && ! -e "$ROWS/v1-ok/shim/unmodelled" ]] || v_bad+=" stub-called"
 if [[ -z "$v_bad" ]]; then row "verify-tunnel-ingress-origin: the Cloudflare read carries the bearer on stdin; the deploy-status read carries the HMAC + CF Access id + CF Access secret as three stdin headers in order; no credential in any argv" ok
 else row "verify-tunnel-ingress-origin: the Cloudflare read carries the bearer on stdin; the deploy-status read carries the HMAC + CF Access id + CF Access secret as three stdin headers in order; no credential in any argv" fail "$v_bad"; fi

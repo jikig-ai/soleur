@@ -18,6 +18,7 @@ import { routerCredentialVerifier } from "@/server/egress-chain/protocol";
 const PROTO_PATH = join(__dirname, "../../../server/egress-adapters/iron-proxy/transform.proto");
 const SERVICE = loadTransformService(readFileSync(PROTO_PATH, "utf8"));
 const ROUTER = "Basic cm91dGVyOnN5bnRoZXNpemVk";
+const STAND_IN = "soleur-stand-in-synthesized";
 
 const inner = (): TransformRequestRequest => ({
   context: { sni: "api.github.com", tunnel: { target: "api.github.com:443" } },
@@ -41,6 +42,7 @@ function service(over: Partial<HookServiceState> = {}, decide: () => Promise<Bro
         return decide();
       },
     },
+    credentialStandIn: STAND_IN,
     routerVerifier: Buffer.from(routerCredentialVerifier(ROUTER), "hex"),
     dead: false,
     ...over,
@@ -59,7 +61,7 @@ describe("Q1: the reply guard (only CONTINUE or REJECT is ever encoded)", () => 
     ["null", null],
   ])("%s -> REJECT internal and fault{op: reply-guard}, through the encoder", (_n, res) => {
     const faults: string[] = [];
-    const guarded = guardRequestReply(res as TransformRequestResponse, inner(), (op) => faults.push(op));
+    const guarded = guardRequestReply(res as TransformRequestResponse, inner(), "request", (op) => faults.push(op));
     const wire = onWire(guarded);
     expect(wire.action).toBe(TransformAction.TRANSFORM_ACTION_REJECT);
     expect(isInternalReject(wire)).toBe(true);
@@ -73,11 +75,101 @@ describe("Q1: the reply guard (only CONTINUE or REJECT is ever encoded)", () => 
 
   it("must-PASS: CONTINUE and REJECT pass unchanged, with no fault", () => {
     const faults: string[] = [];
-    const cont = { action: TransformAction.TRANSFORM_ACTION_CONTINUE } as TransformRequestResponse;
+    const cont: TransformRequestResponse = { action: TransformAction.TRANSFORM_ACTION_CONTINUE, modified_request: { headers: { Accept: { values: ["*/*"] } } } };
     const rej = { action: TransformAction.TRANSFORM_ACTION_REJECT, response: { status_code: 403 } } as TransformRequestResponse;
-    expect(guardRequestReply(cont, inner(), (op) => faults.push(op))).toBe(cont);
-    expect(guardRequestReply(rej, inner(), (op) => faults.push(op))).toBe(rej);
+    expect(guardRequestReply(cont, inner(), "request", (op) => faults.push(op))).toBe(cont);
+    expect(guardRequestReply(rej, inner(), "request", (op) => faults.push(op))).toBe(rej);
     expect(faults).toEqual([]);
+  });
+
+  // PR-3e (CTO E7): iron-proxy forwards the request it holds when there is no `modified_request`, and that request's headers
+  // when the modified map is empty. Either would forward what the hook did not write.
+  it.each([
+    ["no modified_request", {}],
+    ["a modified_request with no header map", { modified_request: {} }],
+    ["an empty header map", { modified_request: { headers: {} } }],
+    ["header keys with no value", { modified_request: { headers: { Accept: { values: [] }, Host: {} } } }],
+  ])("a CONTINUE for a request with %s -> REJECT internal and fault{op: reply-guard}", (_n, extra) => {
+    const faults: string[] = [];
+    const res = guardRequestReply({ action: TransformAction.TRANSFORM_ACTION_CONTINUE, ...extra }, inner(), "request", (op) => faults.push(op));
+    expect(isInternalReject(res)).toBe(true);
+    expect(faults).toEqual(["reply-guard"]);
+  });
+
+  // #14892 PR 4, Guard 2: the last look before the reply is encoded.
+  describe("the body of a GraphQL read", () => {
+    const text = (s: string) => new TextEncoder().encode(s);
+    const NEW = text('{"query":"{ synthesized }"}');
+    const cont = (over: Partial<NonNullable<TransformRequestResponse["modified_request"]>> = {}): TransformRequestResponse => ({
+      action: TransformAction.TRANSFORM_ACTION_CONTINUE,
+      modified_request: { host: "api.github.com", url: "/graphql", headers: { Accept: { values: ["*/*"] } }, body: text('{"query":"{ synthesized }"}'), ...over },
+    });
+    const guard = (res: TransformRequestResponse, body: Uint8Array | null) => {
+      const faults: string[] = [];
+      return { res: guardRequestReply(res, inner(), "request", (op) => faults.push(op), body), faults };
+    };
+
+    it("passes when it is the verdict's, byte for byte", () => {
+      const res = cont();
+      expect(guard(res, NEW)).toEqual({ res, faults: [] });
+    });
+
+    it("a REST request passes without one", () => {
+      const res = cont({ url: "/repos/acme/widgets/pulls" });
+      expect(guard(res, null)).toEqual({ res, faults: [] });
+    });
+
+    it.each<[string, TransformRequestResponse, Uint8Array | null]>([
+      ["the client's bytes", cont({ body: text('{"query":"{ viewer { login } }"}') }), NEW],
+      ["one byte more", cont({ body: text('{"query":"{ synthesized }"} ') }), NEW],
+      ["no body", cont({ body: undefined }), NEW],
+      ["a GraphQL request without the verdict's body", cont(), null],
+      ["the same with a query in the address", cont({ url: "/graphql?x=1" }), null],
+      ["the same in another spelling", cont({ url: "/%67raphQL/" }), null],
+      ["the same with an escaped blank after the word", cont({ url: "/graphql%20" }), null],
+      ["the same on another spelling of the host", cont({ host: "api.github.com:0443" }), null],
+      ["the same at an address that can't be read", cont({ url: "//graphql" }), null],
+      ["an empty verdict body", cont({ body: new Uint8Array(0) }), new Uint8Array(0)],
+      ["a verdict body on a REST address", cont({ url: "/repos/acme/widgets/pulls" }), NEW],
+      ["a verdict body on another spelling", cont({ url: "/graphql?" }), NEW],
+      ["a verdict body on another host", cont({ host: "github.com" }), NEW],
+    ])("%s -> REJECT internal and fault{op: reply-guard}", (_what, res, body) => {
+      const guarded = guard(res, body);
+      expect(isInternalReject(guarded.res)).toBe(true);
+      expect(guarded.faults).toEqual(["reply-guard"]);
+    });
+
+    it("the service hands the verdict's body to the guard", async () => {
+      const verdict: BrokerVerdict = { outcome: "inject", class: "graphql", approvalId: null, stripHeaders: [], body: NEW };
+      const { svc, faults } = service({}, async () => verdict);
+      const m = inner();
+      const res = await svc.transformRequest({ ...m, request: { ...m.request, url: "/graphql" } });
+      expect(res.modified_request?.body).toEqual(NEW);
+      // The same verdict on a REST address never goes on.
+      expect(isInternalReject(await svc.transformRequest(m))).toBe(true);
+      expect(faults).toEqual(["reply-guard"]);
+    });
+  });
+
+  it("only the CONNECT the gate admitted may CONTINUE bare: a message that calls itself CONNECT is held to the same rule", () => {
+    const bare: TransformRequestResponse = { action: TransformAction.TRANSFORM_ACTION_CONTINUE };
+    const faults: string[] = [];
+    expect(guardRequestReply(bare, connect(), "admitted-connect", (op) => faults.push(op))).toBe(bare);
+    expect(faults).toEqual([]);
+    expect(guardRequestReply(bare, connect(), "request", (op) => faults.push(op)).action).toBe(TransformAction.TRANSFORM_ACTION_REJECT);
+    expect(faults).toEqual(["reply-guard"]);
+  });
+
+  it("the stand-in the service writes is the hook state's", async () => {
+    const { svc } = service();
+    const res = await svc.transformRequest(inner());
+    expect(res.modified_request?.headers).toEqual({ "User-Agent": { values: ["gh"] }, Authorization: { values: [`token ${STAND_IN}`] } });
+  });
+
+  it("no stand-in in the hook state -> every request is refused, with no decide() call", async () => {
+    const { svc, calls } = service({ credentialStandIn: null });
+    expect(isInternalReject(await svc.transformRequest(inner()))).toBe(true);
+    expect(calls.decide).toBe(0);
   });
 
   it("the response leg: anything but CONTINUE or REJECT becomes REJECT", () => {
@@ -202,6 +294,21 @@ describe("main.ts source guarantees (R10, R20, Q6, Guard 5 row 4b)", () => {
   it("relays the injector's exit code and signal into the injector-exit fault (A3)", () => {
     expect(code).toMatch(/child\.on\(\s*"exit",\s*\(\s*code\b[^,)]*,\s*signal\b[^)]*\)\s*=>\s*markInjectorGone\(\s*"injector-exit",\s*\{\s*code,\s*signal\s*\}\s*\)\s*\)/);
     expect(code).toMatch(/const markInjectorGone = \(op: HookFaultOp, exit\?: InjectorExit\)[\s\S]*?channel\.fault\(op, exit\);/);
+  });
+  // #14893: the core judges with the session exactly as it arrived; a `defaultBranch` written here would replace the real one.
+  it("hands the interceptor the handshake's own session, unchanged", () => {
+    expect([...code.matchAll(/\bcreateInterceptor\(([^;]*)\);/g)].map((m) => m[1])).toEqual([
+      "channel.deps(handshake), handshake.session, IRON_PROXY_CAPABILITIES",
+    ]);
+    // Nothing changes it on the way: every mention of the handshake, in order.
+    expect([...code.matchAll(/^.*\bhandshake\b.*$/gm)].map((m) => m[0].trim())).toEqual([
+      "const handshake = await channel.handshake;",
+      "state.interceptor = createInterceptor(channel.deps(handshake), handshake.session, IRON_PROXY_CAPABILITIES);",
+      "state.credentialStandIn = handshake.session.credentialStandIn;",
+      'state.routerVerifier = Buffer.from(handshake.routerVerifier, "hex");',
+    ]);
+    expect(code.match(/state\.interceptor\s*=[^=]/g)).toHaveLength(1);
+    expect(code).not.toMatch(/defaultBranch/);
   });
   it("the injector is spawned only after the handshake and the server bind (refuse-all before the verifier)", () => {
     const iHandshake = code.indexOf("await channel.handshake");

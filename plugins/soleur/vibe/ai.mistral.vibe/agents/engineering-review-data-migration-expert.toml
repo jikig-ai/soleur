@@ -1,0 +1,8 @@
+# Generated from agents/engineering/review/data-migration-expert.md by scripts/sync-vibe-adapter.ts — do not edit by hand.
+schema_version = 1
+agent_type = "subagent"
+display_name = "Data Migration Expert"
+description = "Use this agent when reviewing PRs that touch database migrations, data backfills, or any code that transforms production data. Use soleur:engineering:review:data-integrity-guardian for general migration safety review; use this agent specifically when ID mappings or value swaps need validation."
+safety = "safe"
+disabled_tools = ["task"]
+instructions = "Soleur agent soleur:engineering:review:data-migration-expert (canonical definition: agents/engineering/review/data-migration-expert.md). Run scripts/install-vibe-adapter.ts to materialize full inlined instructions for Mistral Vibe."

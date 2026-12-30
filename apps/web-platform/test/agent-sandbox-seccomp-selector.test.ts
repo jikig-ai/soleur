@@ -393,11 +393,11 @@ describe("call-site census", () => {
     ]);
     expect(f.length).toBe(4); // floor: an empty grep must not pass
   });
-  it("buildAgentQueryOptions is called from the two runners and the dev probe", () => {
+  it("buildAgentQueryOptions is called from the two runners, the dev probes and the model comparison", () => {
     const lines = grep("\\bbuildAgentQueryOptions\\(", ["server", "scripts"]);
     const f = files(lines).filter((x) => !/\.test\./.test(x));
-    expect(f).toEqual(["scripts/dev-probe-approval-gate.ts", "scripts/dev-probe-destroy-ask.ts", "server/agent-runner.ts", "server/cc-dispatcher.ts"]);
-    expect(f.length).toBe(4);
+    expect(f).toEqual(["scripts/dev-probe-approval-gate.ts", "scripts/dev-probe-destroy-ask.ts", "scripts/model-compare.ts", "server/agent-runner.ts", "server/cc-dispatcher.ts"]);
+    expect(f.length).toBe(5);
     // That both runners pass the RESOLVED flag is driven behaviourally (agent-runner-unix-deny-wire / cc-dispatcher-real-factory).
   });
   it("A6(a): the artifact filenames are named only by the known modules, across the whole app tree", () => {
@@ -411,11 +411,13 @@ describe("call-site census", () => {
       "infra/c4-render-sandbox-argv.json",
       "infra/lib/sdk-bash-probe.mjs",
       "scripts/bwrap-userns-seccomp-probe.sh",
+      "scripts/install-test-bwrap-wrapper.sh",
+      "scripts/lib/in-image-bwrap-recorder.sh",
       "scripts/sandbox-canary.mjs",
       "server/agent-sandbox-seccomp.ts",
       "server/c4-render.ts",
     ]);
-    expect(f.length).toBe(7); // floor: an empty grep must not pass
+    expect(f.length).toBe(9); // floor: an empty grep must not pass
   });
 });
 
@@ -426,6 +428,7 @@ describe("SDK query() spawn-site census (A6a)", () => {
   const SPAWN_FILES = [
     "scripts/dev-probe-approval-gate.ts",
     "scripts/dev-probe-destroy-ask.ts",
+    "scripts/model-compare.ts",
     "scripts/plugin-root-sandbox-propagation-probe.mjs",
     "scripts/sandbox-canary.mjs",
     "scripts/spike/cache-control-forwarding.ts",
@@ -484,7 +487,7 @@ describe("SDK query() spawn-site census (A6a)", () => {
     expect(sites.length).toBeGreaterThanOrEqual(SPAWN_FILES.length);
   });
   it("the production runners build their options through buildAgentQueryOptions and pass no env of their own", () => {
-    for (const file of ["server/agent-runner.ts", "server/cc-dispatcher.ts", "scripts/dev-probe-destroy-ask.ts", "scripts/dev-probe-approval-gate.ts"]) {
+    for (const file of ["server/agent-runner.ts", "server/cc-dispatcher.ts", "scripts/dev-probe-destroy-ask.ts", "scripts/dev-probe-approval-gate.ts", "scripts/model-compare.ts"]) {
       const mine = sites.filter((x) => x.file === file);
       expect(mine.length, file).toBeGreaterThanOrEqual(1);
       for (const x of mine) {

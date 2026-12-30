@@ -47,6 +47,7 @@ vi.mock("pino", async (importOriginal) => {
   return { ...actual, default: factory };
 });
 
+import { KNOWN_STOP_REASONS } from "@/server/anthropic-stop-report";
 import { COMPOUND_PROMOTE_STATUSES, CREATE_MARKER_NUMBERS, emitOutcomeMarker, type CompoundPromoteStatus } from "@/server/compound-promote-marker";
 import { CREATE_NO_ACTION_REASONS, CREATE_REFUSAL_CLASSES } from "@/server/compound-promote-create";
 
@@ -414,6 +415,8 @@ const ALLOWED: Record<string, (v: unknown) => boolean> = {
   create_exit: (v) => typeof v === "number",
   create_changed_count: (v) => typeof v === "number",
   create_pr: (v) => typeof v === "number",
+  // #14551: a closed stop reason, or what was wrong with a finished answer.
+  cluster_unusable: (v) => ["unknown", "empty", "malformed", ...KNOWN_STOP_REASONS.filter((s) => s !== "end_turn")].includes(v as string),
 };
 
 describe("the patterns-path marker fields (#8293)", () => {

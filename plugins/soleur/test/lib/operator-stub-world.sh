@@ -146,6 +146,22 @@ case "$1 ${2:-}" in
         [[ -s "$T/$proj" ]] || { if [[ -f "$STUB_ROOT/doppler/tokens-null" ]]; then echo null; else echo '[]'; fi; exit 0; }
         awk -F'|' 'BEGIN{printf "["} {printf "%s{\"slug\":\"%s\",\"name\":\"%s\"}", (NR>1?",":""), $1, $2} END{print "]"}' "$T/$proj"; exit 0 ;;
     esac ;;
+  "configure get")
+    # The two scoped settings a token relay checks before its first secret-bearing call; neither prints a token.
+    if [[ $# -eq 6 && "$4 $5" == "--plain --scope" && ( "$3" == "api-host" || "$3" == "verify-tls" ) ]]; then
+      stub_log doppler read "$@"
+      [[ "$3" != "api-host" ]] || printf 'https://api.doppler.com\n'
+      exit 0
+    fi ;;
+  "run --no-fallback")
+    # The token relays' Terraform state read (#14331): two names, and a child that is exactly `terraform
+    # output`. This world holds no state, so it fails, and the child is never run.
+    want='export AWS_ACCESS_KEY_ID="${TF_STATE_AWS_ACCESS_KEY_ID:?}" AWS_SECRET_ACCESS_KEY="${TF_STATE_AWS_SECRET_ACCESS_KEY:?}" unset TF_STATE_AWS_ACCESS_KEY_ID TF_STATE_AWS_SECRET_ACCESS_KEY exec terraform output -no-color -raw "$1"'
+    if (( $# > 12 )) && [[ "${7} ${8} ${9} ${10}" == "--only-secrets TF_STATE_AWS_ACCESS_KEY_ID,TF_STATE_AWS_SECRET_ACCESS_KEY -- /usr/bin/env" && "${@: -4:1}/${@: -2:1}" == "-c/_" \
+      && "$(tr -s ' \n' '  ' <<<"${@: -3:1}" | sed 's/^ //; s/ $//')" == "$want" ]]; then
+      stub_log doppler read "${@//$'\n'/ }"
+      exit 1
+    fi ;;
 esac
 # default-deny: every other verb (configs create|delete|clone|update, projects create|delete,
 # run, secrets <anything else>, a flag-first form) is MUTATING and refused.

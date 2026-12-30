@@ -83,7 +83,7 @@ RUN echo "ffc438b55c104b896a918dca74fb8b016d0b5e84bf12349586d50e07ea5c9b1f  /out
 # A stage of their own, FROM the pinned base image (never from `builder`, whose build ARGs
 # declare SENTRY_AUTH_TOKEN), so that CI can build exactly this stage on every pull request
 # (`web-platform-build`, about a minute, npm registry only) instead of a full runner build
-# that also needs apt, the rolling cli.github.com repo and the Playwright CDN. `runner` is
+# that also needs apt, gh's release page and the Playwright CDN. `runner` is
 # FROM this stage, so the move alone changes no layer; editing an install line re-keys that layer and
 # everything after it once. Tested for structure in test/c4-likec4-version-pin.test.ts.
 FROM mirror.gcr.io/library/node:24-trixie-slim@sha256:83079001d4ca6bf276035aa1c7b819b9542fc87a858a4fdc52ccc014bbf92143 AS cli-tools
@@ -91,7 +91,7 @@ FROM mirror.gcr.io/library/node:24-trixie-slim@sha256:83079001d4ca6bf276035aa1c7
 # Install Claude Code CLI (needed by Agent SDK)
 # KEEP IN SYNC with the `@anthropic-ai/claude-code` pin in package.json: the
 # CLI carries a bundled per-model table, and a model ID absent from it silently
-# falls back to half the max_tokens (measured 64000 → 32000 on #6934), so a
+# gets 32000 max_tokens instead of 128000 (re-measured 2026-12-23, #6934), so a
 # stale pin degrades whichever cron resolves this copy. This was skewed at
 # 2.1.79 vs package.json's 2.1.197 until #6934. The crons spawn the package.json
 # copy (/app/node_modules/.bin/claude, installed by `npm ci` below); this global
@@ -100,7 +100,7 @@ FROM mirror.gcr.io/library/node:24-trixie-slim@sha256:83079001d4ca6bf276035aa1c7
 # pins agree and that the installed bundle knows every tier model id.
 # No `--before` on this line: the tree is the package plus its exact-pinned platform
 # packages and nothing floating, asserted offline in claude-cli-pin-knows-models.test.ts.
-RUN npm install -g @anthropic-ai/claude-code@2.1.321
+RUN npm install -g @anthropic-ai/claude-code@2.1.354
 
 # LikeC4 CLI for runtime diagram re-render after a Code-tab Save (#4964).
 # Global install (NOT a package.json dep) — same pattern as the line above —
@@ -239,41 +239,29 @@ RUN mkdir -p /usr/local/share/soleur \
 # container (v0.333.1 canary_sandbox_failed). Elevation arm is a follow-up
 # decision (setuid is the only non-userns path upstream supports).
 
-# GitHub CLI (needed by cron-follow-through-monitor gh label/issue commands
-# and event-ship-merge gh pr checkout). Not in default Debian repos.
+# GitHub CLI (needed by cron-follow-through-monitor gh label/issue commands, event-ship-merge gh pr checkout and the
+# agent's sessions). Debian's own package is an older gh (2.46.0 in trixie).
 #
-# THE PIN IS PREFERRED, NOT REQUIRED — and that distinction is load-bearing.
-# `cli.github.com/packages` is a ROLLING repo: it carries only recent versions
-# and drops older ones with no deprecation window. An exact `gh=<version>` pin
-# therefore has a silent expiry date, and when it passes, `apt-get install`
-# exits 100, the image build fails, and the release job's `deploy` step is
-# SKIPPED — so production keeps serving the last good image while every merge
-# reports a failed release. Observed 2026-07-25: `gh=2.93.0` aged out (upstream
-# had moved to 2.96.0) and blocked EVERY deploy for ~17 hours. Nothing about
-# that failure names the pin, which is why this comment does.
+# It comes from the package on gh's own release page, checked against GH_DEB_SHA256. Release files stay available, unlike
+# the CLI's apt source, which drops old versions: on 2026-07-25 that failed every image build for about 17 hours. So there
+# is no fallback to another version: a failure here stops the build and names gh.
 #
-# So: try the pin for build reproducibility; if the repo no longer carries it,
-# install the newest available rather than failing the build, and say so LOUDLY
-# in the build log. A silent fallback here would trade a visible outage for an
-# invisible version drift, which is worse — the `::warning::` is the signal that
-# GH_VERSION needs re-pinning, and `SOLEUR_GH_INSTALLED` records what actually
-# landed in the image on every build, pinned or not.
-ARG GH_VERSION=2.96.0
-RUN apt-get update && apt-get install -y --no-install-recommends curl \
-    && curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
-       -o /usr/share/keyrings/githubcli-archive-keyring.gpg \
-    && chmod go+r /usr/share/keyrings/githubcli-archive-keyring.gpg \
-    && echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
-       > /etc/apt/sources.list.d/github-cli.list \
-    && apt-get update \
-    && if apt-get install -y --no-install-recommends "gh=${GH_VERSION}"; then \
-         echo "SOLEUR_GH_PIN_OK requested=${GH_VERSION}"; \
-       else \
-         echo "::warning::SOLEUR_GH_PIN_UNAVAILABLE requested=${GH_VERSION} — the rolling GitHub CLI apt repo no longer carries this version. Installing the newest available so the deploy is not blocked; re-pin ARG GH_VERSION in apps/web-platform/Dockerfile to the version reported below."; \
-         apt-get install -y --no-install-recommends gh; \
-       fi \
+# gh is updated only for a security fix or a feature we need, and by hand: change both lines together, with the .deb's line
+# in the release's gh_<version>_checksums.txt. The session rows take the same package (measure.test.sh), so they show how
+# this gh behaves behind the credential broker. test/dockerfile-gh-install.test.ts guards the steps; that version and sha256
+# belong together shows only in an image build and in the session rows.
+ARG GH_VERSION=2.108.0
+ARG GH_DEB_SHA256=76a64c047e63e296c7dc193ec56918dd852b6da8f1dbeeab5e60eb1faed01b7f
+RUN deb="/tmp/gh_${GH_VERSION}_linux_amd64.deb" \
+    && { apt-get update && apt-get install -y --no-install-recommends curl \
+         && curl --proto '=https' -fsSL --retry 5 --retry-all-errors -m 120 -o "$deb" \
+            "https://github.com/cli/cli/releases/download/v${GH_VERSION}/${deb##*/}" \
+         && echo "${GH_DEB_SHA256}  $deb" | sha256sum -c - \
+         && apt-get install -y --no-install-recommends "$deb" \
+         && gh --version | grep -F "gh version ${GH_VERSION} "; } \
+       || { echo "::error::SOLEUR_GH_INSTALL_FAILED requested=${GH_VERSION}: the GitHub CLI package failed to install or has another version"; exit 1; } \
     && echo "SOLEUR_GH_INSTALLED version=$(gh --version | head -1)" \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf "$deb" /var/lib/apt/lists/*
 
 # Playwright Chromium system deps + browser binary (TR9 PR-11).
 # Baked at image-build time — bwrap sandbox blocks apt at handler runtime.
@@ -314,6 +302,18 @@ RUN node /tmp/providers-bake/sync-providers.mjs hydrate \
     && chmod -R a+rX,a-w /usr/local/share/soleur/providers \
     && rm -rf /tmp/providers-bake
 
+# git-lfs for /usr/local/lib/soleur/lfs-get only (PR-3e of #11637). It stays off PATH so sessions without the broker do
+# not change. Debian's postinst writes a required `filter.lfs` to the system config; with the binary off PATH that
+# filter breaks every checkout of a repository that uses LFS, so the build fails if any `filter.*` is left.
+# Runs after the last apt step, so nothing later can put either back. Guarded by test/dockerfile-git-lfs.test.ts.
+RUN apt-get update && apt-get install -y --no-install-recommends git-lfs && rm -rf /var/lib/apt/lists/* \
+    && mkdir -p /usr/local/lib/soleur/git-lfs && mv /usr/bin/git-lfs /usr/local/lib/soleur/git-lfs/git-lfs \
+    && { git config --system --remove-section filter.lfs || true; } \
+    && [ -z "$(git config --system --get-regexp '^filter\.')" ] && [ -z "$(git config --global --get-regexp '^filter\.')" ] \
+    && ! command -v git-lfs && test -s /usr/share/doc/git-lfs/copyright \
+    && /usr/local/lib/soleur/git-lfs/git-lfs version | grep -q '^git-lfs/3\.6\.1 '
+COPY --chmod=0755 infra/lfs-get.sh /usr/local/lib/soleur/lfs-get
+
 WORKDIR /app
 ENV NODE_ENV=production
 ENV PORT=3000
@@ -335,6 +335,13 @@ ENV BUILD_SHA=$BUILD_SHA
 # Production dependencies only
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev
+
+# The global CLI is installed without a lockfile, so nothing checks what npm served. `npm ci` did check the project's copy, and both
+# must be the same binary (#14551). A missing file fails too. Run by test/claude-pin-lockstep.test.ts.
+RUN set -eu; \
+    locked="$(sha256sum < /app/node_modules/.bin/claude)"; \
+    global="$(sha256sum < /usr/local/bin/claude)"; \
+    [ "$locked" = "$global" ] || { echo "the global claude is not the binary in package-lock.json" >&2; exit 1; }
 
 # Build-time assertion that lazy-imported runtime deps resolve in the runner image's
 # node_modules. Catches future regressions where a Dockerfile edit (npm prune, prod
@@ -391,6 +398,8 @@ COPY --from=builder /app/infra/egress-forwarder.mjs ./infra/egress-forwarder.mjs
 # The egress chain hook bundle (PR-3b2 of #11637), built in the builder stage above; server/egress-chain.ts spawns it as
 # process.cwd()/infra/egress-hook.mjs only for a session whose chain the B-1 seam admits (none until PR-3c).
 COPY --from=builder /app/infra/egress-hook.mjs ./infra/egress-hook.mjs
+# The bundle inlines `graphql` (#14892) and esbuild drops its notice, so its MIT licence text ships beside it.
+COPY --from=builder /app/node_modules/graphql/LICENSE ./infra/egress-hook.graphql.LICENSE
 
 # OpenCode sibling broker supervisor/sidecar & pinned native plugin bundles (Stage-2 PR C, #14404, CTO T43).
 # Supervisor/sidecar run exclusively inside sibling container `soleur-opencode-broker` (UID/GID 1002:1002);
@@ -611,11 +620,17 @@ RUN set -eu; d=/etc/claude-code; f="$d/managed-settings.json"; \
     test "$(ls -A "$d")" = managed-settings.json; \
     grep -q 'bwrap-shim:' /usr/local/bin/bwrap; test -x /usr/local/bin/bwrap; \
     test -x /usr/bin/socat
+# The unflushed-work executor (ADR-358, #12870): ci-deploy.sh runs this bundle in a one-shot container of the serving image. An image
+# whose bundle does not load, or whose git cannot take a snapshot, must not build. Runs as the server's own uid.
+RUN test "$(node dist/server/worktree-flush.cjs self-test)" = WORKTREE_FLUSH_SELF_TEST_OK
 # Both the agent's git and the server's host-side git (server/host-git.ts) read the identity in
 # /usr/local/share/soleur/agent.gitconfig (#9600; host-side git runs with HOME set to a temp dir). This HOME global
 # identity is kept equal to it for any other process in the image (asserted in test/dockerfile-git-version-floor.test.ts).
 RUN git config --global user.name "github-actions[bot]" \
     && git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+# The gh a session runs is /usr/bin/gh and has the version checked above: no later step put another version in its place or one before it on PATH.
+RUN { test "$(command -v gh)" = /usr/bin/gh && gh --version | grep -F "gh version ${GH_VERSION} "; } \
+    || { echo "::error::SOLEUR_GH_REPLACED expected=${GH_VERSION} found=$(command -v gh)"; exit 1; }
 
 EXPOSE 3000
 

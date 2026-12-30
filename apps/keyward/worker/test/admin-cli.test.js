@@ -2677,7 +2677,7 @@ async function captureStderr(fn) {
   }
 }
 
-const RECOVERY = /To recover: compare the live ETag with your off-machine record \(only the ETag this machine printed at "== applied; the state is now \.\.\." or its re-pin, or a preflight line taken before the change with state\.status pass and state\.pinned true; never a preflight whose state step refused, whose liveEtag is the ETag in question\); only if this change is yours, run rm -f \S+state\.etag \S+state\.etag\.pending and deploy again with --accept-state-etag <live ETag>/;
+const RECOVERY = /To recover: compare the live ETag with your off-machine record \(only the ETag this machine printed at "== applied; the state is now \.\.\." or its re-pin; never a preflight's pinnedEtag, which is this machine's own pin\); only if this change is yours, run rm -f \S+state\.etag \S+state\.etag\.pending and deploy again with --accept-state-etag <live ETag>/;
 
 describe("keyward-admin applyWithRepin (Guard 6, CTO D1/D2, E1)", () => {
   const paths = () => {
@@ -3204,7 +3204,6 @@ function deployWorld(opts = {}) {
       if (opts.denyPrivileged && project === "soleur-infra-privileged") {
         throw new Unmeasured(`doppler: denied ${name} from ${project}/${config}`);
       }
-      if (opts.dopplerErrors?.[name]) throw opts.dopplerErrors[name];
       if (name === "KEYWARD_CF_ACCOUNT_ID") return opts.account ?? CF_ACCOUNT_ID;
       return `SYNTHETIC-${project}/${config}/${name}`;
     },
@@ -4346,13 +4345,20 @@ describe("keyward-admin checkout checks (CTO D8)", () => {
 });
 
 describe("keyward-admin preflight (CTO D7)", () => {
-  const pre = (w) => {
+  // Every preflight in this block also proves that no store was opened (#14331, F1).
+  const pre = async (w) => {
     delete w.d.env.KEYWARD_DEPLOY_TOKEN_FILE;
-    return preflightCore(w.d);
+    const r = await preflightCore(w.d);
+    expect(w.storeCreds).toEqual([]);
+    expect(w.events.filter((e) => e.startsWith("store:"))).toEqual([]);
+    return r;
   };
+  const notChecked = (pin) => ({ status: "skipped", reason: "live state not checked; deploy checks it", pinned: pin !== null, pinnedEtag: pin });
+  const setPending = (w, etag) => writePin(join(w.home, "state.etag.pending"), etag);
 
   test("pass: exit 0, one JSON line; no terminal, token or verify call; token files untouched", async () => {
-    const w = deployWorld({ pin: PIN, etag: PIN });
+    // The live state differs from the pin: preflight does not look, so it cannot tell.
+    const w = deployWorld({ pin: PIN, etag: OTHER });
     const { code, report } = await pre(w);
     expect(code).toBe(0);
     expect(report).toEqual({
@@ -4361,7 +4367,7 @@ describe("keyward-admin preflight (CTO D7)", () => {
       git: { status: "pass" },
       account: { status: "pass", id: CF_ACCOUNT_ID },
       pq: { status: "pass", kex: "X25519MLKEM768" },
-      state: { status: "pass", pinned: true, etag: PIN, lastModified: LM },
+      state: notChecked(PIN),
     });
     expect(JSON.stringify(report)).not.toContain("\n");
     expect(w.events).not.toContain("tty");
@@ -4406,10 +4412,38 @@ describe("keyward-admin preflight (CTO D7)", () => {
     await expect(deployCore({}, deployWorld(listing([])).d)).rejects.toThrow(/apps\/keyward has local changes or ignored files/);
   });
 
-  test("pass with no pin and no state", async () => {
+  test("with no pin the state step is still skipped, never pass, and the verdict stays pass", async () => {
     const { code, report } = await pre(deployWorld());
-    expect(code).toBe(0);
-    expect(report.state).toEqual({ status: "pass", pinned: false, etag: null, lastModified: null });
+    expect([code, report.preflight]).toEqual([0, "pass"]);
+    expect(report.state).toEqual(notChecked(null));
+  });
+
+  test("state.etag.pending refuses (exit 1), names the file and opens no store (#14331, F1)", async () => {
+    for (const pin of [PIN, undefined]) {
+      const w = deployWorld({ pin, etag: OTHER });
+      setPending(w, OTHER);
+      const { code, report } = await pre(w);
+      expect([code, report.preflight]).toEqual([1, "refused"]);
+      expect(report.state).toEqual({ status: "refused", reason: expect.any(String) });
+      expect(report.state.reason).toContain(`${join(w.home, "state.etag.pending")} holds ETag ${OTHER}`);
+      expect(report.state.reason).toContain(`--accept-state-etag ${OTHER}`);
+    }
+  });
+
+  test.each([
+    ["state.etag readable by others", "state.etag", (p) => chmodSync(p, 0o644), /state\.etag: mode 644 is readable by group or others/],
+    ["state.etag.pending readable by others", "state.etag.pending", (p) => chmodSync(p, 0o644), /state\.etag\.pending: mode 644 is readable by group or others/],
+    ["state.etag a directory", "state.etag", (p) => (rmSync(p), mkdirSync(p)), /not a regular file: \S+state\.etag$/],
+    ["an empty state.etag", "state.etag", (p) => writeFileSync(p, "\n"), /empty pin file: \S+state\.etag: refusing\. To recover: .* run rm -f \S+state\.etag \S+state\.etag\.pending and/],
+    ["an empty state.etag.pending", "state.etag.pending", (p) => writeFileSync(p, "\n"), /empty pin file: \S+state\.etag\.pending: refusing\. To recover: .* run rm -f \S+state\.etag \S+state\.etag\.pending and/],
+  ])("a pin file that cannot be read refuses (exit 1): %s", async (_, name, spoil, re) => {
+    const w = deployWorld();
+    const p = join(w.home, name);
+    writePin(p, PIN);
+    spoil(p);
+    const { code, report } = await pre(w);
+    expect(code).toBe(1);
+    expect(report.state).toEqual({ status: "refused", reason: expect.stringMatching(re) });
   });
 
   test.each([
@@ -4419,7 +4453,6 @@ describe("keyward-admin preflight (CTO D7)", () => {
     ["the Doppler account tripwire", { account: OTHER_ACCOUNT }, "account", /not the committed dedicated account/],
     ["a classical key exchange", { trace: traceWith("kex", "X25519") }, "pq", /not post-quantum/],
     ["a refused handshake", { run: { curl: () => ({ status: 35, stdout: "000" }) } }, "pq", /curl_exit=35/],
-    ["a pin mismatch", { pin: PIN, etag: OTHER }, "state", /someone else wrote the state/],
   ])("refused (exit 1): %s", async (_, opts, key, re) => {
     const w = deployWorld(opts);
     if (opts.dotenv) writeFileSync(join(w.repo, ".env"), "X=1\n");
@@ -4428,8 +4461,6 @@ describe("keyward-admin preflight (CTO D7)", () => {
     expect(report.preflight).toBe("refused");
     expect(report[key].status).toBe("refused");
     expect(report[key].reason).toMatch(re);
-    // A refused state step is never a record: the live ETag is liveEtag, etag stays null.
-    if (key === "state") expect(report.state).toEqual({ status: "refused", reason: report.state.reason, etag: null, lastModified: null, liveEtag: OTHER, liveLastModified: LM });
     if (key === "env") {
       expect(w.events).toEqual([]);
       expect([report.git.status, report.pq.status, report.state.status]).toEqual(["skipped", "skipped", "skipped"]);
@@ -4439,7 +4470,6 @@ describe("keyward-admin preflight (CTO D7)", () => {
   test.each([
     ["a trace answering 503", { traceStatus: 503 }, "pq"],
     ["a curl timeout", { run: { curl: () => ({ status: 28, stdout: "000" }) } }, "pq"],
-    ["a failed state listing", { listError: true }, "state"],
     ["a failed git fetch", { run: { "git fetch": () => ({ status: 128, stdout: "" }) } }, "git"],
     ["curl not installed (spawn ENOENT)", { run: { curl: () => { throw new SpawnFailed("curl: spawn curl ENOENT"); } } }, "pq"],
     ["git not installed (spawn ENOENT)", { run: { "git fetch": () => { throw new SpawnFailed("git: spawn git ENOENT"); } } }, "git"],
@@ -4451,25 +4481,26 @@ describe("keyward-admin preflight (CTO D7)", () => {
     expect(report[key].status).toBe("unmeasured");
   });
 
-  test("the state step always runs: a checkout behind main still reports the live ETag", async () => {
+  test("the state step always runs: a checkout behind main still reports this machine's pin", async () => {
     const w = deployWorld({ pin: PIN, etag: PIN, run: { "git rev-parse": (a) => ({ status: 0, stdout: a.at(-1) === "HEAD" ? "abc123" : "def456" }) } });
     const { code, report } = await pre(w);
     expect(code).toBe(1);
     expect(report.git.status).toBe("refused");
     expect([report.account.status, report.pq.status]).toEqual(["skipped", "skipped"]);
-    expect(report.state).toEqual({ status: "pass", pinned: true, etag: PIN, lastModified: LM });
+    expect(report.state).toEqual(notChecked(PIN));
   });
 
   test.each([
-    ["git refused, state unmeasured", { dotenv: true, listError: true }, 1, "refused"],
-    ["git unmeasured, state refused", { pin: PIN, etag: OTHER, run: { "git fetch": () => ({ status: 128, stdout: "" }) } }, 1, "refused"],
-    ["pq unmeasured, state pass", { pin: PIN, etag: PIN, traceStatus: 503 }, 2, "unmeasured"],
-  ])("the worst verdict wins (refused > unmeasured > pass): %s", async (_, opts, code, verdict) => {
+    ["git refused, state skipped", { dotenv: true }, 1, "refused", "skipped"],
+    ["git unmeasured, state refused", { pin: PIN, pending: OTHER, run: { "git fetch": () => ({ status: 128, stdout: "" }) } }, 1, "refused", "refused"],
+    ["pq unmeasured, state skipped", { pin: PIN, traceStatus: 503 }, 2, "unmeasured", "skipped"],
+  ])("the worst verdict wins (refused > unmeasured > pass; skipped changes nothing): %s", async (_, opts, code, verdict, state) => {
     const w = deployWorld(opts);
+    if (opts.pending) setPending(w, opts.pending);
     if (opts.dotenv) writeFileSync(join(w.repo, ".env"), "X=1\n");
     const r = await pre(w);
     expect([r.code, r.report.preflight]).toEqual([code, verdict]);
-    expect(r.report.state.status).not.toBe("skipped");
+    expect(r.report.state.status).toBe(state);
   });
 
   test("a missing tool is SpawnFailed, which is 'could not measure'", () => {
@@ -4484,74 +4515,25 @@ describe("keyward-admin preflight (CTO D7)", () => {
     expect(err.message).toMatch(/^keyward-no-such-tool-synthetic: /);
   });
 
-  test("preflight reads only Tier-A soleur/prd_terraform credentials and passes them to store (#13822, CTO T1/T2)", async () => {
-    const w = deployWorld({ pin: PIN, etag: PIN });
-    const { code, report } = await pre(w);
-    expect(code).toBe(0);
-    expect(report.state.status).toBe("pass");
-    expect(w.dopplerCalls).toEqual([
-      { project: "soleur", config: "prd_terraform", name: "KEYWARD_CF_ACCOUNT_ID" },
-      { project: "soleur", config: "prd_terraform", name: "AWS_ACCESS_KEY_ID" },
-      { project: "soleur", config: "prd_terraform", name: "AWS_SECRET_ACCESS_KEY" },
-    ]);
-    expect(w.dopplerCalls.some((c) => c.project === "soleur-infra-privileged")).toBe(false);
-    expect(w.storeCreds).toEqual([
-      {
-        accessKeyId: "SYNTHETIC-soleur/prd_terraform/AWS_ACCESS_KEY_ID",
-        secretAccessKey: "SYNTHETIC-soleur/prd_terraform/AWS_SECRET_ACCESS_KEY",
-      },
-    ]);
-  });
-
-  test("preflight succeeds when caller Doppler identity is denied soleur-infra-privileged (#13822)", async () => {
-    const w = deployWorld({ pin: PIN, etag: PIN, denyPrivileged: true });
-    const { code, report } = await pre(w);
-    expect(code).toBe(0);
-    expect(report.preflight).toBe("pass");
-    expect(report.state).toEqual({ status: "pass", pinned: true, etag: PIN, lastModified: LM });
-    expect(w.dopplerCalls).toHaveLength(3);
-    expect(w.dopplerCalls.every((c) => c.project === "soleur" && c.config === "prd_terraform")).toBe(true);
-    // Negative control: the same denyPrivileged harness blocks deployCore's Tier-B read.
-    await expect(deployCore({}, deployWorld({ pin: PIN, etag: PIN, denyPrivileged: true }).d)).rejects.toThrow(
-      /denied TF_STATE_AWS_ACCESS_KEY_ID from soleur-infra-privileged\/prd/,
-    );
-  });
-
-  test.each([
-    [
-      "AWS_ACCESS_KEY_ID",
-      [
-        { project: "soleur", config: "prd_terraform", name: "KEYWARD_CF_ACCOUNT_ID" },
-        { project: "soleur", config: "prd_terraform", name: "AWS_ACCESS_KEY_ID" },
-      ],
-    ],
-    [
-      "AWS_SECRET_ACCESS_KEY",
-      [
-        { project: "soleur", config: "prd_terraform", name: "KEYWARD_CF_ACCOUNT_ID" },
-        { project: "soleur", config: "prd_terraform", name: "AWS_ACCESS_KEY_ID" },
-        { project: "soleur", config: "prd_terraform", name: "AWS_SECRET_ACCESS_KEY" },
-      ],
-    ],
-  ])(
-    "preflight returns unmeasured (exit 2) when soleur/prd_terraform %s fails, without falling back to soleur-infra-privileged or another config (#13822)",
-    async (missingKey, expectedCalls) => {
-      const w = deployWorld({
-        pin: PIN,
-        etag: PIN,
-        dopplerErrors: { [missingKey]: new Unmeasured(`doppler: cannot read ${missingKey} from soleur/prd_terraform`) },
-      });
-      const { code, report } = await pre(w);
-      expect(code).toBe(2);
-      expect(report.preflight).toBe("unmeasured");
-      expect(report.state.status).toBe("unmeasured");
-      expect(report.state.reason).toContain(missingKey);
-      expect(w.dopplerCalls).toEqual(expectedCalls);
+  test("preflight makes exactly one Doppler call (KEYWARD_CF_ACCOUNT_ID) and opens no store (#14331, F1)", async () => {
+    // denyPrivileged: a Tier-B read would also show as an unmeasured state step.
+    for (const pending of [null, OTHER]) {
+      const w = deployWorld({ pin: PIN, etag: PIN, denyPrivileged: true });
+      if (pending) setPending(w, pending);
+      const { code } = await pre(w);
+      expect(code).toBe(pending ? 1 : 0);
+      expect(w.dopplerCalls).toEqual([{ project: "soleur", config: "prd_terraform", name: "KEYWARD_CF_ACCOUNT_ID" }]);
       expect(w.storeCreds).toEqual([]);
-    },
-  );
+    }
+    // Negative control: the same harness records deployCore's Tier-B read and its store.
+    const denied = deployWorld({ pin: PIN, etag: PIN, denyPrivileged: true });
+    await expect(deployCore({}, denied.d)).rejects.toThrow(/denied TF_STATE_AWS_ACCESS_KEY_ID from soleur-infra-privileged\/prd/);
+    const w = deployWorld({ pin: PIN, etag: PIN });
+    await deployCore({}, w.d);
+    expect(w.storeCreds).toHaveLength(1);
+  });
 
-  test("preflight takes no flags; --help and README list it as agent-safe reading Tier-A read-only R2 keys from soleur/prd_terraform (#13822)", () => {
+  test("preflight takes no flags; --help and README list it as agent-safe and reading no remote state (#14331)", () => {
     expect(parseArgs(["preflight"])).toEqual({ cmd: "preflight", flags: {} });
     expect(() => parseArgs(["preflight", "--accept-state-etag", PIN])).toThrow(/unknown flag/);
     const preStart = HELP.indexOf("  preflight ");
@@ -4562,26 +4544,32 @@ describe("keyward-admin preflight (CTO D7)", () => {
     const agentSafeStart = HELP.indexOf("Agent-safe:");
     expect(agentSafeStart).toBeGreaterThan(deployStart);
     const agentSafeSentence = HELP.slice(agentSafeStart).split(/\.\s+/)[0] + ".";
-    expect(preEntry).toMatch(/The state guard reads the\s+bucket-scoped read-only R2 state credentials \(AWS_ACCESS_KEY_ID,\s+AWS_SECRET_ACCESS_KEY\) from Doppler soleur\/prd_terraform/);
+    const STATE_READ = /read-only R2|AWS_|state (credentials|keys)|soleur-infra-privileged|liveEtag|lastModified|state guard/i;
+    const flat = (t) => t.replace(/\s+/g, " ");
+    expect(flat(preEntry)).toContain("It reads no remote state and no state credential");
+    expect(flat(preEntry)).toContain("refused while $KEYWARD_HOME/state.etag.pending exists");
+    expect(flat(preEntry)).toContain('skipped, "live state not checked; deploy checks it", with {pinned,pinnedEtag}');
+    expect(preEntry).not.toMatch(STATE_READ);
     expect(preEntry).toContain("{preflight,env,git,account,pq,state}");
-    expect(preEntry).not.toContain("write-capable");
-    expect(preEntry).not.toMatch(/from Doppler\s+soleur-infra-privileged\/prd/);
-    expect(agentSafeSentence).toMatch(/and preflight \(it reads no keyward key or token file; it reads the\s+bucket-scoped read-only R2 state keys from Doppler soleur\/prd_terraform\s+as the caller\)/);
-    expect(agentSafeSentence).not.toContain("write-capable");
-    expect(agentSafeSentence).not.toContain("soleur-infra-privileged");
+    expect(agentSafeSentence).toMatch(/and preflight \(it reads no keyward key or token file; it reads no\s+remote state, and its one Doppler read is KEYWARD_CF_ACCOUNT_ID, from\s+soleur\/prd_terraform as the caller\)/);
+    expect(agentSafeSentence).not.toMatch(STATE_READ);
 
     const readmeLines = readFileSync(join(import.meta.dir, "..", "..", "README.md"), "utf8").split("\n");
     const deployStep2 = readmeLines.find((l) => l.includes("keyward-admin.ts preflight"));
     const agentSafeLine = readmeLines.find((l) => l.startsWith("Agent-safe:"));
     expect(deployStep2).toBeDefined();
     expect(agentSafeLine).toBeDefined();
-    expect(deployStep2).toContain("bucket-scoped read-only R2 state credentials");
-    expect(deployStep2).toContain("`soleur/prd_terraform`");
-    expect(deployStep2).not.toContain("write-capable");
-    expect(deployStep2).not.toContain("from Doppler `soleur-infra-privileged/prd`");
-    expect(agentSafeLine).toContain("and `preflight`, which reads no keyward key or token file (it reads the bucket-scoped read-only R2 state keys from Doppler `soleur/prd_terraform` as the caller)");
-    expect(agentSafeLine).not.toContain("write-capable");
-    expect(agentSafeLine).not.toContain("soleur-infra-privileged");
+    expect(deployStep2).toContain("It reads no remote state and no state credential");
+    expect(deployStep2).toContain('`skipped` with the reason "live state not checked; deploy checks it"');
+    expect(deployStep2).toContain("`pinnedEtag` is this machine's own pin, never an off-machine record");
+    expect(deployStep2).not.toMatch(STATE_READ);
+    expect(agentSafeLine).toContain("and `preflight`, which reads no keyward key or token file and no remote state (its one Doppler read is `KEYWARD_CF_ACCOUNT_ID`, from `soleur/prd_terraform` as the caller)");
+    expect(agentSafeLine).not.toMatch(STATE_READ);
+    // R1: the record is only the ETag printed at an apply or a re-pin.
+    const recovery = readmeLines.find((l) => l.startsWith("**When the pin no longer matches the state"));
+    expect(recovery).toContain("The off-machine record is **only** the ETag this machine printed at `== applied; the state is now …` or at its re-pin.");
+    expect(recovery).toContain("A `preflight` line is never a record: its `state.pinnedEtag` is this machine's own pin");
+    expect(recovery).not.toMatch(/state\.status|liveEtag/);
   });
 });
 

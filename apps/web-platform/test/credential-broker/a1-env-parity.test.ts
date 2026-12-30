@@ -206,6 +206,10 @@ vi.mock("@/server/permission-callback", () => ({
   createCanUseTool: vi.fn(() => async () => ({ behavior: "allow" })),
 }));
 
+// #14806: no disconnect is recorded, so the leftover step finds nothing to do.
+vi.mock("@/server/workspace-disconnect-record", () => ({
+  readRepoDisconnectedAt: vi.fn(async () => ({ ok: true, atMs: null })),
+}));
 vi.mock("@/server/observability", () => ({
   reportSilentFallback: mockReportSilentFallback,
   warnSilentFallback: vi.fn(),
@@ -385,8 +389,8 @@ const GOLDEN = {
 };
 /** Every variable the session env carries beyond the ambient allowlist: a new TLS, CA or git-config variable is an edit here. */
 const SESSION_KEYS = [
-  "ANTHROPIC_API_KEY", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "CLAUDE_CODE_TMPDIR", "CLAUDE_PLUGIN_ROOT", "DISABLE_AUTOUPDATER",
-  "DISABLE_TELEMETRY", "GIT_CONFIG_COUNT", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_KEY_0", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_VALUE_0",
+  "ANTHROPIC_API_KEY", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS", "CLAUDE_CODE_TMPDIR", "CLAUDE_PLUGIN_ROOT", "DISABLE_AUTOUPDATER",
+  "DISABLE_TELEMETRY", "GH_TELEMETRY", "GIT_CONFIG_COUNT", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_KEY_0", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_VALUE_0",
   "LAUNCH_CHECK_HEADLESS", "SOLEUR_DISABLE_DESTRUCTIVE_GUARD", "SOLEUR_DISABLE_OPERATOR_STAGE_APPROVAL_HOOK",
   "SOLEUR_DISABLE_REVIEW_SEAT_GUARD", "SOLEUR_DISABLE_UNKEPT_PROMISE_HOOK",
 ];
@@ -471,11 +475,12 @@ describe("A-1: the SDK proxy variables with the broker code present", () => {
     // One read, before the mint and the forwarder; none while the options are built.
     expect(h.brokerReads).toBe(1);
     expect(h.readsAtSpawn).toBe(1);
-    // Flag off: no notice hook, so the hooks object carries no failure event (byte-identical options).
-    expect(Object.hasOwn(queryOptions().hooks, "PostToolUseFailure")).toBe(false);
+    // Flag off: no notice hook, so the failure event carries only the worktree hint (#14551) of every session.
+    const hooks = queryOptions().hooks as Record<string, Array<{ hooks: unknown[] }>>;
+    expect(hooks.PostToolUseFailure.map((e) => e.hooks.length)).toEqual([1]);
   });
 
-  // CTO R1 (D1): an unreadable read while the env mirror is 1 never falls back to the unscoped mint.
+  // CTO R1 (D1): an unreadable read while the env mirror is 1 never falls back to the unscoped mint, unless the store says that the workspace is not listed (P-1).
   it.each(["fell back, mirror 1", "read throws"] as const)("entitled, broker flag %s with the mirror at 1: refused flag-unreadable, no mint, the notice hook rides", async (path) => {
     h.brokerFlag = FLAG[path];
     h.installationId = 4242;
@@ -487,8 +492,8 @@ describe("A-1: the SDK proxy variables with the broker code present", () => {
     expect(env.GIT_INSTALLATION_TOKEN).toBeUndefined();
     expect(vi.mocked(writeAskpassScriptTo)).not.toHaveBeenCalled();
     expect(h.brokerReads).toBe(1);
-    const hooks = queryOptions().hooks as Record<string, Array<{ matcher: string }>>;
-    expect(hooks.PostToolUseFailure.map((e) => e.matcher)).toEqual(["Bash"]);
+    const hooks = queryOptions().hooks as Record<string, Array<{ matcher: string; hooks: unknown[] }>>;
+    expect(hooks.PostToolUseFailure.map((e) => [e.matcher, e.hooks.length])).toEqual([["Bash", 2]]);
   });
 
   // AC-B1 rows (CTO R1): flag on and web access off, or its read blipped to false, mints nothing. Review TD-N1: each row also
@@ -544,8 +549,8 @@ describe("A-1: the SDK proxy variables with the broker code present", () => {
     expect(h.readsAtSpawn).toBe(1);
     expect(h.processes).toEqual([]);
     expect(h.writes.filter((w) => CERT.test(w))).toEqual([]);
-    const hooks = queryOptions().hooks as Record<string, Array<{ matcher: string }>>;
-    expect(hooks.PostToolUseFailure.map((e) => e.matcher)).toEqual(["Bash"]);
+    const hooks = queryOptions().hooks as Record<string, Array<{ matcher: string; hooks: unknown[] }>>;
+    expect(hooks.PostToolUseFailure.map((e) => [e.matcher, e.hooks.length])).toEqual([["Bash", 2]]);
     // Review TD-N1: an entitled session passes the posture web access ON, so it reaches the seam (b1-refused), never web-off.
     expect(egressChainStatus("conv-1")).toMatchObject({ cause: "refused", stage: "b1-refused" });
     // The chain root is denied to the session's sandboxed reads whenever the flag read on (CTO fork 9).

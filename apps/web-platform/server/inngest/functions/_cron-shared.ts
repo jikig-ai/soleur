@@ -8,7 +8,7 @@ import {
   warnSilentFallback,
   mirrorWarnWithDebounce,
 } from "@/server/observability";
-import { redactGithubSourcedText } from "@/lib/safety/redaction-allowlist";
+import { redactOutputForDisplay } from "@/lib/safety/redaction-allowlist";
 import { emitClaudeCostMarker } from "@/server/claude-cost-marker";
 import { emitCronTier2Deferred } from "@/server/cron-liveness-marker";
 import {
@@ -16,6 +16,7 @@ import {
   isAnthropicCreditExhausted,
   reportAnthropicCreditExhausted,
 } from "@/server/anthropic-credit";
+import { refusalCategory } from "@/server/anthropic-stop-report";
 import { getSoleurRepoOwner } from "@/server/github/soleur-repo-owner";
 import type { SpawnResult } from "./_cron-claude-eval-substrate";
 import type { Octokit } from "@octokit/core";
@@ -643,7 +644,7 @@ export async function postDiscordWebhook(args: {
 // cron-weekly-release-digest (curateViaAnthropic) and cron-compound-promote
 // (anthropic-cluster step) duplicated this fetch + headers + non-ok-throw +
 // content-extraction shape. This helper owns ONLY the transport; it returns the
-// raw { text, stopReason } and makes NO decision about what an empty / truncated
+// { text, stopReason, refusalCategory } and makes NO decision about what an empty / truncated
 // / refused / shape-invalid response means — each caller keeps its own
 // stop_reason guard, empty-content guard, shape validation, logger.warn, and
 // reportSilentFallback at the call site (transport-only / postDiscordWebhook
@@ -683,7 +684,14 @@ export async function postAnthropicMessage(args: {
   maxTokens: number;
   messages: Array<{ role: "user"; content: string }>;
   timeoutMs?: number;
-  outputConfig?: { format: { type: "json_schema"; schema: unknown } };
+  /**
+   * `effort` is required so that no caller depends on the model's default, which differs
+   * between releases. Omit the whole object to send neither.
+   */
+  outputConfig?: {
+    effort: "low" | "medium" | "high" | "xhigh" | "max";
+    format?: { type: "json_schema"; schema: unknown };
+  };
   // #cost-attribution (plan Phase 2, choke point #3): the caller's cron name.
   // When set, a `cron:<name>` SOLEUR_CLAUDE_COST marker is emitted from the ok
   // response's `usage`/`model` — closing per-cron attribution for the HTTP-
@@ -697,7 +705,7 @@ export async function postAnthropicMessage(args: {
    * row could be joined to its `reportSilentFallback` only by wall clock (#8392).
    */
   markerRunId?: string;
-}): Promise<{ text: string; stopReason?: string }> {
+}): Promise<{ text: string; stopReason?: string; refusalCategory?: string }> {
   let resp: Response;
   try {
     resp = await fetch("https://api.anthropic.com/v1/messages", {
@@ -755,6 +763,7 @@ export async function postAnthropicMessage(args: {
   const data = (await resp.json()) as {
     content?: Array<{ type: string; text?: string }>;
     stop_reason?: string;
+    stop_details?: unknown;
     model?: string;
     usage?: {
       input_tokens?: number;
@@ -780,20 +789,23 @@ export async function postAnthropicMessage(args: {
       cache_read_input_tokens: data.usage?.cache_read_input_tokens ?? null,
       cache_creation_input_tokens: data.usage?.cache_creation_input_tokens ?? null,
       capture_status: "ok",
+      // The credit probe asks for one token, so its healthy answer is always cut.
+      is_error: args.maxTokens > 1 ? data.stop_reason !== "end_turn" : null,
     });
   }
 
-  // MEASURED on prd 2026-09-19 with EXECUTION_MODEL (then Sonnet 5 — #5849; now Sonnet 5.5):
+  // MEASURED on prd 2026-09-19 with EXECUTION_MODEL (then Sonnet 5 — #5849; now Sonnet 5.6):
   // position 0 held a thinking block and the structured-output text sat behind it, so
-  // the old positional read returned "" while the answer was billed. Take the first
-  // TEXT block — selection is an ALLOWLIST, since a `!== "thinking"` denylist returns
+  // the old positional read returned "" while the answer was billed. Take the last
+  // TEXT block (an earlier one can hold unfinished JSON on 5.6) — selection is an ALLOWLIST, since a `!== "thinking"` denylist returns
   // undefined on tool_use / redacted_thinking and reopens the same class. An empty,
   // thinking-only, or non-array response still yields "" so every caller's
   // empty-guard keeps its meaning (#8392).
   const text = Array.isArray(data.content)
-    ? (data.content.find((b) => b.type === "text")?.text ?? "")
+    ? (data.content.findLast((b) => b.type === "text")?.text ?? "")
     : "";
-  return { text, stopReason: data.stop_reason };
+  const category = refusalCategory(data.stop_reason, data.stop_details);
+  return { text, stopReason: data.stop_reason, ...(category ? { refusalCategory: category } : {}) };
 }
 
 // #cost-attribution (plan Phase 3). GET transport for the Anthropic Admin Cost
@@ -1439,8 +1451,21 @@ export async function resolveOutputAwareOk(args: {
   // persistence step (safe-commit-pr) is gated on this verdict. The tagged Sentry event is the
   // substrate's `plugin-reseeded-mid-run`.
   pluginReseeded?: boolean;
+  // SpawnResult.unfinishedStop: red for the same reason, the edits may be half made.
+  unfinishedStop?: string;
 }): Promise<boolean> {
   if (args.pluginReseeded) return false;
+  if (args.unfinishedStop) {
+    // err = null: the error path loses tags (#8629).
+    reportSilentFallback(null, {
+      feature: args.cronName,
+      op: "scheduled-run-unfinished",
+      message: "The model's last answer was refused or cut, so the run's edits are not committed",
+      tags: { stop_reason: args.unfinishedStop },
+      extra: { fn: args.cronName, runStartedAt: args.runStartedAt, exitCode: args.exitCode },
+    });
+    return false;
+  }
   const {
     spawnOk,
     label,
@@ -1566,7 +1591,7 @@ const SENTRY_TAIL_CHARS = 4000;
  * `undefined` for empty/absent input so callers can omit the key entirely.
  */
 export function formatTailForSentry(tail?: string): string | undefined {
-  const scrubbed = redactGithubSourcedText(tail ?? "").slice(-SENTRY_TAIL_CHARS);
+  const scrubbed = redactOutputForDisplay(tail ?? "").slice(-SENTRY_TAIL_CHARS);
   return scrubbed || undefined;
 }
 
@@ -1759,7 +1784,7 @@ const DEFAULT_AUDIT_TAIL_CHARS = 500;
 // the inline-code table cell into rendered markdown (image-autofetch / banner
 // injection). Mirrors the github-sourced-text redaction discipline.
 export function formatTailForIssue(tail: string | undefined): string {
-  const scrubbed = redactGithubSourcedText(tail ?? "").slice(
+  const scrubbed = redactOutputForDisplay(tail ?? "").slice(
     -DEFAULT_AUDIT_TAIL_CHARS,
   );
   if (!scrubbed) return "(empty)";

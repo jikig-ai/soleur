@@ -231,7 +231,10 @@ call site learns why, and this ledger shows the cumulative position — the same
 an ORPHAN and reddens; the check is a bijection in both directions, because a one-directional check
 is where offenders go to be forgotten.
 
-**Ceiling governance, and its single home.** The exemption ledger's ceiling is **17** (raised 16 → 17 at #13974 for one impostor tag `origin/<b>` that
+**Ceiling governance, and its single home.** The exemption ledger's ceiling is **18** (raised 17 → 18 at #14436 for the one
+upstream release tag `scripts/iron-proxy-build.sh` fetches into the new repository it makes for a build, which Go needs to stamp the
+version; that script unsets every `GIT_*` variable first, because a preset `GIT_DIR` beats `git -C` and would send the tag to the
+caller's repository; earlier 16 → 17 at #13974 for one impostor tag `origin/<b>` that
 `ship-unpushed-commits-gate.test.sh` T-merged-10 creates inside its own mktemp fixture repo, the only row that kills a
 `--tags` mutant of the stranded-commit count; earlier 14 → 16 at #13231 (landed in PR #13272) for two
 branch-named tags `ship-local-merge-no-remote.test.sh` creates inside its own mktemp fixture repos;
@@ -243,6 +246,9 @@ Raising it is an edit to this ADR AND to the two `LEDGER_CEILING=<n>` sed patter
 `scripts/battery-tag-authorship-mutations.test.sh` (rows R7/R8), which would otherwise stop
 matching. That second half is fail-CLOSED — a mutation that does not land is scored as a failed
 row, never as a pass — but it is a four-place edit and calling it a one-place edit understates it.
+An entry for a `fetch` or `pull` must also be dropped in the mutation rows that hide its site, where it would be an orphan (#14436):
+in R4b when the command carries both `--no-tags` and a positive tag request, in R15 when it carries neither, and always in R14b
+when it is in shell form (R14b leaves the array form alone).
 The point stands: a ceiling raised locally to make a run green is not a ceiling. A ceiling paired with the bijection can be loose; without the bijection
 it is satisfied equally by an empty ledger and by a ledger full of ghosts.
 

@@ -56,14 +56,16 @@ concurrency:
 
 env:
   INFRA_DIR: apps/web-platform/infra
-  CLOUDFLARED_VERSION: "2026.10.4"
-  CLOUDFLARED_SHA256: "ae5e8add7884b0531d66bbca4570d1de491ff6da51e4ebe7eb160cdf241d9e42"
+  CLOUDFLARED_VERSION: "2026.12.2"
+  CLOUDFLARED_SHA256: "758796d8fdea3c095a6899865e50a7a80b99d12d63a6e0e881ac14dcb1da51c2"
 
 jobs:
   probe:
     if: github.ref == 'refs/heads/main'
     environment: ssh-bridge
-    runs-on: ubuntu-24.04
+    # Pinned to Ubuntu 26.04 LTS (OpenSSH >= 9.9) so live jump dials negotiate mlkem768x25519-sha256
+    # without floating-label drift (#13777).
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1

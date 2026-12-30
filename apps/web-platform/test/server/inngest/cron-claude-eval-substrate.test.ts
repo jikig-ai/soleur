@@ -1480,12 +1480,12 @@ describe("spawnClaudeEval — stdout tail capture (#4773 PR-A)", () => {
 
   const TOKEN = "ghs_FAKEtoken0123456789ABCDEFghijklmnop";
 
-  async function runFakeEval(spawnCwd: string, extra: { captureFinalMessage?: boolean } = {}) {
+  async function runFakeEval(spawnCwd: string, extra: { captureFinalMessage?: boolean; flags?: string[] } = {}) {
     return spawnClaudeEval({
       loadPlugin: false,
       spawnCwd,
       installationToken: TOKEN,
-      flags: ["--print"],
+      flags: ["--print", "--model", "test-model", "--"],
       prompt: "ignored by the fake bin",
       maxTurnDurationMs: 10_000,
       cronName: "cron-bug-fixer",
@@ -1496,6 +1496,39 @@ describe("spawnClaudeEval — stdout tail capture (#4773 PR-A)", () => {
   }
   // #7122 P2-3 — finalMessage exists only for a caller that opts in.
   const runCapturing = (spawnCwd: string) => runFakeEval(spawnCwd, { captureFinalMessage: true });
+
+  // Without a model the CLI picks its own default, so a pin bump would change the model and the price unseen.
+  describe("refuses to start a process when the flags name no model", () => {
+    const FLAGS = ["--print", "--model", "test-model", "--max-turns", "3", "--"];
+    /** Runs a fake CLI that leaves a file, and says whether it ran. */
+    const attempt = async (flags: string[]) => {
+      const cwd = installFakeClaudeBin(`require("node:fs").writeFileSync("started", process.argv.slice(2).join("\\n"));`);
+      const error = await runFakeEval(cwd, { flags }).then(() => null, (e: Error) => e.message);
+      return { error, started: existsSync(join(cwd, "started")) };
+    };
+
+    it.each<[string, string[]]>([
+      ["inline flags without it", ["--print", "--"]],
+      ["no flags", []],
+      ["a slice that cuts it off", FLAGS.slice(3)],
+      ["--model after the separator", ["--print", "--", "--model", "test-model"]],
+      ["--model with no value before the separator", ["--print", "--model", "--"]],
+      ["--model as the last flag, where the prompt would be its value", ["--print", "--model"]],
+      ["--model followed by another flag", ["--print", "--model", "--max-turns", "3", "--"]],
+      ["an empty value", ["--print", "--model", "", "--"]],
+    ])("%s", async (_name, flags) => {
+      const { error, started } = await attempt(flags);
+      expect(error).toMatch(/cron-bug-fixer: flags must name a model/);
+      expect(started).toBe(false);
+    });
+
+    it.each<[string, string[]]>([
+      ["with a separator", FLAGS],
+      ["without one", ["--print", "--model", "test-model"]],
+    ])("starts it when the model is named, %s", async (_name, flags) => {
+      expect(await attempt(flags)).toEqual({ error: null, started: true });
+    });
+  });
 
   // #8603 — the pinned CLI treats an unknown `--effort` VALUE as a warning, not
   // an error: it writes `Unknown --effort value '<v>' — ignoring it and using
@@ -1624,7 +1657,7 @@ describe("spawnClaudeEval — stdout tail capture (#4773 PR-A)", () => {
     costMarkerMock.mockReset();
     const resultLine = JSON.stringify({
       type: "result", subtype: "error_max_budget_usd", is_error: true, num_turns: 7,
-      result: "stopped", total_cost_usd: 2.5, modelUsage: { "claude-sonnet-5-5": {} }, permission_denials: [],
+      result: "stopped", total_cost_usd: 2.5, modelUsage: { "claude-sonnet-5-6": {} }, permission_denials: [],
     });
     const spawnCwd = installFakeClaudeBin(`process.stdout.write(${JSON.stringify(resultLine)} + "\\n");`);
     await runFakeEval(spawnCwd);
@@ -1702,6 +1735,22 @@ describe("spawnClaudeEval — stdout tail capture (#4773 PR-A)", () => {
     const res = await runCapturing(installFakeClaudeBin(`process.stdout.write("Error: Reached max turns (80)\\n");`));
     expect(res.finalMessage).toBeUndefined();
     expect(res.finalMessageTruncated).toBeUndefined();
+  });
+
+  // The CLI ends a cut run on `stop_sequence` and names the cut in `api_error` (measured, #14551).
+  it.each([
+    [{ is_error: true, stop_reason: "refusal" }, "refusal"],
+    [{ is_error: true, stop_reason: "stop_sequence", api_error: "max_output_tokens" }, "max_tokens"],
+    [{ is_error: true, stop_reason: "max_tokens" }, "max_tokens"],
+    [{ is_error: true, stop_reason: "model_context_window_exceeded" }, "model_context_window_exceeded"],
+    [{ is_error: true, stop_reason: "schema_enforcement_failed" }, "schema_enforcement_failed"],
+    [{ is_error: true, subtype: "error_max_turns", stop_reason: "tool_use" }, undefined],
+    [{ stop_reason: "end_turn" }, undefined],
+    [{ stop_reason: "new_reason" }, undefined],
+    [{}, undefined],
+  ])("a result event with %j has unfinishedStop %s", async (extra, stop) => {
+    const res = await runFakeEval(installFakeClaudeBin(emitLine(resultEvent("x", extra))));
+    expect(res.unfinishedStop).toBe(stop);
   });
 
   it("#7122: a result EVENT without a string `result` (error_max_turns) is also absent, not the two-character empty-string stand-in", async () => {
@@ -1879,7 +1928,7 @@ describe("parseClaudeResultLine (AC4 — result-event cost capture)", () => {
     result: "stopped: budget",
     total_cost_usd: 4.02,
     usage: { input_tokens: 10, output_tokens: 20, cache_read_input_tokens: 30, cache_creation_input_tokens: 40 },
-    modelUsage: { "claude-opus-5-5": { costUSD: 4.02 } },
+    modelUsage: { "claude-opus-5-6": { costUSD: 4.02 } },
   });
 
   it("#8611: parses is_error, subtype and num_turns from the result event", () => {

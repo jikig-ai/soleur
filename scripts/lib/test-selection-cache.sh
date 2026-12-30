@@ -305,8 +305,12 @@ _sc_lookup() { # <key> <tree> <paths>
   _computed="$(LC_ALL=C awk 'index($0, "sum\t") == 1 {exit} {print}' <<<"$_raw" 2>/dev/null | cksum 2>/dev/null)" || _computed=""
   [[ -n "$_computed" && "$_computed" == "$_r_sum" ]] || return 1
 
-  LC_ALL=C awk '/^---BODY---$/ {p=1; next} /^---END-BODY---$/ {exit} p {print}' <<<"$_raw"
-  return 0
+  # Captured first: an awk that dies half way must be a miss, not a shorter selection. The test for an empty text stays: bash
+  # returns status 0 and no text when it gets no descriptor for the capture.
+  local _body=""
+  _body="$(LC_ALL=C awk '/^---BODY---$/ {p=1; next} /^---END-BODY---$/ {exit} p {print}' <<<"$_raw" 2>/dev/null)" || return 1
+  [[ -n "$_body" ]] || return 1
+  printf '%s\n' "$_body"
 }
 
 # Entry point called from scripts/test-all.sh right before spawning --enumerate-commands.

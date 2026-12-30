@@ -144,6 +144,53 @@ describe("Cloudflare outbound HTTPS adapter", () => {
     }
   });
 
+  describe("a GraphQL read (#14892 PR 4, Guard 2)", () => {
+    const NEW = '{"query":"{ synthesized }"}';
+    const send = async (body: string, url = "https://api.github.com/graphql") => {
+      const faults: string[] = [];
+      const decision = await handleCloudflareOutboundRequest(
+        { decide: async (): Promise<BrokerVerdict> => ({ outcome: "inject", class: "graphql", approvalId: null, stripHeaders: [], body: new TextEncoder().encode(body) }) },
+        { request: new Request(url, { method: "POST", headers: { "content-type": "application/json", "content-length": "9999" }, body: '{"query":"{ viewer { login } }"}' }), sni: "api.github.com" },
+        (op) => faults.push(op),
+      );
+      return { decision, faults };
+    };
+
+    it("goes on with the verdict's body and without the client's length", async () => {
+      const { decision, faults } = await send(NEW);
+      expect(faults).toEqual([]);
+      if (decision.action !== "inject") throw new Error(decision.action);
+      expect(decision.class).toBe("graphql");
+      expect(decision.request.headers.get("content-length")).toBeNull();
+      expect(await decision.request.text()).toBe(NEW);
+    });
+
+    it.each([
+      ["an empty body", "", undefined],
+      ["a REST address", NEW, "https://api.github.com/repos/acme/widgets/pulls"],
+      ["another spelling of the address", NEW, "https://api.github.com/graphql?x=1"],
+      ["another host", NEW, "https://github.com/graphql"],
+    ])("%s is refused", async (_what, body, url) => {
+      const { decision, faults } = await send(body, url);
+      expect(decision.action).toBe("reject");
+      expect(faults).toEqual(["unsafe-inject"]);
+    });
+  });
+
+  it.each([
+    ...["/graphql", "/graphql?x=1", "/%67raphQL/", "//graphql", "/%2Fgraphql", "/graphql%2F", "/graphql%20", "/graphql%3Fx"].map((path) => `api.github.com${path}`),
+    "api.github.com./graphql",
+  ])("the client's own body never goes to %s (#14892)", async (address) => {
+    const faults: string[] = [];
+    const decision = await handleCloudflareOutboundRequest(
+      { decide: async (): Promise<BrokerVerdict> => ({ outcome: "inject", class: "rest", approvalId: null, stripHeaders: [] }) },
+      { request: new Request(`https://${address}`, { method: "POST", body: '{"query":"{ viewer { login } }"}' }), sni: "api.github.com" },
+      (op) => faults.push(op),
+    );
+    expect(decision.action).toBe("reject");
+    expect(faults).toEqual(["unsafe-inject"]);
+  });
+
   it("fails closed with unsafe-inject on non-HTTPS, userinfo URLs, or incomplete over-cap bodies", async () => {
     const injectInterceptor = {
       async decide(): Promise<BrokerVerdict> {
@@ -187,6 +234,26 @@ describe("Cloudflare outbound HTTPS adapter", () => {
     );
     expect(overCapFaults).toEqual(["unsafe-inject"]);
     expect(overCapDecision.action).toBe("reject");
+  });
+
+  // PR-3e (CTO O5): this adapter has no production importer and no forward arm yet, so it refuses one by name.
+  it("a forward verdict -> reject with the unsupported-outcome fault: nothing is sent", async () => {
+    const faults: string[] = [];
+    const decision = await handleCloudflareOutboundRequest(
+      {
+        async decide(): Promise<BrokerVerdict> {
+          return { outcome: "forward", stripHeaders: ["authorization"] };
+        },
+      },
+      { request: new Request("https://api.github.com/repos/other/repo", { method: "GET", headers: { Authorization: "token x" } }), sni: "api.github.com" },
+      (op) => faults.push(op),
+    );
+    expect(faults).toEqual(["unsupported-outcome"]);
+    expect(decision.action).toBe("reject");
+    if (decision.action === "reject") {
+      expect(decision.outcome).toBe("deny");
+      expect(decision.response.status).toBe(403);
+    }
   });
 
   it("renders deny/pending responses with no-store, handles unsupported-outcome, handler-catch, and throwing fault sinks", async () => {

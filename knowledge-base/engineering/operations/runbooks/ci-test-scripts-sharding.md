@@ -29,13 +29,13 @@ rows; for leg-balance corrections use the full
 | Job | Legs | Contents | Worst leg |
 |---|---|---|---|
 | `test-scripts` | K=12 | light `scripts` group, manifest lookup + hash fallback | read the committed `scripts/suite-shard-legs.tsv` totals — per-leg predicted suite time drifts with every regen (the ~9.5-min figure once written here measured 54.9 min on the worst leg by #11562). Post-#11562 the atomic mega-suites register as `--rows` arms: `scripts/test-all-affected-{a,b,c,d}` (DECLARED_TOTAL=38 → 1-13/14-32/33-35/36-38); the orphan-suite battery is two `--rows` halves (Measured history 2026-09-26). The replay triple's arms retired with S4 on 2026-11-09. |
-| `test-scripts-heavy` | K=3 | heavy manifest lookup + hash fallback | read `scripts/suite-durations-heavy.tsv` (atomic floor ≈ 12.4 min + setup on 2026-12-14 medians) |
+| `test-scripts-heavy` | K=3 | heavy manifest lookup + hash fallback | read `scripts/suite-durations-heavy.tsv` (atomic floor ≈ 5.0 min + setup on 2026-12-27 medians) |
 | `shard-totality-mutations` | 3 | battery rows split `--rows 1-14` / `15-28` / `29-42` | ~6 min each + setup |
 
 Heavy legs (manifest-assigned, sticky-LPT over measured durations):
-`1/3` → `tests/scripts/registry-gate-mutation-battery`,
-`2/3` → `scripts/battery-tag-authorship-mutations` + `scripts/jump-flip-preflight`
-(moved from the light group by #12867 PR 2: ~8.5 min, too slow for the ratchet lane),
+`1/3` → `tests/scripts/registry-gate-mutation-battery` + `scripts/battery-tag-authorship-mutations`,
+`2/3` → `scripts/jump-flip-preflight`
+(moved from the light group by #12867 PR 2: then ~8.5 min, too slow for the ratchet lane),
 `3/3` → `.github/scripts/test/run-all.sh`. If `want_scripts_heavy` gains a
 registration the untabled label hash-falls onto a leg — total but
 unbalanced until a regen; widen the matrix deliberately, and let
@@ -100,7 +100,10 @@ python3 scripts/regenerate-shard-manifest.py --group heavy --runs 5 --write
 # With --timings-dir (offline inputs) re-list the newest green merge_group runs right
 # before --write and require "0 at floor" in the dry-run summary: a suite that
 # landed after your staged runs is priced at the floor until a run carries its
-# timing, and the leg it shares then looks lighter than it is (#9449).
+# timing, and the leg it shares then looks lighter than it is (#9449). One
+# exception: a branch-priced window cannot take newer runs, so a suite that
+# reached main after its commit stays at the floor and the commit names it (see
+# "Re-price from a branch" below).
 # INFRA (#8736): the infra table lives at apps/web-platform/infra/suite-shard-legs.tsv.
 # Its runs are green infra-validation.yml runs on main (the suite-timings-infra-N
 # artifacts — paths-filtered, so many green runs contribute nothing). --runs N
@@ -346,6 +349,82 @@ heavy table.
    re-runs the gate, so that pasted output is the reviewer's evidence that step 4 ran on the
    edited table.
 
+### Re-price from a branch (ADR-240, #14478)
+
+Use this when the PR itself changes what suites cost. The runs `--runs 5` fetches
+measured the code before the PR. The rules and their reasons are in ADR-240,
+"Amended 2026-12-26 (#14478)". The steps:
+
+1. Commit two things: the number of runs (nine for #14478, never fewer than five) and
+   the list of suites whose growth may be acknowledged. Only a suite that gained
+   coverage may be on the list.
+2. Finish every suite edit **and the code review**, merge main and push. That commit is
+   **S**. A review fix to a priced suite after S voids the window: it cost #14478 nine
+   runs. Keep the PR a draft with auto-merge off, and push nothing until the window is
+   full, review attestation commits included: a dispatch runs the branch head.
+3. Dispatch one run per workflow at a time. `ci.yml` groups dispatches by commit and
+   the monitor has one dry-run group for all branches, so a third run cancels the
+   pending one:
+
+   ```bash
+   gh workflow run ci.yml -R jikig-ai/soleur --ref <branch>
+   gh run list -R jikig-ai/soleur --workflow main-health-monitor.yml -L 5 --json databaseId,status,headBranch
+   gh workflow run main-health-monitor.yml -R jikig-ai/soleur --ref <branch> -f dry_run=true
+   ```
+
+4. Qualify each run before reading a price: head commit S, event `workflow_dispatch`,
+   every light and heavy scripts leg `success`, one timing file per leg. Never drop a
+   run for being slow.
+
+   ```bash
+   W="$(mktemp -d)"   # once; keep it for step 5
+   gh api repos/jikig-ai/soleur/actions/runs/$RUN -q '[.head_sha,.event]|@tsv'
+   gh api "repos/jikig-ai/soleur/actions/runs/$RUN/jobs?per_page=100" --paginate \
+     -q '.jobs[]|select(.name|test("^test-scripts"))|[.name,.conclusion]|@tsv'
+   gh run download $RUN -R jikig-ai/soleur -p 'suite-timings-scripts-*' -D "$W/r$RUN"
+   find "$W/r$RUN" -name suite-timings.tsv | wc -l   # one per leg
+   ```
+
+5. Merge main, commit the merge, then regenerate. The merge comes first because the gate
+   compares with the merge base of `origin/main`. `--allow-growth` acknowledges every
+   violation in that write, so compare the refusal with the list first. A refused
+   `--write` leaves the tables untouched.
+
+   ```bash
+   DIRS=(); for r in <run ids>; do DIRS+=(--timings-dir "$W/r$r"); done
+   LISTED="'(<label regex>|<label regex>)':"   # the list from step 1, as labels from column 1 of the durations table
+   undo() { git checkout HEAD -- scripts/suite-durations.tsv scripts/suite-shard-legs.tsv scripts/suite-durations-heavy.tsv scripts/suite-shard-legs-heavy.tsv; exit 1; }
+   python3 scripts/regenerate-shard-manifest.py --group heavy "${DIRS[@]}" --write || undo
+   python3 scripts/regenerate-shard-manifest.py "${DIRS[@]}" --write 2>"$W/refusal.txt"; rc=$?
+   cat "$W/refusal.txt"
+   if [ "$rc" -eq 2 ] && grep -q 'weight drift refusal' "$W/refusal.txt" &&
+      ! grep -E 'per-suite drift|total measured weight' "$W/refusal.txt" | grep -qvE "$LISTED"; then
+     python3 scripts/regenerate-shard-manifest.py "${DIRS[@]}" --allow-growth --write || undo
+   elif [ "$rc" -ne 0 ]; then undo
+   fi
+   ```
+
+   Copy each label exactly. Most end in `.test.sh`, but some do not: `scripts/lint-encryption-posture`.
+   `cut -f1 scripts/suite-durations.tsv | grep -xE '<label regex>'` must print it. Correcting a
+   spelling in `LISTED` is not extending the list. If the heavy write is refused for a listed suite,
+   run it with the same check on its refusal.
+
+   A refusal that names any other suite, or the total weight: make that suite faster, then take a new S
+   and a new window. Do not add runs, drop runs or extend the list.
+6. If main changes a shard table before the PR lands, take main's tables, commit the
+   merge and repeat step 5 on the same runs. Never merge the tables by hand. The write
+   replaces every row that main priced after S, with the floor when S never ran that
+   suite: name those rows in the commit. The generator prints only the ones that went from
+   `measured` to the floor, so list them with
+   `git fetch origin main && git diff <S>...origin/main -- scripts/suite-durations.tsv scripts/suite-durations-heavy.tsv`.
+   Use three dots: two would also list every row this PR priced.
+   An `estimate` row is replaced too, and the legs are packed with the floor price. If the
+   suite is known to be slow, take a new S that has it.
+7. After landing, do not re-price from `merge_group` runs until five of them contain
+   the landing commit, and do not act on a drift-watch finding from older runs: they
+   measured the code before the PR. A growth refusal in that time is not a reason to
+   pass `--allow-growth`; it would bring the old prices back.
+
 ## The drift watch (`shard-balance-watch`, #11564)
 
 A weekly advisory probe (`Tue 09:41 UTC` + `workflow_dispatch`) scans up to
@@ -375,7 +454,8 @@ flagged-set hash changes, resolution comment + close on all-clear.
 Why `merge_group` and `--timings-dir`, not `--runs`: `push-dedupe` elides the
 shards job on main `push` runs, so they routinely carry no timings artifacts;
 merge_group runs are the canonical as-merged full-matrix run and artifacts
-live 14 days. To re-price the whole table from the probe's population:
+live 14 days. After a branch re-price, first wait as step 7 above says. To re-price the
+whole table from the probe's population:
 `gh run download <id> -R jikig-ai/soleur -p 'suite-timings-scripts-*' -D <dir>`
 per run, then `--timings-dir <dir> … --write` (without `--drift-report`; the
 probe's measurement path and the regen path are one generator). That
@@ -997,6 +1077,64 @@ span to the NEXT registered mark.
     since `#14513`, see §Serial-only pricing; `W=2` inflates
     `BOUND_PERFECT` by `+18.2%`), and stripping comment-only `lock:test-all`
     derivations in `scripts/lib/test-suite-lanes.sh`.
+- **#14478 (full light and heavy re-price, 2026-12-28):**
+  - **Growth acknowledged for this re-price (list fixed before any pricing run):**
+    `plugins/soleur/test/r2-state-move.test.sh`, `scripts/pre-push-ratchet-lane`
+    and `scripts/lint-encryption-posture`. Each one gained real coverage since its
+    last price; the assertion floors below are from git. Every other suite the
+    ADR-312 gate refused on 2026-12-26 was made faster instead. A refusal that
+    names a suite outside this list is not acknowledged: make that suite faster.
+
+    | Suite | Reason | Assertion floor | Price growth with main's code, before the speed-ups (final prices below) |
+    |---|---|---|---|
+    | `r2-state-move` | the second state-move phase and its index pins (`b6a9003d69`, `c706e51402`) | 1343 → 2893 (2.15x) | 28 s → 95 s (3.4x) |
+    | `pre-push-ratchet-lane` | duration-scaled bounds, host-overload sampling and the `origin/main` comparison (#14357, #14407, #14476, #14477) | 304 → 386 (1.27x) | 108 s → 185 s (1.7x) |
+    | `lint-encryption-posture` | the stage-runner ledger rows (#14442) | 394 → 468 (1.19x) | 24 s → 43 s (1.8x) |
+
+  - **Runs.** Nine `workflow_dispatch` runs of one commit, `345b057ac2`, on two workflows: `ci.yml`
+    52312074518, 52324736747, 52336950594, 52350394752 and `main-health-monitor.yml` (dry run)
+    52299849565, 52311984019, 52321587612, 52330819835, 52342945983. The count was fixed before the first
+    dispatch and no price was read before the last run ended. One run was replaced: 52299840441, whose leg 1
+    lost its runner. Two earlier nine-run windows did not land: `d07c3142f6` was refused on five unlisted suites,
+    which were made faster together with 13 others, and `e4960b94e5` was accepted but voided when review fixes
+    edited priced suites.
+  - **Light.** 902 suites, 896 measured and 6 at the floor, total 15150.1 s (main's table: 16007.9 s). Predicted
+    legs 1 to 12: 1293.1, 1244.2, 1257.0, 1242.8, 1241.8, 1291.0, 1260.9, 1294.4, 1235.7, 1241.1, 1263.3 and
+    1284.6 s. Spread **58.7 s**; 60 rows sit on another leg than on main. Main's assignment at these same prices has a slowest
+    leg of 1788 s and a spread of 963 s, so moving the rows alone cuts the slowest light leg by 28%. That is a
+    model of the assignment, not a measurement of main before this PR; the saving from the faster suites comes
+    on top.
+  - **Heavy.** 4 suites, all measured, total 893.9 s. Predicted legs: 247.7, 292.1 and 354.1 s. Spread
+    **106.4 s**; `battery-tag-authorship-mutations` moved to leg 1/3. Leg 3/3 is one suite,
+    `.github/scripts/test/run-all.sh`, so no assignment can shorten it. Accepted without `--allow-growth`.
+  - **Refused, then acknowledged** (both on the list above; medians of the nine runs, after the speed-ups):
+    `r2-state-move` 28.2 s → 99.6 s (3.5x, for 2.15x the assertions) and `lint-encryption-posture` 24.1 s →
+    43.4 s (1.8x, for 1.19x). `pre-push-ratchet-lane` priced at 130.9 s (1.21x) and was not refused.
+  - **Priced before main's last edits.** Main edited these suites after `345b057ac2`, so they keep the price of
+    that commit. Heavy: `jump-flip-preflight` and `battery-tag-authorship-mutations`. Light: `affected-tests`,
+    `argv-bearer-sweep`, `bastion-boot-verify`, `bastion-host-replace-gate`, `battery-tag-authorship`,
+    `break-glass-git-data-refusal`, `cf-account-migration-scope`, `changed-path-readers`, `compound-promote`,
+    `context-sanitize`, `destroy-guard-counter-web-platform`, `dispatch-web-redeploy`, `fanout-suite-scope`,
+    `git-data-host-replace-gate`, `grep-q-pipe-guard`, `guard-vacuity-floor`, `infra-privileged-tier-census`,
+    `infra-triggers`, `infra-validation-detect`, `jump-holder-gate`, `lint-encryption-posture`, `npm-publish-oidc`,
+    `operator-script`, `r2-p4-fence`, `r2-state-move`, `scheduled-egress-injector-watch`, `scratch-session`,
+    `seat-liveness`, `sentry-events-dataset-pins`, `ship-battery-refusal-wait`, `test-affected-derive`,
+    `test-affected-derive-cache`, `test-all-affected-{a,b,c,d}`, `test-all-group-affected`, `test-selection-cache`,
+    `tunnel-connector-census` and `web1-quiesce-gate`. Main added six suites after it, which are at the 2.2 s floor
+    until a later re-price measures them: `web1-luks-rehearsal-plan-shape`, `web1-luks-rehearsal-workflow`,
+    `push-after-commit`, `inngest-stunnel-pqc-13778` (it replaced `inngest-tls-soak-10136`),
+    `web-worktree-flush-workflow` and `claude-5-6-watch-14844`. In merge-queue runs `push-after-commit` takes 11 to
+    17 s and `web1-luks-rehearsal-workflow` 5 to 6 s, about 1% of a leg.
+  - **Regenerated before landing.** Main changed the light tables while this PR waited to merge (#14872, #14890,
+    #14891, #14870, #14839). The tables above come from main's tables and the same nine runs (runbook step 6); no
+    price was edited by hand.
+  - **Caps.** `test-all-infra-coverage-notice` prices at 208.1 s against the 600 s cap.
+    `registry-gate-mutation-battery` prices at 189.6 s, so its 961 s exemption row is gone (#11679). No
+    cap, bound or timeout was raised.
+  - **Reading a slow leg.** Runner speed alone moves a leg a lot: in these nine runs the median suite of a light
+    leg took 0.74x to 1.27x its final price (108 legs). In the second window one leg of run 52097729854 took
+    58 min because `actions/checkout` hung for 1713 s; its suites took 1718 s, as usual. Read the step times
+    before blaming a suite.
 
 ## Runner-availability data (why extra legs are not free)
 
@@ -1101,6 +1239,9 @@ cannot execute.
    `plugins/soleur/test/scripts-shard-totality-mutations.sh`. CI never runs
    the battery without `--rows`, so `MIN_KILLED` and `MIN_CHECKS` are checked
    only by a local full run.
+   When the last arm would come near its 1,200 s step limit, move the arm
+   boundaries instead of growing it: the same files change, plus every
+   earlier arm (PR #14924: 544 to 555 rows, arms 1-202, 203-363, 364-555).
 7. **Seeding prices**: a hand-seeded arm price stamps `src=estimate` in
    `scripts/suite-durations.tsv` — never `measured`. An estimate supplies
    weight but stays out of the floor median and the measured-only drift

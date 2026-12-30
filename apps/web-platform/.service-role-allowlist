@@ -451,6 +451,11 @@ apps/web-platform/server/kb-sync-held-refresh.ts
 apps/web-platform/server/workspace-tree-erasure-reconciler.ts
 apps/web-platform/server/workspace-tree-orphan-sweep.ts
 
+# 2026-12-27 (#12870, ADR-358) — the unflushed-work executor, a one-shot container with no user in scope that counts every workspace
+# copy on one host. PERMANENT: per workspace it calls the service-role-only owner_gone RPC of migration 195 and counts
+# workspace_members rows (head-only, no row read). It logs no id: 8-hex hash prefixes only.
+apps/web-platform/server/worktree-flush.ts
+
 # 2026-12-15 (#11637 PR-3c, CTO T2/T3) — Credential broker B-1/B-11 admission store reader and production
 # egress-chain channel dependencies. PERMANENT: both call strictly service-role-only SECURITY DEFINER RPCs
 # (`check_credential_broker_b1_admission` in migration 202; `list_live_approvals`, `consume_approval`, and
@@ -480,3 +485,8 @@ apps/web-platform/server/opencode-offboarding.ts
 # performs zero tenant/binding DB writes (proven by Guard 1 AST scan in test/recheck-repo-bindings.test.ts)
 # and emits aggregate counts only (zero workspace IDs, user IDs, GitHub logins, or repo URLs).
 apps/web-platform/server/inngest/functions/cron-repo-binding-recheck.ts
+
+# 2026-12-29 (#14806, cto-ruling-pr-1b-1.md Q7) — PERMANENT: reads `workspaces.repo_disconnected_at`
+# (migration 215), which members cannot select (they get it only in their own data export). One primary-key read of that single column, for a
+# workspace id whose membership was verified when its session started. Reports carry an 8-hex hash prefix, never the id.
+apps/web-platform/server/workspace-disconnect-record.ts

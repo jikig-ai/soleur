@@ -64,23 +64,35 @@ describe("contract shapes (type tests)", () => {
     expectTypeOf<keyof InterceptedRequest>().toEqualTypeOf<"method" | "host" | "connectTarget" | "sni" | "requestTarget" | "headers" | "body">();
     expectTypeOf<InterceptSession["binding"]>().toEqualTypeOf<VendBinding>();
     expectTypeOf<InterceptSession["repositories"]>().toEqualTypeOf<readonly string[]>();
+    expectTypeOf<InterceptSession["repositoryIds"]>().toEqualTypeOf<readonly number[]>();
+    // #14893: required, so a session built without it does not compile; null means unknown and refuses every push.
+    expectTypeOf<InterceptSession["defaultBranch"]>().toEqualTypeOf<string | null>();
     expectTypeOf<InterceptSession["credentialStandIn"]>().toEqualTypeOf<string | undefined>();
   });
 
-  it("no verdict variant has a field that can hold a token, a header value or a body (AC-B19)", () => {
+  it("no verdict variant has a field that can hold a token or a header value, and only a GraphQL read holds a body (AC-B19, #14892)", () => {
     expectTypeOf<keyof Variant<"passthrough">>().toEqualTypeOf<"outcome">();
-    expectTypeOf<keyof Variant<"inject">>().toEqualTypeOf<"outcome" | "class" | "approvalId" | "stripHeaders">();
+    type Inject = Variant<"inject">;
+    type Graphql = Extract<Inject, { class: "graphql" }>;
+    expectTypeOf<keyof Exclude<Inject, Graphql>>().toEqualTypeOf<"outcome" | "class" | "approvalId" | "stripHeaders">();
+    expectTypeOf<keyof Graphql>().toEqualTypeOf<"outcome" | "class" | "approvalId" | "stripHeaders" | "body">();
+    expectTypeOf<Graphql["body"]>().toEqualTypeOf<Uint8Array>();
+    expectTypeOf<Graphql["approvalId"]>().toEqualTypeOf<null>();
+    // PR-3e (CTO E1): a forward says which headers go, and nothing that could be read as a credential's class or approval.
+    expectTypeOf<keyof Variant<"forward">>().toEqualTypeOf<"outcome" | "stripHeaders">();
+    expectTypeOf<Variant<"forward">["stripHeaders"]>().toEqualTypeOf<readonly string[]>();
+    expectTypeOf<BrokerVerdict["outcome"]>().toEqualTypeOf<"passthrough" | "forward" | "inject" | "deny" | "pending">();
     expectTypeOf<keyof Variant<"deny">>().toEqualTypeOf<"outcome" | "reason" | "subreason" | "reply">();
     expectTypeOf<keyof Variant<"pending">>().toEqualTypeOf<"outcome" | "reason" | "approvalId" | "reply">();
     expectTypeOf<Variant<"inject">["class"]>().toEqualTypeOf<InjectClass>();
-    expectTypeOf<InjectClass>().toEqualTypeOf<"read" | "push-discovery" | "git-push" | "rest">();
+    expectTypeOf<InjectClass>().toEqualTypeOf<"read" | "push-discovery" | "git-push" | "rest" | "graphql">();
     expectTypeOf<Variant<"inject">["stripHeaders"]>().toEqualTypeOf<readonly string[]>();
     expectTypeOf<keyof BrokerReply>().toEqualTypeOf<"status" | "contentType" | "body">();
     // CTO R1: a text or JSON reply is a string; a git-protocol reply on the two git POST legs is bytes.
     expectTypeOf<BrokerReply["contentType"]>().toEqualTypeOf<
-      "text/plain" | "application/json" | "application/x-git-receive-pack-result" | "application/x-git-upload-pack-result"
+      "text/plain" | "application/json" | "application/vnd.git-lfs+json" | "application/x-git-receive-pack-result" | "application/x-git-upload-pack-result"
     >();
-    expectTypeOf<Extract<BrokerReply, { body: string }>["contentType"]>().toEqualTypeOf<"text/plain" | "application/json">();
+    expectTypeOf<Extract<BrokerReply, { body: string }>["contentType"]>().toEqualTypeOf<"text/plain" | "application/json" | "application/vnd.git-lfs+json">();
     expectTypeOf<Extract<BrokerReply, { body: Uint8Array }>["contentType"]>().toEqualTypeOf<
       "application/x-git-receive-pack-result" | "application/x-git-upload-pack-result"
     >();

@@ -1,0 +1,8 @@
+# Generated from agents/support/community-manager.md by scripts/sync-vibe-adapter.ts — do not edit by hand.
+schema_version = 1
+agent_type = "subagent"
+display_name = "Community Manager"
+description = "Use this agent when you need to analyze community engagement, generate digests, or assess health metrics. Reads Discord, GitHub, X/Twitter, Bluesky, LinkedIn, and Hacker News data to produce community reports. Use social-distribute for broadcasting; use this agent for monitoring."
+safety = "neutral"
+disabled_tools = ["task"]
+instructions = "Soleur agent soleur:support:community-manager (canonical definition: agents/support/community-manager.md). Run scripts/install-vibe-adapter.ts to materialize full inlined instructions for Mistral Vibe."

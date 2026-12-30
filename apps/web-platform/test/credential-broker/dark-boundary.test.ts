@@ -159,7 +159,8 @@ describe("dark boundary", () => {
       const src = stripComments(sources.get(file) ?? "", file);
       expect(src.length).toBeGreaterThan(100);
       expect(src).not.toMatch(/\brequire\b|\bimport\s*\(/);
-      return [...src.matchAll(/\bfrom\s*["'`]([^"'`]*)["'`]|\bimport\s*["'`]([^"'`]*)["'`]/g)].map((m) => m[1] ?? m[2]).sort();
+      // No backtick and no whitespace: a static specifier has neither, and an agent text may hold "from `gh api`" or end a line in "from ".
+      return [...src.matchAll(/\bfrom\s*["']([^"'\s]*)["']|\bimport\s*["']([^"'\s]*)["']/g)].map((m) => m[1] ?? m[2]).sort();
     };
     expect(imports("server/credential-broker/vend-audit-keys.ts")).toEqual(["./inject-hosts", "@/lib/is-uuid"]);
     expect(imports("server/credential-broker/inject-hosts.ts")).toEqual([]);
@@ -167,6 +168,9 @@ describe("dark boundary", () => {
     expect(imports("server/credential-broker/vend-limits.ts")).toEqual([]);
     expect(imports("server/credential-broker/vend-agent-text.ts")).toEqual(["./inject-hosts", "./vend-audit-keys"]);
     expect(imports("lib/is-uuid.ts")).toEqual([]);
+    // #13872: the REST body parser names canonical.ts in a type only, so the two form no import cycle at run time.
+    expect(imports("server/approval/vend-rest-body.ts")).toEqual(["./canonical"]);
+    expect(sources.get("server/approval/vend-rest-body.ts")).toMatch(/^import type \{ VendRestTemplate \} from "\.\/canonical";$/m);
   });
 
   it("the flag is named only by flag.ts, through its one reader (the bulk flag snapshot names no flag)", () => {

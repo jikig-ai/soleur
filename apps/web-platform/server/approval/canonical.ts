@@ -43,11 +43,14 @@
  */
 
 import { createHmac } from "node:crypto";
+// Its own line: row G1-K3 of approval-guard1-mutation.test.sh edits the exact text of the line above.
+import { createHash as bodyDigest } from "node:crypto";
 import { z } from "zod/v4";
 import { isUuid } from "@/lib/is-uuid";
 // The one sanctioned import of the credential broker from server/approval/ (#11637): the import-free inject-host tuple.
 import { isGithubInjectHost } from "@/server/credential-broker/inject-hosts";
 import { CREDENTIAL_VEND_TOOL, type ApprovalToolName, isToolCallApprovalTool } from "./tools";
+import { isStorable, parseVendRestBody, VEND_REST_BODY_CAP_BYTES } from "./vend-rest-body";
 
 export const CANONICAL_VERSION = 1 as const;
 
@@ -59,7 +62,7 @@ export interface CanonicalAction {
   fields: { [k: string]: CanonicalValue };
 }
 
-/** The two vend kinds that have a canonical schema (#11637). graphql and reads are refused upstream and have none. */
+/** The two vend kinds that have a canonical schema (#11637). graphql and reads never get an approval, so they have none. */
 export type VendKind = "git-push" | "rest";
 
 /**
@@ -330,13 +333,6 @@ function dropUndefined(o: Record<string, unknown>): { [k: string]: CanonicalValu
   return out as { [k: string]: CanonicalValue };
 }
 
-/** Whether every string (keys too) can be saved: `jsonb` holds neither U+0000 nor an unpaired surrogate. */
-function isStorable(v: unknown): boolean {
-  if (typeof v === "string") return !v.includes("\u0000") && v.isWellFormed();
-  if (typeof v !== "object" || v === null) return true;
-  return Object.entries(v).every(([k, x]) => isStorable(k) && isStorable(x));
-}
-
 /** Test-only: each spec's input object, so the drift test can walk the canonical side too. The runtime never reads it. */
 export const __test_only__ = {
   specInputs: Object.freeze(Object.fromEntries(Object.entries(SPECS).map(([tool, spec]) => [tool, spec.input]))),
@@ -378,8 +374,9 @@ export function handlerArgsKey(tool: string, input: unknown): string {
 }
 
 // ---------------------------------------------------------------------------
-// The vend action (#11637, CLO B-5). Strict per-kind schemas: an unknown key is an error, never stripped. No body field
-// exists in either kind (`body_sha256` binds a REST body; a push binds its ref updates). `kind` and `host` come from their
+// The vend action (#11637, CLO B-5). Strict per-kind schemas: an unknown key is an error, never stripped. A REST
+// write carries its exact body text beside `body_sha256` (#13872; `isVendRestWrite` ties the two together), so the card shows
+// what the approval covers; a push has no body field and binds its ref updates. `kind` and `host` come from their
 // own arguments and are refused inside `fields`, so the request host is the ONLY source of `fields.host`.
 // ---------------------------------------------------------------------------
 
@@ -415,12 +412,32 @@ export const VEND_REST_ENDPOINTS = [
 
 const escapeRegExp = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-/** Whether `method path` is one template of VEND_REST_ENDPOINTS, instantiated with this repository exactly (CTO F52). Exported for the PR-3b1 egress policy (F92). */
-export function isVendRestEndpoint(method: string, path: string, repository: string): boolean {
-  return VEND_REST_ENDPOINTS.some((e) => {
+/** A path template of VEND_REST_ENDPOINTS: the key of the body's member tables (`vend-rest-body.ts`, #13872). */
+export type VendRestTemplate = (typeof VEND_REST_ENDPOINTS)[number]["path"];
+
+/** The template `method path` instantiates with this repository exactly (CTO F52), or null. */
+export function vendRestTemplate(method: string, path: string, repository: string): VendRestTemplate | null {
+  const row = VEND_REST_ENDPOINTS.find((e) => {
     const parts = e.path.split(/(\{repo\}|\{n\})/).map((p) => (p === "{repo}" ? escapeRegExp(repository) : p === "{n}" ? "[1-9][0-9]{0,9}" : escapeRegExp(p)));
     return e.method === method && new RegExp(`^${parts.join("")}$`).test(path);
   });
+  return row?.path ?? null;
+}
+
+/** Whether `method path` is one template of VEND_REST_ENDPOINTS, instantiated with this repository exactly (CTO F52). Exported for the PR-3b1 egress policy (F92). */
+export function isVendRestEndpoint(method: string, path: string, repository: string): boolean {
+  return vendRestTemplate(method, path, repository) !== null;
+}
+
+/**
+ * The one rule of a REST write (#13872): an allowlisted endpoint, a body within the cap, the body IS what `body_sha256` names,
+ * and the card can show every member of it. It stops at the first failure, so nothing over the cap is hashed or parsed.
+ */
+function isVendRestWrite(f: { method: string; path: string; repository: string; body: string; body_sha256: string }): boolean {
+  const template = vendRestTemplate(f.method, f.path, f.repository);
+  if (template === null || Buffer.byteLength(f.body, "utf8") > VEND_REST_BODY_CAP_BYTES) return false;
+  if (bodyDigest("sha256").update(f.body, "utf8").digest("hex") !== f.body_sha256) return false;
+  return parseVendRestBody(template, f.body) !== null;
 }
 
 /** The all-zero sha: as `old` the update creates the ref, as `new` it deletes it. */
@@ -434,8 +451,8 @@ export const isZeroCommitSha = (sha: string): boolean => /^0+$/.test(sha);
 export const VEND_FAST_FORWARD = ["yes", "no", "unknown"] as const;
 
 /**
- * The bounds of a push action, exported so the receive-pack parser and the classifier refuse what this schema would refuse,
- * before any walk or approval read (review of #13848, perf P1 and pattern F-p9). The push-option bounds are restated on the
+ * The bounds of a push action, exported so the receive-pack parser refuses what this schema would refuse, before any walk
+ * or approval read (review of #13848, perf P1 and pattern F-p9); the classifier allows one update (#14893). The push-option bounds are restated on the
  * `push_options` line below, which test/approval-guard1-mutation.test.sh anchors on (row G1-CV1);
  * test/credential-broker/receive-pack.test.ts pins that this schema enforces exactly these four values.
  */
@@ -470,8 +487,10 @@ const VEND_SCHEMA = z.discriminatedUnion("kind", [
       // Kept (always "") so the hashed shape is unchanged (CTO F52): no endpoint of the table takes a query.
       query: z.literal(""),
       body_sha256: z.string().regex(/^[0-9a-f]{64}$/),
+      // The exact text of the request body (#13872), shown on the card and tied to `body_sha256` below.
+      body: z.string(),
     })
-    .refine((f) => isVendRestEndpoint(f.method, f.path, f.repository)),
+    .refine(isVendRestWrite),
 ]);
 
 const VEND_ACTION = z.strictObject({ v: z.literal(CANONICAL_VERSION), tool: z.literal(CREDENTIAL_VEND_TOOL), fields: VEND_SCHEMA });

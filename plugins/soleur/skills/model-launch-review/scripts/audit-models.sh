@@ -9,7 +9,8 @@
 #               pin / pricing / tier-map / dormant are FLAG-ONLY and never mutated here.
 #
 # Options:
-#   --root DIR  scan DIR instead of the git repo root (test harness uses this).
+#   --root DIR  scan DIR instead of the git repo root (test harness uses this). DIR may be a
+#               part of the repository, so a HELD file that is absent there is noted, not drift.
 #
 # Auto-fix surface = stale model IDs in config. Excluded from auto-fix (never mutated):
 #   test fixtures (*/test/*, *.test.*), archives (**/archive/**), spikes (*/spike/*),
@@ -20,9 +21,10 @@ set -euo pipefail
 
 ROOT=""
 MODE="audit"
+PARTIAL_TREE=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --root) ROOT="$2"; shift 2 ;;
+    --root) ROOT="$2"; PARTIAL_TREE=1; shift 2 ;;
     --detect) MODE="detect"; shift ;;
     --fix) MODE="fix"; shift ;;
     *) echo "unknown arg: $1" >&2; exit 64 ;;
@@ -52,13 +54,15 @@ esac
 # skill table + https://platform.claude.com/docs/en/about-claude/models/overview.md
 # (pricing: https://platform.claude.com/docs/en/about-claude/pricing.md).
 AUTOFIX_PAIRS=(
-  "claude-opus-5=claude-opus-5-5"
-  "claude-opus-4-8=claude-opus-5-5"
-  "claude-opus-4-7=claude-opus-5-5"
-  "claude-opus-4-6=claude-opus-5-5"
-  "claude-sonnet-5=claude-sonnet-5-5"
-  "claude-sonnet-4-6=claude-sonnet-5-5"
-  "claude-sonnet-4-5=claude-sonnet-5-5"
+  "claude-opus-5-5=claude-opus-5-6"
+  "claude-opus-5=claude-opus-5-6"
+  "claude-opus-4-8=claude-opus-5-6"
+  "claude-opus-4-7=claude-opus-5-6"
+  "claude-opus-4-6=claude-opus-5-6"
+  "claude-sonnet-5-5=claude-sonnet-5-6"
+  "claude-sonnet-5=claude-sonnet-5-6"
+  "claude-sonnet-4-6=claude-sonnet-5-6"
+  "claude-sonnet-4-5=claude-sonnet-5-6"
   "claude-fable-5=claude-fable-5-2"
   "claude-fable-5-1=claude-fable-5-2"
   # Haiku 5.5 launch, 2026-10-08. BOTH Haiku 4.5 spellings: the id boundary defined
@@ -69,6 +73,28 @@ AUTOFIX_PAIRS=(
   "claude-haiku-4-5-20251001=claude-haiku-5-5"
   "claude-haiku-4-5=claude-haiku-5-5"
 )
+
+# Ids left behind on purpose, as "<path>=<superseded id>=#<issue>". Every mode prints them as HELD.
+# An entry covers that exact path and id: another superseded id in the file is drift that --fix leaves
+# to a person, and a file that is gone or no longer has the id makes the entry itself drift.
+HELD=(
+  # These run on the CLI that claude-code-action bundles, which does not know the 5.6 ids yet.
+  # claude-pin-lockstep.test.ts fails once the pinned action's CLI does.
+  ".github/workflows/claude-code-review.yml=claude-sonnet-5-5=#12589"
+  ".github/workflows/fix-constraints-stage-a.yml=claude-sonnet-5-5=#12589"
+  ".github/workflows/scheduled-machinery-drain.yml=claude-sonnet-5-5=#12589"
+  ".github/workflows/test-pretooluse-hooks.yml=claude-sonnet-5-5=#12589"
+  "plugins/soleur/skills/constraint-scaffold/references/fix-constraints-stage-a.template=claude-sonnet-5-5=#12589"
+  # Skill texts that put a model id into a generated workflow, which runs on the same CLI.
+  "plugins/soleur/skills/drain-labeled-backlog/SKILL.md=claude-sonnet-5-5=#12589"
+  "plugins/soleur/skills/schedule/SKILL.md=claude-sonnet-5-5=#12589"
+)
+for entry in "${HELD[@]}"; do
+  if [[ ! "$entry" =~ ^[^=[:space:]]+=claude-[0-9a-z-]+=#[0-9]+$ ]]; then
+    echo "audit-models: MALFORMED HELD ENTRY '${entry}', expected <path>=<id>=#<issue>." >&2
+    exit 78
+  fi
+done
 
 # SINGLE-HOP INVARIANT (fail-fast). A convergent map rewrites every stale id
 # in ONE pass; if any RHS is also an LHS, `--fix` leaves files on an
@@ -164,7 +190,7 @@ collect_config_hits() {
   # and re-open the #5100 conflation this function exists to prevent. This form
   # satisfies the lint AND keeps the discrimination.
   if out="$(grep -rIEl "$re" "$ROOT" \
-    --exclude-dir=node_modules --exclude-dir=.git --exclude-dir=.next \
+    --exclude-dir=node_modules --exclude-dir=.git --exclude-dir=.next --exclude-dir=.soleur \
     --exclude-dir=test --exclude-dir=__tests__ --exclude-dir=spike --exclude-dir=archive \
     --exclude-dir=community \
     --exclude='*.test.*' --exclude='*.spec.*' 2>/dev/null)"; then
@@ -197,7 +223,7 @@ collect_content_position_readers() {
   local out rc
   if out="$(grep -rIEn 'content\[0\]|content\?\.\[0\]' "$ROOT" \
     --include='*.ts' --include='*.sh' --include='*.mjs' --include='*.js' \
-    --exclude-dir=node_modules --exclude-dir=.git --exclude-dir=.next \
+    --exclude-dir=node_modules --exclude-dir=.git --exclude-dir=.next --exclude-dir=.soleur \
     --exclude-dir=test --exclude-dir=__tests__ --exclude-dir=spike --exclude-dir=archive \
     --exclude-dir=community \
     --exclude='*.test.*' --exclude='*.spec.*' 2>/dev/null)"; then
@@ -232,6 +258,44 @@ collect_content_position_readers() {
 _HITS_TMP="$(mktemp)"
 trap 'rm -f "$_HITS_TMP"' EXIT
 
+# The distinct stale ids in file $1, one per line, without the boundary char the pattern had to capture.
+stale_ids() { grep -oE "$(autofix_match_re)" "$1" 2>/dev/null | sed -E 's/[^0-9A-Za-z-]+$//' | sort -u; }
+
+# Takes the held files out of `hits`, so no mode counts or rewrites them, and prints each hold.
+# Sets `hold_drift`: entries that no longer match, plus held files with a stale id that is not held.
+apply_holds() {
+  local entry path rest id f other absent=0
+  local -a scanned=("${hits[@]}")
+  local -A held=()
+  hits=()
+  hold_drift=0
+  for entry in "${HELD[@]}"; do
+    path="${entry%%=*}"; rest="${entry#*=}"; id="${rest%%=*}"
+    held[$path]+=" $id "
+    if [[ -n "$PARTIAL_TREE" && ! -e "$ROOT/$path" ]]; then
+      absent=$((absent + 1))
+    elif grep -qE "${id}${ID_BOUNDARY}" "$ROOT/$path" 2>/dev/null; then
+      echo "HELD $path $id ${rest#*=}"
+    else
+      echo "HOLD BROKEN $path $id ${rest#*=} (no such file, or it no longer has the id): correct HELD in audit-models.sh"
+      hold_drift=$((hold_drift + 1))
+    fi
+  done
+  if (( absent > 0 )); then echo "holds: $absent held file(s) are not in this --root tree, not checked"; fi
+  for f in "${scanned[@]}"; do
+    path="$(rel "$f")"
+    if [[ -z "${held[$path]:-}" ]]; then hits+=("$f"); continue; fi
+    other=""
+    while IFS= read -r id; do
+      [[ "${held[$path]}" == *" $id "* ]] || other+="${other:+ }$id"
+    done < <(stale_ids "$f")
+    if [[ -n "$other" ]]; then
+      echo "fix by hand: $path [$other]"
+      hold_drift=$((hold_drift + 1))
+    fi
+  done
+}
+
 # Populates the global `hits` array, or aborts naming the mode that failed.
 load_hits() { # $1 = label for the failure line
   if ! collect_config_hits > "$_HITS_TMP"; then
@@ -239,6 +303,7 @@ load_hits() { # $1 = label for the failure line
     exit 1
   fi
   mapfile -t hits < "$_HITS_TMP"
+  apply_holds
 }
 
 # ---------------- detect mode (cron) ----------------
@@ -247,8 +312,11 @@ if [[ "$MODE" == "detect" ]]; then
   if [[ ${#hits[@]} -gt 0 ]]; then
     echo "model-drift: ${#hits[@]} config file(s) carry a stale model ID (auto-fixable via /soleur:model-launch-review)."
     for f in "${hits[@]}"; do echo "  - $(rel "$f")"; done
-    exit 10
   fi
+  if (( hold_drift > 0 )); then
+    echo "model-drift: $hold_drift hold problem(s) that --fix leaves to a person (listed above)."
+  fi
+  if (( ${#hits[@]} + hold_drift > 0 )); then exit 10; fi
   echo "model-drift: none (config model IDs current)."
   exit 0
 fi
@@ -292,9 +360,7 @@ load_hits "  model-ID inventory"
 if [[ ${#hits[@]} -gt 0 ]]; then
   echo "  stale config model IDs found (mechanical same-tier swap):"
   for f in "${hits[@]}"; do
-    # Same anchored matcher as selection, then drop the boundary char the
-    # pattern had to capture (an end-of-line match captures nothing to drop),
-    # so the report names the id and not `claude-fable-5"`.
+    # stale_ids uses the same anchored matcher as selection.
     # `set -o pipefail` is in force, so a no-match here kills the script with no
     # message. That silence is the wrong failure: the file is in `hits` BECAUSE
     # the selector matched it, so an empty re-scan means selection and display
@@ -306,7 +372,7 @@ if [[ ${#hits[@]} -gt 0 ]]; then
     # divergence and the report printed a bare `[]` while the audit exited 0
     # (measured). Selection now skips binaries (-I), so this is a true internal
     # invariant; keep both conditions so neither half can go quiet alone.
-    ids="$(grep -oE "$(autofix_match_re)" "$f" 2>/dev/null | sed -E 's/[^0-9A-Za-z-]+$//' | sort -u | tr '\n' ' ')" || true
+    ids="$(stale_ids "$f" | tr '\n' ' ')" || true
     if [[ -z "${ids// /}" ]]; then
       echo "audit-models: INTERNAL — selector matched $(rel "$f") but the display re-scan found no id." >&2
       echo "  selection and display disagree; they must share autofix_match_re." >&2
@@ -315,12 +381,12 @@ if [[ ${#hits[@]} -gt 0 ]]; then
     echo "    - $(rel "$f")  [${ids}]"
   done
   echo "  → run with --fix (each stale id → its current same-tier id), then open a CI-gated PR."
-else
+elif (( hold_drift == 0 )); then
   echo "  none — config model IDs are current."
 fi
 # flag-only: very old families
 mapfile -t old < <(grep -rEl "$FLAG_ONLY_STALE_RE" "$ROOT" \
-  --exclude-dir=node_modules --exclude-dir=.git --exclude-dir=.next 2>/dev/null \
+  --exclude-dir=node_modules --exclude-dir=.git --exclude-dir=.next --exclude-dir=.soleur 2>/dev/null \
   | grep -vE "$EXCLUDE_RE" || true)
 if [[ ${#old[@]} -gt 0 ]]; then
   echo "  FLAG (manual, too old for blind swap):"
@@ -365,90 +431,12 @@ else
 fi
 echo
 
-echo "[2b] pinned claude-code CLI knows the tier models (FLAG-ONLY)"
-# The `claude` CLI carries a BUNDLED per-model table. A model ID absent from it
-# is treated exactly like a garbage ID: the CLI silently falls back to HALF the
-# max_tokens (measured 64000 -> 32000, #6934), degrading every cron that passes
-# --model. This is invisible to the model-ID sweep, to tsc, and to the suite —
-# the argv is well-formed and the run succeeds. Grep the installed bundle when
-# present; absence of node_modules is UNKNOWN, never a pass.
-#
-# WHAT IS MEASURED: the INSTALLED tree, which is not necessarily the PIN. The
-# model table ships in the platform binary (@anthropic-ai/claude-code-linux-x64),
-# fetched by the stub's postinstall — the npm tarball for @anthropic-ai/claude-code
-# is a ~23 kB launcher that contains no model ids at all, so only an installed
-# (or separately unpacked platform) tree can answer this question.
-#
-# A stale node_modules therefore reports DRIFT against ids the PIN actually
-# knows. Observed 2026-09-03: node_modules held 2.1.142 while package.json
-# pinned 2.1.219, and this check reported `claude-opus-5` and `claude-sonnet-5`
-# ABSENT — both are present in 2.1.219. A false DRIFT here costs a needless
-# dependency bump; the same skew in the other direction (node_modules NEWER
-# than the pin) would report a false PASS, which is worse. So state the two
-# versions and refuse to call a mismatch a measurement of the pin.
-# SCOPE IS LOAD-BEARING: probe the PLATFORM BINARY, never the @anthropic-ai
-# scope. Measured 2026-09-03 in this repo: `claude-agent-sdk` and
-# `claude-agent-sdk-linux-x64` BOTH contain `claude-sonnet-5`, so a scope-wide
-# grep answers "ok present in the pinned CLI bundle" from the AGENT SDK while
-# claude-code lacks the id entirely — a false PASS on the exact #6934
-# degradation this check exists to catch. Read the version from the same
-# package we grep, or the printed version labels a measurement of a different
-# package (the stub carries no model ids, so its version is not the subject).
-_cli_pkg="$ROOT/apps/web-platform/node_modules/@anthropic-ai/claude-code-linux-x64"
-_cli_dir="$_cli_pkg"
-_cli_pinned="$(grep -oE '"@anthropic-ai/claude-code"[[:space:]]*:[[:space:]]*"[^"]+"' \
-  "$ROOT/apps/web-platform/package.json" 2>/dev/null | grep -oE '[0-9][^"]*' | head -1 || true)"
-_cli_installed="$(grep -oE '"version"[[:space:]]*:[[:space:]]*"[^"]+"' \
-  "$_cli_pkg/package.json" 2>/dev/null \
-  | head -1 | grep -oE '[0-9][^"]*' || true)"
-# Every arm names what it measured. The `elif` MUST require _cli_installed:
-# guarding on _cli_pinned alone printed "matches the package.json pin" on a
-# tree with no install at all (reproduced on a root carrying only
-# package.json), immediately above the UNKNOWN line that contradicts it — a
-# pass-shaped claim over a channel that was never read, which is the
-# absent-vs-could-not-look conflation collect_config_hits exists to prevent.
-if [[ -n "$_cli_pinned" && -n "$_cli_installed" && "$_cli_pinned" != "$_cli_installed" ]]; then
-  echo "    NOTE: measuring INSTALLED ${_cli_installed}, but package.json pins ${_cli_pinned}."
-  echo "          Findings below describe the installed tree, NOT the pin — reinstall before trusting them."
-elif [[ -n "$_cli_pinned" && -n "$_cli_installed" ]]; then
-  echo "    measuring installed tree @ ${_cli_installed} (matches the package.json pin)."
-elif [[ -n "$_cli_pinned" ]]; then
-  echo "    pin: ${_cli_pinned} / installed: (none) — comparison UNKNOWN, not a match."
-else
-  echo "    pin: UNKNOWN (could not read @anthropic-ai/claude-code from apps/web-platform/package.json)."
-fi
-if [[ -d "$_cli_dir" ]]; then
-  # `fable` included: the alternation must cover every tier that can appear in
-  # the scanned registries, or the one model whose id the pin lacks is the one
-  # model never checked. (Fable reaches Soleur as the harness `model: fable`
-  # ALIAS today, so no fable literal is in these files yet — this closes the
-  # gap for the launch where one lands.)
-  for _m in $(grep -ohE '"claude-(opus|sonnet|haiku|fable)-[0-9a-z-]+"' \
-                "$ROOT/apps/web-platform/server/inngest/model-tiers.ts" \
-                "$ROOT/apps/web-platform/server/inngest/leader-prompts/constants.ts" 2>/dev/null \
-              | tr -d '"' | sort -u); do
-    # -a: the linux-x64 CLI is a compiled binary; a text-mode grep silently
-    # reports zero hits for EVERY id, including known-good ones (a null result
-    # that reads exactly like a real one).
-    # Anchored on the SAME boundary as everything else: a fixed-string probe is
-    # unanchored on both sides, so a bundle carrying only `claude-opus-5-20260101`
-    # answered "ok present" for `claude-opus-5` AND for the bare tier
-    # `claude-opus` (measured). That is this PR's own prefix-shadowing class in
-    # the PRESENCE direction — a tier whose id the pin genuinely lacks reports
-    # green whenever any longer id sharing its prefix is in the blob.
-    # Left-anchored too (#8603), matching the CI twin
-    # apps/web-platform/test/server/inngest/claude-cli-pin-knows-models.test.ts:
-    # an id present only inside a longer token (the Bedrock provider form
-    # `us.anthropic.<id>`) is not an entry the model table resolves.
-    if grep -raqE "(^|[^0-9A-Za-z.-])${_m}${ID_BOUNDARY}" "$_cli_dir" 2>/dev/null; then
-      echo "    ok      $_m present in the pinned CLI bundle"
-    else
-      echo "    DRIFT   $_m ABSENT from ${_cli_pkg##*/} @ ${_cli_installed:-unknown} — bump @anthropic-ai/claude-code"
-    fi
-  done
-else
-  echo "    UNKNOWN (${_cli_pkg#"$ROOT"/} absent) — NOT a pass; run after install."
-fi
+echo "[2b] pinned Claude binaries know the current models (NOT MEASURED HERE)"
+# An id missing from the binary's bundled model table gets 32000 tokens instead of 128000 and a guessed effort, with a
+# successful run (#6934). From 2.1.346 the bundle is bytecode, so no grep can answer this; the test runs both pinned
+# binaries against a local stand-in for the API and reads what they send.
+echo "    not measured here. Run, after npm ci in apps/web-platform:"
+echo "      node_modules/.bin/vitest run test/server/inngest/claude-cli-pin-knows-models.test.ts"
 echo
 
 echo "[3] pricing + tier-map + dormant work (FLAG-ONLY)"
@@ -463,8 +451,8 @@ echo "    against Devin slugs Soleur references (no TIER_MAPS.devin row by desig
 echo "  - thinking-API shape: the REQUEST side sets no thinking params, but the CLI applies each"
 echo "    model row's default_effort: re-decide AUDIT_EFFORT (apps/web-platform/server/inngest/"
 echo "    model-tiers.ts) and update REVIEWED_DEFAULT_EFFORT in claude-cli-pin-knows-models.test.ts (#8603);"
-echo "    for a new fable alias target, re-review the ADR-083 consult effort and update REVIEWED_ADVISOR_EFFORT"
-echo "    in the same file (its keys must equal the AUTOFIX_PAIRS fable targets, #12514)."
+echo "    for a new fable alias target, re-review the ADR-083 consult effort first (#12514), and record what each"
+echo "    alias resolves to on the new pin in REVIEWED_ALIASES in the same file."
 echo "    The RESPONSE side is NOT inert: a thinking-by-default model puts a thinking block"
 echo "    FIRST, so any reader indexing a fixed content position silently returns empty"
 echo "    and the model's answer is billed and discarded (#8392)."

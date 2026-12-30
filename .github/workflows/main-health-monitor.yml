@@ -217,6 +217,12 @@ jobs:
           sudo -n sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           bwrap --version
 
+      # The Claude CLI takes its sandbox binary from /etc/claude-code/managed-settings.json, not from PATH. This names the
+      # test wrapper, which runs our bwrap shim and records each call; without it the real-SDK suites fail (C4_BWRAP_REQUIRED).
+      - name: Install the test sandbox wrapper (real-SDK suites)
+        run: |
+          sudo -n env GITHUB_ACTIONS="$GITHUB_ACTIONS" bash apps/web-platform/scripts/install-test-bwrap-wrapper.sh --ci
+
       # 30-min step ceiling: measured leg_max ~17.2 min (uncensored ci.yml run
       # 41408788451, webplat 2/2 — the suite set outgrew the 4.37-min p90 this
       # used to cite) x1.5 = 25.8 -> roundup5 30; job = step + 20 = 50 (#9457).
@@ -226,6 +232,7 @@ jobs:
         env:
           TEST_GROUP: webplat
           VITEST_SHARD: ${{ matrix.shard }}
+          APPROVED_PUSH_LINUX_REQUIRED: "1"
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           LIKEC4_REQUIRED: "1"
           C4_BWRAP_REQUIRED: "1"
@@ -303,11 +310,11 @@ jobs:
       matrix:
         include:
           - battery: approval-guard1-mutation
-            rows: "1-180"
+            rows: "1-202"
           - battery: approval-guard1-mutation
-            rows: "181-285"
+            rows: "203-363"
           - battery: approval-guard1-mutation
-            rows: "286-466"
+            rows: "364-555"
           - battery: destroy-ask-mutation
           - battery: home-census-mutations
     steps:
@@ -818,7 +825,7 @@ jobs:
   #              upload/notice + cancel margin) — check (6) of the suite named
   #              below. That margin holds only against DECLARED ceilings.
   #              Every leg also runs untimed steps: checkout and the setup
-  #              actions (setup-node with `cache: npm` in the webplat and bun
+  #              actions (setup-node, with `cache: npm` in the webplat and bun
   #              legs, setup-terraform), the `npm ci` / `npm install -g`
   #              installs, the gitleaks curl, test-infra's `Install
   #              cloud-init` (bare apt-get, no timeout), and the webplat legs'
@@ -852,6 +859,12 @@ jobs:
         with:
           terraform_version: ${{ env.TERRAFORM_VERSION }}
           terraform_wrapper: false
+
+      # As in infra-validation.yml's deploy-script-tests job (#13769): on the runner's preinstalled Node 22 the key
+      # exchange group reads `unknown`, and ci-deploy-pqc-probes.test.sh fails on every run (#13929).
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24"
 
       - name: Install cloud-init
         run: |
@@ -950,7 +963,7 @@ jobs:
       # the two singleton legs. The static guard derives this list from the
       # committed manifests' n= lines, the mut matrix literals, and the fixed
       # legs; a matrix resize without an update here is a RED, not a drift.
-      EXPECTED_LEGS: "webplat-0 webplat-1 mut-approval-guard1-mutation-rows-1-180 mut-approval-guard1-mutation-rows-181-285 mut-approval-guard1-mutation-rows-286-466 mut-destroy-ask-mutation mut-home-census-mutations bun scripts-0 scripts-1 scripts-2 scripts-3 scripts-4 scripts-5 scripts-6 scripts-7 scripts-8 scripts-9 scripts-10 scripts-11 heavy-0 heavy-1 heavy-2 infra"
+      EXPECTED_LEGS: "webplat-0 webplat-1 mut-approval-guard1-mutation-rows-1-202 mut-approval-guard1-mutation-rows-203-363 mut-approval-guard1-mutation-rows-364-555 mut-destroy-ask-mutation mut-home-census-mutations bun scripts-0 scripts-1 scripts-2 scripts-3 scripts-4 scripts-5 scripts-6 scripts-7 scripts-8 scripts-9 scripts-10 scripts-11 heavy-0 heavy-1 heavy-2 infra"
     steps:
       # `actions/checkout` is required ONLY for the sentry-heartbeat composite —
       # a local `uses: ./` action resolves from the runner's workspace, which a

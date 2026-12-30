@@ -21,6 +21,7 @@ const ROW_IDS = [
   "11a", "11b", "11c", "11d", "11e", "11f", "11g", "11h", "11i", "11j",
   "12a", "12b", "12c", "12d", "12e", "12f", "12g", "12h", "12i", "12j", "12k",
   "13",
+  "13b",
   "14", "14b",
   "15",
   "16a", "16b", "16c", "16d", "16e", "16f", "16g", "16h", "16i",
@@ -30,7 +31,7 @@ const ROW_IDS = [
   "20",
   "21", "21b", "21c",
   "22a", "22b", "22c", "22d", "22e", "22f", "22g", "22h",
-  "23", "23b", "23c",
+  "23", "23b", "23c", "23d",
   "24a", "24b", "24c", "24d", "24e", "24f",
   "25", "25b",
   "26",
@@ -47,7 +48,7 @@ const ROW_IDS = [
   "37a", "37b", "37c",
   "38a", "38b", "38c", "38d", "38e", "38f", "38g", "38h", "38i", "38j",
   "39a", "39b", "39c", "39d", "39e", "39f", "39g", "39h", "39i", "39j", "39k", "39l",
-  "40a", "40b", "40c", "40d", "40e",
+  "40a", "40b", "40c", "40d", "40e", "40f", "40g", "40h",
   "41a", "41b", "41c", "41d", "41e", "41f",
   "42a", "42b", "42c", "42d", "42e", "42f", "42g", "42h", "42i", "42j", "42k",
   "43a", "43b", "43c", "43d", "43e",
@@ -57,6 +58,15 @@ const ROW_IDS = [
   "47a", "47b", "47c", "47d",
   "48a", "48b",
   "49a", "49b", "49c", "49d", "49e", "49f", "49g", "49h", "49i", "49j", "49k", "49l",
+  "50a", "50b", "50c",
+  "51a", "51b", "51c", "51d", "51e", "51f",
+  "52a", "52b", "52c",
+  "53a", "53b", "53c", "53d", "53e", "53f", "53g", "53h", "53i", "53j", "53k",
+  "54a", "54b", "54c", "54d", "54e", "54f",
+  "55a", "55b", "55c", "55d", "55e", "55f", "55g", "55h", "55i", "55j", "55k", "55l",
+  "55m", "55n", "55o", "55p", "55q", "55r", "55s", "55t", "55u", "55v", "55w", "55x",
+  "56a", "56b", "56c", "56d", "56e", "56f", "56g", "56h",
+  "57a", "57b", "57c", "57d", "57e", "57f", "57g", "57h",
 ] as const;
 
 /** Row order: the number, then the letter suffix ("9a" < "9e" < "10a"). */
@@ -81,6 +91,13 @@ describe("the conformance table's row ids (testdesign F3)", () => {
 
   it("hold the operator's seven and the latch-race family", () => {
     for (const id of [...OPERATOR_ROW_IDS, "41a", "41b", "41c", "41d", "41e", "41f"]) expect(ids, id).toContain(id);
+  });
+
+  // #14892, Guard 2 row 5: a run without a GraphQL read that goes on would prove nothing about its body.
+  it("hold GraphQL reads that are sent on, with what GitHub gets", () => {
+    const sent = CASES.flatMap((row) => row.expected).filter((o) => o.class === "graphql");
+    expect(sent.length).toBeGreaterThanOrEqual(2);
+    for (const o of sent) expect(o).toMatchObject({ outcome: "inject", credentialAttached: true, upstreamBodySha256: expect.stringMatching(/^[0-9a-f]{64}$/) });
   });
 
   it("control: the comparison sees one row removed", () => {

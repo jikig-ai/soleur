@@ -3307,7 +3307,8 @@ describe("#7393 G — credentials_required corpus baseline", () => {
   // committed holders. NO SUBSTITUTE: no unauthenticated source lists a tunnel's connections or the
   // bastion's private identity events. Genuine.
   // 124 -> 125 on 2026-12-22 (#14504 part 1; measured by this test before the bump: Expected 124, Received 125,
-  // origin/main still at 124): the new entry is `2026-12-22-feat-factory-runner-stg-heartbeat-plan.md`. PLACEMENT: a
+  // origin/main still at 124): the new entry is
+  // `archive/20261222-161604-2026-12-22-feat-factory-runner-stg-heartbeat-plan.md`. PLACEMENT: a
   // correctly-indented child of its `discoverability_test:` sub-block, value on one line. TRUTH: the probe
   // (`bash apps/web-platform/infra/arm-heartbeats.sh --status soleur-factory-runner-stg`) reads the heartbeat's
   // existence and paused state from the Better Stack Uptime API with BETTERSTACK_API_TOKEN_READONLY from Doppler
@@ -3345,7 +3346,28 @@ describe("#7393 G — credentials_required corpus baseline", () => {
   // Logs via BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD} from Doppler soleur/prd_terraform. NO SUBSTITUTE: Better Stack
   // Logs exposes no unauthenticated read surface, and no public endpoint proves live web-1/web-2 host-local private-network
   // TLS floor rows without SSH; a source grep proves only that the emitter exists. Genuine.
-  const BASELINE_DECLARED_PROBES = 130;
+  // 130 -> 131 on 2026-12-26 (Ref #14081, PR #14743, Vehicle 2 quiescence & replacement/observability prerequisite; origin/main at 130):
+  // the new entry is `2026-12-26-feat-web1-quiesce-replacement-gates-plan.md`. PLACEMENT: a correctly-indented child of its
+  // `discoverability_test:` sub-block, value on one line. TRUTH: the probe
+  // (`bash scripts/betterstack-query.sh --since 30m --grep SOLEUR_WEBHOOK_TLS_HEALTH --limit 5`) queries Better Stack
+  // Logs via BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD} from Doppler soleur/prd_terraform. NO SUBSTITUTE: Better Stack
+  // Logs exposes no unauthenticated read surface, and no public endpoint proves live web-1/web-2 host-local private-network
+  // TLS floor rows without SSH; a source grep proves only that the emitter exists. Genuine.
+  // 131 -> 132 on 2026-12-28 (Ref #13778, PR #14890, Wave 3.2 Inngest stunnel4 TLS 1.3 X25519MLKEM768; origin/main at 131):
+  // the new entry is `2026-12-28-feat-inngest-stunnel-pqc-cert-rotation-plan.md`. PLACEMENT: a correctly-indented child of
+  // its `discoverability_test:` sub-block, value on one line. TRUTH: the probe (`bash scripts/followthroughs/inngest-stunnel-pqc-13778.sh`)
+  // queries Better Stack Logs via BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD} from Doppler soleur/prd_terraform for post-replace
+  // `soleur-inngest` `tls-health` (`tls_proto=TLSv1.3 tls_kex=X25519MLKEM768`) and `ci-deploy` `pqc_inngest_kex_probe` rows.
+  // NO SUBSTITUTE: Better Stack Logs exposes no unauthenticated read surface, and no public endpoint exposes private-network
+  // `10.0.1.40:8443` TLS KEX negotiation without SSH. Genuine.
+  // 132 -> 133 on 2026-12-29 (Ref #12870, PR #14870; origin/main at 132): the new entry is
+  // `2026-12-27-feat-web1-worktree-flush-and-unflushed-count-plan.md`. PLACEMENT: a correctly-indented child of its
+  // `discoverability_test:` sub-block, value on one line. TRUTH: the probe
+  // (`bash scripts/worktree-flush-status.sh --self-test`) reads the deploy script's log lines from Better Stack Logs via
+  // BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD} from Doppler soleur/prd_terraform; run with them it prints FLUSH_STATUS_OK.
+  // NO SUBSTITUTE: Better Stack Logs exposes no unauthenticated read surface, and no public endpoint shows those lines.
+  // Genuine.
+  const BASELINE_DECLARED_PROBES = 133;
 
   test("G1 the number of plans declaring credentials_required equals the baseline", () => {
     const plansDir = join(import.meta.dir, "..", "..", "..", "knowledge-base", "project", "plans");

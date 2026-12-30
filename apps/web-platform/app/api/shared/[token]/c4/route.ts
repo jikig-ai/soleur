@@ -1,8 +1,9 @@
 import { NextResponse } from "next/server";
 import path from "node:path";
-import { promises as fs, constants as fsConstants } from "node:fs";
+import type { promises as fs } from "node:fs";
 import { createServiceClient } from "@/lib/supabase/server";
 import { workspacePathForWorkspaceId } from "@/server/workspace-resolver";
+import { openInKb } from "@/server/kb-open";
 import { isPathInWorkspace } from "@/server/sandbox";
 import {
   shareEndpointThrottle,
@@ -113,10 +114,7 @@ export async function GET(
     // from. (CodeQL js/file-system-race — mirrors the authenticated route.)
     let handle: fs.FileHandle | undefined;
     try {
-      handle = await fs.open(
-        jsonAbs,
-        fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW,
-      );
+      handle = await openInKb(kbRoot, path.join(dir, C4_MODEL_JSON));
       const stat = await handle.stat();
       if (stat.size > MAX_C4_BYTES) {
         return jsonNoStore({ error: "Diagram model too large" }, 413);
@@ -138,9 +136,9 @@ export async function GET(
           404,
         );
       }
-      // O_NOFOLLOW on a symlink → ELOOP; treat as a rejected unsafe/oversized model.
+      // A link where a file or the knowledge base should be: the same answer as for a shared note.
       if (code === "ELOOP") {
-        return jsonNoStore({ error: "Diagram model too large" }, 413);
+        return jsonNoStore({ error: "Access denied" }, 403);
       }
       throw e;
     } finally {

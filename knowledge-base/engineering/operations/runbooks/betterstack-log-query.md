@@ -290,7 +290,7 @@ Live standing alarms over this source:
   same on web-1 and web-2) with `message.feature = 'agent-sandbox'`, `message.op = 'bash-tool-result'` AND
   `message.sandboxErrorCode IN ('helper_userns_eperm', 'helper_step_eperm')`. That is the live-session mirror of a
   hosted agent's Bash `tool_result` whose line is exactly `apply-seccomp: <step>: Operation not permitted` (or the
-  `EPERM` spelling; line-anchored, nothing trailing) for one of the step strings (19 at SDK 0.3.311; re-read 2026-11-10 on 0.3.321, unchanged, #12514) of the SDK's command-side helper
+  `EPERM` spelling; line-anchored, nothing trailing) for one of the step strings (19 at SDK 0.3.311; re-read on 0.3.321 and, 2026-12-25, on 0.3.354, unchanged) of the SDK's command-side helper
   (exact allowlist read from the vendored binary, `HELPER_STEPS` in `server/sandbox-startup-classifier.ts`).
   `helper_userns_eperm` is the `unshare(CLONE_NEWUSER)` step (the helper could not create its user namespace, so EVERY
   Bash call in that session fails); `helper_step_eperm` is any other step (the #10455 e regression net: while
@@ -361,10 +361,12 @@ Live standing alarms over this source:
   [Rollback for a bypassed shim](./canary-probe-set.md#rollback-for-a-bypassed-shim) first. `smoke_infra_error` does NOT page by email: three in a row are recorded in journald and Sentry as `SDK_BASH_SMOKE_STALE` and
   flagged on the #10548 tracker by the follow-through (exit 1 at `consecutive_infra_error >= 3`), not emailed; the sweeper does not run
   that script before the directive's `earliest=2026-10-26T00:00:00Z`, so for the first ~7 days a blind probe is visible only in
-  journald and Sentry. The deploy is NOT rolled back (report-only until #10548 promotes it) and this build IS promoted to
-  production in the same run, so a page here means hosted Bash may be failing in production right now (the alert's own incident text:
-  "treat hosted Bash as failing in production until the reason is read and cleared"; if only the AF_UNIX variant fails, the
-  consequence applies only once the `agent-sandbox-unix-deny` flag is ON). **First move (no SSH):** read `sdk_bash_smoke` from `/hooks/deploy-status` (call
+  journald and Sentry. **Did the build go to production?** The `SDK_BASH_SMOKE` row of that deploy says so: `gate_armed=0`, or
+  `would_block=0`, means yes; `gate_armed=1 would_block=1` means the deploy was blocked and the old container still serves. The gate
+  covers `shim_bypassed` only and is not armed yet (#10548), so today every failing build IS promoted, and a page here means hosted
+  Bash may be failing in production right now (the alert's own incident text: "treat hosted Bash as failing in production until the
+  reason is read and cleared"; if only the AF_UNIX variant fails, the consequence applies only once the `agent-sandbox-unix-deny`
+  flag is ON). **First move (no SSH):** read `sdk_bash_smoke` from `/hooks/deploy-status` (call
   pattern in `plugins/soleur/skills/postmerge/references/deploy-status-debugging.md`; `reason` carries the first sandbox error
   line) and decode it with the table in
   [`canary-probe-set.md`](./canary-probe-set.md#sdk-bash-smoke-and-the-helper_userns_eperm-denial-10445). **Wake path: email plus an inferred Slack post (a post is not a guaranteed page);** see `canary-probe-set.md`, "Slack wake check, dashboard read 2026-11-05". **Positive control (run 2026-10-19, counts only):** the
@@ -901,6 +903,7 @@ List existing connections: `GET https://logs.betterstack.com/api/v1/connections`
 - Columns: `dt` (use for WHERE/ORDER), `raw` (the full log line as text/JSON). **What `dt` measures depends on the emitter.** For the Vector-shipped inngest source it is the warehouse's RECEIVE time, not the host's event time — measured 2026-09-24 (#8759): `dt` equals the `ingest_time` column byte-for-byte, sits ~1 s after the row's own journald `timestamp`, and one HTTP batch shares one `dt`. The host's own clock is inside `raw` (`timestamp`, `__REALTIME_TIMESTAMP`). Before treating `dt` as either clock for a new source, measure it: `SELECT dt, ingest_time, raw … LIMIT 5`.
 - **(#9784) The `dt` measurement above is per-emitter.** A host that HTTP-POSTs its own top-level `"dt"` (the Inngest backstop wipe host) may have it kept as the row time; measure with `SELECT dt, ingest_time, raw` before treating `dt` as receive time for that source.
 - Recent logs: `remote(t520508_..._logs)`. Older than the hot window: `s3Cluster(primary, t520508_..._s3)` with `WHERE _row_type = 1`, `UNION ALL`-combined.
+- **(#14844) Compare `dt` only in the WHERE, with one query for each period.** A second comparison in the SELECT (`countIf(dt > …)`) over the hot-plus-archive union silently drops archived rows: it counted 1 marker where a plain query counted 242, with no error. See `knowledge-base/project/learnings/integration-issues/2026-12-28-a-second-comparison-on-dt-silently-drops-the-archived-rows.md`.
 
 ## App container pino lines (cron failures) — now queryable (#4773, 2026-06-02)
 
@@ -964,6 +967,11 @@ doppler run -p soleur -c prd_terraform -- \
   `postAnthropicMessage` HTTP transport (`cron:<name>`, tokens-only). A
   `capture_status != "ok"` row is a *shipped* capture-failure event — NOT
   row-absence — so "capture broke" is distinguishable from "genuinely \$0".
+  - **Hosted chat (`agent-runner`, `cc-soleur-go`):** one marker is one turn that
+    reached a result, so count markers per `model` to count turns. `model` is the
+    model the turn was asked to run on, also after a refusal fallback. The token
+    fields cover that turn. **Never sum `cost_usd` for these two sources**: it is
+    the running total of the SDK session.
 - **`SOLEUR_CLAUDE_COST_DAILY`** — the once-a-day Admin cost-report cron
   (`cron-anthropic-cost-report`), carrying the org-total `cost_usd` + a per-model
   array. A `{status:"key-missing"}` row is the correct **dark** signal while
@@ -1102,7 +1110,13 @@ invisible for ten weeks).
 
 Fields: `status` (closed union: `disabled` | `deduped` | `week-cap-reached` |
 `empty-corpus` | `anthropic-truncated` | `no-qualifying-clusters` | `completed`
-| `error` — eight values from seven return sites), `trigger` (`cron` for the
+| `error` — eight values from seven return sites), `cluster_unusable` (only with
+`anthropic-truncated`, which covers EVERY unusable clustering answer, not only a cut one;
+closed: a stop reason other than `end_turn` such as `max_tokens`, `refusal` or
+`schema_enforcement_failed`, `unknown` for a stop we do not know, or `empty` / `malformed` for a
+finished answer with no text or no valid cluster list; the Sentry event is op `anthropic-cluster`,
+or `anthropic-cluster-shape-invalid` when only the list is missing, and an unfinished answer
+carries the tags `stop_reason`, `category` and `model`), `trigger` (`cron` for the
 `0 0 * * 0` fire, `manual` for `cron/compound-promote.manual-trigger`; BOTH
 dispatch the same handler, so this field is the only thing that distinguishes
 them), `run_id` (join key to Sentry `inngest.run_id`), `corpus_count`,
@@ -1141,7 +1155,7 @@ doppler run -p soleur -c prd_terraform -- \
   bash scripts/betterstack-query.sh --since 30d --grep SOLEUR_COMPOUND_PROMOTE_OUTCOME --limit 50 \
   | jq -R -r 'fromjson? | . as $r | ($r.raw|fromjson?|objects).message
               | select(type == "object" and .SOLEUR_COMPOUND_PROMOTE_OUTCOME == true and .fn == "cron-compound-promote")
-              | [$r.dt, .trigger, .status, (.corpus_count//"-"), (.clusters_proposed//"-"),
+              | [$r.dt, .trigger, .status, (.cluster_unusable//"-"), (.corpus_count//"-"), (.clusters_proposed//"-"),
                  (.clusters_opened//"-"), ((.refusals//[])|join(",")),
                  ((.refusal_detail//[])
                     | map("\(.cluster_hash[0:8]):\(.reason)"
@@ -1203,7 +1217,7 @@ doppler run -p soleur -c prd_terraform -- \
 
 A row with `create_requested: true` and `-` in the `create_arm` column ended before the arm (read `status`: a saturated
 week cap ends `week-cap-reached`; `empty-corpus`, `deduped` and `disabled` are early exits too, and `anthropic-truncated`
-means the edit clustering answer was truncated, which skips the arm on that path). A `create_requested` of `false` on a row you expected to create means the
+means the edit clustering answer was unusable (read `cluster_unusable`), which skips the arm on that path). A `create_requested` of `false` on a row you expected to create means the
 `allow_create` event field did not reach the handler as the boolean `true`.
 
 Reading it:
@@ -1250,7 +1264,7 @@ Reading it:
   |---|---|---|
   | `edit-target-unreadable` | path not in HEAD, not a regular file, no trailing newline, or contains a carriage return | N (no proof) |
   | `edit-target-too-large` | base over 120,000 bytes (about 30k tokens); `review`, `work`, `ship`, `brainstorm` today (#10551) | N |
-  | `edit-invalid` | schema, empty, charset, length, credential shape, rule-bullet shape, frontmatter or fence anchor, or a `max_tokens` stop; the cause is the Sentry `cause` tag | N |
+  | `edit-invalid` | schema, empty, charset, length, credential shape, rule-bullet shape, frontmatter or fence anchor, or an answer that did not end on `end_turn`; the cause is the Sentry `cause` tag (for an unfinished answer, the stop reason, with the tags `stop_reason`, `category` and `model`) | N |
   | `edit-anchor-not-found` | the anchor line does not occur in the file | N |
   | `edit-anchor-ambiguous` | the anchor line occurs more than once | N |
   | `edit-target-duplicate` | a second cluster on a target already drafted this run (both PRs would fork from one base) | N |
@@ -1912,22 +1926,46 @@ Soak/liveness read: `doppler run -p soleur -c prd_terraform -- bash scripts/bett
 (counts only). Zero lines for 24 h while web-egress sessions exist is an alert, not a quiet window; with the flag off (the default) zero
 lines is the expected state. The alerts themselves are tracked on #10195.
 
-## `op:"untrusted-gh-frame"` (gh Bash framing note, ADR-287 addendum 2026-11-08 / #11076)
+## `op:"untrusted-gh-frame"` (gh Bash framing note, ADR-287 addenda 2026-11-08 and 2026-12-28 / #11076, #10194)
 
 One WARN line per `gh` command the framing hook sees through the Bash tool, in sessions with web egress and the `untrusted-content-classify`
 flag on. The pino payload sits under `.message` in the stored row, with fields `op`, `source` (always `github`), `outcome`
 (`annotated`, `skipped`, `shape` or `error`), `verb` (a closed enum, absent when none was parsed), `stdoutLength`, `stderrLength` (each null
-when not measured: always on `skipped`, `shape` and `error`; `stderrLength` also for a bare-string or block-array response, where
-`stdoutLength` is the combined output), `persisted`, `fallback`, `workspaceIdHash`, `sessionIdHash`. Never the command, the output or any path. `annotated` means the
+when not measured: always on `skipped`, `shape`, `error` and any line with `failed: true`; `stderrLength` also for a bare-string or block-array response, where
+`stdoutLength` is the combined output), `persisted`, `fallback`, `subagent` (the call came from a subagent), `failed` (the command failed), `workspaceIdHash`,
+`sessionIdHash`. Never the command, the output, the error text or any path. `annotated` means the
 hook returned a note, not that the model saw it; `skipped` is a `gh` command with no read verb; `fallback: true` means the bounded scan decided.
 `fallback: true` can also mark a multi-line command that merely mentions `gh` in prose, or any command over 64 KiB; exclude those lines from
 the `annotated` denominator. A `shape` line is also logged when the Bash `command` is not a string. A `shape` or `error` line comes with a debounced Sentry event (ops `gh-frame-shape`, `gh-frame-error`) and means the hook did nothing for that call.
 
 Read: `doppler run -p soleur -c prd_terraform -- bash scripts/betterstack-query.sh --since 7d --grep untrusted-gh-frame` (counts only). With the flag
 off (the default) zero lines is the expected state. Zero lines while flag-on sessions run `gh` is NOT an all-clear: in web-egress sessions the
-sandbox is denied its gh credentials (see the ADR addendum, item 3), so `gh` calls there normally fail at auth and the expected `annotated`
-volume is near zero; a low count cannot tell "working" from "inert". The alerts are not provisioned; they are
+sandbox is denied its gh credentials (see the 2026-11-08 addendum, item 3), so `gh` calls there normally fail at sign-in and log `annotated` with
+`failed: true`. For a rate of annotated reads, count `annotated` lines where neither `failed` nor `fallback` is true: expect near zero, and a low
+count cannot tell "working" from "inert". Lines from builds before 2026-12-28 have no `failed` or `subagent` field. The alerts are not provisioned; they are
 tracked with #10195.
+
+## `op:"flag-unresolved"` (a read of `untrusted-content-classify` failed, ADR-287)
+
+A debounced Sentry event with its ERROR log line, when the whole read took over 2 seconds or threw; that read then counts as off. No such line is
+not an all-clear: a Flagsmith error answered within 2 seconds logs op `flagsmith.getIdentityFlags` (feature `feature-flags`) and uses the env mirror, and a failed role
+query logs op `role-read` and uses the prd segment. `cause` is an error class name: `UntrustedFlagTimeoutError` is a slow read, which includes an unreachable Flagsmith (look for op
+`flagsmith.getIdentityFlags` just after it); anything else is a fault. Read:
+`doppler run -p soleur -c prd_terraform -- bash scripts/betterstack-query.sh --since 7d --grep untrusted-content`, then keep the rows whose `op` is
+exactly `flag-unresolved`: a grep for that word alone also returns `unix-deny-flag-unresolved`, which is a different flag.
+
+## `op:"untrusted-read-frame"` (chat attachment note, ADR-287 addendum 2026-12-27 / #11076)
+
+One WARN line per annotated read of a file in the workspace's `attachments/` folder, and one per `Read` call on which the hook itself failed, under
+the same flag and web-egress condition as the `gh` note above. Fields, under `.message` in the stored row: `op`, `source` (always `attachment`),
+`outcome` (`annotated` or `error`), `subagent`, `workspaceIdHash`, `sessionIdHash`; never a path or content. `annotated` means the hook returned a
+note, not that the model saw it. An `error` line can come from any `Read`, because the hook can fail before it knows the path; it comes with a
+Sentry event and an ERROR log line, debounced together, so repeated failures give several WARN lines but one pair (both op
+`read-frame-error`, with the error class name and `workspaceIdHash`; find the ERROR line with `--grep read-frame-error`).
+
+Read: the query above with `--grep untrusted-read-frame`; it returns the newest 100 rows unless `--limit` is given. With the flag off (the default)
+zero lines is the expected state. With the flag on, zero lines is NOT an all-clear: it cannot tell "no attachment was read" from "the note is not
+being added". The alerts are not provisioned; they are tracked with #10195.
 
 ## Egress audit rollup markers (#9545, ADR-288)
 
@@ -2077,6 +2115,48 @@ SOLEUR_WEBHOOK_TLS_HEALTH unit=<state> nrestarts=<n> fetch_rc=<rc> bind=<ip:9443
 
 Faults also log a `user.crit` `SOLEUR_WEBHOOK_TLS_REFUSED reason=...` line, which pages through `monitor_send_failed` (above).
 Read fields as `key=` tokens. New fields are only ever added at the end of the line.
+
+### When `fetch_rc` is 93 or 94 (#14797)
+
+The key (93) or certificate (94) read from Doppler failed when the service last started. Each failed start logs one warning
+row under the same tag, on whichever web host failed (`host` and `host_name`: `soleur-web-platform` is web-1, `soleur-web-2` is web-2). It does not page:
+
+```bash
+doppler run -p soleur -c prd_terraform -- bash scripts/betterstack-query.sh --since 7d --grep SOLEUR_WEBHOOK_TLS_FETCH_ --limit 20
+```
+
+```text
+SOLEUR_WEBHOOK_TLS_FETCH_FAILED item=<WEBHOOK_TLS_KEY|WEBHOOK_TLS_CERT> attempts=<n> rc=<n> reason=<word>
+SOLEUR_WEBHOOK_TLS_FETCH_RECOVERED item=<...> attempts=<n> reason=<word>
+```
+
+Count only rows whose `SYSLOG_IDENTIFIER` is `webhook-tls-health`. `RECOVERED` means a retry worked: nothing to do if the next health row shows `fetch_rc=0`. `rc` is the exit status of the Doppler CLI or of `timeout`, not `fetch_rc`.
+Both reads share 3 retries, so `attempts=1` on the certificate means the key used them. Widen `--since` to reach the last
+service start. No row at all most likely means `dns` or `network`: the host could not reach Better Stack either.
+
+**First apply the red-apply rule** ("No-SSH reinstall", before its constraints). It covers every reinstall, bump and PR merge
+below, the partial revert included.
+
+Then read `tls13_ok` in that host's health rows:
+
+- `tls13_ok=1`: the link serves on the preserved key and only a new start clears `fetch_rc`. A reboot loses that key, so do
+  not leave `auth` or `tls` unfixed. Use the table.
+- `tls13_ok=0`: with no valid preserved key the unit retries by itself about every 30 to 90 s. If it lasts three health rows
+  (15 minutes), or began with an install, `:9443` is down. On web-1 do constraint 6 (partial revert) first, and use the table
+  once `deploy.soleur.ai` serves again. On web-2 never run the partial revert, which moves only web-1's deploy route: use the
+  table.
+
+"Reinstall" in the table means: bump `reinstall_generation` on that host's resource (next sections, constraint 1 applies).
+
+| `reason` | Meaning | Next action |
+|---|---|---|
+| `dns`, `network`, `timeout` | The host could not reach Doppler in time. `rc=137` can also be an out-of-memory kill. | Usually passes. Reinstall once. |
+| `tls` | The host refused the Doppler API's certificate (CA store or clock). It is not the `:9443` certificate. | Fix the CA store or clock through a PR to the install steps, then reinstall. |
+| `auth` | Doppler refused the host's read token. | Replace `doppler_service_token.webhook_tls_web` (`webhook-tls.tf`) through a PR that changes its `name`. If the plan deletes the old token, and only that, the merge commit needs an `[ack-destroy]` line. The apply reinstalls both hosts, so do not bump, and do not rename again if it goes red. |
+| `other` | Not classified. `rc=126` or `rc=127` is a broken or missing CLI. | Check that project `soleur-webhook-tls`, config `prd` and both secret names exist, then reinstall once. |
+
+After any row, confirm `fetch_rc=0` in that host's next health row. If the same reason comes back, stop and fix the cause in
+the repo; do not reinstall again.
 
 ### `peer_sessions` and `self_sessions` (the TLS-path proof, D12)
 
@@ -2253,6 +2333,21 @@ facts.
 - A POST reset after the host accepted it still completes the swap, and the failed run's log then holds no poll (the
   verify step is skipped). A re-run posts again and swaps the container a second time.
 
+**Red-apply rule.** Before any bump, revert or fix PR here, check that the last infra apply reached the hosts:
+
+```bash
+for id in $(gh run list --workflow apply-web-platform-infra.yml --limit 12 --json databaseId --jq '.[].databaseId'); do
+  gh run view "$id" --json databaseId,event,conclusion,jobs --jq '[.databaseId, .event, .conclusion,
+    ([.jobs[] | select(.name=="apply") | .conclusion] | first // "none"),
+    ([.jobs[] | select(.name=="apply") | .steps[] | select(.name | startswith("Terraform apply (SSH")) | .conclusion] | first // "none")] | @tsv'
+done
+```
+
+Newest first, pass over the rows whose fourth column is `skipped` (another target, or a skip token). The first row left must
+end in `success success`. If it does not (failed, cancelled, SSH stage skipped), whatever marker it printed, "Re-running" in
+`apply-web-platform-infra-red-run.md` is the only way to apply anything: your PR is then the one fix PR of that section, and
+its merge needs the owner's typed go. If no row is left, raise `--limit`.
+
 Constraints for the post-cutover procedure:
 
 1. Merge a bump only when no `web-platform-release.yml` run and no main `ci.yml` run has a status other than `completed`.
@@ -2263,8 +2358,16 @@ Constraints for the post-cutover procedure:
    do not re-run. Re-run only after `WEBHOOK_TLS_INSTALL_OK`.
 5. The bump PR's merge also fires a release, and nothing orders that release's deploy against Leg 2. This procedure
    accepts that race. If the deploy POST lands on the stunnel restart and goes red, constraint 4 is the recovery.
-6. A red run with no `WEBHOOK_TLS_INSTALL_OK` marker, while the health rows show `tls13_ok=0`, is treated like
-   `WEBHOOK_TLS_INSTALL_NOT_READY`: `:9443` is down. Run the partial revert in ADR-346 "Rollback". Never bump again.
+6. web-1 only, never for a web-2 reinstall: a red run with no `WEBHOOK_TLS_INSTALL_OK` marker, while web-1's health rows show
+   `tls13_ok=0`, is treated like
+   `WEBHOOK_TLS_INSTALL_NOT_READY`: `:9443` is down. Run the partial revert in ADR-346 "Rollback", under the red-apply rule. Never bump again.
+   This does not apply when the link still serves (constraint 7).
+7. `WEBHOOK_TLS_INSTALL_NOT_READY` is also printed when only the fetch failed (`fetch_rc` in that line is not 0) and
+   `:9443` serves on the preserved key. If health rows from after the restart show `listener=1 tls13_ok=1` and
+   `served_sha256` equal to `cert_sha256` (read the whole message, the pinned queries select fewer fields), do not revert.
+   For `fetch_rc` 93 or 94 follow "When `fetch_rc` is 93 or 94". For any other code, fix the cause in the `fetch_rc` decode of
+   `monitor-send-failed-alert.md` first. The red-apply rule holds for the next apply. The failed
+   install is tainted, so that apply restarts `:9443` once more. The same holds for `WEBHOOK_TLS_INSTALL_WEB2_NOT_READY` on web-2.
 
 Post-cutover procedure:
 
@@ -2278,12 +2381,15 @@ Post-cutover procedure:
    `apps/web-platform/infra/server.tf` (a string: `"1"` -> `"2"`). Re-check step 1 just before merging.
 3. After the merge, list its runs with the constraint 2 command. Note the `apply-web-platform-infra.yml` run and the
    `web-platform-release.yml` run whose `event` is `workflow_run` (the one that deploys).
-4. When the apply run completes, read its marker:
+4. When the apply run completes, read web-1's marker (for a web-2 reinstall use the grep in "Peer-host staging readback";
+   `WEB2_NOT_READY` never leads to the revert):
    `gh run view <apply-id> --log | grep -m1 -E 'WEBHOOK_TLS_INSTALL_(OK|NOT_READY)'`.
    - `WEBHOOK_TLS_INSTALL_OK`: the reinstall is done (constraint 3). Confirm the next health row shows `tls13_ok=1`
      with the pinned query above.
-   - `WEBHOOK_TLS_INSTALL_NOT_READY`, or a red run with neither marker and `tls13_ok=0` rows: revert (constraint 6).
-   - A red run with neither marker and `tls13_ok=1` rows: read the failed step's error before doing anything else.
+   - `WEBHOOK_TLS_INSTALL_NOT_READY` while fresh health rows show the link serving: do not revert (constraint 7).
+   - `WEBHOOK_TLS_INSTALL_NOT_READY` otherwise, or a red run with neither marker and `tls13_ok=0` rows: revert (constraint 6, under the
+     red-apply rule).
+   - A red run with neither marker and `tls13_ok=1` rows: read the failed step's error, then follow the red-apply rule.
    - A green run with neither marker: Leg 2 did not run, so nothing was reinstalled (see above).
 5. If the release's deploy went red, read the live state first (constraint 4). Re-run it only if the GET does not
    report the new tag with `exit_code` 0, and only after `WEBHOOK_TLS_INSTALL_OK`.

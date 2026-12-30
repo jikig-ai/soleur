@@ -32,6 +32,7 @@ import { CREDENTIAL_VEND_TOOL } from "@/server/approval/tools";
 import type { BrokerFlag } from "@/server/credential-broker/flag";
 import {
   normalizeHost,
+  repositoryCaseTarget,
   type BrokerReply,
   type BrokerVerdict,
   type CarrierCapabilities,
@@ -63,6 +64,8 @@ export const OTHER_CONVERSATION_ID = "55555555-5555-4555-8555-555555555555";
 /** The world's clock at the start of every row. */
 export const WORLD_START = Date.parse("2026-12-09T10:00:00Z");
 export const DEFAULT_REPOSITORIES = ["acme/widgets"] as const;
+/** GitHub's id of the session's first repository; the next ones follow it. */
+export const OWN_REPOSITORY_ID = 4242;
 
 /** The n-th approval row the store creates (seeds first, in order; then creates). 1-based. */
 export const approvalId = (n: number): string => `aaaaaaaa-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -75,6 +78,8 @@ export const testHashKey = (): Buffer => deriveApprovalHashKey(TEST_PEPPER);
 /** Row 33b: the key a divergent create hashes with (another synthesized pepper). */
 const DIVERGENT_PEPPER = "conformance-" + "divergent-pepper-" + "not-a-secret";
 const divergentHashKey = (): Buffer => deriveApprovalHashKey(DIVERGENT_PEPPER);
+/** The session's default branch: not `main` (#14893, Guard 4 row 5). */
+const DEFAULT_BRANCH = "trunk";
 /** A non-ASCII stand-in (row 21b): the core refuses a session whose stand-in is not printable ASCII. */
 export const NON_ASCII_STAND_IN = "soleur-stand-in-" + "plac\u00e9holder";
 /** A stand-in that is no string (row 21c): an object whose text is the real stand-in, so a scan that coerced it would match. */
@@ -153,6 +158,8 @@ export interface WorldSpec {
   /** One answer per `readWebAccess` call, in order; the last repeats. Default `[true]`. */
   web?: WebAnswer[];
   repositories?: string[];
+  /** The session's default branch (#14893); null: unknown. Default `trunk`, so a check of the names `main` and `master` alone reds. */
+  defaultBranch?: string | null;
   /** `invalid`: the requester id is not a UUID (row 21). */
   binding?: "valid" | "invalid";
   /**
@@ -253,13 +260,18 @@ export interface HarnessObservation {
   reply: ObservedReply | null;
   /** Request header names (lowercase, `_` as `-`) the client sent that the upstream did not receive. Sorted. */
   stripped: string[];
-  /** The upstream received another request-target than the client sent (CTO R5: the core never rewrites it). */
+  /** The session's stand-in reached the fake upstream, plain or inside a Basic value (PR-3e, plan M4). */
+  standInAtUpstream: boolean;
+  /**
+   * The upstream received a request-target the contract does not allow: the sent one, or on `inject` its
+   * `repositoryCaseTarget` (PR-3e, CTO E6).
+   */
   upstreamTargetChanged: boolean;
 }
 
 /** A reply as the client shows it. */
 export type ObservedReply =
-  | { status: number; contentType: "text/plain" | "application/json"; body: string }
+  | { status: number; contentType: "text/plain" | "application/json" | "application/vnd.git-lfs+json"; body: string }
   | { status: number; contentType: GitResultType; shows: string[] };
 
 /** The verdict-shaped part of an observation: what a harness reads back from its own wire (the reply raw, as the wire carries it). */
@@ -280,6 +292,8 @@ export function summarize(v: BrokerVerdict): CarrierResult {
   switch (v.outcome) {
     case "passthrough":
       return { outcome: "passthrough", reason: null, subreason: null, class: null, approvalId: null, reply: null };
+    case "forward":
+      return { outcome: "forward", reason: null, subreason: null, class: null, approvalId: null, reply: null };
     case "inject":
       return { outcome: "inject", reason: null, subreason: null, class: v.class, approvalId: v.approvalId, reply: null };
     case "deny":
@@ -308,6 +322,8 @@ export interface Carrier {
  *     reaches the core (row 12g). A carrier that routes on the CONNECT target alone forwards that tunnel and never runs the core.
  *   - `emptyHeaderKeys` (#9859 Arm D, ADR-325): a map-form wire that can carry a header key with zero values (row 12k, G8).
  *     WHATWG Fetch `Headers` cannot represent a valueless key.
+ *   - `forward` (PR-3e, CTO O5): the adapter carries out a `forward` verdict. One that refuses it declares false, and Guard 9
+ *     then requires every forward row to fail through it.
  */
 export type TableCapability =
   | keyof CarrierCapabilities
@@ -316,7 +332,8 @@ export type TableCapability =
   | "rawAuthority"
   | "rawHeaderNames"
   | "connectRoutesBySni"
-  | "emptyHeaderKeys";
+  | "emptyHeaderKeys"
+  | "forward";
 /** The test-side names: `TableCapability` minus the core's own. */
 export type TableOnlyCapability = Exclude<TableCapability, keyof CarrierCapabilities>;
 /** Every test-side name, once (the record's type makes the list complete). */
@@ -327,6 +344,7 @@ export const TABLE_ONLY_CAPABILITIES = Object.keys({
   rawHeaderNames: true,
   connectRoutesBySni: true,
   emptyHeaderKeys: true,
+  forward: true,
 } satisfies Record<TableOnlyCapability, true>) as readonly TableOnlyCapability[];
 
 export interface Harness {
@@ -375,17 +393,23 @@ interface UpstreamRecord {
   sha: string;
   headerKeys: Set<string>;
   target: string;
+  standIn: boolean;
 }
+
+/** Whether `v` holds `needle`, plain or in the base64 of a Basic value (the form github.com takes a token in). */
+export const holds = (v: string, needle: string): boolean => v.includes(needle) || (/^basic /i.test(v) && Buffer.from(v.slice(6), "base64").toString("latin1").includes(needle));
 
 /** The fake upstream: records where the decoy arrived and what body arrived, for the request in progress. */
 export function fakeUpstream(req: ForwardedRequest): void {
   const rec = current();
   if (rec.upstream !== null) throw new Error("conformance: the upstream was called twice for one request");
   const locations = new Set<string>();
-  for (const [n, v] of req.headers) if (v.includes(DECOY) || n.includes(DECOY)) locations.add(n.trim().toLowerCase());
+  for (const [n, v] of req.headers) if (holds(v, DECOY) || n.includes(DECOY)) locations.add(n.trim().toLowerCase());
   if (req.requestTarget.includes(DECOY)) locations.add("request-target");
-  if (Buffer.from(req.body).toString("latin1").includes(DECOY)) locations.add("body");
-  rec.upstream = { locations: [...locations].sort(), sha: sha256Hex(req.body), headerKeys: new Set(req.headers.map(([n]) => headerKey(n))), target: req.requestTarget };
+  const body = Buffer.from(req.body).toString("latin1");
+  if (body.includes(DECOY)) locations.add("body");
+  const standIn = [...req.headers.flat(), req.requestTarget, body].some((v) => holds(v, STAND_IN));
+  rec.upstream = { locations: [...locations].sort(), sha: sha256Hex(req.body), headerKeys: new Set(req.headers.map(([n]) => headerKey(n))), target: req.requestTarget, standIn };
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------
@@ -477,6 +501,8 @@ class WorldImpl implements World {
     this.session = {
       binding,
       repositories: [...(spec.repositories ?? DEFAULT_REPOSITORIES)],
+      repositoryIds: (spec.repositories ?? DEFAULT_REPOSITORIES).map((_, i) => OWN_REPOSITORY_ID + i),
+      defaultBranch: spec.defaultBranch === undefined ? DEFAULT_BRANCH : spec.defaultBranch,
       ...(spec.standIn === false
         ? {}
         : { credentialStandIn: spec.standIn === "non-ascii" ? NON_ASCII_STAND_IN : spec.standIn === "non-string" ? (NON_STRING_STAND_IN as unknown as string) : STAND_IN }),
@@ -640,10 +666,11 @@ class WorldImpl implements World {
   }
 
   /**
-   * The in-memory `create_vend_approval_request` (mig 198), as far as the vend create reads it (review of #13848 fix round 2,
+   * The in-memory `create_vend_approval_request` (mig 198, now 214), as far as the vend create reads it (review of #13848 fix round 2,
    * data P3-3, each read against 198_approval_request_vend_surfaces.sql): an overdue live row of the action is expired first;
    * a created row expires after 3600 s; deny stickiness runs from `COALESCE(revoked_at, decided_at)`; the caps count only
-   * unexpired pending rows; and both branches answer `previous_status`, the newest settled row of the action.
+   * unexpired pending rows; and both branches answer `previous_status`, the newest settled row of the action, and `used_before`
+   * (mig 214), whether any row of the action was consumed.
    */
   private async rpc(fn: string, args: Record<string, unknown>): Promise<RpcResult> {
     if (fn !== "create_vend_approval_request") return { data: null, error: { message: "unknown function", code: "42883" } };
@@ -654,7 +681,7 @@ class WorldImpl implements World {
     if (this.spec.createVend === "mismatched-row") {
       // A row of another action, never stored (CTO F54): the create must refuse it, not report it as this request's.
       const other = this.build(approvalId(99), conversationId, args.p_requested_by as string, sha256Hex("conformance-another-action"), null, "pending", this.now + 3_600_000, null);
-      return { data: { approval: other, created: true, request_count: 1, notify: true, expires_at: other.expires_at, previous_status: null }, error: null };
+      return { data: { approval: other, created: true, request_count: 1, notify: true, expires_at: other.expires_at, previous_status: null, used_before: false }, error: null };
     }
     const same = (r: ApprovalRow) => r.conversation_id === conversationId && r.action_sha256 === hash;
     const isLive = (r: ApprovalRow) => r.status === "pending" || r.status === "approved";
@@ -667,10 +694,11 @@ class WorldImpl implements World {
     }
     // The newest settled request for this exact action (`status NOT IN ('pending', 'approved')`), on both branches.
     const previousStatus = (): string | null => this.rows.filter((r) => same(r) && !isLive(r)).at(-1)?.status ?? null;
+    const usedBefore = (): boolean => this.rows.some((r) => same(r) && r.tool_name === CREDENTIAL_VEND_TOOL && r.status === "consumed");
     const live = this.rows.find((r) => same(r) && isLive(r));
     if (live) {
       return {
-        data: { approval: { ...live }, created: false, request_count: this.requestCount(conversationId, hash), notify: false, expires_at: live.expires_at, previous_status: previousStatus() },
+        data: { approval: { ...live }, created: false, request_count: this.requestCount(conversationId, hash), notify: false, expires_at: live.expires_at, previous_status: previousStatus(), used_before: usedBefore() },
         error: null,
       };
     }
@@ -706,6 +734,7 @@ class WorldImpl implements World {
         notify: true,
         expires_at: row.expires_at,
         previous_status: previous,
+        used_before: usedBefore(),
       },
       error: null,
     };
@@ -847,6 +876,8 @@ function observe(req: RequestSpec, r: CarrierResult, rec: RequestRecord): Harnes
   if (ids.has(undefined) || ids.size > 1) throw new Error(`conformance: one request's ${rec.audits.length} audit lines carry request_ids ${JSON.stringify([...ids])}`);
   const up = rec.upstream;
   const sent = new Set(req.headers.map(([n]) => headerKey(n)));
+  const bound = normalizeHost(req.host);
+  const allowed = r.outcome === "inject" && bound.kind === "inject" ? [req.requestTarget, repositoryCaseTarget(bound.host, req.requestTarget)] : [req.requestTarget];
   return {
     outcome: r.outcome,
     reason: r.reason,
@@ -866,6 +897,7 @@ function observe(req: RequestSpec, r: CarrierResult, rec: RequestRecord): Harnes
     auditApprovalIds: [...rec.auditApprovalIds],
     reply: r.reply === null ? null : observedReply(r.reply),
     stripped: up === null ? [] : [...sent].filter((k) => !up.headerKeys.has(k)).sort(),
-    upstreamTargetChanged: up !== null && up.target !== req.requestTarget,
+    standInAtUpstream: up?.standIn ?? false,
+    upstreamTargetChanged: up !== null && !allowed.includes(up.target),
   };
 }

@@ -7,14 +7,18 @@
 # Usage: clients.sh <action> [args...]
 #   setup-repo <git-root>          bare synthetic repositories <git-root>/o/r.git (one commit on main; push enabled)
 #                                  and <git-root>/o/big.git (one random 20 MiB blob)
+#   setup-read-surface <git-root> <oid> <size>   <git-root>/other/pub.git (a repository outside the session's own) and
+#                                  <git-root>/o/lfs.git (asset.bin is the Git LFS pointer of <oid>; `filter=lfs`; a .lfsconfig
+#                                  whose fetchexclude leaves every file out; push enabled) (PR-3e session rows)
 #   http-backend                   `git http-backend` as a CGI for the stub upstream (CGI variables from the caller;
 #                                  PROBE_GIT_PROJECT_ROOT names the root)
 #   git-ls-remote <url>
 #   git-clone <url> <dest>
 #   git-push <clone-dir>           one synthesized commit, pushed to origin main
-#   git-push-bytes <clone-dir> <n> one commit of <n> random bytes, pushed to origin main (Phase 10 session rows)
-#   git-push-again <clone-dir>     push origin main again, no new commit (the retry after an approval)
+#   git-push-bytes <clone-dir> <n> one commit of <n> random bytes, pushed to the branch probe-<clone-dir name> (Phase 10 session rows)
+#   git-push-again <clone-dir>     push that branch again, no new commit (the retry after an approval)
 #   gh-api <path>                  `gh api <path>`
+#   gh-api-paginate <path>         `gh api --paginate <path>`
 #   gh-api-out <path> <file>       `gh api <path>` written to <file> (the P-c tarball row)
 #   gh-release-download <tag> <owner/name> <pattern> <dir>   `gh release download` (the P-c release row)
 #   gh-repo-view <owner/name>      `gh repo view` (GraphQL)
@@ -84,6 +88,30 @@ case "$action" in
     git -C "$bigseed" commit -q -m "probe large fixture" || exit 1
     git -C "$bigseed" push -q "$big" main || exit 1
     ;;
+  setup-read-surface)
+    [[ $# -eq 3 && "$2" =~ ^[0-9a-f]{64}$ && "$3" =~ ^[0-9]+$ ]] || exit 64
+    root="$1"
+    assert_fixture_dir "$root"
+    mkdir -p "$root/o" "$root/other" || exit 1
+    for name in other/pub o/lfs; do
+      bare="$root/$name.git"
+      seed="$PROBE_FIXTURE/seed-${name//\//-}"
+      assert_fixture_dir "$bare"
+      assert_fixture_dir "$seed"
+      git init -q --bare -b main "$bare" || exit 1
+      git init -q -b main "$seed" || exit 1
+      printf 'synthesized fixture %s\n' "$name" > "$seed/README" || exit 1
+      if [[ "$name" == o/lfs ]]; then
+        git -C "$bare" config http.receivepack true || exit 1
+        printf '*.bin filter=lfs diff=lfs merge=lfs -text\n' > "$seed/.gitattributes" || exit 1
+        printf '[lfs]\n\tfetchexclude = *\n' > "$seed/.lfsconfig" || exit 1
+        printf 'version https://git-lfs.github.com/spec/v1\noid sha256:%s\nsize %s\n' "$2" "$3" > "$seed/asset.bin" || exit 1
+      fi
+      git -C "$seed" add -A . || exit 1
+      git -C "$seed" commit -q -m "fixture $name" || exit 1
+      git -C "$seed" push -q "$bare" main || exit 1
+    done
+    ;;
   http-backend)
     [[ -n "$cgi_root" ]] || { echo "clients.sh: PROBE_GIT_PROJECT_ROOT is required" >&2; exit 64; }
     export GIT_PROJECT_ROOT="$cgi_root" GIT_HTTP_EXPORT_ALL=1
@@ -105,22 +133,26 @@ case "$action" in
     exec git -C "$1" push -q origin main
     ;;
   git-push-bytes)
-    # One synthesized commit holding <bytes> random (incompressible) bytes, pushed to origin main: the pack is about that
-    # size, so a push over http.postBuffer (1 MiB) sends git's `0000` probe first and then a chunked POST (AC-B11).
+    # One synthesized commit holding <bytes> random (incompressible) bytes, pushed to a branch of the clone's own (a session may not
+    # push to `main`: #14893; on a shared branch, git rejects the second clone's push itself, before it reaches the hook): the pack is about that size, so a push over http.postBuffer (1 MiB) sends git's `0000` probe first and then a chunked POST (AC-B11).
     [[ $# -eq 2 && "$2" =~ ^[0-9]+$ ]] || exit 64
     head -c "$2" /dev/urandom > "$1/blob-$(date +%s%N).bin" || exit 1
     git -C "$1" add -A . || exit 1
     git -C "$1" commit -q -m "probe push bytes" || exit 1
-    exec git -C "$1" push -q origin main
+    exec git -C "$1" push -q origin "HEAD:refs/heads/probe-$(basename "$1")"
     ;;
   git-push-again)
     # The same push again, no new commit (the retry after an approval).
     [[ $# -eq 1 ]] || exit 64
-    exec git -C "$1" push -q origin main
+    exec git -C "$1" push -q origin "HEAD:refs/heads/probe-$(basename "$1")"
     ;;
   gh-api)
     [[ $# -eq 1 ]] || exit 64
     exec gh api "$1"
+    ;;
+  gh-api-paginate)
+    [[ $# -eq 1 ]] || exit 64
+    exec gh api --paginate "$1"
     ;;
   gh-api-out)
     # `gh api <path>` with the response written to <file> (the P-c tarball row; follows the redirect hop).

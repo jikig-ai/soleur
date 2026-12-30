@@ -1566,11 +1566,10 @@ const pendingPathFor = (pinPath: string) => `${pinPath}.pending`;
 // apply whose re-pin failed, a crash, a hand-pushed errored.tfstate). Every refusal
 // and post-apply failure that can lead there names it.
 // The off-machine record is ONLY an ETag this machine printed at "== applied; the
-// state is now ..." (its re-pin), or a preflight line taken before the change whose
-// state.status is pass AND state.pinned is true. A preflight whose state step refused
-// reports the live ETag as liveEtag: that is the ETag under suspicion, never a record.
+// state is now ..." or at its re-pin. A preflight line is never one: it reads no live
+// state, and its pinnedEtag is this machine's own pin, which cannot vouch for itself.
 const recoverySteps = (pinPath: string) =>
-  `compare the live ETag with your off-machine record (only the ETag this machine printed at "== applied; the state is now ..." or its re-pin, or a preflight line taken before the change with state.status pass and state.pinned true; never a preflight whose state step refused, whose liveEtag is the ETag in question); only if this change is yours, run rm -f ${pinPath} ${pendingPathFor(pinPath)} and deploy again with --accept-state-etag <live ETag>`;
+  `compare the live ETag with your off-machine record (only the ETag this machine printed at "== applied; the state is now ..." or its re-pin; never a preflight's pinnedEtag, which is this machine's own pin); only if this change is yours, run rm -f ${pinPath} ${pendingPathFor(pinPath)} and deploy again with --accept-state-etag <live ETag>`;
 export const recoveryHint = (pinPath: string) => `To recover: ${recoverySteps(pinPath)}`;
 
 export type StateHead = { etag: string; lastModified: string | null };
@@ -1591,8 +1590,8 @@ function within<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
 }
 
 // Bun's S3 client (the aws CLI is not assumed to be installed). endpoint, timeoutMs
-// (per request) and totalMs (per count, all pages) are test seams; deploy and
-// preflight use the defaults.
+// (per request) and totalMs (per count, all pages) are test seams; deploy uses the
+// defaults.
 export function r2StateStore(accessKeyId: string, secretAccessKey: string, endpoint = STATE_ENDPOINT, timeoutMs = 20000, totalMs = 60000): StateStore {
   const c = new S3Client({ accessKeyId, secretAccessKey, bucket: STATE_BUCKET, endpoint, region: "auto" });
   return {
@@ -1637,7 +1636,9 @@ export function readPin(path: string): string | null {
     if (e?.code === "ENOENT") return null;
     throw new AdminError(`cannot stat ${path}: ${e?.message ?? e}`);
   }
-  return normEtag(readSecretFile(path));
+  const etag = normEtag(readSecretFile(path));
+  if (etag === "") throw new AdminError(`empty pin file: ${path}: refusing. ${recoveryHint(path.replace(/\.pending$/, ""))}`);
+  return etag;
 }
 
 // Written to a fresh, randomly named temp file (O_EXCL, so a stale or planted file
@@ -1665,16 +1666,6 @@ export function writePin(path: string, etag: string) {
 }
 
 const describeHead = (h: StateHead | null) => (h ? `ETag ${h.etag}${h.lastModified ? `, last modified ${h.lastModified}` : ""}` : "absent");
-
-// A Guard 6 refusal; preflight reports `live` in its JSON line.
-export class StateRefused extends AdminError {
-  constructor(
-    message: string,
-    readonly live: StateHead | null,
-  ) {
-    super(message);
-  }
-}
 
 async function liveHead(store: StateStore): Promise<StateHead | null> {
   let h: StateHead | null;
@@ -1704,13 +1695,13 @@ export async function stateGuard(
   if (accept !== undefined) {
     const want = normEtag(accept);
     if (pending !== null) {
-      if (want !== pending) throw new StateRefused(`--accept-state-etag ${want} is not the pending ETag ${pending} in ${pendingFile}: refusing. ${recoveryHint(pinFile)}`, null);
+      if (want !== pending) throw new AdminError(`--accept-state-etag ${want} is not the pending ETag ${pending} in ${pendingFile}: refusing. ${recoveryHint(pinFile)}`);
     } else if (pin !== null) {
-      throw new StateRefused(`--accept-state-etag is only for a lost pin or a pending ETag, and ${pinFile} exists with nothing pending (pin ETag ${pin}): refusing`, null);
+      throw new AdminError(`--accept-state-etag is only for a lost pin or a pending ETag, and ${pinFile} exists with nothing pending (pin ETag ${pin}): refusing`);
     }
     const live = await liveHead(store);
-    if (live === null) throw new StateRefused(`--accept-state-etag given but ${STATE_KEY} is absent: nothing to accept`, null);
-    if (live.etag !== want) throw new StateRefused(`--accept-state-etag ${want} does not match the live state (${describeHead(live)}): refusing. ${recoveryHint(pinFile)}`, live);
+    if (live === null) throw new AdminError(`--accept-state-etag given but ${STATE_KEY} is absent: nothing to accept`);
+    if (live.etag !== want) throw new AdminError(`--accept-state-etag ${want} does not match the live state (${describeHead(live)}): refusing. ${recoveryHint(pinFile)}`);
     return { pin: live.etag, live, accepted: true };
   }
   if (pending !== null) {
@@ -1721,17 +1712,15 @@ export async function stateGuard(
       // Never printed as "absent": an unreadable state is not a measurement.
       throw new Unmeasured(`a failed apply changed the state: ${pendingFile} holds ETag ${pending}, and the live state could not be read (${err?.message ?? err}): refusing`);
     }
-    throw new StateRefused(
+    throw new AdminError(
       `a failed apply changed the state: ${pendingFile} holds ETag ${pending} (live: ${describeHead(live)}; pin: ${pin ?? "none"}). Check that the change is the failed apply's own, then pass --accept-state-etag ${pending}: refusing`,
-      live,
     );
   }
   if (pin === null) {
     const live = await liveHead(store);
     if (live !== null)
-      throw new StateRefused(
+      throw new AdminError(
         `${STATE_KEY} exists (${describeHead(live)}) but this machine has no pin (${pinFile}): refusing. If this machine lost its pin, compare that ETag with the one recorded at your last re-pin, then pass --accept-state-etag <etag>`,
-        live,
       );
     let n: number;
     try {
@@ -1739,16 +1728,15 @@ export async function stateGuard(
     } catch (err: any) {
       throw new Unmeasured(`cannot list ${WORKSPACE_PREFIX} in ${STATE_BUCKET} (${err?.message ?? err}); refusing: a failed list is never read as empty`);
     }
-    if (n !== 0) throw new StateRefused(`keyward state exists in ${n} workspace(s) (${WORKSPACE_PREFIX}<workspace>/${STATE_KEY}) but this machine has no pin (${pinFile}): refusing`, null);
+    if (n !== 0) throw new AdminError(`keyward state exists in ${n} workspace(s) (${WORKSPACE_PREFIX}<workspace>/${STATE_KEY}) but this machine has no pin (${pinFile}): refusing`);
     return { pin: null, live: null };
   }
   const live = await liveHead(store);
   if (live === null)
-    throw new StateRefused(`${STATE_KEY} is pinned (ETag ${pin}) but ${STATE_KEY} is absent: someone removed the state; refusing. Only if you removed it yourself: rm -f ${pinFile} ${pendingFile}, then deploy again`, null);
+    throw new AdminError(`${STATE_KEY} is pinned (ETag ${pin}) but ${STATE_KEY} is absent: someone removed the state; refusing. Only if you removed it yourself: rm -f ${pinFile} ${pendingFile}, then deploy again`);
   if (live.etag !== pin)
-    throw new StateRefused(
+    throw new AdminError(
       `the live state (${describeHead(live)}) does not match this machine's pin (ETag ${pin}): someone else wrote the state since this machine's last apply, or this machine's own re-pin failed; refusing. ${recoveryHint(pinFile)}`,
-      live,
     );
   return { pin, live };
 }
@@ -1758,7 +1746,7 @@ export async function stateGuard(
 export async function recheckState(store: StateStore, guardPin: string | null): Promise<void> {
   const live = await liveHead(store);
   if ((live?.etag ?? null) !== guardPin)
-    throw new StateRefused(`the state changed after the guard (guard saw ${guardPin === null ? "no state" : `ETag ${guardPin}`}, now ${describeHead(live)}): refusing; nothing applied`, live);
+    throw new AdminError(`the state changed after the guard (guard saw ${guardPin === null ? "no state" : `ETag ${guardPin}`}, now ${describeHead(live)}): refusing; nothing applied`);
 }
 
 // prePin: the ETag the guard (and the re-check) saw right before apply, null when absent.
@@ -1860,15 +1848,6 @@ function stateCreds(get: DopplerGet) {
   return {
     accessKeyId: get("soleur-infra-privileged", "prd", "TF_STATE_AWS_ACCESS_KEY_ID"),
     secretAccessKey: get("soleur-infra-privileged", "prd", "TF_STATE_AWS_SECRET_ACCESS_KEY"),
-  };
-}
-
-// The bucket-scoped read-only R2 keys of the shared state bucket (Tier A, ADR-241 D4, #13822):
-// read by preflight only, from soleur/prd_terraform (never soleur-infra-privileged/prd).
-function preflightStateCreds(get: DopplerGet) {
-  return {
-    accessKeyId: get("soleur", "prd_terraform", "AWS_ACCESS_KEY_ID"),
-    secretAccessKey: get("soleur", "prd_terraform", "AWS_SECRET_ACCESS_KEY"),
   };
 }
 
@@ -2285,25 +2264,39 @@ type Verdict = "pass" | "refused" | "unmeasured" | "skipped";
 type Check = { status: Verdict; reason?: string; [k: string]: unknown };
 const WORST: Record<Verdict, number> = { skipped: 0, pass: 0, unmeasured: 1, refused: 2 };
 
+// preflight's state step: this machine's pin files only. A pending ETag refuses, as
+// stateGuard would, and so does a pin file that cannot be read safely. Otherwise nothing was measured, so the step is skipped, never pass.
+function localStateCheck(home: string): Check {
+  const pinPath = join(home, "state.etag");
+  const pendingPath = pendingPathFor(pinPath);
+  const pin = readPin(pinPath);
+  const pending = readPin(pendingPath);
+  if (pending !== null)
+    throw new AdminError(
+      `a failed apply changed the state: ${pendingPath} holds ETag ${pending} (pin: ${pin ?? "none"}; live state not checked). Check that the change is the failed apply's own, then pass deploy --accept-state-etag ${pending}: refusing`,
+    );
+  return { status: "skipped", reason: "live state not checked; deploy checks it", pinned: pin !== null, pinnedEtag: pin };
+}
+
 // D7/E2 (#13822): the deploy's own checks, without a terminal, a keyward key or a token
 // file, and deleting nothing: the cwd/.env, tfvars and git checks (the init cache is left
-// in place), the account tripwire, the PQ check, and the state guard (never --accept).
-// The state guard reads the bucket-scoped read-only R2 state credentials
-// (AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY) from Doppler soleur/prd_terraform with the
-// caller's own Doppler identity (never soleur-infra-privileged/prd).
+// in place), the account tripwire, the PQ check, and a local look at the state pin.
+// It reads no remote state and no state credential (#14331, F1): deployCore runs stateGuard
+// before plan and recheckState before apply, and a state key does not belong in an
+// agent-run process. The one Doppler read is the account tripwire's.
 // The environment checks come first and stop everything; git, account and pq stop at
-// the first that does not pass; the read-only state step always runs, so its ETag is
-// reported even when the checkout is behind main. One JSON line
-// {preflight,env,git,account,pq,state} on stdout; the worst verdict wins:
-// exit 1 refused, else 2 could not measure (a missing tool included), else 0.
-export async function preflightCore(d: Pick<DeployDeps, "env" | "repo" | "infra" | "home" | "cwd" | "run" | "fetch" | "dopplerGet" | "store">) {
+// the first that does not pass; the local state step runs either way. One JSON line
+// {preflight,env,git,account,pq,state} on stdout; the worst verdict wins (skipped
+// changes nothing): exit 1 refused, else 2 could not measure (a missing tool included),
+// else 0.
+export async function preflightCore(d: Pick<DeployDeps, "env" | "repo" | "infra" | "home" | "cwd" | "run" | "fetch" | "dopplerGet">) {
   const report: { preflight: Verdict; env: Check; git: Check; account: Check; pq: Check; state: Check } = {
     preflight: "pass",
     env: { status: "pass" },
     git: { status: "skipped" },
     account: { status: "skipped" },
     pq: { status: "skipped" },
-    state: { status: "skipped", etag: null, lastModified: null },
+    state: { status: "skipped" },
   };
   const verdict = (status: Verdict) => {
     if (WORST[status] > WORST[report.preflight]) report.preflight = status;
@@ -2325,10 +2318,7 @@ export async function preflightCore(d: Pick<DeployDeps, "env" | "repo" | "infra"
     } catch (e: any) {
       // A missing tool (SpawnFailed) or any non-AdminError is "could not measure".
       const status = e instanceof AdminError && !(e instanceof Unmeasured) ? "refused" : "unmeasured";
-      // A refused state step reports the live ETag as liveEtag, never as etag: it is the
-      // ETag under suspicion, so it can never be mistaken for an off-machine record.
-      const live: StateHead | null = e instanceof StateRefused ? e.live : null;
-      report[key] = { ...report[key], status, reason: e?.message ?? String(e), ...(key === "state" && live ? { liveEtag: live.etag, liveLastModified: live.lastModified } : {}) };
+      report[key] = { ...report[key], status, reason: e?.message ?? String(e) };
       verdict(status);
       return false;
     }
@@ -2336,12 +2326,7 @@ export async function preflightCore(d: Pick<DeployDeps, "env" | "repo" | "infra"
   (await step("git", () => localChecks(d, { readOnly: true }))) &&
     (await step("account", () => ({ id: resolveDeployAccount(d.dopplerGet) }))) &&
     (await step("pq", async () => (await pqPreflight(d.fetch, d.run, d.env), { kex: PQ_KEX })));
-  await step("state", async () => {
-    const creds = preflightStateCreds(d.dopplerGet);
-    const pinPath = join(d.home, "state.etag");
-    const g = await stateGuard(d.store(creds.accessKeyId, creds.secretAccessKey), readPin(pinPath), undefined, readPin(pendingPathFor(pinPath)), pinPath);
-    return { pinned: g.pin !== null, etag: g.live?.etag ?? null, lastModified: g.live?.lastModified ?? null };
-  });
+  await step("state", () => localStateCheck(d.home));
   return { code: codeOf(), report };
 }
 
@@ -2462,18 +2447,18 @@ commands:
                                and reading no keyward key or token file: the environment,
                                cwd and .env, tfvars, git (HEAD is origin/main, no changed
                                tracked file), the Doppler account tripwire, the
-                               X25519MLKEM768 key exchange, and the state guard (no
-                               accept), which always runs. The state guard reads the
-                               bucket-scoped read-only R2 state credentials (AWS_ACCESS_KEY_ID,
-                               AWS_SECRET_ACCESS_KEY) from Doppler soleur/prd_terraform
-                               with the caller's own Doppler identity (never
-                               soleur-infra-privileged/prd). Prints one JSON line
-                               {preflight,env,git,account,pq,state}, each check
-                               {status,reason?}, state also {pinned,etag,lastModified}
-                               (a refused state step reports the live ETag as
-                               liveEtag, never as etag: it is not a record);
-                               exit 1 if any check refused, else 2 if any could not be
-                               measured (a missing tool included), else 0
+                               X25519MLKEM768 key exchange, and this machine's state pin.
+                               It reads no remote state and no state credential: deploy
+                               checks the live state before plan and before apply. Prints
+                               one JSON line {preflight,env,git,account,pq,state}, each
+                               check {status,reason?}. state runs unless the environment
+                               check refused: refused while
+                               $KEYWARD_HOME/state.etag.pending exists or a pin file
+                               cannot be read safely, otherwise skipped, "live state not checked; deploy checks it", with
+                               {pinned,pinnedEtag} (this machine's own pin, never an
+                               off-machine record). A skipped check does not change the
+                               verdict; exit 1 if any check refused, else 2 if any could
+                               not be measured (a missing tool included), else 0
   deploy [--minter-token-file F] [--accept-state-etag E]
                                attended terraform apply of apps/keyward/infra on the
                                dedicated Cloudflare account, then smoke (in rotation mode:
@@ -2504,9 +2489,9 @@ Every command refuses a KEYWARD_URL other than ORIGIN.
 Agent-safe: lock --lock-key (it signs with admin-lock.key, which can do nothing but
 lock; only after a 401 signature refusal does it also read admin-full.key and any .new
 file, signing and verifying a fixed message locally and sending nothing, for the
-rotation hint) and preflight (it reads no keyward key or token file; it reads the
-bucket-scoped read-only R2 state keys from Doppler soleur/prd_terraform
-as the caller). Every other command uses
+rotation hint) and preflight (it reads no keyward key or token file; it reads no
+remote state, and its one Doppler read is KEYWARD_CF_ACCOUNT_ID, from
+soleur/prd_terraform as the caller). Every other command uses
 admin-full.key, the deploy token or the age identity, so it is
 operator-only (ADR-341 D3): status too, though it is non-interactive, and
 rotate-admin-keys, which writes admin keys. Every other command that changes state

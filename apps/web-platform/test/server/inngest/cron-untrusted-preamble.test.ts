@@ -15,6 +15,7 @@ import { EventEmitter } from "node:events";
 import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { parse } from "yaml";
 
 vi.hoisted(() => {
   process.env.INNGEST_SIGNING_KEY ||= "signkey-test-10194";
@@ -88,7 +89,7 @@ describe("cron spawns pass the github preamble as a system-prompt append", () =>
   ];
 
   it.each(BRANCHES)("%s: --append-system-prompt <preamble> sits before the prompt", async (_n, runId) => {
-    const argv = await captureArgv({ flags: ["--print", "--max-turns", "5", "--"], prompt: "do the thing", runId });
+    const argv = await captureArgv({ flags: ["--print", "--model", "test-model", "--max-turns", "5", "--"], prompt: "do the thing", runId });
     const i = argv.indexOf("--append-system-prompt");
     expect(i).toBeGreaterThanOrEqual(0);
     expect(argv[i + 1]).toBe(UNTRUSTED_PREAMBLES.github);
@@ -99,14 +100,14 @@ describe("cron spawns pass the github preamble as a system-prompt append", () =>
   });
 
   it.each(BRANCHES)("%s: the prompt argument is byte-identical and still last", async (_n, runId) => {
-    const argv = await captureArgv({ flags: ["--print", "--"], prompt: "do the thing", runId });
+    const argv = await captureArgv({ flags: ["--print", "--model", "test-model", "--"], prompt: "do the thing", runId });
     expect(argv[argv.length - 1]).toBe("do the thing");
     expect(argv.filter((a) => a === "do the thing")).toHaveLength(1);
   });
 
   it.each(BRANCHES)("%s: a /soleur: slash-command prompt stays command-shaped and last", async (_n, runId) => {
     const prompt = "/soleur:fix-issue 42 --exclude-label ux-audit";
-    const argv = await captureArgv({ flags: ["--print", "--"], prompt, runId });
+    const argv = await captureArgv({ flags: ["--print", "--model", "test-model", "--"], prompt, runId });
     expect(argv[argv.length - 1]).toBe(prompt);
     expect(argv[argv.length - 1].startsWith("/")).toBe(true);
   });
@@ -128,7 +129,7 @@ describe("cron spawns pass the github preamble as a system-prompt append", () =>
 
   it("a differently shaped flags array (allowedTools form) still gets exactly one append", async () => {
     const argv = await captureArgv({
-      flags: ["--print", "--allowedTools", "Bash(gh issue view:*),Read", "--max-turns", "3", "--"],
+      flags: ["--print", "--model", "test-model", "--allowedTools", "Bash(gh issue view:*),Read", "--max-turns", "3", "--"],
       prompt: "x",
     });
     expect(argv.filter((a) => a === "--append-system-prompt")).toHaveLength(1);
@@ -154,5 +155,30 @@ describe("the substrate has exactly one claude spawn site", () => {
       .filter((f) => f.endsWith(".ts") && f !== "_cron-claude-eval-substrate.ts")
       .filter((f) => readFileSync(resolve(dir, f), "utf8").includes("append-system-prompt"));
     expect(offenders).toEqual([]);
+  });
+});
+
+describe("the weekly machinery drain carries the same text behind a repository variable", () => {
+  const FRAMING =
+    "${{ vars.MACHINERY_DRAIN_GH_FRAMING == 'on' && format(' --append-system-prompt \"{0}\"', env.UNTRUSTED_GH_PREAMBLE) || '' }}";
+  type Step = { uses?: string; with?: { claude_args?: string } };
+  const workflow = parse(
+    readFileSync(resolve(REPO_ROOT, ".github/workflows/scheduled-machinery-drain.yml"), "utf8"),
+  ) as { env: Record<string, unknown>; jobs: Record<string, { steps: Step[] }> };
+
+  it("the workflow's copy equals the module's text and is safe inside double quotes", () => {
+    expect(workflow.env.UNTRUSTED_GH_PREAMBLE).toBe(UNTRUSTED_PREAMBLES.github);
+    expect(UNTRUSTED_PREAMBLES.github).not.toMatch(/["$`\\\n]/);
+  });
+
+  it("the arguments are the model alone, plus the one gated expression", () => {
+    const args = Object.values(workflow.jobs)
+      .flatMap((job) => job.steps)
+      .filter((step) => step.uses?.startsWith("anthropics/claude-code-action@"))
+      .map((step) => step.with?.claude_args ?? "");
+    expect(args).toHaveLength(1);
+    expect(args[0]!.match(/\$\{\{.*?\}\}/gs)).toEqual([FRAMING]);
+    // With the variable unset the expression is an empty string, so this is what the action gets.
+    expect(args[0]!.replace(FRAMING, "")).toMatch(/^--model claude-[a-z0-9-]+$/);
   });
 });

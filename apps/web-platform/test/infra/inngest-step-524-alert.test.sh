@@ -350,7 +350,7 @@ _vbody = _vsrc.group(1) if _vsrc else ""
 check(re.search(r'^include_units = \["inngest-server\.service", "inngest-trace-retention\.service", "soleur-inngest-tls\.service"\]\s*$', _vbody, re.M) is not None
       and re.search(r'^include_matches\.PRIORITY = \["3", "4"\]\s*$', _vbody, re.M) is not None
       and re.search(r'^exclude_matches\.SYSLOG_IDENTIFIER = ', _vbody, re.M) is not None
-      and re.search(r'^exclude_matches\.CONTAINER_NAME = \["soleur-web-platform", "soleur-egress-gw"\]\s*$', _vbody, re.M) is not None
+      and re.search(r'^exclude_matches\.CONTAINER_NAME = \["soleur-web-platform", "soleur-worktree-flush", "soleur-egress-gw"\]\s*$', _vbody, re.M) is not None
       and len(re.findall(r"^include_matches\.", _vbody, re.M)) == 1,
       "vector: the inngest_journald source is exactly the observed shape the 524 rows ship through (the three units + PRIORITY {3,4} + emitter/container excludes)")
 # Routing is a PARSE of the real file, not a regex over its text: the old `inputs = [...\"inngest_journald\"` regex
@@ -853,7 +853,7 @@ s = s.replace(old, "    log.warn({ OTHER: true, ...m }, \"claude cost\"); // SOL
   # Over-breadth control: a $GITHUB_ENV write inside a DIFFERENT job (plan:) is legitimate —
   # the enclosing-job slice must not reach past this suite's own job block.
   mutate_green "a \$GITHUB_ENV write inside a different job (the plan: job) stays green" IV \
-    'old = "          printf \x27AWS_SECRET_ACCESS_KEY=%s\\n\x27 \"$SECRET\" >> \"$GITHUB_ENV\"\n"
+    'old = "          } >> \"$GITHUB_ENV\"\n"
 assert s.count(old) == 1
 s = s.replace(old, old + "          echo \"CROSS_JOB=1\" >> \"$GITHUB_ENV\"\n")'
 

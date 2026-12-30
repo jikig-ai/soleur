@@ -34,13 +34,19 @@ const ADMITTED_APP_FILES: readonly string[] = [
   "server/approval/is-obj.ts",
   "server/approval/service.ts",
   "server/approval/tools.ts",
+  // #13872: the REST body parser classify.ts and canonical.ts share. A leaf (type imports only).
+  "server/approval/vend-rest-body.ts",
   "server/credential-broker/classify.ts",
   "server/credential-broker/egress-policy.ts",
   "server/credential-broker/fast-forward.ts",
   "server/credential-broker/git-reply.ts",
+  // #14892 PR 4: the GraphQL read check, its field table, and the two checks it shares with classify.ts.
+  "server/credential-broker/graphql-fields.ts",
+  "server/credential-broker/graphql-read.ts",
   "server/credential-broker/inject-hosts.ts",
   "server/credential-broker/intercept.ts",
   "server/credential-broker/receive-pack.ts",
+  "server/credential-broker/request-checks.ts",
   "server/credential-broker/vend-agent-text.ts",
   "server/credential-broker/vend-audit-keys.ts",
   "server/credential-broker/vend-decision.ts",
@@ -58,7 +64,7 @@ const ADMITTED_APP_FILES: readonly string[] = [
   "server/egress-adapters/iron-proxy/types.ts",
   "server/egress-chain/protocol.ts",
 ];
-const ADMITTED_COUNT = 28;
+const ADMITTED_COUNT = 32;
 
 /** The packages the hook may inline (by package name). */
 const ADMITTED_PACKAGES: readonly string[] = [
@@ -74,6 +80,7 @@ const ADMITTED_PACKAGES: readonly string[] = [
   "@protobufjs/path",
   "@protobufjs/pool",
   "@protobufjs/utf8",
+  "graphql",
   "lodash.camelcase",
   "long",
   "protobufjs",
@@ -220,6 +227,11 @@ describe("Guard 10 mutation 3: the Dockerfile builds the hook only through the s
   it("the runner copies the built bundle from the builder", () => {
     expect(lines.some((l) => /^COPY --from=builder \/app\/infra\/egress-hook\.mjs \.\/infra\/egress-hook\.mjs\s*$/.test(l.trim()))).toBe(true);
   });
+  // #14892 PR 4: the bundle inlines `graphql` without its notice, and the MIT licence asks for it in every copy.
+  it("the licence of the inlined `graphql` ships beside the bundle", () => {
+    expect(lines.some((l) => /^COPY --from=builder \/app\/node_modules\/graphql\/LICENSE \.\/infra\/egress-hook\.graphql\.LICENSE\s*$/.test(l.trim()))).toBe(true);
+    expect(readFileSync(join(APP, "node_modules/graphql/LICENSE"), "utf8")).toMatch(/^MIT License\s+Copyright \(c\) GraphQL Contributors/);
+  });
   it("the bundle is a build output, ignored by git", () => {
     expect(readFileSync(join(APP, ".gitignore"), "utf8")).toMatch(/^infra\/egress-hook\.mjs$/m);
   });
@@ -274,7 +286,7 @@ describe("boot: the built hook bundle", () => {
     await esbuild.build({ ...(build.HOOK_BUNDLE_OPTIONS as object), outfile: bundle, write: true });
     const certs = mintCerts(dir, work);
 
-    const hook = spawn(process.execPath, ["--max-old-space-size=128", bundle, "--chain-dir", dir], {
+    const hook = spawn(process.execPath, ["--max-old-space-size=128", "--max-semi-space-size=4", bundle, "--chain-dir", dir], {
       stdio: ["ignore", "pipe", "pipe", "pipe"],
       detached: true,
       env: { PATH: process.env.PATH ?? "/usr/bin:/bin" } as unknown as NodeJS.ProcessEnv,
@@ -295,6 +307,9 @@ describe("boot: the built hook bundle", () => {
             requesterUserId: "00000004-0000-4000-8000-000000000004",
           },
           repositories: ["acme/widgets"],
+          repositoryIds: [4242],
+          defaultBranch: "trunk",
+          credentialStandIn: "soleur-stand-in-synthesized",
         },
         subkey: Buffer.alloc(32, 1).toString("base64"),
         routerVerifier: routerCredentialVerifier(ROUTER),

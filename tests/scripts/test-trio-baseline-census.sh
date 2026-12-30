@@ -1672,6 +1672,11 @@ print("TRIO_PAIRS=%d FALLBACKS=%d ALIASES=%d" % (len(pairs), len(fallbacks), len
 for _root in ROOTS:
     print("TRIO_ROOT_COUNT %s %d" % (_root, sum(1 for r in scanned if r.startswith(_root + "/"))), file=sys.stderr)
 PY
+# Python recompiles a script it is given on every start, which costs more than most fixture scans. The unedited scanner therefore
+# runs from its bytecode, built here from the file above; an edited copy always runs from its own source.
+SCANNER="$T/trio.pyc"
+py3 -c 'import py_compile, sys; py_compile.compile(sys.argv[1], sys.argv[2], doraise=True)' "$T/trio.py" "$SCANNER" \
+  || { printf 'FAIL SETUP: the scanner does not compile\n' >&2; exit 1; }
 
 # GITQ: git for every call this suite makes. The operator's environment never reaches a fixture: GIT_DIR/WORK_TREE/INDEX
 # and injected config are dropped, colour/pager/signature/ext-diff are pinned off, and with GITQ_ISO=1 (every fixture run)
@@ -1682,8 +1687,8 @@ GITQ() {
     ${GITQ_ISO:+GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_CONFIG_NOSYSTEM=1} \
     git -c color.ui=never -c core.pager=cat -c log.showSignature=false -c diff.mnemonicPrefix=false -c diff.noprefix=false "$@"
 }
-# gc: git for fixture repos (identity and hooks pinned; fixtures never inherit the operator's config)
-gc() { GITQ_ISO=1 GITQ -c user.name=fx -c user.email=fx@example.invalid -c commit.gpgsign=false -c core.hooksPath=/dev/null "$@"; }
+# gc: git for fixture repos (identity and hooks pinned; fixtures never inherit the operator's config; no background git, rows copy $FX)
+gc() { GITQ_ISO=1 GITQ -c maintenance.auto=false -c user.name=fx -c user.email=fx@example.invalid -c commit.gpgsign=false -c core.hooksPath=/dev/null "$@"; }
 REAL_GIT="$(command -v git)"
 
 # _rbg <label> <outfile> <git args...>  — run git in $repo, keep stdout in <outfile>. ANY non-zero rc is a failure to
@@ -1786,7 +1791,7 @@ run_full() {
   assert_fixture_dir "$out"
   rm -rf "$out.bd"
   resolve_base "$repo" "$out.bd" "${RF_REF-refs/remotes/origin/main}" "${RF_EVENT-}" "${RF_EVENTREF-}" 2> "$out.bd.err"
-  py3 "${RF_PY:-$T/trio.py}" --repo "$repo" --baseline "$bl" --base-dir "$out.bd" --today "${RF_TODAY-$FIXTODAY}" \
+  py3 "${RF_PY:-$SCANNER}" --repo "$repo" --baseline "$bl" --base-dir "$out.bd" --today "${RF_TODAY-$FIXTODAY}" \
     --event-name "${RF_EVENT-}" --event-ref "${RF_EVENTREF-}" --envs "${RF_ENVS-$FIXENVS}" --sibling "${RF_SIB-}" --ann "$out.ann" \
     --scanned-list "$out.scan" ${GITQ_ISO:+--git-iso} > "$out" 2> "$out.err"
   return $?
@@ -2108,7 +2113,7 @@ for _e in sh bash zsh py pl rb ps1 mk ts tsx js jsx mjs cjs yml yaml tf tfvars t
 printf 'all:\n\t@echo clean\n' > "$FX/$KBN/project/Makefile"
 printf '<svg>secrets.CF_ACCESS_CLIENT_ID</svg>\n' > "$FX/docs/pic.svg"
 printf 'ADR-241 fixture\n' > "$FX/$ADR_REL"
-{ GITQ_ISO=1 GITQ init -q -b fxmain "$FX" && gc -C "$FX" add -A && gc -C "$FX" commit -q -m c0; } || { printf 'FAIL SETUP: fixture git init\n' >&2; exit 1; }
+{ GITQ_ISO=1 GITQ init -q --template= -b fxmain "$FX" && gc -C "$FX" add -A && gc -C "$FX" commit -q -m c0; } || { printf 'FAIL SETUP: fixture git init\n' >&2; exit 1; }
 gc -C "$FX" update-ref refs/remotes/origin/pre HEAD
 printf '#!/usr/bin/env bash\n# the suite placeholder: secrets.CF_ACCESS_CLIENT_ID\n' > "$FX/$SUITE_REL"
 gc -C "$FX" add -A && gc -C "$FX" commit -q -m c0b && gc -C "$FX" update-ref refs/remotes/origin/nobl HEAD
@@ -2242,7 +2247,7 @@ bl_del() { awk -F'\t' -v f="$1" -v n="$2" '!($1 == f && $2 == n)' "$BL" > "$BL.n
 bl_allow_del() { awk -F'\t' -v f="$1" -v n="$2" '!($1 == "@allow" && $2 == f && $3 == n)' "$BL" > "$BL.new" && mv "$BL.new" "$BL"; }
 # bl_regen  — replace the copy's baseline with the scanner's own --emit-baseline output (what the documented regeneration produces)
 bl_regen() {
-  GITQ_ISO=1 py3 "$T/trio.py" --repo "$D/fx" --baseline "$BL" --today "$FIXTODAY" --mode emit --envs "$FIXENVS" --git-iso > "$BL.new" 2> /dev/null && mv "$BL.new" "$BL"
+  GITQ_ISO=1 py3 "$SCANNER" --repo "$D/fx" --baseline "$BL" --today "$FIXTODAY" --mode emit --envs "$FIXENVS" --git-iso > "$BL.new" 2> /dev/null && mv "$BL.new" "$BL"
 }
 # adr_add <text>  — append a line to the copy's ADR-241
 adr_add() { printf '%s\n' "$1" >> "$D/fx/$ADR_REL"; }
@@ -2290,9 +2295,12 @@ Q="$T/pending.q"; : > "$Q"
 NOMINAL_WANTS=""
 _us=$'\037'
 _q() { local IFS="$_us"; printf '%s\n' "$*" >> "$Q"; }
+# _slot  — return once fewer than PAR children run. One finished child frees a slot (a bash without `wait -n`, or a child that
+# failed, falls back to waiting for all of them); every verdict is still read after flush_pending's own `wait`.
+_slot() { while [ "$(jobs -rp | wc -l)" -ge "$PAR" ]; do wait -n 2>/dev/null || wait; done; }
 _launch() { # <dir>
   if [ "$MUT_SYNC" = 1 ]; then run_in "$1"; return; fi
-  if [ "$(jobs -rp | wc -l)" -ge "$PAR" ]; then wait; fi
+  _slot
   run_in "$1" &
 }
 # judge_mutant <id> <d> <row> <desc> [want] [arm]
@@ -2419,7 +2427,7 @@ cmut() {
   if [ -f "$T/cm/$id.landed" ]; then
     if [ "$MUT_SYNC" = 1 ]; then pr_emit "$CMPROBE" "$T/cm/$id.py" "$T/cm/$id.rows"
     else
-      if [ "$(jobs -rp | wc -l)" -ge "$PAR" ]; then wait; fi
+      _slot
       pr_emit "$CMPROBE" "$T/cm/$id.py" "$T/cm/$id.rows" &
     fi
   fi

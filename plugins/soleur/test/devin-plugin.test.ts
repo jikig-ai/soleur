@@ -56,6 +56,8 @@ describe("Devin plugin package", () => {
       delete process.env.OPENCODE_SESSION_ID;
       delete process.env.OPENCODE_TERMINAL;
       delete process.env.AI_AGENT;
+      delete process.env.VIBE_SESSION;
+      delete process.env.VIBE_HOME;
       process.env.DEVIN = "1";
       for (const agent of discoverAgentEntries()) {
         const result = spawnAgent(agent.id, "test request");

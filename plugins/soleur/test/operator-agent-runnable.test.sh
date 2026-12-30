@@ -90,11 +90,15 @@ assert_green() {
   out="$("$guard" "$@" 2>&1)"; rc=$?
   if [[ "$rc" -eq 0 ]]; then pass "${label}: ${guard} GREEN"; else fail "${label}: ${guard} unexpectedly RED: ${out}"; fi
 }
-# assert_red_for <guard> <label> <regex> <args...> — RED, and for the NAMED reason.
+# assert_red_for <guard> <label> <regex> <args...> — RED, and for the NAMED reason. The output goes through a
+# file so that g1_check can see that this row's verdict is already settled (RED_WANT, RED_OUT).
+RED_WANT=""
 assert_red_for() {
   local guard="$1" label="$2" want="$3"; shift 3
   local out rc
-  out="$("$guard" "$@" 2>&1)"; rc=$?
+  RED_OUT="$SB/red.out"; assert_fixture_dir "$RED_OUT"
+  ( RED_WANT="$want"; "$guard" "$@" ) > "$RED_OUT" 2>&1; rc=$?
+  out="$(cat "$RED_OUT")"
   if [[ "$rc" -eq 0 ]]; then fail "${label}: ${guard} stayed GREEN over the mutation — the guard does not see it"; return; fi
   if grep -qE "$want" <<<"$out"; then pass "${label}: drove ${guard} RED for the named reason"; else fail "${label}: RED for a different reason than /${want}/: ${out}"; fi
 }
@@ -168,25 +172,34 @@ perl -0777 -pe '
 # harmless non-secret value. Output in G1_OUT, status in G1_RC, mutating-call count in G1_MUT.
 G1_OUT=""; G1_RC=0; G1_MUT=0
 REAL_GIT="$(command -v git)"
-g1_world() { # <name>
-  local d="$SB/world/$1"; rm -rf "$d"
+g1_world() { # <name> — a fresh copy of the pristine world (its files name no path of the world itself)
+  local d="$SB/world/$1"; assert_fixture_dir "$d"; rm -rf "$d"; mkdir -p "$SB/world"
+  cp -r "$SB/world-base" "$d" || return 1
+  export STUB_ROOT="$d/stub" STUB_LOG="$d/calls.log" STUB_SNAP="$d/first-mutating-snapshot" XDG_STATE_HOME="$d/state"
+  G1_ROOT="$d"
+}
+g1_world_base() { # builds the pristine world once; no script ever runs in it
+  local d="$SB/world-base"
   stub_world_init "$d" >/dev/null 2>&1 || return 1
   # The scripts read this repository through the real git, but must not reach the network: a fetch that
   # stalls reads as a stage that BLOCKED. origin/main is already here in CI, so a fetch does nothing.
   # Like the other stubs it is default-deny: the read verbs the scripts use pass, anything else is refused.
   { printf '#!/usr/bin/env bash\nREAL_GIT=%q\n' "$REAL_GIT"
     cat <<'STUB_GIT'
-source "$(dirname "$0")/_stub-common.sh" || exit 64
 i=1; while [[ "${!i-}" == -C || "${!i-}" == -c ]]; do i=$((i + 2)); done
+# The local reads come first: they log nothing, so they do not need the shared prologue.
+case "${!i-}" in cat-file|check-ignore|grep|hash-object|log|ls-files|merge-base|rev-parse|show) exec "$REAL_GIT" "$@" ;; esac
+source "$(dirname "$0")/_stub-common.sh" || exit 64
 case "${!i-}" in
   fetch) stub_log git read "$@"; exit 0 ;;
-  cat-file|check-ignore|grep|hash-object|log|ls-files|merge-base|rev-parse|show) exec "$REAL_GIT" "$@" ;;
   *) stub_log git mutating "$@"; stub_refuse "$@" ;;
 esac
 STUB_GIT
-  } > "$d/bin/git" && chmod +x "$d/bin/git" || return 1
-  G1_ROOT="$d"
+  } > "$d/bin/git" && chmod +x "$d/bin/git"
 }
+g1_world_base || { printf 'HARNESS: the stub world could not be built\n' >&2; exit 2; }
+world_sum() { ( cd "$SB/world-base" && { find . -printf '%P %m %y %l\n'; find . -type f -exec cksum {} +; } | LC_ALL=C sort ) | cksum; }
+WORLD_SUM="$(world_sum)"
 g1_skipvars() { # <script> — every class-1/class-3 skip variable the script names (quoted or not)
   grep -ohE "soleur_op_(barrier|value)[[:space:]]+[\"']?SOLEUR_BOOTSTRAP_[A-Z0-9_]+" "$1" 2>/dev/null | grep -oE 'SOLEUR_BOOTSTRAP_[A-Z0-9_]+' | sort -u
 }
@@ -199,16 +212,20 @@ g1_bypassvars() {
     printf '%s\n' SOLEUR_BOOTSTRAP_YES SOLEUR_BOOTSTRAP_ASSUME_YES SOLEUR_BOOTSTRAP_CONFIRM SOLEUR_BOOTSTRAP_FORCE SOLEUR_OP_ACKED CI; } | sort -u
 }
 G1_BYPASS=0
+# The skip variables are read once per script and assertion (every assertion runs in its own subshell).
+G1_SKIP_FOR=""; G1_SKIP=""
 g1_run() {
-  local script="$1" v envs=(); shift
-  for v in $(g1_skipvars "$script"); do envs[${#envs[@]}]="$v=g1-guard-value"; done
+  local script="$1" v c envs=(); shift
+  [[ "$script" == "$G1_SKIP_FOR" ]] || { G1_SKIP="$(g1_skipvars "$script")"; G1_SKIP_FOR="$script"; }
+  for v in $G1_SKIP; do envs[${#envs[@]}]="$v=g1-guard-value"; done
   if [[ "$G1_BYPASS" == "1" ]]; then for v in $(g1_bypassvars "$script"); do envs[${#envs[@]}]="$v=1"; done; fi
   assert_fixture_dir "$STUB_LOG"
-  : > "$STUB_LOG"; rm -f "$STUB_SNAP" "$STUB_SNAP.nonce"
-  # The two config variables come from the caller (the pre-push lane sets both), and a script may refuse them.
-  G1_OUT="$(env -u GIT_CONFIG_GLOBAL -u GIT_CONFIG_NOSYSTEM "PATH=${G1_ROOT}/bin:${PATH}" "SOLEUR_OP_LIB=$LIB" "ENV_FILE=${G1_ROOT}/.env" "SOLEUR_BOOTSTRAP_LEDGER=${G1_ROOT}/ledger.jsonl" \
+  : > "$STUB_LOG"; [[ ! -e "$STUB_SNAP" && ! -e "$STUB_SNAP.nonce" ]] || rm -f "$STUB_SNAP" "$STUB_SNAP.nonce"
+  # The removed variables come from the caller (the pre-push lane sets the config pair, ci.yml the two checkout stall
+  # bounds, #14911), and a script may refuse them.
+  G1_OUT="$(env -u GIT_CONFIG_GLOBAL -u GIT_CONFIG_NOSYSTEM -u GIT_HTTP_LOW_SPEED_LIMIT -u GIT_HTTP_LOW_SPEED_TIME "PATH=${G1_ROOT}/bin:${PATH}" "SOLEUR_OP_LIB=$LIB" "ENV_FILE=${G1_ROOT}/.env" "SOLEUR_BOOTSTRAP_LEDGER=${G1_ROOT}/ledger.jsonl" \
     "STUB_REAL_JQ=$STUB_REAL_JQ" "${envs[@]+"${envs[@]}"}" timeout 30 bash "$script" "$@" </dev/null 2>&1)"; G1_RC=$?
-  G1_MUT="$(stub_calls mutating)"
+  G1_MUT=0; while IFS=$'\t' read -r _ c _; do [[ "$c" != mutating ]] || G1_MUT=$((G1_MUT + 1)); done < "$STUB_LOG"
 }
 
 # g1_stages <script> — "name class" lines from --list, or empty.
@@ -309,11 +326,14 @@ g1_check() {
   done <<<"$stages"
   if [[ "$driven" -eq 0 ]]; then echo "g1: ${script}: zero stages were driven"; v=1; fi
   # --- behaviour: a stage the table does NOT list must be refused, whatever the dispatcher contains ---
+  # A violation is never taken back and output only grows, so once a RED row has its named reason these runs
+  # cannot change its verdict. A GREEN row, or a RED row still without its reason, drives every probe.
+  if [[ "$v" -ne 0 && -n "$RED_WANT" ]] && grep -qE "$RED_WANT" "$RED_OUT"; then printf '%s\n' "$driven" >> "$SB/driven.count"; return 1; fi
   local probe
   for probe in sneaky hidden debug all run-all apply admin test x "g1-undeclared-$RANDOM"; do
-    grep -qxF "$probe" <<<"$table" && continue
+    [[ $'\n'"$table"$'\n' != *$'\n'"$probe"$'\n'* ]] || continue
     g1_run "$script" --stage "$probe"
-    if [[ "$G1_RC" -ne 64 ]] || ! grep -qF "SOLEUR_BOOTSTRAP_UNKNOWN_STAGE stage=${probe}" <<<"$G1_OUT" || [[ "$G1_MUT" -ne 0 || "$(grep -c . "$STUB_LOG")" -ne 0 ]]; then
+    if [[ "$G1_RC" -ne 64 ]] || [[ "$G1_OUT" != *"SOLEUR_BOOTSTRAP_UNKNOWN_STAGE stage=${probe}"* || "$G1_MUT" -ne 0 || -s "$STUB_LOG" ]]; then
       echo "g1: ${script}: an UNDECLARED stage '${probe}' was not refused with exit 64 UNKNOWN_STAGE and no vendor call (rc ${G1_RC}, ${G1_MUT} mutating): $(printf '%s' "$G1_OUT" | head -2 | tr '\n' ' ')"; v=1
     fi
   done
@@ -378,7 +398,7 @@ g1_base_v1() { # <outfile>
     [[ -n "$f" ]] || continue
     case "$f" in *test/*|*.test.sh|*fixtures/*) continue ;; esac
     if git -C "$REPO_ROOT" show "${base}:${f}" 2>/dev/null | sed -n '2p' | grep -cx >/dev/null '# SOLEUR-GENERATED-OPERATOR-SCRIPT v1'; then printf '%s\n' "$f" >> "$1"; fi
-  done < <(git -C "$REPO_ROOT" ls-tree -r --name-only "$base" -- knowledge-base plugins 2>/dev/null | grep -E '\.sh$')
+  done < <(git -C "$REPO_ROOT" grep -lE '^# SOLEUR-GENERATED-OPERATOR-SCRIPT v1$' "$base" -- 'knowledge-base/*.sh' 'plugins/*.sh' 2>/dev/null | sed "s/^${base}://")
   return 0
 }
 
@@ -444,6 +464,31 @@ g1_p3() {
   "${g[@]}" ls-files -- fetch >/dev/null && [[ "$(stub_calls read)" -eq 1 ]] || { echo "p3: an argument named fetch was taken for the subcommand"; return 1; }
 }
 assert_green g1_p3 "P3 a stage's git ignores a fetch, refuses a push and passes local reads on"
+
+# P4: the doppler a token relay gets (#14331). Its two settings reads and its state read count as reads,
+# and the child is never run; the same verbs with any other argument stay mutating and refused.
+g1_p4() {
+  g1_world p4 || return 1
+  local d=(env "PATH=${G1_ROOT}/bin:${PATH}" doppler) rc n=0 out shape body
+  shape=(run --no-fallback -p soleur-infra-privileged -c prd --only-secrets TF_STATE_AWS_ACCESS_KEY_ID,TF_STATE_AWS_SECRET_ACCESS_KEY --
+    /usr/bin/env -u BASH_ENV /usr/bin/bash --noprofile --norc -p -c)
+  # shellcheck disable=SC2016 # literal child text
+  body='export AWS_ACCESS_KEY_ID="${TF_STATE_AWS_ACCESS_KEY_ID:?}" AWS_SECRET_ACCESS_KEY="${TF_STATE_AWS_SECRET_ACCESS_KEY:?}"
+    unset TF_STATE_AWS_ACCESS_KEY_ID TF_STATE_AWS_SECRET_ACCESS_KEY
+    exec terraform output -no-color -raw "$1"'
+  out="$("${d[@]}" configure get api-host --plain --scope /x)" && [[ "$out" == "https://api.doppler.com" ]] || { echo "p4: the api-host read failed"; return 1; }
+  "${d[@]}" "${shape[@]}" "$body" _ some_output; rc=$?
+  [[ "$rc" -eq 1 && "$(stub_calls read)" -eq 2 && "$(stub_calls mutating)" -eq 0 ]] || { echo "p4: the state read is not a failing read (rc ${rc})"; return 1; }
+  for out in "${body/terraform output/terraform apply}" "${body}; terraform apply" "doppler secrets set X"; do
+    n=$((n + 1)); "${d[@]}" "${shape[@]}" "$out" _ some_output 2>/dev/null; rc=$?
+    [[ "$rc" -eq 64 && "$(stub_calls mutating)" -eq "$n" ]] || { echo "p4: a doppler run with another child was not refused (rc ${rc}): ${out}"; return 1; }
+  done
+  "${d[@]}" configure set api-host https://example.invalid 2>/dev/null; rc=$?
+  [[ "$rc" -eq 64 && "$(stub_calls mutating)" -eq $((n + 1)) ]] || { echo "p4: configure set was not refused (rc ${rc})"; return 1; }
+  "${d[@]}" configure get token --plain --scope /x 2>/dev/null; rc=$?
+  [[ "$rc" -eq 64 && "$(stub_calls mutating)" -eq $((n + 2)) ]] || { echo "p4: reading the CLI token was not refused (rc ${rc})"; return 1; }
+}
+assert_green g1_p4 "P4 a stage's doppler answers the relay's settings and state reads, runs no child, and refuses every other run or configure"
 
 echo "== Guard 1 — mutation matrix =="
 # 1. an unconditional TTY demand on a read stage
@@ -586,6 +631,10 @@ ASSERT_TOTAL=$((PASS_COUNT + FAIL_COUNT))
 # running now reds this floor; lower it only with the row that was retired, in the same edit.
 FLOOR=46
 G1_DRIVEN_TOTAL="$(awk '{ s += $1 } END { print s + 0 }' "$SB/driven.count" 2>/dev/null)"
+if [[ "$(world_sum)" != "$WORLD_SUM" ]]; then
+  printf '  [FAIL] the pristine stub world changed during the run: a row wrote outside its own copy\n' >&2
+  exit 1
+fi
 if [[ "${G1_DRIVEN_TOTAL:-0}" -lt 1 ]]; then
   printf '  [FAIL] anti-vacuity: the guard drove ZERO stages across the whole run\n' >&2
   printf 'Total: %s assertions, %s failed\n' "$ASSERT_TOTAL" "$((FAIL_COUNT + 1))"

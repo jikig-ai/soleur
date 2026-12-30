@@ -1,0 +1,12 @@
+# Decision Challenges — `feat-one-shot-9773-opencode-runsc-gate`
+
+Branch: `feat-one-shot-9773-opencode-runsc-gate`
+Issues: Ref `#9773`, Ref `#9842`, Ref `#9854`, Ref `#14404` (never `Closes` — all four issues remain OPEN until Stage-0 completes)
+Date: `2026-12-27`
+
+## Decision Classes
+
+| Item | Class | Ruling |
+|---|---|---|
+| R1 Primary Stage-1 runtime substrate selection for Epic `#9842` / `#9773` / `ADR-355`, Stage-0 threshold amendment (`S1a-2`, `S1a-6`, `--directfs=false` ineligibility), and mandatory `$0.00` Stage-0 OpenCode v2.5.1 exact-image-in-`runsc` binary gate | technical | Ruled by CTO agent, 2026-12-27: Select gVisor runsc systrap --directfs=true on Hetzner Cloud as the sole primary Stage-1 runtime substrate for Epic #9842 / #9773 / ADR-355 with explicit Stage-0 threshold amendment (S1a-2 ratio <= 6.0x AND p95 <= 2,000 ms; S1a-6 p50 <= 5 ms AND total local p95 <= 50 ms AND delta p95 <= 40 ms; --directfs=false permanently ineligible; ADR-355 remains status: proposed), held behind one mandatory $0.00 Stage-0 binary gate verifying exact-image /usr/local/bin/opencode v2.5.1 (Bun v1.4.4) inside SHA-256-pinned runsc release-20261226.0 - apples-to-apples gVisor vs Kata data decisively favors gVisor on cold start (297 ms vs 2,456 ms), RAM (+31.2 MiB vs +369 MiB), open/close I/O (5.49x vs 10.61x), existing Hetzner Cloud signed AVV, and zero bare-metal IaC drag, while OpenCode v2.5.1 in runsc is unverified. Dissent: --directfs=true widens sentry host-FD blast radius, cpx32 4-vCPU contention and netns/cgroup overhead remain unmeasured until S2/S5; failure of OpenCode in runsc or S2/S3/S5 flips to Kata virtio-blk. |
+| R2 Execution sequencing of the `$0.00` OpenCode v2.5.1 exact-image-in-`runsc` verification spike plus `ADR-355` CTO ratio amendment PR ahead of S3/S5 | technical | Ruled by CTO agent, 2026-12-27: Execute the $0.00 OpenCode v2.5.1 exact-image-in-runsc verification spike plus ADR-355 CTO ratio amendment PR next before S3/S5 - retires the single existential Bun v1.4.4 /proc/self/exe risk identified in D7-01 at $0.00 using already-cached ghcr.io/jikig-ai/soleur-web-platform:v0.478.7 and pinned runsc release-20261226.0, preventing substrate rework across S3 and S5. Dissent: claude CLI 2.1.321 also embeds Bun 1.4.4 so failure probability is low-to-moderate, but opencode has a distinct compiled binary/plugin/PTY profile and D7-01 explicitly mandated it as a first-class gate. |

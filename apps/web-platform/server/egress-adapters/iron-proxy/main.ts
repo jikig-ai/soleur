@@ -2,10 +2,10 @@
  * The per-session hook process (#11637 PR-3b2; CTO G13, R7, R10, R16, R20, R21, Q1, Q3, Q6, Q7; CLO memo section 15 items
  * 1, 2, 8 and 11). Built into `infra/egress-hook.mjs` by `scripts/build-egress-bundles.mjs` (the one options object
  * `hook-closure.test.ts` scans, Guard 10) and spawned by the dispatcher (`server/egress-chain.ts`) as
- * `node --max-old-space-size=128 infra/egress-hook.mjs --chain-dir <dir>`, detached, so it leads its own process group, with
+ * `node --max-old-space-size=128 --max-semi-space-size=4 infra/egress-hook.mjs --chain-dir <dir>`, detached, so it leads its own process group, with
  * `stdio[3] = "pipe"` as the channel.
  *
- * Order: read the handshake from fd 3 (session binding, allowlist, subkey, router-credential verifier); build the core's
+ * Order: read the handshake from fd 3 (session binding, allowlist, default branch, stand-in, subkey, router-credential verifier); build the core's
  * interceptor over channel-backed deps; serve `transform.v1.TransformService` over mTLS on `<dir>/hook.sock` (the per-session
  * server key and client root the dispatcher wrote there); then spawn the injector by the absolute constant
  * `/app/bin/egress-injector` into this process group, with an allowlisted environment that holds no proxy variable (Q6: a
@@ -98,7 +98,7 @@ async function main(): Promise<void> {
     if (process.ppid !== startPpid) endGroup();
   }, PPID_WATCH_MS);
 
-  const state: HookServiceState = { interceptor: null, routerVerifier: null, dead: false };
+  const state: HookServiceState = { interceptor: null, credentialStandIn: null, routerVerifier: null, dead: false };
   const socket = new net.Socket({ fd: CHANNEL_FD, readable: true, writable: true });
   const channel = createHookChannel({
     write: (frame) => {
@@ -116,6 +116,7 @@ async function main(): Promise<void> {
 
   const handshake = await channel.handshake;
   state.interceptor = createInterceptor(channel.deps(handshake), handshake.session, IRON_PROXY_CAPABILITIES);
+  state.credentialStandIn = handshake.session.credentialStandIn;
   state.routerVerifier = Buffer.from(handshake.routerVerifier, "hex");
 
   const service = createHookService(() => state, (op) => channel.fault(op));

@@ -9,7 +9,7 @@ status: draft-requires-counsel-review
 controller: "Jikigai SARL (France; 25 rue de Ponthieu, 75008 Paris)"
 processing_activity: "Credential broker internal-test eligibility and prior-information notice stores — Article 30 register Processing Activity 43"
 lawful_basis: "Art. 6(1)(f) GDPR — legitimate interest"
-data_subjects: "Jikigai personnel authorised for State-B internal testing of the credential broker (zero customer users)"
+data_subjects: "Jikigai personnel authorised for State-B internal testing of the credential broker (zero customer users in the stores); for the lookup assessed in section 11, also persons in other workspaces, customers included"
 related:
   [
     "knowledge-base/legal/article-30-register.md",
@@ -67,6 +67,8 @@ We evaluated less intrusive alternatives and rejected each where it failed to ac
 - `credential_broker_b11_notices`: `user_id` + `workspace_id` + `notice_version` token + `recorded_at` + `member_left_at` only (zero notice prose, zero IP, zero user agent).
 - Zero DB reads occur when `credential-broker` flag or workspace web access is off (Gate A-1).
 
+  > **Superseded 2026-12-29 (#11637; takes effect on the merge of PR #14924), as to "Zero DB reads occur when `credential-broker` flag or workspace web access is off (Gate A-1)" and, in section 3 (v), "0 DB reads while flag or web access is off":** the store is also read, whether or not web access is on, when the flag read fails or falls back while the mirror reads 1. The check then receives the workspace id, the requesting user's id and the repository of a session in any workspace, customers included, and reads the user ids of all members of that workspace. It writes nothing, and its only effect for a workspace that is not listed is that the session keeps its usual GitHub access. **Outcome for Jikigai personnel unchanged;** the persons in other workspaces are assessed in section 11. No trigger in section 7 fires: no such workspace or user is proposed for admission. Ruled by CLO agent, 2026-12-29.
+
 **Conclusion on necessity:** The two minimal UUID-keyed stores with version-token-only notice tracking and automated retention bounds are strictly necessary and the least intrusive means to enforce Gates B-1 and B-11.
 
 ---
@@ -83,6 +85,9 @@ Assessed per WP29 Opinion 06/2014 §III.3 and EDPB Guidelines 1/2024:
 ### (ii) Nature of the Data and Data Subjects
 
 - **Data subjects:** Strictly Jikigai personnel authorised for State-B internal testing (small, closed internal group; zero external customers, zero minors).
+
+  > **Superseded 2026-12-29 (#11637; takes effect on the merge of PR #14924), as to "zero external customers":** this is true of the stores. The check described in the marker in section 2 also reads ids of persons in other workspaces, customers included; section 11 assesses it.
+
 - **Imbalance (WP248 criterion 7):** Because the data subjects are Jikigai personnel, an employer–staff power imbalance exists. This LIA explicitly accounts for that imbalance rather than minimising it: it is mitigated by prior written notice (`b11-v1`), an explicit non-monitoring/non-evaluation covenant, zero disciplinary use, and a consequence-free Art. 21 objection route (refusing the broker does not affect employment or normal workspace use).
 - **Data sensitivity:** Low. Pseudonymous UUIDs, timestamps, and a static version string (`b11-v1`). Zero Art. 9 special-category data, zero Art. 10 data, zero free-text fields, zero credentials, zero content.
 
@@ -153,3 +158,35 @@ Re-run this LIA before taking effect if any of the following occurs:
 - Any substantive revision of `credential-broker-b11-internal-notice.md` (`notice_version` bump beyond `b11-v1`);
 - First Art. 21 objection or Art. 17 erasure request touching a populated B-1/B-11 row;
 - Quarterly compliance review per `knowledge-base/legal/compliance-posture.md`.
+
+---
+
+## 8. Re-read Note, 2026-12-26 (#13872, PR #14747)
+
+Section 7 asks for this assessment to be re-run when the notice goes beyond `b11-v1`; this note is that re-run. `b11-v2` takes effect on the merge of PR #14747 and changes, apart from the version token, section 1.2 only: the approval record of a REST write (`approval_request`, PA-38) keeps the text of the request body, the web app's server process is named as holding it in memory, and the list of that record's fields is corrected. The three PA-43 stores assessed here gain no column, no purpose, no reader and no retention change, and the non-monitoring covenant is word for word the same. **Outcome: the balancing in this assessment stands, unchanged.** Read every mention of `b11-v1` above as the notice version current on 2026-12-15; the covenant and the counsel item in section 6 now refer to `b11-v2`. The balance for people named in a request body is not made here but in the DPIA memo, section 17 item 3. Ruled by CLO agent, 2026-12-26 (L6).
+
+---
+
+## 9. Re-read Note, 2026-12-27 (#11637, PR #14745)
+
+Section 7 asks for this assessment to be re-run at any substantive revision of the notice; this note is that re-run. `b11-v3` takes effect on the merge of PR #14745 and changes, apart from the version token, sections 1.1, 1.2, 1.4 and 2.7: requests sent without a credential, the file and package hosts, sessions without the injector, what turning web access off does to them, signed download links, the refusal for private repositories in a fork network, the log lines that go with them, and what the hook and the injector's configuration file hold. The three PA-43 stores assessed here gain no column, no purpose, no reader and no retention change, and the non-monitoring covenant is word for word the same. **Outcome: the balancing in this assessment stands, unchanged.** From that merge, read `b11-v2` in section 8 as the version before this one; the covenant and the counsel item in section 6 then refer to `b11-v3`. The new traffic, the log lines and what the hook and that file hold are assessed not here but in the DPIA memo, in section 18 and the markers it lists. Ruled by CLO agent, 2026-12-27.
+
+---
+
+## 10. Re-read Note, 2026-12-29 (#14892, PR #14894)
+
+Section 7 asks for this assessment to be re-run at any substantive revision of the notice; this note is that re-run. `b11-v4` takes effect on the merge of PR #14894 and changes, apart from the version token, sections 1.1 and 1.2 only: a GraphQL read is checked, rewritten and sent with the token, the new query is held in memory, a GraphQL mutation stays refused, and some ordinary views write a refusal line. The three PA-43 stores assessed here gain no column, no purpose, no reader and no retention change, and the non-monitoring covenant is word for word the same. **Outcome: the balancing in this assessment stands, unchanged.** From that merge, read `b11-v3` in section 9 as the version before this one; the covenant and the counsel item in section 6 then refer to `b11-v4`. The rewritten reads and the refusal lines are assessed not here but in the DPIA memo, section 19. Ruled by CLO agent, 2026-12-28 and 2026-12-29.
+
+---
+
+## 11. The lookup for workspaces that are not listed, 2026-12-29 (#11637, PR #14924)
+
+Takes effect on the merge of PR #14924 and describes production only from the moment the mirror `FLAG_CREDENTIAL_BROKER` first reads 1. Sections 1 to 3 assess Jikigai personnel only. This section assesses the persons in other workspaces, customers included, whose ids the check reads when the flag read fails or falls back while the mirror reads 1 (marker in section 2).
+
+- **Data and persons.** The workspace id, the requesting user's id and the repository of the session, and, as built (migration 203), the user ids of all members of that workspace. All of it is read inside the database that already holds the accounts and memberships. Only one of a fixed set of answers leaves it. Nothing is stored, and the answer is not logged.
+- **Purpose.** Keep the usual GitHub access of a session whose workspace is not in the internal test, without giving a session of an enrolled workspace a token that is not limited to its repository.
+- **Necessity.** Without the lookup, every failed flag read would take GitHub access from every customer's repository session. The workspace id is enough for the answer. Reading the member ids is a side effect of a function written for admission and is **not necessary** here.
+- **Balance.** The effect is in the user's favour, no person is assessed, and no new recipient, processor or transfer is added. Accepted residual: if the lookup fails too, the session gets no GitHub credential.
+- **Outcome (draft, provisional, CLO agent v1 position):** Art. 6(1)(f) is met on two conditions, both due before the mirror first reads 1 in production: (1) the check answers for a workspace that is not on the list without reading its members; (2) the corrected public texts on these tables are live (Privacy Policy 4.19, GDPR Policy 3.21, DPD 2.3(am)). Art. 21 objections go to <legal@jikigai.com>.
+
+This section admits no one to the broker and is not the State C assessment. Ruled by CLO agent, 2026-12-29.

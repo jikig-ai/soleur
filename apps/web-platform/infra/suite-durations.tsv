@@ -28,6 +28,7 @@ apps/web-platform/infra/cf-access-deploy-token-mint.test.sh	4000	floor
 apps/web-platform/infra/cf-access-deploy-token-rotate.test.sh	100000	estimate
 apps/web-platform/infra/cf-sandbox-trial/main.test.sh	4000	floor
 apps/web-platform/infra/ci-deploy-broker-probes.test.sh	4000	floor
+apps/web-platform/infra/ci-deploy-flush.test.sh	4000	floor
 apps/web-platform/infra/ci-deploy-pqc-probes.test.sh	4500	floor
 apps/web-platform/infra/ci-deploy-wrapper.test.sh	1000	measured
 apps/web-platform/infra/ci-deploy.test.sh	878000	measured
@@ -157,6 +158,7 @@ apps/web-platform/infra/origin-tls-probe.test.sh	4000	floor
 apps/web-platform/infra/orphan-reaper.test.sh	0	measured
 apps/web-platform/infra/pages-build-identity-probe.test.sh	1000	measured
 apps/web-platform/infra/pr-plan-inert-tfvars.test.sh	4000	floor
+apps/web-platform/infra/pr-stateless-plan.test.sh	4000	floor
 apps/web-platform/infra/pr5-anchor-integrity.test.sh	0	measured
 apps/web-platform/infra/private-nic-guard.test.sh	4000	measured
 apps/web-platform/infra/r2-soleur-account.test.sh	4000	floor

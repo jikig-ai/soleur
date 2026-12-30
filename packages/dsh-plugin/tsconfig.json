@@ -1,0 +1,29 @@
+{
+  "compilerOptions": {
+    "target": "ES2023",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "lib": ["ES2023"],
+    "typeRoots": ["../../apps/web-platform/node_modules/@types", "../../node_modules/@types"],
+    "types": ["node"],
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "exactOptionalPropertyTypes": true,
+    "noImplicitReturns": true,
+    "noImplicitOverride": true,
+    "noFallthroughCasesInSwitch": true,
+    "verbatimModuleSyntax": true,
+    "erasableSyntaxOnly": true,
+    "allowImportingTsExtensions": true,
+    "noEmit": true,
+    "skipLibCheck": true
+  },
+  "include": [
+    "./index.ts",
+    "../../plugins/soleur/dsh/**/*.ts",
+    "../../plugins/soleur/scripts/dsh-check.ts",
+    "../../plugins/soleur/scripts/dsh-release-gate.ts",
+    "../../plugins/soleur/scripts/sync-dsh-package.ts",
+    "../../plugins/soleur/scripts/dsh-market-index.ts"
+  ]
+}

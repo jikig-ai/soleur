@@ -140,7 +140,7 @@ The row's "(none)" predates the job's `environment: infra-privileged` binding.
 | RETIRED 2026-12-16 (Track B PR B): `apply-ci-ssh-key-root.yml::apply` (#13786) | deleted after live teardown run `49782295370` (`deleted=8 remaining=0`) | (none — deleted) | none — retired after Track A (`soleur-ssh-bridge/prd`, `#10582` CLOSED) superseded Track B and teardown destroyed all 8 resources | **retired** | **B (retired)** |
 | `git-data-rung2-rehearsal.yml::rehearse` | workflow_dispatch | **`web-platform-infra-apply`** | `DOPPLER_TOKEN` tf-var, `HCLOUD_TOKEN`, `api.hetzner.cloud`, R2 state `AWS_*` | **write** | **B** — applies the rehearsal root |
 | `git-data-rung2-rehearsal.yml::teardown` | workflow_dispatch (`needs: rehearse`, `if: always()`) | **`infra-privileged`** | `DOPPLER_TOKEN` tf-var, `HCLOUD_TOKEN`, `api.hetzner.cloud`, R2 state `AWS_*` | **write** — `terraform destroy` of the rehearsal root | **B** — destroys against the privileged state bucket; no reviewer, so teardown never waits on a second approval |
-| `apply-sentry-infra.yml::plan_pr` | **pull_request** | (none) | `DOPPLER_TOKEN` → `prd_terraform`, R2 state `AWS_*` | **read** — plan only | **A work on Tier-B credentials.** PR-reachable, so it must not hold a Tier-B secret: it takes the same split as `infra-validation::plan` — `-refresh=false`, placeholders, `github.token` |
+| `apply-sentry-infra.yml::plan_pr` | **pull_request** | (none) | `DOPPLER_TOKEN` → `prd_terraform`, R2 state `AWS_*` | **read** — plan only | **A work on Tier-B credentials.** PR-reachable, so it must not hold a Tier-B secret: `-refresh=false`, placeholders, `github.token`. Unlike `infra-validation::plan` since #14331, it still reads its state |
 | `apply-sentry-infra.yml::apply` | push, merge_group, workflow_dispatch | (none) | `DOPPLER_TOKEN` → `prd_terraform`, R2 state `AWS_*` | **write** | **B** — production apply |
 
 *Dated note, 2026-10-01 (#9360), on `apply-github-infra.yml::apply`:* the inline App-key mint is
@@ -270,7 +270,7 @@ public key only with the anchored recipe in the plan's M2 handoff (job-logs API,
 | `scheduled-terraform-drift.yml::sole-copy-protection-check` (added 2026-10-18, #10424, #9927 item 9) | workflow_dispatch; job-gated `github.ref == 'refs/heads/main'` | (none) — no `environment:` and no `infra-credentials` loader step | `DOPPLER_TOKEN` → `HCLOUD_TOKEN_READONLY` from `soleur/prd_terraform` (no fallback to the read/write `HCLOUD_TOKEN`), one `api.hetzner.cloud` GET by name per matrix leg (the Inngest store volume and, since 2026-11-10 (#10432), the web-1 workspaces volume; same token, same tier); `github.token` (workflow-level `contents: read` and `issues: write`; the filers need `issues: write`) for the issue filers and the commit-time read | **read** — one GET per attempt, up to three attempts per leg (six per run); the job spells no write and prints no command ([ADR-282](../../architecture/decisions/ADR-282-sole-copy-luks-volume-protection-set.md), addendum 2026-10-16) | **A** — reads the Hetzner Read-permission token only. If step O5 was never done or `HCLOUD_TOKEN_READONLY` is absent, the job reports `no-token` and files its own could-not-perform issue instead of reading the read/write token |
 | `scheduled-terraform-drift.yml::deploy-channel-absent-check` (added 2026-12-06, #13587) | workflow_dispatch; job-gated `github.ref == 'refs/heads/main'` | (none) — no `environment:` and no `infra-credentials` loader step | `DOPPLER_TOKEN`, bound in the probe step's env only, → `doppler secrets --only-names --json -p soleur -c prd_terraform` (names only; the script requires every value to be exactly `{}` and unsets the token after the listing); `github.token` for the issue filers and the clear step; `notify-ops-email` when a filer or the clear step fails, on every present verdict, and once when a could-not-read issue is created | **read**, names only — no value is read into the shell, printed or written; the job spells no write ([cloudflare-service-token-rotation.md](cloudflare-service-token-rotation.md#names-only-absence-check-13587)) | **A** — the token CAN read every value of the config (Doppler has no names-only scope, CTO ruling F7); the closed-vocabulary printer, the `{}` check and `plugins/soleur/test/deploy-channel-absent-check.test.sh` keep values out of the public log |
 | `infra-validation.yml::check-secrets` | push, pull_request, workflow_dispatch | (none) | `DOPPLER_TOKEN` presence probe — never reads a value | **read** | **A** |
-| `infra-validation.yml::plan` | **pull_request only**, deliberately | (none) | `DOPPLER_TOKEN` tf-var, R2 state `AWS_*` | **read** — plan only | **A.** This is the job the whole Tier-A design is built around: `-refresh=false`, a read-only Hetzner token, placeholders for the Doppler and R2 providers, and the workflow's own `github.token` for the GitHub provider (measured, plan M8) |
+| `infra-validation.yml::plan` | **pull_request only**, deliberately | (none) | `DOPPLER_TOKEN` (one read: `HCLOUD_TOKEN_READONLY`). No R2 state key since 2026-12-28 (#14331) | **none on state** — plans the PR base and head against an empty local backend | **A.** This is the job the whole Tier-A design is built around: `-refresh=false`, a read-only Hetzner token, and inert placeholders for the Doppler, R2 and GitHub providers (ADR-241 entry of 2026-12-28) |
 | `jump-dial-probe.yml::probe` (#10582 PR-B) | workflow_dispatch (owner-dispatched, no `schedule:` trigger) | **`ssh-bridge`** (`main`-only, 0 reviewers) | `DOPPLER_TOKEN_SSH_BRIDGE` → `soleur-ssh-bridge/prd` via `.github/actions/cf-tunnel-ssh-bridge` | **read** — SSH host-key/reachability dial probe | **B (narrow)** — SSH bridge credentials only, `main`-only |
 | `workspaces-luks-cutover.yml::preflight` (#10582 PR-B) | workflow_dispatch | **`ssh-bridge`** (`main`-only, 0 reviewers) | `DOPPLER_TOKEN_SSH_BRIDGE` → `soleur-ssh-bridge/prd` via `.github/actions/cf-tunnel-ssh-bridge` | **read** | **B (narrow)** — SSH bridge credentials only, `main`-only |
 | `workspaces-luks-cutover.yml::cutover_dry_run` (#10582 PR-B) | workflow_dispatch (`mode == 'dry-run'`) | **`ssh-bridge`** (`main`-only, 0 reviewers) | `DOPPLER_TOKEN_SSH_BRIDGE` → `soleur-ssh-bridge/prd` via `.github/actions/cf-tunnel-ssh-bridge`; `DOPPLER_TOKEN` → `HCLOUD_TOKEN_READONLY` | **read** — dry-run only | **B (narrow)** — SSH bridge credentials only, `main`-only |
@@ -1486,7 +1486,10 @@ delivered.
 **Seed and re-seed (owner-gated production write).** The seed uses the relay
 `apps/web-platform/infra/scripts/relay-inngest-flip-read-token.sh`, which copies the Terraform
 output `inngest_flip_read_token` over stdin. Run it from a fresh `main` checkout with the
-web-platform root initialised. The write stage runs only on the owner's explicit in-session go; a
+web-platform root initialised. The relay reads that output with the Tier-B pair `TF_STATE_AWS_*` from
+`soleur-infra-privileged/prd` (#14331), so the Doppler login on that machine must be able to read that
+project; in a fresh checkout `preflight` refuses with `root_uninitialised` and prints the exact
+`terraform init` command. The write stage runs only on the owner's explicit in-session go; a
 menu acknowledgement is not that go. Its preflight and write stage refuse until `main`'s loader carries the
 withhold, no queued or running run on `main` predates PR 1, and no finished Tier-B run on a pre-PR-1
 commit was re-run after PR 1 landed. Each refusal prints `SOLEUR_RELAY_VERDICT stage=<stage>
@@ -1663,6 +1666,20 @@ run `break-glass-apply.sh` from an older checkout. An old apply creates the repo
 needs no `[ack-destroy]`. An old host-replace run reads an empty secret, and its message still advises
 re-running the apply. Dispatch a fresh run from `main` instead.
 
+**The same holds for the Inngest arm token (destroyed 2026-12-27, #14722).** Never re-run an apply run from before the merge of
+#14722, and never run `break-glass-apply.sh` from a checkout older than it: either can create
+`doppler_service_token.inngest_arm_write` and the repo secret `DOPPLER_TOKEN_INNGEST_ARM` again, and a create needs no
+`[ack-destroy]`. No alert names either item, and the merge apply no longer looks at them; the 12-hour drift check may list
+them, but absence there proves nothing (next paragraph). The command further down looks for the
+flip-read secret only. After such a run, do the two reads in "Removal of
+the arm token" (`inngest-server.md`). If either item is there, follow the recovery below with these changes: use the two arm reads
+wherever it says to run the command, and count the token as gone only when both reads are clean. #14793 removed both arm
+`-target` lines and the `A12-arm-token` exemption, so the recovery PR restores the lines and undoes all of #14793's changes to
+`tests/scripts/test-cf-account-migration-scope.sh` (exemption, names, rows and floor). Once both reads are clean, the follow-up PR puts all of
+that back as #14793 left it. A revert of #14722 needs the same lines and the same full undo of that suite in the same push. If state does not hold an
+item, remove it by hand, each on its own owner go: the secret
+`DOPPLER_TOKEN_INNGEST_ARM` at GitHub, and the token `inngest-cutover-arm` at Doppler, by its slug.
+
 **PR 2's merge apply deleted the repo secret** on 2026-12-24 (run 51562837430), and a follow-up PR removed its `-target`
 line and its census `INTENDED_DESTROYS` entry. If an old run creates it again, no alert names it. The 12-hour drift check
 may list it in the general drift report, but absence there proves nothing: the report can be cut at 60,000 bytes and never
@@ -1671,7 +1688,7 @@ shows a secret that Terraform state does not hold. After such a run,
 must print `0`; no output means the read failed. (While PR 2 is reverted, `1` is right: Revert rule, step 2.)
 
 If it prints `1`, a PR must restore the bare `-target` line and carry `[ack-destroy]` alone on a line of a commit body, on a
-new owner go. A PR that also deletes the resource block (PR 2 landed again after a revert) needs the census entry too. The
+new owner go. That ack releases every pending destroy, so the go must name each one. A PR that also deletes the resource block (PR 2 landed again after a revert) needs the census entry too. The
 ack counts only for that one push, and a `manual-rerun` dispatch cannot carry it.
 
 If that push's apply is displaced or fails, do not re-run it: follow § Re-running in `apply-web-platform-infra-red-run.md`.
@@ -1707,8 +1724,8 @@ before the next host replace: a merge apply that re-creates the token is green, 
 says `withheld` for a live and a dead value alike. Run `verify` after any apply that creates or
 replaces `doppler_service_token.inngest_flip_read`. Owner-side whole-config
 `doppler run --name-transformer tf-var` processes carry an unused `TF_VAR_` copy. The token's `.key`
-stays in Tier-A-readable state until #14331, and the read/write arm token
-`DOPPLER_TOKEN_INNGEST_ARM` is still a repo secret.
+stays in Tier-A-readable state until #14331. The read/write arm token (repo secret `DOPPLER_TOKEN_INNGEST_ARM`) was removed
+from config by #14722; for whether it is live, see "Removal of the arm token" in `inngest-server.md`.
 
 **Who can read `soleur-infra-privileged/prd` (finding A6, recorded 2026-12-22 from code and GitHub
 names).** Each of these can read the seeded key at the Doppler level:
@@ -2018,8 +2035,10 @@ export AWS_ACCESS_KEY_ID=$(doppler secrets get TF_STATE_AWS_ACCESS_KEY_ID -p sol
 export AWS_SECRET_ACCESS_KEY=$(doppler secrets get TF_STATE_AWS_SECRET_ACCESS_KEY -p soleur-infra-privileged -c prd --plain)
 ```
 
-For read-only invocations (`plan`, `init`, `state pull`, `refresh`) the `prd_terraform` `AWS_*`
-pair suffices. One wrinkle worth naming so it is not mistaken for the credential path: the inner
+For read-only invocations (`plan`, `init`, `state pull`) the `prd_terraform` `AWS_*`
+pair suffices today. *Dated note, 2026-12-28 (#14331):* that ends when the pair loses its read of
+`soleur-terraform-state` (planned, on the owner's go). Write nothing new that depends on it; use the
+Tier-B pair above. One wrinkle worth naming so it is not mistaken for the credential path: the inner
 loader also injects `prd_terraform`'s `AWS_*` as `TF_VAR_aws_access_key_id`/
 `TF_VAR_aws_secret_access_key` — undeclared-var noise the backend never reads.
 

@@ -542,18 +542,19 @@ row("W17 one rehearsal-config step, after the bridge and before the probe, only 
 row("W18 it writes <BRIDGE_SSH_CONFIG>.rehearsal with --holder bastion --rehearsal-via web-2, the bridge's CI key and the git-data pin, never a git-data key", all(x in rrun for x in ['--holder bastion', '--rehearsal-via web-2', '--ci-key "${CI_SSH_KEYFILE:?', '--out "${BRIDGE_SSH_CONFIG:?', '}.rehearsal"', '--git-data-pin']) and "--git-data-key" not in rrun, rrun)
 q = steps[qi[0]] if qi else {}
 row("W19 the probe step passes the arm as JUMP_PROBE_ARM from the input", str((q.get("env") or {}).get("JUMP_PROBE_ARM", "")).replace(" ", "") == "${{inputs.arm}}", repr(q.get("env")))
+row("W20 the job pins runs-on: ubuntu-26.04 (OpenSSH >= 9.9 for mlkem768x25519-sha256, #13777)", j.get("runs-on") == "ubuntu-26.04", repr(j.get("runs-on")))
 PY
 )" || wf_out="BAD W0 the workflow did not parse"
   while IFS= read -r l; do
     case "$l" in OK\ *) _report "${l#OK }" ok ;; BAD\ *) _report "${l#BAD }" bad ;; esac
   done <<<"$wf_out"
-  check "W0 the workflow parser printed every row (19)" test "$(grep -cE '^(OK|BAD) W' <<<"$wf_out")" = 19
+  check "W0 the workflow parser printed every row (20)" test "$(grep -cE '^(OK|BAD) W' <<<"$wf_out")" = 20
 else
   _report "W0 .github/workflows/jump-dial-probe.yml exists" bad
 fi
 
 # ── Floor: an assertion block that stops running must not read green ──────────────────────────────
-FLOOR=113  # measured 2026-12-12: 107 prior + 6 (#13764: E5 blank cause, E6 cap/sanitize x2, E7/RH13c >64 KB ssh -G SIGPIPE, E8 banner SIGPIPE) = 113
+FLOOR=114  # measured 2026-12-26: 113 prior + 1 (#13777 W20 runner >= Ubuntu 26.04 / OpenSSH 9.9 for ML-KEM) = 114
 total=$((pass + fail))
 if (( total < FLOOR )); then _report "floor: $total assertions ran, floor $FLOOR" bad; fi
 

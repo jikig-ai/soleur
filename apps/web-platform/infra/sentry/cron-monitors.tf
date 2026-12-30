@@ -1016,8 +1016,8 @@ resource "sentry_cron_monitor" "scheduled_keyward_host_watch" {
 # crontab equals the workflow cron string exactly (#8450 parity guard plus the PR-3d3b block
 # in sentry-monitor-iac-parity.test.ts). checkin_margin_minutes = 1320 uses the same
 # measured daily GHA schedule-delivery lateness ceiling documented on
-# scheduled_keyward_host_watch above (1109-min max + 15-min job ceiling + ~3 h headroom,
-# kept under the 1440-min daily interval). max_runtime_minutes tracks the 15-min job ceiling.
+# scheduled_keyward_host_watch above (1109-min max + 30-min job ceiling + ~3 h headroom,
+# kept under the 1440-min daily interval). max_runtime_minutes tracks the 30-min job ceiling.
 #
 # ROUTING: listed in local.cron_monitor_alert_unrouted (cron-monitor-alerts.tf) under the
 # two-PR rule (#8630); PR 2 moves it into cron_monitor_failure and regenerates
@@ -1028,7 +1028,7 @@ resource "sentry_cron_monitor" "scheduled_egress_injector_watch" {
   name                    = "scheduled-egress-injector-watch"
   schedule                = { crontab = "17 6 * * *" }
   checkin_margin_minutes  = 1320
-  max_runtime_minutes     = 15
+  max_runtime_minutes     = 30
   failure_issue_threshold = 1
   recovery_threshold      = 1
   timezone                = "UTC"

@@ -10,8 +10,8 @@
 // verifying whether inflateRawSync/inflateSync ({ info: true, maxOutputLength }), engine.bytesWritten,
 // ERR_BUFFER_TOO_LARGE, and zlib.crc32 work on workerd or fail closed.
 //
-// NOTE (AC-B12a inject-host census): this file holds zero literal inject hostnames; callers must
-// supply configured `injectHosts` explicitly (empty default fails closed).
+// NOTE (AC-B12a inject-host census): this file holds one literal inject hostname, to refuse GraphQL's
+// address; callers must supply configured `injectHosts` explicitly (empty default fails closed).
 
 import zlib from "node:zlib";
 
@@ -160,6 +160,15 @@ function normalizeHeaderName(name) {
   return String(name).trim().toLowerCase().replaceAll("_", "-");
 }
 
+/** Whether a path starts at GraphQL, escaped or not. One that cannot be decoded counts as one. */
+function isGraphqlPath(pathname) {
+  try {
+    return /^\/*graphql/i.test(decodeURIComponent(pathname));
+  } catch {
+    return true;
+  }
+}
+
 function renderDenyReply(verdict) {
   const fallback = new Response(JSON.stringify({ reason: verdict.reason ?? verdict.outcome }), {
     status: 403,
@@ -251,6 +260,9 @@ export async function handleInterceptedFetch({
   }
 
   // verdict.outcome === "inject"
+  // The core writes the body of a GraphQL read (#14892). This trial only sends the client's, so it refuses that class, and
+  // GraphQL's address too: the deciding service need not name a class.
+  if (verdict.class === "graphql" || (host === "api.github.com" && isGraphqlPath(url.pathname))) return jsonError(403, "unsupported_class");
   const allowedHosts = Array.isArray(injectHosts)
     ? injectHosts.filter((h) => typeof h === "string" && h.trim() !== "").map((h) => h.trim().toLowerCase())
     : [];

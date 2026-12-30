@@ -57,6 +57,7 @@ Detect the active harness before printing commands:
   `(type /soleur:<name>)` user-invoked marker: Codex ignores the key (ADR-236).
   Render the HOW THE SKILLS FIT TOGETHER map verbatim.
 - **OpenCode:** commands are unqualified (`/go`, `/sync`, `/help`, `/version`). Workflow skills are invoked with the **skill** tool using the **bare** id (`plan`, never `soleur:plan`) — OpenCode keys a skill by its directory name. Agents use the **subagent** tool with the path-derived id (`engineering/cto`). Read [OpenCode compatibility instructions](../opencode/INSTRUCTIONS.md) and render the Claude Code block below with those substitutions. Carry the `(type /soleur:<name>)` marker as `(type /<name>)` — the key is honored for skills (measurement §2.3) and the `/version` stub carries it. Nothing on this harness substitutes `${CLAUDE_PLUGIN_ROOT}`, so its §"Paths and entry points" prints the resolved root to use in place of that token.
+- **Mistral Vibe:** commands use the `/soleur:` prefix (`/soleur:go`, `/soleur:sync`, `/soleur:help`) because Vibe namespaces plugin skills as `soleur:<skill>`. Workflow skills are invoked via the **skill** tool (`soleur:<skill>`) or `/soleur:<skill>`. Agents use the **task** tool with `soleur:<hyphen-stem>` (e.g. `soleur:engineering-cto`, depth-1). Vibe `bash` tool calls do not export `${CLAUDE_PLUGIN_ROOT}` — substitute the resolved plugin root injected at session start (see §"Paths and entry points" in [Mistral Vibe compatibility instructions](../vibe/INSTRUCTIONS.md)) before running Step 1's `plugin-version.sh`, and render the Claude Code block below with those substitutions.
 - **Cursor CLI:** `/go` and `/sync` stay bare. Every other skill is `/soleur-<name>`, including `/soleur-help`, `/soleur-plan`, and `/soleur-review`. Cursor's `/plan`, `/help`, `/review`, and `/shell` are built-ins; do not type them for Soleur. Do not call the Skill tool, the Task tool, `run_subagent`, or AwaitShell. Slice 1 does not run hooks and does not classify the session as cursor. Use the Cursor CLI column in Step 3 for this harness. Read [Cursor compatibility instructions](../cursor/INSTRUCTIONS.md).
 
 Use the matching column in Step 3 below.
@@ -261,6 +262,44 @@ SKILLS: [N] skills
 
 Quick start: /go <what you want to do>
 Full docs:   See plugins/soleur/cursor/INSTRUCTIONS.md
+```
+
+### DSH (Developer Preview)
+
+```text
+Soleur - Your AI Engineering Department (DSH Developer Preview, compatible with DeepSeek Harness)
+
+COMMANDS:
+  /go <what you want>         The recommended way to use Soleur
+  /sync                       Populate knowledge-base from existing codebase
+  /help                       This help listing
+  /soleur-plan <feature>      Create an implementation plan (avoids DSH built-in /plan)
+
+Do not type DSH's built-in /plan for Soleur planning — use /soleur-plan or /go plan <feature>.
+Do not call the Claude Code Skill tool or Task tool; DSH uses `skill` and `subagent`.
+
+WORKFLOW SKILLS (invoke via `skill` tool with bare kebab-case name):
+  brainstorm                  Explore requirements and approaches
+  plan                        Create an implementation plan (/soleur-plan from prompt bar)
+  work                        Execute the plan systematically
+  review                      Run multi-agent code review
+  compound                    Capture learnings from solved problems
+  one-shot                    Full autonomous engineering workflow
+
+HOW THE SKILLS FIT TOGETHER:
+  Main flow:   /go -> brainstorm -> /soleur-plan -> work -> review -> ship -> postmerge
+
+AGENTS: [N] agents across [M] categories
+  Spawn via `subagent` with `agent_preset: "soleur:<domain>:<name>"` (e.g. `soleur:engineering:cto`).
+  Review seats enforce a closed read-only tool allowlist and fail-closed shell guards (no per-preset OS sandbox).
+
+SKILLS: [N] skills (mounted directly from canonical plugins/soleur/skills/)
+  Start here: /go <what you want> picks the right skill for you.
+  Operator skills (operator-bootstrap, operator-digest, operator-rephrase) and flag-*/cron-* families are available via `skill`.
+  Notice: DSH defaults session-log upload ON for official API calls; review DSH privacy settings before running on proprietary repos.
+
+Quick start: /go <what you want to do>
+Full docs:   See plugins/soleur/dsh/INSTRUCTIONS.md
 ```
 
 Replace all `[N]`, `[M]`, and `[count]` placeholders with actual values from Step 2. List all skills found, not just a subset.

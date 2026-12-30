@@ -62,6 +62,12 @@ export const VEND_RPC_CODES = [
   "PGRST000", "PGRST001", "PGRST002", "PGRST003", "PGRST202", "PGRST301", "PGRST303", "bad_payload",
 ] as const;
 /**
+ * Why a GraphQL request was refused (#14892): a change, a search, another repository or a link followed too far, project cards,
+ * something else the field table does not have, or a request that could not be read or is over a limit. Each has its own agent text.
+ */
+export const VEND_GRAPHQL_SUBREASONS = ["graphql-write", "graphql-search", "graphql-repository", "graphql-projects", "graphql-field", "graphql-form"] as const;
+export type GraphqlSubreason = (typeof VEND_GRAPHQL_SUBREASONS)[number];
+/**
  * The interceptor's structural and gate subreasons (#11637 PR-3b1, F84, F85, F90, F95-F97): host binding and spelling, the
  * override header, content type and encoding, a repository outside the session allowlist, the latch's `flag-off` / `web-off`,
  * the credential stand-in outside the Authorization header, framing and a non-canonical request-target; a web-access read
@@ -93,16 +99,35 @@ export const VEND_INTERCEPT_SUBREASONS = [
   // Review of #13848 (CTO R6, security FR-S3): the session's credential stand-in is not a printable-ASCII string, so the
   // byte-level scan cannot vouch for it.
   "stand-in",
-  // Review of #13848 fix round 2 (obs N2, CPO P6): the three `invalid-action` push refusals told apart. More ref updates than
-  // one approval covers (its own agent text); an agent-supplied `fast_forward` push option (F100); a receive-pack body the
-  // parser refused, or one with no ref update.
+  // Review of #13848 fix round 2 (obs N2, CPO P6): `invalid-action` push refusals told apart. More than one ref update; any push
+  // option (both #14893); a receive-pack body the parser refused, or one with no ref update.
   "too-many-updates",
   "push-option",
   "receive-pack",
-  // #11637 PR-3b2 (#13871, CTO G1): `not-allowlisted` for a request that names no `{owner}/{repo}` at all (`/user`, `/search`,
-  // `/rate_limit`, `/repositories/<id>`), told apart from `outside-allowlist` for its own agent text (CPO P-b). Same refusal.
+  // #11637 PR-3b2 (#13871, CTO G1): `not-allowlisted` for a request that names no `{owner}/{repo}` (`/user/repos`, `/gists`,
+  // `/repositories/<id>`), told apart from `outside-allowlist` for its own agent text (CPO P-b). Since PR-3e it is only
+  // what `forwardOr` (`classify.ts`) does not send on without a credential, a write included.
   "no-repository",
+  // #13872: a REST write whose JSON body the Owner's card cannot show whole: over 64 KiB (`body-too-large`), or not a plain
+  // UTF-8 JSON object of the endpoint's known members (`invalid-action`). Neither carries any part or the size of the body.
+  "body-over-card-cap",
+  "body-not-showable",
+  // #14893: the refs a broker push may never write, whatever is approved: the default branch, `main` or `master`; a ref outside
+  // `refs/heads/`; a delete; and any ref at all while the session's default branch is unknown (the only one that emails).
+  "default-branch",
+  "ref-outside-heads",
+  "delete",
+  "default-branch-unknown",
+  ...VEND_GRAPHQL_SUBREASONS,
 ] as const;
+/**
+ * Why a push is refused whatever is approved (#14893, Guard 4): what `pushRefusal` (`classify.ts`) answers, and the keys of the
+ * agent's texts for it (`REFUSED_PUSH`, `vend-agent-text.ts`), so a refusal with no text of its own does not compile.
+ */
+export type PushRefusal = Extract<
+  (typeof VEND_INTERCEPT_SUBREASONS)[number],
+  "default-branch-unknown" | "too-many-updates" | "delete" | "ref-outside-heads" | "default-branch" | "push-option"
+>;
 /** The vend create's refusals that mean the call itself was wrong, never the store: `binding-invalid` / `create-refused:<code>` (CTO F58). */
 export const VEND_CREATE_REFUSED_CODES = ["22023", "42501", "P0001"] as const;
 

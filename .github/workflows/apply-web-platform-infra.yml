@@ -143,8 +143,9 @@ on:
           # with the LUKS store in scope — hcloud_volume.git_data_luks +
           # random_password.git_data_luks + doppler_secret.git_data_luks_key all move
           # together (a new passphrase on a retained volume can never luksOpen). The
-          # ONLY route that may touch the LUKS store; needs `confirm=ROTATE-GIT-DATA` and
-          # refuses unless the served store is measured empty (served_repos=0).
+          # ONLY route that may REPLACE the LUKS store; needs `confirm=ROTATE-GIT-DATA` and
+          # refuses unless the served store is measured empty (served_repos=0). BLOCKED: prevent_destroy
+          # fails its plan (git-data-luks.tf), and store_dirty refuses it before the plan (#10175).
           - git-data-host-rotate
           - workspaces-luks-cutover
           # RETIRED (#6604 step 7, PR B): kept so an old dispatch fails loud; its job's first step exits 1.
@@ -210,8 +211,8 @@ env:
   # documentation or AI output per the 2026-03-21 server-provisioning learning,
   # Session Error #4; re-verified at /work time). Kept byte-identical to
   # apply-deploy-pipeline-fix.yml's pins so both bridges install the same binary.
-  CLOUDFLARED_VERSION: "2026.10.4"
-  CLOUDFLARED_SHA256: "ae5e8add7884b0531d66bbca4570d1de491ff6da51e4ebe7eb160cdf241d9e42"
+  CLOUDFLARED_VERSION: "2026.12.2"
+  CLOUDFLARED_SHA256: "758796d8fdea3c095a6899865e50a7a80b99d12d63a6e0e881ac14dcb1da51c2"
 
 jobs:
   preflight:
@@ -511,7 +512,6 @@ jobs:
               -target=doppler_project_member_service_account.token_drift \
               -target=doppler_service_account_token.token_drift \
               -target=github_actions_secret.doppler_token_drift \
-              -target=doppler_service_token.inngest_arm_write \
               -target=doppler_service_token.inngest_cutover_write \
               -target=doppler_service_token.inngest_flip_read \
               -target=github_repository_environment.inngest_cutover \
@@ -530,6 +530,8 @@ jobs:
               -target=github_repository_environment_deployment_policy.infra_privileged_main \
               -target=github_repository_environment.key_rotate_approval \
               -target=github_repository_environment_deployment_policy.key_rotate_approval_main \
+              -target=github_repository_environment.iron_proxy_publish_approval \
+              -target=github_repository_environment_deployment_policy.iron_proxy_publish_approval_main \
               -target=github_repository_environment.fr_s2_probe \
               -target=github_repository_environment_deployment_policy.fr_s2_probe_main \
               -target=github_repository_environment_deployment_policy.workspaces_luks_cutover_main \
@@ -568,7 +570,6 @@ jobs:
               -target=doppler_config.workspaces_luks_marker \
               -target=doppler_service_token.workspaces_luks_marker_write \
               -target=github_actions_secret.doppler_token_workspaces_luks_marker \
-              -target=github_actions_secret.doppler_token_inngest_arm \
               -target=doppler_secret.ghcr_read_user \
               -target=doppler_secret.ghcr_read_token \
               -target=doppler_service_token.ghcr_minter \
@@ -615,6 +616,7 @@ jobs:
               -target=doppler_secret.git_data_host_heartbeat_url_prd \
               -target=betteruptime_heartbeat.factory_runner_stg \
               -target=hcloud_primary_ip.git_data_v4 \
+              -target=hcloud_volume.git_data_luks \
               -target=betteruptime_heartbeat.bastion \
               -target=doppler_secret.zot_heartbeat_url_prd \
               -target=random_password.inngest_redis_password_prd \
@@ -749,6 +751,8 @@ jobs:
           relay_hello_key_changes=$(echo "$counts" | jq -r '.relay_hello_key_changes')
           # tunnel_creates: CTO R2.
           tunnel_creates=$(echo "$counts" | jq -r '.tunnel_creates')
+          # git_data_volume_changes (#14762, ADR-282).
+          git_data_volume_changes=$(echo "$counts" | jq -r '.git_data_volume_changes')
           # undecidable_entries (#7695 review F1): any entry, at ANY address, whose actions array is empty or not an array.
           # Rationale: job-rationale runbook, 'Comment prose relocated'.
           undecidable_entries=$(echo "$counts" | jq -r '.undecidable_entries')
@@ -762,8 +766,8 @@ jobs:
           fi
           # Validate every counter: an empty value from a jq failure would evaluate false in its `-gt 0` HALT (fail-open).
           # Every counter MUST be listed on the next line; rationale: job-rationale runbook, 'Comment prose relocated'.
-          if [[ ! "$resource_deletes" =~ ^[0-9]+$ ]] || [[ ! "$nested_deletes" =~ ^[0-9]+$ ]] || [[ ! "$reboot_updates" =~ ^[0-9]+$ ]] || [[ ! "$host_creates" =~ ^[0-9]+$ ]] || [[ ! "$apex_move_orphans" =~ ^[0-9]+$ ]] || [[ ! "$luks_rotations" =~ ^[0-9]+$ ]] || [[ ! "$undecidable_entries" =~ ^[0-9]+$ ]] || [[ ! "$relay_hello_key_changes" =~ ^[0-9]+$ ]] || [[ ! "$tunnel_creates" =~ ^[0-9]+$ ]]; then
-            echo "::error::destroy-guard counter parse failed (resource_deletes='${resource_deletes}', nested_deletes='${nested_deletes}', reboot_updates='${reboot_updates}', host_creates='${host_creates}', apex_move_orphans='${apex_move_orphans}', luks_passphrase_rotations='${luks_rotations}', undecidable_entries='${undecidable_entries}', relay_hello_key_changes='${relay_hello_key_changes}', tunnel_creates='${tunnel_creates}')."
+          if [[ ! "$resource_deletes" =~ ^[0-9]+$ ]] || [[ ! "$nested_deletes" =~ ^[0-9]+$ ]] || [[ ! "$reboot_updates" =~ ^[0-9]+$ ]] || [[ ! "$host_creates" =~ ^[0-9]+$ ]] || [[ ! "$apex_move_orphans" =~ ^[0-9]+$ ]] || [[ ! "$luks_rotations" =~ ^[0-9]+$ ]] || [[ ! "$undecidable_entries" =~ ^[0-9]+$ ]] || [[ ! "$relay_hello_key_changes" =~ ^[0-9]+$ ]] || [[ ! "$tunnel_creates" =~ ^[0-9]+$ ]] || [[ ! "$git_data_volume_changes" =~ ^[0-9]+$ ]]; then
+            echo "::error::destroy-guard counter parse failed (resource_deletes='${resource_deletes}', nested_deletes='${nested_deletes}', reboot_updates='${reboot_updates}', host_creates='${host_creates}', apex_move_orphans='${apex_move_orphans}', luks_passphrase_rotations='${luks_rotations}', undecidable_entries='${undecidable_entries}', relay_hello_key_changes='${relay_hello_key_changes}', tunnel_creates='${tunnel_creates}', git_data_volume_changes='${git_data_volume_changes}')."
             exit 1
           fi
           # HALT on an entry this filter cannot classify (#7695 review F1). Evaluated OUTSIDE and
@@ -816,6 +820,14 @@ jobs:
           if [[ "$tunnel_creates" -gt 0 ]]; then
             echo "::error::plan would CREATE or REPLACE ${tunnel_creates} Cloudflare tunnel resource(s) (lost state or moved ids). Do not apply; see ADR-329. UNWEDGE: a '[skip-web-platform-apply]' line in the merge commit."
             grep -F -e cloudflare_zero_trust_tunnel_cloudflared -e 'Plan:' tfplan.txt >&2 || true
+            exit 1
+          fi
+          # Git-data volume HALT (#14762): before the destroy_count sum, so [ack-destroy] cannot reach it.
+          if [[ "$git_data_volume_changes" -gt 0 ]]; then
+            echo "::error::plan would CREATE, DELETE, REPLACE, FORGET or MOVE hcloud_volume.git_data_luks (${git_data_volume_changes} entry), which may hold the only copy of users' repositories. This path may only update it."
+            echo "::error::A CREATE means Terraform state lost the volume, or it is gone: applying would birth a BLANK one that reads as a healthy empty store. Do not apply; tell the owner. NEXT STEP: runbook git-data-luks-cutover-5274.md, 'Read back the delete-protection flag' (volume exists: re-adopt its id in an owner-reviewed PR; a delete, replace, forget or move: revert the change that caused it)."
+            echo "::error::[ack-destroy] does NOT reach this HALT. UNWEDGE: a '[skip-web-platform-apply]' line in the merge commit; it skips the apply, it does not perform it."
+            grep -F -e hcloud_volume.git_data_luks -e 'Plan:' tfplan.txt >&2 || true
             exit 1
           fi
           # HALT on a host create — evaluated OUTSIDE the destroy_count sum below
@@ -889,7 +901,7 @@ jobs:
             ack_destroy=true
           fi
           if [[ "$destroy_count" -gt 0 ]] && [[ "$ack_destroy" != "true" ]]; then
-            echo "::error::terraform plan shows ${destroy_count} destructive change(s) on web-platform infra (${resource_deletes} resource-level delete(s) + ${nested_deletes} nested-block removal(s) + ${reboot_updates} reboot-forcing in-place update(s) on hcloud_server.*)."
+            echo "::error::terraform plan shows ${destroy_count} destructive change(s) on web-platform infra (${resource_deletes} resource-level delete(s) + ${nested_deletes} nested-block removal(s) or git-data volume unlock(s) + ${reboot_updates} reboot-forcing in-place update(s) on hcloud_server.*)."
             # Only surface the generic `[ack-destroy]` instruction when a
             # delete/nested-removal component exists. STEER (#6538 / AC-B5): both
             # options of the pre-#6538 text are wrong during a scoped host
@@ -898,11 +910,12 @@ jobs:
             echo "::error::If a scoped host retirement is in flight (config drops a host that is still in state), do NOT ack this. Add a line containing exactly '[skip-web-platform-apply]' to the merge commit message: it suppresses this merge's apply so the supervised full-scope apply can complete the retirement. Reverting the trigger commit does NOT help — the trigger is an innocent merge; every merge trips this until the retirement lands."
             if [[ "$resource_deletes" -gt 0 || "$nested_deletes" -gt 0 ]]; then
               echo "::error::Otherwise, for an ordinary intentional delete, add a line containing exactly '[ack-destroy]' to the merge commit message. WARNING: [ack-destroy] authorizes ONLY what this apply's -target scope reaches, which may be a PARTIAL destroy — e.g. a server deleted while its data volume is out of scope and survives, attached to nothing and still billing. Read the 'will be destroyed' list below and confirm it is the WHOLE intended change before acking."
+              echo "::error::If hcloud_volume.git_data_luks is listed below as an update, this merge turns OFF the delete protection of a volume that may hold the only copy of users' repositories. Do NOT ack it yourself: revert it, or get the owner's and the CLO's review first (runbook git-data-luks-cutover-5274.md, 'When a rotate is needed after the flip')."
             fi
             if [[ "$reboot_updates" -gt 0 ]]; then
               echo "::error::A reboot-forcing hcloud_server.* update is planned. Resolve via the operator maintenance-window apply — do NOT add [ack-destroy] to unblock this unattended apply: the host update is transitively in the saved plan, so ack-through would REBOOT prod unattended."
             fi
-            grep -E 'will be destroyed|Plan:' tfplan.txt | head -20 >&2
+            grep -E 'will be destroyed|hcloud_volume\.git_data_luks|Plan:' tfplan.txt | head -20 >&2
             exit 1
           fi
 
@@ -923,7 +936,7 @@ jobs:
           # construction, is absent from every run where they did.
           if [[ "$destroy_count" -gt 0 ]]; then
             echo "::group::Acked destroy — what this apply is about to remove"
-            grep -E 'will be destroyed|will be replaced|Plan:' tfplan.txt | head -40
+            grep -E 'will be destroyed|will be replaced|hcloud_volume\.git_data_luks|Plan:' tfplan.txt | head -40
             echo "::endgroup::"
           fi
           # Last in the step, after the destroy-guard and its HALTs (whose statement order is pinned by
@@ -3522,8 +3535,8 @@ jobs:
           # and `secrets: inherit` does not apply because this is not a reusable-workflow call.
           doppler-token: ${{ secrets.DOPPLER_TOKEN_PRD }}
           # Kept in step with reusable-release.yml's invocation; both are SHA-pinned.
-          cloudflared-version: "2026.10.4"
-          cloudflared-sha256: "ae5e8add7884b0531d66bbca4570d1de491ff6da51e4ebe7eb160cdf241d9e42"
+          cloudflared-version: "2026.12.2"
+          cloudflared-sha256: "758796d8fdea3c095a6899865e50a7a80b99d12d63a6e0e881ac14dcb1da51c2"
 
       - name: Restore production's pinned image set from GHCR
         # NO `continue-on-error`. This is the step that ends the empty-store window; a
@@ -3781,8 +3794,7 @@ jobs:
           if printf '%s' "$latest" | grep -cE '"served_repos":"0"' >/dev/null; then
             echo "rotate precondition ok: latest git-data boot emit reports served_repos=0"
             # (#10175) FRESHNESS: that row is emitted once per boot, so it must belong to the CURRENT host. (A row
-            # always carries served_repos=0 -- bootstrap exits before emitting on any non-zero count -- so this
-            # comparison, not the field, is the live check in this step.) Read the
+            # can carry a real non-zero count since #14534; never empty the store to pass this step.) Read the
             # newest boot_complete epoch and the single soleur-git-data server's creation time (Hetzner API, bearer
             # on curl's stdin config, never an argument) and require row > created, strictly. Any read that cannot
             # be made, and any server count other than one, refuses.

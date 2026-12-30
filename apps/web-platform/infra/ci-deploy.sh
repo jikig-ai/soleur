@@ -677,15 +677,38 @@ fan_out_to_peers() {
 readonly RELAY_PROBE_JS='
 const tls=require("node:tls"),crypto=require("node:crypto");
 const host=process.env.RELAY_PROBE_PEER,port=Number(process.env.RELAY_PROBE_PORT);
-let ca=(process.env.PROXY_TLS_CERT||"").trim();
-if(ca.indexOf("\n")<0)ca=ca.split("\\r\\n").join("\n").split("\\n").join("\n");
+const norm=(v)=>{let s=(v||"").trim();if(s.indexOf("\n")<0&&s.indexOf("\\n")>=0)s=s.split("\\r\\n").join("\n").split("\\n").join("\n").trim();return s};
+const tlv=(b,o,lim)=>{const L=lim===undefined?b.length:lim;if(o<0||o>=L||L>b.length)return null;const t=b[o];let p=o+1;if(p>=L)return null;let l=b[p++];if(l&128){const n=l&127;if(!n||n>4||n>L-p)return null;l=0;for(let i=0;i<n;i++)l=l*256+b[p++];}if(l>L-p)return null;return{t,s:p,e:p+l};};
+const normSubj=(s)=>String(s||"").trim().replace(/\s+/g," ").toLowerCase();
+const leafOk=(raw)=>{const c=tlv(raw,0,raw.length);if(!c||c.t!==48)return false;const tb=tlv(raw,c.s,c.e);if(!tb||tb.t!==48)return false;let ok=false,p=tb.s;while(p<tb.e){const f=tlv(raw,p,tb.e);if(!f)return false;p=f.e;if(f.t!==163)continue;const es=tlv(raw,f.s,f.e);if(!es||es.t!==48||es.e!==f.e)return false;let ep=es.s;while(ep<es.e){const ex=tlv(raw,ep,es.e);if(!ex||ex.t!==48)return false;ep=ex.e;const oid=tlv(raw,ex.s,ex.e);if(!oid||oid.t!==6)return false;let nx=tlv(raw,oid.e,ex.e);if(!nx)return false;if(nx.t===1)nx=tlv(raw,nx.e,ex.e);if(!nx||nx.t!==4||nx.e!==ex.e)return false;if(oid.e-oid.s===3&&raw[oid.s]===85&&raw[oid.s+1]===29){if(raw[oid.s+2]===19){const bc=tlv(raw,nx.s,nx.e);if(!bc||bc.t!==48||bc.e!==nx.e)return false;if(bc.s===bc.e)ok=true;else{const f0=tlv(raw,bc.s,bc.e);if(f0&&f0.e===bc.e&&f0.t===1&&f0.e-f0.s===1&&raw[f0.s]===0)ok=true;else return false;}}else if(raw[oid.s+2]===15){const ku=tlv(raw,nx.s,nx.e);if(!ku||ku.t!==3||ku.e!==nx.e)return false;const bl=ku.e-ku.s;if(bl<1||raw[ku.s]>7)return false;if(bl>=2&&(bl>2||raw[ku.s]<=2)&&(raw[ku.s+1]&4))return false;}}}}return ok;};
+const primary=norm(process.env.PROXY_TLS_CERT);
+const ca=[];
+if(primary){
+  ca.push(primary);
+  const also=norm(process.env.PROXY_TLS_CA_ACCEPT_ALSO);
+  if(also){
+    const h="-----"+"BEGIN ";
+    const c1=also.split(h+"CERTIFICATE-----").length-1;
+    const c2=also.split(h).length-1;
+    if(c1===1&&c2===1&&also.indexOf("PRIVATE KEY")<0){
+      try{
+        const x=new crypto.X509Certificate(also);
+        let subjCollision=false;
+        try{const px=new crypto.X509Certificate(primary);if(px.fingerprint256!==x.fingerprint256&&normSubj(px.subject)===normSubj(x.subject))subjCollision=true;}catch{}
+        if(!x.ca&&leafOk(x.raw)&&!subjCollision)ca.push(x.toString().trim());
+      }catch{}
+    }
+  }
+}
 let done=false,up=false,sock=null,buf=Buffer.alloc(0),hdr=-1;
 const fin=(r)=>{if(done)return;done=true;process.stdout.write(r);process.exit(0)};
 const verdict=()=>fin(buf.length>hdr+4&&buf[hdr+4]===0x88?"denied":"ok");
 setTimeout(()=>fin("timeout"),Number(process.env.RELAY_PROBE_TIMEOUT_MS)||4000);
-if(!ca)fin("tls");
+if(process.env["NODE_TLS_"+"REJECT_UNAUTHORIZED"]==="0"||!primary)fin("tls");
 else{
+try{
 sock=tls.connect({host,port,ca,rejectUnauthorized:true,minVersion:"TLSv1.3"});
+}catch{fin("tls");return;}
 sock.on("secureConnect",()=>{up=true;sock.write("GET /ws-proxy HTTP/1.1\r\nHost: "+host+"\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: "+crypto.randomBytes(16).toString("base64")+"\r\n\r\n")});
 sock.on("data",(d)=>{buf=Buffer.concat([buf,d]);if(hdr>=0)return;hdr=buf.indexOf("\r\n\r\n");if(hdr<0)return;if(!/^HTTP\/1\.1 101 /.test(buf.subarray(0,hdr).toString("latin1")))return fin("refused");setTimeout(verdict,700)});
 sock.on("close",()=>{if(hdr>=0)verdict();else fin(up?"refused":"tls")});
@@ -759,14 +782,35 @@ relay_peer_probe() {
 # Single docker exec per peer probes both :8443 and :8445 in parallel; strict ADR-323 closed-format
 # validation rejects metacharacters and 64-hex secret tokens. Single quotes forbidden inside '...'.
 readonly PQC_PEER_KEX_JS='
-const tls=require("node:tls");
+const tls=require("node:tls"),crypto=require("node:crypto");
 const host=process.env.PQC_PEER_KEX_PEER;
 const timeoutMs=Number(process.env.PQC_PEER_KEX_TIMEOUT_MS)||3000;
-let ca=(process.env.PROXY_TLS_CERT||"").trim();
-if(ca.indexOf("\n")<0)ca=ca.split("\\r\\n").join("\n").split("\\n").join("\n");
+const norm=(v)=>{let s=(v||"").trim();if(s.indexOf("\n")<0&&s.indexOf("\\n")>=0)s=s.split("\\r\\n").join("\n").split("\\n").join("\n").trim();return s};
+const tlv=(b,o,lim)=>{const L=lim===undefined?b.length:lim;if(o<0||o>=L||L>b.length)return null;const t=b[o];let p=o+1;if(p>=L)return null;let l=b[p++];if(l&128){const n=l&127;if(!n||n>4||n>L-p)return null;l=0;for(let i=0;i<n;i++)l=l*256+b[p++];}if(l>L-p)return null;return{t,s:p,e:p+l};};
+const normSubj=(s)=>String(s||"").trim().replace(/\s+/g," ").toLowerCase();
+const leafOk=(raw)=>{const c=tlv(raw,0,raw.length);if(!c||c.t!==48)return false;const tb=tlv(raw,c.s,c.e);if(!tb||tb.t!==48)return false;let ok=false,p=tb.s;while(p<tb.e){const f=tlv(raw,p,tb.e);if(!f)return false;p=f.e;if(f.t!==163)continue;const es=tlv(raw,f.s,f.e);if(!es||es.t!==48||es.e!==f.e)return false;let ep=es.s;while(ep<es.e){const ex=tlv(raw,ep,es.e);if(!ex||ex.t!==48)return false;ep=ex.e;const oid=tlv(raw,ex.s,ex.e);if(!oid||oid.t!==6)return false;let nx=tlv(raw,oid.e,ex.e);if(!nx)return false;if(nx.t===1)nx=tlv(raw,nx.e,ex.e);if(!nx||nx.t!==4||nx.e!==ex.e)return false;if(oid.e-oid.s===3&&raw[oid.s]===85&&raw[oid.s+1]===29){if(raw[oid.s+2]===19){const bc=tlv(raw,nx.s,nx.e);if(!bc||bc.t!==48||bc.e!==nx.e)return false;if(bc.s===bc.e)ok=true;else{const f0=tlv(raw,bc.s,bc.e);if(f0&&f0.e===bc.e&&f0.t===1&&f0.e-f0.s===1&&raw[f0.s]===0)ok=true;else return false;}}else if(raw[oid.s+2]===15){const ku=tlv(raw,nx.s,nx.e);if(!ku||ku.t!==3||ku.e!==nx.e)return false;const bl=ku.e-ku.s;if(bl<1||raw[ku.s]>7)return false;if(bl>=2&&(bl>2||raw[ku.s]<=2)&&(raw[ku.s+1]&4))return false;}}}}return ok;};
+const primary=norm(process.env.PROXY_TLS_CERT);
+const ca=[];
+if(primary){
+  ca.push(primary);
+  const also=norm(process.env.PROXY_TLS_CA_ACCEPT_ALSO);
+  if(also){
+    const h="-----"+"BEGIN ";
+    const c1=also.split(h+"CERTIFICATE-----").length-1;
+    const c2=also.split(h).length-1;
+    if(c1===1&&c2===1&&also.indexOf("PRIVATE KEY")<0){
+      try{
+        const x=new crypto.X509Certificate(also);
+        let subjCollision=false;
+        try{const px=new crypto.X509Certificate(primary);if(px.fingerprint256!==x.fingerprint256&&normSubj(px.subject)===normSubj(x.subject))subjCollision=true;}catch{}
+        if(!x.ca&&leafOk(x.raw)&&!subjCollision)ca.push(x.toString().trim());
+      }catch{}
+    }
+  }
+}
 function probe(port){
   return new Promise((resolve)=>{
-    if(!ca){resolve(port+" none none error");return;}
+    if(process.env["NODE_TLS_"+"REJECT_UNAUTHORIZED"]==="0"||!primary){resolve(port+" none none error");return;}
     let done=false;
     let t=null;
     const fin=(line)=>{if(done)return;done=true;if(t)clearTimeout(t);resolve(line);};
@@ -786,6 +830,7 @@ function probe(port){
       fin(port+" "+proto+" "+kex+" ok");
     });
     sock.once("error",()=>{fin(port+" none none error");});
+    sock.once("close",()=>{fin(port+" none none error");});
   });
 }
 Promise.all([probe(8443),probe(8445)]).then((lines)=>{process.stdout.write(lines.join("\n")+"\n");process.exit(0);});
@@ -840,6 +885,74 @@ pqc_peer_kex_probe() {
     [[ "$seen_8443" -eq 0 ]] && logger -t "$LOG_TAG" "pqc_peer_kex_probe peer=$peer port=8443 skipped=exec_failed"
     [[ "$seen_8445" -eq 0 ]] && logger -t "$LOG_TAG" "pqc_peer_kex_probe peer=$peer port=8445 skipped=exec_failed"
   done
+  return 0
+}
+
+# Post-swap web-container -> dedicated Inngest stunnel4 (10.0.1.40:8443) TLS 1.3 / ML-KEM KEX probe (#13778, CTO T6).
+# Bounded, non-blocking (`|| true` at call site), ADR-323 strict closed-format validation. Single quotes forbidden inside '...'.
+readonly PQC_INNGEST_KEX_JS='
+const tls=require("node:tls"),fs=require("node:fs");
+const host=process.env.PQC_INNGEST_KEX_HOST||"10.0.1.40";
+const port=Number(process.env.PQC_INNGEST_KEX_PORT)||8443;
+const timeoutMs=Number(process.env.PQC_INNGEST_KEX_TIMEOUT_MS)||3000;
+const expectedCa=process.env.PQC_INNGEST_KEX_EXPECTED_CA||"/etc/soleur/inngest-ca.pem";
+let done=false,t=null,sock=null;
+const fin=(line)=>{if(done)return;done=true;if(t)clearTimeout(t);process.stdout.write(line+"\n");process.exit(0);};
+if(process.env["NODE_TLS_"+"REJECT_UNAUTHORIZED"]==="0"||process.env.NODE_EXTRA_CA_CERTS!==expectedCa){fin("none none error");}
+let ca="";
+try{ca=fs.readFileSync(expectedCa,"utf8").trim();}catch{fin("none none error");}
+if(!ca||ca.indexOf("-----"+"BEGIN CERTIFICATE-----")<0){fin("none none error");}
+try{
+  sock=tls.connect({host,port,ca,rejectUnauthorized:true,minVersion:"TLSv1.3"});
+}catch{
+  fin("none none error");
+}
+t=setTimeout(()=>{try{sock.destroy();}catch{}fin("none none error");},timeoutMs);
+sock.once("secureConnect",()=>{
+  const proto=sock.getProtocol()||"none";
+  const info=sock.getEphemeralKeyInfo();
+  const kex=info&&typeof info==="object"&&typeof info.name==="string"&&info.name.length>0?info.name:"unknown";
+  try{sock.end();}catch{}
+  fin(proto+" "+kex+" ok");
+});
+sock.once("error",()=>{fin("none none error");});
+sock.once("close",()=>{fin("none none error");});
+'
+pqc_inngest_kex_probe() {
+  local out p_tls p_kex p_res p_extra v_tls v_kex v_res
+  if [[ "${INNGEST_BASE_URL_RESOLVED:-}" != "https://10.0.1.40:8443" ]]; then
+    logger -t "$LOG_TAG" "pqc_inngest_kex_probe target=10.0.1.40 port=8443 skipped=http_mode"
+    return 0
+  fi
+  out=$(timeout 8 docker exec -e PQC_INNGEST_KEX_PROBE=1 soleur-web-platform node -e "$PQC_INNGEST_KEX_JS" 2>/dev/null) || out=""
+  if [[ -z "$out" || "$out" == *$'\n'* ]]; then
+    logger -t "$LOG_TAG" "pqc_inngest_kex_probe target=10.0.1.40 port=8443 skipped=exec_failed"
+    return 0
+  fi
+  p_tls=""; p_kex=""; p_res=""; p_extra=""
+  IFS=' ' read -r p_tls p_kex p_res p_extra <<<"$out"
+  if [[ -n "${p_extra:-}" ]]; then
+    logger -t "$LOG_TAG" "pqc_inngest_kex_probe target=10.0.1.40 port=8443 skipped=exec_failed"
+    return 0
+  fi
+  v_tls=""
+  case "$p_tls" in
+    TLSv1.3|TLSv1.2|none) v_tls="$p_tls" ;;
+  esac
+  v_res=""
+  case "$p_res" in
+    ok|error) v_res="$p_res" ;;
+  esac
+  if [[ -z "$v_tls" || -z "$v_res" ]]; then
+    logger -t "$LOG_TAG" "pqc_inngest_kex_probe target=10.0.1.40 port=8443 skipped=exec_failed"
+    return 0
+  fi
+  if [[ "$p_kex" =~ ^[A-Za-z0-9._-]{1,32}$ ]]; then
+    v_kex="$p_kex"
+  else
+    v_kex="unknown"
+  fi
+  logger -t "$LOG_TAG" "pqc_inngest_kex_probe target=10.0.1.40 port=8443 tls=$v_tls kex=$v_kex result=$v_res"
   return 0
 }
 
@@ -1073,6 +1186,11 @@ SDK_BASH_SMOKE_STATE_FILE="${SDK_BASH_SMOKE_STATE_FILE:-/mnt/data/ci-deploy-sdk-
 # promotion soak, so the passes recorded before that do not count. An older image deployed by this script can still add a bare `ok`;
 # the #10548 follow-through asks for the evidence on the latest pass.
 readonly SDK_BASH_SMOKE_LEDGER_STAMP="sdk-bash-smoke-shim"
+# The deploy gate for ONE smoke verdict: `sdk_bash_smoke_failed` with a `shim_bypassed` reason, i.e. Bash works in the new image but
+# without its isolation. 0 = the smoke row says what the gate would have done (`would_block=`) and the deploy goes on; 1 = the canary
+# is rolled back. A constant: this value is not read from the environment. It decides only what happens after a verdict; a smoke that
+# is skipped (the ledger-alias check below) or finds no probe gives no failed verdict to act on. When to set it to 1: #10548, step 1.
+readonly SDK_BASH_GATE_ARMED=0
 # The probe baked into the image (Dockerfile `COPY --from=builder /app/infra/lib/sdk-bash-probe.mjs`). An image that predates
 # it is `smoke_infra_error reason=probe_absent`; test/sdk-bash-probe-parity.test.ts pins this path to the Dockerfile COPY.
 SDK_BASH_SMOKE_PROBE="${SDK_BASH_SMOKE_PROBE:-/app/infra/lib/sdk-bash-probe.mjs}"
@@ -1156,6 +1274,9 @@ GITHUB_APP_KEY_PROBE_REASON=""
 # by the self-gate's failure tail, reset at the top of resolve_inngest_link, and written by write_state as the closed-enum deploy-state key
 # `inngest_link_selfgate_phase` (ABSENT when empty). The run-log reason stays the constant inngest_link_selfgate_failed.
 INNGEST_LINK_SELFGATE_PHASE=""
+# The result of `flush-count` (#12870), the deploy-state key `flush_count` (ABSENT for every other action). Assigned ONLY from the jq
+# reducer in flush_count_reduce, whose output holds integers, closed-enum words and the host key, so write_state may splice it.
+FLUSH_COUNT_JSON=""
 
 # _gak_enum <value> <a|b|…>: <value> when it is one of the alternatives, else `invalid`. write_state
 # splices these fields into JSON unescaped, so only a closed-enum value may reach it.
@@ -1193,6 +1314,8 @@ write_state() {
   if [[ -n "${INNGEST_LINK_SELFGATE_PHASE:-}" ]]; then
     sgp=",\"inngest_link_selfgate_phase\":\"$(_gak_enum "$INNGEST_LINK_SELFGATE_PHASE" 'connect|handshake|verify|ca_file|request|status|unknown')\""
   fi
+  local fc=""
+  if [[ -n "${FLUSH_COUNT_JSON:-}" ]]; then fc=",\"flush_count\":${FLUSH_COUNT_JSON}"; fi
   # #8743 Phase 2 (ADR-068 constraint (c)): persist `fanout_peers` — the
   # EFFECTIVE SOLEUR_DEPLOY_PEERS list (blank-stripped, minus this host's own
   # IPs) — so cat-deploy-state.sh's `peers` merge knows which peer hosts to
@@ -1228,8 +1351,8 @@ write_state() {
   fi
   # start_ts: schema-stable, consumed by web-platform-release.yml elapsed
   # annotation (#3398). Do NOT rename without updating that workflow.
-  printf '{"start_ts":%d,"end_ts":%d,"exit_code":%d,"component":"%s","image":"%s","tag":"%s","reason":"%s"%s%s%s}\n' \
-    "$START_TS" "$(date +%s)" "$exit_code" "${COMPONENT:-}" "${IMAGE:-}" "${TAG:-}" "$reason" "$gak" "$fp" "$sgp" \
+  printf '{"start_ts":%d,"end_ts":%d,"exit_code":%d,"component":"%s","image":"%s","tag":"%s","reason":"%s"%s%s%s%s}\n' \
+    "$START_TS" "$(date +%s)" "$exit_code" "${COMPONENT:-}" "${IMAGE:-}" "${TAG:-}" "$reason" "$gak" "$fp" "$sgp" "$fc" \
     > "$tmp" 2>/dev/null || {
     logger -t "$LOG_TAG" "write_state: printf/redirect failed"
     rm -f "$tmp"
@@ -1435,13 +1558,15 @@ write_sandbox_canary_state() {
 # sandbox_canary_sentry_event: loud, no-SSH page on a faithful-canary FAIL — the
 # signal #5873 lacked (hr-no-ssh-fallback-in-runbooks: never journald-only). Best-
 # effort + env-guarded, mirrors report_cron_drain_timeout. Fail-open under set -e.
+# $5: what happened to the deploy, for a caller that blocked it. Empty = report-only.
 sandbox_canary_sentry_event() {
-  local verdict="$1" reason="$2" sdk_version="${3:-}" op="${4:-sandbox-canary}"
-  logger -t "$LOG_TAG" "SANDBOX_CANARY_FAIL: verdict=$verdict reason=$reason sdk=$sdk_version (op=$op; report-only canary, never gated)"
+  local verdict="$1" reason="$2" sdk_version="${3:-}" op="${4:-sandbox-canary}" outcome="${5:-}"
+  logger -t "$LOG_TAG" "SANDBOX_CANARY_FAIL: verdict=$verdict reason=$reason sdk=$sdk_version (op=$op; ${outcome:-report-only canary, never gated})"
   if [[ -n "${SENTRY_INGEST_DOMAIN:-}" && -n "${SENTRY_PROJECT_ID:-}" && -n "${SENTRY_PUBLIC_KEY:-}" ]]; then
     local payload
     payload="$(jq -n --arg v "$verdict" --arg r "$reason" --arg s "$sdk_version" --arg o "$op" \
-      '{message: (($o | sub("^sandbox-canary"; "sandbox canary"; "i")) + " " + $v + " (" + $r + ")" + (if ($s | length) > 0 then " — SDK " + $s else "" end) + " — report-only canary; deploy NOT rolled back"),
+      --arg d "${outcome:-report-only canary; deploy NOT rolled back}" \
+      '{message: (($o | sub("^sandbox-canary"; "sandbox canary"; "i")) + " " + $v + " (" + $r + ")" + (if ($s | length) > 0 then " — SDK " + $s else "" end) + " — " + $d),
         level: "error", platform: "other", logger: "ci-deploy",
         tags: {feature: "agent-sandbox", op: $o, verdict: $v},
         extra: {reason: $r, sdk_version: $s}}' 2>/dev/null)" || return 0
@@ -3904,7 +4029,10 @@ run_kb_semantic_canary_probe() {
 # Exec envelope: the canary's Config.Env is the FULL prd env and the probe copies process.env into the SDK child, so the exec is
 # `/usr/bin/env -i` with an explicit allowlist and a decoy ANTHROPIC_API_KEY (no `-u`), under a host `timeout`, with the
 # container's real HOME (the transcript mask derives from it; /tmp would silently change it).
+# Gate: sets the global SDK_BASH_GATE_WOULD_BLOCK (1 only for a bypassed shim). The function itself never blocks: the call site
+# reads the global, together with SDK_BASH_GATE_ARMED.
 run_sdk_bash_smoke() {
+  SDK_BASH_GATE_WOULD_BLOCK=0 # before any return: the call site reads it under set -u
   if [[ "$SDK_BASH_SMOKE_LEDGER_ALIAS" == "1" ]]; then
     return 0 # aliased ledger: refuse to write into another canary's ledger
   fi
@@ -3960,6 +4088,8 @@ run_sdk_bash_smoke() {
   if [[ "$err_file" != "/dev/null" ]]; then rm -f "$err_file" 2>/dev/null || true; fi
   # The reason rides journald, Sentry and the deploy-status frame: scrub it (secret shapes, env values, control chars) and cap it.
   reason="$(_cred_err_tail "$reason" | cut -c1-200)"
+  # Decided here, from this run's own verdict: the ledger write below can fail, and a ledger can hold an older deploy's verdict.
+  if [[ "$verdict" == "sdk_bash_smoke_failed" && "$reason" == shim_bypassed* ]]; then SDK_BASH_GATE_WOULD_BLOCK=1; fi
 
   # Stale-probe counter: bumped on an infra error, reset by any other verdict. Foreign-stamped ledgers
   # contribute nothing (the write_sandbox_canary_state guard).
@@ -4005,12 +4135,16 @@ run_sdk_bash_smoke() {
     fi
   fi
   # image_tag: the row history is how a rollback finds the last version that passed with evidence.
-  logger -t "$LOG_TAG" "SDK_BASH_SMOKE: verdict=$verdict reason=$reason coverage=$coverage image_tag=${TAG:-} elapsed_s=$(( $(date +%s) - t0 ))" || true
-  echo "SDK Bash smoke (non-blocking): verdict=$verdict reason=$reason coverage=$coverage"
+  logger -t "$LOG_TAG" "SDK_BASH_SMOKE: verdict=$verdict reason=$reason coverage=$coverage gate_armed=$SDK_BASH_GATE_ARMED would_block=$SDK_BASH_GATE_WOULD_BLOCK image_tag=${TAG:-} elapsed_s=$(( $(date +%s) - t0 ))" || true
+  echo "SDK Bash smoke: verdict=$verdict reason=$reason coverage=$coverage"
   if [[ "$verdict" == "sdk_bash_smoke_failed" ]]; then
     # The page: ONE journald row per failed deploy. Verdict `sandbox_broken` + the `sdk_bash_smoke_failed` reason prefix + op
     # `sandbox-canary` is the contract of the faithful_canary_sandbox_broken alert (its drift guard reads this very line).
-    sandbox_canary_sentry_event sandbox_broken "sdk_bash_smoke_failed: ${reason}" "" "sandbox-canary" || true
+    local outcome=""
+    if [[ "$SDK_BASH_GATE_ARMED" == "1" && "$SDK_BASH_GATE_WOULD_BLOCK" == "1" ]]; then
+      outcome="deploy BLOCKED, the previous container still serves"
+    fi
+    sandbox_canary_sentry_event sandbox_broken "sdk_bash_smoke_failed: ${reason}" "" "sandbox-canary" "$outcome" || true
     # After the page, so a slow bundle never delays it.
     emit_canary_sandbox_diag sdk_smoke || true
   elif [[ "$verdict" == "smoke_infra_error" && "$cie" -ge 3 && "$stale_emitted" != "1" ]]; then
@@ -4532,14 +4666,14 @@ worktrees_luks_canary_check() {
 #     A generation holding a backup-pending marker is RETAINED, narrowed to a KEEP list (#13975 D1,
 #     CTO R4 + CLO M1): only <gen>/worktrees/<ws> and <gen>/worktrees/.soleur-markers/<ws> of each
 #     marked ws stay. Everything else in it goes (all of <gen>/claude, every other working copy and
-#     marker dir, every .dsar-export-*, the .erased tombstones) and is counted as pruned_count. A ws
+#     marker dir, every .dsar-export-*, .soleur-push, the .erased tombstones) and is counted as pruned_count. A ws
 #     whose marker dir is a symlink, not a directory, unreadable or unstatable (per-ws probe error)
 #     is kept (fail closed), and so is a working copy that is a symlink. A generation whose
 #     worktrees / .soleur-markers path is a symlink, not a directory, unreadable, or whose absence
 #     cannot be confirmed by listing its parent, is probe_failed (CLO G1): every working copy and
 #     .soleur-markers stay whole except tombstoned workspaces (see Erasure below; fail closed: never
 #     delete a working copy on a probe that could not read), but every other top-level entry of the generation (all of <gen>/claude) is deleted, and
-#     so is every .dsar-export-* in <gen>/worktrees when that is a non-symlink directory the reap can
+#     so is every .dsar-export-* and .soleur-push (private copies of approved pushes, #14597) in <gen>/worktrees when that is a non-symlink directory the reap can
 #     list. Each deletion counts in pruned_count.
 #     Every delete, in every arm and in single mode, goes through the del helper: a failed rm
 #     (EIO, EBUSY, EROFS) never aborts the set -eu script. It stops further deletion in THAT
@@ -4623,7 +4757,7 @@ reap_worktrees_generations() {
       -v "$WORKTREE_HOST_ROOT":/worktrees-root \
       -e "REAP_MODE=$mode" \
       -e "TARGET_GEN=$target_gen" \
-      "$VERIFIED_REF" -c 'set -eu; case "$TARGET_GEN" in ""|*/*|*..*) exit 2;; esac; nl=$(printf "\nx"); nl=${nl%x}; isin() { case "$nl$1$nl" in *"$nl$2$nl"*) return 0;; esac; return 1; }; low() { printf "%s" "$1" | tr "[:upper:]" "[:lower:]"; }; ers=""; tomb() { if [ -z "$ers" ]; then return 1; fi; h=$(printf "%s" "$(low "$1")" | sha256sum | cut -c1-64); case "$h" in *[!0-9a-f]*|"") return 1;; esac; isin "$ers" "$h"; }; fl=0; del() { if rm -rf -- "$1"; then return 0; fi; fl=$((fl + 1)); why=delete_failed; return 1; }; keep() { k=$((k + 1)); kept="$kept${kept:+,}$base:$why"; }; before=$(df -B1 --output=used /worktrees-root 2>/dev/null | tail -n 1 | tr -d "[:space:]"); case "$before" in ""|*[!0-9]*) before=0;; esac; c=0; k=0; pr=0; kept=""; if [ "$REAP_MODE" = single ]; then p="/worktrees-root/$TARGET_GEN"; if [ -e "$p" ] || [ -L "$p" ]; then base=$TARGET_GEN; if del "$p"; then c=1; else keep; fi; fi; elif [ "$REAP_MODE" = except ]; then bt=""; tg=""; nw=""; ae=""; for g in /worktrees-root/*; do gb=$(basename "$g"); case "$gb" in first-boot|canary-*|prod-*) ;; *) continue;; esac; te="$g/worktrees/.soleur-markers/.erased"; if [ -L "$g" ] || [ -L "$g/worktrees" ] || [ -L "$g/worktrees/.soleur-markers" ] || [ -L "$te" ] || [ ! -d "$te" ]; then continue; fi; if ! ls -A -- "$te" >/dev/null 2>&1; then fl=$((fl + 1)); bt="$bt$nl$gb"; continue; fi; for t in "$te"/*; do n=$(basename "$t"); case "$n" in *[!0-9a-f]*) continue;; esac; if [ "${#n}" -eq 64 ]; then ers="$ers$nl$n"; isin "$tg" "$gb" || tg="$tg$nl$gb"; fi; done; done; if [ -n "$ers" ]; then a="/worktrees-root/$TARGET_GEN/worktrees"; ae="$a/.soleur-markers/.erased"; wf=0; if [ -L "/worktrees-root/$TARGET_GEN" ] || [ -L "$a" ] || [ ! -d "$a" ]; then wf=1; else for x in "$a/.soleur-markers" "$ae"; do if [ -L "$x" ]; then wf=1; break; fi; [ -d "$x" ] || { ( umask 077; mkdir -- "$x" ) && chown -h 1001:1001 "$x"; } || { wf=1; break; }; done; fi; if [ "$wf" = 0 ]; then if [ -L "$ae" ] || [ ! -d "$ae" ]; then wf=1; else for h in $ers; do [ -e "$ae/$h" ] || [ -L "$ae/$h" ] || { ( umask 077; set -C; : > "$ae/$h" ) && chown -h 1001:1001 "$ae/$h" && nw="$nw$nl$h"; } || wf=1; done; fi; fi; if [ "$wf" = 1 ]; then fl=$((fl + 1)); bt="$bt$tg"; fi; fi; for d in /worktrees-root/*; do [ -e "$d" ] || [ -L "$d" ] || continue; base=$(basename "$d"); [ "$base" = "$TARGET_GEN" ] && continue; case "$base" in first-boot|canary-*|prod-*) ;; *) continue;; esac; if [ -L "$d" ]; then if del "$d"; then c=$((c + 1)); else keep; fi; continue; fi; wt="$d/worktrees"; pm="$wt/.soleur-markers"; why=""; wl=""; dl=""; km=""; err=0; if [ -L "$wt" ]; then why=probe_failed; elif [ -e "$wt" ]; then if [ ! -d "$wt" ]; then why=probe_failed; elif ! wl=$(ls -A -- "$wt" 2>/dev/null); then why=probe_failed; elif [ -L "$pm" ]; then why=probe_failed; elif [ -e "$pm" ]; then if [ ! -d "$pm" ] || ! ls -A -- "$pm" >/dev/null 2>&1; then why=probe_failed; else why=scan; fi; elif isin "$wl" .soleur-markers; then why=probe_failed; fi; elif ! dl=$(ls -A -- "$d" 2>/dev/null) || isin "$dl" worktrees; then why=probe_failed; fi; if isin "$bt" "$base"; then why=probe_failed; fi; if [ "$why" = scan ]; then for e in "$pm"/* "$pm"/.[!.]* "$pm"/..?*; do n=$(basename "$e"); if [ ! -e "$e" ] && [ ! -L "$e" ]; then case "$e" in "$pm/*"|"$pm/.[!.]*"|"$pm/..?*") continue;; esac; km="$km$nl$n"; err=1; continue; fi; if [ "$n" = .erased ] || tomb "$n"; then continue; fi; if [ -L "$e" ] || [ ! -d "$e" ]; then km="$km$nl$n"; err=1; elif hits=$(find "$e" -mindepth 1 -maxdepth 1 -name "backup-pending-*" 2>/dev/null); then if [ -n "$hits" ]; then km="$km$nl$n"; fi; else km="$km$nl$n"; err=1; fi; done; if [ -z "$km" ]; then why=""; elif [ "$err" = 1 ]; then why=ws_probe_failed; else why=marked; fi; fi; if [ -z "$why" ]; then if del "$d"; then c=$((c + 1)); else keep; fi; continue; fi; if [ "$why" = probe_failed ]; then st=0; if [ ! -L "$wt" ] && [ -d "$wt" ] && ls -A -- "$wt" >/dev/null 2>&1; then for e in "$wt"/* "$wt"/.[!.]* "$wt"/..?*; do [ -e "$e" ] || [ -L "$e" ] || continue; n=$(basename "$e"); if [ "$n" = .soleur-markers ]; then continue; fi; case "$n" in .dsar-export-*) ;; *) tomb "$n" || continue;; esac; if del "$e"; then pr=$((pr + 1)); else st=1; break; fi; done; if [ "$st" = 0 ] && [ ! -L "$pm" ] && [ -d "$pm" ]; then if ls -A -- "$pm" >/dev/null 2>&1; then for e in "$pm"/* "$pm"/.[!.]* "$pm"/..?*; do [ -e "$e" ] || [ -L "$e" ] || continue; tomb "$(basename "$e")" || continue; if del "$e"; then pr=$((pr + 1)); else st=1; break; fi; done; else fl=$((fl + 1)); fi; elif [ "$st" = 0 ] && [ ! -e "$pm" ] && [ ! -L "$pm" ] && isin "$wl" .soleur-markers; then fl=$((fl + 1)); fi; elif [ ! -L "$wt" ] && { [ -d "$wt" ] || isin "$dl" worktrees; }; then fl=$((fl + 1)); fi; if [ "$st" = 0 ]; then if ls -A -- "$d" >/dev/null 2>&1; then for e in "$d"/* "$d"/.[!.]* "$d"/..?*; do [ -e "$e" ] || [ -L "$e" ] || continue; if [ "$e" = "$wt" ]; then continue; fi; if del "$e"; then pr=$((pr + 1)); else break; fi; done; else fl=$((fl + 1)); fi; fi; else st=0; if ! ls -A -- "$d" >/dev/null 2>&1; then fl=$((fl + 1)); st=1; fi; if [ "$st" = 0 ]; then for e in "$d"/* "$d"/.[!.]* "$d"/..?*; do [ -e "$e" ] || [ -L "$e" ] || continue; if [ "$e" = "$wt" ]; then continue; fi; if del "$e"; then pr=$((pr + 1)); else st=1; break; fi; done; fi; if [ "$st" = 0 ]; then for e in "$wt"/* "$wt"/.[!.]* "$wt"/..?*; do [ -e "$e" ] || [ -L "$e" ] || continue; n=$(basename "$e"); if [ "$n" = .soleur-markers ]; then continue; fi; case "$n" in .dsar-export-*) ;; *) if ! tomb "$n" && { [ -L "$e" ] || isin "$km" "$(low "$n")"; }; then continue; fi;; esac; if del "$e"; then pr=$((pr + 1)); else st=1; break; fi; done; fi; if [ "$st" = 0 ]; then for e in "$pm"/* "$pm"/.[!.]* "$pm"/..?*; do [ -e "$e" ] || [ -L "$e" ] || continue; if isin "$km" "$(basename "$e")"; then continue; fi; if del "$e"; then pr=$((pr + 1)); else break; fi; done; fi; fi; keep; done; if [ "$fl" -eq 0 ]; then for h in $nw; do rm -f -- "$ae/$h" || fl=$((fl + 1)); done; fi; else exit 3; fi; if [ "$c" -gt 0 ] || [ "$pr" -gt 0 ]; then after=$(df -B1 --output=used /worktrees-root 2>/dev/null | tail -n 1 | tr -d "[:space:]"); case "$after" in ""|*[!0-9]*) after=0;; esac; if [ "$before" -gt "$after" ]; then b=$((before - after)); else b=0; fi; else b=0; fi; printf "reaped_count=%s freed_bytes=%s retained_count=%s pruned_count=%s delete_failed_count=%s retained=%s\n" "$c" "$b" "$k" "$pr" "$fl" "$kept"' 200>&-
+      "$VERIFIED_REF" -c 'set -eu; case "$TARGET_GEN" in ""|*/*|*..*) exit 2;; esac; nl=$(printf "\nx"); nl=${nl%x}; isin() { case "$nl$1$nl" in *"$nl$2$nl"*) return 0;; esac; return 1; }; low() { printf "%s" "$1" | tr "[:upper:]" "[:lower:]"; }; ers=""; tomb() { if [ -z "$ers" ]; then return 1; fi; h=$(printf "%s" "$(low "$1")" | sha256sum | cut -c1-64); case "$h" in *[!0-9a-f]*|"") return 1;; esac; isin "$ers" "$h"; }; fl=0; del() { if rm -rf -- "$1"; then return 0; fi; fl=$((fl + 1)); why=delete_failed; return 1; }; keep() { k=$((k + 1)); kept="$kept${kept:+,}$base:$why"; }; before=$(df -B1 --output=used /worktrees-root 2>/dev/null | tail -n 1 | tr -d "[:space:]"); case "$before" in ""|*[!0-9]*) before=0;; esac; c=0; k=0; pr=0; kept=""; if [ "$REAP_MODE" = single ]; then p="/worktrees-root/$TARGET_GEN"; if [ -e "$p" ] || [ -L "$p" ]; then base=$TARGET_GEN; if del "$p"; then c=1; else keep; fi; fi; elif [ "$REAP_MODE" = except ]; then bt=""; tg=""; nw=""; ae=""; for g in /worktrees-root/*; do gb=$(basename "$g"); case "$gb" in first-boot|canary-*|prod-*) ;; *) continue;; esac; te="$g/worktrees/.soleur-markers/.erased"; if [ -L "$g" ] || [ -L "$g/worktrees" ] || [ -L "$g/worktrees/.soleur-markers" ] || [ -L "$te" ] || [ ! -d "$te" ]; then continue; fi; if ! ls -A -- "$te" >/dev/null 2>&1; then fl=$((fl + 1)); bt="$bt$nl$gb"; continue; fi; for t in "$te"/*; do n=$(basename "$t"); case "$n" in *[!0-9a-f]*) continue;; esac; if [ "${#n}" -eq 64 ]; then ers="$ers$nl$n"; isin "$tg" "$gb" || tg="$tg$nl$gb"; fi; done; done; if [ -n "$ers" ]; then a="/worktrees-root/$TARGET_GEN/worktrees"; ae="$a/.soleur-markers/.erased"; wf=0; if [ -L "/worktrees-root/$TARGET_GEN" ] || [ -L "$a" ] || [ ! -d "$a" ]; then wf=1; else for x in "$a/.soleur-markers" "$ae"; do if [ -L "$x" ]; then wf=1; break; fi; [ -d "$x" ] || { ( umask 077; mkdir -- "$x" ) && chown -h 1001:1001 "$x"; } || { wf=1; break; }; done; fi; if [ "$wf" = 0 ]; then if [ -L "$ae" ] || [ ! -d "$ae" ]; then wf=1; else for h in $ers; do [ -e "$ae/$h" ] || [ -L "$ae/$h" ] || { ( umask 077; set -C; : > "$ae/$h" ) && chown -h 1001:1001 "$ae/$h" && nw="$nw$nl$h"; } || wf=1; done; fi; fi; if [ "$wf" = 1 ]; then fl=$((fl + 1)); bt="$bt$tg"; fi; fi; for d in /worktrees-root/*; do [ -e "$d" ] || [ -L "$d" ] || continue; base=$(basename "$d"); [ "$base" = "$TARGET_GEN" ] && continue; case "$base" in first-boot|canary-*|prod-*) ;; *) continue;; esac; if [ -L "$d" ]; then if del "$d"; then c=$((c + 1)); else keep; fi; continue; fi; wt="$d/worktrees"; pm="$wt/.soleur-markers"; why=""; wl=""; dl=""; km=""; err=0; if [ -L "$wt" ]; then why=probe_failed; elif [ -e "$wt" ]; then if [ ! -d "$wt" ]; then why=probe_failed; elif ! wl=$(ls -A -- "$wt" 2>/dev/null); then why=probe_failed; elif [ -L "$pm" ]; then why=probe_failed; elif [ -e "$pm" ]; then if [ ! -d "$pm" ] || ! ls -A -- "$pm" >/dev/null 2>&1; then why=probe_failed; else why=scan; fi; elif isin "$wl" .soleur-markers; then why=probe_failed; fi; elif ! dl=$(ls -A -- "$d" 2>/dev/null) || isin "$dl" worktrees; then why=probe_failed; fi; if isin "$bt" "$base"; then why=probe_failed; fi; if [ "$why" = scan ]; then for e in "$pm"/* "$pm"/.[!.]* "$pm"/..?*; do n=$(basename "$e"); if [ ! -e "$e" ] && [ ! -L "$e" ]; then case "$e" in "$pm/*"|"$pm/.[!.]*"|"$pm/..?*") continue;; esac; km="$km$nl$n"; err=1; continue; fi; if [ "$n" = .erased ] || tomb "$n"; then continue; fi; if [ -L "$e" ] || [ ! -d "$e" ]; then km="$km$nl$n"; err=1; elif hits=$(find "$e" -mindepth 1 -maxdepth 1 -name "backup-pending-*" 2>/dev/null); then if [ -n "$hits" ]; then km="$km$nl$n"; fi; else km="$km$nl$n"; err=1; fi; done; if [ -z "$km" ]; then why=""; elif [ "$err" = 1 ]; then why=ws_probe_failed; else why=marked; fi; fi; if [ -z "$why" ]; then if del "$d"; then c=$((c + 1)); else keep; fi; continue; fi; if [ "$why" = probe_failed ]; then st=0; if [ ! -L "$wt" ] && [ -d "$wt" ] && ls -A -- "$wt" >/dev/null 2>&1; then for e in "$wt"/* "$wt"/.[!.]* "$wt"/..?*; do [ -e "$e" ] || [ -L "$e" ] || continue; n=$(basename "$e"); if [ "$n" = .soleur-markers ]; then continue; fi; case "$n" in .dsar-export-*|.soleur-push) ;; *) tomb "$n" || continue;; esac; if del "$e"; then pr=$((pr + 1)); else st=1; break; fi; done; if [ "$st" = 0 ] && [ ! -L "$pm" ] && [ -d "$pm" ]; then if ls -A -- "$pm" >/dev/null 2>&1; then for e in "$pm"/* "$pm"/.[!.]* "$pm"/..?*; do [ -e "$e" ] || [ -L "$e" ] || continue; tomb "$(basename "$e")" || continue; if del "$e"; then pr=$((pr + 1)); else st=1; break; fi; done; else fl=$((fl + 1)); fi; elif [ "$st" = 0 ] && [ ! -e "$pm" ] && [ ! -L "$pm" ] && isin "$wl" .soleur-markers; then fl=$((fl + 1)); fi; elif [ ! -L "$wt" ] && { [ -d "$wt" ] || isin "$dl" worktrees; }; then fl=$((fl + 1)); fi; if [ "$st" = 0 ]; then if ls -A -- "$d" >/dev/null 2>&1; then for e in "$d"/* "$d"/.[!.]* "$d"/..?*; do [ -e "$e" ] || [ -L "$e" ] || continue; if [ "$e" = "$wt" ]; then continue; fi; if del "$e"; then pr=$((pr + 1)); else break; fi; done; else fl=$((fl + 1)); fi; fi; else st=0; if ! ls -A -- "$d" >/dev/null 2>&1; then fl=$((fl + 1)); st=1; fi; if [ "$st" = 0 ]; then for e in "$d"/* "$d"/.[!.]* "$d"/..?*; do [ -e "$e" ] || [ -L "$e" ] || continue; if [ "$e" = "$wt" ]; then continue; fi; if del "$e"; then pr=$((pr + 1)); else st=1; break; fi; done; fi; if [ "$st" = 0 ]; then for e in "$wt"/* "$wt"/.[!.]* "$wt"/..?*; do [ -e "$e" ] || [ -L "$e" ] || continue; n=$(basename "$e"); if [ "$n" = .soleur-markers ]; then continue; fi; case "$n" in .dsar-export-*|.soleur-push) ;; *) if ! tomb "$n" && { [ -L "$e" ] || isin "$km" "$(low "$n")"; }; then continue; fi;; esac; if del "$e"; then pr=$((pr + 1)); else st=1; break; fi; done; fi; if [ "$st" = 0 ]; then for e in "$pm"/* "$pm"/.[!.]* "$pm"/..?*; do [ -e "$e" ] || [ -L "$e" ] || continue; if isin "$km" "$(basename "$e")"; then continue; fi; if del "$e"; then pr=$((pr + 1)); else break; fi; done; fi; fi; keep; done; if [ "$fl" -eq 0 ]; then for h in $nw; do rm -f -- "$ae/$h" || fl=$((fl + 1)); done; fi; else exit 3; fi; if [ "$c" -gt 0 ] || [ "$pr" -gt 0 ]; then after=$(df -B1 --output=used /worktrees-root 2>/dev/null | tail -n 1 | tr -d "[:space:]"); case "$after" in ""|*[!0-9]*) after=0;; esac; if [ "$before" -gt "$after" ]; then b=$((before - after)); else b=0; fi; else b=0; fi; printf "reaped_count=%s freed_bytes=%s retained_count=%s pruned_count=%s delete_failed_count=%s retained=%s\n" "$c" "$b" "$k" "$pr" "$fl" "$kept"' 200>&-
   )" || rc=$?
   if (( rc != 0 )); then
     logger -t "$LOG_TAG" "WORKTREES_REAP_WARN: reap exited non-zero mode=${mode} target=${target_gen} rc=${rc}" || true
@@ -4670,6 +4804,165 @@ reap_worktrees_generations() {
     worktrees_luks_emit "generation_retained_backup_pending" "$retained_level" "mode=${mode} target=${target_gen} retained_count=${retained_count} pruned_count=${pruned_count} stale_count=${stale_count} delete_failed_count=${delete_failed_count} retained=${retained}"
   fi
   return 0
+}
+
+# --- Unflushed-work count (#12870, ADR-358) -------------------------------------------------------------------
+# How many workspace copies on THIS host hold work that the git-data store cannot be shown to have. Read-only: each root is mounted
+# read-only into a one-shot container of the image the app runs, and nothing is pushed, marked or deleted.
+#
+# A total needs a valid result from EVERY root: each generation under WORKTREE_HOST_ROOT, older kept ones included, and the
+# pre-flip trees under /mnt/data/workspaces. One missing or invalid result makes every number `unknown`; a partial sum is never
+# printed. One root per container, because every generation has the same path inside one. Anything else on the data volume that is not a
+# known service entry is counted beside the total (unknown_data_entries), so a place for workspaces that nobody listed here shows up as a number above 0.
+readonly WORKSPACES_HOST_ROOT="${WORKSPACES_HOST_ROOT:-/mnt/data/workspaces}"
+# Names of files and trees pass through the scratch space, so it is on the encrypted volume. The parent is 0700 and ours; the child is
+# open because the container's uid is not. The container empties it at start and at exit; a killed one leaves its index copies, which
+# hold file names, until the next root or the next count.
+readonly FLUSH_SCRATCH_ROOT="${FLUSH_SCRATCH_ROOT:-/mnt/data/worktree-flush}"
+# Whole-run budget. The run holds the deploy lock, which refuses and never waits: every deploy and restart that reaches this host
+# meanwhile ends with reason=flush_count_running. A release waits only because its GitHub job shares the group web-1-swap.
+# Two limits have to stay above it: the runner's poll and its job (REDEPLOY_TIMEOUT_S 2700 and timeout-minutes 55 in
+# .github/workflows/web-worktree-flush.yml), and the 4800 s at which ci-deploy-wrapper.sh kills.
+readonly FLUSH_COUNT_BUDGET_SECS="${FLUSH_COUNT_BUDGET_SECS:-2400}"
+# What this deployment itself keeps on the data volume, workspace roots included. `.XXXXXX` is an interrupted atomic write.
+readonly FLUSH_KNOWN_DATA_RE='^(workspaces|worktrees|worktree-flush|plugins|redis|inngest-link|inngest-cutover|deploy-docker|lost\+found|\.env|(ci-deploy-(sandbox-canary|workspace-isolation|sdk-bash-smoke)\.json|github-app-key-verified-ref)(\.[A-Za-z0-9]{6})?)$'
+# The only prd names the executor gets.
+readonly FLUSH_ENV_NAMES='GIT_DATA_STORE_ENABLED|GIT_DATA_SSH_HOST|GIT_DATA_SSH_HOST_KEY|GIT_TRANSPORT_SSH_PRIVATE_KEY|SUPABASE_URL|NEXT_PUBLIC_SUPABASE_URL|SUPABASE_SERVICE_ROLE_KEY|SENTRY_DSN|SENTRY_USERID_PEPPER|SENTRY_TAG_PEPPER|SOLEUR_HOST_ROSTER'
+FLUSH_ENV_FILE=""
+FLUSH_ERR_FILE=""
+FLUSH_IMAGE=""
+
+# flush_count_root <generation> <host dir> <dir in the container> <seconds>: one line of JSON, {"generation","totals"} or
+# {"generation","reason"}. Only a result that names this host and this generation, has exactly the expected fields and adds up
+# is accepted.
+flush_count_root() {
+  local gen="$1" src="$2" dst="$3" secs="$4" out="" rc=0 lines="" result="" reason=""
+  if [[ "$secs" -le 0 ]]; then
+    reason=timed_out
+  else
+    docker rm -f soleur-worktree-flush >/dev/null 2>&1 || true
+    # --mount, not -v: docker creates a missing -v source, and a root that is not there has to fail.
+    # Single physical line -c script required for docker-run-tuple.py closed-world tokenization.
+    out="$(
+      docker run --rm --name soleur-worktree-flush --log-driver journald --memory 1536m --memory-swap 1536m \
+        --cpu-shares 256 --pids-limit 256 --cap-drop ALL --security-opt no-new-privileges --ulimit core=0 --tmpfs /tmp:rw,nosuid,nodev,size=256m -u 1001 --entrypoint /bin/sh \
+        --mount "type=bind,src=$src,dst=$dst,readonly" \
+        --mount "type=bind,src=$FLUSH_SCRATCH_ROOT/scratch,dst=/scratch" \
+        --env-file "$FLUSH_ENV_FILE" \
+        -e HOME=/tmp \
+        -e "SOLEUR_HOST_KEY=$HOST_KEY" \
+        -e "SOLEUR_HOST_PRIVATE_IP=$PROXY_BIND" \
+        -e "SOLEUR_FLUSH_HOST=$HOST_KEY" \
+        -e "SOLEUR_FLUSH_GENERATION=$gen" \
+        -e SOLEUR_FLUSH_SCRATCH=/scratch \
+        -e "FLUSH_SECONDS=$secs" \
+        "$FLUSH_IMAGE" -c 'set -eu; find /scratch -mindepth 1 -delete; [ -f /app/dist/server/worktree-flush.cjs ] || exit 44; rc=0; timeout -k 10 "$FLUSH_SECONDS" node /app/dist/server/worktree-flush.cjs count || rc=$?; find /scratch -mindepth 1 -delete || true; exit "$rc"' 200>&- 2>"$FLUSH_ERR_FILE"
+    )" || rc=$?
+    case "$rc" in
+      0 | 3) ;; # the executor's own verdicts: complete, unknown
+      44) reason=executor_absent ;;
+      124) reason=timed_out ;;
+      125)
+        # Docker itself failed, usually before the container started; no other log has the cause.
+        reason=container_refused
+        logger -t "$LOG_TAG" "WORKTREE_FLUSH_DOCKER_REFUSED: generation=$gen err=\"$(ENV_FILE="$FLUSH_ENV_FILE" _cred_err_tail "$(tail -c 65536 "$FLUSH_ERR_FILE" 2>/dev/null || true)")\"" || true
+        ;;
+      137) reason=killed ;;
+      *) reason=executor_failed ;;
+    esac
+    if [[ -z "$reason" ]]; then
+      # Exactly one result line: two are not one result.
+      lines="$(printf '%s\n' "$out" | sed -n 's/^WORKTREE_FLUSH_RESULT //p')"
+      result="$(printf '%s\n' "$lines" | jq -sce --arg h "$HOST_KEY" --arg g "$gen" --argjson rc "$rc" '
+        def count: type == "number" and . >= 0 and . == floor and . < 1e15;
+        if length != 1 then empty else .[0] end
+        | if .copy != {host: $h, generation: $g} then empty
+        elif $rc == 0 and .status == "complete"
+          and (.totals | keys) == (["listed","system","clean","flushed","settled","unflushed","reflog_only_commits","outside_worktrees","ignored_trees","index_locks","tmp_packs","backup_pending","overlay_pending","bytes"] | sort)
+          and ([.totals[] | count] | all)
+          and (.totals | .listed == .clean + .flushed + .settled + .unflushed)
+          then {generation: $g, totals: .totals}
+        elif $rc == 3 and .status == "unknown" then
+          (.reason | select(IN("root_not_mounted","root_proof_failed","root_unreadable","markers_unreadable","listing_unstable","host_unverified","store_disabled","config_missing"))) as $r
+          | {generation: $g, reason: $r}
+        else empty end' 2>/dev/null)" || result=""
+      if [[ -n "$result" ]]; then
+        printf '%s\n' "$result"
+        return 0
+      fi
+      reason=result_invalid
+    fi
+  fi
+  jq -nc --arg g "$gen" --arg r "$reason" '{generation: $g, reason: $r}'
+}
+
+# flush_count_roots: one `<generation> TAB <host dir> TAB <container dir>` line per root this host must answer for. An entry
+# that is no generation is printed too, with an empty host dir, so that it cannot be left out of the count unseen.
+flush_count_roots() {
+  local listing="" name="" type=""
+  printf 'workspaces\t%s\t/workspaces\n' "$WORKSPACES_HOST_ROOT"
+  listing="$(find "${WORKTREE_HOST_ROOT%/}" -mindepth 1 -maxdepth 1 -printf '%y %f\n' 2>/dev/null)" || return 1
+  while IFS= read -r name; do
+    [[ -n "$name" ]] || continue
+    type="${name%% *}" name="${name#* }" # `read` with two names would drop a space at the end of a folder's name
+    if [[ "$type" == d && "$name" =~ ^(first-boot|(canary|prod)-[0-9]{8}T[0-9]{6}Z-[0-9]+)$ ]]; then
+      printf '%s\t%s\t/var/lib/soleur/worktrees\n' "$name" "${WORKTREE_HOST_ROOT%/}/$name/worktrees"
+    else
+      printf 'unrecognised\t\t\n'
+    fi
+  done <<<"$listing"
+}
+
+# flush_count_unknown_data: how many entries of the data volume are not known. A name is logged only when it is a plain word, because a
+# workspace folder is named after an id.
+flush_count_unknown_data() {
+  local listing="" name="" n=0
+  listing="$(find "$(dirname "${WORKTREE_HOST_ROOT%/}")" -mindepth 1 -maxdepth 1 -printf '%f\n' 2>/dev/null)" || return 1
+  while IFS= read -r name; do
+    [[ -n "$name" && ! "$name" =~ $FLUSH_KNOWN_DATA_RE ]] || continue
+    n=$((n + 1))
+    [[ "$name" =~ ^[a-z]+([_-][a-z]+)*$ && ${#name} -le 40 ]] || name='<not a plain word>'
+    logger -t "$LOG_TAG" "WORKTREE_FLUSH_UNKNOWN_DATA: name=$name" || true
+  done <<<"$listing"
+  printf '%s' "$n"
+}
+
+# flush_count_reduce <expected roots, one per line> <live mount sources, or "unreadable"> <start, epoch> <unknown data entries>:
+# results on stdin, the state object out. verified_at is the START: work saved or lost after it is not in the numbers.
+# The lock files and temporary packs of a stopped generation block nobody, so only a root that a running container mounts counts.
+flush_count_reduce() {
+  jq -sc --arg h "$HOST_KEY" --arg expected "$1" --arg live "$2" --argjson start "$3" --argjson unknown_data "$4" --argjson now "$(date +%s)" '
+    ($expected | split("\n") | map(select(length > 0) | split("\t") | {generation: .[0], src: .[1]})) as $want
+    | ($live | split("\n")) as $mounted
+    | . as $got
+    | ([$got[] | .reason // empty] + (if ([$got[].generation] | sort) == ([$want[].generation] | sort) then [] else ["root_missing"] end)
+        + (if any($got[]; .reason == null and (.totals | type) != "object") then ["result_invalid"] else [] end) | unique) as $bad
+    | def total(f): if ($bad | length) > 0 then "unknown" else ([$got[] | .totals | f] | add // 0) end;
+      def live_total(f): if $live == "unreadable" or ($bad | length) > 0 then "unknown"
+        else ([$got[] | select(.generation as $g | any($want[]; .generation == $g and (.src as $s | any($mounted[]; . == $s)))) | .totals | f] | add // 0) end;
+      total(.unflushed) as $unflushed
+    | {host: $h, verified_at: $start, finished_at: $now, unflushed_work: $unflushed, dirty_worktrees: $unflushed,
+       git_index_locks: live_total(.index_locks), tmp_packs: live_total(.tmp_packs),
+       backup_pending: total(.backup_pending), overlay_pending: total(.overlay_pending),
+       listed: total(.listed), clean: total(.clean), flushed: total(.flushed), settled: total(.settled), system: total(.system),
+       reflog_only_commits: total(.reflog_only_commits), outside_worktrees: total(.outside_worktrees),
+       unknown_data_entries: $unknown_data, ignored_trees: total(.ignored_trees), bytes: total(.bytes),
+       roots: ($want | length), reasons: $bad}'
+}
+
+# The live mount sources of every running container, one per line. A container can stop between the two reads, hence the retry.
+flush_live_mounts() {
+  local ids="" out=""
+  for _ in 1 2 3; do
+    ids="$(docker ps -q 2>/dev/null)" || continue
+    [[ -n "$ids" ]] || return 0
+    # shellcheck disable=SC2086 # one word per container id
+    if out="$(docker inspect --format '{{range .Mounts}}{{println .Source}}{{end}}' $ids 2>/dev/null)"; then
+      printf '%s' "$out"
+      return 0
+    fi
+  done
+  printf 'unreadable'
 }
 
 # record_github_app_key_verified_ref <digest-ref>: (#8609 c) persist the digest verify_image_signature
@@ -4820,46 +5113,100 @@ _inngest_link_snap_get() {
   return 0
 }
 
-# _inngest_link_validate_ca <base64>: decode and validate; the single certificate block is left in _IL_CERT (the caller
-# writes it to its own mktemp file). Returns 0 valid, 1 invalid (_IL_CERT empty) with _IL_WHY naming the first failed check (a
-# fixed token, so the ca_invalid event is diagnosable without SSH): tool|decode|size|empty|key|count|parse|expired|ca. Deliberately
-# small: <= 4 KiB, no PRIVATE KEY, EXACTLY ONE CERTIFICATE block (a second one would become a trust anchor for ALL outbound TLS of
-# the container), parses, not expired, and ONE deny-list grep over the basicConstraints and keyUsage lines: no CA:TRUE and no
-# `Certificate Sign` (why=ca for both: a v3 certificate WITHOUT basicConstraints and keyUsage=keyCertSign is a working issuing CA).
-# Name/SAN/EKU/self-signature are NOT re-checked here: the host-side `curl --cacert ... https://10.0.1.40:8443/health` self-gate
-# and the canary's CA-withheld negative control prove the pinned file against the real listener. `openssl` is required
-# (ca-certificates depends on it, so it is on every Ubuntu host): without it a flag-on deploy fails closed with why=tool rather than
-# trusting an unvalidated file.
+# _inngest_link_validate_ca <base64>: decode and validate 1 or 2 non-CA leaf certificates for NODE_EXTRA_CA_CERTS
+# (#10136, #13778 CTO T5); the canonical PEM bundle is left in _IL_CERT (the caller writes it to its own mktemp file).
+# Returns 0 valid, 1 invalid (_IL_CERT empty) with _IL_WHY naming the first failed check (fixed token, diagnosable
+# without SSH): tool|decode|size|empty|key|count|parse|expired|ca|san|subject. Enforces positive CA:FALSE, no CA:TRUE /
+# Certificate Sign / keyCertSign, exact IP-only SAN matching INNGEST_LINK_HTTPS_URL, distinct DER SHA-256 fingerprints
+# and distinct Subject DNs when 2 certs are present (preventing OpenSSL X509_STORE DEPTH_ZERO_SELF_SIGNED_CERT collisions),
+# size caps (24000 b64 / 16384 decoded B for future ML-DSA), NUL-byte rejection, strictly alternating BEGIN/END
+# CERTIFICATE blocks, and canonical openssl x509 re-emission.
 _inngest_link_validate_ca() {
-  local b64="$1" wd raw n_begin n_cert x509 rc=1
+  local b64="$1" wd raw raw_size no_nul_size n_begin n_end_any n_cert n_end x509 san_lines san_count expected_ip f i meta fp fp_prev subj subj_prev rc=1
   _IL_WHY=""; _IL_CERT=""
   command -v openssl >/dev/null 2>&1 || { _IL_WHY=tool; return 1; }
-  # at most 4 KiB decoded is <= 5462 base64 characters; refuse an oversize secret before decoding it
-  if (( ${#b64} == 0 || ${#b64} > 6000 )); then _IL_WHY=size; return 1; fi
+  # at most 16 KiB decoded is <= 21846 base64 characters; cap at 24000 b64 (accommodates 2 future ML-DSA certs)
+  if (( ${#b64} == 0 || ${#b64} > 24000 )); then _IL_WHY=size; return 1; fi
   wd="$(mktemp -d /tmp/inngest-ca-check.XXXXXX 2>/dev/null)" || { _IL_WHY=tool; return 1; }  # lint-trap-ownership: ok rm -rf on every path below; the unit has PrivateTmp, so an abort leaks nothing outside its namespace
   raw="$wd/raw"
+  expected_ip="${INNGEST_LINK_HTTPS_URL:-https://10.0.1.40:8443}"
+  expected_ip="${expected_ip#https://}"
+  expected_ip="${expected_ip%%[:/]*}"
+  [[ -n "$expected_ip" ]] || expected_ip="10.0.1.40"
   while :; do
     printf '%s' "$b64" | base64 -d 2>/dev/null | tr -d '\r' > "$raw" || { _IL_WHY=decode; break; }
-    [[ "$(wc -c < "$raw" 2>/dev/null | tr -d ' ')" -le 4096 ]] || { _IL_WHY=size; break; }
+    raw_size="$(wc -c < "$raw" 2>/dev/null | tr -d ' ')"
+    [[ "$raw_size" -le 16384 ]] || { _IL_WHY=size; break; }
     [[ -s "$raw" ]] || { _IL_WHY=empty; break; }
+    no_nul_size="$(tr -d '\0' < "$raw" 2>/dev/null | wc -c | tr -d ' ')"
+    [[ "$raw_size" == "$no_nul_size" ]] || { _IL_WHY=parse; break; }
     if grep -q 'PRIVATE KEY' "$raw"; then _IL_WHY=key; break; fi
     n_begin="$(grep -cE '^[[:space:]]*-----BEGIN ' "$raw")" || n_begin=0
+    n_end_any="$(grep -cE '^[[:space:]]*-----END ' "$raw")" || n_end_any=0
     n_cert="$(grep -cE '^[[:space:]]*-----BEGIN CERTIFICATE-----[[:space:]]*$' "$raw")" || n_cert=0
-    [[ "$n_begin" == 1 && "$n_cert" == 1 ]] || { _IL_WHY=count; break; }
-    # keep only the block itself: text around it never reaches the CA file
-    awk '
-      /^[[:space:]]*-----BEGIN CERTIFICATE-----[[:space:]]*$/ { inb = 1 }
-      inb { sub(/^[[:space:]]+/, ""); sub(/[[:space:]]+$/, ""); print }
-      /^[[:space:]]*-----END CERTIFICATE-----[[:space:]]*$/ { inb = 0 }' "$raw" > "$wd/cert.pem" || { _IL_WHY=parse; break; }
-    # ONE parse: -checkend prints "will not expire" (rc 0) or "will expire" (rc 1); -ext prints the basicConstraints and keyUsage lines
-    x509="$(timeout 10 openssl x509 -in "$wd/cert.pem" -noout -checkend 0 -ext basicConstraints,keyUsage 2>/dev/null)" || true
-    case "$x509" in
-      *"will not expire"*) : ;;
-      *"will expire"*) _IL_WHY=expired; break ;;
-      *) _IL_WHY=parse; break ;;
-    esac
-    if grep -qE 'CA:TRUE|Certificate Sign' <<< "$x509"; then _IL_WHY=ca; break; fi
-    _IL_CERT="$(cat "$wd/cert.pem")"
+    n_end="$(grep -cE '^[[:space:]]*-----END CERTIFICATE-----[[:space:]]*$' "$raw")" || n_end=0
+    [[ "$n_begin" == "$n_cert" && "$n_end_any" == "$n_cert" && "$n_end" == "$n_cert" && ( "$n_cert" == 1 || "$n_cert" == 2 ) ]] || { _IL_WHY=count; break; }
+    # Strictly alternating BEGIN/END CERTIFICATE extraction (stripping surrounding prose, rejecting nested BEGIN / stray END / unclosed EOF)
+    if ! awk -v dir="$wd" '
+      /^[[:space:]]*-----BEGIN CERTIFICATE-----[[:space:]]*$/ {
+        if (inb) exit 2
+        inb = 1; n++; out = dir "/cert-" n ".pem"
+      }
+      inb {
+        sub(/^[[:space:]]+/, ""); sub(/[[:space:]]+$/, "")
+        print > out
+      }
+      /^[[:space:]]*-----END CERTIFICATE-----[[:space:]]*$/ {
+        if (!inb) exit 3
+        close(out); inb = 0
+      }
+      END { if (inb || n < 1 || n > 2) exit 4 }
+    ' "$raw"; then
+      _IL_WHY=parse; break
+    fi
+    : > "$wd/canon.pem"
+    fp_prev=""
+    subj_prev=""
+    i=1
+    while [[ "$i" -le "$n_cert" ]]; do
+      f="$wd/cert-$i.pem"
+      x509="$(timeout 10 openssl x509 -in "$f" -noout -checkend 0 -ext basicConstraints,keyUsage,subjectAltName 2>/dev/null)" || true
+      case "$x509" in
+        *"will not expire"*) : ;;
+        *"will expire"*) _IL_WHY=expired; break ;;
+        *) _IL_WHY=parse; break ;;
+      esac
+      if grep -qiE 'CA:TRUE|Certificate Sign|keyCertSign' <<< "$x509" || ! grep -qE '^[[:space:]]*CA:FALSE$' <<< "$x509"; then
+        _IL_WHY=ca; break
+      fi
+      san_lines="$(awk '
+        /X509v3 Subject Alternative Name:/ { s=1; next }
+        s && /^[[:space:]]+/ { gsub(/^[[:space:]]+|[[:space:]]+$/, ""); if ($0 != "") print; next }
+        s { exit }
+      ' <<< "$x509")"
+      san_count="$(printf '%s\n' "$san_lines" | grep -c . || true)"
+      if [[ "$san_count" != 1 || "$san_lines" != "IP Address:${expected_ip}" ]]; then
+        _IL_WHY=san; break
+      fi
+      meta="$(timeout 10 openssl x509 -in "$f" -noout -subject -fingerprint -sha256 2>/dev/null)" || meta=""
+      subj="$(grep -m1 '^subject=' <<< "$meta" || true)"
+      fp="$(grep -im1 -E '^sha(2-)?256 Fingerprint=' <<< "$meta" || true)"
+      [[ -n "$fp" && -n "$subj" ]] || { _IL_WHY=parse; break; }
+      fp="${fp#*=}"
+      subj="$(printf '%s' "$subj" | tr '[:upper:]' '[:lower:]' | tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//')"
+      if [[ -n "$fp_prev" && "$fp" == "$fp_prev" ]]; then
+        _IL_WHY=count; break
+      fi
+      if [[ -n "$subj_prev" && "$subj" == "$subj_prev" ]]; then
+        _IL_WHY=subject; break
+      fi
+      fp_prev="$fp"
+      subj_prev="$subj"
+      timeout 10 openssl x509 -in "$f" >> "$wd/canon.pem" 2>/dev/null || { _IL_WHY=parse; break; }
+      i=$((i + 1))
+    done
+    [[ -z "$_IL_WHY" ]] || break
+    _IL_CERT="$(cat "$wd/canon.pem")"
     [[ -n "$_IL_CERT" ]] || { _IL_WHY=parse; break; }
     rc=0
     break
@@ -4875,6 +5222,7 @@ _inngest_link_validate_ca() {
 _inngest_link_install() {
   local tmp
   mkdir -p "$(dirname "$2")" 2>/dev/null || true
+  [[ ! -L "$(dirname "$2")" ]] || return 1
   if [[ -d "$2" && ! -L "$2" ]]; then rmdir "$2" 2>/dev/null || true; fi
   tmp="$(mktemp "$(dirname "$2")/.$(basename "$2").XXXXXX" 2>/dev/null)" || return 1
   if install -m "$3" "$1" "$tmp" 2>/dev/null && mv -fT "$tmp" "$2" 2>/dev/null; then
@@ -4955,7 +5303,7 @@ _inngest_link_selfgate() { # <cafile>: no -k, no --capath; success = TLS verifie
   case "$max" in '' | *[!0-9]*) max=3 ;; esac
   while :; do
     rc=0
-    out="$(timeout 20 curl --disable --noproxy '*' -s -o /dev/null -w '%{http_code} %{time_connect} %{time_appconnect} %{ssl_verify_result}' --connect-timeout 5 --max-time 10 \
+    out="$(timeout 20 curl --disable --noproxy '*' --proto '=https' --proto-redir '=https' -s -o /dev/null -w '%{http_code} %{time_connect} %{time_appconnect} %{ssl_verify_result}' --connect-timeout 5 --max-time 10 \
       --cacert "$1" "$INNGEST_LINK_HTTPS_URL/health" 2>/dev/null)" || rc=$?
     code=""; tc=""; ta=""; ver=""
     IFS=' ' read -r code tc ta ver <<< "$out" || true
@@ -5575,7 +5923,7 @@ read -r ACTION COMPONENT IMAGE TAG <<< "$SSH_ORIGINAL_COMMAND"
 
 # Validate action
 if [[ "$ACTION" != "deploy" ]] && [[ "$ACTION" != "restart" ]] \
-   && [[ "$ACTION" != "quiesce" ]] && [[ "$ACTION" != "enable" ]]; then
+   && [[ "$ACTION" != "quiesce" ]] && [[ "$ACTION" != "enable" ]] && [[ "$ACTION" != "flush-count" ]]; then
   logger -t "$LOG_TAG" "REJECTED: unknown action '$ACTION'"
   echo "Error: unknown action '$ACTION'" >&2
   final_write_state 1 "action_unknown"
@@ -5613,6 +5961,23 @@ elif [[ "$ACTION" == "enable" ]]; then
     exit 1
   fi
   logger -t "$LOG_TAG" "ACCEPTED: enable $COMPONENT"
+elif [[ "$ACTION" == "flush-count" ]]; then
+  # flush-count <host-key> _ _ — the read-only count of unsaved workspace copies (#12870, ADR-358). It names its host, because the
+  # answer describes one host: a request that reaches another one is refused, and it is never fanned out.
+  if [[ ! "$COMPONENT" =~ ^[a-z][a-z0-9-]{0,30}$ || "$IMAGE" != "_" || "$TAG" != "_" ]]; then
+    logger -t "$LOG_TAG" "REJECTED: flush-count takes a host key and two placeholders"
+    echo "Error: malformed flush-count" >&2
+    COMPONENT="" IMAGE="" TAG=""
+    final_write_state 1 "command_malformed"
+    exit 1
+  fi
+  if [[ -z "$HOST_KEY" || "$COMPONENT" != "$HOST_KEY" ]]; then
+    logger -t "$LOG_TAG" "REJECTED: flush-count for $COMPONENT reached host key '${HOST_KEY:-unresolved}'"
+    echo "Error: flush-count names another host" >&2
+    final_write_state 1 "flush_count_wrong_host"
+    exit 1
+  fi
+  logger -t "$LOG_TAG" "ACCEPTED: flush-count $COMPONENT"
 else
   # deploy action — validate image and tag
   # Validate component exists in allowlist
@@ -5656,7 +6021,7 @@ fi
 # FD-200 advisory flock: the lock is held by this bash process for the
 # lifetime of the script. Release is implicit -- the kernel closes FD 200
 # on process exit (any exit code, including SIGKILL). No manual `flock -u`
-# path exists; loser writes reason="lock_contention" and exits non-zero.
+# path exists; loser writes reason="lock_contention" (or "flush_count_running", when the holder is a count) and exits non-zero.
 # Long-running foreground docker children (prune/pull) close FD 200 via
 # `200>&-` (#5062) so an orphaned child — bash SIGKILLed mid-`docker pull`
 # before the TERM trap can `pkill` it — cannot hold the lock past this
@@ -5758,6 +6123,13 @@ unset _ghcr_blocked
 LOCK_FILE="${CI_DEPLOY_LOCK:-/var/lock/ci-deploy.lock}"
 exec 200>"$LOCK_FILE"
 flock -n 200 || {
+  # A count makes no component current, so its loser must not be told to wait for the holder's result (#12870).
+  if [[ "$(head -c 64 "${LOCK_FILE}.holder" 2>/dev/null || true)" == flush-count ]]; then
+    logger -t "$LOG_TAG" "REJECTED: an unflushed-work count holds the lock"
+    echo "Error: an unflushed-work count is running" >&2
+    final_write_state 1 "flush_count_running"
+    exit 1
+  fi
   logger -t "$LOG_TAG" "REJECTED: another deploy in progress"
   # #6407 Defect C — observability marker for the restart/deploy lock-contention path. A
   # loser here means another deploy/restart already holds the critical section and will bring
@@ -5770,6 +6142,8 @@ flock -n 200 || {
   final_write_state 1 "lock_contention"
   exit 1
 }
+# Not in the lock file itself: a loser truncates that when it opens it.
+printf '%s' "$ACTION" 2>/dev/null > "${LOCK_FILE}.holder" || logger -t "$LOG_TAG" "lock holder not recorded" || true
 
 # Initial "running" state write (issue #2199 fix 1): deferred until AFTER flock
 # acquisition and SSH_ORIGINAL_COMMAND parsing so COMPONENT/IMAGE/TAG are populated.
@@ -6084,6 +6458,75 @@ if [[ "$ACTION" == "enable" ]]; then
 
   logger -t "$LOG_TAG" "SUCCESS: enable $COMPONENT"
   final_write_state 0 "enabled"
+  exit 0
+fi
+
+# --- Unflushed-work count handler (#12870, ADR-358) ---
+# Exits before the disk check, the registry logins and every deploy step, and never calls fan_out_to_peers.
+if [[ "$ACTION" == "flush-count" ]]; then
+  _fl_started="$(date +%s)"
+  FLUSH_ENV_FILE="" FLUSH_ERR_FILE="" ENV_FILE=""
+  # The holder's name goes last: until this process ends it holds the lock, and a loser must find the name.
+  # shellcheck disable=SC2064
+  trap 'rc=$?; rm -f ${FLUSH_ENV_FILE:+"$FLUSH_ENV_FILE"} ${FLUSH_ERR_FILE:+"$FLUSH_ERR_FILE"} ${ENV_FILE:+"$ENV_FILE"}; docker rm -f soleur-worktree-flush >/dev/null 2>&1 || true; if [ "$rc" -ne 0 ] && [ ! -f "${STATE_FILE}.final" ]; then write_state "$rc" "unhandled"; fi; rm -f "${STATE_FILE}.final"; rm -f "${LOCK_FILE}.holder"' EXIT
+  # First, so that a run that ends early leaves this as the newest line, and not an older zero.
+  logger -t "$LOG_TAG" "WORKTREE_FLUSH_COUNT: {\"host\":\"$HOST_KEY\",\"started_at\":$_fl_started}" || true
+  FLUSH_IMAGE="$(docker inspect --format '{{.Image}}' soleur-web-platform 2>/dev/null || true)"
+  if [[ ! "$FLUSH_IMAGE" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+    logger -t "$LOG_TAG" "FAILED: flush-count — no app container to take the image from"
+    final_write_state 1 "flush_count_no_image"
+    exit 1
+  fi
+  if ! validate_worktree_host_root; then
+    final_write_state 1 "worktrees_mount_unsafe"
+    exit 1
+  fi
+  # Three reads, because each path could be shadowed by its own mount.
+  for _fl_dir in "$(dirname "${WORKTREE_HOST_ROOT%/}")" "$WORKTREE_HOST_ROOT" "$WORKSPACES_HOST_ROOT"; do
+    verify_worktrees_luks_mount flush_count "$_fl_dir" || exit 1
+  done
+  if [[ -L "$FLUSH_SCRATCH_ROOT" || -L "$FLUSH_SCRATCH_ROOT/scratch" ]] \
+     || ! mkdir -p "$FLUSH_SCRATCH_ROOT/scratch" || ! chmod 0700 "$FLUSH_SCRATCH_ROOT" || ! chmod 0777 "$FLUSH_SCRATCH_ROOT/scratch"; then
+    logger -t "$LOG_TAG" "FAILED: flush-count — scratch space"
+    final_write_state 1 "flush_count_scratch_failed"
+    exit 1
+  fi
+  verify_worktrees_luks_mount flush_scratch "$FLUSH_SCRATCH_ROOT/scratch" || exit 1
+
+  FLUSH_ENV_FILE="$(mktemp -t flush-env.XXXXXX)"
+  FLUSH_ERR_FILE="$(mktemp -t flush-err.XXXXXX)"
+  ENV_FILE=$(resolve_env_file)
+  grep -E "^(${FLUSH_ENV_NAMES})=" "$ENV_FILE" > "$FLUSH_ENV_FILE" || true
+  rm -f "$ENV_FILE"
+
+  _fl_roots=""
+  _fl_unknown_data=""
+  if ! _fl_roots="$(flush_count_roots)" || ! _fl_unknown_data="$(flush_count_unknown_data)"; then
+    logger -t "$LOG_TAG" "FAILED: flush-count — cannot list the data volume"
+    final_write_state 1 "flush_count_unlistable"
+    exit 1
+  fi
+  _fl_live="$(flush_live_mounts)"
+  _fl_deadline=$((SECONDS + FLUSH_COUNT_BUDGET_SECS))
+  _fl_results=""
+  while IFS=$'\t' read -r _fl_gen _fl_src _fl_dst; do
+    if [[ "$_fl_gen" == unrecognised ]]; then
+      _fl_one='{"generation":"unrecognised","reason":"generation_unrecognised"}'
+    else
+      _fl_one="$(flush_count_root "$_fl_gen" "$_fl_src" "$_fl_dst" "$((_fl_deadline - SECONDS))" </dev/null)"
+    fi
+    if [[ "$_fl_one" == *'"reason"'* ]]; then logger -t "$LOG_TAG" "WORKTREE_FLUSH_ROOT_UNKNOWN: $_fl_one" || true; fi
+    _fl_results+="$_fl_one"$'\n'
+  done <<<"$_fl_roots"
+
+  FLUSH_COUNT_JSON="$(flush_count_reduce "$_fl_roots" "$_fl_live" "$_fl_started" "$_fl_unknown_data" <<<"$_fl_results")" || FLUSH_COUNT_JSON=""
+  # The latest result outlives the single deploy-state slot here: scripts/worktree-flush-status.sh reads this line.
+  logger -t "$LOG_TAG" "WORKTREE_FLUSH_COUNT: ${FLUSH_COUNT_JSON:-reduce_failed}" || true
+  if ! jq -e '(.unflushed_work | type) == "number"' >/dev/null 2>&1 <<<"$FLUSH_COUNT_JSON"; then
+    final_write_state 1 "flush_count_unknown"
+    exit 1
+  fi
+  final_write_state 0 "flush_counted"
   exit 0
 fi
 
@@ -6749,12 +7192,17 @@ case "$COMPONENT" in
 
     # Deploy-time SDK Bash smoke (#10453) — NON-BLOCKING dark-launch (wg-dark-launch-deploy-gates). Two real wrapped Bash calls
     # through the real Agent SDK in the CANARY container: the check the faithful canary cannot make (its replay ends in `-- true`,
-    # the #10445 shape). Records a verdict to its own ledger and pages on a failure, but never gates or rolls back this deploy.
+    # the #10445 shape). Records a verdict to its own ledger and pages on a failure. Only a bypassed shim can roll this deploy
+    # back, and only once SDK_BASH_GATE_ARMED is 1.
     # It runs AFTER the last promotion gates (the key, Inngest link, and KB semantic probe checks above) so that a probe OOM in the memory-capped canary, or a probe
     # still running after a host-cap 124, cannot fail that gate and roll back a healthy deploy, even indirectly (2026-10-19 review ruling; rationale: ADR-079 addendum).
     # `|| true` is LOAD-BEARING: no verdict may abort a deploy under set -e. Promotion is #10548.
     if [[ "$CANARY_HEALTHY" == "true" ]]; then
       run_sdk_bash_smoke || true
+      if [[ "$SDK_BASH_GATE_ARMED" == "1" && "$SDK_BASH_GATE_WOULD_BLOCK" == "1" ]]; then
+        CANARY_FAIL_REASON="canary_shim_bypassed"
+        CANARY_HEALTHY=false
+      fi
     fi
 
     if [[ "$CANARY_HEALTHY" == "true" ]]; then
@@ -6985,6 +7433,9 @@ case "$COMPONENT" in
 
         # Post-swap core-dump posture probe (#13946 D2): best-effort, bounded; `|| true` is LOAD-BEARING (set -e).
         core_dump_posture_probe || true
+
+        # Post-swap Inngest stunnel4 PQC KEX probe (#13778, CTO T6): best-effort, bounded, journal-only; `|| true` is LOAD-BEARING (set -e).
+        pqc_inngest_kex_probe || true
 
         echo "Deploy succeeded"
         # Local prod swap succeeded — now fan out to peer hosts (dormant/no-op at

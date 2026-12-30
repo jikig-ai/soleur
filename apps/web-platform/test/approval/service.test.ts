@@ -8,6 +8,7 @@ import {
   createApprovalRequest,
   getApprovalStatus,
   listLiveApprovals,
+  parseCreateApprovalResult,
   submitApprovalRequest,
   sweepApprovals,
   type ApprovalRpcClient,
@@ -157,6 +158,20 @@ describe("createApprovalRequest", () => {
   it("rejects a malformed rpc payload instead of trusting it", async () => {
     const { c } = client(() => ({ data: { ...CREATE_OK, approval: { status: "weird" } } }));
     await expect(createApprovalRequest(c, createParams)).rejects.toBeInstanceOf(ApprovalServiceError);
+  });
+});
+
+describe("parseCreateApprovalResult: used_before, the vend create's answer (mig 214)", () => {
+  const parse = (over: Record<string, unknown>) => parseCreateApprovalResult("create_vend_approval_request", { ...CREATE_OK, ...over });
+
+  it("used_before true and false pass through; an absent one (a database before 214) stays absent, never false", () => {
+    expect(parse({ used_before: true }).usedBefore).toBe(true);
+    expect(parse({ used_before: false }).usedBefore).toBe(false);
+    expect(parse({})).not.toHaveProperty("usedBefore");
+  });
+
+  it.each([[null], ["true"], [1], [0], [{}], [[]]])("a used_before that is not a boolean (%j) is bad_payload", (bad) => {
+    expect(() => parse({ used_before: bad })).toThrow(expect.objectContaining({ name: "ApprovalServiceError", code: "bad_payload" }));
   });
 });
 

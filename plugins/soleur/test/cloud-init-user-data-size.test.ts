@@ -312,7 +312,7 @@ const GIT_DATA_FLOOR = 20_000;
 // change needing its own ADR.
 // (#7270, ADR-185 addendum 2026-09-28) the zot liveness feeder's per-boot counters and five
 // liveness_* fields on SOLEUR_ZOT_DISK fit without raising the constant: measured 20,932 B stored,
-// so the slack above is now 68 B. The next registry-host addition needs a structural shrink.
+// leaving 68 B of slack at the time.
 // (#9373, 2026-10-10) 21_000 -> 21_600. Classifying the zot upload error line on the parsed `func`
 // field (one jq field, one read variable, a tri-state is_cap_exempt and its call-site restructure)
 // measures 21,012 B stored by registry-userdata-budget.sh (was 20,944 B; +68 B), which sits over the
@@ -320,7 +320,13 @@ const GIT_DATA_FLOOR = 20_000;
 // 8,000 B headroom POLICY (24,767 B ceiling) is unchanged. This node-zlib model can differ from
 // terraform's base64gzip by a few hundred bytes, so the figure above is the authority and CI's
 // registry-userdata-budget job is the check.
-const REGISTRY_GZIP_BUDGET = 21_600;
+// (#13777, 2026-12-26) 21_600 -> 22_800. Adding ML-KEM-first hybrid-PQ KexAlgorithms to
+// /etc/ssh/sshd_config.d/01-hardening.conf, sshd -t + ssh.service reload, explicit cron package,
+// Before=var-lib-zot.mount, and fail-closed blkid/isLuks/mkfs guards measures 22,380 B stored by
+// registry-userdata-budget.sh (10,388 B headroom under HETZNER_CAP). Keeps 420 B of slack per the
+// #8714/#9373 precedent while preserving the 8,000 B headroom POLICY (24,767 B cap; 1,967 B runway
+// remains before any structural shrink is required).
+const REGISTRY_GZIP_BUDGET = 22_800;
 const REGISTRY_GZIP_FLOOR = 4_000;
 const GROK_DOGFOOD_GZIP_BUDGET = 8_000;
 const GROK_DOGFOOD_GZIP_FLOOR = 500;
@@ -2598,27 +2604,22 @@ describe("inngest-userdata-budget.sh: stub entropy and the cap-headroom floor (f
 });
 
 // -----------------------------------------------------------------------------------------------
-// Guard 1 (#13777, Epic #13780 Wave 3.1, ADR-343): All five PR-1 Ubuntu 26.04 Hetzner cattle
+// Guard 1 (#13777, Epic #13780 Wave 3.1, ADR-343): All six Ubuntu 26.04 Hetzner cattle
 // cloud-init templates (bastion-cloud-init.yml, cloud-init-git-data.yml,
-// cloud-init-grok-dogfood.yml, cloud-init-inngest.yml, cloud-init.yml) must explicitly pin
-// NIST FIPS 203 mlkem768x25519-sha256 first, sntrup761x25519-sha512@openssh.com second, and
-// classical elliptic-curve fallback (curve25519-sha256) at the tail in
-// /etc/ssh/sshd_config.d/01-hardening.conf for Terraform 1.10.5 Go crypto/ssh compatibility.
-// Only cloud-init-registry.yml is excluded in PR 1 (CTO T1 — deferred to PR 2 to avoid ungated
-// registry-host-replace-dispatch.yml auto-replace on merge).
+// cloud-init-grok-dogfood.yml, cloud-init-inngest.yml, cloud-init-registry.yml, cloud-init.yml)
+// must explicitly pin NIST FIPS 203 mlkem768x25519-sha256 first,
+// sntrup761x25519-sha512@openssh.com second, and classical elliptic-curve fallback
+// (curve25519-sha256) at the tail in /etc/ssh/sshd_config.d/01-hardening.conf for Terraform
+// 1.10.5 Go crypto/ssh compatibility.
 // -----------------------------------------------------------------------------------------------
 describe("01-hardening.conf ML-KEM-first hybrid-PQ KexAlgorithms contract (#13777)", () => {
   const CANONICAL_SERVER_KEX =
     "mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521";
   const REQUIRED_PRIMARY_PQ = "mlkem768x25519-sha256";
   const REQUIRED_SECONDARY_PQ = "sntrup761x25519-sha512@openssh.com";
-  const EXPLICITLY_EXCLUDED_TEMPLATES = new Set([
-    "cloud-init-registry.yml",
-  ]);
   const IN_SCOPE_TEMPLATES = readdirSync(INFRA)
     .filter((f) => f.includes("cloud-init") && f.endsWith(".yml"))
-    .sort()
-    .filter((f) => !EXPLICITLY_EXCLUDED_TEMPLATES.has(f));
+    .sort();
 
   interface HardeningKexExtract {
     foundEntry: boolean;
@@ -2747,8 +2748,8 @@ describe("01-hardening.conf ML-KEM-first hybrid-PQ KexAlgorithms contract (#1377
     templates: ReadonlyArray<{ name: string; content: string }>,
   ): { ok: boolean; errors: string[] } {
     const errors: string[] = [];
-    if (templates.length !== 5) {
-      errors.push(`expected exactly 5 in-scope templates, got ${templates.length}`);
+    if (templates.length !== 6) {
+      errors.push(`expected exactly 6 in-scope templates, got ${templates.length}`);
       return { ok: false, errors };
     }
     for (const t of templates) {
@@ -2802,12 +2803,13 @@ describe("01-hardening.conf ML-KEM-first hybrid-PQ KexAlgorithms contract (#1377
     content: readFileSync(join(INFRA, name), "utf8"),
   }));
 
-  test("all five dynamically discovered in-scope PR-1 server templates pin exact canonical ML-KEM-first KexAlgorithms", () => {
+  test("all six dynamically discovered server templates pin exact canonical ML-KEM-first KexAlgorithms", () => {
     expect(IN_SCOPE_TEMPLATES).toEqual([
       "bastion-cloud-init.yml",
       "cloud-init-git-data.yml",
       "cloud-init-grok-dogfood.yml",
       "cloud-init-inngest.yml",
+      "cloud-init-registry.yml",
       "cloud-init.yml",
     ]);
     const res = checkHardeningKexContract(realTemplates);
@@ -2904,7 +2906,7 @@ describe("01-hardening.conf ML-KEM-first hybrid-PQ KexAlgorithms contract (#1377
     // Prove an unanchored regex would have falsely matched the same content lines.
     expect(ex.contentLines.some((l) => /KexAlgorithms[ \t]+\S/.test(l))).toBe(true);
     const res = checkHardeningKexContract([
-      ...realTemplates.slice(0, 4),
+      ...realTemplates.slice(0, 5),
       { name: "comment-only.yml", content: commentOnly },
     ]);
     expect(res.ok).toBe(false);
@@ -2945,6 +2947,7 @@ describe("01-hardening.conf ML-KEM-first hybrid-PQ KexAlgorithms contract (#1377
       { name: "t3.yml", content: contentFirst },
       { name: "t4.yml", content: nonCanonical },
       { name: "t5.yml", content: nonCanonical },
+      { name: "t6.yml", content: nonCanonical },
     ]);
     expect(res.errors).toEqual([]);
     expect(res.ok).toBe(true);
@@ -3000,7 +3003,7 @@ describe("01-hardening.conf ML-KEM-first hybrid-PQ KexAlgorithms contract (#1377
       "      KexAlgorithms curve25519-sha256",
     ].join("\n");
     const res = checkHardeningKexContract([
-      ...realTemplates.slice(0, 4),
+      ...realTemplates.slice(0, 5),
       { name: "dup.yml", content: dupEntry },
     ]);
     expect(res.ok).toBe(false);
@@ -3024,11 +3027,194 @@ describe("01-hardening.conf ML-KEM-first hybrid-PQ KexAlgorithms contract (#1377
         "    owner: root:root",
       ].join("\n");
       const res = checkHardeningKexContract([
-        ...realTemplates.slice(0, 4),
+        ...realTemplates.slice(0, 5),
         { name: "shadow.yml", content: withShadow },
       ]);
       expect(res.ok).toBe(false);
       expect(res.errors.join("\n")).toContain(badPath);
     }
+  });
+});
+
+describe("registry host Ubuntu 26.04 image and sshd reload contract (#13777)", () => {
+  // window-assembly: sliceTopLevelYamlSection — slices a single top-level cloud-init YAML key (`packages:`, `write_files:`, `runcmd:`) up to the next column-0 key across the full rendered template.
+  function sliceTopLevelYamlSection(templateText: string, key: string): string[] | null {
+    const lines = templateText.replace(/\r\n/g, "\n").split("\n");
+    const prefix = `${key}:`;
+    const startIdx = lines.findIndex((l) => {
+      if (!l.startsWith(prefix)) return false;
+      const rest = l.slice(prefix.length).trim();
+      return rest === "" || rest.startsWith("#");
+    });
+    if (startIdx === -1) return null;
+    const out: string[] = [];
+    for (let i = startIdx + 1; i < lines.length; i++) {
+      if (/^[A-Za-z0-9_]+:/.test(lines[i])) break;
+      out.push(lines[i]);
+    }
+    return out;
+  }
+
+  // window-assembly: extractWriteFileUnitSection — slices the exact INI `[Section]` block of the named `write_files:` systemd unit entry, bounded by item dash indentation and `[NextSection]` headers.
+  function extractWriteFileUnitSection(
+    templateText: string,
+    targetPath: string,
+    sectionName: string,
+  ): string[] | null {
+    const writeLines = sliceTopLevelYamlSection(templateText, "write_files");
+    if (!writeLines) return null;
+    const startIdx = writeLines.findIndex((l) => {
+      const m = /^[ \t]*-[ \t]+path:[ \t]*['"]?([^\s'"#]+)['"]?\s*(?:#.*)?$/.exec(l);
+      return m?.[1] === targetPath;
+    });
+    if (startIdx === -1) return null;
+    let contentIdx = -1;
+    for (let i = startIdx + 1; i < writeLines.length; i++) {
+      if (/^[ \t]*-[ \t]+/.test(writeLines[i])) break;
+      if (/^[ \t]+content:\s*\|/.test(writeLines[i])) {
+        contentIdx = i;
+        break;
+      }
+    }
+    if (contentIdx === -1) return null;
+    const contentKeyIndent = writeLines[contentIdx].indexOf("content:");
+    const unitBody: string[] = [];
+    for (let i = contentIdx + 1; i < writeLines.length; i++) {
+      const line = writeLines[i];
+      if (line.trim() === "") {
+        unitBody.push("");
+        continue;
+      }
+      const indent = line.length - line.trimStart().length;
+      if (indent <= contentKeyIndent) break;
+      unitBody.push(line.trim());
+    }
+    const secStart = unitBody.indexOf(`[${sectionName}]`);
+    if (secStart === -1) return null;
+    const secLines: string[] = [];
+    for (let i = secStart + 1; i < unitBody.length; i++) {
+      if (/^\[.+\]$/.test(unitBody[i])) break;
+      secLines.push(unitBody[i]);
+    }
+    return secLines;
+  }
+
+  function checkRegistrySshReload(templateText: string): { ok: boolean; errors: string[] } {
+    const errors: string[] = [];
+    const runcmdLines = sliceTopLevelYamlSection(templateText, "runcmd");
+    if (!runcmdLines) {
+      return { ok: false, errors: ["missing runcmd: section"] };
+    }
+    const codeLines = runcmdLines.filter((l) => !/^[ \t]*#/.test(l));
+    const hasHardenedReload = codeLines.some((l) =>
+      /^[ \t]*-[ \t]+mkdir -p \/run\/sshd && \/usr\/sbin\/sshd -t && systemctl restart ssh\s*$/.test(l),
+    );
+    const hasLegacySshdRestart = codeLines.some((l) =>
+      /\bsystemctl[ \t]+restart[ \t]+sshd\b/.test(l),
+    );
+    if (!hasHardenedReload) {
+      errors.push("missing hardened sshd reload (`mkdir -p /run/sshd && /usr/sbin/sshd -t && systemctl restart ssh`) in runcmd");
+    }
+    if (hasLegacySshdRestart) {
+      errors.push("found legacy `systemctl restart sshd` in runcmd (Ubuntu unit is ssh.service)");
+    }
+    return { ok: errors.length === 0, errors };
+  }
+
+  function checkRegistryCronAndMountOrdering(templateText: string): { ok: boolean; errors: string[] } {
+    const errors: string[] = [];
+    const pkgLines = sliceTopLevelYamlSection(templateText, "packages");
+    if (!pkgLines || !pkgLines.some((l) => /^[ \t]*-[ \t]+cron(?:[ \t]+#.*)?$/.test(l))) {
+      errors.push("missing `- cron` entry inside packages: block");
+    }
+    const unitLines = extractWriteFileUnitSection(
+      templateText,
+      "/etc/systemd/system/registry-luks-open.service",
+      "Unit",
+    );
+    if (
+      !unitLines ||
+      !unitLines.some((l) => /^Before=(?:[^#\n]*[ \t])?var-lib-zot\.mount(?=[ \t]*(?:#|$))/.test(l))
+    ) {
+      errors.push("missing token-bounded `Before=...var-lib-zot.mount` inside registry-luks-open.service [Unit]");
+    }
+    return { ok: errors.length === 0, errors };
+  }
+
+  test("zot-registry.tf pins hcloud_server.registry image to ubuntu-26.04 (#13777)", () => {
+    const r = spawnSync(
+      "python3",
+      [
+        join(INFRA, "lib", "hcl-server-image.py"),
+        "--resource",
+        "registry",
+        "--file",
+        join(INFRA, "zot-registry.tf"),
+        "--check-dir",
+        INFRA,
+      ],
+      { encoding: "utf8" },
+    );
+    expect(r.error).toBeUndefined();
+    expect({ status: r.status, stderr: r.stderr.trim() }).toEqual({ status: 0, stderr: "" });
+    expect(r.stdout.trim()).toBe("ubuntu-26.04");
+  });
+
+  test("cloud-init-registry.yml validates sshd config and restarts ssh.service (not sshd.service)", () => {
+    const src = readFileSync(join(INFRA, "cloud-init-registry.yml"), "utf8");
+    const res = checkRegistrySshReload(src);
+    expect(res.errors).toEqual([]);
+    expect(res.ok).toBe(true);
+
+    // Mutant 1: reverting to `systemctl restart sshd` trips legacy-restart error.
+    const reverted = src.replace(
+      "mkdir -p /run/sshd && /usr/sbin/sshd -t && systemctl restart ssh",
+      "systemctl restart sshd",
+    );
+    expect(reverted).not.toBe(src);
+    const mutRes1 = checkRegistrySshReload(reverted);
+    expect(mutRes1.ok).toBe(false);
+    expect(mutRes1.errors.join("\n")).toContain("systemctl restart sshd");
+
+    // Mutant 2: dropping `sshd -t` (bare `systemctl restart ssh`) independently trips missing hardened reload.
+    const bareSsh = src.replace(
+      "mkdir -p /run/sshd && /usr/sbin/sshd -t && systemctl restart ssh",
+      "systemctl restart ssh",
+    );
+    expect(bareSsh).not.toBe(src);
+    const mutRes2 = checkRegistrySshReload(bareSsh);
+    expect(mutRes2.ok).toBe(false);
+    expect(mutRes2.errors.join("\n")).toContain("missing hardened sshd reload");
+  });
+
+  test("cloud-init-registry.yml pins cron in packages: and orders registry-luks-open.service [Unit] before var-lib-zot.mount", () => {
+    const src = readFileSync(join(INFRA, "cloud-init-registry.yml"), "utf8");
+    const res = checkRegistryCronAndMountOrdering(src);
+    expect(res.errors).toEqual([]);
+    expect(res.ok).toBe(true);
+
+    // Mutant 1: removing `- cron` from packages: while placing an uncommented `- cron` in runcmd: must fail.
+    const noCronPkg = src.replace(/^[ \t]*-[ \t]+cron(?:[ \t]+#.*)?$/m, "") + "\n  - cron\n";
+    expect(noCronPkg).not.toBe(src);
+    expect(checkRegistryCronAndMountOrdering(noCronPkg).ok).toBe(false);
+
+    // Mutant 2: commenting out or suffix-mangling var-lib-zot.mount must fail.
+    for (const badLine of [
+      "Before=docker.service # var-lib-zot.mount",
+      "Before=var-lib-zot.mount.bak",
+      "Before=not-var-lib-zot.mount",
+    ]) {
+      const mutated = src.replace("Before=var-lib-zot.mount", badLine);
+      expect(mutated).not.toBe(src);
+      expect(checkRegistryCronAndMountOrdering(mutated).ok).toBe(false);
+    }
+
+    // Mutant 3: moving Before=var-lib-zot.mount into registry-luks-open.service's own [Service] section must fail.
+    const misplacedUnitDirective = src.replace(
+      "      Before=var-lib-zot.mount\n\n      [Service]\n",
+      "\n      [Service]\n      Before=var-lib-zot.mount\n",
+    );
+    expect(misplacedUnitDirective).not.toBe(src);
+    expect(checkRegistryCronAndMountOrdering(misplacedUnitDirective).ok).toBe(false);
   });
 });

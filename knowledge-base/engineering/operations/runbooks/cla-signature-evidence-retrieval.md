@@ -461,6 +461,35 @@ The monthly cron (`cla-evidence-timestamp.yml`) files a tracking issue per faile
 4. Document the switch in `knowledge-base/operations/expenses.md` (new line item for the paid TSA).
 5. Close the three open `cla-evidence,timestamp-failure` issues with a comment linking the switch PR.
 
+### 9.1 Cumulative SHA-512 archival hash chain and future PQ re-timestamping (`#13779`)
+
+Each monthly `cla-evidence-timestamp.yml` run keeps `manifest.jsonl` (`schema_version: "1.0"`) and FreeTSA `manifest.tsr` byte-identical and writes a sibling closed-9-key `timestamps/<YYYY-MM>/chain-anchor.json` on `origin/cla-signatures` (plus versioned `timestamps/<YYYY-MM>/chain-anchor-<run_id>-<attempt>.json` in R2) via `apps/cla-evidence/scripts/cla-archival-anchor.sh`.
+
+- **Honest trust boundary:** Before a vetted NIST FIPS 204/205 (ML-DSA / SLH-DSA) RFC 3161 TSA is wired (tracked in `#14966`), `chain-anchor.json` is an **un-timestamped, R2-WORM hash-link index** binding each month's FreeTSA-signed `manifest.jsonl` and `manifest.tsr` to the preceding month with Grover-safe SHA-512 (sealed against overwrite by the 10-year R2 Lock Rule). It carries aggregate file digests and month identifiers only — zero contributor PII.
+- **Offline verification (`verify-chain`):** Check out or archive `origin/cla-signatures:timestamps/` into a local directory and verify the full unbroken chain (months prior to the first `GENESIS` anchor are verified as `pre-genesis` FreeTSA pairs; non-`YYYY-MM` folders such as `migration-13199-p6/` are skipped):
+
+  ```bash
+  bash apps/cla-evidence/scripts/cla-archival-anchor.sh verify-chain \
+    --timestamps-dir /path/to/timestamps \
+    --freetsa-ca apps/cla-evidence/freetsa/cacert.pem \
+    --freetsa-tsa apps/cla-evidence/freetsa/tsa.crt
+  ```
+
+  If FreeTSA later rotates its TSA signing certificate, pass a concatenated PEM bundle containing both the historical and current TSA certificates to `--freetsa-tsa` (and corresponding CAs to `--freetsa-ca`) so older pre-rotation `.tsr` receipts continue verifying offline alongside newer ones. When any month carries a `chain-anchor.pq.tsr`, pass `--pq-ca` and `--pq-tsa` as well; `verify-chain` checks both `openssl ts -verify` and that the `.pq.tsr` uses `sha512`/`sha3-512`.
+
+- **Future PQ re-timestamping (`re-timestamp-pq`, tracked in `#14966`):** Once a NIST FIPS 204/205 RFC 3161 TSA is available and passes the `gdpr-gate` `DT-EU-CB` boundary review (hash-only payload, TLS posture, and whether any operator/runner IP or vendor account requires an Art. 30 / sub-processor entry), a single PQ timestamp over the latest `chain-anchor.json` transitively anchors the entire prior SHA-512 chain:
+
+  ```bash
+  bash apps/cla-evidence/scripts/cla-archival-anchor.sh re-timestamp-pq \
+    --anchor /path/to/timestamps/<YYYY-MM>/chain-anchor.json \
+    --tsa-url https://<vetted-pq-tsa>/tsr \
+    --ca-file /path/to/pq-ca.pem \
+    --tsa-cert /path/to/pq-tsa.crt \
+    --out-tsr /path/to/timestamps/<YYYY-MM>/chain-anchor.pq.tsr
+  ```
+
+  `re-timestamp-pq` pre-validates the closed 9-key hash-only schema before contacting any network endpoint, binds the `-sha512` TSQ digest via `-queryfile`, refuses HTTP / redirects / downgrade, and writes `--out-tsr` atomically only after offline verification passes.
+
 ---
 
 ## 10. Corporate CLA — recording and withdrawing a designation

@@ -526,6 +526,8 @@ AFFECTED_INFRA_RUNNER_PATHS=(
   ".github/actions/infra-credentials/action.yml"
   ".github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh"
   "scripts/lib/bearer-curl.sh"
+  "scripts/pr-stateless-plan.sh"
+  "scripts/lib/pr-stateless-plan.jq"
   "scripts/lib/infra-triggers.sh"
   "scripts/lib/test-affected-paths.sh"   # THIS FILE — see the self-inclusion note above
 )
@@ -803,6 +805,7 @@ AFFECTED_PLUGINS_SOLEUR_TEST_GIT_DATA_ROOT_KEY_STATE_ACCOUNT_TEST_SH_PATHS=(
 AFFECTED_PLUGINS_SOLEUR_TEST_R2_CLA_EVIDENCE_MOVE_TEST_SH_PATHS=(
   "plugins/soleur/test/r2-cla-evidence-move.test.sh"
   "scripts/r2-cla-evidence-move.sh"  # SUT: the #13199 P6 soleur-cla-evidence R2 move & provenance wrapper
+  "apps/cla-evidence/scripts/cla-archival-anchor.sh"  # real producer invoked in CE18b for chain-anchor parity (#13779)
   "knowledge-base/engineering/operations/runbooks/r2-soleur-account-move-13199.md"  # real read: CE37 runbook parity
   "apps/cla-evidence/freetsa/cacert.pem"  # real read: offline openssl ts -verify CA
   "apps/cla-evidence/freetsa/tsa.crt"  # real read: offline openssl ts -verify TSA
@@ -1392,6 +1395,26 @@ AFFECTED_SCRIPTS_TUNNEL_CONNECTOR_CENSUS_PATHS=(
   "apps/web-platform/infra/tunnel-connector-holders.lock"
   "apps/web-platform/infra/variables.tf"
   ".github/workflows/scheduled-inngest-health.yml"
+  # (#13918) the caller row greps every tracked *.sh, *.yml and *.yaml for a new caller of the census. One edge per
+  # directory and extension that exists today: a new pair needs a new edge (CI runs the suite either way).
+  "glob:.claude/**.sh"
+  "glob:.github/**.sh"
+  "glob:apps/**.sh"
+  "glob:bin/**.sh"
+  "glob:infra/**.sh"
+  "glob:knowledge-base/**.sh"
+  "glob:plugins/**.sh"
+  "glob:scripts/**.sh"
+  "glob:test/**.sh"
+  "glob:tests/**.sh"
+  "glob:.github/**.yml"
+  "glob:apps/**.yml"
+  "glob:knowledge-base/**.yml"
+  "glob:plugins/**.yml"
+  "glob:scripts/**.yml"
+  "glob:plugins/**.yaml"
+  "glob:*.yml"
+  "glob:*.yaml"
 )
 # apps/web-platform/scripts/home-census-trigger.test.sh — the SUT names the committed
 # CLO record (home-census-trigger.sh:55) and opens it via `git show` at :246; the test's
@@ -1722,6 +1745,7 @@ AFFECTED_PLUGINS_SOLEUR_PATHS=(
   ".claude/hooks/ship-soak-followthrough-gate.sh"  # plugins/soleur/test/repo-hook-launchers.test.ts:37
   ".claude/settings.json"  # plugins/soleur/skills/verification-scaffold/test/generator.test.sh:8
   ".claude/hooks/opencode-dispositions.tsv"  # plugins/soleur/test/opencode-plugin.test.ts:987
+  ".claude/hooks/vibe-dispositions.tsv"  # plugins/soleur/test/vibe-hooks.test.ts
   ".github/workflows/cf-lb-overlay.yml"
   # #10540: terraform-target-parity.test.ts reads the dispatch-only key-rotation workflow at runtime (existsSync-guarded, then parses its jobs).
   ".github/workflows/infra-validation.yml"  # plugins/soleur/test/main-health-monitor-workflow.test.sh:48
@@ -1770,6 +1794,7 @@ AFFECTED_PLUGINS_SOLEUR_PATHS=(
   "apps/web-platform/infra/inngest-luks-sole-copy.test.sh"
   "apps/web-platform/infra/infra-config-apply.sh"
   "apps/web-platform/infra/infra-config-install.sh"
+  "apps/web-platform/infra/inngest-config-install.sh"
   "apps/web-platform/infra/inngest-archive-stale-apps.sh"
   "apps/web-platform/infra/inngest-bootstrap.sh"
   "apps/web-platform/infra/inngest-cutover-flip.sh"
@@ -1784,10 +1809,12 @@ AFFECTED_PLUGINS_SOLEUR_PATHS=(
   # #11848: cloud-init-user-data-size.test.ts reads and executes the real script via BUDGET_SH (join(INFRA, ...)); terraform-target-parity.test.ts only names it in a yaml-pin.
   "apps/web-platform/infra/inngest-userdata-budget.sh"
   "apps/web-platform/infra/inngest-wiped-volume-verify.sh"
+  "apps/web-platform/infra/lib/hcl-server-image.py"  # plugins/soleur/test/cloud-init-user-data-size.test.ts invokes it for hcloud_server.registry image guard (#13777)
   "apps/web-platform/infra/server.tf"  # plugins/soleur/test/ship-deploy-pipeline-fix-gate.test.ts:5
   "apps/web-platform/infra/seo-rulesets.tf"  # plugins/soleur/test/redirect-tombstones.test.ts:88
   "apps/web-platform/infra/push-infra-config.sh"  # plugins/soleur/test/ship-deploy-pipeline-fix-gate.test.ts:54
   "apps/web-platform/infra/seo-bulk-redirects.tf"  # plugins/soleur/test/marketing-content-drift.test.ts:310
+  "apps/web-platform/infra/zot-registry.tf"  # plugins/soleur/test/cloud-init-user-data-size.test.ts reads zot-registry.tf + asserts hcloud_server.registry image (#13777)
   "apps/web-platform/infra/modules/git-data-userdata/main.tf"  # plugins/soleur/test/ship-deploy-pipeline-fix-gate.test.ts:198
   "apps/web-platform/lib/c4-canonical.mjs"
   "apps/web-platform/package.json"  # plugins/soleur/scripts/merge-effect-class.test.sh:99
@@ -2194,6 +2221,12 @@ AFFECTED_TESTS_SCRIPTS_BASTION_HOST_REPLACE_GATE_PATHS=(
   # (#12867 C-a, F8) the connector guard sources the census classifier; its route sweep reads the web replace job.
   "scripts/tunnel-connector-census.sh"
   ".github/workflows/apply-web-platform-infra.yml"
+  # (#13918) F8-T1 reads the id timer and F8-T2 runs the id sender, both from the files the bastion boots with; F8-T2
+  # reads the host name from bastion.tf, and the F8-N rows read the live holders lock.
+  "apps/web-platform/infra/bastion.tf"
+  "apps/web-platform/infra/tunnel-connector-holders.lock"
+  "apps/web-platform/infra/bastion-cloud-init.yml"
+  "apps/web-platform/infra/bastion-connector.sh"
 )
 
 # tests/scripts/bastion-host-birth-gate (#12866; #12879 review) — derivation reaches the birth gate but
@@ -3957,6 +3990,7 @@ AFFECTED_TESTS_SCRIPTS_NO_TOFU_SSH_MUTATION_PATHS=(
 # same-version redeploy lever (#8211 PR2); the follower workflow is retired.
 AFFECTED_TESTS_SCRIPTS_DISPATCH_WEB_REDEPLOY_PATHS=(
   ".github/actions/dispatch-web-redeploy/"
+  "scripts/lib/flush-count-render.sh"
   ".github/workflows/git-data-cutover.yml"
   ".github/workflows/apply-web-platform-infra.yml"
   "scripts/lib/test-affected-paths.sh"
@@ -4943,7 +4977,7 @@ AFFECTED_SCRIPTS_BETTERSTACK_EMITTER_READ_PATHS=(
   "scripts/followthroughs/image-cve-scan-window-9826.sh"
   "scripts/followthroughs/inngest-private-nic-8539.sh"  # ./scripts/followthroughs/inngest-provision-unit-8562.sh:4
   "scripts/followthroughs/inngest-provision-unit-8562.sh"
-  "scripts/followthroughs/inngest-tls-soak-10136.sh"
+  "scripts/followthroughs/inngest-stunnel-pqc-13778.sh"
   "scripts/followthroughs/inngest-watchdog-functions-query-6407.sh"
   "scripts/followthroughs/inngest-zot-boot-7462.sh"
   "scripts/followthroughs/l3-probe-armed-6438.sh"
@@ -5019,6 +5053,16 @@ AFFECTED_SCRIPTS_INNGEST_PROBE_HEARTBEAT_FEEDER_PATHS=(
   "scripts/inngest-probe-heartbeat-feeder.sh"
   "scripts/inngest-probe-heartbeat-feeder.test.sh"
   "scripts/lib/inngest-probe-row.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# scripts/inngest-stunnel-pqc-13778 — #13778 dual-endpoint live wire KEX follow-through probe (Guard 4).
+# C12 executes the real scripts/betterstack-query.sh (which references betterstack-log-query.md).
+AFFECTED_SCRIPTS_INNGEST_STUNNEL_PQC_13778_PATHS=(
+  "knowledge-base/engineering/operations/runbooks/betterstack-log-query.md"
+  "scripts/betterstack-query.sh"
+  "scripts/followthroughs/inngest-stunnel-pqc-13778.sh"
+  "scripts/followthroughs/inngest-stunnel-pqc-13778.test.sh"
   "scripts/lib/test-affected-paths.sh"
 )
 
@@ -5756,6 +5800,7 @@ AFFECTED_SCRIPTS_LINT_ENCRYPTION_POSTURE_PATHS=(
   "apps/web-platform/infra/"
   "apps/web-platform/server/readiness.ts"
   "apps/web-platform/server/byok.ts"
+  "apps/cla-evidence/scripts/cla-archival-anchor.sh"
   "apps/cla-evidence/infra/"
   "infra/"
   "glob:apps/**.tf"
@@ -5931,6 +5976,61 @@ AFFECTED_SCRIPTS_IMAGE_CVE_PUBLIC_CLAIM_GUARD_PATHS=(
   "scripts/image-cve-public-claim-guard.test.sh"
   "scripts/lib/test-affected-paths.sh"
 )
+# ADR-343 §2 C5 whole-surface PQC public-claim & C1 merge-base anti-self-certification guard (#13779).
+AFFECTED_SCRIPTS_PQC_PUBLIC_CLAIM_GUARD_PATHS=(
+  "plugins/soleur/docs/"
+  "docs/legal/"
+  "README.md"
+  "CONTRIBUTING.md"
+  "apps/web-platform/README.md"
+  "apps/web-platform/app/"
+  "apps/web-platform/public/"
+  "apps/web-platform/components/"
+  "apps/web-platform/lib/legal/"
+  "glob:apps/web-platform/lib/*-copy.ts"
+  "apps/web-platform/lib/web-egress-disclosure.ts"
+  "apps/web-platform/lib/messages/"
+  "apps/web-platform/supabase/templates/"
+  "glob:plugins/soleur/skills/*/SKILL.md"
+  "plugins/soleur/agents/"
+  "plugins/soleur/README.md"
+  "plugins/soleur/cursor/INSTRUCTIONS.md"
+  "plugins/soleur/devin/INSTRUCTIONS.md"
+  "plugins/soleur/dsh/INSTRUCTIONS.md"
+  "plugins/soleur/.claude-plugin/plugin.json"
+  "plugins/soleur/.claude-plugin/agents.manifest.json"
+  "plugins/soleur/.antigravity-plugin/plugin.json"
+  "plugins/soleur/.codex-plugin/plugin.json"
+  "plugins/soleur/.cursor-plugin/plugin.json"
+  "plugins/soleur/.devin-plugin/plugin.json"
+  "plugins/soleur/vibe/plugin.json"
+  ".claude-plugin/marketplace.json"
+  ".agents/plugins/marketplace.json"
+  ".cursor-plugin/marketplace.json"
+  "packages/opencode-plugin/package.json"
+  "packages/opencode-plugin/README.md"
+  "packages/dsh-plugin/package.json"
+  "packages/dsh-plugin/README.md"
+  "knowledge-base/marketing/"
+  "knowledge-base/legal/public-security-claim-ledger.md"
+  "scripts/encryption-posture-ledger.json"
+  "scripts/lib/encryption_posture/"
+  "scripts/pqc-public-claim-guard.test.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+# CLA archival SHA-512 chain-anchor CLI & workflow wiring tests (#13779).
+AFFECTED_APPS_CLA_EVIDENCE_SCRIPTS_CLA_ARCHIVAL_ANCHOR_TEST_SH_PATHS=(
+  "apps/cla-evidence/scripts/cla-archival-anchor.sh"
+  "apps/cla-evidence/scripts/cla-archival-anchor.test.sh"
+  ".github/workflows/cla-evidence-timestamp.yml"
+  "scripts/lib/test-affected-paths.sh"
+)
+# Keyward v2 hybrid Ed25519+ML-DSA-65 2027-06-30 deadline probe tests (#13779 / #14965).
+AFFECTED_SCRIPTS_FOLLOWTHROUGHS_KEYWARD_MLDSA_TRIGGER_14965_PATHS=(
+  "scripts/followthroughs/keyward-mldsa-trigger-14965.sh"
+  "scripts/followthroughs/keyward-mldsa-trigger-14965.test.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
 
 # scripts/rename-guard (#13849 demotion, re-priced median 13,568 ms, >10s on 5/5 runs) —
 # live rename-laundering gate still runs unconditionally on every PR in secret-scan.yml;
@@ -5965,6 +6065,18 @@ AFFECTED_APPS_WEB_PLATFORM_INFRA_INNGEST_LUKS_SOLE_COPY_PATHS=(
   "tests/scripts/lib/hcl-effective-text.sh"
   "apps/web-platform/infra/inngest-luks-sole-copy.test.sh"
   "scripts/lib/test-affected-paths.sh"
+)
+
+# apps/web-platform/infra/pr-stateless-plan-projection (#14331, Guard 1) — the suite runs the script pair and yaml-parses the
+# workflow through $REPO_TOP variables, which neither argv nor the name stem reaches. Its census reads the code of every planned root.
+AFFECTED_APPS_WEB_PLATFORM_INFRA_PR_STATELESS_PLAN_PROJECTION_PATHS=(
+  ".github/workflows/infra-validation.yml"
+  "apps/web-platform/infra/"
+  "infra/github/"
+  "plugins/soleur/test/lib/git-fixture-env.sh"
+  "scripts/pr-stateless-plan.sh"
+  "scripts/lib/pr-stateless-plan.jq"
+  "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
 
 # apps/web-platform/infra/host-kernel-marker (#13157, Guard 1) — every --role web case also runs the bastion emitter
@@ -6038,15 +6150,17 @@ AFFECTED_SCRIPTS_HOST_KERNEL_CADENCE_12008_PATHS=(
   "glob:apps/web-platform/infra/**.tf"
 )
 
-# tests/scripts/relay-inngest-write-token-12158 (#12158 D2-2) — the suite greps the staged
-# relay script's text at a spec path no name-stem convention reaches. The spec dir was
-# archived at ship; the dir-prefix edge also covers the suite's .env check-ignore ref, which
-# resolves to the dir itself (the .env file is gitignored, never tracked).
+# tests/scripts/relay-inngest-write-token-12158 (#12158 D2-2, #14331) — the suite pins and runs the
+# standing write relay beside the root it serves, at a path no name-stem convention reaches from
+# tests/scripts/. Its check-ignore row resolves names in the relay's own directory (gitignored, never
+# tracked), so .gitignore is an edge.
 AFFECTED_TESTS_SCRIPTS_RELAY_INNGEST_WRITE_TOKEN_12158_PATHS=(
+  ".gitignore"
   ".github/workflows/cutover-inngest.yml"
   "apps/web-platform/infra/inngest-arm-write-token.tf"
-  "knowledge-base/project/specs/archive/20261113-090857-feat-one-shot-9927-d2-2-new-write-path/"
+  "apps/web-platform/infra/scripts/relay-inngest-write-token.sh"
   "plugins/soleur/scripts/lib/operator-script.sh"
+  "plugins/soleur/test/lib/git-fixture-env.sh"
   "plugins/soleur/skills/operator-bootstrap/template.sh"
   "scripts/cutover-inngest.sh"
   "tests/scripts/test-relay-inngest-write-token-12158.sh"
@@ -6365,6 +6479,7 @@ AFFECTED_SCRIPTS_SENTRY_EVENTS_DATASET_PINS_PATHS=(
   "scripts/followthroughs/ac8-founder-ambiguous-soak-5673.sh"
   "scripts/followthroughs/accounted-beacon-live-6462.sh"
   "scripts/followthroughs/anthropic-admin-key-6297.sh"
+  "scripts/followthroughs/claude-5-6-watch-14844.sh"
   "scripts/followthroughs/cron-machinery-soak-9272.sh"
   "scripts/followthroughs/discord-blog-webhook-fallback.sh"
   "scripts/followthroughs/egress-enforce-probe-11361.sh"
@@ -6439,5 +6554,96 @@ AFFECTED_TESTS_SCRIPTS_WEB1_HOSTKEY_WORKFLOW_PATHS=(
   "scripts/lib/command-manifest.py"
   "tests/scripts/lib/web1-hostkey-gate.sh"
   "tests/scripts/test-web1-hostkey-workflow.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# tests/scripts/test-web1-quiesce-gate.sh (Ref #14081, Vehicle 2 quiescence & observability prerequisite)
+AFFECTED_TESTS_SCRIPTS_WEB1_QUIESCE_GATE_PATHS=(
+  "tests/scripts/lib/web1-quiesce-gate.sh"
+  "tests/scripts/lib/web-host-replace-gate.sh"
+  ".github/workflows/web1-host-quiesce.yml"
+  "scripts/lib/command-manifest.py"
+  "tests/scripts/test-web1-quiesce-gate.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# tests/scripts/test-web-worktree-flush-workflow.sh (#12870, ADR-358: the unflushed count's workflow and status script)
+AFFECTED_TESTS_SCRIPTS_WEB_WORKTREE_FLUSH_WORKFLOW_PATHS=(
+  "knowledge-base/engineering/architecture/decisions/ADR-358-unsaved-work-snapshots-in-git-data.md"
+  "glob:knowledge-base/engineering/architecture/decisions/*ADR-027-process-local-state-for-runners.md"  # names-as-data mention, one hop away in ci-deploy.sh
+  ".github/workflows/web-worktree-flush.yml"
+  "scripts/worktree-flush-status.sh"
+  "scripts/lib/flush-count-render.sh"
+  "apps/web-platform/infra/ci-deploy.sh"
+  "tests/scripts/test-web-worktree-flush-workflow.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# tests/scripts/test-web1-host-quiesce-workflow.sh (Ref #14081, Vehicle 2 quiescence workflow prerequisite)
+AFFECTED_TESTS_SCRIPTS_WEB1_HOST_QUIESCE_WORKFLOW_PATHS=(
+  ".github/workflows/web1-host-quiesce.yml"
+  "scripts/lib/command-manifest.py"
+  "tests/scripts/lib/web1-quiesce-gate.sh"
+  "tests/scripts/test-web1-host-quiesce-workflow.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# tests/scripts/test-web1-ac2-wire-proof.sh (Ref #14081, AC2 Layer 1 loopback hcloud wire-capture proof)
+AFFECTED_TESTS_SCRIPTS_WEB1_AC2_WIRE_PROOF_PATHS=(
+  "scripts/web1-ac2-hcloud-wire-proof.py"
+  "apps/web-platform/infra/.terraform.lock.hcl"
+  "apps/web-platform/infra/workspaces-luks.tf"
+  "tests/scripts/lib/web-host-replace-gate.sh"
+  "tests/scripts/test-web1-ac2-wire-proof.sh"
+  "tests/scripts/live-web1-ac2-wire-proof.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# tests/scripts/test-web1-host-replace-workflow.sh (Ref #14081, Gate G4 PR-2 replacement workflow prerequisite)
+AFFECTED_TESTS_SCRIPTS_WEB1_HOST_REPLACE_WORKFLOW_PATHS=(
+  ".github/workflows/web1-host-replace.yml"
+  "scripts/lib/command-manifest.py"
+  "tests/scripts/lib/plan-gate-preamble.sh"
+  "tests/scripts/lib/web-host-replace-gate.sh"
+  "tests/scripts/lib/web-host-birth-gate.sh"
+  "tests/scripts/lib/web1-quiesce-gate.sh"
+  "tests/scripts/test-web1-host-replace-workflow.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# tests/scripts/test-web1-luks-rehearsal-plan-shape.sh (Ref #14081, Gate G1 Layer 2 plan-shape & parity gate)
+AFFECTED_TESTS_SCRIPTS_WEB1_LUKS_REHEARSAL_PLAN_SHAPE_PATHS=(
+  "scripts/web1-luks-rehearsal-plan-shape.sh"
+  "tests/scripts/lib/web1-luks-rehearsal-gate.sh"
+  "tests/scripts/test-web1-luks-rehearsal-plan-shape.sh"
+  "infra/web1-luks-rehearsal/"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# tests/scripts/test-web1-luks-rehearsal-workflow.sh (Ref #14081, Gate G1 Layer 2 AP-024 rehearsal workflow)
+AFFECTED_TESTS_SCRIPTS_WEB1_LUKS_REHEARSAL_WORKFLOW_PATHS=(
+  ".github/workflows/web1-luks-rehearsal.yml"
+  "scripts/web1-luks-rehearsal-plan-shape.sh"
+  "infra/web1-luks-rehearsal/"
+  "tests/scripts/test-web1-luks-rehearsal-workflow.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# tests/scripts/test-stage0-cpx32-conformance-plan-shape.sh (Ref #9844, #9859, #14941 plan-shape & evidence gate)
+AFFECTED_TESTS_SCRIPTS_STAGE0_CPX32_CONFORMANCE_PLAN_SHAPE_PATHS=(
+  "scripts/stage0-cpx32-conformance-plan-shape.sh"
+  "tests/scripts/lib/stage0-cpx32-conformance-gate.sh"
+  "tests/scripts/test-stage0-cpx32-conformance-plan-shape.sh"
+  "infra/stage0-cpx32-conformance/"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# tests/scripts/test-stage0-cpx32-conformance-workflow.sh (Ref #9844, #9859, #14941 AP-024 conformance workflow)
+AFFECTED_TESTS_SCRIPTS_STAGE0_CPX32_CONFORMANCE_WORKFLOW_PATHS=(
+  ".github/workflows/stage0-cpx32-conformance.yml"
+  "scripts/stage0-cpx32-conformance-plan-shape.sh"
+  "tests/scripts/lib/stage0-cpx32-conformance-gate.sh"
+  "infra/stage0-cpx32-conformance/"
+  "tests/scripts/test-stage0-cpx32-conformance-workflow.sh"
   "scripts/lib/test-affected-paths.sh"
 )

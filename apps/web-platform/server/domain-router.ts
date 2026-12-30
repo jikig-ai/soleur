@@ -209,8 +209,8 @@ Respond with ONLY a JSON object like {"leaders":["cmo","clo"]}. No explanation.`
     // First TEXT block, not a fixed position: a thinking-by-default model puts a
     // thinking block first (#8392). Selection is an ALLOWLIST of `text` — a
     // `!== "thinking"` denylist returns undefined on tool_use / redacted_thinking
-    // and reopens the same silent-empty class. Byte-mirrors the helper copy,
-    // Array.isArray included: `.find` on a non-array `content` (a degraded 200,
+    // and reopens the same silent-empty class. The cron helper takes the LAST text
+    // block instead. Array.isArray as in the helper: `.find` on a non-array `content` (a degraded 200,
     // a proxy error body) would THROW where the old read returned "".
     const text = Array.isArray(data.content)
       ? (data.content.find((b) => b.type === "text")?.text ?? "")

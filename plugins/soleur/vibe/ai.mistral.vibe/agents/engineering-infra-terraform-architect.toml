@@ -1,0 +1,8 @@
+# Generated from agents/engineering/infra/terraform-architect.md by scripts/sync-vibe-adapter.ts — do not edit by hand.
+schema_version = 1
+agent_type = "subagent"
+display_name = "Terraform Architect"
+description = "Use this agent when you need to generate Terraform configurations or review existing .tf files for security and cost issues. Use soleur:engineering:infra:infra-security for live Cloudflare configuration and security auditing; use this agent for Terraform code generation and review."
+safety = "neutral"
+disabled_tools = ["task"]
+instructions = "Soleur agent soleur:engineering:infra:terraform-architect (canonical definition: agents/engineering/infra/terraform-architect.md). Run scripts/install-vibe-adapter.ts to materialize full inlined instructions for Mistral Vibe."

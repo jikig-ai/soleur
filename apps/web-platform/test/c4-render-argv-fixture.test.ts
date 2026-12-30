@@ -174,17 +174,22 @@ type Site = { role: "spawn" | "noise" | "operator-tool"; kinds: Partial<Kinds> }
  *  bypasses the shim (or, for sandbox-canary.mjs, replays both paths);
  *  `noise` = a bare "bwrap" literal that is not a spawn target (PATH lookup,
  *  shim-file name) — listed so a NEW literal anywhere is still a reviewed
- *  diff; `operator-tool` = a hand-run shell script naming the real binary.
+ *  diff; `operator-tool` = a hand-run script that names or starts it.
  *  A third spawning file, a renamed export or a new use in an existing file
  *  reds the census: update this table in the same PR, deliberately. */
 const EXPECTED_SITES: Record<string, Site> = {
   "server/agent-outer-wrap.ts": { role: "spawn", kinds: { BWRAP_PATH: 3, literal: 1 } },
   "server/c4-render.ts": { role: "spawn", kinds: { BWRAP_BIN: 3, literal: 1 } },
-  "scripts/sandbox-canary.mjs": { role: "spawn", kinds: { literal: 2, bare: 4 } },
-  "scripts/plugin-root-sandbox-propagation-probe.mjs": { role: "noise", kinds: { bare: 1 } },
+  // bare: two of the five are captureRecorder() looking for a bwrap that must not exist and for its own recorder.
+  "scripts/sandbox-canary.mjs": { role: "spawn", kinds: { literal: 2, bare: 5 } },
+  // Deletes bwrap in a capture container; starts none.
+  "scripts/lib/in-image-bwrap-recorder.sh": { role: "noise", kinds: { literal: 1 } },
   "scripts/agent-outer-wrap-debug.sh": { role: "operator-tool", kinds: { BWRAP_PATH: 1, literal: 1 } },
   "scripts/bwrap-userns-seccomp-probe.sh": { role: "operator-tool", kinds: { literal: 1 } },
+  "scripts/opencode-exact-image-probe.mjs": { role: "operator-tool", kinds: { literal: 1 } },
   "scripts/remeasure-sdk-sandbox-network-cache.sh": { role: "operator-tool", kinds: { literal: 1 } },
+  // The model comparison, run by hand: its jail for the code that a model wrote (#14551). No server code calls it.
+  "scripts/model-compare.ts": { role: "operator-tool", kinds: { bare: 1 } },
 };
 const SPAWN_FILES = Object.entries(EXPECTED_SITES).filter(([, s]) => s.role === "spawn");
 
@@ -325,6 +330,8 @@ describe("absolute-path constants and literal census (Guard 3)", () => {
     "c4-render.ts": readFileSync(path.join(APP_ROOT, "server", "c4-render.ts"), "utf8"),
     "agent-outer-wrap.ts": readFileSync(path.join(APP_ROOT, "server", "agent-outer-wrap.ts"), "utf8"),
   };
+  let cachedAppScan: Record<string, Kinds> | undefined;
+  const getAppScan = (): Record<string, Kinds> => (cachedAppScan ??= scanTree(APP_ROOT));
 
   it("BWRAP_BIN and BWRAP_PATH are the absolute /usr/bin/bwrap (the shim cannot intercept them)", async () => {
     const c4 = await import("@/server/c4-render");
@@ -345,7 +352,7 @@ describe("absolute-path constants and literal census (Guard 3)", () => {
     expect(mutated["c4-render.ts"]).not.toBe(SRC["c4-render.ts"]); // the mutation applied
     expect(constantViolations(mutated).join("\n")).toContain('BWRAP_BIN want "/usr/bin/bwrap" got "bwrap"');
     // The census sees it too: the literal count of c4-render.ts drops and a bare spawn target appears.
-    const found = { ...scanTree(APP_ROOT), "server/c4-render.ts": censusSource(mutated["c4-render.ts"], ".ts") };
+    const found = { ...getAppScan(), "server/c4-render.ts": censusSource(mutated["c4-render.ts"], ".ts") };
     const v = censusViolations(found, EXPECTED_SITES);
     expect(v).toContain("server/c4-render.ts: literal want 1 got 0");
     expect(v).toContain("server/c4-render.ts: bare want 0 got 1");
@@ -359,7 +366,7 @@ describe("absolute-path constants and literal census (Guard 3)", () => {
   });
 
   it("the census equals the pinned per-file table (measured sites, exactly)", () => {
-    const found = scanTree(APP_ROOT);
+    const found = getAppScan();
     expect(censusViolations(found, EXPECTED_SITES), "update EXPECTED_SITES only after reviewing the new spawn path").toEqual([]);
     expect(SPAWN_FILES.map(([f]) => f).sort()).toEqual([
       "scripts/sandbox-canary.mjs",
@@ -369,7 +376,8 @@ describe("absolute-path constants and literal census (Guard 3)", () => {
   });
 
   it("a third spawning file is RED", () => {
-    const found = { ...scanTree(APP_ROOT) };
+    const baseline = getAppScan();
+    const found = { ...baseline };
     found["server/new-spawner.ts"] = censusSource(
       'import { spawn } from "node:child_process";\nspawn("/usr/bin/bwrap", ["--version"]);\n',
       ".ts",
@@ -379,7 +387,7 @@ describe("absolute-path constants and literal census (Guard 3)", () => {
       `unexpected bwrap site in server/new-spawner.ts: ${JSON.stringify(found["server/new-spawner.ts"])}`,
     );
     // A new use of a pinned constant in an existing file is RED too.
-    const extra = { ...scanTree(APP_ROOT) };
+    const extra = { ...baseline };
     extra["server/c4-render.ts"] = censusSource(
       SRC["c4-render.ts"] + "\nspawn(BWRAP_BIN, []);\n",
       ".ts",

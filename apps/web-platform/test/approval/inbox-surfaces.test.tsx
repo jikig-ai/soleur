@@ -5,9 +5,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { countOutstandingActionRequired, mergeAndRank, type InboxItemRowData } from "@/lib/inbox-severity";
-import { canonicalizeAction } from "@/server/approval/canonical";
+import { canonicalizeAction, canonicalizeVendAction } from "@/server/approval/canonical";
 import { computeActionHash } from "@/server/approval/hash-key";
 import { enrichApprovalInboxRows } from "@/server/approval/inbox-enrich";
+import { CREDENTIAL_VEND_TOOL } from "@/server/approval/tools";
+import { restVend } from "../helpers/vend-rest-fixture";
 import { APPROVAL_ID, CONVERSATION_ID, SAMPLES, TOOLS, WORKSPACE_ID, withoutCommit } from "./fixtures";
 
 const mockPush = vi.fn();
@@ -19,6 +21,11 @@ vi.mock("@/server/approval/ops", async (orig) => ({
   reportApprovalOp: (...a: unknown[]) => reportOp(...a),
 }));
 
+// The real renderers behind spies: a row can make one of them throw, and the card must never be built for an inbox load.
+vi.mock("@/server/approval/render", { spy: true });
+
+import { renderApprovalInboxTitle, renderApprovalView } from "@/server/approval/render";
+import { readStoredApproval, type StoredApprovalRow } from "@/server/approval/view-model";
 import { APPROVAL_TITLE_MAX_CHARS, InboxItemRow } from "@/components/inbox/inbox-item-row";
 
 const STATIC_TITLE = "An action needs your approval";
@@ -39,6 +46,9 @@ const row = (over: Partial<InboxItemRowData> = {}): InboxItemRowData => ({
 beforeEach(() => {
   mockPush.mockClear();
   reportOp.mockClear();
+  // mockReset also drops an unused `once` and restores the real function.
+  vi.mocked(renderApprovalInboxTitle).mockReset();
+  vi.mocked(renderApprovalView).mockReset();
   global.fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ ok: true }) }) as unknown as typeof fetch;
 });
 afterEach(cleanup);
@@ -243,6 +253,100 @@ describe("enrichApprovalInboxRows (GET /api/inbox)", () => {
     const { c, inFn } = client([]);
     expect(await enrichApprovalInboxRows(c, [other])).toEqual([other]);
     expect(inFn).not.toHaveBeenCalled();
+  });
+
+  // #13872 (CTO T22): every stored action is verified again on each inbox load, and a REST action now holds up to 64 KiB of
+  // JSON. A full page (100 rows) of the slowest bodies. The bound only catches a cost that stops being linear.
+  it("a full page of REST requests at the body cap is enriched in bounded time", { timeout: 60_000 }, async () => {
+    const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+    const rows: InboxItemRowData[] = [];
+    const data: unknown[] = [];
+    for (let i = 1; i <= 100; i++) {
+      const prefix = `{"body":"${i} `;
+      const { fields, bodyBytes } = restVend({ bodyText: `${prefix}${'\\"'.repeat(Math.floor((65_536 - prefix.length - 2) / 2))}"}` });
+      expect(bodyBytes).toBeGreaterThan(65_500);
+      const action = canonicalizeVendAction("rest", "api.github.com", fields);
+      const hash = computeActionHash({ toolName: CREDENTIAL_VEND_TOOL, workspaceId: WORKSPACE_ID, conversationId: CONVERSATION_ID, action });
+      data.push(stored({ id: id(i), tool_name: CREDENTIAL_VEND_TOOL, canonical_action: action, action_sha256: hash }));
+      rows.push(row({ id: id(1000 + i), source_ref: { approvalId: id(i), conversationId: CONVERSATION_ID } }));
+    }
+    const { c } = client(data);
+    let out: Awaited<ReturnType<typeof enrichApprovalInboxRows>> = [];
+    let ms = Infinity;
+    // Best of up to three: a busy host may slow one run, a quadratic scan slows them all.
+    for (let run = 0; run < 3 && ms >= 10_000; run++) {
+      const started = performance.now();
+      out = await enrichApprovalInboxRows(c, rows);
+      ms = performance.now() - started;
+    }
+    if (process.env.INBOX_COST_REPORT) process.stderr.write(`INBOX_COST_MS=${Math.round(ms)}\n`);
+    expect(out.filter((r) => r.title !== STATIC_TITLE)).toHaveLength(100);
+    expect(ms).toBeLessThan(10_000);
+  });
+
+  // #13946 (CTO T22): the inbox shows a title, never a card, and a long page must not hold the server's one thread.
+  const nth = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+  const page = (n: number) => ({
+    rows: Array.from({ length: n }, (_, i) => row({ id: nth(1000 + i), title: `static ${i}`, source_ref: { approvalId: nth(i), conversationId: CONVERSATION_ID } })),
+    data: Array.from({ length: n }, (_, i) => stored({ id: nth(i) })),
+  });
+
+  it("an inbox load builds no card", async () => {
+    const { rows, data } = page(3);
+    const out = await enrichApprovalInboxRows(client(data).c, rows);
+    expect(out.every((r) => r.title.startsWith("Approval needed: "))).toBe(true);
+    expect(renderApprovalInboxTitle).toHaveBeenCalledTimes(3);
+    expect(renderApprovalView).not.toHaveBeenCalled();
+  });
+
+  it.each([["that verify", {}], ["that do not verify", { action_sha256: "0".repeat(64) }]])(
+    "other work gets a turn at least once every ten approval rows (rows %s), and the order is kept",
+    async (_n, over) => {
+      const { rows, data } = page(45);
+      const other = (i: number) => row({ id: nth(2000 + i), source: "system", source_ref: null, title: `system ${i}` });
+      const mixed = rows.flatMap((r, i) => (i % 3 === 0 ? [other(i), r] : [r]));
+      let done = 0;
+      const counted = data.map((d) => Object.defineProperty({ ...d, ...over }, "action_sha256", { enumerable: true, get: () => (done++, "action_sha256" in over ? over.action_sha256 : hash) }));
+      const { c } = client(counted);
+      const gaps: number[] = [];
+      let seen = 0;
+      let running = true;
+      const turn = () => {
+        gaps.push(done - seen);
+        seen = done;
+        if (running) setImmediate(turn);
+      };
+      setImmediate(turn);
+      const out = await enrichApprovalInboxRows(c, mixed);
+      running = false;
+      gaps.push(done - seen);
+      expect(done).toBe(45);
+      expect(Math.max(...gaps)).toBeLessThanOrEqual(10);
+      expect(out.map((r) => r.id)).toEqual(mixed.map((r) => r.id));
+    },
+  );
+
+  it("a title that cannot be built keeps the static title for that row only, and the load reports it once", async () => {
+    const { rows, data } = page(5);
+    const boom = new Error("synthetic title fault");
+    for (const title of ["title 1", null, "title 3", null, "title 5"]) {
+      vi.mocked(renderApprovalInboxTitle).mockImplementationOnce(() => {
+        if (title === null) throw boom;
+        return title;
+      });
+    }
+    const out = await enrichApprovalInboxRows(client(data).c, rows);
+    expect(out.map((r) => r.title)).toEqual(["title 1", "static 1", "title 3", "static 3", "title 5"]);
+    expect(out.every((r) => r.approval?.status === "pending")).toBe(true);
+    expect(reportOp.mock.calls).toEqual([["inboxEnrichFailed", boom, { extra: { cause: "title", rows: 2 } }]]);
+  });
+
+  it("the approval page's read still answers unverifiable (shape) when the card cannot be built", () => {
+    vi.mocked(renderApprovalView).mockImplementationOnce(() => {
+      throw new Error("synthetic card fault");
+    });
+    expect(readStoredApproval(stored() as unknown as StoredApprovalRow)).toEqual({ kind: "unverifiable", cause: "shape" });
+    expect(readStoredApproval(stored() as unknown as StoredApprovalRow).kind).toBe("ok");
   });
 
   it("asks only for the ids the rows point at (one batched read)", async () => {

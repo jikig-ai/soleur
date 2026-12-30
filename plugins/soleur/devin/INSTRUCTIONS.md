@@ -82,6 +82,7 @@ If you see a transient warning such as "plugin ... is in your settings but its c
 | SendMessage / ListAgents | `read_subagent` reads a subagent's result. There is NO continue-with-context send and no agent listing, so re-spawn with `run_subagent`, passing the prior report in the prompt. Wire names measured (`devin-matcher-parity.test.sh` DEVIN_TOOLS, ADR-223) |
 | TaskCreate / TaskGet / TaskList / TaskUpdate / TaskStop | `todo_write` tool |
 | RemoteTrigger / PushNotification / ScheduleWakeup / CronCreate / CronDelete / CronList | No equivalent. Report the unsupported gate rather than simulating it |
+| EnterWorktree / ExitWorktree | No equivalent, and normally not needed: `worktree-manager.sh` creates the worktree itself. Only its exit code 75 asks for them, when a sandbox keeps `.git/worktrees` read-only. If that exit appears here, rerun the same command outside the sandbox, with approval where that is needed. Report the unsupported gate only if that is refused or not possible; do not commit on the main checkout |
 | Workflow scripts | Translate orchestration to available tools; do not execute Claude tool calls as shell JavaScript |
 
 Soleur skills are exposed as Devin slash commands (`/soleur:<skill>`). When a slash command is invoked, Devin loads the skill's `SKILL.md` and treats its body as the prompt. Follow the skill's full workflow and referenced files; do not stop after reading it, reproduce it selectively, or ask the user to run the next stage.

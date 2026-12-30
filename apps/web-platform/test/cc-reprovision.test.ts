@@ -78,6 +78,12 @@ vi.mock("@/server/git-worktree-validity", () => ({
   evaluateAgentReadiness: mockEvaluateAgentReadiness,
 }));
 
+const { mockReplaceStale } = vi.hoisted(() => ({ mockReplaceStale: vi.fn() }));
+vi.mock("@/server/stale-workspace-copy", () => ({ replaceStaleCopyOnWarmTurn: mockReplaceStale }));
+vi.mock("@/server/quiet-window", () => ({ newAgentSessionsRefused: vi.fn() }));
+
+import { RepoNotReadyError } from "@/server/repo-readiness";
+import { WorkspaceNotReadyError } from "@/server/workspace-not-ready";
 import { reprovisionWorkspaceOnDispatch, type ReprovisionObserver } from "@/server/cc-reprovision";
 import { withWorkspacePermissionLock } from "@/server/workspace-permission-lock";
 // The breadcrumb module is NOT mocked — it runs for real and emits through the
@@ -403,4 +409,46 @@ describe("reprovisionWorkspaceOnDispatch — ReprovisionObserver.recloned (#1389
     await expect(reprovisionWorkspaceOnDispatch(USER, observe)).resolves.toBe("ok");
     expect(observe.recloned).toBeUndefined();
   });
+});
+
+// #14806 (cto-ruling-pr-1b-1.md Q5): the stale-copy step of a warm turn.
+describe("reprovisionWorkspaceOnDispatch — a leftover copy on a warm turn", () => {
+  const warm = { warmTurn: { conversationId: "conv-1", sessionWorkspaceId: "ws-of-session", conversationWorkspaceId: "ws-of-conversation" } };
+  // Braces: vitest runs a function returned from beforeEach as a cleanup, and a mock is a function.
+  beforeEach(() => {
+    mockReplaceStale.mockResolvedValue("kept");
+  });
+
+  it("never runs without the flag (the unawaited cold call)", async () => {
+    await reprovisionWorkspaceOnDispatch(USER, {});
+    expect(mockReplaceStale).not.toHaveBeenCalled();
+  });
+
+  it("runs before the ready check, with the membership-verified id and this conversation's own session", async () => {
+    mockIsReadyGitWorkTree.mockReturnValue(true);
+    await reprovisionWorkspaceOnDispatch(USER, {}, warm);
+    expect(mockReplaceStale.mock.calls).toEqual([[USER, ACTIVE, warm.warmTurn]]);
+    expect(mockReplaceStale.mock.invocationCallOrder[0]).toBeLessThan(mockIsReadyGitWorkTree.mock.invocationCallOrder[0]);
+  });
+
+  it.each(["replaced", "refused"] as const)("%s: published, and nothing is cloned here", async (outcome) => {
+    mockReplaceStale.mockResolvedValue(outcome);
+    const observe: ReprovisionObserver = {};
+    expect(await reprovisionWorkspaceOnDispatch(USER, observe, warm)).toBe("ok");
+    expect(observe).toEqual({ staleCopy: outcome });
+    expect(mockEnsureWorkspaceRepoCloned).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["old copy", () => new WorkspaceNotReadyError({ kind: "old-copy" })],
+    ["setup running", () => new RepoNotReadyError("cloning", "m")],
+  ])(
+    "%s: the error reaches the caller unreported, so the turn cannot run in the old copy",
+    async (_n, make) => {
+      const err = make();
+      mockReplaceStale.mockRejectedValue(err);
+      await expect(reprovisionWorkspaceOnDispatch(USER, {}, warm)).rejects.toBe(err);
+      expect(mockReportSilentFallback).not.toHaveBeenCalled();
+    },
+  );
 });

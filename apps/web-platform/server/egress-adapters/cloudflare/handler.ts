@@ -4,7 +4,7 @@
  * Bridges a WHATWG Fetch `Request` to `@/server/credential-broker/intercept` while upholding all
  * four adapter obligations from `intercept-contract.ts`:
  *   1. Bounded body read (`VEND_BODY_CAP_BYTES + 1`) via `fromCloudflareOutboundRequest`.
- *   2. Memoized `body()` bytes forwarded identically on `inject`.
+ *   2. Memoized `body()` bytes forwarded identically on `inject`, or for class `graphql` the verdict's body (#14892).
  *   3. Credential attachment happens ONLY in the caller's secrets stage on `action === "inject"`,
  *      and only after verifying HTTPS scheme without userinfo and complete bounded body.
  *   4. `stripHeaders` removed using `normalizeHeaderName` from `@/server/credential-broker/intercept`.
@@ -13,7 +13,10 @@
  * returns the core's `internalReply` (preserving CTO R1 git-protocol replies on git POST legs).
  */
 import {
+  API_HOST,
+  GRAPHQL_TARGET,
   internalReply,
+  mayBeGraphql,
   normalizeHeaderName,
   VEND_BODY_CAP_BYTES,
   type BrokerReply,
@@ -78,6 +81,9 @@ function isSafeHttpsInjectUrl(rawUrl: string): boolean {
   }
 }
 
+/** The one address whose requests carry the core's own body. */
+const GRAPHQL_URL = `https://${API_HOST}${GRAPHQL_TARGET}`;
+
 export function cloudflareReplyToResponse(reply: Readonly<BrokerReply>): Response {
   const body: BodyInit = typeof reply.body === "string" ? reply.body : new Uint8Array(reply.body);
   return new Response(body, {
@@ -129,7 +135,14 @@ export async function handleCloudflareOutboundRequest(
           reportFault(fault, "unsafe-inject");
           return { action: "reject", outcome: "deny", response: cloudflareReplyToResponse(internalReply(rawFieldsOf(input))) };
         }
-        const request = buildInjectedRequest(input.request, verdict.stripHeaders ?? [], read.bytes);
+        const graphql = verdict.class === "graphql";
+        if (graphql ? input.request.url !== GRAPHQL_URL || verdict.body.byteLength === 0 : mayBeGraphql(req.host, req.requestTarget)) {
+          reportFault(fault, "unsafe-inject");
+          return { action: "reject", outcome: "deny", response: cloudflareReplyToResponse(internalReply(rawFieldsOf(input))) };
+        }
+        // The client's length is that of the client's body, so it goes when the body does.
+        const strip = graphql ? [...verdict.stripHeaders, "content-length"] : (verdict.stripHeaders ?? []);
+        const request = buildInjectedRequest(input.request, strip, graphql ? verdict.body : read.bytes);
         return {
           action: "inject",
           class: verdict.class,
@@ -144,7 +157,13 @@ export async function handleCloudflareOutboundRequest(
           outcome: verdict.outcome,
           response: cloudflareReplyToResponse(verdict.reply),
         };
+      case "forward":
+        // PR-3e (CTO O5): not carried out here yet. ADR-325: this adapter needs a forward arm before any production use.
+        reportFault(fault, "unsupported-outcome");
+        return { action: "reject", outcome: "deny", response: cloudflareReplyToResponse(internalReply(rawFieldsOf(input))) };
       default: {
+        // Exhaustive at build time; a value outside the type is still refused at run time.
+        verdict satisfies never;
         reportFault(fault, "unsupported-outcome");
         return { action: "reject", outcome: "deny", response: cloudflareReplyToResponse(internalReply(rawFieldsOf(input))) };
       }
