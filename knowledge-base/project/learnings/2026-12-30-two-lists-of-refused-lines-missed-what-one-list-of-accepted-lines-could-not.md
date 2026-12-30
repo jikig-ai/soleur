@@ -44,9 +44,11 @@ found. The second finding of the same kind is the moment to turn the list round,
 
 ## Session Errors
 
-1. **Suites that a privacy hook had refused by name ran twice as members of something larger.** First a loop ran `r2-p4-fence.test.sh`, later `scripts/pre-push-ratchet-lane.sh` ran
-   `fixture-relative-assert.test.sh` as a fixed member. Recovery: both results were set aside and told to the user; CI decides these suites; `--affected` was previewed first and not
-   run, because it selects all three. **Prevention:** print the members of a runner before the first start and compare them with what was refused (routed to the review reference).
+1. **A suite was called refused because of the suites beside it.** A privacy hook refused commands that named `r2-p4-fence.test.sh`, `r2-state-move.test.sh` and
+   `fixture-relative-assert.test.sh` together. A loop then ran the first one all the same, as a member of a list; that result was set aside and told to the user. The third one is
+   not refused when it is started alone. Its red result from the ratchet lane was set aside as well, so a real defect (four writes in `scripts/pr-stateless-plan.sh` without
+   `assert_fixture_dir`) came out only after the verification pass. Recovery: the suite ran alone, the defect was fixed, and the review got one more round; CI decides the two `r2`
+   suites. **Prevention:** try each suite alone before you call it refused, and print the members of a runner before the first start (routed to the review reference).
 2. **The fix for the inert values broke a closed set.** The new footer named the file by its path, which only a fixed set of files may do. The suite that says so was in the list of
    suites to run, but the commit went out before its verdict. Recovery: the sentence says it without the path. **Prevention:** wait for every suite that names an edited file before
    the commit, or say that they are still running.
@@ -57,6 +59,9 @@ found. The second finding of the same kind is the moment to turn the list round,
 5. **A status message said that both relay suites had passed when one was still queued.** Recovery: corrected in the next message. **Prevention:** read the verdict file, not the plan.
 6. **Commands that set an environment variable and committed, or did work before a push, were refused by hooks.** Recovery: stage, commit, scan and push as separate calls.
    **Prevention:** already enforced by the hooks.
+7. **The bullet that this learning routed to the review reference broke a guard itself.** It quoted a command that starts with `bash scripts/`, a path that depends on the current
+   directory, and `apps/web-platform/test/plugin-root-anchoring.test.ts` (row R2) refuses each new one. Recovery: the text names the option and the script. **Prevention:** run the
+   repository-wide guards of `ready-run-wait.md` after the learning commit and before the last review seat, not at the end.
 
 ## Related
 
