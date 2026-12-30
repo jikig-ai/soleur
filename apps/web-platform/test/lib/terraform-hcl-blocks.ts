@@ -21,7 +21,8 @@
 /**
  * Strip `#`, `//`, and `/* *\/` HCL comments while respecting double-quoted
  * strings (backslash escapes included); newlines are preserved so line
- * structure survives. Lifted from seo-config-rules.test.ts (#8364 review):
+ * structure survives. An HCL quoted string is single-line, so a newline ends
+ * one: an unbalanced quote (heredoc prose) must not hide the comments below it. Lifted from seo-config-rules.test.ts (#8364 review):
  * the pin suites' assertions are all regexes over extracted text, so a
  * commented-out `rules {}` block — or a `status_code = 301` inside a
  * comment — must never satisfy them.
@@ -39,7 +40,7 @@ export function stripHclComments(src: string): string {
           out += src[i + 1];
           i++;
         }
-      } else if (ch === '"') {
+      } else if (ch === '"' || ch === "\n") {
         inString = false;
       }
       continue;

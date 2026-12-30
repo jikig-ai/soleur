@@ -29,3 +29,10 @@ soleur:plan, soleur:deepen-plan, and the CTO, CPO, simplicity, architecture, Ter
 - constraint: 14883 and 14893 belong to other sessions.
 - constraint: Ask me before the apply on the web hosts.
 - ci-is-the-gate: Rely on CI for heavy tests.
+
+## Environment reads for the fr_s2_probe removal
+
+Read with `gh api -i repos/jikig-ai/soleur/environments/<name>` just before the commit that removes the four lines (plan Phase 4).
+
+- 2026-12-30T10:46:25Z `environments/fr-s2-probe`: `HTTP/2.0 404 Not Found`
+- 2026-12-30T10:46:26Z `environments/infra-privileged`: `HTTP/2.0 200 OK`

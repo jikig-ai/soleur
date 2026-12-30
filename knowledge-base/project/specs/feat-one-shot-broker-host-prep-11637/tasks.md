@@ -34,10 +34,10 @@ One commit per phase. The plan holds the detail. The broker stays off: no flag, 
 
 ## 4. Leftovers
 
-- [ ] 4.1 Read both environments again and append the reads to `session-state.md`. Stop here if `fr-s2-probe` is not 404
-- [ ] 4.2 Delete the two target lines and the two census entries
-- [ ] 4.3 `stripHclComments`: a newline ends a string. Two test files import it and drop their copies
-- [ ] 4.4 TS-E1 row, seen red without the anchor
+- [x] 4.1 Read both environments again and append the reads to `session-state.md`. Stop here if `fr-s2-probe` is not 404
+- [x] 4.2 Delete the two target lines and the two census entries
+- [x] 4.3 `stripHclComments`: a newline ends a string. Two test files import it and drop their copies
+- [x] 4.4 TS-E1 row, seen red without the anchor
 
 ## 5. Records
 

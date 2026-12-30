@@ -35,6 +35,7 @@ import { execSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
+import { stripHclComments } from "../../lib/terraform-hcl-blocks";
 
 const REPO_ROOT = resolve(__dirname, "../../../../..");
 const SENTRY_DIR = resolve(__dirname, "../../../infra/sentry");
@@ -75,46 +76,6 @@ interface RoutingFindings {
   routedWithoutMonitor: string[];
   /** Labels listed more than once in `monitor_ids`. */
   duplicateRoutes: string[];
-}
-
-// Remove `#` / `//` line comments and `/* ... */` block comments (multi-line
-// too), outside double-quoted strings, so `"... (#1234)"` survives. Newlines
-// inside a block comment are kept so line structure is preserved. HCL quoted
-// strings are single-line, so a newline ends string state (heredoc recovery).
-function stripComments(src: string): string {
-  let out = "";
-  let inStr = false;
-  let i = 0;
-  while (i < src.length) {
-    const c = src[i];
-    if (inStr) {
-      if (c === "\\") {
-        out += src.slice(i, i + 2);
-        i += 2;
-        continue;
-      }
-      if (c === '"' || c === "\n") inStr = false;
-      out += c;
-      i++;
-      continue;
-    }
-    if (c === '"') {
-      inStr = true;
-      out += c;
-      i++;
-    } else if (c === "#" || (c === "/" && src[i + 1] === "/")) {
-      while (i < src.length && src[i] !== "\n") i++;
-    } else if (c === "/" && src[i + 1] === "*") {
-      const end = src.indexOf("*/", i + 2);
-      const stop = end === -1 ? src.length : end + 2;
-      out += src.slice(i, stop).replace(/[^\n]/g, "");
-      i = stop;
-    } else {
-      out += c;
-      i++;
-    }
-  }
-  return out;
 }
 
 // Net `{[(` minus `}])` on a comment-stripped line, ignoring string contents.
@@ -229,7 +190,7 @@ function unsupportedConfigFiles(names: string[]): string[] {
 function declaredMonitors(files: Record<string, string>): string[] {
   const labels: string[] = [];
   for (const name of Object.keys(files).filter(isTf)) {
-    for (const m of stripComments(files[name]).matchAll(
+    for (const m of stripHclComments(files[name]).matchAll(
       /^resource "sentry_cron_monitor" "([a-z0-9_]+)"/gm,
     )) {
       labels.push(m[1]);
@@ -247,7 +208,7 @@ function routeList(src: string | undefined): {
 } {
   const none = { found: false, expressions: [], elements: [] };
   if (src === undefined) return none;
-  const [body] = blockBodies(stripComments(src).split("\n"), ALERT_HEADER_RE);
+  const [body] = blockBodies(stripHclComments(src).split("\n"), ALERT_HEADER_RE);
   if (!body) return none;
   const v = attributeValue(body, "monitor_ids", "[");
   if (v === null) return none;
@@ -267,7 +228,7 @@ function unroutedEntries(files: Record<string, string>): {
   let found = false;
   const entryRe = /^"?([a-z0-9_]+)"?\s*[=:]\s*"((?:[^"\\]|\\.)*)"$/;
   for (const name of Object.keys(files).filter(isTf).sort()) {
-    const lines = stripComments(files[name]).split("\n");
+    const lines = stripHclComments(files[name]).split("\n");
     for (const body of blockBodies(lines, /^locals\s*\{\s*$/)) {
       const v = attributeValue(body, "cron_monitor_alert_unrouted", "{");
       if (v === null) continue;
@@ -872,9 +833,41 @@ describe("cron-monitor routing parity (Guard 1, #8630)", () => {
     expect(isClean(empty), formatFindings(empty)).toBe(true);
   });
 
+  it("row 24 (decoy): either attribute quoted inside a string value before the real one counts for nothing", () => {
+    const routeDecoy = `  name = "see monitor_ids = [sentry_cron_monitor.decoy_route.id]"`;
+    const mapDecoy = `  note = "cron_monitor_alert_unrouted = { decoy_map = 1 } (#1)"`;
+    const alert = alertFile([ref("alpha")], { beta: "ok (#1)" })
+      .replace(/^locals \{$/m, (h) => `${h}\n${mapDecoy}`)
+      .replace(/^resource "sentry_alert".*$/m, (h) => `${h}\n${routeDecoy}`);
+    // The decoys are in the text, each ahead of the attribute it imitates.
+    expect(alert.indexOf(mapDecoy)).toBeGreaterThan(-1);
+    expect(alert.indexOf(mapDecoy)).toBeLessThan(alert.indexOf("\n  cron_monitor_alert_unrouted = {"));
+    expect(alert.indexOf(routeDecoy)).toBeGreaterThan(-1);
+    expect(alert.indexOf(routeDecoy)).toBeLessThan(alert.indexOf("\n  monitor_ids = ["));
+    const f = checkRouting({
+      "cron-monitors.tf": monitorBlock("alpha") + monitorBlock("beta"),
+      [ALERT_FILE]: alert,
+    });
+    expect(isClean(f), formatFindings(f)).toBe(true);
+  });
+
+  it("row 25: a quote left open on one line does not hide the comments below it", () => {
+    expect(stripHclComments('a = "x\n# gone\n')).not.toContain("gone");
+    const alert = alertFile([ref("beta")]).replace(
+      /^ {2}monitor_ids = \[$/m,
+      (h) => `  name = "open\n  /*\n  monitor_ids = [${ref("alpha")}]\n  */\n${h}`,
+    );
+    expect(alert).toContain(`  monitor_ids = [${ref("alpha")}]\n  */`);
+    const f = checkRouting({
+      "cron-monitors.tf": monitorBlock("alpha") + monitorBlock("beta"),
+      [ALERT_FILE]: alert,
+    });
+    expect(f.unrouted).toEqual(["alpha"]);
+  });
+
   it("row 22 (parity): the binding gate's cron-bound literal names the alert address declared in the .tf", () => {
     const labels = [
-      ...stripComments(readFileSync(resolve(SENTRY_DIR, ALERT_FILE), "utf-8")).matchAll(
+      ...stripHclComments(readFileSync(resolve(SENTRY_DIR, ALERT_FILE), "utf-8")).matchAll(
         /^resource "sentry_alert" "([a-z0-9_]+)"/gm,
       ),
     ].map((m) => m[1]);
