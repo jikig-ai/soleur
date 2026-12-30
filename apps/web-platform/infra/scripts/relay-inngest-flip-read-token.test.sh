@@ -1347,7 +1347,7 @@ scan_leaks() { # <base>: dirs whose out*/argv.log holds a window
 scan_hex() {
   local base="$1" sandbox="$2" d out="" stripped
   for d in "$base"/*/; do
-    stripped="$(sed -E 's/(approval_digest=|digest=|--plan-digest )[0-9a-f]+//g' "$d"out* 2>/dev/null)" || stripped=""
+    stripped="$(sed -E 's/(approval_digest=|digest=|--plan-digest )[0-9a-f]+//g' "$d"out* 2>/dev/null)" || { out+=" ${d%/}(unread)"; continue; }
     stripped="${stripped//"$sandbox"/}"
     if grep -qE '[0-9a-f]{12}' <<<"$stripped"; then out+=" ${d%/}"; fi
   done
@@ -1378,11 +1378,18 @@ got="$(scan_hex "$SBX/ctl-path" "$hexpath")"
 r=1; [[ "$got" == " $SBX/ctl-path/stray" ]] && r=0
 check "$r" "lk.0b control: a sandbox path with 16 hex characters is not flagged, and a stray hex run beside the same path is (flagged:${got})"
 
+# Each scan below passes when it finds nothing, so first: there are runs, and the output of each can be read.
+n=0 unread=""
+for d in "$SBX"/runs/*/; do n=$((n + 1)); [[ -r "${d}out" ]] || unread+=" ${d%/}"; done
+r=1; [[ "$n" -gt 1 && -z "$unread" ]] && r=0
+check "$r" "lk.0c the scans have something to read: ${n} runs, each with a readable output${unread:+ (none in:$unread)}"
+
 leaks="$(scan_leaks "$SBX/runs")"
 r=1; [[ -z "$leaks" ]] && r=0
 check "$r" "lk.1 no 12-character window of a value or of its sha256/sha1/md5 in any output or argv log${leaks:+ (leaked:$leaks)}"
 
-r=1; if hexes="$(scan_hex "$SBX/runs" "$SBX")" && [[ -z "$hexes" ]]; then r=0; fi
+hexes="$(scan_hex "$SBX/runs" "$SBX")"
+r=1; [[ -z "$hexes" ]] && r=0
 check "$r" "lk.2 every 12+ hex run in any output sits in a digest=, approval_digest= or --plan-digest field${hexes:+ (stray:$hexes)}"
 
 refused="$(scan_refused "$SBX/runs")"
@@ -1390,9 +1397,9 @@ r=1; [[ -z "$refused" ]] && r=0
 check "$r" "lk.3 zero unmodelled stub calls across all runs (no -json, no TF_LOG reaching terraform)${refused:+ (refused:$refused)}"
 
 printf '\nrelay-inngest-flip-read-token: %d passed, %d failed\n' "$PASS" "$FAIL"
-# Measured: 128 cases (#14331 PR B added pf.7b and lk.0b; before it, #14331 added pf.8b, pf.9b, pf.10c, pf.15, pf.16, pf.17, pf.17b, w.20 twice and v.20 to v.23
+# Measured: 129 cases (#14331 PR B added pf.7b, lk.0b and lk.0c; before it, #14331 added pf.8b, pf.9b, pf.10c, pf.15, pf.16, pf.17, pf.17b, w.20 twice and v.20 to v.23
 # to the 113 of #12158 PR 2). Exact, no slack: a vanished row reds the floor. Raise it in the same edit that adds a row.
-MIN_CASES=128
+MIN_CASES=129
 if [[ "$((PASS + FAIL))" -lt "$MIN_CASES" ]]; then
   printf '[VACUITY] only %d cases ran, floor %d\n' "$((PASS + FAIL))" "$MIN_CASES" >&2
   exit 1
