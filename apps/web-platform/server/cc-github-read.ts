@@ -223,14 +223,14 @@ export type CcBrokerPostureKind = "off" | "refused" | "admitted";
  * otherwise). Static text: it interpolates nothing user-controlled (the connected repo is already named by the dispatcher).
  * Every obligation is pinned by its own assertion in a test; there is no automated detector for model prose.
  *
- * #11637 PR-3b2 (CPO fix-round P1): the "turn Agent web access off ... restores `gh`" remedy is true only at broker posture
+ * #11637 PR-3b2 (CPO fix-round P1): the "turn Agent web access off ... restores read-only `gh`" remedy is true only at broker posture
  * `off`. With the broker flag on, turning web access off gives the `web-off` refusal, so every other posture drops that
  * sentence and adds nothing in its place (the session's GitHub-unavailable or BROKER_LIVE section already says what to do). `off` is today's text.
  */
 export function ccGithubReadPromptAddendum(brokerPostureKind: CcBrokerPostureKind): string {
   const webOffRemedy =
     brokerPostureKind === "off"
-      ? "The workspace owner can turn Agent web access off in Settings > Scope Grants, which restores `gh` and removes web browsing; " +
+      ? "The workspace owner can turn Agent web access off in Settings > Scope Grants, which restores read-only `gh` and removes web browsing; " +
         "it takes effect in a new conversation.\n"
       : "";
   return (
@@ -276,7 +276,7 @@ export function ccGithubReadUnavailableLine(reason: CcGithubReadReason, brokerPo
     "any earlier statement that `gh` is authenticated or that git is credentialed automatically, and any earlier guidance to offer " +
     "to file an issue (no issue-filing tool exists in this session: give the user ready-to-paste text). Never ask the user for a token." +
     (brokerPostureKind === "off"
-      ? " The workspace owner can turn Agent web access off in Settings > Scope Grants, which restores `gh`; it takes " +
+      ? " The workspace owner can turn Agent web access off in Settings > Scope Grants, which restores read-only `gh`; it takes " +
         "effect in a new conversation."
       : "");
   if (reason === "no-repo-or-installation") {

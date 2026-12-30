@@ -438,6 +438,7 @@ import {
   resolveCcGithubReadRegistration,
   type CcGithubReadRegistration,
 } from "./cc-github-read";
+import { ccGithubShellDirective } from "./cc-github-shell-text";
 
 // Sentry mirror debounce (`mirrorWithDebounce`) lives in `./observability`
 // (#3369). Per-(userId, errorClass) 5-minute TTL prevents a misconfigured
@@ -760,29 +761,11 @@ export const CC_REGISTERED_PLATFORM_TOOL_NAMES: readonly string[] = [
 // to a per-dispatch copy of the base list (see the `registeredPlatformToolNames`
 // resolve) when c4 is eligible for the user this dispatch.
 
-// feat-one-shot-concierge-gh-403 — kills the model's FALSE-CONFIDENCE 403
-// diagnosis. The Concierge runs `gh` inside the sandbox and, seeing a bare 403,
-// used to invent "the installation lacks issues:write — file via the UI" and
-// tell the user to re-consent. That is wrong: the org grant already exists; a
-// 403 is almost always a wrong-installation token, which the platform heals
-// server-side. This directive forbids the model from guessing a cause or
-// dispensing GitHub-App-settings advice. Appended unconditionally to the
-// Concierge system prompt (AC5 greps for the sentinel below).
-const GH_403_PROMPT_DIRECTIVE =
-  "## GitHub `gh` errors\n" +
-  "If a `gh` command returns a 403 (Forbidden) or similar auth error, report " +
-  "the LITERAL command output and HTTP status to the user verbatim. Do NOT " +
-  "speculate about which permission or scope is missing, and do NOT tell the " +
-  "user to change GitHub App permissions, approve new permissions, or " +
-  "re-consent — the Soleur platform diagnoses and repairs installation/" +
-  "permission issues server-side and will retry with the correct installation " +
-  "automatically. State only what the error literally says.";
-
 // #10455 c — a Bash call can fail because the platform's command sandbox did not start (the #10445 outage shape).
 // The model sees the RAW single-line error from the helper or bubblewrap (the SDK-visible tool_result cannot be
 // rewritten); only the user-facing stream is replaced by a plain notice. This directive keys on the raw line, keeps
 // the model from echoing it, and bounds the retry. It deliberately carves out the "report LITERAL output verbatim"
-// rule of GH_403_PROMPT_DIRECTIVE above, for these sandbox error lines only. It does not claim the command did not
+// rule of `ccGithubShellDirective` (cc-github-shell-text.ts), appended before it, for these sandbox error lines only. It does not claim the command did not
 // run: a tenant or a prompt-injected file can print such a line after a command that ran.
 export const BASH_UNAVAILABLE_PROMPT_DIRECTIVE =
   "## Command execution unavailable\n" +
@@ -802,10 +785,8 @@ export const BASH_UNAVAILABLE_PROMPT_DIRECTIVE =
 // #5041 follow-up — when no entitled GitHub token was minted for this
 // dispatch, the sandbox network allowlist is empty and every gh/git network
 // command dies at the proxy with a transport-shaped `Forbidden`. Without this
-// addendum the unconditional directives above tell the agent it is
-// authenticated and that the platform auto-heals 403s — both false in exactly
-// this state — so it retries gh fruitlessly and relays a promise that will
-// never be kept. Mirrors the capability-gated c4PromptAddendum pattern: tell
+// addendum the baseline directive tells the agent it is authenticated, which
+// is false in exactly this state, so it retries gh fruitlessly. Mirrors the capability-gated c4PromptAddendum pattern: tell
 // the model about the capability it does NOT have.
 const GH_NO_NETWORK_PROMPT_ADDENDUM =
   "## GitHub access unavailable in this session\n" +
@@ -820,13 +801,16 @@ const GH_NO_NETWORK_PROMPT_ADDENDUM =
 // #11637 PR-3b2 review (CPO P4): every OTHER session with no GitHub token: a connected repository whose mint failed, a
 // session that cannot write, a degraded repository read, a flag-1 refusal, an admitted session whose chain did not go live
 // (except a fork-network refusal, which gets its own section: egressChainPromptSection).
-// It names no cause and no remedy, so it never sends an Owner to disconnect a connected repository. GH_NO_NETWORK (the Set
+// It names one possible cause the Owner can check (#12668: a renamed repository) and no remedy, so it never sends an Owner to
+// disconnect a connected repository. GH_NO_NETWORK (the Set
 // Up Project text) is kept only for a session whose repository read says "not connected" and was not degraded.
 const GH_UNAVAILABLE_PROMPT_ADDENDUM =
   "## GitHub access unavailable in this session\n" +
   "`gh` and git network commands (push/fetch/pull/ls-remote) have no GitHub access in this session. Do NOT run them: " +
   "they will fail, and the platform will not retry them. Use the GitHub platform tools if they are in your tool list. If " +
-  "the user asks for something those tools can't do, tell them it can't be done from this conversation right now.";
+  "the user asks for something those tools can't do, tell them it can't be done from this conversation right now. Package " +
+  "downloads may fail too. A renamed repository is one possible cause: the workspace owner can check the repository's name " +
+  "on GitHub.";
 
 /**
  * #11637 PR-3e (CTO N5; CLO L7, K7): whether a session refused at this stage still reads GitHub without a credential, given
@@ -3985,9 +3969,16 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
   if (args.routineAuthoring) {
     effectiveSystemPrompt += `\n\n${ROUTINE_AUTHORING_DIRECTIVE}`;
   }
-  // Always append the gh-403 honesty directive (feat-one-shot-concierge-gh-403)
-  // — independent of repo/flag state, since any conversation can run `gh`.
-  effectiveSystemPrompt += `\n\n${GH_403_PROMPT_DIRECTIVE}`;
+  // #12668: what the shell can do on GitHub, and the words for what it can't. Not for support, which has no shell. The live
+  // forwarder is not known yet, so the entitlement stands in for it: at worst a session claims less reading than it has.
+  if (args.persona !== "support") {
+    effectiveSystemPrompt += `\n\n${ccGithubShellDirective({
+      hasToken: Boolean(ghToken),
+      webGranted: webEgressEntitled === true,
+      pushTool: approvalToolNames.length > 0,
+      readsCi: (Boolean(ghToken) && webEgressEntitled !== true) || readToolNames.length > 0,
+    })}`;
+  }
   // #10455 c — plain-language handling of a sandbox start failure (carves out the verbatim rule above).
   effectiveSystemPrompt += `\n\n${BASH_UNAVAILABLE_PROMPT_DIRECTIVE}`;
   // #13891 (U4, V5) — while a git-data marker holds for this user's worktree, tell the agent not to claim the work is
@@ -4006,11 +3997,10 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
   });
   if (filesNotice) effectiveSystemPrompt += `\n\n${filesNotice}`;
   // feat-reasoning-chat-boxes (#5370) — narrate/summarize are always registered,
-  // so the directive is appended unconditionally (mirrors GH_403's "always-on").
+  // so the directive is appended unconditionally.
   effectiveSystemPrompt += `\n\n${NARRATION_PROMPT_DIRECTIVE}`;
   // No entitled token → sandbox egress closed → gh/git network-dead at the
-  // proxy. Override the directive's "platform will retry automatically"
-  // promise, which only holds when a token (and thus egress) exists.
+  // proxy. Override the baseline directive's "your gh CLI is authenticated".
   // #11637 PR-3b2: an admitted session's chain starts below; whether it went live decides the addendum there.
   // CPO P4: the Set Up Project text only when the repository read says "not connected" and was not degraded.
   const noTokenGithubAddendum = repoNotConnected ? GH_NO_NETWORK_PROMPT_ADDENDUM : GH_UNAVAILABLE_PROMPT_ADDENDUM;

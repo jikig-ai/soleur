@@ -19,6 +19,16 @@ describe("ROUTINE_AUTHORING_DIRECTIVE", () => {
     expect(ROUTINE_AUTHORING_DIRECTIVE).toMatch(/never fabricate/i);
   });
 
+  // #12668: the shell token cannot push or open a pull request.
+  it("publishes through the approved push and a compare link, never gh pr create", () => {
+    expect(ROUTINE_AUTHORING_DIRECTIVE).not.toContain("gh pr create");
+    expect(ROUTINE_AUTHORING_DIRECTIVE).toContain("`github_push_branch`");
+    expect(ROUTINE_AUTHORING_DIRECTIVE).toContain("https://github.com/<owner>/<repo>/compare/<default>...<branch>");
+    expect(ROUTINE_AUTHORING_DIRECTIVE).toMatch(/title and text to paste/);
+    expect(ROUTINE_AUTHORING_DIRECTIVE).toMatch(/If `github_push_branch` is not in your tool list, say so before you draft/);
+    expect(ROUTINE_AUTHORING_DIRECTIVE).not.toMatch(/`gh` CLI/);
+  });
+
   it("conditions the create flow on a connected repo (no improvising)", () => {
     expect(ROUTINE_AUTHORING_DIRECTIVE).toMatch(/connect a (github )?repositor/i);
   });

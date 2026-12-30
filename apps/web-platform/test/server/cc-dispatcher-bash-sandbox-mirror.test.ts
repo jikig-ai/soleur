@@ -244,10 +244,11 @@ describe("BASH_UNAVAILABLE_PROMPT_DIRECTIVE (#10455 c)", () => {
     expect(d).not.toMatch(/did not run|never ran|was not executed/i);
   });
 
-  it("is declared beside GH_403_PROMPT_DIRECTIVE and appended right after it, unconditionally", () => {
-    expect(raw.indexOf("const BASH_UNAVAILABLE_PROMPT_DIRECTIVE")).toBeGreaterThan(raw.indexOf("const GH_403_PROMPT_DIRECTIVE"));
-    expect(raw).toMatch(
-      /effectiveSystemPrompt \+= `\\n\\n\$\{GH_403_PROMPT_DIRECTIVE\}`;\s*(?:\/\/[^\n]*\n\s*)*effectiveSystemPrompt \+= `\\n\\n\$\{BASH_UNAVAILABLE_PROMPT_DIRECTIVE\}`;/,
-    );
+  it("is appended unconditionally, after the shell directive whose literal-output rule it narrows", () => {
+    const at = raw.indexOf("  effectiveSystemPrompt += `\\n\\n${BASH_UNAVAILABLE_PROMPT_DIRECTIVE}`;");
+    expect(at).toBeGreaterThan(raw.indexOf("ccGithubShellDirective({"));
+    expect(raw.indexOf("ccGithubShellDirective({")).toBeGreaterThan(0);
+    // Two-space indent: a statement of the factory body, not of an `if`.
+    expect(raw[at - 1]).toBe("\n");
   });
 });

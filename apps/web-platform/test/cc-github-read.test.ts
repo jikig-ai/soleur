@@ -433,14 +433,14 @@ describe("the short guidance for an entitled session without tools", () => {
   });
 });
 
-// #11637 PR-3b2 fix round (CPO P1): "turn Agent web access off ... restores `gh`" is true only at broker posture `off` (flag 0).
+// #11637 PR-3b2 fix round (CPO P1): "turn Agent web access off ... restores read-only `gh`" is true only at broker posture `off` (flag 0).
 // With the flag on, turning web access off gives the `web-off` refusal, so every other posture drops the sentence and adds
 // nothing in its place; posture `off` keeps today's text byte for byte.
 describe("the web-access-off remedy follows the broker posture (CPO P1)", () => {
   const ADDENDUM_SENTENCE =
-    "The workspace owner can turn Agent web access off in Settings > Scope Grants, which restores `gh` and removes web browsing; it takes effect in a new conversation.\n";
+    "The workspace owner can turn Agent web access off in Settings > Scope Grants, which restores read-only `gh` and removes web browsing; it takes effect in a new conversation.\n";
   const LINE_SENTENCE =
-    " The workspace owner can turn Agent web access off in Settings > Scope Grants, which restores `gh`; it takes effect in a new conversation.";
+    " The workspace owner can turn Agent web access off in Settings > Scope Grants, which restores read-only `gh`; it takes effect in a new conversation.";
   const REASONS = ["no-repo-or-installation", "repo-private", "visibility-unknown", "registration-failed"] as const;
 
   it("posture off: both texts carry the sentence once, and the line's base ends with it", () => {
@@ -454,12 +454,12 @@ describe("the web-access-off remedy follows the broker posture (CPO P1)", () => 
 
   it.each(["refused", "admitted"] as const)("posture %s: the sentence is dropped and nothing replaces it", (posture) => {
     expect(ccGithubReadPromptAddendum(posture)).toBe(ccGithubReadPromptAddendum("off").replace(ADDENDUM_SENTENCE, ""));
-    expect(ccGithubReadPromptAddendum(posture)).not.toContain("restores `gh`");
+    expect(ccGithubReadPromptAddendum(posture)).not.toContain("restores read-only `gh`");
     for (const reason of REASONS) {
       const line = ccGithubReadUnavailableLine(reason, posture) as string;
       expect(line, reason).toBe((ccGithubReadUnavailableLine(reason, "off") as string).replace(LINE_SENTENCE, ""));
       expect(line.endsWith("Never ask the user for a token."), reason).toBe(true);
-      expect(line, reason).not.toContain("restores `gh`");
+      expect(line, reason).not.toContain("restores read-only `gh`");
     }
     for (const reason of ["registered", "support-persona", "not-entitled"] as const) expect(ccGithubReadUnavailableLine(reason, posture)).toBeNull();
   });

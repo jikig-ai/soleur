@@ -56,7 +56,7 @@ describe("the guardrail lines are present", () => {
     ["pushing goes through github_push_branch, owner-approved, when it is in the tool list", /`github_push_branch` \(the workspace owner approves it\) when that tool is in your tool list/],
     ["offers ready-to-paste text and does not offer to file an issue", /offer ready-to-paste text; do not offer to file an issue yourself/],
     ["never asks for a token", /Never ask the user for a token/],
-    ["names the workspace owner and the Scope Grants remedy", /workspace owner can turn Agent web access off in Settings > Scope Grants, which restores `gh`/],
+    ["names the workspace owner and the Scope Grants remedy", /workspace owner can turn Agent web access off in Settings > Scope Grants, which restores read-only `gh`/],
     ["says it takes effect in a new conversation", /takes effect in a new conversation/],
     ["overrides the credentials / gh-error / file-an-issue guidance, including after a tool error", /overrides any earlier guidance to point the user at their project's settings for a credential, to explain a `gh` error, or to offer to file an issue, including after one of these tools returns an error/],
     ["says no issue-filing tool exists and offers ready-to-paste text instead", /no issue-filing tool exists in this session, so give the user ready-to-paste text instead/],

@@ -246,8 +246,9 @@ function DraftRoutineTab() {
         </h2>
         <p className="mt-1 text-xs text-soleur-text-secondary">
           Describe the recurring work you want. The Concierge drafts it, tests
-          it, and shows you the result — then opens a PR you approve. It can also
-          run and verify routines you already have.
+          it and shows you the result, then prepares the change and gives you a
+          link to open the pull request. It can also run and verify routines you
+          already have.
         </p>
         <div className="mt-3 hidden gap-3 sm:grid sm:grid-cols-2">
           <div className="rounded border border-soleur-border-default bg-soleur-bg-surface-1 p-3">
@@ -255,8 +256,8 @@ function DraftRoutineTab() {
               Draft a new routine
             </div>
             <div className="mt-1 text-xs text-soleur-text-secondary">
-              Scaffolds a cron function and opens a GitHub PR for review. It
-              can&apos;t run until the PR is merged and deployed.
+              Scaffolds a cron function and gives you a link to open the GitHub
+              pull request. It can&apos;t run until that is merged and deployed.
             </div>
           </div>
           <div className="rounded border border-soleur-border-default bg-soleur-bg-surface-1 p-3">
@@ -280,8 +281,8 @@ function DraftRoutineTab() {
           ))}
         </div>
         <p className="mt-2 hidden text-[11px] text-soleur-text-muted sm:block">
-          New routines ship as code — the Concierge drafts and tests; you approve
-          the PR; it goes live on merge + deploy.
+          New routines ship as code: the Concierge drafts and tests, then gives
+          you a link to open the pull request. It goes live on merge + deploy.
         </p>
       </div>
       <div className="min-h-0 flex-1" data-tour-id="action:draft-routine-composer">
