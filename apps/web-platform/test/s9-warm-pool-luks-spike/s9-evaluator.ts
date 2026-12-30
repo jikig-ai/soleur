@@ -913,7 +913,7 @@ const IPV6_LITERAL_RE =
   /(?<![:\da-fA-F])(?:(?:[0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}|(?:[0-9a-fA-F]{1,4}:){1,6}:(?:[0-9a-fA-F]{1,4}:){0,5}[0-9a-fA-F]{1,4}|(?:[0-9a-fA-F]{1,4}:){1,7}:|::(?:[0-9a-fA-F]{1,4}:){0,6}[0-9a-fA-F]{1,4})(?![:\da-fA-F])/;
 const EMAIL_RE = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/;
 const SECRET_VALUE_RE =
-  /(?:sk-ant-[a-zA-Z0-9_-]{8,}|sk_live_[a-zA-Z0-9]{10,}|sk-[a-zA-Z0-9_-]{16,}|ghp_[a-zA-Z0-9]{10,}|gho_[a-zA-Z0-9]{10,}|ghs_[a-zA-Z0-9]{10,}|github_pat_[a-zA-Z0-9_]{10,}|sbp_[a-zA-Z0-9]{10,}|sb_secret_[a-zA-Z0-9_-]{8,}|dp\.[a-z]+\.[a-zA-Z0-9._-]{8,}|AKIA[0-9A-Z]{16}|Bearer\s+[a-zA-Z0-9._-]{12,}|eyJ[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----)/;
+  /(?:sk-ant-[a-zA-Z0-9_-]{8,}|sk_live_[a-zA-Z0-9]{10,}|sk-[a-zA-Z0-9_-]{16,}|ghp_[A-Za-z0-9._~+/=-]{10,}|gho_[A-Za-z0-9._~+/=-]{10,}|ghs_[A-Za-z0-9._~+/=-]{10,}|github_pat_[A-Za-z0-9._~+/=-]{10,}|sbp_[a-zA-Z0-9]{10,}|sb_secret_[a-zA-Z0-9_-]{8,}|dp\.[a-z]+\.[a-zA-Z0-9._-]{8,}|AKIA[0-9A-Z]{16}|Bearer\s+[a-zA-Z0-9._-]{12,}|eyJ[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----)/;
 
 export class S9RedactionError extends Error {
   constructor(message: string) {

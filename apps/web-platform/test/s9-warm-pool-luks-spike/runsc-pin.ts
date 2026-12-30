@@ -1026,8 +1026,12 @@ export function materializeS9OciBundle(
         fs.mkdirSync(targetPath, { recursive: true });
       } else {
         fs.mkdirSync(path.dirname(targetPath), { recursive: true });
-        if (!fs.existsSync(targetPath)) {
-          fs.writeFileSync(targetPath, "", { mode: 0o600 });
+        try {
+          fs.writeFileSync(targetPath, "", { mode: 0o600, flag: "wx" });
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code !== "EEXIST") {
+            throw err;
+          }
         }
       }
       materializedMounts.push({
