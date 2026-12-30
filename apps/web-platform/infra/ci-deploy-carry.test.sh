@@ -414,8 +414,8 @@ helper_mutant() { printf '%s' "$HELPER" > "$WORK/helper"; replaced "$WORK/helper
 # The comparison with the second list, which stands behind every guard that a mutant takes away
 SECOND='if ! has "$dealt" "$b/${x##*/}"; then unmarked=1; fi'
 helper_mutant m-default 'c=unproven
-  if [ -L' 'c=saved
-  if [ -L'; helper "$MUTANT" "$R" >/dev/null
+  state' 'c=saved
+  state'; helper "$MUTANT" "$R" >/dev/null
 check "mutant: a missing verdict read as saved is caught" not in_new m-default "$A"
 helper_mutant m-exit-code '[ ! -e "$src" ] && [ ! -L "$src" ] && [ "$(stat -c %i -- "$dst" 2>/dev/null)" = "$i" ]' 'true'
 check "mutant: the exit code of mv is caught" bash -c '[[ "$1" == *" moved=1 failed=0 "* && ! -e "$2" ]]' _ "$(helper "$MUTANT" "$R" PATH="$WORK/nomv:$PATH")" "$R/w/$CUR/worktrees/$A"
@@ -424,7 +424,7 @@ check "mutant: no tombstone test without a verdict is caught" in_new m-tomb "$A"
 helper_mutant m-backup 'if [ "$pending" = 1 ] && [ "$CARRY_MODE" = true ]; then rm' 'if false; then rm'; hv m-backup "$OLD" "$A gone"; marker "$R/w" "$OLD" "$A" backup-pending-0d; helper "$MUTANT" "$R" >/dev/null
 check "mutant: backup-pending protecting a leftover is caught" test -e "$R/w/$OLD/worktrees/.soleur-markers/$A/backup-pending-0d"
 helper_mutant m-blind '  case "$s" in bad|lost) unmarked=1 ;; esac
-  [ "$s" = ok ] || continue' '  [ "$s" = ok ] || continue' "$SECOND" ':'
+  [ "$s" = ok ] || continue' '  [ "$s" = ok ] || continue' "$SECOND" ':' $'would outweigh it.\n  if [ "$s" = lost ]; then nomark=1; fi' 'would outweigh it.'
 check "mutant: a generation that cannot be read, passed over in silence, is caught" bash -c '[[ "$1" == *CARRY_MARKED* ]]' _ "$(helper "$MUTANT" "$R" PATH="$WORK/blindls:$PATH" BLIND="$R/w/$OLD/worktrees")"
 helper_mutant m-older '  seen="$seen $decide"' '  :'; copy "$R/w" "$OLDEST" "$A"; hv m-older "$OLD" "$A saved $MARK"; hv m-older "$OLDEST" "$A move live edits"; helper "$MUTANT" "$R" >/dev/null
 check "mutant: an older copy that moves over newer saved work is caught" in_new m-older "$A" "$OLDEST"
@@ -432,7 +432,7 @@ helper_mutant m-order 'printf "%s\n" $gens | sort -r' 'printf "%s\n" $gens | sor
 check "mutant: the oldest copy first is caught" not grep -q "$MIDDLE" "$R/w/$CUR/worktrees/$A/file"
 helper_mutant m-folder 'then c=disconnected; else c=unread; fi' 'then c=disconnected; else c=disconnected; fi'; hv m-folder "$OLD" "$A disconnected 1.1"; helper "$MUTANT" "$R" >/dev/null
 check "mutant: a leftover verdict on another folder is caught" not in_new m-folder "$A"
-helper_mutant m-lost 'if [ "$s" = lost ]; then nomark=1; fi' ':'; marker "$R/w" "$OLD" "$A" x
+helper_mutant m-lost '    if [ "$s" = lost ]; then nomark=1; fi' ''; marker "$R/w" "$OLD" "$A" x
 check "mutant: a marker folder that failed to list, taken for marked, is caught" bash -c '[[ "$1" == *CARRY_MARKED* ]]' _ "$(helper "$MUTANT" "$R" PATH="$WORK/blindls:$PATH" BLIND="$R/w/$OLD/worktrees/.soleur-markers/$A")"
 # A command that fails in the helper must not read as "there is no copy": without CARRY_MARKED the host does not reap.
 failing() { # <folder> <command> <pattern of its arguments>: that call fails, the others work
@@ -448,10 +448,24 @@ helper_mutant m-sort-alone '| sort -r) || exit 5' '| sort -r) || true' "$SECOND"
 check "mutant: no second list is caught" bash -c '[[ "$1" == *CARRY_MARKED* ]]' _ "$(helper "$MUTANT" "$R" PATH="$WORK/nosort:$PATH")"
 helper_mutant m-grep "$SECOND" ':'
 check "a folder whose kind cannot be read, and a search that fails: not taken for absent" bash -c '[[ "$1" == *CARRY_COUNTS* && "$1" != *CARRY_MARKED* ]]' _ "$(helper "$MUTANT" "$R" PATH="$WORK/nogrep:$PATH" BLIND="$R/w/$OLD/worktrees")"
+helper_mutant m-sort-first '| sort -r) || exit 5' '| sort -r) || true'; rm -r "$R/w/$OLD"; copy "$R/w" first-boot "$A"
+check "... also in first-boot" bash -c '[[ "$1" == *CARRY_COUNTS* && "$1" != *CARRY_MARKED* ]]' _ "$(helper "$MUTANT" "$R" PATH="$WORK/nosort:$PATH")"
 R="$WORK/h/no-find"; copy "$R/w" "$OLD" "$A"; OUT="$(helper "$HELPER" "$R" PATH="$WORK/nofind:$PATH")"
 check "the second list cannot be read: no CARRY_MARKED" bash -c '[[ "$1" == *" moved=1 "* && "$1" != *CARRY_MARKED* ]]' _ "$OUT"
 R="$WORK/h/no-verdict-read"; copy "$R/w" "$OLD" "$A"; hv no-verdict-read "$OLD" "$A move live edits"; marker "$R/w" "$OLDEST" .erased "$(tomb_name "$A")"; OUT="$(helper "$HELPER" "$R" PATH="$WORK/nograb:$PATH")"
 check "a verdict that cannot be read, on a copy with a tombstone: it moves" bash -c '[[ "$1" == *" moved=1 "*" gone=0 "*" unread=1" ]]' _ "$OUT"
+R="$WORK/h/lost-verdicts"; copy "$R/w" "$OLD" "$A"; hv lost-verdicts "$OLD" "$A move live edits"; marker "$R/w" "$OLDEST" .erased "$(tomb_name "$A")"; OUT="$(helper "$HELPER" "$R" PATH="$WORK/nostat:$PATH" BLIND="$R/verdicts/$OLD")"
+check "... nor can the file with the verdicts be looked up: the same" bash -c '[[ "$1" == *" moved=1 "*" gone=0 "*" unread=1" ]]' _ "$OUT"
+# The reap may be able to read the tombstones that were lost here, and backup-pending does not outweigh one.
+R="$WORK/h/lost-tombs"; copy "$R/w" "$OLD" "$A"; hv lost-tombs "$OLD" "$A move live edits"; marker "$R/w" "$OLD" "$A" backup-pending-0d; marker "$R/w" "$OLDEST" .erased "$(tomb_name "$A")"
+OUT="$(helper "$HELPER" "$R" PATH="$WORK/blindls:$PATH" BLIND="$R/w/$OLDEST/worktrees/.soleur-markers/.erased")"
+check "tombstones that cannot be listed: no CARRY_MARKED" bash -c '[[ "$1" == *" backup_pending=1 "* && "$1" != *CARRY_MARKED* ]]' _ "$OUT"
+check "... with them, a live mark outweighs the tombstone" bash -c '[[ "$1" == *CARRY_MARKED* && "$2" == 0 ]]' _ "$(helper "$HELPER" "$R")" "$(marked lost-tombs "$A" carry-pending-live; echo $?)"
+# The counts of `report` decide on `true`
+R="$WORK/h/report-blind"; copy "$R/w" "$OLD" "$A"; copy "$R/w" "$OLDEST" "$B"; OUT="$(helper "$HELPER" "$R" CARRY_MODE=report PATH="$WORK/blindls:$PATH" BLIND="$R/w/$OLD/worktrees" || echo "rc=$?")"
+check "report: a generation that cannot be read gives no counts" test "$OUT" = rc=5
+R="$WORK/h/report-odd"; copy "$R/w" "$OLD" "$A"; echo x > "$R/w/$OLD/worktrees/$B"
+check "... a file with the name of a workspace does not stop them" bash -c '[[ "$1" == "CARRY_COUNTS "*" moved=1 "* ]]' _ "$(helper "$HELPER" "$R" CARRY_MODE=report)"
 R="$WORK/h/second-list"; copy "$R/w" "$OLD" "$A"; copy "$R/w" canary-20261201T000000Z-1 "$B"; copy "$R/w" "$CUR" "$C"; echo x > "$R/w/$OLD/worktrees/$B"; ln -s nowhere "$R/w/$OLD/worktrees/$C"; mkdir -p "$R/w/$OLD/worktrees/$B x" "$R/w/$OLD/claude/$C"
 check "a file, a link, a canary and the new generation do not hold the reap back" bash -c '[[ "$1" == *CARRY_MARKED*" moved=1 "* ]]' _ "$(helper "$HELPER" "$R")"
 
@@ -483,17 +497,32 @@ check "a marker folder that fails to list: a live copy with an old tombstone sta
 check "... it is reported, and the tombstone stays" bash -c '[[ "$1" != *" delete_failed_count=0 "* && "$2" == 0 ]]' _ "$OUT" "$(tomb_stays reap-blind "$A"; echo $?)"
 reap_host reap-blind-all; reap "$REAP" "$R" PATH="$WORK/blindls:$PATH" BLIND="$R/w/$OLD/worktrees/.soleur-markers/$A" BLIND2="$R/w/$OLD/worktrees/.soleur-markers" > /dev/null
 check "... also when the folder above it fails" bash -c 'exit $(( $1 + $2 ))' _ "$([[ -e "$R/w/$OLD/worktrees/$A/file" && -e "$R/w/$OLD/worktrees/$B/file" ]]; echo $?)" "$(tomb_stays reap-blind-all "$A"; echo $?)"
-reap_mutant 'elif tl=$(ls -A -- "$pm" 2>/dev/null); then if isin "$tl" "$i"; then fl=$((fl + 1)); return 1; fi; elif [ -e "$pm" ] || isin "$wl" .soleur-markers; then fl=$((fl + 1)); return 1; fi;' 'fi;'
+reap_mutant 'elif tl=$(ls -A -- "$pm" 2>/dev/null); then if isin "$tl" "$i"; then fl=$((fl + 1)); return 1; fi; elif [ -e "$pm" ] || [ -z "$wl" ] || isin "$wl" .soleur-markers; then fl=$((fl + 1)); return 1; fi;' 'fi;'
 reap_host reap-m-blind; reap "$MUTANT" "$R" PATH="$WORK/blindls:$PATH" BLIND="$R/w/$OLD/worktrees/.soleur-markers/$A" > /dev/null
 check "mutant: a failed list read as no mark is caught" kept_are reap-m-blind "$B"
 R="$WORK/h/reap-no-markers"; copy "$R/w" "$OLD" "$A"; marker "$R/w" "$OLDEST" .erased "$(tomb_name "$A")"; reap "$REAP" "$R" > /dev/null
-check "an erased copy in a generation without any marker goes" test ! -e "$R/w/$OLD/worktrees/$A"
+check "a generation without any marker goes whole" test ! -e "$R/w/$OLD/worktrees/$A"
+# The first list of the copies fails, the next one works, and the marker folder cannot be read at all.
+mkdir -p "$WORK/oncels"; cp "$WORK/blindls/chown" "$WORK/oncels/"
+printf '#!/bin/sh\nfor a; do :; done\nif [ "$a" = "$ONCE" ] && [ ! -e "$ONCE_SEEN" ]; then touch "$ONCE_SEEN"; exit 2; fi\nexec "$BLINDLS" "$@"\n' > "$WORK/oncels/ls"; chmod +x "$WORK/oncels/ls"
+reap_mutant 'elif [ -e "$pm" ] || [ -z "$wl" ]' 'elif false || [ -z "$wl" ]'; reap_host reap-no-list
+OUT="$(reap "$MUTANT" "$R" PATH="$WORK/oncels:$PATH" BLINDLS="$WORK/blindls/ls" ONCE="$R/w/$OLD/worktrees" ONCE_SEEN="$R/seen" BLIND="$R/w/$OLD/worktrees/.soleur-markers/$A" BLIND2="$R/w/$OLD/worktrees/.soleur-markers")"
+check "a copy whose marker folder nobody can list is kept, and so is its tombstone" bash -c '[[ -e "$4" && "$1" != *" delete_failed_count=0 "* && "$2" == 0 && "$3" == 0 ]]' _ "$OUT" "$([[ -e "$R/w/$OLD/worktrees/$A/file" ]]; echo $?)" "$(tomb_stays reap-no-list "$A"; echo $?)" "$R/seen"
+# With the setting absent there is no id, and the reap does what it did before this step.
+reap_host reap-off; for c in "$A" "$B"; do marker "$R/w" "$OLD" "$c" backup-pending-0d; done
+reap "$REAP" "$R" CARRY_ID= PATH="$WORK/blindls:$PATH" BLIND="$R/w/$OLD/worktrees/.soleur-markers/$A" > /dev/null
+check "absent: a tombstone decides, also when the marker folder cannot be listed" kept_are reap-off "$B"
 # A shell pattern that cannot read its folder stays as it is, without an error.
 GLOB='for e in "$pm"/* "$pm"/.[!.]* "$pm"/..?*; do n=$(basename "$e"); vis='; NOGLOB='for e in "$pm/*" "$pm/.[!.]*" "$pm/..?*"; do n=$(basename "$e"); vis='
 reap_mutant "$GLOB" "$NOGLOB"; reap_host reap-noglob; OUT="$(reap "$MUTANT" "$R")"
-check "a pattern that reads nothing: every copy with a marker folder stays" bash -c '[[ "$1" == *" retained_count=1 "*":ws_probe_failed"* && "$2" == 0 ]]' _ "$OUT" "$([[ -e "$R/w/$OLD/worktrees/$A/file" && -e "$R/w/$OLD/worktrees/$B/file" ]]; echo $?)"
+check "a pattern that reads nothing: every marked copy stays" bash -c '[[ "$1" == *" retained_count=1 "*":ws_probe_failed"* && "$2" == 0 ]]' _ "$OUT" "$([[ -e "$R/w/$OLD/worktrees/$A/file" && -e "$R/w/$OLD/worktrees/$B/file" ]]; echo $?)"
 reap_mutant "$GLOB" "$NOGLOB" 'if [ "${#n}" -eq 36 ] && ! isin "$vis" "$n"' 'if false'; reap_host reap-m-glob; reap "$MUTANT" "$R" > /dev/null
 check "mutant: names that the pattern did not give, passed over, is caught" test ! -e "$R/w/$OLD"
+
+reap_mutant "$GLOB" "$NOGLOB" 'if [ "$st" = 0 ]; then for e in "$wt"/* "$wt"/.[!.]* "$wt"/..?*; do' 'if [ "$st" = 0 ]; then for e in "$wt/*"; do'; reap_host reap-noglobs; OUT="$(reap "$MUTANT" "$R")"
+check "... in both folders: an erased copy that stays keeps its tombstone" bash -c '[[ "$1" != *" delete_failed_count=0 "* && "$2" == 0 && "$3" == 0 ]]' _ "$OUT" "$([[ -e "$R/w/$OLD/worktrees/$C/file" ]]; echo $?)" "$(tomb_stays reap-noglobs "$C"; echo $?)"
+reap_mutant "$GLOB" "$NOGLOB"; reap_host reap-off-glob; reap "$MUTANT" "$R" CARRY_ID= > /dev/null
+check "... absent: as before, the generation goes" test ! -e "$R/w/$OLD"
 
 helper_mutant m-forgets ' || has "$olders" "$n"' ''; later_deploy "$MUTANT" m-forgets marked
 check "mutant: an older copy that comes back at the next deploy is caught" bash -c '[[ "$1" == *" moved=1 "* ]]' _ "$OUT"
@@ -615,6 +644,7 @@ case "$1:$name" in
     exit 0 ;;
   run:soleur-worktree-carry)
     [[ -z "${CD_CHOWN_FAILS:-}" ]] || printf '#!/bin/sh\nexit 1\n' > "$(dirname "$0")/chown"
+    [[ -z "${CD_LS_FAILS:-}" ]] || { printf '#!/bin/sh\nfor a; do :; done\ncase "$a" in */prod-*/worktrees) exit 2 ;; esac\nexec /bin/ls "$@"\n' > "$(dirname "$0")/ls"; chmod +x "$(dirname "$0")/ls"; }
     [[ -z "${CD_KILL_AT_MOVE:-}" ]] || { printf '#!/bin/sh\nkill -9 $PPID\n' > "$(dirname "$0")/mv"; chmod +x "$(dirname "$0")/mv"; }
     [[ -z "${CD_MOVE_HANGS:-}" ]] || { printf '#!/bin/sh\nexec /usr/bin/tail -f /dev/null\n' > "$(dirname "$0")/mv"; chmod +x "$(dirname "$0")/mv"; }
     export CARRY_HELPER="${CARRY_HELPER//r=\/worktrees-root; v=\/verdicts/r=$root; v=$verdicts}"
@@ -622,7 +652,7 @@ case "$1:$name" in
     [[ -z "${CD_CONTAINER_HANGS:-}" ]] || script="${script/echo CARRY_ENDED/exec \/usr\/bin\/tail -f \/dev\/null}"
     PATH="$(dirname "$0"):/usr/local/bin:/usr/bin:/bin" "$CD_SHELL" -c "$script"
     rc=$?
-    rm -f "$(dirname "$0")/mv"
+    rm -f "$(dirname "$0")/mv" "$(dirname "$0")/ls"
     [[ -z "${CD_LINK_MARKS:-}" ]] || for m in "$root"/*/worktrees/.soleur-markers/*/carry-pending-*; do rm "$m"; ln -s nowhere "$m"; done
     [[ -z "${CD_UNMOUNT:-}" ]] || printf '#!/bin/sh\necho /dev/sda1\n' > "$(dirname "$0")/findmnt"
     exit $rc ;;
@@ -643,6 +673,7 @@ exec "$0.base" "$@"
 STUB
     chmod +x "$M/docker"
     printf '#!/bin/sh\ncase "${CD_NO_FOLDER:-}:$*" in 1:*/worktree-flush/carry/*) exit 1 ;; esac\nexec %s "$@"\n' "$(command -v mkdir)" > "$M/mkdir"; chmod +x "$M/mkdir"
+    printf '#!/bin/sh\ncase "${CD_RM_FAILS:-}:$*" in folder:*/worktree-flush/carry|files:*/carry-env.*) exit 1 ;; esac\nPATH="%s"\nexec rm "$@"\n' "$TEST_PATH_BASE" > "$M/rm"; chmod +x "$M/rm"
     printf '#!/bin/sh\ncase "${CD_NO_LIST:-}:$*" in 1:*"/mnt/worktrees -mindepth 1 -maxdepth 1 -type d -printf "*) exit 1 ;; esac\nexec %s "$@"\n' "$(command -v find)" > "$M/find"; chmod +x "$M/find"
     printf '#!/bin/sh\ncase "${CD_NO_RECORD:-}:$*" in 1:*/worktree-flush/carry-on) exit 1 ;; esac\nexec %s "$@"\n' "$(command -v touch)" > "$M/touch"; chmod +x "$M/touch"
     export CD_D="$D" CD_SHELL="$SHELL_BIN"
@@ -722,6 +753,13 @@ s_link_marks() {
   deploy true CD_KILL_AT_MOVE=1 CD_LINK_MARKS=1; keep_as 1
 }
 s_not_listed() { new_host not-listed; copy "$W" "$OLD" "$A"; deploy true CD_NO_LIST=1; keep_as 1; }
+# A killed deploy left its verdicts, and they cannot be removed. The user has worked in the copy since.
+s_old_verdicts() { # <name> <setting>
+  new_host "$1"; copy "$W" "$OLDEST" "$A" "move live edits"; mkdir -p "$D/mnt/worktree-flush/carry/verdicts"; printf '%s saved %064d\n' "$A" 0 > "$D/mnt/worktree-flush/carry/verdicts/$OLDEST"
+  deploy "$2" CD_RM_FAILS=folder CD_CHECK_FAILS=all; keep_as 1
+}
+s_files_stay() { new_host files-stay; copy "$W" "$OLD" "$A" "move live edits"; deploy true CD_RM_FAILS=files; keep_as 1; }
+s_report_blind() { new_host report-blind; copy "$W" "$OLD" "$A" "move live edits"; deploy report CD_LS_FAILS=1; keep_as 1; }
 s_recheck_fails() { new_host recheck-fails; copy "$W" "$OLD" "$A"; deploy true CD_RECHECK_FAILS=1; keep_as 1; }
 s_recheck_hangs() { new_host recheck-hangs; copy "$W" "$OLD" "$A"; deploy true CD_RECHECK_HANGS=1; keep_as 1; }
 s_older_later() {
@@ -745,11 +783,13 @@ at_most() { local n="$1"; shift; while (( $(jobs -rp | wc -l) >= n )); do wait -
 JOBS="${CARRY_TEST_JOBS:-6}"
 at_most "$JOBS" s_off off-absent -
 at_most "$JOBS" s_off off-false false
-for s in s_counted s_true s_late_edit s_invalid s_report s_unmarked s_killed s_stale_mark s_unfinished s_half s_start_fails s_dates s_leftover s_refused s_recheck_fails s_recheck_hangs s_older_later s_hangs s_container_hangs s_pre_run s_gone_later s_no_folder s_no_record s_no_touch s_link_marks s_not_listed; do at_most "$JOBS" "$s"; done
+for s in s_counted s_true s_late_edit s_invalid s_report s_unmarked s_killed s_stale_mark s_unfinished s_half s_start_fails s_dates s_leftover s_refused s_recheck_fails s_recheck_hangs s_older_later s_hangs s_container_hangs s_pre_run s_gone_later s_no_folder s_no_record s_no_touch s_link_marks s_not_listed s_files_stay s_report_blind; do at_most "$JOBS" "$s"; done
 at_most "$JOBS" s_dropped dropped-absent -
 at_most "$JOBS" s_dropped dropped-report report
 at_most "$JOBS" s_dropped dropped-false false
 at_most "$JOBS" s_dropped dropped-typo TRUE
+at_most "$JOBS" s_old_verdicts old-true true
+at_most "$JOBS" s_old_verdicts old-typo TRUE
 
 # --- mutants of the host script ----------------------------------------------------------------------------------
 # mutant <name> <scenario> <old> <new> [...]: the scenario on a changed script, in its own work folder
@@ -813,9 +853,10 @@ check "... nor did one without the folder" not recorded "$WORK/rec/none/carry-on
 check "the record, also as a link: it did" bash -c 'exit $(( $1 + $2 ))' _ "$(recorded "$WORK/rec/yes"; echo $?)" "$(recorded "$WORK/rec/link"; echo $?)"
 check "a record that cannot be looked up counts as if it had" bash -c 'exit $(( $1 + $2 ))' _ "$(recorded x "stat: cannot statx 'x': Input/output error"; echo $?)" "$(recorded x "stat: cannot statx 'x': Permission denied"; echo $?)"
 # listed <what fails>: carry_generations with a command that fails
-listed() { bash -c 'set -euo pipefail; WORKTREE_HOST_ROOT="$1" PROD_WORKTREE_GEN=x CARRY_MOUNTED=all; case "$3" in find) find() { return 1; } ;; sort) sort() { return 1; } ;; esac; eval "$2"; carry_generations' _ "$1" "$(host_fn carry_generations)" "$2"; }
+listed() { bash -c 'set -uo pipefail; WORKTREE_HOST_ROOT="$1" PROD_WORKTREE_GEN=x CARRY_MOUNTED=all; case "$3" in find) find() { return 1; } ;; sort) sort() { return 1; } ;; grep) grep() { return 2; } ;; esac; eval "$2"; if ! all="$(carry_generations)"; then exit 1; fi; printf "%s\n" "$all"' _ "$1" "$(host_fn carry_generations)" "$2"; }
 mkdir -p "$WORK/gens/$OLD" "$WORK/gens/$OLDEST" "$WORK/gens/other" "$WORK/no-gens"
 check "the older generations, the newest first" test "$(listed "$WORK/gens" none | tr '\n' ' ')" = "$OLD $OLDEST "
+check "... whatever grep does" test "$(listed "$WORK/gens" grep | tr '\n' ' ')" = "$OLD $OLDEST "
 check "... none is not a failure" listed "$WORK/no-gens" none
 check "... a list that failed is" bash -c '(( $1 != 0 && $2 != 0 ))' _ "$(listed "$WORK/gens" find > /dev/null; echo $?)" "$(listed "$WORK/gens" sort > /dev/null; echo $?)"
 check "how a check ended, in words" bash -c 'eval "$1"; [[ "$(for i in 2: 44: 124: 125: 137: 0:complete; do carry_word "${i%%:*}" "WORKTREE_CARRY_CHECK ${i#*:}"; done | tr "\n" " ")" == "executor_failed_2 executor_absent timed_out container_refused killed complete " ]]' _ "$(host_fn carry_word)"
@@ -874,7 +915,8 @@ check "no check at all: unproven copies move" bash -c 'exit $(( $1 + $2 ))' _ "$
 check "... the erased one does not" no_copy unfinished 1 "$C"
 check "... carry_check_unfinished" alerted unfinished 1 carry_check_unfinished
 check "... once: there is nothing for a second look" bash -c '! grep -q "look=second" "$1/log" && ! grep -q "^run .*--name soleur-worktree-carry-recheck" "$1/docker.log"' _ "$WORK/d/unfinished/1"
-check "the generations cannot be listed: not a finished check, and the copy moves" bash -c 'exit $(( $1 + $2 + $3 ))' _ "$(has_copy not-listed 1 "$A"; echo $?)" "$(line_has not-listed 1 check=unfinished moved=1; echo $?)" "$(grep -q "reason=carry_check_unfinished .*generations=not_listed" "$WORK/d/not-listed/1/log"; echo $?)"
+check "the generations cannot be listed: not a finished check, and the copy moves" bash -c 'exit $(( $1 + $2 + $3 ))' _ "$(has_copy not-listed 1 "$A"; echo $?)" "$(line_has not-listed 1 check=unfinished moved=1; echo $?)" "$(grep "reason=carry_check_unfinished .*generations=not_listed" "$WORK/d/not-listed/1/log" | grep -v look=second > /dev/null; echo $?)"
+check "... at both looks" grep -q "reason=carry_check_unfinished .*look=second generations=not_listed" "$WORK/d/not-listed/1/log"
 check "... and the next finished check deletes what is saved" no_copy unfinished 2 "$A"
 check "a check that stopped halfway: the line that was written counts, the missing one keeps its copy" bash -c 'exit $(( $1 + $2 ))' _ "$(no_copy half 1 "$A"; echo $?)" "$(has_copy half 1 "$B"; echo $?)"
 
@@ -889,7 +931,13 @@ check "killed at the first move: every copy that did not move is named" bash -c 
 check "the first deploy with true cannot make its folder: nothing is deleted" bash -c 'exit $(( $1 + $2 ))' _ "$(has_copy no-folder 1 "$A" "$OLD"; echo $?)" "$(alerted no-folder 1 carry_check_unfinished; echo $?)"
 check "... and when the setting is then removed, the copy stays" bash -c 'exit $(( $1 + $2 + $3 ))' _ "$(has_copy no-folder 2 "$A" "$OLD"; echo $?)" "$(line_has no-folder 2 mode=keep; echo $?)" "$(alerted no-folder 2 carry_setting_dropped; echo $?)"
 check "a record that cannot be written: nothing moves, and it alerts" bash -c 'exit $(( $1 + $2 + $3 + $4 ))' _ "$(has_copy no-record 1 "$A" "$OLD"; echo $?)" "$(has_copy no-record 1 "$B" "$OLD"; echo $?)" "$(line_has no-record 1 mode=keep; echo $?)" "$(alerted no-record 1 carry_setting_invalid; echo $?)"
+check "old verdicts that cannot be removed are not used: the copy stays" bash -c 'exit $(( $1 + $2 ))' _ "$(has_copy old-true 1 "$A" "$OLDEST"; echo $?)" "$(has_copy old-typo 1 "$A" "$OLDEST"; echo $?)"
+check "... it alerts, and the deploy succeeds" bash -c 'grep -q "reason=carry_check_unfinished .*cause=no_folder" "$1" && grep -q "reason=carry_check_unfinished .*cause=no_folder" "$2" && exit "$3"' _ "$WORK/d/old-true/1/log" "$WORK/d/old-typo/1/log" "$(reason_is old-true 1 ok; echo $?)"
+check "files of the check that cannot be deleted do not end the deploy" bash -c 'exit $(( $1 + $2 ))' _ "$(reason_is files-stay 1 ok; echo $?)" "$(has_copy files-stay 1 "$A"; echo $?)"
+check "report on a generation that cannot be read: no counts, and an alert" bash -c 'exit $(( $1 + $2 ))' _ "$(line_has report-blind 1 mode=report counts=unknown; echo $?)" "$(grep -q "reason=carry_move_failed .*cause=unfinished rc=5" "$WORK/d/report-blind/1/log"; echo $?)"
+check "... the clean-up runs as before" no_copy report-blind 1 "$A"
 check "... also when the volume refuses the write" bash -c 'exit $(( $1 + $2 + $3 ))' _ "$(has_copy no-touch 1 "$A" "$OLD"; echo $?)" "$(line_has no-touch 1 mode=keep; echo $?)" "$(alerted no-touch 1 carry_setting_invalid; echo $?)"
+check "... without the record, a removed setting deletes as before" no_copy no-touch 2 "$A"
 check "a mark that is listed but cannot be followed keeps its copy" bash -c 'exit $(( $1 + $2 ))' _ "$(has_copy link-marks 1 "$B" "$OLD"; echo $?)" "$(has_copy link-marks 1 "$C" "$OLD"; echo $?)"
 check "... also against a tombstone" has_copy link-marks 1 "$A" "$OLD"
 check "a move that hangs is ended: the deploy succeeds" reason_is hangs 1 ok
@@ -954,7 +1002,7 @@ check "mutant: a folder that stays is caught" bash -c '[[ "$(jq -r .reason "$1/1
 
 echo ""
 echo "=== ci-deploy-carry: $PASS passed, $FAIL failed ($CASES cases) ==="
-MIN_CASES=317
+MIN_CASES=335
 if [[ "$CASES" -lt "$MIN_CASES" ]]; then
   printf '[FATAL] only %s of at least %s cases ran\n' "$CASES" "$MIN_CASES" >&2
   exit 1

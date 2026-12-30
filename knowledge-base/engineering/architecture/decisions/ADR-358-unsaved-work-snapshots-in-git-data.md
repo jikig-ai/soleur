@@ -110,24 +110,25 @@ the log line and the alerts are in the runbook
   of such a workspace moves, unless only one is without `carry-older`.
 - **Move, never copy.** It is a rename inside one mount of the encrypted volume, into the generation that the new app mounts. The folder keeps its
   creation time, so the rule for a copy that outlived its repository still holds. An existing folder is never replaced.
-- **Mark and name first, then move.** Before the first move, every copy that must not be deleted gets a marker with this deploy's random id, and
+- **Mark and name first, then move.** Before the first move, every copy that must not be deleted gets a marker with this deploy's random id (unless `backup-pending` or a marker folder that is a link or a file already keeps it), and
   its workspace a file `carry-stranded` in the new generation, which the app reports. The clean-up keeps a marked copy, and a move that succeeds takes the
-  name away again. If not every mark and name could be written, or a generation, an entry or a copy's marker folder could not be read, nothing is deleted. So a stop at any point leaves each copy moved
+  name away again. If not every mark and name could be written, or a generation, an entry, a copy's marker folder or a folder of tombstones could not be read, nothing is deleted. So a stop at any point leaves each copy moved
   or marked. A later deploy ignores the marks.
 - **Deleting needs proof that every copy was decided.** The clean-up takes a copy without a mark for one that may go, so a command that fails in silence could delete one. Before
   it is allowed, a second list of all copies, read in another way, is compared with the copies that were decided. One that is missing, or a list that cannot be read, deletes nothing.
-  In the clean-up itself, a marker folder that cannot be read keeps its copy, also against a tombstone.
-- **Erased stays erased.** For a copy without a verdict, a tombstone in any generation decides that it goes. Only this deploy's own answer
-  that the owner exists outweighs one. If the owner is gone, `backup-pending` no longer protects the copy.
+  In the clean-up itself, while this step marks copies, a marker folder that cannot be read keeps its copy, also against a tombstone.
+  With `report`, copies that could not be read end the step without counts.
+- **Erased stays erased.** For a copy without a verdict, a tombstone in any generation decides that it goes. This deploy's own answer
+  that the owner exists outweighs one, and so does an answer that could not be looked up or read. If the owner is gone, or the copy is left over from a disconnect, `backup-pending` no longer protects it.
 - **A leftover verdict is for one folder.** It names the folder's creation time and inode. If the old app has replaced the leftover with a live copy
   since the check, the verdict does not fit, and the copy moves.
 - **Few rights.** The container that moves runs as root with three capabilities, `CHOWN`, `DAC_OVERRIDE` and `FOWNER`; the one that removes the verdict
   folder has `DAC_OVERRIDE` only.
-- **Nothing here fails a deploy.** The check is told to stop after 240 s, takes at most about 40 s more if Docker hangs, and costs no outage. Every Docker call that runs a container or removes one in this step has a limit on the
+- **Nothing here fails a deploy.** The check is told to stop after 240 s, takes at most about 50 s more if its containers hang, and costs no outage. Every Docker call that runs a container or removes one in this step has a limit on the
   host. Those during the outage take at most about 55 s together, reached only if Docker hangs; normally about 35 s at most, plus container starts. `outage_s` in the log line
   measures it.
 - **A lost setting is a fault, not a decision to delete.** Once a host has run with `true`, only an exact `false` deletes as before. A record file on the
-  volume says so. The log line and the alerts of an invalid value say if it is there (`recorded=`). It is written before anything else, so only a volume that is not there or cannot be written leaves a host without it; such a host then deletes as
+  volume says so. The log line and the alerts of an invalid value say if it is there or could not be looked up (`recorded=1`). It is written before anything else, so only a volume that is not there or cannot be written leaves a host without it; such a host then deletes as
   before when the setting is removed. An invalid value writes no record: after a typo, `report` would otherwise be impossible without a deleting `false`.
 - **An alert of the outage is logged at once** and sent to Sentry when the app runs again, or when the script ends.
 - **No time limit, but a review.** A carried copy keeps the date of its first carry over later moves, and a session start in an existing copy records

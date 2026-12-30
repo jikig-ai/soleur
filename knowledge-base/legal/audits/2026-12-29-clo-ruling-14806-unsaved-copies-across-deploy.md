@@ -836,3 +836,109 @@ It is needed for any other change to part A or part C, or to the code they descr
 
 **State, 2026-12-30, by the implementing session:** E1, E2 and F1 to F5 are in the register and the runbook. G1 is in task 1b.16. On the owner of the `worktree-flush` folder: the count and the
 carry step run in the same script as the same user, which creates the folder, so that user can read it.
+
+## Addendum 10, 2026-12-30: after the third panel
+
+By the CLO agent, ninth read. The carry code at HEAD b48400509c is the code of my eighth read. This addendum supersedes the matching quotes in the addenda before it.
+
+**M1 is met once H1 to H5 are in the register exactly as written.** H4 goes in only if change (a) is built. I put H1 to H5 in this PR because the register is signed at merge; none of the present sentences is false while the setting is absent.
+
+### Decisions
+
+1. **Letter for unprotected copies:** the findings are right, and F4 was my error. Your text is OK with one change: "it stays until that date" promises too much (J4).
+2. **The ordinary letter has faults too.** The copy may hold nothing unsaved. Disconnecting deletes it only at a later redeploy, not at once. J3 replaces it.
+3. **B9 before `report`: OK.** It is now due before the first value other than absent or `false` (H1, J1, J3).
+4. **Which letter: not as proposed.** Protection alone would send the wrong letter with `true` and `recorded=0`, where the value stays and the copies are kept.
+
+   On a host that never had `true`, with the setting absent or `report`, no letter goes out. The next deploy can delete the copy at any time, as the published text says, so a date would be a false promise (J2, J3).
+5. **LC5-1: right in substance.** H2 also covers an owner who asks for deletion or does not answer.
+6. **LC5-2: OK,** with a slightly narrower wording (H3).
+7. **The planned code changes:**
+
+| Change | Register |
+|---|---|
+| (a) erasure records unreadable, no clean-up | needs H4; H5 covers the limit |
+| (b) verdict file not found out, `unread` | covered by E1 |
+| (c) cause word | covered by "fixed technical values" |
+| (d) old verdict folder ends the step | covered by "ends before the markers of every copy are written" |
+
+**No further read is needed** if (a) to (d) are built exactly as you describe them, and with `report`, absent or `false` the clean-up still runs as it does now. Otherwise "`report` … keeps nothing more" would be untrue. If the CTO decides differently on any of them, I read again.
+
+### Conditions for the merge: register, PA-2 (part A)
+
+**H1.** Replace: "Before `true` is set, a procedure is in place to return such a copy"
+> Before the setting first gets a value other than `false`, a procedure is in place to return such a copy
+
+**H2.** Replace: "For a copy kept because of the setting, the setting is corrected first, within the same 30 days."
+> For a copy kept because of the setting, the setting is corrected first on a host that has run with `true`. On any other host, the copy is first returned or, if its owner asks for that or does not answer, deleted. Both are done within the same 30 days.
+
+**H3.** Replace: "or it stays until the next redeploy with `true` whose check finishes."
+> or it stays until the next redeploy that deletes it because of its erasure record, or one with `true` whose check finishes.
+
+**H4, only with (a).** Replace: "If such a redeploy cannot read a generation, a working copy's entry or a copy's marker folder,"
+> If such a redeploy cannot read a generation, a working copy's entry, a copy's marker folder or a folder of erasure records,
+
+**H5.** Replace: "In each of these cases, also that of the unreadable marker folder, the copy has to be deleted within one month of the deletion request."
+> In each of these cases, and whenever a redeploy deletes nothing or cannot read a marker folder, the copy of an erased workspace has to be deleted within one month of the deletion request.
+
+### Conditions for the first value other than absent or `false`: runbook
+
+**B9, new version.** Before that value is set, a procedure is in place to return a copy that was not moved to the workspace's owner, or to delete it, within 30 days of the first alert. It also covers deletion at the owner's request.
+
+**J1.** Under "Each change needs the owner's typed go", replace: "- `report`. Before the first deploy with it,"
+
+> - `report`, after the procedure of CLO condition B9 exists (see `true`). Before the first deploy with it,
+
+**J2.** In the row `carry_setting_dropped`, replace: "If this host never had `true`: a P1 issue for the volume, and leave the setting as it is."
+> If this host never had `true`: a P1 issue for the volume, and leave the setting as it is. The next deploy can delete the kept copies, as it did before this step existed. Write no letter.
+
+**J3.** In "A copy that was not moved", replace the whole paragraph that starts "Within one working day":
+> Within one working day, unless a deploy has moved the copy by then, write to the owner of the workspace. Which letter depends on the setting:
+>
+> - `true`, or any other state in which the copies are protected (see "The emergency stop"): the first letter.
+> - An invalid value, and the copies are not protected: the second letter.
+> - Absent or `report` on a host that never had `true`: no letter.
+>
+> There is no tool for the return yet: condition B9 has to be met before the first value other than absent or `false`. If a copy stays before that, ask the CLO before you write.
+>
+> First letter (CPO condition 5 for `true`): "After an update of our server, your workspace may look empty or older than you left it. An earlier copy of it is safe on our server. It may hold files that you had not saved. We will return it to you or, if you prefer, delete it: please tell us which. If a later check shows that it holds nothing unsaved, an update deletes it, together with any files that git ignores. If you disconnect, change or reconnect the repository, or delete the workspace, a later update also deletes this copy. You remain free to do so."
+
+**J4.** Replace the whole paragraph that starts "If the copies are not protected, write:":
+> Second letter. No check ran, so owners of saved copies get it too: "Because of a fault on our side, your workspace may look empty or older than you left it. An earlier copy of it is still on our server. It may hold files that you had not saved; we have not checked. We can return it to you until <30 days from the first alert>. After that date we may delete it. Please tell us whether you want it back or deleted. If you delete the workspace, our next update deletes this copy. Disconnecting or changing the repository does not delete it now; if you want it deleted, please ask us."
+
+### Condition for `true`: published text (task 1b.16)
+
+G1 stays. **G2.** Add directly after G1, in all three documents:
+> If a redeploy cannot complete a step that has to come before its deletions, it deletes nothing from the server's earlier storage, conversation-resume records included. We are alerted at once, and the first later redeploy that can complete that step deletes what is due.
+
+The planned text covers only working copies in that case, not conversation-resume records. I read G1 and G2 again with the final text (B1).
+
+### Neither
+
+Part C needs no change. The runbook's shorter statements on when an erased copy goes may stay: they only name the later date.
+
+### Another read
+
+It is needed for any other change to part A or part C, or to the code they describe. J1 to J4 need none.
+
+### Not verified
+
+- Changes (a) to (d): not built yet, so I judged your description.
+- Tests and lint: none run.
+- The PR body (M3), GitHub state, live settings and volumes.
+- Whether the CTO and the CPO agree with B9 before `report` and with the first letter, which carries out CPO condition 5.
+
+**State, 2026-12-30, by the implementing session:** H1 to H5 and J1 to J4 are in the register and the runbook. G2 is in task 1b.16. Changes (a), (b) and (d) are built as described; (c) is a
+condition for `true` (CTO ruling C47).
+
+### Confirmation (tenth read, 2026-12-30, by the CLO agent, on the working tree above b48400509c)
+
+1. **Runbook: OK.** The three cases of "The emergency stop" (CTO ruling C52) replace F1 and F3, and the clause in "A copy that was not moved" replaces F2. They are stricter: a missing line now
+   counts as not protected. The list of letters gets a last bullet, due before the first value other than absent or `false`: "Any other case: ask the CLO before you write."
+2. **E1 covers "could not be looked up".**
+3. **`report` without counts** needs no word in part A or part C.
+4. **M1 is met** with the register and the code as they stood in the working tree. Part C is unchanged and still right.
+5. **B9 stays due before the first value other than absent or `false`.** C56, which would allow it later, does not apply.
+6. The cause word (c) may be added later as C47 describes it, without another read. Any other change to part A or part C, or to the code they describe, needs one.
+
+Not verified: tests and lint; whether the 90-day log search returns every line, to be checked before `report`; the PR body (M3), GitHub state and live settings.

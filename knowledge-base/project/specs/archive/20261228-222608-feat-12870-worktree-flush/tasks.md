@@ -76,8 +76,8 @@ Before switching on:
 - [x] 1b.15 The CLO confirmed: `report` may run before the text is live, under R1 to R5; register lines in the audit's addendum.
 - [ ] 1b.16 Text PR with the CLO's wording, after a deploy with PR 1b-1 has completed on every serving host (B2 to B4, B7).
       Section 5.3(a) of the Data Protection Disclosure gets the sentence on the status files (audit, Addendum 5, decision 5). It is due on 2027-01-12 whatever happens to this PR
-      and #15006: if both are later, it ships alone by then. It also carries the sentence G1 of the CLO audit, Addendum 9, in all three documents; that is a condition for `true`.
-- [ ] 1b.17 Owner's typed go for `report`; one real deploy observed on each serving host, with `outage_s` of 15 or less. Then a separate typed go for `true`. The full list is in the runbook `unsaved-copies-at-a-redeploy.md`, "The setting". Switch it off when Phase 4 has taken over (B5). Rolling `ci-deploy.sh` back counts as switching off (B8). #14949 and #14950 close before `true`, and #15006 is live on both hosts, with a runbook section on a stale-work card that stays. The helper ran once in the released image on made-up files (C20). CLO condition B9: a procedure to return a copy that was not moved, or to delete it, within 30 days of the first alert; it also covers a marker folder to repair, `carry-older` to remove, and a newer copy in `first-boot` (C26). The go for `true` also authorises the hold of deploys after a host replacement (C25) and starting the two workflows once after it (C43). Before the first `report` deploy, the stored value is read back exactly.
+      and #15006: if both are later, it ships alone by then. It also carries the sentence G1 of the CLO audit, Addendum 9, and G2 of Addendum 10, in all three documents; that is a condition for `true`.
+- [ ] 1b.17 Owner's typed go for `report`; one real deploy observed on each serving host, with `outage_s` of 15 or less. Then a separate typed go for `true`. The full list is in the runbook `unsaved-copies-at-a-redeploy.md`, "The setting". Switch it off when Phase 4 has taken over (B5). Rolling `ci-deploy.sh` back counts as switching off (B8). #14949 and #14950 close before `true`, and #15006 is live on both hosts, with a runbook section on a stale-work card that stays. The helper ran once in the released image on made-up files (C20). `carry_reap_skipped` gets a closed cause word before `true` (C47). CLO condition B9, due before the first value other than absent or `false` (audit, Addendum 10): a procedure to return a copy that was not moved, or to delete it, also at the owner's request, within 30 days of the first alert; it also covers a marker folder to repair, `carry-older` to remove, and a newer copy in `first-boot` (C26). The go for `true` also authorises the hold of deploys after a host replacement (C25) and starting the two workflows once after it (C43). Before the first `report` deploy, the stored value is read back exactly.
 
 Housekeeping, its own PR at any time (1b.4 and the rest of the P3 list on #12870); 1b.5 goes first in PR 1b-2:
 
@@ -92,6 +92,8 @@ Housekeeping, its own PR at any time (1b.4 and the rest of the P3 list on #12870
       e. `op=rollback`, flip state `rollback`: the stop is not confirmed, so "NO scheduler does" is not certain. Goes with #14694.
       f. The reap, with the setting absent: a marker folder that its shell pattern does not give, although it is listed, keeps no `backup-pending` copy (CTO
          ruling C34, later part). PR 1b-2 closes it only where a carry mark is in use.
+      g. The reap: a failed hash, or a pattern over the tombstones that gives nothing, reads as "not erased" without raising `delete_failed_count`, so a tombstone can go
+         while its copy stays (panel finding PAT4-5, older code).
 - [x] 1b.5 `walkCopy`: except `objects` only directly below a git directory; today a branch named `HEAD` beside `objects/x` hides a change
       of that branch during the read.
 
