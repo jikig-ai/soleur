@@ -44,7 +44,7 @@ The change has three parts:
 
 **Item 3 of the brief is settled by experiment** (does the Doppler update plan together with the bump?). With the locked provider binaries, a version bump and the Doppler secret update are
 in the same plan and the same apply. No second apply is needed. The transcript, scripts and commands are in
-[item-3-evidence.md](../specs/feat-one-shot-14450-runner-access-token-rotation/item-3-evidence.md).
+[item-3-evidence.md](../../specs/feat-one-shot-14450-runner-access-token-rotation/item-3-evidence.md).
 
 **One point cannot be proven offline.** Cloudflare's reference for the `PUT` that a bump sends lists no `client_secret`
 in the answer. If the answer omits it, Terraform reports success and keeps the old secret. The wrapper therefore
@@ -166,7 +166,7 @@ No community skill covers this. Functional discovery found only generic rotation
 ## Decisions
 
 Rulings by the CTO agent on 2026-12-26, recorded in
-[decision-challenges.md](../specs/feat-one-shot-14450-runner-access-token-rotation/decision-challenges.md).
+[decision-challenges.md](../../specs/feat-one-shot-14450-runner-access-token-rotation/decision-challenges.md).
 
 - **D1.** `runner-access.tf` carries neither attribute at A1. The A1 request then equals the one that the sibling token
   `factory_staging_dispatch` already proved live. When present, both attributes are literals.
@@ -829,6 +829,6 @@ Issue #14440, issue #14327 (Apply B and the Worker binding), the Article 30 comm
 
 ## References
 
-- [item-3-evidence.md](../specs/feat-one-shot-14450-runner-access-token-rotation/item-3-evidence.md)
+- [item-3-evidence.md](../../specs/feat-one-shot-14450-runner-access-token-rotation/item-3-evidence.md)
 - Cloudflare API, update a service token: <https://developers.cloudflare.com/api/resources/zero_trust/subresources/access/subresources/service_tokens/methods/update/>
 - Cloudflare One, service tokens: <https://developers.cloudflare.com/cloudflare-one/access-controls/service-credentials/service-tokens/>
