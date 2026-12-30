@@ -17,12 +17,13 @@ suites that run alone was mostly a move of text. The defects were all in what th
 
 One process had given three things for free: one floor over all rows, one place that turned a `FAIL` row into a
 red exit, and one list of sourced fragments. After the split each of these existed once per suite, and each copy saw
-only its own suite. The review found four ways to lose rows and stay green:
+only its own suite. The review found three ways to lose rows and stay green:
 
 - a fragment that no suite sources any more;
 - an `exit 0` in the first fragment, before that fragment sets its EXIT trap;
-- a suite removed from the folder, or listed in the index with other fragments than it sources;
-- a row skipped for root that no counter saw.
+- a suite removed from the folder, or listed in the index with other fragments than it sources.
+
+It also found one false red: a run as root skips a row, and the exact count then failed.
 
 ## Solution
 
@@ -33,8 +34,9 @@ only its own suite. The review found four ways to lose rows and stay green:
 - **One structure check in the shared footer, run by every suite over the folder.** Each entrypoint may hold only a
   short list of allowed lines and must source exactly the fragments of its row in one index. Any suite that runs
   therefore reports a missing sibling, an orphan fragment or an index row that is wrong.
-- **Size from the slowest runner, not from one run.** The first cut had eight suites, then twelve, then sixteen,
-  because parts that looked fine in one run took 181 to 251 s in another. The bar was 180 s, half the default bound.
+- **Size from the slowest runner, not from one run.** The bar was 180 s, half the default bound. The first cut,
+  eight suites, had four parts at 193 to 251 s in its first CI run. The second, twelve, had two at 181 and 221 s on
+  slower runners. The third has sixteen.
 - **The bound entry was removed, none was raised.**
 
 ## Key Insight
@@ -54,7 +56,7 @@ treat as special.
 
 1. **The split was sized on one CI run and cut again twice.** Recovery: medians and maxima over three runs.
    **Prevention:** set the bar at half the bound and size against the slowest of several runs.
-2. **Checks that ran once became local after the split (4 P2 in the panel, 1 in fix round 1).** Recovery: the family check
+2. **Checks that ran once became local after the split (one merged P2 in the panel, one in fix round 1).** Recovery: the family check
    and the early trap. **Prevention:** the bullet routed to `work-test-harness-sharp-edges.md`.
 3. **The round 1 hook fix refused quoted braces.** Recovery: only an unquoted brace counts as shell syntax.
    **Prevention:** the bullet routed to `plan-sharp-edges.md`.
