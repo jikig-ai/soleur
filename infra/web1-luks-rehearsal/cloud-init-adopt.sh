@@ -18,9 +18,11 @@ case "$-" in
     exit 78
     ;;
 esac
+export LC_ALL=C
 umask 077
 
-unset SSLKEYLOGFILE CURL_CA_BUNDLE SSL_CERT_FILE SSL_CERT_DIR CURL_HOME HOSTALIASES LOCALDOMAIN RES_OPTIONS
+unset SSLKEYLOGFILE CURL_CA_BUNDLE SSL_CERT_FILE SSL_CERT_DIR CURL_HOME HOSTALIASES LOCALDOMAIN RES_OPTIONS TAR_OPTIONS
+unset HTTP_PROXY HTTPS_PROXY ALL_PROXY NO_PROXY http_proxy https_proxy all_proxy no_proxy
 
 DEV="/dev/disk/by-id/scsi-0HC_Volume_${volume_id}"
 MNT="/mnt/data"
@@ -36,24 +38,28 @@ EXPECTED_HEADER_SHA256='${expected_header_sha256}'
 EXPECTED_SENTINEL_SHA256='${expected_sentinel_sha256}'
 readonly BS_URL_PINNED="https://s2457081.eu-fsn-3.betterstackdata.com/"
 
+SHM_DIR=""
 KEY_FILE=""
 HDR_FILE=""
 cleanup() {
-  local mode="$${1:-exit}"
+  local mode="$${1:-exit}" _f=""
   if [ "$${mode}" != "startup" ]; then
-    if [ -n "$${KEY_FILE}" ] && [ -f "$${KEY_FILE}" ]; then
-      shred -u "$${KEY_FILE}" 2>/dev/null || rm -f "$${KEY_FILE}"
+    if [ -n "$${KEY_FILE}" ] && [ ! -L "$${KEY_FILE}" ] && [ -f "$${KEY_FILE}" ]; then
+      shred -u -f "$${KEY_FILE}" 2>/dev/null || rm -f "$${KEY_FILE}"
     fi
-    if [ -n "$${HDR_FILE}" ] && [ -f "$${HDR_FILE}" ]; then
-      shred -u "$${HDR_FILE}" 2>/dev/null || rm -f "$${HDR_FILE}"
+    if [ -n "$${HDR_FILE}" ] && [ ! -L "$${HDR_FILE}" ] && [ -f "$${HDR_FILE}" ]; then
+      shred -u -f "$${HDR_FILE}" 2>/dev/null || rm -f "$${HDR_FILE}"
+    fi
+    if [ -n "$${SHM_DIR}" ] && [ ! -L "$${SHM_DIR}" ] && [ -d "$${SHM_DIR}" ]; then
+      rmdir "$${SHM_DIR}" 2>/dev/null || rm -rf "$${SHM_DIR}"
     fi
   fi
   for _f in /var/lib/cloud/instances/*/user-data* /var/lib/cloud/instances/*/scripts/* /var/lib/cloud/instances/*/obj.pkl /var/lib/cloud/instances/*/cloud-config.txt; do
-    [ -f "$${_f}" ] || continue
+    [ ! -L "$${_f}" ] && [ -f "$${_f}" ] || continue
     if [ "$${mode}" = "startup" ] && [ "$${_f}" -ef "$0" ]; then
       continue
     fi
-    shred -u "$${_f}" 2>/dev/null || rm -f "$${_f}"
+    shred -u -f "$${_f}" 2>/dev/null || rm -f "$${_f}"
   done
 }
 trap 'cleanup exit' EXIT
@@ -64,6 +70,10 @@ if [ "$${BS_URL}" != "$${BS_URL_PINNED}" ] || [[ ! "$${HOST_LABEL}" =~ ^soleur-w
 fi
 if [ -z "$${BS_TOKEN}" ] || [[ ! "$${BS_TOKEN}" =~ ^[A-Za-z0-9._~+/=-]+$ ]]; then
   echo "web1-luks-rehearsal adopt: refusing — invalid or empty Better Stack ingest token" >&2
+  exit 1
+fi
+if [[ ! "$${RUN_ID}" =~ ^[0-9]{1,20}$ ]]; then
+  echo "web1-luks-rehearsal adopt: refusing — invalid run_id" >&2
   exit 1
 fi
 if [[ ! "$${EXPECTED_LUKS_UUID}" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] \
@@ -92,8 +102,9 @@ emit() {
 main() {
 cleanup startup
 
-KEY_FILE="$(mktemp /dev/shm/rehearsal-luks-key.XXXXXX)" || { echo "adopt: mktemp KEY_FILE failed" >&2; exit 1; }
-HDR_FILE="$(mktemp /dev/shm/rehearsal-luks-hdr.XXXXXX)" || { echo "adopt: mktemp HDR_FILE failed" >&2; exit 1; }
+SHM_DIR="$(mktemp -d /dev/shm/rehearsal-luks-dir.XXXXXX)" || { echo "adopt: mktemp SHM_DIR failed" >&2; exit 1; }
+KEY_FILE="$${SHM_DIR}/key"
+HDR_FILE="$${SHM_DIR}/hdr"
 
 emit start info "status=started profile=$${LUKS_MONITOR_PROFILE}" || true
 
@@ -161,6 +172,7 @@ if ! cryptsetup open --type luks2 --key-file "$${KEY_FILE}" "$${DEV}" "$${MAPPER
   emit open fatal "status=failed reason=luks_open_failed" || true
   exit 1
 fi
+shred -u -f "$${KEY_FILE}" 2>/dev/null || rm -f "$${KEY_FILE}"
 
 if ! mkdir -p "$${MNT}" || ! mount -o ro "$${MAPPER_DEV}" "$${MNT}"; then
   emit mount fatal "status=failed reason=mount_ro_failed" || true
