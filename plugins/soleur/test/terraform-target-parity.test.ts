@@ -8934,16 +8934,30 @@ describe("apply-web-platform-infra has a failure channel", () => {
     const verify = (apply?.steps ?? []).find((s) => s.id === "tunnel_verify");
     expect(verify).toBeDefined();
     expect(String(verify!.run)).toContain("apps/web-platform/infra/scripts/verify-tunnel-ingress-origin.sh");
-    expect(apply!.outputs?.tunnel_verify_cause).toBe("${{ steps.tunnel_verify.outputs.cause }}");
+    expect(apply!.outputs?.tunnel_verify_cause).toBe("${{ steps.tunnel_verify.outputs.cause || steps.tunnel_verify_hosts.outputs.cause }}");
     const script = readFileSync(resolve(REPO_ROOT, "apps/web-platform/infra/scripts/verify-tunnel-ingress-origin.sh"), "utf8");
     const produced = [...new Set([...script.matchAll(/VERIFY_CAUSE="([a-z-]+)"/g)].map((m) => m[1]))].sort();
-    expect(produced).toEqual(["access-refused", "connections-unreadable", "no-connector", "origin-not-serving", "origin-refused"]);
+    expect(produced).toEqual(["access-refused", "connections-unreadable", "no-connector", "origin-not-serving", "origin-refused", "per-host-route"]);
     const body = String((job!.steps ?? []).find((s) => s.id === "cause")!.run ?? "");
     const arms = [...body.matchAll(/^\s+([a-z-]+)\)\n\s+action_msg="\$\{action_msg\} <strong>Cause: ([a-z-]+)\.<\/strong>/gm)]
       .filter((m) => m[1] === m[2])
       .map((m) => m[1])
       .sort();
     expect(arms).toEqual(produced);
+  });
+
+  // (#12868) A fault on one host must not skip the SSH stage that repairs it and delivers to web-1, so its checks come after it.
+  test("#12868: the per-host checks run after the SSH apply and before ARM, only when tunnel_verify passed, and red the job", () => {
+    const steps = ((doc.jobs as Record<string, { steps?: Array<Record<string, unknown>> }>)?.apply?.steps ?? []);
+    const at = (name: string) => steps.findIndex((s) => String(s.name).startsWith(name));
+    const i = steps.findIndex((s) => s.id === "tunnel_verify_hosts");
+    expect(at("Terraform apply (SSH-provisioned resources")).toBeGreaterThan(0);
+    expect(i).toBeGreaterThan(at("Terraform apply (SSH-provisioned resources"));
+    expect(at("Arm web-host probe heartbeats")).toBeGreaterThan(i);
+    expect(steps[i].if).toBe("${{ !cancelled() && steps.tunnel_verify.outcome == 'success' }}");
+    expect(steps[i]["continue-on-error"]).toBeUndefined();
+    const calls = steps.map((s) => /verify-tunnel-ingress-origin\.sh"(.*)$/m.exec(String(s.run ?? ""))?.[1]).filter((x) => x !== undefined);
+    expect(calls).toEqual(["", " hosts"]);
   });
 
   // (#13782 D14) The verify step also runs after a FAILED Leg 1 apply (a partial apply can push the tunnel config),
@@ -9580,6 +9594,15 @@ function hostProbeWaitS(scriptText: string): number {
   if (sleeps.length === 0 || sleeps.some((x) => x === undefined)) throw new Error("the per-host loop has a sleep this parse cannot price");
   const anon = /^anon_probe\(\)[^\n]*\n([\s\S]*?)\n\}/m.exec(code)?.[1] ?? "";
   const signed = /^deploy_status_probe\(\)\s*\{\n([\s\S]*?)\n\}/m.exec(code)?.[1] ?? "";
+  // Nothing else may spend time: one clock, no wait or retry in the probe, and a limit check that is a plain comparison.
+  if ((code.match(/\bHOST_T0=/g) ?? []).length !== 1) throw new Error("HOST_T0 must be set exactly once");
+  if ((code.match(/\bHOST_PROBE_BUDGET_S=/g) ?? []).length !== 1) throw new Error("HOST_PROBE_BUDGET_S must be set exactly once");
+  if (/\bretry|\bsleep\b|\btimeout\b/.test(anon)) throw new Error("anon_probe must not retry or wait");
+  if (lines.some((l) => /\btimeout\b/.test(l))) throw new Error("the per-host loop has a wait this parse cannot price");
+  const check = /^host_time_check\(\)[^\n]*\n([\s\S]*?)\n\}/m.exec(code)?.[1] ?? "";
+  if (!check.trimStart().startsWith("if ((SECONDS - HOST_T0 >= HOST_PROBE_BUDGET_S)); then\n") || /\bsleep\b|\btimeout\b|\bcurl\b/.test(check)) {
+    throw new Error("host_time_check does not enforce the limit");
+  }
   const caps = [anon, signed].map((body) => Number(/ --max-time (\d+) /.exec(body)?.[1] ?? NaN));
   if (caps.some(Number.isNaN)) throw new Error("a per-host probe carries no --max-time ceiling");
   return Number(limits[0][1]) + Math.max(...caps) + Math.max(...sleeps.map(Number));
@@ -9971,6 +9994,11 @@ describe("Guard 2 mutation battery (#7587)", () => {
     expect(() => hostProbeWaitS(edit("HOST_PROBE_BUDGET_S=120\n", 'HOST_PROBE_BUDGET_S="$X"\n'))).toThrow(/whole integer/);
     expect(() => hostProbeWaitS(edit('    host_time_check "$host"\n    anon_probe "$host"\n', '    anon_probe "$host"\n'))).toThrow(/no host_time_check/);
     expect(() => hostProbeWaitS(edit('    host_time_check "$host"\n    anon_probe "$host"\n', '    curl -s https://x\n'))).toThrow(/runs curl directly/);
+    expect(() => hostProbeWaitS(edit('  HTTP_CODE="none"\n', '  HOST_T0=$SECONDS\n'))).toThrow(/HOST_T0 must be set exactly once/);
+    expect(() => hostProbeWaitS(edit("  unstamped=0\n", "  timeout 300 x\n"))).toThrow(/cannot price/);
+    expect(() => hostProbeWaitS(edit(" >= HOST_PROBE_BUDGET_S)); then", " >= HOST_PROBE_BUDGET_S * 9)); then"))).toThrow(/does not enforce/);
+    const anonHead = "anon_probe() { # <hostname>: the same read with no credential at all\n";
+    expect(() => hostProbeWaitS(edit(anonHead, `${anonHead}  sleep 300\n`))).toThrow(/must not retry or wait/);
   });
 
   test("D13 parse RED: a longer pickup wait or a fourth read in the SCRIPT reds the shipped job, and a missing term fails closed", () => {

@@ -41,7 +41,7 @@ _wmfg_floor() {
   local rc="${_wmfg_rc:-0}"
   assert_fixture_dir "$TMPD"
   rm -rf -- "$TMPD"
-  MIN_CASES=110
+  MIN_CASES=119
   if [[ "$rc" -eq 0 && $((PASS + FAIL)) -ne "$CASES" ]]; then
     printf 'test-web1-mgmt-failover-gate: FAIL (counter conservation violated: PASS=%d FAIL=%d CASES=%d)\n' "$PASS" "$FAIL" "$CASES" >&2
     exit 1
@@ -304,23 +304,30 @@ host_rule_red "HR-1: web-1 and web-2 origins swapped" "deploy-web-1.soleur.ai" \
   "$PR |= ((.[3].service) as \$a | (.[4].service) as \$b | .[3].service = \$b | .[4].service = \$a)" \
   "$LR |= ((.[3].service) as \$a | (.[4].service) as \$b | .[3].service = \$b | .[4].service = \$a)"
 host_rule_red "HR-2: only the SECOND host's rule points at the wrong host" "deploy-web-2.soleur.ai" \
-  "$PR[4].service = $PR[3].service" "$LR[4].service = $LR[3].service"
+  "${PR}[4].service = ${PR}[3].service" "${LR}[4].service = ${LR}[3].service"
 host_rule_red "HR-3: second rule for a per-host name after a compliant first" "closed 6-rule" \
   "$PR |= (.[0:5] + [.[4] + {service: \"https://10.0.1.12:9443\"}] + .[5:])" \
   "$LR |= (.[0:5] + [.[4] + {service: \"https://10.0.1.12:9443\"}] + .[5:])"
 host_rule_red "HR-4: ca_pool dropped from one per-host rule" "deploy-web-2.soleur.ai" \
-  "del($PR[4].origin_request[0].ca_pool)" "del($LR[4].originRequest.caPool)"
+  "del(${PR}[4].origin_request[0].ca_pool)" "del(${LR}[4].originRequest.caPool)"
 host_rule_red "HR-5: verification off on one per-host rule" "deploy-web-1.soleur.ai" \
-  "$PR[3].origin_request[0].no_tls_verify = true" "$LR[3].originRequest.noTLSVerify = true"
+  "${PR}[3].origin_request[0].no_tls_verify = true" "${LR}[3].originRequest.noTLSVerify = true"
 host_rule_red "HR-6: server-name override on one per-host rule" "deploy-web-2.soleur.ai" \
-  "$PR[4].origin_request[0].origin_server_name = \"evil.example\"" "$LR[4].originRequest.originServerName = \"evil.example\""
+  "${PR}[4].origin_request[0].origin_server_name = \"evil.example\"" "${LR}[4].originRequest.originServerName = \"evil.example\""
 host_rule_red "HR-7: path on a per-host rule" "closed 6-rule" \
-  "$PR[3].path = \"/hooks/deploy\"" "$LR[3].path = \"/hooks/deploy\""
-host_rule_red "HR-8: a per-host rule missing" "closed 6-rule" "del($PR[4])" "del($LR[4])"
+  "${PR}[3].path = \"/hooks/deploy\"" "${LR}[3].path = \"/hooks/deploy\""
+host_rule_red "HR-8: a per-host rule missing" "closed 6-rule" "del(${PR}[4])" "del(${LR}[4])"
 host_rule_red "HR-9: plain-http per-host origin" "deploy-web-1.soleur.ai" \
-  "$PR[3].service |= sub(\"^https\"; \"http\")" "$LR[3].service |= sub(\"^https\"; \"http\")"
+  "${PR}[3].service |= sub(\"^https\"; \"http\")" "${LR}[3].service |= sub(\"^https\"; \"http\")"
 
-# In a failover only deploy. moves: with deploy. on web-2 the per-host rules stay home.
+host_rule_red "HR-9a: host-header override on one per-host rule" "deploy-web-2.soleur.ai" \
+  "${PR}[4].origin_request[0].http_host_header = \"evil.example\"" "${LR}[4].originRequest.httpHostHeader = \"evil.example\""
+host_rule_red "HR-9b: bastion mode on one per-host rule" "deploy-web-1.soleur.ai" \
+  "${PR}[3].origin_request[0].bastion_mode = true" "${LR}[3].originRequest.bastionMode = true"
+host_rule_red "HR-9c: proxy type on one per-host rule" "deploy-web-2.soleur.ai" \
+  "${PR}[4].origin_request[0].proxy_type = \"socks\"" "${LR}[4].originRequest.proxyType = \"socks\""
+
+# In a failover deploy. and ssh. move; with deploy. on web-2 the per-host rules stay home.
 assert_ok "HR-10 (must-PASS): deploy. on web-2 with both per-host rules on their own hosts" "PASS tunnel_readback" \
   web1_mgmt_verify_tunnel_readback "$TMPD/live_host_ok.json" "ssh://10.0.1.70:22" "https://10.0.1.11:9443"
 

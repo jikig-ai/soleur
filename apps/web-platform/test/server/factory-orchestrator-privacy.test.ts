@@ -572,6 +572,11 @@ describe("exportFactoryTenantManifest & buildFactoryOrchestratorDsarArtifact", (
     expect(extractQuotedLiterals(workerContracts, "export const PRODUCTION_FORBIDDEN_HOSTS")).toEqual(
       [...PRODUCTION_FORBIDDEN_HOSTS].sort(),
     );
+    // Every deploy-web-N. hostname dns.tf declares is refused, so a new web host cannot be added without it (#12868).
+    const dns = readFileSync(path.join(REPO_ROOT, "apps/web-platform/infra/dns.tf"), "utf8");
+    const perHost = [...dns.matchAll(/^\s*name\s*=\s*"(deploy-web-\d+)"/gm)].map((m) => `${m[1]}.soleur.ai`);
+    expect(perHost.length).toBeGreaterThanOrEqual(2);
+    expect(perHost.filter((host) => !PRODUCTION_FORBIDDEN_HOSTS.has(host))).toEqual([]);
     const hostOff = edited(workerContracts, '  "ssh.soleur.ai",\n', '  // "ssh.soleur.ai",\n');
     expect(extractQuotedLiterals(hostOff, "export const PRODUCTION_FORBIDDEN_HOSTS")).not.toContain("ssh.soleur.ai");
     // Self-check: a member the literal scan cannot read is refused, not skipped.

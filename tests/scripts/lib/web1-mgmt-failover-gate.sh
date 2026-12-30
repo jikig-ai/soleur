@@ -44,7 +44,7 @@ WMFG_WEB2_DEPLOY_SERVICE="https://10.0.1.11:9443"
 WMFG_DEPLOY_CA_POOL="/etc/soleur/webhook-tls-ca.pem"
 WMFG_REGISTRY_SERVICE="tcp://10.0.1.30:5000"
 # Per-host deploy rules (#12868): "<hostname> <origin>". Each stays on its OWN host in every
-# failover — only deploy. moves — so the origins are fixed here, not read from the plan.
+# failover (deploy. and ssh. move, these do not), so the origins are fixed here, not read from the plan.
 WMFG_HOST_DEPLOY_ROUTES=("deploy-web-1.soleur.ai ${WMFG_WEB1_DEPLOY_SERVICE}" "deploy-web-2.soleur.ai ${WMFG_WEB2_DEPLOY_SERVICE}")
 WMFG_HOST_DEPLOY_COUNT=2
 WMFG_CF_ZONE_ID="951ce525552201ec6c696b24251abed7"

@@ -133,7 +133,7 @@ Not covered: an ordinary push-path merge still applies unreviewed while you wait
 Doppler or provider change nobody reported; an apply outside Actions; the gap between the re-read and the start, which
 a merge queue widens.
 
-A `manual-rerun` dispatch holds the fleet-wide apply mutex (`terraform-apply-web-platform-host`) for up to 67 minutes in
+A `manual-rerun` dispatch holds the fleet-wide apply mutex (`terraform-apply-web-platform-host`) for up to 69 minutes in
 the worst case, so an emergency dispatch issued at the same time will queue behind it. Other dispatch paths, such as the
 registry-luks-recut chain, hold it longer.
 
@@ -151,7 +151,9 @@ not a go).
 | The email says the sweep FAILED | A monitor is switched on with nothing feeding it | Pause it in Better Stack **first**. `manual-rerun` cannot re-pause it — `arm_one` no-ops any monitor that is not `paused`. |
 | `preflight failure` or `preflight cancelled` | Runner fault; the 1-minute timeout shows as `cancelled` (a kill switch never fails `preflight` and sends no email) | Nothing was applied. Follow "Re-running" above. |
 | The email names `Cause: no-connector` | The tunnel has no connection, so another apply fails at the same verify | Clear it first, with no drift wait and no `manual-rerun`: the `SOLEUR_TUNNEL_VERIFY` entry in [`zot-registry-revert.md`](zot-registry-revert.md), whose `web-host-replace` needs its own typed go. Then follow "Re-running" above: the SSH stage has not run. |
-| The email names `Cause: per-host-route` | One `deploy-web-N.` hostname answers wrongly; `deploy.` itself passed | Read `host=` and `reason=` on the `SOLEUR_TUNNEL_VERIFY` line, then its table in [`zot-registry-revert.md`](zot-registry-revert.md). Do not replace a host for it. |
+| The email names `Cause: per-host-route` | One deploy hostname did not verify; the deploy route itself serves, and the SSH stage has run | Read `host=` and `reason=` on the `SOLEUR_TUNNEL_VERIFY` line, then the next step for that reason in [`zot-registry-revert.md`](zot-registry-revert.md). Do not replace a host for it. Then follow "Re-running" above. |
+| `Verify tunnel ingress origins` is red with no `SOLEUR_TUNNEL_VERIFY` line | The live tunnel config differs from `tunnel.tf`, or a value could not be read | Read that step's `::error::` lines: they print the expected and the actual rule. If a read failed, fix that read. If a rule differs, see whether something outside Terraform wrote it, then follow "Re-running" above: the SSH stage has not run. |
+| The deploy policy guard halts a plan that creates `deploy_web_*` Access objects, and its message asks for `[ack-deploy-policy]` | An earlier first apply of the per-host hostnames (#12868) stopped halfway or was evicted, so those objects are still to be created | A `manual-rerun` carries no acknowledgement, so it halts too. Merge a small reviewed PR that touches a file in the workflow's `paths:` list, with `[ack-deploy-policy]` alone on a line of its merge commit. If the plan would **replace** one of them (a tainted object), stop: that needs a new CTO ruling. |
 | Only a `vector.toml` / `journald-soleur.conf` change needs to land | The whole-plan apply is blocked by unrelated drift | [`vector-redeliver`](vector-redeliver.md) |
 | A host needs replacing | Out of scope for the per-merge apply | The dedicated `*-host-replace` target and its own runbook |
 | No email arrived and the run is red anyway | The run was cancelled at RUN level, or it was a non-`manual-rerun` dispatch | Both are recorded uncovered residuals (6 of the last 60 runs) in the `notify-apply-failure` header. Run-level cancel of a push or `manual-rerun` run: follow "Re-running" above. Any other dispatch target: its own runbook, except that any `manual-rerun` it prints goes through "Re-running". |

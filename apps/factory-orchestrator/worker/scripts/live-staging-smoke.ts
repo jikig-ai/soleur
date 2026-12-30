@@ -15,7 +15,7 @@
  *   production runner `factory-runner.soleur.ai` is refused like every production host
  */
 
-import { GuardRefusalError } from "../src/contracts.ts";
+import { GuardRefusalError, PRODUCTION_FORBIDDEN_HOSTS } from "../src/contracts.ts";
 import { dispatchStageOverTunnel } from "../src/workflow.ts";
 
 export const ALLOWED_STAGING_ACCOUNT_ID = "66d4f93f7397f196544e9fe84c3557c2";
@@ -33,13 +33,7 @@ export const SMOKE_TARGET_HOSTS: Readonly<Record<SmokeTarget, string>> = {
 };
 
 const PRODUCTION_TUNNEL_HOSTS: ReadonlySet<string> = new Set([
-  "deploy.soleur.ai",
-  "ssh.soleur.ai",
-  "registry.soleur.ai",
-  "app.soleur.ai",
-  "deploy-web-1.soleur.ai",
-  "deploy-web-2.soleur.ai",
-  "deploy-bridge.soleur.ai",
+  ...PRODUCTION_FORBIDDEN_HOSTS,
   "factory-runner.soleur.ai",
 ]);
 

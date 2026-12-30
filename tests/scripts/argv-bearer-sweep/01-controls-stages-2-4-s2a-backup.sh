@@ -574,8 +574,8 @@ echo "=== manifest: $N_DYN dynamic, $N_STATIC static-only, $N_DELEGATED delegate
 # infra apply carried a bearer on curl's argv; the changed transport is proven HERE, before
 # merge, by running each under the PATH-shim curl:
 #   fresh-host-boot-trail.sh   two Sentry reads (org events query + polled project read)
-#   verify-tunnel-ingress-origin.sh  two calls: the Cloudflare config read (Bearer) and the
-#                              deploy-status read (webhook HMAC + CF Access id/secret headers)
+#   verify-tunnel-ingress-origin.sh  the Cloudflare config read (Bearer) and the deploy-status reads
+#                              (webhook HMAC + CF Access id/secret headers), in its two parts (#12868)
 # A failure of the second blocks the apply, so its refusal path is exercised too.
 # =====================================================================================
 INFRA_SCRIPTS="$REPO_ROOT/apps/web-platform/infra/scripts"
@@ -587,6 +587,7 @@ printf '%s' '{"data":[{"timestamp":"2026-10-01T00:00:00+00:00","stage":"app_zot"
 printf '%s' '{"success":true,"result":{"config":{"ingress":[{"hostname":"deploy.soleur.example","service":"https://10.0.1.12:9443","originRequest":{"caPool":"/etc/soleur/webhook-tls-ca.pem"}},{"hostname":"ssh.soleur.example","service":"ssh://10.0.1.12:22"},{"hostname":"registry.soleur.example","service":"tcp://10.0.1.30:5000"},{"hostname":"deploy-web-3.soleur.example","service":"https://10.0.1.12:9443","originRequest":{"caPool":"/etc/soleur/webhook-tls-ca.pem"}},{"hostname":"deploy-web-4.soleur.example","service":"https://10.0.1.13:9443","originRequest":{"caPool":"/etc/soleur/webhook-tls-ca.pem"}},{"service":"http_status:404"}]}}}' > "$BODIES/cf_tunnel_cfg.json"
 # The per-host deploy hostnames (#12868), each answering with its own server id behind the Access double.
 VT_GATED="$TMPD/vt-gated"; assert_fixture_dir "$VT_GATED"; mkdir -p "$VT_GATED"
+printf '%s' '{"host_id":"hetzner-1003"}' > "$VT_GATED/deploy.soleur.example"
 printf '%s' '{"host_id":"hetzner-1003"}' > "$VT_GATED/deploy-web-3.soleur.example"
 printf '%s' '{"host_id":"hetzner-1004"}' > "$VT_GATED/deploy-web-4.soleur.example"
 
@@ -742,18 +743,32 @@ v_hmac="$(printf '' | openssl dgst -sha256 -hmac webhook-secret-0001 | sed 's/.*
 v_s1="$(vt_stdin v1-ok 1)"
 v_want2="$(printf 'header = "X-Signature-256: sha256=%s"\nheader = "CF-Access-Client-Id: cfid0001"\nheader = "CF-Access-Client-Secret: cfsecret0001"' "$v_hmac")"
 v_bad=""
-# 1 Cloudflare read + 1 reachability deploy-status read + 3 D13 post-pickup reads (#14073), then per host (#12868) 1 read with no
-# credential, 1 signed reachability read and 6 signed identity reads; every signed deploy-status read carries the same three stdin headers.
-[[ "$v_rc" -eq 0 && "$EV_CALLS" -eq 21 ]] || v_bad+=" rc=$v_rc calls=$EV_CALLS"
-for v_n in 6 14; do [[ -z "$(vt_stdin v1-ok "$v_n")" ]] || v_bad+=" call${v_n}-anonymous-read-has-stdin"; done
+# 1 Cloudflare read + 1 reachability deploy-status read + 3 D13 post-pickup reads (#14073); every signed read carries the same
+# three stdin headers.
+[[ "$v_rc" -eq 0 && "$EV_CALLS" -eq 5 ]] || v_bad+=" rc=$v_rc calls=$EV_CALLS"
 [[ "$v_s1" == "header = \"Authorization: Bearer $FIXTURE_TOKEN\"" ]] || v_bad+=" call1-stdin"
-for v_n in 2 3 4 5 {7..13} {15..21}; do [[ "$(vt_stdin v1-ok "$v_n")" == "$v_want2" ]] || v_bad+=" call${v_n}-stdin"; done
+for v_n in 2 3 4 5; do [[ "$(vt_stdin v1-ok "$v_n")" == "$v_want2" ]] || v_bad+=" call${v_n}-stdin"; done
 for needle in "$FIXTURE_TOKEN" cfid0001 cfsecret0001 "$v_hmac" webhook-secret-0001; do vt_argv_has v1-ok "$needle" && v_bad+=" argv-has-credential"; done
 for f in "$ROWS"/v1-ok/shim/calls/*.injected; do [[ -s "$f" ]] && v_bad+=" injected"; done
 [[ "$(paste -sd' ' "$ROWS/v1-ok/shim/sleeps" 2>/dev/null)" == "60 10 10" ]] || v_bad+=" waits"
 [[ ! -e "$ROWS/v1-ok/shim/unexpected" && ! -e "$ROWS/v1-ok/shim/unmodelled" ]] || v_bad+=" stub-called"
 if [[ -z "$v_bad" ]]; then row "verify-tunnel-ingress-origin: the Cloudflare read carries the bearer on stdin; the deploy-status read carries the HMAC + CF Access id + CF Access secret as three stdin headers in order; no credential in any argv" ok
 else row "verify-tunnel-ingress-origin: the Cloudflare read carries the bearer on stdin; the deploy-status read carries the HMAC + CF Access id + CF Access secret as three stdin headers in order; no credential in any argv" fail "$v_bad"; fi
+
+# Part `hosts` (#12868): 1 read of deploy. with no credential, then per host 1 such read, 1 signed reachability read and 6
+# signed identity reads. The part is an argument, so a two-line wrapper carries it.
+VT_HOSTS="$TMPD/vt-hosts.sh"; assert_fixture_dir "$VT_HOSTS"
+printf '#!/usr/bin/env bash\nexec bash %q hosts\n' "$VTIO" > "$VT_HOSTS"
+vt_run v1-hosts "$VT_HOSTS"
+v_rc=$RUN_RC; count_calls "$RUN_ROW"; v_bad=""
+[[ "$v_rc" -eq 0 && "$EV_CALLS" -eq 17 ]] || v_bad+=" rc=$v_rc calls=$EV_CALLS"
+for v_n in 1 2 10; do [[ -z "$(vt_stdin v1-hosts "$v_n")" ]] || v_bad+=" call${v_n}-anonymous-read-has-stdin"; done
+for v_n in {3..9} {11..17}; do [[ "$(vt_stdin v1-hosts "$v_n")" == "$v_want2" ]] || v_bad+=" call${v_n}-stdin"; done
+for needle in "$FIXTURE_TOKEN" cfid0001 cfsecret0001 "$v_hmac" webhook-secret-0001; do vt_argv_has v1-hosts "$needle" && v_bad+=" argv-has-credential"; done
+for f in "$ROWS"/v1-hosts/shim/calls/*.injected; do [[ -s "$f" ]] && v_bad+=" injected"; done
+[[ ! -e "$ROWS/v1-hosts/shim/unexpected" && ! -e "$ROWS/v1-hosts/shim/unmodelled" ]] || v_bad+=" stub-called"
+if [[ -z "$v_bad" ]]; then row "verify-tunnel-ingress-origin hosts: signed reads carry the three stdin headers, the reads without a credential carry none, no credential in any argv" ok
+else row "verify-tunnel-ingress-origin hosts: signed reads carry the three stdin headers, the reads without a credential carry none, no credential in any argv" fail "$v_bad"; fi
 
 # unusable CF API token: gate failure (exit 1), zero calls, token never echoed
 vt_ok=1; vt_detail=""

@@ -37,9 +37,15 @@ Every merge and dispatch waits for the owner's typed go on the exact command.
 - [x] 2.2 Access apps and policies, DNS, ingress, `-target` lines
 - [x] 2.3 Access create rule, static binding rows for every per-host pair, and failover gate update
 - [x] 2.4 Live verification rows, C4 edge, encryption ledger
+  - Access apps on the account, read 2026-12-30 before this PR: 4 of a limit of 500, so two more fit
 - [ ] 2.5 After the merge: `host_id` on each hostname, and a refusal that carries Access's own header (a bare 403 is a failure)
 
 ## PR 3 — releases per host
+
+Before PR 3 merges (review of PR 2, 2026-12-30):
+
+- [ ] 3.0a A scheduled read of each deploy hostname, one without the service token and one signed. After an apply nothing else asks these hostnames anything, so a failure between applies would first show in a release (OBS-5)
+- [ ] 3.0b The ADR-346 rollback branch is cut again for the per-host hostnames (#15029, CTO ruling R5)
 
 - [ ] 3.1 Failing tests for Guards 1 and 5
 - [ ] 3.2 `running_version` in `deploy-status`, `web-hosts.lock` with weights, and the shared dispatch helper

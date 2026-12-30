@@ -155,17 +155,24 @@ gh run view <id> --log-failed | grep -E 'SOLEUR_(ZOT_BRIDGE|TUNNEL_VERIFY)'
   the bastion's connector by a bastion replace ("Replacing the bastion" and "The tunnel connector" in
   `bastion-host.md`), not in parallel.
 
-  `cause=per-host-route` (#12868) carries `connections=unread host=<web-N> reason=<r>` instead: `deploy.` itself answered, and
-  one `deploy-web-N.` hostname did not behave. No connector is missing, so do not replace a host for it.
+  `cause=per-host-route` (#12868) carries `connections=unread host=<hostname> reason=<r>` instead, for example
+  `host=deploy-web-2.soleur.ai`. `deploy.` itself served, and the hostname named did not verify. The step runs after the SSH
+  stage, so that stage's deliveries have already happened. No connector is missing, so do not replace a host for it. `host=deploy.soleur.ai`
+  can appear only with `access-unstamped`, `unreachable` or `out-of-time`: that hostname is read here without the token only.
 
-  | `reason=` | Meaning |
-  |---|---|
-  | `access-unstamped` | A request without the service token got an answer that Access did not stamp. Treat the hostname as open until its Access app and policy read as `tunnel.tf` declares; the webhook signature is then the only gate. |
-  | `access-refused` | Access refused the deploy service token on that hostname: its policy does not admit the committed token id. |
-  | `not-serving` | Access let the request through and no signed status came back: that host's `:9443` terminator or webhook. |
-  | `wrong-host` | The answer came from another server than the hostname names. Do not deploy through that hostname. |
-  | `out-of-time` | The per-host reads together took more than 120 s. Nothing is known to be wrong with that host; re-run the verification. |
-  | `host-unidentified` | The host answered without a Hetzner server id (`machine-<hash>`): it could not read its metadata. |
+  Every fix below is a reviewed PR or a dispatch with its own typed go. After it, follow
+  ["Re-running"](apply-web-platform-infra-red-run.md#re-running).
+
+  | `reason=` | Meaning | Next step |
+  |---|---|---|
+  | `access-unstamped` | A request without the service token got an answer that Access did not stamp. Treat the hostname as open; the webhook signature is then the only gate. | First. Compare the live Access app and policy for that hostname with `tunnel.tf`. If either is missing or differs, a PR restores it, or removes that hostname's DNS record until it is restored. |
+  | `unreachable` | No usable answer came back in the time limit. Access is unproven, not known to be off. | Check the DNS record and the edge certificate for that hostname, then the connectors. A new hostname can need a few minutes. |
+  | `access-refused` | Access refused the deploy service token on that hostname: its policy does not admit the committed token id. | Compare the live policy's token id with `local.deploy_service_token_ids` in `tunnel.tf`; correct it by PR (`[ack-deploy-policy]`). |
+  | `origin-refused` | The host's webhook answered 403, so its terminator and certificate work and the signature did not match. | `WEBHOOK_DEPLOY_SECRET` differs between the runner and that host. Do not reinstall the terminator. |
+  | `not-serving` | Access let the request through and no signed status came back: that host's `:9443` terminator or webhook is down, or a connector cannot reach it. | Read `SOLEUR_WEBHOOK_TLS_HEALTH` for that host in Better Stack, then "No-SSH reinstall" in [`betterstack-log-query.md`](betterstack-log-query.md), which has a lever for each of `web-1` and `web-2`. |
+  | `wrong-host` | The answer came from another server than the hostname names. | Do not deploy through that hostname. Compare its live ingress rule and that host's `private_ip` with `tunnel.tf` and `variables.tf`. |
+  | `out-of-time` | The per-host reads together took more than 120 s. That hostname is **not** verified. | Verify again. If it recurs, treat the slow host as `not-serving`. |
+  | `host-unidentified` | The host answered without a Hetzner server id (`machine-<hash>`): it could not read its metadata. | Verify again. If it recurs, read that host's `deploy-status`; until it names a server id, do not deploy through that hostname. |
 
 `cause=host-nxdomain` and `cause=edge-error-1000` were the 2026-11-18 shapes: the zone that answers for
 `soleur.ai` had moved account, and the tunnel hostnames had no working records in it. The detection is in

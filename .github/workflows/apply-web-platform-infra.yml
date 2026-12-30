@@ -296,7 +296,7 @@ jobs:
     # bypass the env gate by submitting a workflow change).
 
     outputs:
-      tunnel_verify_cause: ${{ steps.tunnel_verify.outputs.cause }}
+      tunnel_verify_cause: ${{ steps.tunnel_verify.outputs.cause || steps.tunnel_verify_hosts.outputs.cause }}
 
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
@@ -1251,6 +1251,21 @@ jobs:
             first, and applies them only on your typed approval.</p>
             <p>Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}</p>
 
+      # (#12868) Every deploy hostname refuses a request without the service token, and each per-host one is answered by its
+      # own host. After the SSH stage on purpose: that stage delivers to web-1 and repairs web-2's terminator, so a fault
+      # on one host must not skip it (Ruled by CTO agent, 2026-12-30). A red here still fails the job.
+      - name: Verify every deploy hostname is gated and answered by its own host
+        id: tunnel_verify_hosts
+        if: ${{ !cancelled() && steps.tunnel_verify.outcome == 'success' }}
+        working-directory: ${{ env.INFRA_DIR }}
+        env:
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
+          LEG1_OUTCOME: ${{ steps.leg1_apply.outcome }}
+        run: |
+          set -euo pipefail
+          export APP_DOMAIN_BASE="$(bash "${GITHUB_WORKSPACE}/scripts/derive-app-domain-base.sh")"
+          bash "${GITHUB_WORKSPACE}/apps/web-platform/infra/scripts/verify-tunnel-ingress-origin.sh" hosts
+
       # --- #6438/#6548: measured-beat ARM gate (ADR-117 automated) ---
       # The brand-critical step (#6400 shape prevention): a heartbeat that ships GREEN-but-inert is
       # the very failure this bundle exists to catch, so acceptance is a REAL measured beat, never a
@@ -1552,6 +1567,8 @@ jobs:
               action_msg="${action_msg} <strong>Cause: access-refused.</strong> deploy-status got Access's refusal (stamp or login redirect); origin not reached." ;;
             origin-refused)
               action_msg="${action_msg} <strong>Cause: origin-refused.</strong> deploy-status got an unstamped 403: web-1's webhook refused the HMAC; check the webhook secret's parity." ;;
+            per-host-route)
+              action_msg="${action_msg} <strong>Cause: per-host-route.</strong> The deploy route serves, but one deploy hostname did not verify. Your agent reads host= and reason= on the SOLEUR_TUNNEL_VERIFY line first: reason=access-unstamped means that hostname may be open to the internet." ;;
           esac
 
           # A RANDOM heredoc delimiter: a fixed one is forgeable by a value that contains it.

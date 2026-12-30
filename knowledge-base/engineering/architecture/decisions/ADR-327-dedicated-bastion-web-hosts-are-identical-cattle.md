@@ -990,9 +990,15 @@ new names.
   Access object. `access_birth_addrs` in `tests/scripts/lib/destroy-guard-filter-web-platform.jq` is the one exception: a pure create,
   in the committed shape, each policy bound to its own host's app, with `[ack-deploy-policy]` on the merge commit. PR 3 empties the list.
 - **DNS waits for the policy.** Each record depends on its own policy, so a hostname never resolves before Access gates it.
-- **The apply checks the result.** `verify-tunnel-ingress-origin.sh` requires the exact live rule set. On each hostname it then requires
+- **The apply checks the result.** `verify-tunnel-ingress-origin.sh` requires the exact live rule set before the SSH stage. After it, in a
+  step of its own so that a fault on one host does not block the delivery that repairs it, the script requires on each hostname
   Access's own refusal of a request without the token (a bare 403 is not one, because the webhook also answers 403), and six signed
   reads that all carry that host's Hetzner server id.
 - **Accepted residuals.** All web hosts share one TLS key, so the certificate cannot tell them apart; only the `host_id` read can, and
-  it runs after an apply. The six reads do not show which connector served them. Each hostname exposes all 15 hooks behind Access and
+  it runs after an apply. It catches a misroute, not a compromised host, because each host reports its own id. The six reads do not show which connector served them. Each hostname exposes all 15 hooks behind Access and
   the webhook signature, as `deploy.` does.
+- **Undo and host retirement.** A routine apply cannot delete the Access pairs: the guard refuses a delete with any acknowledgement. A
+  plain revert (with `[ack-destroy]`) removes the two ingress rules, and leaves the DNS records, apps and policies in place, answering
+  404 behind Access. Retiring a host, or removing the pairs, is a reviewed PR with a CTO ruling.
+- **A half-finished first apply** leaves creates pending, and every later apply halts until a merge commit carries
+  `[ack-deploy-policy]`. The recovery is in `apply-web-platform-infra-red-run.md`.

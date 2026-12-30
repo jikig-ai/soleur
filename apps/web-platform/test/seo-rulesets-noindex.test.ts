@@ -129,6 +129,9 @@ describe("seo-rulesets.tf X-Robots-Tag noindex guard (#4575)", () => {
     );
     expect(hosts.length).toBeGreaterThanOrEqual(2);
     const body = strippedBody();
+    // The exact expression: an `and`, a `ne` or a stray clause matches no host.
+    const want = ["deploy.soleur.ai", ...hosts].map((h) => `http.host eq \\"${h}\\"`).join(" or ");
+    expect(extractRuleBlockForHost(body, "deploy.soleur.ai")).toContain(`expression  = "(${want})"`);
     for (const host of hosts) {
       const rule = extractRuleBlockForHost(body, host);
       expect(rule).toBe(extractRuleBlockForHost(body, "deploy.soleur.ai"));

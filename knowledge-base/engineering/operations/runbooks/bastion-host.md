@@ -690,8 +690,9 @@ git diff <squash> <squash>^ -- apps/web-platform/infra/tunnel.tf apps/web-platfo
 git diff origin/main -- apps/web-platform/infra/tunnel.tf | grep -E '^-' | grep -c 'deploy_web_'
 ```
 
-The last line must print 0. Never restore whole files from before the flip: anything merged to `tunnel.tf` since is lost with
-them, and the next apply then deletes the per-host `deploy-web-N.` hostnames and their Access apps (#12868).
+The last line must print 0 (`grep -c` exits 1 when it prints 0; that is the good result). Never restore whole files from before
+the flip: anything merged to `tunnel.tf` since is lost with them. `dns.tf` still names the per-host `deploy-web-N.` policies
+(#12868), so the next plan then fails, and neither the jump's return nor any other infrastructure change lands until it is fixed.
 
 **Merging it** is the owner's typed go, `gh pr merge 14398 --squash`. That only puts it in the merge queue: it lands after
 one more CI build (usually 35 to 58 minutes, and one more per PR already ahead; do not push to the branch meanwhile), and the jump

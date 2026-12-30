@@ -136,14 +136,16 @@ swap() {
 swap bastion holder-bastion.tftest.hcl holder_is_bastion origins_equal_the_lock accept_web2_and_bastion
 swap web-2 holder-web2.tftest.hcl holder_is_web2 reject_web2_and_bastion_while_jump_on_web2 accept_web2_alone
 
-# move: the committed holder back, the deploy. origin's port rewritten, the origin fixture run.
+# move <local>: the committed holder back, that origin's port rewritten, the origin fixture run.
 move() {
-  local rc r
+  local rc r name="$1" key=web-1
+  shift
+  [[ "$name" == tunnel_origin_deploy_web_2 ]] && key=web-2
   cp "$DIR/tunnel.tf" "$WORK/tunnel.before"
-  sed -E 's/^(  tunnel_origin_deploy[ \t]*=[ \t]*"https:\/\/\$\{var\.web_hosts\["web-1"\]\.private_ip\}):9443"$/\1:9001"/' "$WORK/tunnel.before" > "$SBI/tunnel.tf"
-  eq "origin moved: the rewrite changes exactly the one tunnel_origin_deploy line" "$(diff "$WORK/tunnel.before" "$SBI/tunnel.tf" | grep -c '^>' || true)" 1
+  sed -E 's/^(  '"$name"'[ \t]*=[ \t]*"https:\/\/\$\{var\.web_hosts\["'"$key"'"\]\.private_ip\}):9443"$/\1:9001"/' "$WORK/tunnel.before" > "$SBI/tunnel.tf"
+  eq "origin moved: the rewrite changes exactly the one $name line" "$(diff "$WORK/tunnel.before" "$SBI/tunnel.tf" | grep -c '^>' || true)" 1
   rm -f "$SBI"/tests/*.tftest.hcl
-  cat "$PREAMBLE" "$FIX/origin-moved.tftest.hcl" > "$SBI/tests/origin-moved.tftest.hcl"
+  { cat "$PREAMBLE"; sed "s/local\.tunnel_origin_deploy\b/local.$name/g" "$FIX/origin-moved.tftest.hcl"; } > "$SBI/tests/origin-moved.tftest.hcl"
   tf test -no-color > "$WORK/test-origin.out" 2>&1
   rc=$?
   eq "origin moved: terraform test over origin-moved.tftest.hcl exits 0" "$rc" 0
@@ -153,14 +155,16 @@ move() {
   eq "origin moved: the summary counts exactly the $# fixture runs" "$(grep -E '^(Success|Failure)!' "$WORK/test-origin.out")" "Success! $# passed, 0 failed."
   [[ "$rc" -eq 0 ]] || grep -E '^\s*run "|Error:|error_message|^  on |condition' "$WORK/test-origin.out" | head -40 >&2
 }
-move reject_moved_deploy_origin_with_bastion accept_moved_deploy_origin_without_bastion
+for origin in tunnel_origin_deploy tunnel_origin_deploy_web_1 tunnel_origin_deploy_web_2; do
+  move "$origin" reject_moved_deploy_origin_with_bastion accept_moved_deploy_origin_without_bastion
+done
 
 eq "the repo's tunnel.tf is untouched (only the sandbox copy was rewritten)" "$(sha256sum "$DIR/tunnel.tf" | cut -d' ' -f1)" "$REPO_TUNNEL_SUM"
 
-# Floor: 3 global rows + 2 holders x 7 (rewrite, readback, rc, 3 runs, summary) + the moved origin x 5 (rewrite, rc, 2 runs,
-# summary) + the untouched row = 23.
+# Floor: 3 global rows + 2 holders x 7 (rewrite, readback, rc, 3 runs, summary) + 3 moved origins x 5 (rewrite, rc, 2 runs,
+# summary) + the untouched row = 33.
 SELFTEST_PASSES=1
-MIN_ASSERTIONS=23
+MIN_ASSERTIONS=33
 if [[ $((passes + fails - SELFTEST_PASSES)) -lt "$MIN_ASSERTIONS" ]]; then
   printf 'bastion-origins-holder-swap: FAIL (only %d assertions ran; floor %d)\n' "$((passes + fails - SELFTEST_PASSES))" "$MIN_ASSERTIONS" >&2
   exit 1

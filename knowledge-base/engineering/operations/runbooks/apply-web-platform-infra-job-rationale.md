@@ -1456,8 +1456,10 @@ bound, now reads "about 72 min from its start (job `timeout-minutes` 61 + notify
 
 ### Addendum — 2026-12-30 (#12868 PR 2)
 
-`Verify tunnel ingress origins` now also reads each `deploy-<key>.` hostname before the ARM step: one read without the service token
-and up to seven signed reads per host, with retries. All of them share one wall-clock limit, `HOST_PROBE_BUDGET_S` = 120 s, checked
+A new step, `Verify every deploy hostname is gated and answered by its own host`, reads the deploy hostnames after the SSH stage and
+before the ARM step: `deploy.` and each `deploy-<key>.` once without the service token, then seven signed reads per host, with
+retries. It is a separate step so that a fault on one host never skips the SSH stage, which delivers to web-1 and repairs web-2's
+terminator (Ruled by CTO agent, 2026-12-30); a red still fails the job and stops the ARM step. All of its reads share one wall-clock limit, `HOST_PROBE_BUDGET_S` = 120 s, checked
 before each read. A read (`--max-time 15`) and one 6 s retry wait can still finish after it, so the term is 120 + 15 + 6 = 141 s:
 
       (2) job_timeout − arm_step_timeout ≥ max(pre-gate) + D13 pickup wait + per-host reads + bridge step cap + post-gate budget
@@ -1465,6 +1467,8 @@ before each read. A read (`--max-time 15`) and one 6 s retry wait can still fini
 
 The job goes from 61 to 63 minutes. The mutex sum is now preflight 1 + apply 63 + notify-apply-failure 5 = 69 min, and the
 `soleur:postmerge` watch bound is about 74 min. A third web host shares the same 120 s, so adding one does not move the ladder.
+Not priced: the step first reads the web hosts' keys and server ids with one `terraform console` call (a few seconds), which comes
+out of the 13 s slack. Overrunning it cuts the job off; it does not leave a monitor armed without its unwind.
 
 ### keyward B-2: the git-data primary IPv4 (#13890, T4, PR-D2)
 

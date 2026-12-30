@@ -288,7 +288,8 @@ def access_family_table: {
 # (#12868) The only addresses a ROUTINE apply may create: the per-host deploy pairs. A literal list, so a standing
 # address (deploy, ssh, registry) stays refused, and a new host is added here by a reviewed PR. A birth is a pure
 # create with no prior object; it is then judged as an in-place update whose `before` is its own `after`, so every
-# shape check below applies to it, and it still needs [ack-deploy-policy] (deploy_policy_changes counts it).
+# absolute shape check below applies to it, and it still needs [ack-deploy-policy] (deploy_policy_changes counts it).
+# With no prior object to compare, a born app's zone and base domain are compared with deploy.'s app in the same plan.
 def access_birth_addrs: [
   "cloudflare_zero_trust_access_application.deploy_web_1",
   "cloudflare_zero_trust_access_application.deploy_web_2",
@@ -320,7 +321,7 @@ def access_policy_ref_ok($plan; $addr):
 # A per-host policy (#12868) names its OWN host's app: the policy and the app share a resource name. The app's id is
 # unknown while it is being created, so the binding is read from the configuration.
 def access_policy_app_ok($plan; $addr):
-  if IN($addr; access_birth_addrs[]) | not then true
+  if access_policy_refs[$addr] != "local.deploy_service_token_ids" or $addr == deploy_policy_addr then true
   else ($addr | sub("access_policy"; "access_application")) as $app
     | [ $plan.configuration.root_module.resources[]? | select(.address == $addr) ] as $cfg
     | ($cfg | length) == 1
@@ -370,7 +371,11 @@ def access_policy_unsafe($plan; $ids; $ci_ssh_ids):
 # The update must leave all of them equal to `before`. A create, delete, forget or replace is unsafe:
 # a removed or re-created app leaves the host behind the tunnel ungated.
 def access_app_keys: ["zone_id", "domain", "type", "policies", "options_preflight_bypass", "self_hosted_domains", "destinations", "cors_headers"];
-def access_app_unsafe:
+def access_born_like_deploy($plan; $host):
+  [ $plan.resource_changes[]? | select(.address == "cloudflare_zero_trust_access_application.deploy") | .change.after ] as $d
+  | ($d | length) == 1 and (.zone_id == $d[0].zone_id)
+    and ($d[0].domain? // "" | startswith("deploy.")) and (.domain == $host + ($d[0].domain | ltrimstr("deploy")));
+def access_app_unsafe($plan):
   access_judged_actions as $act
   | (.change.after // {}) as $a
   | (if access_is_birth then .change.after else .change.before end // {}) as $b
@@ -386,6 +391,7 @@ def access_app_unsafe:
     elif ($a.domain | type) != "string" or ($a.domain | startswith($host + ".") | not) or ($a.domain | test("[/*]")) then true
     elif any(access_app_keys[3:][]; . as $k | $a[$k] | deploy_policy_blank | not) then true
     elif any(access_app_keys[]; . as $k | $a[$k] != $b[$k]?) then true
+    elif access_is_birth and ($a | access_born_like_deploy($plan; $host) | not) then true
     else false end;
 
 # The Access family ALLOWLIST: no ack can admit a second gate on a host. A non-no-op entry of type
@@ -394,13 +400,14 @@ def access_app_unsafe:
 # is bound), or when it is a gated app off its committed shape. The gated policies have their own
 # per-address check (access_policy_unsafe).
 def access_family_unsafe:
-  [ .resource_changes[]?
+  . as $plan
+  | [ .resource_changes[]?
     | select((.type? // "") | test("^cloudflare_(zero_trust_)?access_(policy|application)$"))
     | select((.change.actions? // []) as $a | $a != ["no-op"] and $a != ["read"])
     | access_family_table[.address | tostring] as $role
     | select(
         $role == null
-        or ($role == "gated_app" and access_app_unsafe)) ]
+        or ($role == "gated_app" and access_app_unsafe($plan))) ]
   | length;
 
 {
@@ -860,7 +867,7 @@ def access_family_unsafe:
   #
   # deploy_policy_changes: a gated policy or app entry is anything but exactly ["no-op"]. An ABSENT deploy
   # policy counts as 1 (it is always in the -target list, so an absent entry is a changed plan shape); the
-  # per-merge -target coverage (terraform-target-parity.test.ts) keeps the other five in the plan. The only
+  # per-merge -target coverage (terraform-target-parity.test.ts) keeps the others in the plan. The only
   # acknowledgeable changes: an in-place update in the committed shape, or the birth of a per-host deploy pair
   # (access_birth_addrs), carrying [ack-deploy-policy].
   deploy_policy_changes: (

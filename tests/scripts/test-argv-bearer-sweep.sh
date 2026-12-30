@@ -763,7 +763,8 @@ SELFTEST_PASSES=0
 # 831 -> 833 at #12870 (op=rollback asks web-1's deploy lock first: the 21st canonical HMAC copy, in `web1_lock_state`): one per-copy
 #   parity row and one per-copy drop-the--I mutation row (02-s2a-hmac.sh loops `seq 1 21`). Measured (833 passed, 0 failed).
 # 833 -> 834 at #14551 (claude-5-6-watch-14844 joins DELEGATED_MANIFEST, owned by its own .test.sh): one delegation row. Measured (834 passed, 0 failed).
-EXPECTED_TESTS=834
+# 834 -> 835 at #12868 PR 2 (the tunnel verifier's per-host reads are a part of their own): one transport row. Measured (835 passed, 0 failed).
+EXPECTED_TESTS=835
 REAL=$((pass + fail - SELFTEST_PASSES))
 if [[ "$REAL" -lt "$EXPECTED_TESTS" ]]; then
   printf 'ANTI-VACUITY FLOOR: only %s rows ran, floor is %s -- rows were skipped, truncated, or the assertion machinery was neutered.\n' "$REAL" "$EXPECTED_TESTS" >&2
