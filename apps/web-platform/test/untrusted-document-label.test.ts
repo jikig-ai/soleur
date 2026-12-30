@@ -17,7 +17,7 @@ const { mockQuery, readFileSpy, extractPdfTextSpy } = vi.hoisted(() => ({
 }));
 
 vi.mock("@anthropic-ai/claude-agent-sdk", () => ({ query: mockQuery }));
-vi.mock("node:fs/promises", () => ({ readFile: readFileSpy }));
+vi.mock("@/server/kb-open", () => ({ readKbFile: readFileSpy }));
 vi.mock("@/server/pdf-text-extract", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/server/pdf-text-extract")>()),
   extractPdfText: extractPdfTextSpy,

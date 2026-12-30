@@ -1,9 +1,9 @@
 ---
 title: "Soleur chat now tells you when an answer stopped halfway"
 type: feature-launch
-publish_date: ""
+publish_date: 2026-12-31
 channels: x, bluesky
-status: draft
+status: scheduled
 pr_reference: "#14839"
 issue_reference: "#14551"
 ---
