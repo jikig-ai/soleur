@@ -68,3 +68,8 @@ occur, and GitHub has more row states than the report had.
     so M40 no longer matched one place and proved nothing. Only the new rows and mutants had been run on the final code; the
     whole suite found it, after the verification pass. Recovery: a longer anchor for M40. **Prevention:** after you change a
     script that has mutants, check that every mutant still lands before the panel runs; without its rows that takes a minute.
+11. **A relative link to `ready-run-wait.md` passed 11 seats twice and failed a guard just before ready.** The anchoring suite
+    (W4b in `plugin-root-anchoring.test.ts`) refuses a relative path to a doc that uses `${CLAUDE_PLUGIN_ROOT}`; the same
+    sentence in `merge-pr` already had the right form. The fix cost a second escalated panel. Recovery: the plugin-root form.
+    **Prevention:** run the repo guards of `ready-run-wait.md` (about five minutes) on the commit that goes to the panel, not
+    only on the one that is made ready.

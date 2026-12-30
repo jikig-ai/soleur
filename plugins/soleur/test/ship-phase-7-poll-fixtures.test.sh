@@ -2518,6 +2518,13 @@ X_V_CALLS=13 v_both "V20-failed-reads-are-counted-in-a-row" "$QF" \
   "MERGED CLEAN" \
   "queue_wait_expired|BEHIND detected|auto-sync|required_failed|ready_unarmed|$V_FORBID"
 rm -f "$QF"
+# V20c — the third answer that lets a red row pass, `green-test`, restarts the count too: five failed reads, green-test, five more.
+q_mocks MOCK_RULES=queue2 MOCK_ARMED=true MOCK_CHECKS=manual_green MOCK_MERGED_AT=14 \
+  'echo error,error,error,error,error,full-decided:green-test,error,error,error,error,error,pending-full > "$MOCK_STATE/vseq"'
+X_V_CALLS=13 v_both "V20c-a-green-test-restarts-the-failed-read-count" "$QF" \
+  "MERGED CLEAN" \
+  "queue_wait_expired|BEHIND detected|auto-sync|required_failed|ready_unarmed|$V_FORBID"
+rm -f "$QF"
 # V20b — an empty answer is a failed read. Errexit host: a resolver that says nothing must not end the poll's shell either.
 q_mocks MOCK_RULES=queue2 MOCK_ARMED=true MOCK_CHECKS=draft_red MOCK_MERGED_AT=14 'echo mute,mute,mute,pending-full > "$MOCK_STATE/vseq"'
 SCENARIO_SET_E=1 X_V_CALLS=13 v_both "V20b-an-empty-answer-is-a-failed-read" "$QF" \
@@ -2594,6 +2601,13 @@ for vs in BEHIND DIRTY; do
     "BEHIND detected|auto-sync|ship\.phase7\.dirty\]|ready_unarmed|$V_FORBID"
   rm -f "$QF"
 done
+# V32 — an answered verdict does not hold the DIRTY block: a conflicting PR gets no ready run, so `no-run` beside the draft run's red row
+# must stop with the conflict on the first tick.
+q_mocks MOCK_RULES=noqueue MOCK_ARMED=true MOCK_CHECKS=draft_red MOCK_MSS=DIRTY 'echo no-run:conflicting > "$MOCK_STATE/vstate"'
+X_V_CALLS=1 v_both "V32-an-answered-verdict-does-not-hold-the-conflict-exit" "$QF" \
+  "\[1/90\] \[ship\.phase7\.dirty\] PR is DIRTY" \
+  "\[2/90\]|required_failed|ready_unarmed|$V_FORBID"
+rm -f "$QF"
 Q_TAIL=""
 # V31 — the ask is bounded like the dwell's sample (R2b): a hung read would freeze the poll without a line.
 q_mocks MOCK_RULES=queue2 MOCK_ARMED=true MOCK_CHECKS=manual_green MOCK_MERGED_AT=3 'echo inflight > "$MOCK_STATE/vstate"' "$TO_SHIM"
@@ -2629,7 +2643,7 @@ rm -f "$QF"
 Q_TAIL=""
 SCEN_ROOT=""
 
-WANTV="V1-pending-full-ignores-the-draft-red-test V2-no-run-keeps-polling-never-required_failed V3-stalled-stops-with-the-recovery-command V4-awaiting-approval-stops-and-names-it V5-full-decided-keeps-required_failed V5-n/a-keeps-required_failed V6-an-unanswered-resolver-holds-five-ticks-then-required_failed V7-pending-full-softens-only-test-another-required-failure-still-exits V7b-a-failed-read-is-not-printed-beside-another-check V8-a-pending-test-no-resolver-call V12-pending-full-holds-the-queue-wait V12b-a-permanent-no-run-expires-at-tick-11 V12c-the-no-run-allowance-is-per-poll V13-a-stale-verdict-never-holds V13b-a-red-row-only-the-wait-sees-is-asked-about V13c-an-unreadable-check-list-does-not-hide-the-ready-run V14-a-failed-wait-read-is-idle V15-a-non-wait-tick-neither-refills-nor-spends V16-full-decided-does-not-hold V16-n/a-does-not-hold V17-a-manual-green-does-not-end-the-wait-for-the-ready-run V18-the-wait-asks-when-no-red-row-does V18e-the-wait-asks-when-no-red-row-does V18c-test_cancel-with-the-ready-run-in-flight-holds V18s-test_skipping-with-the-ready-run-in-flight-holds V18a-absent_settled-with-the-ready-run-in-flight-holds V20-failed-reads-are-counted-in-a-row V20b-an-empty-answer-is-a-failed-read V21-a-red-ready-run-still-stops V23-the-hold-ends-in-the-idle-count-too V24-a-superseded-red-row-is-settled-not-failed V25-the-wait-asks-only-about-a-required-test V26-error-from-the-waits-own-ask-is-idle V26-full-decided-green-test-from-the-waits-own-ask-is-idle V26-full-decided-run-failure-from-the-waits-own-ask-is-idle V26-no-run-from-the-waits-own-ask-is-idle V27-the-wait-stops-on-a-stalled-ready-run V28-a-spent-no-run-allowance-does-not-ask-again V29-no-ask-while-a-required-check-is-pending V30-a-held-tick-does-not-sync-BEHIND V30-a-held-tick-does-not-sync-DIRTY V31-the-verdict-ask-runs-under-timeout-k-5-60 V9-sync-disabled-pending-full-still-ignores-the-draft-red-test V10-sync-disabled-stalled-stops-with-the-recovery-command V11-unset-root-keeps-the-raw-required_failed"
+WANTV="V1-pending-full-ignores-the-draft-red-test V2-no-run-keeps-polling-never-required_failed V3-stalled-stops-with-the-recovery-command V4-awaiting-approval-stops-and-names-it V5-full-decided-keeps-required_failed V5-n/a-keeps-required_failed V6-an-unanswered-resolver-holds-five-ticks-then-required_failed V7-pending-full-softens-only-test-another-required-failure-still-exits V7b-a-failed-read-is-not-printed-beside-another-check V8-a-pending-test-no-resolver-call V12-pending-full-holds-the-queue-wait V12b-a-permanent-no-run-expires-at-tick-11 V12c-the-no-run-allowance-is-per-poll V13-a-stale-verdict-never-holds V13b-a-red-row-only-the-wait-sees-is-asked-about V13c-an-unreadable-check-list-does-not-hide-the-ready-run V14-a-failed-wait-read-is-idle V15-a-non-wait-tick-neither-refills-nor-spends V16-full-decided-does-not-hold V16-n/a-does-not-hold V17-a-manual-green-does-not-end-the-wait-for-the-ready-run V18-the-wait-asks-when-no-red-row-does V18e-the-wait-asks-when-no-red-row-does V18c-test_cancel-with-the-ready-run-in-flight-holds V18s-test_skipping-with-the-ready-run-in-flight-holds V18a-absent_settled-with-the-ready-run-in-flight-holds V20-failed-reads-are-counted-in-a-row V20c-a-green-test-restarts-the-failed-read-count V20b-an-empty-answer-is-a-failed-read V21-a-red-ready-run-still-stops V23-the-hold-ends-in-the-idle-count-too V24-a-superseded-red-row-is-settled-not-failed V25-the-wait-asks-only-about-a-required-test V26-error-from-the-waits-own-ask-is-idle V26-full-decided-green-test-from-the-waits-own-ask-is-idle V26-full-decided-run-failure-from-the-waits-own-ask-is-idle V26-no-run-from-the-waits-own-ask-is-idle V27-the-wait-stops-on-a-stalled-ready-run V28-a-spent-no-run-allowance-does-not-ask-again V29-no-ask-while-a-required-check-is-pending V30-a-held-tick-does-not-sync-BEHIND V30-a-held-tick-does-not-sync-DIRTY V32-an-answered-verdict-does-not-hold-the-conflict-exit V31-the-verdict-ask-runs-under-timeout-k-5-60 V9-sync-disabled-pending-full-still-ignores-the-draft-red-test V10-sync-disabled-stalled-stops-with-the-recovery-command V11-unset-root-keeps-the-raw-required_failed"
 if [[ "${RANV[*]}" == "$WANTV" ]]; then
   pass "[V-rows] verdict row set is exactly: ${#RANV[@]} rows"
 else
@@ -4068,7 +4082,7 @@ echo "ship-phase-7 fixture: $PASS pass, $FAIL fail"
 # run_scenario, a deleted call) must not read as green. Reported directly —
 # never through pass/fail, which is the machinery it backstops. Ratchet the
 # literal up when rows are added; never down.
-MIN_VERDICTS=4057
+MIN_VERDICTS=4089
 if (( PASS + FAIL < MIN_VERDICTS )); then
   printf '  FATAL: anti-vacuity: only %s verdicts; the floor is %s (fix the dispatch, do not lower it).\n' "$((PASS + FAIL))" "$MIN_VERDICTS" >&2
   exit 1

@@ -59,7 +59,7 @@
 #      A failed read, a suite for another head, or an EMPTY suite list is `state=error` (reasons api-error and
 #      no-check-suites), never a fallback to T. The empty list means CI never saw this head (nothing ran on it): do not
 #      fix-loop; the recovery is the stalled one, `gh pr ready --undo` then ready under a user token. The consumers drop
-#      stderr and keep their own reading on state=error (the Phase 7 polls after five failed reads in a row), so the reason is on the marker line, not in a message.
+#      stderr and keep their own reading on state=error, so the reason is on the marker line, not in a message.
 #      Residuals, accepted: a manual re-run of an old run keeps its original created_at and does not restart the clock; a
 #      force-push back to a sha pushed earlier, or a sha also pushed on another branch, reuses that sha's old suites (A is
 #      old, so the clock falls back to T); a head with no kept run AND no visible suite reads state=error, not stalled.
@@ -231,8 +231,8 @@ req_marker() {
   printf '%s state=%s pr=%s sha=%s required=%s reason=%s absent=%s pending=%s failed=%s\n' "$REQUIRED_MARKER" "$1" "$PR" "$sha" "$3" "$2" "$4" "$5" "$6"
 }
 # fail_api <message> [reason]: a read the resolver could not make. `verdict` prints a marker whose state is `error` (NOT a
-# member of the closed set: a reader that whitelists the six states then keeps its own reading; the Phase 7 polls first
-# hold a red `test` for at most five failed reads in a row) and exits 3; ready-count prints no number.
+# member of the closed set: a reader that whitelists the six states then keeps its own reading) and
+# exits 3; ready-count prints no number.
 fail_api() {
   local reason="${2:-api-error}"
   echo "ci-head-verdict: $1" >&2

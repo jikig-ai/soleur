@@ -57,3 +57,7 @@ soleur:plan, soleur:deepen-plan, soleur:engineering:cto
   safe, and the security seat found that the sentence does not loosen arming. Its second finding (no readability check) is refuted: `VERDICT_OK`.
 - Incident scan before ready: it matched two unrelated lines of the plan, a quoted manual sentence and "live" about a test run. There was no
   incident: both events of the issue are early stops of a developer tool, without any effect on a service or a user. The quote is now a paraphrase.
+- Pre-ready guards on fd99795dcc: the token sweep and the vitest pair were red on one row, W4b of `plugin-root-anchoring.test.ts`: `ship/SKILL.md`
+  linked `ready-run-wait.md` with a relative path. The fix comes after the escalated panel, so it owes a second one (`fix-round-cap: escalate
+  escalations=1 cap=2 source=tally shas=23b73b21a8 post_cap=0`). As that panel runs anyway, the 11 P3 points carried to #15012 are fixed in the same
+  commit; only the `rs_vo=` read stays there. New rows V20c and V32: green on both fences, red on the broken fence that each one is for.
