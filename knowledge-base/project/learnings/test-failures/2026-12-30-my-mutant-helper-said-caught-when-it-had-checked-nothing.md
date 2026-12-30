@@ -30,7 +30,7 @@ A second cause ran beside it. The text for the owner said more than the mechanis
 
 ## Key Insight
 
-**Disarm the guard and run the battery.** Replace the checker with one that always passes: every mutant must then be named as survived, and the number of names must equal a literal, not the rows that happen to be in the file. That finds the lost counter and, against a literal, a skipped row. Seeing each mutant "caught" shows neither. Two things need their own test: delete one row and the count must go red, or it was taken before the run; and an empty file needs `[[ -s ]]`.
+**Disarm the guard and run the battery.** Replace the checker with one that always passes: every mutant must then be named as survived, and the number of names must equal a literal, not the rows that happen to be in the file. That finds the lost counter and, against a literal, a skipped row. Seeing each mutant "caught" shows neither. Two things need their own test: delete each row in turn, above all one that does not go through the helper, and the count must go red each time, or that row was counted before it ran; and an empty file needs `[[ -s ]]`.
 
 For a text that tells someone what happened, ask of every sentence: which line did the machine print for this, could an older version have printed the same line, and what do we say when it printed nothing?
 
