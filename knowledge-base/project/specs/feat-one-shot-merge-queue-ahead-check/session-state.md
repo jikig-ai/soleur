@@ -15,6 +15,7 @@ run_health_dir: .soleur/runs/feat-one-shot-merge-queue-ahead-check-20261229T2126
 - Status: complete
 - run_health_dir: .soleur/runs/feat-one-shot-merge-queue-ahead-check-20261229T212643Z
 - cto_spawns=2 (both during planning)
+- cto_spawns=3 from 2026-12-30: one more than the limit of two, at ship, because the ship gate refused the "F8, extended in review" row, which the lead had decided without a ruling
 
 ### Errors
 
