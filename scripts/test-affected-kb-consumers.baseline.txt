@@ -356,7 +356,6 @@ scripts/lint-orphan-test-suites	knowledge-base/legal/public-security-claim-ledge
 scripts/lint-orphan-test-suites	knowledge-base/marketing
 scripts/lint-orphan-test-suites	knowledge-base/project
 scripts/lint-orphan-test-suites	knowledge-base/project/learnings
-scripts/lint-orphan-test-suites	knowledge-base/project/specs/archive/20261013-051752-fix-7650-sentry-alert-migration/phase34-live-workflows-capture-2026-09-09.json
 scripts/lint-skill-body-budget	knowledge-base/engineering/architecture/decisions/ADR-289-standing-delegation-and-production-envelope.md
 scripts/lint-skill-body-budget	knowledge-base/engineering/operations/runbooks
 scripts/lint-skill-body-budget	knowledge-base/engineering/operations/runbooks/ci-test-scripts-sharding.md

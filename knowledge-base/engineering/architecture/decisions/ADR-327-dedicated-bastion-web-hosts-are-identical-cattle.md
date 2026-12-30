@@ -822,7 +822,7 @@ J-c stays minimal (R3).
   10.0.1.11` is **not set now**; setting it is a `user_data` edit and requires a bastion replace when the base image
   moves to OpenSSH ≥ 9.8.
 
-J-c (#12867, #14049) returned the jump to web-1 for the G1b (#10582) CI SSH key rotation and bastion rebake (`179612616 -> 181097155`, run `49772673436`); after `jump-dial-probe` (`arm=via-web-2`, run `49775339362`) passed on the rebaked bastion with the rotated key, this flip returns `local.jump_holder` to `"bastion"`. (Superseded 2026-12-17: the J-c standby drain #14272 returned the holder to `web-1` for C-b's activation replace, DR-1; it stays `web-1` until J-d's R10 re-flip. See the connector addendum's Activation record.) J-d (#12867) is that re-flip: after `jump-dial-probe` (`arm=via-web-2`, run `50300875269`) passed `verdict=PASS hops=3 targets=3 ok=3` on bastion `181384015` (the C-b activation replace), and passed again (run `51304443196`, 2026-12-23) after the git-data host replace rotated git-data's SSH host key, it returns `local.jump_holder` to `"bastion"`. The standby drain J-e (#14398) returns it to `web-1` when the stop and reverse rule calls for it (`bastion-host.md`, "Returning the jump to web-1"); R13 only keeps that PR open, current and green. J-e is rebuilt onto `main` right after J-d's squash: before that, merging it changes nothing, because its merge base already names `web-1`.
+J-c (#12867, #14049) returned the jump to web-1 for the G1b (#10582) CI SSH key rotation and bastion rebake (`179612616 -> 181097155`, run `49772673436`); after `jump-dial-probe` (`arm=via-web-2`, run `49775339362`) passed on the rebaked bastion with the rotated key, this flip returns `local.jump_holder` to `"bastion"`. (Superseded 2026-12-17: the J-c standby drain #14272 returned the holder to `web-1` for C-b's activation replace, DR-1; it stays `web-1` until J-d's R10 re-flip. See the connector addendum's Activation record.) J-d (#12867) is that re-flip: after `jump-dial-probe` (`arm=via-web-2`, run `50300875269`) passed `verdict=PASS hops=3 targets=3 ok=3` on bastion `181384015` (the C-b activation replace), and passed again (run `51304443196`, 2026-12-23) after the git-data host replace rotated git-data's SSH host key, it returns `local.jump_holder` to `"bastion"`. The standby drain J-e (#14398) returns it to `web-1` when the stop and reverse rule calls for it (`bastion-host.md`, "Returning the jump to web-1"); R13 only keeps that PR open, current and green. J-e is rebuilt onto `main` right after J-d's squash: before that, merging it changes nothing, because its merge base already names `web-1`. (Superseded 2026-12-26: #14398 merged and returned the holder to `web-1`.)
 
 ### Addendum: 2026-12-13, CI key custody move (#12867 step 3, #13786)
 
@@ -924,7 +924,9 @@ live at merge. The mechanics are in the F8 header of `tests/scripts/lib/bastion-
 - **Accepted false refusals.** web-2's connector restarted after the bastion was created, and the bastion has no id in 72 h.
   The runbook's power-off opens it when the live id was seen beside the bastion's 24 h apart; otherwise only by an
   owner-accepted trial, judged by a deploy dial with the power-on approved beforehand. Also: a web host replace refuses on
-  an entry without conns even when the one readable live connector is the bastion's.
+  an entry without conns even when the one readable live connector is the bastion's. And: a listed entry without one readable
+  id (`?` in the guard's `run_at` line) may be the live connector listed again, so its start reads `unread` and a bastion
+  replace refuses although the start it did read was early enough.
 
 No C4 change: the guard already read Cloudflare, Hetzner and Sentry.
 
@@ -938,3 +940,39 @@ Upstream `cloudflare/cloudflared >= 2026.12.2` (`4ca60cac`, `TUN-11732`) makes `
 - **Rejected alternatives:** Static pinned IPs (`104.18.0.109` / `104.18.1.109`) break on unannounced VIP rotation; static `/13` CIDR (`104.16.0.0/13`) opens 524,288 IPs and still breaks on range moves; generic env-driven dynamic `add rule` synthesis widens nft rule-injection surface; mandatory DNS lookup turns a Cloudflare DNS blip into a fatal `egress_load` brick.
 - **Measured `user_data` byte budgets (post-edit `bastion.test.sh` `BUDGET`, 2026-12-29):** Connector-ON stored (`base64gzip`) `~29,952 B` (±8 B ephemeral fixture-key gzip variance) vs `32,768 B` Hetzner cap (`~2,816 B` headroom); Connector-OFF raw `79,431 B`, stored (`base64gzip`) `31,980 B` vs `32,768 B` cap (`788 B` headroom).
 - **Ordered live rollout (T4):** Merging `#14823` executes zero VM/cloud-init mutations; live rollout follows the `2026-12-01` owner-only replace rules and the `2026-12-07` connector addendum ("No replace takes the last connector") in `#14932` (`bastion-host-replace` FIRST verified via `scripts/tunnel-connector-census.sh` `count=2`, `version_verdict=versions_ok`, `pqc_verdict=pq_strict`, `client_version=2026.12.2`, then `web-host-replace` on `web-2` + SSH host-key pin re-capture PR).
+
+## Addendum — 2026-12-29 (#12868 step 4, PR 1) — the bastion's connector starts on `deploy.`'s host alone
+
+Ruled by CTO agent, 2026-12-29 (the plan's start rule, and the two forks in the PR's `decision-challenges.md`). This amends the
+2026-12-07 connector addendum. The code is live at merge; the running bastion follows it from its next replace.
+
+- **Origins for every web host.** The bastion's connector may reach the `:9443` of every key in `var.web_hosts`, not web-1's
+  alone, so a per-host `deploy-<key>.` rule can name any of them. The list still never reads the jump holder.
+- **The start rule.** Before, every origin had to answer or the connector stayed off, so a web host being replaced could keep the
+  bastion's connector off. Now it starts when every origin on the address of `deploy.`'s host answers (`DEPLOY_ORIGIN` and the
+  same host's `:22`) and `DEPLOY_ORIGIN` verifies; an origin on another address may be down. An origin that answers with a wrong
+  certificate still keeps it off. Only the `:9443` origins are verified over TLS; `ssh.` and `registry.` are dialled over TCP.
+- **The boot records it once.** `tunnel_origin_probe` (info) when every origin answered, `tunnel_connector_degraded` (warning)
+  when one was missing.
+- **A Sentry rule pages on the five warning stages.** "bastion tunnel connector: start warning" emails `issue_owners` with
+  `ActiveMembers`: the host reads READY either way, and the census, which pages a missing connector, does not name the cause.
+- **The replace route proves the connector after READY.** With two or more committed holders, a green run also needs the probe
+  record with `missing=none` and a connector id sent by the new server. A connector that is not proven makes the run red. It
+  never powers the host off and files no issue: a connector on fewer origins still serves `deploy.`. The birth route does not
+  run this check.
+- **A web host replace asks one more question** when the bastion has no id in 72 h: did the current bastion server send the live
+  id within 90 days? If it did, the live connector is the bastion's and the replace may pass; if not, it still refuses (V-4).
+- **Messages that ordered a power-off now ask for its checks first (V-1 to V-3).** The bastion routes said "Power it off in the
+  Hetzner console now" after a failed power-off. They now point to the checks in the runbook. The guard offers the power-off only
+  when the entries it counts as live show a full id, because the power-off's check needs those ids (V-5). `page_full` is the
+  exception: it offers it on the count of sends alone, and its text sends the reader to the runbook's check first.
+- **Accepted residuals.**
+  - The bastion does not probe again until its next replace (the probe runs once per server, not at a reboot). An origin that
+    breaks later shows as failed requests to that host, not as an event of the bastion.
+  - If only the bastion cannot reach the registry, `registry.` requests that land on it fail and can block a release. The
+    replace guard counts connectors, not origins, so it would still pass a web-2 replace.
+  - The boot events are on the public web-platform DSN. A forged probe record can hide a lost `tunnel_connector_degraded` from
+    the route's check or change the origins its summary names, and a forged warning can page or turn a run red. Neither can prove a connector that does not run: its
+    id comes from the infra-only identity project.
+
+C4: the connector edge in `model.c4` names the origins and the start rule. No element or relation is new.

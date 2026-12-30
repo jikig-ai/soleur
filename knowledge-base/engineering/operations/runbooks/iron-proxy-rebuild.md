@@ -149,6 +149,7 @@ All of these, tracked on #13946:
 - the CTO has ruled again on the source commit, because upstream #348 and #333 are not in the current recipe;
 - the legal re-check is done on the live pin;
 - the B-2 measurement ran on the live digest;
+- gate B-9 covers plain HTTP: the injector would dial a plain-HTTP upstream directly, past the forwarder, and only the hook refuses it;
 - the owner has decided about the old v0.56.0 copies (#14829);
 - the switch-on order of ADR-325 (amendment of 2026-12-29, #13946) is written here as steps with commands;
 - the check of the internal-test list answers for a workspace that is not on it without reading that workspace's members, and the corrected
@@ -200,12 +201,20 @@ next `-soleur.N` with images that exist.
 
 ## 2. Prepare the re-pin
 
-Open a second pull request that moves the pin, as a **draft**, before asking the owner. It changes `digest` and `mirror_tag` in
-`apps/web-platform/infra/iron-proxy-image.provenance.md`, both sha256 copies (`apps/web-platform/infra/fetch-iron-proxy-binary.sh` and
-`apps/web-platform/Dockerfile`), and sets `candidate` to `none`. `apps/web-platform/test/infra/iron-proxy-image-pin.test.ts` names every copy
-that disagrees. Read the licences again too: the source commit (`SOURCE_COMMIT`, not the tag), the base packages and the linked Go modules (dependency review, "Re-review
-triggers"). Its jobs `runner-build`, `premise-probe`
-and `session-rows` must be green with no skipped row. Never arm auto-merge on it: a merge before the image is
+Open a second pull request that moves the pin, as a **draft**, before asking the owner. It changes:
+
+- `apps/web-platform/infra/iron-proxy-image.provenance.md`: `digest`, `mirror_tag`, `binary_sha256`, and `candidate` to `none`. The old values
+  go to "Previous pin". "Source" is written again, and so is the publishing record once the image is published;
+- `apps/web-platform/infra/fetch-iron-proxy-binary.sh`: `IRON_PROXY_DIGEST`, `IRON_PROXY_BINARY_SHA256` and `IRON_PROXY_RECIPE`;
+- `apps/web-platform/Dockerfile`: the sha256;
+- `MEASURED` in `apps/web-platform/test/infra/iron-proxy-image-pin.test.ts`, after a green measurement;
+- `knowledge-base/legal/notices/injector-linked-modules-mit.md`, made again from the new binary;
+- the vendored `transform.proto`: its header names the pin's commit. If upstream changed the text, its sha256 in `types.test.ts` too.
+
+The image-pin test names every pin copy that disagrees, but it does not read the "Previous pin" rows: check those by hand, because a rollback
+uses them. Read the licences again too: the source commit (`SOURCE_COMMIT`, not the tag), the base packages and the linked Go modules (dependency review, "Re-review
+triggers"). The jobs `runner-build`, `premise-probe`
+and `session-rows` of `egress-chain-measure.yml` must be green with no skipped row. Never arm auto-merge on it: a merge before the image is
 published breaks every web-platform release.
 
 No BuildKit rotation may merge between the publishing run and this pull request. If one must, start the next `-soleur.N`.
@@ -296,11 +305,26 @@ pull request. `publish-ghcr` and `sign-ghcr` refuse a withdrawn candidate; `mirr
 1. Rebase the re-pin pull request; every job green on the final head.
 2. On the day of the merge, run the watcher on that branch: `gh workflow run scheduled-egress-injector-watch.yml --ref <branch>`.
    It must read 0 fixable critical, high and unknown. If a new CVE appeared, hold and start the next recipe the same day.
-3. Merge by hand, watch the release, and check the injector sha256 line in its log. Then run the watcher on `main`; expect `status=ok`.
+3. The owner merges by hand; an agent stops at green and reports. Watch the release, and check the injector sha256 line in its log. Then run the watcher on `main`; expect `status=ok`.
+4. If the watcher's alert is not routed yet, file the tracker of `scripts/followthroughs/injector-watch-routing-14436.sh`: an issue with the
+   label `follow-through` and the directive in that script's header, pasted as the header says. Without it the probe never runs.
 
-**Undo:** revert the re-pin pull request as a whole, with `candidate` set to `none`. This works only while the previous
-image is still at GHCR. While the flag is on, scan the previous digest on the branch first, as for any new pin (step 2, and "New pin"
-under "An image that was not scanned").
+**Undo:** a pull request that goes back to the "Previous pin" rows. Nobody has tried it yet. It must meet these conditions:
+
+- The broker flag is off. v0.56.0 has the findings that the re-pin removed, so its scan cannot pass the rule under "New pin" (in "An image
+  that was not scanned"). For a later undo with the flag on, scan the previous digest on the branch first, as for any new pin (step 2).
+- The pin and the code that came with it go back together, because v0.56.0 refuses the `require_tls` key: the pin rows, the fetch script, the
+  Dockerfile, `server/egress-chain.ts`, the measure workflow, `premise-probe.mjs` and the other files under `test/infra/egress-chain/`, and the
+  tests that name them. The old guard test also needs its old `upstream_repo` row, `docker.io/ironsh/iron-proxy`.
+- What does not depend on the version stays: the newer checks of the guard test on the Dockerfile, the release and tracked files, and the
+  BuildKit the workflows use now.
+- `candidate` is `none`. Do not revert the whole pull request: that would name the image you are backing out of.
+- The records stay, with a dated rollback note: the legal files, the licence notices, the publishing record, ADR-325 with the C4 model, and
+  `scripts/followthroughs/injector-watch-routing-14436.sh` with its tracker.
+- `release-fetch-preflight` and the three measurement jobs are green on it. The first shows that the previous image is still at GHCR; without
+  it no release can be built.
+
+After going back to v0.56.0 the watcher reads red again, because that image has the findings the re-pin removed.
 
 ## Lost copy or tamper?
 
@@ -373,7 +397,7 @@ GHCR, releases stop at `SOLEUR_IRON_PROXY_FETCH_FAILED stage=pull`; the running 
 
    Never sign by hand: only the mirror workflow's identity is accepted. For a package that was created again, the owner then gives the repository `jikig-ai/soleur` access to it (the package's
    settings, "Manage Actions access", role Write). Without that, releases and `mode=verify` cannot read it.
-5. **Gone from both, and step 3 does not apply or fails:** publish the next `-soleur.N` and move the pin. If the package was public, or nobody knows why it was deleted, the CLO ruling of the last section comes first. Rebuilding the same recipe gives the same digest, but its
+5. **Gone from both, and step 3 does not apply or fails:** publish the next `-soleur.N` and move the pin. If the package was public, or nobody knows why it was deleted, the CLO ruling of the last section comes first. Rebuilding the same recipe with its BuildKit gives the same digest, but its
    tag may not be reused.
 
 After steps 2 to 4, `mode=verify` must be green. Steps 2 to 4 have not been tried on this package.

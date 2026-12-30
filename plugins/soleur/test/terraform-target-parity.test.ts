@@ -12320,7 +12320,7 @@ describe("bastion: one resource list, pinned to the birth job and the exclusions
 // arriving through `${{ vars.* }}` or TF_CLI_ARGS, one in any other workflow (in MAIN_ROOT_TF_WORKFLOWS or not), one pulled in by another target's
 // closure, or a second bake outside bastion.tf. The host_creates HALT is the runtime backstop for the host.
 const BASTION_HB = "betteruptime_heartbeat.bastion";
-// (#13414) bastion.tf's templatefile map keys, exactly (bastion.test.sh tpl_inputs renders the same 24; the proof script
+// (#13414) bastion.tf's templatefile map keys, exactly (bastion.test.sh tpl_inputs renders the same 25; the proof script
 // and the jump inputs are #12867 PR B's, bastion_jump_log_sh is J-log's, bastion_webhook_tls_ca_b64 is #13782's).
 const BASTION_TPL_KEYS = [
   "host_name", "sentry_dsn", "sentry_ingest_host", "private_ip", "host_ssh_ed25519_private_key", "host_ssh_ed25519_public_key",
@@ -12329,6 +12329,8 @@ const BASTION_TPL_KEYS = [
   "jump_authorized_key",
   // (#12867 C-a) The connector's four inputs: the flag, the gated token line, the raw script and the origin elements.
   "bastion_tunnel_connector", "bastion_tunnel_token_env_b64", "bastion_connector_sh", "bastion_connector_origin_elems",
+  // (#12868 PR 1) The one origin the connector's start depends on ("" while off).
+  "bastion_deploy_origin",
   // (#13782 D4) The deploy. origin's trust anchor, base64 ("" while off).
   "bastion_webhook_tls_ca_b64",
   // (#13894 ruling A) The id sender's identity-project DSN ("" while off).

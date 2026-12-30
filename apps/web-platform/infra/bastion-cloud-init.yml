@@ -520,6 +520,7 @@ write_files:
     content: |
       SENTRY_DSN=${sentry_dsn}
       SENTRY_ID_DSN=${bastion_identity_dsn}
+      DEPLOY_ORIGIN=${bastion_deploy_origin}
     owner: root:root
     permissions: '0600'
   - path: /usr/local/sbin/bastion-connector.sh
@@ -762,9 +763,12 @@ runcmd:
       rm -f $D
     }
 %{ if bastion_tunnel_connector ~}
-    # (#12867 C-a, F6) Each origin as the cloudflared uid, then the unit; a failure warns and leaves it stopped.
+    # (#12867 C-a, F6) Each origin as the cloudflared uid, then the unit; a failed probe warns and leaves it stopped.
+    # (#12868) A pass is recorded once: which origins verified, answered or are missing.
     STAGE=tunnel_origin_probe
     if /usr/local/sbin/bastion-connector.sh probe > $D 2>&1; then
+      if grep -q ' missing=none$' $D; then _emit "soleur-cloud-init boot stage" tunnel_origin_probe info
+      else _emit "soleur-cloud-init boot stage" tunnel_connector_degraded warning; fi
       STAGE=tunnel_connector
       timeout 90 systemctl enable --now soleur-cloudflared.service bastion-connector-id.timer > $D 2>&1 || {
         timeout 10 systemctl show -p Result -p ExecMainStatus soleur-cloudflared.service 2>&1 | tr '\n' ' ' > $D || :

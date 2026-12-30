@@ -16,8 +16,10 @@ pr: '#14902'
 live connector id as proof that no bastion ever sent it. It counted with `.data | length`.
 
 When Sentry answers with an error, the body is JSON without `data` (the offline stub used `{"detail":"rate limited"}`; Sentry's real error body was not read). In
-jq, `null | length` is `0`, and `jq -e` exits 0 for `0`. The pipeline had no `pipefail`, so the reader's own failure was lost as well. The failed read printed
-`SHOWN`. The act it allows can cut `deploy.`, `ssh.` and `registry.` when web-2's connector is not the live one.
+jq, `null | length` is `0`, and `jq -e` exits 0 for `0`. The pipeline had no `pipefail`, so the reader's own failure was lost as well. A failed read printed
+`SHOWN` in exactly one case: the read for the live id failed while the reads before it succeeded, so the control count was above zero and the live count was the
+error body's zero. When the control read failed too, its count was zero as well and the check printed `NOT SHOWN` (measured 2026-12-29 with a stub that fails one
+read at a time, on the current block with the old counting put back). The act it allows can cut `deploy.`, `ssh.` and `registry.` when web-2's connector is not the live one.
 
 The same PR held the class a second time, in the guard: a connector entry with one live and one cut connection kept the cut one's id, so one live connector could
 count as two.
