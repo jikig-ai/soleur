@@ -7313,6 +7313,8 @@ if want_scripts; then
   # 28/10 authenticated pinned parity gates, and manual-only AP-024 workflow invariants.
   run_suite "tests/scripts/web1-hostkey-gate" bash tests/scripts/test-web1-hostkey-gate.sh
   run_suite "tests/scripts/web1-hostkey-workflow" bash tests/scripts/test-web1-hostkey-workflow.sh
+  # (Ref #14081, Gate G2) Pre-replacement personal-data restore drill runbook & fail-closed offline evidence verifier.
+  run_suite "tests/scripts/web1-g2-restore-evidence-gate" bash tests/scripts/test-web1-g2-restore-evidence-gate.sh
   # (Ref #14081, Vehicle 2 quiescence & replacement/observability prerequisite) Q1-Q4 quiescence,
   # B1-B5 boundaries, inventory/sinks, DSAR, Phase 2.2 observability, and manual-only AP-024 Q4 workflow.
   run_suite "tests/scripts/web1-quiesce-gate" bash tests/scripts/test-web1-quiesce-gate.sh
