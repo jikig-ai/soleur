@@ -25,8 +25,9 @@ reads HEAD. A staged suite could turn the row red on a correct runner. Three rev
 
 ## Solution
 
-- T5e also requires exit 0, the right count and every name, and takes its list from `git ls-tree HEAD`.
-- T5d goes through a `find` stand-in, so the real scan is covered without a file in the live directory. Its list holds
+- T5e also requires exit 0, the right total and one line per uncommitted suite, and takes its list from `git ls-tree HEAD`.
+- T5d goes through a `find` stand-in, so the `find` branch is covered without a file in the live
+  directory. The stand-in ignores its arguments, so a wrong path or name pattern in the scan would still pass. Its list holds
   one committed suite in three spellings, a privileged one, a dedicated one, and an uncommitted file that exists on disk.
 - Every plan row of the mutant table was run. 14 broken runners each turn a row red.
 
