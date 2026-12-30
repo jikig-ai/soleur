@@ -146,7 +146,8 @@ All of these, tracked on #13946:
 - a person who can turn the flag off is reachable at weekends;
 - done (2026-12-29): the CTO has ruled after how long without a scan the flag goes off: 72 hours, see "An image that was not scanned";
 - the watcher's alert is routed (PR 3 of #14436) and its daily check reads ok on the live pin;
-- the CTO has ruled again on the source commit, because upstream #348 and #333 are not in the current recipe;
+- a new pin is live, built from a release that contains upstream #348 and #333 (v0.66.0 or later), with the rows of "What the next re-pin must
+  carry" (CTO ruling of 2026-12-30, #14436). It comes before the legal re-check and the B-2 measurement, because both read the live pin;
 - the legal re-check is done on the live pin;
 - the B-2 measurement ran on the live digest;
 - gate B-9 covers plain HTTP: the injector would dial a plain-HTTP upstream directly, past the forwarder, and only the hook refuses it;
@@ -155,6 +156,27 @@ All of these, tracked on #13946:
 - the check of the internal-test list answers for a workspace that is not on it without reading that workspace's members, and the corrected
   public texts on the internal-test tables are live (CLO rulings of 2026-12-29 on PR #14924; LIA of PA-43, section 11). Both bind before the
   mirror reads `1` in production, so before the flip script runs.
+
+### What the next re-pin must carry
+
+Ruled by CTO agent, 2026-12-30 (#14436), after reading upstream v0.66.0, v0.66.1 and v0.67.0. The pin stays for now: none of the three clears the
+medium findings of the pin, and medium findings do not fail the check. The next recipe starts at the first of these:
+
+- upstream publishes a release that clears them;
+- a gating finding appears: then the deadlines of "When to rebuild" count;
+- a date for the first flag-on is set, dev included. Then take the newest reviewed release, even if it does not clear them.
+
+Upstream changed behaviour that our chain can see. The re-pin pull request brings these along:
+
+| Upstream change | What we need |
+|---|---|
+| #251: a CONNECT whose hook call fails gets 503 with `Retry-After`, not 403 | the probe rows `mtls-failure` and `transform-error-status` expect 503 on the CONNECT, still with no upstream request |
+| #307: bytes past `max_request_body_bytes` are sent on, no longer cut | `body-cap-plus-one` also checks the bytes that arrive upstream; session rows with a body over the cap for a REST write, GraphQL, a fetch and a forwarded read, with a declared length and chunked: no upstream request |
+| #333: small bodies are kept, so Go can send a request again after a dropped connection | `x-idempotency-key` joins `STRIPPED_HEADERS` with its tests (this can land earlier); a row that drops a reused HTTP/1.1 connection in the middle of a write: exactly one send |
+| #333: up to 32 MiB of kept bodies in each injector | `injector-rss` and `rss-budget` are green |
+| #348: no certificate for a host outside the allowlist, so the TLS handshake fails before the hook is asked | a row for such a server name; tell the CLO agent, because the notice describes refusals |
+
+`transform.proto` is the same in all three releases.
 
 ## 1. Write a recipe
 
