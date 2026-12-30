@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-12-28
+last_updated: 2026-12-29
 last_reviewed: 2026-12-25
 review_cadence: weekly
 owner: CPO
@@ -359,6 +359,7 @@ Before recruiting founders, the platform must handle multiple users signing up a
 | 4.12 | Alpha-tester terms + controller/processor posture (Art. 28(3) instrument for operator-assisted runs; LIA + Art. 30 records for repo observation) | P1 | Before tester #2 is onboarded — the determination is a **precondition** of the next onboarding, not a reaction to it | [#7331](https://github.com/jikig-ai/soleur/issues/7331) Determined 2026-08-06. The re-run for tester #2's hosted path (2026-09-27) is a draft awaiting counsel review; it is conditional on an executed Art. 28(3) instrument before GitHub connect |
 | 4.13 | Evaluate the homepage hero CTA rollout (self-hosted install as the primary button, hosted waitlist kept visible; metrics and decision rule in the issue) | P2 | 14 to 28 days after the #9579 hero change ships (review date 2026-11-03) | [#9588](https://github.com/jikig-ai/soleur/issues/9588) Overdue: the 2026-11-03 review date passed with no decision recorded on the issue |
 | 4.14 | launch-check skill: production-readiness and Soleur-baseline gap analysis for customer repos, read-only analysis with an opt-in, confirm-gated issue step (PR-A: skill + report; PR-B: severity-ranked epic with sub-issues) | P2 | After 4.12 (the run against a customer repo needs the executed Art. 28(3) instrument) | [#11910](https://github.com/jikig-ai/soleur/issues/11910) In progress. PR-A [#11867](https://github.com/jikig-ai/soleur/pull/11867) merged 2026-11-03, PR-B [#11949](https://github.com/jikig-ai/soleur/pull/11949) merged 2026-11-04. First customer run (Mode 2, decided 2026-11-05) waits on the executed Art. 28(3) annex, draft PR [#12182](https://github.com/jikig-ai/soleur/pull/12182): an AI-prepared draft with open counsel items, which the owner chose to proceed with without qualified counsel review. |
+| 4.15 | Unsaved work survives a web deploy and a server change: count, then keep unsaved workspace copies across a deploy, then save them to the store | P2 | Switching on needs the owner's go | [#12870](https://github.com/jikig-ai/soleur/issues/12870) In progress; [#14806](https://github.com/jikig-ai/soleur/issues/14806) In progress. Read-only count merged 2026-12-29 ([#14870](https://github.com/jikig-ai/soleur/pull/14870)), not yet run. |
 
 **Sourcing channels (Segment B):** Angel investors, VCs to portfolio companies, startup incubators, warm founder network, LinkedIn, and `soleur.ai/pricing/#apply` (after Wave 2b ships).
 

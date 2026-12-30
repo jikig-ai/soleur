@@ -156,6 +156,7 @@ describe("#14597 a session end stops an approved push that has not started", () 
     ["stale-resume", "stale-resume"],
     ["auth-failed", "auth-failed"],
     ["workspace-recloned", "workspace-recloned"],
+    ["workspace-stale", "workspace-stale"],
     ["installation-not-bound", "installation-not-bound"],
   ])("reason %s: ended as session_end with the close reason, every run of that conversation and no other", (reason, closeReason) => {
     const [a, b, otherConversation, otherUser] = [run(), run(), run("u-p", "conv-q"), run("u-q", "conv-p")];
