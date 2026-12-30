@@ -558,6 +558,7 @@ scripts/image-cve-verdict-consumers	1201	measured
 scripts/infra-config-red-alert	1132	measured
 scripts/infra-credentials-loader	85992	measured
 scripts/infra-drift-autoclose	15692	measured
+scripts/injector-watch-routing-14436	2188	floor
 scripts/inngest-a5-a6-owner-ask-10136	8926	measured
 scripts/inngest-cutover-flip-rollout-7761	9897	measured
 scripts/inngest-flip-canary-retired-12878	740	measured

@@ -1,6 +1,6 @@
 /**
  * The hook's CONNECT gate (#11637 PR-3b2; CTO 2026-12-11 Q3; CLO L20, memo section 15 items 2, 3 and 11). The pinned
- * injector's `tunnel_listen` is a TCP loopback listener with no authentication of its own (Phase 1.5: v0.56.0 refuses a
+ * injector's `tunnel_listen` is a TCP loopback listener with no authentication of its own (Phase 1.5: the binary refuses a
  * unix socket), and it hands the hook every synthetic CONNECT it receives, the client's `Proxy-Authorization` verbatim. This
  * check is therefore the only gate on the listener: a tunnel is admitted only when ALL of these hold, else it is refused.
  *
