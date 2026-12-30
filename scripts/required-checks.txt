@@ -176,7 +176,7 @@ skill-security-scan PR gate
 #     members: adr-ordinals, rule-body-lint, tc-document-sha-guard,
 #     marketplace-manifest-guard, service-role-allowlist-gate,
 #     credential-path-guard, cve-safe-status, kb-archive, lockfile-sync,
-#     grok-fidelity, actions-event-policy.
+#     grok-fidelity, actions-event-policy, pqc-public-claim-guard.
 #       - actions-event-policy (#13445; steps `actions-event-policy` +
 #         `actions-event-policy-selftest`): CONTENT-SCOPED, UNREACHABLE — full
 #         scan of .github/workflows against
@@ -213,6 +213,12 @@ skill-security-scan PR gate
 #         knowledge-base/engineering/architecture/decisions/ (∅).
 #       - tc-document-sha-guard: CONTENT-SCOPED, UNREACHABLE — docs/legal/*.md,
 #         tc-version.ts, legal-doc-shas.ts (∅).
+#       - pqc-public-claim-guard (#13779, ADR-343 §2 C5/C1): CONTENT-SCOPED,
+#         UNREACHABLE — public-copy surfaces, CPO-3 skill/agent catalog,
+#         public-security-claim-ledger.md, and encryption-posture-ledger.json;
+#         ALLOWED_PATHS = {knowledge-base/project/weakness-digest.md} ∩ that
+#         surface = ∅. Wired in guards-ruleset so docs_only / CI_ORACLE_LANE=on
+#         PRs editing README.md or knowledge-base/marketing/** cannot skip C5/C1.
 #       - marketplace-manifest-guard: CONTENT-SCOPED, UNREACHABLE — the single
 #         file infra/github/soleur-marketplace-manifest.json (∅); unlike
 #         weakness-digest.md its reachability can widen only via ALLOWED_PATHS.

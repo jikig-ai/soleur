@@ -295,6 +295,21 @@ describe("main.ts source guarantees (R10, R20, Q6, Guard 5 row 4b)", () => {
     expect(code).toMatch(/child\.on\(\s*"exit",\s*\(\s*code\b[^,)]*,\s*signal\b[^)]*\)\s*=>\s*markInjectorGone\(\s*"injector-exit",\s*\{\s*code,\s*signal\s*\}\s*\)\s*\)/);
     expect(code).toMatch(/const markInjectorGone = \(op: HookFaultOp, exit\?: InjectorExit\)[\s\S]*?channel\.fault\(op, exit\);/);
   });
+  // #14893: the core judges with the session exactly as it arrived; a `defaultBranch` written here would replace the real one.
+  it("hands the interceptor the handshake's own session, unchanged", () => {
+    expect([...code.matchAll(/\bcreateInterceptor\(([^;]*)\);/g)].map((m) => m[1])).toEqual([
+      "channel.deps(handshake), handshake.session, IRON_PROXY_CAPABILITIES",
+    ]);
+    // Nothing changes it on the way: every mention of the handshake, in order.
+    expect([...code.matchAll(/^.*\bhandshake\b.*$/gm)].map((m) => m[0].trim())).toEqual([
+      "const handshake = await channel.handshake;",
+      "state.interceptor = createInterceptor(channel.deps(handshake), handshake.session, IRON_PROXY_CAPABILITIES);",
+      "state.credentialStandIn = handshake.session.credentialStandIn;",
+      'state.routerVerifier = Buffer.from(handshake.routerVerifier, "hex");',
+    ]);
+    expect(code.match(/state\.interceptor\s*=[^=]/g)).toHaveLength(1);
+    expect(code).not.toMatch(/defaultBranch/);
+  });
   it("the injector is spawned only after the handshake and the server bind (refuse-all before the verifier)", () => {
     const iHandshake = code.indexOf("await channel.handshake");
     const iBind = code.indexOf("server.bindAsync(");

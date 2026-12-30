@@ -28,6 +28,17 @@ vi.mock("@/server/attachment-pipeline", () => ({
   persistAndDownloadAttachments: (...args: unknown[]) => mockPersistAttachments(...args),
 }));
 
+const mockStaleBeforeAttachments = vi.hoisted(() => vi.fn());
+vi.mock("@/server/stale-workspace-copy", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/server/stale-workspace-copy")>()),
+  replaceStaleCopyBeforeAttachments: mockStaleBeforeAttachments,
+}));
+const mockViewed = vi.hoisted(() => vi.fn());
+vi.mock("@/server/session-registry", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/server/session-registry")>()),
+  isConversationViewed: mockViewed,
+}));
+
 vi.mock("@/server/conversation-writer", async () => {
   const { conversationWriterFactory } = await import(
     "@/test/helpers/cc-dispatcher-harness"
@@ -126,6 +137,14 @@ import {
   CC_OP_SLUGS,
 } from "@/server/cc-dispatcher";
 import { reprovisionWorkspaceOnDispatch } from "@/server/cc-reprovision";
+import { QUIET_WINDOW_MESSAGE } from "@/server/quiet-window";
+import type { DispatchEvents } from "@/server/soleur-go-runner";
+import {
+  WORKSPACE_CHANGED_ELSEWHERE_MSG,
+  WORKSPACE_CHANGED_STOP_COPY,
+  WORKSPACE_OLD_COPY_MSG,
+  WorkspaceNotReadyError,
+} from "@/server/workspace-not-ready";
 import { resolveC4Eligible } from "@/server/resolve-c4-eligible";
 import { ERR_ATTACHMENT_NOT_FOUND } from "@/server/error-messages";
 import {
@@ -1404,21 +1423,31 @@ describe("cc-dispatcher singletons + orchestration", () => {
       },
     ];
 
-    async function run(userMessage: string) {
+    const open = { warm: false };
+    // Braces: vitest runs a function returned from beforeEach as a cleanup, and a mock is a function.
+    beforeEach(() => {
+      open.warm = false;
+      mockStaleBeforeAttachments.mockReset().mockResolvedValue("kept");
+    });
+
+    async function run(userMessage: string, opts: { warm?: boolean; attachments?: typeof refs; persona?: "support" } = {}) {
       const { __setCcRunnerForTests } = await import("@/server/cc-dispatcher");
       const runner = makeAssistantPersistenceStubRunner({ onDispatch: () => {} });
+      open.warm = opts.warm ?? false;
+      runner.hasActiveQuery = () => open.warm;
       __setCcRunnerForTests(runner);
+      const sendToClient = vi.fn().mockReturnValue(true);
       const p = dispatchSoleurGo({
-        persona: "command_center",
+        persona: opts.persona ?? "command_center",
         userId: "u-att",
         conversationId: "conv-att",
         userMessage,
         currentRouting: { kind: "soleur_go_pending" },
-        sendToClient: vi.fn().mockReturnValue(true),
+        sendToClient,
         persistActiveWorkflow: vi.fn().mockResolvedValue(undefined),
-        attachments: refs,
+        attachments: opts.attachments ?? refs,
       });
-      return { runner, p };
+      return { runner, p, sendToClient };
     }
 
     it("empty message + no attachmentContext rejects with ERR_ATTACHMENT_NOT_FOUND and never dispatches", async () => {
@@ -1441,6 +1470,159 @@ describe("cc-dispatcher singletons + orchestration", () => {
       const { runner, p } = await run("please read this");
       await p;
       expect(runner.dispatch).toHaveBeenCalledTimes(1);
+    });
+
+    // #14806 (cto-ruling-pr-1b-1-review.md D2): a leftover copy goes before the files arrive in it.
+    describe("a leftover copy", () => {
+      beforeEach(() => {
+        mockPersistAttachments.mockReset().mockResolvedValue({ attachmentContext: "CTX" });
+      });
+      let held = () => false;
+      const lease = async () => {
+        const { __ccWorktreeLeaseHeldForTests, __registerCcWorktreeLeaseForTests } = await import("@/server/cc-dispatcher");
+        const release = vi.fn().mockResolvedValue(undefined);
+        held = () => __ccWorktreeLeaseHeldForTests("u-att", "conv-att");
+        __registerCcWorktreeLeaseForTests("u-att", "conv-att", { leaseGeneration: 1, release, detach: vi.fn() });
+        return release;
+      };
+
+      it.each([[false, undefined], [true, { conversationId: "conv-att", sessionWorkspaceId: "ws-started", conversationWorkspaceId: "ws-A" }]])(
+        "is replaced before the download (warm: %s)",
+        async (warm, turn) => {
+          const { registerCcTreePlace } = await import("@/server/cc-dispatcher");
+          registerCcTreePlace("u-att", "conv-att", { closing: false, workspaceId: "ws-started", leave: () => {} });
+          const { runner, p } = await run("read this", { warm });
+          await p;
+          expect(mockStaleBeforeAttachments).toHaveBeenCalledTimes(1);
+          expect(mockStaleBeforeAttachments.mock.calls[0][0]).toMatchObject({ userId: "u-att", feature: "cc-dispatcher", warm: turn });
+          expect(mockStaleBeforeAttachments.mock.invocationCallOrder[0]).toBeLessThan(
+            mockPersistAttachments.mock.invocationCallOrder[0],
+          );
+          expect(runner.dispatch).toHaveBeenCalledTimes(1);
+        },
+      );
+
+      it("no attachments, and support: the extra step does not run", async () => {
+        await (await run("hi", { attachments: [] })).p;
+        await (await run("hi", { persona: "support" })).p;
+        expect(mockStaleBeforeAttachments).not.toHaveBeenCalled();
+      });
+
+      it("new sessions are paused: one message, no download, no turn", async () => {
+        mockStaleBeforeAttachments.mockResolvedValue("refused");
+        const { runner, p, sendToClient } = await run("read this", { warm: true });
+        await p;
+        expect(sendToClient.mock.calls).toEqual([["u-att", { type: "error", message: QUIET_WINDOW_MESSAGE }]]);
+        expect(mockPersistAttachments).not.toHaveBeenCalled();
+        expect(runner.dispatch).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        ["not cleared yet", { kind: "old-copy" } as const, { message: WORKSPACE_OLD_COPY_MSG }],
+        [
+          "in a workspace the user has left",
+          { kind: "changed-elsewhere", workspaceId: "ws-1" } as const,
+          { message: WORKSPACE_CHANGED_ELSEWHERE_MSG, errorCode: "workspace_switch_required", switchToWorkspaceId: "ws-1" },
+        ],
+      ])("%s: its own message, no download, no turn, and the kept lease is dropped", async (_n, state, frame) => {
+        const release = await lease();
+        mockStaleBeforeAttachments.mockImplementation(async () => {
+          open.warm = false;
+          throw new WorkspaceNotReadyError(state);
+        });
+        const { runner, p, sendToClient } = await run("read this", { warm: true });
+        await p;
+        expect(sendToClient.mock.calls).toEqual([["u-att", { type: "error", ...frame }]]);
+        expect(mockPersistAttachments).not.toHaveBeenCalled();
+        expect(runner.dispatch).not.toHaveBeenCalled();
+        // The record goes. The row itself expires later: test/worktree-write-lease-lifecycle.test.ts.
+        expect([release.mock.calls.length, held()]).toEqual([1, false]);
+      });
+
+      it("not cleared yet, while the conversation's next message is already starting: its lease stays", async () => {
+        const release = await lease();
+        const { runner, p } = await run("read this", { warm: true });
+        // Closed, and a cold start is under way: `hasWarmQuery` is false, `hasActiveQuery` still true.
+        Object.assign(runner, { hasWarmQuery: () => runner.warmNow });
+        runner.warmNow = true;
+        mockStaleBeforeAttachments.mockImplementation(async () => {
+          runner.warmNow = false;
+          throw new WorkspaceNotReadyError({ kind: "old-copy" });
+        });
+        await p;
+        expect([release.mock.calls.length, held()]).toEqual([0, true]);
+      });
+
+      it.each([[true, 1], [false, 0]])("the download fails after the Query closed (%s): lease dropped %i times", async (closed, times) => {
+        const release = await lease();
+        mockPersistAttachments.mockRejectedValue(new Error("storage"));
+        mockStaleBeforeAttachments.mockImplementation(async () => {
+          if (closed) open.warm = false;
+          return closed ? "replaced" : "kept";
+        });
+        const { p } = await run("read this", { warm: true });
+        await expect(p).rejects.toThrow("storage");
+        expect([release.mock.calls.length, held()]).toEqual([times, !closed]);
+      });
+    });
+  });
+
+  // #14806 (cto-ruling-pr-1b-1-review.md D3): how a stopped answer ends for the user.
+  describe("onStoppedByWorkspaceChange", () => {
+    async function stopped(textSoFar: string, viewed: boolean, late?: (events: AssistantPersistenceEvents) => void) {
+      mockViewed.mockReset().mockReturnValue(viewed);
+      mockUpdateConversationFor.mockClear();
+      const { __setCcRunnerForTests } = await import("@/server/cc-dispatcher");
+      __setCcRunnerForTests(
+        makeAssistantPersistenceStubRunner({
+          onDispatch: (events) => {
+            (events as unknown as DispatchEvents).onStoppedByWorkspaceChange?.(textSoFar);
+            late?.(events);
+          },
+        }),
+      );
+      const sendToClient = vi.fn().mockReturnValue(true);
+      await dispatchSoleurGo({
+        persona: "command_center",
+        userId: "u-stop",
+        conversationId: "conv-stop",
+        userMessage: "go",
+        currentRouting: { kind: "soleur_go_pending" },
+        sendToClient,
+        persistActiveWorkflow: vi.fn().mockResolvedValue(undefined),
+      });
+      await vi.waitFor(() => expect(assistantInsertCalls(mockMessagesInsert)).toHaveLength(1));
+      return {
+        row: assistantInsertCalls(mockMessagesInsert)[0],
+        frames: sendToClient.mock.calls.map((c) => c[1]).filter((f) => ["stream", "stream_end", "error", "session_ended"].includes(f.type)),
+        failed: mockUpdateConversationFor.mock.calls.filter((c) => (c[2] as { status?: string }).status === "failed"),
+      };
+    }
+
+    it.each([
+      ["with the partial text", "Half an answer", `Half an answer\n\n${WORKSPACE_CHANGED_STOP_COPY}`],
+      ["without any text yet", "", WORKSPACE_CHANGED_STOP_COPY],
+    ])("one saved row, one frame, one end, status failed: %s", async (_n, textSoFar, content) => {
+      const { row, frames, failed } = await stopped(textSoFar, true);
+      expect(row).toMatchObject({ content, status: "aborted" });
+      expect(mockViewed.mock.calls).toEqual([["u-stop", "conv-stop"]]);
+      expect(frames).toEqual([
+        expect.objectContaining({ type: "stream", content }),
+        expect.objectContaining({ type: "stream_end" }),
+      ]);
+      expect(failed).toHaveLength(1);
+      expect(failed[0][3]).toMatchObject({ onlyIfStatusIn: ["active"] });
+    });
+
+    it("the user reads another conversation: saved and marked, but no frame", async () => {
+      const { frames, failed } = await stopped("Half", false);
+      expect(frames).toEqual([]);
+      expect(failed).toHaveLength(1);
+    });
+
+    it("a late turn end writes no second row", async () => {
+      await stopped("Half", true, (events) => events.onTextTurnEnd?.());
+      expect(assistantInsertCalls(mockMessagesInsert)).toHaveLength(1);
     });
   });
 

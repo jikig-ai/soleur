@@ -306,6 +306,29 @@ describe("soleur-go-runner resumable cost cap (#9565)", () => {
     await flushMicrotasks(5);
   });
 
+  // #14806: the parked message would otherwise vanish without a word when its workspace's files are replaced.
+  it("a message parked at the cap is told when the workspace changes", async () => {
+    const mock = createMockQuery();
+    const runner = createSoleurGoRunner({
+      queryFactory: (args) => {
+        args.setAuthScheme?.("api_key");
+        return mock.query;
+      },
+      now: () => Date.now(),
+      defaultCostCaps: { perWorkflow: {}, default: 1.0 },
+      pendingPrompts: registry,
+      emitInteractivePrompt,
+    });
+    const events = { ...makeEvents(), onStoppedByWorkspaceChange: vi.fn() };
+    await runner.dispatch(makeDispatchArgs({ events }));
+    mock.emit(makeResult({ totalCostUsd: 1.5 }));
+    await flushMicrotasks(10);
+    await runner.dispatch(makeDispatchArgs({ events, userMessage: "continue the work" }));
+    await flushMicrotasks(10);
+    runner.closeConversation("conv-cap", "workspace-stale");
+    expect(events.onStoppedByWorkspaceChange.mock.calls).toEqual([[""]]);
+  });
+
   it("Keep-the-cap un-parks without raising and drops the parked message", async () => {
     const mock = createMockQuery();
     const pushed: Array<{ content: unknown }> = [];

@@ -42,6 +42,11 @@ on:
 permissions:
   contents: read
 
+# Checkout stall bound (#14911), as in ci.yml; ADR-270, addendum 2026-12-29.
+env:
+  GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+  GIT_HTTP_LOW_SPEED_TIME: "60"
+
 jobs:
   # The required status check registered in the "CI Required" ruleset
   # (infra/github/ruleset-ci-required.tf). No `if:` and no `needs:`, so it

@@ -40,6 +40,7 @@ import net from "node:net";
 import { dirname, join } from "node:path";
 import tls from "node:tls";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 import { gunzipSync, gzipSync } from "node:zlib";
 
 import pino from "pino";
@@ -812,7 +813,7 @@ async function startChain(label: string, o: { repositories: string[]; tokenRepos
       repositories: o.repositories,
       tokenRepositoryNames: o.tokenRepositoryNames,
       permissions: BROKER_TOKEN_PERMISSIONS,
-      session: { binding: { sessionId, workspaceId, conversationId, requesterUserId }, repositories: o.repositories, credentialStandIn: standIn },
+      session: { binding: { sessionId, workspaceId, conversationId, requesterUserId }, repositories: o.repositories, defaultBranch: "main", credentialStandIn: standIn },
       subkey,
       forwarderPort: forwarder.port,
       // The production arm, wrapped only to keep the arm's fields for the CLO L20 rows (they dial tunnel_listen directly).
@@ -1365,6 +1366,85 @@ ROWS["upgrade-pipelined"] = async ({ main: c }) => {
   return { verdict: verdict(ok), expected: { control: "200 then 403, one request upstream", upgrades: "every answer the hook's 403, zero requests upstream" }, observed };
 };
 
+/** Sends `head` to `port` and, once that is answered 200, `payload` as it is: no TLS. `head: null` sends the payload alone. */
+function plainHttp(port: number, head: string | null, payload: string): Promise<{ connect: number | null; statuses: number[] }> {
+  return new Promise((resolve, reject) => {
+    const sock = net.connect(port, "127.0.0.1");
+    let connect: number | null = null;
+    let text = "";
+    const done = () => {
+      clearTimeout(timer);
+      sock.destroy();
+      resolve({ connect, statuses: [...text.matchAll(/HTTP\/1\.1 (\d{3}) /g)].map((m) => Number(m[1])) });
+    };
+    const send = () => {
+      sock.on("data", (d: Buffer) => (text += d.toString("latin1")));
+      sock.on("close", done);
+      sock.resume();
+      sock.write(payload);
+    };
+    // Armed before anything is sent: a CONNECT that is never answered ends here too, with `connect` null.
+    const timer = setTimeout(done, 5_000);
+    // A reset after the answer keeps what was read: `close` follows and resolves with it.
+    sock.on("error", (e) => {
+      if (text === "") reject(e);
+    });
+    if (head === null) return void send();
+    sock.write(head);
+    readHead(sock).then(({ head: answer }) => {
+      connect = Number(/^HTTP\/1\.[01] (\d{3})/.exec(answer)?.[1] ?? 0);
+      if (connect === 200) send();
+      else done();
+    }, reject);
+  });
+}
+
+/** A plain-HTTP request to an inject host is refused before the token exists for it: not through the forwarder, not on the
+ *  injector's own tunnel listener with the router's credential, with or without a CONNECT (#14436). `gatewayDials` and `upstream`
+ *  count the forwarder's path only. The injector would dial a plain-HTTP upstream directly, past the forwarder, which this row
+ *  cannot see: the probe row `require-tls-plain-http` counts those dials and finds none after a hook's refusal of the
+ *  second form below. Two layers refuse it. Inside a CONNECT to :443 the injector reads a `Host` without a port as port 80 and answers 400 itself. With `:443`
+ *  in the `Host` that check passes and the hook answers 403: there is no server name, which the core reads as `host-mismatch`.
+ *  Without a CONNECT only the hook refuses. The control is the same read inside TLS. */
+ROWS["plain-http-refused"] = async ({ main: c }) => {
+  const arm = c.arm;
+  if (!arm) return { verdict: "error", error: "no arm captured" };
+  const basic = (u: string) => `Basic ${Buffer.from(u, "utf8").toString("base64")}`;
+  const connect = (auth: string) => `CONNECT api.github.com:443 HTTP/1.1\r\nHost: api.github.com:443\r\nProxy-Authorization: ${auth}\r\n\r\n`;
+  const read = (target: string, extra = "", host = "api.github.com") => `GET ${target} HTTP/1.1\r\nHost: ${host}\r\nUser-Agent: probe\r\nAuthorization: token ${c.standIn}\r\nConnection: close\r\n${extra}\r\n`;
+  const tunnelListen = Number(arm.tunnelPath.split(":")[1]);
+  const session = basic(`${c.workspaceId}:${c.forwarder.token}`);
+  const router = basic(`router:${arm.routerCredential}`);
+  resetRecords();
+  const control = { statuses: await pipelined(c, "api.github.com", read("/repos/o/r")), upstream: seen(c) };
+  const ported = read("/repos/o/r", "", "api.github.com:443");
+  const cases = {
+    throughForwarder: () => plainHttp(c.forwarder.port, connect(session), read("/repos/o/r")),
+    throughForwarderPorted: () => plainHttp(c.forwarder.port, connect(session), ported),
+    onTunnelListen: () => plainHttp(tunnelListen, connect(router), read("/repos/o/r")),
+    onTunnelListenPorted: () => plainHttp(tunnelListen, connect(router), ported),
+    absoluteForm: () => plainHttp(tunnelListen, null, read("http://api.github.com/repos/o/r", `Proxy-Authorization: ${router}\r\n`)),
+  };
+  const observed: Record<string, { connect: number | null; statuses: number[]; vended: number; refused: string[]; gatewayDials: number; upstream: number }> = {};
+  for (const [name, send] of Object.entries(cases)) {
+    resetRecords();
+    resetStore(c);
+    const r = await send();
+    observed[name] = { ...r, vended: c.store.vended.length, refused: c.store.refused.map((f) => f.subreason ?? ""), gatewayDials: S.gw.length, upstream: S.upstream.length };
+  }
+  const nothing = { vended: 0, gatewayDials: 0, upstream: 0 };
+  const byInjector = { connect: 200, statuses: [400], refused: [], ...nothing };
+  const byHook = { connect: 200, statuses: [403], refused: ["host-mismatch"], ...nothing };
+  const expected = {
+    control: { statuses: [200], upstream: ["GET api.github.com/repos/o/r credentialed"] },
+    throughForwarder: byInjector, throughForwarderPorted: byHook,
+    onTunnelListen: byInjector, onTunnelListenPorted: byHook,
+    absoluteForm: { ...byHook, connect: null },
+  };
+  const all = { control, ...observed };
+  return { verdict: verdict(isDeepStrictEqual(all, expected)), expected, observed: all };
+};
+
 /** AC-B23 / G8 (CTO Q5): `Host: github.com` inside an api.github.com tunnel: the injector's 400, no request reaches the core. */
 ROWS["g8-host-mismatch"] = async ({ main: c }) => {
   resetRecords();
@@ -1442,7 +1522,7 @@ ROWS["push-approval"] = async ({ main: c, gitRoot }) => {
   return { verdict: verdict(ok), expected: { first: "refused pending approval, one createVend, no pack upstream", retry: "rc 0 after approval, the pack arrives credentialed, one consume" }, observed };
 };
 
-/** AC-B11 (b): a push over 3 MiB gets `body-too-large`, even with an approval for it. */
+/** AC-B11 (b): a push over 3 MiB gets `body-too-large` each time and asks for no approval, with every approval granted. */
 ROWS["push-over-cap"] = async ({ main: c }) => {
   resetRecords();
   resetStore(c);
@@ -1451,13 +1531,16 @@ ROWS["push-over-cap"] = async ({ main: c }) => {
   await clients(c, ["git-clone", "https://github.com/o/r.git", clone]);
   resetRecords();
   const first = await clients(c, ["git-push-bytes", clone, String(4 * 1024 * 1024)]);
+  const firstRefusals = c.store.refused.length;
   const retry = await clients(c, ["git-push-again", clone]);
   c.store.autoApprove = false;
   const packs = S.upstream.filter((r) => r.url.endsWith("/git-receive-pack") && r.bodyBytes > 1024 * 1024);
   const refusedReasons = c.store.refused.map((f) => f.reason ?? "");
-  const observed = { firstRc: first.rc, retryRc: retry.rc, packsUpstream: packs.length, creates: c.store.creates, audit: audits(c), stderr: short(retry.stderr, 300) };
-  const ok = first.rc !== 0 && retry.rc !== 0 && packs.length === 0 && refusedReasons.includes("body-too-large");
-  return { verdict: verdict(ok), expected: { packsUpstream: 0, refusedReason: "body-too-large" }, observed };
+  const [firstReasons, retryReasons] = [refusedReasons.slice(0, firstRefusals), refusedReasons.slice(firstRefusals)];
+  const observed = { firstRc: first.rc, retryRc: retry.rc, packsUpstream: packs.length, firstReasons, retryReasons, creates: c.store.creates, audit: audits(c), stderr: short(retry.stderr, 300) };
+  const overCap = (reasons: readonly string[]) => reasons.includes("body-too-large");
+  const ok = first.rc !== 0 && retry.rc !== 0 && packs.length === 0 && c.store.creates.length === 0 && overCap(firstReasons) && overCap(retryReasons);
+  return { verdict: verdict(ok), expected: { packsUpstream: 0, creates: 0, refusedReason: "body-too-large, for each push" }, observed };
 };
 
 /** CLO L20: tunnel_listen admits only the router-only credential for an inject host on :443; every other CONNECT is refused before
@@ -2477,8 +2560,8 @@ ROWS["sdk-open-pull-request"] = () => {
       const draft = inRepo(`${open("Draft probe", BRANCH, RELEASE, "../the description.md")} -F draft=true`);
       const changed = inRepo(open("Changed probe", BRANCH, "main", "../changed.md"));
       const late = inRepo(open("Late branch probe", LATE, "main", "../the description.md"));
-      const push = inRepo(prompted("git push origin '<branch>'", { "<branch>": BRANCH }));
-      const pushLate = inRepo(prompted("git push origin '<branch>'", { "<branch>": LATE }));
+      const push = inRepo(prompted("git push --no-follow-tags origin '<branch>'", { "<branch>": BRANCH }));
+      const pushLate = inRepo(prompted("git push --no-follow-tags origin '<branch>'", { "<branch>": LATE }));
       const approve = { before: settle("approved") };
       return [
         step("clone", `cd "${ws}" && git clone -q https://github.com/o/r.git r && cd r && git checkout -q -b '${BRANCH}' && echo probe > pr-probe.txt && git add pr-probe.txt && git -c user.name=probe -c user.email=probe@example.invalid commit -q -m probe && git branch ${LATE}`),
@@ -2755,7 +2838,7 @@ async function packNpmPackage(): Promise<Buffer> {
 
 const MAIN_ROWS = ["chain-live", "core-dump-limits", "b3-real-output-scrub", "process-env-argv", "read-vends-c15", "f95-stand-in-position", "off-allowlist-refused",
   "forward-foreign-api-read", "forward-foreign-clone", "forward-no-credential-targets", "inject-both-formats", "own-list-pagination", "upgrade-pipelined",
-  "g8-host-mismatch", "empty-header-map", "type-file-reread", "push-approval", "push-over-cap", "tunnel-listen-l20", "bwrap-chain-dir", "rss-budget"];
+  "plain-http-refused", "g8-host-mismatch", "empty-header-map", "type-file-reread", "push-approval", "push-over-cap", "tunnel-listen-l20", "bwrap-chain-dir", "rss-budget"];
 const ORDER = [...MAIN_ROWS, "revocation-flag-off", "revocation-web-off", "channel-timeout", "hook-killed-latch", "hook-hung-watchdog", "dispose-web-off",
   "concurrent-4-chains-cap", "sdk-d-trust", "sdk-prompt-addendum-matrix", "sdk-redirect-and-npm",
   "sdk-source-archive", "sdk-release-download", "sdk-actions-log", "sdk-read-commands", "sdk-search-and-fields", "sdk-graphql-stub", "sdk-graphql-refusals", "sdk-open-pull-request", "sdk-npm-install", "sdk-other-repositories", "lfs-get-through-chain",
@@ -2764,7 +2847,7 @@ const ORDER = [...MAIN_ROWS, "revocation-flag-off", "revocation-web-off", "chann
 const PINNED_ROWS = `
 chain-live core-dump-limits b3-real-output-scrub process-env-argv read-vends-c15 f95-stand-in-position off-allowlist-refused
 forward-foreign-api-read forward-foreign-clone forward-no-credential-targets inject-both-formats own-list-pagination upgrade-pipelined
-g8-host-mismatch empty-header-map type-file-reread push-approval push-over-cap tunnel-listen-l20 bwrap-chain-dir rss-budget
+plain-http-refused g8-host-mismatch empty-header-map type-file-reread push-approval push-over-cap tunnel-listen-l20 bwrap-chain-dir rss-budget
 revocation-flag-off revocation-web-off channel-timeout hook-killed-latch hook-hung-watchdog dispose-web-off
 concurrent-4-chains-cap sdk-d-trust sdk-prompt-addendum-matrix sdk-redirect-and-npm
 sdk-source-archive sdk-release-download sdk-actions-log sdk-read-commands sdk-search-and-fields sdk-graphql-stub sdk-graphql-refusals sdk-open-pull-request sdk-npm-install sdk-other-repositories lfs-get-through-chain

@@ -52,7 +52,7 @@ mk_repo() {
 resolve() {
   local d="$1" explicit="${2:-}" out rc=0
   shift 2 2>/dev/null || shift 1
-  out=$(cd "$d" && env "$@" bash -c ". '$LIB'; legal_resolve_base '$explicit'" 2>/dev/null) || rc=$?
+  out=$(cd "$d" && env -u MERGE_GROUP_BASE_SHA -u GITHUB_BASE_REF "$@" bash -c ". '$LIB'; legal_resolve_base '$explicit'" 2>/dev/null) || rc=$?
   printf '%s|%s' "$rc" "$out"
 }
 

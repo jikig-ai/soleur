@@ -140,6 +140,15 @@ describe("acquireAndHoldWorktreeLease (#5274 PR B steps 7-9)", () => {
   // host. The reopened session keeps the row and its generation, so the old handle's release would end a live lease.
   const releases = () => rpcNames().filter((n) => n === "release_worktree_lease").length;
 
+  // #14806 — a turn that is refused after its Query closed drops the record of a detached lease; the row expires by itself.
+  it("release() after detach() does not free the row", async () => {
+    const handle = await acquireAndHoldWorktreeLease("ws", "primary", "h1", vi.fn());
+    handle!.detach();
+    await handle!.release();
+    expect(releases()).toBe(0);
+    expect(__test_only__.heldLeaseCount()).toBe(0);
+  });
+
   it("release() leaves the row alone while another handle here holds the same lease; the last one frees it", async () => {
     const older = await acquireAndHoldWorktreeLease("ws", "primary", "h1", vi.fn());
     const newer = await acquireAndHoldWorktreeLease("ws", "primary", "h1", vi.fn());

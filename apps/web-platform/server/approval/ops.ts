@@ -155,10 +155,10 @@ export const APPROVAL_OPS = {
     message: "Approval gate: the landing page could not verify the stored request against its bound hash",
     level: "warn",
   },
-  /** GET /api/inbox could not read the approval requests behind the inbox rows; the rows keep their static title. */
+  /** GET /api/inbox could not read the approval requests behind its rows, or could not build a title; those rows keep the static one. */
   inboxEnrichFailed: {
     op: "approval-inbox-enrich-failed",
-    message: "Approval gate: the inbox could not read the approval requests behind its rows",
+    message: "Approval gate: the inbox could not read or name the approval requests behind its rows",
     level: "warn",
   },
   /** The expiry cron's `sweep_approvals()` call failed; the next 5-minute tick retries. */

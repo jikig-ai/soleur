@@ -526,6 +526,8 @@ AFFECTED_INFRA_RUNNER_PATHS=(
   ".github/actions/infra-credentials/action.yml"
   ".github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh"
   "scripts/lib/bearer-curl.sh"
+  "scripts/pr-stateless-plan.sh"
+  "scripts/lib/pr-stateless-plan.jq"
   "scripts/lib/infra-triggers.sh"
   "scripts/lib/test-affected-paths.sh"   # THIS FILE — see the self-inclusion note above
 )
@@ -803,6 +805,7 @@ AFFECTED_PLUGINS_SOLEUR_TEST_GIT_DATA_ROOT_KEY_STATE_ACCOUNT_TEST_SH_PATHS=(
 AFFECTED_PLUGINS_SOLEUR_TEST_R2_CLA_EVIDENCE_MOVE_TEST_SH_PATHS=(
   "plugins/soleur/test/r2-cla-evidence-move.test.sh"
   "scripts/r2-cla-evidence-move.sh"  # SUT: the #13199 P6 soleur-cla-evidence R2 move & provenance wrapper
+  "apps/cla-evidence/scripts/cla-archival-anchor.sh"  # real producer invoked in CE18b for chain-anchor parity (#13779)
   "knowledge-base/engineering/operations/runbooks/r2-soleur-account-move-13199.md"  # real read: CE37 runbook parity
   "apps/cla-evidence/freetsa/cacert.pem"  # real read: offline openssl ts -verify CA
   "apps/cla-evidence/freetsa/tsa.crt"  # real read: offline openssl ts -verify TSA
@@ -5797,6 +5800,7 @@ AFFECTED_SCRIPTS_LINT_ENCRYPTION_POSTURE_PATHS=(
   "apps/web-platform/infra/"
   "apps/web-platform/server/readiness.ts"
   "apps/web-platform/server/byok.ts"
+  "apps/cla-evidence/scripts/cla-archival-anchor.sh"
   "apps/cla-evidence/infra/"
   "infra/"
   "glob:apps/**.tf"
@@ -5972,6 +5976,61 @@ AFFECTED_SCRIPTS_IMAGE_CVE_PUBLIC_CLAIM_GUARD_PATHS=(
   "scripts/image-cve-public-claim-guard.test.sh"
   "scripts/lib/test-affected-paths.sh"
 )
+# ADR-343 §2 C5 whole-surface PQC public-claim & C1 merge-base anti-self-certification guard (#13779).
+AFFECTED_SCRIPTS_PQC_PUBLIC_CLAIM_GUARD_PATHS=(
+  "plugins/soleur/docs/"
+  "docs/legal/"
+  "README.md"
+  "CONTRIBUTING.md"
+  "apps/web-platform/README.md"
+  "apps/web-platform/app/"
+  "apps/web-platform/public/"
+  "apps/web-platform/components/"
+  "apps/web-platform/lib/legal/"
+  "glob:apps/web-platform/lib/*-copy.ts"
+  "apps/web-platform/lib/web-egress-disclosure.ts"
+  "apps/web-platform/lib/messages/"
+  "apps/web-platform/supabase/templates/"
+  "glob:plugins/soleur/skills/*/SKILL.md"
+  "plugins/soleur/agents/"
+  "plugins/soleur/README.md"
+  "plugins/soleur/cursor/INSTRUCTIONS.md"
+  "plugins/soleur/devin/INSTRUCTIONS.md"
+  "plugins/soleur/dsh/INSTRUCTIONS.md"
+  "plugins/soleur/.claude-plugin/plugin.json"
+  "plugins/soleur/.claude-plugin/agents.manifest.json"
+  "plugins/soleur/.antigravity-plugin/plugin.json"
+  "plugins/soleur/.codex-plugin/plugin.json"
+  "plugins/soleur/.cursor-plugin/plugin.json"
+  "plugins/soleur/.devin-plugin/plugin.json"
+  "plugins/soleur/vibe/plugin.json"
+  ".claude-plugin/marketplace.json"
+  ".agents/plugins/marketplace.json"
+  ".cursor-plugin/marketplace.json"
+  "packages/opencode-plugin/package.json"
+  "packages/opencode-plugin/README.md"
+  "packages/dsh-plugin/package.json"
+  "packages/dsh-plugin/README.md"
+  "knowledge-base/marketing/"
+  "knowledge-base/legal/public-security-claim-ledger.md"
+  "scripts/encryption-posture-ledger.json"
+  "scripts/lib/encryption_posture/"
+  "scripts/pqc-public-claim-guard.test.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+# CLA archival SHA-512 chain-anchor CLI & workflow wiring tests (#13779).
+AFFECTED_APPS_CLA_EVIDENCE_SCRIPTS_CLA_ARCHIVAL_ANCHOR_TEST_SH_PATHS=(
+  "apps/cla-evidence/scripts/cla-archival-anchor.sh"
+  "apps/cla-evidence/scripts/cla-archival-anchor.test.sh"
+  ".github/workflows/cla-evidence-timestamp.yml"
+  "scripts/lib/test-affected-paths.sh"
+)
+# Keyward v2 hybrid Ed25519+ML-DSA-65 2027-06-30 deadline probe tests (#13779 / #14965).
+AFFECTED_SCRIPTS_FOLLOWTHROUGHS_KEYWARD_MLDSA_TRIGGER_14965_PATHS=(
+  "scripts/followthroughs/keyward-mldsa-trigger-14965.sh"
+  "scripts/followthroughs/keyward-mldsa-trigger-14965.test.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
 
 # scripts/rename-guard (#13849 demotion, re-priced median 13,568 ms, >10s on 5/5 runs) —
 # live rename-laundering gate still runs unconditionally on every PR in secret-scan.yml;
@@ -6006,6 +6065,18 @@ AFFECTED_APPS_WEB_PLATFORM_INFRA_INNGEST_LUKS_SOLE_COPY_PATHS=(
   "tests/scripts/lib/hcl-effective-text.sh"
   "apps/web-platform/infra/inngest-luks-sole-copy.test.sh"
   "scripts/lib/test-affected-paths.sh"
+)
+
+# apps/web-platform/infra/pr-stateless-plan-projection (#14331, Guard 1) — the suite runs the script pair and yaml-parses the
+# workflow through $REPO_TOP variables, which neither argv nor the name stem reaches. Its census reads the code of every planned root.
+AFFECTED_APPS_WEB_PLATFORM_INFRA_PR_STATELESS_PLAN_PROJECTION_PATHS=(
+  ".github/workflows/infra-validation.yml"
+  "apps/web-platform/infra/"
+  "infra/github/"
+  "plugins/soleur/test/lib/git-fixture-env.sh"
+  "scripts/pr-stateless-plan.sh"
+  "scripts/lib/pr-stateless-plan.jq"
+  "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
 
 # apps/web-platform/infra/host-kernel-marker (#13157, Guard 1) — every --role web case also runs the bastion emitter
@@ -6079,15 +6150,17 @@ AFFECTED_SCRIPTS_HOST_KERNEL_CADENCE_12008_PATHS=(
   "glob:apps/web-platform/infra/**.tf"
 )
 
-# tests/scripts/relay-inngest-write-token-12158 (#12158 D2-2) — the suite greps the staged
-# relay script's text at a spec path no name-stem convention reaches. The spec dir was
-# archived at ship; the dir-prefix edge also covers the suite's .env check-ignore ref, which
-# resolves to the dir itself (the .env file is gitignored, never tracked).
+# tests/scripts/relay-inngest-write-token-12158 (#12158 D2-2, #14331) — the suite pins and runs the
+# standing write relay beside the root it serves, at a path no name-stem convention reaches from
+# tests/scripts/. Its check-ignore row resolves names in the relay's own directory (gitignored, never
+# tracked), so .gitignore is an edge.
 AFFECTED_TESTS_SCRIPTS_RELAY_INNGEST_WRITE_TOKEN_12158_PATHS=(
+  ".gitignore"
   ".github/workflows/cutover-inngest.yml"
   "apps/web-platform/infra/inngest-arm-write-token.tf"
-  "knowledge-base/project/specs/archive/20261113-090857-feat-one-shot-9927-d2-2-new-write-path/"
+  "apps/web-platform/infra/scripts/relay-inngest-write-token.sh"
   "plugins/soleur/scripts/lib/operator-script.sh"
+  "plugins/soleur/test/lib/git-fixture-env.sh"
   "plugins/soleur/skills/operator-bootstrap/template.sh"
   "scripts/cutover-inngest.sh"
   "tests/scripts/test-relay-inngest-write-token-12158.sh"
@@ -6553,5 +6626,24 @@ AFFECTED_TESTS_SCRIPTS_WEB1_LUKS_REHEARSAL_WORKFLOW_PATHS=(
   "scripts/web1-luks-rehearsal-plan-shape.sh"
   "infra/web1-luks-rehearsal/"
   "tests/scripts/test-web1-luks-rehearsal-workflow.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# tests/scripts/test-stage0-cpx32-conformance-plan-shape.sh (Ref #9844, #9859, #14941 plan-shape & evidence gate)
+AFFECTED_TESTS_SCRIPTS_STAGE0_CPX32_CONFORMANCE_PLAN_SHAPE_PATHS=(
+  "scripts/stage0-cpx32-conformance-plan-shape.sh"
+  "tests/scripts/lib/stage0-cpx32-conformance-gate.sh"
+  "tests/scripts/test-stage0-cpx32-conformance-plan-shape.sh"
+  "infra/stage0-cpx32-conformance/"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# tests/scripts/test-stage0-cpx32-conformance-workflow.sh (Ref #9844, #9859, #14941 AP-024 conformance workflow)
+AFFECTED_TESTS_SCRIPTS_STAGE0_CPX32_CONFORMANCE_WORKFLOW_PATHS=(
+  ".github/workflows/stage0-cpx32-conformance.yml"
+  "scripts/stage0-cpx32-conformance-plan-shape.sh"
+  "tests/scripts/lib/stage0-cpx32-conformance-gate.sh"
+  "infra/stage0-cpx32-conformance/"
+  "tests/scripts/test-stage0-cpx32-conformance-workflow.sh"
   "scripts/lib/test-affected-paths.sh"
 )

@@ -65,19 +65,19 @@ RUN npm run build:opencode-broker
 #
 # `egress-injector` is an empty placeholder. The release (reusable-release.yml) and the measure workflow
 # (egress-chain-measure.yml) build with the named context `egress-injector=<dir>`, which REPLACES this stage: <dir>
-# holds only `iron-proxy`, fetched by digest and checked by infra/fetch-iron-proxy-binary.sh (release: private
-# GHCR mirror, cosign verify --offline, committed sha256). A build without that context fails at the COPY below
-# (lstat /iron-proxy: no such file), with no registry fallback. The `builder` and `cli-tools` targets ci.yml
-# builds never reach these stages, so they need no context.
+# holds only `iron-proxy`, fetched and checked by infra/fetch-iron-proxy-binary.sh (release: private GHCR mirror by
+# digest, cosign verify --offline, committed sha256; measure: a rebuild from the recipe, same sha256). A build
+# without that context fails at the COPY below (lstat /iron-proxy: no such file), with no registry fallback. The
+# `builder` and `cli-tools` targets ci.yml builds never reach these stages, so they need no context.
 #
 # `egress-injector-verified` re-checks the sha256 inside the build (the same constant as the fetch script; Guard 5
-# in test/infra/iron-proxy-image-pin.test.ts pins both). Only the binary crosses into `runner`, never the image's
-# Alpine userland (CLO L2). Image structure: test/c4-likec4-version-pin.test.ts.
+# in test/infra/iron-proxy-image-pin.test.ts pins both). Only the binary crosses into `runner`, never the rest of
+# the image (CLO L2). Image structure: test/c4-likec4-version-pin.test.ts.
 FROM scratch AS egress-injector
 
 FROM mirror.gcr.io/library/node:24-trixie-slim@sha256:83079001d4ca6bf276035aa1c7b819b9542fc87a858a4fdc52ccc014bbf92143 AS egress-injector-verified
 COPY --from=egress-injector /iron-proxy /out/egress-injector
-RUN echo "ffc438b55c104b896a918dca74fb8b016d0b5e84bf12349586d50e07ea5c9b1f  /out/egress-injector" | sha256sum -c - && chmod 0755 /out/egress-injector
+RUN echo "bbb2bf42d865da33247276affc28f525f15060d61a1d1f195aa4f27b07257dc1  /out/egress-injector" | sha256sum -c - && chmod 0755 /out/egress-injector
 
 # Stage 3: Global CLI tools (the three `npm install -g` layers the runner needs).
 # A stage of their own, FROM the pinned base image (never from `builder`, whose build ARGs

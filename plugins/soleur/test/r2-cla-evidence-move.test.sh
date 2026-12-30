@@ -1558,6 +1558,75 @@ assert_ne 0 "$RRC" "CE18: tampered .tsr fails real offline FreeTSA verify"
 assert_has "$ERR" "reason=tsr-verify-failed" "CE18: reports reason=tsr-verify-failed"
 assert_eq "0" "$(count_s3_puts)" "CE18: 0 PUTs issued on tampered .tsr"
 
+# CE18b (#13779): valid sibling SHA-512 chain-anchor JSON produced directly by
+# apps/cla-evidence/scripts/cla-archival-anchor.sh build (true producer->consumer parity
+# for both GENESIS and chained months) is accepted by BOTH inventory and full copy,
+# while extra-key, duplicate-key PII smuggling, and tampered chain_sha512 anchors fail closed
+# before any PUT.
+seed_canonical_legacy
+ce18b_ts="$SUITE_ROOT/ce18b-timestamps"
+assert_fixture_dir "$ce18b_ts"
+rm -rf "$ce18b_ts"
+mkdir -p "$ce18b_ts/2027-01" "$ce18b_ts/2027-02"
+printf '{"manifest_yyyy_mm":"2027-01","schema_version":"1.0"}\n' > "$ce18b_ts/2027-01/manifest.jsonl"
+printf '{"manifest_yyyy_mm":"2027-02","schema_version":"1.0"}\n' > "$ce18b_ts/2027-02/manifest.jsonl"
+bash "$REPO_ROOT/apps/cla-evidence/scripts/cla-archival-anchor.sh" build \
+  --yyyy-mm 2027-01 --manifest "$ce18b_ts/2027-01/manifest.jsonl" --tsr "$FIXTURE_TSR" \
+  --timestamps-dir "$ce18b_ts" --out "$ce18b_ts/2027-01/chain-anchor.json" >/dev/null
+bash "$REPO_ROOT/apps/cla-evidence/scripts/cla-archival-anchor.sh" build \
+  --yyyy-mm 2027-02 --manifest "$ce18b_ts/2027-02/manifest.jsonl" --tsr "$FIXTURE_TSR" \
+  --timestamps-dir "$ce18b_ts" --out "$ce18b_ts/2027-02/chain-anchor.json" >/dev/null
+good_anchor="$(< "$ce18b_ts/2027-01/chain-anchor.json")"
+chained_anchor="$(< "$ce18b_ts/2027-02/chain-anchor.json")"
+seed_obj legacy "timestamps/2027-01/chain-anchor-1-1.json" "$good_anchor" "application/json"
+seed_obj legacy "timestamps/2027-02/chain-anchor-2-1.json" "$chained_anchor" "application/json"
+SUT_ARGS=(inventory --side legacy --staged)
+run_sut P6_CLA_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_RO" P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_RO"
+assert_eq 0 "$RRC" "CE18b: inventory accepts valid GENESIS and chained chain-anchor JSON"
+assert_has "$OUT" "timestamp_count=4" "CE18b: both chain-anchors counted under timestamp class"
+
+SUT_ARGS=(copy --ledger-pin "$(cur_pin)" --exclusion-manifest "$EXCL_EMPTY")
+run_sut \
+  P6_CLA_SOLEUR_ACCESS_KEY_ID="$KID_SOL" P6_CLA_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL" \
+  P6_CLA_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_RO" P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_RO"
+assert_eq 0 "$RRC" "CE18b-copy: positive copy control accepts valid GENESIS + chained chain-anchor JSON"
+assert_has "$OUT" "copied_count=10" "CE18b-copy: copied all 10 canonical objects including both chain-anchors"
+
+seed_canonical_legacy
+bad_anchor="$(/usr/bin/jq -c '. + {extra_pii:"forbidden"}' "$ce18b_ts/2027-01/chain-anchor.json")"
+seed_obj legacy "timestamps/2027-01/chain-anchor-1-1.json" "$bad_anchor" "application/json"
+SUT_ARGS=(copy --ledger-pin "$(cur_pin)" --exclusion-manifest "$EXCL_EMPTY")
+run_sut \
+  P6_CLA_SOLEUR_ACCESS_KEY_ID="$KID_SOL" P6_CLA_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL" \
+  P6_CLA_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_RO" P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_RO"
+assert_ne 0 "$RRC" "CE18c: corrupt extra-key chain-anchor JSON fails closed"
+assert_has "$ERR" "reason=schema-version-mismatch" "CE18c: reports reason=schema-version-mismatch"
+assert_eq "0" "$(count_s3_puts)" "CE18c: 0 PUTs issued on corrupt chain-anchor JSON"
+
+# CE18d: duplicate-key JSON PII smuggling (jq last-key-wins bypass) fails closed before any PUT
+seed_canonical_legacy
+dup_anchor="$(sed 's/"anchor_yyyy_mm": "2027-01"/"anchor_yyyy_mm": "alice@example.com-PII", "anchor_yyyy_mm": "2027-01"/' "$ce18b_ts/2027-01/chain-anchor.json")"
+seed_obj legacy "timestamps/2027-01/chain-anchor-1-1.json" "$dup_anchor" "application/json"
+SUT_ARGS=(copy --ledger-pin "$(cur_pin)" --exclusion-manifest "$EXCL_EMPTY")
+run_sut \
+  P6_CLA_SOLEUR_ACCESS_KEY_ID="$KID_SOL" P6_CLA_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL" \
+  P6_CLA_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_RO" P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_RO"
+assert_ne 0 "$RRC" "CE18d: duplicate-key JSON PII smuggling fails closed"
+assert_has "$ERR" "reason=schema-version-mismatch" "CE18d: reports reason=schema-version-mismatch"
+assert_eq "0" "$(count_s3_puts)" "CE18d: 0 PUTs issued on duplicate-key anchor"
+
+# CE18e: tampered chain_sha512 (valid hex but wrong digest) fails closed before any PUT
+seed_canonical_legacy
+bad_digest_anchor="$(/usr/bin/jq -c '.chain_sha512 = ("0" * 128)' "$ce18b_ts/2027-01/chain-anchor.json")"
+seed_obj legacy "timestamps/2027-01/chain-anchor-1-1.json" "$bad_digest_anchor" "application/json"
+SUT_ARGS=(copy --ledger-pin "$(cur_pin)" --exclusion-manifest "$EXCL_EMPTY")
+run_sut \
+  P6_CLA_SOLEUR_ACCESS_KEY_ID="$KID_SOL" P6_CLA_SOLEUR_SECRET_ACCESS_KEY="$SEC_SOL" \
+  P6_CLA_LEGACY_READ_ACCESS_KEY_ID="$KID_LEG_RO" P6_CLA_LEGACY_READ_SECRET_ACCESS_KEY="$SEC_LEG_RO"
+assert_ne 0 "$RRC" "CE18e: tampered chain_sha512 fails closed"
+assert_has "$ERR" "reason=schema-version-mismatch" "CE18e: reports reason=schema-version-mismatch"
+assert_eq "0" "$(count_s3_puts)" "CE18e: 0 PUTs issued on tampered chain_sha512"
+
 # ==================================================================================================
 echo "--- CE19-CE25: Copy, --delta, dual-side verify, boundary-check (+ --live), delete-destination ---"
 # ==================================================================================================
@@ -2968,7 +3037,7 @@ fi
 # CLA_FLOOR is the measured count, raised in the same edit that added the SV-1..SV-3 rows and CE49.
 # shellcheck disable=SC2031
 cla_ran=$((PASS + FAIL))
-CLA_FLOOR=1142
+CLA_FLOOR=1160
 if ((cla_ran < CLA_FLOOR)); then
   printf 'FLOOR TRIPPED: only %s assertions ran, expected at least %s; this is NOT a pass\n' "$cla_ran" "$CLA_FLOOR" >&2
   exit 1

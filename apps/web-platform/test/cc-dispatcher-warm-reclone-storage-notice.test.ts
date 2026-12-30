@@ -461,6 +461,17 @@ describe("dispatchSoleurGo — warm re-clone with a storage marker starts cold (
     expect(release).toHaveBeenCalledTimes(1);
   });
 
+  it("(g2, #14806) handleCcCloseQuery(workspace-stale) saves nothing and releases the lease", async () => {
+    const release = vi.fn().mockResolvedValue(undefined);
+    __registerCcWorktreeLeaseForTests(USER, "conv-g3", { leaseGeneration: 1, release, detach: vi.fn() });
+
+    handleCcCloseQuery({ conversationId: "conv-g3", userId: USER, reason: "workspace-stale" });
+    await flushMicrotasks(20);
+
+    expect(mockReplicateToGitData).toHaveBeenCalledTimes(0);
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
   it("(g control) handleCcCloseQuery(stale-resume) still runs the git-data save", async () => {
     __registerCcWorktreeLeaseForTests(USER, "conv-g2", {
       leaseGeneration: 1,
