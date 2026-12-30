@@ -12,7 +12,7 @@ pr: '#14987'
 
 ## Problem
 
-PR #14987 stops the web hosts from piping crash dumps and adds a memory line to the deploy log. Its suites prove their guards with mutants: change one line, run the guard, expect red. Four review passes each found another way in which a mutant row printed "caught" without a check behind it:
+PR #14987 stops the web hosts from piping crash dumps and adds a memory line to the deploy log. Its suites prove their guards with mutants: change one line, run the guard, expect red. Fix rounds 1 and 2 found four ways in which that proof was empty, and the verification pass found the third one again in two other helpers:
 
 1. **The helper ran at the end of a pipe.** `awk … | mem_mutant name` runs the function in a subshell. `c25_bad+="name:survived "` was lost there, so eight mutants could never be reported.
 2. **The count was taken before the run.** `c18_n=1 # apply_first below` counted a mutant that ran later. With its block deleted, the case still printed "all 12".
@@ -24,13 +24,13 @@ A second cause ran beside it. The text for the owner said more than the mechanis
 ## Solution
 
 - The helper reads the mutant from `< <(…)`, never from a pipe, and says so in its header.
-- Each helper refuses an empty or unchanged file before it runs the guard, counts at entry, and compares the count with a literal.
+- `harden_mutant`, `apply_first`, `mem_mutant` and `mut_twin` refuse an empty or unchanged file before they run the guard. The count starts at 0, rises where the row runs, and is compared with a literal. Still open on #13946: `mut_cph` and the C10 mutants accept an empty file.
 - The Terraform twins are compared as whole blocks, without comments and the `connection` block, against the wanted text.
-- The owner's text names the scope, the case of a half-changed server, and "not known" as an answer.
+- The owner's text names the web servers only, says that a server may be "half changed", and says "or that I could not count them". Still open on #13946: the plan's row about the next `status=ok` line. The pull request text already has the right rule.
 
 ## Key Insight
 
-**Disarm the guard and run the battery.** Replace the checker with one that always passes: every mutant must then be named as survived, and the number of names must equal the number of rows. That single control finds the lost counter, the early count and the skipped row at once. Seeing each mutant "caught" shows none of them. It does not find the empty file, which needs its own `[[ -s ]]` test.
+**Disarm the guard and run the battery.** Replace the checker with one that always passes: every mutant must then be named as survived, and the number of names must equal a literal, not the rows that happen to be in the file. That finds the lost counter and, against a literal, a skipped row. Seeing each mutant "caught" shows neither. Two things need their own test: delete one row and the count must go red, or it was taken before the run; and an empty file needs `[[ -s ]]`.
 
 For a text that tells someone what happened, ask of every sentence: which line did the machine print for this, could an older version have printed the same line, and what do we say when it printed nothing?
 
