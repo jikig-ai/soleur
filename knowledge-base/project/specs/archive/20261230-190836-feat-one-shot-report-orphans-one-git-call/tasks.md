@@ -24,5 +24,5 @@ Plan: `knowledge-base/project/plans/2026-12-30-perf-infra-runner-orphan-scan-one
 
 ## Phase 4: After the merge
 
-- [ ] 4.1 Comment before and after times on #11556 and say the gain is seconds, not minutes
+- [ ] 4.1 Comment before and after times on #11556 and say that no CI time gain is shown (CTO ruling, 2026-12-30)
 - [ ] 4.2 Confirm #13060 is closed
