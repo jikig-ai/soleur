@@ -1139,7 +1139,7 @@ GIT_REPO="$WORK/c1-repo"
 assert_fixture_dir "$GIT_REPO"
 mkdir -p "$GIT_REPO"
 cp -a "$COPY/." "$GIT_REPO/"
-mkdir -p "$GIT_REPO/knowledge-base/legal" "$GIT_REPO/scripts"
+mkdir -p "$(dirname "$GIT_REPO/knowledge-base/legal/public-security-claim-ledger.md")" "$GIT_REPO/scripts"
 cat > "$GIT_REPO/knowledge-base/legal/public-security-claim-ledger.md" <<'EOF'
 # Public security claim ledger
 
