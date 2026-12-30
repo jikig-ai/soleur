@@ -16,7 +16,7 @@
  * Stricter than git (the plan's "stricter than git requires; real clients send lowercase"): the pkt-line length is exactly four
  * LOWERCASE hex digits; `0001`-`0004` (v2 delimiters and an empty line) are refused; a `push-cert` section is refused (a
  * signed push is out of scope, and its commands would live inside the certificate); every command field, option and
- * capability is printable ASCII (no space); a ref is at most `VEND_REF_MAX_BYTES`, and there are at most
+ * capability is printable ASCII (no space); a ref is a name git allows, of at most `VEND_REF_MAX_BYTES`, and there are at most
  * `VEND_PUSH_MAX_OPTIONS` options of at most `VEND_PUSH_OPTION_MAX_BYTES` each; nothing may follow a delete-only command list. A bare `0000` is a valid request with zero
  * updates (the AC-L7 discovery probe shape); deciding what it means is the classifier's. The pack is checked only for its
  * header here; `fast-forward.ts` reads its objects. Push options are returned as sent: this module does not interpret any
@@ -93,6 +93,13 @@ function chomp(bytes: Uint8Array): string {
 }
 
 const PRINTABLE = /^[\x21-\x7e]+$/;
+/**
+ * git's `check_refname_format` for a printable ref: no component that is empty, starts with `.` or ends with `.lock`; no `..`,
+ * `@{`, trailing `.` or any of `~^:?*[\`. Stock git refuses these names, so without this check the Owner could be asked to approve
+ * a push that cannot succeed, and `refs/heads//main` would pass the byte comparison with `main` (#14893).
+ */
+const isGitRefName = (ref: string): boolean =>
+  !/[~^:?*[\\]|\.\.|@\{|\.$/.test(ref) && ref.split("/").every((c) => c !== "" && !c.startsWith(".") && !c.endsWith(".lock"));
 const OID_LEN: Record<ObjectFormat, number> = { sha1: 40, sha256: 64 };
 
 function objectFormatOf(capabilities: readonly string[]): ObjectFormat | null {
@@ -137,7 +144,7 @@ export function parseReceivePackRequest(body: Uint8Array): ReceivePackParse {
     const parts = line.split(" ");
     if (parts.length !== 3) return fail("command");
     const [old, neu, ref] = parts;
-    if (!COMMIT_SHA_RE.test(old) || !COMMIT_SHA_RE.test(neu) || !ref.startsWith("refs/") || ref.length <= 5 || ref.length > VEND_REF_MAX_BYTES || !PRINTABLE.test(ref)) return fail("command");
+    if (!COMMIT_SHA_RE.test(old) || !COMMIT_SHA_RE.test(neu) || !ref.startsWith("refs/") || ref.length <= 5 || ref.length > VEND_REF_MAX_BYTES || !PRINTABLE.test(ref) || !isGitRefName(ref)) return fail("command");
     raw.push({ old, new: neu, ref });
   }
 

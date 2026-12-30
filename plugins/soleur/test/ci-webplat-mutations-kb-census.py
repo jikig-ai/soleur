@@ -521,6 +521,13 @@ def adjudicated_host_escape_literal(path: Path, line: str) -> bool:
         return True
     if rel.endswith("test/cc-dispatcher-real-factory.test.ts") and 'denyReadExtra: ["/app/shared/knowledge-base"]' in line:
         return True
+    # Request targets on github.com, handed to the pure classifier (#14893). None is opened as a file.
+    if rel.endswith("test/credential-broker/classify.test.ts") and line.strip() in {
+        '["an own page", GITHUB_HOST, "/acme/widgets/blob/main/README.md", "unclassified", undefined],',
+        '"/o/r/blob/main/docs/info/refs%20old.md",',
+        '"/acme/widgets/blob/main/info/refs%20notes.md",',
+    }:
+        return True
     return False
 
 

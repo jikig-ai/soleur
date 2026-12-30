@@ -46,6 +46,11 @@ export interface SessionRepoScope {
   readonly tokenRepositoryNames: readonly string[];
   /** Always `BROKER_TOKEN_PERMISSIONS` itself (the same frozen object). */
   readonly permissions: typeof BROKER_TOKEN_PERMISSIONS;
+  /**
+   * The repository's default branch, exactly as GitHub spells it (#14893): the classifier refuses a push to it. Null: unknown,
+   * which refuses every push. `sessionRepoScope` answers null; `withDefaultBranch` adds the name read once at admission.
+   */
+  readonly defaultBranch: string | null;
 }
 
 // Scheme and host are matched case-insensitively; the owner and repo groups are lowercased below. Neither group admits `/`,
@@ -84,5 +89,25 @@ export function sessionRepoScope(connected: string | null | ReadonlyArray<string
     repositories: Object.freeze(repositories),
     tokenRepositoryNames: Object.freeze(tokenRepositoryNames),
     permissions: BROKER_TOKEN_PERMISSIONS,
+    defaultBranch: null,
   });
+}
+
+// 1 to 255 characters with no space or control character: the limit the handshake checks (`ChannelSessionSchema`). Letter case
+// and every other character are kept, because git compares ref names byte for byte.
+const DEFAULT_BRANCH_RE = /^[!-~\u0080-\uffff]{1,255}$/;
+
+/**
+ * Whether GitHub's answer is a default-branch name the broker can compare a push with (#14893). A name that starts with `refs/`
+ * is not: read as a full ref name, it would protect a branch nobody has and leave the real one open.
+ */
+export const isUsableDefaultBranch = (name: unknown): name is string =>
+  typeof name === "string" && DEFAULT_BRANCH_RE.test(name) && !name.startsWith("refs/");
+
+/**
+ * The scope with its repository's default branch (#14893). A `name` that is no usable branch name is unknown, never a guess such
+ * as `main`; so is any name for a scope of more than one repository, because one name can't stand for both.
+ */
+export function withDefaultBranch(scope: SessionRepoScope, name: unknown): SessionRepoScope {
+  return Object.freeze({ ...scope, defaultBranch: scope.repositories.length === 1 && isUsableDefaultBranch(name) ? name : null });
 }

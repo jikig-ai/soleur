@@ -28,6 +28,11 @@
 #     `if:`, no `continue-on-error` anywhere in the job, no job `needs:`. The set of names that
 #     step posts must equal the CLA canonical names (an extra or a missing name is a failure).
 #
+# Checkout bound (#14911): every workflow that runs on merge_group and uses actions/checkout sets the
+# two GIT_HTTP_LOW_SPEED_* variables at workflow level, unless CHECKOUT_BOUND_EXEMPT names it. Not
+# examined: a `git fetch` in a `run:` step, a checkout inside a called workflow or a composite action,
+# and any workflow while the queue is off (see below).
+#
 # Rollback guard: when infra/github/ruleset-ci-required.tf carries NO `merge_queue` token outside
 # comments there is no queue and no merge_group producer is required (a rollback PR may re-add
 # CodeQL). The test is a string-aware comment strip followed by a token search, the same shape as
@@ -456,6 +461,50 @@ for ctx in contexts:
 # not require (or the reverse, reported above per context) is drift between the two.
 for extra in sorted(synthetic_posted_names() - set(SYNTHETIC_CONTEXTS)):
     fail(extra, "posted by %s with conclusion=success but not required by the CLA ruleset canonical" % SYNTHETIC_WORKFLOW)
+
+# Checkout bound (#14911): git ends a fetch that stays under LIMIT bytes/s for TIME seconds, and
+# actions/checkout then tries again. Without the two variables a stalled fetch runs to the job limit
+# and the queue drops a green PR. Values and exemptions: ADR-270, addendum 2026-12-29.
+CHECKOUT_BOUND = {"GIT_HTTP_LOW_SPEED_LIMIT": "1000", "GIT_HTTP_LOW_SPEED_TIME": "60"}
+CHECKOUT_BOUND_EXEMPT = {
+    "apply-rundevoo-infra.yml": "an edit starts a plan that reads prd_terraform (#14929)",
+    "apply-sentry-infra.yml": "an edit starts a plan that reads prd_terraform (#14929)",
+    "tenant-integration.yml": "an edit starts the tenant suite with a Doppler read (#14929)",
+    SYNTHETIC_WORKFLOW: "pinned by sha256, and wiring check W14 refuses a workflow env (#14929)",
+}
+
+
+def env_of(node):
+    env = node.get("env")
+    return env if isinstance(env, dict) else {}
+
+
+def is_checkout(step):
+    return str(step.get("uses", "")).startswith("actions/checkout@")
+
+
+bound_examined = set()
+for f, d in sorted(workflows.items()):
+    # job id -> the job itself and its steps: the nodes whose `env:` can override the workflow's
+    nodes = {
+        jid: [j] + [s for s in (j.get("steps") or []) if isinstance(s, dict)]
+        for jid, j in (d.get("jobs") or {}).items() if isinstance(j, dict)
+    }
+    if "merge_group" not in triggers(d) or not any(is_checkout(n) for ns in nodes.values() for n in ns):
+        continue
+    bound_examined.add(f)
+    unset = ["%s=%s" % kv for kv in CHECKOUT_BOUND.items() if env_of(d).get(kv[0]) != kv[1]]
+    if f in CHECKOUT_BOUND_EXEMPT:
+        if not unset:
+            fail(f, "stale checkout-bound exemption: it now sets both variables, so remove it from CHECKOUT_BOUND_EXEMPT")
+        continue
+    if unset:
+        fail(f, "checkout without the stall bound: workflow-level env must set the string(s) %s" % ", ".join(unset))
+    over = ["%s in job %s" % (k, jid) for jid, ns in nodes.items() for k in CHECKOUT_BOUND if any(k in env_of(n) for n in ns)]
+    if over:
+        fail(f, "a job or step env overrides the workflow-level checkout bound, remove it: %s" % ", ".join(over))
+if "ci.yml" in workflows and "ci.yml" not in bound_examined:
+    fail("ci.yml", "its checkouts were not examined for the stall bound: restore its merge_group trigger, or fix is_checkout in this script")
 
 if failures:
     print("merge-group-coverage=FAIL contexts=%d failures=%d" % (len(contexts), len(failures)))

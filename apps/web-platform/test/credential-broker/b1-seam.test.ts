@@ -120,6 +120,9 @@ const session = (over: Record<string, unknown> = {}) => ({
   ...over,
 });
 
+/** A default-branch reader for the rows that do not look at the branch (#14893). When it is read has its own row below. */
+const noBranchRead = async (): Promise<string | null> => null;
+
 beforeEach(() => {
   h.flag = { on: false, subreason: "off" };
   h.flagReads = 0;
@@ -192,7 +195,46 @@ describe("the production seam delegates to b1-store with closed refusal conditio
 // session; zero DB reads occur when flag or web access is off.
 describe("the cold-dispatch posture", () => {
   const ON = { on: true } as const;
-  const reads = (flag: { on: boolean; subreason?: string }, webEntitled = true) => ({ flag: flag as never, webEntitled });
+  /** The default-branch read (#14893): every call recorded, answering `trunk` unless a test says otherwise. */
+  const readDefaultBranch = vi.fn(async (_installationId: number, _repository: string): Promise<string | null> => "trunk");
+  beforeEach(() => {
+    readDefaultBranch.mockReset().mockResolvedValue("trunk");
+  });
+  const reads = (flag: { on: boolean; subreason?: string }, webEntitled = true) => ({ flag: flag as never, webEntitled, readDefaultBranch });
+
+  // #14893: the scope carries the default branch, read once at admission and nowhere else.
+  it("admitted: the default branch is read once, for the session's installation and repository, and the scope carries it", async () => {
+    h.b1Decision = { admit: true };
+    const p = await resolveBrokerPosture(session(), reads(ON));
+    expect(readDefaultBranch.mock.calls).toEqual([[4242, "acme/widgets"]]);
+    if (p.kind !== "admitted") throw new Error("expected admitted");
+    expect(p.admission.scope.defaultBranch).toBe("trunk");
+    expect(brokerSpawnInput(p.admission, {} as never).session.defaultBranch).toBe("trunk");
+  });
+
+  it.each<[string, () => Promise<string | null>]>([
+    ["answers null", async () => null],
+    ["throws", async () => { throw new Error("synthetic github fault"); }],
+    ["answers a name with a space", async () => "a b"],
+  ])("admitted: a default-branch read that %s leaves it unknown, and the session keeps its reads", async (_n, read) => {
+    h.b1Decision = { admit: true };
+    readDefaultBranch.mockImplementation(read);
+    const p = await resolveBrokerPosture(session(), reads(ON));
+    if (p.kind !== "admitted") throw new Error("expected admitted");
+    expect(p.admission.scope.defaultBranch).toBeNull();
+    expect(brokerSpawnInput(p.admission, {} as never).session.defaultBranch).toBeNull();
+    expect(h.refusals).toEqual([]);
+  });
+
+  it("no default-branch read without an admission: flag off, web off, B-1 refused, no scope", async () => {
+    await resolveBrokerPosture(session(), reads({ on: false, subreason: "off" }));
+    await resolveBrokerPosture(session(), reads(ON, false));
+    await resolveBrokerPosture(session(), reads(ON));
+    h.b1Decision = { admit: true };
+    await resolveBrokerPosture(session({ repoUrl: null, installationId: null }), reads(ON));
+    expect(h.refusals.map(([, stage]) => stage)).toEqual(["web-off", "b1-refused", "scope-empty"]);
+    expect(readDefaultBranch).not.toHaveBeenCalled();
+  });
 
   it("flag off: off, zero DB reads, nothing recorded (Gate A-1)", async () => {
     await expect(resolveBrokerPosture(session(), reads({ on: false, subreason: "off" }))).resolves.toEqual({ kind: "off" });
@@ -279,7 +321,7 @@ describe("the cold-dispatch posture", () => {
       else h.flag = { on: false, subreason: "fell-back" };
 
       const failedFlag = await readBrokerFlagForDispatch(WS);
-      const first = await resolveBrokerPosture(session(), { flag: failedFlag, webEntitled: true });
+      const first = await resolveBrokerPosture(session(), { flag: failedFlag, webEntitled: true, readDefaultBranch: noBranchRead });
       expect(first).toEqual({ kind: "refused", stage: "flag-unreadable", generation: h.generation });
       expect(h.refusals).toHaveLength(1);
 
@@ -287,7 +329,7 @@ describe("the cold-dispatch posture", () => {
       h.flagThrows = false;
       h.flag = { on: false, subreason: "off" };
       const recoveredFlag = await readBrokerFlagForDispatch(WS);
-      const recoveredOff = await resolveBrokerPosture(session(), { flag: recoveredFlag, webEntitled: true });
+      const recoveredOff = await resolveBrokerPosture(session(), { flag: recoveredFlag, webEntitled: true, readDefaultBranch: noBranchRead });
       expect(recoveredOff).toEqual({ kind: "off" });
       expect(h.refusals).toHaveLength(1);
     },
@@ -301,7 +343,7 @@ describe("the cold-dispatch posture", () => {
       else h.flag = { on: false, subreason: "fell-back" };
 
       const failedFlag = await readBrokerFlagForDispatch(WS);
-      const first = await resolveBrokerPosture(session(), { flag: failedFlag, webEntitled: true });
+      const first = await resolveBrokerPosture(session(), { flag: failedFlag, webEntitled: true, readDefaultBranch: noBranchRead });
       expect(first).toEqual({ kind: "refused", stage: "flag-unreadable", generation: h.generation });
       expect(h.refusals).toHaveLength(1);
 
@@ -310,7 +352,7 @@ describe("the cold-dispatch posture", () => {
       h.flag = { on: true };
       h.b1Decision = { admit: true };
       const recoveredFlag = await readBrokerFlagForDispatch(WS);
-      const recovered = await resolveBrokerPosture(session(), { flag: recoveredFlag, webEntitled: true });
+      const recovered = await resolveBrokerPosture(session(), { flag: recoveredFlag, webEntitled: true, readDefaultBranch: noBranchRead });
       expect(recovered.kind).toBe("admitted");
       expect(h.refusals).toHaveLength(1);
       if (recovered.kind !== "admitted") throw new Error("expected admitted");
@@ -372,7 +414,7 @@ describe("the gated spawn (Guard 12 row 2)", () => {
 describe("the chain's spawn input (TD P2-2)", () => {
   const admission = Object.freeze({
     ...session(),
-    scope: Object.freeze({ repositories: Object.freeze(["acme/widgets", "acme/gadgets"]), tokenRepositoryNames: Object.freeze(["widgets", "gadgets"]) }),
+    scope: Object.freeze({ repositories: Object.freeze(["acme/widgets", "acme/gadgets"]), tokenRepositoryNames: Object.freeze(["widgets", "gadgets"]), defaultBranch: "trunk" }),
   });
   const parts = () => ({
     binding: { sessionId: "s-1", workspaceId: WS, conversationId: CONV, requesterUserId: USER },
@@ -399,7 +441,7 @@ describe("the chain's spawn input (TD P2-2)", () => {
       repositories: ["acme/widgets", "acme/gadgets"],
       tokenRepositoryNames: ["widgets", "gadgets"],
       permissions: BROKER_TOKEN_PERMISSIONS,
-      session: { binding: p.binding, repositories: ["acme/widgets", "acme/gadgets"], credentialStandIn: p.brokerPlaceholder },
+      session: { binding: p.binding, repositories: ["acme/widgets", "acme/gadgets"], defaultBranch: "trunk", credentialStandIn: p.brokerPlaceholder },
       subkey: p.subkey,
       forwarderPort: 41000,
       armForwarder: p.armForwarder,
@@ -449,7 +491,7 @@ describe("the scope check after the seam (CTO R8)", () => {
   it("a scope: returned with the narrowed installation id, nothing recorded, and no admission (it is not a spawnable admission)", async () => {
     const r = sessionScopeOrRefuse(session());
     expect(r).toEqual({
-      scope: { repositories: ["acme/widgets"], tokenRepositoryNames: ["widgets"], permissions: BROKER_TOKEN_PERMISSIONS },
+      scope: { repositories: ["acme/widgets"], tokenRepositoryNames: ["widgets"], permissions: BROKER_TOKEN_PERMISSIONS, defaultBranch: null },
       installationId: 4242,
     });
     expect(h.refusals).toEqual([]);
@@ -473,9 +515,9 @@ describe("the scope check after the seam (CTO R8)", () => {
 
   it("no other stage passes the marker", async () => {
     h.mirror = true;
-    await resolveBrokerPosture(session({ repoNotConnected: true }), { flag: { on: false, subreason: "fell-back" } as never, webEntitled: true });
-    await resolveBrokerPosture(session({ repoNotConnected: true }), { flag: { on: true }, webEntitled: false });
-    await resolveBrokerPosture(session({ repoNotConnected: true }), { flag: { on: true }, webEntitled: true });
+    await resolveBrokerPosture(session({ repoNotConnected: true }), { flag: { on: false, subreason: "fell-back" } as never, webEntitled: true, readDefaultBranch: noBranchRead });
+    await resolveBrokerPosture(session({ repoNotConnected: true }), { flag: { on: true }, webEntitled: false, readDefaultBranch: noBranchRead });
+    await resolveBrokerPosture(session({ repoNotConnected: true }), { flag: { on: true }, webEntitled: true, readDefaultBranch: noBranchRead });
     expect(h.notices.map(([, st, n]) => [st, n])).toEqual([
       ["flag-unreadable", undefined],
       ["web-off", undefined],
@@ -495,7 +537,7 @@ describe("the cold-dispatch flag read (TD-N2)", () => {
     h.flagThrows = true;
     h.mirror = true;
     const flag = await readBrokerFlagForDispatch(WS);
-    await expect(resolveBrokerPosture(session(), { flag, webEntitled: true })).resolves.toMatchObject({ kind: "refused", stage: "flag-unreadable" });
+    await expect(resolveBrokerPosture(session(), { flag, webEntitled: true, readDefaultBranch: noBranchRead })).resolves.toMatchObject({ kind: "refused", stage: "flag-unreadable" });
   });
 });
 
@@ -504,7 +546,7 @@ describe("the cold-dispatch flag read (TD-N2)", () => {
 // id: error level while the mirror is 1 (every repo session loses GitHub), a warn for a failed read at mirror 0 (a swallowed
 // exception), nothing for a fell-back read at mirror 0 (the Flagsmith reader already warns, or no Flagsmith is configured).
 describe("the unreadable-flag report (CTO R2)", () => {
-  const unreadable = (subreason: string) => resolveBrokerPosture(session(), { flag: { on: false, subreason } as never, webEntitled: true });
+  const unreadable = (subreason: string) => resolveBrokerPosture(session(), { flag: { on: false, subreason } as never, webEntitled: true, readDefaultBranch: noBranchRead });
 
   it("mirror 1 with no Flagsmith client: one error-level report naming the subreason and flagsmith_configured false, no id", async () => {
     h.mirror = true;

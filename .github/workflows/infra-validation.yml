@@ -1,7 +1,7 @@
-# Security: DOPPLER_TOKEN from repository secrets injects Terraform credentials
-# for the plan job. All Doppler secrets are scoped to prd_terraform config.
-# Plan output is posted as a PR comment -- sensitive variables are marked
-# sensitive = true in variables.tf and redacted by Terraform.
+# Security: the plan job uses the repository secret DOPPLER_TOKEN for one read, the
+# read-only Hetzner token in prd_terraform. It reads no Terraform state (#14331).
+# It posts a PR comment of names only (addresses, attribute names, file names),
+# written by scripts/pr-stateless-plan.sh. No Terraform text and no value is posted.
 # Fork PRs cannot access secrets -- plan job gracefully skips.
 # Offline jobs (validate, deploy-script-tests) require no secrets.
 # Inputs: only paths from the PR diff (not user-controlled content).
@@ -412,6 +412,9 @@ on:
       # step maps these paths to the apps/keyward/infra root, so a worker- or CLI-only PR validates it.
       - "apps/keyward/worker/**"
       - "apps/keyward/bin/**"
+      # (#14331) The plan job runs this pair, and pr-stateless-plan.test.sh (Guards 1 and 2) tests it.
+      - "scripts/pr-stateless-plan.sh"
+      - "scripts/lib/pr-stateless-plan.jq"
       # (#13782, #8385 slice 3) Guard 3 (test-workspaces-luks-recut-gate.sh) and escrow/target-parity
       # suites inspect this reusable callee extracted from apply-web-platform-infra.yml.
       - ".github/workflows/workspaces-luks-recut.yml"
@@ -420,8 +423,8 @@ on:
 permissions:
   contents: read
 
-# Stateless validation (validate/fmt/plan; the plan job runs -refresh=false
-# against R2 backends with use_lockfile=false — no state lock is held
+# Stateless validation (validate/fmt/plan; the plan job plans base and head
+# on an empty local backend and reads no remote state, so no state lock is held
 # mid-flight), so a mid-run cancel leaves nothing half-written. On push the
 # group resolves to the commit SHA, so `main` runs never cancel each other.
 # The job-level `terraform-plan-*-${{ matrix.directory }}` group below is a
@@ -565,26 +568,33 @@ jobs:
           if grep -qxF 'apps/web-platform/Dockerfile' <<<"${CHANGED:-}"; then
             DIRS=$(printf '%s' "$DIRS" | jq -c '. + ["apps/factory-orchestrator/infra"] | unique')
           fi
+          # (#14331) `validate` cannot enter a root that this change deletes. The plan matrix below keeps it, so the
+          # comment lists what goes away.
+          CHANGED_ROOTS="$DIRS"
+          DIRS=$(printf '%s' "$CHANGED_ROOTS" | jq -r '.[]' | while IFS= read -r d; do
+            if [ -d "$d" ]; then printf '%s\n' "$d"; fi
+          done | jq -R -s -c 'split("\n") | map(select(. != ""))')
           printf 'directories=%s\n' "$DIRS" >> "$GITHUB_OUTPUT"
 
-          # (#10715) plan_directories = DIRS minus roots carrying a
-          # `.pr-plan-skip` sentinel. `plan` runs on pull_request under the
-          # Tier-A bounded-substitute credential set (ADR-241); a root whose
-          # Terraform reads a data source outside that set's scope can never
-          # plan green — it only reds every PR that touches it. The sentinel
-          # lives at the root so the exclusion travels on rename; `::warning::`
-          # makes each exclusion attributable in the run log. `directories`
-          # stays unfiltered — `validate` still covers sentinel roots offline.
-          # Mirror unit test: plugins/soleur/test/infra-validation-detect.test.sh
-          # (TS9–TS16). `-f && -s`: the sentinel must be a regular file AND
-          # non-empty — a directory or special file satisfies `-s` but is not
-          # a regular file, and `-s` requires the justification content.
+          # (#10715, #14331) plan_directories = the changed roots, minus three kinds:
+          #   - a root with a `.pr-plan-skip` sentinel: it cannot be planned with the job's bounded substitutes
+          #     (ADR-241), so its plan would only red every PR that touches it. The sentinel lives at the root, so the
+          #     exclusion travels on rename. `-f && -s`: a directory or an empty file does not exclude, and the
+          #     content is the justification.
+          #   - infra/rundevoo-run, by exact name: `rundevoo-destroy-required` plans it against its own state, as a
+          #     required check. One entry only; a second root belongs in a sentinel.
+          #   - a root that exists on neither side (the keyward append above names a root without looking).
+          # `validate` still covers the excluded roots offline, and the first two exclusions print a `::warning::`.
+          # Tested on these shipped lines: plugins/soleur/test/infra-validation-detect.test.sh (TS9 and later).
           is_plan_skipped() { [ -f "$1/.pr-plan-skip" ] && [ -s "$1/.pr-plan-skip" ]; }
-          # A failed pull_request diff validates every root (offline, safe) but must NOT fan a live
-          # `terraform plan` out to every root under the Tier-A credential set: `plan` is the one
-          # job here that touches a credential, so the fail-safe for it is the EMPTY matrix.
-          PLAN_DIRS=$(printf '%s' "$DIRS" | jq -r '.[]' | while IFS= read -r d; do
-            is_plan_skipped "$d" || printf '%s\n' "$d"
+          is_planned_elsewhere() { [ "$1" = "infra/rundevoo-run" ]; }
+          is_on_a_side() { [ -d "$1" ] || git cat-file -e "origin/${BASE_REF}:$1" 2>/dev/null; }
+          # A failed pull_request diff validates every root (offline, safe) but must NOT fan the plan
+          # job out to every root: it is the one job here that touches a credential, so the
+          # fail-safe for it is the EMPTY matrix.
+          PLAN_DIRS=$(printf '%s' "$CHANGED_ROOTS" | jq -r '.[]' | while IFS= read -r d; do
+            if is_plan_skipped "$d" || is_planned_elsewhere "$d" || ! is_on_a_side "$d"; then continue; fi
+            printf '%s\n' "$d"
           done | jq -R -s -c 'split("\n") | map(select(. != ""))')
           # (a list, not an if/fi: the mirror unit test slices this block up to its first column-10 `fi`)
           [ "${DIFF_FAILED:-0}" = 1 ] && { echo "::warning::git diff failed; terraform-plan matrix left empty (validate still covers every root)"; PLAN_DIRS='[]'; }
@@ -592,11 +602,13 @@ jobs:
           # Emit the exclusion on real stdout so it registers as a run
           # annotation — inside the $() above it could only reach stderr.
           if [ "$EVENT_NAME" = "pull_request" ]; then
-            printf '%s' "$DIRS" | jq -r '.[]' | while IFS= read -r d; do
+            printf '%s' "$CHANGED_ROOTS" | jq -r '.[]' | while IFS= read -r d; do
               # A directory name carrying a control byte (CR, ESC) must not reach a workflow command.
               case "$d" in *[[:cntrl:]]*) continue ;; esac
               if is_plan_skipped "$d"; then
                 echo "::warning::excluding ${d} from the terraform-plan matrix (.pr-plan-skip present)"
+              elif is_planned_elsewhere "$d"; then
+                echo "::warning::excluding ${d} from the terraform-plan matrix (its own required check plans it)"
               fi
             done
           fi
@@ -1839,13 +1851,16 @@ jobs:
 
   plan:
     needs: [detect-changes, validate, check-secrets]
-    # (#7299) PULL-REQUEST ONLY, deliberately. The new push-on-main trigger exists to re-run the
-    # cheap static gates against merged state; this job is neither cheap nor static — it reads
-    # prd_terraform credentials, runs `terraform plan` against live prod state, and writes its
-    # output back as a PR comment (a surface a push event has no equivalent of). Widening the
-    # trigger must not widen a job that touches production.
+    # (#7299) PULL-REQUEST ONLY, deliberately: the job holds a live (read-only) Hetzner token and writes a PR
+    # comment, which a push event has no equivalent of.
+    # (#14331) `validate` is skipped when a PR only deletes a root, and a skipped need would skip this job too. So the
+    # condition replaces the implicit success() and names each need: a failed or cancelled one still stops the job.
     if: |
       github.event_name == 'pull_request' &&
+      !cancelled() &&
+      needs.detect-changes.result == 'success' &&
+      needs.validate.result != 'failure' &&
+      needs.validate.result != 'cancelled' &&
       needs.detect-changes.outputs.plan_directories != '[]' &&
       needs.check-secrets.outputs.has-doppler-token == 'true'
     runs-on: ubuntu-24.04
@@ -1853,11 +1868,6 @@ jobs:
     permissions:
       contents: read
       pull-requests: write
-      # (#8754) Read-only. A config-driven `import` block still calls the provider Read under
-      # -refresh=false, and GitHub's deployment-branch-policies GET needs Actions read, so without
-      # this the web-platform plan errors on the policy adoption instead of showing it pre-merge.
-      # Only needed while web-host-birth-environment.tf carries its one-shot `import` block (#9060).
-      actions: read
     strategy:
       matrix:
         directory: ${{ fromJSON(needs.detect-changes.outputs.plan_directories) }}
@@ -1866,6 +1876,11 @@ jobs:
       group: terraform-plan-${{ github.event.number || github.run_id }}-${{ matrix.directory }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          # The pull request's merge commit and its two parents: base and head of the comparison.
+          fetch-depth: 2
+          # Providers run in this job, so its write token must not lie in .git/config.
+          persist-credentials: false
 
       - uses: hashicorp/setup-terraform@5e8dbf3c6d9deaf4193ca7a8fb23f2ac83bb6c85 # v4.0.0
         with:
@@ -1878,27 +1893,12 @@ jobs:
       - name: Generate CI SSH key
         run: ssh-keygen -t ed25519 -f /tmp/ci_ssh_key -N "" -q
 
-      # (#8209, ADR-241 D4) TIER A. This job runs on `pull_request`, so it is reachable
-      # from ANY branch of this public repository and must therefore hold nothing whose
-      # disclosure is unbounded. It gets bounded substitutes instead, and the plan below
-      # runs `-refresh=false` so it never needs the real ones.
-      #
-      # Measured (probe M8, Terraform 1.10.5, web-platform root): `terraform plan
-      # -refresh=false` with placeholder Doppler and R2 credentials, the workflow's own
-      # GITHUB_TOKEN for the GitHub provider and a real Hetzner token succeeds, reading
-      # 14 to add / 3 to change / 6 to destroy. A full-refresh plan reads 15/3/6; the one
-      # extra address is live drift, which is scheduled-terraform-drift's job, not this
-      # one's. So the placeholders cost the PR comment nothing it was entitled to.
-      #
-      # `--preserve-env` on the plan step below is what makes these WIN. Without it
-      # `doppler run` would override them with the real prd_terraform values in the
-      # before state, and AC5 would be testing nothing on the PR that introduces it.
+      # (#8209, ADR-241 D4 and amendment 2026-12-28) TIER A. This job runs on `pull_request`, so it is reachable from ANY
+      # branch of this public repository and must hold nothing whose disclosure is unbounded. The comparison below plans
+      # cold with -refresh=false, so inert values are enough for everything but Hetzner's data sources.
+      # Do not add a state credential here: the job compares base with head and never reads state (#14331).
       - name: Tier-A plan credentials (bounded substitutes)
         env:
-          # The job's OWN credential: scoped to this run, expires with it, read-only.
-          # Terraform's github provider runs in TOKEN mode when this is set and no infra
-          # App key is (main.tf).
-          PLAN_ACTIONS_CREDENTIAL: ${{ github.token }}
           # A Hetzner token with the READ permission only, and NO fallback (#9927 item 8b). It
           # used to fall back to the read/write HCLOUD_TOKEN before operator step O5; O5 and
           # O10 are done (measured 2026-10-20: the read-only name is listed in prd_terraform and
@@ -1940,7 +1940,8 @@ jobs:
           rodelim="SOLEUR_EOF_$(openssl rand -hex 12)"
           printf '::add-mask::%s\n' "$RO"
           {
-            printf 'TF_VAR_github_plan_actions_credential=%s\n' "$PLAN_ACTIONS_CREDENTIAL"
+            # Any non-empty value puts the github provider in TOKEN mode (main.tf). No call is made with it.
+            printf 'TF_VAR_github_plan_actions_credential=%s\n' "placeholder-not-a-token"
             # Well-formed but inert. The FORMATS were measured in M8 because a malformed
             # value fails provider CONFIGURATION (which a -refresh=false plan still does)
             # rather than an API call (which it does not): `dp.pt.` is the Doppler
@@ -1954,139 +1955,43 @@ jobs:
             # `prd_terraform`, which the branch-nameable `DOPPLER_TOKEN_WRITE` repo secret
             # can write until operator step O11 — and THIS job runs on `pull_request`, so a
             # `K=V` write of `tok\nBASH_ENV=/tmp/x` would give a branch actor code execution
-            # in a job holding `pull-requests: write`. The three placeholders above are
+            # in a job holding `pull-requests: write`. The placeholders above are
             # in-line literals and cannot carry a newline.
             printf 'TF_VAR_hcloud_token<<%s\n%s\n%s\n' "$rodelim" "$RO" "$rodelim"
           } >> "$GITHUB_ENV"
 
-      - name: Extract backend credentials
-        env:
-          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
-          DOPPLER_PROJECT: soleur
-          DOPPLER_CONFIG: prd_terraform
-        run: |
-          KEY_ID=$(doppler secrets get AWS_ACCESS_KEY_ID --plain)
-          SECRET=$(doppler secrets get AWS_SECRET_ACCESS_KEY --plain)
-          printf '::add-mask::%s\n' "$KEY_ID"
-          printf '::add-mask::%s\n' "$SECRET"
-          printf 'AWS_ACCESS_KEY_ID=%s\n' "$KEY_ID" >> "$GITHUB_ENV"
-          printf 'AWS_SECRET_ACCESS_KEY=%s\n' "$SECRET" >> "$GITHUB_ENV"
-
-      - name: Terraform init
-        run: terraform init -input=false
-        working-directory: ${{ matrix.directory }}
-
-      - name: Terraform plan
+      # (#14331) No Terraform state, no Doppler: the script's header holds the rules. Terraform's own text stays in this run log.
+      - name: Compare base and head without state
         id: plan
         continue-on-error: true
-        working-directory: ${{ matrix.directory }}
         env:
-          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
-          DOPPLER_PROJECT: soleur
-          DOPPLER_CONFIG: prd_terraform
+          ROOT: ${{ matrix.directory }}
         run: |
-          VAR_ARGS=()
-          if grep -q 'variable "ssh_key_path"' variables.tf 2>/dev/null; then
-            VAR_ARGS+=(-var="ssh_key_path=/tmp/ci_ssh_key.pub")
-          fi
-          # (#13461) Inert placeholders for this root's no-default deploy-channel variables; why, precedence
-          # and the no-apply rule are in the header of the file below. Root-keyed, fail-closed, LAST so it
-          # wins; apps/web-platform/infra/pr-plan-inert-tfvars.test.sh pins this block.
-          if [[ "$PWD" == */apps/web-platform/infra ]]; then
-            if [[ ! -f tests/pr-plan-inert.tfvars ]]; then
-              echo "::error::pr-plan-inert fixture missing: apps/web-platform/infra/tests/pr-plan-inert.tfvars (restore it; see #13461)"
-              exit 1
-            fi
-            VAR_ARGS+=(-var-file=tests/pr-plan-inert.tfvars)
-          fi
-          # NARROW BRACKET around the capture only. Actions runs a run: block with no shell:
-          # key under `bash -e {0}`, so errexit is ON here even though this body sets no
-          # shell options at all — and without the clear below, a FAILING `terraform plan`
-          # aborted the shell AT this assignment. `PLAN_EXIT=$?` never ran, `exit_code` was
-          # never written, and the step ended non-zero.
-          #
-          # That fails OPEN, and the combination is what makes it dangerous. This step carries
-          # `continue-on-error: true`, so its own failure does not fail the job; the job is
-          # failed by "Fail job on plan failure" below, gated `exit_code != '0'`. Actions `==`
-          # is LOOSE and an unset output is '' which casts to 0, so `'' != '0'` is FALSE and
-          # that guard is SKIPPED on exactly the abort path — a failed production terraform
-          # plan could report green. (Measured on the sibling workflow, run 31054501973: a
-          # step gated `!= '0' && != '1'` was skipped on an empty output while its exact
-          # complement `== '0' || == '1'` RAN.)
-          #
-          # With the clear, PLAN_EXIT is captured, `exit_code` is written, and the guard
-          # evaluates a real number. Deliberately NOT adding `set -u`/`pipefail` here: those
-          # are new abort conditions on a body that has never run under them, which is a
-          # different change from repairing errexit. #7304.
+          # Errexit is ON in a run: block. Without this the script's non-zero exit would end the step before
+          # `exit_code` is written (#7304).
           set +e
-          # (#8209, ADR-241 D4) `--preserve-env=<names>` is NAMED, not bare. The named
-          # form keeps exactly the five Tier-A substitutes the step above exported and
-          # lets Doppler supply everything else, which is what makes this PR's own CI
-          # exercise the Tier-A path in BOTH states -- without it, the before state
-          # overrides all five with the real prd_terraform values and AC5 tests nothing.
-          # Measured: `--preserve-env=TF_VAR_hcloud_token` keeps the environment value;
-          # the SOURCE name (HCLOUD_TOKEN) does not, and there is no DOPPLER_PRESERVE_ENV
-          # variable form.
-          #
-          # `-refresh=false` is what lets the placeholders work at all: a refresh calls
-          # the Doppler and R2 APIs, a config-vs-state plan does not (M8). The cost is
-          # that this comment no longer shows live drift -- which is
-          # scheduled-terraform-drift's job, and the comment header says so.
-          PLAN_OUTPUT=$(doppler run --preserve-env=TF_VAR_github_plan_actions_credential,TF_VAR_doppler_token_tf,TF_VAR_cf_api_token_r2,TF_VAR_cf_api_token_r2_soleur,TF_VAR_hcloud_token --name-transformer tf-var -- \
-            terraform plan -refresh=false -no-color -input=false \
-            "${VAR_ARGS[@]}" 2>&1)
+          bash scripts/pr-stateless-plan.sh --root "$ROOT" --out "$RUNNER_TEMP/pr-stateless-plan"
           PLAN_EXIT=$?
           set -e
-
-          # A replaced random_id diffs its old value into this PUBLIC PR comment (#11294).
-          # shellcheck source=tests/scripts/lib/tf-redact-random-ids.sh
-          source "${GITHUB_WORKSPACE}/tests/scripts/lib/tf-redact-random-ids.sh"
-          PLAN_OUTPUT=$(printf '%s' "$PLAN_OUTPUT" | tf_redact_random_ids)
-
-          if [[ ${#PLAN_OUTPUT} -gt 60000 ]]; then
-            PLAN_OUTPUT="${PLAN_OUTPUT:0:60000}
-
-          ... (plan output truncated -- exceeded 60,000 chars)"
-          fi
-
-          DELIMITER="PLAN_EOF_$(openssl rand -hex 8)"
-          {
-            printf 'plan<<%s\n' "$DELIMITER"
-            printf '%s\n' "$PLAN_OUTPUT"
-            printf '%s\n' "$DELIMITER"
-          } >> "$GITHUB_OUTPUT"
-
           printf 'exit_code=%d\n' "$PLAN_EXIT" >> "$GITHUB_OUTPUT"
           exit "$PLAN_EXIT"
 
       - name: Post plan comment
-        # `!cancelled()`: a concurrency-cancelled run would otherwise post a
-        # "❌ Failed (exit code: )" sticky comment with an empty plan block;
-        # the superseding run's own comment overwrites it on the same header.
+        # `!cancelled()`: a concurrency-cancelled run must not overwrite the superseding run's
+        # comment on the same header.
         if: always() && !cancelled() && steps.plan.outcome != 'skipped'
         uses: marocchino/sticky-pull-request-comment@70d2764d1a7d5d9560b100cbea0077fc8f633987 # v3.0.2
         with:
           header: terraform-plan-${{ matrix.directory }}
-          message: |
-            ### Terraform Plan: `${{ matrix.directory }}`
-
-            **Result:** ${{ steps.plan.outcome == 'success' && '✅ Success' || '❌ Failed' }} (exit code: ${{ steps.plan.outputs.exit_code }})
-
-            <details>
-            <summary>Plan output</summary>
-
-            ```
-            ${{ steps.plan.outputs.plan }}
-            ```
-
-            </details>
+          # A file, so no text of the pull request passes through a workflow expression.
+          path: ${{ runner.temp }}/pr-stateless-plan/comment.md
 
       # `always()` + an explicit outcome check, NOT a bare `exit_code != '0'`.
       #
       # `set +e` above removes ONE input to the fail-open; it does not remove the fail-open.
       # Actions `==` is loose and an unset output is '', which casts to 0 — so `'' != '0'` is
       # FALSE and this gate is SKIPPED on any abort of the plan step that happens before the
-      # `exit_code` write (the `openssl rand` above, ENOSPC on $GITHUB_OUTPUT, a runner kill).
+      # `exit_code` write (ENOSPC on $GITHUB_OUTPUT, a runner kill).
       # The producer carries `continue-on-error: true`, so such an abort does not redden the
       # job either, and this workflow has no Sentry heartbeat — the job status IS the only
       # channel. A failing production terraform plan would report green.

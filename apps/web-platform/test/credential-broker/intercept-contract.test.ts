@@ -65,6 +65,8 @@ describe("contract shapes (type tests)", () => {
     expectTypeOf<InterceptSession["binding"]>().toEqualTypeOf<VendBinding>();
     expectTypeOf<InterceptSession["repositories"]>().toEqualTypeOf<readonly string[]>();
     expectTypeOf<InterceptSession["repositoryIds"]>().toEqualTypeOf<readonly number[]>();
+    // #14893: required, so a session built without it does not compile; null means unknown and refuses every push.
+    expectTypeOf<InterceptSession["defaultBranch"]>().toEqualTypeOf<string | null>();
     expectTypeOf<InterceptSession["credentialStandIn"]>().toEqualTypeOf<string | undefined>();
   });
 

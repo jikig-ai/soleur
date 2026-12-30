@@ -39,6 +39,16 @@ on:
 permissions:
   contents: read
 
+# CHECKOUT STALL BOUND (#14911): git ends a fetch that stays under 1000 bytes/s for 60 s, and
+# actions/checkout then tries again. Without it a stalled fetch runs to the job limit. Values,
+# exemptions and reopen criteria: ADR-270, addendum 2026-12-29.
+# KEEP THIS BLOCK ABOVE `concurrency:`. scripts/ci-parked-hold.test.sh inserts a second workflow-level
+# block right above that key and expects a red; the parser keeps the last duplicate, so a real block
+# further down would hide it. scripts/ci-push-dedupe.test.sh pins the exact keys and values.
+env:
+  GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+  GIT_HTTP_LOW_SPEED_TIME: "60"
+
 # CONCURRENCY: PER-SHA ON PUSH, PER-REF ON PULL REQUESTS (#7931 part 1, ADR-217).
 #
 # NOTHING IS CANCELLED ON `main` UNDER EITHER KEY. `cancel-in-progress` is, and
@@ -1200,7 +1210,7 @@ jobs:
       # previous API generation, and the 2.x runtime rejects its plugin module shape.
       # `npm:@opencode/cli` is what the `opencode` version-manager entry resolves to.
       OPENCODE_PIN: "2.0.32"
-      # Mistral Vibe CLI (Agent Plugins 1.0, keyless NativePluginResolver discovery — ADR-357).
+      # Mistral Vibe CLI (Agent Plugins 1.0, keyless NativePluginResolver discovery — ADR-359).
       VIBE_PIN: "3.2.9"
       # sha256 of the pinned Devin setup script, measured 2026-09-23. A version
       # in a URL is a NAME, not a content pin; this is the content pin.
@@ -1823,7 +1833,7 @@ jobs:
           - battery: approval-guard1-mutation
             rows: "203-343"
           - battery: approval-guard1-mutation
-            rows: "344-543"
+            rows: "344-544"
           - battery: destroy-ask-mutation
           - battery: home-census-mutations
     # Job-level ceiling after the #13318 rows split. The battery step carries

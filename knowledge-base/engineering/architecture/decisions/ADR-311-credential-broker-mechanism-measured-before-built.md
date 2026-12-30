@@ -115,3 +115,7 @@ The first open item asks whether an approved ADR-309 row can be consumed by a no
 ## Addendum — 2026-12-25 (#14551): the SDK pin moved to 0.3.354
 
 `apps/web-platform/test/broker-mechanism-spike.test.ts` passes on `@anthropic-ai/claude-agent-sdk@0.3.354` (CLI 2.1.354) with the real-sandbox probes enabled and the shim selected by the admin settings file, so the mechanism choice stands. The earlier records are not rewritten.
+
+## Addendum — 2026-12-29 (#14893, phase 1): pointer
+
+The broker refuses some pushes whatever is approved: to the default branch, `main` or `master`, outside `refs/heads/`, a delete, more than one ref, or with a push option. The decision is in ADR-325, "Amendment — 2026-12-29 (#14893, phase 1)". The broker keeps one approval per write, and its flag stays off.
