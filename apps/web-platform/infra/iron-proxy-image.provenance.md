@@ -39,7 +39,7 @@ Keeping more than five versions side by side is a PR-3 question.
 Upstream's own image, the pin until the pull request that wrote this section (#14436). The rows have other
 names because every reader wants exactly one row per field. The way back to it is "Undo" in the runbook above
 ("4. Move the pin"): the pin and the code go back together, because v0.56.0 refuses the `require_tls` key. That works only
-while the image is still at GHCR. Whether to delete it is an open owner decision (#13322), and deleting it ends this way back.
+while the image is still at GHCR. Whether to delete it is an open owner decision (#14829, item 3), and deleting it ends this way back.
 
 | Previous field | Value |
 |---|---|
