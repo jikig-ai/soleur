@@ -537,13 +537,14 @@ readonly CVE_ALL_ERROR="cve_critical=error cve_high=error cve_medium=error cve_l
 CASE_A="${TMP_ROOT}/case-a"
 setup_fixture_env "$CASE_A"
 # This case reads the real Pin table, so it takes the release tag from there too.
+# Upstream never releases our own `-soleur.N` tags, so the fixture's latest release is the upstream base.
 # shellcheck disable=SC2016  # the backticks are Markdown, not a command
 REAL_TAG="$(sed -nE 's/^\|[[:space:]]*mirror_tag[[:space:]]*\|[[:space:]]*`([^`]*)`.*$/\1/p' "$PROVENANCE")"
 # shellcheck disable=SC2016  # the backticks are Markdown, not a command
 REAL_DIGEST="$(sed -nE 's/^\|[[:space:]]*digest[[:space:]]*\|[[:space:]]*`(sha256:[0-9a-f]{64})`.*$/\1/p' "$PROVENANCE")"
 # shellcheck disable=SC2016  # the backticks are Markdown, not a command
 REAL_REVIEWED="$(sed -nE 's/^\|[[:space:]]*upstream_reviewed[[:space:]]*\|[[:space:]]*`([^`]*)`.*$/\1/p' "$PROVENANCE")"
-printf '{"tag_name":"%s","published_at":"2026-12-12T00:00:00Z"}\n' "$REAL_TAG" > "${CASE_A}/fixtures/release.body"
+printf '{"tag_name":"%s","published_at":"2026-12-12T00:00:00Z"}\n' "${REAL_TAG%-soleur.*}" > "${CASE_A}/fixtures/release.body"
 printf '[{"tag_name":"%s","published_at":"2026-01-01T00:00:00Z","draft":false,"prerelease":false}]\n' "$REAL_REVIEWED" > "${CASE_A}/fixtures/releases-1.body"
 run_watch_case "$CASE_A" "$PROVENANCE"
 RC_A="$WATCH_RC"

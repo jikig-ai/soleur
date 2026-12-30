@@ -58,8 +58,11 @@ export interface ChatTurnEnd {
 export interface ChatTurnTracker {
   /** Feed every SDK message. True when it is the vendor's text about a turn that stopped, which must not be shown. */
   observe(message: unknown): boolean;
-  /** Add text of the message that was observed last. Returns what the bubble shows now: this text, after the part it goes on from. */
-  addText(text: string): string;
+  /**
+   * Add text of the message that was observed last. Returns what the bubble shows now: this text, after the part it goes on from.
+   * `lead` goes ahead of a text that starts the bubble, and is left out of one that goes on.
+   */
+  addText(text: string, lead?: string): string;
   /** What the bubble shows, without text that a retry replaced. */
   bubble(): string;
   /** All text of this turn, without text that a retry replaced. */
@@ -224,9 +227,12 @@ export function createChatTurnTracker(): ChatTurnTracker {
       }
       return false;
     },
-    addText(text) {
-      const under = currentIsAccountNotice && bubble() !== "";
-      turn.texts.push({ ...current, text: under ? `\n\n${text}` : text, goesOn: turn.resumed || under });
+    addText(text, lead = "") {
+      // A turn can be cut before its first text: that text then goes on from nothing, and starts the bubble.
+      const begun = bubble() !== "";
+      const under = begun && currentIsAccountNotice;
+      const goesOn = under || (begun && turn.resumed);
+      turn.texts.push({ ...current, text: `${under ? "\n\n" : ""}${goesOn ? "" : lead}${text}`, goesOn });
       turn.resumed = false;
       return bubble();
     },
