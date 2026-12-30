@@ -864,7 +864,7 @@ Takes effect on the merge of PR #14924. The vend part describes production only 
 
 ## Addendum — 2026-12-30 (Closes #12668): the shell's GitHub token can only read, and a push binds the branch it names
 
-Takes effect on the deploy of PR #14988. Appended; seven older passages carry a dated marker. The status of this ADR does not change. Rulings: `decision-challenges.md` in the spec directory of the branch `feat-one-shot-12668-cc-sandbox-read-only-token`; measurements: `phase0-probe.md` there.
+Takes effect on the deploy of PR #14988. Appended; seven older passages carry a dated marker. The status of this ADR does not change. Rulings: `decision-challenges.md` in `knowledge-base/project/specs/archive/20261230-193516-feat-one-shot-12668-cc-sandbox-read-only-token/`; measurements: `phase0-probe.md` there.
 
 - **(a) The defect.** Commands in a web conversation held the App's installation token with all its write permissions, on every repository of the installation. A member's agent could push, open or merge a pull request, or start a workflow, without the Owner's approval.
 - **(b) The decision.** `CC_SANDBOX_TOKEN_PERMISSIONS` (`server/cc-dispatcher.ts`) asks for six permissions at `read`, for the connected repository only. `generateInstallationToken` compares GitHub's answer with the request. A token with a write level, without a list of permissions, or for another repository is given to nobody, never cached, and its revocation is requested; if that request fails, the token stays valid at GitHub for up to one hour. The conversation then starts without a GitHub token. An extra permission name at `read` is accepted: GitHub adds implied names, and refusing one would cut every shell, clone and pull. There is no second attempt with a wider token.

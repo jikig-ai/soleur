@@ -2,7 +2,7 @@
 
 ## Plan Phase
 
-- Plan file: knowledge-base/project/plans/2026-12-30-fix-cc-sandbox-read-only-github-token-plan.md
+- Plan file: knowledge-base/project/plans/archive/20261230-193516-2026-12-30-fix-cc-sandbox-read-only-github-token-plan.md
 - Status: complete
 - run_health_dir: .soleur/runs/feat-one-shot-12668-cc-sandbox-read-only-token-20261230T094225Z
 

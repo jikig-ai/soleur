@@ -198,7 +198,7 @@ doppler run -p soleur -c prd --only-secrets CUSTOMER_GITHUB_APP_ID -- \
 ```
 
 Rows 3 to 6 use disposable repositories of our own organisation, never a customer's. If the customer App is not installed there, use the App from `soleur/dev` for them and say so in the output. Save the output to
-`knowledge-base/project/specs/feat-one-shot-12668-cc-sandbox-read-only-token/phase0-probe.md`, which `ship` copies into the PR body.
+`knowledge-base/project/specs/archive/20261230-193516-feat-one-shot-12668-cc-sandbox-read-only-token/phase0-probe.md`, which `ship` copies into the PR body.
 Stop and return to the CTO if a read fails or a write is not refused. Known exception (T21): a new issue on a public repository.
 The pull-request rows use the open fixture pull request in `shelter-me` (`PROBE_CONTROL_PULL=6`, T22); keep it open.
 
@@ -801,5 +801,5 @@ Labels `type/security`, priority p2. Re-evaluate: before any broker flag-on, or 
 
 - Issue #12668, PR #14988, #14893, #12945, #12814, #12571, #13946
 - ADR-309, ADR-050, ADR-278, ADR-325
-- `knowledge-base/project/specs/feat-one-shot-12668-cc-sandbox-read-only-token/decision-challenges.md`
+- `knowledge-base/project/specs/archive/20261230-193516-feat-one-shot-12668-cc-sandbox-read-only-token/decision-challenges.md`
 - [GitHub: create an installation access token](https://docs.github.com/en/rest/apps/apps#create-an-installation-access-token-for-an-app)

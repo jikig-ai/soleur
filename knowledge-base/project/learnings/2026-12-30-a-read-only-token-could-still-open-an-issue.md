@@ -19,7 +19,8 @@ in the server's own tools.
 ## Solution
 
 - The shell's token is minted with six permissions, all at `read`, for the connected repository only. The server reads the granted
-  scope back from GitHub's reply. A wider reply is revoked and the session gets no token.
+  scope back from GitHub's reply. If the reply grants more than read access or names another repository, nobody gets that token,
+  the server asks GitHub to revoke it, and the session starts without one.
 - A probe with the production App measured the token before any code was written
   (`apps/web-platform/scripts/spike/probe-readonly-installation-token.ts`). Every write that was tried on a private repository
   was refused.

@@ -1,7 +1,7 @@
 ---
 lane: cross-domain
 issue: 12668
-plan: knowledge-base/project/plans/2026-12-30-fix-cc-sandbox-read-only-github-token-plan.md
+plan: knowledge-base/project/plans/archive/20261230-193516-2026-12-30-fix-cc-sandbox-read-only-github-token-plan.md
 ---
 
 # Tasks: read-only GitHub token for the web conversation's command line
