@@ -32,3 +32,4 @@ soleur:plan, soleur:deepen-plan, soleur:engineering:cto
 ## Technical rulings
 
 - cto_spawns=1 (2026-12-30: which own `test` row counts; accepted gap: attempt 1 red, attempt 2 cancelled and a manual run green keeps the green)
+- cto_spawns=2 (2026-12-30: seven review findings in one batch, see decision-challenges.md; the cap of two is reached)

@@ -478,8 +478,9 @@ if [[ "$sync_ok" -eq 1 && -n "$SYNC_SNAP" ]]; then
   (( ${#REQUIRED_CHECKS[@]} > 0 )) || QUEUE_RULE=0
 fi
 st_read() { s=$(gh pr view "$PR" --json state,mergeStateStatus --jq '"\(.state) \(.mergeStateStatus)"' 2>"${GH_ERR:-/dev/null}") || s="fetch-error: $(gh_err_line $?)"; if [[ "$s" == fetch-error* ]]; then fe=$((fe+1)); (( fe < 3 )) || s+=" (3 in a row: poll stops)"; else fe=0; fi; }
-# #14680: the one verdict ask. vstate = the state, `green-test` when a newer green supersedes a red `test`, `error` when unread.
-hv() { vstate="$(bash "$SYNC_ROOT/scripts/ci-head-verdict.sh" verdict "$PR" --ready-run 2>/dev/null | sed -nE 's/^SOLEUR_CI_HEAD_VERDICT .* reason=(green-test)$/\1/p;s/^SOLEUR_CI_HEAD_VERDICT state=([^ ]+).*/\1/p')" || :; vstate="${vstate:-error}"; }
+# #14680: the verdict ask of the failure scan and the queue wait. vstate = the state, `green-test` when a newer green supersedes a red `test`, `error` when unread.
+rs_to=""; command -v timeout >/dev/null 2>&1 && rs_to="timeout -k 5 60"
+hv() { vstate="$($rs_to bash "$SYNC_ROOT/scripts/ci-head-verdict.sh" verdict "$PR" --ready-run 2>/dev/null | sed -nE 's/^SOLEUR_CI_HEAD_VERDICT .* reason=(green-test)$/\1/p;s/^SOLEUR_CI_HEAD_VERDICT state=([^ ]+).*/\1/p')" || :; vstate="${vstate:-error}"; }
 ru() { [[ "$vstate" =~ ^(stalled|awaiting-approval)$ ]] || return 1; echo "$(date +%H:%M:%S) [${i}/${MAX_POLL_MIN}] [ship.phase7.ready_unarmed] PR $PR was marked ready but its ready run is ${vstate}; any red test row is the draft run's. Start no fix loop. Recovery: ${CLAUDE_PLUGIN_ROOT}/skills/ship/references/ready-run-wait.md"; }
 dq_stop() { echo "$(date +%H:%M:%S) [${i}/${MAX_POLL_MIN}] [ship.phase7.dequeued] PR $PR left the merge queue unmerged ($1). Stopping the poll; see ${CLAUDE_PLUGIN_ROOT}/skills/ship/references/merge-queue-dequeue.md"; }
 while true; do
@@ -495,7 +496,6 @@ while true; do
     qs="$(bash "$SYNC_SNAP" "$PR" --queue-state 2>/dev/null || true)"
     rs_v=""
     if [[ "$s" == "OPEN BLOCKED" && "$qs" == "not_queued OPEN armed "* && "$VERDICT_OK" -eq 1 ]] && (( rs_reads < RS_MAX )); then
-      rs_to=""; command -v timeout >/dev/null 2>&1 && rs_to="timeout -k 5 60"
       rs_vo="$($rs_to bash "$SYNC_ROOT/scripts/ci-head-verdict.sh" verdict "$PR" 2>/dev/null)" || rs_vo=""
       rs_vl="$(grep -m1 '^SOLEUR_CI_HEAD_VERDICT ' <<<"$rs_vo")" || rs_vl=""
       rs_v="${rs_vl#*state=}"; rs_v="${rs_v%% *}"
@@ -529,6 +529,7 @@ while true; do
           echo "$ts [${i}/${MAX_POLL_MIN}] [ship.phase7.shard_red] check='${n}' — non-required red, untrusted name: poll continues. If this red is PR-introduced and you will push a fix: before ANY edit, stop this Monitor and run 'gh pr merge ${PR} --disable-auto' as its own command (ship 4a). A non-required red does not block a merge-queue merge."; }
       done
       if [[ -n "$required_failed" ]]; then
+        [[ "$required_failed" == test ]] || vstate=""
         echo "$(date +%H:%M:%S) [${i}/${MAX_POLL_MIN}] [ship.phase7.required_failed] check='${required_failed}'${vstate:+ verdict=$vstate} — exiting poll"
         break
       fi
@@ -559,7 +560,7 @@ while true; do
 
   real_behind=0; [[ "$s" == "OPEN BEHIND" ]] && real_behind=1
 
-  if [[ "$s" == *DIRTY* ]]; then
+  if [[ "$s" == *DIRTY* && "$vstate" != error ]]; then
     mt_out=""; fetch_rc=0
     git fetch origin main >/dev/null 2>&1 || fetch_rc=$?
     if (( fetch_rc != 0 )); then
@@ -588,7 +589,7 @@ while true; do
   (( real_behind == 1 && QUEUE_RULE == 1 && qwait_expired == 0 )) && amr=$(gh pr view "$PR" --json autoMergeRequest --jq '.autoMergeRequest != null' 2>/dev/null || echo ERR)
   if [[ "$amr" == true ]]; then
     qwait=1; aseen=1
-    pend=0; anypend=0; tp=0; seen=$'\n'
+    pend=0; anypend=0; seen=$'\n'
     # #13165: the scan's draft-run red `test` is pending; a no-run for at most QUEUE_GRACE_TICKS ticks per poll.
     [[ "$vstate" == no-run ]] && (( ++nrun > QUEUE_GRACE_TICKS )) && vstate=spent
     mapfile -t chk_rows < <(gh pr checks "$PR" --json name,bucket \
@@ -597,7 +598,6 @@ while true; do
       for row in "${chk_rows[@]}"; do
         n="${row#*$'\t'}"; seen+="$n"$'\n'
         [[ "$row" == $'fail\ttest' && ( "$vstate" == pending-full || "$vstate" == no-run ) ]] && row=$'pending\ttest'
-        [[ "$row" == $'pass\ttest' ]] && tp=1
         [[ "${row%%$'\t'*}" == pending ]] || continue
         anypend=$((anypend+1))
         for r in "${REQUIRED_CHECKS[@]}"; do
@@ -610,9 +610,9 @@ while true; do
     if (( anypend > 0 )); then
       for r in "${REQUIRED_CHECKS[@]}"; do [[ "$seen" == *$'\n'"$r"$'\n'* ]] || pend=$((pend+1)); done
     fi
-    # A lone green `test` may be a manual run's (#14680): ask once whether the ready run is still going. A failed ask is idle.
-    if [[ -z "$vstate" && "$VERDICT_OK" -eq 1 ]] && (( pend == 0 && tp == 1 )); then
-      for r in "${REQUIRED_CHECKS[@]}"; do [[ "$r" == test ]] && hv; done
+    # Idle so far: `test` may be a manual run's green, cancelled or absent while the ready run still goes (#14680). Ask; a failed ask is idle.
+    if [[ -z "$vstate" && "$VERDICT_OK" -eq 1 ]] && (( pend == 0 )); then
+      for r in "${REQUIRED_CHECKS[@]}"; do [[ "$r" == test ]] && { hv; break; }; done
       ru && break
       [[ "$vstate" == pending-full ]] && pend=1
       vstate=""
@@ -639,7 +639,7 @@ while true; do
   if [[ "$qwait" -eq 1 ]]; then
     queue_waits=$((queue_waits+1))
     (( queue_waits == 1 )) && echo "$(date +%H:%M:%S) [${i}/${MAX_POLL_MIN}] [ship.phase7.queue_wait] PR $PR is BEHIND with auto-merge armed and main has a merge queue: no sync (a push restarts CI; a queued PR refuses it); waiting for GitHub to enqueue it"
-  elif [[ "$dq" == skip ]]; then :   # MERGED/CLOSED (next tick ends it) or ERR
+  elif [[ "$dq" == skip || "$vstate" == error ]]; then :   # MERGED/CLOSED (next tick ends it) or ERR
   elif [[ "$s" == "OPEN BEHIND" && "$sync_ok" -eq 1 && "$behind_syncs" -lt "$MAX_BEHIND_SYNCS" ]]; then
     # ci_cycles cap gate (#9403): STOP writes the budget-capped artifact to
     # specs/<branch>/session-state.md and breaks the WHOLE poll.

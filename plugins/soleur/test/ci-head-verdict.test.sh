@@ -484,6 +484,8 @@ row_V28() { local d c
   vrun "$d" verdict "$PR" --ready-run; ok V28.a.pending state_is pending-full run-in-progress 8; ok V28.a.rc rc_is 0; ok V28.a.one one_marker; ok V28.a.nomiss nomiss "$d"
   ok V28.a.one-run-read eq "$(grep -c 'ci.yml/runs' "$d/log")" 1; ok V28.a.one-row-read eq "$(grep -c 'check-runs' "$d/log")" 1
   setnow "$d" 7800; vrun "$d" verdict "$PR" --ready-run; ok V28.a.stalled state_is stalled undecided-after-120m 8
+  for c in queued waiting requested pending; do d=$(mkrow "V28a-$c"); addtest "$d" 12 completed success 7; addrun "$d" 8 "$c" null 2
+    vrun "$d" verdict "$PR" --ready-run; ok "V28.a.$c" state_is pending-full run-in-progress 8; done
   # in flight: its own row still running, or red from an earlier attempt, is not a green of its own
   d=$(mkrow V28b); addtest "$d" 11 in_progress null 8; addtest "$d" 12 completed success 7; addrun "$d" 8 in_progress null 2
   vrun "$d" verdict "$PR" --ready-run; ok V28.b.own-row-running state_is pending-full run-in-progress 8
@@ -1886,6 +1888,7 @@ mutant M150 'max_by(.id | tonumber) | "' 'max_by(.id | tostring) | "' row_V28
 mutant M151 '"$own" =~ ^completed\ (failure|timed_out)$' '"$own" =~ ^completed\ (never)$' row_V28
 mutant M152 '[[ "$CMD" == verdict ]] || usage_error "--ready-run' 'true || usage_error "--ready-run' row_V28
 mutant M153 '.id == $run' '.id != ""' row_V28
+mutant M154 'if [[ "$RUN_STATUS" != completed ]]; then [[ "$own"' 'if [[ "$RUN_STATUS" == in_progress ]]; then [[ "$own"' row_V28
 mutant_selftest
 hermetic_selftest
 # PX1 control: a reused id fails as a duplicate before anything runs; a fresh id is not flagged (it fails only as unlanded).
@@ -1902,15 +1905,15 @@ dup_selftest
 
 # ── the floor: every row counted, every verdict accounted for ──────────────────────────────
 # Reported through printf + exit, never through pass()/fail() (they are what it backstops).
-# MIN_ASSERTIONS and MIN_MUTANTS are LOWER BOUNDS set to the measured counts at the last edit (1420 / 183); raise them in the same edit as a new row.
-MIN_ASSERTIONS=1420
+# MIN_ASSERTIONS and MIN_MUTANTS are LOWER BOUNDS set to the measured counts at the last edit (1424 / 184); raise them in the same edit as a new row.
+MIN_ASSERTIONS=1424
 if [[ "$ASSERTED" -lt "$MIN_ASSERTIONS" ]]; then
   printf '[FATAL] anti-vacuity floor: only %s assertions ran, floor is %s\n' "$ASSERTED" "$MIN_ASSERTIONS" >&2; exit 1
 fi
 if [[ $((passes + fails)) -ne "$VERDICTS_EXPECTED" ]]; then
   printf '[FATAL] accounting: %s verdicts recorded for %s rows and mutants\n' "$((passes + fails))" "$VERDICTS_EXPECTED" >&2; exit 1
 fi
-MIN_MUTANTS=183
+MIN_MUTANTS=184
 if [[ "$MUT_RUN" -lt "$MIN_MUTANTS" ]]; then
   printf '[FATAL] mutation floor: only %s mutants ran, floor is %s\n' "$MUT_RUN" "$MIN_MUTANTS" >&2; exit 1
 fi

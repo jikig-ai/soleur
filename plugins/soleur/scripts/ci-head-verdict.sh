@@ -25,6 +25,7 @@
 #   SOLEUR_CI_HEAD_VERDICT state=<n/a|full-decided|pending-full|no-run|stalled|awaiting-approval> pr=<N> sha=<H> run=<id|none> reason=<token>
 # The state set is CLOSED. On exit 3 the marker is `state=error` (reason names the cause): a state OUTSIDE the closed
 # set, so a reader that whitelists the six states ignores it and keeps its own reading (a real red `test` stays red).
+# The Phase 7 polls of ship and merge-pr differ: they hold the red row for at most five failed reads in a row, then take it as it reads.
 # Never answer a read failure with a member of the closed set: that would let an API hiccup read as a decision.
 # Order of evaluation:
 #   0. the repo does not carry the mechanism (see APPLICABILITY)                                    -> n/a
@@ -35,7 +36,9 @@
 #      polls' question: may this green stand while the ready run is still deciding?) steps 3 to 5 answer instead when the
 #      newest kept run is not completed and its own newest `test` row is not green, or completed failure|timed_out with
 #      its own newest `test` row failure|timed_out. "Own" is the row whose details_url names that run, the highest check
-#      run id, never started_at. Accepted gap: attempt 1 red, attempt 2 cancelled, a manual run green keeps the green.
+#      run id, never started_at. Accepted: attempt 1 red, attempt 2 cancelled, a manual run green keeps the green;
+#      a ready run whose own `test` is already red stays pending until that run completes; the rows are read before the run list,
+#      so a run that ends between the two reads can answer green-test once more (the next read is right).
 #   3. list `workflows/ci.yml/runs?event=pull_request&head_sha=H` (NEVER a run's pull_requests[], empty for ~92% of
 #      runs) and keep runs created at or after T; T is the latest ReadyForReviewEvent's server time. No skew
 #      allowance: the ready run was measured 2 to 3 s AFTER T (S3 gate 4), and an allowance would adopt a DRAFT push's
@@ -56,7 +59,7 @@
 #      A failed read, a suite for another head, or an EMPTY suite list is `state=error` (reasons api-error and
 #      no-check-suites), never a fallback to T. The empty list means CI never saw this head (nothing ran on it): do not
 #      fix-loop; the recovery is the stalled one, `gh pr ready --undo` then ready under a user token. The consumers drop
-#      stderr and keep their own reading on state=error, so the reason is on the marker line, not in a message.
+#      stderr and keep their own reading on state=error (the Phase 7 polls after five failed reads in a row), so the reason is on the marker line, not in a message.
 #      Residuals, accepted: a manual re-run of an old run keeps its original created_at and does not restart the clock; a
 #      force-push back to a sha pushed earlier, or a sha also pushed on another branch, reuses that sha's old suites (A is
 #      old, so the clock falls back to T); a head with no kept run AND no visible suite reads state=error, not stalled.
@@ -228,8 +231,8 @@ req_marker() {
   printf '%s state=%s pr=%s sha=%s required=%s reason=%s absent=%s pending=%s failed=%s\n' "$REQUIRED_MARKER" "$1" "$PR" "$sha" "$3" "$2" "$4" "$5" "$6"
 }
 # fail_api <message> [reason]: a read the resolver could not make. `verdict` prints a marker whose state is `error` (NOT a
-# member of the closed set: a reader that whitelists the six states then keeps its own reading, so a real red `test`
-# is never softened by an API hiccup) and exits 3; ready-count prints no number.
+# member of the closed set: a reader that whitelists the six states then keeps its own reading; the Phase 7 polls first
+# hold a red `test` for at most five failed reads in a row) and exits 3; ready-count prints no number.
 fail_api() {
   local reason="${2:-api-error}"
   echo "ci-head-verdict: $1" >&2

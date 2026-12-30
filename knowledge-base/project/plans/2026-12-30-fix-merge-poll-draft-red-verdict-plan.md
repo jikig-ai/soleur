@@ -89,7 +89,7 @@ Ruled by CTO agent, 2026-12-30 (full rows in `knowledge-base/project/specs/feat-
 
 1. **How the poll learns it: an opt-in flag, `verdict <pr> --ready-run`.** One bundle of reads per tick, and no other reader changes. Rejected: a marker field for all readers, a separate subcommand, a new default order. Amendment: under the flag, a completed `failure` or `timed_out` ready run whose newest own `test` row is red also beats the green shortcut. Without it, an overlapping manual run that turns green later would hide a real red for good.
 2. **Limit: reuse `QUEUE_GRACE_TICKS` (5).** Only the scan's failed reads count. In the idle count, a tick whose red row could not be read is neutral: it neither adds nor resets. Otherwise five settled ticks plus one failed read would push a sync on unknown state.
-3. **Idle count without a red row:** ask once in that tick, only when `test` is a required check, a `test` row reads pass, nothing required is pending and the scan did not ask. A failed read there is an idle tick, as today, and does not feed the limit in 2. If the answer is `stalled` or `awaiting-approval`, the poll stops with the same `ready_unarmed` line as the scan: a sync would cancel a run that may only be slow, and waiting silently would hide a state that needs a person.
+3. **Idle count without a red row:** ask once in that tick, only when `test` is a required check, nothing required is pending and the scan did not ask (review ruling: the `test` row itself is not looked at). A failed read there is an idle tick, as today, and does not feed the limit in 2. If the answer is `stalled` or `awaiting-approval`, the poll stops with the same `ready_unarmed` line as the scan: a sync would cancel a run that may only be slow, and waiting silently would hide a state that needs a person.
 4. **The required-set dwell** (`rs_vo=` in the same loop) has the same blind spot: with a green manual run it can spend its three reads while the ready run is still going. The CTO would fix it here. The operator scoped this PR to the issue body and its second comment, which do not name it, so the default is to leave it out. It is recorded as a scope row for the operator, with a follow-up issue owed at ship time.
 5. **Which own row counts:** the ready run's newest own `test` row, red only on `failure` or `timed_out`. Accepted gap: with attempt 1 red, attempt 2 `cancelled` and a manual run green, the poll keeps the green; GitHub's ruleset still decides.
 
@@ -125,8 +125,14 @@ In `plugins/soleur/test/ship-phase-7-poll-fixtures.test.sh`:
 | V20 | `draft_red`, `vseq` = five errors, then `pending-full`, then five errors, then `pending-full`; merges at tick 14 | reach MERGED; no exit, no expiry (the count is consecutive) |
 | V24 | `manual_green`, `vseq` = five `full-decided:green-test`, one error, then `full-decided:green-test` | never `required_failed`; expiry on tick 7, not 6 (a failed read is neutral), and the sync, as for any settled PR |
 | V25 (guard) | `queue_e2e` (`test` not required), `manual_green_only`, `inflight` | expiry on tick 6 and zero `verdict` calls |
-| V26 | `manual_green_only`, error for good | expiry on tick 6 (a failed own ask is idle) |
+| V26 (three rows) | `manual_green_only`; error, a settled green or `no-run` for good | expiry on tick 6 (only `pending-full` holds) |
 | V27 | `manual_green_only`, `vseq` = two `pending-full`, then `stalled` | `ready_unarmed` with `stalled` on tick 3, three `verdict` calls; no expiry, no sync, no `required_failed` |
+| V13, V13b | `draft_red_scan_err`: the scan's read fails from tick 4; the own ask answers a settled green, or `pending-full` | expiry on tick 9; or MERGED without a sync |
+| V18c, V18s, V18a | `test` cancelled, skipped or absent, `inflight` | MERGED, no expiry, no sync |
+| V28 | `manual_green`, `no-run` for good | expiry on tick 11 with 11 `verdict` calls |
+| V29 | `test` pass, `e2e` pending | no `verdict` call |
+| V30 (BEHIND, DIRTY) | no queue rule, `draft_red`, error for good | no sync and no regeneration; `required_failed` with `verdict=unread` on tick 6 |
+| V31 | logging `timeout` first in PATH | the ask runs under `timeout -k 5 60` |
 | V20b | `draft_red`, `mute` for three calls, then `pending-full` | an empty answer behaves as an error |
 | V21 | `manual_green`, `vseq` = error, then `full-decided:run-failure` | `required_failed` on tick 2 with `verdict=full-decided` (the ready run's red outranks the manual green, also after a failed read) |
 | V23 | `queue_e2e` (`test` not required), `required_fail` mode, error for good | neutral on ticks 1 to 5, idle from tick 6, expiry on tick 11 |
@@ -171,7 +177,7 @@ hv() { vstate="$(bash "$SYNC_ROOT/scripts/ci-head-verdict.sh" verdict "$PR" --re
 - The scan's `stalled|awaiting-approval` case moves into a function `ru` that prints the line and returns 0 on either state, 1 otherwise. Both places call `ru && break`. Its text says "any red test row is the draft run's"; each file keeps its own recovery path.
 - Failure scan: call `hv` where the read is today. After `ru`, `error` raises `vunk`, any other answer clears it, and above `QUEUE_GRACE_TICKS` the state becomes `unread`. Skip a red `test` for `pending-full`, `no-run`, `green-test` and `error`.
 - Queue wait: the line that turns the red row into `pending` stays as it is. A superseded row is settled, so it adds nothing. `elif [[ "$vstate" != error ]]` guards the idle increment (ruling 2).
-- Queue wait, no verdict yet this tick: when nothing required is pending, a `test` row reads pass, `test` is in `REQUIRED_CHECKS` and `VERDICT_OK` is 1, call `hv` once. After the loop over the required names closes: `ru && break`, then `pending-full` makes the tick pending, then clear `vstate` (ruling 3).
+- Queue wait, no verdict yet this tick: when nothing required is pending, `test` is in `REQUIRED_CHECKS` and `VERDICT_OK` is 1, call `hv` once. After the loop over the required names closes: `ru && break`, then `pending-full` makes the tick pending, then clear `vstate` (ruling 3).
 - One ask per tick: the existing line that spends the `no-run` allowance sets `vstate=spent` instead of clearing it, so the wait does not ask again.
 - Exit line: append `${vstate:+ verdict=$vstate}` after the check name, so the log shows what the poll read.
 - `VERDICT_OK=0` still never asks, so the immediate stop stays for an install without the resolver.
@@ -212,7 +218,7 @@ One: #14072 names `ready-run-wait.md` for the ratchet-lane ready flow. Acknowled
 
 ### Guard 1 — the poll's stop and sync decision on a `test` row
 
-**Property.** The poll stops for `test`, or lets the queue wait expire, only when the ready run's own result (or a sixth failed read in a row) says so.
+**Property.** The poll stops for `test`, or lets the queue wait expire, only when the ready run's own result (or a sixth failed read in a row) says so. Exceptions, each pinned by a row: no usable resolver (V11) or an `n/a` answer (V5) takes the red row as it reads; the wait still expires when `test` is not required (V25), when its own ask fails or answers `no-run` (V26), and when the wait's row read fails (V14).
 
 **Assembly.** In the failure scan and the queue wait, every reading of a `test` row goes through `vstate`, which one helper, `hv`, fills; `ru` holds the one stop on a stalled run. Those are the two consumers in each of the two fences; the token list in the fixture suite keeps the fences equal. Outside this guard: the required-set dwell read (`rs_vo=`), see Decision 4.
 
@@ -232,6 +238,7 @@ One: #14072 names `ready-run-wait.md` for the ratchet-lane ready flow. Acknowled
 | 6 | Hold `error` with no limit | V6, V23 |
 | 7 | Skip a red `test` for every `full-decided` | V5, V21 |
 | 8 | Remove the wait's own ask (second consumer, first left correct); drop its `test`-is-required condition; drop the clear after it; drop its `ru` | V18; V25; V26; V27 |
+| 8b | Put the `test`-row condition back on the wait's ask; drop `error` from the sync arm's skip or from the DIRTY guard; let `spent` read as empty; drop the `timeout` prefix; print the verdict beside any check | V18c, V18s, V18a, V13b; V30-BEHIND, V30-DIRTY; V28; V31; V7 |
 | 9 | Resolver: ignore the flag; drop the own-row comparison; match any own row instead of the newest; drop the red-ready-run arm | the new resolver row (one mutant each) |
 | 10 | Harness: `v_both` runs only the ship fence, or the new rows are not called | `MIN_VERDICTS`, `WANTV` |
 
@@ -300,9 +307,10 @@ discoverability_test:
 
 - [ ] V17, V18 and V18e reach MERGED in both fences with no `required_failed`, no `queue_wait_expired` and no sync; V17 and V18 are red on the unchanged fences.
 - [ ] V20 and V20b do not exit; V6 exits on tick 6 with `verdict=unread`.
-- [ ] V24 expires on tick 7, V25 and V26 on tick 6; V27 stops with `ready_unarmed` on tick 3 and syncs nothing.
+- [ ] V24 expires on tick 7, V25 and the three V26 rows on tick 6; V27 stops with `ready_unarmed` on tick 3 and syncs nothing.
 - [ ] V5 and V21 print `required_failed` for `test` on the first tick whose verdict says the red is real.
-- [ ] V1 to V5, V7 to V16 and every Q, R, A, S and H row keep their expectations.
+- [ ] V1 to V5, V7 to V16 and every Q, R, A, S and H row keep their expectations. (Review rulings: V13 keeps its expiry tick but now sees 9 asks instead of 3; V7 also forbids a verdict beside `e2e`; V8 is renamed and pins 0 asks.)
+- [ ] V13b, V18c, V18s and V18a reach MERGED without a sync; V30 stops on tick 6 without a sync or a regeneration; V28, V29 and V31 hold.
 - [ ] Without `--ready-run`, `verdict` answers and calls exactly what it did before (existing V rows unchanged, and the new row's `ci.yml/runs` not-called check).
 - [ ] `python3 scripts/lint-skill-body-budget.py --base origin/main` passes and `ship/SKILL.md` has at least 50 bytes free.
 - [ ] `ship-phase-7-poll-fixtures.test.sh` and `ci-head-verdict.test.sh` pass, with raised floors.
