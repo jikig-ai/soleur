@@ -102,7 +102,7 @@ if [[ "$findings_place" == routed ]]; then
     cannot "${FINDINGS} is routed, and its monitor has no check-in"
   fi
 elif [[ "$status" == ok ]]; then
-  echo "ACTION REQUIRED: the newest check-in of scheduled-egress-injector-findings reads ok and ${FINDINGS} is not routed. Check that the monitor has no open incident and is not muted, and that the log of the newest scheduled run of scheduled-egress-injector-watch.yml reads findings=clear. Then open the alert pull request: 'the two-PR rule' in apps/web-platform/infra/sentry/README.md."
+  echo "ACTION REQUIRED: the newest check-in of scheduled-egress-injector-findings reads ok and ${FINDINGS} is not routed. Check that the monitor has no open incident and is not muted, and that the log of the newest scheduled run of scheduled-egress-injector-watch.yml reads findings=clear. Then open the alert pull request: 'the two-PR rule' in apps/web-platform/infra/sentry/README.md. It also changes the passages listed under 'When to rebuild' in the injector's rebuild runbook."
   exit 5
 elif [[ "$status" == EMPTY ]]; then
   echo "NOT YET: scheduled-egress-injector-findings has no check-in yet; the route waits for one that reads ok"

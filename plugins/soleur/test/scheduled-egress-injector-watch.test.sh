@@ -110,6 +110,10 @@ def mapping(loader, node):
 
 
 Strict.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, mapping)
+# As on GitHub, `on` is a word and not a boolean, so `"on":` next to it is a second one and `true:` is not it.
+Strict.yaml_implicit_resolvers = {
+    c: [x for x in rows if c not in "oO" or x[0] != "tag:yaml.org,2002:bool"] for c, rows in yaml.SafeLoader.yaml_implicit_resolvers.items()
+}
 doc = yaml.load(raw, Loader=Strict)
 
 if "# <!-- gate-override: new-scheduled-cron-prefer-inngest -->" not in raw:
@@ -187,7 +191,7 @@ def heartbeat(name, slug, condition):
 
 def normal(node, key=None):
     if isinstance(node, dict):
-        return {("on" if k is True else k): normal(v, k) for k, v in node.items()}
+        return {k: normal(v, k) for k, v in node.items()}
     if isinstance(node, list):
         return [normal(v) for v in node]
     if key == "uses" and isinstance(node, str):
@@ -216,7 +220,7 @@ def compare(path, got, want):
         errors.append(f"{path}: {got!r}, want {want!r}")
 
 
-want = normal(yaml.safe_load(EXPECTED))
+want = normal(yaml.load(EXPECTED, Loader=Strict))
 want["jobs"]["heartbeat"] = heartbeat("final", "scheduled-egress-injector-watch", "result == 'success'")
 want["jobs"]["findings-heartbeat"] = heartbeat(
     "findings", "scheduled-egress-injector-findings", "outputs.findings == 'clear'"
@@ -251,21 +255,16 @@ for scope in issues id-token; do
     "self-test: ${scope}: write is rejected by name"
 done
 
-MUT_GRYPE="${TMP_ROOT}/mut-grype.yml"
-sed 's/GRYPE_SHA256: "[^"]*"/GRYPE_SHA256: "0000000000000000000000000000000000000000000000000000000000000000"/' "$WORKFLOW" > "$MUT_GRYPE"
-if check_workflow_yaml "$MUT_GRYPE" >/dev/null 2>&1; then
-  assert_eq "rejected" "accepted" "self-test: mismatched GRYPE_SHA256 mutation is rejected"
-else
-  assert_eq "rejected" "rejected" "self-test: mismatched GRYPE_SHA256 mutation is rejected"
-fi
-
-MUT_NO_SHA="${TMP_ROOT}/mut-no-sha.yml"
-sed '/sha256sum -c -/d' "$WORKFLOW" > "$MUT_NO_SHA"
-if check_workflow_yaml "$MUT_NO_SHA" >/dev/null 2>&1; then
-  assert_eq "rejected" "accepted" "self-test: removing sha256sum -c - verification is rejected"
-else
-  assert_eq "rejected" "rejected" "self-test: removing sha256sum -c - verification is rejected"
-fi
+# mutate_file <name> <sed expression> <the expected error, a substring>
+mutate_file() {
+  sed -E "$2" "$WORKFLOW" > "${TMP_ROOT}/mut-$1.yml"
+  assert_contains "$(check_workflow_yaml "${TMP_ROOT}/mut-$1.yml" 2>&1 || true)" "YAML_ERROR: $3" "self-test: $1 is rejected by name"
+}
+mutate_file grype 's/(GRYPE_SHA256: )"[^"]*"/\1"0000000000000000000000000000000000000000000000000000000000000000"/' "jobs.watch.env.GRYPE_SHA256: '0000"
+mutate_file no-sha '/sha256sum -c -/d' "jobs.watch.steps[2].run: "
+mutate_file or-true 's#bash scripts/egress-injector-watch\.sh$#& || true#' "jobs.watch.steps[3].run: "
+mutate_file second-on 's/^on:$/"on": {push: null}\n&/' "key 'on' is there twice"
+mutate_file true-for-on 's/^on:$/true:/' "True: not expected"
 
 # mutate_job <name> <job> <sed expression> <the one error, a substring>
 # Changes one job only. The checker must report exactly one error, and it must be about that job.
@@ -312,14 +311,6 @@ sed -E 's/(monitor-slug: scheduled-egress-injector-)watch$/\1SWAP/; s/(monitor-s
   "$WORKFLOW" > "${TMP_ROOT}/mut-slugs.yml"
 assert_eq "YAML_ERROR: jobs.findings-heartbeat.steps[1].with.monitor-slug: |YAML_ERROR: jobs.heartbeat.steps[1].with.monitor-slug: |" \
   "$(check_workflow_yaml "${TMP_ROOT}/mut-slugs.yml" 2>&1 | sed "s/'.*//" | LC_ALL=C sort | tr '\n' '|' || true)" "self-test: swapped monitor slugs are rejected in both jobs"
-
-MUT_OR_TRUE="${TMP_ROOT}/mut-or-true.yml"
-sed 's#bash scripts/egress-injector-watch\.sh#bash scripts/egress-injector-watch.sh || true#' "$WORKFLOW" > "$MUT_OR_TRUE"
-if check_workflow_yaml "$MUT_OR_TRUE" >/dev/null 2>&1; then
-  assert_eq "rejected" "accepted" "self-test: adding || true to watch step is rejected"
-else
-  assert_eq "rejected" "rejected" "self-test: adding || true to watch step is rejected"
-fi
 
 # Guard 5 check: zero pin digest hex or binary-sha256 literals in workflow, watch script, or this test.
 if g5_out="$(python3 -I - "$PROVENANCE" "$WORKFLOW" "$WATCH_SCRIPT" "$SCRIPT_DIR/scheduled-egress-injector-watch.test.sh" <<'PY'
@@ -1520,6 +1511,6 @@ fi
 # 700 -> 709: the build's scan with a fixable finding next to rows in no known place, alone and with a hidden finding, and with
 # findings that do not gate (#14828).
 # 709 -> 827: the findings word in every summary and step output, its cause cases, and the second heartbeat (#14995).
-# 827 -> 959: the whole workflow is compared, with a row for each escape; a rule holds every clear word (#14995).
-MIN_TESTS=959
+# 827 -> 961: the whole workflow is compared, with a row for each escape; a rule holds every clear word (#14995).
+MIN_TESTS=961
 print_results "$MIN_TESTS"

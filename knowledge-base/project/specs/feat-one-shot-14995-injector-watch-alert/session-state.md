@@ -1,7 +1,7 @@
 # Session State
 
 run_health_dir: .soleur/runs/feat-one-shot-14995-injector-watch-alert-20261230T184000Z
-cto_spawns=2
+cto_spawns=2 (planning and plan forks); the review's dissent batch was one more consult of the same agent
 
 ## Plan Phase
 
@@ -17,3 +17,10 @@ cto_spawns=2
 - constraint: Do not edit iron-proxy-image.provenance.md, fetch-iron-proxy-binary.sh or the egress-chain test files. Post nothing upstream.
 - constraint: Technical forks go to the CTO agent, legal ones to the CLO agent. Do not ask the user.
 - ci-is-the-gate: run only the tests for the files you change, one suite at a time, and leave full suites to CI
+
+## Review Phase
+
+- Panel at 6d17687edf: 11 seats. Fix round 1 at 002d4ee7c3: 5 seats. Second fixes at a9be15d154, read by one verification seat.
+- QA: no browser scenarios. A run of the watcher started by hand on the branch (52838832728, commit 002d4ee7c3) was green, wrote
+  `findings=clear`, and skipped both check-in jobs. The other scenarios are rows of the watch and probe suites.
+- Compound: one learning, one line in the plan skill's sharp edges. Archival waits for ship.
