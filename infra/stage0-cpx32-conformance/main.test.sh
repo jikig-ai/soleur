@@ -122,6 +122,8 @@ check_re "cloud-init.sh carries statement-anchored xtrace-refusal exit 78" '^[[:
 check_re "cloud-init.sh pins BS_URL_PINNED to source 2457081" '^readonly BS_URL_PINNED="https://s2457081\.eu-fsn-3\.betterstackdata\.com/"$' "$DIR/cloud-init.sh"
 check_re "cloud-init.sh passes Better Stack token via curl -K - stdin" '^[[:space:]]*-K -([[:space:]]|\\|$)' "$DIR/cloud-init.sh"
 check_re "cloud-init.sh shreds cloud-init user-data/scripts/obj.pkl on exit" '^[[:space:]]*shred -u ' "$DIR/cloud-init.sh"
+check_re "cloud-init.sh wraps runtime body in main() to buffer AST before self-shred" '^main\(\) \{$' "$DIR/cloud-init.sh"
+check_re "cloud-init.sh invokes main at EOF after function parse" '^main "\$@"$' "$DIR/cloud-init.sh"
 check_re "cloud-init.sh checks out pinned repo_commit_sha and verifies HEAD" 'git -C "\$\$\{REPO_DIR\}" rev-parse HEAD' "$DIR/cloud-init.sh"
 check_absent_re "cloud-init.sh has zero curl|sh patterns" 'curl[^|]*\|[[:space:]]*(ba)?sh' "$DIR/cloud-init.sh"
 check_absent_re "cloud-init.sh forbids set -x, --verbose, --insecure, and curl -k" 'set[[:space:]]+-[a-zA-Z]*x|--verbose|--insecure|curl[^[:cntrl:]]*[[:space:]]-k([[:space:]]|$)' "$DIR/cloud-init.sh"
@@ -153,15 +155,29 @@ else
 fi
 
 # 6. Real bash execution regression tests for cloud-init.sh (self-shred, shred order, failure detail & redaction)
-EXEC_TMP="$(mktemp -d)"
+assert_fixture_dir() {
+  case "${1-}" in
+    "") printf 'FATAL: fixture dir is EMPTY; git -C "" would operate on %s\n' "$PWD" >&2; exit 2 ;;
+    */../*|*/..) printf 'FATAL: fixture dir %s contains ..; refusing\n' "$1" >&2; exit 2 ;;
+    /proc/*|/sys/*|/dev/*) printf 'FATAL: fixture dir %s is a synthetic-fs path; refusing\n' "$1" >&2; exit 2 ;;
+    /|//|/.) printf 'FATAL: fixture dir resolves to the filesystem root; refusing\n' >&2; exit 2 ;;
+    /*) : ;;
+    *)  printf 'FATAL: fixture dir %s is RELATIVE; refusing\n' "$1" >&2; exit 2 ;;
+  esac
+}
+
+EXEC_TMP="$(mktemp -d)" || { printf '[FATAL] mktemp -d failed\n' >&2; exit 2; }
+assert_fixture_dir "${EXEC_TMP}"
 trap 'rm -rf "${EXEC_TMP}"' EXIT
 
 run_cloud_init_fixture() {
   local mode="$1" out_dir="$2"
+  assert_fixture_dir "${out_dir}"
   mkdir -p "${out_dir}/cloud/instances/i-test/scripts" "${out_dir}/work" "${out_dir}/bin"
   printf 'user-data-secret\n' > "${out_dir}/cloud/instances/i-test/user-data.txt"
   printf 'obj-pkl-secret\n' > "${out_dir}/cloud/instances/i-test/obj.pkl"
   printf 'cloud-config-secret\n' > "${out_dir}/cloud/instances/i-test/cloud-config.txt"
+  printf 'sibling-script-secret\n' > "${out_dir}/cloud/instances/i-test/scripts/part-002"
 
   python3 - "$DIR/cloud-init.sh" "${out_dir}/cloud/instances/i-test/scripts/part-001" "${out_dir}/cloud/instances" "${out_dir}/work" <<'PY'
 import sys
@@ -235,8 +251,7 @@ EOF
   else
     cat > "${out_dir}/bin/node" <<'EOF'
 #!/usr/bin/env bash
-printf 'line1 noisy; $bad "quote" token=synth/Tok+123_abc\n' >&2
-printf 'stage_arm_b_k3s_failed: %s token=synth/Tok+123_abc end_marker_xyz\n' "$(printf 'x%.0s' $(seq 1 220))" >&2
+printf 'stage_arm_b_k3s_failed: %s err_a\nerr_b; $bad "q"\r\t\007 token=synth/Tok+123_abc end_marker_xyz\n' "$(printf 'x%.0s' $(seq 1 220))" >&2
 exit 42
 EOF
   fi
@@ -267,9 +282,9 @@ fi
 
 cases=$((cases + 1))
 if [[ -f "${OK_DIR}/apt_seen_files.txt" ]] && \
-   ! grep -qE '^(user-data\.txt|obj\.pkl|cloud-config\.txt)$' "${OK_DIR}/apt_seen_files.txt" && \
+   ! grep -qE '^(user-data\.txt|obj\.pkl|cloud-config\.txt|part-002)$' "${OK_DIR}/apt_seen_files.txt" && \
    grep -qx 'part-001' "${OK_DIR}/apt_seen_files.txt"; then
-  pass "cloud-init.sh shreds user-data.txt/obj.pkl/cloud-config.txt before apt-get while preserving running part-001"
+  pass "cloud-init.sh shreds user-data.txt/obj.pkl/cloud-config.txt/sibling scripts before apt-get while preserving running part-001"
 else
   fail "cloud-init.sh pre-apt-get shred order violated (apt_seen=$(if [[ -f "${OK_DIR}/apt_seen_files.txt" ]]; then tr '\n' ',' < "${OK_DIR}/apt_seen_files.txt"; else echo missing; fi))"
 fi
@@ -293,11 +308,11 @@ if [[ "$FAIL_RC" -ne 0 ]] && \
    python3 - "${FAIL_DIR}/curl_payloads.jsonl" "${FAIL_DIR}/stdout.log" "${FAIL_DIR}/stderr.log" <<'PY'
 import json, re, sys
 payloads_path, out_path, err_path = sys.argv[1:4]
-secret = "synth/Tok+123_abc"
 for p in (payloads_path, out_path, err_path):
     raw = open(p, encoding="utf-8").read()
-    if secret in raw:
-        raise SystemExit(f"secret leaked in {p}")
+    for leaked in ("synth/Tok+123_abc", "synth/Tok", "Tok", "123_abc"):
+        if leaked in raw:
+            raise SystemExit(f"secret fragment {leaked!r} leaked in {p}")
 bench = None
 for ln in open(payloads_path, encoding="utf-8"):
     ln = ln.strip()
@@ -316,6 +331,10 @@ if len(detail) > 200:
     raise SystemExit(f"detail exceeds 200 chars ({len(detail)})")
 if not re.fullmatch(r'[A-Za-z0-9._:=/ -]+', detail):
     raise SystemExit(f"detail contains forbidden chars: {detail!r}")
+if "err_a err_b" not in detail:
+    raise SystemExit(f"detail missing newline-to-space normalized marker: {detail!r}")
+if "token=redacted" not in detail:
+    raise SystemExit(f"detail missing active BS_TOKEN redaction marker: {detail!r}")
 if "end_marker_xyz" not in detail:
     raise SystemExit(f"detail missing runner stderr tail: {detail!r}")
 PY
@@ -325,7 +344,7 @@ else
   fail "cloud-init.sh failure-path detail/redaction check failed (rc=${FAIL_RC})"
 fi
 
-MIN_CASES=34
+MIN_CASES=36
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf '[FATAL] case count %d below MIN_CASES %d\n' "$cases" "$MIN_CASES" >&2
   exit 1

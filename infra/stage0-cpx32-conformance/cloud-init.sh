@@ -31,6 +31,18 @@ readonly REPO_DIR="$${WORK_ROOT}/repo"
 readonly REPORT_FILE="$${WORK_ROOT}/report.json"
 readonly REPORT_SHA_FILE="$${WORK_ROOT}/report.sha256"
 
+cleanup() {
+  local mode="$${1:-exit}"
+  for _f in /var/lib/cloud/instances/*/user-data* /var/lib/cloud/instances/*/scripts/* /var/lib/cloud/instances/*/obj.pkl /var/lib/cloud/instances/*/cloud-config.txt; do
+    [ -f "$${_f}" ] || continue
+    if [ "$${mode}" = "startup" ] && [ "$${_f}" -ef "$0" ]; then
+      continue
+    fi
+    shred -u "$${_f}" 2>/dev/null || rm -f "$${_f}"
+  done
+}
+trap 'cleanup exit' EXIT
+
 if [ "$${BS_URL}" != "$${BS_URL_PINNED}" ] || [[ ! "$${HOST_LABEL}" =~ ^soleur-stage0-cpx32-[0-9]{1,20}$ ]]; then
   echo "stage0-cpx32: refusing — ingest URL or host label violates pinned contract" >&2
   exit 1
@@ -43,18 +55,6 @@ if [[ ! "$${RUN_ID}" =~ ^[0-9]{1,20}$ ]] || [[ ! "$${REPO_SHA}" =~ ^[0-9a-f]{40}
   echo "stage0-cpx32: refusing — invalid run_id or repo_commit_sha" >&2
   exit 1
 fi
-
-cleanup() {
-  local mode="$${1:-exit}"
-  for _f in /var/lib/cloud/instances/*/user-data* /var/lib/cloud/instances/*/scripts/* /var/lib/cloud/instances/*/obj.pkl /var/lib/cloud/instances/*/cloud-config.txt; do
-    [ -f "$${_f}" ] || continue
-    if [ "$${mode}" = "startup" ] && [ "$${_f}" -ef "$0" ]; then
-      continue
-    fi
-    shred -u "$${_f}" 2>/dev/null || rm -f "$${_f}"
-  done
-}
-trap 'cleanup exit' EXIT
 
 emit() {
   local stage="$1" level="$2" detail="$3" payload="" http_code=""
@@ -162,7 +162,8 @@ wait "$${RUNNER_PID}" || RUNNER_RC=$?
 if [ "$${RUNNER_RC}" -ne 0 ] || [ "$${EMIT_FAILED}" -ne 0 ]; then
   _err="$(tail -c 4096 "$${RUNNER_ERR}" 2>/dev/null | tr '\r\n' '  ' || true)"
   _err="$${_err//"$${BS_TOKEN}"/redacted}"
-  _detail="$(printf '%s' "$${_err}" | tr -cd 'A-Za-z0-9._:=/ -' | tail -c 200)"
+  _err="$(printf '%s' "$${_err}" | tr -cd 'A-Za-z0-9._:=/ -')"
+  _detail="$(printf '%s' "$${_err//"$${BS_TOKEN}"/redacted}" | tail -c 200)"
   emit benchmark fatal "status=failed reason=bundled_runner_nonzero detail=$${_detail:-none}" || true
   exit 1
 fi
