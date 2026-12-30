@@ -62,7 +62,7 @@ git-data's `pre-receive` fence accepts a push only under `refs/soleur/worktrees/
    unsaved tip. The message carries the raw text of each unsaved tag, and the index commit the patches of a stopped `git am`. `git-data-flush-refs.ts` is the only builder and parser of this grammar. No snapshot is ever pushed to GitHub.
 4. **A snapshot is restored as uncommitted files**, and only automatically when it is the user's own, the target is clean on the same
    base, nothing would be overwritten and the last session was on that host. Otherwise the user is asked.
-5. **Snapshots expire after 30 days**, with a warning at least 7 days before.
+5. **Snapshots expire after 30 days**, with a warning at least 7 days before. (Working copies carried over a redeploy do not expire, see below.)
 
 ### A copy that outlived its repository (2026-12-29, #14806)
 
@@ -102,7 +102,7 @@ the log line and the alerts are in the runbook
 
 - **Move what is not proven saved.** While the old app still serves, a container of the new image gives each older copy a verdict, with the
   count's definition of unsaved and without writing to it (`server/worktree-carry.ts`). After the old app has stopped, a second look at file
-  metadata has to confirm the copies that count as saved. A copy without a verdict, or changed in between, is treated as unsaved.
+  metadata has to confirm the copies that count as saved in the generation it used, or in all of them if that is not known. A copy without a verdict, or changed in between, is treated as unsaved.
 - **The newest copy decides.** If a workspace has copies in several generations, the first one decides, in this order: the generation that the
   old app used, then the newest `prod-*`, then `first-boot`. An older one never moves, even if the newer one is saved and is deleted: it would
   come back as the user's current files. It stays, marked and with an alert. The file `carry-older` beside it keeps that true at later
@@ -114,24 +114,27 @@ the log line and the alerts are in the runbook
   its workspace a file `carry-stranded` in the new generation, which the app reports. The clean-up keeps a marked copy, and a move that succeeds takes the
   name away again. If not every mark and name could be written, or a generation, an entry or a copy's marker folder could not be read, nothing is deleted. So a stop at any point leaves each copy moved
   or marked. A later deploy ignores the marks.
+- **Deleting needs proof that every copy was decided.** The clean-up takes a copy without a mark for one that may go, so a command that fails in silence could delete one. Before
+  it is allowed, a second list of all copies, read in another way, is compared with the copies that were decided. One that is missing, or a list that cannot be read, deletes nothing.
+  In the clean-up itself, a marker folder that cannot be read keeps its copy, also against a tombstone.
 - **Erased stays erased.** For a copy without a verdict, a tombstone in any generation decides that it goes. Only this deploy's own answer
   that the owner exists outweighs one. If the owner is gone, `backup-pending` no longer protects the copy.
 - **A leftover verdict is for one folder.** It names the folder's creation time and inode. If the old app has replaced the leftover with a live copy
   since the check, the verdict does not fit, and the copy moves.
 - **Few rights.** The container that moves runs as root with three capabilities, `CHOWN`, `DAC_OVERRIDE` and `FOWNER`; the one that removes the verdict
   folder has `DAC_OVERRIDE` only.
-- **Nothing here fails a deploy.** The check gets at most 240 s and costs no outage. Every Docker call that runs a container or removes one in this step has a limit on the
-  host. Together at most about 55 s, reached only if Docker hangs; normally about 35 s at most, plus container starts. `outage_s` in the log line
+- **Nothing here fails a deploy.** The check is told to stop after 240 s, takes at most about 40 s more if Docker hangs, and costs no outage. Every Docker call that runs a container or removes one in this step has a limit on the
+  host. Those during the outage take at most about 55 s together, reached only if Docker hangs; normally about 35 s at most, plus container starts. `outage_s` in the log line
   measures it.
 - **A lost setting is a fault, not a decision to delete.** Once a host has run with `true`, only an exact `false` deletes as before. A record file on the
-  volume says so. It is written before anything else, so only a volume that is not there or cannot be written leaves a host without it; such a host then deletes as
+  volume says so. The log line and the alerts of an invalid value say if it is there (`recorded=`). It is written before anything else, so only a volume that is not there or cannot be written leaves a host without it; such a host then deletes as
   before when the setting is removed. An invalid value writes no record: after a typo, `report` would otherwise be impossible without a deleting `false`.
 - **An alert of the outage is logged at once** and sent to Sentry when the app runs again, or when the script ends.
 - **No time limit, but a review.** A carried copy keeps the date of its first carry over later moves, and a session start in an existing copy records
   its date (not one of support). After 30 days without one, the app alerts (`server/carried-copy-review.ts`). The same 6-hourly pass erases a carried copy whose
   owner is gone.
-- **What leaves the host** is counts, closed words, and 8 characters of a keyed hash in the app's alerts. The verdict files name workspaces;
-  they exist only during the step, and their containers have no log driver.
+- **What leaves the host** is counts, closed words, the host key, the names of generations, Docker's redacted message if it refuses a check, and 8 characters of a keyed hash in the app's alerts.
+  The verdict files name workspaces; they exist until the deploy script ends, a later deploy removes what a crash leaves, and their containers have no log driver.
 
 **Before `true`:** a carried copy stays in use for longer, and two hosts serve users, so it can be older than work saved from the other host.
 Only a fresh clone fetches the saved work today. #15006 brings existing copies up to it, and has to be live first. The runbook has every condition.

@@ -757,3 +757,82 @@ the addenda before it.
 ### The replacement in part C
 
 > Whenever the carry step is not off, the host logs one line of counts per redeploy, which also names the storage generation that the stopped application used, if known. Each alert that the host sends for this step is logged as well, with no more than the alert holds (PA-2 amendment, (d)/(e)); one found while no application runs is logged at once and again when it is sent. None of these lines holds a workspace id, path or hash.
+
+## Addendum 9, 2026-12-30: after the second panel
+
+By the CLO agent, eighth read, on HEAD 5d13b0f73d plus the uncommitted changes (CTO rulings C32 to C43). It supersedes the matching quotes in the addenda before it.
+
+**M1 is not met as the text stands. It is met once E1 and E2 are in the register exactly as written, and the code is committed exactly as it now stands.**
+
+### Decisions
+
+1. **The new clause in part A: OK as written.** The one-month limit has to cover it too, because a folder that stays unreadable would keep the copy without end (E2).
+
+   I also found a second case. If the result of the check cannot be read (`verdict()`, C32), the copy counts as `unread` and gets the live mark, which outweighs an erasure record. So a workspace erased earlier can also count as one with an owner (E1).
+2. **Part C, first check: OK.** Only `carry_check_generation` logs Docker's message.
+3. **`recorded=`: OK, no word needed.** It is a "fixed technical value" under (d)/(e), and it names no person or workspace.
+4. **C35: OK.** I tried `stat` on made-up paths:
+   - A closed folder, a loop of links and a file in the folder's place all count as "there".
+   - A missing file or folder counts as "not there".
+   - An unmounted volume also counts as "not there", but the clean-up refuses to run then.
+5. **Runbook: consistent with B1 to B9 and the 30 days, with two gaps.**
+   - `recorded=1` can also mean "could not be looked up". On a host that never had `true`, a later look-up can then say 0, and the kept copies go (F1, F2).
+   - You need not ask me what to write to owners. F3 and F4 give the text.
+6. **Published text: no sentence becomes untrue at merge.** With the setting absent or `report`, `CARRY_ID` is empty and the new branches of the clean-up do not run.
+   - **While an invalid value lasts,** this sentence is untrue: "The application deletes each server's working copies and conversation-resume records when it is redeployed" (PP 5.7, DPD 4.2, GDPR 2.2). That is not new, and it is why the value is read back before `report`.
+   - **With `true`,** this sentence would be untrue for the cases in E1: "is deleted at the latest at the first redeploy after the workspace, or the account that alone owns it, is deleted" (same sections). G1 repairs it.
+
+### Conditions for the merge: register, PA-2 (part A)
+
+**E1.** Replace: "A workspace that is erased after a redeploy has checked its copy, and before the application stops, still counts in that redeploy as one with an owner."
+> A workspace that is erased after a redeploy has checked its copy, and before the application stops, still counts in that redeploy as one with an owner; so does an erased workspace if the result of that check cannot be read.
+
+**E2.** Replace: "Either way it has to be deleted within one month of the deletion request."
+> In each of these cases, also that of the unreadable marker folder, the copy has to be deleted within one month of the deletion request.
+
+### Conditions for the first value other than absent or `false`: runbook
+
+They are due before `report`, because a typo in `report` is the likely way into this state.
+
+**F1.** Under "The emergency stop", replace: "Only `recorded=1`, with no later `false` deploy or new volume, protects the copies"
+> Only `recorded=1` on a host that has had `true`, with no later `false` deploy or new volume, protects the copies
+
+**F2.** In "A copy that was not moved", replace: "After a missing or invalid setting with `recorded=1`, correct that first"
+> After a missing or invalid setting with `recorded=1` on a host that has had `true`, correct that first
+
+**F3.** Under "The emergency stop", replace: "for at most 30 days from the first alert, and ask the CLO what to write to owners."
+> for at most 30 days from the first alert. If they cannot all be returned by then, ask the CLO before that day. Write to owners as in "A copy that was not moved".
+
+**F4.** In "A copy that was not moved", replace: "or the value is invalid with `recorded=0` (then the CLO decides what to write),"
+> or the value is invalid and the copies are not protected (see "The emergency stop"; then use the text at the end of this section),
+
+Add at the end of that section:
+> If the copies are not protected, write: "Files that you had not saved are still on our server, but not in the workspace that you see now. We can return them to you until <30 days from the first alert>. After that date we may delete them. Please tell us whether you want them back or deleted. Disconnecting, changing or reconnecting the repository, or deleting the workspace, also deletes them, and you remain free to do so."
+
+**F5.** After the paragraph that starts "`generation_retained_backup_pending` can come with these", add:
+> If its `delete_failed_count` is above 0, a copy of an erased workspace may have stayed: file a P1 issue. Such a copy has to be gone within one month of the deletion request.
+
+### Condition for `true`: published text (task 1b.16)
+
+**G1.** Add to the main passage in all three documents, directly after "is deleted at the latest at the first redeploy after the workspace, or the account that alone owns it, is deleted.":
+> If a workspace is deleted while a redeploy is running, or a redeploy cannot read the result of its check, that redeploy can leave a copy of the deleted workspace on the server. We delete it within one month of the deletion request.
+
+I read this again with the final text under B1. B1 to B9 stay as they are.
+
+### Neither
+
+Part C, `recorded=`, C35, C37 to C43 and the ADR need nothing further from me.
+
+### Another read
+
+It is needed for any other change to part A or part C, or to the code they describe. F1 to F5 need none.
+
+### Not verified
+
+- Tests and lint: none run.
+- The behaviour of `stat` in the hosts' own environment.
+- Who owns the `worktree-flush` folder on the hosts. If the deploy user may not read it, an absent setting would be handled as "keep".
+- The PR body (M3), GitHub state, live settings and volumes.
+
+**State, 2026-12-30, by the implementing session:** E1, E2 and F1 to F5 are in the register and the runbook. G1 is in task 1b.16. On the owner of the `worktree-flush` folder: the count and the
+carry step run in the same script as the same user, which creates the folder, so that user can read it.

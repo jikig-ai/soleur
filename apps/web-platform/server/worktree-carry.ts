@@ -12,7 +12,7 @@ import { lstatSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
 import { leftoverFolderId } from "./workspace-copy-age";
-import { readTree, type CountDeps, type CountUnknownReason, type Verdict } from "./worktree-flush-count";
+import { readTree, type CountDeps, type CountUnknownReason, type TreeClass, type Verdict } from "./worktree-flush-count";
 import { copyMark } from "./worktree-snapshot";
 
 const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
@@ -38,6 +38,9 @@ function classOf({ reason, read }: Verdict): "edits" | "no-entry" | "unread" {
   return read.edits ? "edits" : "no-entry";
 }
 
+/** What may be deleted. A record, so that a class added later does not compile until somebody has decided. */
+const SAVED: Record<TreeClass, boolean> = { clean: true, flushed: true, settled: true, unflushed: false };
+
 async function verdictOf(deps: CarryCheckDeps, id: string, timeoutMs: number): Promise<string> {
   let owner: Awaited<ReturnType<CountDeps["owner"]>>;
   try {
@@ -54,7 +57,7 @@ async function verdictOf(deps: CarryCheckDeps, id: string, timeoutMs: number): P
     /* unknown, so not a proven leftover */
   }
   const v = await readTree({ ...deps, owner: async () => owner, tombstoned: () => null }, id, id, timeoutMs);
-  return v.class === "unflushed" || v.read === undefined ? `move live ${classOf(v)}` : `saved ${v.read.mark}`;
+  return SAVED[v.class] && v.read !== undefined ? `saved ${v.read.mark}` : `move live ${classOf(v)}`;
 }
 
 /** Returns why the check is not complete, or `null`. The copies without a line then count as unproven. */

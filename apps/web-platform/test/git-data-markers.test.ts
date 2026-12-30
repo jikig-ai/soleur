@@ -109,6 +109,8 @@ describe("the date of the last session (#14806)", () => {
     writeFileSync(join(sandbox, "wt", ".soleur-markers"), "");
     touchLastSession(WS, join(sandbox, "wt", WS));
     expect(report).toHaveBeenCalledTimes(1);
+    // The runbook tells the reader to search for this word.
+    expect(JSON.stringify(report.mock.calls)).toContain('"last-session-write"');
     expect(JSON.stringify(report.mock.calls)).not.toContain(WS);
   });
 });
