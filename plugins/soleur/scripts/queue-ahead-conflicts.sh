@@ -33,6 +33,8 @@ One line per member, nothing for a clean pair:
   conflict ahead=#<n> eta_min=<minutes|unknown> files=<a, b|->   conflict base=<branch> files=<a, b|->   (base: with --head, or after a hit)
   unknown ahead=#<n> reason=<stacked|unreadable>                 unknown base=<branch> reason=unreadable
 stacked: the two share a commit that is not on the base branch, or a shallow clone cannot show that it is.
+unreadable: an object or merge base could not be read, or a shallow clone cuts the history between the two (git fetch --unshallow origin).
+conflict ahead= with files that the PR itself does not change: that entry conflicts with the base branch, not with the PR.
 Last line, always exactly one, and the only authority (a run without it is unknown, whatever its exit code):
   queue-ahead: state=<clean|conflict|unknown|no-queue> pr=<n> listed=<members to compare> checked=<members with a verdict>
 A run that could compare nothing says, before listed=0 checked=0, reason=
@@ -111,7 +113,7 @@ listed=${#nums[@]}
 if [[ -z "$CAND" ]] && (( listed == 0 )); then printf 'queue-ahead: state=clean pr=%s listed=0 checked=0\n' "$PR"; exit 0; fi
 
 # ── objects ──
-fetch() { remote fetch -q --no-tags --no-write-fetch-head --no-recurse-submodules origin "$1" >/dev/null; }
+fetch() { remote fetch -q --refmap= --no-tags --no-write-fetch-head --no-recurse-submodules origin "$1" >/dev/null; }
 # A partial clone loads a missing object from origin on demand; the isolated repository cannot, so load what a merge needs beforehand.
 partial="$(git config --type=bool remote.origin.promisor)"
 load() { if [[ "$partial" == true ]]; then GIT_NO_LAZY_FETCH=0 remote "$@" >/dev/null; fi; }
@@ -134,15 +136,16 @@ load cat-file -e "$base_oid:.gitattributes"
 listing="$(iso ls-tree "$base_oid" -- .gitattributes)" || whole unreadable
 if [[ -n "$listing" ]]; then
   attrs="$(iso show "$base_oid:.gitattributes")" || whole unreadable
-  sed -E 's/([[:space:]])merge=binary([[:space:]]|$)/\1-merge\2/g; s/([[:space:]])merge=[^[:space:]]*/\1merge/g' <<<"$attrs" > "$ISO/info/attributes" || whole temp
+  sed -E 's/([[:space:]])merge=binary([[:space:]]|$)/\1-merge\2/g; s/([[:space:]])merge=binary([[:space:]]|$)/\1-merge\2/g; s/([[:space:]])merge=[^[:space:]]*/\1merge/g' <<<"$attrs" > "$ISO/info/attributes" || whole temp
 fi
 # A shallow clone: cut the history only where a parent really is missing, because a head fetched above can have brought it in.
 shallow="$(git rev-parse --path-format=absolute --git-path shallow)"
 if [[ -s "$shallow" ]]; then
+  bad=0
   while IFS= read -r c; do
-    iso rev-list --quiet --no-walk "$c^@" || printf '%s\n' "$c"
-  done < "$shallow" > "$ISO/cut"
-  mv "$ISO/cut" "$ISO/shallow"
+    iso rev-list --quiet --no-walk "$c^@" || printf '%s\n' "$c" || bad=1
+  done < "$shallow" > "$ISO/cut" || bad=1
+  { (( bad == 0 )) && mv "$ISO/cut" "$ISO/shallow"; } || whole temp
 fi
 
 ours="$head"
@@ -156,7 +159,7 @@ fi
 # ── one classify function for every member; its counters are the only inputs of the last line ──
 checked=0; conflicts=0
 classify() {  # classify <label> <oid> [<eta field>]: prints the member's line, if any
-  local label="$1" oid="$2" eta="${3:-}" out rc=0 tree line files="" bases b span
+  local label="$1" oid="$2" eta="${3:-}" out rc=0 tree line files="" bases b cut
   load diff --no-ext-diff --no-textconv --numstat "$oid...$ours"; load diff --no-ext-diff --no-textconv --numstat "$ours...$oid"
   out="$(iso merge-tree --write-tree --name-only --no-messages "$oid" "$ours")" || rc=$?
   tree="${out%%$'\n'*}"
@@ -166,8 +169,12 @@ classify() {  # classify <label> <oid> [<eta field>]: prints the member's line, 
   # commit between the heads and it is cut: every other common ancestor is then below it. With several bases, one can be below another
   # through a cut, so there the whole history has to be complete.
   if [[ -s "$ISO/shallow" ]]; then
-    span="$({ printf '%s\n' "$oid" "$ours"; [[ "$bases" == *$'\n'* ]] || sed 's/^/^/' <<<"$bases"; } | iso rev-list --stdin)" || span="$(<"$ISO/shallow")"
-    if grep -qxFf "$ISO/shallow" <<<"$span"; then printf 'unknown %s reason=unreadable\n' "$label"; return; fi
+    cut=0
+    if { printf '%s\n' "$oid" "$ours"; [[ "$bases" == *$'\n'* ]] || sed 's/^/^/' <<<"$bases"; } | iso rev-list --stdin > "$ISO/span"; then
+      grep -qxFf "$ISO/shallow" "$ISO/span" || cut=$?
+    fi
+    # Only 1 says that grep read both files and found no cut.
+    if (( cut != 1 )); then printf 'unknown %s reason=unreadable\n' "$label"; return; fi
   fi
   if (( rc == 1 )); then
     while IFS= read -r line; do
@@ -184,7 +191,7 @@ classify() {  # classify <label> <oid> [<eta field>]: prints the member's line, 
       1) printf 'unknown %s reason=stacked\n' "$label"; return ;;
       *) printf 'unknown %s reason=unreadable\n' "$label"; return ;;
     esac
-  done <<<"$bases"
+  done <<<"$bases" || { printf 'unknown %s reason=unreadable\n' "$label"; return; }
   checked=$((checked + 1))
 }
 

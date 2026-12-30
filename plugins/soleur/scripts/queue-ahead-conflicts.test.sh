@@ -138,8 +138,9 @@ at "$M2"; put a.txt entry on tip; E49="$(commit tip-entry)"; pull 49 "$E49"
 # the base branch alone says that dir2/bin is binary: both heads fork before that line exists
 at "$M0"; put dir2/bin 1 2 3 4 5 6 7 8 9; S0="$(commit before-the-attribute)"; put .gitattributes 'bin binary'; NB="$(commit marks-binary)"
 put .gitattributes 'bin merge=binary'; ND="$(commit names-the-binary-driver)"
+put .gitattributes 'bin merge=binary merge=binary'; N2="$(commit names-it-twice)"
 at "$S0"; put .gitattributes 'bin -merge' 'bin merge'; NT="$(commit takes-it-back)"
-g push -q "$ORIGIN" "$NB:refs/heads/rel/nb" "$ND:refs/heads/rel/nd" "$NT:refs/heads/rel/nt"
+g push -q "$ORIGIN" "$NB:refs/heads/rel/nb" "$ND:refs/heads/rel/nd" "$N2:refs/heads/rel/n2" "$NT:refs/heads/rel/nt"
 at "$S0"; put dir2/bin own 2 3 4 5 6 7 8 9; P50="$(commit bin-own)"; pull 50 "$P50"
 at "$S0"; put dir2/bin 1 2 3 4 5 6 7 8 entry; E51="$(commit bin-entry)"; pull 51 "$E51"
 # main moved past F0, the entry builds on that, and PR 52 puts the line back and merges a side branch from F0:
@@ -276,6 +277,7 @@ BINHIT="conflict ahead=#51 eta_min=1 files=dir2/bin
 $Q state=conflict pr=50 listed=2 checked=2"
 clone; BASE=rel/nb; api "$P50" null "51:1:$E51:60"; row "a file that only the base branch marks binary" 50 1 "$BINHIT"
 clone; BASE=rel/nd; api "$P50" null "51:1:$E51:60"; row "a file that the base branch gives the binary driver" 50 1 "$BINHIT"
+clone; BASE=rel/n2; api "$P50" null "51:1:$E51:60"; row "the binary driver named twice on one line" 50 1 "$BINHIT"
 clone; BASE=rel/nt; api "$P50" null "51:1:$E51:60"; row "a later bare merge line of the base branch takes -merge back" 50 0 "$Q state=clean pr=50 listed=1 checked=1"
 clone; git -C "$C" fetch -q --no-write-fetch-head origin refs/pull/20/head refs/pull/21/head; git -C "$C" replace --graft "$P20" "$M0"
 api "$P20" null "21:1:$E21:60"; row "a graft does not hide that two PRs are stacked" 20 2 "unknown ahead=#21 reason=stacked
@@ -332,10 +334,18 @@ $Q state=conflict pr=52 listed=2 checked=2"
 ROWN=$((ROWN + 1)); C="$ROOT/clone$ROWN"; git clone -q --depth 2 --branch own-52 "file://$ORIGIN" "$C"
 BASE=rel/f; api "$P52" null "53:1:$E53:60"; row "depth 2, the nearest merge base is cut off" 52 2 "unknown ahead=#53 reason=unreadable
 $Q state=unknown pr=52 listed=1 checked=0"
+deep() { ROWN=$((ROWN + 1)); C="$ROOT/clone$ROWN"; git clone -q --depth 2 --branch own-52 "file://$ORIGIN" "$C"; }
+deep; BASE=rel/f; api "$E53" null "52:1:$P52:60"; row "depth 2, the cut is on the side of the entry" 53 2 "unknown ahead=#52 reason=unreadable
+$Q state=unknown pr=53 listed=1 checked=0"
+mkdir -p "$ROOT/nogrep"; printf '#!/usr/bin/env bash\nexit 2\n' > "$ROOT/nogrep/grep"; chmod +x "$ROOT/nogrep/grep"
+deep; BASE=rel/f; api "$P52" null "53:1:$E53:60"; ENVV=(PATH="$ROOT/nogrep:$ROOT/bin:$PATH"); row "depth 2, a search for the cut that fails" 52 2 "unknown ahead=#53 reason=unreadable
+$Q state=unknown pr=52 listed=1 checked=0"
 cut() { ROWN=$((ROWN + 1)); C="$ROOT/clone$ROWN"; git clone -q --depth 1 --branch "$1" "file://$ORIGIN" "$C"; }
 clone; BASE=rel/g; api "$P54" null "55:1:$E55:60"; row "a PR that merged its base branch is clean in a full clone" 54 0 "$Q state=clean pr=54 listed=1 checked=1"
 cut old-g; BASE=rel/g; api "$P54" null "55:1:$E55:60"; row "depth 1, a hidden merge base is not reported as a conflict" 54 2 "unknown ahead=#55 reason=unreadable
 $Q state=unknown pr=54 listed=1 checked=0"
+cut old-g; BASE=rel/g; api "$E55" null "54:1:$P54:60"; row "depth 1, the cut is on the side of the entry, no false conflict" 55 2 "unknown ahead=#54 reason=unreadable
+$Q state=unknown pr=55 listed=1 checked=0"
 clone; BASE=rel/h; api "$P56" null "57:1:$E57:60"; row "a base branch with merges conflicts in a full clone" 56 1 "conflict ahead=#57 eta_min=1 files=dir5/f
 $Q state=conflict pr=56 listed=2 checked=2"
 cut old-h; BASE=rel/h; api "$P56" null "57:1:$E57:60"; row "depth 1, two merge bases with a cut below one of them" 56 2 "unknown ahead=#57 reason=unreadable
@@ -447,6 +457,9 @@ api "$P10" null "11:1:$E11:60" "12:2:$E12:60"; before="$(snap)"
 row "read-only run" 10 1 "conflict ahead=#11 eta_min=1 files=a.txt
 $Q state=conflict pr=10 listed=3 checked=3" --head "$C_OK"
 [[ -n "$before" && "$(snap)" == "$before" ]]; chk $? "refs, HEAD, index, FETCH_HEAD, config and working tree are unchanged" "before=[$before] after=[$(snap)]"
+clone; git -C "$C" config --add remote.origin.fetch '+refs/pull/*/head:refs/remotes/origin/pr/*'; api "$P10" null "12:1:$E12:60"; before="$(git -C "$C" for-each-ref)"
+row "a refspec for pull requests" 10 0 "$Q state=clean pr=10 listed=1 checked=1"
+[[ -n "$before" && "$(git -C "$C" for-each-ref)" == "$before" ]]; chk $? "a configured refspec for pull requests writes no ref" "after=[$(git -C "$C" for-each-ref)]"
 clone; api "$P10" null "11:1:$E11:60"; ENVV=(GIT_DIR=/nonexistent GIT_INDEX_FILE=/nonexistent/index)
 row "an inherited GIT_DIR does not redirect the reads" 10 1 "conflict ahead=#11 eta_min=1 files=a.txt
 $Q state=conflict pr=10 listed=2 checked=2"
@@ -458,7 +471,7 @@ _o="$(bash "$SUT" --help)"; _rc=$?
 # ── totals and the assertion floor ──
 echo ""
 echo "cases_run=$CASES_RUN passes=$passes fails=$fails"
-_min_cases=295
+_min_cases=311
 if [[ "$CASES_RUN" -lt "$_min_cases" ]]; then
   printf '[FATAL] assertion floor: only %s case(s) ran, floor is %s\n' "$CASES_RUN" "$_min_cases" >&2; exit 1
 fi
