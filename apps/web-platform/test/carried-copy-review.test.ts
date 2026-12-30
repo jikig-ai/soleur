@@ -18,6 +18,7 @@ const DAY = 24 * 60 * 60_000;
 
 let base = "";
 let root = "";
+const HOST = "web-3";
 let gone: unknown = false;
 const report = vi.fn();
 const reasons = () => report.mock.calls.map((c) => (c[1] as { tags: { reason: string } }).tags.reason);
@@ -35,7 +36,7 @@ const used = (id: string, daysAgo: number) => {
 const rpc: Rpc = { rpc: async () => ({ data: gone, error: null }) } as unknown as Rpc;
 const deps = (over: Partial<CarriedCopyReviewDeps> = {}): CarriedCopyReviewDeps => ({
   ...defaultCarriedCopyReviewDeps(),
-  identity: () => ({ id: "web-1", source: "web-host-key" }),
+  identity: () => ({ id: HOST, source: "web-host-key" }),
   now: () => NOW,
   service: () => rpc,
   paused: async () => ({ value: false, answered: true }),
@@ -113,7 +114,7 @@ it("an alert names the workspace only by the prefix of its keyed hash", async ()
     expect(err).toBeNull();
     expect(event).toMatchObject({ feature: "workspaces-luks", op: "workspaces-luks-drift" });
     expect(Object.keys(event.tags).sort()).toEqual(["host", "reason"]);
-    expect(event.extra).toEqual({ reason: event.tags.reason, host: "web-1", workspaceIdHashPrefix: idHashPrefix(A) });
+    expect(event.extra).toEqual({ reason: event.tags.reason, host: HOST, workspaceIdHashPrefix: idHashPrefix(A) });
   }
   const sent = JSON.stringify(report.mock.calls);
   for (const secret of [A, root, workspaceErasureTombstoneName(A).slice(0, 8)]) expect(sent).not.toContain(secret);
@@ -156,16 +157,17 @@ describe("the owner is gone", () => {
     expect(existsSync(join(root, A, "file"))).toBe(true);
   });
 
-  it.each<[string, Partial<CarriedCopyReviewDeps>, unknown]>([
-    ["erasures are paused", { paused: async () => ({ value: true, answered: true }) }, true],
-    ["the pause flag does not answer", { paused: async () => ({ value: false, answered: false }) }, true],
-    ["the volume is not proven", { rootProof: () => ({ ok: false, reason: "workspaces_root_not_dir" }) }, true],
-    ["there is no database client", { service: () => { throw new Error("x"); } }, true],
-    ["the answer is not exactly true", {}, "true"],
-  ])("nothing is erased when %s", async (_name, over, answer) => {
+  it.each<[string, Partial<CarriedCopyReviewDeps>, unknown, boolean]>([
+    ["erasures are paused", { paused: async () => ({ value: true, answered: true }) }, true, true],
+    ["the owner is there", {}, false, true],
+    ["the pause flag does not answer", { paused: async () => ({ value: false, answered: false }) }, true, false],
+    ["the volume is not proven", { rootProof: () => ({ ok: false, reason: "workspaces_root_not_dir" }) }, true, false],
+    ["there is no database client", { service: () => { throw new Error("x"); } }, true, false],
+    ["the database does not answer", { service: () => ({ rpc: async () => { throw new Error("x"); } }) as unknown as Rpc }, true, false],
+  ])("nothing is erased when %s", async (_name, over, answer, finished) => {
     carry(A, "carried-20261220T000000Z");
     gone = answer;
-    await review(over);
+    expect(await review(over)).toBe(finished);
     expect(existsSync(join(root, A, "file"))).toBe(true);
     expect(report).not.toHaveBeenCalled();
   });
@@ -183,9 +185,57 @@ describe("the owner is gone", () => {
 
 it("does nothing on a process that is not a known web host, such as the deploy's canary", async () => {
   carry(A, "carried-20260101T000000Z", "carry-stranded");
-  await review({ identity: () => ({ id: "web-1", source: "key-absent" }) });
+  await review({ identity: () => ({ id: HOST, source: "key-absent" }) });
   await review({ identity: () => ({ id: "laptop", source: "web-host-key" }) });
   expect(report).not.toHaveBeenCalled();
+});
+
+describe("a review that cannot finish", () => {
+  const HOURS = 60 * 60_000;
+  const unfinished = () => reasons().filter((reason) => reason === "carry_review_unfinished").length;
+
+  it("alerts at the second pass in a row and then daily, without a workspace", async () => {
+    vi.useFakeTimers();
+    rmSync(join(root, ".soleur-markers"), { recursive: true });
+    writeFileSync(join(root, ".soleur-markers"), "");
+    const { stop } = startCarriedCopyReview(deps());
+    await vi.advanceTimersByTimeAsync(5 * HOURS);
+    expect(unfinished()).toBe(0);
+    await vi.advanceTimersByTimeAsync(HOURS);
+    expect(unfinished()).toBe(1);
+    expect(report.mock.calls[0]?.[1]).toMatchObject({ extra: { reason: "carry_review_unfinished", host: HOST } });
+    expect(Object.keys((report.mock.calls[0]?.[1] as { extra: object }).extra).sort()).toEqual(["host", "reason"]);
+    await vi.advanceTimersByTimeAsync(23 * HOURS);
+    expect(unfinished()).toBe(1);
+    await vi.advanceTimersByTimeAsync(HOURS);
+    expect(unfinished()).toBe(2);
+    stop();
+  });
+
+  it("a pass that finishes in between starts the count again", async () => {
+    vi.useFakeTimers();
+    carry(A, "carried-20261220T000000Z");
+    const answers = [false, true, false, true];
+    const paused = async () => ({ value: false, answered: answers.shift() ?? true });
+    const { stop } = startCarriedCopyReview(deps({ paused }));
+    await vi.advanceTimersByTimeAsync(18 * HOURS);
+    expect(answers).toEqual([]);
+    expect(unfinished()).toBe(0);
+    stop();
+  });
+
+  it("one copy that fails does not end the review of the others", async () => {
+    carry(A, "carried-20260101T000000Z");
+    carry(B, "carried-20260101T000000Z");
+    let calls = 0;
+    const now = () => {
+      calls += 1;
+      if (calls === 1) throw new Error("x");
+      return NOW;
+    };
+    expect(await review({ now })).toBe(false);
+    expect(reasons()).toEqual(["carried_copy_overdue"]);
+  });
 });
 
 it("runs at startup, then every 6 hours, until it is stopped", async () => {

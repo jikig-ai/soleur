@@ -491,6 +491,7 @@ Nothing to decide now. You would only be asked to drain web-2 if the follow-up m
 **PR #14944 may merge on my three answers, subject to the merge conditions at the end.** Internal v1 ruling, 2026-12-30. This is draft material, not external counsel. File it as Addendum 4 to the audit; where they differ, this one wins.
 
 **Two corrections to what I was given or wrote earlier:**
+
 - **Not everything is off at merge.** The carry step is. The `last-session` file and the session-start fast-forward go live, so the PR body must say so.
 - **PA-8 does need a change.** My first ruling said it did not. New `--log-driver` flags in `ci-deploy.sh` fire re-verification triggers 2 and 4, and `scripts/lint-art30-reverification.sh` fails without a dated note. The text is in part C.
 
@@ -499,6 +500,7 @@ Nothing to decide now. You would only be asked to drain web-2 if the follow-up m
 **Decision: CONFIRMED.** Doubt about age removes only the `disconnected` verdict. The ordinary finding then decides.
 
 **Reason**
+
 - S2 and S3 exist so that doubt never destroys work. A copy proven saved has no work to lose.
 - Keeping it would break A11 and Art. 5(1)(e).
 
@@ -519,6 +521,7 @@ Nothing to decide now. You would only be asked to drain web-2 if the follow-up m
 **Reason:** it is the same pseudonym and the same recipient (Sentry), and it is needed to return a user's work.
 
 **Conditions**
+
 - Use `idHashPrefix`, never the unkeyed SHA-256 that names tombstones.
 - Send at startup, then at most daily per copy.
 - An alert for a carried copy whose owner is gone follows the same rule.
@@ -532,6 +535,7 @@ Nothing to decide now. You would only be asked to drain web-2 if the follow-up m
 > Once a host has run with `true`, only a deploy that reads exactly `false` may delete copies as before. Until such a deploy has completed its reap, every other value except `true`, including absent and `report`, is handled like an invalid value: nothing moves, every copy that is not of an erased workspace is marked and kept, and an alert fires before the reap.
 
 **Reason**
+
 - **User's loss:** it is silent and permanent. A missing value is a fault, not a decision to delete.
 - **Published text:** it will promise that unsaved work is not deleted at a redeploy. A lost setting would break that at once.
 - **Storage limitation:** the excess is temporary, on the same encrypted disk, and alerts at every deploy. Erased workspaces are still deleted.
@@ -539,6 +543,7 @@ Nothing to decide now. You would only be asked to drain web-2 if the follow-up m
 No check runs in this state, so saved copies are kept too. "Unsaved copies kept" would not be accurate.
 
 **Conditions**
+
 - **Q3-1.** The record that the host ran `true` sits on the same encrypted volume as the copies, so that it survives a host replacement. It names no workspace.
 - **Q3-2.** It is written before the first marker or move. If that fails, nothing moves and the invalid-value handling applies.
 - **Q3-3.** If it cannot be read, it counts as present. Only a completed `false` reap removes it.
@@ -547,6 +552,7 @@ No check runs in this state, so saved copies are kept too. "Unsaved copies kept"
 - **Q3-6.** Setting `false` after `true` needs the owner's typed go, and B5 applies.
 
 **Effect on earlier conditions**
+
 - **A1 and R1** now apply only to a host without the record. A host that never ran `true` still behaves exactly as today.
 - **B5:** the emergency stop is now removing the setting, which destroys nothing.
 - **B8** stands: an older `ci-deploy.sh` ignores the record and deletes.
@@ -578,7 +584,7 @@ No check runs in this state, so saved copies are kept too. "Unsaved copies kept"
 > **[2026-12-30 AMENDMENT (#14806, PR #14944 — fires on the merge of PR #14944; void if unmerged; does not depend on `WORKTREE_CARRY_UNSAVED`): saved work loaded into an existing working copy.** While `GIT_DATA_STORE_ENABLED` is on, a session start in a valid existing working copy also fetches that user's own saved work from the git-data store (PA-36) and fast-forwards the copy to it. Before this change only a fresh clone did so. **(b)** Within PA-2's existing purpose and basis: show the user their latest saved work, because two web hosts serve users and a copy on one can be older than work saved from the other. **(c)** No new category. The step never overwrites edited, staged, untracked or git-ignored files; it refuses instead. **(d)/(e)** No new recipient or transfer. If the step is refused, fails, or finds that the two versions have diverged, an `overlay-pending` marker is set, the user sees the existing notice, and an alert carries at most `reason`, `phase` and `user_id_hash` (PA-8). **(f)** Retention of the copy is unchanged. The marker is removed as part (f) of the 2026-12-11 amendment says. **Qualifies** Exception 3 of the 2026-12-26 amendment (#14696): a session start in an existing copy, not only one that is still cloning, can write that marker after its user was removed or deleted. The residual and its cure (#14711) are unchanged. **Re-open triggers:** the step reads another member's saved work; it overwrites a local file; the alert gains an identifier.]
 ```
 
-**Part C goes** at the end of the PA-8 retention cell. It follows "What the container logs is new and is recorded in (c)." and comes before the closing ` |`. It must state what the final code does, so correct the container count if it differs. Keep the date as a separate word, because the lint looks for one.
+**Part C goes** at the end of the PA-8 retention cell. It follows "What the container logs is new and is recorded in (c)." and comes before the closing `|`. It must state what the final code does, so correct the container count if it differs. Keep the date as a separate word, because the lint looks for one.
 
 ```text
  **[Re-verified 2026-12-30 (#14806; takes effect on the merge of PR #14944; void if unmerged).]** Triggers 2 and 4 were reviewed against the code. Trigger 2: `ci-deploy.sh` gains containers for the carry step (PA-2 amendment for PR #14944), each with `--log-driver none`, so their output reaches neither the host journal nor Better Stack. The four `--log-driver journald` sites are unchanged, and none sets `--log-opt`. Trigger 4: the new containers have no restart policy and are removed when they end. With `report` or `true`, the host logs one line of counts per redeploy, with no id, path or hash. Result: driver, sinks and retention are as recorded above.
@@ -594,6 +600,7 @@ No check runs in this state, so saved copies are kept too. "Unsaved copies kept"
 ### Verified and assumed
 
 **Read in this worktree**
+
 - **Verdict code:** `worktree-carry.ts` (uncommitted) and its test follow my answer to question 1.
 - **Age rule:** `classifyCopyAge` compares two fixed times, which is what makes the margin permanent.
 - **Prefix:** `idHashPrefix` is keyed; the tombstone name is not.
@@ -603,6 +610,7 @@ No check runs in this state, so saved copies are kept too. "Unsaved copies kept"
 - **GitHub, today:** #14945 is merged; #14949, #14950, #14711 and #14712 are open.
 
 **Assumed, not built yet**
+
 - The shell helper, the setting parser, the markers and the 6-hourly loop.
 - The fast-forward for existing copies, and the new containers and their flags.
 - `last-session` being written while the setting is absent.

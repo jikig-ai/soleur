@@ -215,7 +215,8 @@ describe("workspaces-luks-drift alert op/feature contract (#13365)", () => {
 
     // It gets the reporter injected, so the call has another name there.
     const reviewCalls = carriedReview.replaceAll("deps.report(", "reportSilentFallback(");
-    expect(extractReadinessLuksEmits(reviewCalls)).toEqual([{ firstArgNull: true, feature: FEATURE_TAG, op: ALERT_OP }]);
+    const reviewEmit = { firstArgNull: true, feature: FEATURE_TAG, op: ALERT_OP };
+    expect(extractReadinessLuksEmits(reviewCalls)).toEqual([reviewEmit, reviewEmit]); // per copy, and for a review that cannot finish
   });
 
   it("frequency_minutes is unique across EVERY .tf file in infra/sentry/ (Sentry POST-time dedup)", () => {
