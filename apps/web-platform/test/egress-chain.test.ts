@@ -114,7 +114,7 @@ import {
 } from "@/server/egress-chain/protocol";
 import { mintScopedInstallationToken, revokeInstallationToken, ScopedMintError } from "@/server/github-app";
 import { mirrorWithDebounce, reportSilentFallback, warnSilentFallback } from "@/server/observability";
-import { PRLIMIT_BIN } from "@/server/prlimit-bin";
+import { CHOOM_BIN, PRLIMIT_BIN } from "@/server/prlimit-bin";
 import { restVend } from "./helpers/vend-rest-fixture";
 
 import { matchAnyPath } from "./credential-broker/conformance/path-match";
@@ -522,12 +522,12 @@ describe("spawn order and outcome (R19)", () => {
     expect(refusedEvents()).toEqual([expect.objectContaining({ tags: { stage: "spawn-failed" } })]);
   });
 
-  it("the hook: through prlimit with RLIMIT_CORE 0 (CTO R2), node with a 128 MiB heap, the constant bundle path and --chain-dir only, detached (group leader), fd 3 piped (R10, R16)", async () => {
+  it("the hook: through choom, so the kernel ends the chain before the app (#14436), and prlimit with RLIMIT_CORE 0 (CTO R2), node with a 128 MiB heap, the constant bundle path and --chain-dir only, detached (group leader), fd 3 piped (R10, R16)", async () => {
     const { dir } = await live();
     const s = world.spawns[0];
-    expect(s.command).toBe(PRLIMIT_BIN);
-    expect(PRLIMIT_BIN).toBe("/usr/bin/prlimit");
-    expect(s.args).toEqual(["--core=0", "--", NODE, "--max-old-space-size=128", "--max-semi-space-size=4", HOOK_PATH, "--chain-dir", dir]);
+    expect(s.command).toBe(CHOOM_BIN);
+    expect([CHOOM_BIN, PRLIMIT_BIN]).toEqual(["/usr/bin/choom", "/usr/bin/prlimit"]);
+    expect(s.args).toEqual(["-n", "1000", "--", PRLIMIT_BIN, "--core=0", "--", NODE, "--max-old-space-size=128", "--max-semi-space-size=4", HOOK_PATH, "--chain-dir", dir]);
     expect(s.options.detached).toBe(true);
     expect(s.options.stdio).toEqual(["ignore", "pipe", "pipe", "pipe"]);
   });
@@ -2008,7 +2008,7 @@ describe("Gate B-3 item 13(b): zero heap/diagnostic flags and NODE_OPTIONS exclu
       else process.env.NODE_OPTIONS = saved;
     }
     const s = world.spawns[0];
-    expect(s.command).toBe(PRLIMIT_BIN);
+    expect(s.command).toBe(CHOOM_BIN);
     expect(s.args).toContain("--core=0");
     expect(s.args.filter((a) => /^--(heapsnapshot|report|diagnostic-report)/i.test(a))).toEqual([]);
     expect(HOOK_ENV_KEYS as readonly string[]).not.toContain("NODE_OPTIONS");
@@ -2022,10 +2022,11 @@ describe("Gate B-3 item 13(b): zero heap/diagnostic flags and NODE_OPTIONS exclu
 
 describe("host-wide concurrent chain cap (CTO-1, #13946 item 8a)", () => {
   const cid = (n: number) => `00000003-0000-4000-8000-${String(n).padStart(12, "0")}`;
+  const CAP = MAX_CONCURRENT_EGRESS_CHAINS;
 
-  it("exports MAX_CONCURRENT_EGRESS_CHAINS = 4, admits 4 live chains, and refuses a 5th before makeChainDir/mint with zero extra telemetry keys", async () => {
-    expect(MAX_CONCURRENT_EGRESS_CHAINS).toBe(4);
-    for (let i = 1; i <= 4; i += 1) {
+  it("exports MAX_CONCURRENT_EGRESS_CHAINS = 2 (#14436), admits that many live chains, and refuses the next before makeChainDir/mint with zero extra telemetry keys", async () => {
+    expect(MAX_CONCURRENT_EGRESS_CHAINS).toBe(2);
+    for (let i = 1; i <= CAP; i += 1) {
       await live(world, { conversationId: cid(i) });
     }
     const mintCallsBefore = world.mint.mock.calls.length;
@@ -2035,8 +2036,8 @@ describe("host-wide concurrent chain cap (CTO-1, #13946 item 8a)", () => {
     logged.length = 0;
     vi.mocked(reportSilentFallback).mockClear();
 
-    const fifth = await settle(spawnEgressChain(input(world, { conversationId: cid(5) }), { ...world.io(), statfsType }));
-    expect(fifth).toEqual({ ok: false, stage: "spawn-failed" });
+    const refusedOutcome = await settle(spawnEgressChain(input(world, { conversationId: cid(5) }), { ...world.io(), statfsType }));
+    expect(refusedOutcome).toEqual({ ok: false, stage: "spawn-failed" });
     expect(statfsType).not.toHaveBeenCalled();
     expect(world.mint.mock.calls.length).toBe(mintCallsBefore);
     expect(dirsUnder(world)).toEqual(dirsBefore);
@@ -2072,12 +2073,12 @@ describe("host-wide concurrent chain cap (CTO-1, #13946 item 8a)", () => {
     refuseEgressChain(cid(3), "scope-empty");
     refuseEgressChain(cid(4), "b1-refused", { workspaceId: "ws-1", condition: "store-absent" });
 
-    for (let i = 5; i <= 8; i += 1) {
+    for (let i = 5; i < 5 + CAP; i += 1) {
       await live(world, { conversationId: cid(i) });
     }
-    expect(isEgressChainLive(cid(8))).toBe(true);
+    expect(isEgressChainLive(cid(4 + CAP))).toBe(true);
 
-    // While cid(5) is mid-dispose (state === "disposing"), only 3 chains remain active so cid(9) is admitted.
+    // While cid(5) is mid-dispose (state === "disposing"), one slot is free, so cid(9) is admitted.
     // Capture observations inside world.kill (disposeEgressChain catches throws) and assert outside.
     let stateAtKill: string | undefined;
     let reentrantState: string | undefined;
@@ -2103,8 +2104,8 @@ describe("host-wide concurrent chain cap (CTO-1, #13946 item 8a)", () => {
     expect(isEgressChainLive(cid(9))).toBe(true);
   });
 
-  it("allows same-conversation re-spawn to supersede its own slot while at the 4-chain cap", async () => {
-    for (let i = 1; i <= 4; i += 1) {
+  it("allows same-conversation re-spawn to supersede its own slot while at the cap", async () => {
+    for (let i = 1; i <= CAP; i += 1) {
       await live(world, { conversationId: cid(i) });
     }
     const priorGen = egressChainStatus(cid(2))!.generation;
@@ -2114,27 +2115,27 @@ describe("host-wide concurrent chain cap (CTO-1, #13946 item 8a)", () => {
     expect(isEgressChainLive(cid(2))).toBe(true);
   });
 
-  it("admits at most 4 chains under concurrent Promise.all burst of 6 distinct conversations", async () => {
+  it("admits at most the cap under a concurrent Promise.all burst of two more distinct conversations", async () => {
     const outcomes = await settle(
-      Promise.all([1, 2, 3, 4, 5, 6].map((i) => spawnEgressChain(input(world, { conversationId: cid(i) }), world.io()))),
+      Promise.all(Array.from({ length: CAP + 2 }, (_, i) => i + 1).map((i) => spawnEgressChain(input(world, { conversationId: cid(i) }), world.io()))),
     );
     const okCount = outcomes.filter((o) => o.ok).length;
     const refused = outcomes.filter((o) => !o.ok);
-    expect(okCount).toBe(4);
+    expect(okCount).toBe(CAP);
     expect(refused).toEqual([
       { ok: false, stage: "spawn-failed" },
       { ok: false, stage: "spawn-failed" },
     ]);
-    expect(world.mint).toHaveBeenCalledTimes(4);
+    expect(world.mint).toHaveBeenCalledTimes(CAP);
     expect(logged.filter((l) => l.obj.op === "spawn-step-failed" && l.obj.step === "chain-cap")).toHaveLength(2);
   });
 
   it("recovers on next cold dispatch once a slot frees, and honors ioOverrides.maxConcurrentChains", async () => {
-    const customIo = () => ({ ...world.io(), maxConcurrentChains: 2 });
-    await expect(settle(spawnEgressChain(input(world, { conversationId: cid(1) }), customIo()))).resolves.toMatchObject({ ok: true });
-    await expect(settle(spawnEgressChain(input(world, { conversationId: cid(2) }), customIo()))).resolves.toMatchObject({ ok: true });
+    // One more than the default, so the default cannot satisfy this case.
+    const customIo = () => ({ ...world.io(), maxConcurrentChains: CAP + 1 });
+    for (const n of [1, 2, 4]) await expect(settle(spawnEgressChain(input(world, { conversationId: cid(n) }), customIo()))).resolves.toMatchObject({ ok: true });
 
-    // 3rd conversation refused while cap=2 is full.
+    // The next conversation is refused while the overridden cap is full.
     await expect(settle(spawnEgressChain(input(world, { conversationId: cid(3) }), customIo()))).resolves.toEqual({
       ok: false,
       stage: "spawn-failed",
@@ -2146,17 +2147,17 @@ describe("host-wide concurrent chain cap (CTO-1, #13946 item 8a)", () => {
     expect(isEgressChainLive(cid(3))).toBe(true);
   });
 
-  it("handles undefined maxConcurrentChains by falling back to 4, and fails closed on NaN or Infinity", async () => {
+  it("handles undefined maxConcurrentChains by falling back to the constant, and fails closed on NaN or Infinity", async () => {
     for (const badCap of [Number.NaN, Number.POSITIVE_INFINITY]) {
       const out = await settle(spawnEgressChain(input(world, { conversationId: cid(99) }), { ...world.io(), maxConcurrentChains: badCap }));
       expect(out).toEqual({ ok: false, stage: "spawn-failed" });
     }
-    for (let i = 1; i <= 4; i += 1) {
+    for (let i = 1; i <= CAP; i += 1) {
       await live(world, { conversationId: cid(i) });
     }
-    const fifth = await settle(
+    const overCap = await settle(
       spawnEgressChain(input(world, { conversationId: cid(5) }), { ...world.io(), maxConcurrentChains: undefined }),
     );
-    expect(fifth).toEqual({ ok: false, stage: "spawn-failed" });
+    expect(overCap).toEqual({ ok: false, stage: "spawn-failed" });
   });
 });

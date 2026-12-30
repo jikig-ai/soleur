@@ -84,6 +84,7 @@ import {
   type SandboxStepsResult,
 } from "./sdk-sandbox-driver.mjs";
 import { answerGraphql, Connection, type GraphNode, type GraphWorld } from "./graphql-stub";
+import { burstProblems, chainBudgetKb, createHold, HELD_BODIES, HELD_BODY_BYTES, peakProblems } from "./held-burst.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 /** The gh of the runner image, which measure.test.sh puts first on PATH. */
@@ -96,9 +97,9 @@ const OWN_REPO = "jikig-ai/soleur";
 const REAL_HOSTS = new Set([...GITHUB_INJECT_HOSTS, "objects.githubusercontent.com", "release-assets.githubusercontent.com"]);
 
 // R16 per-chain budget (CTO 2026-12-11, Phase 10 ruling in decision-challenges.md): the hook's VmHWM plus the injector's VmHWM.
-// G5 reopens if a CI run exceeds it: shrink the hook, never raise N to fit (N moves only with the infra values).
-const RSS_BUDGET_KB = 256 * 1024;
-const BUDGET_DERIVATION = "R16: (PROD_MEMORY_CAP 4096 - PROD_NODE_MAX_OLD_SPACE_MB 3072) MiB / 4 concurrent brokered chains = 256 MiB hook+injector VmHWM sum";
+// It moves only with the infra values and with the number of chains allowed at once, never to fit a run.
+const RSS_BUDGET_KB = chainBudgetKb(MAX_CONCURRENT_EGRESS_CHAINS);
+const BUDGET_DERIVATION = `R16: (PROD_MEMORY_CAP 4096 - PROD_NODE_MAX_OLD_SPACE_MB 3072) MiB / ${MAX_CONCURRENT_EGRESS_CHAINS} concurrent brokered chains = ${RSS_BUDGET_KB / 1024} MiB hook+injector VmHWM sum`;
 
 /** A child environment (no NODE_ENV requirement: every child here gets an explicit, minimal one). */
 type Env = Record<string, string | undefined>;
@@ -151,6 +152,8 @@ const S = {
   graphProblems: [] as string[],
   /** The comments the stub took, as `<path> <body>`. */
   comments: [] as string[],
+  /** Set while `rss-budget` sends its large bodies: holds the answer to each of them. */
+  hold: null as ReturnType<typeof createHold> | null,
   secrets: new Set<string>(),
 };
 const now = () => Number(process.hrtime.bigint() / 1_000_000n);
@@ -543,6 +546,13 @@ function startUpstream(gitRoot: string, fixture: string): Promise<http2.Http2Sec
           urlCarriesStandIn: [...S.secrets].some((s) => s.startsWith("soleur-stand-in-") && req.url.includes(s)),
           carried: secretsIn(req.rawHeaders, req.url, body),
         });
+        if (S.hold !== null && host === "github.com" && req.url === `/${PUBLIC_REPO}.git/git-upload-pack`) {
+          S.hold.arrive(body.length, () => {
+            res.writeHead(200, { "content-type": "application/x-git-upload-pack-result" });
+            res.end();
+          });
+          return;
+        }
         if (req.url.includes("/b3-force-502/")) {
           res.writeHead(502, { "content-type": "text/plain" });
           res.end("upstream bad gateway");
@@ -968,6 +978,20 @@ ROWS["chain-live"] = async ({ main: c }) => {
   return { verdict: verdict(ok), expected: { ok: true, state: "live", hookHeap: "--max-old-space-size=128 --max-semi-space-size=4", injectorInHookGroup: true, chainDirMode: "700" }, observed };
 };
 
+/** #14436: when the container runs out of memory the kernel ends the chain, not the app that spawned it: the hook is started through
+ *  `choom -n 1000`, the injector inherits it, and this process, which stands for the app, keeps its own value. */
+ROWS["oom-order"] = async ({ main: c }) => {
+  const score = (pid: number | "self"): number | null => {
+    try {
+      return Number(readFileSync(`/proc/${pid}/oom_score_adj`, "latin1").trim());
+    } catch {
+      return null;
+    }
+  };
+  const observed = { hook: c.hookPid > 0 ? score(c.hookPid) : null, injector: c.injectorPid > 0 ? score(c.injectorPid) : null, app: score("self") };
+  return { verdict: verdict(observed.hook === 1000 && observed.injector === 1000 && observed.app !== null && observed.app < 1000), expected: { hook: 1000, injector: 1000, app: "< 1000" }, observed };
+};
+
 /** CTO R2 (D2, Gate B-3): the hook is spawned through `prlimit --core=0`, and the injector inherits the limit from it, so
  *  RLIMIT_CORE is 0 for both (they hold decrypted request bodies or the scoped token). Soft and hard are both 0. That stops a
  *  core file only when the host `core_pattern` is not a pipe; a piped handler gets the image regardless and must honour the
@@ -1118,6 +1142,8 @@ ROWS["b3-real-output-scrub"] = async ({ main: c }) => {
 };
 
 /** AC-B11, AC-L3, Q6, ADR-325 item 4: what each process holds in its env and argv. */
+/** `INJECTOR_ENV` in main.ts, as `/proc/<pid>/environ` shows it. */
+const INJECTOR_ENV = ["PATH=/usr/local/bin:/usr/bin:/bin", "GOMEMLIMIT=64MiB", "GOGC=50"];
 ROWS["process-env-argv"] = async ({ main: c }) => {
   const markers = [process.env.SENTRY_USERID_PEPPER ?? "", process.env.SUPABASE_SERVICE_ROLE_KEY ?? ""].filter(Boolean);
   const holds = (pid: number, s: string) => [...procEnviron(pid), ...procArgv(pid)].some((x) => x.includes(s));
@@ -1125,7 +1151,7 @@ ROWS["process-env-argv"] = async ({ main: c }) => {
   const observed = {
     markersSet: markers.length,
     hookEnvKeys: procEnviron(c.hookPid).map((e) => e.split("=")[0]),
-    injectorEnvKeys: procEnviron(c.injectorPid).map((e) => e.split("=")[0]),
+    injectorEnv: procEnviron(c.injectorPid),
     forwarderEnvKeys: procEnviron(c.forwarder.pid).map((e) => e.split("=")[0]).sort(),
     hookHoldsPepperOrSupabaseKey: markers.some((m) => holds(c.hookPid, m)),
     hookHoldsACredential: credentials.some((s) => holds(c.hookPid, s)),
@@ -1135,12 +1161,12 @@ ROWS["process-env-argv"] = async ({ main: c }) => {
   const ok =
     markers.length === 2 &&
     JSON.stringify(observed.hookEnvKeys) === '["PATH"]' &&
-    JSON.stringify(observed.injectorEnvKeys) === '["PATH"]' &&
+    JSON.stringify(observed.injectorEnv) === JSON.stringify(INJECTOR_ENV) &&
     !observed.hookHoldsPepperOrSupabaseKey &&
     !observed.hookHoldsACredential &&
     !observed.injectorHoldsACredential &&
     !observed.forwarderHoldsAChainCredential;
-  return { verdict: verdict(ok), expected: { hookEnvKeys: ["PATH"], injectorEnvKeys: ["PATH"], hookHoldsPepperOrSupabaseKey: false, anyProcessHoldsAChainCredential: false }, observed };
+  return { verdict: verdict(ok), expected: { hookEnvKeys: ["PATH"], injectorEnv: INJECTOR_ENV, hookHoldsPepperOrSupabaseKey: false, anyProcessHoldsAChainCredential: false }, observed };
 };
 
 /** AC-B3 positive control, C15, `modified_request` echo, the recorded request (audit) and the no-secrets-stage forwarder leg. */
@@ -1677,8 +1703,30 @@ async function graphqlBurst(c: Chain, body: string, count: number): Promise<{ st
   return { statuses, ms: r.ms };
 }
 
-/** R16: hook + injector RSS against the per-chain budget, after the rows above ran their traffic through this chain, and after 400
- *  GraphQL queries at the limits of the read check and a fragment bomb (#14892). */
+/** 11 large git requests to a public repository, held by the upstream until all are in: every copy the hook and the injector keep
+ *  of a body is in memory at once. The hook does not parse such a body, so this is the cost of carrying it. 11 is a load and not
+ *  a worst case: nothing limits how many bodies a session holds open yet (a condition of the switch-on, #13946). */
+async function heldBurst(c: Chain) {
+  const file = join(c.home, "held-body");
+  writeFileSync(file, Buffer.alloc(HELD_BODY_BYTES, 0x63));
+  const peaks = () => ({ hookPeakKb: procStatusKb(c.hookPid, "VmHWM"), injectorPeakKb: procStatusKb(c.injectorPid, "VmHWM") });
+  const before = peaks();
+  let whileHeld: ReturnType<typeof peaks> | null = null;
+  resetRecords();
+  const hold = createHold({ whileFull: () => void (whileHeld = peaks()) });
+  S.hold = hold;
+  try {
+    const answers = await Promise.all(Array.from({ length: HELD_BODIES }, () =>
+      curl(c, `https://github.com/${PUBLIC_REPO}.git/git-upload-pack`, ["-X", "POST", "-H", "Content-Type: application/x-git-upload-pack-request", "-H", "Expect:", "--data-binary", `@${file}`], 60)));
+    const burst = { sent: answers.length, statuses: answers.map((a) => a.status), hold: hold.result() };
+    return { burst, bodyBytes: HELD_BODY_BYTES, before, whileHeld, after: peaks(), clean: S.upstream.every((u) => clean(u)) };
+  } finally {
+    S.hold = null;
+  }
+}
+
+/** R16: hook + injector RSS against the per-chain budget, after the rows above ran their traffic through this chain, after 400
+ *  GraphQL queries at the limits of the read check and a fragment bomb (#14892), and after 11 large bodies at once (#14436). */
 ROWS["rss-budget"] = async ({ main: c }) => {
   const before = { hookPeakKb: procStatusKb(c.hookPid, "VmHWM"), injectorPeakKb: procStatusKb(c.injectorPid, "VmHWM") };
   resetRecords();
@@ -1691,13 +1739,20 @@ ROWS["rss-budget"] = async ({ main: c }) => {
     credentialed: sent.filter((u) => credentialed(c, u)).length, smallestNewBody: Math.min(...sent.map((u) => u.bodyBytes)),
   };
   const burstOk = passed.statuses["200"] === 400 && bombs.statuses["403"] === 40 && graphql.upstream === 400 && graphql.upstreamAfterBombs === 400 && graphql.credentialed === 400 && graphql.smallestNewBody > 30_000;
+  const held = await heldBurst(c);
   const observed = {
-    hookRssKb: procStatusKb(c.hookPid, "VmRSS"), hookPeakKb: procStatusKb(c.hookPid, "VmHWM"),
-    injectorRssKb: procStatusKb(c.injectorPid, "VmRSS"), injectorPeakKb: procStatusKb(c.injectorPid, "VmHWM"),
-    forwarderRssKb: procStatusKb(c.forwarder.pid, "VmRSS"), budgetKb: RSS_BUDGET_KB, derivation: BUDGET_DERIVATION, before, graphql,
+    injectorSha256: sha256(readFileSync(EGRESS_INJECTOR_PATH)),
+    hookRssKb: procStatusKb(c.hookPid, "VmRSS"), hookPeakKb: held.after.hookPeakKb,
+    injectorRssKb: procStatusKb(c.injectorPid, "VmRSS"), injectorPeakKb: held.after.injectorPeakKb,
+    forwarderRssKb: procStatusKb(c.forwarder.pid, "VmRSS"), budgetKb: RSS_BUDGET_KB, derivation: BUDGET_DERIVATION, before, graphql, held,
   };
   const peak = observed.hookPeakKb + observed.injectorPeakKb;
-  return { verdict: verdict(burstOk && observed.hookRssKb > 0 && observed.injectorRssKb > 0 && peak <= RSS_BUDGET_KB), expected: { hookPlusInjectorPeakKb: `<= ${RSS_BUDGET_KB}`, graphql: "400 answers of 200, 40 refusals, and only the hook's text upstream" }, observed: { ...observed, hookPlusInjectorPeakKb: peak } };
+  const problems = [...(burstOk ? [] : ["the GraphQL queries did not answer as expected"]), ...burstProblems(held.burst), ...(held.clean ? [] : ["a large body left with a credential"]), ...peakProblems({ hook: observed.hookPeakKb, injector: observed.injectorPeakKb }, RSS_BUDGET_KB)];
+  return {
+    verdict: verdict(problems.length === 0),
+    expected: { hookPlusInjectorPeakKb: `<= ${RSS_BUDGET_KB}`, graphql: "400 answers of 200, 40 refusals, and only the hook's text upstream", heldAtOnce: HELD_BODIES },
+    observed: { ...observed, hookPlusInjectorPeakKb: peak, headroomKb: RSS_BUDGET_KB - peak, problems },
+  };
 };
 
 /** B-9 (gRPC error), R3, AC-B10b, AC-B5, AC-B11 no-respawn: a killed hook marks the chain dead and disposes it; the forwarder's
@@ -1865,8 +1920,8 @@ ROWS["pc-release-download"] = async () => {
   }
 };
 
-/** PR-3d3a Battery 4 (host side, #13946 item 8b): 4 concurrent live chains + 5th refused at chain-cap + VmHWM sum. */
-ROWS["concurrent-4-chains-cap"] = async () => {
+/** PR-3d3a Battery 4 (host side, #13946 item 8b): as many live chains as allowed + the next refused at chain-cap + VmHWM sum. */
+ROWS["concurrent-chains-cap"] = async () => {
   const chains: Chain[] = [];
   const capSteps: string[] = [];
   const prevLevel = logger.level;
@@ -1887,10 +1942,10 @@ ROWS["concurrent-4-chains-cap"] = async () => {
       return origWrite(chunk);
     };
   }
-  let fifth: Chain | null = null;
+  let overCap: Chain | null = null;
   try {
     const settled = await Promise.allSettled(
-      [0, 1, 2, 3].map(async (i) => {
+      Array.from({ length: MAX_CONCURRENT_EGRESS_CHAINS }, async (_, i) => {
         const startedChain = await startChain(`cap-${i}`, { repositories: ["o/r"], tokenRepositoryNames: ["r"] });
         chains.push(startedChain);
         return startedChain;
@@ -1899,7 +1954,7 @@ ROWS["concurrent-4-chains-cap"] = async () => {
     const rejected = settled.find((s): s is PromiseRejectedResult => s.status === "rejected");
     if (rejected) throw rejected.reason;
     const liveChains = chains.filter((c) => c.ok && egressChainStatus(c.conversationId)?.state === "live");
-    fifth = await startChain("cap-fifth", { repositories: ["o/r"], tokenRepositoryNames: ["r"] });
+    overCap = await startChain("cap-over", { repositories: ["o/r"], tokenRepositoryNames: ["r"] });
     resetRecords();
     const responses = await Promise.all(
       liveChains.map((c) => curl(c, "https://api.github.com/repos/o/r", ["-H", `Authorization: token ${c.standIn}`])),
@@ -1922,8 +1977,8 @@ ROWS["concurrent-4-chains-cap"] = async () => {
     const observed = {
       maxConcurrentChains: MAX_CONCURRENT_EGRESS_CHAINS,
       liveChains: liveChains.length,
-      fifthOk: fifth.ok,
-      fifthStage: fifth.stage,
+      overCapOk: overCap.ok,
+      overCapStage: overCap.stage,
       capStepLogged: capSteps.includes("chain-cap"),
       allTraffic200: responses.length === MAX_CONCURRENT_EGRESS_CHAINS && responses.every((r) => r.status === 200),
       hookPlusInjectorVmHwmKb,
@@ -1933,14 +1988,14 @@ ROWS["concurrent-4-chains-cap"] = async () => {
     };
     const ok =
       liveChains.length === MAX_CONCURRENT_EGRESS_CHAINS &&
-      !fifth.ok &&
-      fifth.stage === "spawn-failed" &&
+      !overCap.ok &&
+      overCap.stage === "spawn-failed" &&
       observed.capStepLogged &&
       observed.allTraffic200 &&
       hookPlusInjectorVmHwmKb > 0;
     return {
       verdict: verdict(ok),
-      expected: { liveChains: MAX_CONCURRENT_EGRESS_CHAINS, fifthOk: false, fifthStage: "spawn-failed", capStepLogged: true, allTraffic200: true },
+      expected: { liveChains: MAX_CONCURRENT_EGRESS_CHAINS, overCapOk: false, overCapStage: "spawn-failed", capStepLogged: true, allTraffic200: true },
       observed,
     };
   } finally {
@@ -1948,7 +2003,7 @@ ROWS["concurrent-4-chains-cap"] = async () => {
       stream.write = origWrite;
       logger.level = prevLevel;
     }
-    if (fifth) endChain(fifth);
+    if (overCap) endChain(overCap);
     for (const c of chains) endChain(c);
   }
 };
@@ -2836,20 +2891,20 @@ async function packNpmPackage(): Promise<Buffer> {
   return readFileSync(out);
 }
 
-const MAIN_ROWS = ["chain-live", "core-dump-limits", "b3-real-output-scrub", "process-env-argv", "read-vends-c15", "f95-stand-in-position", "off-allowlist-refused",
+const MAIN_ROWS = ["chain-live", "core-dump-limits", "oom-order", "b3-real-output-scrub", "process-env-argv", "read-vends-c15", "f95-stand-in-position", "off-allowlist-refused",
   "forward-foreign-api-read", "forward-foreign-clone", "forward-no-credential-targets", "inject-both-formats", "own-list-pagination", "upgrade-pipelined",
   "plain-http-refused", "g8-host-mismatch", "empty-header-map", "type-file-reread", "push-approval", "push-over-cap", "tunnel-listen-l20", "bwrap-chain-dir", "rss-budget"];
 const ORDER = [...MAIN_ROWS, "revocation-flag-off", "revocation-web-off", "channel-timeout", "hook-killed-latch", "hook-hung-watchdog", "dispose-web-off",
-  "concurrent-4-chains-cap", "sdk-d-trust", "sdk-prompt-addendum-matrix", "sdk-redirect-and-npm",
+  "concurrent-chains-cap", "sdk-d-trust", "sdk-prompt-addendum-matrix", "sdk-redirect-and-npm",
   "sdk-source-archive", "sdk-release-download", "sdk-actions-log", "sdk-read-commands", "sdk-search-and-fields", "sdk-graphql-stub", "sdk-graphql-refusals", "sdk-open-pull-request", "sdk-npm-install", "sdk-other-repositories", "lfs-get-through-chain",
   "refused-open-reads", "refused-open-web-off", "pc-tarball-redirect", "pc-release-download", "pc-graphql-reads"];
 /** The ids once more, as one literal: a row dropped from `ROWS` and from the order together still fails the run (PR-3e). */
 const PINNED_ROWS = `
-chain-live core-dump-limits b3-real-output-scrub process-env-argv read-vends-c15 f95-stand-in-position off-allowlist-refused
+chain-live core-dump-limits oom-order b3-real-output-scrub process-env-argv read-vends-c15 f95-stand-in-position off-allowlist-refused
 forward-foreign-api-read forward-foreign-clone forward-no-credential-targets inject-both-formats own-list-pagination upgrade-pipelined
 plain-http-refused g8-host-mismatch empty-header-map type-file-reread push-approval push-over-cap tunnel-listen-l20 bwrap-chain-dir rss-budget
 revocation-flag-off revocation-web-off channel-timeout hook-killed-latch hook-hung-watchdog dispose-web-off
-concurrent-4-chains-cap sdk-d-trust sdk-prompt-addendum-matrix sdk-redirect-and-npm
+concurrent-chains-cap sdk-d-trust sdk-prompt-addendum-matrix sdk-redirect-and-npm
 sdk-source-archive sdk-release-download sdk-actions-log sdk-read-commands sdk-search-and-fields sdk-graphql-stub sdk-graphql-refusals sdk-open-pull-request sdk-npm-install sdk-other-repositories lfs-get-through-chain
 refused-open-reads refused-open-web-off pc-tarball-redirect pc-release-download pc-graphql-reads
 `.trim().split(/\s+/);
@@ -2959,9 +3014,9 @@ async function main(): Promise<number> {
   for (let idx = 0; idx < rows.length; idx++) {
     const id = rows[idx];
     console.log(`SESSION_ROW_START row=${id}`);
-    // Release the shared `main` chain before `concurrent-4-chains-cap` (which requires all 4 slots free)
+    // Release the shared `main` chain before `concurrent-chains-cap` (which requires every slot free)
     // or once no remaining row needs it; a later MAIN_ROW re-creates `main` lazily if custom `--rows` puts one after.
-    if (main && (id === "concurrent-4-chains-cap" || !rows.slice(idx).some((r) => MAIN_ROWS.includes(r)))) {
+    if (main && (id === "concurrent-chains-cap" || !rows.slice(idx).some((r) => MAIN_ROWS.includes(r)))) {
       endChain(main);
       main = null;
     }

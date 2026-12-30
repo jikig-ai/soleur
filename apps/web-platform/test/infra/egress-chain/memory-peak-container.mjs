@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Container-scoped cgroup v2 `memory.peak` measurement under the live <= 4 concurrent chain cap
+ * Container-scoped cgroup v2 `memory.peak` measurement under the live cap of concurrent chains
  * (#11637 / #13946 item 8b, CTO-11).
  *
  * Pure Node ESM using Node built-ins ONLY (zero devDependencies / zero tsx) so it runs directly inside
@@ -15,11 +15,11 @@
  *   - /app/infra/egress-hook.mjs
  *   - /app/infra/egress-forwarder.mjs
  *
- * Spawns 4 concurrent live chains bounded at `HARNESS_CAP_BOUND = 4` (matching production `MAX_CONCURRENT_EGRESS_CHAINS = 4`,
- * whose real `spawnEgressChain` cap enforcement is tested in `session-rows.ts` `concurrent-4-chains-cap`),
- * drives concurrent HTTPS/CONNECT traffic across all 4 chains against an in-container stub gateway & stub upstream,
+ * Spawns as many live chains as production allows at once (`CHAINS_AT_ONCE`, held equal to `MAX_CONCURRENT_EGRESS_CHAINS` by
+ * `held-burst.test.ts`; the real `spawnEgressChain` cap is tested in `session-rows.ts` `concurrent-chains-cap`),
+ * drives concurrent HTTPS/CONNECT traffic across all of them against an in-container stub gateway & stub upstream,
  * reads `/sys/fs/cgroup/memory.peak` fail-closed, asserts `< 4096 MiB`, records headroom against the 1024 MiB
- * R16 4-chain share, cleans up all processes and tmpfs dirs, and prints structured output.
+ * R16 share of all chains, cleans up all processes and tmpfs dirs, and prints structured output.
  */
 import { spawn } from "node:child_process";
 import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from "node:crypto";
@@ -30,16 +30,18 @@ import { dirname, join } from "node:path";
 import tls from "node:tls";
 import { fileURLToPath } from "node:url";
 
+import { CHAINS_AT_ONCE } from "./held-burst.mjs";
+
 const EGRESS_CHAIN_ROOT = "/dev/shm/soleur-egress-chain";
 const EGRESS_INJECTOR_PATH = "/app/bin/egress-injector";
 const EGRESS_HOOK_PATH = "/app/infra/egress-hook.mjs";
 const EGRESS_FORWARDER_PATH = "/app/infra/egress-forwarder.mjs";
+const CHOOM_BIN = "/usr/bin/choom";
 const PRLIMIT_BIN = "/usr/bin/prlimit";
 const INJECT_HOSTS = Object.freeze(["github.com", "api.github.com", "uploads.github.com", "codeload.github.com"]);
-// Local harness bound matching production MAX_CONCURRENT_EGRESS_CHAINS = 4 (real production cap enforcement is tested in session-rows.ts `concurrent-4-chains-cap`).
-const HARNESS_CAP_BOUND = 4;
+const HARNESS_CAP_BOUND = CHAINS_AT_ONCE;
 const CONTAINER_LIMIT_BYTES = 4096 * 1024 * 1024;
-const R16_FOUR_CHAIN_SHARE_MIB = 1024;
+const R16_ALL_CHAINS_SHARE_MIB = 1024;
 const VEND_BODY_CAP_BYTES = 3 * 1024 * 1024;
 const UPSTREAM_DENY_CIDRS = ["0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16"];
 const CGROUP_MEMORY_PEAK_PATH = "/sys/fs/cgroup/memory.peak";
@@ -512,13 +514,9 @@ async function spawnRealChain(index, infra) {
       renderInjectorConfig({ dir: chainDir, tunnelPort, httpPort, httpsPort, metricsPort, forwarderPort: fwdPort, upstreamCredential, credentialStandIn: standIn }),
     );
 
-    // 3. Spawn baked hook bundle through prlimit --core=0
-    const usePrlimit = existsSync(PRLIMIT_BIN);
-    const spawnCmd = usePrlimit ? PRLIMIT_BIN : process.execPath;
-    const spawnArgs = usePrlimit
-      ? ["--core=0", "--", process.execPath, "--max-old-space-size=128", "--max-semi-space-size=4", EGRESS_HOOK_PATH, "--chain-dir", chainDir]
-      : ["--max-old-space-size=128", "--max-semi-space-size=4", EGRESS_HOOK_PATH, "--chain-dir", chainDir];
-    hook = spawn(spawnCmd, spawnArgs, {
+    // 3. Spawn baked hook bundle as production does. An image without choom or prlimit fails here, as it would there.
+    const node = [process.execPath, "--max-old-space-size=128", "--max-semi-space-size=4", EGRESS_HOOK_PATH, "--chain-dir", chainDir];
+    hook = spawn(CHOOM_BIN, ["-n", "1000", "--", PRLIMIT_BIN, "--core=0", "--", ...node], {
       detached: true,
       env: { PATH: "/usr/local/bin:/usr/bin:/bin" },
       stdio: ["ignore", "pipe", "pipe", "pipe"],
@@ -706,20 +704,20 @@ async function main() {
   const infra = await startStubInfra();
   const spawned = [];
   try {
-    // Spawn 4 concurrent live chains simultaneously (matching production MAX_CONCURRENT_EGRESS_CHAINS = 4)
-    const outcomes = await Promise.all([0, 1, 2, 3].map((i) => spawnRealChain(i, infra)));
+    // Spawn as many live chains as production allows, simultaneously
+    const outcomes = await Promise.all(Array.from({ length: HARNESS_CAP_BOUND }, (_, i) => spawnRealChain(i, infra)));
     for (const o of outcomes) {
-      if (!o.ok) throw new Error(`expected 4 concurrent chains to spawn; failed stage=${o.stage}`);
+      if (!o.ok) throw new Error(`expected ${HARNESS_CAP_BOUND} concurrent chains to spawn; failed stage=${o.stage}`);
       spawned.push(o.handle);
     }
 
-    // Local harness bound check (production MAX_CONCURRENT_EGRESS_CHAINS = 4 enforcement is tested in session-rows.ts `concurrent-4-chains-cap`)
-    const fifth = await spawnRealChain(4, infra);
-    if (fifth.ok || fifth.stage !== "harness-bound" || fifth.step !== "harness-cap") {
-      throw new Error(`expected 5th spawn to stop at harness cap bound; got ${JSON.stringify(fifth)}`);
+    // Local harness bound check
+    const overCap = await spawnRealChain(HARNESS_CAP_BOUND, infra);
+    if (overCap.ok || overCap.stage !== "harness-bound" || overCap.step !== "harness-cap") {
+      throw new Error(`expected the next spawn to stop at the harness cap bound; got ${JSON.stringify(overCap)}`);
     }
 
-    // Drive concurrent HTTP/CONNECT requests across all 4 chains simultaneously
+    // Drive concurrent HTTP/CONNECT requests across all chains simultaneously
     const traffic = await Promise.all(
       spawned.map(async (c) => {
         const proxyAuth = `${c.workspaceId}:${c.forwarderToken}`;
@@ -768,15 +766,15 @@ async function main() {
     const memoryPeakBytes = readMemoryPeakBytesFailClosed();
     const memoryPeakMiB = Number((memoryPeakBytes / (1024 * 1024)).toFixed(2));
     const headroomVsContainerMiB = Number((4096 - memoryPeakMiB).toFixed(2));
-    const headroomVsR16ShareMiB = Number((R16_FOUR_CHAIN_SHARE_MIB - memoryPeakMiB).toFixed(2));
+    const headroomVsR16ShareMiB = Number((R16_ALL_CHAINS_SHARE_MIB - memoryPeakMiB).toFixed(2));
     const sumHookInjectorVmHwmKb = traffic.reduce((acc, t) => acc + t.hookVmHwmKb + t.injectorVmHwmKb, 0);
     const sumAllChainsVmHwmKb = traffic.reduce((acc, t) => acc + t.hookVmHwmKb + t.injectorVmHwmKb + t.forwarderVmHwmKb, 0);
 
-    // `allowlistedStatus` is expected to be 502 because the unprivileged container cannot install stub `upstreamCa` into `/etc/ssl/certs` and the hook strips env to `PATH`, so `apiGwConnects >= 4` + `flagReads >= 2` is the `CONTINUE` proof.
+    // `allowlistedStatus` is expected to be 502 because the unprivileged container cannot install stub `upstreamCa` into `/etc/ssl/certs` and the hook strips env to `PATH`, so one gateway connect per chain + `flagReads >= 2` is the `CONTINUE` proof.
     const trafficOk =
-      traffic.length === 4 &&
+      traffic.length === HARNESS_CAP_BOUND &&
       traffic.every((t) => t.nonInjectStatus === 200 && t.offAllowlistStatus === 403 && t.flagReads >= 2 && t.refusedAudits >= 1 && t.hookVmHwmKb > 0 && t.injectorVmHwmKb > 0) &&
-      apiGwConnects >= 4;
+      apiGwConnects >= HARNESS_CAP_BOUND;
     const memoryOk = memoryPeakBytes < CONTAINER_LIMIT_BYTES;
     const verdict = trafficOk && memoryOk ? "pass" : "fail";
 
@@ -785,14 +783,14 @@ async function main() {
       verdict,
       liveChains: spawned.length,
       harnessCapBound: HARNESS_CAP_BOUND,
-      harnessFifthCheck: { stage: fifth.stage, step: fifth.step },
+      harnessOverCapCheck: { stage: overCap.stage, step: overCap.step },
       apiGatewayConnectsFromInjectors: apiGwConnects,
       cgroupMemoryPeakPath: CGROUP_MEMORY_PEAK_PATH,
       memoryPeakBytes,
       memoryPeakMiB,
       containerLimitBytes: CONTAINER_LIMIT_BYTES,
       containerLimitMiB: 4096,
-      r16FourChainShareMiB: R16_FOUR_CHAIN_SHARE_MIB,
+      r16AllChainsShareMiB: R16_ALL_CHAINS_SHARE_MIB,
       headroomVsContainerMiB,
       headroomVsR16ShareMiB,
       sumHookInjectorVmHwmKb,

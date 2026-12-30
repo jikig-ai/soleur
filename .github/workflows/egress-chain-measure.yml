@@ -205,9 +205,9 @@ jobs:
           fi
           echo "EGRESS_CHAIN_MEASURE row=runner-git-lfs version=3.6.1"
 
-      # PR-3d3a (item 8b, CTO-11): container-scoped cgroup v2 /sys/fs/cgroup/memory.peak under 4 concurrent live chains
-      # + 5th chain-cap refusal inside the production runner image (plain Node ESM, zero devDependencies).
-      - name: Measure container cgroup v2 memory.peak under 4 concurrent chains (CTO-11)
+      # PR-3d3a (item 8b, CTO-11): container-scoped cgroup v2 /sys/fs/cgroup/memory.peak under as many live chains as production
+      # allows + the next one's refusal inside the production runner image (plain Node ESM, zero devDependencies).
+      - name: Measure container cgroup v2 memory.peak under all allowed chains (CTO-11)
         run: |
           set -euo pipefail
           out_file="$RUNNER_TEMP/memory-peak-container.out"
@@ -220,7 +220,7 @@ jobs:
             exit 1
           fi
           {
-            echo "### Container cgroup v2 \`memory.peak\` (4 Concurrent Chains, \`--memory 4096m\`)"
+            echo "### Container cgroup v2 \`memory.peak\` (all allowed chains, \`--memory 4096m\`)"
             echo ""
             echo "\`${summary_line}\`"
             echo ""

@@ -85,7 +85,7 @@ import { mintScopedInstallationToken, revokeInstallationToken, ScopedMintError }
 import { errnoCode, errorClass } from "./errno-code";
 import { createChildLogger } from "./logger";
 import { MIRROR_DEBOUNCE_MS, mirrorWithDebounce, reportSilentFallback } from "./observability";
-import { PRLIMIT_BIN } from "./prlimit-bin";
+import { CHOOM_BIN, PRLIMIT_BIN } from "./prlimit-bin";
 
 const log = createChildLogger("egress-chain");
 
@@ -169,8 +169,10 @@ const READY_POLL_MS = 50;
 export const FIRST_PROBE_TIMEOUT_MS = 5_000;
 /** Maximum concurrent in-flight hook channel requests per chain (CTO T4, S-F4 / CLO L31(c)). */
 export const MAX_CHANNEL_IN_FLIGHT_REQUESTS = 64;
-/** Maximum concurrent active (`starting` or `live`) brokered egress chains per web-platform process (CTO R16 / CTO-1, #13946 item 8a). */
-export const MAX_CONCURRENT_EGRESS_CHAINS = 4;
+/** Maximum concurrent active (`starting` or `live`) brokered egress chains per web-platform process (CTO R16 / CTO-1, #13946 item 8a). Two
+ *  and not four since #14436: one chain takes about 400 MiB while a session has 11 large bodies open. The cap is per server, so it
+ *  must be sized again before the first customer (CPO ruling, 2026-12-30). */
+export const MAX_CONCURRENT_EGRESS_CHAINS = 2;
 
 // ---------------------------------------------------------------------------------------------------------------------------
 // Injected I/O (CTO devex review: an injected spawn and clock; real processes run only in the measure workflow)
@@ -1471,8 +1473,10 @@ export async function spawnEgressChain(input: EgressChainSpawnInput, ioOverrides
     // raisable; prlimit execs node, so the pid, the group and the argv the chain matches are unchanged). The limit stops a core
     // file only when the host `core_pattern` is not a pipe: the kernel ignores RLIMIT_CORE for a piped handler (systemd-coredump,
     // apport), which must honour the limit itself (host `core_pattern` read-back, #13946).
+    // `choom` comes first (#14436): this process and the chains share one container, and a session can fill the injector with
+    // large bodies, so the kernel must end the chain and not the app. The injector inherits the value; choom execs too.
     step = "hook";
-    const proc = io.spawn(PRLIMIT_BIN, ["--core=0", "--", io.nodePath(), `--max-old-space-size=${HOOK_MAX_OLD_SPACE_MB}`, `--max-semi-space-size=${HOOK_MAX_SEMI_SPACE_MB}`, rt.hookPath, HOOK_CHAIN_DIR_FLAG, rt.dir], {
+    const proc = io.spawn(CHOOM_BIN, ["-n", "1000", "--", PRLIMIT_BIN, "--core=0", "--", io.nodePath(), `--max-old-space-size=${HOOK_MAX_OLD_SPACE_MB}`, `--max-semi-space-size=${HOOK_MAX_SEMI_SPACE_MB}`, rt.hookPath, HOOK_CHAIN_DIR_FLAG, rt.dir], {
       detached: true,
       env: hookEnv(),
       stdio: ["ignore", "pipe", "pipe", "pipe"],

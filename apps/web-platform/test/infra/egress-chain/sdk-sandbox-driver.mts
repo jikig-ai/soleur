@@ -1338,8 +1338,8 @@ export function formatSessionSummaryMarkdown(rows: Record<string, { verdict: str
     } else if (id === "sdk-redirect-and-npm" && obs) {
       const hosts = Array.isArray(obs.hosts) ? (obs.hosts as RedirectHostProbeResult[]) : [];
       detail = hosts.map((h) => `${h.host}:${h.expected}(rc=${String(h.clientRc)})`).join("; ");
-    } else if (id === "concurrent-4-chains-cap" && obs) {
-      detail = `live=${String(obs.liveChains)}/4, 5th=${String(obs.fifthStage)}, totalVmHwmMiB=${String(obs.totalVmHwmMiB)}`;
+    } else if (id === "concurrent-chains-cap" && obs) {
+      detail = `live=${String(obs.liveChains)}/${String(obs.maxConcurrentChains)}, next=${String(obs.overCapStage)}, totalVmHwmMiB=${String(obs.totalVmHwmMiB)}`;
     } else if (id === "rss-budget" && obs) {
       detail = `hook+injector=${String(obs.hookPlusInjectorPeakKb)}kB / ${String(obs.budgetKb)}kB`;
     }

@@ -39,6 +39,8 @@ import { dirname, isAbsolute, join } from "node:path";
 import tls from "node:tls";
 import { fileURLToPath } from "node:url";
 
+import { burstProblems, chainBudgetKb, CHAINS_AT_ONCE, createHold, HELD_BODIES, HELD_BODY_BYTES, peakProblems } from "./held-burst.mjs";
+
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CLIENTS = join(HERE, "clients.sh");
 const INJECT_HOSTS = ["github.com", "api.github.com", "uploads.github.com", "codeload.github.com"];
@@ -141,6 +143,7 @@ function decodeTransformRequest(buf) {
     method: str(req, 1),
     url: str(req, 2),
     headers: decodeHeaders(req.get(3)),
+    body: body ? Buffer.from(body) : null,
     bodyBytes: body ? body.length : 0,
     host: str(req, 5),
     remoteAddr: str(req, 6),
@@ -287,6 +290,8 @@ const S = {
   hookOpenStreams: new Set(),
   hookStreamEvents: [],
   upstreamReqs: [],
+  /** Set while `injector-rss` runs: holds the answer to every request under `HOLD_PATH`. */
+  hold: null,
   /** Bytes the upstream received on a connection after it answered 101. */
   upgradedBytes: "",
   forwarderConnects: [],
@@ -338,7 +343,7 @@ function startHook(sockPath, certs) {
         return;
       }
       const mode = req.method === "CONNECT" ? S.hookModeConnect : S.hookMode;
-      S.hookCalls.push({ ...req, mode, headerNames: Object.keys(req.headers), at: now() });
+      S.hookCalls.push({ ...req, body: undefined, mode, headerNames: Object.keys(req.headers), at: now() });
       answer(stream, mode, req);
     });
     stream.on("close", () => {
@@ -369,6 +374,8 @@ function answer(stream, mode, req) {
   switch (mode) {
     case "continue":
       return reply(stream, encodeTransformResponse({ action: ACTION.CONTINUE }));
+    case "continue-with-body": // our own hook's shape for a forwarded request: `modified_request` carries the body back
+      return reply(stream, encodeTransformResponse({ action: ACTION.CONTINUE, modified: { method: req.method, url: req.url, host: req.host, headers: req.headers, body: req.body } }));
     case "unspecified-empty": // a zero-length message: action UNSPECIFIED, no response, no modified_request
       return reply(stream, Buffer.alloc(0));
     case "internal":
@@ -422,6 +429,7 @@ function startUpstream(certs, gitRoot, fixture) {
         headerNames: Object.keys(req.headers).filter((k) => !k.startsWith(":")), httpVersion: req.httpVersion, probeDrop: req.headers["x-probe-drop"] ?? null, idempotencyKey: req.headers["idempotency-key"] ?? null,
       });
       const host = String(req.headers[":authority"] ?? req.headers.host ?? "").replace(/:443$/, "");
+      if (S.hold && req.url === HOLD_PATH) return S.hold.arrive(body.length, () => res.writeHead(200).end());
       if (host === "github.com" && /^\/o\/(r|big)(\.git)?\//.test(req.url)) return gitBackend(req, res, body, gitRoot, fixture);
       res.writeHead(200, { "content-type": "application/json" });
       if (req.url.startsWith("/graphql")) return res.end(JSON.stringify({ data: { repository: { name: "r" } } }));
@@ -668,7 +676,8 @@ async function startInjector(binary, certs, overrides = {}) {
   const log = [];
   // A clean environment: iron-proxy lets HTTP(S)_PROXY / NO_PROXY override upstream_proxy (internal/config/upstream_proxy.go),
   // and SSL_CERT_FILE is how its Go TLS stack trusts the stub upstream's test root.
-  const child = spawn(binary, ["-config", cfg], { env: { PATH: "/usr/bin:/bin", SSL_CERT_FILE: certs.upstreamRoot, ...(overrides.extraEnv ?? {}) }, stdio: ["ignore", "pipe", "pipe"] });
+  // The two Go settings are production's (`INJECTOR_ENV` in main.ts; spawn-constants.test.ts compares them).
+  const child = spawn(binary, ["-config", cfg], { env: { PATH: "/usr/bin:/bin", GOMEMLIMIT: "64MiB", GOGC: "50", SSL_CERT_FILE: certs.upstreamRoot, ...(overrides.extraEnv ?? {}) }, stdio: ["ignore", "pipe", "pipe"] });
   child.stdout.on("data", (d) => log.push(d));
   child.stderr.on("data", (d) => log.push(d));
   let exited = null;
@@ -1185,8 +1194,16 @@ function rssKb(pid) {
     return null;
   }
 }
+const HOLD_PATH = "/other/pub.git/git-upload-pack";
+/** The live heap in MB after each collection in a `GODEBUG=gctrace=1` log: the last of the three sizes in `4->5->2 MB`. */
+const liveHeapsMb = (log) => [...log.matchAll(/^gc \d+ @.*?\d+->\d+->(\d+) MB/gm)].map((m) => Number(m[1]));
+/** The injector's own peak, with 11 large writes held at once and a hook that hands each body back, as ours does: at most half of
+ *  one chain's budget. The session row `rss-budget` has the sum with the real hook, which is what the budget is for. 11 is a load
+ *  and not a worst case: nothing in the injector limits how many bodies a session holds open. */
 ROWS["injector-rss"] = async (binary, certs) => {
-  const inj = await startInjector(binary, certs);
+  // Only this row's injector logs its collections. The heap is reported, never judged.
+  const inj = await startInjector(binary, certs, { extraEnv: { GODEBUG: "gctrace=1" } });
+  const budgetKb = chainBudgetKb(CHAINS_AT_ONCE) / 2;
   try {
     await sleep(500);
     const idle = rssKb(inj.child.pid);
@@ -1195,11 +1212,30 @@ ROWS["injector-rss"] = async (binary, certs) => {
     const bodyFile = join(S.work, "big-body-rss");
     writeFileSync(bodyFile, Buffer.alloc(VEND_BODY_CAP_BYTES, 0x63));
     for (let i = 0; i < 3; i++) await curl(certs, "https://api.github.com/repos/o/r/issues", ["-X", "POST", "--data-binary", `@${bodyFile}`]);
-    const loaded = rssKb(inj.child.pid);
-    const observed = { idleKb: idle?.rss ?? null, afterLoadKb: loaded?.rss ?? null, peakKb: loaded?.hwm ?? null, requests: 43, note: "40 small requests over the four inject hosts plus 3 cap-sized bodies" };
-    const ok = Boolean(idle && loaded) && loaded.hwm < 256 * 1024;
-    return { verdict: ok ? "pass" : "fail", expected: { peakKbBelow: 256 * 1024, purpose: "an input to the R16 per-chain budget" }, observed };
+    const beforeBurst = rssKb(inj.child.pid);
+    const heapBeforeMb = liveHeapsMb(inj.logText()).at(-1) ?? null;
+
+    resetRecords();
+    S.hookMode = "continue-with-body";
+    writeFileSync(bodyFile, Buffer.alloc(HELD_BODY_BYTES, 0x63));
+    let whileHeld = null;
+    S.hold = createHold({ whileFull: () => { whileHeld = { ...rssKb(inj.child.pid), liveHeapMb: liveHeapsMb(inj.logText()).at(-1) ?? null }; } });
+    const answers = await Promise.all(Array.from({ length: HELD_BODIES }, () =>
+      curl(certs, `https://github.com${HOLD_PATH}`, ["-X", "POST", "-H", "Content-Type: application/x-git-upload-pack-request", "-H", "Expect:", "--data-binary", `@${bodyFile}`], 60)));
+    const after = rssKb(inj.child.pid);
+    const burst = { sent: answers.length, statuses: answers.map((a) => a.status), hold: S.hold.result() };
+    // Without the body in the hook's reply the injector holds one copy less, and the row would measure another hook than ours.
+    const returned = S.hookCalls.filter((h) => h.method !== "CONNECT" && h.mode === "continue-with-body" && h.bodyBytes === HELD_BODY_BYTES).length;
+    const peakKb = after?.hwm ?? 0;
+    const problems = [...burstProblems(burst), ...peakProblems({ injector: peakKb }, budgetKb), ...(returned === burst.sent ? [] : [`the hook handed back ${returned} bodies`])];
+    const observed = {
+      binarySha256: S.binarySha256, idleKb: idle, beforeBurstKb: beforeBurst, whileHeldKb: whileHeld, afterKb: after, peakKb, budgetKb, headroomKb: budgetKb - peakKb,
+      liveHeapMb: { before: heapBeforeMb, whileHeld: whileHeld?.liveHeapMb ?? null, most: Math.max(0, ...liveHeapsMb(inj.logText())) }, bodyBytes: HELD_BODY_BYTES, burst, returned, problems,
+    };
+    return { verdict: problems.length ? "fail" : "pass", expected: { peakKbAtMost: budgetKb, heldAtOnce: HELD_BODIES, purpose: "half of the R16 per-chain budget; the sum with the hook is rss-budget" }, observed };
   } finally {
+    S.hookMode = "continue";
+    S.hold = null;
     await inj.stop();
   }
 };
@@ -1516,6 +1552,7 @@ async function main() {
   const results = { probe: "egress-chain premise probe (PR-3b2 #11637, Phase 1.5)", binarySha256: null, node: process.version, startedAt: new Date().toISOString(), rows: {} };
   const sha = await run("sha256sum", [args.binary], { env: { PATH: process.env.PATH } });
   results.binarySha256 = sha.stdout.split(" ")[0];
+  S.binarySha256 = results.binarySha256;
   let worst = 0;
   for (const id of rows) {
     let r;
