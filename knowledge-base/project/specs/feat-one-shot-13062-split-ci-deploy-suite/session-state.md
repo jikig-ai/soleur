@@ -80,5 +80,15 @@ Class ledger, round 1:
 | FQ-2 the runbook command wraps before its flag | P3 | fixed: own code block, and the text says what the flag prevents |
 | `fi }` and `done }` with merge text are refused, main allows them | note | no change: two closing words in one record, rare, the safe side, `fi; }` passes |
 
-- SEC-7, SEC-8: class=hand-written lexer round=3 class-fix=landed run-time-binding=no (a command is judged before any shell runs it). feeders=ship-unpushed-commits-gate.test.sh (300/0). Compared on 408 generated strings with 9c6d8d517c, ceb78ee93b, ab6964ecfc and 33abc72b3a. Against main no real merge is newly allowed; against 33abc72b3a the 24 rows newly allowed are the two `tr -d` reads.
+- SEC-7, SEC-8: class=hand-written lexer round=3 class-fix=landed run-time-binding=no (a command is judged before any shell runs it). feeders=ship-unpushed-commits-gate.test.sh (300/0). Compared on 408 generated strings with 9c6d8d517c, ceb78ee93b, ab6964ecfc and 33abc72b3a. In these strings no real merge is newly allowed against main; against 33abc72b3a the 24 rows newly allowed are the two `tr -d` reads.
 - Earlier evidence that had missed SEC-7: the 336 strings of round 1 had no brace as a plain argument.
+
+### Verification pass (one fresh seat on 8db4efcb87: P1 0, P2 0, P3 3, all about sentences in this ledger)
+
+Every P2 it tested is closed. Its corrections, none of which needs code:
+- V-1: the evidence from the lexed words also refuses a glued record without a merge when a word such as `mergeable` is split over
+  two lines. Main refuses the same command.
+- V-2: an unquoted brace argument (`tr -d }`) after a read that names `mergeable` is refused, and main allows it. It belongs beside
+  `fi }` in the "no change" note of round 2: the safe side, and quoting the brace avoids it.
+- V-3: "no real merge is newly allowed" holds for the generated strings only. A brace group that sends a merge to another host as one
+  quoted argument is newly allowed, as the same command without the group always was.
