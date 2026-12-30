@@ -179,7 +179,7 @@
 #
 # Environment seams (each documented at its use site):
 #   SOLEUR_INFRA_DIR        suite-root override (test fixtures; default
-#                           apps/web-platform/infra — in-repo = git ls-files,
+#                           apps/web-platform/infra — in-repo = git ls-tree HEAD,
 #                           outside = find)
 #   SOLEUR_INFRA_SHARD      k/N leg selector (malformed/out-of-range = exit 2)
 #   SOLEUR_INFRA_MANIFEST   manifest override: `off`, or an absolute path —
@@ -810,8 +810,8 @@ export SOLEUR_SUITE_TIMEOUTS="${_SUITE_BOUNDS[*]}"
 export SOLEUR_SUITE_TIMEOUT_DEFAULT
 
 # Report suite files on disk that the glob did NOT derive — under
-# presence-is-registration that can only mean untracked (git ls-files returns
-# tracked files only). An untracked suite never reaches a fresh CI checkout, so
+# presence-is-registration that can only mean not committed (ALL_SUITES is the
+# `git ls-tree HEAD` listing). An untracked suite never reaches a fresh CI checkout, so
 # it is coverage that exists on exactly one laptop — the residual form of the
 # "on disk, nothing runs it" defect this scan has always guarded.
 #
@@ -821,22 +821,25 @@ export SOLEUR_SUITE_TIMEOUT_DEFAULT
 # run what CI runs.
 #
 # INFRA_ORPHAN_LIST is a TEST SEAM (#7376) that injects the CANDIDATE list only.
-# The check itself — `git ls-files --error-unmatch`, which is the tracked-vs-not
-# question being asserted — still runs for real. The seam exists because
+# The check itself, a lookup in ALL_SUITES, still runs for real. It starts no git
+# process: one per candidate cost 2 s and more on every call. The seam exists because
 # creating an untracked file in the LIVE infra directory mid-run collides with
 # sibling suites reading that directory (#7376).
 report_orphans() {
+  local f
   local -a orphans
+  local -A in_head=()
+  for f in "${ALL_SUITES[@]}"; do in_head["$f"]=1; done
   mapfile -t orphans < <(
     while IFS= read -r f; do
       [[ -n "$f" ]] || continue
-      git cat-file -e "HEAD:$f" >/dev/null 2>&1 || printf '%s\n' "$f"
+      [[ -n "${in_head["${f#"$ROOT"/}"]:-}" ]] || printf '%s\n' "$f"
     done < <(
       if [[ -n "${INFRA_ORPHAN_LIST:-}" ]]; then
         sort -u -- "$INFRA_ORPHAN_LIST"
       elif [[ "$SOLEUR_INFRA_DIR" == /* && "$SOLEUR_INFRA_DIR" != "$ROOT/"* ]]; then
         # A fixture root (absolute, from `mktemp -d`) is outside the repo, so the
-        # untracked check has no index to consult. Emit no candidates rather than
+        # untracked check has no HEAD listing to consult. Emit no candidates rather than
         # leaking an error into the run log — but SAY SO: a silent skip is
         # byte-indistinguishable from "no orphans found".
         echo "NOTE: untracked-suite scan skipped — SOLEUR_INFRA_DIR is outside the repo working tree." >&2

@@ -281,10 +281,8 @@ comm -23 "$WORK/raw2" "$WORK/glob_diverted" > "$WORK/raw2.f" && mv "$WORK/raw2.f
 # to that derivation cannot silently desynchronise from what this file believes runs
 # (#7402 step 8).
 #
-# INFRA_ORPHAN_LIST=/dev/null suppresses the runner's own untracked-file section, for two
-# reasons. (1) It prints its members with the same two-space indent as the derived list —
-# consuming it would double-count. (2) It costs per-candidate `git` calls against 0.03 s
-# without it.
+# INFRA_ORPHAN_LIST=/dev/null suppresses the runner's own untracked-file section: it prints its
+# members with the same two-space indent as the derived list, so consuming it would double-count.
 infra_rc=0
 ( cd "$REPO_ROOT" && INFRA_ORPHAN_LIST=/dev/null bash "$INFRA_RUNNER" --list ) > "$WORK/infra_list" 2>/dev/null || infra_rc=$?
 ( cd "$REPO_ROOT" && bash "$INFRA_RUNNER" --enumerate ) > "$WORK/infra_enum" 2>/dev/null || infra_rc=$?

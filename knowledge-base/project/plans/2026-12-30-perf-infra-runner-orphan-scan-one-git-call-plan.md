@@ -269,12 +269,12 @@ the runner grades suites, not about the untracked scan, and needs its own change
 
 ## Acceptance Criteria
 
-- [ ] AC1: `git grep -n 'cat-file' -- apps/web-platform/infra/run-registered-suites.sh` finds nothing.
-- [ ] AC2: `bash apps/web-platform/infra/run-registered-suites.sh --list` prints the same bytes as the runner at the merge base
+- [x] AC1: `git grep -n 'cat-file' -- apps/web-platform/infra/run-registered-suites.sh` finds nothing.
+- [x] AC2: `bash apps/web-platform/infra/run-registered-suites.sh --list` prints the same bytes as the runner at the merge base
   does on the same clean tree.
 - [ ] AC3: rows T5d to T5g pass. T5d and T5e fail on the runner from the merge base. Each mutant turns its named row
   red. The PR body holds the result of that extracted-block run.
-- [ ] AC4: `git grep -n -e 'error-unmatch' -e 'git ls-files returns' -e 'in-repo = git ls-files' -e "own .git ls-files" -e '93 .git grep' -e '3\.2s' -e 'git grep. for each' -e '7 mutation children' -e 'no index to consult' -- apps/web-platform/infra/run-registered-suites.sh apps/web-platform/infra/run-registered-suites.test.sh`
+- [x] AC4: `git grep -n -e 'error-unmatch' -e 'git ls-files returns' -e 'in-repo = git ls-files' -e "own .git ls-files" -e '93 .git grep' -e '3\.2s' -e 'git grep. for each' -e '7 mutation children' -e 'no index to consult' -- apps/web-platform/infra/run-registered-suites.sh apps/web-platform/infra/run-registered-suites.test.sh`
   finds nothing, and `git grep -n 'per-candidate .git' -- scripts/lint-orphan-test-suites.sh` finds nothing.
 - [ ] AC5: the padding line in `ci-deploy-test-01-bootstrap-and-mocks.sh` reads
   `yes "$pad_line" 2>/dev/null | head -n 40000`, and `ci-deploy-kernel-denial.test.sh` passes in CI.

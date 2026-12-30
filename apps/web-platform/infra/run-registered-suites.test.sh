@@ -59,7 +59,7 @@ else no "T2a: --list exited $rc (60s timeout = it executed suites instead of lis
 DERIVED=$(printf '%s\n' "$OUT" \
   | awk '/^Derived [0-9]+ registered infra suite/{f=1;next} /^$/{f=0} f' \
   | grep -cE '^  apps/web-platform/infra/\S+\.test\.sh$')
-# Independent oracle: `find` on disk, NOT the SUT's own `git ls-files`. The two
+# Independent oracle: `find` on disk, NOT the SUT's own `git ls-tree`. The two
 # disagree exactly where it matters — an untracked `.test.sh` is on disk but not
 # derived (it never reaches a CI checkout), and a stale tracked-but-deleted path
 # is derived but not on disk. Either reds here AND prints in the NOTE report.
@@ -178,9 +178,8 @@ else no "T4: missing suite directory exited $rc_missing, expected 2"; fi
 # in a suite that has nothing to do with this one. That is one of the two defects
 # #7376 is about, and a test that recreates the bug it guards is worse than no test.
 #
-# The seam injects only the CANDIDATE LIST. The cross-reference logic that T5
-# actually asserts — `git grep` for each basename across workflows/ and scripts/ —
-# still runs for real against a basename nothing references.
+# The seam injects only the CANDIDATE LIST. The check that T5 actually asserts — is the
+# candidate in HEAD's listing? — still runs for real, against a path HEAD does not hold.
 ORPHAN_FIXTURE="apps/web-platform/infra/zzz-orphan-fixture-not-on-disk.test.sh"
 printf '%s\n' "$ORPHAN_FIXTURE" > "$TMP/orphan-candidates.txt"
 OUT_ORPH="$(INFRA_ORPHAN_LIST="$TMP/orphan-candidates.txt" timeout 60 bash "$SUT" --list 2>&1)"
@@ -195,6 +194,65 @@ if printf '%s\n' "$OUT_ORPH" | grep -c 'NOT git-tracked' >/dev/null; then
   ok "T5b: untracked-suite scan explains what the list means"
 else
   no "T5b: untracked-suite scan printed no explanation"
+fi
+
+# T5d-T5g: the scan reports exactly what HEAD does not hold, without a git process per candidate.
+# Parent only: a mutation child would pay for them and no matrix row targets them.
+if [[ -z "${SOLEUR_MUTATION_CHILD:-}" ]]; then
+# T5d: a tracked suite is never reported, whether its path is relative or absolute.
+T5_KNOWN="apps/web-platform/infra/run-registered-suites.test.sh"
+printf '%s\n' "$T5_KNOWN" "$ROOT/$T5_KNOWN" "$ORPHAN_FIXTURE" > "$TMP/orphan-mixed.txt"
+T5_OUT="$(INFRA_ORPHAN_LIST="$TMP/orphan-mixed.txt" timeout 60 bash "$SUT" --list 2>&1)"
+T5_OUT="${T5_OUT#*Execute set:}"
+if [[ "$T5_OUT" == *"NOTE: 1 suite(s) on disk"*"$ORPHAN_FIXTURE"* ]]; then
+  ok "T5d: only the suite HEAD does not hold is reported (relative and absolute paths)"
+else
+  no "T5d: the scan did not report exactly the one untracked suite"$'\n'"$T5_OUT"
+fi
+
+# T5e: 1+1 and 20+20 candidates (tracked + untracked) start the same number of git processes.
+mkdir -p "$TMP/t5bin"
+cat > "$TMP/t5bin/git" <<'EOF'
+#!/usr/bin/env bash
+[[ -z "${T5_GIT_LOG:-}" ]] || echo call >> "$T5_GIT_LOG"
+[[ "${T5_GIT_FAIL:-}" != "${1:-}" ]] || exit 128
+exec "$T5_REAL_GIT" "$@"
+EOF
+chmod +x "$TMP/t5bin/git"
+T5_REAL_GIT="$(command -v git)"; export T5_REAL_GIT
+mapfile -t T5_TRACKED < <(git ls-files 'apps/web-platform/infra/*.test.sh')
+for n in 1 20; do
+  { printf '%s\n' "${T5_TRACKED[@]:0:n}"; seq -f 'apps/web-platform/infra/zzz-%g.test.sh' "$n"; } > "$TMP/orphan-$n.txt"
+  : > "$TMP/calls-$n"
+  T5_GIT_LOG="$TMP/calls-$n" PATH="$TMP/t5bin:$PATH" INFRA_ORPHAN_LIST="$TMP/orphan-$n.txt" \
+    timeout 60 bash "$SUT" --list >/dev/null 2>&1
+done
+T5_C1=$(wc -l < "$TMP/calls-1"); T5_C20=$(wc -l < "$TMP/calls-20")
+if (( T5_C1 > 0 && T5_C1 == T5_C20 )); then
+  ok "T5e: the scan starts no git process per candidate ($T5_C1 calls for 2 and for 40 candidates)"
+else
+  no "T5e: git calls grow with the candidates: $T5_C1 for 2, $T5_C20 for 40"
+fi
+
+# T5f: a failing listing stops the run. It must not read as "every suite is untracked" or "none is".
+rc5=0
+T5_OUT="$(T5_GIT_FAIL=ls-tree PATH="$TMP/t5bin:$PATH" timeout 60 bash "$SUT" --list 2>&1)" || rc5=$?
+if (( rc5 == 2 )) && [[ "$T5_OUT" == *"derived ZERO suites"* ]]; then
+  ok "T5f: a failing git ls-tree exits 2, not a clean report"
+else
+  no "T5f: a failing git ls-tree exited $rc5, expected 2 with the ZERO-suites message"
+fi
+
+# T5g: staged is not committed. The fixture is staged in a private copy of the index.
+cp "$(git rev-parse --git-path index)" "$TMP/t5-index"
+GIT_INDEX_FILE="$TMP/t5-index" git update-index --add --cacheinfo "100644,$(git rev-parse "HEAD:$T5_KNOWN"),$ORPHAN_FIXTURE"
+T5_STAGED="$(GIT_INDEX_FILE="$TMP/t5-index" git ls-files -- "$ORPHAN_FIXTURE")"
+T5_OUT="$(GIT_INDEX_FILE="$TMP/t5-index" INFRA_ORPHAN_LIST="$TMP/orphan-candidates.txt" timeout 60 bash "$SUT" --list 2>&1)"
+if [[ "$T5_STAGED" == "$ORPHAN_FIXTURE" && "$T5_OUT" == *"NOTE: 1 suite(s) on disk"* ]]; then
+  ok "T5g: a staged but uncommitted suite is still reported"
+else
+  no "T5g: a staged suite was not reported (staged: '${T5_STAGED}')"
+fi
 fi
 
 # T5c — the live-tree invariant itself, asserted rather than assumed. Snapshot the infra
@@ -458,8 +516,8 @@ _shim=$PPID
 kill -9 "$_shim" 2>/dev/null
 # 1s, not 5. The wrapper is dead the instant SIGKILL lands; this sleep only has to outlive it.
 # But the fixture holds the write end of the xargs pipe open while it sleeps, so `tee` blocks
-# for the full duration — and T7 runs once here plus once in each of the 7 mutation children,
-# so every second costs 8. Measured: 5s made this suite the slowest registered suite there is.
+# for the full duration, and T7 runs again in every mutation child, so each second is paid many
+# times over. Measured: 5s made this suite the slowest registered suite there is.
 sleep 1
 FIXEOF
 cat > "$FIXDIR6/bbb-green.test.sh" <<'FIXEOF'
@@ -1055,9 +1113,8 @@ fi
 # extractor: the over-match is indistinguishable from the real thing it exists to find.
 # With payload-start extraction + source-following: 93/93 markers, 0 sentinel emitters.
 MARKER_ERE='^[[:space:]]*(\[FAIL\]|[A-Z][A-Z0-9]*-FAIL|FAIL)([[:space:]:_-]|$)'
-# INFRA_ORPHAN_LIST=/dev/null skips report_orphans' 93 `git grep` calls, which cost ~3.2s and
-# contribute nothing here — T5 already covers the orphan scan. Measured: 3.26s -> 0.05s, and
-# because T9 re-runs this file in 7 mutation children the saving is paid 8 times.
+# INFRA_ORPHAN_LIST=/dev/null empties the untracked report. Its lines have the same two-space
+# indent as the derived list, so the `sed` below would count them as registered suites.
 mapfile -t CORPUS < <(INFRA_ORPHAN_LIST=/dev/null bash "$SUT" --list 2>/dev/null \
   | sed -n 's|^  \(apps/web-platform/infra/.*\.test\.sh\)$|\1|p')
 
@@ -1881,7 +1938,8 @@ fi
 # 136/80 after the same PR's counting-dir guard rows, parent only: T11m-g (no suite inherits the
 # exported check), T11m-h (a relative counting dir is refused) and T11m-i (a worker without it
 # fails closed).
-if [[ -n "${SOLEUR_MUTATION_CHILD:-}" ]]; then MIN_ASSERTIONS=80; else MIN_ASSERTIONS=136; fi
+# 140/80 with the untracked-scan rows T5d-T5g, parent only.
+if [[ -n "${SOLEUR_MUTATION_CHILD:-}" ]]; then MIN_ASSERTIONS=80; else MIN_ASSERTIONS=140; fi
 TOTAL=$(( pass + fail ))
 if (( TOTAL < MIN_ASSERTIONS )); then
   echo "[FAIL] anti-vacuity: only ${TOTAL} assertion(s) ran, expected >= ${MIN_ASSERTIONS}" >&2
