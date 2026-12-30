@@ -25,9 +25,9 @@ Heavy suites run in CI. Exit of each phase: the affected gate, and CI's required
 - [x] 2.5 Deny list from the shared file in both places, unit comparison, row `deny-cidrs`; workflow path
 - [x] 2.6 Rows: silent tunnel, dot segment, trailers, bodies over the cap
 - [x] 2.6b Reply check in `guardRequestReply`, with Guard 6; `scrub` for base64 forms and both error lines
-- [ ] 2.7 Mutations of Guards 1, 3, 4, 6 and the PR 1 part of 2 and 5, each seen RED
-- [ ] 2.8 ADR-325 amendment, `credential-broker-alerts.md`, comment in the measure workflow
-- [ ] 2.9 CLO texts: three memo markers, frontmatter key, PR-3e addendum, six pointers
+- [x] 2.7 Mutations of Guards 1, 3, 4, 6 and the PR 1 part of 2 and 5, each seen RED
+- [x] 2.8 ADR-325 amendment, `credential-broker-alerts.md`, comment in the measure workflow
+- [x] 2.9 CLO texts: three memo markers, frontmatter key, PR-3e addendum, six pointers
 - [ ] 2.10 Hold record moved to PR 2's branch, on the owner's word (Phase 3 of the plan). Review, archive, last measurement, full CLO read, merge, watch the release and the infra apply; comment on #13946 (notice texts; no limit on held large requests)
 
 ## 3. PR 2 as a draft, then publishing

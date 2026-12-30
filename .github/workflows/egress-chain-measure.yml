@@ -54,6 +54,8 @@ on:
       - "scripts/lib/injector-scan/**"
       - "apps/web-platform/infra/cosign-trusted-root.json"
       - "apps/web-platform/test/infra/egress-chain/**"
+      # The gateway's deny list: the injector's own list and the `deny-cidrs` row come from it (#14436).
+      - "apps/web-platform/infra/egress-deny-cidrs.txt"
       - "apps/web-platform/infra/egress-forwarder.mjs"
       # The Git LFS download command of the `lfs-get-through-chain` row (PR-3e).
       - "apps/web-platform/infra/lfs-get.sh"

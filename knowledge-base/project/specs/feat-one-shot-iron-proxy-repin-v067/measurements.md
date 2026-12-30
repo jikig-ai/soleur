@@ -63,3 +63,37 @@ Each session row ran on a copy of the app with one text replaced, next to a row 
 | CTO Q5 | the hook starts without `choom` | `oom-order`: 200 for hook and injector instead of 1000; `egress-chain.test.ts` and `spawn-constants.test.ts` before the change |
 | CTO Q5 | `GOGC` missing | `process-env-argv`; `spawn-constants.test.ts` before the change |
 | CTO Q5 | the cap is 4 | `egress-chain.test.ts` and `held-burst.test.ts` before the change |
+| 1, no. 1 to 4 | one IPv6 range missing; a new range in the gateway's file only; `127.0.0.0/8` in the constant; another list rendered | the comparison in `egress-chain.test.ts` |
+| 1, no. 5 and 7 | the reader gives no range; a short file passes | "the harness's reader skips comments and empty lines"; a comment line in the file stays green |
+| 2, no. 1 and 2 | either replay header missing from the list | `classify.test.ts`, `intercept.test.ts`, conformance rows `23*`; session row `forward-foreign-api-read` |
+| 2, no. 3 | the inject, GraphQL or forward verdict names its own shorter list | rows `23b` and `23e`; `56h`; "a forward naming the six headers to drop" |
+| 3 | 1a, 2 to 16 of the plan's matrix | `egress-chain.test.ts`; no. 10 was green first, because the teardown had already removed the directory, so the test now counts the port draws too |
+| 3 | the port is not really held | `port-taken-once` |
+| 4, no. 6 | the probe's hook leaves the body out | `injector-rss`: "the hook handed back 0 bodies". The row trusted the mode's name before; it now counts the bytes of each reply |
+| 5 | curl resolves the dot segment; the silent tunnel speaks after 1 s; no trailer; a `Content-Length` and no trailer; another refusal reason | `dot-segment-refused`, `silent-tunnel-closed`, `response-trailers`, `bodies-over-cap` |
+| 5 | a row left out of the order | the suite stops before the first row |
+| 5 | both cap checks of the core off | `bodies-over-cap`: other reasons. Nothing went upstream, because the reply guard refused |
+| 6, no. 1 to 5 | no cap; no GraphQL comparison; no comparison of other bodies; an empty reply body passes; no guard | `hook-service.test.ts` |
+
+Three changes stayed green, as they should: a comment in the deny file, 3 s instead of 2 s of silence in the control, and a `Content-Length` beside the trailer (the injector drops it). With only the size check off, `bodies-over-cap` stays green too: the injector marks a cut body as incomplete, and the core refuses that.
+
+## Session rows new in this pull request, 2026-12-30, local
+
+| Row | v0.65.0-soleur.1 | v0.67.0-soleur.1 |
+|---|---|---|
+| `port-taken-once`, `dot-segment-refused`, `response-trailers`, `bodies-over-cap` | pass | pass |
+| `silent-tunnel-closed` | pass, closed after 5,058 ms | pass, closed after 5,037 ms |
+| probe rows `deny-cidrs`, `require-tls-plain-http`, `listen-port-taken` | pass | pass |
+
+`port-taken-once` ran into its deadline once at a load average of 78 and passed on every other run.
+
+## "Before" numbers from CI, today's pin (AC4)
+
+Run 52827836227 at head `249e70dc22`:
+
+| Row | Measured | Limit |
+|---|---|---|
+| `rss-budget`, hook + injector | 211,524 + 119,248 = 330,772 kB (323 MiB) | 512 MiB |
+| `injector-rss` | 119,696 kB (117 MiB); live heap 11 before, 47 while held, 81 highest | 256 MiB |
+| `memory-peak-container`, two idle chains with the app's test process | 140.9 MiB | 1024 MiB |
+| Session suite | 202 s | 480 s |

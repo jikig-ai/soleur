@@ -288,6 +288,8 @@ const S = {
   hookMode: "continue",
   hookModeConnect: "continue",
   hookCalls: [],
+  /** The encoded size of each reply that hands a body back. */
+  withBodyReplyBytes: [],
   hookResponseCalls: 0,
   hookOpenStreams: new Set(),
   hookStreamEvents: [],
@@ -304,6 +306,7 @@ const decoyForms = () => [S.decoy, Buffer.from(`x-access-token:${S.decoy}`).toSt
 const carriesDecoy = (s) => decoyForms().some((d) => String(s).includes(d));
 function resetRecords() {
   S.hookCalls = [];
+  S.withBodyReplyBytes = [];
   S.hookStreamEvents = [];
   S.upstreamReqs = [];
   S.upgradedBytes = "";
@@ -377,7 +380,11 @@ function answer(stream, mode, req) {
     case "continue":
       return reply(stream, encodeTransformResponse({ action: ACTION.CONTINUE }));
     case "continue-with-body": // our own hook's shape for a forwarded request: `modified_request` carries the body back
-      return reply(stream, encodeTransformResponse({ action: ACTION.CONTINUE, modified: { method: req.method, url: req.url, host: req.host, headers: req.headers, body: req.body } }));
+    {
+      const encoded = encodeTransformResponse({ action: ACTION.CONTINUE, modified: { method: req.method, url: req.url, host: req.host, headers: req.headers, body: req.body } });
+      S.withBodyReplyBytes.push(encoded.length);
+      return reply(stream, encoded);
+    }
     case "unspecified-empty": // a zero-length message: action UNSPECIFIED, no response, no modified_request
       return reply(stream, Buffer.alloc(0));
     case "internal":
@@ -1227,7 +1234,7 @@ ROWS["injector-rss"] = async (binary, certs) => {
     const after = rssKb(inj.child.pid);
     const burst = { sent: answers.length, statuses: answers.map((a) => a.status), hold: S.hold.result() };
     // Without the body in the hook's reply the injector holds one copy less, and the row would measure another hook than ours.
-    const returned = S.hookCalls.filter((h) => h.method !== "CONNECT" && h.mode === "continue-with-body" && h.bodyBytes === HELD_BODY_BYTES).length;
+    const returned = S.withBodyReplyBytes.filter((bytes) => bytes > HELD_BODY_BYTES).length;
     const peakKb = after?.hwm ?? 0;
     const problems = [...burstProblems(burst), ...peakProblems({ injector: peakKb }, budgetKb), ...(returned === burst.sent ? [] : [`the hook handed back ${returned} bodies`])];
     const observed = {
