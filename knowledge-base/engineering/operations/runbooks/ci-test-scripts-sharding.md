@@ -322,15 +322,14 @@ heavy table.
    ```
 
    Without `--allow-growth` it must print `already in parity — untouched` for the durations
-   table and `0 moved`. The manifest diff is header lines only: `generated-at`, `default-weight-ms`
-   when the measured median moved, and `generated-from-run(s)` if the manifest last came from a
-   full regen. The table's own headers stay as they were, so its `generated-from-runs` no longer
-   covers the re-seated row; that is why the run ids go in the commit message. With
+   table and `0 moved`. The manifest diff is header lines only: `generated-from-run(s)`, and only
+   if the manifest last came from a full regen (`--incremental` keeps `generated-at`). The table's
+   own headers stay as they were, so its `generated-from-runs` no longer covers the re-seated
+   row; that is why the run ids go in the commit message. With
    `--allow-growth` it prints `wrote scripts/suite-durations.tsv (parity delta: +0 floor row(s),
    -0 stale row(s); …)` and `drift gate: N violation(s) acknowledged (--allow-growth)` instead
-   (N = the violation lines from step 3), and the table's `# generated-at=`,
-   `# default-weight-ms=` (when the measured median moved) and `# growth-acked=` lines change
-   too (the new stamp replaces any existing one).
+   (N = the violation lines from step 3), and the table's `# growth-acked=` line changes too
+   (the new stamp replaces any existing one).
 
 5. **Verify and commit.** Run the table's consumers, at least
    `bash plugins/soleur/test/scripts-shard-manifest.test.sh`,

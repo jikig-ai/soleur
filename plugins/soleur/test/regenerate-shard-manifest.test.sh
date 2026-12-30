@@ -826,15 +826,21 @@ ga_sentinel() {
   sed -i "s|^# generated-at=.*|$GA_M_SENT|" "$1"
   sed -i "s|^# generated-at=.*|$GA_D_SENT|" "$2"
 }
-# ga2_branch <branch> <new-label>: (GA2 subshell only) branch off main,
-# register one label, run --incremental --write, commit.
+# ga2_branch <branch> <retired-label> <new-label>: (GA2 subshell only) branch
+# off main, retire one label and run --incremental --write, then register one
+# label and run it again, commit. Two writes, because the default weight is the
+# median of the measured rows the run READ: the addition is priced from a table
+# the retirement has already changed.
 ga2_branch() {
   assert_fixture_dir "$r"; assert_fixture_dir "$FGA2"
   git -C "$r" checkout -q -b "$1" main || exit 2
-  { cat "$FGA/registered.base"; printf '%s\n' "$2"; } > "$FGA2/reg-$1.txt"
+  grep -vxF -- "$2" "$FGA/registered.base" > "$FGA2/reg-$1.txt" || exit 2
   inc "$FGA2/reg-$1.txt" "$r/manifest.tsv" "$r/manifest.tsv.durations.tsv" --write \
     > /dev/null 2>&1 || exit 2
-  git -C "$r" commit -qam "add $2" || exit 2
+  printf '%s\n' "$3" >> "$FGA2/reg-$1.txt"
+  inc "$FGA2/reg-$1.txt" "$r/manifest.tsv" "$r/manifest.tsv.durations.tsv" --write \
+    > /dev/null 2>&1 || exit 2
+  git -C "$r" commit -qam "retire $2, add $3" || exit 2
 }
 # ga2_control <branch> <stamp>: (GA2 subshell only) a copy of <branch> with
 # both tables' `# generated-at=` line set to <stamp>, committed.
@@ -959,11 +965,13 @@ else
   check fail "T1f: damaged stamp kept or duplicated: [$GA_BM_S] $(tail -2 "$FGA/t1f-err.txt")"
 fi
 
-# === Fixture GA2: two incremental adds from one base merge clean ==============
-# T2: a throwaway repo whose base commit holds a full-regen pair. Branch A
-# registers ga-d5 (sorts after ga-b/ga-c/ga-d); branch B registers ga-z (sorts
-# last), so the added rows are non-adjacent in both tables. Each runs
-# --incremental --write and commits; `git merge-tree --write-tree A B` must
+# === Fixture GA2: two branches that each retire and add a suite merge clean ===
+# T2: a throwaway repo whose base commit holds a full-regen pair, priced 1000 to
+# 6000. Branch A retires the cheapest suite (ga-b) and registers ga-d5; branch B
+# retires the dearest (ga-g) and registers ga-z, so the changed rows are
+# non-adjacent in both tables and the two branches compute DIFFERENT default
+# weights (4000 and 3000). A header line that repeats that number would be
+# rewritten by both. `git merge-tree --write-tree A B` must
 # exit 0 with no CONFLICT. The control proves the instrument sees header
 # divergence: a ONE-sided stamp change merges clean, so both sides change it,
 # to distinct literals, and the merge must exit 1 naming each table. Exit 2+
@@ -979,12 +987,22 @@ GA2_SETUP_RC=0
   r="$GA2_REPO"
   assert_fixture_dir "$r"
   git init -q -b main "$r" || exit 2
-  gen "$FGA/timings" "$FGA/registered.base" "$r/manifest.tsv" --write > /dev/null 2>&1 || exit 2
+  mkdir -p "$FGA2/timings" || exit 2
+  ms=1000
+  while IFS= read -r l; do
+    printf '%s\t%s\n' "$l" "$ms" >> "$FGA2/timings/timings.tsv"; ms=$((ms + 1000))
+  done < "$FGA/registered.base"
+  gen "$FGA2/timings" "$FGA/registered.base" "$r/manifest.tsv" --write > /dev/null 2>&1 || exit 2
   git -C "$r" add manifest.tsv manifest.tsv.durations.tsv || exit 2
   git -C "$r" commit -qm base || exit 2
   git -C "$r" show main:manifest.tsv | grep '^# generated-at=' > "$FGA2/base.stamp" || exit 2
-  ga2_branch A ga-d5
-  ga2_branch B ga-z
+  for t in manifest.tsv manifest.tsv.durations.tsv; do
+    git -C "$r" show "main:$t" > "$FGA2/base-$t" || exit 2
+  done
+  ga2_branch A ga-b ga-d5
+  ga2_branch B ga-g ga-z
+  git -C "$r" show A:manifest.tsv.durations.tsv | grep '^ga-d5' > "$FGA2/A.row" || exit 2
+  git -C "$r" show B:manifest.tsv.durations.tsv | grep '^ga-z' > "$FGA2/B.row" || exit 2
   if git -C "$r" merge-tree --write-tree A B > "$FGA2/main.out" 2>&1; then
     echo 0 > "$FGA2/main.rc"
     git -C "$r" show "$(head -n 1 "$FGA2/main.out"):manifest.tsv" > "$FGA2/merged-manifest.tsv" || exit 2
@@ -1005,13 +1023,29 @@ if (( GA2_SETUP_RC == 0 )); then
 else
   check fail "T2: fixture setup aborted rc=$GA2_SETUP_RC: $(tail -3 "$FGA2/setup.log")"
 fi
+# No header line may repeat a value that follows from the rows. rc 1 only: a
+# missing table (rc 2) is a failure, not an absence.
+GA2_DWM_RC=0
+grep -l '^# default-weight-ms=' "$FGA2/base-manifest.tsv" "$FGA2/base-manifest.tsv.durations.tsv" \
+  > "$FGA2/dwm.out" 2>&1 || GA2_DWM_RC=$?
+if [[ "$GA2_DWM_RC" -eq 1 ]]; then
+  check pass "T2: a full regen writes no # default-weight-ms= line into either table"
+else
+  check fail "T2: a full regen wrote a # default-weight-ms= line (grep rc=$GA2_DWM_RC): $(tr '\n' ' ' < "$FGA2/dwm.out")"
+fi
+GA2_A_ROW="$(cat "$FGA2/A.row" 2>/dev/null || true)"; GA2_B_ROW="$(cat "$FGA2/B.row" 2>/dev/null || true)"
+if [[ "$GA2_A_ROW" == $'ga-d5\t4000\tfloor' && "$GA2_B_ROW" == $'ga-z\t3000\tfloor' ]]; then
+  check pass "T2 precondition: the two branches computed different default weights (4000 and 3000)"
+else
+  check fail "T2 precondition: the branches do not diverge as built — A=[$GA2_A_ROW] B=[$GA2_B_ROW]"
+fi
 GA2_MAIN_RC="$(cat "$FGA2/main.rc" 2>/dev/null || echo missing)"
 if [[ "$GA2_MAIN_RC" == "0" ]] && ! grep -q 'CONFLICT' "$FGA2/main.out" \
    && grep -qE $'^ga-d5\t' "$FGA2/merged-manifest.tsv" && grep -qE $'^ga-z\t' "$FGA2/merged-manifest.tsv" \
    && grep -qE $'^ga-d5\t' "$FGA2/merged-durations.tsv" && grep -qE $'^ga-z\t' "$FGA2/merged-durations.tsv"; then
-  check pass "T2: two incremental adds from one base merge clean (merge-tree rc 0, both rows in both tables)"
+  check pass "T2: two branches that each retire and add a suite merge clean (merge-tree rc 0, both new rows in both tables)"
 else
-  check fail "T2: incremental adds do not merge clean (merge-tree rc=$GA2_MAIN_RC): $(grep 'CONFLICT' "$FGA2/main.out" 2>/dev/null | head -3)"
+  check fail "T2: two branches that each retire and add a suite do not merge clean (merge-tree rc=$GA2_MAIN_RC): $(grep 'CONFLICT' "$FGA2/main.out" 2>/dev/null | head -3)"
 fi
 GA2_BASE_S="$(cat "$FGA2/base.stamp" 2>/dev/null || true)"
 GA2_A_S="$(cat "$FGA2/A-ctl.stamp" 2>/dev/null || true)"
@@ -2802,7 +2836,7 @@ fi
 # --- ASSERTION FLOOR (ADR-193) -------------------------------------------------------------
 # printf + exit, NEVER through fail(). MIN_CASES sits on the line directly above its
 # `if` so guard-vacuity-floor's backward slice-widening binds it.
-MIN_CASES=239
+MIN_CASES=241
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf '[FATAL] anti-vacuity floor: only %d check(s) ran, expected >= %d. The suite did not run to completion.\n' "$cases" "$MIN_CASES" >&2
   exit 1

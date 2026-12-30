@@ -296,7 +296,7 @@ check_durations() {
     return
   fi
   check pass "$name durations table exists"
-  for key in group generated-from-runs default-weight-ms; do
+  for key in group generated-from-runs; do
     if grep -q "^# ${key}=" "$dur"; then
       check pass "$name durations provenance '# ${key}=' present"
     else
@@ -347,6 +347,36 @@ if [[ -f "$MANIFEST_HEAVY" ]]; then
     "${TMPDIR:-/tmp}/ssm-registered-heavy.$$" "heavy"
 fi
 
+# --- No table header repeats a value that follows from the rows (ADR-240, 2026-12-30) -------
+#
+# The default weight is the median of the `measured` rows and the generator computes it on
+# every run. Written into a header it is a line that two suite-adding PRs both rewrite, with
+# two different numbers. All six tables go through ONE call, so a table cannot be left out of
+# a loop, and the only green status is 1: 0 names the files that carry the line, 2 means a
+# table is missing, and an unread table is not a clean one.
+derived_header_tables() { grep -l '^# default-weight-ms=' "$@"; }
+SHARD_TABLES=(
+  "$REPO_ROOT/scripts/suite-durations.tsv"
+  "$REPO_ROOT/scripts/suite-durations-heavy.tsv"
+  "$REPO_ROOT/scripts/suite-shard-legs.tsv"
+  "$REPO_ROOT/scripts/suite-shard-legs-heavy.tsv"
+  "$REPO_ROOT/apps/web-platform/infra/suite-durations.tsv"
+  "$REPO_ROOT/apps/web-platform/infra/suite-shard-legs.tsv"
+)
+_rc=0; _out="$(derived_header_tables "${SHARD_TABLES[@]}" 2>&1)" || _rc=$?
+if [[ "$_rc" -eq 1 ]]; then
+  check pass "none of the ${#SHARD_TABLES[@]} shard tables carries a '# default-weight-ms=' line"
+else
+  check fail "'# default-weight-ms=' check (grep rc=$_rc): ${_out//$'\n'/ } — rc 0: delete the line, the generator computes the value from the rows; rc 2: a table is missing"
+fi
+# Control: the same call sees the line when only the LAST of six files carries it.
+_rc=0; _out="$(derived_header_tables "${SHARD_TABLES[@]:0:5}" <(printf '# n=1\n# default-weight-ms=1\n') 2>&1)" || _rc=$?
+if [[ "$_rc" -eq 0 && "$_out" == /dev/fd/* && "$_out" != *$'\n'* ]]; then
+  check pass "control: a '# default-weight-ms=' line in the last file only is seen"
+else
+  check fail "control: the header check did not name exactly the planted last file (rc=$_rc): ${_out//$'\n'/ }"
+fi
+
 # --- Accounting conservation (ADR-193) -----------------------------------------------------
 # Ordered BEFORE the floor — a neutered helper deflates the verdict counters, and this
 # reports "a verdict was discarded" rather than the misleading "rows were deleted".
@@ -361,7 +391,7 @@ fi
 # printf + exit, NEVER through fail() — the helper this floor backstops is the thing
 # one edit disarms. MIN_CASES sits on the line directly above its `if` so
 # guard-vacuity-floor's backward slice-widening binds it.
-MIN_CASES=45
+MIN_CASES=54
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf '[FATAL] anti-vacuity floor: only %d check(s) ran, expected >= %d. The suite did not run to completion.\n' "$cases" "$MIN_CASES" >&2
   exit 1
