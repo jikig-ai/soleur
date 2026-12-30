@@ -62,6 +62,10 @@ on:
       - "apps/web-platform/scripts/build-egress-bundles.mjs"
       - "apps/web-platform/server/egress-chain.ts"
       - "apps/web-platform/server/egress-chain/**"
+      # The launchers of every chain start, and what the hook bundles besides its adapter. This list is chosen, not complete.
+      - "apps/web-platform/server/prlimit-bin.ts"
+      - "apps/web-platform/lib/is-uuid.ts"
+      - "apps/web-platform/server/approval/service.ts"
       - "apps/web-platform/server/egress-forwarder.ts"
       - "apps/web-platform/server/egress-adapters/iron-proxy/**"
       - "apps/web-platform/server/credential-broker/**"
@@ -378,7 +382,7 @@ jobs:
       # (sudo -n), builds the hook bundle, and runs session-rows.ts. EGRESS_MEASURE_REQUIRE_REAL=1: a P-c row with no token
       # fails instead of skipping. xtrace is never on here; the token is masked before anything else runs.
       - name: Session rows (the production chain, end to end)
-        # Above measure.test.sh's own deadlines (480 s, then 500 s); 48 rows took 202 s on 2026-12-30, and the five rows after them add about 40 s.
+        # Above measure.test.sh's own deadlines (480 s, then 500 s); 49 rows took 202 s on 2026-12-30, and the five rows after them add about 40 s.
         timeout-minutes: 12
         env:
           EGRESS_MEASURE_GITHUB_TOKEN: ${{ github.token }}
