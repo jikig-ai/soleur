@@ -10,6 +10,7 @@
 import { EventEmitter } from "node:events";
 import { createHash, X509Certificate } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -77,6 +78,7 @@ import {
   EGRESS_CHAIN_ROOT,
   EGRESS_INJECTOR_PATH,
   egressChainStatus,
+  freeLoopbackPort,
   HOOK_ENV_KEYS,
   INJECTOR_FILES,
   isEgressChainLive,
@@ -118,6 +120,7 @@ import { CHOOM_BIN, PRLIMIT_BIN } from "@/server/prlimit-bin";
 import { restVend } from "./helpers/vend-rest-fixture";
 
 import { matchAnyPath } from "./credential-broker/conformance/path-match";
+import { injectorDenyCidrs } from "./infra/egress-chain/deny-cidrs.mjs";
 
 // ---------------------------------------------------------------------------------------------------------------------------
 // The injected world
@@ -144,10 +147,28 @@ interface FakeProc {
   rssKb: number;
 }
 
+/** The injector ends: before it listens (`start`), or in the same read as the first probe's answer (`probe`). */
+interface InjectorExitBehaviour {
+  exit: { code: number | null; signal: "SIGKILL" | null };
+  at?: "start" | "probe";
+  afterMs?: number;
+}
+type InjectorBehaviour = "ready" | "none" | "squatter" | "fault" | InjectorExitBehaviour;
+const EXIT_ZERO: InjectorExitBehaviour = { exit: { code: 0, signal: null } };
+
 interface HookBehaviour {
   /** What the fake hook does after the handshake. */
-  injector: "ready" | "none" | "exit-zero" | "squatter" | "fault";
+  injector: InjectorBehaviour;
   answerProbes: boolean;
+}
+
+const LISTENERS = ["tunnel_listen", "http_listen", "https_listen", "metrics"] as const;
+type ListenerKey = (typeof LISTENERS)[number];
+/** The injector's four ports, as its config names them. */
+function configPorts(dir: string): Record<ListenerKey, number> {
+  const c = parseYaml(readFileSync(join(dir, CHAIN_FILES.injectorConfig), "utf8")) as { proxy: Record<string, string>; metrics: { listen: string } };
+  const port = (v: string) => Number(v.split(":")[1]);
+  return { tunnel_listen: port(c.proxy.tunnel_listen), http_listen: port(c.proxy.http_listen), https_listen: port(c.proxy.https_listen), metrics: port(c.metrics.listen) };
 }
 
 class FakeChannel extends EventEmitter {
@@ -191,7 +212,7 @@ class FakeHook extends EventEmitter {
     this.stdio = [null, this.stdout, this.stderr, this.channel];
   }
   kill(signal: NodeJS.Signals = "SIGTERM"): boolean {
-    this.die(null, signal);
+    this.world.afterKillDelay(() => this.die(null, signal));
     return true;
   }
   die(code: number | null, signal: NodeJS.Signals | null): void {
@@ -210,6 +231,14 @@ class World {
   readonly spawns: Array<{ command: string; args: readonly string[]; options: { detached: boolean; env: NodeJS.ProcessEnv; stdio: unknown[] } }> = [];
   readonly order: string[] = [];
   readonly behaviour: HookBehaviour = { injector: "ready", answerProbes: true };
+  /** What each start does, in order; `behaviour.injector` applies once this is empty. */
+  injectorPerStart: InjectorBehaviour[] = [];
+  /** A listener the injector does not have: nobody listens on the port, or another process does. */
+  readonly notOwned: Partial<Record<ListenerKey, "missing" | "foreign">> = {};
+  /** How long a killed process takes to go; null: it never goes. */
+  killDelayMs: number | null = 0;
+  /** What each spawn found: the ports, hook.sock, and the chain processes of earlier groups that were still there. */
+  readonly atSpawn: Array<{ ports: Record<ListenerKey, number>; socketLeft: boolean; earlierProcesses: number; tokenOnDisk: string }> = [];
   hooks: FakeHook[] = [];
   nextPid = 4000;
   nextPort = 41000;
@@ -243,32 +272,50 @@ class World {
       this.order.push("handshake");
       const dir = this.spawns[this.spawns.length - 1].args.at(-1) as string;
       const config = join(dir, CHAIN_FILES.injectorConfig);
-      const port = Number(/tunnel_listen: "127\.0\.0\.1:(\d+)"/.exec(readFileSync(config, "utf8"))?.[1]);
-      const b = this.behaviour.injector;
+      const ports = configPorts(dir);
+      // The real hook binds its socket before it starts the injector; a second bind on the same path would fail.
+      writeFileSync(join(dir, CHAIN_FILES.hookSocket), "");
+      const b = this.injectorPerStart.shift() ?? this.behaviour.injector;
+      this.current = b;
       if (b === "none") return;
       if (b === "fault") {
         queueMicrotask(() => hook.channel.emitFromHook({ v: CHANNEL_PROTOCOL_VERSION, type: "fault", op: "injector-spawn" }));
         return;
       }
-      const inode = String(this.nextInode++);
-      const pid = this.addProc({ argv: [EGRESS_INJECTOR_PATH, "-config", config], ppid: hook.pid, pgrp: hook.pid, fds: [`socket:[${inode}]`], rssKb: 27140 });
+      const pid = this.addProc({ argv: [EGRESS_INJECTOR_PATH, "-config", config], ppid: hook.pid, pgrp: hook.pid, fds: [], rssKb: 27140 });
+      this.injectorPid = pid;
       this.order.push("injector");
-      if (b === "exit-zero") {
-        // The injector's fatal start error exits 0 (premise probe): it never listens.
-        queueMicrotask(() => this.procs.delete(pid));
+      if (typeof b === "object" && b.at !== "probe") {
+        // A listener that fails to start ends the injector with code 0 (premise probe `listen-port-taken`); the hook says so.
+        const end = () => {
+          this.procs.delete(pid);
+          hook.channel.emitFromHook({ v: CHANNEL_PROTOCOL_VERSION, type: "fault", op: "injector-exit", ...b.exit });
+        };
+        if (b.afterMs) setTimeout(end, b.afterMs);
+        else queueMicrotask(end);
         return;
       }
-      if (b === "squatter") {
+      for (const key of LISTENERS) {
+        const state = b === "squatter" && key === "tunnel_listen" ? "foreign" : this.notOwned[key];
+        if (state === "missing") continue;
+        const inode = String(this.nextInode++);
         // Something else holds the port: connects succeed, the listening inode is not the injector's.
-        const squatter = this.addProc({ argv: ["/usr/bin/socat", "TCP-LISTEN"], fds: [`socket:[${inode}]`] });
-        this.procs.get(pid)!.fds = [];
-        void squatter;
+        if (state === "foreign") this.addProc({ argv: ["/usr/bin/socat", "TCP-LISTEN"], fds: [`socket:[${inode}]`] });
+        else this.procs.get(pid)!.fds.push(`socket:[${inode}]`);
+        this.listeners.push({ port: ports[key], inode });
       }
-      this.listeners.push({ port, inode });
       return;
     }
     if (m.type === "probe") {
       this.order.push("probe");
+      const b = this.current;
+      if (typeof b === "object" && b.at === "probe") {
+        this.procs.delete(this.injectorPid);
+        const answer = encodeFrame({ v: CHANNEL_PROTOCOL_VERSION, type: "probe.ok", id: m.id });
+        const notice = encodeFrame({ v: CHANNEL_PROTOCOL_VERSION, type: "fault", op: "injector-exit", ...b.exit });
+        queueMicrotask(() => hook.channel.emitFromHook(answer + notice));
+        return;
+      }
       if (this.behaviour.answerProbes) queueMicrotask(() => hook.channel.emitFromHook({ v: CHANNEL_PROTOCOL_VERSION, type: "probe.ok", id: m.id }));
     }
   }
@@ -327,8 +374,20 @@ class World {
     },
   };
 
+  private current: InjectorBehaviour = "ready";
+  private injectorPid = 0;
+
+  afterKillDelay(fn: () => void): void {
+    if (this.killDelayMs === 0) fn();
+    else if (this.killDelayMs !== null) setTimeout(fn, this.killDelayMs);
+  }
+
   kill(pid: number, signal: string): void {
     this.kills.push([pid, signal]);
+    this.afterKillDelay(() => this.end(pid, signal));
+  }
+
+  private end(pid: number, signal: string): void {
     const group = pid < 0 ? -pid : null;
     for (const [p, proc] of [...this.procs]) {
       if (group !== null ? proc.pgrp === group : p === pid) this.procs.delete(p);
@@ -357,6 +416,13 @@ class World {
       spawn: (command, args, options) => {
         if (this.spawnThrows) throw new Error("spawn EAGAIN");
         this.spawns.push({ command, args, options: options as unknown as World["spawns"][number]["options"] });
+        const dir = args.at(-1) as string;
+        this.atSpawn.push({
+          ports: configPorts(dir),
+          socketLeft: existsSync(join(dir, CHAIN_FILES.hookSocket)),
+          earlierProcesses: [...this.procs.values()].filter((q) => this.hooks.some((h) => h.pid === q.pgrp)).length,
+          tokenOnDisk: readFileSync(join(dir, INJECTOR_FILES.token), "utf8"),
+        });
         const pid = this.addProc({ argv: [command, ...args], rssKb: 61000 });
         const hook = new FakeHook(pid, this);
         this.hooks.push(hook);
@@ -505,7 +571,7 @@ describe("spawn order and outcome (R19)", () => {
     expect(dir).toMatch(new RegExp(`^${world.chainRoot}/[0-9a-f]{32}$`));
     expect(statSync(world.chainRoot).mode & 0o777).toBe(0o700);
     expect(statSync(dir).mode & 0o777).toBe(0o700);
-    const files = readdirSync(dir).sort();
+    const files = readdirSync(dir).filter((f) => f !== CHAIN_FILES.hookSocket).sort();
     expect(files).toEqual(
       [...Object.values(INJECTOR_FILES), CHAIN_FILES.hookServerCert, CHAIN_FILES.hookServerKey, CHAIN_FILES.hookClientRoot, CHAIN_FILES.injectorConfig].sort(),
     );
@@ -672,7 +738,29 @@ describe("the rendered injector config (AC-B26, Guard 6, R13, R18, F71)", () => 
     const ports = ["tunnel_listen", "http_listen", "https_listen"].map((k) => cfg.proxy[k]).concat(cfg.metrics.listen);
     expect(new Set(ports).size).toBe(4);
     expect(cfg.tls).toMatchObject({ mode: "mitm", ca_cert: join(dir, INJECTOR_FILES.sessionCaCert), ca_key: join(dir, INJECTOR_FILES.sessionCaKey) });
-    expect((cfg.proxy.upstream_deny_cidrs as string[]).some((c) => c.startsWith("127."))).toBe(false);
+  });
+
+  // One list for the gateway and the injector (#14436): a range added to the file for one must reach the other.
+  it("the injector never dials a range of the gateway's file, but for loopback, where the forwarder listens, and the mapped range", async () => {
+    const file = join(__dirname, "../infra/egress-deny-cidrs.txt");
+    const rows = readFileSync(file, "utf8").split("\n").filter((l) => /^[0-9a-f:]/.test(l));
+    expect(rows.length).toBeGreaterThanOrEqual(29);
+    const denied = load((await live()).dir).proxy.upstream_deny_cidrs as string[];
+    expect([...denied, "127.0.0.0/8", "::ffff:0:0/96"].sort()).toEqual([...rows].sort());
+    // The probe and the memory measure read the same file through this.
+    expect(injectorDenyCidrs(file)).toEqual(denied);
+  });
+
+  it("the harness's reader skips comments and empty lines, and never gives a short list", () => {
+    const file = join(ROOTS, "deny-cidrs.txt");
+    const read = (text: string) => {
+      writeFileSync(file, text);
+      return injectorDenyCidrs(file);
+    };
+    expect(read("# a comment\n\n10.0.0.0/8\n127.0.0.0/8\n  # another\n::ffff:0:0/96\n::1/128\n")).toEqual(["10.0.0.0/8", "::1/128"]);
+    expect(() => read("")).toThrow(/0 ranges/);
+    expect(() => read("# only a comment\n")).toThrow(/0 ranges/);
+    expect(() => injectorDenyCidrs(`${file}.missing`)).toThrow(/ENOENT/);
   });
 
   // Review S-F5: http_listen, https_listen and the metrics listener cannot be switched off. They are safe on loopback only
@@ -858,8 +946,8 @@ describe("fail closed at each step, nothing left behind (F2, CTO Q6)", () => {
     ["the injector never appears", (): void => {
       world.behaviour.injector = "none";
     }, true],
-    ["the injector exits 0 on a fatal start (an exit code decides nothing)", (): void => {
-      world.behaviour.injector = "exit-zero";
+    ["the injector exits 0 on every start", (): void => {
+      world.behaviour.injector = EXIT_ZERO;
     }, true],
     ["a squatter holds the tunnel port (connect succeeds, the inode is not the injector's)", (): void => {
       world.behaviour.injector = "squatter";
@@ -1619,6 +1707,254 @@ describe("dead code and tombstones (A10, A14)", () => {
     const ports = ["tunnel_listen", "http_listen", "https_listen"].map((k) => cfg.proxy[k]).concat(cfg.metrics.listen);
     expect(new Set(ports).size).toBe(4);
     expect(ports.sort()).toEqual(["127.0.0.1:41500", "127.0.0.1:41501", "127.0.0.1:41502", "127.0.0.1:41503"]);
+  });
+});
+
+// The second attempt (#14436; CTO rulings Q2 and A to G of 2026-12-30). A listener that cannot start ends the injector with code 0,
+// so exactly that end, before the forwarder is armed, is tried once more on four other ports. Everything else fails as it was seen.
+describe("a chain start is tried a second time after a clean exit of the injector, and only then", () => {
+  const failed = () => logged.filter((l) => l.obj.op === "spawn-step-failed");
+  const retried = () => logged.filter((l) => l.obj.op === "spawn-retry");
+  const start = (over: Partial<EgressChainSpawnInput> = {}) => settle(spawnEgressChain(input(world, over), world.io()), 50, READY_TIMEOUT_MS + 10_000);
+  const line = (step: string, more: Record<string, unknown> = {}) => ({ level: "warn", obj: { feature: "egress-chain", op: "spawn-step-failed", session: CID, step, ...more } });
+
+  it("goes live on the second start: new ports, one mint, the same token, keys and credentials, and the old group gone first", async () => {
+    world.injectorPerStart = [EXIT_ZERO];
+    world.killDelayMs = 200;
+    const inp = input(world);
+    const out = await settle(spawnEgressChain(inp, world.io()));
+    expect(out).toMatchObject({ ok: true });
+    expect(isEgressChainLive(CID)).toBe(true);
+    expect(world.spawns).toHaveLength(2);
+    const [first, second] = world.atSpawn;
+    expect(new Set([...Object.values(first.ports), ...Object.values(second.ports)]).size).toBe(8);
+    expect(second).toMatchObject({ socketLeft: false, earlierProcesses: 0, tokenOnDisk: TOKEN });
+    expect(world.spawns[1].args).toEqual(world.spawns[0].args);
+    expect(world.mint).toHaveBeenCalledTimes(1);
+    expect(world.revoke).not.toHaveBeenCalled();
+    const handshakes = world.hooks.map((h) => h.channel.fromDispatcher.find((m) => m.type === "handshake"));
+    expect(handshakes[1]).toEqual(handshakes[0]);
+    expect(inp.arms).toHaveLength(1);
+    expect(inp.arms[0].tunnelPath).toBe(`127.0.0.1:${second.ports.tunnel_listen}`);
+    // One line, and these fields only (a condition of the CLO).
+    expect(retried()).toEqual([expect.objectContaining({ level: "warn", obj: { feature: "egress-chain", op: "spawn-retry", session: CID, reason: "injector-exit-zero", attempts: 2 } })]);
+    expect(failed()).toEqual([]);
+    expect(refusedEvents()).toEqual([]);
+    disposeEgressChain(CID, "web-off");
+    expect(world.revoke.mock.calls).toEqual([[TOKEN]]);
+  });
+
+  it("a first start that works writes neither line", async () => {
+    await live();
+    expect([...retried(), ...failed()]).toEqual([]);
+    expect(world.spawns).toHaveLength(1);
+  });
+
+  it("two clean exits: no third start, one line, one revoke", async () => {
+    world.behaviour.injector = EXIT_ZERO;
+    expect(await start()).toEqual({ ok: false, stage: "spawn-failed" });
+    expect(world.spawns).toHaveLength(2);
+    expect(failed()).toEqual([expect.objectContaining(line("readiness", { attempts: 2, reason: "injector-exit-zero" }))]);
+    expect(retried()).toEqual([]);
+    expect(refusedEvents()).toHaveLength(1);
+    expect(world.revoke.mock.calls).toEqual([[TOKEN]]);
+    expect(dirsUnder(world)).toEqual([]);
+  });
+
+  it("the second start's own end is named, never the first one's", async () => {
+    world.injectorPerStart = [EXIT_ZERO, { exit: { code: null, signal: "SIGKILL" } }];
+    await start();
+    expect(failed()).toEqual([expect.objectContaining(line("readiness", { attempts: 2, reason: "injector-signal" }))]);
+  });
+
+  it.each<[string, string, () => void]>([
+    ["code 1", "injector-exit-error", () => void (world.behaviour.injector = { exit: { code: 1, signal: null } })],
+    ["neither a code nor a signal", "injector-exit-error", () => void (world.behaviour.injector = { exit: { code: null, signal: null } })],
+    ["a signal", "injector-signal", () => void (world.behaviour.injector = { exit: { code: null, signal: "SIGKILL" } })],
+    ["the injector never started", "injector-spawn", () => void (world.behaviour.injector = "fault")],
+    ["nothing happens in time", "timeout", () => void (world.behaviour.injector = "none")],
+  ])("%s -> one start, reason %s", async (_n, reason, arrange) => {
+    arrange();
+    expect(await start()).toEqual({ ok: false, stage: "spawn-failed" });
+    expect(world.spawns).toHaveLength(1);
+    expect(failed()).toEqual([expect.objectContaining(line("readiness", { attempts: 1, reason }))]);
+  });
+
+  it.each<[string, () => void]>([
+    ["the hook ends", () => world.hook.die(0, null)],
+    ["the hook's channel breaks", () => world.hook.channel.emit("error", new Error("EPIPE"))],
+    ["the hook ends right after it reported a clean exit", () => {
+      world.hook.channel.emitFromHook({ v: CHANNEL_PROTOCOL_VERSION, type: "fault", op: "injector-exit", code: 0, signal: null });
+      world.hook.die(1, null);
+    }],
+  ])("%s -> one start", async (name, act) => {
+    world.behaviour.injector = "none";
+    const p = start();
+    await vi.advanceTimersByTimeAsync(200);
+    act();
+    expect(await p).toEqual({ ok: false, stage: "spawn-failed" });
+    expect(world.spawns).toHaveLength(1);
+    // The first cause seen is the one named.
+    expect(failed()).toEqual([expect.objectContaining(line("readiness", { attempts: 1, reason: name.includes("reported") ? "injector-exit-zero" : "hook-gone" }))]);
+  });
+
+  it.each(LISTENERS.flatMap((key) => (["missing", "foreign"] as const).map((state) => [key, state] as const)))("not ready while the injector does not own %s (%s)", async (key, state) => {
+    world.notOwned[key] = state;
+    expect(await start()).toEqual({ ok: false, stage: "spawn-failed" });
+    expect(world.order).not.toContain("probe");
+    expect(failed()).toEqual([expect.objectContaining(line("readiness", { attempts: 1, reason: "timeout" }))]);
+  });
+
+  it("a clean exit that arrives with the probe's answer is read before the forwarder is armed", async () => {
+    world.injectorPerStart = [{ ...EXIT_ZERO, at: "probe" }];
+    const inp = input(world);
+    expect(await settle(spawnEgressChain(inp, world.io()))).toMatchObject({ ok: true });
+    expect(world.spawns).toHaveLength(2);
+    expect(inp.arms).toHaveLength(1);
+  });
+
+  it("a clean exit while the probe is unanswered starts again at once, not after the probe's five seconds", async () => {
+    world.behaviour.answerProbes = false;
+    const p = start();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(world.order).toContain("probe");
+    world.behaviour.answerProbes = true;
+    world.hook.channel.emitFromHook({ v: CHANNEL_PROTOCOL_VERSION, type: "fault", op: "injector-exit", code: 0, signal: null });
+    await vi.advanceTimersByTimeAsync(300);
+    expect(world.spawns).toHaveLength(2);
+    expect(await p).toMatchObject({ ok: true });
+  });
+
+  it("no second start with under three seconds left", async () => {
+    world.behaviour.injector = { ...EXIT_ZERO, afterMs: READY_TIMEOUT_MS - 2_900 };
+    await start();
+    expect(world.spawns).toHaveLength(1);
+    expect(failed()).toEqual([expect.objectContaining(line("readiness", { attempts: 1, reason: "injector-exit-zero" }))]);
+  });
+
+  it("both starts share the one ten-second limit", async () => {
+    world.injectorPerStart = [{ ...EXIT_ZERO, afterMs: 6_000 }, "none"];
+    const began = Date.now();
+    await start();
+    expect(world.spawns).toHaveLength(2);
+    expect(Date.now() - began).toBeLessThanOrEqual(READY_TIMEOUT_MS + 200);
+    expect(failed()).toEqual([expect.objectContaining(line("readiness", { attempts: 2, reason: "timeout" }))]);
+  });
+
+  it("an old group that does not go within a second: no second start", async () => {
+    world.behaviour.injector = EXIT_ZERO;
+    world.killDelayMs = null;
+    const began = Date.now();
+    expect(await start()).toEqual({ ok: false, stage: "spawn-failed" });
+    expect(Date.now() - began).toBeLessThan(1_500);
+    expect(world.spawns).toHaveLength(1);
+    expect(failed()).toEqual([expect.objectContaining(line("readiness", { attempts: 1, reason: "injector-exit-zero" }))]);
+  });
+
+  it("a teardown between the two starts wins: disposed, no second start, one revoke, nothing on disk", async () => {
+    world.behaviour.injector = EXIT_ZERO;
+    world.killDelayMs = 500;
+    const freePort = vi.fn(world.io().freePort);
+    const p = settle(spawnEgressChain(input(world), { ...world.io(), freePort }));
+    await vi.advanceTimersByTimeAsync(200);
+    disposeEgressChain(CID, "web-off");
+    expect(await p).toEqual({ ok: false, stage: "disposed" });
+    expect(world.spawns).toHaveLength(1);
+    // Nothing of a second start was begun: the ports drawn are the first four.
+    expect(freePort).toHaveBeenCalledTimes(4);
+    expect(world.revoke.mock.calls).toEqual([[TOKEN]]);
+    expect(dirsUnder(world)).toEqual([]);
+    expect([...retried(), ...failed()]).toEqual([]);
+  });
+
+  it("a teardown while the new ports are drawn wins as well", async () => {
+    world.behaviour.injector = EXIT_ZERO;
+    const io = world.io();
+    let draws = 0;
+    const freePort = async () => {
+      if (++draws === 5) disposeEgressChain(CID, "web-off");
+      return io.freePort!();
+    };
+    expect(await settle(spawnEgressChain(input(world), { ...io, freePort }))).toEqual({ ok: false, stage: "disposed" });
+    expect(draws).toBe(8);
+    expect(world.spawns).toHaveLength(1);
+    expect(world.revoke.mock.calls).toEqual([[TOKEN]]);
+    expect(dirsUnder(world)).toEqual([]);
+    expect([...retried(), ...failed()]).toEqual([]);
+  });
+
+  it("no four new ports to be had: no second start, and the first cause is reported", async () => {
+    world.behaviour.injector = EXIT_ZERO;
+    world.portQueue = [41500, 41501, 41502, 41503, ...Array.from({ length: 64 }, (_, i) => 41500 + (i % 4))];
+    await start();
+    expect(world.spawns).toHaveLength(1);
+    expect(failed()).toEqual([expect.objectContaining(line("readiness", { attempts: 1, reason: "injector-exit-zero" }))]);
+  });
+
+  it("late events of the first hook do not touch the live chain", async () => {
+    world.injectorPerStart = [EXIT_ZERO];
+    await live();
+    const [old, current] = world.hooks;
+    old.channel.emit("data", Buffer.from(encodeFrame({ v: CHANNEL_PROTOCOL_VERSION, type: "fault", op: "injector-exit", code: 0, signal: null })));
+    old.channel.emit("error", new Error("EPIPE"));
+    old.emit("exit", 1, null);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(isEgressChainLive(CID)).toBe(true);
+    expect(deadEvents()).toEqual([]);
+    expect(current.exitCode ?? current.signalCode).toBeNull();
+  });
+
+  it("the arm step never starts again: a refused arm has no reason, an injector that ended has its own", async () => {
+    await start({ armForwarder: vi.fn(async () => Promise.reject(new Error("no acknowledgement"))) });
+    expect(failed().at(-1)).toMatchObject(line("arm", { attempts: 1 }));
+    expect(failed().at(-1)!.obj).not.toHaveProperty("reason");
+
+    const arm = vi.fn(async () => {
+      world.hook.channel.emitFromHook({ v: CHANNEL_PROTOCOL_VERSION, type: "fault", op: "injector-exit", code: 0, signal: null });
+    });
+    const before = world.spawns.length;
+    await start({ armForwarder: arm });
+    expect(world.spawns.length - before).toBe(1);
+    expect(failed().at(-1)).toMatchObject(line("arm", { attempts: 1, reason: "injector-exit-zero" }));
+  });
+
+  it("a start that fails before any hook ran says neither attempts nor reason", async () => {
+    world.spawnThrows = true;
+    await start();
+    expect(failed().map((l) => l.obj)).toEqual([line("hook").obj]);
+  });
+
+  it("a dispatcher killed between the two starts leaves a directory without a process: the reaper revokes and removes it", () => {
+    const dir = join(world.chainRoot, "0123456789abcdef0123456789abcdef");
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    writeFileSync(join(dir, INJECTOR_FILES.token), TOKEN);
+    reapOrphanEgressChains(world.io());
+    expect(world.revoke.mock.calls).toEqual([[TOKEN]]);
+    expect(dirsUnder(world)).toEqual([]);
+  });
+});
+
+describe("the ports the injector gets (#14436)", () => {
+  it("lie below the range the kernel hands out by itself, and are free", async () => {
+    const { freePort: _f, ...io } = world.io();
+    expect(await settle(spawnEgressChain(input(world), io))).toMatchObject({ ok: true });
+    for (const port of Object.values(world.atSpawn[0].ports)) {
+      expect(port).toBeGreaterThanOrEqual(20_000);
+      expect(port).toBeLessThan(32_768);
+    }
+  });
+
+  it("a taken port is drawn again, a bounded number of times", async () => {
+    const srv = createServer();
+    await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", resolve));
+    const taken = (srv.address() as { port: number }).port;
+    const free = await freeLoopbackPort();
+    const draws = [taken, taken, free];
+    expect(await freeLoopbackPort(() => draws.shift()!)).toBe(free);
+    const always = vi.fn(() => taken);
+    await expect(freeLoopbackPort(always)).rejects.toMatchObject({ code: "EADDRINUSE" });
+    expect(always.mock.calls.length).toBeLessThanOrEqual(32);
+    await new Promise((resolve) => srv.close(resolve));
   });
 });
 

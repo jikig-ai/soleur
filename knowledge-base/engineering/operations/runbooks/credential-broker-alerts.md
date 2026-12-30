@@ -340,13 +340,15 @@ GitHub also rejects a token that it revoked early, for example because the App i
 cannot starve the throttle for `mint-failed` or `spawn-failed`). `extra` holds `conversationId`, plus `step` on pre-spawn
 `spawn-failed` refusals (`posture`, `admission`, `no-channel-deps`, `channel-deps`, `hash-key`, `forwarder-spawn`).
 **Better Stack:** for failures inside `spawnEgressChain`, search `op:spawn-step-failed` (warn level; carries `step` from
-`chain-cap`, `root`, `tmpfs`, `certs`, `render`, `hook`, `handshake`, `readiness`, `probe`, `arm`) and the session's scrubbed child
-lines (`egress chain child line`):
+`chain-cap`, `root`, `tmpfs`, `certs`, `render`, `hook`, `handshake`, `readiness`, `probe`, `arm`, and, once a hook has started,
+`attempts` and a `reason`, both explained below) and the session's scrubbed child lines (`egress chain child line`). `op:spawn-retry`
+(warn level, no page) is a chain that went live on its second start:
 
 ```bash
 doppler run -p soleur -c prd -- sh -c 'curl -sS -H "Authorization: Bearer $SENTRY_ISSUE_RO_TOKEN" \
   "https://jikigai-eu.sentry.io/api/0/organizations/jikigai-eu/events/?dataset=errors&query=feature:egress-chain+op:chain-refused&field=id&field=timestamp&field=stage&statsPeriod=24h"'
 doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 2h --grep 'spawn-step-failed'
+doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 24h --grep 'spawn-retry'
 doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 2h --grep '<conversationId>'
 ```
 
@@ -372,6 +374,23 @@ none of these hosts.
 | `mint-failed` | The scoped GitHub App installation token could not be minted (or failed repository-scope readback). | Check GitHub's status and `feature:github-app` Sentry issues from the same window (private key, installation access, or GitHub API 5xx). If the GitHub App installation lost access to a listed repo, fix the installation; do not fall back to an unscoped token. For a readback refusal, search Better Stack for `Scoped installation token readback refused` in the event's time window and read `reason` (the line carries `installationId`, not the conversation id). For `repository-fork-fields-missing`, see the exception below the table. |
 | `spawn-failed` (pre-spawn, `extra.step` set) | `startBrokerChain` refused before invoking `spawnEgressChain`: `hash-key` (`SENTRY_USERID_PEPPER` unset/empty), `channel-deps` / `no-channel-deps`, `forwarder-spawn`, `posture`, or `admission`. | For `hash-key`, restore `SENTRY_USERID_PEPPER` in Doppler `prd` and redeploy (same root cause as `approval-key-unavailable`). For `forwarder-spawn` or `channel-deps`, search Better Stack for `<conversationId>` and compare against the latest deploy (`gh run list --workflow web-platform-release.yml --event workflow_run -L 5`). |
 | `spawn-failed` (in-spawn, `op:spawn-step-failed` in Better Stack) | `spawnEgressChain` failed at step `chain-cap`, `root`, `tmpfs`, `certs`, `render`, `hook`, `handshake`, `readiness`, `probe`, or `arm`, and tore down its group, token, and tmpfs dir cleanly. | Read the `step` field on `op:spawn-step-failed` and the session's `egress chain child line` entries in Better Stack. `chain-cap` means the server already holds the 2 chains it allows at once (`MAX_CONCURRENT_EGRESS_CHAINS`; 4 before #14436). It pages as `spawn-failed` like any other step, but a third conversation is expected to get it: it is not a fault or a regression. A slot frees when another conversation ends; an idle one is closed after about 10 to 15 minutes, one that waits for the owner keeps its slot. The conversation then recovers on its next cold dispatch. `render` means the session's repository names, ids or stand-in did not pass the checks before the injector's configuration was written. `tmpfs`/`root` points to `/dev/shm` mount or quota; `hook`/`handshake`/`readiness`/`probe` right after a release points to a broken hook bundle or `iron-proxy` binary in the image. |
+
+**`attempts` and `reason` (#14436).** The chain starts a second time, on four new ports, only when the injector ended with code 0
+before the forwarder was armed. The injector ends that way when one of its listeners cannot start, most often because the port is
+taken. `attempts` (1 or 2) is the start that the line is about. `reason` is the first cause seen in that start:
+
+| `reason` | What was seen |
+|---|---|
+| `injector-exit-zero` | The injector ended with code 0. With `attempts: 1` at `readiness` or `probe`, no second start was made: under 3 seconds of the 10 were left, the first processes were still there after 1 second, no four free ports were found, or the hook had gone too. The line does not say which. |
+| `injector-exit-error` | The injector ended with another code, or neither a code nor a signal is known. A config the injector refuses reads like this. |
+| `injector-signal` | A signal ended the injector. Check the container for an out-of-memory kill first. |
+| `injector-spawn` | The injector's program did not start: missing file or no permission. |
+| `hook-gone` | The hook ended, or its channel to the server broke. |
+| `timeout` | Nothing ended, but the injector was not ready, or its first probe not answered, in time. |
+
+No `attempts` means that no hook had started. `attempts` without a `reason` means that nothing ended: at `arm`, the forwarder refused
+or its inject route had latched. A single `spawn-retry` needs no action. Several a day mean that something on the host keeps taking
+ports between 20000 and 32767: find it before the second start fails as well.
 
 **Action.** One event is one session; a new conversation retries cold dispatch cleanly. Repeated `mint-failed` or
 `spawn-failed` events across sessions after a release indicate a deploy regression or broken dependency: compare the first

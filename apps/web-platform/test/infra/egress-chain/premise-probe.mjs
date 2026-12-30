@@ -39,9 +39,11 @@ import { dirname, isAbsolute, join } from "node:path";
 import tls from "node:tls";
 import { fileURLToPath } from "node:url";
 
+import { injectorDenyCidrs } from "./deny-cidrs.mjs";
 import { burstProblems, chainBudgetKb, CHAINS_AT_ONCE, createHold, HELD_BODIES, HELD_BODY_BYTES, peakProblems } from "./held-burst.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
+const DENY_CIDRS = injectorDenyCidrs(join(HERE, "../../../infra/egress-deny-cidrs.txt"));
 const CLIENTS = join(HERE, "clients.sh");
 const INJECT_HOSTS = ["github.com", "api.github.com", "uploads.github.com", "codeload.github.com"];
 // server/credential-broker/vend-limits.ts VEND_BODY_CAP_BYTES; the chain renders max_request_body_bytes = cap + 1 (F71).
@@ -608,7 +610,7 @@ proxy:
   https_listen: "127.0.0.1:${o.httpsPort}"
   max_request_body_bytes: ${VEND_BODY_CAP_BYTES + 1}
   upstream_response_header_timeout: "30s"
-  upstream_deny_cidrs: ${yamlList(["169.254.0.0/16", "10.0.0.0/8"])}
+  upstream_deny_cidrs: ${yamlList(o.denyCidrs ?? DENY_CIDRS)}
   upstream_proxy:
     https_proxy: ${JSON.stringify(`http://upstream:${S.upstreamCred}@127.0.0.1:${S.ports.forwarder}`)}
 metrics:
@@ -1437,6 +1439,28 @@ ROWS["upgrade-relay"] = async (binary, certs) => {
   }
 };
 
+/** One plain-HTTP GET inside a CONNECT to `host` through the front: the status, or 0 when nothing answers in five seconds. */
+function plainGet(host) {
+  return new Promise((resolve, reject) => {
+    const sock = net.connect(S.ports.front, "127.0.0.1", () => sock.write(`CONNECT ${host} HTTP/1.1\r\nHost: ${host}\r\n\r\n`));
+    let text = "";
+    // Armed before the CONNECT is answered, so an injector that stays silent ends the case with status 0.
+    const timer = setTimeout(() => sock.destroy(), 5000);
+    sock.on("close", () => {
+      clearTimeout(timer);
+      resolve(Number(/^HTTP\/1\.1 (\d{3})/.exec(text)?.[1] ?? 0));
+    });
+    sock.on("error", (e) => {
+      if (text === "") reject(e);
+    });
+    readHead(sock).then(() => {
+      sock.on("data", (d) => (text += d.toString("latin1")));
+      sock.resume();
+      sock.write(`GET /repos/o/r/issues HTTP/1.1\r\nHost: ${host}\r\nUser-Agent: probe\r\nConnection: close\r\n\r\n`);
+    }, reject);
+  });
+}
+
 // `require_tls` (#14436): the second bound for a plain-HTTP request in a tunnel. The core refuses it (session row
 // `plain-http-refused`); were the hook to write the stand-in all the same, the rule must not match and the token stays here. Without
 // the key the same request carries the token in clear. The host is a listener on localhost: a plain-HTTP upstream is dialled
@@ -1457,24 +1481,7 @@ ROWS["require-tls-plain-http"] = async (binary, certs) => {
     received.length = 0;
     connections = 0;
     try {
-      const status = await new Promise((resolve, reject) => {
-        const sock = net.connect(S.ports.front, "127.0.0.1", () => sock.write(`CONNECT ${host} HTTP/1.1\r\nHost: ${host}\r\n\r\n`));
-        let text = "";
-        // Armed before the CONNECT is answered, so an injector that stays silent ends the case with status 0.
-        const timer = setTimeout(() => sock.destroy(), 5000);
-        sock.on("close", () => {
-          clearTimeout(timer);
-          resolve(Number(/^HTTP\/1\.1 (\d{3})/.exec(text)?.[1] ?? 0));
-        });
-        sock.on("error", (e) => {
-          if (text === "") reject(e);
-        });
-        readHead(sock).then(() => {
-          sock.on("data", (d) => (text += d.toString("latin1")));
-          sock.resume();
-          sock.write(`GET /repos/o/r/issues HTTP/1.1\r\nHost: ${host}\r\nUser-Agent: probe\r\nConnection: close\r\n\r\n`);
-        }, reject);
-      });
+      const status = await plainGet(host);
       if (connections !== 1) return `${status}, ${connections} connections`;
       return `${status}, ${received.length === 1 ? (carriesDecoy(received[0]) ? "token" : received[0] === `token ${S.standIn}` ? "stand-in" : "other") : `${received.length} requests`}`;
     } finally {
@@ -1493,18 +1500,59 @@ ROWS["require-tls-plain-http"] = async (binary, certs) => {
   }
 };
 
+/** The deny list as the binary applies it to an address it would dial itself, which it does for plain HTTP only (#14436): one IPv4,
+ *  one IPv6 and one IPv4 address in its mapped form, each refused under the range it lies in. The control runs without `::1/128`
+ *  and reaches the listener, so the refusal of `[::1]` is the list's and not the machine's. */
+ROWS["deny-cidrs"] = async (binary, certs) => {
+  let requests = 0;
+  const listener = http.createServer((_req, res) => {
+    requests++;
+    res.end("ok");
+  });
+  await new Promise((resolve, reject) => {
+    listener.once("error", reject);
+    listener.listen(0, "::1", resolve);
+  });
+  const port = listener.address().port;
+  const dial = async (address, denyCidrs) => {
+    const host = `[${address}]:${port}`.replace(/^\[([\d.]+)\]/, "$1");
+    const name = address.includes(":") ? `[${address}]` : address;
+    const inj = await startInjector(binary, certs, { replaceRules: [{ host: name, methods: ["GET"], paths: ["/*"], requireTls: false }], allowlist: ["*"], denyCidrs });
+    requests = 0;
+    try {
+      const status = await plainGet(host);
+      return { status, range: /denied by upstream_deny_cidrs: \S+ in ([0-9a-f.:/]+)/.exec(inj.logText())?.[1] ?? null, requests };
+    } finally {
+      await inj.stop();
+    }
+  };
+  try {
+    const refused = (range) => ({ status: 502, range, requests: 0 });
+    return compare(
+      { ipv4: refused("10.0.0.0/8"), ipv6: refused("::1/128"), mapped: refused("10.0.0.0/8"), controlWithoutTheRange: { status: 200, range: null, requests: 1 } },
+      {
+        ipv4: await dial("10.0.0.1", DENY_CIDRS), ipv6: await dial("::1", DENY_CIDRS), mapped: await dial("::ffff:10.0.0.1", DENY_CIDRS),
+        controlWithoutTheRange: await dial("::1", DENY_CIDRS.filter((c) => c !== "::1/128")),
+      },
+    );
+  } finally {
+    listener.closeAllConnections();
+    listener.close();
+  }
+};
+
 const ORDER = ["tunnel-listen-unix-socket", "control-continue-injects", "unspecified-empty", "grpc-internal", "grpc-unavailable", "grpc-deadline-exceeded",
   "mid-call-reset", "mtls-failure", "oversize-reply", "never-answering-hook", "transform-error-status", "reject-status-0", "modified-request-header-drop",
   "body-cap-plus-one", "host-header", "connect-shape", "measured-uris", "large-response", "secrets-file-reread", "forwarder-sees-no-credential", "upstream-proxy-credential", "sni-before-tls",
   "injector-rss", "listen-port-taken", "injector-audit-log", "bwrap-dev-shm",
-  "replace-own-paths", "replace-other-paths", "replace-forward-carries-nothing", "replace-empty-paths", "replace-host-spelling", "upgrade-relay", "require-tls-plain-http"];
+  "replace-own-paths", "replace-other-paths", "replace-forward-carries-nothing", "replace-empty-paths", "replace-host-spelling", "upgrade-relay", "require-tls-plain-http", "deny-cidrs"];
 /** The ids once more, as one literal: a row dropped from `ROWS` and from the order together still fails the run (PR-3e). */
 const PINNED_ROWS = `
 tunnel-listen-unix-socket control-continue-injects unspecified-empty grpc-internal grpc-unavailable grpc-deadline-exceeded
 mid-call-reset mtls-failure oversize-reply never-answering-hook transform-error-status reject-status-0 modified-request-header-drop
 body-cap-plus-one host-header connect-shape measured-uris large-response secrets-file-reread forwarder-sees-no-credential upstream-proxy-credential sni-before-tls
 injector-rss listen-port-taken injector-audit-log bwrap-dev-shm
-replace-own-paths replace-other-paths replace-forward-carries-nothing replace-empty-paths replace-host-spelling upgrade-relay require-tls-plain-http
+replace-own-paths replace-other-paths replace-forward-carries-nothing replace-empty-paths replace-host-spelling upgrade-relay require-tls-plain-http deny-cidrs
 `.trim().split(/\s+/);
 
 /** Why the rows cannot be trusted to all run, or null: the order, the defined rows and the pinned ids must be the same set, each once. */

@@ -376,7 +376,7 @@ jobs:
       # (sudo -n), builds the hook bundle, and runs session-rows.ts. EGRESS_MEASURE_REQUIRE_REAL=1: a P-c row with no token
       # fails instead of skipping. xtrace is never on here; the token is masked before anything else runs.
       - name: Session rows (the production chain, end to end)
-        # Above measure.test.sh's own deadlines (480 s, then 500 s); 47 rows are expected to take about 200 s (44 took about 140 s on 2026-12-28).
+        # Above measure.test.sh's own deadlines (480 s, then 500 s); 48 rows took 202 s on 2026-12-30, and the five rows after them add about 40 s.
         timeout-minutes: 12
         env:
           EGRESS_MEASURE_GITHUB_TOKEN: ${{ github.token }}

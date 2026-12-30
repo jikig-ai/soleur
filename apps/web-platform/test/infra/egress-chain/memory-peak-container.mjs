@@ -30,6 +30,7 @@ import { dirname, join } from "node:path";
 import tls from "node:tls";
 import { fileURLToPath } from "node:url";
 
+import { injectorDenyCidrs } from "./deny-cidrs.mjs";
 import { CHAINS_AT_ONCE } from "./held-burst.mjs";
 
 const EGRESS_CHAIN_ROOT = "/dev/shm/soleur-egress-chain";
@@ -43,7 +44,8 @@ const HARNESS_CAP_BOUND = CHAINS_AT_ONCE;
 const CONTAINER_LIMIT_BYTES = 4096 * 1024 * 1024;
 const R16_ALL_CHAINS_SHARE_MIB = 1024;
 const VEND_BODY_CAP_BYTES = 3 * 1024 * 1024;
-const UPSTREAM_DENY_CIDRS = ["0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16"];
+/** The image's own copy of the file: the runner stage ships it with the host scripts. */
+const UPSTREAM_DENY_CIDRS = injectorDenyCidrs("/opt/soleur/host-scripts/egress-deny-cidrs.txt");
 const CGROUP_MEMORY_PEAK_PATH = "/sys/fs/cgroup/memory.peak";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
