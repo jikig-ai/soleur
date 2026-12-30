@@ -123,6 +123,7 @@ plugins/soleur/scripts/format-lint-gate.test.sh	8
 plugins/soleur/scripts/merge-effect-class.test.sh	12
 plugins/soleur/scripts/pipeline-tally.test.sh	4
 plugins/soleur/scripts/precommit-guard.test.sh	11
+plugins/soleur/scripts/queue-ahead-conflicts.test.sh	9
 plugins/soleur/scripts/required-set-report.test.sh	6
 plugins/soleur/scripts/resolve-regenerable-conflicts.test.sh	6
 plugins/soleur/scripts/retry-budget-ruling.test.sh	3
