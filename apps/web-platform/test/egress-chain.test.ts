@@ -632,7 +632,7 @@ describe("the rendered injector config (AC-B26, Guard 6, R13, R18, F71)", () => 
     expect(cfg.dns.enabled).toBe(false);
   });
 
-  type SecretEntry = { source: Record<string, unknown>; replace: Record<string, unknown>; rules: Array<{ host: string; methods: string[]; paths: string[] }> };
+  type SecretEntry = { source: Record<string, unknown>; replace: Record<string, unknown>; rules: Array<{ host: string; methods: string[]; paths: string[]; require_tls: boolean }> };
   const secretsOf = (cfg: Cfg) => (cfg.transforms[2].config as { secrets: SecretEntry[] }).secrets;
 
   it("the allowlist is the four inject hosts; one `replace` secret, keyed on the session's stand-in in Authorization alone (PR-3e, CTO E5 to E7)", async () => {
@@ -648,16 +648,18 @@ describe("the rendered injector config (AC-B26, Guard 6, R13, R18, F71)", () => 
     expect(secrets[0].replace).toEqual({ proxy_value: STAND_IN, match_headers: ["Authorization"] });
   });
 
-  it("the rendered rules name the session's own repository only, on three hosts, and GraphQL's one address", async () => {
+  it("the rendered rules name the session's own repository only, on three hosts, and GraphQL's one address, all only inside TLS", async () => {
     const cfg = load((await live()).dir);
     const git = ["/acme/widgets", "/acme/widgets.git"].flatMap((r) => [`${r}/info/refs`, `${r}/git-upload-pack`, `${r}/git-receive-pack`, `${r}/info/lfs/objects/batch`]);
     expect(secretsOf(cfg)[0].rules).toEqual([
-      { host: "api.github.com", methods: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"], paths: ["/repos/acme/widgets/*"] },
-      { host: "api.github.com", methods: ["GET", "HEAD"], paths: [`/repositories/${REPOSITORY_ID}/*`] },
-      { host: "api.github.com", methods: ["POST"], paths: ["/graphql"] },
-      { host: "codeload.github.com", methods: ["GET", "HEAD"], paths: ["/acme/widgets/*"] },
-      { host: "github.com", methods: ["GET", "POST"], paths: git },
+      { host: "api.github.com", methods: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"], paths: ["/repos/acme/widgets/*"], require_tls: true },
+      { host: "api.github.com", methods: ["GET", "HEAD"], paths: [`/repositories/${REPOSITORY_ID}/*`], require_tls: true },
+      { host: "api.github.com", methods: ["POST"], paths: ["/graphql"], require_tls: true },
+      { host: "codeload.github.com", methods: ["GET", "HEAD"], paths: ["/acme/widgets/*"], require_tls: true },
+      { host: "github.com", methods: ["GET", "POST"], paths: git, require_tls: true },
     ]);
+    // The binary refuses the key on a rule that limits rather than injects, so it stands nowhere else.
+    expect(JSON.stringify(cfg).match(/require_tls/g)).toHaveLength(5);
   });
 
   it("the body cap is the vend cap plus one; upstream_proxy is the forwarder with the upstream-only credential; every listener is loopback", async () => {
@@ -753,6 +755,10 @@ describe("secretsPathRules (PR-3e, CTO E5; Guard 2)", () => {
   it("the copy the measurement scripts read is what the function renders for their repository", () => {
     const copy = JSON.parse(readFileSync(join(__dirname, "infra", "egress-chain", "path-rules.json"), "utf8")) as unknown;
     expect(copy).toEqual(secretsPathRules(["o/r"], [1]));
+    // Both scripts write the rules themselves, so their copies of `require_tls` are held by their text.
+    const script = (name: string) => readFileSync(join(__dirname, "infra", "egress-chain", name), "utf8");
+    expect(script("memory-peak-container.mjs")).toContain('`              paths: ${qList(paths)}`, "              require_tls: true"]');
+    expect(script("premise-probe.mjs")).toContain("({ host, methods, paths, requireTls = true }) =>");
   });
 
   it("every pattern names one of the session's repositories, and other repositories match nothing", () => {
