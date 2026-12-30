@@ -2404,8 +2404,9 @@ export function handleCcCloseQuery({
   // #12704 D39(a): the cc runner never runs syncPull/syncPush, so the held-files count is refreshed here, fire-and-forget after
   // the user-visible end (`refreshHeldCount` never throws and is single-flight per workspace). The dynamic import keeps the
   // git modules off the dispatcher's load path; a failed import is a warning, never a throw from the close hook.
-  // A session that is stopped because its copy is being deleted has dropped its entry before (#14806).
-  if (heldRefresh) {
+  // Not for a copy that is being deleted (#14806). An open session has dropped its entry in `stop`; a start that is stopped while
+  // it is still being built sets the entry after that, so the reason is checked too.
+  if (heldRefresh && reason !== "workspace-stale") {
     void import("./kb-sync-held-refresh")
       .then((m) => m.refreshHeldCount({ ...heldRefresh, userId }))
       .catch((err: unknown) => {

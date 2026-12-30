@@ -658,3 +658,32 @@ Panel of 13 seats at `55da2b1724`: no P1, no P2. **Decision:** one last commit, 
 - `handleSessionError` writes `failed` without the idle test: its own issue. A bare `idle()` is wrong there, because three callers run the handler before `endTurn`.
 
 **Dissent, upheld ruling:** `copyIsGoing` stays out of the loop of `abortAllSessionsForWorkspace`. A leader that is aborted between its registration and its entry into the copy cannot reach the push or the save: both sit in the result branch, and the message loop ends first on an aborted signal. Setting it in the loop would again cost a leader in another workspace its push and save.
+
+## After the second escalated panel, 2026-12-30
+
+Panel of 13 seats at `a8d08cbba1`: no P1. By the CTO agent. The test of A was run on a scratch copy of the head; the rest, with the order of events in A, is by reading. Where this section differs from the text above, it wins.
+
+**Decision:** one commit that only puts back what the last commit took away (A), together with this section, and one capped seat. Everything else is filed. After that seat only a P1 holds the merge.
+
+**In this PR: A. Item 3 of the section above is amended**
+- **My reason was wrong.** Only `stop` sends `workspace-stale`, but the entry can be missing when it does: a start that is still being built sets its entry after the `stop`, and the runner then closes it with that reason. The check at close is needed.
+- **Change:** `handleCcCloseQuery` tests `heldRefresh && reason !== "workspace-stale"` again, and the comment above it is corrected. The deletion of the entry in `stop` stays: it covers `workspace-recloned`, which the check does not.
+- **Failing test:** the one that was removed from `cc-dispatcher-held-line.test.ts`, unchanged. At the head it fails with 1 refresh; with the check it passes, and so do the other tests of that file and of `cc-dispatcher-real-factory.test.ts`.
+- **Why now, although it is a P3:** the rule "only a P1 holds the merge" ends the rounds of new code. This is not new code: the full panel has already read the check, and its removal rested on my error. The cost is one seat. The full test battery does not run on a draft; it is owed once when the PR is marked ready, with or without this commit.
+
+**Not in this PR.** B, C and D are new behaviour that no panel has read, and C changes how long approvals live.
+
+| Point | Where | Reason |
+|---|---|---|
+| B. Old count after another step deleted the leftover | #12946 | Display only. Direction: `clearKbSyncHeldCols` after a successful `deleteLeftover`; keep the reset in the factory. A right count of the other server's copy is then missing until its next refresh, which is better than a false one |
+| C. A refused message ends the open session's approvals | New issue, P2 | Fails closed, and a new session clears it. Direction: skip the cleanup in `reportDispatchSoleurGoError` for `RepoNotReadyError` and `WorkspaceNotReadyError` while the Query is open, and for no other error |
+| D. The `db-error` refusal is INFO | The same issue as C | The cause is in Sentry; the line that names the conversation is not |
+| E. Step and download resolve the workspace separately | #14952 | Same cause: the turn has to carry one workspace id. The upload stays in storage |
+| F. `/api/vision` writes into a leftover | #14950 | Same check, for a writer. The text is also the first chat message |
+| G. The refused message has no file in the history | Dropped | Accepted as UIR-4; nothing new |
+
+**Item 2 of the section above is corrected:** "On a warm turn only this message is refused" does not hold when an approval is waiting, see C.
+
+**Before `WORKTREE_CARRY_UNSAVED` is set to `true`:** none of these on its own account. F comes with #14950, which has that deadline already.
+
+**Dissent:** the last commit also made C easier to reach, so by the same argument it could be fixed here. It is left out because its fix is new code in a boundary that five callers share, and the last commit added two faults (A and C) in just that way.
