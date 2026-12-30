@@ -2359,6 +2359,8 @@ describe("#7393 G — credentials_required corpus baseline", () => {
   // which counts the prose in the plan that INTRODUCED the field (measured: 5
   // line-hits, 0 declarations) and would read as adoption that never happened.
   //
+  // The numbered entries below are frozen history. The live list and its rules are at BASELINE_DECLARED_PROBES.
+  //
   // 0 -> 1 on 2026-08-11 (#7440). THIS IS THE REVIEWABLE DIFF LINE THE COMMENT ABOVE
   // ASKS FOR — the first genuine adoption of the waiver.
   //
@@ -3367,11 +3369,12 @@ describe("#7393 G — credentials_required corpus baseline", () => {
   // BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD} from Doppler soleur/prd_terraform; run with them it prints FLUSH_STATUS_OK.
   // NO SUBSTITUTE: Better Stack Logs exposes no unauthenticated read surface, and no public endpoint shows those lines.
   // Genuine.
-  // The entries above are frozen history from when this was a number (last value 133). They stay because they hold the reason why
-  // each declaration is genuine. A new declaring plan adds one line to the list below, with its PLACEMENT, TRUTH and NO SUBSTITUTE
-  // in a comment on that line or above it.
+  // The entries above are frozen history from when this was a number (last value 133). They stay because they hold the reasons for
+  // the declarations. One listed plan has no entry: `feat-declarative-required-artifacts-completion-floors-plan`, whose value is the
+  // placeholder `none`. A new declaring plan adds one line to the list below, with its PLACEMENT, TRUTH and NO SUBSTITUTE in a
+  // comment on that line or above it.
   // The key is the plan's file name without archive stamp, date and `.md`, so archiving a plan keeps its key and new plans do not
-  // all land on the last line. The list is sorted.
+  // all land on the last line. The list is in byte order (`LC_ALL=C sort`); two declaring plans with one key need the line twice.
   const planKey = (file: string): string =>
     basename(file, ".md").replace(/^\d{8}-\d{6}-/, "").replace(/^\d{4}-\d{2}-\d{2}-/, "");
   const BASELINE_DECLARED_PROBES: string[] = [
@@ -3531,11 +3534,9 @@ describe("#7393 G — credentials_required corpus baseline", () => {
       return block !== "" && parseCredentialsRequired(block) !== "";
     });
     const keys = declaring.map(planKey).sort();
-    const unexpected = keys.filter((k) => !BASELINE_DECLARED_PROBES.includes(k));
-    const gone = BASELINE_DECLARED_PROBES.filter((k) => !keys.includes(k));
     expect(
       keys,
-      `plans declaring credentials_required and not in the list: ${JSON.stringify(unexpected)}; listed and no longer declaring: ${JSON.stringify(gone)}. FIRST confirm each declaration is intentional — a leftover template comment or a stray line outside the discoverability_test sub-block must be DELETED, not listed. Only if the declaration is genuine add a line to BASELINE_DECLARED_PROBES, in sorted order, with its reason in a comment: that line is the reviewable diff the waiver's drift control depends on.`,
+      "the plans that declare credentials_required are not the ones in BASELINE_DECLARED_PROBES. In the diff below, + is a plan that declares and is not listed (or a second plan with a listed key), - is a line whose plan no longer declares: delete that line. The same key under + and - means the list is not in byte order (LC_ALL=C sort). For a + FIRST confirm the declaration is intentional: a leftover template comment or a stray line outside the discoverability_test sub-block must be DELETED, not listed. Only if the declaration is genuine add its line, with a PLACEMENT / TRUTH / NO SUBSTITUTE comment: that line is the reviewable diff the waiver's drift control depends on.",
     ).toEqual(BASELINE_DECLARED_PROBES);
   });
 });

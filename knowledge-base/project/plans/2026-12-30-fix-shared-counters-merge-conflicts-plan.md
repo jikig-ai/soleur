@@ -336,7 +336,7 @@ Shared threat model for all four: accidental drift by sessions that edit in good
 |---|---|---|
 | 1 | Put `# default-weight-ms=2188` back into `scripts/suite-durations.tsv` | the lint check, naming the table |
 | 2 | Put it back only into `apps/web-platform/infra/suite-shard-legs.tsv`, the last path of the call | the lint check, naming that table |
-| 3 | Shorten the pattern or the path list so that the last file is not read | the control |
+| 3 | Remove a table from the path list, or track a seventh table without listing it | the comparison of the list with the tracked tables (review 2026-12-30; the control alone did not see it) |
 | 4 | Rename or delete one of the six tables | the lint check (grep returns 2) |
 | 5 | Remove the check | `MIN_CASES` |
 | 6 | Let `render` or `render_durations` write the line again | the base-table row of GA2 |
@@ -347,9 +347,9 @@ Harness rows: give both branches of GA2 the same prices, and the precondition ro
 
 **Property.** Every fragment runs exactly the number of rows its own count line states, and every fragment has a count line.
 
-**Assembly.** All rows go through `row` into `pass` and `fail`. The chokepoint is `section_rows`, called once by the driver and once per sourced fragment; the verdict reads its three results.
+**Assembly.** All rows go through `row` into `pass` and `fail`. The chokepoint is `section_rows`, called once by the driver and once per sourced fragment. The verdict compares the names it recorded with the fragment files, and prints every mismatch in one run.
 
-**Threat model.** Accidental drift. Accepted, as today: a balanced swap inside one fragment.
+**Threat model.** Accidental drift. Accepted, as today: a balanced swap inside one fragment. Accepted, new with counts per section: a fragment put back to an older version together with its count, and a fragment replaced by a new one in the same PR. The merge rule beside `section_rows` (keep the rows of both sides, never one side's whole file) covers the first.
 
 **Mutation matrix.**
 
@@ -358,9 +358,9 @@ Harness rows: give both branches of GA2 the same prices, and the precondition ro
 | 1 | Delete one row in fragment 01 | section mismatch, names 01 |
 | 2 | Delete one row in fragment 10, and add one in fragment 01 | both sections (the old total stayed green) |
 | 3 | Delete a fragment, its `source` line and its count line | `EXPECTED_SECTIONS` |
-| 4 | Put `return 0` above a fragment's count line | `EXPECTED_SECTIONS` |
+| 4 | Put `return 0` above a fragment's count line | names that fragment, and `EXPECTED_SECTIONS` |
 | 5 | Move a count line above the last row of its fragment (reorder) | that section and the next one |
-| 6 | Make `section_rows` a no-op | `EXPECTED_SECTIONS` and the total |
+| 6 | Make `section_rows` a no-op | its control |
 
 Harness rows: raise a count by one without adding a row, which must go red. Must pass: a fragment whose row was added together with its count.
 

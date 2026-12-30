@@ -349,11 +349,10 @@ fi
 
 # --- No table header repeats a value that follows from the rows (ADR-240, 2026-12-30) -------
 #
-# The default weight is the median of the `measured` rows and the generator computes it on
-# every run. Written into a header it is a line that two suite-adding PRs both rewrite, with
-# two different numbers. All six tables go through ONE call, so a table cannot be left out of
-# a loop, and the only green status is 1: 0 names the files that carry the line, 2 means a
-# table is missing, and an unread table is not a clean one.
+# All six tables go through ONE call, and the only green status is 1: 0 names the files that
+# carry the line, 2 means a table is missing, and an unread table is not a clean one. The list
+# must equal the tracked tables, so a table cannot leave it, or be added to the repository
+# without joining it.
 derived_header_tables() { grep -l '^# default-weight-ms=' "$@"; }
 SHARD_TABLES=(
   "$REPO_ROOT/scripts/suite-durations.tsv"
@@ -363,8 +362,12 @@ SHARD_TABLES=(
   "$REPO_ROOT/apps/web-platform/infra/suite-durations.tsv"
   "$REPO_ROOT/apps/web-platform/infra/suite-shard-legs.tsv"
 )
+_tracked="$(git -C "$REPO_ROOT" ls-files ':(glob)**/suite-durations*.tsv' ':(glob)**/suite-shard-legs*.tsv' 2>&1 | LC_ALL=C sort)"
+_listed="$(printf '%s\n' "${SHARD_TABLES[@]#"$REPO_ROOT/"}" | LC_ALL=C sort)"
 _rc=0; _out="$(derived_header_tables "${SHARD_TABLES[@]}" 2>&1)" || _rc=$?
-if [[ "$_rc" -eq 1 ]]; then
+if [[ "$_listed" != "$_tracked" ]]; then
+  check fail "SHARD_TABLES is not the list of tracked shard tables: listed [${_listed//$'\n'/ }], tracked [${_tracked//$'\n'/ }]"
+elif [[ "$_rc" -eq 1 ]]; then
   check pass "none of the ${#SHARD_TABLES[@]} shard tables carries a '# default-weight-ms=' line"
 else
   check fail "'# default-weight-ms=' check (grep rc=$_rc): ${_out//$'\n'/ } — rc 0: delete the line, the generator computes the value from the rows; rc 2: a table is missing"

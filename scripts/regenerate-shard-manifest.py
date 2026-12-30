@@ -1112,10 +1112,10 @@ def write_durations_delta(path_in, path_out, legs, floor_ms, growth_ack=False):
     lacks, label-sorted into place — the committed check_durations lint
     requires the two tables' label sets equal and the rows label-sorted.
     Every retained row passes through byte-identical: a delta never recomputes
-    or reorders a measurement. The header lines pass through too: an
-    incremental run measures nothing, so the last measured `# generated-at=`
-    stamp is the honest one, and only a full --runs/--timings-dir regen
-    restamps; FLOOR_MS prices the added rows and is written nowhere else. Any
+    or reorders a measurement. The header lines pass through too, except the
+    `# growth-acked=` stamp when GROWTH_ACK is set: an incremental run measures
+    nothing, so the last measured `# generated-at=` stamp is the honest one,
+    and only a full --runs/--timings-dir regen restamps. Any
     mid-table comment/blank survives in
     place as a trailer rather than being hoisted into the header. Caller
     guarantees PATH_IN exists. Returns (added, dropped) row counts."""
@@ -1136,17 +1136,16 @@ def write_durations_delta(path_in, path_out, legs, floor_ms, growth_ack=False):
     dropped = sorted(set(rows) - set(legs))
     added = sorted(set(legs) - set(rows))
     keep = {l: rows[l] for l in rows if l in legs}
-    out_header = list(header)
     # The stamp is scoped to the acked violation set — a NEW ack (different
     # digest) must REPLACE a stale stamp, never be blocked by it.
     if growth_ack:
-        if any(h.startswith(GROWTH_ACK_PREFIX) for h in out_header):
-            out_header = [f"{GROWTH_ACK_PREFIX}{growth_ack}"
-                          if h.startswith(GROWTH_ACK_PREFIX) else h
-                          for h in out_header]
+        if any(h.startswith(GROWTH_ACK_PREFIX) for h in header):
+            header = [f"{GROWTH_ACK_PREFIX}{growth_ack}"
+                      if h.startswith(GROWTH_ACK_PREFIX) else h
+                      for h in header]
         else:
-            out_header.append(f"{GROWTH_ACK_PREFIX}{growth_ack}")
-    lines = out_header + [
+            header.append(f"{GROWTH_ACK_PREFIX}{growth_ack}")
+    lines = header + [
         keep[l] if l in keep else f"{l}\t{floor_ms}\tfloor"
         for l in sorted(set(keep) | set(added))] + trailer
     with open(path_out, "w", encoding="utf-8") as f:
@@ -1258,9 +1257,8 @@ def read_generated_at(path):
 
 def render(legs, n, prov, group, runs_csv=None, generated_at=None):
     """The manifest text. GENERATED_AT is the stamp to keep (the incremental
-    path passes the incumbent's); None stamps now — every full regen. A header
-    line never repeats a value that follows from the rows (the default weight):
-    two suite-adding PRs would both rewrite it (ADR-240, 2026-12-30)."""
+    path passes the incumbent's); None stamps now — every full regen. No header
+    line repeats a value that follows from the rows (ADR-240, 2026-12-30)."""
     ts = (generated_at if generated_at is not None
           else datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
     fname = {"light": "suite-shard-legs.tsv", "heavy": "suite-shard-legs-heavy.tsv",

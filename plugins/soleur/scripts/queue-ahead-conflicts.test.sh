@@ -385,7 +385,7 @@ row "G4 an unreadable page marker" 10 2 "$(wu 10 partial)"
 clone; STATE=MERGED; api "$P10" null "12:1:$E12:60"
 row "a merged PR" 10 2 "$(wu 10 not-open)"
 clone; : > "$ROOT/api.json"   # gh exits 0 and prints nothing: one empty row, refused by the shape check of the first line
-row "an answer without a PR state" 10 2 "$(wu 10 parse)"
+row "an empty answer from gh" 10 2 "$(wu 10 parse)"
 clone; api "$P10" null "12:1:nothex:60"
 row "an entry head that is not a SHA" 10 2 "$(wu 10 parse)"
 clone; api "$P10" null "12:null:$E12:60"

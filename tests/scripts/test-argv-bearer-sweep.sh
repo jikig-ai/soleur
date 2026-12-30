@@ -607,6 +607,7 @@ printf '%s' '{"data":[{"attributes":{"name":"soleur-web-zot-consumer-web-1","sta
 # `section_rows` counts and the pass+fail/CASES conservation then say that every row ran and that the
 # counters agree; a plain `exit 0` inside a fragment is caught by the EXIT trap (no verdict, no rc 0).
 # NOT covered, stated so nobody assumes it: a balanced swap in one section (a row removed and another added),
+# a fragment put back to an older version together with its count, a fragment replaced by a new one in the same PR,
 # a fragment that redefines a helper, assigns a counter or sets VERDICT_REACHED, a `source`
 # spelled another way outside the block (`.`, `./`), and a block moved into shell control flow
 # or a heredoc with the count padded back; a fragment that replaces the EXIT trap and then exits, that
@@ -684,15 +685,31 @@ fi
 row "structure: the driver physically contains exactly the fragment directory, once each, contiguously and in canonical order" ok
 unset _structure_dir _structure_entries _structural_mismatch _sc_bad _sc_two _sc_f _sc_rc _sc_v _sc_want _sc_got
 
-# EXACT ROW COUNTS, ONE LINE PER SECTION. This driver and each fragment end with their own `section_rows <section> <rows>`,
-# so two PRs that add rows to different sections change different lines. The verdict adds the counts up. A PR that adds or
-# removes a row sets the count of that section to the measured one and names its issue on that line.
-EXPECTED_TESTS=0; SECTIONS=0; SECTION_MARK=0; SECTION_BAD=""
+# EXACT ROW COUNTS, ONE LINE PER SECTION. The driver closes its own rows here, before the source block, and each fragment ends
+# with its own `section_rows <file name without .sh> <rows>`, so two PRs that add rows to different sections change different
+# lines. A PR that adds or removes a row sets the count of that section to the measured one and names its issue on that line.
+# On a merge conflict in a fragment keep the rows of both sides, run the sweep and take the count it prints; never take one
+# side's whole file. The change log of the single total this replaced (730 to 834) is in git: the comments above
+# `EXPECTED_TESTS=834` in this file at 5d1979f7b8.
+SECTION_NAMES=$'\n'; SECTION_MARK=0; SECTION_BAD=""
 section_rows() { # <section> <rows>: the exact number of rows run since the previous call
   local ran=$((pass + fail - SECTION_MARK))
-  SECTION_MARK=$((pass + fail)); SECTIONS=$((SECTIONS + 1)); EXPECTED_TESTS=$((EXPECTED_TESTS + $2))
-  [[ "$ran" -eq "$2" ]] || SECTION_BAD+="$1: $ran rows ran, its section_rows line says $2"$'\n'
+  SECTION_MARK=$((pass + fail)); SECTION_NAMES+="$1"$'\n'
+  [[ "$ran" -eq "$2" ]] || SECTION_BAD+="  $1: $ran rows ran, its section_rows line says $2"$'\n'
 }
+sections_missing() { # <names that ran, each on its own line, newline first> <name>...: prints the names that did not run
+  local ran="$1" name; shift
+  for name in "$@"; do [[ "$ran" == *$'\n'"$name"$'\n'* ]] || printf '%s\n' "$name"; done
+}
+# Controls, in a subshell because they move the counters, and reported with printf + exit: a wrong count and a missing name must
+# be seen, and a right count and a complete list must not.
+if ! ( pass=2; fail=1
+       section_rows good 3; [[ -z "$SECTION_BAD" && -z "$(sections_missing "$SECTION_NAMES" good)" ]] || exit 1
+       pass=4; section_rows short 3; [[ "$SECTION_BAD" == "  short: 2 rows ran, its section_rows line says 3"$'\n' ]] || exit 1
+       [[ "$(sections_missing "$SECTION_NAMES" good gone short)" == gone ]] ); then
+  printf '[FAIL] harness: section_rows or sections_missing misread its control\n' >&2
+  exit 1
+fi
 section_rows driver 9  # last changed at #13099
 
 source tests/scripts/argv-bearer-sweep/01-controls-stages-2-4-s2a-backup.sh
@@ -707,8 +724,8 @@ source tests/scripts/argv-bearer-sweep/09-s7-markdown.sh
 source tests/scripts/argv-bearer-sweep/10-s8-s9.sh
 
 # =====================================================================================
-# VERDICT. The floor and the conservation check are reported with printf + exit 1, never
-# through the helpers they guard. Every count is EXACT: change the `section_rows` line of a section in the same PR as its rows.
+# VERDICT. The section checks and the conservation check are reported with printf + exit 1, never
+# through the helpers they guard.
 # =====================================================================================
 # Conservation: `row` counts at the call site, `_report` counts the verdict. If they diverge the
 # helper stopped counting (or a row bypassed it). A function over its three counters so a control can
@@ -732,22 +749,23 @@ fi
 echo "=== $pass passed, $fail failed ==="
 check_conservation "$pass" "$fail" "$CASES" || exit 1
 
-# Three checks. A section whose `section_rows` line is gone would hide its rows in the next section, so the number of sections
-# is a literal of its own. Then each section against its own count. Then the sum, which sees rows that ran after the last section.
-# The self-test rows are retracted, so SELFTEST_PASSES stays 0.
+# Every mismatch is collected, then printed once: a run takes minutes, so one mismatch must not hide the next. A fragment whose
+# `section_rows` line did not run is named from the directory listing. The number of sections is a literal, because a fragment
+# deleted together with its `source` line leaves no other trace.
 EXPECTED_SECTIONS=11
-if [[ "$SECTIONS" -ne "$EXPECTED_SECTIONS" ]]; then
-  printf 'SECTION COUNT: %s section_rows lines ran, expected %s (the driver and each fragment have one)\n' "$SECTIONS" "$EXPECTED_SECTIONS" >&2
-  exit 1
-fi
+_sections=(driver)
+for _sc_f in "$REPO_ROOT"/tests/scripts/argv-bearer-sweep/*.sh; do _sc_f="${_sc_f##*/}"; _sections+=("${_sc_f%.sh}"); done
+while IFS= read -r _sc_f; do
+  [[ -z "$_sc_f" ]] || SECTION_BAD+="  $_sc_f: its section_rows line did not run (the line is gone, or the fragment returned before it), so the next section counts its rows too"$'\n'
+done < <(sections_missing "$SECTION_NAMES" "${_sections[@]}")
+_sections_ran="$(grep -c . <<<"$SECTION_NAMES" || true)"
+[[ "$_sections_ran" -eq "$EXPECTED_SECTIONS" ]] \
+  || SECTION_BAD+="  $_sections_ran section_rows lines ran, EXPECTED_SECTIONS is $EXPECTED_SECTIONS (one for the driver and one per fragment; change it only when a fragment was added or removed on purpose)"$'\n'
+[[ $((pass + fail)) -eq "$SECTION_MARK" ]] \
+  || SECTION_BAD+="  $((pass + fail - SECTION_MARK)) rows ran after the last section_rows line"$'\n'
 if [[ -n "$SECTION_BAD" ]]; then
-  printf 'SECTION ROWS: rows were skipped, or were added or removed without changing the count of their section:\n%s' "$SECTION_BAD" >&2
-  exit 1
-fi
-SELFTEST_PASSES=0
-REAL=$((pass + fail - SELFTEST_PASSES))
-if [[ "$REAL" -ne "$EXPECTED_TESTS" ]]; then
-  printf 'ROWS OUTSIDE A SECTION: %s rows ran, the sections add up to %s\n' "$REAL" "$EXPECTED_TESTS" >&2
+  printf 'SECTION ROWS: the rows that ran are not the rows the section_rows lines state:\n%s' "$SECTION_BAD" >&2
+  printf 'Fewer rows than stated, and you removed none: rows were skipped, find out why. Rows added or removed on purpose: set that number on the section_rows line at the end of the fragment (for "driver": in this file) and name the issue there.\n' >&2
   exit 1
 fi
 

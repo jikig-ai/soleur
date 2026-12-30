@@ -1594,7 +1594,7 @@ fi
 for i in $(seq 1 52); do printf 'z5-%02d\n' "$i" >> "$FZ/reg-m5.txt"; done
 { printf 'z5-01\t5000\tmeasured\nz5-02\t5000\tmeasured\n'; } > "$FZ/dur-m5.tsv"
 cp "$FZ/dur-m5.tsv" "$FZ/baseline-m5.tsv"
-{ printf '# m5\n# n=%s\nz5-01\t1\nz5-02\t2\n'; } > "$FZ/man-m5.tsv"
+{ printf '# m5\n# n=\nz5-01\t1\nz5-02\t2\n'; } > "$FZ/man-m5.tsv"
 if inc "$FZ/reg-m5.txt" "$FZ/man-m5.tsv" "$FZ/dur-m5.tsv" \
      --baseline-durations "$FZ/baseline-m5.tsv" --write \
      > "$FZ/m5-out.txt" 2> "$FZ/m5-err.txt"; then

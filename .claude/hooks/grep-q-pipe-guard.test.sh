@@ -2030,7 +2030,7 @@ eqv_sh="$(_eqv "$EQV_SH")"
 #   Rows: an `exempt` row is an attestation, not a measurement: only its first word is checked against the closed vocabulary (and, for `fenced`, the tracker number), and the reach table in the S7c evidence file (not this table) says which
 #   pairs ran at all. PJ_MULTI pins the NUMBER of producers of a pair, not their names: a producer that replaces another one of the same pair passes (between two pairs both lines differ).
 #   On a merge conflict over PJ_MULTI keep the lines of both sides, run this guard on the merged tree and take the lines it prints: a producer can count for a pair only in the merge
-#   (one side adds the producer, the other a suite that stubs its verb; #13788 plus #13756). The derivation is bounded: a wrapper chain is read to 200 characters, a joined line to 8192 bytes and 50 lines, the loop list to 32 entries.
+#   (one side adds the producer, the other a suite that stubs its verb; #13788 plus #13756). Two equal edits of one line merge without a conflict and leave its number too low; this guard then prints the right line. The derivation is bounded: a wrapper chain is read to 200 characters, a joined line to 8192 bytes and 50 lines, the loop list to 32 entries.
 # STILL OPEN (listed, not planned here): the series of #9217 continues with the wave A3 carriers (six carrier rows and 23 later-wave sites, gated on a host replace)
 # and the #9639 and #9638 triage. Item I (PR #10459) removes the infra-step JOBS pin of main-health-monitor.yml; its soak runs under tracker #7432, which stays
 # open, and its merge record goes on #9217. Items D and H are recorded as not
@@ -2048,6 +2048,7 @@ PJ_DRAIN_WINDOW=4
 PJ_ALL="$(git ls-files)"
 # PJ_MULTI: every (test file, verb) pair with MORE THAN ONE producer file, one line `<test file> <verb> <number of producer files>`, in LC_ALL=C order, separated
 # by spaces (a bar would read as a pipe). A pair with one producer needs no line: its PRODUCER_JOIN row covers it. Edit only the lines the FAIL output prints.
+# The change log of the single total this replaced (up to 517 triples) is in git: the comments at `PJ_TRIPLES=517` in this file at 5d1979f7b8.
 PJ_MULTI='.claude/hooks/grep-rewrite.test.sh jq 2
 .claude/hooks/guardrails.test.sh perl 2
 apps/cla-evidence/scripts/bootstrap-r2-probe.test.sh doppler 2
@@ -2845,7 +2846,9 @@ pj_judge() {
         # `fenced` is the one word that carries a tracker link: `fenced #<digits> <reason>`, the number the only machine-checked part (a bare `fenced` is a word anyone can type)
         [[ "$w" != fenced || "$r" =~ $PJ_FENCED_RE ]] \
           || echo "FAIL: a fenced exempt row must name its tracker issue: $s | $v | exempt | ${r:0:60} (want: fenced #<digits> <reason>, the reason not empty)"
-        # a variable-named-verb row is never stale (the derivation cannot see such a verb), but its suite must still exist
+        # a variable-named-verb row is never stale (the derivation cannot see such a verb), but its suite must still exist; once the pair derives, the reason is untrue
+        [[ "$w" != variable-named-verb ]] || ! grep -qxF -- "$s|$v" <<<"$pairs" \
+          || echo "FAIL: the derivation now sees the verb of a variable-named-verb row: $s | $v (read its producer and give the row the reason that holds now)"
         [[ "$w" == variable-named-verb && -f "$s" ]] && vnv+="$s|$v"$'\n' ;;
       *) echo "FAIL: PRODUCER_JOIN row for $s $v has kind '$k' (want drains or exempt)" ;;
     esac
@@ -2905,20 +2908,23 @@ pj_check_counts() {
   { [[ "$1" =~ ^[0-9]+$ && "$3" =~ ^[0-9]+$ ]] && (( $1 == $2 && $3 == $4 )); } \
     || echo "FAIL: the definition checker looked at $1 of the table's $2 rows and $3 of its $4 drains rows — it was fed a slice or something that is not the table, so the drains verdict below would be vacuous"
 }
-# pj_multi_set: (test file, verb, producer file) triples on stdin, unique and sorted -> `<test file> <verb> <n>` for each pair with more than one producer.
-pj_multi_set() { cut -f1,2 | LC_ALL=C uniq -c | awk '$1 > 1 { print $2, $3, $1 }'; }
-# pj_check_triples <derived> <pinned>: the producer pin, two texts in the form of PJ_MULTI. Prints its FAIL line and the lines that differ (order counts).
+# pj_check_triples <derived> <pinned>: the producer pin, two texts in the form of PJ_MULTI. Prints its FAIL line and the lines that differ (order counts),
+# and under each derived line the producer files of that pair, read from the triples in pj_raw, so the re-check has its files.
 pj_check_triples() {
   [[ "$1" != "$2" ]] || return 0
   echo "FAIL: the producers of an already-listed pair changed, or PJ_MULTI is stale, out of LC_ALL=C order or holds a line twice — re-check the exempt rows of the pairs below (a text-only row may now be an executed pipe), then make PJ_MULTI hold exactly the derived lines:"
-  diff <(printf '%s\n' "$1") <(printf '%s\n' "$2") | sed -n 's/^< /  derived, not in PJ_MULTI: /p; s/^> /  in PJ_MULTI, not derived: /p' || true   # diff returns 1 here, and under errexit and pipefail that would end the guard before it prints
+  diff <(printf '%s\n' "$1") <(printf '%s\n' "$2") | sed -n 's/^< /  derived, not in PJ_MULTI: /p; s/^> /  in PJ_MULTI, not derived: /p' \
+    | LC_ALL=C awk -F'\t' 'NR == FNR { if (NF >= 3) { k = $1 " " $2; m[k] = (k in m) ? m[k] ", " $3 : $3 } next }
+        { print; if (sub(/^  derived, not in PJ_MULTI: /, "")) { sub(/ [0-9]+$/, ""); if ($0 in m) print "    its producers: " m[$0] } }' \
+        <(LC_ALL=C sort -u <<<"${pj_raw-}") - || true   # diff returns 1 here, and under errexit and pipefail that would end the guard before it prints
 }
 pj_raw="$(pj_join_pairs)" || pj_raw=""
 pj_pairs=""; pj_tri_n=0; pj_multi=""
 if [[ -n "$pj_raw" ]]; then
   pj_pairs="$(pj_pair_set <<<"$pj_raw")"
-  pj_tri_n=$(LC_ALL=C sort -u <<<"$pj_raw" | grep -c . || true)
-  pj_multi="$(LC_ALL=C sort -u <<<"$pj_raw" | pj_multi_set)"
+  pj_tri="$(LC_ALL=C sort -u <<<"$pj_raw")"
+  pj_tri_n=$(grep -c . <<<"$pj_tri" || true)
+  pj_multi="$(cut -f1,2 <<<"$pj_tri" | LC_ALL=C uniq -c | awk '$1 > 1 { print $2, $3, $1 }')"   # the pairs with more than one producer, in the form of PJ_MULTI
 fi
 pj_n=$(grep -c . <<<"$pj_pairs" || true)
 if (( pj_n == 0 )); then
@@ -2992,6 +2998,7 @@ pj_jc 'without a vocabulary reason' 'a.test.sh|v' 'a.test.sh | v | exempt | bloc
 pj_jc 'without a vocabulary reason' 'a.test.sh|v' 'a.test.sh | v | exempt | blocked-#9217 x'
 pj_jc "has kind 'exemptt'" 'a.test.sh|v' 'a.test.sh | v | exemptt | text-only x'
 pj_jc 'stale join row' '' 'ghost.test.sh | v | exempt | variable-named-verb x'
+pj_jc 'now sees the verb of a variable-named-verb row: a.test.sh | v ' 'a.test.sh|v' 'a.test.sh | v | exempt | variable-named-verb x'
 pj_empty_n=$(pj_judge "$pj_pairs" </dev/null | grep -c 'unlisted pair' || true)
 # The vocabulary is pinned as the literal word list (nine words; a word added or dropped is an edit of PJ_VOCAB and of this line), and the number of `fenced` rows (the one word that is a tracker link) as a literal: a new
 # fenced row is a deliberate edit of this count, so the class "a known live race, acknowledged" cannot grow unseen.
@@ -3284,7 +3291,7 @@ pj_rcc 'with no stdin drain' "$_rmal" "$_rbad"
 pj_rcc 'found 0 stub definitions' "$probe/pj/rc-none.sh | curl | drains | 1 | *"
 pj_tcc '' 'a.test.sh jq 2' 'a.test.sh jq 2'
 pj_tcc 'in PJ_MULTI, not derived: b.test.sh jq 2' 'a.test.sh jq 2' $'a.test.sh jq 2\nb.test.sh jq 2'
-pj_tcc 'derived, not in PJ_MULTI: a.test.sh jq 3' 'a.test.sh jq 3' 'a.test.sh jq 2'
+pj_raw=$'a.test.sh\tjq\tfxb.sh\na.test.sh\tjq\tfxa.sh\na.test.sh\tsed\tfxno.sh' pj_tcc $'derived, not in PJ_MULTI: a.test.sh jq 3\n    its producers: fxa.sh, fxb.sh' 'a.test.sh jq 3' 'a.test.sh jq 2'
 # the row count the checker reports (P1-3): a table read in full reports every row and every drains row; junk or a slice reports fewer
 pj_ccc() { local want="$1" out; pj_ccc_n=$((pj_ccc_n + 1)); out="$(pj_check_counts "$2" "$3" "$4" "$5" 2>&1)" || true
   if [[ -z "$want" ]]; then [[ -z "$out" ]] || pj_rcfail+="[clean counts printed: ${out:0:60}]"; else [[ "$out" == *"$want"* ]] || pj_rcfail+="[no '$want' for counts that must print it: ${out:0:60}]"; fi; }
@@ -3322,7 +3329,7 @@ pj_cntfx '9 9' "$_rok"; [[ "$pj_rcfail" != "$pj_neg_save" ]] && pj_neg_a+="[pj_c
   || { printf '%s\n' "FAIL: producer-join-negative-controls: a fixture driver recorded no failure for an input that must fail it (wanted text that cannot appear: [${pj_neg_a:-none}] of [pj_jc][pj_rcc][pj_tcc][pj_ccc][pj_cntfx]; a clean expectation for output that cannot be clean: [${pj_neg_b:-none}] of [pj_jc][pj_rcc][pj_tcc][pj_ccc]) — every fixture it runs would pass vacuously"; exit 1; }
 # ROW EXISTENCE: a driver proves it CAN fail, not that its rows are still there. Each driver counts its calls (the negative controls above included), and the counts are floored as literals,
 # so a family whose rows were all deleted is red (the controls alone leave two calls per family).
-pj_floor judge-fixtures 22 "$pj_jc_n" "the number of pj_jc calls (judge fixtures and controls)"
+pj_floor judge-fixtures 23 "$pj_jc_n" "the number of pj_jc calls (judge fixtures and controls)"
 pj_floor rows-fixtures 11 "$pj_rcc_n" "the number of pj_rcc calls (row-check fixtures and controls)"
 pj_floor triple-fixtures 5 "$pj_tcc_n" "the number of pj_tcc calls (producer-pin fixtures and controls)"
 pj_floor count-fixtures 9 "$pj_ccc_n" "the number of pj_ccc calls (count-pin fixtures and controls)"
@@ -3600,7 +3607,7 @@ wire_pjg=$(grep -cE '^\(\( PJ_FAIL == 0 \)\) \|\| FAIL=1[[:space:]]*$' <<<"$_cod
 # may exist. The list is a second place on purpose: a floor is ratcheted by editing the call and its entry together.
 WIRE_FLOORS=(
   'cases 109 "${#PJ_CASES[@]}"' 'cases-run 109 "$pj_cr"' 'cases-y 71 "$pj_ey"' 'cases-n 50 "$pj_en"' 'drain-ok 9 "${#PJ_DRAIN_OK[@]}"' 'drain-bad 26 "${#PJ_DRAIN_BAD[@]}"'
-  'judge-fixtures 22 "$pj_jc_n"' 'rows-fixtures 11 "$pj_rcc_n"' 'triple-fixtures 5 "$pj_tcc_n"' 'count-fixtures 9 "$pj_ccc_n"' 'rowcount-fixtures 4 "$pj_cnt_n"'
+  'judge-fixtures 23 "$pj_jc_n"' 'rows-fixtures 11 "$pj_rcc_n"' 'triple-fixtures 5 "$pj_tcc_n"' 'count-fixtures 9 "$pj_ccc_n"' 'rowcount-fixtures 4 "$pj_cnt_n"'
   'leg-dyn-ok 18 "$pj_r_dok"' 'leg-dyn-bad 52 "$pj_r_dbad"' 'leg-det-ok 12 "$pj_r_tok"' 'leg-det-bad 29 "$pj_r_tbad"'
   'shell-parity-ok 12 "$pj_shp_run_a"' 'shell-parity-bad 38 "$pj_shp_run_b"'
 )
