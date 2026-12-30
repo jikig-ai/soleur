@@ -3436,26 +3436,64 @@ function extractShellJsonFields(cmd: string): string[] {
 }
 
 /**
- * Detect whether a `gh api graphql` query string selects a closing field
- * alongside any other leaf/selection field (e.g. `state`, `title`, `number`).
+ * Linearly strip `closingIssuesReferences(...) { ... }` / `closedByPullRequestsReferences(...) { ... }`
+ * selections of arbitrary nesting depth (including 3-level Relay `edges { node { number } }`)
+ * and detect whether any sibling leaf/selection field remains in the enclosing GraphQL block.
  */
 function graphqlQueryBundlesClosingField(text: string): boolean {
   if (!hasClosingFieldLiteral(text)) return false;
-  // Strip outer GraphQL wrapper tokens (`query`, `repository`, `issue`, `pullRequest`, `node`, `nodes`, `edges`, `... on Type`)
-  // and check whether a closing field shares a selection set with another sibling field.
-  const withoutClosing = text.replace(
-    /\b(?:closedByPullRequestsReferences|closingIssuesReferences)\b(?:\s*\([^)]*\))?(?:\s*\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\})?/g,
-    " ",
-  );
-  // Look for common sibling issue/PR fields inside `{ ... }`
-  return /\{\s*(?:[^{}]*\b(?:state|title|number|body|url|merged|mergedAt|files|headRefName|baseRefName|isDraft|author)\b)/.test(
+  const out: string[] = [];
+  const fieldRe = /\b(?:closedByPullRequestsReferences|closingIssuesReferences)\b/g;
+  let last = 0;
+  for (const m of text.matchAll(fieldRe)) {
+    const start = m.index ?? 0;
+    if (start < last) continue;
+    out.push(text.slice(last, start), " ");
+    let i = start + m[0].length;
+    while (i < text.length && /\s/.test(text[i])) i++;
+    if (text[i] === "(") {
+      let depth = 0;
+      while (i < text.length) {
+        if (text[i] === "(") depth++;
+        else if (text[i] === ")") {
+          depth--;
+          if (depth === 0) {
+            i++;
+            break;
+          }
+        }
+        i++;
+      }
+      while (i < text.length && /\s/.test(text[i])) i++;
+    }
+    if (text[i] === "{") {
+      let depth = 0;
+      while (i < text.length) {
+        if (text[i] === "{") depth++;
+        else if (text[i] === "}") {
+          depth--;
+          if (depth === 0) {
+            i++;
+            break;
+          }
+        }
+        i++;
+      }
+    }
+    last = i;
+  }
+  out.push(text.slice(last));
+  const withoutClosing = out.join("");
+  return /\{[^{}]*\b(?:state|title|number|body|url|merged|mergedAt|files|headRefName|baseRefName|isDraft|author)\b(?!\s*:)/.test(
     withoutClosing,
   );
 }
 
 /**
- * Extract `--json` field lists grouped per `[...]` argv array literal in JS/TS/PY,
- * plus any embedded shell `gh` commands inside string/template literals.
+ * Extract `--json` field lists grouped per `[...]` argv array literal (masking
+ * nested child `[...]` arrays so sibling compliant arrays are never merged),
+ * plus any embedded shell `gh` commands inside string/template literals
+ * (including Python triple-quoted strings).
  */
 function extractCodeClosingProbes(
   raw: string,
@@ -3464,33 +3502,57 @@ function extractCodeClosingProbes(
   const cleaned = stripCodeCommentsLinear(raw, surface);
   const out: { cmd: string; fields: string[]; isGraphqlBundled?: boolean }[] = [];
 
-  // 1. Walk top-level/nested `[...]` array literals and group all `--json` args per array.
+  // Single linear pass extracting both top-level-masked `[...]` array slices
+  // and all string/template/triple-quoted literals.
   const n = cleaned.length;
   let i = 0;
-  const stack: number[] = [];
+  const stack: { start: number; children: [number, number][] }[] = [];
   const arrays: string[] = [];
+  const stringLiterals: string[] = [];
+
   while (i < n) {
     const ch = cleaned[i];
-    if (ch === "'" || ch === '"' || ch === "`") {
-      let j = i + 1;
+    if (ch === "'" || ch === '"' || (surface === "js" && ch === "`")) {
+      const triple = surface === "py" && cleaned.startsWith(ch.repeat(3), i);
+      const delim = triple ? ch.repeat(3) : ch;
+      let j = i + delim.length;
       while (j < n) {
         if (cleaned[j] === "\\") {
           j += 2;
           continue;
         }
-        if (cleaned[j] === ch) {
-          j++;
+        if (cleaned.startsWith(delim, j)) {
+          j += delim.length;
           break;
         }
         j++;
       }
+      stringLiterals.push(cleaned.slice(i + delim.length, Math.max(i + delim.length, j - delim.length)));
       i = j;
       continue;
     }
-    if (ch === "[") stack.push(i);
-    else if (ch === "]" && stack.length > 0) {
-      const start = stack.pop()!;
-      arrays.push(cleaned.slice(start, i + 1));
+    if (ch === "[") {
+      stack.push({ start: i, children: [] });
+    } else if (ch === "]" && stack.length > 0) {
+      const frame = stack.pop()!;
+      const end = i + 1;
+      if (stack.length > 0) {
+        stack[stack.length - 1].children.push([frame.start, end]);
+      }
+      // Mask nested child `[...]` spans so sibling argv arrays inside an outer
+      // container array cannot merge their `--json` flags together.
+      if (frame.children.length === 0) {
+        arrays.push(cleaned.slice(frame.start, end));
+      } else {
+        const parts: string[] = [];
+        let pos = frame.start;
+        for (const [cs, ce] of frame.children) {
+          parts.push(cleaned.slice(pos, cs), " ");
+          pos = ce;
+        }
+        parts.push(cleaned.slice(pos, end));
+        arrays.push(parts.join(""));
+      }
     }
     i++;
   }
@@ -3518,12 +3580,9 @@ function extractCodeClosingProbes(
     }
   }
 
-  // 2. Scan embedded shell strings (`execSync("gh ...")`, `.workflow.js` prompts, `harness.ts`).
-  const strRe = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`/g;
-  for (const m of cleaned.matchAll(strRe)) {
-    const lit = m[0];
-    if (!hasClosingFieldLiteral(lit)) continue;
-    const inner = lit.slice(1, -1);
+  // Scan embedded shell strings (`execSync("gh ...")`, `.workflow.js`, `harness.ts`, Python `"""..."""`).
+  for (const inner of stringLiterals) {
+    if (!hasClosingFieldLiteral(inner)) continue;
     for (const stmt of inner.split(STATEMENT_SEP)) {
       for (const cm of stmt.matchAll(GH_VIEW_OR_LIST_FENCED_CMD)) {
         const cmd = cm[0].trim();
@@ -3689,9 +3748,12 @@ function findLiveMdClosingInvocations(
     const endOffset = lineOffsets[bufEndLine] + lines[bufEndLine].length;
     const fenceEnd = fenceEndAfterLine.get(bufEndLine);
     let cursor = 0;
-    for (const part of buf.split(STATEMENT_SEP)) {
+    const tokens = buf.split(/(&&|\|\||;)/);
+    for (let t = 0; t < tokens.length; t += 2) {
+      const part = tokens[t];
+      const sep = tokens[t + 1] ?? "";
       const partStart = bufStart + cursor;
-      cursor += part.length + 2;
+      cursor += part.length + sep.length;
       if (!hasClosingFieldLiteral(part)) continue;
       const viewRe = bufFenced ? GH_VIEW_OR_LIST_FENCED_CMD : GH_VIEW_OR_LIST_INLINE_CMD;
       for (const m of part.matchAll(viewRe)) {
@@ -3705,6 +3767,7 @@ function findLiveMdClosingInvocations(
       const gqlRe = bufFenced ? GH_API_GRAPHQL_FENCED_CMD : GH_API_GRAPHQL_INLINE_CMD;
       for (const m of part.matchAll(gqlRe)) {
         const cmd = m[0].trim();
+        if (!hasClosingFieldLiteral(cmd)) continue;
         const start = Math.min(partStart + (m.index ?? 0), endOffset);
         const end = Math.min(start + m[0].length, endOffset);
         out.push({ file, cmd, start, end, windowStart: fenceEnd ?? end });
@@ -3776,7 +3839,11 @@ export function findUndisclosedClosingFieldDocs(
       // prose paragraph/list item even on dense single-line skill paragraphs.
       const cap = Math.min(nextStart, start + 1200);
       const tail = sanitized.slice(start, cap);
-      const boundary = tail.search(/\n\n|\n#{1,6} |\n\d+\.\s|\n[ \t]*[-*+]\s/);
+      const startsNewSection =
+        inv.windowStart > inv.end && /^(?:#{1,6} |[ \t]*\d+\.\s|[ \t]*[-*+]\s)/.test(tail);
+      const boundary = startsNewSection
+        ? 0
+        : tail.search(/\n\n|\n#{1,6} |\n[ \t]*\d+\.\s|\n[ \t]*[-*+]\s/);
       const localWindow = boundary === -1 ? tail : tail.slice(0, boundary);
       if (!REFUSAL_DISCLOSURE_RE.test(localWindow)) {
         violations.push({ file: entry.file, cmd: inv.cmd });
@@ -3849,6 +3916,11 @@ describe("broker-refused GraphQL closing fields are isolated from state and disc
         "py",
         'subprocess.run(["gh", "issue", "view", str(n), "--json", "state,closedByPullRequestsReferences"])',
       ],
+      [
+        "py-triple-quoted-shell",
+        "py",
+        'cmd = """gh pr view "$PR" --json state,closingIssuesReferences"""',
+      ],
     ];
     for (const [label, surface, raw] of codeCases) {
       const hits = findBundledClosingFieldProbes([
@@ -3894,6 +3966,14 @@ describe("broker-refused GraphQL closing fields are isolated from state and disc
       [
         "multiline-fenced-continuation",
         "```bash\ngh pr view <N> \\\n  --json closingIssuesReferences\n```\nProceed to step 2.",
+      ],
+      [
+        "fenced-followed-by-heading",
+        "```bash\ngh pr view <N> --json closingIssuesReferences\n```\n\n## Next\nReport unverified.",
+      ],
+      [
+        "fenced-followed-by-next-bullet",
+        "```bash\ngh pr view <N> --json closingIssuesReferences\n```\n- If push fails, report unverified.",
       ],
       [
         "two-invocations-disclosed-first",
@@ -3947,11 +4027,17 @@ describe("broker-refused GraphQL closing fields are isolated from state and disc
     const compliantJs = [
       'const clean = s.replace(/`/g, "\'").replace(/"$/, "");',
       '// spawnSync(ghBin(), ["pr", "view", "--json", "state,closingIssuesReferences"]);',
-      'spawnSync(ghBin(), ["pr", "view", String(n), "--json", "closingIssuesReferences"]);',
+      'const cmds = [["pr", "view", String(n), "--json", "state"], ["pr", "view", String(n), "--json", "closingIssuesReferences"]];',
     ].join("\n");
+    const unrelatedGraphqlBesideProse =
+      "Run `gh api graphql -f query='{ viewer { login } }'` (unrelated to `closingIssuesReferences`).";
+    const relayStandaloneGraphql =
+      "Run `gh api graphql -f query='{ repository(owner:\"o\",name:\"r\") { pullRequest(number:1) { closingIssuesReferences(first:5) { edges { node { number } } } } } }'`; if it fails, mark unverified.";
     const files: ClosingCorpusFile[] = [
       { file: "compliant.md", raw: compliantMd, surface: "md" },
       { file: "rationale.md", raw: rationaleOnly, surface: "md" },
+      { file: "unrelated-gql.md", raw: unrelatedGraphqlBesideProse, surface: "md" },
+      { file: "relay-gql.md", raw: relayStandaloneGraphql, surface: "md" },
       { file: "compliant.mjs", raw: compliantJs, surface: "js" },
     ];
     expect(findBundledClosingFieldProbes(files)).toEqual([]);

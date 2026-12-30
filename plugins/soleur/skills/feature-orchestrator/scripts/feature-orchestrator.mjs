@@ -726,6 +726,8 @@ function updateStalls(graph, journal, now = new Date().toISOString()) {
   propagate(graph, journal);
 }
 
+const PREFETCH_BASENAME_RE = /^\.record-receipt-prefetch\.\d+\.[a-f0-9]{12}\.json$/;
+
 function isInsideRunLock(runId) {
   const lockPath = path.join(runDir(runId), "lock");
   if (!/^[a-f0-9]{64}$/.test(process.env.FEATURE_ORCHESTRATOR_FLOCK_TOKEN ?? "")) return false;
@@ -738,7 +740,7 @@ function isInsideRunLock(runId) {
   }
 }
 
-function withRunLock(runId, fn, extraEnv = null) {
+function withRunLock(runId, fn, prepareExtraEnv = null) {
   const dir = runDir(runId);
   fs.mkdirSync(dir, { recursive: true });
   const lockPath = path.join(dir, "lock");
@@ -746,15 +748,20 @@ function withRunLock(runId, fn, extraEnv = null) {
   if (!insideLock) {
     const lockWaitSeconds = process.env.FEATURE_ORCHESTRATOR_LOCK_WAIT_SECONDS ?? "30";
     const token = crypto.randomBytes(32).toString("hex");
+    const childEnv = { ...process.env, FEATURE_ORCHESTRATOR_FLOCK_TOKEN: token };
+    delete childEnv.FEATURE_ORCHESTRATOR_RECEIPT_PREFETCH_PATH;
+    const extraEnv = typeof prepareExtraEnv === "function" ? prepareExtraEnv(token) : prepareExtraEnv;
+    if (extraEnv && typeof extraEnv === "object") Object.assign(childEnv, extraEnv);
     let result;
     try {
       result = spawnSync(flockHelperPath(), [lockPath, lockWaitSeconds, process.execPath, ...process.argv.slice(1)], {
         stdio: "inherit",
-        env: { ...process.env, ...(extraEnv ?? {}), FEATURE_ORCHESTRATOR_FLOCK_TOKEN: token }
+        env: childEnv
       });
     } finally {
-      if (extraEnv?.FEATURE_ORCHESTRATOR_RECEIPT_PREFETCH_PATH) {
-        try { fs.rmSync(extraEnv.FEATURE_ORCHESTRATOR_RECEIPT_PREFETCH_PATH, { force: true }); } catch {}
+      const cleanupPath = extraEnv?.FEATURE_ORCHESTRATOR_RECEIPT_PREFETCH_PATH;
+      if (typeof cleanupPath === "string" && PREFETCH_BASENAME_RE.test(path.basename(cleanupPath)) && path.dirname(path.resolve(cleanupPath)) === path.resolve(dir)) {
+        try { fs.rmSync(cleanupPath, { force: true }); } catch {}
       }
     }
     if (result.error || result.status === null) {
@@ -2846,51 +2853,77 @@ function commandRecordReceipt(args) {
   }
   let external = null;
   let prefetchedTally = null;
-  let extraLockEnv = null;
+  let prepareLockEnv = null;
   const insideLock = isInsideRunLock(args.run);
   const prefetchPath = insideLock ? process.env.FEATURE_ORCHESTRATOR_RECEIPT_PREFETCH_PATH : null;
-  if (prefetchPath && path.dirname(path.resolve(prefetchPath)) === path.resolve(runDir(args.run)) && fs.existsSync(prefetchPath)) {
+  const resolvedPrefetchPath = typeof prefetchPath === "string" && prefetchPath.length > 0 ? path.resolve(prefetchPath) : null;
+  if (
+    resolvedPrefetchPath &&
+    PREFETCH_BASENAME_RE.test(path.basename(resolvedPrefetchPath)) &&
+    path.dirname(resolvedPrefetchPath) === path.resolve(runDir(args.run))
+  ) {
+    let fd = null;
     try {
-      const loaded = JSON.parse(fs.readFileSync(prefetchPath, "utf8"));
-      if (
-        loaded?.schema_version === 1 &&
-        loaded.run_id === args.run &&
-        loaded.node_id === args.node &&
-        loaded.receipt_sha256 === receiptSha256 &&
-        loaded.postmerge_sha256 === postmergeSha256 &&
-        loaded.pr === (args.pr ?? null) &&
-        loaded.branch === prefetchNode.branch &&
-        loaded.dispatch_id === prefetchNode.dispatch_id &&
-        loaded.issue === prefetchNode.issue
-      ) {
-        external = loaded.external;
-        prefetchedTally = loaded.prefetched_tally;
+      const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0);
+      fd = fs.openSync(resolvedPrefetchPath, flags);
+      const st = fs.fstatSync(fd);
+      if (st.isFile() && st.size <= 1024 * 1024) {
+        const loaded = JSON.parse(fs.readFileSync(fd, "utf8"));
+        const expectedTokenHash = sha256(process.env.FEATURE_ORCHESTRATOR_FLOCK_TOKEN ?? "");
+        const ext = loaded?.external;
+        const extValid = Boolean(
+          ext && typeof ext === "object" && !Array.isArray(ext) &&
+          typeof ext.transportOk === "boolean" && Array.isArray(ext.problems)
+        );
+        if (
+          extValid &&
+          loaded?.schema_version === 1 &&
+          loaded.flock_token_sha256 === expectedTokenHash &&
+          loaded.run_id === args.run &&
+          loaded.node_id === args.node &&
+          loaded.receipt_sha256 === receiptSha256 &&
+          loaded.postmerge_sha256 === postmergeSha256 &&
+          loaded.pr === (args.pr ?? null) &&
+          loaded.branch === prefetchNode.branch &&
+          loaded.dispatch_id === prefetchNode.dispatch_id &&
+          loaded.issue === prefetchNode.issue
+        ) {
+          external = ext;
+          prefetchedTally = loaded.prefetched_tally;
+        }
       }
-    } catch {}
-    try { fs.rmSync(prefetchPath, { force: true }); } catch {}
+    } catch {} finally {
+      if (fd !== null) {
+        try { fs.closeSync(fd); } catch {}
+      }
+      try { fs.rmSync(resolvedPrefetchPath, { force: true }); } catch {}
+    }
   }
   if (!external) {
     external = verifyExternalPrEvidence(prefetchNode, receipt, postmerge, args, prefetchJournal);
     const tallyNodeCopy = { ...prefetchNode };
     prefetchedTally = snapshotTally(prefetchJournal, tallyNodeCopy);
     if (!insideLock) {
-      const dir = runDir(args.run);
-      fs.mkdirSync(dir, { recursive: true });
-      const file = path.join(dir, `.record-receipt-prefetch.${process.pid}.${crypto.randomBytes(6).toString("hex")}.json`);
-      writeFileAtomic(file, JSON.stringify({
-        schema_version: 1,
-        run_id: args.run,
-        node_id: args.node,
-        receipt_sha256: receiptSha256,
-        postmerge_sha256: postmergeSha256,
-        pr: args.pr ?? null,
-        branch: prefetchNode.branch,
-        dispatch_id: prefetchNode.dispatch_id,
-        issue: prefetchNode.issue,
-        external,
-        prefetched_tally: prefetchedTally
-      }));
-      extraLockEnv = { FEATURE_ORCHESTRATOR_RECEIPT_PREFETCH_PATH: file };
+      prepareLockEnv = (flockToken) => {
+        const dir = runDir(args.run);
+        fs.mkdirSync(dir, { recursive: true });
+        const file = path.join(dir, `.record-receipt-prefetch.${process.pid}.${crypto.randomBytes(6).toString("hex")}.json`);
+        writeFileAtomic(file, JSON.stringify({
+          schema_version: 1,
+          flock_token_sha256: sha256(flockToken),
+          run_id: args.run,
+          node_id: args.node,
+          receipt_sha256: receiptSha256,
+          postmerge_sha256: postmergeSha256,
+          pr: args.pr ?? null,
+          branch: prefetchNode.branch,
+          dispatch_id: prefetchNode.dispatch_id,
+          issue: prefetchNode.issue,
+          external,
+          prefetched_tally: prefetchedTally
+        }));
+        return { FEATURE_ORCHESTRATOR_RECEIPT_PREFETCH_PATH: file };
+      };
     }
   }
   return withRunLock(args.run, () => {
@@ -3017,7 +3050,7 @@ function commandRecordReceipt(args) {
     propagate(graph, journal);
     writeJson(journalPath(args.run), journal);
     output({ ok: true, kind: "record-receipt", schema_version: 1, run_id: args.run, node_id: args.node, state: node.state, evidence, scope_containment: scope, tally_snapshot: tally, ledger: journal.ledger });
-  }, extraLockEnv);
+  }, prepareLockEnv);
 }
 
 function graphForJournal(journal) {
