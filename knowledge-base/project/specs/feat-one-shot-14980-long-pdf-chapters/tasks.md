@@ -6,7 +6,7 @@ Run single test files only, from `apps/web-platform`: `./node_modules/.bin/vites
 
 ## 1. Setup and failing tests
 
-- [ ] 1.1 `test/fixtures/outline-pdf.ts`: pages, text, nested outline, padding in one unused object
+- [x] 1.1 `test/fixtures/outline-pdf.ts`: pages, text, nested outline, padding in one unused object
 - [ ] 1.2 `test/concierge-long-pdf-real-resolver.test.ts`: S1 to S6, S10 (real leader resolver, with a table of contents)
 - [ ] 1.3 Same file: S7 to S9, real resolver output into the real runner
 - [ ] 1.4 Check that S1, S2, S4 and S7 fail on the unchanged code, for the reason named in the plan
@@ -24,10 +24,10 @@ Run single test files only, from `apps/web-platform`: `./node_modules/.bin/vites
 
 ## 3. Reading
 
-- [ ] 3.1 `toPdfjsData` copies, for both input types (S14)
-- [ ] 3.2 `extractPdfText`: `maxBytes`, a page range is cut, `lastPage`, `lastPagePartial` (S13)
-- [ ] 3.3 Outline builder: the rules of Phase 3 item 4, with ruling T22 for stray entries (S12)
-- [ ] 3.4 Deadline checked after the opening, after `getOutline` and after every lookup (S12, controlled clock)
+- [x] 3.1 `toPdfjsData` copies, for both input types (S14)
+- [x] 3.2 `extractPdfText`: `maxBytes`, a page range is cut, `lastPage`, `lastPagePartial` (S13)
+- [x] 3.3 Outline builder: the rules of Phase 3 item 4, with ruling T22 for stray entries (S12)
+- [x] 3.4 Deadline checked after the opening, after `getOutline` and after every lookup (S12, controlled clock)
 
 ## 4. Resolver
 

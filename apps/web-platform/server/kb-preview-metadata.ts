@@ -89,7 +89,7 @@ export async function readPdfMetadata(
     // Legacy entry provides a fake worker for Node so GlobalWorkerOptions
     // does not need to be set. isEvalSupported: false avoids Function()
     // usage inside the parser. pdfjs-dist@5+ rejects Buffer; the shared
-    // `toPdfjsData` helper produces a no-copy Uint8Array view (#3342).
+    // `toPdfjsData` helper gives it a copy as a Uint8Array (#3342, #14980).
     const doc = await pdfjs.getDocument({
       data: toPdfjsData(buffer),
       isEvalSupported: false,

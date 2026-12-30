@@ -21,11 +21,11 @@ import {
   LARGE_PDF_PAGE_THRESHOLD,
   METADATA_READ_BYTE_CEILING_BYTES,
   METADATA_READ_TIMEOUT_MS,
-  MIN_OUTLINE_ENTRIES,
-  OUTLINE_PAGE_COVERAGE_MIN,
   OUTLINE_READ_TIMEOUT_MS,
 } from "@/server/pdf-text-extract";
 import { MAX_AGENT_READABLE_PDF_SIZE } from "@/lib/attachment-constants";
+import { toPdfjsData } from "@/server/pdfjs-input";
+import { buildOutlinePdf } from "./fixtures/outline-pdf";
 import {
   BELOW_PDFJS_ENGINES_FLOOR,
   emitPdfjsEngineFloorDiagnostic,
@@ -368,23 +368,70 @@ describe.skipIf(BELOW_PDFJS_ENGINES_FLOOR)("extractPdfText page-range option (#3
     expect(result.error).toBe("parse_error");
   });
 
-  it("returns { error: 'oversized_buffer' } when slice would exceed cap (synthetic ceiling)", async () => {
-    // Drive `oversized_buffer` for a chapter slice using a tiny capChars on
-    // a real range. The plan reserves `oversized_buffer` for "chapter X is
-    // too large" — distinguishable from the per-PDF input cap because the
-    // resolver narrows the range BEFORE invoking the extractor.
-    const buf = makeMinimalPdf([
-      "AAAAAAAAAAAAAAAAAAAAAAAA",
-      "BBBBBBBBBBBBBBBBBBBBBBBB",
-    ]);
-    // capChars=1 forces the slice output to overflow on the very first
-    // page text. Currently extractPdfText would return truncated output;
-    // the new contract returns an explicit oversized_buffer when the
-    // SLICE output would exceed cap. (RED until impl wires this.)
-    const result = await extractPdfText(buf, 1, { startPage: 1, endPage: 2 });
-    expect(result && "error" in result).toBe(true);
-    if (!result || !("error" in result)) return;
-    expect(result.error).toBe("oversized_buffer");
+  it("cuts a page range that is too long, like a whole document (#14980)", async () => {
+    const buf = buildOutlinePdf({ pages: 4, text: (n) => `${n}`.repeat(20) });
+    const result = await extractPdfText(buf, 30, { startPage: 2, endPage: 4 });
+    expect(result).toEqual({ text: `${"2".repeat(20)} \n${"3".repeat(8)}`, truncated: true, pageCount: 4, lastPage: 3, lastPagePartial: true });
+  });
+});
+
+// #14980 (S13): the prompt and the answer name the pages that were given.
+describe.skipIf(BELOW_PDFJS_ENGINES_FLOOR)("extractPdfText: size limit and last page", () => {
+  const five = (text?: (page: number) => string) => buildOutlinePdf({ pages: 5, text: text ?? (() => "x".repeat(9)) });
+  const lastOf = async (buf: Buffer, cap: number) => {
+    const { text, ...rest } = (await extractPdfText(buf, cap)) as Exclude<Awaited<ReturnType<typeof extractPdfText>>, { error: string }>;
+    return { ...rest, chars: text.length };
+  };
+
+  it("maxBytes takes the place of the default limit", async () => {
+    const buf = five();
+    expect(await extractPdfText(buf, 1000, { maxBytes: buf.length - 1 })).toEqual({ error: "oversized_buffer" });
+    const large = buildOutlinePdf({ pages: 1, padToBytes: MAX_AGENT_READABLE_PDF_SIZE });
+    expect(await extractPdfText(large, 1000)).toEqual({ error: "oversized_buffer" });
+    expect(await extractPdfText(large, 1000, { maxBytes: METADATA_READ_BYTE_CEILING_BYTES })).toMatchObject({ lastPage: 1, truncated: false });
+  });
+
+  // A page is 9 characters and a space; a newline comes before each page but the first.
+  it.each([
+    ["all of it", 1000, { chars: 54, truncated: false, lastPage: 5, lastPagePartial: false }],
+    ["cut in the middle of a page", 26, { chars: 26, truncated: true, lastPage: 3, lastPagePartial: true }],
+    ["cut exactly at the end of a page", 21, { chars: 21, truncated: true, lastPage: 2, lastPagePartial: false }],
+    ["cut after the newline: nothing of the next page", 22, { chars: 22, truncated: true, lastPage: 2, lastPagePartial: false }],
+  ])("%s", async (_name, cap, expected) => {
+    expect(await lastOf(five(), cap)).toEqual({ pageCount: 5, ...expected });
+  });
+
+  it("pages with pictures only at the end do not count", async () => {
+    expect(await lastOf(five((n) => (n > 3 ? "" : "text")), 1000)).toMatchObject({ truncated: false, lastPage: 3, lastPagePartial: false });
+  });
+
+  it("stops at 500 pages", { timeout: 30_000 }, async () => {
+    expect(await lastOf(buildOutlinePdf({ pages: 503, text: () => "x" }), 50_000)).toMatchObject({
+      truncated: true,
+      pageCount: 503,
+      lastPage: 500,
+      lastPagePartial: false,
+    });
+  });
+});
+
+// #14980 (S14): pdfjs takes the bytes it is given away from the caller, so a second read of the same buffer failed.
+describe.skipIf(BELOW_PDFJS_ENGINES_FLOOR)("the caller's bytes stay readable", () => {
+  const pdf = buildOutlinePdf({ pages: 3, outline: [1, 2, 3].map((page) => ({ title: `Chapter ${page}`, page })) });
+  // Not a small `Buffer.from`: that one is part of a shared pool and can be read twice anyway.
+  const slow = Buffer.allocUnsafeSlow(pdf.length);
+  pdf.copy(slow);
+
+  it.each([
+    ["a Buffer with its own memory", slow],
+    ["a plain Uint8Array", new Uint8Array(pdf)],
+  ])("%s", async (_name, bytes) => {
+    for (let i = 0; i < 2; i++) {
+      expect(await extractPdfText(bytes, 1000)).toMatchObject({ pageCount: 3 });
+      expect(await extractPdfOutline(bytes)).toMatchObject({ ok: true });
+    }
+    expect(bytes.byteLength).toBe(pdf.length);
+    expect(toPdfjsData(bytes).buffer).not.toBe(bytes.buffer);
   });
 });
 
@@ -404,19 +451,24 @@ describe("extractPdfOutline (#3436)", () => {
     }> | null;
     pageIndexByName?: Record<string, number>;
     timeoutMs?: number;
+    /** Called when the file is open, when the contents are read and at each lookup. */
+    onStep?: (step: "open" | "outline" | "lookup") => void;
   }) {
     const doc = {
       numPages: opts.numPages,
       // Wire shape: `dest: <name>` (a string named destination), matching pdfjs.
-      getOutline: async () =>
-        opts.outline === null
+      getOutline: async () => {
+        opts.onStep?.("outline");
+        return opts.outline === null
           ? null
           : opts.outline.map((entry) => ({
               title: entry.title,
               dest: entry.destName ?? null,
               items: [],
-            })),
+            }));
+      },
       getDestination: async (name: string) => {
+        opts.onStep?.("lookup");
         const idx = opts.pageIndexByName?.[name];
         if (idx === undefined) return null;
         return [{ __pageRef: idx }, { name: "XYZ" }];
@@ -434,7 +486,10 @@ describe("extractPdfOutline (#3436)", () => {
         const promise =
           opts.timeoutMs !== undefined
             ? new Promise((resolve) => setTimeout(() => resolve(doc), opts.timeoutMs))
-            : Promise.resolve(doc);
+            : Promise.resolve().then(() => {
+                opts.onStep?.("open");
+                return doc;
+              });
         return { promise, destroy: async () => {} };
       },
     };
@@ -445,16 +500,12 @@ describe("extractPdfOutline (#3436)", () => {
     return await import("@/server/pdf-text-extract");
   }
 
-  it("exports outline tunables with sensible values", async () => {
-    expect(MIN_OUTLINE_ENTRIES).toBe(3);
-    expect(OUTLINE_PAGE_COVERAGE_MIN).toBeCloseTo(0.8);
+  it("exports the time limit", async () => {
     expect(OUTLINE_READ_TIMEOUT_MS).toBe(5000);
   });
 
-  it("returns { ok: true, outline } for a usable outline meeting MIN_OUTLINE_ENTRIES + coverage", async () => {
+  it("returns { ok: true, outline } for a usable outline", async () => {
     try {
-      // 3 chapters at pages 1, 50, 90 of 100 pages — last chapter starts
-      // at page 90 = 0.9 coverage, ≥ OUTLINE_PAGE_COVERAGE_MIN (0.8).
       const mockPdfjs = makeMockPdfjs({
         numPages: 100,
         outline: [
@@ -462,7 +513,7 @@ describe("extractPdfOutline (#3436)", () => {
           { title: "Chapter 2", destName: "ch2" },
           { title: "Chapter 3", destName: "ch3" },
         ],
-        pageIndexByName: { ch1: 0, ch2: 49, ch3: 89 },
+        pageIndexByName: { ch1: 0, ch2: 39, ch3: 79 },
       });
       vi.doMock("pdfjs-dist/legacy/build/pdf.mjs", () => mockPdfjs);
       const mod = await importIsolated();
@@ -474,10 +525,10 @@ describe("extractPdfOutline (#3436)", () => {
       // Page indices in ChapterIndex are 1-based per plan TR1.
       expect(result.outline[0].title).toBe("Chapter 1");
       expect(result.outline[0].startPage).toBe(1);
-      expect(result.outline[0].endPage).toBe(49);
-      expect(result.outline[1].startPage).toBe(50);
-      expect(result.outline[1].endPage).toBe(89);
-      expect(result.outline[2].startPage).toBe(90);
+      expect(result.outline[0].endPage).toBe(39);
+      expect(result.outline[1].startPage).toBe(40);
+      expect(result.outline[1].endPage).toBe(79);
+      expect(result.outline[2].startPage).toBe(80);
       expect(result.outline[2].endPage).toBe(100);
     } finally {
       vi.doUnmock("pdfjs-dist/legacy/build/pdf.mjs");
@@ -526,8 +577,7 @@ describe("extractPdfOutline (#3436)", () => {
     }
   });
 
-  it("returns { ok: false, reason: 'outline_too_shallow' } when page coverage < OUTLINE_PAGE_COVERAGE_MIN", async () => {
-    // 3 entries covering pages 1..30 of a 200-page PDF — coverage 0.15.
+  it("returns { ok: false, reason: 'outline_too_shallow' } when the last entry starts early in the book", async () => {
     try {
       vi.doMock("pdfjs-dist/legacy/build/pdf.mjs", () =>
         makeMockPdfjs({
@@ -602,6 +652,60 @@ describe("extractPdfOutline (#3436)", () => {
       vi.resetModules();
     }
   }, 10_000);
+
+  // #14980 (S12): after the opening pdfjs answers without going back to the event loop, so a timer alone could never fire.
+  // Here every step answers at once and only the clock moves.
+  const three = {
+    numPages: 100,
+    outline: ["a", "b", "c"].map((name) => ({ title: name, destName: name })),
+    pageIndexByName: { a: 0, b: 39, c: 79 },
+  };
+  it.each(["open", "outline", "lookup"] as const)("stops when the time is up after the step: %s", async (slowStep) => {
+    const clock = vi.spyOn(Date, "now");
+    try {
+      let now = 1_000_000;
+      clock.mockImplementation(() => now);
+      const steps: string[] = [];
+      vi.doMock("pdfjs-dist/legacy/build/pdf.mjs", () =>
+        makeMockPdfjs({
+          ...three,
+          onStep: (step) => {
+            steps.push(step);
+            if (step === slowStep) now += OUTLINE_READ_TIMEOUT_MS + 1;
+          },
+        }),
+      );
+      const mod = await importIsolated();
+      expect(await mod.extractPdfOutline(Buffer.from("%PDF-1.4\n"))).toMatchObject({ ok: false, reason: "timeout" });
+      expect(steps).toEqual(["open", "outline", "lookup"].slice(0, ["open", "outline", "lookup"].indexOf(slowStep) + 1));
+    } finally {
+      clock.mockRestore();
+      vi.doUnmock("pdfjs-dist/legacy/build/pdf.mjs");
+      vi.resetModules();
+    }
+  });
+
+  it("lets other work run between the lookups", async () => {
+    try {
+      const events: string[] = [];
+      vi.doMock("pdfjs-dist/legacy/build/pdf.mjs", () =>
+        makeMockPdfjs({
+          ...three,
+          onStep: (step) => {
+            if (step !== "lookup") return;
+            events.push("lookup");
+            setImmediate(() => events.push("other"));
+          },
+        }),
+      );
+      const mod = await importIsolated();
+      expect(await mod.extractPdfOutline(Buffer.from("%PDF-1.4\n"))).toMatchObject({ ok: true });
+      expect(events).toEqual(["lookup", "other", "lookup", "other", "lookup", "other"]);
+    } finally {
+      vi.doUnmock("pdfjs-dist/legacy/build/pdf.mjs");
+      vi.resetModules();
+    }
+  });
 
   it.skipIf(BELOW_PDFJS_ENGINES_FLOOR)(
     "returns { ok: false, reason: 'parse_error' } on garbage input",
