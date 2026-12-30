@@ -23,7 +23,7 @@ What changed: the job-output mechanism is proved for a *failed* job; the `clear`
 monitor covers an unrouted findings monitor is corrected; the probe has fewer branches; the runbook text is shorter; the gate job has its present name; a
 trap on naming the image is recorded.
 
-Not taken: dropping the check that both-routed makes no request (the brief requires that behaviour), and an expected word on every fixture.
+Not taken: an expected word on every fixture. (The check that both-routed makes no request was kept then; the review ruling of 2026-12-30 replaced it.)
 
 ## Overview
 
@@ -74,9 +74,9 @@ finds only this pull request). No open `code-review` issue names the files.
 **Property List**
 
 - P1. A red daily watch emails the org's active members.
-- P2. A critical finding or an open advisory turns a monitor of its own red, even while the first one is already red.
+- P2. A critical finding with a fix or an open advisory turns a monitor of its own red, even while the first one is already red.
 - P3. A day on which P2 could not be measured never reads `ok`.
-- P4. The tracker stays open until both monitors are routed, and says when the second pull request is due.
+- P4. The tracker stays open until both monitors are routed and the findings monitor reads `ok`, and says when the second pull request is due.
 - P5. An agent that reads the runbook knows what a red findings monitor does and does not send.
 
 **Cut List**
@@ -152,9 +152,9 @@ Suite changes:
 - The summary regexp goes from 19 to 20 fields after `status=`. For every case that prints the summary, the output file holds exactly
   one line and its word equals the summary's.
 - Expected words, one case for each cause: `finding` for d2, e and one new case, a failed canary beside a critical finding; `clear` for a, c, d,
-  `unknown` and the overdue review `two`; `unmeasured` for g2, `canary-silent`, `unclassified` and `page-100`. `run_watch_case` takes the word as an
-  optional argument, and a counter proves that all of these were compared. The other cases check only that output and summary agree: one more word
-  there would catch no mutation of Guard 1.
+  `unknown` and the overdue review `two`; `unmeasured` for g2, `canary-silent`, `unclassified` and `page-100`. `WANT_WORD=<word>` before the call names it, and a
+  counter proves that all of these were compared. (Review, 2026-12-30: also `finding` for `split`, and `unmeasured` for `gating` with another
+  problem before or after it. Every case that reads `clear` must show a good canary, no advisory, no fixable critical and no problem line.)
 - Workflow mutation rows: see Guard 1.
 
 ### Phase 2 — Terraform and the ledgers
@@ -180,14 +180,14 @@ Suite changes:
    (`secrets=SENTRY_ACTIONS_RO_TOKEN`), the exit table and "Required env".
 2. Find the place of each label in the Terraform file with the two existing patterns. A label in both places or in neither: exit 3.
    The watch in the unrouted map: exit 5 ACTION REQUIRED, "someone moved the route of #14995 back" (ruled). Both come before any token check or request.
-3. Both routed: exit 0. No token is needed and no request is made. The present token check moves below this step.
-4. Only the findings monitor is unrouted: read its newest check-in, then
+3. The watch is routed: read the newest check-in of the findings monitor (review ruling, 2026-12-30: also when both are routed), then
 
-| Newest check-in | Exit |
-|---|---|
-| `ok` | 5 ACTION REQUIRED: check that it has no incident and is not muted, then open the alert pull request |
-| an empty list, `error`, `missed` or `timeout` | 2 NOT YET, with the status |
-| anything else: `in_progress` or any other word (never printed), another HTTP code, a reply that is not a list, a transport error, a missing or malformed token (the message names the fix and the next step) | 3 CANNOT ESTABLISH |
+| Newest check-in | Findings monitor unrouted | Both routed |
+|---|---|---|
+| `ok` | 5 ACTION REQUIRED: check that it has no incident, is not muted and that the newest scheduled run's log reads `findings=clear`, then open the alert pull request | 0 PASS |
+| `error`, `missed` or `timeout` | 2 NOT YET, with the status | 5 ACTION REQUIRED: handle the newest scheduled run, whether the route came before or after this red |
+| an empty list | 2 NOT YET | 3 CANNOT ESTABLISH |
+| anything else: `in_progress` or any other word (never printed), another HTTP code, a reply that is not a list, a transport error, a missing or malformed token (the message names the fix, and the next step while unrouted) | 3 CANNOT ESTABLISH | 3 CANNOT ESTABLISH |
 
 The request goes to `https://de.sentry.io/api/0/organizations/jikigai-eu/monitors/scheduled-egress-injector-findings/checkins/?per_page=1`, both
 names pinned as literals as in `community-monitor-checkin-soak-5728.sh`. The token `SENTRY_ACTIONS_RO_TOKEN` travels through
@@ -195,6 +195,7 @@ names pinned as literals as in `community-monitor-checkin-soak-5728.sh`. The tok
 sweeper posts the output on a public issue.
 
 What the sweeper does with each code: 0 closes #14995; 5, 2 and 3 comment and leave it open. So a false 0 is the costly error.
+Off `main` the sweeper is always a dry run (review ruling, 2026-12-30): a run started by hand on the second pull request's branch would close the tracker early.
 
 The test suite swaps its `gh` stub for a `curl` stub that records each call and refuses any other URL. The fixture tree also gets a copy of
 `bearer-curl.sh`. The fixed count of checks moves with the rows. Run
@@ -205,8 +206,8 @@ The test suite swaps its `gh` stub for a `curl` stub that records each call and 
 **Runbook** `iron-proxy-rebuild.md`:
 
 - "When to rebuild": say that there are two monitors and what each is red for. Note that `findings=` in the log line is the word the second one reads.
-- One paragraph in the same place: after any red on the findings monitor, and until it is routed after a red on either monitor, read the line of **every** scheduled run until one reads `findings=clear`; do
-  not count on a re-run to email again (at most one email per 1441 minutes per monitor); never archive the Sentry issue; after a long red, check
+- One paragraph in the same place: after any red on the findings monitor, and until it is routed after a red on either monitor, read the line of **every** scheduled run until one of a later day reads
+  `status=ok` (once it is routed: `findings=clear`), where a re-run does not count; do not count on another email (at most one email per 1441 minutes per monitor); never archive the Sentry issue; after a long red, check
   that Sentry has not muted the monitor, because it never unmutes. Name
   the likeliest standing red: a fix state that stays unknown after a person has recorded the reading.
 - "Before the flag is ever turned on": a new item, "a standing red emails again". The item on a separate routed monitor stays open, now naming
@@ -214,7 +215,7 @@ The test suite swaps its `gh` stub for a `curl` stub that records each call and 
 - "Move the pin", step 4 goes: the tracker exists and the alert is routed. The probe's header stops naming that step.
 
 **ADR-031**, dated amendment of a few sentences: a seat may carry a *state* only when all three hold: the state has its own response deadline, another
-monitor's standing red would hide it, and no other channel emails it. First case: `scheduled-egress-injector-findings`.
+monitor's standing red would hide it, and no alert route other than that monitor's own reports it. First case: `scheduled-egress-injector-findings`.
 
 **Tracker #14995**: not edited by this pipeline (ruled). The pull request body holds the exact new text for whoever merges, to paste right after the merge:
 `secrets=SENTRY_ACTIONS_RO_TOKEN`, and both monitors in "Done when". Before the merge the old probe on `main` still needs `GH_TOKEN`. Until the text is
@@ -331,15 +332,17 @@ other workflows and probes already use.
 
 ### Guard 1 — The findings word reaches the monitor, and only a measured clean day reads ok
 
-**Property.** `scheduled-egress-injector-findings` receives `ok` only from a scheduled run whose own scan and advisory read both finished and both found nothing.
+**Property.** `scheduled-egress-injector-findings` receives `ok` only from a scheduled run whose own scan and advisory read both finished and found no
+critical finding with a fix and no open advisory.
 
 **Assembly.** One chain with no side entrance: the counts, then the one `FINDINGS` assignment block in `scripts/egress-injector-watch.sh`, the single write to
 `$GITHUB_OUTPUT`, step output `steps.watch.outputs.findings`, job output `needs.watch.outputs.findings`, and the one `status:` expression of
-`findings-heartbeat`. An empty value at any link compares unequal to `clear` and reads `error`. The suite covers the script by fixtures and the
-YAML links by exact comparison.
+`findings-heartbeat`. An empty value at any link compares unequal to `clear` and reads `error`. The suite covers the script by fixtures and
+compares the whole workflow with one expected structure, so a second writer of the word or a second check-in is refused.
 
 **Threat model.** Accidental drift. Accepted: someone who edits the script and its suite in one diff can weaken both; review is the control. Also accepted: a scanner
-database that knows the canary packages but misses a new finding.
+database that knows the canary packages but misses a new finding. Known limits: a re-run of an old scheduled run posts that day's result as today's; the
+advisory read has no canary, so an empty list from upstream reads as measured.
 
 **Mutation matrix:**
 
@@ -356,14 +359,20 @@ database that knows the canary packages but misses a new finding.
 | 9 | the advisory half of `finding` dropped (second member) | RED: case e |
 | 10 | the scan half of `finding` checked only when the canary is `ok` | RED: failed canary beside a critical finding |
 | 11 | the suite's word comparison removed or its cases skipped (own dispatch) | RED: `MIN_TESTS` floor |
+| 12 | a second writer of the word: a line before the script, an `EXIT` trap, `BASH_ENV` | RED: whole-job comparison |
+| 13 | a second check-in, in `findings-heartbeat` or in `watch` | RED: whole-job comparison |
+| 14 | a narrowed step `if`, a missing public key, a `ref` on the checkout of `watch` | RED: whole-job comparison |
+| 15 | the `CVE_PROBLEMS` test loses an anchor or gains a word, or the critical count is compared with `1` | RED: the rule for `clear`, and the cases with `gating` beside another problem |
 
 Must pass although not the plain clean case: a public package, a fixable high finding and an overdue review each read `clear` with a red run.
 
-### Guard 2 — The tracker closes only when both monitors are routed
+### Guard 2 — The tracker closes only when both monitors are routed and the findings monitor reads ok
 
-**Property.** The probe exits 0 only when both labels are in `monitor_ids` and neither is in the unrouted map.
+**Property.** The probe exits 0 only when both labels are in `monitor_ids`, neither is in the unrouted map, and the newest check-in of the findings monitor
+reads `ok`.
 
-**Assembly.** Two labels, one Terraform file, one function that reads a label's place, and one line that can print PASS. The sweeper acts only on the exit code.
+**Assembly.** Two labels, one Terraform file, one function that reads a label's place, one check-in read, and one line that can print PASS. The sweeper
+acts only on the exit code, and off `main` it is a dry run.
 
 **Threat model.** Accidental drift. Accepted: the probe reads the file on `main`, not the live alert; the apply and the daily drift job cover that.
 
@@ -375,10 +384,12 @@ Must pass although not the plain clean case: a public package, a fixable high fi
 | 2 | PASS when only the findings monitor is routed (second member) | RED: that row wants 5 and the "moved back" text, without a token |
 | 3 | a commented-out route counts as a route | RED: the comment row |
 | 4 | an unknown status or an HTTP error maps to `ok` | RED: those rows want 3 |
-| 5 | the token check moved back above PASS, or a request made before PASS | RED: both routed, no token, zero recorded calls |
+| 5 | PASS without reading the check-in, or on `error`, `missed` or `timeout`; the token check moved above the "moved back" answer | RED: the both-routed rows; the row without a token |
 | 6 | a row dropped from the suite (own dispatch) | RED: fixed count of checks |
+| 7 | a quoted map key, or one with `:`, is not seen | RED: that row wants 3 |
+| 8 | either sweeper job loses the dry run off `main` | RED: `sweep-followthroughs.test.sh`, DRY-1 |
 
-Must pass although not canonical: both routed with no token set, and the tracked file itself, with a token and a stub that
+Must pass although not canonical: the tracked file itself, with a token and a stub that
 answers `ok` (0 or 5; never 3, the code for a file that does not parse).
 
 ## Domain Review
@@ -442,7 +453,7 @@ None
 - [x] AC2. The new monitor has the same crontab, margin, runtime, thresholds and time zone as the watch monitor; the block-equality test is green.
 - [ ] AC3. `sentry-destroy-required` is green on the head commit when the pull request is marked ready. Against the merge base, `alert-reference.json` gains only `2914299`.
 - [x] AC4. The watch suite is green: every expected word of Phase 1, and one self-test for each of Guard 1's workflow rows 1 to 4.
-- [x] AC5. The probe suite is green, with a row for each line of Phase 3's table and for both-routed without a token and without a request.
+- [x] AC5. The probe suite is green, with a row for each line of Phase 3's table and for both-routed with each status and without a token.
 - [x] AC6. `sentry-monitor-iac-parity.test.ts`, `function-registry-count.test.ts`, `sentry-monitors-audit.test.sh` and `c4-count-parity.test.sh` are green.
 - [x] AC7. The runbook holds the items of Phase 4, and no text says that the findings monitor emails anyone yet.
 - [ ] AC8. No added line, and no text written to the pull request or the issue, holds a `CVE-` or `GHSA-` id. Findings appear as counts.
@@ -456,7 +467,7 @@ None
 - Given a failed canary and one fixable critical finding, then the word is `finding`.
 - Given the script stops in setup, then the output is empty and the findings monitor reads `error`.
 - Given a manual run, then neither heartbeat job runs.
-- Given both labels routed and no token, when the probe runs, then it exits 0 and makes no request.
+- Given both labels routed, when the probe runs, then it exits 0 only if the newest findings check-in reads `ok`, 5 on `error`, `missed` or `timeout`, and 3 without a token.
 
 ## Risks
 

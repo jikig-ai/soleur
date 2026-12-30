@@ -1219,10 +1219,12 @@ for a *state* it reports, only when all three hold:
 
 - the state has its own response deadline;
 - a standing red of the cron's other monitor would hide it, because a monitor that stays red emails once;
-- no other channel emails it.
+- no alert route other than that monitor's own reports it. GitHub's failed-run notice does not count:
+  it goes to one account, depends on that account's settings, and does not tell a finding from any
+  other red.
 
-First case: `scheduled-egress-injector-findings`, for critical findings and open advisories in the
-egress injector. It reads `ok` only for a measured clean result, so an unmeasured day is red too.
+First case: `scheduled-egress-injector-findings`, for critical findings with a fix and open advisories
+in the egress injector. It reads `ok` only for a measured clean result, so an unmeasured day is red too.
 
 ## Consequences
 

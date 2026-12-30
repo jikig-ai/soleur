@@ -72,14 +72,26 @@ row() {
 }
 BOTH="$(list "$W")"$'\n'"$(list "$F")"
 
-# Both routed: the one way to close the tracker. No token is needed and nothing is asked.
-tf '' "$BOTH";                     TOKEN='' row "both routed, no token" 0 0 "PASS:*" "$(checkin error)"
-tf '' "$BOTH";                     row "both routed, with a token" 0 0 "PASS:*" "$(checkin error)"
+# The missing token's fix. The next step belongs only to an unrouted findings monitor, so the end of the text is compared too.
+TOKEN_FIX='CANNOT ESTABLISH:*directive*#14995*secrets=SENTRY_ACTIONS_RO_TOKEN.'
+
+# Both routed: a good newest check-in is the one way to close the tracker.
+tf '' "$BOTH"
+row "both routed, check-in ok" 0 1 "PASS:*" "$(checkin ok)"
+for st in error missed timeout; do
+  row "both routed, check-in $st" 5 1 "ACTION REQUIRED:*reads $st*before this red*came later*newest scheduled run*" "$(checkin "$st")"
+done
+row "both routed, no check-in" 3 1 "CANNOT ESTABLISH:*no check-in*" "200 []"
+row "both routed, check-in in_progress" 3 1 "CANNOT ESTABLISH:*" "$(checkin in_progress)"
+row "both routed, HTTP 404" 3 1 "CANNOT ESTABLISH:*404*" '404 {"detail":"secret-text"}'
+TOKEN='' row "both routed, no token" 3 0 "$TOKEN_FIX" "$(checkin ok)"
 
 # The watch monitor's route was moved back.
 tf "$(map "$W")" "$(list "$F")";   TOKEN='' row "only the findings monitor routed, no token" 5 0 "ACTION REQUIRED:*moved the route*back*" "$(checkin ok)"
 tf "$(map "$W")"$'\n'"$(map "$F")" ''; row "neither routed" 5 0 "ACTION REQUIRED:*moved the route*back*" "$(checkin ok)"
 tf "$(map "$W")" "    # $(list "$W")"$'\n'"$(list "$F")"; row "a commented route of the watch is no route" 5 0 "ACTION REQUIRED:*moved the route*back*" "$(checkin ok)"
+
+tf "    \"$W\": \"route after first apply (#1)\"," "$BOTH"; row "a quoted map key with a colon is a map entry" 3 0 "CANNOT ESTABLISH:*$W*" "$(checkin ok)"
 
 # A label in both places or in neither.
 tf "$(map "$W")" "$BOTH";          row "the watch in both places" 3 0 "CANNOT ESTABLISH:*$W*" "$(checkin ok)"
@@ -89,7 +101,8 @@ tf '' "$(list "$W")";              row "the findings monitor in neither place" 3
 
 # Only the watch routed: the newest check-in decides.
 tf "$(map "$F")" "$(list "$W")"
-row "check-in ok" 5 1 "ACTION REQUIRED:*incident*muted*" "$(checkin ok)"
+DUE='ACTION REQUIRED:*incident*muted*findings=clear*alert pull request*'
+row "check-in ok" 5 1 "$DUE" "$(checkin ok)"
 row "check-in error" 2 1 "NOT YET:*error*" "$(checkin error)"
 row "check-in missed" 2 1 "NOT YET:*missed*" "$(checkin missed)"
 row "check-in timeout" 2 1 "NOT YET:*timeout*" "$(checkin timeout)"
@@ -103,22 +116,26 @@ row "a reply that is not JSON" 3 1 "CANNOT ESTABLISH:*" '200 secret-page'
 row "HTTP 403 with a list" 3 1 "CANNOT ESTABLISH:*403*" "403 $(checkin ok | cut -c5-)"
 row "HTTP 404" 3 1 "CANNOT ESTABLISH:*404*" '404 {"detail":"secret-text"}'
 row "no answer" 3 1 "CANNOT ESTABLISH:*" refused
-NO_TOKEN='CANNOT ESTABLISH:*directive*#14995*secrets=SENTRY_ACTIONS_RO_TOKEN*route scheduled_egress_injector_findings once the newest scheduled check-in*reads ok*'
+NO_TOKEN="$TOKEN_FIX"' Next step: route scheduled_egress_injector_findings once the newest scheduled check-in*reads ok*'
 TOKEN='' row "no token" 3 0 "$NO_TOKEN" "$(checkin ok)"
 TOKEN='synthesized-token" x' row "a malformed token" 3 0 "$NO_TOKEN" "$(checkin ok)"
 row "refuses xtrace, and prints no token" 78 0 "*refusing to trace*" "$(checkin ok)" -x
 
 tf "$(map "$F")" "$(list "$W")"$'\n'"    # $(list "$F")"
-row "a commented route of the findings monitor is no route" 5 1 "ACTION REQUIRED:*incident*muted*" "$(checkin ok)"
+row "a commented route of the findings monitor is no route" 5 1 "$DUE" "$(checkin ok)"
 rm "$TF"
-row "no Terraform file" 3 0 "*CANNOT ESTABLISH:*" "$(checkin ok)"
+row "no Terraform file" 3 0 "CANNOT ESTABLISH: the Terraform file * is not readable" "$(checkin ok)"
 
-# The real file must name both monitors once, whatever the state of the routes is.
+# The real file must name both monitors once and route the watch monitor. The findings monitor may be in either place.
 cp "$HERE/../../apps/web-platform/infra/sentry/cron-monitor-alerts.tf" "$TF"
 rc=0
-PATH="$WORK/bin:$PATH" CALLS="$CALLS" SENTRY_ACTIONS_RO_TOKEN=synthesized-token FIX_REPLY="$(checkin ok)" bash "$SUT" >/dev/null 2>&1 || rc=$?
-if [[ "$rc" -eq 0 || "$rc" -eq 5 ]]; then pass "the tracked file parses"; else fail "the tracked file does not parse: rc=$rc"; fi
+PATH="$WORK/bin:$PATH" CALLS="$CALLS" SENTRY_ACTIONS_RO_TOKEN=synthesized-token FIX_REPLY="$(checkin ok)" bash "$SUT" >"$WORK/tracked" 2>&1 || rc=$?
+if [[ "$rc" -eq 0 || "$rc" -eq 5 ]] && ! grep -q 'moved the route' "$WORK/tracked"; then
+  pass "the tracked file parses, and the watch monitor is routed"
+else
+  fail "the tracked file: rc=$rc out=$(cat "$WORK/tracked")"
+fi
 
 echo "injector-watch-routing-14436: $checks checks, $fails failed"
-[[ "$checks" -eq 29 ]] || { echo "FATAL: expected 29 checks" >&2; exit 1; }
+[[ "$checks" -eq 36 ]] || { echo "FATAL: expected 36 checks" >&2; exit 1; }
 [[ "$fails" -eq 0 ]]

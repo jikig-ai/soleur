@@ -41,8 +41,9 @@ Manages Sentry-hosted infrastructure for `app.soleur.ai`:
   push-to-main via `.github/workflows/apply-sentry-infra.yml`. A monitor for
   `scheduled-cf-token-expiry-check` is deferred until that workflow's
   `schedule:` block is re-enabled (currently manual-dispatch only).
-  **Routing (#8630):** every declared monitor is bound to the one
-  `sentry_alert.cron_monitor_failure` workflow in `cron-monitor-alerts.tf`, which
+  **Routing (#8630):** every declared monitor is either bound to the one
+  `sentry_alert.cron_monitor_failure` workflow in `cron-monitor-alerts.tf` or listed
+  with a reason in `local.cron_monitor_alert_unrouted`. The workflow
   emails `issue_owners` → `ActiveMembers` at most once a day per monitor. A
   **muted** monitor environment creates no issue, so it sends nothing even though
   it is routed; mute cannot be set through the provider.

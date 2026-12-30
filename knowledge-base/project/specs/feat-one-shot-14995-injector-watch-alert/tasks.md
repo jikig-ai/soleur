@@ -23,7 +23,7 @@ CI runs the rest.
 
 ## 3. The probe
 
-- [x] 3.1 Probe suite: `curl` stub, the exit rows, both-routed without a token and without a request, the tracked file. See it fail.
+- [x] 3.1 Probe suite: `curl` stub, the exit rows, both-routed with each status and without a token, the tracked file. See it fail.
 - [x] 3.2 `scripts/followthroughs/injector-watch-routing-14436.sh`, header included.
 - [ ] 3.3 Green: the probe suite and `tests/scripts/test-argv-bearer-sweep.sh`.
 
