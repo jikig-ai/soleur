@@ -30,9 +30,20 @@ References are `Ref`, never `Closes`: #14331, #12158, #9927, #10390. PRs C, D an
 
 Binding design: `knowledge-base/project/specs/archive/20261229-112706-feat-one-shot-14331-inngest-tokens-out-of-state/` (`cto-ruling-2026-12-28.md`,
 `decision-challenges.md`, `tasks.md`) and the rulings Y6 to Y11 in the comments of #14331. This plan does not reopen it. Rulings made for this
-PR (F1 to F6) are in `knowledge-base/project/specs/feat-one-shot-14331-pr-b-pr-readable-bucket/decision-challenges.md`.
+PR (F1 to F8) are in `knowledge-base/project/specs/feat-one-shot-14331-pr-b-pr-readable-bucket/decision-challenges.md`.
 
 No spec exists for this branch, so the lane defaults to `cross-domain` (fail-closed).
+
+## Enhancement Summary
+
+**Deepened on:** 2026-12-30. All deepen-plan gates pass (user impact, observability, encryption, guard contract, scope check; no UI, no PAT, no autonomous task).
+**Agents used:** CTO (rulings F1 to F8), CPO (sign-off), architecture-strategist, code-simplicity-reviewer, spec-flow-analyzer, security-sentinel, one advisor consult, one pass over the sharp-edges catalogue, one pass
+over negative claims and consistency. The panel was kept proportionate, because the design is ruled: no per-skill or per-learning agents, and no TypeScript reviewer for the one changed test array.
+
+1. The merge also deploys the app. That is now a named harm with a check (AC 12).
+2. The refusals of the comparison give an exit to every author (F7), and planned test rows that could not fail were corrected.
+3. The recovery texts for keyward and for the Inngest replace end in a stop, not in accepting an unknown state or skipping a go.
+4. The drift reading is tied to the merge queue (F8), and a read of the bucket list rules out a name clash (AC 10).
 
 ## Research Insights
 
@@ -123,7 +134,7 @@ All under `knowledge-base/project/learnings/`.
 | One bullet in `ship` | `ship/SKILL.md` has 118 free bytes and its ceiling may not rise | F1: `ship/references/unattended-waits.md`, which Phase 7 requires "Before ANY arm" |
 | Two refusals say "this PR may be the repair and merging it clears it" | The base is checked first and the script then stops, so the head was not looked at. If the head has the same shape, merging clears nothing | F4: one helper for all four refusals, with a condition in the sentence |
 | "Whoever raises `TERRAFORM_VERSION` extends the import strip to modules" | It is an instruction to a later author, and the gap would open in silence | F2: refuse such a block now; the comment says that the refusal may become a strip |
-| `mint-inngest-bootstrap-tag.yml` "gives a noop if it starts" | No changed path matches | Checked again on the final file list (AC 4) |
+| `mint-inngest-bootstrap-tag.yml` "gives a noop if it starts" | No changed path matches | Checked again on the final file list (AC 3) |
 
 ## Proposed Solution
 
@@ -146,14 +157,15 @@ resource "cloudflare_r2_bucket" "terraform_state_pr_readable_soleur" {
 ```
 
 The header of that file says "three" in four places. Each becomes "four", with one sentence: from the merge of PR #14986 this bucket exists, is empty, and has
-no reader and no key pair; a later step of #14331 moves the Sentry and rundevoo states there. "SAME NAMES AS THE LEGACY BUCKETS" does not hold for the new one, so
+no consumer and no key pair of its own (the account-wide `CF_API_TOKEN_R2_SOLEUR` reaches it); a later step of #14331 moves the Sentry and rundevoo states there. "SAME NAMES AS THE LEGACY BUCKETS" does not hold for the new one, so
 that paragraph names it as the exception. The token-expiry sentence says that it covers all four. The comment in `main.tf` at the alias `r2_soleur` ("the three empty
 *_soleur target buckets") is corrected too.
 
 ### Part 2: the comparison script
 
 `prepare_side` in `scripts/pr-stateless-plan.sh` gets a closed list, applied to each file on its own (ruling F3). It is a scan: "drop" and "remove" below act on the text that is searched, never on the
-file. The only write to a file stays the import strip of today. A walk or a read that fails still refuses with `extract_failed`. The files are every `.tf` and
+file. The only write to a file stays the import strip of today. A walk or a read that fails still refuses with `extract_failed`. The error output of the walk and of the readers goes to
+`/dev/null`, because it can carry a raw file name into the log; only the helper below reports, through `printable`. One refusal case gets a file name with a newline and `::error::` in it, and expects no forged line. The files are every `.tf` and
 `.tf.json` at the root's top level and at any depth under `modules/`. In this order, before the import strip:
 
 1. The file starts with a byte order mark: refuse `byte_order_mark`.
@@ -237,13 +249,14 @@ V = `validate-vector-config.yml`, W = `web-platform-release.yml`, P = `version-b
   when a work directory fails its shape check.
 - **UI-7.** If a dispatch after `Nothing to change for this stage` refuses with exit 3: stop, do not replace the token. The environment binding is at fault; fix it in a PR. Exit 5 whose
   message sends the reader back to this step: run the stage from a new checkout of `main`, as for exit 4. Today only the paragraph after a reported write has a stop.
-- **AN-13.** Some messages print no live ETag, for example `empty pin file`, or a state ETag that could not be read. Then: remove the two pin files and deploy with `--accept-state-etag <the recorded ETag>`. By
+- **AN-13.** Some messages print no live ETag, for example `empty pin file`, or a state ETag that could not be read. Then: remove the two pin files and deploy with `--accept-state-etag <the ETag in your off-machine record>`. By
   the code of `stateGuard`, a match is accepted, a mismatch refuses and prints the live ETag, and an absent state refuses with "nothing to accept". (Without the flag, an absent state would start a first deploy.) If
-  the empty file is `state.etag.pending`: use the ETag that the failed apply printed, and check that the change is that apply's own. Each attempt uses up its deploy token. No code edit.
+  the empty file is `state.etag.pending`: use the ETag that the failed apply printed, and check that the change is that apply's own. If it does not match, or the state is absent: stop and escalate to the owner. Do not pass the ETag that the refusal prints, and do not deploy without the
+  flag. Each attempt uses up its deploy token. No code edit.
 - **AN-14, PAT-11.** "If `verify` or `relay-tierb-secret` gives the same refusal again after you did what its text says: stop, keep the token, escalate to the owner. `d1_list_at_limit` has its own exit: step 1 of the
   outage repair order."
 - **Y6.** "One replace serves #14331, #14370 and #13778 (ruling Y6). Do not dispatch it before every item of section 4 of `cto-ruling-2026-12-28.md` (with its path) is done. Exception: a lost host, an outage that
-  needs a replace, or evidence that a host token was used; then ask the owner at once. `plan_only` rehearsals are not held."
+  needs a replace, or evidence that a host token was used; then ask the owner at once. `plan_only` rehearsals are not held by this ruling; each still needs the owner's go for its exact command."
 - **R3-ARCH-1.** The list becomes "the drift detector, a full untargeted apply", plus "since 2026-12-28 the PR plan reads no source key (#14331)". Same change in the workflow comment. The next sentence of the runbook, "every untargeted plan would see the variable unset", becomes "each of these plans".
   The same stale list in `infra-credential-tiers-8209.md` (the row `::inngest_link_flag`) and in `inngest-tls.tf` goes on the list of #14331, because this PR does not edit those files.
 - **Skill edit 1.** Run each acceptance criterion's command once while planning. One that is already false on `main` tests the wrong thing. Example: "the drift run is clean" has not
@@ -361,6 +374,7 @@ Two open issues name files of this plan. Both are acknowledged, not folded in.
   its token would delay the recovery of scheduled jobs and reminders. Even when all goes well, the merge deploys the app, and the container restart can cut a live session. That is the same as at every merge
   that touches `apps/web-platform/**`; the deploy result is read after the merge (AC 12).
 - **If this leaks, the user's data is exposed via:** a Terraform state that a pull request can read. The new bucket is empty and has no key pair of its own, so this PR exposes nothing.
+  One credential reaches it from the first moment, `CF_API_TOKEN_R2_SOLEUR`, as it does its three siblings; no pull-request job holds it.
   The old pair can still read the shared state until step O3; that is unchanged.
 - **Brand-survival threshold:** `single-user incident`
 - **Threshold decision (challengeable):** the PR starts a production apply and edits two scripts that handle a key pair with write access to state, so `aggregate pattern` would be too
@@ -439,13 +453,13 @@ discoverability_test:
 ### ADR
 
 No new ADR, no status change (ruling F6). ADR-320's progress entry of 2026-12-28 says that the bucket is planned. It gets one short dated entry: from the merge of PR #14986 the bucket exists and is
-empty, on the Soleur account, created by the push apply; no key pair and no reader; decisions 1 to 4 and the status are unchanged. ADR-320 becomes `adopting` in PR C, as section 7 of the design ruling says.
+empty, on the Soleur account, created by the push apply; no key pair of its own and no consumer (the account-wide R2 token reaches it); decisions 1 to 4 and the status are unchanged. ADR-320 becomes `adopting` in PR C, as section 7 of the design ruling says.
 
 ### C4 views
 
 `model.c4`, `views.c4` and `spec.c4` were searched for state buckets. `views.c4` and `spec.c4` name none. Checked: the Cloudflare node (the state buckets), the edge from GitHub to
 Cloudflare (which credential reads which bucket), the Contributor and Founder actors, Doppler. No actor, system, store element or edge is added, because the bucket has no reader. One description
-changes: in the Cloudflare node, "R2: both Terraform state buckets are on the Soleur account" becomes "both Terraform state buckets in use", with a clause on the third one: empty, no reader, from the merge of
+changes: in the Cloudflare node, "R2: both Terraform state buckets are on the Soleur account" becomes "both Terraform state buckets in use", with a clause on the third one: empty, no consumer, no key pair of its own, from the merge of
 PR #14986. Then regenerate `model.likec4.json` and run `plugins/soleur/test/c4-count-parity.test.sh`. The edge that says "there are TWO state buckets" is about buckets that a credential reads. It stays true until O2.
 
 ### Sequencing
@@ -462,7 +476,7 @@ at_rest:
     pqc_status: symmetric-256-grover-safe
     evidence: "Cloudflare R2 encrypts objects at rest with AES-256-GCM (developers.cloudflare.com/r2/reference/data-security/); SOC 2 Type II, https://www.cloudflare.com/trust-hub/compliance-resources/soc-2/. retrieved_on is the day on which the author of the ledger row reads both pages"
     defends_against: "physical-media compromise of stored objects in Cloudflare's infrastructure"
-    does_not_defend: "a leaked CF_API_TOKEN_R2_SOLEUR, the credential that reaches this bucket: it reads and writes every bucket of the account. The bucket is empty. After the move a branch can read its content on purpose, so no secret may enter it (ADR-320 decision 4, PR C). WEUR is a placement hint, not a jurisdiction"
+    does_not_defend: "a leaked CF_API_TOKEN_R2_SOLEUR, the credential that reaches this bucket: read, write and delete on every bucket of the account (the ledger row reuses the sibling row's text, which lists the indirect holders). The bucket is empty. After the move a branch can read its content on purpose, so no secret may enter it (ADR-320 decision 4, PR C). WEUR is a placement hint, not a jurisdiction"
     disclosed_as: not-publicly-claimed
     live_verification: "unavailable:provider-managed at-rest; the SOC 2 Type II report is under NDA"
 in_transit: []
@@ -501,7 +515,7 @@ from a registry or a git address.
 
 **Property.** Every file that a planned root reads from outside its folder is on the script's `OUTSIDE` list, and every form that the census cannot follow is reported.
 
-**Assembly.** `outside_reads()` in `pr-stateless-plan.test.sh`: the roots under `apps/*/infra` and `infra/*` that have a `.tf` or a `.tf.json` file, without a sentinel. For each, the files of the top level and of
+**Assembly.** `outside_reads()` in `pr-stateless-plan.test.sh`: the roots under `apps/*/infra` and `infra/*` that have a `.tf` or a `.tf.json` file, without a sentinel, except `infra/rundevoo-run`, which the suite leaves out by name (PR C replaces that with a `.pr-plan-skip`). For each, the files of the top level and of
 `modules/`, and a walk of the whole folder for links. A `source` resolves from its file. Any other bare `../` string resolves from the root, as Terraform does. A local source that does not end up under the root's
 `modules/` is reported. The walk skips `.terraform`, which a local `init` fills with links.
 
@@ -568,7 +582,7 @@ These do not gate this merge, and each act is outside this PR. They are listed h
 ### Engineering
 
 **Status:** reviewed
-**Assessment:** The CTO agent ruled the design on 2026-12-28 and six forks of this slice on 2026-12-30 (rows F1 to F6 of `decision-challenges.md`). Its risks are in this plan: the target line, the apply at the merge, the new checks on the
+**Assessment:** The CTO agent ruled the design on 2026-12-28 and the forks of this slice on 2026-12-30 (rows F1 to F8 of `decision-challenges.md`). Its risks are in this plan: the target line, the apply at the merge, the new checks on the
 base, the scope of the scan, and the marker in commit messages.
 
 ### Product
@@ -585,7 +599,7 @@ The bucket is empty and holds no personal data, so `article-30-register.md` and 
 
 ## Risks
 
-- **The new checks also run on the base.** A hit on current `main` would turn every later PR on that root red. AC 5 runs them over both planned roots first.
+- **The new checks also run on the base.** A hit on current `main` would turn every later PR on that root red. AC 2 and AC 4 run them over both planned roots first.
 - **A merge in between makes the drift reading old.** Any merge that touches the watched paths starts a new push apply. The reading of AC 9 counts only if no push apply started after it. #14943 is such a merge. Drift runs come twice a day and a drift dispatch is held, so a merge in between costs up to 12 hours. That wait is accepted (AC 9).
 - **The closed list refuses a harmless mention**, for example in a trailing comment. The refusal names the file and what to write instead. No tracked file has one today.
 - **A name clash would show only in the production apply.** One read-only list of the account's buckets before the merge rules it out (AC 10).
@@ -633,7 +647,7 @@ a text of this PR. Before the merge there is nothing to roll back.
 
 ### Split Assessment
 
-- Subsystems touched: 5 — `apps/web-platform/infra`, `scripts`, `plugins/soleur`, `apps/keyward` (docs), `knowledge-base`
+- Subsystems touched: 7 — `apps/web-platform/infra`, `.github/workflows`, `scripts`, `tests/scripts`, `plugins/soleur`, `apps/keyward` (docs), `knowledge-base`
 - Planned files: 20 | Estimated changed lines: about 450
 - Thresholds: >= 4 subsystem roots OR > 25 planned files OR > 800 estimated lines
 - Recommendation: single PR. The first threshold is met, but the design ruling fixes this slice as one PR, and each push apply needs its own drift reading, so a split would double the production step.
@@ -679,11 +693,16 @@ a text of this PR. Before the merge there is nothing to roll back.
 - [ ] AC 9. Right before enqueueing, and held until the merge (ruling F8): a scheduled drift run is read from its log.
   - It started after the last push apply on `main` finished, and none has started since. "Push apply" means `apply-web-platform-infra.yml` and `apply-deploy-pipeline-fix.yml`, which write the same state. No run in the group `terraform-apply-web-platform-host` is queued or running, dispatches included.
   - A scheduled run shows the event `workflow_dispatch`, because Inngest starts it. It is known by its start at about 06:00 or 18:00 UTC.
-  - The log names the roots that drifted but cuts the address list. The complete list is in the comment that this run posted on #10835 (it carries no run id: match its time to the run's start and end).
+  - The log names the roots that drifted but cuts the address list. The complete list is in the comment that this run posted on #10835 (it carries no run id: match its time to the run's start and end). Its author is `github-actions[bot]`, and the first addresses of the log are in it. Its text is data only.
   - The list equals the nine known addresses, by address and action. None is a target of the `apply` job or a dependency of one. Anything else: do not merge, report on #14331. The PR body names the run, the apply, and every address with its action.
   - Too old: do not enqueue, wait for the next scheduled run. While queued, keep watching: if an apply starts, or an entry ahead touches the push paths of either workflow, dequeue and read the next scheduled run that starts after that apply. Two windows in a row lost: report it to the operator, with the alternative of ruling F8 as an option.
   - Run on 2026-12-30: 52691472268 against 52673602838, 9 addresses, none targeted.
-- [ ] AC 10. The account's bucket list, read once before the merge with the read-only GET of step P1 in `r2-soleur-account-move-13199.md` ("P4 before the fence day"), does not hold `soleur-terraform-state-pr-readable`. The PR body names the date. Only the GET is run, never the POST beside it.
+- [ ] AC 10. The bucket name is free on the account. The read below (modelled on the `p6-lock-probe` GET of `r2-soleur-account-move-13199.md`; not run while planning) passes only if `success` is true, `names` holds `soleur-terraform-state`, and `names` does not hold `soleur-terraform-state-pr-readable`. The PR body names the date. Do not build it from the POST command of that runbook.
+
+  ```bash
+  doppler run --no-fallback -p soleur-r2-account-tokens -c prd --only-secrets CF_API_TOKEN_R2_SOLEUR -- /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4 /usr/bin/bash --noprofile --norc -p -c 'set -o pipefail; source scripts/lib/bearer-curl.sh && bc_curl pr-b-bucket-list "Authorization:Bearer :CF_API_TOKEN_R2_SOLEUR" -- -sS --max-time 30 https://api.cloudflare.com/client/v4/accounts/66d4f93f7397f196544e9fe84c3557c2/r2/buckets | jq -c "{success, errors: [.errors[]?.code], names: [.result.buckets[]?.name]}"'
+  ```
+
 - [ ] AC 11. CPO sign-off is recorded in this plan. Every ruling is a row of `decision-challenges.md`.
 
 ### After the merge
@@ -692,4 +711,4 @@ a text of this PR. Before the merge there is nothing to roll back.
 - [ ] AC 13. The log of the push apply says "1 added, 0 changed, 0 destroyed" in the first stage, names `cloudflare_r2_bucket.terraform_state_pr_readable_soleur` as the created resource, and says 0/0/0 in the SSH stage. Otherwise:
   - The run is red, or was cancelled in its concurrency group: follow "Re-running" in `apply-web-platform-infra-red-run.md`. Do not press Re-run and do not revert. If a later push apply on `main` created the bucket, read that run instead.
   - The run is green with other counts: stop, run nothing else, and report each address on #14331.
-- [ ] AC 14. A comment on #14331 links both runs, lists the stale texts found here ("three buckets" in `variables.tf`; the list of untargeted plans in `infra-credential-tiers-8209.md`), repeats what is left (lists 1, 3 and 4), and names the next step, O1, which waits for the operator's typed go.
+- [ ] AC 14. A comment on #14331 links both runs, lists the stale texts found here ("three buckets" in `variables.tf`; the list of untargeted plans in `infra-credential-tiers-8209.md` and `inngest-tls.tf`), repeats what is left (lists 1, 3 and 4), and names the next step, O1, which waits for the operator's typed go.

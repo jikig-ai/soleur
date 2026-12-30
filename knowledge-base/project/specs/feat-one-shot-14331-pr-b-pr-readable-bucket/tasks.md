@@ -28,6 +28,7 @@ different files and can run at the same time; the lead commits. In each group: c
 - [ ] 3.3 `outside_reads()`: bare `../` from the root, local modules outside `modules/`, roots with only `.tf.json`, links at any depth without `.terraform`; four new expected lines and `../m2`.
 - [ ] 3.4 `pr-stateless-plan.sh`: closed list per file, `byte_order_mark`, module imports, `refuse_file` with one way out per verdict and the base text of ruling F7, header (CQ4-3), "Not seen" lines.
 - [ ] 3.5 New anchor for the mutant `G2.3-second-state`. Rows for file name, way out and base text.
+- [ ] 3.6 Error output of the walk and the readers to `/dev/null`; one refusal case with a newline and `::error::` in its file name.
 
 ## 4. Group C: the relays (one commit)
 
@@ -37,8 +38,8 @@ different files and can run at the same time; the lead commits. In each group: c
 
 ## 5. Group D: wording (one commit)
 
-- [ ] 5.1 `inngest-server.md`: UI-7, AN-14 with PAT-11, Y6 with its exception and the path of the ruling, R3-ARCH-1.
-- [ ] 5.2 `apps/keyward/README.md`: AN-13, on the same line, both pinned sentences unchanged.
+- [ ] 5.1 `inngest-server.md`: UI-7, AN-14 with PAT-11, Y6 with its exception, the go for rehearsals, and the path of the ruling, R3-ARCH-1.
+- [ ] 5.2 `apps/keyward/README.md`: AN-13 with its stop on a mismatch, on the same line, both pinned sentences unchanged.
 - [ ] 5.3 `infra-validation-detect.test.sh`: TS18 header (V-2).
 
 ## 6. Group E: skills (one commit)
@@ -62,7 +63,7 @@ different files and can run at the same time; the lead commits. In each group: c
 
 - [ ] 9.1 PR title, body (first line: production apply, 1/0/0, app deploy), `## Changelog`, `Ref` only, label.
 - [ ] 9.2 Destroy marker: 0 hits in title, body and commits (AC 8).
-- [ ] 9.3 The read-only bucket list (AC 10).
+- [ ] 9.3 The read-only bucket list, with the literal command of AC 10.
 - [ ] 9.4 The drift reading right before enqueueing, held until the merge (AC 9, ruling F8).
 
 ## 10. After the merge
