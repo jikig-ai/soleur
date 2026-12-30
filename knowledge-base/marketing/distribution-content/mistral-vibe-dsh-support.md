@@ -23,7 +23,7 @@ dsh --profile web --patch ./plugins/soleur/dsh/cordis.patch.yml
 
 Documented gaps, no surprises: on Vibe, subagents are depth-1 only, session_end hooks are advisory, and telemetry is on by default (set enable_telemetry = false in ~/.vibe/config.toml to opt out). DSH is an upstream developer preview that enables session-log upload and telemetry by default and may send session context to DeepSeek endpoints even on local models -- review and disable those settings before pointing it at proprietary or EU repos.
 
-Mistral Vibe docs (@MistralVibe on X): https://docs.mistral.ai/vibe/code/cli
+Mistral Vibe docs (@MistralAI on X): https://docs.mistral.ai/vibe/code/cli
 Setup guides for every harness: https://soleur.ai/getting-started/?utm_source=discord&utm_medium=community&utm_campaign=getting-started
 Repo: https://github.com/jikig-ai/soleur
 
