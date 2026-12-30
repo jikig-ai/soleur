@@ -37,5 +37,5 @@ soleur:plan, soleur:deepen-plan, soleur:engineering:cto, soleur:product:cpo, typ
 ## Review Phase (2026-12-30)
 
 - 13 of 13 seats returned, no P1. Fixes in 528b7e7e6b. Coverage consult done: it found #14980 (chapters are never produced on a real PDF), checked with the unmocked resolver.
-- Filed: #14978, #14979, #14980. Open: the operator's choice on scope and order (#14980 decides whether this change has any live effect).
+- Filed: #14978, #14979, #14980. The operator chose on 2026-12-30: ship #14970 as it is, then #14980 as its own plan and PR.
 - Remaining: fix round over 0ea1053174..HEAD (12 mapped seats), qa, compound, ship.

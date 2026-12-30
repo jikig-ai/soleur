@@ -23,3 +23,4 @@ Where the second round changed a ruling, only the later one is shown.
 | Review seat: fix the cold start without document fields in this PR | operator (scope) | Not here, #14978 - the operator's brief: "Scope: #14871 only"; the CTO ruling above says the same |
 | Review seat: fix the leader's equivalent read in this PR | operator (scope) | Not here, #14979 - the operator's brief: "Scope: #14871 only" |
 | Review seat: `unanswered` as a set without stages | taste | Kept as a map - no wrong result either way, and the stage names say what the message waits for |
+| #14970 has no live effect until #14980 is fixed: ship, widen or hold | operator (scope) | Operator, 2026-12-30: ship #14970 as it is, then #14980 with its own plan and PR |
