@@ -8,7 +8,7 @@ import { createVendApprovalRequest } from "@/server/credential-broker/vend-creat
 import { readStoredApproval, type StoredApprovalRow } from "@/server/approval/view-model";
 import { restVend } from "../helpers/vend-rest-fixture";
 
-// Live-database cases for 198_approval_request_vend_surfaces (#11637 PR-3a; plan Guards 1-2, AC-A1/A2/A4/A5/A18/A22/A23/
+// Live-database cases for 198_approval_request_vend_surfaces and 214_approval_request_vend_used_before (#11637 PR-3a, #13618; plan Guards 1-2, AC-A1/A2/A4/A5/A18/A22/A23/
 // A27/A28). They run on the throwaway local Supabase that rls-authz-fuzz.yml starts, BEFORE any PR lets the dev lane apply
 // 198 (an up file is frozen once dev applies it). Gated like the rest of the harness (assertLocalDsn refuses anything
 // but a local disposable Postgres). Every case runs in its own transaction that rolls back; every row is written through
@@ -454,6 +454,73 @@ describe.skipIf(!ENABLED)("migration 198: credential vend approval surfaces (loc
       const second = await createVend(t, c, { hash: H1 });
       expect(second.created).toBe(true);
       expect(second.previous_status).toBe("rejected");
+    });
+  });
+
+  // used_before (mig 214, #13618): a used approval stays remembered after a later card was settled.
+  /** One card for H1, approved with the shown hash and consumed, then dated `hours` back. */
+  const useOnce = async (t: Txn, c: Ctx, o: { hash?: string; conv?: string } = {}) => {
+    const hash = o.hash ?? H1;
+    const a = (await createVend(t, c, { hash, conv: o.conv })).approval;
+    await decide(t, c.owner, a.id, "approve", hash);
+    const consumed = await as(t, "service_role", null, async () => {
+      const [r] = await t<{ r: any }[]>`select public.consume_approval(${a.id}::uuid, ${hash}::text, ${o.conv ?? c.convs[0]}::uuid) as r`;
+      return r.r;
+    });
+    expect(consumed.consumed).toBe(true);
+    await forge(t, a.id, "created_at = now() - interval '5 hours'");
+    expect((await row(t, a.id)).status).toBe("consumed");
+  };
+
+  test.each(["rejected", "expired"] as const)("used_before stays true after a used approval when the second card was %s, while previous_status forgets it (mig 214)", async (status) => {
+    await scenario(async (t, c) => {
+      await useOnce(t, c);
+      const second = await createVend(t, c, { hash: H1 });
+      expect([second.created, second.previous_status, second.used_before]).toEqual([true, "consumed", true]);
+      if (status === "rejected") {
+        await decide(t, c.owner, second.approval.id, "deny");
+        await forge(t, second.approval.id, "decided_at = now() - interval '3601 seconds', created_at = now() - interval '2 hours'");
+      } else {
+        // Overdue: the next create expires it itself, as in production.
+        await forge(t, second.approval.id, "created_at = now() - interval '2 hours', expires_at = now() - interval '1 hour'");
+      }
+      const third = await createVend(t, c, { hash: H1 });
+      expect((await row(t, second.approval.id)).status).toBe(status);
+      expect([third.created, third.previous_status, third.used_before]).toEqual([true, status, true]);
+    });
+  });
+
+  test("used_before is false for an action never used, and a use in another conversation or of another action does not count (mig 214)", async () => {
+    await scenario(async (t, c) => {
+      await useOnce(t, c, { hash: H1, conv: c.convs[1] });
+      await useOnce(t, c, { hash: H2 });
+      expect((await createVend(t, c, { hash: H1 })).used_before).toBe(false);
+      expect((await createVend(t, c, { hash: hashN(3) })).used_before).toBe(false);
+      expect((await createVend(t, c, { hash: H1, conv: c.convs[1] })).used_before).toBe(true);
+    });
+  });
+
+  test("a used request of another tool with the same hash does not count as a used vend (mig 214)", async () => {
+    await scenario(async (t, c) => {
+      const tool = (await createTool(t, c, { hash: H1 })).approval;
+      await decide(t, c.owner, tool.id, "approve");
+      await as(t, "service_role", null, async () => {
+        await t`select public.consume_approval(${tool.id}::uuid, ${H1}::text, ${c.convs[0]}::uuid)`;
+      });
+      expect((await row(t, tool.id)).status).toBe("consumed");
+      expect((await createVend(t, c, { hash: H1 })).used_before).toBe(false);
+    });
+  });
+
+  test("a live card (created: false) answers used_before too (mig 214)", async () => {
+    await scenario(async (t, c) => {
+      expect((await createVend(t, c, { hash: H2 })).used_before).toBe(false);
+      const fresh = await createVend(t, c, { hash: H2 });
+      expect([fresh.created, fresh.used_before]).toEqual([false, false]);
+      await useOnce(t, c);
+      await createVend(t, c, { hash: H1 });
+      const again = await createVend(t, c, { hash: H1 });
+      expect([again.created, again.used_before]).toEqual([false, true]);
     });
   });
 

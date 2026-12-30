@@ -192,7 +192,7 @@ describe("the production seam delegates to b1-store with closed refusal conditio
 });
 
 // CTO R1 (review D1) & Gate A-1: the dispatcher reads the flag once, in its cold-dispatch Promise.all, for every repo-lifecycle
-// session; zero DB reads occur when flag or web access is off.
+// session; zero DB reads occur when the flag reads off, or reads on with web access off. An unreadable flag at mirror 1 asks the store (P-1).
 describe("the cold-dispatch posture", () => {
   const ON = { on: true } as const;
   /** The default-branch read (#14893): every call recorded, answering `trunk` unless a test says otherwise. */
@@ -249,13 +249,77 @@ describe("the cold-dispatch posture", () => {
     expect(h.refusals).toEqual([]);
   });
 
-  it.each(["read-failed", "fell-back"])("flag unreadable (%s), mirror 1: refused flag-unreadable, zero DB reads", async (subreason) => {
-    h.mirror = true;
-    const p = await resolveBrokerPosture(session(), reads({ on: false, subreason }));
-    expect(p).toEqual({ kind: "refused", stage: "flag-unreadable", generation: h.generation });
-    expect(h.refusals).toEqual([[CONV, "flag-unreadable", undefined]]);
-    expect(h.flagReads).toBe(0);
-    expect(h.b1Reads).toHaveLength(0);
+  // #13946 (P-1, P-2, Q8), Guard 2: an unreadable flag at mirror 1. Only the store's own "workspace-not-listed", for a well-formed
+  // id, keeps today's session; every other answer refuses, and none admits. The refusals come from B1_REFUSAL_CONDITIONS, so a
+  // condition added there gets a row here that expects a refusal.
+  describe.each(["read-failed", "fell-back"] as const)("flag unreadable (%s)", (subreason) => {
+    const unreadable = (over: Record<string, unknown> = {}, webEntitled = true) =>
+      resolveBrokerPosture(session(over), reads({ on: false, subreason }, webEntitled));
+    const expectRefused = (p: unknown, storeReads: number) => {
+      expect(p).toEqual({ kind: "refused", stage: "flag-unreadable", generation: h.generation });
+      // The store's condition is not recorded: the refusal carries the session and the stage only (CLO condition, r3).
+      expect(h.refusals).toEqual([[CONV, "flag-unreadable", undefined]]);
+      expect(h.errorReports).toHaveLength(1);
+      expect(h.warnReports).toEqual([]);
+      expect(h.b1Reads).toHaveLength(storeReads);
+      expect(h.flagReads).toBe(0);
+      expect(readDefaultBranch).not.toHaveBeenCalled();
+      expect(h.spawns).toBe(0);
+    };
+
+    it.each([[true], [false]])("mirror 0 or unreadable (web access %s): off, and the store is never asked", async (web) => {
+      h.b1Decision = { admit: true };
+      await expect(unreadable({}, web)).resolves.toEqual({ kind: "off" });
+      h.mirrorThrows = true;
+      await expect(unreadable({}, web)).resolves.toEqual({ kind: "off" });
+      expect(h.b1Reads).toEqual([]);
+      expect(h.refusals).toEqual([]);
+      expect(h.errorReports).toEqual([]);
+    });
+
+    it.each([["user-1"], [""], [`${WS}0`], [` ${WS}`]])("mirror 1, a malformed workspace id (%j): refused, and the store is not asked", async (workspaceId) => {
+      h.mirror = true;
+      h.b1Decision = { admit: false, condition: "workspace-not-listed" };
+      expectRefused(await unreadable({ workspaceId }), 0);
+    });
+
+    it.each([[true], [false]])("mirror 1, not listed (web access %s): off, one store read, no error event", async (web) => {
+      h.mirror = true;
+      h.b1Decision = { admit: false, condition: "workspace-not-listed" };
+      await expect(unreadable({}, web)).resolves.toEqual({ kind: "off" });
+      expect(h.b1Reads).toEqual([
+        { workspaceId: WS, requesterUserId: USER, repositories: ["acme/widgets"], expectedNoticeVersion: "b11-v4" },
+      ]);
+      expect(h.refusals).toEqual([]);
+      expect(h.errorReports).toEqual([]);
+      expect(h.warnReports).toEqual([]);
+      expect(readDefaultBranch).not.toHaveBeenCalled();
+    });
+
+    it("mirror 1, not listed, no repository connected: off (the store is asked with an empty list)", async () => {
+      h.mirror = true;
+      h.b1Decision = { admit: false, condition: "workspace-not-listed" };
+      await expect(unreadable({ repoUrl: null, installationId: null, repoNotConnected: true })).resolves.toEqual({ kind: "off" });
+      expect(h.b1Reads).toMatchObject([{ repositories: [] }]);
+    });
+
+    it.each(B1_REFUSAL_CONDITIONS.filter((c) => c !== "workspace-not-listed"))("mirror 1, the store answers %s: refused", async (condition) => {
+      h.mirror = true;
+      h.b1Decision = { admit: false, condition };
+      expectRefused(await unreadable(), 1);
+    });
+
+    it.each([[true], [false]])("mirror 1, the store admits (web access %s): refused, never admitted", async (web) => {
+      h.mirror = true;
+      h.b1Decision = { admit: true };
+      expectRefused(await unreadable({}, web), 1);
+    });
+
+    it("mirror 1, the store throws: refused", async () => {
+      h.mirror = true;
+      h.b1Throws = true;
+      expectRefused(await unreadable(), 1);
+    });
   });
 
   it("flag off, mirror 1: off (the mirror alone never refuses a definite off, and never turns anything on)", async () => {
@@ -526,14 +590,14 @@ describe("the scope check after the seam (CTO R8)", () => {
   });
 });
 
-// Review TD-N2: the dispatcher's flag leg maps a throw to read-failed, so with the mirror at 1 a throwing reader still refuses.
+// Review TD-N2: the dispatcher's flag leg maps a throw to read-failed, so with the mirror at 1 a throwing reader still refuses (unless the store says that the workspace is not listed, P-1).
 describe("the cold-dispatch flag read (TD-N2)", () => {
   it("a throw from the flag reader is read-failed, never off", async () => {
     h.flagThrows = true;
     await expect(readBrokerFlagForDispatch(WS)).resolves.toEqual({ on: false, subreason: "read-failed" });
   });
 
-  it("a throw with the mirror at 1: the posture is flag-unreadable, never off (no unscoped mint)", async () => {
+  it("a throw with the mirror at 1: the posture of a workspace that may be listed is flag-unreadable, never off (no unscoped mint)", async () => {
     h.flagThrows = true;
     h.mirror = true;
     const flag = await readBrokerFlagForDispatch(WS);
@@ -543,7 +607,7 @@ describe("the cold-dispatch flag read (TD-N2)", () => {
 
 // CTO R2 (amended by CTO fr2 R2): an unreadable flag read reports once per process per mirror value per subreason per debounce
 // window (tags `mirror` and `subreason`), with no workspace or conversation
-// id: error level while the mirror is 1 (every repo session loses GitHub), a warn for a failed read at mirror 0 (a swallowed
+// id: error level for a session refused at mirror 1 (a workspace the store does not list reports nothing), a warn for a failed read at mirror 0 (a swallowed
 // exception), nothing for a fell-back read at mirror 0 (the Flagsmith reader already warns, or no Flagsmith is configured).
 describe("the unreadable-flag report (CTO R2)", () => {
   const unreadable = (subreason: string) => resolveBrokerPosture(session(), { flag: { on: false, subreason } as never, webEntitled: true, readDefaultBranch: noBranchRead });

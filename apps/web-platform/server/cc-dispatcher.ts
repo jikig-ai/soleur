@@ -3379,10 +3379,11 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
     // issue's literal invariant — a read-only dispatch must never mint a
     // write-capable credential even if a future caller reaches here with one.
     // #11637 PR-3b2 Phase 6 (R6, F2, AC-L15; CTO fork 4 as amended by CTO R1): the broker posture, resolved BEFORE the mint,
-    // from the flag read in the Promise.all above (every repo-lifecycle session) and the web-access grant; it reads
-    // the default branch only for a session it admits (#14893). A posture other than `off` (flag on, or an unreadable read while the env mirror is 1) means the unscoped
-    // session-env token is never minted: flag on with web access off is `web-off`, so the Owner turning web access off can
-    // no longer reopen the unscoped mint. At flag 0 the env is byte-identical to today; the one added cost is the flag read.
+    // from the flag read in the Promise.all above (every repo-lifecycle session) and the web-access grant; its own reads are
+    // the B-1 store's and, only for a session it admits, the default branch's (#14893). A posture other than `off` (flag on, or
+    // an unreadable read while the env mirror is 1, unless the store says the workspace is not listed: #13946 P-1) means the
+    // unscoped session-env token is never minted: flag on with web access off is `web-off`, so the Owner turning web access off
+    // can no longer reopen the unscoped mint. At flag 0 the env is byte-identical to today; the one added cost is the flag read.
     const brokerPosture: BrokerPosture =
       // (`runRepoLifecycle` already implies a writable sandbox: the mode type has no read-only repo-lifecycle arm.)
       mode.runRepoLifecycle && brokerFlagRead !== null
