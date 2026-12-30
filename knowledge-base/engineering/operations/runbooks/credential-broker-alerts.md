@@ -252,7 +252,7 @@ conversation gets a new chain.
 |---|---|---|
 | `probe-timeout` | The hook stopped answering: 3 probes missed, 5 s apart | `rss_kb_last` against the hook's 128 MiB heap cap; `pid_alive` |
 | `hook-exit` | The hook process exited | `exit_code`, `signal` (`SIGKILL` with a high `rss_kb_last` points at memory) |
-| `injector-exit` | The injector (the iron-proxy binary in the image) exited or failed to spawn, exit code 0 included | `exit_code`, `signal` (relayed by the hook; both null for a spawn failure), then the session's child lines just before the event |
+| `injector-exit` | The injector (the iron-proxy binary in the image) exited or failed to spawn, exit code 0 included | `exit_code`, `signal` (relayed by the hook; both null for a spawn failure), then the session's child lines just before the event. `SIGKILL` points at memory first, not at the image: the kernel is set to end a chain before the app (#14436). Query: `Killed process`, under "`attempts` and `reason`" |
 | `forwarder-exit` | The session's egress forwarder exited | `exit_code`, `signal` |
 | `route-latched` | The forwarder could not connect to the injector's tunnel listener and latched the inject route dead, though the injector may still be running | the forwarder's `inject-route-latched` warn line for the session in Better Stack; `pid_alive`. A latch after the arming chain already ended is logged at info with `chain: "ended"` and is not a chain death (expected after token expiry, flag-off or a superseded chain). |
 
@@ -373,27 +373,39 @@ none of these hosts.
 |---|---|---|
 | `mint-failed` | The scoped GitHub App installation token could not be minted (or failed repository-scope readback). | Check GitHub's status and `feature:github-app` Sentry issues from the same window (private key, installation access, or GitHub API 5xx). If the GitHub App installation lost access to a listed repo, fix the installation; do not fall back to an unscoped token. For a readback refusal, search Better Stack for `Scoped installation token readback refused` in the event's time window and read `reason` (the line carries `installationId`, not the conversation id). For `repository-fork-fields-missing`, see the exception below the table. |
 | `spawn-failed` (pre-spawn, `extra.step` set) | `startBrokerChain` refused before invoking `spawnEgressChain`: `hash-key` (`SENTRY_USERID_PEPPER` unset/empty), `channel-deps` / `no-channel-deps`, `forwarder-spawn`, `posture`, or `admission`. | For `hash-key`, restore `SENTRY_USERID_PEPPER` in Doppler `prd` and redeploy (same root cause as `approval-key-unavailable`). For `forwarder-spawn` or `channel-deps`, search Better Stack for `<conversationId>` and compare against the latest deploy (`gh run list --workflow web-platform-release.yml --event workflow_run -L 5`). |
-| `spawn-failed` (in-spawn, `op:spawn-step-failed` in Better Stack) | `spawnEgressChain` failed at step `chain-cap`, `root`, `tmpfs`, `certs`, `render`, `hook`, `handshake`, `readiness`, `probe`, or `arm`, and tore down its group, token, and tmpfs dir cleanly. | Read the `step` field on `op:spawn-step-failed` and the session's `egress chain child line` entries in Better Stack. `chain-cap` means the server already holds the 2 chains it allows at once (`MAX_CONCURRENT_EGRESS_CHAINS`; 4 before #14436). It pages as `spawn-failed` like any other step, but a third conversation is expected to get it: it is not a fault or a regression. A slot frees when another conversation ends; an idle one is closed after about 10 to 15 minutes, one that waits for the owner keeps its slot. The conversation then recovers on its next cold dispatch. `render` means the session's repository names, ids or stand-in did not pass the checks before the injector's configuration was written. `tmpfs`/`root` points to `/dev/shm` mount or quota; `hook`/`handshake`/`readiness`/`probe` right after a release points to a broken hook bundle or `iron-proxy` binary in the image. |
+| `spawn-failed` (in-spawn, `op:spawn-step-failed` in Better Stack) | `spawnEgressChain` failed at step `chain-cap`, `root`, `tmpfs`, `certs`, `render`, `hook`, `handshake`, `readiness`, `probe`, or `arm`, and tore down its group, token, and tmpfs dir cleanly. | Read the `step` field on `op:spawn-step-failed` and the session's `egress chain child line` entries in Better Stack. `chain-cap` means the server already holds the 2 chains it allows at once (`MAX_CONCURRENT_EGRESS_CHAINS`; 4 before #14436). It pages as `spawn-failed` like any other step, but a third conversation is expected to get it: it is not a fault or a regression. A slot frees when another conversation ends; an idle one is closed after about 10 to 15 minutes, one that waits for the owner keeps its slot until its token ends, about 1 hour at most. The conversation then recovers on its next cold dispatch. `render` means the session's repository names, ids or stand-in did not pass the checks before the injector's configuration was written, or, without `attempts`, that no four free ports were found. `tmpfs`/`root` points to `/dev/shm` mount or quota; `hook`/`handshake`/`readiness`/`probe` right after a release points to a broken hook bundle or `iron-proxy` binary in the image. |
 
 **`attempts` and `reason` (#14436).** The chain starts a second time, on four new ports, only when the injector ended with code 0
-before the forwarder was armed. The injector ends that way when one of its listeners cannot start, most often because the port is
+before the forwarder was armed. The injector ends that way when one of its listeners cannot start, for example because the port is
 taken. `attempts` (1 or 2) is the start that the line is about. `reason` is the first cause seen in that start:
 
 | `reason` | What was seen |
 |---|---|
 | `injector-exit-zero` | The injector ended with code 0. With `attempts: 1` at `readiness` or `probe`, no second start was made: under 3 seconds of the 10 were left, the first processes were still there after 1 second, no four free ports were found, or the hook had gone too. The line does not say which. |
 | `injector-exit-error` | The injector ended with another code, or neither a code nor a signal is known. A config the injector refuses reads like this. |
-| `injector-signal` | A signal ended the injector. Check the container for an out-of-memory kill first. |
+| `injector-signal` | A signal ended the injector. Check for an out-of-memory kill first, with the query below the table. |
 | `injector-spawn` | The injector's program did not start: missing file or no permission. |
 | `hook-gone` | The hook ended, or its channel to the server broke. |
 | `timeout` | Nothing ended, but the injector was not ready, or its first probe not answered, in time. |
 
-No `attempts` means that no hook had started. `attempts` without a `reason` means that nothing ended: at `arm`, the forwarder refused
-or its inject route had latched. A single `spawn-retry` needs no action. Several a day mean that something on the host keeps taking
-ports between 20000 and 32767: find it before the second start fails as well.
+The kernel's own lines name the process it killed (`node` is the hook, `egress-injector` the injector) and reach Better Stack:
 
-**Action.** One event is one session; a new conversation retries cold dispatch cleanly. Repeated `mint-failed` or
-`spawn-failed` events across sessions after a release indicate a deploy regression or broken dependency: compare the first
+```bash
+doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 2h --grep 'Killed process' --grep 'invoked oom-killer'
+```
+
+No `attempts` means that no hook had started. `attempts` without a `reason` means that nothing was seen to end. Then read the step:
+
+- `arm`: the forwarder refused, or its inject route had latched.
+- `render`: a file of the second start could not be written, for example because `/dev/shm` was full.
+- `hook`: the hook's program did not start, or it gave no channel to the server.
+
+A single `spawn-retry` needs no action. Several a day mean that a listener keeps failing to start; a process that takes ports between
+20000 and 32767 is one possible cause. The log does not name a port's owner: open an issue with the times and the conversation ids.
+
+**Action.** For `spawn-failed`, first read `step`. For `chain-cap` do nothing: no rollback and no flag change. A new conversation is
+refused too until a slot frees. For everything else, one event is one session, and a new conversation retries cold dispatch cleanly.
+Repeated `mint-failed` or `spawn-failed` events of another step, across sessions after a release, indicate a deploy regression or broken dependency: compare the first
 event's timestamp with the latest `web-platform-release.yml` deploy, turn off `credential-broker` for the affected
 workspace (`soleur:flag-set-role`) if needed, and roll back through the normal release path. Resolve the Sentry issue
 after triage; never archive it.
@@ -506,7 +518,8 @@ These events reach Sentry under `feature:egress-chain` but page nobody. Read the
   It carries no message and no stack by design. `reply-guard`: the hook refused its own answer, because the action was unknown,
   an allowed request came without a rewritten request, or the verdict was one the hook cannot carry out (a passthrough, an
   unknown outcome, a token for a host outside the four, a GraphQL verdict whose body is empty, differs from the one sent on or belongs to
-  another address, or a verdict without a body on GraphQL's address). `header-strip-empty`: a forwarded read had no header left once the
+  another address, or a verdict without a body on GraphQL's address), or because the body it would send on is not, byte for byte, the one
+  that came, or the one that came is over 3 MiB (#14436; both mean a defect in the hook, which refuses such a body earlier). `header-strip-empty`: a forwarded read had no header left once the
   identity headers were removed. The request was refused in both cases. Each chain reports a fault op at most once per 5 minutes; the rest are
   counted in `hook_faults_suppressed` on the chain's end line (`SOLEUR_EGRESS_CHAIN_DEAD`, `token-expiry` or
   `chain-ended`). Those end lines are warn level, so they reach Better Stack, whenever `hook_faults_suppressed` or

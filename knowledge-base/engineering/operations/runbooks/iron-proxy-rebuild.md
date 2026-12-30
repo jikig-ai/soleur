@@ -154,6 +154,8 @@ All of these, tracked on #13946:
 - the B-2 measurement ran on the live digest;
 - gate B-9 covers plain HTTP: the injector would dial a plain-HTTP upstream directly, past the forwarder, and only the hook refuses it;
 - the owner has decided about the old v0.56.0 copies (#14829);
+- each chain has a hard memory limit, and a flood of held bodies ends that chain only (ADR-325, amendment of 2026-12-30 item 5; the pull
+  request after the re-pin). Until then nothing limits how many large bodies a session holds open, and the app shares that memory;
 - the switch-on order of ADR-325 (amendment of 2026-12-29, #13946) is written here as steps with commands;
 - the check of the internal-test list answers for a workspace that is not on it without reading that workspace's members, and the corrected
   public texts on the internal-test tables are live (CLO rulings of 2026-12-29 on PR #14924; LIA of PA-43, section 11). Both bind before the

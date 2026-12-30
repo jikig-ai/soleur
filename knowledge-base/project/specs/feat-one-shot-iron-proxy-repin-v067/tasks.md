@@ -47,6 +47,7 @@ Heavy suites run in CI. Exit of each phase: the affected gate, and CI's required
 - [ ] 4.6 Runbook: "Undo" rehearsed and rewritten, table emptied, flag-on list, "Rebase"
 - [ ] 4.7 ADR-325 amendment, `model.c4` (two texts), regenerated JSON, C4 suites
 - [ ] 4.8 Legal records of PR 2; L1 sentence on #13946 before the merge
+- [ ] 4.9 From the review of PR 1: a row for request trailers (nobody judges those header fields yet), and a row for a chunked upload that the client breaks off
 
 ## 5. PR 2: finish
 
@@ -58,3 +59,15 @@ Heavy suites run in CI. Exit of each phase: the affected gate, and CI's required
 
 - [ ] 6.1 Release log shows the new sha256; watcher on `main` reads `status=ok`; CLO line in the PR-3e audit
 - [ ] 6.2 Note on #14829; notice `b11-v5` as its own pull request
+
+## 7. PR 3: a hard memory limit for each chain, before the switch-on
+
+Tracked on #13946 and in the runbook's flag-on list. Rulings: CTO, fourth and fifth; CPO, the `chain-dead` text.
+
+- [ ] 7.1 The injector starts through `prlimit --data=D`, D = idle `VmData` + (256 MiB - idle `VmHWM`), measured in the runner image on the new binary with the final settings
+- [ ] 7.2 The hook checks its own memory on entry to both gRPC methods; over 256 MiB: fault op `memory-limit`, then the end of its group
+- [ ] 7.3 Row `body-flood` (50 held bodies: that chain ends, sum at most 512 MiB, a second chain still answers 200); `rss-budget` passes with the limit on, else back to the CTO
+- [ ] 7.4 Kill drill in `memory-peak-container.mjs`, with an approved push next to the flood: it runs at the same `choom` score
+- [ ] 7.5 `chain-dead` notice text, approval deck, tests; CLO read of the fault op and the text
+- [ ] 7.6 From the review of PR 1: the error code on `spawn-step-failed`; `step` in the Sentry event, so that `chain-cap` is counted apart from faults; `spawnEgressChain` split up
+- [ ] 7.7 `memory.peak` measured with two chains and their CLIs (#13946, item 8)

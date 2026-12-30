@@ -211,7 +211,7 @@ Order: recipe, memory loads, then at once the pin change on PR 2's draft to read
    - a lower body cap. CPO ruling first;
    - none fits: **no re-pin.** Keep today's pin and the flag off, and tell the owner. (The CTO also named a report to upstream. The owner's rule "post nothing upstream" stands, so there is none.)
 
-   **Replaced 2026-12-30 by the CTO agent's fourth ruling:** both binaries were over 256 MiB. PR 1 carries `GOMEMLIMIT=64MiB`, `GOGC=50`, `choom -n 1000` and two chains at once, so the budget is 512 MiB for the sum and 256 MiB for the injector alone. PR 3 brings a hard limit for each chain before the switch-on.
+   **Replaced 2026-12-30 by the CTO agent's fourth ruling:** both binaries were over 256 MiB. PR 1 carries `GOMEMLIMIT` (64 MiB, since the fifth ruling 128 MiB), `GOGC=50`, `choom -n 1000` and two chains at once, so the budget is 512 MiB for the sum and 256 MiB for the injector alone. PR 3 brings a hard limit for each chain before the switch-on.
 
    Never raise the bound without a new derivation, send less, stagger, read `VmRSS` instead, or run again until green.
 2. **`x-idempotency-key`** joins `STRIPPED_HEADERS` in `server/credential-broker/classify.ts`. `intercept.ts` uses the constant and needs no edit. The copies of the list follow:
@@ -252,7 +252,7 @@ Order: recipe, memory loads, then at once the pin change on PR 2's draft to read
    - `scrub` in `session-rows.ts` also covers the base64 forms of the credentials, and both error lines go through it.
    **And one check in the hook** (CTO ruling 4, third round): `guardRequestReply` in `server/egress-adapters/iron-proxy/hook-service.ts` refuses with `reply-guard` every CONTINUE, except an admitted CONNECT, when the incoming body is longer than `VEND_BODY_CAP_BYTES`, when today's equality check for GraphQL fails,
    or when, for any other request, the reply's body is not byte for byte the incoming one (missing counts as empty). Today's pin stops a long body by itself; the new one would send the unread rest if a reply carried no body.
-6. **Legal records of PR 1,** in the CLO's words (`rulings/clo-2026-12-30.md`, second ruling): markers in DPIA memo section 3 (deny list), section 15 item 4 (log fields) and section 18 item 1 (header), the frontmatter key, the addendum in the PR-3e audit, and pointers in six other audits. No notice edit: the next version adds the header, the line and the two fields, and #13946 gets those texts when PR 1 merges.
+6. **Legal records of PR 1,** in the CLO's words (`rulings/clo-2026-12-30.md`, second ruling, and the third for the memo section 3 marker): markers in DPIA memo section 3 (deny list), section 15 item 4 (log fields) and section 18 item 1 (header), the frontmatter key, the addendum in the PR-3e audit, and pointers in six other audits. No notice edit: the next version adds the header, the line and the two fields, and #13946 gets those texts when PR 1 merges.
 7. **Time.** The session suite took 198 seconds of 480. About 40 more are expected. Correct the comment in `egress-chain-measure.yml` with the measured numbers. Never raise the 480, and never run rows in parallel; if a run comes close, make rows faster or split them.
 
 ### Phase 3: publish, with PR 2 open as a draft
@@ -293,7 +293,7 @@ PR 1 is not what the owner reserved. Before PR 1 is marked as ready, the session
 10. **Runbook.** "Undo" now goes back to `v0.65.0-soleur.1`: it takes back the pin copies, the proto header and the row expectations of PR 2; the strip, the deny list, the port fix and `require_tls` stay. That pin is older than upstream v0.66.0, so it may never be live with the flag on. The table "What the next re-pin must carry" is emptied, with a line saying which pull request carried it; the flag-on list marks the new pin and the owner's decision on the old copies. Section 4 says "Rebase"; it becomes the one rebase of Phase 3 step 3 and merges after it.
     "Undo" also names `MEASURED` and `types.test.ts`. Nobody has tried that section yet: rehearse it in a scratch worktree on PR 2's head, run the pin test and `types.test.ts` there, and write the section from that run.
 11. **Architecture:** see "Architecture Decision (ADR/C4)".
-12. **Legal records of PR 2,** in the CLO's words (rulings L1, L3, L5, L6): the marker on refusals that leave no record under memo section 20 item 4 (d), the new memo section 21 with its frontmatter key, PA-44 (c) and (f), the same marker at memo section 20 item 7, the new version in the French counsel pack, the PR-3e addendum
+12. **Legal records of PR 2,** in the CLO's words (rulings L1, L3, L5, L6; the third ruling replaces the texts of L1 and memo section 21): the marker on refusals that leave no record under memo section 20 item 4 (d), the new memo section 21 with its frontmatter key, PA-44 (c) and (f), the same marker at memo section 20 item 7, the new version in the French counsel pack, the PR-3e addendum
     and the pointers. The L1 sentence goes onto #13946 **before** the merge (condition N8).
 13. New files and `session-rows.ts` never contain the word "iron-proxy", the digest or the sha256: Guard 3 of the pin test allows those only in listed files. Write "the injector".
 
@@ -370,6 +370,9 @@ None. The 200 newest open `code-review` issues were searched for 14 of the file 
 - **If this lands broken, the user experiences:** a web-platform release that stops at "Fetch and verify the egress injector binary", so fixes stop reaching `app.soleur.ai`. Only PR 2 can cause that.
   Later, with the flag on: one approved comment, issue or pull request that GitHub creates twice; a session whose GitHub access is gone after one hiccup; GitHub access lost in every session on the
   server, when the memory budget is broken; or GitHub errors nobody explains, because the injector's own refusals (dot segment, silent tunnel, wrong server name, one failed hook call) give the agent no reason.
+  Also (the first two are ruled in `decision-challenges.md`): every conversation on the server ends, when one session holds many large bodies open and the shared container runs out of memory (hard limit before the switch-on);
+  a third conversation gets no GitHub access, while two others hold both chains, one of them perhaps only waiting for its owner (accepted for the first switch-on);
+  a comment, issue or pull request appears twice, when GitHub accepted it, the answer was lost and a second approval repeats it. Each approval covers one request, so only a person who approves again can cause it.
 - **If this leaks, the user's workflow is exposed via:** the injector binary in the production image. Once the flag is on, it reads the user's GitHub traffic, private code included, and adds the user's GitHub
   credential to requests. A tampered or wrongly built one could hand both to someone else.
 - **Brand-survival threshold:** single-user incident
@@ -537,7 +540,7 @@ Existing guards (pin copies equal, recipe complete, no public copy, publishing o
 
 ### Guard 4 — the memory load is really at once
 
-**Property.** With at least 11 bodies of 3 MiB held at the same time, hook and injector together stay under the budget of one chain (512 MiB since the fourth ruling of 2026-12-30; 256 MiB before).
+**Property.** With at least 11 bodies of 3,050,402 bytes held at the same time, hook and injector together stay under the budget of one chain (512 MiB since the fourth ruling of 2026-12-30; 256 MiB before).
 
 **Assembly.** `rss-budget` (the sum, which decides) and `injector-rss` (the injector alone); one counter of held bodies in each stub.
 

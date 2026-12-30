@@ -52,6 +52,28 @@ Two chains at once instead of four, so 512 MiB for one chain and 256 MiB for the
 
 Two more runs on the new binary with these settings gave 383 and 401, so the spread is 46 and the smallest headroom is 83.
 
+### The memory setting, measured again
+
+The review asked what a limit below the live heap costs. Row `injector-rss` with 20 small reads sent next to the burst, `GOGC=50` unless noted, three runs per line, local, load average about 6. "CPU" is the collector's, idle marking included.
+
+| Injector | `GOMEMLIMIT` | Peak, MiB | Collections | CPU, s | Burst, s | Small reads, median and 90th percentile, ms |
+|---|---|---|---|---|---|---|
+| v0.67.0-soleur.1 | 64 MiB | 197 to 205 | 926 to 1157 | 10.5 to 11.6 | 12.2 to 13.0 | 68 to 78, 101 to 353 |
+| v0.67.0-soleur.1 | 98 MiB | 201 to 202 | 777 to 892 | 5.3 to 10.0 | 10.2 to 12.2 | 63 to 77, 96 to 226 |
+| v0.67.0-soleur.1 | **128 MiB** | 196 to 206 | 189 to 221 | 1.2 to 3.3 | 6.9 to 7.3 | 55 to 67, 89 to 135 |
+| v0.67.0-soleur.1 | none | 257 to 268, over the limit | 15 to 18 | 0.3 to 0.4 | 6.4 to 8.4 | 56 to 67, 71 to 110 |
+| v0.67.0-soleur.1 | none, no `GOGC` | 284 to 291, over the limit | 7 to 8 | 0.2 to 0.3 | 5.9 to 9.5 | 60 to 64, 74 to 129 |
+| v0.65.0-soleur.1 | 64 MiB | 131 to 132 | 478 to 519 | 3.9 to 7.0 | 7.6 to 11.7 | 99 to 101, 104 to 272 |
+| v0.65.0-soleur.1 | 98 MiB | 123 to 129 | 24 to 26 | 0.5 to 1.1 | 8.2 to 10.7 | 92 to 105, 109 to 154 |
+| v0.65.0-soleur.1 | **128 MiB** | 145 to 147 | 17 to 18 | 0.3 to 0.6 | 6.3 to 10.3 | 76 to 103, 105 to 235 |
+
+With 128 MiB in place, both rows on both builds, in MiB:
+
+| Row | v0.65.0-soleur.1 | v0.67.0-soleur.1 | Limit |
+|---|---|---|---|
+| `rss-budget`, hook + injector | 214 + 150 = 365 | 198 + 197 = 395; 223 + 197 = 420 | 512 |
+| `injector-rss` | 153 and 148 | 201 and 201 | 256 |
+
 ## Rows and tests seen red (AC6)
 
 Each session row ran on a copy of the app with one text replaced, next to a row the change does not touch, which stayed green.
@@ -67,15 +89,22 @@ Each session row ran on a copy of the app with one text replaced, next to a row 
 | 1, no. 5 and 7 | the reader gives no range; a short file passes | "the harness's reader skips comments and empty lines"; a comment line in the file stays green |
 | 2, no. 1 and 2 | either replay header missing from the list | `classify.test.ts`, `intercept.test.ts`, conformance rows `23*`; session row `forward-foreign-api-read` |
 | 2, no. 3 | the inject, GraphQL or forward verdict names its own shorter list | rows `23b` and `23e`; `56h`; "a forward naming the six headers to drop" |
+| 2, no. 3 | an approved write alone drops only the cookie | rows `23f` (REST) and `23g` (push), in all three harnesses. They are new: before the review this change stayed green |
 | 3 | 1a, 2 to 16 of the plan's matrix | `egress-chain.test.ts`; no. 10 was green first, because the teardown had already removed the directory, so the test now counts the port draws too |
 | 3 | the port is not really held | `port-taken-once` |
 | 4, no. 6 | the probe's hook leaves the body out | `injector-rss`: "the hook handed back 0 bodies". The row trusted the mode's name before; it now counts the bytes of each reply |
 | 5 | curl resolves the dot segment; the silent tunnel speaks after 1 s; no trailer; a `Content-Length` and no trailer; another refusal reason | `dot-segment-refused`, `silent-tunnel-closed`, `response-trailers`, `bodies-over-cap` |
 | 5 | a row left out of the order | the suite stops before the first row |
 | 5 | both cap checks of the core off | `bodies-over-cap`: other reasons. Nothing went upstream, because the reply guard refused |
+| Review | a hook that ended during the last readiness check is probed; a channel broken at the arm passes; each start has its own ten seconds; `attempts` is always 1 | `egress-chain.test.ts` |
+| Review | a second place that starts a hook; the 64 MiB setting again, in production or in the probe only; a probe row that overrides it; another heap size in the container script | `spawn-constants.test.ts` |
+| Review | an answer that does not go through the reply guard | `hook-service.test.ts` |
+| Review | the budget differs from `ci-deploy.sh`; an inconclusive row passes; idle marking counted as cost | `held-burst.test.ts` |
+| Review | a text cut before it is scrubbed; an entry of the deny file that is no range; the header list of the session rows differs from ours | `scrub.test.ts`; `egress-chain.test.ts`; the session suite does not start |
+| Review | rows may be skipped in CI; a launcher file is no trigger | `iron-proxy-image-pin.test.ts` |
 | 6, no. 1 to 5 | no cap; no GraphQL comparison; no comparison of other bodies; an empty reply body passes; no guard | `hook-service.test.ts` |
 
-Three changes stayed green, as they should: a comment in the deny file, 3 s instead of 2 s of silence in the control, and a `Content-Length` beside the trailer (the injector drops it). With only the size check off, `bodies-over-cap` stays green too: the injector marks a cut body as incomplete, and the core refuses that.
+Three changes stayed green, as they should: a comment in the deny file, 3 s instead of 2 s of silence in the control, and a `Content-Length` beside the trailer (the injector drops it). With only the size check off, `bodies-over-cap` stays green too: our adapter (`translate.ts`) reports a body over the cap as incomplete, by its length, and the core refuses that. Both checks rest on the injector's cap being ours plus one byte.
 
 ## Session rows new in this pull request, 2026-12-30, local
 
@@ -95,5 +124,5 @@ Run 52827836227 at head `249e70dc22`:
 |---|---|---|
 | `rss-budget`, hook + injector | 211,524 + 119,248 = 330,772 kB (323 MiB) | 512 MiB |
 | `injector-rss` | 119,696 kB (117 MiB); live heap 11 before, 47 while held, 81 highest | 256 MiB |
-| `memory-peak-container`, two idle chains with the app's test process | 140.9 MiB | 1024 MiB |
+| `memory-peak-container`, two chains under light traffic, their forwarders and the harness, without the app | 140.9 MiB | 4096 MiB in this run; 1024 MiB, the chains' share, since the review |
 | Session suite | 202 s | 480 s |
