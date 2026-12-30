@@ -14,7 +14,7 @@ The private half lives **only** in Tier-B Doppler (`soleur-ssh-bridge/prd:DEPLOY
 
 Because `ci_key_rotation_gate` (`tests/scripts/lib/jump-holder-gate.sh`, C2) refuses any plan that changes `terraform_data.root_authorized_keys` or `terraform_data.root_authorized_keys_web2` while `local.jump_holder == "bastion"`, the required order is:
 
-1. **Drain jump holder off `bastion`:** If `local.jump_holder == "bastion"`, merge the open standby drain PR (`local.jump_holder = "web-1"`; [bastion-host.md](bastion-host.md), "Returning the jump to web-1") so `jump_holder_verdict` prints `clear`.
+1. **Drain jump holder off `bastion`:** If `local.jump_holder == "bastion"`, merge the open standby drain PR (`local.jump_holder = "web-1"`) on the owner's typed go and wait until the holds of that return have ended ([bastion-host.md](bastion-host.md), "Returning the jump to web-1", which also has the checks before it), so `jump_holder_verdict` prints `clear`.
 2. **Mint fresh ED25519 keypair locally (ADR-264 `tty-ack`):**
 
    ```bash
@@ -69,4 +69,4 @@ Because `ci_key_rotation_gate` (`tests/scripts/lib/jump-holder-gate.sh`, C2) ref
    ```
 
 5. Verify `jump-dial-probe.yml --ref main -f arm=via-web-2` and `workspaces-luks-verify.yml --ref main` pass green.
-6. Flip `local.jump_holder` back to `"bastion"` if it was drained in Precondition 1 (after confirming `R11_CISSH_SHA256` in `apps/web-platform/infra/bastion.test.sh` matches the `[new_pub]` slice).
+6. Flip `local.jump_holder` back to `"bastion"` if it was drained in Precondition 1: a new standby PR must exist first, and the merge is the owner's typed go ([bastion-host.md](bastion-host.md), "Returning the jump to web-1") (after confirming `R11_CISSH_SHA256` in `apps/web-platform/infra/bastion.test.sh` matches the `[new_pub]` slice).

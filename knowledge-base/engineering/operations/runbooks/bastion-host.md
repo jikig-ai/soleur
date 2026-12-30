@@ -597,12 +597,18 @@ host comes before it: `target=jump banner=n/a hostkey=ok kex=<alg|unknown|skippe
   answer. Dispatch the probe once more after 10 minutes (one typed go; after a flip, "Timing" below limits repeats); a second run with no `SOLEUR_JUMP_DIAL` line
   counts as a `FAIL`.
 - **A short login block on the bastion (until #13918 sets the exemption).** `jump_kex_closed cause=cf_access_token_live`
-  with `holder=bastion` can be `sshd` refusing `10.0.1.11` or `10.0.1.70` for a while after several failed logins, usually
-  under a minute. `forward_down target=<t>` can be the same block, hit after the up-check passed. The jump log does not
-  name it; look there for a burst of `event=failed` from one source (a single one is a normal up-check). Do not rotate the
-  token, replace the bastion or merge the standby for this alone. Start no other bridge job for 10 minutes, then repeat
-  the probe once as above. If it fails again it is not only this block: "Returning the jump to web-1" below decides.
-  Waiting clears a block; repeated bad logins start a new one.
+  with `holder=bastion` can be `sshd` refusing `10.0.1.11` or `10.0.1.70` after several failed logins, usually for 16
+  to 20 s, at most 10 minutes (upstream OpenSSH defaults, not read on the host). In a
+  probe it can also show as `target=jump` with `hostkey=kex_closed`, or a target with `hostkey=jump_refused`; in an apply
+  as `forward_down` with a numeric `forward_exit` and a `forward_log:` line containing `kex_exchange_identification`
+  (`forward_exit=running` means the login worked: a fault of that target or its path), or as `target_login_failed` with a
+  `target_login_log:` line reading `Connection closed by 127.0.0.1 port` or `Connection reset by 127.0.0.1 port`. The jump
+  log does not name a block; look there for a burst: four or more `event=failed` from one source within about 5 seconds (the
+  `bastion-jump-log-read.sh --since` command under "Proof of both connectors" below). A few spread over a run are normal.
+  Six `kex_closed` attempts in a row outlast a usual block, so suspect another fault, but the one repeat is still right. Do not rotate the token, replace the bastion or merge the standby for this alone. Start no other
+  bridge job for 10 minutes, then repeat a probe once (typed go). A failed push-apply is repeated by "Not triggers by
+  themselves" below, not by a probe. If the repeat fails too, it is not only this block: "Returning the jump to web-1" below
+  decides. Waiting clears a block; repeated bad logins start a new one.
 - **`verdict=FAIL`.** Read the per-host lines. `hostkey=mismatch` on a target: stop, breach triage. `hostkey=jump_refused`
   on a target is a failure of the jump hop, not of the target. `skipped` means the jump did not pass, so the targets
   were not tried. `unreachable` on a target: dispatch the probe once more after 10 minutes (one typed go). While
@@ -727,7 +733,16 @@ The tunnel write comes before the SSH stage, so the return lands even when every
   another workflow took its place in the queue): one `manual-rerun` apply (typed go). If that fails too, ask for the standby.
 - **The token gate skipped the SSH stage** (`ssh_apply_skip=true`; the bridge never ran): repair the token (typed go; the
   remedy is in "Reverting J-a" below), then one `manual-rerun` (typed go). If it skips again, CTO. A red bridge or
-  tunnel-verify step also shows the SSH stage as `skipped`: that is trigger 1, 2 or 3, not this case.
+  tunnel-verify step also shows the SSH stage as `skipped`: that is trigger 1, 2 or 3, not this case, except for the login
+  block below.
+- **A login block in the flip's push-apply** (CTO ruling, 2026-12-31): the tunnel write landed, and the bridge's only error is
+  `jump_kex_closed cause=cf_access_token_live`, or `forward_down` with a numeric `forward_exit` and a `forward_log:` line
+  containing `kex_exchange_identification`, or `target_login_failed` with a `target_login_log:` line reading `Connection
+  closed by 127.0.0.1 port` or `Connection reset by 127.0.0.1 port` (the jump hop itself was refused). Trigger 1 applies to
+  `forward_exit=running` and to any other `target_login_failed`, such as `Permission denied` or a close naming only
+  `UNKNOWN port`. Wait 10 minutes, then one `manual-rerun`
+  (typed go); meanwhile get the standby green. T0 is the rerun's `jump_up` line, and trigger 4 does not count from the red
+  run. If the rerun's SSH stage is not green, that is trigger 1. If a host needs an SSH repair now, do not wait: trigger 1.
 - **Red only after a green SSH stage** with `jump_up ... reason=ok`: not a flip fault. Fix that step, then one
   `manual-rerun` (typed go). T0 is then the rerun's `jump_up` line, and trigger 4 does not count from the red run.
 - **Hung in the SSH stage:** a second `terraform apply` on state that has no lock, so a cancel can leave it half applied.
@@ -735,8 +750,9 @@ The tunnel write comes before the SSH stage, so the return lands even when every
 
 **Timing.** T0 is the time of the flip's `jump_up ... reason=ok holder=bastion` line, not the time the run went green. The
 preflight judges the newest probe, and one that passes later than T0 + 1 h is bad for good. So take one probe inside the
-hour, repeated only if it failed `unreachable` and the repeat still passes inside it, and no other until `post-flip-after`
-reads GO. That read can be GO only from T0 + 1 h to T0 + 4 h, and needs a session that saved work on each web host since
+hour, repeated once, at least 10 minutes later, only if it failed `unreachable` or as a login block shows (`jump_kex_closed
+cause=cf_access_token_live` with no `SOLEUR_JUMP_DIAL` line, `target=jump` with `hostkey=kex_closed`, or a target with
+`hostkey=jump_refused`), and the repeat still passes inside it, and no other until `post-flip-after` reads GO. That read can be GO only from T0 + 1 h to T0 + 4 h, and needs a session that saved work on each web host since
 the merge; web-2 gets no app traffic at load-balancer weight 0, so arrange both,
 and never with `cf-lb-overlay` `mode=serve`, which sends real users there. Missing the window is not a trigger: the
 CTO rules what replaces the read.
