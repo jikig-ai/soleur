@@ -22,16 +22,7 @@ All rulings below: Ruled by CTO agent, 2026-12-30.
 Not a fork, settled in the plan: the script tests `clear` with three terms after the `finding` test, not every count field. It gives the ruled state on
 every path, because the scan reading is accepted only when all its counts are numbers.
 
-## Left by the last review for the second pull request (all P3)
+## Left by the reviews for the second pull request
 
-The panel over all fixes (10 seats, a714316977) found no P1 and no P2. The second pull request changes the same runbook passages and the probe, so it takes these:
-
-1. The mute check in "When to stop reading" links a GET for another monitor: name the monitor's own slug and the filter that reads its environments.
-2. Once the findings monitor is routed, "When to stop reading" has no rule for a red on the watch monitor alone: keep the `status=ok` rule for it.
-3. The probe closes the tracker on the newest `ok` without reading its age or whether the monitor is muted.
-4. The probe's NOT YET message for a red, unrouted findings monitor names no action.
-5. The last row of the runbook's table has no action for a run without `http_code=202`.
-6. The flag-on column asks for a new pin for a critical finding that has no fix.
-7. A watcher run that hits its time limit is cancelled, and `--log-failed` may print nothing for it: name `--log` too (older than this change).
-8. The workflow checker splits lines at U+2028 and bash does not; only a deliberate edit can use it (older than this change).
-9. Two counts in comments are old: "15 cases" in the watch suite's header is 16, and the plan's Guard 1 matrix says "whole-job".
+The probe closes the tracker on the newest `ok` without reading its age or whether the monitor is muted (P3). Reading both changes the ruling "probe
+with both monitors routed", and it matters only once the second route exists. The other P3s of that panel were fixed.

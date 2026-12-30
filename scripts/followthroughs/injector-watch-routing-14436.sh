@@ -82,9 +82,10 @@ source "$HERE/../lib/bearer-curl.sh" || cannot "scripts/lib/bearer-curl.sh did n
 bc_ok_var SENTRY_ACTIONS_RO_TOKEN || cannot "SENTRY_ACTIONS_RO_TOKEN is not set or malformed. Fix: the directive in the body of #14995 needs secrets=SENTRY_ACTIONS_RO_TOKEN.${next_step}"
 
 # The sweeper posts this output on a public issue: of the reply, print the HTTP code and a status word of the closed list below, nothing else.
+# curl's own error line names the host only, and the library's refusal names the variable only.
 rc=0
-reply=$(bc_curl injector-watch-routing 'Authorization:Bearer :SENTRY_ACTIONS_RO_TOKEN' -- \
-  -sS --max-time 30 -w '\n%{http_code}' "$URL" 2>/dev/null) || rc=$?
+reply=$(bc_curl injector-watch-routing-14436 'Authorization:Bearer :SENTRY_ACTIONS_RO_TOKEN' -- \
+  -sS --max-time 30 -w '\n%{http_code}' "$URL") || rc=$?
 [[ "$rc" -eq 0 ]] || cannot "the request to Sentry failed (curl exit ${rc})"
 http=${reply##*$'\n'}
 [[ "$http" =~ ^[0-9]{3}$ ]] || cannot "Sentry's answer has no HTTP code"
@@ -108,7 +109,7 @@ elif [[ "$status" == EMPTY ]]; then
   echo "NOT YET: scheduled-egress-injector-findings has no check-in yet; the route waits for one that reads ok"
   exit 2
 elif [[ "$status" =~ ^(error|missed|timeout)$ ]]; then
-  echo "NOT YET: the newest check-in of scheduled-egress-injector-findings reads ${status}; the route waits for one that reads ok"
+  echo "NOT YET: the newest check-in of scheduled-egress-injector-findings reads ${status}; the route waits for one that reads ok. Until then this red emails nobody: handle the newest scheduled run of scheduled-egress-injector-watch.yml now, 'When to rebuild' in the injector's rebuild runbook."
   exit 2
 fi
 cannot "Sentry's answer is not a list of check-ins, or the newest one reads neither ok, error, missed nor timeout"

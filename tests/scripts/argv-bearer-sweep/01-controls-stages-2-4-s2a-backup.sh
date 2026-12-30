@@ -380,7 +380,8 @@ dispatch-recovery-sweeper-11211|scripts/followthroughs/dispatch-recovery-sweeper
 egress-gw-probe-silent-12180|scripts/followthroughs/egress-gw-probe-silent-12180.test.sh
 sentry-uptime-billing-12911|scripts/followthroughs/sentry-uptime-billing-12911.test.sh
 kb-semantic-oom-soak-13311|scripts/followthroughs/kb-semantic-oom-soak-13311.test.sh
-claude-5-6-watch-14844|scripts/followthroughs/claude-5-6-watch-14844.test.sh'
+claude-5-6-watch-14844|scripts/followthroughs/claude-5-6-watch-14844.test.sh
+injector-watch-routing-14436|scripts/followthroughs/injector-watch-routing-14436.test.sh'
 
 # HMAC (S2-C): the probes that carry the deploy-webhook triple (X-Signature-256 + the Cloudflare Access pair) on the stdin
 # config channel: name | kind | hosts | min_calls | body | owning test. Only `delegated` rows remain, so the hosts, min_calls and

@@ -115,7 +115,7 @@ row "a reply that is not a list" 3 1 "CANNOT ESTABLISH:*" '200 {"detail":"secret
 row "a reply that is not JSON" 3 1 "CANNOT ESTABLISH:*" '200 secret-page'
 row "HTTP 403 with a list" 3 1 "CANNOT ESTABLISH:*403*" "403 $(checkin ok | cut -c5-)"
 row "HTTP 404" 3 1 "CANNOT ESTABLISH:*404*" '404 {"detail":"secret-text"}'
-row "no answer" 3 1 "CANNOT ESTABLISH:*" refused
+row "no answer" 3 1 "curl: (7)*CANNOT ESTABLISH: the request to Sentry failed (curl exit 7)" refused
 NO_TOKEN="$TOKEN_FIX"' Next step: route scheduled_egress_injector_findings once the newest scheduled check-in*reads ok*'
 TOKEN='' row "no token" 3 0 "$NO_TOKEN" "$(checkin ok)"
 TOKEN='synthesized-token" x' row "a malformed token" 3 0 "$NO_TOKEN" "$(checkin ok)"

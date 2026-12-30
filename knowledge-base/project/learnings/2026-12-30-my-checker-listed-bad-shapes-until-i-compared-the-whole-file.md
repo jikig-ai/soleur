@@ -54,9 +54,16 @@ And a mutation row that accepts any rejection tests the parser: assert the error
    tree for each run.
 7. **`gh api .../logs` printed nothing** until `--allow-escape-sequences` was added. — Recovery: the flag. — **Prevention:** an empty log
    is a failed read, not an empty log.
-8. **A local privacy plugin refused `test-argv-bearer-sweep.sh`.** — Recovery: not worked around; CI runs it. — **Prevention:** none, one-off.
+8. **A suite that could not run here was red in CI.** A privacy plugin refuses `test-argv-bearer-sweep.sh` on this machine, so I left it to CI. A draft
+   skips that shard, so the red came only after "ready": the probe used a shortened marker name, hid the stderr of its `curl`, and was in neither
+   manifest. — Recovery: all three fixed. — **Prevention:** read the rules of a suite that cannot run here before leaving it to CI; a new probe with
+   a credentialed `curl` needs its full file name as marker, no `2>/dev/null`, and a row in both manifests of that sweep.
 9. **Liveness sweeps of the review seats ran with their output hidden**, so they prove nothing. — Recovery: every seat's findings file was
    read. — **Prevention:** do not send a check's output to `/dev/null`.
+
+10. **I posted a closing keyword by accident.** The body said that the probe "closes" the tracker, followed by its number, and GitHub linked it.
+   The scanner had printed the line, but the edit ran in the same command. — Recovery: reworded, link read back as empty. — **Prevention:** run
+   the scan alone and edit only on empty output.
 
 ## Tags
 

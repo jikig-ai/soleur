@@ -48,19 +48,20 @@ The watcher checks in to two Sentry monitors, on scheduled runs only. A run star
 The second one reads the last field of the log line: `findings=clear` is green, `finding` and `unmeasured` are red. `clear` says nothing
 about the smaller problems in the table below.
 
-**When to stop reading.** Until the findings monitor is routed: after a red on either monitor, read the line of every scheduled run until one of a
-later day reads `status=ok`. Once it is routed: after a red on it, until the scheduled run of a later day reads `findings=clear`. A re-run does
-not count. That run's heartbeat jobs must also show `sentry-heartbeat: http_code=202`; without it the monitor is still red and a new finding emails nobody.
+**When to stop reading.** After a red on the watch monitor, read the line of every scheduled run until one of a later day reads `status=ok`. After a
+red on the findings monitor, until one of a later day reads `findings=clear`; as long as that monitor has no route, until `status=ok`. A re-run
+does not count. That run's heartbeat jobs must also show `sentry-heartbeat: http_code=202`; without it the monitor is still red and a new finding emails nobody.
 
 Do not count on another email: a monitor that stays red emails once, and a new red emails at most once in 1441 minutes per monitor. Never
 archive the Sentry issue. After a long red, check that Sentry has not muted the monitor, because Sentry never unmutes it: read `isMuted` of the
-monitor and of each of its environments with the GET in [cloud-scheduled-tasks.md](cloud-scheduled-tasks.md) ("Mute is per monitor ENVIRONMENT").
+monitor and of each of its environments with "Read any monitor's state via the Sentry Crons API" in
+[cloud-scheduled-tasks.md](cloud-scheduled-tasks.md). It lists every monitor: read the row of this monitor's slug.
 The likeliest long red is `status=fix_state_unknown`: it stays `unmeasured` even after a person has recorded the reading.
 
 | The log says | Flag off (today) | Flag on |
 |---|---|---|
 | `cve_fixable_critical` above 0, or `ghsa_open_count` above 0 | rebuild pull request within 14 days | **flag off within 24 clock hours**, see below; new pin in 2 working days (target) |
-| `cve_critical` above 0 with `cve_fixable_critical=0` | nothing turns red for this today. Read the finding by hand and ask the CTO agent | as the first row |
+| `cve_critical` above 0 with `cve_fixable_critical=0` | nothing turns red for this today. Read the finding by hand and ask the CTO agent | **flag off within 24 clock hours**. No new pin can fix it yet: ask the CTO agent what has to change before the flag goes on again |
 | fixable high or unknown above 0 | rebuild pull request within 14 days | new pin live in 7 days |
 | `upstream_review=overdue` | review upstream's releases, then raise `upstream_reviewed` in a pull request | the same |
 | `reason=reviewed_not_a_release` | `upstream_reviewed` names a tag that upstream has not published: correct the row in a pull request | the same |
@@ -71,8 +72,8 @@ The likeliest long red is `status=fix_state_unknown`: it stays `unmeasured` even
 | `EGRESS_INJECTOR_WATCH_VISIBILITY` with `package=jikig-ai/iron-proxy` and `visibility=public` | see "The GHCR package reads public" | the same |
 | the same line with `package=jikig-ai/iron-proxy` and any other visibility | delete nothing. `http_404`: run `mode=verify` and use "Lost copy or tamper?". Otherwise start the watcher again; if it repeats, ask the CTO agent | the same |
 | the same line with **another package** | nothing in this runbook applies. Delete nothing; ask the CTO and CLO agents the same day | the same |
-| any other error line with `EGRESS_INJECTOR_WATCH` that shows no counts, or **no line at all** | that check did not finish and proves nothing. Read `gh run view <run-id> --log-failed` and fix it the same day | the same; if it was the scan or the advisory check, or there is no line at all, the day is unscanned: see "An image that was not scanned" |
-| the findings monitor is red and the newest scheduled line reads `clear`, the watch monitor is red and that line reads `status=ok`, or there is no scheduled run for that day | the check-in was lost, or the schedule did not fire. Look for `sentry-heartbeat: http_code=202` in the heartbeat job. If it is there and the monitor stays red, ask the CTO agent. With no run, start the watcher by hand | the same; with no run, the day is unscanned until the one started by hand completes |
+| any other error line with `EGRESS_INJECTOR_WATCH` that shows no counts, or **no line at all** | that check did not finish and proves nothing. Read `gh run view <run-id> --log-failed`, or `--log` if that prints nothing (a run stopped by its time limit), and fix it the same day | the same; if it was the scan or the advisory check, or there is no line at all, the day is unscanned: see "An image that was not scanned" |
+| the findings monitor is red and the newest scheduled line reads `clear`, the watch monitor is red and that line reads `status=ok`, or there is no scheduled run for that day | the check-in was lost, or the schedule did not fire. Look for `sentry-heartbeat: http_code=202` in the heartbeat job. If it is missing, the next scheduled run reports again: read that run's line and its 202. If it is there and the monitor stays red, ask the CTO agent. With no run, start the watcher by hand | the same; with no run, the day is unscanned until the one started by hand completes |
 
 An upstream release is reviewed within 30 days even when nothing is found. The check turns red when the oldest
 unreviewed stable release is more than 21 days old. Reviewing means: read its notes and diff for a security fix or a

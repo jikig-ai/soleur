@@ -21,7 +21,7 @@
 #      paths and scan versions start with "planted-"; advisory versions are plain numbers, so no
 #      output may hold a line or a value of another shape.
 #   6. The findings word (#14995): the summary and $GITHUB_OUTPUT hold the same one, `clear` stands only beside a
-#      measured clean result in every case, and 15 cases name the word they expect.
+#      measured clean result in every case, and the named cases hold the word they expect.
 
 set -euo pipefail
 
@@ -197,7 +197,7 @@ def normal(node, key=None):
     if key == "uses" and isinstance(node, str):
         return re.sub(r"@[0-9a-f]{40}\Z", "@PIN", node)
     if key == "run" and isinstance(node, str):
-        return "\n".join(ln.rstrip() for ln in node.splitlines() if ln.strip() and not ln.lstrip().startswith("#"))
+        return "\n".join(ln.rstrip() for ln in node.split("\n") if ln.strip() and not ln.lstrip().startswith("#"))
     return node
 
 
