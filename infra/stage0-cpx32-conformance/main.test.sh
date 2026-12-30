@@ -152,7 +152,180 @@ else
   fail "cloud-init.sh rendered template failed bash -n"
 fi
 
-MIN_CASES=30
+# 6. Real bash execution regression tests for cloud-init.sh (self-shred, shred order, failure detail & redaction)
+EXEC_TMP="$(mktemp -d)"
+trap 'rm -rf "${EXEC_TMP}"' EXIT
+
+run_cloud_init_fixture() {
+  local mode="$1" out_dir="$2"
+  mkdir -p "${out_dir}/cloud/instances/i-test/scripts" "${out_dir}/work" "${out_dir}/bin"
+  printf 'user-data-secret\n' > "${out_dir}/cloud/instances/i-test/user-data.txt"
+  printf 'obj-pkl-secret\n' > "${out_dir}/cloud/instances/i-test/obj.pkl"
+  printf 'cloud-config-secret\n' > "${out_dir}/cloud/instances/i-test/cloud-config.txt"
+
+  python3 - "$DIR/cloud-init.sh" "${out_dir}/cloud/instances/i-test/scripts/part-001" "${out_dir}/cloud/instances" "${out_dir}/work" <<'PY'
+import sys
+src, dst, cloud_dir, work_dir = sys.argv[1:5]
+text = open(src, encoding="utf-8").read()
+rendered = (text
+    .replace("${betterstack_ingest_url}", "https://s2457081.eu-fsn-3.betterstackdata.com/")
+    .replace("${betterstack_logs_token}", "synth/Tok+123_abc")
+    .replace("${host_name}", "soleur-stage0-cpx32-1000000001")
+    .replace("${run_id}", "1000000001")
+    .replace("${repo_commit_sha}", "a" * 40)
+    .replace("$${", "${")
+    .replace("%%{", "%{")
+    .replace("/var/lib/cloud/instances", cloud_dir)
+    .replace("/var/lib/soleur-stage0", work_dir))
+with open(dst, "w", encoding="utf-8") as fh:
+    fh.write(rendered)
+PY
+  chmod 0755 "${out_dir}/cloud/instances/i-test/scripts/part-001"
+
+  cat > "${out_dir}/bin/apt-get" <<EOF
+#!/usr/bin/env bash
+if [[ "\${1:-}" == "-o" ]]; then shift 2; fi
+if [[ "\${1:-}" == "install" ]]; then
+  ls -1 "${out_dir}/cloud/instances/i-test" "${out_dir}/cloud/instances/i-test/scripts" > "${out_dir}/apt_seen_files.txt" 2>/dev/null || true
+fi
+exit 0
+EOF
+  cat > "${out_dir}/bin/git" <<EOF
+#!/usr/bin/env bash
+if [[ "\$*" == *"rev-parse HEAD"* ]]; then
+  printf '%s\n' "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  exit 0
+fi
+mkdir -p "${out_dir}/work/repo/apps/web-platform/test/s0-cpx32-conformance-spike"
+touch "${out_dir}/work/repo/apps/web-platform/test/s0-cpx32-conformance-spike/run-cpx32-bundled.mjs"
+exit 0
+EOF
+  cat > "${out_dir}/bin/curl" <<EOF
+#!/usr/bin/env bash
+data=""
+while [[ \$# -gt 0 ]]; do
+  if [[ "\$1" == "--data-raw" ]]; then
+    data="\$2"
+    shift 2
+  else
+    shift
+  fi
+done
+printf '%s\n' "\${data}" >> "${out_dir}/curl_payloads.jsonl"
+printf '202'
+exit 0
+EOF
+  cat > "${out_dir}/bin/systemctl" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "${out_dir}/systemctl_calls.txt"
+exit 0
+EOF
+  if [[ "$mode" == "ok" ]]; then
+    cat > "${out_dir}/bin/node" <<EOF
+#!/usr/bin/env bash
+stage_dir="${out_dir}/work/stages"
+mkdir -p "\${stage_dir}"
+for s in baseline arm_a_s2 s5_nftables s6_parity arm_b_k3s summary; do
+  printf '{"status":"ok","stage":"%s"}\n' "\$s" > "\${stage_dir}/\${s}.json"
+  printf 'STAGE_READY\t%s\t%s/%s.json\n' "\$s" "\${stage_dir}" "\$s"
+done
+printf '%064d\n' 0 | tr '0' 'b' > "${out_dir}/work/report.sha256"
+exit 0
+EOF
+  else
+    cat > "${out_dir}/bin/node" <<'EOF'
+#!/usr/bin/env bash
+printf 'line1 noisy; $bad "quote" token=synth/Tok+123_abc\n' >&2
+printf 'stage_arm_b_k3s_failed: %s token=synth/Tok+123_abc end_marker_xyz\n' "$(printf 'x%.0s' $(seq 1 220))" >&2
+exit 42
+EOF
+  fi
+  chmod 0755 "${out_dir}/bin/"*
+  PATH="${out_dir}/bin:${PATH}" bash "${out_dir}/cloud/instances/i-test/scripts/part-001" > "${out_dir}/stdout.log" 2> "${out_dir}/stderr.log"
+}
+
+OK_DIR="${EXEC_TMP}/ok"
+OK_RC=0
+run_cloud_init_fixture "ok" "${OK_DIR}" || OK_RC=$?
+
+cases=$((cases + 1))
+if [[ "$OK_RC" -eq 0 ]] && \
+   [[ -f "${OK_DIR}/curl_payloads.jsonl" ]] && \
+   grep -q 'stage=start status=started' "${OK_DIR}/curl_payloads.jsonl" && \
+   grep -q 'stage=baseline status=ok json=' "${OK_DIR}/curl_payloads.jsonl" && \
+   grep -q 'stage=arm_a_s2 status=ok json=' "${OK_DIR}/curl_payloads.jsonl" && \
+   grep -q 'stage=s5_nftables status=ok json=' "${OK_DIR}/curl_payloads.jsonl" && \
+   grep -q 'stage=s6_parity status=ok json=' "${OK_DIR}/curl_payloads.jsonl" && \
+   grep -q 'stage=arm_b_k3s status=ok json=' "${OK_DIR}/curl_payloads.jsonl" && \
+   grep -q 'stage=summary status=ok json=' "${OK_DIR}/curl_payloads.jsonl" && \
+   grep -q 'stage=complete status=ok ' "${OK_DIR}/curl_payloads.jsonl" && \
+   grep -qx 'poweroff --no-block' "${OK_DIR}/systemctl_calls.txt" 2>/dev/null; then
+  pass "cloud-init.sh executes past startup cleanup to stage=start, all 6 stages, stage=complete, and poweroff"
+else
+  fail "cloud-init.sh failed happy-path execution from scripts/part-001 (rc=${OK_RC})"
+fi
+
+cases=$((cases + 1))
+if [[ -f "${OK_DIR}/apt_seen_files.txt" ]] && \
+   ! grep -qE '^(user-data\.txt|obj\.pkl|cloud-config\.txt)$' "${OK_DIR}/apt_seen_files.txt" && \
+   grep -qx 'part-001' "${OK_DIR}/apt_seen_files.txt"; then
+  pass "cloud-init.sh shreds user-data.txt/obj.pkl/cloud-config.txt before apt-get while preserving running part-001"
+else
+  fail "cloud-init.sh pre-apt-get shred order violated (apt_seen=$(if [[ -f "${OK_DIR}/apt_seen_files.txt" ]]; then tr '\n' ',' < "${OK_DIR}/apt_seen_files.txt"; else echo missing; fi))"
+fi
+
+FAIL_DIR="${EXEC_TMP}/fail"
+FAIL_RC=0
+run_cloud_init_fixture "fail" "${FAIL_DIR}" || FAIL_RC=$?
+
+cases=$((cases + 1))
+OK_REM="$(find "${OK_DIR}/cloud/instances/i-test" -type f 2>/dev/null | wc -l)"
+FAIL_REM="$(find "${FAIL_DIR}/cloud/instances/i-test" -type f 2>/dev/null | wc -l)"
+if [[ "$OK_REM" -eq 0 && "$FAIL_REM" -eq 0 ]]; then
+  pass "cloud-init.sh EXIT trap shreds scripts/part-001 leaving zero instance files on happy and failure paths"
+else
+  fail "cloud-init.sh left instance files after EXIT (ok_rem=${OK_REM}, fail_rem=${FAIL_REM})"
+fi
+
+cases=$((cases + 1))
+if [[ "$FAIL_RC" -ne 0 ]] && \
+   [[ -f "${FAIL_DIR}/curl_payloads.jsonl" ]] && \
+   python3 - "${FAIL_DIR}/curl_payloads.jsonl" "${FAIL_DIR}/stdout.log" "${FAIL_DIR}/stderr.log" <<'PY'
+import json, re, sys
+payloads_path, out_path, err_path = sys.argv[1:4]
+secret = "synth/Tok+123_abc"
+for p in (payloads_path, out_path, err_path):
+    raw = open(p, encoding="utf-8").read()
+    if secret in raw:
+        raise SystemExit(f"secret leaked in {p}")
+bench = None
+for ln in open(payloads_path, encoding="utf-8"):
+    ln = ln.strip()
+    if not ln:
+        continue
+    msg = json.loads(ln).get("message", "")
+    if "stage=benchmark status=failed reason=bundled_runner_nonzero " in msg:
+        bench = msg
+if not bench:
+    raise SystemExit("missing stage=benchmark failure marker")
+m = re.search(r'detail=(.*)$', bench)
+if not m or not m.group(1):
+    raise SystemExit(f"missing non-empty detail= in {bench!r}")
+detail = m.group(1)
+if len(detail) > 200:
+    raise SystemExit(f"detail exceeds 200 chars ({len(detail)})")
+if not re.fullmatch(r'[A-Za-z0-9._:=/ -]+', detail):
+    raise SystemExit(f"detail contains forbidden chars: {detail!r}")
+if "end_marker_xyz" not in detail:
+    raise SystemExit(f"detail missing runner stderr tail: {detail!r}")
+PY
+then
+  pass "cloud-init.sh emits sanitized <=200-char detail= on runner failure without leaking BS_TOKEN"
+else
+  fail "cloud-init.sh failure-path detail/redaction check failed (rc=${FAIL_RC})"
+fi
+
+MIN_CASES=34
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf '[FATAL] case count %d below MIN_CASES %d\n' "$cases" "$MIN_CASES" >&2
   exit 1
