@@ -58,6 +58,7 @@ doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 2
 ```
 
 `mode` is the setting, or `keep` for the last row of the table above. `check` is `finished`, `unfinished` or `none` (no check ran).
+`mounted` says if the step knew which generation the old app used; `unknown` after a failed start, when Docker did not answer, and with `keep`.
 `counts=unknown`: the step that moves copies did not finish. `precheck_s` passed while the old app still served. `outage_s` is
 the part of the outage that this step adds. With `report`, the clean-up deletes everything but `backup_pending` as before, and the counts say what
 `true` would do. The counts:
@@ -132,7 +133,7 @@ workspace. While the setting is `true`, each deploy tries again, and a `failed` 
 is in the way (`conflict`), and no deploy solves that: from then on the file `carry-older` beside the copy keeps it where it is, also when the newer one is saved
 and deleted. Only if the app uses the generation of the copy again does a deploy take the file away. Whoever returns the copy removes that file. A `kept` copy whose own marker folder is a link or a file has none: add it when you repair the folder. File a P1 issue with the host, the hash prefix and the time of the deploy. The generation that
 holds the copy is in the `retained=` part of that deploy's line `WORKTREES_REAP: mode=except` (`--grep 'WORKTREES_REAP: mode=except'`). If there is no such
-line, the clean-up did not run, and every earlier generation is still there. After a missing or invalid setting, correct that first: saved copies are named then too, and the next
+line, the clean-up did not run, and every earlier generation is still there. After a missing or invalid setting, correct that first (not on a host that was just replaced, see "The first deploy after a host was replaced"): saved copies are named then too, and the next
 deploy moves what is unsaved. Never delete or move a generation: it can hold the only copy.
 
 Within one working day, unless a deploy has moved the copy by then, write to the owner of the workspace: their unsaved files are safe, but not in the workspace that they see now, and we
@@ -150,8 +151,11 @@ deploy of that host on the same day: it moves the copies or names them. If it en
 `carry_reap_skipped`, every copy has its name, and one name can belong to a copy that did move: check before you write to its owner. With that
 alert, treat it like 5.
 
-If the old app ran on `first-boot` (a replaced host that kept its volume) and the step ended before its marks, the next deploy goes by name and can move a `prod-*` copy that is
-older than the one in `first-boot`. Nothing is deleted. So if this was the first deploy after the host was replaced, do not start another one: file the P1 issue first.
+### The first deploy after a host was replaced
+
+The new host kept its volume, and its app ran on `first-boot`. If that deploy did not finish the step, or its line says `mounted=unknown` (also a setting that keeps every copy),
+the next one goes by name and can move a `prod-*` copy that is older than the one in `first-boot`. The user then sees old files. No unsaved copy is deleted. So do not start another
+deploy with `true`, not after correcting the setting either: file a P1 issue first.
 
 ### The 30-day review
 

@@ -718,3 +718,5 @@ the code they describe, needs another read.
 > (for this rule the newest one by generation name without a `carry-older` marker, if it is not known which generation the stopped application used). Such a copy is marked `carry-older` and is no longer moved, unless the application has used its generation again: the next redeploy with `true` then removes the marker, and this copy takes precedence.
 
 > so no later redeploy moves it, unless the application has used its generation again)
+
+Confirmed the same day in a sixth read: the word `mounted=known` or `mounted=unknown` in the host's log line needs no change of part C.

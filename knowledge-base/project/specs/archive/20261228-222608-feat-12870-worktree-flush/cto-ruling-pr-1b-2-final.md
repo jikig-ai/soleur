@@ -74,3 +74,8 @@ The uncommitted code still finds `backup-pending-*` by glob and `carry-older` by
 - C20 was tried on 2026-12-30 in `soleur-web-platform:v0.478.7` with made-up files of uid 1001, modes 0600 and 0700: the copy moved, `last-session` kept its time, the owner stayed
   1001, and the verdict folder went. The condition for `true` stays, for the image that is released then.
 - C20, the issue for the other root containers: the filing gate sends a change of this size into a PR, so it is task 1b.18 of the housekeeping PR.
+- Last read of C19 by the data-integrity seat, at 05e24ec6fb: no P1 or P2, and no unsaved copy lost in 174 random sequences of deploys. Two P3:
+  - DI4-1: the accepted residual of C19 is wider. A first deploy after a host replacement that keeps every copy, or that does not know the app's generation, has the same effect. The
+    runbook says so, and the log line has `mounted=known|unknown`.
+  - DI4-2, accepted: if the marker folder of a known older copy fails to list once, the newest `first-boot` copy can get `carry-older` too. Both then stay, named and with an alert, until
+    somebody returns them. It takes a failed read on a replaced host, nothing is deleted, and a fix would be more logic in the last round.

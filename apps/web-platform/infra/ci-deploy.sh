@@ -5481,7 +5481,9 @@ carry_over() {
 carry_report() {
   if [[ "$CARRY_MODE" == off ]]; then return 0; fi
   if (( CARRY_REAP == 0 )); then carry_alert_later carry_reap_skipped error "host=$HOST_KEY generation=$PROD_WORKTREE_GEN"; fi
-  logger -t "$LOG_TAG" "WORKTREES_CARRY: mode=$CARRY_MODE host=$HOST_KEY check=$CARRY_CHECK ${CARRY_COUNTS:-counts=unknown} precheck_s=$CARRY_PRECHECK_S outage_s=$CARRY_OUTAGE_S" || true
+  local mounted=known
+  if [[ "$CARRY_MOUNTED" == all ]]; then mounted=unknown; fi
+  logger -t "$LOG_TAG" "WORKTREES_CARRY: mode=$CARRY_MODE host=$HOST_KEY check=$CARRY_CHECK mounted=$mounted ${CARRY_COUNTS:-counts=unknown} precheck_s=$CARRY_PRECHECK_S outage_s=$CARRY_OUTAGE_S" || true
   carry_alerts_flush
   return 0
 }

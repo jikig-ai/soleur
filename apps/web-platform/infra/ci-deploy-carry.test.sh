@@ -699,7 +699,7 @@ check "true: so is one of an older generation, and an unproven one of first-boot
 check "true: they were there before the app started" bash -c 'grep -q "$2/file" "$1" && grep -q "$3/file" "$1"' _ "$WORK/d/true/1/at.start" "$(cat "$WORK/d/true/1/mounted")/worktrees/$A" "$(cat "$WORK/d/true/1/mounted")/worktrees/$C"
 check "true: the copy proven saved is deleted" no_copy true 1 "$B"
 check "true: a copy with a linked worktree is the same files, inode for inode" cmp -s "$WORK/d/true/before" "$WORK/d/true/after"
-check "true: one line with the totals" line_has true 1 mode=true host=web-3 check=finished saved=1 moved=3 failed=0 conflict=0 unproven=1 edits=1 no_entry=1 unread=0
+check "true: one line with the totals" line_has true 1 mode=true host=web-3 check=finished mounted=known saved=1 moved=3 failed=0 conflict=0 unproven=1 edits=1 no_entry=1 unread=0
 check "true: no alert of this step" bash -c '[[ -s "$1" ]] && ! grep -q "carry_\|generation_retained" "$1"' _ "$WORK/d/true/1/sentry"
 check "true: when every generation holds saved copies only, all of them are deleted" no_copy true 2 "$B"
 check "true: only the app's generation is left" test "$(ls "$WORK/d/true/mnt/worktrees")" = "$(cat "$WORK/d/true/2/mounted")"
@@ -711,6 +711,7 @@ check "invalid: both copies stay in their generation, the saved one too" bash -c
 check "invalid: the erased one goes" no_copy invalid 1 "$C"
 check "invalid: nothing is read or moved, and it alerts" bash -c '! grep -q "^run .*carry-\(re\)\?check" "$1/docker.log"' _ "$WORK/d/invalid/1"
 check "... carry_setting_invalid" alerted invalid 1 carry_setting_invalid
+check "... and the line says that the app's generation is not known" line_has invalid 1 mode=keep mounted=unknown
 check "a live copy that could not move is kept by its mark" has_copy stale-mark 1 "$A" "$OLD"
 check "... which protects nothing in the next deploy: the account was erased, the copy goes" no_copy stale-mark 2 "$A"
 
@@ -796,7 +797,7 @@ check "mutant: a folder that stays is caught" bash -c '[[ "$(jq -r .reason "$1/1
 
 echo ""
 echo "=== ci-deploy-carry: $PASS passed, $FAIL failed ($CASES cases) ==="
-MIN_CASES=258
+MIN_CASES=259
 if [[ "$CASES" -lt "$MIN_CASES" ]]; then
   printf '[FATAL] only %s of at least %s cases ran\n' "$CASES" "$MIN_CASES" >&2
   exit 1
