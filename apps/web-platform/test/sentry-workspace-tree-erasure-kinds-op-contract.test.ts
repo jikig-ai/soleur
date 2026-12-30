@@ -56,6 +56,7 @@ const reconciler = stripJs(read("server/workspace-tree-erasure-reconciler.ts"));
 const orphanSweep = stripJs(read("server/workspace-tree-orphan-sweep.ts"));
 const accountDelete = stripJs(read("server/account-delete.ts"));
 const ledger = stripJs(read("server/workspace-tree-erasure-ledger.ts"));
+const staleCopy = stripJs(read("server/stale-workspace-copy.ts"));
 
 /** kind literals the emitters actually pass (`emit(deps, "<kind>"`, `emitOncePerProcess(deps, st, "<kind>"`, tier vars, `kind: "<kind>"`). */
 const emittedKinds = (() => {
@@ -69,6 +70,7 @@ const emittedKinds = (() => {
   }
   for (const m of accountDelete.matchAll(/tags:\s*\{\s*kind:\s*"([a-z0-9-]+)"/g)) set.add(m[1]);
   for (const m of ledger.matchAll(/tags:\s*\{\s*kind:\s*"([a-z0-9-]+)"/g)) set.add(m[1]);
+  for (const m of staleCopy.matchAll(/tags:\s*\{\s*kind:\s*"([a-z0-9-]+)"/g)) set.add(m[1]);
   for (const m of orphanSweep.matchAll(/emitSweepSentry\([^)]*?,\s*"([a-z0-9-]+)"\s*,/g)) set.add(m[1]);
   return [...set].sort();
 })();
@@ -86,13 +88,15 @@ describe("art17_workspace_tree_erasure_incomplete routes every workspace-tree er
     expect(WORKSPACE_TREE_ERASURE_OP).toBe("workspace-tree-erasure");
   });
 
-  it("the closed kind set is exactly the plan's nine plus the PR #13387 review's four", () => {
+  it("the closed kind set is exactly the plan's nine, the PR #13387 review's four and the leftover of #14806", () => {
     expect([...WORKSPACE_TREE_ERASURE_KINDS].sort()).toEqual(
       [
         "escalation-20d",
         "escalation-28d",
         "identity-unverified",
         "ledger-write-failed",
+        // #14806: a session start could not delete a leftover copy
+        "leftover-not-deleted",
         // PR #13387 review: account-delete (CLO co-member ruling, E1), the ledger (E5) and the reconciler (E7)
         "membership-read-failed",
         "pepper-unset",
@@ -121,6 +125,10 @@ describe("art17_workspace_tree_erasure_incomplete routes every workspace-tree er
       );
     }
     expect(ledger).toMatch(/op:\s*WORKSPACE_TREE_ERASURE_OP,\s*tags:\s*\{\s*kind:\s*"pepper-unset"\s*\}/);
+    // `null`: an Error would be captured first by the logger, without these tags (#8629), and the rule could never match.
+    expect(staleCopy).toMatch(
+      /reportSilentFallback\(null,\s*\{\s*feature:\s*FEATURE,\s*op:\s*WORKSPACE_TREE_ERASURE_OP,\s*tags:\s*\{\s*kind:\s*"leftover-not-deleted"\s*\}/,
+    );
     expect(accountDelete).toMatch(/export const ART17_WORKSPACE_TREE_ERASURE_OP = WORKSPACE_TREE_ERASURE_OP;/);
     expect(orphanSweep).toMatch(/op:\s*WORKSPACE_TREE_ERASURE_RECONCILER_OP,/);
     expect(orphanSweepKinds).toEqual(["root-unverified", "tick-failed"]);
