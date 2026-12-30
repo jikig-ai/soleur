@@ -2397,6 +2397,11 @@ v_both "V7-pending-full-softens-only-test-another-required-failure-still-exits" 
   "\[1/90\] \[ship\.phase7\.required_failed\] check='e2e'" \
   "check='test'|check='e2e' verdict=|ready_unarmed|$V_FORBID"
 rm -f "$QF"
+q_mocks MOCK_RULES=queue2 MOCK_ARMED=true MOCK_CHECKS=test_e2e_fail
+v_both "V7b-a-failed-read-is-not-printed-beside-another-check" "$QF" \
+  "\[1/90\] \[ship\.phase7\.required_failed\] check='e2e'" \
+  "check='test'|check='e2e' verdict=|ready_unarmed|$V_FORBID"
+rm -f "$QF"
 q_mocks MOCK_RULES=queue MOCK_ARMED=true MOCK_CHECKS=pending 'echo stalled > "$MOCK_STATE/vstate"'
 X_V_CALLS=0 v_both "V8-a-pending-test-no-resolver-call" "$QF" \
   "\[1/90\]" \
@@ -2440,6 +2445,12 @@ ONCE='queue_wait_expired\]' X_V_CALLS=9 X_AF_CALLS=1 v_both "V13-a-stale-verdict
 rm -f "$QF"
 q_mocks MOCK_RULES=queue2 MOCK_ARMED=true MOCK_CHECKS=draft_red_scan_err MOCK_MERGED_AT=14 'echo pending-full > "$MOCK_STATE/vstate"'
 X_V_CALLS=13 v_both "V13b-a-red-row-only-the-wait-sees-is-asked-about" "$QF" \
+  "MERGED CLEAN" \
+  "queue_wait_expired|BEHIND detected|auto-sync|required_failed|ready_unarmed|$V_FORBID"
+rm -f "$QF"
+# V13c — the check list cannot be read at all, but the resolver can: the ready run in flight still holds.
+q_mocks MOCK_RULES=queue2 MOCK_ARMED=true MOCK_CHECKS=error MOCK_MERGED_AT=14 'echo inflight > "$MOCK_STATE/vstate"'
+X_V_CALLS=13 v_both "V13c-an-unreadable-check-list-does-not-hide-the-ready-run" "$QF" \
   "MERGED CLEAN" \
   "queue_wait_expired|BEHIND detected|auto-sync|required_failed|ready_unarmed|$V_FORBID"
 rm -f "$QF"
@@ -2499,10 +2510,10 @@ for vm in c:test_cancel:queue2 s:test_skipping:queue2 a:absent_settled:queue; do
     "queue_wait_expired|BEHIND detected|auto-sync|required_failed|ready_unarmed|$V_FORBID"
   rm -f "$QF"
 done
-# V20 — five failed reads, one answer (any answer: here a no-run), five more: the limit counts failed reads in a row, and a held tick is
-# not an idle one.
+# V20 — five failed reads, an answer, five more, another kind of answer, one more: any answer restarts the count of failed reads in a row,
+# and a held tick is not an idle one.
 q_mocks MOCK_RULES=queue2 MOCK_ARMED=true MOCK_CHECKS=draft_red MOCK_MERGED_AT=14 \
-  'echo error,error,error,error,error,no-run,error,error,error,error,error,pending-full > "$MOCK_STATE/vseq"'
+  'echo error,error,error,error,error,no-run,error,error,error,error,error,pending-full,error > "$MOCK_STATE/vseq"'
 X_V_CALLS=13 v_both "V20-failed-reads-are-counted-in-a-row" "$QF" \
   "MERGED CLEAN" \
   "queue_wait_expired|BEHIND detected|auto-sync|required_failed|ready_unarmed|$V_FORBID"
@@ -2544,10 +2555,10 @@ ONCE='queue_wait_expired\]' X_V_CALLS=0 X_AF_CALLS=1 v_both "V25-the-wait-asks-o
 \[6/90\] $Q_SYNCED" \
   "required_failed|ready_unarmed|$V_FORBID"
 rm -f "$QF"
-# V26 — only `pending-full` makes the wait's own ask hold: a failed ask, a settled green and a no-run are idle ticks, expiry on tick 6.
-for vs in error full-decided:green-test no-run; do
+# V26 — only `pending-full` makes the wait's own ask hold: a failed ask, a settled answer and a no-run are idle ticks, expiry on tick 6.
+for vs in error full-decided:green-test full-decided:run-failure no-run; do
   q_mocks MOCK_RULES=queue2 MOCK_ARMED=true MOCK_CHECKS=manual_green_only "echo $vs > \"\$MOCK_STATE/vstate\""
-  ONCE='queue_wait_expired\]' X_V_CALLS=6 X_AF_CALLS=1 v_both "V26-${vs%%:*}-from-the-waits-own-ask-is-idle" "$QF" \
+  ONCE='queue_wait_expired\]' X_V_CALLS=6 X_AF_CALLS=1 v_both "V26-${vs/:/-}-from-the-waits-own-ask-is-idle" "$QF" \
     "\[6/90\] \[ship\.phase7\.queue_wait_expired\] PR 4387
 \[6/90\] $Q_SYNCED" \
     "required_failed|ready_unarmed|$V_FORBID"
@@ -2618,7 +2629,7 @@ rm -f "$QF"
 Q_TAIL=""
 SCEN_ROOT=""
 
-WANTV="V1-pending-full-ignores-the-draft-red-test V2-no-run-keeps-polling-never-required_failed V3-stalled-stops-with-the-recovery-command V4-awaiting-approval-stops-and-names-it V5-full-decided-keeps-required_failed V5-n/a-keeps-required_failed V6-an-unanswered-resolver-holds-five-ticks-then-required_failed V7-pending-full-softens-only-test-another-required-failure-still-exits V8-a-pending-test-no-resolver-call V12-pending-full-holds-the-queue-wait V12b-a-permanent-no-run-expires-at-tick-11 V12c-the-no-run-allowance-is-per-poll V13-a-stale-verdict-never-holds V13b-a-red-row-only-the-wait-sees-is-asked-about V14-a-failed-wait-read-is-idle V15-a-non-wait-tick-neither-refills-nor-spends V16-full-decided-does-not-hold V16-n/a-does-not-hold V17-a-manual-green-does-not-end-the-wait-for-the-ready-run V18-the-wait-asks-when-no-red-row-does V18e-the-wait-asks-when-no-red-row-does V18c-test_cancel-with-the-ready-run-in-flight-holds V18s-test_skipping-with-the-ready-run-in-flight-holds V18a-absent_settled-with-the-ready-run-in-flight-holds V20-failed-reads-are-counted-in-a-row V20b-an-empty-answer-is-a-failed-read V21-a-red-ready-run-still-stops V23-the-hold-ends-in-the-idle-count-too V24-a-superseded-red-row-is-settled-not-failed V25-the-wait-asks-only-about-a-required-test V26-error-from-the-waits-own-ask-is-idle V26-full-decided-from-the-waits-own-ask-is-idle V26-no-run-from-the-waits-own-ask-is-idle V27-the-wait-stops-on-a-stalled-ready-run V28-a-spent-no-run-allowance-does-not-ask-again V29-no-ask-while-a-required-check-is-pending V30-a-held-tick-does-not-sync-BEHIND V30-a-held-tick-does-not-sync-DIRTY V31-the-verdict-ask-runs-under-timeout-k-5-60 V9-sync-disabled-pending-full-still-ignores-the-draft-red-test V10-sync-disabled-stalled-stops-with-the-recovery-command V11-unset-root-keeps-the-raw-required_failed"
+WANTV="V1-pending-full-ignores-the-draft-red-test V2-no-run-keeps-polling-never-required_failed V3-stalled-stops-with-the-recovery-command V4-awaiting-approval-stops-and-names-it V5-full-decided-keeps-required_failed V5-n/a-keeps-required_failed V6-an-unanswered-resolver-holds-five-ticks-then-required_failed V7-pending-full-softens-only-test-another-required-failure-still-exits V7b-a-failed-read-is-not-printed-beside-another-check V8-a-pending-test-no-resolver-call V12-pending-full-holds-the-queue-wait V12b-a-permanent-no-run-expires-at-tick-11 V12c-the-no-run-allowance-is-per-poll V13-a-stale-verdict-never-holds V13b-a-red-row-only-the-wait-sees-is-asked-about V13c-an-unreadable-check-list-does-not-hide-the-ready-run V14-a-failed-wait-read-is-idle V15-a-non-wait-tick-neither-refills-nor-spends V16-full-decided-does-not-hold V16-n/a-does-not-hold V17-a-manual-green-does-not-end-the-wait-for-the-ready-run V18-the-wait-asks-when-no-red-row-does V18e-the-wait-asks-when-no-red-row-does V18c-test_cancel-with-the-ready-run-in-flight-holds V18s-test_skipping-with-the-ready-run-in-flight-holds V18a-absent_settled-with-the-ready-run-in-flight-holds V20-failed-reads-are-counted-in-a-row V20b-an-empty-answer-is-a-failed-read V21-a-red-ready-run-still-stops V23-the-hold-ends-in-the-idle-count-too V24-a-superseded-red-row-is-settled-not-failed V25-the-wait-asks-only-about-a-required-test V26-error-from-the-waits-own-ask-is-idle V26-full-decided-green-test-from-the-waits-own-ask-is-idle V26-full-decided-run-failure-from-the-waits-own-ask-is-idle V26-no-run-from-the-waits-own-ask-is-idle V27-the-wait-stops-on-a-stalled-ready-run V28-a-spent-no-run-allowance-does-not-ask-again V29-no-ask-while-a-required-check-is-pending V30-a-held-tick-does-not-sync-BEHIND V30-a-held-tick-does-not-sync-DIRTY V31-the-verdict-ask-runs-under-timeout-k-5-60 V9-sync-disabled-pending-full-still-ignores-the-draft-red-test V10-sync-disabled-stalled-stops-with-the-recovery-command V11-unset-root-keeps-the-raw-required_failed"
 if [[ "${RANV[*]}" == "$WANTV" ]]; then
   pass "[V-rows] verdict row set is exactly: ${#RANV[@]} rows"
 else
@@ -4057,7 +4068,7 @@ echo "ship-phase-7 fixture: $PASS pass, $FAIL fail"
 # run_scenario, a deleted call) must not read as green. Reported directly —
 # never through pass/fail, which is the machinery it backstops. Ratchet the
 # literal up when rows are added; never down.
-MIN_VERDICTS=4007
+MIN_VERDICTS=4057
 if (( PASS + FAIL < MIN_VERDICTS )); then
   printf '  FATAL: anti-vacuity: only %s verdicts; the floor is %s (fix the dispatch, do not lower it).\n' "$((PASS + FAIL))" "$MIN_VERDICTS" >&2
   exit 1

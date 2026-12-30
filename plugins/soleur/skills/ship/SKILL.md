@@ -2456,7 +2456,7 @@ while true; do
   fi
 
   # Queue mode (#9710, queue-mode.md): an armed PR GitHub reports BEHIND on a merge-queue main waits to be enqueued. Only pending
-  # REQUIRED checks or a ready run in flight reset the idle count; zero or an unreadable answer is idle: a broken read ends in the sync.
+  # REQUIRED checks or a ready run in flight reset the idle count; zero or an unreadable answer is idle: a broken row read ends in the sync.
   qwait=0; amr=""
   (( real_behind == 1 && QUEUE_RULE == 1 && qwait_expired == 0 )) && amr=$(gh pr view "$PR" --json autoMergeRequest --jq '.autoMergeRequest != null' 2>/dev/null || echo ERR)
   if [[ "$amr" == true ]]; then

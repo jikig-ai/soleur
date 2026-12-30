@@ -1905,8 +1905,8 @@ dup_selftest
 
 # ── the floor: every row counted, every verdict accounted for ──────────────────────────────
 # Reported through printf + exit, never through pass()/fail() (they are what it backstops).
-# MIN_ASSERTIONS and MIN_MUTANTS are LOWER BOUNDS set to the measured counts at the last edit (1424 / 184); raise them in the same edit as a new row.
-MIN_ASSERTIONS=1424
+# MIN_ASSERTIONS and MIN_MUTANTS are LOWER BOUNDS set to the measured counts at the last edit (1425 / 184); raise them in the same edit as a new row.
+MIN_ASSERTIONS=1425
 if [[ "$ASSERTED" -lt "$MIN_ASSERTIONS" ]]; then
   printf '[FATAL] anti-vacuity floor: only %s assertions ran, floor is %s\n' "$ASSERTED" "$MIN_ASSERTIONS" >&2; exit 1
 fi

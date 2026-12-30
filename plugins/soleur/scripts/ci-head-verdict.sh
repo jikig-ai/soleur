@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ci-head-verdict.sh -- the ONE resolver every reader of a PR head's CI state goes through (ADR-276 S3, #9728).
 #
-#   ci-head-verdict.sh verdict <pr> [--repo OWNER/REPO]
+#   ci-head-verdict.sh verdict <pr> [--ready-run] [--repo OWNER/REPO]
 #   ci-head-verdict.sh wait-ready-run <pr> --before-count K [--timeout SEC] [--repo OWNER/REPO]
 #   ci-head-verdict.sh ready-count <pr> [--lane] [--repo OWNER/REPO]
 #   ci-head-verdict.sh required <pr> [--repo OWNER/REPO]

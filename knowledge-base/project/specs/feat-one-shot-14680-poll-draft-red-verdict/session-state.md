@@ -33,3 +33,10 @@ soleur:plan, soleur:deepen-plan, soleur:engineering:cto
 
 - cto_spawns=1 (2026-12-30: which own `test` row counts; accepted gap: attempt 1 red, attempt 2 cancelled and a manual run green keeps the green)
 - cto_spawns=2 (2026-12-30: seven review findings in one batch, see decision-challenges.md; the cap of two is reached)
+
+## Review: accepted without a change
+
+- ARCHF-1: with no queue rule, a tick whose `gh pr checks` read fails has no red row to hold, so it syncs as before (the scan is fail-open by design).
+- ARCHF-2: a red `test` that is not a required check also holds the sync for at most five failed verdict reads (row V23 pins the bound).
+- FR-4 / AN-4: a held tick prints no extra line. The hold is at most five ticks, the heartbeat goes on, and `ready-run-wait.md` describes it; the ship fence has no bytes for one.
+- S1 to S3 (simplicity): one temp file and row V18 stay (the acceptance criteria name V18); `tp` is gone.
