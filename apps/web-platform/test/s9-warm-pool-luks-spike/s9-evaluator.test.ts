@@ -6,7 +6,10 @@
  * Strictly quarantined under `apps/web-platform/test/s9-warm-pool-luks-spike/`.
  */
 import { describe, expect, it } from "vitest";
-import { buildCandidate1CsiStructuralMatrix } from "./attach-candidates-bench";
+import {
+  buildCandidate1CsiStructuralMatrix,
+  buildDefaultHostParityDisclosure,
+} from "./attach-candidates-bench";
 import {
   evaluateS9Results,
   parseS9CliArgs,
@@ -31,15 +34,7 @@ function makeCleanInput(): S9EvaluationInput {
   return {
     runId: "s9-unit-clean",
     measuredAtUtc: "2026-12-30T10:00:00Z",
-    hostParityDisclosure: {
-      hostClass: "local-linux-dmcrypt-ext4",
-      targetClass: "cpx32",
-      novelHostCapability: false,
-      caveats: [
-        "Local developer CPU and NVMe dm-crypt ext4 outperform cpx32 shared vCPU.",
-        "Candidate 4 sync-in measured against local bare git-data-host store as zero-RTT lower bound.",
-      ],
-    },
+    hostParityDisclosure: buildDefaultHostParityDisclosure(),
     s9_1: {
       runscReleaseTag: "release-20261226.0",
       runscBinarySha256Verified: true,
