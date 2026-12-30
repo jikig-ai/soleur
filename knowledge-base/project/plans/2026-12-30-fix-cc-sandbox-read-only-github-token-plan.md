@@ -28,7 +28,8 @@ What changed because of the reviews:
 2. Offering the push tool to more sessions waits for the owner's written decision; everything else ships without it.
 3. A session whose narrow token is refused also loses package downloads, and the plan says so.
 4. The agent must not send users to Disconnect, which deletes the workspace, or to a new conversation while a push waits for approval.
-5. Phase 0 tests GitHub's GraphQL writes too, because `gh pr merge` uses them.
+5. Phase 0 tests GitHub's GraphQL writes too, because `gh pr merge` uses them, and counts the production installations.
+6. The test lists come from a prototype of Phases 1 and 2 and the branch binding, which turned up red and empty tests that reading had missed.
 
 ## Overview
 
@@ -187,8 +188,17 @@ six keys at read for one repository, never prints a token, revokes it at the end
 5. A second private repository of the installation: expected 404.
 6. The exact refusal text of `gh` and of `git push --dry-run`, for the Phase 5 matcher.
 
-Run it with `doppler run -p soleur -c dev -- ./node_modules/.bin/tsx scripts/spike/probe-readonly-installation-token.ts` from `apps/web-platform`. Save
-the output to `knowledge-base/project/specs/feat-one-shot-12668-cc-sandbox-read-only-token/phase0-probe.md`, which `ship` copies into the PR body.
+Run it from `apps/web-platform`. The customer App's id is in `soleur/prd` and its key only in `soleur-github-app/prd` (ADR-350), so rows 1 and 2 run against production, where they create nothing but a
+token that is revoked at the end:
+
+```bash
+doppler run -p soleur -c prd --only-secrets CUSTOMER_GITHUB_APP_ID -- \
+  doppler run -p soleur-github-app -c prd --only-secrets CUSTOMER_GITHUB_APP_PRIVATE_KEY -- \
+  ./node_modules/.bin/tsx scripts/spike/probe-readonly-installation-token.ts
+```
+
+Rows 3 to 6 use disposable repositories of our own organisation, never a customer's. If the customer App is not installed there, use the App from `soleur/dev` for them and say so in the output. Save the output to
+`knowledge-base/project/specs/feat-one-shot-12668-cc-sandbox-read-only-token/phase0-probe.md`, which `ship` copies into the PR body.
 Stop and return to the CTO if a read fails or a write is not refused.
 
 ### Phase 1. The shell's token (P1, P2, P3)
@@ -379,16 +389,28 @@ Code, under `apps/web-platform/`:
 Tests, under `apps/web-platform/test/`:
 
 - `github-app-token-scope.test.ts`, `github-app-find-installation.test.ts` (its read-only mint replies need a `permissions` field), `github-app-token-hardening.test.ts` (null-first report)
-- `cc-dispatcher-real-factory.test.ts` (AC1, AC4 and T2d need a repository URL), `cc-dispatcher-gh-403-directive.test.ts`, `cc-dispatcher-held-line.test.ts`
+- `cc-dispatcher-real-factory.test.ts`. A prototype turned 13 tests red here. They need a repository URL: AC1, AC4, T2d (also inverted, plus "another stored token still arrives"), A4 "GitHub-egress dispatch", item1d
+  (connected repository), item1e, "posture log emits boolean-only payload", "token dispatch does NOT carry…", three S-N2 askpass rows, "workspace capture" and "off (flag 0, connected, token minted)", whose cause is not
+  yet known. Its GitHub mock also needs a `findRepoInstallation` export
+- `cc-dispatcher-gh-403-directive.test.ts`: import the moved constant and assert it is not empty, or its negative checks run on an empty string; one row per persona replaces "unconditionally"
+- `cc-dispatcher-held-line.test.ts`
+- `opencode-credential-gauntlet.test.ts`: `GITHUB_TOKEN` is denied but not injected by a route; subtract it by name and keep the set equality
 - `server/cc-dispatcher-bash-sandbox-mirror.test.ts` (reads the moved constant from the dispatcher source)
 - `credential-broker/a1-env-parity.test.ts` (three rows need a repository URL), `credential-broker/vend-agent-text.test.ts`
 - `agent-env.test.ts`, `agent-runner-tools.test.ts`, `agent-runner-query-options.test.ts`, `agent-sandbox-credential-deny.test.ts`, `web-egress.test.ts`
 - `git-auth.test.ts`, `workspace-auth-preflight.test.ts`, `host-git-consumers-real-git.test.ts`, `census-git-push-sites.test.ts` (new row `server/git-auth.ts push cmp`)
 - `cc-github-push.test.ts`, `cc-github-read.test.ts`, `cc-github-read-prompt.test.ts`, `kb-sync-held-agent-line.test.ts`, `settings-page-held-files.test.tsx`
 - `approval/gate-deps.test.ts` (pins the push to HEAD today), `approval/gate-flow.test.ts`, `sentry-git-data-pin-fault-alert-op-contract.test.ts` (pins the README rule count)
-- `approval/tools-census.test.ts`, `approval/cc-push-boundaries.test.ts`, `approval/cc-push-gate-flow.test.ts`, the tests of `workspace-head.ts`, and the row floors in `approval-guard1-mutation.test.sh`
+- `approval/tools-census.test.ts`, `approval/cc-push-boundaries.test.ts`, `approval/cc-push-gate-flow.test.ts`, `approval/workspace-head.test.ts`
+- `approval-guard1-mutation.test.sh`: re-anchor GD12 and GD13, update the kill titles, add the Guard 4 mutations, retile the rows and run `--check-anchors`
 - `soleur-go-runner-gh-auth-status.test.ts`, `soleur-go-runner-narration.test.ts`, `server/routine-authoring-directive.test.ts`
 - `web-egress-toggle.test.tsx`
+
+The changed sentences in the settings, routines and tour components have no test today; add one text assertion for each. Test changes that only follow from Phase 3 part B (the entitlement rows in
+`cc-github-push.test.ts`, `cc-dispatcher-held-line.test.ts`, `kb-sync-held-agent-line.test.ts`, `settings-page-held-files.test.tsx` and `approval/tools-census.test.ts`) belong to its commit.
+
+The retiled mutation rows are pinned in `.github/workflows/ci.yml` and `.github/workflows/main-health-monitor.yml`, `scripts/test-all-webplat-gate.test.sh`,
+`plugins/soleur/test/main-health-monitor-workflow.test.sh` and `plugins/soleur/test/scripts-shard-totality-mutations.sh`. Change all five together.
 
 Repository test: `plugins/soleur/test/preflight-discoverability-test.test.ts` (raise `BASELINE_DECLARED_PROBES` by one, with the placement, truth and
 no-substitute note; re-check at the last rebase).
@@ -528,12 +550,16 @@ request and the arguments given to `buildAgentEnv`; `agent-env.test.ts` and `age
 
 **Threat model.** Accidental drift by a later change. Accepted: a token the user pastes into the chat or commits; tokens issued before the deploy, for up to one hour.
 
-**Mutation matrix:**
+The test compares the request with a literal six-key object, not with the constant. Every mint-failure test sets a repository URL and asserts exactly one mint call; "item1d: mint failure" and
+"fail-closed: mint failure" would otherwise pass without reaching the mint.
+
+**Mutation matrix** (`cc-dispatcher-real-factory.test.ts` unless named):
 
 | # | Mutation | Expected |
 |---|---|---|
 | 1 | Change one permission level to `write` | RED |
-| 2 | Drop `repositories` from the mint | RED |
+| 2a | Drop `repositories` from the mint | RED |
+| 2b | Drop `expectRepository` from the mint | RED |
 | 3 | On mint failure, retry without permissions | RED |
 | 4 | Add a second, unscoped mint after the first and pass it as `ghToken` | RED |
 | 5a | Remove `GITHUB_TOKEN` from the exclusion set | RED (`agent-env.test.ts`) |
@@ -551,7 +577,9 @@ and is derived from the request, so no caller opts in. The repository check runs
 
 **Threat model.** Accidental drift, or an unexpected GitHub reply. Accepted: a reply that misstates its own levels.
 
-**Mutation matrix:**
+The fetch mock answers by method and URL, so the revoke call cannot consume the next mint reply. Refusals are asserted by `mintReason`, not by a bare throw.
+
+**Mutation matrix** (`github-app-token-scope.test.ts`):
 
 | # | Mutation | Expected |
 |---|---|---|
@@ -573,7 +601,9 @@ default. The test runs one case per verb in use and one invented verb.
 
 **Threat model.** Accidental drift. Accepted: code running as the server's user through a git filter (new issue).
 
-**Mutation matrix:**
+Each verb asserts exactly one mint call and then its arguments, because "no options" also holds when nothing was minted.
+
+**Mutation matrix** (`git-auth.test.ts`; row 4 in `workspace-auth-preflight.test.ts`, with a named spy):
 
 | # | Mutation | Expected |
 |---|---|---|
@@ -581,7 +611,8 @@ default. The test runs one case per verb in use and one invented verb.
 | 2 | Turn the default round: a list of read verbs, write otherwise | RED (invented verb) |
 | 3 | Request read for `push` | RED |
 | 4 | Leave `workspace.ts` minting unscoped before the clone | RED |
-| 5 | Must pass: hardened and plain forms of `fetch` | GREEN |
+| 5 | Harness: the fixture never mints | RED |
+| 6 | Must pass: hardened and plain forms of `fetch` | GREEN |
 
 ### Guard 4 — The approved push carries the named branch's commit
 
@@ -592,16 +623,19 @@ default. The test runs one case per verb in use and one invented verb.
 **Threat model.** Accidental drift, and an agent that plants an odd ref. Accepted: the agent can write any commit to the branch, and the Owner sees the branch and commit id, not the changes
 (ADR-309 item 11; CTO ruling T19, new issue).
 
-**Mutation matrix:**
+`approval/cc-push-gate-flow.test.ts` builds the derived commit by hand and cannot see these mutations. The fixture uses a real `git worktree add`. The unborn-HEAD test in `gate-deps.test.ts` changes to
+expect `branch_not_found`.
+
+**Mutation matrix** (rows 1, 2, 5 and 7 in `approval/gate-deps.test.ts`; rows 3, 4 and 6 in `approval/workspace-head.test.ts`):
 
 | # | Mutation | Expected |
 |---|---|---|
 | 1 | Read HEAD instead of the branch, with a worktree branch ahead of the root | RED |
 | 2 | Fall back to HEAD when the branch is missing | RED |
-| 3 | Follow a symlinked ref file | RED |
+| 3 | Follow a ref file that is a symlink to another ref inside `.git` | RED |
 | 4 | Skip `packed-refs` | RED |
-| 5 | Skip the name checks: `main`, `.x`, a non-string branch reach a card | RED |
-| 6 | Report an unreadable `packed-refs` as "not found" | RED |
+| 5 | Skip the name checks, with local `main` and `.x` refs present (expects `branch_name_invalid`) | RED |
+| 6 | Report an unreadable `packed-refs` as "not found" (code and severity asserted) | RED |
 | 7 | Must pass: HEAD already on the named branch | GREEN |
 
 ## Attack surface
@@ -702,7 +736,7 @@ Each is filed as a GitHub issue in Phase 6.
 ### Split Assessment
 
 - Subsystems touched: 5 — apps/web-platform, apps/web-platform/infra/sentry, scripts, plugins/soleur/test, knowledge-base
-- Planned files: 74 | Estimated changed lines: 1700
+- Planned files: 80 | Estimated changed lines: 1700
 - Thresholds: >= 4 subsystem roots OR > 25 planned files OR > 800 estimated lines
 - Recommendation: single PR. All three thresholds are crossed; more than half of the files are tests that pin the changed behaviour. The CTO ruled one PR, with Phase 3 part B as the only separable commit.
 
@@ -710,25 +744,25 @@ Each is filed as a GitHub issue in Phase 6.
 
 ### Before merge
 
-- [ ] AC1. `phase0-probe.md` shows every installation holding the six keys, every read working, and every write row refused (403, or `FORBIDDEN` for GraphQL) while its control was not.
+- [ ] AC1. `phase0-probe.md` shows every installation of the production customer App holding the six keys, every read working, and every write row refused (403, or `FORBIDDEN` for GraphQL) while its control was not.
 - [ ] AC2. In the real-factory test, a connected conversation makes exactly one mint, with the six keys at `read` and `repositories` and `expectRepository` naming only the connected repository, and passes that token to `buildAgentEnv`.
-- [ ] AC3. When that mint fails, the conversation starts with no GitHub variable, and the mirror call has `null` first with status and reason as tags. A mint 401 during the default-branch lookup stays `default-branch-unresolved`.
+- [ ] AC3. When that mint fails, the conversation starts with no GitHub variable, and the mirror call has `null` first with status and reason as tags. With the error thrown by the real `generateInstallationToken`, a mint 401 during the default-branch lookup stays `default-branch-unresolved`.
 - [ ] AC4. A read-only request answered with a `write` level, with no or empty `permissions`, or with a same-named repository of another owner throws, revokes the token and caches nothing. Other requests behave as before.
 - [ ] AC5. With a stored GitHub token, `GITHUB_TOKEN` is absent from both runners' environments, the row is never decrypted, and the legacy "Connected Services" prompt list does not name GitHub. Other stored tokens still arrive.
 - [ ] AC6. `gitWithInstallationAuth` requests `contents: read` for clone, pull, fetch, ls-remote and an unknown verb, and an unscoped token for each push form.
 - [ ] AC7. When the push tool does not register, the prompt gives the line for that reason, and no line suggests Disconnect without naming the loss. After a refused mint and an installation that does not own the repository, the tool does not register.
-- [ ] AC8. A commit made on a worktree branch is the commit on the approval card and the one pushed. A missing branch is refused before a card exists, with the exact text above and one warning event; an unreadable or symlinked ref gives one error event; `main`, `master` and invalid names never reach a card.
-- [ ] AC9. Text tests pin the shell directive with the CPO's messages, the push addendum, the routine directive without `gh pr create`, the failure directive without `create_issue`, and the CLO's strings. A prompt test per session kind (no repository, failed mint, web access running on a private repository, support) finds no contradicting GitHub sections.
-- [ ] AC10. The refusal classifier returns the right code for each measured text and null for ordinary output, finishes quickly on a very large output, and its event carries no command, output or repository name.
-- [ ] AC11. Every mutation in the Guard Contract was run and gave the stated result.
+- [ ] AC8. One test in `approval/cc-push-gate-flow.test.ts`, with the real `resolveServerDerived`, carries a worktree commit through card, grant and push. A missing branch is refused before a card exists, with the exact text above and one warning event; an unreadable or symlinked ref gives one error event; `main`, `master` and invalid names never reach a card.
+- [ ] AC9. Text tests pin the shell directive with the CPO's messages, the push addendum, the routine directive without `gh pr create`, the failure directive without `create_issue`, and the CLO's strings. A prompt test per session kind (no repository, failed mint, web access running on a private repository, support) checks a listed set of required and forbidden phrases. For example, a session with no token never contains "can only read from GitHub", and only a session with the push tool offers the Owner's approval.
+- [ ] AC10. The refusal classifier returns the right code for each measured text and null for ordinary output, reads only the last 16 KB (a match before that returns null), and its event carries no command, output or repository name.
+- [ ] AC11. Every mutation in the Guard Contract was run and gave the stated result, recorded in `guard-mutations.md` in the spec directory with row, test name and colour.
 - [ ] AC12. ADR-309, ADR-050, `model.c4` and the register are updated with the residual issue's number, the C4 tests pass, the deferred issues exist, and the CLO attestation is committed and ends in DISCHARGED.
 - [ ] AC13. The PR contains Phase 3 part B if and only if row P3 in `decision-challenges.md` quotes the owner's acceptance. With part B: with web access off, or its read failing, and the approval queue on, `github_push_branch` registers and the Settings route is `available`.
-- [ ] AC14. `npm run typecheck` in `apps/web-platform`, the affected test gate and CI's required `test` check on the pushed head pass.
+- [ ] AC14. `npm run typecheck` in `apps/web-platform`, `npx vitest run` there on the listed test files (they span the `unit`, `repo-wide` and component projects) and CI's required `test` check on the pushed head pass.
 
 ### After merge
 
-- [ ] AC15. After the production deploy, `doppler run -p soleur -c prd -- ./node_modules/.bin/tsx scripts/spike/probe-readonly-installation-token.ts` gives the same results, control rows excluded.
-- [ ] AC16. The follow-through tracker's run of `scripts/followthroughs/readonly-shell-token-12668.sh`, 24 hours after deploy, shows no `installation-token-scope-mismatch` event, and each `mint-gh-token` event is explained.
+- [ ] AC15. After the production deploy, the Phase 0 command gives the same results.
+- [ ] AC16. The follow-through tracker's run of `scripts/followthroughs/readonly-shell-token-12668.sh`, 24 hours after deploy, shows no `installation-token-scope-mismatch` event, and each `mint-gh-token` event is listed in the tracker with status, reason and cause.
 
 ## Test Scenarios
 

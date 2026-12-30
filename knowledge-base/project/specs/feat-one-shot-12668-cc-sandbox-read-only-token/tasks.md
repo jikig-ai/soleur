@@ -11,7 +11,7 @@ Write the failing tests first in every phase. The plan holds the detail; rulings
 ## 0. Measure before coding
 
 - [ ] 0.1 Write `apps/web-platform/scripts/spike/probe-readonly-installation-token.ts`.
-- [ ] 0.2 Run it with the dev config and save the output to `phase0-probe.md` in this directory.
+- [ ] 0.2 Run it with the plan's command (production customer App; disposable repositories of our own) and save the output to `phase0-probe.md` in this directory.
 - [ ] 0.3 Return to the CTO if an installation lacks a key, a read fails, or a write is not refused.
 
 ## 1. The shell's token
@@ -61,7 +61,7 @@ Part B, one separate commit, only when row P3 in `decision-challenges.md` quotes
 
 - [ ] 6.1 File the deferred issues, including the breach-register determination, the push card and the 24-hour follow-through tracker.
 - [ ] 6.2 ADR-309 and ADR-050 addenda, `model.c4`, Article 30 register.
-- [ ] 6.3 Run every Guard Contract mutation and record the results.
+- [ ] 6.3 Run every Guard Contract mutation and record the results in `guard-mutations.md`; retile the approval mutation rows and their five pins.
 - [ ] 6.4 CLO check of the final code; attestation ends in DISCHARGED.
 - [ ] 6.5 PR body: `Closes #12668`, what stops working, residuals, Phase 0 output.
 
