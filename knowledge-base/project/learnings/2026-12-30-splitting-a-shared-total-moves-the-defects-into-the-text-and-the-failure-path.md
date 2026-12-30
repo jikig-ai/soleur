@@ -37,7 +37,7 @@ The green path of the split worked at once. The defects were in what a person se
 - Messages, comments, a runbook, two skill texts and a reviewer definition still described one number.
 
 So after replacing a pinned value, drive every red path once and read its output, and search for the old noun ("count",
-"bump", the constant's name) in the whole repository, not in the changed files.
+"bump", the constant's name, the old title of a renamed test) in the whole repository, not in the changed files.
 
 ## Session Errors
 
@@ -66,6 +66,12 @@ So after replacing a pinned value, drive every red path once and read its output
 11. **A post on hold was scheduled by an automated job,** because it had `status: draft`, which the scheduler takes.
     Recovery: PR #15018 set `parked`. **Prevention:** existing rule in `soleur:social-distribute`: a post that waits
     is `parked`, never `draft`.
+12. **The ready CI run was red on a renamed test title.** The Check 10 manifest lists titles, and it still held the old
+    one; two review rounds had searched only for the old constant and header names. Recovery: one manifest line.
+    **Prevention:** when a test is renamed, search the repository for its old title as a fixed string.
+13. **The corrected order for the infra tables (item 3) went into one of two texts.** The queue recovery reference still
+    had its own recipe with the old order. Recovery: it now links to the merge-pr steps. **Prevention:** after a
+    correction, search for the other texts that give the same procedure, and leave one copy.
 
 ## Tags
 
