@@ -78,6 +78,13 @@ Before switching on:
       Section 5.3(a) of the Data Protection Disclosure gets the sentence on the status files (audit, Addendum 5, decision 5). It is due on 2027-01-12 whatever happens to this PR
       and #15006: if both are later, it ships alone by then. It also carries the sentence G1 of the CLO audit, Addendum 9, and G2 of Addendum 10, in all three documents; that is a condition for `true`.
 - [ ] 1b.17 Owner's typed go for `report`; one real deploy observed on each serving host, with `outage_s` of 15 or less. Then a separate typed go for `true`. The full list is in the runbook `unsaved-copies-at-a-redeploy.md`, "The setting". Switch it off when Phase 4 has taken over (B5). Rolling `ci-deploy.sh` back counts as switching off (B8). #14949 and #14950 close before `true`, and #15006 is live on both hosts, with a runbook section on a stale-work card that stays. The helper ran once in the released image on made-up files (C20). `carry_reap_skipped` gets a closed cause word before `true` (C47). CLO condition B9, due before the first value other than absent or `false` (audit, Addendum 10): a procedure to return a copy that was not moved, or to delete it, also at the owner's request, within 30 days of the first alert; it also covers a marker folder to repair, `carry-older` to remove, and a newer copy in `first-boot` (C26). The go for `true` also authorises the hold of deploys after a host replacement (C25) and starting the two workflows once after it (C43). Before the first `report` deploy, the stored value is read back exactly.
+      From the verification seat of PR #14944 (all P3), before the first `report` deploy or the go for `true`, in one text PR with the runbook:
+      a. the runbook's list for `true` also names the cause word of `carry_reap_skipped` (C47);
+      b. the observed `report` deploy has `check=finished` and counts, not only a small `outage_s`: with `counts=unknown` it does not count;
+      c. the register (H4) and ADR-358 say that a folder of erasure records that cannot be read stops all deletion. For a link or a file in its place the code goes on (C44).
+         The CLO reads the text or the CTO changes the code, before `true` (B1);
+      d. "A replacement is a finished run" of `apply-web-platform-infra.yml`: only a successful one, without `plan_only`;
+      e. the comment above `writeWorkspaceErasureTombstone` in `git-data-markers.ts` still says "marker or not": add the exception under "Carry marks" in `ci-deploy.sh`.
 
 Housekeeping, its own PR at any time (1b.4 and the rest of the P3 list on #12870); 1b.5 goes first in PR 1b-2:
 
