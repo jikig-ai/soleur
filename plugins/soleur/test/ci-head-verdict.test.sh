@@ -1719,7 +1719,7 @@ mutant M134 'if [[ -z "$RUN_ID" ]]; then [[ "$PR_MSTATE" == dirty ]]' 'if [[ -z 
 # stalls with or without the max (equivalent by construction; row V25d pins the behaviour).
 mutant M37 'anchor_epoch="$RUN_EPOCH"' 'anchor_epoch="$t_epoch"' row_V24 row_V5
 mutant M38 '(min | tostring)' '(max | tostring)' row_V25
-mutant M40 'if length == 0 then "none"' 'if length == 0 then "0"' row_V26
+mutant M40 'fromdateiso8601] | if length == 0 then "none"' 'fromdateiso8601] | if length == 0 then "0"' row_V26
 mutant M41 'NOW_EPOCH - t_epoch > STALL_MINUTES * 60' 'NOW_EPOCH - t_epoch > 0' row_V27
 mutant M42 'read_head_anchor "$PR_SHA" || fail_api "$ERRMSG" "$ANCHOR_REASON"' 'read_head_anchor "$PR_SHA" || ANCHOR_EPOCH="$t_epoch"' row_V26
 mutant M43 'type == "object" and .head_sha == $h and (.created_at | type) == "string"' 'type == "object" and (.created_at | type) == "string"' row_V26

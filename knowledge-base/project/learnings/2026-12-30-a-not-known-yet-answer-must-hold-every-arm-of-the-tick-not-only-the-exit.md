@@ -54,7 +54,7 @@ occur, and GitHub has more row states than the report had.
 5. **An assertion floor was one too low.** A mutant adds one assertion and one mutant count. Recovery: 1425.
    **Prevention:** take the floor from the suite's own printed total.
 6. **A corrected sentence lost two conditions** ("a green *required* `test`", "the resolver is readable"). Found by the
-   verification seat; carried to the follow-up issue. **Prevention:** compare the new sentence with the `if` it describes,
+   verification seat; corrected with item 10. **Prevention:** compare the new sentence with the `if` it describes,
    condition by condition.
 7. **Long runs were cut on the loaded host** (memory reaper in the background, ten-minute limit in the foreground).
    Recovery: disjoint shards of one suite, and later one whole run. **Prevention:** a row filter plus a control run; sum the
@@ -64,3 +64,7 @@ occur, and GitHub has more row states than the report had.
 9. **Hooks blocked harmless calls** (brief text with git words in a heredoc; a read-only resolver call while a commit was not
    pushed). Recovery: the Write tool, and a scan plus push first. **Prevention:** write briefs with the Write tool; push
    attestation commits before you read a pull request.
+10. **New code copied the text that an old mutant edits.** `ready_run_overrules` holds a second `if length == 0 then "none"`,
+    so M40 no longer matched one place and proved nothing. Only the new rows and mutants had been run on the final code; the
+    whole suite found it, after the verification pass. Recovery: a longer anchor for M40. **Prevention:** after you change a
+    script that has mutants, check that every mutant still lands before the panel runs; without its rows that takes a minute.

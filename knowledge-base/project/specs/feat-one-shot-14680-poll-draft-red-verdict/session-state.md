@@ -41,8 +41,14 @@ soleur:plan, soleur:deepen-plan, soleur:engineering:cto
 - FR-4 / AN-4: a held tick prints no extra line. The hold is at most five ticks, the heartbeat goes on, and `ready-run-wait.md` describes it; the ship fence has no bytes for one.
 - S1 to S3 (simplicity): one temp file and row V18 stay (the acceptance criteria name V18); `tp` is gone.
 - SE-4: with a valid plugin root but no readable resolver, the wait does not ask and expires as before. No row pins it.
-- VF-1 to VF-3 (verification seat, text only, no behaviour): two sentences in `ready-run-wait.md` and one each in `queue-mode.md` and ADR-270 go to the follow-up issue of the required-set read. The plan's row table is as planned, not as built: V26 has four rows, V20 runs five errors, `no-run`, five errors, `pending-full`, one error, and V7b and V13c were added in review.
+- VF-1 to VF-3 (verification seat, text only, no behaviour): two sentences in `ready-run-wait.md` and one each in `queue-mode.md` and ADR-270 were corrected with the M40 fix below (VF-1, VF-2). The plan's row table is as planned, not as built: V26 has four rows, V20 runs five errors, `no-run`, five errors, `pending-full`, one error, and V7b and V13c were added in review.
 
 ## Review Phase
 
 - full panel 11/11 on db63407a02; fix round 1 6/6 on fb803d92cb; verification seat 1/1 on a4ef291ad3; 0 P1 throughout, no open P2.
+- Whole resolver run after the verification seat: one failure, M40. Its anchor matched twice because `ready_run_overrules` repeats
+  `if length == 0 then "none"`. Test-only fix (longer anchor); M40 is red on row V26 again and all mutants land. The fix came after
+  the verification pass, so it goes to an escalated class panel. VF-1 and VF-2 are corrected in the same commit.
+- Follow-up for the required-set read (`rs_vo=`): #15012.
+- Scoped advisor consult before ship: complete; its three open questions (run id initialised, verdict reset per tick, steps 3 to 5
+  read only the run) were checked in the code and hold.

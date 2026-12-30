@@ -1298,7 +1298,7 @@ deciding `test`. The wait now takes the verdict the failure scan of the same tic
 states are in `plugins/soleur/skills/ship/references/queue-mode.md`, which owns them. Nothing else in the amendment changes.
 
 > **Amended 2026-12-30 (#14680):** the scan's verdict is no longer the only one. When nothing required is pending and the scan asked nothing, the wait asks
-> `ci-head-verdict.sh verdict <pr> --ready-run` itself, once per tick, and a ready run in flight counts as pending whatever the `test` row says. A tick on which
+> `ci-head-verdict.sh verdict <pr> --ready-run` itself, once per tick, if `test` is a required check and the script is readable, and a ready run in flight counts as pending whatever the `test` row says. A tick on which
 > the scan's read of a red `test` failed neither counts nor syncs, for at most five such reads in a row. `queue-mode.md` owns the details.
 
 ### Addendum 2026-12-11 (#13851): `grouping_strategy=HEADGREEN` evaluated and declined; `ALLGREEN` safety-pinned in Guard-2
