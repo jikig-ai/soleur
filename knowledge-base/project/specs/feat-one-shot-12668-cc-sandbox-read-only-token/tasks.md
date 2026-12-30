@@ -62,7 +62,7 @@ Part B, one separate commit, only when row P3 in `decision-challenges.md` quotes
 - [x] 6.1 File the deferred issues, including the breach-register determination, the push card and the 24-hour follow-through tracker.
 - [x] 6.2 ADR-309 and ADR-050 addenda, `model.c4`, Article 30 register.
 - [x] 6.3 Run every Guard Contract mutation and record the results in `guard-mutations.md`; retile the approval mutation rows and their five pins.
-- [ ] 6.4 CLO check of the final code; attestation ends in DISCHARGED.
+- [x] 6.4 CLO check of the final code; attestation ends in DISCHARGED.
 - [x] 6.5 PR body: `Closes #12668`, what stops working, residuals, Phase 0 output.
 
 ## 7. After deploy
