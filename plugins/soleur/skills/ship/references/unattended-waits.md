@@ -2,7 +2,7 @@
 
 Sessions stop: the computer sleeps or restarts, or the session ends. On 2026-12-29 auto-merge on PR 14839 stayed off for PR 14706, with an agreed limit of 03:00 UTC. Both sessions stopped at about 01:00, and nothing acted until 09:49.
 
-**Before any arm,** read whether an operator order or hold applies: `## Operator Holds` in the plan, the session-hold record (`read_hold` in [operator-holds.md](./operator-holds.md)), and the comments that this file defines:
+**Before any arm,** read whether an operator order or hold applies: `## Operator Holds` in the plan, the session-hold record (`read_hold` in operator-holds.md), and the comments that this file defines:
 
 ```bash
 gh pr view <PR> --json comments --jq '.comments[] | select(.body | test("^Merge(-order hold| wait):")) | select(.viewerDidAuthor or (.authorAssociation | IN("OWNER","MEMBER","COLLABORATOR"))) | {kind: (.body | split(":")[0]), at: .createdAt, own: .viewerDidAuthor, edited: .includesCreatedEdit, body: (if .viewerDidAuthor then .body else "(another account)" end)}'
