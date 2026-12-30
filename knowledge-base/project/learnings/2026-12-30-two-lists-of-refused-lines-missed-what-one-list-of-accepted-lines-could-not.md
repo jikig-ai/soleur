@@ -27,7 +27,8 @@ Each fix named the shape that the last round had shown. The third one also had a
 ## Solution
 
 One list of accepted lines: `name = value`, a line that starts with a quote, a closing bracket, a comment, an empty line. Everything else is refused, with the way out in the message.
-Both refuse lists went away. A header has no `=` after its first word, so no label can pass, in any alphabet. The new version and four earlier ones ran over 600 generated blocks:
+Both patterns for headers went away. One refuse rule stays in front of the list: no line of the block may hold `/*`, `*/` or `<<`, because the value of an accepted line can still
+open a comment or a heredoc. A header has no `=` after its first word, so no label can pass, in any alphabet. The new version and four earlier ones ran over 600 generated blocks:
 nothing that an earlier version refused is accepted now.
 
 Three more facts from the same rounds:
@@ -46,7 +47,7 @@ found. The second finding of the same kind is the moment to turn the list round,
 
 1. **A suite was called refused because of the suites beside it.** A privacy hook refused commands that named `r2-p4-fence.test.sh`, `r2-state-move.test.sh` and
    `fixture-relative-assert.test.sh` together. A loop then ran the first one all the same, as a member of a list; that result was set aside and told to the user. The third one is
-   not refused when it is started alone. Its red result from the ratchet lane was set aside as well, so a real defect (four writes in `scripts/pr-stateless-plan.sh` without
+   not refused when it is started alone. A ratchet lane run that was cut off had already printed it as red, and that line was set aside as well, so a real defect (four writes in `scripts/pr-stateless-plan.sh` without
    `assert_fixture_dir`) came out only after the verification pass. Recovery: the suite ran alone, the defect was fixed, and the review got one more round; CI decides the two `r2`
    suites. **Prevention:** try each suite alone before you call it refused, and print the members of a runner before the first start (routed to the review reference).
 2. **The fix for the inert values broke a closed set.** The new footer named the file by its path, which only a fixed set of files may do. The suite that says so was in the list of
