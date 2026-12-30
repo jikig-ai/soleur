@@ -317,7 +317,7 @@ and production pin, records, number.
 ### Legal
 
 **Status:** reviewed (carried forward)
-**Assessment:** the CLO ruling of 2026-12-29 (LEGAL-1) set the condition that this migration meets. Still owed before the
+**Assessment:** the CLO ruling of 2026-12-29 (LEGAL-1) set the condition that this migration is written for. Still owed before the
 merge: the attestation and the LIA wording of phase 4.
 
 ### Product

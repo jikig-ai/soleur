@@ -4,8 +4,8 @@
 --   1. STABLE gives the list check and the statement after it one snapshot.
 --   2. The live body, from its FIRST character through the start of 203's statement, so no other read fits before the check.
 --   3. The whole live body is 216's: md5(prosrc). A later migration that changes the function changes this row too.
---   4. The owner bypasses row security (else the deny-all policies would hide the list, and a listed workspace would read as
---      not listed), and nobody but the owner and service_role may execute it.
+--   4. The owner bypasses row security (the tables have it on without a policy, so another owner could see an empty list, and a
+--      listed workspace would read as not listed), and nobody but the owner and service_role may execute it.
 -- The function is resolved with to_regprocedure, so a missing function reads bad=1, never an ERROR. Definer rights and
 -- search_path stay with verify/203. Run this file against production right before the broker flip script: the release skips
 -- its verify-migrations job (#9471). The pull request of a forward migration that reverses 216 deletes this file

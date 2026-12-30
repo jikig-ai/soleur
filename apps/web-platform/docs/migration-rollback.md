@@ -229,7 +229,8 @@ request also:
   `216-body-edits.ts` in `test/supabase-migrations/`;
 - in `test/rls-fuzz/credential-broker-b1-b11.integration.test.ts`, deletes the
   case for an unlisted workspace and the case that runs 216's down with what
-  only they use (`DOWN_216`, `memberCount`), reduces the case that runs both
+  only they use (`DOWN_216`, `B1_CHECK`, `memberCount`, the import of
+  `topLevelTxControl`), reduces the case that runs both
   verify files to verify/203, and lowers that file's floor in
   `rls-authz-fuzz.yml` from 24 to 22, with the comments that name 216;
 - adds a dated marker to ADR-325 (amendment of 2026-12-29, #13946) and to
