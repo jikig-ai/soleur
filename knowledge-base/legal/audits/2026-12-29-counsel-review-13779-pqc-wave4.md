@@ -66,6 +66,7 @@ Declaring the verbatim check true would be factually false on every cryptographi
 ## 4. Proposed Hop-Scoped Public Wording for Issue `#14967` (C3 Human-Principal Sign-Off Required — NOT Published in `#13779`)
 
 The wording below is recorded strictly as a **proposed draft** for future C3 human-principal written sign-off and atomic C4 publication in `#14967`. It MUST NOT be copied onto any public surface until:
+
 1. `#13779` (PR `#14961`) is merged on `origin/main` (C1 merge-base);
 2. A predecessor PR promotes the relied-upon `P*` row(s) in `knowledge-base/legal/public-security-claim-ledger.md` from `Do not claim = yes` to `no` on fresh C2-verified `production-image` evidence (with `#14967` wiring per-row `P*`-ID binding in `scripts/pqc-public-claim-guard.test.sh` so `ISSUE-D-PER-ROW-BINDING-REQUIRED` is discharged cleanly);
 3. The human principal signs the exact wording in writing (C3) and dispositions the 4 open Art. 28(3) vendor DPAs (`Doppler`, `GitHub`, `Proton AG` `#7845`, `Plausible`) gating any claimed path;

@@ -59,4 +59,4 @@ Derived from finalized, reviewed, and deepened plan [2026-12-29-feat-pqc-wave4-c
 
 ## Phase 5: Final Post-Commit Verification & `soleur:gdpr-gate`
 
-- [ ] **5.1** Re-run ALL 5 `docs/legal/**` CI gates + all companion security/registration/markdownlint/merge-base untouched-files gates AFTER the final commit (catching any self-tripping prose), plus `soleur:gdpr-gate` work Phase 2 exit audit, and verify CI's required `test` check (and `encryption-posture`, `oracle-review-required`) pass green on the pushed head.
+- [x] **5.1** Re-run ALL 5 `docs/legal/**` CI gates + all companion security/registration/markdownlint/merge-base untouched-files gates AFTER the final commit (catching any self-tripping prose), plus `soleur:gdpr-gate` work Phase 2 exit audit, and verify CI's required `test` check (and `encryption-posture`, `oracle-review-required`) pass green on the pushed head.
