@@ -4,7 +4,9 @@ date: 2026-12-29
 issue: 13779
 epic: 13780
 pr: 14961
-status: internal-clo-v1-attested-draft-requires-human-principal-c3
+status: "SIGNED-OFF (CLO-agent-attested, Soleur-as-tenant-zero v1)"
+signed_off_at: 2026-12-30
+signed_off_by: "soleur:legal:clo subagent (v1 internal attestation authority; operator retains optional veto; does NOT satisfy Clause C3 human-principal sign-off for public PQC claims)"
 brand_survival_threshold: single-user incident
 art_4_12_breach: false
 art_33_triggered: false
@@ -21,7 +23,7 @@ This review covers all internal legal, architectural, and technical artifacts la
 
 1. **CLA archival SHA-512 hash-chain & offline re-timestamp CLI (`apps/cla-evidence/`):** `apps/cla-evidence/scripts/cla-archival-anchor.sh` (`build`, `verify-chain`, `re-timestamp-pq`), `cla-archival-anchor.test.sh`, `.github/workflows/cla-evidence-timestamp.yml`, `scripts/r2-cla-evidence-move.sh`, `plugins/soleur/test/r2-cla-evidence-move.test.sh`, `scripts/lint-bot-synthetic-completeness.sh`, and `knowledge-base/engineering/operations/runbooks/cla-signature-evidence-retrieval.md`.
 2. **Keyward `v2` contract/static tests & `2027-06-30` deadline alarm (`apps/keyward/` & `scripts/followthroughs/`):** `apps/keyward/worker/test/{crypto,static}.test.js` (zero runtime edits to `worker/src/` or `bin/`), plus non-self-closing `exit 5` follow-through `scripts/followthroughs/keyward-mldsa-trigger-14965.sh` enrolled on `#14965`.
-3. **ADR-343 §2 C5 whole-surface PQC claim guard & two-part C1 anti-self-certification (`scripts/pqc-public-claim-guard.test.sh`):** Scans 24 verified public-copy surfaces + structural `apps/web-platform/app/` (excluding `api/` and `internal/`) & `public/` closure + stdlib-Python CPO-3 Eleventy catalog check, and enforces merge-base ledger authority + same-PR upgrade blocking (failing closed with `ISSUE-D-PER-ROW-BINDING-REQUIRED` if `claimable_P_rows > 0` until `#14967` wires per-row `P*`-ID binding).
+3. **ADR-343 §2 C5 whole-surface PQC claim guard & two-part C1 anti-self-certification (`scripts/pqc-public-claim-guard.test.sh`):** Scans 43 verified public-copy surfaces + structural `apps/web-platform/app/` (excluding `api/` and `internal/`) & `public/` closure + stdlib-Python CPO-3 Eleventy catalog check, and enforces merge-base ledger authority + same-PR upgrade blocking (failing closed with `ISSUE-D-PER-ROW-BINDING-REQUIRED` if `claimable_P_rows > 0` until `#14967` wires per-row `P*`-ID binding).
 4. **Internal compliance & governance records:**
    - `knowledge-base/legal/public-security-claim-ledger.md` (12 `P1`–`P11` rows, ALL `Do not claim = yes`)
    - `scripts/encryption-posture-ledger.json` (all 6 `#13779` `tracking_issue` pointers and 5 stale prose fields cleanly updated across `#14964`, `#14965`, `#14966`)
