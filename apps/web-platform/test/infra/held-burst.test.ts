@@ -6,7 +6,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { MAX_CONCURRENT_EGRESS_CHAINS } from "@/server/egress-chain";
 
+import { freePorts, PORT_END, PORT_MIN } from "./egress-chain/free-ports.mjs";
+import { collections, collectorCost } from "./egress-chain/gc-trace.mjs";
 import { burstProblems, chainBudgetKb, CHAINS_AT_ONCE, createHold, HELD_BODIES, HELD_BODY_BYTES, HOLD_LIMIT_MS, peakProblems } from "./egress-chain/held-burst.mjs";
+import { exitCodeOf } from "./egress-chain/verdicts.mjs";
+
+const APP = join(__dirname, "..", "..");
 
 beforeEach(() => void vi.useFakeTimers());
 afterEach(() => void vi.useRealTimers());
@@ -37,7 +42,7 @@ describe("a burst of held bodies", () => {
     expect(b.problems).toEqual([]);
     expect(b.whileFull).toHaveBeenCalledTimes(1);
     expect(b.answered).toHaveLength(11);
-    expect(b.result).toEqual({ arrived: 11, smallestBody: HELD_BODY_BYTES, heldAtOnce: 11, released: "all-arrived", notHeld: 0 });
+    expect(b.result).toEqual({ arrived: 11, smallestBody: HELD_BODY_BYTES, heldAtOnce: 11, released: "all-arrived" });
   });
 
   it("accepts twelve bodies", () => {
@@ -56,7 +61,7 @@ describe("a burst of held bodies", () => {
   });
 
   it("refuses a body that never arrived and one that got another answer", () => {
-    const hold = { arrived: 11, smallestBody: HELD_BODY_BYTES, heldAtOnce: 11, released: "all-arrived" as const, notHeld: 0 };
+    const hold = { arrived: 11, smallestBody: HELD_BODY_BYTES, heldAtOnce: 11, released: "all-arrived" as const };
     expect(burstProblems({ sent: 12, statuses: Array(12).fill(200), hold })).toEqual(["11 of 12 bodies arrived"]);
     expect(burstProblems({ sent: 11, statuses: [...Array(10).fill(200), 502], hold })).toHaveLength(1);
     expect(burstProblems({ sent: 11, statuses: Array(10).fill(200), hold })).toHaveLength(1);
@@ -81,10 +86,48 @@ describe("one chain's memory budget (R16, #14436)", () => {
     expect(chainBudgetKb(4)).toBe(256 * 1024);
   });
 
+  it("follows the container's cap and the app's heap ceiling as the deploy sets them", () => {
+    const deploy = readFileSync(join(APP, "infra", "ci-deploy.sh"), "utf8");
+    const value = (name: string, unit: string) => Number(new RegExp(`^readonly ${name}="\\$\\{${name}:-(\\d+)${unit}\\}"$`, "m").exec(deploy)?.[1]);
+    expect(chainBudgetKb(1)).toBe((value("PROD_MEMORY_CAP", "m") - value("PROD_NODE_MAX_OLD_SPACE_MB", "")) * 1024);
+  });
+
   it("both rows and the container run take it from there, never as a number of their own", () => {
     const read = (f: string) => readFileSync(join(__dirname, "egress-chain", f), "utf8");
     expect(read("session-rows.ts")).toMatch(/^const RSS_BUDGET_KB = chainBudgetKb\(MAX_CONCURRENT_EGRESS_CHAINS\);$/m);
     expect(read("premise-probe.mjs")).toMatch(/^ {2}const budgetKb = chainBudgetKb\(CHAINS_AT_ONCE\) \/ 2;$/m);
     expect(read("memory-peak-container.mjs")).toMatch(/^const HARNESS_CAP_BOUND = CHAINS_AT_ONCE;$/m);
+  });
+});
+
+describe("the exit code of a probe row", () => {
+  it.each([
+    ["pass", true, 0], ["pass", false, 0], ["fail", false, 1], ["error", false, 2],
+    ["skipped", false, 0], ["skipped", true, 1], ["inconclusive", true, 1],
+    ["recorded", false, 1], ["failed", false, 1], [undefined, false, 1],
+  ] as const)("%s, every row required: %s -> %i", (verdict, requireReal, code) => {
+    expect(exitCodeOf(verdict, requireReal)).toBe(code);
+  });
+});
+
+describe("the collector's log", () => {
+  const line = (n: number, cpu: string, live: number) => `gc ${n} @1.25s 3%: 0.10+2.3+0.04 ms clock, ${cpu} ms cpu, 40->44->${live} MB, 66 MB goal, 0 MB stacks, 0 MB globals, 16 P`;
+  it("reads the live heap and the processor time of each collection, idle work apart, and nothing else in the log", () => {
+    const seen = collections(["listening", line(1, "0.5+1.0/2.0/3.0+0.5", 30), "level=INFO msg=x", line(2, "1.0+0/4.0/0+1.0", 47)].join("\n"));
+    expect(seen).toEqual([{ liveMb: 30, cpuMs: 4, idleMs: 3 }, { liveMb: 47, cpuMs: 6, idleMs: 0 }]);
+    expect(collectorCost(seen, 1999.6)).toEqual({ collections: 2, cpuMs: 10, idleMs: 3, wallMs: 2000 });
+  });
+});
+
+describe("the ports of the scripts", () => {
+  it("come from production's range, each once", async () => {
+    vi.useRealTimers();
+    const chain = readFileSync(join(APP, "server", "egress-chain.ts"), "utf8");
+    expect(chain).toMatch(/^const INJECTOR_PORT_MIN = 20_000;$/m);
+    expect(chain).toMatch(/^const INJECTOR_PORT_END = 32_768;$/m);
+    expect([PORT_MIN, PORT_END]).toEqual([20_000, 32_768]);
+    const ports = [...(await freePorts(4)), ...(await freePorts(4))];
+    expect(new Set(ports).size).toBe(8);
+    for (const port of ports) expect(port >= PORT_MIN && port < PORT_END).toBe(true);
   });
 });

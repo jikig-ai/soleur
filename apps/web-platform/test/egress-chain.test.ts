@@ -9,7 +9,7 @@
  */
 import { EventEmitter } from "node:events";
 import { createHash, X509Certificate } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -688,6 +688,8 @@ describe("the rendered injector config (AC-B26, Guard 6, R13, R18, F71)", () => 
     expect(cfg.transforms.map((t) => t.name)).toEqual(["grpc", "allowlist", "secrets"]);
     const grpc = cfg.transforms[0].config as { target: string; send_request_body: boolean; tls: Record<string, unknown> };
     expect(grpc.target).toBe(`unix://${join(dir, CHAIN_FILES.hookSocket)}`);
+    // A `rules` key would let a request that matches none of them go on without a hook call.
+    expect(Object.keys(grpc).sort()).toEqual(["name", "send_request_body", "target", "tls"]);
     expect(grpc.send_request_body).toBe(true);
     expect(grpc.tls).toEqual({
       enabled: true,
@@ -761,6 +763,8 @@ describe("the rendered injector config (AC-B26, Guard 6, R13, R18, F71)", () => 
     expect(() => read("")).toThrow(/0 ranges/);
     expect(() => read("# only a comment\n")).toThrow(/0 ranges/);
     expect(() => injectorDenyCidrs(`${file}.missing`)).toThrow(/ENOENT/);
+    const two = "127.0.0.0/8\n::ffff:0:0/96\n";
+    for (const odd of ["10.0.0.0/8 # a note", "10.0.0.0", "10.0.0.0/33", "10.0.0/8", "fc00::/129", "10.0.0.0/8/8"]) expect(() => read(`${two}${odd}\n`), odd).toThrow(/not a range/);
   });
 
   // Review S-F5: http_listen, https_listen and the metrics listener cannot be switched off. They are safe on loopback only
@@ -1756,7 +1760,8 @@ describe("a chain start is tried a second time after a clean exit of the injecto
     expect(world.spawns).toHaveLength(2);
     expect(failed()).toEqual([expect.objectContaining(line("readiness", { attempts: 2, reason: "injector-exit-zero" }))]);
     expect(retried()).toEqual([]);
-    expect(refusedEvents()).toHaveLength(1);
+    // The attempt and its reason stay in the log line: the event names the stage and the session only.
+    expect(refusedEvents()).toEqual([expect.objectContaining({ feature: "egress-chain", tags: { stage: "spawn-failed" }, extra: { conversationId: CID } })]);
     expect(world.revoke.mock.calls).toEqual([[TOKEN]]);
     expect(dirsUnder(world)).toEqual([]);
   });
@@ -1832,7 +1837,7 @@ describe("a chain start is tried a second time after a clean exit of the injecto
     expect(failed()).toEqual([expect.objectContaining(line("readiness", { attempts: 1, reason: "injector-exit-zero" }))]);
   });
 
-  it("both starts share the one ten-second limit", async () => {
+  it("both starts share the one ten-second limit until they are ready", async () => {
     world.injectorPerStart = [{ ...EXIT_ZERO, afterMs: 6_000 }, "none"];
     const began = Date.now();
     await start();
@@ -1849,6 +1854,43 @@ describe("a chain start is tried a second time after a clean exit of the injecto
     expect(Date.now() - began).toBeLessThan(1_500);
     expect(world.spawns).toHaveLength(1);
     expect(failed()).toEqual([expect.objectContaining(line("readiness", { attempts: 1, reason: "injector-exit-zero" }))]);
+  });
+
+  it("an old group that goes just within the second still gets its second start", async () => {
+    world.injectorPerStart = [EXIT_ZERO];
+    world.killDelayMs = 850;
+    expect(await start()).toMatchObject({ ok: true });
+    expect(world.atSpawn[1]).toMatchObject({ earlierProcesses: 0 });
+  });
+
+  it("a hook that ends during the last readiness check is not probed: refused at once, not after five seconds", async () => {
+    // The kill does not land in time, so the injector still owns its four ports when the check comes back.
+    world.killDelayMs = null;
+    const io = world.io();
+    const connect = vi.fn(async (port: number) => {
+      const up = await io.connect!(port);
+      if (up && world.hook.exitCode === null) {
+        world.hook.channel.emit("error", new Error("EPIPE"));
+        world.hook.die(1, null);
+      }
+      return up;
+    });
+    const began = Date.now();
+    expect(await settle(spawnEgressChain(input(world), { ...io, connect }), 50, READY_TIMEOUT_MS + 10_000)).toEqual({ ok: false, stage: "spawn-failed" });
+    expect(connect).toHaveBeenCalled();
+    expect(Date.now() - began).toBeLessThan(1_000);
+    expect(world.spawns).toHaveLength(1);
+    expect(failed()).toEqual([expect.objectContaining(line("readiness", { attempts: 1, reason: "hook-gone" }))]);
+  });
+
+  it("a hook whose channel broke while the forwarder was armed is refused, not live, before its exit is seen", async () => {
+    world.killDelayMs = null;
+    const arm = vi.fn(async () => {
+      world.hook.channel.emit("error", new Error("EPIPE"));
+    });
+    expect(await start({ armForwarder: arm })).toEqual({ ok: false, stage: "spawn-failed" });
+    expect(isEgressChainLive(CID)).toBe(false);
+    expect(failed()).toEqual([expect.objectContaining(line("arm", { attempts: 1, reason: "hook-gone" }))]);
   });
 
   it("a teardown between the two starts wins: disposed, no second start, one revoke, nothing on disk", async () => {
@@ -1904,6 +1946,21 @@ describe("a chain start is tried a second time after a clean exit of the injecto
     expect(current.exitCode ?? current.signalCode).toBeNull();
   });
 
+  it.each<[string, string, (hook: FakeHook) => void]>([
+    ["hook ends", "hook-exit", (hook) => hook.die(1, null)],
+    ["injector ends", "injector-exit", (hook) => hook.channel.emitFromHook({ v: CHANNEL_PROTOCOL_VERSION, type: "fault", op: "injector-exit", code: 0, signal: null })],
+  ])("a chain that went live on the second start ends when its own %s, with no third start", async (_n, stage, act) => {
+    world.injectorPerStart = [EXIT_ZERO];
+    await live();
+    expect(world.spawns).toHaveLength(2);
+    act(world.hook);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(isEgressChainLive(CID)).toBe(false);
+    expect(deadEvents().map((e) => e.tags?.stage)).toEqual([stage]);
+    await vi.advanceTimersByTimeAsync(READY_TIMEOUT_MS);
+    expect(world.spawns).toHaveLength(2);
+  });
+
   it("the arm step never starts again: a refused arm has no reason, an injector that ended has its own", async () => {
     await start({ armForwarder: vi.fn(async () => Promise.reject(new Error("no acknowledgement"))) });
     expect(failed().at(-1)).toMatchObject(line("arm", { attempts: 1 }));
@@ -1924,10 +1981,19 @@ describe("a chain start is tried a second time after a clean exit of the injecto
     expect(failed().map((l) => l.obj)).toEqual([line("hook").obj]);
   });
 
-  it("a dispatcher killed between the two starts leaves a directory without a process: the reaper revokes and removes it", () => {
-    const dir = join(world.chainRoot, "0123456789abcdef0123456789abcdef");
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
-    writeFileSync(join(dir, INJECTOR_FILES.token), TOKEN);
+  it("a dispatcher killed between the two starts leaves its whole directory: the reaper revokes the token and removes it", async () => {
+    world.behaviour.injector = EXIT_ZERO;
+    world.killDelayMs = 500;
+    const p = start();
+    await vi.advanceTimersByTimeAsync(200);
+    // What the first start left, under a name that no registered chain has.
+    const [mine] = dirsUnder(world);
+    const orphan = join(world.chainRoot, "0123456789abcdef0123456789abcdef");
+    cpSync(join(world.chainRoot, mine), orphan, { recursive: true });
+    expect(readdirSync(orphan)).toEqual(expect.arrayContaining([CHAIN_FILES.injectorConfig, CHAIN_FILES.hookSocket, INJECTOR_FILES.token]));
+    disposeEgressChain(CID, "web-off");
+    await p;
+    world.revoke.mockClear();
     reapOrphanEgressChains(world.io());
     expect(world.revoke.mock.calls).toEqual([[TOKEN]]);
     expect(dirsUnder(world)).toEqual([]);
@@ -1935,7 +2001,7 @@ describe("a chain start is tried a second time after a clean exit of the injecto
 });
 
 describe("the ports the injector gets (#14436)", () => {
-  it("lie below the range the kernel hands out by itself, and are free", async () => {
+  it("lie below the range the kernel hands out by itself", async () => {
     const { freePort: _f, ...io } = world.io();
     expect(await settle(spawnEgressChain(input(world), io))).toMatchObject({ ok: true });
     for (const port of Object.values(world.atSpawn[0].ports)) {

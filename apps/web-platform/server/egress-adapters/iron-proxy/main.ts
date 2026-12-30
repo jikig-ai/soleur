@@ -44,8 +44,9 @@ import TRANSFORM_PROTO from "egress-hook:transform-proto";
 /** The injector, by absolute path only (Guard 5 row 4b, R10, R20): never a bare name through PATH. */
 const EGRESS_INJECTOR_PATH = "/app/bin/egress-injector";
 /** The injector's whole environment (Q6): fixed values, so no proxy variable in any case can reach it. The two Go settings make
- *  it collect garbage sooner under a burst of large bodies (#14436). They bound nothing: live data can pass `GOMEMLIMIT`. */
-const INJECTOR_ENV: Readonly<Record<string, string>> = Object.freeze({ PATH: "/usr/local/bin:/usr/bin:/bin", GOMEMLIMIT: "64MiB", GOGC: "50" });
+ *  it collect garbage sooner under a burst of large bodies (#14436). They bound nothing: live data can pass `GOMEMLIMIT`. Below the
+ *  99 MB that live while bodies are held, the collector would run nearly without a pause (measurements in the ADR-325 amendment). */
+const INJECTOR_ENV: Readonly<Record<string, string>> = Object.freeze({ PATH: "/usr/local/bin:/usr/bin:/bin", GOMEMLIMIT: "128MiB", GOGC: "50" });
 const CHANNEL_FD = 3;
 const PPID_WATCH_MS = 1_000;
 

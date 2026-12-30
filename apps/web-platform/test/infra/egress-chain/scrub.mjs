@@ -15,6 +15,17 @@ export function base64Forms(secret) {
   return [...new Set(forms)];
 }
 
+/** This run's credentials. A harness adds each one when it draws it. */
+export const SECRETS = /** @type {Set<string>} */ (new Set());
+
+/**
+ * Text for a log or a record, on one line and at most `n` characters. Scrubbed before it is cut: a cut credential would no longer
+ * be recognised.
+ * @param {unknown} text
+ * @param {number} [n]
+ */
+export const short = (text, n = 300) => scrubSecrets(String(text ?? ""), SECRETS).replace(/\s+/g, " ").trim().slice(0, n);
+
 /** @param {string} text @param {Iterable<string>} secrets @returns {string} */
 export function scrubSecrets(text, secrets) {
   let out = text;

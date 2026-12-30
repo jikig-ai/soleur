@@ -16,15 +16,14 @@ const FULL_HOUSE_MS = 500;
 
 /**
  * Counts the bodies an upstream has received whole and not answered.
- * @param {{ want?: number, limitMs?: number, fullHouseMs?: number, whileFull?: () => void }} [o] - `whileFull` runs just before the release.
+ * @param {{ want?: number, whileFull?: () => void }} [o] - `whileFull` runs just before the release.
  */
-export function createHold({ want = HELD_BODIES, limitMs = HOLD_LIMIT_MS, fullHouseMs = FULL_HOUSE_MS, whileFull = () => {} } = {}) {
+export function createHold({ want = HELD_BODIES, whileFull = () => {} } = {}) {
   /** @type {(() => void)[]} */
   let waiting = [];
   /** @type {number[]} */
   const bytes = [];
   let most = 0;
-  let answeredEarly = 0;
   /** @type {"no" | "all-arrived" | "time-limit"} */
   let released = "no";
   /** @type {NodeJS.Timeout | null} */
@@ -47,16 +46,15 @@ export function createHold({ want = HELD_BODIES, limitMs = HOLD_LIMIT_MS, fullHo
     arrive(bodyBytes, answer) {
       bytes.push(bodyBytes);
       if (released !== "no") {
-        answeredEarly += 1;
         answer();
         return;
       }
       waiting.push(answer);
       most = Math.max(most, waiting.length);
-      if (waiting.length === 1) limit = setTimeout(() => release("time-limit"), limitMs);
-      if (waiting.length === want) setTimeout(() => release("all-arrived"), fullHouseMs);
+      if (waiting.length === 1) limit = setTimeout(() => release("time-limit"), HOLD_LIMIT_MS);
+      if (waiting.length === want) setTimeout(() => release("all-arrived"), FULL_HOUSE_MS);
     },
-    result: () => ({ arrived: bytes.length, smallestBody: bytes.length ? Math.min(...bytes) : 0, heldAtOnce: most, released, notHeld: answeredEarly }),
+    result: () => ({ arrived: bytes.length, smallestBody: bytes.length ? Math.min(...bytes) : 0, heldAtOnce: most, released }),
   };
 }
 
@@ -65,7 +63,8 @@ export const CHAINS_AT_ONCE = 2;
 
 /**
  * One chain's share for its hook and injector together (R16), in kB: what the container's 4096 MiB leave beside the app's heap
- * ceiling of 3072 MiB, by the number of chains. It moves only with those values, never to make a row pass.
+ * ceiling of 3072 MiB, by the number of chains. It moves only with those values (`infra/ci-deploy.sh`, held equal by
+ * held-burst.test.ts), never to make a row pass.
  * @param {number} chains
  */
 export const chainBudgetKb = (chains) => Math.floor(((4096 - 3072) * 1024) / chains);

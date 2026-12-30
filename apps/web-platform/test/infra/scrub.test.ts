@@ -1,7 +1,7 @@
 // The scrubber of the egress measure harness (#14436): this repository's workflow logs are public.
 import { describe, expect, it } from "vitest";
 
-import { base64Forms, scrubSecrets } from "./egress-chain/scrub.mjs";
+import { scrubSecrets, SECRETS, short } from "./egress-chain/scrub.mjs";
 
 const SECRET = "measuredecoy_synthesized~value-0123456789";
 const basic = (user: string, enc: "base64" | "base64url" = "base64") => Buffer.from(`${user}:${SECRET}`).toString(enc);
@@ -17,11 +17,24 @@ describe("scrubSecrets", () => {
       const value = basic(user, enc);
       const out = scrubSecrets(`Proxy-Authorization: Basic ${value}`, [SECRET]);
       expect(out).toContain("<redacted>");
-      // What is left of the value decodes to nothing of the credential.
-      const left = out.replace("Proxy-Authorization: Basic ", "").split("<redacted>");
-      for (const part of left) expect(part.length).toBeLessThan(user.length * 2 + 8);
-      expect(base64Forms(SECRET).some((f) => out.includes(f))).toBe(false);
+      // What is left is the user name and the colon, and at most the one character on each side that the credential shares.
+      const [before, after, ...more] = out.replace("Proxy-Authorization: Basic ", "").split("<redacted>");
+      expect(more).toEqual([]);
+      const own = user.length + 1;
+      expect(before).toBe(value.slice(0, Math.ceil((own * 8) / 6)));
+      expect(after.replace(/=+$/, "").length).toBeLessThanOrEqual(1);
     }
+  });
+
+  it("a text for a log is scrubbed before it is cut, so no part of a credential is left at the end", () => {
+    SECRETS.add(SECRET);
+    try {
+      expect(short(`error:\n  ${SECRET} was refused`, 20)).toBe("error: <redacted> wa");
+      expect(short(`user=${basic("x")}`, 24)).not.toContain(basic("x").slice(4, 12));
+    } finally {
+      SECRETS.delete(SECRET);
+    }
+    expect(short(undefined)).toBe("");
   });
 
   it("an empty credential removes nothing, and other text stays", () => {

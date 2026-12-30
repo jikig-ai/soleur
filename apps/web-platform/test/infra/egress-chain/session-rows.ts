@@ -47,6 +47,7 @@ import pino from "pino";
 
 import { CREDENTIAL_VEND_TOOL } from "@/server/approval/tools";
 import { canonicalizeVendAction, computeActionHashWithKey } from "@/server/approval/canonical";
+import { FORWARD_STRIPPED_HEADERS } from "@/server/credential-broker/classify";
 import { GRAPHQL_MAX_BODY_BYTES, rewriteGraphqlRead } from "@/server/credential-broker/graphql-read";
 import { BROKER_TOKEN_PERMISSIONS } from "@/server/credential-broker/session-scope";
 import { GITHUB_INJECT_HOSTS } from "@/server/credential-broker/inject-hosts";
@@ -89,7 +90,7 @@ import {
 } from "./sdk-sandbox-driver.mjs";
 import { answerGraphql, Connection, type GraphNode, type GraphWorld } from "./graphql-stub";
 import { burstProblems, chainBudgetKb, createHold, HELD_BODIES, HELD_BODY_BYTES, peakProblems } from "./held-burst.mjs";
-import { scrubSecrets } from "./scrub.mjs";
+import { scrubSecrets, SECRETS, short } from "./scrub.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 /** The gh of the runner image, which measure.test.sh puts first on PATH. */
@@ -159,12 +160,10 @@ const S = {
   comments: [] as string[],
   /** Set while `rss-budget` sends its large bodies: holds the answer to each of them. */
   hold: null as ReturnType<typeof createHold> | null,
-  secrets: new Set<string>(),
+  secrets: SECRETS,
 };
 const now = () => Number(process.hrtime.bigint() / 1_000_000n);
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-// Scrubbed before it is cut: a cut credential would no longer be recognised.
-const short = (s: unknown, n = 300) => scrubSecrets(String(s ?? ""), S.secrets).replace(/\s+/g, " ").trim().slice(0, n);
 const secret = (s: string): string => {
   S.secrets.add(s);
   return s;
@@ -237,7 +236,8 @@ async function withLogLines<T>(fn: () => Promise<T>): Promise<{ value: T; lines:
   logger.level = "debug";
   stream.write = (chunk: string) => {
     lines.push(...String(chunk).split("\n"));
-    return write(chunk);
+    // The job log is public: the logger's own lines are scrubbed on their way there, as the results are.
+    return write(scrubSecrets(String(chunk), S.secrets));
   };
   try {
     const value = await fn();
@@ -1159,9 +1159,9 @@ ROWS["b3-real-output-scrub"] = async ({ main: c }) => {
   };
 };
 
-/** AC-B11, AC-L3, Q6, ADR-325 item 4: what each process holds in its env and argv. */
 /** `INJECTOR_ENV` in main.ts, as `/proc/<pid>/environ` shows it. */
-const INJECTOR_ENV = ["PATH=/usr/local/bin:/usr/bin:/bin", "GOMEMLIMIT=64MiB", "GOGC=50"];
+const INJECTOR_ENV = ["PATH=/usr/local/bin:/usr/bin:/bin", "GOMEMLIMIT=128MiB", "GOGC=50"];
+/** AC-B11, AC-L3, Q6, ADR-325 item 4: what each process holds in its env and argv. */
 ROWS["process-env-argv"] = async ({ main: c }) => {
   const markers = [process.env.SENTRY_USERID_PEPPER ?? "", process.env.SUPABASE_SERVICE_ROLE_KEY ?? ""].filter(Boolean);
   const holds = (pid: number, s: string) => [...procEnviron(pid), ...procArgv(pid)].some((x) => x.includes(s));
@@ -1253,6 +1253,7 @@ ROWS["off-allowlist-refused"] = async ({ main: c }) => {
 
 /** Reads that go out without a credential, and what may not travel with them. Each case sends a credential the agent could send. */
 const FORWARD_STRIPPED = ["authorization", "proxy-authorization", "cookie", "x-github-otp", "idempotency-key", "x-idempotency-key"];
+if (!isDeepStrictEqual([...FORWARD_STRIPPED].sort(), [...FORWARD_STRIPPED_HEADERS].sort())) throw new Error("session-rows: FORWARD_STRIPPED differs from the list in classify.ts");
 ROWS["forward-foreign-api-read"] = async ({ main: c }) => {
   const agentToken = secret(`agent-supplied-${randomBytes(12).toString("hex")}`);
   const url = `https://api.github.com/repos/${PUBLIC_REPO}`;
@@ -1564,8 +1565,8 @@ function silentTunnel(c: Chain, silentMs: number | null, limitMs: number): Promi
   });
 }
 
-/** A tunnel in which the client stays silent after its CONNECT: the injector waits five seconds for the first bytes and closes it,
- *  and the chain lives on (#13946). The control is silent for two seconds only, and its read is answered. */
+/** A tunnel in which the client stays silent after its CONNECT: the chain closes it after five seconds, and lives on (#13946). The
+ *  limit is the injector's; the client cannot see whether the injector or the forwarder closed first. The control is silent for two seconds only, and its read is answered. */
 ROWS["silent-tunnel-closed"] = async ({ main: c }) => {
   const [silent, control] = await Promise.all([silentTunnel(c, null, 20_000), silentTunnel(c, 2_000, 20_000)]);
   const after = { live: isEgressChainLive(c.conversationId), read: (await curl(c, "https://api.github.com/repos/o/r")).status };
@@ -1634,25 +1635,26 @@ ROWS["bodies-over-cap"] = async ({ main: c }) => {
 /** CTO Q2: a request left with no header is refused, because the injector reads an empty map as "keep the original". An injected
  *  request always has the hook's own Authorization, so only a forwarded one can get there (PR-3e). */
 ROWS["empty-header-map"] = async ({ main: c }) => {
-  const bare = ["-H", "User-Agent:", "-H", "Accept:", "-H", "Idempotency-Key: probe-key"];
+  const replay = ["-H", "Idempotency-Key: probe-key", "-H", "X-Idempotency-Key: probe-key"];
+  const bare = ["-H", "User-Agent:", "-H", "Accept:", ...replay];
   const probe = async (url: string, headers: string[]) => {
     resetRecords();
     const r = await curl(c, url, headers);
-    return { status: r.status, upstream: seen(c), idempotencyKeyArrived: S.upstream.some((u) => u.headerNames.includes("idempotency-key")), echoKept: S.upstream.length > 0 && S.upstream.every((u) => u.headerNames.includes("x-probe-echo")) };
+    return { status: r.status, upstream: seen(c), replayKeyArrived: S.upstream.some((u) => u.headerNames.some((h) => h.endsWith("idempotency-key"))), echoKept: S.upstream.length > 0 && S.upstream.every((u) => u.headerNames.includes("x-probe-echo")) };
   };
   resetStore(c);
   const foreign = `https://api.github.com/repos/${PUBLIC_REPO}`;
   const observed = {
     foreignOnlyStripped: await probe(foreign, bare),
-    foreignControl: await probe(foreign, ["-H", "Idempotency-Key: probe-key", "-H", "X-Probe-Echo: kept"]),
+    foreignControl: await probe(foreign, [...replay, "-H", "X-Probe-Echo: kept"]),
     ownOnlyStripped: await probe("https://api.github.com/repos/o/r", bare),
   };
   const { foreignOnlyStripped: f, foreignControl: fc, ownOnlyStripped: own } = observed;
   const ok =
     f.status !== 200 && f.upstream.length === 0 &&
-    fc.status === 200 && fc.upstream.length === 1 && fc.upstream[0].endsWith(" clean") && !fc.idempotencyKeyArrived && fc.echoKept &&
-    own.status === 200 && own.upstream.length === 1 && own.upstream[0].endsWith(" credentialed") && !own.idempotencyKeyArrived;
-  return { verdict: verdict(ok), expected: { foreignOnlyStripped: "refused, 0 upstream", foreignControl: "200, no credential, Idempotency-Key stripped, other headers kept", ownOnlyStripped: "200, credentialed, Idempotency-Key stripped" }, observed };
+    fc.status === 200 && fc.upstream.length === 1 && fc.upstream[0].endsWith(" clean") && !fc.replayKeyArrived && fc.echoKept &&
+    own.status === 200 && own.upstream.length === 1 && own.upstream[0].endsWith(" credentialed") && !own.replayKeyArrived;
+  return { verdict: verdict(ok), expected: { foreignOnlyStripped: "refused, 0 upstream", foreignControl: "200, no credential, both replay keys stripped, other headers kept", ownOnlyStripped: "200, credentialed, both replay keys stripped" }, observed };
 };
 
 /** G7: the `type: file` token is read once per injector process; a rewrite is not used (the chain never refreshes it). */
@@ -1852,8 +1854,9 @@ async function graphqlBurst(c: Chain, body: string, count: number): Promise<{ st
   return { statuses, ms: r.ms };
 }
 
-/** 11 large git requests to a public repository, held by the upstream until all are in: every copy the hook and the injector keep
- *  of a body is in memory at once. The hook does not parse such a body, so this is the cost of carrying it. 11 is a load and not
+/** 11 large git requests to a public repository, held by the upstream until all are in: every copy the injector keeps
+ *  of a body is in memory at once. The hook has answered by then: its peak depends on how many bodies arrive together. It does not
+ *  parse such a body, so this is the cost of carrying it. 11 is a load and not
  *  a worst case: nothing limits how many bodies a session holds open yet (a condition of the switch-on, #13946). */
 async function heldBurst(c: Chain) {
   const file = join(c.home, "held-body");
@@ -2210,13 +2213,21 @@ async function startWithPortTaken(held: keyof typeof HELD_PORTS) {
 }
 
 ROWS["port-taken-once"] = async () => {
-  const observed = { tunnel: await startWithPortTaken("tunnel"), metrics: await startWithPortTaken("metrics") };
+  type Start = Awaited<ReturnType<typeof startWithPortTaken>>;
+  // The injector ended as expected and no second start was made: a slow host left too little time, or the first processes stayed.
+  const noSecondStart = (o: Start) => o.lines.some((l) => l.op === "spawn-step-failed" && l.reason === "injector-exit-zero" && l.attempts === 1);
+  const slow: Start[] = [];
+  const once = async (which: Parameters<typeof startWithPortTaken>[0]) => {
+    const o = await startWithPortTaken(which);
+    if (!noSecondStart(o)) return o;
+    // That outcome says nothing about the second start, so it is tried once more, and shown. No other outcome is.
+    slow.push(o);
+    return startWithPortTaken(which);
+  };
+  const observed = { tunnel: await once("tunnel"), metrics: await once("metrics"), slow };
   const expected = { live: true, status: 200, starts: 2, lines: [{ op: "spawn-retry", step: null, reason: "injector-exit-zero", attempts: 2 }] };
-  const both = Object.values(observed);
-  // The injector ended as expected and no second start was made: too little time left, or the first processes stayed.
-  if (both.some((o) => o.lines.some((l) => l.op === "spawn-step-failed" && l.reason === "injector-exit-zero" && l.attempts === 1))) {
-    return { verdict: "error", error: `no second start was made: ${JSON.stringify(observed)}` };
-  }
+  const both = [observed.tunnel, observed.metrics];
+  if (both.some(noSecondStart)) return { verdict: "error", error: `no second start was made, twice: ${JSON.stringify(observed)}` };
   return { verdict: verdict(both.every((o) => isDeepStrictEqual({ live: o.live, status: o.status, starts: o.starts, lines: o.lines }, expected))), expected, observed };
 };
 
@@ -3099,7 +3110,7 @@ async function packNpmPackage(): Promise<Buffer> {
   writeFileSync(join(dir, "package", "package.json"), JSON.stringify({ name: NPM_PACKAGE, version: "1.0.0" }));
   const out = join(dir, "package.tgz");
   const r = await run("tar", ["-czf", out, "-C", dir, "package"], { env: { PATH: process.env.PATH } });
-  if (r.rc !== 0) throw new Error(`the npm package was not packed: ${r.stderr.slice(0, 200)}`);
+  if (r.rc !== 0) throw new Error(`the npm package was not packed: ${short(r.stderr, 200)}`);
   return readFileSync(out);
 }
 
@@ -3201,9 +3212,9 @@ async function main(): Promise<number> {
   const fixture = join(S.work, "gitfx");
   mkdirSync(fixture, { recursive: true, mode: 0o700 });
   const setup = await run("bash", [CLIENTS, "setup-repo", gitRoot], { env: { PATH: process.env.PATH, PROBE_FIXTURE: fixture }, timeoutMs: 120_000 });
-  if (setup.rc !== 0) throw new Error(`setup-repo failed: ${setup.stderr.slice(0, 400)}`);
+  if (setup.rc !== 0) throw new Error(`setup-repo failed: ${short(setup.stderr, 400)}`);
   const surface = await run("bash", [CLIENTS, "setup-read-surface", gitRoot, LFS_OID, String(LFS_FILE.length)], { env: { PATH: process.env.PATH, PROBE_FIXTURE: fixture } });
-  if (surface.rc !== 0) throw new Error(`setup-read-surface failed: ${surface.stderr.slice(0, 400)}`);
+  if (surface.rc !== 0) throw new Error(`setup-read-surface failed: ${short(surface.stderr, 400)}`);
   npmTarball = await packNpmPackage();
   const upstream = await startUpstream(gitRoot, fixture);
   S.upstreamPort = (upstream.address() as net.AddressInfo).port;

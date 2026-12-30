@@ -12,7 +12,8 @@ import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { EGRESS_HOOK_BUNDLE, EGRESS_INJECTOR_PATH, HOOK_ENV_KEYS } from "@/server/egress-chain";
+import { VEND_BODY_CAP_BYTES } from "@/server/credential-broker/vend-limits";
+import { EGRESS_HOOK_BUNDLE, EGRESS_INJECTOR_PATH, HOOK_ENV_KEYS, HOOK_MAX_OLD_SPACE_MB, HOOK_MAX_SEMI_SPACE_MB } from "@/server/egress-chain";
 import { CHOOM_BIN, PRLIMIT_BIN } from "@/server/prlimit-bin";
 
 import { stripComments } from "../../approval/source-scan";
@@ -32,7 +33,7 @@ describe("the hook's spawn constants", () => {
     const m = /const INJECTOR_ENV: Readonly<Record<string, string>> = Object\.freeze\(\{([^}]*)\}\);/.exec(MAIN);
     expect(m).not.toBeNull();
     const entries = [...`,${m?.[1] ?? ""}`.matchAll(/,\s*(\w+)\s*:\s*"([^"]*)"/g)].map((k) => [k[1], k[2]]);
-    expect(Object.fromEntries(entries)).toEqual({ PATH: "/usr/local/bin:/usr/bin:/bin", GOMEMLIMIT: "64MiB", GOGC: "50" });
+    expect(Object.fromEntries(entries)).toEqual({ PATH: "/usr/local/bin:/usr/bin:/bin", GOMEMLIMIT: "128MiB", GOGC: "50" });
     expect(`,${m?.[1] ?? ""}`.match(/,\s*[^\s,]/g)).toHaveLength(entries.length);
     expect([...HOOK_ENV_KEYS]).toEqual(["PATH"]);
     expect(MAIN).toMatch(/env: \{ \.\.\.INJECTOR_ENV \} as NodeJS\.ProcessEnv,/);
@@ -48,13 +49,25 @@ describe("the hook's spawn constants", () => {
     const probe = readFileSync(join(APP, "test", "infra", "egress-chain", "premise-probe.mjs"), "utf8");
     const go = (text: string) => ["GOMEMLIMIT", "GOGC"].map((k) => new RegExp(`\\b${k}: "([^"]+)"`).exec(text)?.[1]);
     expect(go(probe)).toEqual(go(MAIN));
+    // `extraEnv` comes later in the same object, so a row that passes either name would win over these.
+    expect(probe).not.toMatch(/extraEnv: \{[^}]*\b(?:GOMEMLIMIT|GOGC)\b/);
     expect(go(MAIN)).not.toContain(undefined);
+  });
+
+  it("the container script starts the hook with production's limits, and both scripts render production's body cap (#14436)", () => {
+    const script = (f: string) => readFileSync(join(APP, "test", "infra", "egress-chain", f), "utf8");
+    const container = script("memory-peak-container.mjs");
+    expect(container).toContain(`"--max-old-space-size=${HOOK_MAX_OLD_SPACE_MB}", "--max-semi-space-size=${HOOK_MAX_SEMI_SPACE_MB}", EGRESS_HOOK_PATH`);
+    expect(VEND_BODY_CAP_BYTES % (1024 * 1024)).toBe(0);
+    for (const text of [container, script("premise-probe.mjs")]) expect(text).toMatch(new RegExp(`^const VEND_BODY_CAP_BYTES = ${VEND_BODY_CAP_BYTES / 1024 / 1024} \\* 1024 \\* 1024;$`, "m"));
   });
 
   it("the hook is spawned through the shared CHOOM_BIN (#14436) and PRLIMIT_BIN with --core=0 before node (CTO R2), and each path is spelled once", () => {
     expect(PRLIMIT_BIN).toBe("/usr/bin/prlimit");
     expect(CHAIN).toMatch(/import \{ CHOOM_BIN, PRLIMIT_BIN \} from "\.\/prlimit-bin";/);
     expect(CHAIN).toMatch(/io\.spawn\(CHOOM_BIN, \["-n", "1000", "--", PRLIMIT_BIN, "--core=0", "--", io\.nodePath\(\), `--max-old-space-size=\$\{HOOK_MAX_OLD_SPACE_MB\}`, `--max-semi-space-size=\$\{HOOK_MAX_SEMI_SPACE_MB\}`, rt\.hookPath, HOOK_CHAIN_DIR_FLAG, rt\.dir\]/);
+    // The one place that starts a hook: a second one could leave the launchers out.
+    expect(CHAIN.match(/\bio\s*\.\s*spawn\s*\(/g)).toHaveLength(1);
     expect(CHOOM_BIN).toBe("/usr/bin/choom");
     expect(CHAIN).not.toMatch(/\/usr\/bin\/(?:prlimit|choom)/);
     const c4 = stripComments(readFileSync(join(APP, "server", "c4-render.ts"), "utf8"), "c4-render.ts");

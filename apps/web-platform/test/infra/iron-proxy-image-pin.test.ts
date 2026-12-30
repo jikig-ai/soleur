@@ -3165,6 +3165,17 @@ describe("R17 / AC-R17-preflight — the measure workflow's first slice", () => 
     expect(paths).toContain("plugins/soleur/test/lib/git-fixture-env.sh");
     // CTO chain-root R9 ruling: an SDK bump rewrites the sandbox argv, and AC-L6 must re-run on it.
     expect(paths).toContain("apps/web-platform/infra/sandbox-canary-argv.json");
+    // The launchers every chain starts through (#14436).
+    expect(paths).toContain("apps/web-platform/server/prlimit-bin.ts");
+  });
+
+  it.each(["premise-probe", "session-rows"])("%s runs every row, requires each one to measure, and fails the job when one does not (#14436)", (name) => {
+    const steps = wf().jobs[name].steps.filter((s) => /egress-chain\/measure\.test\.sh/.test(s.run ?? ""));
+    expect(steps).toHaveLength(1);
+    expect(steps[0].run).not.toMatch(/--rows/);
+    expect(steps[0].env?.EGRESS_MEASURE_REQUIRE_REAL).toBe("1");
+    expect(steps[0]).not.toHaveProperty("continue-on-error");
+    expect(wf().jobs[name]).not.toHaveProperty("continue-on-error");
   });
 
   // The AC-L6 rows (session-rows.ts `bwrap-chain-dir`, premise-probe.mjs) do not read the captured argv: they run a fixed

@@ -22,7 +22,7 @@
 // PR-3e: the hook writes a stand-in, and the token replaces it on listed paths only.
 //
 // Usage: premise-probe.mjs --binary <path> --work <empty dir> [--rows a,b,...] [--out <results.json>]
-// Every row prints one line `PREMISE_PROBE row=<id> verdict=<pass|fail|recorded> ...` and the JSON results carry the
+// Every row prints one line `PREMISE_PROBE row=<id> verdict=<pass|fail|error|skipped|inconclusive> ...` and the JSON results carry the
 // observations. Exit 0 when every selected row matches its expectation (the behaviour measured and ruled on
 // 2026-12-11, recorded in knowledge-base/project/specs/archive/20261211-192328-feat-credential-broker-pr3b2-11637/premise-probe-measurements.md),
 // 1 when any row differs (the pinned binary or the environment drifted: re-measure before building on it), 2 on a
@@ -40,7 +40,11 @@ import tls from "node:tls";
 import { fileURLToPath } from "node:url";
 
 import { injectorDenyCidrs } from "./deny-cidrs.mjs";
+import { freePorts } from "./free-ports.mjs";
+import { collections, collectorCost } from "./gc-trace.mjs";
 import { burstProblems, chainBudgetKb, CHAINS_AT_ONCE, createHold, HELD_BODIES, HELD_BODY_BYTES, peakProblems } from "./held-burst.mjs";
+import { scrubSecrets, SECRETS, short } from "./scrub.mjs";
+import { exitCodeOf } from "./verdicts.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DENY_CIDRS = injectorDenyCidrs(join(HERE, "../../../infra/egress-deny-cidrs.txt"));
@@ -191,21 +195,6 @@ function run(cmd, args, { env, timeoutMs = 60_000, input } = {}) {
   });
 }
 
-/** n distinct free loopback ports: every listener is held open until all n are chosen, so none repeats. */
-async function freePorts(n) {
-  const servers = [];
-  for (let i = 0; i < n; i++) {
-    servers.push(await new Promise((resolve, reject) => {
-      const s = net.createServer();
-      s.once("error", reject);
-      s.listen(0, "127.0.0.1", () => resolve(s));
-    }));
-  }
-  const ports = servers.map((s) => s.address().port);
-  await Promise.all(servers.map((s) => new Promise((r) => s.close(r))));
-  return ports;
-}
-
 async function openssl(args) {
   const r = await run("openssl", args, { env: { PATH: process.env.PATH } });
   if (r.rc !== 0) throw new Error(`openssl ${args[0]} failed: ${r.stderr.slice(0, 300)}`);
@@ -320,7 +309,7 @@ function startHook(sockPath, certs) {
     key: readFileSync(certs.serverKey), cert: readFileSync(certs.serverCert), ca: [readFileSync(certs.clientRoot)],
     requestCert: true, rejectUnauthorized: true, ALPNProtocols: ["h2"],
   });
-  server.on("tlsClientError", (err) => S.hookStreamEvents.push({ ev: "tls-client-error", code: err.code ?? null, message: String(err.message).slice(0, 160) }));
+  server.on("tlsClientError", (err) => S.hookStreamEvents.push({ ev: "tls-client-error", code: err.code ?? null, message: short(err.message, 160) }));
   server.on("stream", (stream, headers) => {
     stream.on("error", (e) => S.hookStreamEvents.push({ ev: "stream-error", code: e.code ?? null }));
     if (headers[":path"] === GRPC_RESPONSE_PATH) {
@@ -686,7 +675,7 @@ async function startInjector(binary, certs, overrides = {}) {
   // A clean environment: iron-proxy lets HTTP(S)_PROXY / NO_PROXY override upstream_proxy (internal/config/upstream_proxy.go),
   // and SSL_CERT_FILE is how its Go TLS stack trusts the stub upstream's test root.
   // The two Go settings are production's (`INJECTOR_ENV` in main.ts; spawn-constants.test.ts compares them).
-  const child = spawn(binary, ["-config", cfg], { env: { PATH: "/usr/bin:/bin", GOMEMLIMIT: "64MiB", GOGC: "50", SSL_CERT_FILE: certs.upstreamRoot, ...(overrides.extraEnv ?? {}) }, stdio: ["ignore", "pipe", "pipe"] });
+  const child = spawn(binary, ["-config", cfg], { env: { PATH: "/usr/bin:/bin", GOMEMLIMIT: "128MiB", GOGC: "50", SSL_CERT_FILE: certs.upstreamRoot, ...(overrides.extraEnv ?? {}) }, stdio: ["ignore", "pipe", "pipe"] });
   child.stdout.on("data", (d) => log.push(d));
   child.stderr.on("data", (d) => log.push(d));
   let exited = null;
@@ -732,11 +721,10 @@ async function curl(certs, url, extra = [], timeoutS = 20, proxyUserinfo = "") {
     "-m", String(timeoutS), ...extra, url], { env: { PATH: process.env.PATH }, timeoutMs: (timeoutS + 10) * 1000 });
   const [code, connectCode] = r.stdout.trim().split(" ").map((x) => Number.parseInt(x, 10) || 0);
   // A refused CONNECT has no request status (000): report the CONNECT's own status then.
-  return { status: code || connectCode, requestStatus: code, connectStatus: connectCode, rc: r.rc, ms: r.ms, stderr: r.stderr.trim().slice(0, 300) };
+  return { status: code || connectCode, requestStatus: code, connectStatus: connectCode, rc: r.rc, ms: r.ms, stderr: short(r.stderr) };
 }
 const credentialedUpstream = () => S.upstreamReqs.filter((r) => r.credentialed).length;
-const short = (s) => String(s ?? "").replace(/\s+/g, " ").trim().slice(0, 400);
-const injectorWarnings = (inj) => inj.logText().split("\n").filter((l) => /level=(WARN|ERROR)|"level":"(WARN|ERROR)"/.test(l)).map((l) => short(l.replace(/time=\S+ /, "")).slice(0, 300)).slice(0, 4);
+const injectorWarnings = (inj) => inj.logText().split("\n").filter((l) => /level=(WARN|ERROR)|"level":"(WARN|ERROR)"/.test(l)).map((l) => short(l.replace(/time=\S+ /, ""))).slice(0, 4);
 
 // ── rows ─────────────────────────────────────────────────────────────────────────────────────────────────────
 // Each row returns { verdict, expected, observed }. verdict is computed against `expected`, the measured and ruled
@@ -754,7 +742,7 @@ async function failureRow(binary, certs, mode, expectStatus, { gitToo = false, t
     let git = null;
     if (gitToo) {
       const g = await clients(certs, ["git-ls-remote", "https://github.com/o/r.git"], { timeoutMs: (timeoutS + 5) * 1000 });
-      git = { rc: g.rc, killed: g.killed, ms: g.ms, stdout: short(g.stdout), stderr: short(g.stderr) };
+      git = { rc: g.rc, killed: g.killed, ms: g.ms, stdout: short(g.stdout, 400), stderr: short(g.stderr, 400) };
     }
     await sleep(200);
     const observed = {
@@ -824,7 +812,7 @@ ROWS["never-answering-hook"] = async (binary, certs) => {
     await sleep(500);
     const closes = S.hookStreamEvents.filter((e) => e.ev === "stream-close");
     const observed = {
-      curl: { connectStatus: c.connectStatus, requestStatus: c.requestStatus, rc: c.rc, ms: c.ms, stderr: c.stderr }, git: { rc: g.rc, killedAfterMs: g.ms, signal: g.signal, stdout: short(g.stdout), stderr: short(g.stderr) },
+      curl: { connectStatus: c.connectStatus, requestStatus: c.requestStatus, rc: c.rc, ms: c.ms, stderr: c.stderr }, git: { rc: g.rc, killedAfterMs: g.ms, signal: g.signal, stdout: short(g.stdout, 400), stderr: short(g.stderr, 400) },
       hookCalls: S.hookCalls.filter((h) => h.method !== "CONNECT").length, hookStreamsClosedByInjector: closes.length,
       hookStreamsStillOpen: S.hookOpenStreams.size, upstreamRequests: S.upstreamReqs.length, credentialedUpstream: credentialedUpstream(),
     };
@@ -986,7 +974,7 @@ ROWS["measured-uris"] = async (binary, certs) => {
     const record = async (name, args) => {
       const before = S.hookCalls.length;
       const r = await clients(certs, args, { timeoutMs: 60_000 });
-      steps[name] = { rc: r.rc, stderr: short(r.stderr).slice(0, 200), requests: S.hookCalls.slice(before).map((h) => ({ method: h.method, host: h.host, url: h.url, tunnelTarget: h.tunnelTarget })) };
+      steps[name] = { rc: r.rc, stderr: short(r.stderr, 200), requests: S.hookCalls.slice(before).map((h) => ({ method: h.method, host: h.host, url: h.url, tunnelTarget: h.tunnelTarget })) };
     };
     await record("git ls-remote https://github.com/o/r.git", ["git-ls-remote", "https://github.com/o/r.git"]);
     await record("git ls-remote https://github.com/o/r", ["git-ls-remote", "https://github.com/o/r"]);
@@ -1014,7 +1002,7 @@ ROWS["large-response"] = async (binary, certs) => {
     const dest = join(S.work, "big-clone");
     const r = await clients(certs, ["git-clone", "https://github.com/o/big.git", dest], { timeoutMs: 120_000 });
     const du = await run("du", ["-sk", join(dest, ".git")], { env: { PATH: process.env.PATH } });
-    const observed = { cloneRc: r.rc, stderr: short(r.stderr).slice(0, 300), clonedGitDirKb: Number.parseInt(du.stdout, 10) || null,
+    const observed = { cloneRc: r.rc, stderr: short(r.stderr, 300), clonedGitDirKb: Number.parseInt(du.stdout, 10) || null,
       transformResponseCalls: S.hookResponseCalls - before, upstreamRequests: S.upstreamReqs.length };
     const ok = r.rc === 0 && observed.clonedGitDirKb !== null && observed.clonedGitDirKb > 16 * 1024 && observed.transformResponseCalls >= 1;
     return { verdict: ok ? "pass" : "fail", expected: { cloneRc: 0, clonedGitDirKbAbove: 16 * 1024, transformResponseCalledWithoutTheBody: true }, observed };
@@ -1163,7 +1151,7 @@ ROWS["tunnel-listen-unix-socket"] = async (binary, certs) => {
     const inj = await startInjector(binary, certs, { tunnelListen: value, noWait: true });
     const alive = inj.exited() === null;
     const sockMade = readdirSync(S.work).filter((f) => f.startsWith("tl-") && f.endsWith(".sock"));
-    sub[name] = { config: value.replace(S.work, "<work>"), injectorAliveAfter5s: alive, exit: inj.exited(), socketFilesCreated: sockMade, error: short((inj.logText().match(/.*tunnel listen.*/) ?? [""])[0].replace(S.work, "<work>")).slice(0, 300) };
+    sub[name] = { config: value.replace(S.work, "<work>"), injectorAliveAfter5s: alive, exit: inj.exited(), socketFilesCreated: sockMade, error: short((inj.logText().match(/.*tunnel listen.*/) ?? [""])[0].replace(S.work, "<work>")) };
     await inj.stop();
   }
   const refused = Object.values(sub).every((s) => !s.injectorAliveAfter5s && s.socketFilesCreated.length === 0);
@@ -1204,13 +1192,11 @@ function rssKb(pid) {
   }
 }
 const HOLD_PATH = "/other/pub.git/git-upload-pack";
-/** The live heap in MB after each collection in a `GODEBUG=gctrace=1` log: the last of the three sizes in `4->5->2 MB`. */
-const liveHeapsMb = (log) => [...log.matchAll(/^gc \d+ @.*?\d+->\d+->(\d+) MB/gm)].map((m) => Number(m[1]));
 /** The injector's own peak, with 11 large writes held at once and a hook that hands each body back, as ours does: at most half of
  *  one chain's budget. The session row `rss-budget` has the sum with the real hook, which is what the budget is for. 11 is a load
  *  and not a worst case: nothing in the injector limits how many bodies a session holds open. */
 ROWS["injector-rss"] = async (binary, certs) => {
-  // Only this row's injector logs its collections. The heap is reported, never judged.
+  // Only this row's injector logs its collections. The heap and what the collector cost are reported, never judged.
   const inj = await startInjector(binary, certs, { extraEnv: { GODEBUG: "gctrace=1" } });
   const budgetKb = chainBudgetKb(CHAINS_AT_ONCE) / 2;
   try {
@@ -1222,15 +1208,19 @@ ROWS["injector-rss"] = async (binary, certs) => {
     writeFileSync(bodyFile, Buffer.alloc(VEND_BODY_CAP_BYTES, 0x63));
     for (let i = 0; i < 3; i++) await curl(certs, "https://api.github.com/repos/o/r/issues", ["-X", "POST", "--data-binary", `@${bodyFile}`]);
     const beforeBurst = rssKb(inj.child.pid);
-    const heapBeforeMb = liveHeapsMb(inj.logText()).at(-1) ?? null;
+    const gcBefore = collections(inj.logText());
 
     resetRecords();
     S.hookMode = "continue-with-body";
     writeFileSync(bodyFile, Buffer.alloc(HELD_BODY_BYTES, 0x63));
     let whileHeld = null;
-    S.hold = createHold({ whileFull: () => { whileHeld = { ...rssKb(inj.child.pid), liveHeapMb: liveHeapsMb(inj.logText()).at(-1) ?? null }; } });
+    // The heap "while held" is the last finished collection's: the number of them since the burst began says how fresh it is.
+    const sinceBurst = () => collections(inj.logText()).slice(gcBefore.length);
+    S.hold = createHold({ whileFull: () => { whileHeld = { ...rssKb(inj.child.pid), liveHeapMb: collections(inj.logText()).at(-1)?.liveMb ?? null, collectionsSinceBurst: sinceBurst().length }; } });
+    const burstBegan = now();
     const answers = await Promise.all(Array.from({ length: HELD_BODIES }, () =>
       curl(certs, `https://github.com${HOLD_PATH}`, ["-X", "POST", "-H", "Content-Type: application/x-git-upload-pack-request", "-H", "Expect:", "--data-binary", `@${bodyFile}`], 60)));
+    const collector = collectorCost(sinceBurst(), now() - burstBegan);
     const after = rssKb(inj.child.pid);
     const burst = { sent: answers.length, statuses: answers.map((a) => a.status), hold: S.hold.result() };
     // Without the body in the hook's reply the injector holds one copy less, and the row would measure another hook than ours.
@@ -1239,7 +1229,7 @@ ROWS["injector-rss"] = async (binary, certs) => {
     const problems = [...burstProblems(burst), ...peakProblems({ injector: peakKb }, budgetKb), ...(returned === burst.sent ? [] : [`the hook handed back ${returned} bodies`])];
     const observed = {
       binarySha256: S.binarySha256, idleKb: idle, beforeBurstKb: beforeBurst, whileHeldKb: whileHeld, afterKb: after, peakKb, budgetKb, headroomKb: budgetKb - peakKb,
-      liveHeapMb: { before: heapBeforeMb, whileHeld: whileHeld?.liveHeapMb ?? null, most: Math.max(0, ...liveHeapsMb(inj.logText())) }, bodyBytes: HELD_BODY_BYTES, burst, returned, problems,
+      liveHeapMb: { before: gcBefore.at(-1)?.liveMb ?? null, whileHeld: whileHeld?.liveHeapMb ?? null, most: Math.max(0, ...collections(inj.logText()).map((c) => c.liveMb)) }, collector, bodyBytes: HELD_BODY_BYTES, burst, returned, problems,
     };
     return { verdict: problems.length ? "fail" : "pass", expected: { peakKbAtMost: budgetKb, heldAtOnce: HELD_BODIES, purpose: "half of the R16 per-chain budget; the sum with the hook is rss-budget" }, observed };
   } finally {
@@ -1291,8 +1281,8 @@ ROWS["bwrap-dev-shm"] = async () => {
     const control = await bw([]);
     const visible = (r) => (r.rc === 0 ? /rc=0/.test(r.stdout) : null);
     const observed = {
-      sdkArgOrder: { bwrapRc: r0(sdkOrder), markerVisible: visible(sdkOrder), stderr: short(sdkOrder.stderr).slice(0, 200) },
-      controlWithoutDev: { bwrapRc: r0(control), markerVisible: visible(control), stderr: short(control.stderr).slice(0, 200) },
+      sdkArgOrder: { bwrapRc: r0(sdkOrder), markerVisible: visible(sdkOrder), stderr: short(sdkOrder.stderr, 200) },
+      controlWithoutDev: { bwrapRc: r0(control), markerVisible: visible(control), stderr: short(control.stderr, 200) },
     };
     if (observed.sdkArgOrder.markerVisible === null || observed.controlWithoutDev.markerVisible === null) return { verdict: "inconclusive", expected: { sdkArgOrder: false, control: true }, observed };
     const ok = observed.sdkArgOrder.markerVisible === false && observed.controlWithoutDev.markerVisible === true;
@@ -1583,6 +1573,10 @@ async function main() {
     return 2;
   }
   const rows = args.rows ?? ORDER;
+  if (!rows.length) {
+    console.error("premise-probe: no rows to run");
+    return 64;
+  }
   const unknown = rows.filter((r) => !ROWS[r]);
   if (unknown.length) {
     console.error(`premise-probe: unknown rows: ${unknown.join(",")}; known: ${ORDER.join(",")}`);
@@ -1601,6 +1595,7 @@ async function main() {
   S.decoy = `probedecoy_${randomBytes(18).toString("hex")}`;
   S.standIn = `soleur-stand-in-${randomBytes(16).toString("hex")}`;
   S.upstreamCred = randomBytes(18).toString("hex");
+  for (const value of [S.decoy, S.upstreamCred]) SECRETS.add(value);
   for (const d of ["home", "gh", "gitfx", "certs", "git"]) mkdirSync(join(S.work, d), { recursive: true, mode: 0o700 });
 
   const cd = join(S.work, "certs");
@@ -1624,7 +1619,7 @@ async function main() {
   };
 
   const setup = await clients(certs, ["setup-repo", join(S.work, "git")]);
-  if (setup.rc !== 0) throw new Error(`setup-repo failed: ${setup.stderr.slice(0, 400)}`);
+  if (setup.rc !== 0) throw new Error(`setup-repo failed: ${short(setup.stderr, 400)}`);
   const hook = await startHook(certs.hookSocket, certs);
   const upstream = await startUpstream(certs, join(S.work, "git"), join(S.work, "gitfx"));
   S.ports.upstream = upstream.address().port;
@@ -1644,19 +1639,16 @@ async function main() {
     try {
       r = await ROWS[id](args.binary, certs);
     } catch (e) {
-      r = { verdict: "error", error: String(e?.stack ?? e).slice(0, 800) };
+      r = { verdict: "error", error: short(e?.stack ?? e, 800) };
     }
     results.rows[id] = r;
-    console.log(`PREMISE_PROBE row=${id} verdict=${r.verdict}${r.verdict === "error" ? ` error=${short(r.error).slice(0, 200)}` : ""}`);
-    // A row that measured nothing is not a pass where every row is required (the workflow sets the variable).
-    const unmeasured = ["skipped", "inconclusive"].includes(r.verdict) && process.env.EGRESS_MEASURE_REQUIRE_REAL === "1";
-    if (r.verdict === "fail" || unmeasured) worst = Math.max(worst, 1);
-    if (r.verdict === "error") worst = 2;
+    console.log(`PREMISE_PROBE row=${id} verdict=${r.verdict}${r.verdict === "error" ? ` error=${short(r.error, 200)}` : ""}`);
+    worst = Math.max(worst, exitCodeOf(r.verdict, process.env.EGRESS_MEASURE_REQUIRE_REAL === "1"));
   }
   results.finishedAt = new Date().toISOString();
   const json = JSON.stringify(results, null, 2);
-  // The decoy and the upstream-only credential are random per run and never printed; scrub them from the record anyway.
-  const safe = json.split(S.decoy).join("<decoy>").split(S.upstreamCred).join("<upstream-cred>");
+  // The credentials are random per run and never printed; scrub them from the record anyway.
+  const safe = scrubSecrets(json, SECRETS);
   if (args.out) writeFileSync(args.out, safe);
   else console.log(safe);
   hook.close();
@@ -1667,6 +1659,6 @@ async function main() {
 }
 
 main().then((rc) => process.exit(rc), (e) => {
-  console.error(`premise-probe: harness error: ${e?.stack ?? e}`);
+  console.error(`premise-probe: harness error: ${short(e?.stack ?? e, 2000)}`);
   process.exit(2);
 });

@@ -21,7 +21,8 @@
  * Readiness (CTO 2026-12-11 Q6, 2026-12-30 B): the chain is ready when the injector (a process in the hook's group whose argv is
  * the constant spawn path and this chain's config) is alive, a TCP connect to its `tunnel_listen` succeeds, and the sockets
  * listening on all four of its ports are its own file descriptors (`/proc/net/tcp` inode in `/proc/<pid>/fd`), so a squatter on
- * a port is not "ready". The probe's answer comes after that. Any end before the arm is `spawn-failed`; after it, `chain-dead`.
+ * a port is not "ready". The probe's answer comes after that. An end before the arm is `spawn-failed`, unless
+ * the second start below succeeds; after it, `chain-dead`.
  *
  * The second start (#14436, CTO Q2 and A to G of 2026-12-30): the injector ends with code 0 when one of its listeners cannot start
  * (probe row `listen-port-taken`), so that end alone, before the arm, is tried once more on four new ports with the same
@@ -128,9 +129,9 @@ export const CHAIN_REFUSED_STAGES = Object.freeze([
 ] as const);
 export type ChainRefusedStage = (typeof CHAIN_REFUSED_STAGES)[number];
 
-/** The spawn step a `spawn-failed` happened at: a closed set, logged (never in Sentry) for the Phase 10 rows. */
-/** What ended a start, as it was seen (a closed set; the `reason` of `spawn-retry` and `spawn-step-failed`). */
+/** What ended a start, as it was seen (a closed set; the `reason` of `spawn-retry` and `spawn-step-failed`; never in Sentry). */
 type StartFailReason = "injector-exit-zero" | "injector-exit-error" | "injector-signal" | "injector-spawn" | "hook-gone" | "timeout";
+/** The spawn step a `spawn-failed` happened at: a closed set, logged (never in Sentry) for the Phase 10 rows. */
 type SpawnStep = "chain-cap" | "root" | "tmpfs" | "certs" | "render" | "hook" | "handshake" | "readiness" | "probe" | "arm";
 
 /** Where chain directories live: tmpfs, so the token and keys never reach a disk (R9). */
@@ -182,7 +183,7 @@ const PORT_DRAWS = 16;
 /** Maximum concurrent in-flight hook channel requests per chain (CTO T4, S-F4 / CLO L31(c)). */
 export const MAX_CHANNEL_IN_FLIGHT_REQUESTS = 64;
 /** Maximum concurrent active (`starting` or `live`) brokered egress chains per web-platform process (CTO R16 / CTO-1, #13946 item 8a). Two
- *  and not four since #14436: one chain takes about 400 MiB while a session has 11 large bodies open. The cap is per server, so it
+ *  and not four since #14436: one chain takes 320 to 430 MiB, by injector build, while a session has 11 large bodies open. The cap is per server, so it
  *  must be sized again before the first customer (CPO ruling, 2026-12-30). */
 export const MAX_CONCURRENT_EGRESS_CHAINS = 2;
 
@@ -364,8 +365,6 @@ interface ChainRuntime {
   injectorPid: number | null;
   /** Set once the hook reported the injector gone (fault `injector-spawn` / `injector-exit`). */
   injectorGone: boolean;
-  /** Which start of this chain the runtime belongs to. Each has its own: a late event of the first cannot reach the second. */
-  attempt: 1 | 2;
   /** The first cause seen of this start's failure. `onStartFailed` ends the wait for the probe's answer. */
   failReason: StartFailReason | null;
   onStartFailed: (() => void) | null;
@@ -1387,7 +1386,8 @@ async function drawPorts(io: EgressChainIo, not: InjectorPorts | null): Promise<
   return { tunnelPort, httpPort, httpsPort, metricsPort };
 }
 
-function newRuntime(io: EgressChainIo, dir: string, deps: EgressChainChannelDeps, attempt: 1 | 2): ChainRuntime {
+/** One per start: a late event of the first cannot reach the second. */
+function newRuntime(io: EgressChainIo, dir: string, deps: EgressChainChannelDeps): ChainRuntime {
   return {
     io,
     dir,
@@ -1396,7 +1396,6 @@ function newRuntime(io: EgressChainIo, dir: string, deps: EgressChainChannelDeps
     pgid: 0,
     injectorPid: null,
     injectorGone: false,
-    attempt,
     failReason: null,
     onStartFailed: null,
     token: null,
@@ -1463,7 +1462,7 @@ export async function spawnEgressChain(input: EgressChainSpawnInput, ioOverrides
   const rec: ChainRecord = { conversationId, generation: registry.generation, state: "starting", cause: null, stage: null, rt: null };
   registry.chains.set(conversationId, rec);
   const chainId = randomBytes(16).toString("hex");
-  const first = newRuntime(io, join(io.root, chainId), input.channel, 1);
+  const first = newRuntime(io, join(io.root, chainId), input.channel);
   /** Disposed (or superseded) while starting: the teardown already released whatever was registered. */
   const gone = () => registry.chains.get(conversationId) !== rec || rec.state !== "starting";
 
@@ -1528,6 +1527,8 @@ export async function spawnEgressChain(input: EgressChainSpawnInput, ioOverrides
     writeSecret(first.dir, CHAIN_FILES.hookServerKey, hookServer.keyPem);
     writeSecret(first.dir, CHAIN_FILES.hookClientRoot, clientRoot.certPem);
     writeSecret(first.dir, INJECTOR_FILES.token, minted.token);
+    // Both starts share this limit until they are ready. The first probe's answer has its own (`FIRST_PROBE_TIMEOUT_MS`).
+    const deadline = io.now() + READY_TIMEOUT_MS;
     /** One start: the config, the hook, the injector, the first probe. `rt` is a parameter, so the old hook's handlers keep theirs. */
     const start = async (rt: ChainRuntime, ports: InjectorPorts): Promise<"ready" | "disposed"> => {
       step = "render";
@@ -1622,7 +1623,8 @@ export async function spawnEgressChain(input: EgressChainSpawnInput, ioOverrides
         () => gone() || hookGone(rt) || rt.injectorGone || rt.channel === null,
       );
       if (gone()) return "disposed";
-      if (!ready) {
+      // A last check that came back ready can have outlived the hook: nothing would answer the probe.
+      if (!ready || rt.failReason !== null) {
         noteStartFailed(rt, "timeout");
         throw new SpawnFailure("spawn-failed", "readiness");
       }
@@ -1655,8 +1657,6 @@ export async function spawnEgressChain(input: EgressChainSpawnInput, ioOverrides
       return "ready";
     };
 
-    // Both starts share this one limit.
-    const deadline = io.now() + READY_TIMEOUT_MS;
     let rt = first;
     let tunnelPort = firstPorts.tunnelPort;
     try {
@@ -1678,7 +1678,7 @@ export async function spawnEgressChain(input: EgressChainSpawnInput, ioOverrides
       if (gone()) return { ok: false, stage: "disposed" };
       if (ports === null) throw failure;
       // From here to the spawn in one tick: the runtime, the token and the files change together.
-      const second = newRuntime(io, first.dir, input.channel, 2);
+      const second = newRuntime(io, first.dir, input.channel);
       second.token = first.token;
       second.expiresAt = first.expiresAt;
       first.token = null;
@@ -1697,12 +1697,12 @@ export async function spawnEgressChain(input: EgressChainSpawnInput, ioOverrides
       throw new SpawnFailure("spawn-failed", "arm");
     }
     if (gone()) return { ok: false, stage: "disposed" };
-    if (hookGone(rt) || rt.injectorGone || rt.routeLatched) throw new SpawnFailure("spawn-failed", "arm");
+    if (hookGone(rt) || rt.channel === null || rt.injectorGone || rt.routeLatched) throw new SpawnFailure("spawn-failed", "arm");
 
     rec.state = "live";
     rt.liveAt = io.now();
-    if (rt.attempt === 2) {
-      log.warn({ feature: "egress-chain", op: "spawn-retry", session: conversationId, reason: first.failReason, attempts: rt.attempt }, "egress chain started on the second attempt");
+    if (rt !== first) {
+      log.warn({ feature: "egress-chain", op: "spawn-retry", session: conversationId, reason: first.failReason, attempts: 2 }, "egress chain started on the second attempt");
     }
     rt.watchdog = io.setInterval(() => watchdogTick(rec, rt), WATCHDOG_INTERVAL_MS);
     rt.expiryTimer = io.setTimeout(
@@ -1720,7 +1720,7 @@ export async function spawnEgressChain(input: EgressChainSpawnInput, ioOverrides
     rec.stage = failure.stage;
     const held = rec.rt;
     // Before the release, whose kill makes the hook exit. Absent while no hook has started.
-    const attemptFields = held && (held.attempt === 2 || held.pgid > 0) ? { attempts: held.attempt, ...(held.failReason ? { reason: held.failReason } : {}) } : {};
+    const attemptFields = held && (held !== first || held.pgid > 0) ? { attempts: held === first ? 1 : 2, ...(held.failReason ? { reason: held.failReason } : {}) } : {};
     rec.rt = null;
     if (held) releaseRuntime(rec, held);
     else
