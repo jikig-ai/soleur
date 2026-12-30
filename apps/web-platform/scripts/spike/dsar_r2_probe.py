@@ -2,6 +2,7 @@
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 import json
 import os
 from pathlib import Path
@@ -88,25 +89,18 @@ def retire_attempt(retirement, observer, bucket, key, known_uploads):
     target = {"Bucket": bucket, "Key": key}
     upload_ids = known_uploads | discover_uploads(observer, bucket, key)
     for upload_id in sorted(upload_ids):
-        try:
+        with suppress(MissingUpload):
             retirement.abort_multipart_upload(**target, UploadId=upload_id)
-        except MissingUpload:
-            pass
     for upload_id in sorted(upload_ids):
-        try:
+        with suppress(MissingUpload):
             observer.list_parts(**target, UploadId=upload_id, MaxParts=1)
-        except MissingUpload:
-            continue
-        raise Unresolved("upload ID still exists after abort")
+            raise Unresolved("upload ID still exists after abort")
 
     retirement.delete_object(**target)
     if discover_uploads(observer, bucket, key):
         raise Unresolved("an upload appeared during reconciliation")
-    try:
+    with suppress(MissingObject):
         observer.head_object(**target)
-    except MissingObject:
-        pass
-    else:
         raise Unresolved("object still readable after deletion")
     observed = observer.list_objects_v2(Bucket=bucket, Prefix=key, MaxKeys=1)
     if observed["IsTruncated"] or observed.get("Contents"):
@@ -198,11 +192,8 @@ def exercise(mode, journal, endpoint, bucket, coordinator, retirement, observer)
     next_part = signed_part(coordinator, target, upload_id, 2)
     outcomes = race_abort(coordinator, retirement, target, upload_id, etag, next_part)
     removed = retire_attempt(retirement, observer, bucket, key, {upload_id})
-    try:
+    with suppress(MissingUpload):
         upload_part(next_part)
-    except MissingUpload:
-        pass
-    else:
         raise Unresolved("stale write accepted after reconciliation")
     return {
         "race": outcomes,

@@ -126,6 +126,8 @@ provisioning/
 
 # Ephemeral capture scripts (sdk-probe)
 apps/web-platform/scripts/capture-*
+# This reviewed collector is source code and must survive fixture indexing.
+!apps/web-platform/scripts/capture-codex-dev-catalog.mjs
 artifacts/
 
 # Stage 0 spike throwaway workspace + raw-run artifacts

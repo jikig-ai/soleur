@@ -9,6 +9,7 @@ block further work; they are not automatically deleted. File I/O and injected
 callbacks may block or cross deadlines; post-checks do not undo written bytes.
 This is not evidence of durable erasure, isolation, or retention compliance.
 """
+from contextlib import suppress
 import fcntl
 import hashlib
 import json
@@ -248,14 +249,14 @@ class ReceiptStore:
         except Exception: raise Refused('refused') from None
         finally:
             if receipt_fd is not None:
-                try: os.close(receipt_fd)
-                except OSError: pass
+                with suppress(OSError):
+                    os.close(receipt_fd)
             if pending_fd is not None:
-                try: os.close(pending_fd)
-                except OSError: pass
+                with suppress(OSError):
+                    os.close(pending_fd)
             if locked:
-                try: fcntl.flock(self.lock, fcntl.LOCK_UN)
-                except OSError: pass
+                with suppress(OSError):
+                    fcntl.flock(self.lock, fcntl.LOCK_UN)
             self.thread_lock.release()
 
     def status(self): return self._call('status')

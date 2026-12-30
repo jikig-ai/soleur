@@ -5884,3 +5884,23 @@
   The existing issuance migration failed all five expiry controls as
   expected. The prototype passed them, but it does not qualify hosted
   renewal, retention or issuance. No shared database writes were made.
+
+### Offline runner review and CI repairs on 2026-12-30
+
+- Independent security and data reviews covered the complete migration
+  runner at `6afcd1491e`. Replacing 165, 169 and 170 with 219, 223 and
+  224 in the previously reviewed runner reproduces its exact bytes. The
+  auth guard changed only in a comment. The offline source pin is now
+  `cd6501337810c74d92b3853582624522a2d1ab464cf76ee2c3ef5bfe26a78871`.
+  All eight rehearsal cases passed. This review covers only those bytes.
+  Execution, shared ledger reconciliation and runtime qualification remain
+  blocked. Any future execution must isolate credentials and processes,
+  including the database URL in process arguments, Git fetch and reload.
+- Standalone run 52728403209 passed both web test shards, typecheck,
+  Bun, build and E2E. Script repairs cover the catalog fixture, the
+  preflight recovery document dependency, the removed psql pipe, explicit
+  test certificate identifiers and expected Python cleanup errors.
+  Local checks passed 109 checkout assertions, 121 tempfile assertions,
+  36 catalog and containment tests, 49 offline Python tests and the
+  producer sweep with 516 triples. Rerun standalone CI on the pushed head.
+  Keep the database-writing PR workflow skipped.

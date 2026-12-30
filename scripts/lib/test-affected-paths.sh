@@ -4850,6 +4850,7 @@ AFFECTED_SCRIPTS_LINT_SHELL_TRACE_CREDENTIAL_REFUSAL_PATHS=(
   ".claude/"
   ".github/"
   "glob:knowledge-base/**.sh"
+  "knowledge-base/project/learnings/2026-05-22-schema-vs-ledger-drift-on-dev-supabase.md"  # preflight-schema-vs-ledger.sh recovery diagnostic
   "plugins/"
   "scripts/"
   "test/"

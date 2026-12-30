@@ -5,6 +5,7 @@ No request can supply a receipt body or path. There is no deletion command,
 network, authorization, trusted clock, independent epoch or restoration proof.
 Use only with a fresh empty disposable directory initialized by the test harness.
 """
+from contextlib import suppress
 import importlib.util
 import json
 import pathlib
@@ -70,7 +71,6 @@ if __name__ == '__main__':
             raise ValueError('invalid')
         serve(sys.argv[1])
     except Exception:
-        try:
+        # The client may already have closed the reply channel.
+        with suppress(OSError, ValueError):
             reply('refused')
-        except Exception:
-            pass

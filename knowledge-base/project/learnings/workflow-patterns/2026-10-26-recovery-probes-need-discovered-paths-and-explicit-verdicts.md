@@ -75,3 +75,19 @@ of using a cached absolute path. This version names the PR field
 and request the exact supported field. When the sandbox blocks API access,
 repeat the same read-only query with escalation rather than interpreting the
 connectivity error as an empty result.
+
+### Offline qualification after a main refresh
+
+The migration runner's reviewed digest covers its exact source bytes. Renaming
+migrations changes that digest even if the SQL stays identical. Compare the
+complete runner and guard with the previous review, obtain independent data
+and security reviews, and rerun the blocked historical fixture and mutations
+before accepting the new offline recipe. This does not authorize an apply.
+
+For a synthetic TLS handshake that fails with a missing authority key
+identifier, give the fixture CA a subject key identifier and explicitly
+link the leaf to it. Keep certificate and hostname verification enabled.
+Local socket and archive subprocess refusals need an isolated retry with
+those operations available. A killed selection process that produces zero
+rows makes every downstream coverage comparison inconclusive. Retry just
+that suite with a bounded enumeration deadline and verify the CI verdict.

@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { rootCertificates } from "node:tls";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { gitFixtureEnv } from "../../../../plugins/soleur/test/lib/git-fixture-env";
 import { dopplerEnvironment, parseArguments, preparePinnedDriver, runCapture, SECTIONS } from "../../scripts/capture-codex-dev-catalog.mjs";
 
 const SHA = "a".repeat(40);
@@ -26,7 +27,9 @@ function fixture() {
   writeFileSync(join(packageRoot, "package.json"), JSON.stringify({ name: "postgres", version: "3.4.9", type: "module", exports: { import: "./src/index.js" } }));
   writeFileSync(join(packageRoot, "src", "index.js"), "export default function postgres() {}\n");
   const driverArchive = join(root, "postgres-3.4.9.tgz");
-  execFileSync("tar", ["-czf", driverArchive, "-C", root, "package"]);
+  execFileSync("tar", ["-czf", driverArchive, "-C", root, "package"], {
+    env: { NODE_ENV: "test", PATH: "/usr/bin:/bin", HOME: "/nonexistent" },
+  });
   chmodSync(driverArchive, 0o600);
   const driverIntegrity = `sha512-${createHash("sha512").update(readFileSync(driverArchive)).digest("base64")}`;
   mkdirSync(join(root, "apps", "web-platform"), { recursive: true });
@@ -125,7 +128,13 @@ describe("dormant shared-dev catalog capture", () => {
       mkdirSync(join(f.root, file, ".."), { recursive: true });
       writeFileSync(join(f.root, file), file.endsWith(".json") ? JSON.stringify({ packages: { "node_modules/postgres": { version: "3.4.9", resolved: "https://registry.npmjs.org/postgres/-/postgres-3.4.9.tgz", integrity: f.options.driverIntegrity } } }) : "// synthesized source\n");
     }
-    const git = (args: string[]) => execFileSync("git", ["-C", f.root, "-c", "core.hooksPath=/dev/null", ...args], { env: { NODE_ENV: "test", PATH: "/usr/bin:/bin", HOME: "/nonexistent", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" }, encoding: "utf8" }).trim();
+    // Keep the fixture's Git protections without passing unrelated host credentials.
+    const gitSettings = Object.fromEntries(Object.entries(gitFixtureEnv(f.root))
+      .filter(([name]) => name.startsWith("GIT_") || name === "XDG_CONFIG_HOME"));
+    const git = (args: string[]) => execFileSync("git", ["-C", f.root, "-c", "core.hooksPath=/dev/null", ...args], {
+      env: { ...gitSettings, NODE_ENV: "test", PATH: "/usr/bin:/bin", HOME: "/nonexistent" },
+      encoding: "utf8",
+    }).trim();
     git(["init", "-q"]);
     git(["add", "--", ...paths]);
     git(["-c", "user.name=Synthetic", "-c", "user.email=fixture@example.com", "commit", "-qm", "synthetic source"]);

@@ -1,3 +1,4 @@
+from contextlib import suppress
 import importlib.util
 import json
 import os
@@ -219,10 +220,9 @@ class Tests(unittest.TestCase):
 
     def test_marker_removed_after_write_prevents_publication(self):
         def clock():
-            try:
+            with suppress(FileNotFoundError):
                 if os.stat('receipt', dir_fd=self.directory).st_size:
                     os.unlink('reservation-pending', dir_fd=self.directory)
-            except FileNotFoundError: pass
             return (100, 101)
         with self.store(clock=clock) as s:
             with self.assertRaises(module.Refused): s.write(b'synthetic')
@@ -234,14 +234,13 @@ class Tests(unittest.TestCase):
         changed = False
         def clock():
             nonlocal changed
-            try:
+            with suppress(FileNotFoundError):
                 if not changed and os.stat('receipt', dir_fd=self.directory).st_size:
                     changed = True
                     os.rename('receipt', 'old-receipt', src_dir_fd=self.directory, dst_dir_fd=self.directory)
                     fd = os.open('receipt', os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600, dir_fd=self.directory)
                     try: os.write(fd, b'synthetic')
                     finally: os.close(fd)
-            except FileNotFoundError: pass
             return (100, 101)
         with self.store(clock=clock) as s:
             with self.assertRaises(module.Refused): s.write(b'synthetic')

@@ -1,7 +1,7 @@
 """Run shipped account-export handlers against disposable PostgREST and PostgreSQL."""
 
 from base64 import urlsafe_b64encode
-from contextlib import ExitStack
+from contextlib import ExitStack, closing, suppress
 from hashlib import sha256
 from hmac import digest
 from http.client import HTTPConnection
@@ -195,15 +195,10 @@ def run():
         rest_socket = socket_dir / "rest.sock"
         deadline = monotonic() + 12
         while True:
-            connection = UnixHTTPConnection(rest_socket)
-            try:
+            with closing(UnixHTTPConnection(rest_socket)) as connection, suppress(FileNotFoundError, ConnectionRefusedError):
                 connection.request("GET", "/")
                 if connection.getresponse().status == 200:
                     break
-            except (FileNotFoundError, ConnectionRefusedError):
-                pass
-            finally:
-                connection.close()
             if monotonic() >= deadline:
                 subprocess.run(["docker", "logs", "--tail", "20", container], check=True, timeout=10)
                 raise RuntimeError("Disposable PostgREST did not become ready")

@@ -12,6 +12,7 @@ the substitute while the listening descriptor still references the original.
 This fixture cannot establish pathname identity or protect clients against that
 substitution. Never use it in production or as an authority or vault fence.
 """
+from contextlib import suppress
 import os
 import socket
 import stat
@@ -48,11 +49,8 @@ def serve_once(directory_fd, allowed_uid, seconds):
     info = os.fstat(directory_fd)
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
         raise ValueError('directory')
-    try:
+    with suppress(FileNotFoundError):
         os.stat(NAME, dir_fd=directory_fd, follow_symlinks=False)
-    except FileNotFoundError:
-        pass
-    else:
         raise ValueError('existing path')
     deadline = time.monotonic() + seconds
     server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM | socket.SOCK_CLOEXEC)

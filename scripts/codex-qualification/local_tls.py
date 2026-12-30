@@ -79,6 +79,7 @@ def generate_fixture_material(directory, hostname):
     commands = [
         ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-sha256', '-days', '2',
          '-subj', '/CN=codex9051 synthetic task CA', '-addext', 'basicConstraints=critical,CA:TRUE,pathlen:0',
+         '-addext', 'subjectKeyIdentifier=hash',
          '-addext', 'keyUsage=critical,keyCertSign,cRLSign', '-keyout', str(ca_key), '-out', str(ca)],
         ['req', '-new', '-newkey', 'rsa:2048', '-nodes', '-sha256', '-subj', '/CN=' + hostname,
          '-keyout', str(key), '-out', str(csr)],
@@ -86,6 +87,7 @@ def generate_fixture_material(directory, hostname):
          '-set_serial', '1', '-days', '1', '-sha256', '-extfile', str(directory / 'leaf.ext'), '-out', str(cert)],
     ]
     (directory / 'leaf.ext').write_text('basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\n'
+                                       'subjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid:always\n'
                                        'extendedKeyUsage=serverAuth\nsubjectAltName=DNS:' + hostname + '\n')
     for command in commands:
         subprocess.run(['/usr/bin/openssl', *command], env=env, check=True,
