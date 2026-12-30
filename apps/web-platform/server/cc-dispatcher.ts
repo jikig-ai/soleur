@@ -1542,10 +1542,11 @@ const REAPER_INTERVAL_MS = 5 * 60 * 1000;
  * (review-gate modals popping in the end-user Concierge surface). Two
  * structural mitigations have since landed and made the hard-block over-broad:
  *
- *   - #3338 PDF Read 24 MB ceiling — large PDFs route through the gated
- *     directive instead of the inline-Read path that triggered the cascade.
- *   - #3430 page-count gate on the PDF soft-route — large PDFs are
- *     classified before the agent attempts inline read.
+ *   - #3338 size limit on reading a PDF — larger PDFs (over 40 MB since
+ *     #14980) route through the gated directive instead of the inline-Read
+ *     path that triggered the cascade.
+ *   - #14980 a long PDF up to that size has its opening pages in the prompt
+ *     and its chapters in the messages, so the agent has no need to read it.
  *
  * Bash now routes through `canUseTool` and shares the legacy path's
  * `safe-bash` allowlist (`apps/web-platform/server/safe-bash.ts`). Read-only

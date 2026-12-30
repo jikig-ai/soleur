@@ -7,9 +7,9 @@ Run single test files only, from `apps/web-platform`: `./node_modules/.bin/vites
 ## 1. Setup and failing tests
 
 - [x] 1.1 `test/fixtures/outline-pdf.ts`: pages, text, nested outline, padding in one unused object
-- [ ] 1.2 `test/concierge-long-pdf-real-resolver.test.ts`: S1 to S6, S10 (real leader resolver, with a table of contents)
-- [ ] 1.3 Same file: S7 to S9, real resolver output into the real runner
-- [ ] 1.4 Check that S1, S2, S4 and S7 fail on the unchanged code, for the reason named in the plan
+- [x] 1.2 `test/concierge-long-pdf-real-resolver.test.ts`: S1 to S6, S10 (real leader resolver, with a table of contents)
+- [x] 1.3 Same file: S7 to S9, real resolver output into the real runner
+- [x] 1.4 Check that S1, S2, S4 and S7 fail on the unchanged code, for the reason named in the plan
 - [x] 1.5 `test/chapter-pick.test.ts`: S22 to S24, failing
 
 ## 2. The pick on the founder's key (first commit of the change)
@@ -31,43 +31,43 @@ Run single test files only, from `apps/web-platform`: `./node_modules/.bin/vites
 
 ## 4. Resolver
 
-- [ ] 4.1 Concierge: one text read, one outline read, `openingPages`, `chapters` with `sha256`
-- [ ] 4.2 Remove `fullExtractedText` from both resolvers, the type and the tests, in one commit
-- [ ] 4.3 Leader: remove the outline branch; result stays `too_many_pages`
+- [x] 4.1 Concierge: one text read, one outline read, `openingPages`, `chapters` with `sha256`
+- [x] 4.2 Remove `fullExtractedText` from both resolvers, the type and the tests, in one commit
+- [x] 4.3 Leader: remove the outline branch; result stays `too_many_pages`
 
 ## 5. Prompt
 
-- [ ] 5.1 With chapters: contents without list numbers, what was given, older text, no request for a label
-- [ ] 5.2 Without chapters: pages 1 to N of M, nothing about Read
-- [ ] 5.3 A PDF that fits: same prompt as before (S6)
-- [ ] 5.4 Prompt tests S26
+- [x] 5.1 With chapters: contents without list numbers, what was given, older text, no request for a label
+- [x] 5.2 Without chapters: pages 1 to N of M, nothing about Read
+- [x] 5.3 A PDF that fits: same prompt as before (S6)
+- [x] 5.4 Prompt tests S26
 
 ## 6. Runner
 
-- [ ] 6.1 First message passed on in every failed or unclear case (S11)
-- [ ] 6.2 Deleted file passed on with its note; remove the texts, counters and ends that lose their use
-- [ ] 6.3 Read a part with the new limits; heading, note and label with the attached pages; `lastSent` (S17)
-- [ ] 6.4 Start with the resolver's hash; check `replaced` after the read (S9, S20); remove `chaptersGone` (S18)
-- [ ] 6.5 Label patterns (S16); the F10 test line (S19)
-- [ ] 6.5a Wording of the notes (S27)
-- [ ] 6.6 Log lines `chapter-turn` and `long-pdf`, level warn, numbers only (S21)
+- [x] 6.1 First message passed on in every failed or unclear case (S11)
+- [x] 6.2 Deleted file passed on with its note; remove the texts, counters and ends that lose their use
+- [x] 6.3 Read a part with the new limits; heading, note and label with the attached pages; `lastSent` (S17)
+- [x] 6.4 Start with the resolver's hash; check `replaced` after the read (S9, S20); remove `chaptersGone` (S18)
+- [x] 6.5 Label patterns (S16); the F10 test line (S19)
+- [x] 6.5a Wording of the notes (S27)
+- [x] 6.6 Log lines `chapter-turn` and `long-pdf`, level warn, numbers only (S21)
 
 ## 7. Picking
 
-- [ ] 7.1 Rules for reading the reply (S15)
-- [ ] 7.2 Prompt lines: places in the list, first of several parts, part sent last
+- [x] 7.1 Rules for reading the reply (S15)
+- [x] 7.2 Prompt lines: places in the list, first of several parts, part sent last
 
 ## 8. Record
 
-- [ ] 8.1 Comments that the change makes untrue
-- [ ] 8.2 ADR-287 addendum, ADR-272 note
+- [x] 8.1 Comments that the change makes untrue
+- [x] 8.2 ADR-287 addendum, ADR-272 note
 - [ ] 8.3 `./node_modules/.bin/tsc --noEmit`
 - [ ] 8.4 Issues, after a search for existing ones: double extraction; progress sign on follow-ups; Read hint over 40 MB; delegation of follow-up answers; Article 30 register PA-2(d) and (e)
 - [ ] 8.5 Two notes on #14979, one on #14978
 
 ## 9. Measurement, last, on the reviewed code
 
-- [ ] 9.1 The eleven books with the real code (AC 6)
+- [x] 9.1 The eleven books with the real code (AC 6)
 - [ ] 9.2 Before-runs, then after-runs, as written in the plan; at most $10, stop at $9
 - [ ] 9.3 Read the answers, fill the table, check the seven points of the bar
 - [ ] 9.4 PR body: table, money spent, what founders pay, later start of the answer, what could not be measured, `Closes #14980`

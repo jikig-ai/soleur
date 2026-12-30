@@ -1,6 +1,6 @@
 // Resolver-level coverage for the leader-path PDF document context (#3437).
 //
-// Mirrors `kb-document-resolver-pdf-page-gate.test.ts` but covers the leader
+// Covers the leader
 // path's resolver, which differs from Concierge in:
 //   1. NO `knowledge-base/` prefix gate — leaders read across the whole
 //      workspace.
@@ -117,7 +117,7 @@ function seedFile(rel: string, contents = "%PDF-1.4\nfake") {
 
 describe("resolveLeaderDocumentContext (#3437)", () => {
   // Pre-warm pdfjs-dist once per file — same rationale as
-  // kb-document-resolver-pdf-page-gate.test.ts:103. The real
+  // `pdf-text-extract.test.ts`. The real
   // `@/server/pdf-text-extract` loads pdfjs lazily; first-test cold-load
   // under contention exceeds the default 5s vitest timeout. Mirror of
   // `pdf-text-extract.test.ts:135` precedent. See #3817 Fix 3.

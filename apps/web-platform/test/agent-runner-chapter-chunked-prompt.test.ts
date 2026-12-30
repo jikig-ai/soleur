@@ -193,7 +193,6 @@ describe("agent-runner leader chapter-chunked branch (#3436 Phase 3.B PRESENT)",
       documentExtractMeta: {
         numPages: 403,
         chapters: SAMPLE_CHAPTERS,
-        fullExtractedText: "(extracted body)",
       },
     });
 

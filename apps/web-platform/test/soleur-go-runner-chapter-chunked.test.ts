@@ -1,35 +1,7 @@
-// Concierge dispatch-time chapter-routing integration coverage
-// (#3436 Phase 3.B — bundle PR feat-pdf-chapter-chunking-bundle).
+// The Concierge picks a part of a long PDF for a message and sends its text with it (#3436, #14871, #14980).
 //
-// Plan §3.5 scenarios pinned by this file:
-//   1. Routed answer — `[Answering from chapter N: "title"]`
-//      prepended to the first text block of the answer turn.
-//   2. System-prompt byte-stability across within-chapter turns
-//      (covered by `soleur-go-runner-chapter-chunked-prompt.test.ts`
-//      case 4; this file does not re-pin it).
-//   3. Ambiguous routing turn — no answer turn fires; routing cost
-//      charged.
-//   4. Chapter-extraction failure → refund + failure copy + Sentry
-//      mirror.
-//   5. Cap hit between routing and answer turns → cost_ceiling.
-//   6. Router-error path → internal_error WorkflowEnded.
-//   7. KD-3 mid-stream cap regression guard — note: this is a
-//      forward-looking pin against cc-cost-caps.ts mid-stream
-//      behavior. The dispatch invariant under test is:
-//      `handleResultMessage` settles the answered message, and its
-//      entry in `sentChapters` with it, but does NOT touch
-//      `chapterChunkedContext`, so the next user turn re-routes off
-//      the same outline without a stale chapter.
-//      The cap-during-streaming path is structurally handled by the
-//      same `handleResultMessage` boundary.
-//   8. KD-5 stale-context invalidation (8a path-mismatch with new
-//      chapters; 8b path-mismatch with no new chapters).
-//   9. KD-6 single-PDF prefix regression guard.
-//
-// The dispatch path is wired via `dispatchChapterRouted` inside the
-// runner. Tests mock `selectChapter`, `readKbFile`, and
-// `extractPdfText` so they're deterministic and engine-floor
-// independent.
+// Every message reaches the agent, or waits at the cost cap: when no part is picked or its text cannot be read, a note says so.
+// The pick, the file and the extractor are replaced here; `concierge-long-pdf-real-resolver.test.ts` runs the real ones.
 
 import {
   describe,
@@ -39,6 +11,7 @@ import {
   beforeEach,
   afterEach,
 } from "vitest";
+import { createHash } from "node:crypto";
 import { join } from "node:path";
 import type {
   SDKUserMessage,
@@ -51,7 +24,9 @@ const {
   extractPdfTextSpy,
   reportSilentFallbackSpy,
   warnSilentFallbackSpy,
+  logWarnSpy,
 } = vi.hoisted(() => ({
+  logWarnSpy: vi.fn(),
   warnSilentFallbackSpy: vi.fn(),
   selectChapterSpy: vi.fn(),
   readFileSpy: vi.fn(),
@@ -75,6 +50,10 @@ vi.mock("@/server/pdf-text-extract", async (importOriginal) => {
   };
 });
 
+vi.mock("@/server/logger", () => ({
+  createChildLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: logWarnSpy, error: vi.fn() }),
+}));
+
 vi.mock("@/server/observability", () => ({
   reportSilentFallback: reportSilentFallbackSpy,
   warnSilentFallback: warnSilentFallbackSpy,
@@ -87,7 +66,6 @@ import {
   type WorkflowEnd,
 } from "@/server/soleur-go-runner";
 import type { ConversationRouting } from "@/server/conversation-routing";
-import { stoppedTurnCopy } from "@/server/chat-turn-stop";
 import { PendingPromptRegistry } from "@/server/pending-prompt-registry";
 import { wrapUserInput } from "@/server/prompt-injection-wrap";
 import { UNTRUSTED_PREAMBLES } from "@/server/untrusted-content";
@@ -129,6 +107,11 @@ const SAMPLE_CHAPTERS = [
   { title: "Authentication", startPage: 48, endPage: 102, depth: 0 },
 ];
 
+/** The file that the resolver read. */
+const PDF = Buffer.from("pdf");
+const sha256 = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
+const META = { numPages: 403, openingPages: { last: 20, partial: false }, chapters: SAMPLE_CHAPTERS, sha256: sha256(PDF) };
+
 const baseDispatchArgs = (
   conversationId: string,
   userMessage: string,
@@ -144,11 +127,7 @@ const baseDispatchArgs = (
   persistActiveWorkflow: vi.fn().mockResolvedValue(undefined),
   artifactPath: PDF_DISPLAY,
   documentKind: "pdf" as const,
-  documentExtractMeta: {
-    numPages: 403,
-    chapters: SAMPLE_CHAPTERS,
-    fullExtractedText: "(extracted body)",
-  },
+  documentExtractMeta: META,
   workspacePath: WS_PATH,
   ...override,
 });
@@ -162,13 +141,13 @@ describe("soleur-go-runner chapter-chunked dispatch (Phase 3.B)", () => {
     warnSilentFallbackSpy.mockReset();
   });
 
-  it("Case 1 — routed answer: prepends `[Answering from chapter N: \"title\"]` to first text block", async () => {
+  it("Case 1 — routed answer: the first text block starts with the label of the pages that were given", async () => {
     selectChapterSpy.mockResolvedValueOnce({
       kind: "selected",
       chapterIndex: 1,
       routingCostUsd: 0.002,
     });
-    readFileSpy.mockResolvedValueOnce(Buffer.from("fake-pdf-bytes"));
+    readFileSpy.mockResolvedValueOnce(PDF);
     extractPdfTextSpy.mockResolvedValueOnce({
       text: "Architecture overview slice text.",
       truncated: false,
@@ -195,59 +174,13 @@ describe("soleur-go-runner chapter-chunked dispatch (Phase 3.B)", () => {
     // extractPdfText called with the chapter's page range.
     expect(extractPdfTextSpy).toHaveBeenCalledWith(
       expect.any(Buffer),
-      expect.any(Number),
-      expect.objectContaining({ startPage: 13, endPage: 47 }),
+      300_000,
+      expect.objectContaining({ startPage: 13, endPage: 47, maxBytes: 40 * 2 ** 20 }),
     );
 
-    // Emit an assistant text block. The runner should prepend the
-    // chapter prefix to the first text emission.
     mock.emit(makeAssistant("The architecture is layered."));
     await flushMicrotasks(12);
-    expect(events._text[0]).toMatch(
-      /^\[Answering from chapter 2: "Architecture overview"\]\n\n/,
-    );
-  });
-
-  it("Case 3 — ambiguous: no answer turn fires; routing cost charged to user-visible text", async () => {
-    selectChapterSpy.mockResolvedValueOnce({
-      kind: "ambiguous",
-      routingCostUsd: 0.002,
-    });
-    const mock = createMockQuery();
-    const factory: QueryFactory = () => mock.query;
-    const runner = createSoleurGoRunner({ pickChapter: selectChapterSpy, queryFactory: factory, now: () => 0 });
-    const events = makeEvents();
-    await runner.dispatch(baseDispatchArgs("c-ambig", "What chapter covers it?", events));
-    await flushMicrotasks(12);
-    expect(events._text.join("\n")).toMatch(/multiple chapters/);
-    // No SDK iterator emit — the dispatch returned before the answer
-    // turn fires. readFile must NOT have been called.
-    expect(readFileSpy).not.toHaveBeenCalled();
-  });
-
-  it("Case 4 — chapter-extraction failure: refunds routing cost + emits failure copy + Sentry mirror", async () => {
-    selectChapterSpy.mockResolvedValueOnce({
-      kind: "selected",
-      chapterIndex: 0,
-      routingCostUsd: 0.003,
-    });
-    readFileSpy.mockResolvedValueOnce(Buffer.from("fake-pdf-bytes"));
-    extractPdfTextSpy.mockResolvedValueOnce({ error: "parse_error" });
-
-    const mock = createMockQuery();
-    const factory: QueryFactory = () => mock.query;
-    const runner = createSoleurGoRunner({ pickChapter: selectChapterSpy, queryFactory: factory, now: () => 0 });
-    const events = makeEvents();
-    await runner.dispatch(baseDispatchArgs("c-slice", "Summarize chapter 1", events));
-    await flushMicrotasks(12);
-    expect(events._text.join("\n")).toMatch(/chapter failed to extract/);
-    expect(reportSilentFallbackSpy).toHaveBeenCalledWith(
-      expect.any(Error),
-      expect.objectContaining({
-        feature: "soleur-go-runner",
-        op: "chapter-slice-parse_error",
-      }),
-    );
+    expect(events._text[0]).toBe('[Pages given for this answer: "Architecture overview", PDF pages 13-47]\n\nThe architecture is layered.');
   });
 
   it("Case 5 — cost-cap-hit between routing and answer turns fires cost_ceiling", async () => {
@@ -273,58 +206,6 @@ describe("soleur-go-runner chapter-chunked dispatch (Phase 3.B)", () => {
     const capped = warnSilentFallbackSpy.mock.calls.filter((c) => c[1]?.tags?.outcome === "capped");
     expect(capped).toHaveLength(1);
     expect(readFileSpy).not.toHaveBeenCalled();
-  });
-
-  it("Case 6 — router-error fires internal_error WorkflowEnded", async () => {
-    selectChapterSpy.mockResolvedValueOnce({
-      kind: "router-error",
-      reason: "rate limited",
-      routingCostUsd: 0,
-    });
-    const mock = createMockQuery();
-    const factory: QueryFactory = () => mock.query;
-    const runner = createSoleurGoRunner({ pickChapter: selectChapterSpy, queryFactory: factory, now: () => 0 });
-    const events = makeEvents();
-    await runner.dispatch(baseDispatchArgs("c-err", "go", events));
-    await flushMicrotasks(12);
-    const err = events._ended.find((e) => e.status === "internal_error");
-    expect(err).toBeDefined();
-  });
-
-  it("Case 6b: a routing turn that the model refused is our text and an ordinary turn end, not internal_error (#14551)", async () => {
-    selectChapterSpy.mockResolvedValueOnce({
-      kind: "router-error",
-      reason: "API Error: Sonnet 5's safeguards flagged this message.",
-      routingCostUsd: 0.001,
-      stopped: {
-        outcome: "refused",
-        account: null,
-        failed: true,
-        model: "claude-sonnet-4-6",
-        stopReason: "refusal",
-        category: "cyber",
-        fellBack: false,
-        apiStatus: null,
-        vendorText: null,
-      },
-    });
-    const mock = createMockQuery();
-    const factory: QueryFactory = () => mock.query;
-    const runner = createSoleurGoRunner({ pickChapter: selectChapterSpy, queryFactory: factory, now: () => 0 });
-    const turnEnds: unknown[] = [];
-    const events = { ...makeEvents(), onTextTurnEnd: (t: unknown) => void turnEnds.push(t) };
-    await runner.dispatch(baseDispatchArgs("c-refused", "go", events));
-    await flushMicrotasks(12);
-    expect(events._ended).toEqual([]);
-    expect(events._text).toEqual([
-      "Claude declined this request. Work done before this point is kept. Try rewording your message.",
-    ]);
-    expect(turnEnds).toEqual([{ authFailure: false, failed: true, status: "waiting_for_user", stopped: true }]);
-    expect(runner.activeQueriesSize()).toBe(1);
-    const reported = reportSilentFallbackSpy.mock.calls.map((c) => [c[0], c[1].op, c[1].tags?.outcome, c[1].tags?.runner]);
-    expect(reported).toEqual([[null, "chat-turn-stop", "refused", "cc-soleur-go"]]);
-    expect(reportSilentFallbackSpy.mock.calls[0][1].tags.routing).toBe("true");
-    expect(JSON.stringify(reportSilentFallbackSpy.mock.calls)).not.toContain("API Error");
   });
 
   /** The API failed the routing turn. */
@@ -408,11 +289,15 @@ describe("soleur-go-runner chapter-chunked dispatch (Phase 3.B)", () => {
       return mock.query;
     };
     const runner = createSoleurGoRunner({ pickChapter: selectChapterSpy, queryFactory: factory, now: clock, wallClockTriggerMs: 90_000 });
-    readFileSpy.mockResolvedValue(Buffer.from("pdf"));
+    readFileSpy.mockResolvedValue(PDF);
     extractPdfTextSpy.mockResolvedValue({ text: "chapter text", truncated: false, pageCount: 12 });
     // Only a Query that is already running takes a second message while the first is being routed.
     selectChapterSpy.mockResolvedValueOnce({ kind: "ambiguous", routingCostUsd: 0 });
     await runner.dispatch(baseDispatchArgs("c-two", "zero", makeEvents()));
+    await flushMicrotasks(20);
+    mock.emit({ ...makeResult(0), user_message_uuids: [...sent] } as never);
+    await flushMicrotasks(20);
+    sent.length = 0;
     const ask = (message: string) => {
       const ends: unknown[] = [];
       const events = { ...makeEvents(), onTextTurnEnd: (t: unknown) => void ends.push(t) };
@@ -434,15 +319,6 @@ describe("soleur-go-runner chapter-chunked dispatch (Phase 3.B)", () => {
   const chapter = { kind: "selected", chapterIndex: 0, routingCostUsd: 0 };
   const failedTurn = { authFailure: false, failed: true, stopped: true };
 
-  it("Case 6e: a routing turn that stops after the next message was sent ends on its own events, as replaced", async () => {
-    const t = await runningConversation();
-    const [one, two] = [t.ask("one"), t.ask("two")];
-    await one.route(stoppedPick);
-    expect(one.text).toEqual([stoppedTurnCopy("errored")]);
-    expect(one.ends).toEqual([{ ...failedTurn, replaced: true }]);
-    expect([two.text, two.ends, two.ended]).toEqual([[], [], []]);
-  });
-
   it("Case 6f: of two messages whose chapters are picked at the same time, the stop of the first is not the last word", async () => {
     const t = await runningConversation();
     const [one, two] = [t.ask("one"), t.ask("two")];
@@ -455,69 +331,6 @@ describe("soleur-go-runner chapter-chunked dispatch (Phase 3.B)", () => {
     expect(two.ends.at(-1)).toEqual({ ...failedTurn, status: "waiting_for_user" });
   });
 
-  it("Case 6g: a routing turn that stops during an earlier answer leaves the status and the bubble to that answer", async () => {
-    const t = await runningConversation();
-    const one = t.ask("one");
-    await one.route(chapter);
-    t.mock.emit(makeAssistant("Half an answer"));
-    await flushMicrotasks(20);
-    const two = t.ask("two");
-    await two.route(stoppedPick);
-    expect(two.ends).toEqual([failedTurn]);
-    expect(two.text).toEqual([stoppedTurnCopy("errored"), one.text.at(-1)]);
-    expect(two.text.at(-1)).toContain("Half an answer");
-    // The model never got the second message, so it does not replace the first.
-    await t.refuse(0);
-    expect(two.ends.at(-1)).toEqual({ ...failedTurn, status: "waiting_for_user" });
-  });
-
-  it("Case 6h: a message that ends without the SDK does not replace the running answer", async () => {
-    const t = await runningConversation();
-    await t.ask("one").route(chapter);
-    const two = t.ask("two");
-    await two.route({ kind: "ambiguous", routingCostUsd: 0 });
-    // The question ends as a text of its own: no status and no inbox item, the first message is still being answered.
-    const question = { authFailure: false, failed: true };
-    expect(two.ends).toEqual([question]);
-    await t.refuse(0);
-    expect(two.ends).toEqual([question, { ...failedTurn, status: "waiting_for_user" }]);
-  });
-
-  it("Case 6l: with no answer running, the question which chapter to use is not the end of a turn", async () => {
-    const t = await runningConversation();
-    const one = t.ask("one");
-    await one.route({ kind: "ambiguous", routingCostUsd: 0 });
-    expect(one.text).toHaveLength(1);
-    expect(one.ends).toEqual([]);
-  });
-
-  it("Case 6l-2: a turn that the CLI started by itself, with no message of the founder, keeps its bubble too", async () => {
-    const t = await runningConversation();
-    await t.ask("one").route(chapter);
-    await t.refuse(0);
-    t.mock.emit(makeAssistant("The background task has finished"));
-    await flushMicrotasks(20);
-    const two = t.ask("two");
-    await two.route({ kind: "ambiguous", routingCostUsd: 0 });
-    expect(two.text).toEqual([expect.stringContaining("which chapter"), "The background task has finished"]);
-    expect(two.ends).toEqual([{ authFailure: false, failed: true }]);
-  });
-
-  it("Case 6m: the running answer goes back to the newest message, not to the older one that got our text", async () => {
-    const t = await runningConversation();
-    await t.ask("one").route(chapter);
-    t.mock.emit(makeAssistant("Half an answer"));
-    await flushMicrotasks(20);
-    const [two, three, four] = [t.ask("two"), t.ask("three"), t.ask("four")];
-    await two.route({ kind: "ambiguous", routingCostUsd: 0 });
-    expect(two.text).toEqual([expect.stringContaining("which chapter")]);
-    expect(four.text).toEqual([expect.stringContaining("Half an answer")]);
-    await three.route(stoppedPick);
-    expect(three.text).toEqual([stoppedTurnCopy("errored")]);
-    expect(three.ends).toEqual([{ ...failedTurn, replaced: true }]);
-    expect(four.text).toHaveLength(2);
-  });
-
   it("Case 6i: a message whose chapter is still being picked keeps the conversation open when a later one ends first", async () => {
     const t = await runningConversation();
     const [one, two] = [t.ask("one"), t.ask("two")];
@@ -525,15 +338,10 @@ describe("soleur-go-runner chapter-chunked dispatch (Phase 3.B)", () => {
     await t.refuse(0);
     expect(two.ends).toEqual([failedTurn]);
     await one.route(stoppedPick);
-    expect(one.ends).toEqual([{ ...failedTurn, status: "failed" }]);
-  });
-
-  it("Case 6j: the question which chapter to use goes to the message that asked, not to the one sent after it", async () => {
-    const t = await runningConversation();
-    const [one, two] = [t.ask("one"), t.ask("two")];
-    await one.route({ kind: "ambiguous", routingCostUsd: 0 });
-    expect(one.text).toHaveLength(1);
-    expect(two.text).toEqual([]);
+    expect(t.sent).toHaveLength(2);
+    await t.refuse(1);
+    expect(two.ends.at(-1)).toEqual({ ...failedTurn, status: "waiting_for_user" });
+    expect(one.ends).toEqual([]);
   });
 
   it("Case 6k: the running answer keeps its timer while the chapter of the next message is picked", async () => {
@@ -560,7 +368,7 @@ describe("soleur-go-runner chapter-chunked dispatch (Phase 3.B)", () => {
       chapterIndex: 0,
       routingCostUsd: 0.001,
     });
-    readFileSpy.mockResolvedValueOnce(Buffer.from("old"));
+    readFileSpy.mockResolvedValueOnce(PDF);
     extractPdfTextSpy.mockResolvedValueOnce({
       text: "old chapter text",
       truncated: false,
@@ -598,11 +406,7 @@ describe("soleur-go-runner chapter-chunked dispatch (Phase 3.B)", () => {
     await runner.dispatch(
       baseDispatchArgs("c-rotate", "And the new book?", events, {
         artifactPath: NEW_DISPLAY,
-        documentExtractMeta: {
-          numPages: 200,
-          chapters: NEW_CHAPTERS,
-          fullExtractedText: "(new body)",
-        },
+        documentExtractMeta: { ...META, numPages: 200, chapters: NEW_CHAPTERS, sha256: sha256(Buffer.from("new")) },
       }),
     );
     await flushMicrotasks(12);
@@ -627,7 +431,7 @@ describe("soleur-go-runner chapter-chunked dispatch (Phase 3.B)", () => {
       chapterIndex: 0,
       routingCostUsd: 0.001,
     });
-    readFileSpy.mockResolvedValueOnce(Buffer.from("old"));
+    readFileSpy.mockResolvedValueOnce(PDF);
     extractPdfTextSpy.mockResolvedValueOnce({
       text: "old",
       truncated: false,
@@ -667,7 +471,7 @@ describe("soleur-go-runner chapter-chunked dispatch (Phase 3.B)", () => {
       chapterIndex: 0,
       routingCostUsd: 0.001,
     });
-    readFileSpy.mockResolvedValueOnce(Buffer.from("fake-pdf-bytes"));
+    readFileSpy.mockResolvedValueOnce(PDF);
     extractPdfTextSpy.mockResolvedValueOnce({
       text: "Intro slice text.",
       truncated: false,
@@ -705,45 +509,13 @@ describe("soleur-go-runner chapter-chunked dispatch (Phase 3.B)", () => {
     expect(blocks.find((b) => (b as { type: string }).type === "document")).toBeUndefined();
   });
 
-  it("3-failure cap: 3rd slice failure surfaces cap copy and does NOT refund routing cost", async () => {
-    // Review fix (data-integrity P2): the chapterExtractionFailures
-    // 3-cap is the load-bearing infinite-refund-loop guard. Three
-    // consecutive slice failures — first two refund, third surfaces
-    // cap copy without refund.
-    const mock = createMockQuery();
-    const factory: QueryFactory = () => mock.query;
-    const runner = createSoleurGoRunner({ pickChapter: selectChapterSpy, queryFactory: factory, now: () => 0 });
-    const events = makeEvents();
-
-    for (let i = 0; i < 3; i++) {
-      selectChapterSpy.mockResolvedValueOnce({
-        kind: "selected",
-        chapterIndex: 0,
-        routingCostUsd: 0.001,
-      });
-      readFileSpy.mockResolvedValueOnce(Buffer.from("buf"));
-      extractPdfTextSpy.mockResolvedValueOnce({ error: "parse_error" });
-      await runner.dispatch(
-        baseDispatchArgs(`c-cap-3`, `try ${i}`, events),
-      );
-      await flushMicrotasks(8);
-    }
-
-    // Last text emission is the cap copy.
-    const lastText = events._text[events._text.length - 1];
-    expect(lastText).toMatch(/can't extract chapters from this PDF/);
-    // First two failures should NOT have surfaced the cap copy.
-    expect(events._text[0]).toMatch(/chapter failed to extract/);
-    expect(events._text[1]).toMatch(/chapter failed to extract/);
-  });
-
   it("Case 9 — single-PDF prefix shape (no document title)", async () => {
     selectChapterSpy.mockResolvedValueOnce({
       kind: "selected",
       chapterIndex: 2,
       routingCostUsd: 0.001,
     });
-    readFileSpy.mockResolvedValueOnce(Buffer.from("buf"));
+    readFileSpy.mockResolvedValueOnce(PDF);
     extractPdfTextSpy.mockResolvedValueOnce({
       text: "auth slice",
       truncated: false,
@@ -757,22 +529,12 @@ describe("soleur-go-runner chapter-chunked dispatch (Phase 3.B)", () => {
     await flushMicrotasks(12);
     mock.emit(makeAssistant("Auth uses JWT."));
     await flushMicrotasks(12);
-    // Single-PDF prefix template — no `from "<book>", chapter`
-    // wrapper, just the chapter form.
-    expect(events._text[0]).toMatch(
-      /^\[Answering from chapter 3: "Authentication"\]\n\nAuth uses JWT\.$/,
-    );
-    expect(events._text[0]).not.toMatch(/from "[^"]+",/);
+    // Without the name of the document: there is only one.
+    expect(events._text[0]).toBe('[Pages given for this answer: "Authentication", PDF pages 48-102]\n\nAuth uses JWT.');
   });
 
-  it("Case 10 — pendingReplayContext survives ambiguous routing, prepends ahead of cache_control chapter block, and keeps selectChapter live-only (#13389)", async () => {
+  it("Case 10 — pendingReplayContext goes ahead of the cache_control chapter block, once, and selectChapter gets the live text only (#13389)", async () => {
     selectChapterSpy
-      .mockResolvedValueOnce({
-        kind: "ambiguous",
-        candidates: [0, 2],
-        clarification: "Which chapter did you mean?",
-        routingCostUsd: 0.001,
-      })
       .mockResolvedValueOnce({
         kind: "selected",
         chapterIndex: 2,
@@ -783,7 +545,7 @@ describe("soleur-go-runner chapter-chunked dispatch (Phase 3.B)", () => {
         chapterIndex: 2,
         routingCostUsd: 0.001,
       });
-    readFileSpy.mockResolvedValue(Buffer.from("buf"));
+    readFileSpy.mockResolvedValue(PDF);
     extractPdfTextSpy.mockResolvedValue({
       text: "auth slice",
       truncated: false,
@@ -804,18 +566,11 @@ describe("soleur-go-runner chapter-chunked dispatch (Phase 3.B)", () => {
     const runner = createSoleurGoRunner({ pickChapter: selectChapterSpy, queryFactory: factory, now: () => 0 });
     const events = makeEvents();
 
-    // Turn 1: ambiguous routing turn does NOT call pushStructuredUserMessage;
-    // pendingReplayContext must survive and selectChapter sees live text only.
-    await runner.dispatch(baseDispatchArgs("c-replay", "Tell me about it", events));
-    await flushMicrotasks(12);
-    expect(pushed).toHaveLength(0);
-    expect(selectChapterSpy.mock.calls[0]?.[0]?.question).toBe("Tell me about it");
-
-    // Turn 2: selected chapter consumes pendingReplayContext as leading block
+    // Turn 1: the chapter message carries pendingReplayContext as leading block
     // ahead of the cache_control: ephemeral chapter block.
     await runner.dispatch(baseDispatchArgs("c-replay", "How does auth work?", events));
     await flushMicrotasks(12);
-    expect(selectChapterSpy.mock.calls[1]?.[0]?.question).toBe("How does auth work?");
+    expect(selectChapterSpy.mock.calls[0]?.[0]?.question).toBe("How does auth work?");
     expect(pushed).toHaveLength(1);
     const blocks = pushed[0]?.content as Array<{ type: string; text: string; cache_control?: unknown }>;
     expect(Array.isArray(blocks)).toBe(true);
@@ -827,13 +582,13 @@ describe("soleur-go-runner chapter-chunked dispatch (Phase 3.B)", () => {
     expect(blocks[1]?.cache_control).toEqual({ type: "ephemeral" });
     expect(blocks[1]?.text).toContain("User question: How does auth work?");
 
-    // Turn 3: warm turn has no replay block (one-shot consumption).
+    // Turn 2: warm turn has no replay block (one-shot consumption).
     await runner.dispatch(baseDispatchArgs("c-replay", "One more question", events));
     await flushMicrotasks(12);
     expect(pushed).toHaveLength(2);
-    const turn3Blocks = pushed[1]?.content as Array<{ type: string; text: string }>;
-    expect(turn3Blocks).toHaveLength(1);
-    expect(turn3Blocks[0]?.text).not.toContain("<prior-conversation>");
+    const turn2Blocks = pushed[1]?.content as Array<{ type: string; text: string }>;
+    expect(turn2Blocks).toHaveLength(1);
+    expect(turn2Blocks[0]?.text).not.toContain("<prior-conversation>");
   });
 
   it("Case 11 — startingQueries barrier stays held across async selectChapter (Turn 2 cannot steal replay) and releases BEFORE consumeStream starts (no self-supersede)", async () => {
@@ -850,7 +605,7 @@ describe("soleur-go-runner chapter-chunked dispatch (Phase 3.B)", () => {
         chapterIndex: 2,
         routingCostUsd: 0.001,
       });
-    readFileSpy.mockResolvedValue(Buffer.from("buf"));
+    readFileSpy.mockResolvedValue(PDF);
     extractPdfTextSpy.mockResolvedValue({
       text: "auth slice",
       truncated: false,
@@ -919,8 +674,8 @@ describe("soleur-go-runner chapter-chunked dispatch (Phase 3.B)", () => {
 // fields. The chapters of the first message stay in use. These cases send messages that way and read what the agent is given.
 describe("follow-ups on a chapter-chunked PDF, as production sends them (#14871)", () => {
   beforeEach(() => {
-    for (const spy of [selectChapterSpy, readFileSpy, extractPdfTextSpy, reportSilentFallbackSpy, warnSilentFallbackSpy]) spy.mockReset();
-    readFileSpy.mockResolvedValue(Buffer.from("pdf"));
+    for (const spy of [selectChapterSpy, readFileSpy, extractPdfTextSpy, reportSilentFallbackSpy, warnSilentFallbackSpy, logWarnSpy]) spy.mockReset();
+    readFileSpy.mockResolvedValue(PDF);
     extractPdfTextSpy.mockImplementation(async (_pdf, _cap, { startPage, endPage }) => ({
       text: textOf(startPage, endPage),
       truncated: false,
@@ -947,14 +702,15 @@ describe("follow-ups on a chapter-chunked PDF, as production sends them (#14871)
   const UNAVAILABLE = (chapterNumber: number) => `{chapter ${chapterNumber} not loaded}`;
   const REPLACED = "{another version of the PDF}";
   const MISSING = "{no PDF}";
-  /** Our notes, shortened to what they say. */
+  /** Our notes, shortened to what they say. Their full text is in F17. */
   const noteOf = (note: string) => {
-    const matched = /^this message was matched to chapter (\d+)/.exec(note)?.[1];
-    if (note.startsWith("no chapter text is attached")) return NONE;
-    if (note.startsWith("the PDF was deleted or replaced")) return REPLACED;
-    if (note.startsWith("the PDF cannot be read now")) return MISSING;
-    if (matched && note.includes("could not be loaded")) return UNAVAILABLE(Number(matched));
-    return matched && note.includes("came with an earlier message") ? SAME(Number(matched)) : note;
+    const firstPage = /^this message was matched to PDF pages (\d+)-/.exec(note)?.[1];
+    const matched = SAMPLE_CHAPTERS.findIndex(({ startPage }) => String(startPage) === firstPage) + 1;
+    if (note.startsWith("no part of the PDF is attached")) return NONE;
+    if (note.startsWith("the PDF was replaced")) return REPLACED;
+    if (note.startsWith("the PDF cannot be found now")) return MISSING;
+    if (matched > 0 && note.includes("could not be loaded")) return UNAVAILABLE(matched);
+    return matched > 0 && note.includes("came with an earlier message") ? SAME(matched) : note;
   };
   const shorten = (text: string) => text.replace(/^\[Note from Soleur: ([^\n]*)\]\n\n/, (_, note: string) => noteOf(note));
   /** `first`: the first message has the words without the wrapper. */
@@ -962,7 +718,7 @@ describe("follow-ups on a chapter-chunked PDF, as production sends them (#14871)
     const { title, startPage, endPage } = SAMPLE_CHAPTERS[chapterNumber - 1]!;
     return [
       ...(label ? [UNTRUSTED_PREAMBLES.document] : []),
-      `Chapter ${chapterNumber}: ${title} (pages ${startPage}-${endPage})`,
+      `"${title}" (PDF pages ${startPage}-${endPage})`,
       "<document>",
       textOf(startPage, endPage),
       "</document>",
@@ -970,9 +726,15 @@ describe("follow-ups on a chapter-chunked PDF, as production sends them (#14871)
     ].join("\n");
   };
   const CHANGED = "(Source PDF changed — answering against the new attachment.)\n\n";
-  const prefix = (chapterNumber: number) => `[Answering from chapter ${chapterNumber}: "${SAMPLE_CHAPTERS[chapterNumber - 1]!.title}"]\n\n`;
+  const prefix = (chapterNumber: number) => {
+    const { title, startPage, endPage } = SAMPLE_CHAPTERS[chapterNumber - 1]!;
+    return `[Pages given for this answer: "${title}", PDF pages ${startPage}-${endPage}]\n\n`;
+  };
   const reports = (op: string) => reportSilentFallbackSpy.mock.calls.filter(([, report]) => report.op === op);
   const warnings = (op: string) => warnSilentFallbackSpy.mock.calls.filter(([, warning]) => warning.op === op);
+
+  /** The fields of the `chapter-turn` lines. */
+  const turnLines = () => logWarnSpy.mock.calls.filter(([, message]) => message === "chapter-turn").map(([fields]) => fields);
 
   type Deps = Parameters<typeof createSoleurGoRunner>[0];
 
@@ -1050,13 +812,13 @@ describe("follow-ups on a chapter-chunked PDF, as production sends them (#14871)
       routingCalls: selectChapterSpy.mock.calls.length,
       fileReads: readFileSpy.mock.calls.length,
       chapterCharacters: chapterCharacters(texts),
-      chaptersSent: texts.map((text) => /^Chapter (\d+):/m.exec(text)?.[1] ?? "words only"),
+      chaptersSent: texts.map((text) => /^"(.+)" \(PDF pages/m.exec(text)?.[1] ?? "words only"),
       answers: [one, two, three, four].map((m) => m.text.at(-1)),
     }).toEqual({
       routingCalls: 4,
       fileReads: 2,
       chapterCharacters: 3_500 + 5_500,
-      chaptersSent: ["2", "words only", "3", "words only"],
+      chaptersSent: ["Architecture overview", "words only", "Authentication", "words only"],
       answers: [
         `${prefix(2)}Answer to: What are the layers?`,
         `${prefix(2)}Answer to: And how do they talk?`,
@@ -1130,8 +892,6 @@ describe("follow-ups on a chapter-chunked PDF, as production sends them (#14871)
   });
 
   type Interrupt = (t: Conversation) => Promise<void>;
-  /** The end of a text of ours, with no status: something else is still to be answered. */
-  const ourTextOnly = { authFailure: false, failed: true };
   /** The turn on "fails" ends in this way. */
   const endsIn = (end: Record<string, unknown>): Interrupt => async (t) => {
     await t.ask("fails").route(AMBIGUOUS);
@@ -1228,45 +988,42 @@ describe("follow-ups on a chapter-chunked PDF, as production sends them (#14871)
     expect(t.given[2]!.text).toBe(words("three", SAME(2)));
   });
 
-  it("F5 — a deleted PDF: our text once, and the message after it goes to the agent", async () => {
+  it("F5 — a deleted PDF: every message goes to the agent with a note, and the same file is used again when it is back", async () => {
     const t = await pdfConversation();
     await t.exchange("one", pick(2));
     readFileSpy.mockRejectedValueOnce(missing);
-    const two = t.ask("two");
-    await two.route(pick(3));
-    expect(two.text).toEqual([expect.stringContaining("was deleted")]);
-    // Nothing else would save the text or close its bubble.
-    expect(two.ends).toEqual([{ authFailure: false, failed: true, status: "waiting_for_user" }]);
+    const two = await t.exchange("two", pick(3));
+    expect(two.text).toEqual(["Answer to: two"]);
     // The error of the file system has the full path in it, and must not reach the report.
     expect(String(reports("chapter-readfile-enoent")[0]![0])).toBe("Error: chapter read failed: ENOENT");
     // Still missing: known, so there is no pick and no second report.
     readFileSpy.mockRejectedValueOnce(missing);
-    const three = await t.exchange("three", pick(3));
-    expect(three.text).toEqual(["Answer to: three"]);
+    await t.exchange("three", pick(3));
     expect(selectChapterSpy).toHaveBeenCalledTimes(2);
     expect(reports("chapter-readfile-enoent")).toHaveLength(1);
     expect(reports("chapter-readfile-other")).toEqual([]);
     // The same file is back.
     await t.exchange("four", AMBIGUOUS);
-    // The pick for "two" is not counted: it brought nothing.
-    expect(selectChapterSpy.mock.calls[2]![0].conversationCostState.totalCostUsd).toBeCloseTo(ROUTING_COST, 6);
+    // The pick for "two" was paid for, so it counts.
+    expect(selectChapterSpy.mock.calls[2]![0].conversationCostState.totalCostUsd).toBeCloseTo(2 * ROUTING_COST, 6);
     await t.exchange("five", pick(3));
+    readFileSpy.mockRejectedValueOnce(missing);
+    await t.exchange("six", pick(1));
     expect(t.given.map((g) => g.text)).toEqual([
       withChapter(2, "one", { first: true }),
+      words("two", MISSING),
       words("three", MISSING),
       words("four", NONE),
       withChapter(3, "five"),
+      words("six", MISSING),
     ]);
-    readFileSpy.mockRejectedValueOnce(missing);
-    const six = t.ask("six");
-    await six.route(pick(1));
-    expect(six.text).toEqual([expect.stringContaining("was deleted")]);
+    expect(reports("chapter-readfile-enoent")).toHaveLength(2);
   });
 
   it.each([
-    ["cannot be extracted", () => extractPdfTextSpy.mockResolvedValueOnce({ error: "parse_error" }), true],
-    ["was deleted", () => readFileSpy.mockRejectedValueOnce(missing), false],
-  ])("F5 — a running answer keeps its label and ends when the next chapter %s", async (_n, arrange, sent) => {
+    ["cannot be extracted", () => extractPdfTextSpy.mockResolvedValueOnce({ error: "parse_error" })],
+    ["was deleted", () => readFileSpy.mockRejectedValueOnce(missing)],
+  ])("F5 — a running answer keeps its label and ends when the next chapter %s", async (_n, arrange) => {
     const t = await pdfConversation();
     await t.ask("one").route(pick(2));
     arrange();
@@ -1275,10 +1032,10 @@ describe("follow-ups on a chapter-chunked PDF, as production sends them (#14871)
     await t.say("The first answer");
     expect(two.text.at(-1)).toBe(`${prefix(2)}The first answer`);
     await t.refuse(0);
-    expect(two.ends.at(-1)).toEqual({ ...stoppedEnd, ...(sent ? { replaced: true } : { status: "waiting_for_user" }) });
+    expect(two.ends.at(-1)).toEqual({ ...stoppedEnd, replaced: true });
   });
 
-  it("F5 — two messages find the PDF deleted at once: our text once, and the other message goes to the agent", async () => {
+  it("F5 — two messages find the PDF deleted at once: both go to the agent, and it is reported once", async () => {
     const t = await pdfConversation();
     await t.exchange("one", pick(2));
     const two = t.ask("two");
@@ -1286,8 +1043,8 @@ describe("follow-ups on a chapter-chunked PDF, as production sends them (#14871)
     readFileSpy.mockRejectedValue(missing);
     await two.route(pick(3));
     await three.route(pick(3));
-    expect([two.text, three.text]).toEqual([[expect.stringContaining("was deleted")], []]);
-    expect(t.given.slice(1).map((g) => g.text)).toEqual([words("three", UNAVAILABLE(3))]);
+    expect(t.given.slice(1).map((g) => g.text)).toEqual([words("two", MISSING), words("three", MISSING)]);
+    expect(reports("chapter-readfile-enoent")).toHaveLength(1);
   });
 
   it.each([
@@ -1304,7 +1061,11 @@ describe("follow-ups on a chapter-chunked PDF, as production sends them (#14871)
     const picks = selectChapterSpy.mock.calls.length + (deleted ? 0 : 1);
     await t.exchange("two", pick(3));
     await t.exchange("three", pick(1));
-    expect(t.given.slice(1).map((g) => g.text)).toEqual([words("two", REPLACED), words("three", REPLACED)]);
+    expect(t.given.slice(1).map((g) => g.text)).toEqual([
+      ...(deleted ? [words("gone", MISSING)] : []),
+      words("two", REPLACED),
+      words("three", REPLACED),
+    ]);
     // Known from now on, so no pick is paid for.
     expect(selectChapterSpy).toHaveBeenCalledTimes(picks);
     expect(extractPdfTextSpy).toHaveBeenCalledTimes(1);
@@ -1325,7 +1086,18 @@ describe("follow-ups on a chapter-chunked PDF, as production sends them (#14871)
     expect(readFileSpy).toHaveBeenCalledTimes(2);
   });
 
-  it("F5 — no chapter fits a message that was asked before the PDF was found deleted: the note says that it cannot be read", async () => {
+  it("F5 — a message finds the new version while the text for another one is taken from the old: neither gets text", async () => {
+    const t = await pdfConversation();
+    await t.exchange("one", pick(2));
+    const extracted = holdExtraction();
+    await t.ask("two").route(pick(3));
+    readFileSpy.mockResolvedValueOnce(Buffer.from("another version"));
+    await t.ask("three").route(pick(1));
+    await extracted({ text: textOf(48, 102), truncated: false, pageCount: 55 });
+    expect(t.given.slice(1).map((g) => g.text)).toEqual([words("three", REPLACED), words("two", REPLACED)]);
+  });
+
+  it("F5 — no chapter fits a message that was asked before the PDF was found deleted: the note says that it cannot be found", async () => {
     const t = await pdfConversation();
     await t.exchange("one", pick(2));
     const two = t.ask("two");
@@ -1333,22 +1105,27 @@ describe("follow-ups on a chapter-chunked PDF, as production sends them (#14871)
     readFileSpy.mockRejectedValueOnce(missing);
     await two.route(pick(3));
     await three.route(AMBIGUOUS);
-    expect(t.given.slice(1).map((g) => g.text)).toEqual([words("three", MISSING)]);
+    expect(t.given.slice(1).map((g) => g.text)).toEqual([words("two", MISSING), words("three", MISSING)]);
   });
 
-  it("F5 — the PDF was deleted before any chapter was read: a file that comes back may be another version, so none is asked for or used", async () => {
+  // The outline is from the bytes that the resolver read, and their hash comes with it.
+  it("F5 — the PDF changed before the first read: no text of the new file is sent, also not to the first message", async () => {
     const t = await pdfConversation();
-    await t.ask("one").route(AMBIGUOUS);
-    readFileSpy.mockRejectedValueOnce(missing);
-    await t.ask("two").route(pick(3));
-    readFileSpy.mockRejectedValueOnce(missing);
-    await t.exchange("three", pick(3));
-    // Refused for good, so it is not even looked for.
-    expect(readFileSpy).toHaveBeenCalledTimes(1);
-    readFileSpy.mockReset().mockResolvedValue(Buffer.from("%PDF"));
-    await t.exchange("four", pick(3));
-    expect(t.given.map((g) => g.text)).toEqual([words("three", REPLACED), words("four", REPLACED)]);
+    readFileSpy.mockResolvedValue(Buffer.from("another version"));
+    await t.exchange("one", pick(2));
+    expect(t.given[0]!.text).toBe(words("one", REPLACED));
     expect(extractPdfTextSpy).not.toHaveBeenCalled();
+  });
+
+  it("F5 — the PDF was deleted before the first read: the first message goes to the agent too, and the same file is used when it is back", async () => {
+    const t = await pdfConversation();
+    readFileSpy.mockRejectedValueOnce(missing);
+    const one = await t.exchange("one", pick(2));
+    expect([one.text, one.ended]).toEqual([["Answer to: one"], []]);
+    await t.exchange("two", pick(3));
+    expect(t.given.map((g) => g.text)).toEqual([words("one", MISSING), withChapter(3, "two")]);
+    expect(reports("chapter-readfile-enoent")).toHaveLength(1);
+    expect(selectChapterSpy.mock.calls[1]![0].conversationCostState.totalCostUsd).toBeCloseTo(ROUTING_COST, 6);
   });
 
   it("F5 — a PDF that was deleted cannot be read when it is back: that is reported", async () => {
@@ -1358,26 +1135,9 @@ describe("follow-ups on a chapter-chunked PDF, as production sends them (#14871)
     await t.ask("two").route(pick(3));
     readFileSpy.mockRejectedValueOnce(unreadable);
     await t.exchange("three", pick(3));
-    expect(t.given[1]!.text).toBe(words("three", MISSING));
+    expect(t.given[2]!.text).toBe(words("three", MISSING));
     expect(reports("chapter-readfile-other")).toHaveLength(1);
     expect(String(reports("chapter-readfile-other")[0]![0])).not.toContain(WS_PATH);
-  });
-
-  it("F5 — a deleted PDF while another message has its chapter picked, or the CLI works by itself: no status", async () => {
-    const t = await pdfConversation();
-    await t.exchange("one", pick(2));
-    t.ask("two");
-    readFileSpy.mockRejectedValueOnce(missing);
-    const three = t.ask("three");
-    await three.route(pick(3));
-    expect(three.ends).toEqual([ourTextOnly]);
-    const u = await pdfConversation();
-    await u.exchange("one", pick(2));
-    await u.say("The background task has finished");
-    readFileSpy.mockRejectedValueOnce(missing);
-    const two = u.ask("two");
-    await two.route(pick(3));
-    expect(two.ends).toEqual([ourTextOnly]);
   });
 
   it("F6 — a follow-up that was held back at the cap is sent after the raise, also when no chapter is named", async () => {
@@ -1391,22 +1151,47 @@ describe("follow-ups on a chapter-chunked PDF, as production sends them (#14871)
     t.runner.applyCostCapRaise({ conversationId: "c-follow", response: raiseOption(prompts) });
     await flushMicrotasks(30);
     expect(t.given.map((g) => g.text)).toEqual([withChapter(2, "one", { first: true }), words("two", NONE)]);
-    expect(two.text.join()).not.toContain("which chapter");
   });
 
-  it("F7 — the first message still gets the question which chapter; the next one always goes to the agent", async () => {
+  const ACCOUNT_STOP = { ...ROUTER_ERROR, reason: "API Error: 402 (the billing of the account)", answerReports: true };
+  it.each<[string, unknown, string, string, string | null]>([
+    ["no chapter fits", AMBIGUOUS, NONE, "unclear", null],
+    ["several documents could be meant", { kind: "ambiguous-which-document", candidateTitles: ["a", "b"], routingCostUsd: ROUTING_COST }, NONE, "unclear", null],
+    ["the pick failed", ROUTER_ERROR, NONE, "pick_failed", "chapter-router-error"],
+    ["the pick was refused", ROUTER_STOPPED, NONE, "pick_stopped", "chat-turn-stop"],
+    ["the founder's account stopped the pick", ACCOUNT_STOP, NONE, "account", null],
+    ["the pick named no entry of the list", pick(9), NONE, "out_of_range", "chapter-router-error"],
+    ["the pick threw", { then: (_: unknown, reject: (e: Error) => void) => reject(new Error("boom")) }, NONE, "threw", "dispatchChapterRouted.synthetic-throw"],
+  ])("F7 — the first message reaches the agent when %s", async (_n, result, note, reason, op) => {
     const t = await pdfConversation();
     const one = t.ask("one");
-    await one.route(AMBIGUOUS);
-    expect(one.text).toEqual([expect.stringContaining("which chapter")]);
-    expect(t.given).toEqual([]);
-    const two = t.ask("two");
-    await two.route(AMBIGUOUS);
-    expect(two.text).toEqual([]);
-    expect(t.given.map((g) => g.text)).toEqual([words("two", NONE)]);
-    await t.ask("three").route(pick(3));
-    expect(selectChapterSpy.mock.calls[2]![0].conversationCostState.totalCostUsd).toBeCloseTo(2 * ROUTING_COST, 6);
-    expect(t.given[1]!.text).toBe(withChapter(3, "three"));
+    await one.route(result);
+    expect(t.given.map((g) => g.text)).toEqual([words("one", note)]);
+    expect([one.text, one.ends, one.ended]).toEqual([[], [], []]);
+    expect(reportSilentFallbackSpy.mock.calls.map(([, { op }]) => op)).toEqual(op === null ? [] : [op]);
+    expect(turnLines()).toEqual([expect.objectContaining({ first: true, outcome: "passed_on", reason })]);
+    await t.say("The answer");
+    expect(one.text).toEqual(["The answer"]);
+  });
+
+  it.each([
+    ["cannot be extracted", () => extractPdfTextSpy.mockResolvedValueOnce({ error: "parse_error" }), UNAVAILABLE(2), "chapter-slice-parse_error"],
+    ["cannot be read", () => readFileSpy.mockRejectedValueOnce(unreadable), UNAVAILABLE(2), "chapter-readfile-other"],
+    ["makes the reader throw", () => extractPdfTextSpy.mockRejectedValueOnce(new Error("boom")), NONE, "dispatchChapterRouted.synthetic-throw"],
+  ])("F7 — the first message reaches the agent when its chapter %s", async (_n, arrange, note, op) => {
+    const t = await pdfConversation();
+    arrange();
+    const one = await t.exchange("one", pick(2));
+    expect(t.given.map((g) => g.text)).toEqual([words("one", note)]);
+    expect([one.text, one.ended]).toEqual([["Answer to: one"], []]);
+    expect(reports(op)).toHaveLength(1);
+  });
+
+  it("F7 — a pick that was refused is reported as a routing turn, without the text of the vendor", async () => {
+    const t = await pdfConversation();
+    await t.ask("one").route({ ...ROUTER_STOPPED, reason: "API Error: flagged" });
+    expect(reports("chat-turn-stop")[0]![1].tags).toMatchObject({ outcome: "refused", runner: "cc-soleur-go", routing: "true" });
+    expect(JSON.stringify(reportSilentFallbackSpy.mock.calls)).not.toContain("API Error");
   });
 
   it("F8 — without a workspace there is no knowledge base to read from: no chapters, and a report", async () => {
@@ -1482,7 +1267,7 @@ describe("follow-ups on a chapter-chunked PDF, as production sends them (#14871)
     t.runner.closeConversation("c-follow");
     opened(unreadable);
     await flushMicrotasks(30);
-    expect(t.given).toHaveLength(1);
+    expect(t.given).toHaveLength(2);
     expect(reports("chapter-readfile-other")).toEqual([]);
     expect(warnings("chapter-routed-after-close")).toHaveLength(1);
   });
@@ -1542,6 +1327,8 @@ describe("follow-ups on a chapter-chunked PDF, as production sends them (#14871)
     await two.route({ kind: "cost-cap-hit", cap: 2, totalCostUsd: 2.01, routingCostUsd: 0.01 });
     expect(prompts).toHaveLength(1);
     expect(t.given[1]!.text).toBe(withChapter(3, "two"));
+    // The message was on its way, so the text does not ask for another one.
+    expect(two.text).toEqual([expect.stringMatching(/^\(Cost cap raised to \$\d+ — continuing\.\)$/)]);
   });
 
   it.each([
@@ -1562,6 +1349,17 @@ describe("follow-ups on a chapter-chunked PDF, as production sends them (#14871)
     selectChapterSpy.mockReset().mockResolvedValueOnce(pick(3));
     await raise(t, prompts);
     expect(t.given.slice(1).map((g) => g.text)).toEqual([withChapter(3, "newer")]);
+  });
+
+  it("F11 — a text of ours during an answer has its own end, and the answer gets its bubble back", async () => {
+    const t = await pdfConversation({ deps: cappedAt(2, []) });
+    await t.ask("one").route(pick(2));
+    await t.say("Half an answer");
+    await t.ask("two").route({ kind: "cost-cap-hit", cap: 2, totalCostUsd: 2, routingCostUsd: 2 });
+    const three = t.ask("three");
+    await flushMicrotasks(30);
+    expect(three.text).toEqual(["(Your previous unsent message was replaced by this one.)", `${prefix(2)}Half an answer`]);
+    expect(three.ends).toEqual([{ authFailure: false, failed: true }]);
   });
 
   it("F12 — a compaction at the start of the answer takes the label off a message that was sent without the text", async () => {
@@ -1615,22 +1413,35 @@ describe("follow-ups on a chapter-chunked PDF, as production sends them (#14871)
     expect(t.given[1]!.text).toBe(words("two", SAME(2)));
   });
 
+  const STARTS = "The layers are three.";
   it.each([
-    ["the same", `${prefix(2)}The layers are three.`],
-    ["another chapter", `[Answering from chapter 3: "Authentication"] The layers are three.`],
-    ["one without a title", "[Answering from chapter 2]\nThe layers are three."],
-    ["one with the name of the document", `[Answering from "Annual "24" report", chapter 2: "Layers"] The layers are three.`],
-    ["one with an odd number of quotes", `[Answering from chapter 2: "Pipes of 5" and more"] The layers are three.`],
+    ["the server's own", `${prefix(2)}${STARTS}`],
+    ["the server's own for other pages", `[Pages given for this answer: "Authentication", PDF pages 48-102] ${STARTS}`],
+    ["the server's own without pages", `[Pages given for this answer: the opening pages]\n${STARTS}`],
+    ["the old one", `[Answering from chapter 3: "Authentication"] ${STARTS}`],
+    ["one without a title", `[Answering from chapter 2]\n${STARTS}`],
+    ["one with a capital", `[Answering from Chapter 3: "Authentication"] ${STARTS}`],
+    ["one with two chapters", `[Answering from chapters 2 and 3] ${STARTS}`],
+    ["one with the title after a comma", `[Answering from chapter 2, "Layers"] ${STARTS}`],
+    ["one with the title in parentheses", `[Answering from chapter 2 ("Layers")] ${STARTS}`],
+    ["one with the name of the document", `[Answering from "Annual "24" report", chapter 2: "Layers"] ${STARTS}`],
+    ["one with an odd number of quotes", `[Answering from chapter 2: "Pipes of 5" and more"] ${STARTS}`],
+    ["one with a quoted word and a bracket", `[Answering from chapter 2: "The "big" [draft] plan"] ${STARTS}`],
   ])("F13 — an answer has one label, ours, also when the model wrote %s", async (_n, said) => {
     const t = await pdfConversation();
     const one = t.ask("one");
     await one.route(pick(2));
     await t.say(said);
-    expect(one.text).toEqual([`${prefix(2)}The layers are three.`]);
+    expect(one.text).toEqual([`${prefix(2)}${STARTS}`]);
+    // The next message has no part with it, so it has no label at all.
+    await t.finish(0);
+    const two = t.ask("two");
+    await two.route(AMBIGUOUS);
+    await t.say(said);
+    expect(two.text).toEqual([STARTS]);
   });
 
   it.each([
-    ["a title with brackets", `[Answering from chapter 2: "Layers [draft] and more"] The layers are three.`, "The layers are three."],
     [
       "a list after the label",
       `[Answering from chapter 2: "Setup" (pages 10-20)] Set roles to ["admin","editor"] first.`,
@@ -1641,6 +1452,7 @@ describe("follow-ups on a chapter-chunked PDF, as production sends them (#14871)
       `[Answering from chapter 2: "Pipes of 5" and more"] Use "a" [see 3].`,
       `Use "a" [see 3].`,
     ],
+    ["a label without its closing quote", `[Answering from chapter 2: "Layers] The "core" layer has ["a"].`, `The "core" layer has ["a"].`],
     ["the agent says that it has no text", "[Answering from memory: I no longer have chapter 2.] Three.", "[Answering from memory: I no longer have chapter 2.] Three."],
     ["a label that is quoted later", `It says "[Answering from chapter 2]" above.`, `It says "[Answering from chapter 2]" above.`],
   ])("F13 — only the label is taken off: %s", async (_n, said, shown) => {
@@ -1651,13 +1463,60 @@ describe("follow-ups on a chapter-chunked PDF, as production sends them (#14871)
     expect(one.text).toEqual([`${prefix(2)}${shown}`]);
   });
 
-  it("F13 — with no chapter matched, the label is the model's to give", async () => {
+  /** A conversation about a PDF with this one entry in its table of contents. */
+  const withEntry = (entry: object) =>
+    pdfConversation({ first: { documentExtractMeta: { ...META, chapters: [{ title: "Layers", startPage: 1, endPage: 9, depth: 0, ...entry }] } } });
+
+  it("F13 — a title with quotes and an open bracket in it: the model's copy of our label is taken off whole", async () => {
+    const t = await withEntry({ title: 'The "big] plan" [draft' });
+    const one = t.ask("one");
+    await one.route(pick(1));
+    const label = '[Pages given for this answer: "The "big] plan" [draft", PDF pages 1-9]';
+    await t.say(`${label}\n\n${STARTS}`);
+    expect(one.text).toEqual([`${label}\n\n${STARTS}`]);
+  });
+
+  it("F13 — one page is named as one, and a long title is shortened", async () => {
+    const t = await withEntry({ title: "x".repeat(200), startPage: 9 });
+    const one = await t.exchange("one", pick(1));
+    expect(one.text).toEqual([`[Pages given for this answer: "${"x".repeat(99)}…", PDF page 9]\n\nAnswer to: one`]);
+  });
+
+  it("F13 — a part whose text was too long: heading, label, note and log name the pages that were given", async () => {
+    const t = await pdfConversation();
+    extractPdfTextSpy.mockResolvedValueOnce({ text: "long", truncated: true, pageCount: 403, lastPage: 30, lastPagePartial: true });
+    const label = '[Pages given for this answer: "Architecture overview", PDF pages 13-30]\n\n';
+    const one = await t.exchange("one", pick(2));
+    const two = await t.exchange("two", pick(2));
+    expect(t.given[0]!.text).toBe(
+      '"Architecture overview" (PDF pages 13-30)\nThis part goes on to PDF page 47, but its text was too long and stops on page 30. Say so if ' +
+        "the answer may come after it.\n<document>\nlong\n</document>\nUser question: one",
+    );
+    expect(t.given[1]!.raw).toContain(
+      "matched to PDF pages 13-30, whose text came with an earlier message. If you no longer have that text, say so. The text stops on PDF " +
+        "page 30 because it was too long: say so if the answer may come after it.]",
+    );
+    expect([one.text, two.text]).toEqual([[`${label}Answer to: one`], [`${label}Answer to: two`]]);
+    expect(turnLines().map(({ pagesAttached, pagesInPart, cut }) => [pagesAttached, pagesInPart, cut])).toEqual([[18, 35, true], [18, 35, true]]);
+  });
+
+  it("F13 — one of several parts: the agent is told that there are others", async () => {
+    const t = await withEntry({ title: "Layers (part 2 of 3)", part: { n: 2, of: 3 } });
+    await t.exchange("one", pick(1));
+    expect(t.given[0]!.text).toContain(
+      '"Layers (part 2 of 3)" (PDF pages 1-9)\nThis is part 2 of 3 of a long chapter. The other parts are not attached: say so if the answer ' +
+        "may be there, and that the user can ask for them.\n<document>",
+    );
+  });
+
+  it("F13 — the pick is told which part was sent last, until the agent may have lost it", async () => {
     const t = await pdfConversation();
     await t.exchange("one", pick(2));
-    const two = t.ask("two");
-    await two.route(AMBIGUOUS);
-    await t.say(`${prefix(2)}Because of the layers.`);
-    expect(two.text).toEqual([`${prefix(2)}Because of the layers.`]);
+    await t.exchange("two", AMBIGUOUS);
+    await t.emit({ type: "system", subtype: "compact_boundary" });
+    await t.exchange("three", pick(3));
+    await t.exchange("four", pick(3));
+    expect(selectChapterSpy.mock.calls.map(([c]) => c.sentLast)).toEqual([undefined, 1, undefined, 2]);
   });
 
   it("F13 — the text after a tool call replaces the one before it, and has the label too", async () => {
@@ -1693,11 +1552,11 @@ describe("follow-ups on a chapter-chunked PDF, as production sends them (#14871)
     expect(warnings("chapter-routing-busy")).toHaveLength(1);
   });
 
-  it("F16 — the first message has no time limit for the pick: it cannot go on without a chapter", async () => {
+  it("F16 — every pick has a time limit, the first one too", async () => {
     const t = await pdfConversation();
     await t.exchange("one", pick(2));
     await t.exchange("two", pick(2));
-    expect(selectChapterSpy.mock.calls.map(([c]) => c.timeoutMs)).toEqual([undefined, 20_000]);
+    expect(selectChapterSpy.mock.calls.map(([c]) => c.timeoutMs)).toEqual([20_000, 20_000]);
   });
 
   it("F17 — our notes hold numbers from the document, never its words", async () => {
@@ -1708,29 +1567,27 @@ describe("follow-ups on a chapter-chunked PDF, as production sends them (#14871)
     await t.exchange("three", pick(3));
     await t.exchange("four", AMBIGUOUS);
     readFileSpy.mockRejectedValueOnce(missing);
-    await t.ask("gone").route(pick(1));
-    readFileSpy.mockRejectedValueOnce(missing);
     await t.exchange("five", pick(1));
     readFileSpy.mockResolvedValueOnce(Buffer.from("another version"));
     await t.exchange("six", pick(1));
     const notes = t.given.slice(1).map((g) => g.raw.split("\n\n")[0]!);
     // Word for word: what the agent is told to do is the point of a note.
     expect(notes).toEqual([
-      "[Note from Soleur: this message was matched to chapter 2, whose text came with an earlier message. If you no longer have that text, " +
-        "say so.]",
-      "[Note from Soleur: this message was matched to chapter 3 (pages 48-102), but its text could not be loaded, so it is not " +
-        "attached. Do not name that chapter as your source. If the answer needs that text, say that it could not be loaded. Do not try to " +
-        "open the PDF: your tools cannot read it.]",
-      "[Note from Soleur: no chapter text is attached to this message. Use what you already have. If the answer needs a chapter whose text " +
-        "you were not given, say so and ask the user to send the question again, about one chapter at a time. Do not try to open the PDF: " +
-        "your tools cannot read it. Use the `[Answering from chapter ...]` prefix only for a chapter whose text you were given.]",
-      "[Note from Soleur: the PDF cannot be read now, so no chapter text is attached to this message. If the answer needs a chapter whose " +
-        "text you were not given, say so and ask the user to check that the same file is still in the knowledge base. Do not try to open " +
-        "the PDF: your tools cannot read it. Use the `[Answering from chapter ...]` prefix only for a chapter whose text you were given.]",
-      "[Note from Soleur: the PDF was deleted or replaced during this conversation, so no chapter text is attached to this message or to " +
-        "later ones. Any chapter text that you have is from the earlier file. Say so if it matters for the answer, and that a new " +
-        "conversation will use the file as it is now. Do not try to open the PDF: your tools cannot read it. Use the " +
-        "`[Answering from chapter ...]` prefix only for a chapter whose text you were given.]",
+      "[Note from Soleur: this message was matched to PDF pages 13-47, whose text came with an earlier message. If you no longer have that " +
+        "text, say so.]",
+      "[Note from Soleur: this message was matched to PDF pages 48-102, but their text could not be loaded, so it is not attached. Do not " +
+        "name them as your source. If the answer needs that text, say that it could not be loaded. Do not try to open the PDF: your tools " +
+        "cannot read it.]",
+      "[Note from Soleur: no part of the PDF is attached to this message. Answer from what you have: the opening pages (PDF pages 1 to 20), " +
+        "the table of contents and parts that came with earlier messages. Say that the answer rests on them. Do not ask the user to choose a " +
+        "chapter unless the question needs it. If the answer needs text that you were not given, say so and name the part of the table of " +
+        "contents that the user can ask about. Do not try to open the PDF: your tools cannot read it.]",
+      "[Note from Soleur: the PDF cannot be found now, so no part of it is attached to this message. Answer from what you have. If the " +
+        "answer needs text that you were not given, say so and ask the user to check that the same file is still in the knowledge base. Do " +
+        "not try to open the PDF: your tools cannot read it.]",
+      "[Note from Soleur: the PDF was replaced during this conversation, so no part of it is attached to this message or to later ones. All " +
+        "text of the PDF that you have is from the earlier file. Say so if it matters for the answer, and that the user can get the new file " +
+        "by archiving this conversation and opening the document again. Do not try to open the PDF: your tools cannot read it.]",
     ]);
     for (const { title } of SAMPLE_CHAPTERS) expect(notes.join()).not.toContain(title);
   });
@@ -1749,9 +1606,25 @@ describe("follow-ups on a chapter-chunked PDF, as production sends them (#14871)
   });
 
   it.each([
-    ["has no chapters any more", { documentExtractMeta: undefined }],
-    ["is another one, without a workspace", { artifactPath: "knowledge-base/other.pdf", workspacePath: undefined }],
-  ])("F19 — a message whose document %s: the old chapters are dropped, and we say so", async (_n, override) => {
+    ["no chapters this time", undefined],
+    ["other chapters", { ...META, chapters: SAMPLE_CHAPTERS.slice(0, 1) }],
+  ])("F19 — the same document again, with %s: nothing changes, and we do not say that it did", async (_n, documentExtractMeta) => {
+    const t = await pdfConversation();
+    await t.exchange("one", pick(2));
+    const events = makeEvents();
+    selectChapterSpy.mockReset().mockResolvedValue(pick(3));
+    void t.runner.dispatch(baseDispatchArgs("c-follow", "two", events, { documentExtractMeta }));
+    await flushMicrotasks(30);
+    expect(t.given[1]!.text).toBe(withChapter(3, "two", { first: true }));
+    await t.say("Answer two");
+    expect(events._text).toEqual([`${prefix(3)}Answer two`]);
+  });
+
+  const OTHER_DOCUMENT = { artifactPath: "knowledge-base/other.pdf", documentExtractMeta: undefined };
+  it.each([
+    ["has no chapters", OTHER_DOCUMENT],
+    ["has no workspace", { artifactPath: "knowledge-base/other.pdf", workspacePath: undefined }],
+  ])("F19 — a message with another document that %s: the old chapters are dropped, and we say so", async (_n, override) => {
     const t = await pdfConversation();
     await t.exchange("one", pick(2));
     const events = makeEvents();
@@ -1774,7 +1647,7 @@ describe("follow-ups on a chapter-chunked PDF, as production sends them (#14871)
     await t.ask("one").route(pick(2));
     await t.say("The first half");
     const events = makeEvents();
-    void t.runner.dispatch(baseDispatchArgs("c-follow", "two", events, { documentExtractMeta: undefined }));
+    void t.runner.dispatch(baseDispatchArgs("c-follow", "two", events, OTHER_DOCUMENT));
     await flushMicrotasks(30);
     await t.emit(resumeInstruction());
     await t.say(" and the second");
@@ -1816,13 +1689,17 @@ describe("follow-ups on a chapter-chunked PDF, as production sends them (#14871)
     expect(t.given[1]!.text).toBe(withChapter(3, "two"));
   });
 
-  it("F22 — a first message whose chapter cannot be extracted: our text ends the turn, and the conversation waits", async () => {
+  it("F22 — one log line for each message: numbers and fixed words only", async () => {
     const t = await pdfConversation();
-    extractPdfTextSpy.mockResolvedValueOnce({ error: "parse_error" });
-    const one = t.ask("one");
-    await one.route(pick(2));
-    expect(one.text).toHaveLength(1);
-    expect(one.ends).toEqual([{ ...ourTextOnly, status: "waiting_for_user" }]);
-    expect(t.given).toEqual([]);
+    await t.exchange("a private question", pick(2));
+    await t.exchange("two", pick(2));
+    await t.exchange("three", AMBIGUOUS);
+    const base = { conversationId: "c-follow", entries: 3, routingCostUsd: ROUTING_COST };
+    const part = { entry: 2, pagesAttached: 35, pagesInPart: 35, cut: false };
+    expect(turnLines()).toEqual([
+      { ...base, first: true, outcome: "picked", ...part, textChars: 3_500 },
+      { ...base, first: false, outcome: "already_sent", ...part, textChars: 0 },
+      { ...base, first: false, outcome: "passed_on", reason: "unclear" },
+    ]);
   });
 });

@@ -1,5 +1,6 @@
 // A founder who writes again while an answer is running (#14551). The real dispatcher saves, the real runner decides whose events
 // an answer ends on, and the real client reducer shows it. Only the SDK, the chapter choice and the database are replaced.
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -85,7 +86,8 @@ async function conversation(withChapters: boolean, documentOn: "every message" |
             { title: "Introduction", startPage: 1, endPage: 12, depth: 0 },
             { title: "Payment terms", startPage: 13, endPage: 40, depth: 0 },
           ],
-          fullExtractedText: "body",
+          openingPages: { last: 5, partial: false },
+          sha256: createHash("sha256").update("pdf").digest("hex"),
         },
       }
     : {};
@@ -197,41 +199,37 @@ describe("a second message while an answer is running (#14551)", () => {
     });
     afterEach(() => rmSync(workspace, { recursive: true, force: true }));
 
-    it.each<[string, string, () => void]>([
-      ["which chapter", "which chapter", () => selectChapterSpy.mockResolvedValueOnce({ kind: "ambiguous", routingCostUsd: 0 })],
+    it.each<[string, () => void]>([
+      ["fits no chapter", () => selectChapterSpy.mockResolvedValueOnce({ kind: "ambiguous", routingCostUsd: 0 })],
+      ["finds the PDF deleted", () => (rmSync(pdf()), selectChapterSpy.mockResolvedValueOnce(chosen))],
       [
-        "which document",
-        "Which one would you like",
-        () => selectChapterSpy.mockResolvedValueOnce({ kind: "ambiguous-which-document", candidateTitles: ["A"], routingCostUsd: 0 }),
-      ],
-      ["a deleted PDF", "was deleted", () => (rmSync(pdf()), selectChapterSpy.mockResolvedValueOnce(chosen))],
-      [
-        "an unreadable chapter",
-        "failed to extract",
+        "gets a chapter that cannot be read",
         () => (extractPdfTextSpy.mockResolvedValueOnce({ error: "parse_error" }), selectChapterSpy.mockResolvedValueOnce(chosen)),
       ],
-    ])("%s: our text and the running answer are both saved and both shown", async (_name, ours, arrange) => {
+    ])("a second message that %s goes to the agent: both answers are saved and shown, and nothing else", async (_name, arrange) => {
       const t = await conversation(true);
       await t.send("one");
       await t.say(ANSWER);
       arrange();
       await t.send("two");
-      expect(t.ids).toHaveLength(1);
+      expect(t.given[1]).toContain("[Note from Soleur: ");
       await t.end(0);
-      expect(t.saved()).toEqual([expect.stringContaining(ours), expect.stringContaining(ANSWER)]);
+      await t.say("The second answer");
+      await t.end(1);
+      expect(t.saved()).toEqual([`[Pages given for this answer: "Introduction", PDF pages 1-12]\n\n${ANSWER}`, "The second answer"]);
       expect(t.shown()).toEqual(t.saved());
       expect(t.state().streamState).toBe("idle");
     });
 
-    it("a question that comes before the answer's first word is saved, and the answer after it", async () => {
+    it("a first message that fits no chapter gets an answer, not a question of ours (#14980)", async () => {
+      selectChapterSpy.mockReset().mockResolvedValueOnce({ kind: "ambiguous", routingCostUsd: 0 });
       const t = await conversation(true);
-      await t.send("one");
-      selectChapterSpy.mockResolvedValueOnce({ kind: "ambiguous", routingCostUsd: 0 });
-      await t.send("two");
+      await t.send("Summarise this document");
       await t.say(ANSWER);
       await t.end(0);
-      expect(t.saved()).toEqual([expect.stringContaining("which chapter"), expect.stringContaining(ANSWER)]);
+      expect(t.saved()).toEqual([ANSWER]);
       expect(t.shown()).toEqual(t.saved());
+      expect(t.state().streamState).toBe("idle");
     });
 
     it("the running answer is saved when it ends while the chapter for the second message is being picked", async () => {
@@ -261,13 +259,13 @@ describe("a second message while an answer is running (#14551)", () => {
       selectChapterSpy.mockResolvedValueOnce({ kind: "selected", chapterIndex: 1, routingCostUsd: 0 });
       await t.send("When do we pay?");
       expect(t.given).toHaveLength(2);
-      expect(t.given[1]).toContain("Chapter 2: Payment terms (pages 13-40)");
+      expect(t.given[1]).toContain('\\"Payment terms\\" (PDF pages 13-40)');
       expect(t.given[1]).toContain("within thirty days");
       await t.say("In thirty days");
       await t.end(1);
       expect(t.saved()).toEqual([
-        `[Answering from chapter 1: "Introduction"]\n\n${ANSWER}`,
-        '[Answering from chapter 2: "Payment terms"]\n\nIn thirty days',
+        `[Pages given for this answer: "Introduction", PDF pages 1-12]\n\n${ANSWER}`,
+        '[Pages given for this answer: "Payment terms", PDF pages 13-40]\n\nIn thirty days',
       ]);
       expect(t.shown()).toEqual(t.saved());
     });

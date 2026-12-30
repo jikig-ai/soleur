@@ -74,9 +74,9 @@ export type PdfExtractErrorClass =
   // Read directive (which lands the agent in the sandbox-deny path that
   // produced the "outside my workspace boundary" reply in #3376).
   | "read_failed"
-  // 2026-05-07 follow-up to #3429: bridge fix for the large-PDF
-  // soft-route timeout. When `oversized_buffer` fires (>24MB) AND the
-  // resolver's metadata-only pdfjs read reports `numPages >
+  // 2026-05-07 follow-up to #3429, leader path only (#14980): bridge fix
+  // for the large-PDF soft-route timeout. When `oversized_buffer`
+  // fires (>24MB) AND the resolver's metadata-only pdfjs read reports `numPages >
   // LARGE_PDF_PAGE_THRESHOLD`, surface this HARD class so the runner
   // routes to `buildPdfTooLongDirective` instead of `buildPdfGatedDirective`.
   // Avoids the ~21-call SDK Read fanout that exceeds the 90s idle-reaper
@@ -90,19 +90,11 @@ export type PdfExtractErrorClass =
 // breadcrumbs). Reversible via one-line edit; no architectural commitment.
 export const LARGE_PDF_PAGE_THRESHOLD = 150;
 
-// Upper bound at which we'll attempt a metadata-only pdfjs read (#3429).
-// DISTINCT from MAX_AGENT_READABLE_PDF_SIZE (24MB extractor cap) —
-// metadata-only reads have a different RSS profile (xref + numPages, no
-// per-page text iteration). 40 MiB bounds RSS for a malformed PDF
-// (pdfjs can spike ~3-5x the buffer size during xref-build per the
-// 2026-04-18 learning) while leaving headroom over the 24MB extractor
-// cap so a Manning-shaped PDF (15-30MB) is in scope. Above this ceiling
-// we fail closed — the resolver falls through to the existing soft-route.
-//
-// Sized down from the originally-proposed 60 MiB per perf-oracle review
-// of PR #3430: a 60 MiB malformed PDF could allocate >300 MB RSS during
-// xref-build, partially defeating the bound; 40 MiB caps the worst-case
-// RSS spike at ~200 MB while preserving the Manning use case.
+// Largest PDF that is opened at all. The hosted chat reads text, outline and
+// chapters up to here (#14980); other callers of `extractPdfText` keep the
+// 24 MB default. It bounds the memory for a malformed PDF: pdfjs can use 3 to
+// 5 times the file size while it builds the xref (2026-04-18 learning), so
+// about 200 MB. Above it the caller gets `oversized_buffer`.
 //
 // Bit-shift form (`40 << 20`) by design — the `kb-pdf-cap-alignment`
 // drift guard forbids `<n> * 1024 * 1024` shadow constants in this file
@@ -349,11 +341,11 @@ export async function extractPdfText(
 /**
  * Metadata-only pdfjs read for the page-count gate (#3429).
  *
- * The resolver invokes this when `extractPdfText` raised `oversized_buffer`
- * (>24MB) to obtain `numPages` cheaply WITHOUT paying the per-page text
+ * The leader resolver invokes this when `extractPdfText` raised
+ * `oversized_buffer` (>24MB) to obtain `numPages` cheaply WITHOUT paying the per-page text
  * iteration cost. Wrapped in three independent safety bounds:
  *
- *   1. Byte ceiling: refuse buffers >60MB BEFORE invoking pdfjs (bounds RSS).
+ *   1. Byte ceiling: refuse buffers >40 MB BEFORE invoking pdfjs (bounds RSS).
  *   2. Timeout: `Promise.race` against `METADATA_READ_TIMEOUT_MS` (3s).
  *   3. Cancel-on-timeout: `loadingTask.destroy()` aborts the in-flight
  *      worker per pdfjs-dist@5.4.296 `types/src/display/api.d.ts:872`.

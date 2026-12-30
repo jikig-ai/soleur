@@ -22,6 +22,7 @@ import {
   METADATA_READ_BYTE_CEILING_BYTES,
   METADATA_READ_TIMEOUT_MS,
   OUTLINE_READ_TIMEOUT_MS,
+  type PdfTextExtractResult,
 } from "@/server/pdf-text-extract";
 import { MAX_AGENT_READABLE_PDF_SIZE } from "@/lib/attachment-constants";
 import { toPdfjsData } from "@/server/pdfjs-input";
@@ -124,7 +125,7 @@ function makeMinimalPdf(pageTexts: string[]): Buffer {
 
 function isOk(
   result: Awaited<ReturnType<typeof extractPdfText>>,
-): result is { text: string; truncated: boolean; pageCount: number } {
+): result is PdfTextExtractResult {
   return result !== null && !("error" in result);
 }
 

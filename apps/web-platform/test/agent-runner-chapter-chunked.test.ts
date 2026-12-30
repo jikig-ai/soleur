@@ -227,7 +227,6 @@ describe("agent-runner leader chapter-chunked dispatch (Phase 3.B)", () => {
       documentExtractMeta: {
         numPages: 403,
         chapters: SAMPLE_CHAPTERS,
-        fullExtractedText: "(extracted body)",
       },
     });
     selectChapterSpy.mockResolvedValueOnce({
@@ -311,7 +310,7 @@ describe("agent-runner leader chapter-chunked dispatch (Phase 3.B)", () => {
       resolveLeaderDocumentContextSpy.mockResolvedValue({
         artifactPath: contextPath,
         documentKind: "pdf",
-        documentExtractMeta: { numPages: 403, chapters: SAMPLE_CHAPTERS, fullExtractedText: "(extracted body)" },
+        documentExtractMeta: { numPages: 403, chapters: SAMPLE_CHAPTERS },
       });
       selectChapterSpy.mockResolvedValue({ kind: "selected", chapterIndex: 1, routingCostUsd: 0.001 });
       extractPdfTextSpy.mockResolvedValue({ text: "Chapter body.", truncated: false, pageCount: 35 });
@@ -337,7 +336,6 @@ describe("agent-runner leader chapter-chunked dispatch (Phase 3.B)", () => {
       documentExtractMeta: {
         numPages: 403,
         chapters: SAMPLE_CHAPTERS,
-        fullExtractedText: "(extracted body)",
       },
     });
     selectChapterSpy.mockResolvedValueOnce({
@@ -379,7 +377,6 @@ describe("agent-runner leader chapter-chunked dispatch (Phase 3.B)", () => {
       documentExtractMeta: {
         numPages: 403,
         chapters: SAMPLE_CHAPTERS,
-        fullExtractedText: "(extracted body)",
       },
     });
     selectChapterSpy.mockResolvedValueOnce({
@@ -424,7 +421,6 @@ describe("agent-runner leader chapter-chunked dispatch (Phase 3.B)", () => {
       documentExtractMeta: {
         numPages: 403,
         chapters: SAMPLE_CHAPTERS,
-        fullExtractedText: "(extracted body)",
       },
     });
     selectChapterSpy.mockResolvedValueOnce({

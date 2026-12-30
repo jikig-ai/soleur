@@ -87,7 +87,6 @@ import { flushMicrotasks } from "./helpers/soleur-go-fixtures";
 const META = {
   numPages: 403,
   chapters: [{ title: "Introduction", startPage: 1, endPage: 12, depth: 0 }],
-  fullExtractedText: "(body)",
 };
 
 type RunnerArgs = {

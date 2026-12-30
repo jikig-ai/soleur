@@ -1497,6 +1497,8 @@ ${READ_TOOL_PDF_CAPABILITY_DIRECTIVE}`;
     // routing pass below can consume the outline + absolute path.
     // `null` on every non-chapter-chunked path; populated by the
     // chapters branch when the resolver returned a usable outline.
+    // The leader's resolver returns none until the cost of the pick is
+    // booked here (#14979), so none of this runs today.
     let leaderChapterRouting: {
       outline: import("./pdf-text-extract").ChapterIndex[];
       fullPath: string;
@@ -1542,8 +1544,8 @@ ${READ_TOOL_PDF_CAPABILITY_DIRECTIVE}`;
         });
 
         if (resolved.documentKind === "pdf") {
-          // 2026-05-07 (#3436) — chapter-chunked soft-route, symmetric
-          // with `soleur-go-runner.ts`. Phase 3.B (bundle PR
+          // 2026-05-07 (#3436) — chapter-chunked soft-route. The Concierge's
+          // own went another way in #14980. Phase 3.B (bundle PR
           // feat-pdf-chapter-chunking-bundle, TR4 → AC #18) revives
           // the chapter-chunked directive in lockstep with the
           // dispatch-time `pushStructuredUserMessage`-shaped attachment

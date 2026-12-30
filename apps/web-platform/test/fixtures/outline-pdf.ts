@@ -19,6 +19,8 @@ export interface OutlinePdfSpec {
 }
 
 const escaped = (text: string) => text.replace(/[\\()]/g, "\\$&");
+/** pdfjs leaves out what lies beyond the edge of the page, so long text is broken into lines. */
+const lines = (text: string) => text.match(/.{1,80}(?:\s|$)|.{1,80}/g) ?? [""];
 
 export function buildOutlinePdf({ pages, text = (n) => `Text of page ${n}.`, outline = [], padToBytes = 0 }: OutlinePdfSpec): Buffer {
   const objects: string[] = [];
@@ -31,7 +33,8 @@ export function buildOutlinePdf({ pages, text = (n) => `Text of page ${n}.`, out
   add(`<</Type /Pages /Kids [${Array.from({ length: pages }, (_, i) => `${pageId(i + 1)} 0 R`).join(" ")}] /Count ${pages}>>`);
   add("<</Type /Font /Subtype /Type1 /BaseFont /Helvetica>>");
   for (let page = 1; page <= pages; page++) {
-    const stream = `BT\n/F1 12 Tf\n50 700 Td\n(${escaped(text(page))}) Tj\nET\n`;
+    const shown = lines(text(page)).map((line) => `(${escaped(line.trimEnd())}) Tj T*`);
+    const stream = `BT\n/F1 12 Tf\n14 TL\n50 750 Td\n${shown.join("\n")}\nET\n`;
     add(`<</Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents ${pageId(page) + 1} 0 R /Resources <</Font <</F1 3 0 R>>>>>>`);
     add(`<</Length ${stream.length}>>\nstream\n${stream}endstream`);
   }

@@ -537,3 +537,27 @@ this addendum.
 
 This is an addendum, not a new ADR: same module, flag and rule (CTO ruling, 2026-12-30). The flag stays off and this ADR stays `adopting`. No public
 claim follows from this addendum.
+
+## Addendum 2026-12-30, second (Ref #14980): chapters reach the agent
+
+1. **Item 6 of the addendum above no longer holds.** The Concierge resolver now gives chapters for real PDFs, so chapter text, and its label when the
+   flag is on, reach the agent. The leader still gets no chapters (#14979).
+2. **When chapters are used.** Whenever the text of a PDF was cut at 50,000 characters and its table of contents is usable. Neither the number of pages
+   nor the file size decides. The opening pages stay in the system prompt, and the prompt says which pages they are, also when there is no usable table
+   of contents.
+3. **Limits.** Files up to 40 MB. A table of contents is brought to at most 150 entries. An entry with more than 40 pages of its own is divided into its
+   sub-entries or into parts. One message carries at most 300,000 characters of a part; a part that is cut says so to the agent and in the label.
+4. **A first message is handled like a follow-up.** When no part is picked, or its text cannot be read, the message goes to the agent with a fixed note
+   from Soleur, which has page numbers at most and no text from the document. This also holds for a deleted PDF, which until now ended the message. One
+   kind of message still does not reach the agent: an older one that waits at the cost cap when a newer one arrives.
+5. **One version of the PDF.** The resolver passes the hash of the bytes it read. No part is taken from another version, from the first message on.
+6. **The pick runs on the founder's key** and is booked in the founder's usage, like the answer (operator decision, 2026-12-30; see the note in ADR-272).
+7. **The line in front of an answer** names the title and the PDF pages of the part that was attached. The server writes it. The agent is no longer asked
+   to, and such a line in its answer is taken off.
+8. **The sites of the 2026-12-28 table.** "PDF tables of contents and chapter slices" now also covers the opening pages in the system prompt, when the
+   PDF has chapters: the label stands in front of both. The text of a PDF without usable chapters has no label, as before.
+9. **Third precondition of 2026-12-28, on #10195.** Still required, and it now has real chapters to use. It should cover messages without a part as well.
+10. **Measured** on real PDFs, without the label: the table is in the pull request of #14980. **Not measured:** what the label does to the answers.
+
+This is an addendum, not a new ADR: same module, flag and rule (CTO ruling, 2026-12-30). The flag stays off and this ADR stays `adopting`. No public
+claim follows from this addendum.

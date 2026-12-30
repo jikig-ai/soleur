@@ -436,6 +436,44 @@ describe("selectChapter", () => {
     );
   });
 
+  // S15 (#14980). Entry 10 is not chapter 10, and parts of one chapter have almost the same title.
+  describe("which entry a reply means", () => {
+    const titles = [
+      "Contents", "Preface", "1.0 Introduction", "2.0 Fundamentals of Systems Engineering", "3.0 NASA Program/Project Life Cycle",
+      "NOTES (part 1 of 3)", "NOTES (part 2 of 3)", "NOTES (part 3 of 3)", "4.0 System Design Processes", "5.0 Product Realization",
+    ];
+    const outline = titles.map((title, i) => ({ title, startPage: i * 10 + 1, endPage: i * 10 + 10, depth: 0 }));
+    const pick = async (text: string, sentLast?: number) => {
+      mockQuery.mockReturnValue(fakeQuery({ text, totalCostUsd: 0.001 }));
+      const result = await selectChapter({
+        ...KEY, labelAsData: false, question: "q", outline, sentLast, conversationCostState: { totalCostUsd: 0, perConvCap: 0.5 },
+      });
+      return result.kind === "selected" ? titles[result.chapterIndex] : result.kind;
+    };
+
+    it.each([
+      ["the title", "3.0 NASA Program/Project Life Cycle", "3.0 NASA Program/Project Life Cycle"],
+      ["the title and the pages", "3.0 NASA Program/Project Life Cycle (pages 41-50)", "3.0 NASA Program/Project Life Cycle"],
+      ["the place", "10", "5.0 Product Realization"],
+      ["the place with a full stop", "10.", "5.0 Product Realization"],
+      ["the whole line", "10. 5.0 Product Realization (pages 91-100)", "5.0 Product Realization"],
+      ["the exact title of a part", "NOTES (part 2 of 3)", "NOTES (part 2 of 3)"],
+      ["a number of a title only", "3.0", "ambiguous"],
+      ["something between two like titles", "NOTES (part of 3)", "ambiguous"],
+    ])("%s", async (_name, reply, expected) => expect(await pick(reply)).toBe(expected));
+
+    it("the prompt says what its numbers are, which part to take, and what was sent last", async () => {
+      await pick("1", 5);
+      const prompt = mockQuery.mock.calls[0][0].options.systemPrompt;
+      expect(prompt).toContain("its place in this list, from 1 to 10.");
+      expect(prompt).toContain("A chapter number in the question means the number in a title, not the place in the list.");
+      expect(prompt).toContain("pick the first of them");
+      expect(prompt).toContain('"the next part" means the one after it: 6. NOTES (part 1 of 3) (pages 51-60)');
+      await pick("1");
+      expect(mockQuery.mock.calls[1][0].options.systemPrompt).not.toContain("the next part");
+    });
+  });
+
   it("sanitizes chapter titles before interpolating into the routing system prompt (prompt-injection defense)", async () => {
     mockQuery.mockReturnValue(fakeQuery({ text: "1", totalCostUsd: 0.001 }));
 
