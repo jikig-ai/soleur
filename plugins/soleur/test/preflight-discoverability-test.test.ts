@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { gitCleanEnv } from "./lib/git-clean-env";
 import {
   classifyDiscoverabilityResult,
@@ -3367,9 +3367,150 @@ describe("#7393 G — credentials_required corpus baseline", () => {
   // BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD} from Doppler soleur/prd_terraform; run with them it prints FLUSH_STATUS_OK.
   // NO SUBSTITUTE: Better Stack Logs exposes no unauthenticated read surface, and no public endpoint shows those lines.
   // Genuine.
-  const BASELINE_DECLARED_PROBES = 133;
+  // The entries above are frozen history from when this was a number (last value 133). They stay because they hold the reason why
+  // each declaration is genuine. A new declaring plan adds one line to the list below, with its PLACEMENT, TRUTH and NO SUBSTITUTE
+  // in a comment on that line or above it.
+  // The key is the plan's file name without archive stamp, date and `.md`, so archiving a plan keeps its key and new plans do not
+  // all land on the last line. The list is sorted.
+  const planKey = (file: string): string =>
+    basename(file, ".md").replace(/^\d{8}-\d{6}-/, "").replace(/^\d{4}-\d{2}-\d{2}-/, "");
+  const BASELINE_DECLARED_PROBES: string[] = [
+    "chore-adr-184-status-flip-accepted-plan",
+    "chore-alert-on-deploy-rollback-bwrap-probe-plan",
+    "chore-delete-scheduled-gh-pages-cert-state-sentry-monitor-plan",
+    "chore-inngest-luks-first-boot-envfile-ordering-plan",
+    "chore-kdeny-kernel-stream-read-grant-plan",
+    "chore-machinery-drain-verification-plan",
+    "chore-retire-ghcr-token-minter-and-host-credential-plumbing-plan",
+    "chore-sentry-billing-reread-followthrough-12911-plan",
+    "chore-trim-inngest-user-data-before-host-replace-plan",
+    "chore-zot-adr096-wrapup-delivery-resolver-alert-adr190-plan",
+    "chore-zot-consumer-probe-covers-inngest-bootstrap-plan",
+    "chore-zot-consumer-probe-head-pinned-manifest-plan",
+    "chore-zot-pin-v2-1-22-and-docker-pkg-github-deny-registry-replace-plan",
+    "chore-zot-registry-arc-10205-residuals-plan",
+    "ci-actions-concurrency-ceiling-plan",
+    "feat-13782-webhook-tls-plan",
+    "feat-13782-webhook-tls-tunnel-cutover-plan",
+    "feat-14081-peer-tls-pr2a-client-cutover-plan",
+    "feat-14081-webhook-peer-tls-plan",
+    "feat-accept-hosted-must-ask-lane-plan",
+    "feat-bastion-better-stack-heartbeat-plan",
+    "feat-bastion-host-edit-pr-b-hostkey-proof-plan",
+    "feat-bastion-host-kernel-marker-own-logs-source-plan",
+    "feat-declarative-required-artifacts-completion-floors-plan",
+    "feat-durable-action-bound-approval-requests-plan",
+    "feat-factory-runner-build-adr-352-plan",
+    "feat-factory-runner-stg-heartbeat-plan",
+    "feat-git-data-cutover-real-modes-plan",
+    "feat-git-data-flip-preconditions-overlay-classification-success-signal-plan",
+    "feat-git-data-host-recurring-liveness-signal-plan",
+    "feat-git-data-plaintext-volume-terraform-destroy-plan",
+    "feat-git-data-pre-birth-hardening-plan",
+    "feat-hosted-autonomous-ask-before-destroy-plan",
+    "feat-image-cve-scan-2a-record-v2-report-only-gate-plan",
+    "feat-inbox-provider-neutral-email-routing-plan",
+    "feat-inngest-archive-stale-apps-op-plan",
+    "feat-inngest-flip-token-split-plan",
+    "feat-inngest-host-replace-window-prework-plan",
+    "feat-inngest-stunnel-pqc-cert-rotation-plan",
+    "feat-inngest-tls-verification-plan",
+    "feat-jump-holder-flip-j-b-and-drain-j-c-plan",
+    "feat-opencode-cloud-sandbox-plan",
+    "feat-preflight-two-connector-census-plan",
+    "feat-relay-hello-key-rotation-ghcr-push-diagnostics-plan",
+    "feat-route-cron-monitor-failures-to-email-alert-plan",
+    "feat-runtime-image-cve-scan-plan",
+    "feat-sandbox-runtime-synthetic-and-detection-gaps-plan",
+    "feat-sentry-uptime-dedupe-observability-cost-cut-plan",
+    "feat-ship-terminator-journald-to-better-stack-plan",
+    "feat-signed-relay-hello-pre-tls-allowlist-plan",
+    "feat-standing-registry-fill-rate-alarm-plan",
+    "feat-sys-denyread-isolation-deploy-gate-plan",
+    "feat-upstream-devin-cloud-parity-asks-plan",
+    "feat-web-host-fresh-boot-luks-path-plan",
+    "feat-web-host-reboot-workflow-plan",
+    "feat-web1-freeze-admission-prerequisite-plan",
+    "feat-web1-hostkey-prerequisite-plan",
+    "feat-web1-mgmt-failover-prerequisite-plan",
+    "feat-web1-quiesce-replacement-gates-plan",
+    "feat-web1-worktree-flush-and-unflushed-count-plan",
+    "feat-web2-luks-rebirth-workflow-plan",
+    "feat-web2-pool-spread-ga-lb-plan",
+    "feat-web2-serve-prep-orphan-sweep-reap-predispatch-audit-plan",
+    "feat-wikiskill-pattern-layer-proposer-index-ledger-reader-plan",
+    "feat-wikiskill-pattern-wiki-phase-1-plan",
+    "feat-wikiskill-phase-2-gated-new-skill-creation-plan",
+    "feat-workspace-egress-audit-log-plan",
+    "fix-13347-14085-git-dir-shape-overlay-plan",
+    "fix-7761-flip-rollout-probe-post-cutover-answer-key-plan",
+    "fix-agent-sandbox-proc-mask-systempaths-plan",
+    "fix-anthropic-spend-cron-524-double-run-plan",
+    "fix-approval-decide-boundary-plan",
+    "fix-betterstack-roundtrip-credfwd-lefthook-plan",
+    "fix-bwrap-probe-self-report-plan",
+    "fix-byok-cap-breach-audit-ledger-plan",
+    "fix-canary-diag-kernel-denial-and-proc-mask-rows-plan",
+    "fix-canary-sandbox-failure-self-diagnosis-plan",
+    "fix-compound-promote-diff-underivable-apply-plan",
+    "fix-compound-promote-diff-underivable-enum-split-plan",
+    "fix-compound-promote-proposer-refusal-line-cap-and-skill-guard-plan",
+    "fix-content-generator-open-pr-dedupe-plan",
+    "fix-create-arm-reserve-week-cap-slot-plan",
+    "fix-cron-anthropic-first-text-block-plan",
+    "fix-deploy-bwrap-probe-sigkill-canary-rollback-plan",
+    "fix-egress-gw-probe-silent-invert-metric-plan",
+    "fix-egress-gw-tcp-open-bounded-retry-plan",
+    "fix-gated-tier-allowedtools-bypass-plan",
+    "fix-git-data-plaintext-dirty-journal-dm-snapshot-plan",
+    "fix-health-bun-kb-semantic-parity-and-deploy-channel-names-only-check-plan",
+    "fix-hosted-agent-bash-apply-seccomp-userns-eperm-plan",
+    "fix-inngest-bootstrap-pull-retrying-unit-plan",
+    "fix-inngest-canary-inspect-duplicate-env-plan",
+    "fix-inngest-host-not-serving-and-latch-gate-blindness-plan",
+    "fix-inngest-private-nic-boot-race-plan",
+    "fix-inngest-probe-schema-8-mount-devid-plan",
+    "fix-inngest-selfgate-name-failing-phase-plan",
+    "fix-inngest-zot-primary-bootstrap-pull-plan",
+    "fix-lb-health-alert-new-health-plan",
+    "fix-leader-loop-prompt-caching-plan",
+    "fix-live-verify-runner-ubuntu-2604-playwright-plan",
+    "fix-luks-deadman-host-canary-disarm-and-snapshot-411798619-release-plan",
+    "fix-luks-monitor-host-timer-never-installed-plan",
+    "fix-messages-update-policy-and-harness-hygiene-plan",
+    "fix-mu1-ac2-dev-scheduled-github-app-credential-plan",
+    "fix-registry-heartbeat-phase-b-delivery-field-plan",
+    "fix-registry-phase2-batch-htpasswd-stdin-clientip-alert-plan",
+    "fix-registry-zot-log-shipping-plan",
+    "fix-rehearsal-skip-persistence-probe-marker-plan",
+    "fix-release-cache-cap-and-skip-monitor-plan",
+    "fix-sandbox-incident-followups-plan",
+    "fix-sandbox-network-access-canusetool-arm-plan",
+    "fix-sandbox-shim-procfs-under-masked-proc-plan",
+    "fix-sentry-auth-alert-empty-filter-recurrence-guard-plan",
+    "fix-serve-gate-soak-floor-and-per-instance-grader-plan",
+    "fix-session-end-otp-expired-unsaved-git-data-plan",
+    "fix-t5-checksum-never-evaluated-plan",
+    "fix-web-host-fresh-boot-zot-primary-plan",
+    "fix-web-platform-infra-drift-8754-plan",
+    "fix-web2-followups-erasure-export-ship-guards-plan",
+    "fix-web2-luks-evidence-immutability-not-reboot-plan",
+    "fix-web2-rebirth-emptiness-gate-field-paths-plan",
+    "fix-zot-log-channel-span-grading-plan",
+    "fix-zot-mirror-large-layer-upload-timeout-plan",
+    "fix-zot-probe-self-diagnosis-plan",
+    "fix-zot-shipper-cap-exempt-patchblobupload-func-plan",
+    "infra-bastion-heartbeat-grace-480-plan",
+    "infra-deny-ghcr-on-web-hosts-plan",
+    "infra-inngest-volume-recut-luks-plan",
+    "ops-separate-ci-eval-anthropic-key-credit-alert-plan",
+    "perf-reduce-no-tofu-ssh-mutation-runtime-plan",
+    "security-evict-runtime-app-key-from-prd-reachability-plan",
+    "security-rotate-ghcr-minter-write-doppler-token-plan",
+    "security-rotate-web-probes-read-doppler-token-plan",
+  ];
 
-  test("G1 the number of plans declaring credentials_required equals the baseline", () => {
+  test("G1 the plans declaring credentials_required are exactly the listed ones", () => {
     const plansDir = join(import.meta.dir, "..", "..", "..", "knowledge-base", "project", "plans");
     // RECURSIVE. `readdirSync` alone is non-recursive, and per-feature
     // subdirectories are an established shape in this tree
@@ -3389,10 +3530,13 @@ describe("#7393 G — credentials_required corpus baseline", () => {
       const block = extractObservabilityBlock(body);
       return block !== "" && parseCredentialsRequired(block) !== "";
     });
+    const keys = declaring.map(planKey).sort();
+    const unexpected = keys.filter((k) => !BASELINE_DECLARED_PROBES.includes(k));
+    const gone = BASELINE_DECLARED_PROBES.filter((k) => !keys.includes(k));
     expect(
-      declaring.length,
-      `plans declaring credentials_required: ${JSON.stringify(declaring)}. FIRST confirm each declaration is intentional — a leftover template comment or a stray line outside the discoverability_test sub-block must be DELETED, not baselined. Only if every declaration is genuine does raising this baseline become the reviewable diff line the waiver's drift control depends on.`,
-    ).toBe(BASELINE_DECLARED_PROBES);
+      keys,
+      `plans declaring credentials_required and not in the list: ${JSON.stringify(unexpected)}; listed and no longer declaring: ${JSON.stringify(gone)}. FIRST confirm each declaration is intentional — a leftover template comment or a stray line outside the discoverability_test sub-block must be DELETED, not listed. Only if the declaration is genuine add a line to BASELINE_DECLARED_PROBES, in sorted order, with its reason in a comment: that line is the reviewable diff the waiver's drift control depends on.`,
+    ).toEqual(BASELINE_DECLARED_PROBES);
   });
 });
 
