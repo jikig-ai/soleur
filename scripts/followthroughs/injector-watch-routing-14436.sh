@@ -2,7 +2,7 @@
 # Follow-through for #14995 (Ref #14436, Ref #13946): the two Sentry monitors of the daily injector watch must email someone.
 #
 #   scheduled_egress_injector_watch      red for any problem of the run; its route is declared since #15034
-#   scheduled_egress_injector_findings   red for a critical finding, an open advisory or an unmeasured day; it starts in
+#   scheduled_egress_injector_findings   red for a critical finding with a fix, an open advisory or an unmeasured day; it starts in
 #                                        `local.cron_monitor_alert_unrouted` (two-PR rule)
 # A route added while a monitor is failing never fires for that failure, so the second alert pull request waits for a scheduled
 # check-in that reads ok. This probe says when that pull request is due. It closes the tracker once both routes are on main and
@@ -96,7 +96,7 @@ if [[ "$findings_place" == routed ]]; then
     echo "PASS: ${WATCH} and ${FINDINGS} are both listed in monitor_ids, and the newest check-in of scheduled-egress-injector-findings reads ok; the apply of cron-monitor-alerts.tf is not read here"
     exit 0
   elif [[ "$status" =~ ^(error|missed|timeout)$ ]]; then
-    echo "ACTION REQUIRED: ${FINDINGS} is routed, and its newest check-in reads ${status}. If the route was there before this red, Sentry sent an email; if it came later, this red emails nobody. Either way, handle the newest scheduled run of scheduled-egress-injector-watch.yml now: 'When to rebuild' in the injector's rebuild runbook."
+    echo "ACTION REQUIRED: ${FINDINGS} is routed, and its newest check-in reads ${status}. If the route was there before this red, Sentry may have sent an email; if it came later, this red emails nobody. Either way, handle the newest scheduled run of scheduled-egress-injector-watch.yml now: 'When to rebuild' in the injector's rebuild runbook."
     exit 5
   elif [[ "$status" == EMPTY ]]; then
     cannot "${FINDINGS} is routed, and its monitor has no check-in"

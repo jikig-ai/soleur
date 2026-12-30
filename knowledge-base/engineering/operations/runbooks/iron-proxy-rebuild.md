@@ -50,12 +50,13 @@ about the smaller problems in the table below.
 
 **When to stop reading.** Until the findings monitor is routed: after a red on either monitor, read the line of every scheduled run until one of a
 later day reads `status=ok`. Once it is routed: after a red on it, until the scheduled run of a later day reads `findings=clear`. A re-run does
-not count.
+not count. That run's heartbeat jobs must also show `sentry-heartbeat: http_code=202`; without it the monitor is still red and a new finding emails nobody.
 
 Do not count on another email: a monitor that stays red emails once, and a new red emails at most once in 1441 minutes per monitor. Never
 archive the Sentry issue. After a long red, check that Sentry has not muted the monitor, because Sentry never unmutes it: read "Silent monitors"
-in the output of `apps/web-platform/scripts/sentry-monitors-audit.sh`, which only reads, or the monitor's `isMuted` fields. The
-likeliest long red is `status=fix_state_unknown`: it stays `unmeasured` even after a person has recorded the reading.
+in the log of the newest `apply-sentry-infra.yml` run, or read `isMuted` of the monitor and of its environments with a GET on Sentry's monitor API. Do
+not start `sentry-monitors-audit.sh` for this: it writes a test release to the live organization. The likeliest long red is
+`status=fix_state_unknown`: it stays `unmeasured` even after a person has recorded the reading.
 
 | The log says | Flag off (today) | Flag on |
 |---|---|---|
@@ -72,7 +73,7 @@ likeliest long red is `status=fix_state_unknown`: it stays `unmeasured` even aft
 | the same line with `package=jikig-ai/iron-proxy` and any other visibility | delete nothing. `http_404`: run `mode=verify` and use "Lost copy or tamper?". Otherwise start the watcher again; if it repeats, ask the CTO agent | the same |
 | the same line with **another package** | nothing in this runbook applies. Delete nothing; ask the CTO and CLO agents the same day | the same |
 | any other error line with `EGRESS_INJECTOR_WATCH` that shows no counts, or **no line at all** | that check did not finish and proves nothing. Read `gh run view <run-id> --log-failed` and fix it the same day | the same; if it was the scan or the advisory check, or there is no line at all, the day is unscanned: see "An image that was not scanned" |
-| the findings monitor is red and the newest scheduled line reads `clear`, or there is no scheduled run for that day | the check-in was lost, or the schedule did not fire. Look for `sentry-heartbeat: http_code=202` in the heartbeat job. With no run, start the watcher by hand | the same; with no run, the day is unscanned until the one started by hand completes |
+| the findings monitor is red and the newest scheduled line reads `clear`, the watch monitor is red and that line reads `status=ok`, or there is no scheduled run for that day | the check-in was lost, or the schedule did not fire. Look for `sentry-heartbeat: http_code=202` in the heartbeat job. With no run, start the watcher by hand | the same; with no run, the day is unscanned until the one started by hand completes |
 
 An upstream release is reviewed within 30 days even when nothing is found. The check turns red when the oldest
 unreviewed stable release is more than 21 days old. Reviewing means: read its notes and diff for a security fix or a

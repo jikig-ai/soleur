@@ -374,7 +374,7 @@ reads `ok`.
 **Assembly.** Two labels, one Terraform file, one function that reads a label's place, one check-in read, and one line that can print PASS. The sweeper
 acts only on the exit code, and off `main` it is a dry run.
 
-**Threat model.** Accidental drift. Accepted: the probe reads the file on `main`, not the live alert; the apply and the daily drift job cover that.
+**Threat model.** Accidental drift. Accepted: the probe reads the checked-out file (a scheduled sweep reads `main`; off `main` the sweeper is a dry run), not the live alert; the apply and the daily drift job cover that.
 
 **Mutation matrix:**
 

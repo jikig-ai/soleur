@@ -89,7 +89,7 @@ verification passes — no human revisit required.
 certifies the probe's logic. It cannot see whether the host can still answer the query at today's
 data volume, and an open-topped window's volume grows daily. Run
 `gh workflow run scheduled-followthrough-sweeper.yml --ref <branch> -f dry_run=true`. It is
-read-only and posts nothing. A run on any branch but `main` never comments or closes, also when `dry_run` is left out. Then read the tracker's `exit=` line and output tail in the run log.
+read-only and posts nothing. A run on any branch but `main` never comments or closes, also when `dry_run` is left out; a branch cut before #15034 merged has the old workflow file and still needs `dry_run=true`. Then read the tracker's `exit=` line and output tail in the run log.
 **Why:** #6178/PR #8835. A 144/0 suite shipped pins for a probe whose heaviest slice timed out on
 the host's page 8 every time, and only the dry run showed it
 ([learning](../../../project/learnings/2026-09-25-a-fixture-suite-cannot-see-that-the-probe-can-no-longer-take-its-reading.md)).

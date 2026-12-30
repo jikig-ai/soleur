@@ -96,14 +96,28 @@ with open(wf_path, "r", encoding="utf-8") as fh:
 with open(cve_path, "r", encoding="utf-8") as fh:
     cve_doc = yaml.safe_load(fh)
 
-doc = yaml.safe_load(raw)
 errors = []
+
+
+class Strict(yaml.SafeLoader):
+    """PyYAML keeps the last of two equal keys and says nothing, so the first would go unseen."""
+
+
+def mapping(loader, node):
+    keys = [loader.construct_object(k) for k, _ in node.value]
+    errors.extend(f"key {k!r} is there twice" for k in sorted({str(k) for k in keys if keys.count(k) > 1}))
+    return yaml.SafeLoader.construct_mapping(loader, node, deep=True)
+
+
+Strict.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, mapping)
+doc = yaml.load(raw, Loader=Strict)
 
 if "# <!-- gate-override: new-scheduled-cron-prefer-inngest -->" not in raw:
     errors.append("missing ADR-033 gate-override header")
 
 # The whole file is compared with this one, so a second writer of the findings word or a second check-in has no place
-# to hide. Only the commit of a pinned action, comments and the Grype pin (image-cve-scan.yml has it) may change alone.
+# to hide. Only the workflow's name, the commit of a pinned action, comments and the Grype pin (image-cve-scan.yml has it) may
+# change alone.
 EXPECTED = """
 on:
   schedule: [{cron: '17 6 * * *'}]
@@ -231,21 +245,11 @@ else
 fi
 
 # Instrument self-tests: prove mutations trip check_workflow_yaml RED.
-MUT_ISSUES="${TMP_ROOT}/mut-issues.yml"
-sed 's/packages: read/packages: read\n  issues: write/' "$WORKFLOW" > "$MUT_ISSUES"
-if check_workflow_yaml "$MUT_ISSUES" >/dev/null 2>&1; then
-  assert_eq "rejected" "accepted" "self-test: issues: write mutation is rejected"
-else
-  assert_eq "rejected" "rejected" "self-test: issues: write mutation is rejected"
-fi
-
-MUT_IDTOKEN="${TMP_ROOT}/mut-idtoken.yml"
-sed 's/packages: read/packages: read\n  id-token: write/' "$WORKFLOW" > "$MUT_IDTOKEN"
-if check_workflow_yaml "$MUT_IDTOKEN" >/dev/null 2>&1; then
-  assert_eq "rejected" "accepted" "self-test: id-token: write mutation is rejected"
-else
-  assert_eq "rejected" "rejected" "self-test: id-token: write mutation is rejected"
-fi
+for scope in issues id-token; do
+  sed "s/^  packages: read\$/&\n  ${scope}: write/" "$WORKFLOW" > "${TMP_ROOT}/mut-${scope}.yml"
+  assert_contains "$(check_workflow_yaml "${TMP_ROOT}/mut-${scope}.yml" 2>&1 || true)" "permissions.${scope}: not expected" \
+    "self-test: ${scope}: write is rejected by name"
+done
 
 MUT_GRYPE="${TMP_ROOT}/mut-grype.yml"
 sed 's/GRYPE_SHA256: "[^"]*"/GRYPE_SHA256: "0000000000000000000000000000000000000000000000000000000000000000"/' "$WORKFLOW" > "$MUT_GRYPE"
@@ -298,6 +302,8 @@ mutate_job extra-check-in findings-heartbeat "s/^      - name: Sentry check-in/$
 mutate_job watch-check-in watch "s/^      - name: Log in to GHCR/${EXTRA_STEP}&/" "jobs.watch.steps: 5 entries, want 4"
 # An older commit would be scanned with its older pin.
 mutate_job checkout-ref watch "s/^          persist-credentials: false\$/&\n          ref: v0/" "jobs.watch.steps[0].with.ref: not expected"
+# PyYAML keeps the last of two equal keys, so a wrong first one must be named.
+mutate_job double-key findings-heartbeat "s/^          status: .*/          status: ok\n&/" "key 'status' is there twice"
 # A pin bump is no error.
 sed -E 's/@[0-9a-f]{40}/@0000000000000000000000000000000000000000/' "$WORKFLOW" > "${TMP_ROOT}/mut-pins.yml"
 assert_eq "YAML_OK" "$(check_workflow_yaml "${TMP_ROOT}/mut-pins.yml" 2>&1 || true)" "self-test: another commit of a pinned action passes"
@@ -925,6 +931,7 @@ scans = {
     "unclassified": [match("Low", "not-fixed", "planted-type")],
     "two-faults": [match("planted-severity", "not-fixed", "planted-type")],
     "split": [crit, crit, match("High", **APK), match("High", **APK), match("High", "not-fixed", **APK)],
+    "twelve": [crit] * 12,
     "unknown": [match("Unknown"), match(None, **APK)],
     "placement": [
         crit,
@@ -1022,6 +1029,9 @@ WANT_WORD=finding scan_case split
 assert_contains "$SCAN_OUT" "cve_high=3 " "scan split: counts every high row"
 assert_contains "$SCAN_OUT" "cve_fixable_critical=2 cve_fixable_high=2 " "scan split: fixable rows"
 assert_contains "$SCAN_OUT" "cve_gating_binary=2 cve_gating_userland=2 " "scan split: gating rows by place"
+
+WANT_WORD=finding scan_case twelve
+assert_contains "$SCAN_OUT" "cve_fixable_critical=12 " "scan twelve: a count of two digits is a finding too"
 
 scan_case medium 0
 assert_contains "$SCAN_OUT" "cve_medium=2 cve_low=0 cve_negligible=1 " "scan medium: both words are counted"
@@ -1283,8 +1293,8 @@ assert_line "${CASE_VAR}/output" "::error::EGRESS_INJECTOR_WATCH_FAIL stage=setu
 assert_file_not_exists "${CASE_VAR}/stub.log" "watch: before any call"
 assert_eq "" "$(cat "${CASE_VAR}/github_output")" "watch: a run that stops early writes no findings word, which reads error"
 
-# Six cases read unmeasured, four finding, five clear. The rule in run_watch_case holds every other case.
-assert_eq "15" "$WORDS_COMPARED" "every expected findings word was compared"
+# Six cases read unmeasured, five finding, five clear. The rule in run_watch_case holds every other case.
+assert_eq "16" "$WORDS_COMPARED" "every expected findings word was compared"
 
 # ---------------------------------------------------------------------------
 # 6. The build's own refusals (scripts/iron-proxy-build.sh --recipe) against stub docker and git, in a tree with
@@ -1510,6 +1520,6 @@ fi
 # 700 -> 709: the build's scan with a fixable finding next to rows in no known place, alone and with a hidden finding, and with
 # findings that do not gate (#14828).
 # 709 -> 827: the findings word in every summary and step output, its cause cases, and the second heartbeat (#14995).
-# 827 -> 949: the whole workflow is compared, with a row for each escape; a rule holds every clear word (#14995).
-MIN_TESTS=949
+# 827 -> 959: the whole workflow is compared, with a row for each escape; a rule holds every clear word (#14995).
+MIN_TESTS=959
 print_results "$MIN_TESTS"
