@@ -1347,7 +1347,7 @@ scan_leaks() { # <base>: dirs whose out*/argv.log holds a window
 scan_hex() {
   local base="$1" sandbox="$2" d out="" stripped
   for d in "$base"/*/; do
-    stripped="$(sed -E 's/(approval_digest=|digest=|--plan-digest )[0-9a-f]+//g' "$d"out* 2>/dev/null)" || { out+=" ${d%/}(unread)"; continue; }
+    stripped="$(sed -E 's/(approval_digest=|digest=|--plan-digest )[0-9a-f]+//g' "$d"out* 2>/dev/null)" || stripped=""
     stripped="${stripped//"$sandbox"/}"
     if grep -qE '[0-9a-f]{12}' <<<"$stripped"; then out+=" ${d%/}"; fi
   done
@@ -1378,11 +1378,17 @@ got="$(scan_hex "$SBX/ctl-path" "$hexpath")"
 r=1; [[ "$got" == " $SBX/ctl-path/stray" ]] && r=0
 check "$r" "lk.0b control: a sandbox path with 16 hex characters is not flagged, and a stray hex run beside the same path is (flagged:${got})"
 
-# Each scan below passes when it finds nothing, so first: there are runs, and the output of each can be read.
-n=0 unread=""
-for d in "$SBX"/runs/*/; do n=$((n + 1)); [[ -r "${d}out" ]] || unread+=" ${d%/}"; done
-r=1; [[ "$n" -gt 1 && -z "$unread" ]] && r=0
-check "$r" "lk.0c the scans have something to read: ${n} runs, each with a readable output${unread:+ (none in:$unread)}"
+# Each scan below passes when it finds nothing, so first: every case left a folder, its three files can be read, and outputs
+# and argument logs hold text.
+n=0 outs=0 argvs=0 unread=""
+for d in "$SBX"/runs/*/; do
+  n=$((n + 1))
+  [[ -r "${d}out" && -r "${d}argv.log" && -r "${d}refused.log" ]] || unread+=" ${d%/}"
+  [[ ! -s "${d}out" ]] || outs=$((outs + 1))
+  [[ ! -s "${d}argv.log" ]] || argvs=$((argvs + 1))
+done
+r=1; [[ "$n" -eq "$CASE_N" && "$outs" -gt 0 && "$argvs" -gt 0 && -z "$unread" ]] && r=0
+check "$r" "lk.0c the scans have something to read: ${n} folders for ${CASE_N} cases, ${outs} outputs and ${argvs} argument logs with text${unread:+ (unreadable:$unread)}"
 
 leaks="$(scan_leaks "$SBX/runs")"
 r=1; [[ -z "$leaks" ]] && r=0
