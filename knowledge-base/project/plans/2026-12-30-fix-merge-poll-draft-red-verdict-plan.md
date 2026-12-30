@@ -91,6 +91,7 @@ Ruled by CTO agent, 2026-12-30 (full rows in `knowledge-base/project/specs/feat-
 2. **Limit: reuse `QUEUE_GRACE_TICKS` (5).** Only the scan's failed reads count. In the idle count, a tick whose red row could not be read is neutral: it neither adds nor resets. Otherwise five settled ticks plus one failed read would push a sync on unknown state.
 3. **Idle count without a red row:** ask once in that tick, only when `test` is a required check, a `test` row reads pass, nothing required is pending and the scan did not ask. A failed read there is an idle tick, as today, and does not feed the limit in 2. If the answer is `stalled` or `awaiting-approval`, the poll stops with the same `ready_unarmed` line as the scan: a sync would cancel a run that may only be slow, and waiting silently would hide a state that needs a person.
 4. **The required-set dwell** (`rs_vo=` in the same loop) has the same blind spot: with a green manual run it can spend its three reads while the ready run is still going. The CTO would fix it here. The operator scoped this PR to the issue body and its second comment, which do not name it, so the default is to leave it out. It is recorded as a scope row for the operator, with a follow-up issue owed at ship time.
+5. **Which own row counts:** the ready run's newest own `test` row, red only on `failure` or `timed_out`. Accepted gap: with attempt 1 red, attempt 2 `cancelled` and a manual run green, the poll keeps the green; GitHub's ruleset still decides.
 
 One deviation from the CTO's note: the default stub answers `n/a`, not `full-decided`. `full-decided` would start the required-set dwell in every default-root row that sits on `OPEN BLOCKED`.
 
@@ -153,7 +154,7 @@ Run both suites and see the new rows red against the unchanged sources, except V
 `plugins/soleur/scripts/ci-head-verdict.sh`:
 
 - Parse `--ready-run` (accepted by `verdict` only) and show it in `usage`.
-- In `cmd_verdict`, on a green `test` row with the flag set, call `read_newest_run`, then look up the ready run's **newest own** `test` row in `$WORK/checks.json` (run id from `details_url`, highest check id; no extra read). The answer is `green-test` as today unless one of these holds, in which case go on to the existing classification and stall clock:
+- In `cmd_verdict`, on a green `test` row with the flag set, call `read_newest_run`, then look up the ready run's **newest own** `test` row in `$WORK/checks.json` (the same name, app and head filters as `read_test_row`, run id from `details_url`, highest numeric check id, never `started_at`; no extra read). The answer is `green-test` as today unless one of these holds, in which case go on to the existing classification and stall clock:
   - the run is not completed and its own row is not a completed `success`;
   - the run completed `failure` or `timed_out` and its own row is `failure` or `timed_out`. Any other conclusion decides nothing about `test`, so the green row stands.
 - Do not read the run list a second time.
