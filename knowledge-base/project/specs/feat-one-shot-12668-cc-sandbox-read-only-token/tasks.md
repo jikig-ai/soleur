@@ -30,26 +30,36 @@ Write the failing tests first in every phase. The plan holds the detail; rulings
 
 ## 3. The approved push
 
-- [ ] 3.1 Remove the web-access condition from the registrar, the Settings route and the held line, in one commit.
-- [ ] 3.2 Bind the named branch's commit in the approval gate; refuse a missing or unreadable ref.
-- [ ] 3.3 One prompt line when the tool is not registered.
+Part A, always:
+
+- [ ] 3.1 Bind the named branch's commit in the approval gate; refuse `main`, `master` and invalid names before a card.
+- [ ] 3.2 `PushBranchRefError` in `gate-flow.ts`, with a text the agent can act on for a missing branch.
+- [ ] 3.3 Tool description, `canonical.ts` comment, held-files line.
+- [ ] 3.4 Do not register the tool when the installation does not own the repository.
+- [ ] 3.5 One prompt line per reason when the tool is missing; none suggests Disconnect without naming the loss.
+
+Part B, one separate commit, only when row P3 in `decision-challenges.md` quotes the owner's acceptance:
+
+- [ ] 3.6 Remove the web-access condition from the registrar, the Settings route and the held line.
+- [ ] 3.7 Record the controller decision in ADR-309 with the CLO's text. Without the acceptance: open a follow-up PR instead.
 
 ## 4. Text
 
 - [ ] 4.1 New module `server/cc-github-shell-text.ts` with the directive and the CPO's messages.
 - [ ] 4.2 Push addendum, auth-status sentence, failure directive, routine directive, "restores read-only `gh`", broker text.
 - [ ] 4.3 Product text: `PUSH_DISCLOSURE`, Connected Services intro, routines and tour.
-- [ ] 4.4 One prompt test per session kind.
+- [ ] 4.4 Pending approval, expired token and "not on GitHub yet" texts.
+- [ ] 4.5 One prompt test per session kind.
 
 ## 5. Visibility
 
 - [ ] 5.1 `server/bash-github-refusal.ts` and its debounced event.
-- [ ] 5.2 Two Sentry rules and their contract test.
+- [ ] 5.2 Two Sentry rules, their contract test, `alert-reference.json` and the README count.
 - [ ] 5.3 `scripts/followthroughs/readonly-shell-token-12668.sh`; raise `BASELINE_DECLARED_PROBES`.
 
 ## 6. Records
 
-- [ ] 6.1 File the deferred issues, including the breach-register determination.
+- [ ] 6.1 File the deferred issues, including the breach-register determination, the push card and the 24-hour follow-through tracker.
 - [ ] 6.2 ADR-309 and ADR-050 addenda, `model.c4`, Article 30 register.
 - [ ] 6.3 Run every Guard Contract mutation and record the results.
 - [ ] 6.4 CLO check of the final code; attestation ends in DISCHARGED.
@@ -57,5 +67,5 @@ Write the failing tests first in every phase. The plan holds the detail; rulings
 
 ## 7. After deploy
 
-- [ ] 7.1 Run the probe script against production (AC14).
-- [ ] 7.2 Run the Sentry status script after 24 hours (AC15).
+- [ ] 7.1 Run the probe script against production (AC15).
+- [ ] 7.2 Check the follow-through tracker's result after 24 hours (AC16).
