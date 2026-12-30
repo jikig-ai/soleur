@@ -194,6 +194,7 @@ D="${STUB_DIR:?}"
 no() { printf 'tf-refused %s\n' "$*" >> "$D/refused.log"; exit 64; }
 printf 'tf %s\n' "$*" >> "$D/argv.log"
 if [[ $# -eq 1 && "$1" == "version" ]]; then
+  [[ -z "${TF_CLI_ARGS:-}${TF_CLI_ARGS_version:-}" ]] || no "version with TF_CLI_ARGS set"
   printf 'Terraform v%s\non linux_amd64\n' "$(cat "$D/tf-version" 2>/dev/null || printf '1.10.5')"
   exit 0
 fi
@@ -643,6 +644,12 @@ printf '1.5.7' > "$D/tf-version"
 run_relay --stage preflight
 r=1; refused_read preflight terraform_version && r=0
 check "$r" "pf.7 a terraform older than the root's required_version is a named verdict"
+
+new_case pf-tf-args; make_clone; assert_fixture_dir "$D"
+EXTRA_ENV=(TF_CLI_ARGS=-json TF_CLI_ARGS_version=-json)
+run_relay --stage preflight
+r=1; [[ "$RC" -eq 0 ]] && has 'SOLEUR_BOOTSTRAP_STAGE_OK stage=preflight changed=0' && r=0
+check "$r" "pf.7b TF_CLI_ARGS in the caller's shell does not reach the version check"
 
 new_case pf-uninit; make_clone; assert_fixture_dir "$D"
 rm -f "$INFRA/.terraform/terraform.tfstate"
@@ -1336,7 +1343,7 @@ scan_leaks() { # <base>: dirs whose out*/argv.log holds a window
   printf '%s' "$out"
 }
 # scan_hex <base> <sandbox path>: dirs whose output has a 12+ hex run outside the library's digest
-# fields. The sandbox path is removed first, as a literal: TMPDIR can hold a long hex run of its own.
+# fields. The sandbox path is removed too, as a literal: TMPDIR can hold a long hex run of its own.
 scan_hex() {
   local base="$1" sandbox="$2" d out="" stripped
   for d in "$base"/*/; do
@@ -1375,8 +1382,7 @@ leaks="$(scan_leaks "$SBX/runs")"
 r=1; [[ -z "$leaks" ]] && r=0
 check "$r" "lk.1 no 12-character window of a value or of its sha256/sha1/md5 in any output or argv log${leaks:+ (leaked:$leaks)}"
 
-hexes="$(scan_hex "$SBX/runs" "$SBX")"
-r=1; [[ -z "$hexes" ]] && r=0
+r=1; if hexes="$(scan_hex "$SBX/runs" "$SBX")" && [[ -z "$hexes" ]]; then r=0; fi
 check "$r" "lk.2 every 12+ hex run in any output sits in a digest=, approval_digest= or --plan-digest field${hexes:+ (stray:$hexes)}"
 
 refused="$(scan_refused "$SBX/runs")"
@@ -1384,9 +1390,9 @@ r=1; [[ -z "$refused" ]] && r=0
 check "$r" "lk.3 zero unmodelled stub calls across all runs (no -json, no TF_LOG reaching terraform)${refused:+ (refused:$refused)}"
 
 printf '\nrelay-inngest-flip-read-token: %d passed, %d failed\n' "$PASS" "$FAIL"
-# Measured: 127 cases (#14331 PR B added lk.0b; before it, #14331 added pf.8b, pf.9b, pf.10c, pf.15, pf.16, pf.17, pf.17b, w.20 twice and v.20 to v.23
+# Measured: 128 cases (#14331 PR B added pf.7b and lk.0b; before it, #14331 added pf.8b, pf.9b, pf.10c, pf.15, pf.16, pf.17, pf.17b, w.20 twice and v.20 to v.23
 # to the 113 of #12158 PR 2). Exact, no slack: a vanished row reds the floor. Raise it in the same edit that adds a row.
-MIN_CASES=127
+MIN_CASES=128
 if [[ "$((PASS + FAIL))" -lt "$MIN_CASES" ]]; then
   printf '[VACUITY] only %d cases ran, floor %d\n' "$((PASS + FAIL))" "$MIN_CASES" >&2
   exit 1

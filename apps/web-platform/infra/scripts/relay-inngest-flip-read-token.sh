@@ -330,7 +330,8 @@ tools_check() {
 
 tf_version_check() {
   local out ver maj min
-  out="$(terraform version 2>/dev/null)" || out=""
+  # A TF_CLI_ARGS in the caller's shell can change the output, and the check would call a current terraform too old.
+  out="$(env -u TF_CLI_ARGS -u TF_CLI_ARGS_version terraform version 2>/dev/null)" || out=""
   ver="$(sed -n '1s/^Terraform v\([0-9][0-9]*\)\.\([0-9][0-9]*\)\..*$/\1 \2/p' <<<"$out")"
   read -r maj min <<<"$ver" || true
   if [[ -z "${maj:-}" || -z "${min:-}" ]] || (( maj < TF_MIN_MAJOR || (maj == TF_MIN_MAJOR && min < TF_MIN_MINOR) )); then
