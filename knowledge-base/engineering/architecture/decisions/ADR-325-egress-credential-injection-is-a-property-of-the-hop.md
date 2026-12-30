@@ -522,6 +522,16 @@ The broker keeps one approval per write. This amendment removes pushes that an a
 6. **One enforcer.** Only the hook applies these refusals. The dispatcher checks the repository of a `createVend` again, not its refs, so a
    hook whose classifier is wrong could file a card for such a push, and the approved card would release it.
 
+## Amendment — 2026-12-28 (#14436): the pin moves to our own build, and every credential rule requires TLS
+
+Takes effect on the merge of the re-pin pull request (#14883); void if it does not merge. Appended; the dated text above is not edited. Status stays `adopting`; `FLAG_CREDENTIAL_BROKER` stays off.
+
+1. **The pin is `v0.65.0-soleur.1`.** No job reads upstream's v0.56.0 image any more. Its digest and sha256 stay in the provenance file under "Previous pin", for a rollback.
+2. **`require_tls: true` on every `secrets` rule.** Plain HTTP is refused without it too: the injector answers 400 when the `Host` does not match the CONNECT target's port, and the hook answers 403 to the other forms measured (the row `plain-http-refused`, on the tunnel listener). With this key the injector's own rule also does not match a request that did not arrive inside TLS, so the credential stays out even if the hook is wrong. It does not stop the connection itself; that stays the hook's job. When a stub hook refuses a plain-HTTP request inside a CONNECT, the injector opens no connection to the target (the row `require-tls-plain-http` counts them). The other forms are not counted, and gate B-9 must cover plain HTTP on the production host. It is a literal line of the rendered config, not a field of the path rules.
+3. **The measurement rebuilds the binary.** `runner-build`, `premise-probe` and `session-rows` build it from the pin's recipe and check the same sha256. So the rows can run before the image is published, and no job reads iron-proxy from Docker Hub. Release mode is unchanged: it reads only the signed copy at GHCR.
+
+**Consequences.** The recipe, the pin, the fetch script and the Dockerfile must move together; the guard test holds them equal. v0.56.0 refuses the `require_tls` key, so a rollback reverts the code and the pin together. The measurement now needs, on every run: upstream's repository on GitHub, the Go module proxy and checksum database, the distroless base image from `gcr.io`, and the Go image and BuildKit from Google's registry mirror. If upstream deletes its repository or moves the base tag, the three measurement jobs go red; releases do not, because they read the finished image. The index digest is compared only when the running BuildKit is the recipe's, the binary sha256 always. The C4 model loses its Docker Hub element, which only iron-proxy used; other pulls from Docker Hub are still not drawn, for example the egress gateway host's ubuntu/squid (#13319).
+
 ## Amendment — 2026-12-30 (#13946 Gate B-3): the web hosts pipe no crash dumps
 
 Status: adopting. In force once a comment on #13946 records both web hosts at `core_dump_posture_probe status=ok` on a deploy that started after the apply. Appended; two sentences above carry a marker of PR #14987. Rulings: CTO R1 to R4 and R8 of 2026-12-30, in `decision-challenges.md` in the spec directory of the branch `feat-one-shot-broker-host-prep-11637`.

@@ -273,7 +273,7 @@ function renderInjectorConfig(o) {
     `            proxy_value: ${q(o.credentialStandIn)}`,
     '            match_headers: ["Authorization"]',
     "          rules:",
-    ...rules.flatMap(({ host, methods, paths }) => [`            - host: ${q(host)}`, `              methods: ${qList(methods)}`, `              paths: ${qList(paths)}`]),
+    ...rules.flatMap(({ host, methods, paths }) => [`            - host: ${q(host)}`, `              methods: ${qList(methods)}`, `              paths: ${qList(paths)}`, "              require_tls: true"]),
     "log:",
     '  level: "info"',
     "",

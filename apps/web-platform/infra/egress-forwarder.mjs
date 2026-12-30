@@ -149,7 +149,7 @@ function parseArm(line) {
   if (typeof routerCredential !== "string" || !CREDENTIAL.test(routerCredential)) return null;
   if (typeof upstreamCredential !== "string" || !CREDENTIAL.test(upstreamCredential)) return null;
   if (routerCredential === upstreamCredential) return null;
-  // tunnel_listen is a TCP loopback listener (Phase 1.5: v0.56.0 refuses a unix socket; CLO L20: bound to 127.0.0.1).
+  // tunnel_listen is a TCP loopback listener (Phase 1.5: the binary refuses a unix socket; CLO L20: bound to 127.0.0.1).
   const t = typeof tunnelPath === "string" ? /^127\.0\.0\.1:([0-9]{1,5})$/.exec(tunnelPath) : null;
   const tunnelPort = t ? Number(t[1]) : 0;
   if (tunnelPort < 1 || tunnelPort > 65535) return null;
