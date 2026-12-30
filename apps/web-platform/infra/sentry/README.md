@@ -2,8 +2,8 @@
 
 Manages Sentry-hosted infrastructure for `app.soleur.ai`:
 
-- **77 `sentry_alert` rules** (77 alert rules total) — #7650 Phase 2, #7985 Phase 3.4, #8451, #8505, #8630, #8719, #8572, #6428, #9176, #8609, #6129, #9299, #6931, #9823, #8211, #10455, #10548, #9545, #4672, #10914, #12011, #10479, #13366, #13620, #11637, #13891, #13980, #13890, #13946, #9250, #14596, #14379, #14378, #12668. 75 are
-  fully Terraform-owned (74 of the 76 `sentry_alert` blocks in `issue-alerts.tf`, the other two being the frozen pair below, plus `cron-monitor-failure` in
+- **78 `sentry_alert` rules** (78 alert rules total) — #7650 Phase 2, #7985 Phase 3.4, #8451, #8505, #8630, #8719, #8572, #6428, #9176, #8609, #6129, #9299, #6931, #9823, #8211, #10455, #10548, #9545, #4672, #10914, #12011, #10479, #13366, #13620, #11637, #13891, #13980, #13890, #13946, #9250, #14596, #14379, #14378, #12868, #12668. 76 are
+  fully Terraform-owned (75 of the 77 `sentry_alert` blocks in `issue-alerts.tf`, the other two being the frozen pair below, plus `cron-monitor-failure` in
   `cron-monitor-alerts.tf`): `ignore_changes = [environment]` only, real
   `trigger_conditions` and `action_filters`, read through the non-deprecated
   `organizations/{org}/workflows/` endpoint. A new rule takes an UNUSED `frequency_minutes`
@@ -510,7 +510,7 @@ Pinned against `RECHECK_SENTRY_FEATURE` by `test/sentry-repo-indeterminate-alert
 The shell of a web conversation holds a GitHub token with read permissions only, for the connected repository only. Two rules
 in `issue-alerts.tf` email org `ActiveMembers` when that token goes wrong (both with `trigger_conditions = []`):
 
-- `installation-token-scope-mismatch` (`frequency_minutes = 65`): `feature=github-app` AND
+- `installation-token-scope-mismatch` (`frequency_minutes = 66`): `feature=github-app` AND
   `op=installation-token-scope-mismatch`. GitHub answered a narrow request with a wider token, or with one for another
   repository. The server revoked it and nobody got it. Tag `cause`: `permissions_missing`, `level_not_read` or
   `repository_mismatch`. No such event is expected.

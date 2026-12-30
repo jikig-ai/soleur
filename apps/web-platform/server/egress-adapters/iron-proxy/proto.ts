@@ -1,5 +1,5 @@
 /**
- * The vendored `transform.proto` (v0.56.0) as a gRPC service definition, from its TEXT (#11637 PR-3b2). The hook bundle embeds
+ * The vendored `transform.proto` (its header names the version) as a gRPC service definition, from its TEXT (#11637 PR-3b2). The hook bundle embeds
  * the proto with esbuild's `text` loader (`main.ts`); proto-loader has no load-from-string API, so the text is parsed by
  * protobufjs into a root that already holds `google/protobuf/struct.proto` (the proto's one import, from protobufjs's common
  * set) and handed to `protoLoader.fromJSON` with the decode options `types.ts` is written against.

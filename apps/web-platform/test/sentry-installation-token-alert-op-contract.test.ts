@@ -44,7 +44,7 @@ type Contract = {
 const MISMATCH: Contract = {
   label: "installation_token_scope_mismatch",
   name: "installation-token-scope-mismatch",
-  frequency: 65,
+  frequency: 66,
   file: "server/github-app.ts",
   feature: "github-app",
   op: "installation-token-scope-mismatch",

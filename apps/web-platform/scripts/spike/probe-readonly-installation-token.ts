@@ -116,7 +116,7 @@ function shell(cmd: string, args: string[], env: Record<string, string>, cwd: st
   try {
     return execFileSync(cmd, args, {
       cwd,
-      env: { PATH: process.env.PATH ?? "", HOME: cwd, GIT_TERMINAL_PROMPT: "0", ...env },
+      env: { PATH: process.env.PATH ?? "", HOME: cwd, GIT_TERMINAL_PROMPT: "0", ...env } as unknown as NodeJS.ProcessEnv,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
       timeout: 40_000,

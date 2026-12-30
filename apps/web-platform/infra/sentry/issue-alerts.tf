@@ -1,10 +1,10 @@
 # Sentry alerting for the web-platform project.
 #
 # THE COUNT, read from this file and never restated from memory (#11637 PR-3d1):
-# 76 `sentry_alert` resources here and 0 `sentry_issue_alert`
-#   grep -cE '^resource +"sentry_alert"' issue-alerts.tf        -> 76
+# 77 `sentry_alert` resources here and 0 `sentry_issue_alert`
+#   grep -cE '^resource +"sentry_alert"' issue-alerts.tf        -> 77
 #   grep -cE '^resource +"sentry_issue_alert"' issue-alerts.tf  -> 0
-# The root holds 77 (cron-monitor-alerts.tf has one more); README.md's opening
+# The root holds 78 (cron-monitor-alerts.tf has one more); README.md's opening
 # rule-count sentence states the root count and test/sentry-git-data-pin-fault-alert-op-contract.test.ts
 # pins it. The rest of this header is the history of the "28 + 2" count it
 # used to state, kept as a dated record and superseded by the two greps above.
@@ -4127,18 +4127,51 @@ resource "sentry_alert" "repo_binding_recheck" {
   }
 }
 
+# bastion_tunnel_connector_warning (#12868 PR 1): the bastion's cloudflared connector did not start, started without a
+# web host it should reach, or has no connector id. The boot goes on, so the host reads READY and nothing else reports it.
+# These five stages are failure-only, so every matching event may page (an empty trigger; Sentry refuses
+# event_frequency_count there, README "Trigger conditions Sentry accepts"). NEVER list `tunnel_connector` or
+# `tunnel_origin_probe`: both are info events of a healthy boot. It pages (ActiveMembers) because deploys and SSH use this
+# tunnel (CTO ruling 2026-12-29). frequency_minutes 65 is used by no other rule
+# (sentry-bastion-tunnel-connector-alert-op-contract.test.ts checks it).
+resource "sentry_alert" "bastion_tunnel_connector_warning" {
+  organization      = var.sentry_org
+  name              = "bastion tunnel connector: start warning"
+  enabled           = true
+  frequency_minutes = 65
+  monitor_ids       = [data.sentry_project_issue_stream_monitor.web_platform.id]
+
+  trigger_conditions = []
+
+  action_filters = [
+    {
+      logic_type = "any-short"
+      conditions = [
+        { tagged_event = { key = "stage", match = "in", value = "tunnel_connector_install,tunnel_connector_probe,tunnel_connector_start,tunnel_connector_id,tunnel_connector_degraded" } },
+      ]
+      actions = [
+        { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
+      ]
+    },
+  ]
+
+  lifecycle {
+    ignore_changes = [environment]
+  }
+}
+
 # installation-token-scope-mismatch (#12668): GitHub answered a narrow token request with something wider, or for another
 # repository. `generateInstallationToken` (server/github-app.ts) then revokes the token and gives the caller none, so nobody
 # holds it, but GitHub did not do what the read-only shell token relies on. Tag `cause`: permissions_missing, level_not_read
 # or repository_mismatch. No event is expected, so any event pages. Empty trigger group (`trigger_conditions = []`,
 # Guard 5 / #13559): a lifecycle trigger would let an open issue swallow later events. Throttled per issue by UNUSED
-# frequency_minutes = 65.
+# frequency_minutes = 66.
 # Contract: test/sentry-installation-token-alert-op-contract.test.ts. Triage: README.md.
 resource "sentry_alert" "installation_token_scope_mismatch" {
   organization      = var.sentry_org
   name              = "installation-token-scope-mismatch"
   enabled           = true
-  frequency_minutes = 65
+  frequency_minutes = 66
   monitor_ids       = [data.sentry_project_issue_stream_monitor.web_platform.id]
 
   trigger_conditions = []

@@ -341,7 +341,7 @@ for a missing read permission. The sandbox proxy's own `Forbidden`, a 401 and a 
 
 Two rules in `infra/sentry/issue-alerts.tf`, each with `trigger_conditions = []` (lifecycle triggers would let an open issue swallow later events), one `all` group and the existing email action:
 
-- `installation-token-scope-mismatch`: feature `github-app` and that op, `frequency_minutes = 65`.
+- `installation-token-scope-mismatch`: feature `github-app` and that op, `frequency_minutes = 65` (66 since the merge of `main` on 2026-12-30, which took 65).
 - `mint-gh-token-refused`: feature `cc-dispatcher`, op `mint-gh-token`, tag `status` equal to `"422"`, `frequency_minutes = 1443`.
 
 Check that both numbers are still free after every merge of `origin/main`. Regenerate `infra/sentry/alert-reference.json`, and add both rules to `infra/sentry/README.md` with a triage

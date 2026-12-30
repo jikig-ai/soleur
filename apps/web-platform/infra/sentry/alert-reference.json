@@ -726,6 +726,39 @@
     ],
     "triggerLogicType": "single"
   },
+  "bastion tunnel connector: start warning": {
+    "actionFilters": [
+      {
+        "actions": [
+          {
+            "fallthroughType": "ActiveMembers",
+            "targetIdentifier": null,
+            "targetType": "issue_owners",
+            "type": "email"
+          }
+        ],
+        "conditions": [
+          {
+            "comparison": {
+              "key": "stage",
+              "match": "in",
+              "value": "tunnel_connector_install,tunnel_connector_probe,tunnel_connector_start,tunnel_connector_id,tunnel_connector_degraded"
+            },
+            "type": "tagged_event"
+          }
+        ],
+        "logicType": "any-short"
+      }
+    ],
+    "detectorIds": [
+      "1213799"
+    ],
+    "enabled": true,
+    "frequency": 65,
+    "name": "bastion tunnel connector: start warning",
+    "triggerConditions": [],
+    "triggerLogicType": "single"
+  },
   "beta-apply-failure": {
     "actionFilters": [
       {
@@ -2497,7 +2530,7 @@
       "1213799"
     ],
     "enabled": true,
-    "frequency": 65,
+    "frequency": 66,
     "name": "installation-token-scope-mismatch",
     "triggerConditions": [],
     "triggerLogicType": "single"
