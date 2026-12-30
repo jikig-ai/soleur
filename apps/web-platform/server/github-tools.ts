@@ -245,8 +245,8 @@ export function buildGithubPushBranchTool(opts: BuildGithubPushBranchToolOpts): 
             // The strict (cc) builder pushes from the private copy; the legacy runner's call is unchanged (key absent).
             ...(opts.requireGrant ? { approved: approvedContext(opts) } : {}),
           });
-          // With a grant the result names the commit that landed (the one the Owner approved), so the model reports THAT commit
-          // and not whatever HEAD is by now; without one (the legacy path) the shape is unchanged.
+          // The result names the commit that landed, so the model reports THAT commit and not whatever the branch is by now: with a
+          // grant the one the Owner approved, without one the branch tip that pushBranch read.
           return grant.kind === "granted" ? { ...pushed, commit: grant.binding.headSha } : pushed;
         } catch (err) {
           // By name, not instanceof (hence the casts): a module double of push-branch.ts must not break the refusal.
@@ -285,8 +285,10 @@ export function buildGithubPushBranchTool(opts: BuildGithubPushBranchToolOpts): 
 
 /** Fixed agent-visible text for a GitHub access fault (401/403). Names the real remedy and rules out Agent web access as the cause. */
 export const GITHUB_ACCESS_NEEDS_RECONNECT =
-  "GitHub access for this workspace needs reconnecting in Settings; this is not caused by Agent web access. " +
-  "Tell the user to reconnect GitHub there; if it persists, the GitHub App may lack permission for this read";
+  "GitHub did not accept the Soleur app's access to the connected repository; this is not caused by Agent web access. " +
+  "Tell the user that the workspace Owner should check the repository's name, and the Soleur app's access to it, on GitHub. " +
+  "If both are right, the GitHub App may lack permission for this read. Do not suggest to disconnect and reconnect GitHub in " +
+  "Settings without saying that disconnecting deletes this workspace, including unpushed branches and uncommitted files";
 /** Fixed text for GitHub rate limiting (429, or a 403 whose GitHub message names a rate limit): not a reconnect case. */
 export const GITHUB_RATE_LIMITED =
   "GitHub is rate limiting this workspace; wait about a minute and try once more, otherwise tell the user it is rate limited. Do not retry in a loop";

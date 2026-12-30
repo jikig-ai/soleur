@@ -404,8 +404,8 @@ describe("the short guidance for an entitled session without tools", () => {
     }
   });
 
-  it("the reason-specific lead is accurate: connect a repo / public only / could not confirm public / platform fault", () => {
-    expect(ccGithubReadUnavailableLine("no-repo-or-installation", "off", true)).toMatch(/^GitHub tools are unavailable in this session: connect or reconnect the repository in Workspace settings\./);
+  it("the reason-specific lead is accurate: no repository or no GitHub connection / public only / could not confirm public / platform fault", () => {
+    expect(ccGithubReadUnavailableLine("no-repo-or-installation", "off", true)).toMatch(/^GitHub tools are unavailable in this session: Soleur found no connected repository, or no GitHub connection for it\. Another section says what the user can do\. /);
     expect(ccGithubReadUnavailableLine("repo-private", "off", true)).toMatch(/limited to public repositories/i);
     expect(ccGithubReadUnavailableLine("visibility-unknown", "off", true)).toMatch(/could not be confirmed that the repository is public/);
     expect(ccGithubReadUnavailableLine("visibility-unknown", "off", true)).not.toMatch(/limited to public repositories/i);

@@ -16,7 +16,7 @@
 
 import { COMMIT_SHA_RE } from "./approval/canonical";
 import { REPO_CHANGED_NEXT_STEP } from "./approval/grants";
-import { HEX40, readWorkspaceBranchSha } from "./approval/workspace-head";
+import { HEX40, WorkspaceHeadUnreadable, readWorkspaceBranchSha } from "./approval/workspace-head";
 import {
   APPROVED_PUSH_LIMITS,
   ApprovedPushEndedError,
@@ -34,7 +34,7 @@ import { PushMintError, gitWithInstallationAuth, type PushMintFailure } from "./
 import { AGENT_AUTHOR_EMAIL, AGENT_AUTHOR_NAME } from "./agent-git-identity";
 import { reportDisposeFailed } from "./git-isolated-dispose";
 import { createChildLogger } from "./logger";
-import { reportSilentFallback } from "./observability";
+import { reportSilentFallback, warnSilentFallback } from "./observability";
 import { runWorkspaceLocalGit } from "./workspace-local-git";
 
 const log = createChildLogger("push-branch");
@@ -105,6 +105,8 @@ export class ApprovedPushNotStartedError extends Error {
 export interface PushResult {
   branch: string;
   pushed: boolean;
+  /** The commit the remote branch now points to. */
+  commit: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -463,7 +465,7 @@ async function pushApproved(options: PushBranchOptions, approved: ApprovedPushCo
         { timeout: APPROVED_PUSH_LIMITS.pushMs, sealed: { store, signal: current.signal, onStart: () => current.markPushStarted() } },
       );
       outcome = { outcome: "pushed" };
-      return { branch, pushed: true };
+      return { branch, pushed: true, commit: store.commitSha };
     } catch (err) {
       const settled = run?.pushStarted
         ? settleStarted(err, { branch, slug: `${owner}/${repo}` }, printed)
@@ -510,13 +512,24 @@ function validatePushTarget({ force, branch, defaultBranch }: PushBranchOptions)
 
 const LOCAL_GIT_TIMEOUT_MS = 30_000;
 
+/** One event of a closed reason (never a path, a name or git's words), and the error with the text for the agent. */
+function workspaceUnreadable(op: "local-branch-unreadable" | "approved-commit-unreadable", what: string, text: string, err: unknown): Error {
+  warnSilentFallback(null, {
+    feature: "push-branch",
+    op,
+    tags: { reason: err instanceof WorkspaceHeadUnreadable ? err.reason : errorClass(err) },
+    message: `${what} could not be read; nothing was pushed`,
+  });
+  return new Error(text, { cause: err });
+}
+
 /** The commit of the local branch the call names, read as data (no git child). The same commit the approval gate would bind. */
 function localBranchTip(workspacePath: string, branch: string): string {
   let sha: string | undefined;
   try {
     sha = readWorkspaceBranchSha(workspacePath, branch);
-  } catch {
-    throw new Error("The local branch could not be read, so nothing was pushed. Tell the user.");
+  } catch (err) {
+    throw workspaceUnreadable("local-branch-unreadable", "the local branch to push", "The local branch could not be read, so nothing was pushed. Tell the user.", err);
   }
   if (sha === undefined) {
     throw new Error(
@@ -552,8 +565,17 @@ export async function pushBranch(options: PushBranchOptions): Promise<PushResult
     }
     try {
       await runWorkspaceLocalGit(["cat-file", "-e", `${commitSha}^{commit}`], inWorkspace);
-    } catch {
-      throw new ApprovedCommitUnavailableError("Approved commit is not present in the workspace repository");
+    } catch (err) {
+      // A numeric code is git's own exit status: it ran and did not find the commit. Anything else never got an answer from git.
+      if (typeof (err as { code?: unknown } | null)?.code === "number") {
+        throw new ApprovedCommitUnavailableError("Approved commit is not present in the workspace repository");
+      }
+      throw workspaceUnreadable(
+        "approved-commit-unreadable",
+        "the workspace repository",
+        "The workspace repository could not be read, so nothing was pushed. Tell the user.",
+        err,
+      );
     }
   }
 
@@ -573,9 +595,9 @@ export async function pushBranch(options: PushBranchOptions): Promise<PushResult
       timeout: 120_000,
     });
 
-    log.info({ branch, owner, repo }, "Branch pushed successfully");
+    log.info({ branch, owner, repo, commit: sha }, "Branch pushed successfully");
 
-    return { branch, pushed: true };
+    return { branch, pushed: true, commit: sha };
   } catch (err) {
     const stderr = (err as { stderr?: Buffer })?.stderr?.toString() ?? "";
     // Strip internal paths to avoid leaking server filesystem layout

@@ -205,7 +205,7 @@ describe.skipIf(!HAS_PROC_FD)("pushBranch, approved form", () => {
         return { verdict: "current" };
       });
       h.mintImpl = async () => void order.push("mint");
-      await expect(pushBranch(hardenedOpts())).resolves.toEqual({ branch: "feat-x", pushed: true });
+      await expect(pushBranch(hardenedOpts())).resolves.toEqual({ branch: "feat-x", pushed: true, commit: sha });
       expect(order).toEqual(["repo", "mint"]);
       expect(authCalls()).toHaveLength(1);
       const [call] = authCalls();
@@ -767,7 +767,7 @@ describe.skipIf(!HAS_PROC_FD)("pushBranch, approved form", () => {
     ])("a removal that fails (%s) changes neither result nor place, and is reported by code", async (code, cls) => {
       h.prepare = quickStore;
       h.removeFault = { code };
-      await expect(pushBranch(hardenedOpts())).resolves.toEqual({ branch: "feat-x", pushed: true });
+      await expect(pushBranch(hardenedOpts())).resolves.toEqual({ branch: "feat-x", pushed: true, commit: sha });
       expect(reports()).toEqual([
         [
           null,

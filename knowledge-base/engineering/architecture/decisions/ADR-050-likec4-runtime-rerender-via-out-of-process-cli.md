@@ -569,7 +569,7 @@ Appended; no earlier text is edited. Ruled by the CTO agent on 2026-12-13 (persi
 
 Appended; no earlier text is edited. The approval side of the change is in ADR-309, addendum of the same date.
 
-- **Token.** `gitWithInstallationAuth` (`apps/web-platform/server/git-auth.ts`) asks for `contents: read` (`GIT_READ_TOKEN_PERMISSIONS`) for clone, pull, fetch, `ls-remote` and any verb it does not know. Only `push` gets the App's write permissions. An answer from GitHub with a wider level is refused and the token is revoked.
+- **Token.** `gitWithInstallationAuth` (`apps/web-platform/server/git-auth.ts`) asks for `contents: read` (`GIT_READ_TOKEN_PERMISSIONS`) for clone, pull, fetch, `ls-remote` and any verb it does not know. Only `push` gets the App's write permissions. An answer from GitHub with a wider level is refused: the token is given to nobody and its revocation is requested.
 - **What this narrows.** The `filter.*` and merge-driver residual of the 2026-11-09 amendment stays open: git in the agent-writable workspace can still run a planted program as the server's user, and that program can reach the token of the call. After a pull or a fetch it finds a token that can read and not write. That token covers every repository of the installation, not only the connected one.
 - **What stays.** The older runner's Owner-approved push sends a write token through the workspace's git config. Both parts are tracked in #14999, whose direction is the isolated git directory and a token for the connected repository only.
 - **Related.** The shell's own read-only token can still open an issue on a public repository (#15000).

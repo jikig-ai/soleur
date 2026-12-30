@@ -2254,16 +2254,21 @@ export async function revokeInstallationToken(token: string): Promise<void> {
     });
     await response.text().catch(() => {});
     if (response.status === 204 || response.status === 401) return;
-    reportSilentFallback(new Error(`installation token revoke failed: ${response.status}`), {
+    // null first: with an Error first Sentry keeps only the event without these tags (#8629), and the README searches by op.
+    reportSilentFallback(null, {
       feature: "github-app",
       op: "revoke-installation-token",
+      tags: { status: String(response.status) },
       extra: { status: response.status },
+      message: "installation token revoke failed",
     });
   } catch (err) {
-    reportSilentFallback(new Error(`installation token revoke failed: ${err instanceof Error ? err.name : "unknown"}`), {
+    reportSilentFallback(null, {
       feature: "github-app",
       op: "revoke-installation-token",
-      extra: { status: null },
+      tags: { status: "none" },
+      extra: { status: null, errName: err instanceof Error ? err.name : "unknown" },
+      message: "installation token revoke failed",
     });
   }
 }

@@ -1,5 +1,6 @@
 /**
- * ADR-309 flip item 9b: the gate's workspace-HEAD reader (`readWorkspaceHeadSha`). It reads data and executes no git, so the
+ * ADR-309 flip item 9b: the readers of the workspace's branch (`readWorkspaceBranchSha`, the gate) and of its HEAD with
+ * the ref (`readWorkspaceHeadRef`). They read data and execute no git, so the
  * agent-writable `.git/config`, an inherited `GIT_DIR` and a planted `commondir` cannot change what the gate displays.
  *
  * Real git builds the fixtures and is the oracle for the differential tests; the reader itself is asserted to spawn nothing
@@ -123,7 +124,7 @@ afterEach(() => {
   }
 });
 
-describe("readWorkspaceHeadSha: what it returns", () => {
+describe("readWorkspaceHeadRef: the sha it returns", () => {
   test("symbolic HEAD to a loose ref", () => {
     const { dir, head } = mkRepo();
     const before = spawns.n;

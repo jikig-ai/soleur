@@ -788,6 +788,24 @@ describe("cc held-files agent line (#12714)", () => {
       await realSdkQueryFactory(makeArgs());
       expect(prompt()).toContain(expected({ route: "transient", defaultBranch: null }));
       expect(prompt()).not.toContain("not available for this workspace");
+      // #12668 (C1): nor does the section on GitHub access send the Owner to Reconnect because of a failed read.
+      expect(prompt()).not.toContain("no GitHub connection on record");
+      expect(prompt()).toContain("a new conversation may restore access.");
+    });
+
+    it("#12668 (E1): the installation read failed, web access off and the queue off -> transient, never the web-access step", async () => {
+      eligible({ flag: false });
+      mockResolveInstallationId.mockResolvedValue(null);
+      mockResolveWebEgress.mockResolvedValue(false);
+      mockResolveWebEgressStrict.mockResolvedValue(false);
+      const base = mockTenantRpc.getMockImplementation()!;
+      mockTenantRpc.mockImplementation(async (fn: string, a: { p_workspace_id?: string }) =>
+        fn === "resolve_workspace_installation_id" ? { data: null, error: { message: "boom" } } : base(fn, a),
+      );
+      held("user-1", 2);
+      await realSdkQueryFactory(makeArgs());
+      expect(prompt()).toContain(expected({ route: "transient", defaultBranch: null }));
+      expect(prompt()).not.toContain("can turn on Agent web access");
     });
 
     it.each([
@@ -804,15 +822,17 @@ describe("cc held-files agent line (#12714)", () => {
       expect(prompt().split("the workspace Owner can turn on Agent web access")).toHaveLength(route === "web-access-off" ? 2 : 1);
     });
 
-    it("#12668: the strict re-read starts before the shell token is asked for, so the two waits overlap", async () => {
+    it("#12668: the strict re-read is still open when the shell token is asked for, so the two waits overlap", async () => {
       eligible();
       mockResolveWebEgress.mockResolvedValue(false);
-      mockResolveWebEgressStrict.mockResolvedValue(false);
+      let answer!: (entitled: boolean) => void;
+      mockResolveWebEgressStrict.mockImplementationOnce(() => new Promise<boolean>((res) => { answer = res; }));
       let release!: (token: string) => void;
       mockGenerateInstallationToken.mockImplementationOnce(() => new Promise<string>((res) => { release = res; }));
       const dispatched = realSdkQueryFactory(makeArgs());
       await vi.waitFor(() => expect(mockGenerateInstallationToken).toHaveBeenCalled());
       expect(mockResolveWebEgressStrict).toHaveBeenCalledTimes(1);
+      answer(false);
       release("ghs_held");
       await dispatched;
       expect(mockResolveWebEgressStrict).toHaveBeenCalledTimes(1);

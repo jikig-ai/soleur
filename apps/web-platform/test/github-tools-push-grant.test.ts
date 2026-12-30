@@ -208,9 +208,10 @@ describe("buildGithubPushBranchTool (requireGrant: true, the cc registration)", 
     expect(m.reportGrantRefused).not.toHaveBeenCalled();
   });
 
-  it("the legacy shape is unchanged: no grant => the success JSON has no commit key, and a push failure carries no approval-spent line", async () => {
+  it("without a grant the agent is told the commit pushBranch sent, and a push failure carries no approval-spent line", async () => {
+    m.pushBranch.mockResolvedValueOnce({ branch: "feat-x", pushed: true, commit: "d".repeat(40) });
     const ok = await pushTool(new ExecutionGrants()).handler({ branch: "feat-x", force: false });
-    expect(JSON.parse(ok.content[0].text)).toEqual({ branch: "feat-x", pushed: true });
+    expect(JSON.parse(ok.content[0].text)).toEqual({ branch: "feat-x", pushed: true, commit: "d".repeat(40) });
     const legacy = strictTool(new ExecutionGrants(), false);
     m.pushBranch.mockRejectedValueOnce(new Error("non-fast-forward"));
     const failed = await legacy.handler({ branch: "feat-x", force: false });

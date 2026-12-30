@@ -152,7 +152,19 @@ function packedRefSha(body: string, name: string): string | undefined {
  * itself a symref, a `reftable` repository, an unborn HEAD or any non-regular file refuses.
  */
 export function readWorkspaceHeadRef(workspacePath: string): { sha: string; refName: string | null } {
-  return readHead(workspacePath);
+  const gitDir = plainGitDir(workspacePath);
+  let head: string;
+  try {
+    head = stripOneNewline(readSmallRegularFile(join(gitDir, "HEAD"), HEAD_MAX_BYTES));
+  } catch {
+    throw new WorkspaceHeadUnreadable("head_unreadable");
+  }
+
+  if (!head.startsWith("ref: ")) return { sha: classifyHeadBody(head), refName: null };
+  const name = head.slice("ref: ".length);
+  const sha = readRefSha(gitDir, name);
+  if (sha === undefined) throw new WorkspaceHeadUnreadable("ref_unresolvable");
+  return { sha, refName: name };
 }
 
 /**
@@ -184,21 +196,6 @@ function plainGitDir(workspacePath: string): string {
   return gitDir;
 }
 
-function readHead(workspacePath: string): { sha: string; refName: string | null } {
-  const gitDir = plainGitDir(workspacePath);
-  let head: string;
-  try {
-    head = stripOneNewline(readSmallRegularFile(join(gitDir, "HEAD"), HEAD_MAX_BYTES));
-  } catch {
-    throw new WorkspaceHeadUnreadable("head_unreadable");
-  }
-
-  if (!head.startsWith("ref: ")) return { sha: classifyHeadBody(head), refName: null };
-  const name = head.slice("ref: ".length);
-  const sha = readRefSha(gitDir, name);
-  if (sha === undefined) throw new WorkspaceHeadUnreadable("ref_unresolvable");
-  return { sha, refName: name };
-}
 
 /** The sha of one full ref name: the loose file, else `packed-refs`. `undefined` = the ref does not exist. */
 function readRefSha(gitDir: string, name: string): string | undefined {

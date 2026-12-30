@@ -285,7 +285,11 @@ export function ccGithubReadUnavailableLine(
         "effect in a new conversation."
       : "");
   if (reason === "no-repo-or-installation") {
-    return "GitHub tools are unavailable in this session: connect or reconnect the repository in Workspace settings. " + base;
+    // The no-token section names the step (Set Up Project, or Reconnect with its cost): this function cannot tell them apart.
+    return (
+      "GitHub tools are unavailable in this session: Soleur found no connected repository, or no GitHub connection for it. " +
+      "Another section says what the user can do. " + base
+    );
   }
   if (reason === "repo-private") {
     return "GitHub reads are limited to public repositories while Agent web access is on, so they are unavailable for this repository. " + base;

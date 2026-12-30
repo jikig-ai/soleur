@@ -138,7 +138,7 @@ describe("pushBranch", () => {
       force: false,
     });
 
-    expect(result).toEqual({ branch: "feat-new-feature", pushed: true });
+    expect(result).toEqual({ branch: "feat-new-feature", pushed: true, commit: TIP });
 
     // The authenticated push goes through gitWithInstallationAuth — not
     // via a hand-rolled credential.helper=! pattern.
@@ -218,7 +218,7 @@ describe("pushBranch", () => {
 
   test("a pinned commitSha absent from the repository throws and nothing is pushed", async () => {
     mockLocalGit.mockImplementation(async (args: string[]) => {
-      if (args.includes("cat-file")) throw new Error("fatal: Not a valid object name");
+      if (args.includes("cat-file")) throw Object.assign(new Error("fatal: Not a valid object name"), { code: 128 });
       return Buffer.from("");
     });
     await expect(

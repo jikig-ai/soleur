@@ -342,6 +342,6 @@ describe("generateInstallationToken - read-back of a narrow request (#12668)", (
     expect(err).not.toHaveProperty("statusCode");
     const [first, options] = mockReport.mock.calls[0];
     expect(first).toBeNull();
-    expect(options).toMatchObject({ op: "generate-installation-token", tags: { status: "422" }, extra: { status: 422 } });
+    expect(options).toMatchObject({ op: "generate-installation-token", tags: { status: "422" }, extra: { status: 422 }, fingerprint: ["generate-installation-token", "422"] });
   });
 });

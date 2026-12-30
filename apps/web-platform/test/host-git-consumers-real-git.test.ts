@@ -1054,8 +1054,11 @@ describe("census: every host-side git exec site is classified (consistency with 
   });
 
   it("only git-auth.ts puts an App token in the environment of a host git child; agent-env.ts sets the shell's own (#12668)", () => {
+    // `NAME:`, `["NAME"]:`, `.NAME =`, `["NAME"] =`, and the shorthand `{ NAME }` / `{ a, NAME, b }`.
+    const SETS = /\bGIT_INSTALLATION_TOKEN["']?\]?\s*(?::|=(?!=))|[{,]\s*GIT_INSTALLATION_TOKEN\s*[,}]/;
+    for (const s of ["{ GIT_INSTALLATION_TOKEN: t }", 'env["GIT_INSTALLATION_TOKEN"] = t', "{ env: { GIT_INSTALLATION_TOKEN } }", "{ PATH, GIT_INSTALLATION_TOKEN, HOME }"]) expect(s).toMatch(SETS);
     const setters = walk(SERVER)
-      .filter((f) => /\bGIT_INSTALLATION_TOKEN["']?\]?\s*(?::|=(?!=))/.test(code(f)))
+      .filter((f) => SETS.test(code(f)))
       .map((f) => f.slice(SERVER.length + 1));
     expect(setters.sort()).toEqual(["agent-env.ts", "git-auth.ts"]);
   });

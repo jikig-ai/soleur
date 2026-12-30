@@ -19,8 +19,8 @@
  *      fallback, so the tool can never be advertised while unable to protect the default branch.
  *   6. only when the shell's own token was refused in this session (`shellMintRefused`, #12668): GitHub still names this
  *      installation for this repository. The push needs a token of the same installation, so an offer without that check would
- *      spend the Owner's approval on a push that cannot work. It runs after the flag read and before 5, also when web access is
- *      off: "turn on Agent web access" is named only when nothing known argues against it.
+ *      spend the Owner's approval on a push that cannot work. It runs after the flag read and before 5, also when web
+ *      access is off and the queue was read as on: "turn on Agent web access" is named only when GitHub said nothing against it.
  *
  * With any condition false the cc tool set, `platformToolNames` and the published registered set are byte-identical to a
  * build that never heard of this module. The checks run cheapest first: persona, repo and entitlement cost nothing, the flag
@@ -32,7 +32,7 @@
  * normally never reached. Do not remove the persona arm or reorder it behind the network lookup.
  *
  * Repo, installation, entitlement and flag are decided by ONE pure function, `ccPushPreconditionVerdict`, shared with the
- * Settings predicate below (D40(5), arch F9), so a precondition added to one cannot silently miss the other. A read the
+ * Settings predicate below (D40(5), arch F9), so a change to one of these four cannot silently miss the other; the persona and the default-branch lookup are the registrar's own. A read the
  * dispatcher could not complete (`degradedReads`) is not a definite "off": it never registers, and its reason is the
  * transient `precondition-error` (D40(2)). A default-branch lookup answered 401/403/404 means the installation lost access:
  * `installation-unauthorized` (D40(3)), whose agent line asks the Owner to check it on GitHub; a rate-limited 403 is the transient
@@ -47,7 +47,8 @@
  * and out of every other module that imports this one (the dispatcher, the census tests).
  *
  * It also exports `resolveCcGithubPushRoute` (#12714, D29(5)), the read-only answer the Settings held-files card needs:
- * would the user's next session get this tool? It checks the same conditions minus the default-branch lookup and never
+ * would the user's next session get this tool? It checks the same conditions minus the default-branch lookup, asks GitHub
+ * only before it names web access, and never
  * builds or registers anything.
  */
 
@@ -56,6 +57,7 @@ import type { HeldRouteState } from "@/lib/kb-sync-held-copy";
 import type { ExecutionGrants } from "./approval/grants";
 import type { ConnectedRepoCheck } from "./connected-repo-revalidate";
 import type { findRepoInstallation } from "./github-app";
+import { parseConnectedRepo } from "./github-repo-parse";
 import type { ApprovedPushToolOpts } from "./github-tools";
 import { infoSilentFallback, mirrorWarnWithDebounce, reportSilentFallback } from "./observability";
 import {
@@ -138,9 +140,11 @@ export type CcPushPreconditionReason = Extract<
 /**
  * D40(5), arch F9: THE precondition decision of the push tool, used by the registrar and by the Settings predicate. Pure.
  * A definite "off" wins over a read that could not be completed anywhere else (the off is lasting, the blip is not): no repository
- * or installation, then the flag, then web access, whose remedy is worth naming only when the flag is not off; then a failed repo, installation or entitlement read is `precondition-error`, a failed
- * or fallen-back flag read `flag-error`. `null`: every given check holds (with `flag` absent, only the cheap ones were given;
- * the registrar then reads the flag).
+ * or installation, then the flag. Then a failed repo, installation or entitlement read is `precondition-error`, and a failed or
+ * fallen-back flag read `flag-error`. Web access is the exception and comes last (#12668): its remedy opens the workspace to the
+ * internet and takes the shell's `gh`, so it is named only when every other check was read and held.
+ * `null`: every given check holds. With `flag` absent only the cheap ones were given, and both `null` and `not-entitled` mean
+ * "read the flag next", never an answer to show.
  */
 export function ccPushPreconditionVerdict(c: {
   readonly repo: CcPushCheck;
@@ -149,11 +153,10 @@ export function ccPushPreconditionVerdict(c: {
   readonly flag?: CcPushCheck;
 }): CcPushPreconditionReason | null {
   if (c.repo === false || c.installation === false) return "no-repo-or-installation";
-  // Before `not-entitled`, whose remedy widens the workspace's boundary: it is not named when turning web access on would not help.
   if (c.flag === false) return "flag-off";
-  if (c.entitled === false) return "not-entitled";
   if (c.repo === "unknown" || c.installation === "unknown" || c.entitled === "unknown") return "precondition-error";
   if (c.flag === "unknown") return "flag-error";
+  if (c.entitled === false) return "not-entitled";
   return null;
 }
 
@@ -195,9 +198,9 @@ export interface ResolveCcGithubPushArgs {
    */
   degradedReads?: readonly ("repo" | "installation" | "entitlement")[];
   /**
-   * #12668: GitHub refused this session's shell token for the connected repository, with a 422 or with a token of another scope
-   * (`mintReason: "readback_refused"`). Default false. True costs one `findRepoInstallation` call, which decides whether the push
-   * tool can work at all. Any other mint failure (5xx, network) stays false: it says nothing about the repository.
+   * #12668: GitHub refused this session's shell token for the connected repository: status 401, 403, 404 or 422, or a token of
+   * another scope (`mintReason: "readback_refused"`). Default false. True costs one `findRepoInstallation` call, which decides
+   * whether the push tool can work at all. Any other mint failure (429, 5xx, network) stays false: it says nothing about the repository.
    */
   shellMintRefused?: boolean;
   /** The ONE per-Query grants object, shared with the gate deps. REQUIRED: a forgotten wiring is a compile error. */
@@ -229,7 +232,10 @@ export function ccPushPromptAddendum(defaultBranch: string): string {
     "## Pushing a branch\n" +
     "The `github_push_branch` tool is the only way to push a branch from this workspace; do not run `git push` in Bash. " +
     "It pushes the commit of the local branch you name after the workspace Owner approves it, also when that branch was committed in a worktree.\n" +
-    `Push to a feature branch only. NEVER push to main, master or ${defaultBranch}: a refusal for a protected branch still spends the Owner's approval. ` +
+    "Push to a feature branch only. " +
+    (defaultBranch === "main" || defaultBranch === "master"
+      ? "NEVER push to main or master: the push is refused. "
+      : `NEVER push to main, master or ${defaultBranch}: the push is refused, and a refusal for ${defaultBranch} comes after the Owner's approval and spends it. `) +
     "Never set force.\n" +
     "Before you ask, commit what belongs to the task, check that the branch and the HEAD of the directory you worked in are the same commit, " +
     "and write the commit subject and the changed paths in the chat, because the approval card does not show them. " +
@@ -313,6 +319,8 @@ function isRateLimitedLookupFailure(err: unknown): boolean {
 
 /** Why the installation check did not confirm the repository. */
 type InstallationProblem = "not_found" | "other_installation" | "suspended" | "indeterminate" | "timeout";
+/** GitHub gave no answer, which is no finding about the repository. */
+const isUnanswered = (problem: InstallationProblem): boolean => problem === "indeterminate" || problem === "timeout";
 
 /**
  * #12668: does GitHub still name this installation for this repository? `null` = yes. A renamed repository is `not_found`: the
@@ -321,12 +329,13 @@ type InstallationProblem = "not_found" | "other_installation" | "suspended" | "i
 async function checkInstallation(
   find: typeof findRepoInstallation,
   args: { installationId: number; owner: string; repo: string },
+  boundMs: number,
 ): Promise<InstallationProblem | null> {
   const ac = new AbortController();
   try {
     const found = await withDeadline(
       () => find("customer", { owner: args.owner, repo: args.repo, signal: ac.signal }),
-      CC_PUSH_INSTALLATION_CHECK_TIMEOUT_MS,
+      boundMs,
       "installation check",
       () => ac.abort(),
     );
@@ -410,16 +419,21 @@ export async function resolveCcGithubPushRegistration(args: ResolveCcGithubPushA
     });
     flagRead = "error";
   }
-  // Registers exactly on the gate's value (D40(1)): a fallen-back `true` (the env mirror) still registers; only an OFF's
-  // reason looks at `fellBack`.
-  const flagCheck: CcPushCheck = flagRead === "error" ? "unknown" : flagRead.value ? true : flagRead.fellBack ? "unknown" : false;
+  // Registers exactly on the gate's value (D40(1)): a fallen-back `true` (the env mirror) still registers. Every other
+  // fallen-back value is unread: an "off" is not definite, and an "on" is no ground to name the web-access step.
+  const flagCheck: CcPushCheck =
+    flagRead === "error" || (flagRead.fellBack && !(flagRead.value && args.webEgressEntitled)) ? "unknown" : flagRead.value;
   flagEnabled = flagCheck === true;
   const verdict = ccPushPreconditionVerdict({ ...cheapChecks, flag: flagCheck });
   if (verdict !== null && verdict !== "not-entitled") return done(verdict);
 
   if (args.shellMintRefused === true && hasInstallation) {
     const find = args.findInstallation ?? (await import("./github-app")).findRepoInstallation;
-    const problem = await checkInstallation(find, { installationId: args.installationId as number, owner: args.owner, repo: args.repo });
+    const problem = await checkInstallation(
+      find,
+      { installationId: args.installationId as number, owner: args.owner, repo: args.repo },
+      CC_PUSH_INSTALLATION_CHECK_TIMEOUT_MS,
+    );
     if (problem !== null) {
       // null first and no repository name (see `failureExtra`): the closed cause is the whole finding.
       reportSilentFallback(null, {
@@ -429,7 +443,7 @@ export async function resolveCcGithubPushRegistration(args: ResolveCcGithubPushA
         extra: { userId: args.userId, cause: problem },
         message: "the GitHub installation could not be confirmed for the connected repository; github_push_branch not registered",
       });
-      return done(problem === "indeterminate" || problem === "timeout" ? "precondition-error" : "installation-unauthorized");
+      return done(isUnanswered(problem) ? "precondition-error" : "installation-unauthorized");
     }
   }
   if (verdict !== null) return done(verdict);
@@ -497,37 +511,49 @@ export async function resolveCcGithubPushRegistration(args: ResolveCcGithubPushA
  *   - a new session from `start_session` dispatches cc-soleur-go (D32); the legacy runner still starts for leader-routed
  *     sessions, and it registers the tool whenever a repo and an installation resolve, so the cc answer is the stricter one.
  *   - cc: the registrar's conditions without the default-branch lookup (a network round trip per Settings render, and the
- *     lookup decides only which branch the tool protects). The next session is a `command_center` one, so the registrar's
+ *     lookup decides only which branch the tool protects). The installation check, the one call to GitHub here, runs only when
+ *     web access is all that is missing: that answer names a costly step, so GitHub must not already refuse the repository.
+ *     The next session is a `command_center` one, so the registrar's
  *     support-persona arm does not apply here (simplicity F2: the predicate's copy of it was constant-folded dead code).
  *     The flag goes through `readApprovalQueueFlagDetailed({ userId, workspaceId })`, the gate's snapshot and identity; a
  *     fallen-back value (the env mirror) is "could not be checked" here even when it is on (D40(1)). This function never
  *     creates, sets or flips the flag.
  * `userId` is the VIEWER (the member's agent is the one that would push); `workspaceId` is the id the caller resolved once.
  *
- * Answers: `available`; `unavailable` when a condition is definitely false (a definite "off" wins over a blip elsewhere);
- * `web-access-off` when that condition is Agent web access;
- * `unknown` when a read failed, missed its deadline or fell back and none was definitely false: the card shows the
+ * Answers: `available`; `unavailable` when the repository, the installation or the flag is definitely off (that wins over a blip
+ * elsewhere); `web-access-off` when every other check was read and held, GitHub names this installation for the repository, and
+ * Agent web access is off; `github-refused` when GitHub does not name it (not found, another installation, suspended);
+ * `unknown` when a read failed, missed its deadline or fell back and nothing above was definitely off: the card shows the
  * transient copy, never the no-route sentence on a blip. Each read has its own deadline and they run in parallel, so the
- * whole check is bounded by `CC_PUSH_ROUTE_TIMEOUT_MS`. The entitlement and installation reads are the STRICT ones (a fault
- * is not "off"). `web-access-off` (#12668) is given only when the flag was read as on: the card then names a step that costs the
- * shell its `gh`. Read-only. Named for what it returns (pattern P3-9): a closed set of states, never a truthy `is*` boolean.
+ * reads are bounded by `CC_PUSH_ROUTE_TIMEOUT_MS`, and the installation check adds at most its own bound.
+ * The entitlement and installation reads are the STRICT ones (a fault
+ * is not "off"). Read-only. Named for what it returns (pattern P3-9): a closed set of states, never a truthy `is*` boolean.
  */
 export type CcGithubPushRouteAvailability = HeldRouteState;
 
 /** Upper bound of each predicate read (the flag read keeps `CC_PUSH_FLAG_TIMEOUT_MS`, which is shorter). */
 export const CC_PUSH_ROUTE_TIMEOUT_MS = 2_500;
+/** Upper bound of the Settings installation check: above the 3 s of 404 retries (see the bound above), shorter because a page waits. */
+export const CC_PUSH_ROUTE_INSTALLATION_CHECK_TIMEOUT_MS = 4_000;
 
 /**
  * The member-checked installation RPC `resolveInstallationId` reads, WITHOUT its swallow: an RPC fault throws (it is not "no
- * installation"). True when the workspace has an installation the viewer may use. Shared by the predicate and the
- * dispatcher's degraded-read check (D40(2)).
+ * installation"), and so does an answer that is no installation id. `null` = the workspace has none the viewer may use.
  */
-export async function readCcInstallationStrict(userId: string, workspaceId: string): Promise<boolean> {
+async function readCcInstallationIdStrict(userId: string, workspaceId: string): Promise<number | null> {
   const { getFreshTenantClient } = await import("@/lib/supabase/tenant");
   const tenant = await getFreshTenantClient(userId);
   const { data, error } = await tenant.rpc("resolve_workspace_installation_id", { p_workspace_id: workspaceId });
   if (error) throw new Error("installation read failed");
-  return typeof data === "number" || (typeof data === "string" && data !== "");
+  if (data === null || data === undefined) return null;
+  const id = typeof data === "string" && /^\d+$/.test(data) ? Number(data) : data;
+  if (typeof id !== "number" || !Number.isSafeInteger(id) || id <= 0) throw new Error("installation read is no id");
+  return id;
+}
+
+/** Has the workspace an installation the viewer may use? The dispatcher's degraded-read check (D40(2)). */
+export async function readCcInstallationStrict(userId: string, workspaceId: string): Promise<boolean> {
+  return (await readCcInstallationIdStrict(userId, workspaceId)) !== null;
 }
 
 /** The predicate's mapping of the shared decision (exhaustive: a new reason fails the compile). */
@@ -544,8 +570,15 @@ export async function resolveCcGithubPushRoute(args: {
   workspaceId: string;
   /** The caller's Sentry feature tag (the Settings page passes "settings"), so a search on the page's feature finds it. */
   feature: string;
+  /** The connected repository's stored URL. One that does not parse is no repository, as in the dispatcher. */
+  repoUrl: string | null;
+  /** Test seam; defaults to `findRepoInstallation` (lazy import). */
+  findInstallation?: typeof findRepoInstallation;
 }): Promise<CcGithubPushRouteAvailability> {
   const { userId, workspaceId, feature } = args;
+  const repository = parseConnectedRepo(args.repoUrl);
+  if (repository === null) return "unavailable";
+  const stored: { installationId: number | null } = { installationId: null };
   const failed: string[] = [];
   const settle = async (name: string, ms: number, read: () => Promise<boolean>): Promise<CcPushCheck> => {
     try {
@@ -567,13 +600,42 @@ export async function resolveCcGithubPushRoute(args: {
       const { resolveWebEgressStrict } = await import("./resolve-web-egress");
       return (await resolveWebEgressStrict(userId, workspaceId)) === true;
     }),
-    settle("installation", CC_PUSH_ROUTE_TIMEOUT_MS, () => readCcInstallationStrict(userId, workspaceId)),
+    settle("installation", CC_PUSH_ROUTE_TIMEOUT_MS, async () => {
+      stored.installationId = await readCcInstallationIdStrict(userId, workspaceId);
+      return stored.installationId !== null;
+    }),
   ]);
 
   // The card renders only for a connected `ready` repo, so the repo check holds by the caller's gate.
   const verdict = ccPushPreconditionVerdict({ repo: true, installation, entitled, flag });
-  // With the flag unread, nobody knows whether turning web access on would help: the transient copy.
-  const route = verdict === null ? "available" : verdict === "not-entitled" && flag === "unknown" ? "unknown" : ROUTE_OF_PRECONDITION[verdict];
+  let route = verdict === null ? "available" : ROUTE_OF_PRECONDITION[verdict];
+  if (route === "web-access-off" && stored.installationId !== null) {
+    const find = args.findInstallation ?? (await import("./github-app")).findRepoInstallation;
+    const problem = await checkInstallation(
+      find,
+      { installationId: stored.installationId, ...repository },
+      CC_PUSH_ROUTE_INSTALLATION_CHECK_TIMEOUT_MS,
+    );
+    if (problem !== null && isUnanswered(problem)) {
+      failed.push("github_installation");
+      route = "unknown";
+    } else if (problem !== null) {
+      route = "github-refused";
+      // null first and no repository name (see `failureExtra`): the closed cause is the whole finding.
+      mirrorWarnWithDebounce(
+        null,
+        {
+          feature,
+          op: "cc-push-route-check",
+          tags: { cause: problem },
+          extra: { userId, workspaceId },
+          message: "GitHub does not name the stored installation for the connected repository; the card asks the Owner to check it",
+        },
+        workspaceId,
+        "cc-push-route-installation",
+      );
+    }
+  }
   if (route === "unknown") {
     // One warning per window while a read keeps failing (debounced per workspace, obs F11): this runs on every Settings
     // render. `failed` is a tag, so it can be filtered.

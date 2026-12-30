@@ -370,6 +370,9 @@ export const CC_SANDBOX_TOKEN_PERMISSIONS: Readonly<Record<string, string>> = Ob
 /** Why a session has no sandbox token. Closed: it becomes a Sentry tag and part of the fingerprint. */
 type ShellMintFailureReason = "http_error" | "readback_refused" | "repo_unparsed" | "other";
 
+/** Answers with which GitHub refuses this installation: they start one check of it (#12668). 429 and 5xx say nothing about it. */
+const REFUSED_MINT_STATUSES: ReadonlySet<string> = new Set(["401", "403", "404", "422"]);
+
 /** Read `mintStatus` / `mintReason` (github-app.ts) off an unknown error, trusting neither. */
 function describeShellMintFailure(err: unknown): { reason: ShellMintFailureReason; status: string; errorClass: string } {
   const e = (typeof err === "object" && err !== null ? err : {}) as { mintStatus?: unknown; mintReason?: unknown };
@@ -826,20 +829,31 @@ const GH_NO_NETWORK_PROMPT_ADDENDUM =
 // #11637 PR-3b2 review (CPO P4): every OTHER session with no GitHub token: a connected repository whose mint failed, a
 // session that cannot write, a degraded repository read, a flag-1 refusal, an admitted session whose chain did not go live
 // (except a fork-network refusal, which gets its own section: egressChainPromptSection).
-// Its ending names a check for the Owner only when GitHub refused the token (#12668); it never sends an Owner to disconnect a
-// connected repository. GH_NO_NETWORK (the Set Up Project text) is kept only for a session whose repository read says "not
+// Its ending depends on the cause and never sends an Owner to disconnect a connected repository. GH_NO_NETWORK (the Set Up Project text) is kept only for a session whose repository read says "not
 // connected" and was not degraded.
-const ghUnavailablePromptAddendum = (mintRefused: boolean): string =>
+type NoGithubAccessCause = "support" | "refused" | "no-installation" | "unparsed" | "passing";
+/** #12668 (CPO C1): what the user can do, per cause. Support never asks for GitHub access, so nothing changes it there. */
+const NO_GITHUB_ACCESS_ENDING: Readonly<Record<NoGithubAccessCause, string>> = {
+  support: "",
+  refused:
+    " GitHub gave this session no usable access to the connected repository. Tell the user that the workspace Owner can check " +
+    "the repository's name, and the Soleur app's access to it, on GitHub, and then start a new conversation.",
+  "no-installation":
+    " Soleur has no GitHub connection on record for this repository. Tell the user that the workspace Owner can select Reconnect " +
+    "in the Project section of Settings, and that a new conversation can have GitHub access only after that. Say also that " +
+    "setting the repository up again, which Reconnect can lead to, can delete this workspace's unpushed branches and uncommitted files.",
+  unparsed: " Do not guess a cause.",
+  passing:
+    " Do not guess a cause. Unless another section says that Agent web access is on, tell the user that a new conversation may " +
+    "restore access.",
+};
+const ghUnavailablePromptAddendum = (cause: NoGithubAccessCause): string =>
   "## GitHub access unavailable in this session\n" +
   "`gh` and git network commands (push/fetch/pull/ls-remote) have no GitHub access in this session. Do NOT run them: " +
   "they will fail, and the platform will not retry them. Use the GitHub platform tools if they are in your tool list. If " +
   "the user asks for something those tools can't do, tell them it can't be done from this conversation. Package " +
-  "downloads may fail too. " +
-  (mintRefused
-    ? "GitHub gave this session no usable access to the connected repository. Tell the user that the workspace Owner can check " +
-      "the repository's name, and the Soleur app's access to it, on GitHub, and then start a new conversation."
-    : "Do not guess a cause. Unless another section says that Agent web access is on, tell the user that a new conversation may " +
-      "restore access.");
+  "downloads may fail too." +
+  NO_GITHUB_ACCESS_ENDING[cause];
 
 /**
  * #11637 PR-3e (CTO N5; CLO L7, K7): whether a session refused at this stage still reads GitHub without a credential, given
@@ -2603,7 +2617,10 @@ async function classifyHeldLineDegradedReads(a: {
   return out;
 }
 
-/** The reason for a held line on a dispatch that attempted no push registration, through the shared verdict (D40(5)). */
+/**
+ * The reason for a held line on a dispatch that attempted no push registration, through the shared verdict (D40(5)). It reads no
+ * flag, and runs only without an installation or a parsed repository, so it never answers `not-entitled`.
+ */
 function heldLineUnattemptedReason(
   repoPresent: boolean,
   installationId: number | null,
@@ -3457,6 +3474,8 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
         : { kind: "off" };
     let ghToken: string | undefined;
     let shellMintRefused = false;
+    // Narrower, for the words to the Owner: a 401 or a 403 can also be the App's key or throttling, not this repository.
+    let repositoryRefused = false;
     if (effectiveInstallationId !== null && mode.sandboxWrite !== "none" && brokerPosture.kind === "off") {
       const reportNoShellToken = (f: { reason: ShellMintFailureReason; status: string; errorClass: string }): void =>
         // null first: with an Error first, Sentry drops this tagged event (#8629). The fingerprint keeps one issue per
@@ -3480,8 +3499,9 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
           });
         } catch (err) {
           const failure = describeShellMintFailure(err);
-          // GitHub will not give this installation a token for this repository: a push could not work either.
-          shellMintRefused = failure.reason === "readback_refused" || failure.status === "422";
+          // GitHub may no longer give this installation a token for this repository: a push could not work either.
+          shellMintRefused = failure.reason === "readback_refused" || REFUSED_MINT_STATUSES.has(failure.status);
+          repositoryRefused = failure.reason === "readback_refused" || failure.status === "422" || failure.status === "404";
           reportNoShellToken(failure);
         }
       } else if (repoUrl) {
@@ -4040,7 +4060,19 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
   // proxy. Override the baseline directive's "your gh CLI is authenticated".
   // #11637 PR-3b2: an admitted session's chain starts below; whether it went live decides the addendum there.
   // CPO P4: the Set Up Project text only when the repository read says "not connected" and was not degraded.
-  const noTokenGithubAddendum = repoNotConnected ? GH_NO_NETWORK_PROMPT_ADDENDUM : ghUnavailablePromptAddendum(shellMintRefused);
+  const noGithubAccessCause: NoGithubAccessCause =
+    args.persona === "support"
+      ? "support"
+      : repositoryRefused || (typeof heldLineSource === "object" && heldLineSource.reason === "installation-unauthorized")
+        ? "refused"
+        : // Only a ready repository's null installation was read again (`degradedReadsPending`).
+          pushLineEligible && effectiveInstallationId === null && !heldLineDegradedReads.includes("installation")
+          ? "no-installation"
+          : repoUrl !== null && !(connectedOwner && connectedRepo)
+            ? "unparsed"
+            : "passing";
+  const noTokenGithubAddendum =
+    repoNotConnected && args.persona !== "support" ? GH_NO_NETWORK_PROMPT_ADDENDUM : ghUnavailablePromptAddendum(noGithubAccessCause);
   if (!ghToken && brokerPosture.kind !== "admitted") {
     effectiveSystemPrompt += `\n\n${noTokenGithubAddendum}`;
   }
@@ -4576,7 +4608,7 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
     // (after the seccomp recorder) and must stay INSIDE the `sdkQuery({...})` literal (agent-sandbox-seccomp-selector.test.ts A6a).
     // #12469 — the GitHub-read half of the web-egress prompt, decided HERE because the live forwarder (`webEgress`) is now known:
     // the sandbox credential deny census is keyed on it (`allowWebEgress: args.webEgress !== undefined`), so a granted-but-degraded
-    // session still has a working `gh` and must not be told otherwise. The registrar's outcome is emitted exactly once per cold
+    // session still has a read-only `gh` and must not be told otherwise. The registrar's outcome is emitted exactly once per cold
     // dispatch of an entitled session, carrying `forwarderLive`. Tools registered + live forwarder => the tool addendum; entitled,
     // live forwarder, no tools => a one-line truthful remedy; anything else => nothing (non-entitled prompts stay byte-identical).
     let githubReadPromptSuffix = "";

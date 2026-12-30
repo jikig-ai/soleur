@@ -6,6 +6,10 @@
 import { describe, test, expect } from "vitest";
 
 import { ccGithubShellDirective, type CcGithubShellState } from "@/server/cc-github-shell-text";
+import { buildPushToolMissingAgentLine } from "@/server/kb-sync-held-agent-line";
+
+/** The section the push message points to, by the title that section really has. */
+const PUSH_MISSING_TITLE = (buildPushToolMissingAgentLine("transient") as string).split("\n")[0].replace(/^## /, "");
 
 const STATES: Record<string, CcGithubShellState> = {
   "read-only token, push tool": { hasToken: true, webGranted: false, pushTool: true, readsCi: true },
@@ -77,15 +81,16 @@ describe("ccGithubShellDirective: what depends on the session", () => {
     const d = ccGithubShellDirective(state);
     expect(d.includes(OWNER_OFFER)).toBe(state.pushTool);
     expect(d.includes("I can't push from this conversation, so nothing was pushed. Your changes are still in this workspace.")).toBe(!state.pushTool);
-    expect(d.includes('add the reason and the next step from the section "This session cannot push a branch", if this prompt has it.')).toBe(!state.pushTool);
+    expect(d.includes(`add the reason and the next step from the section "${PUSH_MISSING_TITLE}", if this prompt has it.`)).toBe(!state.pushTool);
     expect(d.includes("say so before you start")).toBe(!state.pushTool);
   });
 
-  test.each(ROWS)("%s: explains an expired token only where there is one", (_name, state) => {
+  test.each(ROWS)("%s: explains an expired token only where the shell can read", (_name, state) => {
+    const reads = state.hasToken && !state.webGranted;
     const d = ccGithubShellDirective(state);
     // Git prints its own words for an expired token, not the status.
-    expect(d.includes("A 401, `Authentication failed` or `Invalid username or token` on a command that worked earlier")).toBe(state.hasToken);
-    expect(d.includes("`github_push_branch` still works")).toBe(state.hasToken && state.pushTool);
+    expect(d.includes("A 401, `Authentication failed` or `Invalid username or token` on a command that worked earlier")).toBe(reads);
+    expect(d.includes("`github_push_branch` still works")).toBe(reads && state.pushTool);
   });
 
   test.each(ROWS)("%s: promises to read a workflow result only where it can", (_name, state) => {

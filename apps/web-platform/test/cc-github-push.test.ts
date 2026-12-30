@@ -62,6 +62,7 @@ import {
   CC_GRANT_WIRED_APPROVAL_TOOLS,
   CC_PUSH_FLAG_TIMEOUT_MS,
   CC_PUSH_INSTALLATION_CHECK_TIMEOUT_MS,
+  CC_PUSH_ROUTE_INSTALLATION_CHECK_TIMEOUT_MS,
   CC_PUSH_ROUTE_TIMEOUT_MS,
   ccPushPreconditionVerdict,
   ccPushPromptAddendum,
@@ -334,9 +335,9 @@ describe("degraded precondition reads (D40(2)): never registered, and the reason
     expect(buildTool).not.toHaveBeenCalled();
   });
 
-  it("a definite off wins over a degraded read elsewhere (not entitled, installation degraded -> not-entitled)", async () => {
+  it("web access off does not win over a degraded installation read (precondition-error); a definite missing repository does win", async () => {
     const { args } = make({ webEgressEntitled: false, installationId: null, degradedReads: ["installation"] });
-    expect((await resolveCcGithubPushRegistration(args)).reason).toBe("not-entitled");
+    expect((await resolveCcGithubPushRegistration(args)).reason).toBe("precondition-error");
     const b = make({ webEgressEntitled: false, owner: "", degradedReads: ["entitlement"] });
     expect((await resolveCcGithubPushRegistration(b.args)).reason).toBe("no-repo-or-installation");
   });
@@ -423,7 +424,7 @@ describe("after the shell's mint was refused, one installation check decides (#1
     expect(findInstallation).not.toHaveBeenCalled();
   });
 
-  describe("web access off (D1): 'turn on web access' is named only when nothing known argues against it", () => {
+  describe("web access off (E1): 'turn on web access' is named only when the queue was read as on, the other reads held and GitHub said nothing against it", () => {
     const off = { webEgressEntitled: false } as const;
     const outcome = async (over: Partial<ResolveCcGithubPushArgs>, seams: Seams) => {
       const { args, lookupDefaultBranch, buildTool } = make({ ...off, ...over }, seams);
@@ -436,10 +437,10 @@ describe("after the shell's mint was refused, one installation check decides (#1
 
     it.each([
       ["answered off", async () => OFF, "flag-off", 0],
-      ["failed", async () => "error" as const, "not-entitled", 0],
-      ["fell back to off", async () => ({ value: false, fellBack: true }), "not-entitled", 0],
-      ["fell back to on", async () => ({ value: true, fellBack: true }), "not-entitled", 0],
-      ["threw", async () => { throw new Error("down"); }, "not-entitled", 1],
+      ["failed", async () => "error" as const, "flag-error", 0],
+      ["fell back to off", async () => ({ value: false, fellBack: true }), "flag-error", 0],
+      ["fell back to on", async () => ({ value: true, fellBack: true }), "flag-error", 0],
+      ["threw", async () => { throw new Error("down"); }, "flag-error", 1],
     ])("the flag read %s", async (_n, readFlag, reason, reports) => {
       expect(await outcome({}, { readFlag: vi.fn(readFlag) as Seams["readFlag"] })).toBe(reason);
       expect(h.reportSilentFallback).toHaveBeenCalledTimes(reports);
@@ -467,7 +468,8 @@ describe("after the shell's mint was refused, one installation check decides (#1
     it("no check when the flag is off, or when the installation could not be read", async () => {
       const findInstallation = seam(async () => ({ status: "not-found" }));
       expect(await outcome({ shellMintRefused: true }, { findInstallation, readFlag: vi.fn(async () => OFF) })).toBe("flag-off");
-      expect(await outcome({ shellMintRefused: true, installationId: null, degradedReads: ["installation"] }, { findInstallation })).toBe("not-entitled");
+      expect(await outcome({ shellMintRefused: true, installationId: null, degradedReads: ["installation"] }, { findInstallation })).toBe("precondition-error");
+      expect(await outcome({ shellMintRefused: true }, { findInstallation, readFlag: vi.fn(async () => ({ value: true, fellBack: true })) })).toBe("flag-error");
       expect(findInstallation).not.toHaveBeenCalled();
     });
   });
@@ -728,8 +730,8 @@ describe("the prompt addendum (ccPushPromptAddendum)", () => {
     ["says the push waits for the workspace Owner's approval", /pushes the commit of the local branch you name after the workspace Owner approves it/],
     ["#12668: a branch committed in a worktree counts", /also when that branch was committed in a worktree/],
     ["feature branch only", /Push to a feature branch only\./],
-    ["never main, master or the default branch (named)", /NEVER push to main, master or trunk:/],
-    ["a protected-branch refusal spends the Owner's approval", /a refusal for a protected branch still spends the Owner's approval/],
+    ["never main, master or the default branch (named)", /NEVER push to main, master or trunk: the push is refused/],
+    ["a refusal for the repository's own default branch spends the Owner's approval", /a refusal for trunk comes after the Owner's approval and spends it\./],
     ["never set force", /Never set force\./],
     ["commit what belongs to the task first", /Before you ask, commit what belongs to the task/],
     ["#12668: the branch must be the commit that was worked on", /check that the branch and the HEAD of the directory you worked in are the same commit/],
@@ -756,7 +758,7 @@ describe("the prompt addendum (ccPushPromptAddendum)", () => {
     expect(text).toMatchInlineSnapshot(`
       "## Pushing a branch
       The \`github_push_branch\` tool is the only way to push a branch from this workspace; do not run \`git push\` in Bash. It pushes the commit of the local branch you name after the workspace Owner approves it, also when that branch was committed in a worktree.
-      Push to a feature branch only. NEVER push to main, master or trunk: a refusal for a protected branch still spends the Owner's approval. Never set force.
+      Push to a feature branch only. NEVER push to main, master or trunk: the push is refused, and a refusal for trunk comes after the Owner's approval and spends it. Never set force.
       Before you ask, commit what belongs to the task, check that the branch and the HEAD of the directory you worked in are the same commit, and write the commit subject and the changed paths in the chat, because the approval card does not show them. Do not move that branch (no commit, reset or rebase on it) while an approval is pending: the Owner approves one specific commit.
       If the result says the approval is pending or was denied, tell the user in plain words that nothing was pushed and why, and follow the retry or no-retry instruction inside the result; do not paste the raw result. If it is pending, also say that the Owner has 24 hours, that approving does not push by itself, and that they should come back to this conversation and say so. Then repeat the call with the same arguments.
       Never rebase, amend or squash commits that are already pushed. To resolve conflicts, merge the base branch, commit and ask for a new push. If \`git fetch\` does not work, say that the local base branch may be old before you merge it.
@@ -768,6 +770,10 @@ describe("the prompt addendum (ccPushPromptAddendum)", () => {
   it("starts with its own heading and is short enough to stay an addendum", () => {
     expect(text.startsWith("## Pushing a branch\n")).toBe(true);
     expect(text.length).toBeLessThan(2400);
+  });
+
+  it.each(["main", "master"])("default branch %s: refused before any approval, so none is spent", (name) => {
+    expect(ccPushPromptAddendum(name)).toContain("Push to a feature branch only. NEVER push to main or master: the push is refused. Never set force.\n");
   });
 
   it("names the repo's own default branch, whatever it is, and refuses an unsafe name", () => {
@@ -788,7 +794,7 @@ describe("ccPushPreconditionVerdict (D40(5): the ONE precondition decision of th
     "TTTU": "flag-error",
     "TTFT": "not-entitled",
     "TTFF": "flag-off",
-    "TTFU": "not-entitled",
+    "TTFU": "flag-error",
     "TTUT": "precondition-error",
     "TTUF": "flag-off",
     "TTUU": "precondition-error",
@@ -804,9 +810,9 @@ describe("ccPushPreconditionVerdict (D40(5): the ONE precondition decision of th
     "TUTT": "precondition-error",
     "TUTF": "flag-off",
     "TUTU": "precondition-error",
-    "TUFT": "not-entitled",
+    "TUFT": "precondition-error",
     "TUFF": "flag-off",
-    "TUFU": "not-entitled",
+    "TUFU": "precondition-error",
     "TUUT": "precondition-error",
     "TUUF": "flag-off",
     "TUUU": "precondition-error",
@@ -840,9 +846,9 @@ describe("ccPushPreconditionVerdict (D40(5): the ONE precondition decision of th
     "UTTT": "precondition-error",
     "UTTF": "flag-off",
     "UTTU": "precondition-error",
-    "UTFT": "not-entitled",
+    "UTFT": "precondition-error",
     "UTFF": "flag-off",
-    "UTFU": "not-entitled",
+    "UTFU": "precondition-error",
     "UTUT": "precondition-error",
     "UTUF": "flag-off",
     "UTUU": "precondition-error",
@@ -858,9 +864,9 @@ describe("ccPushPreconditionVerdict (D40(5): the ONE precondition decision of th
     "UUTT": "precondition-error",
     "UUTF": "flag-off",
     "UUTU": "precondition-error",
-    "UUFT": "not-entitled",
+    "UUFT": "precondition-error",
     "UUFF": "flag-off",
-    "UUFU": "not-entitled",
+    "UUFU": "precondition-error",
     "UUUT": "precondition-error",
     "UUUF": "flag-off",
     "UUUU": "precondition-error",
@@ -877,6 +883,9 @@ describe("ccPushPreconditionVerdict (D40(5): the ONE precondition decision of th
   it("without a flag, only the cheap checks are decided (null = read the flag next)", () => {
     expect(ccPushPreconditionVerdict({ repo: true, installation: true, entitled: true })).toBeNull();
     expect(ccPushPreconditionVerdict({ repo: true, installation: "unknown", entitled: true })).toBe("precondition-error");
+    // `not-entitled` without a flag only means "read the flag next"; an unread installation is not that.
+    expect(ccPushPreconditionVerdict({ repo: true, installation: true, entitled: false })).toBe("not-entitled");
+    expect(ccPushPreconditionVerdict({ repo: true, installation: "unknown", entitled: false })).toBe("precondition-error");
   });
   it("parity row: both the registrar and the predicate decide through it (a precondition added to one reaches the other)", () => {
     const { readFileSync } = require("node:fs") as typeof import("node:fs");
@@ -896,7 +905,13 @@ describe("ccPushPreconditionVerdict (D40(5): the ONE precondition decision of th
 describe("resolveCcGithubPushRoute (#12714, D29(5): the Settings publish-route predicate)", () => {
   const OWNER = "00000000-0000-4000-8000-0000000000c1";
   const MEMBER = "00000000-0000-4000-8000-0000000000c2";
-  const route = (userId = USER) => resolveCcGithubPushRoute({ userId, workspaceId: WS, feature: "settings" });
+  const FOUND = { status: "found", installationId: 4242, suspended: false, account: { login: "example-org", type: "Organization" } };
+  const find = vi.fn();
+  const route = (userId = USER, repoUrl: string | null = "https://github.com/example-org/example-repo") =>
+    resolveCcGithubPushRoute({ userId, workspaceId: WS, feature: "settings", repoUrl, findInstallation: find });
+  beforeEach(() => {
+    find.mockReset().mockResolvedValue(FOUND);
+  });
 
   /** Every condition true: the flag on, entitled, an installation. A test turns ONE off. */
   function eligible() {
@@ -923,10 +938,11 @@ describe("resolveCcGithubPushRoute (#12714, D29(5): the Settings publish-route p
     expect(h.mirrorWarnWithDebounce).not.toHaveBeenCalled();
   });
 
-  it("never looks up the default branch (no network round trip on a Settings render)", async () => {
+  it("never looks up the default branch, and when the route is available asks GitHub nothing", async () => {
     eligible();
     await route();
     expect(h.githubApiGet).not.toHaveBeenCalled();
+    expect(find).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -939,11 +955,103 @@ describe("resolveCcGithubPushRoute (#12714, D29(5): the Settings publish-route p
     expect(h.mirrorWarnWithDebounce).not.toHaveBeenCalled();
   });
 
-  it("only Agent web access is missing -> 'web-access-off' (#12668), no warning", async () => {
-    eligible();
-    h.resolveWebEgressStrict.mockResolvedValue(false);
-    await expect(route()).resolves.toBe("web-access-off");
-    expect(h.mirrorWarnWithDebounce).not.toHaveBeenCalled();
+  describe("only Agent web access is missing (#12668, E3): GitHub is asked before the step is named", () => {
+    const webOff = () => {
+      eligible();
+      h.resolveWebEgressStrict.mockResolvedValue(false);
+    };
+
+    it("GitHub names the same installation -> 'web-access-off', one call for that repository, no warning", async () => {
+      webOff();
+      await expect(route()).resolves.toBe("web-access-off");
+      expect(find.mock.calls).toEqual([["customer", { owner: "example-org", repo: "example-repo", signal: expect.any(AbortSignal) }]]);
+      expect(h.mirrorWarnWithDebounce).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["not found", { status: "not-found" }, "not_found"],
+      ["another installation", { ...FOUND, installationId: 4243 }, "other_installation"],
+      ["suspended", { ...FOUND, suspended: true }, "suspended"],
+    ])("%s -> 'github-refused', one debounced warning with the cause and no repository name", async (_n, answer, cause) => {
+      webOff();
+      find.mockResolvedValue(answer);
+      await expect(route()).resolves.toBe("github-refused");
+      expect(h.mirrorWarnWithDebounce).toHaveBeenCalledTimes(1);
+      const [err, ctx, key, errorClass] = h.mirrorWarnWithDebounce.mock.calls[0];
+      expect(err).toBeNull();
+      expect(ctx).toMatchObject({ feature: "settings", op: "cc-push-route-check", tags: { cause } });
+      expect(JSON.stringify(ctx)).not.toMatch(/example-(org|repo)/);
+      expect([key, errorClass]).toEqual([WS, "cc-push-route-installation"]);
+    });
+
+    it.each([
+      ["indeterminate", async () => ({ status: "indeterminate" })],
+      ["a throw", async () => { throw new Error("lookup of example-org/example-repo failed"); }],
+    ])("%s -> 'unknown', the failed read is named", async (_n, answer) => {
+      webOff();
+      find.mockImplementation(answer);
+      await expect(route()).resolves.toBe("unknown");
+      expect(h.mirrorWarnWithDebounce).toHaveBeenCalledTimes(1);
+      expect(h.mirrorWarnWithDebounce.mock.calls[0][1].tags).toEqual({ failed: "github_installation" });
+      expect(JSON.stringify(h.mirrorWarnWithDebounce.mock.calls[0])).not.toMatch(/example-(org|repo)/);
+    });
+
+    it("a check that never settles -> 'unknown' at its own bound, the request aborted", async () => {
+      vi.useFakeTimers();
+      webOff();
+      let signal: AbortSignal | undefined;
+      find.mockImplementation((_k: string, a: { signal?: AbortSignal }) => {
+        signal = a.signal;
+        return new Promise<never>(() => {});
+      });
+      const p = route();
+      await vi.advanceTimersByTimeAsync(CC_PUSH_ROUTE_INSTALLATION_CHECK_TIMEOUT_MS - 1);
+      expect(signal?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(2);
+      await expect(p).resolves.toBe("unknown");
+      expect(signal?.aborted).toBe(true);
+      // Above the 3 s a 404 is retried for, or "not found" could never arrive; a page render waits for it, so not much more.
+      expect(CC_PUSH_ROUTE_INSTALLATION_CHECK_TIMEOUT_MS).toBeGreaterThan(3_000);
+      expect(CC_PUSH_ROUTE_INSTALLATION_CHECK_TIMEOUT_MS).toBeLessThanOrEqual(4_000);
+    });
+
+    it.each([
+      ["the flag is off", () => h.readRuntimeFlagDetailed.mockResolvedValue(OFF), "unavailable"],
+      ["the flag could not be read", () => h.readRuntimeFlagDetailed.mockRejectedValue(new Error("down")), "unknown"],
+      ["there is no installation", () => h.tenantRpc.mockResolvedValue({ data: null, error: null }), "unavailable"],
+      ["the installation could not be read", () => h.tenantRpc.mockResolvedValue({ data: null, error: { message: "boom" } }), "unknown"],
+    ])("%s: GitHub is not asked", async (_n, arrange, expected) => {
+      webOff();
+      arrange();
+      await expect(route()).resolves.toBe(expected);
+      expect(find).not.toHaveBeenCalled();
+    });
+
+    it("an installation read that failed is what the warning names", async () => {
+      webOff();
+      h.tenantRpc.mockResolvedValue({ data: null, error: { message: "boom" } });
+      await route();
+      expect(h.mirrorWarnWithDebounce.mock.calls[0][1].tags).toEqual({ failed: "installation" });
+    });
+
+    it.each([["https://github.com/only-an-owner"], [null]])("a repository URL that does not parse (%s) -> 'unavailable', GitHub is not asked", async (url) => {
+      webOff();
+      await expect(route(USER, url)).resolves.toBe("unavailable");
+      expect(find).not.toHaveBeenCalled();
+    });
+
+    it("without a seam Settings asks findRepoInstallation", async () => {
+      webOff();
+      const spy = vi.spyOn(await import("@/server/github-app"), "findRepoInstallation").mockResolvedValue(FOUND as never);
+      try {
+        await expect(
+          resolveCcGithubPushRoute({ userId: USER, workspaceId: WS, feature: "settings", repoUrl: "https://github.com/example-org/example-repo" }),
+        ).resolves.toBe("web-access-off");
+        expect(spy).toHaveBeenCalledTimes(1);
+      } finally {
+        spy.mockRestore();
+      }
+    });
   });
 
   it("web access off and the flag off -> 'unavailable'; web access off and the flag unreadable -> 'unknown', never the web-access step", async () => {
@@ -963,6 +1071,7 @@ describe("resolveCcGithubPushRoute (#12714, D29(5): the Settings publish-route p
     ["the flag answers a malformed shape", () => h.readRuntimeFlagDetailed.mockResolvedValue("true"), "flag"],
     ["the entitlement read throws", () => h.resolveWebEgressStrict.mockRejectedValue(new Error("rpc down")), "entitlement"],
     ["the installation RPC errors", () => h.tenantRpc.mockResolvedValue({ data: null, error: { message: "boom" } }), "installation"],
+    ["the installation RPC answers something that is no id", () => h.tenantRpc.mockResolvedValue({ data: "none", error: null }), "installation"],
     ["the tenant client cannot be minted", () => h.getFreshTenantClient.mockRejectedValue(new Error("jwt mint")), "installation"],
   ])("%s -> 'unknown' (transient, never the no-route answer on a blip), one debounced warning tagged with the failed read", async (_n, blip, failed) => {
     eligible();

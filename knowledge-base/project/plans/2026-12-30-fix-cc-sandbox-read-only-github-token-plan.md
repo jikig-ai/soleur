@@ -248,7 +248,7 @@ The pull-request rows use the open fixture pull request in `shelter-me` (`PROBE_
    `git branch <name> <commit>`, then call this tool once more." Every other code (unreadable or too large `packed-refs`, symlink, reftable, read error) reports `headReadFailed` once as an
    error and returns the unavailable text. "Not found" requires `packed-refs` to be absent or read in full. No event carries the branch name. Replace "workspace HEAD" in that op's
    message and in `APPROVAL_CONSUME_REJECTED_DENY`.
-3. Update the tool description in `server/github-tools.ts` (a legacy push without a grant still sends HEAD), the comment in `server/approval/canonical.ts`, and the held-files line, which must tell
+3. Update the tool description in `server/github-tools.ts` (a legacy push without a grant still sends HEAD; superseded by review ruling D2: it sends the named branch's tip, never HEAD), the comment in `server/approval/canonical.ts`, and the held-files line, which must tell
    the agent to create the local branch first.
 4. **No push offer that cannot succeed.** When the shell's mint in the same session failed with 422 or a read-back refusal, the registrar makes one bounded
    `findRepoInstallation("customer", …)` call. `not-found` or a different installation: do not register, reason `installation-unauthorized`. `indeterminate`: do not register, transient reason. A
@@ -485,7 +485,7 @@ failure_modes:
     detection: "Sentry op=mint-gh-token with tag status (layer 2, pino and Sentry mirror)"
     alert_route: "new Sentry rule for status 422, one email a day at most; the first error of a new issue may also email once through Sentry's default workflow"
   - mode: "GitHub returns a wider token than requested"
-    detection: "Sentry op=installation-token-scope-mismatch; the token is revoked and never used (layer 2, pino and Sentry mirror)"
+    detection: "Sentry op=installation-token-scope-mismatch; the token is never used and its revocation is requested (layer 2, pino and Sentry mirror)"
     alert_route: "new Sentry rule, email on any event"
   - mode: "Users keep hitting the read-only limit, or a read permission is missing"
     detection: "Sentry warning op=bash-github-refused, tag code, sent from the shell's own tool result (layer 2, pino and Sentry mirror)"

@@ -20,8 +20,8 @@ export const HELD_FILES_RENDER_MAX = 10_000;
 
 /** Who reads the notice. `unknown`: the role lookup failed or timed out (V10), so neither the Owner nor the member steps are shown. */
 export type HeldNoticeAudience = "owner" | "member" | "unknown";
-/** The publish-route predicate's result (`resolveCcGithubPushRoute`): "unknown" is a read error, a timeout or a flag fallback. */
-export type HeldRouteState = "available" | "unavailable" | "web-access-off" | "unknown";
+/** The publish-route predicate's result (`resolveCcGithubPushRoute`): "unknown" is a read error, a timeout or a flag fallback; "github-refused" is GitHub's own "no" for the connected repository. */
+export type HeldRouteState = "available" | "unavailable" | "web-access-off" | "github-refused" | "unknown";
 
 export function isRenderableHeldCount(n: unknown): n is number {
   return typeof n === "number" && Number.isInteger(n) && n >= 1 && n <= HELD_FILES_RENDER_MAX;
@@ -58,10 +58,16 @@ export function heldOwnerNoRoute(n: number): string {
     : `${files(n)} not on your repository's main branch yet. The changes are kept in your workspace. Publishing code changes is not available for this workspace.`;
 }
 
-/** #12668: only Agent web access is missing. The step, with what it costs; the switch's own dialog still comes first. */
+/** #12668: Agent web access is off and every other check was read and held. The step, with what it costs; the switch's own dialog still comes first. */
 export function heldOwnerWebAccessOff(n: number): string {
   const [kept, them] = n === 1 ? ["The change is", "it"] : ["The changes are", "them"];
   return `${files(n)} not on your repository's main branch yet. ${kept} kept in your workspace. To publish ${them}, turn on Agent web access in the Scope Grants tab of Settings. While it runs, your agent cannot use the gh command or read private repositories on GitHub. Turning it on also lets agents reach the public internet, so they could send workspace data to other sites. Then start a new conversation, ask your agent to push ${them} to a new branch and approve the push. After that, open a pull request for that branch on GitHub and merge it. If you already merged ${them}, this notice should clear the next time your workspace is updated from GitHub.`;
+}
+
+/** #12668: GitHub does not name Soleur's installation for this repository. What the Owner can check there, and what disconnecting would cost. */
+export function heldOwnerGithubRefused(n: number): string {
+  const [kept, it, these] = n === 1 ? ["The change is", "it", "this change"] : ["The changes are", "them", "these changes"];
+  return `${files(n)} not on your repository's main branch yet. ${kept} kept in your workspace. Your agent cannot publish ${it} now, because GitHub did not accept the Soleur app's access to this repository. Check the repository's name, and the Soleur app's access to it, on GitHub, then reload this page. Disconnecting the repository deletes your workspace files, including ${these}.`;
 }
 
 export function heldOwnerTransient(n: number): string {
@@ -121,6 +127,8 @@ export function kbSyncHeldNotice({ audience, route, count, ownerLabel }: KbSyncH
           return heldOwnerNoRoute(count);
         case "web-access-off":
           return heldOwnerWebAccessOff(count);
+        case "github-refused":
+          return heldOwnerGithubRefused(count);
         case "unknown":
           return heldOwnerTransient(count);
         default:
@@ -132,6 +140,7 @@ export function kbSyncHeldNotice({ audience, route, count, ownerLabel }: KbSyncH
           return heldMemberRouteAvailable(count, ownerLabel);
         case "unavailable":
         case "web-access-off":
+        case "github-refused":
           return heldMemberNoRoute(count);
         case "unknown":
           return heldMemberTransient(count);

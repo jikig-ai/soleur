@@ -364,6 +364,10 @@ describe("buildAgentEnv", () => {
         { ghToken: "ghs_minted_install_token" },
       );
       expect(env.GH_TOKEN).toBe("ghs_minted_install_token");
+      // The token adds one variable and stands in no other: a second copy would escape the rules that name GH_TOKEN (#12668).
+      const without = buildAgentEnv({ value: "sk-ant-test", scheme: "api_key" });
+      expect(Object.keys(env).sort()).toEqual([...Object.keys(without), "GH_TOKEN"].sort());
+      expect(Object.entries(env).filter(([, v]) => v?.includes("ghs_minted_install_token")).map(([k]) => k)).toEqual(["GH_TOKEN"]);
       // Auth-var switch untouched.
       expect(env.ANTHROPIC_API_KEY).toBe("sk-ant-test");
     });

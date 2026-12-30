@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gitFixtureEnv } from "../../../plugins/soleur/test/lib/git-fixture-env";
 
-const { state } = vi.hoisted(() => ({ state: { remote: "" } }));
+const { state, warns } = vi.hoisted(() => ({ state: { remote: "" }, warns: [] as unknown[][] }));
 
 vi.mock("../server/git-auth", () => ({
   // Swap the github URL for the local bare repository; everything else (refspec) is exactly what production passes.
@@ -20,6 +20,11 @@ vi.mock("../server/git-auth", () => ({
   },
 }));
 vi.mock("../server/logger", () => ({ createChildLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() }) }));
+
+vi.mock("../server/observability", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../server/observability")>()),
+  warnSilentFallback: (...a: unknown[]) => void warns.push(a),
+}));
 
 import { pushBranch } from "../server/push-branch";
 
@@ -43,6 +48,7 @@ describe("pushBranch pinned commit (real git)", () => {
   });
 
   beforeEach(() => {
+    warns.length = 0;
     root = mkdtempSync(join(tmpdir(), "push-pin-"));
     state.remote = join(root, "remote.git");
     work = join(root, "work");
@@ -73,7 +79,7 @@ describe("pushBranch pinned commit (real git)", () => {
 
   test("without a pin the named local branch is pushed, never HEAD: HEAD on main at B, feat-x at A", async () => {
     git(work, "branch", "feat-x", shaA);
-    await pushBranch(opts());
+    await expect(pushBranch(opts())).resolves.toEqual({ branch: "feat-x", pushed: true, commit: shaA });
     expect(git(state.remote, "rev-parse", "refs/heads/feat-x")).toBe(shaA);
     expect(() => git(state.remote, "cat-file", "-e", `${shaB}^{commit}`)).toThrow();
   });
@@ -83,12 +89,45 @@ describe("pushBranch pinned commit (real git)", () => {
       "There is no local branch with that name, so nothing was pushed. Create it at the commit you want with `git branch <name> <commit>`, then call this tool once more.",
     );
     expect(git(state.remote, "for-each-ref")).toBe("");
+    // The agent can put this right, so it is no event.
+    expect(warns).toEqual([]);
   });
 
-  test("without a pin a branch that cannot be read is refused, and nothing is pushed", async () => {
+  test("without a pin and with a detached HEAD ahead of the branch, the result names the branch's own commit", async () => {
+    git(work, "branch", "feat-x", shaA);
+    git(work, "checkout", "-q", "--detach", shaB);
+    await expect(pushBranch(opts())).resolves.toMatchObject({ commit: shaA });
+    expect(git(state.remote, "rev-parse", "refs/heads/feat-x")).toBe(shaA);
+  });
+
+  test("without a pin a branch that cannot be read is refused with one event of a closed reason, and nothing is pushed", async () => {
     writeFileSync(join(work, ".git/refs/heads/feat-x"), "ref: refs/heads/main\n");
     await expect(pushBranch(opts())).rejects.toThrow("The local branch could not be read, so nothing was pushed. Tell the user.");
     expect(git(state.remote, "for-each-ref")).toBe("");
+    expect(warns).toEqual([
+      [
+        null,
+        {
+          feature: "push-branch",
+          op: "local-branch-unreadable",
+          tags: { reason: expect.stringMatching(/^[a-z_-]+$/) },
+          message: "the local branch to push could not be read; nothing was pushed",
+        },
+      ],
+    ]);
+    expect(JSON.stringify(warns)).not.toMatch(/feat-x|push-pin/);
+  });
+
+  test("a pinned commit in a repository that host git refuses to open is not called absent: one event, nothing pushed", async () => {
+    writeFileSync(join(work, ".git/info/grafts"), "");
+    const err = await pushBranch(opts({ commitSha: shaA })).then(() => null, (e: unknown) => e as Error);
+    expect(err?.message).toBe("The workspace repository could not be read, so nothing was pushed. Tell the user.");
+    expect(err?.name).not.toBe("ApprovedCommitUnavailableError");
+    expect(git(state.remote, "for-each-ref")).toBe("");
+    expect(warns).toHaveLength(1);
+    expect(warns[0][0]).toBeNull();
+    expect(warns[0][1]).toMatchObject({ feature: "push-branch", op: "approved-commit-unreadable" });
+    expect(JSON.stringify(warns)).not.toMatch(/feat-x|push-pin/);
   });
 
   test("the check of an absent commit starts no program that the workspace's git config names", async () => {
@@ -113,6 +152,7 @@ describe("pushBranch pinned commit (real git)", () => {
     await expect(pushBranch(opts({ commitSha: "c".repeat(40) }))).rejects.toThrow(/not present/);
     // Typed by NAME: github-tools.ts reports it as approval-grant-refused (commit_unavailable) by `err.name`.
     await expect(pushBranch(opts({ commitSha: "c".repeat(40) }))).rejects.toMatchObject({ name: "ApprovedCommitUnavailableError" });
+    expect(warns).toEqual([]);
     expect(() => git(state.remote, "rev-parse", "refs/heads/feat-x")).toThrow();
   });
 

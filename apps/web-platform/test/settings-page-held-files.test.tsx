@@ -148,12 +148,12 @@ describe("settings/page.tsx — held-files notice (#12714)", () => {
     const p = await pageProps();
     expect(predicate).toHaveBeenCalledTimes(1);
     // obs F11: the predicate's own warning carries the Settings feature.
-    expect(predicate).toHaveBeenCalledWith({ userId: USER_ID, workspaceId: WS_ACTIVE, feature: "settings" });
+    expect(predicate).toHaveBeenCalledWith({ userId: USER_ID, workspaceId: WS_ACTIVE, feature: "settings", repoUrl: READY.repo_url });
     expect(p.heldFiles).toBe(3);
     expect(p.heldRoute).toBe("available");
   });
 
-  it.each(["unavailable", "web-access-off", "unknown"] as const)("threads a %s predicate result", async (r) => {
+  it.each(["unavailable", "web-access-off", "github-refused", "unknown"] as const)("threads a %s predicate result", async (r) => {
     state.ws = { ...READY, kb_sync_held_files: 2 };
     predicate.mockResolvedValue(r);
     expect((await pageProps()).heldRoute).toBe(r);

@@ -43,7 +43,7 @@ export function ccGithubShellDirective(state: CcGithubShellState): string {
     "This section wins over a skill that requires a merged pull request. Stop after " +
       (state.pushTool ? "the approved push and the hand-off" : "the local work and the hand-off") +
       ", say what is left, and do not print the skill's completion marker.",
-    ...(state.hasToken
+    ...(shellReads
       ? [
           "A 401, `Authentication failed` or `Invalid username or token` on a command that worked earlier means the shell's GitHub access " +
             "expired. Do not retry. " +

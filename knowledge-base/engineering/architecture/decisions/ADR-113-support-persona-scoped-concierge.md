@@ -234,7 +234,11 @@ What changed in `cc-dispatcher.ts`:
 **serviceTokens decision (plan FR3, was flagged inferred):** `getUserServiceTokens` is NOT gated
 as a fetch, but the **github provider entry is stripped post-fetch** when `sandboxWrite === "none"`
 (`cc-dispatcher.ts`: `const serviceTokens = { ...serviceTokensRaw }; if (mode.sandboxWrite ===
-"none") delete serviceTokens.GITHUB_TOKEN;`). The stored `GITHUB_TOKEN` is the user's own GitHub
+"none") delete serviceTokens.GITHUB_TOKEN;`).
+
+> **Superseded 2026-12-30 (#12668):** as to the condition in the quoted rule. The dispatcher now deletes the entry for every persona, without a condition.
+
+The stored `GITHUB_TOKEN` is the user's own GitHub
 credential — squarely inside the surface #9558 names — and an env-visible, transcript-echoable
 credential in a session whose every GitHub egress domain is closed. Every OTHER provider key stays
 injected: they are the user's own third-party credentials, the egress-closed sandbox cannot

@@ -74,3 +74,26 @@ into the push and fails two tests, one with an approved commit and one without, 
 | 4 | a runner names `headSha` | RED | RED | 1 / 21 | `approval/runner-census.test.ts`: "neither runner handles the approved commit itself" |
 | 4 | without a grant, push HEAD | RED | RED | 3 / 4 | `push-branch-pinned.test.ts`: "without a pin the named local branch is pushed, never HEAD" |
 | 4 | the commit check runs plain `git` | RED | RED | 1 / 6 | `push-branch-pinned.test.ts`: "the check of an absent commit starts no program that the workspace's git config names" |
+
+## Checks added by the first fix round
+
+Run on 2026-12-30 in a separate copy of the tree, one change at a time. The named test failed in every row. The row for a failed installation read
+first survived; the assertion that catches it was added and the row ran again. These are product rules, not guards, so the first column names the ruling.
+
+| Ruling | Mutation | Expected | Result | Failed / passed | Test that catches it |
+|---|---|---|---|---|---|
+| E1 | web access is decided before the reads that failed | RED | RED | 18 / 217 | `cc-github-push.test.ts`: "web access off (E1)" |
+| E1 | a flag that fell back to on counts as read | RED | RED | 2 / 233 | `cc-github-push.test.ts`: "web access off (E1)" |
+| E2 | only status 422 starts the installation check | RED | RED | 7 / 284 | `cc-dispatcher-real-factory.test.ts`: "the token was refused with a 401" |
+| E2 | a 401 or 403 gets the text for a refused repository | RED | RED | 2 / 289 | `cc-dispatcher-real-factory.test.ts`: "the token was refused with a 401" |
+| E3 | Settings names web access without asking GitHub | RED | RED | 8 / 227 | `cc-github-push.test.ts`: "GitHub is asked before the step is named" |
+| E3a | a repository that GitHub refuses reads as `unavailable` | RED | RED | 3 / 232 | `cc-github-push.test.ts`: "not found -> 'github-refused'" |
+| E3 | no answer from GitHub reads as `web-access-off` | RED | RED | 3 / 232 | `cc-github-push.test.ts`: "a throw -> 'unknown'" |
+| E4 | the revocation event carries an Error first | RED | RED | 1 / 84 | `github-app-scoped-mint.test.ts`: "a non-204 reply reports to Sentry" |
+| E5 | an unreadable repository is called a missing commit | RED | RED | 1 / 157 | `push-branch-pinned.test.ts`: "a pinned commit in a repository that host git refuses to open" |
+| E5 | an unreadable branch sends no event | RED | RED | 2 / 156 | `push-branch-pinned.test.ts`: "without a pin a branch that cannot be read is refused" |
+| E5 | the expired-access rule without shell access | RED | RED | 2 / 54 | `cc-dispatcher-gh-403-directive.test.ts`: "explains an expired token only where the shell can read" |
+| C1 | a support session gets the ending of a passing failure | RED | RED | 2 / 289 | `cc-dispatcher-real-factory.test.ts`: "support, repository connected" |
+| C1 | a failed installation read reads as no connection | RED | RED | 1 / 53 | `cc-dispatcher-held-line.test.ts`: "D40(2): no installation because the read failed" |
+| D7 | the strict re-read starts after the token request | RED | RED | 2 / 52 | `cc-dispatcher-held-line.test.ts`: "the two waits overlap" |
+| E5 | the read tools' text assumes a shell token | RED | RED | 1 / 290 | `cc-dispatcher-real-factory.test.ts`: "web access on, public repository, the mint failed" |

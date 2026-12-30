@@ -22,7 +22,7 @@
  *    way, and held code that conflicts with GitHub (persisted by the self-heal for cc).
  *
  * Wording agrees with `ccPushPromptAddendum`, the `github_push_branch` tool description and the cc baseline's
- * `GH_AUTH_STATUS_GUIDANCE_DIRECTIVE` (feature branch only, the Owner approves, never `git push` in Bash, HEAD must not move
+ * `GH_AUTH_STATUS_GUIDANCE_DIRECTIVE` (feature branch only, the Owner approves, never `git push` in Bash, the pushed branch must not move
  * while an approval is pending), and uses the Settings card's words "not on the repository's main branch yet"; no string here
  * says the files are missing from GitHub (V6, D23). A grep row in test/kb-sync-held-agent-line.test.ts pins the agreement.
  */
