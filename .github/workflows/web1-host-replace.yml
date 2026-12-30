@@ -485,6 +485,8 @@ jobs:
                   sys.exit("tunnel_catchall_not_last")
               if any((r.get("path") or "") != "" for r in ssh_rules + reg_rules):
                   sys.exit("ssh_or_registry_rule_path_invalid")
+              if any(type(o) is not dict or o.get("bastion_mode") is True or o.get("proxy_type") for r in ssh_rules + reg_rules for o in r.get("origin_request") or []):
+                  sys.exit("ssh_or_registry_origin_request_forbidden")
               def check_tls(r, label):
                   ors = r.get("origin_request")
                   if type(ors) is not list or len(ors) != 1 or type(ors[0]) is not dict:
@@ -1057,6 +1059,8 @@ jobs:
                   sys.exit("tunnel_catchall_not_last")
               if any((r.get("path") or "") != "" for r in ssh_rules + reg_rules):
                   sys.exit("ssh_or_registry_rule_path_invalid")
+              if any(type(o) is not dict or o.get("bastion_mode") is True or o.get("proxy_type") for r in ssh_rules + reg_rules for o in r.get("origin_request") or []):
+                  sys.exit("ssh_or_registry_origin_request_forbidden")
               def check_tls(r, label):
                   ors = r.get("origin_request")
                   if type(ors) is not list or len(ors) != 1 or type(ors[0]) is not dict:

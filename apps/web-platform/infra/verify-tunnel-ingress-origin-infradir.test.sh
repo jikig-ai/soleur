@@ -626,6 +626,10 @@ cfg_mut '.result.config.ingress[4].path = "/hooks/deploy"'; g3run
 g3row "HR6: a path on a per-host rule reds on the closed set" p_closed_red
 cfg_mut '.result.config.ingress[1].path = "/x"'; g3run
 g3row "HR6b: a path on the ssh. rule reds on the closed set (every named rule)" p_closed_red
+for i in 1 2; do
+  cfg_mut ".result.config.ingress[$i].originRequest.bastionMode = true"; g3run
+  g3row "HR6c/$i: bastionMode on the ssh. or registry. rule reds (a token holder could choose the destination)" '[[ "$G3RC" -ne 0 ]] && grep -qE "^::error::live (ssh|registry)\. originRequest bastionMode is" "$G3/out" && [[ "$(n_any)" -eq 0 ]]'
+done
 cfg_mut 'del(.result.config.ingress[4])'; g3run
 g3row "HR7: a missing per-host rule reds" 'p_closed_red && grep -qF "::error::live tunnel config has NO ingress rule for deploy-web-2." "$G3/out"'
 cfg_mut '.result.config.ingress[5].service = "https://10.0.1.12:9443"'; g3run
@@ -643,6 +647,8 @@ for only in web-1 web-2; do
   g3row "HR9/${only}: a host_id that stays the machine-id fallback reds as host-unidentified, never as a match" "p_host_red $h host-unidentified"
   G3_ONLY="$only" G3_HOST_CODE=502 g3run
   g3row "HR10/${only}: a per-host origin that does not serve reds as not-serving" "p_host_red $h not-serving"
+  G3_ONLY="$only" G3_HOST_CODE=502 G3_HOST_HDR="cf-access-domain: x" g3run
+  g3row "HR10b/${only}: a stamped 502 is still a host that does not serve, not a refused token" "p_host_red $h not-serving"
   G3_ONLY="$only" G3_HOST_CODE=403 G3_HOST_HDR="cf-access-domain: x" g3run
   g3row "HR11/${only}: Access refusing the service token reds as access-refused" "p_host_red $h access-refused"
   G3_ONLY="$only" G3_HOST_CODE=403 g3run
@@ -893,14 +899,14 @@ g3row "MHR3b: dropping one hostname from the tokenless pass reds on the count" '
 g3mut m_notime 's = s.replace("HOST_PROBE_BUDGET_S=120\n", "HOST_PROBE_BUDGET_S=0\n", 1)' || fails=1
 g3run "$MUT/m_notime.sh"
 g3row "MHR4: with no time left, every hostname reds as out-of-time instead of passing or running on" 'p_marks 5 deploy.soleur.ai out-of-time && ! grep -q . "$G3/curl.log"'
-# The rows below need the limit to run out, so they use a copy with a 4s limit counted from the first read (the sleep stub does not wait).
-g3mut m_4s 's = s.replace("HOST_PROBE_BUDGET_S=120\n", "HOST_PROBE_BUDGET_S=4\n", 1).replace("\nHOST_T0=0\n", "\nHOST_T0=$SECONDS\n", 1); assert "HOST_T0=$SECONDS" in s' || fails=1
+# The rows below need the limit to run out. Their copy counts reads (12) instead of seconds, so a slow machine cannot change the result.
+g3mut m_12 's = s.replace("HOST_PROBE_BUDGET_S=120\n", "HOST_PROBE_BUDGET_S=12\n", 1).replace("((SECONDS - HOST_T0 >= HOST_PROBE_BUDGET_S))", "(($(wc -l <\"$STUB_CURL_LOG\") >= HOST_PROBE_BUDGET_S))", 1); assert "wc -l <" in s' || fails=1
 for code in 000 502 cut; do
-  G3_ONLY=ssh G3_ANON_SEQ="$code" G3_ANON_HDR="" g3run "$MUT/m_4s.sh"
+  G3_ONLY=ssh G3_ANON_SEQ="$code" G3_ANON_HDR="" g3run "$MUT/m_12.sh"
   g3row "HR15/${code}: no usable answer without the token is retried to the limit, then reds as unreachable, never as open or as gated" \
-    'p_host_red ssh.soleur.ai unreachable && [[ "$(grep -cF "//ssh.soleur.ai/" "$G3/curl.log")" -gt 5 ]]'
+    'p_host_red ssh.soleur.ai unreachable && [[ "$(grep -cF "//ssh.soleur.ai/" "$G3/curl.log")" -eq 8 ]]'
 done
-G3_ONLY=ssh G3_ANON_SEQ="200 200 000" G3_ANON_HDR="" g3run "$MUT/m_4s.sh"
+G3_ONLY=ssh G3_ANON_SEQ="200 200 000" G3_ANON_HDR="" g3run "$MUT/m_12.sh"
 g3row "HR15b: unstamped answers followed by silence red as access-unstamped, not as a network fault" 'p_host_red ssh.soleur.ai access-unstamped'
 # In the signed reads the limit runs out after Access was proven: a clock mutant jumps there.
 g3mut m_late 's = s.replace("  HTTP_CODE=\"none\"\n", "  HTTP_CODE=\"none\"; if [[ \"$key\" == web-2 ]]; then HOST_T0=-999; fi\n", 1)' || fails=1
@@ -953,7 +959,7 @@ fi
 # Floor, exiting directly (not through g3fail): rows that silently stop running must not read as green.
 # 5 of these are the real-binary rows, waived only on a local run without terraform. Decided here, outside the block that
 # holds them, so deleting that block cannot lower the floor too.
-G3_FLOOR=192  # #12868 PR 2: +52 (HR0-HR15, whose loops give more rows than labels, MHR1-MHR4, R1b); #13782 review round 5: +1 (P12). #13782 fix round 2: +5 (P4, P6, P6b, P7, LIVE0); review round: -2 (TLS6, MTLS3: the deleted n_tls_checked floor), +13 (L1-L3, P1, P1b, P2, P3, P5, P11, Q6a-Q6d); #13782 PR 2: +24 (TLS0-TLS7, H2a-H2c, D13 rows, LIB1-LIB3, MLIB1, TLS6, MD13, MTLS3); #12867 C-a: +1 (T6, under_expected); J-a: +17 (J0-J9, T5a/T5b, MJ1-MJ4, MT5); was 66
+G3_FLOOR=196  # #12868 PR 2: +52 (HR0-HR15, whose loops give more rows than labels, MHR1-MHR4, R1b); #13782 review round 5: +1 (P12). #13782 fix round 2: +5 (P4, P6, P6b, P7, LIVE0); review round: -2 (TLS6, MTLS3: the deleted n_tls_checked floor), +13 (L1-L3, P1, P1b, P2, P3, P5, P11, Q6a-Q6d); #13782 PR 2: +24 (TLS0-TLS7, H2a-H2c, D13 rows, LIB1-LIB3, MLIB1, TLS6, MD13, MTLS3); #12867 C-a: +1 (T6, under_expected); J-a: +17 (J0-J9, T5a/T5b, MJ1-MJ4, MT5); was 66
 [[ -z "$REAL_TF" && -z "${CI:-}" ]] && G3_FLOOR=$((G3_FLOOR - 5))
 [[ "$g3rows" -ge "$G3_FLOOR" ]] || { printf 'FAIL: only %s Guard 3 rows ran (floor %s)\n' "$g3rows" "$G3_FLOOR"; exit 1; }
 [[ "$fails" -eq 0 ]] || exit 1

@@ -999,7 +999,8 @@ new names.
   it runs after an apply. It catches a misroute, not a compromised host, because each host reports its own id. The six reads do not show which connector served them. Each hostname exposes all 15 hooks behind Access and
   the webhook signature, as `deploy.` does.
 - **Not covered.** An apply that is cancelled part-way is not verified until the next one, and the verifier does not read the tunnel's
-  `warp-routing` setting. Both predate this change. Between applies nothing reads the per-host hostnames until PR 3's scheduled read.
+  `warp-routing` setting. An Access app made in the dashboard for one path of a hostname (for example `/hooks/deploy`) is not seen,
+  because the read without the token uses `/hooks/deploy-status`. All three predate this change. Between applies nothing reads the per-host hostnames until PR 3's scheduled read.
 - **Undo and host retirement.** A routine apply cannot delete the Access pairs: the guard refuses a delete with any acknowledgement. A
   plain revert (with `[ack-destroy]`) removes the two ingress rules, and leaves the DNS records, apps and policies in place, answering
   404 behind Access. Retiring a host, or removing the pairs, is a reviewed PR with a CTO ruling.

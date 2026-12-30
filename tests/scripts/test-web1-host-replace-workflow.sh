@@ -42,7 +42,7 @@ _whrw_floor() {
   local rc="${_whrw_rc:-0}"
   assert_fixture_dir "$TMPD"
   rm -rf -- "$TMPD"
-  MIN_CASES=70
+  MIN_CASES=72
   if [[ "$rc" -eq 0 && $((PASS + FAIL)) -ne "$CASES" ]]; then
     printf 'test-web1-host-replace-workflow: FAIL (counter conservation violated: PASS=%d FAIL=%d CASES=%d)\n' "$PASS" "$FAIL" "$CASES" >&2
     exit 1
@@ -1084,6 +1084,8 @@ df_refused "duplicate-host" "unexpected_ingress_hostname:deploy-web-1.soleur.ai"
 df_refused "catch-all-first" "tunnel_catchall_not_last" '[.[5]] + .[0:5]'
 df_refused "registry-path" "ssh_or_registry_rule_path_invalid" '.[2].path = "/v2"'
 df_refused "registry-origin" "registry_rule_forbidden" '.[2].service = "tcp://10.0.1.31:5000"'
+df_refused "ssh-bastion-mode" "ssh_or_registry_origin_request_forbidden" '.[1].origin_request = [{bastion_mode: true}]'
+df_refused "registry-proxy-type" "ssh_or_registry_origin_request_forbidden" '.[2].origin_request = [{proxy_type: "socks"}]'
 # A preview refusal never reaches the verify job's copy of the gate, so the two copies must be the same text.
 CASES=$((CASES + 1))
 if python3 -I - "$WF_FILE" <<'PY'

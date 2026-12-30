@@ -9978,7 +9978,10 @@ describe("Guard 2 mutation battery (#7587)", () => {
       expect(all.length, String(re)).toBe(1);
       return Number(all[0][1]);
     };
-    const own = one(/^HOST_PROBE_BUDGET_S=(\d+)$/gm) + 15 + 6;
+    expect(VERIFY_SRC.match(/\bHOST_T0=.*/g)).toEqual(["HOST_T0=0"]);
+    const readS = (fn: string) => Number(/--max-time (\d+)/.exec(VERIFY_SRC.slice(VERIFY_SRC.indexOf(`\n${fn}() {`)))?.[1]);
+    const waits = [...VERIFY_SRC.slice(VERIFY_SRC.indexOf("\nHOST_READS=")).matchAll(/^\s*sleep (\d+)/gm)].map((m) => Number(m[1]));
+    const own = one(/^HOST_PROBE_BUDGET_S=(\d+)$/gm) + Math.max(readS("anon_probe"), readS("deploy_status_probe")) + Math.max(...waits);
     expect(own).toBeLessThanOrEqual(Number(/timeout -k \d+ (\d+) /.exec(String((applyJob.steps ?? []).find((s) => s.id === "tunnel_verify_hosts")?.run))?.[1]));
   });
 

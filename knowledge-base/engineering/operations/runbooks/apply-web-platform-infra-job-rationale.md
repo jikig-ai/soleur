@@ -1470,7 +1470,7 @@ The job goes from 61 to 63 minutes. The mutex sum is now preflight 1 + apply 63 
 `soleur:postmerge` watch bound is about 74 min. A third web host shares the same 120 s, so adding one does not move the ladder.
 The step's own `terraform console` and `terraform output` reads count against both limits. A kill leaves exit code 124 or 137 and no
 marker line. Not priced: the domain derivation before the script, and the roster read that `Verify tunnel ingress origins` gained (a few
-seconds each), which come out of the 9 s slack. If every other term were at its maximum, an overrun of up to about 73 s would cut the bridge teardown
+seconds each), which come out of the 9 s slack. If every other term were at its maximum, an overrun of up to about 69 s would cut the bridge teardown
 and the summary; a longer one could cut into the re-pause sweep. Whole jobs measured 302 to 350 s before the D13 wait was added.
 
 ### keyward B-2: the git-data primary IPv4 (#13890, T4, PR-D2)

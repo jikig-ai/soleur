@@ -1917,6 +1917,24 @@
    "notes": "Cloudflare Access deploy webhook tunnel edge (tunnel.tf); live-measured X25519MLKEM768 on 2026-12-10 (#13770)."
   },
   {
+   "host": "deploy-web-1.soleur.ai",
+   "port": 443,
+   "protocol": "tls",
+   "expected_kex_group": "X25519MLKEM768",
+   "probe_status": "not-yet-deployed",
+   "tracking_issue": "#12868",
+   "notes": "Per-host deploy hostname of web-1 behind Cloudflare Access (tunnel.tf); NXDOMAIN until #12868 PR 2 applies, probe emits upgrade notice once DNS resolves."
+  },
+  {
+   "host": "deploy-web-2.soleur.ai",
+   "port": 443,
+   "protocol": "tls",
+   "expected_kex_group": "X25519MLKEM768",
+   "probe_status": "not-yet-deployed",
+   "tracking_issue": "#12868",
+   "notes": "Per-host deploy hostname of web-2 behind Cloudflare Access (tunnel.tf); NXDOMAIN until #12868 PR 2 applies, probe emits upgrade notice once DNS resolves."
+  },
+  {
    "host": "registry.soleur.ai",
    "port": 443,
    "protocol": "tls",

@@ -320,6 +320,7 @@ tls_check() { # <scope: config, deploy or deploy-<host key>> <key> <allowed JSON
     originServerName|httpHostHeader) why="${host}'s certificate is IP-SAN-only, so a TLS-name override fails verification (502)" ;;
     *) why="the connector would not be a verifying TLS client of ${host}'s terminator" ;;
   esac
+  if [[ "$scope" == ssh || "$scope" == registry ]]; then why="a token holder could then choose the destination behind the connector"; fi
   if [[ "$scope" == config ]]; then
     where="config-level originRequest"; want_n=1
     out="$(tunnel_config_origin_request "$CFG_JSON" "$key")" || { echo "::error::could not read live ${where} ${key} (the helper failed: an originRequest that is not an object?). Refusing to treat an unreadable TLS posture as a pass."; rc=1; return 0; }
@@ -366,6 +367,10 @@ for scope in deploy "${HOST_ROWS[@]/#/deploy-}"; do
   tls_check "$scope" noTLSVerify absent false
   tls_check "$scope" originServerName absent '""'
   tls_check "$scope" httpHostHeader absent '""'
+  tls_check "$scope" bastionMode absent false
+  tls_check "$scope" proxyType absent '""'
+done
+for scope in ssh registry; do # either key would let a token holder choose the destination
   tls_check "$scope" bastionMode absent false
   tls_check "$scope" proxyType absent '""'
 done
@@ -558,7 +563,7 @@ anon_unproven() { # reports every hostname not proven gated, then exits; returns
     if [[ "${unstamped[$h]:-0}" -gt 0 ]]; then
       host_mark "$h" access-unstamped "${h} answered ${unstamped[$h]} request(s) without the service token with no Cloudflare Access refusal (last: HTTP ${last[$h]}), so Access may not be gating it. Compare its Access app and policy with tunnel.tf."
     elif [[ -n "${last[$h]:-}" ]]; then
-      host_mark "$h" unreachable "${h} gave no usable answer in the ${HOST_PROBE_BUDGET_S}s limit (last: HTTP ${last[$h]}). Access is unproven, not known to be off. Check its DNS record, the edge certificate and the tunnel. ${LEG1_NOTE}"
+      host_mark "$h" unreachable "${h} gave no usable answer in the ${HOST_PROBE_BUDGET_S}s limit (last: HTTP ${last[$h]}). Access is unproven, not known to be off; after a 5xx, compare its Access app and policy with tunnel.tf too. Check its DNS record, the edge certificate and the tunnel. ${LEG1_NOTE}"
     else
       host_mark "$h" out-of-time "the ${HOST_PROBE_BUDGET_S}s limit for this part ran out before ${h} was read at all. It is NOT verified."
     fi
@@ -572,7 +577,7 @@ host_time_check() { # <hostname>: called on the line before every read below
   fi
 }
 host_not_200() { # <hostname> <key> <ip> <which read>. Access was just proven on this hostname, so no answer is the host's fault too.
-  if access_stamped; then
+  if [[ "$HTTP_CODE" =~ ^(30[0-9]|401|403)$ ]] && access_stamped; then
     host_red "$1" access-refused "$1 refused the deploy service token (HTTP ${HTTP_CODE} with Cloudflare Access's stamp): its policy does not admit the token deploy. uses."
   elif [[ "$HTTP_CODE" == 403 ]]; then
     host_red "$1" origin-refused "$1 answered HTTP 403 without Access's stamp on $4: $2's webhook refused the signature, so its terminator and certificate work. Check WEBHOOK_DEPLOY_SECRET parity on $2."

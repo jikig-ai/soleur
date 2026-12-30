@@ -24,7 +24,7 @@ Every merge and dispatch waits for the owner's typed go on the exact command.
 - [x] 1.3 Probe start rule
 - [x] 1.4 `tunnel_origin_probe` and `tunnel_connector_degraded` events, the Sentry rule (live on merge) and the runbook
 - [x] 1.5 Stricter replace route
-- [ ] 1.6 After the merge: replace rehearsal; check that no release or redeploy is running; then the real replace, then the after-read
+- [x] 1.6 (done 2026-12-30, run 52758581395; no record of the rehearsal was found) After the merge: replace rehearsal; check that no release or redeploy is running; then the real replace, then the after-read
 
 ## Gate before PR 2
 
