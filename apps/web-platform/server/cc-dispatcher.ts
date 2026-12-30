@@ -191,6 +191,7 @@ import {
 // the gate (short-circuit-guard-must-sit-after-the-recovery-it-gates).
 import { resolveRepoReadinessWithSelfHeal } from "./repo-readiness-self-heal";
 import { resolveActiveWorkspace, isGitDataStoreEnabled } from "./workspace-resolver";
+import { touchLastSession } from "./git-data-markers";
 import { replicateToGitData } from "./git-data-replication";
 import {
   replicateWithWorkspaceStorageNotice,
@@ -3070,6 +3071,7 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
     // greenlights but the agent still strands on. The fast lstat path here is
     // unchanged; the async confirm is additive and dir-valid-gated.
     const gitShape = probeGitWorktreeShape(workspacePath);
+    if (mode.runRepoLifecycle && gitShape.kind === "dir-valid") touchLastSession(activeWorkspaceId, workspacePath);
     // Readiness derived from the SAME probe: a self-contained valid dir OR a
     // non-escaping in-workspace pointer (readable in-sandbox) is ready.
     const gitReady =
