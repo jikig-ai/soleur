@@ -509,7 +509,7 @@ change adds no actor, system, container or data store, only test files run by an
 **If this leaks, the user's data is exposed via:** no path. The change moves test text and synthesized fixtures;
 it reads no secret and no user data.
 
-**Brand-survival threshold:** none
+- **Brand-survival threshold:** none
 
 - threshold: none, reason: only test files, test tables and comments change; no production script, image or
   Terraform input is edited, and the ordered diff and the row-name comparison show that no assertion is lost.
@@ -629,7 +629,7 @@ part shares and every review of this family sees.
 **Domains relevant:** none beyond engineering
 
 Internal test tooling. No product surface, no user-facing file, no vendor, cost, legal or marketing effect. The
-CTO ruled on every technical fork: `knowledge-base/project/specs/feat-one-shot-13062-split-ci-deploy-suite/decision-challenges.md`.
+CTO ruled on every technical fork: `knowledge-base/project/specs/archive/20261230-125940-feat-one-shot-13062-split-ci-deploy-suite/decision-challenges.md`.
 
 ## Test Scenarios
 
@@ -715,7 +715,9 @@ CTO ruled on every technical fork: `knowledge-base/project/specs/feat-one-shot-1
       family index), sum 895, 0 failed, in CI.
 - [x] AC5. Over every Infra Validation run of the final split that uploaded times, at least three, no family part is over
       180 s and none ended with `rc=124`.
-- [ ] AC6. In one monitor dry run on the branch, every part finishes inside 360 s.
+- [x] AC6. In one monitor dry run on the branch, every part finishes inside 360 s. Run 52735466717: all sixteen parts
+      passed, and none has its own bound, so each was inside the 360 s kill limit. That job uploads no time per suite.
+      It went red on five suites this PR does not touch.
 - [x] AC7. `ci-deploy.test.sh` has no entry in `_SUITE_BOUNDS`, in `suite-bounds-baseline.tsv` or in
       `suite-weight-exemptions.tsv`, and no other bound changed; `suite-bounds-ratchet.test.sh` and
       `test-all-corpus-weight-budget.test.sh` are green in CI.

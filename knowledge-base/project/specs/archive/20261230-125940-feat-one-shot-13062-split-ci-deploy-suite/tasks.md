@@ -1,6 +1,6 @@
 ---
 lane: cross-domain
-plan: knowledge-base/project/plans/2026-12-29-fix-split-ci-deploy-test-suite-plan.md
+plan: knowledge-base/project/plans/archive/20261230-125940-2026-12-29-fix-split-ci-deploy-test-suite-plan.md
 issue: 13062
 ---
 
@@ -49,15 +49,15 @@ All three were cut again the same day: sixteen suites, 895 rows. 3.1, 3.2 and 3.
 - [x] 3.3 Any part over 180 s: cut again at the named heading and repeat 3.1.
 - [x] 3.4 Remove the `exit 1` line (a one-line commit).
 - [x] 3.5 At least three Infra Validation runs of the final split; every uploaded family time at or under 180 s, no rc 124.
-- [ ] 3.6 One monitor dry run on the branch with every part inside 360 s.
+- [x] 3.6 One monitor dry run on the branch with every part inside 360 s.
 
 ## 4. Prices, order, merge
 
 - [x] 4.1 Re-seed the sixteen rows with the CI medians through the generator.
-- [ ] 4.2 List the open and queued PRs that edit the tables again; apply the order rule with PR 14866.
+- [x] 4.2 List the open and queued PRs that edit the tables again; apply the order rule with PR 14866.
 - [ ] 4.3 After every merge of main and just before arming: `git diff` of the old fragments since the "before" commit is
       empty, or the change is ported and 1.7, 3.1 and 3.2 are repeated.
-- [ ] 4.4 PR body: `Closes #13062`, `Ref #11556`, `Ref #14345`, `Ref #14354`, the evidence, and that this PR alone does not reach 300 s.
+- [x] 4.4 PR body: `Closes #13062`, `Ref #11556`, `Ref #14345`, `Ref #14354`, the evidence, and that this PR alone does not reach 300 s.
 
 ## 5. After the merge
 

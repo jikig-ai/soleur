@@ -3,7 +3,7 @@
 run_health_dir: .soleur/runs/feat-one-shot-13062-split-ci-deploy-suite-20261229T212436Z
 
 ## Plan Phase
-- Plan file: knowledge-base/project/plans/2026-12-29-fix-split-ci-deploy-test-suite-plan.md
+- Plan file: knowledge-base/project/plans/archive/20261230-125940-2026-12-29-fix-split-ci-deploy-test-suite-plan.md
 - Status: complete
 - cto_spawns=1 (planning phase)
 
