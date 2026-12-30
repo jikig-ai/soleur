@@ -5178,11 +5178,13 @@ const G2_DESTROY_FLAG = /(?<![\w-])-destroy(?![\w-])/;
  * them is an exemption. `[ \t]*` (never `\s*`) keeps the scan linear: `\s*` with /m crosses newlines and goes quadratic
  * on a whitespace-only input.
  */
+const G2_DISPOSABLE_ROOTS = new Set(["infra/stage0-cpx32-conformance"]);
 function g2IsSubRoot(step: string): boolean {
   const m = /^[ \t]*(?:-[ \t]+)?working-directory:[ \t]*(.*)$/m.exec(step); // greedy then trim: a lazy `(.*?)[ \t]*$` is quadratic on a long whitespace run
   if (!m) return false;
   const v = m[1].replace(/^(["'])(.*)\1$/, "$2").trim();
   if (/^\$\{\{\s*env\.REHEARSAL_DIR\s*\}\}$/.test(v)) return true;
+  if (G2_DISPOSABLE_ROOTS.has(posix.normalize(v))) return true;
   const root = "apps/web-platform/infra/";
   const i = v.indexOf(root);
   if (i < 0) return false;
@@ -5967,6 +5969,9 @@ describe("inngest dispatch surfaces after the backstop retirement (#8285 PR B)",
       ["apps/web-platform/infra/sub", true],
       ["apps/web-platform/infra/./sub", true],
       ["${{ env.REHEARSAL_DIR }}", true],
+      ["infra/stage0-cpx32-conformance", true],
+      ["infra/stage0-cpx32-conformance/..", false],
+      ["infra/other", false],
       ["apps/other/infra/sub", false],
     ] as const) {
       expect(g2IsSubRoot(`        working-directory: ${dir}`), `working-directory: ${dir}`).toBe(want);
