@@ -76,6 +76,7 @@ REAL_ROOT = Path(sys.argv[1]).resolve()
 sys.path.insert(0, str(REAL_ROOT / "scripts" / "lib"))
 from encryption_posture.guards_pqc import (  # noqa: E402
     PQC_OVERCLAIM_RE,
+    _PQC_PREFILTER_FOLD,
     _PQC_PREFILTER_NEEDLES,
     _has_pqc_prefilter_hit,
     _join_wrapped_lines,
@@ -204,7 +205,7 @@ def token_class_of(matched: str) -> str:
 
 
 def _strip_delimited_linear(text: str, open_tok: str, close_tok: str) -> str:
-    """Linear-time O(N) stripping of delimited comment blocks (e.g. {# ... #}, {/* ... */})."""
+    """Linear-time O(N) stripping of balanced delimited comment blocks (e.g. {# ... #}, {/* ... */})."""
     if open_tok not in text:
         return text
     out: list[str] = []
@@ -220,6 +221,7 @@ def _strip_delimited_linear(text: str, open_tok: str, close_tok: str) -> str:
         out.append(text[pos:idx])
         end = text.find(close_tok, idx + olen)
         if end == -1:
+            out.append(text[idx:])
             break
         pos = end + clen
     return "".join(out)
@@ -243,7 +245,7 @@ def _decode_unicode_escapes(text: str) -> str:
 
 
 def _fast_prefilter_hit(norm: str) -> bool:
-    low = norm.lower()
+    low = (norm if norm.isascii() else norm.translate(_PQC_PREFILTER_FOLD)).lower()
     if any(n in low for n in _FAST_NEEDLES):
         return True
     if ("store" in low or "harvest" in low) and "decrypt" in low:
@@ -251,32 +253,39 @@ def _fast_prefilter_hit(norm: str) -> bool:
     return False
 
 
-def scan_text_for_pqc(text: str) -> list[str]:
-    """Return sorted token classes across single-pass linear comment-stripped normalized paragraphs."""
-    # Strip Nunjucks {# ... #} and JSX {/* ... */} comments and decode \uXXXX escapes before paragraph join.
-    cleaned = _strip_delimited_linear(text, "{#", "#}")
-    cleaned = _strip_delimited_linear(cleaned, "{/*", "*/}")
-    cleaned = _decode_unicode_escapes(cleaned)
-
-    paras: list[str] = []
+def _scan_paragraphs(text: str, hits: set[str]) -> None:
     cur: list[str] = []
-    for ln in cleaned.splitlines():
+    for ln in text.splitlines():
         if ln.strip():
             cur.append(ln)
         elif cur:
-            paras.append(_join_wrapped_lines(cur))
+            para = _join_wrapped_lines(cur)
             cur = []
+            norm = _MULTI_SPACE_RE.sub(" ", _normalize_legal_text(para))
+            if _fast_prefilter_hit(norm):
+                for m in PQC_OVERCLAIM_RE.finditer(norm):
+                    hits.add(token_class_of(m.group(0)))
     if cur:
-        paras.append(_join_wrapped_lines(cur))
+        para = _join_wrapped_lines(cur)
+        norm = _MULTI_SPACE_RE.sub(" ", _normalize_legal_text(para))
+        if _fast_prefilter_hit(norm):
+            for m in PQC_OVERCLAIM_RE.finditer(norm):
+                hits.add(token_class_of(m.group(0)))
 
+
+def scan_text_for_pqc(text: str) -> list[str]:
+    """Return sorted token classes across the union of HTML-stripped and Nunjucks/JSX-comment-stripped text."""
+    # Strip HTML comments whole-doc first so comments spanning blank lines (post-<!--\n\n-->quantum)
+    # cannot split across paragraphs; decode \uXXXX escapes; scan both before and after {# #}/{/* */}
+    # stripping so literal `{# ... #}` cannot hide visible copy in non-Nunjucks files and JS `${/* */}`
+    # cannot swallow live JSX.
+    base = _decode_unicode_escapes(_strip_html_comments_linear(text))
     hits: set[str] = set()
-    for para in paras:
-        norm = _normalize_legal_text(para)
-        norm = _MULTI_SPACE_RE.sub(" ", norm)
-        if not _fast_prefilter_hit(norm):
-            continue
-        for m in PQC_OVERCLAIM_RE.finditer(norm):
-            hits.add(token_class_of(m.group(0)))
+    _scan_paragraphs(base, hits)
+    if "{#" in base or "{/*" in base:
+        stripped = _strip_delimited_linear(_strip_delimited_linear(base, "{#", "#}"), "{/*", "*/}")
+        if stripped != base:
+            _scan_paragraphs(stripped, hits)
     return sorted(hits)
 
 
@@ -472,6 +481,17 @@ def extract_frontmatter_fields(text: str) -> tuple[dict[str, str], str, list[str
                     break
             fields[key] = _unquote_yaml_scalar(" ".join(parts))
             continue
+        if val.startswith("'") and not (len(val) >= 2 and val.endswith("'") and (len(val) - len(val.rstrip("'"))) % 2 == 1):
+            parts = [val]
+            i += 1
+            while i < len(lines):
+                nxt = lines[i].strip()
+                parts.append(nxt)
+                i += 1
+                if nxt.endswith("'") and (len(nxt) - len(nxt.rstrip("'"))) % 2 == 1:
+                    break
+            fields[key] = _unquote_yaml_scalar(" ".join(parts))
+            continue
         if (val.startswith('"') and val.endswith('"')) or (val.startswith("'") and val.endswith("'")):
             fields[key] = _unquote_yaml_scalar(val)
             i += 1
@@ -482,6 +502,8 @@ def extract_frontmatter_fields(text: str) -> tuple[dict[str, str], str, list[str
             nxt = lines[i]
             if nxt.startswith((" ", "\t")):
                 cont.append(nxt.strip())
+                i += 1
+            elif not nxt.strip():
                 i += 1
             else:
                 break
@@ -554,6 +576,10 @@ def extract_agent_metadata(text: str, rel_under_agents: str) -> tuple[str, str, 
 
     prose = _strip_marker_blocks_linear(body)
     prose = _strip_html_comments_linear(prose)
+    # Match agents.js fixpoint stripping fail-closed in O(N): refuse nested/reconstructed HTML comments
+    # (e.g. <!<!---->-- ... -->) that single-pass stripping would otherwise leave behind as unclosed `<!--`.
+    if "<!--" in prose and "-->" in prose:
+        errs.append("CPO3-NESTED-HTML-COMMENT-REFUSED: nested HTML comment in agent body")
     unclosed = prose.find("<!--")
     if unclosed != -1:
         prose = prose[:unclosed]
@@ -992,7 +1018,9 @@ def main() -> int:
     if args.mode == "redos":
         # Warm up and verify linear scaling t(2N)/max(t(N), 2.0) < 3.5 AND < 500ms CPU cap
         # across scan_text_for_pqc, extract_agent_metadata, and extract_frontmatter_fields.
-        unit_scan = "post-" + " " * 120 + "quantum-not " + "<!--" * 10 + "{#" * 10 + "----" * 10 + "\n"
+        # Keep delimited comments balanced per unit so all 150/300 lines reach _normalize_legal_text
+        # and PQC_OVERCLAIM_RE.
+        unit_scan = "post-" + " " * 120 + "quantum-not " + "<!--" * 10 + "{# " + "x" * 20 + " #}" + "----" * 10 + "\n"
         unit_agent = "<!-- foo:start -->" + "x" * 80 + "<!-- " * 20 + "-->\n"
         unit_skill = "  " + "word " * 40 + "\n"
         checks = [
@@ -1208,9 +1236,15 @@ for spec in \
   'html-comment|We ship post-<!--
 multi-line
 -->quantum encryption.' \
+  'blank-line-html-comment|We ship post-<!--
+
+-->quantum encryption.' \
   'nunjucks-comment|We ship post-{# hidden #}quantum encryption.' \
+  'unclosed-nunjucks|const tag = "{#";
+We are post-quantum protected.' \
   'jsx-comment|<div>post-{/* comment */}quantum</div>' \
   'unicode-escape|const s = "post-\u0071uantum";' \
+  'turkish-dotless-i|Uses FıPS 203 compliance.' \
   'nbsp-emphasis|We use **post**&nbsp;quantum and _ML-KEM_ today.' \
   'unicode-dash|Uses post‑quantum key exchange.' \
   'cross-line-wrap|Uses post-
@@ -1362,10 +1396,11 @@ git -C "$SYN_REPO" commit -q -m "base"
 BASE_SHA="$(git -C "$SYN_REPO" rev-parse HEAD)"
 git -C "$SYN_REPO" update-ref refs/remotes/origin/main "$BASE_SHA"
 
-# Unmodified compact synthetic repo control (full mode including CPO-3 + C1)
+# Unmodified compact synthetic repo control (full mode including CPO-3 + C1; scrub ambient CI base vars)
 CASES=$((CASES + 1))
 rc=0
-out="$(python3 "$GUARD_PY" "$REAL_ROOT" --root "$SYN_REPO" --mode full 2>&1)" || rc=$?
+out="$(env -u CI -u GITHUB_EVENT_NAME -u GITHUB_BASE_REF -u MERGE_GROUP_BASE_SHA \
+  python3 "$GUARD_PY" "$REAL_ROOT" --root "$SYN_REPO" --mode full 2>&1)" || rc=$?
 if [[ "$rc" -eq 0 ]]; then ok "synthetic control: clean full-surface repo passes"; else bad "synthetic control failed" "$out"; fi
 
 # Boundary surface injections (first, middle, copy module, sibling manifest, marketing)
@@ -1506,6 +1541,30 @@ out="$(python3 "$GUARD_PY" "$REAL_ROOT" --root "$CPO_COPY" --mode cpo3 2>&1)" ||
 printf -- '---\nname: demo-agent\n---\nReviews architecture decisions for reliability.\n' > "$CPO_COPY/plugins/soleur/agents/engineering/demo-agent.md"
 if [[ "$rc" -eq 1 ]] && grep -qF "CPO3-AGENT-HIT" <<<"$out"; then ok "CPO-3 mutation (e): PQC token in agent frontmatter name: is RED"; else bad "CPO-3 mutation (e) failed" "rc=$rc $out"; fi
 
+# (f) Clean skill name + PQC token inside block scalar |2 description -> RED
+printf -- '---\nname: other-skill\ndescription: |2\n  Clean intro.\n  Provides post-quantum protection.\n---\n# Body\n' > "$CPO_COPY/plugins/soleur/skills/other-skill/SKILL.md"
+CASES=$((CASES + 1))
+rc=0
+out="$(python3 "$GUARD_PY" "$REAL_ROOT" --root "$CPO_COPY" --mode cpo3 2>&1)" || rc=$?
+printf -- '---\nname: other-skill\ndescription: Clean helper skill for formatting.\n---\n# Body\n' > "$CPO_COPY/plugins/soleur/skills/other-skill/SKILL.md"
+if [[ "$rc" -eq 1 ]] && grep -qF "CPO3-SKILL-HIT" <<<"$out"; then ok "CPO-3 mutation (f): PQC token in block scalar |2 description is RED"; else bad "CPO-3 mutation (f) failed" "rc=$rc $out"; fi
+
+# (g) YAML anchor in frontmatter description -> CPO3-YAML-ANCHOR-REFUSED
+printf -- '---\nname: other-skill\ndescription: &anchor Clean helper.\n---\n# Body\n' > "$CPO_COPY/plugins/soleur/skills/other-skill/SKILL.md"
+CASES=$((CASES + 1))
+rc=0
+out="$(python3 "$GUARD_PY" "$REAL_ROOT" --root "$CPO_COPY" --mode cpo3 2>&1)" || rc=$?
+printf -- '---\nname: other-skill\ndescription: Clean helper skill for formatting.\n---\n# Body\n' > "$CPO_COPY/plugins/soleur/skills/other-skill/SKILL.md"
+if [[ "$rc" -eq 1 ]] && grep -qF "CPO3-YAML-ANCHOR-REFUSED" <<<"$out"; then ok "CPO-3 mutation (g): YAML anchor in frontmatter is refused"; else bad "CPO-3 mutation (g) failed" "rc=$rc $out"; fi
+
+# (h) Nested HTML comment in agent body -> CPO3-NESTED-HTML-COMMENT-REFUSED
+printf -- '---\nname: demo-agent\n---\n<!<!---->-- hide -->We ship post-quantum ML-KEM protection.\n' > "$CPO_COPY/plugins/soleur/agents/engineering/demo-agent.md"
+CASES=$((CASES + 1))
+rc=0
+out="$(python3 "$GUARD_PY" "$REAL_ROOT" --root "$CPO_COPY" --mode cpo3 2>&1)" || rc=$?
+printf -- '---\nname: demo-agent\n---\nReviews architecture decisions for reliability.\n' > "$CPO_COPY/plugins/soleur/agents/engineering/demo-agent.md"
+if [[ "$rc" -eq 1 ]] && grep -qF "CPO3-NESTED-HTML-COMMENT-REFUSED" <<<"$out"; then ok "CPO-3 mutation (h): nested HTML comment in agent body is refused"; else bad "CPO-3 mutation (h) failed" "rc=$rc $out"; fi
+
 # --------------------------------------------------------------------------------------------------
 # 6. Ledger fail-closed mutations via real commits in SYN_REPO (zero --ledger-override seam)
 # --------------------------------------------------------------------------------------------------
@@ -1513,7 +1572,7 @@ run_ledger_branch_check() {
   local br="$1" expected_tok="$2" label="$3"
   CASES=$((CASES + 1))
   rc=0
-  out="$(python3 "$GUARD_PY" "$REAL_ROOT" --root "$SYN_REPO" --mode full --skip-cpo3 --base "$BASE_SHA" --head HEAD 2>&1)" || rc=$?
+  out="$(python3 "$GUARD_PY" "$REAL_ROOT" --root "$SYN_REPO" --mode full --skip-cpo3 --base "$BASE_SHA" --head "$br" 2>&1)" || rc=$?
   if [[ "$rc" -eq 1 ]] && grep -qF "$expected_tok" <<<"$out"; then
     ok "$label"
   else
@@ -1527,7 +1586,7 @@ git -C "$SYN_REPO" commit -q -am "malformed"
 run_ledger_branch_check led-malformed "LEDGER-MALFORMED" "ledger commit mutation: malformed table fails closed"
 
 git -C "$SYN_REPO" checkout -q -B led-unmeasured-no "$BASE_SHA"
-sed -i 's/| yes |/| no |/' "$SYN_REPO/knowledge-base/legal/public-security-claim-ledger.md"
+sed -i '/^| P2 /s/| yes |/| no |/' "$SYN_REPO/knowledge-base/legal/public-security-claim-ledger.md"
 git -C "$SYN_REPO" commit -q -am "unmeasured-no"
 run_ledger_branch_check led-unmeasured-no "LEDGER-INVALID-CLAIMABLE-ROW" "ledger commit mutation: Part 1A [prod-unmeasured:] marked no fails closed"
 
@@ -1566,7 +1625,7 @@ run_ledger_branch_check led-deleted "LEDGER-HEAD-MISSING" "ledger commit mutatio
 # --------------------------------------------------------------------------------------------------
 # (7a) Same-PR ledger P2 yes->no + wrapped PQC claim in README.md -> C1-SELF-CERT
 git -C "$SYN_REPO" checkout -q -B pr-self-cert "$BASE_SHA"
-sed -i 's/| yes |/| no |/' "$SYN_REPO/knowledge-base/legal/public-security-claim-ledger.md"
+sed -i '/^| P2 /s/| yes |/| no |/' "$SYN_REPO/knowledge-base/legal/public-security-claim-ledger.md"
 printf '\nWe use post-\nquantum TLS.\n' >> "$SYN_REPO/README.md"
 git -C "$SYN_REPO" commit -q -am "self-cert"
 CASES=$((CASES + 1))
@@ -1729,7 +1788,10 @@ python3 "$GUARD_PY" "$REAL_ROOT" --root "$STUB_DIR" --mode file --file "\$(basen
 EOF
 printf '#!/usr/bin/env bash\nexit 0\n' > "$STUB_DIR/always0.sh"
 printf '#!/usr/bin/env bash\nexit 1\n' > "$STUB_DIR/always1.sh"
-printf '#!/usr/bin/env bash\ndiff -q "%s/clean-a.md" "\$1" >/dev/null 2>&1\n' "$STUB_DIR" > "$STUB_DIR/diffonly.sh"
+cat > "$STUB_DIR/diffonly.sh" <<EOF
+#!/usr/bin/env bash
+diff -q "$STUB_DIR/clean-a.md" "\$1" >/dev/null 2>&1
+EOF
 chmod 755 "$STUB_DIR"/*.sh
 
 harness_eval() {
@@ -1742,6 +1804,13 @@ if harness_eval "$STUB_DIR/real-guard.sh"; then
   ok "harness discrimination: real guard passes must-trip + both non-canonical must-pass cases"
 else
   bad "harness discrimination: real guard failed evaluation"
+fi
+
+CASES=$((CASES + 1))
+if bash "$STUB_DIR/diffonly.sh" "$STUB_DIR/clean-a.md" && ! bash "$STUB_DIR/diffonly.sh" "$STUB_DIR/clean-b.md"; then
+  ok "harness discrimination: diffonly.sh accepts canonical clean-a.md and rejects non-canonical clean-b.md"
+else
+  bad "harness discrimination: diffonly.sh stub is misconfigured"
 fi
 
 for stub in always0.sh always1.sh diffonly.sh; do
@@ -1759,7 +1828,7 @@ if [[ $((PASS + FAIL)) -ne "$CASES" ]]; then
   printf 'CONSERVATION MISMATCH: pass(%d) + fail(%d) != cases(%d)\n' "$PASS" "$FAIL" "$CASES" >&2
   exit 1
 fi
-MIN_CASES=65
+MIN_CASES=72
 if [[ "$CASES" -lt "$MIN_CASES" ]]; then
   printf 'FLOOR TRIPPED: only %d cases ran, expected at least %d\n' "$CASES" "$MIN_CASES" >&2
   exit 1

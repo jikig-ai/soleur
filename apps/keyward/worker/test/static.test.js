@@ -126,10 +126,10 @@ describe("static assembly", () => {
       const val = pkg[field];
       expect(val === undefined || Object.keys(val).length === 0).toBe(true);
     }
-    // Matches static ES import/export ... from (including multi-line), side-effect import "...",
-    // dynamic import("..."), and CommonJS require("...").
+    // Matches static ES import/export ... from (including multi-line and no-space forms),
+    // side-effect import "...", dynamic import(...) and CommonJS require(...) without O(N^2) backtracking.
     const importRe =
-      /(?:^|[;\n])\s*(?:import|export)\s+(?:[^;]*?\bfrom\s*)?["']([^"']+)["']|\b(?:import|require)\s*\(\s*["']([^"']+)["']\s*\)/g;
+      /(?:^|[;\n])[ \t]*(?:import[ \t]*(?:[^;=()]*?\bfrom[ \t]*)?|export[ \t]+(?:\*|\{[^}]*\})[ \t]*from[ \t]*)["']([^"']+)["']|\b(?:import|require)\s*\(\s*["'`]([^"'`]+)["'`]\s*\)/g;
     let importCount = 0;
     for (const [f, s] of Object.entries(src)) {
       for (const m of s.matchAll(importRe)) {

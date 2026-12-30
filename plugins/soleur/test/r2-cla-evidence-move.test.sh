@@ -1558,26 +1558,26 @@ assert_ne 0 "$RRC" "CE18: tampered .tsr fails real offline FreeTSA verify"
 assert_has "$ERR" "reason=tsr-verify-failed" "CE18: reports reason=tsr-verify-failed"
 assert_eq "0" "$(count_s3_puts)" "CE18: 0 PUTs issued on tampered .tsr"
 
-# CE18b (#13779): valid sibling SHA-512 chain-anchor JSON (built with cla-archival-anchor.sh
-# parity for both GENESIS and chained months) is accepted by BOTH inventory and full copy,
+# CE18b (#13779): valid sibling SHA-512 chain-anchor JSON produced directly by
+# apps/cla-evidence/scripts/cla-archival-anchor.sh build (true producer->consumer parity
+# for both GENESIS and chained months) is accepted by BOTH inventory and full copy,
 # while extra-key, duplicate-key PII smuggling, and tampered chain_sha512 anchors fail closed
 # before any PUT.
 seed_canonical_legacy
-h64="$(printf 'a%.0s' {1..64})"
-h128="$(printf 'b%.0s' {1..128})"
-c128_g="$(printf 'cla-archival-anchor/v1\n2027-01\n%s\n%s\n%s\n%s\nnull\nGENESIS\n' "$h64" "$h128" "$h64" "$h128" | /usr/bin/openssl dgst -sha512 -r | /usr/bin/awk '{print $1}')"
-good_anchor="$(/usr/bin/jq -nc \
-  --arg h64 "$h64" \
-  --arg h128 "$h128" \
-  --arg c128 "$c128_g" \
-  '{anchor_yyyy_mm:"2027-01",chain_sha512:$c128,manifest_sha256:$h64,manifest_sha512:$h128,prev_chain_sha512:"GENESIS",prev_yyyy_mm:null,schema_version:"1.0",tsr_sha256:$h64,tsr_sha512:$h128}')"
-c128_c="$(printf 'cla-archival-anchor/v1\n2027-02\n%s\n%s\n%s\n%s\n2027-01\n%s\n' "$h64" "$h128" "$h64" "$h128" "$c128_g" | /usr/bin/openssl dgst -sha512 -r | /usr/bin/awk '{print $1}')"
-chained_anchor="$(/usr/bin/jq -nc \
-  --arg h64 "$h64" \
-  --arg h128 "$h128" \
-  --arg prev "$c128_g" \
-  --arg c128 "$c128_c" \
-  '{anchor_yyyy_mm:"2027-02",chain_sha512:$c128,manifest_sha256:$h64,manifest_sha512:$h128,prev_chain_sha512:$prev,prev_yyyy_mm:"2027-01",schema_version:"1.0",tsr_sha256:$h64,tsr_sha512:$h128}')"
+ce18b_ts="$SUITE_ROOT/ce18b-timestamps"
+assert_fixture_dir "$ce18b_ts"
+rm -rf "$ce18b_ts"
+mkdir -p "$ce18b_ts/2027-01" "$ce18b_ts/2027-02"
+printf '{"manifest_yyyy_mm":"2027-01","schema_version":"1.0"}\n' > "$ce18b_ts/2027-01/manifest.jsonl"
+printf '{"manifest_yyyy_mm":"2027-02","schema_version":"1.0"}\n' > "$ce18b_ts/2027-02/manifest.jsonl"
+bash "$REPO_ROOT/apps/cla-evidence/scripts/cla-archival-anchor.sh" build \
+  --yyyy-mm 2027-01 --manifest "$ce18b_ts/2027-01/manifest.jsonl" --tsr "$FIXTURE_TSR" \
+  --timestamps-dir "$ce18b_ts" --out "$ce18b_ts/2027-01/chain-anchor.json" >/dev/null
+bash "$REPO_ROOT/apps/cla-evidence/scripts/cla-archival-anchor.sh" build \
+  --yyyy-mm 2027-02 --manifest "$ce18b_ts/2027-02/manifest.jsonl" --tsr "$FIXTURE_TSR" \
+  --timestamps-dir "$ce18b_ts" --out "$ce18b_ts/2027-02/chain-anchor.json" >/dev/null
+good_anchor="$(< "$ce18b_ts/2027-01/chain-anchor.json")"
+chained_anchor="$(< "$ce18b_ts/2027-02/chain-anchor.json")"
 seed_obj legacy "timestamps/2027-01/chain-anchor-1-1.json" "$good_anchor" "application/json"
 seed_obj legacy "timestamps/2027-02/chain-anchor-2-1.json" "$chained_anchor" "application/json"
 SUT_ARGS=(inventory --side legacy --staged)
@@ -1593,11 +1593,7 @@ assert_eq 0 "$RRC" "CE18b-copy: positive copy control accepts valid GENESIS + ch
 assert_has "$OUT" "copied_count=10" "CE18b-copy: copied all 10 canonical objects including both chain-anchors"
 
 seed_canonical_legacy
-bad_anchor="$(/usr/bin/jq -nc \
-  --arg h64 "$h64" \
-  --arg h128 "$h128" \
-  --arg c128 "$c128_g" \
-  '{anchor_yyyy_mm:"2027-01",chain_sha512:$c128,extra_pii:"forbidden",manifest_sha256:$h64,manifest_sha512:$h128,prev_chain_sha512:"GENESIS",prev_yyyy_mm:null,schema_version:"1.0",tsr_sha256:$h64,tsr_sha512:$h128}')"
+bad_anchor="$(/usr/bin/jq -c '. + {extra_pii:"forbidden"}' "$ce18b_ts/2027-01/chain-anchor.json")"
 seed_obj legacy "timestamps/2027-01/chain-anchor-1-1.json" "$bad_anchor" "application/json"
 SUT_ARGS=(copy --ledger-pin "$(cur_pin)" --exclusion-manifest "$EXCL_EMPTY")
 run_sut \
@@ -1609,7 +1605,7 @@ assert_eq "0" "$(count_s3_puts)" "CE18c: 0 PUTs issued on corrupt chain-anchor J
 
 # CE18d: duplicate-key JSON PII smuggling (jq last-key-wins bypass) fails closed before any PUT
 seed_canonical_legacy
-dup_anchor="{\"anchor_yyyy_mm\":\"alice@example.com-PII\",\"anchor_yyyy_mm\":\"2027-01\",\"chain_sha512\":\"${c128_g}\",\"manifest_sha256\":\"${h64}\",\"manifest_sha512\":\"${h128}\",\"prev_chain_sha512\":\"GENESIS\",\"prev_yyyy_mm\":null,\"schema_version\":\"1.0\",\"tsr_sha256\":\"${h64}\",\"tsr_sha512\":\"${h128}\"}"
+dup_anchor="$(sed 's/"anchor_yyyy_mm": "2027-01"/"anchor_yyyy_mm": "alice@example.com-PII", "anchor_yyyy_mm": "2027-01"/' "$ce18b_ts/2027-01/chain-anchor.json")"
 seed_obj legacy "timestamps/2027-01/chain-anchor-1-1.json" "$dup_anchor" "application/json"
 SUT_ARGS=(copy --ledger-pin "$(cur_pin)" --exclusion-manifest "$EXCL_EMPTY")
 run_sut \
@@ -1621,10 +1617,7 @@ assert_eq "0" "$(count_s3_puts)" "CE18d: 0 PUTs issued on duplicate-key anchor"
 
 # CE18e: tampered chain_sha512 (valid hex but wrong digest) fails closed before any PUT
 seed_canonical_legacy
-bad_digest_anchor="$(/usr/bin/jq -nc \
-  --arg h64 "$h64" \
-  --arg h128 "$h128" \
-  '{anchor_yyyy_mm:"2027-01",chain_sha512:$h128,manifest_sha256:$h64,manifest_sha512:$h128,prev_chain_sha512:"GENESIS",prev_yyyy_mm:null,schema_version:"1.0",tsr_sha256:$h64,tsr_sha512:$h128}')"
+bad_digest_anchor="$(/usr/bin/jq -c '.chain_sha512 = ("0" * 128)' "$ce18b_ts/2027-01/chain-anchor.json")"
 seed_obj legacy "timestamps/2027-01/chain-anchor-1-1.json" "$bad_digest_anchor" "application/json"
 SUT_ARGS=(copy --ledger-pin "$(cur_pin)" --exclusion-manifest "$EXCL_EMPTY")
 run_sut \

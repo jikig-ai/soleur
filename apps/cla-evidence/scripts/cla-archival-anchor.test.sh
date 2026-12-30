@@ -828,7 +828,7 @@ for k in env:
         sys.exit(1)
 run_body = step.get("run", "")
 non_comment = "\n".join(re.sub(r"#.*$", "", ln) for ln in run_body.splitlines())
-if re.search(r"\|\|\s*(true|:)\b", non_comment):
+if re.search(r"\|\|\s*(?:true\b|:(?=\s|;|$))", non_comment):
     print("FORBIDDEN_OR_TRUE_OR_COLON", file=sys.stderr)
     sys.exit(1)
 if "cla-archival-anchor.sh" not in non_comment or "verify-chain" not in non_comment or "build" not in non_comment:
@@ -880,10 +880,22 @@ PY
 CASES=$((CASES + 1))
 rc=0
 out="$(check_workflow_wiring "$MUT_WF" 2>&1)" || rc=$?
-if [[ "$rc" -ne 0 ]]; then
-  pass "workflow mutation: deleting anchor step turns wiring guard RED"
+if [[ "$rc" -eq 1 ]] && grep -qF "MISSING_STEP" <<<"$out"; then
+  pass "workflow mutation: deleting anchor step turns wiring guard RED (MISSING_STEP)"
 else
-  fail "workflow mutation: deleting anchor step stayed green"
+  fail "workflow mutation: deleting anchor step must emit MISSING_STEP" "rc=$rc $out"
+fi
+
+# Mutation on workflow copy: appending `|| :` to verify-chain must turn check_workflow_wiring RED
+MUT_WF2="$WORK/mut-wf-colon.yml"
+sed 's/cla-archival-anchor\.sh verify-chain/cla-archival-anchor.sh verify-chain || :/' "$WORKFLOW" > "$MUT_WF2"
+CASES=$((CASES + 1))
+rc=0
+out="$(check_workflow_wiring "$MUT_WF2" 2>&1)" || rc=$?
+if [[ "$rc" -eq 1 ]] && grep -qF "FORBIDDEN_OR_TRUE_OR_COLON" <<<"$out"; then
+  pass "workflow mutation: appending || : to verify-chain turns wiring guard RED"
+else
+  fail "workflow mutation: || : must emit FORBIDDEN_OR_TRUE_OR_COLON" "rc=$rc $out"
 fi
 
 # --- Summary & anti-vacuity floor -----------------------------------------------------------------
@@ -892,7 +904,7 @@ if [[ $((PASS + FAIL)) -ne "$CASES" ]]; then
   printf 'CONSERVATION MISMATCH: pass(%d) + fail(%d) != cases(%d)\n' "$PASS" "$FAIL" "$CASES" >&2
   exit 1
 fi
-MIN_CASES=44
+MIN_CASES=45
 if [[ "$CASES" -lt "$MIN_CASES" ]]; then
   printf 'FLOOR TRIPPED: only %d cases ran, expected at least %d\n' "$CASES" "$MIN_CASES" >&2
   exit 1

@@ -63,13 +63,17 @@ reject_symlink_path() {
   while [[ "$p" != "/" && "$p" == */ ]]; do
     p="${p%/}"
   done
-  local cur="$p"
+  local cur="$p" parent=""
   while [[ -n "$cur" && "$cur" != "/" && "$cur" != "." ]]; do
     if [[ -L "$cur" ]]; then
       die 1 "refusing symlink for ${label}: ${cur}"
     fi
-    local parent
-    parent="$(dirname "$cur")"
+    parent="${cur%/*}"
+    if [[ "$parent" == "$cur" ]]; then
+      parent="."
+    elif [[ -z "$parent" ]]; then
+      parent="/"
+    fi
     [[ "$parent" != "$cur" ]] || break
     cur="$parent"
   done
@@ -118,9 +122,9 @@ validate_manifest_header() {
   local mf="$1"
   local expected_ym="$2"
   local header_line=""
-  IFS= read -r header_line < "$mf" || die 1 "manifest unreadable or empty: $mf"
+  IFS= read -r header_line < "$mf" || [[ -n "$header_line" ]] || die 1 "manifest unreadable or empty: $mf"
   if ! jq -e -n --stream '
-    [inputs | select(length == 2) | .[0]] | (length > 0) and (length == (unique | length))
+    [inputs | select(length == 2) | .[0]] | (length > 0) and all(.[]; length == 1) and (length == (unique | length))
   ' <<<"$header_line" >/dev/null 2>&1; then
     die 1 "manifest header JSON malformed or contains duplicate keys: $mf"
   fi

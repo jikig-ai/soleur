@@ -803,6 +803,7 @@ AFFECTED_PLUGINS_SOLEUR_TEST_GIT_DATA_ROOT_KEY_STATE_ACCOUNT_TEST_SH_PATHS=(
 AFFECTED_PLUGINS_SOLEUR_TEST_R2_CLA_EVIDENCE_MOVE_TEST_SH_PATHS=(
   "plugins/soleur/test/r2-cla-evidence-move.test.sh"
   "scripts/r2-cla-evidence-move.sh"  # SUT: the #13199 P6 soleur-cla-evidence R2 move & provenance wrapper
+  "apps/cla-evidence/scripts/cla-archival-anchor.sh"  # real producer invoked in CE18b for chain-anchor parity (#13779)
   "knowledge-base/engineering/operations/runbooks/r2-soleur-account-move-13199.md"  # real read: CE37 runbook parity
   "apps/cla-evidence/freetsa/cacert.pem"  # real read: offline openssl ts -verify CA
   "apps/cla-evidence/freetsa/tsa.crt"  # real read: offline openssl ts -verify TSA
@@ -6020,7 +6021,6 @@ AFFECTED_APPS_CLA_EVIDENCE_SCRIPTS_CLA_ARCHIVAL_ANCHOR_TEST_SH_PATHS=(
   "apps/cla-evidence/scripts/cla-archival-anchor.sh"
   "apps/cla-evidence/scripts/cla-archival-anchor.test.sh"
   ".github/workflows/cla-evidence-timestamp.yml"
-  "scripts/r2-cla-evidence-move.sh"
   "scripts/lib/test-affected-paths.sh"
 )
 # Keyward v2 hybrid Ed25519+ML-DSA-65 2027-06-30 deadline probe tests (#13779 / #14965).

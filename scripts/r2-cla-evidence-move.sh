@@ -1507,9 +1507,10 @@ validate_legacy_object() {
           die 1 "reason=schema-version-mismatch"
         fi
         # Recompute and verify chain_sha512 self-consistency (mirrors apps/cla-evidence/scripts/cla-archival-anchor.sh).
-        local a_m256 a_m512 a_t256 a_t512 a_pym a_pc512 a_c512 want_c512
-        IFS=$'\t' read -r a_m256 a_m512 a_t256 a_t512 a_pym a_pc512 a_c512 \
-          < <("$T_JQ" -r '[.manifest_sha256, .manifest_sha512, .tsr_sha256, .tsr_sha512, (.prev_yyyy_mm // "null"), .prev_chain_sha512, .chain_sha512] | @tsv' "$obj_f")
+        # Use command substitution + here-string (never `< <(...)`) to preserve R-8 ($! remains unset).
+        local a_tsv a_m256 a_m512 a_t256 a_t512 a_pym a_pc512 a_c512 want_c512
+        a_tsv="$("$T_JQ" -r '[.manifest_sha256, .manifest_sha512, .tsr_sha256, .tsr_sha512, (.prev_yyyy_mm // "null"), .prev_chain_sha512, .chain_sha512] | @tsv' "$obj_f")"
+        IFS=$'\t' read -r a_m256 a_m512 a_t256 a_t512 a_pym a_pc512 a_c512 <<<"$a_tsv"
         want_c512="$(printf 'cla-archival-anchor/v1\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n' \
           "$anchor_ym" "$a_m256" "$a_m512" "$a_t256" "$a_t512" "$a_pym" "$a_pc512" \
           | "$T_OPENSSL" dgst -sha512 -r | /usr/bin/awk '{print $1}')"
