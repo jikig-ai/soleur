@@ -26,3 +26,27 @@
 - constraint: Technical forks go to the CTO agent, not to me. Do not use an admin merge.
 - constraint: After each merge, comment the before and after numbers on 11556.
 - ci-is-the-gate: This machine is often overloaded: heavy suites run in CI, only light guards run here.
+
+## Review Phase
+
+- Panel head: bcd089d60fc4b7f1cd534c8fe9b035ebdd19cdf4. Tier: none (plan, reason declared). Class: code. 10 of 10 seats returned.
+- Findings: 0 P1, 1 P2, 23 P3 raw; dedup: 24 raw -> 14 unique.
+- structural-cause roll-up: the rows checked how many git processes run, not what the scan reports (TDR-1, TDR-2). test-design-reviewer found it.
+- class=sibling shapes round=0 class-fix=landed run-time-binding=yes: T5d and T5e run the real runner and check exit code, count and names.
+
+| raw finding | canonical defect key | reporting seat(s) | planned fix commit |
+|---|---|---|---|
+| TDR-1 (P2), TDR-2 | row checks the call count, not the report | test-design-reviewer | review fix commit |
+| F1, PR-4, CQA-2, TDR-3, SE-2 | `./` spelling reports every suite | architecture-strategist, pattern-recognition-specialist, code-quality-analyst, test-design-reviewer, structural-enumeration | review fix commit |
+| GHA-1, SE-4 | report says "NOT git-tracked" for a staged file | git-history-analyzer, structural-enumeration | review fix commit |
+| PR-1 | T5 wording describes the retired scan | pattern-recognition-specialist | review fix commit |
+| PR-2 (pre-existing) | registration gate header says `git ls-files` | pattern-recognition-specialist | review fix commit |
+| CQA-1 | false "double-count" reason in the lint comment | code-quality-analyst | review fix commit |
+| CQA-3 | "2 s and more" overstates the measurement | code-quality-analyst | review fix commit |
+| CQA-4 | mutant row 3 omits rows | code-quality-analyst | review fix commit |
+| F2, SE-1 | HEAD moved back mid-run is silent; plan did not say so | architecture-strategist, structural-enumeration | plan sentence |
+| PO-1 | one after-run could mislead | performance-oracle | AC7 comment quotes two or more runs |
+| GHA-2, SE-3 | quoted names, injected list with an outside directory | git-history-analyzer, structural-enumeration | wontfix: no such file or caller; the quoted name is now loud, it was silent before |
+| CS-1, CS-2 | `git` wrapper could be `GIT_TRACE` | code-simplicity-reviewer | wontfix: a wrapper counts starts without depending on the trace text |
+| PR-3, TDR-5 | block indent; floor comment has no measured count | pattern-recognition-specialist, test-design-reviewer | wontfix: both indent styles exist in the file; CI ran the floor green on the panel head |
+| TDR-4 (pre-existing) | no row covers the `find` arm or the end-of-run call | test-design-reviewer | wontfix: advisory report, and the plan keeps this change small |

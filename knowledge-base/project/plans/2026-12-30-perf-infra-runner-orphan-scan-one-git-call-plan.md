@@ -99,12 +99,14 @@ the scan. If git ever returned a partial listing, the missing suites would be re
 | `git cat-file --batch-check` once | Works, but needs its own exit-code and line-count checks for P4. |
 | Second `git ls-tree` plus `comm` | Repeats a call the runner has already made. |
 
-**Differences to accept. All are loud or advisory, and only the first can happen in normal use:**
+**Differences to accept. Only the first can happen in normal use, and only its reverse is silent:**
 
 - The scan at the end of a full run now compares with HEAD as it was at the start. A suite committed while a long local
   run is going is reported once as untracked. That run did not execute it either.
-- `SOLEUR_INFRA_DIR=./apps/...` would report every suite as untracked, because `find` keeps the `./` and git drops it.
-  The seam is documented as repo-relative or absolute, and the error is loud.
+  The reverse is silent: a suite dropped from HEAD during the run but left on disk is not named until the next run (found
+  in review).
+- (Closed in review.) `SOLEUR_INFRA_DIR=./apps/...` would have reported every suite as untracked, because `find` keeps
+  the `./` and git drops it. The lookup now strips it, and T5d covers that spelling.
 - A tracked suite with a non-ASCII name would now be reported. Git quotes such names, so the runner never derives the
   suite; today that is silent. No such file exists.
 - `INFRA_ORPHAN_LIST` with real entries plus an **outside** `SOLEUR_INFRA_DIR` compares against the fixture's `find`
@@ -132,7 +134,8 @@ the scan. If git ever returned a partial listing, the missing suites would be re
     `2>/dev/null` to `yes "$pad_line"`, plus its one-line comment naming #13060.
 - `scripts/lint-orphan-test-suites.sh`
   - Comment only: reason (2) for `INFRA_ORPHAN_LIST=/dev/null`, "It costs per-candidate `git` calls", becomes false with
-    this PR. Drop it and keep reason (1), the double count.
+    this PR. Review found reason (1), the double count, false as well: the lint reads only the `Derived` and `SKIP`
+    lines. The comment now says that nothing there reads the section.
 
 No new suite, no table edit, no change to a timeout or bound.
 
@@ -164,11 +167,13 @@ branches: the injected list, the outside-directory NOTE, and `find`.
 
 **Rows.**
 
-- T5d: the injected list holds one tracked suite in relative spelling, the same suite in absolute spelling, and the
-  untracked fixture. The report must say 1 suite and name the fixture.
+- T5d: the injected list holds one tracked suite in relative, absolute and `./` spelling, one dedicated suite (derived but
+  not executed here), and an untracked path with the same basename as the tracked suite. The report must say 1 suite and
+  name that path.
 - T5e: a `git` wrapper first on `PATH` counts calls. The count for 1 tracked plus 1 untracked candidate must be above
   zero and equal to the count for 20 plus 20. Both kinds are needed: a call made only on a hit, or only on a miss, would
-  otherwise get through.
+  otherwise get through. Each run must also exit 0, count its untracked candidates and name every one (added in review:
+  mutants 7, 8 and 10 passed all six rows before).
 - T5f: the same wrapper makes `ls-tree` fail. `--list` must exit 2 and print "derived ZERO suites", because the runner
   uses exit 2 for other refusals too.
 - T5g: the fixture is staged in a **private copy** of the index (`GIT_INDEX_FILE` in the suite's temp directory). The row
@@ -187,13 +192,17 @@ start of a line as an unprotected write. A tested copy of the block is in
 |---|---|---|
 | 1 | Remove the `$ROOT/` strip | T5d |
 | 2 | Look nothing up, so every candidate is reported | T5d |
-| 3 | Return early, so nothing is ever reported (the scan's own dispatch) | T5a, T5d, T5g |
+| 3 | Return early, so nothing is ever reported (the scan's own dispatch) | T5a, T5b, T5d, T5e, T5g |
 | 4 | Derive from `git ls-files` (the index) instead of `git ls-tree HEAD` | T5f, T5g |
 | 5 | Fall back to `git ls-files` when `git ls-tree` fails | T5f only |
 | 6 | Add a git call for each untracked candidate, or for each tracked one | T5e |
+| 7 | Fill the lookup from `SUITES` (the execute set) instead of `ALL_SUITES` | T5d, T5e |
+| 8 | Look up the basename instead of the path | T5d |
+| 9 | Remove the `./` strip | T5d |
+| 10 | Print only the first untracked suite, or a fixed count of 1 | T5e |
 
 **Harness rows.** Removing one of the four rows drops the parent count below the floor of 140. The must-pass input that
-is not the canonical one is the absolute spelling in T5d. T5e requires a count above zero, so a wrapper that is never
+is not the canonical one is the absolute or `./` spelling in T5d. T5e requires a count above zero, so a wrapper that is never
 called fails it. A corrupt private index fails T5g (measured).
 
 **Anchor.** The rows compare with the repository's real HEAD, not with a stored value.

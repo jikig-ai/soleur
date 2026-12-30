@@ -165,7 +165,7 @@ SOLEUR_INFRA_DIR="$TMP/does-not-exist" bash "$SUT" --list >/dev/null 2>&1 || rc_
 if (( rc_missing == 2 )); then ok "T4: missing suite directory exits 2"
 else no "T4: missing suite directory exited $rc_missing, expected 2"; fi
 
-# ── T5: the orphan scan reports suites nothing references ─────────────────────
+# ── T5: the orphan scan reports suites HEAD does not hold ─────────────────────
 # Asserted against an INJECTED candidate list rather than a file created in the live
 # `apps/web-platform/infra/` directory (#7376).
 #
@@ -185,12 +185,12 @@ printf '%s\n' "$ORPHAN_FIXTURE" > "$TMP/orphan-candidates.txt"
 OUT_ORPH="$(INFRA_ORPHAN_LIST="$TMP/orphan-candidates.txt" timeout 60 bash "$SUT" --list 2>&1)"
 
 if printf '%s\n' "$OUT_ORPH" | grep -cF "zzz-orphan-fixture-not-on-disk.test.sh" >/dev/null; then
-  ok "T5a: orphan scan reports an unreferenced suite"
+  ok "T5a: orphan scan reports a suite HEAD does not hold"
 else
-  no "T5a: orphan scan missed a suite nothing references"
+  no "T5a: orphan scan missed a suite HEAD does not hold"
 fi
 
-if printf '%s\n' "$OUT_ORPH" | grep -c 'NOT git-tracked' >/dev/null; then
+if printf '%s\n' "$OUT_ORPH" | grep -c 'NOT committed' >/dev/null; then
   ok "T5b: untracked-suite scan explains what the list means"
 else
   no "T5b: untracked-suite scan printed no explanation"
@@ -199,18 +199,22 @@ fi
 # T5d-T5g: the scan reports exactly what HEAD does not hold, without a git process per candidate.
 # Parent only: a mutation child would pay for them and no matrix row targets them.
 if [[ -z "${SOLEUR_MUTATION_CHILD:-}" ]]; then
-# T5d: a tracked suite is never reported, whether its path is relative or absolute.
+# T5d: a committed suite is never reported, in any spelling of its path, nor is one this runner
+# derives but does not execute. An uncommitted suite is reported even if it shares a basename.
 T5_KNOWN="apps/web-platform/infra/run-registered-suites.test.sh"
-printf '%s\n' "$T5_KNOWN" "$ROOT/$T5_KNOWN" "$ORPHAN_FIXTURE" > "$TMP/orphan-mixed.txt"
+T5_DEDICATED="apps/web-platform/infra/bastion-runcmd-rehearsal.test.sh"
+T5_TWIN="apps/web-platform/infra/zzz/${T5_KNOWN##*/}"
+printf '%s\n' "$T5_KNOWN" "$ROOT/$T5_KNOWN" "./$T5_KNOWN" "$T5_DEDICATED" "$T5_TWIN" > "$TMP/orphan-mixed.txt"
 T5_OUT="$(INFRA_ORPHAN_LIST="$TMP/orphan-mixed.txt" timeout 60 bash "$SUT" --list 2>&1)"
 T5_OUT="${T5_OUT#*Execute set:}"
-if [[ "$T5_OUT" == *"NOTE: 1 suite(s) on disk"*"$ORPHAN_FIXTURE"* ]]; then
-  ok "T5d: only the suite HEAD does not hold is reported (relative and absolute paths)"
+if [[ "$T5_OUT" == *"NOTE: 1 suite(s) on disk"*"$T5_TWIN"* ]]; then
+  ok "T5d: only the suite HEAD does not hold is reported (relative, absolute and ./ paths)"
 else
   no "T5d: the scan did not report exactly the one untracked suite"$'\n'"$T5_OUT"
 fi
 
-# T5e: 1+1 and 20+20 candidates (tracked + untracked) start the same number of git processes.
+# T5e: 1+1 and 20+20 candidates (tracked + untracked) start the same number of git processes,
+# and each run counts and names every untracked one.
 mkdir -p "$TMP/t5bin"
 cat > "$TMP/t5bin/git" <<'EOF'
 #!/usr/bin/env bash
@@ -221,17 +225,23 @@ EOF
 chmod +x "$TMP/t5bin/git"
 T5_REAL_GIT="$(command -v git)"; export T5_REAL_GIT
 mapfile -t T5_TRACKED < <(git ls-files 'apps/web-platform/infra/*.test.sh')
+T5_BAD=""
 for n in 1 20; do
   { printf '%s\n' "${T5_TRACKED[@]:0:n}"; seq -f 'apps/web-platform/infra/zzz-%g.test.sh' "$n"; } > "$TMP/orphan-$n.txt"
   : > "$TMP/calls-$n"
-  T5_GIT_LOG="$TMP/calls-$n" PATH="$TMP/t5bin:$PATH" INFRA_ORPHAN_LIST="$TMP/orphan-$n.txt" \
-    timeout 60 bash "$SUT" --list >/dev/null 2>&1
+  rc5=0
+  T5_OUT="$(T5_GIT_LOG="$TMP/calls-$n" PATH="$TMP/t5bin:$PATH" INFRA_ORPHAN_LIST="$TMP/orphan-$n.txt" \
+    timeout 60 bash "$SUT" --list 2>&1)" || rc5=$?
+  T5_NAMED="$(grep -c '^  apps/web-platform/infra/zzz-' <<<"$T5_OUT" || true)"
+  if (( rc5 != 0 || T5_NAMED != n )) || [[ "$T5_OUT" != *"NOTE: $n suite(s) on disk"* ]]; then
+    T5_BAD+=" [$n untracked: exit $rc5, $T5_NAMED named]"
+  fi
 done
 T5_C1=$(wc -l < "$TMP/calls-1"); T5_C20=$(wc -l < "$TMP/calls-20")
-if (( T5_C1 > 0 && T5_C1 == T5_C20 )); then
+if (( T5_C1 > 0 && T5_C1 == T5_C20 )) && [[ -z "$T5_BAD" ]]; then
   ok "T5e: the scan starts no git process per candidate ($T5_C1 calls for 2 and for 40 candidates)"
 else
-  no "T5e: git calls grow with the candidates: $T5_C1 for 2, $T5_C20 for 40"
+  no "T5e: $T5_C1 git calls for 2 candidates, $T5_C20 for 40 (must be equal); wrong reports:${T5_BAD:- none}"
 fi
 
 # T5f: a failing listing stops the run. It must not read as "every suite is untracked" or "none is".

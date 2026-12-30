@@ -822,18 +822,19 @@ export SOLEUR_SUITE_TIMEOUT_DEFAULT
 #
 # INFRA_ORPHAN_LIST is a TEST SEAM (#7376) that injects the CANDIDATE list only.
 # The check itself, a lookup in ALL_SUITES, still runs for real. It starts no git
-# process: one per candidate cost 2 s and more on every call. The seam exists because
+# process: one per candidate cost about 2 s on every call. The seam exists because
 # creating an untracked file in the LIVE infra directory mid-run collides with
 # sibling suites reading that directory (#7376).
 report_orphans() {
-  local f
+  local f key
   local -a orphans
   local -A in_head=()
   for f in "${ALL_SUITES[@]}"; do in_head["$f"]=1; done
   mapfile -t orphans < <(
     while IFS= read -r f; do
       [[ -n "$f" ]] || continue
-      [[ -n "${in_head["${f#"$ROOT"/}"]:-}" ]] || printf '%s\n' "$f"
+      key="${f#"$ROOT"/}"   # HEAD's paths are relative to the root and have no leading ./
+      [[ -n "${in_head["${key#./}"]:-}" ]] || printf '%s\n' "$f"
     done < <(
       if [[ -n "${INFRA_ORPHAN_LIST:-}" ]]; then
         sort -u -- "$INFRA_ORPHAN_LIST"
@@ -850,7 +851,7 @@ report_orphans() {
   )
   (( ${#orphans[@]} > 0 )) || return 0
   echo ""
-  echo "NOTE: ${#orphans[@]} suite(s) on disk are NOT git-tracked — nothing runs them,"
+  echo "NOTE: ${#orphans[@]} suite(s) on disk are NOT committed — nothing runs them,"
   echo "      in CI or here (commit them, or they exist on exactly one machine):"
   printf '  %s\n' "${orphans[@]}"
 }
