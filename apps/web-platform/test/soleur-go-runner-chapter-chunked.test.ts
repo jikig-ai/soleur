@@ -38,6 +38,7 @@ import {
   beforeEach,
   afterEach,
 } from "vitest";
+import { join } from "node:path";
 import type {
   SDKUserMessage,
   SDKAssistantMessage,
@@ -65,6 +66,11 @@ vi.mock("node:fs/promises", () => ({
   readFile: readFileSpy,
 }));
 
+// The spy gets the absolute path of the file that is read.
+vi.mock("@/server/kb-open", () => ({
+  readKbFile: (kbRoot: string, relativePath: string) => readFileSpy(join(kbRoot, relativePath)),
+}));
+
 // Replicate the real pdf-text-extract ChapterIndex type at the
 // import boundary so we keep type discipline without pulling in
 // the heavy pdfjs-dist module at test time.
@@ -89,6 +95,9 @@ import {
 } from "@/server/soleur-go-runner";
 import type { ConversationRouting } from "@/server/conversation-routing";
 import { stoppedTurnCopy } from "@/server/chat-turn-stop";
+import { PendingPromptRegistry } from "@/server/pending-prompt-registry";
+import { wrapUserInput } from "@/server/prompt-injection-wrap";
+import { UNTRUSTED_PREAMBLES } from "@/server/untrusted-content";
 import {
   createMockQueryLean as createMockQuery,
   makeAssistant as sharedMakeAssistant,
@@ -883,5 +892,364 @@ describe("soleur-go-runner chapter-chunked dispatch (Phase 3.B)", () => {
     await flushMicrotasks(12);
     expect(sawActiveInStaleResume).toBe(false);
     runner.closeAllForShutdown();
+  });
+});
+
+// #14871: the document is resolved only when the Query starts, so in production every later message comes without the document
+// fields. The chapters of the first message stay in use. These cases send messages that way and read what the agent is given.
+describe("follow-ups on a chapter-chunked PDF, as production sends them (#14871)", () => {
+  beforeEach(() => {
+    for (const spy of [selectChapterSpy, readFileSpy, extractPdfTextSpy, reportSilentFallbackSpy, warnSilentFallbackSpy]) spy.mockReset();
+    readFileSpy.mockResolvedValue(Buffer.from("pdf"));
+    extractPdfTextSpy.mockImplementation(async (_pdf, _cap, { startPage, endPage }) => ({
+      text: textOf(startPage, endPage),
+      truncated: false,
+      pageCount: endPage - startPage + 1,
+    }));
+  });
+
+  const ROUTING_COST = 0.002;
+  const AMBIGUOUS = { kind: "ambiguous", routingCostUsd: ROUTING_COST };
+  const pick = (chapterNumber: number) => ({ kind: "selected", chapterIndex: chapterNumber - 1, routingCostUsd: ROUTING_COST });
+  const ROUTER_ERROR = { kind: "router-error", reason: "empty reply", routingCostUsd: ROUTING_COST };
+  const ROUTER_STOPPED = {
+    ...ROUTER_ERROR,
+    stopped: { outcome: "refused", account: null, failed: true, model: "m", stopReason: "refusal", category: null, fellBack: false, apiStatus: null, vendorText: null },
+  };
+
+  /** 100 characters for each page, so that the amount of chapter text can be counted. */
+  const textOf = (startPage: number, endPage: number) =>
+    Array.from({ length: endPage - startPage + 1 }, (_, i) => `page ${startPage + i} `.padEnd(100, "x")).join("");
+  const words = (question: string) => wrapUserInput(question, "command_center");
+  const withChapter = (chapterNumber: number, question: string, label = false) => {
+    const { title, startPage, endPage } = SAMPLE_CHAPTERS[chapterNumber - 1]!;
+    return [
+      ...(label ? [UNTRUSTED_PREAMBLES.document] : []),
+      `Chapter ${chapterNumber}: ${title} (pages ${startPage}-${endPage})`,
+      "<document>",
+      textOf(startPage, endPage),
+      "</document>",
+      `User question: ${question}`,
+    ].join("\n");
+  };
+  const prefix = (chapterNumber: number) => `[Answering from chapter ${chapterNumber}: "${SAMPLE_CHAPTERS[chapterNumber - 1]!.title}"]\n\n`;
+  const reports = (op: string) => reportSilentFallbackSpy.mock.calls.filter(([, report]) => report.op === op);
+
+  type Deps = Parameters<typeof createSoleurGoRunner>[0];
+
+  /** `ask` sends a message, the first with the document and the others without; `route` is the reply of the routing step. */
+  async function pdfConversation({ labelAsData = false, deps = {}, first = {} }: { labelAsData?: boolean; deps?: Partial<Deps>; first?: object } = {}) {
+    const mock = createMockQuery();
+    const given: Array<{ id: string | undefined; text: string }> = [];
+    const queryFactory: QueryFactory = ({ prompt }) => {
+      void (async () => {
+        for await (const m of prompt as AsyncIterable<SDKUserMessage>) {
+          const { content } = m.message as { content: string | Array<{ text: string }> };
+          given.push({ id: m.uuid, text: typeof content === "string" ? content : content.map((b) => b.text).join("\n") });
+        }
+      })();
+      return mock.query;
+    };
+    const runner = createSoleurGoRunner({ queryFactory, now: () => 0, ...deps });
+    let warm = false;
+    const ask = (question: string) => {
+      const ends: Array<Record<string, unknown>> = [];
+      const events = { ...makeEvents(), onTextTurnEnd: (t?: object) => void ends.push({ ...t }) };
+      const base = baseDispatchArgs("c-follow", question, events);
+      const document = { documentExtractMeta: { ...base.documentExtractMeta, labelAsData }, ...first };
+      const none = { artifactPath: undefined, documentKind: undefined, documentExtractMeta: undefined };
+      let reply!: (r: unknown) => void;
+      selectChapterSpy.mockReturnValueOnce(new Promise((r) => (reply = r)));
+      void runner.dispatch({ ...base, ...(warm ? none : document) });
+      warm = true;
+      const route = async (result: unknown) => {
+        reply(result);
+        await flushMicrotasks(30);
+      };
+      return { ends, text: events._text, ended: events._ended, route };
+    };
+    const emit = async (message: unknown) => {
+      mock.emit(message as never);
+      await flushMicrotasks(30);
+    };
+    const say = (text: string) => emit(makeAssistant(text));
+    /** The answer to the messages with these places on the input stream has ended. */
+    const finish = (...places: number[]) => emit({ ...makeResult(0), user_message_uuids: places.map((n) => given[n]?.id) });
+    const refuse = (...places: number[]) =>
+      emit({ ...makeResult(0), is_error: true, stop_reason: "refusal", user_message_uuids: places.map((n) => given[n]?.id) });
+    /** A message, its routing and its whole answer. */
+    const exchange = async (question: string, result: unknown) => {
+      const m = ask(question);
+      await m.route(result);
+      await say(`Answer to: ${question}`);
+      await finish(given.length - 1);
+      return m;
+    };
+    return { runner, given, ask, emit, say, finish, refuse, exchange };
+  }
+
+  const chapterCharacters = (texts: string[]) =>
+    texts.reduce((n, t) => n + (/<document>\n([\s\S]*)\n<\/document>/.exec(t)?.[1]?.length ?? 0), 0);
+
+  it.each([
+    ["off", false],
+    ["on", true],
+  ])("F1 — four messages, label %s: a new chapter is sent with its question, the same one is not sent again", async (_n, labelAsData) => {
+    const t = await pdfConversation({ labelAsData });
+    const one = await t.exchange("What are the layers?", pick(2));
+    const two = await t.exchange("And how do they talk?", pick(2));
+    const three = await t.exchange("How do users sign in?", pick(3));
+    const four = await t.exchange("Why?", AMBIGUOUS);
+
+    // First, because a failure prints the measurement: on the runner before #14871 it is the "before" column of the PR.
+    const texts = t.given.map((g) => g.text);
+    expect({
+      routingCalls: selectChapterSpy.mock.calls.length,
+      fileReads: readFileSpy.mock.calls.length,
+      chapterCharacters: chapterCharacters(texts),
+      chaptersSent: texts.map((text) => /^Chapter (\d+):/m.exec(text)?.[1] ?? "words only"),
+      answers: [one, two, three, four].map((m) => m.text.at(-1)),
+    }).toEqual({
+      routingCalls: 4,
+      fileReads: 2,
+      chapterCharacters: 3_500 + 5_500,
+      chaptersSent: ["2", "words only", "3", "words only"],
+      answers: [
+        `${prefix(2)}Answer to: What are the layers?`,
+        `${prefix(2)}Answer to: And how do they talk?`,
+        `${prefix(3)}Answer to: How do users sign in?`,
+        "Answer to: Why?",
+      ],
+    });
+    expect(texts).toEqual([
+      withChapter(2, "What are the layers?", labelAsData),
+      words("And how do they talk?"),
+      withChapter(3, "How do users sign in?", labelAsData),
+      words("Why?"),
+    ]);
+    for (const [routed] of selectChapterSpy.mock.calls) expect(routed).toMatchObject({ outline: SAMPLE_CHAPTERS, labelAsData });
+    expect(selectChapterSpy.mock.calls.map(([c]) => c.conversationCostState.totalCostUsd)).toEqual(
+      [0, 1, 2, 3].map((n) => expect.closeTo(n * ROUTING_COST, 6)),
+    );
+    expect(reportSilentFallbackSpy).not.toHaveBeenCalled();
+    expect([one, two, three, four].flatMap((m) => m.ended)).toEqual([]);
+  });
+
+  describe.each([
+    ["without a turn end", ROUTER_ERROR, "chapter-router-error"],
+    ["with a turn that stopped", ROUTER_STOPPED, "chat-turn-stop"],
+  ])("F2 — the routing step fails on a follow-up, %s", (_n, failure, op) => {
+    it("the message goes to the agent, the failure is reported and its cost counted", async () => {
+      const t = await pdfConversation();
+      await t.exchange("one", pick(2));
+      const two = t.ask("two");
+      await two.route(failure);
+      expect(t.given.map((g) => g.text)).toEqual([withChapter(2, "one"), words("two")]);
+      expect([two.text, two.ends, two.ended]).toEqual([[], [], []]);
+      expect(reports(op)).toHaveLength(1);
+      if (op === "chapter-router-error") expect(reports(op)[0]![1].extra).toMatchObject({ followUp: true });
+      await t.say("Answer two");
+      await t.finish(1);
+      expect(two.text).toEqual(["Answer two"]);
+      await t.exchange("three", AMBIGUOUS);
+      expect(selectChapterSpy.mock.calls[2]![0].conversationCostState.totalCostUsd).toBeCloseTo(2 * ROUTING_COST, 6);
+    });
+
+    it("at the cost cap it is held back, not sent", async () => {
+      const prompts: unknown[] = [];
+      const t = await pdfConversation({ deps: cappedAt(ROUTING_COST * 1.5, prompts) });
+      await t.exchange("one", pick(2));
+      await t.ask("two").route(failure);
+      expect(t.given).toHaveLength(1);
+      expect(prompts).toHaveLength(1);
+      expect(t.runner.applyCostCapRaise({ conversationId: "c-follow", response: raiseOption(prompts) })).toBe(true);
+    });
+  });
+
+  const cappedAt = (usd: number, prompts: unknown[]): Partial<Deps> => ({
+    defaultCostCaps: { perWorkflow: {}, default: usd },
+    pendingPrompts: new PendingPromptRegistry(),
+    emitInteractivePrompt: (_user, event) => void prompts.push(event.payload),
+  });
+  const raiseOption = (prompts: unknown[]) => (prompts.at(-1) as { options: string[] }).options.find((o) => o.startsWith("Raise"))!;
+
+  it("F2 — a routing step that outlives an answer does not take the answer's cost off the total", async () => {
+    const prompts: unknown[] = [];
+    const t = await pdfConversation({ deps: cappedAt(5, prompts) });
+    await t.ask("one").route(pick(2));
+    const two = t.ask("two");
+    await t.emit({ ...makeResult(4), user_message_uuids: [t.given[0]!.id] });
+    // What `selectChapter` saw when it started: none of the answer's cost.
+    await two.route({ kind: "cost-cap-hit", cap: 3, totalCostUsd: 3.5 });
+    expect((prompts.at(-1) as { question: string }).question).toContain("spent $4.00");
+  });
+
+  it.each([
+    ["a compaction", (t: Awaited<ReturnType<typeof pdfConversation>>) => t.emit({ type: "system", subtype: "compact_boundary" })],
+    [
+      "a failed turn",
+      async (t: Awaited<ReturnType<typeof pdfConversation>>) => {
+        await t.ask("fails").route(AMBIGUOUS);
+        await t.refuse(1);
+      },
+    ],
+  ])("F3 — after %s the same chapter is sent again", async (_n, interrupt) => {
+    const t = await pdfConversation();
+    await t.exchange("one", pick(2));
+    await interrupt(t);
+    await t.exchange("again", pick(2));
+    expect(t.given.at(-1)!.text).toBe(withChapter(2, "again"));
+    await t.exchange("and again", pick(2));
+    expect(t.given.at(-1)!.text).toBe(words("and again"));
+  });
+
+  const stoppedEnd = { authFailure: false, failed: true, stopped: true };
+
+  it("F4 — a message that is sent while an answer runs does not change the chapter that answer names", async () => {
+    const t = await pdfConversation();
+    const one = t.ask("one");
+    await one.route(pick(2));
+    const two = t.ask("two");
+    await two.route(pick(3));
+    await t.say("The first answer");
+    expect(two.text).toEqual([`${prefix(2)}The first answer`]);
+    await t.refuse(0);
+    expect(two.ends).toEqual([{ ...stoppedEnd, replaced: true }]);
+    await t.say("The second answer");
+    expect(two.text.at(-1)).toBe(`${prefix(3)}The second answer`);
+    await t.refuse(1);
+    expect(two.ends.at(-1)).toEqual({ ...stoppedEnd, status: "waiting_for_user" });
+  });
+
+  it.each([
+    ["on another chapter", pick(2), prefix(2), withChapter(2, "one")],
+    ["without a chapter", AMBIGUOUS, "", words("one")],
+  ])("F4 — also when the later message is sent first, the earlier one %s: each result ends its own message only", async (_n, routed, label, sent) => {
+    const t = await pdfConversation();
+    await t.exchange("zero", AMBIGUOUS);
+    await t.exchange("start", pick(1));
+    const before = t.given.length;
+    const [one, two] = [t.ask("one"), t.ask("two")];
+    await two.route(pick(3));
+    await one.route(routed);
+    expect(t.given.slice(before).map((g) => g.text)).toEqual([withChapter(3, "two"), sent]);
+    await t.say("The answer to two");
+    expect(two.text.at(-1)).toBe(`${prefix(3)}The answer to two`);
+    await t.refuse(before);
+    // "one" still waits, so this is not the end of the conversation's work: no status.
+    expect(two.ends).toEqual([stoppedEnd]);
+    await t.say("The answer to one");
+    expect(two.text.at(-1)).toBe(`${label}The answer to one`);
+    await t.refuse(before + 1);
+    expect(two.ends.at(-1)).toEqual({ ...stoppedEnd, status: "waiting_for_user" });
+  });
+
+  const unreadable = Object.assign(new Error("EACCES"), { code: "EACCES" });
+  const missing = Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+
+  it.each([
+    ["cannot be extracted", () => extractPdfTextSpy.mockResolvedValueOnce({ error: "parse_error" }), "chapter-slice-parse_error"],
+    ["cannot be read", () => readFileSpy.mockRejectedValueOnce(unreadable), "chapter-readfile-other"],
+  ])("F5 — a follow-up whose chapter %s goes to the agent with a note and without a chapter label", async (_n, arrange, op) => {
+    const t = await pdfConversation();
+    await t.exchange("one", pick(2));
+    arrange();
+    const two = t.ask("two");
+    await two.route(pick(3));
+    expect(t.given).toHaveLength(2);
+    const { text } = t.given[1]!;
+    expect(text.endsWith(words("two"))).toBe(true);
+    const note = text.slice(0, -words("two").length);
+    expect(note).toMatch(/could not be loaded/);
+    expect(note).not.toContain("Authentication");
+    expect(two.text).toEqual([]);
+    expect(reports(op)[0]![1].extra).toMatchObject({ followUp: true });
+    await t.say("Answer two");
+    expect(two.text).toEqual(["Answer two"]);
+    await t.finish(1);
+    // Not refunded, and the chapter that the agent does have is still known.
+    await t.exchange("three", pick(2));
+    expect(selectChapterSpy.mock.calls[2]![0].conversationCostState.totalCostUsd).toBeCloseTo(2 * ROUTING_COST, 6);
+    expect(t.given[2]!.text).toBe(words("three"));
+  });
+
+  it("F5 — a deleted PDF: our text once, and the message after it goes to the agent", async () => {
+    const t = await pdfConversation();
+    await t.exchange("one", pick(2));
+    readFileSpy.mockRejectedValueOnce(missing);
+    const two = t.ask("two");
+    await two.route(pick(3));
+    expect(two.text).toEqual([expect.stringContaining("was deleted")]);
+    const three = t.ask("three");
+    await three.route(AMBIGUOUS);
+    expect(t.given.map((g) => g.text)).toEqual([withChapter(2, "one"), words("three")]);
+    expect(three.text).toEqual([]);
+  });
+
+  it.each([
+    ["cannot be extracted", () => extractPdfTextSpy.mockResolvedValueOnce({ error: "parse_error" }), true],
+    ["was deleted", () => readFileSpy.mockRejectedValueOnce(missing), false],
+  ])("F5 — a running answer keeps its label and ends when the next chapter %s", async (_n, arrange, sent) => {
+    const t = await pdfConversation();
+    await t.ask("one").route(pick(2));
+    arrange();
+    const two = t.ask("two");
+    await two.route(pick(3));
+    await t.say("The first answer");
+    expect(two.text.at(-1)).toBe(`${prefix(2)}The first answer`);
+    await t.refuse(0);
+    expect(two.ends.at(-1)).toEqual({ ...stoppedEnd, ...(sent ? { replaced: true } : { status: "waiting_for_user" }) });
+  });
+
+  it("F6 — a follow-up that was held back at the cap is sent after the raise, also when no chapter is named", async () => {
+    const prompts: unknown[] = [];
+    const t = await pdfConversation({ deps: cappedAt(ROUTING_COST / 2, prompts) });
+    await t.exchange("one", pick(2));
+    const two = t.ask("two");
+    await flushMicrotasks(30);
+    expect(t.given).toHaveLength(1);
+    selectChapterSpy.mockReset().mockResolvedValueOnce(AMBIGUOUS);
+    t.runner.applyCostCapRaise({ conversationId: "c-follow", response: raiseOption(prompts) });
+    await flushMicrotasks(30);
+    expect(t.given.map((g) => g.text)).toEqual([withChapter(2, "one"), words("two")]);
+    expect(two.text.join()).not.toContain("which chapter");
+  });
+
+  it("F7 — the first message still gets the question which chapter; the next one always goes to the agent", async () => {
+    const t = await pdfConversation();
+    const one = t.ask("one");
+    await one.route(AMBIGUOUS);
+    expect(one.text).toEqual([expect.stringContaining("which chapter")]);
+    expect(t.given).toEqual([]);
+    const two = t.ask("two");
+    await two.route(AMBIGUOUS);
+    expect(two.text).toEqual([]);
+    expect(t.given.map((g) => g.text)).toEqual([words("two")]);
+    await t.ask("three").route(pick(3));
+    expect(selectChapterSpy.mock.calls[2]![0].conversationCostState.totalCostUsd).toBeCloseTo(2 * ROUTING_COST, 6);
+    expect(t.given[1]!.text).toBe(withChapter(3, "three"));
+  });
+
+  it("F8 — without a workspace there is no knowledge base to read from: no chapters, and a report", async () => {
+    const t = await pdfConversation({ first: { workspacePath: undefined } });
+    await t.ask("one").route(pick(2));
+    await t.ask("two").route(pick(2));
+    expect(t.given.map((g) => g.text)).toEqual([words("one"), words("two")]);
+    expect(selectChapterSpy).not.toHaveBeenCalled();
+    expect(reports("chapter-context-no-workspace")).toHaveLength(1);
+  });
+
+  it("a follow-up is neither sent nor held back after the conversation was closed while its chapter was read", async () => {
+    const prompts: unknown[] = [];
+    const t = await pdfConversation({ deps: cappedAt(ROUTING_COST * 1.5, prompts) });
+    await t.exchange("one", pick(2));
+    let extracted!: (r: unknown) => void;
+    extractPdfTextSpy.mockReturnValueOnce(new Promise((r) => (extracted = r)));
+    await t.ask("two").route(pick(3));
+    t.runner.closeConversation("c-follow");
+    extracted({ error: "parse_error" });
+    await flushMicrotasks(30);
+    expect(t.given).toHaveLength(1);
+    expect(prompts).toEqual([]);
   });
 });

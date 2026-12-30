@@ -43,7 +43,6 @@ import type {
 
 import { randomUUID, type UUID } from "crypto";
 import path from "path";
-import { readFile } from "node:fs/promises";
 import { mintPromptId, mintConversationId } from "@/lib/branded-ids";
 import type { PromptId } from "@/lib/branded-ids";
 // Type-only reverse-direction reference for the bidirectional cardinality
@@ -57,6 +56,7 @@ import {
   type ConversationRouting,
   type WorkflowName,
 } from "./conversation-routing";
+import { readKbFile } from "./kb-open";
 import { wrapUserInput, sanitizePromptIdentifier } from "./prompt-injection-wrap";
 export { sanitizePromptIdentifier } from "./prompt-injection-wrap";
 import {
@@ -1893,19 +1893,44 @@ function createPushQueue<T>(): PushQueue<T> {
 // --- Active Query state -----------------------------------------------
 
 /**
- * A warm Query is idle when no user prompt, parked message, cost-cap prompt or turn hard cap holds it (isWarmQueryIdle).
+ * A warm Query is idle when no user prompt, parked message, cost-cap prompt or turn hard cap holds it, and no message is waiting for
+ * its PDF chapter to be picked (isWarmQueryIdle). A message that the SDK has is not counted: its turn arms the hard cap.
  * @internal exported for the per-clause unit rows: through the real runner a cap prompt also sets awaitingUser and a
  * parked message always comes with a cap prompt, so a single clause cannot be isolated there.
  */
 export function warmQueryStateIsIdle(
-  state: Pick<ActiveQuery, "awaitingUser" | "parkedUserMessage" | "capPromptId" | "turnHardCap">,
+  state: Pick<ActiveQuery, "awaitingUser" | "parkedUserMessage" | "capPromptId" | "turnHardCap" | "unanswered">,
 ): boolean {
   return (
     !state.awaitingUser &&
     state.parkedUserMessage === null &&
     state.capPromptId === null &&
-    state.turnHardCap === null
+    state.turnHardCap === null &&
+    ![...state.unanswered.values()].includes("routing")
   );
+}
+
+/** The PDF chapter that a message was sent with, or that the agent already had for it. */
+interface SentChapter {
+  displayNumber: number;
+  title: string;
+  /** The `[Answering from chapter <N>: "<title>"]` prefix is on the first text of the answer. */
+  prefixEmitted: boolean;
+  /** Only for several PDFs at once (KD-6). */
+  documentTitle: string | null;
+}
+
+/** The chapters of the PDF that a conversation is about. */
+interface ChapterChunkedContext {
+  fullPath: string;
+  /** The knowledge base that `fullPath` is read from. */
+  kbRoot: string;
+  outline: ChapterIndex[];
+  documentTitle: string;
+  /** Required, so a build site that forgets it does not compile (#10194). */
+  labelAsData: boolean;
+  /** The chapter whose text the agent got last. `null`: none, or it may no longer have it (compaction, failed turn). */
+  lastSentIndex: number | null;
 }
 
 interface ActiveQuery {
@@ -2021,36 +2046,17 @@ interface ActiveQuery {
   pausedAt: number | null;
   totalPausedMs: number;
   /**
-   * #3436 Phase 3.B — chapter-chunked PDF context. Set on session
-   * creation when `args.documentExtractMeta.chapters` is populated.
-   * `fullPath` is sourced from `args.workspacePath + args.artifactPath`
-   * at session creation (NOT from `documentExtractMeta` — that field
-   * does not exist on the resolver result). Persists across turns;
-   * each within-chapter user turn re-routes off the same outline.
-   * Cleared by the KD-5 stale-context check in `dispatch()` when the
-   * PDF rotates or by `closeQuery` on session end.
+   * #3436 Phase 3.B — set when the Query starts, if the resolver returned chapters, and kept for its life: every later message is
+   * routed over the same outline. Replaced or cleared by the KD-5 check in `dispatch()` when a message carries another document,
+   * and cleared when the file is gone.
    */
-  chapterChunkedContext: {
-    fullPath: string;
-    outline: ChapterIndex[];
-    documentTitle: string;
-    /** Required, so a build site that forgets it does not compile (#10194). */
-    labelAsData: boolean;
-  } | null;
+  chapterChunkedContext: ChapterChunkedContext | null;
   /**
-   * Per-turn — set by the chapter-routing block in `dispatch()` before
-   * the answer turn fires; cleared by `handleResultMessage` on the
-   * turn boundary. `prefixEmitted` tracks whether the `[Answering from
-   * chapter <N>: "<title>"]` prefix has been prepended to the current
-   * turn's first text block. `documentTitle` is populated only on the
-   * multi-PDF KD-6 path.
+   * #14871 — the chapter of each message that the SDK has and has not answered, by message id, in the order they were SENT
+   * (`unanswered` is in the order they arrived). `null`: no chapter. The first entry is the message being answered. Only
+   * `settleMessages` removes entries: clearing the map would leave a running answer without its label and without its end.
    */
-  activeChapter: {
-    displayNumber: number;
-    title: string;
-    prefixEmitted: boolean;
-    documentTitle: string | null;
-  } | null;
+  sentChapters: Map<string, SentChapter | null>;
   /**
    * KD-6 (forward-looking guard) — multi-PDF chapter-chunked context.
    * `cc-dispatcher.ts` currently passes a single `documentExtractMeta`
@@ -2119,6 +2125,11 @@ const CHAPTER_EXTRACTION_FAILURE_CAP = 3;
  * policy (code-quality P2 / primitive-obsession fix).
  */
 const CHAPTER_SLICE_CAP_BYTES = FULL_TEXT_CAP_BYTES;
+
+/** For the agent, with a follow-up whose chapter could not be read or extracted (#14871). Fixed text: nothing from the document. */
+const CHAPTER_UNAVAILABLE_NOTE =
+  "[Note from Soleur: the text of the PDF chapter that fits this message could not be loaded, so it is not attached. Do not name that " +
+  "chapter as your source and do not start this reply with the `[Answering from chapter ...]` prefix. If the answer needs that text, say so.]";
 
 /**
  * #3436 Phase 3.B — derive a human-readable document title from the
@@ -2725,13 +2736,13 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
           const rotation = state._pendingPdfRotationNotice
             ? "(Source PDF changed — answering against the new attachment.)\n\n"
             : "";
-          if (state.activeChapter && !state.activeChapter.prefixEmitted) {
-            const ch = state.activeChapter;
+          const ch = state.sentChapters.values().next().value;
+          if (ch && !ch.prefixEmitted) {
             const prefix = ch.documentTitle
               ? `[Answering from "${ch.documentTitle}", chapter ${ch.displayNumber}: "${ch.title}"]\n\n`
               : `[Answering from chapter ${ch.displayNumber}: "${ch.title}"]\n\n`;
             outText = `${rotation}${prefix}${text}`;
-            state.activeChapter.prefixEmitted = true;
+            ch.prefixEmitted = true;
             state._pendingPdfRotationNotice = false;
           } else if (rotation.length > 0) {
             outText = `${rotation}${text}`;
@@ -2987,8 +2998,15 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
    */
   function settleMessages(state: ActiveQuery, ended: readonly string[]): { waiting: boolean; replaced: boolean } {
     const newest = [...state.unanswered.keys()].at(-1);
-    for (const id of ended) state.unanswered.delete(id);
+    for (const id of ended) {
+      state.unanswered.delete(id);
+      state.sentChapters.delete(id);
+    }
     return { waiting: state.unanswered.size > 0, replaced: newest !== undefined && state.unanswered.has(newest) };
+  }
+
+  function forgetSentChapter(state: ActiveQuery): void {
+    if (state.chapterChunkedContext !== null) state.chapterChunkedContext.lastSentIndex = null;
   }
 
   function handleResultMessage(state: ActiveQuery, msg: SDKResultMessage): void {
@@ -3003,7 +3021,7 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
     const turnEnd = state.turnTracker.settle(msg);
     // The CLI takes messages in order, so an older one that the result does not name will get no answer either. A result without
     // the list comes from a CLI that failed at startup: nothing it was sent will be answered.
-    const sent = [...state.unanswered].filter(([, stage]) => stage === "sent").map(([id]) => id);
+    const sent = [...state.sentChapters.keys()];
     const answered: readonly string[] = msg.user_message_uuids ?? sent;
     const ended = sent.slice(0, sent.findLastIndex((id) => answered.includes(id)) + 1);
     const { waiting, replaced } = settleMessages(state, ended);
@@ -3061,10 +3079,8 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
     // pre-first-block resume call.
     state.pausedAt = null;
     state.totalPausedMs = 0;
-    // #3436 Phase 3.B — clear per-turn activeChapter; preserve
-    // chapterChunkedContext so the next user turn re-routes off the
-    // same outline.
-    state.activeChapter = null;
+    // The agent may not have the chapter text of a turn that failed: the next question on that chapter sends it again.
+    if (turnEnd.failed) forgetSentChapter(state);
     try {
       // SDK `usage` cache fields are nullable per the SDK type
       // definition; coerce `?? 0` at this boundary so the cost-writer
@@ -3205,6 +3221,9 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
           handleAssistantMessage(state, content, persistActiveWorkflow);
         } else if (msg.type === "result") {
           handleResultMessage(state, msg as SDKResultMessage);
+        } else if (msg.type === "system" && msg.subtype === "compact_boundary") {
+          // The CLI has shortened the session, and the chapter text may be gone from it.
+          forgetSentChapter(state);
         } else if (msg.type === "user") {
           handleUserMessage(state, msg as SDKUserMessage);
         } else if (msg.type === "tool_progress") {
@@ -3430,18 +3449,65 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
     }
   }
 
+  /** `note`: server-authored text for the agent. It goes ahead of the user's words and outside their wrapper. */
   function pushUserMessage(
     state: ActiveQuery,
     userMessage: string,
+    { messageId, chapter = null, note }: { messageId?: UUID; chapter?: SentChapter | null; note?: string } = {},
   ): void {
-    pushStructuredUserMessage(
-      state,
-      wrapUserInput(userMessage, state.persona, state.crmLead),
-    );
+    const wrapped = wrapUserInput(userMessage, state.persona, state.crmLead);
+    pushStructuredUserMessage(state, note === undefined ? wrapped : `${note}\n\n${wrapped}`, chapter, messageId);
+  }
+
+  /** Holds a message until the founder raises the cost cap. A second one takes the place of the first, and we say so. */
+  function parkUserMessage(state: ActiveQuery, text: string, chapterRouted: boolean): void {
+    if (state.parkedUserMessage !== null) {
+      sayBesideAnswer(
+        state,
+        state.events,
+        "(Your previous unsent message was replaced by this one.)",
+        "dispatch.parked-replace",
+      );
+    }
+    state.parkedUserMessage = { text, chapterRouted };
+    emitCostCapPrompt(state);
+  }
+
+  /** The chapters that came with this message, or `null` when it has none or when they cannot be used. */
+  function chapterContextOf(args: DispatchArgs, escapeOp: string): ChapterChunkedContext | null {
+    const outline = args.documentExtractMeta?.chapters;
+    if (!outline || outline.length === 0 || !args.artifactPath) return null;
+    const refuse = (message: string, op: string): null => {
+      reportSilentFallback(new Error(message), {
+        feature: "soleur-go-runner",
+        op,
+        extra: { conversationId: args.conversationId, userId: args.userId },
+      });
+      return null;
+    };
+    // The PDF is read from the knowledge base of the workspace, so without a workspace there is nothing to read from.
+    if (!args.workspacePath) return refuse("chapters without a workspace", "chapter-context-no-workspace");
+    const fullPath = path.join(args.workspacePath, args.artifactPath);
+    // The resolver has checked this too. Checked again so that a change there cannot make us read outside the workspace.
+    if (!isPathInWorkspace(fullPath, args.workspacePath)) {
+      return refuse("chapterChunkedContext.fullPath outside workspace", escapeOp);
+    }
+    return {
+      fullPath,
+      kbRoot: path.join(args.workspacePath, "knowledge-base"),
+      outline,
+      documentTitle: deriveDocumentTitle(args.artifactPath),
+      labelAsData: args.documentExtractMeta?.labelAsData === true,
+      lastSentIndex: null,
+    };
   }
 
   async function dispatch(args: DispatchArgs): Promise<DispatchResult> {
     const { conversationId, userId, userMessage, events, persistActiveWorkflow } = args;
+    // #14871: the resolver returns `artifactPath` for every document that it accepts, also when reading or extracting it failed.
+    // So without it nothing was resolved for this message, which is how `ws-handler.ts` sends every message to a live Query. It does
+    // not say that the document is gone.
+    const followUp = args.artifactPath === undefined;
 
     // #13389 / CTO T7 — serialize behind any in-flight cold start for this
     // conversation before inspecting `activeQueries`.
@@ -3644,52 +3710,6 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
         };
       }
 
-      // #3436 Phase 3.B — chapter-chunked PDF context. Captured at
-      // session creation when the resolver returned a chapter-bearing
-      // PDF. `fullPath` is the absolute workspace path (workspacePath +
-      // artifactPath); per-turn `readFile` reads from this path inside
-      // the dispatch chapter-routing block. `documentTitle` is the
-      // parsed basename for the KD-6 multi-PDF prefix template.
-      //
-      // Review fix (security P3, defense-in-depth): re-validate the
-      // resolved absolute path against the workspace boundary before
-      // caching on state. The upstream resolver (`kb-document-resolver`)
-      // already gates traversal, but a future resolver refactor that
-      // populates `documentExtractMeta.chapters` without the pre-check
-      // would make the runner the last line of defense — explicit guard
-      // here means we degrade to no-chapter-routing instead of reading
-      // outside the workspace.
-      const initialChapters = args.documentExtractMeta?.chapters;
-      const chapterChunkedContext = (() => {
-        if (!initialChapters || initialChapters.length === 0) return null;
-        if (!args.artifactPath) return null;
-        const fullPath =
-          args.workspacePath && args.workspacePath.length > 0
-            ? path.join(args.workspacePath, args.artifactPath)
-            : args.artifactPath;
-        if (
-          args.workspacePath &&
-          args.workspacePath.length > 0 &&
-          !isPathInWorkspace(fullPath, args.workspacePath)
-        ) {
-          reportSilentFallback(
-            new Error("chapterChunkedContext.fullPath outside workspace"),
-            {
-              feature: "soleur-go-runner",
-              op: "chapter-cache-path-escape",
-              extra: { conversationId, userId },
-            },
-          );
-          return null;
-        }
-        return {
-          fullPath,
-          outline: initialChapters,
-          documentTitle: deriveDocumentTitle(args.artifactPath),
-          labelAsData: args.documentExtractMeta?.labelAsData === true,
-        };
-      })();
-
       state = {
         conversationId,
         userId,
@@ -3729,8 +3749,8 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
         // wall-clock budget across rapid status flap.
         pausedAt: null,
         totalPausedMs: 0,
-        chapterChunkedContext,
-        activeChapter: null,
+        chapterChunkedContext: chapterContextOf(args, "chapter-cache-path-escape"),
+        sentChapters: new Map(),
         // KD-6 forward-looking guard. `cc-dispatcher.ts` passes a single
         // documentExtractMeta per turn so this stays false today.
         multiPdfChapterChunked: false,
@@ -3774,53 +3794,18 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
         state.lastBlockToolName = null;
       }
 
-      // #3436 Phase 3.B KD-5 — stale-context check on reused sessions.
-      // When `state.chapterChunkedContext` is set but the new turn's
-      // resolver result has empty/missing chapters OR points at a
-      // different PDF path, the cached outline is stale. Clear it,
-      // then either reconstruct against the new PDF (if it's also
-      // chapter-chunkable) or fall through to the regular path (if
-      // the new resolver result has no chapters). The annotation
-      // "(Source PDF changed — answering against the new attachment.)"
-      // is prepended to whichever response fires this turn.
+      // KD-5 — a message to a live Query that carries a document: another PDF, or one that has no chapters, takes the place of the
+      // cached chapters, and the next text we send says so. A follow-up carries none and changes nothing (#14871).
       const newChapters = args.documentExtractMeta?.chapters;
-      const newFullPath =
-        args.artifactPath && args.workspacePath && args.workspacePath.length > 0
-          ? path.join(args.workspacePath, args.artifactPath)
-          : args.artifactPath ?? "";
       const cached = state.chapterChunkedContext;
       const pathChanged =
-        cached !== null && cached.fullPath !== newFullPath && newFullPath.length > 0;
-      const chaptersGone = cached !== null && (!newChapters || newChapters.length === 0);
-      if (cached !== null && (pathChanged || chaptersGone)) {
-        state.chapterChunkedContext = null;
-        state.activeChapter = null;
+        cached !== null &&
+        Boolean(args.artifactPath && args.workspacePath) &&
+        cached.fullPath !== path.join(args.workspacePath ?? "", args.artifactPath ?? "");
+      const chaptersGone = cached !== null && !followUp && (!newChapters || newChapters.length === 0);
+      if (pathChanged || chaptersGone) {
         state._pendingPdfRotationNotice = true;
-        if (newChapters && newChapters.length > 0 && args.artifactPath) {
-          // Re-validate workspace boundary at re-cache site too —
-          // symmetric with the session-creation guard above.
-          const safeReconstruct =
-            !args.workspacePath ||
-            args.workspacePath.length === 0 ||
-            isPathInWorkspace(newFullPath, args.workspacePath);
-          if (safeReconstruct) {
-            state.chapterChunkedContext = {
-              fullPath: newFullPath,
-              outline: newChapters,
-              documentTitle: deriveDocumentTitle(args.artifactPath),
-              labelAsData: args.documentExtractMeta?.labelAsData === true,
-            };
-          } else {
-            reportSilentFallback(
-              new Error("chapterChunkedContext.fullPath outside workspace (rotation)"),
-              {
-                feature: "soleur-go-runner",
-                op: "chapter-cache-path-escape-rotation",
-                extra: { conversationId, userId },
-              },
-            );
-          }
-        }
+        state.chapterChunkedContext = chapterContextOf(args, "chapter-cache-path-escape-rotation");
       }
     }
 
@@ -3834,7 +3819,7 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
     //
     // Review fix (architecture F4): wrap in try/catch so a synthetic
     // throw (e.g., an unexpected `extractPdfText` failure that escapes
-    // the typed-error return, or a `readFile` exception not classified
+    // the typed-error return, or a read exception not classified
     // as ENOENT and re-entering `handleSliceFailure`) doesn't leave
     // the session in a half-committed state (cost charged, no
     // `pushUserMessage`, no `WorkflowEnded` emit). The catch ensures
@@ -3848,21 +3833,7 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
     // the message and (re-)emit the raise prompt. Managed sessions
     // (capEnforced=false) pass through untouched.
     if (capEnforced(state) && state.totalCostUsd >= effectiveCap(state)) {
-      // A second send while a parked message is still held replaces it —
-      // say so honestly instead of silently dropping the first.
-      if (state.parkedUserMessage !== null) {
-        sayBesideAnswer(
-          state,
-          state.events,
-          "(Your previous unsent message was replaced by this one.)",
-          "dispatch.parked-replace",
-        );
-      }
-      state.parkedUserMessage = {
-        text: userMessage,
-        chapterRouted: state.chapterChunkedContext !== null,
-      };
-      emitCostCapPrompt(state);
+      parkUserMessage(state, userMessage, state.chapterChunkedContext !== null);
       // Release barrier BEFORE starting `consumeStream` so a fast stale-resume
       // error never observes this dispatch's own `startingQueries` entry.
       releaseStartBarrier?.();
@@ -3876,7 +3847,7 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
     }
     if (state.chapterChunkedContext !== null) {
       try {
-        await dispatchChapterRouted(state, userMessage);
+        await dispatchChapterRouted(state, userMessage, followUp);
       } catch (err) {
         reportSilentFallback(err, {
           feature: "soleur-go-runner",
@@ -3920,12 +3891,16 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
    * for every kind EXCEPT `cost-cap-hit` (which already includes the
    * projected total) and the refund branches (ENOENT + slice-failure
    * up to the 3-failure cap).
+   *
+   * `followUp` (#14871): the agent already has the document's table of contents and the conversation. Such a message always
+   * reaches it, or waits at the cost cap: also when no chapter was picked or its text cannot be loaded. Only a first message is
+   * answered by us with a question or an error.
    */
-  async function dispatchChapterRouted(state: ActiveQuery, userMessage: string): Promise<void> {
+  async function dispatchChapterRouted(state: ActiveQuery, userMessage: string, followUp: boolean): Promise<void> {
     const messageId = randomUUID();
     state.unanswered.set(messageId, "routing");
     try {
-      await routeToChapter(state, userMessage, messageId);
+      await routeToChapter(state, userMessage, messageId, followUp);
     } finally {
       // Not sent: it was answered, or refused, without the SDK.
       if (state.unanswered.get(messageId) === "routing") state.unanswered.delete(messageId);
@@ -3936,11 +3911,12 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
     state: ActiveQuery,
     userMessage: string,
     messageId: UUID,
+    followUp: boolean,
   ): Promise<void> {
     const ctx = state.chapterChunkedContext;
     if (ctx === null) {
       // Defensive — caller gates on `!== null` already.
-      pushUserMessage(state, userMessage);
+      pushUserMessage(state, userMessage, { messageId });
       return;
     }
 
@@ -3985,6 +3961,13 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
     const consumeSynthRotation = () => {
       state._pendingPdfRotationNotice = false;
     };
+    /** Follow-ups only: sends the founder's words without a chapter. The caller has counted the routing cost and reported. */
+    const passOn = (note?: string) => {
+      if (state.closed) return;
+      if (capEnforced(state) && state.totalCostUsd >= effectiveCap(state)) parkUserMessage(state, userMessage, true);
+      else pushUserMessage(state, userMessage, { messageId, note });
+    };
+    const reportExtra = { conversationId: state.conversationId, ...(followUp ? { followUp: true } : {}) };
 
     switch (result.kind) {
       case "router-error": {
@@ -3999,6 +3982,7 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
             conversationId: state.conversationId,
             also: { routing: true, ...(stopped.fellBack ? { fellBack: true } : {}), ...(ownAccount ? { ownAccount } : {}) },
           });
+          if (followUp) return passOn();
           const { waiting, replaced } = settleMessages(state, [messageId]);
           const status = chatTurnEndStatus(stopped);
           try {
@@ -4031,12 +4015,10 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
         reportSilentFallback(new Error(`chapter-router: ${result.reason}`), {
           feature: "soleur-go-runner",
           op: "chapter-router-error",
-          extra: {
-            conversationId: state.conversationId,
-            reason: result.reason,
-          },
+          extra: { ...reportExtra, reason: result.reason },
         });
         state.totalCostUsd += result.routingCostUsd;
+        if (followUp) return passOn();
         emitWorkflowEnded(state, {
           status: "internal_error",
           error: `chapter-router: ${result.reason}`,
@@ -4044,29 +4026,16 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
         return;
       }
       case "cost-cap-hit": {
-        // `selectChapter` returns the projected total; charge to
-        // state. feat-cc-cap-raise-resume — the routing turn already
-        // spent, so this branch fires post-dispatch-entry: the
-        // in-flight `userMessage` is parked (chapterRouted so the
-        // release re-enters `dispatchChapterRouted`) and the resumable
-        // prompt fires. Legacy teardown only when no prompt machinery.
-        state.totalCostUsd = result.totalCostUsd;
-        reportCapCrossing(state, null);
-        if (pendingPrompts && emitInteractivePrompt) {
-          state.parkedUserMessage = { text: userMessage, chapterRouted: true };
-          emitCostCapPrompt(state);
-        } else {
-          emitWorkflowEnded(state, {
-            status: "cost_ceiling",
-            totalCostUsd: state.totalCostUsd,
-            cap: result.cap,
-            workflow: state.currentWorkflow,
-          });
-        }
+        // `selectChapter` returns the projected total. It started from the total before routing, so an answer that ended meanwhile
+        // is not in it: the larger of the two stands. The message waits for the raise and is then routed again.
+        state.totalCostUsd = Math.max(state.totalCostUsd, result.totalCostUsd);
+        parkUserMessage(state, userMessage, true);
         return;
       }
       case "ambiguous": {
         state.totalCostUsd += result.routingCostUsd;
+        // "Why?" and "go on" name no chapter, and the agent knows what they are about.
+        if (followUp) return passOn();
         consumeSynthRotation();
         sayBesideAnswer(
           state,
@@ -4095,6 +4064,14 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
         if (!chapter) {
           // Defensive — selectChapter guarantees in-range, but a stale
           // outline read would otherwise crash. Treat as router-error.
+          if (followUp) {
+            reportSilentFallback(new Error("chapter-router: chapterIndex out of range"), {
+              feature: "soleur-go-runner",
+              op: "chapter-router-error",
+              extra: reportExtra,
+            });
+            return passOn();
+          }
           emitWorkflowEnded(state, {
             status: "internal_error",
             error: "chapter-router: chapterIndex out of range",
@@ -4102,9 +4079,34 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
           return;
         }
 
+        // Title is sanitized at the source (security P3 review fix):
+        // pdfjs `/Outlines` titles can carry control chars or U+2028/9
+        // from user-uploaded PDFs. It goes into the answer's prefix and
+        // into the heading of the chapter text below.
+        const sentChapter: SentChapter = {
+          displayNumber: result.chapterIndex + 1,
+          title: sanitizePromptIdentifier(chapter.title),
+          prefixEmitted: false,
+          documentTitle: state.multiPdfChapterChunked ? ctx.documentTitle : null,
+        };
+        // The agent has this text from an earlier message. A second copy would be paid for as new text.
+        if (followUp && ctx.lastSentIndex === result.chapterIndex) {
+          pushUserMessage(state, userMessage, { messageId, chapter: sentChapter });
+          return;
+        }
+
+        const failWithoutText = (err: unknown, op: string, extra: Record<string, unknown> = {}) => {
+          if (followUp) {
+            reportSilentFallback(err, { feature: "soleur-go-runner", op, extra: { ...reportExtra, ...extra } });
+            passOn(CHAPTER_UNAVAILABLE_NOTE);
+            return;
+          }
+          handleSliceFailure(state, events, err, result.routingCostUsd, op, synthRotationNotice, extra);
+        };
+
         let buffer: Buffer;
         try {
-          buffer = await readFile(ctx.fullPath);
+          buffer = await readKbFile(ctx.kbRoot, path.relative(ctx.kbRoot, ctx.fullPath));
         } catch (err) {
           const code = (err as NodeJS.ErrnoException)?.code;
           if (code === "ENOENT") {
@@ -4112,8 +4114,7 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
             // chapterChunkedContext was still cached. Clear context,
             // refund routing cost, surface deletion copy, mirror to
             // Sentry per `cq-silent-fallback-must-mirror-to-sentry`.
-            state.chapterChunkedContext = null;
-            state.activeChapter = null;
+            if (state.chapterChunkedContext === ctx) state.chapterChunkedContext = null;
             // Refund routing cost; warn-mirror to Sentry when the
             // clamp swallows a partial overpayment (silent-failure P2).
             if (state.totalCostUsd < result.routingCostUsd) {
@@ -4137,7 +4138,7 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
             reportSilentFallback(err, {
               feature: "soleur-go-runner",
               op: "chapter-readfile-enoent",
-              extra: { conversationId: state.conversationId },
+              extra: reportExtra,
             });
             consumeSynthRotation();
             sayBesideAnswer(
@@ -4149,14 +4150,7 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
             return;
           }
           // Any other read error → slice-failure branch.
-          handleSliceFailure(
-            state,
-            events,
-            err,
-            result.routingCostUsd,
-            "chapter-readfile-other",
-            synthRotationNotice,
-          );
+          failWithoutText(err, "chapter-readfile-other");
           return;
         }
 
@@ -4167,31 +4161,12 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
         });
 
         if ("error" in sliceResult) {
-          handleSliceFailure(
-            state,
-            events,
-            new Error(`extractPdfText ${sliceResult.error}`),
-            result.routingCostUsd,
-            `chapter-slice-${sliceResult.error}`,
-            synthRotationNotice,
-            { chapterIndex: result.chapterIndex, errorClass: sliceResult.error },
-          );
+          failWithoutText(new Error(`extractPdfText ${sliceResult.error}`), `chapter-slice-${sliceResult.error}`, {
+            chapterIndex: result.chapterIndex,
+            errorClass: sliceResult.error,
+          });
           return;
         }
-
-        // GREEN: prepare activeChapter + push structured user message.
-        // Title is sanitized at the source (security P3 review fix):
-        // pdfjs `/Outlines` titles can carry control chars or U+2028/9
-        // from user-uploaded PDFs; the prefix injection in
-        // handleAssistantMessage emits the title to user-visible text
-        // and audit log, so the sanitizer must be applied before
-        // storage on `state`, not at every emission site.
-        state.activeChapter = {
-          displayNumber: result.chapterIndex + 1,
-          title: sanitizePromptIdentifier(chapter.title),
-          prefixEmitted: false,
-          documentTitle: state.multiPdfChapterChunked ? ctx.documentTitle : null,
-        };
 
         // Plan \u00a73.2 intent (review P1, user-impact F5 + data-integrity P2):
         // attach the chapter SLICE TEXT as a single content block with
@@ -4201,19 +4176,15 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
         // miss after 5min idle) for negligible grounding gain over the
         // pdfjs-extracted text. Review BLOCKED on that shape; the chapter
         // slice text is the byte-economic shape and matches the plan
-        // claim. cache_control: ephemeral attaches to the text block
-        // (SDK-supported); within-chapter turns hit the 5min TTL cache
-        // when the slice text is byte-stable.
+        // claim. cache_control: ephemeral writes the text to the 5min
+        // cache, which serves the later calls that carry this message in
+        // their history. A second copy in another message is new content
+        // and is billed as such; hence `lastSentIndex` above.
         const sanitizeChapterSlice = sanitizeDocumentBody;
         const sanitizedSlice = sanitizeChapterSlice(sliceResult.text);
-        // Sanitize title for the in-message chapter heading (security
-        // P3, post-review fix). pdfjs `/Outlines` titles are
-        // user-uploaded content; the system-prompt TOC already applies
-        // sanitizePromptString. Mirror it here.
-        const safeChapterTitle = sanitizePromptIdentifier(chapter.title);
         const userTurnText = [
           ...documentLabelLines(ctx.labelAsData),
-          `Chapter ${result.chapterIndex + 1}: ${safeChapterTitle} (pages ${chapter.startPage}-${chapter.endPage})`,
+          `Chapter ${sentChapter.displayNumber}: ${sentChapter.title} (pages ${chapter.startPage}-${chapter.endPage})`,
           "<document>",
           sanitizedSlice,
           "</document>",
@@ -4230,7 +4201,8 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
             text: userTurnText,
             cache_control: { type: "ephemeral" },
           },
-        ], messageId);
+        ], sentChapter, messageId);
+        ctx.lastSentIndex = result.chapterIndex;
         return;
       }
       default: {
@@ -4311,6 +4283,7 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
   function pushStructuredUserMessage(
     state: ActiveQuery,
     content: MessageParam["content"],
+    chapter: SentChapter | null,
     messageId: UUID = randomUUID(),
   ): void {
     const replayPrefix = state.pendingReplayContext;
@@ -4333,6 +4306,7 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
       uuid: messageId,
     };
     state.unanswered.set(messageId, "sent");
+    state.sentChapters.set(messageId, chapter);
     state.inputQueue.push(sdkUserMessage);
   }
 
@@ -4599,7 +4573,8 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
     state.parkedUserMessage = null;
     if (parked) {
       if (parked.chapterRouted && state.chapterChunkedContext !== null) {
-        void dispatchChapterRouted(state, parked.text).catch((err) => {
+        // The Query is live, so the agent has the conversation: a follow-up, whatever the message was when it was held back.
+        void dispatchChapterRouted(state, parked.text, true).catch((err) => {
           reportSilentFallback(err, {
             feature: "soleur-go-runner",
             op: "applyCostCapRaise.chapter-redispatch",

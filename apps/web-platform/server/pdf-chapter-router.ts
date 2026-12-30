@@ -7,10 +7,11 @@
 //                      reply fuzzy-matched a chapter title within
 //                      Levenshtein < 0.3 of length.
 //   - `ambiguous`    — model returned the literal "AMBIGUOUS" sentinel,
-//                      or numeric+fuzzy parsing both failed. Caller
-//                      surfaces "I can answer from chapter X or Y —
-//                      which would you like?" and does NOT fire the
-//                      answer turn.
+//                      or numeric+fuzzy parsing both failed. On the
+//                      first message of a Concierge conversation the
+//                      caller asks which chapter and does NOT fire the
+//                      answer turn. On a follow-up ("Why?") it sends the
+//                      message without a chapter (#14871).
 //   - `cost-cap-hit` — adding the routing-turn cost to
 //                      `state.totalCostUsd` would cross `perConvCap`.
 //                      Caller emits the existing `cost_ceiling`
@@ -28,11 +29,10 @@
 // cost is reported via `routingCostUsd` so the caller can charge the
 // session cost ledger BEFORE deciding whether to fire the answer turn.
 //
-// BYOK note (Phase 3.B): when this module gains its first production
-// caller (#3472 dispatch integration), the call site will run inside
-// `runWithByokLease(userId, ...)` so the SDK picks up the user's API
-// key transparently. Phase 3.A foundations ship the module + tests as
-// dead-but-tested surface awaiting that integration.
+// Whose key: the routing turn runs with the server's own environment, so
+// with Soleur's API key, not the founder's. Its cost still counts towards
+// the conversation's total and cap. In the Concierge it runs once for each
+// message of a conversation about a chapter-chunked PDF.
 
 import { randomUUID } from "node:crypto";
 

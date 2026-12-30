@@ -516,3 +516,19 @@ drain run, that each scope still carries its Proposed Fix and that the number of
 
 This is an addendum, not a new ADR: same module, flag and rule (CTO ruling, 2026-12-28). This ADR stays `adopting`. No public claim follows from
 this addendum.
+
+## Addendum 2026-12-30 (Ref #14871): the chapter text of follow-up messages
+
+1. **Item 6 of the 2026-12-28 addendum is settled.** A follow-up in a live Concierge conversation about a long PDF is routed again. The text of the
+   chosen chapter reaches the agent, with its label when the label is on, whenever that chapter is not the one that was sent last, and again after a
+   compaction or a failed turn. A follow-up for which no chapter is chosen, or whose chapter cannot be read, goes to the agent without chapter text
+   and so without a label.
+2. **What this changes in earlier entries.** In the disposition table of 2026-12-28, "the Concierge normally only on the first turn of a live
+   conversation" no longer holds.
+3. **The flag** is still read once, before the session starts. Its value is kept with the chapters and used for every follow-up. There is no extra read.
+4. **Third precondition of 2026-12-28, on #10195.** Only its last sentence is met ("The gap in item 6 is settled first"). The comparison is still
+   required. It should also cover follow-ups that carry no chapter text, because the system prompt still announces an attached chapter for them.
+5. **Not measured:** whether answers get better, and what the label does to them.
+
+This is an addendum, not a new ADR: same module, flag and rule (CTO ruling, 2026-12-30). The flag stays off and this ADR stays `adopting`. No public
+claim follows from this addendum.
