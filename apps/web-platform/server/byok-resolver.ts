@@ -33,6 +33,7 @@ import type { AuthModeResolverFn } from "./auth-mode-error";
 import { createServiceClient } from "@/lib/supabase/service";
 import { createChildLogger } from "@/server/logger";
 import { reportSilentFallback } from "@/server/observability";
+import { hashUserIdValue } from "@/server/userid-pseudonymize";
 import { isByokDelegationsEnabled, ANON_IDENTITY, type Identity } from "@/lib/feature-flags/server";
 import { resolveCurrentWorkspaceId } from "./current-workspace-id";
 import { resolveGranteeAcceptanceStatus } from "./byok-delegation-ui-resolver";
@@ -184,8 +185,7 @@ export async function resolveKeyOwnerThenLease<T>(
   try {
     workspaceId = await resolveCurrentWorkspaceId(workspaceContextUserId, supabase);
   } catch (err) {
-    // The logger hashes the field `userId`, and no other (ADR-029).
-    log.warn({ err, userId: workspaceContextUserId }, "byok-resolver: workspace lookup failed; falling back to direct lease");
+    log.warn({ err, userIdHash: hashUserIdValue(workspaceContextUserId) }, "byok-resolver: workspace lookup failed; falling back to direct lease");
     return run(callerUserId);
   }
 
@@ -206,7 +206,7 @@ export async function resolveKeyOwnerThenLease<T>(
   if (error) {
     log.warn(
       // Without the workspace id, which is the user id for a founder who works alone.
-      { err: error, userId: callerUserId },
+      { err: error, userIdHash: hashUserIdValue(callerUserId) },
       "byok-resolver: resolve_byok_key_owner failed; falling back to direct lease",
     );
     return run(callerUserId);

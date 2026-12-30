@@ -51,7 +51,8 @@ vi.mock("@/server/logger", () => ({
   createChildLogger: () => ({ warn: vi.fn(), info: vi.fn(), error: vi.fn() }),
 }));
 
-vi.mock("@/server/observability", () => ({
+vi.mock("@/server/observability", async (original) => ({
+  ...(await original<typeof import("@/server/observability")>()),
   reportSilentFallback: mockReportSilentFallback,
 }));
 
