@@ -123,6 +123,29 @@ describe("a clean tree", () => {
   });
 });
 
+describe("edits", () => {
+  /** Nothing is in the store, so the copy counts as unsaved each time. `edits` tells real work from a missing store entry. */
+  const state = async () => {
+    const s = await snapshotWorkspace({ treeDir: ws, scratchDir: scratch, savedTips: [] });
+    return [s.units.every((u) => u.state === "unsaved"), s.edits];
+  };
+  test.each<[string, () => void, boolean]>([
+    ["a clone that was only opened", () => {}, false],
+    ["a branch at a commit of origin", () => void git(ws, ["branch", "other"]), false],
+    ["a changed file", () => write("a.txt", "edited\n"), true],
+    ["a staged change that was undone on disk", () => {
+      write("a.txt", "staged\n");
+      git(ws, ["add", "a.txt"]);
+      git(ws, ["restore", "--worktree", "--source=HEAD", "a.txt"]);
+    }, true],
+    ["a commit of its own", () => void git(ws, ["commit", "-q", "--allow-empty", "-m", "own"]), true],
+    ["a commit of its own on another branch", () => void git(ws, ["update-ref", "refs/heads/own", git(ws, ["commit-tree", "-p", "HEAD", "-m", "x", "HEAD^{tree}"])]), true],
+  ])("%s", async (_name, change, edits) => {
+    change();
+    expect(await state()).toEqual([true, edits]);
+  });
+});
+
 describe("uncommitted work", () => {
   test("every kind of change is in the snapshot, byte for byte, and the sha is reproducible", async () => {
     write("sub/new.txt", "new\n");
@@ -627,6 +650,15 @@ describe("work in a place git itself stays silent about", () => {
       }],
     ])("%s", async (_name, change) => {
       expect(await during(change)).toBe(true);
+    });
+
+    test.each([["the workspace itself", "."], ["a submodule", "libs/sub"]])("a branch that moves beside one named HEAD, in %s", async (_name, rel) => {
+      if (rel !== ".") git(ws, ["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", `file://${path.join(root, "origin")}`, rel]);
+      const repo = at(rel);
+      // Such a branch folder looks like a git directory: `HEAD` beside `objects`.
+      for (const ref of ["refs/heads/HEAD", "refs/heads/objects/x"]) git(repo, ["update-ref", "--create-reflog", ref, "HEAD"]);
+      const own = git(repo, ["commit-tree", "-p", "HEAD", "-m", "x", "HEAD^{tree}"]);
+      expect(await during(() => void git(repo, ["update-ref", "refs/heads/objects/x", own]))).toBe(true);
     });
 
     test("none, and an object that no ref names", async () => {

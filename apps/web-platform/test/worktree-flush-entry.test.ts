@@ -15,11 +15,13 @@ const h = vi.hoisted(() => ({
   listStore: vi.fn(),
   snapshot: vi.fn(),
   report: vi.fn(),
+  disconnected: vi.fn(),
 }));
 vi.mock("../sentry.server.config", () => ({}));
 vi.mock("@/server/crash-handlers", () => ({ installCrashHandlers: () => undefined }));
 vi.mock("@/server/workspaces-mount", () => ({ defaultRootProofSys: {}, mountedOnWorkspacesMapper: h.mounted }));
 vi.mock("@/lib/supabase/service", () => ({
+  getServiceClient: () => ({ from: () => ({ select: () => ({ eq: () => ({ maybeSingle: h.disconnected }) }) }) }),
   createServiceClient: () => ({ rpc: h.rpc, from: (t: string) => (h.table(t), { select: () => ({ eq: h.members }) }) }),
 }));
 vi.mock("@/server/git-data-client", () => ({ listGitDataStore: h.listStore }));
@@ -41,9 +43,10 @@ beforeEach(() => {
   h.listStore.mockReset().mockResolvedValue({ kind: "listed", refs: [] });
   h.snapshot.mockReset().mockResolvedValue({
     units: [{ kind: "main", state: "clean" }],
-    reflogOnlyCommits: 0, ignoredEntries: 0, outsideWorktrees: 0, indexLocks: 0, tmpPacks: 0, bytes: 1, changedWhileRead: false,
+    reflogOnlyCommits: 0, ignoredEntries: 0, outsideWorktrees: 0, indexLocks: 0, tmpPacks: 0, bytes: 1, changedWhileRead: false, edits: false, mark: "c".repeat(64),
   });
   h.report.mockReset();
+  h.disconnected.mockReset().mockResolvedValue({ data: { repo_disconnected_at: null }, error: null });
   for (const [k, v] of Object.entries({
     SOLEUR_HOST_KEY: "web-3", SOLEUR_HOST_PRIVATE_IP: "10.0.1.12", SOLEUR_HOST_ROSTER: JSON.stringify({ "web-2": "10.0.1.11", "web-3": "10.0.1.12" }),
     SOLEUR_FLUSH_HOST: "web-3", SOLEUR_FLUSH_GENERATION: GEN, SOLEUR_FLUSH_SCRATCH: dir, WORKTREE_ROOT: path.join(dir, "root"),
@@ -57,6 +60,7 @@ afterEach(() => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
+let printed = "";
 async function run(verb = "count"): Promise<{ code: number; result: Record<string, unknown> | null }> {
   process.argv = ["node", "worktree-flush.cjs", verb];
   let out = "";
@@ -66,6 +70,7 @@ async function run(verb = "count"): Promise<{ code: number; result: Record<strin
     vi.spyOn(process, "exit").mockImplementation(((c: number) => resolve(c)) as unknown as typeof process.exit);
     void import("@/server/worktree-flush");
   });
+  printed = out;
   const lines = out.split("\n").filter((l) => l.startsWith("WORKTREE_FLUSH_RESULT "));
   expect(lines.length).toBeLessThanOrEqual(1);
   return { code, result: lines.length === 0 ? null : JSON.parse(lines[0].slice("WORKTREE_FLUSH_RESULT ".length)) };
@@ -164,5 +169,77 @@ describe("worktree-flush count", () => {
 
   test("an unknown verb counts nothing", async () => {
     expect(await run("flush")).toEqual({ code: 2, result: null });
+  });
+});
+
+describe("the carry step's two looks (#14806)", () => {
+  const verdicts = () => path.join(dir, "verdicts");
+  const file = (name = GEN) => fs.readFileSync(path.join(verdicts(), name), "utf8");
+  beforeEach(() => {
+    fs.mkdirSync(verdicts());
+    vi.stubEnv("SOLEUR_CARRY_DIR", verdicts());
+    vi.stubEnv("SOLEUR_CARRY_SECONDS", "30");
+  });
+
+  test("the check writes one line per copy to this generation's file, and no id to its output", async () => {
+    expect(await run("carry-check")).toEqual({ code: 0, result: null });
+    expect(file()).toBe(`${TREE} saved ${"c".repeat(64)}\n`);
+    expect(fs.statSync(path.join(verdicts(), GEN)).mode & 0o777).toBe(0o600);
+    expect(printed).toContain("WORKTREE_CARRY_CHECK complete\n");
+    expect(printed).not.toContain(TREE);
+  });
+
+  test("a disconnect recorded after the copy was made", async () => {
+    h.disconnected.mockResolvedValue({ data: { repo_disconnected_at: new Date(Date.now() + 3_600_000).toISOString() }, error: null });
+    await run("carry-check");
+    expect(file()).toBe(`${TREE} disconnected\n`);
+    expect(h.snapshot).not.toHaveBeenCalled();
+  });
+
+  test("a disconnect time that cannot be read is reported nowhere: such a report would name one copy", async () => {
+    h.disconnected.mockResolvedValue({ data: null, error: { code: "42703", message: TREE } });
+    h.snapshot.mockRejectedValue(new Error(TREE));
+    expect((await run("carry-check")).code).toBe(0);
+    expect(file()).toBe(`${TREE} move live unread\n`);
+    expect(h.report).not.toHaveBeenCalled();
+    expect(printed).not.toContain(TREE);
+  });
+
+  test("nothing this process captures reaches Sentry", async () => {
+    const sent: Sentry.ErrorEvent[] = [];
+    Sentry.init({ dsn: "https://key@sentry.invalid/1", defaultIntegrations: false, beforeSend: (event) => (sent.push(event), null) });
+    h.snapshot.mockImplementation(async () => {
+      Sentry.captureMessage(TREE);
+      throw new Error("x");
+    });
+    await run("carry-check");
+    await Sentry.flush(1_000);
+    expect(sent).toEqual([]);
+  });
+
+  test.each<[string, () => void, string]>([
+    ["the store switched off", () => vi.stubEnv("GIT_DATA_STORE_ENABLED", "false"), "store_disabled"],
+    ["a root that is not on the encrypted volume", () => h.mounted.mockReturnValue(false), "root_not_mounted"],
+    ["a generation outside the grammar", () => vi.stubEnv("SOLEUR_FLUSH_GENERATION", "../x"), "config_missing"],
+    ["no time", () => vi.stubEnv("SOLEUR_CARRY_SECONDS", ""), "config_missing"],
+  ])("%s: exit 3, the reason, and no line", async (_name, arrange, reason) => {
+    arrange();
+    expect(await run("carry-check")).toEqual({ code: 3, result: null });
+    expect(printed).toContain(`WORKTREE_CARRY_CHECK ${reason}\n`);
+    expect(fs.readdirSync(verdicts()).map((n) => file(n)).join("")).toBe("");
+  });
+
+  test("the recheck names the saved copies that did not change, without the database or the store", async () => {
+    const other = TREE.replace(/1$/, "2");
+    fs.mkdirSync(path.join(dir, "root", other));
+    const { copyMark } = await import("@/server/worktree-snapshot");
+    const line = (id: string) => `${id} saved ${copyMark(path.join(dir, "root", id), Date.now() + 10_000)}\n`;
+    fs.writeFileSync(path.join(verdicts(), GEN), line(TREE) + line(other));
+    fs.writeFileSync(path.join(dir, "root", other, "late"), "x");
+    for (const name of ["GIT_DATA_STORE_ENABLED", "GIT_DATA_SSH_HOST_KEY", "SOLEUR_HOST_ROSTER"]) vi.stubEnv(name, "");
+    expect((await run("carry-recheck")).code).toBe(0);
+    expect(file(`${GEN}.same`)).toBe(`${TREE}\n`);
+    expect([h.rpc, h.members, h.disconnected, h.listStore].map((f) => f.mock.calls.length)).toEqual([0, 0, 0, 0]);
+    expect(printed).not.toContain(TREE);
   });
 });
