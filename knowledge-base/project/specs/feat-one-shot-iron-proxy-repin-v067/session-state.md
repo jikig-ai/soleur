@@ -71,3 +71,10 @@ Class code, tier single-user incident (from the plan), design risk no. 14 of 14 
 | Second checks in `groupGone` and `hookGone` | simplicity S3, S4 | P3 | rejected: they guard against a missed event |
 
 **Structural causes.** (1) A value written twice with nothing that compares the copies: half of the harness findings. Fixed by one shared module per value, or a test that compares it with production's file. (2) A text that states a cause where the code only sees an effect: the runbook and ADR findings.
+
+**Coverage check** (which class is absent?), after the panel: two leads, both confirmed by reading and fixed as P3.
+
+| Finding | Result |
+|---|---|
+| The kernel may end a chain that did not cause the shortage; nothing written said so | runbook, ADR-325 item 5, tasks 7.4 |
+| Once the recipe is on main, the workflow would publish it before the ruled conditions hold; they stood only in this plan | runbook, "3. Publish" |

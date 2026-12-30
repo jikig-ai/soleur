@@ -256,7 +256,16 @@ No BuildKit rotation may merge between the publishing run and this pull request.
 
 ## 3. Publish
 
-First check that the approval environment is protected: one reviewer, `can_admins_bypass` false, `main` only.
+Naming a recipe as `candidate` lets the workflow publish it, and no job checks the following. Do not ask the owner for a go before all three hold
+(rulings of the CTO and CLO agents of 2026-12-30, #14436):
+
+- upstream's release is at least three days old, and so is every module version that its `go.mod` changes. For `v0.67.0-soleur.1`: not before
+  2027-01-02 06:31 UTC. A scan finds known faults, not a hostile release;
+- the whole diff between the live pin's upstream release and the new one was read, and the reading is recorded. `upstream_reviewed` in the
+  pin file is not that record;
+- the CLO agent has read the licences of the new binary. The signature log entry is permanent, so this comes first.
+
+Then check that the approval environment is protected: one reviewer, `can_admins_bypass` false, `main` only.
 
 ```bash
 E=repos/jikig-ai/soleur/environments/iron-proxy-publish-approval
