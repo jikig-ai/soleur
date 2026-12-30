@@ -137,7 +137,7 @@ echo "=== Results: $PASS/$TOTAL passed, $FAIL failed ==="
 # SBS-13d, SBS-13e and SBS-13f.
 # A root run skips exactly the T-14081-d mode-000 row (CI_DEPLOY_ROOT_SKIPS, set in test-06), so the floor drops by
 # the rows it SKIPPED, never more.
-# #13062 (split into twelve suites): 892 rows, now 894, because row 7.13 runs once in each of the three Guard 7 suites over its own rows.
+# #13062 (split into sixteen suites): 892 rows, now 895, because row 7.13 runs once in each of the four Guard 7 suites over its own rows.
 # The one floor became an exact count per suite, CI_DEPLOY_EXPECTED_ROWS in each ci-deploy*.test.sh entrypoint. Exact, because
 # a floor hides a row that was added without raising it, and that slack later hides a row that was lost.
 (( CI_DEPLOY_ROOT_SKIPS <= 1 )) || { printf 'FAIL: CI_DEPLOY_ROOT_SKIPS=%s exceeds the one root-skippable row\n' "$CI_DEPLOY_ROOT_SKIPS"; exit 1; }

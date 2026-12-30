@@ -86,7 +86,7 @@ during SSR). Client-only throws are caught by Layer 3.
 3. **What `ok` does NOT prove:** the probe is code inside the image under test, so its verdict is
    key acceptance for an image whose provenance is already established (the cosign verify pinned to
    a `refs/heads/main` run, ADR-241 D10). Never read `probe=ok` as provenance evidence.
-4. **Failure-mode tests:** Guard 7 in the three `ci-deploy-key-overlay-*.test.sh` suites (`MOCK_GAK_PROBE_OUT` / `MOCK_GAK_PROBE_RC`)
+4. **Failure-mode tests:** Guard 7 in the four `ci-deploy-key-overlay-*.test.sh` suites (`MOCK_GAK_PROBE_OUT` / `MOCK_GAK_PROBE_RC`)
    and `apps/web-platform/test/github-app-key-probe.test.ts`.
 5. **Preflight Check 7:** not bumped — it gates the authenticated-surface probes, and this probe
    does not render a route. Read the outcome with no SSH (the status script needs the deploy-status
@@ -158,7 +158,7 @@ chose the legacy link (flag absent): the default path is the old `http://10.0.1.
    - `verdict=infra_error rc=<N> non_blocking=true detail=...` — probe exited with one of the `#4941` infrastructure exit codes (`124` timeout, `125` docker daemon error, `126` not executable, `127` command not found, `137` SIGKILL/OOM killer, `143` SIGTERM). Non-blocking so transient host/daemon hiccups never falsely roll back a healthy deploy.
    - `verdict=fail rc=<N> blocking=true detail=...` — any other non-zero exit sets `CANARY_FAIL_REASON="canary_kb_semantic_probe_failed"`, returns `1`, tears down only `soleur-web-platform-canary`, skips `run_sdk_bash_smoke`, logs `DEPLOY_ROLLBACK: ... (reason=canary_kb_semantic_probe_failed)`, writes `exit_code=1` + `reason=canary_kb_semantic_probe_failed` via `final_write_state`, and exits `1` (previous prod container keeps serving).
 3. **No-SSH triage:** Check the failing `web-platform-release.yml` run for `reason=canary_kb_semantic_probe_failed` and inspect the sanitized `detail=` JSON per host via `doppler run -p soleur -c prd_terraform -- bash scripts/betterstack-query.sh --since 2h --grep KB_SEMANTIC_CANARY_PROBE | jq -r '. as $r | .raw | fromjson? | select(.SYSLOG_IDENTIFIER == "ci-deploy") | "\($r.dt) \(.host_name) \(.message)"'`.
-4. **Tests:** `ci-deploy-relay-hostkey.test.sh` rows `KB-1..KB-9` (`ci-deploy-test-07-relay-hostkey-footer.sh`, `MOCK_KB_SEMANTIC_PROBE_*` in `ci-deploy-test-01-bootstrap-and-mocks.sh`).
+4. **Tests:** `ci-deploy-kb-probe.test.sh` rows `KB-1..KB-9` (`ci-deploy-test-22-kb-semantic-probe.sh`, `MOCK_KB_SEMANTIC_PROBE_*` in `ci-deploy-test-01-bootstrap-and-mocks.sh`).
 
 ## Removing a probe
 

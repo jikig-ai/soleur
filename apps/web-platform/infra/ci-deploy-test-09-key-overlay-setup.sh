@@ -593,3 +593,25 @@ gak_must_pass() {
 }
 
 GAK_BOTH="ci boot"
+
+# The refusal rows, one per class given. Two suites share the classes: fragment 11 runs the first GAK_HIJACK_CUT, fragment 21 the
+# others, so a class added to the list always runs in one of them.
+# shellcheck disable=SC2034  # read by fragments 11 and 21
+GAK_HIJACK_CUT=14
+gak_hijack_rows() {  # <class line>...
+  local _hc _hid _hline _halt _hsep
+  for _hc in "$@"; do
+    IFS='|' read -r _hid _hline _halt <<<"$_hc"
+    _hsep='|'; [[ "$_hid" == perl ]] && _hsep=''
+    if [[ "$_hid" == node || "$_hid" == node_options || "$_hid" == node_tls_reject || "$_hid" == node_extra_ca ]]; then
+      gak_row "7.15/$_hid" "prd carries ${_hline%%=*} and the NODE_* class is dropped from the refusal" "hijack_$_hid" "$GAK_BOTH" \
+        '(NODE_[A-Za-z0-9_]*|LD_' '(LD_'
+    elif [[ "$_hid" == perl ]]; then
+      gak_row "7.15/$_hid" "prd carries ${_hline%%=*} and the PERL* class is dropped from the refusal" "hijack_$_hid" "$GAK_BOTH" \
+        '|PYTHON[A-Za-z0-9_]*|PERL[A-Za-z0-9_]*)' '|PYTHON[A-Za-z0-9_]*)'
+    else
+      gak_row "7.15/$_hid" "prd carries ${_hline%%=*} and its class ${_halt} is dropped from the refusal" "hijack_$_hid" "$GAK_BOTH" \
+        "|${_halt}${_hsep}" '|'
+    fi
+  done
+}
