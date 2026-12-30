@@ -33,3 +33,41 @@
 - constraint: Post nothing to the iron-proxy project until the owner has seen the exact text and account.
 - constraint: This repository is public. For findings still open in the pin, write counts only, never advisory ids or module names.
 - constraint: Keep the checklist on 11637 current after each merge.
+
+## Review Phase, 2026-12-30: findings on `248c68c799`
+
+Class code, tier single-user incident (from the plan), design risk no. 14 of 14 seats returned. Scan gate `ok` for both copies (21 files, 225 rules, 3 known findings in tests). One line per finding after merging duplicates.
+
+| Finding | Seats and ids | Priority | Result |
+|---|---|---|---|
+| An approved write's own header list was not held by any row | structural S1 | P1 | fixed `60a5e81046` |
+| Memory limit below the live heap; cost not measured | performance PERF-1, PERF-5 | P2 | fixed `92494f48de`, CTO's fifth ruling |
+| The reply guard copied every body | PERF-2, TS-1, CQ-2 | P2 | fixed `92494f48de` |
+| A chain on its second start: end of its hook, shared limit, wait for the old group, what the reaper finds | TD-1, TD-2, TD-5, TD-6, CQ-13 (limit) | P2 | fixed `92494f48de` |
+| A start that has already failed waits for the probe; a broken channel passes at the arm | TS-2, PAT-6 | P3 | fixed `92494f48de` |
+| New log fields kept out of Sentry | TD-3 | P3 | fixed `92494f48de` |
+| Copies of production values in the harness: container cap, heap sizes, ports, header list, body cap | PAT-1, PAT-2, PAT-5, PAT-8 | P2 | fixed `92494f48de` |
+| Text cut or printed before the scrub; weak scrub test | PAT-3, SEC-2, TD-4 | P3 | fixed `92494f48de` |
+| The probe is green for an unknown verdict or no rows; the workflow's call is not pinned | structural S2, S3 | P2 | fixed `92494f48de` |
+| A second hook start, or an answer past the guard, would go unseen | structural S4, S5 | P3 | fixed `92494f48de` |
+| Real-injector rows check one replay header on the forward leg only | PAT-4 | P3 | fixed `92494f48de` |
+| An odd entry in the deny file | SEC-4 | P3 | fixed `92494f48de` |
+| Unused options; the start number kept twice | simplicity S1, S2 | P3 | fixed `92494f48de` |
+| Comments that do not match the code | CQ-8, CQ-10, CQ-11, TS-3, PERF-4, TD-8, TD-9 | P3 | fixed `92494f48de` |
+| `port-taken-once` depends on the runner's speed | TD-7 | P3 | fixed `92494f48de` |
+| Trigger paths and the row count of the workflow | CQ-4, CQ-5 | P3 | fixed `26e354ab59` |
+| Alert runbook: `chain-cap`, memory kills, `attempts` without `reason`, `reply-guard` causes, slot time | AN-1 to AN-5, CQ-3, CQ-7, A1, PAT-7, UI-4, structural S6 | P2 | fixed `6e8089ba72` |
+| Switch-on list without the hard memory limit | UI-1 | P2 | fixed `6e8089ba72`; tasks section 7 |
+| ADR-325, C4 comment, plan and measurements | A2, A3, CQ-1, CQ-6, CQ-9, GH-2, DI-2, SEC-3, UI-2, UI-3 | P2 | fixed `6e8089ba72` |
+| CI memory numbers older than the code | PERF-3, CQ-2 | P3 | the final head's numbers replace them |
+| Rulings file without markers | LA-1, LA-6 | P2 | fixed `6e8089ba72` |
+| Legal wording | LA-2 to LA-5 | P3 | fixed in the commit that adds this ledger, in the words of the CLO agent (fourth ruling) |
+| Request trailers; a chunked upload broken off | SEC-1, DI-3 | P3 | PR 2, tasks 4.9 |
+| Lost error code; cap refusals beside faults; a long function | CQ-12, CQ-13 (length), A4 | P3 | PR 3, tasks 7.6 |
+| "The pin on main has not moved" in an older audit | GH-1 | P2 | rejected: dated text, true on its date |
+| Second start on an ambiguous code 0 | GH-3 | P3 | rejected: ruled by the CTO agent, and the text says that code 0 proves nothing |
+| The injector's environment is no longer `PATH` only | GH-4 | P3 | rejected: the exact value is tested |
+| Head placeholder in the PR-3e addendum | DI-1 | P2 | kept: the final CLO read fills it |
+| Second checks in `groupGone` and `hookGone` | simplicity S3, S4 | P3 | rejected: they guard against a missed event |
+
+**Structural causes.** (1) A value written twice with nothing that compares the copies: half of the harness findings. Fixed by one shared module per value, or a test that compares it with production's file. (2) A text that states a cause where the code only sees an effect: the runbook and ADR findings.
