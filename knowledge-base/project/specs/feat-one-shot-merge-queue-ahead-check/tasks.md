@@ -33,7 +33,7 @@ CI is the gate: locally run only the one affected suite, syntax checks and the p
 
 ## Phase 5 — Ready
 
-- [ ] 5.1 Check the acceptance criteria; walk the states listed under Test Scenarios
+- [x] 5.1 Check the acceptance criteria; walk the states listed under Test Scenarios
 - [ ] 5.2 Run the pre-ready guards of `ready-run-wait.md`, the ratchet lane included; commit, push, rely on CI
-- [ ] 5.3 Write the PR body (replay output, merged PRs without a closing keyword, the two additions to the approved wording)
+- [x] 5.3 Write the PR body (replay output, merged PRs without a closing keyword, the two additions to the approved wording)
 - [ ] 5.4 Run the new check on PR 14958 before arming and at its first queued line
