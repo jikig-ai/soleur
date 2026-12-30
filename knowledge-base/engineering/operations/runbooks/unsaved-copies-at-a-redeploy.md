@@ -32,7 +32,10 @@ row.
 - `true`, after one observed `report` deploy on each serving host with `outage_s` of 15 or less, after #14949 and #14950 are closed, after a procedure exists to
   return a copy that was not moved to its owner, or to delete it, within 30 days of the first alert (CLO condition B9), and after
   the change that brings an existing copy up to the saved work (#15006) is live on both hosts, with a section here on a stale-work card that stays. Without it, a carried copy that is older
-  than the saved work goes on showing old files;
+  than the saved work goes on showing old files. `outage_s` of a `report` deploy does not contain the marks, the names and the moves. They share 20 s; if they
+  need more, nothing is deleted and every later deploy stops in the same way (`rc=6`). If one host reports more than 50 unsaved copies (`unproven`, `edits`,
+  `no_entry` and `unread` together), measure the step with that number of copies first. Before `true`, run the helper once in the released image, with the options of
+  `ci-deploy.sh`, on made-up files, and compare the time of `last-session`: `report` cannot show missing rights, because it mounts read-only;
 - `false` after `true`, once Phase 4 has saved the carried copies and the published text is changed (CLO condition B5), and the last `true` deploy on each host
   has logged `check=finished`, `failed=0`, `conflict=0`, `kept=0` and `backup_pending=0`, without `carry_reap_skipped`, and with `delete_failed_count=0` in its
   `WORKTREES_REAP` line. Copies that were not moved are returned first (B9). The `false` deploy follows promptly. It deletes every unsaved copy without
@@ -64,7 +67,7 @@ the part of the outage that this step adds. With `report`, the clean-up deletes 
 | `saved`, `gone`, `disconnected` | Deleted by the clean-up that follows |
 | `moved` | Now in the new generation; in `report`, would be |
 | `failed` | The move failed. They stay in their generation |
-| `conflict` | Another copy of the same workspace takes precedence, saved or not: the one in the app's generation, or the one that decides (the generation the old app used, then the newest). If it is not known which one the old app used, none of several copies takes precedence, and all of them count. This one stays where it is, in later deploys too |
+| `conflict` | Another copy of the same workspace takes precedence, saved or not: the one in the app's generation, or the one that decides (the generation the old app used, then the newest). If it is not known which one the old app used, none of several copies takes precedence, and all of them count. This one stays where it is, in later deploys too, except the newest one of several where it was not known which generation the old app used: that one can move at the next deploy. Nor does it stay if the old app used its generation again |
 | `kept` | Left in their generation, because the setting is invalid or missing, or because a marker folder or a newer generation cannot be read |
 | `backup_pending` | Left in their generation, as before. Not if the owner is gone: with `true`, the marker then goes with the copy |
 | `unproven`, `edits`, `no_entry`, `unread` | Why a copy is not proven saved: no result; unsaved work; the store has nothing of it; not readable, or changed during the check |
@@ -79,9 +82,9 @@ All come through the Sentry alert `workspaces-luks-drift`; `reason` tells them a
 |---|---|---|
 | `carry_setting_invalid` | `cause=value`: the setting has none of the four values. `cause=record`: the note that this host runs with `true` could not be written. Copies were kept | Correct the value. For `record`, the volume is full or read-only: repair that. The next deploy goes on. No unsaved copy moved, so go on with "A copy that was not moved" as well |
 | `carry_setting_dropped` | The host has run with `true`, and the setting is now absent, `report` or `false`. `copies=kept`: nothing unsaved was deleted. `copies=deleted_as_before`: it was an exact `false` | `kept`: set `true` again, or `false` on the owner's go, within 30 days of the first alert; otherwise ask the CLO. No unsaved copy moved, so go on with "A copy that was not moved" as well. `deleted_as_before`: none right after an approved `false`, otherwise a P1 issue |
-| `carry_check_unfinished` | Copies of the named generations have no result and were treated as unsaved. `cause=no_folder`: the step could not start, so nothing moved. The clean-up did not run, except with `report`, where it deleted as before | `no_folder` with `true`: no unsaved copy moved, see "The step did not finish". Otherwise none the first time: the next deploy checks again. Twice in a row: an issue with the words in `generations=`. `look=second`: the check after the old app had stopped did not finish, so the saved copies of that generation moved too. The words: see "How a check ended" |
+| `carry_check_unfinished` | Copies of the named generations have no result and were treated as unsaved. `cause=no_folder`: the step could not start, so nothing moved. The clean-up did not run, except with `report`, where it deleted as before | `no_folder` with `true`: no unsaved copy moved, see "The step did not finish". `root_unreadable` together with `carry_reap_skipped`: also there. Otherwise none the first time: the next deploy checks again. Twice in a row: an issue with the words in `generations=`. `look=second`: the check after the old app had stopped did not finish, so the saved copies of that generation moved too. The words: see "How a check ended" |
 | `carry_move_failed` | `failed`, `conflict` or `kept` copies did not move, or the step did not finish (`cause=unfinished`, with the `rc` explained below). `generation=` is the new generation; the copies are in an earlier one | "A copy that was not moved"; for `cause=unfinished`, "The step did not finish" |
-| `carry_reap_skipped` | Not every copy could be marked and named, or the step did not end by itself, so this deploy deleted nothing | With `carry_move_failed` or `cause=no_folder`: see there. Alone: none the first time. Twice in a row: a P1 issue, because the volume is full, read-only or damaged |
+| `carry_reap_skipped` | Not every copy could be marked and named, or the step did not end by itself, so this deploy deleted nothing | With `carry_move_failed` or `cause=no_folder`: see there. Alone: copies that could not be read, or all of them, stayed behind without a name, see "The step did not finish". Twice in a row: a P1 issue, because the volume is full, read-only or damaged |
 | `carry_generation_kept` | The new app did not start after the move had begun, so the new generation was kept | Repair the deploy. The next one carries the copies on |
 | `carry_folder_left` | The folder with the results, which names workspaces, could not be deleted | None the first time: the next deploy tries again. Twice in a row: an issue |
 
@@ -89,14 +92,15 @@ All come through the Sentry alert `workspaces-luks-drift`; `reason` tells them a
 (`retained=<generation>:marked`).
 
 **How a check ended** (`generations=`): `timed_out`, 240 s were not enough (10 s for the second look); `not_started`, too little time was left, or
-the volume could not be listed; `executor_absent` and `executor_failed`, the image has no check, or it stopped with an error; `killed`, mostly out of
-memory; `container_refused`, Docker did not start it (its message: `--grep WORKTREES_CARRY_DOCKER_REFUSED`); `store_disabled`, `config_missing` and
+the volume could not be listed; `executor_absent` and `executor_failed`, the image has no check, or it stopped with an error; `killed`, out of memory
+or, at the second look, also a Docker that hung; `container_refused`, Docker did not start it (its message: `--grep WORKTREES_CARRY_DOCKER_REFUSED`); `store_disabled`, `config_missing` and
 `host_unverified`, the check could not reach the database or the store with this host's settings; `root_not_mounted`, `root_proof_failed` and
 `root_unreadable`, the copies could not be read.
 
 **`rc` of a move that did not finish:** 5, a mark or a name could not be written, or it could not be found out whether a copy may be marked; 6, out of time
 before that was done; 124, a command hung, or there were too many copies, and the step was stopped; 125, Docker did not start the container; 137, killed; any
-other number, a command in the step failed. After 124 or 137 some copies may have moved. The others are marked, or nothing was deleted.
+other number, a command in the step failed. After 124 or 137 some copies may have moved. The others are
+marked, or nothing was deleted. With `mode=report` the clean-up ran as before.
 
 **To read the details**, all copies and hosts included. One email can stand for several copies: Sentry groups them by reason.
 
@@ -114,7 +118,7 @@ The first shows the host's alerts, the second the app's. To read an event in Sen
 | `carried_copy_overdue` | A carried copy has had no session for 30 days, or its date cannot be read | "The 30-day review" |
 | `carried_copy_not_erased` | The owner of a carried copy is gone, and the copy could not be deleted | A P1 issue: an erasure is incomplete. Work it like `reap_failed` in [workspace-tree-erasure-reconciler.md](workspace-tree-erasure-reconciler.md) |
 | `carry_stranded` | The copy of this workspace was not moved | "A copy that was not moved" |
-| `carry_review_unfinished` | Two reviews in a row could not check every copy: a marker folder, the database, the pause flag or the volume did not answer. The first two are 10 minutes apart, later ones 6 hours. It names no workspace | The cause is in the app's log (`--grep 'could not be checked'`). Look for a database or `workspaces-luks-drift` alert of the same time first. If there is none, an issue: until it is solved, a copy whose owner is gone may stay |
+| `carry_review_unfinished` | Two reviews in a row could not check every copy: a marker folder, the database, the pause flag, the host's identity or the volume did not answer. The first two are 10 minutes apart, later ones 6 hours. It names no workspace | The cause is in the app's log (`--grep 'a carried working copy could not be'`). Look for a database or `workspaces-luks-drift` alert of the same time first. If there is none, an issue: until it is solved, a copy whose owner is gone may stay |
 
 **To find the workspace**, hash the candidate workspace ids (`workspaces.id`, read-only) and compare the first 8 characters with `workspaceIdHashPrefix`. The tool is
 `hash-user-id`; it hashes any id the same way, and its use is in
@@ -126,7 +130,7 @@ than one workspace matches, or the match is not confirmed by host and time, writ
 It is complete, in an earlier generation on the same encrypted volume. The app does not use it, so the user sees an empty or an older
 workspace. While the setting is `true`, each deploy tries again, and a `failed` or `kept` copy can move then. Once the user has started a session, a newer copy
 is in the way (`conflict`), and no deploy solves that: from then on the file `carry-older` beside the copy keeps it where it is, also when the newer one is saved
-and deleted. Whoever returns the copy removes that file. A `kept` copy whose own marker folder is a link or a file has none: add it when you repair the folder. File a P1 issue with the host, the hash prefix and the time of the deploy. The generation that
+and deleted. Only if the app uses the generation of the copy again does a deploy take the file away. Whoever returns the copy removes that file. A `kept` copy whose own marker folder is a link or a file has none: add it when you repair the folder. File a P1 issue with the host, the hash prefix and the time of the deploy. The generation that
 holds the copy is in the `retained=` part of that deploy's line `WORKTREES_REAP: mode=except` (`--grep 'WORKTREES_REAP: mode=except'`). If there is no such
 line, the clean-up did not run, and every earlier generation is still there. After a missing or invalid setting, correct that first: saved copies are named then too, and the next
 deploy moves what is unsaved. Never delete or move a generation: it can hold the only copy.
@@ -136,10 +140,18 @@ will return them (CPO condition 5 for `true`). There is no tool for that yet: co
 
 ### The step did not finish
 
+With `mode=report` the clean-up ran as before: nothing was moved or named, and unsaved copies were deleted. Do not start another deploy for this. File an
+issue with the `rc`. The rest of this section is for `true` and for a setting that keeps every copy.
+
+`carry_reap_skipped` alone: nothing was deleted, and the copies that could not be read, or all of them, have no name. Treat it like `rc` 5.
+
 After `rc` 5, 6, 125 or another number, or `cause=no_folder`, nothing was deleted, and `carry_stranded` names none or only some of the workspaces. Start another
 deploy of that host on the same day: it moves the copies or names them. If it ends in the same way, file a P1 issue. After 124 or 137 without
 `carry_reap_skipped`, every copy has its name, and one name can belong to a copy that did move: check before you write to its owner. With that
 alert, treat it like 5.
+
+If the old app ran on `first-boot` (a replaced host that kept its volume) and the step ended before its marks, the next deploy goes by name and can move a `prod-*` copy that is
+older than the one in `first-boot`. Nothing is deleted. So if this was the first deploy after the host was replaced, do not start another one: file the P1 issue first.
 
 ### The 30-day review
 

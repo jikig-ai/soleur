@@ -5027,18 +5027,21 @@ end=$(($(date +%s) + CARRY_SECONDS))
 saved=0; moved=0; failed=0; conflict=0; kept=0; gone=0; disconnected=0; backup=0; edits=0; noentry=0; unread=0; unproven=0
 
 # state <path>: s=ok for a real folder that can be listed, s=none when it is not there, s=bad for a link or anything else in its place,
-# s=lost when that could not be found out. The reap finds the same for `bad`, but it may read what was `lost` here.
+# s=lost when that could not be found out. The reap finds the same for `bad`, but it may read what was `lost` here. One read decides what it
+# is, and `l` is the list of a folder that is ok: a test or a glob that fails is silent.
 state() {
-  s=bad
-  if [ -L "$1" ]; then return 0; fi
-  if [ ! -d "$1" ] && [ -e "$1" ]; then return 0; fi
-  s=lost
-  if [ -d "$1" ]; then if ls -A -- "$1" >/dev/null 2>&1; then s=ok; fi; return 0; fi
-  if l=$(ls -A -- "${1%/*}" 2>/dev/null) && ! printf "%s\n" "$l" | grep -cxF -- "${1##*/}" >/dev/null; then s=none; fi
+  l=""; s=lost
+  case "$(stat -c %F -- "$1" 2>/dev/null)" in
+    directory) if l=$(ls -A -- "$1" 2>/dev/null); then s=ok; else l=""; fi ;;
+    "") if up=$(ls -A -- "${1%/*}" 2>/dev/null) && ! printf "%s\n" "$up" | grep -cxF -- "${1##*/}" >/dev/null; then s=none; fi ;;
+    *) s=bad ;;
+  esac
 }
 folder() { if [ -L "$1" ]; then return 1; fi; [ -d "$1" ] || { mkdir -- "$1" && chown -h 1001:1001 "$1"; }; }
 file() { ( set -C; : > "$1" ) 2>/dev/null && chown -h 1001:1001 "$1"; }
 there() { if [ ! -L "$1" ] && [ -f "$1" ]; then return 0; fi; file "$1"; }
+# listed <pattern>: a name in `l`. For a marker, being in the list of its folder is enough: a test that fails would say that it is not there.
+listed() { for y in $l; do case "$y" in $1) return 0 ;; esac; done; return 1; }
 late() { [ "$(date +%s)" -ge "$end" ]; }
 has() { case " $1 " in *" $2 "*) return 0 ;; esac; return 1; }
 
@@ -5069,12 +5072,12 @@ verdict() {
 
 # The tombstones of every generation, and the generations whose markers or tombstones cannot be read.
 erased=""; blind=""; gens=""; unmarked=0; nomark=0
-# unseen <path>: what it is cannot be read. It may be a copy, which would have no mark, so the reap must not run.
-unseen() { stat -- "$1" >/dev/null 2>&1 || unmarked=1; }
+# unseen <path>: listed, but not found to be a folder. It may be a copy, which would have no mark, so the reap must not run.
+unseen() { case "$(stat -c %F -- "$1" 2>/dev/null)" in ""|directory) unmarked=1 ;; esac; }
 state "$r"
 if [ "$s" != ok ]; then unmarked=1; fi
-for g in "$r"/*; do
-  b=${g##*/}
+for b in $l; do
+  g=$r/$b
   case "$b" in *[!A-Za-z0-9._-]*) continue ;; first-boot|prod-*|canary-*) ;; *) continue ;; esac
   if [ -L "$g" ]; then continue; fi
   if [ ! -d "$g" ]; then unseen "$g"; continue; fi
@@ -5085,8 +5088,7 @@ for g in "$r"/*; do
   done
   case "$s" in bad|lost) blind="$blind $b" ;; esac
   [ "$s" = ok ] || continue
-  for t in "$p"/*; do
-    t=${t##*/}
+  for t in $l; do
     case "$t" in *[!0-9a-f]*) continue ;; esac
     if [ "${#t}" -eq 64 ]; then erased="$erased $t"; fi
   done
@@ -5094,16 +5096,21 @@ done
 
 # The generation that the old app used comes first, then the newest. The first one that holds a workspace decides for it, whatever its
 # verdict: an older copy of that workspace never moves, or it would hide newer work. When it is not known which one the app used, no copy of
-# a workspace with several does. `seen` are the workspaces of the generations before this one in that order.
+# a workspace with several does. `seen` are the workspaces of the generations before this one in that order. A copy that an earlier deploy
+# found to be older decides nothing, except in the generation that the app used: there the user worked in it.
 order=""; held=""; once=""; seen=""
 for b in $(printf "%s\n" $gens | sort -r); do
   if [ "$b" = "$CARRY_MOUNTED" ]; then order="$b $order"; else order="$order $b"; fi
   if [ "$CARRY_MOUNTED" != all ]; then continue; fi
   state "$r/$b/worktrees"
   case "$s" in bad|lost) unmarked=1 ;; esac
-  for e in "$r/$b/worktrees"/$uuid; do
-    n=${e##*/}
-    if [ -L "$e" ] || [ ! -d "$e" ]; then continue; fi
+  for n in $l; do
+    e=$r/$b/worktrees/$n
+    case "$n" in $uuid) ;; *) continue ;; esac
+    if [ -L "$e" ]; then continue; fi
+    if [ ! -d "$e" ]; then unseen "$e"; continue; fi
+    state "$r/$b/worktrees/.soleur-markers/$n"
+    if listed carry-older; then continue; fi
     if has "$once" "$n"; then held="$held $n"; else once="$once $n"; fi
   done
 done
@@ -5113,19 +5120,26 @@ for b in $order; do
   state "$w"
   case "$s" in bad|lost) unmarked=1 ;; esac
   [ "$s" = ok ] || continue
+  names=$l
   state "$pm"; pms=$s
   # After a generation that cannot be read, no copy is known to be the newest.
   stay=0; if [ "$unmarked" = 1 ] || has "$blind" "$b"; then stay=1; fi
-  ids=""; bad=""
-  for e in "$w"/*; do
-    n=${e##*/}
+  ids=""; bad=""; olders=""; pends=""; decide=""
+  for n in $names; do
+    e=$w/$n
     case "$n" in $uuid) ;; *) continue ;; esac
     if [ -L "$e" ]; then continue; fi
     if [ ! -d "$e" ]; then unseen "$e"; continue; fi
     ids="$ids $n"
-    if [ "$pms" = ok ]; then state "$pm/$n"; else s=$pms; fi
+    if [ "$pms" = ok ]; then state "$pm/$n"; else s=$pms; l=""; fi
     case "$s" in bad|lost) bad="$bad $n"; stay=1 ;; esac
     if [ "$s" = lost ]; then nomark=1; fi
+    if listed "backup-pending-*"; then pends="$pends $n"; fi
+    if listed carry-older; then
+      if [ "$b" != "$CARRY_MOUNTED" ]; then olders="$olders $n"; continue; fi
+      if [ "$CARRY_MODE" = true ]; then rm -rf -- "$pm/$n/carry-older" || exit 5; fi
+    fi
+    decide="$decide $n"
   done
   for n in $ids; do
     m=$pm/$n
@@ -5135,10 +5149,7 @@ for b in $order; do
     # Without its hash, whether a copy is an erased one is not known. An empty one would match every list.
     if [ "${#h}" -ne 64 ]; then exit 5; fi
     tomb=0; if has "$erased" "$h"; then tomb=1; fi
-    pending=0
-    if ! has "$bad" "$n"; then
-      for e in "$m"/backup-pending-*; do if [ -e "$e" ] || [ -L "$e" ]; then pending=1; fi; done
-    fi
+    pending=0; if has "$pends" "$n"; then pending=1; fi
     # Only a verdict of this deploy shows that the owner is there; without one, a tombstone decides.
     case "$c" in
       saved) saved=$((saved + 1)); continue ;;
@@ -5163,14 +5174,14 @@ for b in $order; do
       folder "$pm" && folder "$m" && rm -f -- "$m"/carry-pending-* && file "$m/$mark-$CARRY_ID" || exit 5
     fi
     # An older copy stays an older one: the newer one can be saved and deleted, and would no longer show it at the next deploy.
-    if [ "$CARRY_MODE" = true ] && has "$seen" "$n"; then folder "$pm" && folder "$m" && there "$m/carry-older" || exit 5; fi
+    if [ "$CARRY_MODE" = true ] && has "$seen" "$n" && ! has "$olders" "$n"; then folder "$pm" && folder "$m" && file "$m/carry-older" || exit 5; fi
     if [ "$pending" = 1 ]; then backup=$((backup + 1)); stays="$stays $n"; continue; fi
     if [ "$CARRY_MODE" = keep ]; then kept=$((kept + 1)); stays="$stays $n"; continue; fi
-    if has "$held" "$n" || has "$seen" "$n" || [ -e "$m/carry-older" ]; then conflict=$((conflict + 1)); stays="$stays $n"; continue; fi
+    if has "$held" "$n" || has "$seen" "$n" || has "$olders" "$n"; then conflict=$((conflict + 1)); stays="$stays $n"; continue; fi
     if [ "$stay" = 1 ] || { [ "$c" = unproven ] && [ -n "$blind" ]; }; then kept=$((kept + 1)); stays="$stays $n"; continue; fi
     moves="$moves $b/$n"
   done
-  seen="$seen $ids"
+  seen="$seen $decide"
 done
 if [ "$CARRY_MODE" != report ]; then
   # The app names these workspaces in an alert, which the host may not do. A move that succeeds takes the name away again.
@@ -5262,7 +5273,7 @@ carry_clean() {
   rm -rf "${CARRY_DIR:?}" 2>/dev/null || true
   if [[ -e "$CARRY_DIR" && -n "${VERIFIED_REF:-}" ]] && carry_on_luks "$FLUSH_SCRATCH_ROOT"; then
     docker rm -f soleur-worktree-carry-clean >/dev/null 2>&1 || true
-    docker run --rm --name soleur-worktree-carry-clean --network=none --log-driver none -u 0 --entrypoint /bin/sh \
+    docker run --rm --name soleur-worktree-carry-clean --network=none --log-driver none --cap-drop ALL --cap-add DAC_OVERRIDE --security-opt no-new-privileges -u 0 --entrypoint /bin/sh \
       --mount "type=bind,src=$FLUSH_SCRATCH_ROOT,dst=/flush" \
       "$VERIFIED_REF" -c 'rm -rf /flush/carry' >/dev/null 2>&1 200>&- || true
   fi
@@ -5438,7 +5449,7 @@ carry_over() {
   # One mount for the whole root: between two mounts a move would copy.
   # Single physical line -c script required for docker-run-tuple.py closed-world tokenization.
   out="$(
-    timeout -k 2 "$CARRY_MOVE_HARD_SECS" docker run --rm --name soleur-worktree-carry --network=none --log-driver none -u 0 --entrypoint /bin/sh \
+    timeout -k 2 "$CARRY_MOVE_HARD_SECS" docker run --rm --name soleur-worktree-carry --network=none --log-driver none --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER --security-opt no-new-privileges -u 0 --entrypoint /bin/sh \
       --mount "type=bind,src=$WORKTREE_HOST_ROOT,dst=/worktrees-root$ro" \
       --mount "type=bind,src=$CARRY_DIR/verdicts,dst=/verdicts,readonly" \
       -e "CARRY_MODE=$CARRY_MODE" \

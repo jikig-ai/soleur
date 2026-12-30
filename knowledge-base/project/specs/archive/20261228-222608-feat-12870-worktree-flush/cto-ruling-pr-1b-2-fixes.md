@@ -8,6 +8,9 @@ issue: 14806
 By the CTO agent, 2026-12-30, on PR #14944 at e60cb45361, after the review of the fixes. Filed as returned. It amends `cto-ruling-pr-1b-2-review.md` and the
 rulings before it; where they differ, this file wins.
 
+> **Amended 2026-12-30** by `cto-ruling-pr-1b-2-final.md` (C19 to C23): what `carry-older` means for the other copies of the workspace (C13), markers are read from the folder's
+> list (C14), and the rights of the two root containers.
+
 # CTO ruling: second review of PR 1b-2 (binding)
 
 **One rule closes Q2, Q3, Q7 and half of Q6.** With `true` or `keep`, before `CARRY_MARKED`, the helper marks every copy that must stay and writes its name. A move that succeeds takes the name away. So every copy left behind is named, or nothing is deleted and `carry_reap_skipped` alerts.

@@ -243,6 +243,19 @@ R="$WORK/h/empty-folder-id"; copy "$R/w" "$OLD" "$A"; hv empty-folder-id "$OLD" 
 check "a leftover verdict without a folder, on a folder that cannot be read: no match" bash -c '[[ "$1" == *" disconnected=0 "* ]]' _ "$OUT"
 R="$WORK/h/odd-generation"; copy "$R/w" "$OLD" "$A"; mkfifo "$R/w/$OLDEST"; OUT="$(helper "$HELPER" "$R" PATH="$WORK/nostat:$PATH" BLIND="$R/w/$OLDEST")"
 check "an entry with a generation name that cannot be read: the same" bash -c '[[ "$1" == *CARRY_COUNTS* && "$1" != *CARRY_MARKED* ]]' _ "$OUT"
+R="$WORK/h/lost-stat"; copy "$R/w" "$OLD" "$A"; marker "$R/w" "$OLD" "$A" last-session; hv lost-stat "$OLD" "$A move live edits"
+OUT="$(helper "$HELPER" "$R" PATH="$WORK/nostat:$PATH" BLIND="$R/w/$OLD/worktrees/.soleur-markers/$A")"
+check "a marker folder whose kind cannot be read: no CARRY_MARKED" bash -c '[[ "$1" == *" kept=1 "* && "$1" != *CARRY_MARKED* ]]' _ "$OUT"
+# A name that only the listing has: what is there is not known, whatever a glob would show.
+mkdir -p "$WORK/morels"; cp "$SHIM/chown" "$WORK/morels/"; chmod +x "$WORK/morels/chown"
+printf '#!/bin/sh\n/bin/ls "$@" || exit\nfor a; do :; done\nif [ "$a" = "$BLIND" ]; then echo "$EXTRA"; fi\n' > "$WORK/morels/ls"; chmod +x "$WORK/morels/ls"
+listed_only() { R="$WORK/h/$2"; copy "$R/w" "$OLD" "$A"; OUT="$(helper "$1" "$R" PATH="$WORK/morels:$PATH" BLIND="$R/w$3" EXTRA="$4" CARRY_MOUNTED="${5:-$OLD}")"; }
+listed_only "$HELPER" listed-copy "/$OLD/worktrees" "$B"
+check "a copy that is listed but cannot be found: no CARRY_MARKED" bash -c '[[ "$1" == *" moved=1 "* && "$1" != *CARRY_MARKED* ]]' _ "$OUT"
+listed_only "$HELPER" listed-all "/$OLD/worktrees" "$B" all
+check "... and with the app's generation not known, nothing moves" bash -c '[[ "$1" == *" moved=0 "* && "$1" != *CARRY_MARKED* ]]' _ "$OUT"
+listed_only "$HELPER" listed-gen "" "$OLDEST"
+check "a generation that is listed but cannot be found: no CARRY_MARKED" bash -c '[[ "$1" == *CARRY_COUNTS* && "$1" != *CARRY_MARKED* ]]' _ "$OUT"
 # As root nothing is unreadable, so the shim fails here, and only for the helper: the reap can list the folder again.
 for w in root: id:/$A; do
   name="lost-${w%%:*}"; R="$WORK/h/$name"; copy "$R/w" "$OLD" "$A"; copy "$R/w" "$OLDEST" "$B"; marker "$R/w" "$OLD" "$A" last-session; hv "$name" "$OLD" "$A move live edits"; hv "$name" "$OLDEST" "$B move live edits"
@@ -283,6 +296,42 @@ later_deploy() { # <script> <case> <how the older copy stands at the first deplo
   rm -rf "${R:?}/w/$OLD" "$R/w/$OLDEST/worktrees/$B" "$R/w/$OLDEST/worktrees/.soleur-markers/$B"; rm -f "$R/w/$OLDEST/worktrees/.soleur-markers/$A/backup-pending-0d"
   mkdir -p "$R/w/$NEXT/worktrees"; OUT="$(helper "$1" "$R" CARRY_ID=2d CARRY_MOUNTED="$CUR" CARRY_NEW="$NEXT")"
 }
+# What is known to be older decides nothing at the next deploy, unless the app used it since.
+second() { mkdir -p "$R/w/$NEXT/worktrees"; OUT="$(helper "$1" "$R" CARRY_ID=2d CARRY_MOUNTED="$2" CARRY_NEW="$NEXT")"; }
+in_next() { grep -qs "$2" "$1/w/$NEXT/worktrees/$A/file"; }
+failed_start() { # <script> <case>: the first deploy moves the newer copy, and its app does not start
+  R="$WORK/h/$2"; copy "$R/w" "$OLD" "$A"; copy "$R/w" "$OLDEST" "$A"; hv "$2" "$OLD" "$A move live edits"; hv "$2" "$OLDEST" "$A move live edits"; helper "$1" "$R" >/dev/null; second "$1" all
+}
+failed_start "$HELPER" failed-start
+check "after a failed start the newest copy moves on, and the older one stays" bash -c '[[ "$1" == *CARRY_MARKED*" moved=1 failed=0 conflict=1 "* ]] && grep -q "$3" "$2"' _ "$OUT" "$R/w/$NEXT/worktrees/$A/file" "$OLD"
+first_boot() { # <script> <case> <what is mounted at the second deploy>: the app used first-boot, whose copy had to stay once
+  R="$WORK/h/$2"; copy "$R/w" first-boot "$A"; copy "$R/w" "$OLD" "$A"; marker "$R/w" first-boot "$A" backup-pending-0d; helper "$1" "$R" CARRY_MOUNTED=first-boot >/dev/null
+  rm -f "$R/w/first-boot/worktrees/.soleur-markers/$A/backup-pending-0d"; second "$1" "$3"
+}
+for w in known:"$CUR" unknown:all; do
+  first_boot "$HELPER" "first-boot-${w%%:*}" "${w#*:}"
+  check "the copy of the generation that the app used moves later, although another has a newer name (${w%%:*})" in_next "$R" first-boot
+  check "... and is not marked as older" test ! -e "$R/w/first-boot/worktrees/.soleur-markers/$A/carry-older"
+done
+used_again() { R="$WORK/h/$2"; copy "$R/w" "$OLDEST" "$A"; copy "$R/w" "$OLD" "$A"; marker "$R/w" "$OLDEST" "$A" carry-older; second "$1" "$OLDEST"; }
+used_again "$HELPER" used-again
+check "an older copy whose generation the app used again decides" in_next "$R" "$OLDEST"
+check "... and the other one is the older one now" test -e "$R/w/$OLD/worktrees/.soleur-markers/$A/carry-older"
+listed_marker() { R="$WORK/h/$2"; copy "$R/w" "$OLD" "$A"; marker "$R/w" "$OLD" "$A" last-session; OUT="$(helper "$1" "$R" PATH="$WORK/morels:$PATH" BLIND="$R/w/$OLD/worktrees/.soleur-markers/$A" EXTRA="$3" CARRY_MOUNTED="$CUR")"; }
+listed_marker "$HELPER" marker-older carry-older
+check "carry-older that is listed but cannot be read: the copy stays" bash -c '[[ "$1" == *" moved=0 failed=0 conflict=1 "* ]]' _ "$OUT"
+listed_marker "$HELPER" marker-backup backup-pending-0d
+check "... backup-pending the same" bash -c '[[ "$1" == *" moved=0 "*" backup_pending=1 "* ]]' _ "$OUT"
+odd_older() { # <script> <case> <dir|link>: something else has the name `carry-older`, and another workspace waits
+  R="$WORK/h/$2"; copy "$R/w" "$OLD" "$A"; copy "$R/w" "$OLDEST" "$A"; copy "$R/w" "$OLDEST" "$B"; mkdir -p "$R/w/$OLDEST/worktrees/.soleur-markers/$A"
+  for n in "$OLD $A" "$OLDEST $A" "$OLDEST $B"; do hv "$2" "${n% *}" "${n#* } move live edits"; done
+  if [ "$3" = dir ]; then mkdir "$R/w/$OLDEST/worktrees/.soleur-markers/$A/carry-older"; else ln -s nowhere "$R/w/$OLDEST/worktrees/.soleur-markers/$A/carry-older"; fi
+  OUT="$(helper "$1" "$R" || true)"
+}
+for w in dir link; do
+  odd_older "$HELPER" "odd-older-$w" "$w"
+  check "a $w with the name carry-older counts, and does not stop the other workspaces" bash -c '[[ "$1" == *CARRY_MARKED*" moved=2 failed=0 conflict=1 "* ]]' _ "$OUT"
+done
 for w in marked backup stay; do
   later_deploy "$HELPER" "later-$w" "$w"
   check "the newer copy was saved and is deleted ($w): the older one does not move at the next deploy either" bash -c '[[ "$1" == *" moved=0 failed=0 conflict=1 "* && -f "$2/worktrees/$3/file" ]]' _ "$OUT" "$R/w/$OLDEST" "$A"
@@ -358,7 +407,7 @@ check "mutant: backup-pending protecting a leftover is caught" test -e "$R/w/$OL
 helper_mutant m-blind '  case "$s" in bad|lost) unmarked=1 ;; esac
   [ "$s" = ok ] || continue' '  [ "$s" = ok ] || continue'
 check "mutant: a generation that cannot be read, passed over in silence, is caught" bash -c '[[ "$1" == *CARRY_MARKED* ]]' _ "$(helper "$MUTANT" "$R" PATH="$WORK/blindls:$PATH" BLIND="$R/w/$OLD/worktrees")"
-helper_mutant m-older '  seen="$seen $ids"' '  :'; copy "$R/w" "$OLDEST" "$A"; hv m-older "$OLD" "$A saved $MARK"; hv m-older "$OLDEST" "$A move live edits"; helper "$MUTANT" "$R" >/dev/null
+helper_mutant m-older '  seen="$seen $decide"' '  :'; copy "$R/w" "$OLDEST" "$A"; hv m-older "$OLD" "$A saved $MARK"; hv m-older "$OLDEST" "$A move live edits"; helper "$MUTANT" "$R" >/dev/null
 check "mutant: an older copy that moves over newer saved work is caught" in_new m-older "$A" "$OLDEST"
 helper_mutant m-order 'printf "%s\n" $gens | sort -r' 'printf "%s\n" $gens | sort'; newest_first "$MUTANT" m-order
 check "mutant: the oldest copy first is caught" not grep -q "$MIDDLE" "$R/w/$CUR/worktrees/$A/file"
@@ -366,8 +415,18 @@ helper_mutant m-folder 'then c=disconnected; else c=unread; fi' 'then c=disconne
 check "mutant: a leftover verdict on another folder is caught" not in_new m-folder "$A"
 helper_mutant m-lost 'if [ "$s" = lost ]; then nomark=1; fi' ':'; marker "$R/w" "$OLD" "$A" x
 check "mutant: a marker folder that failed to list, taken for marked, is caught" bash -c '[[ "$1" == *CARRY_MARKED* ]]' _ "$(helper "$MUTANT" "$R" PATH="$WORK/blindls:$PATH" BLIND="$R/w/$OLD/worktrees/.soleur-markers/$A")"
-helper_mutant m-forgets ' || [ -e "$m/carry-older" ]' ''; later_deploy "$MUTANT" m-forgets marked
+helper_mutant m-forgets ' || has "$olders" "$n"' ''; later_deploy "$MUTANT" m-forgets marked
 check "mutant: an older copy that comes back at the next deploy is caught" bash -c '[[ "$1" == *" moved=1 "* ]]' _ "$OUT"
+helper_mutant m-unseen '""|directory) unmarked=1' '"") :'; listed_only "$MUTANT" m-unseen "/$OLD/worktrees" "$B"
+check "mutant: a listed copy that is passed over is caught" bash -c '[[ "$1" == *CARRY_MARKED* ]]' _ "$OUT"
+helper_mutant m-odd ' && ! has "$olders" "$n"' '; olders="";'; odd_older "$MUTANT" m-odd dir
+check "mutant: an odd carry-older that stops every deploy is caught" bash -c '[[ "$1" != *CARRY_COUNTS* ]]' _ "$OUT"
+helper_mutant m-rival '    if listed carry-older; then continue; fi' ''; failed_start "$MUTANT" m-rival
+check "mutant: an older copy that holds back the newest one is caught" bash -c '[[ "$1" == *" moved=0 "* ]]' _ "$OUT"
+helper_mutant m-decides 'olders="$olders $n"; continue; fi' 'olders="$olders $n"; fi'; first_boot "$MUTANT" m-decides "$CUR"
+check "mutant: an older copy that decides again is caught" not in_next "$R" first-boot
+helper_mutant m-used 'if [ "$b" != "$CARRY_MOUNTED" ]; then olders' 'if true; then olders'; used_again "$MUTANT" m-used
+check "mutant: a marker that outlives the use of its copy is caught" not in_next "$R" "$OLDEST"
 helper_mutant m-unnamed '&& there "$nr/.soleur-markers/$n/carry-stranded" || exit 5' '&& there "$nr/.soleur-markers/$n/carry-stranded" || true'; no_name "$MUTANT" m-unnamed
 check "mutant: going on without a name is caught" bash -c '[[ "$1" == *CARRY_MARKED* ]]' _ "$OUT"
 helper_mutant m-late 'if [ "$over" = 0 ] && late' 'if false'; late_move "$MUTANT" m-late
@@ -380,6 +439,10 @@ cp "$DEPLOY_SCRIPT" "$TUPLE/ci-deploy.sh"
 check "the closed set of container options accepts the script" python3 -I "$SCRIPT_DIR/lib/docker-run-tuple.py" check --root "$WORK/tuple"
 check "mutant: a log driver for the helper is refused" tuple_refuses '--name soleur-worktree-carry --network=none --log-driver none' '--name soleur-worktree-carry --network=none --log-driver journald'
 check "mutant: a log driver for the check is refused" tuple_refuses '--name soleur-worktree-carry-check --log-driver none' '--name soleur-worktree-carry-check --log-driver journald'
+for c in ' --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER:' ' --cap-add CHOWN:' ' --cap-add FOWNER:' ' --cap-add FOWNER: --cap-add FOWNER --cap-add SYS_ADMIN' ' --cap-add FOWNER --security-opt no-new-privileges: --cap-add FOWNER' \
+  ' --cap-drop ALL --cap-add DAC_OVERRIDE --security-opt: --security-opt' ' --cap-drop ALL --cap-add DAC_OVERRIDE --security-opt no-new-privileges: --cap-drop ALL --cap-add DAC_OVERRIDE' ' --cap-drop ALL --cap-add DAC_OVERRIDE --security-opt: --cap-drop ALL --cap-add DAC_OVERRIDE --cap-add CHOWN --security-opt'; do
+  check "mutant: other rights for a root container are refused (${c%%:*} -> ${c#*:})" tuple_refuses "${c%%:*}" "${c#*:}"
+done
 check "mutant: another command before the helper is refused" tuple_refuses 'timeout -k 2 "$CARRY_MOVE_HARD_SECS" docker run' 'sudo docker run'
 check "mutant: no limit on the host for the helper is refused" tuple_refuses 'timeout -k 2 "$CARRY_MOVE_HARD_SECS" docker run' 'docker run'
 check "mutant: ... nor for the second look" tuple_refuses 'timeout -k 2 "$hard" docker run' 'docker run'
@@ -561,6 +624,7 @@ s_older_later() {
 s_hangs() { new_host hangs; copy "$W" "$OLD" "$A" "move live edits"; copy "$W" "$OLD" "$B"; deploy true CD_MOVE_HANGS=1 CARRY_MOVE_STOP_SECS=15; keep_as 1; }
 s_container_hangs() { new_host container-hangs; copy "$W" "$OLD" "$A" "move live edits"; copy "$W" "$OLD" "$B"; deploy true CD_CONTAINER_HANGS=1 CARRY_MOVE_HARD_SECS=10; keep_as 1; }
 s_pre_run() { new_host pre-run; copy "$W" "$OLD" "$A" "move live edits"; deploy true CD_UNMOUNT=1; keep_as 1; }
+s_ends() { new_host ends; copy "$W" "$OLD" "$A" "move live edits"; copy "$W" "$OLDEST" "$A" "move live edits"; deploy true; keep_as 1; }
 s_gone_later() {
   # The owner deletes the account between the check and the stop: a mark, a backup-pending marker and a tombstone. The next check finds the owner gone.
   new_host gone-later; copy "$W" "$OLDEST" "$A" "move live edits"; marker "$W" "$OLDEST" "$A" backup-pending-0d; marker "$W" "$OLD" .erased "$(tomb_name "$A")"; marker "$W" "$OLD" .erased "$(tomb_name "$C")"
@@ -599,6 +663,8 @@ mutant id-in-alert s_killed 'cause=unfinished rc=$rc' 'cause=unfinished seen=$(l
 mutant alert-after s_dropped_absent $'        CARRY_MODE=keep\n        worktrees_luks_emit carry_setting_dropped' $'        CARRY_MODE=keep\n        carry_alert_later carry_setting_dropped' $'        carry_report\n\n        # #13365: reap earlier' $'        # #13365: reap earlier' $'          carry_reap || true\n' $'          carry_reap || true\n          carry_report\n'
 mutant date-again s_dates 'first=$({ echo "$CARRY_NOW"; for e in' 'first=$({ echo "$CARRY_NOW"; false && for e in'
 mutant dropped-deletes s_dropped_absent $'        CARRY_MODE=keep\n        worktrees_luks_emit carry_setting_dropped' $'        CARRY_MODE=off\n        worktrees_luks_emit carry_setting_dropped'
+mutant ends s_ends $'      carry_over\n' $'      carry_over\n      exit 9\n'
+mutant ends-silent s_ends $'      carry_over\n' $'      carry_over\n      exit 9\n' 'carry_clean; carry_alerts_flush'"' EXIT" 'carry_clean'"' EXIT"
 mutant folder-left s_leftover 'if [[ ! -e "$CARRY_DIR" && ! -L "$CARRY_DIR" ]]; then return 0; fi' 'return 0'
 
 while (( $(jobs -rp | wc -l) > 0 )); do wait -n || true; done
@@ -720,6 +786,9 @@ check "mutant: honouring any mark is caught" red any-mark no_copy stale-mark 2 "
 check "mutant: a move without marks is caught" red move-unmarked has_copy killed 1 "$A" "$OLD"
 check "mutant: an id in a host alert is caught" test "$(leaks "$WORK/m-id-in-alert")" -gt 0
 check "mutant: the alert after the reap is caught" red alert-after before_reap dropped-absent 1 "reason=carry_setting_dropped"
+alerts_of() { jq -r '.tags.reason // empty' "$WORK/m-$1/d/ends/1/sentry" | grep -cx "$2" || true; }
+check "a deploy that ends right after the move still sends its alert, once" test "$(alerts_of ends carry_move_failed)" = 1
+check "mutant: no alert at the end of the script is caught" bash -c '[[ "$1" == 0 && "$2" == "$3" ]]' _ "$(alerts_of ends-silent carry_move_failed)" "$(jq -r .exit_code "$WORK/m-ends/d/ends/1/state")" "$(jq -r .exit_code "$WORK/m-ends-silent/d/ends/1/state")"
 lacks() { ran "$1" && ! grep -q "$2" "$1/tree"; }
 check "mutant: a new date at the second move is caught" lacks "$WORK/m-date-again/d/dates/1" 'carried-20261227T000000Z$'
 check "mutant: absent after true deletes: caught" lacks "$WORK/m-dropped-deletes/d/dropped-absent/1" "$B/file"
@@ -727,7 +796,7 @@ check "mutant: a folder that stays is caught" bash -c '[[ "$(jq -r .reason "$1/1
 
 echo ""
 echo "=== ci-deploy-carry: $PASS passed, $FAIL failed ($CASES cases) ==="
-MIN_CASES=228
+MIN_CASES=258
 if [[ "$CASES" -lt "$MIN_CASES" ]]; then
   printf '[FATAL] only %s of at least %s cases ran\n' "$CASES" "$MIN_CASES" >&2
   exit 1

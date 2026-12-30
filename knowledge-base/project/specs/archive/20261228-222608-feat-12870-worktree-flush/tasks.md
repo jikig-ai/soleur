@@ -75,10 +75,11 @@ Before switching on:
 
 - [x] 1b.15 The CLO confirmed: `report` may run before the text is live, under R1 to R5; register lines in the audit's addendum.
 - [ ] 1b.16 Text PR with the CLO's wording, after a deploy with PR 1b-1 has completed on every serving host (B2 to B4, B7).
-- [ ] 1b.17 Owner's typed go for `report`; one real deploy observed on each serving host, with `outage_s` of 15 or less. Then a separate typed go for `true`. The full list is in the runbook `unsaved-copies-at-a-redeploy.md`, "The setting". Switch it off when Phase 4 has taken over (B5). Rolling `ci-deploy.sh` back counts as switching off (B8). #14949 and #14950 close before `true`, and #15006 is live on both hosts, with a runbook section on a stale-work card that stays. CLO condition B9: a procedure to return a copy that was not moved, or to delete it, within 30 days of the first alert.
+- [ ] 1b.17 Owner's typed go for `report`; one real deploy observed on each serving host, with `outage_s` of 15 or less. Then a separate typed go for `true`. The full list is in the runbook `unsaved-copies-at-a-redeploy.md`, "The setting". Switch it off when Phase 4 has taken over (B5). Rolling `ci-deploy.sh` back counts as switching off (B8). #14949 and #14950 close before `true`, and #15006 is live on both hosts, with a runbook section on a stale-work card that stays. The helper ran once in the released image on made-up files (C20). CLO condition B9: a procedure to return a copy that was not moved, or to delete it, within 30 days of the first alert.
 
 Housekeeping, its own PR at any time (1b.4 and the rest of the P3 list on #12870); 1b.5 goes first in PR 1b-2:
 
+- [ ] 1b.18 Rights of the three older root containers in `ci-deploy.sh` (`soleur-worktrees-prep`, `soleur-worktrees-reap`, `soleur-plugin-seed`; CTO ruling C20): `--cap-drop ALL`, only what each needs, `no-new-privileges`, the same in `docker-run-tuple.py`. Not in PR 1b-2, because they run in every live deploy. Try each in the released image on made-up files of uid 1001, modes 0600 and 0700: a missing right can make a clean-up find nothing, without an error.
 - [ ] 1b.4 Messages of the count that promise too much (verification pass of PR 1, all P3):
       a. `flush_count_next UNKNOWN` and the ADR-358 row: `root_missing` has no log line of its own and `generation_unrecognised` names no
          entry. Give `root_missing` its own row ("a defect in `ci-deploy.sh`") and log the type of an unrecognised entry.

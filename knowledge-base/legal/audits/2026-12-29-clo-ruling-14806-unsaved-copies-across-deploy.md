@@ -706,3 +706,15 @@ By the CLO agent, a fourth read on 2026-12-30, on the code of CTO rulings C13 to
 > Any other value, also an empty one or one set twice, or `true` when the record file named below cannot be written: no check runs and nothing moves;
 
 > Before `true` is set, a procedure is in place to return such a copy to the workspace's owner, or to delete it, within 30 days of the first alert, unless a redeploy has moved it or a check has proved it saved by then. For a copy kept because of the setting, the setting is corrected first, within the same 30 days. A `backup-pending` copy stays under the 2026-12-11 amendment.
+
+## Addendum 7, 2026-12-30: which copy decides after an earlier deploy
+
+By the CLO agent, a fifth read on 2026-12-30, on the code of CTO rulings C19 to C23 (`cto-ruling-pr-1b-2-final.md`). Written down by the lead. It supersedes the matching quotes in
+Addenda 5 and 6. M1 is met with these three in part A exactly as written. They are, since 2026-12-30. Part C still matches the code. Any other change to part A or part C, or to
+the code they describe, needs another read.
+
+> the newest one by generation name that is not marked `carry-older` (if it is not known which generation that was, none of them is carried, unless exactly one is without that marker)
+
+> (for this rule the newest one by generation name without a `carry-older` marker, if it is not known which generation the stopped application used). Such a copy is marked `carry-older` and is no longer moved, unless the application has used its generation again: the next redeploy with `true` then removes the marker, and this copy takes precedence.
+
+> so no later redeploy moves it, unless the application has used its generation again)

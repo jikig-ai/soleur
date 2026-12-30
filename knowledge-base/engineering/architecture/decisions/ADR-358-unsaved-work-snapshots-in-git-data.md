@@ -105,18 +105,21 @@ the log line and the alerts are in the runbook
   metadata has to confirm the copies that count as saved. A copy without a verdict, or changed in between, is treated as unsaved.
 - **The newest copy decides.** If a workspace has copies in several generations, the first one decides, in this order: the generation that the
   old app used, then the newest `prod-*`, then `first-boot`. An older one never moves, even if the newer one is saved and is deleted: it would
-  come back as the user's current files. The file `carry-older` beside it keeps that true at later deploys. It stays, marked and with an alert. If the app's generation is not known, no copy of such a workspace
-  moves.
+  come back as the user's current files. It stays, marked and with an alert. The file `carry-older` beside it keeps that true at later
+  deploys: such a copy does not decide either. If the app used its generation again, the file goes and the copy decides. If the app's generation is not known, no copy
+  of such a workspace moves, unless only one is without `carry-older`.
 - **Move, never copy.** It is a rename inside one mount of the encrypted volume, into the generation that the new app mounts. The folder keeps its
   creation time, so the rule for a copy that outlived its repository still holds. An existing folder is never replaced.
 - **Mark and name first, then move.** Before the first move, every copy that must not be deleted gets a marker with this deploy's random id, and
   its workspace a file `carry-stranded` in the new generation, which the app reports. The clean-up keeps a marked copy, and a move that succeeds takes the
-  name away again. If not every mark and name could be written, or something could not be read, nothing is deleted. So a stop at any point leaves each copy moved
+  name away again. If not every mark and name could be written, or a generation, an entry or a copy's marker folder could not be read, nothing is deleted. So a stop at any point leaves each copy moved
   or marked. A later deploy ignores the marks.
 - **Erased stays erased.** For a copy without a verdict, a tombstone in any generation decides that it goes. Only this deploy's own answer
   that the owner exists outweighs one. If the owner is gone, `backup-pending` no longer protects the copy.
 - **A leftover verdict is for one folder.** It names the folder's creation time and inode. If the old app has replaced the leftover with a live copy
   since the check, the verdict does not fit, and the copy moves.
+- **Few rights.** The container that moves runs as root with three capabilities, `CHOWN`, `DAC_OVERRIDE` and `FOWNER`; the one that removes the verdict
+  folder has `DAC_OVERRIDE` only.
 - **Nothing here fails a deploy.** The check gets at most 240 s and costs no outage. Every Docker call of this step during the outage has a limit on the
   host. Together at most about 55 s, reached only if Docker hangs; normally about 35 s at most, plus container starts. `outage_s` in the log line
   measures it.
