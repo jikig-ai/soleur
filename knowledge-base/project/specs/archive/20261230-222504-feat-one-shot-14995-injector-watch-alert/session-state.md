@@ -5,7 +5,7 @@ cto_spawns=2 (planning and plan forks); the review's dissent batch was one more 
 
 ## Plan Phase
 
-- Plan file: knowledge-base/project/plans/2026-12-30-chore-route-injector-watch-alert-plan.md
+- Plan file: knowledge-base/project/plans/archive/20261230-222504-2026-12-30-chore-route-injector-watch-alert-plan.md
 - Status: complete (planning agent; two reviewers; research inline because the machine is loaded)
 
 ## Operator Constraints

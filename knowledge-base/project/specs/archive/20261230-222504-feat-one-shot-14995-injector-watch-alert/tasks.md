@@ -1,6 +1,6 @@
 # Tasks (#14995)
 
-Plan: [2026-12-30-chore-route-injector-watch-alert-plan.md](../../plans/2026-12-30-chore-route-injector-watch-alert-plan.md).
+Plan: [2026-12-30-chore-route-injector-watch-alert-plan.md](../../../plans/2026-12-30-chore-route-injector-watch-alert-plan.md).
 Rulings: [decision-challenges.md](./decision-challenges.md). Tests first in each phase. Run only the suite of the file you changed, one at a time;
 CI runs the rest.
 

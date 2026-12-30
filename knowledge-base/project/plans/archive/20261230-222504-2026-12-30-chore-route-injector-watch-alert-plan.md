@@ -39,7 +39,7 @@ Why a second monitor: one that stays red emails once. If the first is already re
 sends nothing.
 
 The design is ruled in
-[decision-challenges.md](../specs/feat-one-shot-14995-injector-watch-alert/decision-challenges.md). This plan implements it and
+[decision-challenges.md](../../specs/feat-one-shot-14995-injector-watch-alert/decision-challenges.md). This plan implements it and
 does not reopen it. The pull request is taken to green and reviewed, **not merged**. It uses `Ref #14995`, never `Closes`.
 
 ## Research Insights
@@ -451,7 +451,7 @@ None
 
 - [x] AC1. `scheduled_egress_injector_watch` is in `monitor_ids` and not in the unrouted map; `scheduled_egress_injector_findings` is the reverse, with `(#14995)`. `sentry-cron-monitor-routing-parity.test.ts` is green.
 - [x] AC2. The new monitor has the same crontab, margin, runtime, thresholds and time zone as the watch monitor; the block-equality test is green.
-- [ ] AC3. `sentry-destroy-required` is green on the head commit when the pull request is marked ready. Against the merge base, `alert-reference.json` gains only `2914299`.
+- [x] AC3. `sentry-destroy-required` is green on the head commit when the pull request is marked ready. Against the merge base, `alert-reference.json` gains only `2914299`.
 - [x] AC4. The watch suite is green: every expected word of Phase 1, and one self-test for each of Guard 1's workflow rows 1 to 4.
 - [x] AC5. The probe suite is green, with a row for each line of Phase 3's table and for both-routed with each status and without a token.
 - [x] AC6. `sentry-monitor-iac-parity.test.ts`, `function-registry-count.test.ts`, `sentry-monitors-audit.test.sh` and `c4-count-parity.test.sh` are green.
@@ -490,7 +490,7 @@ None
 
 ## References
 
-- Rulings and constraints: `knowledge-base/project/specs/feat-one-shot-14995-injector-watch-alert/`
+- Rulings and constraints: `knowledge-base/project/specs/archive/20261230-222504-feat-one-shot-14995-injector-watch-alert/`
 - `apps/web-platform/infra/sentry/README.md`, "Adding or removing a cron monitor — the two-PR rule"
 - ADR-031, ADR-033, ADR-280, ADR-325
 - Ref #14995, #13946, #14436, #11637; overlap: PR #14988
