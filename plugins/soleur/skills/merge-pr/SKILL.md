@@ -471,13 +471,16 @@ mapfile -t REQUIRED_CHECKS < <(gh api 'repos/{owner}/{repo}/rules/branches/main'
   2>/dev/null || true)
 # Merge-queue mode (#9710; see ship/SKILL.md Phase 7): queue rule on main AND auto-merge armed → wait, do
 # not sync. Fail toward today's behaviour: any unreadable answer leaves QUEUE_RULE=0.
-QUEUE_RULE=0; QUEUE_GRACE_TICKS=5; queue_waits=0; qidle=0; nrun=0; qwait_expired=0; qs=""; qlast=""; fe=0; aseen=$ASEEN0
+QUEUE_RULE=0; QUEUE_GRACE_TICKS=5; queue_waits=0; qidle=0; nrun=0; vunk=0; qwait_expired=0; qs=""; qlast=""; fe=0; aseen=$ASEEN0
 if [[ "$sync_ok" -eq 1 && -n "$SYNC_SNAP" ]]; then
   [[ "$(gh api 'repos/{owner}/{repo}/rules/branches/main' \
     --jq '[.[] | select(.type == "merge_queue")] | length' 2>/dev/null || true)" =~ ^[1-9][0-9]*$ ]] && QUEUE_RULE=1
   (( ${#REQUIRED_CHECKS[@]} > 0 )) || QUEUE_RULE=0
 fi
 st_read() { s=$(gh pr view "$PR" --json state,mergeStateStatus --jq '"\(.state) \(.mergeStateStatus)"' 2>"${GH_ERR:-/dev/null}") || s="fetch-error: $(gh_err_line $?)"; if [[ "$s" == fetch-error* ]]; then fe=$((fe+1)); (( fe < 3 )) || s+=" (3 in a row: poll stops)"; else fe=0; fi; }
+# #14680: the one verdict ask. vstate = the state, `green-test` when a newer green supersedes a red `test`, `error` when unread.
+hv() { vstate="$(bash "$SYNC_ROOT/scripts/ci-head-verdict.sh" verdict "$PR" --ready-run 2>/dev/null | sed -nE 's/^SOLEUR_CI_HEAD_VERDICT .* reason=(green-test)$/\1/p;s/^SOLEUR_CI_HEAD_VERDICT state=([^ ]+).*/\1/p')" || :; vstate="${vstate:-error}"; }
+ru() { [[ "$vstate" =~ ^(stalled|awaiting-approval)$ ]] || return 1; echo "$(date +%H:%M:%S) [${i}/${MAX_POLL_MIN}] [ship.phase7.ready_unarmed] PR $PR was marked ready but its ready run is ${vstate}; any red test row is the draft run's. Start no fix loop. Recovery: ${CLAUDE_PLUGIN_ROOT}/skills/ship/references/ready-run-wait.md"; }
 dq_stop() { echo "$(date +%H:%M:%S) [${i}/${MAX_POLL_MIN}] [ship.phase7.dequeued] PR $PR left the merge queue unmerged ($1). Stopping the poll; see ${CLAUDE_PLUGIN_ROOT}/skills/ship/references/merge-queue-dequeue.md"; }
 while true; do
   i=$((i+1))
@@ -510,19 +513,13 @@ while true; do
     if (( ${#failed_names[@]} > 0 )); then
       # ADR-276 S3: a ready PR's red `test` may be the DRAFT run's row; ask the resolver.
       for n in "${failed_names[@]}"; do
-        [[ "$n" == test && "$VERDICT_OK" -eq 1 ]] || continue
-        vout="$(bash "$SYNC_ROOT/scripts/ci-head-verdict.sh" verdict "$PR" 2>/dev/null)" || vout=""
-        vline="$(grep -m1 '^SOLEUR_CI_HEAD_VERDICT ' <<<"$vout")" || vline=""
-        vstate="${vline#*state=}"; vstate="${vstate%% *}"; break
+        [[ "$n" == test && "$VERDICT_OK" -eq 1 ]] && { hv; break; }
       done
-      case "$vstate" in
-        stalled|awaiting-approval)
-          echo "$(date +%H:%M:%S) [${i}/${MAX_POLL_MIN}] [ship.phase7.ready_unarmed] PR $PR was marked ready but its ready run is ${vstate}; the red test row is the draft run's. Start no fix loop. Recovery: ${CLAUDE_PLUGIN_ROOT}/skills/ship/references/ready-run-wait.md"
-          break ;;
-      esac
+      ru && break
+      if [[ "$vstate" == error ]]; then (( ++vunk > QUEUE_GRACE_TICKS )) && vstate=unread; elif [[ -n "$vstate" ]]; then vunk=0; fi
       required_failed=""
       for n in "${failed_names[@]}"; do
-        [[ "$n" == test && ( "$vstate" == pending-full || "$vstate" == no-run ) ]] && continue
+        [[ "$n" == test && "$vstate" =~ ^(pending-full|no-run|green-test|error)$ ]] && continue
         for r in "${REQUIRED_CHECKS[@]}"; do
           [[ "$n" == "$r" ]] && { required_failed="$n"; break 2; }
         done
@@ -532,7 +529,7 @@ while true; do
           echo "$ts [${i}/${MAX_POLL_MIN}] [ship.phase7.shard_red] check='${n}' — non-required red, untrusted name: poll continues. If this red is PR-introduced and you will push a fix: before ANY edit, stop this Monitor and run 'gh pr merge ${PR} --disable-auto' as its own command (ship 4a). A non-required red does not block a merge-queue merge."; }
       done
       if [[ -n "$required_failed" ]]; then
-        echo "$(date +%H:%M:%S) [${i}/${MAX_POLL_MIN}] [ship.phase7.required_failed] check='${required_failed}' — exiting poll"
+        echo "$(date +%H:%M:%S) [${i}/${MAX_POLL_MIN}] [ship.phase7.required_failed] check='${required_failed}'${vstate:+ verdict=$vstate} — exiting poll"
         break
       fi
     fi
@@ -591,15 +588,16 @@ while true; do
   (( real_behind == 1 && QUEUE_RULE == 1 && qwait_expired == 0 )) && amr=$(gh pr view "$PR" --json autoMergeRequest --jq '.autoMergeRequest != null' 2>/dev/null || echo ERR)
   if [[ "$amr" == true ]]; then
     qwait=1; aseen=1
-    pend=0; anypend=0; seen=$'\n'
+    pend=0; anypend=0; tp=0; seen=$'\n'
     # #13165: the scan's draft-run red `test` is pending; a no-run for at most QUEUE_GRACE_TICKS ticks per poll.
-    [[ "$vstate" == no-run ]] && (( ++nrun > QUEUE_GRACE_TICKS )) && vstate=""
+    [[ "$vstate" == no-run ]] && (( ++nrun > QUEUE_GRACE_TICKS )) && vstate=spent
     mapfile -t chk_rows < <(gh pr checks "$PR" --json name,bucket \
       --jq '.[] | "\(.bucket)\t\(.name)"' 2>/dev/null || true)
     if (( ${#chk_rows[@]} > 0 )); then
       for row in "${chk_rows[@]}"; do
         n="${row#*$'\t'}"; seen+="$n"$'\n'
         [[ "$row" == $'fail\ttest' && ( "$vstate" == pending-full || "$vstate" == no-run ) ]] && row=$'pending\ttest'
+        [[ "$row" == $'pass\ttest' ]] && tp=1
         [[ "${row%%$'\t'*}" == pending ]] || continue
         anypend=$((anypend+1))
         for r in "${REQUIRED_CHECKS[@]}"; do
@@ -612,7 +610,14 @@ while true; do
     if (( anypend > 0 )); then
       for r in "${REQUIRED_CHECKS[@]}"; do [[ "$seen" == *$'\n'"$r"$'\n'* ]] || pend=$((pend+1)); done
     fi
-    if (( pend > 0 )); then qidle=0; else qidle=$((qidle+1)); fi
+    # A lone green `test` may be a manual run's (#14680): ask once whether the ready run is still going. A failed ask is idle.
+    if [[ -z "$vstate" && "$VERDICT_OK" -eq 1 ]] && (( pend == 0 && tp == 1 )); then
+      for r in "${REQUIRED_CHECKS[@]}"; do [[ "$r" == test ]] && hv; done
+      ru && break
+      [[ "$vstate" == pending-full ]] && pend=1
+      vstate=""
+    fi
+    if (( pend > 0 )); then qidle=0; elif [[ "$vstate" != error ]]; then qidle=$((qidle+1)); fi
     if (( qidle > QUEUE_GRACE_TICKS )); then
       af_probe && break   # #13415 retro: absent required context + startup_failure stops before the fallback sync
       qwait=0; qwait_expired=1

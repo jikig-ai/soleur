@@ -31,7 +31,11 @@
 #   1. no ready event ever (never a draft: bot-opened PRs with synthetic rows and no pull_request run), or the PR is a
 #      draft NOW                                                                              -> n/a
 #   2. the newest `test` check run (github-actions app) at H is completed + success            -> full-decided (reason
-#      green-test, regardless of T: under Option R a green `test` is never a light result)
+#      green-test, regardless of T: under Option R a green `test` is never a light result). With `--ready-run` (the merge
+#      polls' question: may this green stand while the ready run is still deciding?) steps 3 to 5 answer instead when the
+#      newest kept run is not completed and its own newest `test` row is not green, or completed failure|timed_out with
+#      its own newest `test` row failure|timed_out. "Own" is the row whose details_url names that run, the highest check
+#      run id, never started_at. Accepted gap: attempt 1 red, attempt 2 cancelled, a manual run green keeps the green.
 #   3. list `workflows/ci.yml/runs?event=pull_request&head_sha=H` (NEVER a run's pull_requests[], empty for ~92% of
 #      runs) and keep runs created at or after T; T is the latest ReadyForReviewEvent's server time. No skew
 #      allowance: the ready run was measured 2 to 3 s AFTER T (S3 gate 4), and an allowance would adopt a DRAFT push's
@@ -151,7 +155,7 @@ readonly READY_QUERY='query($owner:String!,$name:String!,$number:Int!){repositor
 
 usage() {
   cat <<'EOF'
-usage: ci-head-verdict.sh verdict <pr> [--repo OWNER/REPO]
+usage: ci-head-verdict.sh verdict <pr> [--ready-run] [--repo OWNER/REPO]
        ci-head-verdict.sh wait-ready-run <pr> --before-count K [--timeout SEC] [--repo OWNER/REPO]
        ci-head-verdict.sh ready-count <pr> [--lane] [--repo OWNER/REPO]
        ci-head-verdict.sh required <pr> [--repo OWNER/REPO]
@@ -159,6 +163,7 @@ usage: ci-head-verdict.sh verdict <pr> [--repo OWNER/REPO]
 verdict: last stdout line
   SOLEUR_CI_HEAD_VERDICT state=<n/a|full-decided|pending-full|no-run|stalled|awaiting-approval> pr=<N> sha=<H> run=<id|none> reason=<token>
   (exit 3: state=error, outside that set; reason api-error = retry, no-check-suites = CI never saw this head)
+  --ready-run: a green `test` of another run (a manual dispatch) does not hide a ready run that is in flight or ended red
   stalled = pending-full or no-run for more than 120 minutes since the later of the ready event and the head's first
   appearance in CI (the kept run's created_at, else the earliest check suite; a conflicting PR stays no-run); the full rule is in this script's header
 wait-ready-run: last stdout line
@@ -188,7 +193,7 @@ PR="${1-}"
 # decimal: `required 007` must equal the child's pr=7, and a leading 0 must never read as octal
 PR="$( { printf '%s' "$((10#$PR))"; } 2>/dev/null )" || usage_error "<pr> is not a plain decimal number"
 shift
-BEFORE=""; TIMEOUT=300; LANE=0
+BEFORE=""; TIMEOUT=300; LANE=0; READY_RUN=0
 while (( $# > 0 )); do
   case "$1" in
     --repo)
@@ -200,6 +205,9 @@ while (( $# > 0 )); do
     --lane)
       [[ "$CMD" == ready-count ]] || usage_error "--lane is for ready-count only"
       LANE=1; shift ;;
+    --ready-run)
+      [[ "$CMD" == verdict ]] || usage_error "--ready-run is for verdict only"
+      READY_RUN=1; shift ;;
     --timeout)
       # shellcheck disable=SC2015  # A && B || usage_error is the guard idiom here
       [[ "$CMD" == wait-ready-run && "${2-}" =~ ^[0-9]+$ ]] && (( 10#$2 > 0 )) || usage_error "--timeout takes a positive integer and is for wait-ready-run only"
@@ -278,8 +286,8 @@ read_test_row() {
     || { ERRMSG="reading check runs at $1 failed: $(head -c 200 "$WORK/err" | tr '\n' ' ')"; return 1; }
   jq -e 'type == "array" and all(.[]; type == "object" and (.check_runs | type) == "array")' "$WORK/checks.json" >/dev/null 2>&1 \
     || { ERRMSG="unparseable check-runs response at $1"; return 1; }
-  jq -c --arg h "$1" '[.[].check_runs[] | select(.name == "test" and .app.id == 15368 and .head_sha == $h)]
-                      | if length == 0 then null else max_by(.id | tonumber) end' "$WORK/checks.json" > "$WORK/testrow.json" \
+  { jq -c --arg h "$1" '[.[].check_runs[] | select(.name == "test" and .app.id == 15368 and .head_sha == $h)]' "$WORK/checks.json" > "$WORK/testrows.json" \
+      && jq -c 'if length == 0 then null else max_by(.id | tonumber) end' "$WORK/testrows.json" > "$WORK/testrow.json"; } \
     || { ERRMSG="unparseable check-runs response at $1"; return 1; }
   TEST_STATUS="$(jq -r '.status // ""' "$WORK/testrow.json")"
   TEST_CONCLUSION="$(jq -r '.conclusion // ""' "$WORK/testrow.json")"
@@ -304,6 +312,18 @@ read_newest_run() { # <sha> <floor-epoch>
   RUN_STATUS="$(jq -r '.status // ""' "$WORK/newest.json")"
   RUN_CONCLUSION="$(jq -r '.conclusion // ""' "$WORK/newest.json")"
   RUN_EPOCH="$(jq -r 'if .ts == null then "" else (.ts | tostring) end' "$WORK/newest.json")"
+}
+
+# --ready-run: does the ready run (RUN_*) overrule a newer green `test`? 0 = yes. The rule is step 2 of the header.
+ready_run_overrules() {
+  local own
+  [[ -n "$RUN_ID" ]] || return 1
+  own="$(jq -r --arg run "$RUN_ID" '
+      [.[] | select(((.details_url // "") | capture("/actions/runs/(?<id>[0-9]+)(/|$)") | .id == $run) // false)]
+      | if length == 0 then "none" else (max_by(.id | tonumber) | "\(.status) \(.conclusion)") end' "$WORK/testrows.json" 2>/dev/null)" \
+    || fail_api "unparseable check-runs response at $PR_SHA"
+  if [[ "$RUN_STATUS" != completed ]]; then [[ "$own" != "completed success" ]]; return; fi
+  [[ "$RUN_CONCLUSION" =~ ^(failure|timed_out)$ && "$own" =~ ^completed\ (failure|timed_out)$ ]]
 }
 
 # The earliest check suite at <sha>: ANCHOR_EPOCH (epoch seconds), the server-assigned moment CI first saw this head. A
@@ -384,7 +404,7 @@ emit() { # <state> <run|""> <reason>
 
 # ── verdict ───────────────────────────────────────────────────────────────────────────────────
 cmd_verdict() {
-  local t_epoch st rs anchor_epoch
+  local t_epoch st rs anchor_epoch green=0
   read_pr || fail_api "$ERRMSG"
   SHA_OUT="$PR_SHA"
   NOW_EPOCH=$(server_now) || fail_api "no usable server time (Date header absent or unparseable)" no-server-time
@@ -396,11 +416,13 @@ cmd_verdict() {
   t_epoch=$(epoch_of "$READY_T") || fail_api "unparseable ready-event time '$READY_T'"
 
   read_test_row "$PR_SHA" || fail_api "$ERRMSG"
-  if [[ "$TEST_STATUS" == completed && "$TEST_CONCLUSION" == success ]]; then
+  if [[ "$TEST_STATUS" == completed && "$TEST_CONCLUSION" == success ]]; then green=1; fi
+  if (( green == 0 || READY_RUN == 1 )); then
+    read_newest_run "$PR_SHA" "$t_epoch" || fail_api "$ERRMSG"
+  fi
+  if (( green == 1 )) && ! ready_run_overrules; then
     emit full-decided "$TEST_RUN" green-test
   fi
-
-  read_newest_run "$PR_SHA" "$t_epoch" || fail_api "$ERRMSG"
   if [[ -z "$RUN_ID" ]]; then
     st="no-run"; rs="no-run-after-ready"
   else
