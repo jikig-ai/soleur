@@ -150,6 +150,7 @@ has_root() { # <side>: the side has Terraform code at the root's top level
 }
 
 extract_side() { # <side> <commit>
+  assert_fixture_dir "$WORK"
   mkdir -p "$WORK/$1" || return 1
   # From an index of its own and not with `git archive`, which leaves out a file that is marked export-ignore. A new or a deleted
   # path has no entry.
@@ -217,6 +218,7 @@ file_has() { # <side> <pattern> <file>: 0 found, 1 not found; a file that cannot
 # This reads the commit and runs before has_root: a root that is a link, or that stands below one, looks like an absent root.
 refuse_links() { # <side> <commit>
   local path entry
+  assert_fixture_dir "$WORK"
   (
     for path in "$ROOT" "${READS[@]}"; do
       git ls-tree -r -z "$2" -- "$path" || exit 1
@@ -241,6 +243,7 @@ refuse_links() { # <side> <commit>
 prepare_side() { # <side>: refuse what the comparison cannot read, strip imports, write the override
   local side="$1" dir folder file mark code sentry=0 depth allowed top rc
   local declared='^data "terraform_remote_state" "sentry" \{'
+  assert_fixture_dir "$WORK"
   dir="$(side_dir "$side")"
   rm -rf -- "$dir/.terraform" "$dir/terraform.tfstate" "$dir/terraform.tfstate.backup"
   : > "$WORK/code"

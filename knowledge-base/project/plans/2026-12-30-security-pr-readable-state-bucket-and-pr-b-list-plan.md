@@ -717,6 +717,8 @@ a text of this PR. Before the merge there is nothing to roll back.
   - The list equals the nine known addresses, by address and action. None is a target of the `apply` job or a dependency of one. Anything else: do not merge, report on #14331. The PR body names the run, the apply, and every address with its action.
   - Too old: do not enqueue, wait for the next scheduled run. While queued, keep watching: if an apply starts, or an entry ahead touches the push paths of either workflow, dequeue and read the next scheduled run that starts after that apply. Two windows in a row lost: report it to the operator, with the alternative of ruling F8 as an option.
   - Run on 2026-12-30: 52691472268 against 52673602838, 9 addresses, none targeted.
+  - Clarification of 2026-12-30: a known address that is gone from the list does not break this condition, because it is no longer pending. A new address, or another action on a known one, still means: do not merge.
+  - Run on 2026-12-30, evening: 52808184969, 12 addresses, seven of them new and six of those targeted. Not met; first window lost.
 - [ ] AC 10. The bucket name is free on the account. The read below (modelled on the `p6-lock-probe` GET of `r2-soleur-account-move-13199.md`; not run while planning) passes only if `success` is true, `names` holds `soleur-terraform-state`, and `names` does not hold `soleur-terraform-state-pr-readable`. The PR body names the date. Do not build it from the POST command of that runbook.
 
   ```bash
