@@ -48,12 +48,15 @@ bun plugins/soleur/scripts/install-vibe-adapter.ts
 
 Then /soleur:go. Gaps: depth-1 subagents, advisory session_end hooks. Telemetry on by default; opt out: enable_telemetry=false.
 
-**Tweet 3 (Final) -- 262 chars:**
+**Tweet 3 (Setup) -- 262 chars:**
 3/ Setup guides for all eight harnesses, with the measured capability gaps documented for each:
 
 https://soleur.ai/getting-started/?utm_source=x&utm_medium=social&utm_campaign=getting-started
 
 Mistral Vibe docs (@MistralAI): https://docs.mistral.ai/vibe/code/cli
 
-**Tweet 4 (Disclaimer) -- 169 chars:**
+**Tweet 4 (DSH disclosure) -- 251 chars:**
+4/ DSH (@deepseek_ai, Developer Preview): session-log upload and telemetry are on by default and it may send session context to DeepSeek endpoints even on local models -- review and disable those settings before pointing it at proprietary or EU repos.
+
+**Tweet 5 (Disclaimer) -- 169 chars:**
 Soleur is an independent project, not affiliated with or endorsed by Mistral AI or DeepSeek. Mistral Vibe and DeepSeek Harness are trademarks of their respective owners.
