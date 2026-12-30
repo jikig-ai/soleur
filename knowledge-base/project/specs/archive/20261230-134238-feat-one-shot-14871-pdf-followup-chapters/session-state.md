@@ -2,7 +2,7 @@
 
 ## Plan Phase
 
-- Plan file: knowledge-base/project/plans/2026-12-30-fix-concierge-long-pdf-followup-chapters-plan.md
+- Plan file: knowledge-base/project/plans/archive/20261230-134238-2026-12-30-fix-concierge-long-pdf-followup-chapters-plan.md
 - Status: complete
 - run_health_dir: .soleur/runs/feat-one-shot-14871-pdf-followup-chapters-20261229T234541Z
 

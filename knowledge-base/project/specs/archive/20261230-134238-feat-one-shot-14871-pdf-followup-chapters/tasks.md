@@ -1,6 +1,6 @@
 # Tasks: keep the chapter text of a long PDF on follow-up questions (#14871)
 
-Plan: `knowledge-base/project/plans/2026-12-30-fix-concierge-long-pdf-followup-chapters-plan.md`
+Plan: `knowledge-base/project/plans/archive/20261230-134238-2026-12-30-fix-concierge-long-pdf-followup-chapters-plan.md`
 
 ## 1. Failing tests
 
