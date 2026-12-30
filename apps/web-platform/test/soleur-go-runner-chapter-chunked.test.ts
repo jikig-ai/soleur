@@ -1642,6 +1642,17 @@ describe("follow-ups on a chapter-chunked PDF, as production sends them (#14871)
     expect(turnLines().map(({ pagesAttached, pagesInPart, cut }) => [pagesAttached, pagesInPart, cut])).toEqual([[18, 35, true], [18, 35, true]]);
   });
 
+  it("F13 — a part whose text was cut on its last page: heading and note do not say that it goes on", async () => {
+    const t = await pdfConversation();
+    extractPdfTextSpy.mockResolvedValueOnce({ text: "long", truncated: true, pageCount: 403, lastPage: 47, lastPagePartial: true });
+    for (const question of ["one", "two"]) await t.exchange(question, pick(2));
+    const rest = "The text stops in the middle of PDF page 47. The rest of it cannot be attached. If the answer may be there, say so, and that ";
+    for (const { raw } of t.given) {
+      expect(raw).toContain(rest);
+      expect(raw).not.toContain("goes on to");
+    }
+  });
+
   const stoppedOn = (lastPage: number) => ({
     text: textOf(13, lastPage),
     truncated: true,

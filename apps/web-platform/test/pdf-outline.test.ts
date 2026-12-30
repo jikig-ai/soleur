@@ -162,6 +162,11 @@ describe("long entries", () => {
     expect(await lines(book(items), 120)).toEqual(["A 1-11", "Long (part 1 of 3) 11-43", "Long (part 2 of 3) 44-76", "Long (part 3 of 3) 77-111", "Z 111-120"]);
   });
 
+  it("tabs, line breaks and control characters in a title become one space", async () => {
+    const title = "\t6.8\tDecision\u0007 \r\nAnalysis\u0085";
+    expect((await lines([at(1, title), at(41, "B"), at(81, "C")], 90))[0]).toBe("6.8 Decision Analysis 1-41");
+  });
+
   it("titles have at most 256 characters, and the parent's gives way", async () => {
     const long = "L".repeat(300);
     const [, front, sub] = await lines([at(1, "A"), at(11, long, [at(41, "S".repeat(200))]), at(81, "Z")], 90);

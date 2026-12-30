@@ -255,6 +255,14 @@ describe("the usage record (S24)", () => {
     expect(mockPersist.mock.calls).toEqual([row(Number.NaN)]);
   });
 
+  it("an error from the API is reported with the founder and the conversation", async () => {
+    answerWith([], new Error("upstream 500"));
+    expect(await pick()).toMatchObject({ kind: "router-error" });
+    expect(reportSpy.mock.calls.map(([, { op, extra }]) => [op, extra])).toEqual([
+      ["selectChapter", expect.objectContaining({ userId: USER, conversationId: CONVERSATION })],
+    ]);
+  });
+
   it("a booking that throws is reported and does not lose the pick", async () => {
     mockPersist.mockImplementation(() => {
       throw new Error("no database");

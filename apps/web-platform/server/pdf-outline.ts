@@ -168,7 +168,7 @@ export async function buildOutline(items: readonly OutlineItem[], source: Outlin
     for (const item of list) {
       const start = await startOf(item);
       if (start === null) return null;
-      const title = typeof item.title === "string" ? item.title.trim() : "";
+      const title = typeof item.title === "string" ? item.title.replace(/[\s\p{Cc}]+/gu, " ").trim() : "";
       entries.push({ title: shorten(title, MAX_TITLE_CHARS), start, items: itemsOf(item), depth });
     }
     return entries;

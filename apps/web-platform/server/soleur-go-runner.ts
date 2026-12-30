@@ -2203,7 +2203,10 @@ function restOfPart(chapter: ChapterIndex, { endPage, cut }: SentPart): string {
       "user can send the question again or paste the passage."
     );
   }
-  if (cut === "length") return `${goesOn}, but the text stops on page ${endPage}. ${REST_OF_CUT_PART}`;
+  if (cut === "length") {
+    const stops = endPage < chapter.endPage ? `${goesOn}, but the text stops on page ${endPage}` : `The text stops in the middle of PDF page ${endPage}`;
+    return `${stops}. ${REST_OF_CUT_PART}`;
+  }
   return `${goesOn}, but no text was found after page ${endPage}: say so if the answer may be there.`;
 }
 const chapterAlreadySentNote = (chapter: ChapterIndex, part: SentPart) =>

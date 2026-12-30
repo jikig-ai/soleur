@@ -567,6 +567,7 @@ describe("extractPdfOutline (#3436)", () => {
     /** Called when the file is open, when the contents are read and at each lookup. */
     onStep?: (step: "open" | "outline" | "lookup") => void;
   }) {
+    const read = new Set<number>();
     const doc = {
       numPages: opts.numPages,
       // Wire shape: `dest: <name>` (a string named destination), matching pdfjs.
@@ -586,8 +587,10 @@ describe("extractPdfOutline (#3436)", () => {
         if (idx === undefined) return null;
         return [{ __pageRef: idx }, { name: "XYZ" }];
       },
-      getPage: async () => ({}),
-      cachedPageNumber: (ref: { __pageRef: number }) => ref.__pageRef + 1,
+      getPage: async (n: number) => {
+        read.add(n);
+      },
+      cachedPageNumber: (ref: { __pageRef: number }) => (read.has(ref.__pageRef + 1) ? ref.__pageRef + 1 : null),
       destroy: async () => {},
     };
     return {
@@ -871,18 +874,47 @@ describe("extractPdfOutline (#3436)", () => {
     }
   });
 
+  it("a page that cannot be read does not lose the entries on the others, and no page after the last entry is read", async () => {
+    try {
+      const pdfjs = makeMockPdfjs(three);
+      const doc = (await pdfjs.getDocument().promise) as { getPage: (n: number) => Promise<unknown> };
+      const read = doc.getPage;
+      const getPage = vi.fn((n: number) => (n === 20 ? Promise.reject(new Error("broken page")) : read(n)));
+      doc.getPage = getPage;
+      vi.doMock("pdfjs-dist/legacy/build/pdf.mjs", () => pdfjs);
+      const mod = await importIsolated();
+      expect(await mod.extractPdfOutline(Buffer.from("%PDF-1.4\n"))).toMatchObject({
+        ok: true,
+        outline: [{ startPage: 1 }, { startPage: 40 }, { startPage: 80 }],
+      });
+      expect(getPage.mock.calls.map(([n]) => n)).toEqual(Array.from({ length: 80 }, (_, i) => i + 1));
+    } finally {
+      vi.doUnmock("pdfjs-dist/legacy/build/pdf.mjs");
+      vi.resetModules();
+    }
+  });
+
+  it.skipIf(BELOW_PDFJS_ENGINES_FLOOR)("an entry on a page that stands twice in the page tree starts at its first place", async () => {
+    const outline = [1, 5, 16].map((page) => ({ title: `Part ${page}`, page }));
+    expect(await extractPdfOutline(buildOutlinePdf({ pages: 20, outline, repeatedPage: { page: 5, at: 9 } }))).toMatchObject({
+      ok: true,
+      outline: [{ startPage: 1 }, { startPage: 5 }, { startPage: 17 }],
+    });
+  });
+
   it("stops when the time is up while the pages are looked up", async () => {
     const clock = vi.spyOn(Date, "now");
     try {
       let now = 1_000_000;
       clock.mockImplementation(() => now);
       const pdfjs = makeMockPdfjs(three);
-      const { promise } = pdfjs.getDocument();
-      const getPage = vi.fn(async () => {
+      const doc = (await pdfjs.getDocument().promise) as { getPage: (n: number) => Promise<unknown> };
+      const read = doc.getPage;
+      const getPage = vi.fn((n: number) => {
         now += 1_000;
-        return {};
+        return read(n);
       });
-      ((await promise) as { getPage: unknown }).getPage = getPage;
+      doc.getPage = getPage;
       vi.doMock("pdfjs-dist/legacy/build/pdf.mjs", () => pdfjs);
       const mod = await importIsolated();
       expect(await mod.extractPdfOutline(Buffer.from("%PDF-1.4\n"))).toMatchObject({ ok: false, reason: "timeout" });

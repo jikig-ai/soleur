@@ -538,21 +538,21 @@ export async function extractPdfOutline(
 
     /** The first one that threw: a broken entry of the file, or a fault of ours. */
     let failedLookup: string | undefined;
-    let pagesRead = false;
+    let pagesRead = 0;
     /**
      * Not `getPageIndex`: it goes up the page tree without a check for a circle, and with one in the file this thread would never be free
-     * again, for nobody. The way down, to each page, has that check. pdfjs then knows the page for each reference.
+     * again, for nobody. The way down, to each page, has that check. pdfjs then knows the page for each reference. It asks before each
+     * page: entries usually go up, and pdfjs would keep the last place of a page that stands twice in the tree.
      */
     const pageOfRef = async (ref: Parameters<typeof doc.cachedPageNumber>[0]): Promise<number | null> => {
-      for (let n = 1; !pagesRead && n <= doc.numPages; n++) {
-        // A page that is broken is not the one that an entry can point to.
-        await doc.getPage(n).catch(() => {});
+      for (;;) {
+        const page = doc.cachedPageNumber(ref);
+        if (page !== null) return page - 1;
         // The caller asks for the time as well, and then stops.
-        if (await timeIsUp()) return null;
+        if (pagesRead === doc.numPages || (await timeIsUp())) return null;
+        // A page that is broken is not the one that an entry can point to.
+        await doc.getPage(++pagesRead).catch(() => {});
       }
-      pagesRead = true;
-      const page = doc.cachedPageNumber(ref);
-      return page === null ? null : page - 1;
     };
     // `dest` is a name, or an explicit destination whose first element is the page: a reference or a page number.
     const pageOf = async (dest: unknown): Promise<number | null> => {
