@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { stripSqlComments } from "../helpers/sql-lex";
 
 // Guard for apps/web-platform/supabase/verify/*.sql: no executable text may contain a
 // double-quoted token, and nothing the guard cannot model may hide behind one.
@@ -216,6 +217,42 @@ describe("supabase/verify/*.sql: no double-quoted or unmodelled tokens in execut
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+// run-verify.sh reads each row as (check_name, bad). verify/203 shipped with neither a check_name column nor a role name that
+// Postgres knows ('PUBLIC' in upper case fails with `role "PUBLIC" does not exist`; the pseudo-role is spelled 'public'), so it
+// could never pass, and nobody saw it because the job that runs these files is skipped (#9471). Only comments are removed here:
+// lex() above also blanks literals, so it could never show 'PUBLIC'. Limit: these are the two mistakes that a text check can
+// see; whether a file runs is known only from a database.
+const contractProblems = (sql: string): string[] => {
+  const code = stripSqlComments(sql);
+  const found: string[] = [];
+  if (!/\bcheck_name\b/.test(code)) found.push("no check_name column: run-verify.sh needs (check_name, bad) rows");
+  if (/\bhas_\w+_privilege\s*\(\s*'PUBLIC'/.test(code)) found.push("role name 'PUBLIC' does not exist; write 'public'");
+  return found;
+};
+
+describe("supabase/verify/*.sql: each file can report to run-verify.sh", () => {
+  const report = (dir: string): string[] =>
+    listSql(dir).flatMap((f) => contractProblems(readFileSync(path.join(dir, f), "utf8")).map((p) => `${f}: ${p}`));
+
+  it("every file names check_name, and none passes 'PUBLIC' in upper case to a has_*_privilege function", () => {
+    expect(listSql(VERIFY_DIR).length).toBeGreaterThan(0);
+    expect(report(VERIFY_DIR)).toEqual([]);
+  });
+
+  it("reports a file whose only check_name is in a comment, and an upper-case 'PUBLIC'", () => {
+    expect(contractProblems("-- rows are (check_name, bad)\nSELECT 0 AS bad;")).toEqual([expect.stringContaining("no check_name column")]);
+    expect(
+      contractProblems("SELECT 'f' AS check_name, CASE WHEN has_function_privilege('PUBLIC', 1, 'EXECUTE') THEN 1 ELSE 0 END AS bad;"),
+    ).toEqual([expect.stringContaining("'PUBLIC'")]);
+  });
+
+  it("must-PASS: 'public' in lower case, and PUBLIC in a comment", () => {
+    expect(
+      contractProblems("-- not PUBLIC\nSELECT 'f' AS check_name, has_function_privilege('public', 1, 'EXECUTE')::int AS bad;"),
+    ).toEqual([]);
   });
 });
 

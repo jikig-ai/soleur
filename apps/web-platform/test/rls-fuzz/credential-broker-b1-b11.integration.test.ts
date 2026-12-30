@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import type postgres from "postgres";
+import { topLevelTxControl } from "../helpers/sql-lex";
 import { attackAsAnon, connect, rolledBackRaw } from "./harness-fixture";
 import { rethrowIfTransient } from "./verdict";
 
@@ -10,7 +11,8 @@ import { rethrowIfTransient } from "./verdict";
 // (#11637 PR-3c, PA-43, AC-C1, AC-L10). Covers deny-all RLS, service_role SELECT-only DSAR surface,
 // atomic B-1 admission RPC (including 0-member vacuous-truth & non-member requester guards),
 // Code du travail L.1471-1 3-step retention sweep (leave, rejoin, workspace de-list, replica-mode),
-// Art. 17 erase_credential_broker_b1_b11_user + ON DELETE CASCADE, and the 202 down guard.
+// Art. 17 erase_credential_broker_b1_b11_user + ON DELETE CASCADE, and the 202 down guard. Migration 216 (#13946): an
+// unlisted workspace is answered without a scan of its members, the personnel list or the notices (scan counters, two controls).
 // Synthetic fixtures only (cq-test-fixtures-synthesized-only): random UUIDs, *.example.test emails.
 
 const ENABLED = process.env.RLS_FUZZ_LOCAL === "1";
@@ -112,6 +114,43 @@ const DOWN_202 = readFileSync(
   "utf8",
 );
 const DOWN_202_GUARD = DOWN_202.match(/^DO \$\$[\s\S]*?LOCK TABLE[\s\S]*?^END \$\$;/m)?.[0] ?? "";
+
+const DOWN_216 = readFileSync(
+  resolve(__dirname, "../../supabase/migrations/216_credential_broker_b1_admission_list_first.down.sql"),
+  "utf8",
+);
+const verifySql = (name: string): string => readFileSync(resolve(__dirname, `../../supabase/verify/${name}.sql`), "utf8");
+
+type Scans = { list: number; members: number; personnel: number; notices: number };
+
+/** Scans of the four tables in this transaction so far. The view counts only the current transaction, and at once. */
+async function scans(t: Txn): Promise<Scans> {
+  const [row] = await t<Scans[]>`
+    with c as (
+      select relname, (coalesce(seq_scan, 0) + coalesce(idx_scan, 0))::int as n
+        from pg_stat_xact_user_tables where schemaname = 'public'
+    )
+    select (select n from c where relname = 'credential_broker_b1_workspaces') as list,
+           (select n from c where relname = 'workspace_members') as members,
+           (select n from c where relname = 'credential_broker_b1_personnel') as personnel,
+           (select n from c where relname = 'credential_broker_b11_notices') as notices`;
+  return row;
+}
+
+/** The answer of one admission call, and the scans that this one call made. */
+async function measureAdmission(t: Txn, workspaceId: string, userId: string): Promise<{ answer: unknown; read: Scans }> {
+  const a = await scans(t);
+  const [res] = await t<{ r: unknown }[]>`
+    select public.check_credential_broker_b1_admission(${workspaceId}::uuid, ${userId}::uuid, array['jikigai/soleur']::text[], 'b11-v1') as r`;
+  const b = await scans(t);
+  return {
+    answer: res.r,
+    read: { list: b.list - a.list, members: b.members - a.members, personnel: b.personnel - a.personnel, notices: b.notices - a.notices },
+  };
+}
+
+const memberCount = async (t: Txn, workspaceId: string): Promise<number> =>
+  (await t<{ n: number }[]>`select count(*)::int as n from public.workspace_members where workspace_id = ${workspaceId}`)[0].n;
 
 describe.skipIf(!ENABLED)("credential_broker B-1 & B-11 stores (local, live database)", () => {
   beforeAll(async () => {
@@ -638,5 +677,71 @@ describe.skipIf(!ENABLED)("credential_broker B-1 & B-11 stores (local, live data
     });
     expect(out.empty).toBeNull();
     expect(out.withPersonnel).toMatch(/^202 down refused: non-empty B-1\/B-11 store\(s\)/);
+  });
+
+  test("216: an unlisted workspace with a member is answered from the list alone, with no scan of members, personnel or notices", async () => {
+    const out = await rolledBackRaw(sql, async (t) => {
+      const u = await seedUser(t);
+      const members = await memberCount(t, u.workspaceId);
+      await t`set local role service_role`;
+      return { members, ...(await measureAdmission(t, u.workspaceId, u.userId)) };
+    });
+    expect(out.members).toBe(1); // without a member the zero below would prove less
+    expect(out.answer).toEqual({ admit: false, condition: "workspace-not-listed" });
+    expect(out.read).toMatchObject({ members: 0, personnel: 0, notices: 0 });
+    expect(out.read.list).toBeGreaterThan(0);
+  });
+
+  test("216 control: a listed workspace does scan all four tables, so the counters see what the function reads", async () => {
+    const out = await rolledBackRaw(sql, async (t) => {
+      const u = await seedUser(t);
+      await t`set local role service_role`;
+      await t`select public.upsert_credential_broker_b1_workspace(${u.workspaceId}::uuid, array['jikigai/soleur']::text[])`;
+      await t`select public.add_credential_broker_b1_personnel(${u.userId}::uuid)`;
+      await t`select public.record_credential_broker_b11_notice(${u.userId}::uuid, ${u.workspaceId}::uuid, 'b11-v1')`;
+      return measureAdmission(t, u.workspaceId, u.userId);
+    });
+    expect(out.answer).toEqual({ admit: true });
+    for (const n of Object.values(out.read)) expect(n).toBeGreaterThan(0);
+  });
+
+  test("216 control: after 216's down (203's body) the same unlisted call scans the members, and a second down is refused", async () => {
+    // The file is one BEGIN; ... COMMIT; transaction; this one is already open, so exactly those two lines come out.
+    expect(DOWN_216.match(/^BEGIN;$/gm)).toHaveLength(1);
+    expect(DOWN_216.match(/^COMMIT;$/gm)).toHaveLength(1);
+    const statements = DOWN_216.replace(/^(?:BEGIN|COMMIT);$/gm, "");
+    expect(topLevelTxControl(statements)).toEqual([]);
+
+    const out = await rolledBackRaw(sql, async (t) => {
+      const u = await seedUser(t);
+      const members = await memberCount(t, u.workspaceId);
+      await t.unsafe(statements); // as postgres, which owns the function; service_role could not replace it
+      await t`savepoint again`;
+      const second = await t.unsafe(statements).then(
+        () => null,
+        (e: { message?: string }) => {
+          rethrowIfTransient(e);
+          return String(e.message);
+        },
+      );
+      await t`rollback to savepoint again`;
+      await t`set local role service_role`;
+      return { members, second, ...(await measureAdmission(t, u.workspaceId, u.userId)) };
+    });
+    expect(out.members).toBe(1);
+    expect(out.answer).toEqual({ admit: false, condition: "workspace-not-listed" });
+    expect(out.read.members).toBeGreaterThan(0);
+    expect(out.second).toMatch(/^216 down refused:/);
+  });
+
+  test("verify/203 and verify/216 run here, with the columns check_name and bad, and every row reads 0", async () => {
+    for (const name of ["203_credential_broker_b1_admission_stable_cte", "216_credential_broker_b1_admission_list_first"]) {
+      const rows = await rolledBackRaw(sql, async (t) => [...(await t.unsafe(verifySql(name)))]);
+      expect(rows.length, name).toBeGreaterThan(0);
+      for (const row of rows) {
+        expect(Object.keys(row), name).toEqual(["check_name", "bad"]);
+        expect(row, name).toMatchObject({ check_name: expect.any(String), bad: 0 });
+      }
+    }
   });
 });
