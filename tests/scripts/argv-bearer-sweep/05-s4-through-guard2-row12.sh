@@ -963,4 +963,4 @@ s4_v_r12() { [[ "$S4_RC" == 0 ]] || return 1
 s4_sweep r12 "$S4/b-r12.sh" "$S4/real" s4_v_r12 "RESEND_API_KEY" ""
 s4_sweep_row "S4 row 12 release-outcome email (inline, warning class): a hostile key reads as the old delivery failure (delivered=0, reason=resend_http_000, exit 0) so the Sentry fallback still fires; an empty or unset key keeps its own reason"
 echo "=== stage S4: Guard 2 rows 1, 2, 4, 8 to 12 done ==="
-
+section_rows 05-s4-through-guard2-row12 88  # last changed at #13327

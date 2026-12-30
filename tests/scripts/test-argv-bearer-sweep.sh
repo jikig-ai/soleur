@@ -603,10 +603,10 @@ printf '%s' '{"data":[{"attributes":{"name":"soleur-web-zot-consumer-web-1","sta
 # population is DERIVED (every entry of the directory, any suffix, tracked or not, united
 # with git ls-files), never counted by hand: the canonical physical block below must be
 # exactly one `source <path>` line per entry, contiguous and in order, every entry a regular
-# file that parses, or the suite reds before any fragment runs. The exact EXPECTED_TESTS
-# count and the pass+fail/CASES conservation then say that 826 rows ran and that the counters
-# agree; a plain `exit 0` inside a fragment is caught by the EXIT trap (no verdict, no rc 0).
-# NOT covered, stated so nobody assumes it: a balanced swap (a row removed and another added),
+# file that parses, or the suite reds before any fragment runs. The exact
+# `section_rows` counts and the pass+fail/CASES conservation then say that every row ran and that the
+# counters agree; a plain `exit 0` inside a fragment is caught by the EXIT trap (no verdict, no rc 0).
+# NOT covered, stated so nobody assumes it: a balanced swap in one section (a row removed and another added),
 # a fragment that redefines a helper, assigns a counter or sets VERDICT_REACHED, a `source`
 # spelled another way outside the block (`.`, `./`), and a block moved into shell control flow
 # or a heredoc with the count padded back; a fragment that replaces the EXIT trap and then exits, that
@@ -684,6 +684,17 @@ fi
 row "structure: the driver physically contains exactly the fragment directory, once each, contiguously and in canonical order" ok
 unset _structure_dir _structure_entries _structural_mismatch _sc_bad _sc_two _sc_f _sc_rc _sc_v _sc_want _sc_got
 
+# EXACT ROW COUNTS, ONE LINE PER SECTION. This driver and each fragment end with their own `section_rows <section> <rows>`,
+# so two PRs that add rows to different sections change different lines. The verdict adds the counts up. A PR that adds or
+# removes a row sets the count of that section to the measured one and names its issue on that line.
+EXPECTED_TESTS=0; SECTIONS=0; SECTION_MARK=0; SECTION_BAD=""
+section_rows() { # <section> <rows>: the exact number of rows run since the previous call
+  local ran=$((pass + fail - SECTION_MARK))
+  SECTION_MARK=$((pass + fail)); SECTIONS=$((SECTIONS + 1)); EXPECTED_TESTS=$((EXPECTED_TESTS + $2))
+  [[ "$ran" -eq "$2" ]] || SECTION_BAD+="$1: $ran rows ran, its section_rows line says $2"$'\n'
+}
+section_rows driver 9  # last changed at #13099
+
 source tests/scripts/argv-bearer-sweep/01-controls-stages-2-4-s2a-backup.sh
 source tests/scripts/argv-bearer-sweep/02-s2a-hmac.sh
 source tests/scripts/argv-bearer-sweep/03-s2b-s2c.sh
@@ -697,7 +708,7 @@ source tests/scripts/argv-bearer-sweep/10-s8-s9.sh
 
 # =====================================================================================
 # VERDICT. The floor and the conservation check are reported with printf + exit 1, never
-# through the helpers they guard. The floor is EXACT (a count above it is a STALE FLOOR, see the -ne branch at the end): raise it in the same PR as the rows.
+# through the helpers they guard. Every count is EXACT: change the `section_rows` line of a section in the same PR as its rows.
 # =====================================================================================
 # Conservation: `row` counts at the call site, `_report` counts the verdict. If they diverge the
 # helper stopped counting (or a row bypassed it). A function over its three counters so a control can
@@ -721,49 +732,22 @@ fi
 echo "=== $pass passed, $fail failed ==="
 check_conservation "$pass" "$fail" "$CASES" || exit 1
 
-# BOTH operands are literals on the lines IMMEDIATELY above the `if`.
-SELFTEST_PASSES=0
-# 730 -> 752 at #9757 (held-back HMAC arms, census allowance, leads (a)(b)(g)): the MEASURED green total (752 passed, 0 failed; the self-test rows are
-# retracted, so SELFTEST_PASSES stays 0). Derived from the run, never estimated.
-# 752 -> 770 at #9757 (stage S6, Guard 3: htpasswd password off argv): the 18 S6 rows, measured (770 passed, 0 failed).
-# 770 -> 781 at #9757 (stage S6-HB, Guard 2: heartbeat URL off curl argv, derived population): the 11 S6-HB rows, measured (781 passed, 0 failed).
-# 781 -> 796 at #10093 (stage S7, Guard 3 for markdown: bearer and apikey headers off curl argv in plugins/**/*.md): the 15 S7 rows, measured (796 passed, 0 failed).
-# 796 -> 801 at the PR #10185 fix round (S7: the Rule E header names, the executed-snippet rows and their control): 5 more S7 rows, measured (801 passed, 0 failed).
-# 801 -> 802 at the fix-round batch (S7: an executed row for the deploy-status-debugging snippet; the ship row also covers APP_DOMAIN_BASE): measured (802 passed, 0 failed).
-# 802 -> 808 at PR B (#10119, registry template): S6 registry site rows now identity rows, the ceiling row also judges a grow-by-one allowlist, mutation 8 (each registry site back to argv) and the S6-REG heartbeat scan (real tree, three mutations, one must-pass): measured (808 passed, 0 failed). 808 -> 811 at review (S6-REG mutations 5-7: comment-backslash, absolute curl path, continuation split).
-# 811 -> 819 at PR C (#10120, probe scripts of #10093): four converted-script rows (the inngest body and the three probes join S6H_CONVERTED), mutations 1b (inngest body), 1c (the three probes), 3c (a probe) and the inngest guard-class mutation; the stale and growth mutations are re-anchored, the ceiling row is 0 == 0: measured (819 passed, 0 failed).
-# 819 -> 823 at the PR C review round: the guard-copy parity row and its mutation row, and two scanner-reach rows (bare HEARTBEAT_URL; path-prefixed, backslashed and backtick curl): measured (823 passed, 0 failed).
-# 823 -> 840 at #9757 (stage S8, Guard 3: registry login password off argv, tokenised derived census): the 15 S8 rows. The tree measured 825 before S8 (the floor had 2 rows of slack), so the new floor is the measured total (840 passed, 0 failed).
-# 841 -> 874 at #9757 item 2 (stage S9, terraform -var credentials off argv: derived scan, rehearsal-workflow pins, the four terraform step bodies executed under strict stubs): the 33 S9 rows. The tree measured 841 after merging main (the floor said 840, so it had 1 row of slack), so the new floor is the measured total (874 passed, 0 failed).
-# 874 -> 875 at the second merge of main: #10566 added one S4 manifest row (git-data-rehearsal-evidence), so the base is 842 and the total is the measured 875 (875 passed, 0 failed).
-# 875 -> 880 at the #10697 fix round (rebased onto the 875 above; was 842 -> 847 on its own base) (#10455): web-bash-synthetic.sh joins S6H_CONVERTED (1 row), its _hb_url_ok digest and _hb_curl line pins (2 rows) and one mutation row each (2): measured (847 passed, 0 failed). S6H_FILE_FLOOR stays 7: it detects a mis-resolved directory (the derived population is 17 files), and the S6-HB scratch tree holds only the converted scripts plus two controls.
-# 880 -> 824 at G1 PR-4a (#10937; S4_GUARD_FLOOR 76 -> 74, the measured count): the four retired followthrough probes take their per-probe HMAC rows (the dynamic rows of three, the delegated row of the fourth, their hm5_audit and mutation rows and the manifest rows) with them; the parity block gains one E4 row and HM5_FILES gains sdk-bash-smoke-verdict-10548.sh (its audit and mutation rows): measured (824 passed, 0 failed); 824 -> 825 at the same PR's review round: one census row (the files holding the canonical HMAC program are exactly the audited set): measured (825 passed, 0 failed).
-# 825 -> 824 at #6590 PR-B: the orphan-sweeps-relook-10972 suite was retired (monitor destroyed);
-# its DELEGATED_MANIFEST row left with it. Rebased over #11483's dispatch-recovery-sweeper-11211
-# (+1, main 825): net floor stays 824.
-# 824 -> 830 at #11572 (item 13): 829 measured on main before this change, plus the one stdin pin row (830 passed, 0 failed).
-# 830 -> 837 at the #11572 review rounds (2026-10-30): the pin is "first statement after set -uo pipefail" (1 row), plus the run-time fd 0 row, the canonical-layout control, four refused-layout controls (late, nested, conditional, a quoted `set` above the real one) and one altered-exec-line control: measured (837 passed, 0 failed).
-# 837 -> 831 at #9927 item 8 (this PR): lead (b), the op=arm mask battery (the G2/G3 control, hostile and empty drives, the G3.5 control, hostile and empty drives, and the
-#   mutants row: seven rows), left with op=arm; the tree measured 838 rows before (floor 837, one row of slack) and 831 after (831 passed, 0 failed), so the floor is now the exact measured count.
-# 831 -> 832: the measured total at #13099's base (832 passed, 0 failed); the row arrived without a history line.
-# 832 -> 825 at #9294 PR-B: the retired inngest-soak-6178 probe takes its delegated manifest rows and hm5 audit/mutation rows with it; the migration rows it drove are gone and the
-#   remaining groups were re-pinned in place (no row count change from the trio rename or the de-shaped trim): measured pre-split (825 passed, 0 failed).
-# 825 -> 826 at the #13006/#13101 merge: the split contributes the one structural row; the branch's 825 semantic rows are carried in the ten sourced fragments. Measured post-merge (826 passed, 0 failed).
-# 826 -> 827 at #12911 (sentry-uptime-billing-12911 joins DELEGATED_MANIFEST, owned by its own .test.sh): one delegation row. Measured (827 passed, 0 failed).
-# 827 -> 829 at #12742 (op=archive-stale-apps: the 20th canonical HMAC copy, in `_archive_call`): one per-copy parity row and one per-copy
-#   drop-the--I mutation row (02-s2a-hmac.sh loops `seq 1 20`). Measured (829 passed, 0 failed).
-# 829 -> 830 at #13311 (kb-semantic-oom-soak-13311 joins DELEGATED_MANIFEST, owned by its own .test.sh): one delegation row. Measured (830 passed, 0 failed).
-# 830 -> 831 at #13327 (the S4 manifest's image-mirror glob is pinned to exactly one tracked script): one cardinality row. Measured (831 passed, 0 failed).
-# 831 -> 833 at #12870 (op=rollback asks web-1's deploy lock first: the 21st canonical HMAC copy, in `web1_lock_state`): one per-copy
-#   parity row and one per-copy drop-the--I mutation row (02-s2a-hmac.sh loops `seq 1 21`). Measured (833 passed, 0 failed).
-# 833 -> 834 at #14551 (claude-5-6-watch-14844 joins DELEGATED_MANIFEST, owned by its own .test.sh): one delegation row. Measured (834 passed, 0 failed).
-EXPECTED_TESTS=834
-REAL=$((pass + fail - SELFTEST_PASSES))
-if [[ "$REAL" -lt "$EXPECTED_TESTS" ]]; then
-  printf 'ANTI-VACUITY FLOOR: only %s rows ran, floor is %s -- rows were skipped, truncated, or the assertion machinery was neutered.\n' "$REAL" "$EXPECTED_TESTS" >&2
+# Three checks. A section whose `section_rows` line is gone would hide its rows in the next section, so the number of sections
+# is a literal of its own. Then each section against its own count. Then the sum, which sees rows that ran after the last section.
+# The self-test rows are retracted, so SELFTEST_PASSES stays 0.
+EXPECTED_SECTIONS=11
+if [[ "$SECTIONS" -ne "$EXPECTED_SECTIONS" ]]; then
+  printf 'SECTION COUNT: %s section_rows lines ran, expected %s (the driver and each fragment have one)\n' "$SECTIONS" "$EXPECTED_SECTIONS" >&2
   exit 1
-elif [[ "$REAL" -ne "$EXPECTED_TESTS" ]]; then
-  printf 'STALE FLOOR: %s rows ran, EXPECTED_TESTS is %s -- set EXPECTED_TESTS=%s (the count is exact by design; rows were added without updating it).\n' "$REAL" "$EXPECTED_TESTS" "$REAL" >&2
+fi
+if [[ -n "$SECTION_BAD" ]]; then
+  printf 'SECTION ROWS: rows were skipped, or were added or removed without changing the count of their section:\n%s' "$SECTION_BAD" >&2
+  exit 1
+fi
+SELFTEST_PASSES=0
+REAL=$((pass + fail - SELFTEST_PASSES))
+if [[ "$REAL" -ne "$EXPECTED_TESTS" ]]; then
+  printf 'ROWS OUTSIDE A SECTION: %s rows ran, the sections add up to %s\n' "$REAL" "$EXPECTED_TESTS" >&2
   exit 1
 fi
 

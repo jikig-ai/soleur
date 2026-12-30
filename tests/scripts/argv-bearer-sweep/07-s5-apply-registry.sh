@@ -634,4 +634,4 @@ S5_REG_REFUSAL_FLOOR=14
 if [[ $((S5_CANARY_RUNS - S5_REF_BASE)) -ge "$S5_REG_REFUSAL_FLOOR" ]]; then row "S5 negative canary (registry): $((S5_CANARY_RUNS - S5_REF_BASE)) runs of the registry regions planted the canary and had every captured stream searched for it (anti-vacuity floor $S5_REG_REFUSAL_FLOOR)" ok
 else row "S5 negative canary (registry): the planted-canary run population is below its anti-vacuity floor" fail "runs=$((S5_CANARY_RUNS - S5_REF_BASE)) floor=$S5_REG_REFUSAL_FLOOR"; fi
 echo "=== stage S5: Guard 1 and Guard 2 rows for the apply workflow and the registry template done ==="
-
+section_rows 07-s5-apply-registry 79  # unchanged since the split, #13099
