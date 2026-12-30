@@ -14,16 +14,16 @@ Every merge and dispatch waits for the owner's typed go on the exact command.
 
 ## Gate before PR 1
 
-- [ ] G1 #13918 item 3 is merged
-- [ ] G2 Step 3 re-checks in the plan all pass
+- [x] G1 #13918 item 3 is merged
+- [x] G2 Step 3 re-checks in the plan all pass
 
 ## PR 1 — bastion origins and start rule
 
-- [ ] 1.1 Failing tests for Guard 2
-- [ ] 1.2 Bastion origins for every roster host, and `DEPLOY_ORIGIN`
-- [ ] 1.3 Probe start rule
-- [ ] 1.4 `tunnel_origin_probe` and `tunnel_connector_degraded` events, the Sentry rule (live on merge) and the runbook
-- [ ] 1.5 Stricter replace route
+- [x] 1.1 Failing tests for Guard 2
+- [x] 1.2 Bastion origins for every roster host, and `DEPLOY_ORIGIN`
+- [x] 1.3 Probe start rule
+- [x] 1.4 `tunnel_origin_probe` and `tunnel_connector_degraded` events, the Sentry rule (live on merge) and the runbook
+- [x] 1.5 Stricter replace route
 - [ ] 1.6 After the merge: replace rehearsal; check that no release or redeploy is running; then the real replace, then the after-read
 
 ## Gate before PR 2

@@ -1450,7 +1450,7 @@
 },
 "technology": "Hetzner Cloud cpx12 (soleur-bastion, private 10.0.1.70), no public inbound",
 "description": {
-"txt": "The dedicated management-plane jump host of ADR-327 (#12866, step 2a). BORN 2026-11-28 (bastion-host-create run 46196464336, fresh_boot_ready). Holds the CI SSH jump role whenever tunnel.tf local.jump_holder = bastion (flipped by #12867 J-b2; reversible to web-1 via stacked drain PR J-c); while local.jump_holder = web-1 the one dial is the owner-dispatched jump-dial-probe via-web-2 rehearsal (#12867 J-b1, from web-2, as soleur-jump). sshd listens behind a gate (the armed marker, the closed input chain holding the one connector-holder row, and the Terraform host-key proof) for the soleur-jump account only, which may only port-forward to tcp/22 on the web hosts and git-data (PermitOpen and a uid-bound nft output row); its nftables input and output chains drop by default, and its egress is DNS to the Hetzner resolvers, NTP for systemd-timesync, metadata for root, and tcp/443 to the apt mirrors and Sentry ingest for root and _apt, to Better Stack (heartbeat and, since #13157, the Logs ingest host in its own optional set) for root only, and (when connector-enabled, #14823) to api.cftunnel.com tcp/443 via @soleur_egress_cf_bootstrap plus Cloudflare edge udp+tcp/7844 for skuid cloudflared. Born only by the reviewer-gated bastion-host-create dispatch (plan_only first); a birth that does not report fresh_boot_ready is powered off. Replaced only by the reviewer-gated bastion-host-replace dispatch (#12879, step 2b: confirm=REPLACE-bastion, the live server id pinned three ways, plan_only first; expected_bastion_server_id=none recovers a lost server). Its heartbeat (#13113, ADR-327 addendum 2026-11-29) beats only while the egress allowlist is fresh; the monitor was born paused and was armed on 2026-12-02, after the replace that delivered the beat. Its kernel marker (#13157, ADR-327 addendum 2026-12-02) is its own emitter, held to the shared collector by a parity test, posting to its own single-purpose Logs source soleur-bastion-logs-prd; source minted 2026-12-03 (2868384); J-log (#13671) booted on bastion 179612616. Host key Terraform-minted and NOT rotated on replace (ADR-327 addendum 2026-11-18). Authorized CI jump key is sourced from ci-ssh-key.tf local.ci_ssh_pubkey (rotated out-of-band in #10582 O-SSH-2, flipped to new_pub in PR-D, rebaked in O-SSH-3; Track B retired in PR B #14268). Committed second tunnel connector holder (#12867 C-b, var.tunnel_connector_holders = [\"web-2\", \"bastion\"], soleur-cloudflared.service with TUNNEL_POST_QUANTUM=true, shutdown_before_deletion=true; live since C-b's activation replace on 2026-12-17 (ADR-327 connector addendum, Activation record); the jump holder is web-1 until J-d)"
+"txt": "The dedicated management-plane jump host of ADR-327 (#12866, step 2a). BORN 2026-11-28 (bastion-host-create run 46196464336, fresh_boot_ready). Holds the CI SSH jump role whenever tunnel.tf local.jump_holder = bastion (flipped by #12867 J-b2; reversible to web-1 via stacked drain PR J-c); while local.jump_holder = web-1 the one dial is the owner-dispatched jump-dial-probe via-web-2 rehearsal (#12867 J-b1, from web-2, as soleur-jump). sshd listens behind a gate (the armed marker, the closed input chain holding the one connector-holder row, and the Terraform host-key proof) for the soleur-jump account only, which may only port-forward to tcp/22 on the web hosts and git-data (PermitOpen and a uid-bound nft output row); its nftables input and output chains drop by default, and its egress is DNS to the Hetzner resolvers, NTP for systemd-timesync, metadata for root, and tcp/443 to the apt mirrors and Sentry ingest for root and _apt, to Better Stack (heartbeat and, since #13157, the Logs ingest host in its own optional set) for root only, and (when connector-enabled, #14823) to api.cftunnel.com tcp/443 via @soleur_egress_cf_bootstrap plus Cloudflare edge udp+tcp/7844 for skuid cloudflared. Born only by the reviewer-gated bastion-host-create dispatch (plan_only first); a birth that does not report fresh_boot_ready is powered off. Replaced only by the reviewer-gated bastion-host-replace dispatch (#12879, step 2b: confirm=REPLACE-bastion, the live server id pinned three ways, plan_only first; expected_bastion_server_id=none recovers a lost server). Its heartbeat (#13113, ADR-327 addendum 2026-11-29) beats only while the egress allowlist is fresh; the monitor was born paused and was armed on 2026-12-02, after the replace that delivered the beat. Its kernel marker (#13157, ADR-327 addendum 2026-12-02) is its own emitter, held to the shared collector by a parity test, posting to its own single-purpose Logs source soleur-bastion-logs-prd; source minted 2026-12-03 (2868384); J-log (#13671) booted on bastion 179612616. Host key Terraform-minted and NOT rotated on replace (ADR-327 addendum 2026-11-18). Authorized CI jump key is sourced from ci-ssh-key.tf local.ci_ssh_pubkey (rotated out-of-band in #10582 O-SSH-2, flipped to new_pub in PR-D, rebaked in O-SSH-3; Track B retired in PR B #14268). Committed second tunnel connector holder (#12867 C-b, var.tunnel_connector_holders = [\"web-2\", \"bastion\"], soleur-cloudflared.service with TUNNEL_POST_QUANTUM=true, shutdown_before_deletion=true; live since C-b's activation replace on 2026-12-17 (ADR-327 connector addendum, Activation record); the current jump holder is the local.jump_holder line in tunnel.tf)"
 },
 "title": "Bastion",
 "kind": "container",
@@ -3293,17 +3293,6 @@
 "id": "2ztn95vs24l6j",
 "title": "Auth and data; per-call audit_github_token_use write for every GitHub App-token use through the audited createGitHubAppClient factory (reads AND Workstream issue writes, Art. 30 PA-16, ADR-109); platform-owned synthetic traffic on the operator repo writes no audit row by design (the probe/drift-guard clients, cron mintInstallationToken callers, and the #8495 watchdog dispatch clock). Includes (#11637 PR-3c, migration 202, ADR-325 amendment 2026-12-15; dark at merge with FLAG_CREDENTIAL_BROKER=0 and empty tables) cold-dispatch B-1/B-11 admission via check_credential_broker_b1_admission (server/credential-broker/b1-store.ts, service-role SECURITY DEFINER RPC, zero reads when the flag reads off or reads on with web access off; also read when the flag is unreadable at mirror 1, where it can only refuse or keep today's path), Art. 15 self-serve DSAR SELECT on credential_broker_b1_personnel and credential_broker_b11_notices (dsar-export.ts), and Art. 17 erasure via erase_credential_broker_b1_b11_user (account-delete.ts step 5.17)"
 },
-"302q126dt0h5z": {
-"technology": "cloudflared (api.cftunnel.com tcp/443 bootstrap + outbound QUIC/HTTP2 udp+tcp/7844, TUNNEL_POST_QUANTUM=true)",
-"source": {
-"model": "platform.infra.bastion"
-},
-"target": {
-"model": "platform.infra.tunnel"
-},
-"id": "302q126dt0h5z",
-"title": "Second cloudflared connector for the management-plane tunnel (#12867 C-b, ADR-327 addendum 2026-12-07; var.tunnel_connector_holders = [\"web-2\", \"bastion\"], live since C-b's activation replace on 2026-12-17 (ADR-327 connector addendum, Activation record)): pinned cloudflared .deb (sha256-verified before egress lock; 2026.12.2 committed in #14823, live host replace from 2026.10.4 tracked in #14932), soleur-cloudflared.service runs as user cloudflared with Environment=TUNNEL_POST_QUANTUM=true (PostQuantumStrict) and token via EnvironmentFile=/etc/soleur/bastion-tunnel.env (0640 root:cloudflared, defer: true); on the 2026.12.2 template reaches api.cftunnel.com tcp/443 via @soleur_egress_cf_bootstrap (TUN-11732, dynamically refreshed by bastion-egress.sh) before opening udp+tcp/7844; probes the three holder-free nft origins (deploy. 10.0.1.10:9443 TLS 1.3 against pinned /etc/soleur/webhook-tls-ca.pem, registry. 10.0.1.30:5000, ssh. drain 10.0.1.10:22) before starting (while runtime ssh. to 10.0.1.70:22 traverses loopback lo + authorized_keys.d/soleur-jump from=\"10.0.1.70\") and emits its /diag/tunnel connector_id to Sentry bastion-identity on start and daily for F8 replace-guard attribution"
-},
 "30pbbiwriec5y": {
 "technology": "HTTPS",
 "source": {
@@ -3533,17 +3522,6 @@
 },
 "id": "394luvufs3uia",
 "title": "Bash-path deny routes agent-browser snapshot through the same predicate"
-},
-"3a1o3k7elr0ys": {
-"technology": "curl -> Sentry store API (HTTPS)",
-"source": {
-"model": "platform.infra.bastion"
-},
-"target": {
-"model": "sentry"
-},
-"id": "3a1o3k7elr0ys",
-"title": "Birth readiness: boot-stage breadcrumbs, then fresh_boot_ready (info) or fresh_boot_not_ready_<stage> (fatal) from the DSN baked at birth (host_name=soleur-bastion). bastion-host-create reads it in strict mode and is ready only on a positive verdict. bastion-host-replace reads it the same way. A failed first heartbeat is one heartbeat_first_beat warning (#13113). The #12867 PR B template adds the ssh_hostkey and ssh_listen breadcrumbs before ready, and fresh_boot_not_ready_ssh_hostkey or _ssh_listen (fatal) when the proof or the gated start fails"
 },
 "3ammh647d1w8y": {
 "technology": "DNS (node:dns Resolver)",
@@ -4205,6 +4183,17 @@
 "id": "bhqehbyrdsul",
 "title": "cron-ux-audit per-fire overlay: UNWRAPPED @playwright/mcp@0.0.75, --snapshot-mode none only; holds no tree- or value-returning tool (PA-31 §(g))"
 },
+"bxqlnzbswtgm": {
+"technology": "cloudflared (api.cftunnel.com tcp/443 bootstrap + outbound QUIC/HTTP2 udp+tcp/7844, TUNNEL_POST_QUANTUM=true)",
+"source": {
+"model": "platform.infra.bastion"
+},
+"target": {
+"model": "platform.infra.tunnel"
+},
+"id": "bxqlnzbswtgm",
+"title": "Second cloudflared connector for the management-plane tunnel (#12867 C-b, ADR-327 addendum 2026-12-07; var.tunnel_connector_holders = [\"web-2\", \"bastion\"], live since C-b's activation replace on 2026-12-17 (ADR-327 connector addendum, Activation record)): pinned cloudflared .deb (sha256-verified before egress lock; 2026.12.2 committed in #14823, live host replace from 2026.10.4 tracked in #14932), soleur-cloudflared.service runs as user cloudflared with Environment=TUNNEL_POST_QUANTUM=true (PostQuantumStrict) and token via EnvironmentFile=/etc/soleur/bastion-tunnel.env (0640 root:cloudflared, defer: true); on the 2026.12.2 template reaches api.cftunnel.com tcp/443 via @soleur_egress_cf_bootstrap (TUN-11732, dynamically refreshed by bastion-egress.sh) before opening udp+tcp/7844; probes the holder-free nft origins (every web host's :9443 over TLS 1.3 against pinned /etc/soleur/webhook-tls-ca.pem, registry. 10.0.1.30:5000, ssh. drain 10.0.1.10:22) before starting, and since #12868 PR 1 starts when all origins on the deploy. host answer and every reachable :9443 verifies, with a warning for another host that is down (while runtime ssh. to 10.0.1.70:22 traverses loopback lo + authorized_keys.d/soleur-jump from=\"10.0.1.70\") and emits its /diag/tunnel connector_id to Sentry bastion-identity on start and daily for F8 replace-guard attribution"
+},
 "cl8sjc8wmv1v": {
 "technology": "File I/O",
 "source": {
@@ -4215,6 +4204,17 @@
 },
 "id": "cl8sjc8wmv1v",
 "title": "Mounts canonical skills, reads canonical hooks and agent manifests, and runs fail-closed Bash guards via Cordis plugin"
+},
+"dboic4bqgj9w": {
+"technology": "curl -> Sentry store API (HTTPS)",
+"source": {
+"model": "platform.infra.bastion"
+},
+"target": {
+"model": "sentry"
+},
+"id": "dboic4bqgj9w",
+"title": "Birth readiness: boot-stage breadcrumbs, then fresh_boot_ready (info) or fresh_boot_not_ready_<stage> (fatal) from the DSN baked at birth (host_name=soleur-bastion). bastion-host-create reads it in strict mode and is ready only on a positive verdict. bastion-host-replace reads it the same way, then proves the new tunnel connector from the probe event and the sent connector id (#12868). A failed first heartbeat is one heartbeat_first_beat warning (#13113). The #12867 PR B template adds the ssh_hostkey and ssh_listen breadcrumbs before ready, and fresh_boot_not_ready_ssh_hostkey or _ssh_listen (fatal) when the proof or the gated start fails"
 },
 "dzi0y2l27gzq": {
 "source": {
@@ -10042,9 +10042,9 @@
 "relations": [
 "26c9aw13zugvx",
 "33ytzlahu63yi",
-"3a1o3k7elr0ys",
 "3c8of06gao2w5",
 "3tage6bx0nvz0",
+"dboic4bqgj9w",
 "jzagcoobk6s8"
 ],
 "color": "gray",
@@ -21961,7 +21961,7 @@
 "size": "md"
 },
 "description": {
-"txt": "The dedicated management-plane jump host of ADR-327 (#12866, step 2a). BORN 2026-11-28 (bastion-host-create run 46196464336, fresh_boot_ready). Holds the CI SSH jump role whenever tunnel.tf local.jump_holder = bastion (flipped by #12867 J-b2; reversible to web-1 via stacked drain PR J-c); while local.jump_holder = web-1 the one dial is the owner-dispatched jump-dial-probe via-web-2 rehearsal (#12867 J-b1, from web-2, as soleur-jump). sshd listens behind a gate (the armed marker, the closed input chain holding the one connector-holder row, and the Terraform host-key proof) for the soleur-jump account only, which may only port-forward to tcp/22 on the web hosts and git-data (PermitOpen and a uid-bound nft output row); its nftables input and output chains drop by default, and its egress is DNS to the Hetzner resolvers, NTP for systemd-timesync, metadata for root, and tcp/443 to the apt mirrors and Sentry ingest for root and _apt, to Better Stack (heartbeat and, since #13157, the Logs ingest host in its own optional set) for root only, and (when connector-enabled, #14823) to api.cftunnel.com tcp/443 via @soleur_egress_cf_bootstrap plus Cloudflare edge udp+tcp/7844 for skuid cloudflared. Born only by the reviewer-gated bastion-host-create dispatch (plan_only first); a birth that does not report fresh_boot_ready is powered off. Replaced only by the reviewer-gated bastion-host-replace dispatch (#12879, step 2b: confirm=REPLACE-bastion, the live server id pinned three ways, plan_only first; expected_bastion_server_id=none recovers a lost server). Its heartbeat (#13113, ADR-327 addendum 2026-11-29) beats only while the egress allowlist is fresh; the monitor was born paused and was armed on 2026-12-02, after the replace that delivered the beat. Its kernel marker (#13157, ADR-327 addendum 2026-12-02) is its own emitter, held to the shared collector by a parity test, posting to its own single-purpose Logs source soleur-bastion-logs-prd; source minted 2026-12-03 (2868384); J-log (#13671) booted on bastion 179612616. Host key Terraform-minted and NOT rotated on replace (ADR-327 addendum 2026-11-18). Authorized CI jump key is sourced from ci-ssh-key.tf local.ci_ssh_pubkey (rotated out-of-band in #10582 O-SSH-2, flipped to new_pub in PR-D, rebaked in O-SSH-3; Track B retired in PR B #14268). Committed second tunnel connector holder (#12867 C-b, var.tunnel_connector_holders = [\"web-2\", \"bastion\"], soleur-cloudflared.service with TUNNEL_POST_QUANTUM=true, shutdown_before_deletion=true; live since C-b's activation replace on 2026-12-17 (ADR-327 connector addendum, Activation record); the jump holder is web-1 until J-d)"
+"txt": "The dedicated management-plane jump host of ADR-327 (#12866, step 2a). BORN 2026-11-28 (bastion-host-create run 46196464336, fresh_boot_ready). Holds the CI SSH jump role whenever tunnel.tf local.jump_holder = bastion (flipped by #12867 J-b2; reversible to web-1 via stacked drain PR J-c); while local.jump_holder = web-1 the one dial is the owner-dispatched jump-dial-probe via-web-2 rehearsal (#12867 J-b1, from web-2, as soleur-jump). sshd listens behind a gate (the armed marker, the closed input chain holding the one connector-holder row, and the Terraform host-key proof) for the soleur-jump account only, which may only port-forward to tcp/22 on the web hosts and git-data (PermitOpen and a uid-bound nft output row); its nftables input and output chains drop by default, and its egress is DNS to the Hetzner resolvers, NTP for systemd-timesync, metadata for root, and tcp/443 to the apt mirrors and Sentry ingest for root and _apt, to Better Stack (heartbeat and, since #13157, the Logs ingest host in its own optional set) for root only, and (when connector-enabled, #14823) to api.cftunnel.com tcp/443 via @soleur_egress_cf_bootstrap plus Cloudflare edge udp+tcp/7844 for skuid cloudflared. Born only by the reviewer-gated bastion-host-create dispatch (plan_only first); a birth that does not report fresh_boot_ready is powered off. Replaced only by the reviewer-gated bastion-host-replace dispatch (#12879, step 2b: confirm=REPLACE-bastion, the live server id pinned three ways, plan_only first; expected_bastion_server_id=none recovers a lost server). Its heartbeat (#13113, ADR-327 addendum 2026-11-29) beats only while the egress allowlist is fresh; the monitor was born paused and was armed on 2026-12-02, after the replace that delivered the beat. Its kernel marker (#13157, ADR-327 addendum 2026-12-02) is its own emitter, held to the shared collector by a parity test, posting to its own single-purpose Logs source soleur-bastion-logs-prd; source minted 2026-12-03 (2868384); J-log (#13671) booted on bastion 179612616. Host key Terraform-minted and NOT rotated on replace (ADR-327 addendum 2026-11-18). Authorized CI jump key is sourced from ci-ssh-key.tf local.ci_ssh_pubkey (rotated out-of-band in #10582 O-SSH-2, flipped to new_pub in PR-D, rebaked in O-SSH-3; Track B retired in PR B #14268). Committed second tunnel connector holder (#12867 C-b, var.tunnel_connector_holders = [\"web-2\", \"bastion\"], soleur-cloudflared.service with TUNNEL_POST_QUANTUM=true, shutdown_before_deletion=true; live since C-b's activation replace on 2026-12-17 (ADR-327 connector addendum, Activation record); the current jump holder is the local.jump_holder line in tunnel.tf)"
 },
 "tags": [],
 "notation": "Container",
@@ -26290,7 +26290,7 @@
 },
 "parent": "platform.infra",
 "relations": [
-"302q126dt0h5z"
+"bxqlnzbswtgm"
 ],
 "color": "gray",
 "line": "dashed",
@@ -32605,7 +32605,7 @@
 },
 "parent": null,
 "relations": [
-"3a1o3k7elr0ys"
+"dboic4bqgj9w"
 ],
 "color": "gray",
 "line": "dashed",
