@@ -1,0 +1,47 @@
+# Decisions for #12668: read-only GitHub token in the web conversation's shell
+
+The owner decided the direction on 2026-12-28 (read-only token, merges included, not withheld from members only). The rows below settle what that left open.
+
+## Decision Classes
+
+| Item | Class | Ruling |
+|---|---|---|
+| T1. How to mint the read-only token | technical | Ruled by CTO agent, 2026-12-30: `generateInstallationToken` with a read-back inside it, before the cache write - derived from the request, so no caller can forget it; the scoped mint would remove `gh` from private repositories that allow forking |
+| T2. Permission set, and a refused mint | technical | Ruled by CTO agent, 2026-12-30: contents, issues, pull_requests, actions, checks, metadata at read; a refusal gives no token and no retry - a fallback would be untested code; subject to T14 |
+| T3. Limit to the connected repository | technical | Ruled by CTO agent, 2026-12-30: yes, in this change - the shell can otherwise read repositories the member may not have access to |
+| T4. The user's stored GitHub token | technical | Ruled by CTO agent, 2026-12-30: dropped for both runners through the existing exclusion sets, and the cc delete made unconditional - a model that meets a 403 would find it |
+| T5. Server-side git reads | technical | Ruled by CTO agent, 2026-12-30: `contents: read` for every verb except push, in this change - a planted `insteadOf` would otherwise receive a write token |
+| T6. Sessions without web access | technical | Ruled by CTO agent, 2026-12-30: remove the web-access condition from the push tool and its Settings check - its reason was that those sessions kept a working `gh` |
+| T7. Rollout | technical | Ruled by CTO agent, 2026-12-30: straight ship, revert as rollback, no flag - a flag that restores the write token is the hole |
+| T8. Signal when GitHub refuses a shell command | technical | Ruled by CTO agent, 2026-12-30: one debounced warning, codes `gh_permission_refused` and `git_push_refused`, no paging - the mint event cannot show that users hit the limit |
+| T9. Records and number of PRs | technical | Ruled by CTO agent, 2026-12-30: addenda to ADR-309 and ADR-050, one PR - splitting ships a bypass or a lost push route |
+| T10. Mint failure event | technical | Ruled by CTO agent, 2026-12-30: null first, with error class, status and closed reason; the error message stays byte-identical - it must arrive tagged |
+| T11. Broker prompt text | technical | Ruled by CTO agent, 2026-12-30: add the two new statements to the list it replaces; flag untouched - future broker sessions would get contradictory text |
+| T12. Which commit the approved push binds | technical | Ruled by CTO agent, 2026-12-30: the tip of the named local branch, refusing when it is missing or unreadable - skills commit in worktrees, and HEAD would send the wrong commit and report success |
+| T13. A session on an installation that does not own the repository | technical | Ruled by CTO agent, 2026-12-30: accept that it gets no token; never mint without the repository limit - such a token would read every repository of that installation |
+| T14. Evidence on accepted permissions | technical | Ruled by CTO agent, 2026-12-30: withdraw the general claim and count installations in Phase 0; any gap returns to the CTO before coding - five sampled mints from one installation prove nothing about the others |
+| T15. Alerts | technical | Ruled by CTO agent, 2026-12-30: two rules, any scope mismatch and mint failures with status 422 - nobody should have to remember to read T2's tripwire |
+| L1. In-product text | technical | Ruled by CLO agent, 2026-12-30: exact strings for `PUSH_DISCLOSURE`, its header comment and the Connected Services intro, in plan Phase 4; `GH_DISCLOSURE` unchanged |
+| L2. Public legal documents | technical | Ruled by CLO agent, 2026-12-30: no edit, no terms version bump, no email - the existing statements stay accurate |
+| L3. Article 30 register | technical | Ruled by CLO agent, 2026-12-30: three insertions, L3a to L3c below |
+| L4. Merge conditions | technical | Ruled by CLO agent, 2026-12-30: six conditions, in the plan's "GDPR and legal" section; the attestation must end in DISCHARGED |
+| L5. Breach-register determination for the past exposure | technical | Ruled by CLO agent, 2026-12-30: the CLO agent makes the breach-register determination for the pre-#12668 shell token (write access, every repository of the installation) in its own issue, opened before the merge and decided by 2027-01-13; it does not block the merge - the merge ends the exposure, so waiting would prolong it, and no unauthorised access is shown so far; evidence of actual access is escalated at once, because the Art. 33 72-hour clock runs from awareness of a breach. |
+| L6. Repository the token names | technical | Ruled by CLO agent, 2026-12-30: compare the `full_name` GitHub returns with the connected repository, and give no token on a mismatch - reading an unconnected repository is a confidentiality defect that disclosure does not cure |
+| P1. What stops working until #14893 | taste | CPO agent, 2026-12-30: signed off with conditions C1 to C3 (correct the false texts, warn when no push tool exists, skills stop honestly) |
+| P2. Priority of #14893 | operator (priority) | Open, does not block this PR. #14893 is labelled p3-low. The CPO agent recommends raising it and building its pull-request tool first, because web conversations cannot open a pull request until then. Default if nothing is decided: the label stays |
+
+## Register text (CLO agent)
+
+Fill in `#NNNN` with the residual issue. Insert only; edit no existing text.
+
+**L3a.** PA-2, directly under the 2026-11-10 (#12197) marker:
+
+> **Superseded 2026-12-30 (#12668; fires on the merge of the PR that closes #12668, void if unmerged), as to "Its sandboxed commands then keep the credentials a toggle-off session has, which can include a GitHub token that can push" in the marker above:** from the deploy of that merge, the GitHub credential given to those commands is read-only and limited to the connected repository. See the 2026-12-30 amendment at the end of this Activity.
+
+**L3b.** PA-2, after the last 2026-12-26 amendment (#14597):
+
+> **[2026-12-30 AMENDMENT (#12668; fires on the merge of the PR that closes #12668, void if unmerged; unmerged at the date of writing): read-only GitHub credential in web conversations.** **(g)** From the deploy of that merge: (i) the GitHub App installation token given to sandboxed commands carries read permissions only and is limited to the connected repository; before, it carried the App's write permissions on every repository the installation covers. (ii) A GitHub token the user stored under Connected Services is no longer given to web conversations. (iii) The server's own clone, pull and fetch use a read-only credential; pushes made by the server are separate and unchanged. (iv) The Owner-approved push tool is offered in every connected workspace with the approval queue on, whatever the Agent web access setting; the record it creates is PA-38, unchanged. **(c), (d), (e), (f):** no new category, recipient, transfer or retention period. When GitHub refuses a command for lack of permission, one Sentry event carries a feature and operation name, a closed error code, the keyed hash of the user id and the conversation id, and no command text or output; it falls under PA-8 (c)(iii). **Residuals, named:** write tokens issued before the deploy stay valid for up to one hour; the server runs git inside the agent-writable workspace, so a planted git filter could run as the server's user (#NNNN). This entry does not state that a sandboxed command can never obtain write access. A v1 CLO-agent position, human review owed.]
+
+**L3c.** Cross-cutting measures, directly under the "Anthropic API key withheld from sandboxed Bash" entry:
+
+> **Updated 2026-12-30 (#12668; fires on the merge of the PR that closes #12668, void if unmerged), as to "connected-service tokens …, `GH_TOKEN` and the git installation token remain readable by sandboxed commands":** they remain readable, except that a stored GitHub token is no longer given to web conversations, and `GH_TOKEN` and the git installation token are read-only and limited to the connected repository. Residuals: PA-2, 2026-12-30 amendment.
