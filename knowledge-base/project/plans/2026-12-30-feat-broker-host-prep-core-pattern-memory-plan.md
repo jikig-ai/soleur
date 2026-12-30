@@ -19,16 +19,28 @@ requires_cpo_signoff: true
 
 Spec lacks valid lane: defaulted to cross-domain (TR2 fail-closed).
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-30, with a small panel: CTO (rulings R1 to R12), CPO, simplicity, architecture, Terraform, observability, test design, and two checking passes (sharp edges, claims against the repository).
+
+What changed:
+
+1. The memory probe runs in a subshell. `|| true` alone could have skipped the swap and still exited 0.
+2. An exact SSH census in `web1-hostkey-gate.sh` would have gone red. It is now in scope.
+3. Recovery and undo steps now follow the red-run runbook and never start with a revert.
+4. The dump count covers three folders, not one.
+5. The read-back command cannot pass on an old row or a missing host.
+
 ## Overview
 
 This is the second preparation pull request for the credential broker in Jikigai's own workspace. The broker stays off everywhere. No feature flag, Flagsmith or Doppler value changes.
 
 It does five things:
 
-1. **Crash dumps (Gate B-3).** Both web hosts hand crash dumps to a program, so the kernel ignores the zero core limit the broker's hook and injector run under. One small script points `kernel.core_pattern` at a path that cannot exist, on both running hosts and on every fresh host.
+1. **Crash dumps (Gate B-3).** Both web hosts hand crash dumps to a program, so the kernel ignores the zero core limit the broker's hook and injector run under. One small script points `kernel.core_pattern` at a path that does not exist, on both running hosts and on every fresh host.
 2. **Memory line.** Each deploy logs one line with the app container's memory and the host's free memory, judged against 3,072 MiB used and 1,024 MiB free. It never fails a deploy.
 3. **FR-S2 leftovers.** Two `-target` lines and two census entries go away.
-4. **#14393.** Its three remaining test-helper tasks are done and the issue closes.
+4. **#14393.** TS-E1, FR1-3 and FR1-5 are done here. TS-7 and TS-8 are already done on main, so the issue closes.
 5. **Archived plan.** AC8, AC17 and AC18 of the previous plan are ticked with evidence notes. AC19 stays open.
 
 **Merging this pull request changes both live web hosts, automatically.** The merge is therefore the held act. The pipeline ends at a green, reviewed pull request. See "Operator Holds".
@@ -49,7 +61,7 @@ It does five things:
 ### Properties this plan must buy
 
 - **P1** On each running web host the kernel hands no core dump to a program or a socket, and writes no core file.
-- **P2** P1 holds again at every boot, also after an apport or systemd-coredump package upgrade. Between an upgrade and the next boot, the deploy probe is what shows a change.
+- **P2** P1 holds again at every boot. An apport upgrade does not restore the pipe, because the mask holds. Installing or upgrading systemd-coredump does, at once: on 24.04 until the next boot or script run, on 26.04 a package trigger should reapply our value. The deploy probe shows it.
 - **P3** A fresh web host gets the same setting from its image, and reports the value it read back.
 - **P4** Every deploy logs the app container's memory and the host's free memory in a closed grammar.
 - **P5** The two retired FR-S2 addresses are no longer targeted by the per-merge apply.
@@ -94,39 +106,41 @@ It does five things:
 
 No outage is being diagnosed. This section exists because the delivery uses SSH provisioners.
 
-- **L3 firewall:** verified. The SSH stage goes through the Cloudflare Tunnel bridge, not a public port. Apply run 52673602838 (2026-12-30) passed "CF Tunnel SSH bridge" and "Terraform apply (SSH-provisioned resources, over the bridge)".
-- **L3 DNS and routing:** verified by the same run, which reached both hosts.
+- **L3 firewall:** verified. The SSH stage goes through the Cloudflare Tunnel bridge, not a public port. Apply run 52673602838 (2026-12-30) passed "CF Tunnel SSH bridge". Its SSH apply step had no changes ("0 added, 0 changed, 0 destroyed"), so no provisioner ran and that step is not evidence.
+- **L3 DNS and routing:** verified by the same run's bridge log at 03:51Z: `forward_up target=web-2 port=2232`.
 - **L7 TLS or proxy:** not applicable. The path is SSH over the tunnel.
-- **L7 service:** verified by the same run. If the stage fails after the merge, start at the bridge step, not at sshd.
+- **L7 service:** verified by the same log: `target_login_ok target=jump` (web-1) and `target_login_ok target=web-2`. If the stage fails after the merge, start at the bridge step, not at sshd.
 
 ## Implementation Phases
 
 ### Phase 1: the script and its tests (P1, P2)
 
-New file `apps/web-platform/infra/core-pattern-harden.sh`, root, mode 0755. Tests come first, in `ci-deploy-broker-probes.test.sh`. Steps, in this order:
+New file `apps/web-platform/infra/core-pattern-harden.sh`, root, mode 0755, about 50 lines. Tests come first, in `ci-deploy-broker-probes.test.sh`. Steps, in this order, with the `reason` word each failure prints:
 
-1. Refuse if `/nonexistent` exists. Nothing is written in that case.
-2. Write `/etc/sysctl.d/99-soleur-core-pattern.conf` holding `kernel.core_pattern=/nonexistent/core`, by a temporary file and a rename.
-3. Stop `apport.service` if the unit exists, then mask it. Masking works for an absent unit too. Stop comes before apply because apport's stop writes `core`.
-4. Apply with `/usr/lib/systemd/systemd-sysctl --prefix=kernel.core_pattern`. This reads every drop-in in boot order, so it proves the value the next boot will use. `sysctl -w` would not.
-5. Read `/proc/sys/kernel/core_pattern` back and require an exact match.
+| Step | On failure |
+|---|---|
+| 1. Refuse if `/nonexistent` exists, as a file, folder or link. Nothing is written | `dead_path_exists` |
+| 2. Write `/etc/sysctl.d/99-soleur-core-pattern.conf` holding `kernel.core_pattern=/nonexistent/core`, by a temporary file and a rename. The temporary name does not end in `.conf`, so systemd never reads a leftover | `dropin_write` |
+| 3. Read `LoadState` of `apport.service` with `systemctl show`. Skip the stop for `not-found` and `masked`, because stopping an absent unit exits 5. Otherwise stop it. Then always mask it | `unit_query`, `apport_stop`, `apport_mask` |
+| 4. Apply with `/usr/lib/systemd/systemd-sysctl --prefix=kernel.core_pattern`. It reads every drop-in in boot order, so it proves the value the next boot will use. `sysctl -w` would not | `sysctl_apply` |
+| 5. Read `/proc/sys/kernel/core_pattern` back and require an exact match | `readback_unreadable`, `readback_mismatch` |
 
-It prints one line and exits 0 or 1:
+The stop comes before the apply because apport's stop writes `core`. It prints one line and exits 0 or 1. An EXIT trap prints the line with `reason=unexpected` if the script dies anywhere else. Output of other commands goes to stderr.
 
 ```text
-core_pattern_harden status=ok|fail reason=<closed word> core_pattern_piped=true|false|unknown crash_files=N|unknown crash_kib=N|unknown
+core_pattern_harden status=ok|fail reason=none|<word above> core_pattern_piped=true|false|unknown crash_files=N|unknown crash_kib=N|unknown
 ```
 
-Tests redirect the script's fixed paths through variables with the real paths as defaults, as `CORE_PATTERN_PATH` already does in the core probe.
+`crash_files` and `crash_kib` are the count and total size over the three places a dump program can store them: `/var/crash`, `/var/lib/systemd/coredump` and `/var/lib/apport/coredump`. An absent folder counts as 0. The script never prints file names or the raw pattern, and never deletes anything.
 
-`crash_files` and `crash_kib` are the count and total size of `/var/crash`. They size what the old setting left behind. The script never prints file names or the raw pattern, and never deletes anything. Deleting old dumps would be a separate act the owner authorizes.
+Tests redirect every fixed path through variables whose defaults are the real paths. `core_pattern` belongs to the whole kernel, so a careless test run would change the developer's or runner's own machine: the test helper refuses to run the script unless every override is set and `systemctl` is a stub.
 
 ### Phase 2: delivery (P1, P3)
 
 - **Running hosts:** `terraform_data.core_pattern_harden` (web-1) and `terraform_data.core_pattern_harden_web2`, shaped like `nonlocal_bind_sysctl` and its twin. The trigger is the script's hash plus the server id. The remote commands only set owner and mode and run the script. The web-2 twin has `%RAND%` in `script_path`, a 10 minute timeout, web-2's pinned host key and no credential.
 - **Both addresses** join the SSH stage's target list in `apply-web-platform-infra.yml`.
 - **Fresh hosts:** add the script to `host_script_files`, the Dockerfile copy list and `.dockerignore`, and to the 0755 install loop in `soleur-host-bootstrap.sh`. No `cloud-init.yml` bytes change.
-- **Fresh-host call:** right after the bwrap sysctl install, inside `if ! ...; then`, so a failure cannot stop the boot. Both arms call `_sentry_emit`: `info` with the read-back on success, `warning` with the reason on failure.
+- **Fresh-host call:** right after the bwrap sysctl install, inside `if ! ...; then`, so a failure cannot stop the boot. Keep only the script's last line and only the characters `a-zA-Z0-9_= `, because any other output would break the JSON and the event would vanish silently. Send `no_output` if there is none. Success sends `core_pattern_harden ok` at level `info`; failure sends `core_pattern_harden failed` at `warning`. The two messages differ so Sentry does not group them. Both carry the tags `stage=core_pattern_harden`, the line and `host_id`.
 - Update the running-web-2 delivery census comment and the parity floors and lists.
 - Update the exact census in `tests/scripts/lib/web1-hostkey-gate.sh`, which pins 28 web-1 and 10 web-2 SSH resources. It becomes 29 and 11, in its test fixtures and labels too. Without this CI goes red and the live host-key capture stops.
 - Do **not** add the pair to the plan listing in `cloudflare-account-migration.md`. That list says which resources a later dispatch must find pending, and these two will already be applied.
@@ -137,7 +151,7 @@ Tests redirect the script's fixed paths through variables with the real paths as
 - **New `container_memory_probe`** in `ci-deploy.sh`. One reading of the outgoing production container, straight after the canary is removed and before `prepare_worktrees_gen_dir prod`:
 
 ```text
-container_memory_probe status=ok|warn working_set_mib=N peak_mib=N limit_mib=N oom_kills=N restarts=N host_available_mib=N uptime_s=N
+container_memory_probe status=ok|warn read=<word> working_set_mib=N peak_mib=N limit_mib=N oom_kills=N restarts=N host_available_mib=N uptime_s=N
 ```
 
 | Field | Source |
@@ -150,9 +164,27 @@ container_memory_probe status=ok|warn working_set_mib=N peak_mib=N limit_mib=N o
 | `host_available_mib` | `MemAvailable` in `/proc/meminfo`, rounded down |
 | `uptime_s` | now minus `StartedAt`, from the same `docker inspect` call. It says how long the peak covers; a manual restart or a host reboot may not raise `restarts` |
 
-  Every value is digits or `unknown`. `status=ok` only if every field is numeric, the working set is at most 3,072, the host has at least 1,024 available, and `oom_kills` and `restarts` are 0. The container files are read by one `timeout 8 docker exec ... grep -H`, with no shell inside the container, so both docker calls together add at most 16 seconds.
+  `read` says why a field is missing. The first match wins:
 
-  **The call is `( container_memory_probe ) || true`, in a subshell.** `|| true` alone is not enough under `set -euo pipefail`: a number such as `08` inside `$(( ))` abandons the whole `case` arm, and an unset variable exits the script. At this point the canary is gone and the swap has not started, so the first would skip the swap and still exit 0. The probe also accepts only `^[0-9]{1,18}$` and uses `10#` in arithmetic. `core_dump_posture_probe` does no arithmetic and keeps its call as it is; a comment says why the two differ.
+| `read` | Meaning |
+|---|---|
+| `no_container` | Docker answered and the container does not exist. The exec is skipped |
+| `inspect_failed` | Docker errored or timed out. The exec is skipped |
+| `exec_failed` | The exec timed out, exited 125 or higher, or returned no valid field |
+| `partial` | Any field is still `unknown` |
+| `ok` | Every field is numeric |
+
+  Every other value is digits or `unknown`, and a field that was read is always printed. `status=ok` only if `read=ok`, the working set is at most 3,072, the host has at least 1,024 available, and `oom_kills` and `restarts` are 0.
+
+  Reading rules:
+
+  - One `timeout 8 docker inspect`, then one `timeout 8 docker exec ... grep -HE` over the five cgroup files, with no shell inside the container. Together they add at most 16 seconds.
+  - Keep the exec's output when grep exits non-zero: one absent file makes grep exit 2 but must blank only its own field.
+  - A counter must match `^(0|[1-9][0-9]{0,17})$`; anything else, such as `08`, reads as `unknown`.
+  - `StartedAt` must match a 20xx UTC timestamp. Drop the fraction before `date -u -d`, because web-2 may not have GNU date, and take "now" from `EPOCHSECONDS`. An empty or year-0001 value reads as `unknown`.
+  - Capture the output of both docker calls and hide their stderr. The deploy test mock prints `DOCKER_TRACE:` text, and rows in `ci-deploy-test-02`, `-04`, `-06` and `-07` compare that trace or grep the swap block's source. Those files are not edited, so: no uncaptured docker call; no `.Image`, `.State.Running`, `.State.Status`, `.Config.Env` or `.HostConfig` in the inspect format; no `pgrep`; and the comment at the call site must not quote the stop, drain or lease commands.
+
+  **The call is `( container_memory_probe ) || true`, in a subshell.** `|| true` alone is not enough under `set -euo pipefail`: a number such as `08` inside `$(( ))` abandons the whole `case` arm, and an unset variable exits the script. At this point the canary is gone and the swap has not started, so the first would skip the swap and still exit 0. Arithmetic also uses `10#`. `core_dump_posture_probe` does no arithmetic and keeps its call as it is; a comment says why the two differ.
 
 ### Phase 4: leftovers (P5, P6)
 
@@ -184,14 +216,17 @@ Green CI, review, then stop. The pull request body carries both environment read
 3. Read both lines, one row per host, dated after step 2's deploy started:
 
 ```bash
+set -o pipefail
+S='<startedAt of the step 2 deploy job, YYYY-MM-DDTHH:MM:SSZ>'
 for p in core_dump_posture_probe container_memory_probe; do
-  doppler run -p soleur -c prd_terraform -- bash scripts/betterstack-query.sh --since 3h --grep "$p" --limit 50 |
-    jq -r 'select(.raw)|.dt+" "+(.raw|fromjson|select(.SYSLOG_IDENTIFIER=="ci-deploy")|"\(.host_name) \(.message)")' | sort | tail -4
+  rows=$(doppler run -p soleur -c prd_terraform -- bash scripts/betterstack-query.sh --since "$S" --grep "$p status=" --limit 50 |
+    jq -r --arg p "$p status=" 'select(.raw)|.dt as $d|.raw|fromjson|select(.SYSLOG_IDENTIFIER=="ci-deploy" and (.message|startswith($p)))|"\(.host_name) \($d) \(.message)"' | sort -u) || { echo "QUERY FAILED $p"; continue; }
+  for h in soleur-web-platform soleur-web-2; do grep "^$h " <<<"$rows" | tail -1 || echo "MISSING $h $p"; done
 done
 ```
 
-   The core-dump line must read `status=ok` with `core_pattern_piped=false` on `soleur-web-platform` and on `soleur-web-2`. The memory line must appear on both; `warn` there is a finding to report, not a failure. This command was run on 2026-12-30 for the first probe and returned both hosts.
-4. Comment on #13946: the read-back; each host's `crash_files` and `crash_kib` from the apply log; the baseline memory numbers; R16(b) still open; and the rule that from the moment the flag first reads 1, a host without a current `status=ok` must not run brokered sessions. Tick its "Later PR" and "PR 3" lines. If a crash count is not 0, ask the owner whether the old dumps may be deleted.
+   Any `QUERY FAILED` or `MISSING` line means the check has not passed. The core-dump line must read `status=ok` with `core_pattern_piped=false` on both hosts. The memory line must appear on both. A field reading `unknown` fails AC15; a `warn` from a breached bound is a finding to report, not a failure.
+4. Comment on #13946: the read-back; each host's `crash_files` and `crash_kib` from the apply log; the baseline memory numbers; R16(b) still open; and the rule that from the moment the flag first reads 1, a host without a current `status=ok` must not run brokered sessions. Tick its "Later PR" and "PR 3" lines. If a crash count is not 0, tell the owner how many old dumps were found, and that the distribution removes them by itself after 3 to 14 days.
 5. Send the four legal files named in Phase 5 to the CLO agent, and mark the ADR-325 amendment as in force.
 
 No follow-through is enrolled: the sweeper closes its issue on success, and #13946 must stay open.
@@ -244,13 +279,16 @@ Records:
 - `knowledge-base/engineering/architecture/decisions/ADR-325-egress-credential-injection-is-a-property-of-the-hop.md`
 - `knowledge-base/engineering/architecture/diagrams/model.c4` and the regenerated `model.likec4.json`
 - `knowledge-base/engineering/operations/runbooks/web1-replacement-dispatch-evidence-package.md` (the 28/10 count)
+- `scripts/test-all.sh` (one comment that names the 28/10 count)
 - `knowledge-base/project/specs/feat-one-shot-broker-host-prep-11637/session-state.md` (append the two environment reads)
 - `knowledge-base/project/plans/archive/20261229-185537-2026-12-29-feat-broker-flag-on-prep-11637-plan.md`
 
 ## Open Code-Review Overlap
 
-106 open code-review issues checked. Three name a file this plan edits, none names the lines it changes:
+106 open code-review issues checked. Five name a file this plan edits, none names the lines it changes:
 
+- **#3216** (`server.tf`, a review record about resource-block boundaries): acknowledge. Its findings were resolved inline.
+- **#14367** (`ci-deploy.sh`, pinned-CA curl calls): acknowledge. Different calls; no curl is added there.
 - **#2197** (`server.tf` in passing, billing types): acknowledge. Different concern.
 - **#13854** (`apply-web-platform-infra.yml`): acknowledge. It pins graded apply lines; this plan adds two targets and removes two.
 - **#7098** (`apply-web-platform-infra.yml`, `set -e` audit): acknowledge. No `run:` body is added.
@@ -275,7 +313,7 @@ Running hosts: the SSH stage of the push apply. No replace, no restart, no downt
 
 The plugin test edits also match `version-bump-and-release.yml` (a plugin release) and `codex-marketplace.yml`, and the infra edits match `infra-validation.yml`. None of those three touches the web hosts.
 
-The two apply workflows share one concurrency group with ten other workflows, and GitHub keeps only one waiting run per group. The release does not wait for them.
+The two apply workflows share one concurrency group with five other workflows, and GitHub keeps only one waiting run per group. The release does not wait for them.
 
 ### Host fan-out
 
@@ -293,8 +331,8 @@ None involved.
 
 ```yaml
 liveness_signal:
-  what: "core_dump_posture_probe and container_memory_probe lines in the deploy log, one each per host per deploy"
-  cadence: "per deploy, several a day"
+  what: "core_dump_posture_probe and container_memory_probe lines in the deploy log of each host"
+  cadence: "per deploy that passes its canary (memory) or completes its swap (core dump), several a day; no line means the deploy stopped earlier, see its state reason"
   alert_target: "none while the broker is off; read on demand and recorded on #13946"
   configured_in: "apps/web-platform/infra/ci-deploy.sh"
 
@@ -311,9 +349,9 @@ failure_modes:
     alert_route: "failed workflow run on main"
   - mode: "the script fails on a fresh host"
     detection: "Sentry warning emitted from the host during bootstrap, with the reason word"
-    alert_route: "Sentry issue"
+    alert_route: "Sentry issue core_pattern_harden failed, no paging rule; read before the flag first reads 1"
   - mode: "the memory reading is missing or partial"
-    detection: "status=warn with the unread field printed as unknown, so a dead exec, an absent file and a real breach read differently"
+    detection: "status=warn, and read= separates a missing container, a docker error, a dead exec and one absent file from a real breach (read=ok)"
     alert_route: "none automatic; read after each deploy that matters"
 
 logs:
@@ -321,7 +359,7 @@ logs:
   retention: "the Better Stack source's retention"
 
 discoverability_test:
-  command: "bash scripts/betterstack-query.sh --since 24h --grep container_memory_probe --limit 4"
+  command: "bash scripts/betterstack-query.sh --since 24h --grep 'container_memory_probe status=' --limit 4"
   expected_output: "container_memory_probe status="
   credentials_required: "Better Stack query credentials from Doppler soleur/prd_terraform, read-only: the line exists only in host journals shipped there, and no unauthenticated endpoint carries it"
 ```
@@ -350,7 +388,21 @@ The amendment is true from the read-back on. It says "adopting" until the commen
 
 ## Encryption Posture
 
-Not required: no store and no new connection. The two new resources reuse the existing pinned SSH path.
+No new store and no new kind of connection. The two new resources add two more dials over the existing pinned SSH path, so its posture is restated here from `scripts/encryption-posture-ledger.json`, which needs no new row.
+
+```yaml
+at_rest: []   # no store is added; the crash dumps this change stops were themselves plaintext on the host disk
+in_transit:
+  - connection: "GitHub Actions runner -> web-1 and web-2 sshd, Terraform connection blocks through the existing tunnel bridge and jump holder"
+    enforced_at: "apps/web-platform/infra/server.tf, host_key = local.web_1_ssh_host_key and local.web_2_ssh_host_key in the two new connection blocks"
+    tls: "SSH-2 (Terraform's Go crypto/ssh client), each host authenticated by its committed host key"
+    min_tls_version: "ssh-2"
+    cert_verification: on
+    pqc_kex: vendor-blocked
+    pqc_evidence: "Terraform's Go crypto/ssh client does not yet negotiate mlkem768x25519-sha256; classical fallback kept per #13771 (closed), as the ledger row for this connection records"
+    does_not_defend: "a compromised target host, or a stolen CI SSH key together with a Cloudflare Access service token"
+    disclosed_as: not-publicly-claimed
+```
 
 ## Guard Contract
 
@@ -366,19 +418,23 @@ Not required: no store and no new connection. The two new resources reuse the ex
 
 | # | Mutation | Expected |
 |---|---|---|
-| 1 | Drop the read-back comparison, while the stub apply leaves a pipe value | RED |
+| 1 | Drop the read-back comparison, while a later `zz-` drop-in sets a pipe | RED: must exit 1 with `readback_mismatch` |
 | 2 | Move the apply step before the apport stop | RED: the stub apport writes `core` on stop |
-| 3 | A second writer after a compliant first: the stub apport writes its pipe again after the apply | RED: the script must exit 1 |
-| 4 | Remove the `/nonexistent` check | RED |
-| 5 | Print the raw pattern in the failure line | RED |
-| 6 | Harness: skip the script's cases | RED: `MIN_CASES` and the count check |
-| 7 | Harness, must pass: apport not installed at all | GREEN |
+| 3 | Apply with `sysctl -w`, or write the value directly | RED: the `sysctl` stub refuses, and the apply stub must have been called |
+| 4 | Drop the mask, or stop an absent unit | RED: the whole `systemctl` log is compared, and the stub exits 5 for an absent unit |
+| 5 | Remove the `/nonexistent` check | RED |
+| 6 | Print the raw pattern in the failure line | RED |
+| 7 | Change one default path | RED: each default is compared with its literal real path |
+| 8 | Harness: skip the script's cases | RED: `MIN_CASES` and the count check |
+| 9 | Harness, must pass: apport not installed and all three dump folders absent | GREEN |
+
+The `systemd-sysctl` stub accepts only `--prefix=kernel.core_pattern` and applies the last value it finds in the redirected drop-in folder in name order. A stub that wrote the right constant would prove nothing.
 
 ### Guard 2 — both probes stay wired, bounded and harmless
 
 **Property.** Each deploy calls each probe exactly once, at its ruled position, with bounded docker calls and no way to fail the deploy.
 
-**Assembly.** `check_call_sites` in `ci-deploy-broker-probes.test.sh`, over the `web-platform)` arm of `ci-deploy.sh`. Every docker call in a probe body passes through it, both `exec` and `inspect`.
+**Assembly.** `check_call_sites` in `ci-deploy-broker-probes.test.sh`, over the `web-platform)` arm of `ci-deploy.sh`. It reads comment-stripped text and checks each probe's own body, so one probe cannot turn red on the other's behalf. Every `docker` command in the memory body must match `timeout 8 docker `, both `exec` and `inspect`.
 
 **Threat model.** Accidental drift. Accepted: a probe called through a variable.
 
@@ -386,14 +442,16 @@ Not required: no store and no new connection. The two new resources reuse the ex
 
 | # | Mutation | Expected |
 |---|---|---|
-| 1 | Remove `|| true`, or the subshell, from the memory call | RED |
-| 2 | Move the memory call after the lease write, or before the canary is removed | RED |
+| 1 | Two mutants: `( probe )` alone, and `probe || true` | RED |
+| 2 | Move the memory call one line up, or one line down | RED: the canary `docker rm`, the call and `if ! prepare_worktrees_gen_dir prod` must be consecutive lines |
 | 3 | Add a second memory call | RED |
-| 4 | Remove `timeout` from the memory probe's second docker call only | RED |
+| 4 | Remove `timeout` from one docker call in the memory body; one mutant per call | RED |
 | 5 | Lower `MIN_CASES`, or skip the new cases | RED: the floor or the count check |
 | 6 | Restore the `\|*`-only test in the core probe | RED: the `@` and `@@` cases |
-| 7 | Feed `08`, and read an unset variable, inside the memory probe | The next command of the arm must still run; RED if it does not |
-| 8 | Must pass: working set exactly 3,072 with exactly 1,024 free | GREEN |
+| 7 | Containment, below | RED if `NEXT` is missing |
+| 8 | Must pass: working set exactly 3,072 with exactly 1,024 free, and a peak above 3,072 | GREEN |
+
+**Row 7, how to test containment.** A plain harness cannot see it, because only a call inside a compound command loses the next step. Take the call line from `ci-deploy.sh` by a grep that must match exactly once. Run it under `set -euo pipefail` as `case x in x) <line>`, then `echo NEXT ;; esac`. Use two stand-in bodies, `local n=$((08))` and `: "$unset_name"`; both must print `NEXT`. As a control, the same harness with `container_memory_probe || true` must **not** print `NEXT`. Then run the real function there twice: with `LOG_TAG` unset, and with `08` as the restart count, which must print `restarts=unknown`.
 
 ### Guard 3 — running and fresh hosts get the same script
 
@@ -410,9 +468,11 @@ Not required: no store and no new connection. The two new resources reuse the ex
 | 1 | Drop the web-2 twin | RED |
 | 2 | Drop one address from the workflow's target list | RED |
 | 3 | Leave the script out of the Dockerfile list only | RED |
-| 4 | Call the script in the bootstrap without `if !` | RED |
-| 5 | Remove the emit from the success arm | RED |
+| 4 | Append `|| true` to the script call in either twin | RED |
+| 5 | In the bootstrap: drop `if !`, drop either emit, swap the levels, or use one message for both arms | RED |
 | 6 | Lower a resource floor along with the resource | RED: the named web-2 set still differs |
+
+**Row 5, run it, do not match text.** In `fresh-boot-parity.test.sh`, extract the bootstrap block, point its one script path at the repository's script with Guard 1's stubs, and replace `_sentry_emit` with a recorder. Success gives one `info` event that `jq` can parse. Failure gives one `warning` event with the exact reason and no raw pattern, and the next command still runs.
 
 ### Guard 4 — quoted text is not routing
 
@@ -427,15 +487,17 @@ Not required: no store and no new connection. The two new resources reuse the ex
 | # | Mutation | Expected |
 |---|---|---|
 | 1 | Drop the line-start anchor in `attributeValue` | RED |
-| 2 | Stop a newline from ending a string in the shared function | RED: a fixture with an unbalanced `"` on one line and a commented-out route on a later line |
-| 3 | Harness: give the quoted decoy row no decoy text | RED: the row first asserts the text is present |
-| 4 | Must pass: `#` inside a quoted value survives | GREEN |
+| 2 | Stop a newline from ending a string in the shared function | RED: `stripHclComments('a = "x\n# gone\n')` must not contain `gone`, and a block comment holding a `monitor_ids` line after an unbalanced quote must not route |
+| 3 | Harness: remove the decoy text from the quoted-value row | RED: the row first asserts the text is present |
+| 4 | Must pass: `#` inside a quoted value survives | GREEN: the existing `"https://a#b"` row in the keyward test |
+
+The route decoy and the unrouted-map decoy use two different undeclared labels, so one cannot hide the other.
 
 ## User-Brand Impact
 
-**If this lands broken, the user experiences:** nothing in the likely cases. The two worst cases leave the old version serving: a probe that escapes its containment and skips the swap, and a release build that fails because the script is missing from `.dockerignore`. Later fixes then wait until it is repaired.
+**If this lands broken, the user experiences:** nothing in the likely cases. The worst case leaves the old version serving: a probe that escapes its containment and skips the swap. Later fixes then wait until it is repaired.
 
-**If this leaks, the user's data is exposed via:** a crash dump of a process that held a live credential or conversation text, written to the host's disk by the dump program. This change stops new dumps. Dumps already in `/var/crash` stay until the owner authorizes deletion. The new lines carry only fixed words and numbers.
+**If this leaks, the user's data is exposed via:** a crash dump of a process that held a live credential or conversation text, written to the host's disk by the dump program. This change stops new dumps. The script deletes nothing. The distribution's own cleanup removes old dumps after 3 to 14 days, so the count is a snapshot at apply time. The new lines carry only fixed words and numbers.
 
 **Brand-survival threshold:** single-user incident
 
@@ -453,7 +515,7 @@ One more residual: a pattern that drifts between deploys goes unseen until the n
 
 **The exact action to ask for:**
 
-1. Check that every workflow in the shared group has no running or waiting run: `git grep -l terraform-apply-web-platform-host origin/main -- .github/workflows`, then `gh run list --workflow <file>` for each.
+1. Check that every workflow in the shared group has no running or waiting run: `git grep -lE 'group: *"?terraform-apply-web-platform-host' origin/main -- .github/workflows` (seven files today), then `gh run list --workflow <file>` for each.
 2. The pull request is a draft, and drafts get a light CI run. `gh pr ready 14987` starts the full run and applies nothing. If the hold blocks that command too, ask for it first.
 3. When the full run is green on the reviewed head, ask for a typed go that names these commands:
 
@@ -489,27 +551,28 @@ The go covers what the merge starts by itself: both applies, the app release and
 | Phase 5, archived plan | asks 6–7 | asked |
 | Parity, target, size and floor tests | none | inferred — justification: these existing gates go red when a delivery channel is added |
 | ADR-325 amendment and C4 edge | none | inferred — justification: plan rule 2.10 makes both part of the change that alters the decision |
-| `/var/crash` count | none | inferred — justification: CTO missed-risk note and CPO sign-off; it sizes the exposure the old setting left behind |
-| `restarts` field and the subshell call | none | inferred — justification: CTO rulings R9 and R10; without them an OOM restart reads as clean and a bad number could skip the swap |
+| Dump count (three folders) | none | inferred — justification: CTO missed-risk note and CPO sign-off; it sizes the exposure the old setting left behind |
+| `uptime_s` field | none | inferred — justification: CTO ruling R5; without it nobody can tell how long the peak covers |
+| `restarts` and `read` fields, and the subshell call | none | inferred — justification: CTO rulings R9, R10 and R12; without them an OOM restart reads as clean, a bad number could skip the swap, and causes look alike |
 | Discoverability baseline test | none | inferred — justification: the baseline counts plans, and this plan adds one |
 | Socket patterns count as piped | none | inferred — justification: CTO ruling R4; without it the read-back can print a false `ok` |
 
 ### Split Assessment
 
 - Subsystems touched: 5 — `apps/web-platform`, `plugins/soleur`, `.github`, `tests`, `knowledge-base`
-- Planned files: 27 | Estimated changed lines: 700
+- Planned files: 28 | Estimated changed lines: 700
 - Thresholds: >= 4 subsystem roots OR > 25 planned files OR > 800 estimated lines
-- Recommendation: split — Phases 4 and 5 could ship apart from Phases 1 to 3. Not taken: the owner's brief defines one pull request, and a split would not reduce the held act, since the leftovers also touch `apps/web-platform/**` and the apply workflow and would trigger the same workflows.
+- Recommendation: split — Phases 4 and 5 could ship apart from Phases 1 to 3. Not taken: the owner's brief defines one pull request, and a split would not reduce the held act, since the leftovers also touch `apps/web-platform/**` and the apply workflow and would still trigger `apply-web-platform-infra.yml` and the app release.
 
 ## Acceptance Criteria
 
 ### Before the merge
 
-- [ ] **AC1** `core-pattern-harden.sh` passes its cases: success with apport, success without apport, a later pipe drop-in (exit 1), an existing `/nonexistent` (exit 1, nothing written), and no raw pattern or crash file name in any output. The crash count has rows for two files with a size, an empty folder and an unreadable one. Each row compares the whole line.
+- [ ] **AC1** `core-pattern-harden.sh` passes its cases, each comparing the whole line: apport present; apport absent; a later pipe drop-in (exit 1); an existing `/nonexistent` (exit 1, nothing written); a death between steps (one `reason=unexpected` line); two dump files in different folders with a size; all folders absent; and an unreadable one. No output holds a raw pattern or a file name.
 - [ ] **AC2** `terraform_data.core_pattern_harden` and `core_pattern_harden_web2` exist, trigger on the script's hash and the server id, and are both in the SSH stage's target list. `terraform validate` passes.
 - [ ] **AC3** The baked set is 77 files, the fresh-host call cannot stop the boot, and it emits on success and on failure. `git diff --quiet origin/main...HEAD -- apps/web-platform/infra/cloud-init.yml` exits 0.
 - [ ] **AC4** `core_dump_posture_probe` prints `core_pattern_piped=true` for patterns starting with `|`, `@` and `@@`, and `false` for `/nonexistent/core`.
-- [ ] **AC5** `container_memory_probe` prints the ruled line and only digits or `unknown` as values. The cases cover both limits exactly at and one past the bound, an OOM count of 2 beside different `oom` and `oom_group_kill` values, `inactive_file` beside a different `total_inactive_file`, a restart count of 1, each unreadable source, mock trace text, and a failing `logger`. The function returns 0 in all of them, and with `08` or an unset variable injected the next command of the arm still runs.
+- [ ] **AC5** `container_memory_probe` prints the ruled line. Four table-driven cases compare whole lines, with a docker stub that runs the received `grep` on a fixture folder: (A) all good, at both bounds, with decoys beside `oom_kill` and `inactive_file`; (B) one change each from A, being one byte over, one kB under, 2 OOM kills and 1 restart; (C) one source lost each, covering every `read` word and showing that one absent file blanks only its own field; (D) trace text, a 19-digit value, odd `StartedAt` values and a failing `logger`. Guard 2 row 7 passes.
 - [ ] **AC6** Every RED row of Guards 1 to 4 was run once by hand and seen red, or is a mutation case in its suite.
 - [ ] **AC7** `git grep fr_s2_probe` finds nothing outside `knowledge-base/project`, and `session-state.md` and the pull request body hold both environment reads from the day of the commit.
 - [ ] **AC8** The routing-parity and keyward tests import `stripHclComments` and define no stripper of their own, a newline ends a string in it, and the TS-E1 row is red when the anchor is dropped.
@@ -540,8 +603,7 @@ Run locally, targeted only. CI runs the rest.
 Scenarios:
 
 - Given a host with apport running, when the script runs, then the kernel holds `/nonexistent/core` and apport is masked.
-- Given systemd-coredump is installed later, when the host reboots, then the `99-` file still wins.
-- Given no production container exists, when a deploy runs, then the memory line reads `status=warn` with `unknown` fields and the deploy continues.
+- Given no production container exists, when a deploy runs, then the memory line reads `status=warn read=no_container` and the deploy continues.
 - Given the merge's own deploy runs before the apply, when it prints `piped=true`, then that line is not used as evidence.
 
 ## Domain Review
@@ -551,16 +613,29 @@ Scenarios:
 ### Engineering (CTO)
 
 **Status:** reviewed
-**Assessment:** Ruled R1 to R11 on 2026-12-30: the pattern value, script plus twins with no unit, report-only on a fresh host until the flag first reads 1, sockets count as piped, the memory line's grammar and position, baseline only for R16(b), the notes for AC8 and AC17, the ADR-325 amendment, the restart count, the subshell call and the forward undo. Rows are in `decision-challenges.md`.
+**Assessment:** Ruled R1 to R12 on 2026-12-30: the pattern value, script plus twins with no unit, report-only on a fresh host until the flag first reads 1, sockets count as piped, the memory line's grammar and position, baseline only for R16(b), the notes for AC8 and AC17, the ADR-325 amendment, the restart count, the subshell call, the forward undo and the `read` field. Rows are in `decision-challenges.md`.
 
 ### Product
 
 **Status:** reviewed
-**Assessment:** Signed off with changes on 2026-12-30. All six are in this plan: the impact wording, the lost crash evidence, the build failure, the crash count on #13946, its provenance row, and the plain text for the owner. No user-facing surface, so no UX gate. This is not the owner's go for the merge.
+**Assessment:** Signed off with changes on 2026-12-30. All six are in this plan: the impact wording, the lost crash evidence, the build failure (an existing `.dockerignore` test covers it, so it left User-Brand Impact), the crash count on #13946, its provenance row, and the plain text for the owner. No user-facing surface, so no UX gate. This is not the owner's go for the merge.
 
 ## Risks and Sharp Edges
 
-- `.dockerignore` excludes `infra/` as a whole. Without the `!` line the release build fails while every test before the merge passes.
+**Precedent check.** The closest existing pattern is `terraform_data.nonlocal_bind_sysctl` and its web-2 twin in `server.tf`.
+
+| | `nonlocal_bind_sysctl` | This plan | Why it differs |
+|---|---|---|---|
+| Triggers, connection, twin | file hash and `server_id`; pinned host key; one resource per host | the same | |
+| What is delivered | a `.conf` file and inline commands | one script that writes the file | fresh hosts must run the same steps, and apport must be stopped first |
+| Apply | `sysctl -w` of one value | `systemd-sysctl --prefix=kernel.core_pattern` | other drop-ins can set this key, so the boot-time winner must be tested |
+| Read-back | exact match, else exit 1 | the same | |
+
+The subshell call `( probe ) || true` has no precedent in `ci-deploy.sh`. The pattern is novel there, so review it closely; Guard 2 row 7 tests it.
+
+
+- `.dockerignore` excludes `infra/` as a whole, so the baked script needs its `!` line. `cloud-init-user-data-size.test.ts` catches a missing one.
+- `99-soleur-core-pattern.conf` sorts before 24.04's `99-sysctl.conf`, so a value someone puts in `/etc/sysctl.conf` would win. The read-back catches it.
 - `ci-deploy-test-*.sh` belong to the suite another branch is splitting. Do not edit them; if the new probe turns one red, fix the probe.
 - Another branch edits `suite-*.tsv`. This plan adds no suite, so it needs none of them.
 - `memory.peak` is reset only with the container, so `peak_mib` covers the container's whole life, including old page cache.
