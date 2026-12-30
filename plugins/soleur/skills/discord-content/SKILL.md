@@ -54,12 +54,15 @@ Read the brand guide sections that inform content generation:
 1. Read `## Voice` -- apply brand voice, tone, do's and don'ts
 2. Read `## Channel Notes > ### Discord` -- apply Discord-specific guidelines (if the section exists)
 
+Then run the mandatory referenced-entity handle sweep (a verification step, not a brand-guide read): sweep the topic and source material for every public tool, platform, company, or product named by name. Verify each entity's official website URL and social handle via web search or the entity's official site — never guess. A dedicated product account beats the parent company account when both are verified. If a handle cannot be verified, use the official URL only; never tag competitor handles in comparison posts.
+
 Generate a draft post that:
 
 - Addresses the user's topic
 - Matches the brand voice from `## Voice`
 - Follows Discord channel guidelines from `## Channel Notes`
 - Stays within the 2000-character Discord message limit
+- Tags every verified handle from the Phase 2 sweep where the entity is named, as plain text (e.g., `(@handle on X)`) — Discord cannot ping external accounts, but readers see the handle and the referenced party can find the post
 
 ### Phase 3: Inline Brand Voice Check
 
@@ -68,7 +71,8 @@ Before presenting the draft to the user, validate it against the brand guide:
 1. Check the draft against the `### Do's and Don'ts` section
 2. If any "Don't" patterns are found, revise the draft to remove them
 3. If the draft exceeds 2000 characters, trim it while preserving key messages
-4. Note any adjustments made
+4. Confirm every named entity with a verified handle from the Phase 2 sweep is tagged in the draft — a missing tag is a generation defect, fix before presenting
+5. Note any adjustments made
 
 ### Phase 4: User Approval
 
@@ -123,4 +127,4 @@ Display the draft so the user can post it manually. Do not retry automatically.
 - JSON-escape all content before inserting into the webhook payload
 - If the brand guide's `## Channel Notes > ### Discord` section is missing, generate content using only the `## Voice` section (no error)
 - If the user selects "Edit", incorporate their feedback and regenerate -- do not present the same draft
-- When content references a public tool, platform, company, or product by name, include its official website URL and/or verified social media handle if available. Verify handles via the entity's official website or verified account — never guess. See the brand guide's `## Voice > ### Do's and Don'ts` for the full policy.
+- When content references a public tool, platform, company, or product by name, the Phase 2 handle sweep is mandatory: include the verified official handle (plain text) and/or official website URL. Verify handles via the entity's official website or verified account — never guess. See the brand guide's `## Voice > ### Do's and Don'ts` for the full policy.

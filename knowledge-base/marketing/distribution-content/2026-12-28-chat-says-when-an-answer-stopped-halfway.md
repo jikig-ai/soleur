@@ -3,7 +3,7 @@ title: "Soleur chat now tells you when an answer stopped halfway"
 type: feature-launch
 publish_date: ""
 channels: x, bluesky
-status: draft
+status: parked
 pr_reference: "#14839"
 issue_reference: "#14551"
 ---

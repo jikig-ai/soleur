@@ -5,7 +5,7 @@
 //     /usr/local/bin/vitest run --config test/vitest.canary.config.ts
 // inside the canary container (root = cwd = /app) before the prod swap —
 // env -i scrubs the canary's Config.Env (the prod env-file) out of the suite.
-// The exact argv is pinned by ci-deploy.test.sh CWI-1.
+// The exact argv is pinned by ci-deploy-container-run.test.sh CWI-1.
 //
 // NO specifier-resolution forms in this file — that is load-bearing, not
 // style (#9860). In the image vitest is a global `npm install -g` and /app

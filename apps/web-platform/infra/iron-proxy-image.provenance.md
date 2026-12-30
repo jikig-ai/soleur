@@ -27,7 +27,7 @@ fails when an unreviewed one gets too old. How to change either row:
 | mirror_repo | `jikig-ai/iron-proxy` |
 | mirror_tag | `v0.65.0-soleur.1` |
 | candidate | `none` |
-| upstream_reviewed | `v0.65.0` |
+| upstream_reviewed | `v0.67.0` |
 
 The mirror tag carries a `v` because zot retention (`apps/web-platform/infra/cloud-init-registry.yml`,
 `keepTags`) keeps the five most recently pushed `v.*` tags per repository and deletes untagged

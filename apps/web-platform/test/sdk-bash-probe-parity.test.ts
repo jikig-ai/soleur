@@ -370,7 +370,7 @@ describe("a bypassed shim travels from the probe to the host as a failure", () =
 
   it("the deploy and synthetic shell suites replay exactly the line the probe prints", () => {
     const line = JSON.stringify(bypass());
-    expect(read("infra", "ci-deploy-test-03-sdk-bash-smoke-state.sh")).toContain(`'SDK_BASH_RESULT ${line}'`);
+    expect(read("infra", "ci-deploy-test-14-sdk-bash-smoke-setup.sh")).toContain(`'SDK_BASH_RESULT ${line}'`);
     expect(read("infra", "web-bash-synthetic.test.sh")).toContain(`MOCK_RESULT='${line}'`);
   });
 });
