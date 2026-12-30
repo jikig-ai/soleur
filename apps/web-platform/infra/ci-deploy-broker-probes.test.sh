@@ -18,6 +18,11 @@
 #   - C11: core_dump_posture_probe isolated soft-only 0 + hard unlimited -> status=warn (kills dropping hard==0)
 #   - C12: core_dump_posture_probe isolated hard-only 0 + soft 1024 -> status=warn (kills dropping soft==0)
 #   - C13: core_dump_posture_probe fail-open when logger exits non-zero under set -euo pipefail
+#   - C14: core-pattern-harden.sh test helper refuses to run without every override and a stubbed systemctl
+#   - C15: core-pattern-harden.sh success rows, whole line (apport present / absent / masked, dump counts)
+#   - C16: core-pattern-harden.sh failure rows, whole line, one per reason word
+#   - C17: core-pattern-harden.sh default paths are the literal real ones
+#   - C18: core-pattern-harden.sh mutants, each RED on a named row
 set -uo pipefail
 
 export TMPDIR="${TMPDIR:-/var/tmp}"
@@ -476,10 +481,285 @@ else
   fail "C13: logger failure broke core_dump_posture_probe non-blocking contract (rc=$c13_rc out='$c13_out' err='$(cat "$D13/err.log" 2>/dev/null || true)')"
 fi
 
+# ---------------------------------------------------------------------------
+# core-pattern-harden.sh (#13946 Gate B-3). core_pattern belongs to the WHOLE kernel, so a run
+# with a real path would change the machine the suite runs on. Nothing below starts the script
+# except run_harden, and run_harden refuses unless every override points into $WORK and
+# systemctl resolves to the stub.
+# ---------------------------------------------------------------------------
+HARDEN_SCRIPT="$SCRIPT_DIR/core-pattern-harden.sh"
+HARDEN_OVERRIDES=(CPH_DEAD_PATH CPH_SYSCTL_DIR CPH_SYSTEMD_SYSCTL CPH_PROC_CORE_PATTERN CPH_DUMP_DIRS)
+PIPE_PATTERN='|/usr/share/apport/apport -p%p -s%s -c%c'
+
+harden_env_ok() { # <stub bin dir> <NAME=value...>  -- 0 only if a run cannot reach the real host
+  local bin="$1" name val word pair; shift
+  [[ "$bin" == "$WORK/"* && "$(PATH="$bin:/usr/bin:/bin" command -v systemctl)" == "$bin/systemctl" ]] || return 1
+  for name in "${HARDEN_OVERRIDES[@]}"; do
+    val=""
+    for pair in "$@"; do [[ "$pair" == "$name="* ]] && val="${pair#*=}"; done
+    [[ -n "$val" ]] || return 1
+    for word in $val; do [[ "$word" == "$WORK/"* ]] || return 1; done
+  done
+}
+
+make_harden_env() { # <subname>  -- fake root + stubs, prints the dir
+  local d rel
+  d="$(make_stub_env "$1")"
+  [[ "$d" == "$WORK/"* ]] || { echo "FATAL: workdir outside WORK: '$d'" >&2; return 2; }
+  rel="${d#"$WORK/"}"
+  mkdir -p "$WORK/$rel/sysctl.d" "$WORK/$rel/proc" "$WORK/$rel/crash" "$WORK/$rel/coredump" "$WORK/$rel/apport"
+  printf '%s\n' "$PIPE_PATTERN" > "$WORK/$rel/proc/core_pattern"
+  cat > "$WORK/$rel/bin/systemctl" <<'EOF'
+#!/usr/bin/env bash
+printf 'systemctl %s\n' "$*" >> "$STUB_LOG"
+[[ "${STUB_KILL:-}" == "$1" ]] && { kill -TERM "$PPID"; exit 1; }
+[[ "${STUB_FAIL:-}" == "$1" ]] && { echo "stub: $1 refused" >&2; exit 1; }
+case "$1" in
+  show) printf '%s\n' "$STUB_APPORT" ;;
+  stop)
+    [[ "$STUB_APPORT" == "not-found" ]] && exit 5
+    # The real apport.service writes the kernel's built-in name back when it stops.
+    printf 'core\n' > "$CPH_PROC_CORE_PATTERN" ;;
+  mask) echo "Created symlink /etc/systemd/system/$2" ;;
+  *) exit 64 ;;
+esac
+EOF
+  cat > "$WORK/$rel/bin/sysctl" <<'EOF'
+#!/usr/bin/env bash
+printf 'sysctl %s\n' "$*" >> "$STUB_LOG"
+exit 1
+EOF
+  # Applies the LAST value the drop-in folder holds in name order, like the boot does.
+  cat > "$WORK/$rel/bin/systemd-sysctl" <<'EOF'
+#!/usr/bin/env bash
+printf 'systemd-sysctl %s\n' "$*" >> "$STUB_LOG"
+[[ "$#" -eq 1 && "$1" == "--prefix=kernel.core_pattern" ]] || exit 64
+[[ "${STUB_FAIL:-}" == "apply" ]] && exit 1
+val=""
+for f in "$CPH_SYSCTL_DIR"/*.conf; do
+  while IFS= read -r line; do
+    [[ "$line" == kernel.core_pattern=* ]] && val="${line#*=}"
+  done < "$f"
+done
+printf '%s\n' "$val" > "$CPH_PROC_CORE_PATTERN"
+[[ "${STUB_FAIL:-}" == "vanish" ]] && rm -f "$CPH_PROC_CORE_PATTERN"
+exit 0
+EOF
+  chmod 755 "$WORK/$rel/bin/systemctl" "$WORK/$rel/bin/sysctl" "$WORK/$rel/bin/systemd-sysctl"
+  printf '%s' "$d"
+}
+
+run_harden() { # <script> <dir> [NAME=value...]  -- a later pair wins
+  local script="$1" d="$2"; shift 2
+  local -a e=(CPH_DEAD_PATH="$d/nonexistent" CPH_SYSCTL_DIR="$d/sysctl.d" CPH_SYSTEMD_SYSCTL="$d/bin/systemd-sysctl"
+    CPH_PROC_CORE_PATTERN="$d/proc/core_pattern" CPH_DUMP_DIRS="$d/crash $d/coredump $d/apport" STUB_APPORT=loaded "$@")
+  harden_env_ok "$d/bin" "${e[@]}" || { echo "REFUSED: harden run is not fully redirected" >&2; return 99; }
+  env -i PATH="$d/bin:/usr/bin:/bin" STUB_LOG="$d/calls.log" "${e[@]}" bash "$script"
+}
+
+SHOW_CALL='systemctl show --property=LoadState --value apport.service'
+STOP_CALL='systemctl stop apport.service'
+MASK_CALL='systemctl mask apport.service'
+APPLY_CALL='systemd-sysctl --prefix=kernel.core_pattern'
+HARDEN_OK_ROWS=(present absent masked two_dumps no_dirs)
+HARDEN_FAIL_ROWS=(dead_file dead_dir dead_link dropin_write unit_query unit_empty apport_stop apport_mask sysctl_apply
+  readback_unreadable later_pipe later_socket death find_error)
+HARDEN_N=0
+
+# One row: 0 when exit status, whole stdout, whole call log and side effects all match.
+# On a mismatch it prints what it got to stderr.
+harden_row() { # <script> <row>
+  local script="$1" row="$2" d rel rc=0 out calls want_rc=0 want_line want_calls dropin_want=yes
+  local -a env_pairs=()
+  HARDEN_N=$((HARDEN_N + 1))
+  d="$(make_harden_env "harden-$HARDEN_N-$row")" || return 1
+  rel="${d#"$WORK/"}"
+  local all="$SHOW_CALL"$'\n'"$STOP_CALL"$'\n'"$MASK_CALL"$'\n'"$APPLY_CALL"
+  local nostop="$SHOW_CALL"$'\n'"$MASK_CALL"$'\n'"$APPLY_CALL"
+  local ok='core_pattern_harden status=ok reason=none core_pattern_piped=false crash_files=0 crash_kib=0'
+  want_line="$ok" want_calls="$all"
+  case "$row" in
+    present) ;;
+    absent) env_pairs=(STUB_APPORT=not-found); want_calls="$nostop" ;;
+    masked) env_pairs=(STUB_APPORT=masked); want_calls="$nostop" ;;
+    two_dumps)
+      head -c 1500 /dev/zero > "$WORK/$rel/crash/_usr_bin_node.1001.crash"
+      mkdir -p "$WORK/$rel/coredump/sub"
+      head -c 600 /dev/zero > "$WORK/$rel/coredump/sub/core.node.1001.zst"
+      want_line="${ok/crash_files=0 crash_kib=0/crash_files=2 crash_kib=3}" ;;
+    no_dirs) rmdir "$WORK/$rel/crash" "$WORK/$rel/coredump" "$WORK/$rel/apport"; env_pairs=(STUB_APPORT=not-found); want_calls="$nostop" ;;
+    find_error)
+      # A dump folder that cannot be fully read must not report the part that could.
+      printf '#!/usr/bin/env bash\necho 5\nexit 1\n' > "$WORK/$rel/bin/find"; chmod 755 "$WORK/$rel/bin/find"
+      want_line="${ok/crash_files=0 crash_kib=0/crash_files=unknown crash_kib=unknown}" ;;
+    dead_file | dead_dir | dead_link)
+      case "$row" in
+        dead_file) : > "$WORK/$rel/nonexistent" ;;
+        dead_dir) mkdir "$WORK/$rel/nonexistent" ;;
+        dead_link) ln -s "$WORK/$rel/absent-target" "$WORK/$rel/nonexistent" ;;
+      esac
+      want_rc=1 want_calls="" dropin_want=no
+      want_line='core_pattern_harden status=fail reason=dead_path_exists core_pattern_piped=true crash_files=0 crash_kib=0' ;;
+    dropin_write)
+      rmdir "$WORK/$rel/sysctl.d"
+      want_rc=1 want_calls="" dropin_want=no
+      want_line='core_pattern_harden status=fail reason=dropin_write core_pattern_piped=true crash_files=0 crash_kib=0' ;;
+    unit_query | unit_empty)
+      env_pairs=(STUB_FAIL=show); [[ "$row" == unit_empty ]] && env_pairs=(STUB_APPORT=)
+      want_rc=1 want_calls="$SHOW_CALL"
+      want_line='core_pattern_harden status=fail reason=unit_query core_pattern_piped=true crash_files=0 crash_kib=0' ;;
+    apport_stop)
+      env_pairs=(STUB_FAIL=stop); want_rc=1 want_calls="$SHOW_CALL"$'\n'"$STOP_CALL"
+      want_line='core_pattern_harden status=fail reason=apport_stop core_pattern_piped=true crash_files=0 crash_kib=0' ;;
+    apport_mask)
+      env_pairs=(STUB_FAIL=mask); want_rc=1 want_calls="$SHOW_CALL"$'\n'"$STOP_CALL"$'\n'"$MASK_CALL"
+      want_line='core_pattern_harden status=fail reason=apport_mask core_pattern_piped=false crash_files=0 crash_kib=0' ;;
+    sysctl_apply)
+      env_pairs=(STUB_FAIL=apply); want_rc=1
+      want_line='core_pattern_harden status=fail reason=sysctl_apply core_pattern_piped=false crash_files=0 crash_kib=0' ;;
+    readback_unreadable)
+      env_pairs=(STUB_FAIL=vanish); want_rc=1
+      want_line='core_pattern_harden status=fail reason=readback_unreadable core_pattern_piped=unknown crash_files=0 crash_kib=0' ;;
+    later_pipe | later_socket)
+      # A drop-in that sorts later wins at the next boot, so it must lose the run now.
+      if [[ "$row" == later_pipe ]]; then
+        printf 'kernel.core_pattern=%s\n' "$PIPE_PATTERN" > "$WORK/$rel/sysctl.d/zz-other.conf"
+      else
+        printf 'kernel.core_pattern=@/run/coredump.socket\n' > "$WORK/$rel/sysctl.d/zz-other.conf"
+      fi
+      want_rc=1
+      want_line='core_pattern_harden status=fail reason=readback_mismatch core_pattern_piped=true crash_files=0 crash_kib=0' ;;
+    death)
+      env_pairs=(STUB_KILL=stop); want_rc=143 want_calls="$SHOW_CALL"$'\n'"$STOP_CALL"
+      want_line='core_pattern_harden status=fail reason=unexpected core_pattern_piped=true crash_files=0 crash_kib=0' ;;
+    *) echo "unknown harden row $row" >&2; return 1 ;;
+  esac
+  out="$(run_harden "$script" "$d" ${env_pairs[@]+"${env_pairs[@]}"} 2>"$WORK/$rel/err.log")" || rc=$?
+  calls="$(cat "$d/calls.log" 2>/dev/null || true)"
+  local dropin_ok=yes leftovers
+  if [[ "$dropin_want" == yes ]]; then
+    [[ "$(grep -v '^#' "$d/sysctl.d/99-soleur-core-pattern.conf" 2>/dev/null)" == "kernel.core_pattern=/nonexistent/core" \
+      && "$(stat -c %a "$d/sysctl.d/99-soleur-core-pattern.conf")" == "644" ]] || dropin_ok=no
+  elif [[ -e "$d/sysctl.d/99-soleur-core-pattern.conf" ]]; then
+    dropin_ok=no
+  fi
+  leftovers="$(find "$d/sysctl.d" -mindepth 1 ! -name 99-soleur-core-pattern.conf ! -name zz-other.conf 2>/dev/null || true)"
+  if [[ "$rc" -eq "$want_rc" && "$out" == "$want_line" && "$calls" == "$want_calls" && "$dropin_ok" == yes && -z "$leftovers" ]] \
+    && ! grep -qE 'apport/apport|coredump\.socket|\.crash|\.zst' <<<"$out" "$d/err.log"; then
+    return 0
+  fi
+  printf '    row %s: rc=%s (want %s) out=%s calls=%s dropin=%s leftovers=%s err=%s\n' "$row" "$rc" "$want_rc" "$out" \
+    "${calls//$'\n'/;}" "$dropin_ok" "$leftovers" "$(tr '\n' ';' < "$d/err.log")" >&2
+  return 1
+}
+
+harden_rows_failing() { # <script> <row...>  -- prints the rows that do not match
+  local script="$1" row; shift
+  for row in "$@"; do harden_row "$script" "$row" || printf '%s ' "$row"; done
+}
+
+CASES=$((CASES + 1))
+D14="$(make_harden_env c14)"
+c14_bad=""
+c14_all=(CPH_DEAD_PATH="$D14/n" CPH_SYSCTL_DIR="$D14/s" CPH_SYSTEMD_SYSCTL="$D14/b" CPH_PROC_CORE_PATTERN="$D14/p" CPH_DUMP_DIRS="$D14/a $D14/c")
+harden_env_ok "$D14/bin" "${c14_all[@]}" || c14_bad+="full-set-refused "
+for i in "${!c14_all[@]}"; do
+  c14_some=("${c14_all[@]}"); unset 'c14_some[i]'
+  harden_env_ok "$D14/bin" "${c14_some[@]}" && c14_bad+="missing-${c14_all[$i]%%=*}-accepted "
+done
+harden_env_ok "$D14/bin" "${c14_all[@]}" CPH_DUMP_DIRS="$D14/a /var/crash" && c14_bad+="real-path-accepted "
+mkdir -p "$D14/nobin"
+harden_env_ok "$D14/nobin" "${c14_all[@]}" && c14_bad+="real-systemctl-accepted "
+# The override list is the script's own, so a path added to the script cannot run unredirected.
+c14_script_vars="$(grep -oE 'CPH_[A-Z_]+' "$HARDEN_SCRIPT" 2>/dev/null | sort -u | tr '\n' ' ')"
+c14_test_vars="$(printf '%s\n' "${HARDEN_OVERRIDES[@]}" | sort -u | tr '\n' ' ')"
+[[ -n "$c14_script_vars" && "$c14_script_vars" == "$c14_test_vars" ]] || c14_bad+="override-list-differs "
+if [[ -z "$c14_bad" ]]; then
+  pass "C14: harden test helper refuses a run with a missing override, a real path or a real systemctl"
+else
+  fail "C14: harden test helper would allow an unsafe run ($c14_bad)"
+fi
+
+CASES=$((CASES + 1))
+c15_bad="$(harden_rows_failing "$HARDEN_SCRIPT" "${HARDEN_OK_ROWS[@]}")"
+if [[ -z "$c15_bad" ]]; then
+  pass "C15: core-pattern-harden.sh proves /nonexistent/core with apport present, absent and masked, and counts dumps"
+else
+  fail "C15: core-pattern-harden.sh success rows differ ($c15_bad)"
+fi
+
+CASES=$((CASES + 1))
+c16_bad="$(harden_rows_failing "$HARDEN_SCRIPT" "${HARDEN_FAIL_ROWS[@]}")"
+if [[ -z "$c16_bad" ]]; then
+  pass "C16: core-pattern-harden.sh prints one exact line per failure and leaks no pattern or file name"
+else
+  fail "C16: core-pattern-harden.sh failure rows differ ($c16_bad)"
+fi
+
+harden_defaults_ok() { # <script>  -- every default is the literal real path
+  local script="$1" want
+  for want in 'CPH_DEAD_PATH:-/nonexistent}' 'CPH_SYSCTL_DIR:-/etc/sysctl.d}' \
+    'CPH_SYSTEMD_SYSCTL:-/usr/lib/systemd/systemd-sysctl}' 'CPH_PROC_CORE_PATTERN:-/proc/sys/kernel/core_pattern}' \
+    'CPH_DUMP_DIRS:-/var/crash /var/lib/systemd/coredump /var/lib/apport/coredump}'; do
+    [[ "$(grep -v '^[[:space:]]*#' "$script" | grep -cF -- "$want")" -eq 1 ]] || return 1
+  done
+}
+CASES=$((CASES + 1))
+if harden_defaults_ok "$HARDEN_SCRIPT"; then
+  pass "C17: core-pattern-harden.sh defaults are the literal real paths"
+else
+  fail "C17: a core-pattern-harden.sh default path changed"
+fi
+
+# Each mutant is a sed edit of the shipped script. An edit that changes nothing is itself a
+# failure, and so is a mutant that stays green on the row named for it.
+CASES=$((CASES + 1))
+D18="$(make_stub_env c18)"
+c18_bad=""
+[[ -s "$HARDEN_SCRIPT" ]] || c18_bad+="script-missing "
+harden_mutant() { # <name> <row> <sed expression...>
+  local name="$1" row="$2"; shift 2
+  sed -E "$@" "$HARDEN_SCRIPT" > "$D18/$name.sh" 2>/dev/null
+  if cmp -s "$HARDEN_SCRIPT" "$D18/$name.sh"; then c18_bad+="$name:no-op "; return; fi
+  bash -n "$D18/$name.sh" 2>/dev/null || { c18_bad+="$name:syntax "; return; }
+  if [[ "$row" == defaults ]]; then
+    harden_defaults_ok "$D18/$name.sh" && c18_bad+="$name:survived "
+  else
+    harden_row "$D18/$name.sh" "$row" 2>/dev/null && c18_bad+="$name:survived "
+  fi
+  return 0
+}
+# shellcheck disable=SC2016
+{
+harden_mutant no_compare later_pipe -e '/fail readback_mismatch/d'
+harden_mutant no_stop present -e 's/^( *)systemctl stop .*$/\1:/'
+harden_mutant stop_absent absent -e 's/not-found \| masked\)/masked)/'
+harden_mutant no_mask present -e '/^systemctl mask /d'
+harden_mutant sysctl_w present -e 's/^"\$systemd_sysctl" --prefix=kernel.core_pattern/sysctl -w "kernel.core_pattern=$DEAD_PATTERN"/'
+harden_mutant direct_write later_pipe -e 's/^"\$systemd_sysctl" --prefix=kernel.core_pattern/echo "$DEAD_PATTERN" >"$proc_core_pattern"; : /'
+harden_mutant no_dead_check dead_dir -e '/fail dead_path_exists/d'
+harden_mutant dead_follows_link dead_link -e 's/ \|\| -L "\$dead_path"//'
+harden_mutant leaks_pattern later_pipe -e 's/crash_kib=%s\\n/crash_kib=%s raw=$raw\\n/'
+harden_mutant default_path defaults -e 's#:-/etc/sysctl\.d\}#:-/etc/sysctl.dd}#'
+}
+# Mutant 2 of the plan moves whole blocks, which a line edit cannot express.
+awk '/^# step 3/ { hold=1 } /^# step 4/ { hold=0; four=1 } /^# step 5/ && four { printf "%s", held; four=0 }
+  hold { held = held $0 "\n"; next } { print }' "$HARDEN_SCRIPT" > "$D18/apply_first.sh" 2>/dev/null
+if cmp -s "$HARDEN_SCRIPT" "$D18/apply_first.sh" || ! bash -n "$D18/apply_first.sh"; then
+  c18_bad+="apply_first:no-op "
+elif harden_row "$D18/apply_first.sh" present 2>/dev/null; then
+  c18_bad+="apply_first:survived "
+fi
+if [[ -z "$c18_bad" ]]; then
+  pass "C18: all 11 core-pattern-harden.sh mutants are RED on their named row"
+else
+  fail "C18: core-pattern-harden.sh mutants not killed ($c18_bad)"
+fi
+
 echo
 echo "ci-deploy-broker-probes.test.sh: $PASS passed, $FAIL failed ($CASES cases)"
 
-MIN_CASES=13
+MIN_CASES=18
 if [[ "$CASES" -lt "$MIN_CASES" ]]; then
   printf '[FATAL] assertion floor: ran %s cases, expected at least %s\n' "$CASES" "$MIN_CASES" >&2
   exit 1

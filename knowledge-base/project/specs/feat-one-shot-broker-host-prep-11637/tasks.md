@@ -12,9 +12,9 @@ One commit per phase. The plan holds the detail. The broker stays off: no flag, 
 
 ## 1. The script (tests first)
 
-- [ ] 1.1 Add the script's cases to `ci-deploy-broker-probes.test.sh`: the list in AC1 and Guard 1, behind a helper that refuses to run without every override. See them fail
-- [ ] 1.2 Write `apps/web-platform/infra/core-pattern-harden.sh` in the ruled order
-- [ ] 1.3 Raise `MIN_CASES`
+- [x] 1.1 Add the script's cases to `ci-deploy-broker-probes.test.sh`: the list in AC1 and Guard 1, behind a helper that refuses to run without every override. See them fail
+- [x] 1.2 Write `apps/web-platform/infra/core-pattern-harden.sh` in the ruled order
+- [x] 1.3 Raise `MIN_CASES`
 
 ## 2. Delivery
 
