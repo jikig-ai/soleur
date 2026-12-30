@@ -9,7 +9,7 @@ ADR-327 addenda of 2026-11-18, 2026-11-28, 2026-11-29 and 2026-11-30; this page 
 - **Resource list:** `tests/scripts/lib/bastion-resources.txt`. The job `-target`s exactly this list, and the birth gate admits nothing else.
 - **Cost:** EUR 9.99 per month (cpx12 plus its primary IPv4). The owner chose cpx12 on 2026-12-02 when cx23 sold out in every EU location (#13113); it was EUR 5.99 on cx23. The cpx12 price applies from D3, the replace that creates it.
 - **State:** born 2026-11-28 (run 46196464336, verdict=ready). Never dispatch a second birth while it exists. If a plan wants to create it again, stop and take it to the owner ("Per-merge `host_creates` HALT" below). The one exception is the replace route's recovery arm, after a replace whose destroy landed ("Recovering a failed replace" below).
-- **Roles:** the second tunnel connector since 2026-12-17 (first on server `181384015`; the last replace was on 2026-12-26, so take the current id from the Hetzner read or a refused rehearsal, never from this page; "The tunnel connector" below), the jump login log, the kernel marker and the heartbeat (each live from its own ADR-327 Status or armed date). It is not the jump holder: the standby drain #14398 (2026-12-26) set `local.jump_holder` in `tunnel.tf` back to `web-1`; read that line before you rely on this one ("Returning the jump to web-1" below). sshd listens on tcp/22 for the `soleur-jump` account only ("sshd" below). Egress is DNS to the Hetzner resolvers, DHCP requests for `systemd-network`, NTP for `systemd-timesync`, the metadata endpoint for root, tcp/443 to the apt mirrors and Sentry ingest for root and `_apt`, tcp/443 to `uptime.betterstack.com` for root only, and, on a host born from the #13157 template, tcp/443 to the bastion's Logs ingest host for root only (an optional row: a bad lookup of it empties that set and skips the kernel marker; "Kernel marker" below). The baseline drops everything else except `soleur-jump`'s tcp/22 to the jump set ("sshd" below) and the connector egress ("The tunnel connector" below); the allowed Better Stack addresses are shared edges (ADR-327 addendum 2026-11-29), so this is not an exfiltration boundary. Every template's sshd refuses root login and every forwarding but TCP. Whether its heartbeat (#13113) pages is live state ("Heartbeat" below).
+- **Roles:** the second tunnel connector since 2026-12-17 (first on server `181384015`; the last replace was on 2026-12-30, so take the current id from the Hetzner read or a refused rehearsal, never from this page; "The tunnel connector" below), the jump login log, the kernel marker and the heartbeat (each live from its own ADR-327 Status or armed date). It is the jump holder since J-g (#15037), until a standby drain returns the jump to web-1; read `local.jump_holder` in `tunnel.tf` before you rely on this ("Returning the jump to web-1" below). sshd listens on tcp/22 for the `soleur-jump` account only ("sshd" below). Egress is DNS to the Hetzner resolvers, DHCP requests for `systemd-network`, NTP for `systemd-timesync`, the metadata endpoint for root, tcp/443 to the apt mirrors and Sentry ingest for root and `_apt`, tcp/443 to `uptime.betterstack.com` for root only, and, on a host born from the #13157 template, tcp/443 to the bastion's Logs ingest host for root only (an optional row: a bad lookup of it empties that set and skips the kernel marker; "Kernel marker" below). The baseline drops everything else except `soleur-jump`'s tcp/22 to the jump set ("sshd" below) and the connector egress ("The tunnel connector" below); the allowed Better Stack addresses are shared edges (ADR-327 addendum 2026-11-29), so this is not an exfiltration boundary. Every template's sshd refuses root login and every forwarding but TCP. Whether its heartbeat (#13113) pages is live state ("Heartbeat" below).
 
 ## Birth
 
@@ -409,7 +409,7 @@ Design and rulings: the ADR-327 addendum of 2026-12-07 (J-a). This section holds
 below comes from a run's log or summary, a gate run from a session that can read `prd_terraform`, or the Cloudflare API.
 
 **What it is.** `local.jump_holder` in `apps/web-platform/infra/tunnel.tf` names the host that CI's `ssh.` ingress
-lands on: a `var.web_hosts` key or `bastion`. It is `web-1` since #14398 (2026-12-26); read the line in `tunnel.tf` before you
+lands on: a `var.web_hosts` key or `bastion`. It is `bastion` since J-g (#15037); read the line in `tunnel.tf` before you
 rely on this. It is a local, not a variable, so only a merged
 edit of that line moves it; there is no `TF_VAR_` override (CTO ruling 2026-12-08, D2). A value that is not a role-map
 key fails every plan at `local.jump_role_private_ips[local.jump_holder]`. Each merge that changes it needs the owner's
@@ -651,14 +651,15 @@ by "Returning the jump to web-1" below.
 
 ### Returning the jump to web-1 (the standby drain)
 
-**State since 2026-12-26: this return is done.** #14398 is merged and the holder is `web-1`. The next flip to the bastion needs a
-new standby PR first; its number then replaces #14398 in the text and commands below. Keep a branch name that
+**State since J-g (#15037): the holder is the bastion and #15039 is the way back.** The earlier flip (J-d, #14397) was returned by
+#14398 on 2026-12-26. Once #15039 has merged, the next flip needs a new standby PR first; its number then replaces #15039 in the
+text and commands below. Keep a branch name that
 `DRAIN_BRANCH_RE` in `scripts/jump-drain-keeper.sh` matches, or change that line on `main` first, in its own PR. The keeper runs
 from `main`, so a change made in the standby PR itself has no effect: the keeper reports any other name as a missing standby and
 does not update its branch.
 
 While the holder is the bastion, one open, non-draft PR stands ready to set `local.jump_holder` back to `web-1`: J-e,
-#14398, branch `feat-12867-jump-e-drain`. `jump-drain-keeper.yml` finds it by that branch name. A red keeper means the
+#15039, branch `feat-12867-jump-e-drain`. `jump-drain-keeper.yml` finds it by that branch name. A red keeper means the
 standby needs repair; it is not a reason to merge it.
 
 **Two rules come before everything below.**
@@ -672,15 +673,15 @@ standby needs repair; it is not a reason to merge it.
 names `web-1`, so merging it leaves the holder on the bastion or conflicts. In the standby's own worktree:
 
 ```bash
-gh pr edit 14398 --base main
+gh pr edit 15039 --base main
 git fetch origin main
 git rebase --onto origin/main <final flip head> feat-12867-jump-e-drain
 git push --force-with-lease origin feat-12867-jump-e-drain
-gh pr diff 14398 | grep -E '^\+  jump_holder +='
+gh pr diff 15039 | grep -E '^\+  jump_holder +='
 ```
 
 It is ready when that last line sets web-1 and `jc_green` reads ok in
-`doppler run -p soleur -c prd_terraform -- bash scripts/jump-flip-preflight.sh --act post-flip --jb2-pr <flip PR> --jc-pr 14398`,
+`doppler run -p soleur -c prd_terraform -- bash scripts/jump-flip-preflight.sh --act post-flip --jb2-pr <flip PR> --jc-pr 15039`,
 which needs green checks and a branch level with `main`: any other merge to `main` restarts the checks (recent full CI runs took 33 to 48 minutes). Never
 merge it before that. If the rebase conflicts, rebuild the branch from `main` with the four code files as they were before
 the flip's squash commit on `main`:
@@ -690,7 +691,7 @@ git checkout <squash>^ -- apps/web-platform/infra/tunnel.tf apps/web-platform/in
   apps/web-platform/infra/web-hosts-generic.test.sh scripts/lib/jump-holder.test.sh
 ```
 
-**Merging it** is the owner's typed go, `gh pr merge 14398 --squash`. That only puts it in the merge queue: it lands after
+**Merging it** is the owner's typed go, `gh pr merge 15039 --squash`. That only puts it in the merge queue: it lands after
 one more CI build (usually 35 to 58 minutes, and one more per PR already ahead; do not push to the branch meanwhile), and the jump
 moves when the push-apply that follows logs `jump_up ... reason=ok holder=web-1`. Count on about an hour. First check that
 no `git-data-cutover` or `workspaces-luks-cutover` run is queued, waiting or in progress; if one is, take it to the owner.
