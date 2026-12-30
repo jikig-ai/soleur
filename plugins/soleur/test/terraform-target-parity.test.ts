@@ -2213,18 +2213,20 @@ describe("terraform -target parity — ALL managed resources are reachable (non-
     }
   });
 
-  test("#13199 P2: the three Soleur-account R2 buckets are created by the DEFAULT push apply, never an exclusion", () => {
+  test("#13199 P2: the four Soleur-account R2 buckets are created by the DEFAULT push apply, never an exclusion", () => {
     // Merging P2 IS the apply (r2-soleur-account.tf). Pinned by address so declaring them operator-applied or
-    // audit-pending turns this row red. It does NOT prove the -target lines sit in the push `apply` job:
-    // allTargets matches -target= anywhere outside the stripped dispatch jobs.
+    // audit-pending turns this row red. The fourth bucket came with #14331. Like the #13623-A row below, this one
+    // reads the -target= lines of the push `apply` job only.
+    const applyTargets = extractAllTargets(extractJobBlock(readFileSync(WEB_PLATFORM_WORKFLOW, "utf8"), "apply"));
     const soleurBuckets = [
       "cloudflare_r2_bucket.terraform_state_privileged_soleur",
+      "cloudflare_r2_bucket.terraform_state_pr_readable_soleur",
       "cloudflare_r2_bucket.workspaces_luks_header_soleur",
       "cloudflare_r2_bucket.workspaces_luks_header_web_soleur",
     ];
     for (const a of soleurBuckets) {
       expect(allResources, `${a} must be a declared resource`).toContain(a);
-      expect(allTargets.has(a), `${a} must have a -target= line outside the stripped dispatch jobs`).toBe(true);
+      expect(applyTargets.has(a), `${a} must have a -target= line inside the push-triggered apply job`).toBe(true);
       expect(AUDIT_PENDING_UNCOVERED.has(a), `${a} must not be an audit-pending uncovered entry`).toBe(false);
       expect(OPERATOR_APPLIED_EXCLUSIONS.has(a), `${a} must not be an operator-applied exclusion`).toBe(false);
       expect(OPERATOR_APPLIED_TOKEN_EXCLUSIONS.has(a), `${a} must not be an operator-applied token exclusion`).toBe(false);
@@ -2232,7 +2234,7 @@ describe("terraform -target parity — ALL managed resources are reachable (non-
   });
 
   test("#13623-A: the isolated R2-token Doppler project and its prd environment are created by the DEFAULT push apply", () => {
-    // Merging #13623-A IS the apply (r2-account-tokens-project.tf). Unlike the #13199 P2 row above, this one parses
+    // Merging #13623-A IS the apply (r2-account-tokens-project.tf). Like the #13199 P2 row above, this one parses
     // the workflow BY JOB: each -target= line must sit inside the push-triggered `apply` job, not merely somewhere
     // outside the stripped dispatch jobs. Pinned by address so an exclusion, an audit-pending entry or a move into
     // another job turns this row red.
