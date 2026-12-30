@@ -58,19 +58,35 @@ run_health_dir: .soleur/runs/feat-one-shot-14331-pr-b-pr-readable-bucket-2026123
 
 ### Fix round 1 (range `c9d5aa455e..53e0a0a61c`, head `6eafff36ca`)
 
-13 of 13 seats returned: no P1, 9 findings at P2 after merging duplicates, the rest P3. Class ledger, one line per P2:
+13 of 13 seats returned: no P1; 15 findings at P2, which are the 8 lines of this class ledger after merging duplicates; the rest P3:
 
 - FX-1, SF1-2, SE-1 (strip): `class=hand-written lexer round=2 class-fix=landed run-time-binding=yes`. Property: the strip takes away import blocks and nothing else. Way chosen: a narrower
   accepted grammar for the lines of a block, not a longer list of spellings. Accepted: a whole block that is text in a heredoc or a comment.
 - T1 (link victim): `class=stand-in reader round=1 class-fix=landed run-time-binding=yes`: `red` reads the mutant and the shipped script with one reader and wants a difference.
 - AS-F1-1, SF1-1 (DSN): `class=gate text round=2 class-fix=landed run-time-binding=n/a`: the clearance is withdrawn; see "Open" in `decision-challenges.md`.
-- AS-F1-2, UIF-1, AF1-6, PAT-F1-3 (hold stops rehearsals and outage repairs): `class=sibling shapes round=2 class-fix=landed run-time-binding=n/a`: the reason and the exceptions stand in one section, the others point to it.
+- AS-F1-2, UIF-1, AF1-6, PAT-F1-3 (hold stops rehearsals and outage repairs): `class=sibling shapes round=2 class-fix=landed run-time-binding=n/a`: the reason and the exceptions stand in one section of `inngest-server.md`. Three other runbooks still had the old rule; see round 2.
 - AF1-1 (marker covers more than deletes): `class=widens or narrows round=2 class-fix=landed run-time-binding=n/a`.
 - AF1-2 (no way to finish a pending change): `class=gate text round=1 class-fix=landed run-time-binding=n/a`.
 - AF1-3, PAT-F1-1 (CLI bump route without the hold): `class=sibling shapes round=2 class-fix=landed in the runbook run-time-binding=n/a`: `inngest-cli.provenance.md` may not change here; listed on #14331.
 - HIST-1 (Y6 cited for more than it says): `class=gate text round=1 class-fix=landed run-time-binding=n/a`.
 
 P3: all fixed, except HIST-2 (two pushed commit messages leave out a small part) and SE-5's rule, which PR C builds (its words are corrected).
+
+### Fix round 2 (range `6eafff36ca..a1b79b7163`, head `0769672549`)
+
+12 of 12 seats returned. One P1 (performance: under `mawk` a cut write of the strip is not reported) was lowered to P2, because CI was green on that head. It is fixed with the rest. Class ledger, one line per P2 class:
+
+- PERF-F2-2, structural F2-3, and at P3 SF2-1, CQ2-1, F2-5, F2-SIM-1 (strip: a pattern that never ends on a long key under `mawk`; a name outside ASCII hides the end of a block): `class=hand-written lexer round=3 class-fix=landed run-time-binding=yes`. The two lists of refused lines are gone. One list of accepted lines replaces them, so an unknown line is refused.
+- PERF-F2-1 (`fflush` without a file gives no status under `mawk`): `class=stand-in reader round=1 class-fix=landed run-time-binding=yes`: run under `gawk` and `mawk`; a row covers the caller too.
+- Structural F2-1, F2-2, F2-4, and at P3 SF2-2, F2-8 (link above the root, submodule, `export-ignore`, reserved file name): `class=several readers round=2 class-fix=landed run-time-binding=yes`. Links are read from the commit and not from the extracted files; the files come from an index and not from `git archive`.
+- Structural F2-5 (inert values switch a resource off on both sides): `class=several readers round=1 class-fix=landed run-time-binding=yes`: a change of the file is always listed, and the footer names the limit.
+- PAT-F2-1, and at P3 AS-F2-1, AF2-4, UIF2-1 (three runbooks with the old hold rule): `class=sibling shapes round=3 class-fix=landed run-time-binding=n/a`.
+- AF2-1, AF2-2 (marker and volume unlock; drift state unknown): `class=widens or narrows round=3 class-fix=landed run-time-binding=n/a`.
+- CIT-1 (wrong pointer): `class=gate text round=2 class-fix=landed run-time-binding=n/a`.
+- CIT-2 (exceptions that F9 does not have): `class=gate text round=2 class-fix=landed run-time-binding=n/a`: F9's words are back, the exceptions are an open note for PR C.
+- CIT-3 (the way out of `backend_not_local` is said to have no effect): not a defect. A backend with a path in a file that is no override passes, because the override replaces the whole block; the row `backend-path` shows it. The text now says why the refusal happens.
+
+P3: fixed, except CIT-5, MSG-1 and HIST-2 (pushed commit messages), CIT-6 (the ledger names the issue and not the PR on purpose) and PAT-F2-2 (the comment is in a file that this PR may not change; listed on #14331).
 
 ## Operator Constraints
 

@@ -187,7 +187,7 @@ All four refusals go through one helper, `refuse_file <side> <file> <verdict> <w
 
 | Verdict | Way out |
 |---|---|
-| `import_not_stripped` | write the block in a `.tf` file at the root's top level, with `import {` and `}` on lines of their own at the same indentation, and a `to` line; or remove the block if its import has already been applied |
+| `import_not_stripped` | write the block in a `.tf` file at the root's top level, with `import {` and `}` on lines of their own at the same indentation, a `to` line, every other line of it `name = value`, a quoted key or element, a closing bracket, a comment or empty, and none of `/*`, `*/` and `<<`; or remove the block if its import has already been applied; or, if it is text in a heredoc, move the text to a file |
 | `unread_tf_json` | move the import, or the `sentry` state, into a `.tf` file at the root's top level. For any other state: a `.pr-plan-skip` with its reason |
 | `undeclared_state_read` | for `sentry`: write the declaration exactly as above, at the start of a line, at the top level. For another state at the top level: an inert default in the script, or else a `.pr-plan-skip` with its reason (it drops the comparison for the whole root). In a module: a `.pr-plan-skip`. A mention in a comment goes on a line of its own that starts with `#` or `//` and holds no `*/`; in a string, reword it |
 | `byte_order_mark` | save the file without the mark |
@@ -350,6 +350,8 @@ Then the affected gate of `soleur:work`, a push, and the `plan` job of this PR.
 - `plugins/soleur/test/infra-validation-detect.test.sh`
 - `knowledge-base/engineering/operations/runbooks/inngest-server.md`
 - `knowledge-base/engineering/operations/runbooks/infra-credential-tiers-8209.md` (one step of the outage repair order, added in fix round 1: hold issue #15009 of this PR would stop it)
+- `knowledge-base/engineering/operations/runbooks/inngest-luks-cutover-6894.md`, `vector-redeliver.md` and `zot-registry-revert.md` beside it (fix round 2: they still stopped the rehearsal, or a replace that the owner has cleared, on any open hold issue)
+- `scripts/lib/pr-stateless-plan.jq` (one sentence of the footer, fix round 2)
 - `apps/keyward/README.md`
 - `plugins/soleur/skills/plan/references/plan-sharp-edges.md`
 - `plugins/soleur/skills/ship/references/unattended-waits.md`
@@ -381,7 +383,7 @@ bullet above it: a criterion for the change must fail on `main`, one for somethi
   One credential reaches it from the first moment, `CF_API_TOKEN_R2_SOLEUR`, as it does its three siblings; no pull-request job holds it.
   The old pair can still read the shared state until step O3; that is unchanged.
 - **If the comparison misses a shape,** a reviewer reads a plan comment that leaves out a change, and merges an infrastructure change that can restart a user's host. The shapes known to pass are listed in Guards 1 and 2; the apply workflow's own plan and gates still run after the merge.
-- **If the hold on the Inngest replace is read too widely,** the repair of a dark scheduler waits, and users' scheduled jobs and reminders stay off. The runbooks therefore say that a hold issue stops the replace and not the rehearsal, and that an outage goes to the owner at once.
+- **If the hold on the Inngest replace is read too widely,** the repair of a dark scheduler waits, and users' scheduled jobs and reminders stay off. The runbooks therefore say that a hold issue stops the replace and not the rehearsal, and that an outage goes to the owner at once. This holds for `inngest-server.md` and for the runbooks that send a reader to it.
 - **Brand-survival threshold:** `single-user incident`
 - **Threshold decision (challengeable):** the PR starts a production apply and edits two scripts that handle a key pair with write access to state, so `aggregate pattern` would be too
   weak, although nothing here moves a secret.
@@ -482,7 +484,7 @@ at_rest:
     pqc_status: symmetric-256-grover-safe
     evidence: "Cloudflare R2 encrypts objects at rest with AES-256-GCM (developers.cloudflare.com/r2/reference/data-security/); SOC 2 Type II, https://www.cloudflare.com/trust-hub/compliance-resources/soc-2/. retrieved_on is the day on which the author of the ledger row reads both pages"
     defends_against: "physical-media compromise of stored objects in Cloudflare's infrastructure"
-    does_not_defend: "a leaked CF_API_TOKEN_R2_SOLEUR, the credential that reaches this bucket: read, write and delete on every bucket of the account (the ledger row reuses the sibling row's text, which lists the indirect holders). The bucket is empty. After the move a branch can read its content on purpose, so no secret that grants write, root or production access may enter it (ADR-320 decision 1, F12). WEUR is a placement hint, not a jurisdiction"
+    does_not_defend: "a leaked CF_API_TOKEN_R2_SOLEUR, the credential that reaches this bucket: read, write and delete on every bucket of the account (the ledger row reuses the sibling row's text, which lists the indirect holders). The bucket is empty. After the move a branch can read its content on purpose, so no secret that grants write, root or production access may enter it (ADR-320 decision 1, F12); whether the client DSN of the bastion is in that class is open, and is ruled on before O2. WEUR is a placement hint, not a jurisdiction"
     disclosed_as: not-publicly-claimed
     live_verification: "unavailable:provider-managed at-rest; the SOC 2 Type II report is under NDA"
 in_transit: []
@@ -496,11 +498,11 @@ No new connection: Terraform already talks to the Cloudflare API with this token
 
 **Property.** A side is planned only if the one remote state that its code can read is `data "terraform_remote_state" "sentry"` of the root, which the script overrides with an empty one, from a backend that is local and has no settings of its own, and only if no import block is left and the removal of the import blocks took nothing else away. This holds for the code that the walk reads and the spellings that it knows; the accepted ones are listed under the threat model (ruling F9).
 
-**Assembly.** `refuse_links` runs on both sides first, before the script asks whether a side has the root at all. Then `prepare_side`, called by `plan_side` for base and head before `init`; after `init`, `plan_side` reads the type and the settings of the backend. `prepare_side` walks every `.tf` and `.tf.json` file at the top level of the root and at any depth under `modules/`, one
-file at a time. A link anywhere on the side is refused. Local modules elsewhere are reported by Guard 2 when their `source` has the usual spelling.
+**Assembly.** `extract_side` writes every tracked file at the root and at the listed outside paths, whatever `.gitattributes` says. `refuse_links` reads the commit of both sides, before the script asks whether a side has the root at all. Then `prepare_side`, called by `plan_side` for base and head before `init`; after `init`, `plan_side` reads the type and the settings of the backend. `prepare_side` walks every `.tf` and `.tf.json` file at the top level of the root and at any depth under `modules/`, one
+file at a time. A link or a submodule at, above or below a path that is read is refused, and so is a file with the name of the override that the script writes. Local modules elsewhere are reported by Guard 2 when their `source` has the usual spelling.
 
-**Threat model.** Accidental drift, not evasion: whoever can push a branch can edit the workflow. The job holds no state credential, so a miss gives a red plan, not a leak. Accepted (F9, listed on #14331): a label or a JSON key spelled with string escapes, any module
-that is not local, a state read in another way than `terraform_remote_state` (`http`, `external`, `file()`), and a whole import block that stands as text in a heredoc or a comment: it is taken out and listed. PR C reads `.terraform/modules/modules.json` after `init` and refuses a module outside `modules/`, except the root's own entry (empty `Key`) and entries whose `Key` starts with `test.`.
+**Threat model.** Accidental drift, not evasion: whoever can push a branch can edit the workflow. The job holds no state credential, so a miss gives a red plan, not a leak. Accepted (F9; the last item in the fix rounds; all listed on #14331): a label or a JSON key spelled with string escapes, any module
+that is not local, a state read in another way than `terraform_remote_state` (`http`, `external`, `file()`), and a whole import block that stands as text in a heredoc or a comment, or inside another block: it is taken out and listed. PR C reads `.terraform/modules/modules.json` after `init` and refuses a `Dir` outside `modules/` (F9). Open for PR C, not ruled on: the file also holds an entry for the root itself (empty `Key`) and entries for test files (`Key` starts with `test.`).
 
 **Mutation matrix:**
 
@@ -515,12 +517,14 @@ that is not local, a state read in another way than `terraform_remote_state` (`h
 | 7 | the byte order mark test is removed | RED (`byte-order-mark`) |
 | 8 | the guard's own walk points at a folder that does not exist, so it checks 0 files | RED (`second-state` gives `head_unplanned` in place of `undeclared_state_read`) |
 | 9 | the base sentence is printed for the head, or not for the base | RED (`json-import`, `base-json-import`) |
-| 11 | a link is not refused | RED (`override-link-followed`: the script writes through the link; `root-link`: a root that is a link counts as deleted, and the run is green) |
+| 11 | a link is not refused | RED, one mutant each (`root-link`, `parent-link`: a root that is a link, or stands below one, counts as deleted, and the run is green; `submodule`) |
 | 12 | the `sentry` form is accepted in an override file | RED (`override-state`) |
-| 13 | on a line of an import block, one of these is not refused: a `*/`, a `/*`, a `<<`, a bare word, the header of another block, a header with an unquoted label | RED, one mutant each (`import-in-comment`, `import-open-comment`, `import-heredoc`, `import-in-heredoc`, `odd-import`, `import-unquoted`: a resource leaves the code and the plan is green) |
+| 13 | on a line of an import block, one of these is not refused: a `*/`, a `/*`, a `<<`, a line outside the accepted list | RED, one mutant each (`import-in-comment`, `import-open-comment`, `import-heredoc`, `odd-import`: a resource leaves the code and the plan is green) |
 | 15 | a local backend with a path is accepted | RED (`override-backend`) |
 | 16 | the links are looked up in the root only | RED (`variant-outside-link`, a link at a listed path outside the root, on the base) |
-| 17 | a cut write of the strip counts as done | RED (the row "a cut write is reported") |
+| 17 | a cut write of the strip counts as done | RED (the row "a cut write is reported"; `unwritten`, for the caller) |
+| 18 | a file under the override's name is overwritten | RED (`reserved-name`) |
+| 19 | a change of the inert values is not listed | RED (`inert-change`) |
 | 14 | a mutant is registered and no row reads it | RED (the row "every mutant is graded by a row") |
 | 10 | must PASS: the `sentry` block, a reference to it (also at the end of a line), and a comment line that names it, in one root | PASS (`main`) |
 
@@ -728,10 +732,10 @@ a text of this PR. Before the merge there is nothing to roll back.
 - [ ] AC 13. The log of the push apply says "1 added, 0 changed, 0 destroyed" in the first stage, names `cloudflare_r2_bucket.terraform_state_pr_readable_soleur` as the created resource, and says 0/0/0 in the SSH stage. Otherwise:
   - The run is red, or was cancelled in its concurrency group: follow "Re-running" in `apply-web-platform-infra-red-run.md`. Do not press Re-run and do not revert. If a later push apply on `main` created the bucket, read that run instead.
   - The log shows that the create ran and the state was not saved, or that the name already exists: repeat the read of AC 10. If the bucket is there and not in state (ruling F14):
-    - Stop. Do not re-run, and do not delete the bucket. Until the fix PR is merged, every push apply is likely to fail on this name, and its SSH stage does not run: tell the operator, and hold other merges that touch these paths.
+    - Stop. Do not re-run, and do not delete the bucket. Until the bucket is in state, every push apply is likely to fail (after the import PR also at the plan, and then it applies nothing), and its SSH stage does not run: tell the operator, and hold other merges that touch these paths.
     - Open a fix PR with one `import` block in `r2-soleur-account.tf` for `cloudflare_r2_bucket.terraform_state_pr_readable_soleur`. In the same PR, `p_exact_set` allows exactly that block. Check the import id format in the docs of provider 4.52.7 first.
     - Merge it only on the operator's typed go that names the PR, under "Re-running".
     - The log must say 1 imported, 0 added, 0 changed, 0 destroyed. A second PR then removes the block and restores the guard.
-    - If the import plans a replace, `prevent_destroy` stops the plan and nothing changes; the PR's plan comment cannot show this, because it leaves imports out. The fallback is two acts, each on its own typed go: delete this one bucket by name, after a read shows that it is empty, and merge a PR that removes the import block and restores the guard. That merge creates the bucket: 1 added, 0 changed, 0 destroyed.
+    - If the import plans a replace, `prevent_destroy` stops the plan and nothing changes; the PR's plan comment cannot show this, because it leaves imports out. The fallback follows the way out at the end of the list in "Re-running", because the drift plan fails too while the block is on `main`: merge the PR that removes the block and restores the guard, with the workflow's skip token alone on a line of the squash body; delete this one bucket by name on its own typed go, after a read shows that it is empty; then a drift run, and the dispatch on its own typed go. That apply creates the bucket: 1 added, 0 changed, 0 destroyed.
   - The run is green with other counts: stop, run nothing else, and report each address on #14331.
-- [ ] AC 14. A comment on #14331 links both runs, lists the stale texts found here ("three buckets" in `variables.tf`; the list of untargeted plans in `infra-credential-tiers-8209.md` and `inngest-tls.tf`), repeats what is left (lists 1, 3 and 4), lists the residuals of ruling F9 for PR C and the findings of the review that are outside this PR, and names the next step, O1, which waits for the operator's typed go.
+- [ ] AC 14. A comment on #14331 links both runs, lists the stale texts found here ("three buckets" in `variables.tf`; the list of untargeted plans in `infra-credential-tiers-8209.md` and `inngest-tls.tf`), repeats what is left (lists 1, 3 and 4), lists the residuals of ruling F9 for PR C, the open point on F12 (the DSN of `sentry_key.bastion_identity`, to be ruled on before O2) and the findings of the review that are outside this PR, and names the next step, O1, which waits for the operator's typed go.
