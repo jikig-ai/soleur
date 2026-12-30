@@ -420,8 +420,14 @@ measured the code before the PR. The rules and their reasons are in ADR-240,
    ```
 
    The list includes this PR. A queued PR prints `false`, because GitHub clears the field when the
-   PR enters the queue: for each `false` run `bash plugins/soleur/scripts/sync-pr-behind.sh <N>
-   --queue-state`. One that is armed (`true`) or `queued` goes first: do step 5 after it lands.
+   PR enters the queue. So for each `false` read its queue state (keep the flag: without it the
+   script syncs a branch):
+
+   ```bash
+   bash plugins/soleur/scripts/sync-pr-behind.sh <N> --queue-state
+   ```
+
+   One that is armed (`true`) or `queued` goes first: do step 5 after it lands.
    Comment on each of the others that this PR arms first and that they rebuild their rows afterwards. With no
    reply, arm; a later PR takes main's tables.
    If main changes a shard table before the PR lands, take main's tables, commit the

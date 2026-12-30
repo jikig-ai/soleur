@@ -70,3 +70,15 @@ Class ledger, round 1:
 
 - SEC-5: class=hand-written lexer round=2 class-fix=landed (rule on the record, no keyword list) run-time-binding=no (a command is judged before any shell runs it). feeders=ship-unpushed-commits-gate.test.sh. Compared on 336 generated strings with 9c6d8d517c, ceb78ee93b and ab6964ecfc: refused -> allowed 0 against both PR heads; against main 22 rows with merge text, all of them an `echo` or a commit message that only mentions one.
 - F1-1: class=stand-in reader round=2 class-fix=landed run-time-binding=yes, the shell's own EXIT trap from the first line that can source anything. Battery 44 verdicts, 0 wrong.
+
+### Fix round 2 (7 of 7 seats on 33abc72b3a: P1 0, P2 1 found by two seats, P3 2)
+
+| Findings | Sev | Disposition |
+|---|---|---|
+| FQ-1, SEC-7 a quoted brace argument (`tr -d '}'`) counted as a shell brace, so a read was refused | P2 | fixed: only an unquoted brace counts; T49 +2 commands |
+| SEC-8 a merge word split by a line continuation or an escape inside such a record | P3 | fixed: the lexed words of the record count as evidence; T50 +1 command |
+| FQ-2 the runbook command wraps before its flag | P3 | fixed: own code block, and the text says what the flag prevents |
+| `fi }` and `done }` with merge text are refused, main allows them | note | no change: two closing words in one record, rare, the safe side, `fi; }` passes |
+
+- SEC-7, SEC-8: class=hand-written lexer round=3 class-fix=landed run-time-binding=no (a command is judged before any shell runs it). feeders=ship-unpushed-commits-gate.test.sh (300/0). Compared on 408 generated strings with 9c6d8d517c, ceb78ee93b, ab6964ecfc and 33abc72b3a. Against main no real merge is newly allowed; against 33abc72b3a the 24 rows newly allowed are the two `tr -d` reads.
+- Earlier evidence that had missed SEC-7: the 336 strings of round 1 had no brace as a plain argument.

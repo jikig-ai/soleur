@@ -1562,14 +1562,16 @@ t49_brace_group_without_merge_pass() {
   # shellcheck disable=SC2016 # the commands are literal fixture text
   _t_brace_group assert_pass "T49 brace group without a merge" \
     '{ ls; }' 'f() { ls; }; f' '[ -n "$x" ] && { echo a; exit 1; }' 'function f { ls; }; f' 'coproc C { ls; }' \
-    'if { ls; } then ls; fi' 'time -p { ls; }' 'for ((i=0;i<1;i++)) { ls; }'
+    'if { ls; } then ls; fi' 'time -p { ls; }' 'for ((i=0;i<1;i++)) { ls; }' \
+    "gh pr view 5 --json mergeable | tr -d '}'" 'gh pr view 5 --json mergeStateStatus | cut -d "{" -f2'
 }
 t50_brace_group_with_merge_deny() {
   _t_brace_group assert_deny "T50 brace group holding a merge" \
     '{ gh pr merge 5 --auto; }' 'f() { gh pr merge 5; }; f' '{gh,pr,merge,1}' '{gh,} pr merge 5 --squash --auto' \
     'function f { watch "gh pr merge 5"; }; f' 'function f { trap "gh pr merge 5" EXIT; }; f' \
     'coproc C { trap "gh pr merge 5" EXIT; }' 'if { :; } then watch "gh pr merge 5"; fi' \
-    'time -p { watch "gh pr merge 5"; }' 'for ((i=0;i<1;i++)) { watch "gh pr merge 5"; }'
+    'time -p { watch "gh pr merge 5"; }' 'for ((i=0;i<1;i++)) { watch "gh pr merge 5"; }' \
+    $'time -p { watch "gh pr mer\\\nge 5"; }'
 }
 
 # --- T48: definite lexer-bound failure cannot hide quoted merge words → DENY --
