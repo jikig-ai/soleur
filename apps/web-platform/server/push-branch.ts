@@ -31,6 +31,7 @@ import { rejectProtectedBranch, validateBranchFormat } from "./branch-validation
 import type { ConnectedRepoCheck } from "./connected-repo-revalidate";
 import { errnoCode, errorClass } from "./errno-code";
 import { PushMintError, gitWithInstallationAuth, type PushMintFailure } from "./git-auth";
+import { HostGitRefusedError } from "./host-git";
 import { AGENT_AUTHOR_EMAIL, AGENT_AUTHOR_NAME } from "./agent-git-identity";
 import { reportDisposeFailed } from "./git-isolated-dispose";
 import { createChildLogger } from "./logger";
@@ -182,7 +183,7 @@ function refusalText({ reason, stage }: ApprovedPushRefusal, overHalf: boolean):
  * apart. An app that was connected again has a new installation, and this conversation stays with the former one.
  */
 const NO_ACCESS_TEXT =
-  "GitHub refused the server access to this repository. Ask the user to check the GitHub connection in Settings. If they had to connect it again, they should start a new conversation. If the connection looks right, they can try again in a few minutes.";
+  "GitHub refused the server access to this repository. Tell the user that the workspace Owner can check the repository's name, and the Soleur app's access to it, on GitHub. If something had to be changed there, they should start a new conversation. If everything looks right there, they can try again in a few minutes.";
 const GITHUB_UNREACHABLE_TEXT = "The server could not get access to GitHub for this push. The user can try again in a few minutes.";
 
 /** What the chat says when the token request failed. */
@@ -512,12 +513,23 @@ function validatePushTarget({ force, branch, defaultBranch }: PushBranchOptions)
 
 const LOCAL_GIT_TIMEOUT_MS = 30_000;
 
+/** Why a workspace read failed, as a closed word: never a path or git's words. */
+export function unreadableReason(err: unknown): string {
+  if (err instanceof WorkspaceHeadUnreadable) return err.reason;
+  if (err instanceof HostGitRefusedError) return err.detail ?? err.reason;
+  const errno = errnoCode(err);
+  if (errno !== null) return errno;
+  // An output overflow also kills git, but then the error has a code.
+  const { killed, code } = (err ?? {}) as { killed?: unknown; code?: unknown };
+  return killed === true && (code === null || code === undefined) ? "timeout" : errorClass(err);
+}
+
 /** One event of a closed reason (never a path, a name or git's words), and the error with the text for the agent. */
 function workspaceUnreadable(op: "local-branch-unreadable" | "approved-commit-unreadable", what: string, text: string, err: unknown): Error {
   warnSilentFallback(null, {
     feature: "push-branch",
     op,
-    tags: { reason: err instanceof WorkspaceHeadUnreadable ? err.reason : errorClass(err) },
+    tags: { reason: unreadableReason(err) },
     message: `${what} could not be read; nothing was pushed`,
   });
   return new Error(text, { cause: err });
@@ -566,7 +578,8 @@ export async function pushBranch(options: PushBranchOptions): Promise<PushResult
     try {
       await runWorkspaceLocalGit(["cat-file", "-e", `${commitSha}^{commit}`], inWorkspace);
     } catch (err) {
-      // A numeric code is git's own exit status: it ran and did not find the commit. Anything else never got an answer from git.
+      // A numeric code is git's own exit status. 128 is an absent commit, but also a repository git cannot open; the two are not told
+      // apart here. Any other error means that git never answered.
       if (typeof (err as { code?: unknown } | null)?.code === "number") {
         throw new ApprovedCommitUnavailableError("Approved commit is not present in the workspace repository");
       }

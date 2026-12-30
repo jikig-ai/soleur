@@ -144,7 +144,8 @@ export type CcPushPreconditionReason = Extract<
  * fallen-back flag read `flag-error`. Web access is the exception and comes last (#12668): its remedy opens the workspace to the
  * internet and takes the shell's `gh`, so it is named only when every other check was read and held.
  * `null`: every given check holds. With `flag` absent only the cheap ones were given, and both `null` and `not-entitled` mean
- * "read the flag next", never an answer to show.
+ * "read the flag next", never an answer to show. The registrar does not read the flag after a cheap check that decided already, so
+ * after a failed cheap read it does not see an "off" flag; Settings reads everything and does.
  */
 export function ccPushPreconditionVerdict(c: {
   readonly repo: CcPushCheck;
@@ -306,7 +307,7 @@ const RATE_LIMIT_MESSAGE_RE = /rate limit|abuse detection/i;
 
 /**
  * P3-11: a 403 that is GitHub throttling the installation (primary limit: `x-ratelimit-remaining: 0`; or a secondary /
- * abuse-detection limit), not lost access. It is transient, so it must never become the lasting "reconnect GitHub" answer.
+ * abuse-detection limit), not lost access. It is transient, so it must never become the lasting answer that GitHub refused the app's access.
  * github-api.ts's error keeps GitHub's `message` (its scrubbed form keeps the fixed phrase "rate limit") but not the headers, so
  * the message is the production signal; the header is read when the error carries one (an Octokit `RequestError` shape).
  */
@@ -324,24 +325,30 @@ const isUnanswered = (problem: InstallationProblem): boolean => problem === "ind
 
 /**
  * #12668: does GitHub still name this installation for this repository? `null` = yes. A renamed repository is `not_found`: the
- * stored name is stale.
+ * stored name is stale. `effectiveId` is asked only when GitHub names another installation than `installationId`, inside the same
+ * bound: the id a conversation would use in its place.
  */
 async function checkInstallation(
   find: typeof findRepoInstallation,
-  args: { installationId: number; owner: string; repo: string },
+  args: { installationId: number; owner: string; repo: string; retryOn404?: boolean; effectiveId?: () => Promise<number | null> },
   boundMs: number,
 ): Promise<InstallationProblem | null> {
+  const { installationId, owner, repo, retryOn404, effectiveId } = args;
   const ac = new AbortController();
   try {
-    const found = await withDeadline(
-      () => find("customer", { owner: args.owner, repo: args.repo, signal: ac.signal }),
+    const { found, expected } = await withDeadline(
+      async () => {
+        const found = await find("customer", { owner, repo, signal: ac.signal, retryOn404 });
+        const other = found.status === "found" && found.installationId !== installationId;
+        return { found, expected: other && effectiveId ? await effectiveId() : installationId };
+      },
       boundMs,
       "installation check",
       () => ac.abort(),
     );
     if (found.status === "not-found") return "not_found";
     if (found.status !== "found") return "indeterminate";
-    if (found.installationId !== args.installationId) return "other_installation";
+    if (found.installationId !== expected) return "other_installation";
     return found.suspended ? "suspended" : null;
   } catch (err) {
     return err instanceof DeadlineExceededError ? "timeout" : "indeterminate";
@@ -522,7 +529,8 @@ export async function resolveCcGithubPushRegistration(args: ResolveCcGithubPushA
  *
  * Answers: `available`; `unavailable` when the repository, the installation or the flag is definitely off (that wins over a blip
  * elsewhere); `web-access-off` when every other check was read and held, GitHub names this installation for the repository, and
- * Agent web access is off; `github-refused` when GitHub does not name it (not found, another installation, suspended);
+ * Agent web access is off; `github-refused` when GitHub does not name it (not found, suspended, or another installation than a
+ * conversation would use);
  * `unknown` when a read failed, missed its deadline or fell back and nothing above was definitely off: the card shows the
  * transient copy, never the no-route sentence on a blip. Each read has its own deadline and they run in parallel, so the
  * reads are bounded by `CC_PUSH_ROUTE_TIMEOUT_MS`, and the installation check adds at most its own bound.
@@ -533,7 +541,7 @@ export type CcGithubPushRouteAvailability = HeldRouteState;
 
 /** Upper bound of each predicate read (the flag read keeps `CC_PUSH_FLAG_TIMEOUT_MS`, which is shorter). */
 export const CC_PUSH_ROUTE_TIMEOUT_MS = 2_500;
-/** Upper bound of the Settings installation check: above the 3 s of 404 retries (see the bound above), shorter because a page waits. */
+/** Upper bound of the Settings installation check, shorter than the registrar's because a page waits. A 404 is not retried here (`retryOn404`). */
 export const CC_PUSH_ROUTE_INSTALLATION_CHECK_TIMEOUT_MS = 4_000;
 
 /**
@@ -611,9 +619,20 @@ export async function resolveCcGithubPushRoute(args: {
   let route = verdict === null ? "available" : ROUTE_OF_PRECONDITION[verdict];
   if (route === "web-access-off" && stored.installationId !== null) {
     const find = args.findInstallation ?? (await import("./github-app")).findRepoInstallation;
+    const installationId = stored.installationId;
     const problem = await checkInstallation(
       find,
-      { installationId: stored.installationId, ...repository },
+      {
+        installationId,
+        ...repository,
+        // The retries are for GitHub's lag after a fresh install, which a workspace with held files is long past.
+        retryOn404: false,
+        // A conversation can use the repository owner's installation in place of the stored one, and never stores it.
+        effectiveId: async () => {
+          const { resolveEffectiveInstallationId } = await import("./cc-effective-installation");
+          return resolveEffectiveInstallationId({ userId, installationId, repoUrl: args.repoUrl });
+        },
+      },
       CC_PUSH_ROUTE_INSTALLATION_CHECK_TIMEOUT_MS,
     );
     if (problem !== null && isUnanswered(problem)) {
@@ -629,7 +648,7 @@ export async function resolveCcGithubPushRoute(args: {
           op: "cc-push-route-check",
           tags: { cause: problem },
           extra: { userId, workspaceId },
-          message: "GitHub does not name the stored installation for the connected repository; the card asks the Owner to check it",
+          message: "GitHub does not name the workspace's installation for the connected repository; the card asks the Owner to check it",
         },
         workspaceId,
         "cc-push-route-installation",

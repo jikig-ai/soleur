@@ -67,7 +67,7 @@ export function heldOwnerWebAccessOff(n: number): string {
 /** #12668: GitHub does not name Soleur's installation for this repository. What the Owner can check there, and what disconnecting would cost. */
 export function heldOwnerGithubRefused(n: number): string {
   const [kept, it, these] = n === 1 ? ["The change is", "it", "this change"] : ["The changes are", "them", "these changes"];
-  return `${files(n)} not on your repository's main branch yet. ${kept} kept in your workspace. Your agent cannot publish ${it} now, because GitHub did not accept the Soleur app's access to this repository. Check the repository's name, and the Soleur app's access to it, on GitHub, then reload this page. Disconnecting the repository deletes your workspace files, including ${these}.`;
+  return `${files(n)} not on your repository's main branch yet. ${kept} kept in your workspace. Your agent cannot publish ${it} now, because GitHub did not accept the Soleur app's access to this repository. Check the repository's name, and the Soleur app's access to it, on GitHub, then reload this page. If both are right, Soleur may be connected through a different GitHub account than the one that owns the repository. Disconnecting the repository deletes your workspace files, including ${these}, so ask your agent for a patch first.`;
 }
 
 export function heldOwnerTransient(n: number): string {

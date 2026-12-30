@@ -97,3 +97,25 @@ first survived; the assertion that catches it was added and the row ran again. T
 | C1 | a failed installation read reads as no connection | RED | RED | 1 / 53 | `cc-dispatcher-held-line.test.ts`: "D40(2): no installation because the read failed" |
 | D7 | the strict re-read starts after the token request | RED | RED | 2 / 52 | `cc-dispatcher-held-line.test.ts`: "the two waits overlap" |
 | E5 | the read tools' text assumes a shell token | RED | RED | 1 / 290 | `cc-dispatcher-real-factory.test.ts`: "web access on, public repository, the mint failed" |
+
+## Checks added by the second fix round
+
+Run on 2026-12-30 on the working tree of the second fix round. The first run of "a 401 sends the Owner to GitHub" was GREEN; the test then got
+an assertion for it, and the row shows the second run. The D7 row is the change that the round-1 row of the same ruling did not catch.
+
+| Ruling | Mutation | Expected | Result | Failed / passed | Test that catches it |
+|---|---|---|---|---|---|
+| G1 | the effective installation is never asked for | RED | RED | 4 / 235 | `cc-github-push.test.ts`: "GitHub names the installation a conversation would use in place of the stored one" |
+| G1 | the effective installation is resolved on every check | RED | RED | 1 / 238 | `cc-github-push.test.ts`: "GitHub names the same installation" |
+| G1 | the effective installation has no part in the bound | RED | RED | 1 / 238 | `cc-github-push.test.ts`: "both questions share one bound" |
+| G2 | Settings retries a 404 | RED | RED | 1 / 238 | `cc-github-push.test.ts`: "GitHub names the same installation" |
+| G2 | the lookup ignores `retryOn404` | RED | RED | 1 / 74 | `github-app-repo-authz.test.ts`: "retryOn404: false: the first 404 is not-found, after one call" |
+| G3 | a refused read-back promises a new conversation | RED | RED | 1 / 295 | `cc-dispatcher-real-factory.test.ts`: "GitHub refused the token (an answer with another scope)" |
+| G3 | GitHub names no installation, but the ending does not say so | RED | RED | 3 / 293 | `cc-dispatcher-real-factory.test.ts`: "web access off, the queue on, the token refused (401) and GitHub names no installation" |
+| G4 | a 404 reads as a passing failure | RED | RED | 1 / 295 | `cc-dispatcher-real-factory.test.ts`: "the token was refused with a 404 and nothing was checked" |
+| G4 | a 401 sends the Owner to GitHub | RED | RED | 1 / 295 | `cc-dispatcher-real-factory.test.ts`: "the token was refused with a 401 and the lookup gives no answer" |
+| G5 | host git's reason is dropped | RED | RED | 2 / 12 | `push-branch-pinned.test.ts`: "a pinned commit in a repository that host git refuses to open is not called absent" |
+| G5 | only a refusal by host git counts as unreadable | RED | RED | 2 / 16 | `push-branch.test.ts`: "a pinned commitSha that git never answered for" |
+| G5 | the cause is dropped | RED | RED | 2 / 16 | `push-branch.test.ts`: "a pinned commitSha that git never answered for" |
+| H1 | an address that cannot be read gets the ending of a passing failure | RED | RED | 2 / 294 | `cc-dispatcher-real-factory.test.ts`: "a stored repository address that does not parse" |
+| D7 | the strict re-read is awaited in place | RED | RED | 1 / 53 | `cc-dispatcher-held-line.test.ts`: "the two waits overlap" |

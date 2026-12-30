@@ -652,6 +652,7 @@ describe("census: gitWithInstallationAuth calls, push-verb tokens and the KB pul
       "PushBranchOptions",
       "PushResult",
       "pushBranch",
+      "unreadableReason", // pure: names why a workspace read failed; reaches no git
     ]);
     expect(own.match(/\bexport\b/g), "an export in another form").toHaveLength(exported.length);
   });

@@ -52,10 +52,10 @@ describe("kb-sync-held-copy: Owner strings (V6 + V7 + V11)", () => {
 
   test("GitHub refused the repository (#12668): what the Owner can check, and what disconnecting costs, singular and plural", () => {
     expect(heldOwnerGithubRefused(1)).toBe(
-      "1 changed code file is not on your repository's main branch yet. The change is kept in your workspace. Your agent cannot publish it now, because GitHub did not accept the Soleur app's access to this repository. Check the repository's name, and the Soleur app's access to it, on GitHub, then reload this page. Disconnecting the repository deletes your workspace files, including this change.",
+      "1 changed code file is not on your repository's main branch yet. The change is kept in your workspace. Your agent cannot publish it now, because GitHub did not accept the Soleur app's access to this repository. Check the repository's name, and the Soleur app's access to it, on GitHub, then reload this page. If both are right, Soleur may be connected through a different GitHub account than the one that owns the repository. Disconnecting the repository deletes your workspace files, including this change, so ask your agent for a patch first.",
     );
     expect(heldOwnerGithubRefused(3)).toBe(
-      "3 changed code files are not on your repository's main branch yet. The changes are kept in your workspace. Your agent cannot publish them now, because GitHub did not accept the Soleur app's access to this repository. Check the repository's name, and the Soleur app's access to it, on GitHub, then reload this page. Disconnecting the repository deletes your workspace files, including these changes.",
+      "3 changed code files are not on your repository's main branch yet. The changes are kept in your workspace. Your agent cannot publish them now, because GitHub did not accept the Soleur app's access to this repository. Check the repository's name, and the Soleur app's access to it, on GitHub, then reload this page. If both are right, Soleur may be connected through a different GitHub account than the one that owns the repository. Disconnecting the repository deletes your workspace files, including these changes, so ask your agent for a patch first.",
     );
   });
 

@@ -285,10 +285,12 @@ export function ccGithubReadUnavailableLine(
         "effect in a new conversation."
       : "");
   if (reason === "no-repo-or-installation") {
-    // The no-token section names the step (Set Up Project, or Reconnect with its cost): this function cannot tell them apart.
+    // The no-token section names the step (Set Up Project, or Reconnect with its cost), or says that none helps; after a failed read
+    // it defers to this line. This function cannot tell these apart.
     return (
       "GitHub tools are unavailable in this session: Soleur found no connected repository, or no GitHub connection for it. " +
-      "Another section says what the user can do. " + base
+      "If another section names a step for GitHub access, or says that a new conversation will not restore it, tell the user that. " +
+      "If none does, tell the user that a new conversation may restore these reads. " + base
     );
   }
   if (reason === "repo-private") {
@@ -297,7 +299,8 @@ export function ccGithubReadUnavailableLine(
   if (reason === "visibility-unknown") {
     return (
       "GitHub reads are unavailable in this conversation: it could not be confirmed that the repository is public. Starting a new " +
-      "conversation tries again; if it keeps happening, tell the user to check the repository connection in Settings. " + base
+      "conversation tries again; if it keeps happening, tell the user that the workspace Owner can check the repository's name, and the " +
+      "Soleur app's access to it, on GitHub. " + base
     );
   }
   if (reason === "registration-failed") {

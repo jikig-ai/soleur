@@ -29,6 +29,11 @@ vi.mock("../server/git-auth", () => ({
   gitWithInstallationAuth: mockGitWithAuth,
 }));
 
+vi.mock("../server/observability", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../server/observability")>()),
+  warnSilentFallback: vi.fn(),
+}));
+
 vi.mock("../server/logger", () => ({
   createChildLogger: () => ({
     info: vi.fn(),
@@ -224,6 +229,23 @@ describe("pushBranch", () => {
     await expect(
       pushBranch({ installationId: 1, owner: "a", repo: "r", workspacePath: "/tmp/w", branch: "feat-x", force: false, commitSha: "b".repeat(40) }),
     ).rejects.toThrow(/not present/);
+    expect(mockGitWithAuth).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ["was killed at the time limit", { killed: true, code: null }],
+    ["could not be started", { code: "ENOENT" }],
+  ])("a pinned commitSha that git never answered for (git %s) is not called absent; the cause is kept, nothing is pushed", async (_n, fields) => {
+    const cause = Object.assign(new Error("Command failed: git cat-file"), fields);
+    mockLocalGit.mockImplementation(async (args: string[]) => {
+      if (args.includes("cat-file")) throw cause;
+      return Buffer.from("");
+    });
+    const err = await pushBranch({ installationId: 1, owner: "a", repo: "r", workspacePath: "/tmp/w", branch: "feat-x", force: false, commitSha: "b".repeat(40) })
+      .then(() => null, (e: unknown) => e as Error);
+    expect(err?.message).toBe("The workspace repository could not be read, so nothing was pushed. Tell the user.");
+    expect(err?.name).not.toBe("ApprovedCommitUnavailableError");
+    expect(err?.cause).toBe(cause);
     expect(mockGitWithAuth).not.toHaveBeenCalled();
   });
 });

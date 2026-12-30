@@ -831,18 +831,27 @@ const GH_NO_NETWORK_PROMPT_ADDENDUM =
 // (except a fork-network refusal, which gets its own section: egressChainPromptSection).
 // Its ending depends on the cause and never sends an Owner to disconnect a connected repository. GH_NO_NETWORK (the Set Up Project text) is kept only for a session whose repository read says "not
 // connected" and was not degraded.
-type NoGithubAccessCause = "support" | "refused" | "no-installation" | "unparsed" | "passing";
+type NoGithubAccessCause = "support" | "refused" | "unconfirmed" | "no-installation" | "unparsed" | "passing";
 /** #12668 (CPO C1): what the user can do, per cause. Support never asks for GitHub access, so nothing changes it there. */
 const NO_GITHUB_ACCESS_ENDING: Readonly<Record<NoGithubAccessCause, string>> = {
   support: "",
   refused:
-    " GitHub gave this session no usable access to the connected repository. Tell the user that the workspace Owner can check " +
-    "the repository's name, and the Soleur app's access to it, on GitHub, and then start a new conversation.",
+    " GitHub gave this session no usable access to the connected repository. Unless another section says that Agent web access is " +
+    "on, tell the user that the workspace Owner can check the repository's name, and the Soleur app's access to it, on GitHub, and " +
+    "then start a new conversation.",
+  // A 403 or a 404 can pass or last, so this is true for both.
+  unconfirmed:
+    " Do not guess a cause. Unless another section says that Agent web access is on, tell the user that a new conversation may " +
+    "restore access. Say also that, if GitHub keeps refusing access, the workspace Owner can check the repository's name on GitHub, " +
+    "and that the Soleur app is not suspended and still has access to the repository.",
   "no-installation":
     " Soleur has no GitHub connection on record for this repository. Tell the user that the workspace Owner can select Reconnect " +
     "in the Project section of Settings, and that a new conversation can have GitHub access only after that. Say also that " +
     "setting the repository up again, which Reconnect can lead to, can delete this workspace's unpushed branches and uncommitted files.",
-  unparsed: " Do not guess a cause.",
+  unparsed:
+    " Soleur could not read the stored address of the connected repository, so a new conversation will not restore GitHub access. " +
+    "Tell the user so. Do not guess another cause, and do not suggest to disconnect the repository without saying that " +
+    "disconnecting deletes this workspace, including unpushed branches and uncommitted files.",
   passing:
     " Do not guess a cause. Unless another section says that Agent web access is on, tell the user that a new conversation may " +
     "restore access.",
@@ -3474,8 +3483,8 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
         : { kind: "off" };
     let ghToken: string | undefined;
     let shellMintRefused = false;
-    // Narrower, for the words to the Owner: a 401 or a 403 can also be the App's key or throttling, not this repository.
-    let repositoryRefused = false;
+    // For the words to the user: a 422 or a refused read-back lasts, a 403 or a 404 can pass, and a 401 is Soleur's own key.
+    let mintRefusal: "refused" | "unconfirmed" | null = null;
     if (effectiveInstallationId !== null && mode.sandboxWrite !== "none" && brokerPosture.kind === "off") {
       const reportNoShellToken = (f: { reason: ShellMintFailureReason; status: string; errorClass: string }): void =>
         // null first: with an Error first, Sentry drops this tagged event (#8629). The fingerprint keeps one issue per
@@ -3501,7 +3510,8 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
           const failure = describeShellMintFailure(err);
           // GitHub may no longer give this installation a token for this repository: a push could not work either.
           shellMintRefused = failure.reason === "readback_refused" || REFUSED_MINT_STATUSES.has(failure.status);
-          repositoryRefused = failure.reason === "readback_refused" || failure.status === "422" || failure.status === "404";
+          if (failure.reason === "readback_refused" || failure.status === "422") mintRefusal = "refused";
+          else if (failure.status === "403" || failure.status === "404") mintRefusal = "unconfirmed";
           reportNoShellToken(failure);
         }
       } else if (repoUrl) {
@@ -4063,14 +4073,16 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
   const noGithubAccessCause: NoGithubAccessCause =
     args.persona === "support"
       ? "support"
-      : repositoryRefused || (typeof heldLineSource === "object" && heldLineSource.reason === "installation-unauthorized")
+      : mintRefusal === "refused" || (typeof heldLineSource === "object" && heldLineSource.reason === "installation-unauthorized")
         ? "refused"
-        : // Only a ready repository's null installation was read again (`degradedReadsPending`).
-          pushLineEligible && effectiveInstallationId === null && !heldLineDegradedReads.includes("installation")
-          ? "no-installation"
-          : repoUrl !== null && !(connectedOwner && connectedRepo)
-            ? "unparsed"
-            : "passing";
+        : mintRefusal === "unconfirmed"
+          ? "unconfirmed"
+          : // Only a ready repository's null installation was read again (`degradedReadsPending`).
+            pushLineEligible && effectiveInstallationId === null && !heldLineDegradedReads.includes("installation")
+            ? "no-installation"
+            : repoUrl !== null && !(connectedOwner && connectedRepo)
+              ? "unparsed"
+              : "passing";
   const noTokenGithubAddendum =
     repoNotConnected && args.persona !== "support" ? GH_NO_NETWORK_PROMPT_ADDENDUM : ghUnavailablePromptAddendum(noGithubAccessCause);
   if (!ghToken && brokerPosture.kind !== "admitted") {

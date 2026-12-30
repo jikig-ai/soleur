@@ -836,6 +836,8 @@ describe("cc held-files agent line (#12714)", () => {
       release("ghs_held");
       await dispatched;
       expect(mockResolveWebEgressStrict).toHaveBeenCalledTimes(1);
+      // The answer given after the token request still counts. Awaited in place, the read would have timed out before it.
+      expect(prompt()).toContain("can turn on Agent web access");
     });
 
     it("verify P3-12: a degraded repo-URL read (url null) gives no line and no strict re-read; the classifier has no repo arm", async () => {

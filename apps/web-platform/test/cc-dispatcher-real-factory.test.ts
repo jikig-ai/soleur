@@ -1655,6 +1655,7 @@ describe("realSdkQueryFactory — cc-soleur-go SDK binding", () => {
       await realSdkQueryFactory(makeArgs());
       expect(toolNames()).not.toContain("github_push_branch");
       expect(prompt()).toContain(buildPushToolMissingAgentLine("reconnect") as string);
+      expect(prompt()).toContain("GitHub gave this session no usable access");
       expect(prompt()).not.toContain("can turn on Agent web access");
     });
 
@@ -1666,7 +1667,7 @@ describe("realSdkQueryFactory — cc-soleur-go SDK binding", () => {
       vi.mocked(findRepoInstallation).mockResolvedValueOnce({ status: "found", installationId, suspended: false } as never);
       await realSdkQueryFactory(makeArgs());
       expect(toolNames()).toContain("github_push_branch");
-      expect(prompt()).toContain("tell the user that a new conversation may restore access.");
+      expect(prompt()).toContain("tell the user that a new conversation may restore access. Say also that, if GitHub keeps refusing access, the workspace Owner can check");
       expect(prompt()).not.toContain("GitHub gave this session no usable access");
     });
 
@@ -1677,7 +1678,8 @@ describe("realSdkQueryFactory — cc-soleur-go SDK binding", () => {
       await realSdkQueryFactory(makeArgs());
       expect(toolNames()).not.toContain("github_push_branch");
       expect(prompt()).toContain(buildPushToolMissingAgentLine("transient") as string);
-      expect(prompt()).not.toContain("GitHub gave this session no usable access");
+      // A 401 is GitHub refusing Soleur's own key: the Owner has nothing to check there.
+      expect(prompt()).not.toMatch(/GitHub gave this session no usable access|if GitHub keeps refusing access/);
     });
 
     it("the shell's token failed with a server error: the installation is not checked and the push tool registers", async () => {
@@ -2172,7 +2174,7 @@ describe("realSdkQueryFactory — cc-soleur-go SDK binding", () => {
       github(false);
       await realSdkQueryFactory(makeArgs());
       expectNoReadTools();
-      expect(prompt()).toContain("GitHub tools are unavailable in this session: Soleur found no connected repository, or no GitHub connection for it. Another section says what the user can do.");
+      expect(prompt()).toContain("GitHub tools are unavailable in this session: Soleur found no connected repository, or no GitHub connection for it. If another section names a step for GitHub access, or says that a new conversation will not restore it, tell the user that. If none does, tell the user that a new conversation may restore these reads.");
       expect(outcome()).toHaveLength(0);
       expect(mockMirrorWarnWithDebounce).toHaveBeenCalledTimes(1);
       expect(mockMirrorWarnWithDebounce.mock.calls[0][1].message).toBe("cc github read tools unavailable");
@@ -3123,6 +3125,9 @@ const EXPECTED_SA_ACCOUNTS = Array.from(
     const ending = (text: string) => UNAVAILABLE.replace(/ Do not guess a cause\..*$/s, text);
     const NO_INSTALLATION = ending(" Soleur has no GitHub connection on record for this repository. Tell the user that the workspace Owner can select Reconnect in the Project section of Settings, and that a new conversation can have GitHub access only after that. Say also that setting the repository up again, which Reconnect can lead to, can delete this workspace's unpushed branches and uncommitted files.");
     const NO_ENDING = ending("");
+    const UNPARSED = ending(" Soleur could not read the stored address of the connected repository, so a new conversation will not restore GitHub access. Tell the user so. Do not guess another cause, and do not suggest to disconnect the repository without saying that disconnecting deletes this workspace, including unpushed branches and uncommitted files.");
+    const UNCONFIRMED = ending(" Do not guess a cause. Unless another section says that Agent web access is on, tell the user that a new conversation may restore access. Say also that, if GitHub keeps refusing access, the workspace Owner can check the repository's name on GitHub, and that the Soleur app is not suspended and still has access to the repository.");
+    const READS_UNAVAILABLE = "GitHub tools are unavailable in this session: Soleur found no connected repository, or no GitHub connection for it. If another section names a step for GitHub access, or says that a new conversation will not restore it, tell the user that. If none does, tell the user that a new conversation may restore these reads.";
     const BROKER_LIVE = BROKER_LIVE_PROMPT_ADDENDUM;
     const prompt = () => mockQuery.mock.calls.at(-1)![0].options.systemPrompt as string;
     const count = (hay: string, needle: string) => hay.split(needle).length - 1;
@@ -3450,12 +3455,33 @@ const EXPECTED_SA_ACCOUNTS = Array.from(
       expect(count(prompt(), NO_ENDING)).toBe(1);
       expect(prompt()).not.toMatch(/a new conversation may restore access|Set Up Project|select Reconnect|Do not guess a cause/);
     });
-    it("a stored repository address that does not parse: no step is known, so none is named", async () => {
+    // With web access on, the read tools' line refers to the section below; that section must then say something for the user.
+    it.each([[false], [true]])("a stored repository address that does not parse, web access %s: a new conversation will not help", async (web) => {
       mockGetCurrentRepoUrl.mockResolvedValue("https://github.com/only-an-owner");
       mockResolveInstallationId.mockResolvedValue(987654);
+      if (web) mockResolveWebEgress.mockResolvedValue(true);
       await realSdkQueryFactory(makeArgs());
-      expect(count(prompt(), ending(" Do not guess a cause."))).toBe(1);
+      expect(count(prompt(), UNPARSED)).toBe(1);
+      expect(count(prompt(), READS_UNAVAILABLE)).toBe(web ? 1 : 0);
       expect(prompt()).not.toContain("a new conversation may restore access");
+    });
+    it("the repository could not be read, web access on: the read tools' line says that a new conversation may help", async () => {
+      mockReadCurrentRepoUrlResult.mockResolvedValue({ url: null, degraded: true });
+      mockResolveWebEgress.mockResolvedValue(true);
+      await realSdkQueryFactory(makeArgs());
+      expect(count(prompt(), UNAVAILABLE)).toBe(1);
+      expect(count(prompt(), READS_UNAVAILABLE)).toBe(1);
+      expect(prompt()).not.toMatch(/Set Up Project|select Reconnect/);
+    });
+    // A 403 or a 404 can pass or last. The queue is off in these rows, so nothing asks GitHub which one it is.
+    it.each([403, 404])("#12668: the token was refused with a %i and nothing was checked: both ways out", async (mintStatus) => {
+      mockGetCurrentRepoUrl.mockResolvedValue(REPO);
+      mockResolveInstallationId.mockResolvedValueOnce(987654);
+      mockGenerateInstallationToken.mockRejectedValueOnce(Object.assign(new Error("mint refused"), { mintStatus, mintReason: "http_error" }));
+      vi.mocked(findRepoInstallation).mockClear();
+      await realSdkQueryFactory(makeArgs());
+      expect(count(prompt(), UNCONFIRMED)).toBe(1);
+      expect(findRepoInstallation).not.toHaveBeenCalled();
     });
     it("AC9: support has no shell, so no shell section", async () => {
       await realSdkQueryFactory(makeArgs({ persona: "support" }));
@@ -3479,14 +3505,17 @@ const EXPECTED_SA_ACCOUNTS = Array.from(
       expect(prompt()).not.toContain("Set Up Project");
     });
 
-    it("#12668: GitHub refused the token (422): the ending names what the Owner can check, and no new-conversation promise", async () => {
+    it.each([
+      ["a 422", { mintStatus: 422, mintReason: "http_error" }],
+      ["an answer with another scope", { mintReason: "readback_refused" }],
+    ])("#12668: GitHub refused the token (%s): the ending names what the Owner can check, and no new-conversation promise", async (_n, fields) => {
       mockGetCurrentRepoUrl.mockResolvedValue(REPO);
       mockResolveInstallationId.mockResolvedValueOnce(987654);
-      mockGenerateInstallationToken.mockRejectedValueOnce(Object.assign(new Error("mint refused"), { mintStatus: 422, mintReason: "http_error" }));
+      mockGenerateInstallationToken.mockRejectedValueOnce(Object.assign(new Error("mint refused"), fields));
       await realSdkQueryFactory(makeArgs());
       const REFUSED = UNAVAILABLE.replace(
         /Do not guess a cause\..*$/s,
-        "GitHub gave this session no usable access to the connected repository. Tell the user that the workspace Owner can check the repository's name, and the Soleur app's access to it, on GitHub, and then start a new conversation.",
+        "GitHub gave this session no usable access to the connected repository. Unless another section says that Agent web access is on, tell the user that the workspace Owner can check the repository's name, and the Soleur app's access to it, on GitHub, and then start a new conversation.",
       );
       expect(REFUSED).not.toBe(UNAVAILABLE);
       expect(count(prompt(), REFUSED)).toBe(1);
@@ -3700,7 +3729,7 @@ const EXPECTED_SA_ACCOUNTS = Array.from(
     const FLAG0_WEB_ON =
       "## Web access enabled for this session\nYour workspace owner enabled Agent web access. `WebFetch` is available and reaches the public internet through a dedicated egress gateway — HTTPS only; destinations that resolve to private/link-local/metadata ranges are refused. Requests through this gateway may be recorded on a best-effort basis; do not tell the user that any specific request was or was not logged, and point them to Settings > Scope Grants > View egress audit log to see what was recorded. Sandboxed commands run without stored credentials: in-sandbox `gh` and git network operations will fail at AUTH (not network) — do not retry them and do not promise the user a retry. If `WebFetch` fails with a proxy/connection error mid-session, report it rather than retrying in a loop — the session's web access may have been revoked.";
     const FLAG0_READS_UNCONFIRMED =
-      "GitHub reads are unavailable in this conversation: it could not be confirmed that the repository is public. Starting a new conversation tries again; if it keeps happening, tell the user to check the repository connection in Settings. `gh` and git network commands in the shell do not work in this session by design, and retrying does not help. This replaces any earlier statement that `gh` is authenticated or that git is credentialed automatically, and any earlier guidance to offer to file an issue (no issue-filing tool exists in this session: give the user ready-to-paste text). Never ask the user for a token. The workspace owner can turn Agent web access off in Settings > Scope Grants, which restores read-only `gh`; it takes effect in a new conversation.";
+      "GitHub reads are unavailable in this conversation: it could not be confirmed that the repository is public. Starting a new conversation tries again; if it keeps happening, tell the user that the workspace Owner can check the repository's name, and the Soleur app's access to it, on GitHub. `gh` and git network commands in the shell do not work in this session by design, and retrying does not help. This replaces any earlier statement that `gh` is authenticated or that git is credentialed automatically, and any earlier guidance to offer to file an issue (no issue-filing tool exists in this session: give the user ready-to-paste text). Never ask the user for a token. The workspace owner can turn Agent web access off in Settings > Scope Grants, which restores read-only `gh`; it takes effect in a new conversation.";
     // Turning web access off restores nothing when the shell has no token, so that sentence is left out (#12668).
     const FLAG0_READS_UNCONFIRMED_NO_TOKEN = FLAG0_READS_UNCONFIRMED.replace(/ The workspace owner can turn Agent web access off .*$/, "");
     const FLAG0_READS_PUBLIC =

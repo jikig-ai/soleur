@@ -579,11 +579,11 @@ const errorText = (text: string): ToolTextResponse => ({ content: [{ type: "text
 const WORKFLOW_LIMIT_REACHED = "The limit of workflow starts for this turn is reached, so nothing was started.";
 const WORKFLOW_NOT_SENT = "The start request could not be sent, so nothing was started.";
 const WORKFLOW_REFUSED =
-  "GitHub did not accept the start request, so nothing was started. The repository may have been renamed or moved. The user can check the GitHub connection in Settings.";
+  "GitHub did not accept the start request, so nothing was started. The repository may have been renamed or moved. The workspace Owner can check the repository's name, and the Soleur app's access to it, on GitHub.";
 const WORKFLOW_NOT_ACCEPTED =
   "GitHub refused the start, so nothing was started. The workflow may not exist on this branch or tag, may not allow manual starts, or may not accept these inputs.";
 const WORKFLOW_NO_ACCESS =
-  "GitHub refused the start because of access or a rate limit, so nothing was started. The user can check the GitHub connection in Settings or try later.";
+  "GitHub refused the start because of access or a rate limit, so nothing was started. The user can try later. If it keeps failing, the workspace Owner can check the Soleur app's access to the repository on GitHub.";
 const WORKFLOW_OUTCOME_UNKNOWN = `The workflow may or may not have started. ${WORKFLOW_CHECK_RUNS}`;
 const WORKFLOW_APPROVAL_USED = "The approval is used: another start needs a new one.";
 const WORKFLOW_SESSION_ENDED =

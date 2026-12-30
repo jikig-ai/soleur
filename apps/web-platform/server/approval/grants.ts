@@ -152,7 +152,7 @@ export const WORKFLOW_APPROVAL_SPENT_CORRECT_FIRST =
   "The approval is spent, but the card still says this was released to you. Tell the user that no workflow was started. The same call would probably be refused again. Ask the user what to correct (the workflow, the branch or tag, or the inputs), and do not call again until they answer. A corrected call needs a new approval.";
 /** The ending after GitHub refused the request itself, as for a renamed repository: other arguments would not help. */
 export const WORKFLOW_APPROVAL_SPENT_CHECK_CONNECTION =
-  "The approval is spent, but the card still says this was released to you. Tell the user that no workflow was started. The same call would probably be refused again. Ask the user to check the GitHub connection first, and do not call again until they answer. Another start needs a new approval.";
+  "The approval is spent, but the card still says this was released to you. Tell the user that no workflow was started. The same call would probably be refused again. Ask the user to have the repository checked on GitHub first, and do not call again until they answer. Another start needs a new approval.";
 const REF_MOVED_MESSAGE = `The name no longer points to the approved commit, or it is now missing or shared by a branch and a tag, so nothing was started. ${WORKFLOW_APPROVAL_SPENT}`;
 const REF_UNVERIFIED_MESSAGE = `Which commit the branch or tag points to could not be confirmed, so nothing was started. ${WORKFLOW_APPROVAL_SPENT}`;
 

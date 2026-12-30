@@ -250,9 +250,9 @@ The pull-request rows use the open fixture pull request in `shelter-me` (`PROBE_
    message and in `APPROVAL_CONSUME_REJECTED_DENY`.
 3. Update the tool description in `server/github-tools.ts` (a legacy push without a grant still sends HEAD; superseded by review ruling D2: it sends the named branch's tip, never HEAD), the comment in `server/approval/canonical.ts`, and the held-files line, which must tell
    the agent to create the local branch first.
-4. **No push offer that cannot succeed.** When the shell's mint in the same session failed with 422 or a read-back refusal, the registrar makes one bounded
+4. **No push offer that cannot succeed.** When the shell's mint in the same session failed with 401, 403, 404, 422 or a read-back refusal (review ruling E2), the registrar makes one bounded
    `findRepoInstallation("customer", …)` call. `not-found` or a different installation: do not register, reason `installation-unauthorized`. `indeterminate`: do not register, transient reason. A
-   renamed repository is declined too; reconnecting is the right remedy there.
+   renamed repository is declined too. The remedy named to the Owner is a check of the repository's name and the app's access on GitHub, because Disconnect deletes the workspace.
 5. **One line per reason when the tool is missing**, from `heldLineRouteFromRegistration`. Classify the installation read whenever a repository is connected, not only when files are held.
    - Transient: try a new conversation.
    - Not available for this workspace: a new conversation will not change that.

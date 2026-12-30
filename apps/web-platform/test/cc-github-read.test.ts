@@ -405,7 +405,7 @@ describe("the short guidance for an entitled session without tools", () => {
   });
 
   it("the reason-specific lead is accurate: no repository or no GitHub connection / public only / could not confirm public / platform fault", () => {
-    expect(ccGithubReadUnavailableLine("no-repo-or-installation", "off", true)).toMatch(/^GitHub tools are unavailable in this session: Soleur found no connected repository, or no GitHub connection for it\. Another section says what the user can do\. /);
+    expect(ccGithubReadUnavailableLine("no-repo-or-installation", "off", true)).toMatch(/^GitHub tools are unavailable in this session: Soleur found no connected repository, or no GitHub connection for it\. If another section names a step for GitHub access, or says that a new conversation will not restore it, tell the user that\. If none does, tell the user that a new conversation may restore these reads\. /);
     expect(ccGithubReadUnavailableLine("repo-private", "off", true)).toMatch(/limited to public repositories/i);
     expect(ccGithubReadUnavailableLine("visibility-unknown", "off", true)).toMatch(/could not be confirmed that the repository is public/);
     expect(ccGithubReadUnavailableLine("visibility-unknown", "off", true)).not.toMatch(/limited to public repositories/i);
@@ -423,7 +423,7 @@ describe("the short guidance for an entitled session without tools", () => {
   });
 
   it("the unknown-visibility line does not promise that a retry fixes a persistent fault", () => {
-    expect(ccGithubReadUnavailableLine("visibility-unknown", "off", true)).toMatch(/if it keeps happening, tell the user to check the repository connection in Settings/);
+    expect(ccGithubReadUnavailableLine("visibility-unknown", "off", true)).toMatch(/if it keeps happening, tell the user that the workspace Owner can check the repository's name, and the Soleur app's access to it, on GitHub\./);
   });
 
   it("no line asks for a token or points at the project's own settings", () => {

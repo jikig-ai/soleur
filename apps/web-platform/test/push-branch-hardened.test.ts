@@ -421,8 +421,8 @@ describe.skipIf(!HAS_PROC_FD)("pushBranch, approved form", () => {
 
     test.each([
       // The status does not tell a removed installation from throttling, so the text names both ways out. The user cannot repair the server's own key.
-      ["http_403", /GitHub refused.*connection in Settings\. If they had to connect it again, they should start a new conversation\. If the connection looks right, they can try again in a few minutes/],
-      ["http_404", /GitHub refused.*connection in Settings\. If they had to connect it again, they should start a new conversation\. If the connection looks right, they can try again in a few minutes/],
+      ["http_403", /GitHub refused.*the workspace Owner can check the repository's name, and the Soleur app's access to it, on GitHub\. If something had to be changed there, they should start a new conversation\. If everything looks right there, they can try again in a few minutes/],
+      ["http_404", /GitHub refused.*the workspace Owner can check the repository's name, and the Soleur app's access to it, on GitHub\. If something had to be changed there, they should start a new conversation\. If everything looks right there, they can try again in a few minutes/],
       ["http_401", /problem on the server.*once more.*contact support/],
       ["http_5xx", /could not get access to GitHub.*few minutes/],
       ["network", /could not get access to GitHub.*few minutes/],

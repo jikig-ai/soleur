@@ -26,7 +26,8 @@ vi.mock("../server/observability", async (importOriginal) => ({
   warnSilentFallback: (...a: unknown[]) => void warns.push(a),
 }));
 
-import { pushBranch } from "../server/push-branch";
+import { HostGitRefusedError } from "../server/host-git";
+import { pushBranch, unreadableReason } from "../server/push-branch";
 
 const git = (cwd: string, ...args: string[]): string =>
   execFileSync("git", args, { cwd, stdio: "pipe", encoding: "utf8", env: gitFixtureEnv(cwd) }).trim();
@@ -126,8 +127,18 @@ describe("pushBranch pinned commit (real git)", () => {
     expect(git(state.remote, "for-each-ref")).toBe("");
     expect(warns).toHaveLength(1);
     expect(warns[0][0]).toBeNull();
-    expect(warns[0][1]).toMatchObject({ feature: "push-branch", op: "approved-commit-unreadable" });
+    expect(warns[0][1]).toMatchObject({ feature: "push-branch", op: "approved-commit-unreadable", tags: { reason: "redirect-grafts" } });
     expect(JSON.stringify(warns)).not.toMatch(/feat-x|push-pin/);
+  });
+
+  test.each([
+    ["host git refused the folder", new HostGitRefusedError("cwd"), "cwd"],
+    ["git is not installed", Object.assign(new Error("spawn /x/git ENOENT"), { code: "ENOENT" }), "ENOENT"],
+    ["git was killed at the time limit", Object.assign(new Error("Command failed: git"), { killed: true, code: null }), "timeout"],
+    ["too much output, which kills git too", Object.assign(new Error("x"), { killed: true, code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" }), "Error"],
+    ["anything else", new Error("/workspaces/secret-path"), "Error"],
+  ])("the event's reason is a closed word: %s", (_n, err, reason) => {
+    expect(unreadableReason(err)).toBe(reason);
   });
 
   test("the check of an absent commit starts no program that the workspace's git config names", async () => {

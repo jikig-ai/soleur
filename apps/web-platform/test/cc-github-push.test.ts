@@ -24,6 +24,8 @@ const h = vi.hoisted(() => ({
   resolveWebEgress: vi.fn(),
   tenantRpc: vi.fn(),
   getFreshTenantClient: vi.fn(),
+  // #12668: the installation a conversation would use in place of the stored one.
+  resolveEffectiveInstallationId: vi.fn(),
 }));
 
 vi.mock("@/server/observability", async (importOriginal) => {
@@ -41,6 +43,9 @@ vi.mock("@/server/observability", async (importOriginal) => {
 vi.mock("@/server/resolve-web-egress", () => ({
   resolveWebEgressStrict: h.resolveWebEgressStrict,
   resolveWebEgress: h.resolveWebEgress,
+}));
+vi.mock("@/server/cc-effective-installation", () => ({
+  resolveEffectiveInstallationId: h.resolveEffectiveInstallationId,
 }));
 vi.mock("@/lib/supabase/tenant", () => ({
   getFreshTenantClient: h.getFreshTenantClient,
@@ -456,6 +461,9 @@ describe("after the shell's mint was refused, one installation check decides (#1
       const findInstallation = seam(answer);
       expect(await outcome({ shellMintRefused: true }, { findInstallation })).toBe(reason);
       expect(findInstallation).toHaveBeenCalledTimes(1);
+      // The registrar keeps the 404 retries (a wrong "no" lasts a whole conversation), and its id is already the effective one.
+      expect(vi.mocked(findInstallation as NonNullable<Seams["findInstallation"]>).mock.calls[0][1].retryOn404).toBeUndefined();
+      expect(h.resolveEffectiveInstallationId).not.toHaveBeenCalled();
     });
 
     it("a refused mint and a check that never settles: transient", async () => {
@@ -911,6 +919,8 @@ describe("resolveCcGithubPushRoute (#12714, D29(5): the Settings publish-route p
     resolveCcGithubPushRoute({ userId, workspaceId: WS, feature: "settings", repoUrl, findInstallation: find });
   beforeEach(() => {
     find.mockReset().mockResolvedValue(FOUND);
+    // No promotion: a conversation would use the stored id.
+    h.resolveEffectiveInstallationId.mockReset().mockResolvedValue(4242);
   });
 
   /** Every condition true: the flag on, entitled, an installation. A test turns ONE off. */
@@ -964,8 +974,53 @@ describe("resolveCcGithubPushRoute (#12714, D29(5): the Settings publish-route p
     it("GitHub names the same installation -> 'web-access-off', one call for that repository, no warning", async () => {
       webOff();
       await expect(route()).resolves.toBe("web-access-off");
-      expect(find.mock.calls).toEqual([["customer", { owner: "example-org", repo: "example-repo", signal: expect.any(AbortSignal) }]]);
+      // One 404 is an answer here: a page waits, and the lag after a fresh install is long past.
+      expect(find.mock.calls).toEqual([["customer", { owner: "example-org", repo: "example-repo", signal: expect.any(AbortSignal), retryOn404: false }]]);
+      expect(h.resolveEffectiveInstallationId).not.toHaveBeenCalled();
       expect(h.mirrorWarnWithDebounce).not.toHaveBeenCalled();
+    });
+
+    // A conversation uses the repository owner's installation in place of a stored personal one, and never stores it.
+    it("GitHub names the installation a conversation would use in place of the stored one -> 'web-access-off', one GitHub call, no warning", async () => {
+      webOff();
+      find.mockResolvedValue({ ...FOUND, installationId: 4243 });
+      h.resolveEffectiveInstallationId.mockResolvedValue(4243);
+      await expect(route()).resolves.toBe("web-access-off");
+      expect(find).toHaveBeenCalledTimes(1);
+      expect(h.resolveEffectiveInstallationId.mock.calls).toEqual([
+        [{ userId: USER, installationId: 4242, repoUrl: "https://github.com/example-org/example-repo" }],
+      ]);
+      expect(h.mirrorWarnWithDebounce).not.toHaveBeenCalled();
+    });
+
+    it("the installation a conversation would use is suspended -> 'github-refused' with that cause", async () => {
+      webOff();
+      find.mockResolvedValue({ ...FOUND, installationId: 4243, suspended: true });
+      h.resolveEffectiveInstallationId.mockResolvedValue(4243);
+      await expect(route()).resolves.toBe("github-refused");
+      expect(h.mirrorWarnWithDebounce.mock.calls[0][1].tags).toEqual({ cause: "suspended" });
+    });
+
+    it("the installation a conversation would use cannot be resolved -> 'unknown'", async () => {
+      webOff();
+      find.mockResolvedValue({ ...FOUND, installationId: 4243 });
+      h.resolveEffectiveInstallationId.mockRejectedValue(new Error("not bound"));
+      await expect(route()).resolves.toBe("unknown");
+      expect(h.mirrorWarnWithDebounce.mock.calls[0][1].tags).toEqual({ failed: "github_installation" });
+    });
+
+    it("both questions share one bound: the second never settles -> 'unknown' at the same time", async () => {
+      vi.useFakeTimers();
+      webOff();
+      find.mockImplementation(() => new Promise((r) => setTimeout(() => r({ ...FOUND, installationId: 4243 }), 1_000)));
+      h.resolveEffectiveInstallationId.mockReturnValue(new Promise<never>(() => {}));
+      let settled: string | undefined;
+      void route().then((r) => (settled = r));
+      await vi.advanceTimersByTimeAsync(CC_PUSH_ROUTE_INSTALLATION_CHECK_TIMEOUT_MS - 1);
+      expect(h.resolveEffectiveInstallationId).toHaveBeenCalledTimes(1);
+      expect(settled).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(2);
+      expect(settled).toBe("unknown");
     });
 
     it.each([
@@ -1010,7 +1065,7 @@ describe("resolveCcGithubPushRoute (#12714, D29(5): the Settings publish-route p
       await vi.advanceTimersByTimeAsync(2);
       await expect(p).resolves.toBe("unknown");
       expect(signal?.aborted).toBe(true);
-      // Above the 3 s a 404 is retried for, or "not found" could never arrive; a page render waits for it, so not much more.
+      // Above the 3 s that the retries of a 401 or a server error wait; a page render waits for it, so not much more.
       expect(CC_PUSH_ROUTE_INSTALLATION_CHECK_TIMEOUT_MS).toBeGreaterThan(3_000);
       expect(CC_PUSH_ROUTE_INSTALLATION_CHECK_TIMEOUT_MS).toBeLessThanOrEqual(4_000);
     });

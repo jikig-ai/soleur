@@ -1444,7 +1444,7 @@ function scopeMismatch(
 /**
  * Why a mint threw, on the error itself. Never named `status` or `statusCode`:
  * `failureExtra` in cc-github-push.ts reads those and would tell the user to
- * reconnect GitHub over a passing mint failure.
+ * check the app's access on GitHub over a passing mint failure.
  */
 export interface MintErrorFields {
   mintStatus?: number;
@@ -1793,7 +1793,8 @@ export type RepoInstallationLookup =
  * (GET /repos/{owner}/{repo}/installation, App JWT).
  *
  *   200                      → found (with `suspended` and `account`)
- *   404                      → retried twice (1 s, 2 s), then not-found
+ *   404                      → retried twice (1 s, 2 s), then not-found; with
+ *                              `retryOn404: false`, not-found at once
  *   3xx                      → not-found, not retried
  *   401                      → retried, then indeterminate
  *   5xx / network failure    → retried, then indeterminate
@@ -1804,14 +1805,15 @@ export async function findRepoInstallation(kind: AppKind, args: {
   repo: string;
   signal?: AbortSignal;
   quiet?: boolean;
+  retryOn404?: boolean;
 }): Promise<RepoInstallationLookup> {
-  const { owner, repo, signal, quiet } = args;
+  const { owner, repo, signal, quiet, retryOn404 = true } = args;
   try {
     const url = `${GITHUB_API}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/installation`;
     const response = await fetchWithTransientRetry(
       url,
       () => ({ headers: { Authorization: `Bearer ${createAppJwt(kind)}` } }),
-      { retryOn401: true, retryOn404: true, signal },
+      { retryOn401: true, retryOn404, signal },
     );
     if (response === "exhausted") return { status: "indeterminate" };
     if (response.status === 200) {
