@@ -78,6 +78,8 @@ export const testHashKey = (): Buffer => deriveApprovalHashKey(TEST_PEPPER);
 /** Row 33b: the key a divergent create hashes with (another synthesized pepper). */
 const DIVERGENT_PEPPER = "conformance-" + "divergent-pepper-" + "not-a-secret";
 const divergentHashKey = (): Buffer => deriveApprovalHashKey(DIVERGENT_PEPPER);
+/** The session's default branch: not `main` (#14893, Guard 4 row 5). */
+const DEFAULT_BRANCH = "trunk";
 /** A non-ASCII stand-in (row 21b): the core refuses a session whose stand-in is not printable ASCII. */
 export const NON_ASCII_STAND_IN = "soleur-stand-in-" + "plac\u00e9holder";
 /** A stand-in that is no string (row 21c): an object whose text is the real stand-in, so a scan that coerced it would match. */
@@ -156,6 +158,8 @@ export interface WorldSpec {
   /** One answer per `readWebAccess` call, in order; the last repeats. Default `[true]`. */
   web?: WebAnswer[];
   repositories?: string[];
+  /** The session's default branch (#14893); null: unknown. Default `trunk`, so a check of the names `main` and `master` alone reds. */
+  defaultBranch?: string | null;
   /** `invalid`: the requester id is not a UUID (row 21). */
   binding?: "valid" | "invalid";
   /**
@@ -498,6 +502,7 @@ class WorldImpl implements World {
       binding,
       repositories: [...(spec.repositories ?? DEFAULT_REPOSITORIES)],
       repositoryIds: (spec.repositories ?? DEFAULT_REPOSITORIES).map((_, i) => OWN_REPOSITORY_ID + i),
+      defaultBranch: spec.defaultBranch === undefined ? DEFAULT_BRANCH : spec.defaultBranch,
       ...(spec.standIn === false
         ? {}
         : { credentialStandIn: spec.standIn === "non-ascii" ? NON_ASCII_STAND_IN : spec.standIn === "non-string" ? (NON_STRING_STAND_IN as unknown as string) : STAND_IN }),

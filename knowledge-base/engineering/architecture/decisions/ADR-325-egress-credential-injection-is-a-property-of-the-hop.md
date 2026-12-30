@@ -501,3 +501,21 @@ requests, which the hook refuses) must close before any flag-on.
 | Allow any query and rely on the token's scope | Gate B-6 asks for a repository check, and the token reads other public repositories (measured above) |
 | Allow gh's exact query texts | gh's version, and so its texts, can change at an image build |
 | Check the client's query and forward it unchanged | GitHub could read duplicate JSON keys, comments or escapes in another way than the hook did |
+
+## Amendment — 2026-12-29 (#14893, phase 1): pushes the broker never makes
+
+Takes effect on the merge of the phase 1 pull request; describes production only from the first flag-on. Appended; the dated text above is not edited.
+The broker keeps one approval per write. This amendment removes pushes that an approval could release until now.
+
+1. **What is refused, whatever is approved.** A push to the default branch, `main` or `master`; to a ref outside `refs/heads/`; a delete; a
+   push of more than one ref; and a push with any push option (until now only `fast_forward`). `pushRefusal` in
+   `server/credential-broker/classify.ts` decides it before any pack walk, approval read or card. Names are compared byte for byte, as git does.
+2. **The default branch comes from GitHub, once, at admission.** The dispatcher reads it after the B-1 seam and the scope check admitted the
+   session, and the handshake carries it to the hook (`defaultBranch` of `ChannelSessionSchema`). With the flag off there is no such read.
+3. **Unknown means refused.** When the read fails, the session keeps its reads and every push is refused as `default-branch-unknown`. There is
+   no fallback to `main`: a wrong guess would leave the real default branch open. The same holds for a name the broker cannot use. It is the only
+   one of these refusals that sends an email.
+4. **Accepted:** a default branch renamed during a session stays writable, by an approved push, until the next admission.
+5. **Not covered:** the approved push tool (`github_push_branch`) and its own checks are unchanged.
+6. **One enforcer.** Only the hook applies these refusals. The dispatcher checks the repository of a `createVend` again, not its refs, so a
+   hook whose classifier is wrong could file a card for such a push, and the approved card would release it.

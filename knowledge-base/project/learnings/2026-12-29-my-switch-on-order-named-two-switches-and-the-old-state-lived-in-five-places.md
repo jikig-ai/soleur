@@ -90,7 +90,7 @@ Two smaller ones from the same review:
 ## Related
 
 - [2026-11-01-every-fix-to-the-run-sheet-covered-the-state-i-was-thinking-of-and-the-sheet-had-eight-more.md](2026-11-01-every-fix-to-the-run-sheet-covered-the-state-i-was-thinking-of-and-the-sheet-had-eight-more.md)
-- ADR-325, amendment of 2026-12-29
+- ADR-325, amendment of 2026-12-29, #13946
 
 ## Tags
 

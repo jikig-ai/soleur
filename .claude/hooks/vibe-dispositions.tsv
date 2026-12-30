@@ -1,4 +1,4 @@
-# Mistral Vibe hook disposition ledger — ADR-223, ADR-357
+# Mistral Vibe hook disposition ledger — ADR-223, ADR-359
 #
 # One row per hook surface the Mistral Vibe adapter binds, plus one row per canonical
 # registration in `plugins/soleur/hooks/hooks.json` (and `.claude/hooks/session-rules-loader.sh`).

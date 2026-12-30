@@ -1241,7 +1241,7 @@ cannot execute.
    only by a local full run.
    When the last arm would come near its 1,200 s step limit, move the arm
    boundaries instead of growing it: the same files change, plus every
-   earlier arm (PR #14924: 543 to 554 rows, arms 1-202, 203-363, 364-554).
+   earlier arm (PR #14924: 544 to 555 rows, arms 1-202, 203-363, 364-555).
 7. **Seeding prices**: a hand-seeded arm price stamps `src=estimate` in
    `scripts/suite-durations.tsv` — never `measured`. An estimate supplies
    weight but stays out of the floor median and the measured-only drift

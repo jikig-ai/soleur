@@ -29,7 +29,7 @@
  * `verifyBrokerMirrorBootPosture`), `verifyBrokerMirrorBootPosture` (CPO P6-a / CTO-2 limb 1 boot-time mirror check),
  * `readBrokerFlagForDispatch` (the dispatcher's cold-dispatch flag leg; a throw is a failed read),
  * `brokerSpawnInput` (the pure spawn input `startBrokerChain` passes, exported for its identity pin), `B1_REFUSAL_CONDITIONS`
- * and `PRE_SPAWN_STEPS` (closed sets), the re-exported `BROKER_LIVE_PROMPT_ADDENDUM`, and `__sessionScopeOrRefuseForTests`:
+ * and `PRE_SPAWN_STEPS` (closed sets), the re-exported `BROKER_LIVE_PROMPT_ADDENDUM` and `isUsableDefaultBranch`, and `__sessionScopeOrRefuseForTests`:
  * a test seam only; it records the scope-empty tombstone and can dispose a live chain as `superseded`; its one production
  * caller is `resolveBrokerPosture`.
  */
@@ -54,11 +54,12 @@ import { B11_NOTICE_VERSION } from "./b1-notice-version";
 import { readB1Admission, type B1Decision, type B1RefusalCondition } from "./b1-store";
 import { credentialBrokerMirrorOn, resolveCredentialBrokerFlag, type BrokerFlag } from "./flag";
 import { GITHUB_INJECT_HOSTS } from "./inject-hosts";
-import { BROKER_TOKEN_PERMISSIONS, sessionRepoScope, type SessionRepoScope } from "./session-scope";
+import { BROKER_TOKEN_PERMISSIONS, sessionRepoScope, withDefaultBranch, type SessionRepoScope } from "./session-scope";
 
 // Review R-B: the live chain's prompt section is agent-facing broker copy and lives with the rest of it; re-exported here
 // because the dispatcher's one broker specifier is this module (dark-boundary).
 export { BROKER_LIVE_PROMPT_ADDENDUM } from "./vend-agent-text";
+export { isUsableDefaultBranch } from "./session-scope";
 export { B1_REFUSAL_CONDITIONS, type B1Decision, type B1RefusalCondition } from "./b1-store";
 export { createBrokerChannelDepsFactory, type CreateBrokerChannelDepsFactoryOptions } from "./channel-deps";
 
@@ -213,12 +214,17 @@ export async function readBrokerFlagForDispatch(workspaceId: string): Promise<Br
   }
 }
 
-/** What the dispatcher read for the posture in its cold-dispatch `Promise.all` (CTO R1, R3). */
+/** What the dispatcher read for the posture in its cold-dispatch `Promise.all` (CTO R1, R3), and one read the posture asks it for. */
 export interface BrokerPostureReads {
   /** `resolveCredentialBrokerFlag` for the session's workspace, read once for every repo-lifecycle session. */
   flag: BrokerFlag;
   /** The workspace's web-access grant as the same dispatch read it (`resolveWebEgress`; false on a failed read). */
   webEntitled: boolean;
+  /**
+   * The repository's default branch from GitHub, or null when it could not be read or used (#14893). Called once, and only after
+   * the seam and the scope admitted the session, so a session without the broker makes no such read.
+   */
+  readDefaultBranch: (installationId: number, repository: string) => Promise<string | null>;
 }
 
 /**
@@ -230,7 +236,7 @@ export interface BrokerPostureReads {
  * A workspace that is not listed keeps today's unscoped token here, so the order matters. ON: list the workspace, flip (mirror,
  * then flag), then release both web hosts; the broker counts as on only when both run that release. OFF: flag off, then delist.
  * The release is part of the order: a running process keeps its boot-time mirror, and a session that started `off` keeps its
- * token until it ends (ADR-325, amendment of 2026-12-29).
+ * token until it ends (ADR-325, amendment of 2026-12-29, #13946).
  */
 async function storeSaysNotListed(s: BrokerSessionInput): Promise<boolean> {
   if (!isUuid(s.workspaceId)) return false;
@@ -248,10 +254,10 @@ async function storeSaysNotListed(s: BrokerSessionInput): Promise<boolean> {
 
 /**
  * The broker posture of a cold dispatch (R6; CTO R1 amending fork 4). The caller passes it the flag read and the web-access
- * grant for every repo-lifecycle, writable session; it never throws, and the only thing it reads itself is the B-1 store. It is
- * `off` (today's session) in three cases: the flag reads definitively off; an unreadable read meets the env mirror at 0; an
- * unreadable read meets the mirror at 1 and the store says the workspace is not listed (#13946 P-1), whatever the web access.
- * Otherwise no unscoped session-env token is minted (F2, AC-L15):
+ * grant for every repo-lifecycle, writable session; its own reads are the B-1 store's and, once admitted, the default branch's.
+ * It never throws. It is `off` (today's session) in three cases: the flag reads definitively off; an unreadable read meets
+ * the env mirror at 0; an unreadable read meets the mirror at 1 and the store says the workspace is not listed (#13946 P-1),
+ * whatever the web access. Otherwise no unscoped session-env token is minted (F2, AC-L15):
  *   - any other fell-back or failed read while the mirror `FLAG_CREDENTIAL_BROKER` is 1: `flag-unreadable`, never admitted;
  *   - flag on, web access off (or its read failed): `web-off`;
  *   - flag on: the seam, then the scope. An unexpected failure is a `spawn-failed` refusal.
@@ -281,7 +287,9 @@ export async function resolveBrokerPosture(s: BrokerSessionInput, reads: BrokerP
     if (!decision.admit) return refused(s.conversationId, "b1-refused", { workspaceId: s.workspaceId, condition: decision.condition });
     const r = sessionScopeOrRefuse(s);
     if ("kind" in r) return r;
-    const admission: BrokerAdmission = Object.freeze({ ...s, installationId: r.installationId, scope: r.scope });
+    // A failed read is an unknown default branch, not a refused chain: the session keeps its reads, and its pushes are refused.
+    const defaultBranch = await reads.readDefaultBranch(r.installationId, r.scope.repositories[0]).catch(() => null);
+    const admission: BrokerAdmission = Object.freeze({ ...s, installationId: r.installationId, scope: withDefaultBranch(r.scope, defaultBranch) });
     admissions.add(admission);
     return { kind: "admitted", admission };
   } catch {
@@ -371,7 +379,7 @@ export function brokerSpawnInput(admission: BrokerAdmission, p: BrokerSpawnParts
     repositories: admission.scope.repositories,
     tokenRepositoryNames: admission.scope.tokenRepositoryNames,
     permissions: BROKER_TOKEN_PERMISSIONS,
-    session: { binding: p.binding, repositories: [...admission.scope.repositories], credentialStandIn: p.brokerPlaceholder },
+    session: { binding: p.binding, repositories: [...admission.scope.repositories], defaultBranch: admission.scope.defaultBranch, credentialStandIn: p.brokerPlaceholder },
     subkey: p.subkey,
     forwarderPort: p.forwarderPort,
     armForwarder: p.armForwarder,

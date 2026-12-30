@@ -136,7 +136,7 @@ set -uo pipefail
 WALL_BUDGET_S=3000
 APP="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 REPO="$(cd "$APP/../.." && pwd)"
-DECLARED_TOTAL=554
+DECLARED_TOTAL=555
 ROWS_UNIT=rows
 # shellcheck source=scripts/lib/rows-range.sh
 source "$REPO/scripts/lib/rows-range.sh"
@@ -1086,6 +1086,11 @@ M("G1-APE12-ownership-transfer-does-not-end-the-push", WMEM, E("    abortAllWork
 M("G1-APR10-erasure-skips-a-copy-set-aside-twice", HENV, E("(?:\\\\.orphaned-\\\\d{10,16})*$`", "(?:\\\\.orphaned-\\\\d{10,16})?$`"), T_WTA, ["removes every `run-<id>-*` of this workspace, also one "])
 M("G1-APS53-removal-of-the-first-directory-ignores-the-end-of-the-run", PSTORE, E("  await removeTree(stage, run.signal);\n", "  await removeTree(stage);\n"), T_PSTORE, ["the removal of stage.git takes the run's signal, the one of the run directory does not"])
 M("G1-APR11-shutdown-removes-under-a-running-push", PREAP, E("  await within(Promise.all(runs.map((r) => r.settled)));\n", ""), T_PREAP, ["waits for a run that is ending, and removes the directory of one that does not settle in time"])
+
+# #14893 phase 1, Guard 4 row 4: a push that leaves the receive-pack arm before the refusals run. Rows 1-3 and 5 are ordinary tests there.
+CLS = "server/credential-broker/classify.ts"
+T_VCLS = "test/credential-broker/classify.test.ts"
+M("G1-PR1-push-leaves-before-the-ref-refusals", CLS, E("      const refusal = pushRefusal(parsed.request, defaultBranch);\n", '      if (parsed.request.updates.length > 0) return { outcome: "write", class: "git-push", repository, push: parsed.request };\n      const refusal = pushRefusal(parsed.request, defaultBranch);\n'), T_VCLS, ["the default branch is default-branch", "main, when it is not the default branch is default-branch", "a delete of refs/heads/feature is delete", "refs/tags/v1 is ref-outside-heads", "two feature branches is too-many-updates", "a push of refs/heads/feature with the default branch unknown is default-branch-unknown"])
 json.dump(TABLE, open(sys.argv[1], "w"))
 PYTBL
 rc=$?
@@ -1413,7 +1418,7 @@ check "harness row (probe-comment): anchors that exist only in comments are repo
 
 assert_fixture_dir "$SB"
 # The floor is the row count (git holds how it grew). The verdict classes are pinned too (below, full run only).
-MIN_MUTANTS=554
+MIN_MUTANTS=555
 TOTAL="$(jq 'length' "$MUTANTS")"
 if [ "$TOTAL" -lt "$MIN_MUTANTS" ]; then printf 'HALT: mutant table has %s rows, floor %s: a truncated table is vacuous\n' "$TOTAL" "$MIN_MUTANTS"; exit 1; fi
 if [ "$TOTAL" != "$DECLARED_TOTAL" ]; then printf 'HALT: mutant table has %s rows but DECLARED_TOTAL is %s — rows arms cannot tile an unaccounted table\n' "$TOTAL" "$DECLARED_TOTAL" >&2; exit 2; fi
@@ -1441,7 +1446,7 @@ if [ "$actual_eq_ids" != "$expected_eq_ids" ] || [ "$actual_resid_ids" != "$expe
   exit 2
 fi
 MUST_KILL_ROWS=$((DECLARED_TOTAL - ${#EQUIVALENT_IDS[@]} - ${#RESIDUAL_IDS[@]}))
-if [ "$MUST_KILL_ROWS" != 548 ]; then printf 'HALT: must-kill census is %s, expected 548\n' "$MUST_KILL_ROWS" >&2; exit 2; fi
+if [ "$MUST_KILL_ROWS" != 549 ]; then printf 'HALT: must-kill census is %s, expected 549\n' "$MUST_KILL_ROWS" >&2; exit 2; fi
 declare -A IS_EQUIVALENT_ROW=() IS_RESIDUAL_ROW=()
 for class_id in "${EQUIVALENT_IDS[@]}"; do IS_EQUIVALENT_ROW["$class_id"]=1; done
 for class_id in "${RESIDUAL_IDS[@]}"; do IS_RESIDUAL_ROW["$class_id"]=1; done
@@ -1514,6 +1519,7 @@ declare -A FLOOR=(
   ["test/approval/vend-rest-body.test.ts"]=64  # #13946 T16: rows G1-VRB1..VRB3
   ["test/approval/canonical-vend.test.ts"]=140  # CTO F52: rows G1-CV1..CV4, CV10, CV16..CV22 (the REST allowlist replaced the generic path and query rows; was 145)
   ["test/credential-broker/vend-audit.test.ts"]=40  # #11637 PR-3a task 5.3: rows G1-CV11..CV13 (CTO F57: 2 fewer reasons, 2 fewer it.each cases; was 42)
+  ["test/credential-broker/classify.test.ts"]=560  # #14893 phase 1: row G1-PR1 and the review of PR #14940; #14894 added 19
   ["test/credential-broker/vend-decision.test.ts"]=105  # #11637 PR-3a task 5.3: row G1-CV14
   ["test/workflow-ref.test.ts"]=38  # #14595: rows G1-WR4..WR10
   ["test/github-tools-workflow-grant.test.ts"]=35  # #14595: rows G1-WR11..WR15
@@ -1590,7 +1596,7 @@ RANGE_MUST_KILL_EXPECT=$((RANGE_SELECTED_EXPECT - RANGE_EQUIV_EXPECT - RANGE_RES
 if [ "$ROWS_HI" = 0 ]; then EXPECTED_ROWS=$DECLARED_TOTAL; else EXPECTED_ROWS=$((ROWS_HI - ROWS_LO + 1)); fi
 if [ "$RANGE_SELECTED_EXPECT" != "$EXPECTED_ROWS" ]; then printf 'HALT: parsed rows bounds expect %s rows but ordinal intersection found %s\n' "$EXPECTED_ROWS" "$RANGE_SELECTED_EXPECT" >&2; exit 2; fi
 CHECKS_BEFORE_MUTANTS=$CHECKED
-MIN_UNCONDITIONAL_CHECKS=635
+MIN_UNCONDITIONAL_CHECKS=636
 if [ "$CHECKS_BEFORE_MUTANTS" -lt "$MIN_UNCONDITIONAL_CHECKS" ]; then
   printf '[FATAL] unconditional assertion base: only %s checks ran before the mutant loop, floor %s: the control base is vacuous\n' "$CHECKS_BEFORE_MUTANTS" "$MIN_UNCONDITIONAL_CHECKS" >&2
   exit 1
@@ -1699,7 +1705,7 @@ if [ "$_seen_rows_flag" = 1 ]; then
 else
   EXPECT_EQUIV=4
   EXPECT_RESID=2
-  MIN_KILLED=548
+  MIN_KILLED=549
   if [ "$SURVIVED_EQ" != "$EXPECT_EQUIV" ] || [ "$SURVIVED_RES" != "$EXPECT_RESID" ] || [ "$KILLED" -lt "$MIN_KILLED" ]; then
     printf '[FATAL] verdict classes: killed=%s (floor %s) equivalent=%s (expected %s) residual=%s (expected %s)\n' "$KILLED" "$MIN_KILLED" "$SURVIVED_EQ" "$EXPECT_EQUIV" "$SURVIVED_RES" "$EXPECT_RESID" >&2
     exit 1
@@ -1707,8 +1713,8 @@ else
 fi
 
 # Anti-vacuity: the floor is a literal directly above its `if`, and reported by printf + exit, never through ok/bad.
-# 1191 = 635 checks before the mutant loop (19 harness + 67 control files + 548 rows with a named detector + harness row b;
-# a rows arm prints it as unconditional-check-base=635) + 554 mutants + 2 after the loop
+# 1193 = 636 checks before the mutant loop (19 harness + 67 control files + 549 rows with a named detector + harness row b;
+# a rows arm prints it as unconditional-check-base=636) + 555 mutants + 2 after the loop
 # (tracked-status, harness row c). Rows arms enforce that base as MIN_UNCONDITIONAL_CHECKS and then exact range accounting below.
 # Keep MIN_CHECKS directly above a standalone `if` inside the unflagged branch: guard-vacuity-floor slices
 # that pair into an executable mutant, while an `elif` or separated threshold is unconstructible.
@@ -1720,7 +1726,7 @@ if [ "$_seen_rows_flag" = 1 ]; then
     exit 1
   fi
 else
-  MIN_CHECKS=1191
+  MIN_CHECKS=1193
   if [ "$CHECKED" -lt "$MIN_CHECKS" ]; then
     printf '[FATAL] assertion floor: only %s assertions ran, floor %s: the battery is vacuous\n' "$CHECKED" "$MIN_CHECKS" >&2
     exit 1
