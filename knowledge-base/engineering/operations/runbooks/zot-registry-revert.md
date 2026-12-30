@@ -155,6 +155,18 @@ gh run view <id> --log-failed | grep -E 'SOLEUR_(ZOT_BRIDGE|TUNNEL_VERIFY)'
   the bastion's connector by a bastion replace ("Replacing the bastion" and "The tunnel connector" in
   `bastion-host.md`), not in parallel.
 
+  `cause=per-host-route` (#12868) carries `connections=unread host=<web-N> reason=<r>` instead: `deploy.` itself answered, and
+  one `deploy-web-N.` hostname did not behave. No connector is missing, so do not replace a host for it.
+
+  | `reason=` | Meaning |
+  |---|---|
+  | `access-unstamped` | A request without the service token got an answer that Access did not stamp. Treat the hostname as open until its Access app and policy read as `tunnel.tf` declares; the webhook signature is then the only gate. |
+  | `access-refused` | Access refused the deploy service token on that hostname: its policy does not admit the committed token id. |
+  | `not-serving` | Access let the request through and no signed status came back: that host's `:9443` terminator or webhook. |
+  | `wrong-host` | The answer came from another server than the hostname names. Do not deploy through that hostname. |
+  | `out-of-time` | The per-host reads together took more than 120 s. Nothing is known to be wrong with that host; re-run the verification. |
+  | `host-unidentified` | The host answered without a Hetzner server id (`machine-<hash>`): it could not read its metadata. |
+
 `cause=host-nxdomain` and `cause=edge-error-1000` were the 2026-11-18 shapes: the zone that answers for
 `soleur.ai` had moved account, and the tunnel hostnames had no working records in it. The detection is in
 [ADR-331](../../architecture/decisions/ADR-331-tunnel-and-access-gate-live-in-the-zone-owning-account.md),

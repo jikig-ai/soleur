@@ -29,14 +29,14 @@ Every merge and dispatch waits for the owner's typed go on the exact command.
 ## Gate before PR 2
 
 - [ ] G3 #12867 is closed
-- [ ] G4 The live bastion was built from PR 1's origin list
+- [x] G4 The live bastion was built from PR 1's origin list
 
 ## PR 2 — hostnames
 
-- [ ] 2.1 Failing tests for Guards 3 and 4
-- [ ] 2.2 Access apps and policies, DNS, ingress, `-target` lines
-- [ ] 2.3 Access create rule, static binding rows for every per-host pair, and failover gate update
-- [ ] 2.4 Live verification rows, C4 edge, encryption ledger
+- [x] 2.1 Failing tests for Guards 3 and 4
+- [x] 2.2 Access apps and policies, DNS, ingress, `-target` lines
+- [x] 2.3 Access create rule, static binding rows for every per-host pair, and failover gate update
+- [x] 2.4 Live verification rows, C4 edge, encryption ledger
 - [ ] 2.5 After the merge: `host_id` on each hostname, and a refusal that carries Access's own header (a bare 403 is a failure)
 
 ## PR 3 — releases per host

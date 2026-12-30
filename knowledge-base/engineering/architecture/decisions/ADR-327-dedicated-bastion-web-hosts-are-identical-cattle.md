@@ -976,3 +976,23 @@ Ruled by CTO agent, 2026-12-29 (the plan's start rule, and the two forks in the 
     id comes from the infra-only identity project.
 
 C4: the connector edge in `model.c4` names the origins and the start rule. No element or relation is new.
+
+## Addendum — 2026-12-30 (#12868 step 4, PR 2) — one deploy hostname per web host
+
+Each web host gets its own hostname, `deploy-<key>.`, so a caller can name the host it deploys to and read that host's own status.
+`deploy.` does not change and keeps pointing at web-1 until step 7; until then callers use only `deploy` and `deploy-status` on the
+new names.
+
+- **Static pairs, not a `for_each`.** Each host has a literally named Access app, policy, DNS record and ingress rule. The Access guard
+  compares committed addresses, so adding a host is a reviewed edit in each place. The rules sit above the 404 rule on the same TLS
+  terms as `deploy.`, and the policies admit the same deploy token ids.
+- **A routine apply may create these four Access objects, and no others.** ADR-329's rule was that a routine apply never creates a gated
+  Access object. `access_birth_addrs` in `tests/scripts/lib/destroy-guard-filter-web-platform.jq` is the one exception: a pure create,
+  in the committed shape, each policy bound to its own host's app, with `[ack-deploy-policy]` on the merge commit. PR 3 empties the list.
+- **DNS waits for the policy.** Each record depends on its own policy, so a hostname never resolves before Access gates it.
+- **The apply checks the result.** `verify-tunnel-ingress-origin.sh` requires the exact live rule set. On each hostname it then requires
+  Access's own refusal of a request without the token (a bare 403 is not one, because the webhook also answers 403), and six signed
+  reads that all carry that host's Hetzner server id.
+- **Accepted residuals.** All web hosts share one TLS key, so the certificate cannot tell them apart; only the `host_id` read can, and
+  it runs after an apply. The six reads do not show which connector served them. Each hostname exposes all 15 hooks behind Access and
+  the webhook signature, as `deploy.` does.
