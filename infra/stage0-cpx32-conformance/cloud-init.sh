@@ -163,7 +163,9 @@ if [ "$${RUNNER_RC}" -ne 0 ] || [ "$${EMIT_FAILED}" -ne 0 ]; then
   _err="$(tail -c 4096 "$${RUNNER_ERR}" 2>/dev/null | tr '\r\n' '  ' || true)"
   _err="$${_err//"$${BS_TOKEN}"/redacted}"
   _err="$(printf '%s' "$${_err}" | tr -cd 'A-Za-z0-9._:=/ -')"
-  _detail="$(printf '%s' "$${_err//"$${BS_TOKEN}"/redacted}" | tail -c 200)"
+  _tok_clean="$${BS_TOKEN//[+~]/}"
+  [ "$${#_tok_clean}" -ge 6 ] && _err="$${_err//"$${_tok_clean}"/redacted}"
+  _detail="$(printf '%s' "$${_err}" | tail -c 200)"
   emit benchmark fatal "status=failed reason=bundled_runner_nonzero detail=$${_detail:-none}" || true
   exit 1
 fi

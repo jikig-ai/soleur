@@ -251,7 +251,7 @@ EOF
   else
     cat > "${out_dir}/bin/node" <<'EOF'
 #!/usr/bin/env bash
-printf 'stage_arm_b_k3s_failed: %s err_a\nerr_b; $bad "q"\r\t\007 token=synth/Tok+123_abc end_marker_xyz\n' "$(printf 'x%.0s' $(seq 1 220))" >&2
+printf 'stage_arm_b_k3s_failed: %s err_a\nerr_b; $bad "q"\r\t\007 token=synth/Tok+123_abc json=synth\/Tok+123_abc end_marker_xyz\n' "$(printf 'x%.0s' $(seq 1 220))" >&2
 exit 42
 EOF
   fi
@@ -335,6 +335,8 @@ if "err_a err_b" not in detail:
     raise SystemExit(f"detail missing newline-to-space normalized marker: {detail!r}")
 if "token=redacted" not in detail:
     raise SystemExit(f"detail missing active BS_TOKEN redaction marker: {detail!r}")
+if "json=redacted" not in detail:
+    raise SystemExit(f"detail missing post-tr JSON-escaped BS_TOKEN redaction marker: {detail!r}")
 if "end_marker_xyz" not in detail:
     raise SystemExit(f"detail missing runner stderr tail: {detail!r}")
 PY
