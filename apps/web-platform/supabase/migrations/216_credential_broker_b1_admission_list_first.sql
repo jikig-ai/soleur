@@ -4,7 +4,8 @@
 --
 -- What changes: check_credential_broker_b1_admission looks at the list first. For a workspace that is not on it, it answers
 -- `workspace-not-listed` and reads no row of workspace_members, credential_broker_b1_personnel or
--- credential_broker_b11_notices. 203 read all of them before it answered. Every other answer stays the same: the body is
+-- credential_broker_b11_notices. 203 read the member rows of that workspace, and looked each
+-- member up in the other two tables, before it answered. Every other answer stays the same: the body is
 -- 203's plus exactly the edit listed in test/supabase-migrations/216-body-edits.ts.
 --
 -- One decision, one state of the database: PostgreSQL runs every statement of a STABLE function on the snapshot of the
@@ -28,7 +29,7 @@ DO $$ BEGIN
      OR to_regclass('public.credential_broker_b11_notices') IS NULL
      OR to_regclass('public.workspace_members') IS NULL
      OR to_regprocedure('public.check_credential_broker_b1_admission(uuid, uuid, text[], text)') IS NULL THEN
-    RAISE EXCEPTION 'Precondition failed: migrations 202 and 203 (check_credential_broker_b1_admission) must be applied before 216';
+    RAISE EXCEPTION 'Precondition failed: migration 202 (check_credential_broker_b1_admission and its tables) must be applied before 216';
   END IF;
 END $$;
 
@@ -62,8 +63,9 @@ BEGIN
 
   -- Step 0 (216): a workspace that is not on the list is answered from the list alone, before any member, personnel or
   -- notice row is read. STABLE makes this read and the statement below use one snapshot (that of the calling query), so
-  -- the function must stay STABLE. The statement below checks the list again on purpose: it is a backstop that refuses if
-  -- the function ever stops being STABLE. Do not remove it as dead code.
+  -- the function must stay STABLE. The statement below checks the list again on purpose: if the function ever stops being
+  -- STABLE, a workspace taken off the list between the two reads still gets this answer and cannot reach step 5 without a
+  -- repository list. Do not remove it as dead code.
   IF NOT EXISTS (
     SELECT 1
       FROM public.credential_broker_b1_workspaces w

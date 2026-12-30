@@ -2,31 +2,34 @@
 -- Reverts 216: restores 203's check_credential_broker_b1_admission verbatim. No data effect, and no answer changes, but the
 -- function again reads the members of a workspace that is not on the list.
 --
--- Who runs it: in production it is applied by hand, as ONE transaction; the migration runner never runs down files. On the shared
--- DEV database dev-ledger-reconcile.yml runs it when the pull request that carries 216 closes unmerged.
+-- Who runs it: in production it is applied by hand, as ONE transaction; the migration runner never runs down files. On the
+-- shared DEV database dev-ledger-reconcile.yml runs it when the pull request that carries 216 closes unmerged; if another row
+-- was applied at or after 216's, that workflow refuses until it is dispatched with allow_later_rows=true.
 --
 -- When not: while the mirror FLAG_CREDENTIAL_BROKER reads 1 in Doppler or on any running web host (a running container keeps
--- its old mirror until the next release). The assessment, and the public legal texts once they are corrected, say that such a
--- workspace's members are not read. After this file has run, the mirror must stay off until the early check is live again.
+-- its old mirror until the next release). The legitimate interest assessment (section 11) and the public legal texts may rely
+-- on the early check only while it is live. After this file has run, the mirror must stay off until it is live again.
 --
--- Order: newest first, so 216 before 203 and 202. It refuses unless 216's body is the live one: after the down of 202 the
--- function is gone, after the down of 203 it holds 202's body, and a later migration may have replaced it.
+-- Order: newest first, so 216 before 203 and 202. It compares the whole live body and refuses unless that is 216's, or
+-- already 203's (then this file changes nothing): after the down of 202 the function is gone, after the down of 203 it holds
+-- 202's body, and a later migration may have replaced it.
 --
--- Recipe: apps/web-platform/docs/migration-rollback.md, section "Credential-broker list check (216)". Keep 216_*.sql and its
--- _schema_migrations row.
+-- Recipe: apps/web-platform/docs/migration-rollback.md, section "Credential-broker list check (216)". In production keep
+-- 216_*.sql and its _schema_migrations row.
 -- APPLY WITH: psql -v ON_ERROR_STOP=1 -f 216_credential_broker_b1_admission_list_first.down.sql
 
 BEGIN;
 
 SET LOCAL lock_timeout = '5s';
 
+-- The two sums are md5(prosrc) of 216's function and of 203's.
 DO $$ BEGIN
   IF NOT EXISTS (
     SELECT 1 FROM pg_proc
      WHERE oid = to_regprocedure('public.check_credential_broker_b1_admission(uuid, uuid, text[], text)')
-       AND position('Step 0 (216)' IN prosrc) > 0
+       AND md5(prosrc) IN ('480be6c022c49972374d1467bd456623', '97488fffc8fc24125607ded7bc5856f4')
   ) THEN
-    RAISE EXCEPTION '216 down refused: the live check_credential_broker_b1_admission is not the one of 216 (missing, already reverted, or replaced by a later migration)';
+    RAISE EXCEPTION '216 down refused: the live check_credential_broker_b1_admission is neither the one of 216 nor the one of 203 (missing, or replaced by another migration)';
   END IF;
 END $$;
 

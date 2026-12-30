@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { readdirSync, readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import path from "node:path";
 import { collapseSql, flat, topLevelTxControl } from "../helpers/sql-lex";
 import { LIST_FIRST_EDITS } from "./216-body-edits";
@@ -30,6 +31,7 @@ const DEFINES_CHECK = /CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+(?:"?public"?\.)?
 const functionsDefined = (sql: string): string[] => [...flat(sql).matchAll(/CREATE (?:OR REPLACE )?FUNCTION ([\w.]+)\s*\(/g)].map((m) => m[1]);
 /** What Postgres stores as prosrc: everything between the two `$$` of the function. */
 const bodyOf = (fn: string): string => fn.split("$$")[1] ?? "";
+const md5 = (s: string): string => createHash("md5").update(s, "utf8").digest("hex");
 
 describe("216: check_credential_broker_b1_admission is 203's plus exactly the reviewed edit", () => {
   it("applying the edit list to 203's function gives 216's byte-for-byte", () => {
@@ -66,7 +68,7 @@ describe("216 up: shape", () => {
 
   it("checks the function and its four tables are there before replacing the function", () => {
     const guard = f.slice(0, f.indexOf("CREATE OR REPLACE FUNCTION"));
-    expect(guard).toContain("RAISE EXCEPTION 'Precondition failed: migrations 202 and 203");
+    expect(guard).toContain("RAISE EXCEPTION 'Precondition failed: migration 202 (");
     expect(guard).toContain(`to_regprocedure('${SIG}') IS NULL THEN`);
     for (const table of ["credential_broker_b1_workspaces", "credential_broker_b1_personnel", "credential_broker_b11_notices", "workspace_members"]) {
       expect(guard).toContain(`to_regclass('public.${table}') IS NULL`);
@@ -99,15 +101,13 @@ describe("216 down: restores 203's body in one transaction", () => {
     expect(functionsDefined(down)).toEqual([FN]);
   });
 
-  it("refuses first unless 216's body is the live one", () => {
+  it("refuses first unless the whole live body is 216's, or already 203's", () => {
     const refusal = f.indexOf(
-      `IF NOT EXISTS ( SELECT 1 FROM pg_proc WHERE oid = to_regprocedure('${SIG}') AND position('Step 0 (216)' IN prosrc) > 0 ) THEN RAISE EXCEPTION '216 down refused:`,
+      `IF NOT EXISTS ( SELECT 1 FROM pg_proc WHERE oid = to_regprocedure('${SIG}') AND md5(prosrc) IN ('${md5(bodyOf(after))}', '${md5(bodyOf(before))}') ) THEN RAISE EXCEPTION '216 down refused:`,
     );
     expect(refusal).toBeGreaterThan(0);
     expect(refusal).toBeLessThan(f.indexOf("CREATE OR REPLACE FUNCTION"));
-    // The marker the refusal looks for tells the two bodies apart.
-    expect(bodyOf(after)).toContain("Step 0 (216)");
-    expect(bodyOf(before)).not.toContain("Step 0 (216)");
+    expect(md5(bodyOf(after))).not.toBe(md5(bodyOf(before)));
   });
 
   it("BEGIN first, lock_timeout next, COMMIT last, nothing else at top level; an APPLY WITH line", () => {
@@ -123,11 +123,13 @@ describe("verify/216", () => {
   const fragment = verify.split("$frag$")[1] ?? "";
   const LIST_CHECK = fragment.slice(fragment.indexOf("  IF NOT EXISTS ("), fragment.indexOf("  -- Steps 1-4"));
 
-  it("two rows: STABLE, and the live body starts with the fragment", () => {
+  it("four rows: STABLE, the start of the live body, the whole live body, and owner and grants", () => {
     // Through each closing THEN 0 ELSE 1: an `OR true` or another function's prosrc cannot satisfy a row.
     expect(flat(verify.replace(fragment, () => ""))).toBe(
       `SELECT 'b1_admission_is_stable' AS check_name, CASE WHEN (SELECT provolatile = 's' FROM pg_proc WHERE oid = to_regprocedure('${SIG}')) THEN 0 ELSE 1 END::int AS bad ` +
-        `UNION ALL SELECT 'b1_admission_checks_the_list_before_any_member_read', CASE WHEN (SELECT starts_with(prosrc, $frag$$frag$) FROM pg_proc WHERE oid = to_regprocedure('${SIG}')) THEN 0 ELSE 1 END::int;`,
+        `UNION ALL SELECT 'b1_admission_checks_the_list_before_any_member_read', CASE WHEN (SELECT starts_with(prosrc, $frag$$frag$) FROM pg_proc WHERE oid = to_regprocedure('${SIG}')) THEN 0 ELSE 1 END::int ` +
+        `UNION ALL SELECT 'b1_admission_body_is_216', CASE WHEN (SELECT md5(prosrc) = '${md5(bodyOf(after))}' FROM pg_proc WHERE oid = to_regprocedure('${SIG}')) THEN 0 ELSE 1 END::int ` +
+        `UNION ALL SELECT 'b1_admission_owner_bypasses_rls_and_only_service_role_may_execute', CASE WHEN EXISTS (SELECT 1 FROM pg_proc p JOIN pg_roles r ON r.oid = p.proowner WHERE p.oid = to_regprocedure('${SIG}') AND (r.rolbypassrls OR r.rolsuper) AND p.proacl IS NOT NULL AND NOT EXISTS (SELECT 1 FROM aclexplode(p.proacl) a WHERE a.grantee NOT IN (p.proowner, 'service_role'::regrole))) THEN 0 ELSE 1 END::int;`,
     );
   });
 

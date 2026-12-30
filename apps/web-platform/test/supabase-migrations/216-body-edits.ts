@@ -13,8 +13,9 @@ export const LIST_FIRST_EDITS: readonly BodyEdit[] = [
     SNAPSHOT_COMMENT,
     "  -- Step 0 (216): a workspace that is not on the list is answered from the list alone, before any member, personnel or\n" +
       "  -- notice row is read. STABLE makes this read and the statement below use one snapshot (that of the calling query), so\n" +
-      "  -- the function must stay STABLE. The statement below checks the list again on purpose: it is a backstop that refuses if\n" +
-      "  -- the function ever stops being STABLE. Do not remove it as dead code.\n" +
+      "  -- the function must stay STABLE. The statement below checks the list again on purpose: if the function ever stops being\n" +
+      "  -- STABLE, a workspace taken off the list between the two reads still gets this answer and cannot reach step 5 without a\n" +
+      "  -- repository list. Do not remove it as dead code.\n" +
       "  IF NOT EXISTS (\n" +
       "    SELECT 1\n" +
       "      FROM public.credential_broker_b1_workspaces w\n" +

@@ -119,6 +119,7 @@ const DOWN_216 = readFileSync(
   resolve(__dirname, "../../supabase/migrations/216_credential_broker_b1_admission_list_first.down.sql"),
   "utf8",
 );
+const B1_CHECK = "public.check_credential_broker_b1_admission(uuid,uuid,text[],text)";
 const verifySql = (name: string): string => readFileSync(resolve(__dirname, `../../supabase/verify/${name}.sql`), "utf8");
 
 type Scans = { list: number; members: number; personnel: number; notices: number };
@@ -705,7 +706,7 @@ describe.skipIf(!ENABLED)("credential_broker B-1 & B-11 stores (local, live data
     for (const n of Object.values(out.read)) expect(n).toBeGreaterThan(0);
   });
 
-  test("216 control: after 216's down (203's body) the same unlisted call scans the members, and a second down is refused", async () => {
+  test("216 control: after 216's down (203's body) the same unlisted call scans the members; a second down changes nothing, and a later body is refused", async () => {
     // The file is one BEGIN; ... COMMIT; transaction; this one is already open, so exactly those two lines come out.
     expect(DOWN_216.match(/^BEGIN;$/gm)).toHaveLength(1);
     expect(DOWN_216.match(/^COMMIT;$/gm)).toHaveLength(1);
@@ -716,22 +717,33 @@ describe.skipIf(!ENABLED)("credential_broker B-1 & B-11 stores (local, live data
       const u = await seedUser(t);
       const members = await memberCount(t, u.workspaceId);
       await t.unsafe(statements); // as postgres, which owns the function; service_role could not replace it
-      await t`savepoint again`;
-      const second = await t.unsafe(statements).then(
+      const body = async () => (await t<{ m: string }[]>`select md5(prosrc) as m from pg_proc where oid = ${B1_CHECK}::regprocedure`)[0].m;
+      const once = await body();
+      await t.unsafe(statements);
+      const twice = await body();
+      await t`savepoint later`;
+      // A later migration edits this body, so its comments stay. The refusal must see the edit, not the comments.
+      const [{ def }] = await t<{ def: string }[]>`select pg_get_functiondef(${B1_CHECK}::regprocedure) as def`;
+      const later = def.replace("v_member_count < 1", "v_member_count < 2");
+      const changed = later !== def;
+      await t.unsafe(later);
+      const refused = await t.unsafe(statements).then(
         () => null,
         (e: { message?: string }) => {
           rethrowIfTransient(e);
           return String(e.message);
         },
       );
-      await t`rollback to savepoint again`;
+      await t`rollback to savepoint later`;
       await t`set local role service_role`;
-      return { members, second, ...(await measureAdmission(t, u.workspaceId, u.userId)) };
+      return { members, once, twice, changed, refused, ...(await measureAdmission(t, u.workspaceId, u.userId)) };
     });
     expect(out.members).toBe(1);
     expect(out.answer).toEqual({ admit: false, condition: "workspace-not-listed" });
     expect(out.read.members).toBeGreaterThan(0);
-    expect(out.second).toMatch(/^216 down refused:/);
+    expect(out.twice).toBe(out.once);
+    expect(out.changed).toBe(true);
+    expect(out.refused).toMatch(/^216 down refused:/);
   });
 
   test("verify/203 and verify/216 run here, with the columns check_name and bad, and every row reads 0", async () => {

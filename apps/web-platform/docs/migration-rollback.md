@@ -228,17 +228,26 @@ request also:
 - deletes `216-credential-broker-b1-admission-list-first.test.ts` and
   `216-body-edits.ts` in `test/supabase-migrations/`;
 - in `test/rls-fuzz/credential-broker-b1-b11.integration.test.ts`, deletes the
-  case for an unlisted workspace and the case that runs 216's down, reduces the
-  case that runs both verify files to verify/203, and lowers that file's floor
-  in `rls-authz-fuzz.yml` from 24 to 22.
+  case for an unlisted workspace and the case that runs 216's down with what
+  only they use (`DOWN_216`, `memberCount`), reduces the case that runs both
+  verify files to verify/203, and lowers that file's floor in
+  `rls-authz-fuzz.yml` from 24 to 22, with the comments that name 216;
+- adds a dated marker to ADR-325 (amendment of 2026-12-29, #13946) and to
+  section 11 of the legitimate interest assessment of the broker stores: both
+  rely on the early check.
 
 **Fallback: run the down by hand.** Use the `psql` line under "How to run a
-down" in the section above, then read
-`verify/203_credential_broker_b1_admission_stable_cte.sql`: every row must read
-0. verify/216 reads `bad=1` from then on, by design, so a release whose
-verify-migrations job runs stops there. Follow with the forward migration
-above. Until it lands all tests stay as they are, because the test database
-still applies 216.
+down" in the section above with 216's down file, then, in place of its
+`run-verify.sh` line, from the same directory:
+
+```bash
+doppler run -p soleur -c prd -- bash -c 'psql -X "${DATABASE_URL_POOLER:-${DATABASE_URL:?neither DATABASE_URL_POOLER nor DATABASE_URL is set}}" -v ON_ERROR_STOP=1 -tA -f ../verify/203_credential_broker_b1_admission_stable_cte.sql'
+```
+
+Every row must read 0. verify/216 reads `bad=1` in two rows from then on, by
+design, so a release whose verify-migrations job runs stops there. Follow with
+the forward migration above. Until it lands all tests stay as they are, because
+the test database still applies 216.
 
 ## Emergency Deploy Blocking
 
