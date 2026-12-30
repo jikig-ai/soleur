@@ -11,8 +11,7 @@
 #
 # THE FOURTH BUCKET, terraform_state_pr_readable_soleur (#14331), has no legacy bucket of the same name. The progress
 # entries of ADR-320 say what uses it. No secret that grants write, root or production access may enter it (ADR-320
-# decision 1; reviewed under decision 4 until the gate of PR C). The Sentry state brings one client DSN
-# (sentry_key.bastion_identity), which is not in that class.
+# decision 1). Not settled: the Sentry state holds a DSN that is private on purpose. Its encryption-posture ledger row has both.
 #
 # NO doppler_secret AND NO CONSUMER HERE, by design: a consumer lands in its group's own file at
 # cutover (r2-soleur-account.test.sh refuses anything but the four buckets in this file).
@@ -29,8 +28,8 @@
 # and r2-soleur-account.test.sh edited in the same PR.
 #
 # ROLLBACK IS FIX-FORWARD, NEVER `git revert`. Reverting #13199 P2 removes the alias, the variable and
-# these blocks while the buckets stay in state bound to cloudflare.r2_soleur, so every full root plan
-# then fails with "Provider configuration not present" (and prevent_destroy no longer applies once the
+# these blocks while the buckets stay in state bound to cloudflare.r2_soleur, so every plan of
+# this root, the targeted push apply included, fails with "Provider configuration not present" (and prevent_destroy no longer applies once the
 # block is gone). A revert of #14986 alone is quiet: the push apply skips the bucket, and every full plan lists its delete with
 # prevent_destroy gone. To stop managing them: keep the alias and the variable, and replace each resource with
 # a multi-line `removed` block with `lifecycle { destroy = false }` (template: doppler-write-token.tf).
