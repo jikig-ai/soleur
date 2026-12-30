@@ -1,5 +1,5 @@
 ---
-title: "A first-match repair table read a missing line as proof that nothing happened, in three passes"
+title: "A first-match repair table was wrong in three passes, once because it read a missing line as nothing happened"
 date: 2026-12-26
 category: integration-issues
 module: factory-runner-access-token
@@ -8,7 +8,7 @@ related_issues: [14450, 14460, 14501, 14503, 14327]
 related_prs: [14742]
 ---
 
-# Learning: A first-match repair table read a missing line as proof that nothing happened
+# Learning: A first-match repair table was wrong in three passes, once because it read a missing line as nothing happened
 
 ## Problem
 
@@ -24,10 +24,13 @@ token that is dead. The table had a defect in each of three passes:
 
 ## Solution
 
-- A row that says "nothing was applied" needs positive evidence: a shown refusal, or a result file of this run that has an
-  `exit=` line and no "apply started" line. A missing file goes to the row "may have been rotated".
-- The wrapper writes each line to the result file before it prints it, so a closed terminal does not remove the evidence.
-- The three points of the last pass are on #14503 for the rehearsal PR, the first user of the table.
+- A row that says "nothing was applied" needs positive evidence: a refusal of this run (not the one that reports an earlier
+  killed run), or a result file of this run that has an `exit=` line and no "apply started" line. A missing file goes to the
+  row "may have been rotated".
+- The rows can rely on the file because the wrapper already wrote each line there before it printed it: a closed terminal does
+  not remove the evidence.
+- Still open, on #14503 for the rehearsal PR, the first user of the table: the two table points of the last pass, and one
+  sentence of the cutover runbook §3.4 that the same pass found.
 
 ## Key Insight
 
@@ -35,15 +38,15 @@ Fixing one row of a first-match table changes what every row below it receives. 
 states down once (good run, signal after it, refusal, early signal, closed pipe before and during, killed run, reboot, 4xx,
 lost answer, unchanged, changed but not live), and walk **all** of them from the top after **each** edit. For each row ask:
 
-- Does it match on something that is absent? Absence is also what a crash leaves.
+- Does it match on something that is absent? Absence is also what a crash leaves, so its action must be safe after a crash.
 - Can its condition become false again? If not, the rows below it are dead from then on.
 
 ## What the providers do (measured offline, 2026-12-26)
 
 Cloudflare 5.30.0 and Doppler 1.24.0 against a local mock, on Terraform 1.10.5 and 1.17.3:
 
-- `client_secret_version` and `previous_client_secret_expires_at` are valid only together. Neither is set at creation; both
-  are literals from the first bump on.
+- `client_secret_version` and `previous_client_secret_expires_at` are valid only together. By our choice (ruling D1)
+  neither is set at creation, and the provider then sends version 1 by itself; both are literals from the first bump on.
 - A version bump plans the token and the Doppler copy in one plan, so one apply carries both.
 - Not provable offline: whether the real API returns the new secret in the answer to the update. The wrapper compares the
   secret in the state before and after for that reason.
@@ -51,9 +54,10 @@ Cloudflare 5.30.0 and Doppler 1.24.0 against a local mock, on Terraform 1.10.5 a
 ## Session Errors
 
 1. **The table defect came back in the fix round and in the verification pass.** Recovery: rows rewritten on positive
-   evidence; the last three points moved to #14503. **Prevention:** the walk above, now a bullet in `plan-sharp-edges.md`.
+   evidence; the last pass's three wording points moved to #14503. **Prevention:** the walk above, now part of a bullet in `plan-sharp-edges.md`.
 2. **Three repo-wide ratchets were red only in CI** (credential census, `fixture-relative-assert`, `grep-q-pipe-guard`).
-   Recovery: fixed in `7d1b5734ad`. **Prevention:** covered by CI; suites chosen by changed file cannot show a ratchet.
+   Recovery: fixed in `7d1b5734ad`. They had timed out locally and were left to CI. **Prevention:** CI covers them; a
+   local timeout is "not measured", never a pass.
 3. **The ratchet-lane launcher was refused by the harness**, because its text removes its own old status files. Recovery: not
    run and not worked around; the owner was asked. **Prevention:** ask for that approval when the review starts, not at ready.
 4. **A reboot stopped nine review seats and cleared the scratch folder.** Recovery: the seats were resumed with their

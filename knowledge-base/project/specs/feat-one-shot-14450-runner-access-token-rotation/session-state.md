@@ -86,5 +86,7 @@
 - Compound: learning 2026-12-26-a-first-match-repair-table-read-a-missing-line-as-nothing-happened.md, one bullet in plan-sharp-edges.md. Archival is left to ship (it still reads decision-challenges.md).
 
 ## Ship
-- 2026-12-30: PR 14706 is merged. `main` was merged in (95c21b5872) after the owner approved the push, the ratchet lane and later ship pushes.
-- Second fix round: the docs commits after 4a784b82ba, which the first round did not read.
+- 2026-12-30: PR 14706 is merged. `main` was merged in (95c21b5872) after the owner approved the push, the ratchet lane and later pushes of this branch during ship. No production command is covered: the holds of issue 14503 stand.
+- Second fix round (docs only, base c179ef0250, the head of the last seat): two report-only seats read 329151bc7e, 0c5edec5a6 and ac7a901e60. 0 P1, 2 P2 (one point), 10 P3, all fixed in the commit after ac7a901e60. The verification seat also reads d965823c2e, which no seat had read.
+- Done on 95c21b5872: main.test.sh 349 of 349, runner-scripts.test.sh 535 of 535, battery-tag-authorship 15 of 15, preflight, net-issue-flow.
+- Still owed on the final head: ready-run-wait guards, token sweep, ratchet lane (approved, not run), CI, a new Review-Evidence comment, then ready and arm.
