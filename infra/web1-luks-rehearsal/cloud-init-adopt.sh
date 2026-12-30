@@ -36,6 +36,28 @@ EXPECTED_HEADER_SHA256='${expected_header_sha256}'
 EXPECTED_SENTINEL_SHA256='${expected_sentinel_sha256}'
 readonly BS_URL_PINNED="https://s2457081.eu-fsn-3.betterstackdata.com/"
 
+KEY_FILE=""
+HDR_FILE=""
+cleanup() {
+  local mode="$${1:-exit}"
+  if [ "$${mode}" != "startup" ]; then
+    if [ -n "$${KEY_FILE}" ] && [ -f "$${KEY_FILE}" ]; then
+      shred -u "$${KEY_FILE}" 2>/dev/null || rm -f "$${KEY_FILE}"
+    fi
+    if [ -n "$${HDR_FILE}" ] && [ -f "$${HDR_FILE}" ]; then
+      shred -u "$${HDR_FILE}" 2>/dev/null || rm -f "$${HDR_FILE}"
+    fi
+  fi
+  for _f in /var/lib/cloud/instances/*/user-data* /var/lib/cloud/instances/*/scripts/* /var/lib/cloud/instances/*/obj.pkl /var/lib/cloud/instances/*/cloud-config.txt; do
+    [ -f "$${_f}" ] || continue
+    if [ "$${mode}" = "startup" ] && [ "$${_f}" -ef "$0" ]; then
+      continue
+    fi
+    shred -u "$${_f}" 2>/dev/null || rm -f "$${_f}"
+  done
+}
+trap 'cleanup exit' EXIT
+
 if [ "$${BS_URL}" != "$${BS_URL_PINNED}" ] || [[ ! "$${HOST_LABEL}" =~ ^soleur-web1-luks-rehearsal-[0-9]+-adopt$ ]]; then
   echo "web1-luks-rehearsal adopt: refusing — ingest URL or host label does not match pinned contract" >&2
   exit 1
@@ -50,19 +72,6 @@ if [[ ! "$${EXPECTED_LUKS_UUID}" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f
   echo "web1-luks-rehearsal adopt: refusing — missing or malformed Phase A expected digests" >&2
   exit 1
 fi
-
-KEY_FILE="$(mktemp /dev/shm/rehearsal-luks-key.XXXXXX)" || { echo "adopt: mktemp KEY_FILE failed" >&2; exit 1; }
-HDR_FILE="$(mktemp /dev/shm/rehearsal-luks-hdr.XXXXXX)" || { rm -f "$${KEY_FILE}"; echo "adopt: mktemp HDR_FILE failed" >&2; exit 1; }
-cleanup() {
-  shred -u "$${KEY_FILE}" 2>/dev/null || rm -f "$${KEY_FILE}"
-  shred -u "$${HDR_FILE}" 2>/dev/null || rm -f "$${HDR_FILE}"
-  for _f in /var/lib/cloud/instances/*/user-data* /var/lib/cloud/instances/*/scripts/*; do
-    if [ -f "$${_f}" ]; then
-      shred -u "$${_f}" 2>/dev/null || rm -f "$${_f}"
-    fi
-  done
-}
-trap cleanup EXIT
 
 emit() {
   local stage="$1" level="$2" detail="$3" payload="" http_code=""
@@ -79,6 +88,12 @@ emit() {
     *) echo "adopt: emit stage=$${stage} unexpected http=$${http_code}" >&2; return 1 ;;
   esac
 }
+
+main() {
+cleanup startup
+
+KEY_FILE="$(mktemp /dev/shm/rehearsal-luks-key.XXXXXX)" || { echo "adopt: mktemp KEY_FILE failed" >&2; exit 1; }
+HDR_FILE="$(mktemp /dev/shm/rehearsal-luks-hdr.XXXXXX)" || { echo "adopt: mktemp HDR_FILE failed" >&2; exit 1; }
 
 emit start info "status=started profile=$${LUKS_MONITOR_PROFILE}" || true
 
@@ -176,6 +191,8 @@ if ! emit complete info "status=ok profile=$${LUKS_MONITOR_PROFILE} mapper=$${MA
   echo "adopt: fatal — failed to emit complete marker to Better Stack" >&2
   exit 1
 fi
-cleanup
+cleanup exit
 systemctl poweroff --no-block 2>/dev/null || echo o > /proc/sysrq-trigger
 exit 0
+}
+main "$@"

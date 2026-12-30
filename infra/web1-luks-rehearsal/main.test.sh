@@ -116,13 +116,338 @@ check_re "adopt script checks cryptsetup luksUUID" 'cryptsetup luksUUID ' "$DIR/
 check_re "adopt script checks cryptsetup luksHeaderBackup + sha256sum" 'cryptsetup luksHeaderBackup ' "$DIR/cloud-init-adopt.sh"
 check_re "seed script carries xtrace credential refusal preamble" '^case "\$-" in$' "$DIR/cloud-init-seed.sh"
 check_re "adopt script carries xtrace credential refusal preamble" '^case "\$-" in$' "$DIR/cloud-init-adopt.sh"
+check_re "seed script wraps runtime body in main()" '^main\(\) \{$' "$DIR/cloud-init-seed.sh"
+check_re "adopt script wraps runtime body in main()" '^main\(\) \{$' "$DIR/cloud-init-adopt.sh"
+check_re "seed script invokes main \"\$@\" at end" '^main "\$@"$' "$DIR/cloud-init-seed.sh"
+check_re "adopt script invokes main \"\$@\" at end" '^main "\$@"$' "$DIR/cloud-init-adopt.sh"
+check_re "seed script cleanup shreds obj.pkl and cloud-config.txt" '^[[:space:]]*for _f in .*obj\.pkl.*cloud-config\.txt' "$DIR/cloud-init-seed.sh"
+check_re "adopt script cleanup shreds obj.pkl and cloud-config.txt" '^[[:space:]]*for _f in .*obj\.pkl.*cloud-config\.txt' "$DIR/cloud-init-adopt.sh"
 check_absent_re "cloud-init scripts never enable xtrace or verbose/insecure curl" \
   '^[[:space:]]*set[[:space:]].*(-[a-z]*x|-o[[:space:]]+xtrace)|--verbose|--insecure|^[[:space:]]*curl[[:space:]].*[[:space:]]-[vk]([[:space:]]|$)' "$DIR"/cloud-init-*.sh
 
 # 6. Non-sensitive outputs check (never expose passphrase or tokens)
 check_absent_re "outputs.tf never outputs passphrases, private keys, or tokens" 'web1_rehearsal_luks\.result|rehearsal_luks\.result|private_key_pem|betterstack_logs_token|hcloud_token' "$DIR/outputs.tf"
 
-MIN_CASES=30
+# 7. Rendered syntax checks + real bash execution regression tests for cloud-init-{seed,adopt}.sh
+# Canonical copy from plugins/soleur/test/test-helpers.sh (byte-pinned by fixture-dir-operand-assert.test.sh).
+assert_fixture_dir() {
+  case "${1-}" in
+    "") printf 'FATAL: fixture dir is EMPTY; git -C "" would operate on %s\n' "$PWD" >&2; exit 2 ;;
+    */../*|*/..) printf 'FATAL: fixture dir %s contains ..; refusing\n' "$1" >&2; exit 2 ;;
+    /proc/*|/sys/*|/dev/*) printf 'FATAL: fixture dir %s is a synthetic-fs path; refusing\n' "$1" >&2; exit 2 ;;
+    /|//|/.) printf 'FATAL: fixture dir resolves to the filesystem root; refusing\n' >&2; exit 2 ;;
+    /*) : ;;
+    *)  printf 'FATAL: fixture dir %s is RELATIVE; refusing\n' "$1" >&2; exit 2 ;;
+  esac
+}
+
+EXEC_TMP="$(mktemp -d)" || { printf '[FATAL] mktemp -d failed\n' >&2; exit 2; }
+assert_fixture_dir "${EXEC_TMP}"
+trap 'rm -rf "${EXEC_TMP}"' EXIT
+
+render_rehearsal_template() {
+  local phase="$1" dst="$2" patch_dir="${3:-}" bs_url="${4:-https://s2457081.eu-fsn-3.betterstackdata.com/}"
+  local src="$DIR/cloud-init-${phase}.sh"
+  python3 - "$src" "$dst" "$phase" "$patch_dir" "$bs_url" <<'PY'
+import hashlib, sys
+
+src, dst, phase, patch_dir, bs_url = sys.argv[1:6]
+text = open(src, encoding="utf-8").read()
+
+sentinel_hex = "a" * 32
+sentinel_body = f"web1-luks-rehearsal run=1000000001 token={sentinel_hex}\n".encode("utf-8")
+header_body = b"synthetic-luks-header\n"
+exp_header_sha = hashlib.sha256(header_body).hexdigest()
+exp_sentinel_sha = hashlib.sha256(sentinel_body).hexdigest()
+
+rendered = (
+    text
+    .replace("${volume_id}", "12345")
+    .replace("${betterstack_ingest_url}", bs_url)
+    .replace("${betterstack_logs_token}", "synthTok123_abc")
+    .replace("${host_name}", f"soleur-web1-luks-rehearsal-1000000001-{phase}")
+    .replace("${run_id}", "1000000001")
+    .replace("${luks_passphrase}", "synth-passphrase-for-test-only")
+    .replace("${sentinel_hex}", sentinel_hex)
+    .replace("${expected_luks_uuid}", "11111111-2222-3333-4444-555555555555")
+    .replace("${expected_header_sha256}", exp_header_sha)
+    .replace("${expected_sentinel_sha256}", exp_sentinel_sha)
+    .replace("$${", "${")
+    .replace("%%{", "%{")
+)
+
+if patch_dir:
+    replacements = [
+        ("/var/lib/cloud/instances", f"{patch_dir}/cloud/instances"),
+        ("/dev/shm/rehearsal-luks-", f"{patch_dir}/shm/rehearsal-luks-"),
+        ("/mnt/data", f"{patch_dir}/mnt"),
+        ("/dev/disk/by-id/scsi-0HC_Volume_12345", f"{patch_dir}/dev/vol"),
+        ('if [ -b "${DEV}" ]; then', 'if [ -f "${DEV}" ]; then'),
+    ]
+    for old, new in replacements:
+        if old not in rendered:
+            raise SystemExit(f"fail-closed render patch: literal {old!r} not found in {src}")
+        rendered = rendered.replace(old, new)
+
+with open(dst, "w", encoding="utf-8") as fh:
+    fh.write(rendered)
+PY
+}
+
+for _phase in seed adopt; do
+  cases=$((cases + 1))
+  _syntax_out="${EXEC_TMP}/syntax-${_phase}.sh"
+  if render_rehearsal_template "${_phase}" "${_syntax_out}" "" && bash -n "${_syntax_out}"; then
+    pass "cloud-init-${_phase}.sh rendered template passes bash -n"
+  else
+    fail "cloud-init-${_phase}.sh rendered template failed bash -n"
+  fi
+done
+
+run_rehearsal_fixture() {
+  local phase="$1" mode="$2" out_dir="$3"
+  assert_fixture_dir "${out_dir}"
+  mkdir -p "${out_dir}/cloud/instances/i-test/scripts" "${out_dir}/shm" "${out_dir}/mnt" "${out_dir}/dev" "${out_dir}/bin"
+  printf 'user-data-secret\n' > "${out_dir}/cloud/instances/i-test/user-data.txt"
+  printf 'obj-pkl-secret\n' > "${out_dir}/cloud/instances/i-test/obj.pkl"
+  printf 'cloud-config-secret\n' > "${out_dir}/cloud/instances/i-test/cloud-config.txt"
+  printf 'sibling-script-secret\n' > "${out_dir}/cloud/instances/i-test/scripts/part-002"
+  printf 'synthetic-block-device\n' > "${out_dir}/dev/vol"
+
+  if [[ "$phase" == "adopt" ]]; then
+    printf 'web1-luks-rehearsal run=1000000001 token=%s\n' "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" > "${out_dir}/mnt/.web1-luks-rehearsal-sentinel"
+  fi
+
+  local bs_url="https://s2457081.eu-fsn-3.betterstackdata.com/"
+  if [[ "$mode" == "fail_validate" ]]; then
+    bs_url="https://example.invalid/"
+  fi
+
+  render_rehearsal_template "${phase}" "${out_dir}/cloud/instances/i-test/scripts/part-001" "${out_dir}" "${bs_url}" || return 99
+  chmod 0755 "${out_dir}/cloud/instances/i-test/scripts/part-001"
+
+  cat > "${out_dir}/bin/apt-get" <<EOF
+#!/usr/bin/env bash
+if [[ "\${1:-}" == "-o" ]]; then shift 2; fi
+if [[ "\${1:-}" == "install" ]]; then
+  ls -1 "${out_dir}/cloud/instances/i-test" "${out_dir}/cloud/instances/i-test/scripts" > "${out_dir}/apt_seen_files.txt" 2>/dev/null || true
+fi
+exit 0
+EOF
+
+  cat > "${out_dir}/bin/curl" <<EOF
+#!/usr/bin/env bash
+data=""
+while [[ \$# -gt 0 ]]; do
+  if [[ "\$1" == "--data-raw" ]]; then
+    data="\$2"
+    shift 2
+  else
+    shift
+  fi
+done
+printf '%s\n' "\${data}" >> "${out_dir}/curl_payloads.jsonl"
+printf '202'
+exit 0
+EOF
+
+  cat > "${out_dir}/bin/findmnt" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+
+  if [[ "$phase" == "adopt" ]]; then
+    cat > "${out_dir}/bin/blkid" <<'EOF'
+#!/usr/bin/env bash
+printf 'crypto_LUKS\n'
+exit 0
+EOF
+  else
+    cat > "${out_dir}/bin/blkid" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+  fi
+
+  cat > "${out_dir}/bin/cryptsetup" <<EOF
+#!/usr/bin/env bash
+sub="\${1:-}"
+shift || true
+case "\${sub}" in
+  luksFormat)
+    keyfile=""
+    while [[ \$# -gt 0 ]]; do
+      if [[ "\$1" == "--key-file" ]]; then keyfile="\$2"; shift 2; else shift; fi
+    done
+    [[ -n "\${keyfile}" && -r "\${keyfile}" ]] || exit 1
+    exit 0
+    ;;
+  luksUUID)
+    printf '11111111-2222-3333-4444-555555555555\n'
+    exit 0
+    ;;
+  luksHeaderBackup)
+    hdr=""
+    while [[ \$# -gt 0 ]]; do
+      if [[ "\$1" == "--header-backup-file" ]]; then hdr="\$2"; shift 2; else shift; fi
+    done
+    [[ -n "\${hdr}" ]] || exit 1
+    printf 'synthetic-luks-header\n' > "\${hdr}"
+    exit 0
+    ;;
+  open)
+    if [[ "${mode}" == "fail_crypt" ]]; then
+      exit 1
+    fi
+    keyfile=""
+    while [[ \$# -gt 0 ]]; do
+      if [[ "\$1" == "--key-file" ]]; then keyfile="\$2"; shift 2; else shift; fi
+    done
+    [[ -n "\${keyfile}" && -r "\${keyfile}" ]] || exit 1
+    exit 0
+    ;;
+  close)
+    exit 0
+    ;;
+  *)
+    exit 1
+    ;;
+esac
+EOF
+
+  cat > "${out_dir}/bin/mkfs.ext4" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+  cat > "${out_dir}/bin/mount" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+  cat > "${out_dir}/bin/umount" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+
+  cat > "${out_dir}/bin/systemctl" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "${out_dir}/systemctl_calls.txt"
+if [[ -e "${out_dir}/cloud/instances/i-test/scripts/part-001" ]]; then
+  printf 'part001_exists=yes\n' > "${out_dir}/systemctl_state.txt"
+else
+  printf 'part001_exists=no\n' > "${out_dir}/systemctl_state.txt"
+fi
+exit 0
+EOF
+
+  chmod 0755 "${out_dir}/bin/"*
+  PATH="${out_dir}/bin:${PATH}" bash "${out_dir}/cloud/instances/i-test/scripts/part-001" > "${out_dir}/stdout.log" 2> "${out_dir}/stderr.log"
+}
+
+# Seed happy path + mid-run failure
+SEED_OK_DIR="${EXEC_TMP}/seed-ok"
+SEED_OK_RC=0
+run_rehearsal_fixture "seed" "ok" "${SEED_OK_DIR}" || SEED_OK_RC=$?
+
+cases=$((cases + 1))
+if [[ "$SEED_OK_RC" -eq 0 ]] && \
+   [[ -f "${SEED_OK_DIR}/curl_payloads.jsonl" ]] && \
+   grep -q 'phase=seed run_id=1000000001 stage=start status=started' "${SEED_OK_DIR}/curl_payloads.jsonl" && \
+   grep -q 'phase=seed run_id=1000000001 stage=complete status=ok ' "${SEED_OK_DIR}/curl_payloads.jsonl" && \
+   [[ -f "${SEED_OK_DIR}/systemctl_calls.txt" ]] && \
+   [[ "$(cat "${SEED_OK_DIR}/systemctl_calls.txt")" == "poweroff --no-block" ]] && \
+   [[ -f "${SEED_OK_DIR}/systemctl_state.txt" ]] && \
+   [[ "$(cat "${SEED_OK_DIR}/systemctl_state.txt")" == "part001_exists=no" ]]; then
+  pass "seed happy path executes systemctl poweroff --no-block after cleanup shreds \$0"
+else
+  fail "seed happy path failed (rc=${SEED_OK_RC}, systemctl=$(cat "${SEED_OK_DIR}/systemctl_calls.txt" 2>/dev/null || echo missing), state=$(cat "${SEED_OK_DIR}/systemctl_state.txt" 2>/dev/null || echo missing))"
+fi
+
+cases=$((cases + 1))
+if [[ -f "${SEED_OK_DIR}/apt_seen_files.txt" ]] && \
+   ! grep -Eq '^(user-data\.txt|obj\.pkl|cloud-config\.txt|part-002)$' "${SEED_OK_DIR}/apt_seen_files.txt" && \
+   grep -qx 'part-001' "${SEED_OK_DIR}/apt_seen_files.txt"; then
+  pass "seed shreds user-data, obj.pkl, cloud-config.txt, and sibling scripts before apt-get while preserving \$0"
+else
+  fail "seed pre-apt-get shred order failed (seen=$(tr '\n' ',' < "${SEED_OK_DIR}/apt_seen_files.txt" 2>/dev/null || echo missing))"
+fi
+
+SEED_FAIL_DIR="${EXEC_TMP}/seed-fail"
+SEED_FAIL_RC=0
+run_rehearsal_fixture "seed" "fail_crypt" "${SEED_FAIL_DIR}" || SEED_FAIL_RC=$?
+
+cases=$((cases + 1))
+if [[ "$SEED_FAIL_RC" -ne 0 ]] && \
+   [[ ! -f "${SEED_FAIL_DIR}/systemctl_calls.txt" ]] && \
+   [[ -z "$(find "${SEED_OK_DIR}/cloud/instances/i-test" "${SEED_OK_DIR}/shm" "${SEED_FAIL_DIR}/cloud/instances/i-test" "${SEED_FAIL_DIR}/shm" -type f 2>/dev/null)" ]]; then
+  pass "seed leaves zero instance or /dev/shm files on happy-path and mid-run failure exits"
+else
+  fail "seed exit hygiene failed (fail_rc=${SEED_FAIL_RC})"
+fi
+
+# Adopt happy path + mid-run failure
+ADOPT_OK_DIR="${EXEC_TMP}/adopt-ok"
+ADOPT_OK_RC=0
+run_rehearsal_fixture "adopt" "ok" "${ADOPT_OK_DIR}" || ADOPT_OK_RC=$?
+
+cases=$((cases + 1))
+if [[ "$ADOPT_OK_RC" -eq 0 ]] && \
+   [[ -f "${ADOPT_OK_DIR}/curl_payloads.jsonl" ]] && \
+   grep -q 'phase=adopt run_id=1000000001 stage=start status=started profile=primary' "${ADOPT_OK_DIR}/curl_payloads.jsonl" && \
+   grep -q 'phase=adopt run_id=1000000001 stage=complete status=ok profile=primary mapper=/dev/mapper/workspaces ' "${ADOPT_OK_DIR}/curl_payloads.jsonl" && \
+   grep -q 'luks_uuid_match=true header_sha256_match=true sentinel_sha256_match=true' "${ADOPT_OK_DIR}/curl_payloads.jsonl" && \
+   [[ -f "${ADOPT_OK_DIR}/systemctl_calls.txt" ]] && \
+   [[ "$(cat "${ADOPT_OK_DIR}/systemctl_calls.txt")" == "poweroff --no-block" ]] && \
+   [[ -f "${ADOPT_OK_DIR}/systemctl_state.txt" ]] && \
+   [[ "$(cat "${ADOPT_OK_DIR}/systemctl_state.txt")" == "part001_exists=no" ]]; then
+  pass "adopt happy path executes systemctl poweroff --no-block after cleanup shreds \$0"
+else
+  fail "adopt happy path failed (rc=${ADOPT_OK_RC}, systemctl=$(cat "${ADOPT_OK_DIR}/systemctl_calls.txt" 2>/dev/null || echo missing), state=$(cat "${ADOPT_OK_DIR}/systemctl_state.txt" 2>/dev/null || echo missing))"
+fi
+
+cases=$((cases + 1))
+if [[ -f "${ADOPT_OK_DIR}/apt_seen_files.txt" ]] && \
+   ! grep -Eq '^(user-data\.txt|obj\.pkl|cloud-config\.txt|part-002)$' "${ADOPT_OK_DIR}/apt_seen_files.txt" && \
+   grep -qx 'part-001' "${ADOPT_OK_DIR}/apt_seen_files.txt"; then
+  pass "adopt shreds user-data, obj.pkl, cloud-config.txt, and sibling scripts before apt-get while preserving \$0"
+else
+  fail "adopt pre-apt-get shred order failed (seen=$(tr '\n' ',' < "${ADOPT_OK_DIR}/apt_seen_files.txt" 2>/dev/null || echo missing))"
+fi
+
+ADOPT_FAIL_DIR="${EXEC_TMP}/adopt-fail"
+ADOPT_FAIL_RC=0
+run_rehearsal_fixture "adopt" "fail_crypt" "${ADOPT_FAIL_DIR}" || ADOPT_FAIL_RC=$?
+
+cases=$((cases + 1))
+if [[ "$ADOPT_FAIL_RC" -ne 0 ]] && \
+   [[ ! -f "${ADOPT_FAIL_DIR}/systemctl_calls.txt" ]] && \
+   [[ -z "$(find "${ADOPT_OK_DIR}/cloud/instances/i-test" "${ADOPT_OK_DIR}/shm" "${ADOPT_FAIL_DIR}/cloud/instances/i-test" "${ADOPT_FAIL_DIR}/shm" -type f 2>/dev/null)" ]]; then
+  pass "adopt leaves zero instance or /dev/shm files on happy-path and mid-run failure exits"
+else
+  fail "adopt exit hygiene failed (fail_rc=${ADOPT_FAIL_RC})"
+fi
+
+# Early validation failure hygiene for both seed and adopt
+SEED_VAL_DIR="${EXEC_TMP}/seed-val"
+SEED_VAL_RC=0
+run_rehearsal_fixture "seed" "fail_validate" "${SEED_VAL_DIR}" || SEED_VAL_RC=$?
+
+ADOPT_VAL_DIR="${EXEC_TMP}/adopt-val"
+ADOPT_VAL_RC=0
+run_rehearsal_fixture "adopt" "fail_validate" "${ADOPT_VAL_DIR}" || ADOPT_VAL_RC=$?
+
+cases=$((cases + 1))
+if [[ "$SEED_VAL_RC" -eq 1 ]] && \
+   [[ "$ADOPT_VAL_RC" -eq 1 ]] && \
+   [[ ! -f "${SEED_VAL_DIR}/systemctl_calls.txt" ]] && \
+   [[ ! -f "${ADOPT_VAL_DIR}/systemctl_calls.txt" ]] && \
+   ! grep -qi 'unbound variable' "${SEED_VAL_DIR}/stderr.log" "${ADOPT_VAL_DIR}/stderr.log" && \
+   [[ -z "$(find "${SEED_VAL_DIR}/cloud/instances/i-test" "${SEED_VAL_DIR}/shm" "${ADOPT_VAL_DIR}/cloud/instances/i-test" "${ADOPT_VAL_DIR}/shm" -type f 2>/dev/null)" ]]; then
+  pass "early validation failure shreds all cloud-init artifacts cleanly with zero unbound-variable errors"
+else
+  fail "early validation failure hygiene failed (seed_rc=${SEED_VAL_RC}, adopt_rc=${ADOPT_VAL_RC})"
+fi
+
+MIN_CASES=48
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf '[FATAL] case count %d below MIN_CASES %d\n' "$cases" "$MIN_CASES" >&2
   exit 1

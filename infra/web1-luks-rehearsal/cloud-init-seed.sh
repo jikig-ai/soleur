@@ -30,6 +30,28 @@ RUN_ID='${run_id}'
 SENTINEL_HEX='${sentinel_hex}'
 readonly BS_URL_PINNED="https://s2457081.eu-fsn-3.betterstackdata.com/"
 
+KEY_FILE=""
+HDR_FILE=""
+cleanup() {
+  local mode="$${1:-exit}"
+  if [ "$${mode}" != "startup" ]; then
+    if [ -n "$${KEY_FILE}" ] && [ -f "$${KEY_FILE}" ]; then
+      shred -u "$${KEY_FILE}" 2>/dev/null || rm -f "$${KEY_FILE}"
+    fi
+    if [ -n "$${HDR_FILE}" ] && [ -f "$${HDR_FILE}" ]; then
+      shred -u "$${HDR_FILE}" 2>/dev/null || rm -f "$${HDR_FILE}"
+    fi
+  fi
+  for _f in /var/lib/cloud/instances/*/user-data* /var/lib/cloud/instances/*/scripts/* /var/lib/cloud/instances/*/obj.pkl /var/lib/cloud/instances/*/cloud-config.txt; do
+    [ -f "$${_f}" ] || continue
+    if [ "$${mode}" = "startup" ] && [ "$${_f}" -ef "$0" ]; then
+      continue
+    fi
+    shred -u "$${_f}" 2>/dev/null || rm -f "$${_f}"
+  done
+}
+trap 'cleanup exit' EXIT
+
 if [ "$${BS_URL}" != "$${BS_URL_PINNED}" ] || [[ ! "$${HOST_LABEL}" =~ ^soleur-web1-luks-rehearsal-[0-9]+-seed$ ]]; then
   echo "web1-luks-rehearsal seed: refusing — ingest URL or host label does not match pinned contract" >&2
   exit 1
@@ -38,19 +60,6 @@ if [ -z "$${BS_TOKEN}" ] || [[ ! "$${BS_TOKEN}" =~ ^[A-Za-z0-9._~+/=-]+$ ]]; the
   echo "web1-luks-rehearsal seed: refusing — invalid or empty Better Stack ingest token" >&2
   exit 1
 fi
-
-KEY_FILE="$(mktemp /dev/shm/rehearsal-luks-key.XXXXXX)" || { echo "seed: mktemp KEY_FILE failed" >&2; exit 1; }
-HDR_FILE="$(mktemp /dev/shm/rehearsal-luks-hdr.XXXXXX)" || { rm -f "$${KEY_FILE}"; echo "seed: mktemp HDR_FILE failed" >&2; exit 1; }
-cleanup() {
-  shred -u "$${KEY_FILE}" 2>/dev/null || rm -f "$${KEY_FILE}"
-  shred -u "$${HDR_FILE}" 2>/dev/null || rm -f "$${HDR_FILE}"
-  for _f in /var/lib/cloud/instances/*/user-data* /var/lib/cloud/instances/*/scripts/*; do
-    if [ -f "$${_f}" ]; then
-      shred -u "$${_f}" 2>/dev/null || rm -f "$${_f}"
-    fi
-  done
-}
-trap cleanup EXIT
 
 emit() {
   local stage="$1" level="$2" detail="$3" payload="" http_code=""
@@ -67,6 +76,12 @@ emit() {
     *) echo "seed: emit stage=$${stage} unexpected http=$${http_code}" >&2; return 1 ;;
   esac
 }
+
+main() {
+cleanup startup
+
+KEY_FILE="$(mktemp /dev/shm/rehearsal-luks-key.XXXXXX)" || { echo "seed: mktemp KEY_FILE failed" >&2; exit 1; }
+HDR_FILE="$(mktemp /dev/shm/rehearsal-luks-hdr.XXXXXX)" || { echo "seed: mktemp HDR_FILE failed" >&2; exit 1; }
 
 emit start info "status=started" || true
 
@@ -170,6 +185,8 @@ if ! emit complete info "status=ok attach_seconds=$${ATTACH_SECONDS} automount_o
   echo "seed: fatal — failed to emit complete marker to Better Stack" >&2
   exit 1
 fi
-cleanup
+cleanup exit
 systemctl poweroff --no-block 2>/dev/null || echo o > /proc/sysrq-trigger
 exit 0
+}
+main "$@"
