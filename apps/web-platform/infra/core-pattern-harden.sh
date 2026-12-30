@@ -7,11 +7,12 @@
 # value from the drop-ins the next boot will read.
 #
 # Runs as root from terraform_data.core_pattern_harden (web-1), .core_pattern_harden_web2 and
-# soleur-host-bootstrap.sh (fresh hosts). Prints ONE line on stdout; everything else goes to
-# stderr. Never prints the raw pattern or a dump's file name, and never deletes a dump.
+# soleur-host-bootstrap.sh (fresh hosts). Prints ONE line on stdout, without the raw pattern or a
+# dump's file name. Everything else goes to stderr, where a failed systemd-sysctl may name the
+# value it could not write. Never deletes a dump.
 #
-# To undo it, ship a forward change to this script. A revert leaves the drop-in and the mask on
-# the hosts. Tests: ci-deploy-broker-probes.test.sh, which redirects every path below.
+# To undo it, ship a forward change to this script; ADR-325 "Undoing it" has the steps. A revert
+# leaves the drop-in and the mask on the hosts. Tests: ci-deploy-broker-probes.test.sh, which redirects every path below.
 set -euo pipefail
 export LC_ALL=C
 

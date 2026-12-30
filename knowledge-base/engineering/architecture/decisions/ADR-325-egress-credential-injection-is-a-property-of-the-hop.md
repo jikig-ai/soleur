@@ -534,19 +534,23 @@ Takes effect on the merge of the re-pin pull request (#14883); void if it does n
 
 ## Amendment — 2026-12-30 (#13946 Gate B-3): the web hosts pipe no crash dumps
 
-Status: adopting. In force once a comment on #13946 records both web hosts at `core_dump_posture_probe status=ok` on a deploy that started after the apply. Appended; two sentences above carry a marker of PR #14987. Rulings: CTO R1 to R4 and R8 of 2026-12-30, in `decision-challenges.md` in the spec directory of the branch `feat-one-shot-broker-host-prep-11637`.
+Status: adopting. In force once a comment on #13946 records both web hosts at `core_dump_posture_probe status=ok` on a deploy that started after the apply. Appended; two sentences above carry a marker of PR #14987. Rulings: CTO R1 to R4, R8 and R14 to R24 of 2026-12-30, in `decision-challenges.md` in the spec directory of the branch `feat-one-shot-broker-host-prep-11637`.
 
 **Why.** The hook and the injector run with a core limit of 0. The kernel ignores that limit when `kernel.core_pattern` starts with `|` or `@`, and Ubuntu's `apport` sets a pipe. Both web hosts read `core_pattern_piped=true` on every deploy, so a crash of either process could have written credentials to the host disk.
 
-**Decision.** Every web host holds `kernel.core_pattern=/nonexistent/core`. `apps/web-platform/infra/core-pattern-harden.sh` stops and masks `apport`, applies the value from the drop-ins the next boot reads, and exits 0 only if the kernel holds exactly that value. The two running hosts get it through `terraform_data.core_pattern_harden` and its web-2 twin; a fresh host gets the same bytes from the image.
+**Decision.** Every web host holds `kernel.core_pattern=/nonexistent/core`. `apps/web-platform/infra/core-pattern-harden.sh` stops and masks `apport`, applies the value from the drop-ins the next boot reads, and exits 0 only if the kernel holds exactly that value. The two running hosts get it through `terraform_data.core_pattern_harden` and its web-2 twin; a fresh host gets the same bytes from the image. At each deploy, `core_dump_posture_probe` prints `status=ok` only for exactly this value and two core limits of 0. This covers the web hosts only; the other hosts are tracked in #15007.
 
 **It is host-wide.** All crash dumps on a web host are lost, not only the broker's. A crash there leaves its log lines and exit code, and nothing else.
 
-**A fresh host only reports a failure.** The bootstrap sends a warning and goes on, because stopping the boot would cost availability while the broker is off. This flips before the flag first reads 1: from then on a host without a current `status=ok` must not run brokered sessions.
+**A fresh host only reports a failure.** The bootstrap sends a warning and goes on, because stopping the boot would cost availability while the broker is off. This flips before the flag first reads 1: from then on a host without a current `core_dump_posture_probe status=ok` must not run brokered sessions. A fresh host has no such line until its first deploy; before that, `scripts/sentry-issue.sh --host-events <host_name> --stage core_pattern_harden` reads what its bootstrap reported, and no row means not measured.
 
 **Residual.** If `/nonexistent` is ever created on a host or inside a container, a process with a non-zero core limit would write its dump there. The script refuses to run on a host where it exists.
 
-**Undoing it** takes a forward change to the script. Reverting the pull request leaves the drop-in and the mask on the hosts. The broker must be off first.
+If masking apport fails, the script exits 1 and the live value can stay `core` until a later successful run or a reboot. The core limit still protects the hook and the injector; another process could write a dump in its working folder, which the script does not count.
+
+**Existing dumps.** This change deletes no existing dump; the apply log counts them. Upstream apport removes files in `/var/crash` after about 7 days and in its coredump folder after 3. This was not verified on our hosts, so do not rely on it.
+
+**Undoing it** takes a forward change to the script. Reverting the pull request leaves the drop-in and the mask on the hosts. The broker must be off first. The change removes the drop-in, runs `systemd-sysctl --prefix=kernel.core_pattern`, writes a named default if the value has not changed, unmasks apport and starts it where it is installed, and reads the value back. The two Terraform resources go in a later pull request, after both hosts read back.
 
 **Rejected.**
 

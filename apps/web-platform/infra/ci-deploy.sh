@@ -1072,6 +1072,8 @@ broker_mirror_env_check() {
 # Reads container PID 1 Max core file size via bounded docker exec and classifies host
 # core_pattern strictly as piped=true|false|unknown without ever emitting raw host text. The field
 # covers sockets too: for a leading `|` or `@` the kernel ignores the core size limit.
+# status=ok needs both limits at 0 and exactly the value core-pattern-harden.sh sets. So warn with
+# 0, 0 and piped=false means one thing: a plain path that is not ours.
 # Non-blocking (`|| true` at call site, always returns 0; wg-dark-launch-deploy-gates).
 core_dump_posture_probe() {
   local container="${PROD_CONTAINER:-soleur-web-platform}"
@@ -1102,7 +1104,7 @@ core_dump_posture_probe() {
     fi
   fi
 
-  if [[ "$soft" == "0" && "$hard" == "0" && "$piped" == "false" ]]; then
+  if [[ "$soft" == "0" && "$hard" == "0" && "$raw_pattern" == /nonexistent/core ]]; then
     status="ok"
   fi
 
@@ -1113,8 +1115,9 @@ core_dump_posture_probe() {
 }
 
 # Memory of the OUTGOING production container, read once per deploy (#13946 R16 baseline).
-# Bounds: at most 3,072 MiB working set, at least 1,024 MiB available on the host. Report-only: a
-# breach prints status=warn and never fails the deploy. Closed grammar: every value is digits or
+# Bounds: at most 3,072 MiB working set, at least 1,024 MiB available on the host. An OOM kill, a
+# restart or a missing field also gives status=warn; none of them fails the deploy. peak_mib counts
+# page cache and working_set_mib does not, so the two are not comparable. Closed grammar: every value is digits or
 # `unknown`, `read=` says why one is missing, and no docker or cgroup text is ever printed.
 #
 # The call site is `( container_memory_probe ) || true`, unlike the probes above: this one does

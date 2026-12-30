@@ -137,7 +137,8 @@ const EXCLUSION_ALLOWLIST = new Set<string>([...HOST_KERNEL_MARKER_INSTALLERS]);
 // #12167 PR-G: raised 22 -> 24 for terraform_data.nonlocal_bind_sysctl and terraform_data.nonlocal_bind_sysctl_web2 (server.tf).
 // #12007: raised 24 -> 26 for terraform_data.host_kernel_marker_install and terraform_data.host_kernel_marker_install_web2 (server.tf).
 // #13311: raised 26 -> 27 for terraform_data.disk_monitor_install_web2 (server.tf).
-const MIN_SSH_PROVISIONED = 28;
+// #13946: raised 28 -> 40, the measured size of the set, after core_pattern_harden and its web-2 twin.
+const MIN_SSH_PROVISIONED = 40;
 
 interface TerraformDataResource {
   name: string;
@@ -317,6 +318,13 @@ describe("terraform -target parity — current state is covered", () => {
 
   test("disk_monitor_install and its web-2 twin are SSH-provisioned and targeted by apply-web-platform-infra.yml (#13311)", () => {
     for (const n of ["disk_monitor_install", "disk_monitor_install_web2"]) {
+      expect(sshProvisioned).toContain(n);
+      expect(webPlatformTargets.has(n)).toBe(true);
+    }
+  });
+
+  test("core_pattern_harden and its web-2 twin are SSH-provisioned and targeted by apply-web-platform-infra.yml (#13946)", () => {
+    for (const n of ["core_pattern_harden", "core_pattern_harden_web2"]) {
       expect(sshProvisioned).toContain(n);
       expect(webPlatformTargets.has(n)).toBe(true);
     }
@@ -9334,11 +9342,12 @@ function scriptConst(scriptText: string, name: string): number {
  * larger true value makes the guard more permissive. It also was not a p95 — it was the maximum of
  * six samples, mislabelled. Re-measured over the 42 most recent merge applies that reached the ARM
  * step (8–111 s; nearest-rank p95 at n = 42 is 81 s), and the ladder deliberately uses the MAX.
- * The value is read from the measurement log's machine-readable pin, so the two cannot drift.
+ * The value is read from the measurement log's machine-readable pin, so the two cannot drift. The log is
+ * append-only, so the LAST pin of a name counts.
  */
 function pinnedFromMeasurements(name: string): number {
   const md = readFileSync(SPEC_MEASUREMENTS, "utf8");
-  const m = new RegExp(`LADDER-PIN:\\s*${name}=(\\d+)\\b`).exec(md);
+  const m = [...md.matchAll(new RegExp(`LADDER-PIN:\\s*${name}=(\\d+)\\b`, "g"))].at(-1);
   if (!m) throw new Error(`measurements.md carries no LADDER-PIN for ${name}`);
   return Number(m[1]);
 }
@@ -9759,7 +9768,7 @@ describe("the ARM gate's deadlines fit its job", () => {
       "the notify job",
     );
     const mutexMin = (preflightS + jobS + notifyS) / 60;
-    expect(mutexMin).toBe(67);
+    expect(mutexMin).toBe(68);
     // Every comment line in the file that states an ADDITIVE minute sum. There are three copies —
     // the apply header, the notify-apply-failure header, and the registry_luks_recut accounting
     // paragraph 1,300 lines away — and they used to be able to drift apart silently.
@@ -9902,7 +9911,7 @@ describe("Guard 2 mutation battery (#7587)", () => {
   const VERIFY_SRC = readFileSync(VERIFY_TUNNEL_SCRIPT, "utf8");
 
   test("control: the SHIPPED ladder is clean, read live from the workflow", () => {
-    expect(JOB_S).toBe(61 * 60);
+    expect(JOB_S).toBe(62 * 60);
     expect(STEP_S).toBe(47 * 60);
     // 60 s pickup + 2 × 10 s between the 3 reads + 3 × the probe's --max-time 15, parsed from the verify script.
     expect(T.d13S).toBe(125);
@@ -9911,15 +9920,16 @@ describe("Guard 2 mutation battery (#7587)", () => {
 
   test("D13 RED: the pre-#14073 59-minute job reds once D13 is priced, and only because of D13", () => {
     // Review round Q7: D13 took 125 s out of (2)'s 39 s of slack. Dropping the term is what kept 59 min green.
-    const v = ladderViolations(59 * 60, STEP_S, REAL_DEADLINES, T);
+    // The pre-gate term is the one of that day (111 s), so D13 is the only difference.
+    const v = ladderViolations(59 * 60, STEP_S, REAL_DEADLINES, { ...T, maxPreGateS: 111 });
     expect(v.some((x) => x.includes(`D13 pickup wait ${T.d13S}s`))).toBe(true);
-    expect(ladderViolations(59 * 60, STEP_S, REAL_DEADLINES, { ...T, d13S: 0 })).toEqual([]);
+    expect(ladderViolations(59 * 60, STEP_S, REAL_DEADLINES, { ...T, maxPreGateS: 111, d13S: 0 })).toEqual([]);
   });
 
   test("D13 parse RED: a longer pickup wait or a fourth read in the SCRIPT reds the shipped job, and a missing term fails closed", () => {
-    const longer = VERIFY_SRC.replace(/^(\s*)sleep 60$/m, "$1sleep 100");
+    const longer = VERIFY_SRC.replace(/^(\s*)sleep 60$/m, "$1sleep 120");
     expect(longer).not.toBe(VERIFY_SRC);
-    expect(d13PickupWaitS(longer)).toBe(T.d13S + 40);
+    expect(d13PickupWaitS(longer)).toBe(T.d13S + 60);
     expect(ladderViolations(JOB_S, STEP_S, REAL_DEADLINES, { ...T, d13S: d13PickupWaitS(longer) }).length).toBeGreaterThan(0);
     const more = VERIFY_SRC.replace(/for check in 1 2 3; do/, "for check in 1 2 3 4; do").replace(/-eq 3 \]\] \|\| sleep/, "-eq 4 ]] || sleep");
     expect(more).not.toBe(VERIFY_SRC);
@@ -10166,7 +10176,7 @@ describe("Guard 2 mutation battery (#7587)", () => {
 
   test("H4 PASS: a non-canonical step ceiling that still satisfies the inequality MUST NOT red", () => {
     // The contract is the inequality, not a literal. 2800 s (46 min 40 s) is not what ships and is fine: it covers the
-    // 2790 s of work and leaves the job its 321 s of pre- and post-gate room.
+    // 2790 s of work and leaves the job its room before and after the gate.
     expect(ladderViolations(JOB_S, 2800, REAL_DEADLINES, T)).toEqual([]);
   });
 
@@ -10178,7 +10188,7 @@ describe("Guard 2 mutation battery (#7587)", () => {
   test("H6 RED: an unpinned pre-gate measurement fails closed rather than defaulting", () => {
     // The old `const P95_PRE_GATE_S = 111` failed OPEN: a larger true value made the guard more
     // permissive and nothing cross-checked it against the measurement log.
-    expect(pinnedFromMeasurements("MAX_PRE_GATE_S")).toBe(111);
+    expect(pinnedFromMeasurements("MAX_PRE_GATE_S")).toBe(165);
     expect(() => pinnedFromMeasurements("NO_SUCH_PIN")).toThrow(/no LADDER-PIN/);
   });
 });

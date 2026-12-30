@@ -267,7 +267,9 @@ jobs:
     #       (deadline_i + poll_interval + (3 + rollback_attempts) × curl_max_time)
     #       → 2820 ≥ (200+440+200+440+200+300+300+30) + 8 × 85 = 2110 + 680 = 2790      ✓ slack 30 s
     #   (2) job_timeout − arm_step_timeout ≥ max(pre-gate) + D13 pickup wait + bridge step cap + post-gate budget
-    #       → 3660 − 2820 = 840 ≥ 111 + 125 + 360 + 210 = 806                   ✓ slack 34 s
+    #       → 3720 − 2820 = 900 ≥ 165 + 125 + 360 + 210 = 860                   ✓ slack 40 s
+    #   (2026-12-30, PR #14987: the pre-gate maximum was re-measured at 143 s, plus 22 s for the new web-2 provisioner.
+    #    61 -> 62 min; rationale addendum dated 2026-12-30.)
     #   (2026-12-13, #14073 / #13782 D13: the tunnel verify now waits 60 s for the connector to pick up a config push, then
     #    makes 3 deploy-status reads 10 s apart, each --max-time 15: 60 + 2 × 10 + 3 × 15 = 125 s before the ARM step,
     #    on top of the measured pre-gate maximum (measured before D13). Parsed from verify-tunnel-ingress-origin.sh by the
@@ -278,8 +280,8 @@ jobs:
     #    measured pre-gate maximum, so a slow bridge cannot eat the ARM step's room. 53 -> 59 min.)
     #   (2026-10-22, #10455 b: two web-bash-synthetic arms at 300 s each took the ladder from 2020 < 2100 < 2460 to 2790 < 2820 < 3180;
     #    runbooks/apply-web-platform-infra-job-rationale.md carries the dated addendum.)
-    #   Mutex sum (three push-chain jobs): preflight 1 + apply 61 + notify-apply-failure 5 = 67 min.
-    timeout-minutes: 61
+    #   Mutex sum (three push-chain jobs): preflight 1 + apply 62 + notify-apply-failure 5 = 68 min.
+    timeout-minutes: 62
     # No `environment:` reviewer gate. PR #4220 removed it: the per-apply
     # reviewer click was duplicative friction on top of the PR-merge gate,
     # and was blocking apply runs for up to 13h (#4204 on 2026-05-20). The
@@ -1271,7 +1273,7 @@ jobs:
         if: always() && steps.ssh_token_gate.outputs.ssh_apply_skip != 'true'
         # STEP-LEVEL CEILING (#7587), the lower rung of the ladder documented on the job's own
         # `timeout-minutes` above: 2790 (the script's worst-case wall clock) < 2820 (this step)
-        # < 3660 (the job, 61 min since #13782 D13). It is what makes an over-running ARM gate fail INSIDE the job — where
+        # < 3720 (the job, 62 min since PR #14987). It is what makes an over-running ARM gate fail INSIDE the job — where
         # the `if: always()` re-pause sweep below and the post-apply summary still run — instead
         # of being cancelled WITH the job, which is #7587's shape: the in-script rollback never
         # runs and a heartbeat is left unpaused-and-unfed until its grace window expires and it
@@ -1421,7 +1423,7 @@ jobs:
     runs-on: ubuntu-24.04
     # Bounds the fleet-mutex hold this job adds; GitHub's default is 360 minutes. The
     # `concurrency` group is WORKFLOW-level, so the run-level worst case is the SUM across every
-    # job that can execute on a push, chained by `needs:`: preflight 1 + apply 61 + this 5 = 67 min.
+    # job that can execute on a push, chained by `needs:`: preflight 1 + apply 62 + this 5 = 68 min.
     # `preflight` is counted — it was omitted from the earlier "40 min" arithmetic, which was 41.
     # Pinned to exactly 5 by the guard suite (raising it silently falsifies all three copies of the
     # sum, so the guard asserts the literal rather than a ceiling).
@@ -3048,7 +3050,7 @@ jobs:
 
   # Selected by `-f apply_target=registry-luks-recut` (#6929, ADR-096 amendment 2026-07-24).
   # Rationale: knowledge-base/engineering/operations/runbooks/apply-web-platform-infra-job-rationale.md §registry_luks_recut (test-anchored lines kept below)
-  # preflight 1 + apply 61 + notify 5 = 67 min rather than 15. (`preflight` is chained by `needs:`
+  # preflight 1 + apply 62 + notify 5 = 68 min rather than 15. (`preflight` is chained by `needs:`
   registry_luks_recut:
     environment: infra-privileged
     if: github.event_name == 'workflow_dispatch' && inputs.apply_target == 'registry-luks-recut'

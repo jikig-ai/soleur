@@ -617,3 +617,17 @@ alert propagates into whatever the operator does next.
 | **AC8** CI green on every bound suite | **MET locally; CI not run** | §6.1. `scripts/test-all.sh` refused with rc 4 (subagent) by design; the parent runs the full gate. |
 | **AC9** ADR-117 amendment + `model.c4` edge | **MET** | `### Amendment (2026-08-20, #7587)` in ADR-117 naming both items; `github -> betterstack` now names the ARM gate's `PATCH /api/v2/heartbeats/<id>` under `DOPPLER_TOKEN_WEB_ARM`. `model.likec4.json` regenerated; c4 suites green. |
 | **AC10** post-merge `manual-rerun` dispatch, ARM step < 60 s | **NOT DONE — out of scope for this phase** | Phase 7 belongs to `/ship`, which the parent controls. Nothing here asserts it. |
+
+## Addendum — 2026-12-30 (PR #14987): the pre-gate maximum, measured again
+
+The 111 s in §0.3 no longer holds. Over 23 recent merge applies the largest pre-gate time was **143 s** (run
+52424095099). Pre-gate time here is (ARM step start − job start) − bridge step − `Verify tunnel ingress origins` step,
+because the ladder prices those two steps on their own.
+
+PR #14987 adds two provisioners before the ARM step (`core_pattern_harden` and its web-2 twin). They overlap, and a web-2
+provisioner took 22 s in the same run. The pin is 143 + 22 = 165 s: a bound, not a forecast. Measure again when a run is
+above it.
+
+<!-- LADDER-PIN: MAX_PRE_GATE_S=165 -->
+
+The guard reads the last pin of a name, so §0.3 stays as written.

@@ -10,7 +10,7 @@
 #   - C3: broker_mirror_env_check enabled with key (CRLF + comments -> status=ok, secret redaction)
 #   - C4: broker_mirror_env_check docker --env-file last-entry-wins, whitespace trim, unset & other
 #   - C5: broker_mirror_env_check fail-open when logger exits non-zero under set -euo pipefail
-#   - C6: core_dump_posture_probe clean posture (Max core file size 0 0 + core_pattern=core -> status=ok, strict argv)
+#   - C6: core_dump_posture_probe clean posture (Max core file size 0 0 + core_pattern=/nonexistent/core -> status=ok, strict argv)
 #   - C7: core_dump_posture_probe warn posture (1048576 unlimited + piped core_pattern -> status=warn, raw text redacted)
 #   - C8: core_dump_posture_probe zero limits + piped core_pattern -> status=warn (second-member discrimination)
 #   - C9: core_dump_posture_probe docker exec timeout/missing file -> unknown + ADR-323 metachar/64-hex sanitization
@@ -74,6 +74,9 @@ extract_fn() { # <script> <fn_name>
   fi
   awk -v fn="$2" '$0 ~ "^" fn "\\(\\) \\{$" { f=1 } f { print } f && /^}$/ { exit }' "$1"
 }
+
+# The one healthy pattern, read from the script that sets it, so the probe's literal cannot drift from it.
+OUR_PATTERN="$(sed -n 's/^DEAD_PATTERN=//p' "$SCRIPT_DIR/core-pattern-harden.sh")"
 
 make_stub_env() { # <subname>
   local d="$WORK/$1"
@@ -255,7 +258,7 @@ fi
 printf 'Max core file size        0                    0                    bytes\n'
 EOF
 chmod 755 "$D6/bin/docker"
-printf 'core\n' > "$D6/core_pattern"
+printf '%s\n' "$OUR_PATTERN" > "$D6/core_pattern"
 c6_rc=0
 c6_out="$(run_probe_harness "$D6" 'core_dump_posture_probe' \
   CORE_PATTERN_PATH="$D6/core_pattern" STUB_LOG="$D6/j.log" 2>"$D6/err.log")" || c6_rc=$?
@@ -332,7 +335,7 @@ fi
 printf 'Max core file size        0;rm-rf/             %s bytes\n' "$STUB_HEX64"
 EOF
 chmod 755 "$D9/bin/docker"
-printf 'core\n' > "$D9/core_pattern"
+printf '%s\n' "$OUR_PATTERN" > "$D9/core_pattern"
 HEX64="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 c9a_rc=0; c9b_rc=0
 c9a_out="$(run_probe_harness "$D9" 'core_dump_posture_probe' \
@@ -382,6 +385,11 @@ check_call_sites() { # <script_path>
   core_docker_exec_total="$(grep -cE 'docker[[:space:]]+exec[[:space:]]' <<<"$core_live" || true)"
   core_docker_exec_bounded="$(grep -cE 'timeout ([1-9]|1[0-5]) docker exec ' <<<"$core_live" || true)"
   [[ "$core_docker_exec_total" -ge 1 && "$core_docker_exec_total" -eq "$core_docker_exec_bounded" ]] || return 1
+  # Any other docker verb is unbounded by definition, so every docker command must be a counted exec.
+  [[ "$(grep -oE '(^|[^[:alnum:]_./-])docker[[:space:]]+[a-z]' <<<"$core_live" | wc -l)" -eq "$core_docker_exec_bounded" ]] || return 1
+  # Its live neighbours are the two PQC probes at the same indent, so no `if` can wrap the call alone.
+  [[ "$(grep -vE '^[0-9]+:[[:space:]]*(#|$)' <<<"$arm" | cut -d: -f2- | grep -xF -B1 -A1 '        core_dump_posture_probe || true')" \
+    == $'        pqc_runtime_probe || true\n        core_dump_posture_probe || true\n        pqc_inngest_kex_probe || true' ]] || return 1
   broker_live="$(grep -vE '^[[:space:]]*#' <<<"$broker_body" || true)"
   ! grep -qE '(^|[[:space:]])(source|\.|eval)[[:space:]]' <<<"$broker_live" || return 1
   return 0
@@ -396,6 +404,12 @@ sed 's/core_dump_posture_probe || true/core_dump_posture_probe/' "$DEPLOY_SCRIPT
 { cat "$DEPLOY_SCRIPT"; printf '\nbroker_mirror_env_check "$ENV_FILE"\n'; } > "$D10/mut_call2_broker.sh"
 { cat "$DEPLOY_SCRIPT"; printf '\ncore_dump_posture_probe\n'; } > "$D10/mut_call2_core.sh"
 sed 's/timeout 8 docker exec /# timeout 8 docker exec \n  docker exec /' "$DEPLOY_SCRIPT" > "$D10/mut_unbounded_exec.sh"
+sed 's/^        core_dump_posture_probe || true$/        if [[ -n "${NEVER_SET:-}" ]]; then\n        core_dump_posture_probe || true\n        fi/' "$DEPLOY_SCRIPT" > "$D10/mut_wrapped_core.sh"
+sed 's/^core_dump_posture_probe() {$/&\n  docker inspect soleur-web-platform/' "$DEPLOY_SCRIPT" > "$D10/mut_unbounded_verb.sh"
+c10_wr=0; c10_uv=0
+check_call_sites "$D10/mut_wrapped_core.sh" || c10_wr=$?
+check_call_sites "$D10/mut_unbounded_verb.sh" || c10_uv=$?
+for c10_m in wrapped_core unbounded_verb; do ! cmp -s "$DEPLOY_SCRIPT" "$D10/mut_$c10_m.sh" || c10_wr=0; done
 c10_real=0; c10_mb=0; c10_mc=0; c10_rb=0; c10_rc=0; c10_cb=0; c10_cc=0; c10_ue=0
 check_call_sites "$DEPLOY_SCRIPT" || c10_real=$?
 check_call_sites "$D10/mut_broker.sh" || c10_mb=$?
@@ -405,10 +419,10 @@ check_call_sites "$D10/mut_redef_core.sh" 2>/dev/null || c10_rc=$?
 check_call_sites "$D10/mut_call2_broker.sh" || c10_cb=$?
 check_call_sites "$D10/mut_call2_core.sh" || c10_cc=$?
 check_call_sites "$D10/mut_unbounded_exec.sh" || c10_ue=$?
-if [[ "$c10_real" -eq 0 && "$c10_mb" -ne 0 && "$c10_mc" -ne 0 && "$c10_rb" -ne 0 && "$c10_rc" -ne 0 && "$c10_cb" -ne 0 && "$c10_cc" -ne 0 && "$c10_ue" -ne 0 ]]; then
-  pass "C10: web-platform) arm enforces single-def, single-call, bounded live docker exec, no source/eval, and || true (all 7 mutations RED)"
+if [[ "$c10_real" -eq 0 && "$c10_mb" -ne 0 && "$c10_mc" -ne 0 && "$c10_rb" -ne 0 && "$c10_rc" -ne 0 && "$c10_cb" -ne 0 && "$c10_cc" -ne 0 && "$c10_ue" -ne 0 && "$c10_wr" -ne 0 && "$c10_uv" -ne 0 ]]; then
+  pass "C10: web-platform) arm enforces single-def, single-call, bounded live docker exec, no source/eval, and || true (all 9 mutations RED)"
 else
-  fail "C10: static call-site invariant check failed (real=$c10_real mb=$c10_mb mc=$c10_mc rb=$c10_rb rc=$c10_rc cb=$c10_cb cc=$c10_cc ue=$c10_ue)"
+  fail "C10: static call-site invariant check failed (real=$c10_real mb=$c10_mb mc=$c10_mc rb=$c10_rb rc=$c10_rc cb=$c10_cb cc=$c10_cc ue=$c10_ue wr=$c10_wr uv=$c10_uv)"
 fi
 
 # ---------------------------------------------------------------------------
@@ -422,7 +436,7 @@ cat > "$D11/bin/docker" <<'EOF'
 printf 'Max core file size        0                    unlimited            bytes\n'
 EOF
 chmod 755 "$D11/bin/docker"
-printf 'core\n' > "$D11/core_pattern"
+printf '%s\n' "$OUR_PATTERN" > "$D11/core_pattern"
 c11_rc=0
 c11_out="$(run_probe_harness "$D11" 'core_dump_posture_probe' \
   CORE_PATTERN_PATH="$D11/core_pattern" STUB_LOG="$D11/j.log" 2>"$D11/err.log")" || c11_rc=$?
@@ -446,7 +460,7 @@ cat > "$D12/bin/docker" <<'EOF'
 printf 'Max core file size        1024                 0                    bytes\n'
 EOF
 chmod 755 "$D12/bin/docker"
-printf 'core\n' > "$D12/core_pattern"
+printf '%s\n' "$OUR_PATTERN" > "$D12/core_pattern"
 c12_rc=0
 c12_out="$(run_probe_harness "$D12" 'core_dump_posture_probe' \
   CORE_PATTERN_PATH="$D12/core_pattern" STUB_LOG="$D12/j.log" 2>"$D12/err.log")" || c12_rc=$?
@@ -474,7 +488,7 @@ cat > "$D13/bin/docker" <<'EOF'
 printf 'Max core file size        0                    0                    bytes\n'
 EOF
 chmod 755 "$D13/bin/docker"
-printf 'core\n' > "$D13/core_pattern"
+printf '%s\n' "$OUR_PATTERN" > "$D13/core_pattern"
 c13_rc=0
 c13_out="$(run_probe_harness "$D13" 'core_dump_posture_probe' \
   CORE_PATTERN_PATH="$D13/core_pattern" 2>"$D13/err.log")" || c13_rc=$?
@@ -567,7 +581,7 @@ STOP_CALL='systemctl stop apport.service'
 MASK_CALL='systemctl mask apport.service'
 APPLY_CALL='systemd-sysctl --prefix=kernel.core_pattern'
 HARDEN_OK_ROWS=(present absent masked two_dumps no_dirs)
-HARDEN_FAIL_ROWS=(dead_file dead_dir dead_link dropin_write unit_query unit_empty apport_stop apport_mask sysctl_apply
+HARDEN_FAIL_ROWS=(dead_file dead_dir dead_link dropin_write dropin_rename unit_query unit_empty apport_stop apport_mask sysctl_apply
   readback_unreadable later_pipe later_socket death find_error)
 HARDEN_N=0
 
@@ -607,6 +621,11 @@ harden_row() { # <script> <row>
       want_line='core_pattern_harden status=fail reason=dead_path_exists core_pattern_piped=true crash_files=0 crash_kib=0' ;;
     dropin_write)
       rmdir "$WORK/$rel/sysctl.d"
+      want_rc=1 want_calls="" dropin_want=no
+      want_line='core_pattern_harden status=fail reason=dropin_write core_pattern_piped=true crash_files=0 crash_kib=0' ;;
+    dropin_rename)
+      # The temporary file exists by now, so this is the row that sees whether it is removed.
+      printf '#!/usr/bin/env bash\nexit 1\n' > "$WORK/$rel/bin/mv"; chmod 755 "$WORK/$rel/bin/mv"
       want_rc=1 want_calls="" dropin_want=no
       want_line='core_pattern_harden status=fail reason=dropin_write core_pattern_piped=true crash_files=0 crash_kib=0' ;;
     unit_query | unit_empty)
@@ -687,6 +706,7 @@ fi
 
 CASES=$((CASES + 1))
 c15_bad="$(harden_rows_failing "$HARDEN_SCRIPT" "${HARDEN_OK_ROWS[@]}")"
+[[ "${#HARDEN_OK_ROWS[@]}" -eq 5 ]] || c15_bad+="row-count=${#HARDEN_OK_ROWS[@]} "
 if [[ -z "$c15_bad" ]]; then
   pass "C15: core-pattern-harden.sh proves /nonexistent/core with apport present, absent and masked, and counts dumps"
 else
@@ -695,6 +715,7 @@ fi
 
 CASES=$((CASES + 1))
 c16_bad="$(harden_rows_failing "$HARDEN_SCRIPT" "${HARDEN_FAIL_ROWS[@]}")"
+[[ "${#HARDEN_FAIL_ROWS[@]}" -eq 15 ]] || c16_bad+="row-count=${#HARDEN_FAIL_ROWS[@]} "
 if [[ -z "$c16_bad" ]]; then
   pass "C16: core-pattern-harden.sh prints one exact line per failure and leaks no pattern or file name"
 else
@@ -744,6 +765,7 @@ harden_mutant sysctl_w present -e 's/^"\$systemd_sysctl" --prefix=kernel.core_pa
 harden_mutant direct_write later_pipe -e 's/^"\$systemd_sysctl" --prefix=kernel.core_pattern/echo "$DEAD_PATTERN" | dd of="$proc_core_pattern" status=none; : /'
 harden_mutant no_dead_check dead_dir -e '/fail dead_path_exists/d'
 harden_mutant dead_follows_link dead_link -e 's/ \|\| -L "\$dead_path"//'
+harden_mutant leaves_tmp dropin_rename -e '/rm -f -- "\$tmp"/d'
 harden_mutant leaks_pattern later_pipe -e 's/crash_kib=%s\\n/crash_kib=%s raw=$raw\\n/'
 harden_mutant default_path defaults -e 's#:-/etc/sysctl\.d\}#:-/etc/sysctl.dd}#'
 }
@@ -756,7 +778,7 @@ elif harden_row "$D18/apply_first.sh" present 2>/dev/null; then
   c18_bad+="apply_first:survived "
 fi
 if [[ -z "$c18_bad" ]]; then
-  pass "C18: all 11 core-pattern-harden.sh mutants are RED on their named row"
+  pass "C18: all 12 core-pattern-harden.sh mutants are RED on their named row"
 else
   fail "C18: core-pattern-harden.sh mutants not killed ($c18_bad)"
 fi
@@ -780,12 +802,17 @@ while IFS=' ' read -r c19_want_status c19_want_piped c19_pattern; do
     || c19_bad+="[$c19_pattern -> $c19_out] "
 done <<'EOF'
 warn true |/usr/bin/handler
+warn false core
+warn false /var/crash/core.%p
+warn false /nonexistent/core.%p
 warn true @/run/coredump.socket
 warn true @@/run/coredump.socket
-ok false /nonexistent/core
 EOF
+printf '%s\n' "$OUR_PATTERN" > "$D19/core_pattern"
+c19_out="$(run_probe_harness "$D19" 'core_dump_posture_probe' CORE_PATTERN_PATH="$D19/core_pattern" STUB_LOG="$D19/j.log" 2>&1)" || c19_bad+="rc "
+[[ "$c19_out" == "core_dump_posture_probe status=ok core_limit_soft=0 core_limit_hard=0 core_pattern_piped=false" ]] || c19_bad+="[ours -> $c19_out] "
 if [[ -z "$c19_bad" ]]; then
-  pass "C19: core_dump_posture_probe reports a pipe or socket handler as piped and /nonexistent/core as not"
+  pass "C19: core_dump_posture_probe is ok only for the exact pattern core-pattern-harden.sh sets, and reports a pipe or socket as piped"
 else
   fail "C19: handler classification differs: $c19_bad"
 fi
@@ -824,6 +851,7 @@ if [[ "$1" == inspect ]]; then
   [[ "$*" == "inspect --type container --format {{.RestartCount}} {{.State.StartedAt}} soleur-web-platform" ]] || { echo "BAD_DOCKER_ARGV: $*" >&2; exit 64; }
   case "${STUB_INSPECT:-ok}" in
     ok) printf '%s %s\n' "$STUB_RESTARTS" "$STUB_STARTED" ;;
+    warned) echo "WARNING: DOCKER_TRACE:inspect" >&2; printf '%s %s\n' "$STUB_RESTARTS" "$STUB_STARTED" ;;
     gone) echo "Error: No such container: soleur-web-platform" >&2; exit 1 ;;
     down) echo "Cannot connect to the Docker daemon" >&2; exit 1 ;;
     slow) exit 124 ;;
@@ -835,11 +863,11 @@ fi
 case "${STUB_EXEC:-ok}" in
   trace) echo "DOCKER_TRACE:exec"; exit 0 ;;
   slow) exit 124 ;;
-  gone) echo "OCI runtime exec failed" ; exit 126 ;;
+  gone) echo "OCI runtime exec failed" >&2; exit 126 ;;
 esac
 pattern="$5"; shift 5
 rc=0
-out="$(grep -HE "$pattern" "${@//\/sys\/fs\/cgroup/$STUB_CG}" 2>/dev/null)" || rc=$?
+out="$(grep -HE "$pattern" "${@//\/sys\/fs\/cgroup/$STUB_CG}")" || rc=$?
 printf '%s\n' "${out//$STUB_CG//sys/fs/cgroup}"
 [[ "${STUB_EXEC:-ok}" == late ]] && exit 124
 exit "$rc"
@@ -879,6 +907,7 @@ MEM_FULL='working_set_mib=3072 peak_mib=4000 limit_mib=6144 oom_kills=0 restarts
 
 CASES=$((CASES + 1))
 mem_row "A at both bounds" "" "" "status=ok read=ok $MEM_FULL"
+mem_row "A with a docker warning before the values" "" "STUB_INSPECT=warned" "status=ok read=ok $MEM_FULL"
 mem_verdict C20 "is ok at exactly 3,072 MiB used and 1,024 MiB free, with decoy counters beside the real ones"
 
 CASES=$((CASES + 1))
@@ -932,6 +961,7 @@ d23="$(make_memory_env c23-logger)"
 printf '#!/usr/bin/env bash\nexit 1\n' > "$WORK/c23-logger/bin/logger"
 c23_rc=0
 c23_out="$(run_memory "$d23" 'container_memory_probe; echo NEXT' 2>&1)" || c23_rc=$?
+[[ "$MEM_N" -eq 31 ]] || MEM_BAD+="row-count=$MEM_N "
 [[ "$c23_rc" -eq 0 && "$c23_out" == "container_memory_probe status=ok read=ok "*$'\n'NEXT ]] || MEM_BAD+="logger-failure:$c23_rc:$c23_out "
 mem_verdict C23 "turns trace text, odd numbers and odd dates into unknown, and survives a failing logger"
 

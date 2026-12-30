@@ -3289,7 +3289,7 @@ resource "terraform_data" "nonlocal_bind_sysctl_web2" {
     # #8706 rule: %RAND% in script_path — a collision with an earlier provisioner run's
     # copied script body would replay STALE commands under a fresh hash.
     script_path = "/root/tf-nonlocal-bind-sysctl-web2-%RAND%.sh"
-    # web-2's SSH route is slow (~70s per dial); two dials here.
+    # Two dials here. A whole web-2 provisioner took 22 s in run 52424095099 (2026-12); the limit is for a hang.
     timeout = "10m"
   }
 
@@ -3317,6 +3317,7 @@ resource "terraform_data" "nonlocal_bind_sysctl_web2" {
 #
 # To UNDO: ship a forward change to the script (its hash re-fires both twins). Reverting this resource
 # leaves the drop-in and the masked unit on the hosts and removes the only channel that could undo them.
+# The broker must be off first, and the resources go in a later pull request (ADR-325, "Undoing it").
 resource "terraform_data" "core_pattern_harden" {
   triggers_replace = {
     config_hash = sha256(join(",", [
@@ -3344,7 +3345,7 @@ resource "terraform_data" "core_pattern_harden" {
       "set -e",
       "chown root:root /usr/local/bin/core-pattern-harden.sh",
       "chmod 0755 /usr/local/bin/core-pattern-harden.sh",
-      "/usr/local/bin/core-pattern-harden.sh",
+      "timeout 120 /usr/local/bin/core-pattern-harden.sh",
     ]
   }
 }
@@ -3369,7 +3370,7 @@ resource "terraform_data" "core_pattern_harden_web2" {
     # #8706 rule: %RAND% in script_path — a collision with an earlier provisioner run's
     # copied script body would replay STALE commands under a fresh hash.
     script_path = "/root/tf-core-pattern-harden-web2-%RAND%.sh"
-    # web-2's SSH route is slow (~70s per dial); two dials here.
+    # Two dials here. A whole web-2 provisioner took 22 s in run 52424095099 (2026-12); the limit is for a hang.
     timeout = "10m"
   }
 
@@ -3383,7 +3384,7 @@ resource "terraform_data" "core_pattern_harden_web2" {
       "set -e",
       "chown root:root /usr/local/bin/core-pattern-harden.sh",
       "chmod 0755 /usr/local/bin/core-pattern-harden.sh",
-      "/usr/local/bin/core-pattern-harden.sh",
+      "timeout 120 /usr/local/bin/core-pattern-harden.sh",
     ]
   }
 }
@@ -3407,7 +3408,7 @@ resource "terraform_data" "disk_monitor_install_web2" {
     host_key    = local.web_2_ssh_host_key
     # #8706 rule: %RAND% in script_path prevents replaying stale commands.
     script_path = "/root/tf-disk-monitor-install-web2-%RAND%.sh"
-    # web-2's SSH route is slow (~70s per dial); two dials here.
+    # Two dials here. A whole web-2 provisioner took 22 s in run 52424095099 (2026-12); the limit is for a hang.
     timeout = "10m"
   }
 

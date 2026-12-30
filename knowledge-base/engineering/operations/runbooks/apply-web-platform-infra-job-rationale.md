@@ -1454,6 +1454,19 @@ read that fails open exactly when it matters). The paragraphs above are left as 
 The `soleur:postmerge` watch bound for this workflow moves with the job: Phase 5.7 step 2, the one statement of that
 bound, now reads "about 72 min from its start (job `timeout-minutes` 61 + notify 5 + margin)".
 
+### Addendum — 2026-12-30 (PR #14987)
+
+The pre-gate maximum was measured again: 143 s in run 52424095099, against the 111 s above. PR #14987 adds a web-2
+provisioner before the ARM step, for which 22 s is allowed, so the term is now 165 s:
+
+      (2) job_timeout − arm_step_timeout ≥ max(pre-gate) + D13 pickup wait + bridge step cap + post-gate budget
+          → 3720 − 2820 = 900 ≥ 165 + 125 + 360 + 210 = 860                          ✓ slack 40 s
+
+The job goes from 61 to 62 minutes. The mutex sum is now preflight 1 + apply 62 + notify-apply-failure 5 = 68 min, so the
+worst-case apply-lock hold goes from 67 to 68 minutes, and the postmerge watch bound from about 72 to about 73. Term (1)
+and the ARM step's 47 minutes do not change. The measurement is in the dated addendum of `measurements.md`, whose last
+pin the guard reads. The paragraphs above are left as written.
+
 ### keyward B-2: the git-data primary IPv4 (#13890, T4, PR-D2)
 
 `-target=hcloud_primary_ip.git_data_v4` joins the per-merge allow-list. The resource has no `assignee_id`, so creating it cannot pull `hcloud_server.git_data` into a per-merge plan; the server takes it only in the next `git-data-host-replace` workflow run. The step summary prints `git_data_primary_ipv4` (or `unreadable`) so the address keyward's `prd` window pins is in the run record before the first replace. Cost: about EUR 0.50 a month from the merge apply (`knowledge-base/operations/expenses.md`).

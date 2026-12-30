@@ -188,15 +188,18 @@ install -D -m 0644 -o root -g root "$SEED/99-bwrap-userns.conf" /etc/sysctl.d/99
 
 # Stop the kernel handing crash dumps to a program (#13946 Gate B-3); core-pattern-harden.sh owns the
 # why. Report-only here: a failure must not stop the boot, so the call sits in an `if !` and either
-# arm sends one event. The messages differ so Sentry does not group them. Only the script's last line
+# arm sends one event. The messages differ so Sentry does not group them; an alert must match `stage`
+# and `action=failed` together, because healthy boots send the same stage. Only the script's last line
 # and only plain characters go in the event: anything else would break the JSON and drop it silently.
-if ! CPH_LINE=$(timeout 120 /usr/local/bin/core-pattern-harden.sh); then
+# 30 s fits the 60 s between SOLEUR_FRESH_BOOT_WINDOW_SECONDS and the boot trail's deadline.
+# Read: scripts/sentry-issue.sh --host-events <host_name> --stage core_pattern_harden (no row = not measured).
+if ! CPH_LINE=$(timeout 30 /usr/local/bin/core-pattern-harden.sh); then
   CPH_RESULT=failed CPH_LEVEL=warning
 else
   CPH_RESULT=ok CPH_LEVEL=info
 fi
 CPH_LINE=$(printf '%s\n' "$CPH_LINE" | tail -n 1 | tr -cd 'a-zA-Z0-9_= ')
-_sentry_emit "$(printf '{"message":"core_pattern_harden %s","level":"%s","tags":{"stage":"core_pattern_harden","line":"%s","host_id":"%s"}}' "$CPH_RESULT" "$CPH_LEVEL" "${CPH_LINE:-no_output}" "$HOST_ID")"
+_sentry_emit "$(printf '{"message":"core_pattern_harden %s","level":"%s","tags":{"stage":"core_pattern_harden","action":"%s","detail":"%s","host_name":"%s","host_id":"%s"}}' "$CPH_RESULT" "$CPH_LEVEL" "$CPH_RESULT" "${CPH_LINE:-no_output}" "${SOLEUR_HOST_NAME:-$(hostname)}" "$HOST_ID")"
 
 # hooks.json: the baked hooks.json.tmpl carries the Terraform token literally; inject the
 # small webhook_deploy_secret at boot (jsonencode-equivalent via python3 json.dumps —

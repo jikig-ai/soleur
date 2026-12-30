@@ -758,18 +758,26 @@ cph_twins_bad() { # <server.tf>  -- 0 only if each twin runs the script as its L
   local name body
   for name in core_pattern_harden core_pattern_harden_web2; do
     body="$(awk -v n="$name" '$0 == "resource \"terraform_data\" \"" n "\" {" { f=1 } f { print } f && /^}$/ { exit }' "$1")"
-    [[ "$(grep -A1 -xF '      "/usr/local/bin/core-pattern-harden.sh",' <<<"$body" | tail -n 1)" == "    ]" ]] || { echo 1; return; }
+    [[ "$(grep -A1 -xF '      "timeout 120 /usr/local/bin/core-pattern-harden.sh",' <<<"$body" | tail -n 1)" == "    ]" ]] || { echo 1; return; }
     grep -qxF '      "set -e",' <<<"$body" || { echo 1; return; }
     # shellcheck disable=SC2016
     grep -qxF '      file("${path.module}/core-pattern-harden.sh"),' <<<"$body" || { echo 1; return; }
+    # Attributes that would skip the run or ignore its exit status.
+    ! grep -qE '^[[:space:]]*(on_failure|when|count|for_each)[[:space:]]*=' <<<"$body" || { echo 1; return; }
   done
   echo 0
 }
-if [[ "$(cph_twins_bad "$SRV")" == 0 ]]; then ok "22a: both running-host twins run core-pattern-harden.sh bare and re-fire on its hash"; else no "22a: a core_pattern_harden twin swallows the script's exit status, or does not re-fire on its bytes"; fi
+if [[ "$(cph_twins_bad "$SRV")" == 0 ]]; then ok "22a: both running-host twins always run core-pattern-harden.sh, bounded and unswallowed, and re-fire on its hash"; else no "22a: a core_pattern_harden twin skips the script, swallows its exit status, or does not re-fire on its bytes"; fi
 for twin in 1 2; do
-  awk -v want="$twin" '/^      "\/usr\/local\/bin\/core-pattern-harden.sh",$/ { if (++n == want) sub(/\.sh"/, ".sh || true\"") } { print }' "$SRV" > "$PAR_SCR/cph.tf"
+  awk -v want="$twin" '/^      "timeout 120 \/usr\/local\/bin\/core-pattern-harden.sh",$/ { if (++n == want) sub(/\.sh"/, ".sh || true\"") } { print }' "$SRV" > "$PAR_SCR/cph.tf"
   if cmp -s "$SRV" "$PAR_SCR/cph.tf"; then no "22a mutation: twin $twin — did not land"
   elif [[ "$(cph_twins_bad "$PAR_SCR/cph.tf")" == 1 ]]; then ok "22a mutation: '|| true' on twin $twin is caught"; else no "22a mutation: '|| true' on twin $twin SURVIVED"; fi
+done
+for cph_attr in 'on_failure = continue' 'when = destroy' 'count = 0'; do
+  awk -v a="$cph_attr" '{ print } /^resource "terraform_data" "core_pattern_harden_web2" \{$/ { f=1 }
+    f && (a ~ /^count/ || /^  provisioner "remote-exec" \{$/) { print "    " a; f=0 }' "$SRV" > "$PAR_SCR/cph.tf"
+  if cmp -s "$SRV" "$PAR_SCR/cph.tf"; then no "22a mutation: '$cph_attr' — did not land"
+  elif [[ "$(cph_twins_bad "$PAR_SCR/cph.tf")" == 1 ]]; then ok "22a mutation: '$cph_attr' is caught"; else no "22a mutation: '$cph_attr' SURVIVED"; fi
 done
 
 # The bootstrap block is EXECUTED, not matched. core_pattern belongs to the whole kernel, so the run is refused
@@ -778,11 +786,16 @@ CPH_ENV="$PAR_SCR/cph"
 mkdir -p "$PAR_SCR/cph/bin" "$PAR_SCR/cph/sysctl.d"
 cat > "$PAR_SCR/cph/bin/systemctl" <<'EOF'
 #!/usr/bin/env bash
-[[ "$1" == show ]] && echo not-found
-exit 0
+case "$*" in
+  "show --property=LoadState --value apport.service") echo not-found ;;
+  "mask apport.service") ;;
+  *) exit 64 ;;
+esac
 EOF
 cat > "$PAR_SCR/cph/bin/systemd-sysctl" <<'EOF'
 #!/usr/bin/env bash
+# Reports what the row asks for; that the drop-in decides the value is proven in ci-deploy-broker-probes.test.sh.
+[[ "$*" == "--prefix=kernel.core_pattern" ]] || exit 64
 printf '%s\n' "$STUB_LIVE" > "$CPH_PROC_CORE_PATTERN"
 EOF
 cat > "$PAR_SCR/cph/noisy.sh" <<'EOF'
@@ -800,7 +813,7 @@ set -euo pipefail
 HOST_ID=h-1
 _sentry_emit() { printf '%s\n' "$1" >> "$REC"; }
 EOF
-cph_run() { # <bootstrap> <script> <live value>  -- prints "<events>|<message>|<level>|<stage>|<line>|<host>|<next ran>"
+cph_run() { # <bootstrap> <script> <live value>  -- prints "<events>|<message>|<level>|<stage>|<action>|<detail>|<host name>|<host id>|<next ran>"
   local block vars out
   vars="$(grep -oE 'CPH_[A-Z_]+' "$CPH" | sort -u | tr '\n' ' ')"
   [[ "$vars" == "CPH_DEAD_PATH CPH_DUMP_DIRS CPH_PROC_CORE_PATTERN CPH_SYSCTL_DIR CPH_SYSTEMD_SYSCTL " \
@@ -808,27 +821,28 @@ cph_run() { # <bootstrap> <script> <live value>  -- prints "<events>|<message>|<
   # Bounded by the blank line that ends the block, so a mutant can never run the rest of the bootstrap.
   block="$(awk '/^# Stop the kernel handing crash dumps/ { f=1 } f && /^$/ { exit } f { print }' "$1")"
   [[ "$(grep -cF /usr/local/bin/core-pattern-harden.sh <<<"$block")" -eq 1 ]] || { echo refused-path; return; }
+  [[ "$(grep -cF 'CPH_LINE=$(timeout 30 /usr/local/bin/core-pattern-harden.sh)' <<<"$block")" -eq 1 ]] || { echo unbounded; return; }
   { cat "$PAR_SCR/cph/prelude.sh"
     printf '%s\n' "${block//\/usr\/local\/bin\/core-pattern-harden.sh/bash $2}"
     printf 'echo NEXT\n'; } > "$PAR_SCR/cph/run.sh"
   : > "$PAR_SCR/cph/rec"
   printf '|/usr/share/apport/apport -p%%p\n' > "$PAR_SCR/cph/core_pattern"
-  out="$(env -i PATH="$CPH_ENV/bin:/usr/bin:/bin" REC="$CPH_ENV/rec" STUB_LIVE="$3" CPH_DEAD_PATH="$CPH_ENV/nonexistent" \
+  out="$(env -i PATH="$CPH_ENV/bin:/usr/bin:/bin" REC="$CPH_ENV/rec" SOLEUR_HOST_NAME=web-9 STUB_LIVE="$3" CPH_DEAD_PATH="$CPH_ENV/nonexistent" \
     CPH_SYSCTL_DIR="$CPH_ENV/sysctl.d" CPH_SYSTEMD_SYSCTL="$CPH_ENV/bin/systemd-sysctl" CPH_PROC_CORE_PATTERN="$CPH_ENV/core_pattern" \
     CPH_DUMP_DIRS="$CPH_ENV/none" bash "$CPH_ENV/run.sh" 2>/dev/null | tail -n 1)"
-  printf '%s|%s|%s\n' "$(wc -l < "$CPH_ENV/rec")" "$(jq -r '[.message, .level, .tags.stage, .tags.line, .tags.host_id] | join("|")' "$CPH_ENV/rec" 2>/dev/null)" "$out"
+  printf '%s|%s|%s\n' "$(wc -l < "$CPH_ENV/rec")" "$(jq -r '[.message, .level, .tags.stage, .tags.action, .tags.detail, .tags.host_name, .tags.host_id] | join("|")' "$CPH_ENV/rec" 2>/dev/null)" "$out"
 }
-CPH_TAIL='crash_files=0 crash_kib=0|h-1|NEXT'
-CPH_WANT_OK="1|core_pattern_harden ok|info|core_pattern_harden|core_pattern_harden status=ok reason=none core_pattern_piped=false $CPH_TAIL"
-CPH_WANT_FAIL="1|core_pattern_harden failed|warning|core_pattern_harden|core_pattern_harden status=fail reason=readback_mismatch core_pattern_piped=true $CPH_TAIL"
+CPH_TAIL='crash_files=0 crash_kib=0|web-9|h-1|NEXT'
+CPH_WANT_OK="1|core_pattern_harden ok|info|core_pattern_harden|ok|core_pattern_harden status=ok reason=none core_pattern_piped=false $CPH_TAIL"
+CPH_WANT_FAIL="1|core_pattern_harden failed|warning|core_pattern_harden|failed|core_pattern_harden status=fail reason=readback_mismatch core_pattern_piped=true $CPH_TAIL"
 cph_ok_arm() { [[ "$(cph_run "$1" "$CPH" /nonexistent/core)" == "$CPH_WANT_OK" ]]; }
 cph_fail_arm() { [[ "$(cph_run "$1" "$CPH" '|/usr/share/apport/apport -p%p')" == "$CPH_WANT_FAIL" ]]; }
 if cph_ok_arm "$BOOT"; then ok "22b: a hardened fresh host sends one info event with the script's line"; else no "22b: success event differs: $(cph_run "$BOOT" "$CPH" /nonexistent/core)"; fi
 if cph_fail_arm "$BOOT"; then ok "22c: a failed run sends one warning event with the exact reason, no raw pattern, and the boot continues"; else no "22c: failure event differs: $(cph_run "$BOOT" "$CPH" '|/usr/share/apport/apport -p%p')"; fi
 cph_got="$(cph_run "$BOOT" "$CPH_ENV/silent.sh" x)"
-if [[ "$cph_got" == '1|core_pattern_harden failed|warning|core_pattern_harden|no_output|h-1|NEXT' ]]; then ok "22d: a script that prints nothing still sends an event"; else no "22d: silent run differs: $cph_got"; fi
+if [[ "$cph_got" == '1|core_pattern_harden failed|warning|core_pattern_harden|failed|no_output|web-9|h-1|NEXT' ]]; then ok "22d: a script that prints nothing still sends an event"; else no "22d: silent run differs: $cph_got"; fi
 cph_got="$(cph_run "$BOOT" "$CPH_ENV/noisy.sh" x)"
-if [[ "$cph_got" == '1|core_pattern_harden failed|warning|core_pattern_harden|core_pattern_harden status=fail reason=xodd|h-1|NEXT' ]]; then ok "22e: quotes and backslashes cannot break the event JSON, and only the last line is sent"; else no "22e: noisy run differs: $cph_got"; fi
+if [[ "$cph_got" == '1|core_pattern_harden failed|warning|core_pattern_harden|failed|core_pattern_harden status=fail reason=xodd|web-9|h-1|NEXT' ]]; then ok "22e: quotes and backslashes cannot break the event JSON, and only the last line is sent"; else no "22e: noisy run differs: $cph_got"; fi
 mut_cph() { # <name> <sed-expr>  -- killed when EITHER arm differs
   sed -E "$2" "$BOOT" > "$PAR_SCR/cph.boot"
   if cmp -s "$BOOT" "$PAR_SCR/cph.boot"; then no "22 mutation: $1 — did not land"; return; fi
@@ -838,10 +852,11 @@ mut_cph "the call no longer guarded by if" 's/^if ! (CPH_LINE=.*); then$/\1; if 
 mut_cph "the arms inverted" 's/^if ! CPH_LINE=/if CPH_LINE=/'
 mut_cph "the event dropped" '/^_sentry_emit .*core_pattern_harden/d'
 mut_cph "the levels swapped" 's/CPH_LEVEL=warning/CPH_LEVEL=@/; s/CPH_LEVEL=info/CPH_LEVEL=warning/; s/CPH_LEVEL=@/CPH_LEVEL=info/'
+mut_cph "the time limit dropped" 's/timeout 30 (\/usr\/local\/bin\/core-pattern-harden)/\1/'
 mut_cph "one message for both arms" 's/CPH_RESULT=failed/CPH_RESULT=ok/'
 
-# ── Anti-vacuity: an exact assertion count (deleting sections 14-21 leaves a lower one) ──
-EXPECTED_ASSERTIONS=270  # 258 + 12 (#13946 §22: 22a and its two mutations, 22b-22e, five bootstrap mutations); 258 = 256 + 2 (13d file-before-exec pin: file-blocks-moved-below-exec mutation on each installer); 256 = 251 + 5 (#12007 fix round: 13d order pin and own-key server_id pin, five mutations: unguarded first run, reload after enable, start before reload, two cross-wired server_id); 225 + 26 for #12007 (measured: the three host-kernel-marker files join the PROBE sections 7/8/9, plus the 13d enable/.dockerignore/installer pins and eight mutations); before that 199 + 26 for the #10078 env-file conditioning pins: §12b = 5 units x 5 arms (extract / set-identity / unprefixed / no-reset-lines / SKIP-VS-FAIL comment) + 1 mutation control
+# ── Anti-vacuity: an exact assertion count (deleting sections 14-22 leaves a lower one) ──
+EXPECTED_ASSERTIONS=274  # 258 + 16 (#13946 §22: 22a and its five mutations, 22b-22e, six bootstrap mutations); 258 = 256 + 2 (13d file-before-exec pin: file-blocks-moved-below-exec mutation on each installer); 256 = 251 + 5 (#12007 fix round: 13d order pin and own-key server_id pin, five mutations: unguarded first run, reload after enable, start before reload, two cross-wired server_id); 225 + 26 for #12007 (measured: the three host-kernel-marker files join the PROBE sections 7/8/9, plus the 13d enable/.dockerignore/installer pins and eight mutations); before that 199 + 26 for the #10078 env-file conditioning pins: §12b = 5 units x 5 arms (extract / set-identity / unprefixed / no-reset-lines / SKIP-VS-FAIL comment) + 1 mutation control
 if [[ "$((pass + fail))" -ne "$EXPECTED_ASSERTIONS" ]]; then no "floor: ran $((pass + fail)) assertions, expected exactly $EXPECTED_ASSERTIONS (a section was deleted or added without moving the floor)"; fi
 
 echo "=== fresh-boot-parity: $pass passed, $fail failed ==="
