@@ -39,7 +39,7 @@ Why a second monitor: one that stays red emails once. If the first is already re
 sends nothing.
 
 The design is ruled in
-[decision-challenges.md](../../specs/feat-one-shot-14995-injector-watch-alert/decision-challenges.md). This plan implements it and
+[decision-challenges.md](../../specs/archive/20261230-222504-feat-one-shot-14995-injector-watch-alert/decision-challenges.md). This plan implements it and
 does not reopen it. The pull request is taken to green and reviewed, **not merged**. It uses `Ref #14995`, never `Closes`.
 
 ## Research Insights

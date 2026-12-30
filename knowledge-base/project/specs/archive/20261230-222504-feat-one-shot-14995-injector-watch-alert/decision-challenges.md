@@ -24,5 +24,12 @@ every path, because the scan reading is accepted only when all its counts are nu
 
 ## Left by the reviews for the second pull request
 
-The probe closes the tracker on the newest `ok` without reading its age or whether the monitor is muted (P3). Reading both changes the ruling "probe
-with both monitors routed", and it matters only once the second route exists. The other P3s of that panel were fixed.
+The second panel (10 seats, 8ecb62c134) found no P1 and no P2. The round cap is reached, so these P3s are listed here and not fixed:
+
+1. The probe closes the tracker on the newest `ok` without reading its age or whether the monitor is muted. Reading both changes the ruling "probe with
+   both monitors routed", and it matters only once the second route exists.
+2. The workflow checker's `normal()` strips every Unicode space, so a line that starts with U+00A0 and then `#` is a comment to it and a command to bash.
+   Strip spaces and tabs only, and add a row. It takes a deliberate edit of the workflow.
+3. The probe's RETIREMENT list lacks the two manifests and the exact count of the credentialed-curl sweep.
+4. Last row of the runbook's table: when `http_code=202` is missing every day, nothing sends the reader to what the heartbeat job printed.
+5. The mute check uses `$SENTRY_API_TOKEN` and names no Doppler config. Without the token it fails loudly.

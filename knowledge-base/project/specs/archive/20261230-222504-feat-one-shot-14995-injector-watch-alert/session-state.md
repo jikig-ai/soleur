@@ -27,3 +27,4 @@ cto_spawns=2 (planning and plan forks); the review's dissent batch was one more 
 - Third fixes at a714316977 (after the verification seat, one P2 in the runbook) went to a panel of 10 seats: 0 P1, 0 P2, 9 P3.
 - Full CI at a6f4d5922a: `test-scripts (12/12)` red. The probe was missing in the sweep over credentialed curl calls, which a privacy plugin
   refuses to run locally. Fixed together with the P3s that need no new ruling, then read by a second panel.
+- Second panel at 8ecb62c134: 10 seats, 0 P1, 0 P2, 5 distinct P3, listed in decision-challenges.md. The round cap is reached.
