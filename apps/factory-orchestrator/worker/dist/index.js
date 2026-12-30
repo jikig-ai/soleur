@@ -375,6 +375,8 @@ var PRODUCTION_FORBIDDEN_HOSTS = new Set([
   "ssh.soleur.ai",
   "registry.soleur.ai",
   "app.soleur.ai",
+  "deploy-web-1.soleur.ai",
+  "deploy-web-2.soleur.ai",
   "deploy-bridge.soleur.ai"
 ]);
 var RAW_DOT_SEGMENT_RE = /(?:^|[\\/])(?:\.|%2e){1,2}(?:[\\/]|$)/i;

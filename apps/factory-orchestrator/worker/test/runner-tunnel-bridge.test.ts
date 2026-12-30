@@ -286,6 +286,8 @@ describe("runner-tunnel-bridge positive hostname allowlist & ExternalReconcilePo
       ["https://ssh.soleur.ai/v1/dispatch", "production_tunnel_forbidden"],
       ["https://registry.soleur.ai/v1/dispatch", "production_tunnel_forbidden"],
       ["https://deploy-bridge.soleur.ai/v1/dispatch", "production_tunnel_forbidden"],
+      ["https://deploy-web-1.soleur.ai/v1/dispatch", "production_tunnel_forbidden"],
+      ["https://deploy-web-2.soleur.ai/v1/dispatch", "production_tunnel_forbidden"],
     ];
     for (const [badUrl, reason] of cases) {
       expectRefusal(() => resolve(hetznerEnv({ FACTORY_RUNNER_TUNNEL_URL: badUrl })), reason);

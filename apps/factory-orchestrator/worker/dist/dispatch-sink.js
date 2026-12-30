@@ -122,6 +122,8 @@ var PRODUCTION_FORBIDDEN_HOSTS = new Set([
   "ssh.soleur.ai",
   "registry.soleur.ai",
   "app.soleur.ai",
+  "deploy-web-1.soleur.ai",
+  "deploy-web-2.soleur.ai",
   "deploy-bridge.soleur.ai"
 ]);
 var SHA_RE = /^[a-f0-9]{7,64}$/;

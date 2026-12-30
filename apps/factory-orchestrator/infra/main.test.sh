@@ -308,6 +308,8 @@ FORBIDDEN_PROD_STRINGS = {
     "ssh.soleur.ai",
     "registry.soleur.ai",
     "app.soleur.ai",
+    "deploy-web-1.soleur.ai",
+    "deploy-web-2.soleur.ai",
     "deploy-bridge.soleur.ai",
     "WEBHOOK" "_DEPLOY_SECRET",
     "CF_ACCESS" "_CLIENT_ID",
