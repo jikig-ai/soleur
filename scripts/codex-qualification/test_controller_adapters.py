@@ -65,7 +65,8 @@ class AdapterTests(unittest.TestCase):
 class BuilderTests(AdapterTests):
     def setUp(self):
         super().setUp()
-        self.temp = tempfile.TemporaryDirectory(prefix='codex9051-adapter-builder-fixture-')
+        # Match the builder's allowed scratch root even when CI sets TMPDIR.
+        self.temp = tempfile.TemporaryDirectory(prefix='codex9051-adapter-builder-fixture-', dir='/tmp')
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         (self.root / 'runtime').mkdir()

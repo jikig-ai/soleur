@@ -1,4 +1,5 @@
 """Offline candidate export fixtures: isolated Git and synthesized input bytes."""
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -26,9 +27,18 @@ CMD ["node", "dist/server/index.cjs"]
 '''
 
 
+class FixtureClock:
+    @classmethod
+    def now(cls, zone):
+        return datetime.fromtimestamp(prepare.synthetic_browser_config()['claims']['iat'] + 86400, zone)
+
+
+@patch('candidate.datetime', FixtureClock)
 class Candidate(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(prefix='codex9051-candidate-fixture-')
+        # CI redirects TMPDIR to /var/tmp. Candidate exports require a fresh
+        # leaf under /tmp or a private worktree's .soleur directory.
+        self.temp = tempfile.TemporaryDirectory(prefix='codex9051-candidate-fixture-', dir='/tmp')
         self.root = Path(self.temp.name)
         self.repo = self.root / 'repo'
         self.repo.mkdir()
@@ -211,6 +221,25 @@ class Candidate(unittest.TestCase):
             assemble(self.repo, self.source, alias / 'new')
         self.assertFalse((self.destination / 'new').exists())
 
+    def test_semantic_npm_policy_is_scoped_to_its_reviewed_settings_and_path(self):
+        npmrc = self.repo / 'plugins/soleur/lib/kb-semantic/.npmrc'
+        npmrc.parent.mkdir(parents=True)
+        reviewed = 'min-release-age=3\nignore-scripts=true\n'
+        npmrc.write_text(reviewed)
+        self.commit()
+        prepare.source_manifest(self.repo, self.source)
+        for settings in ('ignore-scripts=true\n', reviewed.replace('true', 'false'),
+                         reviewed + 'registry=https://example.invalid/\n'):
+            npmrc.write_text(settings)
+            self.commit()
+            with self.subTest(settings=settings), self.assertRaisesRegex(Refused, 'Unreviewed npm'):
+                prepare.source_manifest(self.repo, self.source)
+        npmrc.write_text(reviewed)
+        npmrc.rename(self.repo / 'apps/web-platform/.npmrc')
+        self.commit()
+        with self.assertRaisesRegex(Refused, 'Unreviewed npm'):
+            prepare.source_manifest(self.repo, self.source)
+
     def test_credential_shaped_sources_and_symlink_escape_refuse(self):
         for relative in ('apps/web-platform/.env.local', 'plugins/soleur/synthetic.key', 'plugins/soleur/synthetic.pem'):
             path = self.repo / relative
@@ -266,18 +295,39 @@ class Candidate(unittest.TestCase):
             candidate_spec(self.repo, self.source, self.repo / 'source-output')
 
     def test_offline_cli_has_only_preview_or_assembly_and_prints_no_token(self):
-        command = [sys.executable, '-E', '-B', '-W', 'error',
-                   str(self.repo / 'scripts/codex-qualification/candidate.py'),
-                   '--repo', str(self.repo), '--source-sha', self.source, '--directory', str(self.destination)]
+        # A child interpreter does not inherit the test's clock patch. Import
+        # the committed fixture module and patch only its view of the time.
+        driver = """import sys
+from datetime import datetime
+from pathlib import Path
+from unittest.mock import patch
+sys.argv.pop(0)
+instant = int(sys.argv.pop(0))
+sys.path.insert(0, str(Path(sys.argv[0]).parent))
+import candidate
+with patch.object(candidate, 'datetime') as clock:
+    clock.now.side_effect = lambda zone: datetime.fromtimestamp(instant, zone)
+    candidate.main()
+"""
+        interpreter = [sys.executable, '-E', '-B', '-W', 'error']
+        arguments = [str(self.repo / 'scripts/codex-qualification/candidate.py'),
+                     '--repo', str(self.repo), '--source-sha', self.source, '--directory', str(self.destination)]
+        command = [*interpreter, '-c', driver, str(int(FixtureClock.now(timezone.utc).timestamp())), *arguments]
         environment = {**prepare.ENV, 'DOCKER_HOST': 'tcp://foreign.invalid:2375',
                        'SENTRY_AUTH_TOKEN': 'synthetic-provider-token-do-not-use'}
+        expiry = str(prepare.synthetic_browser_config()['claims']['exp'])
+        expired = subprocess.run([*interpreter, '-c', driver, expiry, *arguments, '--assemble'],
+                                 env=environment, capture_output=True, text=True, timeout=15)
+        self.assertNotEqual(expired.returncode, 0)
+        self.assertIn('Synthetic browser contract expired', expired.stderr)
+        self.assertFalse(self.destination.exists())
         preview = subprocess.run([*command, '--preview'], env=environment, check=True,
                                  capture_output=True, text=True, timeout=15)
         self.assertFalse(self.destination.exists())
         self.assertEqual(json.loads(preview.stdout)['identity']['source_sha'], self.source)
         self.assertNotIn(prepare.synthetic_browser_config()['anon_key'], preview.stdout)
         self.assertNotIn(environment['SENTRY_AUTH_TOKEN'], preview.stdout)
-        refused = subprocess.run([*command, '--preview', '--build'], env=environment,
+        refused = subprocess.run([*interpreter, *arguments, '--preview', '--build'], env=environment,
                                  capture_output=True, text=True, timeout=15)
         self.assertEqual(refused.returncode, 2)
         self.assertFalse(self.destination.exists())

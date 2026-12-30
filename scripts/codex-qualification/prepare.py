@@ -97,8 +97,12 @@ def source_manifest(repo, source):
         if name == '.npmrc':
             settings = [line.strip() for line in content.decode().splitlines()
                         if line.strip() and not line.lstrip().startswith(('#', ';'))]
-            require(settings and all(re.fullmatch(r'min-release-age\s*=\s*[0-9]+', line) for line in settings),
-                    'Unreviewed npm configuration refused')
+            if path == 'plugins/soleur/lib/kb-semantic/.npmrc':
+                require(settings == ['min-release-age=3', 'ignore-scripts=true'],
+                        'Unreviewed npm configuration refused')
+            else:
+                require(settings and all(re.fullmatch(r'min-release-age\s*=\s*[0-9]+', line) for line in settings),
+                        'Unreviewed npm configuration refused')
         if entry['mode'] == '120000':
             module = next(root for root in INPUT_ROOTS if path.startswith(root + '/'))
             target = path
