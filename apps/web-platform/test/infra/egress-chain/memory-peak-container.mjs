@@ -574,6 +574,7 @@ async function spawnRealChain(index, infra) {
           binding: { sessionId, workspaceId, conversationId, requesterUserId },
           repositories: ["o/r"],
           repositoryIds: [1],
+          defaultBranch: "main",
           credentialStandIn: standIn,
         },
         subkey: subkey.toString("base64"),

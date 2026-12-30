@@ -853,7 +853,7 @@ s = s.replace(old, "    log.warn({ OTHER: true, ...m }, \"claude cost\"); // SOL
   # Over-breadth control: a $GITHUB_ENV write inside a DIFFERENT job (plan:) is legitimate —
   # the enclosing-job slice must not reach past this suite's own job block.
   mutate_green "a \$GITHUB_ENV write inside a different job (the plan: job) stays green" IV \
-    'old = "          printf \x27AWS_SECRET_ACCESS_KEY=%s\\n\x27 \"$SECRET\" >> \"$GITHUB_ENV\"\n"
+    'old = "          } >> \"$GITHUB_ENV\"\n"
 assert s.count(old) == 1
 s = s.replace(old, old + "          echo \"CROSS_JOB=1\" >> \"$GITHUB_ENV\"\n")'
 

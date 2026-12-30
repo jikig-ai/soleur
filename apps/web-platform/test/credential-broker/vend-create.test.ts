@@ -1,5 +1,5 @@
 /**
- * #11637 PR-3a task 5.2: the vend create wrapper sends exactly what mig 198's `create_vend_approval_request` takes, built by
+ * #11637 PR-3a task 5.2: the vend create wrapper sends exactly what `create_vend_approval_request` (mig 198, now 214) takes, built by
  * the same builder and hash that `decideVend` looks the row up with, and maps every refusal to a non-paging reason where the
  * deck says so (AC-A28). The live-catalog half of the contract is in
  * test/rls-fuzz/approval-request-vend-surfaces.integration.test.ts ("vend create contract"). Synthesized data only.
@@ -76,8 +76,8 @@ describe("the call (task 5.2)", () => {
     expect(calls).toHaveLength(1);
     const [fn, args] = calls[0];
     expect(fn).toBe("create_vend_approval_request");
-    const sql = readFileSync(join(__dirname, "..", "..", "supabase", "migrations", "198_approval_request_vend_surfaces.sql"), "utf8");
-    const sig = /CREATE FUNCTION public\.create_vend_approval_request\(([^)]*)\)/.exec(sql)?.[1] ?? "";
+    const sql = readFileSync(join(__dirname, "..", "..", "supabase", "migrations", "214_approval_request_vend_used_before.sql"), "utf8");
+    const sig = /CREATE OR REPLACE FUNCTION public\.create_vend_approval_request\(([^)]*)\)/.exec(sql)?.[1] ?? "";
     const params = [...sig.matchAll(/\b(p_[a-z0-9_]+)\s/g)].map((m) => m[1]);
     expect(params).toHaveLength(5);
     expect(params).not.toContain("p_tool_name");
@@ -138,6 +138,18 @@ describe("the call (task 5.2)", () => {
     const { c } = client((a) => {
       const r = okAnswer(a);
       return { ...r, data: { ...(r.data as object), previous_status: prev } };
+    });
+    await expect(createVendApprovalRequest(c, B, PUSH, key)).resolves.toMatchObject({ ok: true, afterUsedApproval: want });
+  });
+
+  it.each([
+    [true, "expired", true],
+    [true, "rejected", true],
+    [false, "consumed", false],
+  ] as const)("used_before %s with previous_status %s: afterUsedApproval %s, the newer field decides (mig 214)", async (used, prev, want) => {
+    const { c } = client((a) => {
+      const r = okAnswer(a);
+      return { ...r, data: { ...(r.data as object), previous_status: prev, used_before: used } };
     });
     await expect(createVendApprovalRequest(c, B, PUSH, key)).resolves.toMatchObject({ ok: true, afterUsedApproval: want });
   });

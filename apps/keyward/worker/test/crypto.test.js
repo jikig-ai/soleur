@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import fixture from "./fixtures/canonical.json";
-import { canonical, sha256Hex, derivePassphrase, verifySignature, b64, unb64, fingerprint } from "../src/crypto.js";
+import { canonical, sha256Hex, derivePassphrase, verifySignature, adminRole, b64, unb64, fingerprint } from "../src/crypto.js";
 import { genKey, signMsg } from "./helpers.js";
 import { CF_ACCOUNT_ID, WORKERS_SUBDOMAIN, ORIGIN } from "../src/config.js";
 
@@ -87,5 +87,54 @@ describe("Ed25519 verify", () => {
     const k = await genKey();
     expect(await fingerprint(k.pub)).toMatch(/^[0-9a-f]{16}$/);
     expect(await fingerprint(k.pub)).toBe(await fingerprint(k.pub));
+  });
+});
+
+describe("keyward/v2 negative signature and SPKI agility contracts (#13779)", () => {
+  test("valid Ed25519 signature over legacy keyward/v1 (6-line) preimage is rejected", async () => {
+    const k = await genKey();
+    const fields = { method: "POST", path: "/v1/admin/lock", label: "prd", counterOrNonce: "n-1", bodySha256: await sha256Hex("{}") };
+    const v2Msg = canonical(fields);
+    const v1Msg = ["keyward/v1", fields.method, fields.path, fields.label, fields.counterOrNonce, fields.bodySha256].join("\n");
+    const v1Sig = await signMsg(k.privateKey, v1Msg);
+    expect(await verifySignature(k.pub, v1Sig, v2Msg)).toBe(false);
+    expect(await adminRole({ full: k.pub, lock: k.pub }, v1Sig, v2Msg)).toBeNull();
+  });
+
+  test("valid Ed25519 signatures over altered, unknown, or empty suite lines are rejected", async () => {
+    const k = await genKey();
+    const fields = { method: "POST", path: "/v1/admin/lock", label: "prd", counterOrNonce: "n-2", bodySha256: await sha256Hex("{}") };
+    const v2Msg = canonical(fields);
+    const lines = v2Msg.split("\n");
+    for (const badSuite of ["ml-dsa-65", "ed25519+ml-dsa-65", "", "ED25519"]) {
+      const altered = [...lines];
+      altered[2] = badSuite;
+      const sig = await signMsg(k.privateKey, altered.join("\n"));
+      expect(await verifySignature(k.pub, sig, v2Msg)).toBe(false);
+      expect(await adminRole({ full: k.pub, lock: k.pub }, sig, v2Msg)).toBeNull();
+    }
+  });
+
+  test("real Web Crypto ECDSA P-256 and X25519 SPKIs return false cleanly without throwing", async () => {
+    const msg = canonical({ method: "POST", path: "/v1/release", label: "prd", counterOrNonce: "1", bodySha256: await sha256Hex("{}") });
+    const ed = await genKey();
+    const sig = await signMsg(ed.privateKey, msg);
+
+    const p256 = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+    const p256Spki = b64(new Uint8Array(await crypto.subtle.exportKey("spki", p256.publicKey)));
+    expect(await verifySignature(p256Spki, sig, msg)).toBe(false);
+
+    const x25519 = await crypto.subtle.generateKey({ name: "X25519" }, true, ["deriveBits"]);
+    const x25519Spki = b64(new Uint8Array(await crypto.subtle.exportKey("spki", x25519.publicKey)));
+    expect(await verifySignature(x25519Spki, sig, msg)).toBe(false);
+  });
+
+  test("corrupted keys.full in adminRole returns null without throwing or granting full", async () => {
+    const lock = await genKey();
+    const msg = canonical({ method: "POST", path: "/v1/admin/lock", label: "", counterOrNonce: "n-3", bodySha256: await sha256Hex("{}") });
+    const badSig = await signMsg(lock.privateKey, "different-message");
+    expect(await adminRole({ full: "not-valid-spki%%%", lock: lock.pub }, badSig, msg)).toBeNull();
+    const lockSig = await signMsg(lock.privateKey, msg);
+    expect(await adminRole({ full: "not-valid-spki%%%", lock: lock.pub }, lockSig, msg)).toBe("lock");
   });
 });

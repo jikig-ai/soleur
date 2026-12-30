@@ -812,7 +812,7 @@ async function startChain(label: string, o: { repositories: string[]; tokenRepos
       repositories: o.repositories,
       tokenRepositoryNames: o.tokenRepositoryNames,
       permissions: BROKER_TOKEN_PERMISSIONS,
-      session: { binding: { sessionId, workspaceId, conversationId, requesterUserId }, repositories: o.repositories, credentialStandIn: standIn },
+      session: { binding: { sessionId, workspaceId, conversationId, requesterUserId }, repositories: o.repositories, defaultBranch: "main", credentialStandIn: standIn },
       subkey,
       forwarderPort: forwarder.port,
       // The production arm, wrapped only to keep the arm's fields for the CLO L20 rows (they dial tunnel_listen directly).
@@ -1442,7 +1442,7 @@ ROWS["push-approval"] = async ({ main: c, gitRoot }) => {
   return { verdict: verdict(ok), expected: { first: "refused pending approval, one createVend, no pack upstream", retry: "rc 0 after approval, the pack arrives credentialed, one consume" }, observed };
 };
 
-/** AC-B11 (b): a push over 3 MiB gets `body-too-large`, even with an approval for it. */
+/** AC-B11 (b): a push over 3 MiB gets `body-too-large` each time and asks for no approval, with every approval granted. */
 ROWS["push-over-cap"] = async ({ main: c }) => {
   resetRecords();
   resetStore(c);
@@ -1451,13 +1451,16 @@ ROWS["push-over-cap"] = async ({ main: c }) => {
   await clients(c, ["git-clone", "https://github.com/o/r.git", clone]);
   resetRecords();
   const first = await clients(c, ["git-push-bytes", clone, String(4 * 1024 * 1024)]);
+  const firstRefusals = c.store.refused.length;
   const retry = await clients(c, ["git-push-again", clone]);
   c.store.autoApprove = false;
   const packs = S.upstream.filter((r) => r.url.endsWith("/git-receive-pack") && r.bodyBytes > 1024 * 1024);
   const refusedReasons = c.store.refused.map((f) => f.reason ?? "");
-  const observed = { firstRc: first.rc, retryRc: retry.rc, packsUpstream: packs.length, creates: c.store.creates, audit: audits(c), stderr: short(retry.stderr, 300) };
-  const ok = first.rc !== 0 && retry.rc !== 0 && packs.length === 0 && refusedReasons.includes("body-too-large");
-  return { verdict: verdict(ok), expected: { packsUpstream: 0, refusedReason: "body-too-large" }, observed };
+  const [firstReasons, retryReasons] = [refusedReasons.slice(0, firstRefusals), refusedReasons.slice(firstRefusals)];
+  const observed = { firstRc: first.rc, retryRc: retry.rc, packsUpstream: packs.length, firstReasons, retryReasons, creates: c.store.creates, audit: audits(c), stderr: short(retry.stderr, 300) };
+  const overCap = (reasons: readonly string[]) => reasons.includes("body-too-large");
+  const ok = first.rc !== 0 && retry.rc !== 0 && packs.length === 0 && c.store.creates.length === 0 && overCap(firstReasons) && overCap(retryReasons);
+  return { verdict: verdict(ok), expected: { packsUpstream: 0, creates: 0, refusedReason: "body-too-large, for each push" }, observed };
 };
 
 /** CLO L20: tunnel_listen admits only the router-only credential for an inject host on :443; every other CONNECT is refused before
@@ -2477,8 +2480,8 @@ ROWS["sdk-open-pull-request"] = () => {
       const draft = inRepo(`${open("Draft probe", BRANCH, RELEASE, "../the description.md")} -F draft=true`);
       const changed = inRepo(open("Changed probe", BRANCH, "main", "../changed.md"));
       const late = inRepo(open("Late branch probe", LATE, "main", "../the description.md"));
-      const push = inRepo(prompted("git push origin '<branch>'", { "<branch>": BRANCH }));
-      const pushLate = inRepo(prompted("git push origin '<branch>'", { "<branch>": LATE }));
+      const push = inRepo(prompted("git push --no-follow-tags origin '<branch>'", { "<branch>": BRANCH }));
+      const pushLate = inRepo(prompted("git push --no-follow-tags origin '<branch>'", { "<branch>": LATE }));
       const approve = { before: settle("approved") };
       return [
         step("clone", `cd "${ws}" && git clone -q https://github.com/o/r.git r && cd r && git checkout -q -b '${BRANCH}' && echo probe > pr-probe.txt && git add pr-probe.txt && git -c user.name=probe -c user.email=probe@example.invalid commit -q -m probe && git branch ${LATE}`),

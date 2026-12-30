@@ -726,27 +726,44 @@ function updateStalls(graph, journal, now = new Date().toISOString()) {
   propagate(graph, journal);
 }
 
-function withRunLock(runId, fn) {
+const PREFETCH_BASENAME_RE = /^\.record-receipt-prefetch\.\d+\.[a-f0-9]{12}\.json$/;
+
+function isInsideRunLock(runId) {
+  const lockPath = path.join(runDir(runId), "lock");
+  if (!/^[a-f0-9]{64}$/.test(process.env.FEATURE_ORCHESTRATOR_FLOCK_TOKEN ?? "")) return false;
+  try {
+    const fdStat = fs.fstatSync(3);
+    const pathStat = fs.statSync(lockPath);
+    return fdStat.dev === pathStat.dev && fdStat.ino === pathStat.ino;
+  } catch {
+    return false;
+  }
+}
+
+function withRunLock(runId, fn, prepareExtraEnv = null) {
   const dir = runDir(runId);
   fs.mkdirSync(dir, { recursive: true });
   const lockPath = path.join(dir, "lock");
-  let insideLock = /^[a-f0-9]{64}$/.test(process.env.FEATURE_ORCHESTRATOR_FLOCK_TOKEN ?? "");
-  if (insideLock) {
-    try {
-      const fdStat = fs.fstatSync(3);
-      const pathStat = fs.statSync(lockPath);
-      insideLock = fdStat.dev === pathStat.dev && fdStat.ino === pathStat.ino;
-    } catch {
-      insideLock = false;
-    }
-  }
+  const insideLock = isInsideRunLock(runId);
   if (!insideLock) {
     const lockWaitSeconds = process.env.FEATURE_ORCHESTRATOR_LOCK_WAIT_SECONDS ?? "30";
     const token = crypto.randomBytes(32).toString("hex");
-    const result = spawnSync(flockHelperPath(), [lockPath, lockWaitSeconds, process.execPath, ...process.argv.slice(1)], {
-      stdio: "inherit",
-      env: { ...process.env, FEATURE_ORCHESTRATOR_FLOCK_TOKEN: token }
-    });
+    const childEnv = { ...process.env, FEATURE_ORCHESTRATOR_FLOCK_TOKEN: token };
+    delete childEnv.FEATURE_ORCHESTRATOR_RECEIPT_PREFETCH_PATH;
+    const extraEnv = typeof prepareExtraEnv === "function" ? prepareExtraEnv(token) : prepareExtraEnv;
+    if (extraEnv && typeof extraEnv === "object") Object.assign(childEnv, extraEnv);
+    let result;
+    try {
+      result = spawnSync(flockHelperPath(), [lockPath, lockWaitSeconds, process.execPath, ...process.argv.slice(1)], {
+        stdio: "inherit",
+        env: childEnv
+      });
+    } finally {
+      const cleanupPath = extraEnv?.FEATURE_ORCHESTRATOR_RECEIPT_PREFETCH_PATH;
+      if (typeof cleanupPath === "string" && PREFETCH_BASENAME_RE.test(path.basename(cleanupPath)) && path.dirname(path.resolve(cleanupPath)) === path.resolve(dir)) {
+        try { fs.rmSync(cleanupPath, { force: true }); } catch {}
+      }
+    }
     if (result.error || result.status === null) {
       output({ ok: false, error_class: "lock-unavailable", run_id: runId, message: "flock is required for feature-orchestrator run mutual exclusion" });
       process.exit(6);
@@ -1191,7 +1208,7 @@ function normalizeIssueNumber(value) {
 }
 
 function queryExternalPr(prNumber) {
-  const result = spawnSync(ghBin(), ["pr", "view", String(prNumber), "--json", "number,url,state,mergedAt,mergeCommit,headRefName,headRefOid,baseRefName,body,changedFiles,closingIssuesReferences,isCrossRepository,files"], { encoding: "utf8", timeout: 10000 });
+  const result = spawnSync(ghBin(), ["pr", "view", String(prNumber), "--json", "number,url,state,mergedAt,mergeCommit,headRefName,headRefOid,baseRefName,body,changedFiles,isCrossRepository,files"], { encoding: "utf8", timeout: 10000 });
   if (result.status !== 0) return { ok: false, error: (result.stderr || result.stdout || "gh pr view failed").trim() };
   try {
     const pr = JSON.parse(result.stdout);
@@ -1200,6 +1217,58 @@ function queryExternalPr(prNumber) {
   } catch {
     return { ok: false, error: "gh-pr-view-json" };
   }
+}
+
+function queryExternalPrClosingIssues(prNumber) {
+  const result = spawnSync(ghBin(), ["pr", "view", String(prNumber), "--json", "closingIssuesReferences"], { encoding: "utf8", timeout: 10000 });
+  if (result.error || result.status !== 0) {
+    return { ok: false, transportIncomplete: true, error: (result.stderr || result.stdout || result.error?.message || "gh pr view closingIssuesReferences failed").trim(), closing: null };
+  }
+  try {
+    const parsed = JSON.parse(result.stdout);
+    const validItem = (item) => {
+      if (!item || typeof item !== "object" || Array.isArray(item)) return false;
+      if (item.url !== undefined && (typeof item.url !== "string" || item.url.length === 0)) return false;
+      if (item.number !== undefined && !Number.isSafeInteger(item.number)) return false;
+      return item.url !== undefined || item.number !== undefined;
+    };
+    if (
+      !parsed || typeof parsed !== "object" || Array.isArray(parsed) ||
+      !Array.isArray(parsed.closingIssuesReferences) ||
+      parsed.closingIssuesReferences.some((item) => !validItem(item))
+    ) {
+      return { ok: false, transportIncomplete: true, error: "gh-pr-closing-issues-shape", closing: null };
+    }
+    return { ok: true, transportIncomplete: false, error: null, closing: parsed.closingIssuesReferences };
+  } catch {
+    return { ok: false, transportIncomplete: true, error: "gh-pr-closing-issues-json", closing: null };
+  }
+}
+
+function normalizeGithubIssueRef(value) {
+  const match = String(value ?? "").match(/^https:\/\/github\.com\/([A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9._-]{1,100})\/issues\/([1-9][0-9]*)\/?(?:[?#]|$)/);
+  if (!match) return null;
+  const num = Number(match[2]);
+  return Number.isSafeInteger(num) ? { repo: match[1].toLowerCase(), number: num } : null;
+}
+
+function closingIssueMatchesTarget(issue, targetIssueUrl, targetIssueNumber) {
+  const targetRef = normalizeGithubIssueRef(targetIssueUrl);
+  if (targetRef) {
+    if (typeof issue.url === "string") {
+      const candidateRef = normalizeGithubIssueRef(issue.url);
+      if (!candidateRef || candidateRef.repo !== targetRef.repo || candidateRef.number !== targetRef.number) return false;
+      return issue.number === undefined || (Number.isSafeInteger(issue.number) && issue.number === targetRef.number);
+    }
+    const repoFull = typeof issue.repository?.nameWithOwner === "string"
+      ? issue.repository.nameWithOwner
+      : (typeof issue.repository?.owner?.login === "string" && typeof issue.repository?.name === "string"
+        ? `${issue.repository.owner.login}/${issue.repository.name}`
+        : null);
+    return repoFull !== null && repoFull.toLowerCase() === targetRef.repo && Number.isSafeInteger(issue.number) && issue.number === targetRef.number;
+  }
+  if (typeof issue.url === "string") return normalizeIssueNumber(issue.url) === targetIssueNumber;
+  return Number.isSafeInteger(issue.number) && issue.number === targetIssueNumber;
 }
 
 function queryGhJson(argv, errorLabel) {
@@ -1425,16 +1494,22 @@ function verifyExternalPrEvidence(node, receipt, postmerge, args, journal, prefe
     problems.push(...checkQuery.problems);
     if (checkQuery.default_branch && pr.baseRefName !== checkQuery.default_branch) problems.push("pr-base-branch-mismatch");
   }
+  let closingTransportIncomplete = false;
   const issueNumber = normalizeIssueNumber(node.issue);
-  if (issueNumber) {
-    const closing = Array.isArray(pr.closingIssuesReferences) ? pr.closingIssuesReferences : [];
-    if (!closing.some((issue) => normalizeIssueNumber(issue.url) === issueNumber || Number(issue.number) === issueNumber)) problems.push("pr-does-not-close-child-issue");
+  if (merged && issueNumber) {
+    const closingQuery = queryExternalPrClosingIssues(prNumber);
+    if (!closingQuery.ok) {
+      closingTransportIncomplete = Boolean(closingQuery.transportIncomplete);
+      problems.push("pr-closing-issues-unverified");
+    } else if (!closingQuery.closing.some((issue) => closingIssueMatchesTarget(issue, node.issue, issueNumber))) {
+      problems.push("pr-does-not-close-child-issue");
+    }
   }
   if (receipt?.merge_sha && mergeSha && receipt.merge_sha !== mergeSha) problems.push("receipt-merge-sha-mismatch");
   if (postmerge?.merge_commit && mergeSha && postmerge.merge_commit !== mergeSha) problems.push("postmerge-merge-sha-mismatch");
   if (node.pr && normalizePrNumber(node.pr) !== null && normalizePrNumber(node.pr) !== prNumber) problems.push("journaled-pr-mismatch");
   return {
-    transportOk: !(checkQuery?.transportIncomplete),
+    transportOk: !(checkQuery?.transportIncomplete) && !closingTransportIncomplete,
     prMerged: merged,
     prNumber,
     mergeSha,
@@ -2776,9 +2851,81 @@ function commandRecordReceipt(args) {
     output({ ok: true, kind: "record-receipt", schema_version: 1, run_id: args.run, node_id: args.node, state: prefetchNode.state, idempotent_replay: true, evidence: preflightReplay.evidence, scope_containment: preflightReplay.scope_containment, tally_snapshot: prefetchNode.tally_snapshot, ledger: prefetchJournal.ledger });
     process.exit(0);
   }
-  const external = verifyExternalPrEvidence(prefetchNode, receipt, postmerge, args, prefetchJournal);
-  const tallyNodeCopy = { ...prefetchNode };
-  const prefetchedTally = snapshotTally(prefetchJournal, tallyNodeCopy);
+  let external = null;
+  let prefetchedTally = null;
+  let prepareLockEnv = null;
+  const insideLock = isInsideRunLock(args.run);
+  const prefetchPath = insideLock ? process.env.FEATURE_ORCHESTRATOR_RECEIPT_PREFETCH_PATH : null;
+  const resolvedPrefetchPath = typeof prefetchPath === "string" && prefetchPath.length > 0 ? path.resolve(prefetchPath) : null;
+  if (
+    resolvedPrefetchPath &&
+    PREFETCH_BASENAME_RE.test(path.basename(resolvedPrefetchPath)) &&
+    path.dirname(resolvedPrefetchPath) === path.resolve(runDir(args.run))
+  ) {
+    let fd = null;
+    try {
+      const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0);
+      fd = fs.openSync(resolvedPrefetchPath, flags);
+      const st = fs.fstatSync(fd);
+      if (st.isFile() && st.size <= 1024 * 1024) {
+        const loaded = JSON.parse(fs.readFileSync(fd, "utf8"));
+        const expectedTokenHash = sha256(process.env.FEATURE_ORCHESTRATOR_FLOCK_TOKEN ?? "");
+        const ext = loaded?.external;
+        const extValid = Boolean(
+          ext && typeof ext === "object" && !Array.isArray(ext) &&
+          typeof ext.transportOk === "boolean" && Array.isArray(ext.problems)
+        );
+        if (
+          extValid &&
+          loaded?.schema_version === 1 &&
+          loaded.flock_token_sha256 === expectedTokenHash &&
+          loaded.run_id === args.run &&
+          loaded.node_id === args.node &&
+          loaded.receipt_sha256 === receiptSha256 &&
+          loaded.postmerge_sha256 === postmergeSha256 &&
+          loaded.pr === (args.pr ?? null) &&
+          loaded.branch === prefetchNode.branch &&
+          loaded.dispatch_id === prefetchNode.dispatch_id &&
+          loaded.issue === prefetchNode.issue
+        ) {
+          external = ext;
+          prefetchedTally = loaded.prefetched_tally;
+        }
+      }
+    } catch {} finally {
+      if (fd !== null) {
+        try { fs.closeSync(fd); } catch {}
+      }
+      try { fs.rmSync(resolvedPrefetchPath, { force: true }); } catch {}
+    }
+  }
+  if (!external) {
+    external = verifyExternalPrEvidence(prefetchNode, receipt, postmerge, args, prefetchJournal);
+    const tallyNodeCopy = { ...prefetchNode };
+    prefetchedTally = snapshotTally(prefetchJournal, tallyNodeCopy);
+    if (!insideLock) {
+      prepareLockEnv = (flockToken) => {
+        const dir = runDir(args.run);
+        fs.mkdirSync(dir, { recursive: true });
+        const file = path.join(dir, `.record-receipt-prefetch.${process.pid}.${crypto.randomBytes(6).toString("hex")}.json`);
+        writeFileAtomic(file, JSON.stringify({
+          schema_version: 1,
+          flock_token_sha256: sha256(flockToken),
+          run_id: args.run,
+          node_id: args.node,
+          receipt_sha256: receiptSha256,
+          postmerge_sha256: postmergeSha256,
+          pr: args.pr ?? null,
+          branch: prefetchNode.branch,
+          dispatch_id: prefetchNode.dispatch_id,
+          issue: prefetchNode.issue,
+          external,
+          prefetched_tally: prefetchedTally
+        }));
+        return { FEATURE_ORCHESTRATOR_RECEIPT_PREFETCH_PATH: file };
+      };
+    }
+  }
   return withRunLock(args.run, () => {
     const journal = loadJournal(args.run);
     const node = journal.nodes[args.node];
@@ -2903,7 +3050,7 @@ function commandRecordReceipt(args) {
     propagate(graph, journal);
     writeJson(journalPath(args.run), journal);
     output({ ok: true, kind: "record-receipt", schema_version: 1, run_id: args.run, node_id: args.node, state: node.state, evidence, scope_containment: scope, tally_snapshot: tally, ledger: journal.ledger });
-  });
+  }, prepareLockEnv);
 }
 
 function graphForJournal(journal) {

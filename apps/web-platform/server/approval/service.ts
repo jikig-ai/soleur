@@ -140,6 +140,11 @@ export interface CreateApprovalResult {
    * `consumed` means an earlier approval for this action was already used once. Undefined for the tool-call create.
    */
   previousStatus?: string | null;
+  /**
+   * The vend create only (mig 214): whether ANY earlier request for this exact action in this conversation was used, however
+   * many cards were settled since. Absent when the database predates 214; the caller then reads `previousStatus`.
+   */
+  usedBefore?: boolean;
 }
 
 /**
@@ -199,7 +204,8 @@ export function parseCreateApprovalResult(fn: string, data: unknown): CreateAppr
     typeof data.request_count !== "number" ||
     (data.notify !== undefined && typeof data.notify !== "boolean") ||
     (data.expires_at !== undefined && typeof data.expires_at !== "string") ||
-    (data.previous_status !== undefined && data.previous_status !== null && typeof data.previous_status !== "string")
+    (data.previous_status !== undefined && data.previous_status !== null && typeof data.previous_status !== "string") ||
+    (data.used_before !== undefined && typeof data.used_before !== "boolean")
   ) {
     throw new ApprovalServiceError(fn, "bad_payload");
   }
@@ -211,6 +217,7 @@ export function parseCreateApprovalResult(fn: string, data: unknown): CreateAppr
     notify: data.notify ?? true,
     expiresAt: data.expires_at ?? approval.expires_at,
     ...(data.previous_status !== undefined ? { previousStatus: data.previous_status as string | null } : {}),
+    ...(data.used_before !== undefined ? { usedBefore: data.used_before } : {}),
   };
 }
 

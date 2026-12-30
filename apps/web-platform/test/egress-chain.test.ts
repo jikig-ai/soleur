@@ -395,6 +395,7 @@ function input(world: World, over: Partial<EgressChainSpawnInput> = {}): EgressC
         requesterUserId: "00000004-0000-4000-8000-000000000004",
       },
       repositories: ["acme/widgets"],
+      defaultBranch: "trunk",
       credentialStandIn: STAND_IN,
     },
     subkey: Buffer.alloc(32, 7),
@@ -560,6 +561,12 @@ describe("spawn order and outcome (R19)", () => {
     // Nothing that crossed to the hook holds a credential or the token.
     const wire = JSON.stringify(world.hook.channel.fromDispatcher);
     for (const secret of [arm.routerCredential, arm.upstreamCredential, TOKEN]) expect(wire).not.toContain(secret);
+  });
+
+  it("an unknown default branch reaches the hook as null, never as a guess (#14893)", async () => {
+    await live(world, { session: { ...input(world).session, defaultBranch: null } });
+    const hs = world.hook.channel.fromDispatcher.find((m) => m.type === "handshake") as Extract<DispatcherMessage, { type: "handshake" }>;
+    expect(hs.session.defaultBranch).toBeNull();
   });
 
   it("the arm line: distinct fresh credentials, tunnel_listen's loopback host:port, the P-d text (R18, R19, R22)", async () => {

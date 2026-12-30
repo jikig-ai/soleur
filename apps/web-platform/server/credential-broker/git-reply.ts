@@ -101,7 +101,7 @@ function textLine(text: string): Uint8Array {
 
 const PRINTABLE = /^[\x21-\x7e]+$/;
 
-/** A ref name in the shape `receive-pack.ts` validates: `refs/` and more, printable ASCII with no space, at most 255 bytes. */
+/** Safe to echo: `refs/` and more, printable ASCII with no space, at most 255 bytes. `receive-pack.ts` is stricter (`isGitRefName`). */
 function isEchoableRef(ref: string): boolean {
   return ref.startsWith("refs/") && ref.length > 5 && ref.length <= VEND_REF_MAX_BYTES && PRINTABLE.test(ref);
 }

@@ -4,7 +4,8 @@
  * The stored inbox_item title is static and content-free on purpose (ADR-085: it is also what push and email derive from).
  * The in-product row, behind sign-in, names the action in full, so this reads the approval requests the rows point at on the
  * CALLER's RLS client (Owner-only select) and rebuilds the row text from the stored canonical action, re-verified against
- * the bound hash like the landing page. A failed or empty read leaves the row on its static title: never a wrong row.
+ * the bound hash like the landing page. A failed or empty read, or a title that cannot be built, leaves the row on its static
+ * title: never a wrong row. No card is built here, and each load gives way to other work every `ROWS_PER_TURN` rows.
  *
  * Never used for the inbox_list agent tool: the agent reads the static titles only.
  */
@@ -12,7 +13,7 @@
 import type { InboxItemRowData } from "@/lib/inbox-severity";
 import { reportApprovalOp } from "./ops";
 import { renderApprovalInboxTitle, type ApprovalInboxState } from "./render";
-import { readStoredApproval, type StoredApprovalRow } from "./view-model";
+import { verifyStoredApproval, type StoredApprovalRow } from "./view-model";
 
 interface RlsClient {
   from(table: string): {
@@ -21,6 +22,9 @@ interface RlsClient {
 }
 
 const COLUMNS = "id, workspace_id, conversation_id, tool_name, action_sha256, status, expires_at, created_at, decided_at, decided_by, consumed_at, revoked_at, canonical_action";
+
+/** Checking a row hashes a body of up to 65,536 characters, so each load gives way after this many. Per load: loads that run at once add up (#13946, CTO T22). */
+const ROWS_PER_TURN = 10;
 
 function stateOf(r: StoredApprovalRow): ApprovalInboxState {
   if (r.status === "expired") return r.decided_at ? "expired_after_approval" : "expired";
@@ -48,12 +52,30 @@ export async function enrichApprovalInboxRows(client: RlsClient, rows: InboxItem
     reportApprovalOp("inboxEnrichFailed", err, {});
     return rows;
   }
-  return rows.map((r) => {
-    if (r.source !== "approval_required") return r;
-    const a = r.source_ref?.approvalId ? byId.get(r.source_ref.approvalId) : undefined;
-    if (!a) return r;
-    const read = readStoredApproval(a);
-    const title = read.kind === "ok" ? renderApprovalInboxTitle(read.action, stateOf(a), r.title) : r.title;
-    return { ...r, title, approval: { status: a.status, expiresAt: a.expires_at } };
-  });
+  const out: InboxItemRowData[] = [];
+  let checked = 0;
+  let titleFault: { err: unknown; rows: number } | null = null;
+  for (const r of rows) {
+    const a = r.source === "approval_required" && r.source_ref?.approvalId ? byId.get(r.source_ref.approvalId) : undefined;
+    if (!a) {
+      out.push(r);
+      continue;
+    }
+    if (checked > 0 && checked % ROWS_PER_TURN === 0) await new Promise<void>((resolve) => setImmediate(resolve));
+    checked += 1;
+    let title = r.title;
+    const read = verifyStoredApproval(a);
+    if (read.kind === "ok") {
+      try {
+        title = renderApprovalInboxTitle(read.action, stateOf(a), r.title);
+      } catch (err) {
+        titleFault ??= { err, rows: 0 };
+        titleFault.rows += 1;
+      }
+    }
+    out.push({ ...r, title, approval: { status: a.status, expiresAt: a.expires_at } });
+  }
+  // Once per load, with the number of rows; a failed read sends the same event without `cause`.
+  if (titleFault) reportApprovalOp("inboxEnrichFailed", titleFault.err, { extra: { cause: "title", rows: titleFault.rows } });
+  return out;
 }

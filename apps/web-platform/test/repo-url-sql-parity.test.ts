@@ -29,7 +29,10 @@ import { normalizeRepoUrl } from "@/lib/repo-url";
 // delete or relax verify/163 in the same PR, and with it the VERIFY_SQL and
 // selftestRows readers below and the 3/3/1 copy-count expectations in
 // test/supabase-migrations/163-renormalize-repo-url.test.ts, or the two verify
-// files will disagree on what "canonical" means. Parity domain = URL-clean ASCII
+// files will disagree on what "canonical" means. One reader follows one way only: the trigger of
+// migration 215 (repo_disconnected_at) must see the stored spelling and its normalizeRepoUrl form as
+// the SAME repository, or saving a repository again deletes a user's working copy; add each newly
+// folded spelling to test/rls-fuzz/workspace-repo-disconnected-at.integration.test.ts. Parity domain = URL-clean ASCII
 // input. Out of domain (SQL cannot mirror, see OUT_OF_PARITY): D4 URL-parser
 // effects (%20 path encoding, dot-segments, userinfo/port, numeric-host IPv4
 // canonicalization), D5 exotic Unicode whitespace, D6 rows that are not

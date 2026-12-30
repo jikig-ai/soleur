@@ -74,6 +74,7 @@ apps/cla-evidence/scripts/_cf-admin-token.test.sh	112	measured
 apps/cla-evidence/scripts/_r2-endpoint.test.sh	51	measured
 apps/cla-evidence/scripts/_r2-sigv4-curl.test.sh	964	measured
 apps/cla-evidence/scripts/bootstrap-r2-probe.test.sh	934	measured
+apps/cla-evidence/scripts/cla-archival-anchor.test.sh	2188	floor
 apps/cla-evidence/scripts/gdpr-override.test.sh	769	measured
 apps/cla-evidence/scripts/inspect.test.sh	244	measured
 apps/cla-evidence/scripts/sentinel-pr.test.sh	24	measured
@@ -86,6 +87,7 @@ apps/factory-runner/node24	7344	measured
 apps/keyward/bin/keyward-custody-audit.test.sh	12577	measured
 apps/keyward/infra/main-guard3	6293	measured
 apps/web-platform/infra/inngest-luks-sole-copy	15948	measured
+apps/web-platform/infra/pr-stateless-plan-projection	2188	floor
 apps/web-platform/scripts/anthropic-key-distinctness.test.sh	435	measured
 apps/web-platform/scripts/assert-browser-sentry-start.test.sh	746	measured
 apps/web-platform/scripts/assert-byok-rules-exist.test.sh	280	measured
@@ -121,6 +123,7 @@ plugins/soleur/scripts/format-lint-gate.test.sh	15508	measured
 plugins/soleur/scripts/merge-effect-class.test.sh	12534	measured
 plugins/soleur/scripts/pipeline-tally.test.sh	15350	measured
 plugins/soleur/scripts/precommit-guard.test.sh	771	measured
+plugins/soleur/scripts/queue-ahead-conflicts.test.sh	2188	floor
 plugins/soleur/scripts/required-set-report.test.sh	5459	measured
 plugins/soleur/scripts/resolve-regenerable-conflicts.test.sh	25494	measured
 plugins/soleur/scripts/retry-budget-ruling.test.sh	3237	measured
@@ -522,6 +525,7 @@ scripts/followthroughs/inngest-hostmetrics-trim-11602	3735	measured
 scripts/followthroughs/inngest-luks-keeper-dark-11265	58321	measured
 scripts/followthroughs/inngest-provision-rehearsal-capture	8008	measured
 scripts/followthroughs/kb-semantic-oom-soak-13311	947	measured
+scripts/followthroughs/keyward-mldsa-trigger-14965	2188	floor
 scripts/followthroughs/main-health-monitor-mutations-12626	808	measured
 scripts/followthroughs/mq-lever-e-verdict-12269	736	measured
 scripts/followthroughs/parked-green-synthesis-11362	174	measured
@@ -689,6 +693,7 @@ scripts/orphan-process-reaper	7580	measured
 scripts/orphan-process-reaper-mutations	76709	measured
 scripts/plugin-delivery-canary	4479	measured
 scripts/plugin-legacy-resolver-probe	923	measured
+scripts/pqc-public-claim-guard	2188	floor
 scripts/pre-push-ratchet-lane	130860	measured
 scripts/probe-github-app-mint	612	measured
 scripts/probe-legal-corpus-truth-live	160	measured
@@ -877,6 +882,8 @@ tests/scripts/sentry-monitors-audit-class-d	669	measured
 tests/scripts/sentry-squash-ack-detect	87	measured
 tests/scripts/single-job-required-gates	2706	measured
 tests/scripts/soleur-sandbox	2437	measured
+tests/scripts/stage0-cpx32-conformance-plan-shape	2188	floor
+tests/scripts/stage0-cpx32-conformance-workflow	2188	floor
 tests/scripts/stock-preflight-gate	3919	measured
 tests/scripts/supabase-advisor-scan	1396	measured
 tests/scripts/supabase-logs-query	8906	measured
