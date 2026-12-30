@@ -136,8 +136,8 @@ provider "logtail" {
 #            delivered only through a Tier-B environment secret. This is the mode every
 #            apply runs in after the operator sequence completes.
 #   token  — `github_plan_actions_credential` set AND no infra key. The PR plan job,
-#            which passes the workflow's own `GITHUB_TOKEN`. Read-only by construction;
-#            a `-refresh=false` plan needs nothing more (probe M8).
+#            which passes the inert literal `placeholder-not-a-token` (#14331). It holds no
+#            credential: a `-refresh=false` plan against an empty state makes no GitHub call.
 #   legacy — neither set. The soleur-ai App key from `prd_terraform`. This is the BEFORE
 #            state and it keeps every consumer working until the operator finishes; after
 #            operator step O10 that key resolves to the non-PEM `EVICTED_SEE_ADR_241`

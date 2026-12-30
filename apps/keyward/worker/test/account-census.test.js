@@ -72,8 +72,6 @@ const ALLOWED_HEX = {
 // file -> exact sorted list of the literal Doppler names it reads (one entry per read).
 const ALLOWED_DOPPLER = {
   [ADMIN]: [
-    "AWS_ACCESS_KEY_ID",
-    "AWS_SECRET_ACCESS_KEY",
     "DOPPLER_TOKEN_TF",
     "KEYWARD_CF_ACCOUNT_ID",
     "TF_STATE_AWS_ACCESS_KEY_ID",
@@ -81,13 +79,12 @@ const ALLOWED_DOPPLER = {
   ],
 };
 // file -> exact sorted list of literal (project, config, name) Doppler tuples it reads (#13822, CTO T2).
+// The state keys are deploy's Tier-B pair only: preflight reads no state (#14331, F1).
 const ALLOWED_DOPPLER_TUPLES = {
   [ADMIN]: [
     "soleur-infra-privileged/prd/DOPPLER_TOKEN_TF",
     "soleur-infra-privileged/prd/TF_STATE_AWS_ACCESS_KEY_ID",
     "soleur-infra-privileged/prd/TF_STATE_AWS_SECRET_ACCESS_KEY",
-    "soleur/prd_terraform/AWS_ACCESS_KEY_ID",
-    "soleur/prd_terraform/AWS_SECRET_ACCESS_KEY",
     "soleur/prd_terraform/KEYWARD_CF_ACCOUNT_ID",
   ].sort(),
 };

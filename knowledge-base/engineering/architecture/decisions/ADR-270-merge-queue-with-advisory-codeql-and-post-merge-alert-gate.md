@@ -1316,3 +1316,30 @@ states are in `plugins/soleur/skills/ship/references/queue-mode.md`, which owns 
 5. **`#12269` kept strictly separate.** Running `scripts/followthroughs/mq-lever-e-verdict-12269.sh` on 2026-12-11 returned exit `5` (`REEVAL verdict=revert-warranted churn=6 p50=2530s p90=4096s floor=2940s tracker=12755`), driven by cancelled-run churn while `p50`/`p90` stayed below regression ceilings. Attributing those cancellations and deciding whether to revert `max_entries_to_build` `1 -> 2` belongs to `#12269`, not `#13851`; landing Guard-2's `ALLGREEN` safety pin first ensures a future `#12269` revert cannot inadvertently coexist with `HEADGREEN`.
 
 **Re-open criteria (all required before reconsidering `HEADGREEN`):** (1) `max_entries_to_build >= 2` is live AND telemetry shows frequent position-1 flake ejections whose cumulative position-2 builds already passed; (2) `scripts/ci-parked-hold.sh` and `scripts/ci-kb-archive-gate.sh` enumerate all group members (`position <= anchor_pos`, with per-member exemption scoping for `kb-archive`); (3) fresh CTO + CLO sign-off, including a conditioned addendum to `knowledge-base/legal/audits/2026-08-17-clo-ruling-cla-evidence-admin-bypass-7597.md` confirming that `scripts/merge-queue-cla-verify.sh` fail-closed member enumeration and `github_repository_ruleset.cla_required` stay intact, operator-hold parity holds before activation, live `HEADGREEN` canary and `timeout-minutes: 4` budget are verified on activation, and the first-arms-length-contributor re-evaluation trigger remains armed; and (4) a measured `#12724` ejection/bisection check. No C4 change.
+
+### Addendum 2026-12-29 (#14911): a stalled checkout fetch is ended after 60 s so the action's own retry starts
+
+**Problem.** `actions/checkout` retries a failed `git fetch` (three attempts, 10 to 20 s apart). A stalled fetch never fails: it ran to the job limit, the required check went red, and the queue removed a green PR. It was seen in `ci.yml`, `pr-quality-guards.yml` and other workflows. The addendum of 2026-11-03 records an earlier one in `tenant-integration-required`. Why the fetches stall is not known.
+
+**Decision (ruled by CTO agent, 2026-12-29).** `GIT_HTTP_LOW_SPEED_LIMIT: "1000"` and `GIT_HTTP_LOW_SPEED_TIME: "60"` as workflow-level `env:` in `ci.yml`, `pr-quality-guards.yml`, `secret-scan.yml` and `vendor-pin-verify.yml`. Git ends a fetch that stays under 1000 bytes/s for 60 s, and the retry starts. A `timeout-minutes` with a second checkout step was rejected: it repeats a retry that exists, on 18 steps in `ci.yml` alone.
+
+- **Why 60 s.** The longest silence measured from GitHub was 10 s, from three requests only. The whole checkout step took at most 69 s in 2712 healthy steps.
+- **Why 1000 bytes/s.** A limit of 1 does not end a fetch that receives only keepalive packets.
+- **Cost.** Two stalls and a success add about 160 s when the stalls start at once, and more when they start late. The tightest required job is `quality-guards` (15 min limit, longest recent success 11.2 min): two late stalls can use up its margin. The advisory `oracle-selection` (3 min) fits one stall.
+
+**Exempt**, listed with the reason in `scripts/probe-merge-group-coverage.sh`, which turns red when a `merge_group` workflow with a checkout lacks the bound and is not listed:
+
+- `apply-rundevoo-infra.yml` and `apply-sentry-infra.yml`: editing the file starts a plan that reads `prd_terraform`. Tracked in #14929.
+- `tenant-integration.yml`: editing the file starts the tenant suite with a dev-config Doppler read. Tracked in #14929.
+- `merge-queue-cla-synthetics.yml`: the whole file is pinned by sha256, and its wiring test (check W14) refuses a workflow-level env. Tracked in #14929.
+
+**Residuals.**
+
+- **TLS handshake.** The two variables do not cover a stalled handshake. In a local test curl ended that one after 300 s, and the retry then starts. One such stall fits a usual run of the required jobs with a limit of 10 minutes or more. It does not fit a slow `quality-guards` run or `oracle-review-required` (5 min).
+- **Tests see the variables too.** A script that refuses unknown `GIT_*` variables fails in CI and passes locally, where they are unset. `operator-agent-runnable.test.sh` strips them for the scripts it drives; to reproduce CI locally, export both.
+- **Fetches without a retry.** The variables also reach the `git fetch` commands in `run:` steps, and nothing retries those. For example, a stall in `rule-body-lint` (`ci.yml`) or in `scripts/check-backstop-revision.sh` (`pr-quality-guards.yml`) still turns a required check red, after 60 s instead of at the job limit.
+- **`cla-evidence.yml`** is required on the PR and has no bound. The guard does not examine it, because it has no `merge_group` trigger. Tracked in #14929.
+
+**Reopen the values** when the line "Waiting N seconds before trying again" appears in the checkout of three or more jobs of the same `ci.yml` run: that points to healthy fetches being ended. Nothing watches for this automatically. The plan has one manual read of the first 20 runs after the merge (AC7).
+
+**Revert recipe.** `git revert` the squash commit. The values are pinned in the four workflows, in `scripts/probe-merge-group-coverage.sh`, in `scripts/ci-push-dedupe.test.sh` and in Test 12 of `plugins/soleur/test/required-checks-canonical-parity.test.sh`, so a change to one place alone is red. No C4 change.
