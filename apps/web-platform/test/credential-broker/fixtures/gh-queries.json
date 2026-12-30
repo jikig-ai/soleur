@@ -903,6 +903,138 @@
       ]
     }
   },
+  "refused": {
+    "issue-list-assignee-me": {
+      "command": "gh issue list --assignee @me",
+      "requests": [
+        {
+          "query": "fragment issue on Issue {number,title,url,state,updatedAt,labels(first:100){nodes{id,name,description,color},totalCount},stateReason}\n\tquery IssueList($owner: String!, $repo: String!, $limit: Int, $endCursor: String, $states: [IssueState!] = OPEN, $assignee: String, $author: String, $mention: String) {\n\t\trepository(owner: $owner, name: $repo) {\n\t\t\thasIssuesEnabled\n\t\t\tissues(first: $limit, after: $endCursor, orderBy: {field: CREATED_AT, direction: DESC}, states: $states, filterBy: {assignee: $assignee, createdBy: $author, mentioned: $mention}) {\n\t\t\t\ttotalCount\n\t\t\t\tnodes {\n\t\t\t\t\t...issue\n\t\t\t\t}\n\t\t\t\tpageInfo {\n\t\t\t\t\thasNextPage\n\t\t\t\t\tendCursor\n\t\t\t\t}\n\t\t\t}\n\t\t}\n\t}\n\t",
+          "variables": {
+            "assignee": "example-owner",
+            "limit": 30,
+            "owner": "example-owner",
+            "repo": "example-repo",
+            "states": [
+              "OPEN"
+            ]
+          }
+        },
+        {
+          "query": "query UserCurrent{viewer{login}}"
+        }
+      ]
+    },
+    "issue-list-label": {
+      "command": "gh issue list --label synthetic",
+      "requests": [
+        {
+          "query": "fragment issue on Issue {number,title,url,state,updatedAt,labels(first:100){nodes{id,name,description,color},totalCount},stateReason}query IssueSearch($repo: String!, $owner: String!, $type: SearchType!, $limit: Int, $after: String, $query: String!) {\n\t\t\trepository(name: $repo, owner: $owner) {\n\t\t\t\thasIssuesEnabled\n\t\t\t}\n\t\t\tsearch(type: $type, last: $limit, after: $after, query: $query) {\n\t\t\t\tissueCount\n\t\t\t\tnodes { ...issue }\n\t\t\t\tpageInfo {\n\t\t\t\t\thasNextPage\n\t\t\t\t\tendCursor\n\t\t\t\t}\n\t\t\t}\n\t\t}",
+          "variables": {
+            "limit": 30,
+            "owner": "example-owner",
+            "query": "label:synthetic repo:example-owner/example-repo state:open type:issue",
+            "repo": "example-repo",
+            "type": "ISSUE_ADVANCED"
+          }
+        },
+        {
+          "query": "query SearchType_enumValues{SearchType: __type(name: \"SearchType\"){enumValues(includeDeprecated: true){name}}}"
+        }
+      ]
+    },
+    "issue-list-milestone": {
+      "command": "gh issue list --milestone 1",
+      "requests": [
+        {
+          "query": "fragment issue on Issue {number,title,url,state,updatedAt,labels(first:100){nodes{id,name,description,color},totalCount},stateReason}query IssueSearch($repo: String!, $owner: String!, $type: SearchType!, $limit: Int, $after: String, $query: String!) {\n\t\t\trepository(name: $repo, owner: $owner) {\n\t\t\t\thasIssuesEnabled\n\t\t\t}\n\t\t\tsearch(type: $type, last: $limit, after: $after, query: $query) {\n\t\t\t\tissueCount\n\t\t\t\tnodes { ...issue }\n\t\t\t\tpageInfo {\n\t\t\t\t\thasNextPage\n\t\t\t\t\tendCursor\n\t\t\t\t}\n\t\t\t}\n\t\t}",
+          "variables": {
+            "limit": 30,
+            "owner": "example-owner",
+            "query": "milestone:title repo:example-owner/example-repo state:open type:issue",
+            "repo": "example-repo",
+            "type": "ISSUE_ADVANCED"
+          }
+        },
+        {
+          "query": "query RepositoryMilestoneByNumber($name:String!$number:Int!$owner:String!){repository(owner: $owner, name: $name){milestone(number: $number){id,title}}}",
+          "variables": {
+            "name": "example-repo",
+            "number": 1,
+            "owner": "example-owner"
+          }
+        },
+        {
+          "query": "query SearchType_enumValues{SearchType: __type(name: \"SearchType\"){enumValues(includeDeprecated: true){name}}}"
+        }
+      ]
+    },
+    "issue-list-type": {
+      "command": "gh issue list --type synthetic",
+      "requests": [
+        {
+          "query": "fragment issue on Issue {number,title,url,state,updatedAt,labels(first:100){nodes{id,name,description,color},totalCount},stateReason}query IssueSearch($repo: String!, $owner: String!, $type: SearchType!, $limit: Int, $after: String, $query: String!) {\n\t\t\trepository(name: $repo, owner: $owner) {\n\t\t\t\thasIssuesEnabled\n\t\t\t}\n\t\t\tsearch(type: $type, last: $limit, after: $after, query: $query) {\n\t\t\t\tissueCount\n\t\t\t\tnodes { ...issue }\n\t\t\t\tpageInfo {\n\t\t\t\t\thasNextPage\n\t\t\t\t\tendCursor\n\t\t\t\t}\n\t\t\t}\n\t\t}",
+          "variables": {
+            "limit": 30,
+            "owner": "example-owner",
+            "query": "repo:example-owner/example-repo state:open type:issue type:synthetic",
+            "repo": "example-repo",
+            "type": "ISSUE_ADVANCED"
+          }
+        },
+        {
+          "query": "query SearchType_enumValues{SearchType: __type(name: \"SearchType\"){enumValues(includeDeprecated: true){name}}}"
+        }
+      ]
+    },
+    "pr-list-draft": {
+      "command": "gh pr list --draft",
+      "requests": [
+        {
+          "query": "fragment pr on PullRequest{number,title,state,url,headRefName,headRepositoryOwner{id,login,...on User{name}},isCrossRepository,isDraft,createdAt}\n\t\tquery PullRequestSearch(\n\t\t\t$q: String!,\n\t\t\t$type: SearchType!,\n\t\t\t$limit: Int!,\n\t\t\t$endCursor: String,\n\t\t) {\n\t\t\tsearch(query: $q, type: $type, first: $limit, after: $endCursor) {\n\t\t\t\tissueCount\n\t\t\t\tnodes {\n\t\t\t\t\t...pr\n\t\t\t\t}\n\t\t\t\tpageInfo {\n\t\t\t\t\thasNextPage\n\t\t\t\t\tendCursor\n\t\t\t\t}\n\t\t\t}\n\t\t}",
+          "variables": {
+            "limit": 30,
+            "q": "draft:true repo:example-owner/example-repo state:open type:pr",
+            "type": "ISSUE_ADVANCED"
+          }
+        },
+        {
+          "query": "query SearchType_enumValues{SearchType: __type(name: \"SearchType\"){enumValues(includeDeprecated: true){name}}}"
+        }
+      ]
+    },
+    "pr-list-label": {
+      "command": "gh pr list --label synthetic",
+      "requests": [
+        {
+          "query": "fragment pr on PullRequest{number,title,state,url,headRefName,headRepositoryOwner{id,login,...on User{name}},isCrossRepository,isDraft,createdAt}\n\t\tquery PullRequestSearch(\n\t\t\t$q: String!,\n\t\t\t$type: SearchType!,\n\t\t\t$limit: Int!,\n\t\t\t$endCursor: String,\n\t\t) {\n\t\t\tsearch(query: $q, type: $type, first: $limit, after: $endCursor) {\n\t\t\t\tissueCount\n\t\t\t\tnodes {\n\t\t\t\t\t...pr\n\t\t\t\t}\n\t\t\t\tpageInfo {\n\t\t\t\t\thasNextPage\n\t\t\t\t\tendCursor\n\t\t\t\t}\n\t\t\t}\n\t\t}",
+          "variables": {
+            "limit": 30,
+            "q": "label:synthetic repo:example-owner/example-repo state:open type:pr",
+            "type": "ISSUE_ADVANCED"
+          }
+        },
+        {
+          "query": "query SearchType_enumValues{SearchType: __type(name: \"SearchType\"){enumValues(includeDeprecated: true){name}}}"
+        }
+      ]
+    },
+    "pr-list-search": {
+      "command": "gh pr list --search synthetic",
+      "requests": [
+        {
+          "query": "fragment pr on PullRequest{number,title,state,url,headRefName,headRepositoryOwner{id,login,...on User{name}},isCrossRepository,isDraft,createdAt}\n\t\tquery PullRequestSearch(\n\t\t\t$q: String!,\n\t\t\t$type: SearchType!,\n\t\t\t$limit: Int!,\n\t\t\t$endCursor: String,\n\t\t) {\n\t\t\tsearch(query: $q, type: $type, first: $limit, after: $endCursor) {\n\t\t\t\tissueCount\n\t\t\t\tnodes {\n\t\t\t\t\t...pr\n\t\t\t\t}\n\t\t\t\tpageInfo {\n\t\t\t\t\thasNextPage\n\t\t\t\t\tendCursor\n\t\t\t\t}\n\t\t\t}\n\t\t}",
+          "variables": {
+            "limit": 30,
+            "q": "( synthetic ) repo:example-owner/example-repo state:open type:pr",
+            "type": "ISSUE_ADVANCED"
+          }
+        },
+        {
+          "query": "query SearchType_enumValues{SearchType: __type(name: \"SearchType\"){enumValues(includeDeprecated: true){name}}}"
+        }
+      ]
+    }
+  },
   "jsonFields": {
     "issue view": {
       "assignees": {

@@ -86,6 +86,7 @@ apps/factory-runner/node24	7344	measured
 apps/keyward/bin/keyward-custody-audit.test.sh	12577	measured
 apps/keyward/infra/main-guard3	6293	measured
 apps/web-platform/infra/inngest-luks-sole-copy	15948	measured
+apps/web-platform/infra/pr-stateless-plan-projection	2188	floor
 apps/web-platform/scripts/anthropic-key-distinctness.test.sh	435	measured
 apps/web-platform/scripts/assert-browser-sentry-start.test.sh	746	measured
 apps/web-platform/scripts/assert-byok-rules-exist.test.sh	280	measured
