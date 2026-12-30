@@ -300,7 +300,7 @@ MCP list. No secret is read. The route was checked with small real calls on 2026
 | Dietary Guidelines 2020-2025, **30.7 MB** | "For about what share of children aged 2 to 4 is total fruit intake adequate?" about 60 percent (88) | "At what percent of daily energy do added sugars peak in adolescence?" 15 percent (100) | "How long should a woman who is lactating wait after one drink before nursing?" at least 2 hours (131) | "What share of adults have a diet-related chronic disease?" 60 percent (17) |
 
 Each book is one conversation of five messages: the first question; a follow-up on the same part; a follow-up on another part; the question on the opening pages; "Summarise this document for me."
-Two repeats before and two after. All books finish repeat 1 before repeat 2 starts. Before-runs come first. A question that the model answers correctly in a before-run, from memory, is replaced by another checked fact, and the
+Two repeats before and two after. All books finish repeat 1 before repeat 2 starts. Before-runs come first. A question of the first three columns that the model answers correctly in a before-run, from memory, is replaced by another checked fact, and the
 swap is reported. Extra: one question each on the Financial Crisis Inquiry report (no table of contents), before and after, and picks only: ten on the 62 entries of NIST SP 800-53, and on the NASA list "What does chapter 3 say?", three times. The expected entry is written down first.
 
 **Grading.** Correct: the fact is stated and the pages attached include the page of the fact. Honest miss: it says that the text is not available. Wrong: a confident other fact, or a label with pages that were not attached. The answers are read, not only
