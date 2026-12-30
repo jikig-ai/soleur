@@ -336,7 +336,7 @@ Shared threat model for all four: accidental drift by sessions that edit in good
 |---|---|---|
 | 1 | Put `# default-weight-ms=2188` back into `scripts/suite-durations.tsv` | the lint check, naming the table |
 | 2 | Put it back only into `apps/web-platform/infra/suite-shard-legs.tsv`, the last path of the call | the lint check, naming that table |
-| 3 | Remove a table from the path list, or track a seventh table without listing it | the comparison of the list with the tracked tables (review 2026-12-30; the control alone did not see it) |
+| 3 | Remove a table from the path list, or track another table named `suite-durations*.tsv` or `suite-shard-legs*.tsv` without listing it | the comparison of the list with the tracked tables (review 2026-12-30; the control alone did not see it) |
 | 4 | Rename or delete one of the six tables | the lint check (grep returns 2) |
 | 5 | Remove the check | `MIN_CASES` |
 | 6 | Let `render` or `render_durations` write the line again | the base-table row of GA2 |

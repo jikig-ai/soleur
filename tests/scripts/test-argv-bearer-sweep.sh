@@ -608,6 +608,7 @@ printf '%s' '{"data":[{"attributes":{"name":"soleur-web-zot-consumer-web-1","sta
 # counters agree; a plain `exit 0` inside a fragment is caught by the EXIT trap (no verdict, no rc 0).
 # NOT covered, stated so nobody assumes it: a balanced swap in one section (a row removed and another added),
 # a fragment put back to an older version together with its count, a fragment replaced by a new one in the same PR,
+# a new row called in a pipe or a subshell (its count and its failure stay there; the count of the section does not move),
 # a fragment that redefines a helper, assigns a counter or sets VERDICT_REACHED, a `source`
 # spelled another way outside the block (`.`, `./`), and a block moved into shell control flow
 # or a heredoc with the count padded back; a fragment that replaces the EXIT trap and then exits, that
@@ -706,6 +707,7 @@ sections_missing() { # <names that ran, each on its own line, newline first> <na
 if ! ( pass=2; fail=1
        section_rows good 3; [[ -z "$SECTION_BAD" && -z "$(sections_missing "$SECTION_NAMES" good)" ]] || exit 1
        pass=4; section_rows short 3; [[ "$SECTION_BAD" == "  short: 2 rows ran, its section_rows line says 3"$'\n' ]] || exit 1
+       pass=6; SECTION_BAD=""; section_rows long 1; [[ -n "$SECTION_BAD" ]] || exit 1
        [[ "$(sections_missing "$SECTION_NAMES" good gone short)" == gone ]] ); then
   printf '[FAIL] harness: section_rows or sections_missing misread its control\n' >&2
   exit 1
@@ -754,9 +756,9 @@ check_conservation "$pass" "$fail" "$CASES" || exit 1
 # deleted together with its `source` line leaves no other trace.
 EXPECTED_SECTIONS=11
 _sections=(driver)
-for _sc_f in "$REPO_ROOT"/tests/scripts/argv-bearer-sweep/*.sh; do _sc_f="${_sc_f##*/}"; _sections+=("${_sc_f%.sh}"); done
+for _sc_f in "$REPO_ROOT"/tests/scripts/argv-bearer-sweep/*; do _sc_f="${_sc_f##*/}"; _sections+=("${_sc_f%.sh}"); done
 while IFS= read -r _sc_f; do
-  [[ -z "$_sc_f" ]] || SECTION_BAD+="  $_sc_f: its section_rows line did not run (the line is gone, or the fragment returned before it), so the next section counts its rows too"$'\n'
+  [[ -z "$_sc_f" ]] || SECTION_BAD+="  $_sc_f: no section_rows line ran under this name (the line is gone or carries another name, or the fragment returned before it)"$'\n'
 done < <(sections_missing "$SECTION_NAMES" "${_sections[@]}")
 _sections_ran="$(grep -c . <<<"$SECTION_NAMES" || true)"
 [[ "$_sections_ran" -eq "$EXPECTED_SECTIONS" ]] \
@@ -765,7 +767,7 @@ _sections_ran="$(grep -c . <<<"$SECTION_NAMES" || true)"
   || SECTION_BAD+="  $((pass + fail - SECTION_MARK)) rows ran after the last section_rows line"$'\n'
 if [[ -n "$SECTION_BAD" ]]; then
   printf 'SECTION ROWS: the rows that ran are not the rows the section_rows lines state:\n%s' "$SECTION_BAD" >&2
-  printf 'Fewer rows than stated, and you removed none: rows were skipped, find out why. Rows added or removed on purpose: set that number on the section_rows line at the end of the fragment (for "driver": in this file) and name the issue there.\n' >&2
+  printf 'Fewer rows than stated, and you removed none: rows were skipped, find out why. Rows added or removed on purpose: set that number on the section_rows line at the end of tests/scripts/argv-bearer-sweep/<name>.sh (for "driver": in tests/scripts/test-argv-bearer-sweep.sh) and name the issue there.\n' >&2
   exit 1
 fi
 

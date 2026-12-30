@@ -19,7 +19,7 @@
 # whenever both sides change it. Not seen: the same lines in a nested .gitattributes, a conflict
 # that needs several entries together, and one that appears only after the squash because the base branch changed a line and changed it back.
 # Also not seen: an entry printed as `blocked` can still merge and remove this PR, if another entry ahead of it first removes its conflict with
-# the base branch (when that can happen: `Not seen` in the ship skill's merge-queue-dequeue.md).
+# the base branch. That needs an entry enqueued later that stands ahead of the blocked one, for example after a queue jump.
 #
 # READ-ONLY for the caller: it writes fetched objects and the remote-tracking ref of the base branch, and no other ref, no FETCH_HEAD, no
 # working tree, no index. File names are untrusted PR data: git escapes control characters in them, and they are printed, never executed.

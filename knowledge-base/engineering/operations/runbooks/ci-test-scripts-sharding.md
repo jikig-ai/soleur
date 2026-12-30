@@ -226,19 +226,13 @@ Regenerate when:
   `ci-leg-balance-9232` soak probe passed and closed its tracker on
   2026-09-30, so nothing sweeps this daily any more; run the dry-run by hand),
 
-**Merge conflict on a TSV → take main's copy of both tables of the group, then
-run the command in the manifest's `# regen:` line** (`--incremental --write`).
-It drops the retired rows, adds this branch's suites, and needs neither `gh` nor
-a run id. The steps, with the check for prices this branch set by hand, are in
-the merge-pr skill, section 3.2b. The generator refuses a table that still has
-conflict markers, so take main's copy first. Do not run a full `--runs`
-regeneration for a conflict: it re-prices every row and then conflicts with
-every other open PR that touches the tables. When the branch is itself a
-re-price, repeat the re-price on the merged tree. If
+**Merge conflict on a TSV → follow section 3.2b of the merge-pr skill** (main's
+copy of both tables, then the manifest's `# regen:` command; no `gh`, no run
+id). Do not run a full `--runs` regeneration for a conflict: it re-prices every
+row and then conflicts with every other open PR that touches the tables. When
+the branch is itself a re-price, repeat the re-price on the merged tree. If
 `scripts-shard-manifest.test.sh` names a `# default-weight-ms=` line, an older
-branch brought it back: delete the line. The TSVs are not in
-`resolve-regenerable-conflicts.sh`'s RESOLVABLE-SET, so these steps are run by
-hand.
+branch brought it back: delete the line.
 
 ### Re-price one row from merge_group medians (#12780)
 

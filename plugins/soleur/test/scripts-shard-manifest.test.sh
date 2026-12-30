@@ -352,7 +352,7 @@ fi
 # All six tables go through ONE call, and the only green status is 1: 0 names the files that
 # carry the line, 2 means a table is missing, and an unread table is not a clean one. The list
 # must equal the tracked tables, so a table cannot leave it, or be added to the repository
-# without joining it.
+# without joining it. A table whose name fits neither pattern is not seen.
 derived_header_tables() { grep -l '^# default-weight-ms=' "$@"; }
 SHARD_TABLES=(
   "$REPO_ROOT/scripts/suite-durations.tsv"
@@ -362,11 +362,11 @@ SHARD_TABLES=(
   "$REPO_ROOT/apps/web-platform/infra/suite-durations.tsv"
   "$REPO_ROOT/apps/web-platform/infra/suite-shard-legs.tsv"
 )
-_tracked="$(git -C "$REPO_ROOT" ls-files ':(glob)**/suite-durations*.tsv' ':(glob)**/suite-shard-legs*.tsv' 2>&1 | LC_ALL=C sort)"
+_tracked="$(git -C "$REPO_ROOT" ls-files ':(glob)**/suite-durations*.tsv' ':(glob)**/suite-shard-legs*.tsv' 2>&1 | LC_ALL=C sort -u)" || true   # git's own message then lands in the comparison below
 _listed="$(printf '%s\n' "${SHARD_TABLES[@]#"$REPO_ROOT/"}" | LC_ALL=C sort)"
 _rc=0; _out="$(derived_header_tables "${SHARD_TABLES[@]}" 2>&1)" || _rc=$?
 if [[ "$_listed" != "$_tracked" ]]; then
-  check fail "SHARD_TABLES is not the list of tracked shard tables: listed [${_listed//$'\n'/ }], tracked [${_tracked//$'\n'/ }]"
+  check fail "SHARD_TABLES is not the list of tracked shard tables: listed [${_listed//$'\n'/ }], tracked [${_tracked//$'\n'/ }] — add a new table to SHARD_TABLES in this file, or remove the line of a deleted one"
 elif [[ "$_rc" -eq 1 ]]; then
   check pass "none of the ${#SHARD_TABLES[@]} shard tables carries a '# default-weight-ms=' line"
 else

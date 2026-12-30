@@ -2048,7 +2048,7 @@ PJ_DRAIN_WINDOW=4
 PJ_ALL="$(git ls-files)"
 # PJ_MULTI: every (test file, verb) pair with MORE THAN ONE producer file, one line `<test file> <verb> <number of producer files>`, in LC_ALL=C order, separated
 # by spaces (a bar would read as a pipe). A pair with one producer needs no line: its PRODUCER_JOIN row covers it. Edit only the lines the FAIL output prints.
-# The change log of the single total this replaced (up to 517 triples) is in git: the comments at `PJ_TRIPLES=517` in this file at 5d1979f7b8.
+# The change log of the single total this replaced (up to 517 triples) is in git: the comment on the line `PJ_TRIPLES=517` in this file at 5d1979f7b8.
 PJ_MULTI='.claude/hooks/grep-rewrite.test.sh jq 2
 .claude/hooks/guardrails.test.sh perl 2
 apps/cla-evidence/scripts/bootstrap-r2-probe.test.sh doppler 2
@@ -2848,7 +2848,7 @@ pj_judge() {
           || echo "FAIL: a fenced exempt row must name its tracker issue: $s | $v | exempt | ${r:0:60} (want: fenced #<digits> <reason>, the reason not empty)"
         # a variable-named-verb row is never stale (the derivation cannot see such a verb), but its suite must still exist; once the pair derives, the reason is untrue
         [[ "$w" != variable-named-verb ]] || ! grep -qxF -- "$s|$v" <<<"$pairs" \
-          || echo "FAIL: the derivation now sees the verb of a variable-named-verb row: $s | $v (read its producer and give the row the reason that holds now)"
+          || echo "FAIL: the derivation now sees the verb of a variable-named-verb row: $s | $v (read its producer, give the row the reason that holds now, and update the producer-join-recall-ssh check below when it is the row that check names)"
         [[ "$w" == variable-named-verb && -f "$s" ]] && vnv+="$s|$v"$'\n' ;;
       *) echo "FAIL: PRODUCER_JOIN row for $s $v has kind '$k' (want drains or exempt)" ;;
     esac
@@ -2914,7 +2914,7 @@ pj_check_triples() {
   [[ "$1" != "$2" ]] || return 0
   echo "FAIL: the producers of an already-listed pair changed, or PJ_MULTI is stale, out of LC_ALL=C order or holds a line twice — re-check the exempt rows of the pairs below (a text-only row may now be an executed pipe), then make PJ_MULTI hold exactly the derived lines:"
   diff <(printf '%s\n' "$1") <(printf '%s\n' "$2") | sed -n 's/^< /  derived, not in PJ_MULTI: /p; s/^> /  in PJ_MULTI, not derived: /p' \
-    | LC_ALL=C awk -F'\t' 'NR == FNR { if (NF >= 3) { k = $1 " " $2; m[k] = (k in m) ? m[k] ", " $3 : $3 } next }
+    | LC_ALL=C awk -F'\t' 'NR == FNR { if (NF >= 3) { k = $1 " " $2; if (k in m) m[k] = m[k] ", " $3; else m[k] = $3 } next }
         { print; if (sub(/^  derived, not in PJ_MULTI: /, "")) { sub(/ [0-9]+$/, ""); if ($0 in m) print "    its producers: " m[$0] } }' \
         <(LC_ALL=C sort -u <<<"${pj_raw-}") - || true   # diff returns 1 here, and under errexit and pipefail that would end the guard before it prints
 }
@@ -3291,7 +3291,7 @@ pj_rcc 'with no stdin drain' "$_rmal" "$_rbad"
 pj_rcc 'found 0 stub definitions' "$probe/pj/rc-none.sh | curl | drains | 1 | *"
 pj_tcc '' 'a.test.sh jq 2' 'a.test.sh jq 2'
 pj_tcc 'in PJ_MULTI, not derived: b.test.sh jq 2' 'a.test.sh jq 2' $'a.test.sh jq 2\nb.test.sh jq 2'
-pj_raw=$'a.test.sh\tjq\tfxb.sh\na.test.sh\tjq\tfxa.sh\na.test.sh\tsed\tfxno.sh' pj_tcc $'derived, not in PJ_MULTI: a.test.sh jq 3\n    its producers: fxa.sh, fxb.sh' 'a.test.sh jq 3' 'a.test.sh jq 2'
+pj_raw=$'a.test.sh\tjq\tfxb.sh\na.test.sh\tjq\tfxa.sh\na.test.sh\tawk\tfxno.sh' pj_tcc $'derived, not in PJ_MULTI: a.test.sh jq 3\n    its producers: fxa.sh, fxb.sh' 'a.test.sh jq 3' 'a.test.sh jq 2'
 # the row count the checker reports (P1-3): a table read in full reports every row and every drains row; junk or a slice reports fewer
 pj_ccc() { local want="$1" out; pj_ccc_n=$((pj_ccc_n + 1)); out="$(pj_check_counts "$2" "$3" "$4" "$5" 2>&1)" || true
   if [[ -z "$want" ]]; then [[ -z "$out" ]] || pj_rcfail+="[clean counts printed: ${out:0:60}]"; else [[ "$out" == *"$want"* ]] || pj_rcfail+="[no '$want' for counts that must print it: ${out:0:60}]"; fi; }

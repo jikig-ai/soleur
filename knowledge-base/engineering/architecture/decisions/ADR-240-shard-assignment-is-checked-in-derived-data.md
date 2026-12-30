@@ -159,9 +159,10 @@ configuration and acknowledgements, never a value that follows from the rows.
 - **What changed.** The `default-weight-ms` line is gone from all six tables.
   The default weight is still the median of the `measured` rows, computed on
   every generator run. No script reads the header line.
-- **Why.** Two PRs that each retire or re-price a measured suite can compute two
-  different medians. Both then rewrite the same line, and the merge conflicts
-  although no row does.
+- **Why.** The median moves when a measured suite is retired or re-priced. The
+  generator wrote the current median on every run, so any later PR, also one that
+  only adds a suite, could rewrite the line. Two such PRs from different bases
+  wrote different values, and the merge conflicted although no row did.
 - **What a merge leaves behind.** Two merged branches can carry `floor` rows with
   different prices, and neither has to equal the median of the merged table. The
   merged table is valid when it passes its lint. It is not compared with a

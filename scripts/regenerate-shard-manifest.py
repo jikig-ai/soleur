@@ -771,8 +771,9 @@ def read_incumbent(path, strict=False):
                 out[parts[0]] = int(parts[1])
             elif strict:
                 die(f"{path}:{lineno}: unparseable manifest row "
-                    f"{raw.rstrip()!r} — refusing --incremental; fix the row or "
-                    f"regenerate with a full --runs pass")
+                    f"{raw.rstrip()!r} — refusing --incremental; fix the row, or "
+                    f"regenerate with a full --runs pass (conflict markers: "
+                    f"take main's copy of both tables instead)")
     return out
 
 
@@ -1116,9 +1117,8 @@ def write_durations_delta(path_in, path_out, legs, floor_ms, growth_ack=False):
     `# growth-acked=` stamp when GROWTH_ACK is set: an incremental run measures
     nothing, so the last measured `# generated-at=` stamp is the honest one,
     and only a full --runs/--timings-dir regen restamps. Any
-    mid-table comment/blank survives in
-    place as a trailer rather than being hoisted into the header. Caller
-    guarantees PATH_IN exists. Returns (added, dropped) row counts."""
+    mid-table comment/blank survives in place as a trailer rather than being
+    hoisted into the header. Caller guarantees PATH_IN exists. Returns (added, dropped) row counts."""
     header, rows, trailer = [], {}, []
     seen_data = False
     with open(path_in, encoding="utf-8") as f:

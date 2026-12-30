@@ -41,6 +41,26 @@ run_health_dir: .soleur/runs/feat-one-shot-shared-counters-merge-conflicts-20261
 | SAST-1 | P3 printf-without-argument (pre-existing) | semgrep-sast | review commit 1 |
 | TS-3, PR-5, ARCH-2 | P3 optional: key of `<feature>/plan.md`, rename of pj_check_triples, sort of DELEGATED_MANIFEST | typescript, patterns, architecture | none: the seats marked them optional; no declaring plan has that name today, the function name is pinned by the wiring checks, and the manifest is outside the three counters of ruling 1 |
 
-dedup: 45 raw → 14 unique
+dedup: 53 raw → 14 unique
 
 - Structural cause: the PR split one exact total into several pinned lists, and the text and messages around each total still described one number. The fixes cover every place found by a search for the old names, not only the reported ones.
+
+### Fix round 1 (2026-12-30, range ebce78ec8e..ca1f42c29a, 12 of 12 seats)
+
+| raw finding | canonical defect key | reporting seat(s) | planned fix commit |
+|---|---|---|---|
+| CQF-1 | P1 awk-order-leading-comma (mawk and BusyBox create the element before testing it; a local gawk run is green) | quality | round-1 fix |
+| lead | P2 kb-consumer-baseline-row (PJ_MULTI names a suite whose script names a runbook) | lead's ratchet run | round-1 fix |
+| SE-6, SEC-7, AF-3, FIX1-2, CQF-3 | P3 missing-section-message-cause | enumeration, security, agent-native, simplicity, quality | round-1 fix |
+| F1-1, F1-2 | P3 controls-one-direction | test-design | round-1 fix |
+| AF-1, CQF-2, SE-9 | P3 table-list-check-message | agent-native, quality, enumeration | round-1 fix |
+| SE-7, SE-8 | P3 bearer-other-suffix-and-subshell-row | enumeration | round-1 fix (SE-8 named as not covered) |
+| SEC-6 | P3 variable-named-verb-message | security | round-1 fix |
+| AF-2, FIX1-3 | P3 conflict-recipe-duplicates | agent-native, simplicity | round-1 fix |
+| ARCH-7, PR-7 | P3 ADR-reasons | architecture, patterns | round-1 fix |
+| CQF-4 | P3 queue-script-pointer | quality | round-1 fix |
+| F1-3 | P3 heavy-table-band | test-design | round-1 fix |
+| FIX1-4, FIX1-5, F1 | P3 small wording | simplicity, git-history | round-1 fix |
+| FIX1-1 | P3 optional shorter form of sections_missing | simplicity | none: the seat says leaving it does no harm, and it was not run |
+
+dedup: 23 raw → 13 unique
