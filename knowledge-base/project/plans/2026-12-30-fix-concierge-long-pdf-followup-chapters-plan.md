@@ -17,6 +17,18 @@ requires_cpo_signoff: true
 
 Spec lacks valid lane: defaulted to cross-domain (TR2 fail-closed).
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-30, kept small on purpose: one second read of Phase 2 by the TypeScript reviewer, plus checks in the code by the planner. The full agent fan-out was not run.
+
+- Clearing the label map outside settling would have left a running answer unsettled. Phase 2 item 4 now forbids it and F5 tests it.
+- The pass-on step checks that the Query is still open before it parks or sends.
+- `cc-second-message-wire.test.ts` does reach the runner with a workspace path: `ws-handler.ts` passes the one it fetched, and the test uses a real temporary workspace. This was the CTO's condition for item 6.
+- **Precedent:** the resolver reads with `readKbFile(path.join(workspacePath, "knowledge-base"), path.relative("knowledge-base", contextPath))` (`kb-document-resolver.ts`). Item 6 follows
+  that form. For the note on a chapter that could not be loaded, the precedent is `agent-runner.ts`. A chapter label per message has no precedent in the repo.
+- Halts 4.6 to 4.13: user impact, observability and scope check pass; no token variable, UI, store, guard or new scheduled task is involved.
+- All evidence about overlapping messages comes from reading. Tests F4 and F5 are the first run of it.
+
 ## Overview
 
 A founder opens a long PDF (one that is split into chapters) and asks the Concierge a question. The first message reaches the agent with
@@ -113,7 +125,7 @@ The client's `chat` frame carries only the text and attachments (`chatSchema`, a
 - `knowledge-base/project/learnings/logic-errors/2026-12-28-a-second-message-took-the-first-answers-event-handlers-and-its-text.md`: turns end by
   message identity. Every path here must push with the `messageId` that is already in `state.unanswered`.
 - `knowledge-base/project/learnings/2026-05-11-chapter-chunked-dispatch-revival-and-tr4-pure-dispatch-refinement.md`: an answer that names a chapter
-  the agent never received is the failure to avoid. This is why the slice-failure texts stay.
+  the agent never received is the failure to avoid. This is why the note on a chapter that could not be loaded says not to name it.
 - `knowledge-base/project/learnings/2026-04-17-kb-chat-stale-context-on-doc-switch.md`: the panel closes when the document changes.
 
 ## Stack Skills
@@ -139,9 +151,11 @@ In `apps/web-platform/server/soleur-go-runner.ts` unless another file is named.
    means that nothing was resolved. Pass `followUp` through `dispatchChapterRouted` to `routeToChapter`. The release in
    `applyCostCapRaise` always passes `true`. (A cold start without `artifactPath` has no chapter context and never routes.)
 2. **One pass-on step (P3).** A small helper used on follow-ups only, for `ambiguous`, every `router-error`, a chapter index out of range, a failed extraction and a
-   read error other than `ENOENT`. The caller first charges the routing cost and keeps its report. The helper then parks the message
+   read error other than `ENOENT`. The caller first charges the routing cost and keeps its report. The helper returns when `state.closed`
+   (two of its callers have awaited since the last check), then parks the message
    if the cap is enforced and reached, else pushes `pushUserMessage(state, userMessage, messageId)`. `pushUserMessage` gets an optional `messageId`.
-   - No stopped-turn text, no `emitWorkflowEnded`, no `settleMessages`. `cost-cap-hit` still parks.
+   - No stopped-turn text, no `emitWorkflowEnded`, no `settleMessages`. `cost-cap-hit` still parks. It sets the total from a value read before routing, so use the
+     larger of the two: an answer that ends meanwhile, now an ordinary case, must not lose its cost.
    - All sites that park share one helper, including the "previous unsent message was replaced" notice.
    - For a failed extraction or read, a fixed note goes with the message, outside the wrapped user input and with no text from the document: the chapter text could
      not be loaded; do not name that chapter as the source or start with the chapter prefix; say so if the question needs the text. No refund, and
@@ -153,14 +167,17 @@ In `apps/web-platform/server/soleur-go-runner.ts` unless another file is named.
    `ctx.lastSentIndex === result.chapterIndex`, push the user's words with that chapter as their label. Reset it to `null` in `consumeStream` on a
    `system` message with subtype `compact_boundary` (new branch, null guard), and in `handleResultMessage` when `turnEnd.failed`. When unsure, the text is sent again.
 4. **The label belongs to the message (P6).** Replace the `activeChapter` slot with `sentChapters: Map<messageId, chapter | null>`, filled at every push, in push order, with
-   `null` when no chapter applies. The prefix reads the first entry. Settling deletes entries. `handleResultMessage` takes its `sent` list from the
+   `null` when no chapter applies. Fill it in `pushStructuredUserMessage`, with a required chapter argument, and keep `prefixEmitted` per entry; the tool-answer push
+   stays out, as it does for `unanswered`. The prefix reads the first entry. Only settling removes entries, by id: drop the two other resets of the old slot (stale-context
+   check, deleted file) and do not turn them into a clear of the map, or a running answer loses its label and is never settled. `handleResultMessage` takes its `sent` list from the
    keys of this map, so messages that were routed out of order are settled in the order they were sent. `unanswered` stays in arrival order, because
    `settleMessages` needs that to find the newest message.
-5. **A message being routed keeps the Query open.** `warmQueryStateIsIdle` also requires that no entry of `unanswered` is `"routing"`. Do not count `"sent"`.
+5. **A message being routed keeps the Query open.** `warmQueryStateIsIdle` also requires that no entry of `unanswered` is `"routing"`. Do not count `"sent"`. Add `unanswered` to
+   its `Pick` type and to `idleState` in its test.
 6. **One reader for the document (P7).** Read the PDF with `readKbFile` (`server/kb-open.ts`), as the resolver does, in place of the bare `readFile`; the read
    now also happens long after the resolver's. Keep `kbRoot` (`path.join(workspacePath, "knowledge-base")`) on the context as a required field and derive
    the relative path from `fullPath`, which stays because the path comparison uses it. At both build sites: without `workspacePath`, build no
-   context and report it. Remove the `readFile` import.
+   context and report it, and compare paths only when it is present, else the bare path gives a false "(Source PDF changed)". Remove the `readFile` import.
 7. **Correct the comments** that are or become wrong: the "KD-5" block; the doc comments of `chapterChunkedContext` and of the old slot; the one above the
    chapter push that says a repeated chapter is served from the cache (a second copy is new content and is billed as such); in `pdf-chapter-router.ts`, what happens on
    AMBIGUOUS and whose key the routing step uses; in `ws-handler.ts`, one sentence next to the skip: the runner reads an absent `artifactPath` as "nothing resolved" (#14871).
@@ -390,7 +407,7 @@ No page, component or copy is added or changed, so there is no Product/UX gate a
 | Phase 2 item 1 | asks 1, 8 | asked |
 | Phase 2 item 2 | ask 6 | asked |
 | Phase 2 item 3 | ask 7 | asked |
-| Phase 2 items 4, 5 | none | inferred - justification: safety; routing every follow-up makes a wrong chapter label and a silently dropped message reachable in ordinary use (two reviewers, CTO rulings R2 to R4) |
+| Phase 2 items 4, 5, and in item 2 the larger-total line | none | inferred - justification: safety; routing every follow-up makes a wrong chapter label and a silently dropped message reachable in ordinary use (two reviewers, CTO rulings R2 to R4) |
 | Phase 2 item 6 | none | inferred - justification: the change makes this read run long after the resolver's check, so both must follow one rule (CTO ruling) |
 | Phase 2 item 7 | none | inferred - justification: the comments would otherwise state the opposite of the code |
 | `untrusted-document-label.test.ts`, `cc-dispatcher-warm-reclone-storage-notice.test.ts` | none | inferred - justification: item 6 moves the read that the first one mocks; the second holds the per-clause test of the check in item 5 |
@@ -437,7 +454,8 @@ In `soleur-go-runner-chapter-chunked.test.ts`; the first message carries the doc
 - F2. Routing error on a follow-up, with `stopped` and without: message delivered, conversation open, report sent, no stopped-turn text. At the cap: parked instead.
 - F3. Same chapter after `compact_boundary`, and after a failed turn: the text is sent again.
 - F4. Two overlapping messages on different chapters: the running answer keeps its label, the next answer has its own; also with the second one sent first, where each result settles only its own message.
-- F5. A follow-up whose chapter fails to extract, or whose read fails: delivered with the note, no label. A deleted file: fixed text once, and the message after it is delivered.
+- F5. A follow-up whose chapter fails to extract, or whose read fails: delivered with the note, no label. A deleted file: fixed text once, and the message after it is delivered. The same while
+  another answer runs: that answer keeps its label and settles.
 - F6. A follow-up parked at the cap; the cap is raised; routing says AMBIGUOUS: delivered.
 - F7. First message AMBIGUOUS: still asks. The next message is delivered also if routing says AMBIGUOUS again.
 - F8. No `workspacePath`: no chapter context and a report.
@@ -456,4 +474,6 @@ Local runs: at most two of these files at a time. Everything else is CI's.
 - Check `state.closed` before any push after an `await`.
 - `chapterChunkedContext` can be cleared while a routing call runs. Work on the captured `ctx`, and write `lastSentIndex` to that object.
 - Two quick follow-ups on one new chapter can both send its text. That is waste, not an error; do not add a lock for it.
+- One result can answer several messages. The prefix then names the chapter of the oldest one, once; today it names the newest. How the CLI merges or orders overlapping messages
+  was not measured, so look at one overlap in QA.
 - A wrong order of `sentChapters` shows only when messages overlap, so F4 must drive both orders.

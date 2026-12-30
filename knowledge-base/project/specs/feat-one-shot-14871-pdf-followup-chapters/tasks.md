@@ -12,11 +12,11 @@ Plan: `knowledge-base/project/plans/2026-12-30-fix-concierge-long-pdf-followup-c
 ## 2. Runner (`apps/web-platform/server/soleur-go-runner.ts`)
 
 - [ ] 2.1 `followUp` and `chaptersGone`; pass it to routing and to the release after a cap raise
-- [ ] 2.2 One pass-on step: AMBIGUOUS, routing error, index out of range, failed extraction, failed read; fixed note for the last two; shared parking helper
+- [ ] 2.2 One pass-on step: AMBIGUOUS, routing error, index out of range, failed extraction, failed read; fixed note for the last two; shared parking helper; check `state.closed` first; `cost-cap-hit` keeps the larger total
 - [ ] 2.3 `lastSentIndex`: skip, set at push, reset on `compact_boundary` and on a failed turn
-- [ ] 2.4 `sentChapters` in place of `activeChapter`; `handleResultMessage` takes its `sent` list from it
-- [ ] 2.5 `warmQueryStateIsIdle` counts a message being routed
-- [ ] 2.6 `readKbFile` with `kbRoot`; no context without `workspacePath`; move the read mock in the two runner test files
+- [ ] 2.4 `sentChapters` in place of `activeChapter`; `handleResultMessage` takes its `sent` list from it; filled in `pushStructuredUserMessage`, emptied only by settling
+- [ ] 2.5 `warmQueryStateIsIdle` counts a message being routed (`Pick` type, `idleState` in its test)
+- [ ] 2.6 `readKbFile` with `kbRoot`; no context and no path comparison without `workspacePath`; move the read mock in the two runner test files
 - [ ] 2.7 Comments in the runner, `pdf-chapter-router.ts` and `ws-handler.ts`
 - [ ] 2.8 Run the touched test files, at most two at a time; type check
 
