@@ -79,3 +79,10 @@ Plan: `knowledge-base/project/plans/2026-09-27-feat-codex-web-live-handler-wirin
 - [ ] Run touched suites, lint and TypeScript, obtain scoped independent review, resync main, push, and measure exact-head CI.
 - [x] Preserve migration 170's separately committed grant revocation before fallible SQL assembly; runner tests assert the barrier remains after producer failure.
 - [ ] Preserve shared-ledger, data, qualification, recovery, legal, authenticated QA, preflight and final ship holds until their own evidence and authorization clear.
+
+## December 30 continuation for #14440
+
+- [ ] RED — isolated PostgreSQL recovery, refusals and atomicity.
+- [ ] GREEN — exact Git map, metadata inspection and guarded forward rename.
+- [ ] Check base parity and both installation orders. Obtain independent reviews.
+- [ ] Separate shared approvals, post-state, tenant integration and main probe.

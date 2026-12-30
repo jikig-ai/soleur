@@ -748,6 +748,18 @@ rulings preserve all six asks and keep #9051 draft with auto-merge off.
 
 ## Test Scenarios
 
+### Shared dev ledger recovery (Ref #14440, 2026-12-30)
+
+The owner included this work in draft #9051. Scope covers offline preparation
+and isolated verification. Each shared action still needs separate approval.
+The worst failure silently treats an unapplied access or erasure safeguard as
+installed for one member. A destructive downgrade could also orphan OpenCode
+event keys. Follow the [filename-only ruling](../specs/feat-one-shot-codex-web-live-paths/decision-challenges.md)
+and preserve every historical byte. Test a fresh install and a historical
+upgrade with existing events. Inject partial mappings, changed hashes and
+timestamps, unrelated drift, missing prerequisites, lock contention, repeat
+execution and a failure after the update. Each refusal must preserve all rows.
+
 - Given a holder-evidence worker that enters a synchronous busy loop or forks a
   descendant, when the operation deadline expires, then the systemd/cgroup
   supervisor terminates the full operation tree within the configured bound.
@@ -1206,6 +1218,18 @@ it must not be treated as available until added and tested.
 
 ## Acceptance Criteria
 
+- [ ] Ref #14440. Prove 143–152 against original Git blobs and 217–226.
+      Independently compare schema, dependencies, effective permissions and
+      function definitions. Rehearse a filename-only transaction with full
+      ledger and catalog checks, preserved apply times, immutable external
+      receipt, actual suite mutex and transactional ledger lock.
+- [ ] Independently review security, migration order and data integrity.
+      Refresh main and approved evidence. Require ADR-360 clearance, enforced
+      writer exclusion, containment and separate authorizations for inspection,
+      rehearsal and commit. Run before base parity. Leave 216 and 227–232
+      pending. Verify the unchanged guard, normal runner, tenant integration
+      and main drift probe before reporting recovery. No readiness by inference.
+
 - [ ] No exact holder-evidence collection command is prepared until an opt-in
       dedicated worker has an externally enforced systemd/cgroup deadline,
       operation-scoped read-only DB identity, database-enforced credential
@@ -1330,8 +1354,8 @@ it must not be treated as available until added and tested.
   evidence that the notice was read, or provider permission.
 - Do not add direct table SELECT or expand the issuance projection to expose
   nonce/hash material.
-- Do not enable customer-content processing, dispatch any provider request,
-  reconcile the shared dev ledger or apply a shared migration under this plan.
+- Do not enable customer-content processing, dispatch provider requests or
+  perform shared operations on the strength of offline #14440 approval.
 - Do not resolve the hosted App Server restriction by renaming a dependency or
   SDK. The distinct API-funded candidate remains subject to exact route/account
   review.

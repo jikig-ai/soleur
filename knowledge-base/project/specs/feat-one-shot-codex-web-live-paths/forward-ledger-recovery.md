@@ -1,0 +1,127 @@
+# Forward ledger recovery for #14440
+
+This is an offline candidate for draft #9051. It is outside the numbered
+migration stream. The owner's scope approval covers isolated tests. No shared
+read, writer window, rehearsal, commit or tenant run is approved.
+
+## Provenance and dependency order
+
+The [October capture](recovery-capture-2026-10-27.md) records ten Git blobs.
+The renderer pins each complete source name, destination and blob and checks
+the originals in `ec74297ba7a13b7e26e944be8e1c9d5e27a356ee` against HEAD.
+The receipt records these triples plus each original application timestamp.
+The capture's old destination numbers are obsolete. Its one-use permission
+is exhausted. A matching source file cannot prove effective grants or data.
+
+| Legacy | Destination | Required effect in the historical installation |
+|---|---|---|
+| 143 | 217 | Run schema from 138, attempts, checkpoints, RLS and UUID event cascade |
+| 144 | 218 | Generation columns and replacement engine and checkpoint signatures |
+| 145 | 219 | Accepted time, workspace mode backfill, rebind index and generation checks |
+| 146 | 220 | Terminal lifecycle event handling |
+| 147 | 221 | Supersedes 146 with state synchronization |
+| 148 | 222 | Supersedes 147 with run-first event and transition locking |
+| 149 | 223 | Acknowledgment RLS, member index, three purge triggers and RPCs |
+| 150 | 224 | Owner-scoped RPCs after historical cleanup |
+| 151 | 225 | Event attempt index supporting deletion |
+| 152 | 226 | Erasure and checkpoint locking in workspace and run order |
+
+Do not replay these bodies, including 150's DELETE. Never use rollback
+reconciliation. The 143 down would remove the key used by 210, 144 has no
+down and 145 is protected. Preserve the unrelated 051 down marker if present.
+Unknown or independently owned rows, including any old 164, stop the transaction
+for classification. A hashless historical main entry before 138 remains
+unproven and requires independent review. The synthetic ledger models main's
+filenames and hashes. Its database installs only the relevant dependency
+subset, with stubbed auth and cron. This does not establish full hosted parity.
+
+## Ordering and authorization
+
+1. Re-fetch main and the PR, verify draft, exact heads, current migration
+   inventory, workflow and direct-writer census. Independently validate the
+   target against distinct dev and production project references, CA, cluster
+   identity, database and role. Require an isolated credential boundary,
+   verified TLS and a reviewed, read-only catalog capture. Never reuse the
+   October command. Verify historical effective schema against independent
+   replays, including policies, column grants, role inheritance, RPC owner,
+   definitions and ACLs, constraints, indexes, triggers and projection data.
+   Contain the legacy two-argument acknowledgment grant under separate
+   authority. The receipt inspection below requires that containment already.
+2. ADR-360 bars a writer window. Before any write, establish independent
+   holder and stop evidence. Prevent new starts and drain tenant integration,
+   scheduled integration suites, the reconciliation workflow and direct
+   clients under approved controls with restoration defined. Reconfirm target
+   and full evidence under exclusion. The suite mutex alone fails open in
+   other clients. This transaction refuses contention and locks the ledger and
+   affected tables. Require direct writer exclusion through post-checks.
+3. Independently approve and retain the complete private inspection receipt in
+   immutable storage before rehearsal. Verify its digest, exact ten tuples,
+   cluster, source/base, preimage and predicted full postimage. Rehearsal
+   takes locks and performs the update then rolls back. Check unchanged
+   preimage afterward. Request distinct approval for commit on identical
+   reviewed inputs, including exact rendered SQL hashes. Never pipe output
+   from inspection directly into rehearsal or commit.
+4. After commit, read back the full ledger under the same exclusion. Compare
+   against the escrowed postimage and all ten tuples. Compare catalog and
+   grants to the approved state. On disconnect or uncertainty, keep writers
+   stopped and measure before any retry. Repeated execution refuses. Never
+   reverse the mapping, delete rows or invent hashes. Investigate discrepancies
+   under a fresh decision. Restore approved controls and account for each
+   writer before releasing the window.
+5. The base parity guard runs before the runner and would otherwise reject all
+   ten historical names. After recovery it must see ten matches. The ordinary
+   runner scans pending files in order, even below the highest filename.
+   In a separately authorized window run it starting with 216 to separate the
+   UUID and text keys, skip 217–226 and apply 227–232 normally. Keep dispatch,
+   resend and authenticated use held. Do not rely on a high-water verification
+   until 216 lands. Require both 216 verification rows zero, existing event
+   links and projection replay intact, all other migration verifiers, no
+   protected-grant regression, green exact-head tenant integration and green
+   main drift evidence. Preserve separate approval for merge.
+
+## Command preparation
+
+These commands render SQL only. Run from a clean, reviewed PR checkout.
+Store output outside the checkout in a fresh private directory. Refuse a
+changed source, base, template or command. The digest is a binding, never
+authorization. `RECEIPT_SHA256` is the independently verified digest field
+from the immutable preimage. Missing evidence blocks the latter two renders.
+
+```bash
+umask 077
+set -euo pipefail
+set -C
+out=$(mktemp -d)
+tool=apps/web-platform/scripts/spike/codex_ledger.py
+python3 -I "$tool" inspect > "$out/inspect.sql"
+python3 -I "$tool" rehearse --receipt "${RECEIPT_SHA256:?}" > "$out/rehearse.sql"
+python3 -I "$tool" apply --receipt "${RECEIPT_SHA256:?}" > "$out/apply.sql"
+sha256sum "$out"/*.sql
+```
+
+The proposed client invocations below are separate approval units. Each
+requires the reviewed SQL file and an isolated runner with an independently
+bound, private libpq service definition, certificate verification, immutable
+input paths and private output. Never use caller-supplied ambient connection
+settings. Require bounded connection time and private error capture. The
+client must exit successfully through the final transaction command. A row
+printed before COMMIT is not evidence of commit. A missing privilege such
+as reading the cluster identifier stops the run. Do not grant additional
+privileges to make inspection succeed.
+
+```bash
+psql -XAtqw -v ON_ERROR_STOP=1 -d 'service=soleur_verified_dev sslmode=verify-full connect_timeout=5' -f "$out/inspect.sql"
+psql -XAtqw -v ON_ERROR_STOP=1 -d 'service=soleur_verified_dev sslmode=verify-full connect_timeout=5' -f "$out/rehearse.sql"
+psql -XAtqw -v ON_ERROR_STOP=1 -d 'service=soleur_verified_dev sslmode=verify-full connect_timeout=5' -f "$out/apply.sql"
+```
+
+The service name is a proposed binding. The runner, actual target, immutable
+receipt destination and exact approved command bytes remain unqualified.
+These examples cannot authorize or establish a live connection. No holder
+collection command is included. Only the disposable fixtures may run now.
+
+```bash
+python3 -B apps/web-platform/scripts/spike/codex_ledger_test.py
+bash apps/web-platform/scripts/spike/agent-engine-attempt-scope.sh
+bash apps/web-platform/scripts/dev-ledger-parity.test.sh
+```

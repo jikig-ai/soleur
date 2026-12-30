@@ -520,6 +520,39 @@ PY
 if [[ -z "$IS_HALF2" ]]; then  # the first half, to its `else` above Guard 3 (not indented)
 echo "== Guard 1: check =="
 
+echo "G1-Codex: base parity must block all ten historical names before the runner"
+codex_files=(216_agent_engine_event_attempt_scope.sql=scope 227_codex_history_notice_issuance.sql=notice)
+codex_old=()
+codex_new=()
+for slug in agent_engine_attempts codex_auth_mode_rebind codex_auth_mode_rebind \
+  codex_terminal_lifecycle codex_lifecycle_state_sync codex_lifecycle_lock_order \
+  codex_history_transfer_ack codex_history_ack_owner_scope agent_engine_event_attempt_index \
+  agent_engine_erasure_lock_order; do
+  offset=${#codex_old[@]}
+  body="codex-synthetic-$offset"
+  dest="$((217 + offset))_$slug.sql"
+  codex_files+=("$dest=$body")
+  codex_old+=("$((143 + offset))_$slug.sql|$(blob_of "$body")")
+  codex_new+=("$dest|$(blob_of "$body")")
+done
+feat_case "${codex_files[@]}"
+CASES=$((CASES + 1))
+ledger "${codex_old[@]}"
+run_check --head-branch feat
+if [[ "$rc" == 1 ]] && has "ledger-parity: RED" && has "violations=10)"; then
+  pass "all ten pre-recovery rows block parity"
+else
+  fail "expected ten historical violations, rc=$rc out=$out"
+fi
+CASES=$((CASES + 1))
+ledger "${codex_new[@]}"
+run_check --head-branch feat
+if [[ "$rc" == 0 ]] && has "ledger-parity: clean" && has "ledgered-match=10 pending=2 "; then
+  pass "rekeyed rows pass without claiming the scope or notice migrations"
+else
+  fail "expected ten matches and two pending, rc=$rc out=$out"
+fi
+
 # ----------------------------------------------------------------------
 echo "G1-1: unmerged F ledgered at a different blob -> rc 1, names F and both SHAs"
 CASES=$((CASES + 1))

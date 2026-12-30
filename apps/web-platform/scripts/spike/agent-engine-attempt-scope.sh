@@ -5,6 +5,7 @@ set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../supabase/migrations"
 case "${1:-both}" in
   both) orders=(main_first codex_first) ;;
+  emit_legacy_fixture) orders=(codex_first) ;;
   main_first|codex_first) orders=("$1") ;;
   *) exit 2 ;;
 esac
@@ -17,9 +18,7 @@ apply_lifecycle_schema() {
     225_agent_engine_event_attempt_index.sql 226_agent_engine_erasure_lock_order.sql
 }
 
-# The container shell expands the temporary path.
-# shellcheck disable=SC2016
-{
+emit_sql() {
   echo 'CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role;'
   for name in "${orders[@]}"; do
     echo "CREATE DATABASE $name;"
@@ -61,6 +60,7 @@ SQL
     echo 'BEGIN;'
     cat 210_opencode_binding_provenance.sql
     echo 'COMMIT;'
+    if [[ "${1:-}" == emit_legacy_fixture ]]; then return; fi
     if [[ "$name" == main_first ]]; then
       cat <<'SQL'
 SELECT (public.append_agent_engine_event_v2(id, 'original', 1, '{}', 'external-A',
@@ -152,7 +152,14 @@ END $$;
 SELECT current_database() || ' passed';
 SQL
   done
-} | timeout --kill-after=5 100 docker run --pull=never --rm --network none --user postgres --interactive \
+}
+if [[ "${1:-}" == emit_legacy_fixture ]]; then
+  emit_sql "$1"
+  exit
+fi
+# The container shell expands the temporary path.
+# shellcheck disable=SC2016
+emit_sql | timeout --kill-after=5 100 docker run --pull=never --rm --network none --user postgres --interactive \
   --entrypoint /bin/bash public.ecr.aws/supabase/postgres:17.6.1.167 -euc '
     umask 077
     # initdb creates this directory on the private, auto-removed container filesystem.
