@@ -16,27 +16,27 @@ Write the failing tests first in every phase. The plan holds the detail; rulings
 
 ## 1. The shell's token
 
-- [ ] 1.1 Permission check on GitHub's reply in `generateInstallationToken`, before the cache write; revoke, report, throw.
-- [ ] 1.2 `expectRepository` option, part of the cache key.
-- [ ] 1.3 `mintStatus` and `mintReason` on mint errors, never `status`.
-- [ ] 1.4 `CC_SANDBOX_TOKEN_PERMISSIONS` and the read-only, one-repository mint in `cc-dispatcher.ts`; no retry on failure.
-- [ ] 1.5 `mint-gh-token` mirror: null first, status and reason as tags.
-- [ ] 1.6 Exclude `github` and `GITHUB_TOKEN` for both runners; unconditional delete on the cc runner.
+- [x] 1.1 Permission check on GitHub's reply in `generateInstallationToken`, before the cache write; revoke, report, throw.
+- [x] 1.2 `expectRepository` option, part of the cache key.
+- [x] 1.3 `mintStatus` and `mintReason` on mint errors, never `status`.
+- [x] 1.4 `CC_SANDBOX_TOKEN_PERMISSIONS` and the read-only, one-repository mint in `cc-dispatcher.ts`; no retry on failure.
+- [x] 1.5 `mint-gh-token` mirror: null first, status and reason as tags.
+- [x] 1.6 Exclude `github` and `GITHUB_TOKEN` for both runners; unconditional delete on the cc runner.
 
 ## 2. The server's own git
 
-- [ ] 2.1 `gitWithInstallationAuth`: read by default, write only for `push`; same map in `workspace.ts`.
-- [ ] 2.2 Update the push-site census and the residual rows.
+- [x] 2.1 `gitWithInstallationAuth`: read by default, write only for `push`; same map in `workspace.ts`.
+- [x] 2.2 Update the push-site census and the residual rows.
 
 ## 3. The approved push
 
 Part A, always:
 
-- [ ] 3.1 Bind the named branch's commit in the approval gate; refuse `main`, `master` and invalid names before a card.
-- [ ] 3.2 `PushBranchRefError` in `gate-flow.ts`, with a text the agent can act on for a missing branch.
-- [ ] 3.3 Tool description, `canonical.ts` comment, held-files line.
-- [ ] 3.4 Do not register the tool when the installation does not own the repository.
-- [ ] 3.5 One prompt line per reason when the tool is missing; none suggests Disconnect without naming the loss.
+- [x] 3.1 Bind the named branch's commit in the approval gate; refuse `main`, `master` and invalid names before a card.
+- [x] 3.2 `PushBranchRefError` in `gate-flow.ts`, with a text the agent can act on for a missing branch.
+- [x] 3.3 Tool description, `canonical.ts` comment, held-files line.
+- [x] 3.4 Do not register the tool when the installation does not own the repository.
+- [x] 3.5 One prompt line per reason when the tool is missing; none suggests Disconnect without naming the loss.
 
 Part B, one separate commit, only when row P3 in `decision-challenges.md` quotes the owner's acceptance:
 
@@ -45,23 +45,23 @@ Part B, one separate commit, only when row P3 in `decision-challenges.md` quotes
 
 ## 4. Text
 
-- [ ] 4.1 New module `server/cc-github-shell-text.ts` with the directive and the CPO's messages.
-- [ ] 4.2 Push addendum, auth-status sentence, failure directive, routine directive, "restores read-only `gh`", broker text.
-- [ ] 4.3 Product text: `PUSH_DISCLOSURE`, Connected Services intro, routines and tour.
-- [ ] 4.4 Pending approval, expired token and "not on GitHub yet" texts.
-- [ ] 4.5 One prompt test per session kind.
+- [x] 4.1 New module `server/cc-github-shell-text.ts` with the directive and the CPO's messages.
+- [x] 4.2 Push addendum, auth-status sentence, failure directive, routine directive, "restores read-only `gh`", broker text.
+- [x] 4.3 Product text: `PUSH_DISCLOSURE`, Connected Services intro, routines and tour.
+- [x] 4.4 Pending approval, expired token and "not on GitHub yet" texts.
+- [x] 4.5 One prompt test per session kind.
 
 ## 5. Visibility
 
-- [ ] 5.1 `server/bash-github-refusal.ts` and its debounced event.
-- [ ] 5.2 Two Sentry rules, their contract test, `alert-reference.json` and the README count.
-- [ ] 5.3 `scripts/followthroughs/readonly-shell-token-12668.sh`; raise `BASELINE_DECLARED_PROBES`.
+- [x] 5.1 `server/bash-github-refusal.ts` and its debounced event.
+- [x] 5.2 Two Sentry rules, their contract test, `alert-reference.json` and the README count.
+- [x] 5.3 `scripts/followthroughs/readonly-shell-token-12668.sh`; raise `BASELINE_DECLARED_PROBES`.
 
 ## 6. Records
 
-- [ ] 6.1 File the deferred issues, including the breach-register determination, the push card and the 24-hour follow-through tracker.
-- [ ] 6.2 ADR-309 and ADR-050 addenda, `model.c4`, Article 30 register.
-- [ ] 6.3 Run every Guard Contract mutation and record the results in `guard-mutations.md`; retile the approval mutation rows and their five pins.
+- [x] 6.1 File the deferred issues, including the breach-register determination, the push card and the 24-hour follow-through tracker.
+- [x] 6.2 ADR-309 and ADR-050 addenda, `model.c4`, Article 30 register.
+- [x] 6.3 Run every Guard Contract mutation and record the results in `guard-mutations.md`; retile the approval mutation rows and their five pins.
 - [ ] 6.4 CLO check of the final code; attestation ends in DISCHARGED.
 - [ ] 6.5 PR body: `Closes #12668`, what stops working, residuals, Phase 0 output.
 
