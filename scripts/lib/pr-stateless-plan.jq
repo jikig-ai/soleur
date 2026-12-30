@@ -123,7 +123,7 @@ def body:
         ($p.unknown | map(named) | folded("Attributes unknown until apply, wholly or in part. Only a known part is compared"; 14000)),
         (.imports | folded("Import blocks left out"; 3000)),
         (.nested | listed("Changed but not compared here"; 2000)),
-        "Not shown: drift, replacements, outputs, provisioners, lifecycle, provider and backend settings, data sources, remote-state reads, and preconditions on values unknown until apply (for example the size of a server's user_data). A moved block shows as one address removed and one added. A resource that the values in tests/pr-plan-inert.tfvars switch off is not compared."
+        "Not shown: drift, replacements, outputs, provisioners, lifecycle, provider and backend settings, data sources, remote-state reads, and preconditions on values unknown until apply (for example the size of a server's user_data). A moved block shows as one address removed and one added. A resource that the inert values of this comparison switch off is not compared."
       elif .case == "head_unplanned" then
         "Terraform's error is in the run log. A new variable without a default needs an inert line in the variables file that the log names. A root that cannot plan cold needs a `.pr-plan-skip` with its reason."
       else empty end)
