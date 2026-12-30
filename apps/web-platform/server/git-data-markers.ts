@@ -25,7 +25,7 @@
 // The file name carries `hashUserId(worktreeId)` (a peppered HMAC; the worktree id IS the user id,
 // resolveWorktreeId), never a raw id: it is pseudonymous personal data (CLO L1), erased with the user.
 
-import { mkdirSync, readdirSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, futimesSync, mkdirSync, openSync, readdirSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { dirname, isAbsolute, join } from "node:path";
 import { hashUserId, reportSilentFallback } from "./observability";
@@ -44,6 +44,16 @@ export const GIT_DATA_MARKER_DIRNAME = ".soleur-markers";
 
 /** The erasure tombstone directory, directly under the marker directory (CLO M2, #13975). */
 export const GIT_DATA_ERASURE_TOMBSTONE_DIRNAME = ".erased";
+
+/**
+ * The files of the carry step (#14806, ADR-358), next to the per-user markers. All empty; no name holds a user id. The deploy
+ * writes `carried-<UTC time>`, `carry-stranded` and `carry-pending*`, the application only `last-session`.
+ */
+export const CARRIED_MARKER_PREFIX = "carried-";
+export const LAST_SESSION_MARKER = "last-session";
+export const CARRY_STRANDED_MARKER = "carry-stranded";
+export const CARRY_PENDING_MARKER_PREFIX = "carry-pending-";
+export const CARRY_PENDING_LIVE_MARKER_PREFIX = "carry-pending-live-";
 
 const SAFE_SEGMENT_RE = /^[a-z0-9._-]+$/;
 
@@ -80,7 +90,7 @@ export function gitDataMarkerPath(kind: GitDataMarkerKind, workspaceId: string, 
   return join(gitDataMarkerRoot(), workspaceSegment(workspaceId), `${kind}-${gitDataMarkerUserKey(worktreeId)}`);
 }
 
-function reportMarkerIo(op: string, kind: GitDataMarkerKind | "all", err: unknown): void {
+function reportMarkerIo(op: string, kind: GitDataMarkerKind | "all" | typeof LAST_SESSION_MARKER, err: unknown): void {
   try {
     // Path-free: only the kind and the errno code travel (the path embeds the workspace id).
     reportSilentFallback(null, {
@@ -107,6 +117,27 @@ export function writeGitDataMarker(kind: GitDataMarkerKind, workspaceId: string,
   } catch (err) {
     reportMarkerIo("marker-write", kind, err);
     return false;
+  }
+}
+
+/**
+ * Record that a session starts in the working copy at `workspacePath` (#14806): the file's time is the date. Only for a copy under
+ * WORKTREE_ROOT: no other copy is ever carried. Best-effort: a failure is reported.
+ */
+export function touchLastSession(workspaceId: string, workspacePath: string, now: Date = new Date()): void {
+  try {
+    const root = gitDataMarkerRoot();
+    if (dirname(workspacePath) !== dirname(root)) return;
+    const dir = join(root, workspaceSegment(workspaceId));
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const fd = openSync(join(dir, LAST_SESSION_MARKER), "a", 0o600);
+    try {
+      futimesSync(fd, now, now);
+    } finally {
+      closeSync(fd);
+    }
+  } catch (err) {
+    reportMarkerIo("marker-write", LAST_SESSION_MARKER, err);
   }
 }
 

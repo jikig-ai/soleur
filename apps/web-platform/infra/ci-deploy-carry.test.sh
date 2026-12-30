@@ -1,0 +1,567 @@
+#!/usr/bin/env bash
+# The carry step in ci-deploy.sh (#14806, ADR-358): a deploy deletes an older workspace copy only when that copy is proven saved, erased, or
+# left over from a disconnect. Folders, moves, marks and the reap are real; Docker is a stub that runs the scripts of the root containers
+# against a temp root. The verdicts themselves are tested in test/worktree-carry.test.ts; here a stub writes them, from the file `.v` of a copy.
+#
+# Run: bash apps/web-platform/infra/ci-deploy-carry.test.sh
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# The scaffold supplies the mocked PATH (doppler, curl, logger, findmnt, flock, mktemp, chown) and the docker mock.
+# shellcheck source=apps/web-platform/infra/ci-deploy-test-01-bootstrap-and-mocks.sh
+source "$SCRIPT_DIR/ci-deploy-test-01-bootstrap-and-mocks.sh" >/dev/null
+
+PASS=0
+FAIL=0
+CASES=0
+pass() { PASS=$((PASS + 1)); echo "  PASS: $1"; }
+fail() { FAIL=$((FAIL + 1)); echo "  FAIL: $1"; }
+pass "instrument self-test (pass)" >/dev/null
+fail "instrument self-test (fail)" >/dev/null
+if [[ "$PASS" -ne 1 || "$FAIL" -ne 1 ]]; then
+  printf '[FATAL] instrument self-test failed: PASS=%s FAIL=%s\n' "$PASS" "$FAIL" >&2
+  exit 1
+fi
+PASS=0
+FAIL=0
+
+WORK="$(mktemp -d -t ci-deploy-carry.XXXXXX)"
+cleanup_carry() {
+  rm -rf "${WORK:?}" "$DEPLOY_DOCKER_CONFIG_DIR" "$INNGEST_LINK_TEST_DIR" "${CANARY_PROBE_TMPDIR:?}" "$MOCK_SLEEP_CAP_MARKER" 2>/dev/null || true
+}
+trap cleanup_carry EXIT
+
+assert_fixture_dir() {
+  case "${1-}" in
+    "") printf 'FATAL: fixture dir is EMPTY; git -C "" would operate on %s\n' "$PWD" >&2; exit 2 ;;
+    */../*|*/..) printf 'FATAL: fixture dir %s contains ..; refusing\n' "$1" >&2; exit 2 ;;
+    /proc/*|/sys/*|/dev/*) printf 'FATAL: fixture dir %s is a synthetic-fs path; refusing\n' "$1" >&2; exit 2 ;;
+    /|//|/.) printf 'FATAL: fixture dir resolves to the filesystem root; refusing\n' >&2; exit 2 ;;
+    /*) : ;;
+    *)  printf 'FATAL: fixture dir %s is RELATIVE; refusing\n' "$1" >&2; exit 2 ;;
+  esac
+}
+assert_fixture_dir "$WORK"
+
+OLDEST=prod-20261101T000000Z-1
+OLD=prod-20261201T000000Z-1
+CUR=prod-20261226T000000Z-7
+A=aaaaaaaa-0000-4000-8000-00000000000a
+B=bbbbbbbb-0000-4000-8000-00000000000b
+C=cccccccc-0000-4000-8000-00000000000c
+E=eeeeeeee-0000-4000-8000-00000000000e
+MARK="$(printf 'f%.0s' {1..64})"
+
+# check <description> <command...>
+check() {
+  local desc="$1"
+  shift
+  CASES=$((CASES + 1))
+  if "$@"; then pass "$desc"; else fail "$desc"; fi
+}
+not() { ! "$@"; }
+tomb_name() { printf '%s' "$1" | sha256sum | cut -c1-64; }
+
+# copy <root> <generation> <id> [verdict]: a workspace copy with one file. Without a verdict the stubs say `saved`.
+copy() {
+  local w="$1/$2/worktrees/$3"
+  assert_fixture_dir "$w"
+  mkdir -p "$w"
+  printf 'work of %s in %s\n' "$3" "$2" > "$w/file"
+  if [[ -n "${4:-}" ]]; then printf '%s\n' "$4" > "$w/.v"; fi
+}
+# marker <root> <generation> <id> <name>
+marker() {
+  local m="$1/$2/worktrees/.soleur-markers/$3"
+  assert_fixture_dir "$m"
+  mkdir -p "$m"
+  : > "$m/$4"
+}
+
+echo "=== ci-deploy-carry.test.sh ==="
+
+# --- the setting ------------------------------------------------------------------------------------------------
+eval "$(awk '/^carry_setting\(\) \{$/{f=1} f{print} f&&/^}$/{exit}' "$DEPLOY_SCRIPT")"
+while IFS='|' read -r want body; do
+  printf '%b' "$body" > "$WORK/setting.env"
+  check "setting: $(printf '%q' "$body") is $want" test "$(carry_setting "$WORK/setting.env")" = "$want"
+done <<'TABLE'
+absent|
+absent|OTHER=1\n
+absent|WORKTREE_CARRY_UNSAVED_NOTE=true\n
+absent|NOTE=WORKTREE_CARRY_UNSAVED=true\n
+false|WORKTREE_CARRY_UNSAVED=false\n
+true|A=1\nWORKTREE_CARRY_UNSAVED=true\nB=2\n
+report|WORKTREE_CARRY_UNSAVED=report\n
+invalid|WORKTREE_CARRY_UNSAVED=\n
+invalid|WORKTREE_CARRY_UNSAVED\n
+invalid|WORKTREE_CARRY_UNSAVED=TRUE\n
+invalid|WORKTREE_CARRY_UNSAVED="true"\n
+invalid|WORKTREE_CARRY_UNSAVED=false \n
+invalid|WORKTREE_CARRY_UNSAVED=false\r\n
+invalid| WORKTREE_CARRY_UNSAVED=false\n
+invalid|export WORKTREE_CARRY_UNSAVED=false\n
+invalid|worktree_carry_unsaved=false\n
+invalid|WORKTREE_CARRY_UNSAVED=0\n
+invalid|WORKTREE_CARRY_UNSAVED=false\nWORKTREE_CARRY_UNSAVED=false\n
+invalid|WORKTREE_CARRY_UNSAVED=true\nWORKTREE_CARRY_UNSAVED=false\n
+TABLE
+check "setting: an env file that cannot be read is invalid" test "$(carry_setting "$WORK/absent.env")" = invalid
+
+# --- the root helper on its own ---------------------------------------------------------------------------------
+# helper <script> <root> [VAR=value ...]: runs it as the container does. Prints its output; the new generation is $CUR.
+SHELL_BIN="$(command -v dash || echo /bin/sh)"
+SHIM="$WORK/shim"
+mkdir -p "$SHIM" "$WORK/nomv"
+printf '#!/bin/sh\nexit 0\n' | tee "$SHIM/chown" "$WORK/nomv/chown" > "$WORK/nomv/mv"
+chmod +x "$SHIM/chown" "$WORK/nomv/chown" "$WORK/nomv/mv"
+HELPER="$(awk "/^readonly CARRY_HELPER_SH='\$/{f=1;next} f&&/^'\$/{exit} f{print}" "$DEPLOY_SCRIPT")"
+helper() {
+  local script="$1" root="$2"
+  shift 2
+  assert_fixture_dir "$root"
+  mkdir -p "$root/verdicts" "$root/w/$CUR/worktrees"
+  script="${script//r=\/worktrees-root; v=\/verdicts/r=$root/w; v=$root/verdicts}"
+  env PATH="$SHIM:$PATH" CARRY_MODE=true CARRY_ID=1d CARRY_NEW="$CUR" CARRY_MOUNTED="$OLD" CARRY_NOW=20261230T000000Z CARRY_SECONDS=20 "$@" "$SHELL_BIN" -c "$script" 2>&1
+}
+# hv <case> <generation> <line...>: verdict lines; every saved one is confirmed by the second look
+hv() {
+  local root="$WORK/h/$1" gen="$2" line
+  shift 2
+  assert_fixture_dir "$root"
+  mkdir -p "$root/verdicts"
+  printf '%s\n' "$@" >> "$root/verdicts/$gen"
+  for line in "$@"; do if [[ "$line" == *" saved "* ]]; then echo "${line%% *}" >> "$root/verdicts/$gen.same"; fi; done
+}
+in_new() { [[ -f "$WORK/h/$1/w/$CUR/worktrees/$2/file" && ! -e "$WORK/h/$1/w/${3:-$OLD}/worktrees/$2" ]]; }
+in_old() { [[ -f "$WORK/h/$1/w/${3:-$OLD}/worktrees/$2/file" && ! -e "$WORK/h/$1/w/$CUR/worktrees/$2" ]]; }
+marked() { [[ -e "$WORK/h/$1/w/${4:-$OLD}/worktrees/.soleur-markers/$2/$3-1d" ]]; }
+
+# One copy per verdict line
+while IFS='|' read -r name line where counts; do
+  R="$WORK/h/$name"
+  copy "$R/w" "$OLD" "$A"
+  if [[ -n "$line" ]]; then hv "$name" "$OLD" "${line//@/$A}"; fi
+  OUT="$(helper "$HELPER" "$R")" || OUT="rc=$?"
+  check "verdict $name: the copy is in the $where generation ($counts)" bash -c '
+    n=$([[ -f "$1/w/$2/worktrees/$4/file" ]] && echo new || echo old)
+    [[ "$n" == "$5" && "$6" == *CARRY_MARKED* ]] || exit 1
+    for c in $7; do [[ " ${6##*CARRY_COUNTS} " == *" $c "* ]] || exit 1; done' _ "$R" "$CUR" "$OLD" "$A" "$where" "$OUT" "$counts"
+done <<TABLE
+saved|@ saved $MARK|old|saved=1 moved=0
+edits|@ move live edits|new|moved=1 edits=1
+no-entry|@ move live no-entry|new|moved=1 no_entry=1
+unread|@ move live unread|new|moved=1 unread=1
+unproven|@ move unproven|new|moved=1 unproven=1
+missing||new|moved=1 unproven=1
+gone|@ gone|old|gone=1 moved=0
+disconnected|@ disconnected|old|disconnected=1 moved=0
+short-hash|@ saved ${MARK:1}|new|moved=1 unproven=1
+upper-hash|@ saved ${MARK^^}|new|moved=1 unproven=1
+trailing|@ saved $MARK x|new|moved=1 unproven=1
+leading| @ saved $MARK|new|moved=1 unproven=1
+unknown-class|@ move live maybe|new|moved=1 unproven=1
+truncated|@ sav|new|moved=1 unproven=1
+other-id|${A/a/b} gone|new|moved=1 unproven=1
+TABLE
+
+R="$WORK/h/twice"; copy "$R/w" "$OLD" "$A"; hv twice "$OLD" "$A saved $MARK" "$A saved $MARK"; helper "$HELPER" "$R" >/dev/null
+check "two lines for one copy prove nothing: it moves" in_new twice "$A"
+R="$WORK/h/recheck"; copy "$R/w" "$OLD" "$A"; copy "$R/w" "$OLDEST" "$B"; hv recheck "$OLD" "$A saved $MARK"; hv recheck "$OLDEST" "$B saved $MARK"; rm "$R/verdicts/$OLD.same" "$R/verdicts/$OLDEST.same"; helper "$HELPER" "$R" >/dev/null
+check "a saved copy of the mounted generation moves unless the second look names it" in_new recheck "$A"
+check "a saved copy of a generation that nothing mounted needs no second look" in_old recheck "$B" "$OLDEST"
+R="$WORK/h/recheck-all"; copy "$R/w" "$OLDEST" "$B"; hv recheck-all "$OLDEST" "$B saved $MARK"; rm "$R/verdicts/$OLDEST.same"; helper "$HELPER" "$R" CARRY_MOUNTED=all >/dev/null
+check "when the mounted generation is not known, every generation needs the second look" in_new recheck-all "$B" "$OLDEST"
+R="$WORK/h/linked-verdict"; copy "$R/w" "$OLD" "$A"; mkdir -p "$R/verdicts"; echo "$A gone" > "$R/elsewhere"; ln -s "$R/elsewhere" "$R/verdicts/$OLD"; helper "$HELPER" "$R" >/dev/null
+check "a verdict file that is a link is not read" in_new linked-verdict "$A"
+
+# What is not a workspace copy
+R="$WORK/h/names"
+for n in "${A}.orphaned-1" .dsar-export-x .soleur-push notes "${B^^}" "$C x" "canary"; do copy "$R/w" "$OLD" "$n"; done
+copy "$R/w" canary-20261201T000000Z-3 "$A"; mkdir -p "$R/w/$OLD/claude/projects/$A" "$R/out"; ln -s "$R/out" "$R/w/$OLD/worktrees/$B"; echo x > "$R/w/$OLD/worktrees/$C"; mkdir -p "$R/w/$CUR/worktrees"
+before="$(cd "$R/w" && find . | sort)"
+OUT="$(helper "$HELPER" "$R")"
+check "links, plain files, other names, claude and canary generations are neither moved nor marked" test "$before" = "$(cd "$R/w" && find . | sort)" -a "${OUT#*moved=0}" != "$OUT"
+
+# Tombstones: of any generation, and only a live verdict outweighs one
+for w in unproven:"@ move unproven":old silent::old live:"@ move live edits":new saved:"@ saved $MARK":old; do
+  IFS=: read -r name line where <<<"$w"
+  R="$WORK/h/tomb-$name"; copy "$R/w" "$OLD" "$A"; marker "$R/w" "$OLDEST" .erased "$(tomb_name "$A")"
+  if [[ -n "$line" ]]; then hv "tomb-$name" "$OLD" "${line//@/$A}"; fi
+  helper "$HELPER" "$R" >/dev/null
+  check "a tombstone in another generation, verdict $name: $where" "in_$where" "tomb-$name" "$A"
+done
+
+# backup-pending, and markers that cannot be read
+R="$WORK/h/backup"; copy "$R/w" "$OLD" "$A"; copy "$R/w" "$OLD" "$B"; marker "$R/w" "$OLD" "$A" backup-pending-0d; marker "$R/w" "$OLD" .erased "$(tomb_name "$A")"
+hv backup "$OLD" "$A move live edits" "$B disconnected"; marker "$R/w" "$OLD" "$B" backup-pending-0d; OUT="$(helper "$HELPER" "$R")"
+check "a copy with backup-pending stays where it is, and is marked against the tombstone" bash -c '[[ "$1" == *" backup_pending=1 "* ]]' _ "$OUT"
+check "... in place" in_old backup "$A"
+check "... marked" marked backup "$A" carry-pending-live
+check "a proven leftover loses its backup-pending marker, so the reap deletes it" test ! -e "$R/w/$OLD/worktrees/.soleur-markers/$B/backup-pending-0d"
+R="$WORK/h/bad-marker"; copy "$R/w" "$OLD" "$A"; copy "$R/w" "$OLD" "$B"; copy "$R/w" "$OLDEST" "$C"; marker "$R/w" "$OLD" x y; echo x > "$R/w/$OLD/worktrees/.soleur-markers/$A"
+hv bad-marker "$OLD" "$A move live edits" "$B move live edits"; helper "$HELPER" "$R" >/dev/null
+check "one marker folder that cannot be read: nothing moves from that generation" in_old bad-marker "$B"
+check "... but its other copies are marked" marked bad-marker "$B" carry-pending-live
+check "... and other generations move" in_new bad-marker "$C" "$OLDEST"
+R="$WORK/h/bad-tombs"; copy "$R/w" "$OLD" "$A"; copy "$R/w" "$OLD" "$B"; copy "$R/w" "$OLDEST" "$C"; marker "$R/w" "$OLDEST" x y; echo x > "$R/w/$OLDEST/worktrees/.soleur-markers/.erased"
+hv bad-tombs "$OLD" "$A move live edits" "$B move unproven"; hv bad-tombs "$OLDEST" "$C move live edits"; helper "$HELPER" "$R" >/dev/null
+check "tombstones of another generation cannot be read: a live copy moves" in_new bad-tombs "$A"
+check "... an unproven one stays" in_old bad-tombs "$B"
+check "... marked" marked bad-tombs "$B" carry-pending
+check "... and nothing moves from the generation itself" in_old bad-tombs "$C" "$OLDEST"
+R="$WORK/h/bad-live-tomb"; copy "$R/w" "$OLD" "$A"; marker "$R/w" "$OLDEST" .erased "$(tomb_name "$A")"; marker "$R/w" "$OLD" x y; echo x > "$R/w/$OLD/worktrees/.soleur-markers/$A"
+hv bad-live-tomb "$OLD" "$A move live edits"; OUT="$(helper "$HELPER" "$R" || true)"
+check "a live copy that cannot be marked against its tombstone: no CARRY_MARKED, so the host does not reap" bash -c '[[ "$1" != *CARRY_MARKED* ]]' _ "$OUT"
+
+# Dates and strands
+R="$WORK/h/dates"; copy "$R/w" "$OLD" "$A" ; hv dates "$OLD" "$A move live edits"
+marker "$R/w" "$OLD" "$A" carried-20261215T000000Z; marker "$R/w" "$OLDEST" "$A" carried-20261115T000000Z; marker "$R/w" "$OLD" "$A" carried-2026
+marker "$R/w" "$OLD" "$A" overlay-pending-0d; marker "$R/w" "$OLD" "$A" last-session; touch -d 2026-12-20T00:00:00Z "$R/w/$OLD/worktrees/.soleur-markers/$A/last-session"
+helper "$HELPER" "$R" >/dev/null; NM="$R/w/$CUR/worktrees/.soleur-markers/$A"
+check "the new generation gets the earliest carried date of all, and last-session; nothing else is copied" test "$(ls "$NM" | tr '\n' ' ')" = "carried-20261115T000000Z last-session "
+check "last-session keeps its time" test "$(stat -c %Y "$NM/last-session")" = "$(date -d 2026-12-20T00:00:00Z +%s)"
+check "a copy that moved leaves no mark behind" test ! -e "$R/w/$OLD/worktrees/.soleur-markers/$A/carry-pending-live-1d"
+R="$WORK/h/conflict"; copy "$R/w" "$OLD" "$A"; copy "$R/w" "$OLDEST" "$A"; OUT="$(helper "$HELPER" "$R")"
+check "the same workspace in two generations: the newest copy moves" grep -q "$OLD" "$R/w/$CUR/worktrees/$A/file"
+check "... the other one stays, marked and counted" bash -c '[[ -f "$1/w/$2/worktrees/$3/file" && -e "$1/w/$2/worktrees/.soleur-markers/$3/carry-pending-1d" && "$4" == *" moved=1 failed=0 conflict=1 "* ]]' _ "$R" "$OLDEST" "$A" "$OUT"
+check "... and the app is told which workspace" test -e "$R/w/$CUR/worktrees/.soleur-markers/$A/carry-stranded"
+R="$WORK/h/lying-mv"; copy "$R/w" "$OLD" "$A"; OUT="$(helper "$HELPER" "$R" PATH="$WORK/nomv:$PATH")"
+check "a move that did nothing but exit 0 counts as failed; the copy stays marked, no date is left" \
+  bash -c '[[ "$1" == *" moved=0 failed=1 "* && "$(ls "$2/w/$3/worktrees/.soleur-markers/$4")" == carry-stranded ]]' _ "$OUT" "$R" "$CUR" "$A"
+check "... marked" marked lying-mv "$A" carry-pending
+R="$WORK/h/late"; copy "$R/w" "$OLD" "$A"; OUT="$(helper "$HELPER" "$R" CARRY_SECONDS=0 || true)"
+check "out of time before every mark is written: no CARRY_MARKED and no move" bash -c '[[ "$1" != *CARRY_* ]]' _ "$OUT"
+check "... in place" in_old late "$A"
+R="$WORK/h/old-mark"; copy "$R/w" "$OLD" "$A"; marker "$R/w" "$OLD" "$A" carry-pending-live-0a; helper "$HELPER" "$R" CARRY_MODE=keep >/dev/null
+check "keep: a new mark, the earlier deploy's mark goes, nothing moves" bash -c '[[ "$(ls "$1")" == carry-pending-1d ]]' _ "$R/w/$OLD/worktrees/.soleur-markers/$A"
+R="$WORK/h/report"; copy "$R/w" "$OLD" "$A"; copy "$R/w" "$OLDEST" "$A"; copy "$R/w" "$OLD" "$B"; hv report "$OLD" "$B disconnected"; marker "$R/w" "$OLD" "$B" backup-pending-0d
+before="$(cd "$R/w" && mkdir -p "$CUR/worktrees" && find . -printf '%p %i %T@\n' | sort)"; OUT="$(helper "$HELPER" "$R" CARRY_MODE=report)"
+check "report: counts what would move, and changes nothing" bash -c '[[ "$1" == *" moved=1 failed=0 conflict=1 "* && "$2" == "$3" ]]' _ "$OUT" "$before" "$(cd "$R/w" && find . -printf '%p %i %T@\n' | sort)"
+
+# replaced <source> <target> <old> <new> [<old> <new> ...]: each old text has to occur exactly once
+replaced() {
+  python3 -I - "$@" << 'PY'
+import sys
+src, dst, *pairs = sys.argv[1:]
+s = open(src, encoding="utf-8").read()
+for old, new in zip(pairs[::2], pairs[1::2]):
+    if s.count(old) != 1:
+        sys.exit("mutant: %d places for %r" % (s.count(old), old))
+    s = s.replace(old, new)
+open(dst, "w", encoding="utf-8").write(s)
+PY
+}
+# helper_mutant <name> <old> <new>: MUTANT is the helper with that change
+helper_mutant() { printf '%s' "$HELPER" > "$WORK/helper"; replaced "$WORK/helper" "$WORK/helper.m" "$2" "$3"; MUTANT="$(cat "$WORK/helper.m")"; R="$WORK/h/$1"; copy "$R/w" "$OLD" "$A"; }
+helper_mutant m-default 'c=unproven
+  if [ -L' 'c=saved
+  if [ -L'; helper "$MUTANT" "$R" >/dev/null
+check "mutant: a missing verdict read as saved is caught" not in_new m-default "$A"
+helper_mutant m-exit-code '[ ! -e "$src" ] && [ ! -L "$src" ] && [ "$(stat -c %i -- "$dst" 2>/dev/null)" = "$i" ]' 'true'
+check "mutant: the exit code of mv is caught" bash -c '[[ "$1" == *" moved=1 failed=0 "* && ! -e "$2" ]]' _ "$(helper "$MUTANT" "$R" PATH="$WORK/nomv:$PATH")" "$R/w/$CUR/worktrees/$A"
+helper_mutant m-tomb 'unproven) if [ "$tomb" = 1 ]' 'unproven) if false'; marker "$R/w" "$OLDEST" .erased "$(tomb_name "$A")"; helper "$MUTANT" "$R" >/dev/null
+check "mutant: no tombstone test without a verdict is caught" in_new m-tomb "$A"
+helper_mutant m-backup 'if [ "$pending" = 1 ] && [ "$CARRY_MODE" = true ]; then rm' 'if false; then rm'; hv m-backup "$OLD" "$A disconnected"; marker "$R/w" "$OLD" "$A" backup-pending-0d; helper "$MUTANT" "$R" >/dev/null
+check "mutant: backup-pending protecting a leftover is caught" test -e "$R/w/$OLD/worktrees/.soleur-markers/$A/backup-pending-0d"
+TUPLE="$WORK/tuple/apps/web-platform/infra"; mkdir -p "$TUPLE"; cp "$SCRIPT_DIR/cloud-init.yml" "$TUPLE/"
+tuple_refuses() { replaced "$DEPLOY_SCRIPT" "$TUPLE/ci-deploy.sh" "$1" "$2"; ! python3 -I "$SCRIPT_DIR/lib/docker-run-tuple.py" check --root "$WORK/tuple" >/dev/null; }
+cp "$DEPLOY_SCRIPT" "$TUPLE/ci-deploy.sh"
+check "the closed set of container options accepts the script" python3 -I "$SCRIPT_DIR/lib/docker-run-tuple.py" check --root "$WORK/tuple"
+check "mutant: a log driver for the helper is refused" tuple_refuses '--name soleur-worktree-carry --network=none --log-driver none' '--name soleur-worktree-carry --network=none --log-driver journald'
+check "mutant: a log driver for the check is refused" tuple_refuses '--name soleur-worktree-carry-check --log-driver none' '--name soleur-worktree-carry-check --log-driver journald'
+check "mutant: source and target on two mounts are refused" tuple_refuses '      --mount "type=bind,src=$WORKTREE_HOST_ROOT,dst=/worktrees-root$ro" \' '      --mount "type=bind,src=$WORKTREE_HOST_ROOT/$gen,dst=/from" --mount "type=bind,src=$WORKTREE_HOST_ROOT/$PROD_WORKTREE_GEN,dst=/to" \'
+
+# --- whole deploys ----------------------------------------------------------------------------------------------
+# new_host <name>: a host whose running app has $OLD mounted
+new_host() {
+  D="$WORK/d/$1"
+  W="$D/mnt/worktrees"
+  assert_fixture_dir "$D"
+  mkdir -p "$W/$OLD/worktrees" "$W/$OLD/claude"
+  echo "$OLD" > "$D/mounted"
+}
+# deploy <setting line or -> [VAR=value ...]: one deploy of the host in $D. Leaves out, log, sentry, state, docker.log; MOUNTED is what the app then has.
+deploy() {
+  local setting="$1" n
+  shift
+  assert_fixture_dir "$D"
+  n="$(($(cat "$D/n" 2>/dev/null || echo 0) + 1))"
+  echo "$n" > "$D/n"
+  rm -f "$D"/{out,log,sentry,state,docker.log,at.start}
+  (
+    export SSH_ORIGINAL_COMMAND="deploy web-platform ghcr.io/jikig-ai/soleur-web-platform v1.0.0"
+    M="$D/bin$n"
+    mkdir -p "$M"
+    MOCK_DIR="$M"
+    # The scaffold has one set of these for the whole suite; deploys that run at the same time need their own.
+    mkdir -p "$D/tmp$n/probe" "$D/tmp$n/docker" "$D/tmp$n/link"
+    export CANARY_PROBE_TMPDIR="$D/tmp$n/probe" SDK_BASH_SMOKE_STATE_FILE="$D/tmp$n/probe/sdk-bash-smoke.json" DEPLOY_DOCKER_CONFIG_DIR="$D/tmp$n/docker"
+    export MOCK_WORKTREES_REAP_PATH_PREPEND="$SHIM" MOCK_WORKTREES_REAP_SHELL="$SHELL_BIN" MOCK_METADATA_HOSTNAME=soleur-web-3 SOLEUR_PROXY_BIND_OVERRIDE=10.0.1.12
+    export INNGEST_LINK_DIR="$D/tmp$n/link/inngest-link" MOCK_SLEEP_CAP_MARKER="$D/tmp$n/sleep-cap"
+    export MOCK_DIR WORKTREE_HOST_ROOT="$W" FLUSH_SCRATCH_ROOT="$D/mnt/worktree-flush" PLUGIN_MOUNT_DIR="$D/plugin"
+    export CI_DEPLOY_LOCK="$D/lock" CI_DEPLOY_STATE="$D/state" CRON_DEPLOY_LEASE_FILE="$D/lease" CRON_DRAIN_STATE_FILE="$D/drain.json"
+    export MOCK_LOGGER_CAPTURE_FILE="$D/log" MOCK_SENTRY_CAPTURE_FILE="$D/sentry" MOCK_GAK_PRD_BODY="$D/prd.env" MOCK_DOCKER_MODE=trace
+    printf 'KEY=value\nDOPPLER_PROJECT=soleur\nDOPPLER_CONFIG=prd\nDOPPLER_ENVIRONMENT=prd\nGITHUB_APP_ID=4242\nGITHUB_APP_PRIVATE_KEY=mock\nGIT_DATA_STORE_ENABLED=true\nSTRIPE_SECRET_KEY=synthetic-stripe\n' > "$D/prd.env"
+    if [[ "$setting" != - ]]; then echo "WORKTREE_CARRY_UNSAVED=$setting" >> "$D/prd.env"; fi
+    create_base_mocks "$M"
+    mv "$M/docker" "$M/docker.base"
+    cat > "$M/docker" << 'STUB'
+#!/bin/bash
+printf '%s\n' "${*//$'\n'/ }" >> "$CD_D/docker.log"
+name="" prev="" script="" root="" verdicts="" gen=""
+for a in "$@"; do
+  case "$prev:$a" in
+    --name:*) name="$a" ;;
+    --mount:*dst=/worktrees-root*) root="${a#*src=}"; root="${root%%,*}" ;;
+    --mount:*dst=/var/lib/soleur/worktrees*) root="${a#*src=}"; root="${root%%,*}" ;;
+    --mount:*dst=/verdicts*) verdicts="${a#*src=}"; verdicts="${verdicts%%,*}" ;;
+    --mount:*dst=/flush*) root="${a#*src=}"; root="${root%%,*}" ;;
+    -e:SOLEUR_FLUSH_GENERATION=*) gen="${a#*=}" ;;
+    -e:CARRY_*) export "${a?}" ;;
+    -c:*) script="$a" ;;
+  esac
+  prev="$a"
+done
+state_of() { (cd "$1" && find . -printf '%p %i %C@ %s\n' | sort | sha256sum | cut -c1-64); }
+case "$1:$name" in
+  run:soleur-worktree-carry-check)
+    [[ "${CD_CHECK_FAILS:-}" != *"$gen"* && "${CD_CHECK_FAILS:-}" != all ]] || { echo "WORKTREE_CARRY_CHECK store_disabled"; exit 3; }
+    for c in "$root"/*-*-*-*-*; do
+      [[ -d "$c" ]] || continue
+      if [[ -f "$c/.v" ]]; then v="$(cat "$c/.v")"; else v="saved $(state_of "$c")"; fi
+      printf '%s %s\n' "$(basename "$c")" "$v"
+    done > "$verdicts/$gen"
+    [[ -z "${CD_CHECK_HALF:-}" ]] || { sed -i '$d' "$verdicts/$gen"; exit 124; }
+    echo "WORKTREE_CARRY_CHECK complete"
+    exit 0 ;;
+  run:soleur-worktree-carry-recheck)
+    while read -r id v mark; do [[ "$v" != saved || "$(state_of "$root/$id")" != "$mark" ]] || echo "$id"; done < "$verdicts/$gen" > "$verdicts/$gen.same"
+    echo "WORKTREE_CARRY_CHECK complete"
+    exit 0 ;;
+  run:soleur-worktree-carry)
+    [[ -z "${CD_CHOWN_FAILS:-}" ]] || printf '#!/bin/sh\nexit 1\n' > "$(dirname "$0")/chown"
+    [[ -z "${CD_KILL_AT_MOVE:-}" ]] || { printf '#!/bin/sh\nkill -9 $PPID\n' > "$(dirname "$0")/mv"; chmod +x "$(dirname "$0")/mv"; }
+    script="${script//r=\/worktrees-root; v=\/verdicts/r=$root; v=$verdicts}"
+    PATH="$(dirname "$0"):/usr/local/bin:/usr/bin:/bin" "$CD_SHELL" -c "$script"
+    rc=$?
+    rm -f "$(dirname "$0")/mv"
+    exit $rc ;;
+  run:soleur-worktree-carry-clean) "$CD_SHELL" -c "${script//\/flush/$root}"; exit $? ;;
+  run:soleur-web-platform)
+    new="$(basename "$(dirname "$(sed -n 's/.*-v \([^ ]*\):\/var\/lib\/soleur\/worktrees .*/\1/p' <<<"$*")")")"
+    (cd "$CD_D/mnt/worktrees" && find . -name file | sort) > "$CD_D/at.start"
+    [[ -n "${CD_START_FAILS:-}" ]] || echo "$new" > "$CD_D/mounted"
+    [[ -z "${CD_START_FAILS:-}" ]] || exit 1 ;;
+  stop:) if [[ "${*: -1}" == soleur-web-platform && -x "$CD_D/on-stop" ]]; then "$CD_D/on-stop"; fi ;;
+  rm:) [[ "$*" != *soleur-worktree-carry* ]] || exit 0 ;;
+  inspect:) if [[ "$*" == *.Mounts* ]]; then [[ -z "${CD_INSPECT_FAILS:-}" ]] || exit 1; echo "$CD_D/mnt/worktrees/$(cat "$CD_D/mounted")/worktrees"; exit 0; fi ;;
+esac
+exec "$0.base" "$@"
+STUB
+    chmod +x "$M/docker"
+    export CD_D="$D" CD_SHELL="$SHELL_BIN"
+    # shellcheck disable=SC2163
+    for kv in "$@"; do export "$kv"; done
+    export DOPPLER_TOKEN="dp.st.prd.mock-token" PATH="$M:$TEST_PATH_BASE" CANARY_LAYER_3_SCRIPT="$M/canary-bundle-claim-check.sh"
+    bash "${CD_SCRIPT:-$DEPLOY_SCRIPT}"
+  ) > "$D/out" 2>&1 < /dev/null || true
+}
+# keep_as <name>: the files of the last deploy, for a scenario with several
+keep_as() { mkdir -p "$D/$1" && cp "$D"/{out,log,sentry,state,docker.log,at.start,mounted} "$D/$1/" 2>/dev/null || true; (cd "$W" && find . | sort) > "$D/$1/tree"; }
+
+# last-session is there on every host: the app writes it whatever the setting is.
+s_off() { new_host "$1"; copy "$W" "$OLD" "$A" "move live edits"; marker "$W" "$OLD" "$A" last-session; deploy "$2"; keep_as 1; }
+s_true() {
+  new_host true
+  copy "$W" "$OLD" "$A" "move live edits"; copy "$W" "$OLD" "$B"; copy "$W" "$OLDEST" "$C" "move live no-entry"; copy "$W" first-boot "$E" "move unproven"
+  mkdir -p "$W/$OLD/worktrees/$A/.git/worktrees/x" "$W/$OLD/worktrees/$A/x"; echo "gitdir: ../.git/worktrees/x" > "$W/$OLD/worktrees/$A/x/.git"
+  (cd "$W/$OLD/worktrees/$A" && find . -printf '%p %i %s\n' | sort) > "$D/before"
+  deploy true; keep_as 1
+  (cd "$W/$(cat "$D/mounted")/worktrees/$A" && find . -printf '%p %i %s\n' | sort) > "$D/after" 2>/dev/null || true
+  copy "$W" "$(cat "$D/mounted")" "$B"
+  deploy true; keep_as 2
+}
+s_late_edit() {
+  new_host late-edit; copy "$W" "$OLD" "$A"; copy "$W" "$OLD" "$B"
+  printf '#!/bin/sh\necho late >> %s\n' "$W/$OLD/worktrees/$A/file" > "$D/on-stop"; chmod +x "$D/on-stop"
+  deploy true; keep_as 1
+}
+s_invalid() {
+  new_host invalid; copy "$W" "$OLD" "$A" "move live edits"; copy "$W" "$OLD" "$B"; copy "$W" "$OLD" "$C"; marker "$W" "$OLD" .erased "$(tomb_name "$C")"
+  deploy TRUE; keep_as 1
+}
+s_dropped() { # <name> <the setting afterwards>
+  new_host "$1"; copy "$W" "$OLD" "$A" "move live edits"; deploy true
+  copy "$W" "$(cat "$D/mounted")" "$B"
+  deploy "$2"; keep_as 1
+  if [[ -e "$D/mnt/worktree-flush/carry-on" ]]; then echo yes; else echo no; fi > "$D/recorded"
+}
+s_report() { new_host report; copy "$W" "$OLD" "$A" "move live edits"; copy "$W" "$OLD" "$B"; deploy report; keep_as 1; if [[ -e "$D/mnt/worktree-flush/carry-on" ]]; then echo yes; else echo no; fi > "$D/recorded"; }
+s_unmarked() { new_host unmarked; copy "$W" "$OLD" "$A" "move live edits"; copy "$W" "$OLD" "$B"; deploy true CD_CHOWN_FAILS=1; keep_as 1; }
+s_killed() { new_host killed; copy "$W" "$OLD" "$A" "move live edits"; copy "$W" "$OLD" "$B" "move unproven"; copy "$W" "$OLD" "$C"; deploy true CD_KILL_AT_MOVE=1; keep_as 1; }
+s_stale_mark() {
+  # A live copy could not be moved and stays marked. Then its account is erased.
+  new_host stale-mark; copy "$W" "$OLD" "$A" "move live edits"; deploy true CD_KILL_AT_MOVE=1; keep_as 1
+  marker "$W" "$(cat "$D/mounted")" .erased "$(tomb_name "$A")"; echo gone > "$W/$OLD/worktrees/$A/.v"
+  deploy true; keep_as 2
+}
+s_unfinished() {
+  new_host unfinished; copy "$W" "$OLD" "$A"; copy "$W" "$OLD" "$B"; copy "$W" "$OLD" "$C"; marker "$W" "$OLD" .erased "$(tomb_name "$C")"
+  deploy true CD_CHECK_FAILS=all; keep_as 1
+  deploy true; keep_as 2
+}
+s_half() { new_host half; copy "$W" "$OLD" "$A"; copy "$W" "$OLD" "$B"; deploy true CD_CHECK_HALF=1; keep_as 1; }
+s_start_fails() {
+  new_host start-fails; copy "$W" "$OLD" "$A" "move live edits"; deploy true CD_START_FAILS=1; keep_as 1
+  deploy true CD_INSPECT_FAILS=1; keep_as 2
+}
+s_dates() {
+  new_host dates; copy "$W" "$OLD" "$A" "move live edits"; deploy true
+  mv "$W/$(cat "$D/mounted")/worktrees/.soleur-markers/$A"/carried-* "$W/$(cat "$D/mounted")/worktrees/.soleur-markers/$A/carried-20261227T000000Z"
+  deploy true; keep_as 1
+}
+s_dropped_absent() { s_dropped dropped-absent -; }
+s_leftover() { new_host leftover; mkdir -p "$D/mnt/worktree-flush/carry/verdicts"; echo "$A gone" > "$D/mnt/worktree-flush/carry/verdicts/$OLD"; deploy false; keep_as 1; }
+s_refused() { new_host refused; copy "$W" "$OLD" "$A" "move live edits"; deploy true MOCK_FINDMNT_FAIL_ON_MATCH="/worktree-flush" MOCK_FINDMNT_FAIL_SOURCE=/dev/sda1; keep_as 1; }
+
+# at_most <n> <command...>: starts it once fewer than n jobs run. The deploys are independent; each has its own folder.
+at_most() { local n="$1"; shift; while (( $(jobs -rp | wc -l) >= n )); do wait -n || true; done; "$@" & }
+JOBS="${CARRY_TEST_JOBS:-6}"
+at_most "$JOBS" s_off off-absent -
+at_most "$JOBS" s_off off-false false
+for s in s_true s_late_edit s_invalid s_report s_unmarked s_killed s_stale_mark s_unfinished s_half s_start_fails s_dates s_leftover s_refused; do at_most "$JOBS" "$s"; done
+at_most "$JOBS" s_dropped dropped-absent -
+at_most "$JOBS" s_dropped dropped-report report
+at_most "$JOBS" s_dropped dropped-false false
+
+# --- mutants of the host script ----------------------------------------------------------------------------------
+# mutant <name> <scenario> <old> <new> [...]: the scenario on a changed script, in its own work folder
+mutant() {
+  local name="$1" scenario="$2"
+  shift 2
+  replaced "$DEPLOY_SCRIPT" "$WORK/m-$name.sh" "$@"
+  at_most "$JOBS" env_mutant "$name" "$scenario"
+}
+env_mutant() { WORK="$WORK/m-$1"; assert_fixture_dir "$WORK"; mkdir -p "$WORK"; CD_SCRIPT="$WORK.sh" "$2"; }
+mutant reap-first s_true $'      carry_over\n' $'      reap_worktrees_generations except "$PROD_WORKTREE_GEN" || true\n      carry_over\n'
+mutant reap-unmarked s_unmarked 'if [[ "$CARRY_MODE" != report ]]; then CARRY_REAP=0; fi' ':'
+mutant no-recheck s_late_edit 'if [ "$CARRY_MOUNTED" = all ] || [ "$CARRY_MOUNTED" = "$1" ]; then' 'if false; then'
+mutant first-only s_true '    ids="$ids $n"' '    [ "$b" = "$CARRY_MOUNTED" ] || continue; ids="$ids $n"'
+mutant invalid-off s_invalid $'      CARRY_MODE=keep\n      worktrees_luks_emit carry_setting_invalid error "host=$HOST_KEY cause=value"' '      CARRY_MODE=off'
+mutant reap-new s_start_fails 'if (( CARRY_BEGAN == 1 )); then' 'if false; then'
+mutant any-mark s_stale_mark '[ -e "$e/carry-pending-$CARRY_ID" ]' '[ -n "$(find "$e" -name "carry-pending-*")" ]' '[ -e "$pm/$(low "$1")/carry-pending-live-$CARRY_ID" ]' '[ -n "$(find "$pm/$(low "$1")" -name "carry-pending-live-*")" ]'
+mutant move-unmarked s_killed ' && file "$m/$mark-$CARRY_ID" || exit 5' ' || exit 5'
+mutant id-in-alert s_killed 'cause=unfinished rc=$rc' 'cause=unfinished seen=$(ls "$WORKTREE_HOST_ROOT"/*/worktrees | tr "\n" " ")'
+mutant alert-after s_dropped_absent $'        CARRY_MODE=keep\n        worktrees_luks_emit carry_setting_dropped' $'        CARRY_MODE=keep\n        carry_alert_later carry_setting_dropped' $'        carry_report\n\n        # #13365: reap earlier' $'        # #13365: reap earlier' $'          carry_reap || true\n' $'          carry_reap || true\n          carry_report\n'
+mutant date-again s_dates 'first=$({ echo "$CARRY_NOW"; for e in' 'first=$({ echo "$CARRY_NOW"; false && for e in'
+mutant dropped-deletes s_dropped_absent $'        CARRY_MODE=keep\n        worktrees_luks_emit carry_setting_dropped' $'        CARRY_MODE=off\n        worktrees_luks_emit carry_setting_dropped'
+mutant folder-left s_leftover 'if [[ ! -e "$CARRY_DIR" && ! -L "$CARRY_DIR" ]]; then return 0; fi' 'return 0'
+
+while (( $(jobs -rp | wc -l) > 0 )); do wait -n || true; done
+
+# has_copy <host> <run> <id> [generation]: in the app's generation, or in the one named
+has_copy() { local h="$WORK/d/$1"; grep -qx "./${4:-$(cat "$h/$2/mounted")}/worktrees/$3/file" "$h/$2/tree"; }
+no_copy() { if [[ ! -s "$WORK/d/$1/$2/tree" ]] || grep -q "worktrees/$3/file" "$WORK/d/$1/$2/tree"; then return 1; fi; }
+line_has() { local l; l="$(grep -o 'WORKTREES_CARRY: .*' "$WORK/d/$1/$2/log")" || return 1; shift 2; local f; for f in "$@"; do [[ " $l " == *" $f "* ]] || return 1; done; }
+alerted() { jq -r '.tags.reason // empty' "$WORK/d/$1/$2/sentry" 2>/dev/null | grep -qx "$3"; }
+reason_is() { [[ "$(jq -r .reason "$WORK/d/$1/$2/state")" == "$3" ]]; }
+# before_reap <host> <run> <text>: the text is logged, and before the reap's own line
+before_reap() { awk -v t="$3" 'index($0, t) && !a {a=NR} /WORKTREES_REAP: mode=except/ {r=NR} END {exit !(a && (!r || a < r))}' "$WORK/d/$1/$2/log"; }
+
+check "absent: the dirty copy is gone after a deploy, as before" no_copy off-absent 1 "$A"
+check "... with its generation, although it holds last-session" bash -c '[[ -s "$1/tree" ]] && ! grep -q "^./$2" "$1/tree"' _ "$WORK/d/off-absent/1" "$OLD"
+check "false: the same" no_copy off-false 1 "$A"
+check "... the deploys succeeded" reason_is off-false 1 ok
+norm() { sed -E 's/(canary|prod)-[0-9]{8}T[0-9]{6}Z-[0-9]+/\1-GEN/g; s#/d/off-(absent|false)/#/d/off/#g; s#--env-file [^ ]+#--env-file F#g; s/NONCE=[0-9a-f]+/NONCE=N/; s/20[0-9]{6}T[0-9]{6}Z/TS/g' "$WORK/d/$1/1/docker.log"; }
+check "absent and false make the same docker calls, none for this step" bash -c '[[ -n "$1" && "$1" == "$2" && "$1" != *worktree-carry* ]]' _ "$(norm off-absent)" "$(norm off-false)"
+check "... and write no line, record or folder" bash -c '! grep -q WORKTREES_CARRY "$1/1/log" && [[ ! -e "$1/mnt/worktree-flush" ]]' _ "$WORK/d/off-false"
+
+check "true: the deploy succeeds" reason_is true 1 ok
+check "true: an edited copy is in the app's generation" has_copy true 1 "$A"
+check "true: so is one of an older generation, and an unproven one of first-boot" bash -c 'exit $(( $1 + $2 ))' _ "$(has_copy true 1 "$C"; echo $?)" "$(has_copy true 1 "$E"; echo $?)"
+check "true: they were there before the app started" bash -c 'grep -q "$2/file" "$1" && grep -q "$3/file" "$1"' _ "$WORK/d/true/1/at.start" "$(cat "$WORK/d/true/1/mounted")/worktrees/$A" "$(cat "$WORK/d/true/1/mounted")/worktrees/$C"
+check "true: the copy proven saved is deleted" no_copy true 1 "$B"
+check "true: a copy with a linked worktree is the same files, inode for inode" cmp -s "$WORK/d/true/before" "$WORK/d/true/after"
+check "true: one line with the totals" line_has true 1 mode=true host=web-3 check=finished saved=1 moved=3 failed=0 conflict=0 unproven=1 edits=1 no_entry=1 unread=0
+check "true: no alert of this step" bash -c '[[ -s "$1" ]] && ! grep -q "carry_\|generation_retained" "$1"' _ "$WORK/d/true/1/sentry"
+check "true: when every generation holds saved copies only, all of them are deleted" no_copy true 2 "$B"
+check "true: only the app's generation is left" test "$(ls "$WORK/d/true/mnt/worktrees")" = "$(cat "$WORK/d/true/2/mounted")"
+check "true: the verdict folder is gone, the record stays" test "$(ls -A "$WORK/d/true/mnt/worktree-flush")" = carry-on
+check "a file changed after the check: the copy moves" has_copy late-edit 1 "$A"
+check "... the other one is deleted" no_copy late-edit 1 "$B"
+
+check "invalid: both copies stay in their generation, the saved one too" bash -c 'exit $(( $1 + $2 ))' _ "$(has_copy invalid 1 "$A" "$OLD"; echo $?)" "$(has_copy invalid 1 "$B" "$OLD"; echo $?)"
+check "invalid: the erased one goes" no_copy invalid 1 "$C"
+check "invalid: nothing is read or moved, and it alerts" bash -c '! grep -q "^run .*carry-\(re\)\?check" "$1/docker.log"' _ "$WORK/d/invalid/1"
+check "... carry_setting_invalid" alerted invalid 1 carry_setting_invalid
+check "a live copy that could not move is kept by its mark" has_copy stale-mark 1 "$A" "$OLD"
+check "... which protects nothing in the next deploy: the account was erased, the copy goes" no_copy stale-mark 2 "$A"
+
+check "dropped, absent: both copies are kept" bash -c 'exit $(( $1 + $2 ))' _ "$(grep -q "$A/file" "$WORK/d/dropped-absent/1/tree"; echo $?)" "$(grep -q "$B/file" "$WORK/d/dropped-absent/1/tree"; echo $?)"
+check "dropped, report: the same" bash -c 'exit $(( $1 + $2 ))' _ "$(grep -q "$A/file" "$WORK/d/dropped-report/1/tree"; echo $?)" "$(grep -q "$B/file" "$WORK/d/dropped-report/1/tree"; echo $?)"
+check "dropped, false: deleted as before" no_copy dropped-false 1 "$A"
+for h in absent report false; do
+  check "dropped, $h: carry_setting_dropped" alerted "dropped-$h" 1 carry_setting_dropped
+  check "... before the reap" before_reap "dropped-$h" 1 "reason=carry_setting_dropped"
+done
+check "only a finished reap under false removes the record" test "$(cat "$WORK"/d/dropped-{absent,report,false}/recorded | tr '\n' ' ')" = "yes yes no "
+
+check "report: every older copy is deleted as before" bash -c 'exit $(( $1 + $2 ))' _ "$(no_copy report 1 "$A"; echo $?)" "$(no_copy report 1 "$B"; echo $?)"
+check "report: the line says what would have moved" line_has report 1 mode=report check=finished saved=1 moved=1 edits=1
+check "report: no marker, no record; the root is mounted read-only" bash -c '! grep -q "/\.soleur-markers" "$1/1/tree" && [[ "$(cat "$1/recorded")" == no ]] && grep -q "dst=/worktrees-root,readonly" "$1/1/docker.log"' _ "$WORK/d/report"
+
+check "marking failed: no reap, every copy is still there" bash -c 'exit $(( $1 + $2 ))' _ "$(has_copy unmarked 1 "$A" "$OLD"; echo $?)" "$(has_copy unmarked 1 "$B" "$OLD"; echo $?)"
+check "... carry_reap_skipped, and the deploy still succeeds" alerted unmarked 1 carry_reap_skipped
+check "... ok" reason_is unmarked 1 ok
+check "the helper dies at the first move: the reap keeps both marked copies" bash -c 'exit $(( $1 + $2 ))' _ "$(has_copy killed 1 "$A" "$OLD"; echo $?)" "$(has_copy killed 1 "$B" "$OLD"; echo $?)"
+check "... deletes the saved one" no_copy killed 1 "$C"
+check "... and alerts" alerted killed 1 carry_move_failed
+
+check "no check at all: unproven copies move" bash -c 'exit $(( $1 + $2 ))' _ "$(has_copy unfinished 1 "$A"; echo $?)" "$(has_copy unfinished 1 "$B"; echo $?)"
+check "... the erased one does not" no_copy unfinished 1 "$C"
+check "... carry_check_unfinished" alerted unfinished 1 carry_check_unfinished
+check "... and the next finished check deletes what is saved" no_copy unfinished 2 "$A"
+check "a check that stopped halfway: the line that was written counts, the missing one keeps its copy" bash -c 'exit $(( $1 + $2 ))' _ "$(no_copy half 1 "$A"; echo $?)" "$(has_copy half 1 "$B"; echo $?)"
+
+check "failed start: the new generation keeps the moved copy" bash -c 'grep -q "$2/file" "$1/1/tree" && ! grep -q "$3/worktrees/$2" "$1/1/tree"' _ "$WORK/d/start-fails" "$A" "$OLD"
+check "... production_start_failed" reason_is start-fails 1 production_start_failed
+check "... carry_generation_kept" alerted start-fails 1 carry_generation_kept
+check "... the next deploy carries it on, although no app was there to ask" has_copy start-fails 2 "$A"
+check "the first carried date survives the second move" grep -q "$(cat "$WORK/d/dates/1/mounted")/worktrees/.soleur-markers/$A/carried-20261227T000000Z\$" "$WORK/d/dates/1/tree"
+check "a verdict folder that a crash left behind goes with the next deploy, also with false" test ! -e "$WORK/d/leftover/mnt/worktree-flush/carry"
+check "not on the encrypted volume: nothing is written there, no reap" bash -c 'exit $(( $1 + $2 ))' _ "$(has_copy refused 1 "$A" "$OLD"; echo $?)" "$(alerted refused 1 carry_reap_skipped; echo $?)"
+
+leaks="$(cat "$WORK"/d/*/[12]/{out,log,sentry,state} 2>/dev/null | grep -cE "$A|$B|$C|$E|$(tomb_name "$A")|$(tomb_name "$C")" || true)"
+check "no workspace id or hash in any log, alert, state file or output" test "$leaks" = 0
+check "the check gets the named variables only" bash -c '! grep -q synthetic-stripe "$1"' _ "$WORK/d/true/1/docker.log"
+check "every container of this step runs without a log driver" bash -c 'n=$(grep -c "^run .*--name soleur-worktree-carry" "$1"); [[ "$n" -ge 4 && "$n" == "$(grep -c "^run .*--name soleur-worktree-carry.*--log-driver none" "$1")" ]]' _ "$WORK/d/true/1/docker.log"
+
+# Each mutant breaks the property that its scenario shows
+red() { local name="$1"; shift; (WORK="$WORK/m-$name"; if [[ ! -s "$WORK/d/$2/$3/tree" ]] || "$@"; then exit 1; fi); }
+check "mutant: the reap before the move is caught" red reap-first has_copy true 1 "$A"
+check "mutant: a reap after a failed marking is caught" red reap-unmarked has_copy unmarked 1 "$A" "$OLD"
+check "mutant: no second look is caught" red no-recheck has_copy late-edit 1 "$A"
+check "mutant: only the first older generation is caught" red first-only has_copy true 1 "$C"
+check "mutant: an invalid setting taken for false is caught" red invalid-off has_copy invalid 1 "$A" "$OLD"
+check "mutant: deleting the new generation after a failed start is caught" red reap-new has_copy start-fails 2 "$A"
+check "mutant: honouring any mark is caught" red any-mark no_copy stale-mark 2 "$A"
+check "mutant: a move without marks is caught" red move-unmarked has_copy killed 1 "$A" "$OLD"
+check "mutant: an id in a host alert is caught" grep -q "$A" "$WORK/m-id-in-alert/d/killed/1/sentry"
+check "mutant: the alert after the reap is caught" red alert-after before_reap dropped-absent 1 "reason=carry_setting_dropped"
+check "mutant: a new date at the second move is caught" bash -c '[[ -s "$1/tree" ]] && ! grep -q "carried-20261227T000000Z\$" "$1/tree"' _ "$WORK/m-date-again/d/dates/1"
+check "mutant: absent after true deletes: caught" bash -c '[[ -s "$1/tree" ]] && ! grep -q "$2/file" "$1/tree"' _ "$WORK/m-dropped-deletes/d/dropped-absent/1" "$B"
+check "mutant: a folder that stays is caught" test -e "$WORK/m-folder-left/d/leftover/mnt/worktree-flush/carry"
+
+echo ""
+echo "=== ci-deploy-carry: $PASS passed, $FAIL failed ($CASES cases) ==="
+MIN_CASES=149
+if [[ "$CASES" -lt "$MIN_CASES" ]]; then
+  printf '[FATAL] only %s of at least %s cases ran\n' "$CASES" "$MIN_CASES" >&2
+  exit 1
+fi
+if [[ "$((PASS + FAIL))" -ne "$CASES" ]]; then
+  printf '[FATAL] %s passed + %s failed is not %s cases\n' "$PASS" "$FAIL" "$CASES" >&2
+  exit 1
+fi
+[[ "$FAIL" -eq 0 ]]

@@ -689,11 +689,12 @@ if [[ "${1:-}" == "run" && "$*" == *"soleur-worktrees-reap"* ]]; then
     echo "docker: soleur-worktrees-reap failed (mock)" >&2
     exit 1
   fi
-  _wtr_root=""; _wtr_mode=""; _wtr_gen=""; _wtr_script=""; _wtr_prev=""
+  _wtr_root=""; _wtr_mode=""; _wtr_gen=""; _wtr_carry=""; _wtr_script=""; _wtr_prev=""
   for _wtr_a in "$@"; do
     [[ "$_wtr_prev" == "-v" && "$_wtr_a" == *":/worktrees-root" ]] && _wtr_root="${_wtr_a%:/worktrees-root}"
     [[ "$_wtr_prev" == "-e" && "$_wtr_a" == REAP_MODE=* ]] && _wtr_mode="${_wtr_a#REAP_MODE=}"
     [[ "$_wtr_prev" == "-e" && "$_wtr_a" == TARGET_GEN=* ]] && _wtr_gen="${_wtr_a#TARGET_GEN=}"
+    [[ "$_wtr_prev" == "-e" && "$_wtr_a" == CARRY_ID=* ]] && _wtr_carry="${_wtr_a#CARRY_ID=}"
     [[ "$_wtr_prev" == "-c" ]] && _wtr_script="$_wtr_a"
     _wtr_prev="$_wtr_a"
   done
@@ -705,7 +706,7 @@ if [[ "${1:-}" == "run" && "$*" == *"soleur-worktrees-reap"* ]]; then
   # MOCK_WORKTREES_REAP_PATH_PREPEND (#13975 D1): test-only seam to shadow an in-container tool (e.g. a failing
   # `find`) so the backup-pending marker probe's fail-closed branch is exercised independent of the runner's uid.
   # MOCK_WORKTREES_REAP_SHELL (#13975 J2): run the script under another POSIX shell (dash, as in the image).
-  REAP_MODE="$_wtr_mode" TARGET_GEN="$_wtr_gen" PATH="${MOCK_WORKTREES_REAP_PATH_PREPEND:+${MOCK_WORKTREES_REAP_PATH_PREPEND}:}/usr/local/bin:/usr/bin:/bin" "${MOCK_WORKTREES_REAP_SHELL:-/bin/sh}" -c "$_wtr_rewritten"
+  REAP_MODE="$_wtr_mode" TARGET_GEN="$_wtr_gen" CARRY_ID="$_wtr_carry" PATH="${MOCK_WORKTREES_REAP_PATH_PREPEND:+${MOCK_WORKTREES_REAP_PATH_PREPEND}:}/usr/local/bin:/usr/bin:/bin" "${MOCK_WORKTREES_REAP_SHELL:-/bin/sh}" -c "$_wtr_rewritten"
   exit $?
 fi
 if [[ "${1:-}" == "inspect" && "$*" == *"State.Running"* && "${*: -1}" == "soleur-web-platform" ]]; then
