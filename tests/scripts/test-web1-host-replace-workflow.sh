@@ -42,7 +42,7 @@ _whrw_floor() {
   local rc="${_whrw_rc:-0}"
   assert_fixture_dir "$TMPD"
   rm -rf -- "$TMPD"
-  MIN_CASES=69
+  MIN_CASES=70
   if [[ "$rc" -eq 0 && $((PASS + FAIL)) -ne "$CASES" ]]; then
     printf 'test-web1-host-replace-workflow: FAIL (counter conservation violated: PASS=%d FAIL=%d CASES=%d)\n' "$PASS" "$FAIL" "$CASES" >&2
     exit 1
@@ -1020,7 +1020,7 @@ jq -cn --arg svc "$W1_DEPLOY_SVC" --arg svc2 "$W2_DEPLOY_SVC" '{
       before: { config: [{ ingress_rule: [
         { hostname: "deploy.soleur.ai", path: "", service: "https://10.0.1.11:9443", origin_request: [{ ca_pool: "/etc/soleur/webhook-tls-ca.pem", no_tls_verify: false }] },
         { hostname: "ssh.soleur.ai", path: "", service: "ssh://10.0.1.70:22" },
-        { hostname: "registry.soleur.ai", path: "", service: "https://10.0.1.30:5000" },
+        { hostname: "registry.soleur.ai", path: "", service: "tcp://10.0.1.30:5000" },
         { hostname: "deploy-web-1.soleur.ai", path: "", service: $svc, origin_request: [{ ca_pool: "/etc/soleur/webhook-tls-ca.pem", no_tls_verify: false }] },
         { hostname: "deploy-web-2.soleur.ai", path: "", service: $svc2, origin_request: [{ ca_pool: "/etc/soleur/webhook-tls-ca.pem", no_tls_verify: false }] },
         { hostname: "", service: "http_status:404" }
@@ -1028,7 +1028,7 @@ jq -cn --arg svc "$W1_DEPLOY_SVC" --arg svc2 "$W2_DEPLOY_SVC" '{
       after: { config: [{ ingress_rule: [
         { hostname: "deploy.soleur.ai", path: "", service: $svc, origin_request: [{ ca_pool: "/etc/soleur/webhook-tls-ca.pem", no_tls_verify: false }] },
         { hostname: "ssh.soleur.ai", path: "", service: "ssh://10.0.1.70:22" },
-        { hostname: "registry.soleur.ai", path: "", service: "https://10.0.1.30:5000" },
+        { hostname: "registry.soleur.ai", path: "", service: "tcp://10.0.1.30:5000" },
         { hostname: "deploy-web-1.soleur.ai", path: "", service: $svc, origin_request: [{ ca_pool: "/etc/soleur/webhook-tls-ca.pem", no_tls_verify: false }] },
         { hostname: "deploy-web-2.soleur.ai", path: "", service: $svc2, origin_request: [{ ca_pool: "/etc/soleur/webhook-tls-ca.pem", no_tls_verify: false }] },
         { hostname: "", service: "http_status:404" }
@@ -1083,6 +1083,7 @@ df_refused "web-2-no-ca-pool" "host_deploy_tls_pin_violated" 'del(.[4].origin_re
 df_refused "duplicate-host" "unexpected_ingress_hostname:deploy-web-1.soleur.ai" '.[4] = .[3]'
 df_refused "catch-all-first" "tunnel_catchall_not_last" '[.[5]] + .[0:5]'
 df_refused "registry-path" "ssh_or_registry_rule_path_invalid" '.[2].path = "/v2"'
+df_refused "registry-origin" "registry_rule_forbidden" '.[2].service = "tcp://10.0.1.31:5000"'
 # A preview refusal never reaches the verify job's copy of the gate, so the two copies must be the same text.
 CASES=$((CASES + 1))
 if python3 -I - "$WF_FILE" <<'PY'

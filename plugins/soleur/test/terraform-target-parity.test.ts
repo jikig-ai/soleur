@@ -9465,35 +9465,11 @@ interface LadderTerms {
   mintTimeoutS: number;
   /** #13782 D13: the tunnel verify's post-pickup wait, parsed from verify-tunnel-ingress-origin.sh (d13PickupWaitS). */
   d13S: number;
-  /** #12868 PR 2: the tunnel verify's per-host reads, parsed from the same script (hostProbeWaitS). */
+  /** #12868 PR 2: the per-host step's `timeout` ceiling, parsed from the workflow (hostStepCapS). */
   hostS: number;
 }
 
 const VERIFY_TUNNEL_SCRIPT = resolve(INFRA_DIR, "scripts/verify-tunnel-ingress-origin.sh");
-
-/** The one `--max-time` ceiling of a probe function that runs a single curl and cannot wait, loop or retry. */
-function probeCeilingS(code: string, fn: string): number {
-  // bash calls the LAST definition, the exec below reads the FIRST: a second one (either form) would go unpriced.
-  const defs = (code.match(new RegExp(`(?:^|[\\s;&|(){}])(?:function[ \\t]+${fn}\\b|${fn}[ \\t]*\\([ \\t]*\\))`, "gm")) ?? []).length;
-  if (defs !== 1) throw new Error(`${fn} is defined ${defs} times, expected exactly 1`);
-  const def = new RegExp(`^${fn}\\(\\)\\s*\\{(?: #[^\\n]*)?\\n([\\s\\S]*?)\\n\\}`, "m").exec(code);
-  if (!def) throw new Error(`verify-tunnel-ingress-origin.sh defines no ${fn}() { … } at column 0`);
-  // One logical line per command: curl reads every physical line of a `\`-continued command, and uses the LAST ceiling.
-  const probe = def[1].replace(/\\\n/g, " ");
-  if ((probe.match(/\bcurl\b/g) ?? []).length !== 1) throw new Error(`${fn} must run exactly one curl`);
-  if (/\b(?:sleep|timeout)\b/.test(probe)) throw new Error(`${fn} must not sleep`);
-  if (/\b(?:for|while|until)\b/.test(probe)) throw new Error(`${fn} must not loop (a loop multiplies its --max-time ceiling)`);
-  // Shell words only: quoted text is blanked and trailing comments dropped, so neither can carry or hide a ceiling.
-  const words = probe.replace(/'[^']*'|"[^"]*"/g, "''").replace(/(^|[ \t;&|(])#[^\n]*/gm, "$1");
-  const maxTimes = [...words.matchAll(/(?<![^\s;&|(])--max-time(?:=|[ \t]+)?([^\s;&|()<>]*)/g)];
-  const shortForms = [...words.matchAll(/(?<![^\s;&|(])-[A-Za-z]*m/g)];
-  const ceilings = maxTimes.length + shortForms.length;
-  if (ceilings !== 1) throw new Error(`${fn} carries ${ceilings} --max-time ceilings (counting -m), expected exactly 1`);
-  if (shortForms.length) throw new Error(`${fn} sets its ceiling with the short form ${shortForms[0][0]}: spell it --max-time N`);
-  if (!/^\d+$/.test(maxTimes[0][1])) throw new Error(`${fn}'s --max-time value "${maxTimes[0][1]}" is not a whole integer`);
-  if (/\bretry/.test(probe)) throw new Error(`${fn}'s curl retries (a retry option multiplies its --max-time ceiling)`);
-  return Number(maxTimes[0][1]);
-}
 
 /**
  * #13782 D13 (review round Q7): the tunnel verify step runs BEFORE the ARM step and, after its first 200, waits for the
@@ -9538,7 +9514,26 @@ function probeCeilingS(code: string, fn: string): number {
  */
 function d13PickupWaitS(scriptText: string): number {
   const code = scriptText.split("\n").filter((l) => !/^\s*#/.test(l)).join("\n");
-  const probeS = probeCeilingS(code, "deploy_status_probe");
+  // bash calls the LAST definition, the exec below reads the FIRST: a second one (either form) would go unpriced.
+  const defs = (code.match(/(?:^|[\s;&|(){}])(?:function[ \t]+deploy_status_probe\b|deploy_status_probe[ \t]*\([ \t]*\))/gm) ?? []).length;
+  if (defs !== 1) throw new Error(`deploy_status_probe is defined ${defs} times, expected exactly 1`);
+  const fn = /^deploy_status_probe\(\)\s*\{\n([\s\S]*?)\n\}/m.exec(code);
+  if (!fn) throw new Error("verify-tunnel-ingress-origin.sh defines no deploy_status_probe() { … } at column 0");
+  // One logical line per command: curl reads every physical line of a `\`-continued command, and uses the LAST ceiling.
+  const probe = fn[1].replace(/\\\n/g, " ");
+  if ((probe.match(/\bcurl\b/g) ?? []).length !== 1) throw new Error("deploy_status_probe must run exactly one curl");
+  if (/\bsleep\b/.test(probe)) throw new Error("deploy_status_probe must not sleep");
+  if (/\b(?:for|while|until)\b/.test(probe)) throw new Error("deploy_status_probe must not loop (a loop multiplies its --max-time ceiling)");
+  // Shell words only: quoted text is blanked and trailing comments dropped, so neither can carry or hide a ceiling.
+  const words = probe.replace(/'[^']*'|"[^"]*"/g, "''").replace(/(^|[ \t;&|(])#[^\n]*/gm, "$1");
+  const maxTimes = [...words.matchAll(/(?<![^\s;&|(])--max-time(?:=|[ \t]+)?([^\s;&|()<>]*)/g)];
+  const shortForms = [...words.matchAll(/(?<![^\s;&|(])-[A-Za-z]*m/g)];
+  const ceilings = maxTimes.length + shortForms.length;
+  if (ceilings !== 1) throw new Error(`deploy_status_probe carries ${ceilings} --max-time ceilings (counting -m), expected exactly 1`);
+  if (shortForms.length) throw new Error(`deploy_status_probe sets its ceiling with the short form ${shortForms[0][0]}: spell it --max-time N`);
+  if (!/^\d+$/.test(maxTimes[0][1])) throw new Error(`deploy_status_probe's --max-time value "${maxTimes[0][1]}" is not a whole integer`);
+  if (/\bretry/.test(probe)) throw new Error("deploy_status_probe's curl retries (a retry option multiplies its --max-time ceiling)");
+  const probeS = Number(maxTimes[0][1]);
   const blocks = [
     ...code.matchAll(/^([ \t]*)sleep[ \t]+(\d+)[ \t]*\n\1for[ \t]+(\w+)[ \t]+in[ \t]+(\d+(?:[ \t]+\d+)*)[ \t]*;[ \t]*do[ \t]*\n([\s\S]*?)\n\1done[ \t]*$/gm),
   ];
@@ -9573,40 +9568,13 @@ function d13PickupWaitS(scriptText: string): number {
 }
 
 /**
- * #12868 PR 2: the per-host reads after D13 share one wall-clock limit, `HOST_PROBE_BUDGET_S`, checked on the line before every
- * read. Worst case: the limit, plus one read and one retry wait that began in time. Throws when the limit is missing or not a
- * literal, when a read in the block has no check directly above it, or when a wait is not a whole integer.
+ * #12868 PR 2: the per-host step's hard ceiling, `timeout -k <grace> <limit>` around the script. A run-time bound, so nothing the
+ * script does (a hung read, an added wait) can exceed it. Throws unless the run body is exactly the three lines it prices.
  */
-function hostProbeWaitS(scriptText: string): number {
-  const code = scriptText.split("\n").filter((l) => !/^\s*#/.test(l)).join("\n");
-  const caps = ["anon_probe", "deploy_status_probe"].map((fn) => probeCeilingS(code, fn));
-  const limits = [...code.matchAll(/\bHOST_PROBE_BUDGET_S=(.*)$/gm)];
-  if (limits.length !== 1 || !/^\d+$/.test(limits[0][1])) throw new Error("HOST_PROBE_BUDGET_S must be set exactly once, to a whole integer");
-  // One clock, from the script's start, so the terraform reads before the section spend the same limit.
-  if ((code.match(/\bHOST_T0=.*$/gm) ?? []).join() !== "HOST_T0=0" || /\bSECONDS=/.test(code)) {
-    throw new Error("the clock must be set exactly once, to the script's start (HOST_T0=0)");
-  }
-  const start = code.indexOf("\nHOST_READS=");
-  if (start < 0) throw new Error("the per-host section does not start at HOST_READS=");
-  // Section (c) to the end of the file, functions included; anon_probe is priced above.
-  const lines = code.slice(start).replace(/^anon_probe\(\)[\s\S]*?\n\}/m, "").split("\n").map((l) => l.trim());
-  let reads = 0;
-  lines.forEach((l, i) => {
-    if (/\b(?:curl|terraform|doppler)\b/.test(l)) throw new Error(`the per-host section runs a command this parse cannot price: ${l}`);
-    if (!/\b(?:anon_probe|deploy_status_probe)\b/.test(l)) return;
-    if (!/^(?:anon_probe|deploy_status_probe) "\$host"$/.test(l) || lines[i - 1] !== 'host_time_check "$host"') {
-      throw new Error(`a per-host read has no host_time_check on the line above it: ${l}`);
-    }
-    reads++;
-  });
-  if (reads !== 3) throw new Error(`the per-host section has ${reads} read sites, expected 3`);
-  const sleeps = lines.filter((l) => /\b(?:sleep|timeout|wait)\b/.test(l)).map((l) => /^sleep (\d+)$/.exec(l)?.[1]);
-  if (sleeps.length !== 2 || sleeps.some((x) => x === undefined)) throw new Error("the per-host section has a wait this parse cannot price");
-  const checks = [...code.matchAll(/^[ \t]*(?:function[ \t]+)?host_time_check[ \t]*\(\)[^\n]*\n[ \t]*([^\n]*)/gm)];
-  if (checks.length !== 1 || checks[0][1] !== "if ((SECONDS - HOST_T0 >= HOST_PROBE_BUDGET_S)); then") {
-    throw new Error("host_time_check does not enforce the limit");
-  }
-  return Number(limits[0][1]) + Math.max(...caps) + Math.max(...sleeps.map(Number));
+function hostStepCapS(run: string): number {
+  const m = /^set -euo pipefail\nexport APP_DOMAIN_BASE="\$\(bash "\$\{GITHUB_WORKSPACE\}\/scripts\/derive-app-domain-base\.sh"\)"\ntimeout -k (\d+) (\d+) bash "\$\{GITHUB_WORKSPACE\}\/apps\/web-platform\/infra\/scripts\/verify-tunnel-ingress-origin\.sh" hosts\n?$/.exec(run);
+  if (!m) throw new Error("the per-host step does not run the script under one `timeout -k <s> <s>`");
+  return Number(m[1]) + Number(m[2]);
 }
 
 /**
@@ -9689,7 +9657,7 @@ describe("the ARM gate's deadlines fit its job", () => {
       bridgeCapS: bridgeStepCapS(applyJob.steps ?? []),
       mintTimeoutS: mintTimeoutSeconds(String(sweepStep?.run ?? "")),
       d13S: d13PickupWaitS(readFileSync(VERIFY_TUNNEL_SCRIPT, "utf8")),
-      hostS: hostProbeWaitS(readFileSync(VERIFY_TUNNEL_SCRIPT, "utf8")),
+      hostS: hostStepCapS(String((applyJob.steps ?? []).find((s) => s.id === "tunnel_verify_hosts")?.run ?? "")),
     };
   }
 
@@ -9957,7 +9925,7 @@ describe("Guard 2 mutation battery (#7587)", () => {
     bridgeCapS: bridgeStepCapS(applyJob.steps ?? []),
     mintTimeoutS: mintTimeoutSeconds(String(sweepStep?.run ?? "")),
     d13S: d13PickupWaitS(readFileSync(VERIFY_TUNNEL_SCRIPT, "utf8")),
-    hostS: hostProbeWaitS(readFileSync(VERIFY_TUNNEL_SCRIPT, "utf8")),
+    hostS: hostStepCapS(String((applyJob.steps ?? []).find((s) => s.id === "tunnel_verify_hosts")?.run ?? "")),
   };
   const VERIFY_SRC = readFileSync(VERIFY_TUNNEL_SCRIPT, "utf8");
 
@@ -9966,8 +9934,8 @@ describe("Guard 2 mutation battery (#7587)", () => {
     expect(STEP_S).toBe(47 * 60);
     // 60 s pickup + 2 × 10 s between the 3 reads + 3 × the probe's --max-time 15, parsed from the verify script.
     expect(T.d13S).toBe(125);
-    // The 120 s limit, one read (15 s) and one retry wait (6 s).
-    expect(T.hostS).toBe(141);
+    // timeout -k 4 141
+    expect(T.hostS).toBe(145);
     expect(ladderViolations(JOB_S, STEP_S, REAL_DEADLINES, T)).toEqual([]);
   });
 
@@ -9992,27 +9960,26 @@ describe("Guard 2 mutation battery (#7587)", () => {
     expect(ladderViolations(61 * 60, STEP_S, REAL_DEADLINES, { ...T, hostS: 0 })).toEqual([]);
   });
 
-  test("#12868 per-host parse: a longer limit moves the term; an unchecked read, a direct curl or a missing limit throws", () => {
+  test("#12868 per-host step: a longer timeout moves the term, and a missing one, a second command or a tolerated failure throws", () => {
+    const run = String((applyJob.steps ?? []).find((s) => s.id === "tunnel_verify_hosts")?.run);
     const edit = (from: string, to: string) => {
-      expect(VERIFY_SRC).toContain(from);
-      return VERIFY_SRC.replace(from, () => to);
+      expect(run).toContain(from);
+      return run.replace(from, () => to);
     };
-    expect(hostProbeWaitS(edit("HOST_PROBE_BUDGET_S=120\n", "HOST_PROBE_BUDGET_S=200\n"))).toBe(T.hostS + 80);
-    expect(() => hostProbeWaitS(edit("HOST_PROBE_BUDGET_S=120\n", ""))).toThrow(/set exactly once/);
-    expect(() => hostProbeWaitS(edit("HOST_PROBE_BUDGET_S=120\n", 'HOST_PROBE_BUDGET_S="$X"\n'))).toThrow(/whole integer/);
-    expect(() => hostProbeWaitS(edit('    host_time_check "$host"\n    anon_probe "$host"\n', '    anon_probe "$host"\n'))).toThrow(/no host_time_check/);
-    expect(() => hostProbeWaitS(edit('    host_time_check "$host"\n    anon_probe "$host"\n', '    curl -s https://x\n'))).toThrow(/cannot price: curl/);
-    for (const clock of ["HOST_T0=$SECONDS", "SECONDS=0"]) {
-      expect(() => hostProbeWaitS(edit('  HTTP_CODE="none"\n', `  ${clock}\n`))).toThrow(/clock must be set exactly once/);
+    expect(hostStepCapS(edit(" 141 ", " 200 "))).toBe(T.hostS + 59);
+    for (const bad of [edit("timeout -k 4 141 ", ""), edit("-k 4 ", ""), edit("timeout -k 4 ", "timeout --foreground -k 4 "), `${run}sleep 60\n`, edit(" hosts", " hosts || true")]) {
+      expect(() => hostStepCapS(bad)).toThrow(/under one `timeout/);
     }
-    expect(() => hostProbeWaitS(edit("  again=()\n", "  timeout 300 x\n"))).toThrow(/cannot price/);
-    expect(() => hostProbeWaitS(edit("\nn_probed=0\n", "\nsleep 60\n"))).toThrow(/cannot price/);
-    expect(() => hostProbeWaitS(edit("\nHOST_T0=0\n", "\nHOST_T0=0\nhost_time_check() { :\n:\n}\n"))).toThrow(/does not enforce/);
-    expect(() => hostProbeWaitS(edit(" >= HOST_PROBE_BUDGET_S)); then", " >= HOST_PROBE_BUDGET_S * 9)); then"))).toThrow(/does not enforce/);
-    const anonHead = "anon_probe() { # <hostname>: the same read with no credential at all\n";
-    for (const [body, why] of [["sleep 300", /must not sleep/], ["for i in 1 2 3; do :; done", /must not loop/], ["curl -s https://x", /exactly one curl/]] as const) {
-      expect(() => hostProbeWaitS(edit(anonHead, `${anonHead}  ${body}\n`))).toThrow(why);
-    }
+  });
+
+  test("#12868 per-host step: the script's own limit, one read and one wait end before the kill, so a slow run still names its cause", () => {
+    const one = (re: RegExp) => {
+      const all = [...VERIFY_SRC.matchAll(re)];
+      expect(all.length, String(re)).toBe(1);
+      return Number(all[0][1]);
+    };
+    const own = one(/^HOST_PROBE_BUDGET_S=(\d+)$/gm) + 15 + 6;
+    expect(own).toBeLessThanOrEqual(Number(/timeout -k \d+ (\d+) /.exec(String((applyJob.steps ?? []).find((s) => s.id === "tunnel_verify_hosts")?.run))?.[1]));
   });
 
   test("D13 parse RED: a longer pickup wait or a fourth read in the SCRIPT reds the shipped job, and a missing term fails closed", () => {

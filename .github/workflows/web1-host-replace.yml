@@ -509,6 +509,8 @@ jobs:
               ssh_r = ssh_rules[0]
               if ssh_r.get("hostname") != "ssh.soleur.ai" or ssh_r.get("service") != "ssh://10.0.1.70:22":
                   sys.exit("ssh_failback_forbidden")
+              if reg_rules[0].get("hostname") != "registry.soleur.ai" or reg_rules[0].get("service") != "tcp://10.0.1.30:5000":
+                  sys.exit("registry_rule_forbidden")
               before = ch.get("before")
               if type(before) is dict and type(before.get("config")) is list and len(before["config"]) == 1 and type(before["config"][0]) is dict:
                   b_rules = before["config"][0].get("ingress_rule") or []
@@ -1079,6 +1081,8 @@ jobs:
               ssh_r = ssh_rules[0]
               if ssh_r.get("hostname") != "ssh.soleur.ai" or ssh_r.get("service") != "ssh://10.0.1.70:22":
                   sys.exit("ssh_failback_forbidden")
+              if reg_rules[0].get("hostname") != "registry.soleur.ai" or reg_rules[0].get("service") != "tcp://10.0.1.30:5000":
+                  sys.exit("registry_rule_forbidden")
               before = ch.get("before")
               if type(before) is dict and type(before.get("config")) is list and len(before["config"]) == 1 and type(before["config"][0]) is dict:
                   b_rules = before["config"][0].get("ingress_rule") or []

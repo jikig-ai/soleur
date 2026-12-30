@@ -1460,16 +1460,17 @@ A new step, `Verify every tunnel hostname is gated and each per-host one is answ
 before the ARM step: every tunnel hostname once without the service token, then seven signed reads per web host, with
 retries. It is a separate step so that a fault on one host never skips the SSH stage, which delivers to web-1 and repairs web-2's
 terminator (Ruled by CTO agent, 2026-12-30); a red still fails the job, and the ARM step still runs (its condition is `always()`). The step shares one wall-clock limit, `HOST_PROBE_BUDGET_S` = 120 s from its script's start, checked
-before each read. A read (`--max-time 15`) and one 6 s retry wait can still finish after it, so the term is 120 + 15 + 6 = 141 s:
+before each read. A read (`--max-time 15`) and one 6 s retry wait can still finish after it: 120 + 15 + 6 = 141 s. The workflow runs
+the script under `timeout -k 4 141`, so the term is 145 s and holds whatever the script does, a hung read included:
 
       (2) job_timeout − arm_step_timeout ≥ max(pre-gate) + D13 pickup wait + per-host reads + bridge step cap + post-gate budget
-          → 3780 − 2820 = 960 ≥ 111 + 125 + 141 + 360 + 210 = 947                    ✓ slack 13 s
+          → 3780 − 2820 = 960 ≥ 111 + 125 + 145 + 360 + 210 = 951                    ✓ slack 9 s
 
 The job goes from 61 to 63 minutes. The mutex sum is now preflight 1 + apply 63 + notify-apply-failure 5 = 69 min, and the
 `soleur:postmerge` watch bound is about 74 min. A third web host shares the same 120 s, so adding one does not move the ladder.
-The step's own `terraform console` and `terraform output` reads count against the 120 s, but nothing bounds a read that hangs. Not
-priced: the domain derivation before the script, and the roster read that `Verify tunnel ingress origins` gained (a few seconds each),
-which come out of the 13 s slack. If every other term were at its maximum, an overrun of up to about 73 s would cut the bridge teardown
+The step's own `terraform console` and `terraform output` reads count against both limits. A kill leaves exit code 124 or 137 and no
+marker line. Not priced: the domain derivation before the script, and the roster read that `Verify tunnel ingress origins` gained (a few
+seconds each), which come out of the 9 s slack. If every other term were at its maximum, an overrun of up to about 73 s would cut the bridge teardown
 and the summary; a longer one could cut into the re-pause sweep. Whole jobs measured 302 to 350 s before the D13 wait was added.
 
 ### keyward B-2: the git-data primary IPv4 (#13890, T4, PR-D2)

@@ -529,8 +529,8 @@ fi # the rest of section (b)
 #     has a 3s cap). A 5xx is never repeated: it can be one connector that cannot reach the host.
 HOST_READS=6
 # These reads run before the workflow's heartbeat-arming step, so the whole part gets one wall-clock limit, counted from the
-# script's start so that the terraform reads above use it up too. It is a term of the apply job's time budget:
-# terraform-target-parity.test.ts (hostProbeWaitS) reads it from this line.
+# script's start so that the terraform reads above use it up too. The workflow also
+# kills the part at 141s (`timeout`), which is what the job's time budget prices; this limit ends first, so a red has a cause.
 HOST_PROBE_BUDGET_S=120
 VERIFY_CAUSE="per-host-route"
 host_mark() { # <hostname> <reason> <message>

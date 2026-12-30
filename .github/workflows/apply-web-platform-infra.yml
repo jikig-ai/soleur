@@ -267,9 +267,9 @@ jobs:
     #       (deadline_i + poll_interval + (3 + rollback_attempts) × curl_max_time)
     #       → 2820 ≥ (200+440+200+440+200+300+300+30) + 8 × 85 = 2110 + 680 = 2790      ✓ slack 30 s
     #   (2) job_timeout − arm_step_timeout ≥ max(pre-gate) + D13 pickup wait + per-host reads + bridge step cap + post-gate budget
-    #       → 3780 − 2820 = 960 ≥ 111 + 125 + 141 + 360 + 210 = 947             ✓ slack 13 s
-    #   (2026-12-30, #12868 PR 2: the per-host verify step stops at HOST_PROBE_BUDGET_S = 120 s from its script's start, plus one read
-    #    and one retry wait that began in time: 120 + 15 + 6 = 141 s. 61 -> 63 min; rationale addendum dated 2026-12-30.)
+    #       → 3780 − 2820 = 960 ≥ 111 + 125 + 145 + 360 + 210 = 951             ✓ slack 9 s
+    #   (2026-12-30, #12868 PR 2: the per-host verify step runs under `timeout -k 4 141`: 145 s at most, whatever its script does. The
+    #    script's own limit, 120 s + one 15 s read + one 6 s wait, ends first. 61 -> 63 min; rationale addendum dated 2026-12-30.)
     #   (2026-12-13, #14073 / #13782 D13: the tunnel verify now waits 60 s for the connector to pick up a config push, then
     #    makes 3 deploy-status reads 10 s apart, each --max-time 15: 60 + 2 × 10 + 3 × 15 = 125 s before the ARM step,
     #    on top of the measured pre-gate maximum (measured before D13). Parsed from verify-tunnel-ingress-origin.sh by the
@@ -1263,7 +1263,7 @@ jobs:
         run: |
           set -euo pipefail
           export APP_DOMAIN_BASE="$(bash "${GITHUB_WORKSPACE}/scripts/derive-app-domain-base.sh")"
-          bash "${GITHUB_WORKSPACE}/apps/web-platform/infra/scripts/verify-tunnel-ingress-origin.sh" hosts
+          timeout -k 4 141 bash "${GITHUB_WORKSPACE}/apps/web-platform/infra/scripts/verify-tunnel-ingress-origin.sh" hosts
 
       # --- #6438/#6548: measured-beat ARM gate (ADR-117 automated) ---
       # The brand-critical step (#6400 shape prevention): a heartbeat that ships GREEN-but-inert is
