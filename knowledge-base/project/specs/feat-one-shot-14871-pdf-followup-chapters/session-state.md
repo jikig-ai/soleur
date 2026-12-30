@@ -33,3 +33,9 @@ soleur:plan, soleur:deepen-plan, soleur:engineering:cto, soleur:product:cpo, typ
 - constraint: After each merge, post a short dated comment on issue 9601. No public security claim, and never describe in public text how a check could be got around.
 - constraint: Do not start issues 9543 or 10196. Issue 14596 stays open.
 - ci-is-the-gate: CI is the test gate, keep local runs small.
+
+## Review Phase (2026-12-30)
+
+- 13 of 13 seats returned, no P1. Fixes in 528b7e7e6b. Coverage consult done: it found #14980 (chapters are never produced on a real PDF), checked with the unmocked resolver.
+- Filed: #14978, #14979, #14980. Open: the operator's choice on scope and order (#14980 decides whether this change has any live effect).
+- Remaining: fix round over 0ea1053174..HEAD (12 mapped seats), qa, compound, ship.

@@ -20,6 +20,6 @@ Where the second round changed a ruling, only the later one is shown.
 | Order of two messages sent within seconds | technical | Ruled by CTO agent, 2026-12-30: do not serialise routing, track it on #14878 - both are delivered, and one slow routing call would hold up later messages |
 | Where the decision is recorded | technical | Ruled by CTO agent, 2026-12-30: a dated addendum to ADR-287, no new ADR - same module, flag and rule |
 | Flag or staged rollout | technical | Ruled by CTO agent, 2026-12-30: neither, a plain revert is enough - all new state is in memory and per Query |
-| Review seat: fix the cold start without document fields in this PR | operator (scope) | Not here, own issue - the operator's brief: "Scope: #14871 only"; the CTO ruling above says the same |
-| Review seat: fix the leader's equivalent read in this PR | operator (scope) | Not here, own issue - the operator's brief: "Scope: #14871 only" |
+| Review seat: fix the cold start without document fields in this PR | operator (scope) | Not here, #14978 - the operator's brief: "Scope: #14871 only"; the CTO ruling above says the same |
+| Review seat: fix the leader's equivalent read in this PR | operator (scope) | Not here, #14979 - the operator's brief: "Scope: #14871 only" |
 | Review seat: `unanswered` as a set without stages | taste | Kept as a map - no wrong result either way, and the stage names say what the message waits for |

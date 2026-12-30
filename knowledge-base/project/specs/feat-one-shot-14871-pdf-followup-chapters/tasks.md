@@ -24,7 +24,7 @@ Plan: `knowledge-base/project/plans/2026-12-30-fix-concierge-long-pdf-followup-c
 
 - [x] 3.1 ADR-287 addendum 2026-12-30
 - [x] 3.2 PR body: before and after tables, cost table with assumptions, cap note; `Closes #14871`, `Ref #9601`, `Ref #10194`
-- [ ] 3.3 New issues: cold start without document fields; the leader's equivalent read. Comments on #14878 and #14843
+- [x] 3.3 New issues: cold start without document fields (#14978); the leader's equivalent read (#14979). Comments on #14878 and #14843
 - [ ] 3.4 CI's required `test` check green on the pushed head
 
 ## 4. After the merge

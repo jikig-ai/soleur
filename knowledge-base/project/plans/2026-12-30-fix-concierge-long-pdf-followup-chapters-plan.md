@@ -193,6 +193,10 @@ In `apps/web-platform/server/soleur-go-runner.ts` unless another file is named.
 
 ## Measurement
 
+> **Correction 2026-12-30 (#14980), found at review.** This plan assumed that the first message of a live conversation gets chapter text. It does not: on real PDFs the
+> resolver never returns chapters (10 MB and 23 MB: the first 50,000 characters; 30 MB: `read_failed`). The reproduction and the tests passed the chapters in by hand. All figures below
+> describe the runner once it is given chapters. In production this change has no effect on answers or cost until #14980 is fixed.
+
 ### Answers: what text reaches the agent
 
 How: the tests record every message on the SDK input stream, on the unchanged runner and on the changed one. Conversation used:
@@ -383,14 +387,14 @@ No page, component or copy is added or changed, so there is no Product/UX gate a
 ## Non-Goals
 
 - **A warm conversation whose Query closes between the check in `ws-handler.ts` and the dispatch** starts cold without the document fields, so the agent lacks the whole
-  document directive. Older than this change. Tracked by a new issue (Phase 3).
+  document directive. Older than this change. Tracked by #14978.
 - **Order of two messages sent within seconds.** Each is routed on its own, so the later one can reach the agent first. Today follow-ups are not routed, so this is new for them.
   Both are delivered and each answer keeps its own label. Serialising would let one slow routing call hold up later messages. Noted on #14878.
 - **The over-counted cost cap and usage rows.** #14843.
 - **The system prompt's wording** ("will be routed and attached on that user turn", "Prefix every reply"). It does not fit a follow-up without chapter text, today or after the fix.
   Changing it would affect every first message without a comparison.
 - **The first question that was answered with "which chapter?"** is not repeated to the agent when the founder names one.
-- **The leader runner's equivalent read.** Tracked by a new issue (Phase 3).
+- **The leader runner's equivalent read.** Tracked by #14979.
 - The routing prompt, the slice cap, the price of routing on Soleur's key, and the flag.
 
 ## Risks

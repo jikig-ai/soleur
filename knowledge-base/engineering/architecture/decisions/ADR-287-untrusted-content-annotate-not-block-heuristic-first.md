@@ -530,6 +530,8 @@ this addendum.
 4. **Third precondition of 2026-12-28, on #10195.** Only its last sentence is met ("The gap in item 6 is settled first"). The comparison is still
    required. It should also cover follow-ups that carry no chapter text, because the system prompt still announces an attached chapter for them.
 5. **Not measured:** whether answers get better, and what the label does to them.
+6. **Not reachable today.** No real PDF gets as far as chapters, in the first message either (#14980, measured 2026-12-30 with the real resolver). Item 1
+   describes the runner once it is given chapters. Until #14980 is fixed, neither chapter text nor its label reaches the agent.
 
 This is an addendum, not a new ADR: same module, flag and rule (CTO ruling, 2026-12-30). The flag stays off and this ADR stays `adopting`. No public
 claim follows from this addendum.
