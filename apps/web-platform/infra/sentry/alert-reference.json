@@ -1139,6 +1139,35 @@
           {
             "comparison": {
               "key": "reason",
+              "match": "eq",
+              "value": "invalid-action"
+            },
+            "type": "tagged_event"
+          },
+          {
+            "comparison": {
+              "key": "subreason",
+              "match": "eq",
+              "value": "default-branch-unknown"
+            },
+            "type": "tagged_event"
+          }
+        ],
+        "logicType": "all"
+      },
+      {
+        "actions": [
+          {
+            "fallthroughType": "ActiveMembers",
+            "targetIdentifier": null,
+            "targetType": "issue_owners",
+            "type": "email"
+          }
+        ],
+        "conditions": [
+          {
+            "comparison": {
+              "key": "reason",
               "match": "in",
               "value": "approval-unavailable,internal"
             },

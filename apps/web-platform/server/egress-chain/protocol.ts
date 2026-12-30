@@ -18,7 +18,7 @@
  *   side before it emits) and `fault` (an `op` from `HOOK_FAULT_OPS`, never error text).
  * - `probe.ok`: the answer to the watchdog probe.
  *
- * Dispatcher -> hook: the one `handshake` (the session binding, the repository allowlist and stand-in it carries, the
+ * Dispatcher -> hook: the one `handshake` (the session binding, the repository allowlist, default branch and stand-in it carries, the
  * action-hash subkey and the router-credential verifier: memo items 2, 8 and 11, CLO L20), the watchdog `probe`, and one
  * reply per request (`<op>.res`, or `error.res` when the dispatcher-side call threw; `code` is an error class, never text).
  */
@@ -108,6 +108,7 @@ export const CHANNEL_SUBREASONS = Object.freeze([
   ...(["22023", "42501", "P0001"] as const).map((c) => `create-refused:${c}` as const),
   ...(["host-mismatch", "host-spelling", "method-override", "content-type", "encoding", "outside-allowlist", "flag-off", "web-off", "placeholder-position", "framing", "request-target"] as const),
   ...(["web-read-failed", "body-shape", "pending-no-id", "create-outcome", "exception", "hash-divergence", "stand-in", "too-many-updates", "push-option", "receive-pack", "no-repository", "body-over-card-cap", "body-not-showable"] as const),
+  ...(["default-branch", "ref-outside-heads", "delete", "default-branch-unknown"] as const),
   ...(["graphql-write", "graphql-search", "graphql-repository", "graphql-projects", "graphql-field", "graphql-form"] as const),
   ...RPC_CODES.flatMap((c) => [`list-failed:${c}` as const, `rpc_error:${c}` as const]),
 ] as const satisfies readonly CreateSubreason[]);
@@ -169,7 +170,7 @@ const createOutcome = z.union([
 ]);
 
 /**
- * The handshake's session. It is the one check of the stand-in and the repository ids (PR-3e, CTO N7, N8): `spawnEgressChain`
+ * The handshake's session. It is the one check of the stand-in and the repository ids, and limits the default branch's name (PR-3e, CTO N7, N8): `spawnEgressChain`
  * parses the session with it before it renders the injector's config from the same values, and the hook parses it on arrival.
  */
 export const ChannelSessionSchema = z.strictObject({
@@ -180,6 +181,9 @@ export const ChannelSessionSchema = z.strictObject({
     .min(1)
     .max(64)
     .refine((ids) => new Set(ids).size === ids.length),
+  // #14893: as GitHub spells it, or null when it could not be read or used, which refuses every push.
+  // `withDefaultBranch`, the only source, is stricter: it also makes a name that starts with `refs/` null.
+  defaultBranch: z.string().max(255).regex(/^[!-~\u0080-\uffff]+$/).nullable(),
   // Printable ASCII, no space: the core's byte scan can find it, and the injector's substitution is a plain text match.
   credentialStandIn: z.string().max(256).regex(/^[\x21-\x7e]+$/),
 });

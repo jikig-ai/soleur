@@ -1,6 +1,6 @@
 ---
 title: Add a Mistral Vibe plugin adapter
-status: adopting
+status: accepted
 date: 2026-12-27
 supersedes: none
 related_adrs: [ADR-179, ADR-215, ADR-223, ADR-226, ADR-245, ADR-274, ADR-291, ADR-332]
@@ -12,9 +12,9 @@ brand_survival_threshold: single-user incident
 
 ## Status
 
-**Adopting — 2026-12-27** (PR `#14815`, issue `#14819`). The native Mistral Vibe (`v3.2.9+`, Agent Plugins 1.0) adapter, fail-closed `pre_tool` / fail-soft `session_start` hook bridge, materializing installer, `Harness` union wiring, keyless CI discovery smoke, and C4 model entries land dark in PR 1 with **zero public support claims**.
+**Accepted — 2026-12-29** (PR `#14815`, issue `#14819`; live capture recorded in `SHAPE-NOTE.md` §7.1.6). The native Mistral Vibe (`v3.2.9+`, Agent Plugins 1.0) adapter, fail-closed `pre_tool` / fail-soft `session_start` hook bridge, materializing installer, `Harness` union wiring, keyless CI discovery smoke, and C4 model entries landed dark in PR 1 with **zero public support claims**.
 
-This record remains **`adopting`** (not `accepted`) until an operator-keyed (non-Jikigai-billed, per `#14491` D10) live Mistral Vibe session reproduces the two substituted ADR-274 points (`SHAPE-NOTE.md` §7.1.2 live pipeline skill gates and §7.1.3 live `task` subagent spawn) and records them in a dated `SHAPE-NOTE.md` §7.1.6 section. Public install documentation and measured capability-gap disclosure are deferred to `#14821` (blocked by `#14819`) and require both `ADR-359` reaching `accepted` and `soleur:legal:clo` review of the public copy.
+This record was promoted from **`adopting`** to **`accepted`** on 2026-12-29 after an operator-keyed (non-Jikigai-billed, per `#14491` D10) live Mistral Vibe session reproduced the two substituted ADR-274 points (`SHAPE-NOTE.md` §7.1.2 live pipeline skill gates and §7.1.3 live `task` subagent spawn) and recorded them in the dated `SHAPE-NOTE.md` §7.1.6 section. Public install documentation and measured capability-gap disclosure proceed in `#14821` and require `soleur:legal:clo` review of the public copy.
 
 This decision **supersedes `#9650`** (October 2026 skills-only deferral when Vibe lacked plugin hooks and subagents) and stays **strictly decoupled from `#9648`** (Mistral Large 4 API dogfood / BYOK web-platform provider / self-hosting).
 

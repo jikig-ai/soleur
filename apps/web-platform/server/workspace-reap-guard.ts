@@ -14,6 +14,7 @@ const REAP_GUARD_KEY = Symbol.for("soleur.workspaceReapGuard");
 interface ReapGuardState {
   inFlight: Map<string, Promise<void>>;
   liveChildren: Map<string, number>;
+  provisioning: Map<string, number>;
 }
 const _g = globalThis as typeof globalThis & { [REAP_GUARD_KEY]?: ReapGuardState };
 const _state: ReapGuardState = (_g[REAP_GUARD_KEY] ??= {
@@ -22,14 +23,31 @@ const _state: ReapGuardState = (_g[REAP_GUARD_KEY] ??= {
   // ignoring SIGKILL) may still be running its rm. The id stays blocked until that child's callback
   // actually fires, so the reap's own `finally` cannot reopen the race while the rm is alive.
   liveChildren: new Map<string, number>(),
+  provisioning: new Map<string, number>(),
 });
 const inFlight = _state.inFlight;
 const liveChildren = _state.liveChildren;
+/** Repository setups running on this host, counted per workspace id (#14806, {@link beginWorkspaceProvision}). */
+const provisioning = _state.provisioning;
 
 /** A child that never exits cannot wedge an id forever: the hold is dropped after this. */
 export const REAP_CHILD_HOLD_CEILING_MS = 10 * 60_000;
 
 const key = (id: string) => id.toLowerCase();
+
+/** Count one hold on `id`; the returned release is idempotent. Counts, so overlapping holds do not release each other. */
+function hold(counts: Map<string, number>, id: string): () => void {
+  const k = key(id);
+  counts.set(k, (counts.get(k) ?? 0) + 1);
+  let done = false;
+  return () => {
+    if (done) return;
+    done = true;
+    const n = (counts.get(k) ?? 1) - 1;
+    if (n <= 0) counts.delete(k);
+    else counts.set(k, n);
+  };
+}
 
 /** True from the moment a reap for `id` is registered until it settles AND no abandoned child is alive. */
 export function isWorkspaceBeingReaped(id: string): boolean {
@@ -43,30 +61,39 @@ export function assertWorkspaceNotBeingReaped(id: string): void {
 }
 
 /**
+ * #14806 (CTO ruling Q3) — the reverse of the reap check: a repository setup holds its workspace id from before it changes
+ * the row until its background clone has settled, so a session start on this host does not delete the copy it is writing.
+ * Take it in the same tick as the setup's own {@link isWorkspaceBeingReaped} check. Returns the release (idempotent).
+ */
+export function beginWorkspaceProvision(id: string): () => void {
+  return hold(provisioning, id);
+}
+
+/** True while a repository setup for `id` runs on this host. */
+export function isWorkspaceBeingProvisioned(id: string): boolean {
+  return (provisioning.get(key(id)) ?? 0) > 0;
+}
+
+/**
  * Register a live reap child for `id`; call the returned function when the child's callback fires
  * (idempotent). After {@link REAP_CHILD_HOLD_CEILING_MS} the hold is dropped anyway and
- * `onCeiling` runs once (the caller logs a hashed breadcrumb). Counts, so overlapping reaps of one
- * id do not release each other's holds.
+ * `onCeiling` runs once (the caller logs a hashed breadcrumb).
  */
 export function beginReapChild(id: string, onCeiling?: () => void): () => void {
-  const k = key(id);
-  liveChildren.set(k, (liveChildren.get(k) ?? 0) + 1);
+  const release = hold(liveChildren, id);
   let done = false;
-  const release = () => {
-    if (done) return;
-    done = true;
-    clearTimeout(timer);
-    const n = (liveChildren.get(k) ?? 1) - 1;
-    if (n <= 0) liveChildren.delete(k);
-    else liveChildren.set(k, n);
-  };
   const timer = setTimeout(() => {
     if (done) return;
+    done = true;
     release();
     onCeiling?.();
   }, REAP_CHILD_HOLD_CEILING_MS);
   timer.unref?.();
-  return release;
+  return () => {
+    done = true;
+    clearTimeout(timer);
+    release();
+  };
 }
 
 /**
@@ -89,4 +116,5 @@ export function runExclusiveReap(id: string, reap: () => Promise<void>): Promise
 export function __resetReapGuardForTests(): void {
   inFlight.clear();
   liveChildren.clear();
+  provisioning.clear();
 }

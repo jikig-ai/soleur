@@ -114,6 +114,7 @@ OTHER_ROOTS = frozenset([
     "apps/web-platform/infra/sentry",
     "infra/github",
     "infra/rundevoo-run",
+    "infra/stage0-cpx32-conformance",
     "infra/web1-luks-rehearsal",
 ])
 # The KEY roots (#13786, plan Guard 2): committed terraform roots other than ROOT_DIR that declare the CI key set

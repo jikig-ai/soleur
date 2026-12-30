@@ -3,7 +3,7 @@ import * as Sentry from "@sentry/nextjs";
 import { createClient, createServiceClient } from "@/lib/supabase/server";
 import { validateOrigin, rejectCsrf } from "@/lib/auth/validate-origin";
 import { provisionWorkspaceWithRepo } from "@/server/workspace";
-import { isWorkspaceBeingReaped } from "@/server/workspace-reap-guard";
+import { beginWorkspaceProvision, isWorkspaceBeingReaped } from "@/server/workspace-reap-guard";
 import { WorkspaceReapInProgressError } from "@/server/workspace-reap-error";
 import { scanProjectHealth } from "@/server/project-scanner";
 import { normalizeRepoUrl } from "@/lib/repo-url";
@@ -75,6 +75,8 @@ export async function POST(request: Request) {
   // `triggerHeadlessSync` settles (`.finally()`).
   const releaseStart = trackSessionStart();
   let handedOffToBackground = false;
+  // #14806: set below, before the row changes, and released together with `releaseStart`.
+  let releaseProvision = (): void => {};
   try {
     const quietWindow = await quietWindowRefusal("repo-setup", user.id);
     if (quietWindow) return quietWindow;
@@ -274,6 +276,10 @@ export async function POST(request: Request) {
       );
     }
 
+    // #14806: from here until the background clone has finished, a session starting on this host must not delete the copy this
+    // setup writes. Same tick as the check above.
+    releaseProvision = beginWorkspaceProvision(activeWorkspaceId);
+
     const cloningAt = new Date().toISOString();
     let flip: { data: { id: string } | null; error: unknown };
     try {
@@ -420,6 +426,10 @@ export async function POST(request: Request) {
         // fires — i.e. AFTER triggerHeadlessSync's keyless presence-gate passes.
         // Keyless users never pull the SDK graph (restores the pre-extraction
         // ordering the setup-route tests assert).
+        // #14806: the clone is finished, so the hold ends here. The first sync is a session of its own: when this host still
+        // has a session copy of the earlier repository, that session has to replace it, which the hold would refuse.
+        // That deletes this clone with it: the deletion clears both folders of a workspace (#14949). No session uses this one.
+        releaseProvision();
         await triggerHeadlessSync(user.id, repoUrl, {
           startAgentSession: async (...args) => {
             const { startAgentSession } = await import("@/server/agent-runner");
@@ -495,12 +505,16 @@ export async function POST(request: Request) {
         });
       })
       .finally(() => {
+        releaseProvision();
         releaseStart();
       });
     handedOffToBackground = true;
 
     return NextResponse.json({ status: "cloning" });
   } finally {
-    if (!handedOffToBackground) releaseStart();
+    if (!handedOffToBackground) {
+      releaseProvision();
+      releaseStart();
+    }
   }
 }

@@ -209,7 +209,15 @@ describe("the copy deck's Agent rows, byte for byte (CPO P1)", () => {
     ["body-too-large, body-over-card-cap (#13872, 2026-12-26)", "body-too-large", { subreason: "body-over-card-cap" }, ["request"]],
     ["invalid-action, body-not-showable (#13872, 2026-12-26)", "invalid-action", { subreason: "body-not-showable" }, ["request"]],
     ["approval-unavailable, hash-divergence (CPO P4)", "approval-unavailable", { subreason: "hash-divergence" }, ["push", "request"]],
-    ["invalid-action, too-many-updates (push; CPO P6)", "invalid-action", { subreason: "too-many-updates" }, ["push"]],
+    // #14893: the pushes the broker never makes. Each is a push, whatever kind the caller names.
+    ...(["too-many-updates", "default-branch", "ref-outside-heads", "delete", "default-branch-unknown", "push-option"] as const).map(
+      (subreason): [string, VendReason, VendAgentTextContext, ReadonlyArray<"push" | "request">] => [
+        `invalid-action, ${subreason} (push; #14893, 2026-12-29)`,
+        "invalid-action",
+        { subreason },
+        ["push"],
+      ],
+    ),
     // CPO P-d (#11637 PR-3b2): the dead chain's 503 body; the deck keeps the old row marked superseded (listed below).
     [`chain-dead (${SIGNED})`, "chain-dead", {}, ["push", "request"]],
     // #13871 (CTO G1-G3; CPO P-a..P-c, 2026-12-10, revised 2026-12-11): `read` is method exactly GET or HEAD.
@@ -252,6 +260,8 @@ describe("the copy deck's Agent rows, byte for byte (CPO P1)", () => {
     "cap, per-requester limit (AP432; deferred migration, PR-4 precondition)",
     "chain-dead",
     "graphql-refused",
+    // Replaced by #14893 (2026-12-29), marked superseded below.
+    "invalid-action, too-many-updates (push; CPO P6)",
     ...PR4_REPLACED,
     // Replaced by PR-3e (2026-12-26); each is marked superseded by the row after it.
     ...PR3E_REPLACED,
@@ -270,6 +280,10 @@ describe("the copy deck's Agent rows, byte for byte (CPO P1)", () => {
   it("every Agent row of the deck is produced or named as having no producer", () => {
     expect([...agentRows.keys()].filter((l) => !NOT_PRODUCED.includes(l)).sort()).toEqual([...new Set(PRODUCED.map(([l]) => l))].sort());
     for (const l of NOT_PRODUCED) expect(agentRows.has(l), l).toBe(true);
+  });
+
+  it("invalid-action, too-many-updates (push; CPO P6) is marked superseded by #14893", () => {
+    expect(agentRows.get("invalid-action, too-many-updates (push; CPO P6)")).toMatch(/ Superseded by #14893 \(2026-12-29\): see the next row\.$/);
   });
 
   it.each(PR3E_REPLACED)("%s is marked superseded by PR-3e", (label) => {
@@ -376,12 +390,26 @@ describe("fix round 2 texts (CPO P4, P5, P6)", () => {
     expect(vendAgentText("graphql-refused", { subreason: "graphql-projects" })).toMatch(/^Resource not accessible by this session: Soleur /);
   });
 
-  it("invalid-action / too-many-updates has its own text; every other invalid-action keeps the generic one", () => {
-    const over = vendAgentText("invalid-action", { kind: "git-push", subreason: "too-many-updates" });
-    expect(over).toMatch(/^This push updates more than 100 refs at once/);
-    expect(over).toContain("at most 100 refs per push");
+  it("a push the broker never makes says so, offers no approval for it and does not blame the Owner (#14893)", () => {
+    const texts = ["too-many-updates", "default-branch", "ref-outside-heads", "delete", "default-branch-unknown", "push-option"].map((subreason) =>
+      vendAgentText("invalid-action", { kind: "git-push", subreason }),
+    );
+    expect(new Set(texts).size).toBe(6);
+    for (const t of texts) {
+      expect(t).toContain("The Owner's GitHub access was not used for this push.");
+      expect(t).not.toMatch(/card is|after the Owner decides|100/);
+    }
+    // `push.followTags` would add the tags again, and a dropped option is the user's to give up.
+    expect(texts[0]).toContain("`git push --no-follow-tags origin '<branch>'`");
+    expect(texts[5]).toMatch(/If the user asked for the option, do not push without it/);
+    // The same push again, never a command of its own: `origin '<branch>'` would name a local branch that may not exist.
+    expect(texts[5]).toContain("add `-c push.pushOption=` right before `push`");
+    expect(texts[5]).not.toContain("<branch>");
+  });
+
+  it("every other invalid-action push keeps the generic text", () => {
     const generic = vendAgentText("invalid-action", { kind: "git-push" });
-    for (const subreason of ["push-option", "receive-pack", "encoding", "framing"]) {
+    for (const subreason of ["receive-pack", "encoding", "framing"]) {
       expect(vendAgentText("invalid-action", { kind: "git-push", subreason })).toBe(generic);
     }
   });
@@ -556,7 +584,7 @@ describe("PR-3e: the agent prompt sections, and rules for every text", () => {
   const ALL: string[] = [...SECTIONS.map(([, t]) => t), ...Object.values(EGRESS_CHAIN_NOTICES), ...REFUSALS];
 
   it("the refusal texts are all there: a new text raises this number on purpose", () => {
-    expect(REFUSALS.size).toBe(73);
+    expect(REFUSALS.size).toBe(78);
   });
 
   it("each section equals its block in the deck, and the deck has no other", () => {
@@ -645,8 +673,8 @@ describe("PR-3e: the agent prompt sections, and rules for every text", () => {
   it("one command opens a pull request, the same in every text, and the card can show what it sends", () => {
     expect(OPEN_PR).toContain(`\`${OPEN_PR_COMMAND}\``);
     const naming = ALL.filter((t) => t.includes("repos/{owner}/{repo}/pulls -f title"));
-    // The prompt, and five refusals, each for a push and for a request.
-    expect(naming.length).toBe(11);
+    // The prompt, five refusals, each for a push and for a request, and the push to the default branch (#14893).
+    expect(naming.length).toBe(12);
     for (const t of naming) expect(t).toContain(`\`${OPEN_PR_COMMAND}\``);
     for (const t of ALL) expect(t).not.toContain("tell the user to open it on GitHub");
     const [method, path] = [/ -X (\S+)/.exec(OPEN_PR_COMMAND)?.[1], / (repos\/\S+)/.exec(OPEN_PR_COMMAND)?.[1]];
@@ -718,9 +746,11 @@ describe("PR-3e: the agent prompt sections, and rules for every text", () => {
   });
 
   it("every name in a push command is in single quotes: a branch may be called `fix$(pwd)`", () => {
-    const pushes = ALL.flatMap((t) => [...t.matchAll(/`git push origin ([^`]*)`/g)].map((m) => m[1]));
-    expect(pushes.length).toBeGreaterThan(3);
+    const pushes = ALL.flatMap((t) => [...t.matchAll(/`git (?:-c \S+ )?push ((?:-[a-z-]+ )*origin [^`]*)`/g)].map((m) => m[1]));
+    expect(pushes.length).toBeGreaterThan(4);
     for (const p of pushes) expect(p.replace(/'[^']*'/g, "")).not.toContain("<");
+    // `push.followTags` would add a tag, and the push would be refused as `too-many-updates`.
+    for (const p of pushes) expect(p).toMatch(/^--no-follow-tags origin /);
   });
 
   // Soleur's refusals reach `gh` as HTTP 403 as well: the prompt tells the agent to know them by these two names.

@@ -282,8 +282,8 @@ describe("founder-facing readers of a vend row (CPO, W2)", () => {
     expect(out[1].title).toBe("static-bad");
   });
 
-  const READER = /\breadStoredApproval\(|\blistLiveApprovals\(|\bfrom\(\s*["'`]approval_request["'`]|["'`]list_live_approvals["'`]/;
-  it.each(["from('approval_request')", 'from("approval_request")', "from(`approval_request`)", 'from(\n  "approval_request")', 'rpc("list_live_approvals")'])(
+  const READER = /\b(?:readStoredApproval|verifyStoredApproval)\(|\blistLiveApprovals\(|\bfrom\(\s*["'`]approval_request["'`]|["'`]list_live_approvals["'`]/;
+  it.each(["verifyStoredApproval(row)", "readStoredApproval(row)", "from('approval_request')", 'from("approval_request")', "from(`approval_request`)", 'from(\n  "approval_request")', 'rpc("list_live_approvals")'])(
     "the reader pattern sees %j",
     (call) => expect(READER.test(call)).toBe(true),
   );
@@ -308,7 +308,7 @@ describe("founder-facing readers of a vend row (CPO, W2)", () => {
         const raw = readFileSync(f, "utf8");
         if (!READER.test(raw)) return false; // the parse below is the slow part
         const src = stripComments(raw, f);
-        return READER.test(src) && !/export (async )?function (readStoredApproval|listLiveApprovals)\b/.test(src);
+        return READER.test(src) && !/export (async )?function (readStoredApproval|verifyStoredApproval|listLiveApprovals)\b/.test(src);
       })
       .map((f) => relative(root, f))
       .sort();

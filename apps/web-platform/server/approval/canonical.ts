@@ -451,8 +451,8 @@ export const isZeroCommitSha = (sha: string): boolean => /^0+$/.test(sha);
 export const VEND_FAST_FORWARD = ["yes", "no", "unknown"] as const;
 
 /**
- * The bounds of a push action, exported so the receive-pack parser and the classifier refuse what this schema would refuse,
- * before any walk or approval read (review of #13848, perf P1 and pattern F-p9). The push-option bounds are restated on the
+ * The bounds of a push action, exported so the receive-pack parser refuses what this schema would refuse, before any walk
+ * or approval read (review of #13848, perf P1 and pattern F-p9); the classifier allows one update (#14893). The push-option bounds are restated on the
  * `push_options` line below, which test/approval-guard1-mutation.test.sh anchors on (row G1-CV1);
  * test/credential-broker/receive-pack.test.ts pins that this schema enforces exactly these four values.
  */

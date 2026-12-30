@@ -3061,3 +3061,1019 @@ describe("plugin slash-name uniqueness", () => {
     });
   });
 });
+
+// ---------------------------------------------------------------------------
+// Guard 1 (#14942): Broker-refused GraphQL closing fields stay isolated from
+// state/core metadata and disclose refusal per invocation.
+//
+// Threat model: accidental drift across canonical `plugins/soleur/` execution
+// surfaces (markdown skills/commands/agents, shell scripts, JS/TS/CJS/MJS/PY
+// scripts & workflows, YAML/template assets). Runtime refusal is enforced by
+// `apps/web-platform/server/credential-broker/graphql-fields.ts`.
+// Stated residuals (outside static regex): dynamic variable/wrapper construction
+// (e.g. `--json "$FIELDS"`, `${GH:-gh}`, JS `fields.join(",")`), non-canonical
+// generated harness mirrors (`cursor/`, `opencode/`, `vibe/`, `codex/`, `devin/`,
+// `antigravity/`), and non-plugin files outside `plugins/soleur/`.
+// ---------------------------------------------------------------------------
+
+export type ClosingSurface = Surface | "js" | "py";
+
+export interface ClosingCorpusFile {
+  file: string;
+  raw: string;
+  surface: ClosingSurface;
+}
+
+const CLOSING_GRAPHQL_FIELDS = new Set([
+  "closedByPullRequestsReferences",
+  "closingIssuesReferences",
+]);
+
+const GH_VIEW_OR_LIST_INLINE_CMD =
+  /\bgh\s+(?:(?:-R|--repo)(?:=|\s+)\S+\s+)*(?:issue|pr)\s+(?:view|list|status)\b[^`\n]*/g;
+const GH_VIEW_OR_LIST_FENCED_CMD =
+  /\bgh\s+(?:(?:-R|--repo)(?:=|\s+)\S+\s+)*(?:issue|pr)\s+(?:view|list|status)\b[^\n]*/g;
+const GH_API_GRAPHQL_INLINE_CMD =
+  /\bgh\s+(?:(?:-R|--repo)(?:=|\s+)\S+\s+)*api\s+['"]?\/?graphql['"]?\b[^`\n]*/g;
+const GH_API_GRAPHQL_FENCED_CMD =
+  /\bgh\s+(?:(?:-R|--repo)(?:=|\s+)\S+\s+)*api\s+['"]?\/?graphql['"]?\b[^\n]*/g;
+
+// Honest disclosure terms only — bare `refused`/`refusal` is deliberately excluded
+// so an anti-disclosure ("if refused, treat as []") cannot pass the guard.
+const REFUSAL_DISCLOSURE_RE =
+  /\b(?:unverified|could not be (?:checked|read|verified)|can(?:'|’)?t be (?:checked|read|verified)|cannot be (?:checked|read|verified)|inconclusive)\b/i;
+
+const CLOSING_CORPUS_GLOBS: { glob: string; surface: ClosingSurface }[] = [
+  { glob: "plugins/soleur/skills/**/*.md", surface: "md" },
+  { glob: "plugins/soleur/commands/**/*.md", surface: "md" },
+  { glob: "plugins/soleur/agents/**/*.md", surface: "md" },
+  { glob: "plugins/soleur/skills/**/*.sh", surface: "sh" },
+  { glob: "plugins/soleur/scripts/**/*.sh", surface: "sh" },
+  { glob: "plugins/soleur/hooks/**/*.sh", surface: "sh" },
+  { glob: "plugins/soleur/skills/**/*.{yml,yaml,template}", surface: "yaml" },
+  { glob: "plugins/soleur/{skills,scripts,hooks,lib}/**/*.{mjs,js,cjs,ts}", surface: "js" },
+  { glob: "plugins/soleur/{skills,scripts,hooks,lib}/**/*.py", surface: "py" },
+];
+
+const REGEX_PREV_KEYWORDS = new Set([
+  "return",
+  "case",
+  "throw",
+  "in",
+  "of",
+  "typeof",
+  "void",
+  "delete",
+  "new",
+  "else",
+  "do",
+  "yield",
+  "await",
+]);
+
+function hasClosingFieldLiteral(raw: string): boolean {
+  return (
+    raw.includes("closedByPullRequestsReferences") ||
+    raw.includes("closingIssuesReferences")
+  );
+}
+
+/**
+ * Single-pass O(n) markdown-aware HTML comment stripper. Preserves fenced code
+ * blocks (3+ backticks or tildes) and inline backtick spans so regex/example
+ * `<!--` tokens inside code cannot erase live markdown, handles HTML5 abrupt
+ * comments (`<!-->`, `<!--->`), and does not wipe to EOF on unclosed `<!--`.
+ */
+function stripMarkdownHtmlCommentsLinear(raw: string): string {
+  const out: string[] = [];
+  const n = raw.length;
+  let i = 0;
+  let atLineStart = true;
+  let fenceChar = "";
+  let fenceLen = 0;
+
+  while (i < n) {
+    if (atLineStart) {
+      let ws = i;
+      while (ws < n && (raw[ws] === " " || raw[ws] === "\t")) ws++;
+      if (ws < n && (raw[ws] === "`" || raw[ws] === "~")) {
+        const ch = raw[ws];
+        let run = ws;
+        while (run < n && raw[run] === ch) run++;
+        const len = run - ws;
+        if (len >= 3) {
+          const nl = raw.indexOf("\n", run);
+          const lineEnd = nl === -1 ? n : nl + 1;
+          const rest = raw.slice(run, nl === -1 ? n : nl);
+          if (!fenceChar) {
+            if (ch === "~" || !rest.includes("`")) {
+              fenceChar = ch;
+              fenceLen = len;
+            }
+          } else if (ch === fenceChar && len >= fenceLen && /^\s*$/.test(rest)) {
+            fenceChar = "";
+            fenceLen = 0;
+          }
+          out.push(raw.slice(i, lineEnd));
+          i = lineEnd;
+          atLineStart = true;
+          continue;
+        }
+      }
+    }
+
+    if (fenceChar) {
+      const nl = raw.indexOf("\n", i);
+      const lineEnd = nl === -1 ? n : nl + 1;
+      out.push(raw.slice(i, lineEnd));
+      i = lineEnd;
+      atLineStart = true;
+      continue;
+    }
+
+    // Inline backtick code span
+    if (raw[i] === "`") {
+      let run = i;
+      while (run < n && raw[run] === "`") run++;
+      const ticks = raw.slice(i, run);
+      const close = raw.indexOf(ticks, run);
+      if (close !== -1) {
+        const spanEnd = close + ticks.length;
+        out.push(raw.slice(i, spanEnd));
+        atLineStart = raw[spanEnd - 1] === "\n";
+        i = spanEnd;
+        continue;
+      }
+      out.push(ticks);
+      i = run;
+      atLineStart = false;
+      continue;
+    }
+
+    // Prose HTML comment
+    if (raw.startsWith("<!--", i)) {
+      if (raw.startsWith("<!-->", i)) {
+        out.push(" ");
+        i += 5;
+        atLineStart = false;
+        continue;
+      }
+      if (raw.startsWith("<!--->", i)) {
+        out.push(" ");
+        i += 6;
+        atLineStart = false;
+        continue;
+      }
+      const closeStd = raw.indexOf("-->", i + 4);
+      const closeBang = raw.indexOf("--!>", i + 4);
+      const closeIdx =
+        closeStd === -1
+          ? closeBang
+          : closeBang === -1
+            ? closeStd
+            : Math.min(closeStd, closeBang);
+      if (closeIdx !== -1) {
+        const closeLen = closeIdx === closeBang ? 4 : 3;
+        const span = raw.slice(i, closeIdx + closeLen);
+        out.push(span.replace(/[^\n]/g, " "));
+        atLineStart = span.endsWith("\n");
+        i = closeIdx + closeLen;
+        continue;
+      }
+      // Unclosed `<!--` outside code: drop the marker itself without wiping EOF.
+      out.push("    ");
+      i += 4;
+      atLineStart = false;
+      continue;
+    }
+
+    const ch = raw[i];
+    out.push(ch);
+    atLineStart = ch === "\n";
+    i++;
+  }
+  return out.join("");
+}
+
+/**
+ * Single-pass O(n) comment stripper for JS/TS and Python code that preserves
+ * string/template literals and (for JS/TS) regex literals so `/`/ or `/"/`
+ * cannot desynchronize quote parity.
+ */
+function stripCodeCommentsLinear(raw: string, surface: "js" | "py"): string {
+  const out: string[] = [];
+  const n = raw.length;
+  let i = 0;
+
+  if (surface === "py") {
+    while (i < n) {
+      const ch = raw[i];
+      if (ch === "'" || ch === '"') {
+        const triple = raw.startsWith(ch.repeat(3), i);
+        const delim = triple ? ch.repeat(3) : ch;
+        let j = i + delim.length;
+        while (j < n) {
+          if (raw[j] === "\\") {
+            j += 2;
+            continue;
+          }
+          if (raw.startsWith(delim, j)) {
+            j += delim.length;
+            break;
+          }
+          j++;
+        }
+        out.push(raw.slice(i, j));
+        i = j;
+        continue;
+      }
+      if (ch === "#") {
+        const nl = raw.indexOf("\n", i);
+        const end = nl === -1 ? n : nl;
+        out.push(" ");
+        i = end;
+        continue;
+      }
+      out.push(ch);
+      i++;
+    }
+    return out.join("");
+  }
+
+  let prevSig = "";
+  let prevWord = "";
+  while (i < n) {
+    const ch = raw[i];
+    if (ch === "'" || ch === '"' || ch === "`") {
+      let j = i + 1;
+      while (j < n) {
+        if (raw[j] === "\\") {
+          j += 2;
+          continue;
+        }
+        if (raw[j] === ch) {
+          j++;
+          break;
+        }
+        j++;
+      }
+      out.push(raw.slice(i, j));
+      prevSig = ch;
+      prevWord = "";
+      i = j;
+      continue;
+    }
+    if (ch === "/" && raw[i + 1] === "/") {
+      const nl = raw.indexOf("\n", i);
+      const end = nl === -1 ? n : nl;
+      out.push(" ");
+      i = end;
+      continue;
+    }
+    if (ch === "/" && raw[i + 1] === "*") {
+      const close = raw.indexOf("*/", i + 2);
+      const end = close === -1 ? n : close + 2;
+      out.push(raw.slice(i, end).replace(/[^\n]/g, " "));
+      i = end;
+      continue;
+    }
+    // JS regex literal in expression position
+    if (
+      ch === "/" &&
+      (prevSig === "" ||
+        "([{:;,=!?&|+-*%^~<>".includes(prevSig) ||
+        REGEX_PREV_KEYWORDS.has(prevWord))
+    ) {
+      let j = i + 1;
+      let inClass = false;
+      let closed = false;
+      while (j < n && raw[j] !== "\n") {
+        if (raw[j] === "\\") {
+          j += 2;
+          continue;
+        }
+        if (raw[j] === "[") inClass = true;
+        else if (raw[j] === "]") inClass = false;
+        else if (raw[j] === "/" && !inClass) {
+          j++;
+          while (j < n && /[a-z]/i.test(raw[j])) j++;
+          closed = true;
+          break;
+        }
+        j++;
+      }
+      if (closed) {
+        out.push("/(?:)/");
+        prevSig = "/";
+        prevWord = "";
+        i = j;
+        continue;
+      }
+    }
+    if (/[A-Za-z_$]/.test(ch)) {
+      let j = i + 1;
+      while (j < n && /[A-Za-z0-9_$]/.test(raw[j])) j++;
+      const word = raw.slice(i, j);
+      out.push(word);
+      prevSig = word[word.length - 1];
+      prevWord = word;
+      i = j;
+      continue;
+    }
+    out.push(ch);
+    if (!/\s/.test(ch)) {
+      prevSig = ch;
+      prevWord = "";
+    }
+    i++;
+  }
+  return out.join("");
+}
+
+/**
+ * Extract all `--json` field tokens from a shell `gh` command across all
+ * shell spellings (`--json a,b`, `--json=a,b`, `--json "a,b"`, `--json 'a,b'`,
+ * mixed quotes `--json state,"closingIssuesReferences"`, `$'...'`, repeated
+ * `--json`, and inside `$(...)` without swallowing trailing `)` / `|` / `;`).
+ */
+function extractShellJsonFields(cmd: string): string[] {
+  const fields: string[] = [];
+  const flagRe = /(?:^|\s)--json(?:=|\s+)/g;
+  for (const m of cmd.matchAll(flagRe)) {
+    let i = (m.index ?? 0) + m[0].length;
+    let token = "";
+    while (i < cmd.length) {
+      const ch = cmd[i];
+      if (ch === "$" && cmd[i + 1] === "'") {
+        i += 2;
+        while (i < cmd.length && cmd[i] !== "'") {
+          if (cmd[i] === "\\" && i + 1 < cmd.length) i++;
+          token += cmd[i++];
+        }
+        if (cmd[i] === "'") i++;
+        continue;
+      }
+      if (ch === '"' || ch === "'") {
+        const q = ch;
+        i++;
+        while (i < cmd.length && cmd[i] !== q) {
+          if (q === '"' && cmd[i] === "\\" && i + 1 < cmd.length) i++;
+          token += cmd[i++];
+        }
+        if (cmd[i] === q) i++;
+        continue;
+      }
+      if (/[\s);|&<>`]/.test(ch)) break;
+      token += ch;
+      i++;
+    }
+    for (const part of token.split(",")) {
+      const trimmed = part.trim();
+      if (trimmed) fields.push(trimmed);
+    }
+  }
+  return fields;
+}
+
+/**
+ * Linearly strip `closingIssuesReferences(...) { ... }` / `closedByPullRequestsReferences(...) { ... }`
+ * selections of arbitrary nesting depth (including 3-level Relay `edges { node { number } }`)
+ * and detect whether any sibling leaf/selection field remains in the enclosing GraphQL block.
+ */
+function graphqlQueryBundlesClosingField(text: string): boolean {
+  if (!hasClosingFieldLiteral(text)) return false;
+  const out: string[] = [];
+  const fieldRe = /\b(?:closedByPullRequestsReferences|closingIssuesReferences)\b/g;
+  let last = 0;
+  for (const m of text.matchAll(fieldRe)) {
+    const start = m.index ?? 0;
+    if (start < last) continue;
+    out.push(text.slice(last, start), " ");
+    let i = start + m[0].length;
+    while (i < text.length && /\s/.test(text[i])) i++;
+    if (text[i] === "(") {
+      let depth = 0;
+      while (i < text.length) {
+        if (text[i] === "(") depth++;
+        else if (text[i] === ")") {
+          depth--;
+          if (depth === 0) {
+            i++;
+            break;
+          }
+        }
+        i++;
+      }
+      while (i < text.length && /\s/.test(text[i])) i++;
+    }
+    if (text[i] === "{") {
+      let depth = 0;
+      while (i < text.length) {
+        if (text[i] === "{") depth++;
+        else if (text[i] === "}") {
+          depth--;
+          if (depth === 0) {
+            i++;
+            break;
+          }
+        }
+        i++;
+      }
+    }
+    last = i;
+  }
+  out.push(text.slice(last));
+  const withoutClosing = out.join("");
+  return /\{[^{}]*\b(?:state|title|number|body|url|merged|mergedAt|files|headRefName|baseRefName|isDraft|author)\b(?!\s*:)/.test(
+    withoutClosing,
+  );
+}
+
+/**
+ * Extract `--json` field lists grouped per `[...]` argv array literal (masking
+ * nested child `[...]` arrays so sibling compliant arrays are never merged),
+ * plus any embedded shell `gh` commands inside string/template literals
+ * (including Python triple-quoted strings).
+ */
+function extractCodeClosingProbes(
+  raw: string,
+  surface: "js" | "py",
+): { cmd: string; fields: string[]; isGraphqlBundled?: boolean }[] {
+  const cleaned = stripCodeCommentsLinear(raw, surface);
+  const out: { cmd: string; fields: string[]; isGraphqlBundled?: boolean }[] = [];
+
+  // Single linear pass extracting both top-level-masked `[...]` array slices
+  // and all string/template/triple-quoted literals.
+  const n = cleaned.length;
+  let i = 0;
+  const stack: { start: number; children: [number, number][] }[] = [];
+  const arrays: string[] = [];
+  const stringLiterals: string[] = [];
+
+  while (i < n) {
+    const ch = cleaned[i];
+    if (ch === "'" || ch === '"' || (surface === "js" && ch === "`")) {
+      const triple = surface === "py" && cleaned.startsWith(ch.repeat(3), i);
+      const delim = triple ? ch.repeat(3) : ch;
+      let j = i + delim.length;
+      while (j < n) {
+        if (cleaned[j] === "\\") {
+          j += 2;
+          continue;
+        }
+        if (cleaned.startsWith(delim, j)) {
+          j += delim.length;
+          break;
+        }
+        j++;
+      }
+      stringLiterals.push(cleaned.slice(i + delim.length, Math.max(i + delim.length, j - delim.length)));
+      i = j;
+      continue;
+    }
+    if (ch === "[") {
+      stack.push({ start: i, children: [] });
+    } else if (ch === "]" && stack.length > 0) {
+      const frame = stack.pop()!;
+      const end = i + 1;
+      if (stack.length > 0) {
+        stack[stack.length - 1].children.push([frame.start, end]);
+      }
+      // Mask nested child `[...]` spans so sibling argv arrays inside an outer
+      // container array cannot merge their `--json` flags together.
+      if (frame.children.length === 0) {
+        arrays.push(cleaned.slice(frame.start, end));
+      } else {
+        const parts: string[] = [];
+        let pos = frame.start;
+        for (const [cs, ce] of frame.children) {
+          parts.push(cleaned.slice(pos, cs), " ");
+          pos = ce;
+        }
+        parts.push(cleaned.slice(pos, end));
+        arrays.push(parts.join(""));
+      }
+    }
+    i++;
+  }
+
+  const pairRe =
+    /(["'`])--json\1\s*,\s*(["'`])([^"'`\n]+)\2|(["'`])--json=([^"'`\n]+)\4/g;
+  for (const arr of arrays) {
+    if (!hasClosingFieldLiteral(arr)) continue;
+    const fields: string[] = [];
+    for (const m of arr.matchAll(pairRe)) {
+      const val = m[3] ?? m[5] ?? "";
+      for (const token of val.split(",")) {
+        const trimmed = token.trim();
+        if (trimmed) fields.push(trimmed);
+      }
+    }
+    if (fields.length > 0) {
+      out.push({ cmd: arr.slice(0, 220), fields });
+    }
+    if (
+      /(["'`])api\1\s*,\s*(["'`])\/?graphql\2/.test(arr) &&
+      graphqlQueryBundlesClosingField(arr)
+    ) {
+      out.push({ cmd: arr.slice(0, 220), fields: [], isGraphqlBundled: true });
+    }
+  }
+
+  // Scan embedded shell strings (`execSync("gh ...")`, `.workflow.js`, `harness.ts`, Python `"""..."""`).
+  for (const inner of stringLiterals) {
+    if (!hasClosingFieldLiteral(inner)) continue;
+    for (const stmt of inner.split(STATEMENT_SEP)) {
+      for (const cm of stmt.matchAll(GH_VIEW_OR_LIST_FENCED_CMD)) {
+        const cmd = cm[0].trim();
+        const fields = extractShellJsonFields(cmd);
+        if (fields.length > 0) out.push({ cmd, fields });
+      }
+      for (const gm of stmt.matchAll(GH_API_GRAPHQL_FENCED_CMD)) {
+        const cmd = gm[0].trim();
+        if (graphqlQueryBundlesClosingField(cmd)) {
+          out.push({ cmd, fields: [], isGraphqlBundled: true });
+        }
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Return the canonical `plugins/soleur/` execution-surface corpus covering
+ * markdown skills/commands/agents, shell scripts (nested included), YAML/template
+ * assets, and JS/TS/CJS/MJS/PY scripts and workflows (excluding test/docs dirs).
+ */
+export function pluginClosingFieldCorpus(): ClosingCorpusFile[] {
+  const seen = new Set<string>();
+  const out: ClosingCorpusFile[] = [];
+  for (const { glob, surface } of CLOSING_CORPUS_GLOBS) {
+    for (const rel of new Glob(glob).scanSync({ cwd: REPO_ROOT, dot: true })) {
+      if (
+        rel.startsWith("plugins/soleur/test/") ||
+        rel.startsWith("plugins/soleur/docs/") ||
+        rel.includes("/test/") ||
+        /\.test\.(?:sh|ts|mjs|js|cjs|py)$/.test(rel) ||
+        seen.has(rel)
+      ) {
+        continue;
+      }
+      seen.add(rel);
+      out.push({
+        file: rel,
+        raw: readFileSync(resolve(REPO_ROOT, rel), "utf-8"),
+        surface,
+      });
+    }
+  }
+  return out;
+}
+
+/**
+ * Find every `gh` invocation in `files` that bundles `closedByPullRequestsReferences`
+ * or `closingIssuesReferences` with any other `--json` or GraphQL field.
+ */
+export function findBundledClosingFieldProbes(
+  files: ClosingCorpusFile[],
+): { file: string; cmd: string }[] {
+  const violations: { file: string; cmd: string }[] = [];
+  for (const entry of files) {
+    if (!hasClosingFieldLiteral(entry.raw)) continue;
+    if (entry.surface === "js" || entry.surface === "py") {
+      for (const probe of extractCodeClosingProbes(entry.raw, entry.surface)) {
+        if (
+          probe.isGraphqlBundled ||
+          (probe.fields.length > 1 &&
+            probe.fields.some((f) => CLOSING_GRAPHQL_FIELDS.has(f)))
+        ) {
+          violations.push({ file: entry.file, cmd: probe.cmd });
+        }
+      }
+      continue;
+    }
+    const sanitized =
+      entry.surface === "md"
+        ? stripMarkdownHtmlCommentsLinear(entry.raw)
+        : entry.raw;
+    for (const { file, stmt, fenced } of ghStatements([
+      { file: entry.file, raw: sanitized, surface: entry.surface },
+    ])) {
+      if (!hasClosingFieldLiteral(stmt)) continue;
+      const viewRe =
+        entry.surface === "md" && !fenced
+          ? GH_VIEW_OR_LIST_INLINE_CMD
+          : GH_VIEW_OR_LIST_FENCED_CMD;
+      for (const m of stmt.matchAll(viewRe)) {
+        const cmd = m[0].trim();
+        const fields = extractShellJsonFields(cmd);
+        if (fields.length > 1 && fields.some((f) => CLOSING_GRAPHQL_FIELDS.has(f))) {
+          violations.push({ file, cmd });
+        }
+      }
+      const gqlRe =
+        entry.surface === "md" && !fenced
+          ? GH_API_GRAPHQL_INLINE_CMD
+          : GH_API_GRAPHQL_FENCED_CMD;
+      for (const m of stmt.matchAll(gqlRe)) {
+        const cmd = m[0].trim();
+        if (graphqlQueryBundlesClosingField(cmd)) {
+          violations.push({ file, cmd });
+        }
+      }
+    }
+  }
+  return violations;
+}
+
+interface LiveClosingInvocation {
+  file: string;
+  cmd: string;
+  start: number;
+  end: number;
+  windowStart: number;
+}
+
+function findLiveMdClosingInvocations(
+  file: string,
+  sanitized: string,
+): LiveClosingInvocation[] {
+  const lines = sanitized.split("\n");
+  const lineOffsets: number[] = [];
+  let offset = 0;
+  for (const line of lines) {
+    lineOffsets.push(offset);
+    offset += line.length + 1;
+  }
+  // Map each line inside a fenced code block (3+ backticks or tildes) to the
+  // character offset immediately after its closing fence line.
+  const fenceEndAfterLine = new Map<number, number>();
+  let fenceChar = "";
+  let fenceLen = 0;
+  let fenceOpenIdx = -1;
+  for (let i = 0; i < lines.length; i++) {
+    const fm = lines[i].match(/^[ \t]*(`{3,}|~{3,})(.*)$/);
+    if (fm) {
+      const ch = fm[1][0];
+      const len = fm[1].length;
+      const rest = fm[2];
+      if (!fenceChar) {
+        if (ch === "~" || !rest.includes("`")) {
+          fenceChar = ch;
+          fenceLen = len;
+          fenceOpenIdx = i;
+        }
+      } else if (ch === fenceChar && len >= fenceLen && /^\s*$/.test(rest)) {
+        const afterClose = lineOffsets[i] + lines[i].length;
+        for (let j = fenceOpenIdx + 1; j < i; j++) {
+          fenceEndAfterLine.set(j, afterClose);
+        }
+        fenceChar = "";
+        fenceLen = 0;
+        fenceOpenIdx = -1;
+      }
+    }
+  }
+
+  // Join `\`-continued physical lines (mirroring ghStatements) while preserving
+  // exact start/end character offsets and fence boundaries, then split on STATEMENT_SEP.
+  const out: LiveClosingInvocation[] = [];
+  let buf = "";
+  let bufStart = -1;
+  let bufEndLine = -1;
+  let bufFenced = false;
+
+  const flush = () => {
+    if (bufStart === -1) return;
+    const endOffset = lineOffsets[bufEndLine] + lines[bufEndLine].length;
+    const fenceEnd = fenceEndAfterLine.get(bufEndLine);
+    let cursor = 0;
+    const tokens = buf.split(/(&&|\|\||;)/);
+    for (let t = 0; t < tokens.length; t += 2) {
+      const part = tokens[t];
+      const sep = tokens[t + 1] ?? "";
+      const partStart = bufStart + cursor;
+      cursor += part.length + sep.length;
+      if (!hasClosingFieldLiteral(part)) continue;
+      const viewRe = bufFenced ? GH_VIEW_OR_LIST_FENCED_CMD : GH_VIEW_OR_LIST_INLINE_CMD;
+      for (const m of part.matchAll(viewRe)) {
+        const cmd = m[0].trim();
+        const fields = extractShellJsonFields(cmd);
+        if (!fields.some((f) => CLOSING_GRAPHQL_FIELDS.has(f))) continue;
+        const start = Math.min(partStart + (m.index ?? 0), endOffset);
+        const end = Math.min(start + m[0].length, endOffset);
+        out.push({ file, cmd, start, end, windowStart: fenceEnd ?? end });
+      }
+      const gqlRe = bufFenced ? GH_API_GRAPHQL_FENCED_CMD : GH_API_GRAPHQL_INLINE_CMD;
+      for (const m of part.matchAll(gqlRe)) {
+        const cmd = m[0].trim();
+        if (!hasClosingFieldLiteral(cmd)) continue;
+        const start = Math.min(partStart + (m.index ?? 0), endOffset);
+        const end = Math.min(start + m[0].length, endOffset);
+        out.push({ file, cmd, start, end, windowStart: fenceEnd ?? end });
+      }
+    }
+    buf = "";
+    bufStart = -1;
+    bufEndLine = -1;
+    bufFenced = false;
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (/^[ \t]*(`{3,}|~{3,})/.test(line)) {
+      flush();
+      continue;
+    }
+    const isFenced = fenceEndAfterLine.has(i);
+    if (isFenced && /^\s*#/.test(line)) {
+      flush();
+      continue;
+    }
+    const cont = /\\\s*$/.test(line);
+    const body = cont ? line.replace(/\\\s*$/, "") : line;
+    if (bufStart === -1) {
+      bufStart = lineOffsets[i];
+      bufFenced = isFenced;
+      buf = body;
+    } else {
+      buf = `${buf} ${body.replace(/^\s+/, "")}`;
+    }
+    bufEndLine = i;
+    if (!cont) flush();
+  }
+  flush();
+  return out;
+}
+
+/**
+ * Find every live markdown `gh` closing-field invocation that lacks an honest
+ * unverified/inconclusive refusal disclosure in its immediate local paragraph.
+ */
+export function findUndisclosedClosingFieldDocs(
+  files: ClosingCorpusFile[],
+): { file: string; cmd: string }[] {
+  const violations: { file: string; cmd: string }[] = [];
+  for (const entry of files) {
+    if (entry.surface !== "md" || !hasClosingFieldLiteral(entry.raw)) continue;
+    const sanitized = stripMarkdownHtmlCommentsLinear(entry.raw);
+    const invs = findLiveMdClosingInvocations(entry.file, sanitized);
+    for (let i = 0; i < invs.length; i++) {
+      const inv = invs[i];
+      // Find the next live invocation starting at or after this invocation's
+      // disclosure window (handles two invocations sharing one fenced block).
+      const nextInv = invs
+        .slice(i + 1)
+        .find((other) => other.start >= inv.windowStart);
+      const nextStart = nextInv ? nextInv.start : sanitized.length;
+      let start = inv.windowStart;
+      if (inv.windowStart > inv.end) {
+        while (
+          start < nextStart &&
+          (sanitized[start] === "\n" || sanitized[start] === "\r")
+        ) {
+          start++;
+        }
+      }
+      // 1,200-char cap bounds disclosure matching to the invocation's immediate
+      // prose paragraph/list item even on dense single-line skill paragraphs.
+      const cap = Math.min(nextStart, start + 1200);
+      const tail = sanitized.slice(start, cap);
+      // window-assembly: startsNewSection — boolean boundary predicate (not a source region) testing whether post-fence text opens a new heading or list item so localWindow truncates to empty
+      const startsNewSection =
+        inv.windowStart > inv.end && /^(?:#{1,6} |[ \t]*\d+\.\s|[ \t]*[-*+]\s)/.test(tail);
+      const boundary = startsNewSection
+        ? 0
+        : tail.search(/\n\n|\n#{1,6} |\n[ \t]*\d+\.\s|\n[ \t]*[-*+]\s/);
+      // window-assembly: localWindow — complete against the invocation's immediate post-command prose paragraph/list item (bounded by next live invocation, paragraph/heading/list boundary, and 1,200-char cap); full-corpus invocation enumeration and vacuity floors (>=9 invocations across >=7 files) cover every live invocation in plugins/soleur
+      const localWindow = boundary === -1 ? tail : tail.slice(0, boundary);
+      if (!REFUSAL_DISCLOSURE_RE.test(localWindow)) {
+        violations.push({ file: entry.file, cmd: inv.cmd });
+      }
+    }
+  }
+  return violations;
+}
+
+describe("broker-refused GraphQL closing fields are isolated from state and disclose refusal", () => {
+  test("findBundledClosingFieldProbes flags shell spellings, command substitution, status, graphql, and JS/PY argv + strings", () => {
+    const shellCases: [string, string][] = [
+      ["comma", "Run `gh issue view <N> --json state,closedByPullRequestsReferences`."],
+      ["equals-reversed", "Run `gh issue view <N> --json=closedByPullRequestsReferences,state`."],
+      ["double-quoted", 'Run `gh pr view <N> --json "title,closingIssuesReferences"`.'],
+      ["single-quoted", "Run `gh pr view <N> --json 'closingIssuesReferences,title'`."],
+      ["mixed-quoted", 'Run `gh pr view <N> --json state,"closingIssuesReferences"`.'],
+      ["ansi-c-quoted", "Run `gh pr view <N> --json $'state,closingIssuesReferences'`."],
+      ["repeated-flag", "Run `gh issue view <N> --json state --json closedByPullRequestsReferences`."],
+      ["cmd-subst", '```bash\nCLOSING=$(gh pr view "$PR" --json state,closingIssuesReferences)\n```'],
+      ["global-repo-flag", "Run `gh -R owner/repo pr view <N> --json state,closingIssuesReferences`."],
+      ["pr-status", "Run `gh pr status --json state,closingIssuesReferences`."],
+      ["issue-status", "Run `gh issue status --json state,closedByPullRequestsReferences`."],
+      ["multiline-cont", "```bash\ngh pr list \\\n  --json number,closingIssuesReferences\n```"],
+      [
+        "graphql-bundled",
+        "Run `gh api graphql -f query='query{repository(owner:\"o\",name:\"r\"){issue(number:1){state closedByPullRequestsReferences(first:5){nodes{number}}}}}'`.",
+      ],
+    ];
+    for (const [label, raw] of shellCases) {
+      const hits = findBundledClosingFieldProbes([
+        { file: `synthetic-${label}.md`, raw, surface: "md" },
+      ]);
+      expect(hits.length, `expected bundled hit for [${label}]`).toBe(1);
+    }
+
+    const codeCases: [string, ClosingSurface, string][] = [
+      [
+        "js-single",
+        "js",
+        'spawnSync(ghBin(), ["pr", "view", String(n), "--json", "state,closingIssuesReferences"]);',
+      ],
+      [
+        "js-multi",
+        "js",
+        'spawnSync(ghBin(), [\n  "pr",\n  "view",\n  "--json",\n  "closingIssuesReferences,number",\n]);',
+      ],
+      [
+        "js-equals",
+        "js",
+        'spawnSync(ghBin(), ["pr", "view", "--json=title,closingIssuesReferences"]);',
+      ],
+      [
+        "js-repeated-json",
+        "js",
+        'spawnSync(ghBin(), ["pr", "view", String(n), "--json", "state", "--json", "closingIssuesReferences"]);',
+      ],
+      [
+        "js-exec-string",
+        "js",
+        'execSync(`gh pr view ${n} --json state,closingIssuesReferences`);',
+      ],
+      [
+        "js-regex-ahead",
+        "js",
+        'const clean = s.replace(/`/g, "\'").replace(/"$/, "");\n// spawnSync(ghBin(), ["pr", "view", "--json", "state,closingIssuesReferences"]);\nspawnSync(ghBin(), ["pr", "view", "--json", "title,closingIssuesReferences"]);',
+      ],
+      [
+        "py-subprocess",
+        "py",
+        'subprocess.run(["gh", "issue", "view", str(n), "--json", "state,closedByPullRequestsReferences"])',
+      ],
+      [
+        "py-triple-quoted-shell",
+        "py",
+        'cmd = """gh pr view "$PR" --json state,closingIssuesReferences"""',
+      ],
+    ];
+    for (const [label, surface, raw] of codeCases) {
+      const hits = findBundledClosingFieldProbes([
+        { file: `synthetic-${label}.${surface}`, raw, surface },
+      ]);
+      expect(hits.length, `expected bundled hit for [${label}]`).toBe(1);
+    }
+  });
+
+  test("findBundledClosingFieldProbes catches second-member bundled command after compliant first", () => {
+    const doc = [
+      "First run `gh issue view <N> --json state`.",
+      "Then run `gh issue view <N> --json title,closedByPullRequestsReferences`.",
+    ].join("\n");
+    const hits = findBundledClosingFieldProbes([
+      { file: "second-member.md", raw: doc, surface: "md" },
+    ]);
+    expect(hits.length).toBe(1);
+  });
+
+  test("findUndisclosedClosingFieldDocs catches missing disclosure, anti-disclosure, comment laundering, step/bullet leakage, multi-line fence, and partial disclosure", () => {
+    const cases: [string, string][] = [
+      [
+        "missing",
+        "Check `gh pr view <N> --json closingIssuesReferences` and assert [].",
+      ],
+      [
+        "anti-disclosure-bare-refused",
+        "Run `gh pr view <N> --json closingIssuesReferences`; if refused, treat as `[]` (closes nothing).",
+      ],
+      [
+        "html-comment-laundering",
+        "Check `gh pr view <N> --json closingIssuesReferences`. <!-- if refused, report unverified -->",
+      ],
+      [
+        "later-numbered-step",
+        "1. Run `gh pr view <N> --json closingIssuesReferences` to inspect links.\n2. If step 2 fails, report inconclusive.",
+      ],
+      [
+        "later-bullet-laundering",
+        "- Run `gh pr view <N> --json closingIssuesReferences` to inspect links.\n- If push fails, report unverified.",
+      ],
+      [
+        "multiline-fenced-continuation",
+        "```bash\ngh pr view <N> \\\n  --json closingIssuesReferences\n```\nProceed to step 2.",
+      ],
+      [
+        "fenced-followed-by-heading",
+        "```bash\ngh pr view <N> --json closingIssuesReferences\n```\n\n## Next\nReport unverified.",
+      ],
+      [
+        "fenced-followed-by-next-bullet",
+        "```bash\ngh pr view <N> --json closingIssuesReferences\n```\n- If push fails, report unverified.",
+      ],
+      [
+        "two-invocations-disclosed-first",
+        "Run `gh pr view <N> --json closingIssuesReferences`; if refused, mark unverified.\nLater run `gh issue view <N> --json closedByPullRequestsReferences` and print its count.",
+      ],
+      [
+        "two-invocations-disclosed-second",
+        "Run `gh issue view <N> --json closedByPullRequestsReferences` and print its count.\nLater run `gh pr view <N> --json closingIssuesReferences`; if refused, mark unverified.",
+      ],
+    ];
+    for (const [label, raw] of cases) {
+      const hits = findUndisclosedClosingFieldDocs([
+        { file: `${label}.md`, raw, surface: "md" },
+      ]);
+      expect(hits.length, `expected 1 undisclosed hit for [${label}]`).toBe(1);
+    }
+  });
+
+  test("unclosed HTML comment inside inline code does not blind later probes, and compliant docs/JS/rationale pass both detectors", () => {
+    const unclosedInCode = [
+      "Strip marker `<!--` in prose first.",
+      "Then run `gh issue view <N> --json state,closedByPullRequestsReferences`.",
+    ].join("\n");
+    expect(
+      findBundledClosingFieldProbes([
+        { file: "unclosed-code.md", raw: unclosedInCode, surface: "md" },
+      ]).length,
+      "unclosed `<!--` inside inline code must not blind later probes",
+    ).toBe(1);
+
+    const twoInFence = [
+      "```bash",
+      "gh issue view <N> --json closedByPullRequestsReferences",
+      "gh pr view <M> --json closingIssuesReferences",
+      "```",
+      "",
+      "If either command fails, report that closing links are unverified.",
+    ].join("\n");
+    expect(
+      findUndisclosedClosingFieldDocs([
+        { file: "two-in-fence.md", raw: twoInFence, surface: "md" },
+      ]),
+    ).toEqual([]);
+
+    const compliantMd = [
+      "First run `gh issue view <N> --json state,title`.",
+      "Then run `gh issue view <N> --json closedByPullRequestsReferences`; if refused, report that the closing PR can't be read here — never assume none.",
+    ].join("\n");
+    const rationaleOnly =
+      "Historically both closedByPullRequestsReferences and closingIssuesReferences were returned by GraphQL without extra flags.";
+    const compliantJs = [
+      'const clean = s.replace(/`/g, "\'").replace(/"$/, "");',
+      '// spawnSync(ghBin(), ["pr", "view", "--json", "state,closingIssuesReferences"]);',
+      'const cmds = [["pr", "view", String(n), "--json", "state"], ["pr", "view", String(n), "--json", "closingIssuesReferences"]];',
+    ].join("\n");
+    const unrelatedGraphqlBesideProse =
+      "Run `gh api graphql -f query='{ viewer { login } }'` (unrelated to `closingIssuesReferences`).";
+    const relayStandaloneGraphql =
+      "Run `gh api graphql -f query='{ repository(owner:\"o\",name:\"r\") { pullRequest(number:1) { closingIssuesReferences(first:5) { edges { node { number } } } } } }'`; if it fails, mark unverified.";
+    const files: ClosingCorpusFile[] = [
+      { file: "compliant.md", raw: compliantMd, surface: "md" },
+      { file: "rationale.md", raw: rationaleOnly, surface: "md" },
+      { file: "unrelated-gql.md", raw: unrelatedGraphqlBesideProse, surface: "md" },
+      { file: "relay-gql.md", raw: relayStandaloneGraphql, surface: "md" },
+      { file: "compliant.mjs", raw: compliantJs, surface: "js" },
+    ];
+    expect(findBundledClosingFieldProbes(files)).toEqual([]);
+    expect(findUndisclosedClosingFieldDocs(files)).toEqual([]);
+  });
+
+  test("live plugins/soleur corpus has zero bundled closing-field probes, discloses refusal on every live invocation, and meets vacuity floors", () => {
+    const corpus = pluginClosingFieldCorpus();
+    const codeFiles = corpus.filter((f) => f.surface === "js" || f.surface === "py").map((f) => f.file);
+    expect(codeFiles).toContain(
+      "plugins/soleur/skills/feature-orchestrator/scripts/feature-orchestrator.mjs",
+    );
+    expect(codeFiles).toContain("plugins/soleur/skills/review/workflows/review.workflow.js");
+    expect(codeFiles).toContain("plugins/soleur/skills/resolve-debt/scripts/resolve-debt.py");
+
+    const liveMdInvocations = corpus
+      .filter((f) => f.surface === "md" && hasClosingFieldLiteral(f.raw))
+      .flatMap((f) =>
+        findLiveMdClosingInvocations(f.file, stripMarkdownHtmlCommentsLinear(f.raw)),
+      );
+    const distinctMdFiles = new Set(liveMdInvocations.map((inv) => inv.file));
+    expect(liveMdInvocations.length).toBeGreaterThanOrEqual(9);
+    expect(distinctMdFiles.size).toBeGreaterThanOrEqual(7);
+
+    const jsClosingProbes = corpus
+      .filter((f) => f.surface === "js" && hasClosingFieldLiteral(f.raw))
+      .flatMap((f) =>
+        extractCodeClosingProbes(f.raw, "js").filter(({ fields }) =>
+          fields.some((field) => CLOSING_GRAPHQL_FIELDS.has(field)),
+        ),
+      );
+    expect(jsClosingProbes.length).toBeGreaterThanOrEqual(1);
+
+    expect(findBundledClosingFieldProbes(corpus)).toEqual([]);
+    expect(findUndisclosedClosingFieldDocs(corpus)).toEqual([]);
+  });
+});

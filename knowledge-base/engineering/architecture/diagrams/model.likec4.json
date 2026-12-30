@@ -3275,17 +3275,6 @@
 "id": "2wz1kdkgdg2ta",
 "title": "Read-only: the count of unsaved workspace copies (#12870, ADR-358) reads the owner and the member count of each workspace with the service role, from its own container on that host. No write."
 },
-"2xe2ynrbijwi1": {
-"technology": "HTTPS",
-"source": {
-"model": "platform.webapp.api"
-},
-"target": {
-"model": "platform.infra.supabase"
-},
-"id": "2xe2ynrbijwi1",
-"title": "Auth and data; per-call audit_github_token_use write for every GitHub App-token use through the audited createGitHubAppClient factory (reads AND Workstream issue writes, Art. 30 PA-16, ADR-109); platform-owned synthetic traffic on the operator repo writes no audit row by design (the probe/drift-guard clients, cron mintInstallationToken callers, and the #8495 watchdog dispatch clock). Includes (#11637 PR-3c, migration 202, ADR-325 amendment 2026-12-15; dark at merge with FLAG_CREDENTIAL_BROKER=0 and empty tables) cold-dispatch B-1/B-11 admission via check_credential_broker_b1_admission (server/credential-broker/b1-store.ts, service-role SECURITY DEFINER RPC, zero reads when flag or web access is off), Art. 15 self-serve DSAR SELECT on credential_broker_b1_personnel and credential_broker_b11_notices (dsar-export.ts), and Art. 17 erasure via erase_credential_broker_b1_b11_user (account-delete.ts step 5.17)"
-},
 "2xpiytccx0iz5": {
 "technology": "HTTPS",
 "source": {
@@ -3329,6 +3318,17 @@
 },
 "id": "2yr82vu9vvbf7",
 "title": "Hetzner Cloud control-plane API (api.hetzner.cloud), never the hosts themselves. Named here: cutover-inngest.yml resolves the created time of the ONE server named soleur-inngest, the generation anchor below which op=resume G3 does not count a liveness row (ADR-225 section 4 amendment, AP-027; op=arm G3.7 H and op=luks-* G3 shared it until #9927 item 8 retired those verbs), and workspaces-luks-cutover.yml looks up its volume id; both read HCLOUD_TOKEN_READONLY alone, with no fall-back to the write token (ADR-241 D4, #9927 item 8b, #10664). During #6604 step 7 (2026-10-08) workspaces-luks-cutover.yml ALSO WRITES through this edge, once: its environment-gated `wipe` job, holding the Tier-B token from the infra-credentials loader, proves write capability with an idempotent labels PUT, then DETACHES and DELETES the retired plaintext volume (105149570) — only after the host zeroed and read it back, and only for the pinned id — while its preflight and the single-use workspaces-plaintext-forget.yml read the volume and web-1 (a presence proof: a 404 counted as gone only from a token that could see web-1 holding the LUKS volume 106443278). The `wipe` job and the forget workflow run from main, where they exist until PR #9348 merges (only after both have run), and that PR deletes them; the cutover workflow's remaining Hetzner calls through this edge are reads. Since #10138 git-data-cutover.yml's environment-gated `wipe` job (ADR-239 DL-2) READS through this edge (the server and volume identity, the volume's action history and the read-back, all with HCLOUD_TOKEN_READONLY and never a fall-back to the write token) and WRITES through it in two modes only: mode=wipe makes one detach and one DELETE, and mode=wipe_finish makes no detach call and at most one DELETE (none when the volume is already absent), each of the allow-listed plaintext volume soleur-git-data-store, named by the owner by id and checked against the API, with the Tier-B token from the infra-credentials loader reaching only those two steps; owner-named, environment-approved, and the only claim it makes about the end state is that the device was deleted at the provider API (a wipe_finish that finds the volume already absent claims only that it is absent, with the delete outcome in the origin run). From 2026-10-07 until its retirement on 2026-10-12 (#9372) web-host-reboot.yml's environment-gated `reboot` job also WROTE through this edge: one soft-reboot request (POST /servers/{id}/actions/reboot) for the allow-listed web-2 server only, never web-1, with the Tier-B token from the loader, dispatch-only; the workflow is deleted. Since #10540 inngest-key-rotate.yml (ADR-307) is a dispatch-only owner-authorised caller: its `guard` job resolves the ONE server named soleur-inngest at 10.0.1.40 and reads its action list with HCLOUD_TOKEN_READONLY alone, and its environment-gated `reboot` job WRITES through this edge exactly once per run, a soft-reboot request (POST /servers/{id}/actions/reboot) for that server only, with the Tier-B token from the infra-credentials loader reaching only that POST step (every later step runs under an exec env -i allow-list); the action status only means the ACPI request reached the guest, so the evidence of a restart is a new boot_id read from Better Stack, never this edge; no retry and never a hard reset (the earlier restart lever, restart-inngest-server.yml, terminates on web-1 and cannot reach this host). Other CI callers include op=backup create_image, the git-data rung-2 rehearsal (including a server reset), the #9175 inngest-provision forced-race rehearsal (Phase A births a NIC-less throwaway host, Phase B attaches it to the prod private net at 10.0.1.60, and a soft-reboot action proves the provisioning latch), drift and apply workflows, and every Terraform apply through the hcloud provider."
+},
+"2ztn95vs24l6j": {
+"technology": "HTTPS",
+"source": {
+"model": "platform.webapp.api"
+},
+"target": {
+"model": "platform.infra.supabase"
+},
+"id": "2ztn95vs24l6j",
+"title": "Auth and data; per-call audit_github_token_use write for every GitHub App-token use through the audited createGitHubAppClient factory (reads AND Workstream issue writes, Art. 30 PA-16, ADR-109); platform-owned synthetic traffic on the operator repo writes no audit row by design (the probe/drift-guard clients, cron mintInstallationToken callers, and the #8495 watchdog dispatch clock). Includes (#11637 PR-3c, migration 202, ADR-325 amendment 2026-12-15; dark at merge with FLAG_CREDENTIAL_BROKER=0 and empty tables) cold-dispatch B-1/B-11 admission via check_credential_broker_b1_admission (server/credential-broker/b1-store.ts, service-role SECURITY DEFINER RPC, zero reads when the flag reads off or reads on with web access off; also read when the flag is unreadable at mirror 1, where it can only refuse or keep today's path), Art. 15 self-serve DSAR SELECT on credential_broker_b1_personnel and credential_broker_b11_notices (dsar-export.ts), and Art. 17 erasure via erase_credential_broker_b1_b11_user (account-delete.ts step 5.17)"
 },
 "302q126dt0h5z": {
 "technology": "cloudflared (api.cftunnel.com tcp/443 bootstrap + outbound QUIC/HTTP2 udp+tcp/7844, TUNNEL_POST_QUANTUM=true)",
@@ -14778,7 +14778,7 @@
 "1mdu5fywiy7vj",
 "26o2bw5nwwss1",
 "2czt7iupzg7mb",
-"2xe2ynrbijwi1",
+"2ztn95vs24l6j",
 "8ff82copvnfq",
 "up6o3t6hh4oe"
 ],
@@ -24404,7 +24404,7 @@
 "parent": null,
 "relations": [
 "26o2bw5nwwss1",
-"2xe2ynrbijwi1",
+"2ztn95vs24l6j",
 "8ff82copvnfq"
 ],
 "color": "gray",
@@ -39606,7 +39606,7 @@
 "_stage": "layouted",
 "sourcePath": "views.c4",
 "description": {
-"txt": "Cold-dispatch B-1/B-11 admission, chain spawn, and one request from sandboxed git or gh to a GitHub inject host in a brokerLive session, including create-vend approval card emission (ADR-325 amendments 2026-12-11, 2026-12-15, 2026-12-26 and 2026-12-29, ADR-278 addendum 2026-12-11)."
+"txt": "Cold-dispatch B-1/B-11 admission, chain spawn, and one request from sandboxed git or gh to a GitHub inject host in a brokerLive session, including create-vend approval card emission. With an unreadable flag at mirror 1 the admission answer can only refuse or keep today's path (ADR-325 amendments 2026-12-11, 2026-12-15, 2026-12-26 and 2026-12-29, ADR-278 addendum 2026-12-11)."
 },
 "title": "Credential broker — flag-on GitHub request path (dynamic)",
 "id": "egressChainFlagOn",
@@ -39625,7 +39625,8 @@
 "step-11",
 "step-12",
 "step-13",
-"step-14"
+"step-14",
+"step-15"
 ],
 "autoLayout": {
 "direction": "TB"
@@ -39695,31 +39696,31 @@
 {
 "id": "step-02_target",
 "cx": 173,
-"cy": 420,
+"cy": 438,
 "height": 24,
 "type": "target",
 "position": "right"
 },
 {
-"id": "step-07_target",
+"id": "step-03_source",
 "cx": 173,
-"cy": 864,
-"height": 24,
-"type": "target",
-"position": "right"
-},
-{
-"id": "step-08_source",
-"cx": 173,
-"cy": 1014,
+"cy": 572,
 "height": 40,
 "type": "source",
 "position": "right"
 },
 {
+"id": "step-08_target",
+"cx": 173,
+"cy": 1034,
+"height": 24,
+"type": "target",
+"position": "right"
+},
+{
 "id": "step-09_source",
 "cx": 173,
-"cy": 1164,
+"cy": 1184,
 "height": 40,
 "type": "source",
 "position": "right"
@@ -39727,7 +39728,15 @@
 {
 "id": "step-10_source",
 "cx": 173,
-"cy": 1314,
+"cy": 1334,
+"height": 40,
+"type": "source",
+"position": "right"
+},
+{
+"id": "step-11_source",
+"cx": 173,
+"cy": 1484,
 "height": 40,
 "type": "source",
 "position": "right"
@@ -39752,7 +39761,7 @@
 {
 "id": "step-02_source",
 "cx": 178,
-"cy": 420,
+"cy": 438,
 "height": 40,
 "type": "source",
 "position": "left"
@@ -39760,16 +39769,41 @@
 ]
 },
 {
-"id": "platform.engine.claude",
+"id": "github",
 "x": 862,
+"y": 0,
+"width": 353,
+"height": 180,
+"ports": [
+{
+"id": "step-03_target",
+"cx": 177,
+"cy": 572,
+"height": 24,
+"type": "target",
+"position": "left"
+},
+{
+"id": "step-15_target",
+"cx": 177,
+"cy": 1910,
+"height": 24,
+"type": "target",
+"position": "right"
+}
+]
+},
+{
+"id": "platform.engine.claude",
+"x": 1295,
 "y": 0,
 "width": 320,
 "height": 180,
 "ports": [
 {
-"id": "step-03_source",
+"id": "step-04_source",
 "cx": 160,
-"cy": 536,
+"cy": 706,
 "height": 40,
 "type": "source",
 "position": "right"
@@ -39778,39 +39812,39 @@
 },
 {
 "id": "platform.webapp.egressForwarder",
-"x": 1262,
+"x": 1695,
 "y": 0,
 "width": 597,
 "height": 180,
 "ports": [
 {
-"id": "step-03_target",
+"id": "step-04_target",
 "cx": 299,
-"cy": 536,
+"cy": 706,
 "height": 24,
 "type": "target",
 "position": "left"
 },
 {
-"id": "step-04_source",
+"id": "step-05_source",
 "cx": 299,
-"cy": 558,
+"cy": 728,
 "height": 40,
 "type": "source",
 "position": "right"
 },
 {
-"id": "step-12_target",
+"id": "step-13_target",
 "cx": 299,
-"cy": 1438,
+"cy": 1608,
 "height": 24,
 "type": "target",
 "position": "right"
 },
 {
-"id": "step-13_source",
+"id": "step-14_source",
 "cx": 299,
-"cy": 1606,
+"cy": 1776,
 "height": 40,
 "type": "source",
 "position": "right"
@@ -39819,47 +39853,47 @@
 },
 {
 "id": "platform.webapp.egressInjector",
-"x": 1939,
+"x": 2372,
 "y": 0,
 "width": 366,
 "height": 180,
 "ports": [
 {
-"id": "step-04_target",
+"id": "step-05_target",
 "cx": 183,
-"cy": 558,
+"cy": 728,
 "height": 24,
 "type": "target",
 "position": "left"
 },
 {
-"id": "step-05_source",
-"cx": 183,
-"cy": 580,
-"height": 40,
-"type": "source",
-"position": "right"
-},
-{
 "id": "step-06_source",
 "cx": 183,
-"cy": 730,
+"cy": 750,
 "height": 40,
 "type": "source",
 "position": "right"
 },
 {
-"id": "step-11_target",
+"id": "step-07_source",
 "cx": 183,
-"cy": 1416,
+"cy": 900,
+"height": 40,
+"type": "source",
+"position": "right"
+},
+{
+"id": "step-12_target",
+"cx": 183,
+"cy": 1586,
 "height": 24,
 "type": "target",
 "position": "right"
 },
 {
-"id": "step-12_source",
+"id": "step-13_source",
 "cx": 183,
-"cy": 1438,
+"cy": 1608,
 "height": 40,
 "type": "source",
 "position": "left"
@@ -39868,47 +39902,47 @@
 },
 {
 "id": "platform.webapp.egressHook",
-"x": 2385,
+"x": 2818,
 "y": 0,
 "width": 370,
 "height": 180,
 "ports": [
 {
-"id": "step-05_target",
-"cx": 185,
-"cy": 580,
-"height": 24,
-"type": "target",
-"position": "left"
-},
-{
 "id": "step-06_target",
 "cx": 185,
-"cy": 730,
+"cy": 750,
 "height": 24,
 "type": "target",
 "position": "left"
 },
 {
-"id": "step-07_source",
+"id": "step-07_target",
 "cx": 185,
-"cy": 864,
+"cy": 900,
+"height": 24,
+"type": "target",
+"position": "left"
+},
+{
+"id": "step-08_source",
+"cx": 185,
+"cy": 1034,
 "height": 40,
 "type": "source",
 "position": "left"
 },
 {
-"id": "step-10_target",
+"id": "step-11_target",
 "cx": 185,
-"cy": 1314,
+"cy": 1484,
 "height": 24,
 "type": "target",
 "position": "left"
 },
 {
-"id": "step-11_source",
+"id": "step-12_source",
 "cx": 185,
-"cy": 1416,
+"cy": 1586,
 "height": 40,
 "type": "source",
 "position": "left"
@@ -39917,15 +39951,15 @@
 },
 {
 "id": "platform.infra.approvalStore",
-"x": 2835,
+"x": 3268,
 "y": -10,
 "width": 331,
 "height": 200,
 "ports": [
 {
-"id": "step-08_target",
+"id": "step-09_target",
 "cx": 166,
-"cy": 1024,
+"cy": 1194,
 "height": 24,
 "type": "target",
 "position": "left"
@@ -39934,15 +39968,15 @@
 },
 {
 "id": "platform.webapp.dashboard",
-"x": 3246,
+"x": 3679,
 "y": 0,
 "width": 324,
 "height": 180,
 "ports": [
 {
-"id": "step-09_target",
+"id": "step-10_target",
 "cx": 162,
-"cy": 1164,
+"cy": 1334,
 "height": 24,
 "type": "target",
 "position": "left"
@@ -39951,42 +39985,25 @@
 },
 {
 "id": "platform.infra.egressGw",
-"x": 3650,
+"x": 4083,
 "y": 0,
 "width": 350,
 "height": 180,
 "ports": [
 {
-"id": "step-13_target",
+"id": "step-14_target",
 "cx": 175,
-"cy": 1606,
+"cy": 1776,
 "height": 24,
 "type": "target",
 "position": "left"
 },
 {
-"id": "step-14_source",
+"id": "step-15_source",
 "cx": 175,
-"cy": 1628,
+"cy": 1910,
 "height": 40,
 "type": "source",
-"position": "right"
-}
-]
-},
-{
-"id": "github",
-"x": 4080,
-"y": 0,
-"width": 353,
-"height": 180,
-"ports": [
-{
-"id": "step-14_target",
-"cx": 177,
-"cy": 1628,
-"height": 24,
-"type": "target",
 "position": "left"
 }
 ]
@@ -40000,7 +40017,7 @@
 "targetHandle": "step-01_target",
 "labelBBox": {
 "width": 322,
-"height": 76
+"height": 94
 }
 },
 {
@@ -40008,8 +40025,8 @@
 "sourceHandle": "step-02_source",
 "targetHandle": "step-02_target",
 "labelBBox": {
-"width": 272,
-"height": 42
+"width": 281,
+"height": 60
 }
 },
 {
@@ -40017,7 +40034,7 @@
 "sourceHandle": "step-03_source",
 "targetHandle": "step-03_target",
 "labelBBox": {
-"width": 314,
+"width": 282,
 "height": 60
 }
 },
@@ -40026,8 +40043,8 @@
 "sourceHandle": "step-04_source",
 "targetHandle": "step-04_target",
 "labelBBox": {
-"width": 275,
-"height": 94
+"width": 314,
+"height": 60
 }
 },
 {
@@ -40035,8 +40052,8 @@
 "sourceHandle": "step-05_source",
 "targetHandle": "step-05_target",
 "labelBBox": {
-"width": 314,
-"height": 76
+"width": 275,
+"height": 94
 }
 },
 {
@@ -40045,7 +40062,7 @@
 "targetHandle": "step-06_target",
 "labelBBox": {
 "width": 314,
-"height": 60
+"height": 76
 }
 },
 {
@@ -40053,8 +40070,8 @@
 "sourceHandle": "step-07_source",
 "targetHandle": "step-07_target",
 "labelBBox": {
-"width": 288,
-"height": 76
+"width": 314,
+"height": 60
 }
 },
 {
@@ -40062,7 +40079,7 @@
 "sourceHandle": "step-08_source",
 "targetHandle": "step-08_target",
 "labelBBox": {
-"width": 282,
+"width": 288,
 "height": 76
 }
 },
@@ -40071,7 +40088,7 @@
 "sourceHandle": "step-09_source",
 "targetHandle": "step-09_target",
 "labelBBox": {
-"width": 299,
+"width": 282,
 "height": 76
 }
 },
@@ -40080,8 +40097,8 @@
 "sourceHandle": "step-10_source",
 "targetHandle": "step-10_target",
 "labelBBox": {
-"width": 282,
-"height": 28
+"width": 299,
+"height": 76
 }
 },
 {
@@ -40089,8 +40106,8 @@
 "sourceHandle": "step-11_source",
 "targetHandle": "step-11_target",
 "labelBBox": {
-"width": 287,
-"height": 94
+"width": 290,
+"height": 28
 }
 },
 {
@@ -40098,7 +40115,7 @@
 "sourceHandle": "step-12_source",
 "targetHandle": "step-12_target",
 "labelBBox": {
-"width": 304,
+"width": 287,
 "height": 94
 }
 },
@@ -40107,8 +40124,8 @@
 "sourceHandle": "step-13_source",
 "targetHandle": "step-13_target",
 "labelBBox": {
-"width": 297,
-"height": 60
+"width": 304,
+"height": 94
 }
 },
 {
@@ -40116,8 +40133,17 @@
 "sourceHandle": "step-14_source",
 "targetHandle": "step-14_target",
 "labelBBox": {
+"width": 297,
+"height": 60
+}
+},
+{
+"id": "step-15",
+"sourceHandle": "step-15_source",
+"targetHandle": "step-15_target",
+"labelBBox": {
 "width": 289,
-"height": 28
+"height": 29
 }
 }
 ],
@@ -40127,14 +40153,14 @@
 "x": 0,
 "y": 0,
 "width": 4433,
-"height": 1716
+"height": 1989
 }
 },
 "bounds": {
 "x": 0,
 "y": 0,
-"width": 3955,
-"height": 1355
+"width": 4384,
+"height": 1693
 },
 "nodes": [
 {
@@ -40144,13 +40170,14 @@
 "children": [],
 "inEdges": [
 "step-02",
-"step-07"
+"step-08"
 ],
 "outEdges": [
 "step-01",
-"step-08",
+"step-03",
 "step-09",
-"step-10"
+"step-10",
+"step-11"
 ],
 "title": "API Routes",
 "modelRef": "platform.webapp.api",
@@ -40167,7 +40194,7 @@
 "notation": "Container",
 "technology": "Next.js API",
 "kind": "container",
-"x": 883,
+"x": 1565,
 "y": 758,
 "width": 346,
 "height": 180,
@@ -40204,7 +40231,7 @@
 "notation": "Data store",
 "technology": "PostgreSQL",
 "kind": "database",
-"x": 45,
+"x": 476,
 "y": 1165,
 "width": 356,
 "height": 180,
@@ -40216,273 +40243,13 @@
 }
 },
 {
-"id": "platform.engine.claude",
-"parent": null,
-"level": 0,
-"children": [],
-"inEdges": [],
-"outEdges": [
-"step-03"
-],
-"title": "Agent Runtime",
-"modelRef": "platform.engine.claude",
-"shape": "rectangle",
-"color": "primary",
-"style": {
-"opacity": 15,
-"size": "md"
-},
-"description": {
-"txt": "Executes agent workflows with full orchestration tools"
-},
-"tags": [],
-"notation": "Container",
-"technology": "Claude Code",
-"kind": "container",
-"x": 2521,
-"y": 0,
-"width": 320,
-"height": 180,
-"labelBBox": {
-"x": 44,
-"y": 46,
-"width": 232,
-"height": 85
-}
-},
-{
-"id": "platform.webapp.egressForwarder",
-"parent": null,
-"level": 0,
-"children": [],
-"inEdges": [
-"step-03",
-"step-12"
-],
-"outEdges": [
-"step-04",
-"step-13"
-],
-"title": "Per-Dispatch Egress Forwarder",
-"modelRef": "platform.webapp.egressForwarder",
-"shape": "component",
-"color": "primary",
-"style": {
-"opacity": 15,
-"size": "md"
-},
-"description": {
-"txt": "Session-scoped bridge between the spawned-CLI env proxy (HTTP(S)_PROXY=http://<workspaceId>:<sessionToken>@127.0.0.1:<port>) and the egress gateway (ADR-278). Requires the session token inbound, injects workspaceId:token upstream. Lifetime-bound: dies with the dispatch; token file deleted at teardown or toggle-off (warm-path re-resolution). Spawn failure degrades the dispatch to zero-egress — never a dead config — mirrored to Sentry. The token never reaches the sandboxed child's env (SRT substitutes its own creds on the in-netns hop — measured, spec TR7 arm 3). In a brokerLive session (#11637 PR-3b2/PR-3c, ADR-325 amendments 2026-12-11 and 2026-12-15; dark at merge: FLAG_CREDENTIAL_BROKER=0, zero Flagsmith overrides, empty B-1/B-11 stores) the forwarder is spawned with stdin piped and armed by one stdin line after the chain is up (router-only and upstream-only credentials, inject host set, dead-chain text; accepted once, acknowledged, never in env or argv). Armed, it sends a CONNECT for the four GitHub inject hosts on :443 to the injector's loopback tunnel listener, holds every other tunnel's first bytes until the ClientHello and closes one whose SNI names an inject host, and sends a CONNECT carrying the upstream-only credential to the gateway. The first refused connect to the injector latches the inject route dead: inject hosts then get a 503 with the fixed dead-chain text, and other egress is unchanged (never a dead proxy, ADR-278 addendum 2026-12-11)"
-},
-"tags": [],
-"notation": "Component",
-"technology": "egress-forwarder.mjs — spawned per entitled dispatch inside the webapp dispatcher process, binds 127.0.0.1:0, ppid watchdog",
-"kind": "component",
-"x": 2382,
-"y": 362,
-"width": 597,
-"height": 180,
-"labelBBox": {
-"x": 38,
-"y": 20,
-"width": 522,
-"height": 138
-}
-},
-{
-"id": "platform.webapp.egressInjector",
-"parent": null,
-"level": 0,
-"children": [],
-"inEdges": [
-"step-04",
-"step-11"
-],
-"outEdges": [
-"step-05",
-"step-06",
-"step-12"
-],
-"title": "Per-Session iron-proxy Injector",
-"modelRef": "platform.webapp.egressInjector",
-"shape": "component",
-"color": "primary",
-"style": {
-"opacity": 15,
-"size": "md"
-},
-"description": {
-"txt": "Terminates TLS only for the four GitHub inject hosts, with the session's name-constrained CA, on a tunnel listener bound to 127.0.0.1. Transforms run grpc -> allowlist -> secrets: the hook decides each request (and the synthetic CONNECT) before a credential exists; the secrets stage swaps the session's stand-in, which only the hook's inject verdict writes into Authorization, for the session's scoped installation token (mode-0600 file in the tmpfs chain dir, read once, never refreshed), and only on the path rules of the session's repositories and on POST /graphql, which names none (#14892); for a GraphQL read it sends the body that the hook wrote; a forward verdict sends a read on without a credential (#11637 PR-3e, ADR-325 amendment 2026-12-26); max_request_body_bytes is the vend body cap plus one. Its upstream is the session's forwarder only, carrying the per-chain upstream-only credential. Its output is scrubbed of paths, queries and bodies before journald (verified end-to-end against real iron-proxy output in PR-3c Gate B-3 item 13(a), with RLIMIT_CORE=0 and zero heap/diagnostic flags per item 13(b)). Holds the session CA key, the token, the upstream-only credential and the hook client key; never the router-only credential or its verifier"
-},
-"tags": [],
-"notation": "Component",
-"technology": "iron-proxy v0.56.0 binary baked into the app image at /app/bin/egress-injector (pinned digest, cosign-verified and sha256-checked at release build, re-checked in the Dockerfile); spawned by the hook into its process group",
-"kind": "component",
-"x": 2111,
-"y": 758,
-"width": 366,
-"height": 180,
-"labelBBox": {
-"x": 38,
-"y": 20,
-"width": 290,
-"height": 138
-}
-},
-{
-"id": "platform.webapp.egressHook",
-"parent": null,
-"level": 0,
-"children": [],
-"inEdges": [
-"step-05",
-"step-06",
-"step-10"
-],
-"outEdges": [
-"step-07",
-"step-11"
-],
-"title": "Per-Session Transform Hook",
-"modelRef": "platform.webapp.egressHook",
-"shape": "component",
-"color": "primary",
-"style": {
-"opacity": 15,
-"size": "md"
-},
-"description": {
-"txt": "The only interception point running the broker core (createInterceptor through the iron-proxy adapter, ADR-325 amendment 2026-12-09). Admits a tunnel only when the synthetic CONNECT carries exactly one Proxy-Authorization whose SHA-256 equals the chain's router-credential verifier (constant-time), else an explicit REJECT. Checks a GraphQL query against a closed field table and the session's repositories, and answers with a query of its own, the only one sent on; GraphQL writes are refused (#14892, ADR-325 amendment 2026-12-29). Every core dependency is a request over its fd-3 socketpair to the dispatcher's production channelDepsFactory (server/credential-broker/channel-deps.ts, #11637 PR-3c; closed set, anything else ends the chain; concurrent in-flight requests capped at MAX_CHANNEL_IN_FLIGHT_REQUESTS=64 with immediate too_many_requests rejection without killing the chain; createVend carries the exact body text of a REST write, at most 64 KiB, and nothing returns it (#13872); it emits the Owner approval card via server/approval/vend-card-emit.ts from the exact hashed canonical object). Holds only the derived action-hash subkey and its mTLS server key, beside the verifier (memo section 15 item 2); no service-role key, pepper, Flagsmith key or token. Watched by the dispatcher's socketpair probe; its death or a missed probe ends the chain (token revoked, group killed, dir removed; Sentry egress-chain-dead)"
-},
-"tags": [],
-"notation": "Component",
-"technology": "Node bundle infra/egress-hook.mjs (--max-old-space-size=128), process-group leader, allowlisted env (PATH only); gRPC transform.v1 server over mTLS on a per-session unix socket",
-"kind": "component",
-"x": 2331,
-"y": 1165,
-"width": 370,
-"height": 180,
-"labelBBox": {
-"x": 38,
-"y": 19,
-"width": 294,
-"height": 138
-}
-},
-{
-"id": "platform.infra.approvalStore",
-"parent": null,
-"level": 0,
-"children": [],
-"inEdges": [
-"step-08"
-],
-"outEdges": [],
-"title": "Approval Requests",
-"modelRef": "platform.infra.approvalStore",
-"shape": "storage",
-"color": "primary",
-"style": {
-"opacity": 15,
-"size": "md"
-},
-"description": {
-"txt": "Durable, action-bound, single-use approval requests for eight gated agent tools (ADR-309, #4672) and, behind the credential-broker flag (off), for credential vends, where the row of a REST write holds the exact text of its body, at most 64 KiB (#13872); behind the approval-queue flag (default off in code, ON in production: ADR-309 addendum 2026-11-09). One row per exact action (action_sha256 over the full canonical input), forward-only status machine with write-once decision columns, 24 h expiry (1 h for a credential vend), canonical_action text scrubbed 30 days after the terminal state. Owner-only SELECT via RLS; no direct writes. The Owner decides only through the authenticated decide_approval RPC (actor from auth.uid()); every other RPC is service_role only. Nothing executes server-side on approve: a decision releases the agent's next identical call once."
-},
-"tags": [],
-"notation": "Data store",
-"technology": "Supabase (approval_request, mig 180)",
-"kind": "database",
-"x": 671,
-"y": 1155,
-"width": 331,
-"height": 200,
-"labelBBox": {
-"x": 18,
-"y": 29,
-"width": 296,
-"height": 138
-}
-},
-{
-"id": "platform.webapp.dashboard",
-"parent": null,
-"level": 0,
-"children": [],
-"inEdges": [
-"step-09"
-],
-"outEdges": [],
-"title": "Dashboard",
-"modelRef": "platform.webapp.dashboard",
-"shape": "browser",
-"color": "primary",
-"style": {
-"opacity": 15,
-"size": "md"
-},
-"description": {
-"txt": "Conversation UI, knowledge base viewer, session management"
-},
-"tags": [],
-"notation": "Container",
-"technology": "React, Next.js",
-"kind": "container",
-"x": 1113,
-"y": 1165,
-"width": 324,
-"height": 180,
-"labelBBox": {
-"x": 22,
-"y": 46,
-"width": 280,
-"height": 84
-}
-},
-{
-"id": "platform.infra.egressGw",
-"parent": null,
-"level": 0,
-"children": [],
-"inEdges": [
-"step-13"
-],
-"outEdges": [
-"step-14"
-],
-"title": "Agent Egress Gateway",
-"modelRef": "platform.infra.egressGw",
-"shape": "rectangle",
-"color": "primary",
-"style": {
-"opacity": 15,
-"size": "md"
-},
-"description": {
-"txt": "Standing outbound HTTPS chokepoint for ENTITLED hosted agent sessions only (feat-open-web-egress, #9534, ADR-278). The SDK sandbox's own domain filter is NOT a boundary under a proxy chain (spec TR7 — measured: it forwards upstream unfiltered), so this gateway is the load-bearing control: CONNECT-only, SSL_ports 443, proxy_auth REQUIRED (per-session tokens ro-mounted from /var/lib/soleur/egress-tokens — a file's existence IS the credential), DNS-pinned per request, file-backed dst deny-set (RFC1918/CGNAT/link-local/cluster-private/IPv6-local/v4-mapped/6to4 + cloud-metadata endpoints), JSON decision+close log. Belted by nftables chain SOLEUR-EGRESS-GW (iifname soleur-egress0, ct-state-new-scoped) and the standing default-drop for every other egress path. Fail-closed: gateway unreachable = no egress, same as before the feature"
-},
-"tags": [],
-"notation": "Container",
-"technology": "Squid CONNECT-only on dedicated docker bridge soleur-egress0 (172.31.100.2:8443)",
-"kind": "container",
-"x": 3432,
-"y": 758,
-"width": 350,
-"height": 180,
-"labelBBox": {
-"x": 18,
-"y": 20,
-"width": 314,
-"height": 138
-}
-},
-{
 "id": "github",
 "parent": null,
 "level": 0,
 "children": [],
 "inEdges": [
-"step-14"
+"step-03",
+"step-15"
 ],
 "outEdges": [],
 "title": "GitHub",
@@ -40501,7 +40268,7 @@
 ],
 "notation": "System",
 "kind": "system",
-"x": 3533,
+"x": 1531,
 "y": 1165,
 "width": 353,
 "height": 180,
@@ -40511,6 +40278,267 @@
 "width": 317,
 "height": 119
 }
+},
+{
+"id": "platform.engine.claude",
+"parent": null,
+"level": 0,
+"children": [],
+"inEdges": [],
+"outEdges": [
+"step-04"
+],
+"title": "Agent Runtime",
+"modelRef": "platform.engine.claude",
+"shape": "rectangle",
+"color": "primary",
+"style": {
+"opacity": 15,
+"size": "md"
+},
+"description": {
+"txt": "Executes agent workflows with full orchestration tools"
+},
+"tags": [],
+"notation": "Container",
+"technology": "Claude Code",
+"kind": "container",
+"x": 2192,
+"y": 0,
+"width": 320,
+"height": 180,
+"labelBBox": {
+"x": 44,
+"y": 46,
+"width": 232,
+"height": 85
+}
+},
+{
+"id": "platform.webapp.egressForwarder",
+"parent": null,
+"level": 0,
+"children": [],
+"inEdges": [
+"step-04",
+"step-13"
+],
+"outEdges": [
+"step-05",
+"step-14"
+],
+"title": "Per-Dispatch Egress Forwarder",
+"modelRef": "platform.webapp.egressForwarder",
+"shape": "component",
+"color": "primary",
+"style": {
+"opacity": 15,
+"size": "md"
+},
+"description": {
+"txt": "Session-scoped bridge between the spawned-CLI env proxy (HTTP(S)_PROXY=http://<workspaceId>:<sessionToken>@127.0.0.1:<port>) and the egress gateway (ADR-278). Requires the session token inbound, injects workspaceId:token upstream. Lifetime-bound: dies with the dispatch; token file deleted at teardown or toggle-off (warm-path re-resolution). Spawn failure degrades the dispatch to zero-egress — never a dead config — mirrored to Sentry. The token never reaches the sandboxed child's env (SRT substitutes its own creds on the in-netns hop — measured, spec TR7 arm 3). In a brokerLive session (#11637 PR-3b2/PR-3c, ADR-325 amendments 2026-12-11 and 2026-12-15; dark at merge: FLAG_CREDENTIAL_BROKER=0, zero Flagsmith overrides, empty B-1/B-11 stores) the forwarder is spawned with stdin piped and armed by one stdin line after the chain is up (router-only and upstream-only credentials, inject host set, dead-chain text; accepted once, acknowledged, never in env or argv). Armed, it sends a CONNECT for the four GitHub inject hosts on :443 to the injector's loopback tunnel listener, holds every other tunnel's first bytes until the ClientHello and closes one whose SNI names an inject host, and sends a CONNECT carrying the upstream-only credential to the gateway. The first refused connect to the injector latches the inject route dead: inject hosts then get a 503 with the fixed dead-chain text, and other egress is unchanged (never a dead proxy, ADR-278 addendum 2026-12-11)"
+},
+"tags": [],
+"notation": "Component",
+"technology": "egress-forwarder.mjs — spawned per entitled dispatch inside the webapp dispatcher process, binds 127.0.0.1:0, ppid watchdog",
+"kind": "component",
+"x": 2053,
+"y": 362,
+"width": 597,
+"height": 180,
+"labelBBox": {
+"x": 38,
+"y": 20,
+"width": 522,
+"height": 138
+}
+},
+{
+"id": "platform.webapp.egressInjector",
+"parent": null,
+"level": 0,
+"children": [],
+"inEdges": [
+"step-05",
+"step-12"
+],
+"outEdges": [
+"step-06",
+"step-07",
+"step-13"
+],
+"title": "Per-Session iron-proxy Injector",
+"modelRef": "platform.webapp.egressInjector",
+"shape": "component",
+"color": "primary",
+"style": {
+"opacity": 15,
+"size": "md"
+},
+"description": {
+"txt": "Terminates TLS only for the four GitHub inject hosts, with the session's name-constrained CA, on a tunnel listener bound to 127.0.0.1. Transforms run grpc -> allowlist -> secrets: the hook decides each request (and the synthetic CONNECT) before a credential exists; the secrets stage swaps the session's stand-in, which only the hook's inject verdict writes into Authorization, for the session's scoped installation token (mode-0600 file in the tmpfs chain dir, read once, never refreshed), and only on the path rules of the session's repositories and on POST /graphql, which names none (#14892); for a GraphQL read it sends the body that the hook wrote; a forward verdict sends a read on without a credential (#11637 PR-3e, ADR-325 amendment 2026-12-26); max_request_body_bytes is the vend body cap plus one. Its upstream is the session's forwarder only, carrying the per-chain upstream-only credential. Its output is scrubbed of paths, queries and bodies before journald (verified end-to-end against real iron-proxy output in PR-3c Gate B-3 item 13(a), with RLIMIT_CORE=0 and zero heap/diagnostic flags per item 13(b)). Holds the session CA key, the token, the upstream-only credential and the hook client key; never the router-only credential or its verifier"
+},
+"tags": [],
+"notation": "Component",
+"technology": "iron-proxy v0.56.0 binary baked into the app image at /app/bin/egress-injector (pinned digest, cosign-verified and sha256-checked at release build, re-checked in the Dockerfile); spawned by the hook into its process group",
+"kind": "component",
+"x": 2556,
+"y": 758,
+"width": 366,
+"height": 180,
+"labelBBox": {
+"x": 38,
+"y": 20,
+"width": 290,
+"height": 138
+}
+},
+{
+"id": "platform.webapp.egressHook",
+"parent": null,
+"level": 0,
+"children": [],
+"inEdges": [
+"step-06",
+"step-07",
+"step-11"
+],
+"outEdges": [
+"step-08",
+"step-12"
+],
+"title": "Per-Session Transform Hook",
+"modelRef": "platform.webapp.egressHook",
+"shape": "component",
+"color": "primary",
+"style": {
+"opacity": 15,
+"size": "md"
+},
+"description": {
+"txt": "The only interception point running the broker core (createInterceptor through the iron-proxy adapter, ADR-325 amendment 2026-12-09). Admits a tunnel only when the synthetic CONNECT carries exactly one Proxy-Authorization whose SHA-256 equals the chain's router-credential verifier (constant-time), else an explicit REJECT. Checks a GraphQL query against a closed field table and the session's repositories, and answers with a query of its own, the only one sent on; GraphQL writes are refused (#14892, ADR-325 amendment 2026-12-29). Every core dependency is a request over its fd-3 socketpair to the dispatcher's production channelDepsFactory (server/credential-broker/channel-deps.ts, #11637 PR-3c; closed set, anything else ends the chain; concurrent in-flight requests capped at MAX_CHANNEL_IN_FLIGHT_REQUESTS=64 with immediate too_many_requests rejection without killing the chain; createVend carries the exact body text of a REST write, at most 64 KiB, and nothing returns it (#13872); it emits the Owner approval card via server/approval/vend-card-emit.ts from the exact hashed canonical object). Holds only the derived action-hash subkey and its mTLS server key, beside the verifier (memo section 15 item 2); no service-role key, pepper, Flagsmith key or token. Watched by the dispatcher's socketpair probe; its death or a missed probe ends the chain (token revoked, group killed, dir removed; Sentry egress-chain-dead)"
+},
+"tags": [],
+"notation": "Component",
+"technology": "Node bundle infra/egress-hook.mjs (--max-old-space-size=128), process-group leader, allowlisted env (PATH only); gRPC transform.v1 server over mTLS on a per-session unix socket",
+"kind": "component",
+"x": 3193,
+"y": 1165,
+"width": 370,
+"height": 180,
+"labelBBox": {
+"x": 38,
+"y": 19,
+"width": 294,
+"height": 138
+}
+},
+{
+"id": "platform.infra.approvalStore",
+"parent": null,
+"level": 0,
+"children": [],
+"inEdges": [
+"step-09"
+],
+"outEdges": [],
+"title": "Approval Requests",
+"modelRef": "platform.infra.approvalStore",
+"shape": "storage",
+"color": "primary",
+"style": {
+"opacity": 15,
+"size": "md"
+},
+"description": {
+"txt": "Durable, action-bound, single-use approval requests for eight gated agent tools (ADR-309, #4672) and, behind the credential-broker flag (off), for credential vends, where the row of a REST write holds the exact text of its body, at most 64 KiB (#13872); behind the approval-queue flag (default off in code, ON in production: ADR-309 addendum 2026-11-09). One row per exact action (action_sha256 over the full canonical input), forward-only status machine with write-once decision columns, 24 h expiry (1 h for a credential vend), canonical_action text scrubbed 30 days after the terminal state. Owner-only SELECT via RLS; no direct writes. The Owner decides only through the authenticated decide_approval RPC (actor from auth.uid()); every other RPC is service_role only. Nothing executes server-side on approve: a decision releases the agent's next identical call once."
+},
+"tags": [],
+"notation": "Data store",
+"technology": "Supabase (approval_request, mig 180)",
+"kind": "database",
+"x": 1995,
+"y": 1155,
+"width": 331,
+"height": 200,
+"labelBBox": {
+"x": 18,
+"y": 29,
+"width": 296,
+"height": 138
+}
+},
+{
+"id": "platform.webapp.dashboard",
+"parent": null,
+"level": 0,
+"children": [],
+"inEdges": [
+"step-10"
+],
+"outEdges": [],
+"title": "Dashboard",
+"modelRef": "platform.webapp.dashboard",
+"shape": "browser",
+"color": "primary",
+"style": {
+"opacity": 15,
+"size": "md"
+},
+"description": {
+"txt": "Conversation UI, knowledge base viewer, session management"
+},
+"tags": [],
+"notation": "Container",
+"technology": "React, Next.js",
+"kind": "container",
+"x": 1097,
+"y": 1165,
+"width": 324,
+"height": 180,
+"labelBBox": {
+"x": 22,
+"y": 46,
+"width": 280,
+"height": 84
+}
+},
+{
+"id": "platform.infra.egressGw",
+"parent": null,
+"level": 0,
+"children": [],
+"inEdges": [
+"step-14"
+],
+"outEdges": [
+"step-15"
+],
+"title": "Agent Egress Gateway",
+"modelRef": "platform.infra.egressGw",
+"shape": "rectangle",
+"color": "primary",
+"style": {
+"opacity": 15,
+"size": "md"
+},
+"description": {
+"txt": "Standing outbound HTTPS chokepoint for ENTITLED hosted agent sessions only (feat-open-web-egress, #9534, ADR-278). The SDK sandbox's own domain filter is NOT a boundary under a proxy chain (spec TR7 — measured: it forwards upstream unfiltered), so this gateway is the load-bearing control: CONNECT-only, SSL_ports 443, proxy_auth REQUIRED (per-session tokens ro-mounted from /var/lib/soleur/egress-tokens — a file's existence IS the credential), DNS-pinned per request, file-backed dst deny-set (RFC1918/CGNAT/link-local/cluster-private/IPv6-local/v4-mapped/6to4 + cloud-metadata endpoints), JSON decision+close log. Belted by nftables chain SOLEUR-EGRESS-GW (iifname soleur-egress0, ct-state-new-scoped) and the standing default-drop for every other egress path. Fail-closed: gateway unreachable = no egress, same as before the feature"
+},
+"tags": [],
+"notation": "Container",
+"technology": "Squid CONNECT-only on dedicated docker bridge soleur-egress0 (172.31.100.2:8443)",
+"kind": "container",
+"x": 0,
+"y": 1513,
+"width": 350,
+"height": 180,
+"labelBBox": {
+"x": 18,
+"y": 20,
+"width": 314,
+"height": 138
+}
 }
 ],
 "edges": [
@@ -40518,47 +40546,47 @@
 "id": "step-01",
 "source": "platform.webapp.api",
 "target": "platform.infra.supabase",
-"label": "Cold dispatch (flag & web access ON): \ncheck_credential_broker_b1_admission RPC \n(B-1 workspace/personnel/repo allowlists \n+ B-11 notice b11-v4)",
+"label": "Cold dispatch (flag & web ON, or flag \nunreadable at mirror 1): \ncheck_credential_broker_b1_admission RPC \n(B-1 workspace/personnel/repo allowlists \n+ B-11 notice b11-v4)",
 "points": [
 [
-883,
-862
+1565,
+857
 ],
 [
-603,
-884
+1237,
+874
 ],
 [
-75,
-934
+548,
+918
 ],
 [
-19,
+477,
 998
 ],
 [
--26,
-1051
+433,
+1048
 ],
 [
-18,
-1112
+472,
+1109
 ],
 [
-77,
-1161
+525,
+1159
 ]
 ],
 "labelBBox": {
-"x": 28,
-"y": 1011,
+"x": 486,
+"y": 1002,
 "width": 306,
-"height": 68
+"height": 86
 },
 "parent": null,
 "relations": [
 "26o2bw5nwwss1",
-"2xe2ynrbijwi1",
+"2ztn95vs24l6j",
 "8ff82copvnfq"
 ],
 "color": "gray",
@@ -40571,42 +40599,42 @@
 "id": "step-02",
 "source": "platform.infra.supabase",
 "target": "platform.webapp.api",
-"label": "Admit (or closed-set refusal; zero DB \nreads when flag or web access is off)",
+"label": "Admit (or closed-set refusal; zero DB \nreads when the flag reads off, or reads \non with web access off)",
 "points": [
 [
-873,
-879
+1555,
+866
 ],
 [
-765,
-902
+1404,
+884
 ],
 [
-629,
-939
+1188,
+922
 ],
 [
-518,
+1013,
 998
 ],
 [
-438,
-1041
+919,
+1040
 ],
 [
-361,
-1109
+824,
+1108
 ],
 [
-306,
+756,
 1164
 ]
 ],
 "labelBBox": {
-"x": 527,
-"y": 1028,
-"width": 256,
-"height": 34
+"x": 1023,
+"y": 1019,
+"width": 265,
+"height": 52
 },
 "dir": "back",
 "parent": null,
@@ -40619,29 +40647,83 @@
 },
 {
 "id": "step-03",
+"source": "platform.webapp.api",
+"target": "github",
+"label": "Once admitted: read the repository's \ndefault branch; unknown refuses every \npush of the session (#14893)",
+"points": [
+[
+1723,
+938
+],
+[
+1720,
+958
+],
+[
+1717,
+979
+],
+[
+1716,
+998
+],
+[
+1711,
+1050
+],
+[
+1709,
+1107
+],
+[
+1708,
+1154
+]
+],
+"labelBBox": {
+"x": 1725,
+"y": 1019,
+"width": 266,
+"height": 52
+},
+"parent": null,
+"relations": [
+"12uwtp6e65sao",
+"21oqpwt1wvybl",
+"2axhi21i3tbah",
+"3oaf62trhloqp"
+],
+"color": "gray",
+"line": "dashed",
+"head": "normal",
+"tags": [],
+"astPath": "/steps@2"
+},
+{
+"id": "step-04",
 "source": "platform.engine.claude",
 "target": "platform.webapp.egressForwarder",
 "label": "CONNECT github.com:443 with the session \ncredential",
 "points": [
 [
-2681,
+2352,
 180
 ],
 [
-2681,
+2352,
 232
 ],
 [
-2681,
+2352,
 298
 ],
 [
-2681,
+2352,
 352
 ]
 ],
 "labelBBox": {
-"x": 2690,
+"x": 2361,
 "y": 244,
 "width": 298,
 "height": 52
@@ -40655,45 +40737,45 @@
 "head": "normal",
 "tags": [],
 "technology": "HTTP CONNECT on container loopback",
-"astPath": "/steps@2"
+"astPath": "/steps@3"
 },
 {
-"id": "step-04",
+"id": "step-05",
 "source": "platform.webapp.egressForwarder",
 "target": "platform.webapp.egressInjector",
 "label": "Armed inject route: CONNECT to the \ntunnel listener with the router-only \ncredential",
 "points": [
 [
-2382,
-513
+2318,
+542
 ],
 [
-2339,
-534
+2305,
+592
 ],
 [
-2300,
-563
+2299,
+654
 ],
 [
-2273,
-602
+2331,
+698
 ],
 [
-2243,
-644
+2380,
+769
 ],
 [
-2246,
-700
+2466,
+806
 ],
 [
-2257,
-748
+2546,
+826
 ]
 ],
 "labelBBox": {
-"x": 2282,
+"x": 2340,
 "y": 606,
 "width": 259,
 "height": 86
@@ -40707,112 +40789,60 @@
 "head": "normal",
 "tags": [],
 "technology": "HTTP CONNECT over loopback TCP (127.0.0.1)",
-"astPath": "/steps@3"
-},
-{
-"id": "step-05",
-"source": "platform.webapp.egressInjector",
-"target": "platform.webapp.egressHook",
-"label": "Synthetic CONNECT: the hook checks the \nrouter-credential verifier",
-"points": [
-[
-2111,
-858
-],
-[
-1873,
-875
-],
-[
-1504,
-929
-],
-[
-1642,
-1094
-],
-[
-1727,
-1196
-],
-[
-2091,
-1233
-],
-[
-2321,
-1246
-]
-],
-"labelBBox": {
-"x": 1651,
-"y": 1011,
-"width": 298,
-"height": 68
-},
-"parent": null,
-"relations": [
-"e2p6dfbebzib"
-],
-"color": "gray",
-"line": "dashed",
-"head": "normal",
-"tags": [],
-"technology": "gRPC transform.v1 over mTLS (per-session roots), per-session unix socket",
 "astPath": "/steps@4"
 },
 {
 "id": "step-06",
 "source": "platform.webapp.egressInjector",
 "target": "platform.webapp.egressHook",
-"label": "The decrypted request",
+"label": "Synthetic CONNECT: the hook checks the \nrouter-credential verifier",
 "points": [
 [
-2118,
-938
+2556,
+937
 ],
 [
-2098,
-956
+2535,
+955
 ],
 [
-2080,
-976
+2517,
+975
 ],
 [
-2068,
+2504,
 998
 ],
 [
-2048,
+2483,
 1036
 ],
 [
-2043,
-1060
+2477,
+1062
 ],
 [
-2068,
+2504,
 1094
 ],
 [
-2125,
-1176
+2589,
+1196
 ],
 [
-2228,
-1216
+2952,
+1233
 ],
 [
-2321,
-1235
+3183,
+1246
 ]
 ],
 "labelBBox": {
-"x": 2077,
-"y": 1019,
+"x": 2513,
+"y": 1011,
 "width": 298,
-"height": 52
+"height": 68
 },
 "parent": null,
 "relations": [
@@ -40827,41 +40857,105 @@
 },
 {
 "id": "step-07",
+"source": "platform.webapp.egressInjector",
+"target": "platform.webapp.egressHook",
+"label": "The decrypted request",
+"points": [
+[
+2800,
+938
+],
+[
+2843,
+999
+],
+[
+2899,
+1072
+],
+[
+2930,
+1094
+],
+[
+3005,
+1148
+],
+[
+3100,
+1186
+],
+[
+3183,
+1210
+]
+],
+"labelBBox": {
+"x": 2939,
+"y": 1019,
+"width": 298,
+"height": 52
+},
+"parent": null,
+"relations": [
+"e2p6dfbebzib"
+],
+"color": "gray",
+"line": "dashed",
+"head": "normal",
+"tags": [],
+"technology": "gRPC transform.v1 over mTLS (per-session roots), per-session unix socket",
+"astPath": "/steps@6"
+},
+{
+"id": "step-08",
 "source": "platform.webapp.egressHook",
 "target": "platform.webapp.api",
 "label": "Flag and strict web-access re-reads; for \na write, list-live and consume (or \ncreate-vend), capped at 64 in-flight",
 "points": [
 [
-1239,
-865
+1921,
+873
 ],
 [
-1597,
-896
+2076,
+892
 ],
 [
-2356,
-965
+2303,
+919
 ],
 [
-2402,
+2501,
+938
+],
+[
+2586,
+947
+],
+[
+3195,
+949
+],
+[
+3264,
 998
 ],
 [
-2456,
-1038
+3319,
+1037
 ],
 [
-2485,
-1108
+3347,
+1107
 ],
 [
-2500,
+3362,
 1165
 ]
 ],
 "labelBBox": {
-"x": 2483,
+"x": 3346,
 "y": 1011,
 "width": 272,
 "height": 68
@@ -40876,96 +40970,47 @@
 "head": "normal",
 "tags": [],
 "technology": "Framed JSON over an fd-3 socketpair",
-"astPath": "/steps@6"
-},
-{
-"id": "step-08",
-"source": "platform.webapp.api",
-"target": "platform.infra.approvalStore",
-"label": "listLive (binding.conversationId + \ncredential-vend), consumeApproval, or \nallowlist-checked canonical \ncreate_vend_approval_request",
-"points": [
-[
-886,
-938
-],
-[
-866,
-955
-],
-[
-849,
-976
-],
-[
-837,
-998
-],
-[
-814,
-1042
-],
-[
-811,
-1096
-],
-[
-815,
-1143
-]
-],
-"labelBBox": {
-"x": 846,
-"y": 1011,
-"width": 266,
-"height": 68
-},
-"parent": null,
-"relations": [],
-"color": "gray",
-"line": "dashed",
-"head": "normal",
-"tags": [],
 "astPath": "/steps@7"
 },
 {
 "id": "step-09",
 "source": "platform.webapp.api",
-"target": "platform.webapp.dashboard",
-"label": "On pending createVend: emit Owner WS \napproval_request card \n(vend-card-emit.ts, agentWaiting: \nfalse); on consume: live consumed status",
+"target": "platform.infra.approvalStore",
+"label": "listLive (binding.conversationId + \ncredential-vend), consumeApproval, or \nallowlist-checked canonical \ncreate_vend_approval_request",
 "points": [
 [
-1106,
-938
+1911,
+922
 ],
 [
-1117,
-958
+1949,
+943
 ],
 [
-1129,
-979
+1987,
+968
 ],
 [
-1139,
+2018,
 998
 ],
 [
-1167,
-1050
+2060,
+1039
 ],
 [
-1198,
-1108
+2093,
+1095
 ],
 [
-1224,
-1156
+2117,
+1144
 ]
 ],
 "labelBBox": {
-"x": 1197,
+"x": 2099,
 "y": 1011,
-"width": 283,
+"width": 266,
 "height": 68
 },
 "parent": null,
@@ -40979,55 +41024,43 @@
 {
 "id": "step-10",
 "source": "platform.webapp.api",
-"target": "platform.webapp.egressHook",
-"label": "Answers, inside one revocation budget",
+"target": "platform.webapp.dashboard",
+"label": "On pending createVend: emit Owner WS \napproval_request card \n(vend-card-emit.ts, agentWaiting: \nfalse); on consume: live consumed status",
 "points": [
 [
-1229,
-865
+1565,
+895
 ],
 [
-1428,
-883
+1504,
+919
 ],
 [
-1766,
-914
+1437,
+952
 ],
 [
-2056,
-938
-],
-[
-2137,
-945
-],
-[
-2731,
-939
-],
-[
-2786,
+1387,
 998
 ],
 [
-2838,
-1055
+1342,
+1041
 ],
 [
-2783,
-1114
+1310,
+1103
 ],
 [
-2710,
-1161
+1290,
+1155
 ]
 ],
 "labelBBox": {
-"x": 2816,
-"y": 1034,
-"width": 266,
-"height": 20
+"x": 1396,
+"y": 1011,
+"width": 283,
+"height": 68
 },
 "parent": null,
 "relations": [],
@@ -41039,41 +41072,102 @@
 },
 {
 "id": "step-11",
+"source": "platform.webapp.api",
+"target": "platform.webapp.egressHook",
+"label": "Answers, inside one revocation budget",
+"points": [
+[
+1911,
+873
+],
+[
+2065,
+893
+],
+[
+2298,
+921
+],
+[
+2501,
+938
+],
+[
+2565,
+944
+],
+[
+3604,
+952
+],
+[
+3648,
+998
+],
+[
+3701,
+1054
+],
+[
+3646,
+1114
+],
+[
+3572,
+1161
+]
+],
+"labelBBox": {
+"x": 3678,
+"y": 1034,
+"width": 274,
+"height": 20
+},
+"parent": null,
+"relations": [],
+"color": "gray",
+"line": "dashed",
+"head": "normal",
+"tags": [],
+"astPath": "/steps@10"
+},
+{
+"id": "step-12",
 "source": "platform.webapp.egressHook",
 "target": "platform.webapp.egressInjector",
 "label": "Verdict: CONTINUE with a rewritten \nrequest (inject: the stand-in in \nAuthorization, and for a GraphQL read \nthe hook's own query; forward: no \ncredential) or REJECT (refusal text)",
 "points": [
 [
-2488,
-853
+2933,
+857
 ],
 [
-2725,
-862
+3283,
+873
 ],
 [
-3107,
-893
+3992,
+915
 ],
 [
-3196,
+4066,
 998
 ],
 [
-3343,
-1171
+4219,
+1170
 ],
 [
-2949,
-1227
+3815,
+1226
 ],
 [
-2701,
+3563,
 1245
 ]
 ],
 "labelBBox": {
-"x": 3237,
+"x": 4109,
 "y": 1002,
 "width": 271,
 "height": 86
@@ -41085,45 +41179,45 @@
 "line": "dashed",
 "head": "normal",
 "tags": [],
-"astPath": "/steps@10"
+"astPath": "/steps@11"
 },
 {
-"id": "step-12",
+"id": "step-13",
 "source": "platform.webapp.egressInjector",
 "target": "platform.webapp.egressForwarder",
 "label": "Stand-in swapped for the token on the \nsession's own paths and POST /graphql, \ninject only; upstream CONNECT with the \nupstream-only credential",
 "points": [
 [
-2652,
-552
+2560,
+548
 ],
 [
-2633,
-600
+2584,
+564
 ],
 [
 2606,
-657
+582
 ],
 [
-2567,
-698
+2625,
+602
 ],
 [
-2542,
-726
+2666,
+646
 ],
 [
-2510,
-749
+2695,
+708
 ],
 [
-2477,
-769
+2713,
+759
 ]
 ],
 "labelBBox": {
-"x": 2637,
+"x": 2695,
 "y": 606,
 "width": 288,
 "height": 86
@@ -41138,34 +41232,46 @@
 "head": "normal",
 "tags": [],
 "technology": "HTTP CONNECT over loopback TCP (127.0.0.1)",
-"astPath": "/steps@11"
+"astPath": "/steps@12"
 },
 {
-"id": "step-13",
+"id": "step-14",
 "source": "platform.webapp.egressForwarder",
 "target": "platform.infra.egressGw",
 "label": "CONNECT tunnel",
 "points": [
 [
-2890,
+2054,
+482
+],
+[
+1505,
 542
 ],
 [
-3050,
-610
+372,
+699
 ],
 [
-3269,
-704
+137,
+998
 ],
 [
-3423,
-769
+23,
+1144
+],
+[
+84,
+1374
+],
+[
+133,
+1504
 ]
 ],
 "labelBBox": {
-"x": 3263,
-"y": 623,
+"x": 146,
+"y": 1019,
 "width": 281,
 "height": 52
 },
@@ -41178,37 +41284,50 @@
 "head": "normal",
 "tags": [],
 "technology": "CONNECT over soleur-egress0 (private bridge)",
-"astPath": "/steps@12"
+"astPath": "/steps@13"
 },
 {
-"id": "step-14",
+"id": "step-15",
 "source": "platform.infra.egressGw",
 "target": "github",
 "label": "Re-encrypted request to the inject host",
 "points": [
 [
-3630,
-938
+1522,
+1339
 ],
 [
-3646,
-1002
+1507,
+1345
 ],
 [
-3668,
-1089
+1491,
+1350
 ],
 [
-3685,
-1155
+1476,
+1355
+],
+[
+1082,
+1475
+],
+[
+603,
+1548
+],
+[
+350,
+1581
 ]
 ],
 "labelBBox": {
-"x": 3677,
-"y": 1034,
+"x": 1241,
+"y": 1421,
 "width": 273,
-"height": 20
+"height": 21
 },
+"dir": "back",
 "parent": null,
 "relations": [
 "1ufoog5hecr2k",
@@ -41218,7 +41337,7 @@
 "line": "dashed",
 "head": "normal",
 "tags": [],
-"astPath": "/steps@13"
+"astPath": "/steps@14"
 }
 ]
 },

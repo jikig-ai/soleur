@@ -106,8 +106,9 @@ describe("quiet-window gate ordering, tracking, WARN levels, and fail-closed wir
     const setupGate = idx(setup, 'await quietWindowRefusal("repo-setup", user.id)');
     expect(setupTrack).toBeGreaterThan(0);
     expect(setupTrack).toBeLessThan(setupGate);
-    expect(setup).toMatch(/\.finally\(\(\) => \{\s*releaseStart\(\);/);
-    expect(setup).toMatch(/finally\s*\{\s*if \(!handedOffToBackground\) releaseStart\(\);/);
+    // Both releases together (#14806): the start that is tracked, and the hold on the workspace's folder.
+    expect(setup).toMatch(/\.finally\(\(\) => \{\s*releaseProvision\(\);\s*releaseStart\(\);\s*\}\);/);
+    expect(setup).toMatch(/finally\s*\{\s*if \(!handedOffToBackground\) \{\s*releaseProvision\(\);\s*releaseStart\(\);\s*\}/);
 
     const create = code("app/api/repo/create/route.ts");
     const createTrack = idx(create, "const releaseStart = trackSessionStart();");
@@ -188,6 +189,8 @@ describe("quiet-window gate ordering, tracking, WARN levels, and fail-closed wir
       ["server/ws-handler.ts", /await newAgentSessionsRefused\(\{ observe: true, userId \}\)/g, 1],
       ["server/cc-dispatcher.ts", /await newAgentSessionsRefused\(\{ observe: true, userId \}\)/g, 1],
       ["server/quiet-window-http.ts", /await newAgentSessionsRefused\(\{ userId \}\)/g, 1],
+      // A warm turn whose leftover copy is replaced starts a new session (#14806).
+      ["server/stale-workspace-copy.ts", /refuse: \(\) => newAgentSessionsRefused\(\{ userId \}\)/g, 1],
     ];
     for (const [f, re, n] of gates) {
       expect(code(f).match(re) ?? [], `${f} ${re}`).toHaveLength(n);
@@ -197,6 +200,7 @@ describe("quiet-window gate ordering, tracking, WARN levels, and fail-closed wir
       "server/agent-runner.ts",
       "server/ws-handler.ts",
       "server/quiet-window-http.ts",
+      "server/stale-workspace-copy.ts",
     ]) {
       expect(code(f), f).not.toMatch(/newAgentSessionsRefused\(\s*\)/);
     }
@@ -211,6 +215,7 @@ describe("quiet-window gate ordering, tracking, WARN levels, and fail-closed wir
       "server/cc-dispatcher.ts": 2,
       "server/quiet-window-http.ts": 1,
       "server/quiet-window.ts": 1,
+      "server/stale-workspace-copy.ts": 1,
       "server/ws-handler.ts": 2,
     };
     const found: Record<string, number> = {};
@@ -249,7 +254,7 @@ describe("quiet-window gate ordering, tracking, WARN levels, and fail-closed wir
   it("every quiet-window breadcrumb logs at WARN (never info/debug/trace) with exact per-file counts and hashed user id only", () => {
     const expectedPerFile: Record<string, number> = {
       "server/agent-runner.ts": 2,
-      "server/cc-dispatcher.ts": 1,
+      "server/cc-dispatcher.ts": 2,
       "server/auto-sync-trigger.ts": 2,
       "server/quiet-window-http.ts": 2,
       "server/ws-handler.ts": 3,

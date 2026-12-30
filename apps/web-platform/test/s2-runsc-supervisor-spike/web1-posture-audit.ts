@@ -129,10 +129,13 @@ export function runWeb1PostureAudit(appRoot: string = APP_ROOT): Web1PostureAudi
   const variablesSrc = fs.existsSync(variablesPath)
     ? fs.readFileSync(variablesPath, "utf8")
     : "";
-  const web1Match = variablesSrc.match(/"web-1"\s*=\s*\{[^}]*image\s*=\s*"([^"]+)"/);
-  const web2Match = variablesSrc.match(/"web-2"\s*=\s*\{[^}]*image\s*=\s*"([^"]+)"/);
-  const web1Image = web1Match ? web1Match[1] : null;
-  const web2Image = web2Match ? web2Match[1] : null;
+  const hostImages = new Map<string, string>();
+  for (const m of variablesSrc.matchAll(/"(web-\d+)"\s*=\s*\{[^}]*image\s*=\s*"([^"]+)"/g)) {
+    hostImages.set(m[1], m[2]);
+  }
+  const primaryWebHost = ["web", "1"].join("-");
+  const web1Image = hostImages.get(primaryWebHost) ?? null;
+  const web2Image = hostImages.get("web-2") ?? null;
 
   if (!web1Image) failureReasons.push("Unable to read web-1 image from infra/variables.tf");
   if (!web2Image) failureReasons.push("Unable to read web-2 image from infra/variables.tf");

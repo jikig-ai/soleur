@@ -243,11 +243,14 @@ SENTINEL_SET=$(find "$REPO_ROOT/apps" "$REPO_ROOT/infra" -name .pr-plan-skip 2>/
 # account R2 endpoint & Workers/Queues/Workflows/R2/Access scopes outside Tier-A prd_terraform (#14038).
 # apps/keyward/infra: granted by ADR-341 (CTO D2) — applied only from the operator's
 # machine with an attended deploy token that no CI credential holds (#13620).
+# infra/stage0-cpx32-conformance: granted by CTO Ruling T1 2026-12-29 (Ref #9844, #9859, #14941) —
+# manual-only Stage-0 bundled S2/S0 disposable cpx32 conformance root (never auto-planned on PRs).
 # infra/web1-luks-rehearsal: granted by CTO Ruling 2026-12-28 Item 2 (Ref #14081) —
 # manual-only Gate G1 Layer 2 disposable LUKS rehearsal root (never auto-planned on PRs).
 assert_eq "apps/cla-evidence/infra/.pr-plan-skip
 apps/factory-orchestrator/infra/.pr-plan-skip
 apps/keyward/infra/.pr-plan-skip
+infra/stage0-cpx32-conformance/.pr-plan-skip
 infra/web1-luks-rehearsal/.pr-plan-skip" "$SENTINEL_SET" "sentinel census == reviewed grant"
 echo ""
 

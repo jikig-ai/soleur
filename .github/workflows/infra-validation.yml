@@ -175,6 +175,12 @@ on:
       - "tests/scripts/lib/web1-luks-rehearsal-gate.sh"
       - "tests/scripts/test-web1-luks-rehearsal-plan-shape.sh"
       - "tests/scripts/test-web1-luks-rehearsal-workflow.sh"
+      # (Ref #9844, #9859, #14941) Disposable Stage-0 bundled S2/S0 cpx32 conformance workflow, plan-shape guard, and offline suites.
+      - ".github/workflows/stage0-cpx32-conformance.yml"
+      - "scripts/stage0-cpx32-conformance-plan-shape.sh"
+      - "tests/scripts/lib/stage0-cpx32-conformance-gate.sh"
+      - "tests/scripts/test-stage0-cpx32-conformance-plan-shape.sh"
+      - "tests/scripts/test-stage0-cpx32-conformance-workflow.sh"
       # (#11631) deadman-heartbeat-feeder.test.sh drives the feeder (scripts/deadman-heartbeat-feeder.sh) against a
       # fake tree and replays the shipping workflow's run block; neither file is under apps/*/infra/**, so a PR editing
       # only one of them would skip the suite whose job is to turn that edit red - the same defect class as the #6178

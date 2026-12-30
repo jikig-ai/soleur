@@ -544,6 +544,8 @@ DOUBLE_COVERED_ACK=(
   "scripts/actions-event-policy.test.sh|explicit run_suite AND the actions-event-policy-selftest member step of guards-ruleset in ci.yml -- the step puts the static guard's own selftest into the REQUIRED check set while the run_suite keeps it in the local gate, #13445"
   "apps/keyward/infra/main.test.sh|infra-validation.yml's per-app main.test.sh hook (full mode: terraform fmt/validate + Guard 3) AND an explicit test-all.sh run_suite as --guard3-only in the scripts shard -- the run_suite is what runs Guard 3's JS half on a worker-only PR in the required test-scripts leg (no terraform there); the two run different modes, so de-registering either is not a no-op, #13620"
   "infra/web1-luks-rehearsal/main.test.sh|infra-validation.yml's per-root main.test.sh hook (PR-time gate) AND web1-luks-rehearsal.yml's manual preview job (dispatch-time offline preflight before operator rehearsal authorization); both are load-bearing, Ref #14081"
+  "infra/stage0-cpx32-conformance/main.test.sh|infra-validation.yml's per-root main.test.sh hook (PR-time gate) AND stage0-cpx32-conformance.yml's manual preview job (dispatch-time offline preflight before operator run authorization); both are load-bearing, Ref #9844 #9859"
+  "scripts/pqc-public-claim-guard.test.sh|explicit test-all.sh run_suite AND the pqc-public-claim-guard member step of guards-ruleset in ci.yml -- the guards-ruleset step keeps ADR-343 C5/C1 enforcing on docs_only / CI_ORACLE_LANE=on PRs when test-scripts skips, while the run_suite keeps it in the local --affected gate; de-registering either is not a no-op, #13779"
 )
 : > "$WORK/dupes"
 cat "$WORK"/s1 "$WORK"/s2 "$WORK"/s3 "$WORK"/s4 "$WORK"/s5 "$WORK"/s6 2>/dev/null \
