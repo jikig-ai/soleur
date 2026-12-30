@@ -221,8 +221,9 @@ g1_run() {
   if [[ "$G1_BYPASS" == "1" ]]; then for v in $(g1_bypassvars "$script"); do envs[${#envs[@]}]="$v=1"; done; fi
   assert_fixture_dir "$STUB_LOG"
   : > "$STUB_LOG"; [[ ! -e "$STUB_SNAP" && ! -e "$STUB_SNAP.nonce" ]] || rm -f "$STUB_SNAP" "$STUB_SNAP.nonce"
-  # The two config variables come from the caller (the pre-push lane sets both), and a script may refuse them.
-  G1_OUT="$(env -u GIT_CONFIG_GLOBAL -u GIT_CONFIG_NOSYSTEM "PATH=${G1_ROOT}/bin:${PATH}" "SOLEUR_OP_LIB=$LIB" "ENV_FILE=${G1_ROOT}/.env" "SOLEUR_BOOTSTRAP_LEDGER=${G1_ROOT}/ledger.jsonl" \
+  # The removed variables come from the caller (the pre-push lane sets the config pair, ci.yml the two checkout stall
+  # bounds, #14911), and a script may refuse them.
+  G1_OUT="$(env -u GIT_CONFIG_GLOBAL -u GIT_CONFIG_NOSYSTEM -u GIT_HTTP_LOW_SPEED_LIMIT -u GIT_HTTP_LOW_SPEED_TIME "PATH=${G1_ROOT}/bin:${PATH}" "SOLEUR_OP_LIB=$LIB" "ENV_FILE=${G1_ROOT}/.env" "SOLEUR_BOOTSTRAP_LEDGER=${G1_ROOT}/ledger.jsonl" \
     "STUB_REAL_JQ=$STUB_REAL_JQ" "${envs[@]+"${envs[@]}"}" timeout 30 bash "$script" "$@" </dev/null 2>&1)"; G1_RC=$?
   G1_MUT=0; while IFS=$'\t' read -r _ c _; do [[ "$c" != mutating ]] || G1_MUT=$((G1_MUT + 1)); done < "$STUB_LOG"
 }
@@ -463,6 +464,31 @@ g1_p3() {
   "${g[@]}" ls-files -- fetch >/dev/null && [[ "$(stub_calls read)" -eq 1 ]] || { echo "p3: an argument named fetch was taken for the subcommand"; return 1; }
 }
 assert_green g1_p3 "P3 a stage's git ignores a fetch, refuses a push and passes local reads on"
+
+# P4: the doppler a token relay gets (#14331). Its two settings reads and its state read count as reads,
+# and the child is never run; the same verbs with any other argument stay mutating and refused.
+g1_p4() {
+  g1_world p4 || return 1
+  local d=(env "PATH=${G1_ROOT}/bin:${PATH}" doppler) rc n=0 out shape body
+  shape=(run --no-fallback -p soleur-infra-privileged -c prd --only-secrets TF_STATE_AWS_ACCESS_KEY_ID,TF_STATE_AWS_SECRET_ACCESS_KEY --
+    /usr/bin/env -u BASH_ENV /usr/bin/bash --noprofile --norc -p -c)
+  # shellcheck disable=SC2016 # literal child text
+  body='export AWS_ACCESS_KEY_ID="${TF_STATE_AWS_ACCESS_KEY_ID:?}" AWS_SECRET_ACCESS_KEY="${TF_STATE_AWS_SECRET_ACCESS_KEY:?}"
+    unset TF_STATE_AWS_ACCESS_KEY_ID TF_STATE_AWS_SECRET_ACCESS_KEY
+    exec terraform output -no-color -raw "$1"'
+  out="$("${d[@]}" configure get api-host --plain --scope /x)" && [[ "$out" == "https://api.doppler.com" ]] || { echo "p4: the api-host read failed"; return 1; }
+  "${d[@]}" "${shape[@]}" "$body" _ some_output; rc=$?
+  [[ "$rc" -eq 1 && "$(stub_calls read)" -eq 2 && "$(stub_calls mutating)" -eq 0 ]] || { echo "p4: the state read is not a failing read (rc ${rc})"; return 1; }
+  for out in "${body/terraform output/terraform apply}" "${body}; terraform apply" "doppler secrets set X"; do
+    n=$((n + 1)); "${d[@]}" "${shape[@]}" "$out" _ some_output 2>/dev/null; rc=$?
+    [[ "$rc" -eq 64 && "$(stub_calls mutating)" -eq "$n" ]] || { echo "p4: a doppler run with another child was not refused (rc ${rc}): ${out}"; return 1; }
+  done
+  "${d[@]}" configure set api-host https://example.invalid 2>/dev/null; rc=$?
+  [[ "$rc" -eq 64 && "$(stub_calls mutating)" -eq $((n + 1)) ]] || { echo "p4: configure set was not refused (rc ${rc})"; return 1; }
+  "${d[@]}" configure get token --plain --scope /x 2>/dev/null; rc=$?
+  [[ "$rc" -eq 64 && "$(stub_calls mutating)" -eq $((n + 2)) ]] || { echo "p4: reading the CLI token was not refused (rc ${rc})"; return 1; }
+}
+assert_green g1_p4 "P4 a stage's doppler answers the relay's settings and state reads, runs no child, and refuses every other run or configure"
 
 echo "== Guard 1 — mutation matrix =="
 # 1. an unconditional TTY demand on a read stage

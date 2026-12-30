@@ -7574,8 +7574,8 @@ if want_scripts; then
   run_suite "tests/scripts/git-data-root-key-arm" bash tests/scripts/test-git-data-root-key-arm.sh
   run_suite "tests/scripts/git-data-root-token-census" bash tests/scripts/test-git-data-root-token-census.sh
   run_suite "tests/scripts/infra-privileged-tier-census" bash tests/scripts/test-infra-privileged-tier-census.sh
-  # #12158 (D2-2): text pins for the staged relay script — stdin delivery to the environment
-  # secret, xtrace refusal, generated-operator-script v2 contract.
+  # #12158 (D2-2), #14331: the standing write relay — text pins of its contract, and its behaviour under strict
+  # stubs (Tier-B state read, refusals before any write, stdin delivery to the environment secret).
   run_suite "tests/scripts/relay-inngest-write-token-12158" bash tests/scripts/test-relay-inngest-write-token-12158.sh
   # Sole-copy LUKS Guard 1 (#9927 item 10, ADR-282): registered HERE so a red Guard 1 blocks merge through the required `test` context
   # (test-scripts). Also covered by the infra runner glob (deploy-script-tests), hence its DOUBLE_COVERED_ACK entry in
@@ -7585,6 +7585,10 @@ if want_scripts; then
   run_suite "tests/scripts/trio-baseline-census" bash tests/scripts/test-trio-baseline-census.sh
   # #11294: the random_* id redaction filter that keeps a random_id's key bytes out of every public terraform log, issue and comment.
   run_suite "tests/scripts/tf-redact-random-ids" bash tests/scripts/test-tf-redact-random-ids.sh
+  # #14331 Guard 1 (no value reaches the PR plan comment): the rows that need no Terraform, registered HERE so they
+  # block merge through the required `test` context. The full suite, which needs Terraform, runs in infra-validation.yml
+  # (deploy-script-tests), hence its DOUBLE_COVERED_ACK entry in scripts/lint-orphan-test-suites.sh.
+  run_suite "apps/web-platform/infra/pr-stateless-plan-projection" bash apps/web-platform/infra/pr-stateless-plan.test.sh --projection-only
   # #10664 (ADR-241 D4): no doppler secrets-get read of the read/write Hetzner credential anywhere —
   # zero-tolerance since #9755 retired the op=backup allowlist entry (the Hetzner read-only-token no-fallback scan, scripts/lint-hcloud-token-readonly-no-fallback.sh, #10664, ADR-241 D4, driven
   # against synthetic fixtures and the real tree by this suite). Registered HERE because nothing

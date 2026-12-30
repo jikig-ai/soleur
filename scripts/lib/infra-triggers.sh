@@ -40,5 +40,7 @@ SOLEUR_INFRA_TRIGGER_PATHS=(
   ".github/actions/infra-credentials/action.yml"             # (b) the flip-read relay suite checks the REAL loader (#12158)
   ".github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh" # (b) web-hosts-generic and three more execute it (D1)
   "scripts/lib/bearer-curl.sh"                               # (b) git-data-wipe.sh sources it; git-data-wipe.test.sh drives it (D3)
+  "scripts/pr-stateless-plan.sh"                             # (b) pr-stateless-plan.test.sh runs it (#14331)
+  "scripts/lib/pr-stateless-plan.jq"                         # (b) pr-stateless-plan.test.sh runs it (#14331)
   "scripts/lib/infra-triggers.sh"                            # (c) this file
 )

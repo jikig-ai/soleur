@@ -179,3 +179,10 @@ recorded here. Points 1 and 5 to 7 above, and ADR-264's staged contract, apply t
 unchanged. The `.env` and the ledger beside the script must still be covered by `.gitignore`.
 Ruled by the CTO agent, 2026-12-17 (ruling F3 in
 `knowledge-base/project/specs/archive/20261217-230839-feat-one-shot-12158-flip-read-tier-b/decision-challenges.md`).
+
+### 2026-12-28 (#14331): the write relay is a standing relay too
+
+`relay-inngest-write-token.sh` moved from its archived spec directory to `apps/web-platform/infra/scripts/`, under the rule of the 2026-12-17 entry. It can run
+from there; from the archive it could not find the repository root. One exception to "with its test beside it": its suite stays at
+`tests/scripts/test-relay-inngest-write-token-12158.sh`, because the suite registry and the affected-path tables name it there.
+Its `.env` record is git-ignored and did not move, so `verify` fails at the new path until the next relay writes a new record. Ruled by the CTO agent, 2026-12-28.
