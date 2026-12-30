@@ -295,6 +295,7 @@ locals {
     "orphan-reaper.service",
     "orphan-reaper.timer",
     "99-bwrap-userns.conf",
+    "core-pattern-harden.sh",
     "bwrap-userns-sysctl.service",
     # (#6459 Phase 2.2 PART 2) The 3 web-host probes (#6438/#6548): private-NIC guard, zot-consumer,
     # git-data reachability. Their ONLY prior delivery was the terraform_data.*_probe_install /
@@ -3309,6 +3310,84 @@ resource "terraform_data" "nonlocal_bind_sysctl_web2" {
   }
 }
 
+# Stop the kernel handing crash dumps to a program on the RUNNING web-1 (#13946 Gate B-3). The script
+# owns the why, the order of its steps and the read-back; it exits 1 unless the kernel holds the new
+# value, so a failed run fails the apply. Fresh hosts run the same bytes from the image bake
+# (host_script_files + soleur-host-bootstrap.sh).
+#
+# To UNDO: ship a forward change to the script (its hash re-fires both twins). Reverting this resource
+# leaves the drop-in and the masked unit on the hosts and removes the only channel that could undo them.
+resource "terraform_data" "core_pattern_harden" {
+  triggers_replace = {
+    config_hash = sha256(join(",", [
+      file("${path.module}/core-pattern-harden.sh"),
+    ]))
+    server_id = hcloud_server.web["web-1"].id
+  }
+
+  connection {
+    type        = "ssh"
+    host        = hcloud_server.web["web-1"].ipv4_address
+    user        = "root"
+    private_key = var.ci_ssh_private_key         # null in operator-local context
+    agent       = var.ci_ssh_private_key == null # agent locally, explicit key in CI
+    host_key    = local.web_1_ssh_host_key
+  }
+
+  provisioner "file" {
+    source      = "${path.module}/core-pattern-harden.sh"
+    destination = "/usr/local/bin/core-pattern-harden.sh"
+  }
+
+  provisioner "remote-exec" {
+    inline = [
+      "set -e",
+      "chown root:root /usr/local/bin/core-pattern-harden.sh",
+      "chmod 0755 /usr/local/bin/core-pattern-harden.sh",
+      "/usr/local/bin/core-pattern-harden.sh",
+    ]
+  }
+}
+
+# Same delivery to the RUNNING web-2: identical script and commands, only the host identity differs.
+# Carries no credential material (web-host-provisioner-parity.test.sh W2_CRED_RE).
+resource "terraform_data" "core_pattern_harden_web2" {
+  triggers_replace = {
+    config_hash = sha256(join(",", [
+      file("${path.module}/core-pattern-harden.sh"),
+    ]))
+    server_id = hcloud_server.web["web-2"].id
+  }
+
+  connection {
+    type        = "ssh"
+    host        = hcloud_server.web["web-2"].ipv4_address
+    user        = "root"
+    private_key = var.ci_ssh_private_key         # null in operator-local context
+    agent       = var.ci_ssh_private_key == null # agent locally, explicit key in CI
+    host_key    = local.web_2_ssh_host_key
+    # #8706 rule: %RAND% in script_path — a collision with an earlier provisioner run's
+    # copied script body would replay STALE commands under a fresh hash.
+    script_path = "/root/tf-core-pattern-harden-web2-%RAND%.sh"
+    # web-2's SSH route is slow (~70s per dial); two dials here.
+    timeout = "10m"
+  }
+
+  provisioner "file" {
+    source      = "${path.module}/core-pattern-harden.sh"
+    destination = "/usr/local/bin/core-pattern-harden.sh"
+  }
+
+  provisioner "remote-exec" {
+    inline = [
+      "set -e",
+      "chown root:root /usr/local/bin/core-pattern-harden.sh",
+      "chmod 0755 /usr/local/bin/core-pattern-harden.sh",
+      "/usr/local/bin/core-pattern-harden.sh",
+    ]
+  }
+}
+
 # Multi-mount disk-monitor.sh delivery to the RUNNING web-2 (#13311, CTO T6).
 # Credential-free: updates /usr/local/bin/disk-monitor.sh and refreshes the
 # systemd unit without touching /etc/default/disk-monitor (birth-provisioned)
@@ -3433,6 +3512,8 @@ resource "terraform_data" "egress_gateway" {
 #     to the journal every 5 min and dropped at the Vector filter for days)
 #   terraform_data.nonlocal_bind_sysctl_web2 — /etc/sysctl.d/99-soleur-nonlocal-bind.conf
 #     + `sysctl -w` now (#12167 PR-G; the private-NIC publish must survive a reboot)
+#   terraform_data.core_pattern_harden_web2 — /usr/local/bin/core-pattern-harden.sh, run once
+#     (#13946 Gate B-3; crash dumps no longer piped to a program; no credential material)
 #   terraform_data.host_kernel_marker_install_web2 — host-kernel-marker.{sh,service,timer}
 #     + enable the timer and start the oneshot once (#12007; no credential material;
 #     OPERATOR_APPLIED_EXCLUSIONS, so a merge does not run it, a dispatched run does)

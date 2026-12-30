@@ -1070,7 +1070,8 @@ broker_mirror_env_check() {
 
 # Post-swap core-dump posture telemetry (#13946 D2).
 # Reads container PID 1 Max core file size via bounded docker exec and classifies host
-# core_pattern strictly as piped=true|false|unknown without ever emitting raw host text.
+# core_pattern strictly as piped=true|false|unknown without ever emitting raw host text. The field
+# covers sockets too: for a leading `|` or `@` the kernel ignores the core size limit.
 # Non-blocking (`|| true` at call site, always returns 0; wg-dark-launch-deploy-gates).
 core_dump_posture_probe() {
   local container="${PROD_CONTAINER:-soleur-web-platform}"
@@ -1094,7 +1095,7 @@ core_dump_posture_probe() {
 
   if [[ -r "$core_pattern_path" ]]; then
     IFS= read -r raw_pattern < "$core_pattern_path" || true
-    if [[ "$raw_pattern" == \|* ]]; then
+    if [[ "$raw_pattern" == \|* || "$raw_pattern" == @* ]]; then
       piped="true"
     elif [[ -n "$raw_pattern" ]]; then
       piped="false"
@@ -1106,6 +1107,87 @@ core_dump_posture_probe() {
   fi
 
   msg="core_dump_posture_probe status=$status core_limit_soft=$soft core_limit_hard=$hard core_pattern_piped=$piped"
+  printf '%s\n' "$msg"
+  logger -t "$LOG_TAG" "$msg" || true
+  return 0
+}
+
+# Memory of the OUTGOING production container, read once per deploy (#13946 R16 baseline).
+# Bounds: at most 3,072 MiB working set, at least 1,024 MiB available on the host. Report-only: a
+# breach prints status=warn and never fails the deploy. Closed grammar: every value is digits or
+# `unknown`, `read=` says why one is missing, and no docker or cgroup text is ever printed.
+#
+# The call site is `( container_memory_probe ) || true`, unlike the probes above: this one does
+# arithmetic, and `|| true` alone does not contain an arithmetic error under set -euo pipefail.
+container_memory_probe() {
+  local container="${PROD_CONTAINER:-soleur-web-platform}"
+  local meminfo_path="${MEMINFO_PATH:-/proc/meminfo}" cg=/sys/fs/cgroup
+  local counter='^(0|[1-9][0-9]{0,17})$' mib=1048576
+  local started_re='^20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?Z$'
+  local out="" rc=0 line val key name read_state="" status="warn" msg
+  local current="" inactive="" working="" peak="" limit="" oom="" restarts="" started="" avail="" uptime="" since
+
+  out="$(timeout 8 docker inspect --type container --format '{{.RestartCount}} {{.State.StartedAt}}' "$container" 2>&1)" || rc=$?
+  if [[ "$rc" -ne 0 ]]; then
+    read_state="inspect_failed"
+    [[ "$out" == *"No such container"* ]] && read_state="no_container"
+  else
+    read -r val started _ <<<"${out##*$'\n'}" || true
+    [[ "$val" =~ $counter ]] && restarts="$val"
+    if [[ "$started" =~ $started_re ]]; then
+      # No fraction, no T, no Z: the plain form every `date` reads. -u makes it UTC.
+      since="$(date -u -d "${started:0:10} ${started:11:8}" +%s 2>/dev/null)" || since=""
+      val="${EPOCHSECONDS:-}"
+      if [[ "$since" =~ $counter && "$val" =~ $counter ]] && ((10#$val >= 10#$since)); then
+        uptime=$((10#$val - 10#$since))
+      fi
+    fi
+
+    # One absent file makes grep exit 2 and must blank only its own field, so the output is kept.
+    rc=0
+    out="$(timeout 8 docker exec "$container" grep -HE '^([0-9]+|(inactive_file|oom_kill) [0-9]+)$' \
+      "$cg/memory.current" "$cg/memory.peak" "$cg/memory.max" "$cg/memory.stat" "$cg/memory.events" 2>/dev/null)" || rc=$?
+    while IFS= read -r line; do
+      key="${line%%:*}"
+      val="${line#*:}"
+      name="${val% *}"
+      val="${val##* }"
+      [[ "$val" =~ $counter ]] || continue
+      case "$key:$name" in
+        "$cg/memory.current:$val") current="$val" ;;
+        "$cg/memory.peak:$val") peak="$val" ;;
+        "$cg/memory.max:$val") limit="$val" ;;
+        "$cg/memory.stat:inactive_file") inactive="$val" ;;
+        "$cg/memory.events:oom_kill") oom="$val" ;;
+      esac
+    done <<<"$out"
+    if [[ "$rc" -eq 124 || "$rc" -ge 125 || -z "$current$peak$limit$inactive$oom" ]]; then
+      read_state="exec_failed"
+    fi
+  fi
+
+  if [[ -n "$current" && -n "$inactive" ]]; then
+    working=$((10#$current > 10#$inactive ? (10#$current - 10#$inactive + mib - 1) / mib : 0))
+  fi
+  [[ -z "$peak" ]] || peak=$(((10#$peak + mib - 1) / mib))
+  [[ -z "$limit" ]] || limit=$((10#$limit / mib))
+  if [[ -r "$meminfo_path" ]]; then
+    while read -r key val _; do
+      if [[ "$key" == "MemAvailable:" && "$val" =~ $counter ]]; then avail=$((10#$val / 1024)); fi
+    done <"$meminfo_path"
+  fi
+
+  if [[ -z "$read_state" ]]; then
+    read_state="ok"
+    for val in "$working" "$peak" "$limit" "$oom" "$restarts" "$avail" "$uptime"; do
+      [[ -n "$val" ]] || read_state="partial"
+    done
+  fi
+  if [[ "$read_state" == "ok" ]] && ((working <= 3072 && avail >= 1024 && 10#$oom == 0 && 10#$restarts == 0)); then
+    status="ok"
+  fi
+
+  msg="container_memory_probe status=$status read=$read_state working_set_mib=${working:-unknown} peak_mib=${peak:-unknown} limit_mib=${limit:-unknown} oom_kills=${oom:-unknown} restarts=${restarts:-unknown} host_available_mib=${avail:-unknown} uptime_s=${uptime:-unknown}"
   printf '%s\n' "$msg"
   logger -t "$LOG_TAG" "$msg" || true
   return 0
@@ -7217,6 +7299,10 @@ case "$COMPONENT" in
       # crons, so removing it now is safe.
       { docker stop soleur-web-platform-canary 2>/dev/null || true; }
       { docker rm soleur-web-platform-canary 2>/dev/null || true; }
+
+      # Read here because the outgoing container is still up and the canary's memory is freed. The
+      # subshell is load-bearing: without it an arithmetic error would skip the swap and exit 0.
+      ( container_memory_probe ) || true
 
       # #13365: prepare the prod generation directory on LUKS BEFORE stopping old prod.
       # If findmnt refuses or prep fails, old prod keeps serving untouched; reap unused

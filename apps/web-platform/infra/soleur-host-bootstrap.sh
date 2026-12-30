@@ -89,7 +89,7 @@ for f in ci-deploy.sh ci-deploy-wrapper.sh cat-deploy-state.sh canary-bundle-cla
          web-private-nic-guard.sh web-zot-consumer-probe.sh web-git-data-probe.sh \
          web-bash-synthetic.sh host-kernel-marker.sh \
          inngest-consumer-probe.sh inngest-registry-probe.sh \
-         web-probe-envwrite.sh \
+         web-probe-envwrite.sh core-pattern-harden.sh \
          egress-gateway-bootstrap.sh egress-auth-helper.sh \
          workspaces-luks-provision.sh workspaces-luks-reopen.sh workspaces-luks-emit.sh; do
   FAILED_FILE="$f"; install -D -m 0755 -o root -g root "$SEED/$f" "/usr/local/bin/$f"
@@ -185,6 +185,18 @@ apparmor_parser -r /etc/apparmor.d/soleur-bwrap
 # Bash tool call in a cron spawn fails (#1557 / #4927 / #4928).
 FAILED_FILE=99-bwrap-userns.conf
 install -D -m 0644 -o root -g root "$SEED/99-bwrap-userns.conf" /etc/sysctl.d/99-bwrap-userns.conf
+
+# Stop the kernel handing crash dumps to a program (#13946 Gate B-3); core-pattern-harden.sh owns the
+# why. Report-only here: a failure must not stop the boot, so the call sits in an `if !` and either
+# arm sends one event. The messages differ so Sentry does not group them. Only the script's last line
+# and only plain characters go in the event: anything else would break the JSON and drop it silently.
+if ! CPH_LINE=$(timeout 120 /usr/local/bin/core-pattern-harden.sh); then
+  CPH_RESULT=failed CPH_LEVEL=warning
+else
+  CPH_RESULT=ok CPH_LEVEL=info
+fi
+CPH_LINE=$(printf '%s\n' "$CPH_LINE" | tail -n 1 | tr -cd 'a-zA-Z0-9_= ')
+_sentry_emit "$(printf '{"message":"core_pattern_harden %s","level":"%s","tags":{"stage":"core_pattern_harden","line":"%s","host_id":"%s"}}' "$CPH_RESULT" "$CPH_LEVEL" "${CPH_LINE:-no_output}" "$HOST_ID")"
 
 # hooks.json: the baked hooks.json.tmpl carries the Terraform token literally; inject the
 # small webhook_deploy_secret at boot (jsonencode-equivalent via python3 json.dumps —

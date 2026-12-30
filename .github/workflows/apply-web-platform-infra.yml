@@ -1186,6 +1186,8 @@ jobs:
               -target=terraform_data.egress_gateway \
               -target=terraform_data.nonlocal_bind_sysctl \
               -target=terraform_data.nonlocal_bind_sysctl_web2 \
+              -target=terraform_data.core_pattern_harden \
+              -target=terraform_data.core_pattern_harden_web2 \
               -target=terraform_data.disk_monitor_install_web2 \
               -target=terraform_data.webhook_tls_install \
               -target=terraform_data.webhook_tls_ca_web2 \

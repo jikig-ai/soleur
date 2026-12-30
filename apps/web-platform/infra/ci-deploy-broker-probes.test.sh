@@ -23,6 +23,10 @@
 #   - C16: core-pattern-harden.sh failure rows, whole line, one per reason word
 #   - C17: core-pattern-harden.sh default paths are the literal real ones
 #   - C18: core-pattern-harden.sh mutants, each RED on a named row
+#   - C19: core_dump_posture_probe reports `@` and `@@` (socket) handlers as piped
+#   - C20 to C23: container_memory_probe tables, whole line (both bounds / one breach each / one source lost each / odd text)
+#   - C24: container_memory_probe containment under set -euo pipefail, with `|| true` alone as the failing control
+#   - C25: container_memory_probe call site, bounded docker calls, 8 mutants
 set -uo pipefail
 
 export TMPDIR="${TMPDIR:-/var/tmp}"
@@ -98,6 +102,7 @@ run_probe_harness() { # <workdir> <command_line> [extra env vars...]
     printf 'LOG_TAG=ci-deploy\n'
     extract_fn "$DEPLOY_SCRIPT" broker_mirror_env_check
     extract_fn "$DEPLOY_SCRIPT" core_dump_posture_probe
+    extract_fn "$DEPLOY_SCRIPT" container_memory_probe
     printf '%s\n' "$cmd"
   } > "$WORK/$rel/run.sh"
   env PATH="$WORK/$rel/bin:/usr/bin:/bin" "$@" bash "$WORK/$rel/run.sh"
@@ -756,10 +761,263 @@ else
   fail "C18: core-pattern-harden.sh mutants not killed ($c18_bad)"
 fi
 
+# ---------------------------------------------------------------------------
+# Case 19: core_dump_posture_probe — a socket handler (`@`, `@@`) bypasses the limit like a pipe
+# ---------------------------------------------------------------------------
+CASES=$((CASES + 1))
+D19="$(make_stub_env c19)"
+write_logger_stub "$D19"
+cat > "$D19/bin/docker" <<'EOF'
+#!/usr/bin/env bash
+printf 'Max core file size        0                    0                    bytes\n'
+EOF
+chmod 755 "$D19/bin/docker"
+c19_bad=""
+while IFS=' ' read -r c19_want_status c19_want_piped c19_pattern; do
+  printf '%s\n' "$c19_pattern" > "$D19/core_pattern"
+  c19_out="$(run_probe_harness "$D19" 'core_dump_posture_probe' CORE_PATTERN_PATH="$D19/core_pattern" STUB_LOG="$D19/j.log" 2>&1)" || c19_bad+="rc "
+  [[ "$c19_out" == "core_dump_posture_probe status=$c19_want_status core_limit_soft=0 core_limit_hard=0 core_pattern_piped=$c19_want_piped" ]] \
+    || c19_bad+="[$c19_pattern -> $c19_out] "
+done <<'EOF'
+warn true |/usr/bin/handler
+warn true @/run/coredump.socket
+warn true @@/run/coredump.socket
+ok false /nonexistent/core
+EOF
+if [[ -z "$c19_bad" ]]; then
+  pass "C19: core_dump_posture_probe reports a pipe or socket handler as piped and /nonexistent/core as not"
+else
+  fail "C19: handler classification differs: $c19_bad"
+fi
+
+# ---------------------------------------------------------------------------
+# container_memory_probe (#13946 R16 baseline). The docker stub runs the RECEIVED grep on a
+# fixture cgroup folder, so the pattern and the file list are exercised, not assumed.
+# ---------------------------------------------------------------------------
+MIB=1048576
+make_memory_env() { # <subname> [KEY=value...]  -- prints the dir; the defaults are row A, at both bounds
+  local d rel pair
+  local current=$((3172 * MIB)) inactive=$((100 * MIB)) peak=$((4000 * MIB)) max=$((6144 * MIB)) oom=0 avail=$((1024 * 1024))
+  d="$(make_stub_env "$1")"; shift
+  for pair in "$@"; do
+    case "${pair%%=*}" in
+      current) current="${pair#*=}" ;; inactive) inactive="${pair#*=}" ;; peak) peak="${pair#*=}" ;;
+      max) max="${pair#*=}" ;; oom) oom="${pair#*=}" ;; avail) avail="${pair#*=}" ;;
+      *) echo "FATAL: unknown fixture key '$pair'" >&2; return 2 ;;
+    esac
+  done
+  [[ "$d" == "$WORK/"* ]] || { echo "FATAL: workdir outside WORK: '$d'" >&2; return 2; }
+  rel="${d#"$WORK/"}"
+  mkdir -p "$WORK/$rel/cg"
+  printf '%s\n' "$current" > "$WORK/$rel/cg/memory.current"
+  printf '%s\n' "$peak" > "$WORK/$rel/cg/memory.peak"
+  printf '%s\n' "$max" > "$WORK/$rel/cg/memory.max"
+  # Decoys beside each counter: a loose pattern would pick one of them up.
+  printf 'anon 5\ninactive_anon 999999999999\ntotal_inactive_file 777777777777\ninactive_file %s\nactive_file 888888888888\n' "$inactive" > "$WORK/$rel/cg/memory.stat"
+  printf 'low 0\nhigh 0\nmax 41\noom 42\noom_kill %s\noom_group_kill 43\n' "$oom" > "$WORK/$rel/cg/memory.events"
+  printf 'MemTotal:       8000000 kB\nMemFree:         111111 kB\nMemAvailable:   %s kB\n' "$avail" > "$WORK/$rel/meminfo"
+  write_logger_stub "$d"
+  cat > "$WORK/$rel/bin/docker" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$1" >> "$STUB_DOCKER_LOG"
+if [[ "$1" == inspect ]]; then
+  [[ "$*" == "inspect --type container --format {{.RestartCount}} {{.State.StartedAt}} soleur-web-platform" ]] || { echo "BAD_DOCKER_ARGV: $*" >&2; exit 64; }
+  case "${STUB_INSPECT:-ok}" in
+    ok) printf '%s %s\n' "$STUB_RESTARTS" "$STUB_STARTED" ;;
+    gone) echo "Error: No such container: soleur-web-platform" >&2; exit 1 ;;
+    down) echo "Cannot connect to the Docker daemon" >&2; exit 1 ;;
+    slow) exit 124 ;;
+    trace) echo "DOCKER_TRACE:inspect" ;;
+  esac
+  exit 0
+fi
+[[ "$1 $2 $3 $4" == "exec soleur-web-platform grep -HE" ]] || { echo "BAD_DOCKER_ARGV: $*" >&2; exit 64; }
+case "${STUB_EXEC:-ok}" in
+  trace) echo "DOCKER_TRACE:exec"; exit 0 ;;
+  slow) exit 124 ;;
+  gone) echo "OCI runtime exec failed" ; exit 126 ;;
+esac
+pattern="$5"; shift 5
+rc=0
+out="$(grep -HE "$pattern" "${@//\/sys\/fs\/cgroup/$STUB_CG}" 2>/dev/null)" || rc=$?
+printf '%s\n' "${out//$STUB_CG//sys/fs/cgroup}"
+[[ "${STUB_EXEC:-ok}" == late ]] && exit 124
+exit "$rc"
+EOF
+  chmod 755 "$WORK/$rel/bin/docker"
+  printf '%s' "$d"
+}
+
+run_memory() { # <dir> <command line> [env pairs...]
+  local d="$1" cmd="$2"; shift 2
+  run_probe_harness "$d" "$cmd" MEMINFO_PATH="$d/meminfo" STUB_CG="$d/cg" STUB_LOG="$d/j.log" STUB_DOCKER_LOG="$d/docker.log" \
+    STUB_RESTARTS=0 STUB_STARTED="$(date -u -d '-1000 seconds' +%Y-%m-%dT%H:%M:%S).123456789Z" "$@"
+}
+
+MEM_N=0
+MEM_BAD=""
+# <label> <fixture pairs> <env pairs> <expected line after the probe's name; uptime_s=AGE means 1000 to 1060>
+mem_row() {
+  local label="$1" want="container_memory_probe $4" d out rc=0 age
+  local -a fx=() ev=()
+  read -ra fx <<<"$2"; read -ra ev <<<"$3"
+  MEM_N=$((MEM_N + 1))
+  d="$(make_memory_env "mem-$MEM_N" ${fx[@]+"${fx[@]}"})" || { MEM_BAD+="$label:fixture "; return 0; }
+  out="$(run_memory "$d" '( container_memory_probe ) || true' ${ev[@]+"${ev[@]}"} 2>"$d/err.log")" || rc=$?
+  age="${out##*uptime_s=}"
+  if [[ "$age" =~ ^[0-9]{4}$ && "$age" -ge 1000 && "$age" -le 1060 ]]; then want="${want/uptime_s=AGE/uptime_s=$age}"; fi
+  if [[ "$rc" -ne 0 || "$out" != "$want" || -s "$d/err.log" ]] || ! grep -qxF -- "-t ci-deploy $want" "$d/j.log"; then
+    MEM_BAD+=$'\n'"    $label rc=$rc"$'\n'"      got  $out"$'\n'"      want $want"$'\n'"      err  $(tr '\n' ';' < "$d/err.log") "
+  fi
+  return 0
+}
+mem_verdict() { # <case id> <what it proves>
+  if [[ -z "$MEM_BAD" ]]; then pass "$1: container_memory_probe $2"; else fail "$1: container_memory_probe rows differ: $MEM_BAD"; fi
+  MEM_BAD=""
+}
+MEM_FULL='working_set_mib=3072 peak_mib=4000 limit_mib=6144 oom_kills=0 restarts=0 host_available_mib=1024 uptime_s=AGE'
+
+CASES=$((CASES + 1))
+mem_row "A at both bounds" "" "" "status=ok read=ok $MEM_FULL"
+mem_verdict C20 "is ok at exactly 3,072 MiB used and 1,024 MiB free, with decoy counters beside the real ones"
+
+CASES=$((CASES + 1))
+mem_row "B one byte over" "current=$((3172 * MIB + 1))" "" "status=warn read=ok ${MEM_FULL/working_set_mib=3072/working_set_mib=3073}"
+mem_row "B one kB under" "avail=$((1024 * 1024 - 1))" "" "status=warn read=ok ${MEM_FULL/available_mib=1024/available_mib=1023}"
+mem_row "B two OOM kills" "oom=2" "" "status=warn read=ok ${MEM_FULL/oom_kills=0/oom_kills=2}"
+mem_row "B one restart" "" "STUB_RESTARTS=1" "status=warn read=ok ${MEM_FULL/restarts=0/restarts=1}"
+mem_verdict C21 "warns on each breached bound alone"
+
+MEM_NO_CG='working_set_mib=unknown peak_mib=unknown limit_mib=unknown oom_kills=unknown'
+MEM_NO_EXEC="$MEM_NO_CG restarts=unknown host_available_mib=1024 uptime_s=unknown"
+CASES=$((CASES + 1))
+mem_row "C no container" "" "STUB_INSPECT=gone" "status=warn read=no_container $MEM_NO_EXEC"
+mem_row "C daemon down" "" "STUB_INSPECT=down" "status=warn read=inspect_failed $MEM_NO_EXEC"
+mem_row "C inspect timeout" "" "STUB_INSPECT=slow" "status=warn read=inspect_failed $MEM_NO_EXEC"
+c22_docker="$(for i in $((MEM_N - 2)) $((MEM_N - 1)) "$MEM_N"; do cat "$WORK/mem-$i/docker.log"; done | sort | uniq -c | tr -s ' ')"
+[[ "$c22_docker" == " 3 inspect" ]] || MEM_BAD+="exec-not-skipped[$c22_docker] "
+mem_row "C exec timeout" "" "STUB_EXEC=slow" "status=warn read=exec_failed $MEM_NO_CG restarts=0 host_available_mib=1024 uptime_s=AGE"
+mem_row "C exec 126" "" "STUB_EXEC=gone" "status=warn read=exec_failed $MEM_NO_CG restarts=0 host_available_mib=1024 uptime_s=AGE"
+mem_row "C exec timeout after output" "" "STUB_EXEC=late" "status=warn read=exec_failed $MEM_FULL"
+mem_row "C no limit set" "max=max" "" "status=warn read=partial ${MEM_FULL/limit_mib=6144/limit_mib=unknown}"
+mem_row "C no meminfo" "" "MEMINFO_PATH=$WORK/absent" "status=warn read=partial ${MEM_FULL/available_mib=1024/available_mib=unknown}"
+# One absent cgroup file makes grep exit 2 and must blank only its own field.
+mem_absent() { # <file> <expected>
+  local d out
+  MEM_N=$((MEM_N + 1))
+  d="$(make_memory_env "mem-$MEM_N")" || return 0
+  rm -f "$WORK/mem-$MEM_N/cg/$1"
+  out="$(run_memory "$d" '( container_memory_probe ) || true' 2>&1)" || MEM_BAD+="absent-$1:rc "
+  [[ "${out%uptime_s=*}" == "container_memory_probe status=warn read=partial ${2%uptime_s=*}" ]] || MEM_BAD+=$'\n'"    absent $1: $out"
+}
+mem_absent memory.current "${MEM_FULL/working_set_mib=3072/working_set_mib=unknown}"
+mem_absent memory.stat "${MEM_FULL/working_set_mib=3072/working_set_mib=unknown}"
+mem_absent memory.peak "${MEM_FULL/peak_mib=4000/peak_mib=unknown}"
+mem_absent memory.max "${MEM_FULL/limit_mib=6144/limit_mib=unknown}"
+mem_absent memory.events "${MEM_FULL/oom_kills=0/oom_kills=unknown}"
+mem_verdict C22 "names why a field is missing, skips the exec without a container, and blanks only the lost field"
+
+CASES=$((CASES + 1))
+mem_row "D trace text from both calls" "" "STUB_INSPECT=trace STUB_EXEC=trace" "status=warn read=exec_failed $MEM_NO_CG restarts=unknown host_available_mib=1024 uptime_s=unknown"
+mem_row "D 19 digits" "peak=1234567890123456789" "" "status=warn read=partial ${MEM_FULL/peak_mib=4000/peak_mib=unknown}"
+mem_row "D leading zero" "oom=08" "STUB_RESTARTS=08" "status=warn read=partial ${MEM_FULL/oom_kills=0 restarts=0/oom_kills=unknown restarts=unknown}"
+mem_row "D negative" "" "STUB_RESTARTS=-1" "status=warn read=partial ${MEM_FULL/restarts=0/restarts=unknown}"
+mem_row "D cache above current" "inactive=$((9000 * MIB))" "" "status=ok read=ok ${MEM_FULL/working_set_mib=3072/working_set_mib=0}"
+# shellcheck disable=SC2016
+for started in 0001-01-01T00:00:00Z 2099-01-01T00:00:00Z 2026-12-30 '2026-13-45T00:00:00Z' '$(id)Z' "@0"; do
+  mem_row "D StartedAt $started" "" "STUB_STARTED=$started" "status=warn read=partial ${MEM_FULL/uptime_s=AGE/uptime_s=unknown}"
+done
+mem_row "D StartedAt without a fraction" "" "STUB_STARTED=$(date -u -d '-1000 seconds' +%Y-%m-%dT%H:%M:%SZ)" "status=ok read=ok $MEM_FULL"
+d23="$(make_memory_env c23-logger)"
+printf '#!/usr/bin/env bash\nexit 1\n' > "$WORK/c23-logger/bin/logger"
+c23_rc=0
+c23_out="$(run_memory "$d23" 'container_memory_probe; echo NEXT' 2>&1)" || c23_rc=$?
+[[ "$c23_rc" -eq 0 && "$c23_out" == "container_memory_probe status=ok read=ok "*$'\n'NEXT ]] || MEM_BAD+="logger-failure:$c23_rc:$c23_out "
+mem_verdict C23 "turns trace text, odd numbers and odd dates into unknown, and survives a failing logger"
+
+# ---------------------------------------------------------------------------
+# Case 24: containment. Under set -euo pipefail `|| true` alone does not contain an arithmetic
+# error or an unset variable; only a call inside a compound command shows the lost next step.
+# ---------------------------------------------------------------------------
+CASES=$((CASES + 1))
+c24_bad=""
+c24_call="$(grep -E '^[[:space:]]+(\([[:space:]]*)?container_memory_probe' "$DEPLOY_SCRIPT" || true)"
+[[ -n "$c24_call" && "$(wc -l <<<"$c24_call")" -eq 1 ]] || c24_bad+="call-line-count "
+contain() { # <body of a stand-in container_memory_probe> <call>
+  printf 'set -euo pipefail\ncontainer_memory_probe() {\n%s\n}\ncase x in\n  x)\n%s\n    echo NEXT ;;\nesac\n' "$1" "$2" > "$WORK/contain.sh"
+  bash "$WORK/contain.sh" 2>/dev/null || true
+}
+# shellcheck disable=SC2016
+for body in 'local n=$((08))' ': "$unset_name"'; do
+  [[ "$(contain "$body" "$c24_call")" == NEXT ]] || c24_bad+="lost-next[$body] "
+  [[ "$(contain "$body" 'container_memory_probe || true')" != *NEXT* ]] || c24_bad+="control-vacuous[$body] "
+done
+D24="$(make_memory_env c24)"
+c24_arm='case x in x) '"${c24_call:-false}"$'\n'' echo NEXT ;; esac'
+c24_out="$(run_memory "$D24" "unset LOG_TAG; $c24_arm" 2>/dev/null || true)"
+[[ "$c24_out" == *NEXT ]] || c24_bad+="unset-log-tag[$c24_out] "
+c24_out="$(run_memory "$D24" "$c24_arm" STUB_RESTARTS=08 2>/dev/null || true)"
+[[ "$c24_out" == *" restarts=unknown "*NEXT ]] || c24_bad+="restarts-08[$c24_out] "
+if [[ -z "$c24_bad" ]]; then
+  pass "C24: the shipped call line contains every failure of the memory probe, and '|| true' alone does not"
+else
+  fail "C24: containment failed: $c24_bad"
+fi
+
+# ---------------------------------------------------------------------------
+# Case 25: container_memory_probe's call site, with one mutant per way to break it
+# ---------------------------------------------------------------------------
+# shellcheck disable=SC2016
+check_memory_call_site() { # <script>
+  local script="$1" live body total bounded at
+  live="$(grep -vE '^[[:space:]]*(#|$)' "$script")"
+  [[ "$(grep -cE '^container_memory_probe\(\)[[:space:]]*\{' <<<"$live")" -eq 1 ]] || return 1
+  [[ "$(grep -cE '(^|[;&|({[:space:]])container_memory_probe([[:space:];&|)]|$)' <<<"$live")" -eq 1 ]] || return 1
+  live="$(awk '/^  web-platform\)/ { f=1 } f { print } f && /^  inngest\)/ { exit }' <<<"$live")"
+  at="$(grep -nxF '      ( container_memory_probe ) || true' <<<"$live" | cut -d: -f1)"
+  [[ -n "$at" ]] || return 1
+  [[ "$(sed -n "$((at - 1))p" <<<"$live")" == '      { docker rm soleur-web-platform-canary 2>/dev/null || true; }' ]] || return 1
+  [[ "$(sed -n "$((at + 1))p" <<<"$live")" == '      if ! prepare_worktrees_gen_dir prod "$PROD_WORKTREE_GEN"; then' ]] || return 1
+  body="$(extract_fn "$script" container_memory_probe | grep -vE '^[[:space:]]*#')" || return 1
+  total="$(grep -oE '(^|[^[:alnum:]_./-])docker[[:space:]]+[a-z]' <<<"$body" | wc -l)"
+  bounded="$(grep -oE 'timeout 8 docker (exec|inspect) ' <<<"$body" | wc -l)"
+  [[ "$total" -eq 2 && "$bounded" -eq 2 ]]
+}
+CASES=$((CASES + 1))
+D25="$(make_stub_env c25)"
+c25_bad=""
+check_memory_call_site "$DEPLOY_SCRIPT" || c25_bad+="real-red "
+mem_mutant() { # <name>  -- the mutant is on stdin
+  cat > "$D25/$1.sh"
+  if cmp -s "$DEPLOY_SCRIPT" "$D25/$1.sh"; then c25_bad+="$1:no-op "
+  elif check_memory_call_site "$D25/$1.sh" 2>/dev/null; then c25_bad+="$1:survived "; fi
+}
+C25_AT="$(grep -nxF '      ( container_memory_probe ) || true' "$DEPLOY_SCRIPT" | cut -d: -f1)"
+C25_RM="$(awk -v at="${C25_AT:-0}" 'NR < at && /docker rm soleur-web-platform-canary/ { n=NR } END { print n+0 }' "$DEPLOY_SCRIPT")"
+C25_IF="$(awk -v at="${C25_AT:-0}" 'NR > at && /if ! prepare_worktrees_gen_dir prod/ { print NR; exit }' "$DEPLOY_SCRIPT")"
+if [[ -n "$C25_AT" && "$C25_RM" -gt 0 && -n "$C25_IF" ]]; then
+  sed 's/^      ( container_memory_probe ) || true$/      ( container_memory_probe )/' "$DEPLOY_SCRIPT" | mem_mutant no_or_true
+  sed 's/^      ( container_memory_probe ) || true$/      container_memory_probe || true/' "$DEPLOY_SCRIPT" | mem_mutant no_subshell
+  awk -v at="$C25_AT" -v rm="$C25_RM" 'NR == rm { print "      ( container_memory_probe ) || true" } NR != at { print }' "$DEPLOY_SCRIPT" | mem_mutant one_up
+  awk -v at="$C25_AT" -v ifl="$C25_IF" 'NR != at { print } NR == ifl { print "      ( container_memory_probe ) || true" }' "$DEPLOY_SCRIPT" | mem_mutant one_down
+  sed "${C25_AT}p" "$DEPLOY_SCRIPT" | mem_mutant second_call
+  { cat "$DEPLOY_SCRIPT"; printf '\ncontainer_memory_probe() {\n  return 0\n}\n'; } | mem_mutant redefined
+  for verb in inspect exec; do
+    awk -v verb="$verb" '/^container_memory_probe\(\)/ { f=1 } f && index($0, "timeout 8 docker " verb " ") { sub("timeout 8 docker " verb, "docker " verb) } f && /^}$/ { f=0 } { print }' "$DEPLOY_SCRIPT" | mem_mutant "unbounded_$verb"
+  done
+else
+  c25_bad+="anchors-missing "
+fi
+if [[ -z "$c25_bad" ]]; then
+  pass "C25: container_memory_probe is called once, contained, between canary removal and prod preparation, with both docker calls bounded (8 mutants RED)"
+else
+  fail "C25: container_memory_probe call site: $c25_bad"
+fi
+
 echo
 echo "ci-deploy-broker-probes.test.sh: $PASS passed, $FAIL failed ($CASES cases)"
 
-MIN_CASES=18
+MIN_CASES=25
 if [[ "$CASES" -lt "$MIN_CASES" ]]; then
   printf '[FATAL] assertion floor: ran %s cases, expected at least %s\n' "$CASES" "$MIN_CASES" >&2
   exit 1

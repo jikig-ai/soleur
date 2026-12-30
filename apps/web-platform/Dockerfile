@@ -536,6 +536,7 @@ COPY --from=builder \
   /app/infra/orphan-reaper.service \
   /app/infra/orphan-reaper.timer \
   /app/infra/99-bwrap-userns.conf \
+  /app/infra/core-pattern-harden.sh \
   /app/infra/bwrap-userns-sysctl.service \
   /app/infra/web-private-nic-guard.sh \
   /app/infra/web-private-nic-guard.service \

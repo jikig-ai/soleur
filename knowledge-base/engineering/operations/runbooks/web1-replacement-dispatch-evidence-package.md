@@ -94,7 +94,7 @@ Inputs (Stage 1 preview / Stage 2 verify):
   manifest_json: <RFC 8785 soleur.command_manifest.v1 JSON with command.kind="hostkey_verify">
   confirm_manifest_sha256: <empty on preview; exact 64-hex digest from Stage 1 on verify>
   attestation_json: <required for HOSTKEY_CAPTURE: read-only soleur.identity_attestation.v1 JSON>
-  evidence_json: <host-key chronology, containment, and 28/10 parity evidence JSON>
+  evidence_json: <host-key chronology, containment, and 29/11 parity evidence JSON>
   web2_identity_json: <required for HOSTKEY_CAPTURE: web-2 anti-substitution reference JSON>
   reason: "Ref #14081 host-key containment verification (<phase>)"
 ```

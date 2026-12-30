@@ -2,12 +2,12 @@
 # Hermetic TDD suite for tests/scripts/lib/web1-hostkey-gate.sh (Ref #14081, Vehicle #5).
 # Covers:
 #   0. Committed pin validator + HOSTKEY_PREP evidence validator
-#   1. Dynamic 28 web-1 / 10 web-2 SSH terraform_data HCL census (live repo + heredocs + missing host_key)
+#   1. Dynamic 29 web-1 / 11 web-2 SSH terraform_data HCL census (live repo + heredocs + missing host_key)
 #   2. Non-dial / no-writer proof before host-key capture (+ duplicate JSON keys & invalid calendar date)
 #   3. Off-host ECDSA-P256 fingerprint + ADMIN_IPS direct vantage + write-known-hosts.sh + H1 parity + CRLF must-PASS + web-2 pin anchor
 #   4. Reviewed pin-PR single-file containment (incl. standalone ED25519 reject) + live GitHub API readback (4b)
 #   5. Fresh strictly post-merge freeze revalidation
-#   6. Authenticated pinned 28 web-1 / 10 web-2 parity + pre-freeze-revalidation item reject + 5-axis web-2 anti-substitution
+#   6. Authenticated pinned 29 web-1 / 11 web-2 parity + pre-freeze-revalidation item reject + 5-axis web-2 anti-substitution
 #   7. Monotonic chronology grading (post_r_pin_verify & post_r_parity_verify) + freshness bounds + cmp-verified mutation controls
 set -euo pipefail
 
@@ -166,13 +166,13 @@ printf '{"prep_ready":false,"prep_ready":true,"non_dial_verified":true,"tofu_dis
 assert_hold "HKG-0e: duplicate JSON keys rejected in HOSTKEY_PREP evidence" "malformed_json" \
   web1_hostkey_verify_prep_evidence "$TMPD/prep_ev_dup.json"
 
-echo "=== 1. Live 28 web-1 / 10 web-2 HCL provisioner census ==="
+echo "=== 1. Live 29 web-1 / 11 web-2 HCL provisioner census ==="
 
 rc=0
 CENSUS_JSON=$(web1_hostkey_derive_provisioner_census "$INFRA_DIR" 2>&1) || rc=$?
 CASES=$((CASES + 1))
-if [[ "$rc" -eq 0 ]] && printf '%s' "$CENSUS_JSON" | jq -e '.web1_count == 28 and .web2_count == 10 and .other_count == 0' >/dev/null 2>&1; then
-  pass "HKG-1a: live HCL sweep derives exact 28 web-1, 10 web-2, 0 other SSH terraform_data resources (all host_key pinned)"
+if [[ "$rc" -eq 0 ]] && printf '%s' "$CENSUS_JSON" | jq -e '.web1_count == 29 and .web2_count == 11 and .other_count == 0' >/dev/null 2>&1; then
+  pass "HKG-1a: live HCL sweep derives exact 29 web-1, 11 web-2, 0 other SSH terraform_data resources (all host_key pinned)"
 else
   fail "HKG-1a: live HCL census failed (rc=$rc out='$CENSUS_JSON')"
 fi
@@ -191,7 +191,7 @@ blocks.append('''resource "local_file" "heredoc_decoy" {
   SQL
 }
 ''')
-for i in range(10):
+for i in range(11):
     blocks.append(f'''resource "terraform_data" "synth_w2_{i:02d}" {{
   triggers_replace = {{ a = "${{join(",", ["x", "y"])}}" }}
   connection {{
@@ -201,7 +201,7 @@ for i in range(10):
   }}
 }}
 ''')
-for i in range(28):
+for i in range(29):
     blocks.append(f'''resource "terraform_data" "synth_w1_{i:02d}" {{
   provisioner "remote-exec" {{
     script_path = "/tmp/verify-web-2-from-web1-{i}.sh"
@@ -220,23 +220,23 @@ PY
 rc=0
 s_out=$(web1_hostkey_derive_provisioner_census "$TMPD/synth_infra" 2>&1) || rc=$?
 CASES=$((CASES + 1))
-if [[ "$rc" -eq 0 && "$s_out" == *'"web1_count":28'* && "$s_out" == *'"web2_count":10'* && "$s_out" == *'"other_count":0'* ]]; then
-  pass "HKG-1b (must-PASS non-canonical): reordered HCL sandbox with heredocs, odd quotes, and nested interpolation derives 28/10/0"
+if [[ "$rc" -eq 0 && "$s_out" == *'"web1_count":29'* && "$s_out" == *'"web2_count":11'* && "$s_out" == *'"other_count":0'* ]]; then
+  pass "HKG-1b (must-PASS non-canonical): reordered HCL sandbox with heredocs, odd quotes, and nested interpolation derives 29/11/0"
 else
   fail "HKG-1b: sandbox census failed (rc=$rc out='$s_out')"
 fi
 
-# Drop 1 web-1 resource (27 web-1, 10 web-2, 0 other) -> exact count anchor
+# Drop 1 web-1 resource (28 web-1, 11 web-2, 0 other) -> exact count anchor
 mkdir -p "$TMPD/synth_infra_short"
 python3 -I - "$TMPD/synth_infra_short" <<'PY'
 import os, sys
 d = sys.argv[1]
-blocks = [f'resource "terraform_data" "w1_{i}" {{\n  connection {{\n    type = "ssh"\n    host = local.web_1_host\n    host_key = local.web_1_ssh_host_key\n  }}\n}}\n' for i in range(27)]
-blocks += [f'resource "terraform_data" "w2_{i}_web2" {{\n  connection {{\n    type = "ssh"\n    host = local.web_2_host\n    host_key = local.web_2_ssh_host_key\n  }}\n}}\n' for i in range(10)]
+blocks = [f'resource "terraform_data" "w1_{i}" {{\n  connection {{\n    type = "ssh"\n    host = local.web_1_host\n    host_key = local.web_1_ssh_host_key\n  }}\n}}\n' for i in range(28)]
+blocks += [f'resource "terraform_data" "w2_{i}_web2" {{\n  connection {{\n    type = "ssh"\n    host = local.web_2_host\n    host_key = local.web_2_ssh_host_key\n  }}\n}}\n' for i in range(11)]
 with open(os.path.join(d, "short.tf"), "w", encoding="utf-8") as fh:
     fh.write("\n".join(blocks))
 PY
-assert_hold "HKG-1c: HCL census with 27 web-1 / 10 web-2 / 0 other fails closed with exact counts" "got_web1=27 want_web1=28 got_web2=10 want_web2=10 other=0" \
+assert_hold "HKG-1c: HCL census with 28 web-1 / 11 web-2 / 0 other fails closed with exact counts" "got_web1=28 want_web1=29 got_web2=11 want_web2=11 other=0" \
   web1_hostkey_derive_provisioner_census "$TMPD/synth_infra_short"
 
 # Missing host_key in 1 web-1 SSH connection block (Terraform TOFU) -> rejected
@@ -244,9 +244,9 @@ mkdir -p "$TMPD/synth_infra_unpinned"
 python3 -I - "$TMPD/synth_infra_unpinned" <<'PY'
 import os, sys
 d = sys.argv[1]
-blocks = [f'resource "terraform_data" "w1_{i}" {{\n  connection {{\n    type = "ssh"\n    host = local.web_1_host\n    host_key = local.web_1_ssh_host_key\n  }}\n}}\n' for i in range(27)]
+blocks = [f'resource "terraform_data" "w1_{i}" {{\n  connection {{\n    type = "ssh"\n    host = local.web_1_host\n    host_key = local.web_1_ssh_host_key\n  }}\n}}\n' for i in range(28)]
 blocks.append('resource "terraform_data" "w1_unpinned" {\n  connection {\n    type = "ssh"\n    host = local.web_1_host\n  }\n}\n')
-blocks += [f'resource "terraform_data" "w2_{i}_web2" {{\n  connection {{\n    type = "ssh"\n    host = local.web_2_host\n    host_key = local.web_2_ssh_host_key\n  }}\n}}\n' for i in range(10)]
+blocks += [f'resource "terraform_data" "w2_{i}_web2" {{\n  connection {{\n    type = "ssh"\n    host = local.web_2_host\n    host_key = local.web_2_ssh_host_key\n  }}\n}}\n' for i in range(11)]
 with open(os.path.join(d, "unpinned.tf"), "w", encoding="utf-8") as fh:
     fh.write("\n".join(blocks))
 PY
@@ -263,7 +263,7 @@ blocks = [
 ]
 blocks += [f'resource "terraform_data" "w1_{i}" {{\n  connection {{\n    type = "ssh"\n    host = local.web_1_host\n    host_key = local.web_1_ssh_host_key\n  }}\n}}\n' for i in range(1, 27)]
 blocks.append('resource "terraform_data" "w1_trailing_unpinned" {\n  connection {\n    type = "ssh"\n    host = local.web_1_host\n  }\n}\n')
-blocks += [f'resource "terraform_data" "w2_{i}_web2" {{\n  connection {{\n    type = "ssh"\n    host = local.web_2_host\n    host_key = local.web_2_ssh_host_key\n  }}\n}}\n' for i in range(10)]
+blocks += [f'resource "terraform_data" "w2_{i}_web2" {{\n  connection {{\n    type = "ssh"\n    host = local.web_2_host\n    host_key = local.web_2_ssh_host_key\n  }}\n}}\n' for i in range(11)]
 with open(os.path.join(d, "escaped.tf"), "w", encoding="utf-8") as fh:
     fh.write("\n".join(blocks))
 PY
@@ -531,7 +531,7 @@ jq '.fallback_used = true' "$TMPD/freeze_ok.json" > "$TMPD/freeze_fb.json"
 assert_hold "HKG-5d: freeze revalidation with fallback_used=true rejected" "freeze_fail_open" \
   web1_hostkey_verify_fresh_freeze_revalidation "$TMPD/freeze_fb.json" "2026-12-25T10:10:00Z"
 
-echo "=== 6. Authenticated pinned 28/10 parity & 5-axis web-2 anti-substitution ==="
+echo "=== 6. Authenticated pinned 29/11 parity & 5-axis web-2 anti-substitution ==="
 
 python3 -I - "$CENSUS_JSON" "$TMPD/parity_ok.json" "$W1_FP" "$W2_FP" "$W1_BOOT_ID" "$W2_BOOT_ID" "$PIN_MERGE_SHA" "$W1_INV_SHA" "$W2_INV_SHA" "$W2_SYNTH_SRV" <<'PY'
 import json, sys
@@ -576,11 +576,11 @@ with open(out_path, "w", encoding="utf-8") as fh:
     json.dump(doc, fh, indent=2)
 PY
 
-assert_pass "HKG-6a: complete 28 web-1 / 10 web-2 authenticated pinned parity passes" "web1_parity=28/28 web2_parity=10/10" \
+assert_pass "HKG-6a: complete 29 web-1 / 11 web-2 authenticated pinned parity passes" "web1_parity=29/29 web2_parity=11/11" \
   web1_hostkey_grade_parity "$TMPD/parity_ok.json" "$TMPD/attestation_ok.json" "$TMPD/web2_identity.json" "$W1_FP" "$PIN_MERGE_SHA" "2026-12-25T10:10:00Z" "$INFRA_DIR" "2026-12-25T10:12:00Z" "$W2_PIN_SYNTH"
 
 jq '.web1_items |= map(select(.resource != "terraform_data.workspaces_boot_unlock_install"))' "$TMPD/parity_ok.json" > "$TMPD/par_missing_w1.json"
-assert_hold "HKG-6b: omitting 1 of 28 web-1 items fails exact set check" "web1_parity_set_mismatch" \
+assert_hold "HKG-6b: omitting 1 of 29 web-1 items fails exact set check" "web1_parity_set_mismatch" \
   web1_hostkey_grade_parity "$TMPD/par_missing_w1.json" "$TMPD/attestation_ok.json" "$TMPD/web2_identity.json" "$W1_FP" "$PIN_MERGE_SHA" "2026-12-25T10:10:00Z" "$INFRA_DIR" "2026-12-25T10:12:00Z" "$W2_PIN_SYNTH"
 
 jq '.web1_items |= (map(select(.resource != "terraform_data.workspaces_boot_unlock_install")) + [.[0]])' "$TMPD/parity_ok.json" > "$TMPD/par_dup_w1.json"
@@ -588,7 +588,7 @@ assert_hold "HKG-6c: duplicated web-1 item masking missing resource rejected" "w
   web1_hostkey_grade_parity "$TMPD/par_dup_w1.json" "$TMPD/attestation_ok.json" "$TMPD/web2_identity.json" "$W1_FP" "$PIN_MERGE_SHA" "2026-12-25T10:10:00Z" "$INFRA_DIR" "2026-12-25T10:12:00Z" "$W2_PIN_SYNTH"
 
 jq '.web2_items |= map(select(.resource != "terraform_data.root_authorized_keys_web2"))' "$TMPD/parity_ok.json" > "$TMPD/par_missing_w2.json"
-assert_hold "HKG-6d: omitting 1 of 10 web-2 items fails exact set check" "web2_parity_set_mismatch" \
+assert_hold "HKG-6d: omitting 1 of 11 web-2 items fails exact set check" "web2_parity_set_mismatch" \
   web1_hostkey_grade_parity "$TMPD/par_missing_w2.json" "$TMPD/attestation_ok.json" "$TMPD/web2_identity.json" "$W1_FP" "$PIN_MERGE_SHA" "2026-12-25T10:10:00Z" "$INFRA_DIR" "2026-12-25T10:12:00Z" "$W2_PIN_SYNTH"
 
 jq '.web1_items[0].tofu_used = true' "$TMPD/parity_ok.json" > "$TMPD/par_tofu.json"
@@ -757,7 +757,7 @@ else
   fi
 fi
 
-sed 's/WHKG_EXPECTED_WEB1_PROVISIONERS=28/WHKG_EXPECTED_WEB1_PROVISIONERS=27/' "$GATE_LIB" > "$TMPD/mut_cnt.sh"
+sed 's/WHKG_EXPECTED_WEB1_PROVISIONERS=29/WHKG_EXPECTED_WEB1_PROVISIONERS=28/' "$GATE_LIB" > "$TMPD/mut_cnt.sh"
 CASES=$((CASES + 1))
 if cmp -s "$GATE_LIB" "$TMPD/mut_cnt.sh"; then
   fail "HKG-MUT2: count mutant did not alter gate library"

@@ -18,19 +18,19 @@ One commit per phase. The plan holds the detail. The broker stays off: no flag, 
 
 ## 2. Delivery
 
-- [ ] 2.1 `terraform_data.core_pattern_harden` and `core_pattern_harden_web2` in `server.tf`, plus the web-2 delivery census comment
-- [ ] 2.2 Both addresses in the SSH stage's target list
-- [ ] 2.3 Bake: `host_script_files`, Dockerfile, `.dockerignore`, install loop, count test 76 to 77
-- [ ] 2.4 Bootstrap call inside `if !`, with an emit on both arms, and the executed check in `fresh-boot-parity.test.sh` (raise `EXPECTED_ASSERTIONS`)
-- [ ] 2.5 Parity floors, `W2_ALLOWED`, and the literal in the mutation suite
-- [ ] 2.6 `web1-hostkey-gate.sh` 28/10 to 29/11, with its tests, the workflow label, the evidence runbook and the comment in `scripts/test-all.sh`
+- [x] 2.1 `terraform_data.core_pattern_harden` and `core_pattern_harden_web2` in `server.tf`, plus the web-2 delivery census comment
+- [x] 2.2 Both addresses in the SSH stage's target list
+- [x] 2.3 Bake: `host_script_files`, Dockerfile, `.dockerignore`, install loop, count test 76 to 77
+- [x] 2.4 Bootstrap call inside `if !`, with an emit on both arms, and the executed check in `fresh-boot-parity.test.sh` (raise `EXPECTED_ASSERTIONS`)
+- [x] 2.5 Parity floors, `W2_ALLOWED`, and the literal in the mutation suite
+- [x] 2.6 `web1-hostkey-gate.sh` 28/10 to 29/11, with its tests, the workflow label, the evidence runbook and the comment in `scripts/test-all.sh`
 
 ## 3. Deploy log (tests first)
 
-- [ ] 3.1 `@` and `@@` cases, then the core-dump probe change
-- [ ] 3.2 Memory probe cases: the four tables in AC5, and the containment test in Guard 2 row 7
-- [ ] 3.3 `container_memory_probe` and its `( ... ) || true` call after the canary removal
-- [ ] 3.4 Extend `check_call_sites` and its mutations to the new probe
+- [x] 3.1 `@` and `@@` cases, then the core-dump probe change
+- [x] 3.2 Memory probe cases: the four tables in AC5, and the containment test in Guard 2 row 7
+- [x] 3.3 `container_memory_probe` and its `( ... ) || true` call after the canary removal
+- [x] 3.4 Extend `check_call_sites` and its mutations to the new probe
 
 ## 4. Leftovers
 
