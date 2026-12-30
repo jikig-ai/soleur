@@ -164,7 +164,7 @@ command_merge_lexed() {
 
   local -a items=()
   local x n i argc pair_end w ai first base a embedded_ok inline_code git_inline_exec git_scan git_sub_pos first_index first_ai first_ff brace_seen shell_pos si sw
-  local a0 a1 a2 f0 f1 f2 a0base fw ff gh_seen x_before x_after_gh pr_scope pr_repo_value gh_repo_pending gh_first_operand x_operand glob_before nw nested nested_rc env_long shell_seen shell_has_c shell_cluster shell_o_values embedded_norm source_exec_pos source_scan cmd_merge_evidence first_merge_evidence env_pos env_ai normalized_cmd shell_unordered_evidence merge_evidence iw xi xpos
+  local a0 a1 a2 f0 f1 f2 a0base fw ff gh_seen x_before x_after_gh pr_scope pr_repo_value gh_repo_pending gh_first_operand x_operand glob_before brace_word record_text nw nested nested_rc env_long shell_seen shell_has_c shell_cluster shell_o_values embedded_norm source_exec_pos source_scan cmd_merge_evidence first_merge_evidence env_pos env_ai normalized_cmd shell_unordered_evidence merge_evidence iw xi xpos
 
   cmd_merge_evidence=0
   [[ "$cmd" == *gh* && "$cmd" == *pr* && "$cmd" == *merge* ]] && cmd_merge_evidence=1
@@ -418,12 +418,14 @@ command_merge_lexed() {
         done
       fi
 
-      gh_seen=0; x_before=0; x_after_gh=0; pr_scope=0; pr_repo_value=0; gh_repo_pending=0; gh_first_operand=0; x_operand=0; glob_before=0; brace_seen=0
+      gh_seen=0; x_before=0; x_after_gh=0; pr_scope=0; pr_repo_value=0; gh_repo_pending=0; gh_first_operand=0; x_operand=0; glob_before=0; brace_seen=0; brace_word=0; record_text=""
       for (( w = 0; w < argc; w++ )); do
         ai=$((i + 4 + w * 2))
         ff="${items[$((ai - 1))]}"
         a="${items[$ai]}"
         [[ "$a" == *"{"* || "$a" == *"}"* ]] && brace_seen=1
+        [[ "$ff" != *q* && ( "$a" == "{" || "$a" == "}" ) ]] && brace_word=1
+        record_text+="$a "
         if [[ "$a" == *"*"* || "$a" == *"?"* || "$a" == *"["* ]]; then
           glob_before=1
           (( gh_seen == 1 && pr_scope == 1 )) && return 0
@@ -539,9 +541,23 @@ command_merge_lexed() {
       # Brace expansion happens before command execution but is not modelled
       # as an x word by the shell lexer. Brace text in command position, or in
       # a gh/pr invocation, is therefore a merge candidate whenever the raw
-      # shape carries the merge evidence; the strict arm rejects it.
+      # shape carries the merge evidence; the strict arm rejects it. A command
+      # named exactly `}` is the shell reserved word that closes a group or a
+      # function body, never an expansion: the contents of `{ ...; }` and of
+      # `name() { ...; }` are lexed as their own commands (#14127). A record
+      # that holds an unquoted bare brace AND other words may be one the lexer
+      # did not split (`function NAME {`, `time -p {`, `} then`): a command of
+      # the body can sit inside it, where the by-name arms above do not see it.
+      # So with merge evidence every such record stays a candidate, and so do
+      # `function` and `coproc` records with any brace text. The evidence is
+      # the raw text or the lexed words of the record, which join a word that
+      # a line continuation or an escape splits. A quoted brace is data.
       if (( brace_seen == 1 )); then
-        if [[ "$first" == *"{"* || "$first" == *"}"* || "$first" == *"*"* || "$first" == *"?"* || "$first" == *"["* ]] \
+        if { (( merge_evidence == 1 )) || [[ "$record_text" == *gh*pr*merge* ]]; } \
+          && { (( brace_word == 1 && argc > 1 )) || [[ "$base" == function || "$base" == coproc ]]; }; then
+          return 0
+        fi
+        if [[ "$first" != "}" && ( "$first" == *"{"* || "$first" == *"}"* || "$first" == *"*"* || "$first" == *"?"* || "$first" == *"["* ) ]] \
           || { (( gh_seen == 1 )) && [[ "$cmd" == *gh*pr*\{* ]]; } \
           || { (( gh_seen == 1 && ( merge_evidence == 1 ) )); } \
           || { (( embedded_ok == 1 && ( merge_evidence == 1 ) )); }; then
