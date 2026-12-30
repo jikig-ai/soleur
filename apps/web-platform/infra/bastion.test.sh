@@ -262,6 +262,11 @@ JUMP_SET="$(printf '%s' "$JUMP_TARGETS" | sed 's/ /, /g')"
 # JSON {a, t, s} built from fixed sha256 digests, never a live value) so the stored-size line is a real measure.
 ORIGIN_ELEMS="$(grep -vE '^[[:space:]]*(#|$)' "$ORIGINS_LOCK" | sed 's/:/ . /' | paste -sd, - | sed 's/,/, /g')"
 [[ "$ORIGIN_ELEMS" =~ ^[0-9.]+\ \.\ [0-9]+(,\ [0-9.]+\ \.\ [0-9]+)*$ ]] || harness "bastion-connector-origins.lock is unreadable"
+# (#12868 PR 1) local.bastion_deploy_origin: the host tunnel.tf's deploy. origin names, at its var.web_hosts address on :9443.
+DEPLOY_KEY="$(sed -nE 's/^  tunnel_origin_deploy +=.*\["(web-[0-9]+)"\]\.private_ip\}:9443"$/\1/p' "$DIR/tunnel.tf")"
+DEPLOY_ORIGIN="$(K="${DEPLOY_KEY:-none}" awk 'index($0, "    \"" ENVIRON["K"] "\" = {") == 1 && match($0, /private_ip = "[0-9.]+"/) { print substr($0, RSTART + 14, RLENGTH - 15) ":9443" }' "$DIR/variables.tf")"
+export DEPLOY_KEY
+[[ "$DEPLOY_ORIGIN" =~ ^[0-9.]+:9443$ ]] || harness "the deploy. origin not read from tunnel.tf and variables.tf"
 FIXTURE_TUNNEL_TOKEN="$(python3 -c 'import base64, hashlib, json; h = lambda s: hashlib.sha256(s.encode()).hexdigest(); print(base64.b64encode(json.dumps({"a": h("fixture-a")[:32], "t": "%s-%s-%s-%s-%s" % (lambda x: (x[:8], x[8:12], x[12:16], x[16:20], x[20:32]))(h("fixture-t")), "s": base64.b64encode(bytes.fromhex(h("fixture-s"))).decode()}, separators=(",", ":")).encode()).decode())')"
 # (#13782 D4) A synthesized stand-in for the webhook TLS trust anchor (a P-256 leaf, IP SAN, as webhook-tls.tf mints):
 # the connector-on render's CA input, and the size the BUDGET row measures.
@@ -275,9 +280,9 @@ tpl_inputs() { # <egress-script> <private-key> <public-key>
   local tok='""' ca='""'
   [[ "${CONN:-false}" != true ]] || tok="base64encode(\"TUNNEL_TOKEN=$FIXTURE_TUNNEL_TOKEN\\n\")"
   [[ "${CONN:-false}" != true ]] || ca="filebase64(\"$WORK/wtls-ca.pem\")"
-  printf '{ host_name="soleur-bastion", sentry_dsn="%s", sentry_ingest_host="o1.ingest.de.sentry.io", private_ip="10.0.1.70", host_ssh_ed25519_private_key=file("%s"), host_ssh_ed25519_public_key=trimspace(file("%s")), bastion_egress_sh=file("%s"), bastion_heartbeat_env_b64=base64encode("HEARTBEAT_URL=%s\\n"), bastion_heartbeat_sh=file("%s"), bastion_kernel_marker_sh=file("%s"), bastion_kernel_marker_env_b64=base64encode("LOGS_TOKEN=%s\\nLOGS_INGEST_URL=https://%s/\\n"), bastion_betterstack_ingest_host="%s", bastion_jump_log_sh=file("%s"), bastion_hostkey_proof_sh=file("%s"), bastion_permitopen="%s", bastion_jump_set="%s", ssh_source_ip="%s", jump_authorized_key=trimspace(file("%s")), bastion_tunnel_connector=%s, bastion_tunnel_token_env_b64=%s, bastion_connector_sh=file("%s"), bastion_connector_origin_elems="%s", bastion_webhook_tls_ca_b64=%s, bastion_identity_dsn="%s" }' \
+  printf '{ host_name="soleur-bastion", sentry_dsn="%s", sentry_ingest_host="o1.ingest.de.sentry.io", private_ip="10.0.1.70", host_ssh_ed25519_private_key=file("%s"), host_ssh_ed25519_public_key=trimspace(file("%s")), bastion_egress_sh=file("%s"), bastion_heartbeat_env_b64=base64encode("HEARTBEAT_URL=%s\\n"), bastion_heartbeat_sh=file("%s"), bastion_kernel_marker_sh=file("%s"), bastion_kernel_marker_env_b64=base64encode("LOGS_TOKEN=%s\\nLOGS_INGEST_URL=https://%s/\\n"), bastion_betterstack_ingest_host="%s", bastion_jump_log_sh=file("%s"), bastion_hostkey_proof_sh=file("%s"), bastion_permitopen="%s", bastion_jump_set="%s", ssh_source_ip="%s", jump_authorized_key=trimspace(file("%s")), bastion_tunnel_connector=%s, bastion_tunnel_token_env_b64=%s, bastion_connector_sh=file("%s"), bastion_connector_origin_elems="%s", bastion_deploy_origin="%s", bastion_webhook_tls_ca_b64=%s, bastion_identity_dsn="%s" }' \
     "$DSN" "$2" "$3" "$1" "$BEAT_URL" "$BEAT_SH" "$BKM_SH" "$LOGS_TOKEN" "$LOGS_HOST" "$LOGS_HOST" "$BJL_SH" "$PROOF_SH" "$JUMP_PERMITOPEN" "$JUMP_SET" "$SSH_SOURCE_IP" "$JUMP_PUB" \
-    "${CONN:-false}" "$tok" "$CONN_SH" "$ORIGIN_ELEMS" "$ca" "$([[ "${CONN:-false}" != true ]] || printf 'https://fixtureidkey0@o1.ingest.de.sentry.io/222')"
+    "${CONN:-false}" "$tok" "$CONN_SH" "$ORIGIN_ELEMS" "$DEPLOY_ORIGIN" "$ca" "$([[ "${CONN:-false}" != true ]] || printf 'https://fixtureidkey0@o1.ingest.de.sentry.io/222')"
 }
 
 # ── SCRIPT BYTES (#13414, no terraform) ─────────────────────────────────────────────────────
@@ -423,7 +428,9 @@ WANT = sorted(["indent(4, host_ssh_ed25519_private_key)", "host_ssh_ed25519_publ
                # (#13782 D4) the deploy. origin's trust anchor (base64), inside the connector block only.
                "bastion_webhook_tls_ca_b64",
                # (#13894 ruling A) the id sender's identity-project DSN, inside the connector block only.
-               "bastion_identity_dsn"])
+               "bastion_identity_dsn",
+               # (#12868 PR 1) the deploy. target of the probe's start rule, inside the connector block only.
+               "bastion_deploy_origin"])
 got = sorted(re.findall(r"(?<!\$)\$\{([^}]*)\}", t))
 if got != WANT: sys.exit("template expressions: extra %r, missing %r" % ([e for e in got if e not in WANT or got.count(e) > WANT.count(e)], [e for e in WANT if e not in got]))
 keys = sorted(k for k in re.findall(r"([a-z0-9_]+)=", sys.argv[2].split("{", 1)[1]) if not k.startswith(("HEARTBEAT_URL", "LOGS_")))
@@ -2654,7 +2661,7 @@ assert tok not in body, "the token appears in clear in the render"
 assert body.count(w["content"]) == 1, "the token's base64 appears outside its file"
 u = [x for x in doc["write_files"] if x["path"] == "/etc/systemd/system/soleur-cloudflared.service"]
 assert len(u) == 1 and "EnvironmentFile=/etc/soleur/bastion-tunnel.env\n" in u[0]["content"] and "--token" not in u[0]["content"], "the unit does not read the token from its EnvironmentFile"
-for k in ("User=cloudflared", "--no-autoupdate", "--grace-period 30s", "TimeoutStopSec=45", "Restart=on-failure", "RestartSec=10", "StartLimitIntervalSec=0", "RestartSteps=5\n", "RestartMaxDelaySec=10min\n", "ExecStartPost=-+/usr/local/sbin/bastion-connector.sh id"):
+for k in ("User=cloudflared", "--no-autoupdate", "--grace-period 30s", "TimeoutStartSec=60\n", "TimeoutStopSec=45", "Restart=on-failure", "RestartSec=10", "StartLimitIntervalSec=0", "RestartSteps=5\n", "RestartMaxDelaySec=10min\n", "ExecStartPost=-+/usr/local/sbin/bastion-connector.sh id"):
     assert k in u[0]["content"], "the unit lacks %s" % k
 sec = ""
 svc_lines = []
@@ -2670,7 +2677,7 @@ assert not any("TUNNEL_POST_QUANTUM=false" in l for l in u[0]["content"].splitli
 # takes the last of two), and no drop-in directory systemd reads for this unit (its own, the soleur- prefix's, or the
 # service type's) written by the render. Accepted: ExecStartPost=-+ runs outside the sandbox by design.
 kv = [tuple(x.strip() for x in l.split("=", 1)) for l in svc_lines if "=" in l and l[0] not in "#;"]
-for k, v in (("NoNewPrivileges", "yes"), ("ProtectSystem", "strict"), ("ProtectHome", "yes"), ("PrivateTmp", "yes")):
+for k, v in (("NoNewPrivileges", "yes"), ("ProtectSystem", "strict"), ("ProtectHome", "yes"), ("PrivateTmp", "yes"), ("TimeoutStartSec", "60")):  # 60: the bound of the id sender (#12868)
     got = [b for a, b in kv if a == k]
     assert got == [v], "soleur-cloudflared.service [Service] %s is %s, want exactly one %s" % (k, got, v)
 drop = [x["path"] for x in doc["write_files"] if re.search(r"/(soleur-cloudflared\.service|soleur-\.service|service)\.d/", x["path"])]
@@ -2876,9 +2883,7 @@ else cases=$((cases + 1)); fail "connector: cf-bootstrap rule in bastion-egress.
 grep -E '^\s*#' "$ORIGINS_LOCK" > "$WORK/noweb1.lock"; grep -vE '^\s*(#|$)' "$ORIGINS_LOCK" | grep -v '^10\.0\.1\.10:' >> "$WORK/noweb1.lock"
 JI1="$WORK/noweb1"; mkdir -p "$JI1"; cp "$DIR/git-data.tf" "$JI1/"
 WEB1_LINE="$(grep -E '^    "web-1" = \{' "$DIR/variables.tf")"
-# web-1's address, read from its var.web_hosts entry rather than written here (the web-hosts-generic ratchet).
-WEB1_IP="$(printf '%s\n' "$WEB1_LINE" | sed -nE 's/.*private_ip = "([0-9.]+)".*/\1/p')"
-[[ -n "$WEB1_IP" ]] || { printf 'FATAL: web-1 private_ip not read from variables.tf\n' >&2; exit 1; }
+WEB1_IP="${DEPLOY_ORIGIN%:*}"
 if mutate "$DIR/variables.tf" "$JI1/variables.tf" "$WEB1_LINE
 " '' > "$WORK/nw.out"; then
   (
@@ -2898,8 +2903,9 @@ else cases=$((cases + 2)); fail "connector: web-1 absent (did not land)" "$(cat 
 # tftest's connector_origins_equal_the_lock. bastion-runcmd-rehearsal.test.sh C1 reads the same list on a real boot.
 # The setpriv fake models the probe's two argvs and records each; any other argv is recorded as refused and exits 64
 # (the probe reports that as an unreachable or unverified origin, so probe_ok reads the record, not only the probe's words).
+# (#12868 PR 1) The env file is the render's own, so DEPLOY_ORIGIN reaches the probe as the host reads it.
 PB="$WORK/pb"; mkdir -p "$PB/bin"
-printf 'i-fixture-42\n' > "$PB/iid"; : > "$PB/env"
+printf 'i-fixture-42\n' > "$PB/iid"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$PB/bin/cloudflared"
 cat > "$PB/bin/setpriv" <<'SH'
 #!/usr/bin/env bash
@@ -2915,26 +2921,29 @@ SH
 chmod +x "$PB/bin/cloudflared" "$PB/bin/setpriv"
 # probe_ok <render> <connector script> <origins lock>
 probe_ok() {
-  local n="$PB/r$((cases + 1))" out rc want_dial want_tls got_dial got_tls
+  local n="$PB/r$((cases + 1))" out rc want_dial want_tls want_out got_dial got_tls
   want_dial="$(grep -vE '^[[:space:]]*(#|$)' "$3")"
   [[ -n "$want_dial" ]] || { echo "the origins lock has no data line"; return 1; }
   want_tls="$(grep ':9443$' <<<"$want_dial" | while IFS= read -r t; do printf '%s %s %s\n' "$t" "$WORK/wtls-ca.pem" "${t%:*}"; done)"
   [[ -n "$want_tls" ]] || { echo "the origins lock has no :9443 line"; return 1; }
-  python3 - "$1" "$n.nft" 2> "$n.err" <<'PY' || { echo "the render's /etc/soleur/bastion-nftables.conf entry was not read: $(tail -n 1 "$n.err")"; return 2; }
+  want_out="verified=$(grep ':9443$' <<<"$want_dial" | paste -sd,) reachable=$(grep -v ':9443$' <<<"$want_dial" | paste -sd,) missing=none"
+  python3 - "$1" "$n.nft" "$n.env" 2> "$n.err" <<'PY' || { echo "the render's nftables or connector env entry was not read: $(tail -n 1 "$n.err")"; return 2; }
 import sys, yaml
 L = open(sys.argv[1]).read().splitlines()
 doc = yaml.safe_load("\n".join(L[1:-1] if L and L[0].startswith("<<") else L))
-b = [w["content"] for w in doc["write_files"] if w["path"] == "/etc/soleur/bastion-nftables.conf"]
-if len(b) != 1: sys.exit("%d baseline entries" % len(b))
-open(sys.argv[2], "w").write(b[0])
+for path, out in (("/etc/soleur/bastion-nftables.conf", sys.argv[2]), ("/etc/soleur/bastion-connector.env", sys.argv[3])):
+    b = [w["content"] for w in doc["write_files"] if w["path"] == path]
+    if len(b) != 1: sys.exit("%d %s entries" % (len(b), path))
+    open(out, "w").write(b[0])
 PY
   : > "$n.log" || return 2
-  out="$(PB_LOG="$n.log" BCN_TEST=1 BCN_BIN="$PB/bin" BCN_NFT="$n.nft" BCN_CA="$WORK/wtls-ca.pem" BCN_ENV="$PB/env" BCN_IID="$PB/iid" bash "$2" probe 2>&1)"; rc=$?
+  out="$(PB_LOG="$n.log" BCN_TEST=1 BCN_BIN="$PB/bin" BCN_NFT="$n.nft" BCN_CA="$WORK/wtls-ca.pem" BCN_ENV="$n.env" BCN_IID="$PB/iid" bash "$2" probe 2>&1)"; rc=$?
   ! grep -q '^refused ' "$n.log" || { echo "setpriv refused an unmodelled argv (exit 64): $(grep -m1 '^refused ' "$n.log") (probe rc=$rc: $out)"; return 1; }
   got_dial="$(sed -n 's/^dial //p' "$n.log")"; got_tls="$(sed -n 's/^tls //p' "$n.log")"
-  [[ "$rc" -eq 0 && "$out" == ok ]] || { echo "the probe did not print ok: rc=$rc out=$out dialled: ${got_dial//$'\n'/ }"; return 1; }
-  [[ "$got_dial" == "$want_dial" ]] || { echo "the probe printed ok but dialled: ${got_dial//$'\n'/ } (the lock: ${want_dial//$'\n'/ })"; return 1; }
-  [[ "$got_tls" == "$want_tls" ]] || { echo "the probe printed ok but handshook: ${got_tls//$'\n'/ | } (want: ${want_tls//$'\n'/ | })"; return 1; }
+  [[ "$rc" -eq 0 && "$out" == verified=* ]] || { echo "the probe did not pass: rc=$rc out=$out dialled: ${got_dial//$'\n'/ }"; return 1; }
+  [[ "$got_dial" == "$want_dial" ]] || { echo "the probe passed but dialled: ${got_dial//$'\n'/ } (the lock: ${want_dial//$'\n'/ })"; return 1; }
+  [[ "$got_tls" == "$want_tls" ]] || { echo "the probe passed but handshook: ${got_tls//$'\n'/ | } (want: ${want_tls//$'\n'/ | })"; return 1; }
+  [[ "$out" == "$want_out" ]] || { echo "the probe's record is [$out], want [$want_out]"; return 1; }
 }
 check "connector on: the probe dials exactly the origins lock" PASS probe_ok "$WORK/on.raw" "$CONN_SH" "$ORIGINS_LOCK"
 # probe_mut <label> <expected> <render> <script> <lock>: a RED row whose one mutated input must differ from the real one.
@@ -2943,30 +2952,73 @@ probe_mut() {
   EXPECT="$2" check "connector probe: $1" RED probe_ok "$3" "$4" "$5"
 }
 # 1: bastion.tf's join(", ") without the space. The egress lint reads the elements either way and passes this render.
-[[ "$ORIGIN_ELEMS" != *" . 9443" ]] || harness "guard 3 mutant 1 needs a last element of the lock that is not :9443 (its expected message is the probe's no_tls_origin)"
 ( ORIGIN_ELEMS="${ORIGIN_ELEMS//, /,}"; CONN=true render "$TPL" "$EGRESS_SH" "$PB/m1.raw" ) || harness "guard 3 mutant 1 did not render"
-probe_mut "guard 3 mutant 1: the origin elements joined with no space" "the probe did not print ok: rc=1 out=why=no_tls_origin" "$PB/m1.raw" "$CONN_SH" "$ORIGINS_LOCK"
+probe_mut "guard 3 mutant 1: the origin elements joined with no space" "the probe did not pass: rc=1 out=why=no_deploy_origin" "$PB/m1.raw" "$CONN_SH" "$ORIGINS_LOCK"
 # 2: the origin row split in two, the last element in the second rule (the probe reads the first match). The first
 # rule keeps the :9443 origin, so the probe itself is satisfied.
 [[ "${ORIGIN_ELEMS%, *}" == *" . 9443"* ]] || harness "guard 3 mutant 2 needs a :9443 origin before the last element of the lock"
 if mutate "$TPL" "$PB/m2.yml" "$ORIGIN_ROW" "meta skuid cloudflared ip daddr . tcp dport { ${ORIGIN_ELEMS%, *} } accept comment \"soleur-egress: soleur-cloudflared.service\"
       add rule inet soleur_bastion output meta skuid cloudflared ip daddr . tcp dport { ${ORIGIN_ELEMS##*, } } accept" > "$PB/m.out"; then
   CONN=true render "$PB/m2.yml" "$EGRESS_SH" "$PB/m2.raw"
-  probe_mut "guard 3 mutant 2: the origin row split into two rules" "the probe printed ok but dialled:" "$PB/m2.raw" "$CONN_SH" "$ORIGINS_LOCK"
+  probe_mut "guard 3 mutant 2: the origin row split into two rules" "the probe passed but dialled:" "$PB/m2.raw" "$CONN_SH" "$ORIGINS_LOCK"
 else cases=$((cases + 1)); fail "connector probe: guard 3 mutant 2 (did not land)" "$(cat "$PB/m.out")"; fi
 probe_script_mut() { # <label> <expected> <from> <to>: an edit to a copy of bastion-connector.sh
   local s="$PB/s$((cases + 1)).sh"
   if ! mutate "$CONN_SH" "$s" "$3" "$4" > "$PB/m.out" || ! bash -n "$s" 2>> "$PB/m.out"; then cases=$((cases + 1)); fail "connector probe: $1 (did not land)" "$(cat "$PB/m.out")"; return; fi
   probe_mut "$1" "$2" "$WORK/on.raw" "$s" "$ORIGINS_LOCK"
 }
-probe_script_mut "guard 3 mutant 3: the probe's separator rewrite made non-global" "the probe printed ok but dialled:" 's/ \. /:/g' 's/ \. /:/'
-probe_script_mut "guard 3 mutant 3b: the handshake verifies another address" "the probe printed ok but handshook:" '-verify_ip "${t%:*}"' '-verify_ip 127.0.0.1'
+probe_script_mut "guard 3 mutant 3: the probe's separator rewrite made non-global" "the probe did not pass: rc=1 out=why=no_deploy_origin" 's/ \. /:/g' 's/ \. /:/'
+probe_script_mut "guard 3 mutant 3b: the handshake verifies another address" "the probe passed but handshook:" '-verify_ip "${t%:*}"' '-verify_ip 127.0.0.1'
 # 4: the two floors, each named by probe_ok itself (the probe has its own refusals for an empty row and no :9443).
 grep -E '^[[:space:]]*(#|$)' "$ORIGINS_LOCK" > "$PB/nodata.lock"
 probe_mut "guard 3 mutant 4a: a lock with no data line" "the origins lock has no data line" "$WORK/on.raw" "$CONN_SH" "$PB/nodata.lock"
 grep -v ':9443$' "$ORIGINS_LOCK" > "$PB/no9443.lock"
 probe_mut "guard 3 mutant 4b: a lock with no :9443 line" "the origins lock has no :9443 line" "$WORK/on.raw" "$CONN_SH" "$PB/no9443.lock"
 probe_script_mut "guard 3 mutant 5: setpriv called with an unmodelled argv" "setpriv refused an unmodelled argv (exit 64): refused --reuid=cloudflared --regid=cloudflared --clear-groups timeout 6 bash" 'timeout 5 bash -c' 'timeout 6 bash -c'
+# (#12868 PR 1) The target the render hands the probe: a render without it, or with another host's, is caught.
+if mutate "$TPL" "$PB/m6.yml" '      DEPLOY_ORIGIN=${bastion_deploy_origin}
+' '' > "$PB/m.out"; then
+  CONN=true render "$PB/m6.yml" "$EGRESS_SH" "$PB/m6.raw"
+  probe_mut "the env file without DEPLOY_ORIGIN" "the probe did not pass: rc=1 out=why=no_deploy_origin" "$PB/m6.raw" "$CONN_SH" "$ORIGINS_LOCK"
+else cases=$((cases + 1)); fail "connector probe: the env file without DEPLOY_ORIGIN (did not land)" "$(cat "$PB/m.out")"; fi
+# (#12868 PR 1) The boot block around the probe, lifted from the on render and run with a fake probe, _emit and systemctl:
+# one record per boot, sent before the unit starts. arm_ok <render> prints the first case that differs.
+arm_ok() {
+  local n="$PB/a$((cases + 1))" c line rc want got
+  python3 - "$1" "$n.blk" 2> "$n.err" <<'PY' || { echo "the probe block was not read: $(tail -n 1 "$n.err")"; return 2; }
+import sys, yaml
+L = open(sys.argv[1]).read().splitlines()
+doc = yaml.safe_load("\n".join(L[1:-1] if L and L[0].startswith("<<") else L))
+r = [x for x in doc["runcmd"] if isinstance(x, str) and "STAGE=tunnel_origin_probe" in x]
+if len(r) != 1: sys.exit("%d runcmd items with the probe stage" % len(r))
+a = r[0].index("STAGE=tunnel_origin_probe"); b = r[0].index("STAGE=ssh_listen", a)
+open(sys.argv[2], "w").write(r[0][a:b].replace("/usr/local/sbin/bastion-connector.sh", "fake_connector"))
+PY
+  for c in "0|verified=a:9443,b:9443 reachable=a:22,r:5000 missing=none|emit tunnel_origin_probe info;systemctl;" \
+           "0|verified=a:9443 reachable=a:22,r:5000 missing=b:9443|emit tunnel_connector_degraded warning;systemctl;" \
+           "1|why=unreachable a:9443|emit tunnel_connector_probe warning;"; do
+    IFS='|' read -r rc line want <<<"$c"
+    got="$(D="$n.d" RC="$rc" LINE="$line" bash -euc '
+      fake_connector() { [ "$*" = probe ] || exit 64; echo "$LINE"; return "$RC"; }
+      _emit() { printf "emit %s %s" "$2" "$3"; [ "$(cat "$D")" = "$LINE" ] && printf ";" || printf "[detail lost];"; }
+      timeout() { shift; "$@"; }
+      systemctl() { printf "systemctl;" >&3; }
+      exec 3>&1; . "$1"; [ ! -e "$D" ] || printf "detail left behind;"' _ "$n.blk" 2>&1)"
+    [[ "$got" == "$want" ]] || { echo "probe rc=$rc [$line]: got [$got], want [$want]"; return 1; }
+  done
+}
+check "connector on: a pass is recorded once before the start (degraded when an origin is missing); a refusal starts nothing" PASS arm_ok "$WORK/on.raw"
+arm_mut() { # <label> <expected> <from> <to>
+  local n="$PB/am$((cases + 1))"
+  mutate "$TPL" "$n.yml" "$3" "$4" > "$n.out" || { cases=$((cases + 1)); fail "connector record: $1 (did not land)" "$(cat "$n.out")"; return; }
+  CONN=true render "$n.yml" "$EGRESS_SH" "$n.raw"
+  EXPECT="$2" check "connector record: $1" RED arm_ok "$n.raw"
+}
+arm_mut "a missing origin recorded as healthy" "want [emit tunnel_connector_degraded warning;systemctl;]" "if grep -q ' missing=none\$' \$D; then" "if grep -q ' missing=' \$D; then"
+arm_mut "the degraded record sent as info" "want [emit tunnel_connector_degraded warning;systemctl;]" "tunnel_connector_degraded warning" "tunnel_connector_degraded info"
+arm_mut "the record dropped" "want [emit tunnel_origin_probe info;systemctl;]" "      if grep -q ' missing=none\$' \$D; then _emit \"soleur-cloud-init boot stage\" tunnel_origin_probe info
+      else _emit \"soleur-cloud-init boot stage\" tunnel_connector_degraded warning; fi
+" ""
 # The fake itself: a near miss of each modelled argv exits 64 and is recorded as refused, never as a dial or handshake.
 : > "$PB/self.log"
 PB_LOG="$PB/self.log" "$PB/bin/setpriv" --reuid=cloudflared --regid=cloudflared --clear-groups timeout 5 bash -c 'true' x:22; PB_A=$?
@@ -3140,6 +3192,8 @@ one(r'^\s*bastion_tunnel_connector\s*=\s*local\.bastion_tunnel_connector\s*$', "
 one(r'^\s*bastion_tunnel_token_env_b64\s*=\s*local\.bastion_tunnel_connector \? base64encode\("TUNNEL_TOKEN=\$\{cloudflare_zero_trust_tunnel_cloudflared\.web\.tunnel_token\}\\n"\) : ""\s*$', "the token env value")
 one(r'^\s*bastion_connector_sh\s*=\s*file\("\$\{path\.module\}/bastion-connector\.sh"\)\s*$', "the connector script value (raw)")
 one(r'^\s*bastion_connector_origin_elems\s*=\s*join\(", ", \[for o in local\.bastion_connector_origins : replace\(o, ":", " \. "\)\]\)\s*$', "the origin elements value")
+one(r'^\s*bastion_deploy_origin\s*=\s*local\.bastion_deploy_origin\s*$', "the deploy target value")
+one(r'^\s*bastion_deploy_origin\s*=\s*join\("", \[for k, h in var\.web_hosts : "\$\{h\.private_ip\}:9443" if k == "%s"\]\)\s*$' % __import__("os").environ["DEPLOY_KEY"], "the deploy target local")
 one(r'^\s*bastion_betterstack_ingest_host\s*=\s*regex\("\^https://\(\[a-z0-9\.-\]\+\)/\$", local\.bastion_betterstack_ingest_url\)\[0\]\s*$', "the Logs host local")
 # (#13414, CTO ruling A) The raw-script precondition: its whole condition text exactly once, and its path map is
 # exactly SCRIPTS under /usr/local/sbin (whitespace-collapsed, so terraform fmt's alignment does not matter).
@@ -3285,11 +3339,12 @@ echo
 # +2 (#10582 G1b PR-C review): R11 ci_ssh_pubkey index-flip RED + /* ... */ comment-wrapped decoy RED.
 # +42 (#13918): 28 connector-unit sandboxing rows (12 per-directive mutants, the [Unit] move, three drop-in paths, ten
 # that undo the four in place, two must-PASS), 9 probe/lock parity rows and 5 holders-lock expression rows.
+# +5 (#12868 PR 1): the env file without DEPLOY_ORIGIN, and the boot block's record row with its three mutants.
 # +87 (#14823 + review hardening): 22 EG_RED/CF-H smuggling rows, 32 egress 28 dynamic/boundary/NUL/bad_answer/SKIP-CF rows,
 # 5 Guard 1 connector-off leak mutants, 9 connector-on egresswhy/cf_reads/tok_ok rows, 19 CN_RED/sh cf-bootstrap rows, plus +3*NFT_RAN connector-on/tamper nft -c rows.
 # NFT_RAN is re-bound here so the floor block stands alone (guard-vacuity-floor mutates only this block).
 NFT_RAN="${NFT_RAN:-0}"
-MIN_CASES=$((603 + 6 * NFT_RAN))
+MIN_CASES=$((608 + 6 * NFT_RAN))
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'bastion: FAIL (only %d assertions ran; floor %d)\n' "$cases" "$MIN_CASES" >&2; exit 1
 fi

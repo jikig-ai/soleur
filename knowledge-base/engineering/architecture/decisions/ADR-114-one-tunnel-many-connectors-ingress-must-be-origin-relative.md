@@ -570,10 +570,16 @@ The connector set becomes `var.tunnel_connector_holders`, one web host plus, aft
 ADR-327's addendum "2026-12-07 (#12867 connector PR)"; this records only what changes here.
 
 + **I1.** The connectors are the holders in `tunnel_connector_holders`, and every one reaches all three origins
-  (`deploy.`, `ssh.`, `registry.`). I2 is unchanged: every host-specific rule stays origin-relative, which is what makes
+  (`deploy.`, `ssh.`, `registry.`; since 2026-12-29 a target state, see the amendment below). I2 is unchanged: every host-specific rule stays origin-relative, which is what makes
   two connectors safe.
 + **The 2026-09-29 line "web-2 still runs no connector"** is stale: web-2 has been the connector since the eMudhra move,
   and the bastion joins it after C-b's activation (joined 2026-12-17; ADR-327 connector addendum, Activation record).
 + **Standing enforcement.** The census alarms whenever the live connector count leaves the committed holders count
   (`apps/web-platform/infra/tunnel-connector-holders.lock`), not whenever it leaves 1. A count below the holders is
   `under_expected` and pages, like `multi_connector` and `zero_connectors`.
+
+## Amendment 2026-12-29 (#12868 step 4, PR 1)
+
++ **I1.** The bastion's connector may start while the registry, or a web host other than `deploy.`'s, is unreachable.
+  `deploy.` and `ssh.` stay mandatory. "Every one reaches all three origins" is the target state, proven at each bastion
+  replace by `missing=none`, not a start condition. The rule and its residual are in ADR-327's addendum of the same date.
