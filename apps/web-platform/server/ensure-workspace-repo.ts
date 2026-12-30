@@ -92,10 +92,6 @@ export function __setOverlayDeepenForTests(fn: DeepenFn | null, commits: number 
   deepenCommits = commits;
 }
 
-/** The bounded deepen, also for a copy that is in use (server/store-catch-up.ts). Throws. */
-export const deepenFromOrigin = (workspacePath: string, installationId: number): Promise<void> =>
-  deepenFn(workspacePath, installationId, deepenCommits);
-
 /**
  * True only when, after the bounded deepen, the store tip is an ancestor of HEAD (the store is behind the clone). A
  * deepen failure or timeout, or any ancestry answer but exit 0, is false: the caller sets the store tip aside as before.
@@ -103,7 +99,7 @@ export const deepenFromOrigin = (workspacePath: string, installationId: number):
  */
 async function storeTipBehindClone(workspacePath: string, dataRef: string, installationId: number): Promise<boolean> {
   try {
-    await deepenFromOrigin(workspacePath, installationId);
+    await deepenFn(workspacePath, installationId, deepenCommits);
   } catch (err) {
     // Path-free: the error embeds the clone's argv and paths. The store tip is set aside, as before R7.
     log.warn(

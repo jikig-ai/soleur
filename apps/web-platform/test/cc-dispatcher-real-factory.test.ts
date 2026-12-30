@@ -322,6 +322,11 @@ vi.mock("@/server/ensure-workspace-repo", () => ({
 // git-shape readiness to a ready dir-valid here (these tests do NOT exercise the
 // readiness gate — that is owned by cc-dispatcher-repo-gate.test.ts +
 // agent-ready-git-worktree.test.ts).
+const lastSession = vi.hoisted(() => vi.fn());
+vi.mock("@/server/git-data-markers", async (orig) => ({
+  ...((await orig()) as typeof import("@/server/git-data-markers")),
+  touchLastSession: lastSession,
+}));
 vi.mock("@/server/git-worktree-validity", async (orig) => {
   const actual = (await orig()) as Record<string, unknown>;
   return {
@@ -866,8 +871,24 @@ describe("realSdkQueryFactory — cc-soleur-go SDK binding", () => {
       expect(existsSync(copy)).toBe(false);
     });
 
+    it("the session is recorded in a copy that exists, and in no other", async () => {
+      mockReadDisconnectedAt.mockResolvedValue({ ok: true, atMs: null });
+      lastSession.mockClear();
+      await realSdkQueryFactory(makeArgs());
+      expect(lastSession).toHaveBeenCalledExactlyOnceWith(WS, copy);
+      try {
+        gitShapeOverride.probe = [{ kind: "absent" }, { kind: "dir-valid" }];
+        await realSdkQueryFactory(makeArgs());
+      } finally {
+        gitShapeOverride.probe = null;
+      }
+      expect(lastSession).toHaveBeenCalledTimes(1);
+    });
+
     it("a support session neither reads the record nor touches the copy", async () => {
+      lastSession.mockClear();
       await realSdkQueryFactory(makeArgs({ persona: "support" }));
+      expect(lastSession).not.toHaveBeenCalled();
       expect(mockReadDisconnectedAt).not.toHaveBeenCalled();
       expect(existsSync(copy)).toBe(true);
       expect(ids()).toEqual([]);

@@ -2,6 +2,7 @@
 // files are real; the owner, the disconnect time, the store and the reading of a copy are injected. The host's side, which reads the
 // lines, is infra/ci-deploy-carry.test.sh.
 import fs from "node:fs";
+import { execFileSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -73,7 +74,9 @@ describe("the verdict of one copy", () => {
 
   test("a leftover of a disconnect is not read, saved or not", async () => {
     const snapshot = vi.fn(async () => UNSAVED);
-    expect(await verdict({ snapshot, disconnectedAt: async () => Date.now() + COPY_CLOCK_MARGIN_MS + 60_000 })).toBe("disconnected");
+    expect(await verdict({ snapshot, disconnectedAt: async () => Date.now() + COPY_CLOCK_MARGIN_MS + 60_000 })).toBe(
+      `disconnected ${execFileSync("stat", ["-c", "%W.%i", path.join(root, id(1))], { encoding: "utf8" }).trim()}`,
+    );
     expect(snapshot).not.toHaveBeenCalled();
   });
 
@@ -148,5 +151,38 @@ describe("the second look", () => {
     expect(recheck(`${saved(1)}\n${saved(1)}\n`)).toEqual([]);
     expect(recheck(`${saved(1).slice(0, -1)}\n ${saved(2)}\n`)).toEqual([]);
     expect(recheck(`${saved(1)}\n`, Date.now() - 1)).toEqual([]);
+  });
+});
+
+describe("the host script and the check agree", () => {
+  const here = path.resolve(__dirname, "..");
+  const host = fs.readFileSync(path.join(here, "infra/ci-deploy.sh"), "utf8");
+  const entry = fs.readFileSync(path.join(here, "server/worktree-flush.ts"), "utf8");
+  const counter = fs.readFileSync(path.join(here, "server/worktree-flush-count.ts"), "utf8");
+  const only = (text: string, re: RegExp): string => {
+    const all = [...text.matchAll(re)];
+    expect(all, String(re)).toHaveLength(1);
+    return all[0][1];
+  };
+
+  test("on the verdict lines", () => {
+    // `saved ` and `disconnected ` with a value after them; `move unproven` needs no arm, because it is what the helper assumes.
+    const forms = only(CARRY_LINE_RE.source, /\(\?:(saved .*)\)\$$/g)
+      .replace(/(move live )\(\?:([^)]+)\)/, (_all, head: string, classes: string) => classes.split("|").map((c) => head + c).join("|"))
+      .split("|")
+      .map((form) => form.replace(/\[.*$/, ""));
+    const arms = [...only(host, /\n {2}case "\$l" in\n([\s\S]*?)\n {2}esac\n/g).matchAll(/^ {4}"\$2 ([a-z -]+)"\*?\)/gm)].map((m) => m[1]);
+    expect([...arms, "move unproven"].sort()).toEqual(forms.sort());
+  });
+
+  test("on the words, the output marker, the second file and the variables", () => {
+    const listed = only(host, /\n {4}(3:root_not_mounted[^)]*)\) echo "\$word"/g).split(" | ").map((w) => w.replace(/^3:/, "")).sort();
+    const reasons = [...only(counter, /export type CountUnknownReason =([^;]+);/g).matchAll(/"([a-z_]+)"/g)].map((m) => m[1]);
+    // The check does not read the markers, and it lists the folder once.
+    expect(listed).toEqual([...reasons.filter((r) => r !== "markers_unreadable" && r !== "listing_unstable"), "timed_out"].sort());
+    expect(only(host, /sed -n 's\/\^(WORKTREE_CARRY_\w+) /g)).toBe(only(entry, /stdout\.write\(`(WORKTREE_CARRY_\w+) \$\{word\}/g));
+    expect(only(host, /grep -qxF -- "\$2" "\$v\/\$1(\.\w+)"/g)).toBe(only(entry, /lineWriter\(carryFile\("(\.\w+)"\)\)/g));
+    const vars = (text: string) => [...new Set([...text.matchAll(/SOLEUR_CARRY_[A-Z]+/g)].map((m) => m[0]))].sort();
+    expect(vars(host)).toEqual(vars(entry));
   });
 });

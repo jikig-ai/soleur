@@ -90,7 +90,6 @@ import { buildCrmTools } from "./crm/crm-tools";
 import { getCurrentRepoUrl, getCurrentRepoStatus } from "./current-repo-url";
 import { evaluateRepoReadiness, RepoNotReadyError, type RepoReadiness } from "./repo-readiness";
 import { replaceStaleCopyBeforeAttachments, replaceStaleWorkspaceCopy } from "./stale-workspace-copy";
-import { openExistingCopy } from "./store-catch-up";
 import { workspaceFilesNotice } from "./workspace-files-notice";
 import { WORKSPACE_CHANGED_STOP_COPY, WORKSPACE_CHANGED_STOP_REASON, WorkspaceNotReadyError } from "./workspace-not-ready";
 import { LEADER_TREE_KEY_PREFIX } from "./workspace-tree-sessions";
@@ -108,7 +107,9 @@ import {
   resolveActiveWorkspacePath,
   isGitDataStoreEnabled,
 } from "./workspace-resolver";
+import { touchLastSession } from "./git-data-markers";
 import { replicateToGitData } from "./git-data-replication";
+import { probeGitWorktreeShape } from "./git-worktree-validity";
 import {
   replicateWithWorkspaceStorageNotice,
   sendWorkspaceStorageNotice,
@@ -1414,7 +1415,8 @@ async function startAgentSessionInner(
     // ONE resolved `activeWorkspaceId` (#12597 review). `ensureWorkspaceRepoCloned` is fail-soft (never
     // throws), membership-scoped (`repoUrl`/`installationId` are server-resolved,
     // never request input — ADR-044), and runs host-side outside the sandbox.
-    const resolveConnection = async () => {
+    if (probeGitWorktreeShape(workspacePath).kind === "dir-valid") touchLastSession(activeWorkspaceId, workspacePath);
+    if (!existsSync(path.join(workspacePath, ".git"))) {
       const [storedInstallationId, reprovRepoUrl] = await Promise.all([
         resolveInstallationId(userId, activeWorkspaceId),
         getCurrentRepoUrl(userId, activeWorkspaceId),
@@ -1428,16 +1430,6 @@ async function startAgentSessionInner(
         installationId: storedInstallationId,
         repoUrl: reprovRepoUrl,
       });
-      return { reprovInstallationId, reprovRepoUrl };
-    };
-    await openExistingCopy({
-      userId,
-      workspaceId: activeWorkspaceId,
-      workspacePath,
-      installationId: async () => (await resolveConnection()).reprovInstallationId,
-    });
-    if (!existsSync(path.join(workspacePath, ".git"))) {
-      const { reprovInstallationId, reprovRepoUrl } = await resolveConnection();
       await ensureWorkspaceRepoCloned({
         userId,
         workspacePath,

@@ -2851,7 +2851,7 @@ resource "sentry_alert" "git_data_host_key_pin_fault" {
 # `op=git-data-store-tip-rescued` when the pre-push check kept newer store history on a
 # `soleur-store-tip-*` branch. Both are message-path events with tags {reason, phase,
 # user_id_hash} / {phase, user_id_hash}: no raw id, stderr or sha. `reason` (store_offline,
-# store_frozen, host_unreachable, copy_behind, copy_diverged, other) is ADVISORY triage, read from line-anchored stderr.
+# store_frozen, host_unreachable, other) is ADVISORY triage, read from line-anchored stderr.
 #
 # EMPTY trigger group (#13559, the dsar_workspace_source_unavailable shape): every event the
 # `op` filter matches pages, the first one at once; `frequency_minutes = 180` re-pages a live

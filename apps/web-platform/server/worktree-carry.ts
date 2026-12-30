@@ -11,15 +11,15 @@
 import { lstatSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
-import { probeCopyAge } from "./workspace-copy-age";
+import { leftoverFolderId } from "./workspace-copy-age";
 import { readTree, type CountDeps, type CountUnknownReason, type Verdict } from "./worktree-flush-count";
 import { copyMark } from "./worktree-snapshot";
 
 const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 const COPY_RE = new RegExp(`^${UUID}$`);
 const SAVED_RE = new RegExp(`^(${UUID}) saved ([0-9a-f]{64})$`);
-/** The grammar that the root helper accepts. */
-export const CARRY_LINE_RE = new RegExp(`^${UUID} (?:saved [0-9a-f]{64}|move live (?:edits|no-entry|unread)|move unproven|gone|disconnected)$`);
+/** The grammar that the root helper accepts. After `disconnected`: which folder was judged, see {@link leftoverFolderId}. */
+export const CARRY_LINE_RE = new RegExp(`^${UUID} (?:saved [0-9a-f]{64}|move live (?:edits|no-entry|unread)|move unproven|gone|disconnected [0-9]+\\.[0-9]+)$`);
 
 const COPY_TIMEOUT_MS = 60_000;
 
@@ -48,7 +48,8 @@ async function verdictOf(deps: CarryCheckDeps, id: string, timeoutMs: number): P
   if (owner.gone) return "gone";
   try {
     // Only a certain leftover: in doubt, the ordinary finding decides (CLO rules S1 and S2, CTO ruling Q10).
-    if (probeCopyAge(join(deps.root, id), await deps.disconnectedAt(id)) === "stale") return "disconnected";
+    const leftover = leftoverFolderId(join(deps.root, id), await deps.disconnectedAt(id));
+    if (leftover !== null) return `disconnected ${leftover}`;
   } catch {
     /* unknown, so not a proven leftover */
   }

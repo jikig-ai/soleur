@@ -191,6 +191,7 @@ import {
 // the gate (short-circuit-guard-must-sit-after-the-recovery-it-gates).
 import { resolveRepoReadinessWithSelfHeal } from "./repo-readiness-self-heal";
 import { resolveActiveWorkspace, isGitDataStoreEnabled } from "./workspace-resolver";
+import { touchLastSession } from "./git-data-markers";
 import { replicateToGitData } from "./git-data-replication";
 import {
   replicateWithWorkspaceStorageNotice,
@@ -213,7 +214,6 @@ import {
 // member-reset-to-empty-solo switcher). Distinct from RepoNotReadyError
 // (cloning/error). repo-readiness.ts stays a pure repo_status predicate.
 import { type CcWarmTurn, replaceStaleCopyBeforeAttachments, replaceStaleWorkspaceCopy } from "./stale-workspace-copy";
-import { openExistingCopy } from "./store-catch-up";
 import { workspaceFilesNotice } from "./workspace-files-notice";
 import { WORKSPACE_CHANGED_STOP_COPY, WorkspaceNotReadyError } from "./workspace-not-ready";
 import { isConversationViewed } from "./session-registry";
@@ -3017,12 +3017,6 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
         feature: "cc-dispatcher",
         userId: args.userId,
       });
-      await openExistingCopy({
-        userId: args.userId,
-        workspaceId: activeWorkspaceId,
-        workspacePath,
-        installationId: async () => effectiveInstallationId,
-      });
     }
 
     // #5394 Layer A (FIX 1a) + Bug 2 — gate-reordering self-heal. The
@@ -3077,6 +3071,7 @@ const buildRealSdkQuery = async (args: QueryFactoryArgs): Promise<Query> => {
     // greenlights but the agent still strands on. The fast lstat path here is
     // unchanged; the async confirm is additive and dir-valid-gated.
     const gitShape = probeGitWorktreeShape(workspacePath);
+    if (mode.runRepoLifecycle && gitShape.kind === "dir-valid") touchLastSession(activeWorkspaceId, workspacePath);
     // Readiness derived from the SAME probe: a self-contained valid dir OR a
     // non-escaping in-workspace pointer (readable in-sandbox) is ready.
     const gitReady =

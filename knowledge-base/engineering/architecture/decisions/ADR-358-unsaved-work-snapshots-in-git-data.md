@@ -17,7 +17,7 @@ related:
 > `accepted` when a snapshot taken on one web host has been restored on another in a rehearsal.
 >
 > **2026-12-30 (#14806).** Carrying unsaved copies over a redeploy is built and switched off (`WORKTREE_CARRY_UNSAVED` is absent). Live
-> from the same change: a session start brings an existing copy up to the saved work and records its date.
+> from the same change: a session start in an existing copy records its date.
 
 ## Context
 
@@ -103,15 +103,21 @@ the log line and the alerts are in the runbook
 - **Move what is not proven saved.** While the old app still serves, a container of the new image gives each older copy a verdict, with the
   count's definition of unsaved and without writing to it (`server/worktree-carry.ts`). After the old app has stopped, a second look at file
   metadata has to confirm the copies that count as saved. A copy without a verdict, or changed in between, is treated as unsaved.
+- **The newest copy decides.** If a workspace has copies in several generations, the first one decides, in this order: the generation that the
+  old app used, then the newest `prod-*`, then `first-boot`. An older one never moves, even if the newer one is saved and is deleted: it would
+  come back as the user's current files. It stays, marked and with an alert. If the app's generation is not known, no copy of such a workspace
+  moves.
 - **Move, never copy.** It is a rename inside one mount of the encrypted volume, into the generation that the new app mounts. The folder keeps its
   creation time, so the rule for a copy that outlived its repository still holds. An existing folder is never replaced.
 - **Mark first, then move.** Every copy that must not be deleted gets a marker with this deploy's random id before the first move, and the
   clean-up keeps a marked copy. If not every mark could be written, nothing is deleted. So a stop at any point leaves each copy moved
   or marked. A later deploy ignores the marks.
 - **Erased stays erased.** For a copy without a verdict, a tombstone in any generation decides that it goes. Only this deploy's own answer
-  that the owner exists outweighs one.
-- **Nothing here fails a deploy.** The check gets at most 240 s and costs no outage. What runs while no app does gets about 30 s, and
-  `outage_s` in the log line measures it.
+  that the owner exists outweighs one. If the owner is gone, `backup-pending` no longer protects the copy.
+- **A leftover verdict is for one folder.** It names the folder's creation time and inode. If the old app has replaced the leftover with a live copy
+  since the check, the verdict does not fit, and the copy moves.
+- **Nothing here fails a deploy.** The check gets at most 240 s and costs no outage. What runs while no app does takes about 40 s at worst: 10 s for
+  the second look, 30 s for the move, and the container starts. `outage_s` in the log line measures it.
 - **A lost setting is a fault, not a decision to delete.** Once a host has run with `true`, only an exact `false` deletes as before.
 - **No time limit, but a review.** A carried copy keeps the date of its first carry over later moves, and every session start in a copy records
   its date. After 30 days without one, the app alerts (`server/carried-copy-review.ts`). The same 6-hourly pass erases a carried copy whose
@@ -119,12 +125,13 @@ the log line and the alerts are in the runbook
 - **What leaves the host** is counts, closed words, and 8 characters of a keyed hash in the app's alerts. The verdict files name workspaces;
   they exist only during the step, and their containers have no log driver.
 
-**A session start brings an existing copy up to the saved work** (`server/store-catch-up.ts`), whatever the setting is. Two hosts serve users,
-so a copy can be older than work saved from the other host, and a carried copy stays in use for longer. The step only fast-forwards. It
-refuses when an edited, staged, untracked or git-ignored file is in the way, and when the histories have diverged. The user then sees
-the existing stale-work card.
+**Before `true`:** a carried copy stays in use for longer, and two hosts serve users, so it can be older than work saved from the other host.
+Only a fresh clone fetches the saved work today. #15006 brings existing copies up to it, and has to be live first.
 
-Accepted: a copy with a `backup-pending` marker is not moved, as before. A copy that could not be moved is not shown to its user, and it is
+Accepted: work that a user adds to a leftover copy between the check and the stop of the old app is deleted with it. That needs a session that
+kept the leftover open after two failed reads, and carrying the copy would not give the work back: the next session start deletes it.
+
+A copy with a `backup-pending` marker is not moved, as before. A copy that could not be moved is not shown to its user, and it is
 never merged with a copy that a later session makes; it stays, and the alert repeats. All of `<generation>/claude` is still lost at a redeploy.
 
 The rulings are `cto-ruling-phase-1b.md` and its two amendments, in the folder named above, and

@@ -192,7 +192,7 @@ describe("the carry step's two looks (#14806)", () => {
   test("a disconnect recorded after the copy was made", async () => {
     h.disconnected.mockResolvedValue({ data: { repo_disconnected_at: new Date(Date.now() + 3_600_000).toISOString() }, error: null });
     await run("carry-check");
-    expect(file()).toBe(`${TREE} disconnected\n`);
+    expect(file()).toMatch(new RegExp(`^${TREE} disconnected [0-9]+\\.[0-9]+\n$`));
     expect(h.snapshot).not.toHaveBeenCalled();
   });
 

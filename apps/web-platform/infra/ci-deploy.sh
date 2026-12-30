@@ -4992,8 +4992,9 @@ readonly CARRY_RECORD="$FLUSH_SCRATCH_ROOT/carry-on"
 readonly CARRY_CHECK_MAX_SECS="${CARRY_CHECK_MAX_SECS:-240}"
 readonly CARRY_RECHECK_SECS=10
 readonly CARRY_MOVE_SECS=20
-# The helper looks at its own limit only between two copies. This one also ends a command that hangs: every mark comes before the first move,
-# so it is safe at any point.
+# The helper looks at its own limit only between two copies. The second limit, in the container, ends a command that hangs: every mark comes
+# before the first move, so that is safe at any point. The third, on the host, is for a container that does not end.
+readonly CARRY_MOVE_STOP_SECS="${CARRY_MOVE_STOP_SECS:-23}"
 readonly CARRY_MOVE_HARD_SECS="${CARRY_MOVE_HARD_SECS:-30}"
 CARRY_MODE=off
 CARRY_SETTING=absent
@@ -5058,20 +5059,22 @@ verdict() {
     "$2 move live no-entry") c=noentry ;;
     "$2 move live unread") c=unread ;;
     "$2 gone") c=gone ;;
-    "$2 disconnected") c=disconnected ;;
+    # Only for the very folder that the check saw: the old app may have replaced a leftover with a live copy since.
+    "$2 disconnected "*) if [ "${l#"$2 disconnected "}" = "$(stat -c %W.%i -- "$r/$1/worktrees/$2" 2>/dev/null)" ]; then c=disconnected; else c=unread; fi ;;
   esac
 }
 
 # The tombstones of every generation, and the generations whose markers or tombstones cannot be read.
 erased=""; blind=""; gens=""; unmarked=0
-# unseen <path>: neither a link nor a folder nor a file. A copy may be there without a mark, so the reap must not run.
-unseen() { if [ ! -L "$1" ] && [ ! -d "$1" ] && [ ! -f "$1" ]; then unmarked=1; fi; }
+# unseen <path>: what it is cannot be read. It may be a copy, which would have no mark, so the reap must not run.
+unseen() { stat -- "$1" >/dev/null 2>&1 || unmarked=1; }
 state "$r"
 if [ "$s" != ok ]; then unmarked=1; fi
 for g in "$r"/*; do
   b=${g##*/}
   case "$b" in *[!A-Za-z0-9._-]*) continue ;; first-boot|prod-*|canary-*) ;; *) continue ;; esac
-  if [ -L "$g" ] || [ ! -d "$g" ]; then unseen "$g"; continue; fi
+  if [ -L "$g" ]; then continue; fi
+  if [ ! -d "$g" ]; then unseen "$g"; continue; fi
   case "$b" in "$CARRY_NEW"|canary-*) ;; *) gens="$gens $b" ;; esac
   for p in "$g/worktrees" "$g/worktrees/.soleur-markers" "$g/worktrees/.soleur-markers/.erased"; do
     state "$p"
@@ -5086,20 +5089,34 @@ for g in "$r"/*; do
   done
 done
 
-# Newest first: when two generations hold the same workspace, the newest copy moves.
-moves=""
+# The generation that the old app used comes first, then the newest. The first one that holds a workspace decides for it, whatever its
+# verdict: an older copy of that workspace never moves, or it would hide newer work. When it is not known which one the app used, no copy of
+# a workspace with several does.
+order=""; held=""; once=""
 for b in $(printf "%s\n" $gens | sort -r); do
+  if [ "$b" = "$CARRY_MOUNTED" ]; then order="$b $order"; else order="$order $b"; fi
+  if [ "$CARRY_MOUNTED" != all ]; then continue; fi
+  for e in "$r/$b/worktrees"/$uuid; do
+    n=${e##*/}
+    if [ -L "$e" ] || [ ! -d "$e" ]; then continue; fi
+    if has "$once" "$n"; then held="$held $n"; else once="$once $n"; fi
+  done
+done
+moves=""; older=""
+for b in $order; do
   w=$r/$b/worktrees; pm=$w/.soleur-markers
   state "$w"
   if [ "$s" = bad ]; then unmarked=1; fi
   [ "$s" = ok ] || continue
   state "$pm"; pms=$s
-  stay=0; if has "$blind" "$b"; then stay=1; fi
+  # After a generation that cannot be read, no copy is known to be the newest.
+  stay=0; if [ "$unmarked" = 1 ] || has "$blind" "$b"; then stay=1; fi
   ids=""; bad=""
   for e in "$w"/*; do
     n=${e##*/}
     case "$n" in $uuid) ;; *) continue ;; esac
-    if [ -L "$e" ] || [ ! -d "$e" ]; then unseen "$e"; continue; fi
+    if [ -L "$e" ]; then continue; fi
+    if [ ! -d "$e" ]; then unseen "$e"; continue; fi
     ids="$ids $n"
     if [ "$pms" = ok ]; then state "$pm/$n"; else s=$pms; fi
     if [ "$s" = bad ]; then bad="$bad $n"; stay=1; fi
@@ -5110,7 +5127,7 @@ for b in $(printf "%s\n" $gens | sort -r); do
     verdict "$b" "$n"
     h=$(printf "%s" "$n" | sha256sum | cut -c1-64)
     # Without its hash, whether a copy is an erased one is not known. An empty one would match every list.
-    if [ "${#h}" -ne 64 ]; then exit 7; fi
+    if [ "${#h}" -ne 64 ]; then exit 5; fi
     tomb=0; if has "$erased" "$h"; then tomb=1; fi
     pending=0
     if ! has "$bad" "$n"; then
@@ -5119,9 +5136,9 @@ for b in $(printf "%s\n" $gens | sort -r); do
     # Only a verdict of this deploy shows that the owner is there; without one, a tombstone decides.
     case "$c" in
       saved) saved=$((saved + 1)); continue ;;
-      gone) gone=$((gone + 1)); continue ;;
-      disconnected)
-        disconnected=$((disconnected + 1))
+      gone|disconnected)
+        if [ "$c" = gone ]; then gone=$((gone + 1)); else disconnected=$((disconnected + 1)); fi
+        # Nobody will save what is left, and the marker would keep it for good.
         if [ "$pending" = 1 ] && [ "$CARRY_MODE" = true ]; then rm -f -- "$m"/backup-pending-* || true; fi
         continue
         ;;
@@ -5141,22 +5158,20 @@ for b in $(printf "%s\n" $gens | sort -r); do
     fi
     if [ "$pending" = 1 ]; then backup=$((backup + 1)); continue; fi
     if [ "$CARRY_MODE" = keep ] || [ "$stay" = 1 ] || { [ "$c" = unproven ] && [ -n "$blind" ]; }; then kept=$((kept + 1)); continue; fi
+    if has "$held" "$n"; then conflict=$((conflict + 1)); older="$older $n"; continue; fi
     moves="$moves $b/$n"
   done
+  held="$held $ids"
 done
 if [ "$CARRY_MODE" != report ] && [ "$unmarked" = 0 ]; then echo CARRY_MARKED; fi
 
-# strand: the app names this workspace in an alert, which the host may not do
-strand() { folder "$nr/.soleur-markers" && folder "$nm" && { [ -e "$nm/carry-stranded" ] || file "$nm/carry-stranded"; } || true; }
-seen=""
+# strand <id>: the app names this workspace in an alert, which the host may not do
+strand() { if [ "$CARRY_MODE" = true ]; then folder "$nr/.soleur-markers" && folder "$nr/.soleur-markers/$1" && file "$nr/.soleur-markers/$1/carry-stranded" || true; fi; }
+for n in $older; do strand "$n"; done
 for x in $moves; do
   b=${x%/*}; n=${x#*/}; src=$r/$b/worktrees/$n; m=$r/$b/worktrees/.soleur-markers/$n; dst=$nr/$n; nm=$nr/.soleur-markers/$n
-  if has "$seen" "$n" || [ -e "$dst" ] || [ -L "$dst" ]; then
-    conflict=$((conflict + 1))
-    if [ "$CARRY_MODE" = true ]; then strand; fi
-    continue
-  fi
-  if [ "$CARRY_MODE" = report ]; then moved=$((moved + 1)); seen="$seen $n"; continue; fi
+  if [ -e "$dst" ] || [ -L "$dst" ]; then conflict=$((conflict + 1)); strand "$n"; continue; fi
+  if [ "$CARRY_MODE" = report ]; then moved=$((moved + 1)); continue; fi
   # The date of the first carry, over all generations. It is there before the copy is.
   first=$({ echo "$CARRY_NOW"; for e in "$r"/*/worktrees/.soleur-markers/"$n"/carried-*; do t=${e##*/carried-}; case "$t" in $utc) echo "$t" ;; esac; done; } | sort | head -n 1)
   ok=0
@@ -5174,7 +5189,7 @@ for x in $moves; do
   else
     failed=$((failed + 1))
     rm -f -- "$nm"/carried-* "$nm/last-session" 2>/dev/null || true
-    strand
+    strand "$n"
   fi
 done
 echo "CARRY_COUNTS saved=$saved moved=$moved failed=$failed conflict=$conflict kept=$kept gone=$gone disconnected=$disconnected backup_pending=$backup unproven=$unproven edits=$edits no_entry=$noentry unread=$unread"
@@ -5245,7 +5260,8 @@ carry_word() {
     0:complete) echo complete ;;
     3:root_not_mounted | 3:root_proof_failed | 3:root_unreadable | 3:host_unverified | 3:store_disabled | 3:config_missing | 3:timed_out) echo "$word" ;;
     44:*) echo executor_absent ;;
-    124:* | 137:*) echo timed_out ;;
+    124:*) echo timed_out ;;
+    137:*) echo killed ;;
     125:*) echo container_refused ;;
     *) echo executor_failed ;;
   esac
@@ -5298,10 +5314,14 @@ carry_recheck_generation() {
   carry_word "$rc" "$out"
 }
 
-# carry_generations: the older production generations, newest first. A canary serves no user, so its generation is only reaped.
+# carry_generations: the older production generations: the one that the old app uses, then the newest first. A canary serves no user, so its
+# generation is only reaped.
 carry_generations() {
-  find "${WORKTREE_HOST_ROOT%/}" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' 2>/dev/null \
-    | grep -E '^(first-boot|prod-[0-9]{8}T[0-9]{6}Z-[0-9]+)$' | grep -vxF -- "$PROD_WORKTREE_GEN" | LC_ALL=C sort -r || true
+  local gens=""
+  gens="$(find "${WORKTREE_HOST_ROOT%/}" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' 2>/dev/null \
+    | grep -E '^(first-boot|prod-[0-9]{8}T[0-9]{6}Z-[0-9]+)$' | grep -vxF -- "$PROD_WORKTREE_GEN" | LC_ALL=C sort -r || true)"
+  grep -xF -- "$CARRY_MOUNTED" <<<"$gens" || true
+  grep -vxF -- "$CARRY_MOUNTED" <<<"$gens" || true
 }
 
 # carry_prepare: runs while the old app still serves, so it may take minutes. Always returns 0.
@@ -5398,6 +5418,7 @@ carry_over() {
   if [[ "$CARRY_MODE" == true ]]; then CARRY_BEGAN=1; fi
   timeout -k 2 10 docker rm -f soleur-worktree-carry >/dev/null 2>&1 || true
   # One mount for the whole root: between two mounts a move would copy.
+  # Single physical line -c script required for docker-run-tuple.py closed-world tokenization.
   out="$(
     timeout -k 2 "$CARRY_MOVE_HARD_SECS" docker run --rm --name soleur-worktree-carry --network=none --log-driver none -u 0 --entrypoint /bin/sh \
       --mount "type=bind,src=$WORKTREE_HOST_ROOT,dst=/worktrees-root$ro" \
@@ -5408,11 +5429,13 @@ carry_over() {
       -e "CARRY_MOUNTED=$CARRY_MOUNTED" \
       -e "CARRY_NOW=$(date -u +%Y%m%dT%H%M%SZ)" \
       -e "CARRY_SECONDS=$CARRY_MOVE_SECS" \
-      "$VERIFIED_REF" -c "$CARRY_HELPER_SH" 200>&- 2>/dev/null
+      -e "CARRY_STOP_SECONDS=$CARRY_MOVE_STOP_SECS" \
+      -e "CARRY_HELPER=$CARRY_HELPER_SH" \
+      "$VERIFIED_REF" -c 'rc=0; printf "%s\n" "$CARRY_HELPER" | timeout -k 1 "$CARRY_STOP_SECONDS" /bin/sh -s || rc=$?; echo CARRY_ENDED; exit "$rc"' 200>&- 2>/dev/null
   )" || rc=$?
   timeout -k 2 10 docker rm -f soleur-worktree-carry >/dev/null 2>&1 || true
-  # Nothing but the two known lines is read, and only counts can come through.
-  if [[ "$CARRY_MODE" != report ]] && grep -qx CARRY_MARKED <<<"$out"; then CARRY_REAP=1; fi
+  # Nothing but the known lines is read, and only counts can come through. Without CARRY_ENDED the helper may still run, next to the reap.
+  if [[ "$CARRY_MODE" != report ]] && grep -qx CARRY_MARKED <<<"$out" && grep -qx CARRY_ENDED <<<"$out"; then CARRY_REAP=1; fi
   counts_re='^CARRY_COUNTS saved=[0-9]+ moved=[0-9]+ failed=[0-9]+ conflict=[0-9]+ kept=[0-9]+ gone=[0-9]+ disconnected=[0-9]+ backup_pending=[0-9]+ unproven=[0-9]+ edits=[0-9]+ no_entry=[0-9]+ unread=[0-9]+$'
   CARRY_COUNTS="$(grep -E "$counts_re" <<<"$out" | tail -n 1 || true)"
   CARRY_COUNTS="${CARRY_COUNTS#CARRY_COUNTS }"
@@ -5432,6 +5455,13 @@ carry_report() {
   logger -t "$LOG_TAG" "WORKTREES_CARRY: mode=$CARRY_MODE host=$HOST_KEY check=$CARRY_CHECK ${CARRY_COUNTS:-counts=unknown} precheck_s=$CARRY_PRECHECK_S outage_s=$CARRY_OUTAGE_S" || true
   carry_alerts_flush
   return 0
+}
+
+# carry_kept_alert: the app did not start. A generation that copies may have moved into can hold the only copy of unsaved work, so it stays, and
+# the next deploy carries it on. Returns 1 when nothing has moved.
+carry_kept_alert() {
+  if (( CARRY_BEGAN == 0 )); then return 1; fi
+  worktrees_luks_emit carry_generation_kept error "host=$HOST_KEY generation=$PROD_WORKTREE_GEN" || true
 }
 
 # carry_reap: the reap of the older generations. In `report` and off it honours no mark. A finished reap under `false` ends what `true` had begun.
@@ -7780,6 +7810,7 @@ case "$COMPONENT" in
       if ! verify_worktrees_luks_mount prod_pre_run "$PROD_WORKTREE_DIR" "$PROD_WORKTREE_GEN"; then
         rm -f "$CRON_DEPLOY_LEASE_FILE" 2>/dev/null || true
         carry_report
+        carry_kept_alert || true
         exit 1
       fi
 
@@ -7950,12 +7981,7 @@ case "$COMPONENT" in
         { docker rm soleur-web-platform-canary 2>/dev/null || true; }
         carry_report
         reap_worktrees_generations single "$CANARY_WORKTREE_GEN" || true
-        if (( CARRY_BEGAN == 1 )); then
-          # It can hold the only copy of unsaved work (#14806). The next deploy carries it on.
-          worktrees_luks_emit carry_generation_kept error "host=$HOST_KEY generation=$PROD_WORKTREE_GEN"
-        else
-          reap_worktrees_generations single "$PROD_WORKTREE_GEN" || true
-        fi
+        carry_kept_alert || reap_worktrees_generations single "$PROD_WORKTREE_GEN" || true
         final_write_state 1 "production_start_failed"
         exit 1
       fi

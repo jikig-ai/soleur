@@ -13,7 +13,7 @@ vi.mock("../server/observability", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../server/observability")>()),
   reportSilentFallback: report,
 }));
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -23,6 +23,7 @@ import {
   gitDataMarkerRoot,
   hasGitDataMarker,
   removeUserGitDataMarkers,
+  touchLastSession,
   workspaceErasureTombstoneName,
   writeGitDataMarker,
   writeWorkspaceErasureTombstone,
@@ -83,6 +84,32 @@ describe("write / clear / has", () => {
     expect(hasGitDataMarker("backup-pending", WS, BOB)).toBe(false); // a teammate's card is not affected
     expect(clearGitDataMarker("backup-pending", WS, ALICE)).toBe(true);
     expect(clearGitDataMarker("backup-pending", WS, ALICE)).toBe(false);
+  });
+});
+
+describe("the date of the last session (#14806)", () => {
+  const marker = () => join(sandbox, "wt", ".soleur-markers", WS, "last-session");
+
+  it("is the time of an empty file, renewed at each start", () => {
+    touchLastSession(WS.toUpperCase(), join(sandbox, "wt", WS), new Date(1_000_000));
+    expect([statSync(marker()).size, statSync(marker()).mtimeMs]).toEqual([0, 1_000_000]);
+    touchLastSession(WS, join(sandbox, "wt", WS));
+    expect(Date.now() - statSync(marker()).mtimeMs).toBeLessThan(60_000);
+    expect(readdirSync(join(sandbox, "wt", ".soleur-markers", WS))).toEqual(["last-session"]);
+    expect(report).not.toHaveBeenCalled();
+  });
+
+  it("is not written for a copy outside WORKTREE_ROOT, which no deploy carries", () => {
+    touchLastSession(WS, join(sandbox, "ws", WS));
+    expect(existsSync(join(sandbox, "wt", ".soleur-markers"))).toBe(false);
+    expect(report).not.toHaveBeenCalled();
+  });
+
+  it("a write that fails is reported without a path or an id, and does not throw", () => {
+    writeFileSync(join(sandbox, "wt", ".soleur-markers"), "");
+    touchLastSession(WS, join(sandbox, "wt", WS));
+    expect(report).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(report.mock.calls)).not.toContain(WS);
   });
 });
 

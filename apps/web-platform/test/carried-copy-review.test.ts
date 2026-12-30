@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -248,4 +248,11 @@ it("runs at startup, then every 6 hours, until it is stopped", async () => {
   stop();
   await vi.advanceTimersByTimeAsync(12 * 60 * 60_000);
   expect(identity).toHaveBeenCalledTimes(2);
+});
+
+it("the server starts it with its other per-host loops, and stops it", () => {
+  const src = readFileSync(join(__dirname, "..", "server", "index.ts"), "utf8");
+  const start = src.indexOf("  const carriedCopyReview = startCarriedCopyReview();\n");
+  expect(start).toBeGreaterThan(src.indexOf("  const workspaceTreeOrphanSweep = startWorkspaceTreeOrphanSweep();\n"));
+  expect(src.indexOf("\n    carriedCopyReview.stop();\n")).toBeGreaterThan(start);
 });

@@ -618,3 +618,48 @@ No check runs in this state, so saved copies are kept too. "Unsaved copies kept"
 **Not checked:** live settings, and creation times on the production volumes.
 
 **For the owner:** nothing new now. After `true`, switching to `false` will need your typed go.
+
+## Addendum 5, 2026-12-30: the review of PR #14944
+
+By the CLO agent, in two reads on 2026-12-30. Written down by the lead. It supersedes Addendum 4 on part B and on the fast-forward going live with
+PR #14944: the CTO moved that step to its own PR (`cto-ruling-pr-1b-2-review.md`, C8), #15006, due 2027-01-12.
+
+### Decisions
+
+1. **Part B is not in the register now.** Part A stands alone, and part C still matches the code. Live at merge are only `last-session` and the
+   6-hourly look.
+2. **A copy whose owner is gone may lose its `backup-pending` marker** (CTO ruling C10). `gone` needs a definite answer of the database that neither
+   the account nor any member exists. An error or an unclear answer never gives it. The published text already promises this deletion.
+3. **The result files may hold** the creation time and inode number of a leftover folder, and a hash of file metadata for a saved copy (C9).
+4. **An older copy may stay where it is** (C11). A session does not resolve it, because it works in the other copy. Hence a new condition for `true`:
+   - **B9.** A procedure is in place to return such a copy to the workspace's owner, or to delete it, within 30 days of the first alert.
+5. **Data Protection Disclosure, section 5.3(a).** Add: "small empty status files kept beside a workspace's working copy (when a session last started in
+   it, and whether saved work could be loaded or saved; provided on request)". It goes with the text PR or with #15006. The date 2027-01-12 binds
+   the sentence itself: if both are later, it ships alone by then.
+6. **Finding a workspace by 8 characters of its hash** may be in the runbook. If more than one matches, or host and time do not confirm the match, nobody
+   is written to.
+
+### M1
+
+Met once the CLO's replacements are in the register exactly as written. They are, since 2026-12-30: six from the first read, six from its follow-up, and
+these four:
+
+> With `true`, a finding by that redeploy's check that neither the account nor any member exists is enough, without an erasure record, and it also removes a `backup-pending` marker.
+
+> where a workspace has several copies, all except the one in the generation that the stopped application used or, if that generation has none, the newest one (if it is not known which generation that was, none of them is carried)
+
+> or another copy of the same workspace took precedence
+
+> A later redeploy can move it if no other copy takes precedence by then. An alert about a copy that was not moved comes at the application's start and then at most daily. Before `true` is set, a procedure is in place to return such a copy to the workspace's owner, or to delete it, within 30 days of the first alert.
+
+Any other change to part A or part C, or to the code they describe, needs another read.
+
+### Part B, draft for #15006
+
+Not final. The CLO reads it again with that PR. It names the wrong PR, its sentence on when the marker is removed has to be the narrower one ("…says, and also by a
+session start that has compared the copy with the user's saved work and found nothing newer, or has loaded it, unless a `soleur-store-tip-*` branch is
+present."), and "never overwrites" is false for a deletion that was not committed.
+
+```text
+> **[2026-12-30 AMENDMENT (#14806, PR #14944 — fires on the merge of PR #14944; void if unmerged; does not depend on `WORKTREE_CARRY_UNSAVED`): saved work loaded into an existing working copy.** While `GIT_DATA_STORE_ENABLED` is on, a session start in a valid existing working copy also fetches that user's own saved work from the git-data store (PA-36) and fast-forwards the copy to it. Before this change only a fresh clone did so. **(b)** Within PA-2's existing purpose and basis: show the user their latest saved work, because two web hosts serve users and a copy on one can be older than work saved from the other. **(c)** No new category. In a shared workspace all members use one copy per host. It is brought up to the saved work of the member who starts the session, so the others can then read that work there, including commits not yet on GitHub, as they already can after a fresh clone. The step never overwrites edited, staged, untracked or git-ignored files; it refuses instead. **(d)/(e)** No new recipient or transfer. If the two histories cannot be compared, the step first fetches more of the repository's history from GitHub. If it is refused, fails, or cannot show that one version contains the other, an `overlay-pending` marker is set, the user sees the existing notice, and an alert carries at most `reason`, `phase` and `user_id_hash` (PA-8); a refused or failed membership check, or a host-key fault, is reported as before instead, with the keyed user and workspace hashes those reports can hold (PA-8). **(f)** Retention of the copy is unchanged. The marker is removed as part (f) of the 2026-12-11 amendment says, and also by a session start that finds nothing newer to load or loads it, unless a `soleur-store-tip-*` branch is present. **Qualifies** Exception 3 of the 2026-12-26 amendment (#14696): a session start in an existing copy, not only one that is still cloning, can write that marker after its user was removed or deleted. The residual and its cure (#14711) are unchanged. **Re-open triggers:** the step reads another member's saved work; it overwrites a local file; this step's `git-data-unavailable` alert gains an identifier.]
+```
