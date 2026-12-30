@@ -56,9 +56,9 @@ $$;
 CREATE EXTENSION dblink;
 CREATE EXTENSION pg_cron;
 SQL
-  cat ../../supabase/migrations/221_codex_history_transfer_ack.sql \
-    ../../supabase/migrations/222_codex_history_ack_owner_scope.sql \
-    ../../supabase/migrations/225_codex_history_notice_issuance.sql || exit 2
+  cat ../../supabase/migrations/223_codex_history_transfer_ack.sql \
+    ../../supabase/migrations/224_codex_history_ack_owner_scope.sql \
+    ../../supabase/migrations/227_codex_history_notice_issuance.sql || exit 2
   if [[ "$mode" == sweep || "$mode" == health-admission ]]; then
     cat <<'SQL'
 CREATE ROLE codex_fixture_sweeper LOGIN;

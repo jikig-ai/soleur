@@ -200,9 +200,9 @@ SHAPE_IV = {  # TOM 4 shape (iv): RLS enabled, ZERO policies, Customer Data
     "tenant_deploy_audit", "denied_jti", "mint_rate_window", "runtime_mint_intent",
     "agent_engine_attempts", "agent_engine_recovery_checkpoints",
     "pending_checkout_sessions",  # user-keyed checkout claim marker (migration 144)
-    "codex_history_transfer_acknowledgments",  # member-scoped ack ledger, RPC-only (migration 221)
-    "dsar_export_proofs", "dsar_notice_snapshots",  # RPC-only web proof and account projection (migration 227)
-    "codex_history_transfer_notice_issuances",  # member-linked issuance metadata, zero policies and RPC-only (migration 225)
+    "codex_history_transfer_acknowledgments",  # member-scoped ack ledger, RPC-only (migration 223)
+    "dsar_export_proofs", "dsar_notice_snapshots",  # RPC-only web proof and account projection (migration 229)
+    "codex_history_transfer_notice_issuances",  # member-linked issuance metadata, zero policies and RPC-only (migration 227)
     "workspace_egress_audit_rollup",  # per-workspace egress audit rollup, dark until PR2 (migration 162, ADR-288)
     "git_data_erasure_pending",  # workspace-id-keyed pending git-data erasure ledger (migration 182, #8211)
     "legal_reauth_event",  # single-use email-code challenge keyed on a user uuid and web session id (migration 184, #12011)

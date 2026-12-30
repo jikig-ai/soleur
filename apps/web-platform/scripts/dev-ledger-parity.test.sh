@@ -3490,10 +3490,10 @@ fi
 
 # Exercise every historical/current protected identity through the writer and
 # scanner. Exact names matter: a reused ordinal is not the same migration.
-for codex_alias_ordinal in 145 165 167 214 217; do
+for codex_alias_ordinal in 145 165 167 214 216 217 219; do
   codex_alias_name="${codex_alias_ordinal}_codex_auth_mode_rebind.sql"
-  if [[ "$codex_alias_ordinal" == 214 ]]; then
-    codex_alias_name=214_agent_engine_event_attempt_scope.sql
+  if [[ "$codex_alias_ordinal" == 214 || "$codex_alias_ordinal" == 216 ]]; then
+    codex_alias_name="${codex_alias_ordinal}_agent_engine_event_attempt_scope.sql"
   fi
   codex_alias_down="${codex_alias_name%.sql}.down.sql"
   codex_alias_pr=$((7000 + codex_alias_ordinal))
@@ -4479,15 +4479,15 @@ PIN_LATER=$(tr '\n' ' ' <<'LIST'
 203_credential_broker_b1_admission_stable_cte.down.sql
 213_opencode_offboarding_legal_hold_hardening.down.sql
 214_approval_request_vend_used_before.down.sql
-215_agent_engine_attempts.down.sql
 215_workspace_repo_disconnected_at.down.sql
-217_codex_auth_mode_rebind.down.sql
-218_codex_terminal_lifecycle.down.sql
-219_codex_lifecycle_state_sync.down.sql
-220_codex_lifecycle_lock_order.down.sql
-222_codex_history_ack_owner_scope.down.sql
-224_agent_engine_erasure_lock_order.down.sql
-225_codex_history_notice_issuance.down.sql
+217_agent_engine_attempts.down.sql
+219_codex_auth_mode_rebind.down.sql
+220_codex_terminal_lifecycle.down.sql
+221_codex_lifecycle_state_sync.down.sql
+222_codex_lifecycle_lock_order.down.sql
+224_codex_history_ack_owner_scope.down.sql
+226_agent_engine_erasure_lock_order.down.sql
+227_codex_history_notice_issuance.down.sql
 LIST
 )
 if [[ "$scan_rc" == "0" && "${#DOWNS[@]}" -ge 95 && "$(grep -c . <<<"$scan")" == "${#DOWNS[@]}" \

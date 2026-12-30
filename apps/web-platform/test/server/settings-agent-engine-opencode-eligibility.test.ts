@@ -19,6 +19,7 @@ vi.mock("@/server/agent-engine-persistence", () => ({
   AgentEnginePersistenceRepository: class {
     getDefaultEngine = getDefault;
     getDefaultAuthMode = getAuthMode;
+    getCodexAuthMode = vi.fn().mockResolvedValue("api-key");
     setDefaultEngine = vi.fn();
   },
 }));
@@ -54,6 +55,8 @@ describe("settings GET OpenCode eligibility semantics (#14222/#14224)", () => {
     const response = await GET(new Request("http://localhost/test"));
     expect(response!.status).toBe(200);
     const body = await response!.json();
+    expect(body.codexAuthMode).toBe("api-key");
+    expect(body.defaultAuthMode).toBe("managed");
     const opencode = body.engines.find((e: { id: string }) => e.id === "opencode");
     expect(opencode).not.toHaveProperty("eligibilityDenyReason");
     expect(opencode.routeEligibilityContext).toEqual({ euTenant: true, capWithinLimit: false, dataClass: "synthetic" });

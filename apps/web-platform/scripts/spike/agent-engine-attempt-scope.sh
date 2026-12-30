@@ -10,11 +10,11 @@ case "${1:-both}" in
 esac
 
 apply_lifecycle_schema() {
-  cat 215_agent_engine_attempts.sql 216_codex_auth_mode_rebind.sql \
-    217_codex_auth_mode_rebind.sql 218_codex_terminal_lifecycle.sql \
-    219_codex_lifecycle_state_sync.sql 220_codex_lifecycle_lock_order.sql \
-    221_codex_history_transfer_ack.sql 222_codex_history_ack_owner_scope.sql \
-    223_agent_engine_event_attempt_index.sql 224_agent_engine_erasure_lock_order.sql
+  cat 217_agent_engine_attempts.sql 218_codex_auth_mode_rebind.sql \
+    219_codex_auth_mode_rebind.sql 220_codex_terminal_lifecycle.sql \
+    221_codex_lifecycle_state_sync.sql 222_codex_lifecycle_lock_order.sql \
+    223_codex_history_transfer_ack.sql 224_codex_history_ack_owner_scope.sql \
+    225_agent_engine_event_attempt_index.sql 226_agent_engine_erasure_lock_order.sql
 }
 
 # The container shell expands the temporary path.
@@ -68,23 +68,23 @@ SELECT (public.append_agent_engine_event_v2(id, 'original', 1, '{}', 'external-A
 SQL
     fi
     echo 'BEGIN;'
-    cat 214_agent_engine_event_attempt_scope.sql
+    cat 216_agent_engine_event_attempt_scope.sql
     echo 'COMMIT;'
     if [[ "$name" == main_first ]]; then
       apply_lifecycle_schema
     fi
-    cat 225_codex_history_notice_issuance.sql
-    for migration in 226_dsar_export_claim_recovery.sql 227_dsar_notice_admission.sql \
-        228_codex_dsar_column_grants.sql 229_dsar_notice_snapshot_bigint.sql \
-        230_dsar_legacy_rollout_fence.sql; do
+    cat 227_codex_history_notice_issuance.sql
+    for migration in 228_dsar_export_claim_recovery.sql 229_dsar_notice_admission.sql \
+        230_codex_dsar_column_grants.sql 231_dsar_notice_snapshot_bigint.sql \
+        232_dsar_legacy_rollout_fence.sql; do
       echo 'BEGIN;'
       cat "$migration"
       echo 'COMMIT;'
     done
     echo 'CREATE TEMP TABLE attempt_checks AS'
-    cat ../verify/214_agent_engine_event_attempt_scope.sql
+    cat ../verify/216_agent_engine_event_attempt_scope.sql
     echo 'CREATE TEMP TABLE grant_checks AS'
-    cat ../verify/228_codex_dsar_column_grants.sql
+    cat ../verify/230_codex_dsar_column_grants.sql
     cat <<'SQL'
 DO $$
 DECLARE
@@ -142,7 +142,7 @@ END $$;
 DROP INDEX public.agent_engine_events_projection_idempotency_uniq;
 CREATE TEMP TABLE drift_checks AS
 SQL
-    cat ../verify/214_agent_engine_event_attempt_scope.sql
+    cat ../verify/216_agent_engine_event_attempt_scope.sql
     cat <<'SQL'
 DO $$ BEGIN
   IF NOT EXISTS (SELECT FROM drift_checks WHERE check_name = 'engine_projection_key' AND bad = 1) THEN

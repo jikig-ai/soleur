@@ -5864,3 +5864,23 @@
   for provider bounds, contracting capacity and mailbox preservation
   still prevent hosted qualification. Full CI, review, QA, preflight,
   ship and postmerge remain outstanding.
+
+### Standalone CI and main refresh on 2026-12-30
+
+- The owner authorized the separate `ci.yml` workflow on the PR branch.
+  Run 52724353586 at `c19d086c7d` passed the web typecheck, build and E2E.
+  It exposed an ADR collision, three unowned fixture directories, stale
+  settings and erasure mocks, and a stale import census. The corrected
+  tests pin the separate Codex auth mode, legacy-only abort filter and
+  both importers. Production dispatch and resend remain disabled.
+- Main at `6d59dcbd7e` took 214 and 215. The attempt-key correction is
+  now 216 and the branch migrations follow at 217–232. Retain the former
+  names in the ledger refusal set. The holder-evidence decision is now
+  ADR-360. Its no-go remains in force.
+- Both isolated migration orders passed with the new file names. The
+  328 ledger cases, 46 TOM mutation cases, eight runner tests, 94 infra
+  detection checks, 181 ADR and preflight tests, 107 migration and
+  legal checks, and 74 application regression tests passed locally.
+  The existing issuance migration failed all five expiry controls as
+  expected. The prototype passed them, but it does not qualify hosted
+  renewal, retention or issuance. No shared database writes were made.

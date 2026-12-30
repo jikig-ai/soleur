@@ -1,4 +1,4 @@
--- Effective state after 214 and the lifecycle schema (215 or its legacy
+-- Effective state after 216 and the lifecycle schema (217 or its legacy
 -- equivalent). A column name alone cannot distinguish the two layouts.
 SELECT 'engine_projection_key' AS check_name, CASE WHEN EXISTS (
   SELECT FROM pg_catalog.pg_index i

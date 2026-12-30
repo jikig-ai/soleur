@@ -24,9 +24,8 @@ const NON_REPO_LLM_ANCHORS: Record<string, RegExp> = {
 };
 const NON_REPO_LLM_ALLOWLIST = new Set(Object.keys(NON_REPO_LLM_ANCHORS));
 
-// These launcher files are inside the currently unwired engine graph. The
-// dependency census below fails before any new production importer can bypass
-// the dispatch entry points and their future binding gate.
+// Pin each importer, including type-only dependencies. The WebSocket
+// production-boundary suite exercises the Codex qualification gate.
 const ENGINE_CWD_ALLOWLIST = new Set([
   "server/codex-app-server-launcher.ts",
   "server/codex-app-server-lifecycle-source.ts",
@@ -48,7 +47,11 @@ const ENGINE_DEPENDENCY_IMPORTERS: Record<string, string[]> = {
     "server/codex-app-server-session.ts",
   ],
   "codex-app-server-session": ["server/codex-app-server-lifecycle-source.ts"],
-  "codex-conversation-dispatch": [],
+  "codex-conversation-dispatch": [
+    "server/codex-conversation-runtime.ts", // type-only options
+    "server/ws-handler.ts",
+  ],
+  "codex-conversation-runtime": ["server/ws-handler.ts"],
   "codex-routine-dispatch": [],
   "codex-web-runtime": [
     "server/codex-conversation-dispatch.ts",
@@ -298,7 +301,7 @@ describe("D2 LLM-egress census", () => {
     expect(sources.get("server/pdf-chapter-router.ts")).not.toMatch(/\bcwd\s*:/);
   });
 
-  it("keeps currently unwired engine dispatch entry points from gaining a caller silently", () => {
+  it("keeps engine dispatch entry points from gaining a caller silently", () => {
     for (const [basename, expected] of Object.entries(ENGINE_DEPENDENCY_IMPORTERS)) {
       expect(engineImportCensus.get(basename), basename).toEqual(expected);
     }

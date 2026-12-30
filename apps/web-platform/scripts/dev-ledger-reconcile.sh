@@ -106,7 +106,7 @@ GITHUB_REPOSITORY and a GH_TOKEN with pull-requests: read.
   --allow-later-rows  run a CASCADE / redefinition down although later rows exist, or
                       a destructive down although a later row is a migration on main.
                       Does not waive the Codex forward-only restriction for
-                      auth-mode migrations 145, 165, 167 or 217 and key separation 214.
+                      auth-mode migrations 145, 165, 167, 217 or 219 and key separation 214 or 216.
                       While any of these exact identities remains in the ledger, EVERY paired down is
                       refused, including non-destructive/unrelated migrations.
                       Unrelated ledger-only cleanup remains available.
@@ -316,7 +316,9 @@ readonly -a CODEX_PROTECTED_NAMES=(
   165_codex_auth_mode_rebind.sql
   167_codex_auth_mode_rebind.sql
   214_agent_engine_event_attempt_scope.sql
+  216_agent_engine_event_attempt_scope.sql
   217_codex_auth_mode_rebind.sql
+  219_codex_auth_mode_rebind.sql
 )
 dlr_codex_schema_protected() {
   local forward_filename="$1" name
