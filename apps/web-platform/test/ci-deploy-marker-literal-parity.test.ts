@@ -104,7 +104,7 @@ function carryDrift(src: string): string[] {
 }
 
 describe("the names of the carry step match the TS constants (#14806)", () => {
-  it("no drift", () => {
+  it("every carry name is spelled alike", () => {
     expect(carryDrift(CI_DEPLOY)).toEqual([]);
   });
 
