@@ -2573,8 +2573,10 @@ echo ""
 # so no step runs before it that could change its environment (CTO ruling X3). The job has no
 # `container:` and no `services:`. Neither the job nor the workflow sets an `env:` key named
 # LINT_CVE_SAFE_STATUS_*, GIT_*, PATH, BASH_ENV, ENV, PYTHON* or LD_*, or a `defaults.run` the
-# step would inherit. The job text has no sparse-checkout, and its aggregate has exactly one
-# member line reading this step's conclusion and outcome.
+# step would inherit. The one exception is the checkout stall bound in the workflow `env:`, exact
+# keys and values (#14911): the member's own git calls are local, so an HTTP limit cannot reach them.
+# The job text has no sparse-checkout, and its aggregate has exactly one member line reading this
+# step's conclusion and outcome.
 #
 # Residuals (CTO ruling Q-end; S0 above applies here too):
 #   R12-1 The member is pinned as the first step after the SHA-pinned checkout. The runner
@@ -2594,6 +2596,7 @@ lines = text.split("\n")
 RUN = "python3 -I scripts/lint-cve-safe-status.py"
 IF = "${{ !cancelled() }}"
 SEAM = re.compile(r"^(LINT_CVE_SAFE_STATUS_|GIT_|PYTHON|LD_)|^(PATH|BASH_ENV|ENV)$")
+BOUND = {"GIT_HTTP_LOW_SPEED_LIMIT": "1000", "GIT_HTTP_LOW_SPEED_TIME": "60"}
 CHECKOUT_USES = re.compile(r"actions/checkout@[0-9a-f]{40}")
 CHECKOUT_WITH = {"fetch-depth": 0, "persist-credentials": False}
 FAST = getattr(yaml, "CSafeLoader", yaml.SafeLoader)  # libyaml parser when present; same constructors
@@ -2658,7 +2661,8 @@ def verdict():
             and CHECKOUT_USES.fullmatch(str(co["uses"])) and co["with"] == CHECKOUT_WITH):
         return "step-before-member-not-the-pinned-checkout"
     for where, holder in (("workflow", doc), ("job", job)):
-        seams = [k for k in (holder.get("env") or {}) if SEAM.match(str(k))]
+        seams = [k for k, v in (holder.get("env") or {}).items()
+                 if SEAM.match(str(k)) and not (where == "workflow" and (k, v) in BOUND.items())]
         if seams:
             return "%s-env-seam:%s" % (where, ",".join(seams))
         if "run" in (holder.get("defaults") or {}):
@@ -2714,9 +2718,13 @@ elif kind == "job-container":
     out = lines[:k + 1] + ["    container: t12-fixture-image"] + lines[k + 1:]
 elif kind == "drop-isolate":
     out[run_i] = lines[run_i].replace("python3 -I scripts/", "python3 scripts/")
-elif kind == "workflow-env-seam":
-    k = next(k for k, l in enumerate(lines) if l == "jobs:")
-    out = lines[:k] + ["env:", "  GIT_DIR: /dev/null"] + lines[k:]
+elif kind.startswith(("workflow-env ", "job-env ")):  # "<where>-env KEY: VALUE" sets one key, replacing its line if present
+    where, entry = kind.split(" ", 1)
+    k = lines.index("env:") if where == "workflow-env" else next(k for k in range(a, e) if lines[k] == "    env:")
+    pad = "  " if where == "workflow-env" else "      "
+    old = pad + entry.split(":")[0] + ":"
+    end = next(n for n in range(k + 1, len(lines)) if not lines[n].startswith(pad))  # the block ends here
+    out = lines[:k + 1] + [pad + entry] + [l for l in lines[k + 1:end] if not l.startswith(old)] + lines[end:]
 elif kind == "job-defaults-shell":
     k = next(k for k in range(a, e) if lines[k].startswith("    runs-on:"))
     out = lines[:k + 1] + ["    defaults:", "      run:", "        shell: true {0}"] + lines[k + 1:]
@@ -2750,7 +2758,7 @@ T12PY
 }
 assert_eq "OK" "$(t12_py verdict "$CI_YML")" "(12a) the live ci.yml guards-ruleset job runs lint-cve-safe-status as an uncancelled, enforcing, no-argument full scan with an aggregate member line"
 for t12_kind in delete-step run-paths run-help run-or-true if-pr-only continue-on-error shell-override delete-member sparse-checkout move-out-of-job \
-    decoy-if-env working-directory timeout-minutes duplicate-if job-env-seam workflow-env-seam job-defaults-shell \
+    decoy-if-env working-directory timeout-minutes duplicate-if job-env-seam job-defaults-shell \
     prior-step-inserted job-env-path job-env-pythonpath job-container drop-isolate; do
   if t12_py mutate "$CI_YML" "$t12_kind" "$T12_DIR/$t12_kind.yml"; then
     t12_v=$(t12_py verdict "$T12_DIR/$t12_kind.yml")
@@ -2766,6 +2774,21 @@ for t12_kind in delete-step run-paths run-help run-or-true if-pr-only continue-o
     FAIL=$((FAIL + 1))
   fi
 done
+# 12c: the width of the stall-bound exception. Every entry is refused by name; one without a value loads as null.
+while IFS= read -r t12_kind; do
+  t12_v="did-not-land"
+  t12_py mutate "$CI_YML" "$t12_kind" "$T12_DIR/12c.yml" && t12_v=$(t12_py verdict "$T12_DIR/12c.yml")
+  t12_entry=${t12_kind#* }
+  assert_eq "RED:${t12_kind%% *}-seam:${t12_entry%%:*}" "$t12_v" "(12c) $t12_kind"
+done <<'T12C'
+workflow-env GIT_DIR: /dev/null
+workflow-env GIT_DIR:
+workflow-env GIT_HTTP_PROXY: "1000"
+workflow-env GIT_HTTP_LOW_SPEED_LIMIT: "2000"
+workflow-env GIT_HTTP_LOW_SPEED_TIME: "0"
+job-env PATH:
+job-env GIT_HTTP_LOW_SPEED_TIME: "60"
+T12C
 echo ""
 
 # Comparator for Test 13. Kept as a shell function so every fixture below can

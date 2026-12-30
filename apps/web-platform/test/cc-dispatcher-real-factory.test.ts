@@ -519,6 +519,8 @@ const brokerRow = vi.hoisted(() => ({
   /** CTO R8 rows: the real posture as if the seam admitted, i.e. the real scope check after it (records the real tombstone). */
   scopeAfterSeam: false,
   chain: null as null | Record<string, unknown>,
+  /** #14893: what the dispatcher passed the posture, the default-branch reader included. */
+  reads: null as null | { readDefaultBranch: (installationId: number, repository: string) => Promise<string | null> },
   /** CPO fix-round P2: a stored kb-sync held count for the dispatch (null: the real read). */
   held: null as null | { heldFiles: number | null; checkedAt: string | null; pullBlocked: null },
   files: { askpassPath: "/tmp/cc-test-workspace/.soleur-askpass.sh", caBundlePath: `/tmp/cc-test-workspace/.soleur-session-ca-${"ef".repeat(16)}.pem` } as null | { askpassPath: string; caBundlePath: string },
@@ -528,6 +530,7 @@ vi.mock("@/server/credential-broker/b1-seam", async (importOriginal) => {
   return {
     ...actual,
     resolveBrokerPosture: (async (...a: Parameters<typeof actual.resolveBrokerPosture>) => {
+      brokerRow.reads = a[1];
       if (brokerRow.scopeAfterSeam) {
         const scope = actual.__sessionScopeOrRefuseForTests(a[0]);
         return "kind" in scope ? scope : { kind: "admitted", admission: {} };
@@ -2812,6 +2815,66 @@ const EXPECTED_SA_ACCOUNTS = Array.from(
       expect(await notice()).toBe(EGRESS_CHAIN_NOTICES.refusedNoRepository);
       expect(count(prompt(), NO_NETWORK)).toBe(1);
       expect(prompt()).not.toContain(UNAVAILABLE);
+    });
+
+    // #14893: the dispatcher hands the posture a reader of the default branch; the posture calls it only once it admitted.
+    describe("the broker's default-branch reader (#14893)", () => {
+      const reader = async () => {
+        await realSdkQueryFactory(makeArgs());
+        return brokerRow.reads!.readDefaultBranch;
+      };
+      it("answers GitHub's default branch exactly as GitHub spells it, with one bounded read", async () => {
+        const read = await reader();
+        mockGithubApiGet.mockReset().mockResolvedValue({ default_branch: "Trunk+next" });
+        await expect(read(987654, "acme/widgets")).resolves.toBe("Trunk+next");
+        expect(mockGithubApiGet.mock.calls).toEqual([[987654, "/repos/acme/widgets", { signal: expect.any(AbortSignal) }]]);
+      });
+      // The CLO's condition: the report holds only these fields, never the repository or the name GitHub gave.
+      const READ_FAILED = { reason: "read-failed", errName: "GitHubApiError" };
+      const UNUSABLE = { reason: "unusable-answer" };
+      const apiError = (status: number) =>
+        Object.assign(new Error(`GET /repos/acme/widgets: ${status}`), { name: "GitHubApiError", statusCode: status });
+      it.each<[string, Record<string, unknown>, () => unknown]>([
+        ["fails with a 502", { ...READ_FAILED, status: 502 }, () => mockGithubApiGet.mockRejectedValue(apiError(502))],
+        ["fails with a 404", { ...READ_FAILED, status: 404 }, () => mockGithubApiGet.mockRejectedValue(apiError(404))],
+        ["fails with no status", { reason: "read-failed", errName: "TypeError" }, () => mockGithubApiGet.mockRejectedValue(new TypeError("acme"))],
+        ["answers no name", UNUSABLE, () => mockGithubApiGet.mockResolvedValue({})],
+        ["answers an empty name", UNUSABLE, () => mockGithubApiGet.mockResolvedValue({ default_branch: "" })],
+        ["answers a name with a space", UNUSABLE, () => mockGithubApiGet.mockResolvedValue({ default_branch: "acme trunk" })],
+        ["answers a full ref name", UNUSABLE, () => mockGithubApiGet.mockResolvedValue({ default_branch: "refs/heads/acme" })],
+      ])("a read that %s is null, never `main`, and is reported with its cause and the conversation only", async (_n, extra, arrange) => {
+        const read = await reader();
+        mockGithubApiGet.mockReset();
+        arrange();
+        mockReportSilentFallback.mockClear();
+        await expect(read(987654, "acme/widgets")).resolves.toBeNull();
+        expect(mockReportSilentFallback).toHaveBeenCalledTimes(1);
+        const [err, ctx] = mockReportSilentFallback.mock.calls[0] as [unknown, Record<string, unknown>];
+        expect(err).toBeNull();
+        expect(ctx).toMatchObject({ feature: "cc-dispatcher", op: "broker-default-branch-resolve" });
+        expect(ctx.extra).toEqual({ conversationId: makeArgs().conversationId, ...extra });
+        expect(JSON.stringify(ctx)).not.toContain("acme");
+      });
+      it("a read that never answers is null at the deadline, and is aborted", async () => {
+        const read = await reader();
+        let signal: AbortSignal | undefined;
+        mockGithubApiGet.mockReset().mockImplementation((...a: unknown[]) => {
+          signal = (a[2] as { signal: AbortSignal }).signal;
+          return new Promise(() => {});
+        });
+        mockReportSilentFallback.mockClear();
+        vi.useFakeTimers();
+        try {
+          const p = read(987654, "acme/widgets");
+          await vi.advanceTimersByTimeAsync(3_000);
+          await expect(p).resolves.toBeNull();
+          expect(signal!.aborted).toBe(true);
+          const extra = { conversationId: makeArgs().conversationId, reason: "read-failed", errName: "DeadlineExceededError" };
+          expect(mockReportSilentFallback.mock.calls).toEqual([[null, expect.objectContaining({ op: "broker-default-branch-resolve", extra })]]);
+        } finally {
+          vi.useRealTimers();
+        }
+      });
     });
 
     // CPO fix-round P1: "turn Agent web access off ... restores `gh`" is offered only at posture `off` (flag 0); with the

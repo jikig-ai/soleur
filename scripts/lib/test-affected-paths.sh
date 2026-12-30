@@ -526,6 +526,8 @@ AFFECTED_INFRA_RUNNER_PATHS=(
   ".github/actions/infra-credentials/action.yml"
   ".github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh"
   "scripts/lib/bearer-curl.sh"
+  "scripts/pr-stateless-plan.sh"
+  "scripts/lib/pr-stateless-plan.jq"
   "scripts/lib/infra-triggers.sh"
   "scripts/lib/test-affected-paths.sh"   # THIS FILE — see the self-inclusion note above
 )
@@ -6008,6 +6010,18 @@ AFFECTED_APPS_WEB_PLATFORM_INFRA_INNGEST_LUKS_SOLE_COPY_PATHS=(
   "scripts/lib/test-affected-paths.sh"
 )
 
+# apps/web-platform/infra/pr-stateless-plan-projection (#14331, Guard 1) — the suite runs the script pair and yaml-parses the
+# workflow through $REPO_TOP variables, which neither argv nor the name stem reaches. Its census reads the code of every planned root.
+AFFECTED_APPS_WEB_PLATFORM_INFRA_PR_STATELESS_PLAN_PROJECTION_PATHS=(
+  ".github/workflows/infra-validation.yml"
+  "apps/web-platform/infra/"
+  "infra/github/"
+  "plugins/soleur/test/lib/git-fixture-env.sh"
+  "scripts/pr-stateless-plan.sh"
+  "scripts/lib/pr-stateless-plan.jq"
+  "scripts/lib/test-affected-paths.sh"  # THIS FILE
+)
+
 # apps/web-platform/infra/host-kernel-marker (#13157, Guard 1) — every --role web case also runs the bastion emitter
 # through a variable ($BKM), which neither argv nor the name stem reaches: an emitter edit must re-run the parity rows.
 AFFECTED_APPS_WEB_PLATFORM_INFRA_HOST_KERNEL_MARKER_PATHS=(
@@ -6079,15 +6093,17 @@ AFFECTED_SCRIPTS_HOST_KERNEL_CADENCE_12008_PATHS=(
   "glob:apps/web-platform/infra/**.tf"
 )
 
-# tests/scripts/relay-inngest-write-token-12158 (#12158 D2-2) — the suite greps the staged
-# relay script's text at a spec path no name-stem convention reaches. The spec dir was
-# archived at ship; the dir-prefix edge also covers the suite's .env check-ignore ref, which
-# resolves to the dir itself (the .env file is gitignored, never tracked).
+# tests/scripts/relay-inngest-write-token-12158 (#12158 D2-2, #14331) — the suite pins and runs the
+# standing write relay beside the root it serves, at a path no name-stem convention reaches from
+# tests/scripts/. Its check-ignore row resolves names in the relay's own directory (gitignored, never
+# tracked), so .gitignore is an edge.
 AFFECTED_TESTS_SCRIPTS_RELAY_INNGEST_WRITE_TOKEN_12158_PATHS=(
+  ".gitignore"
   ".github/workflows/cutover-inngest.yml"
   "apps/web-platform/infra/inngest-arm-write-token.tf"
-  "knowledge-base/project/specs/archive/20261113-090857-feat-one-shot-9927-d2-2-new-write-path/"
+  "apps/web-platform/infra/scripts/relay-inngest-write-token.sh"
   "plugins/soleur/scripts/lib/operator-script.sh"
+  "plugins/soleur/test/lib/git-fixture-env.sh"
   "plugins/soleur/skills/operator-bootstrap/template.sh"
   "scripts/cutover-inngest.sh"
   "tests/scripts/test-relay-inngest-write-token-12158.sh"
