@@ -55,3 +55,18 @@ Class ledger, round 1:
 - SEC-1: class=hand-written lexer round=1 class-fix=not run-time-binding=no (no real shell can judge a command before it runs). Property: a brace group is exempt only when its contents are lexed as their own records. Structural path (split both forms in `shell-argv.pl`) not taken: other hooks share that lexer. Chosen: records headed by `function` or `coproc` lose the exemption. Residual: the forms that the hook already allowed without braces.
 - STR-1, TD-1, A1: class=stand-in reader round=1 class-fix=landed (closed grammar for entrypoints, one check over the directory in place of one per shape) run-time-binding=yes, the EXIT trap. feeders=mutation battery (40 verdicts), all sixteen suites in CI.
 - AN-1: class=none (prose order) round=1 class-fix=n/a run-time-binding=n/a
+
+### Fix round 1 (8 of 8 seats on ab6964ecfc: P1 0, P2 3, P3 13 before dedup)
+
+| Findings | Sev | Disposition |
+|---|---|---|
+| SEC-5 three more glued records (`} then`, `time -p {`, `for ((..)) {`) | P2 | fixed as a class: a record with a bare brace and other words stays a candidate; T49 and T50 +3 commands each |
+| F1-1 `exit 0` at the top of fragment 01 | P2 | fixed: provisional EXIT trap in every entrypoint, required by the footer |
+| FX-1, AF-3 a queued PR prints `false` in the sharding runbook | P2 | fixed: read `--queue-state` for each `false` |
+| F1-2, FX-3 digit in a suite name; AF-2 orphan message; FX-4 footer cause; F1-4, FX-6 index text; FX-2 lint comment; FX-5 heartbeat wording; FX-7 plan row; AF-1 ledger read | P3 | fixed |
+| SEC-6 mentions in function and coproc records refused again | P3 | no change: same as main, and the safe side |
+| F1-3 no committed row for the repeated-id refusal | P3 | no change: a counted row would break the before = after proof of the names; shown by hand in round 1 |
+| PERF-F1 skip the four other suites in the footer | P3 | no change: 0.17 s per suite, and the filter is one more list |
+
+- SEC-5: class=hand-written lexer round=2 class-fix=landed (rule on the record, no keyword list) run-time-binding=no (a command is judged before any shell runs it). feeders=ship-unpushed-commits-gate.test.sh. Compared on 336 generated strings with 9c6d8d517c, ceb78ee93b and ab6964ecfc: refused -> allowed 0 against both PR heads; against main 22 rows with merge text, all of them an `echo` or a commit message that only mentions one.
+- F1-1: class=stand-in reader round=2 class-fix=landed run-time-binding=yes, the shell's own EXIT trap from the first line that can source anything. Battery 44 verdicts, 0 wrong.

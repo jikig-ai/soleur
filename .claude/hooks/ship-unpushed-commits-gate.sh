@@ -164,7 +164,7 @@ command_merge_lexed() {
 
   local -a items=()
   local x n i argc pair_end w ai first base a embedded_ok inline_code git_inline_exec git_scan git_sub_pos first_index first_ai first_ff brace_seen shell_pos si sw
-  local a0 a1 a2 f0 f1 f2 a0base fw ff gh_seen x_before x_after_gh pr_scope pr_repo_value gh_repo_pending gh_first_operand x_operand glob_before nw nested nested_rc env_long shell_seen shell_has_c shell_cluster shell_o_values embedded_norm source_exec_pos source_scan cmd_merge_evidence first_merge_evidence env_pos env_ai normalized_cmd shell_unordered_evidence merge_evidence iw xi xpos
+  local a0 a1 a2 f0 f1 f2 a0base fw ff gh_seen x_before x_after_gh pr_scope pr_repo_value gh_repo_pending gh_first_operand x_operand glob_before brace_word nw nested nested_rc env_long shell_seen shell_has_c shell_cluster shell_o_values embedded_norm source_exec_pos source_scan cmd_merge_evidence first_merge_evidence env_pos env_ai normalized_cmd shell_unordered_evidence merge_evidence iw xi xpos
 
   cmd_merge_evidence=0
   [[ "$cmd" == *gh* && "$cmd" == *pr* && "$cmd" == *merge* ]] && cmd_merge_evidence=1
@@ -418,12 +418,13 @@ command_merge_lexed() {
         done
       fi
 
-      gh_seen=0; x_before=0; x_after_gh=0; pr_scope=0; pr_repo_value=0; gh_repo_pending=0; gh_first_operand=0; x_operand=0; glob_before=0; brace_seen=0
+      gh_seen=0; x_before=0; x_after_gh=0; pr_scope=0; pr_repo_value=0; gh_repo_pending=0; gh_first_operand=0; x_operand=0; glob_before=0; brace_seen=0; brace_word=0
       for (( w = 0; w < argc; w++ )); do
         ai=$((i + 4 + w * 2))
         ff="${items[$((ai - 1))]}"
         a="${items[$ai]}"
         [[ "$a" == *"{"* || "$a" == *"}"* ]] && brace_seen=1
+        [[ "$a" == "{" || "$a" == "}" ]] && brace_word=1
         if [[ "$a" == *"*"* || "$a" == *"?"* || "$a" == *"["* ]]; then
           glob_before=1
           (( gh_seen == 1 && pr_scope == 1 )) && return 0
@@ -542,12 +543,15 @@ command_merge_lexed() {
       # shape carries the merge evidence; the strict arm rejects it. A command
       # named exactly `}` is the shell reserved word that closes a group or a
       # function body, never an expansion: the contents of `{ ...; }` and of
-      # `name() { ...; }` are lexed as their own commands (#14127). The lexer
-      # does not split `function NAME {` or `coproc NAME {`: the first command
-      # of the body sits in that same record, where the by-name arms above do
-      # not see it, so those two forms stay candidates.
+      # `name() { ...; }` are lexed as their own commands (#14127). A record
+      # that holds a bare brace AND other words is one the lexer did not split
+      # (`function NAME {`, `time -p {`, `} then`): a command of the body sits
+      # inside it, where the by-name arms above do not see it, so with merge
+      # evidence every such record stays a candidate, and so do `function` and
+      # `coproc` records with any brace text.
       if (( brace_seen == 1 )); then
-        if [[ "$base" == function || "$base" == coproc ]] && (( merge_evidence == 1 )); then
+        if (( merge_evidence == 1 )) \
+          && { (( brace_word == 1 && argc > 1 )) || [[ "$base" == function || "$base" == coproc ]]; }; then
           return 0
         fi
         if [[ "$first" != "}" && ( "$first" == *"{"* || "$first" == *"}"* || "$first" == *"*"* || "$first" == *"?"* || "$first" == *"["* ) ]] \

@@ -194,7 +194,8 @@ FUNC_DEF = re.compile(r'^\s*(?:function\s+)?(\w+)\s*\(\)\s*\{|^\s*function\s+(\w
 TRAP_EXIT = re.compile(r'(?:^|;)\s*trap\s+.*\b(?:EXIT|RETURN)\b')
 
 # The ci-deploy test fragments are sourced, never run alone, and every ci-deploy suite sources
-# fragment 01 first (the family's footer checks it). Its EXIT trap owns what the others allocate.
+# fragment 01 first (the family's footer checks it). Rule (c) accepts its EXIT trap for all of them;
+# the trap itself removes only what 01 allocates.
 CIDEP_BOOT_REL = "apps/web-platform/infra/ci-deploy-test-01-bootstrap-and-mocks.sh"
 CIDEP_FRAGMENT_RE = re.compile(r"^apps/web-platform/infra/ci-deploy-test-[^/]+\.sh$")
 

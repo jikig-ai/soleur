@@ -28,14 +28,16 @@ set -euo pipefail
 # `bash apps/web-platform/infra/<suite>.test.sh`. The names of 03, 06 and 07 are older than the split: go by this table.
 #
 # To add a row, put it in a fragment and raise CI_DEPLOY_EXPECTED_ROWS in each suite that prints it. A new fragment takes the next
-# free number and a suite. A new suite needs a row above, mode 100755, and after its commit a row in both shard tables:
-# `python3 scripts/regenerate-shard-manifest.py --group infra --incremental --write`. The footer rejects a table that does not
-# match the `source` lines. ci-deploy-flush.test.sh and worktrees-luks-deploy.test.sh borrow the mocks of 01 but are not family.
+# free number, a `source` line in a suite, and its number in that suite's row above. A new suite copies the lines of another one,
+# and needs a row above and, after its commit, a row in both shard tables:
+# `python3 scripts/regenerate-shard-manifest.py --group infra --incremental --write`. Names use lower-case letters, digits and
+# hyphens; two spaces separate the columns above. The footer rejects a table that does not match the `source` lines. ci-deploy-flush.test.sh and worktrees-luks-deploy.test.sh borrow the mocks of 01 but are not family.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Exactly the counted rows the fragments below print; fragment 13 checks it.
 CI_DEPLOY_EXPECTED_ROWS=83
 
+trap 'echo "FAIL: the suite ended before fragment 01 installed its EXIT trap"; exit 1' EXIT
 source "$SCRIPT_DIR/ci-deploy-test-01-bootstrap-and-mocks.sh"
 source "$SCRIPT_DIR/ci-deploy-test-02-core-deploy-canary.sh"
 source "$SCRIPT_DIR/ci-deploy-test-13-footer.sh"

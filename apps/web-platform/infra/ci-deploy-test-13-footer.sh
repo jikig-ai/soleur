@@ -4,22 +4,26 @@ set -euo pipefail
 # a lost row or a broken family structure into a red exit. The EXIT trap of fragment 01 rejects a suite that never got here.
 : "${CI_DEPLOY_EXPECTED_ROWS:?the entrypoint must state how many counted rows its fragments print}"
 
-# The structure check. A row can vanish with every suite green when no suite sources its fragment, when an entrypoint exits
-# before its first `source` line, or when a suite is missing from the index in ci-deploy.test.sh. So every suite checks all
-# of them: an entrypoint holds only the lines listed here, and sources 01, then exactly the fragments of its index row, then 13.
+# The structure check. A row can vanish with every suite green when no suite sources its fragment or when an entrypoint exits
+# before its trap line. The index in ci-deploy.test.sh is the second statement of who runs what, so a dropped `source` line or a
+# deleted suite shows too. Every suite checks the whole family: an entrypoint holds only the lines listed here, the trap line
+# among them, and sources 01, then exactly the fragments of its index row, then 13.
 # A family entrypoint is a ci-deploy*.test.sh with a whole-line `source` of a fragment; ci-deploy-flush.test.sh borrows only the
 # mocks of 01, with a redirect, and is not one.
 _cid_bad='' _cid_sourced=' ' _cid_index=$'\n'
+_cid_trap="trap 'echo \"FAIL: the suite ended before fragment 01 installed its EXIT trap\"; exit 1' EXIT"
 while IFS= read -r _cid_l || [[ -n "$_cid_l" ]]; do
-  if [[ "$_cid_l" =~ ^'#   '(ci-deploy[a-z-]*\.test\.sh)' '+([0-9][0-9](', '[0-9][0-9])*)'  ' ]]; then
+  if [[ "$_cid_l" =~ ^'#   '(ci-deploy[a-z0-9-]*\.test\.sh)' '+([0-9][0-9](', '[0-9][0-9])*)'  ' ]]; then
     _cid_index+="${BASH_REMATCH[1]} ${BASH_REMATCH[2]}"$'\n'
   fi
 done < "$SCRIPT_DIR/ci-deploy.test.sh"
 for _cid_f in "$SCRIPT_DIR"/ci-deploy*.test.sh; do
-  _cid_src='' _cid_odd=''
+  _cid_src='' _cid_odd='' _cid_trapped=0
   while IFS= read -r _cid_l || [[ -n "$_cid_l" ]]; do
     if [[ "$_cid_l" =~ ^'source "$SCRIPT_DIR/'(ci-deploy-test-([0-9][0-9])-[a-z0-9-]+\.sh)'"'$ ]]; then
       _cid_src+=" ${BASH_REMATCH[2]}"; _cid_sourced+="${BASH_REMATCH[1]} "
+    elif [[ "$_cid_l" == "$_cid_trap" ]]; then
+      _cid_trapped=1
     elif [[ -n "$_cid_l" && "$_cid_l" != '#'* && "$_cid_l" != 'set -euo pipefail' && -z "$_cid_odd" \
       && "$_cid_l" != 'SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"' \
       && ! "$_cid_l" =~ ^CI_DEPLOY_EXPECTED_ROWS=[1-9][0-9]*$ ]]; then
@@ -28,6 +32,7 @@ for _cid_f in "$SCRIPT_DIR"/ci-deploy*.test.sh; do
   done < "$_cid_f"
   [[ -n "$_cid_src" ]] || continue
   [[ -z "$_cid_odd" ]] || _cid_bad+="  ${_cid_f##*/} may hold only the lines the other entrypoints have; move this one into a fragment: $_cid_odd"$'\n'
+  (( _cid_trapped == 1 )) || _cid_bad+="  ${_cid_f##*/} needs this line above its first source line: $_cid_trap"$'\n'
   _cid_row="${_cid_src# 01 }"; _cid_row="${_cid_row% 13}"; _cid_row="${_cid_f##*/} ${_cid_row// /, }"
   if [[ "$_cid_src" == ' 01 '*' 13' && "$_cid_index" == *$'\n'"$_cid_row"$'\n'* ]]; then
     _cid_index="${_cid_index/$'\n'"$_cid_row"$'\n'/$'\n'}"
@@ -38,7 +43,7 @@ done
 [[ "$_cid_index" == $'\n' ]] || _cid_bad+="  index rows of ci-deploy.test.sh that match no suite:${_cid_index//$'\n'/ | }"$'\n'
 for _cid_f in "$SCRIPT_DIR"/ci-deploy-test-*.sh; do
   [[ "$_cid_sourced" == *" ${_cid_f##*/} "* ]] \
-    || _cid_bad+="  no suite sources ${_cid_f##*/}: name it ci-deploy-test-NN-*.sh, source it in the suite that runs its rows and raise that suite's CI_DEPLOY_EXPECTED_ROWS, or delete it"$'\n'
+    || _cid_bad+="  no suite sources ${_cid_f##*/}: name it ci-deploy-test-NN-*.sh in lower-case letters, digits and hyphens, source it in the suite that runs its rows, add NN to that suite's index row in ci-deploy.test.sh and raise its CI_DEPLOY_EXPECTED_ROWS, or delete it"$'\n'
 done
 [[ -z "$_cid_bad" ]] || { printf 'FAIL: the structure of the ci-deploy family (every ci-deploy suite reports this):\n%s' "$_cid_bad"; exit 1; }
 

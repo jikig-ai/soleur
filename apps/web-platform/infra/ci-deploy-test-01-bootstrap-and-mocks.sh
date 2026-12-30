@@ -16,7 +16,7 @@ CI_DEPLOY_ROOT_SKIPS=0
 CI_DEPLOY_FOOTER_TOTAL=
 # What the trap removes. Empty until allocated below, so an inherited value is never deleted.
 DEPLOY_DOCKER_CONFIG_DIR='' INNGEST_LINK_TEST_DIR='' MOCK_SLEEP_CAP_MARKER='' CANARY_PROBE_TMPDIR=''
-# Installed before anything that can exit: only fragment 13 turns a FAIL row into a red exit, so a zero exit that did not pass
+# Replaces the entrypoint's trap, which fails a suite that ends above this line. Installed before anything that can exit: only fragment 13 turns a FAIL row into a red exit, so a zero exit that did not pass
 # its count check is refused here. One line on purpose: scripts/lint-trap-tempfile-ownership.py reads traps by line.
 trap '_cid_rc=$?; rm -f "$MOCK_SLEEP_CAP_MARKER"; for _cid_d in "$DEPLOY_DOCKER_CONFIG_DIR" "$INNGEST_LINK_TEST_DIR" "$CANARY_PROBE_TMPDIR"; do [[ -z "$_cid_d" ]] || rm -rf "${_cid_d:?}"; done; if [[ "$_cid_rc" -eq 0 && "$CI_DEPLOY_FOOTER_TOTAL" != "$TOTAL" ]]; then echo "FAIL: the suite ended without the shared footer, or rows ran after it"; _cid_rc=1; fi; exit "$_cid_rc"' EXIT
 

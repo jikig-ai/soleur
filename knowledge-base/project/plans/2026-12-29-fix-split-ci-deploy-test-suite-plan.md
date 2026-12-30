@@ -460,7 +460,7 @@ diff row-names-before.txt after.txt   # exactly one line: "> PASS: 7.13 dispatch
 | `plugins/soleur/test/fixture-relative-assert.baseline.txt` | regenerate with `--write-baseline`; add a dated note like the ADR-324 one |
 | `.claude/hooks/grep-q-pipe-guard.test.sh` | `pj_sourced`: for the kept name, return every tracked `ci-deploy-test-[0-9]*.sh` fragment, the alias the pair derivation already uses, plus two probe rows: a fragment the driver does not source is returned, one with another owner is not. Each fragment is printed once. Without it the row `ci-deploy.test.sh \| docker \| drains \| 3` finds 1 definition and the guard is red. Checked with the guard's own functions: 3 today, 1 after the split, 3 with the alias. The pin and all rows stay |
 | `plugins/soleur/skills/work/references/work-scratch-sandboxes.md`, `scripts/followthroughs/ghcr-read-retired-8036.test.sh` | one comment each: `CI_DEPLOY_ASSERT_FLOOR` becomes `CI_DEPLOY_EXPECTED_ROWS` |
-| `scripts/lint-trap-tempfile-ownership.py` | comment only: the driver is one of eight, and each sources fragment 01, which holds the EXIT trap |
+| `scripts/lint-trap-tempfile-ownership.py` | the driver is one of sixteen, and each sources fragment 01, which holds the EXIT trap: rule (c) reads fragment 01 and the file's own lines, and no longer the driver |
 | `.github/workflows/restart-inngest-server.yml` | two comments: the poll-budget guard is now `ci-deploy-replica-restart.test.sh` |
 | `.github/workflows/infra-validation.yml` | one comment, same pointer |
 | `knowledge-base/engineering/operations/runbooks/canary-probe-set.md` | three pointers: core rows, Guard 7 suites, KB rows |
@@ -582,6 +582,8 @@ early `exit 0`. Accepted residual: a later fragment that replaces the EXIT trap 
 | 15 | an `exit 0` above the first `source` line of an entrypoint | that suite is green, every other suite RED and names it |
 | 16 | an `exit 0` in fragment 01 after its trap line | RED in every suite, from the trap |
 | 17 | a declared count of 0 | RED, not an allowed line |
+| 18 | an `exit 0` at the top of fragment 01, above its trap line | RED in every suite, from the entrypoint's own trap |
+| 19 | an entrypoint without its trap line | RED in all parts, names it |
 
 **Harness rows.** Must pass: a part with a different, correct count; a root run with one reported skip; an inherited `CANARY_PROBE_TMPDIR` that the trap leaves alone;
 a comment after the footer line. An `exit 3` in a fragment stays 3.
@@ -600,7 +602,7 @@ and sources 01, exactly the fragments of its index row, then 13; index and suite
 `ci-deploy*.test.sh`. A file of that glob that is executable by the runner is registered by presence (ADR-252).
 
 **Threat model.** accidental drift: a fragment added or an entrypoint removed without its counterpart. Accepted
-residual: deleting a fragment together with its only entrypoint, which is visible as two deleted files.
+residual: deleting a fragment together with its only entrypoint and its index row, which is visible as two deleted files.
 
 **Mutation matrix.**
 
