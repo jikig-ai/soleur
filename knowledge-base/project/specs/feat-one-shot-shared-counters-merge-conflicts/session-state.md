@@ -64,3 +64,5 @@ dedup: 53 raw → 14 unique
 | FIX1-1 | P3 optional shorter form of sections_missing | simplicity | none: the seat says leaving it does no harm, and it was not run |
 
 dedup: 23 raw → 13 unique
+
+After round 1, on the merge of main `12ac4b8354` (#14957, no conflict): lead finding, P2 infra-regeneration-mid-merge. The merge-pr steps regenerate before the merge commit; the infra runner lists the suites of `HEAD`, so 15 rows of main would be dropped. Fixed in step 2 of section 3.2b.
