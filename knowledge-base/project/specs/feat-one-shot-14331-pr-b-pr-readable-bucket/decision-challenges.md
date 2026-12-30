@@ -23,3 +23,11 @@ below add to it. Only F4, F7, F12 and F13 change words of the PR B list.
 | F12 What may enter the bucket | technical | Ruled by CTO agent, 2026-12-30: the rule is ADR-320 decision 1: no secret that grants write, root or production access; decision 4 is about its gate. The Sentry state brings one client DSN, which is not in that class. The bucket file and the ledger are corrected; ADR-320 and `model.c4` do not make the claim - the ruling of 2026-12-28 never accepted a DSN, so it is not cited for one. |
 | F13 Y6 in the runbook, and the two skill texts | technical | Ruled by CTO agent, 2026-12-30: the hold moves to the start of "Before any replace, rehearse", covers the rotation of either host token, and does not cover `inngest_flip_read`; a lost host is not a replace and is not held; the open issue #15009 "Inngest host replace on hold: ruling Y6 (#14331)" stops readers who skip the paragraph. The ship bullet counts the marker only on a line of its own, allows it for an intended delete, and gives the way out when it is already pushed - every other replace route leads to that section, and two required checks demand the marker. |
 | F14 Bucket created but not in state | technical | Ruled by CTO agent, 2026-12-30: a fix PR with one `import` block, merged on the operator's typed go; then a PR that removes it - deleting the empty bucket is shorter, but it is a destructive call with a token that reaches every R2 bucket of the account. |
+
+## Open: a fact that ruling F12 did not have
+
+Two seats of fix round 1 (architecture, security) contradict one sentence of F12, "one client DSN, which is not in that class". The header of
+`apps/web-platform/infra/sentry/connector-identity.tf` says the opposite: this DSN is kept private on purpose, because its holder can forge the event that lets the
+bastion replace guard pass. The rule of F12 stands. Only the clearance of this value is withdrawn: the bucket file and the ledger now say that it is open.
+Nothing depends on it in this PR, because the bucket is empty. The question goes to the CTO agent before O2 and PR C (listed on #14331): take the key out of the
+Sentry root, or accept that branch code can forge this evidence. The two CTO spawns of this run are used.

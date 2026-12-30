@@ -56,6 +56,22 @@ run_health_dir: .soleur/runs/feat-one-shot-14331-pr-b-pr-readable-bucket-2026123
 | Relays inherit `TF_CLI_CONFIG_FILE` and similar names (security) | P3 | accepted in the plan (Guard 4) |
 | Old weights in `suite-durations.tsv` (performance) | P3 | older than this PR; no change |
 
+### Fix round 1 (range `c9d5aa455e..53e0a0a61c`, head `6eafff36ca`)
+
+13 of 13 seats returned: no P1, 9 findings at P2 after merging duplicates, the rest P3. Class ledger, one line per P2:
+
+- FX-1, SF1-2, SE-1 (strip): `class=hand-written lexer round=2 class-fix=landed run-time-binding=yes`. Property: the strip takes away import blocks and nothing else. Way chosen: a narrower
+  accepted grammar for the lines of a block, not a longer list of spellings. Accepted: a whole block that is text in a heredoc or a comment.
+- T1 (link victim): `class=stand-in reader round=1 class-fix=landed run-time-binding=yes`: `red` reads the mutant and the shipped script with one reader and wants a difference.
+- AS-F1-1, SF1-1 (DSN): `class=gate text round=2 class-fix=landed run-time-binding=n/a`: the clearance is withdrawn; see "Open" in `decision-challenges.md`.
+- AS-F1-2, UIF-1, AF1-6, PAT-F1-3 (hold stops rehearsals and outage repairs): `class=sibling shapes round=2 class-fix=landed run-time-binding=n/a`: the reason and the exceptions stand in one section, the others point to it.
+- AF1-1 (marker covers more than deletes): `class=widens or narrows round=2 class-fix=landed run-time-binding=n/a`.
+- AF1-2 (no way to finish a pending change): `class=gate text round=1 class-fix=landed run-time-binding=n/a`.
+- AF1-3, PAT-F1-1 (CLI bump route without the hold): `class=sibling shapes round=2 class-fix=landed in the runbook run-time-binding=n/a`: `inngest-cli.provenance.md` may not change here; listed on #14331.
+- HIST-1 (Y6 cited for more than it says): `class=gate text round=1 class-fix=landed run-time-binding=n/a`.
+
+P3: all fixed, except HIST-2 (two pushed commit messages leave out a small part) and SE-5's rule, which PR C builds (its words are corrected).
+
 ## Operator Constraints
 
 - constraint: Do NOT run cleanup-merged across other sessions worktrees.
