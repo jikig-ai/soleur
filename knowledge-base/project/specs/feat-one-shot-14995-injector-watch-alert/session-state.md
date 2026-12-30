@@ -24,3 +24,5 @@ cto_spawns=2 (planning and plan forks); the review's dissent batch was one more 
 - QA: no browser scenarios. A run of the watcher started by hand on the branch (52838832728, commit 002d4ee7c3) was green, wrote
   `findings=clear`, and skipped both check-in jobs. The other scenarios are rows of the watch and probe suites.
 - Compound: one learning, one line in the plan skill's sharp edges. Archival waits for ship.
+- Third fixes at a714316977 (after the verification seat, one P2 in the runbook) went to a panel of 10 seats: 0 P1, 0 P2, 9 P3, all left for
+  the second pull request and listed in decision-challenges.md.

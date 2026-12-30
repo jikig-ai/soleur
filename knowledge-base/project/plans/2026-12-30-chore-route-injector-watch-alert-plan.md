@@ -456,9 +456,9 @@ None
 - [x] AC5. The probe suite is green, with a row for each line of Phase 3's table and for both-routed with each status and without a token.
 - [x] AC6. `sentry-monitor-iac-parity.test.ts`, `function-registry-count.test.ts`, `sentry-monitors-audit.test.sh` and `c4-count-parity.test.sh` are green.
 - [x] AC7. The runbook holds the items of Phase 4, and no text says that the findings monitor emails anyone yet.
-- [ ] AC8. No added line, and no text written to the pull request or the issue, holds a `CVE-` or `GHSA-` id. Findings appear as counts.
-- [ ] AC9. The pull request body holds the exact new text for the body of #14995 (`secrets=SENTRY_ACTIONS_RO_TOKEN`, both monitors). This pipeline does not edit the issue. No closing keyword names it in the pull request or a commit.
-- [ ] AC10. The pull request body has the merge checks, `Ref` and never `Closes`, and the overlap with PR #14988. This pipeline merges, arms and applies nothing.
+- [x] AC8. No added line, and no text written to the pull request or the issue, holds a `CVE-` or `GHSA-` id. Findings appear as counts.
+- [x] AC9. The pull request body holds the exact new text for the body of #14995 (`secrets=SENTRY_ACTIONS_RO_TOKEN`, both monitors). This pipeline does not edit the issue. No closing keyword names it in the pull request or a commit.
+- [x] AC10. The pull request body has the merge checks, `Ref` and never `Closes`, and the overlap with PR #14988. This pipeline merges, arms and applies nothing.
 
 ## Test Scenarios
 

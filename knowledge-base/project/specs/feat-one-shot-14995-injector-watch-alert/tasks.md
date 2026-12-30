@@ -31,6 +31,6 @@ CI runs the rest.
 
 - [x] 4.1 `iron-proxy-rebuild.md`: the items of Phase 4.
 - [x] 4.2 ADR-031: the short dated amendment.
-- [ ] 4.3 Pull request body: merge checks, `Ref` only, the overlap with PR #14988, the expected `::warning::`, and the exact new text for the
+- [x] 4.3 Pull request body: merge checks, `Ref` only, the overlap with PR #14988, the expected `::warning::`, and the exact new text for the
       body of #14995. Do not edit the issue.
 - [ ] 4.4 Stop at green and reviewed. Do not merge, arm or apply.
