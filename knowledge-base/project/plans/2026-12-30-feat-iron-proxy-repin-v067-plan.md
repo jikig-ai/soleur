@@ -211,6 +211,8 @@ Order: recipe, memory loads, then at once the pin change on PR 2's draft to read
    - a lower body cap. CPO ruling first;
    - none fits: **no re-pin.** Keep today's pin and the flag off, and tell the owner. (The CTO also named a report to upstream. The owner's rule "post nothing upstream" stands, so there is none.)
 
+   **Replaced 2026-12-30 by the CTO agent's fourth ruling:** both binaries were over 256 MiB. PR 1 carries `GOMEMLIMIT=64MiB`, `GOGC=50`, `choom -n 1000` and two chains at once, so the budget is 512 MiB for the sum and 256 MiB for the injector alone. PR 3 brings a hard limit for each chain before the switch-on.
+
    Never raise the bound without a new derivation, send less, stagger, read `VmRSS` instead, or run again until green.
 2. **`x-idempotency-key`** joins `STRIPPED_HEADERS` in `server/credential-broker/classify.ts`. `intercept.ts` uses the constant and needs no edit. The copies of the list follow:
    `test/credential-broker/classify.test.ts` (two exact lists), `intercept.test.ts`, `conformance/cases.ts` (two exact lists, and a row beside 23c in mixed case; rows 55j and 56h must also **send** the header, because only headers that were sent are listed),
@@ -535,7 +537,7 @@ Existing guards (pin copies equal, recipe complete, no public copy, publishing o
 
 ### Guard 4 — the memory load is really at once
 
-**Property.** With at least 11 bodies of 3 MiB held at the same time, hook and injector together stay under 256 MiB.
+**Property.** With at least 11 bodies of 3 MiB held at the same time, hook and injector together stay under the budget of one chain (512 MiB since the fourth ruling of 2026-12-30; 256 MiB before).
 
 **Assembly.** `rss-budget` (the sum, which decides) and `injector-rss` (the injector alone); one counter of held bodies in each stub.
 

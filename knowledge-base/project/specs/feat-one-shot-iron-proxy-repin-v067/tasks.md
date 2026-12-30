@@ -13,18 +13,18 @@ Heavy suites run in CI. Exit of each phase: the affected gate, and CI's required
 
 ## 1. PR 1: recipe (this branch)
 
-- [ ] 1.1 Take `BINARY_SHA256` and `INDEX_DIGEST` from the parent session's two builds and scan (AC1); write `v0.67.0-soleur.1.env`; set `candidate`. First commit
-- [ ] 1.2 Open the draft; read `rehearse` (AC2)
+- [x] 1.1 Take `BINARY_SHA256` and `INDEX_DIGEST` from the parent session's two builds and scan (AC1); write `v0.67.0-soleur.1.env`; set `candidate`. First commit
+- [x] 1.2 Open the draft; read `rehearse` (AC2)
 
 ## 2. PR 1: what runs on today's pin (failing test first, each)
 
-- [ ] 2.1 Memory load in `rss-budget` and `injector-rss`; record the numbers in `measurements.md`. Then do 3.1 and read both rows on the **new** binary; over budget: Phase 2 item 1 of the plan, before anything else is built
-- [ ] 2.2 Probe row `listen-port-taken`, before any retry code (AC5)
-- [ ] 2.3 Port choice, readiness on four ports, one attempt as a function, second attempt, log fields, fake kill behaviour, `port-taken-once` twice
-- [ ] 2.4 `x-idempotency-key` in `STRIPPED_HEADERS`, the copied lists, rows 55j, 56h and the one beside 23c
-- [ ] 2.5 Deny list from the shared file in both places, unit comparison, row `deny-cidrs`; workflow path
-- [ ] 2.6 Rows: silent tunnel, dot segment, trailers, bodies over the cap
-- [ ] 2.6b Reply check in `guardRequestReply`, with Guard 6; `scrub` for base64 forms and both error lines
+- [x] 2.1 Memory load in `rss-budget` and `injector-rss`; record the numbers in `measurements.md`. Then do 3.1 and read both rows on the **new** binary; over budget: Phase 2 item 1 of the plan, before anything else is built
+- [x] 2.2 Probe row `listen-port-taken`, before any retry code (AC5)
+- [x] 2.3 Port choice, readiness on four ports, one attempt as a function, second attempt, log fields, fake kill behaviour, `port-taken-once` twice
+- [x] 2.4 `x-idempotency-key` in `STRIPPED_HEADERS`, the copied lists, rows 55j, 56h and the one beside 23c
+- [x] 2.5 Deny list from the shared file in both places, unit comparison, row `deny-cidrs`; workflow path
+- [x] 2.6 Rows: silent tunnel, dot segment, trailers, bodies over the cap
+- [x] 2.6b Reply check in `guardRequestReply`, with Guard 6; `scrub` for base64 forms and both error lines
 - [ ] 2.7 Mutations of Guards 1, 3, 4, 6 and the PR 1 part of 2 and 5, each seen RED
 - [ ] 2.8 ADR-325 amendment, `credential-broker-alerts.md`, comment in the measure workflow
 - [ ] 2.9 CLO texts: three memo markers, frontmatter key, PR-3e addendum, six pointers
