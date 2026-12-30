@@ -165,10 +165,11 @@ Ruled by CTO agent, 2026-12-30 (#14436), after reading upstream v0.66.0, v0.66.1
 medium findings of the pin, and medium findings do not fail the check. The next recipe starts at the first of these:
 
 - upstream publishes a release that clears them: a scan of a recipe built from it (section 1) prints `medium=0`. Take that release;
-- a gating finding appears: the rebuild pull request is due by the deadline of "When to rebuild". Build a recipe from the newest reviewed
-  release with the newest Go patch and base digest, and scan it (section 1). If the scan passes, take it now. If not, take the first later
-  release that passes, once reviewed. If there is none by the deadline, take a reviewed later commit (section 1, step 1). If that fails too,
-  ask the CTO agent before the deadline;
+- a gating finding appears: the rebuild pull request is due by the deadline of "When to rebuild". Start at once and try in this order, each with
+  the newest Go patch and base digest: the newest reviewed release, a later published release once reviewed, a reviewed later commit. Take the
+  first whose scan passes (section 1) and whose `BASE_TAG` is at or above the fixed version of every published upstream advisory. Do not wait
+  for a release that is not published; if one appears before the recipe merges, review it and move to it if it passes. As soon as all three fail,
+  ask the CTO agent;
 - a date for the first flag-on is set, dev and the B-2 measurement included. Take the newest reviewed release, even if it does not
   clear the medium findings.
 
