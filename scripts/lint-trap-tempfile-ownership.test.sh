@@ -134,13 +134,13 @@ do
   fi
 done
 
-# ADR-324 regression: the ci-deploy fragments are sourced fragments of one suite, not
-# standalone scripts. Rule (c) must see the trap that their driver's first fragment
-# installs, exactly as it did when every allocation sat in the monolith.
+# ADR-324 regression: the ci-deploy fragments are sourced by the ci-deploy suites, not
+# standalone scripts. Rule (c) must see the trap of fragment 01, which every one of those
+# suites sources first.
 frag_rc=0
 python3 "$LINT" apps/web-platform/infra/ci-deploy-test-07-relay-hostkey-footer.sh >/dev/null 2>&1 || frag_rc=$?
 if [[ "$frag_rc" == "0" ]]; then
-  ok "a ci-deploy fragment inherits the driver's trap visibility (ADR-324 split regression)"
+  ok "a ci-deploy fragment inherits fragment 01's trap visibility (ADR-324 split regression)"
 else
   no "ci-deploy fragment lost the monolith's trap visibility (rc=$frag_rc): $(python3 "$LINT" apps/web-platform/infra/ci-deploy-test-07-relay-hostkey-footer.sh 2>&1 >/dev/null | head -2)"
 fi

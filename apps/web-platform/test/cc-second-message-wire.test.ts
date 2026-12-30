@@ -52,12 +52,17 @@ import { createMockQueryScripted, flushMicrotasks, makeAssistant, makeResult } f
 const SHOWN = new Set(["stream_start", "stream", "stream_end", "tool_use", "tool_progress"]);
 const ANSWER = "The whole answer to the first message";
 
-async function conversation(withChapters: boolean) {
+/** `documentOn`: the messages that carry the document. Production resolves it only when the Query starts, so for the first one. */
+async function conversation(withChapters: boolean, documentOn: "every message" | "the first message" = "every message") {
   const mock = createMockQueryScripted();
   const ids: Array<string | undefined> = [];
+  const given: string[] = [];
   const queryFactory: QueryFactory = ({ prompt }) => {
     void (async () => {
-      for await (const m of prompt) ids.push(m.uuid);
+      for await (const m of prompt) {
+        ids.push(m.uuid);
+        given.push(JSON.stringify(m.message.content));
+      }
     })();
     return mock.query;
   };
@@ -77,7 +82,10 @@ async function conversation(withChapters: boolean) {
         documentKind: "pdf" as const,
         documentExtractMeta: {
           numPages: 403,
-          chapters: [{ title: "Introduction", startPage: 1, endPage: 12, depth: 0 }],
+          chapters: [
+            { title: "Introduction", startPage: 1, endPage: 12, depth: 0 },
+            { title: "Payment terms", startPage: 13, endPage: 40, depth: 0 },
+          ],
           fullExtractedText: "body",
         },
       }
@@ -94,7 +102,7 @@ async function conversation(withChapters: boolean) {
         return true;
       },
       persistActiveWorkflow: vi.fn().mockResolvedValue(undefined),
-      ...chapters,
+      ...(documentOn === "every message" || ids.length === 0 ? chapters : {}),
     });
     await flushMicrotasks(60);
   };
@@ -109,7 +117,7 @@ async function conversation(withChapters: boolean) {
   const saved = () =>
     mockMessagesInsert.mock.calls.map(([row]) => row).filter((r) => r.role === "assistant").map((r) => r.content);
   const shown = () => chat.messages.filter((m) => m.role === "assistant").map((m) => m.content);
-  return { mock, ids, send, say, end, saved, shown, state: () => chat };
+  return { mock, ids, given, send, say, end, saved, shown, state: () => chat };
 }
 
 describe("a second message while an answer is running (#14551)", () => {
@@ -243,6 +251,26 @@ describe("a second message while an answer is running (#14551)", () => {
       await t.end(1);
       expect(t.saved()).toHaveLength(2);
       expect(t.saved()[1]).toContain("The second answer");
+    });
+
+    it("a follow-up without the document still gets the text of another chapter, and both answers are saved and shown (#14871)", async () => {
+      const t = await conversation(true, "the first message");
+      await t.send("one");
+      await t.say(ANSWER);
+      await t.end(0);
+      extractPdfTextSpy.mockResolvedValueOnce({ text: "within thirty days", truncated: false, pageCount: 28 });
+      selectChapterSpy.mockResolvedValueOnce({ kind: "selected", chapterIndex: 1, routingCostUsd: 0 });
+      await t.send("When do we pay?");
+      expect(t.given).toHaveLength(2);
+      expect(t.given[1]).toContain("Chapter 2: Payment terms (pages 13-40)");
+      expect(t.given[1]).toContain("within thirty days");
+      await t.say("In thirty days");
+      await t.end(1);
+      expect(t.saved()).toEqual([
+        `[Answering from chapter 1: "Introduction"]\n\n${ANSWER}`,
+        '[Answering from chapter 2: "Payment terms"]\n\nIn thirty days',
+      ]);
+      expect(t.shown()).toEqual(t.saved());
     });
   });
 });

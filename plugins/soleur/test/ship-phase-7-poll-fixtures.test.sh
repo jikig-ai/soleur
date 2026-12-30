@@ -58,8 +58,8 @@
 #       Q6/Q6b/Q6c/Q6d/Q6e/Q6f/Q6g/Q6h expiry (grace boundary, latch + budget, consecutive reset, pending-then-settled,
 #       errexit, advisory pending, idle-pending-idle, armed flap), Q7 DIRTY-derived BEHIND still syncs, Q8 dequeue while
 #       waiting, Q9 a queued PR is reported once and never expires, Q9b an unreadable queue read at expiry stops the poll,
-#       Q10 required failure, Q11 sync disabled, Q13/Q13b/Q13c the queued heartbeat (every 15th tick while the last queue read
-#       says queued, the queued line again when that answer changes, every 3rd again once it does not). (Q5 was folded into
+#       Q10 required failure, Q11 sync disabled, Q13/Q13b/Q13c/Q13d/Q13e the heartbeat (every 15th tick whenever main has a
+#       queue rule, queued or not, every 3rd without one; the queued line prints again when that answer changes). (Q5 was folded into
 #       Q4's armed-error loop.) The row set is pinned by WANTQ.
 #   Q14..Q14j, Q4d, Q6i, Q6j (2026-12-08) the disarm exit and #13597: a poll that saw the PR armed (a qwait tick, an armed/queued
 #       queue read, or the ASEEN0 placeholder substituted to 1) re-reads --queue-state before syncing a real BEHIND whose raw read is
@@ -2258,19 +2258,18 @@ kind=gh rc=4
   "auto-sync [0-9/]+ pushed|\[7/90\]|$Q_FORBID"
 rm -f "$QF"
 
-# Q13 — a PR the queue holds (Guard 4): state lines every 15th tick, not every 3rd. The first queue read is at tick 5, after that
-# tick's print, so ticks 1 and 4 keep the every-3rd heartbeat; from then on the only state lines are tick 16 and the MERGED change.
+# Q13 — a PR the queue holds (Guard 4): state lines every 15th tick, not every 3rd. `main` has a queue rule, so the slow
+# heartbeat holds from tick 1, before the first queue read at tick 5: the only state lines are ticks 1 and 16 and the MERGED change.
 # The queued line carries the position and prints once while the answer is unchanged (reads at 5, 10, 15, 20, 25, 30).
 Q13_KNOBS=(MOCK_RULES=queue MOCK_ARMED=true MOCK_CHECKS=pending MOCK_GQL_SEQ=queued MOCK_MSS=UNKNOWN)
 q_mocks "${Q13_KNOBS[@]}" MOCK_MERGED_AT=31
 ONCE='\[ship\.phase7\.queued\] PR 4387 is in the merge queue \(queued OPEN armed removal=none pos=[0-9]+\)' q_both "Q13-queued-heartbeat-every-15th-tick" "$QF" \
   "\[1/90\] PR 4387 OPEN UNKNOWN
-\[4/90\] PR 4387 OPEN UNKNOWN
 \[5/90\] \[ship\.phase7\.queued\] PR 4387 is in the merge queue \(queued OPEN armed removal=none pos=1\)
 \[16/90\] PR 4387 OPEN UNKNOWN
 \[31/90\] PR 4387 MERGED CLEAN
 \[scenario exit rc=0\]" \
-  "\[([235-9]|1[0-57-9]|2[0-9]|30)/90\] PR 4387 |queue_wait|auto-sync|$Q_FORBID"
+  "\[([2-9]|1[0-57-9]|2[0-9]|30)/90\] PR 4387 |queue_wait|auto-sync|$Q_FORBID"
 rm -f "$QF"
 # Q13b — the queue position moves (3, then 2): the queued line prints again, once per distinct answer.
 q_mocks "${Q13_KNOBS[@]}" MOCK_QPOS_SEQ=3,2 MOCK_MERGED_AT=17
@@ -2282,13 +2281,33 @@ MERGED CLEAN" \
   "auto-sync|$Q_FORBID"
 rm -f "$QF"
 # Q13c — the PR leaves the queue without a dequeue (removal=none, never seen queued by --step): the read at tick 10 says
-# not_queued, so the cadence returns to every 3rd tick at once (tick 13), never latched on the earlier queued sighting.
+# not_queued, and the heartbeat stays at every 15th tick, because it follows the queue rule and not the queue state.
 q_mocks MOCK_RULES=queue MOCK_ARMED=true MOCK_CHECKS=pending MOCK_GQL_SEQ=queued,not_queued MOCK_MSS=UNKNOWN MOCK_MERGED_AT=14
-q_both "Q13c-leaving-the-queue-restores-every-3rd-tick" "$QF" \
-  "\[13/90\] PR 4387 OPEN UNKNOWN
+q_both "Q13c-leaving-the-queue-keeps-every-15th-tick" "$QF" \
+  "\[1/90\] PR 4387 OPEN UNKNOWN
 \[14/90\] PR 4387 MERGED CLEAN
 \[scenario exit rc=0\]" \
-  "\[(7|10)/90\] PR 4387 |ship\.phase7\.dequeued|removed|$Q_FORBID"
+  "\[([2-9]|1[0-3])/90\] PR 4387 |ship\.phase7\.dequeued|removed|$Q_FORBID"
+rm -f "$QF"
+
+# Q13d — armed, not yet queued, OPEN BEHIND on every tick while the required checks run: two state lines in 30 ticks, not ten.
+q_mocks MOCK_RULES=queue MOCK_ARMED=true MOCK_CHECKS=pending MOCK_GQL_SEQ=not_queued MOCK_MERGED_AT=31
+q_both "Q13d-armed-behind-heartbeat-every-15th-tick" "$QF" \
+  "\[1/90\] PR 4387 OPEN BEHIND
+\[16/90\] PR 4387 OPEN BEHIND
+\[31/90\] PR 4387 MERGED CLEAN
+\[scenario exit rc=0\]" \
+  "\[([2-9]|1[0-57-9]|2[0-9]|30)/90\] PR 4387 |auto-sync|queue_wait_expired|$Q_FORBID"
+rm -f "$QF"
+# Q13e — no queue rule: the heartbeat stays at every 3rd tick.
+q_mocks MOCK_RULES=noqueue MOCK_ARMED=true MOCK_CHECKS=pending MOCK_MSS=UNKNOWN MOCK_MERGED_AT=8
+q_both "Q13e-no-queue-rule-keeps-every-3rd-tick" "$QF" \
+  "\[1/90\] PR 4387 OPEN UNKNOWN
+\[4/90\] PR 4387 OPEN UNKNOWN
+\[7/90\] PR 4387 OPEN UNKNOWN
+\[8/90\] PR 4387 MERGED CLEAN
+\[scenario exit rc=0\]" \
+  "\[[2356]/90\] PR 4387 |$Q_FORBID"
 rm -f "$QF"
 
 # Q10 — a required check failing still exits the poll on its own tick under queue mode.
@@ -3326,7 +3345,7 @@ MERGED CLEAN
   "\[(1[0-46-9]|[0-9])/90\] \[ship\.phase7\.required_set\]|$R_FORBID"
 rm -f "$QF"
 # The Q row set is checked here, after Q6j.
-WANTQ="Q1-queue-armed-pending-waits-no-sync Q1e-queue-wait-under-errexit Q1m-mixed-members-pending-required-holds-the-wait Q1n-queue-rule-without-required-checks-syncs-as-today Q2-no-queue-rule-syncs-as-today Q2e-no-queue-rule-under-errexit Q3-rules-api-error-syncs-as-today Q3b-rules-error-with-a-queued-pr-prints-no-queued-line Q4-queue-but-armed-is-false-syncs-as-today Q4-queue-but-armed-is-error-syncs-as-today Q6-settled-green-expires-and-syncs Q6-settled-none-expires-and-syncs Q6-settled-error-expires-and-syncs Q6e-expiry-under-errexit Q6b-expiry-latches-then-budget-exhausts Q6c-idle-count-is-consecutive Q6d-pending-then-settled-expires-six-idle-ticks-after-the-last-pending Q6g-idle-then-pending-then-idle-resets-the-count Q6h-armed-flap-restarts-the-idle-count Q6f-pending-advisory-check-does-not-hold-the-wait Q12-absent-required-check-while-a-shard-runs-holds-the-wait Q12b-absent-required-check-with-nothing-running-expires Q7-dirty-derived-behind-still-syncs Q8-dequeue-while-waiting-stops Q9-queued-pr-reported-once-and-never-expired Q9b-expiry-with-an-unreadable-queue-read-stops-and-never-pushes Q13-queued-heartbeat-every-15th-tick Q13b-queued-line-reprints-when-the-position-moves Q13c-leaving-the-queue-restores-every-3rd-tick Q10-required-check-failure-exits Q11-queue-rule-with-sync-disabled-keeps-the-named-stop Q14-armed-then-disarmed-behind-exits-no-push Q14b-unreadable-confirm-exits-no-push Q14b-errexit Q14c-never-armed-syncs-as-today Q4d-queue-unarmed-dequeued-syncs Q14d-no-queue-armed-then-disarmed-syncs Q14f-confirm-reads-dequeued-no-push Q14g-expired-then-behind-syncs-no-extra-queue-read Q14h-confirm-reads-merged-skips-tick Q14h-confirm-reads-closed-skips-tick Q14j-aseen0-seeds-latch Q14j-unset Q14i-latched-amr-err-is-a-neutral-tick Q14i-errexit Q14k-confirm-reads-queued-no-disarm Q6i-fetch-error-does-not-reset-queue-idle Q6j-fetch-error-does-not-reset-rs-dwell"
+WANTQ="Q1-queue-armed-pending-waits-no-sync Q1e-queue-wait-under-errexit Q1m-mixed-members-pending-required-holds-the-wait Q1n-queue-rule-without-required-checks-syncs-as-today Q2-no-queue-rule-syncs-as-today Q2e-no-queue-rule-under-errexit Q3-rules-api-error-syncs-as-today Q3b-rules-error-with-a-queued-pr-prints-no-queued-line Q4-queue-but-armed-is-false-syncs-as-today Q4-queue-but-armed-is-error-syncs-as-today Q6-settled-green-expires-and-syncs Q6-settled-none-expires-and-syncs Q6-settled-error-expires-and-syncs Q6e-expiry-under-errexit Q6b-expiry-latches-then-budget-exhausts Q6c-idle-count-is-consecutive Q6d-pending-then-settled-expires-six-idle-ticks-after-the-last-pending Q6g-idle-then-pending-then-idle-resets-the-count Q6h-armed-flap-restarts-the-idle-count Q6f-pending-advisory-check-does-not-hold-the-wait Q12-absent-required-check-while-a-shard-runs-holds-the-wait Q12b-absent-required-check-with-nothing-running-expires Q7-dirty-derived-behind-still-syncs Q8-dequeue-while-waiting-stops Q9-queued-pr-reported-once-and-never-expired Q9b-expiry-with-an-unreadable-queue-read-stops-and-never-pushes Q13-queued-heartbeat-every-15th-tick Q13b-queued-line-reprints-when-the-position-moves Q13c-leaving-the-queue-keeps-every-15th-tick Q13d-armed-behind-heartbeat-every-15th-tick Q13e-no-queue-rule-keeps-every-3rd-tick Q10-required-check-failure-exits Q11-queue-rule-with-sync-disabled-keeps-the-named-stop Q14-armed-then-disarmed-behind-exits-no-push Q14b-unreadable-confirm-exits-no-push Q14b-errexit Q14c-never-armed-syncs-as-today Q4d-queue-unarmed-dequeued-syncs Q14d-no-queue-armed-then-disarmed-syncs Q14f-confirm-reads-dequeued-no-push Q14g-expired-then-behind-syncs-no-extra-queue-read Q14h-confirm-reads-merged-skips-tick Q14h-confirm-reads-closed-skips-tick Q14j-aseen0-seeds-latch Q14j-unset Q14i-latched-amr-err-is-a-neutral-tick Q14i-errexit Q14k-confirm-reads-queued-no-disarm Q6i-fetch-error-does-not-reset-queue-idle Q6j-fetch-error-does-not-reset-rs-dwell"
 if [[ "${RANQ[*]}" == "$WANTQ" ]]; then
   pass "[Q-rows] merge-queue row set is exactly: ${#RANQ[@]} rows"
 else
@@ -4082,7 +4101,7 @@ echo "ship-phase-7 fixture: $PASS pass, $FAIL fail"
 # run_scenario, a deleted call) must not read as green. Reported directly —
 # never through pass/fail, which is the machinery it backstops. Ratchet the
 # literal up when rows are added; never down.
-MIN_VERDICTS=4089
+MIN_VERDICTS=4129
 if (( PASS + FAIL < MIN_VERDICTS )); then
   printf '  FATAL: anti-vacuity: only %s verdicts; the floor is %s (fix the dispatch, do not lower it).\n' "$((PASS + FAIL))" "$MIN_VERDICTS" >&2
   exit 1

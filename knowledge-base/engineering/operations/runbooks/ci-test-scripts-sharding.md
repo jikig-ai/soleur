@@ -411,7 +411,26 @@ measured the code before the PR. The rules and their reasons are in ADR-240,
 
    A refusal that names any other suite, or the total weight: make that suite faster, then take a new S
    and a new window. Do not add runs, drop runs or extend the list.
-6. If main changes a shard table before the PR lands, take main's tables, commit the
+6. Before marking the PR ready, and again just before arming, list the other open PRs that
+   edit a `scripts/` shard table (`pr-overlap-preflight.sh` skips them as generated noise):
+
+   ```bash
+   gh pr list -R jikig-ai/soleur --state open -L 200 --json number,autoMergeRequest,files \
+     -q '.[]|select(any(.files[];.path|test("^scripts/suite-(durations|shard-legs)")))|[.number,(.autoMergeRequest!=null)]|@tsv'
+   ```
+
+   The list includes this PR. A queued PR prints `false`, because GitHub clears the field when the
+   PR enters the queue. So for each `false` read its queue state (keep the flag: without it the
+   script syncs a branch):
+
+   ```bash
+   bash plugins/soleur/scripts/sync-pr-behind.sh <N> --queue-state
+   ```
+
+   One that is armed (`true`) or `queued` goes first: do step 5 after it lands.
+   Comment on each of the others that this PR arms first and that they rebuild their rows afterwards. With no
+   reply, arm; a later PR takes main's tables.
+   If main changes a shard table before the PR lands, take main's tables, commit the
    merge and repeat step 5 on the same runs. Never merge the tables by hand. The write
    replaces every row that main priced after S, with the floor when S never ran that
    suite: name those rows in the commit. The generator prints only the ones that went from

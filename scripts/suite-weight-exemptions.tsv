@@ -4,4 +4,3 @@
 # Slack bound: cap_ms must stay <= ~1.3x the row's current committed weight.
 # Stale-key parity: a row keyed on a label no durations table carries reds.
 apps/web-platform/infra/workspaces-boot-unlock.test.sh	859950	infra workspaces boot+unlock provision rehearsal; reduction tracked in #11679
-apps/web-platform/infra/ci-deploy.test.sh	900000	infra ci-deploy battery, re-priced to its 878 s worst CI sample by #13052; split tracked in #13062
