@@ -25,18 +25,17 @@ a valid issue request to a public repository.
 
 ## Differences from the plan
 
-- The customer App is installed on one account, ours, for four repositories. None has both a pull request and a workflow run
-  except `soleur`, so the read-only token was also tried there, with requests that cannot succeed. The write-scoped
-  control token existed for `shelter-me` only.
-- `merge`, `comment`, `mergePullRequest` and `enablePullRequestAutoMerge` have no control: `shelter-me` has no pull request.
-  GitHub's refusal names the missing permission (`contents=write` for the merge), and an unknown number answers 404 instead.
-- Not measured: a mint under the old name of a renamed repository. None of the four was renamed.
+- The customer App is installed on one account, ours, for four repositories. Only `soleur` has workflow runs, so the read-only
+  token was also tried there, with requests that cannot succeed. The write-scoped control token existed for `shelter-me` only.
+- The pull-request rows use an open fixture pull request, `shelter-me` #6. Keep it open: the run after the deploy (AC15) needs it.
+- Rows without a control: `git push`, and `createIssue` on the private repository, because a control would change something.
+- Not measured: a mint under the old name of a renamed repository. None of the four was renamed. AC4 covers a name mismatch.
 - The App does not hold `statuses` on any installation, so leaving it out takes no read away.
 
 ## Output
 
 ```text
-probe-readonly-installation-token 2026-12-30T10:56:47.521Z
+probe-readonly-installation-token 2026-12-30T11:05:59.304Z
 installations: 1 (0 suspended)
 OK   installations lacking contents: 0
 OK   installations lacking issues: 0
@@ -64,18 +63,18 @@ OK   read contents file, private: 200 (metadata-only token: 403)
 OK   read branches, private: 200 (metadata-only token: 403)
 INFO read commit statuses, private: 403 (metadata-only token: 403)
 INFO graphql check roll-up, private: 200 {"repository":{"object":{"statusCheckRollup":null}}}
-INFO write comment, test repository: read-only 404 "Not Found", control 404 "Not Found"
-OK   write create pull request, test repository: read-only 403 "Resource not accessible by integration", control 422 "Invalid request.
+OK   write comment, test repository: read-only 403 "Resource not accessible by integration", control 422 "Invalid request.
 
-"base", "head" weren't supplied."
-INFO write merge, test repository: read-only 404 "Not Found", control 404 "Not Found"
+"body" wasn't supplied."
+OK   write create pull request, test repository: read-only 403 "Resource not accessible by integration", control 422 "Validation Failed" [{"resource":"PullRequest","code":"custom","message":"A pull request already exists for jikig-ai:probe-12668-pull."}]
+OK   write merge, test repository: read-only 403 "Resource not accessible by integration", control 409 "Head branch was modified. Review and try the merge again."
 OK   write workflow dispatch, test repository: read-only 403 "Resource not accessible by integration", control 404 "Not Found"
 OK   write re-run a workflow, test repository: read-only 403 "Resource not accessible by integration", control 404 "Not Found"
 OK   write create git ref, test repository: read-only 403 "Resource not accessible by integration", control 422 "Object does not exist"
 OK   write write a file, test repository: read-only 403 "Resource not accessible by integration", control 422 "Invalid request.
 
 "content" wasn't supplied."
-OK   write create release, test repository: read-only 403 "Resource not accessible by integration", control 422 "Validation Failed"
+OK   write create release, test repository: read-only 403 "Resource not accessible by integration", control 422 "Validation Failed" [{"resource":"Release","code":"custom","field":"tag_name","message":"tag_name is not a valid tag"},{"resource":"Release","code":"custom","message":"Published releases must have a valid tag"},{"resource":"Release","code":"invalid","field":"target_commitish"}]
 OK   write create check run, test repository: read-only 403 "Resource not accessible by integration", control 422 "Invalid request.
 
 "head_sha", "name" weren't supplied."
@@ -91,10 +90,11 @@ OK   write create release, real ids: 403 "Resource not accessible by integration
 OK   write create check run, real ids: 403 "Resource not accessible by integration", needs checks=write
 OK   write re-request a check run, real ids: 403 "Resource not accessible by integration", needs checks=write
 OK   write create issue, valid request, private: 403 "Resource not accessible by integration"
-OK   graphql mergePullRequest: read-only FORBIDDEN "Resource not accessible by integration", control none (it would change something)
-OK   graphql enablePullRequestAutoMerge: read-only FORBIDDEN "Resource not accessible by integration", control none (it would change something)
-OK   graphql createPullRequest: read-only FORBIDDEN "Resource not accessible by integration", control UNPROCESSABLE "Head sha can't be blank, Base sha can't be blank, No commits between main and probe-12668-none, Head ref must be a branch"
+OK   graphql mergePullRequest: read-only FORBIDDEN "Resource not accessible by integration", control UNPROCESSABLE "Head branch was modified. Review and try the merge again."
+OK   graphql enablePullRequestAutoMerge: read-only FORBIDDEN "Resource not accessible by integration", control UNPROCESSABLE "Auto merge is not allowed for this repository"
+OK   graphql createPullRequest: read-only FORBIDDEN "Resource not accessible by integration", control UNPROCESSABLE "A pull request already exists for jikig-ai:probe-12668-pull."
 OK   graphql createIssue: read-only FORBIDDEN "Resource not accessible by integration", control none (it would change something)
+OK   fixture pull request is untouched: state=open merged=false comments=0
 OK   read another private repository: 404
 OK   git ls-remote, private: <sha>	HEAD
 OK   git clone, private: exit 0
@@ -120,7 +120,7 @@ TEXT gh pr comment
   | GraphQL: Resource not accessible by integration (addComment)
 TEXT gh workflow run
   | exit 1
-  | could not create workflow dispatch event: HTTP 403: Resource not accessible by integration (https://api.github.com/repos/jikig-ai/soleur/actions/workflows/424812509/dispatches)
+  | could not create workflow dispatch event: HTTP 403: Resource not accessible by integration (https://api.github.com/repos/jikig-ai/soleur/actions/workflows/277364817/dispatches)
 TEXT gh pr view
   | {"number":14985,"state":"MERGED"}
 TEXT gh pr checks

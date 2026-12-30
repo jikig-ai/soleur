@@ -41,8 +41,7 @@ This plan makes GitHub itself refuse those writes: the shell's token is created 
 It also closes two nearby ways a write-capable token reaches the shell: the user's own stored GitHub token, and the server's token that a
 planted git URL setting could divert. The Owner-approved push then sends the right commit.
 
-It does not claim the shell can never obtain write access. One route stays open and gets its own issue: the server runs git inside the
-agent-writable workspace, so a planted git filter could run as the server's user.
+It does not claim the shell can never obtain write access. Two routes stay open, each with its own issue. The server runs git inside the agent-writable workspace, so a planted git filter could run as the server's user. And on a public repository GitHub accepts a new issue from any installation token, whatever its permissions.
 
 **One decision belongs to the owner** (legal risk, row P3 in `decision-challenges.md`): may the push tool be offered to sessions without Agent web access
 before the approval card shows the commits and files being published? ADR-309 item 11 requires either that card or the owner's written acceptance.
@@ -105,8 +104,8 @@ other installations are unmeasured. Phase 0 counts them.
 
 **Property list**
 
-- P1. The GitHub credential the shell receives can only read.
-- P2. It reaches only the connected repository; if GitHub answers with another one, the shell gets no token.
+- P1. The GitHub credential the shell receives has read permissions only. GitHub refuses its pushes, pull requests, merges and workflow starts. Known exception: new issues on public repositories.
+- P2. It is limited to the connected repository, so it reaches no other private one; if GitHub answers with another one, the shell gets no token.
 - P3. A read-only mint never yields, or caches, a token with a wider level.
 - P4. A URL or proxy setting planted in the workspace cannot divert a write token from a server pull or fetch. Filters and merge drivers are not covered (new issue).
 - P5. The Owner-approved push sends the commit the agent means. With the owner's decision it is offered in every connected session with the approval queue on. Where it is not offered, the agent says why and what the user can do.
@@ -145,7 +144,8 @@ This applies to the shell in web conversations, including when a Soleur skill ru
 | `git push`, push tool listed | The agent asks for `github_push_branch`; the Owner approves |
 | `git push`, no push tool because Agent web access is off | The Owner can switch on Agent web access in Settings and approve the push from a new conversation. With it on, `gh` in the shell stops working and private repositories cannot be read |
 | Opening, editing, readying or merging a pull request | The agent pushes with approval, then gives the GitHub compare link with a title and text to paste. The user opens and merges on GitHub |
-| Creating, editing, closing, labelling or commenting on issues | Text to paste and the link where it goes |
+| Editing, closing, labelling or commenting on issues, and opening them in a private repository | Text to paste and the link where it goes |
+| Opening issues in a public repository: GitHub still accepts it, but the agent is told not to | Text to paste and the link where it goes |
 | Starting or re-running a workflow, writing checks | The user does it on GitHub; the agent reads the result |
 | Releases, tags and other repository writes | The user does it on GitHub |
 | Reading other private repositories of the same installation | Not available from the conversation |
@@ -199,7 +199,8 @@ doppler run -p soleur -c prd --only-secrets CUSTOMER_GITHUB_APP_ID -- \
 
 Rows 3 to 6 use disposable repositories of our own organisation, never a customer's. If the customer App is not installed there, use the App from `soleur/dev` for them and say so in the output. Save the output to
 `knowledge-base/project/specs/feat-one-shot-12668-cc-sandbox-read-only-token/phase0-probe.md`, which `ship` copies into the PR body.
-Stop and return to the CTO if a read fails or a write is not refused.
+Stop and return to the CTO if a read fails or a write is not refused. Known exception (T21): a new issue on a public repository.
+The pull-request rows use the open fixture pull request in `shelter-me` (`PROBE_CONTROL_PULL=6`, T22); keep it open.
 
 ### Phase 1. The shell's token (P1, P2, P3)
 
@@ -277,8 +278,10 @@ Agent text:
 
 1. Move `GH_403_PROMPT_DIRECTIVE` to a new module, `server/cc-github-shell-text.ts`: `test/approval/runner-census.test.ts` rejects an approval tool's name in
    the dispatcher's own code. Replace the "platform repairs and retries" text. New content:
-   - Shell access to GitHub is at most read-only, by design. If another section says this session has no GitHub access, that section wins.
+   - Use shell access to GitHub for reading only, by design. If another section says this session has no GitHub access, that section wins.
    - A refused write is expected. Do not retry it, look for another credential or ask for a token.
+   - Never open an issue from the shell, with `gh issue create`, `gh api` or a script, also when a skill says to. On a public repository GitHub may accept it, and the text is public at once.
+     Give the text and the link instead. If one was created anyway, say so and give its link; do not say that nothing was posted.
    - A push or draft pull request refused at the start of a skill is not a stop: continue the local work, then ask for one push at the end.
    - Never report work as shipped when its last write was refused. Name the branch and the remaining step.
    - If a task needs a push and `github_push_branch` is not listed, say so before starting.
@@ -294,7 +297,7 @@ Agent text:
      - Pull request: "I can't open pull requests from a web conversation yet. Your branch is on GitHub: open this link, paste the title and text below, and create the pull request there."
        Use it only after the tool said the branch was pushed, or a read showed it on GitHub. Otherwise: "I can't open pull requests from a web conversation yet, and your branch is not on GitHub, so there is no link to give you yet."
      - Merge: "I can't merge from a web conversation, so nothing was merged. When you're ready, merge it on GitHub here: [link]."
-     - Issue or comment: "I can't create or change issues or comments on GitHub from a web conversation, so nothing was posted. Here is the text, ready to paste, and the link where it goes."
+     - Issue or comment: "I don't create or change issues or comments on GitHub from a web conversation, so nothing was posted. Here is the text, ready to paste, and the link where it goes."
      - Workflow: "I can't start or re-run GitHub workflows from a web conversation, so nothing was started. You can do it on GitHub here: [link]. Tell me when it finishes and I'll read the result."
        Use the last sentence only when `gh` works or `github_read_ci_status` is listed. Otherwise: "Tell me the result, or paste the log, and I'll continue."
 
@@ -305,24 +308,23 @@ Agent text:
    that they should come back to this conversation and say so; then repeat the call with the same arguments. Never rebase, amend or squash commits already pushed; to resolve conflicts, merge the base branch, commit and ask for a new push. After a push, give
    `https://github.com/<owner>/<repo>/compare/<default>...<branch>` with a title and text to paste, or say the open pull request was updated. If pull requests cannot be read in this
    session, ask the user whether one is open. If `git fetch` does not work, say that the local base branch may be old before merging it.
-3. `server/soleur-go-runner.ts`: `GH_AUTH_STATUS_GUIDANCE_DIRECTIVE` gains one sentence saying the token can read and not write.
-   `FAILURE_RECOVERY_FILE_ISSUE_DIRECTIVE` offers paste-ready issue text instead of `create_issue`, with the new-issue link when a repository is connected.
+3. `server/soleur-go-runner.ts`: `GH_AUTH_STATUS_GUIDANCE_DIRECTIVE` gains one sentence: "Use this token for reading only: pushes, pull requests, merges, workflow starts and comments are refused, and you must not open issues with it."
+   `FAILURE_RECOVERY_FILE_ISSUE_DIRECTIVE` offers paste-ready issue text instead of `create_issue`, with the new-issue link when a repository is connected, and says not to open the issue from the shell.
 4. `server/routine-authoring-directive.ts`: replace `gh pr create` with the approved push, the compare link and the paste text. Step 2 requires a local working
    tree and `github_push_branch`, not `gh`. If the push tool is missing, the agent says so before drafting.
 5. `server/cc-github-read.ts`: "restores `gh`" becomes "restores read-only `gh`", in both places. In `server/cc-dispatcher.ts`, `GH_UNAVAILABLE_PROMPT_ADDENDUM` also says that package
    downloads may fail and that a renamed repository is a possible cause the Owner can check. Change the negative test assertions to the new phrase, or they can never fail.
-6. `server/credential-broker/vend-agent-text.ts`: add "that shell access to GitHub is read-only" and "that a refused write is expected and must not be retried" to the statements
+6. `server/credential-broker/vend-agent-text.ts`: add "that shell access to GitHub is for reading only" and "that a refused write is expected and must not be retried" to the statements
    `BROKER_LIVE_PROMPT_ADDENDUM` replaces. Drop its automatic-retry phrase only if no other prompt still says it. Text only; the flag stays off.
 
 Product text (sentences only, no new element):
 
 7. `lib/web-egress-disclosure.ts`: `PUSH_DISCLOSURE` becomes the CLO's text: "While this is on and a session's web access is running, commands an
    agent runs in its sandbox have no stored credentials, so they can't push to git remotes or use stored API keys. If web access can't start for a
-   session, that session runs as if this were off: it has no web access, and any GitHub credential Soleur gives its commands can read your connected
-   repository but can't change it. An agent may still ask to push a branch to your connected repository through Soleur; nothing is pushed that way
+   session, that session runs as if this were off: it has no web access, and any GitHub credential Soleur gives its commands can read your connected repository but can't push to it. On a public repository, it can still open a new issue. An agent may still ask to push a branch to your connected repository through Soleur; nothing is pushed that way
    unless the workspace owner approves that push." `GH_DISCLOSURE` does not change. In the header comment, "keeps its credentials; see the #12197
-   paragraph below" becomes "gets a read-only GitHub credential; see the #12197 and #12668 notes below", and "it keeps its repository credentials
-   and can push" becomes "since #12668 its GitHub credential can read the connected repository and cannot change it".
+   paragraph below" becomes "gets a GitHub credential with read permissions only; see the #12197 and #12668 notes below", and "it keeps its repository credentials
+   and can push" becomes "since #12668 its GitHub credential can read the connected repository and cannot push, but can still open a new issue on a public repository".
 8. `components/settings/connected-services-content.tsx`, page intro: "Tokens are encrypted with AES-256-GCM. Your agent sessions can use them; while
    a session's Agent web access is running, the commands it runs can't. Web conversations don't use a GitHub token stored here. If you stored one, you
    can remove it here, and revoke it on GitHub to cancel it."
@@ -334,7 +336,7 @@ Product text (sentences only, no new element):
 New pure module `server/bash-github-refusal.ts`: `classifyBashGithubRefusal(output)` reads at most the last 16 KB and returns `gh_permission_refused`, `git_push_refused` or null,
 from the texts measured in Phase 0. `server/cc-dispatcher.ts` calls it beside `mirrorBashSandboxFailure` and sends one debounced warning per user and
 code through the warning mirror that hashes the user id: feature `cc-dispatcher`, op `bash-github-refused`, tag `code`, user id, conversation id.
-No command, output or repository name. It does not page. It is a usage signal, not a control: shell output can be forged, and the text is the same
+No command, output or repository name. It does not page. It does not see an issue that GitHub accepts. It is a usage signal, not a control: shell output can be forged, and the text is the same
 for a missing read permission. The sandbox proxy's own `Forbidden`, a 401 and a 404 return null. The code goes in `tags` and `extra`, the ids only in `extra`.
 
 Two rules in `infra/sentry/issue-alerts.tf`, each with `trigger_conditions = []` (lifecycle triggers would let an open issue swallow later events), one `all` group and the existing email action:
@@ -354,9 +356,7 @@ failures to explain), 2 (no conversation yet) or 3 (read failed).
 1. ADR, C4, register and attestation (sections below).
 2. File the issues listed under Deferred work, and put the residual issue's number into the register text and ADR-050. File a tracker labelled `follow-through` with the directive that runs
    the status script 24 hours after deploy (`secrets=SENTRY_ACTIONS_RO_TOKEN`); the PR body refers to it.
-3. Release note (CLO text): "In web conversations, the GitHub credential Soleur gives an agent's commands is now read-only and limited to your
-   connected repository. Reading, fetching, pulling and cloning still work. The credential can't push, open or merge pull requests, start workflows,
-   or create or edit issues. To publish a branch, the agent can ask for a push that the workspace owner approves. A GitHub token stored under
+3. Release note (CLO text): "In web conversations, the GitHub credential Soleur gives an agent's commands now has read permissions only, for your connected repository only. Reading, fetching, pulling and cloning still work. The credential can't push, open or merge pull requests, start workflows, or edit or comment on issues. On a public repository it can still open a new issue, which appears under the Soleur app's name. To publish a branch, the agent can ask for a push that the workspace owner approves. A GitHub token stored under
    Connected Services is no longer used in web conversations; you can remove it there and revoke it on GitHub."
    Without part B the CLO agent supplies changed wording for the sentence about publishing a branch, and for limb (iv) of the register text.
 4. PR body: `Closes #12668`, the table of what stops working, the residuals, the Phase 0 output and `Ref #14893`.
@@ -445,8 +445,7 @@ Records:
 
 ### ADR
 
-- **Amend ADR-309** (dated addendum, status unchanged): the shell's token is read-only and limited to the connected repository. This closes the
-  "Third residual (open, cc only)". It replaces item 10 (the Bash lane) and "the push is of the workspace HEAD commit": the approved push now binds the named branch's commit.
+- **Amend ADR-309** (dated addendum, status unchanged): the shell's token has read permissions only and is limited to the connected repository. GitHub refuses its pushes, pull requests, merges and workflow starts, which closes the "Third residual (open, cc only)". New residual: GitHub accepts a new issue on a public repository from any installation token (#PUB). `create_issue` is not an Owner-approved tool, so the Owner-only rule is not affected. It replaces item 10 (the Bash lane) and "the push is of the workspace HEAD commit": the approved push now binds the named branch's commit.
   Only with part B does it also replace registration condition 1(c) and the forwarder dependency in items 8(a) and 12, and record the owner's decision on item 11.
   Rejected alternatives: more command patterns, withholding from members only, the uncached scoped mint, a runtime flag.
 - **Amend ADR-050** (short addendum, host-git arm): non-push server git uses `contents: read`; a filter or merge driver running as the server's user stays open, with the new issue's number.
@@ -458,8 +457,7 @@ No new ADR: the approval architecture does not change (CTO).
 All three model files were checked for actors, systems, stores and access relationships. No new actor, external system or store appears: GitHub, the
 web application, the engine and the approval store are modelled. Two edge descriptions in `model.c4` change:
 
-- `engine -> github "Git operations and CI"` becomes: shell commands read the connected repository with a read-only App installation token; writes go
-  through Owner-approved tools in the web application (ADR-309).
+- `engine -> github "Git operations and CI"` becomes: shell commands read the connected repository with an App installation token that has read permissions only; pushes go through an Owner-approved tool in the web application (ADR-309). GitHub still accepts new issues on public repositories from that token.
 - `webapp -> github`: add the server's git clone, pull and fetch with a `contents: read` token, and the Owner-approved push.
 
 `views.c4` and `spec.c4` need no edit; both ends of each edge already render. Check with `plugins/soleur/test/c4-count-parity.test.sh`,
@@ -548,7 +546,7 @@ in_transit:
 `realSdkQueryFactory`, and the service-token map from `getUserServiceTokens`, filtered by `ALLOWED_SERVICE_ENV_VARS`. The factory test checks the one mint
 request and the arguments given to `buildAgentEnv`; `agent-env.test.ts` and `agent-runner-tools.test.ts` check the resulting variables.
 
-**Threat model.** Accidental drift by a later change. Accepted: a token the user pastes into the chat or commits; tokens issued before the deploy, for up to one hour.
+**Threat model.** Accidental drift by a later change. Accepted: a token the user pastes into the chat or commits; tokens issued before the deploy, for up to one hour; new issues on public repositories, which GitHub accepts whatever the permissions (T21).
 
 The test compares the request with a literal six-key object, not with the constant. Every mint-failure test sets a repository URL and asserts exactly one mint call; "item1d: mint failure" and
 "fail-closed: mint failure" would otherwise pass without reaching the mint.
@@ -649,12 +647,17 @@ The first table under Research Insights lists how a credential could reach the s
 - A planted git filter or merge driver running as the server's user, and workspace git config during the legacy Owner-approved push: open, in the new issue. In the CLO's words: "The server's own read token covers every repository of the installation. A git filter planted in the workspace
   could run as the server's user, use that token to read them, and reach whatever else that user can. The isolated git directory proposed in #NNNN is meant to close this; until it ships and
   is tested, the route is open."
+- A new issue on a public repository, with the shell's own token: open, in its own issue (#PUB). No permission choice prevents it. It can publish content from a private repository, and it can start workflows
+  that listen for issues. Measured on a public repository of the installation, also with a token for another one. Public repositories outside the installation are not measured; assume they are reachable.
 
 ## GDPR and legal
 
 The CLO ruled that no public legal document changes, no terms version bump and no email are needed. In `knowledge-base/legal/article-30-register.md`,
 make three insertions with the CLO's exact text from `decision-challenges.md` (rows L3a to L3c). Limb (iv) of L3b holds only with Phase 3 part B; without it the CLO agent supplies the changed text. The new Sentry event is covered by PA-8 (c)(iii) as long as the
 user id is hashed and no output, repository name or raw error is attached.
+
+Added merge condition 7 (CLO, 2026-12-30): the public-issue exception has its own issue, whose number is in the register, and is listed in the PR body, "Attack surface" and the ADR addenda. The shell
+directive names the exception and tells the agent not to use it, but to offer the text to paste.
 
 Merge conditions (CLO): the legacy runner also stops receiving the stored token (Phase 1.7); a failed mint, or one for another repository, gives no token (Phases 1.2 and 1.5); strings, test
 literals and register entries ship together; the residual issue exists and its number is in the register; ADR-309 is marked; the CLO checks the final
@@ -703,6 +706,10 @@ Each is filed as a GitHub issue in Phase 6.
 - **Breach-register determination** for the past write token: the CLO agent's own issue, opened before the merge, decided by 2027-01-13.
 - **#13946**: comment that broker notice `b11-v4` describes the old failed-start wording, to fix before any broker flag-on.
 
+**The shell's token can open issues on public repositories (#PUB).** Fix direction: the credential broker, so no GitHub token is in the sandbox. First steps: measure a public repository of ours outside
+the installation, and the other actions GitHub may open to readers (reactions, discussions, reviews). If a repository outside the installation is reachable, the CLO rules on Terms 3a.2 and 3a.7.
+Labels `type/security`, priority p2. Re-evaluate: before any broker flag-on, or at the first report of an unwanted issue.
+
 ## Scope Check
 
 ### Ask Mapping
@@ -744,7 +751,7 @@ Each is filed as a GitHub issue in Phase 6.
 
 ### Before merge
 
-- [ ] AC1. `phase0-probe.md` shows every installation of the production customer App holding the six keys, every read working, and every write row refused (403, or `FORBIDDEN` for GraphQL) while its control was not.
+- [ ] AC1. `phase0-probe.md` shows every installation of the production customer App holding the six keys and every read working. Push, pull request creation, merge and workflow dispatch are refused to the read-only token: 403, `FORBIDDEN` for GraphQL, or git's own refusal for a push. Every other tested write is refused too, with one named exception: a new issue on a public repository (T21). Merge, comment, `createPullRequest`, `mergePullRequest` and `enablePullRequestAutoMerge` were run against the open pull request in `shelter-me`; the write-scoped control was not refused for lack of permission, and the pull request stayed open and unmerged. Rows without a control (`git push`, `createIssue` on the private repository) are listed as such with GitHub's literal answer. The old-name mint is listed as not measured; AC4 covers it.
 - [ ] AC2. In the real-factory test, a connected conversation makes exactly one mint, with the six keys at `read` and `repositories` and `expectRepository` naming only the connected repository, and passes that token to `buildAgentEnv`.
 - [ ] AC3. When that mint fails, the conversation starts with no GitHub variable, and the mirror call has `null` first with status and reason as tags. With the error thrown by the real `generateInstallationToken`, a mint 401 during the default-branch lookup stays `default-branch-unresolved`.
 - [ ] AC4. A read-only request answered with a `write` level, with no or empty `permissions`, or with a same-named repository of another owner throws, revokes the token and caches nothing. Other requests behave as before.
@@ -752,10 +759,10 @@ Each is filed as a GitHub issue in Phase 6.
 - [ ] AC6. `gitWithInstallationAuth` requests `contents: read` for clone, pull, fetch, ls-remote and an unknown verb, and an unscoped token for each push form.
 - [ ] AC7. When the push tool does not register, the prompt gives the line for that reason, and no line suggests Disconnect without naming the loss. After a refused mint and an installation that does not own the repository, the tool does not register.
 - [ ] AC8. One test in `approval/cc-push-gate-flow.test.ts`, with the real `resolveServerDerived`, carries a worktree commit through card, grant and push. A missing branch is refused before a card exists, with the exact text above and one warning event; an unreadable or symlinked ref gives one error event; `main`, `master` and invalid names never reach a card.
-- [ ] AC9. Text tests pin the shell directive with the CPO's messages, the push addendum, the routine directive without `gh pr create`, the failure directive without `create_issue`, and the CLO's strings. A prompt test per session kind (no repository, failed mint, web access running on a private repository, support) checks a listed set of required and forbidden phrases. For example, a session with no token never contains "can only read from GitHub", and only a session with the push tool offers the Owner's approval.
+- [ ] AC9. Text tests pin the shell directive with the CPO's messages, the push addendum, the routine directive without `gh pr create`, the failure directive without `create_issue`, and the CLO's strings. A prompt test per session kind (no repository, failed mint, web access running on a private repository, support) checks a listed set of required and forbidden phrases. For example, a session with no token never contains "can only read from GitHub", and only a session with the push tool offers the Owner's approval. The shell directive and the failure directive both forbid opening an issue from the shell.
 - [ ] AC10. The refusal classifier returns the right code for each measured text and null for ordinary output, reads only the last 16 KB (a match before that returns null), and its event carries no command, output or repository name.
 - [ ] AC11. Every mutation in the Guard Contract was run and gave the stated result, recorded in `guard-mutations.md` in the spec directory with row, test name and colour.
-- [ ] AC12. ADR-309, ADR-050, `model.c4` and the register are updated with the residual issue's number, the C4 tests pass, the deferred issues exist, and the CLO attestation is committed and ends in DISCHARGED.
+- [ ] AC12. ADR-309, ADR-050, `model.c4` and the register are updated with the numbers of both residual issues where they apply, the C4 tests pass, the deferred issues exist, and the CLO attestation is committed and ends in DISCHARGED.
 - [ ] AC13. The PR contains Phase 3 part B if and only if row P3 in `decision-challenges.md` quotes the owner's acceptance. With part B: with web access off, or its read failing, and the approval queue on, `github_push_branch` registers and the Settings route is `available`.
 - [ ] AC14. `npm run typecheck` in `apps/web-platform`, `npx vitest run` there on the listed test files (they span the `unit`, `repo-wide` and component projects) and CI's required `test` check on the pushed head pass.
 

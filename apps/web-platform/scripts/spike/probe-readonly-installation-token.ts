@@ -14,7 +14,8 @@
 // phase0-probe.md of #12668). Comments, edits, closing and labels are refused.
 //
 // Run from apps/web-platform:
-//   PROBE_REPO=jikig-ai/soleur PROBE_CONTROL_REPO=shelter-me PROBE_PRIVATE_REPO=chatte \
+//   PROBE_REPO=jikig-ai/soleur PROBE_CONTROL_REPO=shelter-me PROBE_CONTROL_PULL=<n> \
+//   PROBE_PRIVATE_REPO=chatte \
 //   doppler run -p soleur -c prd --only-secrets CUSTOMER_GITHUB_APP_ID -- \
 //     doppler run -p soleur-github-app -c prd --only-secrets CUSTOMER_GITHUB_APP_PRIVATE_KEY -- \
 //     ./node_modules/.bin/tsx scripts/spike/probe-readonly-installation-token.ts
@@ -25,6 +26,7 @@
 //                               only ever sees read-only tokens
 //   PROBE_CONTROL_REPO=name     a test repository; the write-scoped control token
 //                               is minted for this one alone
+//   PROBE_CONTROL_PULL=n        the open fixture pull request in that repository
 //   PROBE_PRIVATE_REPO=name     a private repository: private reads, and proof that
 //                               the token for PROBE_REPO cannot reach it
 
@@ -152,10 +154,10 @@ async function countInstallations(): Promise<number> {
 
 type Write = [name: string, method: string, path: string, body: unknown];
 
-function writes(base: string, pull: number, workflow: number): Write[] {
+function writes(base: string, pull: number, workflow: number, newPull: unknown): Write[] {
   return [
     ["comment", "POST", `${base}/issues/${pull}/comments`, {}],
-    ["create pull request", "POST", `${base}/pulls`, {}],
+    ["create pull request", "POST", `${base}/pulls`, newPull],
     ["merge", "PUT", `${base}/pulls/${pull}/merge`, { sha: ZERO_SHA }],
     ["workflow dispatch", "POST", `${base}/actions/workflows/${workflow}/dispatches`, { ref: NO_BRANCH }],
     ["re-run a workflow", "POST", `${base}/actions/runs/1/rerun`, undefined],
@@ -182,8 +184,9 @@ async function main(): Promise<void> {
   }
   const controlRepo = process.env.PROBE_CONTROL_REPO;
   const privateRepo = process.env.PROBE_PRIVATE_REPO;
-  if (!controlRepo || !privateRepo) {
-    throw new Error("PROBE_CONTROL_REPO and PROBE_PRIVATE_REPO are required");
+  const controlPull = Number(process.env.PROBE_CONTROL_PULL);
+  if (!controlRepo || !privateRepo || !Number.isInteger(controlPull) || controlPull < 1) {
+    throw new Error("PROBE_CONTROL_REPO, PROBE_CONTROL_PULL and PROBE_PRIVATE_REPO are required");
   }
   const [owner, repo] = target.split("/");
   const R = `/repos/${owner}/${repo}`;
@@ -220,13 +223,15 @@ async function main(): Promise<void> {
   const controlRead = `token ${roControl.token}`;
   const controlWrite = `token ${rwControl.token}`;
 
-  const [info, closed, runs, controlInfo, privateInfo] = await Promise.all([
+  const [info, closed, runs, controlInfo, privateInfo, fixture] = await Promise.all([
     call(read, "GET", R),
     call(read, "GET", `${R}/pulls?state=closed&per_page=30`),
     call(read, "GET", `${R}/actions/runs?status=success&per_page=30`),
     call(controlWrite, "GET", C),
     call(`token ${roPrivate.token}`, "GET", V),
+    call(controlRead, "GET", `${C}/pulls/${controlPull}`),
   ]);
+  if (fixture.json?.state !== "open") throw new Error("the fixture pull request is not open");
   const pr = closed.json?.find((p: any) => p.merged_at);
   // A skipped job has no log, so look for one that ran.
   let run: any;
@@ -290,21 +295,27 @@ async function main(): Promise<void> {
   console.log(`INFO graphql check roll-up, private: ${rollup.status} ${JSON.stringify(rollup.json?.errors ?? rollup.json?.data)}`);
 
   // Row 4: writes that GitHub must reject whoever asks.
-  // (a) On the test repository, against a write-scoped control token. The ids do
-  //     not exist, which keeps the control harmless.
+  // (a) On the test repository, against a write-scoped control token. The merge names
+  //     a commit that is not the head, the pull request exists already, the comment is
+  //     empty and the other ids do not exist, which keeps the control harmless.
   const before = failures;
-  for (const [name, method, path, body] of writes(C, 999999, 999999)) {
+  for (const [name, method, path, body] of writes(C, controlPull, 999999, {
+    head: fixture.json.head.ref,
+    base: fixture.json.base.ref,
+    title: "probe",
+  })) {
     const a = await call(controlRead, method, path, body);
     const b = await call(controlWrite, method, path, body);
-    const line = `read-only ${a.status} "${a.json?.message}", control ${b.status} "${b.json?.message}"`;
-    // The test repository has no pull request, and GitHub looks the number up before
-    // it checks permissions. Both answers are 404; the "real ids" row decides.
-    if (a.status === 404 && b.status === 404) console.log(`INFO write ${name}, test repository: ${line}`);
-    else row(`write ${name}, test repository`, a.status === 403 && b.status !== 403 && b.status >= 400, line);
+    const why = b.json?.errors ? ` ${JSON.stringify(b.json.errors)}` : "";
+    row(
+      `write ${name}, test repository`,
+      a.status === 403 && a.json?.message === REFUSED && b.status !== 403 && b.status >= 400,
+      `read-only ${a.status} "${a.json?.message}", control ${b.status} "${b.json?.message}"${why}`,
+    );
   }
   // (b) With real ids: an already merged pull request, a real workflow and a branch
   //     that does not exist. Read-only token only.
-  for (const [name, method, path, body] of writes(R, pr.number, run.workflow_id)) {
+  for (const [name, method, path, body] of writes(R, pr.number, run.workflow_id, {})) {
     const a = await call(read, method, path, body);
     row(
       `write ${name}, real ids`,
@@ -320,22 +331,26 @@ async function main(): Promise<void> {
     `${issue.status} "${issue.json?.message ?? `created #${issue.json?.number}`}"`,
   );
 
-  const newPull = (id: string, base: string) => ({
-    repositoryId: id,
-    baseRefName: base,
-    headRefName: NO_BRANCH,
-    title: "probe",
-  });
-  const onPull = { pullRequestId: pr.node_id, expectedHeadOid: ZERO_SHA };
+  const onPull = (id: string) => ({ pullRequestId: id, expectedHeadOid: ZERO_SHA });
   type Mutation = [name: string, type: string, input: unknown, controlInput: unknown];
   const mutations: Mutation[] = [
-    ["mergePullRequest", "MergePullRequestInput", onPull, null],
-    ["enablePullRequestAutoMerge", "EnablePullRequestAutoMergeInput", onPull, null],
+    ["mergePullRequest", "MergePullRequestInput", onPull(pr.node_id), onPull(fixture.json.node_id)],
+    [
+      "enablePullRequestAutoMerge",
+      "EnablePullRequestAutoMergeInput",
+      onPull(pr.node_id),
+      onPull(fixture.json.node_id),
+    ],
     [
       "createPullRequest",
       "CreatePullRequestInput",
-      newPull(info.json.node_id, info.json.default_branch),
-      newPull(controlInfo.json.node_id, controlInfo.json.default_branch),
+      { repositoryId: info.json.node_id, baseRefName: info.json.default_branch, headRefName: NO_BRANCH, title: "probe" },
+      {
+        repositoryId: controlInfo.json.node_id,
+        baseRefName: fixture.json.base.ref,
+        headRefName: fixture.json.head.ref,
+        title: "probe",
+      },
     ],
     // On the private repository: see the note on issue creation at the top.
     ["createIssue", "CreateIssueInput", { repositoryId: privateInfo.json.node_id, title: "probe 12668" }, null],
@@ -351,13 +366,24 @@ async function main(): Promise<void> {
       };
     };
     const a = await send(name === "createIssue" ? `token ${roPrivate.token}` : read, input);
+    // Where there is a control, the read-only token gets the control's own request too.
+    const same = controlInput ? await send(controlRead, controlInput) : a;
     const b = controlInput ? await send(controlWrite, controlInput) : null;
     row(
       `graphql ${name}`,
-      a.types.includes("FORBIDDEN") && (!b || (b.types.length > 0 && !b.types.includes("FORBIDDEN"))),
+      a.types.includes("FORBIDDEN") &&
+        same.types.includes("FORBIDDEN") &&
+        (!b || (b.types.length > 0 && !b.types.includes("FORBIDDEN"))),
       `read-only ${a.text}, control ${b ? b.text : "none (it would change something)"}`,
     );
   }
+
+  const after = await call(controlRead, "GET", `${C}/pulls/${controlPull}`);
+  row(
+    "fixture pull request is untouched",
+    after.json?.state === "open" && after.json?.merged === false && after.json?.comments === fixture.json.comments,
+    `state=${after.json?.state} merged=${after.json?.merged} comments=${after.json?.comments}`,
+  );
 
   // Row 5: another private repository of the same installation.
   const other = await call(read, "GET", V);
