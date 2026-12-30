@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-11-19
+last_updated: 2026-12-30
 ---
 
 # Domains

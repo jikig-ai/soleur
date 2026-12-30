@@ -156,22 +156,25 @@ gh run view <id> --log-failed | grep -E 'SOLEUR_(ZOT_BRIDGE|TUNNEL_VERIFY)'
   `bastion-host.md`), not in parallel.
 
   `cause=per-host-route` (#12868) carries `connections=unread host=<hostname> reason=<r>` instead, for example
-  `host=deploy-web-2.soleur.ai`. `deploy.` itself served, and the hostname named did not verify. The step runs after the SSH
-  stage, so that stage's deliveries have already happened. No connector is missing, so do not replace a host for it. `host=deploy.soleur.ai`
-  can appear only with `access-unstamped`, `unreachable` or `out-of-time`: that hostname is read here without the token only.
+  `host=deploy-web-2.soleur.ai`. `deploy.` answered signed reads earlier in the same run; the hostname named did not verify.
+  Read every marker line: there is one per hostname that failed the read without the token. That read covers `deploy.`, `ssh.`,
+  `registry.` and each `deploy-web-N.`, and those first three can appear only with `access-unstamped`, `unreachable` or
+  `out-of-time`. Do not replace a host for this cause. Whether the SSH stage delivered is its own step's result: read
+  `Terraform apply (SSH-provisioned resources, over the bridge)`.
 
-  Every fix below is a reviewed PR or a dispatch with its own typed go. After it, follow
-  ["Re-running"](apply-web-platform-infra-red-run.md#re-running).
+  Every fix below is a PR whose merge, or a dispatch whose command, needs the owner's own typed go. "Verify again" means one more
+  apply, under the same rule: follow ["Re-running"](apply-web-platform-infra-red-run.md#re-running).
 
   | `reason=` | Meaning | Next step |
   |---|---|---|
-  | `access-unstamped` | A request without the service token got an answer that Access did not stamp. Treat the hostname as open; the webhook signature is then the only gate. | First. Compare the live Access app and policy for that hostname with `tunnel.tf`. If either is missing or differs, a PR restores it, or removes that hostname's DNS record until it is restored. |
-  | `unreachable` | No usable answer came back in the time limit. Access is unproven, not known to be off. | Check the DNS record and the edge certificate for that hostname, then the connectors. A new hostname can need a few minutes. |
+  | `access-unstamped` | A request without the service token got an answer that Access did not stamp. Treat the hostname as open; the webhook signature is then the only gate. | First, and tell the owner at once. Compare the live Access app and policy for that hostname with `tunnel.tf`. A policy that differs is corrected by the next apply, with `[ack-deploy-policy]`. So is a missing `deploy_web_*` app or policy, until #12868 PR 3 closes that birth list. Any other missing app, or one whose domain differs, is refused by the deploy policy guard with any acknowledgement: that needs a CTO ruling. For a `deploy-web-N.` hostname, a PR may remove its DNS record until then. Never remove the record of `deploy.` (it stops every deploy), `ssh.` or `registry.`. |
+  | `unreachable` | No usable answer to the read without the token came back in the time limit. Access is unproven, not known to be off. | Check the DNS record and the edge certificate for that hostname, then the connectors. A new hostname can need a few minutes. |
   | `access-refused` | Access refused the deploy service token on that hostname: its policy does not admit the committed token id. | Compare the live policy's token id with `local.deploy_service_token_ids` in `tunnel.tf`; correct it by PR (`[ack-deploy-policy]`). |
-  | `origin-refused` | The host's webhook answered 403, so its terminator and certificate work and the signature did not match. | `WEBHOOK_DEPLOY_SECRET` differs between the runner and that host. Do not reinstall the terminator. |
-  | `not-serving` | Access let the request through and no signed status came back: that host's `:9443` terminator or webhook is down, or a connector cannot reach it. | Read `SOLEUR_WEBHOOK_TLS_HEALTH` for that host in Better Stack, then "No-SSH reinstall" in [`betterstack-log-query.md`](betterstack-log-query.md), which has a lever for each of `web-1` and `web-2`. |
+  | `origin-refused` | The host's webhook answered 403, so its terminator and certificate work and the signature did not match. | `WEBHOOK_DEPLOY_SECRET` differs between the runner and that host. If `deploy.` passed in the same run, the runner's copy is right and that host's is stale: a host reads it at provisioning. Do not reinstall the terminator. |
+  | `no-route` | A signed read got HTTP 404: a connector that still has its old config answered from its catch-all rule, or that host's webhook has no `deploy-status` hook. | Do not reinstall the terminator. Verify again: connectors take a new config within about a minute. If it recurs, compare each connector's `config_version` (Cloudflare API, `cfd_tunnel/<id>/connections`) with `version` in `cfd_tunnel/<id>/configurations`. If both connectors are current, that host's webhook hooks file is the fault. |
+  | `not-serving` | Access was proven, and no signed status came back (HTTP 000 is no answer): that host's `:9443` terminator or webhook is down, or a connector cannot reach it. | Read `SOLEUR_WEBHOOK_TLS_HEALTH` for that host in Better Stack, then "No-SSH reinstall" in [`betterstack-log-query.md`](betterstack-log-query.md), which has a lever for each of `web-1` and `web-2`. |
   | `wrong-host` | The answer came from another server than the hostname names. | Do not deploy through that hostname. Compare its live ingress rule and that host's `private_ip` with `tunnel.tf` and `variables.tf`. |
-  | `out-of-time` | The per-host reads together took more than 120 s. That hostname is **not** verified. | Verify again. If it recurs, treat the slow host as `not-serving`. |
+  | `out-of-time` | The step ran for more than 120 s. That hostname is **not** verified. | If the line's last answer is not HTTP 200, treat it as `not-serving`. Otherwise verify again. |
   | `host-unidentified` | The host answered without a Hetzner server id (`machine-<hash>`): it could not read its metadata. | Verify again. If it recurs, read that host's `deploy-status`; until it names a server id, do not deploy through that hostname. |
 
 `cause=host-nxdomain` and `cause=edge-error-1000` were the 2026-11-18 shapes: the zone that answers for

@@ -41,7 +41,7 @@ _wmfg_floor() {
   local rc="${_wmfg_rc:-0}"
   assert_fixture_dir "$TMPD"
   rm -rf -- "$TMPD"
-  MIN_CASES=119
+  MIN_CASES=120
   if [[ "$rc" -eq 0 && $((PASS + FAIL)) -ne "$CASES" ]]; then
     printf 'test-web1-mgmt-failover-gate: FAIL (counter conservation violated: PASS=%d FAIL=%d CASES=%d)\n' "$PASS" "$FAIL" "$CASES" >&2
     exit 1
@@ -326,6 +326,10 @@ host_rule_red "HR-9b: bastion mode on one per-host rule" "deploy-web-1.soleur.ai
   "${PR}[3].origin_request[0].bastion_mode = true" "${LR}[3].originRequest.bastionMode = true"
 host_rule_red "HR-9c: proxy type on one per-host rule" "deploy-web-2.soleur.ai" \
   "${PR}[4].origin_request[0].proxy_type = \"socks\"" "${LR}[4].originRequest.proxyType = \"socks\""
+
+# A second origin_request block exists only in a plan; the live API has one object per rule.
+jq "${PR}[4].origin_request += [${PR}[4].origin_request[0]]" "$TMPD/dep_ok.json" > "$TMPD/HR-9d_dep.json"
+assert_fail "HR-9d: a second origin_request block on one per-host rule [MGMT_DEPLOY plan]" "deploy-web-2.soleur.ai" web1_mgmt_failover_gate_deploy "$TMPD/HR-9d_dep.json"
 
 # In a failover deploy. and ssh. move; with deploy. on web-2 the per-host rules stay home.
 assert_ok "HR-10 (must-PASS): deploy. on web-2 with both per-host rules on their own hosts" "PASS tunnel_readback" \

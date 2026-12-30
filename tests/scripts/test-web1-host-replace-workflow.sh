@@ -42,7 +42,7 @@ _whrw_floor() {
   local rc="${_whrw_rc:-0}"
   assert_fixture_dir "$TMPD"
   rm -rf -- "$TMPD"
-  MIN_CASES=62
+  MIN_CASES=69
   if [[ "$rc" -eq 0 && $((PASS + FAIL)) -ne "$CASES" ]]; then
     printf 'test-web1-host-replace-workflow: FAIL (counter conservation violated: PASS=%d FAIL=%d CASES=%d)\n' "$PASS" "$FAIL" "$CASES" >&2
     exit 1
@@ -1081,11 +1081,13 @@ df_refused "four-rules" "tunnel_ingress_must_have_6_rules" '.[0:3] + .[5:]'
 df_refused "swapped-origins" "host_deploy_service_mismatch:deploy-web-1.soleur.ai" '(.[3].service) as $a | (.[4].service) as $b | .[3].service = $b | .[4].service = $a'
 df_refused "web-2-no-ca-pool" "host_deploy_tls_pin_violated" 'del(.[4].origin_request[0].ca_pool)'
 df_refused "duplicate-host" "unexpected_ingress_hostname:deploy-web-1.soleur.ai" '.[4] = .[3]'
+df_refused "catch-all-first" "tunnel_catchall_not_last" '[.[5]] + .[0:5]'
+df_refused "registry-path" "ssh_or_registry_rule_path_invalid" '.[2].path = "/v2"'
 # A preview refusal never reaches the verify job's copy of the gate, so the two copies must be the same text.
 CASES=$((CASES + 1))
 if python3 -I - "$WF_FILE" <<'PY'
 import re, sys
-blocks = re.findall(r"\n( +local_re = re\.compile.*?PASS semantic_plan_gate[^\n]*)", open(sys.argv[1]).read(), re.S)
+blocks = re.findall(r"\n( +cfg0 = cfgs\[0\]\n.*?PASS semantic_plan_gate[^\n]*)", open(sys.argv[1]).read(), re.S)
 sys.exit(0 if len(blocks) == 2 and blocks[0] == blocks[1] else 1)
 PY
 then pass "HRW-B12c/copies: the preview and verify plan gates are identical"

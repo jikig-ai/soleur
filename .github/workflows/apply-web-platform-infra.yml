@@ -268,7 +268,7 @@ jobs:
     #       → 2820 ≥ (200+440+200+440+200+300+300+30) + 8 × 85 = 2110 + 680 = 2790      ✓ slack 30 s
     #   (2) job_timeout − arm_step_timeout ≥ max(pre-gate) + D13 pickup wait + per-host reads + bridge step cap + post-gate budget
     #       → 3780 − 2820 = 960 ≥ 111 + 125 + 141 + 360 + 210 = 947             ✓ slack 13 s
-    #   (2026-12-30, #12868 PR 2: the verify's reads of each deploy-<key>. hostname stop at HOST_PROBE_BUDGET_S = 120 s, plus one read
+    #   (2026-12-30, #12868 PR 2: the per-host verify step stops at HOST_PROBE_BUDGET_S = 120 s from its script's start, plus one read
     #    and one retry wait that began in time: 120 + 15 + 6 = 141 s. 61 -> 63 min; rationale addendum dated 2026-12-30.)
     #   (2026-12-13, #14073 / #13782 D13: the tunnel verify now waits 60 s for the connector to pick up a config push, then
     #    makes 3 deploy-status reads 10 s apart, each --max-time 15: 60 + 2 × 10 + 3 × 15 = 125 s before the ARM step,
@@ -1223,15 +1223,14 @@ jobs:
       # infra-validation.yml, weakness-miner.yml and reusable-release.yml.
       - name: Notify ops — SSH stage skipped, nothing delivered (#7539)
         # `!cancelled()` not `always()`: always() also fires on a CANCELLED run, where the
-        # body's "completed green" headline is false.
+        # body would blame a missing secret for a stage that was cut off.
         if: ${{ !cancelled() && steps.ssh_token_gate.outputs.ssh_apply_skip == 'true' }}
         uses: ./.github/actions/notify-ops-email
         with:
           subject: "Apply web-platform infra: SSH stage SKIPPED — infrastructure not delivered"
           resend-api-key: ${{ secrets.RESEND_API_KEY }}
           body: |
-            <p>The <strong>Apply web-platform infra</strong> run completed <strong>green</strong>,
-            but its SSH stage did not run, so <strong>no SSH-provisioned resource reached
+            <p>The <strong>Apply web-platform infra</strong> run skipped its SSH stage, so <strong>no SSH-provisioned resource reached
             web-1</strong>. A green run here does not mean the change was delivered.</p>
             <p><strong>Cause (measured, not assumed):</strong>
             <code>${{ steps.ssh_token_gate.outputs.ssh_skip_cause }}</code> —
@@ -1251,10 +1250,10 @@ jobs:
             first, and applies them only on your typed approval.</p>
             <p>Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}</p>
 
-      # (#12868) Every deploy hostname refuses a request without the service token, and each per-host one is answered by its
+      # (#12868) Every tunnel hostname refuses a request without the service token, and each per-host one is answered by its
       # own host. After the SSH stage on purpose: that stage delivers to web-1 and repairs web-2's terminator, so a fault
       # on one host must not skip it (Ruled by CTO agent, 2026-12-30). A red here still fails the job.
-      - name: Verify every deploy hostname is gated and answered by its own host
+      - name: Verify every tunnel hostname is gated and each per-host one is answered by its own host
         id: tunnel_verify_hosts
         if: ${{ !cancelled() && steps.tunnel_verify.outcome == 'success' }}
         working-directory: ${{ env.INFRA_DIR }}
@@ -1568,7 +1567,7 @@ jobs:
             origin-refused)
               action_msg="${action_msg} <strong>Cause: origin-refused.</strong> deploy-status got an unstamped 403: web-1's webhook refused the HMAC; check the webhook secret's parity." ;;
             per-host-route)
-              action_msg="${action_msg} <strong>Cause: per-host-route.</strong> The deploy route serves, but one deploy hostname did not verify. Your agent reads host= and reason= on the SOLEUR_TUNNEL_VERIFY line first: reason=access-unstamped means that hostname may be open to the internet." ;;
+              action_msg="${action_msg} <strong>Cause: per-host-route.</strong> deploy. answered signed reads earlier in this run, but a later check of the tunnel hostnames failed. Your agent reads host= and reason= on each SOLEUR_TUNNEL_VERIFY line first: reason=access-unstamped means that hostname may be open to the internet." ;;
           esac
 
           # A RANDOM heredoc delimiter: a fixed one is forgeable by a value that contains it.

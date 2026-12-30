@@ -481,6 +481,10 @@ jobs:
                       sys.exit(f"unexpected_ingress_hostname:{hn}")
               if len(deploy_rules) != 1 or len(ssh_rules) != 1 or len(reg_rules) != 1 or len(host_rules) != 2 or catchall != 1:
                   sys.exit("tunnel_ingress_closed_set_violated")
+              if (rules[-1].get("hostname") or "") != "":
+                  sys.exit("tunnel_catchall_not_last")
+              if any((r.get("path") or "") != "" for r in ssh_rules + reg_rules):
+                  sys.exit("ssh_or_registry_rule_path_invalid")
               def check_tls(r, label):
                   ors = r.get("origin_request")
                   if type(ors) is not list or len(ors) != 1 or type(ors[0]) is not dict:
@@ -1047,6 +1051,10 @@ jobs:
                       sys.exit(f"unexpected_ingress_hostname:{hn}")
               if len(deploy_rules) != 1 or len(ssh_rules) != 1 or len(reg_rules) != 1 or len(host_rules) != 2 or catchall != 1:
                   sys.exit("tunnel_ingress_closed_set_violated")
+              if (rules[-1].get("hostname") or "") != "":
+                  sys.exit("tunnel_catchall_not_last")
+              if any((r.get("path") or "") != "" for r in ssh_rules + reg_rules):
+                  sys.exit("ssh_or_registry_rule_path_invalid")
               def check_tls(r, label):
                   ors = r.get("origin_request")
                   if type(ors) is not list or len(ors) != 1 or type(ors[0]) is not dict:

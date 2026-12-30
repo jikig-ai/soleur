@@ -141,8 +141,9 @@ case "$1" in
         'jsonencode([var.web_hosts["'*'"].private_ip, local.registry_endpoint])') ans="\"[\\\"$STUB_WEB1_IP\\\",\\\"$STUB_REG_EP\\\"]\""; last=tuple ;;
         # (#12867 J-a) the ssh. row's origin, the jump holder's address: its own read, one expression.
         'local.jump_holder_private_ip') ans="\"$STUB_JUMP_IP\""; last=jump ;;
-        # (#12868) every web host's key, private address and server id: its own read, one expression.
-        'jsonencode([for k, h in var.web_hosts : [k, h.private_ip, local.web_host_server_ids[k]]])') ans="$(jq -cn --arg k web --arg a "$STUB_WEB1_IP" '[["\($k)-1", $a, "4401"], ["\($k)-2", "10.0.1.13", "4402"]] | tojson')"; last=hosts ;;
+        # (#12868) every web host's key, private address and server id: its own read, one expression. STUB_NO_IDS: a host is missing from state.
+        'jsonencode([for k, h in var.web_hosts : [k, h.private_ip, local.web_host_server_ids[k]]])') [[ -z "${STUB_NO_IDS:-}" ]] || exit 1; ans="$(jq -cn --arg k web --arg a "$STUB_WEB1_IP" '[["\($k)-1", $a, "4401"], ["\($k)-2", "10.0.1.13", "4402"]] | tojson')"; last=hosts ;;
+        'jsonencode([for k, h in var.web_hosts : [k, h.private_ip, "0"]])') ans="$(jq -cn --arg k web --arg a "$STUB_WEB1_IP" '[["\($k)-1", $a, "0"], ["\($k)-2", "10.0.1.13", "0"]] | tojson')"; last=hosts ;;
         *) exit 1 ;;
       esac
     done
@@ -176,11 +177,19 @@ case "$url" in
   # STUB_HOST_ANSWERS="web-2=4401": that hostname is answered by another server id. STUB_ANON_HDR replaces the stamp.
   # STUB_ONLY=<deploy or a host key>: every other STUB_ANON_*/STUB_HOST_* setting applies to that hostname alone.
   # STUB_HOST_BLIP="web-2@5=machine": that one call answers a machine- id, or the given HTTP code. 000 is a curl failure.
-  https://deploy[.-]*/hooks/deploy-status)
-    key="${url#https://deploy}"; key="${key#-}"; key="${key%%.*}"; key="${key:-deploy}"
-    if [[ -n "${STUB_ONLY:-}" && "$STUB_ONLY" != "$key" ]]; then unset STUB_ANON_CODE STUB_ANON_HDR STUB_HOST_CODE STUB_HOST_HDR STUB_HOST_PREFIX; fi
+  https://deploy[.-]*/hooks/deploy-status|https://ssh.*/hooks/deploy-status|https://registry.*/hooks/deploy-status)
+    key="${url#https://}"; key="${key%%.*}"; key="${key#deploy-}"
+    if [[ "$key" == ssh || "$key" == registry ]] && [[ " $* " == *" --config "* ]]; then printf '%s\n' "$url" >>"$STUB_REFUSED_LOG"; exit 64; fi
+    if [[ -n "${STUB_ONLY:-}" && "$STUB_ONLY" != "$key" ]]; then unset STUB_ANON_CODE STUB_ANON_HDR STUB_ANON_SEQ STUB_HOST_CODE STUB_HOST_HDR STUB_HOST_PREFIX; fi
     if [[ " $* " != *" --config "* ]]; then
       code="${STUB_ANON_CODE:-403}"
+      # STUB_ANON_SEQ="200 000": the Nth tokenless read of a hostname answers the Nth code (the last one repeats).
+      if [[ -n "${STUB_ANON_SEQ:-}" ]]; then
+        read -ra seq <<<"$STUB_ANON_SEQ"; i=$(( $(grep -cF "$url" "$STUB_CURL_LOG") - 1 ))
+        (( i < ${#seq[@]} )) || i=$(( ${#seq[@]} - 1 )); code="${seq[$i]}"
+      fi
+      # A cut-off transfer: the headers arrived, curl still fails.
+      [[ "$code" != cut ]] || { printf 'HTTP/2 200\r\ncf-access-domain: x\r\n' >"$hdr"; printf 200; exit 28; }
       [[ "$code" != 000 ]] || { printf 000; exit 6; }
       [[ -n "$hdr" ]] && printf '%b' "HTTP/2 ${code}\r\n${STUB_ANON_HDR-cf-access-domain: x}\r\n" >"$hdr"
       printf '%s' "$code"; exit 0
@@ -244,8 +253,8 @@ g3run() {
       ${G3_JUMP_RAW+"STUB_JUMP_RAW=$G3_JUMP_RAW"} STUB_JUMP_RC="${G3_JUMP_RC:-0}" STUB_JUMP_IP="${G3_JUMP_IP:-10.0.1.12}" \
       ${G3_HOSTS_RAW+"STUB_HOSTS_RAW=$G3_HOSTS_RAW"} STUB_HOSTS_RC="${G3_HOSTS_RC:-0}" STUB_HOST_ANSWERS="${G3_HOST_ANSWERS:-}" \
       STUB_HOST_CODE="${G3_HOST_CODE:-200}" STUB_HOST_HDR="${G3_HOST_HDR:-}" ${G3_HOST_PREFIX+"STUB_HOST_PREFIX=$G3_HOST_PREFIX"} \
-      ${G3_ANON_HDR+"STUB_ANON_HDR=$G3_ANON_HDR"} STUB_ANON_CODE="${G3_ANON_CODE:-403}" \
-      STUB_ONLY="${G3_ONLY:-}" STUB_HOST_BLIP="${G3_HOST_BLIP:-}" \
+      ${G3_ANON_HDR+"STUB_ANON_HDR=$G3_ANON_HDR"} STUB_ANON_CODE="${G3_ANON_CODE:-403}" STUB_ANON_SEQ="${G3_ANON_SEQ:-}" \
+      STUB_ONLY="${G3_ONLY:-}" STUB_NO_IDS="${G3_NO_IDS:-}" STUB_HOST_BLIP="${G3_HOST_BLIP:-}" \
       STUB_CFG_RC="${G3_CFG_RC:-0}" ${G3_LEG1+"LEG1_OUTCOME=$G3_LEG1"} \
       STUB_REAL_TF="${G3_REAL_TF:-}" STUB_TFROOT="$G3/tfroot" \
       STUB_WEB1_IP="10.0.1.12" STUB_REG_EP="10.0.1.30:5000" STUB_STATE_TUNNEL_ID="$OLD_TUN" \
@@ -582,18 +591,20 @@ p_hostcfg_ok() {
 }
 STAMP="refuses a request without the service token with Cloudflare Access's own stamp"
 p_hosts_ok() {
-  lines_ok "ok: deploy.soleur.ai ${STAMP}" "ok: deploy-web-1.soleur.ai ${STAMP}" "ok: deploy-web-2.soleur.ai ${STAMP}" \
+  lines_ok "ok: deploy.soleur.ai ${STAMP}" "ok: ssh.soleur.ai ${STAMP}" "ok: registry.soleur.ai ${STAMP}" "ok: deploy-web-1.soleur.ai ${STAMP}" "ok: deploy-web-2.soleur.ai ${STAMP}" \
     "ok: deploy-web-1.soleur.ai answered 6 consecutive signed reads as hetzner-4401" \
     "ok: deploy-web-2.soleur.ai answered 6 consecutive signed reads as hetzner-4402"
 }
 # p_host_red <host> <reason>: red with one per-host marker line naming both.
 p_host_red() { [[ "$G3RC" -ne 0 ]] && grep -qxF "SOLEUR_TUNNEL_VERIFY cause=per-host-route tunnel=${NEW_TUN} connections=unread host=$1 reason=$2" "$G3/out" && grep -qxF "cause=per-host-route" "$G3/gh_output" && one_marker; }
+# p_marks <n> <host> <reason>: red, n marker lines in all, one of them naming this host and reason.
+p_marks() { [[ "$G3RC" -ne 0 && "$(grep -c "^SOLEUR_TUNNEL_VERIFY " "$G3/out")" -eq "$1" ]] && grep -qxF "SOLEUR_TUNNEL_VERIFY cause=per-host-route tunnel=${NEW_TUN} connections=unread host=$2 reason=$3" "$G3/out" && [[ "$(cat "$G3/gh_output")" == "cause=per-host-route" ]]; }
 p_hosts_stop() { [[ "$G3RC" -ne 0 ]] && grep -qF "::error::could not resolve every web host's key, private_ip and server id" "$G3/out" && ! grep -q . "$G3/curl.log"; }
 cfg "tcp://10.0.1.30:5000"; g3run
 g3row "HR0 must-PASS: part deploy verifies both per-host rules and the closed set, and requests no per-host hostname" \
   'p_hostcfg_ok && ! grep -qF "//deploy-web-" "$G3/curl.log"'
 G3_PART=hosts g3run
-g3row "HR0b must-PASS: part hosts verifies the Access refusal on all three hostnames and both host ids, and reads no config" \
+g3row "HR0b must-PASS: part hosts verifies the Access refusal on all five tunnel hostnames and both host ids, and reads no config" \
   'p_hosts_ok && ! grep -qF "api.cloudflare.com" "$G3/curl.log"'
 G3_PART=host g3run
 g3row "HR0c: an unknown part is refused before any network call, never read as a pass" '[[ "$G3RC" -eq 64 ]] && ! grep -q . "$G3/curl.log"'
@@ -636,16 +647,26 @@ for only in web-1 web-2; do
   g3row "HR11/${only}: Access refusing the service token reds as access-refused" "p_host_red $h access-refused"
   G3_ONLY="$only" G3_HOST_CODE=403 g3run
   g3row "HR11b/${only}: an unstamped 403 with the token is the webhook's refusal, not a dead terminator" "p_host_red $h origin-refused"
+  G3_ONLY="$only" G3_HOST_CODE=404 g3run
+  g3row "HR11d/${only}: a signed 404 is a missing route or hook, not a dead terminator" "p_host_red $h no-route"
   G3_ONLY="$only" G3_HOST_CODE=000 g3run
-  g3row "HR11c/${only}: no answer to the signed reads reds as unreachable" "p_host_red $h unreachable"
+  g3row "HR11c/${only}: no answer to the signed reads is that host not serving (Access was just proven), not unreachable" "p_host_red $h not-serving"
 done
-for only in deploy web-1 web-2; do
-  h="deploy-${only}.soleur.ai"; [[ "$only" != deploy ]] || h="deploy.soleur.ai"
+for only in deploy ssh registry web-1 web-2; do
+  h="deploy-${only}.soleur.ai"; [[ "$only" == web-* ]] || h="${only}.soleur.ai"
   G3_ONLY="$only" G3_ANON_HDR="" g3run
   g3row "HR12/${only}: a bare 403 to a request without the service token is a failure (the webhook answered, not Access)" "p_host_red $h access-unstamped"
   G3_ONLY="$only" G3_ANON_CODE=200 g3run
   g3row "HR12c/${only}: a 200 without the service token reds even when stamped" "p_host_red $h access-unstamped"
 done
+G3_ONLY=web-2 G3_ANON_HDR="" G3_HOST_ANSWERS="web-1=4402" g3run
+g3row "HR12d: an open hostname is reported even when an earlier host is at fault, and no signed read is made first" \
+  'p_host_red deploy-web-2.soleur.ai access-unstamped && ! grep -qF "consecutive signed reads" "$G3/out" && [[ "$(grep -cF "//deploy-web-1." "$G3/curl.log")" -eq 1 ]]'
+G3_ANON_HDR="" g3run
+g3row "HR12e: every open hostname is reported, not only the first" 'p_marks 5 ssh.soleur.ai access-unstamped && p_marks 5 deploy-web-2.soleur.ai access-unstamped'
+G3_ONLY=web-1 G3_ANON_HDR="" G3_ANON_SEQ="403 403 403 403 302" G3_ANON_CODE=302 g3run
+g3row "HR12f: five unstamped answers are needed before a hostname is called open (four, then one more)" \
+  'p_host_red deploy-web-1.soleur.ai access-unstamped && [[ "$(grep -cF "//deploy-web-1." "$G3/curl.log")" -eq 5 ]]'
 G3_ANON_CODE=302 G3_ANON_HDR="location: https://team.cloudflareaccess.com/cdn-cgi/access/login/x" g3run
 g3row "HR12b must-PASS: a redirect to the Access login is a refusal" p_hosts_ok
 for blip in web-1@8=machine web-2@5=000; do
@@ -653,8 +674,10 @@ for blip in web-1@8=machine web-2@5=000; do
   g3row "HR14/${blip} must-PASS: one missed read is repeated once, and six matches are still required" \
     'p_hosts_ok && [[ "$(grep -cF "//deploy-${blip%%@*}.soleur.ai/" "$G3/curl.log")" -eq 9 ]]'
 done
+G3_HOST_BLIP="web-1@5=000 web-2@5=machine" g3run
+g3row "HR14d must-PASS: the one repeat is per host, not per run" p_hosts_ok
 G3_HOST_BLIP="web-2@5=machine web-2@6=000" g3run
-g3row "HR14b: a second missed read on one host reds" 'p_host_red deploy-web-2.soleur.ai unreachable'
+g3row "HR14b: a second missed read on one host reds" 'p_host_red deploy-web-2.soleur.ai not-serving'
 G3_HOST_BLIP="web-2@5=502" g3run
 g3row "HR14c: one 502 among the consecutive reads is never repeated (one connector may not reach the host)" 'p_host_red deploy-web-2.soleur.ai not-serving'
 G3_HOSTS_RC=1 g3run
@@ -664,6 +687,10 @@ for raw in "" '"[]"' '"[[\"web-1\",\"10.0.1.12\"]]"' '"[[\"web-1\",\"10.0.1.12\"
   G3_HOSTS_RAW="$raw" g3run
   g3row "HR13: a host read of [${raw}] stops before any network call" p_hosts_stop
 done
+G3_NO_IDS=1 g3run
+g3row "HR13d must-PASS: part deploy asks for no server id, so a host missing from state cannot stop deploy.'s own check" p_hostcfg_ok
+G3_PART=hosts G3_NO_IDS=1 g3run
+g3row "HR13e: part hosts does need the ids, and stops without them" p_hosts_stop
 G3_HOSTS_RC=1 g3run
 g3row "HR13b: a failing host read (rc 1) stops before any network call, even when it printed the rows" p_hosts_stop
 cfg "tcp://10.0.1.30:5000"
@@ -857,22 +884,29 @@ g3row "MHR1: a host_id comparison that matches any server verifies HR8's wrong h
 g3mut m_zeroconf 's = s.replace("for row in \"${HOST_ROWS[@]}\"; do # config plane", "for row in; do # config plane", 1)' || fails=1
 G3_PART="" g3run "$MUT/m_zeroconf.sh"
 g3row "MHR2: a config-plane host loop that checks zero hosts reds on its count" '[[ "$G3RC" -ne 0 ]] && grep -qF "::error::internal: checked 0 per-host routes, expected 2" "$G3/out"'
-g3mut m_zerodata 's = s.replace("for row in \"${PROBE_ROWS[@]}\"; do # data plane", "for row in; do # data plane", 1)' || fails=1
+g3mut m_zerodata 's = s.replace("for row in \"${HOST_ROWS[@]}\"; do # data plane", "for row in; do # data plane", 1)' || fails=1
 g3run "$MUT/m_zerodata.sh"
-g3row "MHR3: a data-plane host loop that probes zero hosts reds on its count" '[[ "$G3RC" -ne 0 ]] && grep -qF "::error::internal: probed 0 hostnames, expected 3" "$G3/out"'
-g3mut m_nodeploy 's = s.replace("PROBE_ROWS=(\"||\" ", "PROBE_ROWS=(", 1)' || fails=1
-g3run "$MUT/m_nodeploy.sh"
-g3row "MHR3b: dropping deploy.'s own row reds on the count" '[[ "$G3RC" -ne 0 ]] && grep -qF "::error::internal: probed 2 hostnames, expected 3" "$G3/out"'
+g3row "MHR3: a data-plane host loop that probes zero hosts reds on its count" '[[ "$G3RC" -ne 0 ]] && grep -qF "::error::internal: probed 0 per-host hostnames, expected 2" "$G3/out"'
+g3mut m_nossh 's = s.replace("ANON_HOSTS=(\"deploy.${APP_DOMAIN_BASE}\" \"ssh.${APP_DOMAIN_BASE}\"", "ANON_HOSTS=(\"deploy.${APP_DOMAIN_BASE}\"", 1)' || fails=1
+g3run "$MUT/m_nossh.sh"
+g3row "MHR3b: dropping one hostname from the tokenless pass reds on the count" '[[ "$G3RC" -ne 0 ]] && grep -qF "::error::internal: read 4 hostnames without the token, expected 5" "$G3/out"'
 g3mut m_notime 's = s.replace("HOST_PROBE_BUDGET_S=120\n", "HOST_PROBE_BUDGET_S=0\n", 1)' || fails=1
 g3run "$MUT/m_notime.sh"
-g3row "MHR4: with no time left, the per-host reads red as out-of-time instead of passing or running on" 'p_host_red deploy.soleur.ai out-of-time'
-# The two rows below need the limit to run out, so they use a copy with a 4s limit (the sleep stub does not wait).
-g3mut m_4s 's = s.replace("HOST_PROBE_BUDGET_S=120\n", "HOST_PROBE_BUDGET_S=4\n", 1)' || fails=1
-for code in 000 502; do
-  G3_ANON_CODE="$code" G3_ANON_HDR="" g3run "$MUT/m_4s.sh"
-  g3row "HR15/${code}: no usable answer without the token is retried to the limit, then reds as unreachable, not as open" \
-    'p_host_red deploy.soleur.ai unreachable && [[ "$(n_any)" -gt 5 ]]'
+g3row "MHR4: with no time left, every hostname reds as out-of-time instead of passing or running on" 'p_marks 5 deploy.soleur.ai out-of-time && ! grep -q . "$G3/curl.log"'
+# The rows below need the limit to run out, so they use a copy with a 4s limit counted from the first read (the sleep stub does not wait).
+g3mut m_4s 's = s.replace("HOST_PROBE_BUDGET_S=120\n", "HOST_PROBE_BUDGET_S=4\n", 1).replace("\nHOST_T0=0\n", "\nHOST_T0=$SECONDS\n", 1); assert "HOST_T0=$SECONDS" in s' || fails=1
+for code in 000 502 cut; do
+  G3_ONLY=ssh G3_ANON_SEQ="$code" G3_ANON_HDR="" g3run "$MUT/m_4s.sh"
+  g3row "HR15/${code}: no usable answer without the token is retried to the limit, then reds as unreachable, never as open or as gated" \
+    'p_host_red ssh.soleur.ai unreachable && [[ "$(grep -cF "//ssh.soleur.ai/" "$G3/curl.log")" -gt 5 ]]'
 done
+G3_ONLY=ssh G3_ANON_SEQ="200 200 000" G3_ANON_HDR="" g3run "$MUT/m_4s.sh"
+g3row "HR15b: unstamped answers followed by silence red as access-unstamped, not as a network fault" 'p_host_red ssh.soleur.ai access-unstamped'
+# In the signed reads the limit runs out after Access was proven: a clock mutant jumps there.
+g3mut m_late 's = s.replace("  HTTP_CODE=\"none\"\n", "  HTTP_CODE=\"none\"; if [[ \"$key\" == web-2 ]]; then HOST_T0=-999; fi\n", 1)' || fails=1
+g3run "$MUT/m_late.sh"
+g3row "HR15c: the limit running out before a later host's signed reads says that host was not read (HTTP none), never the previous host's code" \
+  'p_host_red deploy-web-2.soleur.ai out-of-time && grep -qF "(last answer from it: HTTP none)" "$G3/out"'
 G3_PART=""
 cfg "tcp://10.0.1.30:5000"
 
@@ -887,15 +921,16 @@ variable "web_hosts" {
 locals {
   registry_endpoint      = "10.0.1.88:5999"
   jump_holder_private_ip = "10.0.1.79"
-  web_host_server_ids    = { web-1 = "4401", web-2 = "4402" }
+  web_host_server_ids    = { web-1 = "5501", web-2 = "5502" }
 }
 TF
   cfg "tcp://10.0.1.88:5999" "[]" "10.0.1.77" "10.0.1.79" "10.0.1.78"
   G3_REAL_TF="$REAL_TF" g3run
   g3row "R1: the script's expression through the REAL terraform console resolves both values and verifies green" \
     'p_reads_soleur_tunnel && grep -qxF "ok: live deploy. ingress service == https://10.0.1.77:9443" "$G3/out" && grep -qxF "ok: live ssh. ingress service == ssh://10.0.1.79:22" "$G3/out" && grep -qxF "ok: live registry. ingress service == tcp://10.0.1.88:5999" "$G3/out" && grep -qxF "ok: live deploy-web-2. ingress service == https://10.0.1.78:9443" "$G3/out"'
-  G3_PART=hosts G3_REAL_TF="$REAL_TF" g3run
-  g3row "R1b: part hosts resolves both server ids through the REAL terraform console and verifies green" p_hosts_ok
+  G3_PART=hosts G3_HOST_ANSWERS="web-1=5501 web-2=5502" G3_REAL_TF="$REAL_TF" g3run
+  g3row "R1b: part hosts resolves both server ids through the REAL terraform console and verifies green" \
+    'lines_ok "ok: deploy-web-1.soleur.ai answered 6 consecutive signed reads as hetzner-5501" "ok: deploy-web-2.soleur.ai answered 6 consecutive signed reads as hetzner-5502"'
   G3_REAL_TF="$REAL_TF" g3run "$MUT/m_two.sh"
   g3row "R2: the pre-#13149 two-expression read through the REAL binary gets only the last answer (got '10.0.1.88:5999')" \
     'p_joint_stop && grep -qF "private_ip (got '"'"'10.0.1.88:5999'"'"')" "$G3/out"'
@@ -918,7 +953,7 @@ fi
 # Floor, exiting directly (not through g3fail): rows that silently stop running must not read as green.
 # 5 of these are the real-binary rows, waived only on a local run without terraform. Decided here, outside the block that
 # holds them, so deleting that block cannot lower the floor too.
-G3_FLOOR=177  # #12868 PR 2: +52 (HR0-HR15, whose loops give more rows than labels, MHR1-MHR4, R1b); #13782 review round 5: +1 (P12). #13782 fix round 2: +5 (P4, P6, P6b, P7, LIVE0); review round: -2 (TLS6, MTLS3: the deleted n_tls_checked floor), +13 (L1-L3, P1, P1b, P2, P3, P5, P11, Q6a-Q6d); #13782 PR 2: +24 (TLS0-TLS7, H2a-H2c, D13 rows, LIB1-LIB3, MLIB1, TLS6, MD13, MTLS3); #12867 C-a: +1 (T6, under_expected); J-a: +17 (J0-J9, T5a/T5b, MJ1-MJ4, MT5); was 66
+G3_FLOOR=192  # #12868 PR 2: +52 (HR0-HR15, whose loops give more rows than labels, MHR1-MHR4, R1b); #13782 review round 5: +1 (P12). #13782 fix round 2: +5 (P4, P6, P6b, P7, LIVE0); review round: -2 (TLS6, MTLS3: the deleted n_tls_checked floor), +13 (L1-L3, P1, P1b, P2, P3, P5, P11, Q6a-Q6d); #13782 PR 2: +24 (TLS0-TLS7, H2a-H2c, D13 rows, LIB1-LIB3, MLIB1, TLS6, MD13, MTLS3); #12867 C-a: +1 (T6, under_expected); J-a: +17 (J0-J9, T5a/T5b, MJ1-MJ4, MT5); was 66
 [[ -z "$REAL_TF" && -z "${CI:-}" ]] && G3_FLOOR=$((G3_FLOOR - 5))
 [[ "$g3rows" -ge "$G3_FLOOR" ]] || { printf 'FAIL: only %s Guard 3 rows ran (floor %s)\n' "$g3rows" "$G3_FLOOR"; exit 1; }
 [[ "$fails" -eq 0 ]] || exit 1

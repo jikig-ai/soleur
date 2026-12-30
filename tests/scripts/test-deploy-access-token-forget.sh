@@ -53,7 +53,7 @@ source "$ROOT/tests/scripts/lib/hcl-effective-text.sh"
 # shellcheck source=lib/deploy-policy-gate.sh
 source "$GATE"
 
-MIN_ASSERTIONS=304  # #12868 PR 2 (+67: B*, MB*, HP*, MHP*); Track B PR B (-3: Q12k/MQ12k/MQ12k-ctl retired with apps/web-platform/infra/ci-ssh-key-root/)
+MIN_ASSERTIONS=302  # #12868 PR 2 (+65: B*, MB*, HP*, MHP*); Track B PR B (-3: Q12k/MQ12k/MQ12k-ctl retired with apps/web-platform/infra/ci-ssh-key-root/)
 PASS=0; FAIL=0
 ok()  { PASS=$((PASS + 1)); printf '  ok   %s\n' "$1"; }
 bad() { FAIL=$((FAIL + 1)); printf '  FAIL %s\n' "$1"; }
@@ -818,7 +818,7 @@ for k in options_preflight_bypass self_hosted_domains destinations cors_headers;
   check_not "MQ15/$k: setting $k on the deploy app fails Q4" p_gated_app "$SBX/q_app_$k.tf" deploy deploy 24h
 done
 
-# ── #12868: every per-host pair in the table has deploy.'s own static shape (rows equal to Q1, Q4, Q7 and Q10) ───────────
+# ── #12868: every per-host pair in the table has deploy.'s own static shape (rows equal to Q1, Q4 and Q7; HP2 covers the DNS records) ───────────
 # The pairs come from access_family_table, so a pair added there without these properties reds here.
 mapfile -t HOST_PAIRS < <(table_keys "$FILTER" | sed -nE 's/^cloudflare_zero_trust_access_application\.(deploy_web_[0-9]+)$/\1/p')
 check     "HP0: the table lists at least the two per-host pairs" test "${#HOST_PAIRS[@]}" -ge 2
@@ -829,23 +829,14 @@ p_birth_eq() { # <filter>: access_birth_addrs is exactly the app and the policy 
   [[ -n "$got" && "$got" == "$want" ]]
 }
 check     "HP1: access_birth_addrs is exactly those pairs' four addresses" p_birth_eq "$FILTER"
-# p_rec_name <dns.tf> <tunnel.tf> <pair>: the DNS record's name is the host label of the same pair's app domain, and the
-# record is proxied (an unproxied CNAME to the tunnel would skip Access).
-p_rec_name() {
-  local n h r; r="$(block_of "$1" cloudflare_record "$3")"
-  n="$(sed -nE 's/^[[:space:]]*name[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' <<<"$r")"
-  h="$(block_of "$2" cloudflare_zero_trust_access_application "$3" | sed -nE 's/^[[:space:]]*domain[[:space:]]*=[[:space:]]*"([^".$]+)\..*/\1/p')"
-  [[ -n "$n" && "$n" == "$h" ]] && grep -qE '^[[:space:]]*proxied[[:space:]]*=[[:space:]]*true' <<<"$r"
-}
 for p in ${HOST_PAIRS[@]+"${HOST_PAIRS[@]}"}; do
   check   "HP-Q1/$p: zone-scoped, non_identity, bound to its own app and to local.deploy_service_token_ids only" p_gated_policy "$TF" "$p" "$p" "$INC_DEPLOY"
   check   "HP-Q4/$p: its app is zone-scoped, self_hosted, ${p//_/-}.<base>, 24h" p_gated_app "$TF" "$p" "${p//_/-}" 24h
   check   "HP-Q7/$p: its UUID precondition reads deploy.'s list and refuses the nil placeholder" p_gated_precond "$TF" "$p"
-  check   "HP-Q10/$p: its DNS record waits for its own policy" p_rec_dep "$DNS" "$p" "$p"
-  check   "HP-name/$p: its DNS record is proxied and named like its app's host label" p_rec_name "$DNS" "$TF" "$p"
 done
 # p_all_gated <tunnel.tf> <dns.tf>: starts from the tunnel, not from the table. Every ingress hostname is the domain of
-# exactly one app the table lists, and every DNS record that points at the tunnel waits for a policy of the app on its name.
+# exactly one app the table lists, and every DNS record that points at the tunnel is proxied (an unproxied one would skip
+# Access) and waits for a policy of the app on its name. Every ingress block is counted, so a hostname this cannot read reds.
 p_all_gated() {
   python3 - "$FILTER" "$1" "$2" "$(dirname "$TF")"/*.tf <<'PY'
 import os, re, sys
@@ -858,9 +849,12 @@ def attr(b, k):
 apps = {n: attr(b, "domain").strip('"') for n, b in blocks("cloudflare_zero_trust_access_application").items()}
 pols = {n: attr(b, "application_id") for n, b in blocks("cloudflare_zero_trust_access_policy").items()}
 listed = set(re.findall(r'"cloudflare_zero_trust_access_application\.(\w+)": "gated_app"', open(flt).read()))
-hosts = re.findall(r'(?m)^\s*hostname\s*=\s*"([^"]+)"', blocks("cloudflare_zero_trust_tunnel_cloudflared_config").get("web", ""))
-recs = {n: b for n, b in blocks("cloudflare_record").items() if ".cfargotunnel.com" in attr(b, "content")}
+cfg = blocks("cloudflare_zero_trust_tunnel_cloudflared_config").get("web", "")
+hosts = re.findall(r'(?m)^\s*hostname\s*=\s*"([^"]+)"', cfg)
+recs = {n: b for n, b in blocks("cloudflare_record").items() if "cfargotunnel" in b}
 bad = [] if len(hosts) >= 5 and len(recs) == len(hosts) else ["%d ingress hostnames, %d tunnel records" % (len(hosts), len(recs))]
+if len(re.findall(r"\bingress_rule\b", cfg)) != len(hosts) + 1 or "dynamic" in cfg: bad.append("an ingress rule without a literal hostname")
+if re.findall(r'(?m)^\s*service\s*=\s*(.+?)\s*$', cfg)[-1:] != ['"http_status:404"']: bad.append("the last rule is not the 404 catch-all")
 for h in hosts:
     if len([a for a, d in apps.items() if d == h and a in listed]) != 1: bad.append("ingress %s has no single listed app" % h)
 for n, b in recs.items():
@@ -869,11 +863,12 @@ for n, b in recs.items():
     dep = re.search(r"(?s)depends_on\s*=\s*\[(.*?)\]", b)
     ok = [p for p, i in pols.items() if app and i == "cloudflare_zero_trust_access_application.%s.id" % app[0]
           and dep and re.search(r"cloudflare_zero_trust_access_policy\.%s\b" % p, dep.group(1))]
+    if attr(b, "proxied") != "true": bad.append("record %s is not proxied" % n)
     if len(app) != 1 or not ok: bad.append("record %s does not wait for its app's policy" % n)
 print("; ".join(bad)); sys.exit(1 if bad else 0)
 PY
 }
-check     "HP2: every tunnel hostname has exactly one listed Access app, and its DNS record waits for that app's policy" p_all_gated "$TF" "$DNS"
+check     "HP2: every tunnel hostname has exactly one listed Access app, and its DNS record is proxied and waits for that app's policy" p_all_gated "$TF" "$DNS"
 python3 - "$TF" "$DNS" "$SBX" <<'PY' || bad "M-landing: hp_web3"
 import sys
 t, d = open(sys.argv[1]).read(), open(sys.argv[2]).read()
@@ -884,6 +879,15 @@ open(sys.argv[3] + "/hp_web3dns.tf", "w").write(d + d[i:j].replace("web-2", "web
 PY
 check_not "MHP12: a copied deploy-web-3. rule and record with no Access app fails HP2" p_all_gated "$SBX/hp_web3.tf" "$SBX/hp_web3dns.tf"
 check_not "MHP12b: ... and so does the record alone" p_all_gated "$TF" "$SBX/hp_web3dns.tf"
+mtf hp_local 's = s.replace("hostname = \"ssh.${var.app_domain_base}\"", "hostname = local.ssh_host", 1)' || bad "M-landing: hp_local"
+check_not "MHP12c: a rule whose hostname is a local fails HP2" p_all_gated "$SBX/hp_local.tf" "$DNS"
+python3 - "$DNS" "$SBX/hp_sshunproxied.tf" <<'PY' || bad "M-landing: hp_sshunproxied"
+import sys
+s = open(sys.argv[1]).read(); i = s.index('resource "cloudflare_record" "ssh" {'); j = s.index("\n}\n", i)
+b = s[i:j].replace("proxied = true", "proxied = false"); assert b != s[i:j]
+open(sys.argv[2], "w").write(s[:i] + b + s[j:])
+PY
+check_not "MHP12d: an unproxied ssh. record fails HP2" p_all_gated "$TF" "$SBX/hp_sshunproxied.tf"
 # hpmut <name> <source> <resource type> <python editing b>: one edit inside the LAST pair's block only.
 hpmut() {
   python3 - "$2" "$SBX/$1.tf" "$3" "$4" <<'PY'
@@ -897,13 +901,13 @@ open(sys.argv[2], "w").write(s[:i] + b + s[j:])
 PY
 }
 hpmut hp_appdom "$TF" "$ZTA" 'b = b.replace("deploy-web-2.", "deploy-web-1.")' || bad "M-landing: hp_appdom"
-check_not "MHP8: an app domain changed away from its DNS record's name fails HP-name" p_rec_name "$DNS" "$SBX/hp_appdom.tf" deploy_web_2
+check_not "MHP8: an app domain changed away from its DNS record's name fails HP2" p_all_gated "$SBX/hp_appdom.tf" "$DNS"
 hpmut hp_dnsname "$DNS" cloudflare_record 'b = b.replace("\"deploy-web-2\"", "\"deploy-web-1\"")' || bad "M-landing: hp_dnsname"
-check_not "MHP8b: a DNS name changed away from its app's domain fails HP-name" p_rec_name "$SBX/hp_dnsname.tf" "$TF" deploy_web_2
+check_not "MHP8b: a DNS name changed away from its app's domain fails HP2" p_all_gated "$TF" "$SBX/hp_dnsname.tf"
 hpmut hp_unproxied "$DNS" cloudflare_record 'b = b.replace("proxied = true", "proxied = false")' || bad "M-landing: hp_unproxied"
-check_not "MHP8c: an unproxied per-host record fails HP-name" p_rec_name "$SBX/hp_unproxied.tf" "$TF" deploy_web_2
+check_not "MHP8c: an unproxied per-host record fails HP2" p_all_gated "$TF" "$SBX/hp_unproxied.tf"
 hpmut hp_nodep "$DNS" cloudflare_record 'import re; b = re.sub(r"\n  depends_on = \[[^\]]*\]\n", "\n", b)' || bad "M-landing: hp_nodep"
-check_not "MHP9: a per-host record without depends_on fails HP-Q10" p_rec_dep "$SBX/hp_nodep.tf" deploy_web_2 deploy_web_2
+check_not "MHP9: a per-host record without depends_on fails HP2" p_all_gated "$TF" "$SBX/hp_nodep.tf"
 hpmut hp_xapp "$TF" "$ZTP" 'b = b.replace("access_application.deploy_web_2.id", "access_application.deploy_web_1.id")' || bad "M-landing: hp_xapp"
 check_not "MHP10: a per-host policy bound to the other host's app fails HP-Q1" p_gated_policy "$SBX/hp_xapp.tf" deploy_web_2 deploy_web_2 "$INC_DEPLOY"
 hpmut hp_noprecond "$TF" "$ZTP" 'b = b.replace("length(local.deploy_service_token_ids) > 0", "true")' || bad "M-landing: hp_noprecond"

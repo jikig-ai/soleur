@@ -12,8 +12,8 @@
 #
 # NO ssh (hr-no-ssh-fallback-in-runbooks): every check is an HTTPS read.
 #
-# Two parts, two workflow steps (#12868): `deploy` (the default) checks the live config, then deploy. itself; `hosts` probes
-# deploy. without a credential and every per-host hostname. `hosts` runs after the SSH stage, because that stage delivers
+# Two parts, two workflow steps (#12868): `deploy` (the default) checks the live config, then deploy. itself; `hosts` reads
+# every tunnel hostname without a credential, then each per-host hostname with one. `hosts` runs after the SSH stage, because that stage delivers
 # to web-1 and repairs web-2's terminator, so a fault on one host must not skip it.
 
 set -euo pipefail
@@ -106,9 +106,12 @@ fi
 # its hostname reds the closed rule set below. Each row is [key, private_ip, Hetzner server id]; the id is what the host
 # reports as host_id (cat-deploy-state.sh: hetzner-<instance-id>). One expression, one JSON document, rebuilt and compared
 # like the two reads above. The key shape keeps a value out of a hostname, a jq program and a workflow command.
+# Only part `hosts` reads the server id: a host missing from state must not stop deploy.'s own check.
+HOST_ID_EXPR='"0"'
+if [[ "$PART" == hosts ]]; then HOST_ID_EXPR='local.web_host_server_ids[k]'; fi
 HOSTS_RC=0
 HOSTS_OUT=$(bash "$INFRA_DIR/../../../scripts/lib/doppler-read.sh" tf \
-  console <<<'jsonencode([for k, h in var.web_hosts : [k, h.private_ip, local.web_host_server_ids[k]]])' 2>/dev/null) || HOSTS_RC=$?
+  console <<<"jsonencode([for k, h in var.web_hosts : [k, h.private_ip, ${HOST_ID_EXPR}]])" 2>/dev/null) || HOSTS_RC=$?
 HOSTS_BYTES=$(LC_ALL=C; printf '%s' "${#HOSTS_OUT}")
 [[ "$HOSTS_RC" -eq 0 ]] || HOSTS_OUT=""
 HOST_LINES="$(jq -rn 'input | fromjson
@@ -516,70 +519,100 @@ fi # the rest of section (b)
 
 # --- (c) Data plane, per hostname (#12868), part `hosts` ------------------------------------------------------------
 # Part `deploy` passed first in the same job, so the live config is tunnel.tf's and its 60s pickup wait is over.
-# (i) Without the service token, Access itself must refuse, on deploy. too. A bare 403 is the webhook's own refusal, so it
-#     means the hostname is open to the internet up to the HMAC check: a failure. No answer or an edge 5xx says nothing
-#     about Access, so it is retried until the time limit and then reported as unreachable.
+# (i) Without the service token, Access itself must refuse, on EVERY tunnel hostname, before any signed read, so a fault on
+#     one host cannot hide that another is open. A bare 403 is the origin's own refusal, so it means the hostname is open up
+#     to the origin's own check: a failure. No answer or an edge 5xx says nothing about Access, so it is retried until the
+#     time limit and then reported as unreachable.
 # (ii) With it, HOST_READS consecutive reads of each per-host hostname must all be 200 from hetzner-<that host's server
 #     id>. Which connector answers is the edge's choice and no answer names it, so this does not prove both were used.
 #     One read per host may be repeated, only for a transport failure or a machine-<hash> id (the host's metadata read
 #     has a 3s cap). A 5xx is never repeated: it can be one connector that cannot reach the host.
 HOST_READS=6
-# These reads run before the workflow's heartbeat-arming step, so together they get one wall-clock limit. It is a term of the
-# apply job's time budget: terraform-target-parity.test.ts (hostProbeWaitS) reads it from this line.
+# These reads run before the workflow's heartbeat-arming step, so the whole part gets one wall-clock limit, counted from the
+# script's start so that the terraform reads above use it up too. It is a term of the apply job's time budget:
+# terraform-target-parity.test.ts (hostProbeWaitS) reads it from this line.
 HOST_PROBE_BUDGET_S=120
 VERIFY_CAUSE="per-host-route"
-host_red() { # <hostname> <reason> <message>
+host_mark() { # <hostname> <reason> <message>
   echo "SOLEUR_TUNNEL_VERIFY cause=${VERIFY_CAUSE} tunnel=${TUNNEL_ID} connections=unread host=$1 reason=$2"
-  if [[ -n "${GITHUB_OUTPUT:-}" ]]; then echo "cause=${VERIFY_CAUSE}" >> "$GITHUB_OUTPUT"; fi
   echo "::error::Tunnel verify (${VERIFY_CAUSE}, $2): $3"
+}
+host_exit() {
+  if [[ -n "${GITHUB_OUTPUT:-}" ]]; then echo "cause=${VERIFY_CAUSE}" >> "$GITHUB_OUTPUT"; fi
   exit 1
 }
+host_red() { host_mark "$@"; host_exit; } # <hostname> <reason> <message>
 anon_probe() { # <hostname>: the same read with no credential at all
   : >"$DEPLOY_STATUS_TMP"; : >"$DEPLOY_STATUS_HDR"
   HTTP_CODE=$(curl --disable --noproxy '*' -s -o "$DEPLOY_STATUS_TMP" -D "$DEPLOY_STATUS_HDR" -w '%{http_code}' --max-time 15 \
     "https://$1/hooks/deploy-status" 2>/dev/null </dev/null) || HTTP_CODE="000"
 }
+ANON_HOSTS=("deploy.${APP_DOMAIN_BASE}" "ssh.${APP_DOMAIN_BASE}" "registry.${APP_DOMAIN_BASE}")
+for row in "${HOST_ROWS[@]}"; do ANON_HOSTS+=("deploy-${row%%|*}.${APP_DOMAIN_BASE}"); done
+declare -A gated=() unstamped=() last=()
+anon_unproven() { # reports every hostname not proven gated, then exits; returns when there is none
+  local h n=0
+  for h in "${ANON_HOSTS[@]}"; do
+    if [[ -n "${gated[$h]:-}" ]]; then continue; fi
+    n=$((n + 1))
+    if [[ "${unstamped[$h]:-0}" -gt 0 ]]; then
+      host_mark "$h" access-unstamped "${h} answered ${unstamped[$h]} request(s) without the service token with no Cloudflare Access refusal (last: HTTP ${last[$h]}), so Access may not be gating it. Compare its Access app and policy with tunnel.tf."
+    elif [[ -n "${last[$h]:-}" ]]; then
+      host_mark "$h" unreachable "${h} gave no usable answer in the ${HOST_PROBE_BUDGET_S}s limit (last: HTTP ${last[$h]}). Access is unproven, not known to be off. Check its DNS record, the edge certificate and the tunnel. ${LEG1_NOTE}"
+    else
+      host_mark "$h" out-of-time "the ${HOST_PROBE_BUDGET_S}s limit for this part ran out before ${h} was read at all. It is NOT verified."
+    fi
+  done
+  if [[ "$n" -gt 0 ]]; then host_exit; fi
+}
 host_time_check() { # <hostname>: called on the line before every read below
   if ((SECONDS - HOST_T0 >= HOST_PROBE_BUDGET_S)); then
-    if [[ "$HTTP_CODE" == 000 || "$HTTP_CODE" == 5?? ]]; then
-      host_red "$1" unreachable "$1 gave no usable answer in the ${HOST_PROBE_BUDGET_S}s limit (last: HTTP ${HTTP_CODE}). Access is unproven, not known to be off. Check its DNS record, the edge certificate and the tunnel. ${LEG1_NOTE}"
-    fi
-    host_red "$1" out-of-time "the ${HOST_PROBE_BUDGET_S}s limit for these reads ran out before $1 was verified (last answer from it: HTTP ${HTTP_CODE}). It is NOT verified."
+    anon_unproven
+    host_red "$1" out-of-time "the ${HOST_PROBE_BUDGET_S}s limit for this part ran out before $1 was verified (last answer from it: HTTP ${HTTP_CODE}). It is NOT verified."
   fi
 }
-host_not_200() { # <hostname> <key> <ip> <which read>
+host_not_200() { # <hostname> <key> <ip> <which read>. Access was just proven on this hostname, so no answer is the host's fault too.
   if access_stamped; then
     host_red "$1" access-refused "$1 refused the deploy service token (HTTP ${HTTP_CODE} with Cloudflare Access's stamp): its policy does not admit the token deploy. uses."
   elif [[ "$HTTP_CODE" == 403 ]]; then
     host_red "$1" origin-refused "$1 answered HTTP 403 without Access's stamp on $4: $2's webhook refused the signature, so its terminator and certificate work. Check WEBHOOK_DEPLOY_SECRET parity on $2."
-  elif [[ "$HTTP_CODE" == 000 ]]; then
-    host_red "$1" unreachable "$1 gave no answer on $4. The host behind it is unproven. ${LEG1_NOTE}"
+  elif [[ "$HTTP_CODE" == 404 ]]; then
+    host_red "$1" no-route "$1 answered HTTP 404 on $4: a connector still on its old config answered from its catch-all rule, or $2's webhook has no deploy-status hook. Nothing here says that its terminator is down."
   fi
-  host_red "$1" not-serving "$1 returned HTTP ${HTTP_CODE} on $4 while deploy. serves: $2's terminator on $3 (port 9443) is down, or a connector cannot reach it or does not trust its certificate."
+  host_red "$1" not-serving "$1 returned HTTP ${HTTP_CODE} on $4 while deploy. serves (000 is no answer): $2's terminator on $3 (port 9443) is down, or a connector cannot reach it or does not trust its certificate."
 }
-# <key>|<private ip>|<server id>. deploy.'s row has an empty key: it gets (i) only, part `deploy` read it signed.
-PROBE_ROWS=("||" "${HOST_ROWS[@]}")
-n_probed=0
-HOST_T0=$SECONDS
-for row in "${PROBE_ROWS[@]}"; do # data plane
-  IFS='|' read -r key ip id <<<"$row"
-  host="deploy${key:+-${key}}.${APP_DOMAIN_BASE}"
-  HTTP_CODE="none"
-  unstamped=0
-  while :; do
+HOST_T0=0
+pending=("${ANON_HOSTS[@]}")
+while [[ "${#pending[@]}" -gt 0 ]]; do
+  again=()
+  for host in "${pending[@]}"; do
     host_time_check "$host"
     anon_probe "$host"
-    if [[ "$HTTP_CODE" != 2?? ]] && access_stamped; then break; fi
-    if [[ "$HTTP_CODE" != 000 && "$HTTP_CODE" != 5?? ]]; then unstamped=$((unstamped + 1)); fi
-    if [[ "$unstamped" -ge 5 ]]; then
-      host_red "$host" access-unstamped "${host} answered a request without the service token with HTTP ${HTTP_CODE} and no Cloudflare Access refusal, so Access may not be gating it. Check cloudflare_zero_trust_access_application.deploy${key:+_${key//-/_}} and its policy in tunnel.tf."
+    last[$host]="$HTTP_CODE"
+    if [[ "$HTTP_CODE" =~ ^(30[0-9]|401|403)$ ]] && access_stamped; then
+      gated[$host]=1
+      echo "ok: ${host} refuses a request without the service token with Cloudflare Access's own stamp"
+      continue
     fi
-    echo "${host} without the service token: HTTP ${HTTP_CODE}, no Cloudflare Access refusal (edge may still be propagating; retrying in 6s)"
-    sleep 6
+    echo "${host} without the service token: HTTP ${HTTP_CODE}, no Cloudflare Access refusal (edge may still be propagating)"
+    if [[ "$HTTP_CODE" != 000 && "$HTTP_CODE" != 5?? ]]; then unstamped[$host]=$((${unstamped[$host]:-0} + 1)); fi
+    if [[ "${unstamped[$host]:-0}" -lt 5 ]]; then again+=("$host"); fi
   done
-  echo "ok: ${host} refuses a request without the service token with Cloudflare Access's own stamp"
-  n_probed=$((n_probed + 1))
-  if [[ -z "$key" ]]; then continue; fi
+  pending=("${again[@]}")
+  if [[ "${#pending[@]}" -gt 0 ]]; then
+    sleep 6
+  fi
+done
+anon_unproven
+if [[ "${#gated[@]}" -ne $(( ${#HOST_ROWS[@]} + 3 )) ]]; then
+  echo "::error::internal: read ${#gated[@]} hostnames without the token, expected $(( ${#HOST_ROWS[@]} + 3 ))"
+  exit 1
+fi
+n_probed=0
+for row in "${HOST_ROWS[@]}"; do # data plane
+  IFS='|' read -r key ip id <<<"$row"
+  host="deploy-${key}.${APP_DOMAIN_BASE}"
+  HTTP_CODE="none"
 
   for attempt in 1 2 3 4 5; do
     host_time_check "$host"
@@ -608,8 +641,9 @@ for row in "${PROBE_ROWS[@]}"; do # data plane
     host_red "$host" host-unidentified "${host} answered read ${n} of ${HOST_READS} with host_id '${got_id}', which names no server, expected hetzner-${id} (${key}): the host could not read its instance id, so which host answered is unproven."
   done
   echo "ok: ${host} answered ${HOST_READS} consecutive signed reads as hetzner-${id}"
+  n_probed=$((n_probed + 1))
 done
-if [[ "$n_probed" -ne $(( ${#HOST_ROWS[@]} + 1 )) ]]; then
-  echo "::error::internal: probed ${n_probed} hostnames, expected $(( ${#HOST_ROWS[@]} + 1 ))"
+if [[ "$n_probed" -ne "${#HOST_ROWS[@]}" ]]; then
+  echo "::error::internal: probed ${n_probed} per-host hostnames, expected ${#HOST_ROWS[@]}"
   exit 1
 fi

@@ -1148,7 +1148,7 @@
     "pqc_evidence": "Not measured per host. web-1 is the same terminator and OpenSSL 3.0 (Ubuntu 24.04) as the deploy.soleur.ai row, which negotiates classical X25519. web-2 runs Ubuntu 26.04, whose OpenSSL may offer X25519MLKEM768, but its negotiated group on :9443 has not been read, so the row claims the weaker posture for both. TLS facts read from Better Stack on 2026-12-30 (SOLEUR_WEBHOOK_TLS_HEALTH, 16:54Z soleur-web-2 bind=10.0.1.11:9443 and 16:56Z soleur-web-platform): listener=1 tls13_ok=1 tls12_refused=1, served_sha256 equal to cert_sha256 on both.",
     "pqc_exception": {
      "justification": "stunnel4 on web-1 (Ubuntu 24.04) links OpenSSL 3.0, which has no ML-KEM group; web-2's group is unmeasured. The hop is private-network only (10.0.1.0/24) and carries the deploy control plane, not end-user traffic.",
-     "tracking_issue": "#12867",
+     "tracking_issue": "#9421",
      "reevaluate_when": "stunnel4 on every web host links an OpenSSL with X25519MLKEM768 and the negotiated group on each :9443 has been read, or expires_on is reached",
      "expires_on": "2027-03-06"
     }

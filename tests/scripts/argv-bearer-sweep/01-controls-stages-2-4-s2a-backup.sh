@@ -587,7 +587,7 @@ printf '%s' '{"data":[{"timestamp":"2026-10-01T00:00:00+00:00","stage":"app_zot"
 printf '%s' '{"success":true,"result":{"config":{"ingress":[{"hostname":"deploy.soleur.example","service":"https://10.0.1.12:9443","originRequest":{"caPool":"/etc/soleur/webhook-tls-ca.pem"}},{"hostname":"ssh.soleur.example","service":"ssh://10.0.1.12:22"},{"hostname":"registry.soleur.example","service":"tcp://10.0.1.30:5000"},{"hostname":"deploy-web-3.soleur.example","service":"https://10.0.1.12:9443","originRequest":{"caPool":"/etc/soleur/webhook-tls-ca.pem"}},{"hostname":"deploy-web-4.soleur.example","service":"https://10.0.1.13:9443","originRequest":{"caPool":"/etc/soleur/webhook-tls-ca.pem"}},{"service":"http_status:404"}]}}}' > "$BODIES/cf_tunnel_cfg.json"
 # The per-host deploy hostnames (#12868), each answering with its own server id behind the Access double.
 VT_GATED="$TMPD/vt-gated"; assert_fixture_dir "$VT_GATED"; mkdir -p "$VT_GATED"
-printf '%s' '{"host_id":"hetzner-1003"}' > "$VT_GATED/deploy.soleur.example"
+for h in deploy ssh registry; do printf '%s' '{}' > "$VT_GATED/$h.soleur.example"; done
 printf '%s' '{"host_id":"hetzner-1003"}' > "$VT_GATED/deploy-web-3.soleur.example"
 printf '%s' '{"host_id":"hetzner-1004"}' > "$VT_GATED/deploy-web-4.soleur.example"
 
@@ -685,6 +685,9 @@ case "${1:-}" in
     # #12867 J-a: the ssh. origin (the jump holder's address) is its own one-expression read.
     if [[ "$expr" == 'local.jump_holder_private_ip'$'\n' ]]; then printf '%s\n' '"10.0.1.12"'; exit 0; fi
     # #12868: every web host's key, private_ip and server id is a third read.
+    if [[ "$expr" == 'jsonencode([for k, h in var.web_hosts : [k, h.private_ip, "0"]])'$'\n' ]]; then
+      printf '%s\n' '"[[\"web-3\",\"10.0.1.12\",\"0\"],[\"web-4\",\"10.0.1.13\",\"0\"]]"'; exit 0
+    fi
     if [[ "$expr" == 'jsonencode([for k, h in var.web_hosts : [k, h.private_ip, local.web_host_server_ids[k]]])'$'\n' ]]; then
       printf '%s\n' '"[[\"web-3\",\"10.0.1.12\",\"1003\"],[\"web-4\",\"10.0.1.13\",\"1004\"]]"'; exit 0
     fi
@@ -755,15 +758,15 @@ for f in "$ROWS"/v1-ok/shim/calls/*.injected; do [[ -s "$f" ]] && v_bad+=" injec
 if [[ -z "$v_bad" ]]; then row "verify-tunnel-ingress-origin: the Cloudflare read carries the bearer on stdin; the deploy-status read carries the HMAC + CF Access id + CF Access secret as three stdin headers in order; no credential in any argv" ok
 else row "verify-tunnel-ingress-origin: the Cloudflare read carries the bearer on stdin; the deploy-status read carries the HMAC + CF Access id + CF Access secret as three stdin headers in order; no credential in any argv" fail "$v_bad"; fi
 
-# Part `hosts` (#12868): 1 read of deploy. with no credential, then per host 1 such read, 1 signed reachability read and 6
-# signed identity reads. The part is an argument, so a two-line wrapper carries it.
+# Part `hosts` (#12868): 1 read of each of the five tunnel hostnames with no credential, then per host 1 signed reachability
+# read and 6 signed identity reads. The part is an argument, so a two-line wrapper carries it.
 VT_HOSTS="$TMPD/vt-hosts.sh"; assert_fixture_dir "$VT_HOSTS"
 printf '#!/usr/bin/env bash\nexec bash %q hosts\n' "$VTIO" > "$VT_HOSTS"
 vt_run v1-hosts "$VT_HOSTS"
 v_rc=$RUN_RC; count_calls "$RUN_ROW"; v_bad=""
-[[ "$v_rc" -eq 0 && "$EV_CALLS" -eq 17 ]] || v_bad+=" rc=$v_rc calls=$EV_CALLS"
-for v_n in 1 2 10; do [[ -z "$(vt_stdin v1-hosts "$v_n")" ]] || v_bad+=" call${v_n}-anonymous-read-has-stdin"; done
-for v_n in {3..9} {11..17}; do [[ "$(vt_stdin v1-hosts "$v_n")" == "$v_want2" ]] || v_bad+=" call${v_n}-stdin"; done
+[[ "$v_rc" -eq 0 && "$EV_CALLS" -eq 19 ]] || v_bad+=" rc=$v_rc calls=$EV_CALLS"
+for v_n in 1 2 3 4 5; do [[ -z "$(vt_stdin v1-hosts "$v_n")" ]] || v_bad+=" call${v_n}-anonymous-read-has-stdin"; done
+for v_n in {6..19}; do [[ "$(vt_stdin v1-hosts "$v_n")" == "$v_want2" ]] || v_bad+=" call${v_n}-stdin"; done
 for needle in "$FIXTURE_TOKEN" cfid0001 cfsecret0001 "$v_hmac" webhook-secret-0001; do vt_argv_has v1-hosts "$needle" && v_bad+=" argv-has-credential"; done
 for f in "$ROWS"/v1-hosts/shim/calls/*.injected; do [[ -s "$f" ]] && v_bad+=" injected"; done
 [[ ! -e "$ROWS/v1-hosts/shim/unexpected" && ! -e "$ROWS/v1-hosts/shim/unmodelled" ]] || v_bad+=" stub-called"
