@@ -167,12 +167,12 @@ export function measureS9QuarantineMetrics(
     readonly vitestRunner?: (appRoot: string) => { readonly passed: boolean; readonly durationMs: number };
   },
 ): Omit<S9EvaluationInput["s9_7"], "teardown"> {
-  const repoRoot = path.resolve(appRoot, "..", "..");
+  const workspaceBase = path.dirname(path.dirname(appRoot));
   const minimalEnv = minimalHostEnv();
 
   let adr355RemainsProposed = false;
   const adrPath = path.join(
-    repoRoot,
+    workspaceBase,
     "knowledge-base/engineering/architecture/decisions/ADR-355-tenant-sandboxed-executor-topology.md",
   );
   if (fs.existsSync(adrPath)) {
@@ -192,8 +192,8 @@ export function measureS9QuarantineMetrics(
       return { status: r.status, stdout: r.stdout || "", error: r.error };
     });
 
-  const diffRes = runGit(["diff", "--name-only", "origin/main...HEAD"], repoRoot);
-  const statusRes = runGit(["status", "--porcelain"], repoRoot);
+  const diffRes = runGit(["diff", "--name-only", "origin/main...HEAD"], workspaceBase);
+  const statusRes = runGit(["status", "--porcelain"], workspaceBase);
 
   let prodRuntimeFilesEdited = 0;
   let sharedHelperFilesEdited = 0;
