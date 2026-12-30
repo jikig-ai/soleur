@@ -90,7 +90,7 @@ import {
 } from "./sdk-sandbox-driver.mjs";
 import { answerGraphql, Connection, type GraphNode, type GraphWorld } from "./graphql-stub";
 import { burstProblems, chainBudgetKb, createHold, HELD_BODIES, HELD_BODY_BYTES, peakProblems } from "./held-burst.mjs";
-import { scrubSecrets, SECRETS, short } from "./scrub.mjs";
+import { scrubSecrets, scrubStream, SECRETS, short } from "./scrub.mjs";
 import { exitCodeOf } from "./verdicts.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -228,17 +228,22 @@ async function goneWithin(pid: number, ms = 3_000): Promise<boolean> {
   return true;
 }
 
-/** Hands every line of the production logger to `onLine`, at debug level, until the returned function is called. The one tap: a
- *  second one could pass the raw line on. */
-function tapLog(onLine: (line: string) => void): () => void {
-  const stream = (logger as unknown as Record<symbol, { write?: (chunk: string) => unknown }>)[pino.symbols.streamSym]; // safe: pino's own symbol, checked below
+/** The production logger's output. */
+function logStream(): { write: (chunk: string) => unknown } {
+  const stream = (logger as unknown as Record<symbol, { write: (chunk: string) => unknown } | undefined>)[pino.symbols.streamSym]; // safe: pino's own symbol, checked below
   if (typeof stream?.write !== "function") throw new Error("session-rows: server/logger.ts pino stream is unavailable for tapping");
+  return stream;
+}
+
+/** Hands every line of the production logger to `onLine`, at debug level, until the returned function is called. `onLine` gets
+ *  the raw line; the job log gets the scrubbed one, because `main` put the scrubber below every tap. */
+function tapLog(onLine: (line: string) => void): () => void {
+  const stream = logStream();
   const [write, level] = [stream.write.bind(stream), logger.level];
   logger.level = "debug";
   stream.write = (chunk: string) => {
     for (const line of String(chunk).split("\n")) if (line.trim()) onLine(line);
-    // The job log is public: the logger's own lines are scrubbed on their way there, as the results are.
-    return write(scrubSecrets(String(chunk), S.secrets));
+    return write(chunk);
   };
   return () => {
     stream.write = write;
@@ -3179,6 +3184,8 @@ async function main(): Promise<number> {
     console.error(`session-rows: ${problem}`);
     return 2;
   }
+  // The job log is public: the logger's own lines are scrubbed on their way there, as the results are.
+  scrubStream(logStream(), S.secrets);
   const tokenFile = process.env.EGRESS_MEASURE_GITHUB_TOKEN_FILE;
   delete process.env.EGRESS_MEASURE_GITHUB_TOKEN_FILE;
   if (tokenFile) {

@@ -3169,6 +3169,40 @@ describe("R17 / AC-R17-preflight — the measure workflow's first slice", () => 
     expect(paths).toContain("apps/web-platform/server/prlimit-bin.ts");
   });
 
+  /** A line that sets the kept exit code or ends the shell, anywhere outside a quoted text. */
+  const setsCode = (line: string) => /\brc=|\bexit\b/.test(line.replace(/"(?:[^"\\]|\\.)*"/g, '""'));
+
+  // Every job, so that a new measurement is covered as well. A new entry in a list below needs a reason in the review.
+  it("no step hides a command that failed (#14436)", () => {
+    const jobs = Object.entries(wf().jobs);
+    const steps = jobs.flatMap(([, job]) => job.steps);
+    for (const part of [...jobs.map(([, job]) => job), ...steps]) expect(part).not.toHaveProperty("continue-on-error");
+    for (const step of steps) expect(step).not.toHaveProperty("shell");
+    expect(jobs.filter(([, job]) => "if" in job).map(([name]) => name)).toEqual(["release-fetch-preflight"]);
+    expect(steps.filter((s) => "if" in s).map((s) => s.name)).toEqual(["Annotate premise probe failure"]);
+    const runs = steps.flatMap((s) => (s.run ? [{ name: s.name ?? "", lines: s.run.trim().split("\n").map((l) => l.trim()) }] : []));
+    // One command needs no option: its own code is the step's.
+    for (const { name, lines } of runs) if (lines.length > 1) expect([name, lines.find((l) => l !== "set +x")]).toEqual([name, "set -euo pipefail"]);
+    expect(runs.flatMap(({ lines }) => lines.filter((l) => /\bset \+(?!x$)|\btrap\b|\bexit 0\b/.test(l)))).toEqual([]);
+    expect(runs.flatMap(({ name, lines }) => lines.flatMap((l) => (/\|\|/.test(l) ? [`${name.split(" ").slice(0, 3).join(" ")}: ${l.slice(l.lastIndexOf("||"))}`] : [])))).toEqual([
+      'Vendor plugin into: || true)"',
+      'Vendor plugin into: || [[ "$target" != "$DEST_ABS"* ]]; then',
+      "git-lfs in the: || echo off-path",
+      "git-lfs in the: || echo no-filter",
+      'git-lfs in the: || true',
+      'Measure container cgroup: || true)"',
+      "Session rows (the: || rc=$?",
+      "Session rows (the: || true",
+    ]);
+  });
+
+  it("the container row's own exit code ends its step (#14436)", () => {
+    const steps = wf().jobs["runner-build"].steps.filter((s) => /memory-peak-container\.mjs/.test(s.run ?? ""));
+    expect(steps).toHaveLength(1);
+    // `pipefail` carries it through the pipe, and nothing follows on the line.
+    expect(steps[0].run).toMatch(/^ *--entrypoint node egress-chain-measure:runner \/tmp\/egress-chain\/memory-peak-container\.mjs \| tee "\$out_file"$/m);
+  });
+
   it.each(["premise-probe", "session-rows"])("%s runs every row, requires each one to measure, and fails the job when one does not (#14436)", (name) => {
     const steps = wf().jobs[name].steps.filter((s) => /egress-chain\/measure\.test\.sh/.test(s.run ?? ""));
     expect(steps).toHaveLength(1);
@@ -3184,7 +3218,7 @@ describe("R17 / AC-R17-preflight — the measure workflow's first slice", () => 
     expect(lines.slice(0, call)).toContain("set -euo pipefail");
     if (name === "session-rows") {
       expect(lines[call]).toMatch(/[^|] \|\| rc=\$\?$/);
-      expect(lines.slice(call + 1).filter((l) => /\b(?:rc=|exit\b)/.test(l) && !l.startsWith("echo"))).toEqual(['exit "$rc"']);
+      expect(lines.slice(call + 1).filter(setsCode)).toEqual(['exit "$rc"']);
       expect(lines.at(-1)).toBe('exit "$rc"');
     } else {
       expect(lines.slice(call)).toEqual(["bash apps/web-platform/test/infra/egress-chain/measure.test.sh"]);
@@ -3201,7 +3235,7 @@ describe("R17 / AC-R17-preflight — the measure workflow's first slice", () => 
     expect(lines[ends[0] + 1]).toBe("fi");
     expect(ends[1]).toBe(lines.length - 1);
     // Between a call and its exit nothing sets the code again.
-    calls.forEach((from, i) => expect(lines.slice(from + 1, ends[i]).filter((l) => /^(?:rc=|exit\b)/.test(l))).toEqual([]));
+    calls.forEach((from, i) => expect(lines.slice(from + 1, ends[i]).filter(setsCode)).toEqual([]));
   });
 
   // The AC-L6 rows (session-rows.ts `bwrap-chain-dir`, premise-probe.mjs) do not read the captured argv: they run a fixed

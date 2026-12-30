@@ -5,6 +5,7 @@ import { join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { stripComments } from "../approval/source-scan";
 import { MAX_CONCURRENT_EGRESS_CHAINS } from "@/server/egress-chain";
 
 import { freePorts, PORT_END, PORT_MIN } from "./egress-chain/free-ports.mjs";
@@ -108,7 +109,7 @@ describe("one chain's memory budget (R16, #14436)", () => {
   });
 
   it("both rows and the container run take it from there, never as a number of their own", () => {
-    const read = (f: string) => readFileSync(join(__dirname, "egress-chain", f), "utf8");
+    const read = (f: string) => stripComments(readFileSync(join(__dirname, "egress-chain", f), "utf8"), f);
     expect(read("session-rows.ts")).toMatch(/^const RSS_BUDGET_KB = chainBudgetKb\(MAX_CONCURRENT_EGRESS_CHAINS\);$/m);
     expect(read("premise-probe.mjs")).toMatch(/^ {2}const budgetKb = chainBudgetKb\(CHAINS_AT_ONCE\) \/ 2;$/m);
     const container = read("memory-peak-container.mjs");
@@ -116,8 +117,7 @@ describe("one chain's memory budget (R16, #14436)", () => {
     expect(container).toMatch(/^const R16_ALL_CHAINS_SHARE_MIB = chainBudgetKb\(1\) \/ 1024;$/m);
     expect(container).toMatch(/^ {4}const memoryOk = memoryPeakBytes < R16_ALL_CHAINS_SHARE_MIB \* 1024 \* 1024;$/m);
     expect(container).toMatch(/^ {4}const verdict = trafficOk && memoryOk \? "pass" : "fail";$/m);
-    // In the code; the header comment shows the command.
-    expect(container.replace(/^ \*.*$/gm, "")).not.toMatch(/(?<!headroom_)\b4096\b/);
+    expect(container).not.toMatch(/(?<!headroom_)\b4096\b/);
   });
 });
 
@@ -135,9 +135,9 @@ describe("the exit code of a row", () => {
     ["premise-probe.mjs", "process.env" + '.EGRESS_MEASURE_REQUIRE_REAL === "1"'],
     ["session-rows.ts", "requireReal()"],
   ])("%s ends with the worst of them", (file, required) => {
-    const source = readFileSync(join(__dirname, "egress-chain", file), "utf8");
+    const source = stripComments(readFileSync(join(__dirname, "egress-chain", file), "utf8"), file);
     // Set to 0, raised once per row, returned: nothing else touches it.
-    expect(source.match(/\bworst\b(?! case).*$/gm)).toEqual(["worst = 0;", `worst = Math.max(worst, exitCodeOf(r.verdict, ${required}));`, "worst;"]);
+    expect(source.match(/\bworst\b.*$/gm)).toEqual(["worst = 0;", `worst = Math.max(worst, exitCodeOf(r.verdict, ${required}));`, "worst;"]);
   });
 });
 

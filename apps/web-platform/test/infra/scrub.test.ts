@@ -1,7 +1,11 @@
 // The scrubber of the egress measure harness (#14436): this repository's workflow logs are public.
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
 import { describe, expect, it } from "vitest";
 
-import { scrubSecrets, SECRETS, short } from "./egress-chain/scrub.mjs";
+import { stripComments } from "../approval/source-scan";
+import { scrubSecrets, scrubStream, SECRETS, short } from "./egress-chain/scrub.mjs";
 
 const SECRET = "measuredecoy_synthesized~value-0123456789";
 const basic = (user: string, enc: "base64" | "base64url" = "base64") => Buffer.from(`${user}:${SECRET}`).toString(enc);
@@ -35,6 +39,24 @@ describe("scrubSecrets", () => {
       SECRETS.delete(SECRET);
     }
     expect(short(undefined)).toBe("");
+  });
+
+  it("a scrubbed stream passes on no credential, also one that is drawn later", () => {
+    const [written, secrets] = [[] as string[], new Set<string>()];
+    const stream = { write: (chunk: string) => void written.push(chunk) };
+    scrubStream(stream, secrets);
+    secrets.add(SECRET);
+    stream.write(`{"msg":"${SECRET}"}\n`);
+    expect(written).toEqual(['{"msg":"<redacted>"}\n']);
+  });
+
+  it("the session suite scrubs the logger once, before it draws a credential or starts anything", () => {
+    const code = stripComments(readFileSync(join(__dirname, "egress-chain", "session-rows.ts"), "utf8"), "session-rows.ts");
+    const main = code.slice(code.indexOf("async function main("));
+    expect(code.match(/\bscrubStream\(/g)).toHaveLength(1);
+    const at = main.indexOf("\n  scrubStream(logStream(), S.secrets);\n");
+    expect(at).toBeGreaterThan(0);
+    expect(main.slice(0, at)).not.toMatch(/\bawait\b|\bsecret\(/);
   });
 
   it("an empty credential removes nothing, and other text stays", () => {

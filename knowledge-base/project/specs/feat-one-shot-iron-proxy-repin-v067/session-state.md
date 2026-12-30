@@ -88,7 +88,7 @@ Class code, tier single-user incident (from the plan), design risk no. 14 of 14 
 | A name that the port change had left behind broke `memory-peak-container.mjs`; the unit tests do not run that script | CI: `lint-webplat`, `runner-build` | P1 | fixed; the script passes in the runner image |
 | The measurement jobs could turn green although a row failed: neither the exit codes nor a missing `if` was pinned | structural S7 | P1 | fixed |
 | Rows `23f`, `23g` and `56h` did not check all five removed headers | structural S8 | P2 | fixed |
-| Log text cut before the scrub, or passed on without it; the container script did not scrub | S9, SECF-2, PATF-1, PATF-2, PATF-4, F1-5 | P2 | fixed: one log tap, one scrub |
+| Log text cut before the scrub, or passed on without it; the container script did not scrub | S9, SECF-2, PATF-1, PATF-2, PATF-4, F1-5 | P2 | fixed: one log tap, one scrub; S9 (b) in full only after the verification pass |
 | A second hook start, a second answer, or a row's own memory settings would go unseen | S10 | P3 | fixed |
 | Exit codes of the two suites; port draw; the container script's limits | S11, TDF-1, TDF-2, PATF-2 | P3 | fixed |
 | "Collections since the burst" did not say if the heap number is older than the full load | F1-1 | P3 | fixed |
@@ -98,7 +98,24 @@ Class code, tier single-user incident (from the plan), design risk no. 14 of 14 
 | The window of the second start was described too wide | LA-7, DI-F1 | P3 | fixed, CTO's sixth and CLO's fifth ruling |
 | Rulings files without the texts or markers of later rulings | LA-8, LA-9, PATF-3 | P3 | fixed |
 | Comments and measurement notes | CQF-3, F1-2, F1-3, F1-4 | P3 | fixed |
-| CI memory numbers older than the code | F1-6 | P3 | the next CI run replaces them |
+| CI memory numbers older than the code | F1-6 | P3 | replaced: run 52861470154 |
 
 class=pin-the-wire round=1 class-fix=landed run-time-binding=no (S7: the test reads the workflow and `measure.test.sh`; CI runs both)
 class=value-written-twice round=1 class-fix=landed run-time-binding=yes (the container script imports the shared constants)
+
+Lead's error: `da884b0fa9` was pushed before the verdict of the ratchet lane was read. It was red: `lint-integration-env-gates.sh` took a text in `held-burst.test.ts` for an environment gate. Fixed in `f6a63fb3b2`, lane green there.
+
+## Verification pass, 2026-12-31, on `f6a63fb3b2`
+
+One seat: 0 P1, 1 P2, 3 P3. No defect in the server's code; the legal texts, ADR-325 and the runbook agree with the code on the second start.
+
+| Finding | Id | Priority | Result |
+|---|---|---|---|
+| Nothing held the exit code of the container memory step: S7 was fixed for two of three steps | VER-1 | P2 | fixed for the class: a test over all jobs and steps of the workflow |
+| A reset of the exit code in the middle of a line went unseen | VER-2 | P3 | fixed, one filter for both files |
+| The logger was scrubbed only while a tap was on | VER-3 | P3 | fixed: scrubbed once, at the start of the suite |
+| Two source checks also read comments | VER-4 | P3 | fixed |
+
+`fix-round-cap: escalate escalations=0 cap=2 source=tally shas= post_cap=0`: these fixes go to the full panel.
+
+class=pin-the-wire round=2 class-fix=landed run-time-binding=no (the test covers every job and step, so a new one is covered too)

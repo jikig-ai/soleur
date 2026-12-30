@@ -109,6 +109,8 @@ Each session row ran on a copy of the app with one text replaced, next to a row 
 | Fix round 1 | a second hook start through `nodeSpawn`; a row's settings win over the memory settings; the container script's hook without `--core=0` | `spawn-constants.test.ts` |
 | Fix round 1 | a second answer as `cb(undefined, ...)` | `hook-service.test.ts` |
 | Fix round 1 | the container run compares with the whole cap, or not at all; its cap differs from the workflow's or `ci-deploy.sh`'s; the probe or the session suite drops the worst exit code; a port given twice or already taken; "all bodies in" is not reported | `held-burst.test.ts` |
+| After the verification pass | the container step forgiven (`\|\| true`, `; true`, `continue-on-error`), without `pipefail`, with `set +e`; an `if` on `runner-build`; a forgiven end in the middle of a line, in `measure.test.sh` or the session step | `iron-proxy-image-pin.test.ts` |
+| After the verification pass | the logger is not scrubbed, or only after the first credential; the scrubber passes text on, or copies the list of credentials | `scrub.test.ts` |
 | 6, no. 1 to 5 | no cap; no GraphQL comparison; no comparison of other bodies; an empty reply body passes; no guard | `hook-service.test.ts` |
 
 Three changes stayed green, as they should: a comment in the deny file, 3 s instead of 2 s of silence in the control, and a `Content-Length` beside the trailer (the injector drops it). With only the size check off, `bodies-over-cap` stays green too: our adapter (`translate.ts`) reports a body over the cap as incomplete, by its length, and the core refuses that. Both checks rest on the injector's cap being ours plus one byte.
@@ -125,11 +127,11 @@ Three changes stayed green, as they should: a comment in the deny file, 3 s inst
 
 ## "Before" numbers from CI, today's pin (AC4)
 
-Run 52827836227 at head `249e70dc22`:
+Run 52861470154 at head `da884b0fa9`, with `GOMEMLIMIT=128MiB`: 54 session rows and 34 probe rows, all `pass`, none skipped. (With 64 MiB, run 52827836227: 330,772 kB, 119,696 kB and 140.9 MiB.)
 
 | Row | Measured | Limit |
 |---|---|---|
-| `rss-budget`, hook + injector | 211,524 + 119,248 = 330,772 kB (323 MiB) | 512 MiB |
-| `injector-rss` | 119,696 kB (117 MiB); live heap 11 before, 47 while held, 81 highest | 256 MiB |
-| `memory-peak-container`, two chains under light traffic, their forwarders and the harness, without the app | 140.9 MiB | 4096 MiB in this run; 1024 MiB, the chains' share, since the review |
-| Session suite | 202 s | 480 s |
+| `rss-budget`, hook + injector | 213,248 + 151,752 = 365,000 kB (356 MiB) | 512 MiB |
+| `injector-rss` | 151,216 kB (148 MiB); live heap in MB: 11 before, 73 while held, 80 highest. No collection finished after the last body arrived, so 73 is older than the full load; 13 collections, 0.14 s CPU | 256 MiB |
+| `memory-peak-container`, two chains under light traffic, their forwarders and the harness, without the app | 137.6 MiB | 1024 MiB, the chains' share |
+| Session suite | 213 s | 480 s |

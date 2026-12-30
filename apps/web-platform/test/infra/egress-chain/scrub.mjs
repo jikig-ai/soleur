@@ -26,6 +26,16 @@ export const SECRETS = /** @type {Set<string>} */ (new Set());
  */
 export const short = (text, n = 300) => scrubSecrets(String(text ?? ""), SECRETS).replace(/\s+/g, " ").trim().slice(0, n);
 
+/**
+ * Every later write to `stream` is scrubbed first. `secrets` is read at each write, so a credential drawn later counts too.
+ * @param {{ write: (chunk: string) => unknown }} stream
+ * @param {Iterable<string>} secrets
+ */
+export function scrubStream(stream, secrets) {
+  const write = stream.write.bind(stream);
+  stream.write = (chunk) => write(scrubSecrets(String(chunk), secrets));
+}
+
 /** @param {string} text @param {Iterable<string>} secrets @returns {string} */
 export function scrubSecrets(text, secrets) {
   let out = text;
