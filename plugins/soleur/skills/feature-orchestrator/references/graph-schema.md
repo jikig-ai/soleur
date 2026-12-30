@@ -57,7 +57,7 @@ Defaults are max 5 features and concurrency 2. Hard stops are 10 features and co
 
 `classifyEvidence` distinguishes:
 
-- `transport-failure`: the evidence fetch or child transport failed;
+- `transport-failure`: the evidence fetch or child transport failed (including when `gh pr view --json closingIssuesReferences` is refused in a brokered session or returns malformed JSON, leaving closing links unverified as `pr-closing-issues-unverified` — never retry `record-receipt` unchanged in that session; keep the node `unaccounted` for non-brokered or operator reconciliation, while `verifyScopeContainment` still escalates out-of-scope merged diffs to `failed-permanent`);
 - `negative-state`: controller-corroborated negative evidence exists, such as the independently queried PR not being merged or a controller-verified scope containment violation;
 - `uncorroborated-negative-testimony`: child-authored postmerge testimony is negative or non-passing, including `production_health`, `live_verification`, `ci_on_main`, `status`, or nonempty `blocking_failures`; this blocks success as unresolved evidence but is never terminal failure authority by itself;
 - `malformed-evidence`: JSON shape/key correlation is wrong;

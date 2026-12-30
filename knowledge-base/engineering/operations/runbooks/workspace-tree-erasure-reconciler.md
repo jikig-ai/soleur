@@ -194,7 +194,37 @@ at most an 8-hex peppered prefix of the workspace id, never the id itself.
 | `request-stale-owner` | a request older than 24 h is still not owner-gone. The message names both causes ("live user rows: an aborted delete cascade; or a member row awaiting finalize's retain mark"); tell them apart with the [stale-owner query](#stale-owner-query) |
 | `request-retained-late-member` | finalize marked a request retained because a member joined after account-delete's last membership read (hourly; `extra.retained` is the count, no id). Action: [Late-member retain](#late-member-retain) |
 | `table-absent` | migration 195 or 196 is not applied on this database (197 alone missing shows as `heartbeat_absent`; see `table_absent` above) |
+| `leftover-not-deleted` | not an account deletion. A session start found a working copy older than the workspace's last repository disconnect or change and could not delete it (`feature=stale-copy-after-disconnect`, `server/stale-workspace-copy.ts`). While the old copy is still at its path, the workspace's users are refused on that host; every start tries again. If it is gone from the path (it was only moved aside, or only the setup clone's folder failed), they work on in a new folder. `extra.surface` names the dispatcher, `extra.sessionsStopped` how many sessions were ended for it. Action: [Leftover not deleted](#leftover-not-deleted) |
 | `pepper-unset` | the HMAC pepper is missing, so id prefixes cannot be correlated |
+
+### Leftover not deleted
+
+The search key is the event's `extra.workspaceIdHash` (`scripts/sentry-issue.sh --latest-event <issue-id>`):
+
+```bash
+doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 24h --grep '<workspaceIdHash>'
+```
+
+A later `leftover-deleted` line for the same hash and host means that it is solved. If there is none, read `kind` and `root` in
+`extra.failures` (the `Workspace root reap failed` lines carry the same; `code` is there only when a call threw):
+
+| `kind` | Action |
+|---|---|
+| `moved-aside` | Nobody is refused once the removal has ended. The renamed folder is deleted by the next deploy (`root: worktree`) or by the host's `orphan-reaper.timer`, every 6 hours, once it is 24 hours old (`root: workspaces`). This event does not repeat. `worktree`: search the lines of the next deploy for `WORKTREES_REAP`. File an issue if `delete_failed_count` is above 0, if `retained` lists a generation with `probe_failed`, or if there is only a `WORKTREES_REAP_WARN` line. `workspaces`: a failed cleanup sends no alert. Search Better Stack on that host for `Failed to start orphan-reaper.service`, 24 to 30 hours after the event, and file an issue if it is there. That line names no folder |
+| `timeout`, `recreated` | A process still wrote there, or the removal took too long. The next start usually succeeds. If it repeats, treat it as `survived` |
+| `survived`, `error` | The folder cannot be removed. File a P1 issue with host, hash, `root` and `code`. To end the refusals before that is solved, see below |
+| none (`failures` is empty) | The removal reported success and a folder with the old age is still there, or an unexpected error (`errName`): file an issue |
+
+**Ending the refusals with a deploy.** This works only for `root: worktree` while `GIT_DATA_STORE_ENABLED` is true: each deploy starts
+that host with an empty folder. With `root: workspaces` (every copy while the store is off) a deploy ends nothing.
+
+- It also deletes other users' unsaved copies that have no `backup-pending` marker, and a release restarts both hosts, so the loss is on
+  both. Follow "After RF6, before a rollback or any deploy while the flag is true" in
+  [git-data-luks-cutover-5274.md](git-data-luks-cutover-5274.md): a fresh reading, and the owner's typed "deploy and accept the loss of
+  N sessions". An unknown N goes to the CTO.
+- Only a completed deploy of that host counts. One that stops before the swap changes nothing.
+- The refusals can end while the old folder stays on the disk, in the old generation (`delete_failed`, or a `backup-pending` marker). The
+  P1 issue stays open until it is gone. Only the owner may delete a kept generation.
 
 `membership-read-failed`, by `extra.phase`:
 

@@ -206,6 +206,10 @@ vi.mock("@/server/permission-callback", () => ({
   createCanUseTool: vi.fn(() => async () => ({ behavior: "allow" })),
 }));
 
+// #14806: no disconnect is recorded, so the leftover step finds nothing to do.
+vi.mock("@/server/workspace-disconnect-record", () => ({
+  readRepoDisconnectedAt: vi.fn(async () => ({ ok: true, atMs: null })),
+}));
 vi.mock("@/server/observability", () => ({
   reportSilentFallback: mockReportSilentFallback,
   warnSilentFallback: vi.fn(),
@@ -476,7 +480,7 @@ describe("A-1: the SDK proxy variables with the broker code present", () => {
     expect(hooks.PostToolUseFailure.map((e) => e.hooks.length)).toEqual([1]);
   });
 
-  // CTO R1 (D1): an unreadable read while the env mirror is 1 never falls back to the unscoped mint.
+  // CTO R1 (D1): an unreadable read while the env mirror is 1 never falls back to the unscoped mint, unless the store says that the workspace is not listed (P-1).
   it.each(["fell back, mirror 1", "read throws"] as const)("entitled, broker flag %s with the mirror at 1: refused flag-unreadable, no mint, the notice hook rides", async (path) => {
     h.brokerFlag = FLAG[path];
     h.installationId = 4242;

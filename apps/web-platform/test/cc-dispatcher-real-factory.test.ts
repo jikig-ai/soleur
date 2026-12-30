@@ -13,7 +13,7 @@
 // lives in a sibling file (`cc-dispatcher-bash-gate.test.ts`).
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -32,6 +32,8 @@ const {
   mockBuildAgentEnv,
   mockBuildAgentSandboxConfig,
   mockSupabaseFrom,
+  mockSupabaseRpc,
+  mockGetIdentityFlags,
   mockResolveInstallationId,
   mockGenerateInstallationToken,
   mockResolveBashAutonomous,
@@ -100,6 +102,8 @@ const {
   mockBuildAgentEnv: vi.fn(),
   mockBuildAgentSandboxConfig: vi.fn(),
   mockSupabaseFrom: vi.fn(),
+  mockSupabaseRpc: vi.fn(),
+  mockGetIdentityFlags: vi.fn(),
   mockResolveInstallationId: vi.fn(),
   mockGenerateInstallationToken: vi.fn(),
   mockResolveBashAutonomous: vi.fn(),
@@ -303,6 +307,8 @@ vi.mock("@/server/current-repo-url", () => ({
   readCurrentRepoUrlResult: mockReadCurrentRepoUrlResult,
   getCurrentRepoStatus: mockGetCurrentRepoStatus,
 }));
+const mockReadDisconnectedAt = vi.hoisted(() => vi.fn());
+vi.mock("@/server/workspace-disconnect-record", () => ({ readRepoDisconnectedAt: mockReadDisconnectedAt }));
 vi.mock("@/server/ensure-workspace-repo", () => ({
   ensureWorkspaceRepoCloned: mockEnsureWorkspaceRepoCloned,
   // Unconditional pre-sandbox dir guarantee — no-op here (these tests assert
@@ -357,7 +363,14 @@ vi.mock("@/server/observability", () => ({
 }));
 
 vi.mock("@supabase/supabase-js", () => ({
-  createClient: vi.fn(() => ({ from: mockSupabaseFrom })),
+  createClient: vi.fn(() => ({ from: mockSupabaseFrom, rpc: mockSupabaseRpc })),
+}));
+
+// #13946 (P-1): the real flag library over a fake Flagsmith client. Inert unless a row sets FLAGSMITH_ENVIRONMENT_KEY.
+vi.mock("flagsmith-nodejs", () => ({
+  Flagsmith: class {
+    getIdentityFlags = mockGetIdentityFlags;
+  },
 }));
 
 // PR-C §2.4 / §2.10 / §2.11 (#3244): tenant migration of conversation-
@@ -546,6 +559,8 @@ vi.mock("@/server/broker-session-files", async (importOriginal) => ({
   prepareBrokerSessionFiles: () => brokerRow.files,
   releaseBrokerSessionCa: vi.fn(),
 }));
+const mockRefreshHeldCount = vi.hoisted(() => vi.fn(async () => undefined));
+vi.mock("@/server/kb-sync-held-refresh", () => ({ refreshHeldCount: mockRefreshHeldCount }));
 vi.mock("@/server/kb-sync-held-agent-line", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/server/kb-sync-held-agent-line")>();
   return {
@@ -589,10 +604,19 @@ import {
   __setCcRunnerForTests,
   getCcRegisteredApprovalTools,
   getCcRegisteredReadTools,
+  __registerCcWorktreeLeaseForTests,
+  ccWarmTurn,
+  handleCcCloseQuery,
   realSdkQueryFactory,
   reResolveWarmWebEgress,
 } from "@/server/cc-dispatcher";
+import { ensureWorkspaceDirExists } from "@/server/ensure-workspace-repo";
+import { beginWorkspaceProvision } from "@/server/workspace-reap-guard";
+import { __resetWorkspaceTreeSessionsForTests, enterWorkspaceTree, workspaceTreeSessions } from "@/server/workspace-tree-sessions";
+import { __resetStaleCopyMemoryForTests } from "@/server/stale-workspace-copy";
+import { WORKSPACE_FILES_NOTICE } from "@/server/workspace-files-notice";
 import { ccPushPromptAddendum } from "@/server/cc-github-push";
+import { __resetFeatureFlagsForTests } from "@/lib/feature-flags/server";
 import { CHAIN_REFUSED_STAGES, egressChainStatus } from "@/server/egress-chain";
 import { BROKER_LIVE_PROMPT_ADDENDUM } from "@/server/credential-broker/vend-agent-text";
 import { EGRESS_CHAIN_NOTICES, EGRESS_CHAIN_PROMPT_SECTIONS } from "@/server/egress-chain-notice-hook";
@@ -779,6 +803,204 @@ describe("realSdkQueryFactory — cc-soleur-go SDK binding", () => {
       `${WORKSPACE_PATH}/.askpass-fixed-test.sh`,
     );
     setupSupabaseMockReturning(WORKSPACE_PATH);
+    mockReadDisconnectedAt.mockResolvedValue({ ok: true, atMs: null });
+  });
+
+  // -------------------------------------------------------------------------
+  // #14806 (PR 1b-1) — a copy older than the workspace's last repository disconnect is deleted at a cold start.
+  // -------------------------------------------------------------------------
+  describe("a leftover copy", () => {
+    const WS = "55555555-5555-4555-8555-555555555555";
+    let root: string;
+    let copy: string;
+    const saved = { ws: process.env.WORKSPACES_ROOT, wt: process.env.WORKTREE_ROOT };
+    const ids = (): string[] => workspaceTreeSessions(WS).map((e) => e.key);
+    beforeEach(() => {
+      __resetDispatcherForTests();
+      __resetWorkspaceTreeSessionsForTests();
+      __resetStaleCopyMemoryForTests();
+      root = mkdtempSync(join(tmpdir(), "soleur-cc-leftover-"));
+      process.env.WORKSPACES_ROOT = root;
+      delete process.env.WORKTREE_ROOT;
+      copy = join(root, WS);
+      mkdirSync(copy);
+      writeFileSync(join(copy, "old-repo.txt"), "unsaved");
+      mockReadDisconnectedAt.mockResolvedValue({ ok: true, atMs: lstatSync(copy).birthtimeMs + 11 * 60_000 });
+      mockResolveActiveWorkspace.mockResolvedValue({ ok: true, workspaceId: WS });
+      setupSupabaseMockReturning(copy);
+    });
+    afterEach(() => {
+      vi.mocked(ensureWorkspaceDirExists).mockImplementation(async () => undefined);
+      rmSync(root, { recursive: true, force: true });
+      for (const [k, v] of [["WORKSPACES_ROOT", saved.ws], ["WORKTREE_ROOT", saved.wt]] as const) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    });
+
+    it.each([["a repository", "https://github.com/acme/widget"], ["no repository", null]])(
+      "is gone before the folder is ensured, with %s connected",
+      async (_n, repo) => {
+        mockGetCurrentRepoUrl.mockResolvedValue(repo);
+        let atEnsure: boolean | undefined;
+        vi.mocked(ensureWorkspaceDirExists).mockImplementation(async () => void (atEnsure = existsSync(copy)));
+        await realSdkQueryFactory(makeArgs());
+        expect(mockReadDisconnectedAt).toHaveBeenCalledWith(WS);
+        expect(atEnsure).toBe(false);
+        expect(mockQuery).toHaveBeenCalledTimes(1);
+        expect(ids()).toEqual(["cc:user-1:conv-1"]);
+        // A later warm turn checks this workspace, also after the user has switched.
+        expect(ccWarmTurn("user-1", "conv-1", "ws-conv")).toEqual({
+          conversationId: "conv-1",
+          sessionWorkspaceId: WS,
+          conversationWorkspaceId: "ws-conv",
+        });
+      },
+    );
+
+    it("a row stuck in cloning with no setup running does not protect it", async () => {
+      mockGetCurrentRepoUrl.mockResolvedValue("https://github.com/acme/widget");
+      mockGetCurrentRepoStatus.mockResolvedValue({ repoStatus: "cloning", repoError: null });
+      await Promise.resolve(realSdkQueryFactory(makeArgs())).catch(() => undefined);
+      expect(vi.mocked(ensureWorkspaceDirExists)).toHaveBeenCalled();
+      expect(existsSync(copy)).toBe(false);
+    });
+
+    it("a support session neither reads the record nor touches the copy", async () => {
+      await realSdkQueryFactory(makeArgs({ persona: "support" }));
+      expect(mockReadDisconnectedAt).not.toHaveBeenCalled();
+      expect(existsSync(copy)).toBe(true);
+      expect(ids()).toEqual([]);
+    });
+
+    it("an older Concierge session is closed as workspace-stale, the conversation's own as workspace-recloned", async () => {
+      mockReadDisconnectedAt.mockResolvedValue({ ok: true, atMs: null });
+      const closeConversation = vi.fn((conversationId: string, reason?: "workspace-stale" | "workspace-recloned") =>
+        handleCcCloseQuery({ conversationId, userId: "user-1", reason }),
+      );
+      // biome-ignore lint/suspicious/noExplicitAny: minimal runner stub
+      __setCcRunnerForTests({ closeConversation } as any);
+      await realSdkQueryFactory(makeArgs({ conversationId: "conv-old" }));
+      for (const s of workspaceTreeSessions(WS)) s.stop(false);
+      await vi.waitFor(() => expect(ids()).toEqual([]));
+      await realSdkQueryFactory(makeArgs({ conversationId: "conv-old" }));
+      for (const s of workspaceTreeSessions(WS)) s.stop(true);
+      await vi.waitFor(() => expect(ids()).toEqual([]));
+      expect(closeConversation.mock.calls).toEqual([["conv-old", "workspace-stale"], ["conv-old", "workspace-recloned"]]);
+    });
+
+    describe("the stored count of held files", () => {
+      const checkedAt = "2026-12-20T09:05:41+00:00";
+      beforeEach(() => {
+        mockRefreshHeldCount.mockClear();
+        mockGetCurrentRepoUrl.mockResolvedValue("https://github.com/acme/widget");
+        mockGetCurrentRepoStatus.mockResolvedValue({ repoStatus: "ready", repoError: null });
+        mockResolveInstallationId.mockResolvedValue(987654);
+        brokerRow.held = { heldFiles: 3, checkedAt, pullBlocked: null };
+      });
+      afterEach(() => void (brokerRow.held = null));
+      const heldLines = (): number => {
+        const { systemPrompt } = (mockQuery.mock.calls[0] as unknown as [{ options: { systemPrompt: unknown } }])[0].options;
+        return JSON.stringify(systemPrompt).split("changed code file").length - 1;
+      };
+
+      it.each([["not told to the agent after a leftover was replaced", true, 0], ["told for a current copy", false, 1]])("%s", async (_n, stale, lines) => {
+        if (!stale) mockReadDisconnectedAt.mockResolvedValue({ ok: true, atMs: null });
+        await realSdkQueryFactory(makeArgs());
+        expect(existsSync(join(copy, "old-repo.txt"))).toBe(!stale);
+        expect(heldLines()).toBe(lines);
+      });
+
+      it.each([
+        ["its copy is being deleted for its own next start: no refresh", true, "workspace-recloned", 0],
+        ["its copy is being deleted for another start: no refresh", false, "workspace-stale", 0],
+        ["a new clone for any other reason: one refresh", null, "workspace-recloned", 1],
+      ] as const)(
+        "closed because of %s",
+        async (_n, own, reason, refreshes) => {
+          mockReadDisconnectedAt.mockResolvedValue({ ok: true, atMs: null });
+          const closeConversation = vi.fn((conversationId: string, reason?: "workspace-stale" | "workspace-recloned") =>
+            handleCcCloseQuery({ conversationId, userId: "user-1", reason }),
+          );
+          // biome-ignore lint/suspicious/noExplicitAny: minimal runner stub
+          __setCcRunnerForTests({ closeConversation } as any);
+          await realSdkQueryFactory(makeArgs());
+          if (own === null) closeConversation("conv-1", reason);
+          else for (const s of workspaceTreeSessions(WS)) s.stop(own);
+          await vi.waitFor(() => expect(ids()).toEqual([]));
+          for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
+          expect(closeConversation.mock.calls).toEqual([["conv-1", reason]]);
+          expect(mockRefreshHeldCount).toHaveBeenCalledTimes(refreshes);
+        },
+      );
+    });
+
+    it("stays registered until its last save ends, and cannot cancel the same conversation's next start", async () => {
+      mockReadDisconnectedAt.mockResolvedValue({ ok: true, atMs: null });
+      const closeConversation = vi.fn();
+      // biome-ignore lint/suspicious/noExplicitAny: minimal runner stub
+      __setCcRunnerForTests({ closeConversation } as any);
+      await realSdkQueryFactory(makeArgs({ conversationId: "conv-x" }));
+      let saved: () => void = () => {};
+      __registerCcWorktreeLeaseForTests("user-1", "conv-x", {
+        leaseGeneration: 1,
+        release: () => new Promise<void>((r) => (saved = r)),
+        detach: vi.fn(),
+      });
+      handleCcCloseQuery({ conversationId: "conv-x", userId: "user-1", reason: "workspace-stale" });
+      expect(ids()).toEqual(["cc:user-1:conv-x"]);
+      // Tells when a start has read the time and asks the sessions in the copy to stop, so no sleep decides what is tested.
+      const asked = vi.fn();
+      const leaveProbe = enterWorkspaceTree(WS, { key: "probe", stop: asked });
+
+      // The copy is a leftover now. The conversation starts again, and so does another one, while the save still runs.
+      mockReadDisconnectedAt.mockResolvedValue({ ok: true, atMs: lstatSync(copy).birthtimeMs + 11 * 60_000 });
+      const starts = Promise.all([
+        realSdkQueryFactory(makeArgs({ conversationId: "conv-x" })),
+        realSdkQueryFactory(makeArgs({ conversationId: "conv-y" })),
+      ]);
+      await vi.waitFor(() => expect(asked).toHaveBeenCalled());
+      expect(existsSync(copy)).toBe(true);
+      leaveProbe();
+      saved();
+      await starts;
+      expect(closeConversation).not.toHaveBeenCalled();
+      expect(existsSync(copy)).toBe(false);
+      expect(ids().sort()).toEqual(["cc:user-1:conv-x", "cc:user-1:conv-y"]);
+    });
+
+    it.each([
+      ["older", "2020-01-01T00:00:00Z", "command_center", 1],
+      ["newer", "2999-01-01T00:00:00Z", "command_center", 0],
+      ["older", "2020-01-01T00:00:00Z", "support", 0],
+    ] as const)("a conversation %s than the disconnect (%s, %s): the agent is told %i times", async (_n, createdAt, persona, times) => {
+      const from = mockSupabaseFrom.getMockImplementation()!;
+      mockSupabaseFrom.mockImplementation((table: string) =>
+        table === "conversations"
+          ? { select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: { created_at: createdAt }, error: null }) }) }) }
+          : from(table),
+      );
+      await realSdkQueryFactory(makeArgs({ persona }));
+      const prompt = mockQuery.mock.calls.at(-1)![0].options.systemPrompt as string;
+      expect(prompt.split(WORKSPACE_FILES_NOTICE)).toHaveLength(times + 1);
+    });
+
+    it("a start that fails after the step is no longer registered", async () => {
+      vi.mocked(ensureWorkspaceDirExists).mockImplementation(async () => {
+        expect(ids()).toEqual(["cc:user-1:conv-1"]);
+        throw new Error("no folder");
+      });
+      await expect(realSdkQueryFactory(makeArgs())).rejects.toThrow("no folder");
+      expect(ids()).toEqual([]);
+    });
+
+    it("stays while a repository setup runs, and the start is refused with that state", async () => {
+      const release = beginWorkspaceProvision(WS);
+      await expect(realSdkQueryFactory(makeArgs())).rejects.toMatchObject({ name: "RepoNotReadyError", code: "cloning" });
+      release();
+      expect(existsSync(copy)).toBe(true);
+      expect(mockQuery).not.toHaveBeenCalled();
+    });
   });
 
   // -------------------------------------------------------------------------
@@ -3300,8 +3522,8 @@ const EXPECTED_SA_ACCOUNTS = Array.from(
       mockResolveWebEgress.mockResolvedValue(true);
       mockSpawnEgressForwarder.mockResolvedValue({ port: 28711, token: "tok-abc", pid: 4242 });
     };
-    const dispatch = async () => {
-      await realSdkQueryFactory(makeArgs());
+    const dispatch = async (over: Parameters<typeof makeArgs>[0] = {}) => {
+      await realSdkQueryFactory(makeArgs(over));
       const o = mockQuery.mock.calls.at(-1)![0].options;
       return {
         prompt: o.systemPrompt as string,
@@ -3337,6 +3559,79 @@ const EXPECTED_SA_ACCOUNTS = Array.from(
         expect(s.prompt).toBe(prompt.join("\n\n"));
         expect(s.env).toEqual({ ...FLAG0_ENV_BASE, HOME: home, ...(c.minted ? FLAG0_ENV_TOKEN : {}), ...(c.web ? FLAG0_ENV_PROXY : {}) });
         expect(s.domains).toEqual(c.minted ? ENTITLED : []);
+      });
+    });
+
+    // #13946 (P-1, P-2, Q8): Flagsmith's first read of a process fails while the env mirror is 1. The real flag library, the
+    // real seam and the real store reader run; only Flagsmith and the database answer are fake. The control is a flag-off session
+    // on the same ids, whose own values are checked against the captured literals for everything but the id.
+    describe("the first flag read fails with the mirror at 1", () => {
+      const USER = "33333333-3333-4333-8333-333333333333";
+      const WS = "22222222-2222-4222-8222-222222222222";
+      const own = { userId: USER, conversationId: "11111111-1111-4111-8111-111111111111" };
+      // The file-wide stub sends `mirrorWithDebounce` (the seam's error event) to this spy.
+      const events = () => mockReportSilentFallback.mock.calls.filter(([, ctx]) => (ctx as { op?: string }).op === "flag-unreadable");
+
+      beforeEach(() => {
+        __resetFeatureFlagsForTests();
+        mockSupabaseRpc.mockReset().mockResolvedValue({ data: null, error: { code: "XX000", message: "not arranged" } });
+        mockGetIdentityFlags.mockReset().mockRejectedValue(new Error("synthetic Flagsmith timeout"));
+        mockResolveActiveWorkspace.mockResolvedValue({ ok: true, workspaceId: WS });
+        mockGetCurrentRepoUrl.mockResolvedValue(REPO);
+        mockResolveInstallationId.mockResolvedValue(987654);
+        for (const k of ["FLAGSMITH_ENVIRONMENT_KEY", "FLAG_CREDENTIAL_BROKER"]) vi.stubEnv(k, undefined);
+      });
+      afterEach(() => {
+        __resetFeatureFlagsForTests();
+        mockSupabaseRpc.mockReset();
+        mockGetIdentityFlags.mockReset();
+      });
+
+      const flagOffControl = async (web: boolean) => {
+        if (web) webOn();
+        const s = await dispatch(own);
+        expect(mockGetIdentityFlags).not.toHaveBeenCalled();
+        const ownTmp = expect.stringMatching(/^\/tmp\/\.cs\/[0-9a-f]{16}$/);
+        const proxy = Object.fromEntries(Object.entries(FLAG0_ENV_PROXY).map(([k, v]) => [k, v.replace("user-1", WS)]));
+        expect(s.env).toEqual({ ...FLAG0_ENV_BASE, CLAUDE_CODE_TMPDIR: ownTmp, TMPDIR: ownTmp, HOME: home, ...FLAG0_ENV_TOKEN, ...(web ? proxy : {}) });
+        expect(s.prompt).toBe([...FLAG0_HEAD, FLAG0_CONNECTED, ...(web ? [FLAG0_WEB_ON, FLAG0_READS_UNCONFIRMED] : [])].join("\n\n"));
+        expect(s.domains).toEqual(ENTITLED);
+        mockReportSilentFallback.mockClear();
+        mockGenerateInstallationToken.mockClear();
+        mockWriteAskpassScriptTo.mockClear();
+        return s;
+      };
+      const failedRead = async (answer: unknown) => {
+        __resetFeatureFlagsForTests();
+        vi.stubEnv("FLAGSMITH_ENVIRONMENT_KEY", "synthetic-environment-key");
+        vi.stubEnv("FLAG_CREDENTIAL_BROKER", "1");
+        mockSupabaseRpc.mockResolvedValue({ data: answer, error: null });
+        const s = await dispatch(own);
+        // Neither answer came from a cache or a mocked seam.
+        expect(mockGetIdentityFlags).toHaveBeenCalledWith(`org:${WS}:prd`, { role: "prd", orgId: WS }, true);
+        expect(mockSupabaseRpc.mock.calls.filter(([fn]) => fn === "check_credential_broker_b1_admission")).toEqual([
+          ["check_credential_broker_b1_admission", expect.objectContaining({ p_workspace_id: WS, p_requester_user_id: USER, p_repositories: ["acme/widgets"] })],
+        ]);
+        return s;
+      };
+
+      it.each([["off", false], ["on", true]] as const)("a workspace the store does not list, web access %s: the session of a flag-off workspace, and no event", async (_n, web) => {
+        const control = await flagOffControl(web);
+        const s = await failedRead({ admit: false, condition: "workspace-not-listed" });
+        expect(s).toEqual(control);
+        expect(mockGenerateInstallationToken).toHaveBeenCalledTimes(1);
+        expect(events()).toEqual([]);
+      });
+
+      it.each([["off", false], ["on", true]] as const)("a workspace the store admits, web access %s: refused with no credential of any kind, and one event", async (_n, web) => {
+        const control = await flagOffControl(web);
+        const s = await failedRead({ admit: true });
+        expect(s.env).toEqual(Object.fromEntries(Object.entries(control.env).filter(([k]) => !FIVE.includes(k))));
+        expect(s.domains).toEqual(web ? ENTITLED : []);
+        expect(mockGenerateInstallationToken).not.toHaveBeenCalled();
+        expect(mockWriteAskpassScriptTo).not.toHaveBeenCalled();
+        expectTexts(s.prompt, "flag-unreadable", web);
+        expect(events()).toHaveLength(1);
       });
     });
 

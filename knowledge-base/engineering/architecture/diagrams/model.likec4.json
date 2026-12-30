@@ -3238,17 +3238,6 @@
 "id": "2wz1kdkgdg2ta",
 "title": "Read-only: the count of unsaved workspace copies (#12870, ADR-358) reads the owner and the member count of each workspace with the service role, from its own container on that host. No write."
 },
-"2xe2ynrbijwi1": {
-"technology": "HTTPS",
-"source": {
-"model": "platform.webapp.api"
-},
-"target": {
-"model": "platform.infra.supabase"
-},
-"id": "2xe2ynrbijwi1",
-"title": "Auth and data; per-call audit_github_token_use write for every GitHub App-token use through the audited createGitHubAppClient factory (reads AND Workstream issue writes, Art. 30 PA-16, ADR-109); platform-owned synthetic traffic on the operator repo writes no audit row by design (the probe/drift-guard clients, cron mintInstallationToken callers, and the #8495 watchdog dispatch clock). Includes (#11637 PR-3c, migration 202, ADR-325 amendment 2026-12-15; dark at merge with FLAG_CREDENTIAL_BROKER=0 and empty tables) cold-dispatch B-1/B-11 admission via check_credential_broker_b1_admission (server/credential-broker/b1-store.ts, service-role SECURITY DEFINER RPC, zero reads when flag or web access is off), Art. 15 self-serve DSAR SELECT on credential_broker_b1_personnel and credential_broker_b11_notices (dsar-export.ts), and Art. 17 erasure via erase_credential_broker_b1_b11_user (account-delete.ts step 5.17)"
-},
 "2xpiytccx0iz5": {
 "technology": "HTTPS",
 "source": {
@@ -3292,6 +3281,17 @@
 },
 "id": "2yr82vu9vvbf7",
 "title": "Hetzner Cloud control-plane API (api.hetzner.cloud), never the hosts themselves. Named here: cutover-inngest.yml resolves the created time of the ONE server named soleur-inngest, the generation anchor below which op=resume G3 does not count a liveness row (ADR-225 section 4 amendment, AP-027; op=arm G3.7 H and op=luks-* G3 shared it until #9927 item 8 retired those verbs), and workspaces-luks-cutover.yml looks up its volume id; both read HCLOUD_TOKEN_READONLY alone, with no fall-back to the write token (ADR-241 D4, #9927 item 8b, #10664). During #6604 step 7 (2026-10-08) workspaces-luks-cutover.yml ALSO WRITES through this edge, once: its environment-gated `wipe` job, holding the Tier-B token from the infra-credentials loader, proves write capability with an idempotent labels PUT, then DETACHES and DELETES the retired plaintext volume (105149570) — only after the host zeroed and read it back, and only for the pinned id — while its preflight and the single-use workspaces-plaintext-forget.yml read the volume and web-1 (a presence proof: a 404 counted as gone only from a token that could see web-1 holding the LUKS volume 106443278). The `wipe` job and the forget workflow run from main, where they exist until PR #9348 merges (only after both have run), and that PR deletes them; the cutover workflow's remaining Hetzner calls through this edge are reads. Since #10138 git-data-cutover.yml's environment-gated `wipe` job (ADR-239 DL-2) READS through this edge (the server and volume identity, the volume's action history and the read-back, all with HCLOUD_TOKEN_READONLY and never a fall-back to the write token) and WRITES through it in two modes only: mode=wipe makes one detach and one DELETE, and mode=wipe_finish makes no detach call and at most one DELETE (none when the volume is already absent), each of the allow-listed plaintext volume soleur-git-data-store, named by the owner by id and checked against the API, with the Tier-B token from the infra-credentials loader reaching only those two steps; owner-named, environment-approved, and the only claim it makes about the end state is that the device was deleted at the provider API (a wipe_finish that finds the volume already absent claims only that it is absent, with the delete outcome in the origin run). From 2026-10-07 until its retirement on 2026-10-12 (#9372) web-host-reboot.yml's environment-gated `reboot` job also WROTE through this edge: one soft-reboot request (POST /servers/{id}/actions/reboot) for the allow-listed web-2 server only, never web-1, with the Tier-B token from the loader, dispatch-only; the workflow is deleted. Since #10540 inngest-key-rotate.yml (ADR-307) is a dispatch-only owner-authorised caller: its `guard` job resolves the ONE server named soleur-inngest at 10.0.1.40 and reads its action list with HCLOUD_TOKEN_READONLY alone, and its environment-gated `reboot` job WRITES through this edge exactly once per run, a soft-reboot request (POST /servers/{id}/actions/reboot) for that server only, with the Tier-B token from the infra-credentials loader reaching only that POST step (every later step runs under an exec env -i allow-list); the action status only means the ACPI request reached the guest, so the evidence of a restart is a new boot_id read from Better Stack, never this edge; no retry and never a hard reset (the earlier restart lever, restart-inngest-server.yml, terminates on web-1 and cannot reach this host). Other CI callers include op=backup create_image, the git-data rung-2 rehearsal (including a server reset), the #9175 inngest-provision forced-race rehearsal (Phase A births a NIC-less throwaway host, Phase B attaches it to the prod private net at 10.0.1.60, and a soft-reboot action proves the provisioning latch), drift and apply workflows, and every Terraform apply through the hcloud provider."
+},
+"2ztn95vs24l6j": {
+"technology": "HTTPS",
+"source": {
+"model": "platform.webapp.api"
+},
+"target": {
+"model": "platform.infra.supabase"
+},
+"id": "2ztn95vs24l6j",
+"title": "Auth and data; per-call audit_github_token_use write for every GitHub App-token use through the audited createGitHubAppClient factory (reads AND Workstream issue writes, Art. 30 PA-16, ADR-109); platform-owned synthetic traffic on the operator repo writes no audit row by design (the probe/drift-guard clients, cron mintInstallationToken callers, and the #8495 watchdog dispatch clock). Includes (#11637 PR-3c, migration 202, ADR-325 amendment 2026-12-15; dark at merge with FLAG_CREDENTIAL_BROKER=0 and empty tables) cold-dispatch B-1/B-11 admission via check_credential_broker_b1_admission (server/credential-broker/b1-store.ts, service-role SECURITY DEFINER RPC, zero reads when the flag reads off or reads on with web access off; also read when the flag is unreadable at mirror 1, where it can only refuse or keep today's path), Art. 15 self-serve DSAR SELECT on credential_broker_b1_personnel and credential_broker_b11_notices (dsar-export.ts), and Art. 17 erasure via erase_credential_broker_b1_b11_user (account-delete.ts step 5.17)"
 },
 "302q126dt0h5z": {
 "technology": "cloudflared (api.cftunnel.com tcp/443 bootstrap + outbound QUIC/HTTP2 udp+tcp/7844, TUNNEL_POST_QUANTUM=true)",
@@ -14784,7 +14784,7 @@
 "1mdu5fywiy7vj",
 "26o2bw5nwwss1",
 "2czt7iupzg7mb",
-"2xe2ynrbijwi1",
+"2ztn95vs24l6j",
 "8ff82copvnfq",
 "up6o3t6hh4oe"
 ],
@@ -24407,7 +24407,7 @@
 "parent": null,
 "relations": [
 "26o2bw5nwwss1",
-"2xe2ynrbijwi1",
+"2ztn95vs24l6j",
 "8ff82copvnfq"
 ],
 "color": "gray",
@@ -39871,7 +39871,7 @@
 "_stage": "layouted",
 "sourcePath": "views.c4",
 "description": {
-"txt": "Cold-dispatch B-1/B-11 admission, chain spawn, and one request from sandboxed git or gh to a GitHub inject host in a brokerLive session, including create-vend approval card emission (ADR-325 amendments 2026-12-11, 2026-12-15, 2026-12-26 and 2026-12-29, ADR-278 addendum 2026-12-11)."
+"txt": "Cold-dispatch B-1/B-11 admission, chain spawn, and one request from sandboxed git or gh to a GitHub inject host in a brokerLive session, including create-vend approval card emission. With an unreadable flag at mirror 1 the admission answer can only refuse or keep today's path (ADR-325 amendments 2026-12-11, 2026-12-15, 2026-12-26 and 2026-12-29, ADR-278 addendum 2026-12-11)."
 },
 "title": "Credential broker — flag-on GitHub request path (dynamic)",
 "id": "egressChainFlagOn",
@@ -39961,7 +39961,7 @@
 {
 "id": "step-02_target",
 "cx": 173,
-"cy": 420,
+"cy": 438,
 "height": 24,
 "type": "target",
 "position": "right"
@@ -39969,7 +39969,7 @@
 {
 "id": "step-03_source",
 "cx": 173,
-"cy": 536,
+"cy": 572,
 "height": 40,
 "type": "source",
 "position": "right"
@@ -39977,7 +39977,7 @@
 {
 "id": "step-08_target",
 "cx": 173,
-"cy": 998,
+"cy": 1034,
 "height": 24,
 "type": "target",
 "position": "right"
@@ -39985,7 +39985,7 @@
 {
 "id": "step-09_source",
 "cx": 173,
-"cy": 1148,
+"cy": 1184,
 "height": 40,
 "type": "source",
 "position": "right"
@@ -39993,7 +39993,7 @@
 {
 "id": "step-10_source",
 "cx": 173,
-"cy": 1298,
+"cy": 1334,
 "height": 40,
 "type": "source",
 "position": "right"
@@ -40001,7 +40001,7 @@
 {
 "id": "step-11_source",
 "cx": 173,
-"cy": 1448,
+"cy": 1484,
 "height": 40,
 "type": "source",
 "position": "right"
@@ -40026,7 +40026,7 @@
 {
 "id": "step-02_source",
 "cx": 178,
-"cy": 420,
+"cy": 438,
 "height": 40,
 "type": "source",
 "position": "left"
@@ -40043,7 +40043,7 @@
 {
 "id": "step-03_target",
 "cx": 177,
-"cy": 536,
+"cy": 572,
 "height": 24,
 "type": "target",
 "position": "left"
@@ -40051,7 +40051,7 @@
 {
 "id": "step-15_target",
 "cx": 177,
-"cy": 1874,
+"cy": 1910,
 "height": 24,
 "type": "target",
 "position": "right"
@@ -40068,7 +40068,7 @@
 {
 "id": "step-04_source",
 "cx": 160,
-"cy": 670,
+"cy": 706,
 "height": 40,
 "type": "source",
 "position": "right"
@@ -40085,7 +40085,7 @@
 {
 "id": "step-04_target",
 "cx": 299,
-"cy": 670,
+"cy": 706,
 "height": 24,
 "type": "target",
 "position": "left"
@@ -40093,7 +40093,7 @@
 {
 "id": "step-05_source",
 "cx": 299,
-"cy": 692,
+"cy": 728,
 "height": 40,
 "type": "source",
 "position": "right"
@@ -40101,7 +40101,7 @@
 {
 "id": "step-13_target",
 "cx": 299,
-"cy": 1572,
+"cy": 1608,
 "height": 24,
 "type": "target",
 "position": "right"
@@ -40109,7 +40109,7 @@
 {
 "id": "step-14_source",
 "cx": 299,
-"cy": 1740,
+"cy": 1776,
 "height": 40,
 "type": "source",
 "position": "right"
@@ -40126,7 +40126,7 @@
 {
 "id": "step-05_target",
 "cx": 183,
-"cy": 692,
+"cy": 728,
 "height": 24,
 "type": "target",
 "position": "left"
@@ -40134,7 +40134,7 @@
 {
 "id": "step-06_source",
 "cx": 183,
-"cy": 714,
+"cy": 750,
 "height": 40,
 "type": "source",
 "position": "right"
@@ -40142,7 +40142,7 @@
 {
 "id": "step-07_source",
 "cx": 183,
-"cy": 864,
+"cy": 900,
 "height": 40,
 "type": "source",
 "position": "right"
@@ -40150,7 +40150,7 @@
 {
 "id": "step-12_target",
 "cx": 183,
-"cy": 1550,
+"cy": 1586,
 "height": 24,
 "type": "target",
 "position": "right"
@@ -40158,7 +40158,7 @@
 {
 "id": "step-13_source",
 "cx": 183,
-"cy": 1572,
+"cy": 1608,
 "height": 40,
 "type": "source",
 "position": "left"
@@ -40175,7 +40175,7 @@
 {
 "id": "step-06_target",
 "cx": 185,
-"cy": 714,
+"cy": 750,
 "height": 24,
 "type": "target",
 "position": "left"
@@ -40183,7 +40183,7 @@
 {
 "id": "step-07_target",
 "cx": 185,
-"cy": 864,
+"cy": 900,
 "height": 24,
 "type": "target",
 "position": "left"
@@ -40191,7 +40191,7 @@
 {
 "id": "step-08_source",
 "cx": 185,
-"cy": 998,
+"cy": 1034,
 "height": 40,
 "type": "source",
 "position": "left"
@@ -40199,7 +40199,7 @@
 {
 "id": "step-11_target",
 "cx": 185,
-"cy": 1448,
+"cy": 1484,
 "height": 24,
 "type": "target",
 "position": "left"
@@ -40207,7 +40207,7 @@
 {
 "id": "step-12_source",
 "cx": 185,
-"cy": 1550,
+"cy": 1586,
 "height": 40,
 "type": "source",
 "position": "left"
@@ -40224,7 +40224,7 @@
 {
 "id": "step-09_target",
 "cx": 166,
-"cy": 1158,
+"cy": 1194,
 "height": 24,
 "type": "target",
 "position": "left"
@@ -40241,7 +40241,7 @@
 {
 "id": "step-10_target",
 "cx": 162,
-"cy": 1298,
+"cy": 1334,
 "height": 24,
 "type": "target",
 "position": "left"
@@ -40258,7 +40258,7 @@
 {
 "id": "step-14_target",
 "cx": 175,
-"cy": 1740,
+"cy": 1776,
 "height": 24,
 "type": "target",
 "position": "left"
@@ -40266,7 +40266,7 @@
 {
 "id": "step-15_source",
 "cx": 175,
-"cy": 1874,
+"cy": 1910,
 "height": 40,
 "type": "source",
 "position": "left"
@@ -40282,7 +40282,7 @@
 "targetHandle": "step-01_target",
 "labelBBox": {
 "width": 322,
-"height": 76
+"height": 94
 }
 },
 {
@@ -40290,8 +40290,8 @@
 "sourceHandle": "step-02_source",
 "targetHandle": "step-02_target",
 "labelBBox": {
-"width": 272,
-"height": 42
+"width": 281,
+"height": 60
 }
 },
 {
@@ -40418,13 +40418,13 @@
 "x": 0,
 "y": 0,
 "width": 4433,
-"height": 1953
+"height": 1989
 }
 },
 "bounds": {
 "x": 0,
 "y": 0,
-"width": 4374,
+"width": 4384,
 "height": 1693
 },
 "nodes": [
@@ -40459,7 +40459,7 @@
 "notation": "Container",
 "technology": "Next.js API",
 "kind": "container",
-"x": 1555,
+"x": 1565,
 "y": 758,
 "width": 346,
 "height": 180,
@@ -40496,7 +40496,7 @@
 "notation": "Data store",
 "technology": "PostgreSQL",
 "kind": "database",
-"x": 471,
+"x": 476,
 "y": 1165,
 "width": 356,
 "height": 180,
@@ -40533,7 +40533,7 @@
 ],
 "notation": "System",
 "kind": "system",
-"x": 1521,
+"x": 1531,
 "y": 1165,
 "width": 353,
 "height": 180,
@@ -40568,7 +40568,7 @@
 "notation": "Container",
 "technology": "Claude Code",
 "kind": "container",
-"x": 2182,
+"x": 2192,
 "y": 0,
 "width": 320,
 "height": 180,
@@ -40607,7 +40607,7 @@
 "notation": "Component",
 "technology": "egress-forwarder.mjs — spawned per entitled dispatch inside the webapp dispatcher process, binds 127.0.0.1:0, ppid watchdog",
 "kind": "component",
-"x": 2043,
+"x": 2053,
 "y": 362,
 "width": 597,
 "height": 180,
@@ -40647,7 +40647,7 @@
 "notation": "Component",
 "technology": "iron-proxy v0.65.0-soleur.1 binary (our own build of an unmodified upstream commit, #14436) baked into the app image at /app/bin/egress-injector (pinned digest, cosign-verified and sha256-checked at release build, re-checked in the Dockerfile); spawned by the hook into its process group",
 "kind": "component",
-"x": 2546,
+"x": 2556,
 "y": 758,
 "width": 366,
 "height": 180,
@@ -40687,7 +40687,7 @@
 "notation": "Component",
 "technology": "Node bundle infra/egress-hook.mjs (--max-old-space-size=128), process-group leader, allowlisted env (PATH only); gRPC transform.v1 server over mTLS on a per-session unix socket",
 "kind": "component",
-"x": 3183,
+"x": 3193,
 "y": 1165,
 "width": 370,
 "height": 180,
@@ -40722,7 +40722,7 @@
 "notation": "Data store",
 "technology": "Supabase (approval_request, mig 180)",
 "kind": "database",
-"x": 1985,
+"x": 1995,
 "y": 1155,
 "width": 331,
 "height": 200,
@@ -40757,7 +40757,7 @@
 "notation": "Container",
 "technology": "React, Next.js",
 "kind": "container",
-"x": 1087,
+"x": 1097,
 "y": 1165,
 "width": 324,
 "height": 180,
@@ -40811,19 +40811,19 @@
 "id": "step-01",
 "source": "platform.webapp.api",
 "target": "platform.infra.supabase",
-"label": "Cold dispatch (flag & web access ON): \ncheck_credential_broker_b1_admission RPC \n(B-1 workspace/personnel/repo allowlists \n+ B-11 notice b11-v4)",
+"label": "Cold dispatch (flag & web ON, or flag \nunreadable at mirror 1): \ncheck_credential_broker_b1_admission RPC \n(B-1 workspace/personnel/repo allowlists \n+ B-11 notice b11-v4)",
 "points": [
 [
-1555,
+1565,
 857
 ],
 [
-1229,
+1237,
 874
 ],
 [
-547,
-919
+548,
+918
 ],
 [
 477,
@@ -40838,20 +40838,20 @@
 1109
 ],
 [
-523,
+525,
 1159
 ]
 ],
 "labelBBox": {
 "x": 486,
-"y": 1011,
+"y": 1002,
 "width": 306,
-"height": 68
+"height": 86
 },
 "parent": null,
 "relations": [
 "26o2bw5nwwss1",
-"2xe2ynrbijwi1",
+"2ztn95vs24l6j",
 "8ff82copvnfq"
 ],
 "color": "gray",
@@ -40864,42 +40864,42 @@
 "id": "step-02",
 "source": "platform.infra.supabase",
 "target": "platform.webapp.api",
-"label": "Admit (or closed-set refusal; zero DB \nreads when flag or web access is off)",
+"label": "Admit (or closed-set refusal; zero DB \nreads when the flag reads off, or reads \non with web access off)",
 "points": [
 [
-1545,
-867
+1555,
+866
 ],
 [
-1397,
-886
+1404,
+884
 ],
 [
-1185,
-924
+1188,
+922
 ],
 [
 1013,
 998
 ],
 [
-917,
+919,
 1040
 ],
 [
-821,
+824,
 1108
 ],
 [
-752,
+756,
 1164
 ]
 ],
 "labelBBox": {
-"x": 1022,
-"y": 1028,
-"width": 256,
-"height": 34
+"x": 1023,
+"y": 1019,
+"width": 265,
+"height": 52
 },
 "dir": "back",
 "parent": null,
@@ -40917,36 +40917,36 @@
 "label": "Once admitted: read the repository's \ndefault branch; unknown refuses every \npush of the session (#14893)",
 "points": [
 [
-1713,
+1723,
 938
 ],
 [
-1710,
+1720,
 958
 ],
 [
-1707,
+1717,
 979
 ],
 [
-1706,
+1716,
 998
 ],
 [
-1701,
+1711,
 1050
 ],
 [
-1699,
+1709,
 1107
 ],
 [
-1698,
+1708,
 1154
 ]
 ],
 "labelBBox": {
-"x": 1715,
+"x": 1725,
 "y": 1019,
 "width": 266,
 "height": 52
@@ -40971,24 +40971,24 @@
 "label": "CONNECT github.com:443 with the session \ncredential",
 "points": [
 [
-2342,
+2352,
 180
 ],
 [
-2342,
+2352,
 232
 ],
 [
-2342,
+2352,
 298
 ],
 [
-2342,
+2352,
 352
 ]
 ],
 "labelBBox": {
-"x": 2351,
+"x": 2361,
 "y": 244,
 "width": 298,
 "height": 52
@@ -41011,36 +41011,36 @@
 "label": "Armed inject route: CONNECT to the \ntunnel listener with the router-only \ncredential",
 "points": [
 [
-2308,
+2318,
 542
 ],
 [
-2295,
+2305,
 592
 ],
 [
-2289,
+2299,
 654
 ],
 [
-2321,
+2331,
 698
 ],
 [
-2370,
+2380,
 769
 ],
 [
-2456,
+2466,
 806
 ],
 [
-2536,
+2546,
 826
 ]
 ],
 "labelBBox": {
-"x": 2330,
+"x": 2340,
 "y": 606,
 "width": 259,
 "height": 86
@@ -41063,48 +41063,48 @@
 "label": "Synthetic CONNECT: the hook checks the \nrouter-credential verifier",
 "points": [
 [
-2546,
+2556,
 937
 ],
 [
-2525,
+2535,
 955
 ],
 [
-2507,
+2517,
 975
 ],
 [
-2494,
+2504,
 998
 ],
 [
-2473,
+2483,
 1036
 ],
 [
-2467,
+2477,
 1062
 ],
 [
-2494,
+2504,
 1094
 ],
 [
-2579,
+2589,
 1196
 ],
 [
-2942,
+2952,
 1233
 ],
 [
-3173,
+3183,
 1246
 ]
 ],
 "labelBBox": {
-"x": 2503,
+"x": 2513,
 "y": 1011,
 "width": 298,
 "height": 68
@@ -41127,36 +41127,36 @@
 "label": "The decrypted request",
 "points": [
 [
-2790,
+2800,
 938
 ],
 [
-2833,
+2843,
 999
 ],
 [
-2889,
+2899,
 1072
 ],
 [
-2920,
+2930,
 1094
 ],
 [
-2995,
+3005,
 1148
 ],
 [
-3090,
+3100,
 1186
 ],
 [
-3173,
+3183,
 1210
 ]
 ],
 "labelBBox": {
-"x": 2929,
+"x": 2939,
 "y": 1019,
 "width": 298,
 "height": 52
@@ -41179,48 +41179,48 @@
 "label": "Flag and strict web-access re-reads; for \na write, list-live and consume (or \ncreate-vend), capped at 64 in-flight",
 "points": [
 [
-1911,
+1921,
 873
 ],
 [
-2066,
+2076,
 892
 ],
 [
-2293,
+2303,
 919
 ],
 [
-2491,
+2501,
 938
 ],
 [
-2576,
+2586,
 947
 ],
 [
-3185,
+3195,
 949
 ],
 [
-3254,
+3264,
 998
 ],
 [
-3309,
+3319,
 1037
 ],
 [
-3337,
+3347,
 1107
 ],
 [
-3352,
+3362,
 1165
 ]
 ],
 "labelBBox": {
-"x": 3336,
+"x": 3346,
 "y": 1011,
 "width": 272,
 "height": 68
@@ -41244,36 +41244,36 @@
 "label": "listLive (binding.conversationId + \ncredential-vend), consumeApproval, or \nallowlist-checked canonical \ncreate_vend_approval_request",
 "points": [
 [
-1901,
+1911,
 922
 ],
 [
-1939,
+1949,
 943
 ],
 [
-1977,
+1987,
 968
 ],
 [
-2008,
+2018,
 998
 ],
 [
-2050,
+2060,
 1039
 ],
 [
-2083,
+2093,
 1095
 ],
 [
-2107,
+2117,
 1144
 ]
 ],
 "labelBBox": {
-"x": 2089,
+"x": 2099,
 "y": 1011,
 "width": 266,
 "height": 68
@@ -41293,36 +41293,36 @@
 "label": "On pending createVend: emit Owner WS \napproval_request card \n(vend-card-emit.ts, agentWaiting: \nfalse); on consume: live consumed status",
 "points": [
 [
-1555,
+1565,
 895
 ],
 [
-1494,
+1504,
 919
 ],
 [
-1427,
+1437,
 952
 ],
 [
-1377,
+1387,
 998
 ],
 [
-1332,
+1342,
 1041
 ],
 [
-1300,
+1310,
 1103
 ],
 [
-1280,
+1290,
 1155
 ]
 ],
 "labelBBox": {
-"x": 1386,
+"x": 1396,
 "y": 1011,
 "width": 283,
 "height": 68
@@ -41342,48 +41342,48 @@
 "label": "Answers, inside one revocation budget",
 "points": [
 [
-1901,
+1911,
 873
 ],
 [
-2055,
+2065,
 893
 ],
 [
-2288,
+2298,
 921
 ],
 [
-2491,
+2501,
 938
 ],
 [
-2555,
+2565,
 944
 ],
 [
-3594,
+3604,
 952
 ],
 [
-3638,
+3648,
 998
 ],
 [
-3691,
+3701,
 1054
 ],
 [
-3636,
+3646,
 1114
 ],
 [
-3562,
+3572,
 1161
 ]
 ],
 "labelBBox": {
-"x": 3668,
+"x": 3678,
 "y": 1034,
 "width": 274,
 "height": 20
@@ -41403,36 +41403,36 @@
 "label": "Verdict: CONTINUE with a rewritten \nrequest (inject: the stand-in in \nAuthorization, and for a GraphQL read \nthe hook's own query; forward: no \ncredential) or REJECT (refusal text)",
 "points": [
 [
-2923,
+2933,
 857
 ],
 [
-3273,
+3283,
 873
 ],
 [
-3982,
+3992,
 915
 ],
 [
-4056,
+4066,
 998
 ],
 [
-4209,
+4219,
 1170
 ],
 [
-3805,
+3815,
 1226
 ],
 [
-3553,
+3563,
 1245
 ]
 ],
 "labelBBox": {
-"x": 4099,
+"x": 4109,
 "y": 1002,
 "width": 271,
 "height": 86
@@ -41453,36 +41453,36 @@
 "label": "Stand-in swapped for the token on the \nsession's own paths and POST /graphql, \ninject only; upstream CONNECT with the \nupstream-only credential",
 "points": [
 [
-2550,
+2560,
 548
 ],
 [
-2574,
+2584,
 564
 ],
 [
-2596,
+2606,
 582
 ],
 [
-2615,
+2625,
 602
 ],
 [
-2656,
+2666,
 646
 ],
 [
-2685,
+2695,
 708
 ],
 [
-2703,
+2713,
 759
 ]
 ],
 "labelBBox": {
-"x": 2685,
+"x": 2695,
 "y": 606,
 "width": 288,
 "height": 86
@@ -41506,23 +41506,23 @@
 "label": "CONNECT tunnel",
 "points": [
 [
-2044,
+2054,
 482
 ],
 [
-1497,
+1505,
 542
 ],
 [
-371,
-700
+372,
+699
 ],
 [
 137,
 998
 ],
 [
-24,
+23,
 1144
 ],
 [
@@ -41558,28 +41558,28 @@
 "label": "Re-encrypted request to the inject host",
 "points": [
 [
-1512,
+1522,
 1339
 ],
 [
-1497,
+1507,
 1345
 ],
 [
-1481,
+1491,
 1350
 ],
 [
-1466,
+1476,
 1355
 ],
 [
-1076,
-1474
+1082,
+1475
 ],
 [
-601,
-1547
+603,
+1548
 ],
 [
 350,
@@ -41587,7 +41587,7 @@
 ]
 ],
 "labelBBox": {
-"x": 1233,
+"x": 1241,
 "y": 1421,
 "width": 273,
 "height": 21

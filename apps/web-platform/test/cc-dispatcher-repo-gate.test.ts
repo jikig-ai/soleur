@@ -124,6 +124,7 @@ import {
   __resetDispatcherForTests,
 } from "@/server/cc-dispatcher";
 import { RepoNotReadyError } from "@/server/repo-readiness";
+import { WorkspaceNotReadyError } from "@/server/workspace-not-ready";
 import { parseWSMessage } from "@/lib/ws-zod-schemas";
 import { AgentSessionsPausedError } from "@/server/agent-shim-enforcement";
 import { InstallationNotBoundSessionError } from "@/server/workspace-binding-gate";
@@ -186,7 +187,7 @@ describe("cc-dispatcher repo-readiness gate — dispatch catch (#5394)", () => {
       stubRunnerThrowing(
         new RepoNotReadyError(
           "cloning",
-          "Your repository is still being set up — it'll be ready in a moment.",
+          "Your repository is still being set up — it'll be ready in a moment. Send your message again then.",
         ),
       ),
     );
@@ -206,6 +207,28 @@ describe("cc-dispatcher repo-readiness gate — dispatch catch (#5394)", () => {
     expect(errs).toHaveLength(1);
     expect(errs[0].message).toContain("still being set up");
     expect(errs[0].errorCode).toBeUndefined();
+  });
+
+  // Below WARN the log shipper drops the line, and an unanswered message would leave no trace off the host.
+  it.each([
+    ["old-copy", { kind: "old-copy" } as const, true],
+    ["changed-elsewhere", { kind: "changed-elsewhere", workspaceId: "ws-1" } as const, true],
+    ["db-error", { kind: "db-error" } as const, false],
+  ])("%s: the refusal is logged as a warning without an error object: %s", async (kind, state, warns) => {
+    __setCcRunnerForTests(stubRunnerThrowing(new WorkspaceNotReadyError(state)));
+    await dispatchSoleurGo({
+      persona: "command_center",
+      userId: "u-level",
+      conversationId: "conv-level",
+      userMessage: "hi",
+      currentRouting: { kind: "soleur_go_pending" },
+      sendToClient: vi.fn().mockReturnValue(true),
+      persistActiveWorkflow: vi.fn().mockResolvedValue(undefined),
+    });
+    const lines = (log: typeof mockLogWarn) =>
+      log.mock.calls.map((c) => c[0]).filter((f) => f?.op === "workspace-not-ready-gate" && f.kind === kind);
+    expect([lines(mockLogWarn).length, lines(mockLogInfo).length]).toEqual(warns ? [1, 0] : [0, 1]);
+    expect([...lines(mockLogWarn), ...lines(mockLogInfo)][0]).not.toHaveProperty("err");
   });
 
   it("error → client error carries errorCode=repo_setup_failed + reconnect copy", async () => {

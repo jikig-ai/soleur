@@ -288,7 +288,9 @@ describe("art17_workspace_tree_erasure_incomplete — sibling pager for the work
     expect(logicTypes(block())).toEqual(["all"]);
   });
 
-  it("BOTH emitters tag the shared op: account-delete via the shared literal, disconnect with its own feature", () => {
+  // The third emitter, a leftover copy that a session start cannot delete (#14806), is pinned with its kind in
+  // sentry-workspace-tree-erasure-kinds-op-contract.test.ts.
+  it("account-delete and disconnect tag the shared op: account-delete via the shared literal, disconnect with its own feature", () => {
     // The route is the second emitter; if it tags any other op this rule pages nobody for it.
     const routePath = join(appRoot, "app/api/repo/disconnect/route.ts");
     const route = stripComments(readFileSync(routePath, "utf8"), routePath);

@@ -83,6 +83,8 @@ export const WORKSPACE_TREE_ERASURE_PAUSE_FLAG = "workspace-tree-erasure-reconci
 export const WORKSPACE_TREE_ERASURE_KINDS = [
   "escalation-20d",
   "escalation-28d",
+  // Sent by server/stale-workspace-copy.ts (#14806): a live user's leftover copy, not an account deletion.
+  "leftover-not-deleted",
   "ledger-write-failed",
   "membership-read-failed",
   "pepper-unset",

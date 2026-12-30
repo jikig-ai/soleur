@@ -805,6 +805,7 @@ AFFECTED_PLUGINS_SOLEUR_TEST_GIT_DATA_ROOT_KEY_STATE_ACCOUNT_TEST_SH_PATHS=(
 AFFECTED_PLUGINS_SOLEUR_TEST_R2_CLA_EVIDENCE_MOVE_TEST_SH_PATHS=(
   "plugins/soleur/test/r2-cla-evidence-move.test.sh"
   "scripts/r2-cla-evidence-move.sh"  # SUT: the #13199 P6 soleur-cla-evidence R2 move & provenance wrapper
+  "apps/cla-evidence/scripts/cla-archival-anchor.sh"  # real producer invoked in CE18b for chain-anchor parity (#13779)
   "knowledge-base/engineering/operations/runbooks/r2-soleur-account-move-13199.md"  # real read: CE37 runbook parity
   "apps/cla-evidence/freetsa/cacert.pem"  # real read: offline openssl ts -verify CA
   "apps/cla-evidence/freetsa/tsa.crt"  # real read: offline openssl ts -verify TSA
@@ -5799,6 +5800,7 @@ AFFECTED_SCRIPTS_LINT_ENCRYPTION_POSTURE_PATHS=(
   "apps/web-platform/infra/"
   "apps/web-platform/server/readiness.ts"
   "apps/web-platform/server/byok.ts"
+  "apps/cla-evidence/scripts/cla-archival-anchor.sh"
   "apps/cla-evidence/infra/"
   "infra/"
   "glob:apps/**.tf"
@@ -5972,6 +5974,61 @@ AFFECTED_SCRIPTS_IMAGE_CVE_PUBLIC_CLAIM_GUARD_PATHS=(
   ".claude-plugin/marketplace.json"
   "knowledge-base/marketing/"
   "scripts/image-cve-public-claim-guard.test.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+# ADR-343 §2 C5 whole-surface PQC public-claim & C1 merge-base anti-self-certification guard (#13779).
+AFFECTED_SCRIPTS_PQC_PUBLIC_CLAIM_GUARD_PATHS=(
+  "plugins/soleur/docs/"
+  "docs/legal/"
+  "README.md"
+  "CONTRIBUTING.md"
+  "apps/web-platform/README.md"
+  "apps/web-platform/app/"
+  "apps/web-platform/public/"
+  "apps/web-platform/components/"
+  "apps/web-platform/lib/legal/"
+  "glob:apps/web-platform/lib/*-copy.ts"
+  "apps/web-platform/lib/web-egress-disclosure.ts"
+  "apps/web-platform/lib/messages/"
+  "apps/web-platform/supabase/templates/"
+  "glob:plugins/soleur/skills/*/SKILL.md"
+  "plugins/soleur/agents/"
+  "plugins/soleur/README.md"
+  "plugins/soleur/cursor/INSTRUCTIONS.md"
+  "plugins/soleur/devin/INSTRUCTIONS.md"
+  "plugins/soleur/dsh/INSTRUCTIONS.md"
+  "plugins/soleur/.claude-plugin/plugin.json"
+  "plugins/soleur/.claude-plugin/agents.manifest.json"
+  "plugins/soleur/.antigravity-plugin/plugin.json"
+  "plugins/soleur/.codex-plugin/plugin.json"
+  "plugins/soleur/.cursor-plugin/plugin.json"
+  "plugins/soleur/.devin-plugin/plugin.json"
+  "plugins/soleur/vibe/plugin.json"
+  ".claude-plugin/marketplace.json"
+  ".agents/plugins/marketplace.json"
+  ".cursor-plugin/marketplace.json"
+  "packages/opencode-plugin/package.json"
+  "packages/opencode-plugin/README.md"
+  "packages/dsh-plugin/package.json"
+  "packages/dsh-plugin/README.md"
+  "knowledge-base/marketing/"
+  "knowledge-base/legal/public-security-claim-ledger.md"
+  "scripts/encryption-posture-ledger.json"
+  "scripts/lib/encryption_posture/"
+  "scripts/pqc-public-claim-guard.test.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+# CLA archival SHA-512 chain-anchor CLI & workflow wiring tests (#13779).
+AFFECTED_APPS_CLA_EVIDENCE_SCRIPTS_CLA_ARCHIVAL_ANCHOR_TEST_SH_PATHS=(
+  "apps/cla-evidence/scripts/cla-archival-anchor.sh"
+  "apps/cla-evidence/scripts/cla-archival-anchor.test.sh"
+  ".github/workflows/cla-evidence-timestamp.yml"
+  "scripts/lib/test-affected-paths.sh"
+)
+# Keyward v2 hybrid Ed25519+ML-DSA-65 2027-06-30 deadline probe tests (#13779 / #14965).
+AFFECTED_SCRIPTS_FOLLOWTHROUGHS_KEYWARD_MLDSA_TRIGGER_14965_PATHS=(
+  "scripts/followthroughs/keyward-mldsa-trigger-14965.sh"
+  "scripts/followthroughs/keyward-mldsa-trigger-14965.test.sh"
   "scripts/lib/test-affected-paths.sh"
 )
 

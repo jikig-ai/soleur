@@ -1,6 +1,6 @@
 # Tasks: flush web-1's unsaved work and count what is left (#12870)
 
-Derived from `knowledge-base/project/plans/2026-12-27-feat-web1-worktree-flush-and-unflushed-count-plan.md`,
+Derived from `knowledge-base/project/plans/archive/20261228-222608-2026-12-27-feat-web1-worktree-flush-and-unflushed-count-plan.md`,
 which holds the rulings, guards and acceptance criteria. Plan only: each phase is one pull request and
 starts on the owner's go. No production act runs without the owner's typed go naming the exact command.
 
@@ -33,15 +33,52 @@ starts on the owner's go. No production act runs without the owner's typed go na
 - [ ] 1.9 After the merge: `mint-inngest-bootstrap-tag.yml` cuts the next `vinngest-v*` tag, because `vector.toml` changed; a small PR then
       moves the pin. Until then exactly one row (GuardA, drifted: `vector.toml`) of `cloud-init-inngest-bootstrap.test.sh` is red by design.
 
-## Phase 1b (its own PR): keep unsaved copies across a deploy
+## Phase 1b (two code PRs, then the text PR): keep unsaved copies across a deploy
 
-Needs the owner's go to start and to switch on, and first a CLO ruling on the published text.
+The owner gave the go to start on 2026-12-29. Switching on needs its own typed go. Binding rulings of 2026-12-29:
+`cto-ruling-phase-1b.md` and its amendment `cto-ruling-pr-1b-1.md` beside this file (design, guard contract, alerts) and
+`knowledge-base/legal/audits/2026-12-29-clo-ruling-14806-unsaved-copies-across-deploy.md` (conditions A1 to A11, B1 to B8, R1 to R5, and Addendum 3).
+`cpo-signoff-phase-1b.md` beside this file holds the CPO's conditions for each PR and for switching on.
+They replace the single 60 s check of the first draft. Each task starts with its failing test.
 
-- [ ] 1b.1 Failing test first: a dirty tree, a deploy, and the tree is gone.
-- [ ] 1b.2 In `ci-deploy.sh`, between removing the old app container and starting the new one, rename each
-      copy that PR 1's check calls unsaved or unreadable into the new generation. Cap the check at 60 s;
-      unfinished means move. If the new container fails to start, skip the reap of that generation.
-- [ ] 1b.3 Measure the added swap time. Switch it off when the Phase 4 sweep goes on.
+PR 1b-1, disconnect record and session start:
+
+- [x] 1b.1 Migration: `workspaces.repo_disconnected_at`, set by a trigger when a non-null `repo_url` changes; with its down file (A4). A corrected
+      address of the same repository sets nothing (S1). Cleared at account deletion where no member is left.
+- [x] 1b.2 Session start deletes a copy older than that time, in both dispatchers. An unreadable time (S3), or times too
+      close to order (S2, 10 minutes), deletes nothing and is reported (A4).
+- [x] 1b.2a In the same PR: the five published sentences, their mirrors and hashes, and the PA-17 register paragraph (CLO follow-up).
+- 1b.3 moved to PR 1b-2 (CTO ruling Q11).
+
+PR 1b-2 (#14944), the carry step, merged with `WORKTREE_CARRY_UNSAVED` absent. First 1b.5 below, then:
+
+- [ ] 1b.6 Dirty tree, deploy, tree gone: kept as the "off" case. The setting's parser table (A1).
+- [ ] 1b.7 `worktree-carry.ts`: one verdict per copy in a file, pre-check and recheck, no per-copy log row (A3, A4, A9, A11).
+- [ ] 1b.8 The root helper: tombstones, marks, moves (A2, A3, A6, A8).
+- [ ] 1b.9 The reap keeps marked copies; a failed marking skips the reap (A1, A6).
+- [ ] 1b.10 Order in the swap; a failed start keeps the generation (A5, A7).
+- [ ] 1b.11 A moved copy is erased by the reconciler after a deletion on another host (A5).
+- [ ] 1b.3 Session start fast-forwards a carried copy to the store with `--ff-only --no-overwrite-ignore --no-autostash`; refused or
+      diverged shows the stale-work card and alerts; level, ahead or nothing stored shows nothing (CPO conditions 6 and 7).
+- [ ] 1b.12 First-carried date, last use, and the 30-day alert (A10).
+- [ ] 1b.13 No id or path in any log; the unfinished-check alert (A9, A11).
+- [ ] 1b.14 ADR-358 and ADR-068 amendments, and the runbook.
+- [ ] 1b.14a The five changes of the CLO follow-up (section 4 of the audit's addendum): `carry-pending*` counts only in the deploy that wrote
+      it; a proven leftover goes despite `backup-pending`; `overlay-pending-*` not copied; verdict files deleted after use; S1 and S2
+      apply to the deploy verdict `disconnected`. The 6-hourly loop also asks whether a carried copy's owner is gone.
+- [ ] 1b.14b PA-2 register text, with the "Working files" paragraph.
+- [ ] 1b.14c Amended rows of tasks 7 to 13 and guard rows 17 to 24 in `cto-ruling-pr-1b-1.md` (log classes, `carry_setting_dropped`, `carry-stranded`).
+- [ ] 1b.14d CLO answers before merge: a doubtful copy proven saved may be deleted; the register sentence on the 8-character prefix;
+      whether a setting that vanishes after `true` should keep copies.
+
+Before switching on:
+
+- [x] 1b.15 The CLO confirmed: `report` may run before the text is live, under R1 to R5; register lines in the audit's addendum.
+- [ ] 1b.16 Text PR with the CLO's wording, after a deploy with PR 1b-1 has completed on every serving host (B2 to B4, B7).
+- [ ] 1b.17 Owner's typed go for `report`; one real deploy observed. Then a separate typed go for `true`. Switch it off when Phase 4 has taken over (B5). Rolling `ci-deploy.sh` back counts as switching off (B8). #14949 and #14950 close before `true`.
+
+Housekeeping, its own PR at any time (1b.4 and the rest of the P3 list on #12870); 1b.5 goes first in PR 1b-2:
+
 - [ ] 1b.4 Messages of the count that promise too much (verification pass of PR 1, all P3):
       a. `flush_count_next UNKNOWN` and the ADR-358 row: `root_missing` has no log line of its own and `generation_unrecognised` names no
          entry. Give `root_missing` its own row ("a defect in `ci-deploy.sh`") and log the type of an unrecognised entry.

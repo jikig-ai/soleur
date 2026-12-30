@@ -519,6 +519,9 @@ const ROWS: ConformanceRow[] = [
     consumedInject(1, restAction(), PR_BODY),
     createdPending(2, restAction(), { afterUsedApproval: true }),
   ]),
+  row("13b", "a used row and a later card that expired: the use is still known (mig 214)", [], one(restWrite(), { rows: [{ status: "consumed", action: restAction() }, { status: "expired", action: restAction() }] }), [
+    createdPending(3, restAction(), { afterUsedApproval: true }),
+  ]),
   row("14", "a pending row already exists", [], one(restWrite(), { rows: [{ status: "pending", action: restAction() }] }), [
     {
       ...baseline("pending"),

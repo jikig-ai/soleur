@@ -135,6 +135,9 @@ merge-queue-dequeue.md's step 3 re-arm and settle-then-admin-merge.md's step 2 r
 re-arm instructions printed by sync-pr-behind.sh and merge-queue-jump.sh point here; it is the only copy. Never
 assign `H` or `EV` by hand: only the statement sets them.
 
+First read whether an operator hold or merge order stands ([unattended-waits.md](../../ship/references/unattended-waits.md),
+"Before any arm"). The check itself does not see one; while one stands, do not run it.
+
 Not covered: first-party bots arm or merge their own PRs with no evidence check:
 `.github/scripts/bump-inngest-bootstrap-pin.sh` (`gh pr merge … --auto`, `enqueuePullRequest`),
 `.github/actions/bot-pr-with-synthetic-checks/action.yml` (`gh_app pr merge … --auto`),
