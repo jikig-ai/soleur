@@ -74,7 +74,7 @@ Form B fence with leading `# comment` lines strips comments and keeps real comma
 Form B — bold-wrapped `**Expected output:**` line
 Form B — fenced code block following prose key
 Form B — prose `Expected output:` line
-G1 the number of plans declaring credentials_required equals the baseline
+G1 the plans declaring credentials_required are exactly the listed ones
 Guard 1: a static rule set without the pin check accepts an unpinned script
 Guard 1: a verify that skips the freeze comparison lets an edited command through as OK
 Guard 2: a classify that ignores sandbox health reports PASSED over a broken sandbox
