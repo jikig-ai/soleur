@@ -192,7 +192,8 @@ if [[ "${!big_v:-}" == "1" ]]; then
   else
     pad_line='kernel: benign synthesized line padding padding padding padding padding padding padding padding pad'
   fi
-  yes "$pad_line" | head -n 40000
+  # A GitHub runner ignores SIGPIPE, so `yes` prints "Broken pipe" when `head` closes; the readers merge stderr (#13060).
+  yes "$pad_line" 2>/dev/null | head -n 40000
 fi
 if [[ -n "${!out_v+x}" ]]; then
   reps="${!rep_v:-1}"
