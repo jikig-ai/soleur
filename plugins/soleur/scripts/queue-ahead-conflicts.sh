@@ -18,6 +18,8 @@
 # branch's root .gitattributes does count, with every merge driver taken out: a file it marks `-merge`, `binary` or `merge=binary` conflicts
 # whenever both sides change it. Not seen: the same lines in a nested .gitattributes, a conflict
 # that needs several entries together, and one that appears only after the squash because the base branch changed a line and changed it back.
+# Also not seen: an entry printed as `blocked` can still merge and remove this PR, if another entry ahead of it first removes its conflict with
+# the base branch. That takes an entry made after the other one that stands ahead of it, for example after a queue jump.
 #
 # READ-ONLY for the caller: it writes fetched objects and the remote-tracking ref of the base branch, and no other ref, no FETCH_HEAD, no
 # working tree, no index. File names are untrusted PR data: git escapes control characters in them, and they are printed, never executed.
@@ -35,7 +37,7 @@ One line per member, nothing for a clean pair:
   blocked ahead=#<n>
 stacked: the two share a commit that is not on the base branch, or a shallow clone cannot show that it is.
 unreadable: an object or merge base could not be read, or a shallow clone cuts the history between the two (git fetch --no-tags --unshallow origin).
-blocked: the entry conflicts with the base branch itself, so it cannot merge and cannot remove this PR; it counts as checked.
+blocked: the entry conflicts with the base branch itself, so while that conflict stands it cannot merge and cannot remove this PR; it counts as checked.
 Last line, always exactly one, and the only authority (a run without it is unknown, whatever its exit code):
   queue-ahead: state=<clean|conflict|unknown|no-queue> pr=<n> listed=<members to compare> checked=<members with a verdict>
 A run that could compare nothing says, before listed=0 checked=0, reason=
@@ -98,7 +100,7 @@ while IFS=$'\t' read -r f1 f2 f3 f4 f5 f6 f7; do
   if [[ -z "$CAND" && "$own" != - ]] && (( 10#$f2 > 10#$own )); then continue; fi
   nums+=("$f1"); oids+=("$f3"); etas+=("$f4")
 done <<<"$rows"
-[[ -n "$state" ]] || whole parse
+[[ -n "$state" ]] || whole parse   # a here-string that cannot be created skips the loop; an empty answer is one empty row, refused inside it
 [[ "$state" == OPEN ]] || whole not-open
 [[ "$own" == - || "$queue" == yes ]] || whole parse
 # No network call to origin starts after 55 s, so that the last line is printed within a caller's usual two minutes.

@@ -42,7 +42,7 @@ N=<pr-number>; bash "${CLAUDE_PLUGIN_ROOT}/scripts/queue-ahead-conflicts.sh" "$N
 
 The last line (`queue-ahead: state=…`) is the answer. Without it the state is unknown, whatever the exit code; `conflict` lines printed before a run was cut off still count.
 
-- `clean` or `no-queue`: continue. A `blocked ahead=` line needs nothing from this PR: that entry conflicts with the base branch itself, so it cannot merge before its own session repairs it.
+- `clean` or `no-queue`: continue. A `blocked ahead=` line needs nothing from this PR: that entry conflicts with the base branch itself, so it cannot merge while that conflict stands.
 - `unknown`: run it once more, except for `reason=stacked`, which does not change. In a shallow clone (`git rev-parse --is-shallow-repository` prints `true`), run `git fetch --unshallow origin` first, then run it again for `stacked` too. If it stays unknown, give its `reason=` (or "cut off") in the status message, never call it clean, and continue. It never blocks arming and is never a reason to leave the queue. One exception: `reason=not-open` means stop, there is nothing to arm; if the PR is `MERGED`, go on with the post-merge steps.
 - `conflict` with a `base=` line: the PR conflicts with its own base branch. Not queued: merge `origin/<base>` first (merge-pr §3.1; a conflict you resolve by hand needs `soleur:review`), then run the check again. Queued: follow the next section from its step 1. Until then, entries that already contain that change are named too.
 - `conflict` with `ahead=` lines only:
@@ -56,7 +56,7 @@ The last line (`queue-ahead: state=…`) is the answer. Without it the state is 
 
 The second check and steps 4 and 5 assume that the base branch is `main`.
 
-**Not seen:** entries that conflict only in combination, a conflict that shows only after the squash because `main` changed a line and changed it back, merge rules in a nested `.gitattributes`, an entry that joins or moves ahead later, and a break without a text conflict (PR 14582 failed a list test after another PR had added a file).
+**Not seen:** entries that conflict only in combination, a conflict that shows only after the squash because `main` changed a line and changed it back, merge rules in a nested `.gitattributes`, an entry that joins or moves ahead later, an entry printed as `blocked` whose conflict with the base branch another entry ahead of it removes first (it can then merge and remove this PR), and a break without a text conflict (PR 14582 failed a list test after another PR had added a file).
 
 ## Queued and projected to conflict with main
 
