@@ -32,7 +32,7 @@ Issue: `#14942` (Draft PR `#14963`)
 - [x] **T2.5** Adapt `plugins/soleur/skills/ship/references/epic-close-sweep.md` (lines `20`, `30–31`, `52–54`):
   - Place refusal/non-zero/non-array handling inside numbered item `1.` (before `2.`): incomplete body hint + mandatory `epic-close sweep inconclusive for PR #<PR>: closing issue links can't be read in this session` disclosure (including when the body read fails); narrow `## If not triggered` (`:52–54`) so refusal never skips silently; keep file free of `${CLAUDE_PLUGIN_ROOT}/`.
 - [x] **T2.6** Adapt `plugins/soleur/skills/review/SKILL.md` (line `1420`):
-  - Add explicit refusal/unverified closing-field branch linking `[closing-field-assert.md](../ship/references/closing-field-assert.md)` (forbid certifying clean from prose or `auto-close-scan.sh`, require explicit unverified disclosure for operator verification on GitHub before merge, keep blocking defect for visible body/commit traps).
+  - Add explicit refusal/unverified closing-field branch linking `[closing-field-assert.md](../../ship/references/closing-field-assert.md)` (forbid certifying clean from prose or `auto-close-scan.sh`, require explicit unverified disclosure for operator verification on GitHub before merge, keep blocking defect for visible body/commit traps).
   - Trim redundant PR `#8242` anecdote repetition on line `1420` while keeping every condition and `cq-assert-anchor-not-bare-token` intact so `wc -c <= 475,800` (>=121 B headroom).
 
 ## Phase 3: `feature-orchestrator.mjs` Adaptation (CTO T2 + SpecFlow & Deepen Security Fixes)
