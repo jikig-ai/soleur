@@ -5,7 +5,7 @@
 - Plan file: knowledge-base/project/plans/2026-12-30-fix-concierge-long-pdf-chapters-reach-founders-plan.md
 - Status: complete
 - run_health_dir: .soleur/runs/feat-one-shot-14980-long-pdf-chapters-20261230T170127Z
-- cto_spawns=1
+- cto_spawns=2 (the second one ruled T22; further questions go to it as follow-ups)
 
 run_health_dir: .soleur/runs/feat-one-shot-14980-long-pdf-chapters-20261230T170127Z
 

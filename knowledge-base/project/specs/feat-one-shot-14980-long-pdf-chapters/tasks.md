@@ -26,7 +26,7 @@ Run single test files only, from `apps/web-platform`: `./node_modules/.bin/vites
 
 - [ ] 3.1 `toPdfjsData` copies, for both input types (S14)
 - [ ] 3.2 `extractPdfText`: `maxBytes`, a page range is cut, `lastPage`, `lastPagePartial` (S13)
-- [ ] 3.3 Outline builder: the rules of Phase 3 item 4 (S12)
+- [ ] 3.3 Outline builder: the rules of Phase 3 item 4, with ruling T22 for stray entries (S12)
 - [ ] 3.4 Deadline checked after the opening, after `getOutline` and after every lookup (S12, controlled clock)
 
 ## 4. Resolver

@@ -96,7 +96,7 @@ Eleven real PDFs, in the scratchpad, never committed. "Largest part" is what one
 | FERC report (US government) | 10.5 | 150 | 426,087 | refused: one stray entry | no parts | no parts, as it should be |
 
 With the new rules no range runs backwards, no page after the first entry is left out, and no part is over 300,000 characters. The last column comes
-from a throwaway copy of the rules in Python; the work phase repeats it with the real code (AC 6).
+from a throwaway copy of the rules in Python; the work phase repeats it with the real code (AC 6). The Dietary row changes with ruling T22, which came later (19 top-level entries, not 20), and is measured again.
 
 - **Tokens.** 40,000 characters are 12,970 to 13,696 tokens (three books, real counts), so about 3 characters each. 300,000 characters are about 100,000
   tokens. The model's window is 1,000,000. At list price that part costs about $0.25 to send once. The usual part is 9,000 to 105,000 characters: $0.01 to $0.09.
@@ -148,7 +148,7 @@ from a throwaway copy of the rules in Python; the work phase repeats it with the
 
 ## Decisions
 
-Technical rulings T1 to T21 by the CTO agent and L1 to L3 by the CLO agent, 2026-12-30. Full rows: `knowledge-base/project/specs/feat-one-shot-14980-long-pdf-chapters/decision-challenges.md`.
+Technical rulings T1 to T22 by the CTO agent and L1 to L3 by the CLO agent, 2026-12-30. Full rows: `knowledge-base/project/specs/feat-one-shot-14980-long-pdf-chapters/decision-challenges.md`.
 
 | Question | Decision | Why |
 |---|---|---|
@@ -223,8 +223,11 @@ Technical rulings T1 to T21 by the CTO agent and L1 to L3 by the CLO agent, 2026
 3. Its result gets `lastPage` (the last page with text in it) and `lastPagePartial`.
 4. `extractPdfOutline` builds the list by these rules:
    - A top-level entry without a page takes the page of its first sub-entry that has one. If there is none, the whole table of contents is refused, as today.
-   - When an entry points further back than the one before it, one of the two is stray. If the new one still fits behind the entry before that, the earlier one is dropped, otherwise the new one. So a stray first entry does not cost the
-     chapters, and the lists of figures and tables at the end of the Dietary Guidelines go. (Keeping the longest rising run was tried: on that book it kept the figures and lost the chapters.)
+   - When an entry points further back than the one before it, one of the two is stray (ruled, T22). The earlier one is dropped only when it stands directly before the new one (nothing was dropped between them) and the new one fits behind the
+     entry before that, or is the first. Otherwise the new one is dropped.
+   - The table of contents is refused with its own reason, `outline_out_of_order`, when the dropped entries look like the real chapters: an unbroken run of dropped entries, on 3 or more different pages (`MIN_OUTLINE_ENTRIES`), that lies
+     as a whole between two neighbouring kept entries or before the first kept one. The same function handles sub-entries; there the entry is divided by pages instead of a refusal.
+   - The number of dropped entries is in the `long-pdf` log line, also when the table of contents is used.
    - Entries on the same page become one, with both titles.
    - The last entry must start in the second half of the PDF (today: the last fifth). Fewer than 3 entries: refused, as today. More than 150: refused as `outline_too_long`.
    - Then, longest first, until none has more than 40 pages of its own: replace the entry by its sub-entries if they fit in 150. Otherwise divide it into equal parts by pages: `NOTES (part 2 of 3)`. When fewer places are left than needed, it gets
@@ -436,7 +439,7 @@ failure_modes:
     detection: "Sentry op chapter-slice-<class> or chapter-readfile-*"
     alert_route: "Sentry issue"
   - mode: "a PDF is long but its table of contents is not usable"
-    detection: "log line `long-pdf` (level warn) from the resolver: pages, megabytes, outcome chapters or the reason (no_outline, outline_too_shallow, outline_too_long, timeout, parse_error)"
+    detection: "log line `long-pdf` (level warn) from the resolver: pages, megabytes, outcome chapters or the reason (no_outline, outline_too_shallow, outline_too_long, outline_out_of_order, timeout, parse_error), entries dropped"
     alert_route: "none: expected for many files; read in Better Stack"
   - mode: "a part is still cut"
     detection: "`chapter-turn` with cut true"
@@ -574,7 +577,7 @@ Checked by reading, with the CLO (see Legal).
 | Plan item | User words cited (verbatim quote) | Verdict |
 |-----------|-----------------------------------|---------|
 | Phases 1, 3 to 6, 8 and their files | asks 1 to 9 | asked |
-| Phase 2 (founder's key, cost record) | "this PR makes all of these reachable for founders for the first time" | inferred, justification: without it the merge would make a published legal text untrue (CLO, L1); ruled into this PR (T13) |
+| Phase 2 (founder's key, cost record) | "this PR makes all of these reachable for founders for the first time" | inferred, justification: without it the merge would make a published legal text untrue (CLO, L1); ruled into this PR (T13). Put to the operator on 2026-12-30, who chose "Founder's key, in this PR" (M1) |
 | Rules for building the list (Phase 3 item 4) | "the limits you set must rest on those numbers" | asked |
 | Phase 7 (reading the reply, prompt lines) | - | inferred, justification: list numbers are not the book's chapter numbers, so a reply such as "3.0 ..." picks the wrong text on real books; condition of ruling T8 |
 | Label with title and pages | "Decide each in the plan" (labels the model writes itself) | asked |
@@ -598,7 +601,7 @@ Checked by reading, with the CLO (see Legal).
 - [ ] AC 3. No first message ends with a question about which chapter, with `internal_error` or with a text of ours, because of the pick, the read or a deleted file (S9, S11).
 - [ ] AC 4. Every prompt with a cut text states the pages it has (S3, S5). A PDF that fits gives the same prompt as before (S6).
 - [ ] AC 5. The leader: over 24 MB and over 150 pages gives `too_many_pages`; all other leader results are unchanged (S10).
-- [ ] AC 6. The eleven books again, with the real code: no range backwards, no page left out after the first entry, FCIC and FERC refused, no part over 300,000 characters. Table in the PR.
+- [ ] AC 6. The eleven books again, with the real code: no range backwards, no page left out after the first entry, FCIC and FERC refused, no part over 300,000 characters. The Dietary Guidelines keep all 14 entries from "Table of Contents" to "Appendix 3", and the number of dropped entries is reported for each book. Table in the PR.
 - [ ] AC 7. `git grep -n "fullExtractedText" -- apps/web-platform/server` finds nothing.
 - [ ] AC 8. `./node_modules/.bin/tsc --noEmit` in `apps/web-platform` is clean, and the test files listed above pass locally. CI is the test gate.
 - [ ] AC 9. The measurement is done and meets all seven points of the bar. The PR has the table, the money spent, what the founder pays for a pick and for a part, the later start of the answer, and what could not be measured.
@@ -635,6 +638,9 @@ Unit:
 - S12. Outline builder, with the expected list for each row:
   - same page; entry without a page; entry without a page whose sub-entries have none (refused);
   - a stray entry first (400, then 10 to 380, 450, 470), in the middle and at the end; a list of figures after the chapters;
+  - 500 pages, real = 10, 50, 100, 150, 200, 250, 300, 380, 450, 470 (T22): 400, 410, then real: `outline_out_of_order`; 10, 50, 400, 410, then 100 to 470: `outline_out_of_order`; 10, 50, 100, 150, 20, 30, 200 to 470: the real list, 2 dropped;
+    10, 50, 1, 100, 1, 1, 150, 200, 300, 450: all but the 1s, 3 dropped; real, then 12, 60, 120, 210, 320, 455, 480: real plus 480, and **470 stays**; real, then 205, 210, 220: refused (the accepted cost);
+    7, 11, 9, 179, 375: 11 dropped, 9 kept; two strays among sub-entries: that entry is divided by pages, the rest of the list is unchanged;
   - 0.798 (accepted) and 0.4 (refused); 151 top-level entries (`outline_too_long`);
   - sub-entries, also a second level; pages before the first sub-entry; a range with the next start page, which does not count towards the 40; titles with the parent's title, together at most 256 characters;
   - parts; longest first when room is short; fewer places than parts needed; sub-entries that cannot fit are not looked up (count the lookups);
