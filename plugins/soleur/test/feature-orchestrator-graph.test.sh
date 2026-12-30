@@ -63,7 +63,7 @@ if [[ "$1" == "pr" && "$2" == "view" ]]; then
     graph_hash=$(sha256sum "${FEATURE_ORCHESTRATOR_STATE_ROOT}/${run_id}/approved-graph.json" | awk '{print $1}')
   fi
   body="feature-orchestrator run: ${run_id}\\nnode: ${node_id}\\ngraph sha256: ${graph_hash}"
-  printf '{"number":%s,"url":"https://github.com/example/repo/pull/%s","state":"%s","mergedAt":%s,"mergeCommit":%s,"headRefName":"%s","baseRefName":"main","headRefOid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","body":"%s","changedFiles":%s,"closingIssuesReferences":[],"isCrossRepository":false,"files":%s}
+  printf '{"number":%s,"url":"https://github.com/example/repo/pull/%s","state":"%s","mergedAt":%s,"mergeCommit":%s,"headRefName":"%s","baseRefName":"main","headRefOid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","body":"%s","changedFiles":%s,"isCrossRepository":false,"files":%s}
 ' "$num" "$num" "$state" "$merged_json" "$merge_json" "$branch" "$body" "$count" "$files"
   exit 0
 fi
@@ -2751,7 +2751,7 @@ if len(args)>=2 and args[0]=="pr" and args[1]=="view":
     graph_hash=hashlib.sha256(open(graph_file,"rb").read()).hexdigest()
     body=f"feature-orchestrator run: {config['run_id']}\\nnode: a\\ngraph sha256: {graph_hash}"
     files=[{"path":config["changed_path"]}]
-    emit({"number":config["pr"],"url":f"https://github.com/example/repo/pull/{config['pr']}","state":"MERGED","mergedAt":"2026-11-28T00:00:00Z","mergeCommit":{"oid":config["merge_sha"]},"headRefName":config["branch"],"baseRefName":"main","headRefOid":config["head_sha"],"body":body,"changedFiles":1,"closingIssuesReferences":[],"isCrossRepository":False,"files":files})
+    emit({"number":config["pr"],"url":f"https://github.com/example/repo/pull/{config['pr']}","state":"MERGED","mergedAt":"2026-11-28T00:00:00Z","mergeCommit":{"oid":config["merge_sha"]},"headRefName":config["branch"],"baseRefName":"main","headRefOid":config["head_sha"],"body":body,"changedFiles":1,"isCrossRepository":False,"files":files})
 elif args == ["api","repos/:owner/:repo"]:
     emit({"full_name":"example/repo","default_branch":"main"})
 elif args == ["api",f"repos/:owner/:repo/compare/{config['merge_sha']}...main"]:
@@ -3495,28 +3495,46 @@ done
 
 echo "=== T77: closingIssuesReferences is queried separately when merged+issue, validates shape/same-repo, and fails closed on refusal ==="
 python3 - <<'PY77' "$CLI" "$FIXTURES/valid.json" "$STATE" "$SUITE_TMP" >"$SUITE_TMP/t77-matrix.out"
-import hashlib,json,os,stat,subprocess,sys
+import hashlib,json,os,signal,stat,subprocess,sys
 controller,fixture,state_root,tmp=sys.argv[1:5]
 merge_sha='0123456789abcdef0123456789abcdef01234567'
 head_sha='aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
 control_hash=hashlib.sha256(b'test-control-secret').hexdigest()
 issue_url='https://github.com/example/repo/issues/555'
 
+tally_stub=os.path.join(tmp,'mock-tally-t77.sh')
+with open(tally_stub,'w') as out:
+    out.write('#!/usr/bin/env bash\necho "tally: seats=0 ci_cycles=0 fix_rounds=0 agent_rounds=0 ci_wall_s=unmeasured"\n')
+os.chmod(tally_stub,os.stat(tally_stub).st_mode|stat.S_IXUSR|stat.S_IXGRP|stat.S_IXOTH)
+
 mock_path=os.path.join(tmp,'mock-gh-t77')
 mock_source='''#!/usr/bin/env python3
-import hashlib,json,os,sys
+import hashlib,json,os,signal,sys
 config=json.load(open(os.environ["T77_CONFIG"]))
 args=sys.argv[1:]
 joined=" ".join(args)
 def emit(payload):
     print(json.dumps(payload))
-if len(args)>=2 and args[0]=="pr" and args[1]=="view":
+if len(args)>=3 and args[0]=="pr" and args[1]=="view":
+    if args[2]!=str(config["pr"]):
+        print("WRONG_PR_ARG: "+joined,file=sys.stderr)
+        sys.exit(64)
     fields=[]
-    for i,tok in enumerate(args):
+    i=3
+    while i<len(args):
+        tok=args[i]
         if tok=="--json" and i+1<len(args):
             fields.extend([f.strip() for f in args[i+1].split(",") if f.strip()])
+            i+=2
         elif tok.startswith("--json="):
             fields.extend([f.strip() for f in tok.split("=",1)[1].split(",") if f.strip()])
+            i+=1
+        else:
+            print("UNEXPECTED_PR_VIEW_FLAG: "+joined,file=sys.stderr)
+            sys.exit(64)
+    if not fields:
+        print("MISSING_JSON_FLAG: "+joined,file=sys.stderr)
+        sys.exit(64)
     with open(config["pr_view_log_path"],"a") as logf:
         logf.write(json.dumps(fields)+"\\n")
     if "closingIssuesReferences" in fields and len(fields)>1:
@@ -3526,21 +3544,45 @@ if len(args)>=2 and args[0]=="pr" and args[1]=="view":
         mode=config.get("closing_mode","ok")
         if mode=="ok":
             emit({"closingIssuesReferences":[{"number":555,"url":"https://github.com/example/repo/issues/555"}]})
+        elif mode=="ok-repo-no-url":
+            emit({"closingIssuesReferences":[{"number":555,"repository":{"owner":{"login":"example"},"name":"repo"}}]})
         elif mode=="empty":
             emit({"closingIssuesReferences":[]})
         elif mode=="cross-repo":
             emit({"closingIssuesReferences":[{"number":555,"url":"https://github.com/attacker/other-repo/issues/555"}]})
+        elif mode=="non-github-url":
+            emit({"closingIssuesReferences":[{"number":555,"url":"https://evil.example/example/repo/issues/555"}]})
+        elif mode=="bare-number-no-repo":
+            emit({"closingIssuesReferences":[{"number":555}]})
+        elif mode=="cross-repo-no-url":
+            emit({"closingIssuesReferences":[{"number":555,"repository":{"owner":{"login":"attacker"},"name":"other-repo"}}]})
         elif mode=="refused":
             print("This query asks for something Soleur does not allow through GraphQL.",file=sys.stderr)
             sys.exit(1)
+        elif mode=="sigkill":
+            os.kill(os.getpid(), signal.SIGKILL)
         elif mode=="not-json":
             print("not-json")
         elif mode=="empty-obj":
             print("{}")
+        elif mode=="top-array":
+            print("[]")
         elif mode=="null-field":
             print('{"closingIssuesReferences":null}')
         elif mode=="null-element":
             print('{"closingIssuesReferences":[null]}')
+        elif mode=="array-element":
+            print('{"closingIssuesReferences":[[]]}')
+        elif mode=="empty-item":
+            print('{"closingIssuesReferences":[{}]}')
+        elif mode=="empty-url-item":
+            print('{"closingIssuesReferences":[{"number":555,"url":""}]}')
+        elif mode=="numeric-url-item":
+            print('{"closingIssuesReferences":[{"number":555,"url":123}]}')
+        elif mode=="string-number-item":
+            print('{"closingIssuesReferences":[{"number":"555"}]}')
+        elif mode=="bool-number-item":
+            print('{"closingIssuesReferences":[{"number":true}]}')
         else:
             print("unknown closing_mode: "+mode,file=sys.stderr)
             sys.exit(1)
@@ -3590,7 +3632,7 @@ def output_json(result):
 
 def cli(args,config_file=None):
     env=os.environ.copy()
-    env.update({'FEATURE_ORCHESTRATOR_CONTROL_SECRET':'test-control-secret','FEATURE_ORCHESTRATOR_GH_BIN':mock_path,'FEATURE_ORCHESTRATOR_STATE_ROOT':state_root})
+    env.update({'FEATURE_ORCHESTRATOR_CONTROL_SECRET':'test-control-secret','FEATURE_ORCHESTRATOR_GH_BIN':mock_path,'FEATURE_ORCHESTRATOR_STATE_ROOT':state_root,'FEATURE_ORCHESTRATOR_TALLY_SCRIPT':tally_stub})
     if config_file: env['T77_CONFIG']=config_file
     return subprocess.run(['node',controller,*args],env=env,text=True,capture_output=True)
 
@@ -3632,7 +3674,7 @@ def setup_case(case,index,node_issue=issue_url,terminal_state='complete',changed
     config_path=os.path.join(tmp,f't77-{case}-config.json')
     return run_id,pr,receipt_path,postmerge_path,config,config_path,log_path
 
-# Scenario 6: node.issue is null -> skips closing query, succeeds even when broker refuses closingIssuesReferences
+# Scenario 6: node.issue is null -> skips closing query (exact 1 pr view), succeeds even when broker refuses
 run_id,pr,rp,pp,cfg,cp,lp=setup_case('no-issue',0,node_issue=None)
 cfg['closing_mode']='refused'
 open(cp,'w').write(json.dumps(cfg))
@@ -3641,42 +3683,46 @@ require_ok(res,'no-issue record')
 p=output_json(res)
 log=read_pr_view_log(lp)
 assert p['state']=='complete' and p['evidence']['class']=='success',p
-assert len(log)>=1 and all('closingIssuesReferences' not in row for row in log),log
+assert len(log)==1 and 'closingIssuesReferences' not in log[0],log
 
-# Scenario 7: node.issue matches closingIssuesReferences in separate call -> complete
-run_id,pr,rp,pp,cfg,cp,lp=setup_case('issue-ok',1)
-cfg['closing_mode']='ok'
-open(cp,'w').write(json.dumps(cfg))
-res=cli(['record-receipt','--run',run_id,'--node','a','--receipt',rp,'--postmerge-artifact',pp,'--pr',str(pr)],cp)
-require_ok(res,'issue-ok record')
-p=output_json(res)
-log=read_pr_view_log(lp)
-assert p['state']=='complete' and p['evidence']['class']=='success',p
-assert any(row==['closingIssuesReferences'] for row in log) and all(row==['closingIssuesReferences'] or 'closingIssuesReferences' not in row for row in log),log
-
-# Scenario 8a & 8b: valid empty [] and cross-repo URL spoof -> pr-does-not-close-child-issue (malformed-evidence)
-for idx,mode in [(2,'empty'),(3,'cross-repo')]:
-    run_id,pr,rp,pp,cfg,cp,lp=setup_case(f'mismatch-{mode}',idx)
+# Scenario 7a & 7b: node.issue matches closingIssuesReferences (URL match + URL-absent same-repo match) in separate call (exact 2 pr views)
+for idx,mode in [(1,'ok'),(2,'ok-repo-no-url')]:
+    run_id,pr,rp,pp,cfg,cp,lp=setup_case(f'issue-{mode}',idx)
     cfg['closing_mode']=mode
     open(cp,'w').write(json.dumps(cfg))
     res=cli(['record-receipt','--run',run_id,'--node','a','--receipt',rp,'--postmerge-artifact',pp,'--pr',str(pr)],cp)
     require_ok(res,f'{mode} record')
     p=output_json(res)
+    log=read_pr_view_log(lp)
+    assert p['state']=='complete' and p['evidence']['class']=='success',(mode,p)
+    assert len(log)==2 and 'closingIssuesReferences' not in log[0] and log[1]==['closingIssuesReferences'],(mode,log)
+
+# Scenarios 8, 9, 11, 13: reuse one non-terminal run across mismatch/spoof, transport/malformed, ending in ok recovery
+run_id,pr,rp,pp,cfg,cp,lp=setup_case('unaccounted-matrix',3)
+for mode in ['empty','cross-repo','non-github-url','bare-number-no-repo','cross-repo-no-url']:
+    if os.path.exists(lp): os.unlink(lp)
+    cfg['closing_mode']=mode
+    open(cp,'w').write(json.dumps(cfg))
+    res=cli(['record-receipt','--run',run_id,'--node','a','--receipt',rp,'--postmerge-artifact',pp,'--pr',str(pr)],cp)
+    require_ok(res,f'mismatch-{mode}')
+    p=output_json(res)
     reasons=p.get('evidence',{}).get('reasons',[])
     assert p['state']=='unaccounted' and p['evidence']['class']=='malformed-evidence',(mode,p)
     assert 'pr-does-not-close-child-issue' in reasons and 'pr-closing-issues-unverified' not in reasons,(mode,reasons)
 
-# Scenario 9 & 13: broker refusal (in-scope) -> transport-failure + pr-closing-issues-unverified, then retry with ok -> complete
-run_id,pr,rp,pp,cfg,cp,lp=setup_case('refused-in-scope',4)
-cfg['closing_mode']='refused'
-open(cp,'w').write(json.dumps(cfg))
-res=cli(['record-receipt','--run',run_id,'--node','a','--receipt',rp,'--postmerge-artifact',pp,'--pr',str(pr)],cp)
-require_ok(res,'refused-in-scope record')
-p=output_json(res)
-reasons=p.get('evidence',{}).get('reasons',[])
-assert p['state']=='unaccounted' and p['evidence']['class']=='transport-failure',p
-assert 'pr-closing-issues-unverified' in reasons and 'pr-does-not-close-child-issue' not in reasons,reasons
+for mode in ['refused','sigkill','not-json','empty-obj','top-array','null-field','null-element','array-element','empty-item','empty-url-item','numeric-url-item','string-number-item','bool-number-item']:
+    if os.path.exists(lp): os.unlink(lp)
+    cfg['closing_mode']=mode
+    open(cp,'w').write(json.dumps(cfg))
+    res=cli(['record-receipt','--run',run_id,'--node','a','--receipt',rp,'--postmerge-artifact',pp,'--pr',str(pr)],cp)
+    require_ok(res,f'unverified-{mode}')
+    p=output_json(res)
+    reasons=p.get('evidence',{}).get('reasons',[])
+    assert p['state']=='unaccounted' and p['evidence']['class']=='transport-failure',(mode,p)
+    assert 'pr-closing-issues-unverified' in reasons and 'pr-does-not-close-child-issue' not in reasons,(mode,reasons)
 
+# Scenario 13: retry recovery from unaccounted -> complete
+if os.path.exists(lp): os.unlink(lp)
 cfg['closing_mode']='ok'
 open(cp,'w').write(json.dumps(cfg))
 res2=cli(['record-receipt','--run',run_id,'--node','a','--receipt',rp,'--postmerge-artifact',pp,'--pr',str(pr)],cp)
@@ -3684,31 +3730,21 @@ require_ok(res2,'retry-recovery record')
 p2=output_json(res2)
 assert p2['state']=='complete' and p2['evidence']['class']=='success',p2
 
-# Scenario 10: broker refusal + out-of-scope file -> verifyScopeContainment still escalates to failed-permanent
-run_id,pr,rp,pp,cfg,cp,lp=setup_case('refused-out-of-scope',5,changed_path='plugins/soleur/skills/unrelated/SKILL.md')
+# Scenario 10: broker refusal + out-of-scope file -> closing query ran AND verifyScopeContainment still escalates to failed-permanent
+run_id,pr,rp,pp,cfg,cp,lp=setup_case('refused-out-of-scope',4,changed_path='plugins/soleur/skills/unrelated/SKILL.md')
 cfg['closing_mode']='refused'
 open(cp,'w').write(json.dumps(cfg))
 res=cli(['record-receipt','--run',run_id,'--node','a','--receipt',rp,'--postmerge-artifact',pp,'--pr',str(pr)],cp)
 require_ok(res,'refused-out-of-scope record')
 p=output_json(res)
+log=read_pr_view_log(lp)
 reasons=p.get('evidence',{}).get('reasons',[])
+assert ['closingIssuesReferences'] in log,log
 assert p['state']=='failed-permanent' and p['evidence']['class']=='negative-state',p
 assert p.get('scope_containment',{}).get('ok') is False and 'scope-containment-violation' in reasons,p
 
-# Scenario 11: malformed JSON / shape -> pr-closing-issues-unverified (transport-failure), no TypeError
-for idx,mode in [(6,'not-json'),(7,'empty-obj'),(8,'null-field'),(9,'null-element')]:
-    run_id,pr,rp,pp,cfg,cp,lp=setup_case(f'malformed-{mode}',idx)
-    cfg['closing_mode']=mode
-    open(cp,'w').write(json.dumps(cfg))
-    res=cli(['record-receipt','--run',run_id,'--node','a','--receipt',rp,'--postmerge-artifact',pp,'--pr',str(pr)],cp)
-    require_ok(res,f'{mode} record')
-    p=output_json(res)
-    reasons=p.get('evidence',{}).get('reasons',[])
-    assert p['state']=='unaccounted' and p['evidence']['class']=='transport-failure',(mode,p)
-    assert 'pr-closing-issues-unverified' in reasons and 'pr-does-not-close-child-issue' not in reasons,(mode,reasons)
-
-# Scenario 12: unmerged PR with paused-budget-capped receipt skips closing query and preserves negative-state
-run_id,pr,rp,pp,cfg,cp,lp=setup_case('unmerged-budget-capped',10,terminal_state='paused-budget-capped')
+# Scenario 12: unmerged PR with paused-budget-capped receipt skips closing query (exact 1 pr view) and preserves negative-state
+run_id,pr,rp,pp,cfg,cp,lp=setup_case('unmerged-budget-capped',5,terminal_state='paused-budget-capped')
 cfg['closing_mode']='refused'
 cfg['pr_state']='OPEN'
 open(cp,'w').write(json.dumps(cfg))
@@ -3717,7 +3753,7 @@ require_ok(res,'unmerged-budget-capped record')
 p=output_json(res)
 log=read_pr_view_log(lp)
 assert p['state']=='paused-budget-capped' and p['evidence']['class']=='negative-state',p
-assert len(log)>=1 and all('closingIssuesReferences' not in row for row in log),log
+assert len(log)==1 and 'closingIssuesReferences' not in log[0],log
 
 print('closing-issues-split-and-fail-closed-ok')
 PY77

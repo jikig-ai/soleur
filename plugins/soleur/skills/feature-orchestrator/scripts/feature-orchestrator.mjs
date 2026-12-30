@@ -726,27 +726,37 @@ function updateStalls(graph, journal, now = new Date().toISOString()) {
   propagate(graph, journal);
 }
 
-function withRunLock(runId, fn) {
+function isInsideRunLock(runId) {
+  const lockPath = path.join(runDir(runId), "lock");
+  if (!/^[a-f0-9]{64}$/.test(process.env.FEATURE_ORCHESTRATOR_FLOCK_TOKEN ?? "")) return false;
+  try {
+    const fdStat = fs.fstatSync(3);
+    const pathStat = fs.statSync(lockPath);
+    return fdStat.dev === pathStat.dev && fdStat.ino === pathStat.ino;
+  } catch {
+    return false;
+  }
+}
+
+function withRunLock(runId, fn, extraEnv = null) {
   const dir = runDir(runId);
   fs.mkdirSync(dir, { recursive: true });
   const lockPath = path.join(dir, "lock");
-  let insideLock = /^[a-f0-9]{64}$/.test(process.env.FEATURE_ORCHESTRATOR_FLOCK_TOKEN ?? "");
-  if (insideLock) {
-    try {
-      const fdStat = fs.fstatSync(3);
-      const pathStat = fs.statSync(lockPath);
-      insideLock = fdStat.dev === pathStat.dev && fdStat.ino === pathStat.ino;
-    } catch {
-      insideLock = false;
-    }
-  }
+  const insideLock = isInsideRunLock(runId);
   if (!insideLock) {
     const lockWaitSeconds = process.env.FEATURE_ORCHESTRATOR_LOCK_WAIT_SECONDS ?? "30";
     const token = crypto.randomBytes(32).toString("hex");
-    const result = spawnSync(flockHelperPath(), [lockPath, lockWaitSeconds, process.execPath, ...process.argv.slice(1)], {
-      stdio: "inherit",
-      env: { ...process.env, FEATURE_ORCHESTRATOR_FLOCK_TOKEN: token }
-    });
+    let result;
+    try {
+      result = spawnSync(flockHelperPath(), [lockPath, lockWaitSeconds, process.execPath, ...process.argv.slice(1)], {
+        stdio: "inherit",
+        env: { ...process.env, ...(extraEnv ?? {}), FEATURE_ORCHESTRATOR_FLOCK_TOKEN: token }
+      });
+    } finally {
+      if (extraEnv?.FEATURE_ORCHESTRATOR_RECEIPT_PREFETCH_PATH) {
+        try { fs.rmSync(extraEnv.FEATURE_ORCHESTRATOR_RECEIPT_PREFETCH_PATH, { force: true }); } catch {}
+      }
+    }
     if (result.error || result.status === null) {
       output({ ok: false, error_class: "lock-unavailable", run_id: runId, message: "flock is required for feature-orchestrator run mutual exclusion" });
       process.exit(6);
@@ -1209,10 +1219,16 @@ function queryExternalPrClosingIssues(prNumber) {
   }
   try {
     const parsed = JSON.parse(result.stdout);
+    const validItem = (item) => {
+      if (!item || typeof item !== "object" || Array.isArray(item)) return false;
+      if (item.url !== undefined && (typeof item.url !== "string" || item.url.length === 0)) return false;
+      if (item.number !== undefined && !Number.isSafeInteger(item.number)) return false;
+      return item.url !== undefined || item.number !== undefined;
+    };
     if (
       !parsed || typeof parsed !== "object" || Array.isArray(parsed) ||
       !Array.isArray(parsed.closingIssuesReferences) ||
-      parsed.closingIssuesReferences.some((item) => !item || typeof item !== "object" || Array.isArray(item))
+      parsed.closingIssuesReferences.some((item) => !validItem(item))
     ) {
       return { ok: false, transportIncomplete: true, error: "gh-pr-closing-issues-shape", closing: null };
     }
@@ -1223,19 +1239,28 @@ function queryExternalPrClosingIssues(prNumber) {
 }
 
 function normalizeGithubIssueRef(value) {
-  const match = String(value ?? "").match(/^https:\/\/github\.com\/([A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9._-]{1,100})\/issues\/([1-9][0-9]*)(?:[/?#]|$)/);
-  return match ? { repo: match[1].toLowerCase(), number: Number(match[2]) } : null;
+  const match = String(value ?? "").match(/^https:\/\/github\.com\/([A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9._-]{1,100})\/issues\/([1-9][0-9]*)\/?(?:[?#]|$)/);
+  if (!match) return null;
+  const num = Number(match[2]);
+  return Number.isSafeInteger(num) ? { repo: match[1].toLowerCase(), number: num } : null;
 }
 
 function closingIssueMatchesTarget(issue, targetIssueUrl, targetIssueNumber) {
-  if (typeof issue.url === "string" && issue.url.length > 0) {
-    const targetRef = normalizeGithubIssueRef(targetIssueUrl);
-    if (targetRef) {
+  const targetRef = normalizeGithubIssueRef(targetIssueUrl);
+  if (targetRef) {
+    if (typeof issue.url === "string") {
       const candidateRef = normalizeGithubIssueRef(issue.url);
-      return candidateRef !== null && candidateRef.repo === targetRef.repo && candidateRef.number === targetRef.number;
+      if (!candidateRef || candidateRef.repo !== targetRef.repo || candidateRef.number !== targetRef.number) return false;
+      return issue.number === undefined || (Number.isSafeInteger(issue.number) && issue.number === targetRef.number);
     }
-    return normalizeIssueNumber(issue.url) === targetIssueNumber;
+    const repoFull = typeof issue.repository?.nameWithOwner === "string"
+      ? issue.repository.nameWithOwner
+      : (typeof issue.repository?.owner?.login === "string" && typeof issue.repository?.name === "string"
+        ? `${issue.repository.owner.login}/${issue.repository.name}`
+        : null);
+    return repoFull !== null && repoFull.toLowerCase() === targetRef.repo && Number.isSafeInteger(issue.number) && issue.number === targetRef.number;
   }
+  if (typeof issue.url === "string") return normalizeIssueNumber(issue.url) === targetIssueNumber;
   return Number.isSafeInteger(issue.number) && issue.number === targetIssueNumber;
 }
 
@@ -1435,7 +1460,7 @@ function queryCommitChecks(mergeSha, pr) {
   return { ok: problems.length === 0, error: problems.length ? problems.join(",") : null, problems, checks: runs, required, authority: "pr-head-at-merge-and-default-branch-push-postmerge", transportIncomplete, default_branch: branch };
 }
 
-function verifyExternalPrEvidence(node, receipt, postmerge, args, journal, prefetchedQuery = null, prefetchedClosingQuery = null) {
+function verifyExternalPrEvidence(node, receipt, postmerge, args, journal, prefetchedQuery = null) {
   const prNumber = normalizePrNumber(args.pr ?? receipt?.pr ?? postmerge?.pr ?? node.pr_number ?? node.pr);
   if (!prNumber) return { transportOk: true, prMerged: null, prNumber: null, mergeSha: undefined, changedPaths: undefined, problems: ["missing-pr-number"] };
   const query = prefetchedQuery ?? queryExternalPr(prNumber);
@@ -1465,9 +1490,9 @@ function verifyExternalPrEvidence(node, receipt, postmerge, args, journal, prefe
   let closingTransportIncomplete = false;
   const issueNumber = normalizeIssueNumber(node.issue);
   if (merged && issueNumber) {
-    const closingQuery = prefetchedClosingQuery ?? queryExternalPrClosingIssues(prNumber);
+    const closingQuery = queryExternalPrClosingIssues(prNumber);
     if (!closingQuery.ok) {
-      closingTransportIncomplete = true;
+      closingTransportIncomplete = Boolean(closingQuery.transportIncomplete);
       problems.push("pr-closing-issues-unverified");
     } else if (!closingQuery.closing.some((issue) => closingIssueMatchesTarget(issue, node.issue, issueNumber))) {
       problems.push("pr-does-not-close-child-issue");
@@ -2819,9 +2844,55 @@ function commandRecordReceipt(args) {
     output({ ok: true, kind: "record-receipt", schema_version: 1, run_id: args.run, node_id: args.node, state: prefetchNode.state, idempotent_replay: true, evidence: preflightReplay.evidence, scope_containment: preflightReplay.scope_containment, tally_snapshot: prefetchNode.tally_snapshot, ledger: prefetchJournal.ledger });
     process.exit(0);
   }
-  const external = verifyExternalPrEvidence(prefetchNode, receipt, postmerge, args, prefetchJournal);
-  const tallyNodeCopy = { ...prefetchNode };
-  const prefetchedTally = snapshotTally(prefetchJournal, tallyNodeCopy);
+  let external = null;
+  let prefetchedTally = null;
+  let extraLockEnv = null;
+  const insideLock = isInsideRunLock(args.run);
+  const prefetchPath = insideLock ? process.env.FEATURE_ORCHESTRATOR_RECEIPT_PREFETCH_PATH : null;
+  if (prefetchPath && path.dirname(path.resolve(prefetchPath)) === path.resolve(runDir(args.run)) && fs.existsSync(prefetchPath)) {
+    try {
+      const loaded = JSON.parse(fs.readFileSync(prefetchPath, "utf8"));
+      if (
+        loaded?.schema_version === 1 &&
+        loaded.run_id === args.run &&
+        loaded.node_id === args.node &&
+        loaded.receipt_sha256 === receiptSha256 &&
+        loaded.postmerge_sha256 === postmergeSha256 &&
+        loaded.pr === (args.pr ?? null) &&
+        loaded.branch === prefetchNode.branch &&
+        loaded.dispatch_id === prefetchNode.dispatch_id &&
+        loaded.issue === prefetchNode.issue
+      ) {
+        external = loaded.external;
+        prefetchedTally = loaded.prefetched_tally;
+      }
+    } catch {}
+    try { fs.rmSync(prefetchPath, { force: true }); } catch {}
+  }
+  if (!external) {
+    external = verifyExternalPrEvidence(prefetchNode, receipt, postmerge, args, prefetchJournal);
+    const tallyNodeCopy = { ...prefetchNode };
+    prefetchedTally = snapshotTally(prefetchJournal, tallyNodeCopy);
+    if (!insideLock) {
+      const dir = runDir(args.run);
+      fs.mkdirSync(dir, { recursive: true });
+      const file = path.join(dir, `.record-receipt-prefetch.${process.pid}.${crypto.randomBytes(6).toString("hex")}.json`);
+      writeFileAtomic(file, JSON.stringify({
+        schema_version: 1,
+        run_id: args.run,
+        node_id: args.node,
+        receipt_sha256: receiptSha256,
+        postmerge_sha256: postmergeSha256,
+        pr: args.pr ?? null,
+        branch: prefetchNode.branch,
+        dispatch_id: prefetchNode.dispatch_id,
+        issue: prefetchNode.issue,
+        external,
+        prefetched_tally: prefetchedTally
+      }));
+      extraLockEnv = { FEATURE_ORCHESTRATOR_RECEIPT_PREFETCH_PATH: file };
+    }
+  }
   return withRunLock(args.run, () => {
     const journal = loadJournal(args.run);
     const node = journal.nodes[args.node];
@@ -2946,7 +3017,7 @@ function commandRecordReceipt(args) {
     propagate(graph, journal);
     writeJson(journalPath(args.run), journal);
     output({ ok: true, kind: "record-receipt", schema_version: 1, run_id: args.run, node_id: args.node, state: node.state, evidence, scope_containment: scope, tally_snapshot: tally, ledger: journal.ledger });
-  });
+  }, extraLockEnv);
 }
 
 function graphForJournal(journal) {
