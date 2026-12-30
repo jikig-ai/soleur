@@ -3,7 +3,8 @@
 -- workspace that is not on the list before it reads a member, personnel or notice row. Each row returns bad=1 on a drift.
 --   1. STABLE gives the list check and the statement after it one snapshot.
 --   2. The live body, from its FIRST character through the start of 203's statement, so no other read fits before the check.
---   3. The whole live body is 216's: md5(prosrc). A later migration that changes the function changes this row too.
+--   3. The whole live body is 216's: md5(prosrc). A later migration that changes the function changes this row too, and with it
+--      test/supabase-migrations/216-credential-broker-b1-admission-list-first.test.ts and the live case that runs 216's down.
 --   4. The owner bypasses row security (the tables have it on without a policy, so another owner could see an empty list, and a
 --      listed workspace would read as not listed), and nobody but the owner and service_role may execute it.
 -- The function is resolved with to_regprocedure, so a missing function reads bad=1, never an ERROR. Definer rights and

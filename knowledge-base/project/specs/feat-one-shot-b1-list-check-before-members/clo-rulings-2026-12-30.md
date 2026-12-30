@@ -219,6 +219,68 @@ If the production reading shows anything else, this text is not used and the mat
 
 ---
 
+## 5. CLO read of the draft, PR #15038 (later the same day)
+
+**Ruled by CLO agent, 2026-12-30.** The draft of section 3 was not yet right as published wording. The check also runs when the flag reads on, so the paragraph named only one of its two cases, and it did not mention the log entry. The texts below replace those of sections 3 and 4 where they differ. After they were put in, the CLO agent read head `8d1faf79d8` of PR #15038 again: right as it stands, and marker 5d stays in that pull request. The merge conditions are in the text of PR #15038.
+
+| Case | Workspace that is not on the list |
+|---|---|
+| Flag unreadable, mirror 1 | The session keeps its usual access; nothing is reported |
+| Flag reads on, web access on | The session is refused (`b1-refused`); conversation id, workspace id and condition go to Sentry and the log. Only a mistake of ours can cause it |
+
+### 5a. The check paragraph, all six files (replaces Edit 3 of section 3a)
+
+```markdown
+**One check can concern any workspace.** While the internal test runs, our server can ask our database, when a session starts, whether that session's workspace is on the internal-test list. It does so in two cases: (1) it cannot read whether the test feature is on for the workspace, or (2) it reads the feature as on. The check looks the workspace up by its identifier. The request also carries the user's account identifier and the name of the connected repository, if there is one. **If the workspace is not on the list,** the answer comes from the list alone: the check reads no record of the workspace's members and does not use the account identifier or the repository name. In case (1) the session then keeps its usual GitHub access. Case (2) can reach such a workspace only through a mistake of ours, because the feature may be switched on only for Jikigai-owned workspaces on the list; the test then does not start for that session, and its commands get no GitHub credential from us. **If the workspace is on the list,** it is a Jikigai-owned workspace, and the check also compares its members with the personnel list and the notice records. In case (1) the commands of that session get no GitHub credential from us. The commands of any session also get none if the check cannot be made or fails. The check itself stores nothing. If a session gets no credential for one of these reasons, our operational logs or error reports record the conversation identifier and a fixed reason and, in case (2), the workspace identifier, which for a solo workspace is its owner's account identifier; this is a further exception to the pseudonymisation described in {TELEMETRY SECTION}. The lawful basis of the check is our legitimate interest (Article 6(1)(f) GDPR) in confining the internal test to Jikigai and in keeping the usual GitHub access of all other sessions. You can object to it (Article 21 GDPR) via <legal@jikigai.com>.
+```
+
+`{TELEMETRY SECTION}` is `Section 5.10` (Privacy Policy), `Section 3.7` (GDPR Policy) or `Section 2.3(m)` (DPD).
+
+### 5b. Two phrases in DPD 2.3(am), canonical and mirror
+
+For a solo workspace, the workspace id is a member's account id, so "zero member UUIDs" and "non-PII" are not accurate.
+
+| Old | New |
+|---|---|
+| `closed-set refusal telemetry emits zero member UUIDs, emails, repository names, or database error text` | `closed-set refusal telemetry emits no list of members, email, repository name, or database error text; it can carry the workspace identifier, which for a solo workspace equals its owner's account identifier` |
+| `closed-set non-PII Sentry/Better Stack operational telemetry only` | `the closed-set Sentry/Better Stack operational telemetry described above only` |
+
+### 5c. The dated note, all six files
+
+Replace this:
+
+```text
+On this date the internal test had not started and no such check had run.
+```
+
+with this:
+
+```text
+On this date the internal test is not switched on, so this check does not run. The same section now also says what is logged when a session gets no GitHub credential for one of these reasons.
+```
+
+### 5d. The assessment, one more marker
+
+Directly under the opening paragraph of section 11, with a blank line before and after:
+
+```markdown
+> **Clarified 2026-12-30 (#13946, Ref #11637; takes effect on the merge of PR #15038), as to when the check reads ids of persons in other workspaces:** it also runs when the flag reads on for a workspace and web access is on. For a workspace that is not on the list, that can happen only through a mistake of ours, because the flag may be switched on only for Jikigai-owned workspaces on the list. The check receives the same data and gives the same answer. The purpose is then the one in section 1 item 1: to keep that session out of the internal test. The session is refused and its sandbox gets no GitHub credential from Soleur. The refusal reports the conversation id, the workspace id (in a solo workspace the owner's user id) and the fixed condition to Sentry and the application log (DPIA memo, section 16 item 1). The balance holds: losing the credential for that session weighs less than having its GitHub traffic decrypted without a DPIA. Such an event is corrected at once and brought to the CLO. The outcome below and its two conditions apply to this case too. Ruled by CLO agent, 2026-12-30.
+```
+
+### 5e. Register text 4c, still deferred
+
+Replace its last sentence `This holds only while that version of the check is the live one.]**` with:
+
+```text
+This holds only while that version of the check is the live one. The check also runs when the flag reads on and web access is on; for a workspace that is not on the list, that can only follow from a mistake, and its session then gets no GitHub credential.]**
+```
+
+### 5f. Protection memo, section 16 item 5
+
+The exception is granted by the ruling, not by the migration. In that marker only, `**Superseded [216-DATE] (` becomes `**Superseded 2026-12-30 (`.
+
+---
+
 ## Not verified
 
 - I read the SQL and the server code. I ran no SQL, test suite or legal check. I tested only the layout of the LIA markers with markdownlint, using dummy text.

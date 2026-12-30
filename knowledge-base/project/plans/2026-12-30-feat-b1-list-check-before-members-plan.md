@@ -225,31 +225,19 @@ two verify files join `paths:`.
 Done by the agent, read-only, no person needed:
 
 1. In the release that carries the merge commit, job `migrate` is green.
-2. Read production under Doppler `prd`, with this one command (a `SET TRANSACTION READ ONLY` outside a transaction has no
-   effect, so `--single-transaction` must stay):
-
-   ```bash
-   psql "$DATABASE_URL_POOLER" --no-psqlrc -v ON_ERROR_STOP=1 -tA --single-transaction \
-     -c 'SET TRANSACTION READ ONLY' \
-     -f apps/web-platform/supabase/verify/216_credential_broker_b1_admission_list_first.sql \
-     -f apps/web-platform/supabase/verify/203_credential_broker_b1_admission_stable_cte.sql \
-     -c "SELECT filename, content_sha FROM public._schema_migrations WHERE filename LIKE '216_credential_broker%'" \
-     -c "SELECT md5(prosrc) FROM pg_proc WHERE oid = to_regprocedure('public.check_credential_broker_b1_admission(uuid,uuid,text[],text)')"
-   ```
-
-   Every verify row must end in `|0`. `content_sha` must equal `git hash-object` of the file on `main`: it shows which file
-   was applied. The `md5` must equal the md5 of the text between `AS $$` and `$$;` in that file: only this shows that the
-   whole live body is 216's, because verify/216 pins the start and verify/203 two fragments. `verify-migrations` will be
-   skipped, so its colour proves nothing.
+2. Read production with the command in `apps/web-platform/docs/migration-rollback.md`, section "Credential-broker list check
+   (216)", and check the rows as that section says. `verify-migrations` will be skipped, so its colour proves nothing.
 3. Put the output on PR #15032 and #13946, and add to the flag-on list on #13946: "run the read of phase 5, step 2, of
-   this plan (verify/216, verify/203 and the md5 of the body) against production right before the flip script; if it fails or
-   did not run, do not flip", with the command in the comment. The list already has a box for this migration (tick it with
+   this plan (verify/216, verify/203 and the md5 of the body) against production right before the flip script; do not flip
+   unless every row reads 0", with the command in the comment. The list already has a box for this migration (tick it with
    the evidence) and a box for the public texts (leave it open for part (b)).
 4. Comment on #9471 that verify/203 could never pass before this pull request.
 
 ### Part (b), a separate later draft pull request: the public legal texts
 
 **Precondition:** step 2 of phase 5 shows migration 216 live in production. The new public text is untrue before that.
+**Update 2026-12-30:** the draft is PR #15038. Its wording and merge conditions are the newer ruling
+`clo-rulings-2026-12-30.md` in this feature's spec directory, sections 3 and 5; where the text below differs, that ruling wins.
 
 **Order for users (CPO sign-off):** 216 live, then the public text live, then the flip. The flip waits until the corrected
 text is live on the public site in all three documents; a merged pull request is not enough.
@@ -300,6 +288,8 @@ None. No open issue with the label `code-review` names one of these files (check
 - **Brand-survival threshold:** `single-user incident`
 - **Threshold decision (challengeable):** one customer who loses GitHub access, or whose members are read against a public
   promise, is enough to break trust; the same tier as PR #14924, which made the check reachable for customers.
+- **On the merge itself:** the release that applies 216 also puts a new image on both web hosts, which ends open sessions, as
+  every release does. Accepted; the merge waits for the owner's go.
 
 `soleur:engineering:review:user-impact-reviewer` runs at review time.
 

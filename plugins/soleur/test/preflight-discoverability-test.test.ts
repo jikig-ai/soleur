@@ -3367,7 +3367,12 @@ describe("#7393 G — credentials_required corpus baseline", () => {
   // BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD} from Doppler soleur/prd_terraform; run with them it prints FLUSH_STATUS_OK.
   // NO SUBSTITUTE: Better Stack Logs exposes no unauthenticated read surface, and no public endpoint shows those lines.
   // Genuine.
-  const BASELINE_DECLARED_PROBES = 133;
+  // 133 -> 134 on 2026-12-30 (Ref #13946, PR #15032; origin/main at 133): the new entry is
+  // `2026-12-30-feat-b1-list-check-before-members-plan.md`. PLACEMENT: a correctly-indented child of its
+  // `discoverability_test:` block, value on one line. TRUTH: the probe (`bash apps/web-platform/scripts/run-verify.sh`)
+  // connects to production with DATABASE_URL_POOLER from Doppler soleur/prd and only reads. NO SUBSTITUTE: which body of the
+  // admission function is live is known only to the production catalog, and no public endpoint shows it. Genuine.
+  const BASELINE_DECLARED_PROBES = 134;
 
   test("G1 the number of plans declaring credentials_required equals the baseline", () => {
     const plansDir = join(import.meta.dir, "..", "..", "..", "knowledge-base", "project", "plans");

@@ -26,9 +26,9 @@ date: 2026-12-30
 
 - [x] 3.1 Live cases green on a local stack
 - [x] 3.2 Review of the up and the down by data-integrity-guardian and security-sentinel; fix findings
-- [ ] 3.3 After the last SQL edit: delete 216's row from the local ledger, apply again, live cases again
-- [ ] 3.4 216 is still the next free number on `origin/main`; if not, take the next free one
-- [ ] 3.5 Push; comment on #9051 that 216 is taken; both `git hash-object` values in the pull request
+- [x] 3.3 After the last SQL edit: delete 216's row from the local ledger, apply again, live cases again
+- [x] 3.4 216 is still the next free number on `origin/main`; if not, take the next free one
+- [x] 3.5 Push; both `git hash-object` values in the pull request (the line for #9051 goes to the caller)
 
 ## 4. Records
 
@@ -41,4 +41,4 @@ date: 2026-12-30
 - [ ] 5.1 `migrate` green; run the command of phase 5, step 2; output on PR #15032 and #13946
 - [ ] 5.2 #13946: tick the box for the migration, leave the box for the public texts open, add the read before the flip
 - [ ] 5.3 Comment on #9471 about verify/203
-- [ ] 5.4 Then, as a separate draft pull request: part (b), the public texts
+- [ ] 5.4 Part (b), the public texts: draft PR #15038 exists; merge only under `clo-rulings-2026-12-30.md`, sections 3 and 5

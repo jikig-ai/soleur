@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { stripSqlComments } from "../helpers/sql-lex";
+import { splitSqlStatements, stripSqlComments } from "../helpers/sql-lex";
 
 // Guard for apps/web-platform/supabase/verify/*.sql: no executable text may contain a
 // double-quoted token, and nothing the guard cannot model may hide behind one.
@@ -223,13 +223,19 @@ describe("supabase/verify/*.sql: no double-quoted or unmodelled tokens in execut
 // run-verify.sh reads each row as (check_name, bad). verify/203 shipped with neither a check_name column nor a role name that
 // Postgres knows ('PUBLIC' in upper case fails with `role "PUBLIC" does not exist`; the pseudo-role is spelled 'public'), so it
 // could never pass, and nobody saw it because the job that runs these files is skipped (#9471). Only comments are removed here:
-// lex() above also blanks literals, so it could never show 'PUBLIC'. Limit: these are the two mistakes that a text check can
-// see; whether a file runs is known only from a database.
+// lex() above also blanks literals, so it could never show 'PUBLIC'. run-verify.sh reads columns by position, so each statement
+// must open with the name and have a column bad: naming check_name in a CTE and selecting only bad is the same defect. Limit: a
+// file can still fail on a database (no row, a missing object, a role name put together at run time).
 const contractProblems = (sql: string): string[] => {
   const code = stripSqlComments(sql);
   const found: string[] = [];
-  if (!/\bcheck_name\b/.test(code)) found.push("no check_name column: run-verify.sh needs (check_name, bad) rows");
-  if (/\bhas_\w+_privilege\s*\(\s*'PUBLIC'/.test(code)) found.push("role name 'PUBLIC' does not exist; write 'public'");
+  // Dollar bodies hold function text with its own semicolons. The name is a literal, or format('...', ...) as in verify/186.
+  const statements = splitSqlStatements(code.replace(/\$(\w*)\$[\s\S]*?\$\1\$/g, "''"));
+  const opensRight = (s: string): boolean =>
+    /^SELECT (?:'[^']*'|format\s*\([^()]*\)) AS check_name\s*,/i.test(s) && /\bAS bad\b/i.test(s);
+  if (statements.length === 0 || !statements.every(opensRight))
+    found.push("no check_name column: each statement must be SELECT <name> AS check_name, ... AS bad (run-verify.sh needs (check_name, bad) rows)");
+  if ((code.match(/'public'/gi) ?? []).some((m) => m !== "'public'")) found.push("role name 'PUBLIC' does not exist; write 'public'");
   return found;
 };
 
@@ -237,15 +243,27 @@ describe("supabase/verify/*.sql: each file can report to run-verify.sh", () => {
   const report = (dir: string): string[] =>
     listSql(dir).flatMap((f) => contractProblems(readFileSync(path.join(dir, f), "utf8")).map((p) => `${f}: ${p}`));
 
-  it("every file names check_name, and none passes 'PUBLIC' in upper case to a has_*_privilege function", () => {
+  it("every statement opens with check_name and has a column bad, and none writes 'public' in another letter case", () => {
     expect(listSql(VERIFY_DIR).length).toBeGreaterThan(0);
     expect(report(VERIFY_DIR)).toEqual([]);
   });
 
-  it("reports a file whose only check_name is in a comment, and an upper-case 'PUBLIC'", () => {
-    expect(contractProblems("-- rows are (check_name, bad)\nSELECT 0 AS bad;")).toEqual([expect.stringContaining("no check_name column")]);
+  it.each([
+    ["only in a comment", "-- rows are (check_name, bad)\nSELECT 0 AS bad;"],
+    ["only in a CTE", "WITH checks(check_name, bad) AS (SELECT 'f', 0) SELECT sum(bad) AS bad FROM checks;"],
+    ["as the second column", "SELECT 0 AS bad, 'f' AS check_name;"],
+    ["in the first statement only", "SELECT 'f' AS check_name, 0 AS bad;\nSELECT 0 AS bad;"],
+    ["without a column bad", "SELECT 'f' AS check_name, 0;"],
+  ])("reports a file that names check_name %s", (_label, sql) => {
+    expect(contractProblems(sql)).toEqual([expect.stringContaining("no check_name column")]);
+  });
+
+  it("reports 'PUBLIC' and 'Public', also as a value in a list", () => {
     expect(
       contractProblems("SELECT 'f' AS check_name, CASE WHEN has_function_privilege('PUBLIC', 1, 'EXECUTE') THEN 1 ELSE 0 END AS bad;"),
+    ).toEqual([expect.stringContaining("'PUBLIC'")]);
+    expect(
+      contractProblems("SELECT 'f' AS check_name, (SELECT count(*) FROM (VALUES ('anon'), ('Public')) r(n) WHERE has_function_privilege(n, 1, 'EXECUTE'))::int AS bad;"),
     ).toEqual([expect.stringContaining("'PUBLIC'")]);
   });
 

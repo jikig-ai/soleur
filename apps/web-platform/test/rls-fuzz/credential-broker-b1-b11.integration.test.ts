@@ -124,7 +124,8 @@ const verifySql = (name: string): string => readFileSync(resolve(__dirname, `../
 
 type Scans = { list: number; members: number; personnel: number; notices: number };
 
-/** Scans of the four tables in this transaction so far. The view counts only the current transaction, and at once. */
+/** Scans of the four tables so far. The view shows this backend's own counts at once; it can still hold counts of an earlier
+ *  transaction, so only the difference of two reads means something. */
 async function scans(t: Txn): Promise<Scans> {
   const [row] = await t<Scans[]>`
     with c as (
@@ -136,6 +137,11 @@ async function scans(t: Txn): Promise<Scans> {
            (select n from c where relname = 'credential_broker_b1_personnel') as personnel,
            (select n from c where relname = 'credential_broker_b11_notices') as notices`;
   return row;
+}
+
+/** Puts another user's workspace on the list, so that a check which forgets to compare the workspace id finds a row. */
+async function listAnother(t: Txn, workspaceId: string): Promise<void> {
+  await t`select public.upsert_credential_broker_b1_workspace(${workspaceId}::uuid, array['jikigai/soleur']::text[])`;
 }
 
 /** The answer of one admission call, and the scans that this one call made. */
@@ -683,8 +689,10 @@ describe.skipIf(!ENABLED)("credential_broker B-1 & B-11 stores (local, live data
   test("216: an unlisted workspace with a member is answered from the list alone, with no scan of members, personnel or notices", async () => {
     const out = await rolledBackRaw(sql, async (t) => {
       const u = await seedUser(t);
+      const other = await seedUser(t);
       const members = await memberCount(t, u.workspaceId);
       await t`set local role service_role`;
+      await listAnother(t, other.workspaceId);
       return { members, ...(await measureAdmission(t, u.workspaceId, u.userId)) };
     });
     expect(out.members).toBe(1); // without a member the zero below would prove less
@@ -715,6 +723,7 @@ describe.skipIf(!ENABLED)("credential_broker B-1 & B-11 stores (local, live data
 
     const out = await rolledBackRaw(sql, async (t) => {
       const u = await seedUser(t);
+      const other = await seedUser(t);
       const members = await memberCount(t, u.workspaceId);
       await t.unsafe(statements); // as postgres, which owns the function; service_role could not replace it
       const body = async () => (await t<{ m: string }[]>`select md5(prosrc) as m from pg_proc where oid = ${B1_CHECK}::regprocedure`)[0].m;
@@ -736,6 +745,7 @@ describe.skipIf(!ENABLED)("credential_broker B-1 & B-11 stores (local, live data
       );
       await t`rollback to savepoint later`;
       await t`set local role service_role`;
+      await listAnother(t, other.workspaceId);
       return { members, once, twice, changed, refused, ...(await measureAdmission(t, u.workspaceId, u.userId)) };
     });
     expect(out.members).toBe(1);
@@ -746,14 +756,22 @@ describe.skipIf(!ENABLED)("credential_broker B-1 & B-11 stores (local, live data
     expect(out.refused).toMatch(/^216 down refused:/);
   });
 
-  test("verify/203 and verify/216 run here, with the columns check_name and bad, and every row reads 0", async () => {
-    for (const name of ["203_credential_broker_b1_admission_stable_cte", "216_credential_broker_b1_admission_list_first"]) {
-      const rows = await rolledBackRaw(sql, async (t) => [...(await t.unsafe(verifySql(name)))]);
-      expect(rows.length, name).toBeGreaterThan(0);
-      for (const row of rows) {
+  test("verify/203 and verify/216 run here, with the columns check_name and bad: every row reads 0, and the access rows read 1 once authenticated may run the check", async () => {
+    for (const [name, count, accessRow] of [
+      ["203_credential_broker_b1_admission_stable_cte", 2, "b1_admission_is_stable_definer_and_service_role_only"],
+      ["216_credential_broker_b1_admission_list_first", 4, "b1_admission_owner_bypasses_rls_and_only_service_role_may_execute"],
+    ] as const) {
+      const out = await rolledBackRaw(sql, async (t) => {
+        const rows = [...(await t.unsafe(verifySql(name)))];
+        await t.unsafe(`grant execute on function ${B1_CHECK} to authenticated`);
+        return { rows, granted: [...(await t.unsafe(verifySql(name)))] };
+      });
+      expect(out.rows, name).toHaveLength(count);
+      for (const row of out.rows) {
         expect(Object.keys(row), name).toEqual(["check_name", "bad"]);
         expect(row, name).toMatchObject({ check_name: expect.any(String), bad: 0 });
       }
+      expect(out.granted.filter((r) => r.bad !== 0), name).toEqual([{ check_name: accessRow, bad: 1 }]);
     }
   });
 });

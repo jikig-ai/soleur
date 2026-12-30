@@ -4188,6 +4188,14 @@ if [[ -z "$rb_missing" ]] && grep -qxF "## $RB_HEADING" "$REPO_ROOT/apps/web-pla
 else
   fail "rollback section pointer broken: downs missing the citation=[$rb_missing] or the doc lacks '## $RB_HEADING'"
 fi
+CASES=$((CASES + 1))
+RB_HEADING_216="Credential-broker list check (216)"
+if grep -qF "\"$RB_HEADING_216\"" "$DOWN_DIR/216_credential_broker_b1_admission_list_first.down.sql" \
+  && grep -qxF "## $RB_HEADING_216" "$REPO_ROOT/apps/web-platform/docs/migration-rollback.md"; then
+  pass "216's down cites its section and docs/migration-rollback.md carries it"
+else
+  fail "rollback section pointer broken: 216's down lacks \"$RB_HEADING_216\" or the doc lacks '## $RB_HEADING_216'"
+fi
 
 echo "== Guard 4: .github/workflows/dev-ledger-reconcile.yml wiring =="
 

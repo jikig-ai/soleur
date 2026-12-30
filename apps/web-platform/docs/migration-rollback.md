@@ -216,8 +216,39 @@ the internal-test list before any member, personnel or notice row is read. It
 replaces that one function; no table, row or answer changes, and the app needs
 no change in either order.
 
+**Read production** after the release that carries it, and again right before
+the broker flip script (the release skips `verify-migrations`, #9471). From the
+repository root of a checkout of `main`; it only reads:
+
+```bash
+doppler run -p soleur -c prd -- bash -s <<'SH'
+set -euo pipefail
+psql -X "${DATABASE_URL_POOLER:?DATABASE_URL_POOLER is not set}" -v ON_ERROR_STOP=1 -tA --single-transaction \
+  -c 'SET TRANSACTION READ ONLY' \
+  -f apps/web-platform/supabase/verify/216_credential_broker_b1_admission_list_first.sql \
+  -f apps/web-platform/supabase/verify/203_credential_broker_b1_admission_stable_cte.sql \
+  -c "SELECT filename, content_sha, applied_at FROM public._schema_migrations WHERE filename LIKE '216_credential_broker%'" \
+  -c "SELECT md5(prosrc) FROM pg_proc WHERE oid = to_regprocedure('public.check_credential_broker_b1_admission(uuid,uuid,text[],text)')"
+SH
+```
+
+- Every verify row must end in `|0`. psql exits 0 on a row that ends in `|1`,
+  so read the rows, not the exit code.
+- `content_sha` must be `git hash-object` of 216's `.sql` file, and the last line
+  the md5 that verify/216 names.
+- `applied_at` must fall inside the `migrate` job of that release. The test
+  database gives the same rows with another `applied_at`, so this is what shows
+  that production was read.
+
 **When not to reverse it.** The header of the `.down.sql` gives the rule on the
-mirror `FLAG_CREDENTIAL_BROKER`. It holds for both ways below.
+mirror `FLAG_CREDENTIAL_BROKER`. It holds for both ways below. The mirror alone
+does not show that the broker is off, so before you reverse 216 all three hold:
+
+- the Flagsmith flag `credential-broker` is off by default and has no override
+  that turns it on;
+- the mirror reads 0 in Doppler `prd`;
+- both web hosts run a release made after the mirror went to 0 (`build_sha` in
+  `/health`).
 
 **Preferred: a forward migration** at the next free ordinal that restores 203's
 body, so every environment built from the repo matches production. Its pull
@@ -229,13 +260,16 @@ request also:
   `216-body-edits.ts` in `test/supabase-migrations/`;
 - in `test/rls-fuzz/credential-broker-b1-b11.integration.test.ts`, deletes the
   case for an unlisted workspace and the case that runs 216's down with what
-  only they use (`DOWN_216`, `B1_CHECK`, `memberCount`, the import of
+  only they use (`DOWN_216`, `memberCount`, `listAnother`, the import of
   `topLevelTxControl`), reduces the case that runs both
   verify files to verify/203, and lowers that file's floor in
-  `rls-authz-fuzz.yml` from 24 to 22, with the comments that name 216;
+  `rls-authz-fuzz.yml` by 2, with the comments that name 216;
 - adds a dated marker to ADR-325 (amendment of 2026-12-29, #13946) and to
   section 11 of the legitimate interest assessment of the broker stores: both
-  rely on the early check.
+  rely on the early check;
+- asks the CLO agent about the Privacy Policy, the GDPR Policy and the Data
+  Protection Disclosure. Once they say that the check reads no member of a
+  workspace that is not on the list (PR #15038), a reversal makes them untrue.
 
 **Fallback: run the down by hand.** Use the `psql` line under "How to run a
 down" in the section above with 216's down file, then, in place of its
@@ -245,7 +279,11 @@ down" in the section above with 216's down file, then, in place of its
 doppler run -p soleur -c prd -- bash -c 'psql -X "${DATABASE_URL_POOLER:-${DATABASE_URL:?neither DATABASE_URL_POOLER nor DATABASE_URL is set}}" -v ON_ERROR_STOP=1 -tA -f ../verify/203_credential_broker_b1_admission_stable_cte.sql'
 ```
 
-Every row must read 0. verify/216 reads `bad=1` in two rows from then on, by
+Every row must read 0. verify/203 also passes on 216's body, so it does not show
+that the down worked: the `md5` query of the read above must now give
+`97488fffc8fc24125607ded7bc5856f4`, the md5 of 203's body. The ledger row of 216
+stays, and PostgREST needs no reload, because the signature is unchanged.
+verify/216 reads `bad=1` in two rows from then on, by
 design, so a release whose verify-migrations job runs stops there. Follow with
 the forward migration above. Until it lands all tests stay as they are, because
 the test database still applies 216.
