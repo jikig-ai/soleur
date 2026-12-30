@@ -523,7 +523,8 @@ this addendum.
    chosen chapter reaches the agent, with its label when the label is on, whenever that chapter is not the one that was sent last, and again after a
    compaction or a failed turn. A follow-up for which no chapter is chosen, or whose chapter cannot be read, goes to the agent without chapter text
    and so without a label. It then carries a fixed note from Soleur that says so, with chapter and page numbers at most and no text from the document.
-   The one follow-up that does not reach the agent is the one that finds the PDF deleted: the founder is told instead.
+   Two kinds of follow-up do not reach the agent, and the founder is told: the one that finds the PDF deleted, and an older one that waits at the cost
+   cap when a newer one arrives. No chapter is taken from a PDF that was replaced by another version during the conversation.
 2. **What this changes in earlier entries.** In the disposition table of 2026-12-28, "the Concierge normally only on the first turn of a live
    conversation" no longer holds.
 3. **The flag** is still read once, before the session starts. Its value is kept with the chapters and used for every follow-up. There is no extra read.

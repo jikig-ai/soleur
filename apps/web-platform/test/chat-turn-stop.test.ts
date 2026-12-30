@@ -199,6 +199,11 @@ describe("the text of a turn that the CLI recovered", () => {
     t.observe(f.resumeInstruction());
     expect(add(f.answer("two"), "two")).toBe("[Chapter 2]\n\none two");
     expect(add(f.answer("three"), "three")).toBe("[Chapter 2]\n\nthree");
+    // Cut before its first text: there is nothing to go on from.
+    const cut = createChatTurnTracker();
+    cut.observe(f.resumeInstruction());
+    cut.observe(f.answer("one"));
+    expect(cut.addText("one", "[Chapter 2]\n\n")).toBe("[Chapter 2]\n\none");
   });
 
   it("drops a refused text that was tried again, by whichever field names it", () => {

@@ -486,7 +486,9 @@ describe("selectChapter", () => {
       return {
         // The SDK ends the stream with an error when it is aborted.
         async *[Symbol.asyncIterator]() {
-          await new Promise((_, reject) => signal!.addEventListener("abort", () => reject(signal!.reason)));
+          await new Promise((_, reject) =>
+            signal!.addEventListener("abort", () => reject(new Error("Claude Code process aborted by user"))),
+          );
         },
       };
     });
@@ -499,6 +501,28 @@ describe("selectChapter", () => {
     });
     expect(result).toMatchObject({ kind: "router-error", reason: "the routing turn took too long", routingCostUsd: 0 });
     expect(signal!.aborted).toBe(true);
+  });
+
+  it("uses a reply that came before the time limit, also when the process was too slow to end", async () => {
+    mockQuery.mockImplementation(({ options }: { options: { abortController: AbortController } }) => ({
+      async *[Symbol.asyncIterator]() {
+        yield* fakeQuery({ text: "2", totalCostUsd: 0.01 });
+        const { signal } = options.abortController;
+        await new Promise((_, reject) =>
+          signal.addEventListener("abort", () => reject(new Error("Claude Code process aborted by user"))),
+        );
+      },
+    }));
+    reportSilentFallbackSpy.mockReset();
+    const result = await selectChapter({
+      labelAsData: false,
+      question: "Anything",
+      outline: sampleOutline,
+      conversationCostState: { totalCostUsd: 0, perConvCap: 2 },
+      timeoutMs: 10,
+    });
+    expect(result).toMatchObject({ kind: "selected", chapterIndex: 1, routingCostUsd: 0.01 });
+    expect(reportSilentFallbackSpy).not.toHaveBeenCalled();
   });
 
   it("does not abort a call that ended in time", async () => {

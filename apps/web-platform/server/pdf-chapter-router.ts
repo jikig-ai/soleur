@@ -33,9 +33,12 @@
 // Whose key: the routing turn runs with the server's own environment (`env`
 // below), so with Soleur's API key, not the founder's. A key lease around the
 // call does not change that: nothing here reads the leased key. The cost still
-// counts towards the conversation's total and cap. In the Concierge it runs
-// for each message of a conversation about a chapter-chunked PDF, except one
-// that is held at the cap, and again for one that is released after a raise.
+// counts towards the conversation's total and cap, except that of a turn that
+// was stopped at `timeoutMs` before its result: that cost is not known. In the
+// Concierge it runs for each message of a conversation about a chapter-chunked
+// PDF, except one that is held at the cap before its pick, one that comes while
+// three others are being picked, and one that finds the PDF gone or replaced.
+// It runs again for a message that is released after a raise.
 
 import { randomUUID } from "node:crypto";
 
@@ -184,6 +187,7 @@ export async function selectChapter(
   let assistantText = "";
   let stopped: (ChatTurnEnd & { outcome: ChatTurnOutcome }) | null = null;
   let ownAccount: ChatTurnAccountStop | null = null;
+  let hasResult = false;
   const served: ServedModel = {};
   const stoppedResult = (turn: ChatTurnEnd & { outcome: ChatTurnOutcome }, reason: string): SelectChapterResult => ({
     kind: "router-error",
@@ -241,6 +245,7 @@ export async function selectChapter(
         const model: unknown = msg.message?.model;
         if (typeof model === "string" && model !== "<synthetic>") served.servedModel = model;
       } else if (msg.type === "result") {
+        hasResult = true;
         const cost = (msg as { total_cost_usd?: number }).total_cost_usd;
         if (typeof cost === "number" && cost >= 0) routingCostUsd = cost;
         assistantText = turnTracker.allText();
@@ -251,24 +256,29 @@ export async function selectChapter(
         if (outcome !== null && stoppedTurnCopy(outcome) !== null) stopped = { ...end, outcome, account: null };
       }
     }
-  } catch (err) {
-    if (stopped !== null && isErrorResultEcho(err)) {
-      return stoppedResult(stopped, (err as Error).message);
+  } catch (thrown) {
+    if (stopped !== null && isErrorResultEcho(thrown)) {
+      return stoppedResult(stopped, (thrown as Error).message);
     }
-    // A refusal has already sent its own event. The callers also report `router-error`; both check the relay when a session starts,
-    // so a refusal here means that it stopped after that.
-    if (!(err instanceof AgentSessionsPausedError)) {
-      reportSilentFallback(err, {
-        feature: "pdf-chapter-router",
-        op: "selectChapter",
-      });
+    // The SDK's own error for our time limit says "aborted by user". A result that came before the limit still counts: only the
+    // process was slow to end.
+    if (!(abort.signal.aborted && hasResult)) {
+      const err: unknown = abort.signal.aborted ? abort.signal.reason : thrown;
+      // A refusal has already sent its own event. The callers also report `router-error`; both check the relay when a session starts,
+      // so a refusal here means that it stopped after that.
+      if (!(err instanceof AgentSessionsPausedError)) {
+        reportSilentFallback(err, {
+          feature: "pdf-chapter-router",
+          op: "selectChapter",
+        });
+      }
+      return {
+        kind: "router-error",
+        reason: err instanceof Error ? err.message : String(err),
+        routingCostUsd,
+        ...served,
+      };
     }
-    return {
-      kind: "router-error",
-      reason: err instanceof Error ? err.message : String(err),
-      routingCostUsd,
-      ...served,
-    };
   } finally {
     clearTimeout(timer);
   }

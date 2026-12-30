@@ -205,9 +205,9 @@ How: the tests record every message on the SDK input stream, on the unchanged ru
 | Message | Before | After |
 |---|---|---|
 | 1, chapter 2 | chapter 2 text | chapter 2 text |
-| 2, chapter 2 | words only (chapter 2 is in the session); false "(Source PDF changed)" on the answer | words only (chapter 2 is in the session); the prefix names chapter 2 |
+| 2, chapter 2 | words only (chapter 2 is in the session); false "(Source PDF changed)" on the answer | words and a note that chapter 2 came earlier; the prefix names chapter 2 |
 | 3, chapter 3 | words only; chapter 3 is nowhere | chapter 3 text |
-| 4, "Why?" | words only | words only |
+| 4, "Why?" | words only | words and a note that no chapter is attached |
 
 The "before" column was observed in the throwaway reproduction for messages 1 to 3. Phase 1 and Phase 2 produce the committed evidence for all four.
 
@@ -227,7 +227,7 @@ probe, which ran through the full CLI. Worked example: a 35-page chapter at abou
 | Chapter tokens added, same chapter as last sent | 0 | 0 |
 | Chapter tokens added, another chapter | 0 | about 35,000 ($0.09), then read from the cache on later calls |
 | Ten follow-ups on one chapter, added | $0 | about $0.02 to $0.05 |
-| Ten follow-ups, each on a new chapter, added | $0 | about $0.90, plus history reads that grow with each |
+| Ten follow-ups, each on a new chapter, added | $0 | about $1.05 to $1.45 with history reads; up to about $5.25 if every pause is over five minutes, because the history is then written to the cache again (one to three model calls per follow-up) |
 
 Sending the text with every follow-up, which point 1 of the fix alone would do, would cost the last row's amount for one chapter too.
 The committed test pins the two quantities that decide this: the number of routing calls and the number of characters of chapter text sent.
@@ -296,15 +296,31 @@ One open code-review issue names a file of this plan: #14878 (small losses aroun
 cases have their own cycle and it stays open. Phase 2 item 4 covers its case 4 (a message settled in the wrong order), because this change
 would make that case ordinary. It also makes the "which chapter?" case rarer.
 
+### After the first fix round
+
+Twelve seats read the fixes. No P1. Changed since, each with a test that fails without it:
+
+- A message sent while the first one was still starting has the document on it. It is now treated as live: a failed pick does not end the conversation, and it waits at the cap.
+  The text of the same chapter is still sent again for such a message, as before: five existing cases pin that, and it is rare.
+- A PDF that comes back, or changes, is compared by hash with the version that was read first. Another version gives no chapter, and the agent is told. While the PDF is
+  missing, no pick is paid for. This stays inside the ruling "a deleted file keeps its fixed text".
+- The notes no longer tell the agent to read pages from the PDF. That always fails: its tools cannot open such a file.
+- After a compaction, the label that the model writes by itself is taken off too, and only the label.
+- Texts of ours that are all the founder gets now end the turn: keeping the cap, letting the question expire, raising it with no message held, and a chapter of the first message
+  that cannot be extracted. Before, the first three were lost on a reload. That was live and older than this change.
+- "(Source PDF changed)" is on every text of the answer that starts the bubble, and only that answer.
+- A pick that runs out of time is reported as our limit, not as a stop by the user. A reply that came in time is used.
+- At the cap, the conversation is marked as waiting for the founder also when the last messages were still having a chapter picked.
+
 ## User-Brand Impact
 
 - **If this lands broken, the user experiences:** a Concierge answer that names a chapter of their PDF but was written without its text, or a
   follow-up that gets a canned question or no answer. Three cases stay close to this and are named under Risks: a chapter that cannot be extracted, a
-  PDF replaced under the same name (wrong pages under a confident chapter label), and a same-chapter message that was queued when the session was compacted.
+  PDF replaced under the same name (answers rest on the old text until the next read), and a same-chapter message that was queued when the session was compacted.
 - **If this leaks, the user's data is exposed via:** a chapter of one document reaching a conversation about another. The cache lives in one
   Query, which belongs to one conversation, one document path and one workspace; the read stays inside that workspace's knowledge base.
 - **If this costs more than expected, the founder's money is spent via:** chapter text on their own API key. Ten new chapters of 35 pages are about $1 to $1.50 while the
-  cache is warm, and up to about $4.80 when every pause is over five minutes. The $2 cap holds the next message and asks first. It is checked again after
+  cache is warm, and up to about $5.25 when every pause is over five minutes. The $2 cap holds the newest message and asks first; the founder is told when an earlier one was not sent. It is checked again after
   a chapter was picked and after it was read, so an answer that ends meanwhile cannot let a chapter through above the cap.
 - **Brand-survival threshold:** single-user incident
 - **Threshold decision (challengeable):** one wrong answer about a contract or manuscript is enough to lose a founder's trust; the earlier plan for this feature used the same tier.
@@ -327,7 +343,7 @@ failure_modes:
     detection: "emitted by the server process that routes: op chapter-router-error with followUp true, or the chat-turn stop report with routing true"
     alert_route: "Sentry web-platform"
   - mode: "the chapter of a follow-up cannot be read or extracted; the message goes on with a note"
-    detection: "op chapter-slice-<class> or chapter-readfile-other, with followUp true; a deleted file is chapter-readfile-enoent"
+    detection: "op chapter-slice-<class> or chapter-readfile-other, with followUp true; a deleted file is chapter-readfile-enoent, reported when it is first found missing"
     alert_route: "Sentry web-platform"
   - mode: "chapters are dropped again on a warm turn"
     detection: "test F1 and the wire case in CI; no production signal, because an absent chapter is also a normal case"
@@ -389,18 +405,21 @@ No page, component or copy is added or changed, so there is no Product/UX gate a
 - **A warm conversation whose Query closes between the check in `ws-handler.ts` and the dispatch** starts cold without the document fields, so the agent lacks the whole
   document directive. Older than this change. Tracked by #14978.
 - **Order of two messages sent within seconds.** Each is routed on its own, so the later one can reach the agent first. Today follow-ups are not routed, so this is new for them.
-  Both are delivered and each answer keeps its own label. Serialising would let one slow routing call hold up later messages. Noted on #14878.
+  Both are delivered, except that at the cost cap only the newest is held. Each answer keeps its own label. Serialising would let one slow routing call hold up later messages. Noted on #14878.
 - **The over-counted cost cap and usage rows.** #14843.
 - **The system prompt's wording** ("will be routed and attached on that user turn", "Prefix every reply"). It does not fit a follow-up without chapter text, today or after the fix.
   Changing it would affect every first message without a comparison.
-- **The first question that was answered with "which chapter?"** is not repeated to the agent when the founder names one.
+- **The first question that was answered with "which chapter?"** is not repeated to the agent when the founder names one. That text also still ends without a saved row or a
+  status, as before (existing Case 6l pins it). Noted on #14980, which has to be fixed before it can happen.
+- **Two quick messages on one new chapter** each read it, although its text is sent once. Noted on #14980.
 - **The leader runner's equivalent read.** Tracked by #14979.
 - The routing prompt, the slice cap, the price of routing on Soleur's key, and the flag.
 
 ## Risks
 
 - **A chapter that cannot be extracted.** The follow-up goes on with a note, so the answer rests on the table of contents and the session, as today. The first message keeps the fixed text.
-- **A PDF replaced under the same name** while the Query is live: page ranges come from the old outline until the Query ends.
+- **A PDF replaced under the same name** while the Query is live: seen at the next read, and no chapter is taken from it. Until then, a question on the chapter that was
+  sent last is answered from the old text.
 - **A message queued when a compaction or a failure happens** goes without a resend. It loses its chapter label unless the text came with it. The next one sends the text again.
 - **The system prompt still says that a chapter is attached to each message** ("already inlined above"). Each follow-up without chapter text therefore carries a note that says
   what it has. The wording itself is left alone (CTO ruling: a new wording needs a comparison).
@@ -484,6 +503,7 @@ In `soleur-go-runner-chapter-chunked.test.ts`; the first message carries the doc
 - F6. A follow-up parked at the cap; the cap is raised; routing says AMBIGUOUS: delivered.
 - F7. First message AMBIGUOUS: still asks. The next message is delivered also if routing says AMBIGUOUS again.
 - F8. No `workspacePath`: no chapter context and a report.
+- F9 to F22: the rules added at review; see "Changes made at review".
 
 In `cc-dispatcher-warm-reclone-storage-notice.test.ts`: a message in stage "routing" makes the Query busy, one in stage "sent" alone does not.
 In `cc-second-message-wire.test.ts`: the document on the first message only, second message on another chapter; both answers saved and shown.

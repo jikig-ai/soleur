@@ -228,8 +228,10 @@ export function createChatTurnTracker(): ChatTurnTracker {
       return false;
     },
     addText(text, lead = "") {
-      const under = currentIsAccountNotice && bubble() !== "";
-      const goesOn = turn.resumed || under;
+      // A turn can be cut before its first text: that text then goes on from nothing, and starts the bubble.
+      const begun = bubble() !== "";
+      const under = begun && currentIsAccountNotice;
+      const goesOn = under || (begun && turn.resumed);
       turn.texts.push({ ...current, text: `${under ? "\n\n" : ""}${goesOn ? "" : lead}${text}`, goesOn });
       turn.resumed = false;
       return bubble();
