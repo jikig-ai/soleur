@@ -15,7 +15,8 @@ container="codex-retention-fixture-$suffix"
 # shellcheck disable=SC2016
 postgres_command='
   umask 077
-  data=$(mktemp -d)
+  # initdb creates this directory on the private, auto-removed container filesystem.
+  data=/tmp/notice-retention-pgdata
   cron_options=
   if [[ "$1" == health-admission ]]; then cron_options=" -c cron.launch_active_jobs=off"; fi
   initdb -D "$data" -A trust >/dev/null

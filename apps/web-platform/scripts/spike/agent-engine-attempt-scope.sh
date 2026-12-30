@@ -155,7 +155,8 @@ SQL
 } | timeout --kill-after=5 100 docker run --pull=never --rm --network none --user postgres --interactive \
   --entrypoint /bin/bash public.ecr.aws/supabase/postgres:17.6.1.167 -euc '
     umask 077
-    data=$(mktemp -d)
+    # initdb creates this directory on the private, auto-removed container filesystem.
+    data=/tmp/attempt-scope-pgdata
     initdb -D "$data" -A trust >/dev/null
     pg_ctl -D "$data" -o "-k /tmp -c listen_addresses=" -l "$data/server.log" -w start >/dev/null
     psql -h /tmp --no-psqlrc --quiet --no-align --tuples-only -v ON_ERROR_STOP=1

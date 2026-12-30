@@ -4,7 +4,7 @@ status: active
 date: 2026-11-19
 ---
 
-# ADR-331: Hold holder-evidence collection until backend authority is bounded
+# ADR-360: Hold holder-evidence collection until backend authority is bounded
 
 ## Context
 

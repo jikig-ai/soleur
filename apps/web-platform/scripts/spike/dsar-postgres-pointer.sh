@@ -8,6 +8,8 @@ esac
 read -r suffix < /proc/sys/kernel/random/uuid
 container="dsar-pointer-fixture-$suffix"
 
+# The container shell expands the database path.
+# shellcheck disable=SC2016
 {
   cat <<'SQL'
 CREATE SCHEMA auth;
@@ -39,7 +41,8 @@ SQL
 } | timeout --kill-after=5 55 docker run --pull=never --rm --network none --user postgres --interactive \
   --name "$container" --entrypoint /bin/bash public.ecr.aws/supabase/postgres:17.6.1.167 -euc '
     umask 077
-    data=$(mktemp -d)
+    # initdb creates this directory on the private, auto-removed container filesystem.
+    data=/tmp/dsar-pointer-pgdata
     initdb -D "$data" -A trust >/dev/null
     pg_ctl -D "$data" -o "-k /tmp -c listen_addresses=" -l "$data/server.log" -w start >/dev/null
     cd "$data"

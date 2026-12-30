@@ -254,7 +254,7 @@ transaction and idle timeouts are defense-in-depth, not an operation lease.
 If the candidate cannot prove an accepted maximum stop time for active sessions
 and transactions under scheduler or network failure, reject this collector
 substrate and keep collection blocked; select and review another substrate
-before implementation. [ADR-331](../../engineering/architecture/decisions/ADR-331-bounded-holder-evidence-worker.md)
+before implementation. [ADR-360](../../engineering/architecture/decisions/ADR-360-bounded-holder-evidence-worker.md)
 records the no-go. Its current values are `operation_deadline: UNSET / NO-GO`,
 `maximum_backend_stop: NOT PROVEN`, and `scheduler_maximum_lag: NOT PROVEN`.
 The existing 24-hour receipt-retention ceiling does not justify a 24-hour
@@ -365,7 +365,7 @@ that `max_prepared_transactions=0`; if it is nonzero or unverifiable, prohibit
 `PREPARE TRANSACTION` and prove a database-owned recovery path removes every
 operation-owned prepared transaction before stop evidence can pass. PostgreSQL's
 rollback restrictions and the unresolved managed-service authority are recorded
-in [ADR-331](../../engineering/architecture/decisions/ADR-331-bounded-holder-evidence-worker.md#decision).
+in [ADR-360](../../engineering/architecture/decisions/ADR-360-bounded-holder-evidence-worker.md#decision).
 Prepared transactions survive session termination.
 Passing these local tests
 does not establish production authority, Firestore IAM, provider coverage or
