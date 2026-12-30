@@ -174,9 +174,9 @@ skill-security-scan PR gate
 #         context `quality-guards` is unchanged).
 #   guards-ruleset (.github/workflows/ci.yml job `guards-ruleset`)
 #     members: adr-ordinals, rule-body-lint, tc-document-sha-guard,
-#     pqc-public-claim-guard, marketplace-manifest-guard,
-#     service-role-allowlist-gate, credential-path-guard, cve-safe-status,
-#     kb-archive, lockfile-sync, grok-fidelity, actions-event-policy.
+#     marketplace-manifest-guard, service-role-allowlist-gate,
+#     credential-path-guard, cve-safe-status, kb-archive, lockfile-sync,
+#     grok-fidelity, actions-event-policy, pqc-public-claim-guard.
 #       - actions-event-policy (#13445; steps `actions-event-policy` +
 #         `actions-event-policy-selftest`): CONTENT-SCOPED, UNREACHABLE — full
 #         scan of .github/workflows against
