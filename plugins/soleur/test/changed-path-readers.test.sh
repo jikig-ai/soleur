@@ -1358,6 +1358,15 @@ infra_extra_rows() { # arm
   if grep -qF '::warning::excluding infra/github from the terraform-plan matrix' <<<"$S_LOG"; then s_ok "$lbl: control: an ordinary sentinel root still emits its ::warning::"
   else fail "$lbl: control: the ordinary ::warning:: is missing ($(printf '%s' "$S_LOG" | tr '\n' ' ' | cut -c1-200))"; fi
   free_row
+  # A root the PR deletes has nothing to validate, but the comparison still lists its addresses as removed (#14331).
+  lbl="infra-dirs/pr/deleted-root"
+  new_row || { fail "$lbl: setup"; return; }
+  if ! fg "$ROW_DIR" rm -rq infra/github || [ -e "$ROW_DIR/infra/github" ]; then fail "$lbl: setup: infra/github was not deleted"; free_row; return; fi
+  commit_row || { fail "$lbl: commit"; free_row; return; }
+  run_step infra-dirs pr
+  expect_flag "$lbl (validate drops a root that is gone from the head)" directories '[]'
+  expect_flag "$lbl (the plan matrix keeps it: the base side still has it)" plan_directories '["infra/github"]'
+  free_row
 }
 
 legal_rows() {
@@ -1498,9 +1507,9 @@ ss_argv() { # prints the recorded argv, one per line, sorted (C locale)
   [ "${#a[@]}" -gt 0 ] && printf '%s\n' "${a[@]}" | LC_ALL=C sort
 }
 secret_scan_rows() {
-  # cdir: in the pattern of BOTH selection steps; losing it in either one fails here (#14892). Other directories of the patterns have no row.
+  # cdir: in the pattern of BOTH selection steps; losing it in either one fails here (#14892). `knowledge-base/project/learnings/` has its own row; the patterns' other directories have none.
   local d lbl got pdir='apps/web-platform/test/fixtures' sdir='tests/scripts/fixtures' cdir='apps/web-platform/test/credential-broker/fixtures'
-  # pull_request arm: three special fixture names + one control outside the patterns.
+  # pull_request arm: three files with four special characters (accent, quote, backslash, tab), one plain name in cdir, one control outside the patterns.
   lbl="secret-scan/pr/special-names"
   new_row || { fail "$lbl: setup"; return; }
   d="$ROW_DIR"

@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Guard 1 of #13461: the inert PR-plan fixture apps/web-platform/infra/tests/pr-plan-inert.tfvars is consumed ONLY by the
-# pull_request `plan` job of .github/workflows/infra-validation.yml, only for the apps/web-platform/infra root, is tracked,
-# and is shape-valid for every server.tf precondition that reads it; that workflow never spells a deploy-channel stem.
+# Guard 1 of #13461, widened by #14331 (its Guard 3): the inert PR-plan fixture apps/web-platform/infra/tests/pr-plan-inert.tfvars
+# names exactly the variables that the state-free comparison needs, every value is a placeholder, and only
+# scripts/pr-stateless-plan.sh (called by the pull_request `plan` job of infra-validation.yml) reads it. Neither that script
+# nor that workflow spells a deploy-channel stem.
 #
-# PROPERTY. The fixture holds low-entropy placeholders for the root's no-default deploy-channel variables. If an apply ever
+# PROPERTY. The fixture holds low-entropy placeholders for this root's variables without a default. If an apply ever
 # read it, the placeholder webhook secret would be pushed to the hosts. So the closed sets below are over the WHOLE tracked
 # tree, not over the files that consume it today.
 #
@@ -12,22 +13,27 @@
 #      as not ignored); the .gitignore carries the exact negation; the auto-loading siblings (tests/x.auto.tfvars,
 #      tests/terraform.tfvars, terraform.tfvars, and the .json forms x.auto.tfvars.json, terraform.tfvars.json,
 #      tests/x.auto.tfvars.json) stay ignored; no tracked *.tfvars* file under the root is one the rules ignore.
-#   2  the fixture assigns exactly four names, each declared in variables.tf, equal to the census stems declared in
-#      variables.tf (lower-cased) plus their declared `_next` partner. Terraform only WARNS on an undeclared var-file
-#      name, so this is the only typo defence.
+#   2  the fixture assigns exactly the variables without a default in the root's *.tf files, minus the names that the plan
+#      job's credentials step exports as TF_VAR_* (read from the workflow, never typed), plus three named extras:
+#      webhook_deploy_secret_next, sentry_dsn, ssh_key_path. Terraform only WARNS on an undeclared var-file name, so this is
+#      the only typo defence; and a name of the credentials step would outrank the job's live token. FLOORS: at least 20
+#      variables without a default and exactly 5 exported names were parsed.
 #   3  the webhook value matches the regex read from the ONE server.tf line `webhook_hmac_shape_ok =` (never file-wide: the
 #      `_next` line carries the same regex), and a 31-character copy does not (also catches an empty extraction).
-#   4  exactly three non-empty values, each containing `placeholder`, each with Shannon entropy below 3.0 bits/char.
-#   5  the plan step carries the root-keyed fail-closed form (its ::error:: names the full fixture path and a remedy) as the
-#      LAST VAR_ARGS element, after the ssh_key_path conditional and before `set +e`; its one `terraform plan` command
-#      passes "${VAR_ARGS[@]}"; the plan job `if:` opens with the pull_request conjunct and holds no `||`; the raw count of
-#      the fixture path in the workflow equals its count inside that `run:` (YAML parsed with PyYAML).
+#   4  every value is a placeholder: it contains `placeholder`, and what is left without that word is below 3.0 bits/char.
+#      Exempt by exact shape: ids of zeros, the documentation address range; by exact value: sentry_dsn, ssh_key_path and
+#      cf_r2_account_id (the public id of the legacy R2 account). Only webhook_deploy_secret_next is empty.
+#   5  the script passes the fixture of the base and then of the head on its one `terraform plan` command, and nothing adds to
+#      those arguments afterwards. The workflow names neither the fixture nor -var-file. The DSN that the script gives the
+#      Sentry output is a DSN of another project on the ingest host of the fixture's sentry_dsn (bastion.tf preconditions).
+#      It is the exact placeholder, the only DSN-shaped URL in the script, and on the only line that names the identity DSN.
+#      The `if:` of the plan job is pinned by plugins/soleur/test/infra-validation-detect.test.sh (TS18).
 #   6  closed sets over `git ls-files`. FLOOR: the walk saw exactly `git ls-files | wc -l` files (derived, never typed).
-#      (a) the files naming the fixture path are exactly this suite, the workflow, the root .gitignore and
-#          seo-config-rules.test.ts (its no-tfvars walk exempts the fixture by identity), plus the fixture itself
-#          (optional). knowledge-base/ is skipped ONLY for project/plans/, project/specs/ and */archive/ (session
+#      (a) the files naming the fixture path are exactly this suite, the script, its suite pr-stateless-plan.test.sh, the
+#          root .gitignore and seo-config-rules.test.ts (its no-tfvars walk exempts the fixture by identity), plus the
+#          fixture itself (optional). knowledge-base/ is skipped ONLY for project/plans/, project/specs/ and */archive/ (session
 #          artifacts): a runbook naming the fixture path is a violation.
-#      (b) every `-var-file` line is the workflow's single plan-step line, this suite, the fixture, a test FILE (suffix
+#      (b) every `-var-file` line is the script's single line, this suite, the fixture, a test FILE (suffix
 #          `.test.*`/`.spec.*`, never under .github/), or a line of the CLOSED list PINNED_VARFILE (path + exact count).
 #          No DIRECTORY exemption: tests/scripts/lib/*.sh is sourced by apply workflows.
 #      (c) the tracked *.tfvars* under the root are exactly the fixture.
@@ -38,8 +44,8 @@
 #          neither the fixture nor -var-file: `cat tests/*.tfvars > ci.auto.tfvars`.
 #      A closed list reds on an unpinned file (`consumer`), a pinned file whose count moved (`count`), or one with no hit
 #      left (`stale`).
-#   7  every stem of the `@stems` record in tests/scripts/trio-baseline.tsv occurs 0 times in the workflow, comments
-#      included, case-insensitive substring. FLOOR: at least 3 stems parsed.
+#   7  every stem of the `@stems` record in tests/scripts/trio-baseline.tsv occurs 0 times in the workflow and the
+#      script, comments included, case-insensitive substring. FLOOR: at least 3 stems parsed.
 #
 # DISCLOSED RESIDUALS. 6b and 6d skip knowledge-base/ entirely (its prose spells -var-file and tfvars names on ~100 lines);
 # only 6a reads runbooks. A `-var-file` or auto-load write inside a `.test.*`/`.spec.*` file is not caught (a test
@@ -53,28 +59,31 @@
 #   M1 second -var-file consumer of the fixture in apply-web-platform-infra.yml   -> 6a, 6b
 #   M2 a glob -var-file in scripts/inngest-key-rotate.sh                           -> 6b
 #   M3 a tracked tests/pr-plan-inert.auto.tfvars copy                              -> 6c, 1 (tracked-but-ignored)
-#   M4 the plan step reverted to the silent `[[ -f ]]` form                       -> 5
-#   M5 the plan job `if:` widened with `||` to push                                -> 5
+#   M4 the script passes only its own side's fixture                             -> 5
+#   M5 the fixture's DSN names another ingest host than the script's               -> 5
+#   M5c-f another key in the script's DSN; a DSN in a comment; a second DSN on the default's line; the name SENTRY_ID_DSN -> 5
 #   M6 the webhook value shortened to 31 characters                                -> 3
 #   M7 a `TF_VAR_<stem>` comment line in the workflow                              -> 7
-#   M8 a fifth assignment / a misspelled `_next` name in the fixture               -> 2
+#   M8 an extra assignment / a misspelled name / a dropped name in the fixture     -> 2
+#   M8d hcloud_token added to the fixture (it would outrank the live token)       -> 2
+#   M8e a new variable without a default in the root                               -> 2
 #   M9 the .gitignore negation line deleted                                        -> 1
 #   M10 a tracked-file walk that returns zero files                                -> walk floor
-#   M11 a 64-character high-entropy webhook value without `placeholder`            -> 4 (marker, entropy)
-#   M12 the `_next` value made non-empty (a fourth non-empty value)                -> 4 (count)
+#   M11 a 64-character high-entropy webhook value without / with `placeholder`     -> 4 (marker, entropy / entropy)
+#   M12 the `_next` value made non-empty                                           -> 4 (empty)
 #   M13 the `*.tfvars.json` ignore line deleted                                    -> 1 (sibling)
 #   M14 a glob -var-file appended to tests/scripts/lib/stock-preflight-gate.sh     -> 6b (consumer)
 #   M15 `cat tests/*.tfvars > ci.auto.tfvars` in apply-web-platform-infra.yml      -> 6d only (consumer)
 #   M16 a second auto-load line in a PINNED_AUTOLOAD file                          -> 6d (count)
 #   M17 the -var-file line removed from a PINNED_VARFILE file                      -> 6b (stale)
 #   M18 a runbook line prescribing the fixture as -var-file                        -> 6a
-#   M19 "${VAR_ARGS[@]}" dropped from the terraform plan command                   -> 5 (invoke)
-#   M20 a VAR_ARGS element appended after the fixture form                         -> 5 (last)
+#   M19 "${args[@]}" dropped from the terraform plan command                       -> 5 (invoke)
+#   M20 an argument appended after the fixture loop                                -> 5 (args)
 #   M21 seo-config-rules.test.ts stops naming the fixture (its exemption widened)  -> 6a (missing)
 #   M22 git_fixture_env refuses (a scratch-repository setup failure)               -> 1 (setup, never a pass)
 #   M23 a write appended to the AUTOLOAD_REFUSAL line in apply-refusals.sh          -> 6d (consumer, refusal count)
 # Harness: (a) an empty `@stems` record trips the 3-stem floor; (b) a different 64-character [A-Za-z0-9] placeholder webhook
-# value PASSES rows 2-4 (a non-canonical input the rows must accept).
+# value PASSES rows 2-4; (c) the same lines in reverse order PASS rows 2-4 (inputs the rows must accept).
 #
 # This suite holds no credential read shape and spells no stem: stems are read from trio-baseline.tsv at runtime. It is
 # registered by presence (ADR-252); it has no run_suite line and no AFFECTED_* block (F7).
@@ -97,9 +106,10 @@ FIXTURE_REL="$ROOT_REL/tests/pr-plan-inert.tfvars"
 SUITE_REL="$ROOT_REL/pr-plan-inert-tfvars.test.sh"
 GI_REL="$ROOT_REL/.gitignore"
 WF_REL='.github/workflows/infra-validation.yml'
+SH_REL='scripts/pr-stateless-plan.sh'
+SH_SUITE_REL="$ROOT_REL/pr-stateless-plan.test.sh"
 SEO_REL='apps/web-platform/test/seo-config-rules.test.ts'  # exempts the fixture, by identity, from its no-tfvars walk
 TSV_REL='tests/scripts/trio-baseline.tsv'
-VARS_REL="$ROOT_REL/variables.tf"
 SERVER_REL="$ROOT_REL/server.tf"
 NEG_LINE='!tests/pr-plan-inert.tfvars'
 
@@ -141,7 +151,7 @@ passes="$ST_P"; fails="$ST_F"; cases="$ST_C"
 
 command -v python3 > /dev/null 2>&1 || { printf '[FATAL] python3 is required\n' >&2; exit 2; }
 python3 -c 'import yaml' > /dev/null 2>&1 || { printf '[FATAL] PyYAML is required\n' >&2; exit 2; }
-for f in "$WF_REL" "$GI_REL" "$TSV_REL" "$VARS_REL" "$SERVER_REL"; do
+for f in "$WF_REL" "$SH_REL" "$GI_REL" "$TSV_REL" "$SERVER_REL"; do
   [[ -f "$f" ]] || { printf 'pr-plan-inert-tfvars: FAIL (input %s is missing)\n' "$f" >&2; exit 1; }
 done
 # A missing fixture is a hard FAIL, never a skip.
@@ -243,7 +253,8 @@ closed_hits() { # <row> <pinned> <- "path:lineno" lines on stdin -> violations
 # ---------------------------------------------------------------------------------------------------------------------
 
 fixture_pairs() { # <fixture> -> "name<TAB>value" per assignment; "!unparsed<TAB>lineno" for any other code line
-  local line n=0 re='^[[:space:]]*([a-z_][a-z0-9_]*)[[:space:]]*=[[:space:]]*"([^"]*)"[[:space:]]*$'
+  # A one-element list of strings counts as its element (admin_ips).
+  local line n=0 re='^[[:space:]]*([a-z_][a-z0-9_]*)[[:space:]]*=[[:space:]]*\[?"([^"]*)"\]?[[:space:]]*$'
   while IFS= read -r line || [[ -n "$line" ]]; do
     n=$((n + 1))
     [[ "$line" =~ ^[[:space:]]*(#|$) ]] && continue
@@ -272,26 +283,44 @@ shape_line() { # <server.tf> -> the anchor lines (expect exactly one)
   grep -E '^[[:space:]]*webhook_hmac_shape_ok[[:space:]]*=' "$1" || true
 }
 
-r2() { # <fixture> <variables.tf> <stems-file>
-  local fx="$1" vars="$2" stems="$3" pairs names n s lc expected
+# The names without a default in every *.tf of the root (a variable block may sit in any file).
+undefaulted() { # <directory> [<extra .tf file>]
+  cat "$1"/*.tf ${2:+"$2"} | awk '
+    /^variable "/ { split($0, q, "\""); name = q[2]; has = 0; if ($0 ~ /\}[[:space:]]*$/) { if ($0 !~ /default[[:space:]]*=/) print name; name = "" } next }
+    name != "" && /^[[:space:]]+default[[:space:]]*=/ { has = 1 }
+    name != "" && /^\}/ { if (!has) print name; name = "" }' | sort -u
+}
+# The TF_VAR_* names that the credentials step of the plan job writes to $GITHUB_ENV, from the PARSED workflow.
+exported_names() { # <workflow>
+  python3 - "$1" <<'PY'
+import re, sys, yaml
+steps = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))["jobs"]["plan"]["steps"]
+runs = [str(s.get("run", "")) for s in steps if s.get("name") == "Tier-A plan credentials (bounded substitutes)"]
+print("\n".join(sorted({n for r in runs for n in re.findall(r"printf 'TF_VAR_([a-z0-9_]+)(?:=|<<)", r)})))
+PY
+}
+NAMED_EXTRAS=$'sentry_dsn\nssh_key_path\nwebhook_deploy_secret_next'
+
+r2() { # <fixture> <root directory> <workflow> [<extra .tf file>]
+  local fx="$1" root="$2" wf="$3" extra="${4:-}" pairs names expected needed exported n s
   pairs="$(fixture_pairs "$fx")"
   if [[ "$pairs" == *'!unparsed'* ]]; then printf '2 unparsed: a code line that is not one "name = \\"value\\"" assignment\n'; fi
   names="$(printf '%s\n' "$pairs" | awk -F'\t' '$1 != "" && $1 != "!unparsed" { print $1 }' | sort)"
-  n="$(printf '%s\n' "$names" | grep -c .)" || true
-  if [[ "$n" -ne 4 ]]; then printf '2 count: %s assignments (want 4)\n' "$n"; fi
   if [[ -n "$(printf '%s\n' "$names" | uniq -d)" ]]; then printf '2 duplicate assignment\n'; fi
+  needed="$(undefaulted "$root" "$extra")"
+  exported="$(exported_names "$wf")"
+  n="$(printf '%s\n' "$needed" | grep -c .)" || true
+  if [[ "$n" -lt 20 ]]; then printf '2 floor: only %s variables without a default parsed (want >= 20)\n' "$n"; fi
+  n="$(printf '%s\n' "$exported" | grep -c .)" || true
+  if [[ "$n" -ne 5 ]]; then printf '2 floor: %s names exported by the credentials step (want 5)\n' "$n"; fi
   while IFS= read -r s; do
     [[ -n "$s" ]] || continue
-    if ! grep -qE "^variable \"${s}\"[[:space:]]*\\{" "$vars"; then printf '2 undeclared: %s\n' "$s"; fi
+    if ! cat "$root"/*.tf | grep -E "^variable \"${s}\"[[:space:]]*\\{" > /dev/null; then printf '2 undeclared: %s\n' "$s"; fi
+    if [[ $'\n'"$exported"$'\n' == *$'\n'"$s"$'\n'* ]]; then printf '2 exported: %s would outrank the credentials step\n' "$s"; fi
   done <<< "$names"
-  expected="$(
-    while IFS= read -r s; do
-      [[ -n "$s" ]] || continue
-      lc="$(printf '%s' "$s" | tr '[:upper:]' '[:lower:]')"
-      if grep -qE "^variable \"${lc}\"[[:space:]]*\\{" "$vars"; then printf '%s\n' "$lc"; fi
-      if grep -qE "^variable \"${lc}_next\"[[:space:]]*\\{" "$vars"; then printf '%s_next\n' "$lc"; fi
-    done < "$stems" | sort)"
-  if [[ "$names" != "$expected" ]]; then printf '2 set: the assigned names are not the stems plus the declared _next partner\n'; fi
+  expected="$( { comm -23 <(printf '%s\n' "$needed") <(printf '%s\n' "$exported"); printf '%s\n' "$NAMED_EXTRAS"; } | sort -u)"
+  while IFS= read -r s; do [[ -z "$s" ]] || printf '2 missing: %s has no line in the fixture\n' "$s"; done < <(comm -23 <(printf '%s\n' "$expected") <(printf '%s\n' "$names"))
+  while IFS= read -r s; do [[ -z "$s" ]] || printf '2 extra: %s does not belong in the fixture\n' "$s"; done < <(comm -13 <(printf '%s\n' "$expected") <(printf '%s\n' "$names"))
 }
 
 r3() { # <fixture> <server.tf>
@@ -310,78 +339,71 @@ r3() { # <fixture> <server.tf>
 }
 
 r4() { # <fixture>
-  local fx="$1" vals n v h
-  vals="$(fixture_pairs "$fx" | awk -F'\t' '$1 != "!unparsed" && $2 != "" { print $2 }')"
-  n="$(printf '%s\n' "$vals" | grep -c .)" || true
-  if [[ "$n" -ne 3 ]]; then printf '4 count: %s non-empty values (want 3)\n' "$n"; fi
-  while IFS= read -r v; do
-    [[ -n "$v" ]] || continue
-    if [[ "$v" != *placeholder* ]]; then printf '4 marker: a non-empty value without the placeholder marker\n'; fi
-    h="$(entropy "$v")"
-    if ! awk -v h="$h" 'BEGIN { exit !(h < 3.0) }'; then printf '4 entropy: %s bits/char (want < 3.0)\n' "$h"; fi
-  done <<< "$vals"
+  local fx="$1" name v rest h
+  while IFS=$'\t' read -r name v; do
+    [[ -n "$name" && "$name" != '!unparsed' ]] || continue
+    if [[ -z "$v" ]]; then
+      if [[ "$name" != webhook_deploy_secret_next ]]; then printf '4 empty: %s has no value\n' "$name"; fi
+      continue
+    fi
+    case "$name=$v" in
+      webhook_deploy_secret_next=*) printf '4 empty: webhook_deploy_secret_next must stay empty\n'; continue ;;
+      ssh_key_path=/tmp/ci_ssh_key.pub | cf_r2_account_id=4d5ba6f096b2686fbdd404167dd4e125) continue ;;
+      sentry_dsn=https://0000placeholder0000@placeholder.invalid/1) continue ;;
+    esac
+    if [[ "$v" =~ ^[0-]+$ || "$v" =~ ^192\.0\.2\.[0-9]+/32$ ]]; then continue; fi
+    if [[ "$v" != *placeholder* ]]; then printf '4 marker: %s has a value without the placeholder marker\n' "$name"; fi
+    rest="${v//placeholder/}"
+    h="$(entropy "$rest")"
+    if ! awk -v h="$h" 'BEGIN { exit !(h < 3.0) }'; then printf '4 entropy: %s has %s bits/char beside the marker (want < 3.0)\n' "$name" "$h"; fi
+  done < <(fixture_pairs "$fx")
 }
 
 # ---------------------------------------------------------------------------------------------------------------------
-# Row 5: the plan step, read from the PARSED workflow
+# Row 5: the one consumer
 # ---------------------------------------------------------------------------------------------------------------------
 
-r5() { # <workflow>
-  python3 - "$1" <<'PY'
-import sys, yaml
-path = sys.argv[1]
-fixture = "tests/pr-plan-inert" + ".tfvars"
-raw = open(path, encoding="utf-8").read()
-try:
-    doc = yaml.safe_load(raw)
-    job = doc["jobs"]["plan"]
-    steps = [s for s in job["steps"] if isinstance(s, dict) and s.get("name") == "Terraform plan"]
-except Exception as exc:  # noqa: BLE001 - any parse/shape failure is the violation
-    print("5 parse: %s" % type(exc).__name__)
-    sys.exit(0)
-if len(steps) != 1:
-    print("5 step: %d 'Terraform plan' steps in the plan job (want 1)" % len(steps))
-    sys.exit(0)
-cond = str(job.get("if", ""))
-first = cond.split("\n", 1)[0].strip()
-if first != "github.event_name == 'pull_request' &&":
-    print("5 if-first-line: [%s]" % first)
-if "||" in cond:
-    print("5 if-or: the plan job if: holds ||")
-run = str(steps[0].get("run", ""))
-lines = [l.strip() for l in run.split("\n")]
-block = [
-    'if [[ "$PWD" == */apps/web-platform/infra ]]; then',
-    "if [[ ! -f " + fixture + " ]]; then",
-    'echo "::error::pr-plan-inert fixture missing: apps/web-platform/infra/' + fixture + ' (restore it; see #13461)"',
-    "exit 1",
+r5() { # <script> <workflow> <fixture>
+  python3 - "$1" "$2" "$3" <<'PY'
+import re, sys
+script, workflow, fixture = (open(p, encoding="utf-8").read() for p in sys.argv[1:4])
+code = [l.strip() for l in script.replace("\\\n", " ").split("\n") if not l.strip().startswith("#")]
+if code.count('FIXTURE="tests/pr-plan-inert' + '.tfvars"') != 1:
+    print("5 name: the script does not name the fixture exactly once")
+loop = [
+    "for fixture_side in base head; do",
+    'if [[ -f "$(side_dir "$fixture_side")/$FIXTURE" ]]; then',
+    'args+=("-var-file=$(side_dir "$fixture_side")/$FIXTURE")',
     "fi",
-    "VAR_ARGS+=(-var-file=" + fixture + ")",
-    "fi",
+    "done",
 ]
-at = [i for i in range(len(lines)) if lines[i:i + len(block)] == block]
+at = [i for i in range(len(code)) if code[i:i + len(loop)] == loop]
 if len(at) != 1:
-    print("5 block: the root-keyed fail-closed form occurs %d times in the run: (want 1)" % len(at))
-else:
-    i = at[0]
-    end = i + len(block)
-    ssh = [k for k, l in enumerate(lines) if l.startswith('VAR_ARGS+=(-var="ssh_key_path=')]
-    sete = [k for k, l in enumerate(lines) if l == "set +e"]
-    if not ssh or max(ssh) > i:
-        print("5 order: the form is not after the ssh_key_path conditional")
-    if not sete or min(sete) < end:
-        print("5 order: the form is not before set +e")
-    if any(l.startswith("VAR_ARGS+=") or l.startswith("VAR_ARGS=") for l in lines[end:]):
-        print("5 last: a VAR_ARGS element is added after the form")
-# The one `terraform plan` command (backslash continuations joined, comment lines dropped) must pass the array.
-code = [l for l in run.replace("\\\n", " ").split("\n") if not l.strip().startswith("#")]
-inv = [l for l in code if "terraform plan " in l]
-if len(inv) != 1:
-    print("5 invoke: %d terraform plan command lines in the run: (want 1)" % len(inv))
-elif '"${VAR_ARGS[@]}"' not in inv[0]:
-    print("5 invoke: the terraform plan command does not pass \"${VAR_ARGS[@]}\"")
-if raw.count(fixture) != run.count(fixture):
-    print("5 count: the fixture path occurs %d times in the file, %d inside the plan step run:" % (raw.count(fixture), run.count(fixture)))
+    print("5 loop: the base-then-head loop occurs %d times in the script (want 1)" % len(at))
+if len([l for l in code if "args+=" in l or re.search(r"(^|\s)args=\((?!\))", l)]) != 1:
+    print("5 args: something else adds to the plan's arguments")
+plans = [l for l in code if re.search(r"terraform_closed\s+\S+\s+plan\s", l)]
+if len(plans) != 1 or '"${args[@]}"' not in plans[0]:
+    print('5 invoke: the one plan command does not pass "${args[@]}"')
+if "pr-plan-inert" + ".tfvars" in workflow or "-var-file" in workflow:
+    print("5 workflow: the workflow names the fixture or a -var-file")
+dsn = re.compile(r'"https://[A-Za-z0-9]+@([A-Za-z0-9.-]+)/([0-9]+)"')
+theirs = [dsn.search(l) for l in fixture.split("\n") if l.startswith("sentry_dsn")]
+ours = [dsn.search(l) for l in code if "bastion_identity_dsn" in l]
+if len(theirs) != 1 or len(ours) != 1 or not theirs[0] or not ours[0]:
+    print("5 dsn: one well-formed DSN in the fixture and one in the script are wanted")
+elif theirs[0][1] != ours[0][1] or theirs[0][2] == ours[0][2]:
+    print("5 dsn: the two DSNs must share the ingest host and differ in the project")
+# F8-I3 exempts the script, so its value is checked here, on the raw text: comments count too.
+inert = "https://0000placeholder0000@placeholder.invalid/2"
+named = [l for l in script.split("\n") if re.search(r"bastion_identity_dsn|SENTRY_ID_DSN|BASTION_IDENTITY_DSN", l, re.I)]
+if len(named) != 1:
+    print("5 dsn: %d lines of the script name the identity DSN (want 1)" % len(named))
+elif 'bastion_identity_dsn = "%s"' % inert not in named[0]:
+    print("5 dsn: the script's default is not the exact placeholder")
+urls = re.findall(r"https?://[^\s/\"'@]+@[^\s/\"'@]+/[0-9]+", script, re.I)
+if len(urls) != 1:
+    print("5 dsn: the script holds %d DSN-shaped URLs (want 1)" % len(urls))
 PY
 }
 
@@ -439,29 +461,30 @@ r6() { # <hits> <listing>
     [[ -n "$f" ]] || continue
     seen["$f"]=1
     case "$f" in
-      "$FIXTURE_REL"|"$SUITE_REL"|"$WF_REL"|"$GI_REL"|"$SEO_REL") : ;;
+      "$FIXTURE_REL"|"$SUITE_REL"|"$SH_REL"|"$SH_SUITE_REL"|"$GI_REL"|"$SEO_REL") : ;;
       *) printf '6a extra: %s names the fixture path\n' "$f" ;;
     esac
   done < <(grep -F 'pr-plan-inert.tfvars' "$hits" | cut -d: -f1 | { grep -vE "$KB_SKIP_6A" || true; } | sort -u)
-  for want in "$SUITE_REL" "$WF_REL" "$GI_REL" "$SEO_REL"; do
+  for want in "$SUITE_REL" "$SH_REL" "$SH_SUITE_REL" "$GI_REL" "$SEO_REL"; do
     [[ -n "${seen[$want]:-}" ]] || printf '6a missing: %s does not name the fixture path\n' "$want"
   done
-  # (b) every -var-file line: the workflow's one plan-step line, test files, or the PINNED_VARFILE closed list
+  # (b) every -var-file line: the script's one line, test files, or the PINNED_VARFILE closed list
   while IFS= read -r p; do
     [[ -n "$p" ]] || continue
     f="${p%%:*}"; rest="${p#*:}"; text="${rest#*:}"; ln="${rest%%:*}"
     case "$f" in
       knowledge-base/*|"$SUITE_REL"|"$FIXTURE_REL") continue ;;
-      "$WF_REL")
+      "$SH_REL")
         text="${text#"${text%%[![:space:]]*}"}"
-        if [[ "$text" != "VAR_ARGS+=(-var-file=tests/pr-plan-inert.tfvars)" ]]; then printf '6b workflow line: %s\n' "$ln"; fi
+        # shellcheck disable=SC2016  # the script's literal text
+        if [[ "$text" != 'args+=("-var-file=$(side_dir "$fixture_side")/$FIXTURE")' ]]; then printf '6b script line: %s\n' "$ln"; fi
         continue ;;
     esac
     if is_test_file "$f"; then continue; fi
     printf '%s:%s\n' "$f" "$ln"
   done < <(grep -F -e '-var-file' "$hits") | closed_hits 6b "$PINNED_VARFILE"
-  n="$(grep -F -e '-var-file' "$hits" | awk -F: -v wf="$WF_REL" '$1 == wf { k++ } END { print k + 0 }')"
-  if [[ "$n" -ne 1 ]]; then printf '6b workflow: %s -var-file lines in %s (want 1)\n' "$n" "$WF_REL"; fi
+  n="$(grep -F -e '-var-file' "$hits" | awk -F: -v wf="$SH_REL" '$1 == wf { k++ } END { print k + 0 }')"
+  if [[ "$n" -ne 1 ]]; then printf '6b script: %s -var-file lines in %s (want 1)\n' "$n" "$SH_REL"; fi
   # (c) the tracked *.tfvars* under the root
   local tv
   tv="$(grep -E "^${ROOT_REL}/(.*/)?[^/]*\\.tfvars[^/]*\$" "$listing" | sort)" || true
@@ -524,13 +547,13 @@ r1() { # <gitignore> <listing>
   done < <(grep -E "^${ROOT_REL}/(.*/)?[^/]*\\.tfvars[^/]*\$" "$listing" || true)
 }
 
-r7() { # <workflow> <stems-file>
+r7() { # <workflow or script> <stems-file>
   local wf="$1" stems="$2" s k=0 c
   while IFS= read -r s; do
     [[ -n "$s" ]] || continue
     k=$((k + 1))
     c="$(grep -ciF -- "$s" "$wf")" || true
-    if [[ "${c:-0}" -ne 0 ]]; then printf '7 stem #%d: %s lines of the workflow spell it\n' "$k" "$c"; fi
+    if [[ "${c:-0}" -ne 0 ]]; then printf '7 stem #%d: %s lines of %s spell it\n' "$k" "$c" "${wf##*/}"; fi
   done < "$stems"
 }
 
@@ -550,14 +573,14 @@ eq "1 git ls-files --error-unmatch finds the fixture" "$(git ls-files --error-un
 # --no-index: without it check-ignore skips a TRACKED path and reports "not ignored" whatever the rules say.
 eq "1 git check-ignore --no-index (full repository rules) does not match the fixture" "$(git check-ignore -q --no-index -- "$FIXTURE_REL"; echo $?)" "1"
 eq "1 tracking and ignore rules hold" "$(r1 "$GI_REL" "$LISTING")" ""
-eq "2 the fixture assigns exactly the four declared names" "$(r2 "$FIXTURE_REL" "$VARS_REL" "$TSV_STEMS")" ""
+eq "2 the fixture assigns exactly the names that the cold plan needs" "$(r2 "$FIXTURE_REL" "$ROOT_REL" "$WF_REL")" ""
 eq "3 the webhook value fits the server.tf shape regex; a 31-char copy does not" "$(r3 "$FIXTURE_REL" "$SERVER_REL")" ""
-eq "4 three non-empty low-entropy placeholder values" "$(r4 "$FIXTURE_REL")" ""
-eq "5 the plan step carries the root-keyed fail-closed form, last, under a pull_request-only if:" "$(r5 "$WF_REL")" ""
+eq "4 every value is a low-entropy placeholder" "$(r4 "$FIXTURE_REL")" ""
+eq "5 the script passes both fixtures to its one plan; the workflow names neither" "$(r5 "$SH_REL" "$WF_REL" "$FIXTURE_REL")" ""
 eq "6 closed sets (a) fixture-path files, (b) -var-file lines, (c) tracked tfvars, (d) auto-load names and globs" "$(r6 "$HITS" "$LISTING")" ""
 eq "6 floor: the walk saw exactly the git ls-files count ($TRACKED_N)" "$(walk_floor "$WALKED" "$TRACKED_N")" ""
 eq "7 at least 3 stems parsed from @stems" "$(stem_floor "$TSV_STEMS")" ""
-eq "7 no stem is spelled anywhere in the workflow" "$(r7 "$WF_REL" "$TSV_STEMS")" ""
+eq "7 no stem is spelled anywhere in the workflow or the script" "$(r7 "$WF_REL" "$TSV_STEMS"; r7 "$SH_REL" "$TSV_STEMS")" ""
 
 # ---------------------------------------------------------------------------------------------------------------------
 # MUTATION MATRIX (temporary copies, same row functions)
@@ -582,7 +605,7 @@ walk "$LISTING" "$O1" > "$M/h1.full"
 eq "M1 the cached mutant walk equals a full re-walk ($(grep -c . "$M/h1") hit lines)" "$(cmp -s <(sort "$M/h1") <(sort "$M/h1.full"); echo $?)" "0"
 OUT="$(r6 "$M/h1" "$LISTING")"
 has "M1 RED on 6a (a second file names the fixture)" "$OUT" "6a extra: .github/workflows/apply-web-platform-infra.yml"
-has "M1 RED on 6b (a -var-file outside the plan step)" "$OUT" "6b consumer: .github/workflows/apply-web-platform-infra.yml"
+has "M1 RED on 6b (a -var-file outside the script)" "$OUT" "6b consumer: .github/workflows/apply-web-platform-infra.yml"
 
 # M2: a glob -var-file (no fixture name) in scripts/inngest-key-rotate.sh
 O2="$M/o2"; mkdir -p "$O2/scripts"
@@ -591,7 +614,7 @@ printf '  terraform plan -var-file=tests/*.tfvars\n' >> "$O2/scripts/inngest-key
 landed "M2" scripts/inngest-key-rotate.sh "$O2/scripts/inngest-key-rotate.sh"
 walk "$LISTING" "$O2" "$HITS" "$LISTING" > "$M/h2"
 OUT="$(r6 "$M/h2" "$LISTING")"
-has "M2 RED on 6b (a glob -var-file outside the plan step)" "$OUT" "6b consumer: scripts/inngest-key-rotate.sh"
+has "M2 RED on 6b (a glob -var-file outside the script)" "$OUT" "6b consumer: scripts/inngest-key-rotate.sh"
 eq "M2 is not caught by 6a (no fixture name), so 6b is what turns it red" "$(printf '%s\n' "$OUT" | grep -c '^6a extra')" "0"
 
 # M3: a tracked auto-loading copy of the fixture
@@ -603,32 +626,49 @@ walk "$L3" "$O3" "$HITS" "$LISTING" > "$M/h3"
 has "M3 RED on 6c (a second tracked tfvars under the root)" "$(r6 "$M/h3" "$L3")" "6c tfvars set:"
 has "M3 RED on 1 (a tracked file the rules ignore)" "$(r1 "$GI_REL" "$L3")" "1 tracked-but-ignored: $ROOT_REL/tests/pr-plan-inert.auto.tfvars"
 
-# M4: the silent [[ -f ]] form
-W4="$M/wf4.yml"
-python3 - "$WF_REL" "$W4" <<'PY'
+# replaced <source> <copy> <old> <new>: one exact edit (an absent anchor leaves the copy equal, and `landed` reds)
+replaced() {
+  python3 - "$@" <<'PY'
 import sys
-src = open(sys.argv[1], encoding="utf-8").read()
-fx = "tests/pr-plan-inert" + ".tfvars"
-old_head = '          if [[ "$PWD" == */apps/web-platform/infra ]]; then\n            if [[ ! -f ' + fx + ' ]]; then\n              echo "::error::pr-plan-inert fixture missing: apps/web-platform/infra/' + fx + ' (restore it; see #13461)"\n              exit 1\n            fi\n            VAR_ARGS+=(-var-file=' + fx + ')\n          fi\n'
-new = '          if [[ -f ' + fx + ' ]]; then\n            VAR_ARGS+=(-var-file=' + fx + ')\n          fi\n'
-open(sys.argv[2], "w", encoding="utf-8").write(src.replace(old_head, new, 1))
+src, out, old, new = sys.argv[1:5]
+text = open(src, encoding="utf-8").read()
+open(out, "w", encoding="utf-8").write(text.replace(old, new, 1))
 PY
-landed "M4" "$WF_REL" "$W4"
-has "M4 RED on 5 (the fail-closed form is gone)" "$(r5 "$W4")" "5 block:"
+}
+# M4: each side planned with its own fixture only
+S4="$M/s4.sh"
+replaced "$SH_REL" "$S4" 'for fixture_side in base head; do' 'for fixture_side in "$side"; do'
+landed "M4" "$SH_REL" "$S4"
+has "M4 RED on 5 (the base-then-head loop is gone)" "$(r5 "$S4" "$WF_REL" "$FIXTURE_REL")" "5 loop:"
 
-# M5: the plan job if: widened with ||
+# M5: the fixture's DSN on another ingest host; the workflow passing the fixture itself again
+F5="$M/fx5.tfvars"
+replaced "$FIXTURE_REL" "$F5" '@placeholder.invalid/1' '@other.invalid/1'
+landed "M5" "$FIXTURE_REL" "$F5"
+has "M5 RED on 5 (the bastion's precondition would refuse the pair)" "$(r5 "$SH_REL" "$WF_REL" "$F5")" "5 dsn: the two"
 W5="$M/wf5.yml"
-python3 - "$WF_REL" "$W5" <<'PY'
-import sys
-src = open(sys.argv[1], encoding="utf-8").read()
-old = "    if: |\n      github.event_name == 'pull_request' &&\n      needs.detect-changes.outputs.plan_directories"
-new = "    if: |\n      github.event_name == 'pull_request' || github.event_name == 'push' &&\n      needs.detect-changes.outputs.plan_directories"
-open(sys.argv[2], "w", encoding="utf-8").write(src.replace(old, new, 1))
-PY
-landed "M5" "$WF_REL" "$W5"
-OUT="$(r5 "$W5")"
-has "M5 RED on 5 (the if: first line is no longer the bare pull_request conjunct)" "$OUT" "5 if-first-line:"
-has "M5 RED on 5 (the if: holds ||)" "$OUT" "5 if-or:"
+{ cat "$WF_REL"; printf '# -var-file=tests/pr-plan-inert.tfvars\n'; } > "$W5"
+has "M5b RED on 5 (the workflow names the fixture)" "$(r5 "$SH_REL" "$W5" "$FIXTURE_REL")" "5 workflow:"
+# M5c to M5f: F8-I3 of tests/scripts/test-bastion-host-replace-gate.sh does not read the script, so row 5 must see each of
+# these. The key and the project are synthetic.
+D5='https://a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4@ingest.example/77'
+S5C="$M/s5c.sh"
+replaced "$SH_REL" "$S5C" '0000placeholder0000@placeholder.invalid/2' 'a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4@placeholder.invalid/2'
+landed "M5c" "$SH_REL" "$S5C"
+has "M5c RED on 5 (another key on the placeholder host)" "$(r5 "$S5C" "$WF_REL" "$FIXTURE_REL")" "5 dsn: the script's default is not the exact placeholder"
+S5D="$M/s5d.sh"
+{ cat "$SH_REL"; printf '# %s\n' "$D5"; } > "$S5D"
+landed "M5d" "$SH_REL" "$S5D"
+has "M5d RED on 5 (a DSN in a comment that does not name the output)" "$(r5 "$S5D" "$WF_REL" "$FIXTURE_REL")" "5 dsn: the script holds 2 DSN-shaped URLs"
+S5E="$M/s5e.sh"
+replaced "$SH_REL" "$S5E" '@placeholder.invalid/2"' "@placeholder.invalid/2\" # ${D5/@/:legacy@}"
+landed "M5e" "$SH_REL" "$S5E"
+has "M5e RED on 5 (a second DSN, in the old key:secret form, on the default's line)" "$(r5 "$S5E" "$WF_REL" "$FIXTURE_REL")" "5 dsn: the script holds 2 DSN-shaped URLs"
+S5F="$M/s5f.sh"
+# shellcheck disable=SC2016  # the mutant's literal text
+{ cat "$SH_REL"; printf '%s\n' 'echo "$SENTRY_ID_DSN"'; } > "$S5F"
+landed "M5f" "$SH_REL" "$S5F"
+has "M5f RED on 5 (the other spelling that F8-I3 knows)" "$(r5 "$S5F" "$WF_REL" "$FIXTURE_REL")" "5 dsn: 2 lines of the script name the identity DSN"
 
 # M6: the webhook value shortened to 31 characters
 F6="$M/fx6.tfvars"
@@ -643,17 +683,31 @@ W7="$M/wf7.yml"
 landed "M7" "$WF_REL" "$W7"
 has "M7 RED on 7 (a comment spells a stem)" "$(r7 "$W7" "$TSV_STEMS")" "7 stem #1:"
 
-# M8a: a fifth assignment; M8b: the _next name misspelled
+# M8: an extra assignment, a misspelled name, a dropped name, the live token's name, a new variable without a default
 F8A="$M/fx8a.tfvars"
 { cat "$FIXTURE_REL"; printf 'extra_inert_name = "0000placeholder"\n'; } > "$F8A"
 landed "M8a" "$FIXTURE_REL" "$F8A"
-has "M8a RED on 2 (a fifth assignment)" "$(r2 "$F8A" "$VARS_REL" "$TSV_STEMS")" "2 count:"
+OUT="$(r2 "$F8A" "$ROOT_REL" "$WF_REL")"
+has "M8a RED on 2 (an extra assignment)" "$OUT" "2 extra: extra_inert_name"
+has "M8a RED on 2 (and it is undeclared)" "$OUT" "2 undeclared: extra_inert_name"
 F8B="$M/fx8b.tfvars"
 sed -E "s/^${FX_WEBHOOK_VAR}_next([[:space:]]*=)/${FX_WEBHOOK_VAR}_nxet\\1/" "$FIXTURE_REL" > "$F8B"
 landed "M8b" "$FIXTURE_REL" "$F8B"
-OUT="$(r2 "$F8B" "$VARS_REL" "$TSV_STEMS")"
+OUT="$(r2 "$F8B" "$ROOT_REL" "$WF_REL")"
 has "M8b RED on 2 (a misspelled name is undeclared)" "$OUT" "2 undeclared: ${FX_WEBHOOK_VAR}_nxet"
-has "M8b RED on 2 (the name set no longer equals the stems plus _next)" "$OUT" "2 set:"
+has "M8b RED on 2 (and the right name is missing)" "$OUT" "2 missing: ${FX_WEBHOOK_VAR}_next"
+F8C="$M/fx8c.tfvars"
+grep -vE '^resend_api_key ' "$FIXTURE_REL" > "$F8C" || true
+landed "M8c" "$FIXTURE_REL" "$F8C"
+has "M8c RED on 2 (a needed name has no line)" "$(r2 "$F8C" "$ROOT_REL" "$WF_REL")" "2 missing: resend_api_key"
+F8D="$M/fx8d.tfvars"
+{ cat "$FIXTURE_REL"; printf 'hcloud_token = "0000placeholder"\n'; } > "$F8D"
+landed "M8d" "$FIXTURE_REL" "$F8D"
+has "M8d RED on 2 (the live token's name in the fixture)" "$(r2 "$F8D" "$ROOT_REL" "$WF_REL")" "2 exported: hcloud_token"
+T8E="$M/new.tf"
+printf 'variable "brand_new_token" {\n  type      = string\n  sensitive = true\n}\n' > "$T8E"
+has "M8e RED on 2 (a new variable without a default)" "$(r2 "$FIXTURE_REL" "$ROOT_REL" "$WF_REL" "$T8E")" "2 missing: brand_new_token"
+has "M8f RED on 2 (a renamed credentials step exports nothing)" "$(replaced "$WF_REL" "$M/wf8.yml" 'name: Tier-A plan credentials (bounded substitutes)' 'name: x'; r2 "$FIXTURE_REL" "$ROOT_REL" "$M/wf8.yml")" "2 floor: 0 names exported"
 
 # M9: the .gitignore negation deleted
 G9="$M/gitignore9"
@@ -683,11 +737,16 @@ OUT="$(r4 "$F11")"
 has "M11 RED on 4 (the marker arm: a value without placeholder)" "$OUT" "4 marker:"
 has "M11 RED on 4 (the entropy arm: a value at or above 3.0 bits/char)" "$OUT" "4 entropy:"
 
-# M12: the empty _next value made non-empty (a fourth non-empty value)
+F11B="$M/fx11b.tfvars"
+fixture_set "$FIXTURE_REL" "$F11B" "$FX_WEBHOOK_VAR" "placeholder$HI"
+landed "M11b" "$FIXTURE_REL" "$F11B"
+has "M11b RED on 4 (the marker does not excuse a high-entropy value)" "$(r4 "$F11B")" "4 entropy: $FX_WEBHOOK_VAR"
+
+# M12: the empty _next value made non-empty
 F12="$M/fx12.tfvars"
 fixture_set "$FIXTURE_REL" "$F12" "${FX_WEBHOOK_VAR}_next" "0000placeholder0000"
 landed "M12" "$FIXTURE_REL" "$F12"
-has "M12 RED on 4 (the count arm: four non-empty values)" "$(r4 "$F12")" "4 count: 4 non-empty values"
+has "M12 RED on 4 (the _next value must stay empty)" "$(r4 "$F12")" "4 empty: webhook_deploy_secret_next"
 
 # M13: the *.tfvars.json ignore line deleted
 G13="$M/gitignore13"
@@ -752,27 +811,20 @@ landed "M21" "$SEO_REL" "$O21/$SEO_REL"
 walk "$LISTING" "$O21" "$HITS" "$LISTING" > "$M/h21"
 has "M21 RED on 6a (a required reader stopped naming the fixture)" "$(r6 "$M/h21" "$LISTING")" "6a missing: $SEO_REL does not name the fixture path"
 
-# M19: the terraform plan command no longer passes the array
-W19="$M/wf19.yml"
-python3 - "$WF_REL" "$W19" <<'PY'
-import sys
-src = open(sys.argv[1], encoding="utf-8").read()
-open(sys.argv[2], "w", encoding="utf-8").write(src.replace('"${VAR_ARGS[@]}" 2>&1)', '2>&1)', 1))
-PY
-landed "M19" "$WF_REL" "$W19"
-has "M19 RED on 5 (the terraform plan command drops \"\${VAR_ARGS[@]}\")" "$(r5 "$W19")" "5 invoke:"
+# M19: the plan command no longer passes the arguments
+S19="$M/s19.sh"
+replaced "$SH_REL" "$S19" ' "${args[@]}" 2>&1' ' 2>&1'
+landed "M19" "$SH_REL" "$S19"
+has "M19 RED on 5 (the plan command drops \"\${args[@]}\")" "$(r5 "$S19" "$WF_REL" "$FIXTURE_REL")" "5 invoke:"
 
-# M20: a VAR_ARGS element appended after the fixture form (the -var-file is no longer last)
-W20="$M/wf20.yml"
-python3 - "$WF_REL" "$W20" <<'PY'
-import sys
-src = open(sys.argv[1], encoding="utf-8").read()
-fx = "tests/pr-plan-inert" + ".tfvars"
-old = "            VAR_ARGS+=(-var-file=" + fx + ")\n          fi\n"
-open(sys.argv[2], "w", encoding="utf-8").write(src.replace(old, old + '          VAR_ARGS+=(-var="x=1")\n', 1))
-PY
-landed "M20" "$WF_REL" "$W20"
-has "M20 RED on 5 (a VAR_ARGS element after the fixture form)" "$(r5 "$W20")" "5 last:"
+# M20: an argument appended after the loop
+S20="$M/s20.sh"
+replaced "$SH_REL" "$S20" '  log_fence_open
+  terraform_closed "$dir" init' '  args+=("-var=x=1")
+  log_fence_open
+  terraform_closed "$dir" init'
+landed "M20" "$SH_REL" "$S20"
+has "M20 RED on 5 (something else adds to the arguments)" "$(r5 "$S20" "$WF_REL" "$FIXTURE_REL")" "5 args:"
 
 # M23: a write appended to the AUTOLOAD_REFUSAL line (the exemption is by exact text, so the line is a consumer again)
 O23="$M/o23"; mkdir -p "$O23/tests/scripts/lib"
@@ -801,13 +853,19 @@ has "Ha an empty @stems record trips the 3-stem floor" "$(stem_floor "$M/stems_a
 F_B="$M/fx_b.tfvars"
 fixture_set "$FIXTURE_REL" "$F_B" "$FX_WEBHOOK_VAR" "00000000000000000000000000000000000000000000000000000placeholder"
 landed "Hb" "$FIXTURE_REL" "$F_B"
-eq "Hb passes row 2" "$(r2 "$F_B" "$VARS_REL" "$TSV_STEMS")" ""
+eq "Hb passes row 2" "$(r2 "$F_B" "$ROOT_REL" "$WF_REL")" ""
 eq "Hb passes row 3" "$(r3 "$F_B" "$SERVER_REL")" ""
 eq "Hb passes row 4" "$(r4 "$F_B")" ""
 
+# (c) the lines in another order must PASS
+F_C="$M/fx_c.tfvars"
+tac "$FIXTURE_REL" > "$F_C"
+landed "Hc" "$FIXTURE_REL" "$F_C"
+eq "Hc passes rows 2-5" "$(r2 "$F_C" "$ROOT_REL" "$WF_REL"; r3 "$F_C" "$SERVER_REL"; r4 "$F_C"; r5 "$SH_REL" "$WF_REL" "$F_C")" ""
+
 echo
 # MIN_CASES is the measured count; a `-lt` floor (only a removed assertion trips it), moved up by hand when rows are added.
-MIN_CASES=71
+MIN_CASES=93
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'pr-plan-inert-tfvars: FAIL (only %d assertions ran; floor %d - the suite may have been truncated)\n' "$cases" "$MIN_CASES" >&2
   exit 1

@@ -62,6 +62,12 @@ export const VEND_RPC_CODES = [
   "PGRST000", "PGRST001", "PGRST002", "PGRST003", "PGRST202", "PGRST301", "PGRST303", "bad_payload",
 ] as const;
 /**
+ * Why a GraphQL request was refused (#14892): a change, a search, another repository or a link followed too far, project cards,
+ * something else the field table does not have, or a request that could not be read or is over a limit. Each has its own agent text.
+ */
+export const VEND_GRAPHQL_SUBREASONS = ["graphql-write", "graphql-search", "graphql-repository", "graphql-projects", "graphql-field", "graphql-form"] as const;
+export type GraphqlSubreason = (typeof VEND_GRAPHQL_SUBREASONS)[number];
+/**
  * The interceptor's structural and gate subreasons (#11637 PR-3b1, F84, F85, F90, F95-F97): host binding and spelling, the
  * override header, content type and encoding, a repository outside the session allowlist, the latch's `flag-off` / `web-off`,
  * the credential stand-in outside the Authorization header, framing and a non-canonical request-target; a web-access read
@@ -107,6 +113,7 @@ export const VEND_INTERCEPT_SUBREASONS = [
   // UTF-8 JSON object of the endpoint's known members (`invalid-action`). Neither carries any part or the size of the body.
   "body-over-card-cap",
   "body-not-showable",
+  ...VEND_GRAPHQL_SUBREASONS,
 ] as const;
 /** The vend create's refusals that mean the call itself was wrong, never the store: `binding-invalid` / `create-refused:<code>` (CTO F58). */
 export const VEND_CREATE_REFUSED_CODES = ["22023", "42501", "P0001"] as const;

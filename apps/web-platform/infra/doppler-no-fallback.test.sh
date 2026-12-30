@@ -485,15 +485,13 @@ ACK_REASONS = {
     'infra-config-gate.sh::betterstack-query.sh': ('-c prd_terraform -- scripts/betterstack-query.sh', 'mention'),
     'modules/git-data-userdata/variables.tf::mention': ('exits 1 before the LUKS heredoc', 'mention'),
     'modules/git-data-userdata/variables.tf::mention#2': ('invocations name', 'mention'),
-    'scripts/relay-inngest-flip-read-token.sh::terraform': ('Fix: cd apps/web-platform/infra && doppler run -p soleur -c prd_terraform', 'mention'),
-    'scripts/relay-inngest-flip-read-token.sh::mention': ('(doppler run / terraform output exited', 'mention'),
     'resend-inbound-bootstrap.sh::bash': ('-- bash $0" >&2', 'mention'),
     'web-private-nic-guard.sh::mention': ('SOLEUR_PRIVATE_NIC', 'mention'),
     'web-zot-consumer-probe.sh::mention': ('an anonymous probe gets 401', 'mention'),
 }
 # Pinned: adding an ack without raising this is a CARDINALITY red, and so is fixing a site without
 # removing its ack (STALE-ACK). Lower it in the same commit that removes acks.
-ACK_CARDINALITY = 41
+ACK_CARDINALITY = 39
 
 # ── floors (real-tree scan; a sandbox is a copy of the real tree) ────────────────────────────
 # About 90% of the measured values (2026-12-18, after the #13634 review: 292 admitted files, 58
@@ -795,6 +793,11 @@ _pin_site "a unit-template @@DOPPLER_BIN@@ sentinel" 'inngest-bootstrap\.sh::@@H
 _pin_site "the inngest boot isolation check (CHKEOF heredoc)" 'cloud-init-inngest\.yml::CHKEOF' True
 _pin_site "a \"\$DOPPLER\" spelling that is compliant" 'keyward-enroll\.sh::sh' True
 _pin_site "a .tf / module description mention" 'modules/git-data-userdata/variables\.tf::mention' False
+# The two Inngest token relays (#14331): the printed init remedy (env) and the state read (env#2).
+for _relay in flip-read write; do
+  _pin_site "the ${_relay} relay's init remedy" "scripts/relay-inngest-${_relay}-token\.sh::env" True
+  _pin_site "the ${_relay} relay's Tier-B state read" "scripts/relay-inngest-${_relay}-token\.sh::env#2" True
+done
 
 # ── mutation battery ──────────────────────────────────────────────────────────────────────────
 echo ""
@@ -887,7 +890,7 @@ run_row "15 the admitted-extension tuple emptied" red 'FLOOR_FAIL files_scanned=
 m16() { pyedit "$SCN" '    kept = [(i, l) for i, l in' '    return []\n    kept = [(i, l) for i, l in'; }
 run_row "16 logical_lines() drops every line" red 'FLOOR_FAIL invocations=' m16
 m17() { pyedit "$SCN" 'ACK_REASONS = {\n' 'ACK_REASONS = {\n    \x27r17.sh::x\x27: (\x27x\x27, \x27mention\x27),\n'; }
-run_row "17 one ACK_REASONS entry added" red 'ACK_CARDINALITY mismatch: 42 entries, pinned 41' m17
+run_row "17 one ACK_REASONS entry added" red 'ACK_CARDINALITY mismatch: 40 entries, pinned 39' m17
 m18() { pyedit "$1/cloud-init-registry.yml" 'prd -- bash -s <<\x27ZOTEOF\x27' 'prd --no-fallback -- bash -s <<\x27ZOTEOF\x27'; }
 run_row "18 an acked registry call fixed without removing its ack" red 'STALE-ACK site=cloud-init-registry.yml::ZOTEOF reason=now compliant' m18
 m19() { rm "$1/web-bash-synthetic.service"; }
@@ -922,7 +925,7 @@ m32() { addfile "$1/r32.sh" '#!/bin/sh\ndoppler --token "$(cat /run/tok)" run --
 run_row "32 a global flag with a quoted \$( ) value before the verb" red 'FINDING site=r32.sh::r32-target ' m32
 m33() {
   pyedit "$SCN" 'ACK_REASONS = {\n' 'ACK_REASONS = {\n    \x27r33.sh::r33-target\x27: (\x27R33ANCHOR\x27, \x27mention\x27),\n'
-  pyedit "$SCN" 'ACK_CARDINALITY = 41' 'ACK_CARDINALITY = 42'
+  pyedit "$SCN" 'ACK_CARDINALITY = 39' 'ACK_CARDINALITY = 40'
   addfile "$1/r33.sh" '#!/bin/sh\ndoppler run --project p -- /bin/r33-target # R33ANCHOR\n'
 }
 run_row "33 an ack anchor carried only by a trailing comment does not ack" red "ACK-ANCHOR site=r33.sh::r33-target" m33
@@ -995,7 +998,7 @@ run_row "G2-4 the bound split into repeated --only-secrets flags, same set" gree
 # The merge gate reads FAIL alone, so deleting rows would report FAIL=0 and exit 0. Set to the
 # measured green count; bump it deliberately when adding rows, never lower it to make a run pass.
 TOTAL=$((PASS + FAIL))
-MIN_ASSERTIONS=59
+MIN_ASSERTIONS=63
 if [[ "$PASS" -lt "$MIN_ASSERTIONS" ]]; then
   # printf + exit, NOT fail() (ADR-193).
   printf 'FAIL: assertion count %s < floor %s — the battery silently stopped running. An assertion was deleted or an early return skipped a block; this is not a count to lower.\n' \

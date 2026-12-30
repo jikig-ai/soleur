@@ -308,11 +308,14 @@ if mode == "prsel":
     # POST-REMOVAL PIN (S4 retirement, 2026-11-09): the pr-selection lever job is gone and must stay gone — a
     # re-added job of that name is the tag. The top-level env/defaults pins survive: a run-wide `env:` or
     # `defaults:` still reaches every job (the lever class of bug it guarded is not pr-selection-specific).
+    # The one env allowed is the checkout stall bound, exact keys and values (#14911); its ABSENCE is red in
+    # scripts/probe-merge-group-coverage.sh.
     d, jobs = load()
     tags = []
     if jobs.get("pr-selection") is not None: tags.append("P-JOB-PRESENT")
     top = d if isinstance(d, dict) else {}
-    if "env" in top: tags.append("P-TOPENV")
+    bound = {"GIT_HTTP_LOW_SPEED_LIMIT": "1000", "GIT_HTTP_LOW_SPEED_TIME": "60"}
+    if "env" in top and top["env"] != bound: tags.append("P-TOPENV")
     if "defaults" in top: tags.append("P-TOPDEFAULTS")
     print(" ".join(tags)); sys.exit(0)
 
@@ -1279,14 +1282,17 @@ mutate_yml y-vars-step-env "$BUN_RUN_ENV" "$BUN_RUN_ENV
 mutate_yml y-vars-job-env "$BUN_HDR" "$BUN_HDR
     env:
       SW: \${{ vars.CI_PR_"AFFECTED" }}" prcensus C-VARS:jobs.test-bun.env.
-# no workflow-level env or defaults: both reach every job (the top-level pins survived the lever's removal)
-mutate_yml y-top-env "
-jobs:
-" "
-env:
-  PR_SELECTION_TEST_ALL: '1'
-jobs:
+# no workflow-level env beyond the checkout stall bound (#14911), and no defaults: both reach every job (the
+# top-level pins survived the lever's removal). The extra key goes INTO the real block: a second `env:` further
+# down would be red only because the parser keeps the last duplicate.
+TOP_BOUND='
+  GIT_HTTP_LOW_SPEED_TIME: "60"
+'
+mutate_yml y-top-env "$TOP_BOUND" "$TOP_BOUND  PR_SELECTION_TEST_ALL: '1'
 " prsel P-TOPENV
+mutate_yml y-top-env-value "$TOP_BOUND" '
+  GIT_HTTP_LOW_SPEED_TIME: "5"
+' prsel P-TOPENV
 mutate_yml y-top-defaults "
 jobs:
 " "
@@ -1394,9 +1400,9 @@ fi
 if [ "$MUT_RUN" -eq "$MUT_CAUGHT" ]; then pass
 else fail "MUTANTS: $MUT_CAUGHT of $MUT_RUN caught (every mutant must be caught)"; fi
 # Floor re-pinned 2026-11-09 (S4 retirement): the pr-selection driver/lever mutation block retired with
-# the lever, so the battery measures 82 mutants+controls (was 120+). All 82 are caught.
-if [ "$MUT_RUN" -ge 82 ] && [ "$EQUIV_RUN" -eq 2 ] && [ "$EQUIV_OK" -eq 2 ]; then pass
-else fail "MUTANT FLOOR: $MUT_RUN mutants and controls ran (floor 82), $EQUIV_OK of $EQUIV_RUN equivalent mutants confirmed (want 2 of 2)"; fi
+# the lever, so the battery measures 82 mutants+controls (was 120+). All 82 are caught. +1 y-top-env-value (#14911).
+if [ "$MUT_RUN" -ge 83 ] && [ "$EQUIV_RUN" -eq 2 ] && [ "$EQUIV_OK" -eq 2 ]; then pass
+else fail "MUTANT FLOOR: $MUT_RUN mutants and controls ran (floor 83), $EQUIV_OK of $EQUIV_RUN equivalent mutants confirmed (want 2 of 2)"; fi
 
 # ── Assertion floor ──────────────────────────────────────────────────────────
 # DELIBERATELY NOT ROUTED THROUGH fail(): a floor that increments the counter it guards shares a
@@ -1405,7 +1411,7 @@ else fail "MUTANT FLOOR: $MUT_RUN mutants and controls ran (floor 82), $EQUIV_OK
 # KEEP THESE TWO ASSIGNMENTS CONTIGUOUS (no comment between them or before the `if`):
 # scripts/guard-vacuity-floor.test.sh binds a floor's variables by walking BACKWARD from the `if`.
 _total=$((passes + fails))
-_FLOOR=217
+_FLOOR=218
 if [ "$_total" -lt "$_FLOOR" ]; then
   printf 'FAIL: assertion floor: %d assertion(s) ran, floor is %d — the harness lost coverage rather than passing it\n' \
     "$_total" "$_FLOOR" >&2

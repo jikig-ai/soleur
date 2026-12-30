@@ -193,6 +193,7 @@ replacement first.
 - **State keys.** `prd_terraform` `AWS_*` becomes a **read-only**, bucket-scoped key for
   `soleur-terraform-state`. The read/write key moves to Tier B as `TF_STATE_AWS_*`. PR plans only
   read state, so a branch can no longer forge state that a later `main` run acts on.
+  > **Amended 2026-12-28 (#14331):** the `infra-validation.yml` PR plan no longer reads state. See the 2026-12-28 entry.
 - **Hetzner.** Tier A gains `HCLOUD_TOKEN_READONLY`, a Hetzner Read-permission token. A **different
   name**, deliberately, so it can never shadow the Tier-B value.
 - **Removals.** Tier A loses `DOPPLER_TOKEN_TF`, `HCLOUD_TOKEN` and `CF_API_TOKEN_R2` outright.
@@ -212,6 +213,8 @@ replacement first.
   the PR's own CI exercises the Tier-A path. This was measured: a `-refresh=false` plan of the
   web-platform root succeeds with placeholders and a `GITHUB_TOKEN`-shaped token, and differs from a
   full-refresh plan by exactly one drifted address, which is the drift job's concern.
+  > **Amended 2026-12-28 (#14331):** superseded for this job. It now plans the PR base and the PR head against an empty local
+  > backend, and the GitHub provider gets an inert literal instead of `GITHUB_TOKEN`. See the 2026-12-28 entry.
 
 ### D5 — GitHub identity
 
@@ -364,7 +367,7 @@ These are **not** accepted as closed.
 | R1 | The soleur-ai **runtime** key in Doppler `prd` is readable by `DOPPLER_TOKEN_PRD` and by every `prd_*` branch-config repo-secret token. The App holds `administration:write` on `jikig-ai/soleur`, so a holder can rewrite an environment's deployment-branch policy — which defeats D2 — and can use `contents:write` plus its ruleset-bypass listing to change scripts that `main` jobs run. | **OPEN — [#8609](https://github.com/jikig-ai/soleur/issues/8609).** Filed at `p1-high`, `type/security`, ranked on its own risk (the runtime key reaches two third-party installations **today**), not merely as a cutover precondition. Blocks #8211 and the first real git-data cutover. **D2 stays `proposed` until it closes.** Detective control meanwhile: `scheduled-terraform-drift.yml` (Tier B) plans the `github_repository_environment*` resources and the `infra/github` rulesets, so a rewritten policy or bypass list surfaces as drift on that job's existing email and Sentry route. |
 | R2 | Web-platform root state is Tier-A readable and holds other Terraform-minted secrets. | **PRE-EXISTING, accepted by ADR-220.** Narrowed here: the two `doppler_secret.github_app_*` mirrors leave that state. |
 | R3 | Tier-B dry runs can no longer be dispatched from a branch ref. | **ACCEPTED.** A branch-ref Tier-B dispatch is exactly the reach this ADR closes. |
-| R4 | The PR plan no longer shows live drift. | **ACCEPTED.** `scheduled-terraform-drift.yml` owns drift; the plan comment header says so. |
+| R4 | The PR plan no longer shows live drift. | **ACCEPTED.** `scheduled-terraform-drift.yml` owns drift; the plan comment header says so. Amended 2026-12-28 (#14331): the comment no longer compares with state at all; see the 2026-12-28 entry. |
 | R5 | The four credentials were branch-reachable in a public repository before this change. Moving them does not revoke copies taken earlier. | **OPEN until rotation completes.** Rotation is **required**, not optional (CPO condition): each credential is rotated one at a time, new value first, canary, then delete. #8209 does not close until the per-credential invalidation probes (AC16) pass. A dated Art. 33 **assessment** — REACHABILITY-ONLY disposition, evidence limbs INCONCLUSIVE until shown clean — is filed in `knowledge-base/legal/audits/` and indexed in the breach register. |
 | R6 | The Tier-B environment secrets are operator-seeded, because the Terraform identity cannot write environment secrets until the infra App exists. | **OPEN — [#8610](https://github.com/jikig-ai/soleur/issues/8610).** Target design: keep `doppler_service_token.git_data_root_read` in the (by then Tier-B) root-key state and publish it with `github_actions_environment_secret` under the infra App. That issue also drops the dangling `-target=` lines of the forgotten addresses and deletes Guard 3's one-shot arm. |
 | R7 | Before this change the Tier-A backend keys were **read/write** on `soleur-terraform-state`, so a branch actor could tamper with web-platform state — for example by swapping a `doppler_service_token.key` that a later `main` run publishes. | **FOLDED IN; closes at the runbook's state-key step (O5b).** D4's read-only Tier-A key plus `TF_STATE_AWS_*` in Tier B, with every backend-credential extraction in a Tier-B job preferring the Tier-B pair. Every **writer** of that bucket must be Tier B before the swap, `apply-sentry-infra.yml`'s apply job included. Required in-PR by both the CTO and the architecture reviews. |
@@ -1045,6 +1048,7 @@ This supersedes the 2026-10-01 bullet "Pre-existing, unchanged here" for the app
 - **Left open, tracked in #9914.** The PR plan job (`infra-validation.yml`) still reads `prd_terraform` under the tf-var layer for the
   `infra/github` root, and the root's README still carries stale local-apply recipes. Neither can write; a planted value shows up there as a
   plan difference.
+  > **Superseded 2026-12-28 (#14331):** the PR plan job now reads one name there, `HCLOUD_TOKEN_READONLY`. See the entry of that date.
 
 ### 2026-10-11 (#9454): `weakness-miner.yml::open-pr` is a fourth composite caller (narrow source, `infra-privileged`)
 
@@ -1830,3 +1834,24 @@ Appended; no status changes. The one edit above is a dated marker on the delete 
 ### 2026-12-26 (#12158, revoke PR #14722): the Inngest arm token leaves config
 
 #14722 removes `doppler_service_token.inngest_arm_write` and `github_actions_secret.doppler_token_inngest_arm` from config and keeps both `-target` lines, so its merge apply plans exactly two destroys. The proof is the record on #12158; until that apply has logged 2 destroyed, the token is live. The merge must carry `[ack-destroy]`. That marker releases every pending delete of the push and is also read by the Sentry, GitHub and rundevoo applies, so the PR follows the queue rule in `apply-web-platform-infra-job-rationale.md` for an entry that joins behind it. **The cleanup PR, not this one, silences the #12229 probe**: the probe exits 5 while either `-target` line is present. The D2 deviation (a repo secret where D2 asks for an environment secret) ends for this token with that apply. No status or decision in this ADR changes.
+
+### 2026-12-28 (#14331, PR A): the PR plan reads no state, and both Inngest relays read it with the Tier-B pair
+
+Appended; no status and no decision in this ADR changes, and **R2 stays open**. The design is the CTO ruling in `knowledge-base/project/specs/archive/20261229-112706-feat-one-shot-14331-inngest-tokens-out-of-state/cto-ruling-2026-12-28.md`.
+
+- **The PR plan.** The `plan` job of `infra-validation.yml` runs `scripts/pr-stateless-plan.sh`. It plans the PR base and the PR head, each against an
+  empty local backend with `-refresh=false`, and posts the addresses added, the addresses removed and the names of changed attributes. It
+  posts no value and no plan text. The job no longer extracts the `AWS_*` pair, and it lost `actions: read`. It still holds the Tier-A
+  `DOPPLER_TOKEN` (for `HCLOUD_TOKEN_READONLY`) and `pull-requests: write`.
+- **Accepted loss.** A replace or a destroy that only live state shows is no longer visible before the merge, and neither is a failed
+  precondition on a value that is unknown until apply (for example the size of a server's `user_data`; the budget jobs measure that offline). The
+  comment says so. The destroy guard of the apply on `main` judges only the addresses that apply plans: its targets and what they
+  depend on. The git-data, Inngest, registry and bastion hosts are not among them: they are judged when their own dispatch runs, and until then the drift job is what shows a pending
+  replace. `sentry-destroy-required` and `rundevoo-destroy-required` keep their stateful plans.
+- **The relays.** `relay-inngest-flip-read-token.sh` and `relay-inngest-write-token.sh` read the Terraform output with `TF_STATE_AWS_*` from
+  `soleur-infra-privileged/prd`, under `--only-secrets`, in a clean shell. Neither uses `prd_terraform` for state any more. That pair can write state; the
+  relays run `terraform output` only.
+- **What this does not close.** The Tier-A `AWS_*` pair can still read `soleur-terraform-state`, so a branch still can. It ends when the last Tier-A
+  reader has moved and the old pair is revoked. Planned, not done: a second bucket for the Sentry and rundevoo states, the only two that Tier A
+  may read afterwards; then the revocation; then the rotation of the tokens that sat in the readable state. Each step that touches a credential or a state needs
+  its own owner go.
