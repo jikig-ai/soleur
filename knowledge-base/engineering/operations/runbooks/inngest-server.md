@@ -278,7 +278,9 @@ Find the case first, from the lines that the `gh run view` command in step 3 pri
   Run the relay's `verify` stage to tell them apart. `tierb_copy=unequal`: the copy is stale, do repair 1.
   `tierb_copy=equal` and the rehearsal fails again: the token is dead, do repair 2. Do not rotate on the exit code
   alone: rotating a live token kills the copy that was working. If `verify` refuses before it prints `tierb_copy=`,
-  follow its refusal text; for `d1_list_at_limit`, see step 1 of the outage repair order.
+  follow its refusal text; for `d1_list_at_limit`, see step 1 of the outage repair order. If `verify` or
+  `relay-tierb-secret` gives the same refusal again after you did what its text says: stop, keep the token, and escalate
+  to the owner. `d1_list_at_limit` has its own exit: step 1 of the outage repair order.
 
 1. Copy MISSING or STALE: re-run the relay
    `apps/web-platform/infra/scripts/relay-inngest-flip-read-token.sh`, stage `relay-tierb-secret`
@@ -413,7 +415,8 @@ secret. When the read does not show whether the token is good, it refuses `verdi
 
    If `relay-env-secret` prints `Nothing to change for this stage`, this checkout relayed the current token before. Dispatch the op
    again. If it refuses with exit 4, or exit 5 and `rc=1`, run the stage from a new checkout of `main`: it has no record, so it
-   writes. Only a reported write counts for step 3.
+   writes. Do the same for any other exit 5 whose message sends you back to this step. If it refuses with exit 3: stop, do not
+   replace the token. The environment binding is at fault; fix it in a PR. Only a reported write counts for step 3.
 
    When the relay has reported its write, dispatch the op again. If it refuses with exit 3: stop, do not replace the token.
    The environment binding is at fault; fix it in a PR. If it refuses with exit 4, or with exit 5 and `rc=1`, dispatch once more.
@@ -1848,12 +1851,12 @@ lists names (a failed or empty listing refuses the run rather than reading as ab
 delete is not swallowed). Then it applies the saved plan, and a separate step verifies the key matches the applied state (`off`: gone;
 otherwise: present). A final step, on `failure()` or `cancelled()`, **restores the key to its PRIOR state if the apply did not succeed**;
 if the apply did succeed and a later check failed, the key stays. A cancel mid-apply can leave `prd` applied while the key is restored:
-re-check `prd`, and `action=off` is the idempotent rollback. The source key is what every **untargeted** plan reads (the drift
-detector, infra-validation, a full untargeted apply). The reason it must exist: measured 2026-10-19 with a names-only listing,
+re-check `prd`, and `action=off` is the idempotent rollback. The source key is what every **untargeted** plan reads: the drift
+detector and a full untargeted apply (since 2026-12-28 the PR plan reads no source key, #14331). The reason it must exist: measured 2026-10-19 with a names-only listing,
 `prd_terraform` (170 names) does **not** carry `REGISTRY_PUSH_ACCESS_TOKEN_ID` / `_SECRET`, which Terraform writes into `prd`, so a *new*
 `prd` key is not inherited by `prd_terraform` (see also `tunnel.tf` ~276-281, ADR-164 and `scheduled-terraform-drift.yml`; older notes
 that say the branch config inherits `prd` predate this measurement and, at most, hold for keys that existed when the branch was made).
-Without the source key, every untargeted plan would see the variable unset and plan a **destroy of the live flag**. A key in
+Without the source key, each of these plans would see the variable unset and plan a **destroy of the live flag**. A key in
 `prd_terraform` is therefore the **normal** state while the flag is on; **never create or delete it outside this job**. A flip is **two**
 Tier-B applies (`pending:<epoch>`, then `1`), **three** if the revert fires. Each can queue behind the shared Terraform mutex; the script
 budgets up to 35 minutes per apply (10 minutes for the run to appear, 25 to finish). The gate result (`applied`, `removed` or
@@ -2983,6 +2986,12 @@ The replace takes a typed token, `-f confirm=REPLACE-INNGEST-HOST`; without it t
 typo-guard, not authorization. The birth takes none. The `infra-privileged` environment has no reviewers
 (`apps/web-platform/infra/infra-privileged-environment.tf`), so nothing waits for an approval after the dispatch: the
 owner's go comes before it. First do "Before any replace, rehearse" below: look for the hold issue, then rehearse to get the server id.
+
+**One replace serves #14331, #14370 and #13778 (ruling Y6).** Do not dispatch it before every item of section 4 of
+`knowledge-base/project/specs/archive/20261229-112706-feat-one-shot-14331-inngest-tokens-out-of-state/cto-ruling-2026-12-28.md`
+is done. Exception: a lost host, an outage that needs a replace, or evidence that a host token was used; then ask the owner at
+once. `plan_only` rehearsals are not held by this ruling; each still needs the owner's go for its exact command.
+
 The dispatch:
 
 ```bash
