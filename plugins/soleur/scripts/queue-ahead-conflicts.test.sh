@@ -188,7 +188,7 @@ clone() {  # a fresh clone of main per row: the PR heads are on the remote only
   ROWN=$((ROWN + 1)); C="$ROOT/clone$ROWN"
   git clone -q --no-local "$ORIGIN" "$C"   # --no-local: a plain local clone would link every object, the PR heads included
 }
-cand() { git -C "$C" fetch -q --no-write-fetch-head "$W" "$1"; }   # the unpushed fix is a local object of the clone
+cand() { git -C "$C" fetch -q --no-tags --no-write-fetch-head "$W" "$1"; }   # the unpushed fix is a local object of the clone
 ENVV=()
 # row <label> <pr> <want-rc> <want-stdout> [extra args...]: runs the script in the current clone
 row() {
@@ -258,7 +258,7 @@ $Q state=conflict pr=42 listed=2 checked=2"
 HIT="conflict ahead=#11 eta_min=1 files=a.txt
 $Q state=conflict pr=10 listed=2 checked=2"
 plain() {  # plain <own> <entry>: the control, the same pair judged with the clone's own settings
-  git -C "$C" fetch -q --no-write-fetch-head origin "refs/pull/$1/head" "refs/pull/$2/head"
+  git -C "$C" fetch -q --no-tags --no-write-fetch-head origin "refs/pull/$1/head" "refs/pull/$2/head"
   git -C "$C" merge-tree --write-tree "$3" "$4" >/dev/null 2>&1; chk $? "CONTROL $5: a plain merge-tree reads clean" ""
 }
 clone; api "$P10" null "11:1:$E11:60"; git -C "$C" config merge.default union; plain 10 11 "$P10" "$E11" "merge.default=union"
@@ -272,7 +272,7 @@ row "merge=union in the working tree" 10 1 "$HIT"
 clone; api "$P44" null "45:1:$E45:60"; git -C "$C" config merge.renames false
 row "rename detection switched off" 44 1 "$(git -C "$W" merge-tree --write-tree --name-only --no-messages "$E45" "$P44" | sed 1d | paste -sd, | sed 's/,/, /g; s/^/conflict ahead=#45 eta_min=1 files=/')
 $Q state=conflict pr=44 listed=2 checked=2"
-clone; api "$P10" null "11:1:$E11:60"; git -C "$C" fetch -q --no-write-fetch-head origin refs/pull/11/head refs/pull/13/head; git -C "$C" replace "$E11" "$E13"; plain 10 11 "$P10" "$E11" "a replace ref"
+clone; api "$P10" null "11:1:$E11:60"; git -C "$C" fetch -q --no-tags --no-write-fetch-head origin refs/pull/11/head refs/pull/13/head; git -C "$C" replace "$E11" "$E13"; plain 10 11 "$P10" "$E11" "a replace ref"
 row "a replace ref for the entry head" 10 1 "$HIT"
 clone; BASE=rel/nm; api "$P10" null "11:1:$E11:60"
 row "merge=union on a -merge line or in a macro of the base branch does not hide a conflict" 10 1 "$HIT"
@@ -287,7 +287,7 @@ clone; BASE=rel/nb; api "$P50" null "51:1:$E51:60"; row "a file that only the ba
 clone; BASE=rel/nd; api "$P50" null "51:1:$E51:60"; row "a file that the base branch gives the binary driver" 50 1 "$BINHIT"
 clone; BASE=rel/n2; api "$P50" null "51:1:$E51:60"; row "the binary driver named twice on one line" 50 1 "$BINHIT"
 clone; BASE=rel/nt; api "$P50" null "51:1:$E51:60"; row "a later bare merge line of the base branch takes -merge back" 50 0 "$Q state=clean pr=50 listed=1 checked=1"
-clone; git -C "$C" fetch -q --no-write-fetch-head origin refs/pull/20/head refs/pull/21/head; git -C "$C" replace --graft "$P20" "$M0"
+clone; git -C "$C" fetch -q --no-tags --no-write-fetch-head origin refs/pull/20/head refs/pull/21/head; git -C "$C" replace --graft "$P20" "$M0"
 api "$P20" null "21:1:$E21:60"; row "a graft does not hide that two PRs are stacked" 20 2 "unknown ahead=#21 reason=stacked
 $Q state=unknown pr=20 listed=1 checked=0"
 
@@ -403,7 +403,7 @@ row "a base branch that cannot be fetched" 10 2 "$(wu 10 base-fetch)"
 clone; git -C "$C" update-ref refs/remotes/origin/main "$M0"; cand "$C_C"; git -C "$ORIGIN" update-ref -d refs/heads/main "$M2"
 api "$P10" null; row "a base that is gone from origin is not replaced by the old tracking ref" 10 2 "$(wu 10 base-fetch)" --head "$C_C"
 git -C "$ORIGIN" update-ref refs/heads/main "$M2"
-clone; git -C "$C" fetch -q --no-write-fetch-head origin refs/pull/12/head; api "$E12" null "13:1:$E13:60"   # the wrong head is a local object
+clone; git -C "$C" fetch -q --no-tags --no-write-fetch-head origin refs/pull/12/head; api "$E12" null "13:1:$E13:60"   # the wrong head is a local object
 row "origin's pull ref is not the head the API named: another repository, or just pushed" 10 2 "$(wu 10 head)"
 clone; api "$E12" null; row "another repository with an empty queue" 10 2 "$(wu 10 head)"
 clone; QUEUE=no; api "$E12" null; row "another repository without a queue" 10 2 "$(wu 10 head)"
@@ -467,8 +467,8 @@ snap() {
   git -C "$C" for-each-ref | grep -v 'refs/remotes/origin/main$'; git -C "$C" rev-parse HEAD; git -C "$C" symbolic-ref HEAD
   cksum < "$C/.git/index"; cksum < "$C/.git/FETCH_HEAD"; cksum < "$C/.git/config"; git -C "$C" --no-optional-locks status --porcelain; cat "$C/a.txt"
 }
-clone; assert_fixture_dir "$C"; git -C "$ORIGIN" tag seen-by-a-fetch "$M2"
-git -C "$C" fetch -q "$W" "$C_OK"; printf 'dirty\n' > "$C/a.txt"; printf 'staged\n' > "$C/st.txt"; git -C "$C" add st.txt
+clone; assert_fixture_dir "$C"; g push -q "$ORIGIN" "$M2:refs/tags/seen-by-a-fetch"
+git -C "$C" fetch -q --no-tags "$W" "$C_OK"; printf 'dirty\n' > "$C/a.txt"; printf 'staged\n' > "$C/st.txt"; git -C "$C" add st.txt
 api "$P10" null "11:1:$E11:60" "12:2:$E12:60"; before="$(snap)"
 row "read-only run" 10 1 "conflict ahead=#11 eta_min=1 files=a.txt
 $Q state=conflict pr=10 listed=3 checked=3" --head "$C_OK"

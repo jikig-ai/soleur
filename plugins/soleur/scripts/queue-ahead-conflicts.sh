@@ -34,7 +34,7 @@ One line per member, nothing for a clean pair:
   unknown ahead=#<n> reason=<stacked|unreadable>                 unknown base=<branch> reason=unreadable
   blocked ahead=#<n>
 stacked: the two share a commit that is not on the base branch, or a shallow clone cannot show that it is.
-unreadable: an object or merge base could not be read, or a shallow clone cuts the history between the two (git fetch --unshallow origin).
+unreadable: an object or merge base could not be read, or a shallow clone cuts the history between the two (git fetch --no-tags --unshallow origin).
 blocked: the entry conflicts with the base branch itself, so it cannot merge and cannot remove this PR; it counts as checked.
 Last line, always exactly one, and the only authority (a run without it is unknown, whatever its exit code):
   queue-ahead: state=<clean|conflict|unknown|no-queue> pr=<n> listed=<members to compare> checked=<members with a verdict>
