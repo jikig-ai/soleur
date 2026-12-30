@@ -88,6 +88,16 @@ P3: all fixed, except HIST-2 (two pushed commit messages leave out a small part)
 
 P3: fixed, except CIT-5, MSG-1 and HIST-2 (pushed commit messages), CIT-6 (the ledger names the issue and not the PR on purpose) and PAT-F2-2 (the comment is in a file that this PR may not change; listed on #14331).
 
+### Verification pass (range `0769672549..9a6b9ea3c4`)
+
+One fresh seat, 1 of 1 returned: 0 P1, 0 P2, 3 P3, all text only. They are left for the next PR that edits these files and are listed on #14331: V-1 (the stop in the two-step unprotect route of `inngest-luks-cutover-6894.md` does not name the owner's go; the "landed" of UIF2-1 above holds for the other places), V-2 (the way out of `import_not_stripped` could say "put a longer value on one line"), V-3 (the way out of `backend_not_local` could name the JSON override names).
+
+The fifth commit of the round (`9a6b9ea3c4`) fixes a defect of the round itself: the footer named the inert values file by its path, which row 6a of `pr-plan-inert-tfvars.test.sh` refuses.
+
+Checks of the lead: 23 suites that read an edited file are green on this content. The local `--affected` gate was NOT run: it selects 486 suites, among them `r2-p4-fence`, `r2-state-move` and `fixture-relative-assert`, which a privacy hook of this machine refuses by name. The full battery in CI decides. `scripts/pre-push-ratchet-lane.sh` was started once and cut off by its time limit; it runs `fixture-relative-assert` as a fixed member, so its result is not used.
+
+## Review Phase Complete
+
 ## Operator Constraints
 
 - constraint: Do NOT run cleanup-merged across other sessions worktrees.
