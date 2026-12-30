@@ -520,7 +520,7 @@ in `issue-alerts.tf` email org `ActiveMembers` when that token goes wrong (both 
 
 **Triage: count installation ids, not emails.** The throttle is per Sentry issue, and one issue holds the events of all
 installations, so one email can stand for many customers, and one customer can cause an email every day. Open the issue and list the different values of `installationId` in the events' `extra`. One installation:
-look at its repository and its accepted permissions, and ask that Owner to accept them or to reconnect. Several installations
+look at its repository and its accepted permissions, and ask that Owner to accept them. Several installations
 with `status=422`: suspect our permission list (`CC_SANDBOX_TOKEN_PERMISSIONS` in `server/cc-dispatcher.ts`) or the App's
 settings before any customer. Several with a scope mismatch: suspect a change in GitHub's answer, and read `permissionLevels`
 in `extra`. Resolve the issue after triage, never archive it: an archived issue fires no trigger.

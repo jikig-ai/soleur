@@ -1,0 +1,118 @@
+---
+title: "Counsel review audit - #12668 (PR #14988): the shell of a web conversation gets a GitHub token that can only read; Article 30 register PA-2 and the cross-cutting measures amended"
+type: counsel-review
+date: 2026-12-30
+issue: 12668
+pr: 14988
+related: [12197, 14597, 14893, 14999, 15000, 15001, 15002, 15003, 15004, 15008]
+head_read: "c590af354c28881ba05e547d68cda07eb22e90a2"
+merge_base: "709c54fcac051ca21e571cbc18208424d7b3252f"
+status: "SIGNED-OFF WITH OPEN CONDITIONS (CLO-agent-attested, Soleur-as-tenant-zero v1): C1 to C4 are open"
+signed_off_by: "CLO agent (attestation authority for the Soleur-as-tenant-zero v1 posture; the operator retains an optional veto). Not outside counsel."
+disposition: "BLOCKED for the merge of PR #14988 until C1 to C4 are met; DISCHARGED for that merge from then on, with no new attestation (void if unmerged). It does not cover offering the push tool without Agent web access (row P3), any flag-on of the credential broker, or the breach determination in #15004."
+brand_survival_threshold: single-user incident
+in_pr_conditions:
+  - "C1 - Limb (iv) of the 2026-12-30 amendment in PA-2 is replaced by the text in section 3."
+  - "C2 - The PR body and its changelog carry the three replacements in section 4."
+  - "C3 - The final head is pushed and the required checks are green on it, the approval mutation battery (Guard 4) included. The failed checks CodeQL and guards-advisory, seen on 1e70184ee8, are each fixed or explained in the PR body."
+  - "C4 - #14999, #15000, #15001 and #15004 are still open at the merge."
+re_evaluation_triggers: "1. A commit after the head read that changes `CC_SANDBOX_TOKEN_PERMISSIONS`, the shell mint, `scopeMismatch`, `GIT_READ_TOKEN_PERMISSIONS`, the exclusion of the stored GitHub token, `resolveCcGithubPushRegistration`, `localBranchSha`, the fields of an event in section 2, or a legal or product statement read here. This file, the texts of C1 and C2, the notes in section 6 and a mechanical merge of main are excepted. OR 2. Any sign that a token issued before the deploy was misused: breach triage starts at once, because the 72 hours of Art. 33 run from awareness. OR 3. An `installation-token-scope-mismatch` event in production. OR 4. #15000 measures that a public repository without the App is reachable, or that GitHub accepts another write from a read-only token: the CLO agent then rules on Terms 3a.2 and 3a.7. OR 5. The push tool is offered without Agent web access, or the owner answers row P3. OR 6. External counsel: the first arms-length user, a data subject outside the EEA, or a customer in a regulated industry"
+---
+
+# Counsel review audit - #12668 (PR #14988)
+
+**Disclaimer.** Internal CLO-agent attestation on draft material. It is not legal advice, and no outside counsel has reviewed it. The operator retains an optional veto.
+
+**What changes.** Commands in a web conversation held a GitHub App token that could write to every repository of the installation, without the Owner's approval. From the deploy, that token has read permissions only and names the connected repository only. An approved push now sends the commit of the branch it names.
+
+**How this was checked.** I read the diff against the merge base, the code around it, the two ADR addenda, the register diff, `phase0-probe.md`, `guard-mutations.md` and the draft PR body. I did not run a test. Test results and flag values are taken from the implementing agent's report and are marked "reported".
+
+The head read was not pushed when I read it. The pushed head was `1e70184ee8`; the difference is two files in the spec directory, `guard-mutations.md` and `tasks.md`.
+
+## 1. The checks
+
+| # | Check | Read in | Result |
+|---|---|---|---|
+| 1 | The shell token has six read permissions, for the connected repository only; no wider retry; no token on a failure | `CC_SANDBOX_TOKEN_PERMISSIONS`, the shell mint in `cc-dispatcher.ts`, `scopeMismatch` and `generateInstallationToken` in `github-app.ts` | Holds. A wrong reply is revoked and never cached. The owner of the repository is compared, not only its name |
+| 2 | A stored GitHub token reaches neither runner and is not decrypted | `LEGACY_EXCLUDED_SERVICE_PROVIDERS`, `LEGACY_EXCLUDED_SERVICE_ENV_VARS`, `getUserServiceTokens`, and the unconditional `delete` in `cc-dispatcher.ts` | Holds |
+| 3 | Server git other than push asks for `contents: read`; the push credential is unchanged | `gitWithInstallationAuth`, `mintForSealedPush`, the mint before the clone in `workspace.ts` | Holds. The read token still covers the whole installation, as the register says |
+| 4 | The push tool is offered as limb (iv) says | `ccPushPreconditionVerdict`, `resolveCcGithubPushRegistration`, `checkInstallation`, and `shellMintRefused` passed by the dispatcher | Holds for the Concierge dispatcher. **Does not hold for the older runner: see section 3** |
+| 5 | Card, grant and push carry the commit of the named branch, never HEAD | `pushableBranch`, `localBranchSha`, `readWorkspaceBranchSha`; `github-tools.ts` passes the grant's commit; the push sends `<commit>:refs/heads/<branch>` | Holds |
+| 6 | Part B is absent | `ccPushPreconditionVerdict` still requires the entitlement; row P3 is "Open"; ADR-309 addendum, point (f) | Holds. There is no controller decision on flip item 11 |
+| 7 | The agent text matches the code | `ccGithubShellDirective`, `ccPushPromptAddendum`, `buildPushToolMissingAgentLine` and its caller, `FAILURE_RECOVERY_FILE_ISSUE_DIRECTIVE`, the routine directive | Holds. The agent is told never to open an issue from the shell, and to offer the text instead |
+| 8 | Product text and release note | `routines-surface.tsx`, `tour-steps.ts`, `connected-services-content.tsx`, `PUSH_DISCLOSURE` | The product strings hold. **The release note does not: see section 4** |
+| 9 | Register insertions | Compared by script with the ruled L3a, L3b (as revised) and L3c | Word for word the same. Five lines added, none removed. "Void if unmerged" is in all three |
+| 10 | The events carry no command, output, repository name, branch name, URL or raw error | Section 2 | Holds |
+| 11 | The measured claims match the probe | `phase0-probe.md` | Holds, including what was not tested. The fixture, pull request 6 in `shelter-me`, was open and unmerged when I read it |
+| 12 | The public-issue exception (#15000) is recorded | Register, ADR-309 (g), ADR-050, `model.c4`, PR body | Holds, apart from the wording in section 4 |
+| 13 | The server-git residual (#14999) is recorded | Register, ADR-309 (i), ADR-050, PR body | Holds. The issue is open, priority p1 |
+| 14 | The ADRs and the C4 model match the code | Both addenda, the three markers in ADR-309, two edges in `model.c4` | Holds |
+| 15 | No public legal document changes | `docs/legal/`, `plugins/soleur/docs/pages/legal/` and `apps/web-platform/lib/legal/`: no difference from the merge base | Holds. Ruling L2 stands. Privacy Policy 4.15 lists "pushing a branch" and promises no enforcement. Acceptable Use Policy 5.7 warns of more than this token can now do, which misleads nobody to their harm |
+| 16 | Production flags | Reported, 2026-12-30, 12:39 to 12:45 UTC: `FLAG_CREDENTIAL_BROKER` 0 in dev and prd, with no Flagsmith override; `approval-queue` on in production | Consistent with the texts |
+| 17 | The breach determination is tracked | #15004, open, to be decided by 2027-01-13 | Holds. I found no sign of misuse in the material I read, which is not a search for one |
+| 18 | The PR body lists what stops working and what stays open | Draft PR body, with `Closes #12668` | Holds after C2 |
+| 19 | The commit signed is the one that merges | See "How this was checked" | C3 |
+
+**Reported test results:** the listed test files pass, the type check is clean, and guards 1 to 3 gave all 24 expected results. Guard 4 was being run again on the merged commit, so C3 names it.
+
+## 2. The events
+
+| Event | Fields beyond feature, operation and fixed message |
+|---|---|
+| `bash-github-refused` | closed code, hashed user id, conversation id |
+| `mint-gh-token` | closed reason, HTTP status, error class name, hashed user id, installation id |
+| `installation-token-scope-mismatch` | closed cause, installation id, permission names and levels, number of repositories |
+| `generate-installation-token` | HTTP status, installation id |
+| `cc-push-installation-check` | closed cause, hashed user id |
+| Push-branch refusals (`invalidInput`, `headReadFailed`) | closed reason, tool name, conversation id, workspace id, hashed user id |
+
+`reportSilentFallback` and `warnSilentFallback` replace the user id with its keyed hash before anything is sent. No event sends the original error. The register sentence on `bash-github-refused` is accurate.
+
+## 3. What does not hold in the register (C1)
+
+Limb (iv) says that the push tool is offered to web conversations only where Agent web access is granted. That is my own wording, and it is too wide. A conversation with no stored workflow, which includes those started before 2026-05-11, still runs on the older runner when a user continues it (`parseConversationRouting`, `sendUserMessage`). That runner offers the push tool whenever a repository and an installation resolve, whatever the web access setting. This PR does not change that. The Owner's approval still applies there, so this is an error in the record and not a gap in the control.
+
+Replace limb (iv) with:
+
+> (iv) In web conversations that run on the Concierge dispatcher, the Owner-approved push tool is offered only where it was offered before, namely in a workspace with Agent web access granted and the approval queue on, with a connected repository whose default branch can be read, and from the deploy it is also withheld when GitHub refused the sandboxed commands' credential for that repository and does not confirm the App's installation for it; older conversations that still run on the earlier runner are offered it as before, whatever the Agent web access setting; an approved push now sends the commit of the local branch it names, where before it sent the commit checked out in the workspace; the record it creates is PA-38, unchanged.
+
+The rest of L3a, L3b and L3c is approved as it stands.
+
+## 4. What does not hold in the PR body (C2)
+
+**Changelog.** The same error. Replace the text from "An agent can ask the workspace owner" up to and including "read private repositories on GitHub." with:
+
+> In new web conversations, an agent can ask the workspace owner to approve publishing a branch only if Agent web access is on for the workspace. If it is off, the agent can't publish a branch, and its code changes stay in the workspace; an Owner can turn on Agent web access in Settings, then ask for the push in a new conversation and approve it. While Agent web access is on, agents in new web conversations can reach the web, but they can't use GitHub's command-line tool or read private repositories on GitHub.
+
+**"What stays open", first item.** "This is the one exception to "the shell cannot write"" claims more than was measured. Replace it with:
+
+> This is the only write we measured that GitHub accepts from this token. Reactions, discussions and reviews on public repositories are not measured.
+
+**"What changes", Sentry alerts.** The second alert fires only on status 422. Replace the item's text after "Two new Sentry alerts:" with:
+
+> a token with another scope than requested, and a conversation whose token GitHub refused with status 422.
+
+## 5. The merge conditions of ruling L4, as extended by L10
+
+| Condition | State |
+|---|---|
+| 1. The older runner no longer receives the stored token | Met (check 2) |
+| 2. A failed mint, or a token for another repository, gives no token | Met (check 1) |
+| 3. Strings, test literals and register entries ship together | Met once C1 and C2 are in |
+| 4. The residual issue exists and its number is in the register | Met (#14999) |
+| 5. ADR-309 is marked | Met: three markers and the addendum |
+| 6. The CLO agent checks the final code, and this file ends in DISCHARGED | Met once C1 to C4 are met |
+| 7. The public-issue exception has its own issue and is named in the register, the PR body and the ADRs; the agent is told not to use it | Met (#15000) |
+
+## 6. Notes that do not block
+
+- **N1.** `apps/web-platform/infra/sentry/README.md` says to ask an Owner "to accept them or to reconnect". Disconnecting deletes the workspace, unpushed work included. Say so there, or drop "or to reconnect".
+- **N2.** ADR-309 addendum, point (f): "the work stays in the workspace" is true of code. Knowledge-base files can still reach GitHub through the later sync.
+- **N3.** PA-8 (c)(iii) does not name the GitHub installation id, which some error events already carried before this PR. Add it at the next amendment of PA-8.
+- **N4.** For #15004: `phase0-probe.md` records that on 2026-12-30 the customer App was installed on one account, our own, for four repositories. That bears on how far the old token could reach. It says nothing about earlier installations.
+
+## 7. Disposition
+
+Residual risk accepted for this merge: a command in the sandbox can still publish text in a new issue on a public repository (#15000), and a planted git filter could run as the server's user (#14999). Both existed before, both are narrower or unchanged after this PR, and both are recorded. Waiting would keep the write token in use, which is the greater risk.
+
+Until C1 to C4 are met, the merge of PR #14988 is BLOCKED. Once they are met, with the exact texts of sections 3 and 4 and without a new attestation, it is DISCHARGED.

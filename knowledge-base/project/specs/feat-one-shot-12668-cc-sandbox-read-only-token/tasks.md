@@ -40,8 +40,8 @@ Part A, always:
 
 Part B, one separate commit, only when row P3 in `decision-challenges.md` quotes the owner's acceptance:
 
-- [ ] 3.6 Remove the web-access condition from the registrar, the Settings route and the held line.
-- [ ] 3.7 Record the controller decision in ADR-309 with the CLO's text. Without the acceptance: open a follow-up PR instead.
+- [ ] 3.6 Remove the web-access condition from the registrar, the Settings route and the held line. Not built: P3 has no owner acceptance; #15001 carries it.
+- [ ] 3.7 Record the controller decision in ADR-309 with the CLO's text. Without the acceptance: open a follow-up PR instead. Follows #15001.
 
 ## 4. Text
 
@@ -63,7 +63,7 @@ Part B, one separate commit, only when row P3 in `decision-challenges.md` quotes
 - [x] 6.2 ADR-309 and ADR-050 addenda, `model.c4`, Article 30 register.
 - [x] 6.3 Run every Guard Contract mutation and record the results in `guard-mutations.md`; retile the approval mutation rows and their five pins.
 - [ ] 6.4 CLO check of the final code; attestation ends in DISCHARGED.
-- [ ] 6.5 PR body: `Closes #12668`, what stops working, residuals, Phase 0 output.
+- [x] 6.5 PR body: `Closes #12668`, what stops working, residuals, Phase 0 output.
 
 ## 7. After deploy
 
