@@ -76,6 +76,7 @@ apps/cla-evidence/scripts/_cf-admin-token.test.sh	8
 apps/cla-evidence/scripts/_r2-endpoint.test.sh	8
 apps/cla-evidence/scripts/_r2-sigv4-curl.test.sh	1
 apps/cla-evidence/scripts/bootstrap-r2-probe.test.sh	1
+apps/cla-evidence/scripts/cla-archival-anchor.test.sh	9
 apps/cla-evidence/scripts/gdpr-override.test.sh	2
 apps/cla-evidence/scripts/inspect.test.sh	6
 apps/cla-evidence/scripts/sentinel-pr.test.sh	5
@@ -525,6 +526,7 @@ scripts/followthroughs/inngest-hostmetrics-trim-11602	7
 scripts/followthroughs/inngest-luks-keeper-dark-11265	9
 scripts/followthroughs/inngest-provision-rehearsal-capture	8
 scripts/followthroughs/kb-semantic-oom-soak-13311	2
+scripts/followthroughs/keyward-mldsa-trigger-14965	9
 scripts/followthroughs/main-health-monitor-mutations-12626	2
 scripts/followthroughs/mq-lever-e-verdict-12269	10
 scripts/followthroughs/parked-green-synthesis-11362	9
@@ -691,6 +693,7 @@ scripts/orphan-process-reaper	4
 scripts/orphan-process-reaper-mutations	8
 scripts/plugin-delivery-canary	7
 scripts/plugin-legacy-resolver-probe	3
+scripts/pqc-public-claim-guard	9
 scripts/pre-push-ratchet-lane	11
 scripts/probe-github-app-mint	6
 scripts/probe-legal-corpus-truth-live	11

@@ -924,6 +924,18 @@ jobs:
           MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
         run: bash apps/web-platform/scripts/check-tc-document-sha.sh
 
+      # ── member: pqc-public-claim-guard (ADR-343 §2 C5/C1 whole-surface PQC
+      # public-claim guard — #13779). Wired inside always-on guards-ruleset so
+      # docs_only / CI_ORACLE_LANE=on PRs editing README.md or
+      # knowledge-base/marketing/** cannot skip C5/C1 when test-scripts skips. ──
+      - id: pqc-public-claim-guard
+        if: ${{ !cancelled() }}
+        name: Verify PQC public-claim & C1 merge-base guard (ADR-343)
+        env:
+          GITHUB_BASE_REF: ${{ github.base_ref }}
+          MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+        run: bash scripts/pqc-public-claim-guard.test.sh
+
       # ── member: marketplace-manifest-guard (Guard 4, #7493 — validates the
       # manifest SOURCE published to jikig-ai/soleur-marketplace). Its bot-PR
       # synthetic is SOUND-BY-UNREACHABILITY: SCAN_DIRS is the single manifest
@@ -1159,6 +1171,7 @@ jobs:
           member adr-ordinals '*' 'adr-ordinals' '${{ steps.adr-ordinals.conclusion }}' '${{ steps.adr-ordinals.outcome }}' || failed=1
           member rule-body-lint '*' 'rule-body-lint,rule-body-lint-ratchet' '${{ steps.rule-body-lint.conclusion }},${{ steps.rule-body-lint-ratchet.conclusion }}' '${{ steps.rule-body-lint.outcome }},${{ steps.rule-body-lint-ratchet.outcome }}' || failed=1
           member tc-document-sha-guard '*' 'tc-document-sha-guard' '${{ steps.tc-document-sha-guard.conclusion }}' '${{ steps.tc-document-sha-guard.outcome }}' || failed=1
+          member pqc-public-claim-guard '*' 'pqc-public-claim-guard' '${{ steps.pqc-public-claim-guard.conclusion }}' '${{ steps.pqc-public-claim-guard.outcome }}' || failed=1
           member marketplace-manifest-guard '*' 'marketplace-manifest-guard,marketplace-manifest-guard-selftest,marketplace-manifest-guard-probe' '${{ steps.marketplace-manifest-guard.conclusion }},${{ steps.marketplace-manifest-guard-selftest.conclusion }},${{ steps.marketplace-manifest-guard-probe.conclusion }}' '${{ steps.marketplace-manifest-guard.outcome }},${{ steps.marketplace-manifest-guard-selftest.outcome }},${{ steps.marketplace-manifest-guard-probe.outcome }}' || failed=1
           member actions-event-policy '*' 'actions-event-policy,actions-event-policy-selftest' '${{ steps.actions-event-policy.conclusion }},${{ steps.actions-event-policy-selftest.conclusion }}' '${{ steps.actions-event-policy.outcome }},${{ steps.actions-event-policy-selftest.outcome }}' || failed=1
           member service-role-allowlist-gate '*' 'service-role-allowlist-gate,service-role-allowlist-gate-selftest' '${{ steps.service-role-allowlist-gate.conclusion }},${{ steps.service-role-allowlist-gate-selftest.conclusion }}' '${{ steps.service-role-allowlist-gate.outcome }},${{ steps.service-role-allowlist-gate-selftest.outcome }}' || failed=1
@@ -2171,6 +2184,7 @@ jobs:
       # interpolation): the mutation battery proves that direction RED for the heavy job (ROW5D)
       # but the light binding has no mutation row. Tracked in #7931.
       SCRIPTS_SHARD: ${{ matrix.shard }}
+      MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
     steps:
       # fetch-depth: 0 — scripts/lint-trap-tempfile-ownership.py scopes rule (c) to
       # lines added vs the merge base against origin/main. The default shallow
@@ -2376,6 +2390,7 @@ jobs:
         run: bash scripts/test-all.sh scripts-heavy
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
           TEST_TIMING_LOG: ${{ runner.temp }}/suite-timings.tsv
 
       - name: Upload per-suite timings

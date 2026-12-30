@@ -47,6 +47,7 @@ concurrency:
 
 jobs:
   timestamp:
+    timeout-minutes: 15
     runs-on: ubuntu-latest
     env:
       REPO_FULL: ${{ github.repository }}
@@ -216,6 +217,49 @@ jobs:
             exit 1
           fi
 
+      # Build and verify sibling cumulative SHA-512 archival chain anchor (#13779, CTO T1).
+      # Zero R2 credentials in step env (least privilege). Runs strictly AFTER FreeTSA
+      # verification and BEFORE WORM R2 upload so a broken chain never seals to R2.
+      - name: Build and verify SHA-512 archival chain anchor
+        id: anchor
+        env:
+          YYYY_MM: ${{ steps.month.outputs.yyyy_mm }}
+        run: |
+          set -euo pipefail
+          git fetch --depth=1 origin cla-signatures --quiet
+          base_cla_sha="$(git rev-parse origin/cla-signatures)"
+          echo "base_cla_sha=${base_cla_sha}" >> "$GITHUB_OUTPUT"
+          if git ls-tree -r origin/cla-signatures -- timestamps | awk '$1 == "120000" { found=1 } END { exit !found }'; then
+            echo "::error::Refusing symlink entry under origin/cla-signatures timestamps"
+            exit 1
+          fi
+          vdir="$(mktemp -d)"
+          trap 'rm -rf "$vdir"' EXIT
+          mkdir -p "$vdir/timestamps"
+          ts_entries="$(git ls-tree -r --name-only origin/cla-signatures -- timestamps)"
+          if [[ -n "$ts_entries" ]]; then
+            git archive origin/cla-signatures timestamps | tar -x -C "$vdir"
+          fi
+          bash apps/cla-evidence/scripts/cla-archival-anchor.sh build \
+            --yyyy-mm "$YYYY_MM" \
+            --manifest out/manifest.jsonl \
+            --tsr out/response.tsr \
+            --timestamps-dir "$vdir/timestamps" \
+            --out out/chain-anchor.json
+          mkdir -p "$vdir/timestamps/${YYYY_MM}"
+          cp out/manifest.jsonl "$vdir/timestamps/${YYYY_MM}/manifest.jsonl"
+          cp out/response.tsr "$vdir/timestamps/${YYYY_MM}/manifest.tsr"
+          cp out/chain-anchor.json "$vdir/timestamps/${YYYY_MM}/chain-anchor.json"
+          pq_args=()
+          if [[ -f apps/cla-evidence/pq-tsa/cacert.pem && -f apps/cla-evidence/pq-tsa/tsa.crt ]]; then
+            pq_args=(--pq-ca apps/cla-evidence/pq-tsa/cacert.pem --pq-tsa apps/cla-evidence/pq-tsa/tsa.crt)
+          fi
+          bash apps/cla-evidence/scripts/cla-archival-anchor.sh verify-chain \
+            --timestamps-dir "$vdir/timestamps" \
+            --freetsa-ca apps/cla-evidence/freetsa/cacert.pem \
+            --freetsa-tsa apps/cla-evidence/freetsa/tsa.crt \
+            "${pq_args[@]}"
+
       # Upload both artifacts to R2 at timestamps/<yyyy-mm>/ under a per-run
       # versioned key (manifest-<run_id>-<attempt>.{jsonl,tsr}): the bucket's
       # Lock Rule seals every written object, so a fixed monthly key would make
@@ -238,6 +282,9 @@ jobs:
           aws --endpoint-url "$R2_ENDPOINT" s3 cp out/response.tsr \
             "s3://${R2_BUCKET}/timestamps/${YYYY_MM}/manifest-${RUN_ID}-${RUN_ATTEMPT}.tsr" \
             --content-type application/timestamp-reply
+          aws --endpoint-url "$R2_ENDPOINT" s3 cp out/chain-anchor.json \
+            "s3://${R2_BUCKET}/timestamps/${YYYY_MM}/chain-anchor-${RUN_ID}-${RUN_ATTEMPT}.json" \
+            --content-type application/json
 
       # Persist via PR-with-auto-merge to the cla-signatures branch (learning
       # #3 — direct push from github-actions[bot] is rejected by the CLA
@@ -253,21 +300,29 @@ jobs:
           MANIFEST_SHA: ${{ steps.manifest.outputs.sha256 }}
           MANIFEST_LINES: ${{ steps.manifest.outputs.lines }}
           FREETSA_HTTP: ${{ steps.freetsa.outputs.freetsa_http }}
+          BASE_CLA_SHA: ${{ steps.anchor.outputs.base_cla_sha }}
         run: |
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
           # Branch off cla-signatures to keep evidence + timestamps on the
-          # same legal-paper-trail branch.
-          git fetch origin cla-signatures --quiet
+          # same legal-paper-trail branch. Verify origin/cla-signatures has not
+          # moved since Build-and-verify so a concurrent push cannot fork the chain.
+          git fetch --depth=1 origin cla-signatures --quiet
+          cur_cla_sha="$(git rev-parse origin/cla-signatures)"
+          if [[ "$cur_cla_sha" != "$BASE_CLA_SHA" ]]; then
+            echo "::error::origin/cla-signatures moved from ${BASE_CLA_SHA} to ${cur_cla_sha} between anchor verify and PR creation; refusing to commit potentially forked chain"
+            exit 1
+          fi
           branch="cla-evidence/timestamp-${YYYY_MM}-$(date -u +%Y%m%d%H%M%S)"
-          git checkout -b "$branch" origin/cla-signatures
+          git checkout -b "$branch" "$BASE_CLA_SHA"
 
           mkdir -p "timestamps/${YYYY_MM}"
           cp out/manifest.jsonl "timestamps/${YYYY_MM}/manifest.jsonl"
           cp out/response.tsr "timestamps/${YYYY_MM}/manifest.tsr"
-          git add "timestamps/${YYYY_MM}/manifest.jsonl" "timestamps/${YYYY_MM}/manifest.tsr"
+          cp out/chain-anchor.json "timestamps/${YYYY_MM}/chain-anchor.json"
+          git add "timestamps/${YYYY_MM}/manifest.jsonl" "timestamps/${YYYY_MM}/manifest.tsr" "timestamps/${YYYY_MM}/chain-anchor.json"
 
           # If a prior run for the same month already landed identical bytes,
           # there is nothing to commit; exit cleanly. The R2 upload above is
@@ -296,6 +351,7 @@ jobs:
             printf -- '- Run: %s\n\n' "$RUN_URL"
             printf 'Verify locally:\n```\n'
             printf 'openssl ts -verify -in timestamps/%s/manifest.tsr -data timestamps/%s/manifest.jsonl -CAfile apps/cla-evidence/freetsa/cacert.pem -untrusted apps/cla-evidence/freetsa/tsa.crt\n' "$YYYY_MM" "$YYYY_MM"
+            printf 'bash apps/cla-evidence/scripts/cla-archival-anchor.sh verify-chain --timestamps-dir timestamps --freetsa-ca apps/cla-evidence/freetsa/cacert.pem --freetsa-tsa apps/cla-evidence/freetsa/tsa.crt\n'
             printf '```\n'
           } > out/pr-body.txt
           gh pr create \
