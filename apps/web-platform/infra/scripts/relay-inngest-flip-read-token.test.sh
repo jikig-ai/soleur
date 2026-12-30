@@ -14,8 +14,8 @@
 # refused.log with exit 64; the suite ends with a "zero unmodelled stub calls" row. PATH is a
 # symlink farm of named system tools, so a real doppler, gh or terraform can never run. The
 # doppler `run` stub compares the state read's argv element by element, injects the two TF_STATE_AWS_*
-# names plus TF_LOG and TF_CLI_ARGS_output into its child as a Doppler config could, and the terraform
-# stub refuses `output` unless it holds the Tier-B pair under the AWS_* names and none of the steering
+# names plus TF_LOG, TF_CLI_ARGS_output and TF_CLI_ARGS_init into its child as a Doppler config could.
+# The terraform stub refuses `output` and `init` unless it holds the Tier-B pair under the AWS_* names and none of the steering
 # variables, so the SUT's clean shell after `doppler run` is exercised on every output read.
 #
 # SECRETS. Token-shaped values are synthesized at run time (cq-test-fixtures-synthesized-only).
@@ -164,7 +164,7 @@ if [[ "${1:-}" == "run" ]]; then
   want=(run --no-fallback -p soleur-infra-privileged -c prd
     --only-secrets TF_STATE_AWS_ACCESS_KEY_ID,TF_STATE_AWS_SECRET_ACCESS_KEY --
     /usr/bin/env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u BASH_XTRACEFD -u PS4
-    -u TF_LOG -u TF_LOG_CORE -u TF_LOG_PROVIDER -u TF_LOG_PATH -u TF_CLI_ARGS -u TF_CLI_ARGS_output
+    -u TF_LOG -u TF_LOG_CORE -u TF_LOG_PROVIDER -u TF_LOG_PATH -u TF_CLI_ARGS -u TF_CLI_ARGS_output -u TF_CLI_ARGS_init
     -u TF_DATA_DIR -u TF_WORKSPACE -u AWS_SESSION_TOKEN -u AWS_PROFILE -u AWS_DEFAULT_PROFILE
     /usr/bin/bash --noprofile --norc -p -c)
   body='export AWS_ACCESS_KEY_ID="${TF_STATE_AWS_ACCESS_KEY_ID:?}" AWS_SECRET_ACCESS_KEY="${TF_STATE_AWS_SECRET_ACCESS_KEY:?}"; unset TF_STATE_AWS_ACCESS_KEY_ID TF_STATE_AWS_SECRET_ACCESS_KEY; exec terraform'
@@ -179,7 +179,7 @@ if [[ "${1:-}" == "run" ]]; then
   [[ ! -f "$D/run-deny" && ! -f "$D/tiera-only" ]] || exit 1
   shift 9
   # A Doppler config can carry these; doppler run would inject them into the child.
-  export TF_LOG=TRACE TF_CLI_ARGS_output=-json
+  export TF_LOG=TRACE TF_CLI_ARGS_output=-json TF_CLI_ARGS_init=-upgrade
   export TF_STATE_AWS_ACCESS_KEY_ID=synth-tierb-state-id TF_STATE_AWS_SECRET_ACCESS_KEY=synth-tierb-state-key
   exec "$@"
 fi
@@ -202,7 +202,7 @@ fi
 # would read the output and turn its row red.
 clean_state_env() {
   local e
-  for e in BASH_ENV ENV PS4 TF_LOG TF_LOG_CORE TF_LOG_PROVIDER TF_LOG_PATH TF_CLI_ARGS TF_CLI_ARGS_output TF_DATA_DIR TF_WORKSPACE \
+  for e in BASH_ENV ENV PS4 TF_LOG TF_LOG_CORE TF_LOG_PROVIDER TF_LOG_PATH TF_CLI_ARGS TF_CLI_ARGS_output TF_CLI_ARGS_init TF_DATA_DIR TF_WORKSPACE \
     AWS_SESSION_TOKEN AWS_PROFILE AWS_DEFAULT_PROFILE TF_STATE_AWS_ACCESS_KEY_ID TF_STATE_AWS_SECRET_ACCESS_KEY; do
     [[ -z "$(printenv "$e")" ]] || no "$1 with $e set"
   done
@@ -1335,10 +1335,13 @@ scan_leaks() { # <base>: dirs whose out*/argv.log holds a window
   done
   printf '%s' "$out"
 }
-scan_hex() { # <base>: dirs whose output has a 12+ hex run outside the library's digest fields
-  local base="$1" d out="" stripped
+# scan_hex <base> <sandbox path>: dirs whose output has a 12+ hex run outside the library's digest
+# fields. The sandbox path is removed first, as a literal: TMPDIR can hold a long hex run of its own.
+scan_hex() {
+  local base="$1" sandbox="$2" d out="" stripped
   for d in "$base"/*/; do
     stripped="$(sed -E 's/(approval_digest=|digest=|--plan-digest )[0-9a-f]+//g' "$d"out* 2>/dev/null)" || stripped=""
+    stripped="${stripped//"$sandbox"/}"
     if grep -qE '[0-9a-f]{12}' <<<"$stripped"; then out+=" ${d%/}"; fi
   done
   printf '%s' "$out"
@@ -1355,14 +1358,24 @@ printf 'leaked %s\n' "$(printf '%s' "$S_V1" | sha256sum | cut -c5-20)" > "$SBX/c
 printf 'stray 0123456789abcdef0123\n' > "$SBX/ctl/hex/out"
 rc=0; env STUB_DIR="$SBX/ctl/refused" "$SBX/bin/terraform" output -json >/dev/null 2>&1 || rc=$?
 D=""
-r=1; [[ "$rc" -eq 64 && -n "$(scan_leaks "$SBX/ctl")" && -n "$(scan_hex "$SBX/ctl")" && -n "$(scan_refused "$SBX/ctl")" ]] && r=0
+r=1; [[ "$rc" -eq 64 && -n "$(scan_leaks "$SBX/ctl")" && -n "$(scan_hex "$SBX/ctl" "$SBX")" && -n "$(scan_refused "$SBX/ctl")" ]] && r=0
 check "$r" "lk.0 positive controls: a planted digest window, a stray hex run and a terraform output -json call are each caught"
+
+# The path has a `*`, so a scan that removed it as a pattern would also remove the hex run between two copies.
+hexpath='/synth*/0123456789abcdef/relay'
+assert_fixture_dir "$SBX"
+mkdir -p "$SBX/ctl-path/only" "$SBX/ctl-path/stray"
+printf 'cd %s/clone\n' "$hexpath" > "$SBX/ctl-path/only/out"
+printf 'cd %s/clone fedcba9876543210 %s/clone\n' "$hexpath" "$hexpath" > "$SBX/ctl-path/stray/out"
+got="$(scan_hex "$SBX/ctl-path" "$hexpath")"
+r=1; [[ "$got" == " $SBX/ctl-path/stray" ]] && r=0
+check "$r" "lk.0b control: a sandbox path with 16 hex characters is not flagged, and a stray hex run beside the same path is (flagged:${got})"
 
 leaks="$(scan_leaks "$SBX/runs")"
 r=1; [[ -z "$leaks" ]] && r=0
 check "$r" "lk.1 no 12-character window of a value or of its sha256/sha1/md5 in any output or argv log${leaks:+ (leaked:$leaks)}"
 
-hexes="$(scan_hex "$SBX/runs")"
+hexes="$(scan_hex "$SBX/runs" "$SBX")"
 r=1; [[ -z "$hexes" ]] && r=0
 check "$r" "lk.2 every 12+ hex run in any output sits in a digest=, approval_digest= or --plan-digest field${hexes:+ (stray:$hexes)}"
 
@@ -1371,9 +1384,9 @@ r=1; [[ -z "$refused" ]] && r=0
 check "$r" "lk.3 zero unmodelled stub calls across all runs (no -json, no TF_LOG reaching terraform)${refused:+ (refused:$refused)}"
 
 printf '\nrelay-inngest-flip-read-token: %d passed, %d failed\n' "$PASS" "$FAIL"
-# Measured: 126 cases (#14331 added pf.8b, pf.9b, pf.10c, pf.15, pf.16, pf.17, pf.17b, w.20 twice and v.20 to v.23
+# Measured: 127 cases (#14331 PR B added lk.0b; before it, #14331 added pf.8b, pf.9b, pf.10c, pf.15, pf.16, pf.17, pf.17b, w.20 twice and v.20 to v.23
 # to the 113 of #12158 PR 2). Exact, no slack: a vanished row reds the floor. Raise it in the same edit that adds a row.
-MIN_CASES=126
+MIN_CASES=127
 if [[ "$((PASS + FAIL))" -lt "$MIN_CASES" ]]; then
   printf '[VACUITY] only %d cases ran, floor %d\n' "$((PASS + FAIL))" "$MIN_CASES" >&2
   exit 1
