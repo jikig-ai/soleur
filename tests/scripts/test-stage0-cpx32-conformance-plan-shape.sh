@@ -69,7 +69,13 @@ valid_apply = {
                     "mode": "managed",
                     "type": "hcloud_server",
                     "expressions": {
-                        "firewall_ids": {"references": ["hcloud_firewall.conformance.id"]}
+                        "firewall_ids": {"references": ["hcloud_firewall.conformance.id"]},
+                        "public_net": [
+                            {
+                                "ipv4_enabled": {"constant_value": True},
+                                "ipv6_enabled": {"constant_value": False},
+                            }
+                        ],
                     },
                 },
                 {"address": "data.hcloud_server_type.conformance", "mode": "data", "type": "hcloud_server_type"},
@@ -126,9 +132,15 @@ valid_apply = {
                     "placement_group_id": None,
                     "delete_protection": False,
                     "firewall_ids": None,
-                    "public_net": [{"ipv4_enabled": True, "ipv6_enabled": False, "ipv4": None, "ipv6": None}],
+                    "public_net": [{"ipv4_enabled": True, "ipv6_enabled": False}],
                 },
-                "after_unknown": {"network": [], "placement_group_id": False, "delete_protection": False, "firewall_ids": [True], "public_net": [{}]},
+                "after_unknown": {
+                    "network": [],
+                    "placement_group_id": False,
+                    "delete_protection": False,
+                    "firewall_ids": [True],
+                    "public_net": [{"ipv4": True, "ipv6": True}],
+                },
             },
         },
     ],
@@ -136,12 +148,38 @@ valid_apply = {
 
 (tmp / "apply-valid.json").write_text(json.dumps(valid_apply), encoding="utf-8")
 
-# Mutants for apply
+# Mutants & alternates for apply
 def write_mut(name, fn):
     m = copy.deepcopy(valid_apply)
     fn(m)
     (tmp / f"apply-{name}.json").write_text(json.dumps(m), encoding="utf-8")
 
+# Permitted alternate valid shapes (non-canonical must-PASS)
+write_mut(
+    "pnet-explicit-null-empty-unknown",
+    lambda d: (
+        d["resource_changes"][4]["change"]["after"].update(
+            {"public_net": [{"ipv4_enabled": True, "ipv6_enabled": False, "ipv4": None, "ipv6": None}]}
+        ),
+        d["resource_changes"][4]["change"]["after_unknown"].update({"public_net": [{}]}),
+    ),
+)
+write_mut(
+    "pnet-omitted-unknown",
+    lambda d: d["resource_changes"][4]["change"]["after_unknown"].pop("public_net", None),
+)
+write_mut(
+    "pnet-explicit-false-unknown",
+    lambda d: d["resource_changes"][4]["change"]["after_unknown"].update(
+        {"public_net": [{"ipv4_enabled": False, "ipv6_enabled": False, "ipv4": True, "ipv6": True}]}
+    ),
+)
+write_mut(
+    "pnet-single-ipv4-unknown",
+    lambda d: d["resource_changes"][4]["change"]["after_unknown"].update({"public_net": [{"ipv4": True}]}),
+)
+
+# Negative mutants
 write_mut("inbound-fw", lambda d: d["resource_changes"][3]["change"]["after"]["rule"].append({"direction": "in", "protocol": "tcp", "port": "22"}))
 write_mut("wrong-type", lambda d: d["resource_changes"][4]["change"]["after"].update({"server_type": "cx33"}))
 write_mut("wrong-loc", lambda d: d["resource_changes"][4]["change"]["after"].update({"location": "fsn1"}))
@@ -154,6 +192,40 @@ write_mut("provisioner", lambda d: d["configuration"]["root_module"]["resources"
 write_mut("no-fw-ids", lambda d: (d["resource_changes"][4]["change"]["after"].update({"firewall_ids": []}), d["resource_changes"][4]["change"]["after_unknown"].update({"firewall_ids": False})))
 write_mut("no-public-net", lambda d: d["resource_changes"][4]["change"]["after"].update({"public_net": []}))
 write_mut("delete-prot", lambda d: d["resource_changes"][4]["change"]["after"].update({"delete_protection": True}))
+
+# Negative after_unknown.public_net mutants
+write_mut("pnet-unk-true", lambda d: d["resource_changes"][4]["change"]["after_unknown"].update({"public_net": True}))
+write_mut("pnet-unk-false", lambda d: d["resource_changes"][4]["change"]["after_unknown"].update({"public_net": False}))
+write_mut("pnet-unk-empty-list", lambda d: d["resource_changes"][4]["change"]["after_unknown"].update({"public_net": []}))
+write_mut("pnet-unk-two-blocks", lambda d: d["resource_changes"][4]["change"]["after_unknown"].update({"public_net": [{}, {}]}))
+write_mut("pnet-unk-list-true", lambda d: d["resource_changes"][4]["change"]["after_unknown"].update({"public_net": [True]}))
+write_mut("pnet-unk-ipv4-enabled", lambda d: d["resource_changes"][4]["change"]["after_unknown"].update({"public_net": [{"ipv4_enabled": True, "ipv4": True, "ipv6": True}]}))
+write_mut("pnet-unk-ipv6-enabled", lambda d: d["resource_changes"][4]["change"]["after_unknown"].update({"public_net": [{"ipv6_enabled": True, "ipv4": True, "ipv6": True}]}))
+write_mut("pnet-unk-extra-true", lambda d: d["resource_changes"][4]["change"]["after_unknown"].update({"public_net": [{"ipv4": True, "ipv6": True, "extra_attr": True}]}))
+write_mut("pnet-unk-extra-false", lambda d: d["resource_changes"][4]["change"]["after_unknown"].update({"public_net": [{"extra_attr": False}]}))
+write_mut("pnet-unk-nested", lambda d: d["resource_changes"][4]["change"]["after_unknown"].update({"public_net": [{"ipv4": {"nested": True}}]}))
+write_mut("pnet-unk-int", lambda d: d["resource_changes"][4]["change"]["after_unknown"].update({"public_net": [{"ipv4": 1}]}))
+write_mut("pnet-unk-str", lambda d: d["resource_changes"][4]["change"]["after_unknown"].update({"public_net": [{"ipv4": "true"}]}))
+
+# Negative after.public_net[0] mutants
+write_mut("pnet-ipv4-disabled", lambda d: d["resource_changes"][4]["change"]["after"]["public_net"][0].update({"ipv4_enabled": False}))
+write_mut("pnet-ipv4-int", lambda d: d["resource_changes"][4]["change"]["after"]["public_net"][0].update({"ipv4_enabled": 1}))
+write_mut("pnet-ipv6-enabled", lambda d: d["resource_changes"][4]["change"]["after"]["public_net"][0].update({"ipv6_enabled": True}))
+write_mut("pnet-ipv6-int", lambda d: d["resource_changes"][4]["change"]["after"]["public_net"][0].update({"ipv6_enabled": 0}))
+write_mut("pnet-static-ipv4", lambda d: d["resource_changes"][4]["change"]["after"]["public_net"][0].update({"ipv4": 12345}))
+write_mut("pnet-static-ipv6", lambda d: d["resource_changes"][4]["change"]["after"]["public_net"][0].update({"ipv6": 67890}))
+
+# Negative configuration mutants (computed primary_ip smuggling & dispatch bypass)
+write_mut("cfg-smuggle-ipv4", lambda d: d["configuration"]["root_module"]["resources"][3]["expressions"]["public_net"][0].update({"ipv4": {"references": ["hcloud_primary_ip.smuggled.id"]}}))
+write_mut("cfg-smuggle-ipv6", lambda d: d["configuration"]["root_module"]["resources"][3]["expressions"]["public_net"][0].update({"ipv6": {"references": ["hcloud_primary_ip.smuggled_v6.id"]}}))
+write_mut("cfg-pnet-extra-key", lambda d: d["configuration"]["root_module"]["resources"][3]["expressions"]["public_net"][0].update({"extra": {"constant_value": True}}))
+write_mut("cfg-pnet-non-dict-val", lambda d: d["configuration"]["root_module"]["resources"][3]["expressions"]["public_net"][0].update({"ipv4_enabled": True}))
+write_mut("cfg-pnet-two-blocks", lambda d: d["configuration"]["root_module"]["resources"][3]["expressions"]["public_net"].append({"ipv4_enabled": {"constant_value": True}, "ipv6_enabled": {"constant_value": False}}))
+write_mut("cfg-pnet-missing", lambda d: d["configuration"]["root_module"]["resources"][3]["expressions"].pop("public_net"))
+write_mut("cfg-missing-server", lambda d: d["configuration"]["root_module"]["resources"].pop(3))
+write_mut("cfg-dup-server", lambda d: d["configuration"]["root_module"]["resources"].append(copy.deepcopy(d["configuration"]["root_module"]["resources"][3])))
+write_mut("cfg-resources-not-list", lambda d: d["configuration"]["root_module"].update({"resources": {}}))
+write_mut("cfg-omitted", lambda d: d.pop("configuration"))
 
 valid_destroy = {
     "format_version": "1.2",
@@ -173,6 +245,10 @@ valid_destroy = {
     ],
 }
 (tmp / "destroy-valid.json").write_text(json.dumps(valid_destroy), encoding="utf-8")
+
+destroy_with_config = copy.deepcopy(valid_destroy)
+destroy_with_config["configuration"] = copy.deepcopy(valid_apply["configuration"])
+(tmp / "destroy-with-config.json").write_text(json.dumps(destroy_with_config), encoding="utf-8")
 
 bad_destroy_prot = copy.deepcopy(valid_destroy)
 bad_destroy_prot["resource_changes"][0]["change"]["before"]["delete_protection"] = True
@@ -244,7 +320,11 @@ run_plan_case() {
   fi
 }
 
-run_plan_case "valid apply plan passes (incl. TF 1.10 empty after_unknown)" "apply-valid.json" "create" 0
+run_plan_case "valid apply plan passes (real hcloud computed public_net ipv4/ipv6)" "apply-valid.json" "create" 0
+run_plan_case "apply passes with explicit null ipv4/ipv6 and empty after_unknown.public_net" "apply-pnet-explicit-null-empty-unknown.json" "create" 0
+run_plan_case "apply passes with omitted after_unknown.public_net" "apply-pnet-omitted-unknown.json" "create" 0
+run_plan_case "apply passes with explicit false ipv4_enabled/ipv6_enabled in after_unknown" "apply-pnet-explicit-false-unknown.json" "create" 0
+run_plan_case "apply passes with single computed ipv4 in after_unknown.public_net" "apply-pnet-single-ipv4-unknown.json" "create" 0
 run_plan_case "apply rejects inbound firewall rule" "apply-inbound-fw.json" "create" 1
 run_plan_case "apply rejects non-cpx32 server_type" "apply-wrong-type.json" "create" 1
 run_plan_case "apply rejects non-hel1 location" "apply-wrong-loc.json" "create" 1
@@ -257,7 +337,36 @@ run_plan_case "apply rejects configuration provisioner smuggling" "apply-provisi
 run_plan_case "apply rejects empty/non-planned firewall_ids" "apply-no-fw-ids.json" "create" 1
 run_plan_case "apply rejects missing public_net block" "apply-no-public-net.json" "create" 1
 run_plan_case "apply rejects delete_protection=true on create" "apply-delete-prot.json" "create" 1
-run_plan_case "valid destroy plan passes" "destroy-valid.json" "destroy" 0
+run_plan_case "apply rejects after_unknown.public_net=True" "apply-pnet-unk-true.json" "create" 1
+run_plan_case "apply rejects after_unknown.public_net=False" "apply-pnet-unk-false.json" "create" 1
+run_plan_case "apply rejects empty after_unknown.public_net list" "apply-pnet-unk-empty-list.json" "create" 1
+run_plan_case "apply rejects multi-block after_unknown.public_net" "apply-pnet-unk-two-blocks.json" "create" 1
+run_plan_case "apply rejects non-dict element in after_unknown.public_net" "apply-pnet-unk-list-true.json" "create" 1
+run_plan_case "apply rejects unknown ipv4_enabled in after_unknown.public_net" "apply-pnet-unk-ipv4-enabled.json" "create" 1
+run_plan_case "apply rejects unknown ipv6_enabled in after_unknown.public_net" "apply-pnet-unk-ipv6-enabled.json" "create" 1
+run_plan_case "apply rejects unexpected True key in after_unknown.public_net" "apply-pnet-unk-extra-true.json" "create" 1
+run_plan_case "apply rejects unexpected False key in after_unknown.public_net" "apply-pnet-unk-extra-false.json" "create" 1
+run_plan_case "apply rejects nested dict in after_unknown.public_net" "apply-pnet-unk-nested.json" "create" 1
+run_plan_case "apply rejects integer 1 in after_unknown.public_net" "apply-pnet-unk-int.json" "create" 1
+run_plan_case "apply rejects string value in after_unknown.public_net" "apply-pnet-unk-str.json" "create" 1
+run_plan_case "apply rejects after.public_net ipv4_enabled=False" "apply-pnet-ipv4-disabled.json" "create" 1
+run_plan_case "apply rejects after.public_net ipv4_enabled=1" "apply-pnet-ipv4-int.json" "create" 1
+run_plan_case "apply rejects after.public_net ipv6_enabled=True" "apply-pnet-ipv6-enabled.json" "create" 1
+run_plan_case "apply rejects after.public_net ipv6_enabled=0" "apply-pnet-ipv6-int.json" "create" 1
+run_plan_case "apply rejects static managed primary_ip ipv4" "apply-pnet-static-ipv4.json" "create" 1
+run_plan_case "apply rejects static managed primary_ip ipv6" "apply-pnet-static-ipv6.json" "create" 1
+run_plan_case "apply rejects computed primary_ip ipv4 smuggling in configuration" "apply-cfg-smuggle-ipv4.json" "create" 1
+run_plan_case "apply rejects computed primary_ip ipv6 smuggling in configuration" "apply-cfg-smuggle-ipv6.json" "create" 1
+run_plan_case "apply rejects unexpected key in configuration expressions.public_net" "apply-cfg-pnet-extra-key.json" "create" 1
+run_plan_case "apply rejects non-dict expression value in configuration expressions.public_net" "apply-cfg-pnet-non-dict-val.json" "create" 1
+run_plan_case "apply rejects multi-block configuration expressions.public_net" "apply-cfg-pnet-two-blocks.json" "create" 1
+run_plan_case "apply rejects missing configuration expressions.public_net" "apply-cfg-pnet-missing.json" "create" 1
+run_plan_case "apply rejects missing hcloud_server.conformance in configuration" "apply-cfg-missing-server.json" "create" 1
+run_plan_case "apply rejects duplicate hcloud_server.conformance in configuration" "apply-cfg-dup-server.json" "create" 1
+run_plan_case "apply rejects non-list configuration.root_module.resources" "apply-cfg-resources-not-list.json" "create" 1
+run_plan_case "apply rejects omitted top-level configuration on create" "apply-cfg-omitted.json" "create" 1
+run_plan_case "valid destroy plan passes (omitted configuration)" "destroy-valid.json" "destroy" 0
+run_plan_case "valid destroy plan passes (with real configuration)" "destroy-with-config.json" "destroy" 0
 run_plan_case "destroy rejects delete_protection=true" "destroy-protected.json" "destroy" 1
 run_plan_case "destroy rejects production server prefix" "destroy-prod-prefix.json" "destroy" 1
 run_plan_case "destroy rejects missing before.name" "destroy-missing-name.json" "destroy" 1
@@ -288,7 +397,7 @@ run_ev_case "evidence rejects report_sha256_verified=false" "evidence-sha-unveri
 run_ev_case "evidence rejects missing summary.evaluation" "evidence-missing-eval.json" 1
 run_ev_case "evidence rejects non-standard JSON NaN" "evidence-nan.json" 1
 
-MIN_CASES=32
+MIN_CASES=65
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf '[FATAL] case count %d below MIN_CASES %d\n' "$cases" "$MIN_CASES" >&2
   exit 1

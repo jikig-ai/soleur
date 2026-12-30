@@ -178,30 +178,70 @@ CLOSED_CONFIG = {
 PREFIX = "soleur-stage0-cpx32-"
 ALLOWED_VERBS = {"no-op", "read", "create", "delete", "update"}
 
+ALLOWED_PUBLIC_NET_EXPR_KEYS = {"ipv4_enabled", "ipv6_enabled"}
+ALLOWED_PUBLIC_NET_UNKNOWN_TRUE_KEYS = {"ipv4", "ipv6"}
+ALLOWED_PUBLIC_NET_UNKNOWN_FALSE_KEYS = {"ipv4_enabled", "ipv6_enabled", "ipv4", "ipv6"}
+
 errors = []
 
 cfg = plan.get("configuration")
-if isinstance(cfg, dict):
+seen_cfg_addrs = set()
+if cfg is None:
+    if mode == "create":
+        errors.append("configuration: missing configuration object on create plan")
+elif not isinstance(cfg, dict):
+    errors.append("configuration: configuration must be an object")
+else:
     root_mod = cfg.get("root_module")
-    if isinstance(root_mod, dict):
+    if not isinstance(root_mod, dict):
+        errors.append("configuration: root_module must be an object")
+    else:
         if root_mod.get("module_calls"):
             errors.append("unexpected child module_calls in conformance root")
-        for res in root_mod.get("resources") or []:
-            if not isinstance(res, dict):
-                errors.append("malformed configuration resource entry")
-                continue
-            raddr = res.get("address")
-            rmode = res.get("mode")
-            rtype = res.get("type")
-            if raddr not in CLOSED_CONFIG or CLOSED_CONFIG[raddr] != (rmode, rtype):
-                errors.append(f"unlisted configuration resource: {raddr} ({rmode}/{rtype})")
-            if res.get("provisioners"):
-                errors.append(f"configuration resource {raddr} declares forbidden provisioners")
-            if raddr == "hcloud_server.conformance" and isinstance(res.get("expressions"), dict):
-                fw_expr = res["expressions"].get("firewall_ids")
-                refs = fw_expr.get("references") if isinstance(fw_expr, dict) else None
-                if not isinstance(refs, list) or "hcloud_firewall.conformance.id" not in refs:
-                    errors.append("configuration: hcloud_server.conformance must reference hcloud_firewall.conformance.id")
+        resources = root_mod.get("resources")
+        if not isinstance(resources, list):
+            errors.append("configuration: root_module.resources must be an array")
+        else:
+            for res in resources:
+                if not isinstance(res, dict):
+                    errors.append("malformed configuration resource entry")
+                    continue
+                raddr = res.get("address")
+                rmode = res.get("mode")
+                rtype = res.get("type")
+                if not isinstance(raddr, str):
+                    errors.append(f"malformed configuration resource address: {raddr!r}")
+                    continue
+                if raddr in seen_cfg_addrs:
+                    errors.append(f"configuration: duplicate resource entry {raddr}")
+                    continue
+                seen_cfg_addrs.add(raddr)
+                if raddr not in CLOSED_CONFIG or CLOSED_CONFIG[raddr] != (rmode, rtype):
+                    errors.append(f"unlisted configuration resource: {raddr} ({rmode}/{rtype})")
+                if res.get("provisioners"):
+                    errors.append(f"configuration resource {raddr} declares forbidden provisioners")
+                if raddr == "hcloud_server.conformance":
+                    exprs = res.get("expressions")
+                    if not isinstance(exprs, dict):
+                        if mode == "create" or "expressions" in res:
+                            errors.append("configuration: hcloud_server.conformance expressions must be an object")
+                    else:
+                        fw_expr = exprs.get("firewall_ids")
+                        refs = fw_expr.get("references") if isinstance(fw_expr, dict) else None
+                        if not isinstance(refs, list) or "hcloud_firewall.conformance.id" not in refs:
+                            errors.append("configuration: hcloud_server.conformance must reference hcloud_firewall.conformance.id")
+                        pnet_expr = exprs.get("public_net")
+                        if not isinstance(pnet_expr, list) or len(pnet_expr) != 1 or not isinstance(pnet_expr[0], dict):
+                            errors.append("configuration: hcloud_server.conformance must declare exactly one static public_net expression block")
+                        else:
+                            extra_keys = sorted(set(pnet_expr[0].keys()) - ALLOWED_PUBLIC_NET_EXPR_KEYS)
+                            if extra_keys:
+                                errors.append(f"configuration: hcloud_server.conformance public_net declares disallowed expressions {extra_keys!r}")
+                            for pk, pv in pnet_expr[0].items():
+                                if not isinstance(pv, dict):
+                                    errors.append(f"configuration: hcloud_server.conformance public_net.{pk} expression must be an object")
+            if mode == "create" and "hcloud_server.conformance" not in seen_cfg_addrs:
+                errors.append("configuration: hcloud_server.conformance missing from root_module.resources")
 
 def is_nonempty_unknown(val):
     if val is True:
@@ -211,6 +251,22 @@ def is_nonempty_unknown(val):
     if isinstance(val, list):
         return any(is_nonempty_unknown(v) for v in val)
     return False
+
+def is_allowed_public_net_unknown(val):
+    if val is None:
+        return True
+    if not isinstance(val, list) or len(val) != 1 or not isinstance(val[0], dict):
+        return False
+    for k, v in val[0].items():
+        if v is True:
+            if k not in ALLOWED_PUBLIC_NET_UNKNOWN_TRUE_KEYS:
+                return False
+        elif v is False:
+            if k not in ALLOWED_PUBLIC_NET_UNKNOWN_FALSE_KEYS:
+                return False
+        else:
+            return False
+    return True
 
 by_addr = {}
 for rc in rc_list:
@@ -292,9 +348,11 @@ if mode == "create":
             if after.get("delete_protection") is True or is_nonempty_unknown(after_unknown.get("delete_protection")):
                 errors.append("apply: server delete_protection must be false/unset on disposable host")
             pnet = after.get("public_net")
-            if not isinstance(pnet, list) or len(pnet) != 1 or not isinstance(pnet[0], dict) or is_nonempty_unknown(after_unknown.get("public_net")):
+            if not isinstance(pnet, list) or len(pnet) != 1 or not isinstance(pnet[0], dict) or not is_allowed_public_net_unknown(after_unknown.get("public_net")):
                 errors.append("apply: server must declare exactly one known public_net block")
             else:
+                if pnet[0].get("ipv4_enabled") is not True:
+                    errors.append("apply: server ipv4_enabled must be true")
                 if pnet[0].get("ipv6_enabled") is not False:
                     errors.append("apply: server ipv6_enabled must be false")
                 if pnet[0].get("ipv4") is not None or pnet[0].get("ipv6") is not None:
